@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## v1.2.1 — 2026-11-28
+
+A hotfix for macOS: v1.2.0 could not start on some Macs. Planetarium is also faster on weak GPUs.
 
 ### Fixes
 
@@ -12,7 +14,7 @@
 ### Performance
 
 - **Planetarium is up to ~17% faster on weak GPUs.** Its sky takes at most 6 steps through the atmosphere instead of 10
-  (the lowest part of the sky and the Earth's limb from orbit took the most). On a 2015 MacBook Pro: 16.5 -> 19.3 FPS
+  (the lowest part of the sky and the Earth's limb from orbit took the most). On a 2015 MacBook Pro: 16.5 → 19.3 FPS
   on the ground at night. The sky looks the same to within a few levels; the near-zenith banding fix stays.
 
 ## v1.2.0 — 2026-11-26
