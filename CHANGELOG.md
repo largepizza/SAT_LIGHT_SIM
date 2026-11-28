@@ -9,6 +9,12 @@
   Metal's 32 KB, so it failed to compile under MoltenVK, in every quality preset including Potato. It now uses
   28 KB and produces the same image.
 
+### Performance
+
+- **Planetarium is up to ~17% faster on weak GPUs.** Its sky takes at most 6 steps through the atmosphere instead of 10
+  (the lowest part of the sky and the Earth's limb from orbit took the most). On a 2015 MacBook Pro: 16.5 -> 19.3 FPS
+  on the ground at night. The sky looks the same to within a few levels; the near-zenith banding fix stays.
+
 ## v1.2.0 — 2026-11-26
 
 The biggest update yet. The constellations now have a life cycle: rockets launch them, trains of new satellites
