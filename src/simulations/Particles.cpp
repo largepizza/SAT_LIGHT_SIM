@@ -423,7 +423,7 @@ void Particles::cleanup(VkDevice device) {
     vkDestroyDescriptorPool(device, descPool, nullptr);
     vkDestroyDescriptorSetLayout(device, layout, nullptr);
     vkDestroyBuffer(device, buffer, nullptr);
-    vkFreeMemory(device, memory, nullptr);
+    vmaFreeMem(device, memory, nullptr);
 }
 
 // ─── onCursorPos ──────────────────────────────────────────────────────────────
@@ -590,12 +590,12 @@ void Particles::createDrawPipeline(VulkanContext& ctx) {
 void Particles::initParticles(VulkanContext& ctx) {
     VkDeviceSize size = sizeof(Particle) * PARTICLE_COUNT;
 
-    VkBuffer staging; VkDeviceMemory stagingMem;
+    VkBuffer staging; VmaAllocation stagingMem;
     ctx.createBuffer(size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
         staging, stagingMem);
 
-    void* data; vkMapMemory(ctx.device, stagingMem, 0, size, 0, &data);
+    void* data; vmaMapMem(ctx.device, stagingMem, 0, size, 0, &data);
     auto* particles = reinterpret_cast<Particle*>(data);
 
     std::mt19937 rng(42);
@@ -607,7 +607,7 @@ void Particles::initParticles(VulkanContext& ctx) {
         particles[i].vel   = {velD(rng), velD(rng)};
         particles[i].color = {1.0f, 1.0f, 1.0f, 1.0f}; // compute shader overwrites every frame
     }
-    vkUnmapMemory(ctx.device, stagingMem);
+    vmaUnmapMem(ctx.device, stagingMem);
 
     auto cmd = ctx.beginOneTimeCommands();
     VkBufferCopy copy{0, 0, size};
@@ -615,7 +615,7 @@ void Particles::initParticles(VulkanContext& ctx) {
     ctx.endOneTimeCommands(cmd);
 
     vkDestroyBuffer(ctx.device, staging, nullptr);
-    vkFreeMemory(ctx.device, stagingMem, nullptr);
+    vmaFreeMem(ctx.device, stagingMem, nullptr);
 
     totalTime = 0.0f;
 }

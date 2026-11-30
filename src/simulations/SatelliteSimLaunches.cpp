@@ -794,7 +794,7 @@ struct SatelliteSim::LaunchState
     std::vector<SlotInfo> slots;
     std::vector<SatOrbitElems> elems;
     VkBuffer stage = VK_NULL_HANDLE;
-    VkDeviceMemory stageMem = VK_NULL_HANDLE;
+    VmaAllocation stageMem = VK_NULL_HANDLE;
     void *stageMapped = nullptr;
     static constexpr uint32_t kStageRecs = 16384;
     uint32_t gpuGen = UINT32_MAX;
@@ -16220,19 +16220,19 @@ void SatelliteSim::rosterLifeUpload(VulkanContext &ctx)
         src = &words;
     }
     VkBuffer st;
-    VkDeviceMemory sm;
+    VmaAllocation sm;
     ctx.createBuffer(bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, st, sm);
     void *m = nullptr;
-    vkMapMemory(ctx.device, sm, 0, bytes, 0, &m);
+    vmaMapMem(ctx.device, sm, 0, bytes, 0, &m);
     memcpy(m, src->data(), (size_t)bytes);
-    vkUnmapMemory(ctx.device, sm);
+    vmaUnmapMem(ctx.device, sm);
     VkCommandBuffer cmd = ctx.beginOneTimeCommands();
     VkBufferCopy region{0, 8ull * activeSatCount, bytes}; // after the 2 dead / end words per satellite
     vkCmdCopyBuffer(cmd, st, kesslerBuf, 1, &region);
     ctx.endOneTimeCommands(cmd);
     vkDestroyBuffer(ctx.device, st, nullptr);
-    vkFreeMemory(ctx.device, sm, nullptr);
+    vmaFreeMem(ctx.device, sm, nullptr);
     rosterLifeUploaded = src == &rosterLife;
 }
 

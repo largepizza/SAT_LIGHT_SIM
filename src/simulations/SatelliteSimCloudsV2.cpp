@@ -21,12 +21,16 @@
 
 #include "Log.h"
 
+#include <atomic>
 #include <bitset>
 #include <bit>
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstring>
+#include <mutex>
 #include <stdexcept>
+#include <thread>
 
 namespace
 {
@@ -113,6 +117,60 @@ VkPipeline makeComputePipeline(VulkanContext &ctx, const char *spv, VkPipelineLa
         throw std::runtime_error(std::string("clouds v2: failed to create pipeline ") + spv);
     vkDestroyShaderModule(ctx.device, mod, nullptr);
     return p;
+}
+
+struct ComputePipeJob
+{
+    VkPipeline *out = nullptr;
+    const char *spv = nullptr;
+    VkPipelineLayout layout = VK_NULL_HANDLE;
+    uint32_t spec[4] = {};
+    uint32_t nSpec = 0;
+};
+
+// Compile independent compute pipelines across CPU threads sharing ctx.pipelineCache.
+// Vulkan guarantees thread-safe concurrent vkCreateComputePipelines calls against a shared VkPipelineCache.
+void makeComputePipelinesBatch(VulkanContext &ctx, const std::vector<ComputePipeJob> &jobs)
+{
+    if (jobs.empty())
+        return;
+    const size_t nThreads = std::min<size_t>(jobs.size(), std::clamp<size_t>(std::thread::hardware_concurrency(), 1u, 8u));
+    if (nThreads <= 1)
+    {
+        for (const ComputePipeJob &j : jobs)
+            *j.out = makeComputePipeline(ctx, j.spv, j.layout, j.nSpec ? j.spec : nullptr, j.nSpec);
+        return;
+    }
+    std::atomic<size_t> next{0};
+    std::mutex errMtx;
+    std::string firstErr;
+    auto worker = [&]()
+    {
+        for (size_t i = next.fetch_add(1); i < jobs.size(); i = next.fetch_add(1))
+        {
+            const ComputePipeJob &j = jobs[i];
+            try
+            {
+                VkPipeline p = makeComputePipeline(ctx, j.spv, j.layout, j.nSpec ? j.spec : nullptr, j.nSpec);
+                *j.out = p;
+            }
+            catch (const std::exception &e)
+            {
+                std::lock_guard<std::mutex> lk(errMtx);
+                if (firstErr.empty())
+                    firstErr = e.what();
+            }
+        }
+    };
+    std::vector<std::thread> threads;
+    threads.reserve(nThreads - 1);
+    for (size_t t = 0; t + 1 < nThreads; ++t)
+        threads.emplace_back(worker);
+    worker();
+    for (std::thread &t : threads)
+        t.join();
+    if (!firstErr.empty())
+        throw std::runtime_error(firstErr);
 }
 
 VkDescriptorSetLayout makeSetLayout(VkDevice dev, const std::vector<VkDescriptorType> &types)
@@ -265,6 +323,95 @@ static std::vector<uint8_t> makeBlueNoise64()
     return out;
 }
 
+void SatelliteSim::bakeCv2NoiseMode(VulkanContext &ctx, int mode)
+{
+    VkDevice dev = ctx.device;
+    constexpr int kBakes = 6;
+    if (mode < 0 || mode >= kBakes)
+        return;
+    VkImage *imgs[kBakes] = {&cv2ShapeImg, &cv2DetailImg, &cv2MesoImg, &cv2ShapeCapsImg, &cv2ShapeBillowImg,
+                             &cv2DetailBillowImg};
+    VmaAllocation *mems[kBakes] = {&cv2ShapeMem, &cv2DetailMem, &cv2MesoMem, &cv2ShapeCapsMem, &cv2ShapeBillowMem,
+                                    &cv2DetailBillowMem};
+    VkImageView *views[kBakes] = {&cv2ShapeView, &cv2DetailView, &cv2MesoView, &cv2ShapeCapsView, &cv2ShapeBillowView,
+                                  &cv2DetailBillowView};
+    if (*imgs[mode] != VK_NULL_HANDLE)
+        return;
+    ctx.createImage(kCv2NoiseRes, kCv2NoiseRes, VK_FORMAT_R8G8B8A8_UNORM,
+                    VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+                        VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                    *imgs[mode], *mems[mode], kCv2NoiseMips, kCv2NoiseRes);
+    *views[mode] = makeView(dev, *imgs[mode], VK_IMAGE_VIEW_TYPE_3D, VK_FORMAT_R8G8B8A8_UNORM, 0, kCv2NoiseMips, 1);
+
+    VkDescriptorSetLayout bl = makeSetLayout(dev, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE});
+    VkPushConstantRange pcr{VK_SHADER_STAGE_COMPUTE_BIT, 0, 8};
+    VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    pli.setLayoutCount = 1;
+    pli.pSetLayouts = &bl;
+    pli.pushConstantRangeCount = 1;
+    pli.pPushConstantRanges = &pcr;
+    VkPipelineLayout pl = VK_NULL_HANDLE;
+    vkCreatePipelineLayout(dev, &pli, nullptr, &pl);
+    VkPipeline pipe = makeComputePipeline(ctx, "shaders/cloud_v2_noise.comp.spv", pl);
+
+    VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1};
+    VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    pi.maxSets = 1;
+    pi.poolSizeCount = 1;
+    pi.pPoolSizes = &ps;
+    VkDescriptorPool pool = VK_NULL_HANDLE;
+    vkCreateDescriptorPool(dev, &pi, nullptr, &pool);
+    VkDescriptorSet set = VK_NULL_HANDLE;
+    VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    ai.descriptorPool = pool;
+    ai.descriptorSetCount = 1;
+    ai.pSetLayouts = &bl;
+    vkAllocateDescriptorSets(dev, &ai, &set);
+
+    VkImageView bakeView = makeView(dev, *imgs[mode], VK_IMAGE_VIEW_TYPE_3D, VK_FORMAT_R8G8B8A8_UNORM, 0, 1, 1);
+    VkDescriptorImageInfo ii{VK_NULL_HANDLE, bakeView, VK_IMAGE_LAYOUT_GENERAL};
+    VkWriteDescriptorSet w = imageWrite(set, 0, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &ii);
+    vkUpdateDescriptorSets(dev, 1, &w, 0, nullptr); // temporary single-use set
+
+    VkCommandBuffer cmd = ctx.beginOneTimeCommands();
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe);
+    ctx.imageBarrier(cmd, *imgs[mode], 0, VK_ACCESS_SHADER_WRITE_BIT,
+                     VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
+                     VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pl, 0, 1, &set, 0, nullptr);
+    int32_t pcv[2] = {mode, mode == 5 ? 17 + 31 : mode >= 3 ? 17 : 17 + mode * 31};
+    vkCmdPushConstants(cmd, pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, 8, pcv);
+    vkCmdDispatch(cmd, kCv2NoiseRes / 8, kCv2NoiseRes / 8, kCv2NoiseRes / 8);
+    genMips3D(cmd, *imgs[mode], kCv2NoiseRes, kCv2NoiseMips);
+    ctx.endOneTimeCommands(cmd);
+
+    vkDestroyImageView(dev, bakeView, nullptr);
+    vkDestroyPipeline(dev, pipe, nullptr);
+    vkDestroyPipelineLayout(dev, pl, nullptr);
+    vkDestroyDescriptorPool(dev, pool, nullptr);
+    vkDestroyDescriptorSetLayout(dev, bl, nullptr);
+}
+
+void SatelliteSim::ensureCv2ActiveNoiseVolumes(VulkanContext &ctx)
+{
+    bakeCv2NoiseMode(ctx, 2); // meso (always needed for volumetric clouds)
+    if (cv2ShapeCaps > 1.5f)
+    {
+        bakeCv2NoiseMode(ctx, 4); // billow shape
+        bakeCv2NoiseMode(ctx, 5); // billow detail
+    }
+    else if (cv2ShapeCaps > 0.5f)
+    {
+        bakeCv2NoiseMode(ctx, 3); // cap shape
+        bakeCv2NoiseMode(ctx, 1); // base detail
+    }
+    else
+    {
+        bakeCv2NoiseMode(ctx, 0); // cone shape
+        bakeCv2NoiseMode(ctx, 1); // base detail
+    }
+}
+
 void SatelliteSim::createCloudsV2(VulkanContext &ctx)
 {
     createStormBuffer(ctx);   // the storm objects' towers (SatelliteSimWeather.cpp): march set binding 26
@@ -289,79 +436,6 @@ void SatelliteSim::createCloudsV2(VulkanContext &ctx)
     createCloudMie(ctx);
     createCloudIceOptics(ctx);
 
-    // ── Noise bakes (cloud_v2_noise.comp, modes 0/1/2) ──
-    {
-        // 0 shape, 1 detail, 2 meso, 3 the shape with cap-profile lobes (2026-10-22: same seed as 0), 4 the shape with
-        // billow lobes (2026-11-04, same seed), 5 the detail with billow lobes (the detail's seed)
-        constexpr int kBakes = 6;
-        VkImage *imgs[kBakes] = {&cv2ShapeImg, &cv2DetailImg, &cv2MesoImg, &cv2ShapeCapsImg, &cv2ShapeBillowImg,
-                                 &cv2DetailBillowImg};
-        VkDeviceMemory *mems[kBakes] = {&cv2ShapeMem, &cv2DetailMem, &cv2MesoMem, &cv2ShapeCapsMem, &cv2ShapeBillowMem,
-                                        &cv2DetailBillowMem};
-        VkImageView *views[kBakes] = {&cv2ShapeView, &cv2DetailView, &cv2MesoView, &cv2ShapeCapsView, &cv2ShapeBillowView,
-                                      &cv2DetailBillowView};
-        for (int i = 0; i < kBakes; ++i)
-        {
-            ctx.createImage(kCv2NoiseRes, kCv2NoiseRes, VK_FORMAT_R8G8B8A8_UNORM,
-                            VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
-                                VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
-                            *imgs[i], *mems[i], kCv2NoiseMips, kCv2NoiseRes);
-            *views[i] = makeView(dev, *imgs[i], VK_IMAGE_VIEW_TYPE_3D, VK_FORMAT_R8G8B8A8_UNORM, 0, kCv2NoiseMips, 1);
-        }
-
-        VkDescriptorSetLayout bl = makeSetLayout(dev, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE});
-        VkPushConstantRange pcr{VK_SHADER_STAGE_COMPUTE_BIT, 0, 8};
-        VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-        pli.setLayoutCount = 1;
-        pli.pSetLayouts = &bl;
-        pli.pushConstantRangeCount = 1;
-        pli.pPushConstantRanges = &pcr;
-        VkPipelineLayout pl = VK_NULL_HANDLE;
-        vkCreatePipelineLayout(dev, &pli, nullptr, &pl);
-        VkPipeline pipe = makeComputePipeline(ctx, "shaders/cloud_v2_noise.comp.spv", pl);
-
-        VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, kBakes};
-        VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-        pi.maxSets = kBakes;
-        pi.poolSizeCount = 1;
-        pi.pPoolSizes = &ps;
-        VkDescriptorPool pool = VK_NULL_HANDLE;
-        vkCreateDescriptorPool(dev, &pi, nullptr, &pool);
-        VkDescriptorSet sets[kBakes];
-        VkDescriptorSetLayout lays[kBakes] = {bl, bl, bl, bl, bl, bl};
-        VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-        ai.descriptorPool = pool;
-        ai.descriptorSetCount = kBakes;
-        ai.pSetLayouts = lays;
-        vkAllocateDescriptorSets(dev, &ai, sets);
-
-        VkImageView bakeViews[kBakes] = {};   // mip 0 only: a storage view must name one level
-        VkCommandBuffer cmd = ctx.beginOneTimeCommands();
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe);
-        for (int i = 0; i < kBakes; ++i)
-        {
-            ctx.imageBarrier(cmd, *imgs[i], 0, VK_ACCESS_SHADER_WRITE_BIT,
-                             VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
-                             VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
-            bakeViews[i] = makeView(dev, *imgs[i], VK_IMAGE_VIEW_TYPE_3D, VK_FORMAT_R8G8B8A8_UNORM, 0, 1, 1);
-            VkDescriptorImageInfo ii{VK_NULL_HANDLE, bakeViews[i], VK_IMAGE_LAYOUT_GENERAL};
-            VkWriteDescriptorSet w = imageWrite(sets[i], 0, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &ii);
-            frameSafeUpdateDescriptorSets(dev, 1, &w, 0, nullptr);
-            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pl, 0, 1, &sets[i], 0, nullptr);
-            int32_t pcv[2] = {i, i == 5 ? 17 + 31 : i >= 3 ? 17 : 17 + i * 31};   // cap / billow shapes: the shape's seed; 5: the detail's
-            vkCmdPushConstants(cmd, pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, 8, pcv);
-            vkCmdDispatch(cmd, kCv2NoiseRes / 8, kCv2NoiseRes / 8, kCv2NoiseRes / 8);
-            genMips3D(cmd, *imgs[i], kCv2NoiseRes, kCv2NoiseMips);
-        }
-        ctx.endOneTimeCommands(cmd);
-        for (VkImageView v : bakeViews)
-            vkDestroyImageView(dev, v, nullptr);
-        vkDestroyPipeline(dev, pipe, nullptr);
-        vkDestroyPipelineLayout(dev, pl, nullptr);
-        vkDestroyDescriptorPool(dev, pool, nullptr);
-        vkDestroyDescriptorSetLayout(dev, bl, nullptr);
-    }
-
     // ── Weather cube (cloud_v2_weather.comp, one dispatch per mip) ──
     {
         VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
@@ -375,15 +449,7 @@ void SatelliteSim::createCloudsV2(VulkanContext &ctx)
         ci.tiling = VK_IMAGE_TILING_OPTIMAL;
         ci.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
         ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-        if (vkCreateImage(dev, &ci, nullptr, &cv2WeatherImg) != VK_SUCCESS)
-            throw std::runtime_error("clouds v2: weather cube vkCreateImage failed");
-        VkMemoryRequirements req;
-        vkGetImageMemoryRequirements(dev, cv2WeatherImg, &req);
-        VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-        mai.allocationSize = req.size;
-        mai.memoryTypeIndex = ctx.findMemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-        vkAllocateMemory(dev, &mai, nullptr, &cv2WeatherMem);
-        vkBindImageMemory(dev, cv2WeatherImg, cv2WeatherMem, 0);
+        ctx.createImageEx(ci, cv2WeatherImg, cv2WeatherMem);
         cv2WeatherView = makeView(dev, cv2WeatherImg, VK_IMAGE_VIEW_TYPE_CUBE, VK_FORMAT_R8G8B8A8_UNORM,
                                   0, kCv2WeatherMips, 6);
 
@@ -535,7 +601,7 @@ void SatelliteSim::createCloudsV2(VulkanContext &ctx)
         Log::line(std::string("clouds v2: flash buffer in ") + where);
         if (mappable)
         {
-            vkMapMemory(dev, cv2FlashMem, 0, kCv2FlashBufBytes, 0, &cv2FlashRealMapped);
+            vmaMapMem(dev, cv2FlashMem, 0, kCv2FlashBufBytes, 0, &cv2FlashRealMapped);
             std::memset(cv2FlashRealMapped, 0, kCv2FlashBufBytes);
         }
         else
@@ -569,9 +635,9 @@ void SatelliteSim::createCloudsV2(VulkanContext &ctx)
                          VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
                          cv2BlueNoiseBuf, cv2BlueNoiseMem);
         void *m = nullptr;
-        vkMapMemory(dev, cv2BlueNoiseMem, 0, bn.size(), 0, &m);
+        vmaMapMem(dev, cv2BlueNoiseMem, 0, bn.size(), 0, &m);
         std::memcpy(m, bn.data(), bn.size());
-        vkUnmapMemory(dev, cv2BlueNoiseMem);
+        vmaUnmapMem(dev, cv2BlueNoiseMem);
     }
     {
         VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
@@ -586,15 +652,7 @@ void SatelliteSim::createCloudsV2(VulkanContext &ctx)
         ci.tiling = VK_IMAGE_TILING_OPTIMAL;
         ci.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
         ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-        if (vkCreateImage(dev, &ci, nullptr, &cv2SunLutImg) != VK_SUCCESS)
-            throw std::runtime_error("clouds v2: sun table vkCreateImage failed");
-        VkMemoryRequirements req;
-        vkGetImageMemoryRequirements(dev, cv2SunLutImg, &req);
-        VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-        mai.allocationSize = req.size;
-        mai.memoryTypeIndex = ctx.findMemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-        vkAllocateMemory(dev, &mai, nullptr, &cv2SunLutMem);
-        vkBindImageMemory(dev, cv2SunLutImg, cv2SunLutMem, 0);
+        ctx.createImageEx(ci, cv2SunLutImg, cv2SunLutMem);
         cv2SunLutView = makeView(dev, cv2SunLutImg, VK_IMAGE_VIEW_TYPE_2D_ARRAY, VK_FORMAT_R16G16B16A16_SFLOAT, 0, 1, 5);
         // GENERAL for good (written by the bake, sampled by the march); cleared, and baked on the first frame
         // the clouds are recorded (cv2SunLutKey).
@@ -618,44 +676,35 @@ void SatelliteSim::createCloudsV2(VulkanContext &ctx)
         ctx.endOneTimeCommands(cmd);
     }
 
-    // ── The beam light volume (2026-11-24, cloud_v2_beamvol.comp): rgba16f, two planes side by side (light | per-beam
-    // phase + the density bake), 2 x 128 x 128 x (64 x 4 sites), GENERAL for good, cleared to 0; the beams' ray maps (512
-    // beams x 400 rays x 32 uints). (Round 2 folded the r32f density image into plane 1: the march set's layout had 9
-    // storage images, past MoltenVK's 8.) ──
+    // ── Lazy beam light volume placeholders (1x1x2 3D image + 64B buffer; depth=2 forces VK_IMAGE_TYPE_3D in
+    // createImage; real 96 MB volumes + 5 pipelines are created on demand in ensureCv2BeamVol when cv2BvSites > 0) ──
     {
-        const uint32_t nz = (uint32_t)(kBvNZ * kBvSites);
-        ctx.createImage(2 * kBvNX, kBvNY, VK_FORMAT_R16G16B16A16_SFLOAT,
+        ctx.createImage(1, 1, VK_FORMAT_R16G16B16A16_SFLOAT,
                         VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
-                        cv2BvLightImg, cv2BvLightMem, 1, nz);
-        cv2BvLightView = makeView(dev, cv2BvLightImg, VK_IMAGE_VIEW_TYPE_3D, VK_FORMAT_R16G16B16A16_SFLOAT, 0, 1, 1);
-        ctx.createImage(kBvShX, kBvShY, VK_FORMAT_R16G16B16A16_SFLOAT,
-                        VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
-                        cv2BvShaftImg, cv2BvShaftMem, 1, kBvShZ);
-        cv2BvShaftView = makeView(dev, cv2BvShaftImg, VK_IMAGE_VIEW_TYPE_3D, VK_FORMAT_R16G16B16A16_SFLOAT, 0, 1, 1);
-        ctx.createBuffer((VkDeviceSize)kBvMaxBeams * kBvRays * kBvRays * (kBvNZ / 2) * 4,
-                         VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, cv2BvMapBuf, cv2BvMapMem);
+                        cv2BvDummyImg, cv2BvDummyMem, 1, 2);
+        cv2BvDummyView = makeView(dev, cv2BvDummyImg, VK_IMAGE_VIEW_TYPE_3D, VK_FORMAT_R16G16B16A16_SFLOAT, 0, 1, 1);
+        ctx.createBuffer(64, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                         VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, cv2BvDummyBuf, cv2BvDummyBufMem);
         VkCommandBuffer cmd = ctx.beginOneTimeCommands();
-        const VkImage bvImgs[2] = {cv2BvLightImg, cv2BvShaftImg};
-        for (VkImage im : bvImgs)
-        {
-            VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
-            b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-            b.newLayout = VK_IMAGE_LAYOUT_GENERAL;
-            b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            b.image = im;
-            b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-            b.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr,
-                                 0, nullptr, 1, &b);
-            VkClearColorValue zero{};
-            vkCmdClearColorImage(cmd, im, VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &b.subresourceRange);
-            b.oldLayout = b.newLayout = VK_IMAGE_LAYOUT_GENERAL;
-            b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-            b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
-            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr,
-                                 0, nullptr, 1, &b);
-        }
+        VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+        b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        b.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+        b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        b.image = cv2BvDummyImg;
+        b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        b.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr,
+                             0, nullptr, 1, &b);
+        VkClearColorValue zero{};
+        vkCmdClearColorImage(cmd, cv2BvDummyImg, VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &b.subresourceRange);
+        vkCmdFillBuffer(cmd, cv2BvDummyBuf, 0, VK_WHOLE_SIZE, 0);
+        b.oldLayout = b.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+        b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr,
+                             0, nullptr, 1, &b);
         ctx.endOneTimeCommands(cmd);
+        cv2BvAllocated = false;
     }
 
     // ── Pass layouts, sets, pipelines ──
@@ -685,21 +734,24 @@ void SatelliteSim::createCloudsV2(VulkanContext &ctx)
     // 11 the scene depth (the march's binding 6: where terrain bounds what a pixel can show, issue_20261115_133245)
     cv2ResolveDescLayout = makeSetLayout(dev, {UBO, TEX, TEX, TEX, IMG, IMG, TEX, TEX, SSBO, IMG, TEX, TEX});
     {
-        VkDescriptorPoolSize ps[4] = {{UBO, 3}, {TEX, 23}, {SSBO, 10}, {IMG, 12}};
+        // Two sets each for march and resolve (parity 0 / 1 ping-pong: zero per-frame history copies).
+        VkDescriptorPoolSize ps[4] = {{UBO, 6}, {TEX, 46}, {SSBO, 20}, {IMG, 24}};
         VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-        pi.maxSets = 2;
+        pi.maxSets = 4;
         pi.poolSizeCount = 4;
         pi.pPoolSizes = ps;
         vkCreateDescriptorPool(dev, &pi, nullptr, &cv2DescPool);
-        VkDescriptorSetLayout lays[2] = {cv2MarchDescLayout, cv2ResolveDescLayout};
-        VkDescriptorSet sets[2];
+        VkDescriptorSetLayout lays[4] = {cv2MarchDescLayout, cv2MarchDescLayout, cv2ResolveDescLayout, cv2ResolveDescLayout};
+        VkDescriptorSet sets[4];
         VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
         ai.descriptorPool = cv2DescPool;
-        ai.descriptorSetCount = 2;
+        ai.descriptorSetCount = 4;
         ai.pSetLayouts = lays;
         vkAllocateDescriptorSets(dev, &ai, sets);
         cv2MarchDescSet = sets[0];
-        cv2ResolveDescSet = sets[1];
+        cv2MarchDescSetAlt = sets[1];
+        cv2ResolveDescSet = sets[2];
+        cv2ResolveDescSetAlt = sets[3];
     }
     VkPushConstantRange pcr{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(CloudMarchPC)};
     for (int i = 0; i < 2; ++i)
@@ -711,23 +763,7 @@ void SatelliteSim::createCloudsV2(VulkanContext &ctx)
         pli.pPushConstantRanges = &pcr;
         vkCreatePipelineLayout(dev, &pli, nullptr, i == 0 ? &cv2MarchPipeLayout : &cv2ResolvePipeLayout);
     }
-    gCv2StormSpec = cv2StormUnified > 0.5f ? 1u : 0u;
-    cv2StormSpecBuilt = gCv2StormSpec;
-    cv2MarchPipeline = makeComputePipeline(ctx, "shaders/cloud_v2_march.comp.spv", cv2MarchPipeLayout, cv2MarchWg);
-    {
-        const uint32_t specB[3] = {cv2MarchWg[0], cv2MarchWg[1], 1u};
-        cv2MarchPassBPipeline = makeComputePipeline(ctx, "shaders/cloud_v2_march.comp.spv", cv2MarchPipeLayout, specB, 3);
-        const uint32_t specN[4] = {cv2MarchWg[0], cv2MarchWg[1], 0u, 0u}, specNB[4] = {cv2MarchWg[0], cv2MarchWg[1], 1u, 0u};
-        cv2MarchNoDustPipeline = makeComputePipeline(ctx, "shaders/cloud_v2_march.comp.spv", cv2MarchPipeLayout, specN, 4);
-        cv2MarchPassBNoDustPipeline = makeComputePipeline(ctx, "shaders/cloud_v2_march.comp.spv", cv2MarchPipeLayout, specNB, 4);
-    }
-    cv2TilesPipeline = makeComputePipeline(ctx, "shaders/cloud_v2_tiles.comp.spv", cv2MarchPipeLayout);
-    makeSmoothTilePipelines(ctx, "shaders/cloud_v2_march.comp.spv");
-    cv2ResolvePipeline = makeComputePipeline(ctx, "shaders/cloud_v2_resolve.comp.spv", cv2ResolvePipeLayout);
-    cv2LightningPipeline = makeComputePipeline(ctx, "shaders/cloud_v2_lightning.comp.spv", cv2MarchPipeLayout);
-    cv2SunLutPipeline = makeComputePipeline(ctx, "shaders/cloud_v2_sunlut.comp.spv", cv2MarchPipeLayout);
-    cv2FroxPipeline = makeComputePipeline(ctx, "shaders/cloud_v2_froxel.comp.spv", cv2MarchPipeLayout);
-    {   // The aerial-perspective volume: the march set + set 1 (the volume), the march's push constants.
+    {   // The aerial-perspective volume layout (pipeline built with full volumetric clouds below).
         skyApSetLayout = makeSetLayout(dev, {SSBO});
         VkDescriptorSetLayout lays[2] = {cv2MarchDescLayout, skyApSetLayout};
         VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
@@ -736,34 +772,31 @@ void SatelliteSim::createCloudsV2(VulkanContext &ctx)
         pli.pushConstantRangeCount = 1;
         pli.pPushConstantRanges = &pcr;
         vkCreatePipelineLayout(dev, &pli, nullptr, &skyApPipeLayout);
-        skyApPipeline = makeComputePipeline(ctx, "shaders/sky_ap.comp.spv", skyApPipeLayout);
     }
-    cv2TshPipeline = makeComputePipeline(ctx, "shaders/cloud_v2_terrsun.comp.spv", cv2MarchPipeLayout);
-    for (uint32_t m = 0; m < 5; ++m)
-    {
-        const uint32_t spec[3] = {0u, 0u, m};
-        cv2BvPipelines[m] = makeComputePipeline(ctx, "shaders/cloud_v2_beamvol.comp.spv", cv2MarchPipeLayout, spec, 3);
-    }
-    cv2FarPipeline = makeComputePipeline(ctx, "shaders/cloud_v2_far.comp.spv", cv2MarchPipeLayout);
-    cv2SeaReflPipeline = makeComputePipeline(ctx, "shaders/cloud_v2_searefl.comp.spv", cv2MarchPipeLayout);
-    {   // its coarse mips (specialization constant 2 = 1: levels 4-6 from level 3, a second tiny dispatch)
-        const uint32_t specM[3] = {0u, 0u, 1u};
-        cv2SeaReflMipPipeline = makeComputePipeline(ctx, "shaders/cloud_v2_searefl.comp.spv", cv2MarchPipeLayout, specM, 3);
-    }
-    {   // The clipmap's two passes: specialization constant 2 = 0 check, 1 bake.
-        const uint32_t spec0[3] = {0u, 0u, 0u}, spec1[3] = {0u, 0u, 1u};
-        cv2CdcPipeline = makeComputePipeline(ctx, "shaders/cloud_v2_cdc.comp.spv", cv2MarchPipeLayout, spec0, 3);
-        cv2CdcBakePipeline = makeComputePipeline(ctx, "shaders/cloud_v2_cdc.comp.spv", cv2MarchPipeLayout, spec1, 3);
-    }
+    gCv2StormSpec = cv2StormUnified > 0.5f ? 1u : 0u;
+    cv2StormSpecBuilt = gCv2StormSpec;
+    // Always build Sun LUT pipeline (small, needed by Planetarium's SKY_LITE twilight).
+    cv2SunLutPipeline = makeComputePipeline(ctx, "shaders/cloud_v2_sunlut.comp.spv", cv2MarchPipeLayout);
 
-    // Static descriptors of the march set (the screen-sized ones are written by the targets).
+    cv2FullDeferred = fullSkyDeferred;
+    if (!cv2FullDeferred)
+        initCloudsV2FullResources(ctx);
+    else
+        Log::line("clouds v2: light tier — volumetric cloud pipelines and 3D noise bakes deferred");
+
+    // Static descriptors of both march sets and both resolve sets (screen-sized ones written by createCloudsV2Targets).
     {
         VkDescriptorBufferInfo cpInfo{cloudParamsBuf, 0, sizeof(GpuCloudParams)};
         VkDescriptorBufferInfo v2Info{cv2ParamsBuf, 0, sizeof(GpuCloudV2Params)};
         VkDescriptorImageInfo weather{cv2RepeatSampler, cv2WeatherView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-        VkDescriptorImageInfo shape{cv2RepeatSampler, cv2ShapeActiveView(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-        VkDescriptorImageInfo detail{cv2RepeatSampler, cv2DetailActiveView(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-        VkDescriptorImageInfo meso{cv2RepeatSampler, cv2MesoView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        VkImageView shV = cv2ShapeActiveView();
+        VkImageView dtV = cv2DetailActiveView();
+        VkDescriptorImageInfo shape{cv2RepeatSampler, shV,
+                                    shV == cv2BvDummyView ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        VkDescriptorImageInfo detail{cv2RepeatSampler, dtV,
+                                     dtV == cv2BvDummyView ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        VkDescriptorImageInfo meso{cv2RepeatSampler, cv2MesoView ? cv2MesoView : cv2BvDummyView,
+                                   cv2MesoView ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL};
         VkDescriptorImageInfo morph{cv2RepeatSampler, cv2MorphView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
         VkDescriptorImageInfo night{earthNightSampler ? earthNightSampler : noiseSampler,
                                     earthNightView ? earthNightView : noiseTexView,
@@ -781,84 +814,257 @@ void SatelliteSim::createCloudsV2(VulkanContext &ctx)
         VkDescriptorImageInfo lvIn{cv2ClampSampler, cv2SunLutView, VK_IMAGE_LAYOUT_GENERAL};
         VkDescriptorImageInfo elevI{earthElevSampler ? earthElevSampler : noiseSampler,
                                     earthElevView ? earthElevView : noiseTexView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-        VkDescriptorImageInfo bvLW{VK_NULL_HANDLE, cv2BvLightView, VK_IMAGE_LAYOUT_GENERAL};
-        VkDescriptorImageInfo bvLR{cv2ClampSampler, cv2BvLightView, VK_IMAGE_LAYOUT_GENERAL};
-        VkDescriptorBufferInfo bvMap{cv2BvMapBuf, 0, VK_WHOLE_SIZE};
-        VkDescriptorImageInfo bvSW{VK_NULL_HANDLE, cv2BvShaftView, VK_IMAGE_LAYOUT_GENERAL};
-        VkDescriptorImageInfo bvSR{cv2ClampSampler, cv2BvShaftView, VK_IMAGE_LAYOUT_GENERAL};
-        VkWriteDescriptorSet w[] = {
-            imageWrite(cv2MarchDescSet, 32, IMG, &bvSW),
-            imageWrite(cv2MarchDescSet, 33, TEX, &bvSR),
-            imageWrite(cv2MarchDescSet, 29, IMG, &bvLW),
-            imageWrite(cv2MarchDescSet, 30, TEX, &bvLR),
-            bufferWrite(cv2MarchDescSet, 31, SSBO, &bvMap),
-            imageWrite(cv2MarchDescSet, 25, TEX, &elevI),
-            bufferWrite(cv2MarchDescSet, 15, SSBO, &blueNoise),
-            bufferWrite(cv2MarchDescSet, 19, SSBO, &tiles),
-            bufferWrite(cv2MarchDescSet, 23, SSBO, &cdc),
-            bufferWrite(cv2MarchDescSet, 26, SSBO, &storms),
-            imageWrite(cv2MarchDescSet, 24, TEX, &mieI),
-            imageWrite(cv2MarchDescSet, 28, TEX, &iceI),
-            bufferWrite(cv2ResolveDescSet, 8, SSBO, &tiles),
-            imageWrite(cv2MarchDescSet, 13, IMG, &lvOut),
-            imageWrite(cv2MarchDescSet, 14, TEX, &lvIn),
-            bufferWrite(cv2MarchDescSet, 0, UBO, &cpInfo),
-            bufferWrite(cv2MarchDescSet, 1, UBO, &v2Info),
-            imageWrite(cv2MarchDescSet, 2, TEX, &weather),
-            imageWrite(cv2MarchDescSet, 3, TEX, &shape),
-            imageWrite(cv2MarchDescSet, 4, TEX, &detail),
-            imageWrite(cv2MarchDescSet, 5, TEX, &meso),
-            imageWrite(cv2MarchDescSet, 20, TEX, &morph),
-            imageWrite(cv2MarchDescSet, 7, TEX, &night),
-            bufferWrite(cv2MarchDescSet, 8, SSBO, &terr),
-            bufferWrite(cv2MarchDescSet, 9, SSBO, &beams),
-            bufferWrite(cv2MarchDescSet, 12, SSBO, &flashes),
-            bufferWrite(cv2ResolveDescSet, 0, UBO, &v2Info)};
-        frameSafeUpdateDescriptorSets(dev, (uint32_t)(sizeof(w) / sizeof(w[0])), w, 0, nullptr);
+        VkDescriptorImageInfo bvLW{VK_NULL_HANDLE, cv2BvDummyView, VK_IMAGE_LAYOUT_GENERAL};
+        VkDescriptorImageInfo bvLR{cv2ClampSampler, cv2BvDummyView, VK_IMAGE_LAYOUT_GENERAL};
+        VkDescriptorBufferInfo bvMap{cv2BvDummyBuf, 0, VK_WHOLE_SIZE};
+        VkDescriptorImageInfo bvSW{VK_NULL_HANDLE, cv2BvDummyView, VK_IMAGE_LAYOUT_GENERAL};
+        VkDescriptorImageInfo bvSR{cv2ClampSampler, cv2BvDummyView, VK_IMAGE_LAYOUT_GENERAL};
+        std::vector<VkWriteDescriptorSet> w;
+        w.reserve(56);
+        for (VkDescriptorSet ms : {cv2MarchDescSet, cv2MarchDescSetAlt})
+        {
+            w.push_back(imageWrite(ms, 32, IMG, &bvSW));
+            w.push_back(imageWrite(ms, 33, TEX, &bvSR));
+            w.push_back(imageWrite(ms, 29, IMG, &bvLW));
+            w.push_back(imageWrite(ms, 30, TEX, &bvLR));
+            w.push_back(bufferWrite(ms, 31, SSBO, &bvMap));
+            w.push_back(imageWrite(ms, 25, TEX, &elevI));
+            w.push_back(bufferWrite(ms, 15, SSBO, &blueNoise));
+            w.push_back(bufferWrite(ms, 19, SSBO, &tiles));
+            w.push_back(bufferWrite(ms, 23, SSBO, &cdc));
+            w.push_back(bufferWrite(ms, 26, SSBO, &storms));
+            w.push_back(imageWrite(ms, 24, TEX, &mieI));
+            w.push_back(imageWrite(ms, 28, TEX, &iceI));
+            w.push_back(imageWrite(ms, 13, IMG, &lvOut));
+            w.push_back(imageWrite(ms, 14, TEX, &lvIn));
+            w.push_back(bufferWrite(ms, 0, UBO, &cpInfo));
+            w.push_back(bufferWrite(ms, 1, UBO, &v2Info));
+            w.push_back(imageWrite(ms, 2, TEX, &weather));
+            w.push_back(imageWrite(ms, 3, TEX, &shape));
+            w.push_back(imageWrite(ms, 4, TEX, &detail));
+            w.push_back(imageWrite(ms, 5, TEX, &meso));
+            w.push_back(imageWrite(ms, 20, TEX, &morph));
+            w.push_back(imageWrite(ms, 7, TEX, &night));
+            w.push_back(bufferWrite(ms, 8, SSBO, &terr));
+            w.push_back(bufferWrite(ms, 9, SSBO, &beams));
+            w.push_back(bufferWrite(ms, 12, SSBO, &flashes));
+        }
+        for (VkDescriptorSet rs : {cv2ResolveDescSet, cv2ResolveDescSetAlt})
+        {
+            w.push_back(bufferWrite(rs, 8, SSBO, &tiles));
+            w.push_back(bufferWrite(rs, 0, UBO, &v2Info));
+        }
+        frameSafeUpdateDescriptorSets(dev, (uint32_t)w.size(), w.data(), 0, nullptr);
     }
+    cv2ShapeCapsUsed = cv2FullDeferred ? -1.0f : cv2ShapeCaps;
 
     createCloudsV2Targets(ctx);
     Log::line("clouds v2: resources ready");
+}
+
+void SatelliteSim::initCloudsV2FullResources(VulkanContext &ctx)
+{
+    const auto t0 = std::chrono::steady_clock::now();
+    // Only bake the 3 active 128^3 volumes (meso + active shape + active detail); other lobe variants bake lazily on change.
+    ensureCv2ActiveNoiseVolumes(ctx);
+    // Compile volumetric pipelines in parallel across CPU threads.
+    // Dust-enabled march variants (cv2MarchPipeline/PassB/PassF) and beam-volume pipelines (cv2BvPipelines[0..4])
+    // are deferred until dustGpuOn / cv2BvSites > 0 respectively.
+    std::vector<ComputePipeJob> jobs;
+    auto addJ = [&](VkPipeline *out, const char *spv, VkPipelineLayout layout,
+                    uint32_t s0 = 0, uint32_t s1 = 0, uint32_t s2 = 0, uint32_t s3 = 0, uint32_t nSpec = 0)
+    {
+        ComputePipeJob j;
+        j.out = out;
+        j.spv = spv;
+        j.layout = layout;
+        j.spec[0] = s0; j.spec[1] = s1; j.spec[2] = s2; j.spec[3] = s3;
+        j.nSpec = nSpec;
+        jobs.push_back(j);
+    };
+    addJ(&cv2MarchNoDustPipeline, "shaders/cloud_v2_march.comp.spv", cv2MarchPipeLayout, cv2MarchWg[0], cv2MarchWg[1], 0u, 0u, 4);
+    addJ(&cv2MarchPassBNoDustPipeline, "shaders/cloud_v2_march.comp.spv", cv2MarchPipeLayout, cv2MarchWg[0], cv2MarchWg[1], 1u, 0u, 4);
+    addJ(&cv2MarchPassFNoDustPipeline, "shaders/cloud_v2_march.comp.spv", cv2MarchPipeLayout, cv2MarchWg[0], cv2MarchWg[1], 2u, 0u, 4);
+    addJ(&cv2TilesPipeline, "shaders/cloud_v2_tiles.comp.spv", cv2MarchPipeLayout);
+    addJ(&cv2TilesSmoothPipeline, "shaders/cloud_v2_tiles.comp.spv", cv2MarchPipeLayout, 1u, 0u, 0u, 0u, 1);
+    addJ(&cv2TilesFillPipeline, "shaders/cloud_v2_tiles.comp.spv", cv2MarchPipeLayout, 2u, 0u, 0u, 0u, 1);
+    addJ(&cv2ResolvePipeline, "shaders/cloud_v2_resolve.comp.spv", cv2ResolvePipeLayout);
+    addJ(&cv2LightningPipeline, "shaders/cloud_v2_lightning.comp.spv", cv2MarchPipeLayout);
+    addJ(&cv2FroxPipeline, "shaders/cloud_v2_froxel.comp.spv", cv2MarchPipeLayout);
+    addJ(&skyApPipeline, "shaders/sky_ap.comp.spv", skyApPipeLayout);
+    addJ(&cv2TshPipeline, "shaders/cloud_v2_terrsun.comp.spv", cv2MarchPipeLayout);
+    addJ(&cv2FarPipeline, "shaders/cloud_v2_far.comp.spv", cv2MarchPipeLayout);
+    addJ(&cv2SeaReflPipeline, "shaders/cloud_v2_searefl.comp.spv", cv2MarchPipeLayout);
+    addJ(&cv2SeaReflMipPipeline, "shaders/cloud_v2_searefl.comp.spv", cv2MarchPipeLayout, 0u, 0u, 1u, 0u, 3);
+    addJ(&cv2CdcPipeline, "shaders/cloud_v2_cdc.comp.spv", cv2MarchPipeLayout, 0u, 0u, 0u, 0u, 3);
+    addJ(&cv2CdcBakePipeline, "shaders/cloud_v2_cdc.comp.spv", cv2MarchPipeLayout, 0u, 0u, 1u, 0u, 3);
+    makeComputePipelinesBatch(ctx, jobs);
+    char msg[128];
+    snprintf(msg, sizeof(msg), "clouds v2: %zu volumetric pipelines + 3 noise volumes ready in %.0f ms",
+             jobs.size(), std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+    Log::line(msg);
+}
+
+void SatelliteSim::ensureCloudsV2Full(VulkanContext &ctx)
+{
+    if (!cv2FullDeferred || cloudsV2Off())
+        return;
+    cv2FullDeferred = false;
+    ctx.drainFrames();
+    initCloudsV2FullResources(ctx);
+    VkDescriptorImageInfo shape{cv2RepeatSampler, cv2ShapeActiveView(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    VkDescriptorImageInfo detail{cv2RepeatSampler, cv2DetailActiveView(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    VkDescriptorImageInfo meso{cv2RepeatSampler, cv2MesoView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    VkWriteDescriptorSet w[6] = {
+        imageWrite(cv2MarchDescSet, 3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &shape),
+        imageWrite(cv2MarchDescSet, 4, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &detail),
+        imageWrite(cv2MarchDescSet, 5, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &meso),
+        imageWrite(cv2MarchDescSetAlt, 3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &shape),
+        imageWrite(cv2MarchDescSetAlt, 4, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &detail),
+        imageWrite(cv2MarchDescSetAlt, 5, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &meso)};
+    frameSafeUpdateDescriptorSets(ctx.device, 6, w, 0, nullptr);
+    cv2ShapeCapsUsed = cv2ShapeCaps;
+    destroyCloudsV2Targets(ctx.device);
+    createCloudsV2Targets(ctx);
+    writeCloudsV2ConsumerDescriptors(ctx);
+    destroyCloudCombineTargets(ctx.device);
+    createCloudCombineTargets(ctx);
+    writeNlcDescriptors(ctx);
+    writePlumeBrickDescriptors(ctx);
+}
+
+void SatelliteSim::ensureCv2BeamVol(VulkanContext &ctx)
+{
+    if (cv2BvAllocated)
+        return;
+    VkDevice dev = ctx.device;
+    const auto t0 = std::chrono::steady_clock::now();
+    const uint32_t nz = (uint32_t)(kBvNZ * kBvSites);
+    ctx.createImage(2 * kBvNX, kBvNY, VK_FORMAT_R16G16B16A16_SFLOAT,
+                    VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                    cv2BvLightImg, cv2BvLightMem, 1, nz);
+    cv2BvLightView = makeView(dev, cv2BvLightImg, VK_IMAGE_VIEW_TYPE_3D, VK_FORMAT_R16G16B16A16_SFLOAT, 0, 1, 1);
+    ctx.createImage(kBvShX, kBvShY, VK_FORMAT_R16G16B16A16_SFLOAT,
+                    VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                    cv2BvShaftImg, cv2BvShaftMem, 1, kBvShZ);
+    cv2BvShaftView = makeView(dev, cv2BvShaftImg, VK_IMAGE_VIEW_TYPE_3D, VK_FORMAT_R16G16B16A16_SFLOAT, 0, 1, 1);
+    ctx.createBuffer((VkDeviceSize)kBvMaxBeams * kBvRays * kBvRays * (kBvNZ / 2) * 4,
+                     VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, cv2BvMapBuf, cv2BvMapMem);
+    VkCommandBuffer cmd = ctx.beginOneTimeCommands();
+    const VkImage bvImgs[2] = {cv2BvLightImg, cv2BvShaftImg};
+    for (VkImage im : bvImgs)
+    {
+        VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+        b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        b.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+        b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        b.image = im;
+        b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        b.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr,
+                             0, nullptr, 1, &b);
+        VkClearColorValue zero{};
+        vkCmdClearColorImage(cmd, im, VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &b.subresourceRange);
+        b.oldLayout = b.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+        b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr,
+                             0, nullptr, 1, &b);
+    }
+    ctx.endOneTimeCommands(cmd);
+
+    std::vector<ComputePipeJob> jobs(5);
+    for (uint32_t m = 0; m < 5; ++m)
+    {
+        jobs[m].out = &cv2BvPipelines[m];
+        jobs[m].spv = "shaders/cloud_v2_beamvol.comp.spv";
+        jobs[m].layout = cv2MarchPipeLayout;
+        jobs[m].spec[2] = m;
+        jobs[m].nSpec = 3;
+    }
+    makeComputePipelinesBatch(ctx, jobs);
+
+    VkDescriptorImageInfo bvLW{VK_NULL_HANDLE, cv2BvLightView, VK_IMAGE_LAYOUT_GENERAL};
+    VkDescriptorImageInfo bvLR{cv2ClampSampler, cv2BvLightView, VK_IMAGE_LAYOUT_GENERAL};
+    VkDescriptorBufferInfo bvMap{cv2BvMapBuf, 0, VK_WHOLE_SIZE};
+    VkDescriptorImageInfo bvSW{VK_NULL_HANDLE, cv2BvShaftView, VK_IMAGE_LAYOUT_GENERAL};
+    VkDescriptorImageInfo bvSR{cv2ClampSampler, cv2BvShaftView, VK_IMAGE_LAYOUT_GENERAL};
+    const VkDescriptorType TEX = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                           SSBO = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, IMG = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+    std::vector<VkWriteDescriptorSet> w;
+    for (VkDescriptorSet ms : {cv2MarchDescSet, cv2MarchDescSetAlt})
+    {
+        w.push_back(imageWrite(ms, 29, IMG, &bvLW));
+        w.push_back(imageWrite(ms, 30, TEX, &bvLR));
+        w.push_back(bufferWrite(ms, 31, SSBO, &bvMap));
+        w.push_back(imageWrite(ms, 32, IMG, &bvSW));
+        w.push_back(imageWrite(ms, 33, TEX, &bvSR));
+    }
+    frameSafeUpdateDescriptorSets(dev, (uint32_t)w.size(), w.data(), 0, nullptr);
+    cv2BvAllocated = true;
+    char msg[128];
+    snprintf(msg, sizeof(msg), "clouds v2: beam light volumes allocated on demand (96 MB, 5 pipelines, %.0f ms)",
+             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+    Log::line(msg);
+}
+
+void SatelliteSim::ensureCv2DustPipelines(VulkanContext &ctx)
+{
+    if (cv2MarchPipeline && cv2MarchPassBPipeline && cv2MarchPassFPipeline)
+        return;
+    const char *ms = cv2LastSpv[0].empty() ? "shaders/cloud_v2_march.comp.spv" : cv2LastSpv[0].c_str();
+    std::vector<ComputePipeJob> jobs;
+    auto addJ = [&](VkPipeline *out, uint32_t s2, uint32_t nSpec)
+    {
+        if (*out) return;
+        ComputePipeJob j;
+        j.out = out; j.spv = ms; j.layout = cv2MarchPipeLayout;
+        j.spec[0] = cv2MarchWg[0]; j.spec[1] = cv2MarchWg[1]; j.spec[2] = s2;
+        j.nSpec = nSpec;
+        jobs.push_back(j);
+    };
+    addJ(&cv2MarchPipeline, 0u, 2);
+    addJ(&cv2MarchPassBPipeline, 1u, 3);
+    addJ(&cv2MarchPassFPipeline, 2u, 3);
+    makeComputePipelinesBatch(ctx, jobs);
 }
 
 // ─── Swapchain-sized targets ──────────────────────────────────────────────────────────────────────
 void SatelliteSim::createCloudsV2Targets(VulkanContext &ctx)
 {
     VkDevice dev = ctx.device;
-    const VkExtent2D halfE = computeCloudExtent(ctx);   // the cloud grid (S9: full res with "Full-resolution clouds")
+    const VkExtent2D halfE = cv2FullDeferred ? VkExtent2D{1u, 1u} : computeCloudExtent(ctx);   // 1x1 placeholder on light tiers
     cv2HalfW = halfE.width;
     cv2HalfH = halfE.height;
     cv2QuarterW = (cv2HalfW + 1) / 2;
     cv2QuarterH = (cv2HalfH + 1) / 2;
+    const uint32_t farW = cv2FullDeferred ? 1u : ctx.swapExtent.width;
+    const uint32_t farH = cv2FullDeferred ? 1u : ctx.swapExtent.height;
 
     auto make = [&](uint32_t w, uint32_t h, VkFormat fmt, VkImageUsageFlags extra,
-                    VkImage &img, VkDeviceMemory &mem, VkImageView &view)
+                    VkImage &img, VmaAllocation &mem, VkImageView &view)
     {
         ctx.createImage(w, h, fmt, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | extra, img, mem);
         view = makeView(dev, img, VK_IMAGE_VIEW_TYPE_2D, fmt, 0, 1, 1);
     };
-    // The march's own targets are half-res sized: a sparse frame fills only their quarter-size
-    // top-left region, a full-rate frame (from altitude, see fillCloudsV2Params) all of it.
     make(cv2HalfW, cv2HalfH, VK_FORMAT_R16G16B16A16_SFLOAT, 0, cv2NewImg, cv2NewMem, cv2NewView);
     make(cv2HalfW, cv2HalfH, VK_FORMAT_R32G32_SFLOAT, 0, cv2NewDepthImg, cv2NewDepthMem, cv2NewDepthView);
     make(cv2HalfW, cv2HalfH, VK_FORMAT_R16G16B16A16_SFLOAT,
-         VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, // copied from; cleared at creation
+         VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
          cv2ResolvedImg, cv2ResolvedMem, cv2ResolvedView);
     make(cv2HalfW, cv2HalfH, VK_FORMAT_R32G32_SFLOAT, VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
          cv2ResolvedDepthImg, cv2ResolvedDepthMem, cv2ResolvedDepthView);
     make(cv2HalfW, cv2HalfH, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
          cv2HistoryImg, cv2HistoryMem, cv2HistoryView);
-    // Pass B's targets (the adaptive rate's full-rate tiles): 1x1 with full-res clouds, which always march sparse.
-    const uint32_t fbW = cv2FullResActive() ? 1u : cv2HalfW, fbH = cv2FullResActive() ? 1u : cv2HalfH;
+    const uint32_t fbW = (cv2FullDeferred || cv2FullResActive()) ? 1u : cv2HalfW;
+    const uint32_t fbH = (cv2FullDeferred || cv2FullResActive()) ? 1u : cv2HalfH;
     make(fbW, fbH, VK_FORMAT_R16G16B16A16_SFLOAT, 0, cv2FullImg, cv2FullMem, cv2FullView);
     make(fbW, fbH, VK_FORMAT_R32G32_SFLOAT, 0, cv2FullDepthImg, cv2FullDepthMem, cv2FullDepthView);
-    make(ctx.swapExtent.width, ctx.swapExtent.height, VK_FORMAT_R16G16B16A16_SFLOAT, 0, cv2FarImg, cv2FarMem, cv2FarView);
-    // The ages, and (y, 2026-11-04) each pixel's resolved mean distance, reprojected with them (the resolve's depth test).
+    make(farW, farH, VK_FORMAT_R16G16B16A16_SFLOAT, 0, cv2FarImg, cv2FarMem, cv2FarView);
     make(cv2HalfW, cv2HalfH, VK_FORMAT_R32G32_SFLOAT, VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
          cv2AgeImg, cv2AgeMem, cv2AgeView);
     make(cv2HalfW, cv2HalfH, VK_FORMAT_R32G32_SFLOAT, VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
          cv2AgeHistImg, cv2AgeHistMem, cv2AgeHistView);
-    // The opacity profile: one uvec2 per 2x2 block of the cloud grid (every block takes one ray a frame on the sparse grid).
     ctx.createBuffer((VkDeviceSize)cv2QuarterW * cv2QuarterH * 8u + 16u,
                      VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
                      cv2ProfileBuf, cv2ProfileMem);
@@ -869,15 +1075,13 @@ void SatelliteSim::createCloudsV2Targets(VulkanContext &ctx)
         ctx.imageBarrier(cmd, img, 0, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
                          VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
                          VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
-    // Resolved starts transparent-and-empty (T = 1), so cloud_march reads "no cloud" if v2 is
-    // switched on before its first frame has run.
     VkClearColorValue clr{};
     clr.float32[3] = 1.0f;
     VkImageSubresourceRange rng{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
     vkCmdClearColorImage(cmd, cv2ResolvedImg, VK_IMAGE_LAYOUT_GENERAL, &clr, 1, &rng);
+    vkCmdClearColorImage(cmd, cv2HistoryImg, VK_IMAGE_LAYOUT_GENERAL, &clr, 1, &rng);
     VkClearColorValue zero{};
     vkCmdClearColorImage(cmd, cv2ResolvedDepthImg, VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &rng);
-    // The ages start settled: a history carried across a resize (blitted) is as old as it was.
     VkClearColorValue old{};
     old.float32[0] = 64.0f;
     vkCmdClearColorImage(cmd, cv2AgeImg, VK_IMAGE_LAYOUT_GENERAL, &old, 1, &rng);
@@ -891,8 +1095,10 @@ void SatelliteSim::createCloudsV2Targets(VulkanContext &ctx)
     VkDescriptorImageInfo newDepthOut{VK_NULL_HANDLE, cv2NewDepthView, VK_IMAGE_LAYOUT_GENERAL};
     VkDescriptorImageInfo newIn{cv2ClampSampler, cv2NewView, VK_IMAGE_LAYOUT_GENERAL};
     VkDescriptorImageInfo newDepthIn{cv2ClampSampler, cv2NewDepthView, VK_IMAGE_LAYOUT_GENERAL};
-    VkDescriptorImageInfo histIn{cv2ClampSampler, cv2HistoryView, VK_IMAGE_LAYOUT_GENERAL};
-    VkDescriptorImageInfo resOut{VK_NULL_HANDLE, cv2ResolvedView, VK_IMAGE_LAYOUT_GENERAL};
+    VkDescriptorImageInfo histIn0{cv2ClampSampler, cv2HistoryView, VK_IMAGE_LAYOUT_GENERAL};
+    VkDescriptorImageInfo histIn1{cv2ClampSampler, cv2ResolvedView, VK_IMAGE_LAYOUT_GENERAL};
+    VkDescriptorImageInfo resOut0{VK_NULL_HANDLE, cv2ResolvedView, VK_IMAGE_LAYOUT_GENERAL};
+    VkDescriptorImageInfo resOut1{VK_NULL_HANDLE, cv2HistoryView, VK_IMAGE_LAYOUT_GENERAL};
     VkDescriptorImageInfo resDepthOut{VK_NULL_HANDLE, cv2ResolvedDepthView, VK_IMAGE_LAYOUT_GENERAL};
     VkDescriptorImageInfo resDepthIn{cv2ClampSampler, cv2ResolvedDepthView, VK_IMAGE_LAYOUT_GENERAL};
     VkDescriptorImageInfo fullOut{VK_NULL_HANDLE, cv2FullView, VK_IMAGE_LAYOUT_GENERAL};
@@ -900,30 +1106,40 @@ void SatelliteSim::createCloudsV2Targets(VulkanContext &ctx)
     VkDescriptorImageInfo fullIn{cv2ClampSampler, cv2FullView, VK_IMAGE_LAYOUT_GENERAL};
     VkDescriptorImageInfo fullDepthIn{cv2ClampSampler, cv2FullDepthView, VK_IMAGE_LAYOUT_GENERAL};
     VkDescriptorImageInfo farOut{VK_NULL_HANDLE, cv2FarView, VK_IMAGE_LAYOUT_GENERAL};
-    VkDescriptorImageInfo ageOut{VK_NULL_HANDLE, cv2AgeView, VK_IMAGE_LAYOUT_GENERAL};
-    VkDescriptorImageInfo ageIn{cv2ClampSampler, cv2AgeHistView, VK_IMAGE_LAYOUT_GENERAL};
+    VkDescriptorImageInfo ageOut0{VK_NULL_HANDLE, cv2AgeView, VK_IMAGE_LAYOUT_GENERAL};
+    VkDescriptorImageInfo ageOut1{VK_NULL_HANDLE, cv2AgeHistView, VK_IMAGE_LAYOUT_GENERAL};
+    VkDescriptorImageInfo ageIn0{cv2ClampSampler, cv2AgeHistView, VK_IMAGE_LAYOUT_GENERAL};
+    VkDescriptorImageInfo ageIn1{cv2ClampSampler, cv2AgeView, VK_IMAGE_LAYOUT_GENERAL};
     const VkDescriptorType TEX = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, IMG = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-    VkWriteDescriptorSet w[] = {
-        imageWrite(cv2MarchDescSet, 6, TEX, &depthInfo),
-        imageWrite(cv2ResolveDescSet, 11, TEX, &depthInfo),
-        bufferWrite(cv2MarchDescSet, 22, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, &profInfo),
-        imageWrite(cv2MarchDescSet, 10, IMG, &newOut),
-        imageWrite(cv2MarchDescSet, 11, IMG, &newDepthOut),
-        imageWrite(cv2ResolveDescSet, 1, TEX, &newIn),
-        imageWrite(cv2ResolveDescSet, 2, TEX, &newDepthIn),
-        imageWrite(cv2ResolveDescSet, 3, TEX, &histIn),
-        imageWrite(cv2ResolveDescSet, 4, IMG, &resOut),
-        imageWrite(cv2ResolveDescSet, 5, IMG, &resDepthOut),
-        imageWrite(cv2MarchDescSet, 16, TEX, &resDepthIn),
-        imageWrite(cv2MarchDescSet, 27, TEX, &histIn),
-        imageWrite(cv2MarchDescSet, 17, IMG, &fullOut),
-        imageWrite(cv2MarchDescSet, 18, IMG, &fullDepthOut),
-        imageWrite(cv2ResolveDescSet, 6, TEX, &fullIn),
-        imageWrite(cv2ResolveDescSet, 7, TEX, &fullDepthIn),
-        imageWrite(cv2MarchDescSet, 21, IMG, &farOut),
-        imageWrite(cv2ResolveDescSet, 9, IMG, &ageOut),
-        imageWrite(cv2ResolveDescSet, 10, TEX, &ageIn)};
-    frameSafeUpdateDescriptorSets(dev, (uint32_t)(sizeof(w) / sizeof(w[0])), w, 0, nullptr);
+    std::vector<VkWriteDescriptorSet> w;
+    w.reserve(38);
+    for (int p = 0; p < 2; ++p)
+    {
+        VkDescriptorSet ms = p == 0 ? cv2MarchDescSet : cv2MarchDescSetAlt;
+        VkDescriptorSet rs = p == 0 ? cv2ResolveDescSet : cv2ResolveDescSetAlt;
+        w.push_back(imageWrite(ms, 6, TEX, &depthInfo));
+        w.push_back(bufferWrite(ms, 22, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, &profInfo));
+        w.push_back(imageWrite(ms, 10, IMG, &newOut));
+        w.push_back(imageWrite(ms, 11, IMG, &newDepthOut));
+        w.push_back(imageWrite(ms, 16, TEX, &resDepthIn));
+        w.push_back(imageWrite(ms, 27, TEX, p == 0 ? &histIn0 : &histIn1));
+        w.push_back(imageWrite(ms, 17, IMG, &fullOut));
+        w.push_back(imageWrite(ms, 18, IMG, &fullDepthOut));
+        w.push_back(imageWrite(ms, 21, IMG, &farOut));
+
+        w.push_back(imageWrite(rs, 11, TEX, &depthInfo));
+        w.push_back(imageWrite(rs, 1, TEX, &newIn));
+        w.push_back(imageWrite(rs, 2, TEX, &newDepthIn));
+        w.push_back(imageWrite(rs, 3, TEX, p == 0 ? &histIn0 : &histIn1));
+        w.push_back(imageWrite(rs, 4, IMG, p == 0 ? &resOut0 : &resOut1));
+        w.push_back(imageWrite(rs, 5, IMG, &resDepthOut));
+        w.push_back(imageWrite(rs, 6, TEX, &fullIn));
+        w.push_back(imageWrite(rs, 7, TEX, &fullDepthIn));
+        w.push_back(imageWrite(rs, 9, IMG, p == 0 ? &ageOut0 : &ageOut1));
+        w.push_back(imageWrite(rs, 10, TEX, p == 0 ? &ageIn0 : &ageIn1));
+    }
+    frameSafeUpdateDescriptorSets(dev, (uint32_t)w.size(), w.data(), 0, nullptr);
+    cv2HistParity = 0;
     cv2ScreenResetOnly = cv2ScreenResetOnly || cv2HistoryValid;   // the Sun shadow grids keep (recordCloudsV2 params)
     cv2HistoryValid = false;
     cv2SeaReflRanLast = false;   // (the far layer's image is new: no reflection history in it)
@@ -935,17 +1151,17 @@ void SatelliteSim::destroyCloudsV2Targets(VkDevice device)
                             &cv2FullView, &cv2FullDepthView, &cv2FarView, &cv2AgeView, &cv2AgeHistView};
     VkImage *imgs[] = {&cv2NewImg, &cv2NewDepthImg, &cv2ResolvedImg, &cv2ResolvedDepthImg, &cv2HistoryImg,
                        &cv2FullImg, &cv2FullDepthImg, &cv2FarImg, &cv2AgeImg, &cv2AgeHistImg};
-    VkDeviceMemory *mems[] = {&cv2NewMem, &cv2NewDepthMem, &cv2ResolvedMem, &cv2ResolvedDepthMem, &cv2HistoryMem,
+    VmaAllocation *mems[] = {&cv2NewMem, &cv2NewDepthMem, &cv2ResolvedMem, &cv2ResolvedDepthMem, &cv2HistoryMem,
                               &cv2FullMem, &cv2FullDepthMem, &cv2FarMem, &cv2AgeMem, &cv2AgeHistMem};
     if (cv2ProfileBuf) vkDestroyBuffer(device, cv2ProfileBuf, nullptr);
-    if (cv2ProfileMem) vkFreeMemory(device, cv2ProfileMem, nullptr);
+    if (cv2ProfileMem) vmaFreeMem(device, cv2ProfileMem, nullptr);
     cv2ProfileBuf = VK_NULL_HANDLE;
     cv2ProfileMem = VK_NULL_HANDLE;
     for (int i = 0; i < 10; ++i)
     {
         if (*views[i]) vkDestroyImageView(device, *views[i], nullptr);
         if (*imgs[i]) vkDestroyImage(device, *imgs[i], nullptr);
-        if (*mems[i]) vkFreeMemory(device, *mems[i], nullptr);
+        if (*mems[i]) vmaFreeMem(device, *mems[i], nullptr);
         *views[i] = VK_NULL_HANDLE;
         *imgs[i] = VK_NULL_HANDLE;
         *mems[i] = VK_NULL_HANDLE;
@@ -1081,18 +1297,21 @@ std::string SatelliteSim::reloadCloudsV2Shaders(VulkanContext &ctx, const std::s
     if (skyApPipeLayout)
         swap(skyApPipeline, "shaders/sky_ap.comp.spv", skyApPipeLayout, nullptr);
     swap(cv2TshPipeline, "shaders/cloud_v2_terrsun.comp.spv", cv2MarchPipeLayout, nullptr);
-    for (uint32_t m = 0; m < 5; ++m)
+    if (cv2BvAllocated)
     {
-        try
+        for (uint32_t m = 0; m < 5; ++m)
         {
-            const uint32_t spec[3] = {0u, 0u, m};
-            VkPipeline np = makeComputePipeline(ctx, "shaders/cloud_v2_beamvol.comp.spv", cv2MarchPipeLayout, spec, 3);
-            if (cv2BvPipelines[m]) vkDestroyPipeline(ctx.device, cv2BvPipelines[m], nullptr);
-            cv2BvPipelines[m] = np;
-        }
-        catch (const std::exception &e)
-        {
-            err += std::string(e.what()) + "; ";
+            try
+            {
+                const uint32_t spec[3] = {0u, 0u, m};
+                VkPipeline np = makeComputePipeline(ctx, "shaders/cloud_v2_beamvol.comp.spv", cv2MarchPipeLayout, spec, 3);
+                if (cv2BvPipelines[m]) vkDestroyPipeline(ctx.device, cv2BvPipelines[m], nullptr);
+                cv2BvPipelines[m] = np;
+            }
+            catch (const std::exception &e)
+            {
+                err += std::string(e.what()) + "; ";
+            }
         }
     }
     cv2SunLutKey[0] = -1.0f;   // bake it again with the new shader
@@ -1193,7 +1412,7 @@ void SatelliteSim::destroyCloudsV2(VkDevice device)
         *pp = VK_NULL_HANDLE;
     }
     if (cv2TileBuf) vkDestroyBuffer(device, cv2TileBuf, nullptr);
-    if (cv2TileMem) vkFreeMemory(device, cv2TileMem, nullptr);
+    if (cv2TileMem) vmaFreeMem(device, cv2TileMem, nullptr);
     cv2TileBuf = VK_NULL_HANDLE; cv2TileMem = VK_NULL_HANDLE;
     if (cv2SunLutPipeline) vkDestroyPipeline(device, cv2SunLutPipeline, nullptr);
     cv2SunLutPipeline = VK_NULL_HANDLE;
@@ -1204,7 +1423,7 @@ void SatelliteSim::destroyCloudsV2(VkDevice device)
     if (skyApPool) vkDestroyDescriptorPool(device, skyApPool, nullptr);
     if (skyApSetLayout) vkDestroyDescriptorSetLayout(device, skyApSetLayout, nullptr);
     if (skyApBuf) vkDestroyBuffer(device, skyApBuf, nullptr);
-    if (skyApMem) vkFreeMemory(device, skyApMem, nullptr);
+    if (skyApMem) vmaFreeMem(device, skyApMem, nullptr);
     skyApPipeline = VK_NULL_HANDLE; skyApPipeLayout = VK_NULL_HANDLE; skyApPool = VK_NULL_HANDLE;
     skyApSetLayout = VK_NULL_HANDLE; skyApSet = VK_NULL_HANDLE; skyApBuf = VK_NULL_HANDLE; skyApMem = VK_NULL_HANDLE;
     if (cv2TshPipeline) vkDestroyPipeline(device, cv2TshPipeline, nullptr);
@@ -1219,7 +1438,7 @@ void SatelliteSim::destroyCloudsV2(VkDevice device)
     if (cv2CdcBakePipeline) vkDestroyPipeline(device, cv2CdcBakePipeline, nullptr);
     cv2CdcPipeline = cv2CdcBakePipeline = VK_NULL_HANDLE;
     if (cv2CdcBuf) vkDestroyBuffer(device, cv2CdcBuf, nullptr);
-    if (cv2CdcMem) vkFreeMemory(device, cv2CdcMem, nullptr);
+    if (cv2CdcMem) vmaFreeMem(device, cv2CdcMem, nullptr);
     cv2CdcBuf = VK_NULL_HANDLE; cv2CdcMem = VK_NULL_HANDLE;
     if (cv2SunLutView) vkDestroyImageView(device, cv2SunLutView, nullptr);
     for (VkPipeline &bp : cv2BvPipelines)
@@ -1229,22 +1448,30 @@ void SatelliteSim::destroyCloudsV2(VkDevice device)
     }
     if (cv2BvShaftView) vkDestroyImageView(device, cv2BvShaftView, nullptr);
     if (cv2BvShaftImg) vkDestroyImage(device, cv2BvShaftImg, nullptr);
-    if (cv2BvShaftMem) vkFreeMemory(device, cv2BvShaftMem, nullptr);
+    if (cv2BvShaftMem) vmaFreeMem(device, cv2BvShaftMem, nullptr);
     cv2BvShaftView = VK_NULL_HANDLE; cv2BvShaftImg = VK_NULL_HANDLE; cv2BvShaftMem = VK_NULL_HANDLE;
     if (cv2BvLightView) vkDestroyImageView(device, cv2BvLightView, nullptr);
     if (cv2BvDensView) vkDestroyImageView(device, cv2BvDensView, nullptr);
     if (cv2BvLightImg) vkDestroyImage(device, cv2BvLightImg, nullptr);
     if (cv2BvDensImg) vkDestroyImage(device, cv2BvDensImg, nullptr);
-    if (cv2BvLightMem) vkFreeMemory(device, cv2BvLightMem, nullptr);
-    if (cv2BvDensMem) vkFreeMemory(device, cv2BvDensMem, nullptr);
+    if (cv2BvLightMem) vmaFreeMem(device, cv2BvLightMem, nullptr);
+    if (cv2BvDensMem) vmaFreeMem(device, cv2BvDensMem, nullptr);
     if (cv2BvMapBuf) vkDestroyBuffer(device, cv2BvMapBuf, nullptr);
-    if (cv2BvMapMem) vkFreeMemory(device, cv2BvMapMem, nullptr);
+    if (cv2BvMapMem) vmaFreeMem(device, cv2BvMapMem, nullptr);
+    if (cv2BvDummyView) vkDestroyImageView(device, cv2BvDummyView, nullptr);
+    if (cv2BvDummyImg) vkDestroyImage(device, cv2BvDummyImg, nullptr);
+    if (cv2BvDummyMem) vmaFreeMem(device, cv2BvDummyMem, nullptr);
+    if (cv2BvDummyBuf) vkDestroyBuffer(device, cv2BvDummyBuf, nullptr);
+    if (cv2BvDummyBufMem) vmaFreeMem(device, cv2BvDummyBufMem, nullptr);
+    cv2BvDummyView = VK_NULL_HANDLE; cv2BvDummyImg = VK_NULL_HANDLE; cv2BvDummyMem = VK_NULL_HANDLE;
+    cv2BvDummyBuf = VK_NULL_HANDLE; cv2BvDummyBufMem = VK_NULL_HANDLE;
+    cv2BvAllocated = false;
     cv2BvLightView = cv2BvDensView = VK_NULL_HANDLE;
     cv2BvLightImg = cv2BvDensImg = VK_NULL_HANDLE;
     cv2BvLightMem = cv2BvDensMem = cv2BvMapMem = VK_NULL_HANDLE;
     cv2BvMapBuf = VK_NULL_HANDLE;
     if (cv2SunLutImg) vkDestroyImage(device, cv2SunLutImg, nullptr);
-    if (cv2SunLutMem) vkFreeMemory(device, cv2SunLutMem, nullptr);
+    if (cv2SunLutMem) vmaFreeMem(device, cv2SunLutMem, nullptr);
     cv2SunLutView = VK_NULL_HANDLE; cv2SunLutImg = VK_NULL_HANDLE; cv2SunLutMem = VK_NULL_HANDLE;
     if (cv2WxL1View) vkDestroyImageView(device, cv2WxL1View, nullptr);
     cv2WxL1View = VK_NULL_HANDLE;
@@ -1263,16 +1490,16 @@ void SatelliteSim::destroyCloudsV2(VkDevice device)
     cv2PassQuery = VK_NULL_HANDLE;
     if (cv2WxQuery) vkDestroyQueryPool(device, cv2WxQuery, nullptr);
     cv2WxQuery = VK_NULL_HANDLE;
-    if (cv2FlashMem && cv2FlashRealMapped) vkUnmapMemory(device, cv2FlashMem);
+    if (cv2FlashMem && cv2FlashRealMapped) vmaUnmapMem(device, cv2FlashMem);
     cv2FlashRealMapped = nullptr;
     if (ctx_)
         ctx_->slottedDestroy(&cv2FlashHeadBuf);
     cv2FlashMapped = nullptr;
     if (cv2FlashBuf) vkDestroyBuffer(device, cv2FlashBuf, nullptr);
-    if (cv2FlashMem) vkFreeMemory(device, cv2FlashMem, nullptr);
+    if (cv2FlashMem) vmaFreeMem(device, cv2FlashMem, nullptr);
     cv2FlashBuf = VK_NULL_HANDLE; cv2FlashMem = VK_NULL_HANDLE;
     if (cv2BlueNoiseBuf) vkDestroyBuffer(device, cv2BlueNoiseBuf, nullptr);
-    if (cv2BlueNoiseMem) vkFreeMemory(device, cv2BlueNoiseMem, nullptr);
+    if (cv2BlueNoiseMem) vmaFreeMem(device, cv2BlueNoiseMem, nullptr);
     cv2BlueNoiseBuf = VK_NULL_HANDLE; cv2BlueNoiseMem = VK_NULL_HANDLE;
     destroyStormBuffer(device);
     if (cv2MarchPipeLayout) vkDestroyPipelineLayout(device, cv2MarchPipeLayout, nullptr);
@@ -1287,7 +1514,7 @@ void SatelliteSim::destroyCloudsV2(VkDevice device)
     if (ctx_ && cv2ParamsMapped)
         ctx_->mirrorForget(cv2ParamsMapped);
     if (cv2ParamsBuf) vkDestroyBuffer(device, cv2ParamsBuf, nullptr);
-    if (cv2ParamsMem) vkFreeMemory(device, cv2ParamsMem, nullptr);
+    if (cv2ParamsMem) vmaFreeMem(device, cv2ParamsMem, nullptr);
     cv2ParamsBuf = VK_NULL_HANDLE;
     cv2ParamsMem = VK_NULL_HANDLE;
     cv2ParamsMapped = nullptr;
@@ -1295,13 +1522,13 @@ void SatelliteSim::destroyCloudsV2(VkDevice device)
                             &cv2ShapeCapsView, &cv2ShapeBillowView, &cv2DetailBillowView, &cv2IceOpticsView, &plumeMieView};
     VkImage *imgs[] = {&cv2WeatherImg, &cv2ShapeImg, &cv2DetailImg, &cv2MesoImg, &cv2MorphImg, &cv2MieImg, &cv2ShapeCapsImg,
                        &cv2ShapeBillowImg, &cv2DetailBillowImg, &cv2IceOpticsImg, &plumeMieImg};
-    VkDeviceMemory *mems[] = {&cv2WeatherMem, &cv2ShapeMem, &cv2DetailMem, &cv2MesoMem, &cv2MorphMem, &cv2MieMem,
+    VmaAllocation *mems[] = {&cv2WeatherMem, &cv2ShapeMem, &cv2DetailMem, &cv2MesoMem, &cv2MorphMem, &cv2MieMem,
                               &cv2ShapeCapsMem, &cv2ShapeBillowMem, &cv2DetailBillowMem, &cv2IceOpticsMem, &plumeMieMem};
     for (int i = 0; i < (int)(sizeof(views) / sizeof(views[0])); ++i)
     {
         if (*views[i]) vkDestroyImageView(device, *views[i], nullptr);
         if (*imgs[i]) vkDestroyImage(device, *imgs[i], nullptr);
-        if (*mems[i]) vkFreeMemory(device, *mems[i], nullptr);
+        if (*mems[i]) vmaFreeMem(device, *mems[i], nullptr);
         *views[i] = VK_NULL_HANDLE;
         *imgs[i] = VK_NULL_HANDLE;
         *mems[i] = VK_NULL_HANDLE;
@@ -1315,18 +1542,21 @@ void SatelliteSim::destroyCloudsV2(VkDevice device)
 // waited on and nothing this frame has recorded the set yet). Stamp 0 everywhere: every cell reads unknown until baked.
 void SatelliteSim::cv2EnsureCdcBuffer(VulkanContext &ctx)
 {
-    if (cv2CdcBufFull || cv2CdcSkip <= 0.5f || !cv2MarchDescSet)
+    if (cv2FullDeferred || cloudsV2Off() || cv2CdcBufFull || cv2CdcSkip <= 0.5f || !cv2MarchDescSet)
         return;
+    ctx.drainFrames();
     if (cv2CdcBuf) vkDestroyBuffer(ctx.device, cv2CdcBuf, nullptr);
-    if (cv2CdcMem) vkFreeMemory(ctx.device, cv2CdcMem, nullptr);
+    if (cv2CdcMem) vmaFreeMem(ctx.device, cv2CdcMem, nullptr);
     ctx.createBuffer(kCv2CdcBufBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                      VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, cv2CdcBuf, cv2CdcMem);
     VkCommandBuffer cmd = ctx.beginOneTimeCommands();
     vkCmdFillBuffer(cmd, cv2CdcBuf, 0, VK_WHOLE_SIZE, 0);
     ctx.endOneTimeCommands(cmd);
     VkDescriptorBufferInfo cdc{cv2CdcBuf, 0, VK_WHOLE_SIZE};
-    VkWriteDescriptorSet w = bufferWrite(cv2MarchDescSet, 23, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, &cdc);
-    frameSafeUpdateDescriptorSets(ctx.device, 1, &w, 0, nullptr);
+    VkWriteDescriptorSet w[2] = {
+        bufferWrite(cv2MarchDescSet, 23, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, &cdc),
+        bufferWrite(cv2MarchDescSetAlt, 23, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, &cdc)};
+    frameSafeUpdateDescriptorSets(ctx.device, 2, w, 0, nullptr);
     cv2CdcBufFull = true;
     ++cv2CdcEpoch;
     Log::line("clouds v2: cloud density clipmap allocated (" + std::to_string(kCv2CdcBufBytes >> 20) + " MB)");
@@ -1336,14 +1566,18 @@ void SatelliteSim::cv2EnsureCdcBuffer(VulkanContext &ctx)
 // the top of recordCompute, before this frame records anything that binds these sets.
 void SatelliteSim::cv2SyncShapeVolume(VulkanContext &ctx)
 {
-    if (cv2ShapeCaps == cv2ShapeCapsUsed || !cv2MarchDescSet)
+    if (cv2FullDeferred || cv2ShapeCaps == cv2ShapeCapsUsed || !cv2MarchDescSet)
         return;
+    ensureCv2ActiveNoiseVolumes(ctx);
     cv2ShapeCapsUsed = cv2ShapeCaps;
     VkDescriptorImageInfo shape{cv2RepeatSampler, cv2ShapeActiveView(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     VkDescriptorImageInfo detail{cv2RepeatSampler, cv2DetailActiveView(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-    VkWriteDescriptorSet w[2] = {imageWrite(cv2MarchDescSet, 3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &shape),
-                                 imageWrite(cv2MarchDescSet, 4, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &detail)};
-    frameSafeUpdateDescriptorSets(ctx.device, 2, w, 0, nullptr);
+    VkWriteDescriptorSet w[4] = {
+        imageWrite(cv2MarchDescSet, 3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &shape),
+        imageWrite(cv2MarchDescSet, 4, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &detail),
+        imageWrite(cv2MarchDescSetAlt, 3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &shape),
+        imageWrite(cv2MarchDescSetAlt, 4, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &detail)};
+    frameSafeUpdateDescriptorSets(ctx.device, 4, w, 0, nullptr);
     writeCloudsV2ConsumerDescriptors(ctx);
     cv2HistoryValid = false;
 }
@@ -1355,44 +1589,51 @@ void SatelliteSim::writeCloudsV2ConsumerDescriptors(VulkanContext &ctx)
     const VkDescriptorType UBO = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, TEX = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     VkDescriptorBufferInfo v2Info{cv2ParamsBuf, 0, sizeof(GpuCloudV2Params)};
     VkDescriptorImageInfo weather{cv2RepeatSampler, cv2WeatherView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-    VkDescriptorImageInfo shape{cv2RepeatSampler, cv2ShapeActiveView(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-    VkDescriptorImageInfo meso{cv2RepeatSampler, cv2MesoView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    VkImageView shV = cv2ShapeActiveView();
+    VkDescriptorImageInfo shape{cv2RepeatSampler, shV,
+                                shV == cv2BvDummyView ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    VkDescriptorImageInfo meso{cv2RepeatSampler, cv2MesoView ? cv2MesoView : cv2BvDummyView,
+                               cv2MesoView ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL};
     VkDescriptorImageInfo morph{cv2RepeatSampler, cv2MorphView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-    VkDescriptorImageInfo res{cv2ClampSampler, cv2ResolvedView, VK_IMAGE_LAYOUT_GENERAL};
+    VkDescriptorImageInfo res0{cv2ClampSampler, cv2ResolvedView, VK_IMAGE_LAYOUT_GENERAL};
+    VkDescriptorImageInfo res1{cv2ClampSampler, cv2HistoryView, VK_IMAGE_LAYOUT_GENERAL};
     VkDescriptorImageInfo resDepth{cv2ClampSampler, cv2ResolvedDepthView, VK_IMAGE_LAYOUT_GENERAL};
     VkDescriptorBufferInfo flashes{cv2FlashBuf, 0, VK_WHOLE_SIZE};
     VkDescriptorBufferInfo storms{stormBuf, 0, VK_WHOLE_SIZE};
     VkDescriptorBufferInfo profile{cv2ProfileBuf, 0, VK_WHOLE_SIZE};   // the march's opacity profile (composite 26)
-    // The sky set's binding 7 (sat_sky.frag's flat layers, its SKY_ENV / SKY_LITE variants and Potato):
-    // the weather cube, so every flat stand-in shows the same evolving map as the volumetric clouds.
     VkDescriptorImageInfo weatherCube{cv2RepeatSampler, cv2WeatherView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     VkDescriptorImageInfo farLayer{VK_NULL_HANDLE, cv2FarView, VK_IMAGE_LAYOUT_GENERAL};   // review 18
     VkDescriptorBufferInfo engineLights{kDustBuf, 0, VK_WHOLE_SIZE};   // the dust list's tail: the sea's light glints
-    // 33: the aerial-perspective volume, or the flash buffer as its placeholder until it exists (never read then).
     VkDescriptorBufferInfo skyAp{skyApBuf ? skyApBuf : cv2FlashBuf, 0, VK_WHOLE_SIZE};
-    VkWriteDescriptorSet w[] = {
-        imageWrite(skyDescSet, 7, TEX, &weatherCube),
-        imageWrite(skyDescSet, 29, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &farLayer),
-        bufferWrite(skyDescSet, 30, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, &flashes),   // the Sun shadow cascade
-        bufferWrite(skyDescSet, 31, UBO, &v2Info),
-        bufferWrite(skyDescSet, 32, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, &engineLights),
-        bufferWrite(skyDescSet, 33, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, &skyAp),
-        bufferWrite(cloudMarchDescSet, 21, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, &flashes),
-        bufferWrite(cloudMarchDescSet, 26, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, &profile),
-        bufferWrite(cloudMarchDescSet, 15, UBO, &v2Info),
-        imageWrite(cloudMarchDescSet, 16, TEX, &weather),
-        imageWrite(cloudMarchDescSet, 17, TEX, &shape),
-        imageWrite(cloudMarchDescSet, 18, TEX, &meso),
-        imageWrite(cloudMarchDescSet, 19, TEX, &res),
-        imageWrite(cloudMarchDescSet, 20, TEX, &resDepth),
-        imageWrite(cloudMarchDescSet, 22, TEX, &morph),
-        bufferWrite(beamSelfMarchDescSet, 5, UBO, &v2Info),
-        imageWrite(beamSelfMarchDescSet, 6, TEX, &weather),
-        imageWrite(beamSelfMarchDescSet, 7, TEX, &shape),
-        imageWrite(beamSelfMarchDescSet, 8, TEX, &meso),
-        imageWrite(beamSelfMarchDescSet, 9, TEX, &morph),
-        bufferWrite(beamSelfMarchDescSet, 10, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, &storms)};
-    frameSafeUpdateDescriptorSets(ctx.device, (uint32_t)(sizeof(w) / sizeof(w[0])), w, 0, nullptr);
+    std::vector<VkWriteDescriptorSet> w;
+    w.reserve(32);
+    w.push_back(imageWrite(skyDescSet, 7, TEX, &weatherCube));
+    w.push_back(imageWrite(skyDescSet, 29, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &farLayer));
+    w.push_back(bufferWrite(skyDescSet, 30, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, &flashes));
+    w.push_back(bufferWrite(skyDescSet, 31, UBO, &v2Info));
+    w.push_back(bufferWrite(skyDescSet, 32, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, &engineLights));
+    w.push_back(bufferWrite(skyDescSet, 33, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, &skyAp));
+    for (int p = 0; p < 2; ++p)
+    {
+        VkDescriptorSet cs = p == 0 ? cloudMarchDescSet : cloudMarchDescSetAlt;
+        if (!cs) continue;
+        w.push_back(bufferWrite(cs, 21, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, &flashes));
+        w.push_back(bufferWrite(cs, 26, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, &profile));
+        w.push_back(bufferWrite(cs, 15, UBO, &v2Info));
+        w.push_back(imageWrite(cs, 16, TEX, &weather));
+        w.push_back(imageWrite(cs, 17, TEX, &shape));
+        w.push_back(imageWrite(cs, 18, TEX, &meso));
+        w.push_back(imageWrite(cs, 19, TEX, p == 0 ? &res0 : &res1));
+        w.push_back(imageWrite(cs, 20, TEX, &resDepth));
+        w.push_back(imageWrite(cs, 22, TEX, &morph));
+    }
+    w.push_back(bufferWrite(beamSelfMarchDescSet, 5, UBO, &v2Info));
+    w.push_back(imageWrite(beamSelfMarchDescSet, 6, TEX, &weather));
+    w.push_back(imageWrite(beamSelfMarchDescSet, 7, TEX, &shape));
+    w.push_back(imageWrite(beamSelfMarchDescSet, 8, TEX, &meso));
+    w.push_back(imageWrite(beamSelfMarchDescSet, 9, TEX, &morph));
+    w.push_back(bufferWrite(beamSelfMarchDescSet, 10, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, &storms));
+    frameSafeUpdateDescriptorSets(ctx.device, (uint32_t)w.size(), w.data(), 0, nullptr);
 }
 
 // The aerial-perspective volume's buffer and set, the first frame it runs (it is ~66 MB, and the light tiers never use it).
@@ -3345,11 +3586,10 @@ void SatelliteSim::recordCloudsV2(VkCommandBuffer cmd, VulkanContext &ctx, const
     // The weather cube keeps evolving with the clouds off: the flat stand-ins (sat_sky.frag's flat layers,
     // SKY_LITE, Potato's deck, reflections and probes) read it.
     recordWeatherEvolution(cmd);
-    if (!cv2MarchPipeline)
-        return;
     // The Sun / sky colour table: a function of the scattering gains alone, baked when one changes (and on the
     // first frame). The march samples it; the sky pass reads its multiple-scattering function and ground sky light
     // out of the flash buffer (cv2SkyPsi, cv2GroundSky), the SKY_LITE variant too (2026-11-21: Planetarium's twilight).
+    // Evaluated BEFORE the cv2FullDeferred return so Planetarium booted directly on a light tier still bakes its LUT.
     const bool sunLutStale = cv2SunLutPipeline &&
         (cv2SunLutKey[0] != cv2CloudSunRayleigh || cv2SunLutKey[1] != atmosRayleighGain || cv2SunLutKey[2] != atmosMieGain
          || cv2SunLutKey[3] != cv2SkyGroundAlbedo);
@@ -3376,7 +3616,7 @@ void SatelliteSim::recordCloudsV2(VkCommandBuffer cmd, VulkanContext &ctx, const
     // lightning (so no bolts, rain particles, thunder or rain sound: they key on cv2LightningRanThisFrame /
     // cloudsV2LightningActive()), no tiles, and no barriers (each one restarts the compute encoder on MoltenVK).
     // cloud_march.comp ignores the stale resolved images under the same bit, and the history restarts after.
-    if (cloudsV2Off())
+    if (cloudsV2Off() || cv2FullDeferred || (!cv2MarchNoDustPipeline && !cv2MarchPipeline))
     {
         // ... but for the Sun table's bake, on the frames a scattering gain changed (the first one): Planetarium's sky
         // reads its multiple scattering and ground sky light (SKY_LITE; an app started on that tier never ran the bake,
@@ -3400,11 +3640,16 @@ void SatelliteSim::recordCloudsV2(VkCommandBuffer cmd, VulkanContext &ctx, const
         cv2PassStampTo(cmd, 0);   // start
     }
 
+    // Lazy beam light volumes: allocate 96 MB + compile 5 beamvol pipelines only when a beam site is active.
+    if (cv2BvSites > 0 && !cv2BvAllocated)
+        ensureCv2BeamVol(ctx);
+
     // scene_depth.comp wrote terrainFrameBuf (the eye height) this frame.
     memoryBarrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
                   VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
 
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cv2MarchPipeLayout, 0, 1, &cv2MarchDescSet, 0, nullptr);
+    VkDescriptorSet marchSetCur = (cv2HistParity == 0u) ? cv2MarchDescSet : cv2MarchDescSetAlt;
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cv2MarchPipeLayout, 0, 1, &marchSetCur, 0, nullptr);
     vkCmdPushConstants(cmd, cv2MarchPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(cpc), &cpc);
     // The Sun / sky colour table (bakeSunLut above). The march, below, samples it.
     if (sunLutStale)
@@ -3452,6 +3697,11 @@ void SatelliteSim::recordCloudsV2(VkCommandBuffer cmd, VulkanContext &ctx, const
         cv2ScreenResetOnly = false;   // the Sun shadow grids are not baked meanwhile
         return;
     }
+    // Ping-pong cloud history: flip parity so this frame reads last frame's resolved image as history
+    // and writes directly into the opposite slot — zero per-frame vkCmdCopyImage copies.
+    cv2HistParity ^= 1u;
+    marchSetCur = (cv2HistParity == 0u) ? cv2MarchDescSet : cv2MarchDescSetAlt;
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cv2MarchPipeLayout, 0, 1, &marchSetCur, 0, nullptr);
     // This frame's lightning flashes (one workgroup): cloud_march.comp draws them after the resolve.
     if (cv2LightningPipeline)
     {
@@ -3605,7 +3855,9 @@ void SatelliteSim::recordCloudsV2(VkCommandBuffer cmd, VulkanContext &ctx, const
     }
     cv2PassStampTo(cmd, 7);   // adaptive-rate tiles
     // (perf pass 4) the march without the haboob code while no dust wall is in the grid: its code alone cost 0.5-1 ms
-    const bool marchND = !dustGpuOn && cv2MarchNoDustPipeline != VK_NULL_HANDLE && cv2MarchPassBNoDustPipeline != VK_NULL_HANDLE;
+    if (dustGpuOn && (!cv2MarchPipeline || !cv2MarchPassBPipeline || !cv2MarchPassFPipeline))
+        ensureCv2DustPipelines(ctx);
+    const bool marchND = (!dustGpuOn || !cv2MarchPipeline) && cv2MarchNoDustPipeline != VK_NULL_HANDLE && cv2MarchPassBNoDustPipeline != VK_NULL_HANDLE;
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, marchND ? cv2MarchNoDustPipeline : cv2MarchPipeline);
     const uint32_t kBk = std::max(cv2SparseBlockNow, 2u);
     const uint32_t gw = cv2HalfRateNow ? (cv2HalfW + 1) / 2 : cv2FullRateNow ? cv2HalfW : (cv2HalfW + kBk - 1) / kBk;
@@ -3643,23 +3895,15 @@ void SatelliteSim::recordCloudsV2(VkCommandBuffer cmd, VulkanContext &ctx, const
                   VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
 
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cv2ResolvePipeline);
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cv2ResolvePipeLayout, 0, 1, &cv2ResolveDescSet, 0, nullptr);
+    VkDescriptorSet resolveSetCur = (cv2HistParity == 0u) ? cv2ResolveDescSet : cv2ResolveDescSetAlt;
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cv2ResolvePipeLayout, 0, 1, &resolveSetCur, 0, nullptr);
     vkCmdPushConstants(cmd, cv2ResolvePipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(cpc), &cpc);
     vkCmdDispatch(cmd, (cv2HalfW + 15) / 16, (cv2HalfH + 15) / 16, 1);
 
-    // Resolved -> cloud_march (compute read) and -> history (copy).
-    memoryBarrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT,
-                  VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                  VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT);
-    VkImageCopy region{};
-    region.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    region.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    region.extent = {cv2HalfW, cv2HalfH, 1};
-    vkCmdCopyImage(cmd, cv2ResolvedImg, VK_IMAGE_LAYOUT_GENERAL, cv2HistoryImg, VK_IMAGE_LAYOUT_GENERAL, 1, &region);
-    vkCmdCopyImage(cmd, cv2AgeImg, VK_IMAGE_LAYOUT_GENERAL, cv2AgeHistImg, VK_IMAGE_LAYOUT_GENERAL, 1, &region);
-    memoryBarrier(cmd, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
-                  VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
-    cv2PassStampTo(cmd, 10);   // resolve + history copies
+    // Resolved -> cloud_march (compute read). History ping-pong requires no vkCmdCopyImage!
+    memoryBarrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                  VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+    cv2PassStampTo(cmd, 10);   // resolve
 }
 
 void SatelliteSim::cv2PassStampTo(VkCommandBuffer cmd, uint32_t id)
@@ -3707,7 +3951,7 @@ void SatelliteSim::createCloudMie(VulkanContext &ctx)
     }
 }
 
-void SatelliteSim::loadMieTable(VulkanContext &ctx, const char *path, VkImage &img, VkDeviceMemory &mem, VkImageView &view,
+void SatelliteSim::loadMieTable(VulkanContext &ctx, const char *path, VkImage &img, VmaAllocation &mem, VkImageView &view,
                                 std::vector<float> &reffOut)
 {
     uint32_t na = 1, nr = 1;
@@ -3738,14 +3982,14 @@ void SatelliteSim::loadMieTable(VulkanContext &ctx, const char *path, VkImage &i
     }
     const VkDeviceSize total = (VkDeviceSize)data.size() * 2;
     VkBuffer stageBuf;
-    VkDeviceMemory stageMem;
+    VmaAllocation stageMem;
     ctx.createBuffer(total, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, stageBuf, stageMem);
     {
         void *mapped;
-        vkMapMemory(ctx.device, stageMem, 0, total, 0, &mapped);
+        vmaMapMem(ctx.device, stageMem, 0, total, 0, &mapped);
         std::memcpy(mapped, data.data(), (size_t)total);
-        vkUnmapMemory(ctx.device, stageMem);
+        vmaUnmapMem(ctx.device, stageMem);
     }
     ctx.createImage(na, nr, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
                     img, mem, 1);
@@ -3769,7 +4013,7 @@ void SatelliteSim::loadMieTable(VulkanContext &ctx, const char *path, VkImage &i
     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
     ctx.endOneTimeCommands(cmd);
     vkDestroyBuffer(ctx.device, stageBuf, nullptr);
-    vkFreeMemory(ctx.device, stageMem, nullptr);
+    vmaFreeMem(ctx.device, stageMem, nullptr);
     view = makeView(ctx.device, img, VK_IMAGE_VIEW_TYPE_2D, VK_FORMAT_R16G16B16A16_SFLOAT, 0, 1, 1);
 }
 
@@ -3815,14 +4059,14 @@ void SatelliteSim::createCloudIceOptics(VulkanContext &ctx)
     }
     const VkDeviceSize total = (VkDeviceSize)data.size();
     VkBuffer stageBuf;
-    VkDeviceMemory stageMem;
+    VmaAllocation stageMem;
     ctx.createBuffer(total, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, stageBuf, stageMem);
     {
         void *mapped;
-        vkMapMemory(ctx.device, stageMem, 0, total, 0, &mapped);
+        vmaMapMem(ctx.device, stageMem, 0, total, 0, &mapped);
         std::memcpy(mapped, data.data(), (size_t)total);
-        vkUnmapMemory(ctx.device, stageMem);
+        vmaUnmapMem(ctx.device, stageMem);
     }
     ctx.createImage(nt, h, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
                     cv2IceOpticsImg, cv2IceOpticsMem, 1, ne);
@@ -3847,7 +4091,7 @@ void SatelliteSim::createCloudIceOptics(VulkanContext &ctx)
                          VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
     ctx.endOneTimeCommands(cmd);
     vkDestroyBuffer(ctx.device, stageBuf, nullptr);
-    vkFreeMemory(ctx.device, stageMem, nullptr);
+    vmaFreeMem(ctx.device, stageMem, nullptr);
     cv2IceOpticsView = makeView(ctx.device, cv2IceOpticsImg, VK_IMAGE_VIEW_TYPE_3D, VK_FORMAT_R8G8B8A8_UNORM, 0, 1, 1);
 }
 
@@ -3906,13 +4150,13 @@ void SatelliteSim::createCloudMorph(VulkanContext &ctx)
     for (auto &lv : levels)
         total += lv.size();
     VkBuffer stageBuf;
-    VkDeviceMemory stageMem;
+    VmaAllocation stageMem;
     ctx.createBuffer(total, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, stageBuf, stageMem);
     std::vector<VkBufferImageCopy> regions(mips);
     {
         void *mapped;
-        vkMapMemory(ctx.device, stageMem, 0, total, 0, &mapped);
+        vmaMapMem(ctx.device, stageMem, 0, total, 0, &mapped);
         VkDeviceSize off = 0;
         for (uint32_t m = 0; m < mips; ++m)
         {
@@ -3923,7 +4167,7 @@ void SatelliteSim::createCloudMorph(VulkanContext &ctx)
             regions[m].imageExtent = {std::max(1u, n >> m), std::max(1u, n >> m), 1};
             off += levels[m].size();
         }
-        vkUnmapMemory(ctx.device, stageMem);
+        vmaUnmapMem(ctx.device, stageMem);
     }
     ctx.createImage(n, n, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
                     cv2MorphImg, cv2MorphMem, mips);
@@ -3944,7 +4188,7 @@ void SatelliteSim::createCloudMorph(VulkanContext &ctx)
     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
     ctx.endOneTimeCommands(cmd);
     vkDestroyBuffer(ctx.device, stageBuf, nullptr);
-    vkFreeMemory(ctx.device, stageMem, nullptr);
+    vmaFreeMem(ctx.device, stageMem, nullptr);
     cv2MorphView = makeView(ctx.device, cv2MorphImg, VK_IMAGE_VIEW_TYPE_2D, VK_FORMAT_R8G8B8A8_UNORM, 0, mips, 1);
 }
 
@@ -3960,17 +4204,21 @@ void SatelliteSim::createCloudCombine(VulkanContext &ctx)
     const VkDescriptorType UBO = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, TEX = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
                            IMG = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
     cv2CombineDescLayout = makeSetLayout(dev, {UBO, TEX, TEX, TEX, TEX, TEX, TEX, IMG, IMG});
-    VkDescriptorPoolSize ps[3] = {{UBO, 1}, {TEX, 6}, {IMG, 2}};
+    VkDescriptorPoolSize ps[3] = {{UBO, 2}, {TEX, 12}, {IMG, 4}};
     VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-    pi.maxSets = 1;
+    pi.maxSets = 2;
     pi.poolSizeCount = 3;
     pi.pPoolSizes = ps;
     vkCreateDescriptorPool(dev, &pi, nullptr, &cv2CombineDescPool);
+    VkDescriptorSetLayout lays[2] = {cv2CombineDescLayout, cv2CombineDescLayout};
+    VkDescriptorSet sets[2];
     VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
     ai.descriptorPool = cv2CombineDescPool;
-    ai.descriptorSetCount = 1;
-    ai.pSetLayouts = &cv2CombineDescLayout;
-    vkAllocateDescriptorSets(dev, &ai, &cv2CombineDescSet);
+    ai.descriptorSetCount = 2;
+    ai.pSetLayouts = lays;
+    vkAllocateDescriptorSets(dev, &ai, sets);
+    cv2CombineDescSet = sets[0];
+    cv2CombineDescSetAlt = sets[1];
     VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
     pli.setLayoutCount = 1;
     pli.pSetLayouts = &cv2CombineDescLayout;
@@ -3980,14 +4228,16 @@ void SatelliteSim::createCloudCombine(VulkanContext &ctx)
     vkCreatePipelineLayout(dev, &pli, nullptr, &cv2CombinePipeLayout);
     cv2CombinePipeline = makeComputePipeline(ctx, "shaders/cloud_v2_combine.comp.spv", cv2CombinePipeLayout);
     VkDescriptorBufferInfo cp{cloudParamsBuf, 0, sizeof(GpuCloudParams)};
-    VkWriteDescriptorSet w = bufferWrite(cv2CombineDescSet, 0, UBO, &cp);
-    frameSafeUpdateDescriptorSets(dev, 1, &w, 0, nullptr);
+    VkWriteDescriptorSet w[2] = {
+        bufferWrite(cv2CombineDescSet, 0, UBO, &cp),
+        bufferWrite(cv2CombineDescSetAlt, 0, UBO, &cp)};
+    frameSafeUpdateDescriptorSets(dev, 2, w, 0, nullptr);
 }
 
 void SatelliteSim::createCloudCombineTargets(VulkanContext &ctx)
 {
     VkDevice dev = ctx.device;
-    const bool on = cv2FullResActive();
+    const bool on = !cv2FullDeferred && cv2FullResActive();
     const VkExtent2D he = on ? computeHalfExtent(ctx) : VkExtent2D{1, 1};
     VkCommandBuffer cmd = ctx.beginOneTimeCommands();
     for (int i = 0; i < 4; ++i)
@@ -4008,25 +4258,34 @@ void SatelliteSim::createCloudCombineTargets(VulkanContext &ctx)
         halfIn[i] = {cloudMarchSampler, cmHalfView[i], VK_IMAGE_LAYOUT_GENERAL};
         halfOut[i] = {VK_NULL_HANDLE, cmHalfView[i], VK_IMAGE_LAYOUT_GENERAL};
     }
-    VkDescriptorImageInfo res{cv2ClampSampler, cv2ResolvedView, VK_IMAGE_LAYOUT_GENERAL};
+    VkDescriptorImageInfo res0{cv2ClampSampler, cv2ResolvedView, VK_IMAGE_LAYOUT_GENERAL};
+    VkDescriptorImageInfo res1{cv2ClampSampler, cv2HistoryView, VK_IMAGE_LAYOUT_GENERAL};
     VkDescriptorImageInfo resDepth{cv2ClampSampler, cv2ResolvedDepthView, VK_IMAGE_LAYOUT_GENERAL};
     VkDescriptorImageInfo finalA{VK_NULL_HANDLE, cloudMarchTargetAView, VK_IMAGE_LAYOUT_GENERAL};
     VkDescriptorImageInfo finalB{VK_NULL_HANDLE, cloudMarchTargetBView, VK_IMAGE_LAYOUT_GENERAL};
-    VkWriteDescriptorSet w[] = {
-        imageWrite(cv2CombineDescSet, 1, TEX, &halfIn[0]),
-        imageWrite(cv2CombineDescSet, 2, TEX, &halfIn[1]),
-        imageWrite(cv2CombineDescSet, 3, TEX, &halfIn[2]),
-        imageWrite(cv2CombineDescSet, 4, TEX, &halfIn[3]),
-        imageWrite(cv2CombineDescSet, 5, TEX, &res),
-        imageWrite(cv2CombineDescSet, 6, TEX, &resDepth),
-        imageWrite(cv2CombineDescSet, 7, IMG, &finalA),
-        imageWrite(cv2CombineDescSet, 8, IMG, &finalB),
-        // cloud_march.comp: its outputs are the half images with full-res clouds on, else the final targets.
-        imageWrite(cloudMarchDescSet, 5, IMG, on ? &halfOut[0] : &finalA),
-        imageWrite(cloudMarchDescSet, 6, IMG, on ? &halfOut[1] : &finalB),
-        imageWrite(cloudMarchDescSet, 24, IMG, &halfOut[2]),
-        imageWrite(cloudMarchDescSet, 25, IMG, &halfOut[3])};
-    frameSafeUpdateDescriptorSets(dev, (uint32_t)(sizeof(w) / sizeof(w[0])), w, 0, nullptr);
+    std::vector<VkWriteDescriptorSet> w;
+    w.reserve(24);
+    for (int p = 0; p < 2; ++p)
+    {
+        VkDescriptorSet cb = p == 0 ? cv2CombineDescSet : cv2CombineDescSetAlt;
+        VkDescriptorSet cm = p == 0 ? cloudMarchDescSet : cloudMarchDescSetAlt;
+        w.push_back(imageWrite(cb, 1, TEX, &halfIn[0]));
+        w.push_back(imageWrite(cb, 2, TEX, &halfIn[1]));
+        w.push_back(imageWrite(cb, 3, TEX, &halfIn[2]));
+        w.push_back(imageWrite(cb, 4, TEX, &halfIn[3]));
+        w.push_back(imageWrite(cb, 5, TEX, p == 0 ? &res0 : &res1));
+        w.push_back(imageWrite(cb, 6, TEX, &resDepth));
+        w.push_back(imageWrite(cb, 7, IMG, &finalA));
+        w.push_back(imageWrite(cb, 8, IMG, &finalB));
+        if (cm)
+        {
+            w.push_back(imageWrite(cm, 5, IMG, on ? &halfOut[0] : &finalA));
+            w.push_back(imageWrite(cm, 6, IMG, on ? &halfOut[1] : &finalB));
+            w.push_back(imageWrite(cm, 24, IMG, &halfOut[2]));
+            w.push_back(imageWrite(cm, 25, IMG, &halfOut[3]));
+        }
+    }
+    frameSafeUpdateDescriptorSets(dev, (uint32_t)w.size(), w.data(), 0, nullptr);
 }
 
 void SatelliteSim::destroyCloudCombineTargets(VkDevice device)
@@ -4035,7 +4294,7 @@ void SatelliteSim::destroyCloudCombineTargets(VkDevice device)
     {
         if (cmHalfView[i]) vkDestroyImageView(device, cmHalfView[i], nullptr);
         if (cmHalfImg[i]) vkDestroyImage(device, cmHalfImg[i], nullptr);
-        if (cmHalfMem[i]) vkFreeMemory(device, cmHalfMem[i], nullptr);
+        if (cmHalfMem[i]) vmaFreeMem(device, cmHalfMem[i], nullptr);
         cmHalfView[i] = VK_NULL_HANDLE;
         cmHalfImg[i] = VK_NULL_HANDLE;
         cmHalfMem[i] = VK_NULL_HANDLE;
@@ -4053,18 +4312,20 @@ void SatelliteSim::destroyCloudCombine(VkDevice device)
     cv2CombineDescPool = VK_NULL_HANDLE;
     cv2CombineDescLayout = VK_NULL_HANDLE;
     cv2CombineDescSet = VK_NULL_HANDLE;
+    cv2CombineDescSetAlt = VK_NULL_HANDLE;
 }
 
 // After cloud_march.comp, with the final targets in GENERAL (recordCompute's barriers around it).
 void SatelliteSim::recordCloudCombine(VkCommandBuffer cmd, VulkanContext &ctx, const CloudMarchPC &cpc)
 {
-    if (!cv2FullResActive() || !cv2CombinePipeline || computeCloudExtentBuilt.width != computeHalfExtentBuilt.width * 2)
+    if (cv2FullDeferred || !cv2FullResActive() || !cv2CombinePipeline || computeCloudExtentBuilt.width != computeHalfExtentBuilt.width * 2)
         return;
     FPROF_SCOPE("cv2.combine");
     memoryBarrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
                   VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cv2CombinePipeline);
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cv2CombinePipeLayout, 0, 1, &cv2CombineDescSet, 0, nullptr);
+    VkDescriptorSet combSetCur = (cv2HistParity == 0u) ? cv2CombineDescSet : cv2CombineDescSetAlt;
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cv2CombinePipeLayout, 0, 1, &combSetCur, 0, nullptr);
     vkCmdPushConstants(cmd, cv2CombinePipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(cpc), &cpc);
     vkCmdDispatch(cmd, (computeCloudExtentBuilt.width + 15) / 16, (computeCloudExtentBuilt.height + 15) / 16, 1);
     (void)ctx;

@@ -1,4 +1,5 @@
 #include "VulkanContext.h"
+#include "BcTexFormat.h"
 #include "Log.h"
 #include "Paths.h"
 
@@ -41,6 +42,48 @@ void frameSafeUpdateDescriptorSets(VkDevice device, uint32_t writeCount, const V
     if (VulkanContext *ctx = VulkanContext::sFrameCtx)
         ctx->beforeDescriptorWrite();
     vkUpdateDescriptorSets(device, writeCount, writes, copyCount, copies);
+}
+
+void vmaFreeMem(VkDevice /*device*/, VmaAllocation alloc, const VkAllocationCallbacks *)
+{
+    if (alloc == VK_NULL_HANDLE)
+        return;
+    if (VulkanContext *ctx = VulkanContext::sFrameCtx; ctx && ctx->allocator)
+        vmaFreeMemory(ctx->allocator, alloc);
+}
+
+VkResult vmaMapMem(VkDevice /*device*/, VmaAllocation alloc, VkDeviceSize offset, VkDeviceSize /*size*/,
+                   VkMemoryMapFlags /*flags*/, void **ppData)
+{
+    VulkanContext *ctx = VulkanContext::sFrameCtx;
+    if (!ctx || !ctx->allocator || alloc == VK_NULL_HANDLE || !ppData)
+        return VK_ERROR_INITIALIZATION_FAILED;
+    VmaAllocationInfo info{};
+    vmaGetAllocationInfo(ctx->allocator, alloc, &info);
+    if (info.pMappedData)
+    {
+        *ppData = static_cast<char *>(info.pMappedData) + offset;
+        return VK_SUCCESS;
+    }
+    void *p = nullptr;
+    VkResult r = vmaMapMemory(ctx->allocator, alloc, &p);
+    if (r == VK_SUCCESS)
+        *ppData = static_cast<char *>(p) + offset;
+    return r;
+}
+
+void vmaUnmapMem(VkDevice /*device*/, VmaAllocation /*alloc*/)
+{
+    // Host-visible buffers are allocated with VMA_ALLOCATION_CREATE_MAPPED_BIT (persistently mapped
+    // for their lifetime and unmapped automatically on vmaFreeMemory), so unmap is a no-op.
+}
+
+void vmaInvalidateMem(VkDevice /*device*/, VmaAllocation alloc, VkDeviceSize offset, VkDeviceSize size)
+{
+    if (alloc == VK_NULL_HANDLE)
+        return;
+    if (VulkanContext *ctx = VulkanContext::sFrameCtx; ctx && ctx->allocator)
+        vmaInvalidateAllocation(ctx->allocator, alloc, offset, size);
 }
 
 void VulkanContext::init(GLFWwindow *window)
@@ -154,8 +197,8 @@ void VulkanContext::endPhotoTarget()
     vkDestroyImageView(device, photoDepthView, nullptr);
     vkDestroyImage(device, photoImage, nullptr);
     vkDestroyImage(device, photoDepthImage, nullptr);
-    vkFreeMemory(device, photoMem, nullptr);
-    vkFreeMemory(device, photoDepthMem, nullptr);
+    vmaFreeMem(device, photoMem);
+    vmaFreeMem(device, photoDepthMem);
     photoFramebuffer = VK_NULL_HANDLE;
     photoView = photoDepthView = VK_NULL_HANDLE;
     photoImage = photoDepthImage = VK_NULL_HANDLE;
@@ -183,6 +226,11 @@ void VulkanContext::cleanup()
         vkDestroyFence(device, slotFence[s], nullptr);
     }
     vkDestroyCommandPool(device, commandPool, nullptr);
+    if (allocator != VK_NULL_HANDLE)
+    {
+        vmaDestroyAllocator(allocator);
+        allocator = VK_NULL_HANDLE;
+    }
     vkDestroyDevice(device, nullptr);
     if (VALIDATION)
     {
@@ -591,6 +639,9 @@ void VulkanContext::createDevice()
     VkPhysicalDeviceFeatures features{};
     features.shaderStorageImageExtendedFormats = VK_TRUE; // for rgba8 storage images
     features.largePoints = VK_TRUE;                       // for gl_PointSize in particles
+    bcCompressionSupported = (available.textureCompressionBC == VK_TRUE);
+    if (bcCompressionSupported)
+        features.textureCompressionBC = VK_TRUE;
 
     {
         const std::pair<const char *, VkBool32> required[] = {
@@ -623,6 +674,14 @@ void VulkanContext::createDevice()
             if (strcmp(e.extensionName, "VK_KHR_portability_subset") == 0)
             {
                 deviceExts.push_back("VK_KHR_portability_subset");
+                break;
+            }
+        // Optional: VK_EXT_memory_budget lets VMA report live OS VRAM budget & usage.
+        for (auto &e : exts)
+            if (strcmp(e.extensionName, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME) == 0)
+            {
+                deviceExts.push_back(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
+                memoryBudgetSupported = true;
                 break;
             }
         // Optional: the compiled pipelines' statistics (register counts) for shader profiling.
@@ -662,7 +721,21 @@ void VulkanContext::createDevice()
 
     if (vkCreateDevice(physicalDevice, &ci, nullptr, &device) != VK_SUCCESS)
         throw std::runtime_error("vkCreateDevice failed.");
-    Log::line("Logical device created.");
+    Log::line(std::string("Logical device created (BC compression: ") +
+              (bcCompressionSupported ? "yes" : "no") +
+              ", memory budget ext: " + (memoryBudgetSupported ? "yes" : "no") + ").");
+
+    {
+        VmaAllocatorCreateInfo vci{};
+        vci.vulkanApiVersion = VK_API_VERSION_1_2;
+        vci.physicalDevice = physicalDevice;
+        vci.device = device;
+        vci.instance = instance;
+        if (memoryBudgetSupported)
+            vci.flags |= VMA_ALLOCATOR_CREATE_EXT_MEMORY_BUDGET_BIT;
+        if (vmaCreateAllocator(&vci, &allocator) != VK_SUCCESS)
+            throw std::runtime_error("vmaCreateAllocator failed.");
+    }
 
     vkGetDeviceQueue(device, graphicsFamily, 0, &graphicsQueue);
     vkGetDeviceQueue(device, computeFamily, 0, &computeQueue);
@@ -1149,7 +1222,7 @@ void VulkanContext::destroyDepthResources()
     }
     if (depthMemory)
     {
-        vkFreeMemory(device, depthMemory, nullptr);
+        vmaFreeMem(device, depthMemory);
         depthMemory = VK_NULL_HANDLE;
     }
 }
@@ -1313,8 +1386,17 @@ uint32_t VulkanContext::findMemoryType(uint32_t filter, VkMemoryPropertyFlags pr
     throw std::runtime_error("Failed to find suitable memory type.");
 }
 
+void VulkanContext::createImageEx(const VkImageCreateInfo &ci, VkImage &img, VmaAllocation &mem)
+{
+    VmaAllocationCreateInfo aci{};
+    aci.usage = VMA_MEMORY_USAGE_UNKNOWN;
+    aci.requiredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+    if (vmaCreateImage(allocator, &ci, &aci, &img, &mem, nullptr) != VK_SUCCESS)
+        throw std::runtime_error("vmaCreateImage failed.");
+}
+
 void VulkanContext::createImage(uint32_t w, uint32_t h, VkFormat fmt, VkImageUsageFlags usage,
-                                VkImage &img, VkDeviceMemory &mem, uint32_t mipLevels,
+                                VkImage &img, VmaAllocation &mem, uint32_t mipLevels,
                                 uint32_t depth)
 {
     VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
@@ -1328,17 +1410,174 @@ void VulkanContext::createImage(uint32_t w, uint32_t h, VkFormat fmt, VkImageUsa
     ci.usage = usage;
     ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    if (vkCreateImage(device, &ci, nullptr, &img) != VK_SUCCESS)
-        throw std::runtime_error("vkCreateImage failed.");
+    createImageEx(ci, img, mem);
+}
 
-    VkMemoryRequirements req;
-    vkGetImageMemoryRequirements(device, img, &req);
-    VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-    ai.allocationSize = req.size;
-    ai.memoryTypeIndex = findMemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    if (vkAllocateMemory(device, &ai, nullptr, &mem) != VK_SUCCESS)
-        throw std::runtime_error("vkAllocateMemory (image) failed.");
-    vkBindImageMemory(device, img, mem, 0);
+bool VulkanContext::loadSlbcTexture(const char *path, SlbcLoaded &out)
+{
+    out = SlbcLoaded{};
+    if (!bcCompressionSupported || !path)
+        return false;
+    FILE *f = std::fopen(path, "rb");
+    if (!f)
+        return false;
+    slbc::Header hdr{};
+    if (std::fread(&hdr, sizeof(hdr), 1, f) != 1 || !slbc::validHeader(hdr))
+    {
+        std::fclose(f);
+        return false;
+    }
+    VkFormat vkFmt = VK_FORMAT_UNDEFINED;
+    if (hdr.format == slbc::kBC7_UNORM)
+        vkFmt = VK_FORMAT_BC7_UNORM_BLOCK;
+    else if (hdr.format == slbc::kBC7_SRGB)
+        vkFmt = VK_FORMAT_BC7_SRGB_BLOCK;
+    else if (hdr.format == slbc::kBC4_UNORM)
+        vkFmt = VK_FORMAT_BC4_UNORM_BLOCK;
+    else
+    {
+        std::fclose(f);
+        return false;
+    }
+
+    const size_t prevBytes = (size_t)hdr.cpuPreviewW * hdr.cpuPreviewH * hdr.cpuPreviewCh;
+    if (prevBytes > 0)
+    {
+        out.cpuPreview.resize(prevBytes);
+        if (std::fread(out.cpuPreview.data(), 1, prevBytes, f) != prevBytes)
+        {
+            std::fclose(f);
+            out = SlbcLoaded{};
+            return false;
+        }
+        out.cpuW = hdr.cpuPreviewW;
+        out.cpuH = hdr.cpuPreviewH;
+        out.cpuCh = hdr.cpuPreviewCh;
+    }
+
+    VkBuffer stageBuf = VK_NULL_HANDLE;
+    VmaAllocation stageMem = VK_NULL_HANDLE;
+    createBuffer(hdr.bcDataBytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                 stageBuf, stageMem);
+    void *mapped = nullptr;
+    vmaMapMem(device, stageMem, 0, hdr.bcDataBytes, 0, &mapped);
+    const bool readOk = std::fread(mapped, 1, (size_t)hdr.bcDataBytes, f) == (size_t)hdr.bcDataBytes;
+    std::fclose(f);
+    vmaUnmapMem(device, stageMem);
+    if (!readOk)
+    {
+        vkDestroyBuffer(device, stageBuf, nullptr);
+        vmaFreeMem(device, stageMem);
+        out = SlbcLoaded{};
+        return false;
+    }
+
+    VkImageCreateInfo ici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    ici.imageType = VK_IMAGE_TYPE_2D;
+    ici.format = vkFmt;
+    ici.extent = {hdr.width, hdr.height, 1};
+    ici.mipLevels = hdr.mips;
+    ici.arrayLayers = hdr.layers;
+    ici.samples = VK_SAMPLE_COUNT_1_BIT;
+    ici.tiling = VK_IMAGE_TILING_OPTIMAL;
+    ici.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    ici.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    createImageEx(ici, out.img, out.mem);
+
+    std::vector<VkBufferImageCopy> regions(hdr.mips);
+    VkDeviceSize off = 0;
+    for (uint32_t m = 0; m < hdr.mips; ++m)
+    {
+        regions[m] = {};
+        regions[m].bufferOffset = off;
+        regions[m].imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, m, 0, hdr.layers};
+        regions[m].imageExtent = {std::max(1u, hdr.width >> m), std::max(1u, hdr.height >> m), 1};
+        off += slbc::mipLayerBytes(hdr.format, hdr.width, hdr.height, m) * (uint64_t)hdr.layers;
+    }
+
+    {
+        VkCommandBuffer cmd = beginOneTimeCommands();
+        VkImageMemoryBarrier bar{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+        bar.srcQueueFamilyIndex = bar.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        bar.image = out.img;
+        bar.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, hdr.mips, 0, hdr.layers};
+        bar.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        bar.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        bar.srcAccessMask = 0;
+        bar.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             0, 0, nullptr, 0, nullptr, 1, &bar);
+        vkCmdCopyBufferToImage(cmd, stageBuf, out.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                               hdr.mips, regions.data());
+        bar.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        bar.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        bar.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        bar.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                             0, 0, nullptr, 0, nullptr, 1, &bar);
+        endOneTimeCommands(cmd);
+    }
+
+    vkDestroyBuffer(device, stageBuf, nullptr);
+    vmaFreeMem(device, stageMem);
+
+    VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    vci.image = out.img;
+    vci.viewType = (hdr.layers > 1) ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D;
+    vci.format = vkFmt;
+    vci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, hdr.mips, 0, hdr.layers};
+    if (vkCreateImageView(device, &vci, nullptr, &out.view) != VK_SUCCESS)
+        throw std::runtime_error("loadSlbcTexture: vkCreateImageView failed.");
+
+    out.format = vkFmt;
+    out.width = hdr.width;
+    out.height = hdr.height;
+    out.layers = hdr.layers;
+    out.mips = hdr.mips;
+    return true;
+}
+
+void VulkanContext::logVmaStats(const char *tag) const
+{
+    if (!allocator)
+        return;
+    VmaTotalStatistics stats{};
+    vmaCalculateStatistics(allocator, &stats);
+    VmaBudget budgets[VK_MAX_MEMORY_HEAPS]{};
+    vmaGetHeapBudgets(allocator, budgets);
+    VkPhysicalDeviceMemoryProperties mp{};
+    vkGetPhysicalDeviceMemoryProperties(physicalDevice, &mp);
+    uint64_t devAllocBytes = 0, devBlockBytes = 0, devBudgetBytes = 0, devUsageBytes = 0;
+    uint64_t sysAllocBytes = 0;
+    for (uint32_t i = 0; i < mp.memoryHeapCount; ++i)
+    {
+        if (mp.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)
+        {
+            devAllocBytes += budgets[i].statistics.allocationBytes;
+            devBlockBytes += budgets[i].statistics.blockBytes;
+            devUsageBytes += budgets[i].usage;
+            devBudgetBytes += budgets[i].budget;
+        }
+        else
+        {
+            sysAllocBytes += budgets[i].statistics.allocationBytes;
+        }
+    }
+    auto toMB = [](uint64_t b) { return (double)b / (1024.0 * 1024.0); };
+    std::ostringstream oss;
+    oss.setf(std::ios::fixed);
+    oss.precision(1);
+    oss << "VMA[" << (tag ? tag : "") << "]: "
+        << stats.total.statistics.allocationCount << " allocs in "
+        << stats.total.statistics.blockCount << " Vulkan blocks | "
+        << "VRAM alloc=" << toMB(devAllocBytes) << " MB, blocks=" << toMB(devBlockBytes) << " MB";
+    if (memoryBudgetSupported)
+        oss << ", OS usage=" << toMB(devUsageBytes) << "/" << toMB(devBudgetBytes) << " MB";
+    oss << " | host alloc=" << toMB(sysAllocBytes) << " MB";
+    Log::line(oss.str());
 }
 
 // Linear-filtered vkCmdBlitImage is NOT guaranteed for every format: it requires the source
@@ -1435,23 +1674,19 @@ void VulkanContext::generateMipmaps(VkCommandBuffer cmd, VkImage img, VkFormat f
 }
 
 void VulkanContext::createBuffer(VkDeviceSize size, VkBufferUsageFlags usage,
-                                 VkMemoryPropertyFlags props, VkBuffer &buf, VkDeviceMemory &mem)
+                                 VkMemoryPropertyFlags props, VkBuffer &buf, VmaAllocation &mem)
 {
     VkBufferCreateInfo ci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     ci.size = size;
     ci.usage = usage;
     ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    if (vkCreateBuffer(device, &ci, nullptr, &buf) != VK_SUCCESS)
-        throw std::runtime_error("vkCreateBuffer failed.");
-
-    VkMemoryRequirements req;
-    vkGetBufferMemoryRequirements(device, buf, &req);
-    VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-    ai.allocationSize = req.size;
-    ai.memoryTypeIndex = findMemoryType(req.memoryTypeBits, props);
-    if (vkAllocateMemory(device, &ai, nullptr, &mem) != VK_SUCCESS)
-        throw std::runtime_error("vkAllocateMemory (buffer) failed.");
-    vkBindBufferMemory(device, buf, mem, 0);
+    VmaAllocationCreateInfo aci{};
+    aci.usage = VMA_MEMORY_USAGE_UNKNOWN;
+    aci.requiredFlags = props;
+    if (props & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)
+        aci.flags |= VMA_ALLOCATION_CREATE_MAPPED_BIT;
+    if (vmaCreateBuffer(allocator, &ci, &aci, &buf, &mem, nullptr) != VK_SUCCESS)
+        throw std::runtime_error("vmaCreateBuffer failed.");
 }
 
 VkCommandBuffer VulkanContext::beginOneTimeCommands()
@@ -1517,7 +1752,7 @@ bool VulkanContext::beginFrameSlot()
             if (deferred_[i].buf)
                 vkDestroyBuffer(device, deferred_[i].buf, nullptr);
             if (deferred_[i].mem)
-                vkFreeMemory(device, deferred_[i].mem, nullptr);
+                vmaFreeMem(device, deferred_[i].mem);
             deferred_[i] = deferred_.back();
             deferred_.pop_back();
         }
@@ -1569,15 +1804,15 @@ void VulkanContext::ensureRing(uint32_t slot, VkDeviceSize bytes)
     // The slot's last frame has finished (beginFrameSlot waited for it), so its ring can be replaced now.
     if (r.buf)
     {
-        vkUnmapMemory(device, r.mem);
+        vmaUnmapMem(device, r.mem);
         vkDestroyBuffer(device, r.buf, nullptr);
-        vkFreeMemory(device, r.mem, nullptr);
+        vmaFreeMem(device, r.mem);
     }
     r.cap = std::max<VkDeviceSize>(8u << 20, bytes + bytes / 2);
     createBuffer(r.cap, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                  VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, r.buf, r.mem);
     void *p = nullptr;
-    vkMapMemory(device, r.mem, 0, VK_WHOLE_SIZE, 0, &p);
+    vmaMapMem(device, r.mem, 0, VK_WHOLE_SIZE, 0, &p);
     r.map = static_cast<uint8_t *>(p);
 }
 
@@ -1677,7 +1912,7 @@ VkCommandBuffer VulkanContext::recordFrameUploads()
     return cmd;
 }
 
-void *VulkanContext::mirrorUpload(VkBuffer dst, VkDeviceMemory mem, VkDeviceSize size, bool whole, const char *name)
+void *VulkanContext::mirrorUpload(VkBuffer dst, VmaAllocation mem, VkDeviceSize size, bool whole, const char *name)
 {
     Mirror m;
     m.dst = dst;
@@ -1689,8 +1924,8 @@ void *VulkanContext::mirrorUpload(VkBuffer dst, VkDeviceMemory mem, VkDeviceSize
     if (framesInFlight <= 1)
     {
         // One frame in flight: the CPU writes the mapped memory itself, as before.
-        if (vkMapMemory(device, mem, 0, size, 0, &p) != VK_SUCCESS)
-            throw std::runtime_error("mirrorUpload: vkMapMemory failed (" + m.name + ")");
+        if (vmaMapMem(device, mem, 0, size, 0, &p) != VK_SUCCESS)
+            throw std::runtime_error("mirrorUpload: vmaMapMem failed (" + m.name + ")");
         m.mapped = true;
         m.shadow = static_cast<uint8_t *>(p);
     }
@@ -1734,7 +1969,7 @@ void VulkanContext::mirrorForget(const void *base)
         if (mirrors_[i].shadow == base)
         {
             if (mirrors_[i].mapped)
-                vkUnmapMemory(device, mirrors_[i].mem);
+                vmaUnmapMem(device, mirrors_[i].mem);
             else
                 std::free(mirrors_[i].shadow);
             mirrors_.erase(mirrors_.begin() + (long)i);
@@ -1768,7 +2003,7 @@ VulkanContext::StagingAlloc VulkanContext::stagingAlloc(VkDeviceSize bytes)
     createBuffer(c.cap, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                  VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, c.buf, c.mem);
     void *p = nullptr;
-    vkMapMemory(device, c.mem, 0, VK_WHOLE_SIZE, 0, &p);
+    vmaMapMem(device, c.mem, 0, VK_WHOLE_SIZE, 0, &p);
     c.map = static_cast<uint8_t *>(p);
     c.used = bytes;
     chunks.push_back(c);
@@ -1805,24 +2040,11 @@ int VulkanContext::readbackCreate(VkDeviceSize size, void **userPtr, const char 
     r.name = name ? name : "";
     for (uint32_t s = 0; s < framesInFlight; ++s)
     {
-        VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-        bci.size = size;
-        bci.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-        bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-        if (vkCreateBuffer(device, &bci, nullptr, &r.buf[s]) != VK_SUCCESS)
-            throw std::runtime_error("readbackCreate: vkCreateBuffer failed (" + r.name + ")");
-        VkMemoryRequirements req;
-        vkGetBufferMemoryRequirements(device, r.buf[s], &req);
-        VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-        ai.allocationSize = req.size;
-        ai.memoryTypeIndex = (hostReadMemType_ < UINT32_MAX - 1 && (req.memoryTypeBits & (1u << hostReadMemType_)))
-                                 ? hostReadMemType_
-                                 : findMemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-                                                                          VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-        if (vkAllocateMemory(device, &ai, nullptr, &r.mem[s]) != VK_SUCCESS)
-            throw std::runtime_error("readbackCreate: vkAllocateMemory failed (" + r.name + ")");
-        vkBindBufferMemory(device, r.buf[s], r.mem[s], 0);
-        vkMapMemory(device, r.mem[s], 0, VK_WHOLE_SIZE, 0, &r.map[s]);
+        VkMemoryPropertyFlags props = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+        if (hostReadMemType_ < UINT32_MAX - 1)
+            props |= VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+        createBuffer(size, VK_BUFFER_USAGE_TRANSFER_DST_BIT, props, r.buf[s], r.mem[s]);
+        vmaMapMem(device, r.mem[s], 0, VK_WHOLE_SIZE, 0, &r.map[s]);
         std::memset(r.map[s], 0, (size_t)size);
     }
     if (userPtr)
@@ -1855,7 +2077,7 @@ void VulkanContext::readbackDestroy(int id)
     for (uint32_t s = 0; s < kMaxFramesInFlight; ++s)
         if (r.buf[s])
         {
-            vkUnmapMemory(device, r.mem[s]);
+            vmaUnmapMem(device, r.mem[s]);
             deferDestroy(r.buf[s], r.mem[s]);
         }
     if (r.user)
@@ -1863,7 +2085,7 @@ void VulkanContext::readbackDestroy(int id)
     r = Readback{};
 }
 
-void VulkanContext::slotted(VkBuffer *bufVar, VkDeviceMemory *memVar, void **mapVar, VkDeviceSize size,
+void VulkanContext::slotted(VkBuffer *bufVar, VmaAllocation *memVar, void **mapVar, VkDeviceSize size,
                             VkBufferUsageFlags usage, VkMemoryPropertyFlags props, const char *name)
 {
     Slotted s;
@@ -1886,8 +2108,8 @@ void VulkanContext::slotted(VkBuffer *bufVar, VkDeviceMemory *memVar, void **map
         createBuffer(size, usage, props, s.buf[k], s.mem[k]);
         if (mapVar && (props & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT))
         {
-            if (vkMapMemory(device, s.mem[k], 0, VK_WHOLE_SIZE, 0, &s.map[k]) != VK_SUCCESS)
-                throw std::runtime_error(std::string("slotted: vkMapMemory failed (") + (name ? name : "") + ")");
+            if (vmaMapMem(device, s.mem[k], 0, VK_WHOLE_SIZE, 0, &s.map[k]) != VK_SUCCESS)
+                throw std::runtime_error(std::string("slotted: vmaMapMem failed (") + (name ? name : "") + ")");
             std::memset(s.map[k], 0, (size_t)size);
         }
     }
@@ -1905,7 +2127,7 @@ void VulkanContext::slottedDestroy(VkBuffer *bufVar)
                 if (s.buf[k])
                 {
                     if (s.map[k])
-                        vkUnmapMemory(device, s.mem[k]);
+                        vmaUnmapMem(device, s.mem[k]);
                     deferDestroy(s.buf[k], s.mem[k]);
                 }
             *s.bufVar = VK_NULL_HANDLE;
@@ -1931,7 +2153,7 @@ void VulkanContext::pointSlotted()
     }
 }
 
-void VulkanContext::deferDestroy(VkBuffer buf, VkDeviceMemory mem)
+void VulkanContext::deferDestroy(VkBuffer buf, VmaAllocation mem)
 {
     if (!buf && !mem)
         return;
@@ -1945,15 +2167,15 @@ void VulkanContext::destroyFrameResources()
         if (d.buf)
             vkDestroyBuffer(device, d.buf, nullptr);
         if (d.mem)
-            vkFreeMemory(device, d.mem, nullptr);
+            vmaFreeMem(device, d.mem);
     }
     deferred_.clear();
     for (Ring &r : ring_)
         if (r.buf)
         {
-            vkUnmapMemory(device, r.mem);
+            vmaUnmapMem(device, r.mem);
             vkDestroyBuffer(device, r.buf, nullptr);
-            vkFreeMemory(device, r.mem, nullptr);
+            vmaFreeMem(device, r.mem);
             r = Ring{};
         }
     for (auto &chunks : stage_)
@@ -1961,7 +2183,7 @@ void VulkanContext::destroyFrameResources()
         for (StageChunk &c : chunks)
         {
             vkDestroyBuffer(device, c.buf, nullptr);
-            vkFreeMemory(device, c.mem, nullptr);
+            vmaFreeMem(device, c.mem);
         }
         chunks.clear();
     }
@@ -1970,7 +2192,7 @@ void VulkanContext::destroyFrameResources()
             if (s.buf[k])
             {
                 vkDestroyBuffer(device, s.buf[k], nullptr);
-                vkFreeMemory(device, s.mem[k], nullptr);
+                vmaFreeMem(device, s.mem[k]);
             }
     slotted_.clear();
     for (Readback &r : readbacks_)
@@ -1978,7 +2200,7 @@ void VulkanContext::destroyFrameResources()
             if (r.buf[s])
             {
                 vkDestroyBuffer(device, r.buf[s], nullptr);
-                vkFreeMemory(device, r.mem[s], nullptr);
+                vmaFreeMem(device, r.mem[s]);
             }
     readbacks_.clear();
     for (Mirror &m : mirrors_)

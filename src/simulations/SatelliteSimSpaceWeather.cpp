@@ -103,7 +103,7 @@ void SatelliteSim::spaceWeatherDestroy(VkDevice device)
     if (swSampler) vkDestroySampler(device, swSampler, nullptr);
     if (swView) vkDestroyImageView(device, swView, nullptr);
     if (swImg) vkDestroyImage(device, swImg, nullptr);
-    if (swImgMem) vkFreeMemory(device, swImgMem, nullptr);
+    if (swImgMem) vmaFreeMem(device, swImgMem, nullptr);
     swSampler = VK_NULL_HANDLE;
     swView = VK_NULL_HANDLE;
     swImg = VK_NULL_HANDLE;

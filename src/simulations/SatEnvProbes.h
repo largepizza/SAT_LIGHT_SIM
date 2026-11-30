@@ -15,6 +15,13 @@
 #define GLFW_INCLUDE_VULKAN
 #define GLFW_INCLUDE_NONE
 #include <GLFW/glfw3.h>
+#ifdef _MSC_VER
+#pragma warning(push, 0)
+#endif
+#include <vk_mem_alloc.h>
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
 #include <glm/glm.hpp>
 
 #include <cstdint>
@@ -76,7 +83,7 @@ private:
     {
         uint32_t size = 0, mips = 0;
         VkImage image = VK_NULL_HANDLE;
-        VkDeviceMemory mem = VK_NULL_HANDLE;
+        VmaAllocation mem = VK_NULL_HANDLE;
         VkImageView cubeView = VK_NULL_HANDLE;
         VkImageView faceView[6] = {};
         VkFramebuffer fb[6] = {};
@@ -95,7 +102,7 @@ private:
 
     // SH projection.
     VkBuffer shBuf = VK_NULL_HANDLE;
-    VkDeviceMemory shMem = VK_NULL_HANDLE;
+    VmaAllocation shMem = VK_NULL_HANDLE;
     VkDescriptorSetLayout shSetLayout = VK_NULL_HANDLE;
     VkDescriptorSet shSets[kProbes] = {};
     VkPipelineLayout shLayout = VK_NULL_HANDLE;
@@ -104,7 +111,7 @@ private:
     // Viewer background.
     uint32_t bgW = 0, bgH = 0;
     VkImage bgImage = VK_NULL_HANDLE;
-    VkDeviceMemory bgMem = VK_NULL_HANDLE;
+    VmaAllocation bgMem = VK_NULL_HANDLE;
     VkImageView bgView = VK_NULL_HANDLE;
     VkFramebuffer bgFb = VK_NULL_HANDLE;
     void destroyViewerBg();

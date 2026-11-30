@@ -410,6 +410,31 @@ void SatelliteSim::createPlanetDiscs(VulkanContext &ctx)
 {
     // The maps: "SLPL" | w | h | layers | mips | per level, per layer, RGBA8 rows (tools/make_planet_maps.py).
     uint32_t w = 1, h = 1, layers = 4, mips = 1;
+    VulkanContext::SlbcLoaded bc;
+    if (ctx.loadSlbcTexture("assets/textures/planet_maps.bc7", bc))
+    {
+        planetMapImg = bc.img;
+        planetMapMem = bc.mem;
+        planetMapView = bc.view;
+        planetMapLayers = bc.layers;
+        w = bc.width;
+        h = bc.height;
+        layers = bc.layers;
+        mips = bc.mips;
+        VkSamplerCreateInfo sci{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+        sci.magFilter = VK_FILTER_LINEAR;
+        sci.minFilter = VK_FILTER_LINEAR;
+        sci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+        sci.addressModeU = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+        sci.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        sci.maxLod = (float)mips;
+        vkCreateSampler(ctx.device, &sci, nullptr, &planetMapSampler);
+        Log::line("init: planet maps " + std::to_string(w) + "x" + std::to_string(h) + " x " +
+                  std::to_string(layers) + " layers, " + std::to_string(mips) + " mips (BC7)");
+    }
+    else
+    {
     std::vector<unsigned char> data;
     {
         const char *path = "assets/textures/planet_maps.rgba8";
@@ -451,15 +476,15 @@ void SatelliteSim::createPlanetDiscs(VulkanContext &ctx)
     }
     planetMapLayers = layers;
     VkBuffer stageBuf;
-    VkDeviceMemory stageMem;
+    VmaAllocation stageMem;
     ctx.createBuffer(data.size(), VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, stageBuf, stageMem);
     std::vector<VkBufferImageCopy> regions(mips);
     {
         void *mapped;
-        vkMapMemory(ctx.device, stageMem, 0, data.size(), 0, &mapped);
+        vmaMapMem(ctx.device, stageMem, 0, data.size(), 0, &mapped);
         std::memcpy(mapped, data.data(), data.size());
-        vkUnmapMemory(ctx.device, stageMem);
+        vmaUnmapMem(ctx.device, stageMem);
         VkDeviceSize off = 0;
         for (uint32_t m = 0; m < mips; ++m)
         {
@@ -480,14 +505,7 @@ void SatelliteSim::createPlanetDiscs(VulkanContext &ctx)
     ici.tiling = VK_IMAGE_TILING_OPTIMAL;
     ici.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    vkCreateImage(ctx.device, &ici, nullptr, &planetMapImg);
-    VkMemoryRequirements req;
-    vkGetImageMemoryRequirements(ctx.device, planetMapImg, &req);
-    VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-    mai.allocationSize = req.size;
-    mai.memoryTypeIndex = ctx.findMemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    vkAllocateMemory(ctx.device, &mai, nullptr, &planetMapMem);
-    vkBindImageMemory(ctx.device, planetMapImg, planetMapMem, 0);
+    ctx.createImageEx(ici, planetMapImg, planetMapMem);
     {
         auto cmd = ctx.beginOneTimeCommands();
         VkImageMemoryBarrier bar{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
@@ -507,7 +525,7 @@ void SatelliteSim::createPlanetDiscs(VulkanContext &ctx)
         ctx.endOneTimeCommands(cmd);
     }
     vkDestroyBuffer(ctx.device, stageBuf, nullptr);
-    vkFreeMemory(ctx.device, stageMem, nullptr);
+    vmaFreeMem(ctx.device, stageMem, nullptr);
     VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
     vci.image = planetMapImg;
     vci.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
@@ -525,6 +543,7 @@ void SatelliteSim::createPlanetDiscs(VulkanContext &ctx)
     vkCreateSampler(ctx.device, &sci, nullptr, &planetMapSampler);
     Log::line("init: planet maps " + std::to_string(w) + "x" + std::to_string(h) + " x " + std::to_string(layers) +
               " layers, " + std::to_string(mips) + " mips");
+    }
 
     planetDiscMapped = createMirrored(ctx, sizeof(GpuPlanetDiscUBO), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, planetDiscBuf,
                                       planetDiscMem, true, "planet discs");
@@ -653,11 +672,11 @@ void SatelliteSim::destroyPlanetDiscs(VkDevice device)
     if (planetDiscPool) vkDestroyDescriptorPool(device, planetDiscPool, nullptr);
     if (planetDiscLayout) vkDestroyDescriptorSetLayout(device, planetDiscLayout, nullptr);
     if (planetDiscBuf) vkDestroyBuffer(device, planetDiscBuf, nullptr);
-    if (planetDiscMem) vkFreeMemory(device, planetDiscMem, nullptr);
+    if (planetDiscMem) vmaFreeMem(device, planetDiscMem, nullptr);
     if (planetMapSampler) vkDestroySampler(device, planetMapSampler, nullptr);
     if (planetMapView) vkDestroyImageView(device, planetMapView, nullptr);
     if (planetMapImg) vkDestroyImage(device, planetMapImg, nullptr);
-    if (planetMapMem) vkFreeMemory(device, planetMapMem, nullptr);
+    if (planetMapMem) vmaFreeMem(device, planetMapMem, nullptr);
     planetDiscPipeline = VK_NULL_HANDLE;
     planetDiscPipeLayout = VK_NULL_HANDLE;
     planetDiscPool = VK_NULL_HANDLE;

@@ -106,7 +106,7 @@ void SatelliteSim::destroyReflectorCensus(VkDevice device)
     if (censusDescPool) vkDestroyDescriptorPool(device, censusDescPool, nullptr);
     if (censusDescLayout) vkDestroyDescriptorSetLayout(device, censusDescLayout, nullptr);
     if (censusBuf) vkDestroyBuffer(device, censusBuf, nullptr);
-    if (censusMem) vkFreeMemory(device, censusMem, nullptr);
+    if (censusMem) vmaFreeMem(device, censusMem, nullptr);
     if (ctx_ && rbCensus >= 0) ctx_->readbackDestroy(rbCensus);
     censusPipeline = VK_NULL_HANDLE;
     censusPipeLayout = VK_NULL_HANDLE;

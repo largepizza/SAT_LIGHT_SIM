@@ -322,15 +322,15 @@ void UIRenderer::loadFont(VulkanContext& ctx) {
     VkDeviceSize atlasBytes = (VkDeviceSize)(font.atlasW * font.atlasH);
 
     // Create staging buffer
-    VkBuffer stagingBuf; VkDeviceMemory stagingMem;
+    VkBuffer stagingBuf; VmaAllocation stagingMem;
     ctx.createBuffer(atlasBytes,
         VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
         stagingBuf, stagingMem);
     void* mapped;
-    vkMapMemory(ctx.device, stagingMem, 0, atlasBytes, 0, &mapped);
+    vmaMapMem(ctx.device, stagingMem, 0, atlasBytes, 0, &mapped);
     memcpy(mapped, pixels.data(), (size_t)atlasBytes);
-    vkUnmapMemory(ctx.device, stagingMem);
+    vmaUnmapMem(ctx.device, stagingMem);
 
     // Create atlas image
     {
@@ -344,18 +344,7 @@ void UIRenderer::loadFont(VulkanContext& ctx) {
         ci.tiling        = VK_IMAGE_TILING_OPTIMAL;
         ci.usage         = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
         ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-        if (vkCreateImage(ctx.device, &ci, nullptr, &font.image) != VK_SUCCESS)
-            throw std::runtime_error("UIRenderer: vkCreateImage (font atlas) failed.");
-
-        VkMemoryRequirements req;
-        vkGetImageMemoryRequirements(ctx.device, font.image, &req);
-        VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-        ai.allocationSize  = req.size;
-        ai.memoryTypeIndex = ctx.findMemoryType(req.memoryTypeBits,
-                                                 VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-        if (vkAllocateMemory(ctx.device, &ai, nullptr, &font.memory) != VK_SUCCESS)
-            throw std::runtime_error("UIRenderer: vkAllocateMemory (font atlas) failed.");
-        vkBindImageMemory(ctx.device, font.image, font.memory, 0);
+        ctx.createImageEx(ci, font.image, font.memory);
     }
 
     // Upload via one-time command buffer
@@ -384,7 +373,7 @@ void UIRenderer::loadFont(VulkanContext& ctx) {
     }
 
     vkDestroyBuffer(ctx.device, stagingBuf, nullptr);
-    vkFreeMemory(ctx.device, stagingMem, nullptr);
+    vmaFreeMem(ctx.device, stagingMem, nullptr);
 
     // ── Image view ───────────────────────────────────────────────────────────
     {
@@ -634,7 +623,7 @@ void UIRenderer::cleanup(VkDevice device) {
         font.image = VK_NULL_HANDLE;
     }
     if (font.memory != VK_NULL_HANDLE) {
-        vkFreeMemory(device, font.memory, nullptr);
+        vmaFreeMem(device, font.memory, nullptr);
         font.memory = VK_NULL_HANDLE;
     }
     if (font.fontInfo) {
@@ -645,7 +634,7 @@ void UIRenderer::cleanup(VkDevice device) {
     if (iconSampler != VK_NULL_HANDLE) { vkDestroySampler(device, iconSampler, nullptr); iconSampler = VK_NULL_HANDLE; }
     if (iconView    != VK_NULL_HANDLE) { vkDestroyImageView(device, iconView, nullptr);   iconView    = VK_NULL_HANDLE; }
     if (iconImage   != VK_NULL_HANDLE) { vkDestroyImage(device, iconImage, nullptr);      iconImage   = VK_NULL_HANDLE; }
-    if (iconMemory  != VK_NULL_HANDLE) { vkFreeMemory(device, iconMemory, nullptr);       iconMemory  = VK_NULL_HANDLE; }
+    if (iconMemory  != VK_NULL_HANDLE) { vmaFreeMem(device, iconMemory, nullptr);       iconMemory  = VK_NULL_HANDLE; }
 
     if (cursorEW   != nullptr) { glfwDestroyCursor(cursorEW);   cursorEW   = nullptr; }
     if (cursorNS   != nullptr) { glfwDestroyCursor(cursorNS);   cursorNS   = nullptr; }
@@ -673,19 +662,19 @@ void UIRenderer::uploadIconAtlas(VulkanContext& ctx, const std::vector<uint8_t>&
     if (iconSampler != VK_NULL_HANDLE) { vkDestroySampler(ctx.device, iconSampler, nullptr); iconSampler = VK_NULL_HANDLE; }
     if (iconView    != VK_NULL_HANDLE) { vkDestroyImageView(ctx.device, iconView, nullptr);   iconView    = VK_NULL_HANDLE; }
     if (iconImage   != VK_NULL_HANDLE) { vkDestroyImage(ctx.device, iconImage, nullptr);      iconImage   = VK_NULL_HANDLE; }
-    if (iconMemory  != VK_NULL_HANDLE) { vkFreeMemory(ctx.device, iconMemory, nullptr);       iconMemory  = VK_NULL_HANDLE; }
+    if (iconMemory  != VK_NULL_HANDLE) { vmaFreeMem(ctx.device, iconMemory, nullptr);       iconMemory  = VK_NULL_HANDLE; }
 
     VkDeviceSize bytes = (VkDeviceSize)(w * h * 4);
 
     // Staging buffer
-    VkBuffer stagingBuf; VkDeviceMemory stagingMem;
+    VkBuffer stagingBuf; VmaAllocation stagingMem;
     ctx.createBuffer(bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
         stagingBuf, stagingMem);
     void* mapped;
-    vkMapMemory(ctx.device, stagingMem, 0, bytes, 0, &mapped);
+    vmaMapMem(ctx.device, stagingMem, 0, bytes, 0, &mapped);
     memcpy(mapped, rgba.data(), (size_t)bytes);
-    vkUnmapMemory(ctx.device, stagingMem);
+    vmaUnmapMem(ctx.device, stagingMem);
 
     // Image
     VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
@@ -698,17 +687,7 @@ void UIRenderer::uploadIconAtlas(VulkanContext& ctx, const std::vector<uint8_t>&
     ci.tiling      = VK_IMAGE_TILING_OPTIMAL;
     ci.usage       = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    if (vkCreateImage(ctx.device, &ci, nullptr, &iconImage) != VK_SUCCESS)
-        throw std::runtime_error("UIRenderer: vkCreateImage (icon atlas) failed.");
-
-    VkMemoryRequirements req;
-    vkGetImageMemoryRequirements(ctx.device, iconImage, &req);
-    VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-    ai.allocationSize  = req.size;
-    ai.memoryTypeIndex = ctx.findMemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    if (vkAllocateMemory(ctx.device, &ai, nullptr, &iconMemory) != VK_SUCCESS)
-        throw std::runtime_error("UIRenderer: vkAllocateMemory (icon atlas) failed.");
-    vkBindImageMemory(ctx.device, iconImage, iconMemory, 0);
+    ctx.createImageEx(ci, iconImage, iconMemory);
 
     // Upload via one-time command buffer
     {
@@ -729,7 +708,7 @@ void UIRenderer::uploadIconAtlas(VulkanContext& ctx, const std::vector<uint8_t>&
         ctx.endOneTimeCommands(cmd);
     }
     vkDestroyBuffer(ctx.device, stagingBuf, nullptr);
-    vkFreeMemory(ctx.device, stagingMem, nullptr);
+    vmaFreeMem(ctx.device, stagingMem, nullptr);
 
     // Image view
     VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};

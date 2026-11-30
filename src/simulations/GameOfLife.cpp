@@ -110,7 +110,7 @@ void GameOfLife::cleanup(VkDevice device) {
     for (int i = 0; i < 2; ++i) {
         vkDestroyImageView(device, view[i], nullptr);
         vkDestroyImage(device, image[i], nullptr);
-        vkFreeMemory(device, memory[i], nullptr);
+        vmaFreeMem(device, memory[i], nullptr);
     }
 }
 
@@ -336,13 +336,13 @@ void GameOfLife::createDisplayPipeline(VulkanContext& ctx) {
 void GameOfLife::randomize(VulkanContext& ctx) {
     // Fill image[0] with random alive/dead cells using a staging buffer
     VkDeviceSize imgSize = GOL_W * GOL_H * 4; // RGBA8
-    VkBuffer staging; VkDeviceMemory stagingMem;
+    VkBuffer staging; VmaAllocation stagingMem;
     ctx.createBuffer(imgSize,
         VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
         staging, stagingMem);
 
-    void* data; vkMapMemory(ctx.device, stagingMem, 0, imgSize, 0, &data);
+    void* data; vmaMapMem(ctx.device, stagingMem, 0, imgSize, 0, &data);
     auto* pixels = reinterpret_cast<uint8_t*>(data);
     std::mt19937 rng(std::random_device{}());
     std::bernoulli_distribution alive(0.3); // 30% chance alive
@@ -353,7 +353,7 @@ void GameOfLife::randomize(VulkanContext& ctx) {
         pixels[i*4+2] = 0;
         pixels[i*4+3] = 255;
     }
-    vkUnmapMemory(ctx.device, stagingMem);
+    vmaUnmapMem(ctx.device, stagingMem);
 
     // Copy staging buffer → image[0]
     auto cmd = ctx.beginOneTimeCommands();
@@ -380,7 +380,7 @@ void GameOfLife::randomize(VulkanContext& ctx) {
     ctx.endOneTimeCommands(cmd);
 
     vkDestroyBuffer(ctx.device, staging, nullptr);
-    vkFreeMemory(ctx.device, stagingMem, nullptr);
+    vmaFreeMem(ctx.device, stagingMem, nullptr);
 
     current = 0;
 }

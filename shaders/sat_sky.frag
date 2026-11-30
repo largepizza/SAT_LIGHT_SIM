@@ -320,7 +320,7 @@ layout(location = 0) out vec4 outColor;
 // run: kept live by the final `if (terrainDebugActive)`, their code held the shader at 168 registers and ~0.4 ms of a
 // 1920x1009 frame (2026-10-26, perf-storm). With a debug view on, SatelliteSim::skyTaaWanted() is false and the inline /
 // low-res variants, which keep them, draw the sky.
-#if defined(SKY_TAA)
+#if defined(SKY_TAA) || defined(SKY_ONLY) || defined(SKY_OCEAN_ONLY)
 #define SKY_NO_DEBUG_VIEWS 1
 #endif
 // A surface whose cloud transmittance in front is under this is not shaded (the composite multiplies it by it).
@@ -330,6 +330,9 @@ layout(location = 0) out vec4 outColor;
 #ifdef SKY_TAA
 // Sky TAA (sky_taa.comp): the unified depth as a colour, for the resolve's reprojection and the main
 // pass's depth restore (the offscreen pass has no depth attachment).
+// SKY_TAA never writes gl_FragDepth or discards, so early_fragment_tests guarantees hardware
+// Coarse Stencil / Early-Stencil rejection for Phase 2 stencil-masked fullscreen sky buckets.
+layout(early_fragment_tests) in;
 layout(location = 1) out float outDepthCopy;
 #endif
 
@@ -4000,7 +4003,11 @@ void main() {
 #else
     // The observer's ground with terrain detail — scene_depth.comp computed it once this frame,
     // unless knockout bit 1024 skipped that pass (then the buffer is stale: compute it here).
-#ifdef SKY_LITE   // no terrain detail there: the DEM alone
+#if defined(SKY_ONLY) || defined(SKY_OCEAN_ONLY)
+    // Tiled sky passes only run when scene_depth.comp ran this frame (knockout bit 1024 off),
+    // so terrainFrame.x is always valid — avoids pulling 35 terrain-detail functions into pure sky/ocean!
+    float obsEffH = terrainFrame.x;
+#elif defined(SKY_LITE)   // no terrain detail there: the DEM alone
     float obsEffH = ((cloud.dbgDisableMask & 1024u) != 0u)
                   ? observerEffHeight(earthElevTex, earthSpecTex, pc.obsECEFDir)
                   : terrainFrame.x;
@@ -4033,7 +4040,7 @@ void main() {
     // which pays for the mesh composite there (+0.77 KB: 230,364 -> 229,584 B in all; CMakeLists SKY_LITE_MAX_BYTES
     // 230,400). The full, env and TAA variants compile to the same bytes as before. A new assignment to one of
     // them must sit inside `#ifndef SKY_LITE` (the SKY_LITE compile fails on it otherwise).
-#ifdef SKY_LITE
+#if defined(SKY_LITE) || defined(SKY_ONLY) || defined(SKY_OCEAN_ONLY)
 #define MARCH_OUT const
 #else
 #define MARCH_OUT
@@ -4049,7 +4056,11 @@ void main() {
     MARCH_OUT float waterLevelM = 0.0;
     // Is the surface pixel water? 1 / 0 once the march decided (its shoreline has the coves the
     // raw map lacks, tdShoreOffset), -1 = not known here (no march): the water map's own test.
+#ifdef SKY_OCEAN_ONLY
+    const int   waterPx = 1;
+#else
     MARCH_OUT int   waterPx = -1;
+#endif
     MARCH_OUT vec2  hitUV     = vec2(0.0);
     MARCH_OUT vec3  terrainNorm = vec3(0.0, 0.0, 1.0); // overwritten on terrain hit
 
@@ -4081,7 +4092,7 @@ void main() {
 #endif
     const int kTerrainMaxSteps = 224;
 
-#ifndef SKY_LITE   // Planetarium: no relief (the flat textured Earth); the march is not compiled in
+#if !defined(SKY_LITE) && !defined(SKY_ONLY) && !defined(SKY_OCEAN_ONLY)   // no relief march in Planetarium / pure sky / pure ocean tiles
     if (!dbgSkipTerrain() && dir.z < 0.7 && tShell.y > 0.0) {
         float tExit = (tBase.x > 0.0) ? tBase.x
                     : (tShell.y > 0.0  ? tShell.y : 0.0);
@@ -4337,7 +4348,7 @@ void main() {
     }
 #endif // SKY_LITE
 
-#if !defined(SKY_ENV) && !defined(SKY_LITE)
+#if !defined(SKY_ENV) && !defined(SKY_LITE) && !defined(SKY_ONLY) && !defined(SKY_OCEAN_ONLY)
     // Past the march's range (no march: waterPx -1) land sat on the SEA-LEVEL sphere, so its air column
     // was the whole atmosphere down to 0 m: from orbit the Tibetan plateau inside the march range was
     // clear and the same plateau past it was buried under 4-5 km more of the densest air — a hazy white
@@ -4360,23 +4371,21 @@ void main() {
     }
 #endif
     // Effective surface distance: terrain if found, else sea level
+#ifdef SKY_ONLY
+    const float tSurface = -1.0;
+    const bool  meshHit  = false;
+    const float tMesh    = 0.0;
+    const ivec2 meshPx   = ivec2(0);
+#else
     float tSurface = (tHit > 0.0) ? tHit : tSeaLvl;
 
     // ── Phase 4c: a satellite mesh nearer than terrain/ocean is this pixel's surface ──────────
-    // The atmosphere march below then stops at it (so a daytime satellite is washed out by the blue
-    // sky in front of it, and one in orbit above the observer gets the full-column extinction), and
-    // every term gated on tSurface — sun and moon discs, Milky Way, stars via depth — is hidden
-    // behind it, exactly as behind terrain. Indexed through normalized screen UV so the renderScale
-    // prepass (a smaller target) reads the same texel.
-#ifdef SKY_ENV
-    const bool meshHit = false; // the mesh targets are the main view's; a probe sees no meshes
+#if defined(SKY_ENV) || defined(SKY_OCEAN_ONLY)
+    const bool meshHit = false; // meshes route to MIXED_FULL (or probes see no meshes)
     const float tMesh  = 0.0;
     const ivec2 meshPx = ivec2(0);
 #else
 #ifdef SKY_LITE
-    // Planetarium draws the meshes too (2026-11-21, issue_20261121_160405; no env probes or sharp reflections there,
-    // SatelliteSim::kNoEnvBits). SKY_LITE only ever draws straight into the swapchain at render scale 1 (the
-    // low-res prepass has no lite variant), where the mesh targets are this pass's own size: the pixel itself.
     ivec2 meshPx  = ivec2(gl_FragCoord.xy);
 #else
     ivec2 meshTexSize = imageSize(meshDistImg);
@@ -4388,6 +4397,7 @@ void main() {
     if (meshHit)
         tSurface = tMesh;
 #endif
+#endif // !SKY_ONLY
 
     // ── Half-resolution cloud composite sample (hoisted early) ─────────────────
     // Sampled here — ahead of the moon disc below — so the moon can be occluded by opaque
@@ -5684,6 +5694,7 @@ void main() {
     // The atmosphere was truncated at tSurface, so odR_cam/odM_cam represent
     // optical depth from the observer to the surface. Transmittance = e^(-tau).
     // We ADD attenuated surface colour to the atmosphere scatter already in `color`.
+#ifndef SKY_ONLY
     if (meshHit) {
         // Phase 4c: the mesh's own radiance, lit in sat_mesh.frag, through the air in front of it.
         vec3 meshAttn = exp(-(BETA_R * odR_cam + BETA_M * 1.1 * odM_cam));
@@ -5913,6 +5924,11 @@ void main() {
         float cityPatStrength = cloud.cityLightsStrength;
 #endif
 
+#ifdef SKY_OCEAN_ONLY
+        const bool  cityCoastK = false;
+        const float solarCov = 0.0, solarS2 = 1.5e-4, solarDiffK = 1.0;
+        const vec3  solarN   = vec3(0.0, 0.0, 1.0);
+#else
         // ── City detail texture blend ───────────────────────────────────────────
         // Fades in a tileable high-frequency detail texture over bright earthNightTex pixels
         // (cities) within a fixed distance of the observer: dayDetail replaces dayColor,
@@ -6314,6 +6330,7 @@ void main() {
             dayColor  *= mix(vec3(1.0), clamp(tmRatio, vec3(0.0), vec3(3.0)), tmFade);
             terrainAO *= mix(1.0, tmAO, tmFade);
         }
+#endif // !SKY_OCEAN_ONLY
 
         // ── The Sun's shadow line at this hit point, and the colour of the light on it ────────
         // Two things come out of this block, and they are one geometric fact seen twice:
@@ -6461,6 +6478,9 @@ void main() {
         }
 #endif
 
+#ifdef SKY_OCEAN_ONLY
+        vec3 surfColor = vec3(0.0);
+#else
         // ── Moonlight at terrain hit ────────────────────────────────────────────
         // Mirrors the sun's own direct-light pattern above (shadingN·dir Lambertian +
         // geographic horizon gate) rather than cloud_march.comp's self-shadow/phase model —
@@ -6512,7 +6532,8 @@ void main() {
                     ivec2 o = ivec2(k & 1, k >> 1);
                     vec2  dk = texelFetch(sceneDepthTex, clamp(i0 + o, ivec2(0), ds - 1), 0).rg;
                     float w  = (o.x == 1 ? fr.x : 1.0 - fr.x) * (o.y == 1 ? fr.y : 1.0 - fr.y) + 1e-3;
-                    if (dk.g <= 1.5 && abs(dk.r - tHit) < 0.02 * tHit + 5.0) { ss += w * dk.g; sw += w; }
+                    float shVal = dk.g < 0.0 ? (-dk.g - 1.0) : dk.g;
+                    if (shVal <= 1.5 && abs(dk.r - tHit) < 0.02 * tHit + 5.0) { ss += w * shVal; sw += w; }
                 }
                 if (sw > 0.2) sh = ss / sw;
             }
@@ -6783,6 +6804,7 @@ void main() {
             terrainDebugActive = true;
         }
 #endif
+#endif // !SKY_OCEAN_ONLY
 
         // ── Ocean wave material (sea-level hits only, not terrain) ─────────────
         // ShaderToy "Seascape" by TDM adapted to Earth ENU/ECEF space.
@@ -7791,6 +7813,7 @@ void main() {
 
         color += surfColor * surfAttn;
     }
+#endif // !SKY_ONLY
 
     // Sky-only snapshot for evalCloudLayer's aerial-perspective term below — everything folded
     // into `color` up to this point is atmosphere/sky (Rayleigh/Mie inscatter, city/beam glow,

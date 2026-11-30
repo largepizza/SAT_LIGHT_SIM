@@ -1,0 +1,95 @@
+#version 450
+// Phase 2: Screen-space 32x32 tile classifier for stencil-masked fullscreen sat_sky.frag dispatch.
+// Dispatches 1 workgroup (8x8 threads) per 32x32 target-pixel tile. Each thread inspects its
+// sub-patch of the half-res sceneDepthTex (plus a 2-texel halo for horizon/coastline/TAA-jitter
+// safety) and classifies the tile into one of 3 disjoint buckets:
+//   0: SKY_ONLY     (-DSKY_ONLY)       — pure open sky, zero terrain/ocean/mesh (stamped stencil=0)
+//   1: OCEAN_ONLY   (-DSKY_OCEAN_ONLY) — strictly open ocean, zero land/city    (stamped stencil=1)
+//   2: MIXED_FULL   (full sat_sky)     — dry land, coast, lake, mesh, or mixed  (cleared stencil=2)
+// Stencil is fast-cleared to 2 on render-pass begin, so only buckets 0 and 1 emit 32x32 stamp quads;
+// all 3 heavy fragment buckets then render as single fullscreen triangles with hardware Coarse Stencil
+// rejection — zero diagonal quad overdraw and native Morton scanline texture cache locality.
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(push_constant) uniform PC {
+    uint targetW;
+    uint targetH;
+    uint tilesX;
+    uint tilesY;
+    uint tileStride;
+    uint pad0, pad1, pad2;
+} pc;
+
+layout(set = 0, binding = 0) uniform sampler2D sceneDepthTex;
+
+struct DrawCmd {
+    uint vertexCount;
+    uint instanceCount;
+    uint firstVertex;
+    uint firstInstance;
+};
+
+layout(std430, set = 0, binding = 1) buffer SkyTileOut {
+    DrawCmd stampCmds[2]; // 0 = SKY_ONLY stamp quads, 1 = OCEAN_ONLY stamp quads
+    DrawCmd fsCmds[3];    // 0 = SKY_ONLY fs tri, 1 = OCEAN_ONLY fs tri, 2 = MIXED_FULL fs tri
+    uvec4   info;         // x = targetW, y = targetH, z = tilesX, w = tileStride
+    uint    tiles[];      // 2 * tileStride packed (tx | (ty << 16))
+};
+
+const float kNoSurfaceHalf = 5.0e11; // 0.5 * kNoSurfaceT (1e12)
+const uint  BIT_LAND  = 1u;
+const uint  BIT_OCEAN = 2u;
+
+shared uint sMask;
+
+void main()
+{
+    const uint tx = gl_WorkGroupID.x;
+    const uint ty = gl_WorkGroupID.y;
+    if (tx >= pc.tilesX || ty >= pc.tilesY)
+        return;
+
+    if (gl_LocalInvocationIndex == 0u) {
+        sMask = 0u;
+        if (tx == 0u && ty == 0u)
+            info = uvec4(pc.targetW, pc.targetH, pc.tilesX, pc.tileStride);
+    }
+    barrier();
+
+    ivec2 dSize = textureSize(sceneDepthTex, 0);
+    // Map this 32x32 target-pixel tile (+ 2-texel safety halo) into sceneDepthTex texels.
+    vec2 scale = vec2(dSize) / max(vec2(pc.targetW, pc.targetH), vec2(1.0));
+    ivec2 pMin = clamp(ivec2(floor(vec2(tx * 32u, ty * 32u) * scale)) - ivec2(2), ivec2(0), dSize - 1);
+    ivec2 pMax = clamp(ivec2(ceil(vec2(min((tx + 1u) * 32u, pc.targetW),
+                                       min((ty + 1u) * 32u, pc.targetH)) * scale)) + ivec2(2),
+                       ivec2(0), dSize - 1);
+
+    uint localMask = 0u;
+    for (int y = pMin.y + int(gl_LocalInvocationID.y); y <= pMax.y; y += 8) {
+        for (int x = pMin.x + int(gl_LocalInvocationID.x); x <= pMax.x; x += 8) {
+            vec2 d = texelFetch(sceneDepthTex, ivec2(x, y), 0).rg;
+            if (d.r < kNoSurfaceHalf) {
+                if (d.g >= 0.0 && d.g <= 1.85)
+                    localMask |= BIT_LAND;
+                else if (d.g >= 2.15 && d.g <= 2.35)
+                    localMask |= BIT_OCEAN;
+                else
+                    localMask |= (BIT_LAND | BIT_OCEAN); // coastal shadow (<0), coast/lake (2.0), or mesh (3.0)
+            }
+        }
+    }
+    if (localMask != 0u)
+        atomicOr(sMask, localMask);
+    barrier();
+
+    if (gl_LocalInvocationIndex == 0u) {
+        uint bucket = (sMask == 0u)        ? 0u :
+                      (sMask == BIT_OCEAN) ? 1u : 2u;
+        atomicMax(fsCmds[bucket].instanceCount, 1u);
+        if (bucket < 2u) {
+            uint slot = atomicAdd(stampCmds[bucket].instanceCount, 1u);
+            if (slot < pc.tileStride)
+                tiles[bucket * pc.tileStride + slot] = (tx & 0xFFFFu) | ((ty & 0xFFFFu) << 16u);
+        }
+    }
+}

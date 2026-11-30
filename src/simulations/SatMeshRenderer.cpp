@@ -11,13 +11,13 @@ namespace
 // Host-visible, coherent buffer filled from `data` (may be null for zero-filled) — the mesh data is
 // small (a model is ~1e4 vertices), so staging to device-local memory isn't worth it yet.
 void makeHostBuffer(VulkanContext &ctx, VkDeviceSize size, VkBufferUsageFlags usage, const void *data,
-                    VkBuffer &buf, VkDeviceMemory &mem, void **keepMapped = nullptr)
+                    VkBuffer &buf, VmaAllocation &mem, void **keepMapped = nullptr)
 {
     size = std::max<VkDeviceSize>(size, 16);
     ctx.createBuffer(size, usage, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, buf,
                      mem);
     void *p = nullptr;
-    vkMapMemory(ctx.device, mem, 0, size, 0, &p);
+    vmaMapMem(ctx.device, mem, 0, size, 0, &p);
     if (data)
         memcpy(p, data, (size_t)size);
     else
@@ -25,12 +25,12 @@ void makeHostBuffer(VulkanContext &ctx, VkDeviceSize size, VkBufferUsageFlags us
     if (keepMapped)
         *keepMapped = p;
     else
-        vkUnmapMemory(ctx.device, mem);
+        vmaUnmapMem(ctx.device, mem);
 }
 
 // A buffer the CPU rewrites each frame and the GPU reads (frames in flight, VulkanContext::mirrorUpload): mapped
 // with one frame in flight, else device-local with a shadow copied at the start of each frame's GPU work.
-void makeMirrorBuffer(VulkanContext &ctx, VkDeviceSize size, VkBufferUsageFlags usage, VkBuffer &buf, VkDeviceMemory &mem,
+void makeMirrorBuffer(VulkanContext &ctx, VkDeviceSize size, VkBufferUsageFlags usage, VkBuffer &buf, VmaAllocation &mem,
                       void **mapped, bool whole, const char *name)
 {
     size = std::max<VkDeviceSize>(size, 16);
@@ -44,7 +44,7 @@ void makeMirrorBuffer(VulkanContext &ctx, VkDeviceSize size, VkBufferUsageFlags 
 }
 
 void makeImage(VulkanContext &ctx, uint32_t w, uint32_t h, VkFormat fmt, VkImageUsageFlags usage,
-               VkSampleCountFlagBits samples, VkImageAspectFlags aspect, VkImage &img, VkDeviceMemory &mem,
+               VkSampleCountFlagBits samples, VkImageAspectFlags aspect, VkImage &img, VmaAllocation &mem,
                VkImageView &view)
 {
     VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
@@ -58,16 +58,7 @@ void makeImage(VulkanContext &ctx, uint32_t w, uint32_t h, VkFormat fmt, VkImage
     ci.usage = usage;
     ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    if (vkCreateImage(ctx.device, &ci, nullptr, &img) != VK_SUCCESS)
-        throw std::runtime_error("SatMeshRenderer: vkCreateImage failed");
-    VkMemoryRequirements req;
-    vkGetImageMemoryRequirements(ctx.device, img, &req);
-    VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-    ai.allocationSize = req.size;
-    ai.memoryTypeIndex = ctx.findMemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    if (vkAllocateMemory(ctx.device, &ai, nullptr, &mem) != VK_SUCCESS)
-        throw std::runtime_error("SatMeshRenderer: vkAllocateMemory failed");
-    vkBindImageMemory(ctx.device, img, mem, 0);
+    ctx.createImageEx(ci, img, mem);
     VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
     vci.image = img;
     vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
@@ -157,17 +148,17 @@ void SatMeshRenderer::cleanup(VkDevice d)
     destroy(d, checkDepthView, vkDestroyImageView);
     destroy(d, checkColor, vkDestroyImage);
     destroy(d, checkDepth, vkDestroyImage);
-    destroy(d, checkColorMem, vkFreeMemory);
-    destroy(d, checkDepthMem, vkFreeMemory);
+    destroy(d, checkColorMem, vmaFreeMem);
+    destroy(d, checkDepthMem, vmaFreeMem);
     destroy(d, checkReadBuf, vkDestroyBuffer);
-    destroy(d, checkReadMem, vkFreeMemory);
+    destroy(d, checkReadMem, vmaFreeMem);
     destroy(d, checkPass, vkDestroyRenderPass);
     if (vctx_)
         for (void *m : {checkFrameMapped, glareFrameMapped, sceneFrameMapped, frameMapped, instanceMapped, accelMapped})
             if (m)
                 vctx_->mirrorForget(m); // (frames in flight: no more copies into these)
     destroy(d, checkFrameBuf, vkDestroyBuffer);
-    destroy(d, checkFrameMem, vkFreeMemory);
+    destroy(d, checkFrameMem, vmaFreeMem);
     checkMapped = checkFrameMapped = nullptr;
     destroySceneTarget();
     destroy(d, glareSrcMeshPipe, vkDestroyPipeline);
@@ -181,10 +172,10 @@ void SatMeshRenderer::cleanup(VkDevice d)
     destroy(d, glareSrcPass, vkDestroyRenderPass);
     destroy(d, glareOverPass, vkDestroyRenderPass);
     destroy(d, glintBuf, vkDestroyBuffer);
-    destroy(d, glintMem, vkFreeMemory);
+    destroy(d, glintMem, vmaFreeMem);
     glintMapped = nullptr;
     destroy(d, glareFrameBuf, vkDestroyBuffer);
-    destroy(d, glareFrameMem, vkFreeMemory);
+    destroy(d, glareFrameMem, vmaFreeMem);
     glareFrameMapped = nullptr;
     destroy(d, reflPipe, vkDestroyPipeline);
     destroy(d, reflPass, vkDestroyRenderPass);
@@ -196,7 +187,7 @@ void SatMeshRenderer::cleanup(VkDevice d)
     destroy(d, sceneDepthPipe, vkDestroyPipeline);
     destroy(d, scenePass, vkDestroyRenderPass);
     destroy(d, sceneFrameBuf, vkDestroyBuffer);
-    destroy(d, sceneFrameMem, vkFreeMemory);
+    destroy(d, sceneFrameMem, vmaFreeMem);
     sceneFrameMapped = nullptr;
     destroy(d, bloomPipe, vkDestroyPipeline);
     destroy(d, bloomPipeLayout, vkDestroyPipelineLayout);
@@ -210,27 +201,27 @@ void SatMeshRenderer::cleanup(VkDevice d)
     destroy(d, descLayout, vkDestroyDescriptorSetLayout);
     destroy(d, sampler, vkDestroySampler);
     destroy(d, frameBuf, vkDestroyBuffer);
-    destroy(d, frameMem, vkFreeMemory);
+    destroy(d, frameMem, vmaFreeMem);
     destroy(d, instanceBuf, vkDestroyBuffer);
-    destroy(d, instanceMem, vkFreeMemory);
+    destroy(d, instanceMem, vmaFreeMem);
     destroy(d, accelBuf, vkDestroyBuffer);
-    destroy(d, accelMem, vkFreeMemory);
+    destroy(d, accelMem, vmaFreeMem);
     accelMapped = nullptr;
     destroy(d, materialBuf, vkDestroyBuffer);
-    destroy(d, materialMem, vkFreeMemory);
+    destroy(d, materialMem, vmaFreeMem);
     destroy(d, occluderBuf, vkDestroyBuffer);
-    destroy(d, occluderMem, vkFreeMemory);
+    destroy(d, occluderMem, vmaFreeMem);
     destroy(d, componentBuf, vkDestroyBuffer);
-    destroy(d, componentMem, vkFreeMemory);
+    destroy(d, componentMem, vmaFreeMem);
     frameMapped = instanceMapped = nullptr;
 }
 
 void SatMeshRenderer::destroyGeometry()
 {
     destroy(device_, vertexBuf, vkDestroyBuffer);
-    destroy(device_, vertexMem, vkFreeMemory);
+    destroy(device_, vertexMem, vmaFreeMem);
     destroy(device_, indexBuf, vkDestroyBuffer);
-    destroy(device_, indexMem, vkFreeMemory);
+    destroy(device_, indexMem, vmaFreeMem);
 }
 
 // ─── Descriptors ──────────────────────────────────────────────────────────────────────────────────
@@ -344,11 +335,11 @@ void SatMeshRenderer::setTypeModels(VulkanContext &ctx, const std::vector<TypeMo
     vkDeviceWaitIdle(ctx.device);
     destroyGeometry();
     destroy(ctx.device, materialBuf, vkDestroyBuffer);
-    destroy(ctx.device, materialMem, vkFreeMemory);
+    destroy(ctx.device, materialMem, vmaFreeMem);
     destroy(ctx.device, occluderBuf, vkDestroyBuffer);
-    destroy(ctx.device, occluderMem, vkFreeMemory);
+    destroy(ctx.device, occluderMem, vmaFreeMem);
     destroy(ctx.device, componentBuf, vkDestroyBuffer);
-    destroy(ctx.device, componentMem, vkFreeMemory);
+    destroy(ctx.device, componentMem, vmaFreeMem);
 
     std::vector<SatMeshVertex> verts;
     std::vector<glm::vec4> comps;
@@ -624,9 +615,9 @@ void SatMeshRenderer::destroyViewerTarget()
     destroy(device_, viewerColorMs, vkDestroyImage);
     destroy(device_, viewerDepthMs, vkDestroyImage);
     destroy(device_, viewerResolve, vkDestroyImage);
-    destroy(device_, viewerColorMsMem, vkFreeMemory);
-    destroy(device_, viewerDepthMsMem, vkFreeMemory);
-    destroy(device_, viewerResolveMem, vkFreeMemory);
+    destroy(device_, viewerColorMsMem, vmaFreeMem);
+    destroy(device_, viewerDepthMsMem, vmaFreeMem);
+    destroy(device_, viewerResolveMem, vmaFreeMem);
     viewerW = viewerH = 0;
     viewerHasContent = false;
 }
@@ -956,8 +947,8 @@ void SatMeshRenderer::destroyViewerGlareTargets()
     destroy(device_, glareSrcDepthView, vkDestroyImageView);
     destroy(device_, glareSrc, vkDestroyImage);
     destroy(device_, glareSrcDepth, vkDestroyImage);
-    destroy(device_, glareSrcMem, vkFreeMemory);
-    destroy(device_, glareSrcDepthMem, vkFreeMemory);
+    destroy(device_, glareSrcMem, vmaFreeMem);
+    destroy(device_, glareSrcDepthMem, vmaFreeMem);
     glareSrcW = glareSrcH = 0;
 }
 
@@ -1292,19 +1283,19 @@ void SatMeshRenderer::destroySceneTarget()
     destroy(device_, reflFb, vkDestroyFramebuffer);
     destroy(device_, sceneReflGViewH, vkDestroyImageView);
     destroy(device_, sceneReflG, vkDestroyImage);
-    destroy(device_, sceneReflGMem, vkFreeMemory);
+    destroy(device_, sceneReflGMem, vmaFreeMem);
     destroy(device_, reflRadView, vkDestroyImageView);
     destroy(device_, reflRad, vkDestroyImage);
-    destroy(device_, reflRadMem, vkFreeMemory);
+    destroy(device_, reflRadMem, vmaFreeMem);
     destroy(device_, sceneColorViewH, vkDestroyImageView);
     destroy(device_, sceneDistViewH, vkDestroyImageView);
     destroy(device_, sceneDepthView, vkDestroyImageView);
     destroy(device_, sceneColor, vkDestroyImage);
     destroy(device_, sceneDist, vkDestroyImage);
     destroy(device_, sceneDepth, vkDestroyImage);
-    destroy(device_, sceneColorMem, vkFreeMemory);
-    destroy(device_, sceneDistMem, vkFreeMemory);
-    destroy(device_, sceneDepthMem, vkFreeMemory);
+    destroy(device_, sceneColorMem, vmaFreeMem);
+    destroy(device_, sceneDistMem, vmaFreeMem);
+    destroy(device_, sceneDepthMem, vmaFreeMem);
     sceneW = sceneH = 0;
 }
 

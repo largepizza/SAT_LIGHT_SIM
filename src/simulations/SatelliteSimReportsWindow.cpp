@@ -363,13 +363,13 @@ void SatelliteSim::reportUpload(int x, int y, int w, int h, const uint8_t *rgba)
     VulkanContext &ctx = *ctx_;
     const VkDeviceSize bytes = (VkDeviceSize)w * h * 4;
     VkBuffer stage = VK_NULL_HANDLE;
-    VkDeviceMemory stageMem = VK_NULL_HANDLE;
+    VmaAllocation stageMem = VK_NULL_HANDLE;
     ctx.createBuffer(bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
                      stage, stageMem);
     void *mapped = nullptr;
-    vkMapMemory(ctx.device, stageMem, 0, bytes, 0, &mapped);
+    vmaMapMem(ctx.device, stageMem, 0, bytes, 0, &mapped);
     memcpy(mapped, rgba, (size_t)bytes);
-    vkUnmapMemory(ctx.device, stageMem);
+    vmaUnmapMem(ctx.device, stageMem);
     VkCommandBuffer cmd = ctx.beginOneTimeCommands();
     ctx.imageBarrier(cmd, rpAtlasImg, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
@@ -382,7 +382,7 @@ void SatelliteSim::reportUpload(int x, int y, int w, int h, const uint8_t *rgba)
                      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
     ctx.endOneTimeCommands(cmd);
     vkDestroyBuffer(ctx.device, stage, nullptr);
-    vkFreeMemory(ctx.device, stageMem, nullptr);
+    vmaFreeMem(ctx.device, stageMem, nullptr);
 }
 
 // buildUI (window open), before the window is laid out: at most ONE image file is read per frame — the open
@@ -527,7 +527,7 @@ void SatelliteSim::reportsDestroy(VkDevice device)
     if (rpAtlasImg)
         vkDestroyImage(device, rpAtlasImg, nullptr);
     if (rpAtlasMem)
-        vkFreeMemory(device, rpAtlasMem, nullptr);
+        vmaFreeMem(device, rpAtlasMem, nullptr);
     rpAtlasSampler = VK_NULL_HANDLE;
     rpAtlasView = VK_NULL_HANDLE;
     rpAtlasImg = VK_NULL_HANDLE;

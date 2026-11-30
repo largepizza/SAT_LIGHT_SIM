@@ -27,7 +27,7 @@ VkImageView tcMakeArrayView(VkDevice dev, VkImage img, VkFormat fmt, uint32_t la
     return v;
 }
 
-void tcMakeArrayImage(VulkanContext &ctx, VkFormat fmt, uint32_t n, uint32_t layers, VkImage &img, VkDeviceMemory &mem)
+void tcMakeArrayImage(VulkanContext &ctx, VkFormat fmt, uint32_t n, uint32_t layers, VkImage &img, VmaAllocation &mem)
 {
     VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     ci.imageType = VK_IMAGE_TYPE_2D;
@@ -40,16 +40,7 @@ void tcMakeArrayImage(VulkanContext &ctx, VkFormat fmt, uint32_t n, uint32_t lay
     ci.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    if (vkCreateImage(ctx.device, &ci, nullptr, &img) != VK_SUCCESS)
-        throw std::runtime_error("terrain clipmap: image");
-    VkMemoryRequirements mr;
-    vkGetImageMemoryRequirements(ctx.device, img, &mr);
-    VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-    ai.allocationSize = mr.size;
-    ai.memoryTypeIndex = ctx.findMemoryType(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    if (vkAllocateMemory(ctx.device, &ai, nullptr, &mem) != VK_SUCCESS)
-        throw std::runtime_error("terrain clipmap: image memory");
-    vkBindImageMemory(ctx.device, img, mem, 0);
+    ctx.createImageEx(ci, img, mem);
 }
 
 void tcArrayBarrier(VkCommandBuffer cmd, VkImage img, uint32_t layers, VkAccessFlags src, VkAccessFlags dst,
@@ -232,8 +223,8 @@ void SatelliteSim::destroyTerrainClip(VulkanContext &ctx)
     if (tcViewB) vkDestroyImageView(dev, tcViewB, nullptr);
     if (tcImgA) vkDestroyImage(dev, tcImgA, nullptr);
     if (tcImgB) vkDestroyImage(dev, tcImgB, nullptr);
-    if (tcMemA) vkFreeMemory(dev, tcMemA, nullptr);
-    if (tcMemB) vkFreeMemory(dev, tcMemB, nullptr);
+    if (tcMemA) vmaFreeMem(dev, tcMemA, nullptr);
+    if (tcMemB) vmaFreeMem(dev, tcMemB, nullptr);
     if (tcUboBuf) destroyMirrored(ctx, tcUboBuf, tcUboMem, tcUboMapped);
     tcBakePipeline = VK_NULL_HANDLE;
     tcBakePipeLayout = VK_NULL_HANDLE;

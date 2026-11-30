@@ -2,6 +2,13 @@
 #define GLFW_INCLUDE_VULKAN
 #define GLFW_INCLUDE_NONE // see VulkanContext.h — must be repeated at every raw glfw3.h include site
 #include <GLFW/glfw3.h>
+#ifdef _MSC_VER
+#pragma warning(push, 0)
+#endif
+#include <vk_mem_alloc.h>
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
 #include <glm/glm.hpp>
 #include <vector>
 #include <string>
@@ -292,7 +299,7 @@ private:
     static constexpr float kSdfDistScale = 16.0f;  // stored units per texel of distance (128/8: +-8 texels)
     struct FontAtlas {
         VkImage        image   = VK_NULL_HANDLE;
-        VkDeviceMemory memory  = VK_NULL_HANDLE;
+        VmaAllocation memory  = VK_NULL_HANDLE;
         VkImageView    view    = VK_NULL_HANDLE;
         VkSampler      sampler = VK_NULL_HANDLE;
         // A signed-distance-field atlas (2026-10-21; it was a plain stbtt_BakeFontBitmap bitmap): ASCII 32-126
@@ -318,7 +325,7 @@ private:
         float u0, v0, u1, v1; // UV rectangle in the packed atlas
     };
     VkImage        iconImage   = VK_NULL_HANDLE;
-    VkDeviceMemory iconMemory  = VK_NULL_HANDLE;
+    VmaAllocation iconMemory  = VK_NULL_HANDLE;
     VkImageView    iconView    = VK_NULL_HANDLE;
     VkSampler      iconSampler = VK_NULL_HANDLE;
     std::vector<IconEntry> iconEntries;
@@ -343,11 +350,11 @@ private:
     static constexpr uint32_t MAX_INDICES = MAX_VERTS * 3;
 
     VkBuffer       vertBuf = VK_NULL_HANDLE;
-    VkDeviceMemory vertMem = VK_NULL_HANDLE;
+    VmaAllocation vertMem = VK_NULL_HANDLE;
     void*          vertMapped = nullptr;
 
     VkBuffer       idxBuf  = VK_NULL_HANDLE;
-    VkDeviceMemory idxMem  = VK_NULL_HANDLE;
+    VmaAllocation idxMem  = VK_NULL_HANDLE;
     void*          idxMapped = nullptr;
 
     // ── Descriptors ───────────────────────────────────────────────────────

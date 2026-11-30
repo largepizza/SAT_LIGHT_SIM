@@ -10,6 +10,13 @@
 #define GLFW_INCLUDE_VULKAN
 #define GLFW_INCLUDE_NONE
 #include <GLFW/glfw3.h>
+#ifdef _MSC_VER
+#pragma warning(push, 0)
+#endif
+#include <vk_mem_alloc.h>
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
 #include <glm/glm.hpp>
 
 #include "SatMesh.h"
@@ -190,6 +197,8 @@ public:
     // TRUE distance from the camera (0 = no mesh; scene_depth.comp mins it into the shared depth).
     // Always recorded — with no instances it only clears, so every consumer can read it blind.
     bool ensureSceneTarget(VulkanContext &ctx, uint32_t w, uint32_t h); // true if (re)created
+    uint32_t sceneWidth() const { return sceneW; }
+    uint32_t sceneHeight() const { return sceneH; }
     VkImageView sceneColorView() const { return sceneColorViewH; }
     VkImageView sceneDistView() const { return sceneDistViewH; }
     // `insts[i]` is drawn with the mesh of `types[i]` and probe set `probeSets[i]` (at most
@@ -244,17 +253,17 @@ private:
 
     // Shared geometry + per-type data (host-visible; small).
     VkBuffer vertexBuf = VK_NULL_HANDLE, indexBuf = VK_NULL_HANDLE;
-    VkDeviceMemory vertexMem = VK_NULL_HANDLE, indexMem = VK_NULL_HANDLE;
+    VmaAllocation vertexMem = VK_NULL_HANDLE, indexMem = VK_NULL_HANDLE;
     VkBuffer materialBuf = VK_NULL_HANDLE, occluderBuf = VK_NULL_HANDLE;
-    VkDeviceMemory materialMem = VK_NULL_HANDLE, occluderMem = VK_NULL_HANDLE;
+    VmaAllocation materialMem = VK_NULL_HANDLE, occluderMem = VK_NULL_HANDLE;
     // Per component: xyz = joint pivot (rest frame, from its group hinge), w = parent group (−1 none).
     VkBuffer componentBuf = VK_NULL_HANDLE;
-    VkDeviceMemory componentMem = VK_NULL_HANDLE;
+    VmaAllocation componentMem = VK_NULL_HANDLE;
     std::vector<TypeMesh> typeMeshes;
     std::vector<GpuSatMeshOccluder> occsCpu; // CPU copies of occluderBuf / componentBuf (shadow accel)
     std::vector<glm::vec4> compsCpu;
     VkBuffer accelBuf = VK_NULL_HANDLE;
-    VkDeviceMemory accelMem = VK_NULL_HANDLE;
+    VmaAllocation accelMem = VK_NULL_HANDLE;
     void *accelMapped = nullptr;
     bool accelEnabled = true;
     uint32_t accelSceneUsed = 0;
@@ -265,10 +274,10 @@ private:
     // Per-frame data (host-coherent, mapped).
     static constexpr uint32_t kMaxInstances = 4096;
     VkBuffer frameBuf = VK_NULL_HANDLE, instanceBuf = VK_NULL_HANDLE;
-    VkDeviceMemory frameMem = VK_NULL_HANDLE, instanceMem = VK_NULL_HANDLE;
+    VmaAllocation frameMem = VK_NULL_HANDLE, instanceMem = VK_NULL_HANDLE;
     void *frameMapped = nullptr, *instanceMapped = nullptr;
     VkBuffer checkFrameBuf = VK_NULL_HANDLE;
-    VkDeviceMemory checkFrameMem = VK_NULL_HANDLE;
+    VmaAllocation checkFrameMem = VK_NULL_HANDLE;
     void *checkFrameMapped = nullptr;
 
     VkDescriptorSetLayout descLayout = VK_NULL_HANDLE;
@@ -283,7 +292,7 @@ private:
     VkPipeline viewerMeshPipe = VK_NULL_HANDLE, viewerBgPipe = VK_NULL_HANDLE, viewerMarkerPipe = VK_NULL_HANDLE;
     uint32_t viewerW = 0, viewerH = 0;
     VkImage viewerColorMs = VK_NULL_HANDLE, viewerDepthMs = VK_NULL_HANDLE, viewerResolve = VK_NULL_HANDLE;
-    VkDeviceMemory viewerColorMsMem = VK_NULL_HANDLE, viewerDepthMsMem = VK_NULL_HANDLE,
+    VmaAllocation viewerColorMsMem = VK_NULL_HANDLE, viewerDepthMsMem = VK_NULL_HANDLE,
                    viewerResolveMem = VK_NULL_HANDLE;
     VkImageView viewerColorMsView = VK_NULL_HANDLE, viewerDepthMsView = VK_NULL_HANDLE,
                 viewerResolveView = VK_NULL_HANDLE;
@@ -296,11 +305,11 @@ private:
     VkPipeline glareSrcMeshPipe = VK_NULL_HANDLE;
     uint32_t glareSrcW = 0, glareSrcH = 0;
     VkImage glareSrc = VK_NULL_HANDLE, glareSrcDepth = VK_NULL_HANDLE;
-    VkDeviceMemory glareSrcMem = VK_NULL_HANDLE, glareSrcDepthMem = VK_NULL_HANDLE;
+    VmaAllocation glareSrcMem = VK_NULL_HANDLE, glareSrcDepthMem = VK_NULL_HANDLE;
     VkImageView glareSrcView = VK_NULL_HANDLE, glareSrcDepthView = VK_NULL_HANDLE;
     VkFramebuffer glareSrcFb = VK_NULL_HANDLE, glareOverFb = VK_NULL_HANDLE;
     VkBuffer glareFrameBuf = VK_NULL_HANDLE, glintBuf = VK_NULL_HANDLE;
-    VkDeviceMemory glareFrameMem = VK_NULL_HANDLE, glintMem = VK_NULL_HANDLE;
+    VmaAllocation glareFrameMem = VK_NULL_HANDLE, glintMem = VK_NULL_HANDLE;
     void *glareFrameMapped = nullptr, *glintMapped = nullptr;
     VkDescriptorSet descSetGlare = VK_NULL_HANDLE; // descLayout, its own frame UBO (glareFrameBuf)
     VkDescriptorSetLayout glareFindLayout = VK_NULL_HANDLE, glareDrawLayout = VK_NULL_HANDLE;
@@ -316,11 +325,11 @@ private:
     VkRenderPass checkPass = VK_NULL_HANDLE;
     VkPipeline checkMeshPipe = VK_NULL_HANDLE;
     VkImage checkColor = VK_NULL_HANDLE, checkDepth = VK_NULL_HANDLE;
-    VkDeviceMemory checkColorMem = VK_NULL_HANDLE, checkDepthMem = VK_NULL_HANDLE;
+    VmaAllocation checkColorMem = VK_NULL_HANDLE, checkDepthMem = VK_NULL_HANDLE;
     VkImageView checkColorView = VK_NULL_HANDLE, checkDepthView = VK_NULL_HANDLE;
     VkFramebuffer checkFb = VK_NULL_HANDLE;
     VkBuffer checkReadBuf = VK_NULL_HANDLE;
-    VkDeviceMemory checkReadMem = VK_NULL_HANDLE;
+    VmaAllocation checkReadMem = VK_NULL_HANDLE;
     void *checkMapped = nullptr;
     void createCheckPass(VulkanContext &ctx);
 
@@ -330,14 +339,14 @@ private:
     VkPipeline sceneDepthPipe = VK_NULL_HANDLE; // depth pre-pass (lattice cut-outs only)
     uint32_t sceneW = 0, sceneH = 0;
     VkImage sceneColor = VK_NULL_HANDLE, sceneDist = VK_NULL_HANDLE, sceneDepth = VK_NULL_HANDLE;
-    VkDeviceMemory sceneColorMem = VK_NULL_HANDLE, sceneDistMem = VK_NULL_HANDLE, sceneDepthMem = VK_NULL_HANDLE;
+    VmaAllocation sceneColorMem = VK_NULL_HANDLE, sceneDistMem = VK_NULL_HANDLE, sceneDepthMem = VK_NULL_HANDLE;
     VkImageView sceneColorViewH = VK_NULL_HANDLE, sceneDistViewH = VK_NULL_HANDLE, sceneDepthView = VK_NULL_HANDLE;
     VkFramebuffer sceneFb = VK_NULL_HANDLE;
     VkImage sceneReflG = VK_NULL_HANDLE;              // reflection G-buffer (RGBA32UI)
-    VkDeviceMemory sceneReflGMem = VK_NULL_HANDLE;
+    VmaAllocation sceneReflGMem = VK_NULL_HANDLE;
     VkImageView sceneReflGViewH = VK_NULL_HANDLE;
     VkImage reflRad = VK_NULL_HANDLE;                 // the SKY_REFL output (RGBA16F)
-    VkDeviceMemory reflRadMem = VK_NULL_HANDLE;
+    VmaAllocation reflRadMem = VK_NULL_HANDLE;
     VkImageView reflRadView = VK_NULL_HANDLE;
     VkFramebuffer reflFb = VK_NULL_HANDLE;
     VkRenderPass reflPass = VK_NULL_HANDLE;
@@ -350,7 +359,7 @@ private:
     VkPipeline reflAddPipe = VK_NULL_HANDLE;
     void writeReflAddDescriptors();
     VkBuffer sceneFrameBuf = VK_NULL_HANDLE;
-    VkDeviceMemory sceneFrameMem = VK_NULL_HANDLE;
+    VmaAllocation sceneFrameMem = VK_NULL_HANDLE;
     void *sceneFrameMapped = nullptr;
     VkDescriptorSet descSetScene = VK_NULL_HANDLE;
     void createScenePass(VulkanContext &ctx);

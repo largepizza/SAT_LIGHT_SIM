@@ -37,8 +37,8 @@ bool FrameCapture::create(VulkanContext &ctx, uint32_t w, uint32_t h, int slots,
                                  VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, s.buf, s.mem);
             }
             void *p = nullptr;
-            if (vkMapMemory(ctx.device, s.mem, 0, VK_WHOLE_SIZE, 0, &p) != VK_SUCCESS)
-                throw std::runtime_error("vkMapMemory failed");
+            if (vmaMapMem(ctx.device, s.mem, 0, VK_WHOLE_SIZE, 0, &p) != VK_SUCCESS)
+                throw std::runtime_error("vmaMapMem failed");
             s.map = (const uint8_t *)p;
         }
     }
@@ -56,17 +56,17 @@ void FrameCapture::destroy(VulkanContext &ctx)
     for (Slot &s : slots_)
     {
         if (s.mem && s.map)
-            vkUnmapMemory(ctx.device, s.mem);
+            vmaUnmapMem(ctx.device, s.mem);
         if (s.buf)
             vkDestroyBuffer(ctx.device, s.buf, nullptr);
         if (s.mem)
-            vkFreeMemory(ctx.device, s.mem, nullptr);
+            vmaFreeMem(ctx.device, s.mem, nullptr);
     }
     slots_.clear();
     if (scaled_)
         vkDestroyImage(ctx.device, scaled_, nullptr);
     if (scaledMem_)
-        vkFreeMemory(ctx.device, scaledMem_, nullptr);
+        vmaFreeMem(ctx.device, scaledMem_, nullptr);
     scaled_ = VK_NULL_HANDLE;
     scaledMem_ = VK_NULL_HANDLE;
     scaledFmt_ = VK_FORMAT_UNDEFINED;
@@ -113,7 +113,7 @@ int FrameCapture::record(VkCommandBuffer cmd, VulkanContext &ctx, VkImage image,
             {
                 // Only the GPU of an older frame could still read it: those are complete before anything recorded now.
                 vkDestroyImage(ctx.device, scaled_, nullptr);
-                vkFreeMemory(ctx.device, scaledMem_, nullptr);
+                vmaFreeMem(ctx.device, scaledMem_, nullptr);
             }
             ctx.createImage(w_, h_, fmt, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, scaled_,
                             scaledMem_);

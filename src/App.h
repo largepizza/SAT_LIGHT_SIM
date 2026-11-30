@@ -38,7 +38,7 @@ private:
     bool                     bootCapture = false;
     int                      bootFrameIndex = 0;
     VkBuffer                 bootCapBuf = VK_NULL_HANDLE;
-    VkDeviceMemory           bootCapMem = VK_NULL_HANDLE;
+    VmaAllocation           bootCapMem = VK_NULL_HANDLE;
     VkDeviceSize             bootCapSize = 0;
     // Startup graphics chooser (2026-10-06): shown on the loading screen BEFORE sim->init(), so a weak
     // machine can pick a light mode before any texture, model or simulation pipeline is loaded. While

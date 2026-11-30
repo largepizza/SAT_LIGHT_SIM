@@ -2521,27 +2521,27 @@ private:
     // satVisibleBuf, satOrbitBuf and satTypeBuf are sized to the loaded satellite/type counts, not
     // to MAX_SATELLITES — see createSatBuffers(), which runs once initConstellation() knows them.
     VkBuffer satVisibleBuf = VK_NULL_HANDLE; // device-local; sat_orbit.comp → sat_flare.comp (in place) → vertex
-    VkDeviceMemory satVisibleMem = VK_NULL_HANDLE;
+    VmaAllocation satVisibleMem = VK_NULL_HANDLE;
     VkBuffer satTypeBuf = VK_NULL_HANDLE; // host-visible/coherent: GpuSatTypeHeader + GpuSatType[]
-    VkDeviceMemory satTypeMem = VK_NULL_HANDLE;
+    VmaAllocation satTypeMem = VK_NULL_HANDLE;
     void *satTypeMapped = nullptr;
     // Phase 1b compact visible list: slot → satellite index, and the list header / indirect args.
     VkBuffer satVisibleIdxBuf = VK_NULL_HANDLE; // device-local, uint per compact slot
-    VkDeviceMemory satVisibleIdxMem = VK_NULL_HANDLE;
+    VmaAllocation satVisibleIdxMem = VK_NULL_HANDLE;
     VkBuffer satListBuf = VK_NULL_HANDLE; // device-local GpuSatListHeader (also INDIRECT_BUFFER)
-    VkDeviceMemory satListMem = VK_NULL_HANDLE;
+    VmaAllocation satListMem = VK_NULL_HANDLE;
     VkBuffer pointStyleBuf = VK_NULL_HANDLE; // host-coherent UBO: GpuPointStyle, rewritten every frame
-    VkDeviceMemory pointStyleMem = VK_NULL_HANDLE;
+    VmaAllocation pointStyleMem = VK_NULL_HANDLE;
     void *pointStyleMapped = nullptr;
     VkBuffer satLobeBuf = VK_NULL_HANDLE; // host-visible/coherent: every model type's GpuSatLobe[] (Phase 3)
-    VkDeviceMemory satLobeMem = VK_NULL_HANDLE;
+    VmaAllocation satLobeMem = VK_NULL_HANDLE;
     void *satLobeMapped = nullptr;
     // Phase 3b: every model type's occluders and lobe sample points, packed like satLobeBuf.
     VkBuffer satOccluderBuf = VK_NULL_HANDLE;
-    VkDeviceMemory satOccluderMem = VK_NULL_HANDLE;
+    VmaAllocation satOccluderMem = VK_NULL_HANDLE;
     void *satOccluderMapped = nullptr;
     VkBuffer satLobeSampleBuf = VK_NULL_HANDLE;
-    VkDeviceMemory satLobeSampleMem = VK_NULL_HANDLE;
+    VmaAllocation satLobeSampleMem = VK_NULL_HANDLE;
     void *satLobeSampleMapped = nullptr;
 
     // ── Satellite picking / selection tracking ────────────────────────────────
@@ -2551,7 +2551,7 @@ private:
     // visible-satellite count. Only a click (pickSatelliteAt) reads the list itself.
     // See pickSatelliteAt/projectSkyDirToScreen.
     VkBuffer pickedVisibleBuf = VK_NULL_HANDLE;
-    VkDeviceMemory pickedVisibleMem = VK_NULL_HANDLE;
+    VmaAllocation pickedVisibleMem = VK_NULL_HANDLE;
     void *pickedVisibleMapped = nullptr;
     int selectedSatIndex = -1;        // index into satOrbits[]/satVisibleBuf; -1 = no selection
     glm::vec3 lastPickedSkyDir{0.0f}; // previous frame's ENU sky direction for the selection
@@ -2885,7 +2885,7 @@ private:
     static constexpr uint32_t kStarEnvGrid = 32;   // cells per cube-face edge (~2.8 deg)
     static constexpr float kStarEnvMaxSigmaPx = 2.0f; // bright stars widen at most this far there
     VkBuffer starEnvBuf = VK_NULL_HANDLE;
-    VkDeviceMemory starEnvMem = VK_NULL_HANDLE;
+    VmaAllocation starEnvMem = VK_NULL_HANDLE;
     void *starEnvMapped = nullptr;
     void createStarEnvBuffer(VulkanContext &ctx);
     void uploadStarEnvHeader();
@@ -2910,7 +2910,7 @@ private:
     // may glare; by 3x it, only sun-like reflections do.
     static constexpr float kGlarePointPx = 12.0f;
     VkBuffer meshKeepBuf = VK_NULL_HANDLE;
-    VkDeviceMemory meshKeepMem = VK_NULL_HANDLE;
+    VmaAllocation meshKeepMem = VK_NULL_HANDLE;
     void *meshKeepMapped = nullptr;
     // Drawn this frame, for picking (a meshed satellite has no sprite to click).
     struct MeshDrawn
@@ -2921,6 +2921,7 @@ private:
     };
     std::vector<MeshDrawn> meshDrawn;
     int meshSceneSatIdx = -1;     // the FOLLOWED satellite drawn this frame (-1 none) — its sprite fade
+    bool meshSceneDirty = false;  // true while full-res mesh targets hold non-zero data (cleared on next empty frame)
                                   // goes through SatFlarePC; GPU candidates fade their own
     std::vector<GpuSatListHeader::MeshCandidate> meshCandidates; // last frame's (read with the header)
     // (2026-10-26) the launch-record slots recordMeshScene drew as meshes last frame: launchUpdate rewrites their GPU
@@ -3198,12 +3199,12 @@ private:
 
     // ── Orbit pipeline buffers ────────────────────────────────────────────────
     VkBuffer satOrbitBuf = VK_NULL_HANDLE; // device-local, uploaded once at init
-    VkDeviceMemory satOrbitMem = VK_NULL_HANDLE;
+    VmaAllocation satOrbitMem = VK_NULL_HANDLE;
     // The 7-sim-day rebake runs on the GPU (sat_rebake.comp, 2026-10-15): it rewrites satOrbitBuf's
     // u0 / tumblePhase / raan from these per-satellite bases in exact fixed-point turns. The CPU bake +
     // full upload it replaced cost ~27 ms per rebake (13.7 ms a frame at 1 yr/s, 1.38M satellites).
     VkBuffer satPhaseBaseBuf = VK_NULL_HANDLE;
-    VkDeviceMemory satPhaseBaseMem = VK_NULL_HANDLE;
+    VmaAllocation satPhaseBaseMem = VK_NULL_HANDLE;
 
     // ── Kessler syndrome: "The Sun's Fury" (SatelliteSimKessler.cpp, 2026-10-16) ─────────────────
     // A scripted Carrington-class CME arrives after the 2037-07-13 eclipse; it kills a share of the
@@ -3346,7 +3347,7 @@ private:
         glm::vec4 colRange; // rgb; w = range (m)
     };
     VkBuffer kFireBuf = VK_NULL_HANDLE;
-    VkDeviceMemory kFireMem = VK_NULL_HANDLE;
+    VmaAllocation kFireMem = VK_NULL_HANDLE;
     void *kFireMapped = nullptr;
     uint32_t kFireCount = 0, kFireTrails = 0, kReentriesNow = 0; // this frame (harness state)
     // Small fragments coming down (round 4): the worker's streams, by the day their window opens, and the individual
@@ -3425,11 +3426,11 @@ private:
     // GPU: kesslerBuf = roster dead / end seconds + pool records (sat_orbit.comp binding 11, rebake 2),
     // kPoolBaseBuf = the records' J2000 phases (rebake 3). Sized for kPoolCap records; grown on demand.
     VkBuffer kesslerBuf = VK_NULL_HANDLE;
-    VkDeviceMemory kesslerMem = VK_NULL_HANDLE;
+    VmaAllocation kesslerMem = VK_NULL_HANDLE;
     VkBuffer kPoolBaseBuf = VK_NULL_HANDLE;
-    VkDeviceMemory kPoolBaseMem = VK_NULL_HANDLE;
+    VmaAllocation kPoolBaseMem = VK_NULL_HANDLE;
     VkBuffer kStageBuf = VK_NULL_HANDLE; // persistent upload staging (per-frame copies)
-    VkDeviceMemory kStageMem = VK_NULL_HANDLE;
+    VmaAllocation kStageMem = VK_NULL_HANDLE;
     void *kStageMapped = nullptr;
     // The dust clouds (round 2): up to kMaxDustClouds Gaussian ellipsoids a frame, built on the CPU from the recent
     // breakups (kesslerFillDust) and integrated in closed form by cloud_march.comp (binding 23).
@@ -3448,7 +3449,7 @@ private:
     };
     static_assert(sizeof(GpuDustCloud) == 80); // cloud_march.comp DustCloud
     VkBuffer kDustBuf = VK_NULL_HANDLE;
-    VkDeviceMemory kDustMem = VK_NULL_HANDLE;
+    VmaAllocation kDustMem = VK_NULL_HANDLE;
     void *kDustMapped = nullptr;
     uint32_t kDustCount = 0; // drawn this frame (harness state)
     // ── Plume bricks (2026-11-15, .plans/PLUME_OVERHAUL_PLAN.md phase 2; SatelliteSimPlumeBricks.cpp,
@@ -3472,17 +3473,17 @@ private:
     // launches.plume_mie; drawn only when the table loaded (plumeMieReff not empty). cloud_march binding 29, brick 9.
     bool plumeMieOn = true;
     VkImage plumeMieImg = VK_NULL_HANDLE;
-    VkDeviceMemory plumeMieMem = VK_NULL_HANDLE;
+    VmaAllocation plumeMieMem = VK_NULL_HANDLE;
     VkImageView plumeMieView = VK_NULL_HANDLE;
     std::vector<float> plumeMieReff;
     bool plumeMieActive() const { return plumeMieOn && !plumeMieReff.empty(); }
     std::vector<GpuPlumeBrick> bricks_;          // this frame's (launchFillVisuals)
     std::vector<GpuDustCloud> brickGauss_;       // their Gaussians, in brick order
     VkBuffer brickBuf = VK_NULL_HANDLE;
-    VkDeviceMemory brickMem = VK_NULL_HANDLE;
+    VmaAllocation brickMem = VK_NULL_HANDLE;
     void *brickMapped = nullptr;
     VkImage brickVolImg = VK_NULL_HANDLE, brickLImg = VK_NULL_HANDLE, brickTImg = VK_NULL_HANDLE;
-    VkDeviceMemory brickVolMem = VK_NULL_HANDLE, brickLMem = VK_NULL_HANDLE, brickTMem = VK_NULL_HANDLE;
+    VmaAllocation brickVolMem = VK_NULL_HANDLE, brickLMem = VK_NULL_HANDLE, brickTMem = VK_NULL_HANDLE;
     VkImageView brickVolView = VK_NULL_HANDLE, brickLView = VK_NULL_HANDLE, brickTView = VK_NULL_HANDLE;
     VkExtent2D brickExt{0, 0};
     VkDescriptorSetLayout brickDescLayout = VK_NULL_HANDLE;
@@ -3492,7 +3493,7 @@ private:
     VkPipeline brickSplatPipe = VK_NULL_HANDLE, brickMarchPipe = VK_NULL_HANDLE;
     // (2026-11-15) the shadow atlas: per voxel the Sun's optical depth through the brick (plume_brick.comp mode 2), R16F
     VkImage brickShadowImg = VK_NULL_HANDLE;
-    VkDeviceMemory brickShadowMem = VK_NULL_HANDLE;
+    VmaAllocation brickShadowMem = VK_NULL_HANDLE;
     VkImageView brickShadowView = VK_NULL_HANDLE;
     VkPipeline brickShadowPipe = VK_NULL_HANDLE;
     bool brickTargetsCleared = false;
@@ -3512,7 +3513,7 @@ private:
     float nlcFibres = 1.0f;   // launches.nlc_fibres: the bands, billows and fibres (0 = the smooth layer)
     static constexpr VkDeviceSize kNlcHeader = 80;
     VkBuffer nlcBuf = VK_NULL_HANDLE;
-    VkDeviceMemory nlcMem = VK_NULL_HANDLE;
+    VmaAllocation nlcMem = VK_NULL_HANDLE;
     void *nlcMapped = nullptr;
     VkDescriptorSetLayout nlcDescLayout = VK_NULL_HANDLE;
     VkDescriptorPool nlcDescPool = VK_NULL_HANDLE;
@@ -4234,7 +4235,7 @@ private:
     bool spaceWeatherWatch(double t, std::string &msg); // the best dark place under the oval at t (a CME storm: its main phase)
     static constexpr int kSwPanel = 200, kSwW = 400, kSwH = 200;
     VkImage swImg = VK_NULL_HANDLE;
-    VkDeviceMemory swImgMem = VK_NULL_HANDLE;
+    VmaAllocation swImgMem = VK_NULL_HANDLE;
     VkImageView swView = VK_NULL_HANDLE;
     VkSampler swSampler = VK_NULL_HANDLE;
     void *swStageMapped = nullptr;
@@ -4396,7 +4397,7 @@ private:
     float cometSplatScale = 0.5f;            // comets.splat_scale: the splat target's size x the swapchain's
     // the splat pass: a half-res RGBA16F target the particles are added into, composited by comet_composite.frag
     VkImage cometSplatImg = VK_NULL_HANDLE;
-    VkDeviceMemory cometSplatMem = VK_NULL_HANDLE;
+    VmaAllocation cometSplatMem = VK_NULL_HANDLE;
     VkImageView cometSplatView = VK_NULL_HANDLE;
     VkSampler cometSplatSampler = VK_NULL_HANDLE;
     VkRenderPass cometSplatRenderPass = VK_NULL_HANDLE;
@@ -4404,9 +4405,9 @@ private:
     VkExtent2D cometSplatExtent{0, 0};       // level 0 of the splat atlas (the half-res screen)
     VkExtent2D cometSplatAtlas{0, 0};        // the atlas: level 0 + levels 1-5 (each half the last) to its right
     VkImage cometFieldImg = VK_NULL_HANDLE;  // the dust's (emission time, ln beta) field, light-weighted (RGBA32F)
-    VkDeviceMemory cometFieldMem = VK_NULL_HANDLE;
+    VmaAllocation cometFieldMem = VK_NULL_HANDLE;
     VkImage cometFieldGImg = VK_NULL_HANDLE; // its light-weighted screen gradients (the composite's LOD, RGBA16F)
-    VkDeviceMemory cometFieldGMem = VK_NULL_HANDLE;
+    VmaAllocation cometFieldGMem = VK_NULL_HANDLE;
     VkImageView cometFieldGView = VK_NULL_HANDLE;
     VkImageView cometFieldView = VK_NULL_HANDLE;
     VkExtent2D cometFieldExtent{0, 0}, cometFieldAtlas{0, 0}; // the field atlas: half the splat atlas
@@ -4420,7 +4421,7 @@ private:
     void cometsDestroySplatTarget(VkDevice device);
     void cometsRecordSplat(VkCommandBuffer cmd, VulkanContext &ctx); // recordCompute's end, outside any pass
     VkBuffer cometBuf = VK_NULL_HANDLE;
-    VkDeviceMemory cometMem = VK_NULL_HANDLE;
+    VmaAllocation cometMem = VK_NULL_HANDLE;
     void *cometMapped = nullptr;
     VkDescriptorSetLayout cometDescLayout = VK_NULL_HANDLE;
     VkDescriptorPool cometDescPool = VK_NULL_HANDLE;
@@ -4553,7 +4554,7 @@ private:
     VkDescriptorPool wxRadarPool = VK_NULL_HANDLE;
     VkDescriptorSet wxRadarSet = VK_NULL_HANDLE;
     VkBuffer wxRadarBuf = VK_NULL_HANDLE;
-    VkDeviceMemory wxRadarMem = VK_NULL_HANDLE;
+    VmaAllocation wxRadarMem = VK_NULL_HANDLE;
     void *wxRadarMapped = nullptr;
     VkQueryPool wxRadarQuery = VK_NULL_HANDLE;
     bool wxRadarFailed = false;
@@ -4610,11 +4611,11 @@ private:
     float weatherFrameRainAt(const WxRadarFrame &f, const glm::dvec3 &e) const;
     // The image (a CPU raster uploaded in recordCompute, as the Kessler tracker's globe).
     VkImage wxImg = VK_NULL_HANDLE;
-    VkDeviceMemory wxImgMem = VK_NULL_HANDLE;
+    VmaAllocation wxImgMem = VK_NULL_HANDLE;
     VkImageView wxImgView = VK_NULL_HANDLE;
     VkSampler wxImgSampler = VK_NULL_HANDLE;
     VkBuffer wxStage = VK_NULL_HANDLE;
-    VkDeviceMemory wxStageMem = VK_NULL_HANDLE;
+    VmaAllocation wxStageMem = VK_NULL_HANDLE;
     void *wxStageMapped = nullptr;
     uint32_t wxUiId = 0;
     bool wxUploadPending = false, wxImageFailed = false;
@@ -4666,11 +4667,11 @@ private:
     double wxMapBox[4] = {-180.0, -60.0, 180.0, 60.0};   // lon0, lat0, lon1, lat1 shown
     double wxMapRastered[4] = {0, 0, 0, 0};
     VkImage wxMapImg = VK_NULL_HANDLE;
-    VkDeviceMemory wxMapImgMem = VK_NULL_HANDLE;
+    VmaAllocation wxMapImgMem = VK_NULL_HANDLE;
     VkImageView wxMapView = VK_NULL_HANDLE;
     VkSampler wxMapSampler = VK_NULL_HANDLE;
     VkBuffer wxMapStage = VK_NULL_HANDLE;
-    VkDeviceMemory wxMapStageMem = VK_NULL_HANDLE;
+    VmaAllocation wxMapStageMem = VK_NULL_HANDLE;
     void *wxMapStageMapped = nullptr;
     uint32_t wxMapUiId = 0;
     bool wxMapUploadPending = false, wxMapFailed = false;
@@ -4743,7 +4744,7 @@ private:
     struct KRetired
     {
         VkBuffer buf;
-        VkDeviceMemory mem;
+        VmaAllocation mem;
         uint64_t frame;
     };
     std::vector<KRetired> kRetired;
@@ -4757,7 +4758,7 @@ private:
         uint32_t cap = 0, poolWord0 = 0;
         double ms = 0.0; // how long the allocation took (logged)
         VkBuffer vis = VK_NULL_HANDLE, idx = VK_NULL_HANDLE, k = VK_NULL_HANDLE, b = VK_NULL_HANDLE;
-        VkDeviceMemory visM = VK_NULL_HANDLE, idxM = VK_NULL_HANDLE, kM = VK_NULL_HANDLE, bM = VK_NULL_HANDLE;
+        VmaAllocation visM = VK_NULL_HANDLE, idxM = VK_NULL_HANDLE, kM = VK_NULL_HANDLE, bM = VK_NULL_HANDLE;
     };
     std::future<KPrealloc> kPreFut;
     uint32_t kPreCap = 0; // the capacity the allocation in flight is for
@@ -4854,11 +4855,11 @@ private:
     std::string kesslerEventTitle(const kessler::Event &e) const;
     nlohmann::json kesslerTrackerJson(); // harness `missions state` -> tracker
     VkImage trImg = VK_NULL_HANDLE;
-    VkDeviceMemory trMem = VK_NULL_HANDLE;
+    VmaAllocation trMem = VK_NULL_HANDLE;
     VkImageView trView = VK_NULL_HANDLE;
     VkSampler trSampler = VK_NULL_HANDLE;
     VkBuffer trStage = VK_NULL_HANDLE;
-    VkDeviceMemory trStageMem = VK_NULL_HANDLE;
+    VmaAllocation trStageMem = VK_NULL_HANDLE;
     void *trStageMapped = nullptr;
     uint32_t trUiId = 0;
     bool trUploadPending = false;
@@ -4938,7 +4939,7 @@ private:
     // beam_self_march.comp doesn't need it (reconstructs ECEF from ReflectBeamsBuf's own ENU
     // offsets instead — see that shader's header).
     VkBuffer reflectorTargetsECEFBuf = VK_NULL_HANDLE; // host-visible+coherent, written once
-    VkDeviceMemory reflectorTargetsECEFMem = VK_NULL_HANDLE;
+    VmaAllocation reflectorTargetsECEFMem = VK_NULL_HANDLE;
     void *reflectorTargetsECEFMapped = nullptr;
     // beamCloudBlockBuf (per-TARGET cloud occlusion result, beam_cloud_block.comp's own output)
     // retired 2026-08-09 — beam_self_march.comp now writes blockAltM/blockOpacity directly into
@@ -4949,19 +4950,19 @@ private:
     // cloud_march.comp (debug pointing rays only, as of C12 follow-up #44) and sat_sky.frag
     // (ground-spot direct lighting). See GpuReflectBeams.
     VkBuffer reflectBeamsBuf = VK_NULL_HANDLE;
-    VkDeviceMemory reflectBeamsMem = VK_NULL_HANDLE;
+    VmaAllocation reflectBeamsMem = VK_NULL_HANDLE;
     void *reflectBeamsMapped = nullptr;
     // beamCloudLightBuf — host-visible+coherent, written by the CPU each frame in recordCompute()
     // (a small capped list of individual real-beam light sources, no per-target aggregation — see
     // GpuBeamCloudLights' own comment for the 2026-08-09 design history), read by
     // cloud_march.comp's cloudMarchCS as a real per-sample directional light source.
     VkBuffer beamCloudLightBuf = VK_NULL_HANDLE;
-    VkDeviceMemory beamCloudLightMem = VK_NULL_HANDLE;
+    VmaAllocation beamCloudLightMem = VK_NULL_HANDLE;
     void *beamCloudLightMapped = nullptr;
     // Ground-beam compaction (perf follow-up) — host-visible+coherent, written by the CPU each
     // frame from reflectBeamsBuf's readback (same loop lastActiveBeamCount/beamProximityGlow use).
     VkBuffer groundBeamsBuf = VK_NULL_HANDLE;
-    VkDeviceMemory groundBeamsMem = VK_NULL_HANDLE;
+    VmaAllocation groundBeamsMem = VK_NULL_HANDLE;
     void *groundBeamsMapped = nullptr;
     // Diagnostic readback (C12): how many of the 16 sectors currently hold an active beam, and
     // the straight-line distance (meters) from the observer to the nearest one's ground target —
@@ -4996,7 +4997,7 @@ private:
     // two independent phenomena that happen to share a consumption pattern.
     static constexpr int kNumBeamGlowSectors = 16;
     VkBuffer beamGlowDomeBuf = VK_NULL_HANDLE;
-    VkDeviceMemory beamGlowDomeMem = VK_NULL_HANDLE;
+    VmaAllocation beamGlowDomeMem = VK_NULL_HANDLE;
     void *beamGlowDomeMapped = nullptr;
     float beamGlowDomeAz[kNumBeamGlowSectors]{}; // CPU-side copy of the previous frame's contents
 
@@ -5017,6 +5018,22 @@ private:
     VkPipeline compPipeline = VK_NULL_HANDLE;
     VkPipelineLayout skyBgPipeLayout = VK_NULL_HANDLE; // sky/ground background
     VkPipeline skyBgPipeline = VK_NULL_HANDLE;
+    // Phase 2: Stencil-masked fullscreen sat_sky.frag pipelines (SatelliteSimSkyTiles.cpp).
+    static constexpr uint32_t kSkyTileBuckets = 3;
+    static constexpr uint32_t kSkyTileStride  = 16384;
+    VkBuffer              skyTileBuf                = VK_NULL_HANDLE;
+    VmaAllocation         skyTileMem                = VK_NULL_HANDLE;
+    VkDescriptorSetLayout skyTileClassifyLayout     = VK_NULL_HANDLE;
+    VkDescriptorSetLayout skyTileReadLayout         = VK_NULL_HANDLE;
+    VkDescriptorPool      skyTilePool               = VK_NULL_HANDLE;
+    VkDescriptorSet       skyTileClassifySet        = VK_NULL_HANDLE;
+    VkDescriptorSet       skyTileReadSet            = VK_NULL_HANDLE;
+    VkPipelineLayout      skyTileClassifyPipeLayout = VK_NULL_HANDLE;
+    VkPipeline            skyTileClassifyPipeline   = VK_NULL_HANDLE;
+    VkPipelineLayout      skyTileStampPipeLayout    = VK_NULL_HANDLE;
+    VkPipeline            skyTaaStampPipe           = VK_NULL_HANDLE;
+    VkPipeline            skyTaaTilePipes[kSkyTileBuckets] = {};
+    bool                  skyTilesClassified        = false;
     // Minimal stand-in used when debugDisableMask bit 262144 is set (Potato preset): sat_sky.frag
     // is ~490 ms/frame on a 2015 AMD GPU via MoltenVK and no quality knob touches that. Same
     // pipeline layout / descriptor set / render pass as skyBgPipeline — only the fragment module
@@ -5070,11 +5087,11 @@ private:
     VkExtent2D computeCloudExtent(const VulkanContext &ctx) const;
     VkExtent2D computeCloudExtentBuilt{0, 0};
     VkImage cmHalfImg[4] = {};                 // cloud_march.comp's half-res outputs in full-res mode: A, B, dB, dA
-    VkDeviceMemory cmHalfMem[4] = {};
+    VmaAllocation cmHalfMem[4] = {};
     VkImageView cmHalfView[4] = {};
     VkDescriptorSetLayout cv2CombineDescLayout = VK_NULL_HANDLE;
     VkDescriptorPool cv2CombineDescPool = VK_NULL_HANDLE;
-    VkDescriptorSet cv2CombineDescSet = VK_NULL_HANDLE;
+    VkDescriptorSet cv2CombineDescSet = VK_NULL_HANDLE, cv2CombineDescSetAlt = VK_NULL_HANDLE;
     VkPipelineLayout cv2CombinePipeLayout = VK_NULL_HANDLE;
     VkPipeline cv2CombinePipeline = VK_NULL_HANDLE;
     void createCloudCombine(VulkanContext &ctx);              // pipeline + set (once)
@@ -5094,7 +5111,7 @@ private:
     void updateDynamicResolution();
     VkRenderPass skyLowResRenderPass = VK_NULL_HANDLE; // color-only, CLEAR, finalLayout=TRANSFER_SRC_OPTIMAL
     VkImage skyLowResColorImg = VK_NULL_HANDLE;
-    VkDeviceMemory skyLowResColorMem = VK_NULL_HANDLE;
+    VmaAllocation skyLowResColorMem = VK_NULL_HANDLE;
     VkImageView skyLowResColorView = VK_NULL_HANDLE;
     VkFramebuffer skyLowResFramebuffer = VK_NULL_HANDLE;
     VkPipeline skyLowResPipeline = VK_NULL_HANDLE; // low-res viewport variant of skyBgPipeline
@@ -5115,7 +5132,7 @@ private:
     std::vector<StarRecord> starRecords;
     std::vector<uint32_t> starPackedColor_;   // packVisibleColor(starRecords[i].color), packed once (updateStars)
     VkBuffer starBuf = VK_NULL_HANDLE;
-    VkDeviceMemory starMem = VK_NULL_HANDLE;
+    VmaAllocation starMem = VK_NULL_HANDLE;
     void *starMapped = nullptr;
     VkDescriptorSetLayout starDescLayout = VK_NULL_HANDLE;
     VkDescriptorPool starDescPool = VK_NULL_HANDLE;
@@ -5198,7 +5215,7 @@ private:
     // point-sprite pipeline) — only a second small host-mapped buffer + descriptor set, drawn with
     // a second vkCmdDraw call. See "Subsystem: Planets" in CLAUDE.md.
     VkBuffer planetBuf = VK_NULL_HANDLE;
-    VkDeviceMemory planetMem = VK_NULL_HANDLE;
+    VmaAllocation planetMem = VK_NULL_HANDLE;
     void *planetMapped = nullptr;
     VkDescriptorPool planetDescPool = VK_NULL_HANDLE; // starDescPool is sized maxSets=1, so this
                                                       // gets its own tiny pool for one more set
@@ -5207,7 +5224,7 @@ private:
     // set (sat_sky.frag is at the 16 sampled-image floor): 0 the disc UBO, 1-2 the cloud composite, 3 the scene depth,
     // 4 the planet maps (a 2D array: Mars, Jupiter, Saturn, Saturn's ring profile).
     VkBuffer planetDiscBuf = VK_NULL_HANDLE;
-    VkDeviceMemory planetDiscMem = VK_NULL_HANDLE;
+    VmaAllocation planetDiscMem = VK_NULL_HANDLE;
     void *planetDiscMapped = nullptr;
     VkDescriptorSetLayout planetDiscLayout = VK_NULL_HANDLE;
     VkDescriptorPool planetDiscPool = VK_NULL_HANDLE;
@@ -5215,7 +5232,7 @@ private:
     VkPipelineLayout planetDiscPipeLayout = VK_NULL_HANDLE;
     VkPipeline planetDiscPipeline = VK_NULL_HANDLE;
     VkImage planetMapImg = VK_NULL_HANDLE;
-    VkDeviceMemory planetMapMem = VK_NULL_HANDLE;
+    VmaAllocation planetMapMem = VK_NULL_HANDLE;
     VkImageView planetMapView = VK_NULL_HANDLE;
     VkSampler planetMapSampler = VK_NULL_HANDLE;
     uint32_t planetMapLayers = 0;
@@ -5224,12 +5241,12 @@ private:
     // The turbulence warp (2026-10-28, SatelliteSimTurbulence.cpp): a copy of the composed frame (sampled), set 0 = the
     // UBO, the copy, the cloud composite A / B, the scene depth.
     VkImage turbFrameImg = VK_NULL_HANDLE;
-    VkDeviceMemory turbFrameMem = VK_NULL_HANDLE;
+    VmaAllocation turbFrameMem = VK_NULL_HANDLE;
     VkImageView turbFrameView = VK_NULL_HANDLE;
     VkSampler turbFrameSampler = VK_NULL_HANDLE;
     VkExtent2D turbFrameExtent{0, 0};
     VkBuffer turbBuf = VK_NULL_HANDLE;
-    VkDeviceMemory turbMem = VK_NULL_HANDLE;
+    VmaAllocation turbMem = VK_NULL_HANDLE;
     void *turbMapped = nullptr;
     VkDescriptorSetLayout turbLayout = VK_NULL_HANDLE;
     VkDescriptorPool turbPool = VK_NULL_HANDLE;
@@ -5550,7 +5567,7 @@ private:
     // ── Sky glow SSBO ─────────────────────────────────────────────────────────
     // Written by sat_flare.comp each frame via binned atomicMax; read by sat_sky.frag.
     VkBuffer glowBuf = VK_NULL_HANDLE;
-    VkDeviceMemory glowMem = VK_NULL_HANDLE;
+    VmaAllocation glowMem = VK_NULL_HANDLE;
     void *glowMapped = nullptr;
     // Frames in flight: the readback ids (VulkanContext::readbackCreate) behind glowMapped / reflectBeamsMapped /
     // beamGlowDomeMapped; recordFrameReadbacks records their copies.
@@ -5566,7 +5583,7 @@ private:
     // azBin scheme — decoupled on purpose.
     static constexpr int kNumLightSectors = 16;
     VkBuffer lightDomeBuf = VK_NULL_HANDLE;
-    VkDeviceMemory lightDomeMem = VK_NULL_HANDLE;
+    VmaAllocation lightDomeMem = VK_NULL_HANDLE;
     void *lightDomeMapped = nullptr;
     float lightDomeAz[kNumLightSectors]{}; // CPU-side copy, shared with updateStars()
     // Second half of lightDomeBuf (which is therefore 2*kNumLightSectors floats, not
@@ -5615,18 +5632,18 @@ private:
     VkDescriptorSet skyDescSet = VK_NULL_HANDLE;
     // Noise texture (binding 1): RGBA PNG tiled for lens-flare angular corona variation.
     VkImage noiseTex = VK_NULL_HANDLE;
-    VkDeviceMemory noiseTexMem = VK_NULL_HANDLE;
+    VmaAllocation noiseTexMem = VK_NULL_HANDLE;
     VkImageView noiseTexView = VK_NULL_HANDLE;
     VkSampler noiseSampler = VK_NULL_HANDLE;
     // Moon texture (binding 2): near-side face disc image for surface detail.
     VkImage moonTex = VK_NULL_HANDLE;
-    VkDeviceMemory moonTexMem = VK_NULL_HANDLE;
+    VmaAllocation moonTexMem = VK_NULL_HANDLE;
     VkImageView moonTexView = VK_NULL_HANDLE;
     // The Moon's albedo + LOLA elevation map (binding 2 since 2026-10-27; tools/make_moon_maps.py). moonTex above is the
     // old face-on photo, kept for Potato's sat_sky_minimal.frag (updateMoonDescriptor swaps binding 2) and as the map's
     // fallback.
     VkImage moonMap = VK_NULL_HANDLE;
-    VkDeviceMemory moonMapMem = VK_NULL_HANDLE;
+    VmaAllocation moonMapMem = VK_NULL_HANDLE;
     VkImageView moonMapView = VK_NULL_HANDLE;
     VkSampler moonMapSampler = VK_NULL_HANDLE;
     uint32_t moonMapW = 0, moonMapH = 0;
@@ -5636,13 +5653,13 @@ private:
     VkSampler moonSampler = VK_NULL_HANDLE;
     // Earth day texture (binding 3): 8K equirectangular colour map.
     VkImage earthDayImg = VK_NULL_HANDLE;
-    VkDeviceMemory earthDayMem = VK_NULL_HANDLE;
+    VmaAllocation earthDayMem = VK_NULL_HANDLE;
     VkImageView earthDayView = VK_NULL_HANDLE;
     VkSampler earthDaySampler = VK_NULL_HANDLE;
     uint32_t earthDayMips = 1;
     // Earth night texture (binding 4): 8K equirectangular night-lights map.
     VkImage earthNightImg = VK_NULL_HANDLE;
-    VkDeviceMemory earthNightMem = VK_NULL_HANDLE;
+    VmaAllocation earthNightMem = VK_NULL_HANDLE;
     VkImageView earthNightView = VK_NULL_HANDLE;
     VkSampler earthNightSampler = VK_NULL_HANDLE;
     uint32_t earthNightMips = 1;
@@ -5691,11 +5708,12 @@ private:
     double skyTaaPrevSimT = -1.0;
     float skyTaaFrameDt = 0.0f;
     float skyTaaPrevTanHF = 0.0f, skyTaaPrevAspect = 0.0f;
-    VkImage skyTaaColorImg = VK_NULL_HANDLE, skyTaaDepthImg = VK_NULL_HANDLE;
-    VkDeviceMemory skyTaaColorMem = VK_NULL_HANDLE, skyTaaDepthMem = VK_NULL_HANDLE;
-    VkImageView skyTaaColorView = VK_NULL_HANDLE, skyTaaDepthView = VK_NULL_HANDLE;
+    VkImage skyTaaColorImg = VK_NULL_HANDLE, skyTaaDepthImg = VK_NULL_HANDLE, skyTaaStencilImg = VK_NULL_HANDLE;
+    VmaAllocation skyTaaColorMem = VK_NULL_HANDLE, skyTaaDepthMem = VK_NULL_HANDLE, skyTaaStencilMem = VK_NULL_HANDLE;
+    VkImageView skyTaaColorView = VK_NULL_HANDLE, skyTaaDepthView = VK_NULL_HANDLE, skyTaaStencilView = VK_NULL_HANDLE;
+    VkFormat skyTaaStencilFmt = VK_FORMAT_UNDEFINED;
     VkImage skyTaaHistColorImg[2] = {}, skyTaaHistDepthImg[2] = {};
-    VkDeviceMemory skyTaaHistColorMem[2] = {}, skyTaaHistDepthMem[2] = {};
+    VmaAllocation skyTaaHistColorMem[2] = {}, skyTaaHistDepthMem[2] = {};
     VkImageView skyTaaHistColorView[2] = {}, skyTaaHistDepthView[2] = {};
     VkRenderPass skyTaaRenderPass = VK_NULL_HANDLE;
     VkFramebuffer skyTaaFramebuffer = VK_NULL_HANDLE;
@@ -5723,19 +5741,19 @@ private:
     // blended onto dayColor/nightColor near cities (see terrain block in sat_sky.frag). Hardcoded
     // tiling scale + distance fade, no CloudParams UBO fields.
     VkImage cityDayDetailImg = VK_NULL_HANDLE;
-    VkDeviceMemory cityDayDetailMem = VK_NULL_HANDLE;
+    VmaAllocation cityDayDetailMem = VK_NULL_HANDLE;
     VkImageView cityDayDetailView = VK_NULL_HANDLE;
     VkSampler cityDayDetailSampler = VK_NULL_HANDLE;
     uint32_t cityDayDetailMips = 1;
     VkImage cityNightDetailImg = VK_NULL_HANDLE;
-    VkDeviceMemory cityNightDetailMem = VK_NULL_HANDLE;
+    VmaAllocation cityNightDetailMem = VK_NULL_HANDLE;
     VkImageView cityNightDetailView = VK_NULL_HANDLE;
     VkSampler cityNightDetailSampler = VK_NULL_HANDLE;
     uint32_t cityNightDetailMips = 1;
     // Earth specular texture (binding 6): 8K R8_UNORM ocean mask (white=ocean, black=land).
     // Used to gate the wave normal + specular glint material on sea-level sphere hits.
     VkImage earthSpecImg = VK_NULL_HANDLE;
-    VkDeviceMemory earthSpecMem = VK_NULL_HANDLE;
+    VmaAllocation earthSpecMem = VK_NULL_HANDLE;
     VkImageView earthSpecView = VK_NULL_HANDLE;
     VkSampler earthSpecSampler = VK_NULL_HANDLE;
     uint32_t earthSpecMips = 1;
@@ -5743,14 +5761,14 @@ private:
     // material (albedo ratio + height; normal XY + roughness + AO), baked by
     // tools/make_terrain_materials.py into assets/textures/terrain_materials.rgba8.
     VkImage terrainMatImg = VK_NULL_HANDLE;
-    VkDeviceMemory terrainMatMem = VK_NULL_HANDLE;
+    VmaAllocation terrainMatMem = VK_NULL_HANDLE;
     VkImageView terrainMatView = VK_NULL_HANDLE;
     VkSampler terrainMatSampler = VK_NULL_HANDLE;
     void createTerrainMaterials(VulkanContext &ctx);
     // Major roads for the procedural city lights (.plans/CITIES_PLAN.md, sky binding 28): one uint
     // storage buffer baked by tools/make_city_roads.py (header, lat/lon cell lists, float ECEF segments).
     VkBuffer cityRoadsBuf = VK_NULL_HANDLE;
-    VkDeviceMemory cityRoadsMem = VK_NULL_HANDLE;
+    VmaAllocation cityRoadsMem = VK_NULL_HANDLE;
     void createCityRoads(VulkanContext &ctx);
     // City lights as satellite point sprites (city_sprites.comp, .plans/CITIES_PLAN.md): appended to
     // the compact visible list after sat_flare.comp; kCitySpriteMax extra slots are reserved there.
@@ -5765,13 +5783,13 @@ private:
     void createCitySprites(VulkanContext &ctx);
     // Earth cloud map (binding 7): 8K R8_UNORM grayscale cloud coverage map.
     VkImage earthCloudsImg = VK_NULL_HANDLE;
-    VkDeviceMemory earthCloudsMem = VK_NULL_HANDLE;
+    VmaAllocation earthCloudsMem = VK_NULL_HANDLE;
     VkImageView earthCloudsView = VK_NULL_HANDLE;
     VkSampler earthCloudsSampler = VK_NULL_HANDLE;
     uint32_t earthCloudsMips = 1;
     // Cloud 3D noise volume (binding 8): 128³ RGBA Perlin-Worley/Worley, baked once at init.
     VkImage cloudNoiseImg = VK_NULL_HANDLE;
-    VkDeviceMemory cloudNoiseMem = VK_NULL_HANDLE;
+    VmaAllocation cloudNoiseMem = VK_NULL_HANDLE;
     VkImageView cloudNoiseView = VK_NULL_HANDLE;
     VkSampler cloudNoiseSampler = VK_NULL_HANDLE;
     // Cloud/cirrus domain-warp 3D noise volume (cloud_march.comp binding 9): 128³ RGB, tiling
@@ -5779,18 +5797,18 @@ private:
     // calls with a single texture read — see cloud_warp_noise.comp for the tiling/repetition
     // trade-off this bake deliberately accepted.
     VkImage cloudWarpNoiseImg = VK_NULL_HANDLE;
-    VkDeviceMemory cloudWarpNoiseMem = VK_NULL_HANDLE;
+    VmaAllocation cloudWarpNoiseMem = VK_NULL_HANDLE;
     VkImageView cloudWarpNoiseView = VK_NULL_HANDLE;
     VkSampler cloudWarpNoiseSampler = VK_NULL_HANDLE;
     // Aurora 3D noise volume (binding 16): 1024x16x256 RGBA8 — R=curtain fold base,
     // G/B=column-window colA/colB, baked once at init. See aurora_noise.comp.
     VkImage auroraNoiseImg = VK_NULL_HANDLE;
-    VkDeviceMemory auroraNoiseMem = VK_NULL_HANDLE;
+    VmaAllocation auroraNoiseMem = VK_NULL_HANDLE;
     VkImageView auroraNoiseView = VK_NULL_HANDLE;
     VkSampler auroraNoiseSampler = VK_NULL_HANDLE;
     // Milky Way skybox texture (binding 13): 8K equirectangular galactic panorama.
     VkImage milkyWayImg = VK_NULL_HANDLE;
-    VkDeviceMemory milkyWayMem = VK_NULL_HANDLE;
+    VmaAllocation milkyWayMem = VK_NULL_HANDLE;
     VkImageView milkyWayView = VK_NULL_HANDLE;
     VkSampler milkyWaySampler = VK_NULL_HANDLE;
     uint32_t milkyWayMips = 1;
@@ -5798,7 +5816,7 @@ private:
     bool createMilkyWayBaked(VulkanContext &ctx);
     // Cloud params UBO (binding 9): host-visible, persistently mapped, updated each frame.
     VkBuffer cloudParamsBuf = VK_NULL_HANDLE;
-    VkDeviceMemory cloudParamsMem = VK_NULL_HANDLE;
+    VmaAllocation cloudParamsMem = VK_NULL_HANDLE;
     void *cloudParamsMapped = nullptr;
     // ── Half-resolution cloud march output (C15-perf) ─────────────────────────
     // Written by cloud_march.comp each frame at half ctx.swapExtent; sampled by sat_sky.frag as
@@ -5806,10 +5824,10 @@ private:
     // other image in this class). Target A: rgb=B_total additive radiance, a=tCloudOcclude.
     // Target B: rgb=A_total multiplicative attenuation, a=cloudBlock sun-dimming scalar.
     VkImage cloudMarchTargetAImg = VK_NULL_HANDLE;
-    VkDeviceMemory cloudMarchTargetAMem = VK_NULL_HANDLE;
+    VmaAllocation cloudMarchTargetAMem = VK_NULL_HANDLE;
     VkImageView cloudMarchTargetAView = VK_NULL_HANDLE;
     VkImage cloudMarchTargetBImg = VK_NULL_HANDLE;
-    VkDeviceMemory cloudMarchTargetBMem = VK_NULL_HANDLE;
+    VmaAllocation cloudMarchTargetBMem = VK_NULL_HANDLE;
     VkImageView cloudMarchTargetBView = VK_NULL_HANDLE;
     VkSampler cloudMarchSampler = VK_NULL_HANDLE; // shared by both targets; resolution-independent
 
@@ -6230,9 +6248,9 @@ private:
     // after the next fence (finalizeScreenshot).
     static constexpr uint32_t kMeterW = 64, kMeterH = 36;
     VkImage meterImg = VK_NULL_HANDLE;
-    VkDeviceMemory meterImgMem = VK_NULL_HANDLE;
+    VmaAllocation meterImgMem = VK_NULL_HANDLE;
     VkBuffer meterBuf = VK_NULL_HANDLE;   // slotted (one per frame slot): the slot's copy is read after its fence
-    VkDeviceMemory meterBufMem = VK_NULL_HANDLE;
+    VmaAllocation meterBufMem = VK_NULL_HANDLE;
     void *meterMapped = nullptr;
     bool meterPendingS[VulkanContext::kMaxFramesInFlight] = {};
     double meterLastT = 0.0;
@@ -6464,7 +6482,7 @@ private:
     static_assert(kShieldHeadOffset % 16 == 0 && kStormEnvTableOffset % 16 == 0 && kShieldEnvOffset % 16 == 0,
                   "std430: the storm buffer's vec4 arrays start on 16 bytes");
     VkBuffer stormBuf = VK_NULL_HANDLE;
-    VkDeviceMemory stormMem = VK_NULL_HANDLE;
+    VmaAllocation stormMem = VK_NULL_HANDLE;
     void *stormMapped = nullptr;
     std::unique_ptr<wx::Catalog> stormCatalog;
     std::unique_ptr<wx::StormClimatology> stormClim;
@@ -6728,7 +6746,7 @@ private:
     static_assert(kMaxDustClouds + kMaxEngineLights + kDustSideSlots == 1261u, "sat_sky.frag kSkySmokePallBase");
     void *smokeLayerMapped = nullptr;
     VkBuffer smokeLayerBuf = VK_NULL_HANDLE;
-    VkDeviceMemory smokeLayerMem = VK_NULL_HANDLE;
+    VmaAllocation smokeLayerMem = VK_NULL_HANDLE;
     VkDescriptorSetLayout smokeLayerDescLayout = VK_NULL_HANDLE;
     VkDescriptorPool smokeLayerDescPool = VK_NULL_HANDLE;
     VkDescriptorSet smokeLayerDescSet = VK_NULL_HANDLE;
@@ -6917,10 +6935,10 @@ private:
     // The towers nearest the observer (Earth-fixed lat / lon, distance, bearing, strength ...); dominantOnly: role 1.
     nlohmann::json stormNearestJson(int n, float minStrength = 0.0f, float rangeKm = 1e9f, bool dominantOnly = false) const;
     uint32_t cv2WxRebakes = 0;         // faces re-baked so far (harness state)
-    VkDeviceMemory cv2WeatherMem = VK_NULL_HANDLE;
+    VmaAllocation cv2WeatherMem = VK_NULL_HANDLE;
     VkImageView cv2WeatherView = VK_NULL_HANDLE;
     VkImage cv2ShapeImg = VK_NULL_HANDLE, cv2DetailImg = VK_NULL_HANDLE, cv2MesoImg = VK_NULL_HANDLE;
-    VkDeviceMemory cv2ShapeMem = VK_NULL_HANDLE, cv2DetailMem = VK_NULL_HANDLE, cv2MesoMem = VK_NULL_HANDLE;
+    VmaAllocation cv2ShapeMem = VK_NULL_HANDLE, cv2DetailMem = VK_NULL_HANDLE, cv2MesoMem = VK_NULL_HANDLE;
     VkImageView cv2ShapeView = VK_NULL_HANDLE, cv2DetailView = VK_NULL_HANDLE, cv2MesoView = VK_NULL_HANDLE;
     // Review 17: cloud morphology (closed / open cells, streets, cumulus fields), assets/textures/cloud_morph.rgba8.
     // The cloud droplets' Mie phase (2026-10-22, tools/make_mie_lut.py -> assets/textures/cloud_mie.rgba16f): NA angles x
@@ -6931,37 +6949,43 @@ private:
     // cumulus (clouds.md "Billow lobes"). cv2ShapeCaps is the "shape_lobes" setting: 0 cones, 1 caps, 2 billows.
     // With it, the detail (erosion) volume's billow bake (noise mode 5): the same lobes below the shape volume's ~60 m.
     VkImage cv2ShapeCapsImg = VK_NULL_HANDLE, cv2ShapeBillowImg = VK_NULL_HANDLE, cv2DetailBillowImg = VK_NULL_HANDLE;
-    VkDeviceMemory cv2ShapeCapsMem = VK_NULL_HANDLE, cv2ShapeBillowMem = VK_NULL_HANDLE, cv2DetailBillowMem = VK_NULL_HANDLE;
+    VmaAllocation cv2ShapeCapsMem = VK_NULL_HANDLE, cv2ShapeBillowMem = VK_NULL_HANDLE, cv2DetailBillowMem = VK_NULL_HANDLE;
     VkImageView cv2ShapeCapsView = VK_NULL_HANDLE, cv2ShapeBillowView = VK_NULL_HANDLE, cv2DetailBillowView = VK_NULL_HANDLE;
     float cv2ShapeCaps = 2.0f, cv2ShapeCapsUsed = 0.0f;
     VkImageView cv2ShapeActiveView() const
     {
         if (cv2ShapeCaps > 1.5f && cv2ShapeBillowView) return cv2ShapeBillowView;
-        return (cv2ShapeCaps > 0.5f && cv2ShapeCapsView) ? cv2ShapeCapsView : cv2ShapeView;
+        if (cv2ShapeCaps > 0.5f && cv2ShapeCapsView) return cv2ShapeCapsView;
+        if (cv2ShapeView) return cv2ShapeView;
+        return cv2BvDummyView;
     }
     VkImageView cv2DetailActiveView() const
     {
-        return (cv2ShapeCaps > 1.5f && cv2DetailBillowView) ? cv2DetailBillowView : cv2DetailView;
+        if (cv2ShapeCaps > 1.5f && cv2DetailBillowView) return cv2DetailBillowView;
+        if (cv2DetailView) return cv2DetailView;
+        return cv2BvDummyView;
     }
+    void bakeCv2NoiseMode(VulkanContext &ctx, int mode);
+    void ensureCv2ActiveNoiseVolumes(VulkanContext &ctx);
     void cv2SyncShapeVolume(VulkanContext &ctx);
     VkImage cv2MieImg = VK_NULL_HANDLE;
-    VkDeviceMemory cv2MieMem = VK_NULL_HANDLE;
+    VmaAllocation cv2MieMem = VK_NULL_HANDLE;
     VkImageView cv2MieView = VK_NULL_HANDLE;
     std::vector<float> cv2MieReff;
     void createCloudMie(VulkanContext &ctx);
     // A Mie table (make_mie_lut.py's 'SLMI' file) as an NA x 2 NR RGBA16F image; missing: 1x1, reff left empty
-    void loadMieTable(VulkanContext &ctx, const char *path, VkImage &img, VkDeviceMemory &mem, VkImageView &view,
+    void loadMieTable(VulkanContext &ctx, const char *path, VkImage &img, VmaAllocation &mem, VkImageView &view,
                       std::vector<float> &reff);
     // The ice crystals' traced halo table (2026-11-10, tools/make_ice_optics.py -> assets/textures/ice_optics.rgba8): a 3D
     // RGBA8 texture (theta from the light x phi about it per crystal population x the light's elevation), march binding 28,
     // rain particles binding 6. cv2IceOpticsLoaded: the asset was found with the layout cv2_optics.glsl expects.
     VkImage cv2IceOpticsImg = VK_NULL_HANDLE;
-    VkDeviceMemory cv2IceOpticsMem = VK_NULL_HANDLE;
+    VmaAllocation cv2IceOpticsMem = VK_NULL_HANDLE;
     VkImageView cv2IceOpticsView = VK_NULL_HANDLE;
     bool cv2IceOpticsLoaded = false;
     void createCloudIceOptics(VulkanContext &ctx);
     VkImage cv2MorphImg = VK_NULL_HANDLE;
-    VkDeviceMemory cv2MorphMem = VK_NULL_HANDLE;
+    VmaAllocation cv2MorphMem = VK_NULL_HANDLE;
     VkImageView cv2MorphView = VK_NULL_HANDLE;
     void createCloudMorph(VulkanContext &ctx);
     float cv2MorphOrbit = 0.8f;        // "Morphology (orbit)": its share of the far field's presence
@@ -7062,21 +7086,36 @@ private:
     VkSampler cv2RepeatSampler = VK_NULL_HANDLE; // trilinear REPEAT (noise) — also the weather cube
     VkSampler cv2ClampSampler = VK_NULL_HANDLE;  // bilinear CLAMP (screen targets)
     VkBuffer cv2ParamsBuf = VK_NULL_HANDLE;
-    VkDeviceMemory cv2ParamsMem = VK_NULL_HANDLE;
+    VmaAllocation cv2ParamsMem = VK_NULL_HANDLE;
     void *cv2ParamsMapped = nullptr;
     VkImage cv2NewImg = VK_NULL_HANDLE, cv2NewDepthImg = VK_NULL_HANDLE;
     VkImage cv2AgeImg = VK_NULL_HANDLE, cv2AgeHistImg = VK_NULL_HANDLE;   // the resolve's sample ages (R32F)
-    VkDeviceMemory cv2AgeMem = VK_NULL_HANDLE, cv2AgeHistMem = VK_NULL_HANDLE;
+    VmaAllocation cv2AgeMem = VK_NULL_HANDLE, cv2AgeHistMem = VK_NULL_HANDLE;
     VkImageView cv2AgeView = VK_NULL_HANDLE, cv2AgeHistView = VK_NULL_HANDLE;
     VkImage cv2ResolvedImg = VK_NULL_HANDLE, cv2ResolvedDepthImg = VK_NULL_HANDLE, cv2HistoryImg = VK_NULL_HANDLE;
-    VkDeviceMemory cv2NewMem = VK_NULL_HANDLE, cv2NewDepthMem = VK_NULL_HANDLE;
-    VkDeviceMemory cv2ResolvedMem = VK_NULL_HANDLE, cv2ResolvedDepthMem = VK_NULL_HANDLE, cv2HistoryMem = VK_NULL_HANDLE;
+    VmaAllocation cv2NewMem = VK_NULL_HANDLE, cv2NewDepthMem = VK_NULL_HANDLE;
+    VmaAllocation cv2ResolvedMem = VK_NULL_HANDLE, cv2ResolvedDepthMem = VK_NULL_HANDLE, cv2HistoryMem = VK_NULL_HANDLE;
     VkImageView cv2NewView = VK_NULL_HANDLE, cv2NewDepthView = VK_NULL_HANDLE;
     VkImageView cv2ResolvedView = VK_NULL_HANDLE, cv2ResolvedDepthView = VK_NULL_HANDLE, cv2HistoryView = VK_NULL_HANDLE;
     uint32_t cv2HalfW = 0, cv2HalfH = 0, cv2QuarterW = 0, cv2QuarterH = 0;
     VkDescriptorSetLayout cv2MarchDescLayout = VK_NULL_HANDLE, cv2ResolveDescLayout = VK_NULL_HANDLE;
     VkDescriptorPool cv2DescPool = VK_NULL_HANDLE;
     VkDescriptorSet cv2MarchDescSet = VK_NULL_HANDLE, cv2ResolveDescSet = VK_NULL_HANDLE;
+    // Ping-pong partner sets (parity 1): swap Resolved<->History and Age<->AgeHist so resolve writes
+    // directly into the next slot with zero per-frame vkCmdCopyImage copies.
+    VkDescriptorSet cv2MarchDescSetAlt = VK_NULL_HANDLE, cv2ResolveDescSetAlt = VK_NULL_HANDLE;
+    uint32_t cv2HistParity = 0;
+    bool cv2FullDeferred = false;
+    bool cv2BvAllocated = false;
+    VkImage cv2BvDummyImg = VK_NULL_HANDLE;
+    VmaAllocation cv2BvDummyMem = VK_NULL_HANDLE;
+    VkImageView cv2BvDummyView = VK_NULL_HANDLE;
+    VkBuffer cv2BvDummyBuf = VK_NULL_HANDLE;
+    VmaAllocation cv2BvDummyBufMem = VK_NULL_HANDLE;
+    void initCloudsV2FullResources(VulkanContext &ctx);
+    void ensureCloudsV2Full(VulkanContext &ctx);
+    void ensureCv2BeamVol(VulkanContext &ctx);
+    void ensureCv2DustPipelines(VulkanContext &ctx);
     VkPipelineLayout cv2MarchPipeLayout = VK_NULL_HANDLE, cv2ResolvePipeLayout = VK_NULL_HANDLE;
     VkPipeline cv2MarchPipeline = VK_NULL_HANDLE, cv2ResolvePipeline = VK_NULL_HANDLE;
     VkPipeline cv2MarchPassBPipeline = VK_NULL_HANDLE;   // the adaptive rate's full-rate tiles (spec constant 2)
@@ -7090,15 +7129,15 @@ private:
     // Adaptive rate: the tiles pass A listed (header {pad, dispatch x, y, z}, 4096 tile ids, 4096 flags),
     // and pass B's full-rate targets.
     VkBuffer cv2TileBuf = VK_NULL_HANDLE;
-    VkDeviceMemory cv2TileMem = VK_NULL_HANDLE;
+    VmaAllocation cv2TileMem = VK_NULL_HANDLE;
     static constexpr uint32_t kCv2MaxTiles = 4096;
     VkImage cv2FullImg = VK_NULL_HANDLE, cv2FullDepthImg = VK_NULL_HANDLE;
-    VkDeviceMemory cv2FullMem = VK_NULL_HANDLE, cv2FullDepthMem = VK_NULL_HANDLE;
+    VmaAllocation cv2FullMem = VK_NULL_HANDLE, cv2FullDepthMem = VK_NULL_HANDLE;
     VkImageView cv2FullView = VK_NULL_HANDLE, cv2FullDepthView = VK_NULL_HANDLE;
     // The far cloud layer (review 18, cloud_v2_far.comp): full swap resolution, rgb radiance + a transmittance,
     // march set binding 21, sky set binding 29 (imageLoad), GENERAL layout.
     VkImage cv2FarImg = VK_NULL_HANDLE;
-    VkDeviceMemory cv2FarMem = VK_NULL_HANDLE;
+    VmaAllocation cv2FarMem = VK_NULL_HANDLE;
     VkImageView cv2FarView = VK_NULL_HANDLE;
     VkPipeline cv2FarPipeline = VK_NULL_HANDLE;
     // The sea's cloud reflection (cloud_v2_searefl.comp): two quarter-size regions of cv2FarImg written in turn (this
@@ -7130,7 +7169,7 @@ private:
     VkDescriptorPool      skyApPool       = VK_NULL_HANDLE;
     VkDescriptorSet       skyApSet        = VK_NULL_HANDLE;
     VkBuffer              skyApBuf        = VK_NULL_HANDLE;
-    VkDeviceMemory        skyApMem        = VK_NULL_HANDLE;
+    VmaAllocation        skyApMem        = VK_NULL_HANDLE;
     // "Aerial perspective volume" (clouds_v2.sky_ap, slot 337): on by default; 0 = the per-pixel loop everywhere (the A/B).
     float cv2SkyAp = 1.0f;
     // "... horizon band (deg)" (clouds_v2.sky_ap_band_deg, slot 338): the band either side of the horizon / limb (and the
@@ -7183,13 +7222,13 @@ private:
     // storage), 30 (light, sampled), 31 (density, storage), 32 (density, sampled), 33 (the beams' ray maps).
     VkPipeline cv2BvPipelines[5] = {};   // density, ray maps, gather, shafts, ground
     VkImage cv2BvLightImg = VK_NULL_HANDLE, cv2BvDensImg = VK_NULL_HANDLE;
-    VkDeviceMemory cv2BvLightMem = VK_NULL_HANDLE, cv2BvDensMem = VK_NULL_HANDLE;
+    VmaAllocation cv2BvLightMem = VK_NULL_HANDLE, cv2BvDensMem = VK_NULL_HANDLE;
     VkImageView cv2BvLightView = VK_NULL_HANDLE, cv2BvDensView = VK_NULL_HANDLE;
     VkBuffer cv2BvMapBuf = VK_NULL_HANDLE;
     VkImage cv2BvShaftImg = VK_NULL_HANDLE;        // the shafts (kMode 3): march set bindings 34 (storage), 35 (sampled)
-    VkDeviceMemory cv2BvShaftMem = VK_NULL_HANDLE;
+    VmaAllocation cv2BvShaftMem = VK_NULL_HANDLE;
     VkImageView cv2BvShaftView = VK_NULL_HANDLE;
-    VkDeviceMemory cv2BvMapMem = VK_NULL_HANDLE;
+    VmaAllocation cv2BvMapMem = VK_NULL_HANDLE;
     uint32_t cv2BvSites = 0, cv2BvBeams = 0, cv2BvFrame = 0;   // this frame's fill (the dispatches' sizes)
     int bvSlotTarget[kBvSites] = {-1, -1, -1, -1};             // the reflector target each box slot holds (-1 = none)
     float cv2BeamVolOn = 1.0f;                                 // settings: clouds_v2.beam_volume
@@ -7197,7 +7236,7 @@ private:
     bool cv2BvFullBake = false, cv2BvFullBakeNow = false;     // a box slot changed hands: bake its whole density this frame                                 // the ground's site headers (flash buffer) hold a site
     VkPipeline cv2SunLutPipeline = VK_NULL_HANDLE;
     VkImage cv2SunLutImg = VK_NULL_HANDLE;
-    VkDeviceMemory cv2SunLutMem = VK_NULL_HANDLE;
+    VmaAllocation cv2SunLutMem = VK_NULL_HANDLE;
     VkImageView cv2SunLutView = VK_NULL_HANDLE;
     static constexpr uint32_t kCv2SunLutW = 256, kCv2SunLutH = 76;   // == cv2_sunlut.glsl
     float cv2SunLutKey[4] = {-1.0f, -1.0f, -1.0f, -1.0f};                    // the gains it was baked with
@@ -7205,7 +7244,7 @@ private:
     // The cloud density clipmap (2026-10-21, EXPERIMENT, include/cv2_cdc.glsl): device-local, march set binding 23,
     // baked by cloud_v2_cdc.comp. 8 levels x 128 x 128 x 64 uints.
     VkBuffer cv2CdcBuf = VK_NULL_HANDLE;
-    VkDeviceMemory cv2CdcMem = VK_NULL_HANDLE;
+    VmaAllocation cv2CdcMem = VK_NULL_HANDLE;
     VkPipeline cv2CdcPipeline = VK_NULL_HANDLE;
     static constexpr uint32_t kCv2CdcCells = 8u * 128u * 128u * 64u;
     static constexpr uint32_t kCv2CdcListCap = 65536u;   // == kCv2CdcListCap (cv2_cdc.glsl)
@@ -7219,7 +7258,7 @@ private:
     uint32_t cv2CdcEpoch = 0;
     bool     cv2CdcClockHold = false;    // a burst of clock steps: the clipmap off until 64 frames after the last
     int      cv2CdcClockFrames = 1000;   // frames since a sim-time step bumped the clipmap epoch (fillCloudsV2Params, "A CLOCK STEP")
-    VkDeviceMemory cv2FlashMem = VK_NULL_HANDLE;
+    VmaAllocation cv2FlashMem = VK_NULL_HANDLE;
     // The host's view of the flash buffer: a per-slot copy of its first kCv2FlashHeadBytes (the flash list, rain map
     // and light, tornado columns, eval counters), the values of ctx.completedFrame(); host writes go through
     // ctx.uploadPatch / uploadFill. cv2FlashRealMapped maps the GPU's buffer itself (init, and the harness after
@@ -7227,13 +7266,13 @@ private:
     void *cv2FlashMapped = nullptr;
     void *cv2FlashRealMapped = nullptr;
     VkBuffer cv2FlashHeadBuf = VK_NULL_HANDLE;
-    VkDeviceMemory cv2FlashHeadMem = VK_NULL_HANDLE;
+    VmaAllocation cv2FlashHeadMem = VK_NULL_HANDLE;
     VkBuffer cv2BlueNoiseBuf = VK_NULL_HANDLE;   // 64x64 blue-noise tile (march binding 15)
     // The march's per-ray cloud opacity profile (2026-10-26): one uvec2 per 2x2 block of the cloud grid, march binding 22,
     // cloud_march.comp binding 26 (the unified volumetric composite). Sized with the cloud targets.
     VkBuffer       cv2ProfileBuf = VK_NULL_HANDLE;
-    VkDeviceMemory cv2ProfileMem = VK_NULL_HANDLE;
-    VkDeviceMemory cv2BlueNoiseMem = VK_NULL_HANDLE;
+    VmaAllocation cv2ProfileMem = VK_NULL_HANDLE;
+    VmaAllocation cv2BlueNoiseMem = VK_NULL_HANDLE;
     static constexpr uint32_t kCv2FlashMax = 128;             // == kCv2FlashMax in cloud_lightning.glsl
     // + review 22's rain map (cloud_lightning.glsl): 4 workgroup maxima and 32 x 32 rain rates after the flashes.
     static constexpr uint32_t kCv2FlashFloats = 24;           // one CV2Flash: 6 vec4 (96 B since 2026-11-21: + e, f)
@@ -7261,7 +7300,7 @@ private:
                                                     + 6ull * 256 * 256 * 4 + 6ull * 64 * 64 * 4; // + ... cv2GroundSky, cv2VtHdr, cv2Vt, cv2VtUp, cv2VtStamp, cv2BvGround, cv2BvHdr, cv2RainZone(Reg)
     VkDescriptorSetLayout cloudMarchDescLayout = VK_NULL_HANDLE;
     VkDescriptorPool cloudMarchDescPool = VK_NULL_HANDLE;
-    VkDescriptorSet cloudMarchDescSet = VK_NULL_HANDLE;
+    VkDescriptorSet cloudMarchDescSet = VK_NULL_HANDLE, cloudMarchDescSetAlt = VK_NULL_HANDLE;
     VkPipelineLayout cloudMarchPipeLayout = VK_NULL_HANDLE;
     VkPipeline cloudMarchPipeline = VK_NULL_HANDLE;
     // ── Shared scene depth (pipeline unification) ─────────────────────────────
@@ -7282,13 +7321,13 @@ private:
     // y = the detailed ground alone (no height offset). Copied every frame into the host-mapped
     // terrainFrameRead*, which the harness reads (exact `observer agl=`, `state`'s ground).
     VkBuffer terrainFrameBuf = VK_NULL_HANDLE;
-    VkDeviceMemory terrainFrameMem = VK_NULL_HANDLE;
+    VmaAllocation terrainFrameMem = VK_NULL_HANDLE;
     VkBuffer terrainFrameReadBuf = VK_NULL_HANDLE;
-    VkDeviceMemory terrainFrameReadMem = VK_NULL_HANDLE;
+    VmaAllocation terrainFrameReadMem = VK_NULL_HANDLE;
     const float *terrainFrameMapped = nullptr; // last completed frame's terrainFrameBuf
     bool harnessGpuGroundValid() const { return terrainFrameMapped && (debugDisableMask & 1024u) == 0; }
     VkImage sceneDepthImg = VK_NULL_HANDLE;
-    VkDeviceMemory sceneDepthMem = VK_NULL_HANDLE;
+    VmaAllocation sceneDepthMem = VK_NULL_HANDLE;
     VkImageView sceneDepthView = VK_NULL_HANDLE;
     // Quarter-resolution pre-pass of scene_depth.comp (2026-09-25): the same march at 1/16 of the
     // pixels, whose result seeds the half-resolution pass (as the half-res one seeds sat_sky.frag).
@@ -7296,7 +7335,7 @@ private:
     // read in quarter mode, but it must be a valid view in the layout it is in at that moment);
     // sceneDepthDescSet writes the half-res image and samples this one at binding 7.
     VkImage sceneDepthQImg = VK_NULL_HANDLE;
-    VkDeviceMemory sceneDepthQMem = VK_NULL_HANDLE;
+    VmaAllocation sceneDepthQMem = VK_NULL_HANDLE;
     VkImageView sceneDepthQView = VK_NULL_HANDLE;
     VkDescriptorSet sceneDepthQDescSet = VK_NULL_HANDLE;
     VkSampler sceneDepthSampler = VK_NULL_HANDLE; // resolution-independent; created once
@@ -7329,11 +7368,11 @@ private:
     bool terrainClipActive() const { return tcSupported && terrainClipmap > 0.5f; }
     bool tcSkyBuiltClip = false;         // the variant the sky pipelines were last built from
     VkImage tcImgA = VK_NULL_HANDLE, tcImgB = VK_NULL_HANDLE;
-    VkDeviceMemory tcMemA = VK_NULL_HANDLE, tcMemB = VK_NULL_HANDLE;
+    VmaAllocation tcMemA = VK_NULL_HANDLE, tcMemB = VK_NULL_HANDLE;
     VkImageView tcViewA = VK_NULL_HANDLE, tcViewB = VK_NULL_HANDLE;
     VkSampler tcSamplerA = VK_NULL_HANDLE, tcSamplerB = VK_NULL_HANDLE;
     VkBuffer tcUboBuf = VK_NULL_HANDLE;
-    VkDeviceMemory tcUboMem = VK_NULL_HANDLE;
+    VmaAllocation tcUboMem = VK_NULL_HANDLE;
     void *tcUboMapped = nullptr;
     VkDescriptorSetLayout tcSetLayout = VK_NULL_HANDLE, tcBakeLayout = VK_NULL_HANDLE;
     VkDescriptorPool tcPool = VK_NULL_HANDLE;
@@ -7362,10 +7401,10 @@ private:
     // recreated in onResize alongside those.
     VkExtent2D flareExtent{};
     VkImage flareSourceImg = VK_NULL_HANDLE; // RGBA16F, COLOR_ATTACHMENT|STORAGE|SAMPLED
-    VkDeviceMemory flareSourceMem = VK_NULL_HANDLE;
+    VmaAllocation flareSourceMem = VK_NULL_HANDLE;
     VkImageView flareSourceView = VK_NULL_HANDLE;
     VkImage flareScratchImg = VK_NULL_HANDLE; // RGBA16F, STORAGE|SAMPLED — compute ping-pong + final composite source
-    VkDeviceMemory flareScratchMem = VK_NULL_HANDLE;
+    VmaAllocation flareScratchMem = VK_NULL_HANDLE;
     VkImageView flareScratchView = VK_NULL_HANDLE;
     VkSampler flareSampler = VK_NULL_HANDLE;             // shared by both images; resolution-independent, created once
     VkRenderPass flareSourceRenderPass = VK_NULL_HANDLE; // single color attachment, CLEAR, finalLayout=COLOR_ATTACHMENT_OPTIMAL
@@ -7376,7 +7415,7 @@ private:
     // every overlapping sprite's add was rounded to 8 bits on its own: a crowd of dim halo tails summed into
     // stepped rings with a rim (a contribution under half a level vanished, one over it counted as a whole).
     VkImage glareAccumImg = VK_NULL_HANDLE; // RGBA16F, COLOR_ATTACHMENT|SAMPLED, swap extent
-    VkDeviceMemory glareAccumMem = VK_NULL_HANDLE;
+    VmaAllocation glareAccumMem = VK_NULL_HANDLE;
     VkImageView glareAccumView = VK_NULL_HANDLE;
     VkRenderPass glareAccumRenderPass = VK_NULL_HANDLE; // CLEAR -> SHADER_READ_ONLY_OPTIMAL
     VkFramebuffer glareAccumFramebuffer = VK_NULL_HANDLE;
@@ -7407,13 +7446,13 @@ private:
     // Mesh-glint glare (2026-09-24): glare_find.comp lists the concentrated glints mesh_bloom.frag put
     // in the flare source's alpha; glare_mesh.vert/.frag draws them like glare.vert's sprites.
     VkBuffer glintBuf = VK_NULL_HANDLE;
-    VkDeviceMemory glintMem = VK_NULL_HANDLE;
+    VmaAllocation glintMem = VK_NULL_HANDLE;
     // Its host copy (2026-10-06): the harness reports the main view's glints (`state` -> glints), so a
     // glare's position can be checked against where the Sun's image is (the mirror shot of the release
     // cinematic). Copied at the end of recordCompute when glare_find ran; glintReadValid says whether the
     // copy is this frame's.
     VkBuffer glintReadBuf = VK_NULL_HANDLE;
-    VkDeviceMemory glintReadMem = VK_NULL_HANDLE;
+    VmaAllocation glintReadMem = VK_NULL_HANDLE;
     void *glintReadMapped = nullptr;
     bool glintReadValid = false;     // the frame being recorded copies it
     bool glintReadValidSlot[VulkanContext::kMaxFramesInFlight] = {}; // per slot: glintReadMapped holds a list
@@ -7428,7 +7467,7 @@ private:
     // the compute that fills it and the glare sprites' own layout (descLayout + the grid's set).
     static constexpr uint32_t kGlareGridMaxTiles = 1u << 18;
     VkBuffer glareGridBuf = VK_NULL_HANDLE;
-    VkDeviceMemory glareGridMem = VK_NULL_HANDLE;
+    VmaAllocation glareGridMem = VK_NULL_HANDLE;
     VkPipelineLayout glareClusterPipeLayout = VK_NULL_HANDLE, glarePipeLayout = VK_NULL_HANDLE;
     VkPipeline glareClusterPipeline = VK_NULL_HANDLE; // compute: not recreated on resize
     GlarePC buildGlarePC(const VulkanContext &ctx, float eyeAdapt) const;
@@ -7449,14 +7488,14 @@ private:
     } selMeshDbg;
     // Ocean-glint list (see GpuOceanGlintBuf) — device-local, zeroed every frame like glowBuf.
     VkBuffer oceanGlintBuf = VK_NULL_HANDLE;
-    VkDeviceMemory oceanGlintMem = VK_NULL_HANDLE;
+    VmaAllocation oceanGlintMem = VK_NULL_HANDLE;
     // ... and its host-visible copy (8 KB, copied at the end of every recordCompute that ran
     // sat_flare.comp): every satellite at effectFlare >= 1 with its sky direction — a superset of the
     // ones that glare. The ambience's glare pad counts the ones glaring ON SCREEN from it (one frame
     // stale, like pickedVisibleBuf). computeAmbienceContext zeroes the count after reading, so a frame
     // whose flare pass was skipped reads an empty list rather than a stale one.
     VkBuffer glareReadBuf = VK_NULL_HANDLE;
-    VkDeviceMemory glareReadMem = VK_NULL_HANDLE;
+    VmaAllocation glareReadMem = VK_NULL_HANDLE;
     void *glareReadMapped = nullptr;
     // User tunables (Settings > Display), persisted in settings.json. First-pass defaults —
     // expected to need retuning once seen in-app, same as every other constant this session.
@@ -7557,7 +7596,7 @@ private:
                                             // blur thin satellite/star streaks; matches the
                                             // "satellites/stars/UI always render at native
                                             // resolution" Resolution Scaling design goal)
-    VkDeviceMemory trailAccumMem = VK_NULL_HANDLE;
+    VmaAllocation trailAccumMem = VK_NULL_HANDLE;
     VkImageView trailAccumView = VK_NULL_HANDLE;
     // trailSampler intentionally absent — reuses flareSampler (LINEAR/CLAMP_TO_EDGE, resolution-
     // independent) for the composite's sampled read.
@@ -7612,7 +7651,7 @@ private:
     // Earth elevation texture (binding 5): 21600×10800 R8_UNORM land-elevation DEM.
     // Pixel p → elevation_m = p * 8848; ocean stored as 0. Terrain shell = R_EARTH + 9000 m.
     VkImage earthElevImg = VK_NULL_HANDLE;
-    VkDeviceMemory earthElevMem = VK_NULL_HANDLE;
+    VmaAllocation earthElevMem = VK_NULL_HANDLE;
     VkImageView earthElevView = VK_NULL_HANDLE;
     VkSampler earthElevSampler = VK_NULL_HANDLE;
     uint32_t earthElevMips = 1;
@@ -8550,7 +8589,7 @@ private:
     // as with a single frame in flight).
     void finalizeScreenshotCopy(bool force = false);                   // true between "copy recorded" and "readback finalized"
     VkBuffer screenshotStagingBuf = VK_NULL_HANDLE;       // host-visible; freed/recreated per capture —
-    VkDeviceMemory screenshotStagingMem = VK_NULL_HANDLE; // screenshots are rare, not a hot path
+    VmaAllocation screenshotStagingMem = VK_NULL_HANDLE; // screenshots are rare, not a hot path
     uint32_t screenshotW = 0, screenshotH = 0;
     VkFormat screenshotFormat = VK_FORMAT_UNDEFINED;
     std::string screenshotPath; // full output path, built at request time
@@ -8734,7 +8773,7 @@ private:
     VkPipelineLayout probePipeLayout = VK_NULL_HANDLE;
     VkPipeline probePipeline = VK_NULL_HANDLE;
     VkBuffer probeBuf = VK_NULL_HANDLE;
-    VkDeviceMemory probeMem = VK_NULL_HANDLE;
+    VmaAllocation probeMem = VK_NULL_HANDLE;
     void *probeMapped = nullptr;
     bool probeRequested = false;
     glm::vec2 probePx{0.0f};
@@ -9079,7 +9118,7 @@ private:
     bool bmRestorePending_ = false;       // "Restore default bookmarks", applied the same way (it grows the vector)
     // The atlas: one image, registered once with the UI.
     VkImage bmAtlasImg = VK_NULL_HANDLE;
-    VkDeviceMemory bmAtlasMem = VK_NULL_HANDLE;
+    VmaAllocation bmAtlasMem = VK_NULL_HANDLE;
     VkImageView bmAtlasView = VK_NULL_HANDLE;
     VkSampler bmAtlasSampler = VK_NULL_HANDLE;
     uint32_t bmAtlasUiId = 0;
@@ -9214,7 +9253,7 @@ private:
     } reportCells_[kRpCells];
     uint64_t reportCellClock_ = 0;
     VkImage rpAtlasImg = VK_NULL_HANDLE;
-    VkDeviceMemory rpAtlasMem = VK_NULL_HANDLE;
+    VmaAllocation rpAtlasMem = VK_NULL_HANDLE;
     VkImageView rpAtlasView = VK_NULL_HANDLE;
     VkSampler rpAtlasSampler = VK_NULL_HANDLE;
     uint32_t rpAtlasUiId = 0;
@@ -9384,7 +9423,7 @@ private:
         int32_t dir[3 * kNumReflectorTargets]; // ECEF site->mirror unit vectors x 1024
     };
     VkBuffer censusBuf = VK_NULL_HANDLE;
-    VkDeviceMemory censusMem = VK_NULL_HANDLE;
+    VmaAllocation censusMem = VK_NULL_HANDLE;
     VkDescriptorSetLayout censusDescLayout = VK_NULL_HANDLE;
     VkDescriptorPool censusDescPool = VK_NULL_HANDLE;
     VkDescriptorSet censusDescSet = VK_NULL_HANDLE;
@@ -9816,7 +9855,7 @@ private:
     // The banner (one 960 x 320 image, re-filled from assets/events/<id>.png when a window opens).
     static constexpr int kEvBannerW = 960, kEvBannerH = 320;
     VkImage evBannerImg_ = VK_NULL_HANDLE;
-    VkDeviceMemory evBannerMem_ = VK_NULL_HANDLE;
+    VmaAllocation evBannerMem_ = VK_NULL_HANDLE;
     VkImageView evBannerView_ = VK_NULL_HANDLE;
     VkSampler evBannerSampler_ = VK_NULL_HANDLE;
     uint32_t evBannerUiId_ = 0;
@@ -10096,8 +10135,8 @@ private:
     // then device-local — at the start of each frame's GPU work). `whole`: copied whole each frame, else only
     // what ctx.mirrorDirty marks. Destroy with destroyMirrored.
     void *createMirrored(VulkanContext &ctx, VkDeviceSize size, VkBufferUsageFlags usage, VkBuffer &buf,
-                         VkDeviceMemory &mem, bool whole, const char *name);
-    void destroyMirrored(VulkanContext &ctx, VkBuffer &buf, VkDeviceMemory &mem, void *&mapped);
+                         VmaAllocation &mem, bool whole, const char *name);
+    void destroyMirrored(VulkanContext &ctx, VkBuffer &buf, VmaAllocation &mem, void *&mapped);
     // The GPU -> CPU copies of the frame (readbacks, VulkanContext::readbackCreate), recorded at the end of
     // recordCompute: the buffers the GPU wrote this frame into this slot's host copies.
     void recordFrameReadbacks(VkCommandBuffer cmd, VulkanContext &ctx);
@@ -10171,6 +10210,15 @@ private:
     void createGlowResources(VulkanContext &ctx);
     void createComputePipeline(VulkanContext &ctx);
     void createSkyBgPipeline(VulkanContext &ctx);
+    // Phase 2: Stencil-masked fullscreen sky pass (SatelliteSimSkyTiles.cpp).
+    bool skyTilesEnabled() const;
+    void createSkyTileResources(VulkanContext &ctx);
+    void writeSkyTileDepthDescriptor(VulkanContext &ctx);
+    void createSkyTaaTilePipelines(VulkanContext &ctx);
+    void destroySkyTaaTilePipelines(VkDevice device);
+    void destroySkyTileResources(VkDevice device);
+    void recordSkyTileClassify(VkCommandBuffer cmd, VulkanContext &ctx, VkExtent2D targetExt);
+    void recordSkyTaaTiledDraw(VkCommandBuffer cmd, const SatDrawPC &pc);
     void createSkyLowResResources(VulkanContext &ctx); // resolution scaling (session 29)
     void destroySkyLowResResources(VkDevice device);   // called from onResize (before recreate) and cleanup
     void createDrawPipeline(VulkanContext &ctx);
@@ -10241,7 +10289,7 @@ private:
     void addThunderSource(const BoltTree &t, double flashStartS);
     std::unordered_map<uint32_t, BoltTree> boltTrees_;
     VkBuffer boltFlashBuf = VK_NULL_HANDLE, boltSegBuf = VK_NULL_HANDLE;
-    VkDeviceMemory boltFlashMem = VK_NULL_HANDLE, boltSegMem = VK_NULL_HANDLE;
+    VmaAllocation boltFlashMem = VK_NULL_HANDLE, boltSegMem = VK_NULL_HANDLE;
     void *boltFlashMapped = nullptr, *boltSegMapped = nullptr;
     VkDescriptorSetLayout boltDescLayout = VK_NULL_HANDLE;
     VkDescriptorPool boltDescPool = VK_NULL_HANDLE;
@@ -10264,7 +10312,7 @@ private:
     void boltGroundCollect();    // last answers -> fits
     void boltGroundAsk(const glm::dvec3 &seaPoint, const glm::dvec3 &E, const glm::dvec3 &N, const glm::dvec3 &up);
     VkBuffer boltProbeBuf = VK_NULL_HANDLE;
-    VkDeviceMemory boltProbeMem = VK_NULL_HANDLE;
+    VmaAllocation boltProbeMem = VK_NULL_HANDLE;
     void *boltProbeMapped = nullptr;     // the host's queries (mirrored)
     void *boltProbeRead = nullptr;       // the slot's answers (readback)
     int rbBoltProbe = -1;
@@ -10310,11 +10358,11 @@ private:
     void destroyFlashVolumes(VkDevice device);
     void recordFlashVolumes(VkCommandBuffer cmd, VulkanContext &ctx);
     VkImage fvImg = VK_NULL_HANDLE;
-    VkDeviceMemory fvMem = VK_NULL_HANDLE;
+    VmaAllocation fvMem = VK_NULL_HANDLE;
     VkImageView fvView = VK_NULL_HANDLE;
     VkSampler fvSampler = VK_NULL_HANDLE;
     VkBuffer fvJobBuf = VK_NULL_HANDLE, boltLightBuf = VK_NULL_HANDLE;
-    VkDeviceMemory fvJobMem = VK_NULL_HANDLE, boltLightMem = VK_NULL_HANDLE;
+    VmaAllocation fvJobMem = VK_NULL_HANDLE, boltLightMem = VK_NULL_HANDLE;
     void *fvJobMapped = nullptr, *boltLightMapped = nullptr;
     VkDescriptorSetLayout fvSetLayout = VK_NULL_HANDLE;
     VkDescriptorPool fvPool = VK_NULL_HANDLE;
@@ -10416,7 +10464,7 @@ private:
         float rainPerKm = 0.35f;     // the rain's dimming of the diffuse light, per km x the storm's strength
     } boltGroundTune;
     VkBuffer boltColourBuf = VK_NULL_HANDLE;
-    VkDeviceMemory boltColourMem = VK_NULL_HANDLE;
+    VmaAllocation boltColourMem = VK_NULL_HANDLE;
     void *boltColourMapped = nullptr;
     GpuBoltColour boltColourFill() const;
     uint64_t boltTreesBuilt_ = 0, boltDrawRebuilds_ = 0;
@@ -10542,7 +10590,8 @@ private:
     // The turbulence warp (2026-10-28, SatelliteSimTurbulence.cpp, shaders/turb_warp.frag): the composed frame
     // resampled through a seeing field before the UI.
     void createTurbWarp(VulkanContext &ctx);           // UBO, set, pipeline (init)
-    void createTurbWarpFrame(VulkanContext &ctx);      // the frame copy at ctx.swapExtent (init, onResize)
+    void createTurbWarpFrame(VulkanContext &ctx);      // the frame copy at ctx.swapExtent (lazy on demand)
+    void destroyTurbWarpFrame(VulkanContext &ctx);     // release on resize so inactive sessions pay 0 VRAM
     void writeTurbWarpTargets(VulkanContext &ctx);     // the cloud composite / scene depth after they are recreated
     void destroyTurbWarp(VkDevice device);
     void updateTurbWarp(VulkanContext &ctx);           // recordDraw: the UBO + whether the pass runs this frame

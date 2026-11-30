@@ -2194,11 +2194,11 @@ void SatelliteSim::kesslerEnsureCapacity(VulkanContext &ctx, size_t records, boo
     kesslerPreallocDrop(ctx.device, false); // (sized for the old layout or capacity)
     // The visible list holds every satellite: it grows with the pool. Its contents are per frame.
     VkBuffer bufs[] = {satVisibleBuf, satVisibleIdxBuf, kesslerBuf, kPoolBaseBuf};
-    VkDeviceMemory mems[] = {satVisibleMem, satVisibleIdxMem, kesslerMem, kPoolBaseMem};
+    VmaAllocation mems[] = {satVisibleMem, satVisibleIdxMem, kesslerMem, kPoolBaseMem};
     for (int i = 0; i < 4; ++i)
     {
         vkDestroyBuffer(ctx.device, bufs[i], nullptr);
-        vkFreeMemory(ctx.device, mems[i], nullptr);
+        vmaFreeMem(ctx.device, mems[i], nullptr);
     }
     kPoolCap = cap;
     const VkDeviceSize slots = visibleCapacity();
@@ -2239,16 +2239,16 @@ void SatelliteSim::kesslerUploadAllSync(VulkanContext &ctx)
         kRosterWords.resize(2ull * activeSatCount, kessler::kNever);
     const VkDeviceSize bytes = 8ull * std::max<uint32_t>(activeSatCount, 1);
     VkBuffer st;
-    VkDeviceMemory sm;
+    VmaAllocation sm;
     ctx.createBuffer(bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, st, sm);
     void *m = nullptr;
-    vkMapMemory(ctx.device, sm, 0, bytes, 0, &m);
+    vmaMapMem(ctx.device, sm, 0, bytes, 0, &m);
     if (activeSatCount > 0)
         memcpy(m, kRosterWords.data(), 8ull * activeSatCount);
     else
         memset(m, 0x7F, bytes);
-    vkUnmapMemory(ctx.device, sm);
+    vmaUnmapMem(ctx.device, sm);
     VkCommandBuffer cmd = ctx.beginOneTimeCommands();
     VkBufferCopy region{0, 0, bytes};
     vkCmdCopyBuffer(cmd, st, kesslerBuf, 1, &region);
@@ -2256,7 +2256,7 @@ void SatelliteSim::kesslerUploadAllSync(VulkanContext &ctx)
     vkCmdFillBuffer(cmd, kesslerBuf, 4ull * kLaunchWord0, 64ull * kLaunchCap, 0u);
     ctx.endOneTimeCommands(cmd);
     vkDestroyBuffer(ctx.device, st, nullptr);
-    vkFreeMemory(ctx.device, sm, nullptr);
+    vmaFreeMem(ctx.device, sm, nullptr);
     rosterLifeUpload(ctx); // the deployment era's born / gone words
     if (kStageBuf == VK_NULL_HANDLE)
     {
@@ -2334,7 +2334,7 @@ void SatelliteSim::kesslerPreallocDrop(VkDevice device, bool retire)
             else
             {
                 vkDestroyBuffer(device, bb, nullptr);
-                vkFreeMemory(device, mm, nullptr);
+                vmaFreeMem(device, mm, nullptr);
             }
         }
 }
@@ -2345,7 +2345,7 @@ void SatelliteSim::kesslerRetireTick(VkDevice device, bool all)
 {
     FPROF_SCOPE("kessler.retire");
     ++kRetireFrame;
-    // (2026-10-21c) Freed on a thread: vkFreeMemory of the old pool's ~140-550 MB took 10-25 ms of the frame two frames
+    // (2026-10-21c) Freed on a thread: vmaFreeMem of the old pool's ~140-550 MB took 10-25 ms of the frame two frames
     // after each growth (1 yr/s after the CME). The buffers are no longer used by any command buffer; freeing other
     // objects from another thread is allowed (only the objects themselves need external synchronisation).
     std::vector<KRetired> due;
@@ -2368,7 +2368,7 @@ void SatelliteSim::kesslerRetireTick(VkDevice device, bool all)
         for (const KRetired &r : due)
         {
             vkDestroyBuffer(device, r.buf, nullptr);
-            vkFreeMemory(device, r.mem, nullptr);
+            vmaFreeMem(device, r.mem, nullptr);
         }
     };
     if (all)
@@ -4732,7 +4732,7 @@ void SatelliteSim::kesslerDestroyFireballPass(VkDevice device)
         if (ctx_ && kFireMapped)
             ctx_->mirrorForget(kFireMapped);
         vkDestroyBuffer(device, kFireBuf, nullptr);
-        vkFreeMemory(device, kFireMem, nullptr);
+        vmaFreeMem(device, kFireMem, nullptr);
     }
     kFirePipeline = VK_NULL_HANDLE;
     kFirePipeLayout = VK_NULL_HANDLE;

@@ -28,10 +28,8 @@ layout(push_constant) uniform PC {        // == CloudMarchPC (cloud_v2_march.com
 #include "cloud_params.glsl"
 #include "common.glsl"
 #define CV2_PARAMS_BINDING  1
-#define CV2_MORPH_BINDING   20
 #define CV2_WEATHER_BINDING 2
-#define CV2_SHAPE_BINDING   3
-#define CV2_MESO_BINDING    5
+#define CV2_WEATHER_ONLY         // uses only cv2 UBO + cv2WeatherTex
 #include "clouds_v2.glsl"
 #define CV2_FLASH_BINDING 12
 #define CV2_SUN_CASC_FN

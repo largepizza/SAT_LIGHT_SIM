@@ -17,18 +17,9 @@ template <typename T> void destroy(VkDevice d, T &h, void (*fn)(VkDevice, T, con
     h = VK_NULL_HANDLE;
 }
 
-void allocImage(VulkanContext &ctx, const VkImageCreateInfo &ci, VkImage &img, VkDeviceMemory &mem)
+void allocImage(VulkanContext &ctx, const VkImageCreateInfo &ci, VkImage &img, VmaAllocation &mem)
 {
-    if (vkCreateImage(ctx.device, &ci, nullptr, &img) != VK_SUCCESS)
-        throw std::runtime_error("SatEnvProbes: vkCreateImage failed");
-    VkMemoryRequirements req;
-    vkGetImageMemoryRequirements(ctx.device, img, &req);
-    VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-    ai.allocationSize = req.size;
-    ai.memoryTypeIndex = ctx.findMemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    if (vkAllocateMemory(ctx.device, &ai, nullptr, &mem) != VK_SUCCESS)
-        throw std::runtime_error("SatEnvProbes: vkAllocateMemory failed");
-    vkBindImageMemory(ctx.device, img, mem, 0);
+    ctx.createImageEx(ci, img, mem);
 }
 
 VkImageView makeView(VkDevice d, VkImage img, VkImageViewType type, uint32_t baseMip, uint32_t mips,
@@ -384,7 +375,7 @@ void SatEnvProbes::destroyViewerBg()
     destroy(device_, bgFb, vkDestroyFramebuffer);
     destroy(device_, bgView, vkDestroyImageView);
     destroy(device_, bgImage, vkDestroyImage);
-    destroy(device_, bgMem, vkFreeMemory);
+    destroy(device_, bgMem, vmaFreeMem);
     bgW = bgH = 0;
 }
 
@@ -400,7 +391,7 @@ void SatEnvProbes::cleanup(VkDevice d)
         }
         destroy(d, p.cubeView, vkDestroyImageView);
         destroy(d, p.image, vkDestroyImage);
-        destroy(d, p.mem, vkFreeMemory);
+        destroy(d, p.mem, vmaFreeMem);
     }
     destroy(d, envPipe, vkDestroyPipeline);
     destroy(d, shPipe, vkDestroyPipeline);
@@ -409,7 +400,7 @@ void SatEnvProbes::cleanup(VkDevice d)
     destroy(d, meshSetLayout, vkDestroyDescriptorSetLayout);
     destroy(d, shSetLayout, vkDestroyDescriptorSetLayout);
     destroy(d, shBuf, vkDestroyBuffer);
-    destroy(d, shMem, vkFreeMemory);
+    destroy(d, shMem, vmaFreeMem);
     destroy(d, probePass, vkDestroyRenderPass);
     destroy(d, bgPass, vkDestroyRenderPass);
     destroy(d, linearSampler, vkDestroySampler);

@@ -428,13 +428,13 @@ void SatelliteSim::bookmarkUploadThumb(int slot, const uint8_t *rgba)
     VulkanContext &ctx = *ctx_;
     const VkDeviceSize bytes = (VkDeviceSize)kBmThumbW * kBmThumbH * 4;
     VkBuffer stage = VK_NULL_HANDLE;
-    VkDeviceMemory stageMem = VK_NULL_HANDLE;
+    VmaAllocation stageMem = VK_NULL_HANDLE;
     ctx.createBuffer(bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
                      stage, stageMem);
     void *mapped = nullptr;
-    vkMapMemory(ctx.device, stageMem, 0, bytes, 0, &mapped);
+    vmaMapMem(ctx.device, stageMem, 0, bytes, 0, &mapped);
     memcpy(mapped, rgba, (size_t)bytes);
-    vkUnmapMemory(ctx.device, stageMem);
+    vmaUnmapMem(ctx.device, stageMem);
     const int cols = kBmAtlasW / kBmThumbW;
     VkCommandBuffer cmd = ctx.beginOneTimeCommands();
     ctx.imageBarrier(cmd, bmAtlasImg, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
@@ -448,7 +448,7 @@ void SatelliteSim::bookmarkUploadThumb(int slot, const uint8_t *rgba)
                      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
     ctx.endOneTimeCommands(cmd);
     vkDestroyBuffer(ctx.device, stage, nullptr);
-    vkFreeMemory(ctx.device, stageMem, nullptr);
+    vmaFreeMem(ctx.device, stageMem, nullptr);
 }
 
 namespace
@@ -580,7 +580,7 @@ void SatelliteSim::bookmarksDestroy(VkDevice device)
     if (bmAtlasImg)
         vkDestroyImage(device, bmAtlasImg, nullptr);
     if (bmAtlasMem)
-        vkFreeMemory(device, bmAtlasMem, nullptr);
+        vmaFreeMem(device, bmAtlasMem, nullptr);
     bmAtlasSampler = VK_NULL_HANDLE;
     bmAtlasView = VK_NULL_HANDLE;
     bmAtlasImg = VK_NULL_HANDLE;

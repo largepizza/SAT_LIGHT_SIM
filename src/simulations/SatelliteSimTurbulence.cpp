@@ -147,8 +147,22 @@ void SatelliteSim::createTurbWarp(VulkanContext &ctx)
         throw std::runtime_error("SatelliteSim: failed to create the turbulence warp pipeline");
     vkDestroyShaderModule(ctx.device, vert, nullptr);
     vkDestroyShaderModule(ctx.device, frag, nullptr);
-    createTurbWarpFrame(ctx);
+    // Lazy: turbFrameImg (8.3 MB at 1080p) is allocated on demand in updateTurbWarp() only when seeing warp runs.
     writeTurbWarpTargets(ctx);
+}
+
+void SatelliteSim::destroyTurbWarpFrame(VulkanContext &ctx)
+{
+    if (!turbFrameImg)
+        return;
+    ctx.drainFrames();
+    vkDestroyImageView(ctx.device, turbFrameView, nullptr);
+    vkDestroyImage(ctx.device, turbFrameImg, nullptr);
+    vmaFreeMem(ctx.device, turbFrameMem, nullptr);
+    turbFrameView = VK_NULL_HANDLE;
+    turbFrameImg = VK_NULL_HANDLE;
+    turbFrameMem = VK_NULL_HANDLE;
+    turbFrameExtent = {0, 0};
 }
 
 // The frame copy, at the swapchain's (or the HQ photo target's) extent.
@@ -163,7 +177,7 @@ void SatelliteSim::createTurbWarpFrame(VulkanContext &ctx)
         ctx.drainFrames();
         vkDestroyImageView(ctx.device, turbFrameView, nullptr);
         vkDestroyImage(ctx.device, turbFrameImg, nullptr);
-        vkFreeMemory(ctx.device, turbFrameMem, nullptr);
+        vmaFreeMem(ctx.device, turbFrameMem, nullptr);
     }
     turbFrameExtent = ctx.swapExtent;
     ctx.createImage(ctx.swapExtent.width, ctx.swapExtent.height, ctx.swapFormat,
@@ -206,11 +220,11 @@ void SatelliteSim::destroyTurbWarp(VkDevice device)
     if (turbPool) vkDestroyDescriptorPool(device, turbPool, nullptr);
     if (turbLayout) vkDestroyDescriptorSetLayout(device, turbLayout, nullptr);
     if (turbBuf) vkDestroyBuffer(device, turbBuf, nullptr);
-    if (turbMem) vkFreeMemory(device, turbMem, nullptr);
+    if (turbMem) vmaFreeMem(device, turbMem, nullptr);
     if (turbFrameSampler) vkDestroySampler(device, turbFrameSampler, nullptr);
     if (turbFrameView) vkDestroyImageView(device, turbFrameView, nullptr);
     if (turbFrameImg) vkDestroyImage(device, turbFrameImg, nullptr);
-    if (turbFrameMem) vkFreeMemory(device, turbFrameMem, nullptr);
+    if (turbFrameMem) vmaFreeMem(device, turbFrameMem, nullptr);
     turbPipeline = VK_NULL_HANDLE;
     turbPipeLayout = VK_NULL_HANDLE;
     turbPool = VK_NULL_HANDLE;
@@ -242,7 +256,7 @@ void SatelliteSim::updateTurbWarp(VulkanContext &ctx)
     if (turbAltFade_ <= 0.0f)
         return;
     const VkExtent2D ex = ctx.swapExtent;
-    if (ex.width == 0 || ex.height == 0 || ex.width != turbFrameExtent.width || ex.height != turbFrameExtent.height)
+    if (ex.width == 0 || ex.height == 0)
         return;
     const glm::mat4 V = camera.viewMatrix();
     const glm::vec3 camR(V[0][0], V[1][0], V[2][0]);
@@ -349,7 +363,8 @@ void SatelliteSim::updateTurbWarp(VulkanContext &ctx)
     const double hz = std::clamp((eCam - 0.03) / 0.15, 0.0, 1.0);
     const float ah = (float)(0.9 + 0.1 * hz), av = (float)(1.2 - 0.2 * hz);
     u->aniso = glm::vec4(ah, av, (float)eLo, (float)span);
-    turbWarpActive_ = true;
+    createTurbWarpFrame(ctx);
+    turbWarpActive_ = (turbFrameImg != VK_NULL_HANDLE);
 }
 
 // From recordPreUiCopy, the image in TRANSFER_SRC_OPTIMAL after the main pass: copy it, then draw the warp back into it
@@ -412,6 +427,7 @@ nlohmann::json SatelliteSim::turbWarpJson() const
     j["frames_run"] = turbFrames_;
     j["clock_s"] = turbClock_;
     j["twinkle_clock_s"] = twinkleClock_;
-    j["pixel_arcsec"] = camera.fovYDeg * 3600.0 / std::max(1u, turbFrameExtent.height);
+    const uint32_t jh = (ctx_ && ctx_->swapExtent.height > 0) ? ctx_->swapExtent.height : turbFrameExtent.height;
+    j["pixel_arcsec"] = camera.fovYDeg * 3600.0 / std::max(1u, jh);
     return j;
 }

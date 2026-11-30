@@ -170,9 +170,9 @@ void SatelliteSim::destroyPlumeBrickTargets(VkDevice dev)
     for (VkImage *i : {&brickLImg, &brickTImg})
         if (*i)
             vkDestroyImage(dev, *i, nullptr), *i = VK_NULL_HANDLE;
-    for (VkDeviceMemory *m : {&brickLMem, &brickTMem})
+    for (VmaAllocation *m : {&brickLMem, &brickTMem})
         if (*m)
-            vkFreeMemory(dev, *m, nullptr), *m = VK_NULL_HANDLE;
+            vmaFreeMem(dev, *m, nullptr), *m = VK_NULL_HANDLE;
 }
 
 void SatelliteSim::writePlumeBrickDescriptors(VulkanContext &ctx)
@@ -182,8 +182,9 @@ void SatelliteSim::writePlumeBrickDescriptors(VulkanContext &ctx)
     VkDescriptorBufferInfo bufI{brickBuf, 0, VK_WHOLE_SIZE};
     VkDescriptorImageInfo volW{VK_NULL_HANDLE, brickVolView, VK_IMAGE_LAYOUT_GENERAL};
     VkDescriptorImageInfo volR{cloudMarchSampler, brickVolView, VK_IMAGE_LAYOUT_GENERAL};
-    VkDescriptorImageInfo lobe{cv2RepeatSampler, cv2ShapeBillowView ? cv2ShapeBillowView : cv2ShapeView,
-                               VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    VkImageView lobeV = cv2ShapeBillowView ? cv2ShapeBillowView : cv2ShapeActiveView();
+    VkDescriptorImageInfo lobe{cv2RepeatSampler, lobeV,
+                               lobeV == cv2BvDummyView ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     VkDescriptorImageInfo outL{VK_NULL_HANDLE, brickLView, VK_IMAGE_LAYOUT_GENERAL};
     VkDescriptorImageInfo outT{VK_NULL_HANDLE, brickTView, VK_IMAGE_LAYOUT_GENERAL};
     VkDescriptorImageInfo depth{sceneDepthSampler, sceneDepthView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
@@ -197,7 +198,7 @@ void SatelliteSim::writePlumeBrickDescriptors(VulkanContext &ctx)
                 const VkDescriptorBufferInfo *bi) {
         return VkWriteDescriptorSet{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, s, bind, 0, 1, t, ii, bi, nullptr};
     };
-    VkWriteDescriptorSet w[13] = {
+    VkWriteDescriptorSet w[16] = {
         W(brickDescSet, 0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &bufI),
         W(brickDescSet, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &volW, nullptr),
         W(brickDescSet, 2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &volR, nullptr),
@@ -210,8 +211,11 @@ void SatelliteSim::writePlumeBrickDescriptors(VulkanContext &ctx)
         W(brickDescSet, 9, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &mie, nullptr),
         W(cloudMarchDescSet, 29, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &mie, nullptr),
         W(cloudMarchDescSet, 27, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &cmL, nullptr),
-        W(cloudMarchDescSet, 28, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &cmT, nullptr)};
-    frameSafeUpdateDescriptorSets(ctx.device, 13, w, 0, nullptr);
+        W(cloudMarchDescSet, 28, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &cmT, nullptr),
+        W(cloudMarchDescSetAlt, 29, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &mie, nullptr),
+        W(cloudMarchDescSetAlt, 27, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &cmL, nullptr),
+        W(cloudMarchDescSetAlt, 28, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &cmT, nullptr)};
+    frameSafeUpdateDescriptorSets(ctx.device, cloudMarchDescSetAlt ? 16u : 13u, w, 0, nullptr);
 }
 
 void SatelliteSim::recordPlumeBricks(VkCommandBuffer cmd, VulkanContext &ctx, const CloudMarchPC &cpc)
@@ -243,7 +247,7 @@ void SatelliteSim::destroyPlumeBricks(VkDevice dev)
     if (brickVolImg)
         vkDestroyImage(dev, brickVolImg, nullptr);
     if (brickVolMem)
-        vkFreeMemory(dev, brickVolMem, nullptr);
+        vmaFreeMem(dev, brickVolMem, nullptr);
     brickVolView = VK_NULL_HANDLE;
     brickVolImg = VK_NULL_HANDLE;
     brickVolMem = VK_NULL_HANDLE;
@@ -252,7 +256,7 @@ void SatelliteSim::destroyPlumeBricks(VkDevice dev)
     if (brickShadowImg)
         vkDestroyImage(dev, brickShadowImg, nullptr);
     if (brickShadowMem)
-        vkFreeMemory(dev, brickShadowMem, nullptr);
+        vmaFreeMem(dev, brickShadowMem, nullptr);
     brickShadowView = VK_NULL_HANDLE;
     brickShadowImg = VK_NULL_HANDLE;
     brickShadowMem = VK_NULL_HANDLE;
@@ -277,7 +281,7 @@ void SatelliteSim::destroyPlumeBricks(VkDevice dev)
     if (brickBuf != VK_NULL_HANDLE)   // (at shutdown, as the dust list's: the mirror is torn down with the context)
     {
         vkDestroyBuffer(dev, brickBuf, nullptr);
-        vkFreeMemory(dev, brickMem, nullptr);
+        vmaFreeMem(dev, brickMem, nullptr);
         brickBuf = VK_NULL_HANDLE;
         brickMem = VK_NULL_HANDLE;
         brickMapped = nullptr;

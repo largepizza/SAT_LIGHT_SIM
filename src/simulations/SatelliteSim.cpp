@@ -596,6 +596,7 @@ void SatelliteSim::init(VulkanContext &ctx)
     computeCloudExtentBuilt = computeCloudExtent(ctx);
     createRainParticles(ctx);              // rain at the eye (SatelliteSimRain.cpp): needs the cloud UBOs, flash buffer, depth
     createLightningResources(ctx);         // lightning channels and glow (SatelliteSimLightning.cpp): the cloud targets
+    createSkyTileResources(ctx);           // Phase 2: 32x32 tile classifier + tiled sky layout
     createSkyBgPipeline(ctx);
     createSkyLowResResources(ctx); // resolution scaling — needs skyBgPipeLayout from just above
     createSkyTaaResources(ctx);    // the background's TAA (same layout)
@@ -632,7 +633,10 @@ void SatelliteSim::init(VulkanContext &ctx)
             if (satTypes[i].model)
                 tms[i] = {satTypes[i].model.get(), &satTypes[i].occlusion};
         meshRenderer.setTypeModels(ctx, tms);
-        meshRenderer.ensureSceneTarget(ctx, ctx.swapExtent.width, ctx.swapExtent.height);
+        // Lazy: start with 1x1 cleared placeholders (~40 B instead of 95 MB at 1080p); hydrated to swapExtent
+        // on the first frame with visible mesh instances in recordMeshScene().
+        meshRenderer.ensureSceneTarget(ctx, 1, 1);
+        meshSceneDirty = false;
         meshRenderer.createBloomPipeline(ctx, flareSourceRenderPass);
         meshRenderer.createReflPipeline(ctx, skyBgPipeLayout); // sharp reflections: the sky's own layout
         meshRendererInit = true;
@@ -693,6 +697,7 @@ void SatelliteSim::init(VulkanContext &ctx)
 
     harnessInit(); // docs/HARNESS.md — no-op unless launched with harness flags
     createTerrainProbe(ctx); // harness `probe` (a few KB; the pipeline only runs on request)
+    ctx.logVmaStats("init_done");
 }
 
 // ─── onResize ─────────────────────────────────────────────────────────────────
@@ -808,10 +813,10 @@ void SatelliteSim::recreateComputeScaledTargets(VulkanContext &ctx)
     ctx.drainFrames();
     vkDestroyImageView(ctx.device, cloudMarchTargetAView, nullptr);
     vkDestroyImage(ctx.device, cloudMarchTargetAImg, nullptr);
-    vkFreeMemory(ctx.device, cloudMarchTargetAMem, nullptr);
+    vmaFreeMem(ctx.device, cloudMarchTargetAMem, nullptr);
     vkDestroyImageView(ctx.device, cloudMarchTargetBView, nullptr);
     vkDestroyImage(ctx.device, cloudMarchTargetBImg, nullptr);
-    vkFreeMemory(ctx.device, cloudMarchTargetBMem, nullptr);
+    vmaFreeMem(ctx.device, cloudMarchTargetBMem, nullptr);
     cloudMarchTargetAImg = cloudMarchTargetBImg = VK_NULL_HANDLE;
     cloudMarchTargetAMem = cloudMarchTargetBMem = VK_NULL_HANDLE;
     cloudMarchTargetAView = cloudMarchTargetBView = VK_NULL_HANDLE;
@@ -828,12 +833,16 @@ void SatelliteSim::recreateComputeScaledTargets(VulkanContext &ctx)
 
     VkDescriptorImageInfo storageAInfo{VK_NULL_HANDLE, cloudMarchTargetAView, VK_IMAGE_LAYOUT_GENERAL};
     VkDescriptorImageInfo storageBInfo{VK_NULL_HANDLE, cloudMarchTargetBView, VK_IMAGE_LAYOUT_GENERAL};
-    VkWriteDescriptorSet computeWrites[2] = {};
+    VkWriteDescriptorSet computeWrites[4] = {};
     computeWrites[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, cloudMarchDescSet, 5, 0, 1,
                         VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &storageAInfo, nullptr, nullptr};
     computeWrites[1] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, cloudMarchDescSet, 6, 0, 1,
                         VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &storageBInfo, nullptr, nullptr};
-    frameSafeUpdateDescriptorSets(ctx.device, 2, computeWrites, 0, nullptr);
+    computeWrites[2] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, cloudMarchDescSetAlt, 5, 0, 1,
+                        VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &storageAInfo, nullptr, nullptr};
+    computeWrites[3] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, cloudMarchDescSetAlt, 6, 0, 1,
+                        VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &storageBInfo, nullptr, nullptr};
+    frameSafeUpdateDescriptorSets(ctx.device, cloudMarchDescSetAlt ? 4u : 2u, computeWrites, 0, nullptr);
 
     // C12 follow-up #33: descSet (satellite draw pipeline) also holds bindings 5/6 pointing at
     // these same views (sat_point.frag's cloud occlusion) — needs the same refresh as skyDescSet
@@ -869,13 +878,13 @@ void SatelliteSim::recreateComputeScaledTargets(VulkanContext &ctx)
     // (as a sampled image, for reading). Miss either and the next frame samples a destroyed view.
     vkDestroyImageView(ctx.device, sceneDepthView, nullptr);
     vkDestroyImage(ctx.device, sceneDepthImg, nullptr);
-    vkFreeMemory(ctx.device, sceneDepthMem, nullptr);
+    vmaFreeMem(ctx.device, sceneDepthMem, nullptr);
     sceneDepthImg = VK_NULL_HANDLE;
     sceneDepthMem = VK_NULL_HANDLE;
     sceneDepthView = VK_NULL_HANDLE;
     vkDestroyImageView(ctx.device, sceneDepthQView, nullptr);
     vkDestroyImage(ctx.device, sceneDepthQImg, nullptr);
-    vkFreeMemory(ctx.device, sceneDepthQMem, nullptr);
+    vmaFreeMem(ctx.device, sceneDepthQMem, nullptr);
     sceneDepthQImg = VK_NULL_HANDLE;
     sceneDepthQMem = VK_NULL_HANDLE;
     sceneDepthQView = VK_NULL_HANDLE;
@@ -884,24 +893,22 @@ void SatelliteSim::recreateComputeScaledTargets(VulkanContext &ctx)
 
     VkDescriptorImageInfo depthStorageInfo{VK_NULL_HANDLE, sceneDepthView, VK_IMAGE_LAYOUT_GENERAL};
     VkDescriptorImageInfo depthSampledInfo{sceneDepthSampler, sceneDepthView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-    VkWriteDescriptorSet depthWrites[6] = {};
+    VkWriteDescriptorSet depthWrites[7] = {};
     depthWrites[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, sceneDepthDescSet, 2, 0, 1,
                       VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &depthStorageInfo, nullptr, nullptr};
     depthWrites[1] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, cloudMarchDescSet, 13, 0, 1,
                       VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &depthSampledInfo, nullptr, nullptr};
     depthWrites[2] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, skyDescSet, 19, 0, 1,
                       VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &depthSampledInfo, nullptr, nullptr};
-    // descSet binding 7 (sceneDepthTex, flare architecture overhaul) — flare_source.frag's own
-    // terrain occlusion test needs the same repatch every other sceneDepthView consumer gets here.
     depthWrites[3] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, descSet, 7, 0, 1,
                       VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &depthSampledInfo, nullptr, nullptr};
-    // starDescSet/planetDescSet binding 4 (sceneDepthTex, long-exposure trail terrain occlusion) —
-    // same repatch, both share starDescLayout's shape.
     depthWrites[4] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, starDescSet, 4, 0, 1,
                       VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &depthSampledInfo, nullptr, nullptr};
     depthWrites[5] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, planetDescSet, 4, 0, 1,
                       VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &depthSampledInfo, nullptr, nullptr};
-    frameSafeUpdateDescriptorSets(ctx.device, 6, depthWrites, 0, nullptr);
+    depthWrites[6] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, cloudMarchDescSetAlt, 13, 0, 1,
+                      VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &depthSampledInfo, nullptr, nullptr};
+    frameSafeUpdateDescriptorSets(ctx.device, cloudMarchDescSetAlt ? 7u : 6u, depthWrites, 0, nullptr);
     cometsWriteDescriptors(ctx); // the comet tail pass reads the cloud targets and the depth (SatelliteSimComets.cpp)
     writePlanetDiscTargets(ctx);
     writeTurbWarpTargets(ctx);
@@ -911,9 +918,10 @@ void SatelliteSim::recreateComputeScaledTargets(VulkanContext &ctx)
     // The temporal history (history, resolved colour + depth) is carried across: blitted into the new
     // size, so a render-scale change (by hand or the automatic one) does not restart the clouds from a
     // single noisy frame.
-    struct KeptImg { VkImage img; VkDeviceMemory mem; VkImageView view; };
-    const bool keepHist = cv2HistoryValid && cv2HistoryImg && cv2HalfW > 0;
+    struct KeptImg { VkImage img; VmaAllocation mem; VkImageView view; };
+    const bool keepHist = !cv2FullDeferred && cv2HistoryValid && cv2HistoryImg && cv2HalfW > 0;
     const VkExtent2D oldE{cv2HalfW, cv2HalfH};
+    const uint32_t oldParity = cv2HistParity;
     KeptImg kept[3] = {{cv2HistoryImg, cv2HistoryMem, cv2HistoryView},
                        {cv2ResolvedImg, cv2ResolvedMem, cv2ResolvedView},
                        {cv2ResolvedDepthImg, cv2ResolvedDepthMem, cv2ResolvedDepthView}};
@@ -924,9 +932,12 @@ void SatelliteSim::recreateComputeScaledTargets(VulkanContext &ctx)
         cv2HistoryView = cv2ResolvedView = cv2ResolvedDepthView = VK_NULL_HANDLE;
     }
     destroyCloudsV2Targets(ctx.device);
-    createCloudsV2Targets(ctx); // leaves cv2HistoryValid false
+    createCloudsV2Targets(ctx); // leaves cv2HistoryValid false, cv2HistParity = 0
     if (keepHist)
     {
+        // Latest resolved frame lives in kept[1] (parity 0) or kept[0] (parity 1); seed both ping-pong slots with it.
+        const VkImage latestColor = (oldParity == 0u) ? kept[1].img : kept[0].img;
+        const VkImage src[3] = {latestColor, latestColor, kept[2].img};
         const VkImage dst[3] = {cv2HistoryImg, cv2ResolvedImg, cv2ResolvedDepthImg};
         VkCommandBuffer c = ctx.beginOneTimeCommands();
         for (int i = 0; i < 3; ++i)
@@ -937,7 +948,7 @@ void SatelliteSim::recreateComputeScaledTargets(VulkanContext &ctx)
             b.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
             b.dstOffsets[1] = {(int32_t)cv2HalfW, (int32_t)cv2HalfH, 1};
             // The depth (RG32F) nearest: linear blits of 32-bit floats are an optional feature.
-            vkCmdBlitImage(c, kept[i].img, VK_IMAGE_LAYOUT_GENERAL, dst[i], VK_IMAGE_LAYOUT_GENERAL, 1, &b,
+            vkCmdBlitImage(c, src[i], VK_IMAGE_LAYOUT_GENERAL, dst[i], VK_IMAGE_LAYOUT_GENERAL, 1, &b,
                            i == 2 ? VK_FILTER_NEAREST : ctx.bestBlitFilter(VK_FORMAT_R16G16B16A16_SFLOAT));
         }
         VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
@@ -950,7 +961,7 @@ void SatelliteSim::recreateComputeScaledTargets(VulkanContext &ctx)
         {
             vkDestroyImageView(ctx.device, k.view, nullptr);
             vkDestroyImage(ctx.device, k.img, nullptr);
-            vkFreeMemory(ctx.device, k.mem, nullptr);
+            vmaFreeMem(ctx.device, k.mem, nullptr);
         }
         cv2HistoryValid = true;
     }
@@ -959,6 +970,7 @@ void SatelliteSim::recreateComputeScaledTargets(VulkanContext &ctx)
     createCloudCombineTargets(ctx);   // after the v2 targets and cloud targets: it points at both
     writeRainDescriptors(ctx);   // the scene depth image was recreated
     writeLightningDescriptors(ctx);
+    writeSkyTileDepthDescriptor(ctx);
     computeHalfExtentBuilt = computeHalfExtent(ctx);
     computeCloudExtentBuilt = computeCloudExtent(ctx);
     // (2026-11-15) the plume bricks' outputs follow the half extent, and their set reads the scene depth just recreated
@@ -997,7 +1009,7 @@ void SatelliteSim::onResize(VulkanContext &ctx)
     starPipeline = VK_NULL_HANDLE;
     createStarPipeline(ctx);
     createPlanetDiscPipeline(ctx);
-    createTurbWarpFrame(ctx); // the turbulence warp's frame copy follows the extent (its pipeline's viewport is dynamic)
+    destroyTurbWarpFrame(ctx); // lazy: reallocated at new swapExtent on demand in updateTurbWarp()
     if (cometSplatRenderPass) // the comet splat target follows the swapchain (descriptors: recreateComputeScaledTargets)
     {
         cometsDestroySplatTarget(ctx.device);
@@ -1087,10 +1099,11 @@ void SatelliteSim::onResize(VulkanContext &ctx)
                                         VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &trailCompImgInfo, nullptr, nullptr};
     frameSafeUpdateDescriptorSets(ctx.device, 1, &trailCompWrite, 0, nullptr);
 
-    // Phase 4c: the satellite mesh scene targets follow the swap extent.
+    // Phase 4c: release full-res mesh targets back to 1x1 on resize; re-hydrated on demand when meshes appear.
     if (meshRendererInit)
     {
-        meshRenderer.ensureSceneTarget(ctx, ctx.swapExtent.width, ctx.swapExtent.height);
+        meshRenderer.ensureSceneTarget(ctx, 1, 1);
+        meshSceneDirty = false;
         writeMeshSceneDescriptors(ctx);
     }
 }
@@ -1547,6 +1560,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
     {
         FPROF_SCOPE("rc.ensureFullSkyPipelines");
         ensureFullSkyPipelines(ctx);
+        ensureCloudsV2Full(ctx);
     }
     // The sky pipelines are built from the clipmap or the procedural terrain variant (sat_sky*_clip.frag.spv): rebuilt
     // when "clouds.terrain_clipmap" changes hands.
@@ -3978,8 +3992,9 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                          VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
 
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cloudMarchPipeline);
+        VkDescriptorSet cmSetCur = (cv2HistParity == 0u) ? cloudMarchDescSet : cloudMarchDescSetAlt;
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
-                                cloudMarchPipeLayout, 0, 1, &cloudMarchDescSet, 0, nullptr);
+                                cloudMarchPipeLayout, 0, 1, &cmSetCur, 0, nullptr);
         vkCmdPushConstants(cmd, cloudMarchPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT,
                            0, sizeof(cpc), &cpc);
         vkCmdDispatch(cmd, (halfW + 15) / 16, (halfH + 15) / 16, 1);
@@ -4434,6 +4449,23 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
     // even when nothing new is landing on it.
     if (trailEnabled)
     {
+        if (trailAccumExtent.width != ctx.swapExtent.width || trailAccumExtent.height != ctx.swapExtent.height)
+        {
+            ctx.drainFrames();
+            destroyTrailResources(ctx.device);
+            createTrailResources(ctx);
+            trailClearPending = true;
+            VkDescriptorImageInfo trailFadeImgInfo{VK_NULL_HANDLE, trailAccumView, VK_IMAGE_LAYOUT_GENERAL};
+            VkWriteDescriptorSet trailFadeWrite{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr,
+                                                trailFadeDescSet, 0, 0, 1,
+                                                VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &trailFadeImgInfo, nullptr, nullptr};
+            frameSafeUpdateDescriptorSets(ctx.device, 1, &trailFadeWrite, 0, nullptr);
+            VkDescriptorImageInfo trailCompImgInfo{flareSampler, trailAccumView, VK_IMAGE_LAYOUT_GENERAL};
+            VkWriteDescriptorSet trailCompWrite{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr,
+                                                trailCompositeDescSet, 0, 0, 1,
+                                                VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &trailCompImgInfo, nullptr, nullptr};
+            frameSafeUpdateDescriptorSets(ctx.device, 1, &trailCompWrite, 0, nullptr);
+        }
         if (trailClearPending)
         {
             VkClearColorValue zero{};
@@ -6189,6 +6221,17 @@ void SatelliteSim::recordMeshScene(VkCommandBuffer cmd, VulkanContext &ctx, floa
     for (EnvProbeSlot &e : envSlots)
         e.wanted = false;
     std::vector<VkDescriptorSet> probeSets(insts.size(), envProbes.ready() ? envProbes.probeSet(0) : VK_NULL_HANDLE);
+    // Lazy scene target hydration: allocate full-res 95 MB mesh targets on the first frame with visible meshes,
+    // BEFORE renderScheduledEnvProbes() binds skyDescSet.
+    if (!insts.empty())
+    {
+        if (meshRenderer.sceneWidth() != ctx.swapExtent.width || meshRenderer.sceneHeight() != ctx.swapExtent.height)
+        {
+            meshRenderer.ensureSceneTarget(ctx, ctx.swapExtent.width, ctx.swapExtent.height);
+            writeMeshSceneDescriptors(ctx);
+        }
+        meshSceneDirty = true;
+    }
     if (envActive() && !insts.empty())
     {
         std::vector<uint32_t> slots(insts.size());
@@ -6320,8 +6363,13 @@ void SatelliteSim::recordMeshScene(VkCommandBuffer cmd, VulkanContext &ctx, floa
         for (size_t k = 0; k < cs.size(); ++k)
             reflDraws.push_back({cs[k].r, &reflPcs[k]});
     }
-    meshRenderer.recordScene(cmd, frame, insts, types, probeSets);
-    meshRenderer.recordReflections(cmd, skyDescSet, reflDraws, sizeof(SatDrawPC));
+    if (!insts.empty() || meshSceneDirty)
+    {
+        meshRenderer.recordScene(cmd, frame, insts, types, probeSets);
+        meshRenderer.recordReflections(cmd, skyDescSet, reflDraws, sizeof(SatDrawPC));
+        if (insts.empty())
+            meshSceneDirty = false;
+    }
 }
 
 // ─── Phase 4e: follow mode ───────────────────────────────────────────────────
@@ -7321,7 +7369,7 @@ int SatelliteSim::pickSatelliteAt(float clickX, float clickY, float screenW, flo
     VkDeviceSize copySize = recBytes + idxBytes;
 
     VkBuffer stagingBuf = VK_NULL_HANDLE;
-    VkDeviceMemory stagingMem = VK_NULL_HANDLE;
+    VmaAllocation stagingMem = VK_NULL_HANDLE;
     ctx.createBuffer(copySize, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
                      stagingBuf, stagingMem);
@@ -7334,7 +7382,7 @@ int SatelliteSim::pickSatelliteAt(float clickX, float clickY, float screenW, flo
     ctx.endOneTimeCommands(cmd);
 
     void *mapped = nullptr;
-    vkMapMemory(ctx.device, stagingMem, 0, copySize, 0, &mapped);
+    vmaMapMem(ctx.device, stagingMem, 0, copySize, 0, &mapped);
     const GpuSatVisible *entries = static_cast<const GpuSatVisible *>(mapped);
     const uint32_t *slotSatIdx = reinterpret_cast<const uint32_t *>(
         static_cast<const char *>(mapped) + recBytes);
@@ -7361,9 +7409,9 @@ int SatelliteSim::pickSatelliteAt(float clickX, float clickY, float screenW, flo
         }
     }
 
-    vkUnmapMemory(ctx.device, stagingMem);
+    vmaUnmapMem(ctx.device, stagingMem);
     vkDestroyBuffer(ctx.device, stagingBuf, nullptr);
-    vkFreeMemory(ctx.device, stagingMem, nullptr);
+    vmaFreeMem(ctx.device, stagingMem, nullptr);
 
     if (bestTr >= 0 && (best < 0 || bestTrDist < bestDist))
         return takeTransient();
@@ -8288,8 +8336,11 @@ void SatelliteSim::recordPrePass(VkCommandBuffer cmd, VulkanContext &ctx, float 
     // The TAA path renders the background here at any render scale (below 100% it upscales); when it
     // does not run, full res draws inline in recordDraw's Pass 1 and a reduced scale takes the
     // low-res blit below.
+    skyTilesClassified = false;
     const bool taa = recordSkyTaa(cmd, ctx, imgIdx);
-    if (taa || renderScaleNow >= 0.999f)
+    if (taa)
+        return;
+    if (renderScaleNow >= 0.999f)
         return;
 
     SatDrawPC pc = buildSkyDrawPC(ctx); // low-res target size rides in the CloudParams UBO (skyScreenW/H)
@@ -8568,7 +8619,7 @@ void SatelliteSim::setAudio(AudioSystem *audio)
             kesslerCreateFireballPass(*ctx_);
         if (ctx_)
             createWildfireGround(*ctx_); // (the wildfires' ground snap, ~340 ms on first use from a cold cache)
-        if (ctx_ && cv2MarchDescLayout && cv2MarchDescSet)
+        if (ctx_ && !cv2FullDeferred && cv2MarchDescLayout && cv2MarchDescSet)
             weatherRadarEnsure(*ctx_);   // (the radar: the Weather window's and the tornado Watch's probe; ~280 ms on first use)
         // The half-res compute targets at the loaded render scale (recordCompute recreated them on the first frame).
         if (ctx_)
@@ -8704,7 +8755,7 @@ void SatelliteSim::cleanup(VkDevice device)
     if (terrainFrameBuf)
     {
         vkDestroyBuffer(device, terrainFrameBuf, nullptr);
-        vkFreeMemory(device, terrainFrameMem, nullptr);
+        vmaFreeMem(device, terrainFrameMem, nullptr);
         terrainFrameBuf = VK_NULL_HANDLE;
         ctx_->slottedDestroy(&terrainFrameReadBuf); // every slot's copy (frees on the context's cleanup)
         terrainFrameMapped = nullptr;
@@ -8722,7 +8773,7 @@ void SatelliteSim::cleanup(VkDevice device)
     if (meshKeepBuf)
     {
         vkDestroyBuffer(device, meshKeepBuf, nullptr);
-        vkFreeMemory(device, meshKeepMem, nullptr);
+        vmaFreeMem(device, meshKeepMem, nullptr);
         meshKeepBuf = VK_NULL_HANDLE;
         meshKeepMapped = nullptr;
     }
@@ -8758,7 +8809,7 @@ void SatelliteSim::cleanup(VkDevice device)
     if (kDustBuf != VK_NULL_HANDLE)
     {
         vkDestroyBuffer(device, kDustBuf, nullptr);
-        vkFreeMemory(device, kDustMem, nullptr);
+        vmaFreeMem(device, kDustMem, nullptr);
         kDustBuf = VK_NULL_HANDLE;
         kDustMapped = nullptr;
     }
@@ -8773,10 +8824,10 @@ void SatelliteSim::cleanup(VkDevice device)
     vkDestroySampler(device, sceneDepthSampler, nullptr);
     vkDestroyImageView(device, sceneDepthView, nullptr);
     vkDestroyImage(device, sceneDepthImg, nullptr);
-    vkFreeMemory(device, sceneDepthMem, nullptr);
+    vmaFreeMem(device, sceneDepthMem, nullptr);
     vkDestroyImageView(device, sceneDepthQView, nullptr);
     vkDestroyImage(device, sceneDepthQImg, nullptr);
-    vkFreeMemory(device, sceneDepthQMem, nullptr);
+    vmaFreeMem(device, sceneDepthQMem, nullptr);
     // ── Beam self-march pipeline (2026-08-09, replaces beam_cloud_block.comp) ──
     vkDestroyPipeline(device, beamSelfMarchPipeline, nullptr);
     vkDestroyPipelineLayout(device, beamSelfMarchPipeLayout, nullptr);
@@ -8789,6 +8840,7 @@ void SatelliteSim::cleanup(VkDevice device)
     vkDestroyPipeline(device, skyBgLitePipeline, nullptr);
     destroySkyLowResResources(device);
     destroySkyTaaResources(device);
+    destroySkyTileResources(device);
     bookmarksDestroy(device); // the bookmark thumbnails' atlas (SatelliteSimBookmarks.cpp)
     kesslerTrackerDestroy(device); // the Kessler tracker's globe image
     spaceWeatherDestroy(device);
@@ -8833,12 +8885,12 @@ void SatelliteSim::cleanup(VkDevice device)
     vkDestroyPipelineLayout(device, glareClusterPipeLayout, nullptr);
     vkDestroyPipelineLayout(device, glarePipeLayout, nullptr);
     vkDestroyBuffer(device, glareGridBuf, nullptr);
-    vkFreeMemory(device, glareGridMem, nullptr);
+    vmaFreeMem(device, glareGridMem, nullptr);
     vkDestroyDescriptorPool(device, glintDescPool, nullptr);
     vkDestroyDescriptorSetLayout(device, glareFindDescLayout, nullptr);
     vkDestroyDescriptorSetLayout(device, glareMeshDescLayout, nullptr);
     vkDestroyBuffer(device, glintBuf, nullptr);
-    vkFreeMemory(device, glintMem, nullptr);
+    vmaFreeMem(device, glintMem, nullptr);
     ctx_->slottedDestroy(&glintReadBuf);
     vkDestroyPipelineLayout(device, flareCompositePipeLayout, nullptr);
     vkDestroyDescriptorPool(device, flareCompositeDescPool, nullptr);
@@ -8878,7 +8930,7 @@ void SatelliteSim::cleanup(VkDevice device)
     }
     if (noiseTexMem)
     {
-        vkFreeMemory(device, noiseTexMem, nullptr);
+        vmaFreeMem(device, noiseTexMem, nullptr);
         noiseTexMem = VK_NULL_HANDLE;
     }
     if (moonSampler)
@@ -8898,7 +8950,7 @@ void SatelliteSim::cleanup(VkDevice device)
     }
     if (moonTexMem)
     {
-        vkFreeMemory(device, moonTexMem, nullptr);
+        vmaFreeMem(device, moonTexMem, nullptr);
         moonTexMem = VK_NULL_HANDLE;
     }
     if (moonMapSampler)
@@ -8918,7 +8970,7 @@ void SatelliteSim::cleanup(VkDevice device)
     }
     if (moonMapMem)
     {
-        vkFreeMemory(device, moonMapMem, nullptr);
+        vmaFreeMem(device, moonMapMem, nullptr);
         moonMapMem = VK_NULL_HANDLE;
     }
     if (earthDaySampler)
@@ -8938,7 +8990,7 @@ void SatelliteSim::cleanup(VkDevice device)
     }
     if (earthDayMem)
     {
-        vkFreeMemory(device, earthDayMem, nullptr);
+        vmaFreeMem(device, earthDayMem, nullptr);
         earthDayMem = VK_NULL_HANDLE;
     }
     if (milkyWaySampler)
@@ -8958,7 +9010,7 @@ void SatelliteSim::cleanup(VkDevice device)
     }
     if (milkyWayMem)
     {
-        vkFreeMemory(device, milkyWayMem, nullptr);
+        vmaFreeMem(device, milkyWayMem, nullptr);
         milkyWayMem = VK_NULL_HANDLE;
     }
     if (earthNightSampler)
@@ -8978,7 +9030,7 @@ void SatelliteSim::cleanup(VkDevice device)
     }
     if (earthNightMem)
     {
-        vkFreeMemory(device, earthNightMem, nullptr);
+        vmaFreeMem(device, earthNightMem, nullptr);
         earthNightMem = VK_NULL_HANDLE;
     }
     if (cityDayDetailSampler)
@@ -8998,7 +9050,7 @@ void SatelliteSim::cleanup(VkDevice device)
     }
     if (cityDayDetailMem)
     {
-        vkFreeMemory(device, cityDayDetailMem, nullptr);
+        vmaFreeMem(device, cityDayDetailMem, nullptr);
         cityDayDetailMem = VK_NULL_HANDLE;
     }
     if (cityNightDetailSampler)
@@ -9018,7 +9070,7 @@ void SatelliteSim::cleanup(VkDevice device)
     }
     if (cityNightDetailMem)
     {
-        vkFreeMemory(device, cityNightDetailMem, nullptr);
+        vmaFreeMem(device, cityNightDetailMem, nullptr);
         cityNightDetailMem = VK_NULL_HANDLE;
     }
     if (earthElevSampler)
@@ -9038,7 +9090,7 @@ void SatelliteSim::cleanup(VkDevice device)
     }
     if (earthElevMem)
     {
-        vkFreeMemory(device, earthElevMem, nullptr);
+        vmaFreeMem(device, earthElevMem, nullptr);
         earthElevMem = VK_NULL_HANDLE;
     }
     if (earthSpecSampler)
@@ -9058,7 +9110,7 @@ void SatelliteSim::cleanup(VkDevice device)
     }
     if (earthSpecMem)
     {
-        vkFreeMemory(device, earthSpecMem, nullptr);
+        vmaFreeMem(device, earthSpecMem, nullptr);
         earthSpecMem = VK_NULL_HANDLE;
     }
     if (citySpritePipeline)
@@ -9076,7 +9128,7 @@ void SatelliteSim::cleanup(VkDevice device)
     if (cityRoadsBuf)
         vkDestroyBuffer(device, cityRoadsBuf, nullptr);
     if (cityRoadsMem)
-        vkFreeMemory(device, cityRoadsMem, nullptr);
+        vmaFreeMem(device, cityRoadsMem, nullptr);
     cityRoadsBuf = VK_NULL_HANDLE;
     cityRoadsMem = VK_NULL_HANDLE;
     if (terrainMatSampler)
@@ -9086,7 +9138,7 @@ void SatelliteSim::cleanup(VkDevice device)
     if (terrainMatImg)
         vkDestroyImage(device, terrainMatImg, nullptr);
     if (terrainMatMem)
-        vkFreeMemory(device, terrainMatMem, nullptr);
+        vmaFreeMem(device, terrainMatMem, nullptr);
     terrainMatSampler = VK_NULL_HANDLE;
     terrainMatView = VK_NULL_HANDLE;
     terrainMatImg = VK_NULL_HANDLE;
@@ -9108,7 +9160,7 @@ void SatelliteSim::cleanup(VkDevice device)
     }
     if (earthCloudsMem)
     {
-        vkFreeMemory(device, earthCloudsMem, nullptr);
+        vmaFreeMem(device, earthCloudsMem, nullptr);
         earthCloudsMem = VK_NULL_HANDLE;
     }
     if (cloudNoiseSampler)
@@ -9128,7 +9180,7 @@ void SatelliteSim::cleanup(VkDevice device)
     }
     if (cloudNoiseMem)
     {
-        vkFreeMemory(device, cloudNoiseMem, nullptr);
+        vmaFreeMem(device, cloudNoiseMem, nullptr);
         cloudNoiseMem = VK_NULL_HANDLE;
     }
     if (cloudWarpNoiseSampler)
@@ -9148,7 +9200,7 @@ void SatelliteSim::cleanup(VkDevice device)
     }
     if (cloudWarpNoiseMem)
     {
-        vkFreeMemory(device, cloudWarpNoiseMem, nullptr);
+        vmaFreeMem(device, cloudWarpNoiseMem, nullptr);
         cloudWarpNoiseMem = VK_NULL_HANDLE;
     }
     if (auroraNoiseSampler)
@@ -9168,7 +9220,7 @@ void SatelliteSim::cleanup(VkDevice device)
     }
     if (auroraNoiseMem)
     {
-        vkFreeMemory(device, auroraNoiseMem, nullptr);
+        vmaFreeMem(device, auroraNoiseMem, nullptr);
         auroraNoiseMem = VK_NULL_HANDLE;
     }
     if (cloudParamsBuf)
@@ -9178,7 +9230,7 @@ void SatelliteSim::cleanup(VkDevice device)
     }
     if (cloudParamsMem)
     {
-        vkFreeMemory(device, cloudParamsMem, nullptr);
+        vmaFreeMem(device, cloudParamsMem, nullptr);
         cloudParamsMem = VK_NULL_HANDLE;
     }
     if (cloudMarchSampler)
@@ -9198,7 +9250,7 @@ void SatelliteSim::cleanup(VkDevice device)
     }
     if (cloudMarchTargetAMem)
     {
-        vkFreeMemory(device, cloudMarchTargetAMem, nullptr);
+        vmaFreeMem(device, cloudMarchTargetAMem, nullptr);
         cloudMarchTargetAMem = VK_NULL_HANDLE;
     }
     if (cloudMarchTargetBView)
@@ -9213,47 +9265,47 @@ void SatelliteSim::cleanup(VkDevice device)
     }
     if (cloudMarchTargetBMem)
     {
-        vkFreeMemory(device, cloudMarchTargetBMem, nullptr);
+        vmaFreeMem(device, cloudMarchTargetBMem, nullptr);
         cloudMarchTargetBMem = VK_NULL_HANDLE;
     }
     vkDestroyBuffer(device, glowBuf, nullptr);
-    vkFreeMemory(device, glowMem, nullptr);
+    vmaFreeMem(device, glowMem, nullptr);
     vkDestroyBuffer(device, oceanGlintBuf, nullptr);
-    vkFreeMemory(device, oceanGlintMem, nullptr);
+    vmaFreeMem(device, oceanGlintMem, nullptr);
     // Slotted (one per frame slot): the context frees every slot's copy.
     ctx_->slottedDestroy(&glareReadBuf);
     ctx_->slottedDestroy(&pickedVisibleBuf);
     vkDestroyBuffer(device, satVisibleBuf, nullptr);
-    vkFreeMemory(device, satVisibleMem, nullptr);
+    vmaFreeMem(device, satVisibleMem, nullptr);
     vkDestroyBuffer(device, satTypeBuf, nullptr);
-    vkFreeMemory(device, satTypeMem, nullptr);
+    vmaFreeMem(device, satTypeMem, nullptr);
     vkDestroyBuffer(device, satVisibleIdxBuf, nullptr);
-    vkFreeMemory(device, satVisibleIdxMem, nullptr);
+    vmaFreeMem(device, satVisibleIdxMem, nullptr);
     vkDestroyBuffer(device, satListBuf, nullptr);
-    vkFreeMemory(device, satListMem, nullptr);
+    vmaFreeMem(device, satListMem, nullptr);
     vkDestroyBuffer(device, pointStyleBuf, nullptr);
-    vkFreeMemory(device, pointStyleMem, nullptr);
+    vmaFreeMem(device, pointStyleMem, nullptr);
     vkDestroyBuffer(device, starEnvBuf, nullptr);
-    vkFreeMemory(device, starEnvMem, nullptr);
+    vmaFreeMem(device, starEnvMem, nullptr);
     starEnvMapped = nullptr;
     vkDestroyBuffer(device, satLobeBuf, nullptr);
-    vkFreeMemory(device, satLobeMem, nullptr);
+    vmaFreeMem(device, satLobeMem, nullptr);
     vkDestroyBuffer(device, satOccluderBuf, nullptr);
-    vkFreeMemory(device, satOccluderMem, nullptr);
+    vmaFreeMem(device, satOccluderMem, nullptr);
     vkDestroyBuffer(device, satLobeSampleBuf, nullptr);
-    vkFreeMemory(device, satLobeSampleMem, nullptr);
+    vmaFreeMem(device, satLobeSampleMem, nullptr);
     vkDestroyBuffer(device, lightDomeBuf, nullptr);
-    vkFreeMemory(device, lightDomeMem, nullptr);
+    vmaFreeMem(device, lightDomeMem, nullptr);
     vkDestroyBuffer(device, satOrbitBuf, nullptr);
-    vkFreeMemory(device, satOrbitMem, nullptr);
+    vmaFreeMem(device, satOrbitMem, nullptr);
     satOrbitBuf = VK_NULL_HANDLE;
     satOrbitMem = VK_NULL_HANDLE;
     vkDestroyBuffer(device, satPhaseBaseBuf, nullptr);
-    vkFreeMemory(device, satPhaseBaseMem, nullptr);
+    vmaFreeMem(device, satPhaseBaseMem, nullptr);
     vkDestroyBuffer(device, kesslerBuf, nullptr);
-    vkFreeMemory(device, kesslerMem, nullptr);
+    vmaFreeMem(device, kesslerMem, nullptr);
     vkDestroyBuffer(device, kPoolBaseBuf, nullptr);
-    vkFreeMemory(device, kPoolBaseMem, nullptr);
+    vmaFreeMem(device, kPoolBaseMem, nullptr);
     kesslerPreallocDrop(device, false); // the next growth's buffers, if a worker allocated them
     kesslerRetireTick(device, true); // a grown pool's old buffers still waiting for their frame
     ctx_->slottedDestroy(&kStageBuf); // every slot's copy
@@ -9262,17 +9314,17 @@ void SatelliteSim::cleanup(VkDevice device)
     vkDestroyDescriptorPool(device, satRebakeDescPool, nullptr);
     vkDestroyDescriptorSetLayout(device, satRebakeDescLayout, nullptr);
     vkDestroyBuffer(device, reflectorTargetsECEFBuf, nullptr);
-    vkFreeMemory(device, reflectorTargetsECEFMem, nullptr);
+    vmaFreeMem(device, reflectorTargetsECEFMem, nullptr);
     // beamCloudBlockBuf destroy removed 2026-08-09 — that buffer no longer exists (see its
     // creation-site comment, createBuffers()).
     vkDestroyBuffer(device, reflectBeamsBuf, nullptr);
-    vkFreeMemory(device, reflectBeamsMem, nullptr);
+    vmaFreeMem(device, reflectBeamsMem, nullptr);
     vkDestroyBuffer(device, beamCloudLightBuf, nullptr);
-    vkFreeMemory(device, beamCloudLightMem, nullptr);
+    vmaFreeMem(device, beamCloudLightMem, nullptr);
     vkDestroyBuffer(device, groundBeamsBuf, nullptr);
-    vkFreeMemory(device, groundBeamsMem, nullptr);
+    vmaFreeMem(device, groundBeamsMem, nullptr);
     vkDestroyBuffer(device, beamGlowDomeBuf, nullptr);
-    vkFreeMemory(device, beamGlowDomeMem, nullptr);
+    vmaFreeMem(device, beamGlowDomeMem, nullptr);
 
     destroyRainParticles(device);
     destroyLightningResources(device);
@@ -9281,17 +9333,17 @@ void SatelliteSim::cleanup(VkDevice device)
     vkDestroyDescriptorPool(device, starDescPool, nullptr);
     vkDestroyDescriptorSetLayout(device, starDescLayout, nullptr);
     vkDestroyBuffer(device, starBuf, nullptr);
-    vkFreeMemory(device, starMem, nullptr);
+    vmaFreeMem(device, starMem, nullptr);
 
     // Planets: own descriptor pool only (planetDescSet freed with it); pipeline/pipeline-layout/
     // desc-layout are starPipeline/starPipeLayout/starDescLayout, already destroyed above.
     vkDestroyDescriptorPool(device, planetDescPool, nullptr);
     vkDestroyBuffer(device, planetBuf, nullptr);
-    vkFreeMemory(device, planetMem, nullptr);
+    vmaFreeMem(device, planetMem, nullptr);
     destroyPlanetDiscs(device);
     destroyTurbWarp(device);
 
-    if (meterImg) { vkDestroyImage(device, meterImg, nullptr); vkFreeMemory(device, meterImgMem, nullptr); }
+    if (meterImg) { vkDestroyImage(device, meterImg, nullptr); vmaFreeMem(device, meterImgMem, nullptr); }
     if (meterBuf) ctx_->slottedDestroy(&meterBuf); // every slot's copy
     meterImg = VK_NULL_HANDLE; meterBuf = VK_NULL_HANDLE;
 
@@ -9300,7 +9352,7 @@ void SatelliteSim::cleanup(VkDevice device)
     if (screenshotStagingBuf != VK_NULL_HANDLE)
     {
         vkDestroyBuffer(device, screenshotStagingBuf, nullptr);
-        vkFreeMemory(device, screenshotStagingMem, nullptr);
+        vmaFreeMem(device, screenshotStagingMem, nullptr);
     }
 
     if (win)
@@ -9621,7 +9673,7 @@ void SatelliteSim::recordScreenshotCopy(VkCommandBuffer cmd, VulkanContext &ctx,
     if (screenshotStagingBuf != VK_NULL_HANDLE)
     {
         vkDestroyBuffer(ctx.device, screenshotStagingBuf, nullptr);
-        vkFreeMemory(ctx.device, screenshotStagingMem, nullptr);
+        vmaFreeMem(ctx.device, screenshotStagingMem, nullptr);
     }
     // Cached host memory (2026-10-25): the readback memcpy of a 1080p frame out of uncached memory took ~25 ms of the
     // frame thread (every harness `capture` showed as a hitch in finalizeScreenshot).
@@ -9773,7 +9825,7 @@ void SatelliteSim::finalizeScreenshotCopy(bool force)
     screenshotCopyPending = false;
 
     void *mapped = nullptr;
-    if (vkMapMemory(ctx_->device, screenshotStagingMem, 0, VK_WHOLE_SIZE, 0, &mapped) != VK_SUCCESS || !mapped)
+    if (vmaMapMem(ctx_->device, screenshotStagingMem, 0, VK_WHOLE_SIZE, 0, &mapped) != VK_SUCCESS || !mapped)
         return;
 
     // Copy out of the GPU-mapped memory into a plain heap buffer we own outright, then unmap
@@ -9783,7 +9835,7 @@ void SatelliteSim::finalizeScreenshotCopy(bool force)
     size_t count = (size_t)screenshotW * (size_t)screenshotH;
     std::vector<uint8_t> pixels(count * 4);
     memcpy(pixels.data(), mapped, count * 4);
-    vkUnmapMemory(ctx_->device, screenshotStagingMem);
+    vmaUnmapMem(ctx_->device, screenshotStagingMem);
 
     // Swizzle BGRA->RGBA (the swapchain format is almost certainly B8G8R8A8 — see
     // VulkanContext::createSwapchain's format preference — but read the real format rather than
@@ -10369,7 +10421,7 @@ void SatelliteSim::onCursorPos(GLFWwindow *w, double x, double y)
 }
 
 void *SatelliteSim::createMirrored(VulkanContext &ctx, VkDeviceSize size, VkBufferUsageFlags usage, VkBuffer &buf,
-                                   VkDeviceMemory &mem, bool whole, const char *name)
+                                   VmaAllocation &mem, bool whole, const char *name)
 {
     const bool shadow = ctx.framesInFlight > 1;
     ctx.createBuffer(size, usage | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
@@ -10382,7 +10434,7 @@ void *SatelliteSim::createMirrored(VulkanContext &ctx, VkDeviceSize size, VkBuff
     return p;
 }
 
-void SatelliteSim::destroyMirrored(VulkanContext &ctx, VkBuffer &buf, VkDeviceMemory &mem, void *&mapped)
+void SatelliteSim::destroyMirrored(VulkanContext &ctx, VkBuffer &buf, VmaAllocation &mem, void *&mapped)
 {
     if (mapped)
         ctx.mirrorForget(mapped);
@@ -10963,13 +11015,13 @@ void SatelliteSim::uploadSatOrbits(VulkanContext &ctx)
     const uint32_t chunkCap = std::min(activeSatCount, kChunkSats);
     const VkDeviceSize stagingSize = (VkDeviceSize)chunkCap * sizeof(GpuSatOrbit);
     VkBuffer staging;
-    VkDeviceMemory stagingMem;
+    VmaAllocation stagingMem;
     ctx.createBuffer(stagingSize,
                      VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
                      staging, stagingMem);
     void *mapped;
-    vkMapMemory(ctx.device, stagingMem, 0, stagingSize, 0, &mapped);
+    vmaMapMem(ctx.device, stagingMem, 0, stagingSize, 0, &mapped);
     GpuSatOrbit *chunk = static_cast<GpuSatOrbit *>(mapped);
 
     for (uint32_t first = 0; first < activeSatCount; first += chunkCap)
@@ -11030,33 +11082,33 @@ void SatelliteSim::uploadSatOrbits(VulkanContext &ctx)
         ctx.endOneTimeCommands(cmd);
     }
 
-    vkUnmapMemory(ctx.device, stagingMem);
+    vmaUnmapMem(ctx.device, stagingMem);
     vkDestroyBuffer(ctx.device, staging, nullptr);
-    vkFreeMemory(ctx.device, stagingMem, nullptr);
+    vmaFreeMem(ctx.device, stagingMem, nullptr);
 
     // The epoch-free bases sat_rebake.comp re-bakes from (12 B per satellite).
     {
         const VkDeviceSize baseSize = (VkDeviceSize)activeSatCount * sizeof(GpuSatPhaseBase);
         VkBuffer bStaging;
-        VkDeviceMemory bStagingMem;
+        VmaAllocation bStagingMem;
         ctx.createBuffer(baseSize, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                          VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
                          bStaging, bStagingMem);
         void *bm;
-        vkMapMemory(ctx.device, bStagingMem, 0, baseSize, 0, &bm);
+        vmaMapMem(ctx.device, bStagingMem, 0, baseSize, 0, &bm);
         GpuSatPhaseBase *base = static_cast<GpuSatPhaseBase *>(bm);
         for (uint32_t i = 0; i < activeSatCount; ++i)
         {
             const SatOrbit &src = satOrbits[i];
             base[i] = {src.u0, src.formation ? 0.0f : src.tumblePhase, src.raan};
         }
-        vkUnmapMemory(ctx.device, bStagingMem);
+        vmaUnmapMem(ctx.device, bStagingMem);
         VkCommandBuffer cmd = ctx.beginOneTimeCommands();
         VkBufferCopy region{0, 0, baseSize};
         vkCmdCopyBuffer(cmd, bStaging, satPhaseBaseBuf, 1, &region);
         ctx.endOneTimeCommands(cmd);
         vkDestroyBuffer(ctx.device, bStaging, nullptr);
-        vkFreeMemory(ctx.device, bStagingMem, nullptr);
+        vmaFreeMem(ctx.device, bStagingMem, nullptr);
     }
 }
 
@@ -11182,12 +11234,12 @@ void SatelliteSim::createSatRosterBuffers(VulkanContext &ctx)
 void SatelliteSim::destroySatRosterBuffers(VkDevice device)
 {
     VkBuffer *bufs[] = {&satVisibleBuf, &satVisibleIdxBuf, &satOrbitBuf, &satPhaseBaseBuf, &kesslerBuf, &kPoolBaseBuf};
-    VkDeviceMemory *mems[] = {&satVisibleMem, &satVisibleIdxMem, &satOrbitMem, &satPhaseBaseMem, &kesslerMem,
+    VmaAllocation *mems[] = {&satVisibleMem, &satVisibleIdxMem, &satOrbitMem, &satPhaseBaseMem, &kesslerMem,
                               &kPoolBaseMem};
     for (int i = 0; i < 6; ++i)
     {
         vkDestroyBuffer(device, *bufs[i], nullptr);
-        vkFreeMemory(device, *mems[i], nullptr);
+        vmaFreeMem(device, *mems[i], nullptr);
         *bufs[i] = VK_NULL_HANDLE;
         *mems[i] = VK_NULL_HANDLE;
     }
@@ -11830,7 +11882,7 @@ void SatelliteSim::createCloudMarchResources(VulkanContext &ctx)
     uint32_t w = halfE.width;
     uint32_t h = halfE.height;
 
-    auto createTarget = [&](VkImage &img, VkDeviceMemory &mem, VkImageView &view)
+    auto createTarget = [&](VkImage &img, VmaAllocation &mem, VkImageView &view)
     {
         ctx.createImage(w, h, VK_FORMAT_R16G16B16A16_SFLOAT,
                         VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
@@ -11950,14 +12002,14 @@ void SatelliteSim::createCloudMarchDescriptors(VulkanContext &ctx)
     vkCreateDescriptorSetLayout(ctx.device, &li, nullptr, &cloudMarchDescLayout);
 
     VkDescriptorPoolSize ps[4] = {
-        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 18},
-        {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 2},
-        {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 4},
-        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 6}};
+        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 36},
+        {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 4},
+        {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 8},
+        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 12}};
     VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     pi.poolSizeCount = 4;
     pi.pPoolSizes = ps;
-    pi.maxSets = 1;
+    pi.maxSets = 2;
     vkCreateDescriptorPool(ctx.device, &pi, nullptr, &cloudMarchDescPool);
     if (kDustBuf == VK_NULL_HANDLE)
     {
@@ -11966,11 +12018,15 @@ void SatelliteSim::createCloudMarchDescriptors(VulkanContext &ctx)
                                      VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, kDustBuf, kDustMem, true, "dustList");
     }
 
+    VkDescriptorSetLayout cmLays[2] = {cloudMarchDescLayout, cloudMarchDescLayout};
+    VkDescriptorSet cmSets[2] = {};
     VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
     ai.descriptorPool = cloudMarchDescPool;
-    ai.descriptorSetCount = 1;
-    ai.pSetLayouts = &cloudMarchDescLayout;
-    vkAllocateDescriptorSets(ctx.device, &ai, &cloudMarchDescSet);
+    ai.descriptorSetCount = 2;
+    ai.pSetLayouts = cmLays;
+    vkAllocateDescriptorSets(ctx.device, &ai, cmSets);
+    cloudMarchDescSet = cmSets[0];
+    cloudMarchDescSetAlt = cmSets[1];
 
     VkDescriptorImageInfo cloudsInfo{earthCloudsSampler, earthCloudsView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     VkDescriptorImageInfo noise3DInfo{cloudNoiseSampler, cloudNoiseView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
@@ -11983,9 +12039,6 @@ void SatelliteSim::createCloudMarchDescriptors(VulkanContext &ctx)
     VkDescriptorImageInfo auroraNoiseInfo{auroraNoiseSampler, auroraNoiseView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     VkDescriptorImageInfo warpNoiseInfo{cloudWarpNoiseSampler, cloudWarpNoiseView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     VkDescriptorBufferInfo beamInfo{reflectBeamsBuf, 0, VK_WHOLE_SIZE};
-    // Same fallback pattern as the sky descriptor set (SatelliteSim.cpp:3432-3435) — elevation
-    // texture may have failed to load, fall back to the always-valid noise sampler so this
-    // descriptor set is never left pointing at a null image.
     VkSampler elevSamplerFinal2 = earthElevSampler ? earthElevSampler : noiseSampler;
     VkImageView elevViewFinal2 = earthElevView ? earthElevView : noiseTexView;
     VkSampler specSamplerFinal2 = earthSpecSampler ? earthSpecSampler : noiseSampler;
@@ -11996,40 +12049,45 @@ void SatelliteSim::createCloudMarchDescriptors(VulkanContext &ctx)
     VkDescriptorBufferInfo beamCloudLightInfo{beamCloudLightBuf, 0, VK_WHOLE_SIZE};
 
     VkDescriptorBufferInfo dustInfo{kDustBuf, 0, VK_WHOLE_SIZE};
-    VkWriteDescriptorSet writes[16] = {};
-    writes[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, cloudMarchDescSet, 0, 0, 1,
-                 VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &cloudsInfo, nullptr, nullptr};
-    writes[1] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, cloudMarchDescSet, 1, 0, 1,
-                 VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &noise3DInfo, nullptr, nullptr};
-    writes[2] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, cloudMarchDescSet, 2, 0, 1,
-                 VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &nightInfo, nullptr, nullptr};
-    writes[3] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, cloudMarchDescSet, 3, 0, 1,
-                 VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &noiseInfo, nullptr, nullptr};
-    writes[4] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, cloudMarchDescSet, 4, 0, 1,
-                 VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &cloudParamsInfo, nullptr};
-    writes[5] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, cloudMarchDescSet, 5, 0, 1,
-                 VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &targetAInfo, nullptr, nullptr};
-    writes[6] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, cloudMarchDescSet, 6, 0, 1,
-                 VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &targetBInfo, nullptr, nullptr};
-    writes[7] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, cloudMarchDescSet, 7, 0, 1,
-                 VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &lightDomeInfo, nullptr};
-    writes[8] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, cloudMarchDescSet, 8, 0, 1,
-                 VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &auroraNoiseInfo, nullptr, nullptr};
-    writes[9] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, cloudMarchDescSet, 9, 0, 1,
-                 VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &warpNoiseInfo, nullptr, nullptr};
-    writes[10] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, cloudMarchDescSet, 10, 0, 1,
-                  VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &beamInfo, nullptr};
-    writes[11] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, cloudMarchDescSet, 11, 0, 1,
-                  VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &elevInfo, nullptr, nullptr};
-    writes[12] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, cloudMarchDescSet, 12, 0, 1,
-                  VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &specInfo, nullptr, nullptr};
-    writes[13] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, cloudMarchDescSet, 13, 0, 1,
-                  VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &sceneDepthInfo, nullptr, nullptr};
-    writes[14] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, cloudMarchDescSet, 14, 0, 1,
-                  VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &beamCloudLightInfo, nullptr};
-    writes[15] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, cloudMarchDescSet, 23, 0, 1,
-                  VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &dustInfo, nullptr};
-    frameSafeUpdateDescriptorSets(ctx.device, 16, writes, 0, nullptr);
+    VkWriteDescriptorSet writes[32] = {};
+    for (int p = 0; p < 2; ++p)
+    {
+        VkDescriptorSet ds = p == 0 ? cloudMarchDescSet : cloudMarchDescSetAlt;
+        int o = p * 16;
+        writes[o + 0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, ds, 0, 0, 1,
+                         VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &cloudsInfo, nullptr, nullptr};
+        writes[o + 1] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, ds, 1, 0, 1,
+                         VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &noise3DInfo, nullptr, nullptr};
+        writes[o + 2] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, ds, 2, 0, 1,
+                         VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &nightInfo, nullptr, nullptr};
+        writes[o + 3] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, ds, 3, 0, 1,
+                         VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &noiseInfo, nullptr, nullptr};
+        writes[o + 4] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, ds, 4, 0, 1,
+                         VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &cloudParamsInfo, nullptr};
+        writes[o + 5] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, ds, 5, 0, 1,
+                         VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &targetAInfo, nullptr, nullptr};
+        writes[o + 6] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, ds, 6, 0, 1,
+                         VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &targetBInfo, nullptr, nullptr};
+        writes[o + 7] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, ds, 7, 0, 1,
+                         VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &lightDomeInfo, nullptr};
+        writes[o + 8] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, ds, 8, 0, 1,
+                         VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &auroraNoiseInfo, nullptr, nullptr};
+        writes[o + 9] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, ds, 9, 0, 1,
+                         VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &warpNoiseInfo, nullptr, nullptr};
+        writes[o + 10] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, ds, 10, 0, 1,
+                          VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &beamInfo, nullptr};
+        writes[o + 11] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, ds, 11, 0, 1,
+                          VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &elevInfo, nullptr, nullptr};
+        writes[o + 12] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, ds, 12, 0, 1,
+                          VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &specInfo, nullptr, nullptr};
+        writes[o + 13] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, ds, 13, 0, 1,
+                          VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &sceneDepthInfo, nullptr, nullptr};
+        writes[o + 14] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, ds, 14, 0, 1,
+                          VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &beamCloudLightInfo, nullptr};
+        writes[o + 15] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, ds, 23, 0, 1,
+                          VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &dustInfo, nullptr};
+    }
+    frameSafeUpdateDescriptorSets(ctx.device, 32, writes, 0, nullptr);
 }
 
 // ─── createCloudMarchPipeline ──────────────────────────────────────────────────
@@ -12534,13 +12592,13 @@ void SatelliteSim::createCityRoads(VulkanContext &ctx)
     }
     const VkDeviceSize bytes = (VkDeviceSize)words.size() * 4;
     VkBuffer stageBuf;
-    VkDeviceMemory stageMem;
+    VmaAllocation stageMem;
     ctx.createBuffer(bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, stageBuf, stageMem);
     void *mapped;
-    vkMapMemory(ctx.device, stageMem, 0, bytes, 0, &mapped);
+    vmaMapMem(ctx.device, stageMem, 0, bytes, 0, &mapped);
     std::memcpy(mapped, words.data(), (size_t)bytes);
-    vkUnmapMemory(ctx.device, stageMem);
+    vmaUnmapMem(ctx.device, stageMem);
     ctx.createBuffer(bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                      VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, cityRoadsBuf, cityRoadsMem);
     VkCommandBuffer cmd = ctx.beginOneTimeCommands();
@@ -12548,7 +12606,7 @@ void SatelliteSim::createCityRoads(VulkanContext &ctx)
     vkCmdCopyBuffer(cmd, stageBuf, cityRoadsBuf, 1, &cp);
     ctx.endOneTimeCommands(cmd);
     vkDestroyBuffer(ctx.device, stageBuf, nullptr);
-    vkFreeMemory(ctx.device, stageMem, nullptr);
+    vmaFreeMem(ctx.device, stageMem, nullptr);
     Log::line("init: city roads " + std::to_string(words.size() > 3 ? words[3] : 0) + " segments, " +
               std::to_string(bytes / 1000000) + " MB");
 }
@@ -12657,14 +12715,14 @@ bool SatelliteSim::createMilkyWayBaked(VulkanContext &ctx)
 
     const VkDeviceSize bytes = (VkDeviceSize)data.size() * 2;
     VkBuffer stageBuf;
-    VkDeviceMemory stageMem;
+    VmaAllocation stageMem;
     ctx.createBuffer(bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, stageBuf, stageMem);
     {
         void *mapped;
-        vkMapMemory(ctx.device, stageMem, 0, bytes, 0, &mapped);
+        vmaMapMem(ctx.device, stageMem, 0, bytes, 0, &mapped);
         std::memcpy(mapped, data.data(), (size_t)bytes);
-        vkUnmapMemory(ctx.device, stageMem);
+        vmaUnmapMem(ctx.device, stageMem);
     }
     data = {};
     ctx.createImage(w, h, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
@@ -12691,7 +12749,7 @@ bool SatelliteSim::createMilkyWayBaked(VulkanContext &ctx)
         ctx.endOneTimeCommands(cmd);
     }
     vkDestroyBuffer(ctx.device, stageBuf, nullptr);
-    vkFreeMemory(ctx.device, stageMem, nullptr);
+    vmaFreeMem(ctx.device, stageMem, nullptr);
     VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
     vci.image = milkyWayImg;
     vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
@@ -12788,13 +12846,13 @@ void SatelliteSim::createMoonMap(VulkanContext &ctx, const std::vector<unsigned 
     for (auto &lv : levels)
         total += lv.size() * 2;
     VkBuffer stageBuf;
-    VkDeviceMemory stageMem;
+    VmaAllocation stageMem;
     ctx.createBuffer(total, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, stageBuf, stageMem);
     std::vector<VkBufferImageCopy> regions(mips);
     {
         void *mapped;
-        vkMapMemory(ctx.device, stageMem, 0, total, 0, &mapped);
+        vmaMapMem(ctx.device, stageMem, 0, total, 0, &mapped);
         VkDeviceSize off = 0;
         for (uint32_t m = 0; m < mips; ++m)
         {
@@ -12805,7 +12863,7 @@ void SatelliteSim::createMoonMap(VulkanContext &ctx, const std::vector<unsigned 
             regions[m].imageExtent = {std::max(1u, w >> m), std::max(1u, h >> m), 1};
             off += levels[m].size() * 2;
         }
-        vkUnmapMemory(ctx.device, stageMem);
+        vmaUnmapMem(ctx.device, stageMem);
     }
     VkImageCreateInfo ici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     ici.imageType = VK_IMAGE_TYPE_2D;
@@ -12817,14 +12875,7 @@ void SatelliteSim::createMoonMap(VulkanContext &ctx, const std::vector<unsigned 
     ici.tiling = VK_IMAGE_TILING_OPTIMAL;
     ici.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    vkCreateImage(ctx.device, &ici, nullptr, &moonMap);
-    VkMemoryRequirements req;
-    vkGetImageMemoryRequirements(ctx.device, moonMap, &req);
-    VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-    mai.allocationSize = req.size;
-    mai.memoryTypeIndex = ctx.findMemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    vkAllocateMemory(ctx.device, &mai, nullptr, &moonMapMem);
-    vkBindImageMemory(ctx.device, moonMap, moonMapMem, 0);
+    ctx.createImageEx(ici, moonMap, moonMapMem);
     {
         auto cmd = ctx.beginOneTimeCommands();
         VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
@@ -12846,7 +12897,7 @@ void SatelliteSim::createMoonMap(VulkanContext &ctx, const std::vector<unsigned 
         ctx.endOneTimeCommands(cmd);
     }
     vkDestroyBuffer(ctx.device, stageBuf, nullptr);
-    vkFreeMemory(ctx.device, stageMem, nullptr);
+    vmaFreeMem(ctx.device, stageMem, nullptr);
     VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
     vci.image = moonMap;
     vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
@@ -12894,6 +12945,26 @@ void SatelliteSim::updateMoonDescriptor(VulkanContext &ctx, bool legacy)
 void SatelliteSim::createTerrainMaterials(VulkanContext &ctx)
 {
     bootStatus(tx(Txt::SldTerrainMaterials));
+    VulkanContext::SlbcLoaded bc;
+    if (ctx.loadSlbcTexture("assets/textures/terrain_materials.bc7", bc))
+    {
+        terrainMatImg = bc.img;
+        terrainMatMem = bc.mem;
+        terrainMatView = bc.view;
+        VkSamplerCreateInfo sci{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+        sci.magFilter = VK_FILTER_LINEAR;
+        sci.minFilter = VK_FILTER_LINEAR;
+        sci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+        sci.addressModeU = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+        sci.addressModeV = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+        sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+        sci.maxLod = (float)bc.mips;
+        vkCreateSampler(ctx.device, &sci, nullptr, &terrainMatSampler);
+        Log::line("init: texture: assets/textures/terrain_materials.bc7 (" + std::to_string(bc.width) + "x" +
+                  std::to_string(bc.height) + " x" + std::to_string(bc.layers) + " layers, " +
+                  std::to_string(bc.mips) + " mips, BC7)");
+        return;
+    }
     uint32_t w = 1, h = 1, layers = 12;
     std::vector<unsigned char> data;
     {
@@ -12971,13 +13042,13 @@ void SatelliteSim::createTerrainMaterials(VulkanContext &ctx)
         total += lv.size();
 
     VkBuffer stageBuf;
-    VkDeviceMemory stageMem;
+    VmaAllocation stageMem;
     ctx.createBuffer(total, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, stageBuf, stageMem);
     std::vector<VkBufferImageCopy> regions(mips);
     {
         void *mapped;
-        vkMapMemory(ctx.device, stageMem, 0, total, 0, &mapped);
+        vmaMapMem(ctx.device, stageMem, 0, total, 0, &mapped);
         VkDeviceSize off = 0;
         for (uint32_t m = 0; m < mips; ++m)
         {
@@ -12988,7 +13059,7 @@ void SatelliteSim::createTerrainMaterials(VulkanContext &ctx)
             regions[m].imageExtent = {std::max(1u, w >> m), std::max(1u, h >> m), 1};
             off += levels[m].size();
         }
-        vkUnmapMemory(ctx.device, stageMem);
+        vmaUnmapMem(ctx.device, stageMem);
     }
     levels.clear();
 
@@ -13003,14 +13074,7 @@ void SatelliteSim::createTerrainMaterials(VulkanContext &ctx)
     ici.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     ici.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    vkCreateImage(ctx.device, &ici, nullptr, &terrainMatImg);
-    VkMemoryRequirements req;
-    vkGetImageMemoryRequirements(ctx.device, terrainMatImg, &req);
-    VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-    mai.allocationSize = req.size;
-    mai.memoryTypeIndex = ctx.findMemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    vkAllocateMemory(ctx.device, &mai, nullptr, &terrainMatMem);
-    vkBindImageMemory(ctx.device, terrainMatImg, terrainMatMem, 0);
+    ctx.createImageEx(ici, terrainMatImg, terrainMatMem);
 
     VkCommandBuffer cmd = ctx.beginOneTimeCommands();
     VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
@@ -13032,7 +13096,7 @@ void SatelliteSim::createTerrainMaterials(VulkanContext &ctx)
                          nullptr, 1, &b);
     ctx.endOneTimeCommands(cmd);
     vkDestroyBuffer(ctx.device, stageBuf, nullptr);
-    vkFreeMemory(ctx.device, stageMem, nullptr);
+    vmaFreeMem(ctx.device, stageMem, nullptr);
 
     VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
     vci.image = terrainMatImg;
@@ -13168,14 +13232,14 @@ void SatelliteSim::createGlowResources(VulkanContext &ctx)
 
         // Staging buffer
         VkBuffer stageBuf;
-        VkDeviceMemory stageMem;
+        VmaAllocation stageMem;
         ctx.createBuffer(imgBytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                          VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
                          stageBuf, stageMem);
         void *mapped;
-        vkMapMemory(ctx.device, stageMem, 0, imgBytes, 0, &mapped);
+        vmaMapMem(ctx.device, stageMem, 0, imgBytes, 0, &mapped);
         memcpy(mapped, pixels, (size_t)imgBytes);
-        vkUnmapMemory(ctx.device, stageMem);
+        vmaUnmapMem(ctx.device, stageMem);
         stbi_image_free(pixels);
 
         // Device image
@@ -13203,7 +13267,7 @@ void SatelliteSim::createGlowResources(VulkanContext &ctx)
             ctx.endOneTimeCommands(cmd);
         }
         vkDestroyBuffer(ctx.device, stageBuf, nullptr);
-        vkFreeMemory(ctx.device, stageMem, nullptr);
+        vmaFreeMem(ctx.device, stageMem, nullptr);
 
         // Image view
         VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
@@ -13236,14 +13300,14 @@ void SatelliteSim::createGlowResources(VulkanContext &ctx)
         VkDeviceSize imgBytes = (VkDeviceSize)w * h * 4;
 
         VkBuffer stageBuf;
-        VkDeviceMemory stageMem;
+        VmaAllocation stageMem;
         ctx.createBuffer(imgBytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                          VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
                          stageBuf, stageMem);
         void *mapped;
-        vkMapMemory(ctx.device, stageMem, 0, imgBytes, 0, &mapped);
+        vmaMapMem(ctx.device, stageMem, 0, imgBytes, 0, &mapped);
         memcpy(mapped, pixels, (size_t)imgBytes);
-        vkUnmapMemory(ctx.device, stageMem);
+        vmaUnmapMem(ctx.device, stageMem);
         std::vector<unsigned char> legacyPx(pixels, pixels + imgBytes);
         const int legacyW = w, legacyH = h;
         stbi_image_free(pixels);
@@ -13271,7 +13335,7 @@ void SatelliteSim::createGlowResources(VulkanContext &ctx)
             ctx.endOneTimeCommands(cmd);
         }
         vkDestroyBuffer(ctx.device, stageBuf, nullptr);
-        vkFreeMemory(ctx.device, stageMem, nullptr);
+        vmaFreeMem(ctx.device, stageMem, nullptr);
 
         VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
         vci.image = moonTex;
@@ -13293,8 +13357,31 @@ void SatelliteSim::createGlowResources(VulkanContext &ctx)
 
     // ── Earth day texture (binding 3): 8K equirectangular colour map ─────────
     {
-        Log::line("init: texture: assets/textures/8k_earth_daymap.jpg");
         bootStatus(tx(Txt::BootEarthDayMap));
+        VulkanContext::SlbcLoaded bc;
+        if (ctx.loadSlbcTexture("assets/textures/8k_earth_daymap.bc7", bc) && bc.cpuCh == 3)
+        {
+            Log::line("init: texture: assets/textures/8k_earth_daymap.bc7 (BC7)");
+            earthDayImg = bc.img;
+            earthDayMem = bc.mem;
+            earthDayView = bc.view;
+            earthDayMips = bc.mips;
+            earthDayCpuW = (int)bc.cpuW;
+            earthDayCpuH = (int)bc.cpuH;
+            earthDayCpu = std::move(bc.cpuPreview);
+            VkSamplerCreateInfo sci{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+            sci.magFilter = VK_FILTER_LINEAR;
+            sci.minFilter = VK_FILTER_LINEAR;
+            sci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+            sci.addressModeU = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+            sci.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+            sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+            sci.maxLod = (float)earthDayMips;
+            vkCreateSampler(ctx.device, &sci, nullptr, &earthDaySampler);
+        }
+        else
+        {
+        Log::line("init: texture: assets/textures/8k_earth_daymap.jpg");
         int w = 0, h = 0, ch = 0;
         stbi_uc *pixels = stbi_load("assets/textures/8k_earth_daymap.jpg", &w, &h, &ch, 4);
         if (!pixels)
@@ -13304,14 +13391,14 @@ void SatelliteSim::createGlowResources(VulkanContext &ctx)
         VkDeviceSize imgBytes = (VkDeviceSize)w * h * 4;
 
         VkBuffer stageBuf;
-        VkDeviceMemory stageMem;
+        VmaAllocation stageMem;
         ctx.createBuffer(imgBytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                          VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
                          stageBuf, stageMem);
         void *mapped;
-        vkMapMemory(ctx.device, stageMem, 0, imgBytes, 0, &mapped);
+        vmaMapMem(ctx.device, stageMem, 0, imgBytes, 0, &mapped);
         memcpy(mapped, pixels, (size_t)imgBytes);
-        vkUnmapMemory(ctx.device, stageMem);
+        vmaUnmapMem(ctx.device, stageMem);
         // Box-filtered 2048x1024 RGB copy (~20 km/px) for the ambience's land-cover drivers.
         earthDayCpuW = 2048;
         earthDayCpuH = 1024;
@@ -13362,7 +13449,7 @@ void SatelliteSim::createGlowResources(VulkanContext &ctx)
             ctx.endOneTimeCommands(cmd);
         }
         vkDestroyBuffer(ctx.device, stageBuf, nullptr);
-        vkFreeMemory(ctx.device, stageMem, nullptr);
+        vmaFreeMem(ctx.device, stageMem, nullptr);
 
         VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
         vci.image = earthDayImg;
@@ -13380,6 +13467,7 @@ void SatelliteSim::createGlowResources(VulkanContext &ctx)
         sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
         sci.maxLod = (float)earthDayMips;
         vkCreateSampler(ctx.device, &sci, nullptr, &earthDaySampler);
+        }
     }
 
     // ── Milky Way skybox texture (binding 13): 8K equirectangular galactic panorama ──
@@ -13404,14 +13492,14 @@ void SatelliteSim::createGlowResources(VulkanContext &ctx)
         VkDeviceSize imgBytes = (VkDeviceSize)w * h * 4;
 
         VkBuffer stageBuf;
-        VkDeviceMemory stageMem;
+        VmaAllocation stageMem;
         ctx.createBuffer(imgBytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                          VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
                          stageBuf, stageMem);
         void *mapped;
-        vkMapMemory(ctx.device, stageMem, 0, imgBytes, 0, &mapped);
+        vmaMapMem(ctx.device, stageMem, 0, imgBytes, 0, &mapped);
         memcpy(mapped, pixels, (size_t)imgBytes);
-        vkUnmapMemory(ctx.device, stageMem);
+        vmaUnmapMem(ctx.device, stageMem);
         stbi_image_free(pixels);
 
         ctx.createImage((uint32_t)w, (uint32_t)h, VK_FORMAT_R8G8B8A8_SRGB,
@@ -13442,7 +13530,7 @@ void SatelliteSim::createGlowResources(VulkanContext &ctx)
             ctx.endOneTimeCommands(cmd);
         }
         vkDestroyBuffer(ctx.device, stageBuf, nullptr);
-        vkFreeMemory(ctx.device, stageMem, nullptr);
+        vmaFreeMem(ctx.device, stageMem, nullptr);
 
         VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
         vci.image = milkyWayImg;
@@ -13464,8 +13552,32 @@ void SatelliteSim::createGlowResources(VulkanContext &ctx)
 
     // ── Earth night texture (binding 4): 8K equirectangular night-lights map ─
     {
-        Log::line("init: texture: assets/textures/8k_earth_nightmap.jpg");
         bootStatus(tx(Txt::BootEarthNightLights));
+        VulkanContext::SlbcLoaded bc;
+        if (ctx.loadSlbcTexture("assets/textures/8k_earth_nightmap.bc7", bc) && bc.cpuCh == 1)
+        {
+            Log::line("init: texture: assets/textures/8k_earth_nightmap.bc7 (BC7)");
+            earthNightImg = bc.img;
+            earthNightMem = bc.mem;
+            earthNightView = bc.view;
+            earthNightMips = bc.mips;
+            earthNightCpuW = (int)bc.cpuW;
+            earthNightCpuH = (int)bc.cpuH;
+            earthNightCpu = std::move(bc.cpuPreview);
+            loadSkyglowSources();
+            VkSamplerCreateInfo sci{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+            sci.magFilter = VK_FILTER_LINEAR;
+            sci.minFilter = VK_FILTER_LINEAR;
+            sci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+            sci.addressModeU = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+            sci.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+            sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+            sci.maxLod = (float)earthNightMips;
+            vkCreateSampler(ctx.device, &sci, nullptr, &earthNightSampler);
+        }
+        else
+        {
+        Log::line("init: texture: assets/textures/8k_earth_nightmap.jpg");
         int w = 0, h = 0, ch = 0;
         stbi_uc *pixels = stbi_load("assets/textures/8k_earth_nightmap.jpg", &w, &h, &ch, 4);
         if (!pixels)
@@ -13475,14 +13587,14 @@ void SatelliteSim::createGlowResources(VulkanContext &ctx)
         VkDeviceSize imgBytes = (VkDeviceSize)w * h * 4;
 
         VkBuffer stageBuf;
-        VkDeviceMemory stageMem;
+        VmaAllocation stageMem;
         ctx.createBuffer(imgBytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                          VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
                          stageBuf, stageMem);
         void *mapped;
-        vkMapMemory(ctx.device, stageMem, 0, imgBytes, 0, &mapped);
+        vmaMapMem(ctx.device, stageMem, 0, imgBytes, 0, &mapped);
         memcpy(mapped, pixels, (size_t)imgBytes);
-        vkUnmapMemory(ctx.device, stageMem);
+        vmaUnmapMem(ctx.device, stageMem);
 
         // CPU-side downsample to 2160×1080 (~18km/px, matches earthElevCpu) for the observer
         // light-pollution lookup — stores precomputed Rec.709 luminance, one byte per texel.
@@ -13547,7 +13659,7 @@ void SatelliteSim::createGlowResources(VulkanContext &ctx)
             ctx.endOneTimeCommands(cmd);
         }
         vkDestroyBuffer(ctx.device, stageBuf, nullptr);
-        vkFreeMemory(ctx.device, stageMem, nullptr);
+        vmaFreeMem(ctx.device, stageMem, nullptr);
 
         VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
         vci.image = earthNightImg;
@@ -13565,6 +13677,7 @@ void SatelliteSim::createGlowResources(VulkanContext &ctx)
         sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
         sci.maxLod = (float)earthNightMips;
         vkCreateSampler(ctx.device, &sci, nullptr, &earthNightSampler);
+        }
     }
 
     // ── City day/night detail textures (bindings 14/15): small tileable maps blended onto
@@ -13573,21 +13686,41 @@ void SatelliteSim::createGlowResources(VulkanContext &ctx)
         struct
         {
             const char *path;
+            const char *bcPath;
             VkImage *img;
-            VkDeviceMemory *mem;
+            VmaAllocation *mem;
             VkImageView *view;
             VkSampler *sampler;
             uint32_t *mips;
         } detailTexes[2] = {
-            {"assets/textures/city_day_detail.jpg", &cityDayDetailImg, &cityDayDetailMem,
+            {"assets/textures/city_day_detail.jpg", "assets/textures/city_day_detail.bc7", &cityDayDetailImg, &cityDayDetailMem,
              &cityDayDetailView, &cityDayDetailSampler, &cityDayDetailMips},
-            {"assets/textures/city_night_detail.jpg", &cityNightDetailImg, &cityNightDetailMem,
+            {"assets/textures/city_night_detail.jpg", "assets/textures/city_night_detail.bc7", &cityNightDetailImg, &cityNightDetailMem,
              &cityNightDetailView, &cityNightDetailSampler, &cityNightDetailMips},
         };
         for (auto &t : detailTexes)
         {
-            Log::line("init: texture: " + std::string(t.path));
             bootStatus(std::strstr(t.path, "night") ? tx(Txt::BootCityLightsDetail) : tx(Txt::BootCityDetail));
+            VulkanContext::SlbcLoaded bc;
+            if (ctx.loadSlbcTexture(t.bcPath, bc))
+            {
+                Log::line("init: texture: " + std::string(t.bcPath) + " (BC7)");
+                *t.img = bc.img;
+                *t.mem = bc.mem;
+                *t.view = bc.view;
+                *t.mips = bc.mips;
+                VkSamplerCreateInfo sci{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+                sci.magFilter = VK_FILTER_LINEAR;
+                sci.minFilter = VK_FILTER_LINEAR;
+                sci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+                sci.addressModeU = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+                sci.addressModeV = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+                sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+                sci.maxLod = (float)*t.mips;
+                vkCreateSampler(ctx.device, &sci, nullptr, t.sampler);
+                continue;
+            }
+            Log::line("init: texture: " + std::string(t.path));
             int w = 0, h = 0, ch = 0;
             stbi_uc *pixels = stbi_load(t.path, &w, &h, &ch, 4);
             if (!pixels)
@@ -13597,14 +13730,14 @@ void SatelliteSim::createGlowResources(VulkanContext &ctx)
             VkDeviceSize imgBytes = (VkDeviceSize)w * h * 4;
 
             VkBuffer stageBuf;
-            VkDeviceMemory stageMem;
+            VmaAllocation stageMem;
             ctx.createBuffer(imgBytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                              VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
                              stageBuf, stageMem);
             void *mapped;
-            vkMapMemory(ctx.device, stageMem, 0, imgBytes, 0, &mapped);
+            vmaMapMem(ctx.device, stageMem, 0, imgBytes, 0, &mapped);
             memcpy(mapped, pixels, (size_t)imgBytes);
-            vkUnmapMemory(ctx.device, stageMem);
+            vmaUnmapMem(ctx.device, stageMem);
             stbi_image_free(pixels);
 
             ctx.createImage((uint32_t)w, (uint32_t)h, VK_FORMAT_R8G8B8A8_SRGB,
@@ -13635,7 +13768,7 @@ void SatelliteSim::createGlowResources(VulkanContext &ctx)
                 ctx.endOneTimeCommands(cmd);
             }
             vkDestroyBuffer(ctx.device, stageBuf, nullptr);
-            vkFreeMemory(ctx.device, stageMem, nullptr);
+            vmaFreeMem(ctx.device, stageMem, nullptr);
 
             VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
             vci.image = *t.img;
@@ -13687,15 +13820,15 @@ void SatelliteSim::createGlowResources(VulkanContext &ctx)
             VkDeviceSize imgBytes = (VkDeviceSize)w * h * 1;
 
             VkBuffer stageBuf;
-            VkDeviceMemory stageMem;
+            VmaAllocation stageMem;
             ctx.createBuffer(imgBytes,
                              VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                              VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
                              stageBuf, stageMem);
             void *mapped;
-            vkMapMemory(ctx.device, stageMem, 0, imgBytes, 0, &mapped);
+            vmaMapMem(ctx.device, stageMem, 0, imgBytes, 0, &mapped);
             memcpy(mapped, pixels, imgBytes);
-            vkUnmapMemory(ctx.device, stageMem);
+            vmaUnmapMem(ctx.device, stageMem);
 
             // Downsample to 2160×1080 (10:1 each axis, ~18 km/pixel) for CPU observer height
             earthElevCpuW = 2160;
@@ -13751,7 +13884,7 @@ void SatelliteSim::createGlowResources(VulkanContext &ctx)
                                 (uint32_t)w, (uint32_t)h, earthElevMips);
             ctx.endOneTimeCommands(cmd);
             vkDestroyBuffer(ctx.device, stageBuf, nullptr);
-            vkFreeMemory(ctx.device, stageMem, nullptr);
+            vmaFreeMem(ctx.device, stageMem, nullptr);
 
             VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
             vci.image = earthElevImg;
@@ -13814,13 +13947,13 @@ void SatelliteSim::createGlowResources(VulkanContext &ctx)
             VkDeviceSize imgBytes = (VkDeviceSize)w * h * 2;
 
             VkBuffer stageBuf;
-            VkDeviceMemory stageMem;
+            VmaAllocation stageMem;
             ctx.createBuffer(imgBytes,
                              VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                              VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
                              stageBuf, stageMem);
             void *mapped;
-            vkMapMemory(ctx.device, stageMem, 0, imgBytes, 0, &mapped);
+            vmaMapMem(ctx.device, stageMem, 0, imgBytes, 0, &mapped);
             {
                 unsigned char *dst = (unsigned char *)mapped;
                 const size_t n = (size_t)w * h;
@@ -13831,7 +13964,7 @@ void SatelliteSim::createGlowResources(VulkanContext &ctx)
                     dst[2 * i + 1] = haveLevel ? rawLevel[i] : 0;
                 }
             }
-            vkUnmapMemory(ctx.device, stageMem);
+            vmaUnmapMem(ctx.device, stageMem);
             if (pixelsFromStb)
                 stbi_image_free(pixels);
             pixels = nullptr;
@@ -13866,7 +13999,7 @@ void SatelliteSim::createGlowResources(VulkanContext &ctx)
                                 (uint32_t)w, (uint32_t)h, earthSpecMips);
             ctx.endOneTimeCommands(cmd);
             vkDestroyBuffer(ctx.device, stageBuf, nullptr);
-            vkFreeMemory(ctx.device, stageMem, nullptr);
+            vmaFreeMem(ctx.device, stageMem, nullptr);
 
             VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
             vci.image = earthSpecImg;
@@ -13896,8 +14029,31 @@ void SatelliteSim::createGlowResources(VulkanContext &ctx)
 
     // ── Load earth cloud map (binding 7): 8K R8_UNORM grayscale coverage ─────────
     {
-        Log::line("init: texture: assets/textures/8k_earth_clouds.jpg");
         bootStatus(tx(Txt::BootCloudMap));
+        VulkanContext::SlbcLoaded bc;
+        if (ctx.loadSlbcTexture("assets/textures/8k_earth_clouds.bc4", bc) && bc.cpuCh == 1)
+        {
+            Log::line("init: texture: assets/textures/8k_earth_clouds.bc4 (BC4)");
+            earthCloudsImg = bc.img;
+            earthCloudsMem = bc.mem;
+            earthCloudsView = bc.view;
+            earthCloudsMips = bc.mips;
+            earthCloudsCpuW = (int)bc.cpuW;
+            earthCloudsCpuH = (int)bc.cpuH;
+            earthCloudsCpu = std::move(bc.cpuPreview);
+            VkSamplerCreateInfo sci{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+            sci.magFilter = VK_FILTER_LINEAR;
+            sci.minFilter = VK_FILTER_LINEAR;
+            sci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+            sci.addressModeU = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+            sci.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+            sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+            sci.maxLod = (float)earthCloudsMips;
+            vkCreateSampler(ctx.device, &sci, nullptr, &earthCloudsSampler);
+        }
+        else
+        {
+        Log::line("init: texture: assets/textures/8k_earth_clouds.jpg");
         int w, h, ch;
         unsigned char *pixels = stbi_load("assets/textures/8k_earth_clouds.jpg", &w, &h, &ch, 1);
         if (pixels)
@@ -13906,15 +14062,15 @@ void SatelliteSim::createGlowResources(VulkanContext &ctx)
             VkDeviceSize imgBytes = (VkDeviceSize)w * h;
 
             VkBuffer stageBuf;
-            VkDeviceMemory stageMem;
+            VmaAllocation stageMem;
             ctx.createBuffer(imgBytes,
                              VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                              VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
                              stageBuf, stageMem);
             void *mapped;
-            vkMapMemory(ctx.device, stageMem, 0, imgBytes, 0, &mapped);
+            vmaMapMem(ctx.device, stageMem, 0, imgBytes, 0, &mapped);
             memcpy(mapped, pixels, (size_t)imgBytes);
-            vkUnmapMemory(ctx.device, stageMem);
+            vmaUnmapMem(ctx.device, stageMem);
             // Box-filtered 1024x512 byte copy (~39 km/px on the 8K source) for the ambience's `cloud`
             // driver: how cloudy the sky is over the listener. The decode above is already paid for,
             // so this is ~0.5 MB and a few million adds at boot for a per-place weather sample.
@@ -13965,7 +14121,7 @@ void SatelliteSim::createGlowResources(VulkanContext &ctx)
                                 (uint32_t)w, (uint32_t)h, earthCloudsMips);
             ctx.endOneTimeCommands(cmd);
             vkDestroyBuffer(ctx.device, stageBuf, nullptr);
-            vkFreeMemory(ctx.device, stageMem, nullptr);
+            vmaFreeMem(ctx.device, stageMem, nullptr);
 
             VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
             vci.image = earthCloudsImg;
@@ -13987,6 +14143,7 @@ void SatelliteSim::createGlowResources(VulkanContext &ctx)
         else
         {
             fprintf(stderr, "Warning: could not load 8k_earth_clouds.jpg; cloud map disabled\n");
+        }
         }
     }
 
@@ -14518,7 +14675,7 @@ void SatelliteSim::destroySkyLowResResources(VkDevice device)
     if (skyLowResColorImg)
         vkDestroyImage(device, skyLowResColorImg, nullptr);
     if (skyLowResColorMem)
-        vkFreeMemory(device, skyLowResColorMem, nullptr);
+        vmaFreeMem(device, skyLowResColorMem, nullptr);
     if (skyLowResRenderPass)
         vkDestroyRenderPass(device, skyLowResRenderPass, nullptr);
     skyLowResPipeline = VK_NULL_HANDLE;
@@ -14597,8 +14754,40 @@ void SatelliteSim::createSkyTaaResources(VulkanContext &ctx)
         ctx.endOneTimeCommands(c);
     }
 
-    // ── Render pass: colour + depth copy, overwritten whole -> SHADER_READ_ONLY ──────────────
-    VkAttachmentDescription att[2] = {};
+    // ── Stencil attachment for Phase 2 stencil-masked fullscreen sky buckets ──────────────────
+    skyTaaStencilFmt = VK_FORMAT_UNDEFINED;
+    {
+        const VkFormat cands[3] = {VK_FORMAT_S8_UINT, VK_FORMAT_D24_UNORM_S8_UINT, VK_FORMAT_D32_SFLOAT_S8_UINT};
+        for (VkFormat f : cands)
+        {
+            VkFormatProperties fp{};
+            vkGetPhysicalDeviceFormatProperties(ctx.physicalDevice, f, &fp);
+            if (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT)
+            {
+                skyTaaStencilFmt = f;
+                break;
+            }
+        }
+    }
+    if (skyTaaStencilFmt != VK_FORMAT_UNDEFINED)
+    {
+        ctx.createImage(W, H, skyTaaStencilFmt, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
+                        skyTaaStencilImg, skyTaaStencilMem);
+        VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        vci.image = skyTaaStencilImg;
+        vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        vci.format = skyTaaStencilFmt;
+        vci.subresourceRange.aspectMask = (skyTaaStencilFmt == VK_FORMAT_S8_UINT)
+            ? VK_IMAGE_ASPECT_STENCIL_BIT
+            : (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT);
+        vci.subresourceRange.levelCount = 1;
+        vci.subresourceRange.layerCount = 1;
+        vkCreateImageView(ctx.device, &vci, nullptr, &skyTaaStencilView);
+    }
+
+    // ── Render pass: colour + depth copy (+ S8 stencil mask), overwritten whole -> SHADER_READ_ONLY ──
+    const bool hasStencil = (skyTaaStencilView != VK_NULL_HANDLE);
+    VkAttachmentDescription att[3] = {};
     const VkFormat fmts[2] = {VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_R32_SFLOAT};
     for (int i = 0; i < 2; ++i)
     {
@@ -14611,18 +14800,31 @@ void SatelliteSim::createSkyTaaResources(VulkanContext &ctx)
         att[i].initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
         att[i].finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     }
+    if (hasStencil)
+    {
+        att[2].format = skyTaaStencilFmt;
+        att[2].samples = VK_SAMPLE_COUNT_1_BIT;
+        att[2].loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        att[2].storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        att[2].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+        att[2].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        att[2].initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        att[2].finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+    }
     VkAttachmentReference refs[2] = {{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL}, {1, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL}};
+    VkAttachmentReference dsRef{2, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
     VkSubpassDescription sub{};
     sub.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
     sub.colorAttachmentCount = 2;
     sub.pColorAttachments = refs;
+    sub.pDepthStencilAttachment = hasStencil ? &dsRef : nullptr;
     VkSubpassDependency deps[2] = {};
     deps[0].srcSubpass = VK_SUBPASS_EXTERNAL; // the compute passes before it (cloud targets, depth)
     deps[0].dstSubpass = 0;
     deps[0].srcStageMask = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
-    deps[0].dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+    deps[0].dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT;
     deps[0].srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-    deps[0].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    deps[0].dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
     deps[1].srcSubpass = 0;                   // -> the resolve and the main pass's depth restore
     deps[1].dstSubpass = VK_SUBPASS_EXTERNAL;
     deps[1].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
@@ -14630,7 +14832,7 @@ void SatelliteSim::createSkyTaaResources(VulkanContext &ctx)
     deps[1].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
     deps[1].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
     VkRenderPassCreateInfo rpci{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
-    rpci.attachmentCount = 2;
+    rpci.attachmentCount = hasStencil ? 3u : 2u;
     rpci.pAttachments = att;
     rpci.subpassCount = 1;
     rpci.pSubpasses = &sub;
@@ -14638,10 +14840,10 @@ void SatelliteSim::createSkyTaaResources(VulkanContext &ctx)
     rpci.pDependencies = deps;
     if (vkCreateRenderPass(ctx.device, &rpci, nullptr, &skyTaaRenderPass) != VK_SUCCESS)
         throw std::runtime_error("SatelliteSim: failed to create sky TAA render pass");
-    VkImageView fbViews[2] = {skyTaaColorView, skyTaaDepthView};
+    VkImageView fbViews[3] = {skyTaaColorView, skyTaaDepthView, skyTaaStencilView};
     VkFramebufferCreateInfo fci{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
     fci.renderPass = skyTaaRenderPass;
-    fci.attachmentCount = 2;
+    fci.attachmentCount = hasStencil ? 3u : 2u;
     fci.pAttachments = fbViews;
     fci.width = W;
     fci.height = H;
@@ -14710,6 +14912,7 @@ void SatelliteSim::createSkyTaaResources(VulkanContext &ctx)
         }
         vkDestroyShaderModule(ctx.device, vert, nullptr);
         vkDestroyShaderModule(ctx.device, frag, nullptr);
+        destroySkyTaaTilePipelines(ctx.device);
     }
 
     // ── Samplers ────────────────────────────────────────────────────────────────────────────────
@@ -14874,13 +15077,14 @@ void SatelliteSim::destroySkyTaaResources(VkDevice device)
     auto dp = [&](VkPipeline &p) { if (p) vkDestroyPipeline(device, p, nullptr); p = VK_NULL_HANDLE; };
     auto dl = [&](VkPipelineLayout &p) { if (p) vkDestroyPipelineLayout(device, p, nullptr); p = VK_NULL_HANDLE; };
     auto dsl = [&](VkDescriptorSetLayout &p) { if (p) vkDestroyDescriptorSetLayout(device, p, nullptr); p = VK_NULL_HANDLE; };
-    auto di = [&](VkImage &img, VkDeviceMemory &mem, VkImageView &v) {
+    auto di = [&](VkImage &img, VmaAllocation &mem, VkImageView &v) {
         if (v) vkDestroyImageView(device, v, nullptr);
         if (img) vkDestroyImage(device, img, nullptr);
-        if (mem) vkFreeMemory(device, mem, nullptr);
+        if (mem) vmaFreeMem(device, mem, nullptr);
         v = VK_NULL_HANDLE; img = VK_NULL_HANDLE; mem = VK_NULL_HANDLE;
     };
     dp(skyTaaPipeline);
+    destroySkyTaaTilePipelines(device);
     dp(skyTaaResolvePipeline);
     dp(skyTaaRestorePipeline);
     dl(skyTaaResolvePipeLayout);
@@ -14898,6 +15102,8 @@ void SatelliteSim::destroySkyTaaResources(VkDevice device)
     skyTaaRenderPass = VK_NULL_HANDLE;
     di(skyTaaColorImg, skyTaaColorMem, skyTaaColorView);
     di(skyTaaDepthImg, skyTaaDepthMem, skyTaaDepthView);
+    di(skyTaaStencilImg, skyTaaStencilMem, skyTaaStencilView);
+    skyTaaStencilFmt = VK_FORMAT_UNDEFINED;
     for (int k = 0; k < 2; ++k)
     {
         di(skyTaaHistColorImg[k], skyTaaHistColorMem[k], skyTaaHistColorView[k]);
@@ -14917,24 +15123,46 @@ bool SatelliteSim::recordSkyTaa(VkCommandBuffer cmd, VulkanContext &ctx, uint32_
         return false;
     }
     SatDrawPC pc = buildSkyDrawPC(ctx);
+    const VkExtent2D inE = skyTaaInExtent(ctx);
+    if (skyTilesEnabled())
+    {
+        if (skyTaaTilePipes[0] == VK_NULL_HANDLE)
+            createSkyTaaTilePipelines(ctx);
+        if (skyTaaTilePipes[0] != VK_NULL_HANDLE && skyTaaStampPipe != VK_NULL_HANDLE)
+            recordSkyTileClassify(cmd, ctx, inE);
+    }
+
+    VkClearValue clears[3] = {};
+    clears[2].depthStencil = {1.0f, 2u}; // stencil = 2 (MIXED_FULL default)
     VkRenderPassBeginInfo rbi{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
     rbi.renderPass = skyTaaRenderPass;
     rbi.framebuffer = skyTaaFramebuffer;
-    const VkExtent2D inE = skyTaaInExtent(ctx);
     rbi.renderArea = {{0, 0}, inE};
+    if (skyTaaStencilView != VK_NULL_HANDLE)
+    {
+        rbi.clearValueCount = 3;
+        rbi.pClearValues = clears;
+    }
     vkCmdBeginRenderPass(cmd, &rbi, VK_SUBPASS_CONTENTS_INLINE);
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, skyTaaPipeline);
     {
         const VkViewport vp{0.0f, 0.0f, (float)inE.width, (float)inE.height, 0.0f, 1.0f};
         const VkRect2D sc{{0, 0}, inE};
         vkCmdSetViewport(cmd, 0, 1, &vp);
         vkCmdSetScissor(cmd, 0, 1, &sc);
     }
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, skyBgPipeLayout, 0, 1, &skyDescSet, 0, nullptr);
-    if (tcSupported)
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, skyBgPipeLayout, 1, 1, &tcSet, 0, nullptr);
-    vkCmdPushConstants(cmd, skyBgPipeLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
-    vkCmdDraw(cmd, 3, 1, 0, 0);
+    if (skyTilesClassified && skyTaaTilePipes[0] != VK_NULL_HANDLE && skyTaaStampPipe != VK_NULL_HANDLE)
+    {
+        recordSkyTaaTiledDraw(cmd, pc);
+    }
+    else
+    {
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, skyTaaPipeline);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, skyBgPipeLayout, 0, 1, &skyDescSet, 0, nullptr);
+        if (tcSupported)
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, skyBgPipeLayout, 1, 1, &tcSet, 0, nullptr);
+        vkCmdPushConstants(cmd, skyBgPipeLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
+        vkCmdDraw(cmd, 3, 1, 0, 0);
+    }
     vkCmdEndRenderPass(cmd);
     ctx.writeTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 6);
 
@@ -15387,7 +15615,7 @@ void SatelliteSim::destroyFlareResources(VkDevice device)
     if (glareAccumImg)
         vkDestroyImage(device, glareAccumImg, nullptr);
     if (glareAccumMem)
-        vkFreeMemory(device, glareAccumMem, nullptr);
+        vmaFreeMem(device, glareAccumMem, nullptr);
     glareAccumFramebuffer = VK_NULL_HANDLE;
     glareAccumRenderPass = VK_NULL_HANDLE;
     glareAccumView = VK_NULL_HANDLE;
@@ -15402,13 +15630,13 @@ void SatelliteSim::destroyFlareResources(VkDevice device)
     if (flareSourceImg)
         vkDestroyImage(device, flareSourceImg, nullptr);
     if (flareSourceMem)
-        vkFreeMemory(device, flareSourceMem, nullptr);
+        vmaFreeMem(device, flareSourceMem, nullptr);
     if (flareScratchView)
         vkDestroyImageView(device, flareScratchView, nullptr);
     if (flareScratchImg)
         vkDestroyImage(device, flareScratchImg, nullptr);
     if (flareScratchMem)
-        vkFreeMemory(device, flareScratchMem, nullptr);
+        vmaFreeMem(device, flareScratchMem, nullptr);
     flareSourceFramebuffer = VK_NULL_HANDLE;
     flareSourceRenderPass = VK_NULL_HANDLE;
     flareSourceView = VK_NULL_HANDLE;
@@ -15870,7 +16098,9 @@ GlarePC SatelliteSim::buildGlarePC(const VulkanContext &ctx, float eyeAdapt) con
 // thin streaks.
 void SatelliteSim::createTrailResources(VulkanContext &ctx)
 {
-    trailAccumExtent = ctx.swapExtent;
+    // Lazy: allocate a 1x1 cleared placeholder while star trails are off (saves 16.6 MB at 1080p);
+    // recordCompute() hydrates to ctx.swapExtent on the first frame trailEnabled is true.
+    trailAccumExtent = trailEnabled ? ctx.swapExtent : VkExtent2D{1u, 1u};
 
     // ── Render pass: single color attachment, LOAD -> GENERAL throughout ─────────────────────
     // LOAD_OP_LOAD (not CLEAR) because persistence across frames is the whole point. initialLayout/
@@ -15956,7 +16186,7 @@ void SatelliteSim::destroyTrailResources(VkDevice device)
     if (trailAccumImg)
         vkDestroyImage(device, trailAccumImg, nullptr);
     if (trailAccumMem)
-        vkFreeMemory(device, trailAccumMem, nullptr);
+        vmaFreeMem(device, trailAccumMem, nullptr);
     trailAccumFramebuffer = VK_NULL_HANDLE;
     trailAccumRenderPass = VK_NULL_HANDLE;
     trailAccumView = VK_NULL_HANDLE;
@@ -18080,49 +18310,285 @@ void SatelliteSim::loadDefinitions()
     if (!bakeJobs.empty())
     {
         const auto b0 = std::chrono::steady_clock::now();
-        // Largest first (by component count), so the long ones (stations, stacks) do not finish last on one thread.
-        std::vector<size_t> order(bakeJobs.size());
-        for (size_t i = 0; i < order.size(); ++i)
-            order[i] = i;
+
+        // ── Binary disk cache for baked satellite models (model_bake_cache.bin) ──
+        // Keyed by (modelId, FNV-1a hash of the model JSON file bytes, lobe budget).
+        // Avoids re-tessellating, baking lobes, running the brute-force validator, building
+        // occlusion, and writing 181 debug OBJs (~3.7-5.1 s) on every launch.
+        struct CachedModelBake
+        {
+            uint64_t fileHash = 0;
+            int32_t budget = 0;
+            float crossSectionM2 = 0.0f, mirrorFrac = 0.0f;
+            float meshRadiusM = 0.0f, meshFill = 0.0f, meanAreaM2 = 0.0f, sizeM = 0.0f;
+            float debrisArrayShare = 0.0f, debrisRadiatorShare = 0.0f;
+            int32_t droppedOccluders = 0;
+            std::vector<GpuSatLobe> lobes;
+            std::vector<SatOccluder> occOccluders;
+            std::vector<glm::dvec3> occCompPivot;
+            std::vector<SatLobeSamples> occLobes;
+            std::vector<GpuSatOccluder> gpuOccluders;
+            std::vector<GpuSatLobeSample> gpuSamples;
+            glm::vec4 gpuOriginT[kMaxAttitudeGroups] = {};
+        };
+        static constexpr uint32_t kBakeCacheMagic = 0x43424D53u; // "SMBC"
+        static constexpr uint32_t kBakeCacheVer = 1u;
+        const bool useCache = !(std::getenv("SATLIGHTSIM_NO_MODEL_CACHE") && std::getenv("SATLIGHTSIM_NO_MODEL_CACHE")[0] == '1');
+        // Mirror pipeline_cache.bin placement: prefer exeDir_ when writable (shared across runs of this build),
+        // else fall back to userDataDir_ (read-only install).
+        std::filesystem::path cachePath = std::filesystem::path(exeDir_) / "model_bake_cache.bin";
+        if (!std::filesystem::exists(cachePath))
+        {
+            const auto probeTmp = std::filesystem::path(exeDir_) / ".model_cache_probe.tmp";
+            std::ofstream probe(probeTmp, std::ios::binary | std::ios::trunc);
+            if (probe.is_open())
+            {
+                probe.close();
+                std::error_code ec;
+                std::filesystem::remove(probeTmp, ec);
+            }
+            else
+                cachePath = std::filesystem::path(userDataDir_) / "model_bake_cache.bin";
+        }
+        std::unordered_map<std::string, CachedModelBake> bakeCache;
+
+        auto hashModelFile = [&](const std::string &modelId) -> uint64_t {
+            const auto p = std::filesystem::path(exeDir_) / "satellite_models" / (modelId + ".json");
+            std::ifstream f(p, std::ios::binary);
+            if (!f.is_open()) return 0ull;
+            uint64_t h = 14695981039346656037ull;
+            char buf[4096];
+            while (f.read(buf, sizeof(buf)) || f.gcount() > 0)
+            {
+                const std::streamsize n = f.gcount();
+                for (std::streamsize i = 0; i < n; ++i)
+                {
+                    h ^= (uint8_t)buf[i];
+                    h *= 1099511628211ull;
+                }
+            }
+            return h ? h : 1ull;
+        };
+
+        if (useCache)
+        {
+            std::ifstream in(cachePath, std::ios::binary);
+            auto rd = [&](void *dst, size_t n) -> bool {
+                return (bool)in.read(reinterpret_cast<char *>(dst), (std::streamsize)n);
+            };
+            uint32_t hdr[8] = {};
+            if (in.is_open() && rd(hdr, sizeof(hdr)) &&
+                hdr[0] == kBakeCacheMagic && hdr[1] == kBakeCacheVer &&
+                hdr[2] == (uint32_t)sizeof(GpuSatLobe) &&
+                hdr[3] == (uint32_t)sizeof(SatOccluder) &&
+                hdr[4] == (uint32_t)sizeof(SatLobeSamples) &&
+                hdr[5] == (uint32_t)sizeof(GpuSatOccluder) &&
+                hdr[6] == (uint32_t)sizeof(GpuSatLobeSample))
+            {
+                const uint32_t count = hdr[7];
+                for (uint32_t ei = 0; ei < count && ei < 4096u; ++ei)
+                {
+                    uint32_t idLen = 0;
+                    if (!rd(&idLen, 4) || idLen == 0 || idLen > 256u) { bakeCache.clear(); break; }
+                    std::string id(idLen, '\0');
+                    CachedModelBake e;
+                    uint32_t nL = 0, nOO = 0, nOP = 0, nOL = 0, nGO = 0, nGS = 0;
+                    if (!rd(id.data(), idLen) ||
+                        !rd(&e.fileHash, 8) || !rd(&e.budget, 4) ||
+                        !rd(&e.crossSectionM2, 4) || !rd(&e.mirrorFrac, 4) ||
+                        !rd(&e.meshRadiusM, 4) || !rd(&e.meshFill, 4) ||
+                        !rd(&e.meanAreaM2, 4) || !rd(&e.sizeM, 4) ||
+                        !rd(&e.debrisArrayShare, 4) || !rd(&e.debrisRadiatorShare, 4) ||
+                        !rd(&e.droppedOccluders, 4) ||
+                        !rd(e.gpuOriginT, sizeof(e.gpuOriginT)) ||
+                        !rd(&nL, 4) || !rd(&nOO, 4) || !rd(&nOP, 4) || !rd(&nOL, 4) || !rd(&nGO, 4) || !rd(&nGS, 4) ||
+                        nL > 4096u || nOO > 256u || nOP > 16384u || nOL > 4096u || nGO > 256u || nGS > 65536u)
+                    {
+                        bakeCache.clear();
+                        break;
+                    }
+                    e.lobes.resize(nL);
+                    e.occOccluders.resize(nOO);
+                    e.occCompPivot.resize(nOP);
+                    e.occLobes.resize(nOL);
+                    e.gpuOccluders.resize(nGO);
+                    e.gpuSamples.resize(nGS);
+                    if ((nL && !rd(e.lobes.data(), nL * sizeof(GpuSatLobe))) ||
+                        (nOO && !rd(e.occOccluders.data(), nOO * sizeof(SatOccluder))) ||
+                        (nOP && !rd(e.occCompPivot.data(), nOP * sizeof(glm::dvec3))) ||
+                        (nOL && !rd(e.occLobes.data(), nOL * sizeof(SatLobeSamples))) ||
+                        (nGO && !rd(e.gpuOccluders.data(), nGO * sizeof(GpuSatOccluder))) ||
+                        (nGS && !rd(e.gpuSamples.data(), nGS * sizeof(GpuSatLobeSample))))
+                    {
+                        bakeCache.clear();
+                        break;
+                    }
+                    bakeCache.emplace(std::move(id), std::move(e));
+                }
+            }
+        }
+
+        std::vector<uint64_t> jobHashes(bakeJobs.size(), 0ull);
+        std::vector<uint8_t> jobHit(bakeJobs.size(), 0u);
+        size_t cacheHits = 0;
+        if (useCache)
+        {
+            for (size_t i = 0; i < bakeJobs.size(); ++i)
+            {
+                const BakeJob &j = bakeJobs[i];
+                SatelliteType &t = satTypes[j.ti];
+                const uint64_t h = hashModelFile(t.modelId);
+                jobHashes[i] = h;
+                auto it = h ? bakeCache.find(t.modelId) : bakeCache.end();
+                if (it != bakeCache.end() && it->second.fileHash == h && it->second.budget == j.budget)
+                {
+                    const CachedModelBake &c = it->second;
+                    t.lobes = c.lobes;
+                    t.lobeBudget = c.budget;
+                    t.occlusion.occluders = c.occOccluders;
+                    t.occlusion.groups = j.model->groups;
+                    t.occlusion.compPivot = c.occCompPivot;
+                    t.occlusion.lobes = c.occLobes;
+                    t.occlusion.droppedOccluders = c.droppedOccluders;
+                    t.occlusionGpu.occluders = c.gpuOccluders;
+                    t.occlusionGpu.samples = c.gpuSamples;
+                    std::memcpy(t.occlusionGpu.originT, c.gpuOriginT, sizeof(c.gpuOriginT));
+                    t.model = std::make_shared<const SatModel>(*j.model);
+                    t.crossSectionM2 = c.crossSectionM2;
+                    t.mirrorFrac = c.mirrorFrac;
+                    t.meshRadiusM = c.meshRadiusM;
+                    t.meshFill = c.meshFill;
+                    t.meanAreaM2 = c.meanAreaM2;
+                    t.sizeM = c.sizeM;
+                    t.debrisArrayShare = c.debrisArrayShare;
+                    t.debrisRadiatorShare = c.debrisRadiatorShare;
+                    jobHit[i] = 1u;
+                    ++cacheHits;
+                }
+            }
+        }
+
+        // Largest first (by component count), only for cache misses.
+        std::vector<size_t> order;
+        order.reserve(bakeJobs.size() - cacheHits);
+        for (size_t i = 0; i < bakeJobs.size(); ++i)
+            if (!jobHit[i])
+                order.push_back(i);
         std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
             return bakeJobs[a].model->components.size() > bakeJobs[b].model->components.size();
         });
-        std::atomic<size_t> next{0}, done{0};
-        auto run = [&] {
-            for (size_t k = next.fetch_add(1); k < order.size(); k = next.fetch_add(1))
-            {
-                BakeJob &j = bakeJobs[order[k]];
-                bakeModelType(satTypes[j.ti], *j.model, j.budget, j.count, &j.log);
-                done.fetch_add(1);
-            }
-        };
-        const size_t nThreads = std::clamp<size_t>(std::thread::hardware_concurrency(), 1, 16);
-        std::vector<std::thread> th;
-        for (size_t w = 0; w + 1 < nThreads && w + 1 < bakeJobs.size(); ++w)
-            th.emplace_back(run);
-        if (th.empty())
-            run();
-        // The main thread keeps the loading screen up to date (bootStatus presents a frame: main thread only).
-        size_t shown = SIZE_MAX;
-        while (done.load() < bakeJobs.size())
+        size_t nThreadsUsed = 1;
+        if (!order.empty())
         {
-            const size_t d = done.load();
-            if (d != shown)
+            std::atomic<size_t> next{0}, done{cacheHits};
+            auto run = [&] {
+                for (size_t k = next.fetch_add(1); k < order.size(); k = next.fetch_add(1))
+                {
+                    BakeJob &j = bakeJobs[order[k]];
+                    bakeModelType(satTypes[j.ti], *j.model, j.budget, j.count, &j.log);
+                    done.fetch_add(1);
+                }
+            };
+            const size_t nThreads = std::clamp<size_t>(std::thread::hardware_concurrency(), 1, 16);
+            std::vector<std::thread> th;
+            for (size_t w = 0; w + 1 < nThreads && w + 1 < order.size(); ++w)
+                th.emplace_back(run);
+            if (th.empty())
+                run();
+            nThreadsUsed = std::max<size_t>(th.size(), 1);
+            size_t shown = SIZE_MAX;
+            while (done.load() < bakeJobs.size())
             {
-                shown = d;
-                bootStatus(("Satellite models " + std::to_string(d) + " / " + std::to_string(bakeJobs.size())).c_str());
+                const size_t d = done.load();
+                if (d != shown)
+                {
+                    shown = d;
+                    bootStatus(("Satellite models " + std::to_string(d) + " / " + std::to_string(bakeJobs.size())).c_str());
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
             }
-            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            for (std::thread &x : th)
+                x.join();
+            for (const BakeJob &j : bakeJobs)
+                for (const std::string &s : j.log)
+                    Log::line(s);
         }
-        for (std::thread &x : th)
-            x.join();
-        for (const BakeJob &j : bakeJobs)
-            for (const std::string &s : j.log)
-                Log::line(s);
-        char msg[128];
-        snprintf(msg, sizeof(msg), "constellation: %zu satellite models baked in %.0f ms (%zu threads)", bakeJobs.size(),
+
+        // Write updated cache if any model missed (best-effort atomic rename).
+        if (useCache && !order.empty())
+        {
+            auto tmpPath = cachePath;
+            tmpPath += ".tmp";
+            std::ofstream out(tmpPath, std::ios::binary | std::ios::trunc);
+            if (out.is_open())
+            {
+                auto wr = [&](const void *src, size_t n) {
+                    if (n) out.write(reinterpret_cast<const char *>(src), (std::streamsize)n);
+                };
+                uint32_t validCount = 0;
+                for (size_t i = 0; i < bakeJobs.size(); ++i)
+                    if (jobHashes[i] != 0ull && !satTypes[bakeJobs[i].ti].lobes.empty())
+                        ++validCount;
+                const uint32_t hdr[8] = {kBakeCacheMagic, kBakeCacheVer,
+                                         (uint32_t)sizeof(GpuSatLobe),
+                                         (uint32_t)sizeof(SatOccluder),
+                                         (uint32_t)sizeof(SatLobeSamples),
+                                         (uint32_t)sizeof(GpuSatOccluder),
+                                         (uint32_t)sizeof(GpuSatLobeSample),
+                                         validCount};
+                wr(hdr, sizeof(hdr));
+                for (size_t i = 0; i < bakeJobs.size(); ++i)
+                {
+                    const BakeJob &j = bakeJobs[i];
+                    const SatelliteType &t = satTypes[j.ti];
+                    if (jobHashes[i] == 0ull || t.lobes.empty())
+                        continue;
+                    const uint32_t idLen = (uint32_t)t.modelId.size();
+                    const int32_t bud = j.budget;
+                    const int32_t drop = t.occlusion.droppedOccluders;
+                    const uint32_t nL = (uint32_t)t.lobes.size();
+                    const uint32_t nOO = (uint32_t)t.occlusion.occluders.size();
+                    const uint32_t nOP = (uint32_t)t.occlusion.compPivot.size();
+                    const uint32_t nOL = (uint32_t)t.occlusion.lobes.size();
+                    const uint32_t nGO = (uint32_t)t.occlusionGpu.occluders.size();
+                    const uint32_t nGS = (uint32_t)t.occlusionGpu.samples.size();
+                    wr(&idLen, 4);
+                    wr(t.modelId.data(), idLen);
+                    wr(&jobHashes[i], 8);
+                    wr(&bud, 4);
+                    wr(&t.crossSectionM2, 4); wr(&t.mirrorFrac, 4);
+                    wr(&t.meshRadiusM, 4); wr(&t.meshFill, 4);
+                    wr(&t.meanAreaM2, 4); wr(&t.sizeM, 4);
+                    wr(&t.debrisArrayShare, 4); wr(&t.debrisRadiatorShare, 4);
+                    wr(&drop, 4);
+                    wr(t.occlusionGpu.originT, sizeof(t.occlusionGpu.originT));
+                    wr(&nL, 4); wr(&nOO, 4); wr(&nOP, 4); wr(&nOL, 4); wr(&nGO, 4); wr(&nGS, 4);
+                    wr(t.lobes.data(), nL * sizeof(GpuSatLobe));
+                    wr(t.occlusion.occluders.data(), nOO * sizeof(SatOccluder));
+                    wr(t.occlusion.compPivot.data(), nOP * sizeof(glm::dvec3));
+                    wr(t.occlusion.lobes.data(), nOL * sizeof(SatLobeSamples));
+                    wr(t.occlusionGpu.occluders.data(), nGO * sizeof(GpuSatOccluder));
+                    wr(t.occlusionGpu.samples.data(), nGS * sizeof(GpuSatLobeSample));
+                }
+                out.close();
+                if (out.good())
+                {
+                    std::error_code ec;
+                    std::filesystem::rename(tmpPath, cachePath, ec);
+                    if (ec)
+                    {
+                        std::filesystem::remove(cachePath, ec);
+                        std::filesystem::rename(tmpPath, cachePath, ec);
+                    }
+                }
+            }
+        }
+
+        char msg[160];
+        snprintf(msg, sizeof(msg), "constellation: %zu satellite models ready in %.0f ms (%zu cached, %zu baked, %zu threads)",
+                 bakeJobs.size(),
                  std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - b0).count(),
-                 std::max<size_t>(th.size(), 1));
+                 cacheHits, order.size(), nThreadsUsed);
         Log::line(msg);
     }
 

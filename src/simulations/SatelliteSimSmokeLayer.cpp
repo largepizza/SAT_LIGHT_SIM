@@ -404,7 +404,7 @@ void SatelliteSim::destroySmokeLayer(VkDevice dev)
     if (smokeLayerBuf != VK_NULL_HANDLE)   // (as the noctilucent map's: the mirror is torn down with the context)
     {
         vkDestroyBuffer(dev, smokeLayerBuf, nullptr);
-        vkFreeMemory(dev, smokeLayerMem, nullptr);
+        vmaFreeMem(dev, smokeLayerMem, nullptr);
         smokeLayerBuf = VK_NULL_HANDLE;
         smokeLayerMem = VK_NULL_HANDLE;
         smokeLayerMapped = nullptr;

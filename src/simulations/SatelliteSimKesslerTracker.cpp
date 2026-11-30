@@ -433,7 +433,7 @@ void SatelliteSim::kesslerTrackerDestroy(VkDevice device)
     if (trStage)
         vkDestroyBuffer(device, trStage, nullptr);
     if (trStageMem)
-        vkFreeMemory(device, trStageMem, nullptr);
+        vmaFreeMem(device, trStageMem, nullptr);
     if (trSampler)
         vkDestroySampler(device, trSampler, nullptr);
     if (trView)
@@ -441,7 +441,7 @@ void SatelliteSim::kesslerTrackerDestroy(VkDevice device)
     if (trImg)
         vkDestroyImage(device, trImg, nullptr);
     if (trMem)
-        vkFreeMemory(device, trMem, nullptr);
+        vmaFreeMem(device, trMem, nullptr);
     trStage = VK_NULL_HANDLE;
     trStageMem = VK_NULL_HANDLE;
     trSampler = VK_NULL_HANDLE;

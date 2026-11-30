@@ -950,7 +950,7 @@ void SatelliteSim::weatherRadarEnsure(VulkanContext &ctx)
         ctx.createBuffer(bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                          VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
                          wxRadarBuf, wxRadarMem);
-        vkMapMemory(dev, wxRadarMem, 0, bytes, 0, &wxRadarMapped);
+        vmaMapMem(dev, wxRadarMem, 0, bytes, 0, &wxRadarMapped);
         VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1};
         VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
         pi.maxSets = 1;
@@ -1040,10 +1040,10 @@ void SatelliteSim::weatherRadarRecord(VkCommandBuffer cmd)
 void SatelliteSim::weatherRadarDestroy(VkDevice device)
 {
     if (wxRadarMapped)
-        vkUnmapMemory(device, wxRadarMem);
+        vmaUnmapMem(device, wxRadarMem);
     wxRadarMapped = nullptr;
     if (wxRadarBuf) vkDestroyBuffer(device, wxRadarBuf, nullptr);
-    if (wxRadarMem) vkFreeMemory(device, wxRadarMem, nullptr);
+    if (wxRadarMem) vmaFreeMem(device, wxRadarMem, nullptr);
     if (wxRadarPipe) vkDestroyPipeline(device, wxRadarPipe, nullptr);
     if (wxRadarPipeLayout) vkDestroyPipelineLayout(device, wxRadarPipeLayout, nullptr);
     if (wxRadarPool) vkDestroyDescriptorPool(device, wxRadarPool, nullptr);
@@ -1059,11 +1059,11 @@ void SatelliteSim::weatherRadarDestroy(VkDevice device)
     std::free(wxStageMapped);
     wxStageMapped = nullptr;
     if (wxStage) vkDestroyBuffer(device, wxStage, nullptr);
-    if (wxStageMem) vkFreeMemory(device, wxStageMem, nullptr);
+    if (wxStageMem) vmaFreeMem(device, wxStageMem, nullptr);
     if (wxImgSampler) vkDestroySampler(device, wxImgSampler, nullptr);
     if (wxImgView) vkDestroyImageView(device, wxImgView, nullptr);
     if (wxImg) vkDestroyImage(device, wxImg, nullptr);
-    if (wxImgMem) vkFreeMemory(device, wxImgMem, nullptr);
+    if (wxImgMem) vmaFreeMem(device, wxImgMem, nullptr);
     wxStage = VK_NULL_HANDLE;
     wxStageMem = VK_NULL_HANDLE;
     wxImgSampler = VK_NULL_HANDLE;
@@ -1073,11 +1073,11 @@ void SatelliteSim::weatherRadarDestroy(VkDevice device)
     std::free(wxMapStageMapped);
     wxMapStageMapped = nullptr;
     if (wxMapStage) vkDestroyBuffer(device, wxMapStage, nullptr);
-    if (wxMapStageMem) vkFreeMemory(device, wxMapStageMem, nullptr);
+    if (wxMapStageMem) vmaFreeMem(device, wxMapStageMem, nullptr);
     if (wxMapSampler) vkDestroySampler(device, wxMapSampler, nullptr);
     if (wxMapView) vkDestroyImageView(device, wxMapView, nullptr);
     if (wxMapImg) vkDestroyImage(device, wxMapImg, nullptr);
-    if (wxMapImgMem) vkFreeMemory(device, wxMapImgMem, nullptr);
+    if (wxMapImgMem) vmaFreeMem(device, wxMapImgMem, nullptr);
     wxMapStage = VK_NULL_HANDLE;
     wxMapStageMem = VK_NULL_HANDLE;
     wxMapSampler = VK_NULL_HANDLE;
@@ -1100,11 +1100,8 @@ void SatelliteSim::weatherRadarReadback()
         if (vkGetQueryPoolResults(ctx_->device, wxRadarQuery, 0, 2, sizeof(ts), ts, sizeof(uint64_t), VK_QUERY_RESULT_64_BIT) == VK_SUCCESS)
             wxRadarGpuMs = (float)((double)(ts[1] - ts[0]) * ctx_->timestampPeriodNs * 1e-6);
     }
-    VkMappedMemoryRange rg{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE};
-    rg.memory = wxRadarMem;
-    rg.size = VK_WHOLE_SIZE;
     if (ctx_)
-        vkInvalidateMappedMemoryRanges(ctx_->device, 1, &rg);
+        vmaInvalidateMem(ctx_->device, wxRadarMem);
     const size_t n = (size_t)kWxN * kWxN;
     WxRadarFrame f;
     f.rain.resize(n);

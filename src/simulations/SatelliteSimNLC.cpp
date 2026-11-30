@@ -217,7 +217,8 @@ std::string SatelliteSim::buildNlcPipeline(VulkanContext &ctx, const std::string
 
 void SatelliteSim::writeNlcDescriptors(VulkanContext &ctx)
 {
-    if (!nlcDescSet || !cloudMarchTargetAView || !sceneDepthView || !plumeMieView || !cv2ShapeView)
+    VkImageView shV = cv2ShapeView ? cv2ShapeView : cv2ShapeActiveView();
+    if (!nlcDescSet || !cloudMarchTargetAView || !sceneDepthView || !plumeMieView || !shV)
         return;
     VkDescriptorBufferInfo bufI{nlcBuf, 0, VK_WHOLE_SIZE};
     VkDescriptorImageInfo tA{VK_NULL_HANDLE, cloudMarchTargetAView, VK_IMAGE_LAYOUT_GENERAL};
@@ -225,7 +226,8 @@ void SatelliteSim::writeNlcDescriptors(VulkanContext &ctx)
     VkDescriptorImageInfo depth{sceneDepthSampler, sceneDepthView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     VkDescriptorImageInfo mie{cv2ClampSampler, plumeMieView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};   // (a 1x1 stand-in when missing)
     // the clouds' baked noise volume (the cirrus fibres' source): the fine structure
-    VkDescriptorImageInfo shape{cv2RepeatSampler, cv2ShapeView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    VkDescriptorImageInfo shape{cv2RepeatSampler, shV,
+                                shV == cv2BvDummyView ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     auto W = [&](uint32_t bind, VkDescriptorType t, const VkDescriptorImageInfo *ii, const VkDescriptorBufferInfo *bi) {
         return VkWriteDescriptorSet{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, nlcDescSet, bind, 0, 1, t, ii, bi, nullptr};
     };
@@ -339,7 +341,7 @@ void SatelliteSim::destroyNlc(VkDevice dev)
     if (nlcBuf != VK_NULL_HANDLE)   // (as the brick list's: the mirror is torn down with the context)
     {
         vkDestroyBuffer(dev, nlcBuf, nullptr);
-        vkFreeMemory(dev, nlcMem, nullptr);
+        vmaFreeMem(dev, nlcMem, nullptr);
         nlcBuf = VK_NULL_HANDLE;
         nlcMem = VK_NULL_HANDLE;
         nlcMapped = nullptr;

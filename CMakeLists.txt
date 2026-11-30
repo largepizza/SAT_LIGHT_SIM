@@ -142,10 +142,30 @@ set(JSON_BuildTests OFF CACHE BOOL "" FORCE)
 set(JSON_Install    OFF CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(nlohmann_json)
 
+# VulkanMemoryAllocator (MIT) — single-header Vulkan sub-allocator (include/vk_mem_alloc.h).
+# Sub-allocates all GPU images and buffers from large blocks instead of 100+ raw vkAllocateMemory calls.
+FetchContent_Declare(
+    vma
+    GIT_REPOSITORY https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator.git
+    GIT_TAG v3.3.0
+    GIT_SHALLOW TRUE
+    SOURCE_SUBDIR _no_cmakelists
+)
+FetchContent_MakeAvailable(vma)
+
+# bc7enc_rdo (MIT / public domain) — offline BC7/BC4/BC5/BC1 encoder used only by TexBakeTool (EXCLUDE_FROM_ALL).
+FetchContent_Declare(
+    bc7enc_rdo
+    GIT_REPOSITORY https://github.com/richgel999/bc7enc_rdo.git
+    GIT_TAG b9438627eef73a1157e84201b6fa6eb2ffd6d9f0   # master, pinned
+    SOURCE_SUBDIR _no_cmakelists
+)
+FetchContent_MakeAvailable(bc7enc_rdo)
+
 file(GLOB_RECURSE SOURCES CONFIGURE_DEPENDS "src/*.cpp")
 add_executable(SatLightSim ${SOURCES})
 set_target_properties(SatLightSim PROPERTIES OUTPUT_NAME "${EXE_BASENAME}")
-target_include_directories(SatLightSim PRIVATE src ${clay_SOURCE_DIR} ${stb_SOURCE_DIR} ${miniaudio_SOURCE_DIR} "${CMAKE_CURRENT_BINARY_DIR}/generated")
+target_include_directories(SatLightSim PRIVATE src ${clay_SOURCE_DIR} ${stb_SOURCE_DIR} ${miniaudio_SOURCE_DIR} ${vma_SOURCE_DIR}/include "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_sources(SatLightSim PRIVATE "${SAT_BUILD_STAMP_CPP}")
 add_dependencies(SatLightSim sat_build_stamp)
 
@@ -241,6 +261,18 @@ target_include_directories(BoltTool PRIVATE src/simulations)
 target_link_libraries(BoltTool PRIVATE glm::glm)
 sat_strict_warnings(BoltTool)
 
+# TexBakeTool (rendering backend Phase 1B): offline multithreaded BC7 / BC4 texture baker.
+# Converts static uncompressed textures in assets/textures/ to pre-mipped .bc7 / .bc4 (.slbc)
+# files with optional embedded CPU previews. Not part of ALL:
+#   cmake --build build --config Release --target TexBakeTool
+#   build/Release/TexBakeTool.exe [--force]
+add_library(bc7enc_lib STATIC EXCLUDE_FROM_ALL "${bc7enc_rdo_SOURCE_DIR}/bc7enc.cpp" "${bc7enc_rdo_SOURCE_DIR}/rgbcx.cpp")
+target_include_directories(bc7enc_lib PUBLIC "${bc7enc_rdo_SOURCE_DIR}")
+add_executable(TexBakeTool EXCLUDE_FROM_ALL tools/tex_bake_tool/main.cpp)
+target_include_directories(TexBakeTool PRIVATE src "${stb_SOURCE_DIR}" "${bc7enc_rdo_SOURCE_DIR}")
+target_link_libraries(TexBakeTool PRIVATE bc7enc_lib Threads::Threads)
+sat_strict_warnings(TexBakeTool)
+
 # Photometric accuracy gate (benchmarking milestone M11):
 #   cmake --build <build-dir> [--config Release] --target accuracy-gate
 # Builds SatModelTool and runs cmake/AccuracyGate.cmake — the one list of model selftests and
@@ -270,6 +302,26 @@ find_program(GLSLC glslc HINTS "$ENV{VULKAN_SDK}/bin")
 if(NOT GLSLC)
     message(FATAL_ERROR "glslc not found. Install the Vulkan SDK and ensure VULKAN_SDK env var is set.")
 endif()
+# Phase 2: safe spirv-opt pass (dead code/function/branch elimination, SSA, CCP, vector DCE) WITHOUT
+# exhaustive inlining (glslc -O/-Os inline huge cloud/sky functions and blow up SPIR-V up to +389%).
+find_program(SPIRV_OPT spirv-opt HINTS "$ENV{VULKAN_SDK}/bin")
+set(SAT_SPIRV_OPT_FLAGS
+    --eliminate-dead-functions
+    --eliminate-dead-branches
+    --ssa-rewrite
+    --ccp
+    --simplify-instructions
+    --redundancy-elimination
+    --eliminate-dead-code-aggressive
+    --eliminate-dead-inserts
+    --eliminate-dead-const
+    --cfg-cleanup
+    --combine-access-chains
+    --vector-dce
+    --eliminate-local-single-store
+    --eliminate-local-single-block
+    --eliminate-dead-variables
+)
 
 set(SHADER_SRC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/shaders")
 set(SHADER_INC_DIR "${SHADER_SRC_DIR}/include")
@@ -287,6 +339,32 @@ file(GLOB SHADERS CONFIGURE_DEPENDS
 # translation unit. Naming a header .comp, or leaving it in shaders/, breaks the build.
 file(GLOB SHADER_HEADERS CONFIGURE_DEPENDS "${SHADER_INC_DIR}/*.glsl")
 
+function(sat_add_shader SPV_OUT SRC_FILE COMMENT_STR)
+    set(oneValueArgs MAX_BYTES TIER)
+    set(multiValueArgs DEFINES)
+    cmake_parse_arguments(ARG "" "${oneValueArgs}" "${multiValueArgs}" ${ARGN})
+    set(_opt_cmd "")
+    if(SPIRV_OPT)
+        set(_opt_cmd COMMAND ${SPIRV_OPT} ${SAT_SPIRV_OPT_FLAGS} ${SPV_OUT} -o ${SPV_OUT})
+    endif()
+    set(_chk_cmd "")
+    set(_extra_deps "")
+    if(ARG_MAX_BYTES)
+        set(_chk_cmd COMMAND ${CMAKE_COMMAND} -DSPV=${SPV_OUT} -DMAX_BYTES=${ARG_MAX_BYTES} -DTIER=${ARG_TIER}
+                             -P "${CMAKE_SOURCE_DIR}/cmake/CheckSpvSize.cmake")
+        set(_extra_deps "${CMAKE_SOURCE_DIR}/cmake/CheckSpvSize.cmake")
+    endif()
+    add_custom_command(
+        OUTPUT ${SPV_OUT}
+        COMMAND ${GLSLC} -I "${SHADER_INC_DIR}" ${ARG_DEFINES} ${SRC_FILE} -o ${SPV_OUT}
+        ${_opt_cmd}
+        ${_chk_cmd}
+        DEPENDS ${SRC_FILE} ${SHADER_HEADERS} ${_extra_deps}
+        COMMENT "${COMMENT_STR}"
+        VERBATIM
+    )
+endfunction()
+
 # The weak-hardware sky tiers' SPIR-V budgets (cmake/CheckSpvSize.cmake; CLAUDE.md "Weak-Hardware Sky Tiers"):
 # ~10% above the trimmed sizes of 2026-10-06 (lite 199 KB, minimal 41 KB with glslc from SDK 1.4.341 — other
 # glslc versions differ by a few percent). The build fails past them.
@@ -296,139 +374,75 @@ set(SPV_FILES "")
 foreach(SHADER ${SHADERS})
     get_filename_component(SHADER_NAME ${SHADER} NAME)
     set(SPV "${SHADER_OUT_DIR}/${SHADER_NAME}.spv")
-    set(SPV_CHECK "")
     if(SHADER_NAME STREQUAL "sat_sky_minimal.frag")
-        set(SPV_CHECK COMMAND ${CMAKE_COMMAND} -DSPV=${SPV} -DMAX_BYTES=${SKY_MINIMAL_MAX_BYTES} -DTIER=Potato
-                      -P "${CMAKE_SOURCE_DIR}/cmake/CheckSpvSize.cmake")
+        sat_add_shader(${SPV} ${SHADER} "Compiling shader: ${SHADER_NAME}" MAX_BYTES ${SKY_MINIMAL_MAX_BYTES} TIER Potato)
+    else()
+        sat_add_shader(${SPV} ${SHADER} "Compiling shader: ${SHADER_NAME}")
     endif()
-    add_custom_command(
-        OUTPUT ${SPV}
-        COMMAND ${GLSLC} -I "${SHADER_INC_DIR}" ${SHADER} -o ${SPV}
-        ${SPV_CHECK}
-        # Every shader depends on ALL headers, not just the ones it includes. Coarse — touching
-        # one header recompiles all ~28 shaders — but glslc takes seconds even on the two big
-        # ones, and it is correct on every generator. The precise alternative (glslc -MD +
-        # add_custom_command DEPFILE) needs CMake 3.27 for Visual Studio generators; this project
-        # requires 3.20 and builds with MSVC, so DEPFILE is not available here. If the build ever
-        # moves to Ninja, switching is a small change.
-        DEPENDS ${SHADER} ${SHADER_HEADERS}
-        COMMENT "Compiling shader: ${SHADER_NAME}"
-        VERBATIM
-    )
     list(APPEND SPV_FILES ${SPV})
 endforeach()
 
-# Second compile of sat_sky.frag with -DSKY_LITE — a Planetarium-tier variant that #ifdef's out
-# the heaviest subsystems (Milky Way, 64-bin sky-glow loop, beam ground-spot, cirrus/high cloud
-# layers, and every v1.2 ground feature: terrain march, procedural city, sea reflection march; it composites the
-# satellite meshes since 2026-11-21)
-# for GPUs where the full shader collapses fragment-shader occupancy. Size-checked (SKY_LITE_MAX_BYTES). Selected at runtime
-# by a debugDisableMask bit, exactly like sat_sky_minimal.frag. See SKY_OPTIMIZATION_PLAN.md.
+# Second compile of sat_sky.frag with -DSKY_LITE — a Planetarium-tier variant (size-checked).
 set(SKY_LITE_SPV "${SHADER_OUT_DIR}/sat_sky_lite.frag.spv")
-add_custom_command(
-    OUTPUT ${SKY_LITE_SPV}
-    COMMAND ${GLSLC} -I "${SHADER_INC_DIR}" -DSKY_LITE "${SHADER_SRC_DIR}/sat_sky.frag" -o ${SKY_LITE_SPV}
-    COMMAND ${CMAKE_COMMAND} -DSPV=${SKY_LITE_SPV} -DMAX_BYTES=${SKY_LITE_MAX_BYTES} -DTIER=Planetarium
-            -P "${CMAKE_SOURCE_DIR}/cmake/CheckSpvSize.cmake"
-    DEPENDS "${SHADER_SRC_DIR}/sat_sky.frag" ${SHADER_HEADERS} "${CMAKE_SOURCE_DIR}/cmake/CheckSpvSize.cmake"
-    COMMENT "Compiling shader: sat_sky.frag (SKY_LITE variant)"
-    VERBATIM
-)
+sat_add_shader(${SKY_LITE_SPV} "${SHADER_SRC_DIR}/sat_sky.frag" "Compiling shader: sat_sky.frag (SKY_LITE variant)"
+               DEFINES -DSKY_LITE MAX_BYTES ${SKY_LITE_MAX_BYTES} TIER Planetarium)
 list(APPEND SPV_FILES ${SKY_LITE_SPV})
 
-# Third compile with -DSKY_ENV: the same renderer seen from a satellite, in HDR — the mesh
-# reflection probes and the model viewer's background (SatEnvProbes). See the header of sat_sky.frag.
+# Third compile with -DSKY_ENV: the same renderer seen from a satellite, in HDR (SatEnvProbes).
 set(SKY_ENV_SPV "${SHADER_OUT_DIR}/sat_sky_env.frag.spv")
-add_custom_command(
-    OUTPUT ${SKY_ENV_SPV}
-    COMMAND ${GLSLC} -I "${SHADER_INC_DIR}" -DSKY_ENV "${SHADER_SRC_DIR}/sat_sky.frag" -o ${SKY_ENV_SPV}
-    DEPENDS "${SHADER_SRC_DIR}/sat_sky.frag" ${SHADER_HEADERS}
-    COMMENT "Compiling shader: sat_sky.frag (SKY_ENV variant)"
-    VERBATIM
-)
+sat_add_shader(${SKY_ENV_SPV} "${SHADER_SRC_DIR}/sat_sky.frag" "Compiling shader: sat_sky.frag (SKY_ENV variant)"
+               DEFINES -DSKY_ENV)
 list(APPEND SPV_FILES ${SKY_ENV_SPV})
 
-# Second compile of sat_orbit.comp with -DSAT_CENSUS: the reflector-site census (the Missions window's Reflectors
-# tab): every Reflect mirror's current target, worldwide. See the SAT_CENSUS block at the end of sat_orbit.comp.
+# Second compile of sat_orbit.comp with -DSAT_CENSUS: the reflector-site census.
 set(SAT_CENSUS_SPV "${SHADER_OUT_DIR}/sat_orbit_census.comp.spv")
-add_custom_command(
-    OUTPUT ${SAT_CENSUS_SPV}
-    COMMAND ${GLSLC} -I "${SHADER_INC_DIR}" -DSAT_CENSUS "${SHADER_SRC_DIR}/sat_orbit.comp" -o ${SAT_CENSUS_SPV}
-    DEPENDS "${SHADER_SRC_DIR}/sat_orbit.comp" ${SHADER_HEADERS}
-    COMMENT "Compiling shader: sat_orbit.comp (SAT_CENSUS variant)"
-    VERBATIM
-)
+sat_add_shader(${SAT_CENSUS_SPV} "${SHADER_SRC_DIR}/sat_orbit.comp" "Compiling shader: sat_orbit.comp (SAT_CENSUS variant)"
+               DEFINES -DSAT_CENSUS)
 list(APPEND SPV_FILES ${SAT_CENSUS_SPV})
 
-# And -DSKY_ENV -DSKY_REFL: the env renderer along the reflected rays of mirror-smooth mesh pixels, at
-# screen resolution (SatMeshRenderer::recordReflections) — exact reflections in a flat mirror.
+# And -DSKY_ENV -DSKY_REFL: the env renderer along reflected rays of mirror-smooth mesh pixels.
 set(SKY_REFL_SPV "${SHADER_OUT_DIR}/sat_sky_refl.frag.spv")
-add_custom_command(
-    OUTPUT ${SKY_REFL_SPV}
-    COMMAND ${GLSLC} -I "${SHADER_INC_DIR}" -DSKY_ENV -DSKY_REFL "${SHADER_SRC_DIR}/sat_sky.frag" -o ${SKY_REFL_SPV}
-    DEPENDS "${SHADER_SRC_DIR}/sat_sky.frag" ${SHADER_HEADERS}
-    COMMENT "Compiling shader: sat_sky.frag (SKY_REFL variant)"
-    VERBATIM
-)
+sat_add_shader(${SKY_REFL_SPV} "${SHADER_SRC_DIR}/sat_sky.frag" "Compiling shader: sat_sky.frag (SKY_REFL variant)"
+               DEFINES -DSKY_ENV -DSKY_REFL)
 list(APPEND SPV_FILES ${SKY_REFL_SPV})
 
-# And -DSKY_TAA: the full sky rendered offscreen with a sub-pixel jitter and its depth as a second colour
-# output, for the background's temporal anti-aliasing (sky_taa.comp; SatelliteSim::recordPrePass).
+# And -DSKY_TAA: the full sky rendered offscreen with a sub-pixel jitter and its depth as a second colour output.
 set(SKY_TAA_SPV "${SHADER_OUT_DIR}/sat_sky_taa.frag.spv")
-add_custom_command(
-    OUTPUT ${SKY_TAA_SPV}
-    COMMAND ${GLSLC} -I "${SHADER_INC_DIR}" -DSKY_TAA "${SHADER_SRC_DIR}/sat_sky.frag" -o ${SKY_TAA_SPV}
-    DEPENDS "${SHADER_SRC_DIR}/sat_sky.frag" ${SHADER_HEADERS}
-    COMMENT "Compiling shader: sat_sky.frag (SKY_TAA variant)"
-    VERBATIM
-)
+sat_add_shader(${SKY_TAA_SPV} "${SHADER_SRC_DIR}/sat_sky.frag" "Compiling shader: sat_sky.frag (SKY_TAA variant)"
+               DEFINES -DSKY_TAA)
 list(APPEND SPV_FILES ${SKY_TAA_SPV})
 
-# The terrain height clipmap's variants (-DTD_CLIPMAP; shaders/include/terrain_clip.glsl): the full sky, its TAA variant
-# and the scene-depth pass with the terrain detail read from the baked levels (SatelliteSimTerrainClip.cpp).
+# The terrain height clipmap's variants (-DTD_CLIPMAP; shaders/include/terrain_clip.glsl).
 set(SKY_CLIP_SPV "${SHADER_OUT_DIR}/sat_sky_clip.frag.spv")
-add_custom_command(
-    OUTPUT ${SKY_CLIP_SPV}
-    COMMAND ${GLSLC} -I "${SHADER_INC_DIR}" -DTD_CLIPMAP "${SHADER_SRC_DIR}/sat_sky.frag" -o ${SKY_CLIP_SPV}
-    DEPENDS "${SHADER_SRC_DIR}/sat_sky.frag" ${SHADER_HEADERS}
-    COMMENT "Compiling shader: sat_sky.frag (TD_CLIPMAP variant)"
-    VERBATIM
-)
+sat_add_shader(${SKY_CLIP_SPV} "${SHADER_SRC_DIR}/sat_sky.frag" "Compiling shader: sat_sky.frag (TD_CLIPMAP variant)"
+               DEFINES -DTD_CLIPMAP)
 list(APPEND SPV_FILES ${SKY_CLIP_SPV})
 set(SKY_TAA_CLIP_SPV "${SHADER_OUT_DIR}/sat_sky_taa_clip.frag.spv")
-add_custom_command(
-    OUTPUT ${SKY_TAA_CLIP_SPV}
-    COMMAND ${GLSLC} -I "${SHADER_INC_DIR}" -DSKY_TAA -DTD_CLIPMAP "${SHADER_SRC_DIR}/sat_sky.frag" -o ${SKY_TAA_CLIP_SPV}
-    DEPENDS "${SHADER_SRC_DIR}/sat_sky.frag" ${SHADER_HEADERS}
-    COMMENT "Compiling shader: sat_sky.frag (SKY_TAA + TD_CLIPMAP variant)"
-    VERBATIM
-)
+sat_add_shader(${SKY_TAA_CLIP_SPV} "${SHADER_SRC_DIR}/sat_sky.frag" "Compiling shader: sat_sky.frag (SKY_TAA + TD_CLIPMAP variant)"
+               DEFINES -DSKY_TAA -DTD_CLIPMAP)
 list(APPEND SPV_FILES ${SKY_TAA_CLIP_SPV})
 set(DEPTH_CLIP_SPV "${SHADER_OUT_DIR}/scene_depth_clip.comp.spv")
-add_custom_command(
-    OUTPUT ${DEPTH_CLIP_SPV}
-    COMMAND ${GLSLC} -I "${SHADER_INC_DIR}" -DTD_CLIPMAP "${SHADER_SRC_DIR}/scene_depth.comp" -o ${DEPTH_CLIP_SPV}
-    DEPENDS "${SHADER_SRC_DIR}/scene_depth.comp" ${SHADER_HEADERS}
-    COMMENT "Compiling shader: scene_depth.comp (TD_CLIPMAP variant)"
-    VERBATIM
-)
+sat_add_shader(${DEPTH_CLIP_SPV} "${SHADER_SRC_DIR}/scene_depth.comp" "Compiling shader: scene_depth.comp (TD_CLIPMAP variant)"
+               DEFINES -DTD_CLIPMAP)
 list(APPEND SPV_FILES ${DEPTH_CLIP_SPV})
 
-# Two more compiles of sat_mesh.frag for the scene pass's depth pre-pass (SatMeshRenderer): a
-# depth-only variant (just the open-lattice cut-outs) and a shading variant with forced early
-# fragment tests and no discard, drawn with depth EQUAL — so each covered pixel is shaded ONCE. The
-# discard in the plain shader turned early-Z off, and every overlapping layer of a close-up station
-# ran the full shader with its per-pixel shadow rays.
+# Phase 2: stencil-masked fullscreen sat_sky.frag variants for Sky TAA (classified per 32x32 tile
+# by sky_tile_classify.comp + stamped to S8 stencil by sky_tile.vert): pure sky and pure open ocean
+# strip all terrain/city/farm/land code for 0 B local-memory spill and 2-4x smaller SASS.
+set(SKY_TAA_ONLY_SPV "${SHADER_OUT_DIR}/sat_sky_taa_only.frag.spv")
+sat_add_shader(${SKY_TAA_ONLY_SPV} "${SHADER_SRC_DIR}/sat_sky.frag" "Compiling shader: sat_sky.frag (SKY_TAA + SKY_ONLY variant)"
+               DEFINES -DSKY_TAA -DSKY_ONLY)
+set(SKY_TAA_OCEAN_SPV "${SHADER_OUT_DIR}/sat_sky_taa_ocean.frag.spv")
+sat_add_shader(${SKY_TAA_OCEAN_SPV} "${SHADER_SRC_DIR}/sat_sky.frag" "Compiling shader: sat_sky.frag (SKY_TAA + SKY_OCEAN_ONLY variant)"
+               DEFINES -DSKY_TAA -DSKY_OCEAN_ONLY)
+list(APPEND SPV_FILES ${SKY_TAA_ONLY_SPV} ${SKY_TAA_OCEAN_SPV})
+
+# Two more compiles of sat_mesh.frag for the scene pass's depth pre-pass (SatMeshRenderer).
 foreach(MESH_VARIANT depth scene)
     string(TOUPPER ${MESH_VARIANT} MESH_VARIANT_UC)
     set(MESH_VARIANT_SPV "${SHADER_OUT_DIR}/sat_mesh_${MESH_VARIANT}.frag.spv")
-    add_custom_command(
-        OUTPUT ${MESH_VARIANT_SPV}
-        COMMAND ${GLSLC} -I "${SHADER_INC_DIR}" -DMESH_${MESH_VARIANT_UC}_PASS "${SHADER_SRC_DIR}/sat_mesh.frag" -o ${MESH_VARIANT_SPV}
-        DEPENDS "${SHADER_SRC_DIR}/sat_mesh.frag" ${SHADER_HEADERS}
-        COMMENT "Compiling shader: sat_mesh.frag (${MESH_VARIANT} pass variant)"
-        VERBATIM
-    )
+    sat_add_shader(${MESH_VARIANT_SPV} "${SHADER_SRC_DIR}/sat_mesh.frag" "Compiling shader: sat_mesh.frag (${MESH_VARIANT} pass variant)"
+                   DEFINES -DMESH_${MESH_VARIANT_UC}_PASS)
     list(APPEND SPV_FILES ${MESH_VARIANT_SPV})
 endforeach()
 
@@ -451,7 +465,7 @@ if(SAT_BUILD_FRESH_TARGET)
     set_target_properties(SatLightSimFresh PROPERTIES OUTPUT_NAME "SatLightSim_FRESH")
     target_compile_definitions(SatLightSimFresh PRIVATE SAT_FRESH_SETTINGS)
     sat_strict_warnings(SatLightSimFresh)
-    target_include_directories(SatLightSimFresh PRIVATE src ${clay_SOURCE_DIR} ${stb_SOURCE_DIR} ${miniaudio_SOURCE_DIR} "${CMAKE_CURRENT_BINARY_DIR}/generated")
+    target_include_directories(SatLightSimFresh PRIVATE src ${clay_SOURCE_DIR} ${stb_SOURCE_DIR} ${miniaudio_SOURCE_DIR} ${vma_SOURCE_DIR}/include "${CMAKE_CURRENT_BINARY_DIR}/generated")
     target_sources(SatLightSimFresh PRIVATE "${SAT_BUILD_STAMP_CPP}")
     add_dependencies(SatLightSimFresh sat_build_stamp)
     target_link_libraries(SatLightSimFresh PRIVATE Vulkan::Vulkan glfw glm::glm nlohmann_json::nlohmann_json Threads::Threads)

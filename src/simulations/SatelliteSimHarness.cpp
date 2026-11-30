@@ -7681,7 +7681,7 @@ void SatelliteSim::createTerrainProbe(VulkanContext &ctx)
 
     ctx.createBuffer(kProbeBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, probeBuf, probeMem);
-    vkMapMemory(ctx.device, probeMem, 0, kProbeBytes, 0, &probeMapped);
+    vmaMapMem(ctx.device, probeMem, 0, kProbeBytes, 0, &probeMapped);
     memset(probeMapped, 0, (size_t)kProbeBytes);
 
     VkPushConstantRange pr{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(TerrainProbePC)};
@@ -7754,9 +7754,9 @@ void SatelliteSim::destroyTerrainProbe(VkDevice device)
         vkDestroyDescriptorSetLayout(device, probeDescLayout, nullptr);
     if (probeBuf)
     {
-        vkUnmapMemory(device, probeMem);
+        vmaUnmapMem(device, probeMem);
         vkDestroyBuffer(device, probeBuf, nullptr);
-        vkFreeMemory(device, probeMem, nullptr);
+        vmaFreeMem(device, probeMem, nullptr);
     }
     probePipeline = VK_NULL_HANDLE;
     probePipeLayout = VK_NULL_HANDLE;

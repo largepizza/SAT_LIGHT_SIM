@@ -90,7 +90,7 @@ void App::run()
             if (bootCapBuf != VK_NULL_HANDLE)
             {
                 vkDestroyBuffer(ctx.device, bootCapBuf, nullptr);
-                vkFreeMemory(ctx.device, bootCapMem, nullptr);
+                vmaFreeMem(ctx.device, bootCapMem, nullptr);
                 bootCapBuf = VK_NULL_HANDLE;
             }
             ui.cleanup(ctx.device);
@@ -137,7 +137,7 @@ void App::run()
         if (bootCapBuf != VK_NULL_HANDLE)
         {
             vkDestroyBuffer(ctx.device, bootCapBuf, nullptr);
-            vkFreeMemory(ctx.device, bootCapMem, nullptr);
+            vmaFreeMem(ctx.device, bootCapMem, nullptr);
             bootCapBuf = VK_NULL_HANDLE;
             bootCapMem = VK_NULL_HANDLE;
         }
@@ -426,7 +426,7 @@ void App::bootFrame()
             if (bootCapBuf != VK_NULL_HANDLE)
             {
                 vkDestroyBuffer(ctx.device, bootCapBuf, nullptr);
-                vkFreeMemory(ctx.device, bootCapMem, nullptr);
+                vmaFreeMem(ctx.device, bootCapMem, nullptr);
             }
             ctx.createBuffer(need, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                              VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
@@ -488,12 +488,12 @@ void App::bootFrame()
 void App::bootCaptureWrite(uint32_t w, uint32_t h)
 {
     void *mapped = nullptr;
-    if (vkMapMemory(ctx.device, bootCapMem, 0, VK_WHOLE_SIZE, 0, &mapped) != VK_SUCCESS || !mapped)
+    if (vmaMapMem(ctx.device, bootCapMem, 0, VK_WHOLE_SIZE, 0, &mapped) != VK_SUCCESS || !mapped)
         return;
     const size_t count = (size_t)w * h;
     std::vector<uint8_t> px(count * 4);
     std::memcpy(px.data(), mapped, count * 4);
-    vkUnmapMemory(ctx.device, bootCapMem);
+    vmaUnmapMem(ctx.device, bootCapMem);
     const bool bgra = ctx.swapFormat == VK_FORMAT_B8G8R8A8_SRGB || ctx.swapFormat == VK_FORMAT_B8G8R8A8_UNORM;
     for (size_t i = 0; i < count; ++i)
     {

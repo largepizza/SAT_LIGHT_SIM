@@ -689,13 +689,13 @@ bool SatelliteSim::eventWinBanner(UIRenderer &ui, const char *id)
     stbi_image_free(px);
     const VkDeviceSize bytes = (VkDeviceSize)img.size();
     VkBuffer stage = VK_NULL_HANDLE;
-    VkDeviceMemory stageMem = VK_NULL_HANDLE;
+    VmaAllocation stageMem = VK_NULL_HANDLE;
     ctx.createBuffer(bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
                      stage, stageMem);
     void *mapped = nullptr;
-    vkMapMemory(ctx.device, stageMem, 0, bytes, 0, &mapped);
+    vmaMapMem(ctx.device, stageMem, 0, bytes, 0, &mapped);
     memcpy(mapped, img.data(), (size_t)bytes);
-    vkUnmapMemory(ctx.device, stageMem);
+    vmaUnmapMem(ctx.device, stageMem);
     VkCommandBuffer cmd = ctx.beginOneTimeCommands();
     ctx.imageBarrier(cmd, evBannerImg_, 0, VK_ACCESS_TRANSFER_WRITE_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                      VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
@@ -707,7 +707,7 @@ bool SatelliteSim::eventWinBanner(UIRenderer &ui, const char *id)
                      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
     ctx.endOneTimeCommands(cmd);
     vkDestroyBuffer(ctx.device, stage, nullptr);
-    vkFreeMemory(ctx.device, stageMem, nullptr);
+    vmaFreeMem(ctx.device, stageMem, nullptr);
     evBannerEl_ = UIImage{};
     evBannerEl_.imageId = evBannerUiId_;
     return true;
@@ -724,7 +724,7 @@ void SatelliteSim::eventWinDestroy(VkDevice device)
     if (evBannerImg_)
         vkDestroyImage(device, evBannerImg_, nullptr);
     if (evBannerMem_)
-        vkFreeMemory(device, evBannerMem_, nullptr);
+        vmaFreeMem(device, evBannerMem_, nullptr);
     evBannerSampler_ = VK_NULL_HANDLE;
     evBannerView_ = VK_NULL_HANDLE;
     evBannerImg_ = VK_NULL_HANDLE;

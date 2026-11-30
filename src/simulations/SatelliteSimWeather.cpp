@@ -438,7 +438,7 @@ void SatelliteSim::createStormBuffer(VulkanContext &ctx)
     if (!done)
         ctx.createBuffer(kStormBufBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                          VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, stormBuf, stormMem);
-    vkMapMemory(ctx.device, stormMem, 0, kStormBufBytes, 0, &stormMapped);
+    vmaMapMem(ctx.device, stormMem, 0, kStormBufBytes, 0, &stormMapped);
     std::memset(stormMapped, 0, kStormBufBytes);   // no towers until the first update
     stormTable.assign(kStormTableSize, glm::uvec2(0u));
     stormEnvTable.assign(kStormEnvTableSize, glm::uvec2(0u));
@@ -453,10 +453,10 @@ void SatelliteSim::destroyStormBuffer(VkDevice device)
     if (stormMapped && ctx_ && ctx_->framesInFlight > 1)
         ctx_->mirrorForget(stormMapped);
     else if (stormMapped)
-        vkUnmapMemory(device, stormMem);
+        vmaUnmapMem(device, stormMem);
     stormMapped = nullptr;
     if (stormBuf) vkDestroyBuffer(device, stormBuf, nullptr);
-    if (stormMem) vkFreeMemory(device, stormMem, nullptr);
+    if (stormMem) vmaFreeMem(device, stormMem, nullptr);
     stormBuf = VK_NULL_HANDLE;
     stormMem = VK_NULL_HANDLE;
 }

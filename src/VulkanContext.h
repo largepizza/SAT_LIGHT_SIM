@@ -8,6 +8,13 @@
 // papering over it with an apt-get install.
 #define GLFW_INCLUDE_NONE
 #include <GLFW/glfw3.h>
+#ifdef _MSC_VER
+#pragma warning(push, 0)
+#endif
+#include <vk_mem_alloc.h>
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
 #include <optional>
 #include <string>
 #include <vector>
@@ -41,10 +48,13 @@ struct VulkanContext {
     VkSurfaceKHR             surface         = VK_NULL_HANDLE;
     VkPhysicalDevice         physicalDevice  = VK_NULL_HANDLE;
     VkDevice                 device          = VK_NULL_HANDLE;
+    VmaAllocator             allocator       = VK_NULL_HANDLE;
     VkQueue                  graphicsQueue   = VK_NULL_HANDLE;
     VkQueue                  computeQueue    = VK_NULL_HANDLE;
     uint32_t                 graphicsFamily  = 0;
     uint32_t                 computeFamily   = 0;
+    bool                     bcCompressionSupported = false;
+    bool                     memoryBudgetSupported  = false;
 
     // ── Swapchain ──────────────────────────────────────────────────────────
     VkSwapchainKHR           swapchain    = VK_NULL_HANDLE;
@@ -103,13 +113,13 @@ struct VulkanContext {
 
     // ── Depth buffer (shared; recreated on resize) ─────────────────────────
     VkImage        depthImage  = VK_NULL_HANDLE;
-    VkDeviceMemory depthMemory = VK_NULL_HANDLE;
+    VmaAllocation  depthMemory = VK_NULL_HANDLE;
     VkImageView    depthView   = VK_NULL_HANDLE;
     VkFormat       depthFormat = VK_FORMAT_D32_SFLOAT;
 
     // The photo target's own images (beginPhotoTarget).
     VkImage        photoImage = VK_NULL_HANDLE, photoDepthImage = VK_NULL_HANDLE;
-    VkDeviceMemory photoMem = VK_NULL_HANDLE, photoDepthMem = VK_NULL_HANDLE;
+    VmaAllocation  photoMem = VK_NULL_HANDLE, photoDepthMem = VK_NULL_HANDLE;
     VkImageView    photoView = VK_NULL_HANDLE, photoDepthView = VK_NULL_HANDLE;
     VkFramebuffer  photoFramebuffer = VK_NULL_HANDLE;
     VkExtent2D     photoSavedExtent{};
@@ -162,7 +172,7 @@ struct VulkanContext {
     // CPU -> GPU, a buffer the CPU rewrites (whole, or the ranges marked with mirrorDirty). Returns the pointer to
     // write: the mapped memory itself with one frame in flight, else a shadow copied into `dst` at the start of
     // the frame's GPU work. `dst` needs VK_BUFFER_USAGE_TRANSFER_DST_BIT. The caller must not map `mem` itself.
-    void *mirrorUpload(VkBuffer dst, VkDeviceMemory mem, VkDeviceSize size, bool whole, const char *name);
+    void *mirrorUpload(VkBuffer dst, VmaAllocation mem, VkDeviceSize size, bool whole, const char *name);
     void mirrorDirty(const void *base, VkDeviceSize off, VkDeviceSize len);
     void mirrorDirtyAll(const void *base);
     void mirrorForget(const void *base); // before the buffer is destroyed (unmaps / frees the shadow)
@@ -187,11 +197,11 @@ struct VulkanContext {
     void readbackDestroy(int id);
     // A buffer the CPU fills and this frame's commands read (staging copied by the frame, a vertex / index
     // buffer): one copy per slot; after beginFrameSlot *bufVar / *mapVar (and *memVar) are the slot's.
-    void slotted(VkBuffer *bufVar, VkDeviceMemory *memVar, void **mapVar, VkDeviceSize size, VkBufferUsageFlags usage,
+    void slotted(VkBuffer *bufVar, VmaAllocation *memVar, void **mapVar, VkDeviceSize size, VkBufferUsageFlags usage,
                  VkMemoryPropertyFlags props, const char *name);
     void slottedDestroy(VkBuffer *bufVar);
     // Destroys a buffer / frees memory once no frame in flight can use it.
-    void deferDestroy(VkBuffer buf, VkDeviceMemory mem);
+    void deferDestroy(VkBuffer buf, VmaAllocation mem);
     // Per-frame counters (harness `frames`): bytes uploaded, copies, drains, one-time submits.
     struct FrameStats
     {
@@ -266,12 +276,30 @@ struct VulkanContext {
     uint32_t findMemoryType(uint32_t filter, VkMemoryPropertyFlags props);
     void createBuffer(VkDeviceSize size, VkBufferUsageFlags usage,
                       VkMemoryPropertyFlags props,
-                      VkBuffer& buf, VkDeviceMemory& mem);
+                      VkBuffer& buf, VmaAllocation& mem);
     void createImage(uint32_t w, uint32_t h, VkFormat fmt,
                      VkImageUsageFlags usage,
-                     VkImage& img, VkDeviceMemory& mem,
+                     VkImage& img, VmaAllocation& mem,
                      uint32_t mipLevels = 1,
                      uint32_t depth = 1);
+    void createImageEx(const VkImageCreateInfo& ci, VkImage& img, VmaAllocation& mem);
+    struct SlbcLoaded
+    {
+        VkImage              img    = VK_NULL_HANDLE;
+        VmaAllocation        mem    = VK_NULL_HANDLE;
+        VkImageView          view   = VK_NULL_HANDLE;
+        VkFormat             format = VK_FORMAT_UNDEFINED;
+        uint32_t             width  = 0;
+        uint32_t             height = 0;
+        uint32_t             layers = 0;
+        uint32_t             mips   = 0;
+        uint32_t             cpuW   = 0;
+        uint32_t             cpuH   = 0;
+        uint32_t             cpuCh  = 0;
+        std::vector<uint8_t> cpuPreview;
+    };
+    bool loadSlbcTexture(const char* path, SlbcLoaded& out);
+    void logVmaStats(const char* tag) const;
     // Generates mip levels 1..mipLevels-1 from mip 0 via linear blit.
     // Mip 0 must be in TRANSFER_DST_OPTIMAL on entry; all mips will be
     // in SHADER_READ_ONLY_OPTIMAL on return.
@@ -317,7 +345,7 @@ private:
     struct Mirror
     {
         VkBuffer dst = VK_NULL_HANDLE;
-        VkDeviceMemory mem = VK_NULL_HANDLE;
+        VmaAllocation mem = VK_NULL_HANDLE;
         VkDeviceSize size = 0;
         uint8_t *shadow = nullptr;
         bool whole = true, mapped = false;
@@ -337,14 +365,14 @@ private:
     struct Ring
     {
         VkBuffer buf = VK_NULL_HANDLE;
-        VkDeviceMemory mem = VK_NULL_HANDLE;
+        VmaAllocation mem = VK_NULL_HANDLE;
         uint8_t *map = nullptr;
         VkDeviceSize cap = 0;
     } ring_[kMaxFramesInFlight];
     struct StageChunk
     {
         VkBuffer buf = VK_NULL_HANDLE;
-        VkDeviceMemory mem = VK_NULL_HANDLE;
+        VmaAllocation mem = VK_NULL_HANDLE;
         uint8_t *map = nullptr;
         VkDeviceSize cap = 0, used = 0;
     };
@@ -353,7 +381,7 @@ private:
     {
         VkDeviceSize size = 0;
         VkBuffer buf[kMaxFramesInFlight] = {};
-        VkDeviceMemory mem[kMaxFramesInFlight] = {};
+        VmaAllocation mem[kMaxFramesInFlight] = {};
         void *map[kMaxFramesInFlight] = {};
         void **user = nullptr;
         bool live = false;
@@ -363,17 +391,17 @@ private:
     struct Slotted
     {
         VkBuffer *bufVar = nullptr;
-        VkDeviceMemory *memVar = nullptr;
+        VmaAllocation *memVar = nullptr;
         void **mapVar = nullptr;
         VkBuffer buf[kMaxFramesInFlight] = {};
-        VkDeviceMemory mem[kMaxFramesInFlight] = {};
+        VmaAllocation mem[kMaxFramesInFlight] = {};
         void *map[kMaxFramesInFlight] = {};
     };
     std::vector<Slotted> slotted_;
     struct Deferred
     {
         VkBuffer buf;
-        VkDeviceMemory mem;
+        VmaAllocation mem;
         uint64_t frame; // destroy once completedFrame() >= frame
     };
     std::vector<Deferred> deferred_;
@@ -398,3 +426,12 @@ public:
 // in flight first (VulkanContext::beforeDescriptorWrite; counted in frameStats.descWrites / drains). Main thread only.
 void frameSafeUpdateDescriptorSets(VkDevice device, uint32_t writeCount, const VkWriteDescriptorSet *writes,
                                    uint32_t copyCount, const VkCopyDescriptorSet *copies);
+
+// VMA allocation helpers matching Vulkan's free/map/unmap signatures so cleanup(VkDevice) methods
+// work without threading VulkanContext* through every teardown path.
+void vmaFreeMem(VkDevice device, VmaAllocation alloc, const VkAllocationCallbacks * = nullptr);
+VkResult vmaMapMem(VkDevice device, VmaAllocation alloc, VkDeviceSize offset, VkDeviceSize size,
+                   VkMemoryMapFlags flags, void **ppData);
+void vmaUnmapMem(VkDevice device, VmaAllocation alloc);
+void vmaInvalidateMem(VkDevice device, VmaAllocation alloc, VkDeviceSize offset = 0,
+                      VkDeviceSize size = VK_WHOLE_SIZE);

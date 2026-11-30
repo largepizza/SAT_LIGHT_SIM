@@ -138,7 +138,7 @@ void Scene3D::init(VulkanContext& ctx) {
         VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
         cameraUBOBuf, cameraUBOMem);
-    vkMapMemory(ctx.device, cameraUBOMem, 0, uboSize, 0, &cameraMapped);
+    vmaMapMem(ctx.device, cameraUBOMem, 0, uboSize, 0, &cameraMapped);
 
     // SDF SSBO  (header int[4] + MAX_SDF_OBJECTS * GPUSDFObject)
     VkDeviceSize sdfSize = 4 * sizeof(int) + MAX_SDF_OBJECTS * sizeof(GPUSDFObject);
@@ -146,7 +146,7 @@ void Scene3D::init(VulkanContext& ctx) {
         VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
         sdfSSBOBuf, sdfSSBOMem);
-    vkMapMemory(ctx.device, sdfSSBOMem, 0, sdfSize, 0, &sdfMapped);
+    vmaMapMem(ctx.device, sdfSSBOMem, 0, sdfSize, 0, &sdfMapped);
 
     // Light UBO
     VkDeviceSize lightSize = sizeof(GPULightUBO);
@@ -154,7 +154,7 @@ void Scene3D::init(VulkanContext& ctx) {
         VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
         lightUBOBuf, lightUBOMem);
-    vkMapMemory(ctx.device, lightUBOMem, 0, lightSize, 0, &lightMapped);
+    vmaMapMem(ctx.device, lightUBOMem, 0, lightSize, 0, &lightMapped);
 
     // Build internal indicator sphere mesh
     auto [iv, ii] = makeSphere(1.0f, 12, 16); // unit sphere, scaled by push constant
@@ -176,32 +176,32 @@ static void uploadOneMesh(VulkanContext& ctx, MeshObject3D& m) {
     if (m.vertexBuf != VK_NULL_HANDLE) return; // already uploaded
 
     VkDeviceSize vSize = m.vertices.size() * sizeof(Vertex3D);
-    VkBuffer stagV; VkDeviceMemory stagVMem;
+    VkBuffer stagV; VmaAllocation stagVMem;
     ctx.createBuffer(vSize, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
         stagV, stagVMem);
-    void* p; vkMapMemory(ctx.device, stagVMem, 0, vSize, 0, &p);
-    memcpy(p, m.vertices.data(), vSize); vkUnmapMemory(ctx.device, stagVMem);
+    void* p; vmaMapMem(ctx.device, stagVMem, 0, vSize, 0, &p);
+    memcpy(p, m.vertices.data(), vSize); vmaUnmapMem(ctx.device, stagVMem);
     ctx.createBuffer(vSize, VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
         VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, m.vertexBuf, m.vertexMem);
     auto cmd = ctx.beginOneTimeCommands();
     VkBufferCopy r{0,0,vSize}; vkCmdCopyBuffer(cmd, stagV, m.vertexBuf, 1, &r);
     ctx.endOneTimeCommands(cmd);
-    vkDestroyBuffer(ctx.device, stagV, nullptr); vkFreeMemory(ctx.device, stagVMem, nullptr);
+    vkDestroyBuffer(ctx.device, stagV, nullptr); vmaFreeMem(ctx.device, stagVMem, nullptr);
 
     VkDeviceSize iSize = m.indices.size() * sizeof(uint32_t);
-    VkBuffer stagI; VkDeviceMemory stagIMem;
+    VkBuffer stagI; VmaAllocation stagIMem;
     ctx.createBuffer(iSize, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
         stagI, stagIMem);
-    vkMapMemory(ctx.device, stagIMem, 0, iSize, 0, &p);
-    memcpy(p, m.indices.data(), iSize); vkUnmapMemory(ctx.device, stagIMem);
+    vmaMapMem(ctx.device, stagIMem, 0, iSize, 0, &p);
+    memcpy(p, m.indices.data(), iSize); vmaUnmapMem(ctx.device, stagIMem);
     ctx.createBuffer(iSize, VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
         VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, m.indexBuf, m.indexMem);
     cmd = ctx.beginOneTimeCommands();
     VkBufferCopy ir{0,0,iSize}; vkCmdCopyBuffer(cmd, stagI, m.indexBuf, 1, &ir);
     ctx.endOneTimeCommands(cmd);
-    vkDestroyBuffer(ctx.device, stagI, nullptr); vkFreeMemory(ctx.device, stagIMem, nullptr);
+    vkDestroyBuffer(ctx.device, stagI, nullptr); vmaFreeMem(ctx.device, stagIMem, nullptr);
 }
 
 void Scene3D::uploadMeshes(VulkanContext& ctx) {
@@ -214,9 +214,9 @@ void Scene3D::uploadMeshes(VulkanContext& ctx) {
 
 static void destroyMeshBuffers(VkDevice device, MeshObject3D& m) {
     if (m.vertexBuf) { vkDestroyBuffer(device, m.vertexBuf, nullptr); m.vertexBuf = VK_NULL_HANDLE; }
-    if (m.vertexMem) { vkFreeMemory(device, m.vertexMem, nullptr);    m.vertexMem = VK_NULL_HANDLE; }
+    if (m.vertexMem) { vmaFreeMem(device, m.vertexMem, nullptr);    m.vertexMem = VK_NULL_HANDLE; }
     if (m.indexBuf)  { vkDestroyBuffer(device, m.indexBuf, nullptr);  m.indexBuf  = VK_NULL_HANDLE; }
-    if (m.indexMem)  { vkFreeMemory(device, m.indexMem, nullptr);     m.indexMem  = VK_NULL_HANDLE; }
+    if (m.indexMem)  { vmaFreeMem(device, m.indexMem, nullptr);     m.indexMem  = VK_NULL_HANDLE; }
 }
 
 void Scene3D::cleanup(VkDevice device) {
@@ -228,11 +228,11 @@ void Scene3D::cleanup(VkDevice device) {
     destroyPipelines(device);
     vkDestroyDescriptorPool(device, descPool, nullptr);
     vkDestroyDescriptorSetLayout(device, descLayout, nullptr);
-    vkUnmapMemory(device, cameraUBOMem); vkFreeMemory(device, cameraUBOMem, nullptr);
+    vmaUnmapMem(device, cameraUBOMem); vmaFreeMem(device, cameraUBOMem, nullptr);
     vkDestroyBuffer(device, cameraUBOBuf, nullptr);
-    vkUnmapMemory(device, sdfSSBOMem); vkFreeMemory(device, sdfSSBOMem, nullptr);
+    vmaUnmapMem(device, sdfSSBOMem); vmaFreeMem(device, sdfSSBOMem, nullptr);
     vkDestroyBuffer(device, sdfSSBOBuf, nullptr);
-    vkUnmapMemory(device, lightUBOMem); vkFreeMemory(device, lightUBOMem, nullptr);
+    vmaUnmapMem(device, lightUBOMem); vmaFreeMem(device, lightUBOMem, nullptr);
     vkDestroyBuffer(device, lightUBOBuf, nullptr);
 }
 

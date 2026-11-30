@@ -67,9 +67,9 @@ public:
 
     // GPU buffers — managed by Scene3D::uploadMeshes()
     VkBuffer       vertexBuf = VK_NULL_HANDLE;
-    VkDeviceMemory vertexMem = VK_NULL_HANDLE;
+    VmaAllocation vertexMem = VK_NULL_HANDLE;
     VkBuffer       indexBuf  = VK_NULL_HANDLE;
-    VkDeviceMemory indexMem  = VK_NULL_HANDLE;
+    VmaAllocation indexMem  = VK_NULL_HANDLE;
 
     bool isMesh() const override { return true; }
 };
@@ -186,17 +186,17 @@ private:
 
     // ── Camera UBO (persistently mapped) ─────────────────────────────────
     VkBuffer       cameraUBOBuf = VK_NULL_HANDLE;
-    VkDeviceMemory cameraUBOMem = VK_NULL_HANDLE;
+    VmaAllocation cameraUBOMem = VK_NULL_HANDLE;
     void*          cameraMapped = nullptr;
 
     // ── SDF SSBO (persistently mapped) ───────────────────────────────────
     VkBuffer       sdfSSBOBuf = VK_NULL_HANDLE;
-    VkDeviceMemory sdfSSBOMem = VK_NULL_HANDLE;
+    VmaAllocation sdfSSBOMem = VK_NULL_HANDLE;
     void*          sdfMapped  = nullptr;
 
     // ── Light UBO (persistently mapped) ──────────────────────────────────
     VkBuffer       lightUBOBuf = VK_NULL_HANDLE;
-    VkDeviceMemory lightUBOMem = VK_NULL_HANDLE;
+    VmaAllocation lightUBOMem = VK_NULL_HANDLE;
     void*          lightMapped = nullptr;
 
     // ── Internal indicator sphere (reused for all light discs) ───────────

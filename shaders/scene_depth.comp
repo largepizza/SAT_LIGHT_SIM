@@ -189,28 +189,43 @@ void main() {
     float tOut = tSurface > 0.0 ? tSurface : kNoSurfaceT;
     // The terrain's sun shadow at the hit, once per half-res texel (sat_sky.frag's terrainSunShadow call, with the local
     // up for the start's offset where the sky pass has its shading normal, and the full-res pixel's geometry LOD).
+    // Channel .g encoding (shared with sky_tile_classify.comp):
+    //   [0.0, 1.0]  = cached sun shadow on strictly dry land (BIT_LAND)
+    //   [-2.0,-1.0] = cached sun shadow on coastal/lowland (encoded as -(shadow+1), BIT_LAND|BIT_OCEAN)
+    //   1.75        = unshadowed strictly dry land (BIT_LAND)
+    //   2.0         = pure sky (when .r >= 0.5*kNoSurfaceT) or coastal/mixed surface (BIT_LAND|BIT_OCEAN)
+    //   2.25        = strictly open ocean (tHit < 0, earthSpecTex.r > 0.70, BIT_OCEAN)
+    //   3.0         = satellite / rocket mesh (BIT_LAND|BIT_OCEAN; cloud_march.comp tests > 2.5)
     float shadow = 2.0;
-    if (!quarter && tHit > 0.0 && pc.sunDirENU.w > 0.5 && cloud.terrainShadowStrength > 0.0) {
+    if (!quarter && tHit > 0.0) {
         vec3  q   = vec3(0.0, 0.0, obsEffH + 2.0) + tHit * dir;
-        vec3  upQ = normalize(vec3(q.xy, R_EARTH + q.z));
-        vec3  sd  = normalize(pc.sunDirENU.xyz);
-        if (dot(upQ, sd) > -0.1) {
-            float lod = tdGeomLodM(tHit, pc.fovYRad / float(2 * size.y));
-            // Land is what sat_sky.frag shades as terrain: not water by the water map (its hitWater test). It was h0 > 0, and
-            // land the DEM reads at 0 m (deltas, coastal plains: Shanghai) fell to the sky pass's per-pixel march, 4x the
-            // rays (2026-10-29, perfhigh: ~2 ms of the sky pass from 3 km over Shanghai).
-            float h0d, hM3;
-            tdDemAt(earthElevTex, earthSpecTex, q, enuX, enuY, enuZ, h0d, hM3);
-            if (hM3 > kTdWaterMark) {
+        vec3  pE  = q.x * enuX + q.y * enuY + (R_EARTH + q.z) * enuZ;
+        float wSdf = textureLod(earthSpecTex, posToUV(pE), 0.0).r;
+        float h0d, hM3;
+        tdDemAt(earthElevTex, earthSpecTex, q, enuX, enuY, enuZ, h0d, hM3);
+        bool pureDryLand = (hM3 > kTdWaterMark) && (wSdf < 0.30) && (h0d > 25.0);
+        if (pureDryLand)
+            shadow = 1.75;
+        if (pc.sunDirENU.w > 0.5 && cloud.terrainShadowStrength > 0.0 && hM3 > kTdWaterMark) {
+            vec3 upQ = normalize(vec3(q.xy, R_EARTH + q.z));
+            vec3 sd  = normalize(pc.sunDirENU.xyz);
+            if (dot(upQ, sd) > -0.1) {
+                float lod = tdGeomLodM(tHit, pc.fovYRad / float(2 * size.y));
                 float h0;
                 float hC3 = terrainHeightCoarse(earthElevTex, earthSpecTex, q, enuX, enuY, enuZ, lod, kTdCoarseOctaves - 1, h0);
-                shadow = terrainSunShadow(earthElevTex, earthSpecTex, q, upQ, sd, enuX, enuY, enuZ, lod, hC3);
+                float sh  = terrainSunShadow(earthElevTex, earthSpecTex, q, upQ, sd, enuX, enuY, enuZ, lod, hC3);
+                shadow = pureDryLand ? sh : -(sh + 1.0);
             }
         }
+    } else if (!quarter && tHit < 0.0 && tSeaLvl > 0.0) {
+        vec3 pS = obsPos + tSeaLvl * dir;
+        vec3 pE = pS.x * enuX + pS.y * enuY + pS.z * enuZ;
+        float wSdf = textureLod(earthSpecTex, dirToUV(normalize(pE)), 0.0).r;
+        if (wSdf > 0.70)
+            shadow = 2.25;
     }
     // .g 3 = a satellite / rocket MESH is this texel's surface (2026-11-12, issue_20261112_215754): cloud_march.comp drops
-    // resolved cloud "behind the surface" on meshes only. (sat_sky.frag takes .g as the terrain's shadow only up to 1.5,
-    // like 2 "not computed".)
+    // resolved cloud "behind the surface" on meshes only.
     float tMesh = quarter ? kNoSurfaceT : meshDistAt(coord, size);
     imageStore(sceneDepth, coord, vec4(min(tOut, tMesh), tMesh < tOut ? 3.0 : shadow, 0.0, 0.0));
 }

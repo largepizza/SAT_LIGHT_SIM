@@ -11,6 +11,13 @@
 #include <vector>
 
 #include <vulkan/vulkan.h>
+#ifdef _MSC_VER
+#pragma warning(push, 0)
+#endif
+#include <vk_mem_alloc.h>
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
 
 struct VulkanContext;
 
@@ -21,7 +28,7 @@ public:
     struct Slot
     {
         VkBuffer buf = VK_NULL_HANDLE;
-        VkDeviceMemory mem = VK_NULL_HANDLE;
+        VmaAllocation mem = VK_NULL_HANDLE;
         const uint8_t *map = nullptr;
         uint64_t frame = 0;  // VulkanContext::frameIndex of the frame that copied into it
         uint64_t seq = 0;    // order of the copies
@@ -72,7 +79,7 @@ private:
     bool bgra_ = true;
     uint64_t seq_ = 0, lastFrame_ = 0;
     VkImage scaled_ = VK_NULL_HANDLE; // the blit target when the source size differs from the output
-    VkDeviceMemory scaledMem_ = VK_NULL_HANDLE;
+    VmaAllocation scaledMem_ = VK_NULL_HANDLE;
     VkFormat scaledFmt_ = VK_FORMAT_UNDEFINED;
 };
 

@@ -18,7 +18,7 @@ public:
 private:
     // Two rgba8 storage images for ping-pong (GENERAL layout throughout)
     VkImage        image[2]    = {};
-    VkDeviceMemory memory[2]   = {};
+    VmaAllocation memory[2]   = {};
     VkImageView    view[2]     = {};
     int            current     = 0;   // image[current] = live state
 

@@ -45,7 +45,7 @@ public:
 private:
     // ── Vulkan resources ──────────────────────────────────────────────────
     VkBuffer              buffer      = VK_NULL_HANDLE;
-    VkDeviceMemory        memory      = VK_NULL_HANDLE;
+    VmaAllocation        memory      = VK_NULL_HANDLE;
 
     VkDescriptorSetLayout layout      = VK_NULL_HANDLE;
     VkDescriptorPool      descPool    = VK_NULL_HANDLE;
