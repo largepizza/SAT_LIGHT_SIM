@@ -425,6 +425,12 @@ set(DEPTH_CLIP_SPV "${SHADER_OUT_DIR}/scene_depth_clip.comp.spv")
 sat_add_shader(${DEPTH_CLIP_SPV} "${SHADER_SRC_DIR}/scene_depth.comp" "Compiling shader: scene_depth.comp (TD_CLIPMAP variant)"
                DEFINES -DTD_CLIPMAP)
 list(APPEND SPV_FILES ${DEPTH_CLIP_SPV})
+# Render backend phase 3: the half-res depth pass started from the rasterized terrain depth (terrain_raster.vert)
+# instead of the quarter-res march (-DSD_RASTER; SatelliteSimTerrainRaster.cpp).
+set(DEPTH_RAST_SPV "${SHADER_OUT_DIR}/scene_depth_rast.comp.spv")
+sat_add_shader(${DEPTH_RAST_SPV} "${SHADER_SRC_DIR}/scene_depth.comp" "Compiling shader: scene_depth.comp (TD_CLIPMAP + SD_RASTER variant)"
+               DEFINES -DTD_CLIPMAP -DSD_RASTER)
+list(APPEND SPV_FILES ${DEPTH_RAST_SPV})
 
 # Phase 2: stencil-masked fullscreen sat_sky.frag variants for Sky TAA (classified per 32x32 tile
 # by sky_tile_classify.comp + stamped to S8 stencil by sky_tile.vert): pure sky and pure open ocean

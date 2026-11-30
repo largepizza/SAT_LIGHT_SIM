@@ -112,7 +112,8 @@ void SatelliteSim::createTerrainClip(VulkanContext &ctx)
 
     // The readers' set (set 1 of the scene-depth and sky pipeline layouts): 0 the UBO, 1 A, 2 B.
     {
-        const VkShaderStageFlags st = VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+        // (the vertex stage: terrain_raster.vert, the rasterized terrain depth)
+        const VkShaderStageFlags st = VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_VERTEX_BIT;
         VkDescriptorSetLayoutBinding b[3] = {{0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, st, nullptr},
                                              {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, st, nullptr},
                                              {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, st, nullptr}};
@@ -316,6 +317,7 @@ void SatelliteSim::recordTerrainClip(VkCommandBuffer cmd, VulkanContext &ctx, co
             }
         }
         finest = std::clamp((int)std::floor(std::log2(std::max(0.012 * 0.7 * dMin / kTcLod0, 1.0))), 0, kTcLevels - 1);
+        tcNearGroundM = dMin;
     }
 
     GpuTerrainClip u{};
@@ -394,5 +396,6 @@ void SatelliteSim::recordTerrainClip(VkCommandBuffer cmd, VulkanContext &ctx, co
             tcArrayBarrier(cmd, img, (uint32_t)(img == tcImgA ? kTcLevels : kTcLevels - kTcBFirst), VK_ACCESS_SHADER_WRITE_BIT,
                            VK_ACCESS_SHADER_READ_BIT,
                            VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                           VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+                           VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+                               VK_PIPELINE_STAGE_VERTEX_SHADER_BIT);
 }

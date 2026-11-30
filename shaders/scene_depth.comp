@@ -61,12 +61,40 @@ layout(set = 0, binding = 3, r32f) uniform readonly image2D meshDistImg;
 layout(set = 0, binding = 5, std430) buffer TerrainFrame { vec4 terrainFrame; };
 // The quarter-res pre-pass's result, which seeds this (half-res) pass. In the quarter pass itself
 // this binding is the half-res image and is not read.
+// SD_RASTER (render backend phase 3): the rasterized terrain depth instead (terrain_raster.vert: D32, reverse-Z,
+// about twice this pass's resolution), and no quarter pass runs.
 layout(set = 0, binding = 7) uniform sampler2D seedDepthTex;
 
 
 #include "common.glsl"
 #include "terrain.glsl"
 #include "terrain_detail.glsl"
+#ifdef SD_RASTER
+#include "terrain_raster.glsl"
+
+// The true gap (m) between the ray point q and the surface the march intersects, at the geometry LOD lodM: what
+// tells a start inside the surface from one outside it. The erosion only where the ray is within its bound of the
+// value surface (as the march does).
+float sdSurfaceGap(vec3 q, vec3 enuX, vec3 enuY, vec3 enuZ, float lodM)
+{
+    float h0, hMip3;
+    tdDemAt(earthElevTex, earthSpecTex, q, enuX, enuY, enuZ, h0, hMip3);
+    float g = tdAltitude(q) - h0;
+    if (!tdEnabled()) return g;
+#ifdef TD_CLIPMAP
+    g -= tdClipH(q, enuX, enuY, enuZ, lodM);
+    float amp0 = tdAmp0(h0, hMip3) * TD_PAD_LAST;
+    if (g > tdErosionBound(amp0)) return g;
+    TdState st = tdBegin(q, enuX, enuY, enuZ, h0, hMip3);
+    tdClipErosion(earthElevTex, st, q, enuX, enuY, enuZ, lodM);
+    return g - st.hEro;
+#else
+    TdState st = tdBegin(q, enuX, enuY, enuZ, h0, hMip3);
+    tdOctaves(earthElevTex, st, lodM, kTdOctaves, true);
+    return g - st.h;
+#endif
+}
+#endif
 
 
 // Nearest mesh distance over the full-resolution texels this half-resolution texel covers, and the ring of one pixel
@@ -162,6 +190,46 @@ void main() {
         // test is 2x wider, so it stops EARLY and counts near misses of a crest as hits.
         float tStart  = 2.0;
         bool  seedSky = false;
+#ifdef SD_RASTER
+        if (!quarter) {
+            // The nearest mesh distance over the raster pixels this texel covers and the ring of one pixel round them
+            // (4 x 4 at twice this pass's resolution): the sky pass starts its own march from the nearest of 2 x 2 of
+            // THESE texels, so a crest any of those pixels holds has to be in this texel's start.
+            ivec2 rSize = textureSize(seedDepthTex, 0);
+            vec2  rk    = vec2(rSize) / vec2(size);
+            ivec2 ra    = max(ivec2(floor(vec2(coord) * rk)) - 1, ivec2(0));
+            ivec2 rb    = min(ivec2(ceil(vec2(coord + 1) * rk)) + 1, rSize) - 1;
+            float dMin  = kNoSurfaceT;
+            for (int y = ra.y; y <= rb.y; ++y)
+                for (int x = ra.x; x <= rb.x; ++x) {
+                    float d = texelFetch(seedDepthTex, ivec2(x, y), 0).r;
+                    if (d > 0.0) {
+                        vec2 n = (vec2(x, y) + 0.5) / vec2(rSize) * 2.0 - 1.0;
+                        dMin = min(dMin, trDistance(d, vec3(n.x * tanHalfFov * pc.aspect, -n.y * tanHalfFov, -1.0)));
+                    }
+                }
+            // No mesh, or the mesh at / past the ray's exit (the sea's surface is part of it, at the sea sphere):
+            // nothing to march to.
+            seedSky = dMin >= kNoSurfaceT * 0.5 || dMin >= tExit * (1.0 - 3e-4) - 0.1;
+            tStart  = max(2.0, dMin * 0.998 - 0.25);
+            // The mesh is linear between its vertices and the surface is not: where the surface bulges over a
+            // triangle the start lies INSIDE it, and the march returns its first sample when that is below the
+            // ground. Step back until the ray is outside (doubling: a grazing ray leaves a bump far slower than
+            // the bump is deep).
+            if (!seedSky) {
+                float pixA = pc.fovYRad / float(size.y);
+                float back = 0.0;
+                for (int b = 0; b < 7; ++b) {
+                    if (tStart <= 2.0) break;
+                    float g = sdSurfaceGap(vec3(0.0, 0.0, obsEffH + 2.0) + tStart * dir, enuX, enuY, enuZ,
+                                           tdGeomLodM(tStart, pixA));
+                    if (g > 0.0) break;
+                    back   = max(2.0 * back, max(-2.0 * g, 0.004 * tStart));
+                    tStart = max(2.0, tStart - back);
+                }
+            }
+        }
+#else
         if (!quarter) {
             ivec2 sSize = textureSize(seedDepthTex, 0);
             vec2  sp    = (vec2(coord) + 0.5) / vec2(size) * vec2(sSize) - 0.5;
@@ -173,6 +241,7 @@ void main() {
             seedSky = dMin >= kNoSurfaceT * 0.5;
             tStart  = max(2.0, dMin * 0.995 - 0.5);
         }
+#endif
         if (tExit < cloud.terrainDistFadeEndM && !seedSky) {
             int steps;
             float pixAngle = pc.fovYRad / float(size.y);

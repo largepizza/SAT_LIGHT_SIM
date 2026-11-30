@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Performance
+
+- **Faster near the ground.** The ground's depth is now drawn as a mesh by the graphics card's rasterizer instead of
+  being searched for ray by ray, which takes 1.5 to 2.5 ms off the frame in ground-level views among mountains
+  (about 1.2 ms on the Low preset) on an RTX 3070 Ti. The picture is unchanged.
+
 ### Fixes
 
 - **Reflect beams no longer show bands.** The light shafts of the Reflect beams were crossed by soft bands at

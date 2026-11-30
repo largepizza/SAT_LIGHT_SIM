@@ -871,6 +871,68 @@ issue_20261109_184851; evidence `harness_runs/cloudsky/attr1`, `lc2` (t2_*), `tc
   for the eye's ground height; a one-workgroup frame pass (quarterPass 2) writes it to terrainFrameBuf once and both
   depth passes read it (scene depth 4.49 -> 4.23 ms at clear_2m).
 
+### The rasterized terrain depth (2026-11-29, render backend phase 3) — `shaders/terrain_raster.vert`, `include/terrain_raster.glsl`, `SatelliteSimTerrainRaster.cpp`
+
+The ground is drawn as a GPU-displaced mesh into a hardware depth buffer, and that depth takes the place of
+scene_depth.comp's quarter-resolution march from the eye: the half-resolution depth pass starts each ray at the mesh.
+`clouds.terrain_raster` 1 (0 = the quarter-res march; no UI). `state` -> `observer.terrain_raster` (active, drew,
+rings, sectors, width, height). Evidence: `harness_runs/p3_base`, `p3_ab`, `p3_tune`, `p3_user`, `p3_zebra`,
+`tstab/p3_alps`, `p3_low_tiers_val`.
+
+- **The target.** `trDepthImg`: D32_SFLOAT, twice `computeHalfExtent()` in each axis (a half-res texel covers 2 x 2 of
+  its pixels exactly), its own depth-only render pass in recordCompute, after the frame pass (the vertex shader reads
+  `terrainFrame.x` for the eye) and before the half-res depth pass. Reverse-Z with the far plane at infinity:
+  depth = `kTrNearM` (0.05 m) / distance along the view axis, cleared to 0, compare GREATER: ~6e-8 of the distance at
+  every range, no far plane to pick. The pipeline has a vertex stage only (no fragment shader, no colour attachment).
+- **The mesh.** A polar grid round the observer's nadir on the sea-level sphere: 512 columns of azimuth, 1024 rings at
+  the ground distance a sinh(c k). a = 0.7 x the eye's distance to the nearest ground (`tcNearGroundM`,
+  recordTerrainClip's estimate from the CPU's DEM; at least 1.5 m), so a ring's spacing is c x its distance from the
+  eye, and c comes out at ~1.2% from the ground (twelve decades in 1024 rings): the march's own geometry LOD
+  (`tdGeomLodM`). From altitude the range is short: c is held at 0.6% and fewer rings are drawn (491 from 400 km).
+  The reach is the march's cap (250 km .. 3600 km) or the limb of the terrain shell, whichever is nearer. No vertex
+  buffer: the index buffer (one 16-column sector, 393 KB) addresses ring x 17 + column, the instance is the sector.
+- **Sector culling is exact.** The eye is on the grid's axis, so every view ray keeps the azimuth of its ground track:
+  the frustum's azimuth range is that of its perimeter (32 samples, + one sector either side), unless the vertical
+  through the eye runs inside it (looking down past the nadir, up past the zenith: all 32 sectors). 11 of 32 at a
+  50-degree field looking level.
+- **A vertex's height** is the surface the march intersects: `tdDemAt` (water levels, pads, coast patches), the value
+  octaves from the height clipmap at the vertex's geometry LOD, the erosion evaluated at the vertex (`tdClipErosion`).
+  So the pass needs the clipmap's set: it runs where `tcSupported`, and with the detail on only while the clipmap is on
+  (`terrainRasterActive()`; otherwise the quarter-res march, unchanged). The sea is part of the mesh at sea level.
+- **Nothing reads this depth as the surface.** It is a start distance. scene_depth.comp -DSD_RASTER
+  (`scene_depth_rast.comp.spv`, the third scene-depth set with the raster depth at binding 7) takes the NEAREST mesh
+  distance over the 4 x 4 raster pixels of a texel and the ring round it (the sky pass starts from 2 x 2 of these
+  texels, so a crest any of those pixels holds must be in the start), x 0.998, and marches from there with the same
+  `terrainMarchDetailed`. A start at or past the ray's exit (the sea, the cap) is "nothing to march to", as the quarter
+  pass's sky was.
+- **A start inside the surface is stepped back** (`sdSurfaceGap`, at most 7 doublings from max(2 |gap|, 0.4% of t)).
+  The mesh is linear between vertices and the surface is not; and the march RETURNS ITS FIRST SAMPLE when that sample
+  is below the ground (its bracket is empty), so a late start would be written as the hit. This is the invariant of the
+  whole scheme: every reader of the half-res depth gets a marched surface, never the mesh.
+- **No lift.** `clouds.terrain_raster_lift` raises the mesh by a fraction of the near-LOD octaves' amplitude so most
+  starts fall outside. It measured slower at every value (depth bucket at lift 0 / 0.5 / 1.5 / 3: Alps ground
+  1.07 / 1.27 / 1.47 / 1.57 ms, Grand Canyon 1.61 / 1.88 / 2.08 / 2.18, Big Sur 1.54 / 1.92 / 1.99 / 2.04): the march
+  in from a raised mesh is longer than the step back. Default 0.
+- **Measured** (RTX 3070 Ti, 1920x1009, High, raster off -> on, interleaved x2 in one app; depth bucket, then GPU
+  frame): Alps ground 3.19 -> 1.26 ms (29.4 -> 27.9), Grand Canyon rim 3.72 -> 1.75 (27.8 -> 25.4), Big Sur 3.30 -> 1.90
+  (29.9 -> 27.6), Alps 3.5 km 1.23 -> 0.98, Andes 30 km 0.78 -> 0.69, Himalaya 400 km 0.62 -> 0.46 (frames within noise
+  from altitude). Low preset: Alps ground 1.91 -> 0.70 (12.4 -> 11.3), Grand Canyon 2.33 -> 1.24 (13.8 -> 12.5).
+- **Parity.** Settled captures against the march, mean |diff| (a recapture of the march in brackets): Alps ground
+  0.95-1.17 (0.34-0.61), Grand Canyon 0.80-0.97 (0.29-0.39), Big Sur 0.73-1.18 (0.40), the three from altitude at the
+  floor; 2-5% of pixels past 8 levels on the ground views against 0.2-1.3%. The difference is noise on slopes seen at a
+  grazing angle, where a hit "within one footprint" lies anywhere along metres of ray and a different start lands on a
+  different sample of it: `debugview distzebra` draws the same stripes with the same edges either way, no structure.
+  Moving (tstab, the Alps view, moving frame against its settled reference): walk 1.13 (march 1.07), boost 1.29
+  (1.34), pan 0.49 (0.48).
+- **What it did not replace.** The half-res and full-res marches still run, as refinements a step or two long. The sky
+  pass's march was already that (`debugview steps`: the minimum everywhere but on silhouette lines), so starting it
+  from the full-resolution raster depth has nothing to win: with the terrain knocked out the sky pass drops 13.1 ->
+  4.5 ms on the Alps ground view, and that is shading (detail normals, materials, shadows, cities), not the march. A
+  mesh fine enough to BE the surface would need the erosion's pixel-scale creases in its vertices (~0.6% spacing, 4x
+  the triangles in each axis) and a world-fixed lattice so it does not swim; the refinement costs less.
+- **Validation.** `low_tiers.satcmd` under VK_LAYER_KHRONOS_validation: 90/90, 0 errors (Low draws the mesh, and its
+  render-scale change recreates the target); the Alps / Grand Canyon / orbit views at High the same.
+
 ### Elevation texture encoding — READ THIS BEFORE TOUCHING TERRAIN CODE
 
 **File:** `assets/textures/earth_elevation.png` (R8_UNORM, 14999×7500 — ~2.67 km/texel; older notes said 21600×10800 — land-only DEM)

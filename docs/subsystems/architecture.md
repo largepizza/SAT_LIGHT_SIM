@@ -29,7 +29,11 @@ sim->recordCompute(cmd)  → WASD movement; simTime advance;
                                                mesh (two mesh draws: the depth pre-pass, then the
                                                scene pass with depth EQUAL; then, for mirror pixels,
                                                the SKY_REFL sharp-reflection pass + mesh_refl_add)
-                           dispatch 1: scene_depth.comp   (twice: a quarter-res seed pass, then the
+                           dispatch 1: scene_depth.comp   (twice: a seed, then the half-res depth. The seed
+                                                            is the rasterized terrain depth, terrain_raster.vert
+                                                            into a D32 target [terrain.md "The rasterized
+                                                            terrain depth"], or the quarter-res march where
+                                                            that is off; then the
                                                             half-res shared terrain/ocean/MESH depth —
                                                             the detailed terrain march, terrain_detail.glsl;
                                                             also writes the observer's ground height into

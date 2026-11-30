@@ -7392,6 +7392,37 @@ private:
     void createTerrainClip(VulkanContext &ctx);
     void destroyTerrainClip(VulkanContext &ctx);
     void recordTerrainClip(VkCommandBuffer cmd, VulkanContext &ctx, const glm::vec3 &obsDir, const GpuCloudParams &cp);
+    double tcNearGroundM = 0.0;          // recordTerrainClip's nearest-ground estimate (m): the raster mesh's ring scale
+
+    // ── The rasterized terrain depth (render backend phase 3; SatelliteSimTerrainRaster.cpp, terrain_raster.vert) ──
+    // The ground as a GPU-displaced polar mesh in a D32 reverse-Z depth buffer, in place of scene_depth.comp's
+    // quarter-res march: the half-res depth pass (scene_depth_rast.comp.spv) starts its march from it.
+    float terrainRaster = 1.0f;          // "clouds.terrain_raster" (0 = the quarter-res march)
+    // "clouds.terrain_raster_lift": the mesh raised by this x the near-LOD octaves' amplitude. 0: a start inside the
+    // surface is stepped back by the depth pass, which measured cheaper than marching in from a raised mesh (depth
+    // bucket 1.07 / 1.61 / 1.54 ms at lift 0 against 1.27 / 1.88 / 1.92 at 0.5, three ground views; harness_runs/p3_tune).
+    float terrainRasterLift = 0.0f;
+    static constexpr int kTrAzCols = 512, kTrSectorCols = 16, kTrRings = 1024;   // (terrain_raster.glsl's)
+    VkImage trDepthImg = VK_NULL_HANDLE;
+    VmaAllocation trDepthMem = VK_NULL_HANDLE;
+    VkImageView trDepthView = VK_NULL_HANDLE;
+    VkFramebuffer trFramebuffer = VK_NULL_HANDLE;
+    VkExtent2D trExtent{0, 0};           // twice computeHalfExtent()
+    VkRenderPass trRenderPass = VK_NULL_HANDLE;
+    VkPipelineLayout trPipeLayout = VK_NULL_HANDLE;
+    VkPipeline trPipeline = VK_NULL_HANDLE;
+    VkPipeline sceneDepthRastPipeline = VK_NULL_HANDLE;   // scene_depth.comp -DTD_CLIPMAP -DSD_RASTER
+    VkDescriptorSet sceneDepthRDescSet = VK_NULL_HANDLE;  // the half-res pass's set with the raster depth at binding 7
+    VkBuffer trIndexBuf = VK_NULL_HANDLE;
+    VmaAllocation trIndexMem = VK_NULL_HANDLE;
+    int trRingsDrawn = 0, trSectorsDrawn = 0;             // this frame's draw (harness state)
+    bool trDrewThisFrame = false;
+    bool terrainRasterActive() const;
+    void createTerrainRaster(VulkanContext &ctx);
+    void createTerrainRasterTarget(VulkanContext &ctx);
+    void destroyTerrainRasterTarget(VkDevice device);
+    void destroyTerrainRaster(VkDevice device);
+    void recordTerrainRaster(VkCommandBuffer cmd, VulkanContext &ctx, const SceneDepthPC &dpc);
     VkPipeline sceneDepthPipeline = VK_NULL_HANDLE;
 
     // ── Flare/corona render-to-texture pipeline (flare architecture overhaul) ─────────────────
