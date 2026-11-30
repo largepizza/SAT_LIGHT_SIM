@@ -496,7 +496,15 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
   4 the ground (the volume at the terrain's height, `cv2Ground`, per column, into the flash buffer: `cv2BvGround` /
   `cv2BvHdr`, the sky set having no sampled image left), 3 the shafts (160 x 90 screen tiles x 64 log depths over the boxes' range: from 50 m near a box, else 0.7 x
   the nearest one's distance, to 200 km past the farthest; slot 0 / 1's md.w: per tile the air's light toward the eye integrated front to back, sampled only inside the boxes (a column short of the walls, `kBvInner`); past them each beam's column from where its
-  axis leaves its box, top or wall, to 60 km in closed form; the merged cluster lights only for sites without a box). Consumers: the march's `beamGather` reads x at the sample (the three
+  axis leaves its box, top or wall, to 60 km in closed form; the merged cluster lights only for sites without a box; a
+  texel holds the integral to its slice's FAR end, alpha the centroid of the slice's own light as a fraction of the slice,
+  and the march's `bvShaftAt` reads the two slice ends around a depth and rebuilds the inside of the slice as x^p with
+  mean = that centroid. Until 2026-11-29 a texel held the integral to its slice's middle, read linearly between middles:
+  with four boxes the range runs 50 m - ~2000 km, a slice is ~18% of its depth (5-10 km at a ground 50-70 km away), and a
+  descending ray's air (the haze's above all) thickens several-fold across one, so the read's error repeated slice by
+  slice: bands of constant distance across the beams, sliding with the eye (issue_20261129_180513; band spacing measured
+  1.17-1.20x = the slices' 1.18x; denser bake samples and dropping the past-box term changed neither). Cost: none
+  measurable (3070 Ti, 1920x1009, report view, 3 interleaved reps: GPU 24.77 -> 24.74 ms; march still 128 registers)). Consumers: the march's `beamGather` reads x at the sample (the three
   reads up the beams and the column floor take the near cloud, as the Sun's light march and its volume split the path)
   and plane 1's y: the HG lobes as summed (`phSum`), the droplet phase at the mean direction x (that sum / the lobes at the
   mean direction), at most 16, under the Moon's cap;

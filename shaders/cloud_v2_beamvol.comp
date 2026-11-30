@@ -290,12 +290,18 @@ void main()
         }
         tU = (wU > 0.0) ? min(tU / wU, 0.999 * bvShT1()) : -1.0;
 
+        // Each texel: rgb the integral to its slice's FAR end; a the centroid of the slice's own light, as a fraction of the
+        // slice's length (0.5 = spread evenly), from which beamShafts rebuilds the integral inside the slice. (Until
+        // 2026-11-29 the texel held the integral to the slice's middle, read linearly between middles: a slice is 5-10 km
+        // at a ground 50-70 km away (the range spans every box, to ~2000 km), and on a descending ray the air's density
+        // (the haze's above all) rises several-fold across it, so the linear read's error repeated slice by slice: bands of
+        // constant distance across the beams that slid as the eye moved, issue_20261129_180513.)
         vec3  acc = vec3(0.0);
         float tP = 0.0, shT0 = bvShT0(), shC = bvShC();
         for (int k = 0; k < kBvShZ; ++k) {
-            float t1 = shT0 * exp(float(k + 1) * shC), tm = shT0 * exp((float(k) + 0.5) * shC);
-            vec3  mid = acc;
-            if (tU >= tP && tU < t1) { acc += U; if (tU < tm) mid += U; }
+            float t1 = shT0 * exp(float(k + 1) * shC), iLen = 1.0 / max(t1 - tP, 1e-3);
+            float wS = 0.0, wX = 0.0;   // the slice's light (luminance) and its first moment in the slice's fraction
+            if (tU >= tP && tU < t1) { acc += U; float l = dot(U, vec3(0.333)); wS += l; wX += l * (tU - tP) * iLen; }
             for (uint q = 0u; q < kBvSites; ++q) {
                 float a0 = max(tP, iv[q].x), a1 = min(t1, iv[q].y);
                 if (a1 <= a0) continue;
@@ -322,11 +328,12 @@ void main()
                     vec3  tau = BETA_R * (H_R * atmColumn(eye, dir, ta, H_R)) + vec3(BETA_M * 1.1 * H_M * atmColumn(eye, dir, ta, H_M));
                     vec3  add = (1.0 - dayP) * sc * exp(-tau);
                     acc += add;
-                    if (ta < tm) mid += add;
+                    float l = dot(add, vec3(0.333));
+                    wS += l; wX += l * (ta - tP) * iLen;
                 }
             }
             tP = t1;
-            imageStore(bvShaftImg, ivec3(g, k), vec4(mid, 0.0));
+            imageStore(bvShaftImg, ivec3(g, k), vec4(acc, (wS > 0.0) ? wX / wS : 0.5));
         }
         return;
     }

@@ -22,8 +22,9 @@ const int   kBvRays = 20;                             // a beam's ray map: kBvRa
 const float kBvDiskCut = 1.15;                        // == kBeamDiskCut
 
 // The shafts' volume (kMode 3): kBvShX x kBvShY screen tiles x kBvShZ log-spaced depths from bvShT0() to bvShT1(), each
-// texel the beams' light scattered toward the eye by the air between the eye and the texel's depth (integrated, the air's
-// extinction included), rgb x kBvScale, before the shafts' gains. The depth range is the boxes' (the CPU: bvSites[0].md.w
+// texel the beams' light scattered toward the eye by the air between the eye and its slice's FAR end (integrated, the air's
+// extinction included), rgb x kBvScale, before the shafts' gains; a the centroid of the slice's own light as a fraction of
+// its length (cloud_v2_march.comp bvShaftAt rebuilds the integral inside a slice from it). The depth range is the boxes' (the CPU: bvSites[0].md.w
 // / [1].md.w): 50 m .. ~200 km past the farthest box near the sites, only their range from orbit (it was a fixed 50 m -
 // 3000 km: 80-km slices at a site 460 km away, the beams' streak smeared into the deck behind it).
 const int   kBvShX = 160, kBvShY = 90, kBvShZ = 64;   // == SatelliteSim.h

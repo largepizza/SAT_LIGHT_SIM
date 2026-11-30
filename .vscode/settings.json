@@ -27,7 +27,9 @@
     // Pick the active target via the status bar (bottom of VS Code window)
     "cmake.defaultVariants": {
         "buildType": {
-            "default": "debug",
+            // Release: the status bar's launch button runs build/<variant>/, and QA is done on the Release exe
+            // (the tree the harness builds); a Debug exe is several times slower.
+            "default": "release",
             "choices": {
                 "debug": {
                     "short": "Debug",

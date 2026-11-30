@@ -604,17 +604,34 @@ layout(set = 0, binding = 33) uniform sampler3D bvShaftTex;   // the shafts' vol
 // from every beam, each attenuated by the cloud along its own path (god rays with the clouds' shadows in them). Until
 // 2026-11-24 a ray-cylinder integral per culled beam per pixel, shadowed only by each beam's 50% block altitude: ~2.5 ms of
 // the march at issue_20261124_000411.
+// The shaft volume's integral from the eye to depth t: the two slice ends around t (no filtering in depth) and, between
+// them, the slice's own light distributed as its centroid says (the texel's a): x^p with mean p / (p + 1) = a, or its
+// mirror for a < 0.5 (0.5 = linear). A linear read between texels banded: the light inside a 5-10 km slice is anything
+// but even on a ray descending to the ground (issue_20261129_180513, cloud_v2_beamvol.comp kMode 3).
+vec3 bvShaftAt(vec2 uv, float t)
+{
+    float u  = min(bvShaftU(t) * float(kBvShZ), float(kBvShZ) - 1e-3);
+    float k  = floor(u);
+    vec4  hi = textureLod(bvShaftTex, vec3(uv, (k + 0.5) / float(kBvShZ)), 0.0);
+    vec3  lo = (k >= 1.0) ? textureLod(bvShaftTex, vec3(uv, (k - 0.5) / float(kBvShZ)), 0.0).rgb : vec3(0.0);
+    float t0 = bvShT0() * exp(k * bvShC());
+    float x  = clamp((t - t0) / (t0 * (exp(bvShC()) - 1.0)), 0.0, 1.0);
+    float m  = clamp(hi.a, 0.02, 0.98);
+    float F  = (m >= 0.5) ? pow(x, m / (1.0 - m)) : 1.0 - pow(1.0 - x, (1.0 - m) / m);
+    return mix(lo, hi.rgb, F);
+}
+
 vec3 beamShafts(vec2 uv, float tMax, vec4 tq, out float tShaft)
 {
     tShaft = 0.0;
     float tE = min(tMax, bvShT1());
-    vec3  s0 = textureLod(bvShaftTex, vec3(uv, bvShaftU(min(tq.x, tE))), 0.0).rgb;
+    vec3  s0 = bvShaftAt(uv, min(tq.x, tE));
     vec3  acc = s0;
     if (tq.x < tE) {
-        vec3 s1 = textureLod(bvShaftTex, vec3(uv, bvShaftU(min(tq.y, tE))), 0.0).rgb;
-        vec3 s2 = textureLod(bvShaftTex, vec3(uv, bvShaftU(min(tq.z, tE))), 0.0).rgb;
-        vec3 s3 = textureLod(bvShaftTex, vec3(uv, bvShaftU(min(tq.w, tE))), 0.0).rgb;
-        vec3 s4 = textureLod(bvShaftTex, vec3(uv, bvShaftU(tE)), 0.0).rgb;
+        vec3 s1 = bvShaftAt(uv, min(tq.y, tE));
+        vec3 s2 = bvShaftAt(uv, min(tq.z, tE));
+        vec3 s3 = bvShaftAt(uv, min(tq.w, tE));
+        vec3 s4 = bvShaftAt(uv, tE);
         acc += (s1 - s0) * 0.65 + (s2 - s1) * 0.35 + (s3 - s2) * 0.125 + (s4 - s3) * 0.05;
     }
     if (dot(acc, vec3(1.0)) > 0.0) tShaft = min(tq.x, tE) * 0.5;

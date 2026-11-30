@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Fixes
+
+- **Reflect beams no longer show bands.** The light shafts of the Reflect beams were crossed by soft bands at
+  fixed distances from the eye that slid along as you moved, most visible looking down on a beam from high up.
+  The shafts now build up smoothly toward the ground. No change in frame time.
+
 ## v1.2.0 — 2026-11-26
 
 The biggest update yet. The constellations now have a life cycle: rockets launch them, trains of new satellites
