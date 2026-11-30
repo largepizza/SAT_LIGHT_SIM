@@ -584,6 +584,7 @@ void SatelliteSim::init(VulkanContext &ctx)
     createTerrainClip(ctx);           // the height clipmap: its set layout joins the depth and sky pipeline layouts
     createSceneDepthDescriptors(ctx); // needs earthElev/earthSpec from createGlowResources above
     createSceneDepthPipeline(ctx);
+    createTerrainRaster(ctx);         // render rework Phase 3: needs tcSetLayout, the depth's sets, terrainFrameBuf
     createBeamSelfMarchDescriptors(ctx); // needs cloudParamsBuf/earthClouds/cloudNoise/cloudWarpNoise
                                          // (createGlowResources above) and reflectBeamsBuf (createBuffers)
     createBeamSelfMarchPipeline(ctx);
@@ -3453,6 +3454,17 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         // exact ground under the eye).
         const bool tcOn = terrainClipActive() && sceneDepthClipPipeline != VK_NULL_HANDLE;
         const VkPipeline depthPipe = tcOn ? sceneDepthClipPipeline : sceneDepthPipeline;
+        // Render rework Phase 3: the rasterized terrain (SatelliteSimTerrainRaster.cpp) seeds the half-res march in place
+        // of the quarter-res march, and sat_sky.frag's full-res one (tcAxE.w).
+        const GpuCloudParams &cpNow = *static_cast<const GpuCloudParams *>((const void *)cloudParamsMapped);
+        const bool trOn = tcOn && terrainRasterWanted(cpNow);
+        // (Debug modes of "clouds.terrain_raster": 2 seeds only the half-res depth, 3 only the sky pass.)
+        const bool trSeedsDepth = trOn && (int)(terrainRaster + 0.5f) != 3;
+        if (!trOn)
+        {
+            trActiveNow = false;
+            trSectorsDrawn = 0;
+        }
 
         // Quarter-res pre-pass: the same march at 1/16 of the pixels; its result seeds the half-res
         // pass below (and it writes terrainFrameBuf). Measured with the harness: the half-res pass
@@ -3480,15 +3492,28 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                 tb.buffer = terrainFrameBuf;
                 tb.offset = 0;
                 tb.size = VK_WHOLE_SIZE;
-                vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0,
-                                     nullptr, 1, &tb, 0, nullptr);
+                // (+ the vertex stage: the terrain raster reads the eye's ground.)
+                vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                     VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT |
+                                         (trOn ? VK_PIPELINE_STAGE_VERTEX_SHADER_BIT : (VkPipelineStageFlags)0),
+                                     0, 0, nullptr, 1, &tb, 0, nullptr);
             }
+            if (trOn)
+            {
+                // The raster replaces the quarter-res march as the half-res pass's seed. (The quarter image keeps the
+                // layout it has between frames: nothing reads it this frame.)
+                FPROF_SCOPE("rc.recordTerrainRaster");
+                recordTerrainRaster(cmd, ctx, cpNow);
+            }
+            if (!trSeedsDepth)
+            {
             qpc.quarterPass = 1.0f;
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, depthPipe);
             if (tcOn)
                 vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, sceneDepthPipeLayout, 1, 1, &tcSet, 0, nullptr);
             vkCmdPushConstants(cmd, sceneDepthPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(qpc), &qpc);
             vkCmdDispatch(cmd, (qW + 15) / 16, (qH + 15) / 16, 1);
+            }
             ctx.imageBarrier(cmd, sceneDepthQImg,
                              VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
                              VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
@@ -3508,7 +3533,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
 
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, depthPipe);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
-                                sceneDepthPipeLayout, 0, 1, &sceneDepthDescSet, 0, nullptr);
+                                sceneDepthPipeLayout, 0, 1, trSeedsDepth ? &sceneDepthRDescSet : &sceneDepthDescSet, 0, nullptr);
         if (tcOn)
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, sceneDepthPipeLayout, 1, 1, &tcSet, 0, nullptr);
         vkCmdPushConstants(cmd, sceneDepthPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT,
@@ -5490,6 +5515,12 @@ void SatelliteSim::writeMeshSceneDescriptors(VulkanContext &ctx)
     w[4] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, sceneDepthQDescSet, 3, 0, 1,
             VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &distInfo, nullptr, nullptr};
     frameSafeUpdateDescriptorSets(ctx.device, sceneDepthQDescSet ? 5 : 4, w, 0, nullptr);
+    if (sceneDepthRDescSet)   // the raster-seeded half-res set folds the meshes in too
+    {
+        VkWriteDescriptorSet r{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, sceneDepthRDescSet, 3, 0, 1,
+                               VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &distInfo, nullptr, nullptr};
+        frameSafeUpdateDescriptorSets(ctx.device, 1, &r, 0, nullptr);
+    }
     writeLightningMeshDescriptor(ctx); // the engine lights' pass reads the mesh distance too (lightning.frag)
 }
 
@@ -8818,6 +8849,7 @@ void SatelliteSim::cleanup(VkDevice device)
     vkDestroyPipelineLayout(device, sceneDepthPipeLayout, nullptr);
     if (sceneDepthClipPipeline) vkDestroyPipeline(device, sceneDepthClipPipeline, nullptr);
     sceneDepthClipPipeline = VK_NULL_HANDLE;
+    if (ctx_) destroyTerrainRaster(*ctx_);
     if (ctx_) destroyTerrainClip(*ctx_);
     vkDestroyDescriptorPool(device, sceneDepthDescPool, nullptr);
     vkDestroyDescriptorSetLayout(device, sceneDepthDescLayout, nullptr);
@@ -12243,25 +12275,28 @@ void SatelliteSim::createSceneDepthDescriptors(VulkanContext &ctx)
     vkCreateDescriptorSetLayout(ctx.device, &li, nullptr, &sceneDepthDescLayout);
 
     VkDescriptorPoolSize ps[4] = {
-        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 6},
-        {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 4},
-        {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 2},
-        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2}};
+        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 9},
+        {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 6},
+        {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 3},
+        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 3}};
     VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     pi.poolSizeCount = 4;
     pi.pPoolSizes = ps;
-    pi.maxSets = 2;
+    pi.maxSets = 3;
     vkCreateDescriptorPool(ctx.device, &pi, nullptr, &sceneDepthDescPool);
 
-    VkDescriptorSetLayout twoLayouts[2] = {sceneDepthDescLayout, sceneDepthDescLayout};
-    VkDescriptorSet twoSets[2] = {};
+    // Three sets: the half-res pass seeded by the quarter-res one, the quarter-res pass, and (render rework Phase 3) the
+    // half-res pass seeded by the rasterized terrain (binding 7 = trDistImg; SatelliteSimTerrainRaster.cpp).
+    VkDescriptorSetLayout threeLayouts[3] = {sceneDepthDescLayout, sceneDepthDescLayout, sceneDepthDescLayout};
+    VkDescriptorSet threeSets[3] = {};
     VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
     ai.descriptorPool = sceneDepthDescPool;
-    ai.descriptorSetCount = 2;
-    ai.pSetLayouts = twoLayouts;
-    vkAllocateDescriptorSets(ctx.device, &ai, twoSets);
-    sceneDepthDescSet = twoSets[0];
-    sceneDepthQDescSet = twoSets[1];
+    ai.descriptorSetCount = 3;
+    ai.pSetLayouts = threeLayouts;
+    vkAllocateDescriptorSets(ctx.device, &ai, threeSets);
+    sceneDepthDescSet = threeSets[0];
+    sceneDepthQDescSet = threeSets[1];
+    sceneDepthRDescSet = threeSets[2];
 
     // Same fallback pattern the sky and cloud-march sets use — the elevation/spec textures may
     // have failed to load, so fall back to the always-valid noise sampler rather than leaving a
@@ -12294,26 +12329,31 @@ void SatelliteSim::createSceneDepthDescriptors(VulkanContext &ctx)
         frameSafeUpdateDescriptorSets(ctx.device, 5, qw, 0, nullptr);
     }
     writeSceneDepthSeedDescriptors(ctx);
-    VkWriteDescriptorSet writes[4] = {};
-    writes[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, sceneDepthDescSet, 0, 0, 1,
-                 VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &elevInfo, nullptr, nullptr};
-    writes[1] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, sceneDepthDescSet, 1, 0, 1,
-                 VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &specInfo, nullptr, nullptr};
-    writes[2] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, sceneDepthDescSet, 2, 0, 1,
-                 VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &depthInfo, nullptr, nullptr};
-    writes[3] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, sceneDepthDescSet, 4, 0, 1,
-                 VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &uboInfo, nullptr};
-    frameSafeUpdateDescriptorSets(ctx.device, 4, writes, 0, nullptr);
+    for (VkDescriptorSet set : {sceneDepthDescSet, sceneDepthRDescSet})
+    {
+        VkWriteDescriptorSet writes[4] = {};
+        writes[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 0, 0, 1,
+                     VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &elevInfo, nullptr, nullptr};
+        writes[1] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 1, 0, 1,
+                     VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &specInfo, nullptr, nullptr};
+        writes[2] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 2, 0, 1,
+                     VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &depthInfo, nullptr, nullptr};
+        writes[3] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 4, 0, 1,
+                     VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &uboInfo, nullptr};
+        frameSafeUpdateDescriptorSets(ctx.device, 4, writes, 0, nullptr);
+    }
 
     // terrainFrameBuf: written here (binding 5), read by sat_sky.frag (sky set binding 26 — the sky
     // set already exists, createGlowResources runs first).
     VkDescriptorBufferInfo frameInfo{terrainFrameBuf, 0, VK_WHOLE_SIZE};
-    VkWriteDescriptorSet fw[2] = {};
+    VkWriteDescriptorSet fw[3] = {};
     fw[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, sceneDepthDescSet, 5, 0, 1,
              VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &frameInfo, nullptr};
     fw[1] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, skyDescSet, 26, 0, 1,
              VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &frameInfo, nullptr};
-    frameSafeUpdateDescriptorSets(ctx.device, 2, fw, 0, nullptr);
+    fw[2] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, sceneDepthRDescSet, 5, 0, 1,
+             VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &frameInfo, nullptr};
+    frameSafeUpdateDescriptorSets(ctx.device, 3, fw, 0, nullptr);
 
 }
 
@@ -12327,14 +12367,18 @@ void SatelliteSim::writeSceneDepthSeedDescriptors(VulkanContext &ctx)
     VkDescriptorImageInfo qSampled{sceneDepthSampler, sceneDepthQView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     VkDescriptorImageInfo hSampled{sceneDepthSampler, sceneDepthView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     VkDescriptorImageInfo qStore{VK_NULL_HANDLE, sceneDepthQView, VK_IMAGE_LAYOUT_GENERAL};
-    VkWriteDescriptorSet w[3] = {};
+    VkDescriptorImageInfo hStore{VK_NULL_HANDLE, sceneDepthView, VK_IMAGE_LAYOUT_GENERAL};
+    VkWriteDescriptorSet w[4] = {};
     w[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, sceneDepthDescSet, 7, 0, 1,
             VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &qSampled, nullptr, nullptr};
     w[1] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, sceneDepthQDescSet, 7, 0, 1,
             VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &hSampled, nullptr, nullptr};
     w[2] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, sceneDepthQDescSet, 2, 0, 1,
             VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &qStore, nullptr, nullptr};
-    frameSafeUpdateDescriptorSets(ctx.device, 3, w, 0, nullptr);
+    // The raster-seeded set writes the same half-res image (its binding 7 is the raster: SatelliteSimTerrainRaster.cpp).
+    w[3] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, sceneDepthRDescSet, 2, 0, 1,
+            VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &hStore, nullptr, nullptr};
+    frameSafeUpdateDescriptorSets(ctx.device, sceneDepthRDescSet ? 4 : 3, w, 0, nullptr);
 }
 
 // ─── createSceneDepthPipeline ─────────────────────────────────────────────────

@@ -480,6 +480,8 @@ json SatelliteSim::harnessStateJson()
                      {"ground_m", ground},
                      {"terrain_clip", {{"active", terrainClipActive()}, {"supported", tcSupported}, {"finest_level", tcFinest},
                                        {"baked_texels", tcBakedTexels}}},
+                     {"terrain_raster", {{"active", trActiveNow}, {"supported", trSupported}, {"env_off", trEnvOff},
+                                         {"cells_of_256", trSectorsDrawn}, {"w", trW}, {"h", trH}}},
                      {"ground_source", gpuGround ? "gpu" : "cpu"},
                      {"terrain_cpu_m", obsTerrainH},
                      {"height_offset_m", obsHeightOffset},

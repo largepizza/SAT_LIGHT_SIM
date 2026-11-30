@@ -364,7 +364,8 @@ terrain_detail.glsl first; invariants and the reasons behind them:
   Conservative at every level because each coarser pass's pixel-footprint test is wider, so it stops
   EARLY and counts near misses of a crest as hits. Each set's binding 7 samples the OTHER image (so
   neither is read in the layout it is being written in). The first cuts (full-res march from the eye;
-  an envelope depth) cost 10-25 ms at ground level; measured with `perf` + `debugview steps`.
+  an envelope depth) cost 10-25 ms at ground level; measured with `perf` + `debugview steps`. Below 30 km the
+  rasterized terrain replaces the quarter-res level ("The rasterized terrain depth", below).
 - **A step past the exit lands ON it** (`atExit`, 2026-09-29): the step floor (1.5-5% of t) is ~1 km at
   70 km, and over low land a steep ray's last step jumped from above the ground to past the sea sphere:
   a MISS, drawn as flat sea-level land in rings about the nadir (user snapshots 2, 8 — found with
@@ -870,6 +871,49 @@ issue_20261109_184851; evidence `harness_runs/cloudsky/attr1`, `lc2` (t2_*), `tc
 - **Before it** (same day, e8220f3): scene_depth.comp ran the whole detail + erosion at the observer in every texel
   for the eye's ground height; a one-workgroup frame pass (quarterPass 2) writes it to terrainFrameBuf once and both
   depth passes read it (scene depth 4.49 -> 4.23 ms at clear_2m).
+
+### The rasterized terrain depth (render rework Phase 3, 2026-11-29) — `shaders/terrain_raster.vert/.frag`, `SatelliteSimTerrainRaster.cpp`
+
+- **What it is.** A polar grid round the observer (640 sinh-spaced distances x 256 bearings, no vertex buffer:
+  gl_VertexIndex), displaced in the vertex shader by the surface the marches see (tdDemAt + the clipmap's value
+  octaves + the erosion, evaluated) and rasterized into an R32F distance + reverse-Z depth target at the SKY pass's
+  resolution (`cloud.skyScreenW/H`), its projection and its TAA jitter: each pixel holds the distance along its own ray
+  to the mesh, 1e30 where it misses. It is a SEED, never the drawn surface: it replaces the quarter-res march as the
+  half-res scene_depth.comp pass's seed (`sceneDepthRDescSet`, binding 7 = the raster), and sat_sky.frag
+  (`SKY_TERRAIN_RASTER`: the TD_CLIPMAP variants outside SKY_ENV / SKY_LITE / the sky-only tiles) starts its march at
+  the larger of the half-res seed and its own pixel's raster distance, and skips the march call (not the block after
+  it: the edge coverage still runs) where its ray misses the mesh. tcSet binding 3 (a storage image, sat_sky.frag's
+  fifth) carries it; `tcAxE.w` = 1 says it was drawn this frame.
+- **The invariant: the mesh lies ABOVE the true surface.** A march started under the ground returns its start
+  (terrainMarchDetailed's regula falsi with no valid previous gap), so an under-seed would cut ridges to the mesh. Each
+  vertex is lifted: the highest of five heights (the vertex, half a cell out / in / either side), at a LOD never finer
+  than the march's (max(cell, 1.26% of the distance): the march's 1.2% floor dominates its pixel term at any FOV),
+  + tdTailBound of every octave that LOD weighs below 1, + tdErosionBound where the erosion's finer octave fades at
+  this LOD but the march still has it, + `clouds.terrain_raster_lift` (0.03) x the cell + 0.25 m. Points are placed on
+  the sphere exactly (azimuthal equidistant) and formed observer-relative like the marches' q, so nothing swims in
+  float. A raster miss means a terrain miss only while the grid reaches the march's reach: rMax = 1.05 x min(tCap,
+  terrainDistFadeEndM).
+- **When it is off** (the quarter-res march runs, the reference): `clouds.terrain_raster` 0,
+  `SATLIGHTSIM_NO_TERRAIN_RASTER=1`, the clipmap off (the mesh reads it), any terrain debug view, knockouts 1 / 1024,
+  and an eye above 30 km (kTrMaxEyeM: from orbit the depth pass is ~0.25 ms already). Debug modes: 2 seeds only the
+  half-res depth, 3 only the sky pass. `clouds.terrain_raster_samples` 1 = one height a vertex and the bound widened
+  by two octaves (cheaper vertices, looser seeds: depth -0.1-0.25 ms more, but 8% of the pixels of a 2-m close-up
+  shift by > 8 levels against 2.7% with five). Harness state: `observer.terrain_raster`.
+- **Culling.** Per wedge (8 bearings) and radial band (8 ring ranges): the band's hull (inner and outer arcs, the
+  lowest ground below the curvature drop to the eye's ground + 400 m + 2 x the outer radius) against the four side
+  planes and the eye's plane; ~70-135 of the 256 cells are drawn on the bench views.
+- **Measured** (RTX 3070 Ti, Low, 1600x900 window, sky TAA input 800x450, unlocked, interleaved in one app, raster on
+  vs off): depth bucket low_day 1.44 -> 0.90 ms, low_sky_up 1.48 -> 1.05, low_city 0.90 -> 0.82, alps 2 m 0.48 ->
+  0.55, low_storm (sea) 0.20 -> 0.28; sky bucket -0.0-0.1 ms; GPU frame -0.5 (day), -0.3 (sky up), -0.2 (city),
+  +0.05 (storm, ground). The raster itself costs 0.18-0.23 ms (debug mode 3 against off), nearly all of it the
+  vertex heights. The plan's premise (drop the full-res march, -6 to -11 ms) does not hold: the sky march already
+  starts within a step or two of the hit, and the sky pass's terrain cost is shading.
+- **Parity** (captures against the marched reference, adjacent in one app; two captures of one setting differ by 0%
+  of pixels > 8 levels): sky-only seeding is pixel-identical; full raster 0.6-2.7% of the pixels > 8 levels, max
+  45-80, unsigned noise in close-up material shading and the cached half-res sun shadow (the march's one-footprint
+  hit test and 3-step regula falsi land a centimetre elsewhere from another start), no geometry, silhouette or wedge
+  error. tstab.py (Grand Canyon rim snapshot, 12 motion scenarios): on <= off in every one. Vulkan validation clean on
+  low_tiers.satcmd; the MIXED_FULL sky tile stays at 168 registers (+1.8 KB of SASS).
 
 ### Elevation texture encoding — READ THIS BEFORE TOUCHING TERRAIN CODE
 

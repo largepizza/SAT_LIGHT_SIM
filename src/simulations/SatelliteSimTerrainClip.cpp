@@ -77,6 +77,16 @@ void SatelliteSim::createTerrainClip(VulkanContext &ctx)
     Log::line(std::string("terrain clipmap: ") + (tcSupported ? "supported" : "not supported (16 samplers a stage)"));
     if (!tcSupported)
         return;
+    // The rasterized terrain depth (SatelliteSimTerrainRaster.cpp) adds binding 3, a storage image: sat_sky.frag's fifth
+    // (22, 23, 25, 29 in its set 0), one past the guaranteed four. The clipmap variants of sat_sky.frag declare it, so a
+    // device without it runs the procedural shaders (no real device with 18 samplers a stage has fewer than 8).
+    trSupported = pp.limits.maxPerStageDescriptorStorageImages >= 5;
+    if (!trSupported)
+    {
+        tcSupported = false;
+        Log::line("terrain clipmap: not supported (4 storage images a stage)");
+        return;
+    }
 
     tcMakeArrayImage(ctx, VK_FORMAT_R32_SFLOAT, kTcN, kTcLevels, tcImgA, tcMemA);
     tcMakeArrayImage(ctx, VK_FORMAT_R16G16B16A16_SFLOAT, kTcN, kTcLevels - kTcBFirst, tcImgB, tcMemB);
@@ -110,14 +120,16 @@ void SatelliteSim::createTerrainClip(VulkanContext &ctx)
                              "terrainClip");
     tcUboMapped = m;
 
-    // The readers' set (set 1 of the scene-depth and sky pipeline layouts): 0 the UBO, 1 A, 2 B.
+    // The readers' set (set 1 of the scene-depth, sky and terrain-raster pipeline layouts): 0 the UBO, 1 A, 2 B, and
+    // 3 the rasterized terrain's distance (sat_sky.frag's imageLoad; SatelliteSimTerrainRaster.cpp).
     {
-        const VkShaderStageFlags st = VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
-        VkDescriptorSetLayoutBinding b[3] = {{0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, st, nullptr},
+        const VkShaderStageFlags st = VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_VERTEX_BIT;
+        VkDescriptorSetLayoutBinding b[4] = {{0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, st, nullptr},
                                              {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, st, nullptr},
-                                             {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, st, nullptr}};
+                                             {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, st, nullptr},
+                                             {3, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}};
         VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-        li.bindingCount = 3;
+        li.bindingCount = 4;
         li.pBindings = b;
         vkCreateDescriptorSetLayout(dev, &li, nullptr, &tcSetLayout);
     }
@@ -138,7 +150,7 @@ void SatelliteSim::createTerrainClip(VulkanContext &ctx)
     {
         VkDescriptorPoolSize ps[3] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 3},
                                       {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4},
-                                      {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 2}};
+                                      {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 3}};
         VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
         pi.maxSets = 2;
         pi.poolSizeCount = 3;
@@ -394,5 +406,6 @@ void SatelliteSim::recordTerrainClip(VkCommandBuffer cmd, VulkanContext &ctx, co
             tcArrayBarrier(cmd, img, (uint32_t)(img == tcImgA ? kTcLevels : kTcLevels - kTcBFirst), VK_ACCESS_SHADER_WRITE_BIT,
                            VK_ACCESS_SHADER_READ_BIT,
                            VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                           VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+                           VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+                               VK_PIPELINE_STAGE_VERTEX_SHADER_BIT);   // (+ the terrain raster's vertices)
 }

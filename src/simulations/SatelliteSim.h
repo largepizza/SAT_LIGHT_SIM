@@ -7392,6 +7392,50 @@ private:
     void createTerrainClip(VulkanContext &ctx);
     void destroyTerrainClip(VulkanContext &ctx);
     void recordTerrainClip(VkCommandBuffer cmd, VulkanContext &ctx, const glm::vec3 &obsDir, const GpuCloudParams &cp);
+    // ── The rasterized terrain depth (render rework Phase 3; SatelliteSimTerrainRaster.cpp, shaders/terrain_raster.*) ──
+    // A polar grid round the observer, displaced by the terrain the marches see and lifted above it, rasterized at the
+    // sky pass's resolution with its rays: the distance to it seeds scene_depth.comp's half-res march (in place of the
+    // quarter-res march) and sat_sky.frag's full-res one (tcSet binding 3, flag tcAxE.w). "clouds.terrain_raster" 1;
+    // SATLIGHTSIM_NO_TERRAIN_RASTER=1 forces the marched reference.
+    static constexpr int kTrCols = 256;      // bearings (a power of two: sectors of kTrCols / kTrSectors)
+    static constexpr int kTrRings = 640;     // distances, sinh-spaced
+    static constexpr int kTrSectors = 32;    // the culling unit: a wedge of kTrCols / kTrSectors columns
+    static constexpr float kTrMaxEyeM = 30000.0f;   // above this the quarter-res march (cheap from orbit) runs
+    struct TerrainRasterPC   // terrain_raster.vert
+    {
+        glm::mat4 skyView;
+        glm::vec4 proj;        // x 1 / (tanH aspect), y 1 / tanH, z near, w lift per metre of cell
+        glm::vec4 jit;         // xy jitter (NDC), z rMax, w rings - 1
+        glm::vec4 obsECEFDir;
+        glm::vec4 grid;        // x columns, y sinh-scale floor (m), z sinh scale / eye AGL
+    };
+    float terrainRaster = 1.0f;          // "clouds.terrain_raster"
+    float terrainRasterLift = 0.03f;     // "clouds.terrain_raster_lift": the mesh's lift per metre of cell
+    float terrainRasterSamples = 5.0f;   // "clouds.terrain_raster_samples": heights per vertex, 5 or 1 (+ a wider bound)
+    bool trSupported = false;            // tcSupported + a fifth fragment storage image (tcSet binding 3)
+    bool trEnvOff = false;               // SATLIGHTSIM_NO_TERRAIN_RASTER=1
+    bool trActiveNow = false;            // rasterized this frame
+    uint32_t trSectorsDrawn = 0;         // harness state
+    VkRenderPass trPass = VK_NULL_HANDLE;
+    VkFramebuffer trFb = VK_NULL_HANDLE;
+    VkImage trDistImg = VK_NULL_HANDLE, trDepthImg = VK_NULL_HANDLE;
+    VmaAllocation trDistMem = VK_NULL_HANDLE, trDepthMem = VK_NULL_HANDLE;
+    VkImageView trDistView = VK_NULL_HANDLE, trDepthView = VK_NULL_HANDLE;
+    uint32_t trW = 0, trH = 0;
+    VkDescriptorSetLayout trSetLayout = VK_NULL_HANDLE;
+    VkDescriptorPool trPool = VK_NULL_HANDLE;
+    VkDescriptorSet trSet = VK_NULL_HANDLE;
+    VkPipelineLayout trPipeLayout = VK_NULL_HANDLE;
+    VkPipeline trPipeline = VK_NULL_HANDLE;
+    VkBuffer trIndexBuf = VK_NULL_HANDLE;
+    VmaAllocation trIndexMem = VK_NULL_HANDLE;
+    VkDescriptorSet sceneDepthRDescSet = VK_NULL_HANDLE;   // scene_depth.comp's half-res set, binding 7 = trDistImg
+    void createTerrainRaster(VulkanContext &ctx);
+    void destroyTerrainRaster(VulkanContext &ctx);
+    bool ensureTerrainRasterTarget(VulkanContext &ctx, uint32_t w, uint32_t h);
+    void writeTerrainRasterDescriptors(VulkanContext &ctx);
+    bool terrainRasterWanted(const GpuCloudParams &cp) const;
+    void recordTerrainRaster(VkCommandBuffer cmd, VulkanContext &ctx, const GpuCloudParams &cp);
     VkPipeline sceneDepthPipeline = VK_NULL_HANDLE;
 
     // ── Flare/corona render-to-texture pipeline (flare architecture overhaul) ─────────────────

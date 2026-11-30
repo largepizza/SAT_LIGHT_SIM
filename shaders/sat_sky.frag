@@ -345,6 +345,12 @@ layout(location = 1) out float outDepthCopy;
 #define TD_EDGE_AA   // a near crest's coverage of this pixel, for sky_taa.comp (terrain_detail.glsl tdEdgeCoverage)
 #endif
 #include "terrain_detail.glsl" // procedural 3D terrain detail + the shared march
+// The rasterized terrain (render rework Phase 3, SatelliteSimTerrainRaster.cpp): the distance along THIS pixel's ray
+// (same projection and jitter) to a mesh lifted above the surface, kNoSurfaceT where it misses; valid when tcAxE.w is 1.
+#if defined(TD_CLIPMAP) && !defined(SKY_ENV) && !defined(SKY_LITE) && !defined(SKY_ONLY) && !defined(SKY_OCEAN_ONLY)
+#define SKY_TERRAIN_RASTER
+layout(set = TD_CLIP_SET, binding = 3, r32f) uniform readonly image2D tdRasterT;
+#endif
 #include "atmosphere.glsl" // line-of-sight extinction (atmExtinctionMag)
 #include "darksky.glsl"   // dark-sky exposure gate (Milky Way / zodiacal)
 #include "depth.glsl"
@@ -4118,6 +4124,12 @@ void main() {
         // the depth with kNoSurfaceT, so the seed is ignored then (tSeed stays 2).
         float tSeed = 2.0;
         bool  seedSky = false;
+#ifdef SKY_TERRAIN_RASTER
+        float tSeedHalf = 2.0;    // the half-res seed alone (the edge coverage's crest)
+        bool  rasterSky = false;  // this pixel's ray misses the rasterized terrain
+#else
+#define tSeedHalf tSeed
+#endif
 #ifndef SKY_ENV
         if ((cloud.dbgDisableMask & 1024u) == 0u) {
             // The four half-res texels around this pixel (the bilinear footprint): a full-res pixel
@@ -4136,10 +4148,26 @@ void main() {
             // never late. So the seed needs only float slack: at 4% the seeded march measured 3.8 ms of
             // extra sky pass at ground level, at 0.5% most pixels resolve in one or two evaluations.
             tSeed = max(2.0, dMin * 0.995 - 0.5);
+#ifdef SKY_TERRAIN_RASTER
+            // The raster's seed: this pixel's own ray, so no 2x2 footprint pulls a foreground distance across a
+            // silhouette, and a ray that misses the (lifted, so containing) mesh misses the terrain. Both seeds are at or
+            // before the hit: the larger is the nearer start. (0.9995 - 0.25: float slack only.)
+            // A raster miss skips the march itself but not what follows it (the edge coverage below needs the pixels
+            // just over a crest, the half-res seed's neighbourhood: the march would have missed there anyway).
+            tSeedHalf = tSeed;
+            if (tcAxE.w > 0.5 && all(equal(imageSize(tdRasterT), ivec2(cloud.skyScreenW, cloud.skyScreenH)))) {
+                float tR = imageLoad(tdRasterT, ivec2(gl_FragCoord.xy)).r;
+                if (tR >= kNoSurfaceT * 0.5) rasterSky = true;
+                else                         tSeed     = max(tSeed, tR * 0.9995 - 0.25);
+            }
+#endif
         }
 #endif
         if (tExit < cloud.terrainDistFadeEndM && !seedSky) {
             float hEye = obsEffH + 2.0;
+#ifdef SKY_TERRAIN_RASTER
+            if (!rasterSky)
+#endif
             tHit = terrainMarchDetailed(earthElevTex, earthSpecTex, hEye, dir, enuX, enuY, enuZ,
                                         tSeed, tExit, pixAngle, kTerrainMaxSteps, 1.0, false,
                                         kTdCoarseOctaves, terrainSteps);
@@ -4148,8 +4176,8 @@ void main() {
             // farther; tNear: the seed's half-res minimum, undone). On a slope seen at a grazing angle every bump is
             // a crest the ray passes just before hitting the slope behind it: blending there blurred the whole slope
             // one pixel down (view c, mean |diff| 3.1 over the slope, 2026-11-23).
-            float tNear = (tSeed + 0.5) / 0.995;
-            if (tSeed > 2.0 && (tHit < 0.0 || tHit > 1.15 * tNear))
+            float tNear = (tSeedHalf + 0.5) / 0.995;
+            if (tSeedHalf > 2.0 && (tHit < 0.0 || tHit > 1.15 * tNear))
                 // (e - 1: the march's silhouette is the e = 1 line, a pass within one footprint being a hit; then in
                 // THIS render's pixels, which sky_taa.comp's neighbour is one of: larger than pixAngle's output
                 // pixel when upscaling)

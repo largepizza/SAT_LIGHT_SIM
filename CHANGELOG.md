@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Performance
+
+- **Faster terrain depth near the ground.** Below 30 km, a rasterized terrain mesh now gives the terrain march its
+  starting point, instead of a separate quarter-resolution march. On the Low preset that saves about 0.5 ms a frame
+  over the Alps and 0.2-0.3 ms over cities and open sky, with the same image. `clouds.terrain_raster` 0 goes back to
+  the old path.
+
 ### Fixes
 
 - **Reflect beams no longer show bands.** The light shafts of the Reflect beams were crossed by soft bands at

@@ -10547,6 +10547,9 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         terrainShadowStrength = c.value("terrain_shadow_strength", terrainShadowStrength);
         terrainShadowHalfRes = settingClamp(c.value("terrain_shadow_half_res", terrainShadowHalfRes), 0.0f, 1.0f);
         terrainClipmap = settingClamp(c.value("terrain_clipmap", terrainClipmap), 0.0f, 1.0f);
+        terrainRaster = settingClamp(c.value("terrain_raster", terrainRaster), 0.0f, 3.0f);
+        terrainRasterLift = settingClamp(c.value("terrain_raster_lift", terrainRasterLift), 0.0f, 1.0f);
+        terrainRasterSamples = settingClamp(c.value("terrain_raster_samples", terrainRasterSamples), 1.0f, 5.0f);
         terrainMaterialStrength = c.value("terrain_material_strength", terrainMaterialStrength);
         terrainErosionStrength = c.value("terrain_erosion_strength", terrainErosionStrength);
         terrainErosionSize = c.value("terrain_erosion_size", terrainErosionSize);
@@ -10883,6 +10886,9 @@ nlohmann::json SatelliteSim::buildSettingsJson()
         {"terrain_shadow_strength", terrainShadowStrength},
         {"terrain_shadow_half_res", terrainShadowHalfRes},
         {"terrain_clipmap", terrainClipmap},
+        {"terrain_raster", terrainRaster},
+        {"terrain_raster_lift", terrainRasterLift},
+        {"terrain_raster_samples", terrainRasterSamples},
         {"terrain_material_strength", terrainMaterialStrength},
         {"terrain_erosion_strength", terrainErosionStrength},
         {"terrain_erosion_size", terrainErosionSize},
