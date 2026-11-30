@@ -69,12 +69,12 @@ uint64_t tcMix(uint64_t h, float v)
 void SatelliteSim::createTerrainClip(VulkanContext &ctx)
 {
     VkDevice dev = ctx.device;
-    // The readers' set adds two samplers to sat_sky.frag's sixteen, the guaranteed per-stage minimum (build.md, "Old /
-    // low-end hardware floor"): on a device that offers no more, there is no clipmap and the procedural shaders run.
+    // The readers' set adds 3 samplers (clipmap A/B + Phase 4 3D sky_ap LUT) to sat_sky.frag's 16, keeping set 0 at the
+    // guaranteed Vulkan floor (build.md): on a 16-sampler device, tcSupported is false and the procedural/N_VIEW fallback runs.
     VkPhysicalDeviceProperties pp{};
     vkGetPhysicalDeviceProperties(ctx.physicalDevice, &pp);
-    tcSupported = pp.limits.maxPerStageDescriptorSamplers >= 18 && pp.limits.maxPerStageDescriptorSampledImages >= 18;
-    Log::line(std::string("terrain clipmap: ") + (tcSupported ? "supported" : "not supported (16 samplers a stage)"));
+    tcSupported = pp.limits.maxPerStageDescriptorSamplers >= 19 && pp.limits.maxPerStageDescriptorSampledImages >= 19;
+    Log::line(std::string("terrain clipmap + 3D sky_ap: ") + (tcSupported ? "supported" : "not supported (<19 samplers a stage)"));
     if (!tcSupported)
         return;
     // The rasterized terrain depth (SatelliteSimTerrainRaster.cpp) adds binding 3, a storage image: sat_sky.frag's fifth
@@ -120,16 +120,17 @@ void SatelliteSim::createTerrainClip(VulkanContext &ctx)
                              "terrainClip");
     tcUboMapped = m;
 
-    // The readers' set (set 1 of the scene-depth, sky and terrain-raster pipeline layouts): 0 the UBO, 1 A, 2 B, and
-    // 3 the rasterized terrain's distance (sat_sky.frag's imageLoad; SatelliteSimTerrainRaster.cpp).
+    // The readers' set (set 1 of the scene-depth, sky and terrain-raster pipeline layouts): 0 the UBO, 1 A, 2 B,
+    // 3 the rasterized terrain's distance (sat_sky.frag's imageLoad), and 4 the Phase 4 3D sky_ap RGBA16F LUT.
     {
         const VkShaderStageFlags st = VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_VERTEX_BIT;
-        VkDescriptorSetLayoutBinding b[4] = {{0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, st, nullptr},
+        VkDescriptorSetLayoutBinding b[5] = {{0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, st, nullptr},
                                              {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, st, nullptr},
                                              {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, st, nullptr},
-                                             {3, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}};
+                                             {3, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+                                             {4, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}};
         VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-        li.bindingCount = 4;
+        li.bindingCount = 5;
         li.pBindings = b;
         vkCreateDescriptorSetLayout(dev, &li, nullptr, &tcSetLayout);
     }
@@ -149,7 +150,7 @@ void SatelliteSim::createTerrainClip(VulkanContext &ctx)
     }
     {
         VkDescriptorPoolSize ps[3] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 3},
-                                      {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4},
+                                      {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 5},
                                       {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 3}};
         VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
         pi.maxSets = 2;
@@ -177,6 +178,10 @@ void SatelliteSim::createTerrainClip(VulkanContext &ctx)
                                    earthElevView ? earthElevView : noiseTexView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
         VkDescriptorImageInfo spec{earthSpecSampler ? earthSpecSampler : noiseSampler,
                                    earthSpecView ? earthSpecView : noiseTexView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        // Placeholder 3D texture for tcSet binding 4 (skyApTex) until ensureSkyAp() creates the real 160x154x96 volume.
+        VkDescriptorImageInfo apDummy{skyApSampler ? skyApSampler : (cv2ClampSampler ? cv2ClampSampler : tcSamplerB),
+                                      skyApView ? skyApView : (cv2BvDummyView ? cv2BvDummyView : auroraNoiseView),
+                                      (skyApView || cv2BvDummyView) ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
         auto W = [](VkDescriptorSet s, uint32_t b, VkDescriptorType t, const VkDescriptorImageInfo *ii,
                     const VkDescriptorBufferInfo *bi)
         {
@@ -192,7 +197,8 @@ void SatelliteSim::createTerrainClip(VulkanContext &ctx)
         const VkDescriptorType U = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, T = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
                                I = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
         VkWriteDescriptorSet w[] = {W(tcSet, 0, U, nullptr, &ubo),       W(tcSet, 1, T, &aS, nullptr),
-                                    W(tcSet, 2, T, &bS, nullptr),        W(tcBakeSet, 0, T, &elev, nullptr),
+                                    W(tcSet, 2, T, &bS, nullptr),        W(tcSet, 4, T, &apDummy, nullptr),
+                                    W(tcBakeSet, 0, T, &elev, nullptr),
                                     W(tcBakeSet, 1, T, &spec, nullptr),  W(tcBakeSet, 2, U, nullptr, &cpUbo),
                                     W(tcBakeSet, 3, I, &aI, nullptr),    W(tcBakeSet, 4, I, &bI, nullptr),
                                     W(tcBakeSet, 5, U, nullptr, &ubo)};

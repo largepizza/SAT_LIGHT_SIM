@@ -1562,6 +1562,8 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         FPROF_SCOPE("rc.ensureFullSkyPipelines");
         ensureFullSkyPipelines(ctx);
         ensureCloudsV2Full(ctx);
+        if (!skyApSet && skyApPipeline && tcSupported && cv2SkyAp > 0.5f && !(debugDisableMask & (262144u | 524288u)))
+            ensureSkyAp(ctx);
     }
     // The sky pipelines are built from the clipmap or the procedural terrain variant (sat_sky*_clip.frag.spv): rebuilt
     // when "clouds.terrain_clipmap" changes hands.
@@ -3536,6 +3538,9 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                                 sceneDepthPipeLayout, 0, 1, trSeedsDepth ? &sceneDepthRDescSet : &sceneDepthDescSet, 0, nullptr);
         if (tcOn)
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, sceneDepthPipeLayout, 1, 1, &tcSet, 0, nullptr);
+        // Mode 4 (true-surface raster terrain, Low preset): quarterPass = -1 skips terrainMarchDetailed in scene_depth.comp.
+        if (trSeedsDepth && (int)(terrainRaster + 0.5f) == 4)
+            dpc.quarterPass = -1.0f;
         vkCmdPushConstants(cmd, sceneDepthPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT,
                            0, sizeof(dpc), &dpc);
         vkCmdDispatch(cmd, (halfW + 15) / 16, (halfH + 15) / 16, 1);

@@ -9448,8 +9448,11 @@ void SatelliteSim::applyGraphicsPreset(GraphicsPreset p)
         // 2026-10-04 (the user): Low is Medium's look at half resolution — every effect on (aurora, beams, fog,
         // terrain detail), render scale 50%. The clouds and the depth pass follow the render scale and the sky
         // TAA upscales, so this is ~half Medium's GPU frame. Planetarium is the "everything off" tier.
+        // Render rework Phase 5B (2026-11-30): rebalance Low's march budgets (180 iters, 4 light steps, 0.024 step
+        // growth, tighter terrain/cloud reach) + deep-light reuse / early opacity stop / true-surface raster terrain
+        // so GTX 970M-class GPUs reach ~50-60 FPS while keeping every planetary effect on.
         v = {0u,
-             0.5f, 1.0f, 300.0f, 6.0f, 0.015f, 6.0f, 96.0f, 2.0f, 3.0f, 5.0f, 6.0f, 50000.0f, 600000.0f, 80000.0f, 200000.0f};
+             0.5f, 1.0f, 180.0f, 4.0f, 0.024f, 6.0f, 96.0f, 2.0f, 3.0f, 5.0f, 6.0f, 50000.0f, 400000.0f, 80000.0f, 160000.0f};
         break;
     case GraphicsPreset::Medium:
         // Nothing disabled outright — volumetric clouds and aurora both run, at reduced step
@@ -9515,6 +9518,18 @@ void SatelliteSim::applyGraphicsPreset(GraphicsPreset p)
     // named preset re-derives its row in applySettingsJson); Custom keeps what it was saved with.
     cv2CdcMaxRate = (p == GraphicsPreset::Ultra) ? 1.0e6f : 4.0f;
     cv2SunVolumeMaxStepS = (p == GraphicsPreset::Ultra) ? 1.0e6f : 1.0f;
+    // Render rework Phase 5B/5C: Low preset algorithmic fast paths (explicitly reset on Medium/High/Ultra so
+    // switching presets never leaks Low settings). Disabling CDC on Low avoids both the 96 MB clipmap allocation
+    // (lazy ensureCv2CdcBuf) and 0.9-1.8 ms/frame cell-check/bake overhead on half-res sparse clouds.
+    {
+        const bool isLow = (p == GraphicsPreset::Low);
+        cv2DeepLightT = isLow ? 0.30f : 0.10f;
+        cv2OpacityStopT = isLow ? 0.06f : 0.0f;
+        cv2GodrayReads = isLow ? 2.0f : 4.0f;
+        cv2GodrayFroxels = isLow ? 0.0f : 1.0f;
+        cv2CdcSkip = isLow ? 0.0f : 2.0f;
+        terrainRaster = isLow ? 4.0f : 1.0f;
+    }
     // Procedural terrain detail (terrain_detail.glsl). Measured with the harness on an RTX 3070 Ti:
     // +3 ms at Medium in the Anchorage worst case (10.0 vs 6.9 ms), +5-8 ms at High on the ground in
     // mountains, ~+1 ms from aircraft altitude. Off on the integrated-GPU tiers — and on Planetarium /
@@ -10547,7 +10562,7 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         terrainShadowStrength = c.value("terrain_shadow_strength", terrainShadowStrength);
         terrainShadowHalfRes = settingClamp(c.value("terrain_shadow_half_res", terrainShadowHalfRes), 0.0f, 1.0f);
         terrainClipmap = settingClamp(c.value("terrain_clipmap", terrainClipmap), 0.0f, 1.0f);
-        terrainRaster = settingClamp(c.value("terrain_raster", terrainRaster), 0.0f, 3.0f);
+        terrainRaster = settingClamp(c.value("terrain_raster", terrainRaster), 0.0f, 4.0f);
         terrainRasterLift = settingClamp(c.value("terrain_raster_lift", terrainRasterLift), 0.0f, 1.0f);
         terrainRasterSamples = settingClamp(c.value("terrain_raster_samples", terrainRasterSamples), 1.0f, 5.0f);
         terrainMaterialStrength = c.value("terrain_material_strength", terrainMaterialStrength);

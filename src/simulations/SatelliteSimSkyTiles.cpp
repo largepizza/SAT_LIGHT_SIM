@@ -68,6 +68,11 @@ bool SatelliteSim::skyTilesEnabled() const
     if (envDisabled || fullSkyDeferred || skyTileClassifyPipeline == VK_NULL_HANDLE ||
         skyTaaStencilView == VK_NULL_HANDLE)
         return false;
+    // Phase 4: Stencil-masked TAA buckets compile out the 430-line N_VIEW loop (-DSKY_AP_ONLY) and read
+    // the 3D RGBA16F AP+Limb LUT from tcSet binding 4, so fall back to skyTaaPipeline when AP/limb is off
+    // (e.g. >1000 km deep space, clouds_v2.sky_ap 0, or !tcSupported).
+    if (!tcSupported || !terrainClipActive() || !skyApRanThisFrame || !skyApLimbRanThisFrame)
+        return false;
     // Bypass for Potato/Planetarium/no-depth knockouts, terrain debug views, or live shader reload overrides.
     if ((debugDisableMask & (1024u | 262144u | 524288u)) != 0u)
         return false;
@@ -211,11 +216,10 @@ void SatelliteSim::createSkyTaaTilePipelines(VulkanContext &ctx)
         !skyTaaRenderPass || !skyTaaStencilView)
         return;
 
-    const bool clip = terrainClipActive();
     const std::array<const char *, kSkyTileBuckets> fragPaths = {
         "shaders/sat_sky_taa_only.frag.spv",
         "shaders/sat_sky_taa_ocean.frag.spv",
-        clip ? "shaders/sat_sky_taa_clip.frag.spv" : "shaders/sat_sky_taa.frag.spv",
+        "shaders/sat_sky_taa_mixed_clip.frag.spv",
     };
 
     VkShaderModule stampVert = ctx.loadShader("shaders/sky_tile.vert.spv");

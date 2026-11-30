@@ -100,7 +100,9 @@ shared float sStvOd[256];
 // The heavy rain's lightning ZONES (2026-11-23, wave c32): kCv2RzG workgroups after the cloud over the ground's 4 build a
 // kCv2RzF-th of the globe's zone map a frame (16 regions x their 16 storm bins a workgroup), so the whole map in kCv2RzF
 // frames. The dispatch is 5 + 13 x kCv2StvG + 4 + kCv2RzG (SatelliteSimCloudsV2.cpp: keep in step).
-const uint kCv2RzG = 96u, kCv2RzF = 16u, kCv2RzWg0 = 5u + 13u * kCv2StvG + 4u;
+// Render rework Phase 5A: 24 x 64 = 1536 slices (same 24,576 globe regions, 1.0 s full-globe sweep instead of 0.26 s),
+// cutting rain-zone compute 4x across all tiers.
+const uint kCv2RzG = 24u, kCv2RzF = 64u, kCv2RzWg0 = 5u + 13u * kCv2StvG + 4u;
 shared uint sZoneReg[16];
 
 vec3 cv2UndriftL(vec3 v)

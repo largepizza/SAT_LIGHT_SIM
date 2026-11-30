@@ -101,6 +101,7 @@ void main() {
     // thread alone evaluates the observer's ground. The depth passes read it back (obsEffH below): each of their texels
     // ran the whole detail + erosion at the observer for the same number.
     const bool quarter = pc.quarterPass > 0.5 && pc.quarterPass < 1.5;
+    const bool trueSurface = pc.quarterPass < -0.5;
     if (pc.quarterPass > 1.5) {
         if (coord == ivec2(0))
             // .xyz only: .w is the rain rate at the eye, written by cloud_v2_march.comp (read on the host
@@ -172,8 +173,14 @@ void main() {
                     dMin = min(dMin, texelFetch(seedDepthTex, clamp(s0 + ivec2(sx, sy), ivec2(0), sSize - 1), 0).r);
             seedSky = dMin >= kNoSurfaceT * 0.5;
             tStart  = max(2.0, dMin * 0.995 - 0.5);
+            if (trueSurface) {
+                // Phase 5C true-surface raster mode (Low preset): un-lifted raster distance IS the surface.
+                // Skip terrainMarchDetailed completely; open-ocean hits are voided below to keep OCEAN_ONLY stencil.
+                if (tExit < cloud.terrainDistFadeEndM && !seedSky && dMin > 0.25)
+                    tHit = min(dMin, tExit);
+            }
         }
-        if (tExit < cloud.terrainDistFadeEndM && !seedSky) {
+        if (!trueSurface && tExit < cloud.terrainDistFadeEndM && !seedSky) {
             int steps;
             float pixAngle = pc.fovYRad / float(size.y);
             tHit = terrainMarchDetailed(earthElevTex, earthSpecTex, obsEffH + 2.0, dir, enuX, enuY, enuZ,
@@ -181,12 +188,6 @@ void main() {
         }
     }
 
-    // Same "effective surface distance" definition as sat_sky.frag's tSurface: terrain if the
-    // march found any, else the sea-level sphere. Converted to the large-finite sentinel so every
-    // consumer can use a branch-free min()/>= without its own "did we hit anything" guard.
-    float tSurface = (tHit > 0.0) ? tHit : tSeaLvl;
-    // The quarter pass only seeds the half-res one: no satellite meshes in it.
-    float tOut = tSurface > 0.0 ? tSurface : kNoSurfaceT;
     // The terrain's sun shadow at the hit, once per half-res texel (sat_sky.frag's terrainSunShadow call, with the local
     // up for the start's offset where the sky pass has its shading normal, and the full-res pixel's geometry LOD).
     // Channel .g encoding (shared with sky_tile_classify.comp):
@@ -203,18 +204,25 @@ void main() {
         float wSdf = textureLod(earthSpecTex, posToUV(pE), 0.0).r;
         float h0d, hM3;
         tdDemAt(earthElevTex, earthSpecTex, q, enuX, enuY, enuZ, h0d, hM3);
-        bool pureDryLand = (hM3 > kTdWaterMark) && (wSdf < 0.30) && (h0d > 25.0);
-        if (pureDryLand)
-            shadow = 1.75;
-        if (pc.sunDirENU.w > 0.5 && cloud.terrainShadowStrength > 0.0 && hM3 > kTdWaterMark) {
-            vec3 upQ = normalize(vec3(q.xy, R_EARTH + q.z));
-            vec3 sd  = normalize(pc.sunDirENU.xyz);
-            if (dot(upQ, sd) > -0.1) {
-                float lod = tdGeomLodM(tHit, pc.fovYRad / float(2 * size.y));
-                float h0;
-                float hC3 = terrainHeightCoarse(earthElevTex, earthSpecTex, q, enuX, enuY, enuZ, lod, kTdCoarseOctaves - 1, h0);
-                float sh  = terrainSunShadow(earthElevTex, earthSpecTex, q, upQ, sd, enuX, enuY, enuZ, lod, hC3);
-                shadow = pureDryLand ? sh : -(sh + 1.0);
+        if (trueSurface && hM3 <= kTdWaterMark && h0d <= 0.0) {
+            // Open ocean hit on un-lifted raster mesh: treat as analytic sea sphere so OCEAN_ONLY stencil works.
+            tHit = -1.0;
+            if (tSeaLvl > 0.0 && wSdf > 0.70)
+                shadow = 2.25;
+        } else {
+            bool pureDryLand = (hM3 > kTdWaterMark) && (wSdf < 0.30) && (h0d > 25.0);
+            if (pureDryLand)
+                shadow = 1.75;
+            if (pc.sunDirENU.w > 0.5 && cloud.terrainShadowStrength > 0.0 && hM3 > kTdWaterMark) {
+                vec3 upQ = normalize(vec3(q.xy, R_EARTH + q.z));
+                vec3 sd  = normalize(pc.sunDirENU.xyz);
+                if (dot(upQ, sd) > -0.1) {
+                    float lod = tdGeomLodM(tHit, pc.fovYRad / float(2 * size.y));
+                    float h0;
+                    float hC3 = terrainHeightCoarse(earthElevTex, earthSpecTex, q, enuX, enuY, enuZ, lod, kTdCoarseOctaves - 1, h0);
+                    float sh  = terrainSunShadow(earthElevTex, earthSpecTex, q, upQ, sd, enuX, enuY, enuZ, lod, hC3);
+                    shadow = pureDryLand ? sh : -(sh + 1.0);
+                }
             }
         }
     } else if (!quarter && tHit < 0.0 && tSeaLvl > 0.0) {
@@ -224,6 +232,12 @@ void main() {
         if (wSdf > 0.70)
             shadow = 2.25;
     }
+    // Same "effective surface distance" definition as sat_sky.frag's tSurface: terrain if the
+    // march found any, else the sea-level sphere. Converted to the large-finite sentinel so every
+    // consumer can use a branch-free min()/>= without its own "did we hit anything" guard.
+    float tSurface = (tHit > 0.0) ? tHit : tSeaLvl;
+    // The quarter pass only seeds the half-res one: no satellite meshes in it.
+    float tOut = tSurface > 0.0 ? tSurface : kNoSurfaceT;
     // .g 3 = a satellite / rocket MESH is this texel's surface (2026-11-12, issue_20261112_215754): cloud_march.comp drops
     // resolved cloud "behind the surface" on meshes only.
     float tMesh = quarter ? kNoSurfaceT : meshDistAt(coord, size);

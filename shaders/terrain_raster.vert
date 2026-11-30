@@ -96,42 +96,54 @@ void main() {
     // The LOD: never finer than the march's at this point (its 1.2%-of-the-distance floor, tdGeomLodM; the pixel term
     // is below it at any FOV), the distance taken from a first height at the cell's LOD; x1.05 for the cell's extent.
     float amp0;
-    float hC  = rasterHeight(q0, enuX, enuY, enuZ, cell, amp0);
-    float tSl = length(q0 + hC * up - vec3(0.0, 0.0, hEye));
-    float lod = max(cell, 0.0126 * tSl);
+    float H;
+    if (pc.grid.w < 0.5) {
+        // Phase 5C true-surface raster mode (Low preset): single un-lifted height sample at vertex LOD,
+        // skipping the 4-neighbor max loop and conservative lift so scene_depth.comp and sat_sky.frag
+        // shade directly from trDistImg with 0 terrain march steps.
+        // Estimate slant distance at the observer's ground elevation (not sea level!) so high-altitude
+        // mountains (e.g. 4200 m Alps at 50 m AGL) keep full foreground geometry LOD.
+        float tEst = length(q0 + terrainFrame.y * up - vec3(0.0, 0.0, hEye));
+        float hC   = rasterHeight(q0, enuX, enuY, enuZ, max(cell, 0.012 * tEst), amp0);
+        H = max(hC, 0.0);
+    } else {
+        float hC  = rasterHeight(q0, enuX, enuY, enuZ, cell, amp0);
+        float tSl = length(q0 + hC * up - vec3(0.0, 0.0, hEye));
+        float lod = max(cell, 0.0126 * tSl);
 
-    // The highest of five samples: the vertex, half a cell out and in, half a cell either side.
-    vec2  csP  = vec2(-cs.y, cs.x);
-    float hMax = (lod == cell) ? hC : -1e9;
-    float ampMax = amp0;
-    const int nEnd = int(pc.grid.w + 0.5);   // 5: the five samples; 1: the vertex alone, the bound below widened
-    [[dont_unroll]] for (int n = (lod == cell) ? 1 : 0; n < nEnd; ++n) {
-        vec3 qn = q0;
-        if (n > 0) {
-            float ds = (n == 1) ? 0.5 * cellR : (n == 2 ? -0.5 * min(cellR, s) : 0.0);
-            float dt = (n == 3) ? 0.5 * cell : (n == 4 ? -0.5 * cell : 0.0);
-            vec2  csN = cs;
-            if (dt != 0.0 && s > 1.0) { float aN = dt / s; csN = cs * cos(aN) + csP * sin(aN); }
-            vec3 upN;
-            qn = rasterSeaPoint(max(s + ds, 0.0), csN, upN);
+        // The highest of five samples: the vertex, half a cell out and in, half a cell either side.
+        vec2  csP  = vec2(-cs.y, cs.x);
+        float hMax = (lod == cell) ? hC : -1e9;
+        float ampMax = amp0;
+        const int nEnd = int(pc.grid.w + 0.5);   // 5: the five samples; 1: the vertex alone, the bound below widened
+        [[dont_unroll]] for (int n = (lod == cell) ? 1 : 0; n < nEnd; ++n) {
+            vec3 qn = q0;
+            if (n > 0) {
+                float ds = (n == 1) ? 0.5 * cellR : (n == 2 ? -0.5 * min(cellR, s) : 0.0);
+                float dt = (n == 3) ? 0.5 * cell : (n == 4 ? -0.5 * cell : 0.0);
+                vec2  csN = cs;
+                if (dt != 0.0 && s > 1.0) { float aN = dt / s; csN = cs * cos(aN) + csP * sin(aN); }
+                vec3 upN;
+                qn = rasterSeaPoint(max(s + ds, 0.0), csN, upN);
+            }
+            float h = rasterHeight(qn, enuX, enuY, enuZ, lod, amp0);
+            hMax   = max(hMax, h);
+            ampMax = max(ampMax, amp0);
         }
-        float h = rasterHeight(qn, enuX, enuY, enuZ, lod, amp0);
-        hMax   = max(hMax, h);
-        ampMax = max(ampMax, amp0);
+        // What this LOD weighs differently from the march's: the octaves whose cell is under 2 lod (tcDetail weighs those
+        // < 1), and the erosion where its finer octave is under 4 lod (tdErosionFace's fade) but the march still has it.
+        float lift = 0.0;
+        if (ampMax > 0.0) {
+            float kc = floor(log2(kTdBaseCellM / (2.0 * lod))) + 1.0;   // the first octave not at full weight
+            // (One sample: the two octaves above it are not resolved between the vertices either: their whole amplitude.)
+            if (nEnd < 5) kc -= 2.0;
+            if (kc < float(kTdOctaves)) lift += tdTailBound(ampMax * pow(cloud.terrainDetailGain, max(kc, 0.0)));
+            float eroFine = kTdBaseCellM * exp2(-float(tdErosionK() + kTdErosionOctaves - 1));
+            if (eroFine < 4.0 * lod && 2.0 * eroFine > 2.0 * 0.012 * tSl) lift += tdErosionBound(ampMax);
+        }
+        lift += pc.proj.w * cell + 0.25;
+        H = max(hMax, 0.0) + lift;
     }
-    // What this LOD weighs differently from the march's: the octaves whose cell is under 2 lod (tcDetail weighs those
-    // < 1), and the erosion where its finer octave is under 4 lod (tdErosionFace's fade) but the march still has it.
-    float lift = 0.0;
-    if (ampMax > 0.0) {
-        float kc = floor(log2(kTdBaseCellM / (2.0 * lod))) + 1.0;   // the first octave not at full weight
-        // (One sample: the two octaves above it are not resolved between the vertices either: their whole amplitude.)
-        if (nEnd < 5) kc -= 2.0;
-        if (kc < float(kTdOctaves)) lift += tdTailBound(ampMax * pow(cloud.terrainDetailGain, max(kc, 0.0)));
-        float eroFine = kTdBaseCellM * exp2(-float(tdErosionK() + kTdErosionOctaves - 1));
-        if (eroFine < 4.0 * lod && 2.0 * eroFine > 2.0 * 0.012 * tSl) lift += tdErosionBound(ampMax);
-    }
-    lift += pc.proj.w * cell + 0.25;
-    float H = max(hMax, 0.0) + lift;
 
     vec3 q   = q0 + H * up;
     vec3 rel = q - vec3(0.0, 0.0, hEye);

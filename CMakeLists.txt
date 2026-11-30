@@ -412,30 +412,33 @@ sat_add_shader(${SKY_TAA_SPV} "${SHADER_SRC_DIR}/sat_sky.frag" "Compiling shader
                DEFINES -DSKY_TAA)
 list(APPEND SPV_FILES ${SKY_TAA_SPV})
 
-# The terrain height clipmap's variants (-DTD_CLIPMAP; shaders/include/terrain_clip.glsl).
+# The terrain height clipmap's variants (-DTD_CLIPMAP; shaders/include/terrain_clip.glsl) + Phase 4 3D sky_ap LUT (-DSKY_AP_TEX).
 set(SKY_CLIP_SPV "${SHADER_OUT_DIR}/sat_sky_clip.frag.spv")
-sat_add_shader(${SKY_CLIP_SPV} "${SHADER_SRC_DIR}/sat_sky.frag" "Compiling shader: sat_sky.frag (TD_CLIPMAP variant)"
-               DEFINES -DTD_CLIPMAP)
+sat_add_shader(${SKY_CLIP_SPV} "${SHADER_SRC_DIR}/sat_sky.frag" "Compiling shader: sat_sky.frag (TD_CLIPMAP + SKY_AP_TEX variant)"
+               DEFINES -DTD_CLIPMAP -DSKY_AP_TEX)
 list(APPEND SPV_FILES ${SKY_CLIP_SPV})
 set(SKY_TAA_CLIP_SPV "${SHADER_OUT_DIR}/sat_sky_taa_clip.frag.spv")
-sat_add_shader(${SKY_TAA_CLIP_SPV} "${SHADER_SRC_DIR}/sat_sky.frag" "Compiling shader: sat_sky.frag (SKY_TAA + TD_CLIPMAP variant)"
-               DEFINES -DSKY_TAA -DTD_CLIPMAP)
+sat_add_shader(${SKY_TAA_CLIP_SPV} "${SHADER_SRC_DIR}/sat_sky.frag" "Compiling shader: sat_sky.frag (SKY_TAA + TD_CLIPMAP + SKY_AP_TEX variant)"
+               DEFINES -DSKY_TAA -DTD_CLIPMAP -DSKY_AP_TEX)
 list(APPEND SPV_FILES ${SKY_TAA_CLIP_SPV})
 set(DEPTH_CLIP_SPV "${SHADER_OUT_DIR}/scene_depth_clip.comp.spv")
 sat_add_shader(${DEPTH_CLIP_SPV} "${SHADER_SRC_DIR}/scene_depth.comp" "Compiling shader: scene_depth.comp (TD_CLIPMAP variant)"
                DEFINES -DTD_CLIPMAP)
 list(APPEND SPV_FILES ${DEPTH_CLIP_SPV})
 
-# Phase 2: stencil-masked fullscreen sat_sky.frag variants for Sky TAA (classified per 32x32 tile
-# by sky_tile_classify.comp + stamped to S8 stencil by sky_tile.vert): pure sky and pure open ocean
-# strip all terrain/city/farm/land code for 0 B local-memory spill and 2-4x smaller SASS.
+# Phase 2 + Phase 4: stencil-masked fullscreen sat_sky.frag variants for Sky TAA (classified per 32x32 tile
+# by sky_tile_classify.comp + stamped to S8 stencil by sky_tile.vert): pure sky, pure ocean, and mixed land
+# all read the hardware 3D RGBA16F AP+Limb LUT directly (-DSKY_AP_TEX -DSKY_AP_ONLY) with the 430-line N_VIEW loop compiled out.
 set(SKY_TAA_ONLY_SPV "${SHADER_OUT_DIR}/sat_sky_taa_only.frag.spv")
-sat_add_shader(${SKY_TAA_ONLY_SPV} "${SHADER_SRC_DIR}/sat_sky.frag" "Compiling shader: sat_sky.frag (SKY_TAA + SKY_ONLY variant)"
-               DEFINES -DSKY_TAA -DSKY_ONLY)
+sat_add_shader(${SKY_TAA_ONLY_SPV} "${SHADER_SRC_DIR}/sat_sky.frag" "Compiling shader: sat_sky.frag (SKY_TAA + SKY_ONLY + SKY_AP_ONLY variant)"
+               DEFINES -DSKY_TAA -DSKY_ONLY -DSKY_AP_TEX -DSKY_AP_ONLY)
 set(SKY_TAA_OCEAN_SPV "${SHADER_OUT_DIR}/sat_sky_taa_ocean.frag.spv")
-sat_add_shader(${SKY_TAA_OCEAN_SPV} "${SHADER_SRC_DIR}/sat_sky.frag" "Compiling shader: sat_sky.frag (SKY_TAA + SKY_OCEAN_ONLY variant)"
-               DEFINES -DSKY_TAA -DSKY_OCEAN_ONLY)
-list(APPEND SPV_FILES ${SKY_TAA_ONLY_SPV} ${SKY_TAA_OCEAN_SPV})
+sat_add_shader(${SKY_TAA_OCEAN_SPV} "${SHADER_SRC_DIR}/sat_sky.frag" "Compiling shader: sat_sky.frag (SKY_TAA + SKY_OCEAN_ONLY + SKY_AP_ONLY variant)"
+               DEFINES -DSKY_TAA -DSKY_OCEAN_ONLY -DSKY_AP_TEX -DSKY_AP_ONLY)
+set(SKY_TAA_MIXED_CLIP_SPV "${SHADER_OUT_DIR}/sat_sky_taa_mixed_clip.frag.spv")
+sat_add_shader(${SKY_TAA_MIXED_CLIP_SPV} "${SHADER_SRC_DIR}/sat_sky.frag" "Compiling shader: sat_sky.frag (SKY_TAA + TD_CLIPMAP + SKY_AP_ONLY variant)"
+               DEFINES -DSKY_TAA -DTD_CLIPMAP -DSKY_AP_TEX -DSKY_AP_ONLY)
+list(APPEND SPV_FILES ${SKY_TAA_ONLY_SPV} ${SKY_TAA_OCEAN_SPV} ${SKY_TAA_MIXED_CLIP_SPV})
 
 # Two more compiles of sat_mesh.frag for the scene pass's depth pre-pass (SatMeshRenderer).
 foreach(MESH_VARIANT depth scene)

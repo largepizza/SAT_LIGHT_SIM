@@ -7152,37 +7152,38 @@ private:
     // binding 12 of the march set and 21 of cloud_march's.
     VkPipeline cv2LightningPipeline = VK_NULL_HANDLE;
     VkPipeline cv2FroxPipeline = VK_NULL_HANDLE;   // the god rays' froxel volume (2026-10-22, cloud_v2_froxel.comp)
-    // The aerial-perspective volume (2026-10-25, sky_ap.comp, include/sky_ap.glsl): the sky pass's atmosphere loop once per
-    // froxel tile, its sums at kSkyApZ normalised depths; sat_sky.frag reads them (sky set binding 33) outside a band round
-    // the horizon / the limb. The buffer (~66 MB) is made the first frame the volume runs (ensureSkyAp): until then binding
-    // 33 holds the flash buffer as a placeholder (never read: cv2.skyAp.x is 0). Set 1 of its pipeline = the buffer.
-    static constexpr uint32_t kSkyApX = 320, kSkyApY = 180, kSkyApZ = 48;   // == include/sky_ap.glsl
-    // + the LIMB volume (2026-11-09, include/sky_ap.glsl kSkyApLimbA / E): the band round the horizon / the limb on a grid
-    // of its own (azimuth x sin(elevation)), in the sky pass's per-pixel loop's place. "sky_ap_limb" 0 = the loop (the A/B).
-    static constexpr uint32_t kSkyApLimbA = 320, kSkyApLimbE = 96;
-    static constexpr VkDeviceSize kSkyApBytes =
-        ((VkDeviceSize)kSkyApX * kSkyApY + (VkDeviceSize)kSkyApLimbA * kSkyApLimbE) * kSkyApZ * 24;
+    // Phase 4: Hardware-filtered 3D RGBA16F aerial-perspective + orbital-limb LUT (18.05 MiB, down from 97 MiB SSBO).
+    // Stacked into one 160x154x96 3D image (Y: 0..89 main, 90..153 limb; Z: 3 x 32 slices for A0, A1, B).
+    static constexpr uint32_t kSkyApX = 160, kSkyApY = 90, kSkyApZ = 32;   // == include/sky_ap.glsl
+    static constexpr uint32_t kSkyApLimbA = 160, kSkyApLimbE = 64;
+    static constexpr uint32_t kSkyApH = kSkyApY + kSkyApLimbE;
+    static constexpr uint32_t kSkyApD = 3 * kSkyApZ;
+    static constexpr VkDeviceSize kSkyApBytes = (VkDeviceSize)kSkyApX * kSkyApH * kSkyApD * 8;
     float cv2SkyApLimb = 1.0f;
     VkPipeline            skyApPipeline   = VK_NULL_HANDLE;
     VkPipelineLayout      skyApPipeLayout = VK_NULL_HANDLE;
     VkDescriptorSetLayout skyApSetLayout  = VK_NULL_HANDLE;
     VkDescriptorPool      skyApPool       = VK_NULL_HANDLE;
     VkDescriptorSet       skyApSet        = VK_NULL_HANDLE;
-    VkBuffer              skyApBuf        = VK_NULL_HANDLE;
-    VmaAllocation        skyApMem        = VK_NULL_HANDLE;
+    VkImage               skyApImg        = VK_NULL_HANDLE;
+    VmaAllocation         skyApMem        = VK_NULL_HANDLE;
+    VkImageView           skyApView       = VK_NULL_HANDLE;
+    VkSampler             skyApSampler    = VK_NULL_HANDLE;
     // "Aerial perspective volume" (clouds_v2.sky_ap, slot 337): on by default; 0 = the per-pixel loop everywhere (the A/B).
     float cv2SkyAp = 1.0f;
     // "... horizon band (deg)" (clouds_v2.sky_ap_band_deg, slot 338): the band either side of the horizon / limb (and the
-    // atmosphere's top seen from above it) where the sky pass keeps its own loop; at least 2.5 tiles.
+    // atmosphere's top seen from above it) where the sky pass keeps its own loop; at least 1.5 tiles.
     float cv2SkyApBandDeg = 2.0f;
     // The loop's step factor inside the band (clouds_v2.sky_ap_band_steps, no UI): it matches the volume's accuracy there.
     float cv2SkyApBandSteps = 1.0f;
     bool  skyApRanThisFrame = false;
-    bool  ensureSkyAp(VulkanContext &ctx);         // makes the buffer + set the first time; false = not available
+    bool  skyApLimbRanThisFrame = false;
+    bool  ensureSkyAp(VulkanContext &ctx);         // makes the 3D texture + set the first time; false = not available
     VkPipeline cv2TshPipeline = VK_NULL_HANDLE;    // the terrain Sun-horizon map (2026-10-22, cloud_v2_terrsun.comp)
     float cv2TerrainGodrays = 1.0f;                // "Terrain god rays" (clouds_v2.terrain_godrays): the terrain shadows the air,
                                                    // the fog / dust through the Sun-horizon map (not the ground: it has its own)
     bool  cv2TshOnNow = false;                     // the map is baked this frame (fillCloudsV2Params)
+    bool  cv2FroxActiveNow = false;                // god-ray froxel volume active this frame (sub-60km & shadow active)
     uint32_t cv2FroxFrame = 0;                     // the froxels' sample sequence index (cv2FroxJitter, cloud_lightning.glsl)
     // "Near cirrus stride" (2026-10-24, the perf pass; key near_cirrus_stride, slot 335): a pure thin-ice sample within a
     // 12-m footprint (the eye inside the high layer, where it is a soft haze) stands for this many view steps. 1 = off (the
@@ -7397,8 +7398,8 @@ private:
     // sky pass's resolution with its rays: the distance to it seeds scene_depth.comp's half-res march (in place of the
     // quarter-res march) and sat_sky.frag's full-res one (tcSet binding 3, flag tcAxE.w). "clouds.terrain_raster" 1;
     // SATLIGHTSIM_NO_TERRAIN_RASTER=1 forces the marched reference.
-    static constexpr int kTrCols = 256;      // bearings (a power of two: sectors of kTrCols / kTrSectors)
-    static constexpr int kTrRings = 640;     // distances, sinh-spaced
+    static constexpr int kTrCols = 512;      // bearings (a power of two: sectors of kTrCols / kTrSectors; isotropic 1.23% cellT)
+    static constexpr int kTrRings = 448;     // distances, sinh-spaced (~1.65% cellR)
     static constexpr int kTrSectors = 32;    // the culling unit: a wedge of kTrCols / kTrSectors columns
     static constexpr float kTrMaxEyeM = 30000.0f;   // above this the quarter-res march (cheap from orbit) runs
     struct TerrainRasterPC   // terrain_raster.vert

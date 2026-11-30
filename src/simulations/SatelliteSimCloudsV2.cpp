@@ -763,8 +763,8 @@ void SatelliteSim::createCloudsV2(VulkanContext &ctx)
         pli.pPushConstantRanges = &pcr;
         vkCreatePipelineLayout(dev, &pli, nullptr, i == 0 ? &cv2MarchPipeLayout : &cv2ResolvePipeLayout);
     }
-    {   // The aerial-perspective volume layout (pipeline built with full volumetric clouds below).
-        skyApSetLayout = makeSetLayout(dev, {SSBO});
+    {   // Phase 4: Hardware 3D RGBA16F aerial-perspective + limb LUT (writeonly storage image in sky_ap.comp).
+        skyApSetLayout = makeSetLayout(dev, {IMG});
         VkDescriptorSetLayout lays[2] = {cv2MarchDescLayout, skyApSetLayout};
         VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
         pli.setLayoutCount = 2;
@@ -1422,10 +1422,13 @@ void SatelliteSim::destroyCloudsV2(VkDevice device)
     if (skyApPipeLayout) vkDestroyPipelineLayout(device, skyApPipeLayout, nullptr);
     if (skyApPool) vkDestroyDescriptorPool(device, skyApPool, nullptr);
     if (skyApSetLayout) vkDestroyDescriptorSetLayout(device, skyApSetLayout, nullptr);
-    if (skyApBuf) vkDestroyBuffer(device, skyApBuf, nullptr);
+    if (skyApSampler) vkDestroySampler(device, skyApSampler, nullptr);
+    if (skyApView) vkDestroyImageView(device, skyApView, nullptr);
+    if (skyApImg) vkDestroyImage(device, skyApImg, nullptr);
     if (skyApMem) vmaFreeMem(device, skyApMem, nullptr);
     skyApPipeline = VK_NULL_HANDLE; skyApPipeLayout = VK_NULL_HANDLE; skyApPool = VK_NULL_HANDLE;
-    skyApSetLayout = VK_NULL_HANDLE; skyApSet = VK_NULL_HANDLE; skyApBuf = VK_NULL_HANDLE; skyApMem = VK_NULL_HANDLE;
+    skyApSetLayout = VK_NULL_HANDLE; skyApSet = VK_NULL_HANDLE;
+    skyApSampler = VK_NULL_HANDLE; skyApView = VK_NULL_HANDLE; skyApImg = VK_NULL_HANDLE; skyApMem = VK_NULL_HANDLE;
     if (cv2TshPipeline) vkDestroyPipeline(device, cv2TshPipeline, nullptr);
     cv2TshPipeline = VK_NULL_HANDLE;
     if (cv2FarPipeline) vkDestroyPipeline(device, cv2FarPipeline, nullptr);
@@ -1604,7 +1607,7 @@ void SatelliteSim::writeCloudsV2ConsumerDescriptors(VulkanContext &ctx)
     VkDescriptorImageInfo weatherCube{cv2RepeatSampler, cv2WeatherView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     VkDescriptorImageInfo farLayer{VK_NULL_HANDLE, cv2FarView, VK_IMAGE_LAYOUT_GENERAL};   // review 18
     VkDescriptorBufferInfo engineLights{kDustBuf, 0, VK_WHOLE_SIZE};   // the dust list's tail: the sea's light glints
-    VkDescriptorBufferInfo skyAp{skyApBuf ? skyApBuf : cv2FlashBuf, 0, VK_WHOLE_SIZE};
+    VkDescriptorBufferInfo skyAp{cv2FlashBuf, 0, VK_WHOLE_SIZE}; // binding 33 kept as placeholder; Phase 4 AP uses tcSet binding 4 (sampler3D)
     std::vector<VkWriteDescriptorSet> w;
     w.reserve(32);
     w.push_back(imageWrite(skyDescSet, 7, TEX, &weatherCube));
@@ -1636,33 +1639,83 @@ void SatelliteSim::writeCloudsV2ConsumerDescriptors(VulkanContext &ctx)
     frameSafeUpdateDescriptorSets(ctx.device, (uint32_t)w.size(), w.data(), 0, nullptr);
 }
 
-// The aerial-perspective volume's buffer and set, the first frame it runs (it is ~66 MB, and the light tiers never use it).
-// Rebinding the sky set's binding 33 drains the frames in flight once.
+// Phase 4: Hardware-filtered 3D RGBA16F aerial-perspective + limb LUT (160x154x96 = 18.05 MiB,
+// replacing the 97 MiB SSBO). Created lazily the first frame it runs; bound to skyApSet (storage)
+// and tcSet binding 4 (hardware trilinear sampler3D).
 bool SatelliteSim::ensureSkyAp(VulkanContext &ctx)
 {
     if (skyApSet)
         return true;
-    if (!skyApSetLayout)
+    if (!skyApSetLayout || !tcSupported || !tcSet)
         return false;
-    ctx.createBuffer(kSkyApBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, skyApBuf, skyApMem);
-    if (!skyApBuf)
+    VkDevice dev = ctx.device;
+    VkImageCreateInfo ici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    ici.imageType = VK_IMAGE_TYPE_3D;
+    ici.format = VK_FORMAT_R16G16B16A16_SFLOAT;
+    ici.extent = {kSkyApX, kSkyApH, kSkyApD};
+    ici.mipLevels = 1;
+    ici.arrayLayers = 1;
+    ici.samples = VK_SAMPLE_COUNT_1_BIT;
+    ici.tiling = VK_IMAGE_TILING_OPTIMAL;
+    ici.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    ici.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    ctx.createImageEx(ici, skyApImg, skyApMem);
+    if (!skyApImg)
         return false;
-    VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1};
+    {
+        VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        vci.image = skyApImg;
+        vci.viewType = VK_IMAGE_VIEW_TYPE_3D;
+        vci.format = VK_FORMAT_R16G16B16A16_SFLOAT;
+        vci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        if (vkCreateImageView(dev, &vci, nullptr, &skyApView) != VK_SUCCESS)
+            return false;
+    }
+    {
+        // U = REPEAT for seamless 360-degree orbital limb wrap (Main AP & non-wrap limb clamp U inside [0.5, W-0.5]/W).
+        VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+        si.magFilter = si.minFilter = VK_FILTER_LINEAR;
+        si.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+        si.addressModeU = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+        si.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        si.maxLod = 0.0f;
+        vkCreateSampler(dev, &si, nullptr, &skyApSampler);
+    }
+    {
+        VkCommandBuffer cmd = ctx.beginOneTimeCommands();
+        ctx.imageBarrier(cmd, skyApImg, 0, VK_ACCESS_TRANSFER_WRITE_BIT,
+                         VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
+                         VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+        VkClearColorValue zero{};
+        const VkImageSubresourceRange rng{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        vkCmdClearColorImage(cmd, skyApImg, VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &rng);
+        ctx.imageBarrier(cmd, skyApImg, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
+                         VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
+                         VK_PIPELINE_STAGE_TRANSFER_BIT,
+                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+        ctx.endOneTimeCommands(cmd);
+    }
+    VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1};
     VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     pi.maxSets = 1;
     pi.poolSizeCount = 1;
     pi.pPoolSizes = &ps;
-    vkCreateDescriptorPool(ctx.device, &pi, nullptr, &skyApPool);
+    vkCreateDescriptorPool(dev, &pi, nullptr, &skyApPool);
     VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
     ai.descriptorPool = skyApPool;
     ai.descriptorSetCount = 1;
     ai.pSetLayouts = &skyApSetLayout;
-    vkAllocateDescriptorSets(ctx.device, &ai, &skyApSet);
-    VkDescriptorBufferInfo bi{skyApBuf, 0, VK_WHOLE_SIZE};
-    VkWriteDescriptorSet w[2] = {bufferWrite(skyApSet, 0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, &bi),
-                                 bufferWrite(skyDescSet, 33, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, &bi)};
-    frameSafeUpdateDescriptorSets(ctx.device, 2, w, 0, nullptr);
-    Log::line("sky: aerial-perspective volume created (" + std::to_string(kSkyApBytes >> 20) + " MB)");
+    vkAllocateDescriptorSets(dev, &ai, &skyApSet);
+    VkDescriptorImageInfo stor{VK_NULL_HANDLE, skyApView, VK_IMAGE_LAYOUT_GENERAL};
+    VkDescriptorImageInfo samp{skyApSampler, skyApView, VK_IMAGE_LAYOUT_GENERAL};
+    VkWriteDescriptorSet w[2] = {imageWrite(skyApSet, 0, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &stor),
+                                 imageWrite(tcSet, 4, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &samp)};
+    frameSafeUpdateDescriptorSets(dev, 2, w, 0, nullptr);
+    Log::line("sky: 3D aerial-perspective + limb LUT created (" + std::to_string(kSkyApX) + "x" +
+              std::to_string(kSkyApH) + "x" + std::to_string(kSkyApD) + " RGBA16F, " +
+              std::to_string(kSkyApBytes >> 20) + " MB)");
     return true;
 }
 
@@ -2213,8 +2266,10 @@ void SatelliteSim::fillCloudsV2Params(VulkanContext &ctx, const CloudMarchPC &cp
             p.stvKey = glm::vec4(glm::vec3(kd), nightOn ? 1.0f : 0.0f);
             // z: levels 0-1 baked twice (lightning workgroups 10-17) while they catch up: moving over half a level-0 cell a
             // frame, the 128 frames after, and the first 64 frames of a fill.
+            // Phase 5A: skip the 64 extra catch-up workgroups on Low preset to halve lightning/STV cost.
             const glm::vec2 v0((float)(glm::dot(dEye, ga) / cell1), (float)(glm::dot(dEye, gb) / cell1));
-            cv2StvBoost = (volOn && (glm::length(v0) > 0.5f || cv2StvFrames[0] < 64 || cv2StvFrames[1] < 64))
+            const bool allowStvBoost = (graphicsPreset != GraphicsPreset::Low);
+            cv2StvBoost = (volOn && allowStvBoost && (glm::length(v0) > 0.5f || cv2StvFrames[0] < 64 || cv2StvFrames[1] < 64))
                               ? 128 : std::max(cv2StvBoost - 1, 0);
             // z's fraction: the smallest weight a ray's running mean gives a new bake once it has three. The bakes are
             // jittered, and at a fixed 1/4 the stored shadow kept swinging by a bake's noise forever: with time PAUSED the
@@ -2453,9 +2508,15 @@ void SatelliteSim::fillCloudsV2Params(VulkanContext &ctx, const CloudMarchPC &cp
             p.cdcC = glm::vec4(cv2CdcActive && cv2CdcLight > 0.5f ? 1.0f : 0.0f, std::clamp(cv2CdcLightLevels, 0.0f, 8.0f),
                                std::max(cv2CdcNearM, 0.0f), cdcBracket);
             // The god rays' froxel volume: 64 slices from 50 m to 400 km.
+            // Phase 5A: gate froxels on eyeH < 60 km and at least one active Sun shadow volume (STV or TSH).
+            // From orbit (>= 60 km) the 50 m..400 km froxel grid sits almost entirely in vacuum above clouds;
+            // sky_ap.comp falls back to direct cv2StvTFine only for the ~1 low-altitude slice below 23 km.
             // w: the frame's index in the froxels' sample sequence (cv2FroxJitter), -1 = fixed at the cells' centres when nothing
             // averages frames (no sky TAA: it would flicker).
-            p.frox = glm::vec4(cv2GodrayFroxels > 0.5f ? 1.0f : 0.0f, 50.0f, (float)(std::log(400000.0 / 50.0) / kCv2FroxZ),
+            cv2FroxActiveNow = cv2GodrayFroxels > 0.5f && cv2FroxPipeline != VK_NULL_HANDLE
+                               && !cloudsV2Off() && cloudFarBlend() < 0.999f
+                               && eyeH < 60000.0 && (p.stvH.z > 0.5f || cv2TshOnNow);
+            p.frox = glm::vec4(cv2FroxActiveNow ? 1.0f : 0.0f, 50.0f, (float)(std::log(400000.0 / 50.0) / kCv2FroxZ),
                                skyTaaWanted() ? (float)(cv2FroxFrame++ % 4096u) : -1.0f);
             {   // The Mie table's row for the droplets' effective radius, between the tabulated radii.
                 float row = 0.0f;
@@ -2995,6 +3056,7 @@ void SatelliteSim::fillCloudsV2Params(VulkanContext &ctx, const CloudMarchPC &cp
                               std::clamp(cv2AnvilUnderLobes, 0.0f, 1.5f), 0.0f);
     }
     skyApRanThisFrame = false;
+    skyApLimbRanThisFrame = false;
     p.grid = glm::vec4((float)cv2HalfW, (float)cv2HalfH, cv2FullResActive() ? 1.0f : 0.0f, cv2FullResActive() ? 1.0f : 0.0f);
     // Full-res clouds in motion from altitude (full_res_moving_mode; 2026-10-22, issues 20261022_210358 / _220214): 0 the
     // sparse rotation (default), 1 the sample held at one pixel of each 2x2 block, 2 full rate (above). Modes 1-2 were the
@@ -3710,9 +3772,9 @@ void SatelliteSim::recordCloudsV2(VkCommandBuffer cmd, VulkanContext &ctx, const
         // levels 1-3, 10-17 catch-up), each split over kCv2StvG = 8 physical workgroups of 32 rays x 8 threads
         // (cloud_v2_lightning.comp, 2026-10-23: keep the two in step).
         constexpr uint32_t kCv2StvG = 8;
-        // + 4: the cloud over the ground (cv2Vt, one of its 5 levels a frame: 1024 columns); + kCv2RzG (96): the heavy
-        // rain's lightning zones, a 16th of the globe's storm bins a frame (cv2RainZone, wave c32).
-        constexpr uint32_t kCv2RzG = 96;
+        // + 4: the cloud over the ground (cv2Vt, one of its 5 levels a frame: 1024 columns); + kCv2RzG (24): the heavy
+        // rain's lightning zones, a 64th of the globe's storm bins a frame (cv2RainZone, Phase 5A).
+        constexpr uint32_t kCv2RzG = 24;
         vkCmdDispatch(cmd, 5 + 13 * kCv2StvG + 4 + kCv2RzG, 1, 1);
         // The rain particles (main pass, vertex stage) read the rain map and the light at the eye it just wrote.
         memoryBarrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
@@ -3774,7 +3836,7 @@ void SatelliteSim::recordCloudsV2(VkCommandBuffer cmd, VulkanContext &ctx, const
     }
     // The god rays' froxel volume (EXPERIMENT): from this frame's Sun shadow bakes, for the sky pass (fragment).
     cv2PassStampTo(cmd, 3);   // the terrain Sun-horizon map
-    if (cv2FroxPipeline && cv2GodrayFroxels > 0.5f)
+    if (cv2FroxPipeline && cv2FroxActiveNow)
     {
         memoryBarrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
                       VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
@@ -3789,18 +3851,58 @@ void SatelliteSim::recordCloudsV2(VkCommandBuffer cmd, VulkanContext &ctx, const
     // above 1000 km: the loop starts at the top of the atmosphere there and is cheap, and the volume's pass (~0.4 ms) cost
     // more than it saved (5000 km: +0.3 ms a frame; 420-500 km about even; 2026-10-25, harness_runs/ap/pt1).
     cv2PassStampTo(cmd, 4);   // the god rays' froxels
-    if (skyApPipeline && cv2SkyAp > 0.5f && !(debugDisableMask & (262144u | 524288u)) && cpc.obsEffH < 1.0e6f && ensureSkyAp(ctx))
+    if (skyApPipeline && skyApSet && tcSupported && cv2SkyAp > 0.5f && !(debugDisableMask & (262144u | 524288u)) && cpc.obsEffH < 1.0e6f)
     {
+        memoryBarrier(cmd, 0, VK_ACCESS_SHADER_WRITE_BIT,
+                      VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, skyApPipeline);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, skyApPipeLayout, 1, 1, &skyApSet, 0, nullptr);
-        // (The second layer of workgroups marches the limb volume's rays: 320 x 96 of them fit the tiles' 40 x 23 groups.)
+        // (The second layer of workgroups marches the limb volume's rays: 160 x 64 of them fit the tiles' 20 x 12 groups.)
         static_assert(kSkyApLimbA <= kSkyApX && kSkyApLimbE <= kSkyApY, "the limb grid rides in the tiles' dispatch");
         const bool apLimb = cv2SkyApLimb > 0.5f;
-        vkCmdDispatch(cmd, (kSkyApX + 7) / 8, (kSkyApY + 7) / 8, apLimb ? 2 : 1);
+        bool dispatchLimb = apLimb;
+        if (apLimb)
+        {
+            // Phase 5A: skip the z=1 limb grid dispatch when the horizon/limb sin(el) band is completely outside
+            // the camera frustum (e.g. looking up at the sky or nadir from orbit). skyApLimbRanThisFrame stays true
+            // so the -DSKY_AP_ONLY stencil buckets remain active; no on-screen pixel can sample the limb region.
+            constexpr double kR_E = 6371000.0, kR_A = 6471000.0;
+            const double effH = std::max((double)cpc.obsEffH, terrainFrameMapped ? (double)terrainFrameMapped[0] : 0.0);
+            const double obsR = kR_E + std::max(0.0, effH) + 2.0;
+            const double hE = obsR - kR_E;
+            const double limbZ = (hE > 0.0) ? -std::sqrt(hE * (obsR + kR_E)) / obsR : 0.0;
+            const double hA = obsR - kR_A;
+            const double limbAtm = (hA > 0.0) ? -std::sqrt(hA * (obsR + kR_A)) / obsR : limbZ;
+            const double fovY = (double)cpc.fovYRad;
+            const double inner = 1.5 * fovY / (double)kSkyApY;
+            const double bandZ = std::sin(glm::radians((double)std::clamp(cv2SkyApBandDeg, 0.0f, 20.0f)));
+            const double band = std::max(std::min(bandZ, 6.0 * fovY / (double)kSkyApY), inner + 1e-4);
+            const double z0 = limbZ - band - 0.035;
+            const double z1 = std::max(limbZ, limbAtm) + band + 0.035;
+            const glm::mat3 camToEnu = glm::transpose(glm::mat3(cpc.skyView));
+            const float th = std::tan(0.5f * cpc.fovYRad);
+            double minZ = 1.0, maxZ = -1.0;
+            for (int iy = -1; iy <= 1; ++iy)
+                for (int ix = -1; ix <= 1; ++ix)
+                {
+                    const glm::vec3 d = glm::normalize(camToEnu * glm::vec3((float)ix * th * cpc.aspect, -(float)iy * th, -1.0f));
+                    minZ = std::min(minZ, (double)d.z);
+                    maxZ = std::max(maxZ, (double)d.z);
+                }
+            const glm::vec3 upCam = glm::mat3(cpc.skyView) * glm::vec3(0.0f, 0.0f, 1.0f);
+            if (upCam.z < 0.0f && std::abs(upCam.x) <= -upCam.z * th * cpc.aspect && std::abs(upCam.y) <= -upCam.z * th)
+                maxZ = 1.0;
+            if (upCam.z > 0.0f && std::abs(upCam.x) <= upCam.z * th * cpc.aspect && std::abs(upCam.y) <= upCam.z * th)
+                minZ = -1.0;
+            if (maxZ < z0 || minZ > z1)
+                dispatchLimb = false;
+        }
+        vkCmdDispatch(cmd, (kSkyApX + 7) / 8, (kSkyApY + 7) / 8, dispatchLimb ? 2 : 1);
         memoryBarrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
                       VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
         ((GpuCloudV2Params *)cv2ParamsMapped)->skyAp.x = apLimb ? 2.0f : 1.0f;   // the mirror is copied up after the frame is recorded
         skyApRanThisFrame = true;
+        skyApLimbRanThisFrame = apLimb;
     }
     cv2PassStampTo(cmd, 5);   // the aerial-perspective volume
     // The cloud density clipmap (EXPERIMENT, cv2_cdc.glsl): stale cells re-baked within the budget; the march reads it.

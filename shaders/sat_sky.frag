@@ -396,9 +396,12 @@ bool bvGroundLight(vec3 rel, out float E, out vec3 L)
 }
 bool bvAnySite() { return cv2BvHdr[0].w > 0.5 || cv2BvHdr[4].w > 0.5 || cv2BvHdr[8].w > 0.5 || cv2BvHdr[12].w > 0.5; }
 #include "sky_agx.glsl"   // skyAgX: the tonemap (AgX)
-// The aerial-perspective volume (2026-10-25, sky_ap.comp): the atmosphere loop below, once per screen tile.
-#define SKY_AP_BINDING 33
+// Phase 4: Hardware-filtered 3D RGBA16F aerial-perspective + orbital-limb LUT (tcSet binding 4).
+#if defined(SKY_SUN_SHADOW) && defined(SKY_AP_TEX)
+#define SKY_AP_SET 1
+#define SKY_AP_BINDING 4
 #include "sky_ap.glsl"
+#endif
 // The engine / floodlight lights (2026-10-20, SatelliteSim::engineLightAdd): the dust list's tail after its 1024 entries,
 // header word 1 = their count (layout: include/lightning_draw.glsl). The sea mirrors each one from where it really is
 // (seaPointLightGlint): a nearby light's glitter path is not the infinite-distance one the reflected cloud composite gives.
@@ -4125,8 +4128,10 @@ void main() {
         float tSeed = 2.0;
         bool  seedSky = false;
 #ifdef SKY_TERRAIN_RASTER
-        float tSeedHalf = 2.0;    // the half-res seed alone (the edge coverage's crest)
-        bool  rasterSky = false;  // this pixel's ray misses the rasterized terrain
+        float tSeedHalf  = 2.0;    // the half-res seed alone (the edge coverage's crest)
+        bool  rasterSky  = false;  // this pixel's ray misses the rasterized terrain
+        bool  rasterTrue = false;  // Phase 5C true-surface mode (tcAxE.w > 1.5): un-lifted mesh IS the surface
+        float tRasterHit = -1.0;
 #else
 #define tSeedHalf tSeed
 #endif
@@ -4157,8 +4162,14 @@ void main() {
             tSeedHalf = tSeed;
             if (tcAxE.w > 0.5 && all(equal(imageSize(tdRasterT), ivec2(cloud.skyScreenW, cloud.skyScreenH)))) {
                 float tR = imageLoad(tdRasterT, ivec2(gl_FragCoord.xy)).r;
-                if (tR >= kNoSurfaceT * 0.5) rasterSky = true;
-                else                         tSeed     = max(tSeed, tR * 0.9995 - 0.25);
+                if (tcAxE.w > 1.5) {
+                    rasterTrue = true;
+                    if (tR >= kNoSurfaceT * 0.5) rasterSky = true;
+                    else                         tRasterHit = tR;
+                } else {
+                    if (tR >= kNoSurfaceT * 0.5) rasterSky = true;
+                    else                         tSeed     = max(tSeed, tR * 0.9995 - 0.25);
+                }
             }
 #endif
         }
@@ -4166,18 +4177,31 @@ void main() {
         if (tExit < cloud.terrainDistFadeEndM && !seedSky) {
             float hEye = obsEffH + 2.0;
 #ifdef SKY_TERRAIN_RASTER
-            if (!rasterSky)
-#endif
+            if (!rasterSky) {
+                if (rasterTrue) {
+                    if (tRasterHit > 0.25) tHit = min(tRasterHit, tExit);
+                } else {
+                    tHit = terrainMarchDetailed(earthElevTex, earthSpecTex, hEye, dir, enuX, enuY, enuZ,
+                                                tSeed, tExit, pixAngle, kTerrainMaxSteps, 1.0, false,
+                                                kTdCoarseOctaves, terrainSteps);
+                }
+            }
+#else
             tHit = terrainMarchDetailed(earthElevTex, earthSpecTex, hEye, dir, enuX, enuY, enuZ,
                                         tSeed, tExit, pixAngle, kTerrainMaxSteps, 1.0, false,
                                         kTdCoarseOctaves, terrainSteps);
+#endif
 #ifdef TD_EDGE_AA
             // Only where what this ray met lies well beyond the nearest surface round it (sky, sea, or terrain 15%
             // farther; tNear: the seed's half-res minimum, undone). On a slope seen at a grazing angle every bump is
             // a crest the ray passes just before hitting the slope behind it: blending there blurred the whole slope
             // one pixel down (view c, mean |diff| 3.1 over the slope, 2026-11-23).
             float tNear = (tSeedHalf + 0.5) / 0.995;
+#ifdef SKY_TERRAIN_RASTER
+            if (!rasterTrue && tSeedHalf > 2.0 && (tHit < 0.0 || tHit > 1.15 * tNear))
+#else
             if (tSeedHalf > 2.0 && (tHit < 0.0 || tHit > 1.15 * tNear))
+#endif
                 // (e - 1: the march's silhouette is the e = 1 line, a pass within one footprint being a hit; then in
                 // THIS render's pixels, which sky_taa.comp's neighbour is one of: larger than pixAngle's output
                 // pixel when upscaling)
@@ -4647,39 +4671,42 @@ void main() {
     // the pixel takes both and cross-fades (apW). Inside the band the loop takes cv2.skyAp.w x its steps (1 by default:
     // more costs ~2x the sky pass from orbit, where the band is the whole limb).
     float apW = 0.0;   // 1 = the volume alone (no loop), 0 = the loop alone
-#ifdef SKY_SUN_SHADOW
+#if defined(SKY_SUN_SHADOW) && defined(SKY_AP_TEX)
     bool  apLimb = false, apLimbWrap = false;   // the band's pixel reads the limb volume (no loop either)
     vec3  apLimbFc = vec3(0.0);
 #else
-    const bool apLimb = false;                  // (SKY_LITE has no volume, and no SPIR-V to spare: a constant folds away)
+    const bool apLimb = false;                  // (SKY_LITE / non-AP-tex has no volume: a constant folds away)
 #endif
-#ifdef SKY_SUN_SHADOW
+#if defined(SKY_SUN_SHADOW) && defined(SKY_AP_TEX)
     if (cv2.skyAp.x > 0.5 && !dbgSkipAtmosphere()) {
         float limbAtm = (obsR > R_ATMOS) ? -sqrt(max(0.0, 1.0 - (R_ATMOS / obsR) * (R_ATMOS / obsR))) : limbZ;
-        float inner   = 2.5 * pc.fovYRad / float(kSkyApY);
-        // The band exists because the integral changes too fast across a TILE near the horizon: it is at most
-        // kSkyApBandTiles tiles wide (2026-10-28, issue 20261028_192855: zoomed to a 0.58-deg field on the refracted
-        // Sun from 96 km, a tile is 0.003 deg and the fixed 2-deg band covered the whole screen, so every pixel ran
-        // the loop: sky pass 34 ms). 12 tiles are 2 deg at a 30-deg field: unchanged at 30 deg and wider.
-        // (kSkyApBandTiles: include/sky_ap.glsl skyApBand, the same two numbers.)
-        float band    = max(min(cv2.skyAp.z, kSkyApBandTiles * pc.fovYRad / float(kSkyApY)), inner + 1e-4);
+        vec2  apBnd   = skyApBand(pc.fovYRad);
+        float inner   = apBnd.x;
+        float band    = apBnd.y;
         float outside = max(limbZ - dir.z, dir.z - max(limbZ, limbAtm));   // sin(elevation) past the grazing range
         apW = smoothstep(inner, band, outside);
-        // The LIMB volume (2026-11-09, cv2.skyAp.x = 2; include/sky_ap.glsl): the band's rays marched by sky_ap.comp on
-        // a grid of their own (rows in sin(elevation), columns in azimuth), read here in the loop's place.
+        // The LIMB volume (cv2.skyAp.x = 2; include/sky_ap.glsl): hardware 3D RGBA16F limb lookup.
         if (apW < 1.0 && cv2.skyAp.x > 1.5)
             apLimb = skyApLimbCoord(dir, skyApLimbFrame(mat3(transpose(pc.skyView)), pc.fovYRad, pc.aspect, obsR), skyApLimbZ(obsR, R_EARTH),
                                     tBase.x > 0.0, apLimbFc, apLimbWrap);
+#ifndef SKY_AP_ONLY
         if (apW < 1.0 && !apLimb) {
             targetStepLen  /= cv2.skyAp.w;
             viewSamplesMax *= cv2.skyAp.w;
         }
+#endif
     }
 #endif
+#ifdef SKY_AP_ONLY
+    const bool  useAp = true;
+    const int   N_VIEW = 0;
+    const float segLen = 0.0;
+#else
     bool  useAp = apW >= 1.0 || apLimb;
     int   N_VIEW = (dbgSkipAtmosphere() || useAp) ? 0
                  : int(clamp(ceil((tEnd - tStart) / targetStepLen), viewSamplesMin, viewSamplesMax));
     float segLen = (tEnd - tStart) / float(N_VIEW);
+#endif
     float cosA   = dot(dir, sunDir);
 #ifdef SKY_SUN_SHADOW
     // "God rays" (cv2.lightVol.w, 0..1): how much of the clouds' shadow the air takes; 0 while the STV is off.
@@ -4745,7 +4772,7 @@ void main() {
     // (2026-10-29, perfhigh) Behind (nearly) opaque cloud the air is composited x the cloud's transmittance (< 1e-3):
     // the loop ends just past the air's split (tAirFrontM) instead of the surface or the atmosphere's exit, so its steps
     // cover the air in front. Band pixels only (the volume costs the same either way): storm views -0.5..-0.6 ms.
-#ifdef SKY_SUN_SHADOW
+#if defined(SKY_SUN_SHADOW) && !defined(SKY_AP_ONLY)
     if (!useAp && N_VIEW > 0 && max(cloudB.r, max(cloudB.g, cloudB.b)) < SKY_SURF_HIDDEN_T && tAirFrontM < 1e11) {
         float tE2 = max(tStart, min(tEnd, 1.1 * tAirFrontM + 2000.0));
         if (tE2 < tEnd) {
@@ -4824,6 +4851,7 @@ void main() {
     // horizontal band above the horizon, a second one at ~1 deg for the second step's midpoint, and the clouds inside
     // it veiled by the air split's grey sky-lit air (see airFront). Same test as raySphere(sp, sunDir, R_EARTH) for
     // points above the ground.
+#ifndef SKY_AP_ONLY
     float tShA = 1e30, tShB = -1e30;
     {
         vec3  op = obsPos - dot(obsPos, sunDir) * sunDir;
@@ -5288,21 +5316,23 @@ void main() {
         accumRF += attnF * densR0 * fRK * litFF * atmTermW8 * fwC;
         accumMF += dot(attnF, vec3(1.0 / 3.0)) * mieKF * densM0 * fMK * litFF * atmTermW8 * fwC;
     }
+#endif // !SKY_AP_ONLY
 
-    // The volume's sums at the pixel's distance, at the air split in front of the clouds, and (the city glow's split) at
-    // the nearest cloud: the loop's accumR / accumM / camera columns / city glow / airglow and its shadowed air's sky light.
+    // Phase 4: Hardware-filtered 3D RGBA16F AP + Limb LUT lookup (2-3 texture() taps replacing 24-144 SSBO loads).
     vec3 apShadow = vec3(0.0), apShadowF = vec3(0.0);
-#ifdef SKY_SUN_SHADOW
+#if defined(SKY_SUN_SHADOW) && defined(SKY_AP_TEX)
     if (apW > 0.0 || apLimb) {
         vec2  uvAp = gl_FragCoord.xy / vec2(cloud.skyScreenW, cloud.skyScreenH);
         float apL  = ((tBase.x > 0.0) ? min(tAtmos.y, tBase.x) : tAtmos.y) - tStart;
-        // (each x this ray's own air column to that distance: the volume stores them per unit of it, skyApNorm)
-        // (Mixed with the loop's by apW: where the loop did not run its sums are 0 and apW is 1. The loop's shadowed air
-        // goes into its sky light below through shR / shM, scaled here; the volume's comes ready-made, apShadow.)
-        // (A limb pixel: the limb volume's sums, cross-faded to the tiles' by apW, in full: w = 1.)
         float w  = apLimb ? 1.0 : apW;
         vec2  nE = skyApNorm(obsPos, dir, tEnd);
-        SkyApSum e = skyApReadBoth(uvAp, skyApSlice(tEnd, tStart, apL), false, apLimb, apLimbFc, apLimbWrap, apW);
+#ifdef SKY_ONLY
+        // Pure sky always terminates at atmosphere exit: pure 2D Sky-View LUT lookup on the last slice.
+        float sEnd = float(kSkyApZ - 1);
+#else
+        float sEnd = skyApSlice(tEnd, tStart, apL);
+#endif
+        SkyApSum e = skyApReadBoth(uvAp, sEnd, false, apLimb, apLimbFc, apLimbWrap, apW);
         accumR    = mix(accumR,    e.accR * nE.x, w);
         accumM    = mix(accumM,    e.accM * nE.y, w);
         odR_cam   = mix(odR_cam,   e.odR * nE.x,  w);
@@ -5312,29 +5342,38 @@ void main() {
                                        + kAirglowSodiumColor * cloud.airglowSodiumGain * e.airS, w);
         apShadow = e.shadow * (nE.x * w);
         float tF = min(tAirFrontM, tEnd);
-        vec2  nF = skyApNorm(obsPos, dir, tF);
-        SkyApSum f = skyApReadBoth(uvAp, skyApSlice(tF, tStart, apL), true, apLimb, apLimbFc, apLimbWrap, apW);
+        vec2  nF;
+        SkyApSum f;
+        if (tF >= tEnd - 1.0) {
+            nF = nE;
+            f  = e;
+        } else {
+            nF = skyApNorm(obsPos, dir, tF);
+            f  = skyApReadBoth(uvAp, skyApSlice(tF, tStart, apL), true, apLimb, apLimbFc, apLimbWrap, apW);
+        }
         accumRF   = mix(accumRF, f.accR * nF.x, w);
         accumMF   = mix(accumMF, f.accM * nF.y, w);
         apShadowF = f.shadow * (nF.x * w);
-        float tC = min(tCloudFrontM, tEnd);
-        accumCityFront = mix(accumCityFront, skyApReadBoth(uvAp, skyApSlice(tC, tStart, apL), true, apLimb, apLimbFc, apLimbWrap, apW).city
-                                             * skyApNorm(obsPos, dir, tC).x, w);
+        // cityGlowFront is multiplied by nightFactor * smoothstep(40 km, 150 km, tCloudFrontM): skip in day / near clouds.
+        if (sunDirENU.w < 0.1 && tCloudFrontM > 40000.0) {
+            float tC = min(tCloudFrontM, tEnd);
+            float cityC;
+            if (abs(tC - tF) < 1.0)        cityC = f.city * nF.x;
+            else if (abs(tC - tEnd) < 1.0) cityC = e.city * nE.x;
+            else                           cityC = skyApReadCityBoth(uvAp, skyApSlice(tC, tStart, apL), apLimb, apLimbFc, apLimbWrap, apW)
+                                                 * skyApNorm(obsPos, dir, tC).x;
+            accumCityFront = mix(accumCityFront, cityC, w);
+        }
+#ifndef SKY_AP_ONLY
         shR *= 1.0 - w; shM *= 1.0 - w; shRF *= 1.0 - w; shMF *= 1.0 - w;
         msS *= 1.0 - w; msSF *= 1.0 - w;
+#endif
     }
 #endif
     vec3 color = SUN_INTENSITY * (pR * BETA_R * accumR + vec3(pM * BETA_M * accumM)) + apShadow;
-    // (A solar eclipse is in the loop above, per sample: the Moon's shadow on the air.)
-    // Review 7: air in the Earth's shadow is lit by the twilight sky (the blue-grey of the Earth's shadow);
-    // single scattering left it black, so at a low Sun the horizon on the side away from it was a dark band
-    // (user snapshot 2). Isotropic in-scatter of half the zenith sky's radiance (the lower half-sphere is
-    // dark), from the zenith sky over the shadowed stretch's mean point, faded like the clouds' sky ambient
-    // over the first ~5 deg of the Sun's depression there. cloud_v2_march.comp adds the same to the air in
-    // front of a cloud. Ground and aircraft only: from orbit the terminator gate owns the twilight air.
     vec3 skyShadowF = apShadowF + msSF;
     color += msS;
-#ifndef SKY_LITE
+#if !defined(SKY_LITE) && !defined(SKY_AP_ONLY)
     if (!skyMsOn && shD > 0.0 && atmTermSpace < 1.0) {
         vec3  pm  = obsPos + dir * (shT / shD);
         float rm  = max(length(pm), R_EARTH);
