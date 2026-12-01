@@ -54,9 +54,12 @@ to the magnitude (the UBO's reference magnitude already carries the shift for st
 - **Resolved satellites** ("Resolved satellites" `photometry.sat_resolved` 1): a model satellite's sprite fades
   from the point into its model's mean surface brightness (`resolvedSatFlare`, point_style.glsl: 1 - exp(-satPhysK
   x raw flux x extinction / its area in px), `satPhysK` = pi x skyExposure / (kFluxToFlare x brightnessScale x
-  Omega_pix), exactly a model's mean pixel) over an effective diameter meshPx x sqrt(fill) of 0.8 -> 2.5 px, spread
-  over that size (sigma from the sprite size; drawn flux kept). The point style is white at ~mag 1.5, a model's
-  pixel at ~mag -7.5: a StarMind 2-10 px wide was a blazing point handing over to a grey model. Never brighter
+  Omega_pix), exactly a model's mean pixel) over a logarithmic effective-diameter ramp `dEff = meshPx x sqrt(fill)` of
+  `0.15 -> 3.0 px` (2026-11-30, was linear `0.8 -> 2.5 px`, leaving ground satellites at `dEff <= 0.11 px` untouched
+  while letting `1/r^2` dimming keep Earth-lit pull-outs monotonic), spread over that size (sigma from the sprite size;
+  drawn flux kept). `sat_flare.comp` packs `bloomGlareKeep = mix(1, smoothstep(0.8, 2.5, surfX), resolvedK)` into
+  `sat.color.a` (read by `flare_source.vert`, `glare.vert`, `glare_cluster.comp`) so grey diffuse/Earth-lit resolved
+  sprites do not ignite white bloom balls or starbursts beside 3D meshes (`issue_20261130_193030`). Never brighter
   than the point.
 - **Adaptation** ("Satellite adaptation" `photometry.sat_adaptation` 1): points (satellites, stars, planets) lose
   max(2.5 log10(1 + S / 0.003), above the air 2.5 log10(1 + M / 0.01)) magnitudes, eased 0.25 s up / 2.5 s down,
@@ -138,6 +141,22 @@ an aliased centre) and a blue anamorphic streak the sun doesn't have; both are g
   much light besides the peak's is in it (flat tops). At texel centres the glare moved in 4-px jumps with holds —
   the "wandering" glare of the release cinematic's mirror shot (`scripts/mirror_glare.satcmd`,
   `tools/harness/glare_track.py`: the glint list is in `state` -> `selection.glints`, host copy `glintReadBuf`).
+- **Unified per-instance bright-region model glare (2026-11-30, `issue_20261130_193030`):** replaced the quarter-res
+  5×5 local-maximum peak hunter (`glare_find.comp` reading `flareSourceImg.a`) with a 4×4-tile per-instance reduction
+  over full-res `meshColorImg` (`glare_find.comp` → `meshGlareAccumBuf`, 512 slots × 32 B → `glare_finalize.comp` →
+  `glintBuf`), plus a matching single-workgroup float32 reduction in `viewer_glare_find.comp`. Each glaring pixel
+  accumulates its normalized flux share `L_phot * inst.glareNorm` (integrating to ~1.0 per satellite regardless of
+  magnitude — zero uint32 overflow at mag −28), weighted centroid, tint, and glaring pixel count (`r_bright_px` +
+  `gainScale` packed in `glintColor.a`, exact per-instance range in `glintPos.w`). Specular radiance threshold is
+  `smoothstep(1.2, 6.0, l) * roughK` (replacing `150..1500`), so sunlit solar panels (`solar_cell`, `pi·L/E ~ 4..36`)
+  and mirrors glare cleanly while diffuse/Earthshine (`<= 1.0`) and rough metal (`rough >= 0.10`) never do.
+  `glareLogB()` (`include/glare.glsl`, shared by `glare.vert`, `glare_mesh_vert.glsl`, `glare_cluster.comp`) keeps exact
+  `0.5 * log2(flare)` to `b = 6.0` and smoothly shoulders to `12.0` (`maxPointSize` cap 2048 px); `glareProfile`
+  fades the 1.5-px pinpoint core and widens halo/spike reach for extended bright faces (`srcRadiusPx > 3 px`). Sprite
+  glare hands off linearly in glare excess `s` over `px = 5 → 10 px` (with `range *= 0.95` preventing self-occlusion),
+  and `photometry.model_glare` scales resolved model glare past `8 → 24 px`. `sat_mesh.frag` (`specCosMirrorSun`, visual
+  render only) renders true mirrors (`rough < 0.005`) with an exact limb-darkened solar disc so GGX tails do not fog
+  `SKY_REFL` reflections. GPU `flare` bucket on Shot 2 / Shot 4: 0.39 / 0.44 ms (down from 2.00 ms).
 - **Proximity (2026-09-26, `glareNearGain` / `glareNearRangeKm`):** sprite radius =
   `glareSizePx` × (0.6 + s) × `glareNearScale(range)`, which ramps 1 → `glareNearGain` over
   `glareNearRangeKm` → 0, smoothstepped — exactly 1.0 at or beyond that range, for a range of 0

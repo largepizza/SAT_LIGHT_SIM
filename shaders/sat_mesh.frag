@@ -135,6 +135,32 @@ float specCos(vec3 N, vec3 V, vec3 L, float a2, float f0, bool beckmann, bool su
     return PI * D * F * gL * gV / (4.0 * nv);
 }
 
+// Exact limb-darkened solar disc reflection for near-perfect mirrors (roughness < 0.005, visual render only):
+// folding the Sun's angular disc into a GGX kernel leaves a heavy 1/theta^4 grey fog across an entire 55 m
+// Reflect Orbital sail even 10 deg off-axis, drowning out SKY_REFL stars and Earth. This exact disc keeps the
+// same solid-angle integral (pi * F / Omega_sun, peak ~4.6e4 * F) while dropping sharply to black outside the
+// Sun's 0.267 deg disc + a tight ~0.7 deg membrane micro-haze.
+float specCosMirrorSun(vec3 N, vec3 V, vec3 L, float a2, float f0)
+{
+    float nl = dot(N, L), nv = dot(N, V);
+    if (nl <= 0.0 || nv <= 0.0) return 0.0;
+    vec3  H  = normalize(L + V);
+    float lh = max(dot(L, H), 0.0);
+    float F  = f0 + (1.0 - f0) * pow(1.0 - lh, 5.0);
+    vec3  R  = reflect(-V, N);
+    float theta = atan(length(cross(R, L)), clamp(dot(R, L), -1.0, 1.0));
+    const float kSunR = 0.00465; // solar angular radius (rad, 0.2665 deg)
+    float sig = max(sqrt(a2) * 2.0, 0.00035);
+    float disc = 1.0 - smoothstep(kSunR - sig, kSunR + sig, theta);
+    float u = clamp(theta / kSunR, 0.0, 1.0);
+    float ld = (1.0 - 0.6 * (1.0 - sqrt(max(1.0 - u * u, 0.0)))) / 0.8; // mean 1 over disc
+    // 98.5% sharp solar disc + 1.5% tight Gaussian membrane micro-haze (drops to 0 by ~3 deg off-axis).
+    float core = 0.985 * disc * ld / (kSunR * kSunR);
+    const float hSig = 0.012;
+    float aura = theta < 0.08 ? 0.015 * exp(-0.5 * (theta * theta) / (hSig * hSig)) / (2.0 * hSig * hSig) : 0.0;
+    return F * (core + aura);
+}
+
 // A material's specular with its haze (SatMaterial::hazeFraction, 2026-10-21): (1 − f)·core + f·haze, the haze
 // lobe at its own α (hazeA2), as the photometry's two lobes. f = 0: the core alone.
 // Minnaert diffuse (2026-10-22, SatMaterial::minnaertK): the factor on Lambert's albedo·cos i, (k+1)/2·(ci·cv)^(k−1) —
@@ -599,7 +625,9 @@ void main()
         bool blocked = shadows && inst.occluderCount > 0u && shadowBlocked(inst, vWorld, S, true);
         if (!blocked) {
             vec3 E = inst.sunColor.rgb * inst.sun.w;
-            Lspec = E * specC * specCos(N, V, S, a2, mat.f0, beck, true);
+            float sc = (!check && a2 < 2.5e-5) ? specCosMirrorSun(N, V, S, a2, mat.f0)
+                                               : specCos(N, V, S, a2, mat.f0, beck, true);
+            Lspec = E * specC * sc;
             if (hazeF > 0.0) { // the haze lobe (kept apart: a broad haze never glares)
                 LspecHaze = E * specC * specCos(N, V, S, hazeA2, mat.f0, beck, true);
                 Lspec = (1.0 - hazeF) * Lspec + hazeF * LspecHaze;
@@ -630,7 +658,7 @@ void main()
         // seam of a Starship in daylight: dozens of flares (the user's QA, 2026-10-19).
         float Ls = dot(Lspec - hazeF * LspecHaze, kLum) * meshGlareRoughK(sf.rough) +
                    hazeF * dot(LspecHaze, kLum) * meshGlareRoughK(hazeAl);
-        outColor = glareSrc ? vec4(Ls * dot(d, d), dot(L, kLum), 0.0, 1.0) : vec4(L.r * dot(d, d), 0.0, 0.0, 1.0);
+        outColor = glareSrc ? vec4(Ls * dot(d, d), dot(L, kLum), Ls, 1.0) : vec4(L.r * dot(d, d), 0.0, 0.0, 1.0);
         outDist  = 0.0;
         return;
     }

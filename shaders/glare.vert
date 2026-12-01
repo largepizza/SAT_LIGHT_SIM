@@ -52,7 +52,10 @@ void main()
     // still point-like (the record's last field), after its point and bloom have gone.
     // Up to 8 (effectFlare 65536, ~magnitude -10; it was 4, ~-4.5, while sat_flare.comp's ceiling capped the record
     // at ~-3 anyway): a far brighter flare glares wider and stronger instead of looking the same.
-    float b = clamp(log2(max(max(sat.flareIntensity, sat.glareFlare), 1.0)) * 0.5, 0.0, 8.0);
+    vec4  colA = unpackUnorm4x8(sat.color);
+    // colA.a = bloomGlareKeep (sat_flare.comp): 0 for grey diffuse/Earth-lit resolved sprites, 1 for unresolved
+    // points; sat.glareFlare already carries the CPU's specular glintShare handoff unaffected by colA.a.
+    float b = glareLogB(max(sat.flareIntensity * colA.a, sat.glareFlare));
     float s = b - gpc.threshold;
     vec3 cam = (gpc.skyView * vec4(sat.skyDir, 0.0)).xyz;
     if (s <= 0.0 || cam.z >= -0.001 || gpc.gain <= 0.0) { cull(); return; }

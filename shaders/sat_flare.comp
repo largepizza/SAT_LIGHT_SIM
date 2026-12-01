@@ -410,17 +410,30 @@ void main() {
     const float gainLin = exp2(1.3287712 * pointStyle.satGainMag);
     float dispFlare = effectFlare * gainLin;
     float resolvedSig2 = 0.0, resolvedK = 0.0;
-    float fill = unpackUnorm4x8(sat.color).a;
+    float bloomGlareKeep = 1.0; // packed into sat.color.a: suppresses false bloom/glare on grey resolved sprites
+    vec4  satCol = unpackUnorm4x8(sat.color);
+    float fill = satCol.a;
     if (pointStyle.satResolved > 0.0 && sat.meshPx > 0.0 && !highlighted) {
         float dEff = sat.meshPx * sqrt(fill);                 // the object's mean projected extent, px
-        resolvedK  = smoothstep(0.8, 2.5, dEff) * pointStyle.satResolved;
+        // Logarithmic ramp over dEff = 0.15 -> 3.0 px (20x in range = 6.5 mag of 1/r^2 dimming):
+        //   - distant ground-view satellites (StarMind 550 km: 0.048 px; ISS 420 km: 0.11 px) keep resolvedK = 0 (exact star parity)
+        //   - pulling out from an Earth-lit model spreads the ~6-7 mag display gap evenly across 1.3 decades of range,
+        //     so 1/r^2 dimming cancels the sensitivity shift and the satellite NEVER appears to "turn on a light".
+        resolvedK  = smoothstep(log2(0.15), log2(3.0), log2(max(dEff, 1e-4))) * pointStyle.satResolved;
         if (resolvedK > 0.0) {
-            vec2 rs = resolvedSatFlare(physFlare, 0.7854 * dEff * dEff);
+            float nPx = 0.7854 * dEff * dEff;
+            vec2 rs = resolvedSatFlare(physFlare, nPx);
             float target = min(rs.x, dispFlare);              // a resolved object never reads brighter
             dispFlare = exp(mix(log(max(dispFlare, 1e-30)), log(max(target, 1e-30)), resolvedK));
             resolvedSig2 = rs.y;
+            // Only over-white resolved surfaces (mean displayed brightness surfX > ~0.8..2.5, matching mesh_bloom's
+            // white knee) may seed bloom or glare; grey diffuse/Earth-lit resolved sprites keep their surface brightness
+            // without igniting giant white spotlight balls (issue_20261130_193030 Shot 3 & Earthshine side-zoom).
+            float surfX = pointStyle.satPhysK * physFlare / max(nPx, 1e-3);
+            bloomGlareKeep = mix(1.0, smoothstep(0.8, 2.5, surfX), resolvedK);
         }
     }
+    uint outColorPacked = packUnorm4x8(vec4(satCol.rgb, bloomGlareKeep));
     float glareFlare = 0.0;
     if (sat.meshPx > nominatePx) {
         uint satI = visibleSatIdx[idx];
@@ -440,9 +453,9 @@ void main() {
                 glareFlare = effectFlare * gainLin * uintBitsToFloat(keepEntries[k].z);
                 dispFlare *= uintBitsToFloat(keepEntries[k].y);
                 // Its remaining sprite overlaps its own mesh, whose surface is nearer than the centre by
-                // up to the model's radius (< 1% of the range while any sprite is left at 10 px) — draw
-                // it at 98% of the range so the depth test keeps it in front of its own model.
-                range *= 0.98;
+                // up to the model's radius — pull it 5% in front so sceneDepthTex never self-occludes the
+                // hand-off sprite or glare across 4..10 px (was 0.98, which self-occluded close models).
+                range *= 0.95;
                 // Review 28: on its glint (the Sun's image in its dominant lobe, clamped to the lobe; CPU, double),
                 // where its mesh's own glints will glare once resolved: at the centre the flare jumped across a
                 // mirror at the hand-off.
@@ -495,11 +508,11 @@ void main() {
     // glint above have their own, brighter thresholds). An invisible record costs no fill.
     if (psf.x <= 0.0) {
         // A mesh whose sprite is gone may still carry its point-like glare (glare.vert).
-        emit(idx, glareFlare > 0.0 ? SatVisible(skyDir, 0.0, sat.color, 0.0, range, glareFlare)
+        emit(idx, glareFlare > 0.0 ? SatVisible(skyDir, 0.0, outColorPacked, 0.0, range, glareFlare)
                                    : SatVisible(vec3(0.0, 0.0, 1.0), 0.0, 0u, 0.0, 0.0, 0.0));
         return;
     }
-    // baseColor was already eclipse-tinted by sat_orbit.comp. The last field (pre-photometry: the
-    // mesh size) is the point-like mesh glare from here on.
-    emit(idx, SatVisible(skyDir, effectFlare, sat.color, angSize, range, glareFlare));
+    // baseColor was already eclipse-tinted by sat_orbit.comp; alpha carries bloomGlareKeep.
+    // The last field (pre-photometry: the mesh size) is the point-like mesh glare from here on.
+    emit(idx, SatVisible(skyDir, effectFlare, outColorPacked, angSize, range, glareFlare));
 }

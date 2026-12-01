@@ -16,11 +16,13 @@ layout(location = 0) out vec3  gColor;
 layout(location = 1) out float gStrength;
 layout(location = 2) out float gRadiusPx;
 layout(location = 5) out float gSpikeW;
+layout(location = 6) out float gSrcRadPx;
 
 void main()
 {
     vec4 p = glints.glintPos[gl_VertexIndex];
-    float b = clamp(log2(max(p.z, 1.0)) * 0.5, 0.0, 4.0);
+    vec4 c = glints.glintColor[gl_VertexIndex];
+    float b = glareLogB(p.z);
     float s = b - gpc.threshold;
     if (s <= 0.0 || gpc.gain <= 0.0) {
         gl_Position  = vec4(0.0, 0.0, 2.0, 1.0);
@@ -29,14 +31,23 @@ void main()
         gStrength = 0.0;
         gRadiusPx = 0.0;
         gSpikeW = 0.0;
+        gSrcRadPx = 0.0;
         return;
     }
-    float radius = gpc.sizePx * (0.6 + s) * glareNearScale(p.w); // p.w: the mesh's range, glare.glsl
+    // c.a packs floor(srcRadPx) + clamp(gainScale / 16.0, 1e-4, 0.999); 0.0 = legacy point glint (gainScale 1).
+    float srcRad    = c.a > 0.0 ? floor(c.a) : 0.0;
+    float gainScale = c.a > 0.0 ? fract(c.a) * 16.0 : 1.0;
+    // Point-source radius from glareSizePx + proximity scale, floored by the bright face's own
+    // screen extent so close-up panels and mirrors radiate glare cleanly past their silhouette.
+    float rPoint = gpc.sizePx * (0.6 + s) * glareNearScale(p.w);
+    float rExt   = srcRad > 0.0 ? srcRad * (1.6 + 0.35 * s) : 0.0;
+    float radius = max(rPoint, rExt);
     gl_Position  = vec4(p.xy * 2.0 - 1.0, 0.5, 1.0);
     gl_PointSize = min(2.0 * radius, gpc.maxPointSize);
-    gColor    = glints.glintColor[gl_VertexIndex].rgb;
-    gStrength = s * gpc.gain;
+    gColor    = c.rgb;
+    gStrength = s * gpc.gain * gainScale;
     gRadiusPx = gl_PointSize * 0.5;
+    gSrcRadPx = srcRad;
 #ifdef GLARE_GRID_SET
     gSpikeW = glareSpikeWeight(p.xy * gpc.screenSizePx, glareClusterQ(s, 1.0), radius);
 #else

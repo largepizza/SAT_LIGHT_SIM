@@ -4381,34 +4381,52 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         vkCmdEndRenderPass(cmd);                     // finalLayout=GENERAL — ready for the compute blur below, no
                                                      // extra barrier (same convention skyLowResRenderPass established)
 
-        // Mesh glints for glare (glare_find.comp), from the unblurred source's alpha. Its list is
-        // drawn in recordDraw (glare_mesh.vert, indirect on the list's own count).
+        // Mesh glints for glare (2026-11-30): per-instance bright-region reduction over full-res meshColorImg
+        // (glare_find.comp -> glare_finalize.comp -> glintBuf), drawn in recordDraw via glare_mesh_scene.vert.
         meshGlareListed = false;
-        if (meshRendererInit && meshesDrawnThisFrame && glareGain > 0.0f && glareFindPipeline)
+        if (meshRendererInit && meshesDrawnThisFrame && glareGain > 0.0f && glareFindPipeline && glareFinalizePipeline &&
+            meshRenderer.sceneWidth() > 0 && meshRenderer.sceneHeight() > 0)
         {
             const uint32_t hdr[8] = {0u, 0u, 1u, 0u, 0u, 0u, 0u, 0u}; // count 0; draw 0 vertices, 1 instance
             vkCmdUpdateBuffer(cmd, glintBuf, 0, sizeof(hdr), hdr);
-            VkBufferMemoryBarrier gb{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
-            gb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-            gb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
-            gb.srcQueueFamilyIndex = gb.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            gb.buffer = glintBuf;
-            gb.size = VK_WHOLE_SIZE;
+            vkCmdFillBuffer(cmd, meshGlareAccumBuf, 0, sizeof(uint32_t) * 8 * kMaxMeshGlareSlots, 0u);
+            VkBufferMemoryBarrier gb[2] = {};
+            gb[0].sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+            gb[0].srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            gb[0].dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+            gb[0].srcQueueFamilyIndex = gb[0].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            gb[0].buffer = glintBuf;
+            gb[0].size = VK_WHOLE_SIZE;
+            gb[1] = gb[0];
+            gb[1].buffer = meshGlareAccumBuf;
             vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0,
-                                 nullptr, 1, &gb, 0, nullptr);
-            // [1] = the nearest drawn mesh's range: its glints get the proximity size a sprite of the
-            // same effectFlare gets from its own rangeM (glare_mesh.vert / glare.vert, glareNearScale).
-            const float findPc[4] = {std::exp2(2.0f * glareThreshold), meshGlareRangeM, 0.0f, 0.0f};
-            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, glareFindPipeline);
+                                 nullptr, 2, gb, 0, nullptr);
+
+            const float findPc[4] = {glareThreshold, meshGlareGain, skyExposure(), 0.0f};
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, glareFindPipeLayout, 0, 1, &glareFindDescSet,
                                     0, nullptr);
             vkCmdPushConstants(cmd, glareFindPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(findPc), findPc);
-            vkCmdDispatch(cmd, (flareExtent.width + 15) / 16, (flareExtent.height + 15) / 16, 1);
-            gb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-            gb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, glareFindPipeline);
+            // Each thread scans a 4x4 block of meshColorImg; 16x16 workgroup covers 64x64 pixels.
+            vkCmdDispatch(cmd, (meshRenderer.sceneWidth() + 63) / 64, (meshRenderer.sceneHeight() + 63) / 64, 1);
+
+            VkBufferMemoryBarrier ab{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
+            ab.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+            ab.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+            ab.srcQueueFamilyIndex = ab.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            ab.buffer = meshGlareAccumBuf;
+            ab.size = VK_WHOLE_SIZE;
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0,
+                                 nullptr, 1, &ab, 0, nullptr);
+
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, glareFinalizePipeline);
+            vkCmdDispatch(cmd, kMaxMeshGlareSlots / 64, 1, 1);
+
+            gb[0].srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+            gb[0].dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
             vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                                  VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT, 0, 0, nullptr,
-                                 1, &gb, 0, nullptr);
+                                 1, &gb[0], 0, nullptr);
             meshGlareListed = true;
         }
 
@@ -5489,10 +5507,10 @@ void SatelliteSim::recordModelViewer(VkCommandBuffer cmd, float dt)
         const float kFlareDayFloor = 0.35f; // recordDraw's eye adaptation, at the ground observer
         const float eyeAdapt = glm::mix(kFlareDayFloor, 1.0f, glm::clamp(-sunDirENU.w * 5.0f, 0.0f, 1.0f));
         GlarePC gpc{};
-        gpc.gain = glareGain * eyeAdapt;
+        gpc.gain = glareGain * eyeAdapt * std::max(meshGlareGain, 0.0f);
         // Sized for the viewer's pixels as the main view's are for its own (per 1080 px of height).
         gpc.sizePx = glareSizePx * (float)std::max(1u, viewerBgH) / 1080.0f;
-        gpc.maxPointSize = std::min(props.limits.pointSizeRange[1], 1024.0f);
+        gpc.maxPointSize = std::min(props.limits.pointSizeRange[1], 2048.0f);
         gpc.threshold = glareThreshold;
         gpc.falloff = glareFalloff;
         gpc.spikes = glareSpikes;
@@ -5502,7 +5520,9 @@ void SatelliteSim::recordModelViewer(VkCommandBuffer cmd, float dt)
                                                      // ground-view sprites are what it must not touch
         SatMeshRenderer::ViewerGlare vg;
         vg.rangeM = (float)viewerDist; // camera to the bounding sphere's centre, by construction
-        vg.flarePerI = (float)viewerFlarePerI;
+        // Match the main view's display adaptation (exposureEV - satAdaptMag) so following a bright
+        // satellite at 85 m doesn't overdrive the viewer glare by 1000x relative to the scene.
+        vg.flarePerI = (float)(viewerFlarePerI * std::pow(10.0, 0.4 * (double)satDisplayGainMag()));
         vg.minFlare = std::exp2(2.0f * glareThreshold);
         vg.tanHalfY = (float)std::tan(0.5 * fovY);
         vg.tanHalfX = vg.tanHalfY * viewerAspect;
@@ -5617,6 +5637,16 @@ void SatelliteSim::writeMeshSceneDescriptors(VulkanContext &ctx)
         VkWriteDescriptorSet r{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, sceneDepthRDescSet, 3, 0, 1,
                                VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &distInfo, nullptr, nullptr};
         frameSafeUpdateDescriptorSets(ctx.device, 1, &r, 0, nullptr);
+    }
+    if (glareFindDescSet && meshRenderer.sceneColorView() && meshRenderer.instanceBuffer())
+    {
+        VkDescriptorBufferInfo instInfo{meshRenderer.instanceBuffer(), 0, VK_WHOLE_SIZE};
+        VkWriteDescriptorSet gw[2] = {};
+        gw[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, glareFindDescSet, 0, 0, 1,
+                 VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &colorInfo, nullptr, nullptr};
+        gw[1] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, glareFindDescSet, 3, 0, 1,
+                 VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &instInfo, nullptr};
+        frameSafeUpdateDescriptorSets(ctx.device, 2, gw, 0, nullptr);
     }
     writeLightningMeshDescriptor(ctx); // the engine lights' pass reads the mesh distance too (lightning.frag)
 }
@@ -6079,7 +6109,8 @@ void SatelliteSim::recordMeshScene(VkCommandBuffer cmd, VulkanContext &ctx, floa
             if (satResolvedStrength > 0.0f && sat >= (int)collBase && sat < (int)(collBase + kCollMeshSlots))
             {
                 const double dEff = px * std::sqrt(std::max((double)type.meshFill, 0.01));
-                const double resK = glm::smoothstep(0.8, 2.5, dEff) * glm::clamp((double)satResolvedStrength, 0.0, 1.0);
+                const double resK = glm::smoothstep(std::log2(0.15), std::log2(3.0), std::log2(std::max(dEff, 1e-4))) *
+                                    glm::clamp((double)satResolvedStrength, 0.0, 1.0);
                 if (resK > 0.0)
                 {
                     const double kL = 1.3287712, s0 = pointSigmaPx, nPx = 0.7854 * dEff * dEff;
@@ -6121,9 +6152,15 @@ void SatelliteSim::recordMeshScene(VkCommandBuffer cmd, VulkanContext &ctx, floa
                               ? (float)(seedU * q * pixSolidAngle * range * range / (glm::pi<double>() * r.intensity) *
                                         spriteGone / fade)
                               : 0.0f;
-        // Glare on its glints (mesh_bloom.frag -> glare_find.comp): the unresolved sprite's effectFlare per unit of its
-        // seed, so a glint carrying all the mesh's light glares as the unresolved sprite did.
-        inst.glareNorm = seedU > 0.0 ? (float)(flareU / seedU / q) : 0.0f;
+        // Per-instance bright-region glare (2026-11-30, glare_find.comp -> glare_finalize.comp):
+        //   inst.glareNorm  = pixSolidAngle * range^2 / (pi * r.intensity * fade): L_phot * this integrates to ~1.0
+        //   inst.glarePoint = flareU (full unresolved displayed effectFlare)
+        //   inst.rot[0].w   = wMesh (sprite -> mesh glare handoff weight, 0 -> 1 over px 5 -> 10 px)
+        //   inst.rot[1].w   = px (screen diameter, for ramping Model glare gain cleanly past the handoff)
+        inst.glareNorm = (r.intensity > 0.0 && fade > 0.0f)
+                             ? (float)(pixSolidAngle * range * range / (glm::pi<double>() * r.intensity * (double)fade))
+                             : 0.0f;
+        inst.glarePoint = (float)flareU;
         {
             // A colliding projectile's stand-in (kesslerCollisionJobs): its glints glare at the RESOLVED brightness. It
             // flies past the eye at km/s in a few frames, and normalised on the unresolved point (mag ~-10 at 1 km) its
@@ -6132,30 +6169,25 @@ void SatelliteSim::recordMeshScene(VkCommandBuffer cmd, VulkanContext &ctx, floa
                                       kStackMeshSlots - kShipMeshSlots - kArmMeshSlots - kCollMeshSlots;
             if (sat >= (int)collBase && sat < (int)(collBase + kCollMeshSlots))
             {
-                inst.glareNorm *= (float)kept;
+                inst.glarePoint *= (float)kept;
                 inst.bloomScale *= (float)kept;
             }
         }
-        // While the mesh is still point-like its glare is the SPRITE's, at its centre (the glare keep, to
-        // sat_flare.comp / glare.vert); resolved, only sun-like reflections glare (mesh_bloom.frag), or
-        // every edge and vertex of a close-up satellite, holding a sliver of a very bright satellite's
-        // flux, flared.
-        const float glarePoint = 1.0f - (float)glm::smoothstep((double)kGlarePointPx, 3.0 * kGlarePointPx, px);
-        // Which of its light may keep the SPRITE's glare once the mesh resolves (2026-10-07): only the share that is a
-        // sun-like glint, mesh_bloom.frag's own test (π × the lobe's mean radiance per unit irradiance, 150 → 1500)
-        // applied to each lobe's sunlight. Diffuse, glossy and Earth light glares only while the satellite is a point
-        // (the mesh's fade-in, fadeIn → fadeFull). The whole flux used to keep its glare to 12-36 px, so a StarMind
-        // 17 px wide, backlit and earthlit (mag -4.5 at 4.7 km, its mesh near black), drew as a full-size starburst,
-        // x7 by the near gain (user snapshots, profile_log 2026-10-07 5-8).
-        // (Evaluated at every size since 2026-11-12: the dominant lobe's glint keeps the sprite's glare, below.)
-        float glintShare = 0.0f, glintDomShare = 0.0f;
+        // Specular solar glint share (2026-11-30): matches glare_find.comp's smoothstep(1.2, 6.0, piL) * roughK.
+        // Solar panels in specular alignment (piL ~ 4..36, rough 0.05 -> roughK 0.93), dielectric mirrors, OSR
+        // radiators and Reflect mirrors all pass; diffuse paint and Earthshine (piL <= 1.0) and rough metal (rough >= 0.10) do not.
+        float glintShare = 0.0f;
         if (r.intensity > 0.0 && r.litFactor > 0.0)
         {
             const glm::dvec3 s = geo.sun, o = -rel / range;
-            double glint = 0.0, glintDom = 0.0;
+            double glint = 0.0;
             for (int li = 0; li < (int)type.lobes.size(); ++li)
             {
                 const GpuSatLobe &L = type.lobes[li];
+                const double rough = std::sqrt(std::max((double)L.alpha2Mat, 0.0));
+                const double rk = 1.0 - glm::smoothstep(0.04, 0.10, rough);
+                if (rk <= 0.0)
+                    continue;
                 const glm::dvec3 n = satLobeNormalPosed(type.lobes, type.groups, poses, li);
                 const double no = glm::dot(n, o);
                 if (no <= 0.0 || glm::dot(n, s) <= 0.0)
@@ -6163,13 +6195,9 @@ void SatelliteSim::recordMeshScene(VkCommandBuffer cmd, VulkanContext &ctx, floa
                 const double I = satLobeIntensitySun(n, L.area, L.diffArea, L.albedoD, L.f0, L.alpha2Mat,
                                                      satLobeBeckmann(L), s, o, 0.0, satLobeMinnaert(L));
                 const double piL = glm::pi<double>() * I / std::max((double)L.area * no, 1e-9);
-                const double g = I * glm::smoothstep(150.0, 1500.0, piL);
-                glint += g;
-                if (li == r.dominantLobe)
-                    glintDom = g;
+                glint += I * glm::smoothstep(1.2, 6.0, piL) * rk;
             }
             glintShare = (float)glm::clamp(glint * r.litFactor / r.intensity, 0.0, 1.0);
-            glintDomShare = glint > 0.0 ? (float)glm::clamp(glintDom / glint, 0.0, 1.0) : 0.0f;
         }
         const float diffuseGlare = 1.0f - (float)glm::smoothstep(fi, fadeFull * fadeScale, px);
         // Review 28: the sprite (point, bloom, glare) sits on the satellite's GLINT, not its centre. A flat lobe shows
@@ -6191,18 +6219,10 @@ void SatelliteSim::recordMeshScene(VkCommandBuffer cmd, VulkanContext &ctx, floa
             {
                 const glm::dvec3 d = s - 2.0 * sn * n;   // from the camera toward the Sun's image
                 const glm::dvec3 Q = satEcef + poses[L.group].t;
-                // Where the camera's ray along d meets the lobe's plane: the Sun's image is at infinity along d, so on
-                // the mirror it shows at a FIXED place on screen at any distance. The point of the ray nearest Q,
-                // projected onto the plane along n (until 2026-10-04), left the ray for a mirror seen obliquely: the
-                // sprite sat ~10 px from the mesh's own glint, which the glare then jumped to (Reflect Orbital #997).
                 const double dn = glm::dot(d, n);
                 const double tPlane = std::abs(dn) > 1e-6 ? glm::dot(Q - obsEcef, n) / dn : -1.0;
                 glm::dvec3 off = (tPlane > 0.0 ? obsEcef + d * tPlane : obsEcef + d * glm::dot(Q - obsEcef, d)) - Q;
                 off -= glm::dot(off, n) * n;
-                // Clamped to the lobe's extent as a SQUARE of its area along the group's own in-plane body axes
-                // (2026-10-06). It was a circle of radius half the side: a Reflect mirror (55 m square) seen ~3 deg
-                // off its beam axis has the Sun's image ~35 m from its centre, toward a corner, and the sprite sat
-                // 25 px from the image the mesh draws (the release cinematic's mirror shot, from 500 m).
                 const double rl = 0.5 * std::sqrt(std::max((double)L.area, 0.0));
                 const glm::dmat3 &Rg = poses[L.group].R;
                 int ax = 0;
@@ -6227,18 +6247,36 @@ void SatelliteSim::recordMeshScene(VkCommandBuffer cmd, VulkanContext &ctx, floa
                 out.glintW = (float)w;
             }
         }
-        // The Sun in its dominant lobe keeps the SPRITE's glare at every size (2026-11-12, user: tracking a Reflect
-        // mirror's flare from far off, zoomed in, the glare died as the mesh grew past 12-36 px while the mirror was
-        // all white). Resolved, the glare came only from mesh_bloom's texels, each holding ITS share of the flux: a
-        // uniformly white mirror 100 px wide spread the glint over thousands of texels and no 5x5 maximum glared. The
-        // Sun's image in a flat lobe is one compact white region (the whole lobe while it subtends less than the Sun,
-        // else a 0.53-deg disc on it) at exactly where glintDir points, so its glare is the unresolved flux's glare
-        // there. Weighted by how far the glint direction sits on that lobe (w), and the mesh's own glints give up the
-        // same share (mesh_bloom.frag's 1 - glarePoint) so the two never draw two stars.
-        const float domKeep = glintDomShare * (float)glm::smoothstep(0.5, 0.9, (double)out.glintW);
-        const float sunKeep = std::max(glarePoint, domKeep);
-        inst.glarePoint = sunKeep;
-        const float glareKeep = glintShare * sunKeep + (1.0f - glintShare) * std::min(diffuseGlare, glarePoint);
+        // Seamless sprite -> per-instance bright-region mesh glare handoff over px = 5 -> 10 px (2026-11-30):
+        //   px <= 5:  100% sprite glare (glare.vert)
+        //   5..10 px: exact linear amplitude crossfade in excess s = glareLogB(flare) - threshold
+        //   px >= 10: 100% mesh bright-region glare (glare_find.comp -> glare_finalize.comp -> glare_mesh_scene.vert),
+        //             which never self-occludes, centers on the visible bright face/disc, and integrates 100% of flux.
+        const float wMesh = (float)glm::smoothstep(5.0, 10.0, px);
+        inst.rot[0].w = wMesh;
+        inst.rot[1].w = (float)px;
+        float glareKeep = 0.0f;
+        if (wMesh < 1.0f)
+        {
+            const float rawKeep = glintShare + (1.0f - glintShare) * diffuseGlare;
+            if (wMesh <= 0.0f)
+            {
+                glareKeep = rawKeep;
+            }
+            else if (rawKeep > 0.0f && flareU > 1.0)
+            {
+                const double fSpec = flareU * (double)rawKeep;
+                const double rawB = 0.5 * std::log2(std::max(fSpec, 1.0));
+                const double b = rawB <= 6.0 ? rawB : 6.0 + 6.0 * (1.0 - std::exp(-(rawB - 6.0) / 6.0));
+                const double s = b - (double)glareThreshold;
+                if (s > 0.0)
+                {
+                    const double bT = (double)glareThreshold + (1.0 - (double)wMesh) * s;
+                    const double rawT = bT <= 6.0 ? bT : 6.0 - 6.0 * std::log(std::max(1.0 - (bT - 6.0) / 6.0, 1e-4));
+                    glareKeep = (float)glm::clamp(std::exp2(2.0 * rawT) / flareU, 0.0, 1.0);
+                }
+            }
+        }
         inst.probeSlot = kNoProbe; // assigned below, once every instance is known
         out.ok = true;
         out.type = ti;
@@ -9008,6 +9046,7 @@ void SatelliteSim::cleanup(VkDevice device)
     vkDestroyPipeline(device, glarePipeline, nullptr);
     vkDestroyPipeline(device, glareMeshPipeline, nullptr);
     vkDestroyPipeline(device, glareFindPipeline, nullptr);
+    vkDestroyPipeline(device, glareFinalizePipeline, nullptr);
     vkDestroyPipelineLayout(device, glareFindPipeLayout, nullptr);
     vkDestroyPipelineLayout(device, glareMeshPipeLayout, nullptr);
     vkDestroyPipeline(device, glareClusterPipeline, nullptr);
@@ -9015,6 +9054,8 @@ void SatelliteSim::cleanup(VkDevice device)
     vkDestroyPipelineLayout(device, glarePipeLayout, nullptr);
     vkDestroyBuffer(device, glareGridBuf, nullptr);
     vmaFreeMem(device, glareGridMem, nullptr);
+    vkDestroyBuffer(device, meshGlareAccumBuf, nullptr);
+    vmaFreeMem(device, meshGlareAccumMem, nullptr);
     vkDestroyDescriptorPool(device, glintDescPool, nullptr);
     vkDestroyDescriptorSetLayout(device, glareFindDescLayout, nullptr);
     vkDestroyDescriptorSetLayout(device, glareMeshDescLayout, nullptr);
@@ -16009,9 +16050,9 @@ void SatelliteSim::createFlarePipelines(VulkanContext &ctx)
         vkDestroyShaderModule(ctx.device, mod, nullptr);
     }
 
-    // -- Mesh-glint glare: the glint list, glare_find.comp and the mesh glare's layout. Swapchain-
-    // size independent (created once); only the find set's image is rewritten, since flareSourceView
-    // is recreated on resize.
+    // -- Mesh-glint glare: the glint list, per-instance bright-region accum, glare_find + glare_finalize,
+    // and the mesh glare's layout. Swapchain-size independent (created once); bindings 0 (meshColorImg)
+    // and 3 (instanceBuf) are updated in writeMeshSceneDescriptors whenever the scene target hydrates/resizes.
     if (glareFindPipeline == VK_NULL_HANDLE)
     {
         ctx.createBuffer(sizeof(GpuGlintList),
@@ -16020,11 +16061,16 @@ void SatelliteSim::createFlarePipelines(VulkanContext &ctx)
                          VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, glintBuf, glintMem);
         ctx.slotted(&glintReadBuf, &glintReadMem, &glintReadMapped, sizeof(GpuGlintList),
                     VK_BUFFER_USAGE_TRANSFER_DST_BIT, VulkanContext::kHostReadProps, "glintRead");
-        VkDescriptorSetLayoutBinding fb[2] = {
+        ctx.createBuffer(sizeof(uint32_t) * 8 * kMaxMeshGlareSlots,
+                         VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                         VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, meshGlareAccumBuf, meshGlareAccumMem);
+        VkDescriptorSetLayoutBinding fb[4] = {
             {0, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
-            {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}};
+            {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+            {2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+            {3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}};
         VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-        li.bindingCount = 2;
+        li.bindingCount = 4;
         li.pBindings = fb;
         vkCreateDescriptorSetLayout(ctx.device, &li, nullptr, &glareFindDescLayout);
         // The glint list (0) + the glare cluster grid (1): read by the scene's glare sprites and filled / read by
@@ -16039,7 +16085,7 @@ void SatelliteSim::createFlarePipelines(VulkanContext &ctx)
         li.pBindings = mb;
         vkCreateDescriptorSetLayout(ctx.device, &li, nullptr, &glareMeshDescLayout);
 
-        VkDescriptorPoolSize ps[2] = {{VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 3}};
+        VkDescriptorPoolSize ps[2] = {{VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 5}};
         VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
         pi.poolSizeCount = 2;
         pi.pPoolSizes = ps;
@@ -16055,15 +16101,18 @@ void SatelliteSim::createFlarePipelines(VulkanContext &ctx)
         glareFindDescSet = sets[0];
         glareMeshDescSet = sets[1];
         VkDescriptorBufferInfo bi{glintBuf, 0, VK_WHOLE_SIZE};
+        VkDescriptorBufferInfo abi{meshGlareAccumBuf, 0, VK_WHOLE_SIZE};
         VkDescriptorBufferInfo gbi{glareGridBuf, 0, VK_WHOLE_SIZE};
-        VkWriteDescriptorSet w[3] = {};
+        VkWriteDescriptorSet w[4] = {};
         w[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, glareFindDescSet, 1, 0, 1,
                 VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &bi, nullptr};
-        w[1] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, glareMeshDescSet, 0, 0, 1,
+        w[1] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, glareFindDescSet, 2, 0, 1,
+                VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &abi, nullptr};
+        w[2] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, glareMeshDescSet, 0, 0, 1,
                 VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &bi, nullptr};
-        w[2] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, glareMeshDescSet, 1, 0, 1,
+        w[3] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, glareMeshDescSet, 1, 0, 1,
                 VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &gbi, nullptr};
-        frameSafeUpdateDescriptorSets(ctx.device, 3, w, 0, nullptr);
+        frameSafeUpdateDescriptorSets(ctx.device, 4, w, 0, nullptr);
 
         VkPushConstantRange fpcr{VK_SHADER_STAGE_COMPUTE_BIT, 0, 16};
         VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
@@ -16086,6 +16135,12 @@ void SatelliteSim::createFlarePipelines(VulkanContext &ctx)
             throw std::runtime_error("SatelliteSim: failed to create glare find pipeline");
         vkDestroyShaderModule(ctx.device, mod, nullptr);
 
+        mod = ctx.loadShader("shaders/glare_finalize.comp.spv");
+        ci.stage.module = mod;
+        if (vkCreateComputePipelines(ctx.device, ctx.pipelineCache, 1, &ci, nullptr, &glareFinalizePipeline) != VK_SUCCESS)
+            throw std::runtime_error("SatelliteSim: failed to create glare finalize pipeline");
+        vkDestroyShaderModule(ctx.device, mod, nullptr);
+
         // Glare clusters (2026-10-20): the grid's fill (glare_cluster.comp) and the glare sprites' layout, both
         // set 0 = descLayout (the visible list, the occlusion textures) + set 1 = the glint list and the grid.
         const VkDescriptorSetLayout cl[2] = {descLayout, glareMeshDescLayout};
@@ -16105,11 +16160,16 @@ void SatelliteSim::createFlarePipelines(VulkanContext &ctx)
             throw std::runtime_error("SatelliteSim: failed to create glare cluster pipeline");
         vkDestroyShaderModule(ctx.device, mod, nullptr);
     }
+    if (meshRendererInit && meshRenderer.sceneColorView() && meshRenderer.instanceBuffer())
     {
-        VkDescriptorImageInfo ii{VK_NULL_HANDLE, flareSourceView, VK_IMAGE_LAYOUT_GENERAL};
-        VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, glareFindDescSet, 0, 0, 1,
-                               VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &ii, nullptr, nullptr};
-        frameSafeUpdateDescriptorSets(ctx.device, 1, &w, 0, nullptr);
+        VkDescriptorImageInfo colorInfo{VK_NULL_HANDLE, meshRenderer.sceneColorView(), VK_IMAGE_LAYOUT_GENERAL};
+        VkDescriptorBufferInfo instInfo{meshRenderer.instanceBuffer(), 0, VK_WHOLE_SIZE};
+        VkWriteDescriptorSet gw[2] = {};
+        gw[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, glareFindDescSet, 0, 0, 1,
+                 VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &colorInfo, nullptr, nullptr};
+        gw[1] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, glareFindDescSet, 3, 0, 1,
+                 VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &instInfo, nullptr};
+        frameSafeUpdateDescriptorSets(ctx.device, 2, gw, 0, nullptr);
     }
 
     // ── Stage 3: flareCompositePipeline (graphics, fullscreen tri, additive blend) ────────────
@@ -16241,7 +16301,7 @@ GlarePC SatelliteSim::buildGlarePC(const VulkanContext &ctx, float eyeAdapt) con
     gpc.gain = glareGain * eyeAdapt;
     gpc.sizePx = glareSizePx * (float)ctx.swapExtent.height / 1080.0f; // resolution-independent
     gpc.screenSizePx = glm::vec2((float)ctx.swapExtent.width, (float)ctx.swapExtent.height);
-    gpc.maxPointSize = std::min(props.limits.pointSizeRange[1], 1024.0f);
+    gpc.maxPointSize = std::min(props.limits.pointSizeRange[1], 2048.0f);
     gpc.threshold = glareThreshold;
     gpc.falloff = glareFalloff;
     gpc.spikes = glareSpikes;

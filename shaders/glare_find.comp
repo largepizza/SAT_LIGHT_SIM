@@ -1,112 +1,146 @@
 #version 450
 layout(local_size_x = 16, local_size_y = 16) in;
-// ── glare_find.comp — find the bright glints on satellite MESHES (2026-09-24) ─────────────────
-// A satellite drawn as a sprite gets its glare from glare.vert. A mesh has no point to draw one at:
-// its light is wherever its surfaces glint. mesh_bloom.frag writes that light into the flare source
-// buffer's alpha as log2(1 + effectFlare) (satellite sprites leave alpha 0), and this pass, run on that
-// buffer before it is blurred, lists every local maximum bright enough to glare:
-//   - a 5x5 local maximum of alpha (ties broken by texel index, so one texel wins);
-//   - its 5x5 light is its effectFlare, given the same threshold as a sprite's glare.
-// Which light may glare is decided upstream (mesh_bloom.frag): only sun-like surface brightness. A
-// mesh that is still point-like keeps its sprite's glare at its centre instead (glare.vert, 2026-09-25). That replaced a "concentration" test here (≥ half the
-// 5x5 light in the 3x3), which passed every thin bright edge and rejected the Sun's disc in a mirror
-// once it spanned a few texels.
-// Position: the peak to a fraction of a texel (a parabola through the log light of the peak and its
-// neighbours), so the glare moves smoothly, not a texel (4 screen px) at a time; on a flat-topped glint, the
-// centroid of the near-peak light (within 10% of it) over a 9x9 window, so it sits mid-plateau.
-// glintPos.w carries pc.rangeM (the nearest drawn mesh's range) so glare_mesh.vert can size a near
-// mesh's glare wider (glare.glsl's glareNearScale).
+// ── glare_find.comp — per-instance bright-region glare accumulator (2026-11-30) ──────────────
+// Replaces the quarter-res 5x5 local-maximum peak hunter (which hugged edges/vertices, missed wide
+// panels, and dropped flux once a sunlit mirror/array spanned > 5x5 texels).
+//
+// Each thread scans a 4x4 block of full-res meshColorImg pixels (exact instance ID in floor(m.a)-1,
+// photometric share + roughness glare weight packed in fract(m.a)) and accumulates each glaring pixel's
+// normalized specular flux share (L_phot * inst.glareNorm, which integrates to ~1.0 over the entire
+// satellite regardless of magnitude — zero uint32 overflow even at mag -28!), weighted screen centroid,
+// weighted tint, glaring full-res pixel count (for screen radius r_bright_px), and peak radiance into
+// MeshGlareAccum[slot]. glare_finalize.comp then converts active slots into GpuGlintList entries.
 
-layout(set = 0, binding = 0, rgba16f) uniform readonly image2D flareSrc;
-#define GLINT_LIST_BINDING 1
-#include "glint_list.glsl"
+layout(set = 0, binding = 0, rgba32f) uniform readonly image2D meshColorImg;
+
+// Stride must equal GpuMeshInstance (432 B, SatMeshRenderer.h).
+struct MeshInstanceGlare {
+    vec4  origin;
+    vec4  rot[12];
+    vec4  trans[4];
+    vec4  sun;
+    vec4  sunColor;
+    vec4  earthshine;
+    uint  firstMaterial, firstOccluder, occluderCount;
+    float bloomScale;
+    uint  firstComponent, probeSlot;
+    float glareNorm;   // pixSolidAngle * range^2 / (pi * r.intensity * fade): L_phot * this sums to ~1.0
+    float glarePoint;  // unresolved displayed effectFlare (flareU)
+    vec4  earthSh[5];
+};
+layout(set = 0, binding = 3, std430) readonly buffer MeshInstances { MeshInstanceGlare instances[]; };
+
+const uint  kMaxGlareSlots = 512u;
+const float kAccumScale    = 4194304.0; // 2^22: sum ~1.0 -> 4.19M, >1000x headroom before uint32 wrap
+
+struct MeshGlareSlot {
+    uint sumW;
+    uint sumWX;
+    uint sumWY;
+    uint sumR;
+    uint sumG;
+    uint sumB;
+    uint areaPx;
+    uint maxLumBits;
+};
+layout(set = 0, binding = 2, std430) buffer MeshGlareAccum {
+    MeshGlareSlot slots[kMaxGlareSlots];
+};
 
 layout(push_constant) uniform PC {
-    float minFlare; // 2^(2 x glare threshold): effectFlare at the threshold
-    float rangeM;   // the nearest drawn mesh's range from the camera (0 = none): written into every
-                    // glint's w, so a near mesh's glare is sized wider (glare.glsl's glareNearScale)
-    float pad0, pad1;
+    float glareThreshold; // gpc.threshold (unused here, used by glare_finalize.comp)
+    float modelGlareGain; // photometry.model_glare (0..4)
+    float exposure;       // skyExposure()
+    float pad0;
 } pc;
+
+// Specular solar glint threshold in mesh units (pi * L / E_sun): diffuse white paint in full sunlight
+// never exceeds 1.0, and Earthshine stays <= 0.30; smooth solar cells in specular alignment reach 4..36,
+// dielectric mirrors ~250, OSR radiators ~2e3, Reflect Orbital mirrors ~4.6e4. Combined with roughK
+// (meshGlareRoughK: 1 for rough <= 0.04, 0 for rough >= 0.10), rough metal and matte paint never glare.
+const float kGlareRad0 = 1.2, kGlareRad1 = 6.0;
+
+void commitSlot(int slot, float w, float wx, float wy, float r, float g, float b, uint area, float maxL)
+{
+    if (slot < 2 || slot >= int(kMaxGlareSlots) || w <= 0.0) return;
+    uint uw  = uint(clamp(w * kAccumScale, 0.0, 2.0e8) + 0.5);
+    if (uw == 0u) return;
+    uint uwx = uint(clamp(wx * kAccumScale, 0.0, 2.0e8) + 0.5);
+    uint uwy = uint(clamp(wy * kAccumScale, 0.0, 2.0e8) + 0.5);
+    uint ur  = uint(clamp(r * kAccumScale, 0.0, 2.0e8) + 0.5);
+    uint ug  = uint(clamp(g * kAccumScale, 0.0, 2.0e8) + 0.5);
+    uint ub  = uint(clamp(b * kAccumScale, 0.0, 2.0e8) + 0.5);
+    atomicAdd(slots[slot].sumW, uw);
+    atomicAdd(slots[slot].sumWX, uwx);
+    atomicAdd(slots[slot].sumWY, uwy);
+    atomicAdd(slots[slot].sumR, ur);
+    atomicAdd(slots[slot].sumG, ug);
+    atomicAdd(slots[slot].sumB, ub);
+    if (area > 0u) atomicAdd(slots[slot].areaPx, area);
+    atomicMax(slots[slot].maxLumBits, floatBitsToUint(maxL));
+}
 
 void main()
 {
-    ivec2 size = imageSize(flareSrc);
-    ivec2 c = ivec2(gl_GlobalInvocationID.xy);
-    if (c.x >= size.x || c.y >= size.y) return;
-    // Alpha is log2(1 + effectFlare) (mesh_bloom.frag): compared as stored (monotonic), summed decoded.
-    float a = imageLoad(flareSrc, c).a;
-    // Its 5x5 sum is at most 25 x its own light if it is the local maximum.
-    if (a <= 0.0 || (exp2(a) - 1.0) * 25.0 < pc.minFlare) return;
+    ivec2 size = imageSize(meshColorImg);
+    ivec2 base = ivec2(gl_GlobalInvocationID.xy) * 4;
+    if (base.x >= size.x || base.y >= size.y) return;
 
-    int myIdx = c.y * size.x + c.x;
-    float e3 = 0.0, e5 = 0.0;
-    vec2  cen = vec2(0.0);
-    vec3  col = vec3(0.0);
-    for (int y = -2; y <= 2; ++y)
-        for (int x = -2; x <= 2; ++x) {
-            ivec2 q = c + ivec2(x, y);
-            if (q.x < 0 || q.y < 0 || q.x >= size.x || q.y >= size.y) continue;
-            vec4 v = imageLoad(flareSrc, q);
-            float f = exp2(v.a) - 1.0;
-            e5 += f;
-            if (x != 0 || y != 0) {
-                int qi = q.y * size.x + q.x;
-                if (v.a > a || (v.a == a && qi < myIdx)) return; // not the maximum
-            }
-            if (abs(x) <= 1 && abs(y) <= 1) {
-                e3 += f;
-                cen += f * vec2(q);
-                col += min(v.rgb, vec3(6.0e4)); // the half-float target can hold inf
+    vec2 invSize = 1.0 / vec2(size);
+    const vec3 kLum = vec3(0.2126, 0.7152, 0.0722);
+
+    // Track the primary instance in this 4x4 block in registers (99.9% of blocks touch 0 or 1 instance)
+    // to reduce atomic traffic by 16x and avoid per-pixel fixed-point rounding on huge fullscreen mirrors.
+    int   s0 = -1;
+    float w0 = 0.0, wx0 = 0.0, wy0 = 0.0, r0 = 0.0, g0 = 0.0, b0 = 0.0, maxL0 = 0.0;
+    uint  a0 = 0u;
+
+    int xEnd = min(base.x + 4, size.x);
+    int yEnd = min(base.y + 4, size.y);
+    for (int y = base.y; y < yEnd; ++y) {
+        for (int x = base.x; x < xEnd; ++x) {
+            vec4 m = imageLoad(meshColorImg, ivec2(x, y));
+            if (m.a < 2.5) continue; // empty (0) or viewer/check slots (1, 2)
+            int slot = int(floor(m.a)) - 1;
+            if (slot < 2 || slot >= int(kMaxGlareSlots)) continue;
+
+            float pk = floor(fract(m.a) * 512.0 + 0.5);
+            float share = floor(pk / 8.0) / 63.0;
+            float roughK = mod(pk, 8.0) / 7.0;
+            if (share <= 0.0 || roughK <= 0.0) continue;
+
+            float lumAll = dot(m.rgb, kLum);
+            float l = lumAll * share;
+            float glareW = smoothstep(kGlareRad0, kGlareRad1, l) * roughK;
+            if (glareW <= 0.0) continue;
+
+            MeshInstanceGlare inst = instances[slot];
+            if (inst.glareNorm <= 0.0 || inst.glarePoint <= 0.0 || inst.rot[0].w <= 0.0) continue;
+
+            // Normalized flux share of this pixel (sums to ~1.0 over the full satellite).
+            float w = l * inst.glareNorm * glareW;
+            if (w <= 0.0) continue;
+
+            vec2 uv = (vec2(x, y) + 0.5) * invSize;
+            float cm = max(max(m.r, m.g), max(m.b, 1e-6));
+            vec3 tint = clamp(m.rgb / cm, 0.0, 1.0);
+            uint isBright = (l * pc.exposure > 1.5) ? 1u : 0u;
+
+            if (s0 == -1) s0 = slot;
+            if (slot == s0) {
+                w0 += w;
+                wx0 += w * uv.x;
+                wy0 += w * uv.y;
+                r0 += w * tint.r;
+                g0 += w * tint.g;
+                b0 += w * tint.b;
+                a0 += isBright;
+                maxL0 = max(maxL0, l);
+            } else {
+                commitSlot(slot, w, w * uv.x, w * uv.y, w * tint.r, w * tint.g, w * tint.b, isBright, l);
             }
         }
-    if (e5 < pc.minFlare) return;
-
-    // Sub-texel position (2026-10-06). The glint target is a quarter of the screen, so a glare placed at a texel
-    // moves in 4-pixel jumps: in the release cinematic's mirror shot (a Reflect mirror dollied from 500 to 160 m)
-    // it held still for several frames, jumped 4 px, held again - "odd movements" while the Sun's image in the
-    // mirror slides smoothly. The stored alpha is log2(1 + flare); the Sun's image is a near-Gaussian lobe, whose
-    // log is a parabola, so a parabola through the peak and its two neighbours on each axis finds the true peak
-    // to a fraction of a texel. The 9x9 plateau centroid below takes over where the top is flat.
-    vec2 sub = vec2(0.0);
-    {
-        float l0 = log2(max(exp2(a) - 1.0, 1e-30));
-        float lx0 = log2(max(exp2(imageLoad(flareSrc, clamp(c - ivec2(1, 0), ivec2(0), size - 1)).a) - 1.0, 1e-30));
-        float lx1 = log2(max(exp2(imageLoad(flareSrc, clamp(c + ivec2(1, 0), ivec2(0), size - 1)).a) - 1.0, 1e-30));
-        float ly0 = log2(max(exp2(imageLoad(flareSrc, clamp(c - ivec2(0, 1), ivec2(0), size - 1)).a) - 1.0, 1e-30));
-        float ly1 = log2(max(exp2(imageLoad(flareSrc, clamp(c + ivec2(0, 1), ivec2(0), size - 1)).a) - 1.0, 1e-30));
-        float dx = lx0 - 2.0 * l0 + lx1, dy = ly0 - 2.0 * l0 + ly1;   // curvature (< 0 at a peak)
-        if (dx < -1e-3) sub.x = clamp(0.5 * (lx0 - lx1) / dx, -0.5, 0.5);
-        if (dy < -1e-3) sub.y = clamp(0.5 * (ly0 - ly1) / dy, -0.5, 0.5);
     }
-
-    // On a flat-topped glint - the Sun's image in a mirror is a streak across it at nearly one brightness - the
-    // index tie-break above picks the plateau's FIRST texel (its top), and the 3x3 centroid cannot pull the
-    // glare back to the middle: it sat on a Reflect mirror's top edge, ~10 px from the Sun's image, while the
-    // mirror was 15-35 px tall (2026-10-04). There the glare goes to the centroid of the light within 10% of the
-    // peak over a 9x9 window; blended in by how much light besides the peak texel's own is in it (0 for a lone
-    // peak, so the two placements meet without a jump). Only listed maxima pay for it.
-    {
-        float fa = exp2(a) - 1.0, sw = 0.0;
-        vec2  cp = vec2(0.0);
-        for (int y = -4; y <= 4; ++y)
-            for (int x = -4; x <= 4; ++x) {
-                ivec2 q = c + ivec2(x, y);
-                if (q.x < 0 || q.y < 0 || q.x >= size.x || q.y >= size.y) continue;
-                float w = max(exp2(imageLoad(flareSrc, q).a) - 1.0 - 0.9 * fa, 0.0);
-                sw += w;
-                cp += w * vec2(q);
-            }
-        vec2  pPeak = vec2(c) + sub;
-        float k     = sw > 0.0 ? clamp((sw - 0.1 * fa) / max(0.1 * fa, 1e-30), 0.0, 1.0) : 0.0;
-        vec2  p     = sw > 0.0 ? mix(pPeak, cp / sw, k) : pPeak;
-        cen = p * e3;   // replaces the 3x3 centroid (cen / e3 below)
-    }
-
-    uint i = atomicAdd(glints.count, 1u);
-    if (i >= kMaxGlints) return;
-    vec2 p = cen / e3 + 0.5;
-    float m = max(max(col.r, col.g), max(col.b, 1e-6));
-    glints.glintPos[i]   = vec4(p / vec2(size), e5, pc.rangeM);
-    glints.glintColor[i] = vec4(col / m, 1.0);
-    atomicMax(glints.vertexCount, i + 1u);
+    if (s0 >= 2)
+        commitSlot(s0, w0, wx0, wy0, r0, g0, b0, a0, maxL0);
 }

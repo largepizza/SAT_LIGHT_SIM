@@ -1,81 +1,84 @@
 #version 450
 layout(local_size_x = 16, local_size_y = 16) in;
-// ── viewer_glare_find.comp — the glints of the satellite in the 3D viewer (2026-09-26) ─────────
-// The viewer shows one satellite resolved over hundreds of pixels; this finds the glints that make the
-// flare the ground observer sees, so each gets the glare a satellite of ITS share of the brightness
-// would get in the main view (glare_mesh.vert/.frag draw them, SatMeshRenderer::recordViewerGlare).
-//
-// Input: the viewer camera's sun-only render (sat_mesh.frag mode 3), half the viewer's resolution:
-// r = Ls·d², Ls the SPECULAR part of the sunlight (luminance, π × radiance per unit solar irradiance);
-// g = all of the sunlit L (unused here). A texel's radiant intensity per unit irradiance is L·d²·Ω/π
-// (the photometric check's integral), and × pc.flarePerI — the ground observer's effectFlare per unit
-// of it (range, extinction, brightnessScale) — its effectFlare. At the "Observer" camera preset the
-// glints therefore carry their share of the flare seen from the ground.
-//
-// Only reflections glare, never a diffuse face — however rough the reflection: a Sun-facing array of
-// rough glass peaks at L ≈ 1, no brighter than white paint, and a first cut that gated on L > 2 (the
-// most a diffuse face can reach) found no glint on the AI satellites at all. (The main view gates on
-// Sun-like brightness, 150..1500, because there a resolved mesh's glare competes with its sprite's.)
-// Then, like glare_find.comp: 5×5 local maxima (ties by texel index), glare if the 5×5 light passes the
-// threshold, placed at the light-weighted centroid of the 3×3.
+// ── viewer_glare_find.comp — unified bright-region glare for the 3D model viewer (2026-11-30) ───
+// Single-workgroup float32 reduction over the half-res viewer glare source (sat_mesh.frag mode 3:
+// r = Ls * d^2, g = L_all, b = Ls = pi * L_spec / E_sun). Uses the EXACT same specular-radiance
+// gate (1.2 -> 6.0) and bright-region centroid + screen-radius reduction as the main view's
+// glare_find.comp + glare_finalize.comp — eliminating edge/vertex-hugging starburst rows and matching
+// the main scene's centered optical glare 1:1.
 
 layout(set = 0, binding = 0, rgba32f) uniform readonly image2D glareSrc;
 #define GLINT_LIST_BINDING 1
 #include "glint_list.glsl"
 
 layout(push_constant) uniform PC {
-    float flarePerI; // effectFlare per unit of intensity per unit irradiance (m²), the ground observer's
-    float minFlare;  // 2^(2 × glare threshold)
+    float flarePerI; // effectFlare per unit intensity (m^2), observer's display-adapted value
+    float minFlare;  // 2^(2 * glare threshold)
     float tanHalfX, tanHalfY; // the viewer camera's
     vec3  tint;      // rgb = the sunlight's colour (max 1)
-    float rangeM;    // the viewer camera's range to the satellite (m): the model fills the viewer from
-                     // metres away, so its glints take the full proximity size (glare.glsl's
-                     // glareNearScale, applied in glare_mesh.vert) — the point of this path
+    float rangeM;    // the viewer camera's range to the satellite (m)
 } pc;
 
-float texelFlare(ivec2 q, ivec2 size)
-{
-    float ld2 = imageLoad(glareSrc, q).r;
-    if (ld2 <= 0.0) return 0.0;
-    // Solid angle of this texel: the tangent-plane area over (1 + u² + v²)^(3/2).
-    vec2 uv = ((vec2(q) + 0.5) / vec2(size) * 2.0 - 1.0) * vec2(pc.tanHalfX, pc.tanHalfY);
-    float omega = 4.0 * pc.tanHalfX * pc.tanHalfY / float(size.x * size.y) / pow(1.0 + dot(uv, uv), 1.5);
-    return pc.flarePerI * ld2 * omega * (1.0 / 3.14159265);
-}
+const float kGlareRad0 = 1.2, kGlareRad1 = 6.0;
+
+shared float sFlare[256];
+shared float sWX[256];
+shared float sWY[256];
+shared float sArea[256];
 
 void main()
 {
     ivec2 size = imageSize(glareSrc);
-    ivec2 c = ivec2(gl_GlobalInvocationID.xy);
-    if (c.x >= size.x || c.y >= size.y) return;
-    float a = texelFlare(c, size);
-    // Its 5x5 sum is at most 25a if it is the local maximum.
-    if (a <= 0.0 || a * 25.0 < pc.minFlare) return;
+    uint  tid  = gl_LocalInvocationIndex;
 
-    int myIdx = c.y * size.x + c.x;
-    float e3 = 0.0, e5 = 0.0;
-    vec2  cen = vec2(0.0);
-    for (int y = -2; y <= 2; ++y)
-        for (int x = -2; x <= 2; ++x) {
-            ivec2 q = c + ivec2(x, y);
-            if (q.x < 0 || q.y < 0 || q.x >= size.x || q.y >= size.y) continue;
-            float f = texelFlare(q, size);
-            e5 += f;
-            if (x != 0 || y != 0) {
-                int qi = q.y * size.x + q.x;
-                if (f > a || (f == a && qi < myIdx)) return; // not the maximum
-            }
-            if (abs(x) <= 1 && abs(y) <= 1) {
-                e3 += f;
-                cen += f * vec2(q);
-            }
+    float fSum = 0.0, wxSum = 0.0, wySum = 0.0, aSum = 0.0;
+    float baseOmega = 4.0 * pc.tanHalfX * pc.tanHalfY / float(max(size.x * size.y, 1));
+    vec2  invSize   = 1.0 / vec2(max(size, ivec2(1)));
+
+    for (int y = int(gl_LocalInvocationID.y); y < size.y; y += 16) {
+        for (int x = int(gl_LocalInvocationID.x); x < size.x; x += 16) {
+            vec4 v = imageLoad(glareSrc, ivec2(x, y));
+            if (v.r <= 0.0) continue;
+            float glareW = smoothstep(kGlareRad0, kGlareRad1, v.b);
+            if (glareW <= 0.0) continue;
+
+            vec2 uv01 = (vec2(x, y) + 0.5) * invSize;
+            vec2 uv   = (uv01 * 2.0 - 1.0) * vec2(pc.tanHalfX, pc.tanHalfY);
+            float omega = baseOmega / pow(1.0 + dot(uv, uv), 1.5);
+            float f = pc.flarePerI * v.r * omega * (1.0 / 3.14159265) * glareW;
+            if (f <= 0.0) continue;
+
+            fSum  += f;
+            wxSum += f * uv01.x;
+            wySum += f * uv01.y;
+            if (glareW > 0.25) aSum += 4.0; // half-res texel = 4 full viewer pixels
         }
-    if (e5 < pc.minFlare) return;
+    }
 
-    uint i = atomicAdd(glints.count, 1u);
-    if (i >= kMaxGlints) return;
-    vec2 p = cen / e3 + 0.5;
-    glints.glintPos[i]   = vec4(p / vec2(size), e5, pc.rangeM);
-    glints.glintColor[i] = vec4(pc.tint, 1.0);
-    atomicMax(glints.vertexCount, i + 1u);
+    sFlare[tid] = fSum;
+    sWX[tid]    = wxSum;
+    sWY[tid]    = wySum;
+    sArea[tid]  = aSum;
+    barrier();
+
+    for (uint stride = 128u; stride > 0u; stride >>= 1u) {
+        if (tid < stride) {
+            sFlare[tid] += sFlare[tid + stride];
+            sWX[tid]    += sWX[tid + stride];
+            sWY[tid]    += sWY[tid + stride];
+            sArea[tid]  += sArea[tid + stride];
+        }
+        barrier();
+    }
+
+    if (tid == 0u && sFlare[0] >= pc.minFlare && sFlare[0] > 0.0) {
+        vec2 uv = clamp(vec2(sWX[0], sWY[0]) / sFlare[0], 0.0, 1.0);
+        float srcRadPx = sqrt(sArea[0] / 3.14159265);
+        // Pack srcRadPx + gainScale = 1.0 (glare_mesh_vert.glsl unpack convention).
+        float packedA = floor(clamp(srcRadPx, 0.0, 4095.0) + 0.5) + (1.0 / 16.0);
+        glints.count         = 1u;
+        glints.vertexCount   = 1u;
+        glints.glintPos[0]   = vec4(uv, sFlare[0], pc.rangeM);
+        glints.glintColor[0] = vec4(pc.tint, packedA);
+    }
 }

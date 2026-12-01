@@ -21,6 +21,13 @@
 - **Starmind AI1 updated to SpaceX's revised figures.** The wingspan is now 75 m instead of 70 m, the radiators are
   30 m tall instead of 20 m, and the mass is 3 t instead of 2.5 t. Eight still fit in a Starship.
 
+- **Seamless 3D model glare, crisp mirror reflections, and sprite-to-model continuity.** Replaced the 5×5
+  peak-hunting model glare with a unified bright-region glare pass for both the main view and the Info Window 3D
+  viewer: sunlit solar panels (such as Starmind AI1) and Reflect Orbital mirrors now carry centered, extended optical
+  lens flares without edge/vertex-hugging starbursts or close-range self-occlusion, smoothly tunable via the Model
+  glare slider (`photometry.model_glare`). Reflect mirrors render an exact limb-darkened solar disc instead of a broad
+  GGX wash so reflected stars and the Earth limb stay crisp. Resolved grey/Earth-lit satellites no longer ignite white
+  bloom balls beside 3D models or abruptly brighten when zooming out.
 - **Satellites in twilight now look like stars of the same brightness.** A Starmind formation of combined magnitude
   3.9 drew much brighter than the magnitude-3.7 star Fulu beside it after sunset. Satellites now fade against the
   twilight, moonlit and city sky exactly as the stars do: the twilight dimming and the naked-eye limit in each

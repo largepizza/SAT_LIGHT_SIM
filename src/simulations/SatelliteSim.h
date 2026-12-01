@@ -7533,7 +7533,11 @@ private:
     VkDescriptorPool glintDescPool = VK_NULL_HANDLE;
     VkDescriptorSet glareFindDescSet = VK_NULL_HANDLE, glareMeshDescSet = VK_NULL_HANDLE;
     VkPipelineLayout glareFindPipeLayout = VK_NULL_HANDLE, glareMeshPipeLayout = VK_NULL_HANDLE;
-    VkPipeline glareFindPipeline = VK_NULL_HANDLE; // compute: not recreated on resize
+    VkPipeline glareFindPipeline = VK_NULL_HANDLE;     // compute: per-instance bright-region accumulate
+    VkPipeline glareFinalizePipeline = VK_NULL_HANDLE; // compute: MeshGlareAccum -> GpuGlintList
+    static constexpr uint32_t kMaxMeshGlareSlots = 512;
+    VkBuffer meshGlareAccumBuf = VK_NULL_HANDLE;
+    VmaAllocation meshGlareAccumMem = VK_NULL_HANDLE;
     VkPipeline glareMeshPipeline = VK_NULL_HANDLE; // graphics: recreated with glarePipeline
     // Glare clusters (2026-10-20, include/glare.glsl, glare_cluster.comp): the screen grid every glaring
     // source is summed into (3 uints a tile, kGlareGridMaxTiles at most; binding 1 of glareMeshDescLayout),

@@ -1035,7 +1035,7 @@ void SatMeshRenderer::recordViewerGlare(VkCommandBuffer cmd, const GpuMeshFrame 
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, glareFindPipe);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, glareFindPipeLayout, 0, 1, &glareFindSet, 0, nullptr);
     vkCmdPushConstants(cmd, glareFindPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(fpc), fpc);
-    vkCmdDispatch(cmd, (glareSrcW + 15) / 16, (glareSrcH + 15) / 16, 1);
+    vkCmdDispatch(cmd, 1, 1, 1); // single-workgroup float32 bright-region reduction (viewer_glare_find.comp)
     bb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
     bb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,

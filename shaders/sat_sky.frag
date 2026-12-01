@@ -5804,7 +5804,18 @@ void main() {
     if (meshHit) {
         // Phase 4c: the mesh's own radiance, lit in sat_mesh.frag, through the air in front of it.
         vec3 meshAttn = exp(-(BETA_R * odR_cam + BETA_M * 1.1 * odM_cam));
-        color += imageLoad(meshColorImg, meshPx).rgb * meshAttn;
+        vec3 mRad = imageLoad(meshColorImg, meshPx).rgb * meshAttn;
+#if !defined(SKY_LITE) && !defined(SKY_ENV)
+        // Dark-sky shadow toe lift (2026-11-30): when the camera is dark-adapted enough to show stars, faint
+        // Earth-lit faces (L ~ 0.001..0.05) are lifted gently so they read as softly illuminated rather than
+        // pitch black, narrowing the display gap to unresolved points while leaving sunlit faces (L >= 0.3) untouched.
+        float mDay = clamp((sunDirENU.w + 0.2) / 1.2, 0.0, 1.0);
+        float mNight = 1.0 - smoothstep(0.0, 0.25, mDay);
+        float mLum = dot(mRad, vec3(0.2126, 0.7152, 0.0722));
+        if (mNight > 0.0 && mLum > 1e-6)
+            mRad *= 1.0 + 2.2 * exp(-mLum * 25.0) * mNight;
+#endif
+        color += mRad;
     } else if (tSurface > 0.0 && max(cloudB.r, max(cloudB.g, cloudB.b)) < SKY_SURF_HIDDEN_T) {
         // The surface behind (nearly) opaque cloud (2026-10-26): the composite below multiplies it by cloudB.rgb, under
         // SKY_SURF_HIDDEN_T here, so its shading is skipped — from above a cumulus field or a deck most of the terrain / sea
@@ -8118,7 +8129,12 @@ void main() {
     // Review 11: only where the ground (or the limb, for a ray that misses it) is SUNLIT. The curve was fitted
     // to the day side; applied at night its x^2.2 crushed city light, moonlit cloud, airglow and aurora ~10x
     // (the night side from orbit read nearly black; the user's report). Faded over -6 .. +3 deg of Sun there.
+    // Do not crush 3D spacecraft meshes with the Earth-fitted x^2.2 grade (2026-11-30).
+#ifndef SKY_LITE
+    if (cloud.taaJitter.z > 0.0 && !meshHit) {
+#else
     if (cloud.taaJitter.z > 0.0) {
+#endif
         vec3  pG   = obsPos + dir * ((tSurface > 0.0) ? tSurface : max(-dot(obsPos, dir), 0.0));
         float dayG = smoothstep(-0.10, 0.05, dot(normalize(pG), sunDir));
         vec3  g  = min(1.16 * pow(max(color, vec3(0.0)), vec3(2.2)), vec3(1.0));
@@ -8366,13 +8382,20 @@ void main() {
         // render's own pixel angle.
 #ifdef SKY_REFL
         float starPAng = starHdr1.x;
+        // On a sharp mirror, suppress stars only right next to the reflected solar disc (~1..5 deg) so the dark
+        // side of a Reflect sail reflects crisp stars and the Milky Way instead of being wiped by the main view's glare.
+        float reflSunSup = smoothstep(0.015, 0.08, acos(clamp(dot(dir, sunDir), -1.0, 1.0)));
+        float starVis = nightFactorEffSky * extinctionMW * reflSunSup
+                      * (1.0 - moonBrightSky * kMWMoonMaxDim)
+                      * (tSurface > 0.0 ? 0.0 : 1.0) * (moonDiscHit ? 0.0 : 1.0)
+                      * pow(clamp(cloudBlock, 0.0, 1.0), kMWCloudSuppressPower);
 #else
         float starPAng = length(fwidth(dir)) * 0.70710678;
-#endif
         float starVis = nightFactorEffSky * extinctionMW * sunGlareSuppress
                       * (1.0 - moonBrightSky * kMWMoonMaxDim)
                       * (tSurface > 0.0 ? 0.0 : 1.0) * (moonDiscHit ? 0.0 : 1.0)
                       * pow(clamp(cloudBlock, 0.0, 1.0), kMWCloudSuppressPower);
+#endif
         if (starVis > 0.0)
             color += envStars(dir.x * enuX + dir.y * enuY + dir.z * enuZ, starPAng) * starVis;
 #endif

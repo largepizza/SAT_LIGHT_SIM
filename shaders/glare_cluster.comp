@@ -58,8 +58,9 @@ void main()
     float tanHalfFov = tan(gpc.fovYRad * 0.5);
     for (uint k = gl_GlobalInvocationID.x; k < n; k += stride) {
         SatVisible sat = satellites[k];
-        // glare.vert's response, threshold and projection.
-        float b = clamp(log2(max(max(sat.flareIntensity, sat.glareFlare), 1.0)) * 0.5, 0.0, 4.0);
+        // glare.vert's response, threshold and projection (respecting bloomGlareKeep in sat.color.a).
+        float bgKeep = unpackUnorm4x8(sat.color).a;
+        float b = glareLogB(max(sat.flareIntensity * bgKeep, sat.glareFlare));
         float s = b - gpc.threshold;
         if (s <= 0.0) continue;
         vec3 cam = (gpc.skyView * vec4(sat.skyDir, 0.0)).xyz;
@@ -78,7 +79,7 @@ void main()
         uint i = gl_LocalInvocationID.x;
         if (i < min(glints.vertexCount, kMaxGlints)) {
             vec4 p = glints.glintPos[i];
-            float s = clamp(log2(max(p.z, 1.0)) * 0.5, 0.0, 4.0) - gpc.threshold;
+            float s = glareLogB(p.z) - gpc.threshold;
             if (s > 0.0)
                 addToGrid(p.xy * gpc.screenSizePx, glareClusterQ(s, 1.0));
         }

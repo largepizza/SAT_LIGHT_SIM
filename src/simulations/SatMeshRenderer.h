@@ -201,6 +201,7 @@ public:
     uint32_t sceneHeight() const { return sceneH; }
     VkImageView sceneColorView() const { return sceneColorViewH; }
     VkImageView sceneDistView() const { return sceneDistViewH; }
+    VkBuffer instanceBuffer() const { return instanceBuf; }
     // `insts[i]` is drawn with the mesh of `types[i]` and probe set `probeSets[i]` (at most
     // kMaxInstances - 2 of them).
     void recordScene(VkCommandBuffer cmd, const GpuMeshFrame &frame, const std::vector<GpuMeshInstance> &insts,

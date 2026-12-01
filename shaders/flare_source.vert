@@ -75,11 +75,16 @@ void main() {
     } else {
         SatVisible sat = satellites[gl_VertexIndex];
         skyDir    = sat.skyDir;
+        vec4 colA = unpackUnorm4x8(sat.color);
+        // sat.color.a = bloomGlareKeep (sat_flare.comp, 2026-11-30): 1.0 for unresolved points/stars/cities,
+        // fades to 0 for grey resolved sprites whose surface brightness is below white so they don't ignite
+        // giant white bloom balls beside dim 3D meshes.
+        float rawI = sat.flareIntensity * colA.a;
         // The S3 soft ceiling (2026-10-22, moved here from sat_flare.comp): a satellite's bloom never outshines the
         // Sun's virtual point; its point and glare (other passes) keep the true value.
         float ceil = uintBitsToFloat(pc.satCeilingBits);
-        intensity = ceil > 0.0 ? ceil * sat.flareIntensity / (sat.flareIntensity + ceil) : sat.flareIntensity;
-        baseColor = unpackUnorm4x8(sat.color).rgb;
+        intensity = ceil > 0.0 ? ceil * rawI / (rawI + ceil) : rawI;
+        baseColor = colA.rgb;
         angSize   = sat.angularSize;
         rangeM    = sat.rangeM > 0.0 ? sat.rangeM : 5.0e29;
     }

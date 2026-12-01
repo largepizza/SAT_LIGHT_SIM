@@ -47,11 +47,23 @@ float glareNearScale(float rangeM)
     return mix(1.0, gpc.nearGain, t * t * (3.0 - 2.0 * t));
 }
 
+// Unified high-dynamic-range glare response (2026-11-30): exact 0.5 * log2(flare) up to b = 6.0 (mag ~-6.7,
+// leaving ground-view satellites and distant flares untouched), then a smooth asymptotic shoulder up to 12.0
+// so close-up solar panels (mag -20) and Reflect mirrors in-beam (mag -26) match Sun-class glare intensity.
+float glareLogB(float flare)
+{
+    float raw = log2(max(flare, 1.0)) * 0.5;
+    if (raw <= 6.0) return raw;
+    return 6.0 + 6.0 * (1.0 - exp(-(raw - 6.0) / 6.0));
+}
+
 // d: pixels from the source; radius: the sprite's radius in pixels; spikeW: the share of its spikes it keeps
-// (glareSpikeWeight: < 1 in a cluster). Returns the corona's weight (x) and the core's (y), both already
-// windowed. A crowded source's spikes give way to a slightly stronger halo and shorter rays: a cluster
-// of lights reads as one soft glow, not a sea urchin of overlapping stars.
-vec2 glareProfile(vec2 d, float radius, float spikeW)
+// (glareSpikeWeight: < 1 in a cluster); srcRadiusPx: the bright region's screen radius (0 for point sources).
+// Returns the corona's weight (x) and the core's (y), both already windowed.
+// For extended bright faces (srcRadiusPx > 3 px), the artificial pinpoint core fades out (the mesh's own blazing
+// surface IS the core), the halo widens to wrap the bright face, and spikes soften at the center so the flare
+// reads as an optical lens extension of the sunlit face rather than a detached spotlight.
+vec2 glareProfile(vec2 d, float radius, float spikeW, float srcRadiusPx)
 {
     float r = length(d);
     float x = r / max(radius, 1.0);
@@ -59,13 +71,21 @@ vec2 glareProfile(vec2 d, float radius, float spikeW)
     float win = 1.0 - x * x;
     win *= win;
 
-    float core = exp(-r * r / (2.0 * 1.5 * 1.5));
-    float halo = exp(-r / (0.05 * radius + 1.5));
+    float ext = smoothstep(3.0, 16.0, srcRadiusPx);
+    float coreSig = mix(1.5, max(2.0, 0.30 * srcRadiusPx), ext);
+    float core = exp(-r * r / (2.0 * coreSig * coreSig)) * (1.0 - 0.85 * ext);
+
+    float haloBase = 0.05 * radius + 1.5;
+    float haloSig  = mix(haloBase, max(haloBase, 0.50 * srcRadiusPx), ext);
+    float rHalo    = max(r - 0.25 * srcRadiusPx * ext, 0.0);
+    float halo     = exp(-rHalo / haloSig);
 
     const float TWO_PI = 6.2831853;
     float n = max(floor(gpc.spikes + 0.5), 1.0);
     float t = (atan(d.y, d.x) + 3.14159265) / TWO_PI * n; // [0, n): spike cells around the circle
     float k0 = floor(t);
+    float spikeWidth = mix(0.75, 0.75 + 0.055 * min(srcRadiusPx, 120.0), ext);
+    float inv2W2 = 0.5 / (spikeWidth * spikeWidth);
     float spikes = 0.0;
     for (int j = -1; j <= 1; ++j) {
         float k = k0 + float(j);
@@ -76,9 +96,16 @@ vec2 glareProfile(vec2 d, float radius, float spikeW)
         float len = (0.45 + 0.55 * glareHash(kk * 3.71 + 2.0)) * mix(0.55, 1.0, spikeW); // of the radius
         float bright = 0.35 + 0.65 * glareHash(kk * 5.19 + 3.0);
         float along = max(1.0 - x / len, 0.0);
-        spikes += bright * exp(-p * p / (2.0 * 0.75 * 0.75)) * pow(along, gpc.falloff);
+        spikes += bright * exp(-p * p * inv2W2) * pow(along, gpc.falloff);
     }
-    return vec2(((0.25 + 0.15 * (1.0 - spikeW)) * halo + 0.6 * spikeW * spikes) * win, core * win);
+    // Extended bright faces keep slightly softer inner spike pinch so spikes radiate cleanly from the face.
+    float innerSoft = mix(1.0, smoothstep(0.0, max(0.45 * srcRadiusPx, 1.0), r) * 0.65 + 0.35, ext);
+    return vec2(((0.25 + 0.15 * (1.0 - spikeW)) * halo + 0.6 * spikeW * spikes * innerSoft) * win, core * win);
+}
+
+vec2 glareProfile(vec2 d, float radius, float spikeW)
+{
+    return glareProfile(d, radius, spikeW, 0.0);
 }
 
 // ── Glare clusters (2026-10-20, issue 20261019_222938 "Glares") ──────────────────────────────────────────
