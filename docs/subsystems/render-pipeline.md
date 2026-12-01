@@ -554,6 +554,22 @@ loop is one-point by design (`obsR < R_ATMOS` gates the nodes) and the limb's lo
 day sky was not measured at it. A two-node integral for SKY_LITE (both species density-weighted at the Rayleigh
 nodes): -0.04..-0.07 ms only. `harness_runs/c10_sky_cost` (the worktree's), `qa/waves/20261122/evidence/c10/`.
 
+**Planetarium on the 2015 MacBook: 5-6 view samples (2026-11-27, v1.2.1).** On the R9 M370X over MoltenVK (1600x900,
+GPU timers off: they split Metal encoders and add 5-15 ms there, so wall time from `hitches`, 3 reps interleaved in
+one app; scripts `benchmarks/skylite_ab/`) Planetarium's frame is ~60 ms and the atmosphere loop over half of it
+(knockout 2: 60.4 -> 28.2 ms). Where it goes, SKY_LITE variants by `shaders reload sky_lite=` (night / sunset / day
+from the ground, medians): `atmStepAttn` off -10 / -7 / -2 ms, the multiple scattering's `cv2SkyPsiAt` off
+-4 / -3 / -4 ms, both -15 / -12 / -7 ms, ozone ~0. Neither is taken: without the integral the sunset sky goes paler
+with a ring arc high up (6-11 levels mean over the frame, the redness this section fixed), without the multiple
+scattering the whole sky is 16-20 levels darker and duller by day. **The maximum is: 10 -> 6.** Ground: 60.6 -> 51.8 ms
+at night (16.5 -> 19.3 FPS), the zenith at sunset within 4 levels (no pixel past 8), west at 10 deg ~1 level mean.
+From 400 km the limb's chords: 48 -> 44.5 ms by day, 49.4 -> 45.9 at the twilight limb (2.4 levels mean, 4.6% of
+pixels past 8, a broad shift in the haze, no rings), the day limb's blue line a touch fainter (0.38% past 8).
+4-6 saves ~1 ms more and is the minimum the user raised to 5 for the zenith rings: kept at 5. This is the "lower
+maximum" measured and not taken above, on a machine where it is 15% of the frame rather than 0.15 ms.
+To boot an A/B there: the app seeds Potato on that GPU, which defers the full sky pipelines, and `shaders reload
+sky_lite=` then fails; `preset Low; wait 120` first builds them.
+
 **The CPU side of the tiers (2026-10-06).** Knockout 32768 (both tiers set it) switches off ALL of clouds v2
 host-side: `recordCloudsV2` records only the weather evolution (the flat decks read the cube) — no march,
 resolve, far layer (`cloudFarBlend()` is 0), lightning pass or tiles, and none of their barriers (each restarts

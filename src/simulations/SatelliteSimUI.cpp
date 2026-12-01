@@ -9520,9 +9520,13 @@ void SatelliteSim::applyGraphicsPreset(GraphicsPreset p)
         // each change of it was a ring round the zenith: with SKY_LITE's step integral (sat_sky.frag atmStepAttn, the
         // same day) the largest ring at twilight is under half of what it was at 5, not yet at 4
         // (render-pipeline.md "Planetarium's twilight"). Rays below ~30 deg of elevation are at the max either way.
+        // 2026-11-27 (v1.2.1, the 2015 MacBook's R9 M370X over MoltenVK): viewSamplesMax 10 -> 6. The march is over half
+        // of this tier's frame there (knockout: 60.4 -> 28.2 ms), and the low sky's 10 steps the most of it: 60.6 ->
+        // 51.8 ms at night (16.5 -> 19.3 FPS), 3 reps interleaved in one app. The look moves under 4 levels near the
+        // zenith at sunset and ~1 level mean looking west (render-pipeline.md "Planetarium on the 2015 MacBook").
         v = {kBitTerrain | kBitOceanRefl | kBitAirglowRed | kBitAurora | kBitBeams | kBitCloudShadow |
                  kBitBeamBlock | kBitFog | kBitLiteSky | kBitCloudMarch | kBitCirrusMarch,
-             1.0f, 0.0f, 160.0f, 3.0f, 0.025f, 5.0f, 10.0f, 2.0f, 3.0f, 5.0f, 3.0f, 50000.0f, 100000.0f, 5000.0f, 10000.0f};
+             1.0f, 0.0f, 160.0f, 3.0f, 0.025f, 5.0f, 6.0f, 2.0f, 3.0f, 5.0f, 3.0f, 50000.0f, 100000.0f, 5000.0f, 10000.0f};
         break;
     case GraphicsPreset::Low:
         // Terrain stays on (a bare sea-level sphere with no relief reads as more "wrong" than

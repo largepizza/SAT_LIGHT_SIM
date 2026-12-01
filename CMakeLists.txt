@@ -33,6 +33,9 @@ endif()
 # Single source of truth for the version — edit VERSION to cut a release.
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" APP_VERSION)
 string(STRIP "${APP_VERSION}" APP_VERSION)           # remove trailing newline
+# Re-configure when VERSION changes: without this a bump left version.h and the exe name at the old version
+# until someone re-ran cmake by hand (the bottom bar and loading screen kept saying 1.2.0 after the 1.2.1 bump).
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION")
 string(REPLACE "." "_" VERSION_UNDERSCORED "${APP_VERSION}")
 set(EXE_BASENAME "SAT_LIGHT_SIM_V_${VERSION_UNDERSCORED}")  # e.g. SAT_LIGHT_SIM_V_1_0_0
 

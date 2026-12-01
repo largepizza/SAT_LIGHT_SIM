@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## v1.2.2 — 2026-12-01
+
+A patch with a faster renderer on every preset and about half the video memory, mirrors that reflect the real sky,
+roster sets with demonstrator satellites and orbit lines, and fixes to Starmind and sun-synchronous orbits. It also
+carries v1.2.1's macOS fix and faster Planetarium, which shipped from a separate branch.
 
 ### Added
 
@@ -10,75 +14,17 @@
   precomputed history in the real sky and is computed live in the other sets, so exploding a demonstrator works.
 - **Demonstrator satellites.** Six bare shapes that each show one part of the lighting model: a flat mirror with a
   dark back, the same mirror held at 45 degrees so its reflection lands straight below, a white plate edge-on to the
-  Sun that only the Earth lights, a satellite with two mirrors whose reflections land at two places on the ground, a matte sphere and a
-  polished sphere. The demonstrator set also flies two sun-synchronous bands of matte spheres, one at the dusk node
-  and one at the dawn node.
+  Sun that only the Earth lights, a satellite with two mirrors whose reflections land at two places on the ground, a
+  matte sphere and a polished sphere. The demonstrator set also flies two sun-synchronous bands of matte spheres, one
+  at the dusk node and one at the dawn node.
 - **Orbit lines.** Each constellation has an Orbit toggle that draws a line along every one of its orbital planes,
   and the Lines row adds the terminator and the equator. A sun-synchronous entry with its lines on shows how many
   degrees its plane is off the terminator right now.
-
-### Performance
-
-- **Faster terrain depth near the ground.** Below 30 km, a rasterized terrain mesh now gives the terrain march its
-  starting point, instead of a separate quarter-resolution march. On the Low preset that saves about 0.5 ms a frame
-  over the Alps and 0.2-0.3 ms over cities and open sky, with the same image. `clouds.terrain_raster` 0 goes back to
-  the old path.
-
-### Fixes
-
-- **Clouds from low orbit match what mirrors show.** From orbit a mirror showed sharper clouds than the view itself:
-  mirrors draw the detailed full-resolution far cloud layer, while the view drew the softer volumetric clouds until
-  600 km. The far layer now fades in from 200 km and is complete at 600 km, so the view looks like the reflection.
-  Thunderstorm towers and anvils stay volumetric at every height. At 1500 km a frame is about 7 ms faster than before.
-  The far cloud layer is now lit the same way as the volumetric clouds (the same sunlight and sky, droplet scattering and
-  sunset colours), so climbing from the ground to orbit blends from one to the other without a visible change, cirrus
-  included. Its seven Settings sliders now have a visible effect, and their defaults were fitted to the volumetric
-  clouds.
-  The far layer no longer draws over satellite models either (from close up it put a dark band across a mirror).
-- **Starmind clusters stay evenly spaced.** Each Starmind cluster sits a little above or below its shell, and that
-  offset used to change its orbital period too. Over the years before 2036 the clusters drifted out of their slots,
-  so a plane's clusters bunched up at random, some within a few hundred metres of each other. Clusters now keep
-  their shell's period, as station-kept satellites do, and the even spacing holds at every date. The random scatter
-  in their positions along the orbit is also smaller, at 5% of the gap instead of 25%.
-- **Sun-synchronous orbits follow the mean Sun.** Their local time used to be off by up to 16 minutes, depending on
-  the date you started the sim. They now keep a fixed mean local time, as real sun-synchronous orbits do.
-- **Starmind AI1 updated to SpaceX's revised figures.** The wingspan is now 75 m instead of 70 m, the radiators are
-  30 m tall instead of 20 m, and the mass is 3 t instead of 2.5 t. Eight still fit in a Starship.
-
-- **Real raymarched atmosphere, clouds, stars, Reflect beams, rocket plumes, procedural city lights, and Milky Way parity on sharp satellite mirrors and Planetarium.**
-  Sharp mirror reflections (such as Reflect Orbital) now include full ozone absorption, atmospheric multiple scattering,
-  twilight sky lighting, a masked half-res bounced-ray Cloud v2 reflection pass (`cloud_refl.comp`) with smooth
-  orbital multi-layer clouds, Reflect-Orbital beam ground spots, beam-lit clouds, and volumetric beam shafts, rocket
-  plumes and Mie-scattered twilight jellyfish bells (plus flames, engine lights, and wildfire smoke), crisp adapted
-  reflected stars, procedural city lights matching the main view (eliminating blocky 5-km yellow night-map patches),
-  and the app's processed Milky Way look with reflected-Sun glare suppression. Planetarium (`SKY_LITE`) now also uses
-  Low-tier procedural nighttime city lights from orbit down to street level instead of falling back to the raw night
-  map or tiled detail texture (205 KB / 225 KB SPIR-V budget).
-- **Seamless 3D model glare, crisp mirror reflections, and sprite-to-model continuity.** Replaced the 5×5
-  peak-hunting model glare with a unified bright-region glare pass for both the main view and the Info Window 3D
-  viewer: sunlit solar panels (such as Starmind AI1) and Reflect Orbital mirrors now carry centered, extended optical
-  lens flares without edge/vertex-hugging starbursts or close-range self-occlusion, smoothly tunable via the Model
-  glare slider (`photometry.model_glare`). Reflect mirrors render an exact limb-darkened solar disc instead of a broad
-  GGX wash so reflected stars and the Earth limb stay crisp. Resolved grey/Earth-lit satellites no longer ignite white
-  bloom balls beside 3D models or abruptly brighten when zooming out.
-- **Satellites in twilight now look like stars of the same brightness.** A Starmind formation of combined magnitude
-  3.9 drew much brighter than the magnitude-3.7 star Fulu beside it after sunset. Satellites now fade against the
-  twilight, moonlit and city sky exactly as the stars do: the twilight dimming and the naked-eye limit in each
-  direction. Close formations count as one point of their combined light, and a crescent Moon dims satellites by its
-  actual light instead of its lit fraction (a 22% Moon took 1.6 magnitudes off satellites and almost none off stars).
-  Expect noticeably fewer faint satellites in early twilight; daytime flares and dark-sky nights are unchanged.
-
-- **Reflect beams no longer show bands.** The light shafts of the Reflect beams were crossed by soft bands at
-  fixed distances from the eye that slid along as you moved, most visible looking down on a beam from high up.
-  The shafts now build up smoothly toward the ground. No change in frame time.
-
-### New
-
 - **Starmind brightness mitigation (speculative).** Settings > Constellations > Orbital data centers has a new
-  switch. SpaceX has announced no brightness mitigation for Starmind, so this applies Starlink's published measures:
-  a black bus with mirror film underneath and dark array backs. The 30-degree shells also keep their arrays within
-  22 degrees of flat, as Starlink does. The sun-synchronous satellites keep their arrays facing the Sun, because
-  holding them flat in a dawn-dusk orbit would cost most of their power.
+  switch, off by default. SpaceX has announced no brightness mitigation for Starmind, so this applies Starlink's
+  published measures: a black bus with mirror film underneath and dark array backs. The 30-degree shells also keep
+  their arrays within 22 degrees of flat, as Starlink does. The sun-synchronous satellites keep their arrays facing
+  the Sun, because holding them flat in a dawn-dusk orbit would cost most of their power.
 
   Predicted brightness in twilight and at night, satellites at least 20 degrees up:
 
@@ -90,6 +36,89 @@
   The sun-synchronous satellites are still bright in about a quarter of sightings, at magnitude 1.5 to 3.5. Those
   are the times their huge Sun-facing arrays face the observer. Only turning the arrays away from the Sun for much
   of the orbit would prevent it.
+
+### Performance
+
+- **A faster renderer on every preset.** Much of the rendering backend was rebuilt, and the image is the same or
+  nearly so. Frame times at 1600x900 on an RTX 3070 Ti:
+
+  | View | v1.2.0 | v1.2.2 |
+  |---|---|---|
+  | Low, over the Alps by day | 13.5 ms | 5.1 ms |
+  | Low, a city at night | 9.8 ms | 5.8 ms |
+  | Low, a storm over the ocean | 12.2 ms | 5.6 ms |
+  | Low, from orbit (420 km) | 9.8 ms | 6.0 ms |
+  | Medium, over the Alps by day | 12.3 ms | 7.5 ms |
+  | High, over the Alps by day | 18.1 ms | 11.1 ms |
+
+  The sky is now drawn in separate passes for open sky, sea, land and mixed areas, so each runs only the code it
+  needs, and the shaders are about a quarter smaller. Below 30 km a rasterized terrain mesh gives the terrain its
+  starting point (Medium and High take the surface straight from it; Ultra still marches it in full), and the air in
+  front of the scene comes from a smaller, hardware-filtered table.
+- **The Low preset was rebalanced.** It keeps every effect on (volumetric clouds, detailed terrain and shadows, waves,
+  aurora, beams, fog, god rays) with fewer cloud steps, and fades terrain out at 400 km and clouds at 160 km (was
+  600 km and 200 km).
+- **About half the video memory, and faster loading.** The Earth, city and planet textures ship block-compressed,
+  GPU memory is sub-allocated, and large buffers are only created when a feature that needs them is on. At start-up
+  the app takes about 1.3 GB of video memory on Low and 1.4 GB on High, down from about 2.3-2.9 GB. Textures load in
+  about half the time, and baked satellite models are cached on disk between launches.
+
+### Fixes
+
+- **Clouds from low orbit match what mirrors show.** From orbit a mirror showed sharper clouds than the view itself:
+  mirrors draw the detailed full-resolution far cloud layer, while the view drew the softer volumetric clouds until
+  600 km. The far layer now fades in from 200 km and is complete at 600 km, so the view looks like the reflection.
+  Thunderstorm towers and anvils stay volumetric at every height. At 1500 km a frame is about 7 ms faster than before.
+  The far cloud layer is now lit the same way as the volumetric clouds (the same sunlight and sky, droplet scattering
+  and sunset colours), so climbing from the ground to orbit blends from one to the other without a visible change,
+  cirrus included. Its seven Settings sliders now have a visible effect, and their defaults were fitted to the
+  volumetric clouds. The far layer no longer draws over satellite models either (from close up it put a dark band
+  across a mirror).
+- **Mirrors reflect the real sky.** Sharp mirrors such as Reflect Orbital's now reflect the same sky the view draws:
+  the full atmosphere with its twilight colours, the volumetric clouds, the beams with their ground spots, lit clouds
+  and light shafts, rocket plumes and wildfire smoke, sharp stars, the Milky Way as the view shows it, and city lights
+  down to the street instead of blocky yellow patches from the night map. Planetarium now draws those detailed city
+  lights too, from orbit down to street level.
+- **Glare on 3D models.** Sunlit solar arrays (such as Starmind AI1's) and Reflect Orbital mirrors now carry one lens
+  flare centred on their bright part, without starbursts along the edges and without the model hiding its own glare
+  up close. The Model glare slider (`photometry.model_glare`) sets its strength. A mirror reflects a sharp solar disc
+  instead of a broad wash, so the stars and the Earth's limb stay crisp in it. Grey and Earth-lit satellites no longer
+  grow white bloom balls beside the model or brighten suddenly when you zoom out.
+- **Satellites in twilight now look like stars of the same brightness.** A Starmind formation of combined magnitude
+  3.9 drew much brighter than the magnitude-3.7 star Fulu beside it after sunset. Satellites now fade against the
+  twilight, moonlit and city sky exactly as the stars do: the twilight dimming and the naked-eye limit in each
+  direction. Close formations count as one point of their combined light, and a crescent Moon dims satellites by its
+  actual light instead of its lit fraction (a 22% Moon took 1.6 magnitudes off satellites and almost none off stars).
+  Expect noticeably fewer faint satellites in early twilight; daytime flares and dark-sky nights are unchanged.
+- **Starmind clusters stay evenly spaced.** Each Starmind cluster sits a little above or below its shell, and that
+  offset used to change its orbital period too. Over the years before 2036 the clusters drifted out of their slots,
+  so a plane's clusters bunched up at random, some within a few hundred metres of each other. Clusters now keep
+  their shell's period, as station-kept satellites do, and the even spacing holds at every date. The random scatter
+  in their positions along the orbit is also smaller, at 5% of the gap instead of 25%.
+- **Sun-synchronous orbits follow the mean Sun.** Their local time used to be off by up to 16 minutes, depending on
+  the date you started the sim. They now keep a fixed mean local time, as real sun-synchronous orbits do.
+- **Starmind AI1 updated to SpaceX's revised figures.** The wingspan is now 75 m instead of 70 m, the radiators are
+  30 m tall instead of 20 m, and the mass is 3 t instead of 2.5 t. Eight still fit in a Starship.
+- **Reflect beams no longer show bands.** The light shafts of the Reflect beams were crossed by soft bands at
+  fixed distances from the eye that slid along as you moved, most visible looking down on a beam from high up.
+  The shafts now build up smoothly toward the ground. No change in frame time.
+
+## v1.2.1 — 2026-11-28
+
+A hotfix for macOS: v1.2.0 could not start on some Macs. Planetarium is also faster on weak GPUs.
+
+### Fixes
+
+- **macOS: v1.2.0 could stop at the loading screen** (seen on a 2015 MacBook Pro's AMD GPU: "clouds v2: failed to create pipeline
+  shaders/cloud_v2_resolve.comp.spv"). The cloud resolve pass asked for 35 KB of workgroup memory, more than
+  Metal's 32 KB, so it failed to compile under MoltenVK, in every quality preset including Potato. It now uses
+  28 KB and produces the same image.
+
+### Performance
+
+- **Planetarium is up to ~17% faster on weak GPUs.** Its sky takes at most 6 steps through the atmosphere instead of 10
+  (the lowest part of the sky and the Earth's limb from orbit took the most). On a 2015 MacBook Pro: 16.5 → 19.3 FPS
+  on the ground at night. The sky looks the same to within a few levels; the near-zenith banding fix stays.
 
 ## v1.2.0 — 2026-11-26
 
