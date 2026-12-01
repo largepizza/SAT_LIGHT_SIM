@@ -4389,7 +4389,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         {
             const uint32_t hdr[8] = {0u, 0u, 1u, 0u, 0u, 0u, 0u, 0u}; // count 0; draw 0 vertices, 1 instance
             vkCmdUpdateBuffer(cmd, glintBuf, 0, sizeof(hdr), hdr);
-            vkCmdFillBuffer(cmd, meshGlareAccumBuf, 0, sizeof(uint32_t) * 8 * kMaxMeshGlareSlots, 0u);
+            vkCmdFillBuffer(cmd, meshGlareAccumBuf, 0, sizeof(uint32_t) * 12 * kMaxMeshGlareSlots, 0u);
             VkBufferMemoryBarrier gb[2] = {};
             gb[0].sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
             gb[0].srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
@@ -6153,14 +6153,21 @@ void SatelliteSim::recordMeshScene(VkCommandBuffer cmd, VulkanContext &ctx, floa
                                         spriteGone / fade)
                               : 0.0f;
         // Per-instance bright-region glare (2026-11-30, glare_find.comp -> glare_finalize.comp):
-        //   inst.glareNorm  = pixSolidAngle * range^2 / (pi * r.intensity * fade): L_phot * this integrates to ~1.0
-        //   inst.glarePoint = flareU (full unresolved displayed effectFlare)
+        // Pixel-direct physical flux factor independent of satellite-centre r.intensity (issue_20261130_203735:
+        // under close-range parallax the centre can be off-beam while a quadrant reflects the full Sun disc).
+        //   inst.glareNorm  = kFluxToFlare * brightnessScale * flareRatio * pixSolidAngle / (pi * fade)
+        //   inst.glarePoint = multiplier (1.0 normally, kept for colliding projectiles)
         //   inst.rot[0].w   = wMesh (sprite -> mesh glare handoff weight, 0 -> 1 over px 5 -> 10 px)
         //   inst.rot[1].w   = px (screen diameter, for ramping Model glare gain cleanly past the handoff)
-        inst.glareNorm = (r.intensity > 0.0 && fade > 0.0f)
-                             ? (float)(pixSolidAngle * range * range / (glm::pi<double>() * r.intensity * (double)fade))
+        const double rawPhysFlare = r.flareUnits * (double)brightnessScale;
+        const double flareRatio = rawPhysFlare > 1e-12
+                                      ? glm::clamp(flareU / rawPhysFlare, 0.0, 1.0e6)
+                                      : std::pow(10.0, 0.4 * gainMagU);
+        inst.glareNorm = fade > 0.0f
+                             ? (float)(satphot::kFluxToFlare * (double)brightnessScale * flareRatio *
+                                       pixSolidAngle / (glm::pi<double>() * (double)fade))
                              : 0.0f;
-        inst.glarePoint = (float)flareU;
+        inst.glarePoint = 1.0f;
         {
             // A colliding projectile's stand-in (kesslerCollisionJobs): its glints glare at the RESOLVED brightness. It
             // flies past the eye at km/s in a few frames, and normalised on the unresolved point (mag ~-10 at 1 km) its
@@ -16061,7 +16068,7 @@ void SatelliteSim::createFlarePipelines(VulkanContext &ctx)
                          VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, glintBuf, glintMem);
         ctx.slotted(&glintReadBuf, &glintReadMem, &glintReadMapped, sizeof(GpuGlintList),
                     VK_BUFFER_USAGE_TRANSFER_DST_BIT, VulkanContext::kHostReadProps, "glintRead");
-        ctx.createBuffer(sizeof(uint32_t) * 8 * kMaxMeshGlareSlots,
+        ctx.createBuffer(sizeof(uint32_t) * 12 * kMaxMeshGlareSlots,
                          VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                          VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, meshGlareAccumBuf, meshGlareAccumMem);
         VkDescriptorSetLayoutBinding fb[4] = {

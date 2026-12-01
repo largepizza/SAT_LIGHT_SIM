@@ -1,10 +1,8 @@
 #version 450
 layout(local_size_x = 64) in;
 // ── glare_finalize.comp — convert per-instance MeshGlareAccum slots into GpuGlintList (2026-11-30) ─
-// Runs right after glare_find.comp (8 workgroups covering slots 0..511). Each active instance emits
-// ONE centered, flux-conserving glare entry with exact bright-region centroid, full integrated flare
-// flux (no 5x5 box cutoff), measured bright-region screen radius r_bright_px, per-instance rangeM, and
-// smooth handoff weight + Model glare gain packed into glintColor.a.
+// Decodes the 64-bit physical radiance sum (sumLLo/sumLHi) and overflow-proof bounded centroid (sumW/WX/WY)
+// written by glare_find.comp into exact, parallax-immune GpuGlintList entries.
 
 #define GLINT_LIST_BINDING 1
 #include "glint_list.glsl"
@@ -20,16 +18,18 @@ struct MeshInstanceGlare {
     uint  firstMaterial, firstOccluder, occluderCount;
     float bloomScale;
     uint  firstComponent, probeSlot;
-    float glareNorm;
-    float glarePoint; // unresolved displayed effectFlare (flareU)
+    float glareNorm;   // kFluxToFlare * brightnessScale * flareRatio * pixSolidAngle / (pi * fade)
+    float glarePoint;  // scale multiplier (1.0 normally)
     vec4  earthSh[5];
 };
 layout(set = 0, binding = 3, std430) readonly buffer MeshInstances { MeshInstanceGlare instances[]; };
 
 const uint  kMaxGlareSlots = 512u;
-const float kAccumScale    = 4194304.0;
+const float kFluxScale     = 16.0;
 
 struct MeshGlareSlot {
+    uint sumLLo;
+    uint sumLHi;
     uint sumW;
     uint sumWX;
     uint sumWY;
@@ -38,6 +38,8 @@ struct MeshGlareSlot {
     uint sumB;
     uint areaPx;
     uint maxLumBits;
+    uint pad0;
+    uint pad1;
 };
 layout(set = 0, binding = 2, std430) readonly buffer MeshGlareAccum {
     MeshGlareSlot slots[kMaxGlareSlots];
@@ -63,21 +65,18 @@ void main()
     if (slot < 2u || slot >= kMaxGlareSlots) return;
 
     MeshGlareSlot acc = slots[slot];
-    if (acc.sumW == 0u) return;
+    if (acc.sumW == 0u || (acc.sumLLo == 0u && acc.sumLHi == 0u)) return;
 
     MeshInstanceGlare inst = instances[slot];
     float wMesh = inst.rot[0].w;
     float px    = inst.rot[1].w;
-    if (wMesh <= 0.0 || inst.glarePoint <= 0.0) return;
+    if (wMesh <= 0.0 || inst.glareNorm <= 0.0 || inst.glarePoint <= 0.0) return;
 
-    float shareSum = float(acc.sumW) / kAccumScale;
-    float flare    = shareSum * inst.glarePoint;
-    float b        = glareLogB(flare);
+    float sumL  = (float(acc.sumLHi) * 4294967296.0 + float(acc.sumLLo)) / kFluxScale;
+    float flare = sumL * inst.glareNorm * inst.glarePoint;
+    float b     = glareLogB(flare);
     if (b <= pc.glareThreshold) return;
 
-    // Tunable Model glare gain ramps smoothly in as the model resolves (px 8 -> 24 px), keeping exact
-    // 1:1 sprite-to-mesh continuity at the handoff (5 -> 10 px) and letting the user boost or mute
-    // resolved StarMind A1 solar glares and Reflect Orbital mirrors together.
     float gainK = mix(1.0, max(pc.modelGlareGain, 0.0), smoothstep(8.0, 24.0, px));
     float gainScale = clamp(wMesh * gainK, 0.0, 15.95);
     if (gainScale <= 1e-4) return;
@@ -87,7 +86,6 @@ void main()
     float cm = max(max(col.r, col.g), max(col.b, 1e-6));
     col /= cm;
 
-    // Bright-region screen radius in full-res pixels (capped at 4095 for packing with gainScale).
     float srcRadPx = sqrt(float(acc.areaPx) / 3.14159265);
     float packedA  = floor(clamp(srcRadPx, 0.0, 4095.0) + 0.5) + clamp(gainScale / 16.0, 1e-4, 0.999);
     float rangeM   = length(inst.origin.xyz);
