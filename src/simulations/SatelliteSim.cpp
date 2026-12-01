@@ -3124,7 +3124,9 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             cp.mwStar0 = glm::vec4(zFrom, zFull, std::clamp(mwStarFill, 0.05f, 1.0f), std::clamp(mwStarSize, 0.3f, 4.0f));
             cp.mwStar1 = glm::vec4(fLo, std::max(mwStarFaintHi, fLo + 1e-4f), std::clamp(mwStarLumExp, 0.0f, 0.9f),
                                    std::clamp(mwStarCellPx, 1.0f, 32.0f));
-            cp.mwStar2 = glm::vec4(std::clamp(mwStarNebula, 0.0f, 1.0f), 0.0f, 0.0f, 0.0f);
+            // mwStar2.y carries satAdaptMag (magnitudes lost to a blazing resolved satellite/mirror or sunlit Earth
+            // filling the frame) so the Milky Way (main view and SKY_REFL) adapts alongside stars and satellites.
+            cp.mwStar2 = glm::vec4(std::clamp(mwStarNebula, 0.0f, 1.0f), satAdaptMag, 0.0f, 0.0f);
         }
         // Zodiacal light (see GpuCloudParams / cloud_params.glsl). eclipticPoleENU is
         // recomputed each frame in updatePositions(), alongside the Milky Way basis.
@@ -6602,8 +6604,12 @@ void SatelliteSim::recordDeferredReflections(VkCommandBuffer cmd, VulkanContext 
         {
             if (crpc.rectW <= 0 || crpc.rectH <= 0)
                 continue;
+            // Half-resolution 2x2 masked quad dispatch (cloud_refl.comp writes only matching mirror pixels
+            // inside each 2x2 quad, matching cloud_v2_march.comp's half-res cloud budget with crisp mirror edges).
+            const uint32_t qw = (uint32_t)(crpc.rectW + 1) / 2;
+            const uint32_t qh = (uint32_t)(crpc.rectH + 1) / 2;
             vkCmdPushConstants(cmd, cloudReflPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(CloudReflPC), &crpc);
-            vkCmdDispatch(cmd, (uint32_t)(crpc.rectW + 15) / 16, (uint32_t)(crpc.rectH + 15) / 16, 1);
+            vkCmdDispatch(cmd, (qw + 15) / 16, (qh + 15) / 16, 1);
         }
         VkMemoryBarrier post{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
         post.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;

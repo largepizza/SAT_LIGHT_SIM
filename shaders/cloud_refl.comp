@@ -59,7 +59,7 @@ layout(set = 0, binding = 14) uniform sampler2DArray cv2SunLutTex;
 #define CV2_CDC_BINDING 23
 #include "cv2_cdc.glsl"
 
-const int   kVolSteps           = 28;
+const int   kVolSteps           = 18;
 const vec3  kMoonColor          = vec3(0.92, 0.95, 1.0);
 const float kCityUpwellStrength = 0.004;
 const float kNightFloor         = 0.002;
@@ -153,16 +153,44 @@ vec3 farLit(vec3 up, float hTop, float R, float tau, float relief, float msB, ve
 
 void main()
 {
-    ivec2 local = ivec2(gl_GlobalInvocationID.xy);
+    // Each invocation covers a 2x2 pixel block inside pc.rect: marches ONCE for the first pixel
+    // matching pc.slotId and writes the packed result ONLY to the pixels in the 2x2 block whose
+    // reflGbuf.w == pc.slotId (keeps mirror silhouettes and booms 100% pixel-sharp at 4x speed).
+    ivec2 local = ivec2(gl_GlobalInvocationID.xy) * 2;
     if (local.x >= pc.rect.z || local.y >= pc.rect.w) return;
-    ivec2 pix = pc.rect.xy + local;
+    ivec2 base = pc.rect.xy + local;
+    ivec2 imgSz = imageSize(reflGbuf);
 
-    uvec4 reflG = imageLoad(reflGbuf, pix);
-    if (reflG.w != pc.slotId) return;
+    uint  qMask = 0u;
+    uvec4 reflG = uvec4(0u);
+    ivec2 pix   = base;
+    for (int dy = 0; dy < 2; ++dy) {
+        if (local.y + dy >= pc.rect.w) continue;
+        for (int dx = 0; dx < 2; ++dx) {
+            if (local.x + dx >= pc.rect.z) continue;
+            ivec2 p = base + ivec2(dx, dy);
+            if (p.x >= imgSz.x || p.y >= imgSz.y) continue;
+            uvec4 g = imageLoad(reflGbuf, p);
+            if (g.w == pc.slotId) {
+                if (qMask == 0u) { reflG = g; pix = p; }
+                qMask |= 1u << (dy * 2 + dx);
+            }
+        }
+    }
+    if (qMask == 0u) return;
+
+    // Helper macro to store the computed reflection only to matching pixels in this 2x2 quad.
+    #define STORE_QUAD(val) do { \
+        uvec4 _v = (val); \
+        if ((qMask & 1u) != 0u) imageStore(outReflCloud, base + ivec2(0, 0), _v); \
+        if ((qMask & 2u) != 0u) imageStore(outReflCloud, base + ivec2(1, 0), _v); \
+        if ((qMask & 4u) != 0u) imageStore(outReflCloud, base + ivec2(0, 1), _v); \
+        if ((qMask & 8u) != 0u) imageStore(outReflCloud, base + ivec2(1, 1), _v); \
+    } while (false)
 
     // Early out with clear transmittance when Clouds v2 is off or coverage is 0.
     if ((cloud.dbgDisableMask & 32768u) != 0u || cv2.look.x <= 0.0) {
-        imageStore(outReflCloud, pix, uvec4(0u, packHalf2x16(vec2(0.0, 1.0)), floatBitsToUint(1e12), pc.slotId));
+        STORE_QUAD(uvec4(0u, packHalf2x16(vec2(0.0, 1.0)), floatBitsToUint(1e12), pc.slotId));
         return;
     }
 
@@ -198,7 +226,7 @@ void main()
     int  nSeg = cv2ShellSegments(satPos, dir, seg0, seg1);
     if (nSeg == 0) {
         // Bounced ray points into space — never enters Earth's cloud shell.
-        imageStore(outReflCloud, pix, uvec4(0u, packHalf2x16(vec2(0.0, 1.0)), floatBitsToUint(1e12), pc.slotId));
+        STORE_QUAD(uvec4(0u, packHalf2x16(vec2(0.0, 1.0)), floatBitsToUint(1e12), pc.slotId));
         return;
     }
 
@@ -213,7 +241,7 @@ void main()
         }
     }
     if (nSeg == 0) {
-        imageStore(outReflCloud, pix, uvec4(0u, packHalf2x16(vec2(0.0, 1.0)), floatBitsToUint(1e12), pc.slotId));
+        STORE_QUAD(uvec4(0u, packHalf2x16(vec2(0.0, 1.0)), floatBitsToUint(1e12), pc.slotId));
         return;
     }
 
@@ -306,25 +334,31 @@ void main()
             float cosK    = moonKey ? cosMoon  : cosSun;
             float muK     = max(dot(up, keyDir), 0.0);
 
-            // Short 3-step light march along keyDir + tail column to cloud top + STV shadow cascade.
+            // Fast 2-step light march on dense hits (analytic column on thin wisps) + tail + STV shadow cascade.
             float od = 0.0;
             if (dot(keyCol, keyCol) > 0.0) {
-                float lBase = clamp(fp * 0.7, 300.0, 1800.0);
-                const float lPos[3] = float[3](0.35, 1.15, 2.75);
-                const float lDs[3]  = float[3](0.55, 1.10, 2.10);
-                float fpL = max(fp, 250.0);
-                [[dont_unroll]] for (int li = 0; li < 3; ++li) {
-                    vec3 qRel = rel + keyDir * (lBase * lPos[li]);
-                    CV2Pos qL = cv2Pos(qRel, eyeH, enuToEcef);
-                    if (qL.h > cv2.shell.y + 1500.0 || qL.h < -200.0) break;
-                    CV2Field fL = cv2Field(qL, -1.0, fpL);
-                    od += fL.sigma * max(1.0 - 0.8 * fL.thin - cv2.mid2.z * max(fL.soft, 0.0), 0.0) * (lBase * lDs[li]);
-                }
-                float hEnd = p.h + muK * (lBase * 3.8);
-                od += f.sigma * max(f.topH - hEnd, 0.0) / max(muK, 0.12) * 0.5;
-                if (!moonKey && cv2.stvH.z > 0.5) {
-                    float tauStv = -log(max(cv2StvT(rel + keyDir * (lBase * 3.8), hEnd), 1e-6));
-                    od = max(od, tauStv);
+                float lBase = clamp(fp * 0.8, 350.0, 2000.0);
+                if (f.sigma > 2e-4) {
+                    const float lPos[2] = float[2](0.45, 1.75);
+                    const float lDs[2]  = float[2](0.85, 1.85);
+                    float fpL = max(fp, 300.0);
+                    [[dont_unroll]] for (int li = 0; li < 2; ++li) {
+                        vec3 qRel = rel + keyDir * (lBase * lPos[li]);
+                        CV2Pos qL = cv2Pos(qRel, eyeH, enuToEcef);
+                        if (qL.h > cv2.shell.y + 1500.0 || qL.h < -200.0) break;
+                        CV2Field fL = cv2Field(qL, -1.0, fpL);
+                        od += fL.sigma * max(1.0 - 0.8 * fL.thin - cv2.mid2.z * max(fL.soft, 0.0), 0.0) * (lBase * lDs[li]);
+                    }
+                    float hEnd = p.h + muK * (lBase * 2.7);
+                    od += f.sigma * max(f.topH - hEnd, 0.0) / max(muK, 0.12) * 0.5;
+                    if (!moonKey && cv2.stvH.z > 0.5) {
+                        float tauStv = -log(max(cv2StvT(rel + keyDir * (lBase * 2.7), hEnd), 1e-6));
+                        od = max(od, tauStv);
+                    }
+                } else {
+                    od = f.sigma * max(f.topH - p.h, 0.0) / max(muK, 0.12);
+                    if (!moonKey && cv2.stvH.z > 0.5)
+                        od = max(od, -log(max(cv2StvT(rel, p.h), 1e-6)));
                 }
             }
             float dzB  = clamp(f.hf * max(f.topH - p.h, 0.0) / max(1.0 - f.hf, 0.05), 0.0, 20000.0);
@@ -472,9 +506,10 @@ void main()
 
     Lout = clamp(Lout, vec3(0.0), vec3(65000.0));
     Tout = clamp(Tout, 0.0, 1.0);
-    imageStore(outReflCloud, pix, uvec4(
+    STORE_QUAD(uvec4(
         packHalf2x16(Lout.rg),
         packHalf2x16(vec2(Lout.b, Tout)),
         floatBitsToUint(meanT),
         pc.slotId));
+    #undef STORE_QUAD
 }

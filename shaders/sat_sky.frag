@@ -837,12 +837,21 @@ int cityLineKind(float ni, float keepE, float keepO, float artN, int salt) {
 // = metres from the district-anchor origin dAnc * 4096. Any lattice whose cell divides 4096 m is exact.
 void cityFrame(vec3 q, vec3 enuX, vec3 enuY, vec3 enuZ, out vec2 p2, out ivec2 dAnc, out int f,
                out vec3 rel, out vec3 aup) {
+    ivec3 anchor = ivec3(cloud.terrainAnchorCell.xyz);
+#ifdef SKY_REFL
+    // SKY_REFL traces from the satellite's ENU origin, which differs from the main observer's
+    // sea-level anchor (cloud.terrainAnchorRel). Compute rel directly from world ECEF so reflected
+    // city lights stay world-locked at any camera-to-satellite distance.
+    vec3  upE  = tdUpECEF(q, enuX, enuY, enuZ);
+    rel  = upE * R_EARTH - vec3(anchor) * kCityDistrictM;
+    aup  = abs(upE);
+#else
     vec3  offS = tdSphereOffset(q);
     rel  = cloud.terrainAnchorRel.xyz + offS.x * enuX + offS.y * enuY + offS.z * enuZ;
     aup  = abs(tdUpECEF(q, enuX, enuY, enuZ));
+#endif
     f    = (aup.x > aup.y && aup.x > aup.z) ? 0 : (aup.y > aup.z ? 1 : 2);
     ivec2 ax   = tdFaceAxes(f);
-    ivec3 anchor = ivec3(cloud.terrainAnchorCell.xyz);
     ivec2 anc2 = ivec2(anchor[ax.x], anchor[ax.y]);
     p2   = vec2(rel[ax.x], rel[ax.y]) + vec2(anc2 & 1) * kCityDistrictM;
     dAnc = anc2 >> 1;
@@ -2204,8 +2213,8 @@ const float kMwMagSpread = 0.85;
 //     measured within ~1.5% in-app), so the light is conserved at every zoom. Not in the faint sky between the
 //     star clouds nor on the magenta emission nebulae (those stay a smooth glow). At the default field of view
 //     the share is 0 and the old single fetch is all.
-// Not in SKY_LITE (cut) or SKY_ENV (probes and mirrors are far coarser than a texel).
-#if !defined(SKY_LITE) && !defined(SKY_ENV)
+// Not in SKY_LITE (cut) or SKY_ENV probes (probes are coarser than a texel; SKY_REFL sharp mirrors keep it for parity).
+#if !defined(SKY_LITE) && (!defined(SKY_ENV) || defined(SKY_REFL))
 // The tunables are settings since 2026-10-28 (issue 20261028_191142, cloud.mwStar0-2, Photometry tab): the share of cells
 // holding a point (0.9), a point's sigma in input pixels (0.9: 0.6 shimmered under the sky TAA's jitter in a pan,
 // frame-to-frame registered 0.41 -> 0.36 mean, p99.9 7.8 -> 4.9 levels), the cell (4 input px), the brightness exponent
@@ -6219,8 +6228,12 @@ void main() {
                     // "the day textures cut off early"; at 40 km over Beijing the cities were invisible).
                     float dFoot  = pixAngle * tSurface / max(abs(dot(dir, shadingN)), 0.2);
                     float dayTex = 1.0 - cityPatStrength * (1.0 - smoothstep(30.0, 120.0, dFoot));
+#ifdef SKY_LITE
+                    // Keep daytime city detail texture in Planetarium, but fade it out at night so
+                    // procedural street lamps/pools sit cleanly on the terrain without tiled seams.
+                    dayColor   = mix(dayColor,   dayDetail,   cityMask * clamp(dayTex, 0.0, 1.0) * twilightFrac);
+#else
                     dayColor   = mix(dayColor,   dayDetail,   cityMask * clamp(dayTex, 0.0, 1.0));
-#ifndef SKY_LITE
                     nightColor = mix(nightColor, nightDetail, cityMask * (1.0 - cityPatStrength));
 #endif
                 }
@@ -6317,41 +6330,61 @@ void main() {
         bool  cityFar    = false;
         float cFoot      = 1e9;
         vec3  cQ         = vec3(0.0);
-        // Not gated on the terrain detail (2026-10-04): Low and Planetarium (SKY_LITE) draw the same city lights
-        // as Medium. Without the pattern their cities were the night map's 5-km blobs; the pattern costs ~1 ms.
-#if !defined(SKY_ENV) && !defined(SKY_LITE)   // env / Planetarium: no procedural city
-        if ((cityLand || cityCoastK) && cloud.cityLightsStrength > 0.0 && cityLum > 1e-5) {
-            float cT = tHit > 0.0 ? tHit : tSeaLvl;
-            cQ    = tHit > 0.0 ? terrainQ : vec3(0.0, 0.0, obsEffH + 2.0) + tSeaLvl * dir;
-            cQ   -= taaDn;   // the pattern (layout, lamp lines, glitter) at the unjittered pixel (uvTaa0)
-            // The slope that stretches the footprint: the shading normal close up, the sphere's from ~100-400 m
-            // a pixel. Far out the shading normal is read at the jittered sample within a DEM texel, and the
-            // footprint (which sizes the ~1-px glitter points) moved by tens of percent per frame: the lights'
-            // edges blinked under the TAA (still views from orbit, user snapshots 33-34, 2026-10-04).
-            float cCosS = abs(dot(dir, normalize(hitPt)));
-            float cCos  = mix(abs(dot(dir, shadingN)), cCosS,
-                              smoothstep(100.0, 400.0, pixAngle * cT / max(cCosS, 0.2)));
-            cFoot = pixAngle * cT / max(cCos, 0.2);
-            cityFar = cFoot >= cloud.cityLod.w;
-            if (cFoot < cloud.cityLod.w) {   // past it both patterns are uniform: orbit sees the maps as before
-                cityL   = cityLayout(cQ, enuX, enuY, enuZ, cityLum, cFoot < cloud.cityLod.y);
-                cityLOk = true;
-                float presence = smoothstep(0.002, 0.03, cityLum) * cloud.cityLightsStrength;
-                // The city's base is the map's BRIGHTNESS, not its hue: its 5-km texels take the sea's blue
-                // along a coast and the fields' green inland, and every roof and street inherited it (user
-                // snapshot 6, a blue Tokyo). Faded with the pattern, so the unresolved hue is unchanged.
-                float cFade = 1.0 - smoothstep(0.5 * cloud.cityLod.w, 0.95 * cloud.cityLod.w, cFoot);
-                float dLum  = dot(dayColor, vec3(0.2126, 0.7152, 0.0722));
-                dayColor = mix(dayColor, dLum * vec3(1.03, 1.0, 0.95), 0.85 * presence * cFade);
-                dayColor *= mix(vec3(1.0), clamp(cityDayAlbedo(cityL, cFoot, 0.85 * cFade), vec3(0.0), vec3(4.0)), presence);
-            }
-            // Review 7: past the layout, the far day pattern (to a ~4-km footprint: from LEO too).
-            if (cFoot > 80.0 && cFoot < 4000.0) {
-                float presence = smoothstep(0.002, 0.03, cityLum) * cloud.cityLightsStrength;
-                float wFar = smoothstep(80.0, 200.0, cFoot) * (1.0 - smoothstep(2000.0, 4000.0, cFoot));
-                float dLum = dot(dayColor, vec3(0.2126, 0.7152, 0.0722));
-                dayColor = mix(dayColor, dLum * vec3(1.03, 1.0, 0.95), 0.6 * presence * wFar);
-                dayColor *= mix(vec3(1.0), cityDayFar(cQ, enuX, enuY, enuZ, cFoot, cityLum, 0.6), presence * wFar);
+        // Low-preset procedural nighttime city lights run in the main view, Planetarium (SKY_LITE),
+        // and sharp mirror reflections (SKY_REFL) — never falling back to blocky 5-km night-map squares.
+        // Only cubemap probes (SKY_ENV without SKY_REFL) skip them; SKY_LITE / SKY_REFL run night-only
+        // (skipping daytime cityDayAlbedo / cityDayFar to keep SKY_LITE well inside its SPIR-V budget).
+#if !defined(SKY_ENV) || defined(SKY_REFL)
+        {
+#ifdef SKY_LITE
+            bool cityRun = (twilightFrac < 1.0) && cityLand && cloud.cityLightsStrength > 0.0 && cityLum > 1e-5;
+#elif defined(SKY_REFL)
+            bool cityRun = (twilightFrac < 1.0) && (cityLand || cityCoastK) && cloud.cityLightsStrength > 0.0 && cityLum > 1e-5;
+#else
+            bool cityRun = (cityLand || cityCoastK) && cloud.cityLightsStrength > 0.0 && cityLum > 1e-5;
+#endif
+            if (cityRun) {
+#ifdef SKY_REFL
+                float cPixAng = starHdr1.x;
+#else
+                float cPixAng = pixAngle;
+#endif
+                float cT = tHit > 0.0 ? tHit : tSeaLvl;
+                cQ    = tHit > 0.0 ? terrainQ : vec3(0.0, 0.0, obsEffH + 2.0) + tSeaLvl * dir;
+                cQ   -= taaDn;   // the pattern (layout, lamp lines, glitter) at the unjittered pixel (uvTaa0)
+                // The slope that stretches the footprint: the shading normal close up, the sphere's from ~100-400 m
+                // a pixel. Far out the shading normal is read at the jittered sample within a DEM texel, and the
+                // footprint (which sizes the ~1-px glitter points) moved by tens of percent per frame: the lights'
+                // edges blinked under the TAA (still views from orbit, user snapshots 33-34, 2026-10-04).
+                float cCosS = abs(dot(dir, normalize(hitPt)));
+                float cCos  = mix(abs(dot(dir, shadingN)), cCosS,
+                                  smoothstep(100.0, 400.0, cPixAng * cT / max(cCosS, 0.2)));
+                cFoot = cPixAng * cT / max(cCos, 0.2);
+                cityFar = cFoot >= cloud.cityLod.w;
+                if (cFoot < cloud.cityLod.w) {   // past it both patterns are uniform: orbit sees glitter (cityLightFar)
+                    cityL   = cityLayout(cQ, enuX, enuY, enuZ, cityLum, cFoot < cloud.cityLod.y);
+                    cityLOk = true;
+#if !defined(SKY_ENV) && !defined(SKY_LITE)
+                    float presence = smoothstep(0.002, 0.03, cityLum) * cloud.cityLightsStrength;
+                    // The city's base is the map's BRIGHTNESS, not its hue: its 5-km texels take the sea's blue
+                    // along a coast and the fields' green inland, and every roof and street inherited it (user
+                    // snapshot 6, a blue Tokyo). Faded with the pattern, so the unresolved hue is unchanged.
+                    float cFade = 1.0 - smoothstep(0.5 * cloud.cityLod.w, 0.95 * cloud.cityLod.w, cFoot);
+                    float dLum  = dot(dayColor, vec3(0.2126, 0.7152, 0.0722));
+                    dayColor = mix(dayColor, dLum * vec3(1.03, 1.0, 0.95), 0.85 * presence * cFade);
+                    dayColor *= mix(vec3(1.0), clamp(cityDayAlbedo(cityL, cFoot, 0.85 * cFade), vec3(0.0), vec3(4.0)), presence);
+#endif
+                }
+#if !defined(SKY_ENV) && !defined(SKY_LITE)
+                // Review 7: past the layout, the far day pattern (to a ~4-km footprint: from LEO too).
+                if (cFoot > 80.0 && cFoot < 4000.0) {
+                    float presence = smoothstep(0.002, 0.03, cityLum) * cloud.cityLightsStrength;
+                    float wFar = smoothstep(80.0, 200.0, cFoot) * (1.0 - smoothstep(2000.0, 4000.0, cFoot));
+                    float dLum = dot(dayColor, vec3(0.2126, 0.7152, 0.0722));
+                    dayColor = mix(dayColor, dLum * vec3(1.03, 1.0, 0.95), 0.6 * presence * wFar);
+                    dayColor *= mix(vec3(1.0), cityDayFar(cQ, enuX, enuY, enuZ, cFoot, cityLum, 0.6), presence * wFar);
+                }
+#endif
             }
         }
 #endif
@@ -6790,14 +6823,18 @@ void main() {
             // blue base is not uniform, so its subtraction leaves pure-blue (or red) residue at a city's
             // faint fringe, and the fringe's sparse glitter multiplies each point ~25x: vivid blue and red
             // dots around every town from orbit (user review 2, snapshot 2).
-#if !defined(SKY_ENV) && !defined(SKY_LITE)   // the procedural city (none there: cityLOk / cityFar stay false)
+#if !defined(SKY_ENV) || defined(SKY_REFL)
             if (cityLOk || cityFar) {
+#ifdef SKY_REFL
+                float cPixAng = starHdr1.x;
+#else
+                float cPixAng = pixAngle;
+#endif
                 gCityViewE = enuX * dir.x + enuY * dir.y + enuZ * dir.z;
-                gCityFootX = pixAngle * (tHit > 0.0 ? tHit : tSeaLvl)
+                gCityFootX = cPixAng * (tHit > 0.0 ? tHit : tSeaLvl)
                            * max(1.0, cloud.skyLodScreenH / max(cloud.skyScreenH, 1.0));
-            }
-            if (cityLOk || cityFar)
                 cityLights = mix(cityLights, vec3(dot(cityLights, vec3(0.2126, 0.7152, 0.0722))), cloud.cityLightsStrength);
+            }
             // Under cloud a lamp is no longer a point (2026-10-10): the pattern puts a cell's whole light in one
             // pixel (hundreds of times the map's value), so the composite's direct transmittance alone left crisp
             // glitter and road dots showing through a deck (user snapshot, Anchorage from 3 km). The light a cloud
@@ -6814,7 +6851,12 @@ void main() {
                 // The glitter's size from the SPHERE's slope, not the shading normal: read at the jittered
                 // sample, the terrain normal changed the stretched footprint by tens of percent per frame, and
                 // the ~1-px points' edges blinked under the TAA (still views from orbit, 2026-10-04).
-                float cFootG = pixAngle * (tHit > 0.0 ? tHit : tSeaLvl) / max(abs(dot(dir, hitUp)), 0.2);
+#ifdef SKY_REFL
+                float cPixAng = starHdr1.x;
+#else
+                float cPixAng = pixAngle;
+#endif
+                float cFootG = cPixAng * (tHit > 0.0 ? tHit : tSeaLvl) / max(abs(dot(dir, hitUp)), 0.2);
                 vec3 pat = cityLightFar(cQ, enuX, enuY, enuZ, cFootG, cityLum, cNUp);
                 cityLights *= mix(vec3(1.0), pat, cloud.cityLightsStrength);
             }
@@ -6830,32 +6872,17 @@ void main() {
                 cityLights *= mix(0.12, 1.0, smoothstep(0.1 * cloud.cityLod.w, 0.875 * cloud.cityLod.w, eFoot));
             }
 #endif
+#ifndef SKY_REFL
             // Where the city light sprites carry the lights (city_sprites.comp, cloud.cityParams.z = their
             // reach), the ground keeps only a share of its glitter (cityParams.y): the sprites are the
             // points, the ground the glow under them. Only past the sprites' start footprint (cityParams.w,
             // m per pixel; city_sprites.comp tests the same footprint per light).
+            // Skipped in SKY_REFL because city_sprites.comp does not draw into mirror reflections.
             if (cloud.cityParams.z > 0.0) {
                 float sprW = smoothstep(0.75 * cloud.cityParams.w, cloud.cityParams.w, cFoot)
                            * (1.0 - smoothstep(0.75 * cloud.cityParams.z, cloud.cityParams.z, tSurface));
                 cityLights *= mix(1.0, cloud.cityParams.y, sprW);
             }
-#ifdef SKY_LITE
-            // Planetarium's ground under the city light sprites: a smooth dim glow (2026-11-22, issue_20261121_160405).
-            // The tiled night detail texture this variant no longer compiles also stood in for the map's light (it
-            // averaged ~0.1 of the map in a city's core: a city up close is mostly dark between its lights, the same
-            // mean cityLightPattern keeps on the full tiers, 0.12), so with it cut the 5-km night map drew at full
-            // strength: a flat cream sheet over a dense city from 2 km, brighter than the sprites on it. The map keeps
-            // kLiteCityGlow of its light wherever the sprites are drawn: at every range inside their reach
-            // (cityParams.z; no start footprint: nearer than the sprites begin there is no light to hand over to
-            // either), fading out with them from 100 to 150 km of eye altitude (SatelliteSim::citySpriteGainAt), so
-            // from orbit, and with the sprites switched off (reach 0), the map is whole as before.
-            // LITE_CITY_GLOW: the one number to nudge (a compile-time constant: -DLITE_CITY_GLOW=x for a variant).
-#ifndef LITE_CITY_GLOW
-#define LITE_CITY_GLOW 0.04
-#endif
-            if (cloud.cityParams.z > 0.0)
-                cityLights *= mix(1.0, LITE_CITY_GLOW, (1.0 - smoothstep(100000.0, 150000.0, obsEffH))
-                                                       * (1.0 - smoothstep(0.75 * cloud.cityParams.z, cloud.cityParams.z, tSurface)));
 #endif
         }
         // Pools on the albedo: relative to a mid grey (0.12), x the face's up-facing (the lamps are
@@ -8283,6 +8310,15 @@ void main() {
         float mwSkyBgMag = darkSkySkyMag(dir, sunDirENU);
 #endif
         mwSkyBgMag = moonSkyBgMag(mwSkyBgMag, moonBrightSky * atmFracSky);
+        // Camera/eye adaptation to a blazing resolved satellite/mirror or sunlit Earth filling the frame
+        // (cloud.mwStar2.y = satAdaptMag in magnitudes; 0 on dark ground/night skies): shifts the background
+        // threshold identically to point-source adaptation (stars/satellites) so the Milky Way vanishes when
+        // dazzled by a reflected Sun or bright Earth limb while staying full-strength on dark-side mirrors.
+        float satAdaptK = 1.0;
+        if (cloud.mwStar2.y > 0.0) {
+            mwSkyBgMag -= cloud.mwStar2.y;
+            satAdaptK   = pow(10.0, -0.4 * cloud.mwStar2.y);
+        }
 
         // C12 follow-up #31: same suppression shape, second independent source — a nearby
         // Reflect-Orbital beam should wash out the Milky Way the same way real light pollution
@@ -8316,7 +8352,13 @@ void main() {
         // sun itself was fully Earth-occluded and no real glare could exist.
         float sunAngleMW = acos(clamp(dot(dir, sunDir), -1.0, 1.0));
         // In a reflection too: the sky next to the Sun's reflected image dims as it does next to the Sun.
+        // In SKY_REFL, widen the veiling glare zone (20..60 deg) so the Milky Way never shines right beside
+        // the reflected Sun even if satellite adaptation is disabled.
+#ifdef SKY_REFL
+        float sunGlareSuppress = (sunDirENU.w > limbZ) ? smoothstep(0.35, 1.05, sunAngleMW) : 1.0;
+#else
         float sunGlareSuppress = (sunDirENU.w > limbZ) ? smoothstep(0.12, 0.5, sunAngleMW) : 1.0; // 0 within ~7deg, 1 beyond ~29deg or sun occluded
+#endif
 
         // Project the view ray into the galactic frame and sample the panorama.
 #ifdef SKY_ENV
@@ -8340,7 +8382,7 @@ void main() {
         vec4  mwTex   = textureGrad(milkyWayTex, mwUV, mwDx, mwDy);
         vec3  mwColor = mwTex.rgb * cloud.mwBasisRow0.w;
         float mwLum = dot(mwColor, vec3(0.2126, 0.7152, 0.0722));
-#ifndef SKY_ENV
+#if !defined(SKY_ENV) || defined(SKY_REFL)
         // The faint, noise-dominated sky (8-bit steps there are tens of % of the light: the JPEG's grain, lifted by the
         // space gain) takes the baked denoised luminance at every field of view; the band itself keeps the photograph's
         // texels exactly. Same fetch (A).
@@ -8355,7 +8397,11 @@ void main() {
         // structure and the star clouds (mwZoomDetail, file scope). zk eases it in from 0.6 to 0.3 texel a pixel, so
         // the default field of view is the single fetch above, unchanged.
         {
+#ifdef SKY_REFL
+            float mwPixA = starHdr1.x;
+#else
             float mwPixA = cloud.mwLook2.w;
+#endif
             float mwTexA = 6.2831853 / float(textureSize(milkyWayTex, 0).x);
             float zk = cloud.mwLook.w * (1.0 - smoothstep(cloud.mwStar0.y, cloud.mwStar0.x, mwPixA / mwTexA));
             if (zk > 0.0) {
@@ -8418,6 +8464,7 @@ void main() {
 
         float visibility = nightFactorEffSky
                           * darkSkyVis(mwObjMag, mwSkyBgMag)
+                          * satAdaptK
 #ifdef SKY_ENV
                           * darkSkyArtContrast(dir, atmFracSky) // the glow's contrast loss (darksky.glsl)
 #else
@@ -8429,11 +8476,14 @@ void main() {
                           * (tSurface > 0.0 ? 0.0 : 1.0) // blocked by terrain/ocean
                           * (moonDiscHit ? 0.0 : 1.0)    // blocked by the Moon's own opaque disc
                           * pow(clamp(cloudBlock, 0.0, 1.0), kMWCloudSuppressPower);
-#ifndef SKY_ENV
+#if !defined(SKY_ENV) || defined(SKY_REFL)
         // The look (2026-10-28, cloud.mwLook): under the air a dark-adapted eye sees the band in rod vision, a faint
         // blue-grey ("Milky Way night vision": the colour pulled toward its luminance in a cool grey, luminance kept);
         // above the air the camera's view (Don Pettit's ISS frames): brighter, and contrastier about the band's
         // mid-tone (mwLook.z, a power on the luminance about 0.01), at full colour. atmFracSky blends the two.
+        // Enabled in SKY_REFL too (2026-11-30, issue_20261130_213532 shot 3) so mirror reflections show the app's
+        // processed Milky Way and dim identically with auto-exposure (cloud.exposureScale) instead of cancelling
+        // exposureScale out via envViewExposure and dumping raw milkyWayTex.
         {
             float mwAbove = 1.0 - atmFracSky;
             float mwC     = mix(1.0, cloud.mwLook.z, mwAbove);

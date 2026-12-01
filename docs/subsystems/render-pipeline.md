@@ -503,8 +503,14 @@ texture").** Three changes in `sat_sky.frag`, the full, env, refl, TAA and clip 
 - **No flat cloud layer in SKY_LITE.** `evalCloudLayer` and its loop are `#ifndef SKY_LITE` (they were the stand-in for
   the knocked-out march, and drew nothing at the preset's coverage 0): **-21,704 B**, the largest single piece the
   tier carried. A hand-raised coverage draws nothing there ("What the light tiers offer").
-- **No night city detail texture in SKY_LITE** (`cityNightDetailTex`; terrain.md "Planetarium's night cities"): -388 B;
-  the ground under the sprites keeps `LITE_CITY_GLOW` (0.04) of the night map's light in its place: +448 B.
+- **No night city detail texture in SKY_LITE** (`cityNightDetailTex`; terrain.md "Planetarium's night cities"): -388 B.
+  **Low-tier procedural nighttime city lights in SKY_LITE (2026-11-30, issue_20261130_213532 shots 4–6):**
+  SKY_LITE now compiles the nighttime procedural city lights (`cityLayout` + `cityLightPattern` + `cityLightFar`,
+  gated on `twilightFrac < 1.0`, while keeping daytime `cityDayAlbedo` / `cityDayFar` cut and fading
+  `cityDayDetailTex` out at night) and retires the old `LITE_CITY_GLOW = 0.04` night-map hack. This eliminates
+  blocky 5-km night-map patches from orbit, sudden sprite transitions and yellow smudges at 74 km, and tiled
+  detail textures at 3.4 km; SKY_LITE SPIR-V is **205 KB / 225 KB budget** (20 KB headroom) and GPU time on
+  RTX 3070 Ti at 1920×1009 is 5.3–6.2 ms (160–188 FPS).
   The day texture and the mask it shares stay (cutting them too: -7,804 B more, and a city by day is the day map's
   flat texels).
 - **The full sky's step integral for whole steps** (`atmStepAttn`, nodes 1: three nodes where the Sun's transmittance
