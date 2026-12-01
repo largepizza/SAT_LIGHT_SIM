@@ -888,6 +888,23 @@ struct CloudMarchPC
 }; // total: 128 bytes.
 static_assert(sizeof(CloudMarchPC) == 128, "CloudMarchPC layout mismatch");
 
+// Tier 2 bounced-ray Cloud v2 mirror reflection pass (shaders/cloud_refl.comp).
+struct CloudReflPC
+{
+    glm::vec4 satRelObs;    // xyz: satEcef - obsEcef in main camera ENU (m); w: CPU obsEyeH (m)
+    glm::vec4 sunDirENU;    // xyz: sun dir in main camera ENU; w: unused
+    glm::vec4 moonDirENU;   // xyz: moon dir in main camera ENU; w: moonIllum
+    glm::vec4 obsECEFDir;   // xyz: main camera unit ECEF dir; w: main view pixAng (rad/px)
+    int32_t rectX, rectY, rectW, rectH;
+    uint32_t slotId;        // instance slot + 1 matching reflGbuf.w
+    float farBlend;         // satellite-altitude far cloud layer share (0..1)
+    float waveTime;         // simSecInDay
+    float pad0;
+    glm::vec4 pad1;
+    glm::vec4 pad2;
+}; // total: 128 bytes.
+static_assert(sizeof(CloudReflPC) == 128, "CloudReflPC layout mismatch");
+
 // ── Clouds v2 UBO (shaders/include/clouds_v2.glsl, CloudV2Params, std140) ─────────────────────
 // .plans/CLOUDS_V2_PLAN.md. Every member is a vec4/mat4, so std140 and C++ agree by construction;
 // the offsetof asserts below catch a reordering on this side. Keep the two in the same order.
@@ -1090,6 +1107,8 @@ static_assert(offsetof(GpuCloudV2Params, amb) == 288 + 48 * kCloudV2Types + 1232
 static_assert(offsetof(GpuCloudV2Params, tone) == 288 + 48 * kCloudV2Types + 1248, "GpuCloudV2Params layout");
 // sat_sky.frag's SKY_LITE variant declares only `tone`, by this offset (its CloudsV2Lite block).
 static_assert(offsetof(GpuCloudV2Params, tone) == 1776, "sat_sky.frag SKY_LITE: CloudsV2Lite's layout(offset = 1776) of tone");
+// sat_sky.frag's SKY_REFL variant declares `amb` (w = sky multiple scattering) by this offset (CloudsV2Refl).
+static_assert(offsetof(GpuCloudV2Params, amb) == 1760, "sat_sky.frag SKY_REFL: CloudsV2Refl's layout(offset = 1760) of amb");
 static_assert(offsetof(GpuCloudV2Params, gnd) == 288 + 48 * kCloudV2Types + 1264, "GpuCloudV2Params layout");
 static_assert(offsetof(GpuCloudV2Params, micro) == 288 + 48 * kCloudV2Types + 1280, "GpuCloudV2Params layout");
 static_assert(sizeof(GpuCloudV2Params) == 288 + 48 * kCloudV2Types + 1888, "GpuCloudV2Params layout");   // +16: stvKey; +16: cloudflip; +16: storms2; +16: hurrlook; +16: hurrperf; +32: storms (stormsA, stormsB); +64: flowmaps (flowP, flowA, flowB, flowC); +16: grain; +16: optics; +16: hurricane; +16: pucks; +32: wind0, wind1; +32: cellA, cellB; +32: cirrus-hurr (ciHu, ciHu2); +32: storm3 (storm3a, storm3b); +64: vertical (vert, vert2, oro0, oro1); +80: shapeB
@@ -2952,6 +2971,12 @@ private:
     void updateSelectedSkyDir();
     float meshSceneFade = 0.0f;   // its fade
     void recordMeshScene(VkCommandBuffer cmd, VulkanContext &ctx, float dt);
+    // Deferred sharp reflections (Tier 1 + Tier 2): populated by recordMeshScene(), executed right after
+    // recordCloudsV2() so cloud_refl.comp and SKY_REFL read the current frame's freshly baked Cloud v2 state.
+    std::vector<SatDrawPC> pendingReflPcs;
+    std::vector<VkRect2D> pendingReflRects;
+    std::vector<CloudReflPC> pendingCloudReflPcs;
+    void recordDeferredReflections(VkCommandBuffer cmd, VulkanContext &ctx);
     uint32_t meshCandTotal = 0; // last frame's meshCandCount: past kMaxMeshCandidates = the list overflowed
     // Close-range positions (GpuSatListHeader::nearCand / nearSat / nearRel): last frame's listed satellites, the
     // counter (past kMaxNearCand = the list overflowed) and the listing radius, which shrinks while more satellites
@@ -7092,24 +7117,19 @@ private:
     static uint32_t defaultBookmarkNeeds(const std::string &id);
     // The lightning pass (and so the rain map, the flash list and the Sun profile in cv2FlashBuf) runs this frame.
     bool cloudsV2LightningActive() const { return !cloudsV2Off() && cloudFarBlend() < 0.999f; }
-    float cloudFarBlend() const
+    float cloudFarBlendAt(double altM) const
     {
         if (cloudsV2Off())
-            return 0.0f;   // the far layer is clouds too: off with them
-        const double h = (double)obsEyeRadiusM() - satphot::kEarthRadiusM;
+            return 0.0f;
         const double a = (double)cv2FarLayerFromKm * 1000.0, b = std::max((double)cv2FarLayerFullKm * 1000.0, a + 1000.0);
-        const double x = std::clamp((h - a) / (b - a), 0.0, 1.0);
-        // The share starts where it can be seen (2026-11-09): with the defaults (600 .. 8900 km) the smoothstep is
-        // 0.0008 at 733 km and 0.003 at 850 km -- under one 8-bit level of the far layer's own radiance -- while its
-        // full-resolution pass (cloud_v2_far.comp) cost 2-3 ms of every frame from 600 km up. Below kFarBlendMin the
-        // share is 0 (no pass); above it the share is rescaled, so it is continuous and still reaches 1.
-        // ("far_layer_min_share", no slider; 0 = the old behaviour, the pass from "from" up.)
-        // 0.03 since 2026-11-22 (was 0.004, key "far_layer_min_blend", left behind in saved settings): the pass from ~1450 km,
-        // not ~905. At 1037 km (issue_20261122_114811) the share was 0.004 -- under one 8-bit level of the far layer over
-        // the march drawing the same clouds -- for the pass's full-resolution 2-3 ms.
+        const double x = std::clamp((altM - a) / (b - a), 0.0, 1.0);
         const double kFarBlendMin = std::clamp((double)cv2FarLayerMinBlend, 0.0, 0.5);
         const double s = x * x * (3.0 - 2.0 * x);
         return s <= kFarBlendMin ? 0.0f : (float)((s - kFarBlendMin) / (1.0 - kFarBlendMin));
+    }
+    float cloudFarBlend() const
+    {
+        return cloudFarBlendAt((double)obsEyeRadiusM() - satphot::kEarthRadiusM);
     }
     VkSampler cv2RepeatSampler = VK_NULL_HANDLE; // trilinear REPEAT (noise) — also the weather cube
     VkSampler cv2ClampSampler = VK_NULL_HANDLE;  // bilinear CLAMP (screen targets)
@@ -7144,6 +7164,15 @@ private:
     void ensureCloudsV2Full(VulkanContext &ctx);
     void ensureCv2BeamVol(VulkanContext &ctx);
     void ensureCv2DustPipelines(VulkanContext &ctx);
+    // Tier 2 bounced-ray Cloud v2 mirror reflection pass (shaders/cloud_refl.comp): dedicated lean descriptor set
+    // (only 2 storage images — well under MoltenVK's 8-storage-image ceiling).
+    VkDescriptorSetLayout cloudReflDescLayout = VK_NULL_HANDLE;
+    VkDescriptorPool cloudReflDescPool = VK_NULL_HANDLE;
+    VkDescriptorSet cloudReflDescSet = VK_NULL_HANDLE;
+    VkPipelineLayout cloudReflPipeLayout = VK_NULL_HANDLE;
+    VkPipeline cloudReflPipeline = VK_NULL_HANDLE;
+    void initCloudReflLayout(VulkanContext &ctx);
+    void writeCloudReflDescriptors(VulkanContext &ctx);
     VkPipelineLayout cv2MarchPipeLayout = VK_NULL_HANDLE, cv2ResolvePipeLayout = VK_NULL_HANDLE;
     VkPipeline cv2MarchPipeline = VK_NULL_HANDLE, cv2ResolvePipeline = VK_NULL_HANDLE;
     VkPipeline cv2MarchPassBPipeline = VK_NULL_HANDLE;   // the adaptive rate's full-rate tiles (spec constant 2)

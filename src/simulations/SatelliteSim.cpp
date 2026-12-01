@@ -4137,6 +4137,11 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
     }
     ctx.writeTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 4);
 
+    // Deferred sharp mirror reflections (Tier 1 + Tier 2): runs after recordCloudsV2() so
+    // cloud_refl.comp and SKY_REFL read the current frame's Cloud v2 state and Sun/MS LUT,
+    // and before sat_flare / mesh_bloom / glare_find / sat_sky consume meshColorImg.
+    recordDeferredReflections(cmd, ctx);
+
     // (cloud_shadow.comp dispatched here — a fixed 128x128 observer-centred tangent-plane grid,
     //  plus the texel-snapping machinery it needed to stop shadows swimming as the observer
     //  moved. Deleted in the pipeline-unification pass: cloud_march.comp now marches the shadow
@@ -5619,7 +5624,8 @@ void SatelliteSim::writeMeshSceneDescriptors(VulkanContext &ctx)
     VkDescriptorImageInfo colorInfo{VK_NULL_HANDLE, meshRenderer.sceneColorView(), VK_IMAGE_LAYOUT_GENERAL};
     VkDescriptorImageInfo distInfo{VK_NULL_HANDLE, meshRenderer.sceneDistView(), VK_IMAGE_LAYOUT_GENERAL};
     VkDescriptorImageInfo reflInfo{VK_NULL_HANDLE, meshRenderer.sceneReflGView(), VK_IMAGE_LAYOUT_GENERAL};
-    VkWriteDescriptorSet w[5] = {};
+    VkDescriptorImageInfo reflCloudInfo{VK_NULL_HANDLE, meshRenderer.reflCloudView(), VK_IMAGE_LAYOUT_GENERAL};
+    VkWriteDescriptorSet w[6] = {};
     w[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, skyDescSet, 22, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
             &colorInfo, nullptr, nullptr};
     w[1] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, skyDescSet, 23, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
@@ -5628,10 +5634,12 @@ void SatelliteSim::writeMeshSceneDescriptors(VulkanContext &ctx)
             VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &distInfo, nullptr, nullptr};
     w[3] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, skyDescSet, 25, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
             &reflInfo, nullptr, nullptr}; // sat_sky.frag SKY_REFL: the reflection G-buffer
+    w[4] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, skyDescSet, 34, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+            &reflCloudInfo, nullptr, nullptr}; // sat_sky.frag SKY_REFL: Tier 2 bounced-ray Cloud v2 output
     // The quarter-res depth set: not read in quarter mode, but a statically used binding must be valid.
-    w[4] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, sceneDepthQDescSet, 3, 0, 1,
+    w[5] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, sceneDepthQDescSet, 3, 0, 1,
             VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &distInfo, nullptr, nullptr};
-    frameSafeUpdateDescriptorSets(ctx.device, sceneDepthQDescSet ? 5 : 4, w, 0, nullptr);
+    frameSafeUpdateDescriptorSets(ctx.device, sceneDepthQDescSet ? 6 : 5, w, 0, nullptr);
     if (sceneDepthRDescSet)   // the raster-seeded half-res set folds the meshes in too
     {
         VkWriteDescriptorSet r{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, sceneDepthRDescSet, 3, 0, 1,
@@ -5649,6 +5657,7 @@ void SatelliteSim::writeMeshSceneDescriptors(VulkanContext &ctx)
         frameSafeUpdateDescriptorSets(ctx.device, 2, gw, 0, nullptr);
     }
     writeLightningMeshDescriptor(ctx); // the engine lights' pass reads the mesh distance too (lightning.frag)
+    writeCloudReflDescriptors(ctx);
 }
 
 // ─── Environment probes (2026-09-24) ─────────────────────────────────────────
@@ -5888,6 +5897,9 @@ void SatelliteSim::recordMeshScene(VkCommandBuffer cmd, VulkanContext &ctx, floa
     meshSceneSatIdx = -1;
     meshSceneFade = 0.0f;
     meshesDrawnThisFrame = false;
+    pendingReflPcs.clear();
+    pendingReflRects.clear();
+    pendingCloudReflPcs.clear();
     if (!meshRendererInit)
         return;
     meshRenderer.setShadowAccelEnabled((debugDisableMask & 8388608u) == 0u);
@@ -6477,11 +6489,11 @@ void SatelliteSim::recordMeshScene(VkCommandBuffer cmd, VulkanContext &ctx, floa
     }
 
     // ── Sharp reflections: the largest instances with a mirror-smooth material ──────────────────
-    // Each gets its mirror pixels' reflection rendered per pixel (sat_sky.frag SKY_REFL, from the
-    // instance's own position) inside its rectangle on screen — at most kMaxSharpReflInstances, the
-    // biggest on screen first, since the cost is a sky render of that area.
-    std::vector<SatDrawPC> reflPcs;
-    std::vector<SatMeshRenderer::ReflDraw> reflDraws;
+    // Each gets its mirror pixels' reflection rendered per pixel (cloud_refl.comp + sat_sky.frag
+    // SKY_REFL, from the instance's own position) inside its rectangle on screen — at most
+    // kMaxSharpReflInstances, the biggest on screen first, since the cost is a sky render of that area.
+    // Queued here and executed by recordDeferredReflections() right after recordCloudsV2() so
+    // cloud_refl.comp and SKY_REFL see the current frame's freshly baked Cloud v2 state & Sun LUT.
     if (sharpReflections && envActive() && !insts.empty())
     {
         const float W = (float)ctx.swapExtent.width, H = (float)ctx.swapExtent.height;
@@ -6525,24 +6537,88 @@ void SatelliteSim::recordMeshScene(VkCommandBuffer cmd, VulkanContext &ctx, floa
         });
         if (cs.size() > (size_t)kMaxSharpReflInstances)
             cs.resize(kMaxSharpReflInstances);
-        reflPcs.reserve(cs.size());
+        pendingReflPcs.reserve(cs.size());
+        pendingReflRects.reserve(cs.size());
+        pendingCloudReflPcs.reserve(cs.size());
+        const glm::vec4 moonEnu = nightKeyLightENU();
+        const float obsEyeH = (float)(obsRadius - (double)kEarthRadius);
         for (const Cand &c : cs)
         {
             insts[c.i].earthShC.y = 1.0f; // sat_mesh.frag: write the G-buffer for its smooth pixels
             SatDrawPC pc = envSkyPC(instEcef[c.i], glm::dmat3(1.0), fovY, aspect, skyExposure(), skyGlareEased);
             pc.aspect = (float)(2 + c.i + 1); // its slot + 1 (the G-buffer's w); slots 0/1 are the viewer's
-            reflPcs.push_back(pc);
+            pendingReflPcs.push_back(pc);
+            pendingReflRects.push_back(c.r);
+
+            const glm::vec3 satRelEnu = ecefToEnu * glm::vec3(instEcef[c.i] - obsEcef);
+            const double satAltM = std::max(glm::length(instEcef[c.i]) - (double)kEarthRadius, 0.0);
+            CloudReflPC crpc{};
+            crpc.satRelObs = glm::vec4(satRelEnu, obsEyeH);
+            crpc.sunDirENU = sunDirENU;
+            crpc.moonDirENU = moonEnu;
+            crpc.obsECEFDir = glm::vec4(obsDir, (float)pixAngle);
+            crpc.rectX = c.r.offset.x;
+            crpc.rectY = c.r.offset.y;
+            crpc.rectW = (int32_t)c.r.extent.width;
+            crpc.rectH = (int32_t)c.r.extent.height;
+            crpc.slotId = (uint32_t)(2 + c.i + 1);
+            crpc.farBlend = cloudFarBlendAt(satAltM);
+            crpc.waveTime = (float)simSecInDay;
+            pendingCloudReflPcs.push_back(crpc);
         }
-        for (size_t k = 0; k < cs.size(); ++k)
-            reflDraws.push_back({cs[k].r, &reflPcs[k]});
     }
     if (!insts.empty() || meshSceneDirty)
     {
         meshRenderer.recordScene(cmd, frame, insts, types, probeSets);
-        meshRenderer.recordReflections(cmd, skyDescSet, reflDraws, sizeof(SatDrawPC));
         if (insts.empty())
             meshSceneDirty = false;
     }
+}
+
+void SatelliteSim::recordDeferredReflections(VkCommandBuffer cmd, VulkanContext &ctx)
+{
+    if (pendingReflPcs.empty() || !meshRendererInit)
+    {
+        pendingReflPcs.clear();
+        pendingReflRects.clear();
+        pendingCloudReflPcs.clear();
+        return;
+    }
+    // Tier 2: bounced-ray Cloud v2 reflection pass over mirror rects only (0.0 ms when no mirror is on screen).
+    if (!cloudsV2Off() && !cv2FullDeferred && cloudReflPipeline && cloudReflDescSet &&
+        meshRenderer.sceneReflGView() && meshRenderer.reflCloudView())
+    {
+        VkMemoryBarrier pre{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+        pre.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+        pre.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+        vkCmdPipelineBarrier(cmd,
+                             VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &pre, 0, nullptr, 0, nullptr);
+
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cloudReflPipeline);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cloudReflPipeLayout, 0, 1, &cloudReflDescSet, 0,
+                                nullptr);
+        for (const CloudReflPC &crpc : pendingCloudReflPcs)
+        {
+            if (crpc.rectW <= 0 || crpc.rectH <= 0)
+                continue;
+            vkCmdPushConstants(cmd, cloudReflPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(CloudReflPC), &crpc);
+            vkCmdDispatch(cmd, (uint32_t)(crpc.rectW + 15) / 16, (uint32_t)(crpc.rectH + 15) / 16, 1);
+        }
+        VkMemoryBarrier post{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+        post.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+        post.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 1,
+                             &post, 0, nullptr, 0, nullptr);
+    }
+    std::vector<SatMeshRenderer::ReflDraw> reflDraws;
+    reflDraws.reserve(pendingReflPcs.size());
+    for (size_t k = 0; k < pendingReflPcs.size(); ++k)
+        reflDraws.push_back({pendingReflRects[k], &pendingReflPcs[k]});
+    meshRenderer.recordReflections(cmd, skyDescSet, reflDraws, sizeof(SatDrawPC));
+    pendingReflPcs.clear();
+    pendingReflRects.clear();
+    pendingCloudReflPcs.clear();
 }
 
 // ─── Phase 4e: follow mode ───────────────────────────────────────────────────
@@ -14377,7 +14453,7 @@ void SatelliteSim::createGlowResources(VulkanContext &ctx)
     }
 
     // ── Descriptor set layout: 0=GlowBuf, 1=noise, 2=moon, 3=earthDay, 4=earthNight, 5=earthElev, 6=earthSpec, 7=earthClouds, 8=cloudNoise3D, 9=CloudParams UBO, 10/11=half-res cloud march targets A/B, 12=lightDomeBuf, 13=milkyWayTex, 14=cityDayDetail, 15=cityNightDetail, 16=auroraNoise3D, 17=reflectBeamsBuf, 18=beamGlowDomeBuf, 19=sceneDepthTex, 20=oceanGlintBuf, 21=groundBeamsBuf
-    VkDescriptorSetLayoutBinding bindings[34] = {};
+    VkDescriptorSetLayoutBinding bindings[35] = {};
     bindings[0] = {0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
     bindings[1] = {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
     bindings[2] = {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
@@ -14441,7 +14517,10 @@ void SatelliteSim::createGlowResources(VulkanContext &ctx)
     bindings[32] = {32, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
     // 33 (2026-10-25): the aerial-perspective volume (sky_ap.comp; writeCloudsV2ConsumerDescriptors, ensureSkyAp).
     bindings[33] = {33, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
-    li.bindingCount = 34;
+    // 34 (2026-11-30): Tier 2 bounced-ray Cloud v2 mirror reflections (cloud_refl.comp -> sat_sky.frag SKY_REFL;
+    // written by writeMeshSceneDescriptors). 5th storage image (MoltenVK floor is 8).
+    bindings[34] = {34, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+    li.bindingCount = 35;
     li.pBindings = bindings;
     vkCreateDescriptorSetLayout(ctx.device, &li, nullptr, &skyDescLayout);
 
@@ -14449,7 +14528,7 @@ void SatelliteSim::createGlowResources(VulkanContext &ctx)
         {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 12},
         {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 16},
         {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 2},
-        {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 4},
+        {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 5},
     };
     VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     pi.poolSizeCount = 4;

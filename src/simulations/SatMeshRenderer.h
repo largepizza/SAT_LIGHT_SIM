@@ -223,6 +223,7 @@ public:
     // radiance. skyLayout: SatelliteSim's skyBgPipeLayout (the pass binds the sky's own set).
     void createReflPipeline(VulkanContext &ctx, VkPipelineLayout skyLayout);
     VkImageView sceneReflGView() const { return sceneReflGViewH; }
+    VkImageView reflCloudView() const { return reflCloudViewH; }
     struct ReflDraw
     {
         VkRect2D rect;       // its pixels on screen (scissor)
@@ -346,6 +347,9 @@ private:
     VkImage sceneReflG = VK_NULL_HANDLE;              // reflection G-buffer (RGBA32UI)
     VmaAllocation sceneReflGMem = VK_NULL_HANDLE;
     VkImageView sceneReflGViewH = VK_NULL_HANDLE;
+    VkImage reflCloud = VK_NULL_HANDLE;               // cloud_refl.comp output (RGBA32UI: L/T/dist/slotId)
+    VmaAllocation reflCloudMem = VK_NULL_HANDLE;
+    VkImageView reflCloudViewH = VK_NULL_HANDLE;
     VkImage reflRad = VK_NULL_HANDLE;                 // the SKY_REFL output (RGBA16F)
     VmaAllocation reflRadMem = VK_NULL_HANDLE;
     VkImageView reflRadView = VK_NULL_HANDLE;

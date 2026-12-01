@@ -448,6 +448,27 @@ also now owns the attitude types (`AttTarget`/`AttLaw`/`JointMode`/`AttitudeGrou
     `mesh_refl_add.comp` adds that into the mesh radiance, rescaling the alpha's photometric share (a
     reflection is not in the model the bloom is normalised by). Exact for a flat mirror at any zoom;
     costs a sky render of the mirror's area. The viewer still reflects its 512² probe (MSAA pass).
+    **Tier 1 + Tier 2 atmosphere & volumetric cloud reflections (2026-11-30):** sharp reflections are
+    queued by `recordMeshScene()` (`pendingReflPcs` / `pendingReflRects` / `pendingCloudReflPcs`) and
+    executed in `recordDeferredReflections()` right *after* `recordCloudsV2()` so both passes see the
+    current frame's freshly baked Cloud v2 state and Sun/MS LUT. **Tier 1** enables `skyMsOn` inside
+    `SKY_REFL` via offset-declared `CloudsV2Refl` (`amb.w` at offset 1760 in binding 31, `static_assert`ed)
+    and `CV2FlashRefl` (`cv2SkyPsi` / `cv2GroundSky` in binding 30), restoring ozone absorption
+    (`atmOzoneTau`), multiple scattering (`cv2SkyPsiAt`), and hemispherical twilight terrain sky ambient
+    without touching `SKY_LITE`'s SPIR-V budget. **Tier 2** (`shaders/cloud_refl.comp`, dedicated lean
+    `cloudReflDescLayout` with 2 storage images) dispatches only over sharp-mirror screen rectangles
+    (`reflGbuf.w == slotId`), tracing each bounced ray from the satellite's position in the main camera's
+    ENU frame (`satRelObs` = `ecefToEnu * (satEcef - obsEcef)`) so `cv2Pos`, `cv2.anchor*`, storm towers,
+    and cyclones align 1:1 with the main view. It marches 28 volumetric Cloud v2 steps (short 3-tap Sun
+    light march, `cv2SunLutTex` ozone sunlight, delta-Eddington MS, hemispherical sky ambient, ground
+    bounce, night Moon/city upwelling, curved Chapman `reflAirOD`) for LEO/low-altitude mirrors
+    (`farBlend < 0.999`) and/or evaluates the Cloud v2 far orbital multi-layer field (`cv2FarColumn` +
+    mid/high layers) for MEO/GEO (`farBlend > 0`), packing radiance (RGB half), transmittance (half),
+    exact float32 mean cloud distance (m), and `slotId` into `SatMeshRenderer::reflCloud` (`RGBA32UI`,
+    `skyDescSet` binding 34). `SKY_REFL` unpacks binding 34 into `cloudA`/`cloudB` (getting exact
+    `airFront` aerial perspective automatically) and skips the legacy flat 2D `evalCloudLayer` (`li < 2`).
+    Zero temporal history (zero ghosting on pitching mirrors); measured ~0.89 ms on a close-up Reflect
+    Orbital mirror at 1920×1009, 0.00 ms when no sharp mirror is visible.
   - **Fallback reflections:** the reflected ray goes into `earthEnv()`, the Potato sky's analytic
     atmosphere, textured ground and flat cloud deck, rewritten in ECEF from any origin and scaled by
     `kEnvToScene` into pre-exposure units. The sun disc is not in it; the GGX sun lobe is the glint.

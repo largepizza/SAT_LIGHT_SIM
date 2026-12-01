@@ -21,6 +21,12 @@
 - **Starmind AI1 updated to SpaceX's revised figures.** The wingspan is now 75 m instead of 70 m, the radiators are
   30 m tall instead of 20 m, and the mass is 3 t instead of 2.5 t. Eight still fit in a Starship.
 
+- **Real raymarched atmosphere and volumetric cloud reflections on sharp satellite mirrors.** Sharp mirror
+  reflections (such as Reflect Orbital) now include full ozone absorption, atmospheric multiple scattering,
+  and twilight sky lighting matching the main sky, plus a dedicated bounced-ray Cloud v2 volumetric and
+  orbital cloud reflection pass (`cloud_refl.comp`) running only on mirror-covered pixels. Reflected Earth
+  limbs, terminators, cumulus fields, and storm systems match the live 3D sky with zero temporal ghosting
+  and zero cost when no mirror is in view.
 - **Seamless 3D model glare, crisp mirror reflections, and sprite-to-model continuity.** Replaced the 5×5
   peak-hunting model glare with a unified bright-region glare pass for both the main view and the Info Window 3D
   viewer: sunlit solar panels (such as Starmind AI1) and Reflect Orbital mirrors now carry centered, extended optical

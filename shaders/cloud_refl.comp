@@ -1,0 +1,480 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : enable
+// ── Tier 2: Bounced-Ray Volumetric & Orbital Cloud v2 Mirror Reflections ──────────────────────────
+// Runs ONLY over sharp-mirror screen rectangles (SatMeshRenderer::ReflDraw) and ONLY on pixels
+// owned by that mirror instance (`reflGbuf.w == pc.slotId`). For each mirror pixel:
+//   1. Decodes the per-pixel bounced ray direction `reflEcef` written by sat_mesh.frag.
+//   2. Traces from the satellite's exact position in the main camera's ENU frame so `cv2Pos`,
+//      `cv2.anchor*`, storm towers, cyclones, and `cv2StvT` align 1:1 with the main view's clouds.
+//   3. Evaluates a 28-step 3D volumetric Cloud v2 march (with short 3-tap Sun light march, ozone
+//      sunlight via cv2SunLutTex, delta-Eddington multiple scattering, hemispherical sky ambient,
+//      ground bounce, night Moon/city upwelling, and curved Chapman camera-to-cloud extinction)
+//      for LEO/low-altitude satellites (`pc.farBlend < 0.999`), and/or the Cloud v2 far orbital
+//      multi-layer field (`cv2FarColumn` + mid/high layers) for MEO/GEO (`pc.farBlend > 0.0`).
+//   4. Packs radiance (RGB half), transmittance (half), exact float32 mean cloud distance (m),
+//      and slotId into `outReflCloud` (RGBA32UI) for `sat_sky.frag` SKY_REFL to composite with
+//      exact `airFront` aerial perspective.
+// Zero temporal history (zero ghosting/smearing on moving mirrors) and 0.0 ms when no sharp
+// mirror is on screen.
+layout(local_size_x = 16, local_size_y = 16) in;
+
+layout(push_constant) uniform PC {
+    vec4  satRelObs;    // xyz: satEcef - obsEcef in main camera ENU (m); w: CPU obsEyeH (m)
+    vec4  sunDirENU;    // xyz: sun dir in main camera ENU; w: unused
+    vec4  moonDirENU;   // xyz: moon dir in main camera ENU; w: moonIllum
+    vec4  obsECEFDir;   // xyz: main camera unit ECEF dir; w: main view pixAng (rad/px)
+    ivec4 rect;         // xy: scissor rect origin (px), zw: scissor rect extent (px)
+    uint  slotId;       // instance slot + 1 matching reflGbuf.w
+    float farBlend;     // satellite-altitude far cloud layer share (0..1)
+    float waveTime;     // simSecInDay
+    float pad0;
+    vec4  pad1;
+    vec4  pad2;
+} pc;
+
+#define CLOUD_PARAMS_BINDING 0
+#include "cloud_params.glsl"
+#include "common.glsl"
+#define CV2_PARAMS_BINDING  1
+#define CV2_WEATHER_BINDING 2
+#define CV2_SHAPE_BINDING   3
+#define CV2_DETAIL_BINDING  4
+#define CV2_MESO_BINDING    5
+#define CV2_MORPH_BINDING   20
+#define CV2_ELEV_BINDING    25
+#define CV2_STORM_BINDING   26
+#include "clouds_v2.glsl"
+#include "atmosphere.glsl"
+#include "eclipse.glsl"
+#include "cv2_sunlut.glsl"
+
+layout(set = 0, binding = 7) uniform sampler2D earthNightTex;
+layout(std430, set = 0, binding = 8) readonly buffer TerrainFrame { vec4 terrainFrame; };
+layout(set = 0, binding = 10, rgba32ui) uniform readonly  uimage2D reflGbuf;
+layout(set = 0, binding = 11, rgba32ui) uniform writeonly uimage2D outReflCloud;
+#define CV2_FLASH_BINDING 12
+#define CV2_SUN_CASC_FN
+#include "cloud_lightning.glsl"
+layout(set = 0, binding = 14) uniform sampler2DArray cv2SunLutTex;
+#define CV2_CDC_BINDING 23
+#include "cv2_cdc.glsl"
+
+const int   kVolSteps           = 28;
+const vec3  kMoonColor          = vec3(0.92, 0.95, 1.0);
+const float kCityUpwellStrength = 0.004;
+const float kNightFloor         = 0.002;
+const float kCityCompressK      = 0.08;
+float cityBrightness(float lum) { float raw = max(0.0, lum - kNightFloor); return raw / (raw + kCityCompressK); }
+
+// Static spatial interleaved gradient noise (no temporal flicker on mirror reflections).
+float reflIgn(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
+
+// Curved Chapman Rayleigh + Mie optical depth from `org` along `dir` over distance `t` (== cloud_v2_march.comp).
+vec3 reflAirOD(vec3 org, vec3 dir, float t, vec3 betaR, float betaM)
+{
+    t = max(t, 1.0);
+    return betaR * (H_R * atmColumn(org, dir, t, H_R)) + vec3(betaM * 1.1 * H_M * atmColumn(org, dir, t, H_M));
+}
+
+// Delta-Eddington slab diffuse field (== cloud_v2_march.comp / cloud_v2_searefl.comp).
+float reflDiffuseField(float tauT, float tauB, float cosK, float g)
+{
+    float f = g * g, gp = g / (1.0 + g);
+    float t  = (1.0 - f) * tauT, ts = t + (1.0 - f) * tauB;
+    float et = exp(-t);
+    float C1 = (5.0 - exp(-ts)) / ((1.0 - gp) * ts + 4.0 / 3.0);
+    float I1 = C1 - 3.0 * et;
+    float I0 = 5.0 - (2.0 / 3.0) * C1 - (1.0 - gp) * C1 * t - 3.0 * et;
+    float J  = max(I0 + 0.3 * g * cosK * I1, 0.0) + (1.0 - f) * max(1.0 + 3.0 * gp * cosK, 0.0) * max(et - exp(-tauT), 0.0);
+    return 1.6 * J * exp(-cv2.shade.y * t);
+}
+
+float reflOctaves(float od)
+{
+    float ms = 0.0, a = 1.0, b = 1.0;
+    int   n  = int(cv2.mid3.y);
+    [[dont_unroll]] for (int k = 0; k < n; ++k) { a *= cv2.light.z; b *= cv2.light.w; ms += b * exp(-od * a); }
+    return ms;
+}
+
+// Far orbital cloud layer helpers (== cloud_v2_far.comp, using cv2SunLutTex for fast ozone sunlight/sky).
+float farTau(CV2Far c)
+{
+    if (c.frac <= 0.0) return 0.0;
+    float span  = max(c.top - c.base, 200.0);
+    float thick = span * mix(max(0.3, pow(c.e, 0.83)), mix(0.5, 1.0, c.e), c.strat);
+    return c.sigma * thick * 0.6 * cv2.farTune.z;
+}
+float slabR(float tau) { float a = 0.75 * (1.0 - 0.85); return a * tau / (1.0 + a * tau); }
+float slabRmu(float tau, float mu0) {
+    float m = max(mu0, 0.02);
+    return clamp(((1.0 - 0.85) * tau + (2.0 / 3.0 - m) * (1.0 - exp(-tau / m))) / (4.0 / 3.0 + (1.0 - 0.85) * tau), 0.0, 1.0);
+}
+
+vec3 farLit(vec3 up, float hTop, float R, float tau, float relief, float msB, vec3 sunDir, vec3 moonDir, vec3 dirE)
+{
+    vec3  pT     = up * (R_EARTH + hTop);
+    float sunUp  = dot(up, sunDir);
+    vec3  uvL    = vec3(cv2SunLutUV(sunUp, hTop), 0.0);
+    vec3  sunCol = textureLod(cv2SunLutTex, uvL, 0.0).rgb * cv2.look2.y;
+    float rP     = R_EARTH + hTop;
+    float horizS = -sqrt(max(1.0 - (R_EARTH / rP) * (R_EARTH / rP), 0.0));
+    float dayness = clamp((sunUp + 0.2) / 0.5, 0.0, 1.0);
+    float nightK  = 1.0 - min(dayness * 3.0, 1.0);
+    vec3  keyCol = sunCol * smoothstep(horizS - 0.004, horizS + 0.004, sunUp);
+    vec3  keyDir = sunDir;
+    if (dot(keyCol, keyCol) <= 0.0 && nightK > 0.0) {
+        keyCol = kMoonColor * cloud.moonTint.rgb * pc.moonDirENU.w * cloud.moonGain * cv2.misc.y * nightK
+               * smoothstep(-0.05, 0.1, dot(up, moonDir));
+        keyDir = moonDir;
+    }
+    float muK  = max(dot(up, keyDir), 0.0);
+    float muL  = pow(muK, 1.0 / (1.0 + cv2.farTune2.x));
+    vec3  keyL = keyCol * muL * slabRmu(tau, muK * relief) * relief * msB * (1.0 / PI) * cv2.farLight.x;
+    float twi  = smoothstep(horizS - 0.12, horizS, sunUp) * (1.0 - smoothstep(horizS + 0.05, horizS + 0.25, sunUp));
+    float skyDusk = smoothstep(horizS - 0.09, horizS + 0.04, sunUp);
+    uvL.z = 1.0;
+    vec3  skyZ = textureLod(cv2SunLutTex, uvL, 0.0).rgb * skyDusk * cv2.look.w * (1.0 + cv2.atmo.y * twi)
+               + (kMoonColor * cloud.terrainErosion.z + cloud.auroraLight.rgb) * (0.2 * cloud.moonGain * cv2.misc.y);
+    if (cloud.moonMisc.y > 0.5) {
+        keyL *= eclipseSunVis(pT * 1e-3, sunDir, 0.0);
+        skyZ *= eclipseSkyLight(pT * 1e-3, sunDir, hTop);
+    }
+    vec3  L = keyL + skyZ * R * cv2.farLight.y;
+    if (dayness < 0.9) {
+        vec2  uv = vec2((atan(dirE.y, dirE.x) + PI) / (2.0 * PI), (0.5 * PI - asin(clamp(dirE.z, -1.0, 1.0))) / PI);
+        vec3  cr = textureLod(earthNightTex, uv, 3.0).rgb;
+        float lum = dot(cr, vec3(0.2126, 0.7152, 0.0722));
+        L += (cr / max(lum, 0.001)) * cityBrightness(lum) * (1.0 - dayness) * kCityUpwellStrength
+           * cloud.ambientGain * (1.0 - R) * R;
+    }
+    return L;
+}
+
+void main()
+{
+    ivec2 local = ivec2(gl_GlobalInvocationID.xy);
+    if (local.x >= pc.rect.z || local.y >= pc.rect.w) return;
+    ivec2 pix = pc.rect.xy + local;
+
+    uvec4 reflG = imageLoad(reflGbuf, pix);
+    if (reflG.w != pc.slotId) return;
+
+    // Early out with clear transmittance when Clouds v2 is off or coverage is 0.
+    if ((cloud.dbgDisableMask & 32768u) != 0u || cv2.look.x <= 0.0) {
+        imageStore(outReflCloud, pix, uvec4(0u, packHalf2x16(vec2(0.0, 1.0)), floatBitsToUint(1e12), pc.slotId));
+        return;
+    }
+
+    // Decode bounced ray direction (ECEF) from reflGbuf.x (octahedral).
+    vec2 reflOct  = unpackUnorm2x16(reflG.x) * 2.0 - 1.0;
+    vec3 reflEcef = vec3(reflOct, 1.0 - abs(reflOct.x) - abs(reflOct.y));
+    if (reflEcef.z < 0.0)
+        reflEcef.xy = (1.0 - abs(reflEcef.yx)) * vec2(reflEcef.x >= 0.0 ? 1.0 : -1.0,
+                                                      reflEcef.y >= 0.0 ? 1.0 : -1.0);
+    reflEcef = normalize(reflEcef);
+
+    // Main camera ENU basis — tracing in this frame guarantees exact alignment with cv2.anchor*
+    // and every main-view storm/cyclone/cloud structure.
+    vec3 enuZ = normalize(pc.obsECEFDir.xyz);
+    vec3 enuX = normalize(cross(vec3(0.0, 0.0, 1.0), enuZ));
+    vec3 enuY = cross(enuZ, enuX);
+    mat3 enuToEcef = mat3(enuX, enuY, enuZ);
+
+    vec3  dir     = normalize(vec3(dot(reflEcef, enuX), dot(reflEcef, enuY), dot(reflEcef, enuZ)));
+    float eyeH    = terrainFrame.x + 2.0;
+    vec3  eye     = vec3(0.0, 0.0, R_EARTH + eyeH);
+    vec3  satRel  = pc.satRelObs.xyz + vec3(0.0, 0.0, pc.satRelObs.w - eyeH);
+    vec3  satPos  = eye + satRel;
+    float satH    = max(length(satPos) - R_EARTH, 0.0);
+    vec3  sunDir  = normalize(pc.sunDirENU.xyz);
+    vec3  moonDir = normalize(pc.moonDirENU.xyz);
+    float pixAng  = max(pc.obsECEFDir.w, 1e-5);
+
+    vec3  BETA_R  = BETA_R_BASE * cloud.atmosRayleighGain;
+    float BETA_M  = BETA_M_BASE * cloud.atmosMieGain;
+
+    vec2 seg0, seg1;
+    int  nSeg = cv2ShellSegments(satPos, dir, seg0, seg1);
+    if (nSeg == 0) {
+        // Bounced ray points into space — never enters Earth's cloud shell.
+        imageStore(outReflCloud, pix, uvec4(0u, packHalf2x16(vec2(0.0, 1.0)), floatBitsToUint(1e12), pc.slotId));
+        return;
+    }
+
+    // Clip segments to Earth's sphere so we never march underground.
+    float tEarth = raySphere(satPos, dir, R_EARTH).x;
+    if (tEarth > 0.0) {
+        if (nSeg == 2 && seg1.x >= tEarth) nSeg = 1;
+        if (nSeg == 2) seg1.y = min(seg1.y, tEarth);
+        if (nSeg >= 1) {
+            seg0.y = min(seg0.y, tEarth);
+            if (seg0.y <= seg0.x) nSeg = 0;
+        }
+    }
+    if (nSeg == 0) {
+        imageStore(outReflCloud, pix, uvec4(0u, packHalf2x16(vec2(0.0, 1.0)), floatBitsToUint(1e12), pc.slotId));
+        return;
+    }
+
+    // Per-ray cyclone / hurricane reach test (== cloud_v2_march.comp) so cyclones & eyewalls reflect accurately.
+    gCv2HurrNear = false;
+#if defined(CV2_STORM_BINDING)
+    if (cv2.hurricane.y + cv2.hurricane.z + cv2.hurricane.w > 0.0 && cv2CycHead.x > 0u) {
+        vec3  d0   = cv2Drift(cv2Pos(satRel + dir * seg0.x, eyeH, enuToEcef).dirE);
+        vec3  d1   = cv2Drift(cv2Pos(satRel + dir * (nSeg > 1 ? seg1.y : seg0.y), eyeH, enuToEcef).dirE);
+        vec3  dm   = normalize(d0 + d1);
+        float span = acos(clamp(dot(d0, d1), -1.0, 1.0));
+        [[dont_unroll]] for (uint i = 0u; i < min(cv2CycHead.x, kCv2CycloneMax); ++i) {
+            vec3  a   = cv2Cyclones[i].a.xyz;
+            float lim = cos(min(max(cv2Cyclones[i].c.x * 1.4, 20000.0) * (1.0 / R_EARTH) + 0.5 * span, 3.1));
+            if (max(dot(a, d0), dot(a, dm)) > lim || dot(a, d1) > lim) { gCv2HurrNear = true; break; }
+        }
+    }
+#endif
+
+    vec3  Lvol  = vec3(0.0);
+    float Tvol  = 1.0;
+    float tAcc  = 0.0;
+    float wAcc  = 0.0;
+
+    // ── Part A: 3D Volumetric Cloud v2 Raymarch (all LEO / low-altitude satellites) ──
+    if (pc.farBlend < 0.999) {
+        float len0 = max(seg0.y - seg0.x, 0.0);
+        float len1 = (nSeg > 1) ? max(seg1.y - seg1.x, 0.0) : 0.0;
+        float totLen = len0 + len1;
+
+        float cosSun  = dot(dir, sunDir);
+        float cosMoon = dot(dir, moonDir);
+        float phSunSS = cv2.phase.y * cv2HG(cosSun, cv2.phase.x) + cv2.phase.w * cv2HG(cosSun, cv2.phase.z);
+        float phSunMS = 0.85 * cv2HG(cosSun, 0.2) + 0.15 * cv2HG(cosSun, -0.4);
+        float phMoonSS = 0.8 * cv2HG(cosMoon, 0.6) + 0.2 * cv2HG(cosMoon, -0.2);
+        float phMoonMS = 0.85 * cv2HG(cosMoon, 0.2) + 0.15 * cv2HG(cosMoon, -0.4);
+
+        float jit  = reflIgn(vec2(pix));
+        float eyeR = R_EARTH + eyeH;
+
+        [[dont_unroll]] for (int k = 0; k < kVolSteps && totLen > 1.0; ++k) {
+            float ds = totLen / float(kVolSteps);
+            float s  = (float(k) + jit) * ds;
+            float t  = (s <= len0) ? (seg0.x + s) : (seg1.x + (s - len0));
+            vec3  pW  = satPos + dir * t;
+            vec3  rel = pW - eye;
+
+            // Clipmap layer-mask skip when within the main camera's clipmap reach (automatically 0xFFFF outside).
+            uint lm = cv2CdcMask(rel, eyeR);
+            if (lm == 0u) continue;
+            gCv2LayMask = lm;
+            CV2Pos p = cv2Pos(rel, eyeH, enuToEcef);
+            float fp = clamp(max(t * pixAng, 0.25 * ds), 60.0, 4000.0);
+            CV2Field f = cv2Field(p, -1.0, fp);
+            gCv2LayMask = 0xFFFFu;
+            if (f.sigma <= 1e-6) continue;
+            f.hf = max(f.hf, 0.0);
+
+            vec3  up     = normalize(pW);
+            float sUp    = dot(up, sunDir);
+            vec3  uvL    = vec3(cv2SunLutUV(sUp, p.h), 0.0);
+            vec3  sunCol = textureLod(cv2SunLutTex, uvL, 0.0).rgb;
+            vec3  skyUpH, skyDnH;
+            if (cv2.amb.x > 0.5) {
+                uvL.z = 2.0; skyUpH = textureLod(cv2SunLutTex, uvL, 0.0).rgb;
+                uvL.z = 3.0; skyDnH = textureLod(cv2SunLutTex, uvL, 0.0).rgb;
+            } else {
+                uvL.z = 1.0; skyUpH = textureLod(cv2SunLutTex, uvL, 0.0).rgb * cv2.look.w; skyDnH = skyUpH * 0.3;
+            }
+            float rP      = R_EARTH + p.h;
+            float horizS  = -sqrt(max(1.0 - (R_EARTH / rP) * (R_EARTH / rP), 0.0));
+            float sunVis  = smoothstep(horizS - 0.004, horizS + 0.004, sUp);
+            float dayness = clamp((sUp + 0.2) / 0.5, 0.0, 1.0);
+            float nightK  = 1.0 - min(dayness * 3.0, 1.0);
+            vec3  sunLit  = sunCol * sunVis * cv2.look2.y;
+            if (cloud.moonMisc.y > 0.5) {
+                sunLit *= eclipseSunVis(pW * 1e-3, sunDir, 0.0);
+                vec3 eC = eclipseSkyLight(pW * 1e-3, sunDir, p.h);
+                skyUpH *= eC; skyDnH *= eC;
+            }
+
+            bool  moonKey = (sunVis <= 0.0 || dot(sunLit, sunLit) <= 0.0);
+            vec3  keyCol  = moonKey
+                          ? (kMoonColor * cloud.moonTint.rgb * pc.moonDirENU.w * cloud.moonGain * cv2.misc.y * nightK
+                             * smoothstep(-0.05, 0.1, dot(up, moonDir)))
+                          : sunLit;
+            vec3  keyDir  = moonKey ? moonDir : sunDir;
+            float pSS     = moonKey ? phMoonSS : phSunSS;
+            float pMS     = moonKey ? phMoonMS : phSunMS;
+            float cosK    = moonKey ? cosMoon  : cosSun;
+            float muK     = max(dot(up, keyDir), 0.0);
+
+            // Short 3-step light march along keyDir + tail column to cloud top + STV shadow cascade.
+            float od = 0.0;
+            if (dot(keyCol, keyCol) > 0.0) {
+                float lBase = clamp(fp * 0.7, 300.0, 1800.0);
+                const float lPos[3] = float[3](0.35, 1.15, 2.75);
+                const float lDs[3]  = float[3](0.55, 1.10, 2.10);
+                float fpL = max(fp, 250.0);
+                [[dont_unroll]] for (int li = 0; li < 3; ++li) {
+                    vec3 qRel = rel + keyDir * (lBase * lPos[li]);
+                    CV2Pos qL = cv2Pos(qRel, eyeH, enuToEcef);
+                    if (qL.h > cv2.shell.y + 1500.0 || qL.h < -200.0) break;
+                    CV2Field fL = cv2Field(qL, -1.0, fpL);
+                    od += fL.sigma * max(1.0 - 0.8 * fL.thin - cv2.mid2.z * max(fL.soft, 0.0), 0.0) * (lBase * lDs[li]);
+                }
+                float hEnd = p.h + muK * (lBase * 3.8);
+                od += f.sigma * max(f.topH - hEnd, 0.0) / max(muK, 0.12) * 0.5;
+                if (!moonKey && cv2.stvH.z > 0.5) {
+                    float tauStv = -log(max(cv2StvT(rel + keyDir * (lBase * 3.8), hEnd), 1e-6));
+                    od = max(od, tauStv);
+                }
+            }
+            float dzB  = clamp(f.hf * max(f.topH - p.h, 0.0) / max(1.0 - f.hf, 0.05), 0.0, 20000.0);
+            float tauB = f.sigma * min(cv2.ms.w, dzB / max(muK, 0.2));
+            float msK  = (cv2.ms.x > 0.5) ? cv2.ms.z * reflDiffuseField(od, tauB, cosK, cv2.ms.y) : pMS * reflOctaves(od);
+            vec3  keyS = keyCol * (pSS * exp(-od) + msK * f.msBright);
+
+            // Hemispherical sky ambient through cloud above (== cloud_v2_searefl.comp).
+            float tauUp  = 0.6 * f.sigma * max(f.topH - p.h, 0.0);
+            float ambHue = mix(1.0 / (1.0 + 0.11 * tauUp), 1.0, cv2.shade.x);
+            float ambVis = mix(0.7, 1.0, f.hf) / (1.0 + 0.11 * tauUp);
+            float ambLow = 0.35 * (1.0 - f.hf) * (0.3 + 0.7 / (1.0 + 0.11 * tauUp));
+            vec3  hU = (0.5 * cv2.amb.y) * skyUpH, hD = (0.5 * cv2.amb.y) * skyDnH;
+            vec3  pE = enuToEcef * pW;
+            if (cv2.gnd.x > 0.5) {
+                float tdM  = cv2VtUpH(cv2VtUpCell(pE), max(f.topH, p.h));
+                float tauD = max((1.0 / max(tdM, 1e-3) - 1.0) / 0.11, 0.0);
+                if (tauD > 0.01) {
+                    float tdD = 1.0 / (1.0 + 0.11 * tauD), muS = max(sUp, 0.0);
+                    vec3  sDn = 2.0 * muS * max(min((0.5 + 0.75 * muS) * tdD, 1.0) - exp(-tauD / max(muS, 0.05)), 0.0) * sunLit;
+                    hU = hU * tdD + sDn;
+                    hD = hD * tdD + cv2.amb.z * sDn;
+                }
+            }
+            vec3  skyNgt = kMoonColor * cloud.moonTint.rgb * pc.moonDirENU.w * cloud.moonGain * cv2.misc.y * nightK * 0.03 * max(dot(up, moonDir), 0.0)
+                         + (kMoonColor * cloud.terrainErosion.z + cloud.auroraLight.rgb) * (0.2 * cloud.moonGain * cv2.misc.y);
+            float lU = dot(hU, vec3(0.2126, 0.7152, 0.0722)), lD = dot(hD, vec3(0.2126, 0.7152, 0.0722));
+            vec3  ambS = (mix(vec3(lU), hU, ambHue) * ambVis + mix(vec3(lD), hD, ambHue) * (ambLow / 0.35)
+                       + skyNgt * (ambVis + ambLow)) * f.ambient;
+
+            // Ground bounce + night city light upwelling.
+            vec3 bounceS = vec3(0.0);
+            if (!moonKey) {
+                vec3 keyB = sunLit;
+                if (cv2.gnd.x > 0.5) { vec4 vg = cv2VtAt4(pE); keyB *= min(vg.w + vg.y, 1.0); }
+                bounceS = keyB * max(sUp, 0.0) * 0.15 * cv2.look2.x * (1.0 - f.hf) * (1.0 - f.hf);
+            }
+            vec3 nightS = vec3(0.0);
+            if (dayness < 0.9 && f.hf < 0.45) {
+                vec3  dE  = p.dirE;
+                vec2  uv  = vec2((atan(dE.y, dE.x) + PI) / (2.0 * PI), (0.5 * PI - asin(clamp(dE.z, -1.0, 1.0))) / PI);
+                vec3  cr  = textureLod(earthNightTex, uv, 3.0).rgb;
+                float lum = dot(cr, vec3(0.2126, 0.7152, 0.0722));
+                nightS = (cr / max(lum, 0.001)) * cityBrightness(lum) * smoothstep(0.45, 0.0, f.hf)
+                       * (1.0 - dayness) * kCityUpwellStrength * cloud.ambientGain;
+            }
+
+            float a   = 1.0 - exp(-f.sigma * ds);
+            vec3  att = exp(-reflAirOD(satPos, dir, t, BETA_R, BETA_M));
+            Lvol += Tvol * a * att * (keyS + ambS + bounceS + nightS);
+            tAcc += Tvol * a * t;
+            wAcc += Tvol * a;
+            Tvol *= 1.0 - a;
+            if (Tvol < 0.01) break;
+        }
+    }
+
+    vec3  Lout  = Lvol * (1.0 - pc.farBlend);
+    float Tout  = mix(1.0, Tvol, 1.0 - pc.farBlend);
+    float meanT = (wAcc > 1e-4) ? (tAcc / wAcc) : 1e12;
+
+    // ── Part B: Far Orbital Multi-Layer Cloud Field (MEO/GEO satellites > ~1450 km) ──
+    if (pc.farBlend > 0.0 && satH > 16000.0) {
+        const float hL = 1500.0;
+        float tFar = raySphere(satPos, dir, R_EARTH + hL).x;
+        if (tFar > 0.0) {
+            vec3  pW  = satPos + dir * tFar;
+            vec3  rel = pW - eye;
+            vec3  up  = normalize(pW);
+            float mu  = max(-dot(dir, up), 0.02);
+            float fp  = tFar * pixAng / max(mu, 0.15);
+            CV2Pos p  = cv2Pos(rel, eyeH, enuToEcef);
+
+            float tauU = 0.0, mB = 4500.0, mT = 800.0;
+            {
+                float gl  = cv2Ground(p.dirE) * 0.8;
+                vec3  sPd = cv2Drift(p.seaProjE);
+                vec4  clm = textureLod(cv2MesoTex, cv2.anchorCluster.xyz + sPd * cv2.anchorCluster.w,
+                                       cv2Lod(fp, cv2.anchorCluster.w));
+                float cr  = clamp(0.5 + (clm.r - 0.5) * 4.4, 0.0, 1.0);
+                mB = 3000.0 + gl + 2600.0 * cr;
+                mT = mix(1200.0, 450.0, cr);
+                vec3  wd  = cv2Drift(p.dirE);
+                float tropTop = cv2.types[4].alt.x + (cv2.types[4].alt.y - cv2.types[4].alt.x) * cv2Tropo(wd);
+                vec4  clh = textureLod(cv2MesoTex, cv2.anchorCluster.xyz + sPd * cv2.anchorCluster.w
+                                       + vec3(0.41, 0.17, 0.69), cv2Lod(fp, cv2.anchorCluster.w));
+                float hB  = 0.74 * tropTop + (clh.r - 0.5) * 1200.0;
+                const float hT = 1100.0;
+                [[dont_unroll]] for (int k = 0; k < 6; ++k) {
+                    bool  mid = k < 3;
+                    float fk  = (float(k % 3) + 0.5) / 3.0;
+                    float h   = mid ? mB + mT * fk : hB + hT * fk;
+                    float tk  = raySphere(satPos, dir, R_EARTH + h).x;
+                    if (tk <= 0.0) continue;
+                    CV2Pos pk = cv2Pos(satRel + dir * tk, eyeH, enuToEcef);
+                    float o1, o2, o3;
+                    float sg = mid ? cv2MidSigma(pk, fp, o1, o2, o3) : cv2HighSigma(pk, fp, o1, o2);
+                    tauU += sg * ((mid ? mT : hT) / 3.0) / mu;
+                }
+            }
+
+            CV2Far c   = cv2FarColumn(p, fp);
+            float  tau = farTau(c);
+            vec3   Lf  = vec3(0.0);
+            float  Tf  = 1.0;
+            float  Rlow = 0.0;
+            if (tau > 1e-3) {
+                vec3  tx  = normalize(cross(up, abs(up.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0)));
+                vec3  ty2 = cross(up, tx);
+                float dl  = max(fp, 400.0);
+                CV2Far cx = cv2FarColumn(cv2Pos(rel + tx * dl, eyeH, enuToEcef), fp);
+                CV2Far cy = cv2FarColumn(cv2Pos(rel + ty2 * dl, eyeH, enuToEcef), fp);
+                float span = max(c.top - c.base, 200.0);
+                vec2  slope = vec2(cx.e - c.e, cy.e - c.e) * span * 0.6 / dl;
+                vec3  n   = normalize(up - tx * slope.x - ty2 * slope.y);
+                float hTop = c.base + span * mix(max(0.25, pow(c.e, 0.83)), mix(0.5, 1.0, c.e), c.strat);
+                float muS  = dot(up, sunDir);
+                float relief = muS > 1e-3 ? clamp(mix(1.0, dot(n, sunDir) / muS, 0.5 * smoothstep(0.1, 0.5, c.e)), 0.4, 1.5) : 1.0;
+                float fr   = clamp(c.frac, 0.0, 1.0);
+                float tanZ = sqrt(max(1.0 - mu * mu, 0.0)) / mu;
+                fr   = 1.0 - pow(1.0 - fr, 1.0 + min(cv2.farTune.x * tanZ, 12.0));
+                Rlow = fr * slabR(tau);
+                Lf   = fr * farLit(up, hTop, slabR(tau), tau, relief, c.msBright, sunDir, moonDir, p.dirE);
+                Tf   = 1.0 - fr * (1.0 - exp(-0.3 * tau / mu));
+            }
+            if (tauU > 1e-3) {
+                float RU = slabR(tauU * mu);
+                float TU = exp(-0.3 * tauU);
+                Lf  = farLit(up, mB + mT, RU, tauU * mu, 1.0, 1.0, sunDir, moonDir, p.dirE)
+                    + Lf * (1.0 - RU) * (1.0 - RU) / max(1.0 - RU * Rlow, 0.05);
+                Tf *= TU;
+            }
+            vec3 attF = exp(-reflAirOD(satPos, dir, tFar, BETA_R, BETA_M));
+            Lf *= attF;
+            float TfB = mix(1.0, Tf, pc.farBlend);
+            Lout += pc.farBlend * Lf * Tout;
+            float farOpq = (1.0 - TfB) * Tout;
+            Tout *= TfB;
+            if (farOpq > 1e-4) {
+                float om = max(1.0 - Tout - farOpq, 0.0);
+                meanT = (meanT < 1e11 && om > 1e-4) ? (om * meanT + farOpq * tFar) / (om + farOpq) : tFar;
+            }
+        }
+    }
+
+    Lout = clamp(Lout, vec3(0.0), vec3(65000.0));
+    Tout = clamp(Tout, 0.0, 1.0);
+    imageStore(outReflCloud, pix, uvec4(
+        packHalf2x16(Lout.rg),
+        packHalf2x16(vec2(Lout.b, Tout)),
+        floatBitsToUint(meanT),
+        pc.slotId));
+}

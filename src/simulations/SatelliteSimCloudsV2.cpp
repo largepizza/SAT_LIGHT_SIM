@@ -773,6 +773,7 @@ void SatelliteSim::createCloudsV2(VulkanContext &ctx)
         pli.pPushConstantRanges = &pcr;
         vkCreatePipelineLayout(dev, &pli, nullptr, &skyApPipeLayout);
     }
+    initCloudReflLayout(ctx);
     gCv2StormSpec = cv2StormUnified > 0.5f ? 1u : 0u;
     cv2StormSpecBuilt = gCv2StormSpec;
     // Always build Sun LUT pipeline (small, needed by Planetarium's SKY_LITE twilight).
@@ -898,6 +899,8 @@ void SatelliteSim::initCloudsV2FullResources(VulkanContext &ctx)
     addJ(&cv2SeaReflMipPipeline, "shaders/cloud_v2_searefl.comp.spv", cv2MarchPipeLayout, 0u, 0u, 1u, 0u, 3);
     addJ(&cv2CdcPipeline, "shaders/cloud_v2_cdc.comp.spv", cv2MarchPipeLayout, 0u, 0u, 0u, 0u, 3);
     addJ(&cv2CdcBakePipeline, "shaders/cloud_v2_cdc.comp.spv", cv2MarchPipeLayout, 0u, 0u, 1u, 0u, 3);
+    if (cloudReflPipeLayout)
+        addJ(&cloudReflPipeline, "shaders/cloud_refl.comp.spv", cloudReflPipeLayout);
     makeComputePipelinesBatch(ctx, jobs);
     char msg[128];
     snprintf(msg, sizeof(msg), "clouds v2: %zu volumetric pipelines + 3 noise volumes ready in %.0f ms",
@@ -1437,6 +1440,12 @@ void SatelliteSim::destroyCloudsV2(VkDevice device)
     cv2SeaReflPipeline = VK_NULL_HANDLE;
     if (cv2SeaReflMipPipeline) vkDestroyPipeline(device, cv2SeaReflMipPipeline, nullptr);
     cv2SeaReflMipPipeline = VK_NULL_HANDLE;
+    if (cloudReflPipeline) vkDestroyPipeline(device, cloudReflPipeline, nullptr);
+    if (cloudReflPipeLayout) vkDestroyPipelineLayout(device, cloudReflPipeLayout, nullptr);
+    if (cloudReflDescPool) vkDestroyDescriptorPool(device, cloudReflDescPool, nullptr);
+    if (cloudReflDescLayout) vkDestroyDescriptorSetLayout(device, cloudReflDescLayout, nullptr);
+    cloudReflPipeline = VK_NULL_HANDLE; cloudReflPipeLayout = VK_NULL_HANDLE;
+    cloudReflDescPool = VK_NULL_HANDLE; cloudReflDescLayout = VK_NULL_HANDLE; cloudReflDescSet = VK_NULL_HANDLE;
     if (cv2CdcPipeline) vkDestroyPipeline(device, cv2CdcPipeline, nullptr);
     if (cv2CdcBakePipeline) vkDestroyPipeline(device, cv2CdcBakePipeline, nullptr);
     cv2CdcPipeline = cv2CdcBakePipeline = VK_NULL_HANDLE;
@@ -1636,6 +1645,105 @@ void SatelliteSim::writeCloudsV2ConsumerDescriptors(VulkanContext &ctx)
     w.push_back(imageWrite(beamSelfMarchDescSet, 8, TEX, &meso));
     w.push_back(imageWrite(beamSelfMarchDescSet, 9, TEX, &morph));
     w.push_back(bufferWrite(beamSelfMarchDescSet, 10, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, &storms));
+    frameSafeUpdateDescriptorSets(ctx.device, (uint32_t)w.size(), w.data(), 0, nullptr);
+    writeCloudReflDescriptors(ctx);
+}
+
+void SatelliteSim::initCloudReflLayout(VulkanContext &ctx)
+{
+    VkDevice dev = ctx.device;
+    const VkDescriptorType UBO = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+                           TEX = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                           SSBO = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                           IMG = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+    const std::pair<uint32_t, VkDescriptorType> spec[] = {
+        {0, UBO}, {1, UBO}, {2, TEX}, {3, TEX}, {4, TEX}, {5, TEX}, {7, TEX}, {8, SSBO},
+        {10, IMG}, {11, IMG}, {12, SSBO}, {14, TEX}, {20, TEX}, {23, SSBO}, {25, TEX}, {26, SSBO}};
+    std::vector<VkDescriptorSetLayoutBinding> b;
+    b.reserve(std::size(spec));
+    for (auto [idx, ty] : spec)
+        b.push_back({idx, ty, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr});
+    VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    li.bindingCount = (uint32_t)b.size();
+    li.pBindings = b.data();
+    vkCreateDescriptorSetLayout(dev, &li, nullptr, &cloudReflDescLayout);
+
+    VkDescriptorPoolSize ps[4] = {{UBO, 2}, {TEX, 8}, {SSBO, 4}, {IMG, 2}};
+    VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    pi.maxSets = 1;
+    pi.poolSizeCount = 4;
+    pi.pPoolSizes = ps;
+    vkCreateDescriptorPool(dev, &pi, nullptr, &cloudReflDescPool);
+    VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    ai.descriptorPool = cloudReflDescPool;
+    ai.descriptorSetCount = 1;
+    ai.pSetLayouts = &cloudReflDescLayout;
+    vkAllocateDescriptorSets(dev, &ai, &cloudReflDescSet);
+
+    VkPushConstantRange pcr{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(CloudReflPC)};
+    VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    pli.setLayoutCount = 1;
+    pli.pSetLayouts = &cloudReflDescLayout;
+    pli.pushConstantRangeCount = 1;
+    pli.pPushConstantRanges = &pcr;
+    vkCreatePipelineLayout(dev, &pli, nullptr, &cloudReflPipeLayout);
+}
+
+void SatelliteSim::writeCloudReflDescriptors(VulkanContext &ctx)
+{
+    if (!cloudReflDescSet || !cv2ParamsBuf || !cv2WeatherView)
+        return;
+    const VkDescriptorType UBO = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+                           TEX = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                           SSBO = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                           IMG = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+    VkDescriptorBufferInfo cpInfo{cloudParamsBuf, 0, sizeof(GpuCloudParams)};
+    VkDescriptorBufferInfo v2Info{cv2ParamsBuf, 0, sizeof(GpuCloudV2Params)};
+    VkDescriptorImageInfo weather{cv2RepeatSampler, cv2WeatherView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    VkImageView shV = cv2ShapeActiveView();
+    VkImageView dtV = cv2DetailActiveView();
+    VkDescriptorImageInfo shape{cv2RepeatSampler, shV,
+                                shV == cv2BvDummyView ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    VkDescriptorImageInfo detail{cv2RepeatSampler, dtV,
+                                 dtV == cv2BvDummyView ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    VkDescriptorImageInfo meso{cv2RepeatSampler, cv2MesoView ? cv2MesoView : cv2BvDummyView,
+                               cv2MesoView ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL};
+    VkDescriptorImageInfo night{earthNightSampler ? earthNightSampler : noiseSampler,
+                                earthNightView ? earthNightView : noiseTexView,
+                                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    VkDescriptorBufferInfo terr{terrainFrameBuf, 0, VK_WHOLE_SIZE};
+    VkDescriptorBufferInfo flashes{cv2FlashBuf, 0, VK_WHOLE_SIZE};
+    VkDescriptorImageInfo sunLut{cv2ClampSampler, cv2SunLutView, VK_IMAGE_LAYOUT_GENERAL};
+    VkDescriptorImageInfo morph{cv2RepeatSampler, cv2MorphView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    VkDescriptorBufferInfo cdc{cv2CdcBuf, 0, VK_WHOLE_SIZE};
+    VkDescriptorImageInfo elev{earthElevSampler ? earthElevSampler : noiseSampler,
+                               earthElevView ? earthElevView : noiseTexView,
+                               VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    VkDescriptorBufferInfo storms{stormBuf, 0, VK_WHOLE_SIZE};
+    std::vector<VkWriteDescriptorSet> w;
+    w.reserve(16);
+    w.push_back(bufferWrite(cloudReflDescSet, 0, UBO, &cpInfo));
+    w.push_back(bufferWrite(cloudReflDescSet, 1, UBO, &v2Info));
+    w.push_back(imageWrite(cloudReflDescSet, 2, TEX, &weather));
+    w.push_back(imageWrite(cloudReflDescSet, 3, TEX, &shape));
+    w.push_back(imageWrite(cloudReflDescSet, 4, TEX, &detail));
+    w.push_back(imageWrite(cloudReflDescSet, 5, TEX, &meso));
+    w.push_back(imageWrite(cloudReflDescSet, 7, TEX, &night));
+    w.push_back(bufferWrite(cloudReflDescSet, 8, SSBO, &terr));
+    w.push_back(bufferWrite(cloudReflDescSet, 12, SSBO, &flashes));
+    w.push_back(imageWrite(cloudReflDescSet, 14, TEX, &sunLut));
+    w.push_back(imageWrite(cloudReflDescSet, 20, TEX, &morph));
+    w.push_back(bufferWrite(cloudReflDescSet, 23, SSBO, &cdc));
+    w.push_back(imageWrite(cloudReflDescSet, 25, TEX, &elev));
+    w.push_back(bufferWrite(cloudReflDescSet, 26, SSBO, &storms));
+    VkDescriptorImageInfo reflGInfo{}, reflCloudInfo{};
+    if (meshRendererInit && meshRenderer.sceneReflGView() && meshRenderer.reflCloudView())
+    {
+        reflGInfo = {VK_NULL_HANDLE, meshRenderer.sceneReflGView(), VK_IMAGE_LAYOUT_GENERAL};
+        reflCloudInfo = {VK_NULL_HANDLE, meshRenderer.reflCloudView(), VK_IMAGE_LAYOUT_GENERAL};
+        w.push_back(imageWrite(cloudReflDescSet, 10, IMG, &reflGInfo));
+        w.push_back(imageWrite(cloudReflDescSet, 11, IMG, &reflCloudInfo));
+    }
     frameSafeUpdateDescriptorSets(ctx.device, (uint32_t)w.size(), w.data(), 0, nullptr);
 }
 

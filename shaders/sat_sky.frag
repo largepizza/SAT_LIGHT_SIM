@@ -312,7 +312,8 @@ layout(std430, set = 0, binding = 24) readonly buffer StarEnvBuf {
 };
 #endif
 #ifdef SKY_REFL
-layout(set = 0, binding = 25, rgba32ui) uniform readonly uimage2D reflGbuf; // SatMeshRenderer
+layout(set = 0, binding = 25, rgba32ui) uniform readonly uimage2D reflGbuf;     // SatMeshRenderer
+layout(set = 0, binding = 34, rgba32ui) uniform readonly uimage2D reflCloudImg; // cloud_refl.comp (Tier 2)
 #endif
 
 layout(location = 0) out vec4 outColor;
@@ -484,6 +485,26 @@ vec3 cv2SkyPsiAt(float mu, float h)
                mix(cv2SkyPsi[i1.y * 32 + i0.x].rgb, cv2SkyPsi[i1.y * 32 + i1.x].rgb, f.x), f.y);
 }
 #include "sky_agx.glsl"
+#endif
+#ifdef SKY_REFL
+// Sharp mirror reflection atmosphere parity (Tier 1): reuse the main sky's multiple-scattering LUT
+// (cv2SkyPsi / cv2GroundSky in binding 30, baked by cloud_v2_sunlut.comp) and cv2.amb.w (binding 31)
+// so reflected ozone absorption, horizon twilight, and terrain sky ambient match the main sky
+// without touching SKY_LITE's SPIR-V budget or binding the main camera's froxels.
+layout(std140, set = 0, binding = 31) uniform CloudsV2Refl { layout(offset = 1760) vec4 amb; } cv2Refl;
+layout(std430, set = 0, binding = 30) readonly buffer CV2FlashRefl {
+    layout(offset = 27607344) vec4 cv2SkyPsi[32 * 32];
+    layout(offset = 27623728) vec4 cv2GroundSky[64];
+};
+vec3 cv2SkyPsiAt(float mu, float h)
+{
+    vec2  xy = clamp(vec2(mu * 0.5 + 0.5, sqrt(clamp(h / (R_ATMOS - R_EARTH), 0.0, 1.0))) * 32.0 - 0.5, 0.0, 31.0);
+    ivec2 i0 = ivec2(floor(xy));
+    ivec2 i1 = min(i0 + 1, ivec2(31));
+    vec2  f  = xy - vec2(i0);
+    return mix(mix(cv2SkyPsi[i0.y * 32 + i0.x].rgb, cv2SkyPsi[i0.y * 32 + i1.x].rgb, f.x),
+               mix(cv2SkyPsi[i1.y * 32 + i0.x].rgb, cv2SkyPsi[i1.y * 32 + i1.x].rgb, f.x), f.y);
+}
 #endif
 #include "eclipse.glsl"  // the Moon's shadow per point (solar eclipses)     // unified scene depth (gl_FragDepth)
 
@@ -4496,7 +4517,31 @@ void main() {
     // composite (`color = color * cloudB.rgb + cloudA.rgb`) still applies later, after the
     // 2D flat cloud-layer overlay and satellite glow so those get attenuated too; this early
     // sample only reads the alpha channels needed for occlusion tests.
-#ifdef SKY_ENV
+#ifdef SKY_REFL
+    // Tier 2 bounced-ray Cloud v2 reflection (cloud_refl.comp, binding 34): rgb = radiance (half),
+    // a = transmittance (half), z = exact float32 mean cloud distance (m), w = slotId (reflG.w).
+    // Only read when Clouds v2 is enabled and the stored slotId matches this pixel's mirror slot.
+    vec2  cloudUV        = vec2(0.0);
+    vec4  cloudACenter   = vec4(0.0, 0.0, 0.0, -60000.0);
+    vec4  cloudBCenter   = vec4(1.0);
+    bool  reflCloudUsed  = false;
+    if ((cloud.dbgDisableMask & 32768u) == 0u) {
+        uvec4 rc = imageLoad(reflCloudImg, ivec2(gl_FragCoord.xy));
+        if (rc.w == reflG.w) {
+            vec2  rg       = unpackHalf2x16(rc.x);
+            vec2  bt       = unpackHalf2x16(rc.y);
+            float rcT      = clamp(bt.y, 0.0, 1.0);
+            float rcDistM  = uintBitsToFloat(rc.z);
+            // Signed distance in km matches cloudTargetA.a: >= 0 opaque (occludes Moon), < 0 translucent/clear.
+            float rcDistKm = (rcDistM < 1e11) ? ((rcT < 0.1) ? (rcDistM * 0.001) : -(rcDistM * 0.001)) : -60000.0;
+            cloudACenter   = vec4(max(vec3(rg, bt.x), vec3(0.0)), rcDistKm);
+            cloudBCenter   = vec4(vec3(rcT), 1.0);
+            reflCloudUsed  = true;
+        }
+    }
+    vec4  cloudA         = cloudACenter;
+    vec4  cloudB         = cloudBCenter;
+#elif defined(SKY_ENV)
     // No half-res cloud targets for another viewpoint: neutral composite (A adds nothing, B passes
     // everything, no opaque-cloud distance, no ground shadow). The flat layers carry the clouds.
     vec2  cloudUV        = vec2(0.0);
@@ -4861,6 +4906,8 @@ void main() {
     bool  skyMsOn = false;
 #ifdef SKY_SUN_SHADOW
     skyMsOn = cv2.amb.w > 0.5;
+#elif defined(SKY_REFL)
+    skyMsOn = cv2Refl.amb.w > 0.5;
 #endif
 #endif
     float odR_cam = 0.0;
@@ -5151,6 +5198,20 @@ void main() {
                     * cv2SkyPsiAt(dot(normalize(sp), sunDir), h) * eclK;
             msS  += ps * (BETA_R * densR0 + BETA_M * densM0);
             msSF += ps * aFK * (BETA_R * (densR0 * fRK) + BETA_M * (densM0 * fMK)) * fwC;
+        }
+#elif defined(SKY_REFL)
+        // Tier 1 sharp reflection multiple scattering (with piece-height hPF for airFront in front of reflected clouds).
+        vec3 eclK = vec3(1.0);
+        if (cloud.moonMisc.y > 0.5) {
+            float vD = eclipseSunVis(sp * 1e-3, sunDir, 0.0);
+            eclK = vec3(vD) + (1.0 - vD) * kEclipseMultiScatter * eclipseSkyLight(sp * 1e-3, sunDir, h);
+        }
+        if (skyMsOn) {
+            vec3 aM  = exp(-(BETA_R * (odR_cam - 0.5 * densR0) + BETA_M * 1.1 * (odM_cam - 0.5 * densM0)));
+            vec3 ps  = cv2SkyPsiAt(dot(normalize(sp), sunDir), h) * eclK;
+            msS  += aM * (BETA_R * densR0 + BETA_M * densM0) * ps;
+            vec3 psF = fPart ? cv2SkyPsiAt(dot(normalize(sp), sunDir), hPF) * eclK : ps;
+            msSF += aM * aFK * (BETA_R * (densR0 * fRK) + BETA_M * (densM0 * fMK)) * (fwC * psF);
         }
 #endif
         if (litF < 1.0) {
@@ -6550,6 +6611,15 @@ void main() {
             skyAmbGate = 1.0;
         }
 #else
+#ifdef SKY_REFL
+        if (skyMsOn) {
+            float x  = clamp((0.5 + 0.5 * sign(geoSunDot) * pow(abs(geoSunDot), 1.0 / 3.0)) * 64.0 - 0.125, 0.0, 63.0);
+            int   i0 = int(x);
+            skyAmbientTerrain = mix(cv2GroundSky[i0].rgb, cv2GroundSky[min(i0 + 1, 63)].rgb, x - float(i0)) * (1.0 / 3.2);
+            if (cloud.moonMisc.y > 0.5) skyAmbientTerrain *= eclipseSkyLight(hitPt * 1e-3, sunDir, length(hitPt) - R_EARTH);
+            skyAmbGate = 1.0;
+        } else
+#endif
         {
             vec3  zenT = normalize(hitPt);  // terrain zenith (radially outward)
             vec2  tSAT = raySphere(hitPt, zenT, R_ATMOS);
@@ -7957,7 +8027,10 @@ void main() {
     // had this backwards (cirrus drew over the low deck regardless of which was actually nearer).
     for (int li = 3; li >= 0; --li) {
         if (cloud.layers[li].enabled < 0.5) continue;
-#ifndef SKY_ENV
+#ifdef SKY_REFL
+        // Tier 2 bounced-ray Cloud v2 reflection already covers low/mid/cirrus/storm decks; skip flat stand-ins.
+        if (reflCloudUsed && li < 2) continue;
+#elif !defined(SKY_ENV)
         // The volumetric clouds draw the low/mid clouds at every distance, so no flat stand-in —
         // unless their march is knocked out (Planetarium/Potato), which leaves the flat layer.
         if (li == 0 && (cloud.dbgDisableMask & 32768u) == 0u) continue;
