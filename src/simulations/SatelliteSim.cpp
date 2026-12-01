@@ -24,6 +24,8 @@
 #include <algorithm>
 #include <stdexcept>
 #include <fstream>
+#include <set>
+#include <tuple>
 #include <unordered_map>
 #include <map>
 #include <atomic>
@@ -1536,6 +1538,7 @@ struct TopK
 void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float dt)
 {
     fprof::markReset();
+    applyPendingRosterSet(ctx); // (a roster rebuild: before anything records a roster buffer)
     applyConstMitigation(ctx); // a roster rebuild when the setting changed: before anything records a roster buffer
     cv2SyncShapeVolume(ctx);   // before anything below binds a set that reads the shape volume
     cv2EnsureCdcBuffer(ctx);   // ... or the clipmap
@@ -8700,6 +8703,9 @@ void SatelliteSim::recordDraw(VkCommandBuffer cmd, VulkanContext &ctx, float dt)
         recordPlanetDiscs(cmd, pc);                  // the resolved discs (SatelliteSimPlanets.cpp)
     }
 
+    // ── Pass 3.7: orbit lines and the reference circles (SatelliteSimOrbitLines.cpp; nothing while none is on) ──
+    recordOrbitLines(cmd, ctx);
+
     // ── Pass 4: flare/corona composite (flare architecture overhaul) ──────────
     // Additive fullscreen triangle sampling the blurred/streaked buffer recordCompute() built
     // this frame — replaces the old per-pixel flareEntries loop in sat_sky.frag. Deliberately
@@ -9505,6 +9511,7 @@ void SatelliteSim::cleanup(VkDevice device)
 
     destroyRainParticles(device);
     destroyLightningResources(device);
+    destroyOrbitLines(device); // (its layout holds starDescLayout)
     vkDestroyPipeline(device, starPipeline, nullptr);
     vkDestroyPipelineLayout(device, starPipeLayout, nullptr);
     vkDestroyDescriptorPool(device, starDescPool, nullptr);
@@ -11561,6 +11568,12 @@ void SatelliteSim::rebuildRoster(VulkanContext &ctx)
     kesslerShutdown(); // its world indexes the old roster
     kUserEvents.clear();
     kPool.clear();
+    // The "Collision debris" pseudo-constellation moves when an entry before it comes or goes.
+    kDebrisConst = -1;
+    for (size_t i = 0; i < constellations.size(); ++i)
+        if (constellations[i].everySet)
+            kDebrisConst = (int)i;
+    kesslerWorldSet_ = activeSet_; // (after the shutdown above: the old world's cache was the old set's to write)
     buildOrbits();
     destroySatRosterBuffers(ctx.device);
     createSatRosterBuffers(ctx);
@@ -11627,10 +11640,11 @@ bool SatelliteSim::rosterAdd(VulkanContext &ctx, const std::string &name, std::s
                 *why = "already in the roster";
             return false;
         }
-    if (constellations.size() >= 32)
+    if (constellations.size() >= kMaxConstellationBits)
     {
         if (why)
-            *why = "the roster holds at most 32 constellations (enabled/highlight masks)";
+            *why = "the roster holds at most " + std::to_string(kMaxConstellationBits) +
+                   " constellations (Show / Highlight bits)";
         return false;
     }
     std::vector<ConstellationConfig> next;
@@ -11658,6 +11672,53 @@ bool SatelliteSim::rosterAdd(VulkanContext &ctx, const std::string &name, std::s
     constellations = std::move(next);
     rebuildRoster(ctx);
     return true;
+}
+
+// Switches the roster to another set: the main roster ("") or a file of <exe dir>/constellation_sets. One rebuild;
+// the entries of the other sets stay definitions and cost nothing per frame. Each entry's Show / Highlight state is
+// kept across the switch. The Kessler world restarts for the new roster: the main roster finds its shipped prebake
+// again (its hash does not see the sets), any other set is computed live and never cached.
+bool SatelliteSim::rosterSet(VulkanContext &ctx, const std::string &id, std::string *why)
+{
+    bool known = false;
+    for (const RosterSetInfo &s : rosterSets_)
+        known = known || s.id == id;
+    if (!known)
+    {
+        if (why)
+            *why = "no roster set '" + id + "' (see roster sets)";
+        return false;
+    }
+    if (id == activeSet_)
+        return true;
+    // What the player toggled in this set comes back with it.
+    for (const ConstellationConfig &c : constellations)
+        for (ConstellationConfig &d : constellationDefs)
+            if (d.name == c.name)
+            {
+                d.enabled = c.enabled;
+                d.highlight = c.highlight;
+                d.orbitLines = c.orbitLines;
+            }
+    std::vector<ConstellationConfig> next;
+    for (const ConstellationConfig &d : constellationDefs)
+        if ((d.set == id || d.everySet) && next.size() < kMaxConstellationBits)
+            next.push_back(d);
+    constellations = std::move(next);
+    activeSet_ = id;
+    rebuildRoster(ctx);
+    Log::line("roster set: " + (id.empty() ? std::string("main") : id));
+    return true;
+}
+
+void SatelliteSim::applyPendingRosterSet(VulkanContext &ctx)
+{
+    if (!pendingRosterSetValid_)
+        return;
+    pendingRosterSetValid_ = false;
+    std::string why;
+    if (!rosterSet(ctx, pendingRosterSet_, &why))
+        Log::line("roster set: " + why);
 }
 
 // ─── createCloudNoisePipeline ────────────────────────────────────────────────
@@ -17000,6 +17061,7 @@ void SatelliteSim::initStars(VulkanContext &ctx)
     frameSafeUpdateDescriptorSets(ctx.device, 5, wr, 0, nullptr);
 
     createStarPipeline(ctx);
+    createOrbitLineResources(ctx); // the orbit lines read the star set's cloud target and scene depth
 
     // Do an initial upload so stars are visible from frame 1.
     updateStars();
@@ -18054,6 +18116,11 @@ void SatelliteSim::writeResolvedSatTypes() const
 void SatelliteSim::initConstellation()
 {
     loadDefinitions();
+    if (rosterSets_.empty()) // (the hardcoded fallback: no set files were read)
+    {
+        rosterSets_.push_back({"", "Real sky", "The shipped roster.", 0});
+        firstSetType_ = satTypes.size();
+    }
     // Every type — JSON or hardcoded fallback, legacy or explicit — ends up as rigid attitude
     // groups here; that is the only form the GPU sees (lighting overhaul Phase 2).
     for (SatelliteType &t : satTypes)
@@ -18069,7 +18136,7 @@ void SatelliteSim::initConstellation()
             break;
         }
     kDebrisConst = -1;
-    if (constellations.size() < 32 && !satTypes.empty())
+    if (constellations.size() < kMaxConstellationBits && !satTypes.empty())
     {
         ConstellationConfig dc{};
         dc.name = "Collision debris";
@@ -18077,6 +18144,7 @@ void SatelliteSim::initConstellation()
         dc.enabled = true;
         dc.numPlanes = 0;
         dc.perPlane = 0;
+        dc.everySet = true;
         kDebrisConst = (int)constellations.size();
         constellations.push_back(dc);
     }
@@ -18211,7 +18279,7 @@ void SatelliteSim::loadDefinitions()
     // Geometry models are loaded here but BAKED after the constellations are read: the lobe
     // budget depends on how many satellites use the type (see bakeModelType).
     std::vector<std::pair<size_t, SatModel>> pendingModels;
-    for (const auto &jt : j.value("satellite_types", nlohmann::json::array()))
+    auto addType = [&](const nlohmann::json &jt)
     {
         SatelliteType t;
         t.name = jt["name"].get<std::string>();
@@ -18238,7 +18306,7 @@ void SatelliteSim::loadDefinitions()
             {
                 pendingModels.emplace_back(satTypes.size(), std::move(model));
                 satTypes.push_back(std::move(t));
-                continue;
+                return;
             }
             t.modelId.clear();
         }
@@ -18264,7 +18332,9 @@ void SatelliteSim::loadDefinitions()
         if (jt.contains("secondary"))
             t.secondary = parseSurfaceSpec(jt["secondary"], t.groups, t.name);
         satTypes.push_back(std::move(t));
-    }
+    };
+    for (const auto &jt : j.value("satellite_types", nlohmann::json::array()))
+        addType(jt);
 
     // Build name → index map so constellations can reference types by name.
     std::unordered_map<std::string, uint32_t> typeMap;
@@ -18272,10 +18342,9 @@ void SatelliteSim::loadDefinitions()
         typeMap[satTypes[i].name] = i;
 
     // ── Constellations ────────────────────────────────────────────────────────
-    constellations.clear();
-    for (const auto &jc : j.value("constellations", nlohmann::json::array()))
+    // One entry: false = skipped (the reason is logged). Shared by the main roster and the roster sets below.
+    auto parseConstellation = [&](const nlohmann::json &jc, ConstellationConfig &c) -> bool
     {
-        ConstellationConfig c;
         c.name = jc["name"].get<std::string>();
         c.numPlanes = jc.value("num_planes", 0);
         c.perPlane = jc.value("per_plane", 0);
@@ -18290,7 +18359,7 @@ void SatelliteSim::loadDefinitions()
             fprintf(stderr, "[SatelliteSim] Constellation '%s' references unknown type '%s';"
                             " skipping.\n",
                     c.name.c_str(), typeName.c_str());
-            continue;
+            return false;
         }
         c.typeIdx = it->second;
         c.typeIdxBase = (int)c.typeIdx;
@@ -18316,6 +18385,11 @@ void SatelliteSim::loadDefinitions()
         c.altJitterM = jc.value("alt_jitter_km", 0.0f) * 1000.0f;
         c.raan = glm::radians(jc.value("raan_deg", 0.0f));
         c.alignTerminator = jc.value("align_terminator", false);
+        c.ltanH = jc.value("ltan_h", 18.0f);
+        c.orbitLines = jc.value("orbit_lines", false);
+        if (jc.contains("orbit_color") && jc["orbit_color"].is_array() && jc["orbit_color"].size() == 3)
+            c.orbitColor = {jc["orbit_color"][0].get<float>(), jc["orbit_color"][1].get<float>(),
+                            jc["orbit_color"][2].get<float>()};
         c.numRings = jc.value("num_rings", 1);
         c.ringSpacingM = jc.value("ring_spacing_km", 0.0f) * 1000.0f;
         c.clusterSize = std::max(1, jc.value("cluster_size", 1));
@@ -18363,7 +18437,7 @@ void SatelliteSim::loadDefinitions()
             if (total <= 0)
             {
                 Log::line("constellations.json: '" + c.name + "' is a Shells constellation with no satellites in its groups; skipping.");
-                continue;
+                return false;
             }
             c.numPlanes = (int)std::min<long long>(total, 0x7fffffff);
             c.perPlane = 1;
@@ -18435,7 +18509,7 @@ void SatelliteSim::loadDefinitions()
             if (c.members.empty())
             {
                 Log::line("constellations.json: '" + c.name + "' is a List constellation with no members; skipping.");
-                continue;
+                return false;
             }
             c.numPlanes = (int)c.members.size();
             c.perPlane = 1;
@@ -18446,10 +18520,17 @@ void SatelliteSim::loadDefinitions()
         else if (!jc.contains("num_planes") || !jc.contains("per_plane") || !jc.contains("alt_km"))
         {
             Log::line("constellations.json: '" + c.name + "' needs num_planes, per_plane and alt_km; skipping.");
-            continue;
+            return false;
         }
 
-        constellations.push_back(std::move(c));
+        return true;
+    };
+    constellations.clear();
+    for (const auto &jc : j.value("constellations", nlohmann::json::array()))
+    {
+        ConstellationConfig c;
+        if (parseConstellation(jc, c))
+            constellations.push_back(std::move(c));
     }
 
     // ── Kessler debris kit (round 2): the large pieces a breakup leaves ─────────
@@ -18526,6 +18607,103 @@ void SatelliteSim::loadDefinitions()
         }
     }
 
+    // ── Roster sets (2026-11-30): <exe dir>/constellation_sets/<id>.json ────────
+    // A set is another roster a player can switch to at runtime (rosterSet): demonstrators, a 10M benchmark.
+    // Same schema as constellations.json ("satellite_types", "constellations") plus "label" / "note" / "order".
+    // Its entries are NOT in the roster at startup; they wait in constellationDefs. Its types are appended here,
+    // after every type the main roster, the debris kit and the rockets made, so no existing type index moves and
+    // the main roster's Kessler world (and its shipped prebake) is the one it is without any set file.
+    setDefsPending_.clear();
+    rosterSets_.clear();
+    rosterSets_.push_back({"", "Real sky", "The shipped roster: every real and filed constellation.", 0});
+    firstSetType_ = satTypes.size();
+    {
+        std::error_code ec;
+        const std::filesystem::path dir = std::filesystem::path(exeDir_) / "constellation_sets";
+        std::vector<std::pair<int, std::filesystem::path>> files;
+        for (const auto &de : std::filesystem::directory_iterator(dir, ec))
+            if (de.path().extension() == ".json")
+                files.emplace_back(0, de.path());
+        std::vector<nlohmann::json> docs(files.size());
+        for (size_t i = 0; i < files.size(); ++i)
+        {
+            std::ifstream sf(files[i].second);
+            try
+            {
+                if (sf.is_open())
+                    sf >> docs[i];
+            }
+            catch (const nlohmann::json::exception &e)
+            {
+                Log::line("constellation_sets: cannot parse '" + files[i].second.filename().string() + "': " + e.what());
+                docs[i] = nlohmann::json();
+            }
+            files[i].first = docs[i].is_object() ? docs[i].value("order", 100) : 100;
+        }
+        std::vector<size_t> ord(files.size());
+        for (size_t i = 0; i < ord.size(); ++i)
+            ord[i] = i;
+        std::sort(ord.begin(), ord.end(), [&](size_t a, size_t b) {
+            return files[a].first != files[b].first ? files[a].first < files[b].first
+                                                    : files[a].second.filename() < files[b].second.filename();
+        });
+        for (size_t oi : ord)
+        {
+            const nlohmann::json &x = docs[oi];
+            if (!x.is_object())
+                continue;
+            RosterSetInfo info;
+            info.id = files[oi].second.stem().string();
+            info.label = x.value("label", info.id);
+            info.note = x.value("note", std::string());
+            for (const auto &jt : x.value("satellite_types", nlohmann::json::array()))
+            {
+                const std::string tn = jt.value("name", std::string());
+                if (tn.empty())
+                    continue;
+                if (typeMap.count(tn))
+                {
+                    if (typeMap[tn] < firstSetType_)
+                        Log::line("constellation_sets: '" + info.id + "': type '" + tn +
+                                  "' is a roster type already; the set flies that one.");
+                    continue; // (or another set made it: shared)
+                }
+                const size_t before = satTypes.size();
+                addType(jt);
+                if (satTypes.size() > before)
+                    typeMap[tn] = (uint32_t)before;
+            }
+            for (const auto &jc : x.value("constellations", nlohmann::json::array()))
+            {
+                ConstellationConfig c;
+                if (!parseConstellation(jc, c))
+                    continue;
+                bool clash = false;
+                for (const ConstellationConfig &o : constellations)
+                    clash = clash || o.name == c.name;
+                for (const ConstellationConfig &o : setDefsPending_)
+                    clash = clash || o.name == c.name;
+                if (clash)
+                {
+                    Log::line("constellation_sets: '" + info.id + "': a constellation named '" + c.name +
+                              "' exists already; skipping.");
+                    continue;
+                }
+                c.set = info.id;
+                info.satellites += (uint64_t)std::max(c.numPlanes, 0) * (uint64_t)std::max(c.perPlane, 0);
+                setDefsPending_.push_back(std::move(c));
+            }
+            if (info.satellites > 0)
+                rosterSets_.push_back(std::move(info));
+        }
+        for (const ConstellationConfig &c : constellations)
+            rosterSets_[0].satellites += (uint64_t)std::max(c.numPlanes, 0) * (uint64_t)std::max(c.perPlane, 0);
+        if (rosterSets_.size() > 1)
+            Log::line("roster sets: " + std::to_string(rosterSets_.size() - 1) + " besides the main roster, " +
+                      std::to_string(setDefsPending_.size()) + " entries, " +
+                      std::to_string(satTypes.size() - firstSetType_) + " types");
+    }
+
     // ── Bake geometry models, budget by roster size ────────────────────────────
     // GPU cost is (visible satellites of the type) × (its lobes), so a type flown by few
     // satellites (a station, a telescope, a depot) can afford far more lobes — enough to stay
@@ -18543,15 +18721,27 @@ void SatelliteSim::loadDefinitions()
     std::vector<BakeJob> bakeJobs;
     for (auto &[ti, model] : pendingModels)
     {
-        size_t count = 0;
-        for (const ConstellationConfig &c : constellations)
-            if (c.distribution == OrbitDistribution::List) // its members carry their own types
+        // The most satellites of the type any ONE roster set flies (the sets never fly together).
+        auto countIn = [&](const std::vector<ConstellationConfig> &list, const std::string *set) {
+            size_t n = 0;
+            for (const ConstellationConfig &c : list)
             {
-                for (const ConstMember &m : c.members)
-                    count += m.typeIdx == ti ? 1 : 0;
+                if (set && c.set != *set)
+                    continue;
+                if (c.distribution == OrbitDistribution::List) // its members carry their own types
+                {
+                    for (const ConstMember &m : c.members)
+                        n += m.typeIdx == ti ? 1 : 0;
+                }
+                else if (c.typeIdx == ti || c.typeIdxMitigated == (int)ti) // a variant flies the same roster
+                    n += (size_t)std::max(c.numPlanes, 0) * (size_t)std::max(c.perPlane, 0);
             }
-            else if (c.typeIdx == ti || c.typeIdxMitigated == (int)ti) // a variant flies the same roster
-                count += (size_t)std::max(c.numPlanes, 0) * (size_t)std::max(c.perPlane, 0);
+            return n;
+        };
+        size_t count = countIn(constellations, nullptr);
+        if (ti >= firstSetType_) // (a main type keeps the budget it has without any set file)
+            for (size_t si = 1; si < rosterSets_.size(); ++si)
+                count = std::max(count, countIn(setDefsPending_, &rosterSets_[si].id));
         int budget = count <= kSatLobeSmallRoster ? kSatLobeBudgetSmall : kSatLobeBudget;
         // The GEO belt (2026-10-20): ~200 of its ~400 satellites are above any observer's horizon at once, every
         // night, each on one GPU thread; the generic comsats bake to 112 exact lobes (mostly the reflectors' facets),
@@ -18559,6 +18749,10 @@ void SatelliteSim::loadDefinitions()
         // validator p95 < 0.01 mag for a third of that.
         if (satTypes[ti].modelId.rfind("geo_", 0) == 0)
             budget = kSatLobeBudget;
+        // The demonstrator spheres (2026-11-30) are compared with the closed-form sphere, facet by facet: never merged
+        // (1280 facets at 3 subdivisions; a few hundred satellites above the horizon at most).
+        if (satTypes[ti].modelId.rfind("demo_sphere", 0) == 0)
+            budget = 2048;
         if (satTypes[ti].modelId.rfind("debris_", 0) == 0)
             budget = 16; // fragments: up to a pool's worth visible at once, each a few simple parts
         else if (satTypes[ti].modelId.rfind("rocket_", 0) == 0 || satTypes[ti].modelId.rfind("pad_", 0) == 0 ||
@@ -18682,6 +18876,9 @@ void SatelliteSim::loadDefinitions()
                         bakeCache.clear();
                         break;
                     }
+                    // Keyed by model AND budget: two types may fly one model at different budgets (a roster
+                    // set's 2.5M-satellite shell of a model the main roster flies a few of).
+                    id += "#" + std::to_string(e.budget);
                     bakeCache.emplace(std::move(id), std::move(e));
                 }
             }
@@ -18698,7 +18895,7 @@ void SatelliteSim::loadDefinitions()
                 SatelliteType &t = satTypes[j.ti];
                 const uint64_t h = hashModelFile(t.modelId);
                 jobHashes[i] = h;
-                auto it = h ? bakeCache.find(t.modelId) : bakeCache.end();
+                auto it = h ? bakeCache.find(t.modelId + "#" + std::to_string(j.budget)) : bakeCache.end();
                 if (it != bakeCache.end() && it->second.fileHash == h && it->second.budget == j.budget)
                 {
                     const CachedModelBake &c = it->second;
@@ -19199,6 +19396,7 @@ void SatelliteSim::buildOrbits()
     for (ConstellationConfig &c : constellations)
     {
         c.orbitStart = (uint32_t)satOrbits.size();
+        c.rings.clear(); // (the orbit lines' rings: one per plane, pushed as each plane is placed below)
         if (!orbitsBuiltOnce)
             c.defIndex = (uint32_t)(&c - constellations.data());
         if (!c.rngSeeded)
@@ -19224,6 +19422,7 @@ void SatelliteSim::buildOrbits()
             for (int p = 0; p < c.numPlanes; ++p)
             {
                 float raan = (float)p / c.numPlanes * glm::two_pi<float>();
+                c.rings.push_back({raan, c.incl, c.altM, false});
                 const float phase0 = c.clusterSize > 1 ? (float)rng.next() / SatRng::kMax * glm::two_pi<float>() : 0.0f;
                 float rot = 0.0f;
                 for (int s = 0; s < c.perPlane; ++s)
@@ -19266,6 +19465,7 @@ void SatelliteSim::buildOrbits()
                         }
                         if (g.sso)
                             ++ssoPlane;
+                        c.rings.push_back({raan, incl, alt, g.sso});
                         const float phase0 = (float)rng.next() / SatRng::kMax * glm::two_pi<float>();
                         // Per-cluster scatter (a satellite is its own cluster without clusters).
                         const int C = std::max(1, c.clusterSize);
@@ -19334,7 +19534,7 @@ void SatelliteSim::buildOrbits()
                 // kSSOPrecRate*(simTime - t_start).  Anchoring here rather than at J2000
                 // eliminates the ~3° obliquity-driven phase error that accumulates when
                 // extrapolating 36+ years with a constant precession rate.
-                raan_d = orbitAnchorDuskRaan;
+                raan_d = orbitAnchorDuskRaan + glm::radians((c.ltanH - 18.0f) * 15.0f);
             }
 
             // Distribute satellites across numRings concentric rings.
@@ -19354,6 +19554,8 @@ void SatelliteSim::buildOrbits()
 
                 // Model incomplete constellation, vary number of sats per ring to fill totalSats without exceeding it.
                 int satsInThisRing = glm::min(perRing, totalSats - r * perRing);
+                if (satsInThisRing > 0)
+                    c.rings.push_back({raan_d, ringIncl, ringAlt, c.alignTerminator});
 
                 const bool ringForm = c.clusterSize > 1 && c.clusterRing;
                 float rot = 0.0f, cJitter = 0.0f;
@@ -19383,7 +19585,13 @@ void SatelliteSim::buildOrbits()
             // J2000 is solved so that at the build's sim time its sub-satellite longitude is its slot:
             // u0 = lon + ERA(t) - raan - n t. The drift is (n_float - omega) t: < 0.01 deg a year. No J2 and
             // no station keeping are modelled - nothing else moves a GEO record (sat_orbit.comp has none).
-            const double tRef = (double)simDayJ2000 * 86400.0 + simSecInDay;
+            // Solved at the FIRST build's sim time on every build (2026-11-30): the slot is the same at any time,
+            // but the float u0 it rounds to is not, and a roster rebuilt later in the session (rosterSet back to the
+            // main roster) must be bit-identical to the first one - the Kessler world's hash, and with it the
+            // shipped prebake, is keyed by these bits.
+            if (!orbitsBuiltOnce)
+                orbitGeoAnchorT_ = (double)simDayJ2000 * 86400.0 + simSecInDay;
+            const double tRef = orbitGeoAnchorT_;
             const double era = earthRotationAngle(tRef);
             for (size_t k = 0; k < c.members.size(); ++k)
             {
@@ -19409,6 +19617,20 @@ void SatelliteSim::buildOrbits()
         }
 
         c.orbitCount = (uint32_t)satOrbits.size() - c.orbitStart;
+        if (c.distribution == OrbitDistribution::List)
+        {
+            // Named members: a ring per distinct plane (0.5 deg, 10 km); near-equatorial members share one.
+            std::set<std::tuple<int, int, int>> seen;
+            for (uint32_t oi = c.orbitStart; oi < (uint32_t)satOrbits.size(); ++oi)
+            {
+                const SatOrbit &o = satOrbits[oi];
+                const bool flat = o.incl < glm::radians(0.5f);
+                const auto key = std::make_tuple(flat ? 0 : (int)std::lround(glm::degrees(o.raan) * 2.0f),
+                                                 (int)std::lround(glm::degrees(o.incl) * 2.0f), (int)std::lround(o.altM / 10000.0f));
+                if (seen.insert(key).second)
+                    c.rings.push_back({flat ? 0.0f : o.raan, flat ? 0.0f : o.incl, o.altM, false});
+            }
+        }
 
         // Stamp constIdx on every orbit that belongs to this constellation so
         // updatePositions() can look up highlight/enabled state by orbit index.
@@ -19451,7 +19673,17 @@ void SatelliteSim::buildOrbits()
 
     activeSatCount = (uint32_t)satOrbits.size();
     if (!orbitsBuiltOnce)
+    {
         constellationDefs = constellations; // with each one's random stream recorded (rosterAdd)
+        // The roster sets' entries: definitions only until rosterSet() flies them. Their load-order index follows
+        // the main roster's; their random stream starts from their name's hash, like any entry added later.
+        for (ConstellationConfig &c : setDefsPending_)
+        {
+            c.defIndex = (uint32_t)constellationDefs.size();
+            constellationDefs.push_back(std::move(c));
+        }
+        setDefsPending_.clear();
+    }
     orbitsBuiltOnce = true;
 }
 

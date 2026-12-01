@@ -305,6 +305,15 @@ struct SatRng
     }
 };
 
+// One orbital plane of a constellation as buildOrbits() placed it (the orbit lines draw a ring per plane).
+struct OrbitRing
+{
+    float raan = 0.0f; // rad; a sun-synchronous ring: at the roster's anchor (it advances at kSSOPrecRate)
+    float incl = 0.0f; // rad
+    float altM = 0.0f;
+    bool sso = false;
+};
+
 struct ConstellationConfig
 {
     std::string name;
@@ -368,6 +377,46 @@ struct ConstellationConfig
     // Load-order index (set on the first build): the per-cluster jitter hash's key, so a rebuild after
     // removing an earlier entry leaves this one's clusters where they were.
     uint32_t defIndex = 0;
+    // Roster sets (2026-11-30): "" = the main roster (constellations.json); else the id of the set file
+    // (constellation_sets/<id>.json) the entry came from. Only the active set's entries are in `constellations`;
+    // the others wait in constellationDefs and cost nothing per frame (rosterSet()).
+    std::string set;
+    bool everySet = false; // the "Collision debris" pseudo-constellation: in the roster whatever the set
+    // Disk + alignTerminator: the plane's local time of the ascending node, hours ("ltan_h"; 18 = the dusk node,
+    // 6 = the dawn node). Its node is the dusk anchor + (ltanH - 18) x 15 deg.
+    float ltanH = 18.0f;
+    // Orbit lines (2026-11-30, SatelliteSimOrbitLines.cpp): the entry's planes (filled by buildOrbits), whether
+    // their rings are drawn ("orbit_lines" in the file, the ORB pill, settings.json) and the colour
+    // ("orbit_color"; x < 0 = one from the palette by load order).
+    std::vector<OrbitRing> rings;
+    bool orbitLines = false;
+    glm::vec3 orbitColor{-1.0f, 0.0f, 0.0f};
+};
+
+// Orbit lines: one instance per ring (orbit_line.vert's two attributes) and the draw's push constants.
+struct GpuOrbitRing
+{
+    glm::vec4 ring;  // node (rad), inclination (rad), radius (m), 1 = sun-synchronous
+    glm::vec4 color; // rgb, opacity
+};
+static_assert(sizeof(GpuOrbitRing) == 32, "GpuOrbitRing layout mismatch");
+struct OrbitLinePC
+{
+    glm::mat4 camFromEci; // rotation ECI -> camera
+    glm::vec4 obsEci;     // xyz the observer (ECI, m), w the sun-synchronous node advance since the anchor (rad)
+    glm::vec4 proj;       // tan(fovY / 2), aspect, target width, height (px)
+    glm::vec4 misc;       // segments per ring, opacity, fade start (m), fade end (m; 0 = none)
+};
+static_assert(sizeof(OrbitLinePC) == 112, "OrbitLinePC layout mismatch");
+
+// A roster set a player can switch to (Settings > Constellations, harness `roster set`): the main roster ("" id)
+// and one per file in <exe dir>/constellation_sets.
+struct RosterSetInfo
+{
+    std::string id;    // "" = the main roster
+    std::string label; // the button's text
+    std::string note;  // its tooltip
+    uint64_t satellites = 0;
 };
 
 // ── GPU data structures ───────────────────────────────────────────────────────
@@ -4931,6 +4980,9 @@ public:
     ExplodeResult explodeSatellite(int satIndex, BreakupKind kind);
     // The deployment era's roster table (born / gone seconds since the Kessler epoch, 2 per satellite; may be empty).
     const std::vector<int32_t> &rosterLifeTable() const { return rosterLife; }
+    // Types from index firstSetType() on belong to roster sets (the Kessler world's hash skips the unused ones).
+    size_t firstSetType() const { return firstSetType_; }
+    const std::string &activeRosterSet() const { return activeSet_; }
 
 private:
     char kBannerBuf[160] = {};
@@ -10234,9 +10286,45 @@ private:
     // A sun-synchronous plane follows the mean Sun; anchored on the true one, its local time was off by that start
     // date's equation of time (up to 16 min, 4 deg of node) for the whole session.
     float orbitAnchorDuskRaan = 0.0f;
+    double orbitGeoAnchorT_ = 0.0; // the first build's sim time: geostationary members' phases are solved there
     // Runtime roster changes (2026-10-15): every constellation loaded at startup, in load order, with its
     // random stream recorded — what rosterAdd() can put back.
     std::vector<ConstellationConfig> constellationDefs;
+    // Roster sets (2026-11-30). Set files' entries are parsed at load into setDefsPending_ and join
+    // constellationDefs after the first build (so the main roster's random streams, load-order indices and Kessler
+    // world are exactly what they are without any set file). Their types are appended AFTER every other type
+    // (firstSetType_ = the first one's index), so no main type's index moves either.
+    std::vector<ConstellationConfig> setDefsPending_;
+    std::vector<RosterSetInfo> rosterSets_; // [0] = the main roster
+    std::string activeSet_;                 // the set `constellations` holds now
+    std::string kesslerWorldSet_;           // the set the running Kessler world was built from (cache writes: main only)
+    size_t firstSetType_ = (size_t)-1;
+    std::string pendingRosterSet_;          // a switch asked by the UI, applied at the top of recordCompute
+    bool pendingRosterSetValid_ = false;
+    bool rosterSet(VulkanContext &ctx, const std::string &id, std::string *why = nullptr);
+    // ── Orbit lines (2026-11-30, SatelliteSimOrbitLines.cpp) ──
+    static constexpr uint32_t kMaxOrbitRings = 8192;
+    static constexpr uint32_t kOrbitRingSegments = 360;
+    VkPipeline orbitLinePipeline = VK_NULL_HANDLE;
+    VkPipelineLayout orbitLinePipeLayout = VK_NULL_HANDLE;
+    VkBuffer orbitRingBuf = VK_NULL_HANDLE; // slotted: this frame's ring instances
+    VmaAllocation orbitRingMem = VK_NULL_HANDLE;
+    void *orbitRingMap = nullptr;
+    bool orbitShowTerminator = false; // orbit_lines.terminator: the great circle facing the Sun
+    bool orbitShowEquator = false;    // orbit_lines.equator
+    float orbitReferenceAltKm = 0.0f; // orbit_lines.reference_alt_km: the two reference circles' altitude (0 = the ground)
+    float orbitLineWidthPx = 1.5f;    // orbit_lines.width_px at 1080 rows (devices with wide lines)
+    float orbitLineOpacity = 0.85f;   // orbit_lines.opacity
+    uint32_t orbitRingsDrawn = 0;
+    void createOrbitLineResources(VulkanContext &ctx);
+    void destroyOrbitLines(VkDevice device);
+    void recordOrbitLines(VkCommandBuffer cmd, VulkanContext &ctx);
+    glm::vec3 orbitLineColor(const ConstellationConfig &c) const;
+    double orbitSsoAdvance(double t) const;
+    double orbitOffTerminatorDeg(const ConstellationConfig &c, double t) const;
+    double orbitNextTerminatorTurn(const ConstellationConfig &c, double t, bool extreme, double *angleDeg = nullptr) const;
+    nlohmann::json orbitLinesStateJson() const;
+    void applyPendingRosterSet(VulkanContext &ctx);
     void createSatRosterBuffers(VulkanContext &ctx);   // the per-satellite GPU buffers (roster + Kessler pool)
     void destroySatRosterBuffers(VkDevice device);
     void writeSatRosterDescriptors(VulkanContext &ctx, bool noDrain = false); // every set binding one of them

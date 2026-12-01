@@ -1,0 +1,327 @@
+{
+  "title": "Light and orbits: where a satellite's brightness comes from, and what a sun-synchronous orbit does over a year",
+  "theme": "midnight",
+  "width": 1920,
+  "height": 1080,
+  "fps": 30,
+  "scenes_file": "scenes.py",
+  "xfade": 0.4,
+  "music": "{repo}/assets/sound/music/leo_motif.mp3",
+  "music_gain_db": -9,
+  "data": [
+    {
+      "name": "SatModelTool (Release)",
+      "cmd": [
+        "cmake",
+        "--build",
+        "{repo}/build",
+        "--config",
+        "Release",
+        "--target",
+        "SatModelTool"
+      ],
+      "outputs": [
+        "{repo}/build/Release/SatModelTool.exe"
+      ]
+    },
+    {
+      "name": "lobe dumps: the two demonstrator spheres (never merged)",
+      "cmd": [
+        "{repo}/build/Release/SatModelTool",
+        "{repo}/data/satellite_models/demo_sphere_matte.json",
+        "{repo}/data/satellite_models/demo_sphere_mirror.json",
+        "--budget",
+        "2048",
+        "--out",
+        "{data}/obj",
+        "--dump-json",
+        "{data}/lobes/MODEL.lobes.json"
+      ],
+      "outputs": [
+        "{data}/lobes/demo_sphere_matte.lobes.json",
+        "{data}/lobes/demo_sphere_mirror.lobes.json"
+      ]
+    },
+    {
+      "name": "lobe dump: OneWeb",
+      "cmd": [
+        "{repo}/build/Release/SatModelTool",
+        "{repo}/data/satellite_models/oneweb.json",
+        "--out",
+        "{data}/obj",
+        "--dump-json",
+        "{data}/lobes/MODEL.lobes.json"
+      ],
+      "outputs": [
+        "{data}/lobes/oneweb.lobes.json"
+      ]
+    },
+    {
+      "name": "benchmark runs (published magnitudes, 5000 samples, seed 1)",
+      "cmd": [
+        "{repo}/build/Release/SatModelTool",
+        "--run-benchmark",
+        "{repo}/data/benchmarks/mallama2021_visorsat.json",
+        "--run-benchmark",
+        "{repo}/data/benchmarks/mallama2020a_original.json",
+        "--run-benchmark",
+        "{repo}/data/benchmarks/mallama2023_v2mini.json",
+        "--run-benchmark",
+        "{repo}/data/benchmarks/mallama2025_dtc.json",
+        "--run-benchmark",
+        "{repo}/data/benchmarks/mallama2025_starlink_v15.json",
+        "--run-benchmark",
+        "{repo}/data/benchmarks/mallama2020b_oneweb.json",
+        "--run-benchmark",
+        "{repo}/data/benchmarks/mallama2026_amazon_leo.json",
+        "--samples",
+        "5000",
+        "--seed",
+        "1",
+        "--models-dir",
+        "{repo}/data/satellite_models",
+        "--report-dir",
+        "{data}/bench"
+      ],
+      "allow_fail": true,
+      "outputs": [
+        "{data}/bench/mallama2021_visorsat__starlink_visorsat__seed1.json"
+      ]
+    },
+    {
+      "name": "probe script",
+      "cmd": [
+        "{project_dir}/make_probe.py",
+        "{data}/probe.satcmd",
+        "{project_dir}/two_lobe_points.json"
+      ],
+      "outputs": [
+        "{data}/probe.satcmd"
+      ]
+    },
+    {
+      "name": "probe: read the bands' angles and the two-mirror line from the app (launches it)",
+      "cmd": [
+        "{repo}/tools/harness/run.py",
+        "{data}/probe.satcmd",
+        "--quiet",
+        "--timeout",
+        "900",
+        "--out",
+        "{data}/probe"
+      ],
+      "outputs": [
+        "{data}/probe/results.jsonl"
+      ]
+    },
+    {
+      "name": "probe results",
+      "cmd": [
+        "{project_dir}/read_probe.py",
+        "{data}/probe",
+        "{data}"
+      ],
+      "outputs": [
+        "{data}/off_terminator.json",
+        "{data}/line_profile.json",
+        "{data}/ring_spots.json"
+      ]
+    },
+    {
+      "name": "recording script",
+      "cmd": [
+        "{project_dir}/make_clips.py",
+        "{data}",
+        "{data}/clips.satcmd"
+      ],
+      "outputs": [
+        "{data}/clips.satcmd"
+      ]
+    },
+    {
+      "name": "record every engine clip in one app session (launches it)",
+      "cmd": [
+        "{repo}/tools/harness/run.py",
+        "{data}/clips.satcmd",
+        "--quiet",
+        "--timeout",
+        "1500",
+        "--window",
+        "1920x1080",
+        "--fixed-dt",
+        "0.0333333",
+        "--out",
+        "{out}/clips/rec"
+      ],
+      "outputs": [
+        "{out}/clips/rec/videos/c01_sky.mp4",
+        "{out}/clips/rec/videos/c04_flat.mp4",
+        "{out}/clips/rec/videos/c06_45.mp4",
+        "{out}/clips/rec/videos/c07_two.mp4",
+        "{out}/clips/rec/videos/c08_matte.mp4",
+        "{out}/clips/rec/videos/c09_polished.mp4",
+        "{out}/clips/rec/videos/c10_plate.mp4",
+        "{out}/clips/rec/videos/c12_10m.mp4",
+        "{out}/clips/rec/videos/c17_year.mp4",
+        "{out}/clips/rec/videos/c19_march.mp4",
+        "{out}/clips/rec/videos/c19_june.mp4",
+        "{out}/clips/rec/videos/c22_march.mp4",
+        "{out}/clips/rec/videos/c22_june.mp4",
+        "{out}/clips/rec/videos/c23_real.mp4"
+      ]
+    }
+  ],
+  "clips": {
+    "c01_sky": {
+      "file": "{out}/clips/rec/videos/c01_sky.mp4"
+    },
+    "c04_flat": {
+      "file": "{out}/clips/rec/videos/c04_flat.mp4"
+    },
+    "c06_45": {
+      "file": "{out}/clips/rec/videos/c06_45.mp4"
+    },
+    "c07_two": {
+      "file": "{out}/clips/rec/videos/c07_two.mp4"
+    },
+    "c08_matte": {
+      "file": "{out}/clips/rec/videos/c08_matte.mp4"
+    },
+    "c09_polished": {
+      "file": "{out}/clips/rec/videos/c09_polished.mp4"
+    },
+    "c10_plate": {
+      "file": "{out}/clips/rec/videos/c10_plate.mp4"
+    },
+    "c12_10m": {
+      "file": "{out}/clips/rec/videos/c12_10m.mp4"
+    },
+    "c17_year": {
+      "file": "{out}/clips/rec/videos/c17_year.mp4"
+    },
+    "c19_march": {
+      "file": "{out}/clips/rec/videos/c19_march.mp4"
+    },
+    "c19_june": {
+      "file": "{out}/clips/rec/videos/c19_june.mp4"
+    },
+    "c22_march": {
+      "file": "{out}/clips/rec/videos/c22_march.mp4"
+    },
+    "c22_june": {
+      "file": "{out}/clips/rec/videos/c22_june.mp4"
+    },
+    "c23_real": {
+      "file": "{out}/clips/rec/videos/c23_real.mp4"
+    }
+  },
+  "timeline": [
+    {
+      "clip": "c01_sky",
+      "caption": "Every point here is a shape lit by the Sun and the Earth"
+    },
+    {
+      "scene": "Mirror"
+    },
+    {
+      "scene": "Cone"
+    },
+    {
+      "clip": "c04_flat",
+      "start": 1.5,
+      "end": 9.0,
+      "caption": "Stand in the beam and it outshines the full Moon"
+    },
+    {
+      "scene": "Tilt"
+    },
+    {
+      "clip": "c06_45",
+      "start": 1.5,
+      "end": 8.5,
+      "caption": "At 45 degrees it lands straight below"
+    },
+    {
+      "scene": "TwoLobes"
+    },
+    {
+      "clip": "c07_two",
+      "start": 2.0,
+      "end": 8.5,
+      "caption": "Two mirrors give two flashes, where the geometry says"
+    },
+    {
+      "scene": "MatteSphere"
+    },
+    {
+      "clip": "c08_matte",
+      "caption": "A matte sphere follows the textbook phase curve"
+    },
+    {
+      "scene": "PolishedSphere"
+    },
+    {
+      "clip": "c09_polished",
+      "caption": "A polished sphere is equally bright from every side"
+    },
+    {
+      "scene": "Earthshine"
+    },
+    {
+      "clip": "c10_plate",
+      "caption": "Edge-on to the Sun, this plate is lit only by the Earth"
+    },
+    {
+      "scene": "Lobes"
+    },
+    {
+      "clip": "c12_10m",
+      "caption": "The same sum runs for ten million satellites every frame"
+    },
+    {
+      "scene": "Benchmarks"
+    },
+    {
+      "scene": "Bulge"
+    },
+    {
+      "scene": "Hour"
+    },
+    {
+      "scene": "Season"
+    },
+    {
+      "clip": "c17_year",
+      "caption": "Two bands, one terminator, one year"
+    },
+    {
+      "scene": "Swing"
+    },
+    {
+      "clip": "c19_march",
+      "caption": "March: on the terminator. June: 31 degrees off"
+    },
+    {
+      "clip": "c19_june",
+      "caption": "March: on the terminator. June: 31 degrees off"
+    },
+    {
+      "scene": "Shadow"
+    },
+    {
+      "scene": "Calendar"
+    },
+    {
+      "clip": "c22_march",
+      "caption": "From the ground the same band changes with the month"
+    },
+    {
+      "clip": "c22_june",
+      "caption": "From the ground the same band changes with the month"
+    },
+    {
+      "clip": "c23_real",
+      "caption": "The filed shells do the same"
+    }
+  ]
+}

@@ -1,0 +1,151 @@
+{
+  "label": "Demonstrators",
+  "order": 10,
+  "note": "Bare-bones satellites that each show one part of the lighting model, and two sun-synchronous bands",
+  "satellite_types": [
+    {
+      "name": "Demo: flat mirror",
+      "model": "demo_mirror",
+      "mass_kg": 300
+    },
+    {
+      "name": "Demo: 45 degree mirror",
+      "model": "demo_mirror_down",
+      "mass_kg": 300
+    },
+    {
+      "name": "Demo: white radiator plate",
+      "model": "demo_radiator",
+      "mass_kg": 300
+    },
+    {
+      "name": "Demo: two-lobe mirror",
+      "model": "demo_two_lobe",
+      "mass_kg": 400
+    },
+    {
+      "name": "Demo: matte sphere",
+      "model": "demo_sphere_matte",
+      "mass_kg": 500
+    },
+    {
+      "name": "Demo: mirror sphere",
+      "model": "demo_sphere_mirror",
+      "mass_kg": 500
+    }
+  ],
+  "constellations": [
+    {
+      "name": "Demo: flat mirror ring",
+      "category": "Demonstrators",
+      "type": "Demo: flat mirror",
+      "distribution": "Disk",
+      "align_terminator": true,
+      "alt_km": 560,
+      "num_planes": 1,
+      "per_plane": 720,
+      "num_rings": 1,
+      "ltan_h": 18,
+      "enabled": true
+    },
+    {
+      "name": "Demo: 45 degree mirror ring",
+      "category": "Demonstrators",
+      "type": "Demo: 45 degree mirror",
+      "distribution": "Disk",
+      "align_terminator": true,
+      "alt_km": 600,
+      "num_planes": 1,
+      "per_plane": 720,
+      "num_rings": 1,
+      "ltan_h": 18,
+      "enabled": true
+    },
+    {
+      "name": "Demo: white radiator ring",
+      "category": "Demonstrators",
+      "type": "Demo: white radiator plate",
+      "distribution": "Disk",
+      "align_terminator": true,
+      "alt_km": 640,
+      "num_planes": 1,
+      "per_plane": 720,
+      "num_rings": 1,
+      "ltan_h": 18,
+      "enabled": true
+    },
+    {
+      "name": "Demo: two-lobe mirror ring",
+      "category": "Demonstrators",
+      "type": "Demo: two-lobe mirror",
+      "distribution": "Disk",
+      "align_terminator": true,
+      "alt_km": 680,
+      "num_planes": 1,
+      "per_plane": 720,
+      "num_rings": 1,
+      "ltan_h": 18,
+      "enabled": true
+    },
+    {
+      "name": "Demo: matte spheres",
+      "category": "Demonstrators",
+      "type": "Demo: matte sphere",
+      "distribution": "Walker",
+      "alt_km": 550,
+      "incl_deg": 53.0,
+      "num_planes": 24,
+      "per_plane": 30,
+      "enabled": true
+    },
+    {
+      "name": "Demo: mirror spheres",
+      "category": "Demonstrators",
+      "type": "Demo: mirror sphere",
+      "distribution": "Walker",
+      "alt_km": 600,
+      "incl_deg": 53.0,
+      "num_planes": 24,
+      "per_plane": 30,
+      "enabled": true
+    },
+    {
+      "name": "Demo: sun-synchronous band, dusk node (18:00)",
+      "category": "Demonstrators",
+      "type": "Demo: matte sphere",
+      "distribution": "Disk",
+      "align_terminator": true,
+      "alt_km": 565,
+      "num_planes": 1,
+      "per_plane": 360,
+      "num_rings": 1,
+      "ltan_h": 18,
+      "enabled": true,
+      "orbit_lines": true,
+      "orbit_color": [
+        1.0,
+        0.8,
+        0.24
+      ]
+    },
+    {
+      "name": "Demo: sun-synchronous band, dawn node (06:00)",
+      "category": "Demonstrators",
+      "type": "Demo: matte sphere",
+      "distribution": "Disk",
+      "align_terminator": true,
+      "alt_km": 585,
+      "num_planes": 1,
+      "per_plane": 360,
+      "num_rings": 1,
+      "ltan_h": 6,
+      "enabled": true,
+      "orbit_lines": true,
+      "orbit_color": [
+        0.35,
+        0.86,
+        1.0
+      ]
+    }
+  ]
+}

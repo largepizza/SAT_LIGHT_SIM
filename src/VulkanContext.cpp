@@ -642,6 +642,15 @@ void VulkanContext::createDevice()
     bcCompressionSupported = (available.textureCompressionBC == VK_TRUE);
     if (bcCompressionSupported)
         features.textureCompressionBC = VK_TRUE;
+    wideLinesSupported = (available.wideLines == VK_TRUE); // optional (MoltenVK has none): the orbit lines are 1 px there
+    if (wideLinesSupported)
+    {
+        features.wideLines = VK_TRUE;
+        VkPhysicalDeviceProperties lp{};
+        vkGetPhysicalDeviceProperties(physicalDevice, &lp);
+        lineWidthRange[0] = lp.limits.lineWidthRange[0];
+        lineWidthRange[1] = lp.limits.lineWidthRange[1];
+    }
 
     {
         const std::pair<const char *, VkBool32> required[] = {

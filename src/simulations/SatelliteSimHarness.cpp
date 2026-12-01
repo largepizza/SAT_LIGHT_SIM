@@ -208,7 +208,7 @@ const char *kHelp =
     "time [set <iso>|add <s>|sun <el deg|noon|midnight> [rising|setting]|pause|play|scale <label>|reverse on/off]; "
     "observer lat= lon= [agl=|alt=]; beams [list|vol] | beams go [rank=] [dist_km=] [bearing=] [agl=|alt=] [look=site|up|none]; snapshot <profile_log.jsonl> [index=-1] [settings=on|off] [clamp=on] [drift=intro|default]; report list [dir] | report info <issue dir> | report load <issue dir> [shot=1] [settings=on|off] [clamp=on] [trail=on|off] | report shot [note] [new=1] [title=] [bar=1] | report mark [issue] shot= [pin=x,y|off] [rect=x,y,w,h|off] | report export [issue]; drift [default] [phase=] [rate=]; intro [state|play [at=<s>] [bench=1] [first=1]|skip|notice off]; camera [az= el= fov= roll=] | camera look|track <sun|moon|sel|planet name|off>; "
     "select sat <i> | select const <name> [n=<k>] | select planet <name> | select star <name> | select none; follow [off] [offset=x,y,z]; track [on|off]; viewer [aim=free|observer|toward|sun] [light=live|studio] [glare=on|off] [shadows=on|off] [dist=<radii>]; "
-    "const <name|all> on|off [highlight=on|off] | const list; set <section.key> <value>; get [section[.key]]; expect <key|cine.path> <value> [tol=]; "
+    "const <name|all> on|off [highlight=on|off] | const list; roster list | sets | set <id>|main | remove <name> | add <name>; orbits [state] | <name>|all on|off | terminator|equator on|off | alt <km> | width <px> | opacity <a> | next <name> align|extreme; set <section.key> <value>; get [section[.key]]; expect <key|cine.path> <value> [tol=]; "
     "exposure [auto|hold|fast]; "
     "preset <name>; knockout <none|mask|+key|-key ...> | knockout list; capture <name> [ui=on] [crop=x,y,w,h] [scale=s] [wait=1]; photo <name> [scale=1-4] [frames=N]; "
     "state [name]; probe <x> <y>; perf [frames=N] [name=]; hitches [clear|threshold <ms>] [top=] [list=]; sweep; shaders reload [march=<spv>] [composite=<spv>] [cdc=<spv>] [brick=<spv>] [nlc=<spv>] [smoke_layer=<spv>] [bolt=<spv>] [sky=<spv>] [sky_taa=<spv>] [sky_lite=<spv>] [wg=<X>x<Y>]; lightning [spawn kind= dist_km= az= ...|check [off]|rebuild|hold [s=]|ground [level=] [line=] [point=] [rain=]|light [side=] [single=] [src_m=] [level=] [ncap=] [e_side=] [e_single=] [e_skin_m=] [e_level=] [e_od=] [e_od_light=] [e_view=]|color [gain=] [core=r,g,b] [sheath=r,g,b] [sheath_share=] [sheath_order=] [sheath_leader=] [sheath_m=] [sheath_taper=] [glow=r,g,b] [glow_share=] [wet=r,g,b] [wet_share=] [wet_wide=] [wet_floor=] [wet_gain=] [rain_floor=] [rain_above_m=] [air=r,g,b] [cloud=r,g,b] [reset=1] [knock=<bits>]|stats on|off|reset|[name]|goto id=|t= [at=] [sync=1]|map [minutes=5] [range=] [rows=] [open=1] [strikes=0|1] [clear=1]] | lightning thunder log on|off|clear | state [name] | save <name> | load <file> | sim [name] [dt_ms=] [seconds=] [speed=] [hold_at=] [hold_s=] [jitter=]; eclipse solar|lunar; skyevents [state]|events|list <kind>|watch <solar|lunar|conjunction|occultation|moonglint|meteors|comet|supernova|cme|cometstorm|row|special <0-3>|aurora [t=]> [n=]|spaceweather; stars [state]|find <name>|select <name>; moonbase [state]|windows [days=] [limit=] [jitter=]|base <i> [lean=] [jitter=]; meteors [state]|count [minutes=] [lm=] [shower=]|force [kind=meteor|fireball|bolide] [shower=] [mag=] [az=] [el=] [v=] [delay=]|go [shower=]; comets [state]|list [days=]|watch [k|great] [days=] [sun_max=] [orbit=1]; aurora [next <kp>|substorm|kp <v>|auto]; missions [state]|go <i|twilight|crew|fury|fury_night> [watch=1]|reflectors [row=<i>]|tab <name>; weather [state]|radar [range=50|150|400] [clouds=] [labels=] [loop=]|go <k> [list=near|world]|watch <k>|cyclones [basin=]|cyclone <name> [go=near|orbit|eye|landfall] [watch=1] [milestone=]|tab <name>; launch [state]|list [hours=]|next [when=any|twilight|day|night]|look [stage=]|select [kind=]|reentry|vent|ship|check|padstats [hours=]; deploy [state]|stats [from=] [to=] [step=]; bookmark add [name] [id=] [scale=] [paused=]|go <n>|update <n>|rename <n> <name>|delete <n>|restore|list; pad <a|b|x|y|start|view|up|down|left|right|...> [x= y=]; fps on|off|state; mouse move dx= dy= [frames=] | mouse click left|right [x= y=] | mouse scroll dy= | mouse aim <Id>[:i] [tol=] [frames=]; hints on|off|reset|state|set <gate> [0|1]|force <n>|gap [s=] [pad=0|1]; events list|state|on|off|fire <id> [total=0|1]|ack [choice=1|2|3] [soft=1]; debugview <off|normals|detail|steps|albedo|shadow|rough|elevzebra|distzebra|oceanrefl..|cloudairsplit..>; ui show|hide|scale <x>|open <win> [tab=]|close <win|all>|click <Id>[:i]|hover <Id>[:i]|off|type <text>|key <name>; cine new|name|shot|key|play|export|preview <file> [shot=] [scale=] [fps=]|save|load|state|stop; "
@@ -4258,24 +4258,116 @@ Status SatelliteSim::harnessExec(harness::Active &a)
             if (sub == "add" && !rosterAdd(*ctx_, name, &why))
                 fail("roster add: " + why);
         }
-        else if (!sub.empty() && sub != "list")
-            fail("roster: list | remove <name> | add <name>");
+        else if (sub == "set")
+        {
+            // roster set <id>|main (2026-11-30): switch to another roster set in one rebuild.
+            if (!ctx_)
+                fail("roster: no device");
+            std::string id = pos(1);
+            if (lower(id) == "main" || lower(id) == "real")
+                id.clear();
+            std::string why;
+            const auto t0 = std::chrono::steady_clock::now();
+            if (!rosterSet(*ctx_, id, &why))
+                fail("roster set: " + why);
+            r["rebuild_ms"] = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        }
+        else if (!sub.empty() && sub != "list" && sub != "sets")
+            fail("roster: list | sets | set <id>|main | remove <name> | add <name>");
         json in = json::array(), out = json::array();
         for (const auto &cc : constellations)
             in.push_back({{"name", cc.name}, {"count", cc.orbitCount}, {"first", cc.orbitStart}});
         for (const auto &d : constellationDefs)
         {
-            bool present = false;
+            bool present = d.set != activeSet_ && !d.everySet; // (another set's entry: not this roster's to add)
             for (const auto &cc : constellations)
                 present = present || cc.name == d.name;
             if (!present)
                 out.push_back(d.name);
         }
+        json sets = json::array();
+        for (const RosterSetInfo &s : rosterSets_)
+            sets.push_back({{"id", s.id.empty() ? std::string("main") : s.id}, {"label", s.label},
+                            {"satellites", s.satellites}, {"active", s.id == activeSet_}});
+        r["sets"] = sets;
+        r["set"] = activeSet_.empty() ? std::string("main") : activeSet_;
         r["roster"] = in;
         r["available"] = out;
         r["satellites"] = activeSatCount;
         r["message"] = std::to_string(constellations.size()) + " constellations, " + std::to_string(activeSatCount) +
                        " satellites, " + std::to_string(out.size()) + " removed";
+        return Status::Done;
+    }
+
+    if (n == "orbits")
+    {
+        // orbits [state] | <name>|all on|off | terminator|equator on|off | alt <km> | width <px> | opacity <0..1> |
+        // next "<name>" align|extreme (2026-11-30): the orbit lines (SatelliteSimOrbitLines.cpp). `next` moves the
+        // clock to the next time the entry's sun-synchronous plane is nearest to / farthest from the terminator.
+        const std::string what = pos(0), wl = lower(what), arg = lower(pos(1));
+        auto onOff = [&](bool &v) {
+            if (arg == "on" || arg == "off")
+                v = arg == "on";
+            else
+                fail("orbits " + wl + ": on|off");
+        };
+        if (wl.empty() || wl == "state")
+        {
+        }
+        else if (wl == "terminator")
+            onOff(orbitShowTerminator);
+        else if (wl == "equator")
+            onOff(orbitShowEquator);
+        else if (wl == "alt")
+            orbitReferenceAltKm = std::clamp((float)parseNum(pos(1), "orbits alt"), 0.0f, 40000.0f);
+        else if (wl == "width")
+            orbitLineWidthPx = std::clamp((float)parseNum(pos(1), "orbits width"), 1.0f, 8.0f);
+        else if (wl == "opacity")
+            orbitLineOpacity = std::clamp((float)parseNum(pos(1), "orbits opacity"), 0.0f, 1.0f);
+        else if (wl == "next")
+        {
+            const std::string name = pos(1), kind = lower(pos(2));
+            if (kind != "align" && kind != "extreme")
+                fail("orbits next \"<name>\" align|extreme");
+            const ConstellationConfig *cc = nullptr;
+            for (const auto &c2 : constellations)
+                if (ieq(c2.name, name.c_str()))
+                    cc = &c2;
+            if (!cc)
+                fail("orbits next: no constellation '" + name + "' (see `const list`)");
+            const double now = (double)simDayJ2000 * 86400.0 + simSecInDay;
+            double ang = 0.0;
+            const double t = orbitNextTerminatorTurn(*cc, now, kind == "extreme", &ang);
+            if (t < 0.0)
+                fail("orbits next: '" + name + "' has no sun-synchronous plane");
+            const double days = std::floor(t / 86400.0);
+            simDayJ2000 = (int64_t)days;
+            simSecInDay = t - days * 86400.0;
+            trailClearPending = true;
+            r["utc"] = isoFromJ2000(t);
+            r["off_terminator_deg"] = ang;
+        }
+        else
+        {
+            bool v = false;
+            onOff(v);
+            int changed = 0;
+            for (auto &c2 : constellations)
+                if ((wl == "all" || ieq(c2.name, what.c_str())) && (!v || !c2.rings.empty()))
+                {
+                    c2.orbitLines = v;
+                    ++changed;
+                }
+            if (!changed)
+                fail("orbits: no constellation '" + what + "' (see `const list`)");
+        }
+        r["orbits"] = orbitLinesStateJson();
+        int on = 0;
+        for (const auto &c2 : constellations)
+            on += c2.orbitLines ? 1 : 0;
+        r["message"] = std::to_string(on) + " constellation(s) with lines" + (orbitShowTerminator ? ", terminator" : "") +
+                       (orbitShowEquator ? ", equator" : "") +
+                       (r.contains("utc") ? ", " + r["utc"].get<std::string>() + " " + std::to_string(r["off_terminator_deg"].get<double>()).substr(0, 5) + " deg" : "");
         return Status::Done;
     }
 

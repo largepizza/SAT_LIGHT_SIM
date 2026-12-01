@@ -1,0 +1,27 @@
+{
+  "label": "Mirror disk 2M",
+  "order": 20,
+  "note": "Two million single-lobe flat mirrors on a dawn-dusk sun-synchronous disk, 500 to 2000 km",
+  "satellite_types": [
+    {
+      "name": "Demo: flat mirror",
+      "model": "demo_mirror",
+      "mass_kg": 300
+    }
+  ],
+  "constellations": [
+    {
+      "name": "Demo: mirror disk",
+      "category": "Demonstrators",
+      "type": "Demo: flat mirror",
+      "distribution": "Disk",
+      "align_terminator": true,
+      "alt_km": 1250,
+      "num_planes": 1000,
+      "per_plane": 2000,
+      "num_rings": 1000,
+      "ring_spacing_km": 1.5,
+      "enabled": true
+    }
+  ]
+}

@@ -499,7 +499,7 @@ nlohmann::json SatelliteSim::cineLookSettings()
 {
     // The look of a shot, not the session: no observer, camera, time, window geometry, keys or audio.
     nlohmann::json all = buildSettingsJson(), out;
-    for (const char *k : {"clouds", "clouds_v2", "photometry", "constellations", "planets"})
+    for (const char *k : {"clouds", "clouds_v2", "photometry", "constellations", "orbit_lines", "planets"})
         if (all.contains(k))
             out[k] = all[k];
     if (all.contains("display"))

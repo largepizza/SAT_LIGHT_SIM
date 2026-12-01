@@ -1,0 +1,68 @@
+{
+  "label": "Benchmark 10M",
+  "order": 30,
+  "note": "Ten million geometry-model satellites in four shells: the scale demonstrator",
+  "satellite_types": [
+    {
+      "name": "Bench: Starlink V2 Mini",
+      "model": "starlink_v2_mini",
+      "mass_kg": 800
+    },
+    {
+      "name": "Bench: Starlink V1.0",
+      "model": "starlink_v1_0",
+      "mass_kg": 260
+    },
+    {
+      "name": "Bench: Starlink VisorSat",
+      "model": "starlink_visorsat",
+      "mass_kg": 260
+    }
+  ],
+  "constellations": [
+    {
+      "name": "Bench: V2 Mini 530 km",
+      "category": "Benchmarks",
+      "type": "Bench: Starlink V2 Mini",
+      "distribution": "Walker",
+      "alt_km": 530,
+      "incl_deg": 53.0,
+      "num_planes": 2500,
+      "per_plane": 1000,
+      "enabled": true
+    },
+    {
+      "name": "Bench: VisorSat 550 km",
+      "category": "Benchmarks",
+      "type": "Bench: Starlink VisorSat",
+      "distribution": "Walker",
+      "alt_km": 550,
+      "incl_deg": 53.0,
+      "num_planes": 2500,
+      "per_plane": 1000,
+      "enabled": true
+    },
+    {
+      "name": "Bench: V1.0 570 km",
+      "category": "Benchmarks",
+      "type": "Bench: Starlink V1.0",
+      "distribution": "Walker",
+      "alt_km": 570,
+      "incl_deg": 70.0,
+      "num_planes": 2500,
+      "per_plane": 1000,
+      "enabled": true
+    },
+    {
+      "name": "Bench: VisorSat 600 km polar",
+      "category": "Benchmarks",
+      "type": "Bench: Starlink VisorSat",
+      "distribution": "Walker",
+      "alt_km": 600,
+      "incl_deg": 97.6,
+      "num_planes": 2500,
+      "per_plane": 1000,
+      "enabled": true
+    }
+  ]
+}

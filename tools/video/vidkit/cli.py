@@ -47,6 +47,8 @@ def scene_env(cfg) -> dict:
     e = dict(os.environ)
     e["PYTHONPATH"] = str(env.VIDEO_ROOT) + os.pathsep + e.get("PYTHONPATH", "")
     e["VIDKIT_PROJECT"] = cfg["_name"]
+    if cfg.get("theme"):
+        e["VIDKIT_THEME"] = cfg["theme"]
     env.ensure_tex_on_path()
     e["PATH"] = os.environ["PATH"]
     return e
@@ -134,6 +136,8 @@ def cmd_clips(cfg, names):
 
 
 def cmd_assemble(cfg, quality):
+    from . import theme
+    theme.use(cfg.get("theme"))  # (the clip captions' band and the letterbox colour)
     w, h, fps = cfg["width"], cfg["height"], cfg["fps"]
     if quality == "preview":
         w, h, fps = QUALITY["preview"]

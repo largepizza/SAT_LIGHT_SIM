@@ -100,7 +100,7 @@ float specCos(vec3 N, vec3 V, vec3 L, float a2, float f0, bool beckmann, bool su
     vec3  cx = cross(N, H);
     float sin2 = dot(cx, cx); // exact near the peak, where 1 − nh² cancels
     float lh = max(dot(L, H), 0.0);
-    float F  = f0 + (1.0 - f0) * pow(1.0 - lh, 5.0);
+    float F  = f0 > 0.0 ? f0 + (1.0 - f0) * pow(1.0 - lh, 5.0) : 0.0; // F0 = 0: no specular (SatModel.cpp lobeIntensity)
     float a2q = a2, nq2 = 0.0;
     if (sunDisc) {
         float a2m = a2;
@@ -146,7 +146,7 @@ float specCosMirrorSun(vec3 N, vec3 V, vec3 L, float a2, float f0)
     if (nl <= 0.0 || nv <= 0.0) return 0.0;
     vec3  H  = normalize(L + V);
     float lh = max(dot(L, H), 0.0);
-    float F  = f0 + (1.0 - f0) * pow(1.0 - lh, 5.0);
+    float F  = f0 > 0.0 ? f0 + (1.0 - f0) * pow(1.0 - lh, 5.0) : 0.0; // F0 = 0: no specular (SatModel.cpp lobeIntensity)
     vec3  R  = reflect(-V, N);
     float theta = atan(length(cross(R, L)), clamp(dot(R, L), -1.0, 1.0));
     const float kSunR = 0.00465; // solar angular radius (rad, 0.2665 deg)

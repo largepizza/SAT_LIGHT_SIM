@@ -28,9 +28,54 @@ CATEGORICAL = ["#5fa8ff", "#f2c14e", "#3fc1a5", "#e0453a", "#a78bfa", "#f08bb4",
 FONT = "Segoe UI"
 MONO = "Consolas"
 
+# Captions (the band behind clip captions in edit.py and behind `line()` below): colour, opacity, border, corner.
+CAPTION_BG = (11, 13, 18, 170)
+CAPTION_TEXT = (232, 230, 225, 255)
+CAPTION_BORDER = None
+CAPTION_RADIUS = 0.5   # of the padding
+CAPTION_SIZE = 0.034   # a clip caption's font size, of the frame height
+CAPTION_BOTTOM = 0.075 # its text's bottom above the frame's bottom edge, of the frame height
+CAPTION_PAD = 0.55     # the band's padding, of the font size
+NAME = "default"
+
+
+def use(name: str | None):
+    """Switch every helper to another look. "midnight" = the app's Midnight UI theme (apptheme.py), read from the
+    app's palette: black frame, translucent black panels, white text, the HUD's red as the one accent."""
+    global BG, PANEL, RULE, TEXT, MUTED, ACCENT, SUN, SKY, TEAL, VIOLET, CATEGORICAL
+    global CAPTION_BG, CAPTION_TEXT, CAPTION_BORDER, CAPTION_RADIUS, CAPTION_SIZE, CAPTION_BOTTOM, CAPTION_PAD, NAME
+    if not name or name == "default":
+        return
+    if name != "midnight":
+        raise ValueError(f"unknown theme '{name}'")
+    from . import apptheme as a
+    pal = a.midnight()
+    NAME = name
+    BG = "#000000"
+    PANEL = a.hexc("popupBg")
+    RULE = a.hexc("popupBorder")
+    TEXT = a.hexc("textBright")
+    MUTED = a.hexc("textDim")
+    ACCENT = a.hexc("speedFwd")      # the HUD's red, in the form the app uses for thin marks on black
+    SUN = a.hexc("reticule")         # amber: sunlight, the thing selected
+    SKY = a.hexc("trkYou")           # cyan: the observer
+    TEAL = a.hexc("textOk")
+    VIOLET = a.hexc("trkMarkerUser")
+    CATEGORICAL = [SUN, SKY, TEAL, VIOLET, a.hexc("trkLine"), a.hexc("trkWork"), a.hexc("textPrimary"), ACCENT]
+    CAPTION_BG = pal["popupBg"]
+    CAPTION_TEXT = pal["textBright"]
+    CAPTION_BORDER = pal["popupBorder"]
+    CAPTION_RADIUS = 0.2
+    CAPTION_SIZE = 0.052    # the same strip as line() draws in a scene
+    CAPTION_BOTTOM = 0.098
+    CAPTION_PAD = 0.62
+
 
 def apply():
     config.background_color = BG
+
+
+import os as _os
 
 
 def cat(i: int) -> str:
@@ -108,6 +153,54 @@ def source_note(s: str) -> Text:
     return text(s, 16, MUTED).to_corner(DOWN + RIGHT, buff=0.3)
 
 
+def line(s: str, size: float = 30) -> VGroup:
+    """One line of on-screen text in a HUD strip along the bottom (the Midnight look: no headings, no sublines).
+    Never wrapped: a line that does not fit is shrunk, and reported so it can be shortened."""
+    t = text(s, size, TEXT)
+    if t.width > config.frame_width - 2.0:
+        import sys
+        print(f"[vidkit] line too long for the frame: {s!r}", file=sys.stderr, flush=True)
+        t.scale_to_fit_width(config.frame_width - 2.0)
+    pad_x, pad_y = 0.32, 0.2
+    r, g, b, al = CAPTION_BG
+    box = RoundedRectangle(corner_radius=0.06, width=t.width + 2 * pad_x, height=0.42 + 2 * pad_y,
+                           fill_color=f"#{r:02x}{g:02x}{b:02x}", fill_opacity=al / 255.0,
+                           stroke_color=RULE, stroke_width=1)
+    t.move_to(box)
+    return VGroup(box, t).to_edge(DOWN, buff=0.45)
+
+
+class LineScene(MovingCameraScene):
+    """A scene with one line of text: `LINE` is shown from the first frame's fade to the end.
+
+    Subclasses draw in `body()`. `hold(seconds)` waits; the scene never ends before the line has been readable for
+    `min_read()` seconds."""
+
+    LINE = ""
+    READ_WPS = 2.6
+
+    def setup(self):
+        apply()
+        self.camera.background_color = BG
+        self._line = None
+
+    def construct(self):
+        if self.LINE:
+            self._line = line(self.LINE)
+            self._line.set_z_index(50)
+            self.play(FadeIn(self._line, shift=UP * 0.08), run_time=0.5)
+        t0 = self.renderer.time
+        self.body()
+        need = 1.2 + len(self.LINE.split()) / self.READ_WPS
+        left = need - (self.renderer.time - t0)
+        if left > 0.05:
+            self.wait(left)
+        self.wait(0.4)
+
+    def body(self):
+        pass
+
+
 class ThemedScene(MovingCameraScene):
     """Base scene: the theme's background, plus helpers for the section label and captions."""
 
@@ -148,3 +241,7 @@ class ThemedScene(MovingCameraScene):
             self.read(0)
             self.play(FadeOut(self._caption), run_time=run_time)
             self._caption = None
+
+
+# The project's theme (project.json "theme"; cli.py passes it to the scenes as VIDKIT_THEME).
+use(_os.environ.get("VIDKIT_THEME"))

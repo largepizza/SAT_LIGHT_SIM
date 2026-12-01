@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### Added
+
+- **Roster sets.** Settings > Constellations has a Roster row: Real sky, Demonstrators, Mirror disk 2M and Benchmark
+  10M. Picking one swaps the whole roster without a restart (about a tenth of a second for the demonstrators, under
+  three seconds for ten million satellites). Sets that are not flown cost nothing. The Sun's Fury keeps its
+  precomputed history in the real sky and is computed live in the other sets, so exploding a demonstrator works.
+- **Demonstrator satellites.** Six bare shapes that each show one part of the lighting model: a flat mirror with a
+  dark back, the same mirror held at 45 degrees so its reflection lands straight below, a white plate edge-on to the
+  Sun that only the Earth lights, a satellite with two mirrors whose reflections land at two places on the ground, a matte sphere and a
+  polished sphere. The demonstrator set also flies two sun-synchronous bands of matte spheres, one at the dusk node
+  and one at the dawn node.
+- **Orbit lines.** Each constellation has an Orbit toggle that draws a line along every one of its orbital planes,
+  and the Lines row adds the terminator and the equator. A sun-synchronous entry with its lines on shows how many
+  degrees its plane is off the terminator right now.
+
 ### Performance
 
 - **Faster terrain depth near the ground.** Below 30 km, a rasterized terrain mesh now gives the terrain march its
