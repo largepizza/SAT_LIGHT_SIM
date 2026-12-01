@@ -448,34 +448,50 @@ also now owns the attitude types (`AttTarget`/`AttLaw`/`JointMode`/`AttitudeGrou
     `mesh_refl_add.comp` adds that into the mesh radiance, rescaling the alpha's photometric share (a
     reflection is not in the model the bloom is normalised by). Exact for a flat mirror at any zoom;
     costs a sky render of the mirror's area. The viewer still reflects its 512² probe (MSAA pass).
-    **Tier 1 + Tier 2 atmosphere & volumetric cloud reflections (2026-11-30):** sharp reflections are
-    queued by `recordMeshScene()` (`pendingReflPcs` / `pendingReflRects` / `pendingCloudReflPcs`) and
-    executed in `recordDeferredReflections()` right *after* `recordCloudsV2()` so both passes see the
-    current frame's freshly baked Cloud v2 state and Sun/MS LUT. **Tier 1** enables `skyMsOn` inside
-    `SKY_REFL` via offset-declared `CloudsV2Refl` (`amb.w` at offset 1760 in binding 31, `static_assert`ed)
-    and `CV2FlashRefl` (`cv2SkyPsi` / `cv2GroundSky` in binding 30), restoring ozone absorption
-    (`atmOzoneTau`), multiple scattering (`cv2SkyPsiAt`), and hemispherical twilight terrain sky ambient
-    without touching `SKY_LITE`'s SPIR-V budget. **Tier 2** (`shaders/cloud_refl.comp`, dedicated lean
-    `cloudReflDescLayout` with 2 storage images) dispatches only over sharp-mirror screen rectangles
+    **Tier 1 + Tier 2 atmosphere, clouds, stars, Reflect beams, and rocket plume reflections (2026-11-30):**
+    sharp reflections are queued by `recordMeshScene()` (`pendingReflPcs` / `pendingReflRects` /
+    `pendingCloudReflPcs`) and executed in `recordDeferredReflections()` right *after* `recordCloudsV2()` so
+    both passes see the current frame's freshly baked Cloud v2 state, Sun/MS LUT, beam light volume
+    (`cv2BvLightTex` / `cv2BvGround`), and `kDustBuf` rocket plumes. **Tier 1** enables `skyMsOn` inside
+    `SKY_REFL` via offset-declared `CloudsV2Refl` (`beam` at offset 688, `amb.w` at offset 1760 in binding 31,
+    `static_assert`ed) and `CV2FlashRefl` (`cv2SkyPsi` / `cv2GroundSky` / `cv2BvGround` at offset 27824752 /
+    `cv2BvHdr` at offset 28349040 in binding 30), restoring ozone absorption (`atmOzoneTau`), multiple
+    scattering (`cv2SkyPsiAt`), hemispherical twilight terrain sky ambient, and Reflect-Orbital beam ground
+    spots (`bvGroundLightRefl` + `groundBeamsBuf` fallback, transforming `hitPt` into main observer ENU via
+    `cloud.envMainObsDir.xyz` and `cloud.mwStar2.z = mainObsEyeH`) without touching `SKY_LITE`'s SPIR-V
+    budget (205 KB / 225 KB). **Tier 2** (`shaders/cloud_refl.comp`, dedicated lean `cloudReflDescLayout`:
+    2 storage images, 10 sampled images, 6 SSBOs, 2 UBOs) dispatches only over sharp-mirror screen rectangles
     (`reflGbuf.w == slotId`), tracing each bounced ray from the satellite's position in the main camera's
     ENU frame (`satRelObs` = `ecefToEnu * (satEcef - obsEcef)`) so `cv2Pos`, `cv2.anchor*`, storm towers,
-    and cyclones align 1:1 with the main view. It marches 18 volumetric Cloud v2 steps per 2×2 masked
-    mirror quad (writing only matching `reflGbuf.w == slotId` pixels so silhouettes stay pixel-sharp at
-    4× speed; fast 2-tap Sun light march on dense hits `sigma > 2e-4` + `cv2StvT`, `cv2SunLutTex` ozone
-    sunlight, delta-Eddington MS, hemispherical sky ambient, ground bounce, night Moon/city upwelling,
-    curved Chapman `reflAirOD`) for LEO/low-altitude mirrors (`farBlend < 0.999`) and/or evaluates the
-    Cloud v2 far orbital multi-layer field (`cv2FarColumn` + mid/high layers) for MEO/GEO (`farBlend > 0`),
-    packing radiance (RGB half), transmittance (half), exact float32 mean cloud distance (m), and `slotId`
-    into `SatMeshRenderer::reflCloud` (`RGBA32UI`, `skyDescSet` binding 34). `SKY_REFL` unpacks binding 34
-    into `cloudA`/`cloudB` (getting exact `airFront` aerial perspective automatically), skips the legacy
-    flat 2D `evalCloudLayer` (`li < 2`), runs world-locked procedural nighttime city lights (`cityLightFar` /
-    `cityLightPattern` using `starHdr1.x` as pixel angle and ECEF-relative `cityFrame`, skipping sprite
-    dimming), and applies the main app's Milky Way look pipeline (`mwTex.a` denoising, `mwZoomDetail`,
-    `mwLook` contrast/gain, `cloud.exposureScale`, `cloud.mwStar2.y = satAdaptMag` adaptation threshold
-    + contrast loss, and widened `20°–60°` reflected-Sun glare suppression so the Milky Way vanishes
-    when dazzled by a reflected Sun or sunlit Earth limb while staying visible on dark-side mirrors). Zero temporal history (zero ghosting on pitching mirrors); measured ~0.89 ms on
-    a mid-size mirror and 22.6–25.2 ms total GPU even when a mirror fills 85% of a 1920×1009 frame,
-    0.00 ms when no sharp mirror is visible.
+    cyclones, `bvSites`/`bvLightTex`, and `kDustBuf` align 1:1 with the main view. Per 2×2 masked mirror quad
+    (keeping silhouettes pixel-sharp at 4× speed):
+    (1) **Clouds:** low-altitude craft (`satH < 80..220 km`) march 18 volumetric Cloud v2 steps (2-tap Sun
+    light march on `sigma > 2e-4` + `cv2StvT`, `cv2SunLutTex` ozone sunlight, delta-Eddington MS,
+    hemispherical sky ambient, ground bounce, night Moon/city upwelling, and Reflect-Orbital beam-lit clouds
+    via `bvLightTex`); orbital satellites (`satH > 80..220 km`) and oblique limb paths (`totLen > 45..110 km`)
+    transition smoothly to the noise-free analytic orbital multi-layer cloud field (`cv2FarColumn` + 6-layer
+    mid/high with `tau`-weighted altitude `hU`, `horizS`-referenced sunset terminator incidence `muK` so high
+    anvils glow orange past the sea-level terminator, and `bvLightTex` beam-lit clouds) — eliminating 2×2
+    stratus step-skipping aliasing while dropping fullscreen mirror cost.
+    (2) **Reflect-Orbital volumetric beam shafts:** cloud-shadowed 16-step box march through `bvLightTex`
+    plane 0 (`w.y` with bounced-ray `phaseR`/`phaseM` toward `dS`) plus closed-form 15.5–60 km upper-air
+    columns from CPU-clustered `beamLights`.
+    (3) **Rocket plumes, twilight jellyfish bells, flames, engine lights, wildfire smoke & Kessler dust:**
+    cooperative workgroup bounced-ray cone culling over `kDustBuf` (360° view-independent, works even behind
+    the main camera and on rays that miss Earth's cloud shell for 100–400 km space plumes), closed-form
+    Gaussian integrals with nozzle cut planes, `plumeMieTex` ice optics (`plumeReffUm`/`plumeMiePhase`),
+    self-shadowing, Earth/cloud shadows, engine point lights, and front/behind-cloud depth compositing.
+    Results pack radiance (RGB half), transmittance (half), exact float32 mean cloud/plume distance (m), and
+    `slotId` into `SatMeshRenderer::reflCloud` (`RGBA32UI`, `skyDescSet` binding 34). `SKY_REFL` unpacks
+    binding 34 into `cloudA`/`cloudB` (exact `airFront` aerial perspective), skips legacy 2D `evalCloudLayer`
+    (`li < 2`), draws adapted reflected stars (`envStars` via per-frame `uploadStarEnvHeader` with
+    `satAdaptMag` + `starHdr1.x = pixAng`), world-locked procedural nighttime city lights, and the app's
+    Milky Way look pipeline (`mwTex.a`, `mwZoomDetail`, `mwLook`, `cloud.exposureScale`, `cloud.mwStar2.y =
+    satAdaptMag` threshold + contrast loss, widened `20°–60°` reflected-Sun glare suppression). Zero temporal
+    history (zero ghosting on pitching mirrors); measured 15.08 ms total GPU on the Anchorage beaming mirror
+    view (`issue_20261124_000411`) and 25.12 ms even when a mirror fills 85% of a 1920×1009 frame with 524
+    active beams + live twilight rocket plume (`issue_20261130_213532` Shot 1, down from 34.5 ms), 0.00 ms
+    when no sharp mirror is visible.
   - **Fallback reflections:** the reflected ray goes into `earthEnv()`, the Potato sky's analytic
     atmosphere, textured ground and flat cloud deck, rewritten in ECEF from any origin and scaled by
     `kEnvToScene` into pre-exposure units. The sun disc is not in it; the GGX sun lobe is the glint.

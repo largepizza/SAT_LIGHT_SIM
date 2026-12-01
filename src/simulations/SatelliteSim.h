@@ -1107,8 +1107,9 @@ static_assert(offsetof(GpuCloudV2Params, amb) == 288 + 48 * kCloudV2Types + 1232
 static_assert(offsetof(GpuCloudV2Params, tone) == 288 + 48 * kCloudV2Types + 1248, "GpuCloudV2Params layout");
 // sat_sky.frag's SKY_LITE variant declares only `tone`, by this offset (its CloudsV2Lite block).
 static_assert(offsetof(GpuCloudV2Params, tone) == 1776, "sat_sky.frag SKY_LITE: CloudsV2Lite's layout(offset = 1776) of tone");
-// sat_sky.frag's SKY_REFL variant declares `amb` (w = sky multiple scattering) by this offset (CloudsV2Refl).
+// sat_sky.frag's SKY_REFL variant declares `amb` (w = sky multiple scattering) and `beam` (z = beam light on cloud/ground) by offset.
 static_assert(offsetof(GpuCloudV2Params, amb) == 1760, "sat_sky.frag SKY_REFL: CloudsV2Refl's layout(offset = 1760) of amb");
+static_assert(offsetof(GpuCloudV2Params, beam) == 688, "sat_sky.frag SKY_REFL: CloudsV2Refl's layout(offset = 688) of beam");
 static_assert(offsetof(GpuCloudV2Params, gnd) == 288 + 48 * kCloudV2Types + 1264, "GpuCloudV2Params layout");
 static_assert(offsetof(GpuCloudV2Params, micro) == 288 + 48 * kCloudV2Types + 1280, "GpuCloudV2Params layout");
 static_assert(sizeof(GpuCloudV2Params) == 288 + 48 * kCloudV2Types + 1888, "GpuCloudV2Params layout");   // +16: stvKey; +16: cloudflip; +16: storms2; +16: hurrlook; +16: hurrperf; +32: storms (stormsA, stormsB); +64: flowmaps (flowP, flowA, flowB, flowC); +16: grain; +16: optics; +16: hurricane; +16: pucks; +32: wind0, wind1; +32: cellA, cellB; +32: cirrus-hurr (ciHu, ciHu2); +32: storm3 (storm3a, storm3b); +64: vertical (vert, vert2, oro0, oro1); +80: shapeB
@@ -7351,10 +7352,13 @@ private:
     static_assert(kCv2SkyPsiOffset == 27607344ull && kCv2GroundSkyOffset == 27623728ull,
                   "sat_sky.frag SKY_LITE: CV2FlashLite's layout(offset = ...) of cv2SkyPsi / cv2GroundSky");
     static constexpr VkDeviceSize kCv2VtOffset = kCv2GroundSkyOffset + 64ull * 16 * 16;                // cv2VtHdr + cv2Vt (the cloud over the ground)
+    static constexpr VkDeviceSize kCv2BvGroundOffset = kCv2VtOffset + 5ull * 4 * 16 + 2ull * 5 * 32 * 32 * 16 + 5ull * 32 * 32 * 4;
+    static constexpr VkDeviceSize kCv2BvHdrOffset = kCv2BvGroundOffset + 4ull * 128 * 128 * 8;
+    static_assert(kCv2BvGroundOffset == 27824752ull && kCv2BvHdrOffset == 28349040ull,
+                  "sat_sky.frag SKY_REFL: CV2FlashRefl's layout(offset = ...) of cv2BvGround / cv2BvHdr");
     // + the heavy rain's lightning zones (wave c32, declared by cloud_v2_lightning.comp alone): cv2RainZone (6 x 256^2
     // storm bins) and cv2RainZoneReg (6 x 64^2 regions), one uint each.
-    static constexpr VkDeviceSize kCv2FlashBufBytes = kCv2VtOffset + 5ull * 4 * 16 + 2ull * 5 * 32 * 32 * 16 + 5ull * 32 * 32 * 4
-                                                    + 4ull * 128 * 128 * 8 + 16ull * 16             // cv2BvGround, cv2BvHdr (2026-11-24)
+    static constexpr VkDeviceSize kCv2FlashBufBytes = kCv2BvHdrOffset + 16ull * 16                  // cv2BvGround, cv2BvHdr (2026-11-24)
                                                     + 6ull * 256 * 256 * 4 + 6ull * 64 * 64 * 4; // + ... cv2GroundSky, cv2VtHdr, cv2Vt, cv2VtUp, cv2VtStamp, cv2BvGround, cv2BvHdr, cv2RainZone(Reg)
     VkDescriptorSetLayout cloudMarchDescLayout = VK_NULL_HANDLE;
     VkDescriptorPool cloudMarchDescPool = VK_NULL_HANDLE;

@@ -1003,6 +1003,8 @@ void SatelliteSim::ensureCv2BeamVol(VulkanContext &ctx)
         w.push_back(imageWrite(ms, 32, IMG, &bvSW));
         w.push_back(imageWrite(ms, 33, TEX, &bvSR));
     }
+    if (cloudReflDescSet)
+        w.push_back(imageWrite(cloudReflDescSet, 30, TEX, &bvLR));
     frameSafeUpdateDescriptorSets(dev, (uint32_t)w.size(), w.data(), 0, nullptr);
     cv2BvAllocated = true;
     char msg[128];
@@ -1658,7 +1660,8 @@ void SatelliteSim::initCloudReflLayout(VulkanContext &ctx)
                            IMG = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
     const std::pair<uint32_t, VkDescriptorType> spec[] = {
         {0, UBO}, {1, UBO}, {2, TEX}, {3, TEX}, {4, TEX}, {5, TEX}, {7, TEX}, {8, SSBO},
-        {10, IMG}, {11, IMG}, {12, SSBO}, {14, TEX}, {20, TEX}, {23, SSBO}, {25, TEX}, {26, SSBO}};
+        {9, SSBO}, {10, IMG}, {11, IMG}, {12, SSBO}, {14, TEX}, {20, TEX}, {22, SSBO},
+        {23, SSBO}, {25, TEX}, {26, SSBO}, {29, TEX}, {30, TEX}};
     std::vector<VkDescriptorSetLayoutBinding> b;
     b.reserve(std::size(spec));
     for (auto [idx, ty] : spec)
@@ -1668,7 +1671,7 @@ void SatelliteSim::initCloudReflLayout(VulkanContext &ctx)
     li.pBindings = b.data();
     vkCreateDescriptorSetLayout(dev, &li, nullptr, &cloudReflDescLayout);
 
-    VkDescriptorPoolSize ps[4] = {{UBO, 2}, {TEX, 8}, {SSBO, 4}, {IMG, 2}};
+    VkDescriptorPoolSize ps[4] = {{UBO, 2}, {TEX, 10}, {SSBO, 6}, {IMG, 2}};
     VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     pi.maxSets = 1;
     pi.poolSizeCount = 4;
@@ -1712,16 +1715,22 @@ void SatelliteSim::writeCloudReflDescriptors(VulkanContext &ctx)
                                 earthNightView ? earthNightView : noiseTexView,
                                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     VkDescriptorBufferInfo terr{terrainFrameBuf, 0, VK_WHOLE_SIZE};
+    VkDescriptorBufferInfo beams{beamCloudLightBuf, 0, VK_WHOLE_SIZE};
     VkDescriptorBufferInfo flashes{cv2FlashBuf, 0, VK_WHOLE_SIZE};
     VkDescriptorImageInfo sunLut{cv2ClampSampler, cv2SunLutView, VK_IMAGE_LAYOUT_GENERAL};
     VkDescriptorImageInfo morph{cv2RepeatSampler, cv2MorphView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    VkDescriptorBufferInfo dustInfo{kDustBuf, 0, VK_WHOLE_SIZE};
     VkDescriptorBufferInfo cdc{cv2CdcBuf, 0, VK_WHOLE_SIZE};
     VkDescriptorImageInfo elev{earthElevSampler ? earthElevSampler : noiseSampler,
                                earthElevView ? earthElevView : noiseTexView,
                                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     VkDescriptorBufferInfo storms{stormBuf, 0, VK_WHOLE_SIZE};
+    VkDescriptorImageInfo pMie{cv2ClampSampler, plumeMieView ? plumeMieView : (cv2MieView ? cv2MieView : noiseTexView),
+                               VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    VkImageView bvV = (cv2BvAllocated && cv2BvLightView) ? cv2BvLightView : cv2BvDummyView;
+    VkDescriptorImageInfo bvLight{cv2ClampSampler, bvV, VK_IMAGE_LAYOUT_GENERAL};
     std::vector<VkWriteDescriptorSet> w;
-    w.reserve(16);
+    w.reserve(20);
     w.push_back(bufferWrite(cloudReflDescSet, 0, UBO, &cpInfo));
     w.push_back(bufferWrite(cloudReflDescSet, 1, UBO, &v2Info));
     w.push_back(imageWrite(cloudReflDescSet, 2, TEX, &weather));
@@ -1730,12 +1739,16 @@ void SatelliteSim::writeCloudReflDescriptors(VulkanContext &ctx)
     w.push_back(imageWrite(cloudReflDescSet, 5, TEX, &meso));
     w.push_back(imageWrite(cloudReflDescSet, 7, TEX, &night));
     w.push_back(bufferWrite(cloudReflDescSet, 8, SSBO, &terr));
+    if (beamCloudLightBuf) w.push_back(bufferWrite(cloudReflDescSet, 9, SSBO, &beams));
     w.push_back(bufferWrite(cloudReflDescSet, 12, SSBO, &flashes));
     w.push_back(imageWrite(cloudReflDescSet, 14, TEX, &sunLut));
     w.push_back(imageWrite(cloudReflDescSet, 20, TEX, &morph));
+    if (kDustBuf) w.push_back(bufferWrite(cloudReflDescSet, 22, SSBO, &dustInfo));
     w.push_back(bufferWrite(cloudReflDescSet, 23, SSBO, &cdc));
     w.push_back(imageWrite(cloudReflDescSet, 25, TEX, &elev));
     w.push_back(bufferWrite(cloudReflDescSet, 26, SSBO, &storms));
+    w.push_back(imageWrite(cloudReflDescSet, 29, TEX, &pMie));
+    w.push_back(imageWrite(cloudReflDescSet, 30, TEX, &bvLight));
     VkDescriptorImageInfo reflGInfo{}, reflCloudInfo{};
     if (meshRendererInit && meshRenderer.sceneReflGView() && meshRenderer.reflCloudView())
     {

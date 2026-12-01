@@ -21,13 +21,15 @@
 - **Starmind AI1 updated to SpaceX's revised figures.** The wingspan is now 75 m instead of 70 m, the radiators are
   30 m tall instead of 20 m, and the mass is 3 t instead of 2.5 t. Eight still fit in a Starship.
 
-- **Real raymarched atmosphere, volumetric clouds, procedural city lights, and Milky Way parity on sharp satellite mirrors and Planetarium.**
+- **Real raymarched atmosphere, clouds, stars, Reflect beams, rocket plumes, procedural city lights, and Milky Way parity on sharp satellite mirrors and Planetarium.**
   Sharp mirror reflections (such as Reflect Orbital) now include full ozone absorption, atmospheric multiple scattering,
-  twilight sky lighting, a masked half-res bounced-ray Cloud v2 volumetric and orbital cloud pass (`cloud_refl.comp`),
-  crisp procedural city lights matching the main view (eliminating blocky 5-km yellow night-map patches), and the app's
-  processed Milky Way look with matching auto-exposure scaling. Planetarium (`SKY_LITE`) now also uses Low-tier
-  procedural nighttime city lights from orbit down to street level instead of falling back to the raw night map or tiled
-  detail texture (205 KB / 225 KB SPIR-V budget).
+  twilight sky lighting, a masked half-res bounced-ray Cloud v2 reflection pass (`cloud_refl.comp`) with smooth
+  orbital multi-layer clouds, Reflect-Orbital beam ground spots, beam-lit clouds, and volumetric beam shafts, rocket
+  plumes and Mie-scattered twilight jellyfish bells (plus flames, engine lights, and wildfire smoke), crisp adapted
+  reflected stars, procedural city lights matching the main view (eliminating blocky 5-km yellow night-map patches),
+  and the app's processed Milky Way look with reflected-Sun glare suppression. Planetarium (`SKY_LITE`) now also uses
+  Low-tier procedural nighttime city lights from orbit down to street level instead of falling back to the raw night
+  map or tiled detail texture (205 KB / 225 KB SPIR-V budget).
 - **Seamless 3D model glare, crisp mirror reflections, and sprite-to-model continuity.** Replaced the 5×5
   peak-hunting model glare with a unified bright-region glare pass for both the main view and the Info Window 3D
   viewer: sunlit solar panels (such as Starmind AI1) and Reflect Orbital mirrors now carry centered, extended optical

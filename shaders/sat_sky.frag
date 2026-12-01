@@ -487,14 +487,18 @@ vec3 cv2SkyPsiAt(float mu, float h)
 #include "sky_agx.glsl"
 #endif
 #ifdef SKY_REFL
-// Sharp mirror reflection atmosphere parity (Tier 1): reuse the main sky's multiple-scattering LUT
-// (cv2SkyPsi / cv2GroundSky in binding 30, baked by cloud_v2_sunlut.comp) and cv2.amb.w (binding 31)
-// so reflected ozone absorption, horizon twilight, and terrain sky ambient match the main sky
-// without touching SKY_LITE's SPIR-V budget or binding the main camera's froxels.
-layout(std140, set = 0, binding = 31) uniform CloudsV2Refl { layout(offset = 1760) vec4 amb; } cv2Refl;
+// Sharp mirror reflection atmosphere & beam ground-spot parity (Tier 1 + Tier 3):
+// reuse the main sky's multiple-scattering LUT (cv2SkyPsi / cv2GroundSky) and beam ground irradiance
+// (cv2BvGround / cv2BvHdr) in binding 30, plus cv2.beam & cv2.amb in binding 31, by offset.
+layout(std140, set = 0, binding = 31) uniform CloudsV2Refl {
+    layout(offset = 688)  vec4 beam;
+    layout(offset = 1760) vec4 amb;
+} cv2Refl;
 layout(std430, set = 0, binding = 30) readonly buffer CV2FlashRefl {
-    layout(offset = 27607344) vec4 cv2SkyPsi[32 * 32];
-    layout(offset = 27623728) vec4 cv2GroundSky[64];
+    layout(offset = 27607344) vec4  cv2SkyPsi[32 * 32];
+    layout(offset = 27623728) vec4  cv2GroundSky[64];
+    layout(offset = 27824752) uvec2 cv2BvGround[4 * 128 * 128];
+    layout(offset = 28349040) vec4  cv2BvHdr[4 * 4];
 };
 vec3 cv2SkyPsiAt(float mu, float h)
 {
@@ -505,6 +509,32 @@ vec3 cv2SkyPsiAt(float mu, float h)
     return mix(mix(cv2SkyPsi[i0.y * 32 + i0.x].rgb, cv2SkyPsi[i0.y * 32 + i1.x].rgb, f.x),
                mix(cv2SkyPsi[i1.y * 32 + i0.x].rgb, cv2SkyPsi[i1.y * 32 + i1.x].rgb, f.x), f.y);
 }
+#include "beam_vol_warp.glsl"
+bool bvGroundLightRefl(vec3 relMain, out float E, out vec3 L)
+{
+    E = 0.0; L = vec3(0.0, 0.0, 1.0);
+    for (int s = 0; s < 4; ++s) {
+        vec4 o = cv2BvHdr[s * 4];
+        if (o.w < 0.5) continue;
+        vec3 v = relMain - o.xyz;
+        vec2 f = bvColF(vec2(dot(v, cv2BvHdr[s * 4 + 1].xyz), dot(v, cv2BvHdr[s * 4 + 2].xyz))) - 0.5;
+        if (any(lessThan(f, vec2(0.0))) || any(greaterThan(f, vec2(126.99)))) continue;
+        ivec2 i0 = ivec2(floor(f));
+        vec2  w  = f - vec2(i0);
+        int   b  = s * 16384 + i0.y * 128 + i0.x;
+        uvec2 g00 = cv2BvGround[b], g10 = cv2BvGround[b + 1], g01 = cv2BvGround[b + 128], g11 = cv2BvGround[b + 129];
+        vec2  a00 = unpackHalf2x16(g00.x), a10 = unpackHalf2x16(g10.x), a01 = unpackHalf2x16(g01.x), a11 = unpackHalf2x16(g11.x);
+        float y00 = unpackHalf2x16(g00.y).x, y10 = unpackHalf2x16(g10.y).x, y01 = unpackHalf2x16(g01.y).x, y11 = unpackHalf2x16(g11.y).x;
+        vec2  ex = mix(mix(a00, a10, w.x), mix(a01, a11, w.x), w.y);
+        float oy = mix(mix(y00, y10, w.x), mix(y01, y11, w.x), w.y);
+        E = ex.x * (1.0 / 1024.0);
+        vec3 dB = normalize(vec3(ex.y, oy, max(1.0 - abs(ex.y) - abs(oy), 0.0) + 1e-4));
+        L = cv2BvHdr[s * 4 + 1].xyz * dB.x + cv2BvHdr[s * 4 + 2].xyz * dB.y + cv2BvHdr[s * 4 + 3].xyz * dB.z;
+        return E > 0.0;
+    }
+    return false;
+}
+bool bvAnySiteRefl() { return cv2BvHdr[0].w > 0.5 || cv2BvHdr[4].w > 0.5 || cv2BvHdr[8].w > 0.5 || cv2BvHdr[12].w > 0.5; }
 #endif
 #include "eclipse.glsl"  // the Moon's shadow per point (solar eclipses)     // unified scene depth (gl_FragDepth)
 
@@ -6927,6 +6957,23 @@ void main() {
             }
 #endif
         }
+#elif defined(SKY_REFL)
+        // Beam-lit ground spots in sharp mirror reflections: transform hitPt from satellite ENU into the
+        // main observer's ENU (relative to main observer eye) and read cv2BvGround / cv2BvHdr (binding 30).
+        if ((cloud.dbgDisableMask & 128u) == 0u && bvAnySiteRefl()) {
+            vec3 hitE = hitPt.x * enuX + hitPt.y * enuY + hitPt.z * enuZ;
+            vec3 mX, mY, mZ;
+            enuBasis(cloud.envMainObsDir.xyz, mX, mY, mZ);
+            vec3 dM = hitE - cloud.envMainObsDir.xyz * (R_EARTH + cloud.mwStar2.z);
+            vec3 relMain = vec3(dot(dM, mX), dot(dM, mY), dot(dM, mZ));
+            float bvE; vec3 bvL;
+            if (bvGroundLightRefl(relMain, bvE, bvL)) {
+                vec3 nE = shadingN.x * enuX + shadingN.y * enuY + shadingN.z * enuZ;
+                vec3 nMain = vec3(dot(nE, mX), dot(nE, mY), dot(nE, mZ));
+                surfColor += dayColor * vec3(1.0, 0.97, 0.92) * (bvE * cv2Refl.beam.z * (1.0 - dayFrac))
+                           * (max(dot(nMain, bvL), 0.0) + 0.12 * skyView * terrainAO);
+            }
+        }
 #endif
         // Flooded paddies (review 8): open water between the rice reflects the sky (Schlick, n = 1.33) and
         // glints the Sun, like the sea's sky reflection and glint, on the ground's own up vector.
@@ -8023,6 +8070,31 @@ void main() {
                 if (bi < nUncov) surfColor += vec3(bE * solarDiffK);
                 if (solarCov > 0.0)
                     surfColor += vec3(bE * solarCov * solarGlint(solarN, -dir, solarOctDecode(groundBeams[bi].dirOct), solarS2));
+            }
+        }
+#elif defined(SKY_REFL)
+        // Distant/uncovered Reflect Orbital ground beam spots in sharp mirror reflections (groundBeamsBuf binding 21).
+        if ((cloud.dbgDisableMask & 128u) == 0u && groundBeamCount > 0u) {
+            bool bvOn = bvAnySiteRefl();
+            int activeBeamCount = bvOn ? int(min(groundBeamPad1, GROUND_BEAM_MAX))
+                                       : int(min(groundBeamCount, GROUND_BEAM_MAX));
+            if (activeBeamCount > 0) {
+                vec3 hitE = hitPt.x * enuX + hitPt.y * enuY + hitPt.z * enuZ;
+                vec3 mX, mY, mZ;
+                enuBasis(cloud.envMainObsDir.xyz, mX, mY, mZ);
+                vec2 hitMainXY = vec2(dot(hitE, mX), dot(hitE, mY));
+                const float kBeamGroundScale = 4e-8;
+                float skyGlowNorm = cloud.beamSkyGlowGain / 0.05;
+                for (int bi = 0; bi < activeBeamCount; ++bi) {
+                    vec2  d  = hitMainXY - groundBeams[bi].groundHitXY;
+                    float d2 = dot(d, d);
+                    if (d2 > groundBeams[bi].cutoffSq) continue;
+                    float w = groundBeams[bi].weight;
+                    if (w <= 0.0) continue;
+                    float rho2 = d2 * groundBeams[bi].invFootprintSq;
+                    float disk = (1.0 - smoothstep(0.25, 1.15, sqrt(rho2))) * 1.885;
+                    surfColor += vec3(kBeamGroundScale * w * 2.0 * disk * skyGlowNorm);
+                }
             }
         }
 #endif

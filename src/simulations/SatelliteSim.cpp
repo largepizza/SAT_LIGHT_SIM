@@ -3125,8 +3125,10 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             cp.mwStar1 = glm::vec4(fLo, std::max(mwStarFaintHi, fLo + 1e-4f), std::clamp(mwStarLumExp, 0.0f, 0.9f),
                                    std::clamp(mwStarCellPx, 1.0f, 32.0f));
             // mwStar2.y carries satAdaptMag (magnitudes lost to a blazing resolved satellite/mirror or sunlit Earth
-            // filling the frame) so the Milky Way (main view and SKY_REFL) adapts alongside stars and satellites.
-            cp.mwStar2 = glm::vec4(std::clamp(mwStarNebula, 0.0f, 1.0f), satAdaptMag, 0.0f, 0.0f);
+            // filling the frame) so the Milky Way adapts alongside stars; mwStar2.z carries the main observer's eye
+            // altitude (m above R_EARTH) so SKY_REFL can transform ground hits into main-observer ENU for beam spots.
+            const float mainObsEyeH = (float)((followActive ? followRadiusM : (double)obsEyeRadiusM()) - (double)kEarthRadius);
+            cp.mwStar2 = glm::vec4(std::clamp(mwStarNebula, 0.0f, 1.0f), satAdaptMag, mainObsEyeH, 0.0f);
         }
         // Zodiacal light (see GpuCloudParams / cloud_params.glsl). eclipticPoleENU is
         // recomputed each frame in updatePositions(), alongside the Milky Way basis.
