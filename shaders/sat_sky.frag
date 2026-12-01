@@ -4702,7 +4702,10 @@ void main() {
     // (its clouds are faded out by the same share in cloud_march.comp; aurora, airglow and beam light stay
     // in front): color' = (color T_f + B_f) T + A.
     float farOpq = 0.0, tFarL = 1e12;
-    if (cloud.farBlend > 0.0) {
+    // A mesh nearer than the layer hides it (2026-11-30, issue_20261130_225726): a mesh pixel's cloud test ran above, before
+    // this composite, so the layer was drawn over every satellite model -- over a Reflect mirror from 16 m, the main
+    // view's Earth as a dark crescent across the reflection.
+    if (cloud.farBlend > 0.0 && !(meshHit && tMesh < raySphere(obsPos, dir, R_EARTH + 1500.0).x)) {
         ivec2 fsz = imageSize(cloudFarImg);
         ivec2 fpx = clamp(ivec2(gl_FragCoord.xy * vec2(fsz) / vec2(cloud.skyScreenW, cloud.skyScreenH)), ivec2(0), fsz - 1);
         vec4  fl  = imageLoad(cloudFarImg, fpx);

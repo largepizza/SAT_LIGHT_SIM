@@ -1455,6 +1455,24 @@ CV2Field cv2Field(CV2Pos q, float detailAmt, float fpM)
                | (sh > 0.0 ? kCv2LayHigh : 0u)
                | ((sa > 0.0 || presA > 0.0) ? kCv2LayAnv : 0u);
 #endif
+#ifdef CV2_FAR_KEEP
+    // THE FAR LAYER KEEPS THE STORMS (2026-11-30, issue_20261130_225726 "Mirrors are sharper"): from orbit the far cloud
+    // layer (cloud_v2_far.comp, full res) draws the low / mid / high clouds, but not the storms' towers and shields. With
+    // its share fk (cloud.auroraLight.w; 0 = off: the march's OUTPUT fades by farBlend instead) the march (and its
+    // occupancy bake) thin every other cloud by fk here and keep the storm body: the unified storms' margin sg.m (> 0
+    // inside a tower or plate; the lobes reach ~1.5-2 km past it). Past full share the bake drops the cells holding no
+    // storm, so the march skips them.
+    {
+        float fk = cloud.auroraLight.w;
+        if (fk > 0.0) {
+            float keep = stU ? smoothstep(-3000.0, -1000.0, sg.m) : 0.0;
+            f.sigma *= 1.0 - fk * (1.0 - keep);
+#ifdef CV2_LAYER_HITS
+            if (fk >= 0.999 && keep <= 0.0) gCv2LayHit = 0u;
+#endif
+        }
+    }
+#endif
     gCv2FlowSet = false;
     gCv2GroundSet = false;
     return f;

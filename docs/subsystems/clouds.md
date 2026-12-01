@@ -3425,6 +3425,48 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
   **No scene-depth test:** the half-res depth read per full-res pixel alternated over land from orbit (a dot grid
   through the layer). The march's scattered small puffs at ~2000 km (low layer, independent of the morphology: the
   margin's lobes) are not reproduced; the cross-fade band (600-1500 km) matches.
+  - **The far layer from LEO; the march keeps the storms** (2026-11-30, issue_20261130_225726 "Mirrors are sharper than
+    actual view graphics"). A Reflect mirror from orbit draws the far layer (cloud_refl.comp Part B, per 2x2 quad at the
+    mirror's pixels), the main view drew the march up to `far_layer_from_km` 600: at 510 km the reflection's 1-5 km cells
+    were sharper than the view's soft blobs. Measured at the report's shot 2 (RTX 3070 Ti, 1920x1009): the march's softness
+    is the field's, not its rate -- 4x4 / 3x3 / 2x2 orbit block and render scale 0.8 / 1.0 give the same blobs (2x2 costs
+    +11 ms); the 4x4 block adds a 4-px screen-door grid. Defaults now `far_layer_from_km` 200, `far_layer_full_km` 600
+    (were 600 / 8900, the user's pick). The layer has no towers or shields, so with `clouds_v2.far_keep_storms` 1
+    (SatelliteSim::cloudFarKeep, sent as `CloudParams.auroraLight.w`; needs unified storms and towers in the catalog) the
+    march does not fade its output by farBlend: under `CV2_FAR_KEEP` (cloud_v2_march.comp, cloud_v2_cdc.comp) cv2Field
+    thins every cloud by the share except the storm body (`smoothstep(-3000, -1000, sg.m)`), and past full share the bake
+    drops the cells with no storm. The march, resolve, Sun volume and lightning keep running past full share
+    (`cloudsV2MarchRuns()`); a ray whose shell segment meets no tower or shield bin (read every <= 20 km, cv2StormsNear)
+    skips the march. Costs (GPU ms, old 600/8900 -> new; storms dropped): 400 km 21.4 -> 23.5 (both passes in the band),
+    510 km 20.5 -> 22.0, 1500 km 28.6 -> 21.7 (12.1), 5000 km 26.7 -> 20.3. Storm-only at 1500 km: march 4.1 ms (6.1 before
+    the per-ray skip), lightning 2.0, resolve 1.1, Sun volume 1.2. The march is still at 255 registers (it was before).
+    **A mesh hides the layer:** sat_sky.frag's per-texel mesh test runs before the far composite, so the layer drew over
+    every satellite model (from 16 m, the main view's Earth as a dark crescent across a mirror); it now composites only
+    where no mesh is nearer than its 1.5 km sphere.
+  - **The far layer lit by the march's terms** (2026-11-30/12-01, same issue; `shaders/include/cv2_far_lit.glsl`
+    `cfSlabLit`, shared by cloud_v2_far.comp and cloud_refl.comp Part B). Audit, march-only vs far-only at the same frames
+    (510 km oblique and nadir, 1500 km terminator, 300 km): the old layer was ~1.5x darker, blue-grey and translucent, and
+    dark where the march's clouds glow orange. Causes: (1) it lit by stale copies of the march's `sunColorAt` /
+    `skyZenithAt` ("keep in step") while the march reads the Sun / sky table (`cv2SunLutTex`) and since 2026-10-26 the
+    sky's two HEMISPHERES (`cv2.amb`), not the zenith: the zenith x "sky light" made it blue; (2) a two-stream slab
+    reflectance x a free gain instead of the march's phase / diffuse field; (3) `exp(-0.3 tau / mu)`: 70% of the forward
+    peak let through, a gauze; (4) the low-Sun `mu0^(1/(1+k))` hack in place of the table's reddened Sun. And its seven
+    sliders did nothing in practice: from 600 km, full at 8900, its share stayed under `far_layer_min_share` 0.03 up to
+    ~2000 km. Now each slab (low; mid as water cloud; high as thin ice) is integrated through its depth at N = 6 samples
+    in equal shares of 1 - T (exactly the march's sum sigma T J ds for a uniform slab), each sample with the march's key
+    (table Sun x look2.y, its Earth-shadow test, the Moon by night), its droplet Mie phase (cv2MieTex, binding 24, now also
+    in the mirror's set) / ice HG(0.3) / tuned lobes, `cv2MicroOrders` + `cv2DiffuseField` x the face leak
+    hV = 1 - e^(-(1 - g^2) x) (without hV the slab's top glowed with the interior's whole field: ~10x), and the hemispheres'
+    ambient with the march's ambVis / ambLow / ambHue; T = e^(-tau / mu); the slabs composite high over mid over low by T,
+    as along a ray. What a slab cannot know (the 3D tops' self-shadow, cell sides, deck opacity) is in the seven settings,
+    FITTED to the march by `tools/harness/far_fit.py` (one live app; tile statistics: 96-px tile means, the 8-px tile
+    luminance quantiles, the cloudy tiles' colour; a per-tile error rewarded a grey blur and was dropped): sun 0.46, sky
+    0.75, density 0.26, slant 0, coverage bias -0.19, softness 1.7, low Sun 0.21 (score 3.21 at the march's own gains ->
+    1.24; old model 1.41 on the per-tile metric). Cloud colour of the top 20% tiles within 1-3% at 510 / 1500 km; 300 km
+    oblique still ~30% bright. Climb 150 -> 700 km over one place (`far_climb3`): blend vs march indistinguishable at
+    frame scale, crisper cores from ~550 km; 1500 km shipped 21.6 ms vs march 27.5, the terminator's anvils kept (storm
+    keep). Far pass ~1.9 ms (was ~2.2). Left: tower shadows cast on the far layer (the march draws grey streaks behind
+    towers from ~550 km), cloud-scale relief at a grazing Sun.
 - **Review 19 (2026-10-01): ONE cloud placement at every distance.** Climbing straight up over one place, review 18's
   clouds were REPLACED between ~35 and 450 km: the near field (the cells thresholded by the 5-km map) and the far field
   (the imagery thresholded to the ~20 km fraction) were two placements switched by the pixel footprint (`farK`). Measured

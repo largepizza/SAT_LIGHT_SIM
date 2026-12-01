@@ -47,10 +47,14 @@ layout(set = 0, binding = 7, rgba16f) uniform writeonly image2D outA;
 layout(set = 0, binding = 8, rgba16f) uniform writeonly image2D outB;
 
 // The far cloud layer's share (cloud_march.comp applies the same map before it composites).
+// (With the far layer keeping the storms, cloud.auroraLight.w > 0, the march thinned its other clouds itself: clouds_v2_layers.glsl
+// CV2_FAR_KEEP. Its output, the towers, is kept whole.)
+float farOutK() { return cloud.auroraLight.w > 0.0 ? 0.0 : cloud.farBlend; }
 vec4 farMap(vec4 rc)
 {
-    rc.rgb *= 1.0 - cloud.farBlend;
-    rc.a    = mix(rc.a, 1.0, cloud.farBlend);
+    float k = farOutK();
+    rc.rgb *= 1.0 - k;
+    rc.a    = mix(rc.a, 1.0, k);
     return rc;
 }
 
@@ -95,7 +99,7 @@ void main()
         }
     }
     rc = farMap(rc);
-    if (cloud.farBlend >= 0.999) rd = vec2(0.0, -1.0);
+    if (farOutK() >= 0.999) rd = vec2(0.0, -1.0);
     else if (rc.a >= 0.1) rd.y = -1.0;
 
     // ── The half-res terms, bilinear at this pixel; (a_h, b_h) the same mix of cloud_march's box taps ──

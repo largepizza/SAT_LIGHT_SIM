@@ -51,42 +51,14 @@ const float kNightFloor         = 0.002;
 const float kCityCompressK      = 0.08;
 float cityBrightness(float lum) { float raw = max(0.0, lum - kNightFloor); return raw / (raw + kCityCompressK); }
 
-// sunTransmit / sunColorAt / skyZenithAt: copies of cloud_v2_march.comp's (keep in step), so the layer is lit
-// by the same sunlight and sky as the march it replaces.
-vec3 sunTransmit(vec3 p, vec3 d, vec3 BETA_R, float BETA_M) {
-    float r = length(p), c = dot(p, d) / r;
-    float odR = atmColumnInf(r, c, H_R) * H_R;
-    float odM = atmColumnInf(r, c, H_M) * H_M;
-    vec3  odO  = atmOzoneTau(p, d);   // (a layer from 15 to 35 km: atmosphere.glsl)
-    return exp(-(BETA_R * odR + BETA_M * 1.1 * odM + odO));
-}
-vec3 sunColorAt(vec3 p, vec3 sunDir, vec3 BETA_R, float BETA_M) {
-    vec2 tSE = raySphere(p, sunDir, R_EARTH);
-    if (tSE.x > 0.0 && tSE.y > 0.0) return vec3(0.0);
-    return SUN_INTENSITY * sunTransmit(p, sunDir, BETA_R, BETA_M);
-}
-vec3 skyZenithAt(vec3 p, vec3 sunDir, vec3 BETA_R, float BETA_M) {
-    vec3 zen = normalize(p);
-    vec2 tSA = raySphere(p, zen, R_ATMOS);
-    if (tSA.y <= 0.0) return vec3(0.0);
-    const int N_Z = 12;   // as cloud_v2_march.comp (6 was magenta at twilight)
-    float seg = tSA.y / float(N_Z);
-    float cosUp = dot(zen, sunDir);
-    float odR = 0.0, odM = 0.0, accM = 0.0;
-    vec3  accR = vec3(0.0);
-    [[dont_unroll]] for (int i = 0; i < N_Z; ++i) {
-        vec3  sp = p + zen * ((float(i) + 0.5) * seg);
-        float h  = max(0.0, length(sp) - R_EARTH);
-        float dR = exp(-h / H_R) * seg, dM = exp(-h / H_M) * seg;
-        odR += dR; odM += dM;
-        vec2 tSE = raySphere(sp, sunDir, R_EARTH);
-        if (tSE.x > 0.0 && tSE.y > 0.0) continue;
-        vec3 att  = exp(-(BETA_R * odR + BETA_M * 1.1 * odM)) * sunTransmit(sp, sunDir, BETA_R, BETA_M);
-        accR += att * dR;
-        accM += dot(att, vec3(1.0 / 3.0)) * dM;
-    }
-    return SUN_INTENSITY * (phaseR(cosUp) * BETA_R * accR + vec3(phaseM(cosUp) * BETA_M * accM));
-}
+// The light: the march's source terms on the slab (include/cv2_far_lit.glsl, 2026-11-30). The Sun / sky table and the
+// droplets' Mie table are the march's own bindings (this pass shares its set).
+#include "cv2_optics.glsl"   // cv2HG
+#include "cv2_sunlut.glsl"
+layout(set = 0, binding = 14) uniform sampler2DArray cv2SunLutTex;
+layout(set = 0, binding = 24) uniform sampler2D cv2MieTex;
+#define CV2_FAR_MIE
+#include "cv2_far_lit.glsl"
 
 // The column's optical depth: its thickness (convective cells are domes of their strength, decks most of
 // their span) times the type's extinction and the march's far-field density scale (0.02 + 0.98 e^2:
@@ -101,64 +73,6 @@ float farTau(CV2Far c)
     float thick = span * mix(max(0.3, pow(c.e, 0.83)), mix(0.5, 1.0, c.e), c.strat);
     return c.sigma * thick * 0.6 * cv2.farTune.z;   // review 24: x "Far cloud layer density"
 }
-
-// The light a slab of reflectance R (and relief factor) sends up at a point of the layer: the key light (the Sun,
-// or by night the Moon), the sky, and by night the city light under it. Shared by the low, mid and high layers.
-// Review 22: a slab's reflectance for a beam at incidence mu0 (two-stream, conservative, g 0.85; Joseph et al.):
-// [(1-g) tau + (2/3 - mu0)(1 - e^(-tau/mu0))] / [4/3 + (1-g) tau] — slabR at mu0 = 2/3, and HIGHER toward a grazing
-// beam (it skims the top). The key light used slabR at every incidence, so from orbit the far layer's clouds
-// darkened far before the terminator, where the march's stay lit (snap 1, 904 km).
-float slabRmu(float tau, float mu0) {
-    float m = max(mu0, 0.02);
-    return clamp(((1.0 - 0.85) * tau + (2.0 / 3.0 - m) * (1.0 - exp(-tau / m))) / (4.0 / 3.0 + (1.0 - 0.85) * tau), 0.0, 1.0);
-}
-
-vec3 farLit(vec3 up, float hTop, float R, float tau, float relief, float msB, vec3 sunDir, vec3 moonDir, vec3 dirE)
-{
-    vec3  pT     = up * (R_EARTH + hTop);
-    vec3  BETA_R = BETA_R_BASE * cloud.atmosRayleighGain;
-    float BETA_M = BETA_M_BASE * cloud.atmosMieGain;
-    float sunUp  = dot(up, sunDir);
-    vec3  sunCol = sunColorAt(pT, sunDir, BETA_R_BASE * cv2.atmo.x, BETA_M) * cv2.look2.y;
-    float rP     = R_EARTH + hTop;
-    float horizS = -sqrt(max(1.0 - (R_EARTH / rP) * (R_EARTH / rP), 0.0));
-    float dayness = clamp((sunUp + 0.2) / 0.5, 0.0, 1.0);
-    float nightK  = 1.0 - min(dayness * 3.0, 1.0);
-    vec3  keyCol = sunCol * smoothstep(horizS - 0.004, horizS + 0.004, sunUp);
-    vec3  keyDir = sunDir;
-    if (dot(keyCol, keyCol) <= 0.0 && nightK > 0.0) {
-        keyCol = kMoonColor * cloud.moonTint.rgb * pc.moonDirENU.w * cloud.moonGain * cv2.misc.y * nightK
-               * smoothstep(-0.05, 0.1, dot(up, moonDir));
-        keyDir = moonDir;
-    }
-    float muK  = max(dot(up, keyDir), 0.0);
-    // Review 24: the irradiance on a flat slab (mu0) fell to nothing toward the terminator, while the march's 3D tops
-    // catch a low Sun on their sides and stay lit (user snaps 5-6: dark grey-brown far layer beside gold cumulus).
-    // "Far cloud layer low-Sun light": mu0^(1 / (1 + it)); 1 = sqrt (x4.5 at 3 deg of Sun, unchanged overhead).
-    float muL  = pow(muK, 1.0 / (1.0 + cv2.farTune2.x));
-    vec3  keyL = keyCol * muL * slabRmu(tau, muK * relief) * relief * msB * (1.0 / PI) * cv2.farLight.x;
-    float twi  = smoothstep(horizS - 0.12, horizS, sunUp) * (1.0 - smoothstep(horizS + 0.05, horizS + 0.25, sunUp));
-    float skyDusk = smoothstep(horizS - 0.09, horizS + 0.04, sunUp);
-    vec3  skyZ = skyZenithAt(pT, sunDir, BETA_R, BETA_M) * skyDusk * cv2.look.w * (1.0 + cv2.atmo.y * twi)
-               + (kMoonColor * cloud.terrainErosion.z + cloud.auroraLight.rgb) * (0.2 * cloud.moonGain * cv2.misc.y);
-    // A solar eclipse: the Moon's shadow at this point of the layer, its sunlight and its sky light (eclipse.glsl).
-    if (cloud.moonMisc.y > 0.5) {
-        keyL *= eclipseSunVis(pT * 1e-3, sunDir, 0.0);
-        skyZ *= eclipseSkyLight(pT * 1e-3, sunDir, hTop);
-    }
-    vec3  L = keyL + skyZ * R * cv2.farLight.y;
-    if (dayness < 0.9) {
-        vec2  uv = vec2((atan(dirE.y, dirE.x) + PI) / (2.0 * PI), (0.5 * PI - asin(clamp(dirE.z, -1.0, 1.0))) / PI);
-        vec3  cr = textureLod(earthNightTex, uv, 3.0).rgb;
-        float lum = dot(cr, vec3(0.2126, 0.7152, 0.0722));
-        L += (cr / max(lum, 0.001)) * cityBrightness(lum) * (1.0 - dayness) * kCityUpwellStrength
-           * cloud.ambientGain * (1.0 - R) * R;
-    }
-    return L;
-}
-
-// Two-stream reflection of a conservative-scattering slab (g ~0.85) of vertical optical depth tau.
-float slabR(float tau) { float a = 0.75 * (1.0 - 0.85); return a * tau / (1.0 + a * tau); }
 
 void main()
 {
@@ -198,7 +112,10 @@ void main()
         // ray (each lens placed from its own cluster field, as cv2MidSigma / cv2HighSigma place it), integrated,
         // and lit as a thin slab over the low layer. Without them the far layer lost much of the scattered cloud
         // seen from orbit (the mid layer).
-        float tauU = 0.0, mB = 4500.0, mT = 800.0;
+        // (2026-11-30: each lit as its own slab, mid as water cloud and high as thin ice, by the march's source terms
+        // (cfSlabLit), and laid over the low layer as the march composites along a ray: e^-tau of each in front.)
+        float tauM = 0.0, tauH = 0.0, mB = 4500.0, mT = 800.0, hB = 9000.0;
+        const float hT = 1100.0;
         {
             float gl  = cv2Ground(p.dirE) * 0.8;
             vec3  sPd = cv2Drift(p.seaProjE);
@@ -211,8 +128,7 @@ void main()
             float tropTop = cv2.types[4].alt.x + (cv2.types[4].alt.y - cv2.types[4].alt.x) * cv2Tropo(wd);
             vec4  clh = textureLod(cv2MesoTex, cv2.anchorCluster.xyz + sPd * cv2.anchorCluster.w
                                    + vec3(0.41, 0.17, 0.69), cv2Lod(fp, cv2.anchorCluster.w));
-            float hB  = 0.74 * tropTop + (clh.r - 0.5) * 1200.0;
-            const float hT = 1100.0;
+            hB = 0.74 * tropTop + (clh.r - 0.5) * 1200.0;
             [[dont_unroll]] for (int k = 0; k < 6; ++k) {
                 bool  mid = k < 3;
                 float fk  = (float(k % 3) + 0.5) / 3.0;
@@ -222,14 +138,13 @@ void main()
                 CV2Pos pk = cv2Pos(dir * tk, eyeH, enuToEcef);
                 float o1, o2, o3;
                 float sg = mid ? cv2MidSigma(pk, fp, o1, o2, o3) : cv2HighSigma(pk, fp, o1, o2);
-                tauU += sg * ((mid ? mT : hT) / 3.0) / mu;
+                if (mid) tauM += sg * (mT / 3.0); else tauH += sg * (hT / 3.0);   // (vertical optical depths)
             }
         }
 
         // The low layer.
         CV2Far c  = cv2FarColumn(p, fp);
         float tau = farTau(c);
-        float Rlow = 0.0;
         if (tau > 1e-3) {
             // Relief: the top's slope from the strength's gradient (two more columns, a footprint away in the
             // tangent plane): a cumulus field from orbit is lit on its Sun side and shaded on the far side,
@@ -258,20 +173,25 @@ void main()
             // transmittance 0.60 against 0.41 at 668 km, user snaps 5-6), whose sub-pixel cells are a haze along the path.
             float tanZ = sqrt(max(1.0 - mu * mu, 0.0)) / mu;
             fr = 1.0 - pow(1.0 - fr, 1.0 + min(cv2.farTune.x * tanZ, 12.0));
-            Rlow = fr * slabR(tau);
-            Lout = fr * farLit(up, hTop, slabR(tau), tau, relief, c.msBright, sunDir, moonDir, p.dirE);
-            // Seen through it: the direct transmission of the delta-scaled depth (the forward peak, ~70% of the
-            // scattering at g 0.85, carries on), over the covered share.
-            Tout = 1.0 - fr * (1.0 - exp(-0.3 * tau / mu));
+            // The march's light on the slab (its depth: farTau's thickness), its direct transmittance over the covered share.
+            float thick = span * mix(max(0.3, pow(c.e, 0.83)), mix(0.5, 1.0, c.e), c.strat);
+            float Ts;
+            vec3  Ls = cfSlabLit(up, dir, hTop, thick, tau, mu, relief, c.msBright, 0.0, sunDir, moonDir, pc.moonDirENU.w,
+                                 p.dirE, Ts);
+            Lout = fr * Ls;
+            Tout = 1.0 - fr * (1.0 - Ts);
         }
-        if (tauU > 1e-3) {
-            float RU = slabR(tauU * mu);
-            float TU = exp(-0.3 * tauU);
-            // The adding method (conservative scattering: diffuse transmission 1 - R): a thin layer over a bright
-            // deck barely changes it; as a plain attenuator it drew grey camouflage blotches over every deck.
-            Lout = farLit(up, mB + mT, RU, tauU * mu, 1.0, 1.0, sunDir, moonDir, p.dirE)
-                 + Lout * (1.0 - RU) * (1.0 - RU) / max(1.0 - RU * Rlow, 0.05);
-            Tout *= TU;
+        if (tauM > 1e-3) {
+            float Tm;
+            vec3  Lm = cfSlabLit(up, dir, mB + mT, mT, tauM, mu, 1.0, 1.0, 0.0, sunDir, moonDir, pc.moonDirENU.w, p.dirE, Tm);
+            Lout = Lm + Tm * Lout;
+            Tout *= Tm;
+        }
+        if (tauH > 1e-3) {
+            float Th;
+            vec3  Lh = cfSlabLit(up, dir, hB + hT, hT, tauH, mu, 1.0, 1.0, 1.0, sunDir, moonDir, pc.moonDirENU.w, p.dirE, Th);
+            Lout = Lh + Th * Lout;
+            Tout *= Th;
         }
     }
     imageStore(outFar, pix, vec4(Lout, Tout));

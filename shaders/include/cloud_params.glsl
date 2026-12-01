@@ -552,6 +552,7 @@ layout(set = 0, binding = CLOUD_PARAMS_BINDING) uniform CloudParams {
     vec4  moonTint;
     // -- auroraLight (12368 -> 12384, 2026-11-25, issue_20261124_232008): xyz the aurora's light from above at the eye
     // (RGB, a share of the full Moon overhead like terrainErosion.z; SatelliteSim auroraSkyLightCpu), added to the
-    // night sky light wherever that lights clouds, ground and sea. w unused.
+    // night sky light wherever that lights clouds, ground and sea. w (2026-11-30): the far share the v2 march thins every cloud
+    // but the storms by (SatelliteSim::cloudFarKeep, clouds_v2_layers.glsl CV2_FAR_KEEP; 0 = off: its output fades instead).
     vec4  auroraLight;
 } cloud;

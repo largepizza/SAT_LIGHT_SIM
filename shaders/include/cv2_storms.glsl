@@ -253,6 +253,24 @@ float cv2CycSpiral(vec3 wd, CV2Shield s, float u, float rM)
 // the nearest outline's shield, which the veil and the old path's presence fray read as before. (A second running
 // choice beside the first, or a bool parameter choosing the metric, put the march over the 128-register cliff.)
 float cv2ShieldPlateA(float sT, float u) { return sT * (1.0 - smoothstep(0.25, 1.25, u / (0.25 + 0.85 * sqrt(sT)))); }
+// Any tower (its own bin: listed out to its reach) or shield (its bin, as cv2ShieldAtR reads it) at this map direction
+// (2026-11-30: the march's per-ray test when it draws the storms alone, cloud_v2_march.comp "THE FAR LAYER KEEPS").
+bool cv2StormsNear(vec3 wd)
+{
+#ifdef CV2_STORM_BINDING
+    if (cv2StormBin(wd).y > 0u) return true;
+    if (cv2ShieldHead.x == 0u) return false;
+    uint key = cv2StormBinKeyN(wd, cv2ShieldHead.y);
+    uint h   = cv2StormHash(key) & (kCv2ShieldTableSize - 1u);
+    [[dont_unroll]] for (int p = 0; p < 32; ++p) {
+        uvec2 e = cv2ShieldTable[h];
+        if (e.x == key) return (e.y & 31u) > 0u;
+        if (e.x == 0u) break;
+        h = (h + 1u) & (kCv2ShieldTableSize - 1u);
+    }
+#endif
+    return false;
+}
 float cv2ShieldAtR(vec3 wd, out float thickK, out float ageK, out float uOut, out float rOut)
 {
     thickK = 1.0; ageK = 0.0; uOut = 9.0; rOut = 1.0;

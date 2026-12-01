@@ -2221,7 +2221,8 @@ struct GpuCloudParams
     glm::vec4 moonTint;
     // -- auroraLight (12368 -> 12384, 2026-11-25, issue_20261124_232008): xyz the aurora's light from above at the
     // observer (RGB, a share of the full Moon overhead, as terrainErosion.z's night sky light; 0 on ordinary nights,
-    // a few tenths on the Sun's Fury night): added to the night sky light on the clouds, ground and sea. w unused.
+    // a few tenths on the Sun's Fury night): added to the night sky light on the clouds, ground and sea. w (2026-11-30): the
+    // far share the v2 march thins every cloud but the storms by (cloudFarKeep, clouds_v2_layers.glsl CV2_FAR_KEEP; 0 = off).
     glm::vec4 auroraLight;
 };
 static_assert(sizeof(GpuCloudParams) == 12384, "GpuCloudParams layout mismatch");
@@ -7109,15 +7110,27 @@ private:
     // morphology), shaded as a slab, instead of the half-res volumetric march — the march cannot resolve
     // the 1-5 km structure from orbit, and costs more. Fades in from "Far cloud layer from (km)" of eye
     // altitude, full (and the march skipped) at "... full at (km)".
-    float cv2FarLayerFromKm = 600.0f;
+    // 2026-11-30 (issue_20261130_225726 "Mirrors are sharper"): from 200 km, full at 600 km (was 600 / 8900, review 24b).
+    // A Reflect mirror from orbit shows the far layer (cloud_refl.comp, Part B): its 1-5 km cells are what the user
+    // picked over the march's soft blobs from LEO. The storms stay the march's (cv2FarKeepStorms).
+    float cv2FarLayerFromKm = 200.0f;
     // Review 24 (slots 251-254): the far layer's apparent coverage at a slant (the cells' sides fill the gaps), a bias
     // on its coverage (field units), its optical depth and the softness of its sub-pixel edges.
     // The bias is 0 since issue 20261021_173412: cv2FarColumn finds the march's own (eroded) cloud edge, and the old
     // +0.12 doubled the far layer's cloud against the march's.
-    float cv2FarSlant = 0.91f, cv2FarCoverBias = -0.1f, cv2FarDensity = 1.2f, cv2FarSoftness = 1.0f;   // review 24b: the user's tuning
-    float cv2FarLowSun = 0.38f;   // slot 255: the far layer's key light goes as mu0^(1 / (1 + this)) (0 = a flat slab)
-    float cv2FarKeyGain = 4.1f, cv2FarSkyGain = 0.6f;   // review 24b: the user's tuning (was 10 / 0.3)   // "Far cloud layer sunlight / sky light" (review 21: matched to the march's cloud radiance at 1460 km and its image at 3000-8000 km)
-    float cv2FarLayerFullKm = 8900.0f;   // review 24b: the user's tuning (was 1500)
+    // 2026-11-30: fitted to the march (the same frames with the layer off) over 4 views, 300-1500 km, by the lighting of
+    // include/cv2_far_lit.glsl (tile statistics + cloud colour; clouds.md "The far layer lit by the march's terms").
+    // (Were 0.91 / -0.1 / 1.2 / 1.0, review 24b, on the old slab model.)
+    float cv2FarSlant = 0.0f, cv2FarCoverBias = -0.19f, cv2FarDensity = 0.26f, cv2FarSoftness = 1.7f;
+    float cv2FarLowSun = 0.21f;   // (fitted 2026-11-30; was 0.38)   // slot 255: the far layer's key light goes as mu0^(1 / (1 + this)) (0 = a flat slab)
+    // 2026-11-30: x the march's own key / sky terms (include/cv2_far_lit.glsl); 1 = the march. (Were 4.1 / 0.6 on the old
+    // two-stream slab model, review 24b; 10 / 0.3 before.)
+    float cv2FarKeyGain = 0.46f, cv2FarSkyGain = 0.75f;   // (fitted 2026-11-30: the slab misses the 3D tops' self-shadow)   // "Far cloud layer sunlight / sky light" (review 21: matched to the march's cloud radiance at 1460 km and its image at 3000-8000 km)
+    float cv2FarLayerFullKm = 600.0f;    // 2026-11-30 (was 8900, review 24b; 1500 before)
+    // clouds_v2.far_keep_storms (2026-11-30): the far layer does not draw the storms' towers and shields, so the march keeps
+    // them: it thins every other cloud by the far share inside the field (clouds_v2_layers.glsl CV2_FAR_KEEP) instead of
+    // fading its output, and keeps running past full share while storm towers exist. 0 = the march's output fades as before.
+    float cv2FarKeepStorms = 1.0f;
     float cv2FarLayerMinBlend = 0.03f;   // the far layer's share below which its pass is not run (cloudFarBlend)
     // The sea's cloud reflection (2026-11-15, cloud_v2_searefl.comp): a quarter-res march of the field along the mirrored
     // ray ("clouds_v2.sea_refl_march", 1 = on; 0 = the clear reflected sky, dimmed under cloud shadow).
@@ -7169,7 +7182,7 @@ private:
     }
     static uint32_t defaultBookmarkNeeds(const std::string &id);
     // The lightning pass (and so the rain map, the flash list and the Sun profile in cv2FlashBuf) runs this frame.
-    bool cloudsV2LightningActive() const { return !cloudsV2Off() && cloudFarBlend() < 0.999f; }
+    bool cloudsV2LightningActive() const { return cloudsV2MarchRuns(); }
     float cloudFarBlendAt(double altM) const
     {
         if (cloudsV2Off())
@@ -7184,6 +7197,13 @@ private:
     {
         return cloudFarBlendAt((double)obsEyeRadiusM() - satphot::kEarthRadiusM);
     }
+    // The far share the march hands over inside its field, keeping the storms (CloudParams auroraLight.w; 0 = off).
+    float cloudFarKeep() const
+    {
+        return (cv2FarKeepStorms > 0.5f && cv2StormUnified > 0.5f && !stormTowers.empty()) ? cloudFarBlend() : 0.0f;
+    }
+    // The v2 march (and resolve) runs this frame: below full far share, or past it while it keeps the storms.
+    bool cloudsV2MarchRuns() const { return !cloudsV2Off() && (cloudFarBlend() < 0.999f || cloudFarKeep() > 0.0f); }
     VkSampler cv2RepeatSampler = VK_NULL_HANDLE; // trilinear REPEAT (noise) — also the weather cube
     VkSampler cv2ClampSampler = VK_NULL_HANDLE;  // bilinear CLAMP (screen targets)
     VkBuffer cv2ParamsBuf = VK_NULL_HANDLE;

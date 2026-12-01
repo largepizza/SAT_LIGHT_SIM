@@ -497,6 +497,9 @@ also now owns the attitude types (`AttTarget`/`AttLaw`/`JointMode`/`AttitudeGrou
     mid/high with `tau`-weighted altitude `hU`, `horizS`-referenced sunset terminator incidence `muK` so high
     anvils glow orange past the sea-level terminator, and `bvLightTex` beam-lit clouds) — eliminating 2×2
     stratus step-skipping aliasing while dropping fullscreen mirror cost.
+    (2026-12-01: Part B's light is `shaders/include/cv2_far_lit.glsl`, shared with the view's far layer, so a mirror's
+    orbital clouds and the view's are the same image; the set gained binding 24, the droplets' Mie table. clouds.md
+    "The far layer lit by the march's terms".)
     (2) **Reflect-Orbital volumetric beam shafts:** cloud-shadowed 16-step box march through `bvLightTex`
     plane 0 (`w.y` with bounced-ray `phaseR`/`phaseM` toward `dS`) plus closed-form 15.5–60 km upper-air
     columns from CPU-clustered `beamLights`.

@@ -63,6 +63,7 @@ layout(push_constant) uniform PC {        // == CloudMarchPC (cloud_march.comp)
 // (issue_20261111_164105 shot 1, 1600x900): cloud bucket -2..-5 ms on its own.
 #define CV2_REG_GUARD
 #define CV2_DUST_SPEC            // the haboob code is specialization constant 3 (clouds_v2.glsl kCv2DustOn)
+#define CV2_FAR_KEEP             // the far layer's share thins every cloud but the storms (clouds_v2_layers.glsl, cloud.auroraLight.w)
 #include "clouds_v2.glsl"
 #include "atmosphere.glsl"
 #include "eclipse.glsl"
@@ -791,6 +792,20 @@ void main()
 
     // Knockout 32768 (volumetric cloud march) also covers v2.
     if ((cloud.dbgDisableMask & 32768u) != 0u || cv2.look.x <= 0.0) nSeg = 0;
+#if defined(CV2_STORM_BINDING)
+    // THE FAR LAYER KEEPS THE STORMS, PER RAY (2026-11-30, issue_20261130_225726): past the far layer's full share
+    // (cloud.auroraLight.w) the march draws the storms' towers and shields alone (clouds_v2_layers.glsl CV2_FAR_KEEP). A ray
+    // whose shell segment meets no tower bin (~39 km, a tower listed out to its reach) and no shield bin, read every
+    // <= 20 km along it, has nothing to draw: from 1500 km the storm-only march cost 6.1 ms over every cloud-shell pixel.
+    if (cloud.auroraLight.w >= 0.999 && nSeg > 0) {
+        float tA = seg[0].x, tB = nSeg > 1 ? seg[1].y : seg[0].y;
+        int   nP = clamp(int((tB - tA) * (1.0 / 20000.0)) + 2, 2, 16);
+        bool  near = false;
+        [[dont_unroll]] for (int i = 0; i < nP && !near; ++i)
+            near = cv2StormsNear(cv2Drift(cv2Pos(dir * mix(tA, tB, float(i) / float(nP - 1)), eyeH, enuToEcef).dirE));
+        if (!near) nSeg = 0;
+    }
+#endif
 
     float cosSun = dot(dir, sunDir);
     // "Silver lining" (cu2.z): sunlight scattered FORWARD through thin cloud: the droplets' narrow peak (g ~0.92) plus

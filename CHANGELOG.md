@@ -26,6 +26,15 @@
 
 ### Fixes
 
+- **Clouds from low orbit match what mirrors show.** From orbit a mirror showed sharper clouds than the view itself:
+  mirrors draw the detailed full-resolution far cloud layer, while the view drew the softer volumetric clouds until
+  600 km. The far layer now fades in from 200 km and is complete at 600 km, so the view looks like the reflection.
+  Thunderstorm towers and anvils stay volumetric at every height. At 1500 km a frame is about 7 ms faster than before.
+  The far cloud layer is now lit the same way as the volumetric clouds (the same sunlight and sky, droplet scattering and
+  sunset colours), so climbing from the ground to orbit blends from one to the other without a visible change, cirrus
+  included. Its seven Settings sliders now have a visible effect, and their defaults were fitted to the volumetric
+  clouds.
+  The far layer no longer draws over satellite models either (from close up it put a dark band across a mirror).
 - **Starmind clusters stay evenly spaced.** Each Starmind cluster sits a little above or below its shell, and that
   offset used to change its orbital period too. Over the years before 2036 the clusters drifted out of their slots,
   so a plane's clusters bunched up at random, some within a few hundred metres of each other. Clusters now keep

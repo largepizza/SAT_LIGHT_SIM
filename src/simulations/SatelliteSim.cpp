@@ -3299,7 +3299,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                                    kAuroraLightRed * (float)auroraLightLines.y * glm::vec3(1.0f, 0.12f, 0.05f) / 0.302f);
             }
         }
-        cp.auroraLight = glm::vec4(auroraLight, 0.0f);
+        cp.auroraLight = glm::vec4(auroraLight, cloudFarKeep());   // w: the far share the march keeps the storms through
         cp.stormStrength = stormStrength;
         cp.auroraGain = auroraGain;
         cp.auroraCloudGain = auroraCloudGain;

@@ -1661,7 +1661,7 @@ void SatelliteSim::initCloudReflLayout(VulkanContext &ctx)
     const std::pair<uint32_t, VkDescriptorType> spec[] = {
         {0, UBO}, {1, UBO}, {2, TEX}, {3, TEX}, {4, TEX}, {5, TEX}, {7, TEX}, {8, SSBO},
         {9, SSBO}, {10, IMG}, {11, IMG}, {12, SSBO}, {14, TEX}, {20, TEX}, {22, SSBO},
-        {23, SSBO}, {25, TEX}, {26, SSBO}, {29, TEX}, {30, TEX}};
+        {23, SSBO}, {24, TEX}, {25, TEX}, {26, SSBO}, {29, TEX}, {30, TEX}};   // (24: the droplets' Mie table, cv2_far_lit.glsl)
     std::vector<VkDescriptorSetLayoutBinding> b;
     b.reserve(std::size(spec));
     for (auto [idx, ty] : spec)
@@ -1671,7 +1671,7 @@ void SatelliteSim::initCloudReflLayout(VulkanContext &ctx)
     li.pBindings = b.data();
     vkCreateDescriptorSetLayout(dev, &li, nullptr, &cloudReflDescLayout);
 
-    VkDescriptorPoolSize ps[4] = {{UBO, 2}, {TEX, 10}, {SSBO, 6}, {IMG, 2}};
+    VkDescriptorPoolSize ps[4] = {{UBO, 2}, {TEX, 11}, {SSBO, 6}, {IMG, 2}};
     VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     pi.maxSets = 1;
     pi.poolSizeCount = 4;
@@ -1745,6 +1745,8 @@ void SatelliteSim::writeCloudReflDescriptors(VulkanContext &ctx)
     w.push_back(imageWrite(cloudReflDescSet, 20, TEX, &morph));
     if (kDustBuf) w.push_back(bufferWrite(cloudReflDescSet, 22, SSBO, &dustInfo));
     w.push_back(bufferWrite(cloudReflDescSet, 23, SSBO, &cdc));
+    VkDescriptorImageInfo dropMie{cv2ClampSampler, cv2MieView ? cv2MieView : noiseTexView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    w.push_back(imageWrite(cloudReflDescSet, 24, TEX, &dropMie));
     w.push_back(imageWrite(cloudReflDescSet, 25, TEX, &elev));
     w.push_back(bufferWrite(cloudReflDescSet, 26, SSBO, &storms));
     w.push_back(imageWrite(cloudReflDescSet, 29, TEX, &pMie));
@@ -2343,7 +2345,7 @@ void SatelliteSim::fillCloudsV2Params(VulkanContext &ctx, const CloudMarchPC &cp
             cv2StvPrevJumpS = clockJumpS;
             // (sun_volume_timelapse 0: the cut-off of 2026-11-08 .. 11-21, for an A/B in one app)
             const bool stvCut = cv2SunVolumeTimelapse < 0.5f && std::fabs(dSimT) > (double)cv2SunVolumeMaxStepS;
-            const bool volOk = cloudFarBlend() < 0.999f && cv2SunVolumeOn > 0.5f   // (sun_volume 0: a diagnostic)
+            const bool volOk = cloudsV2MarchRuns() && cv2SunVolumeOn > 0.5f   // (sun_volume 0: a diagnostic)
                                && !stvJump && !stvCut && std::fabs(dSimT) < 600.0;
             const bool stvOn   = volOk && sinE > -0.1;                         // the Sun's (stvH.z: every Sun consumer)
             const bool nightOn = volOk && stvKeyNow > 0 && sinK > -0.1;        // the night key's (stvKey.w)
@@ -3875,7 +3877,8 @@ void SatelliteSim::recordCloudsV2(VkCommandBuffer cmd, VulkanContext &ctx, const
     cv2PassStampTo(cmd, 1);   // Sun LUT + far layer + the sea's cloud reflection
     // At full blend the layer is the clouds: no march, no resolve (cloud_march.comp fades their output out by
     // farBlend, so the stale resolved image is never seen). The history restarts on the way back down.
-    if (farBlend >= 0.999f)
+    // (Unless the march keeps the storms, cloudFarKeep: then it runs for the towers and shields alone.)
+    if (!cloudsV2MarchRuns())
     {
         cv2PassStampTo(cmd, 10);
         cv2HistoryValid = false;

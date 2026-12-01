@@ -10499,6 +10499,7 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         cv2MorphBreakup = c.value("far_sharpness", cv2MorphBreakup);
         cv2FarLayerFromKm = c.value("far_layer_from_km", cv2FarLayerFromKm);
         cv2FarLayerFullKm = c.value("far_layer_full_km", cv2FarLayerFullKm);
+        cv2FarKeepStorms = c.value("far_keep_storms", cv2FarKeepStorms);
         cv2FarKeyGain = c.value("far_layer_sun_gain", cv2FarKeyGain);
         cv2FarSkyGain = c.value("far_layer_sky_gain", cv2FarSkyGain);
         cv2FarSlant = c.value("far_layer_slant", cv2FarSlant);
@@ -11361,6 +11362,7 @@ nlohmann::json SatelliteSim::buildSettingsJson()
         {"far_sharpness", cv2MorphBreakup},
         {"far_layer_from_km", cv2FarLayerFromKm},
         {"far_layer_full_km", cv2FarLayerFullKm},
+        {"far_keep_storms", cv2FarKeepStorms},
         {"far_layer_sun_gain", cv2FarKeyGain},
         {"far_layer_sky_gain", cv2FarSkyGain},
         {"far_layer_slant", cv2FarSlant},
