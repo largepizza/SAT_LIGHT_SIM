@@ -297,7 +297,10 @@ void main()
         // Columns a visit: 2 on the fine levels, 4 on the coarse (2026-10-29, issue 20261029_174506): a 16-256 km cell holds
         // far more cloud variance than 2 points, and the mean of those few was the "dark splotches" from orbit.
         const float kVtFootCapM = 500.0;   // the field's footprint is the same for every level beyond 4 km cells (below)
-        const int nCol = (lv >= 2) ? 4 : 2;
+        // Phase 6: halve cv2Vt sub-columns and trim vertical steps (20 -> 12) on Low preset (cv2.grain.z > 0.5)
+        // for a ~3.3x speedup while keeping smooth running-mean ground overcast.
+        const bool lowTier = cv2.grain.z > 0.5;
+        const int nCol = lowTier ? ((lv >= 2) ? 2 : 1) : ((lv >= 2) ? 4 : 2);
         [[dont_unroll]] for (int sc = 0; sc < nCol; ++sc) {
             float n  = float(uint(nCol) * (uint(cv2.frame.x) / uint(kCv2VtL)) + uint(sc));
             vec2  jt = fract(vec2(0.7548777, 0.5698403) * n + vec2(0.5)) - 0.5;   // R2 over the visits
@@ -305,7 +308,7 @@ void main()
             float mu = max(dot(d, sunL), 0.0);
             float tau = 0.0, hP = 0.0;
             vec4  tB  = vec4(0.0);   // tau below each knot
-            const int kVt = 20;
+            const int kVt = lowTier ? 12 : 20;
             [[dont_unroll]] for (int k = 1; k <= kVt; ++k) {
                 float h1 = 14000.0 * pow(float(k) / float(kVt), 1.6);
                 float hm = 0.5 * (hP + h1), dz = h1 - hP;
@@ -398,7 +401,8 @@ void main()
             float jn = float(uint(cv2.frame.x) & 1023u);
             vec2  jo = fract(vec2(jh.xy & 0xFFFFu) / 65536.0 + jn * vec2(0.7548777, 0.5698403));
             float jp = fract(float(jh.z & 0xFFFFu) / 65536.0 + jn * 0.6180340);
-            int   nSr = lead ? 4 : 2;
+            // Phase 6: 1 sub-ray per STV ray on Low preset (temporally averaged over 32/64 frames via wMean).
+            int   nSr = lead ? 4 : (cv2.grain.z > 0.5 ? 1 : 2);
             float wSr = 1.0 / float(nSr);
             vec3  E   = vec3(0.0, 0.0, R_EARTH + eyeH);
             [[dont_unroll]] for (int sr = 0; sr < nSr; ++sr) {

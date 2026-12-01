@@ -484,8 +484,15 @@ struct GpuPointStyle
     float satGainMag;  // satellites: exposure gain - adaptation (mag); sat_flare.comp writes DISPLAYED effectFlare
     float satPhysK;    // a model's mean pixel value pre-tonemap = satPhysK x raw flux / its area (px)
     float satResolved; // 0..1: a resolved satellite's sprite takes its model's surface brightness
+    // The stars' naked-eye sky gate for satellites (sat_flare.comp, 2026-11-30): updateStars()'s Ilim / Ilim_pristine grid
+    // (kSkyGateGu + 1 rows of elevation u x kSkyGateGa + 1 columns of bearing), packed 4 a vec4 (std140 float arrays
+    // stride 16). skyGate: x = on, y = the pristine limit as a magnitude, z = mu0, w = the elevation span.
+    glm::vec4 skyGate;
+    glm::vec4 skyGateGrid[207]; // ceil(25 x 33 / 4)
 };
-static_assert(sizeof(GpuPointStyle) == 32, "GpuPointStyle layout mismatch");
+static_assert(sizeof(GpuPointStyle) == 48 + 207 * 16, "GpuPointStyle layout mismatch");
+inline constexpr int kSkyGateGu = 24, kSkyGateGa = 32;
+static_assert((kSkyGateGu + 1) * (kSkyGateGa + 1) <= 207 * 4, "skyGateGrid too small");
 
 // satTypeBuf's second block: the earthshine table (earthLut in sat_orbit.comp), written once by
 // createSatBuffers() from satphot::earthshineLut(). The GpuSatType array follows it.
@@ -733,7 +740,7 @@ struct SatFlarePC
                            // why that moved to the lightDomeBuf SSBO instead of push-constant space)
     float moonSuppression; // sky background suppression ratio from moonlight (mirrors daySuppression's
                            // role, much smaller in practice — moon is ~14 magnitudes dimmer than the sun)
-    float pad0;            // reserved — pads moonDirECI to 16-byte (vec3) alignment
+    float moonLight;       // the Moon's light relative to full (moonDirENU.w, the phase law), as updateStars() dims by
     glm::vec3 moonDirECI;  // unit vector from Earth toward Moon in ECI
     float sunRefIntensity; // was pad1 — S3 (RELEASE_v1_1_PLAN.md): soft ceiling reference so no
                            // satellite's effectFlare can render brighter than the sun; mirrors
@@ -5019,7 +5026,7 @@ private:
     VkPipelineLayout skyBgPipeLayout = VK_NULL_HANDLE; // sky/ground background
     VkPipeline skyBgPipeline = VK_NULL_HANDLE;
     // Phase 2: Stencil-masked fullscreen sat_sky.frag pipelines (SatelliteSimSkyTiles.cpp).
-    static constexpr uint32_t kSkyTileBuckets = 3;
+    static constexpr uint32_t kSkyTileBuckets = 4;
     static constexpr uint32_t kSkyTileStride  = 16384;
     VkBuffer              skyTileBuf                = VK_NULL_HANDLE;
     VmaAllocation         skyTileMem                = VK_NULL_HANDLE;
@@ -5187,6 +5194,10 @@ private:
     bool starSkyLimit = true;                         // stars.sky_limit
     float starLimitBoost = 1.2f;                      // stars.limit_boost: mag beyond the formula's dark-sky NELM
     float starDarkExtraMag = 1.0f;                    // stars.dark_sky_extra: the point limit this much fainter for stars under a dark sky
+    // This frame's naked-eye gate grid (updateStars) for the satellites too (uploadPointStyle -> GpuPointStyle::skyGate*).
+    bool skyGateValid_ = false;
+    float skyGateLimMag_ = 0.0f, skyGateMu0_ = 0.0f, skyGateElSpan_ = 1.0f;
+    float skyGateGrid_[(kSkyGateGu + 1) * (kSkyGateGa + 1)] = {};
     // The scripted Betelgeuse supernova (Type II-P), 2037-12-25. A pure function of sim time.
     bool supernovaEnabled = true;                     // stars.supernova
     bool betelgeuseVariable = true;                   // stars.betelgeuse_variable
@@ -5295,6 +5306,14 @@ private:
     float obsLonDeg = -67.0f;                         // display cache — derived from obsDir
     bool cloudMarchTargetsClear = false;              // cloudMarchTargetA/B hold "no cloud" (Potato skips cloud_march.comp)
     bool satFlareIdleCleared = false;                 // glowBuf/oceanGlintBuf emptied while no satellite is active
+    // Phase 6: exact sat_orbit/sat_flare/city_sprites reuse when paused + still (all tiers), and 2-frame
+    // half-rate stagger on Low preset at 1x real-time (when observer is still and no meshes/beams active).
+    uint64_t satOrbitLastFullHash = 0;
+    uint64_t satOrbitLastSlowHash = 0;
+    glm::vec3 satOrbitLastObsDir{0.0f};
+    float satOrbitLastObsH = -1e9f;
+    uint32_t satOrbitCacheFrames = 0;
+    bool satOrbitSkippedLast = false;
     bool sceneDepthHoldsNoSurface = true;             // sceneDepthImg/QImg hold kNoSurfaceT (created so; knockout 1024)
     float obsTerrainH = 0.0f;                         // terrain elevation at observer lat/lon (m)
     float obsHeightOffset = 0.0f;                     // user-controlled height above terrain (m, Q/E/Z)

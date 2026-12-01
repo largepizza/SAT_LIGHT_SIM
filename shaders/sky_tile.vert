@@ -1,6 +1,6 @@
 #version 450
-// Phase 2: Position-only vertex shader for stamping 32x32 stencil tiles (SKY_ONLY=0, OCEAN_ONLY=1)
-// in double-rate stencil-only mode before the 3 fullscreen-triangle sky bucket passes.
+// Phase 2 + Phase 6: Position-only vertex shader for stamping 32x32 stencil tiles (SKY_ONLY=0, OCEAN_ONLY=1,
+// TERRAIN_ONLY=2) in double-rate stencil-only mode before the 4 fullscreen-triangle sky bucket passes.
 
 struct DrawCmd {
     uint vertexCount;
@@ -10,8 +10,8 @@ struct DrawCmd {
 };
 
 layout(std430, set = 0, binding = 0) readonly buffer SkyTileRead {
-    DrawCmd stampCmds[2];
-    DrawCmd fsCmds[3];
+    DrawCmd stampCmds[3];
+    DrawCmd fsCmds[4];
     uvec4   info;       // x = targetW, y = targetH, z = tilesX, w = tileStride
     uint    tiles[];
 };

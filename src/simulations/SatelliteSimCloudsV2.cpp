@@ -2508,12 +2508,13 @@ void SatelliteSim::fillCloudsV2Params(VulkanContext &ctx, const CloudMarchPC &cp
             p.cdcC = glm::vec4(cv2CdcActive && cv2CdcLight > 0.5f ? 1.0f : 0.0f, std::clamp(cv2CdcLightLevels, 0.0f, 8.0f),
                                std::max(cv2CdcNearM, 0.0f), cdcBracket);
             // The god rays' froxel volume: 64 slices from 50 m to 400 km.
-            // Phase 5A: gate froxels on eyeH < 60 km and at least one active Sun shadow volume (STV or TSH).
-            // From orbit (>= 60 km) the 50 m..400 km froxel grid sits almost entirely in vacuum above clouds;
-            // sky_ap.comp falls back to direct cv2StvTFine only for the ~1 low-altitude slice below 23 km.
-            // w: the frame's index in the froxels' sample sequence (cv2FroxJitter), -1 = fixed at the cells' centres when nothing
-            // averages frames (no sky TAA: it would flicker).
-            cv2FroxActiveNow = cv2GodrayFroxels > 0.5f && cv2FroxPipeline != VK_NULL_HANDLE
+            // Phase 5A + Phase 6: gate froxels on eyeH < 60 km, active shadow volume, AND sky_ap NOT covering
+            // the full screen (-DSKY_AP_ONLY stencil buckets never read cv2GodFrox; sky_ap.comp samples
+            // cv2StvTFine directly at 160x90 tiles, saving ~0.35-0.45 ms across Low/Medium/High with higher fidelity).
+            const bool skyApCoversGodrays = skyApPipeline != VK_NULL_HANDLE && skyApSet != VK_NULL_HANDLE &&
+                                            tcSupported && cv2SkyAp > 0.5f && cv2SkyApLimb > 0.5f &&
+                                            (debugDisableMask & (262144u | 524288u)) == 0u && eyeH < 1.0e6;
+            cv2FroxActiveNow = cv2GodrayFroxels > 0.5f && cv2FroxPipeline != VK_NULL_HANDLE && !skyApCoversGodrays
                                && !cloudsV2Off() && cloudFarBlend() < 0.999f
                                && eyeH < 60000.0 && (p.stvH.z > 0.5f || cv2TshOnNow);
             p.frox = glm::vec4(cv2FroxActiveNow ? 1.0f : 0.0f, 50.0f, (float)(std::log(400000.0 / 50.0) / kCv2FroxZ),
@@ -2933,7 +2934,8 @@ void SatelliteSim::fillCloudsV2Params(VulkanContext &ctx, const CloudMarchPC &cp
     // The ice crystals' traced halo table (2026-11-10, optics; cv2_optics.glsl cv2IceOptics): off without the asset.
     p.optics = glm::vec4((cv2IceOpticsLoaded && cv2IceOpticsTable > 0.5f) ? 1.0f : 0.0f, std::clamp(cv2IceOpticsParry, 0.0f, 1.0f),
                          std::clamp(cv2IceOpticsColumns, 0.0f, 1.0f), 0.0f);
-    p.grain = glm::vec4(cv2CdcBaseBand > 0.5f ? 1.0f : 0.0f, cityK, 0.0f, 0.0f);   // y: the city light's scale (above)
+    // x: cdcBaseBand, y: city light scale, z: Phase 6 Low-tier fast-cadence flag for cloud_v2_lightning (STV/cv2Vt), w: spare
+    p.grain = glm::vec4(cv2CdcBaseBand > 0.5f ? 1.0f : 0.0f, cityK, (graphicsPreset == GraphicsPreset::Low) ? 1.0f : 0.0f, 0.0f);
     // THE CYCLONE FLOW MAP (2026-11-10, flowmaps; clouds_v2.glsl cv2CycFlowAt, cloud_v2_resolve.comp): its parameters, and
     // for the resolve's reprojection the cyclone the eye is deepest in (its axis, Earth-fixed; the read turn per frame at
     // the RMW, the shader scales it by the profile; the storm lock's shift per frame in Earth axes, as windShift above).

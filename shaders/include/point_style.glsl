@@ -26,7 +26,30 @@ layout(set = 0, binding = POINT_STYLE_BINDING) uniform PointStyleUBO {
     float satGainMag;  // exposure gain - satellite adaptation, magnitudes (SatelliteSim::satDisplayGainMag)
     float satPhysK;    // a model's mean pixel value before the tonemap = satPhysK x raw flux / its area in pixels
     float satResolved; // 0..1: how far a resolved satellite's sprite takes its model's surface brightness
+    // The stars' naked-eye sky gate (updateStars' Ilim / Ilim_pristine grid, 25 elevation rows x 33 bearing columns,
+    // 4 a vec4), for the satellites (sat_flare.comp, 2026-11-30). skyGate: x = on, y = the pristine limit (mag),
+    // z = mu0 (the grid's lowest sin elevation), w = the span above it.
+    vec4  skyGate;
+    vec4  skyGateGrid[207];
 } pointStyle;
+
+float skyGateCell(int u, int a) { int i = u * 33 + a; return pointStyle.skyGateGrid[i >> 2][i & 3]; }
+
+// updateStars()' naked-eye gate for a point of apparent magnitude mag in ENU direction d: the response
+// 1 / (1 + (Ilim / I)^3) relative to a pristine sky's (1 under a pristine sky; small for points under the sky's limit).
+float skyGateAt(vec3 d, float mag)
+{
+    float bear = mod(atan(d.x, d.y) + 6.2831853, 6.2831853);
+    float un = sqrt(clamp((d.z - pointStyle.skyGate.z) / max(pointStyle.skyGate.w, 1e-6), 0.0, 1.0));
+    float ga = bear * (32.0 / 6.2831853), gu = un * 24.0;
+    int a0 = min(int(ga), 31), u0 = min(int(gu), 23);
+    float fa = ga - float(a0), fu = gu - float(u0);
+    float rl = mix(mix(skyGateCell(u0, a0), skyGateCell(u0, a0 + 1), fa),
+                   mix(skyGateCell(u0 + 1, a0), skyGateCell(u0 + 1, a0 + 1), fa), fu);
+    float xp = min(exp2(1.3287712 * (mag - pointStyle.skyGate.y)), 1e6); // Ilim_pristine / I
+    float x = rl * xp;
+    return min(1.0, (1.0 + xp * xp * xp) / (1.0 + x * x * x));
+}
 
 // Satellites carry effectFlare (0.008 = mag 6, see sat_flare.comp); stars/planets 10^(-0.4 m).
 float satFlareToMag(float effectFlare) { return 6.0 - 2.5 * log2(max(effectFlare, 1e-30) / 0.008) * 0.30103; }

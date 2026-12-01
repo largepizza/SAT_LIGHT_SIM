@@ -1828,21 +1828,29 @@ bool processSatellite(uint i, out SatVisible rec)
     // The factor is the DRAWN point's only: the flux stays physical (the sky glow and ocean glints are the members'
     // scattered light, and a max per glow bin of 8x a member brightened the whole night sky), so it rides to
     // sat_flare.comp in the pre-photometry sprite size: |angularSize| = 1 + factor, negative = highlighted.
-    float mergeF = 1.0;
-    if ((orb.constIdx & FORMATION_BIT) != 0u && formationMerge > 0.0 && pixelAngle > 0.0) {
+    // The naked-eye sky gate (sat_flare.comp, 2026-11-30) judges what reads as ONE point: while the cluster spans
+    // under ~2-6 px every member is gated on the cluster's light (N x its own), whatever the merge setting; gated
+    // member by member, a twilight Starmind ring of combined mag 3.9 (issue_20261130_173631) vanished beside a mag-3.7
+    // star that still showed. Packed as 512 x round(2 x (that factor - 1)) on top of |angularSize|.
+    float mergeF = 1.0, gateF = 1.0;
+    if ((orb.constIdx & FORMATION_BIT) != 0u && pixelAngle > 0.0) {
         uint C = (orb.constIdx >> 8) & 255u;
         if (C > 1u) {
             float a    = length(vec2(orb.tumbleAxisX, orb.tumbleAxisY));
             float diam = 2.0 * a * max(2.0, sqrt(1.0 + orb.tumbleAxisZ * orb.tumbleAxisZ));
-            float u    = (1.0 - smoothstep(1.0, 3.0, diam / (range * pixelAngle))) * formationMerge;
-            mergeF = (((orb.constIdx >> 16) & 255u) == 0u) ? 1.0 + float(C - 1u) * u : 1.0 - u;
+            float dPx  = diam / (range * pixelAngle);
+            float u    = (1.0 - smoothstep(1.0, 3.0, dPx)) * formationMerge;
+            if (formationMerge > 0.0)
+                mergeF = (((orb.constIdx >> 16) & 255u) == 0u) ? 1.0 + float(C - 1u) * u : 1.0 - u;
+            gateF = 1.0 + float(C - 1u) * (1.0 - smoothstep(2.0, 6.0, dPx));
         }
     }
     // The colour's alpha carries the type's area fill (sat_flare.comp, the resolved-object size).
     // Highlighted debris: |angularSize| + 100 (sat_flare.comp gives it a brighter census dot than satellites).
     float hlDebris = (i >= poolBase && highlightFlag < 0.0) ? 100.0 : 0.0;
     rec = SatVisible(skyDir, flare, packUnorm4x8(vec4(outBaseColor, ty.meshFill)),
-                     (highlightFlag < 0.0 ? -1.0 : 1.0) * (1.0 + mergeF + hlDebris), range, meshPx);
+                     (highlightFlag < 0.0 ? -1.0 : 1.0) * (1.0 + mergeF + hlDebris + 512.0 * round(2.0 * (gateF - 1.0))),
+                     range, meshPx);
     return true;
 }
 

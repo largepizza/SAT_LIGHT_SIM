@@ -3538,8 +3538,9 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                                 sceneDepthPipeLayout, 0, 1, trSeedsDepth ? &sceneDepthRDescSet : &sceneDepthDescSet, 0, nullptr);
         if (tcOn)
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, sceneDepthPipeLayout, 1, 1, &tcSet, 0, nullptr);
-        // Mode 4 (true-surface raster terrain, Low preset): quarterPass = -1 skips terrainMarchDetailed in scene_depth.comp.
-        if (trSeedsDepth && (int)(terrainRaster + 0.5f) == 4)
+        // Modes 4 & 5 (true-surface raster terrain, Low/Medium): quarterPass = -1 skips terrainMarchDetailed in scene_depth.comp.
+        const int trModeDepth = (int)(terrainRaster + 0.5f);
+        if (trSeedsDepth && (trModeDepth == 4 || trModeDepth == 5))
             dpc.quarterPass = -1.0f;
         vkCmdPushConstants(cmd, sceneDepthPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT,
                            0, sizeof(dpc), &dpc);
@@ -3624,6 +3625,131 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
     }
     ctx.writeTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 1);
 
+    // The two photometry sliders the reflectance model reads (it moved from sat_flare.comp into
+    // sat_orbit.comp in the lighting overhaul's Phase 1; SatOrbitPC has no room left). Built before
+    // the beam/orbit clears so Phase 6's exact state hash can cover GpuSatTypeHeader too.
+    GpuSatTypeHeader satHdr{};
+    {
+        satHdr.brightnessScale = brightnessScale;
+        satHdr.mirrorBoost = mirrorBoost;
+        satHdr.occlusionFluxFloor = (float)occlusionFluxFloor(brightnessScale);
+        satHdr.occlusionOn = satOcclusionActive() ? 1u : 0u;
+        satHdr.deltaTLo = orbitDeltaTLo;
+        satHdr.meshPixelAngle = (debugDisableMask & kNoMeshBits) != 0u || !meshRendererInit
+                                    ? 0.0f
+                                    : 2.0f * tanf(glm::radians(camera.fovYDeg) * 0.5f) /
+                                          (float)std::max(1u, ctx.swapExtent.height);
+        satHdr.pixelAngle = 2.0f * tanf(glm::radians(camera.fovYDeg) * 0.5f) / (float)std::max(1u, ctx.swapExtent.height);
+        satHdr.formationMerge = glm::clamp(formationMergeStrength, 0.0f, 1.0f);
+        satHdr.poolBase = poolIdx0();
+        satHdr.poolCount = kPoolGpu;
+        satHdr.poolWord0 = kPoolWord0;
+        satHdr.buildDays = launchDeployEra ? (float)(((double)simDayJ2000 * 86400.0 + simSecInDay) / 86400.0) : 1e9f;
+        satHdr.scenNowSec = (int32_t)std::clamp(std::floor((double)simDayJ2000 * 86400.0 + simSecInDay - kesslerEpoch()),
+                                                -2147483000.0, 2147483000.0);
+        for (uint32_t ci = 0; ci < (uint32_t)constellations.size() && ci < kMaxConstellationBits; ++ci)
+        {
+            if (constellations[ci].enabled)
+                satHdr.constEnabled[ci >> 5] |= 1u << (ci & 31u);
+            if (constellations[ci].highlight)
+                satHdr.constHighlight[ci >> 5] |= 1u << (ci & 31u);
+        }
+        memcpy(satTypeMapped, &satHdr, sizeof(satHdr));
+        ctx.mirrorDirty(satTypeMapped, 0, sizeof(satHdr));
+        uploadPointStyle(); // sat_flare.comp and the point draws read it this frame
+    }
+
+    // Phase 6: sat_orbit + beam_self_march + sat_flare + city_sprites do not depend on camera rotation.
+    // Reuse last frame's finished GPU buffers when:
+    //   (a) time is paused and every input bit is identical (exact bit-for-bit reuse on all tiers), OR
+    //   (b) Low preset at 1x real-time (|simDt| <= 0.05 s) on alternating frames while observer is still
+    //       and no close-range meshes/follow/beams/Kessler/selection are active (50% live orbit+flare cost).
+    bool satOrbitReuse = false;
+    {
+        auto hashBytes = [](uint64_t h, const void *ptr, size_t n) -> uint64_t {
+            const uint8_t *p = static_cast<const uint8_t *>(ptr);
+            for (size_t i = 0; i < n; ++i)
+            {
+                h ^= p[i];
+                h *= 1099511628211ull;
+            }
+            return h;
+        };
+        uint64_t slowH = 14695981039346656037ull;
+        slowH = hashBytes(slowH, &activeSatCount, sizeof(activeSatCount));
+        slowH = hashBytes(slowH, &debugDisableMask, sizeof(debugDisableMask));
+        slowH = hashBytes(slowH, &satHdr.brightnessScale, sizeof(satHdr.brightnessScale));
+        slowH = hashBytes(slowH, &satHdr.mirrorBoost, sizeof(satHdr.mirrorBoost));
+        slowH = hashBytes(slowH, &satHdr.occlusionOn, sizeof(satHdr.occlusionOn));
+        slowH = hashBytes(slowH, &satHdr.pixelAngle, sizeof(satHdr.pixelAngle));
+        slowH = hashBytes(slowH, &satHdr.formationMerge, sizeof(satHdr.formationMerge));
+        slowH = hashBytes(slowH, satHdr.constEnabled, sizeof(satHdr.constEnabled));
+        slowH = hashBytes(slowH, satHdr.constHighlight, sizeof(satHdr.constHighlight));
+        slowH = hashBytes(slowH, &daySuppression, sizeof(daySuppression));
+        slowH = hashBytes(slowH, &visThresh, sizeof(visThresh));
+        slowH = hashBytes(slowH, &highlightFlare, sizeof(highlightFlare));
+        slowH = hashBytes(slowH, &moonSuppression, sizeof(moonSuppression));
+        slowH = hashBytes(slowH, &skyGateValid_, sizeof(skyGateValid_)); // the naked-eye gate (sat_flare.comp)
+        slowH = hashBytes(slowH, &skyGateLimMag_, sizeof(skyGateLimMag_));
+        slowH = hashBytes(slowH, skyGateGrid_, sizeof(skyGateGrid_));
+        slowH = hashBytes(slowH, &extinctionCoeff, sizeof(extinctionCoeff));
+        slowH = hashBytes(slowH, &sunFlareRefIntensity, sizeof(sunFlareRefIntensity));
+        slowH = hashBytes(slowH, &citySpriteGain, sizeof(citySpriteGain));
+        slowH = hashBytes(slowH, &cityLightsStrength, sizeof(cityLightsStrength));
+        slowH = hashBytes(slowH, &cityTwinkleRate, sizeof(cityTwinkleRate));
+        slowH = hashBytes(slowH, &citySpriteStartFootM, sizeof(citySpriteStartFootM));
+        slowH = hashBytes(slowH, &beamGain, sizeof(beamGain));
+        slowH = hashBytes(slowH, &reflectorTargetCount, sizeof(reflectorTargetCount));
+        slowH = hashBytes(slowH, &flareMitigationTiltDeg, sizeof(flareMitigationTiltDeg));
+        slowH = hashBytes(slowH, &kFireCount, sizeof(kFireCount));
+        slowH = hashBytes(slowH, &kPoolGpu, sizeof(kPoolGpu));
+
+        uint64_t fullH = slowH;
+        fullH = hashBytes(fullH, &orbitPc, sizeof(orbitPc));
+        fullH = hashBytes(fullH, &satHdr.deltaTLo, sizeof(satHdr.deltaTLo));
+        fullH = hashBytes(fullH, &satHdr.buildDays, sizeof(satHdr.buildDays));
+        fullH = hashBytes(fullH, &satHdr.scenNowSec, sizeof(satHdr.scenNowSec));
+        fullH = hashBytes(fullH, &moonDirECI, sizeof(moonDirECI));
+        fullH = hashBytes(fullH, &obsDir, sizeof(obsDir));
+        fullH = hashBytes(fullH, &obsHeightOffset, sizeof(obsHeightOffset));
+        fullH = hashBytes(fullH, &obsTerrainH, sizeof(obsTerrainH));
+        const double cdp = cloudDriftPhase();
+        fullH = hashBytes(fullH, &cdp, sizeof(cdp));
+
+        // Note: kFireCount (>= 2 lunar bases) and kPoolGpu (prebaked Kessler pool records) are non-zero in normal
+        // sessions, so both are hashed into slowH/fullH rather than required to be 0. Close-range meshes, follow mode,
+        // selected satellites, and reflector census always run full rate.
+        const bool canReuseBase = activeSatCount > 0 && !followActive && selectedSatIndex < 0 &&
+                                  !meshesDrawnThisFrame && meshLaunchSlots.empty() && ctx.frameIndex > censusWantFrame &&
+                                  (debugDisableMask & 262144u) == 0u;
+        const bool pausedExact = canReuseBase && satOrbitCacheFrames >= 2 && std::abs(simDt) == 0.0f &&
+                                 fullH == satOrbitLastFullHash;
+        const bool lowStagger = canReuseBase && graphicsPreset == GraphicsPreset::Low && !satOrbitSkippedLast &&
+                                satOrbitCacheFrames >= 2 && cv2BvSites == 0 && std::abs(simDt) > 0.0f &&
+                                std::abs(simDt) <= 0.05f && slowH == satOrbitLastSlowHash &&
+                                glm::length(obsDir - satOrbitLastObsDir) < 1e-6f &&
+                                std::abs(obsHeightOffset - satOrbitLastObsH) < 5.0f;
+        satOrbitReuse = pausedExact || lowStagger;
+        if (!satOrbitReuse)
+        {
+            if (fullH != satOrbitLastFullHash && std::abs(simDt) == 0.0f)
+                satOrbitCacheFrames = 1;
+            else
+                satOrbitCacheFrames = std::min(satOrbitCacheFrames + 1u, 1000u);
+            satOrbitLastFullHash = fullH;
+            satOrbitLastSlowHash = slowH;
+            satOrbitLastObsDir = obsDir;
+            satOrbitLastObsH = obsHeightOffset;
+            satOrbitSkippedLast = false;
+        }
+        else
+        {
+            satOrbitSkippedLast = true;
+        }
+    }
+
+    if (!satOrbitReuse)
+    {
     // Zero reflectBeamsBuf so this frame's orbit dispatch starts with an empty sector
     // selection (same rationale as the glowBuf fill below — atomicMax needs a known-zero start).
     vkCmdFillBuffer(cmd, reflectBeamsBuf, 0, sizeof(GpuReflectBeams), 0);
@@ -3661,51 +3787,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                              0, 0, nullptr, 1, &bmb, 0, nullptr);
     }
 
-    // beam_cloud_block.comp (per-target vertical cloud occlusion, C12 follow-up #33) retired
-    // 2026-08-09 — replaced by beam_self_march.comp, a per-BEAM slant march dispatched AFTER
-    // sat_orbit.comp below (it needs each beam's real satENU/targetENU, which that shader writes
-    // this same frame) instead of before it. See that shader's own header and BEAM_CLOUD_PLAN.md.
-    // Timestamp slot 2 (this used to bound beam_cloud_block.comp's own dispatch) now reads ~0 every
-    // frame — harmless, same convention every knockout-skipped bucket already uses; not worth
-    // rewiring the timestamp pool for a bucket that no longer has a dispatch to measure.
     ctx.writeTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 2);
-
-    // The two photometry sliders the reflectance model reads (it moved from sat_flare.comp into
-    // sat_orbit.comp in the lighting overhaul's Phase 1; SatOrbitPC has no room left). Host-
-    // coherent and single frame in flight, so no flush or barrier is needed.
-    {
-        GpuSatTypeHeader hdr{};
-        hdr.brightnessScale = brightnessScale;
-        hdr.mirrorBoost = mirrorBoost;
-        hdr.occlusionFluxFloor = (float)occlusionFluxFloor(brightnessScale);
-        hdr.occlusionOn = satOcclusionActive() ? 1u : 0u;
-        hdr.deltaTLo = orbitDeltaTLo;
-        // Phase 4d mesh candidates: pixel angle, or 0 when meshes are off (knockout / Potato sky).
-        hdr.meshPixelAngle = (debugDisableMask & kNoMeshBits) != 0u || !meshRendererInit
-                                 ? 0.0f
-                                 : 2.0f * tanf(glm::radians(camera.fovYDeg) * 0.5f) /
-                                       (float)std::max(1u, ctx.swapExtent.height);
-        hdr.pixelAngle = 2.0f * tanf(glm::radians(camera.fovYDeg) * 0.5f) / (float)std::max(1u, ctx.swapExtent.height);
-        hdr.formationMerge = glm::clamp(formationMergeStrength, 0.0f, 1.0f);
-        hdr.poolBase = poolIdx0(); // the launch records are the kLaunchCap indices before it (LAUNCH_CAP)
-        hdr.poolCount = kPoolGpu;
-        hdr.poolWord0 = kPoolWord0;
-        // Stations built module by module (2026-10-21): today, or every part with the deployment era off.
-        hdr.buildDays = launchDeployEra ? (float)(((double)simDayJ2000 * 86400.0 + simSecInDay) / 86400.0) : 1e9f;
-        hdr.scenNowSec = (int32_t)std::clamp(std::floor((double)simDayJ2000 * 86400.0 + simSecInDay - kesslerEpoch()),
-                                             -2147483000.0, 2147483000.0);
-        // Show / Highlight per constellation (one bit each; the shader reads constIdx's low byte).
-        for (uint32_t ci = 0; ci < (uint32_t)constellations.size() && ci < kMaxConstellationBits; ++ci)
-        {
-            if (constellations[ci].enabled)
-                hdr.constEnabled[ci >> 5] |= 1u << (ci & 31u);
-            if (constellations[ci].highlight)
-                hdr.constHighlight[ci >> 5] |= 1u << (ci & 31u);
-        }
-        memcpy(satTypeMapped, &hdr, sizeof(hdr));
-        ctx.mirrorDirty(satTypeMapped, 0, sizeof(hdr));
-        uploadPointStyle(); // sat_flare.comp and the point draws read it this frame
-    }
 
     // Reset the compact visible list's header: count 0, dispatch {0,1,1}, draw {0,1,0,0}, no
     // selected record. The previous frame's indirect reads and header copy are long done (single
@@ -3922,6 +4004,11 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                              VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
                              0, 0, nullptr, 1, &bmb, 0, nullptr);
     }
+    } // !satOrbitReuse
+    else
+    {
+        ctx.writeTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 2);
+    }
     ctx.writeTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 3);
 
     // ── Dispatch: cloud_march.comp — half-resolution cloud/cirrus march (C15-perf) ──────────
@@ -4084,6 +4171,8 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
     }
     satFlareIdleCleared = false;
 
+    if (!satOrbitReuse)
+    {
     // Zero all glow bins so this frame's flare shader starts with an empty histogram.
     // floatBitsToUint(0.0) == 0u, so filling with 0 correctly marks every bin empty.
     vkCmdFillBuffer(cmd, glowBuf, 0, sizeof(GpuGlowBuf), 0);
@@ -4121,6 +4210,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
     pc.highlightFlare = highlightFlare;
     pc.moonSuppression = moonSuppression;
     pc.moonDirECI = moonDirECI; // computed in updatePositions(), called earlier this frame
+    pc.moonLight = std::max(moonDirENU.w, 0.0f);
     pc.extinctionCoeff = extinctionCoeff;
     // S3: soft ceiling reference. NOT x sunCloudTEased / the eclipse factor (those dim the Sun's own bloom seed,
     // FlareSourcePC below): here it is every satellite's ceiling, and with the Sun behind cloud a ceiling of ~0
@@ -4234,6 +4324,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                                  VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
                              0, 0, nullptr, 3, all3, 0, nullptr);
     }
+    } // !satOrbitReuse
 
     // ── Flare/corona render-to-texture pipeline (flare architecture overhaul) ────────────────
     // Stage 1: render every visible satellite (satVisibleBuf, just barriered above) plus one
@@ -10801,6 +10892,10 @@ void SatelliteSim::uploadPointStyle()
                               (satphot::kFluxToFlare * std::max((double)brightnessScale, 1e-6) * pixAngle * pixAngle));
     }
     ps.satResolved = glm::clamp(satResolvedStrength, 0.0f, 1.0f);
+    // The stars' naked-eye gate (updateStars, this frame), for sat_flare.comp.
+    ps.skyGate = glm::vec4(skyGateValid_ ? 1.0f : 0.0f, skyGateLimMag_, skyGateMu0_, skyGateElSpan_);
+    if (skyGateValid_)
+        memcpy(ps.skyGateGrid, skyGateGrid_, sizeof(skyGateGrid_));
     memcpy(pointStyleMapped, &ps, sizeof(ps));
     uploadStarEnvHeader();
 }
@@ -15182,7 +15277,7 @@ bool SatelliteSim::recordSkyTaa(VkCommandBuffer cmd, VulkanContext &ctx, uint32_
     }
 
     VkClearValue clears[3] = {};
-    clears[2].depthStencil = {1.0f, 2u}; // stencil = 2 (MIXED_FULL default)
+    clears[2].depthStencil = {1.0f, 3u}; // stencil = 3 (MIXED_FULL default)
     VkRenderPassBeginInfo rbi{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
     rbi.renderPass = skyTaaRenderPass;
     rbi.framebuffer = skyTaaFramebuffer;
@@ -17424,8 +17519,9 @@ void SatelliteSim::updateStars()
     // columns), filled per frame and read bilinearly per star; the sky's brightness varies over tens of degrees (the dome
     // sectors are 22.5 deg, the twilight's anisotropy follows the Sun). Divided by the pristine limit: the gate needs
     // only Ilim / Ipristine x (Ipristine / I).
-    constexpr int kGu = 24, kGa = 32;
+    constexpr int kGu = kSkyGateGu, kGa = kSkyGateGa;
     float gridLim[kGu + 1][kGa + 1];
+    skyGateValid_ = false;
     if (starSkyLimit)
     {
         for (int a = 0; a <= kGa; ++a)
@@ -17448,6 +17544,13 @@ void SatelliteSim::updateStars()
                 gridLim[g][a] = ilimOf(L) / IlimPristine;
             }
         }
+        // The satellites take the same gate (sat_flare.comp via uploadPointStyle; issue_20261130_173631: a Starmind
+        // formation of combined mag 3.9 drew far brighter than Fulu, mag 3.7, beside it in twilight).
+        memcpy(skyGateGrid_, gridLim, sizeof(skyGateGrid_));
+        skyGateLimMag_ = -2.5f * log10f(IlimPristine);
+        skyGateMu0_ = mu0;
+        skyGateElSpan_ = elSpan;
+        skyGateValid_ = true;
     }
 
     const auto wallLoop = std::chrono::steady_clock::now();

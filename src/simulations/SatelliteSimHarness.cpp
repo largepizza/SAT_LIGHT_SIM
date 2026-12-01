@@ -806,7 +806,10 @@ json SatelliteSim::harnessStateJson()
                 sel["gpu_record"] = {{"display_flare", h->selected.flareIntensity},
                                      {"sprite_px", h->selected.angularSize},
                                      {"glare_flare", h->selected.meshPx},
-                                     {"raw_flux", h->selectedRawFlux}};
+                                     {"raw_flux", h->selectedRawFlux},
+                                     // the magnitude its point is drawn at (pointPsf's argument; stars: star_record.drawn_mag)
+                                     {"drawn_mag", 6.0 - 2.5 * std::log10(std::max((double)h->selected.flareIntensity, 1e-30) / 0.008) +
+                                                       (double)satDisplayGainMag()}};
         }
         // Its screen position (px, top-left origin) and, when its mesh is drawn, the hand-off: the mesh fade, the
         // sprite's keep (1 - spriteGone), the glare keep, its size in px, and where the sprite (point, bloom,
@@ -862,6 +865,13 @@ json SatelliteSim::harnessStateJson()
             if (l[0])
                 lines.push_back(std::string(l));
         sel["star_lines"] = lines;
+        // Its record as updateStars() wrote it this frame: the intensity star_point draws (10^(-0.4 m) units) and the
+        // magnitude that is (comparable with a satellite's gpu_record.drawn_mag).
+        if (starMapped && (uint32_t)selectedStarIndex < starDrawCount)
+        {
+            const float I = static_cast<const GpuSatVisible *>(starMapped)[selectedStarIndex].flareIntensity;
+            sel["star_record"] = {{"intensity", I}, {"drawn_mag", I > 0.0f ? -2.5 * std::log10((double)I) : 99.0}};
+        }
     }
     if (selectedMoonBase >= 0 && selectedMoonBase < (int)lunarBases_.size())
     {

@@ -69,6 +69,24 @@ to the magnitude (the UBO's reference magnitude already carries the shift for st
   eight overlapping members ~0.45 mag too bright and none glared. Drawn point, bloom and glare only: the sky glow
   bins and ocean glints keep the members' own light (a merged leader's 8x in a per-bin MAX brightened the whole
   night sky from the ground). Selection panel / info window: the formation's combined magnitude.
+- **The sky behind a satellite is the stars' sky (2026-11-30, issue_20261130_173631 "Starmind Magnitude
+  Calibration": a Starmind ring of combined mag 3.9 drew ~6x brighter than Fulu, mag 3.7, beside it, Sun 4.4 deg down).**
+  sat_flare.comp now takes updateStars()' chain: (1) the twilight factor min(dayTerm, max(nightF, dayTerm0)), nightF =
+  clamp(-sin(sun el) x 5) as the stars', dayTerm0 = the day term with the Sun on the horizon (the day is unchanged;
+  below ~-1.3 deg it is exactly the stars'). `dayBright` is 0 below -3 deg, so satellites had no twilight term at all.
+  (2) The naked-eye gate: updateStars' Ilim / Ilim_pristine grid (25 x 33, `kSkyGateGu/Ga`) rides in GpuPointStyle
+  (`skyGate`, `skyGateGrid[207]`, 3360 B) to `skyGateAt` (point_style.glsl), faded out as the Sun rises 0 -> 5 deg; with
+  it on, the linear city-dome dim steps aside (the city glow is in the gate, as for stars). Hashed into the orbit-cache
+  key. (3) An unresolved formation is gated on its cluster's light: sat_orbit.comp packs 512 x round(2 x (gateF - 1))
+  on top of |angularSize|, gateF = 1 + (N - 1)(1 - smoothstep(2, 6 px)) regardless of the merge setting; and the
+  `visThresh` cull tests a merged leader x mergeF (it culled the leader on one member's light). (4) The Moon term uses
+  its LIGHT relative to full (`SatFlarePC::moonLight` = moonDirENU.w, the phase law) not the lit fraction: at the
+  default moonSuppression 16 a 22% crescent (light 0.021) took 1.6 mag off satellites and 0.02 off stars.
+  Measured (report view, turbulence 0 so the twinkle does not pick the frame): drawn mag Fulu 8.89 / ring 8.72, peak
+  17 / 18 over a sky of 11 (before: the ring 4.4 mag brighter). Fulu read "barely visible" partly because the paused
+  frame caught its twinkle low (turbulence 0: peak 80). Twilight frames lose many faint satellites (the report's view,
+  local maxima 923 -> 388). Residual: under a crescent the satellites' 1/(1 + 16 m) still dims ~0.3 mag more than the
+  stars' 1 - 0.9 m. Harness: `state` -> `selection.gpu_record.drawn_mag`, `selection.star_record` {intensity, drawn_mag}.
 - The mesh candidates carry the displayed flux and log2 of the share the resolved factor kept; the mesh's bloom
   follows the displayed sprite, its glints' glare (glareNorm) the unresolved one (a sun glint is not the mean
   surface brightness), normalised so bloomScale x glareNorm is unchanged.

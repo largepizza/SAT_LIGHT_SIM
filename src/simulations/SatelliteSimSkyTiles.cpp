@@ -86,8 +86,8 @@ bool SatelliteSim::skyTilesEnabled() const
 void SatelliteSim::createSkyTileResources(VulkanContext &ctx)
 {
     VkDevice dev = ctx.device;
-    // Buffer layout: stampCmds[2] (32 B) + fsCmds[3] (48 B) + uvec4 info (16 B) + uint tiles[2 * kSkyTileStride]
-    const VkDeviceSize bufBytes = 96 + (VkDeviceSize)2u * kSkyTileStride * sizeof(uint32_t);
+    // Buffer layout: stampCmds[3] (48 B) + fsCmds[4] (64 B) + uvec4 info (16 B) + uint tiles[3 * kSkyTileStride]
+    const VkDeviceSize bufBytes = 128 + (VkDeviceSize)3u * kSkyTileStride * sizeof(uint32_t);
     ctx.createBuffer(bufBytes,
                      VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
                          VK_BUFFER_USAGE_TRANSFER_DST_BIT,
@@ -219,6 +219,7 @@ void SatelliteSim::createSkyTaaTilePipelines(VulkanContext &ctx)
     const std::array<const char *, kSkyTileBuckets> fragPaths = {
         "shaders/sat_sky_taa_only.frag.spv",
         "shaders/sat_sky_taa_ocean.frag.spv",
+        "shaders/sat_sky_taa_terrain_clip.frag.spv",
         "shaders/sat_sky_taa_mixed_clip.frag.spv",
     };
 
@@ -393,10 +394,10 @@ void SatelliteSim::createSkyTaaTilePipelines(VulkanContext &ctx)
         }
     }
     const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-    Log::line("sky tiles (TAA stencil-fs): 3 bucket pipelines ready in " + std::to_string((int)ms) + " ms");
+    Log::line("sky tiles (TAA stencil-fs): 4 bucket pipelines ready in " + std::to_string((int)ms) + " ms");
     if (wantStats)
     {
-        static const char *kBNames[kSkyTileBuckets] = {"SKY_ONLY", "OCEAN_ONLY", "MIXED_FULL"};
+        static const char *kBNames[kSkyTileBuckets] = {"SKY_ONLY", "OCEAN_ONLY", "TERRAIN_ONLY", "MIXED_FULL"};
         for (uint32_t i = 0; i < kSkyTileBuckets; ++i)
             Log::line("  sky tile[" + std::string(kBNames[i]) + "]: " + skyTilePipeStats(ctx, skyTaaTilePipes[i]));
     }
@@ -438,12 +439,14 @@ void SatelliteSim::recordSkyTileClassify(VkCommandBuffer cmd, VulkanContext & /*
         return;
 
     struct DrawCmd { uint32_t vertexCount, instanceCount, firstVertex, firstInstance; };
-    const DrawCmd initCmds[5] = {
+    const DrawCmd initCmds[7] = {
         {6u, 0u, 0u, 0u * kSkyTileStride}, // stampCmds[0]: SKY_ONLY quads
         {6u, 0u, 0u, 1u * kSkyTileStride}, // stampCmds[1]: OCEAN_ONLY quads
+        {6u, 0u, 0u, 2u * kSkyTileStride}, // stampCmds[2]: TERRAIN_ONLY quads
         {3u, 0u, 0u, 0u},                  // fsCmds[0]: SKY_ONLY fullscreen triangle
         {3u, 0u, 0u, 0u},                  // fsCmds[1]: OCEAN_ONLY fullscreen triangle
-        {3u, 0u, 0u, 0u},                  // fsCmds[2]: MIXED_FULL fullscreen triangle
+        {3u, 0u, 0u, 0u},                  // fsCmds[2]: TERRAIN_ONLY fullscreen triangle
+        {3u, 0u, 0u, 0u},                  // fsCmds[3]: MIXED_FULL fullscreen triangle
     };
     vkCmdUpdateBuffer(cmd, skyTileBuf, 0, sizeof(initCmds), initCmds);
 
@@ -483,7 +486,7 @@ void SatelliteSim::recordSkyTileClassify(VkCommandBuffer cmd, VulkanContext & /*
 
 void SatelliteSim::recordSkyTaaTiledDraw(VkCommandBuffer cmd, const SatDrawPC &pc)
 {
-    // 1. Double-rate stencil-only stamp of SKY_ONLY (0) and OCEAN_ONLY (1); MIXED_FULL (2) came from LOAD_OP_CLEAR.
+    // 1. Double-rate stencil-only stamp of SKY_ONLY (0), OCEAN_ONLY (1), and TERRAIN_ONLY (2); MIXED_FULL (3) came from LOAD_OP_CLEAR.
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, skyTaaStampPipe);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, skyTileStampPipeLayout,
                             0, 1, &skyTileReadSet, 0, nullptr);
@@ -491,6 +494,8 @@ void SatelliteSim::recordSkyTaaTiledDraw(VkCommandBuffer cmd, const SatDrawPC &p
     vkCmdDrawIndirect(cmd, skyTileBuf, 0u, 1u, 16u);
     vkCmdSetStencilReference(cmd, VK_STENCIL_FACE_FRONT_AND_BACK, 1u);
     vkCmdDrawIndirect(cmd, skyTileBuf, 16u, 1u, 16u);
+    vkCmdSetStencilReference(cmd, VK_STENCIL_FACE_FRONT_AND_BACK, 2u);
+    vkCmdDrawIndirect(cmd, skyTileBuf, 32u, 1u, 16u);
 
     // 2. Fullscreen-triangle draws for each non-empty bucket with hardware Early/Coarse Stencil EQUAL.
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, skyBgPipeLayout, 0, 1, &skyDescSet, 0, nullptr);
@@ -501,6 +506,6 @@ void SatelliteSim::recordSkyTaaTiledDraw(VkCommandBuffer cmd, const SatDrawPC &p
     for (uint32_t b = 0; b < kSkyTileBuckets; ++b)
     {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, skyTaaTilePipes[b]);
-        vkCmdDrawIndirect(cmd, skyTileBuf, (VkDeviceSize)(32u + b * 16u), 1u, 16u);
+        vkCmdDrawIndirect(cmd, skyTileBuf, (VkDeviceSize)(48u + b * 16u), 1u, 16u);
     }
 }

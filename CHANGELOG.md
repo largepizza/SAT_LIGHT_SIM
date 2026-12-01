@@ -11,6 +11,13 @@
 
 ### Fixes
 
+- **Satellites in twilight now look like stars of the same brightness.** A Starmind formation of combined magnitude
+  3.9 drew much brighter than the magnitude-3.7 star Fulu beside it after sunset. Satellites now fade against the
+  twilight, moonlit and city sky exactly as the stars do: the twilight dimming and the naked-eye limit in each
+  direction. Close formations count as one point of their combined light, and a crescent Moon dims satellites by its
+  actual light instead of its lit fraction (a 22% Moon took 1.6 magnitudes off satellites and almost none off stars).
+  Expect noticeably fewer faint satellites in early twilight; daytime flares and dark-sky nights are unchanged.
+
 - **Reflect beams no longer show bands.** The light shafts of the Reflect beams were crossed by soft bands at
   fixed distances from the eye that slid along as you moved, most visible looking down on a beam from high up.
   The shafts now build up smoothly toward the ground. No change in frame time.

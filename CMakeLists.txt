@@ -435,10 +435,13 @@ sat_add_shader(${SKY_TAA_ONLY_SPV} "${SHADER_SRC_DIR}/sat_sky.frag" "Compiling s
 set(SKY_TAA_OCEAN_SPV "${SHADER_OUT_DIR}/sat_sky_taa_ocean.frag.spv")
 sat_add_shader(${SKY_TAA_OCEAN_SPV} "${SHADER_SRC_DIR}/sat_sky.frag" "Compiling shader: sat_sky.frag (SKY_TAA + SKY_OCEAN_ONLY + SKY_AP_ONLY variant)"
                DEFINES -DSKY_TAA -DSKY_OCEAN_ONLY -DSKY_AP_TEX -DSKY_AP_ONLY)
+set(SKY_TAA_TERRAIN_CLIP_SPV "${SHADER_OUT_DIR}/sat_sky_taa_terrain_clip.frag.spv")
+sat_add_shader(${SKY_TAA_TERRAIN_CLIP_SPV} "${SHADER_SRC_DIR}/sat_sky.frag" "Compiling shader: sat_sky.frag (SKY_TAA + TD_CLIPMAP + SKY_TERRAIN_ONLY + SKY_AP_ONLY variant)"
+               DEFINES -DSKY_TAA -DTD_CLIPMAP -DSKY_AP_TEX -DSKY_AP_ONLY -DSKY_TERRAIN_ONLY)
 set(SKY_TAA_MIXED_CLIP_SPV "${SHADER_OUT_DIR}/sat_sky_taa_mixed_clip.frag.spv")
 sat_add_shader(${SKY_TAA_MIXED_CLIP_SPV} "${SHADER_SRC_DIR}/sat_sky.frag" "Compiling shader: sat_sky.frag (SKY_TAA + TD_CLIPMAP + SKY_AP_ONLY variant)"
                DEFINES -DSKY_TAA -DTD_CLIPMAP -DSKY_AP_TEX -DSKY_AP_ONLY)
-list(APPEND SPV_FILES ${SKY_TAA_ONLY_SPV} ${SKY_TAA_OCEAN_SPV} ${SKY_TAA_MIXED_CLIP_SPV})
+list(APPEND SPV_FILES ${SKY_TAA_ONLY_SPV} ${SKY_TAA_OCEAN_SPV} ${SKY_TAA_TERRAIN_CLIP_SPV} ${SKY_TAA_MIXED_CLIP_SPV})
 
 # Two more compiles of sat_mesh.frag for the scene pass's depth pre-pass (SatMeshRenderer).
 foreach(MESH_VARIANT depth scene)

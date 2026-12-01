@@ -746,6 +746,10 @@ void main()
 
     vec2 seg[2];
     int  nSeg = cv2ShellSegments(eye, dir, seg[0], seg[1]);
+    if ((cloud.dbgDisableMask & 32768u) != 0u || cv2.look.x <= 0.0) nSeg = 0;
+    // Phase 6: prune segments completely occluded by sceneDepth before cyclone/hurricane/optics setup.
+    if (nSeg == 2 && seg[1].x >= tScene) nSeg = 1;
+    if (nSeg == 1 && seg[0].x >= min(seg[0].y, tScene)) nSeg = 0;
     // THE CYCLONE FLOW MAP'S PER-RAY TEST (2026-11-10, flowmaps): does any vortex's reach (cyclones, mesocyclones:
     // cv2CycHead.y) come near this ray's shell segment? Its two ends' map directions against the reach + the segment's
     // own angular span: when none, no sample of the ray runs the loop (a cyclone inside the view's 31-deg cap but out of
@@ -836,7 +840,7 @@ void main()
     // The shafts' air: 500 m over the GROUND under the eye (terrainFrame.y), not over sea level: on
     // the 3 km Antarctic plateau that was 2.5 km too low, warm enough for a rainbow (review 6).
     float liqR = smoothstep(-1.0, 3.0, cv2.precip.x + 0.0065 * (eyeH - terrainFrame.y - 500.0));
-    if (liqR < 1.0) {
+    if (nSeg > 0 && liqR < 1.0) {
         vec4 habSnow = vec4(0.2, 0.35, 0.0, 0.0);
         [[dont_unroll]] for (int li = 0; li < 2; ++li) {
             vec3  sL  = (li == 0) ? sunDir : moonDir;

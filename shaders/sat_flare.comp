@@ -155,7 +155,7 @@ layout(push_constant) uniform PC {
     float highlightFlare;  // fixed flare for census highlight mode — offset 96
     float extinctionCoeff; // atmospheric extinction, magnitudes per airmass — offset 100
     float moonSuppression; // sky background suppression ratio from moonlight — offset 104
-    float pad0;            // reserved — offset 108
+    float moonLight;       // the Moon's light relative to full (the phase law, moonDirENU.w) — offset 108
     vec3  moonDirECI;      // unit vector from Earth toward Moon in ECI — offset 112
     float sunRefIntensity; // was pad1 — S3: soft brightness ceiling relative to the sun — offset 124
 } pc;
@@ -245,8 +245,13 @@ void main() {
     // cluster's light, the others nothing. Its point, bloom and glare only (below).
     // Highlighted Kessler debris: |angularSize| + 100 (sat_orbit.comp). Its census dot is 8x the satellites' (most
     // fragments are magnitude 8-10, and the satellites' census dot sits near the eye's limit).
-    const bool  hlDebris = abs(sat.angularSize) > 50.0;
-    const float aSize = abs(sat.angularSize) - (hlDebris ? 100.0 : 0.0);
+    // The sky gate's cluster factor (sat_orbit.comp): |angularSize| carries 512 x round(2 x (it - 1)) on top.
+    const float aPacked = abs(sat.angularSize);
+    const float gateK = floor(aPacked / 512.0);
+    const float gateF = 1.0 + 0.5 * gateK;
+    const float aRest = aPacked - 512.0 * gateK;
+    const bool  hlDebris = aRest > 50.0;
+    const float aSize = aRest - (hlDebris ? 100.0 : 0.0);
     const float mergeF = aSize > 0.5 ? aSize - 1.0 : 1.0;
 
     float flare = sat.flareIntensity;
@@ -268,18 +273,25 @@ void main() {
     float atmFrac     = 1.0 - clamp((obsHeight - 40000.0) / 60000.0, 0.0, 1.0);
 
     // ── Moonlight sky suppression ───────────────────────────────────────────
-    // Same shape as dayBright above (elevation ramp × atmFrac), scaled by moon phase
-    // illumination since a crescent moon brightens the sky far less than a full moon.
-    // Uniform across the sky (not direction-dependent) — same simplification dayBright
-    // already makes; a real light-dome/near-moon-halo model is future scope.
+    // Same shape as dayBright above (elevation ramp × atmFrac), scaled by the Moon's LIGHT relative to full (the
+    // phase law, as updateStars' moonBrightStar). It was the illuminated fraction, ~10x the light of a crescent: a
+    // 22% Moon took 1.6 mag off the satellites at the default moonSuppression 16 and 0.02 off the stars beside them
+    // (issue_20261130_173631). Uniform across the sky (not direction-dependent).
     // moonElev uses the same "dot with observer zenith" trick as sunElev above.
     float moonElev    = dot(pc.moonDirECI, normalize(pc.obsECI));
-    float moonIllum   = (1.0 - dot(pc.sunDirECI, pc.moonDirECI)) * 0.5; // 0=new, 1=full
     float tm          = clamp(moonElev / 0.5, 0.0, 1.0); // ramps horizon → ~30° elevation
-    float moonBright  = tm * tm * moonIllum;
+    float moonBright  = tm * tm * pc.moonLight;
 
-    float effectFlare = flare / (1.0 + (dayBright * pc.daySuppression
-                                       + moonBright * pc.moonSuppression) * atmFrac);
+    // Twilight (2026-11-30, issue_20261130_173631 "Starmind Magnitude Calibration": a Starmind formation of combined
+    // mag 3.9 drew far brighter than Fulu, mag 3.7, beside it with the Sun 5 deg down). dayBright is 0 below -3 deg, so
+    // through twilight the satellites had no sky term at all, while the stars (updateStars) are dimmed x nightFactor =
+    // clamp(-sin(sun elevation) x 5) and gated by the naked-eye limit below. Now the satellites take the stars' night
+    // factor wherever it is the stronger, held at least at the day term's value with the Sun on the horizon (so the
+    // day is unchanged and nothing jumps at sunset): exactly the stars' through twilight (Sun below ~-1.3 deg).
+    float dayTerm   = 1.0 / (1.0 + dayBright * pc.daySuppression * atmFrac);
+    float dayTerm0  = 1.0 / (1.0 + 0.0164366 * pc.daySuppression * atmFrac); // dayBright at sun elevation 0: (0.05/0.39)^2
+    float nightF    = mix(1.0, clamp(-sunElev * 5.0, 0.0, 1.0), atmFrac);
+    float effectFlare = flare * min(dayTerm, max(nightF, dayTerm0)) / (1.0 + moonBright * pc.moonSuppression * atmFrac);
 
     // ── Atmospheric extinction ────────────────────────────────────────────────
     // The air on THIS sightline, observer to satellite (atmosphere.glsl): from sea level the full
@@ -294,6 +306,14 @@ void main() {
     float extinctT = pow(10.0, -0.4 * extinctMag);
     effectFlare *= extinctT;
     float physFlare = flare * extinctT; // the light a model shows (no sky suppression): the resolved factor's
+
+    // The naked-eye limit against the sky in this direction (the stars' gate: twilight with its anisotropy, the Moon, the
+    // city glow; updateStars builds the grid), on the light as seen: an unresolved formation's whole cluster (gateF).
+    // Faded out as the Sun rises 0 -> 5 deg (the stars are gone by then; the day term carries the daytime sky). With it
+    // on, the city glow is in the gate, as for the stars, and the linear dome dim below steps aside.
+    float gateW = pointStyle.skyGate.x * (1.0 - smoothstep(0.0, 0.0872, sunElev));
+    if (gateW > 0.0)
+        effectFlare *= mix(1.0, skyGateAt(skyDir, satFlareToMag(physFlare * gateF)), gateW);
 
     // Light pollution: dims (scales down) rather than culls — matches the observation that
     // scaling brightness reads as more convincing than pushing satellites past visThresh.
@@ -326,7 +346,7 @@ void main() {
     // kSatPollutionMaxDim caps how dark it can go so the brightest flares/mirrors still peek
     // through even in a maximally lit city.
     const float kSatPollutionMaxDim = 0.85;
-    effectFlare *= 1.0 - domeVal * kSatPollutionMaxDim;
+    effectFlare *= 1.0 - domeVal * kSatPollutionMaxDim * (1.0 - gateW);
 
     // C12 follow-up #31: same suppression shape, second independent source — a nearby
     // Reflect-Orbital beam should wash out this satellite the same way real light pollution does.
@@ -353,7 +373,9 @@ void main() {
 
     // ── Cull if below visibility threshold ────────────────────────────────────
     // The entry stays in the list as an invisible record — sat_point.vert discards it.
-    if (effectFlare < pc.visThresh) {
+    // A merged formation leader on the light it will draw (x mergeF, below): on its own member's it was culled while
+    // the cluster still showed (a twilight Starmind ring of combined mag 3.9 vanished beside a 3.7 star that showed).
+    if (effectFlare * max(mergeF, 1.0) < pc.visThresh) {
         emit(idx, SatVisible(vec3(0.0, 0.0, 1.0), 0.0, 0u, 0.0, 0.0, 0.0));
         return;
     }

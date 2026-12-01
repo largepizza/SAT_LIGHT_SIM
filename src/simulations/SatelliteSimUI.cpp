@@ -9518,17 +9518,19 @@ void SatelliteSim::applyGraphicsPreset(GraphicsPreset p)
     // named preset re-derives its row in applySettingsJson); Custom keeps what it was saved with.
     cv2CdcMaxRate = (p == GraphicsPreset::Ultra) ? 1.0e6f : 4.0f;
     cv2SunVolumeMaxStepS = (p == GraphicsPreset::Ultra) ? 1.0e6f : 1.0f;
-    // Render rework Phase 5B/5C: Low preset algorithmic fast paths (explicitly reset on Medium/High/Ultra so
-    // switching presets never leaks Low settings). Disabling CDC on Low avoids both the 96 MB clipmap allocation
-    // (lazy ensureCv2CdcBuf) and 0.9-1.8 ms/frame cell-check/bake overhead on half-res sparse clouds.
+    // Render rework Phase 5B/5C + Phase 6: preset fast paths (explicitly reset on High/Ultra so switching
+    // presets never leaks settings). Disabling CDC on Low avoids both the 96 MB clipmap allocation (lazy
+    // ensureCv2CdcBuf) and 0.9-1.8 ms/frame cell-check/bake overhead on half-res sparse clouds.
+    // terrainRaster: 4 = un-lifted true surface (Low), 5 = 2-tap refined true surface (Medium/High), 1 = conservative seed (Ultra).
     {
         const bool isLow = (p == GraphicsPreset::Low);
+        const bool isMedOrHigh = (p == GraphicsPreset::Medium || p == GraphicsPreset::High);
         cv2DeepLightT = isLow ? 0.30f : 0.10f;
         cv2OpacityStopT = isLow ? 0.06f : 0.0f;
         cv2GodrayReads = isLow ? 2.0f : 4.0f;
         cv2GodrayFroxels = isLow ? 0.0f : 1.0f;
         cv2CdcSkip = isLow ? 0.0f : 2.0f;
-        terrainRaster = isLow ? 4.0f : 1.0f;
+        terrainRaster = isLow ? 4.0f : isMedOrHigh ? 5.0f : 1.0f;
     }
     // Procedural terrain detail (terrain_detail.glsl). Measured with the harness on an RTX 3070 Ti:
     // +3 ms at Medium in the Anchorage worst case (10.0 vs 6.9 ms), +5-8 ms at High on the ground in
@@ -10562,7 +10564,7 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         terrainShadowStrength = c.value("terrain_shadow_strength", terrainShadowStrength);
         terrainShadowHalfRes = settingClamp(c.value("terrain_shadow_half_res", terrainShadowHalfRes), 0.0f, 1.0f);
         terrainClipmap = settingClamp(c.value("terrain_clipmap", terrainClipmap), 0.0f, 1.0f);
-        terrainRaster = settingClamp(c.value("terrain_raster", terrainRaster), 0.0f, 4.0f);
+        terrainRaster = settingClamp(c.value("terrain_raster", terrainRaster), 0.0f, 5.0f);
         terrainRasterLift = settingClamp(c.value("terrain_raster_lift", terrainRasterLift), 0.0f, 1.0f);
         terrainRasterSamples = settingClamp(c.value("terrain_raster_samples", terrainRasterSamples), 1.0f, 5.0f);
         terrainMaterialStrength = c.value("terrain_material_strength", terrainMaterialStrength);

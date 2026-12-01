@@ -4128,10 +4128,11 @@ void main() {
         float tSeed = 2.0;
         bool  seedSky = false;
 #ifdef SKY_TERRAIN_RASTER
-        float tSeedHalf  = 2.0;    // the half-res seed alone (the edge coverage's crest)
-        bool  rasterSky  = false;  // this pixel's ray misses the rasterized terrain
-        bool  rasterTrue = false;  // Phase 5C true-surface mode (tcAxE.w > 1.5): un-lifted mesh IS the surface
-        float tRasterHit = -1.0;
+        float tSeedHalf   = 2.0;    // the half-res seed alone (the edge coverage's crest)
+        bool  rasterSky   = false;  // this pixel's ray misses the rasterized terrain
+        bool  rasterTrue  = false;  // Phase 5C/6 true-surface mode (tcAxE.w > 1.5): un-lifted mesh IS the surface
+        bool  rasterRefine = false; // Phase 6 mode 5 (tcAxE.w > 2.5): 2-tap local secant refinement + erosion plane
+        float tRasterHit  = -1.0;
 #else
 #define tSeedHalf tSeed
 #endif
@@ -4163,7 +4164,8 @@ void main() {
             if (tcAxE.w > 0.5 && all(equal(imageSize(tdRasterT), ivec2(cloud.skyScreenW, cloud.skyScreenH)))) {
                 float tR = imageLoad(tdRasterT, ivec2(gl_FragCoord.xy)).r;
                 if (tcAxE.w > 1.5) {
-                    rasterTrue = true;
+                    rasterTrue   = true;
+                    rasterRefine = tcAxE.w > 2.5;
                     if (tR >= kNoSurfaceT * 0.5) rasterSky = true;
                     else                         tRasterHit = tR;
                 } else {
@@ -4179,7 +4181,44 @@ void main() {
 #ifdef SKY_TERRAIN_RASTER
             if (!rasterSky) {
                 if (rasterTrue) {
-                    if (tRasterHit > 0.25) tHit = min(tRasterHit, tExit);
+                    if (tRasterHit > 0.25) {
+                        float t0 = min(tRasterHit, tExit);
+                        if (rasterRefine && tdEnabled()) {
+                            // Phase 6 mode 5: 2-tap secant refinement on top of the un-lifted raster surface,
+                            // also populating gTdHitEro/gTdHitEroQ so terrainDetailLinEro gets exact erosion normals.
+                            vec3  q0 = vec3(0.0, 0.0, hEye) + t0 * dir;
+                            float lod0 = tdGeomLodM(t0, pixAngle);
+                            float h0a, hM3a;
+                            tdDemAt(earthElevTex, earthSpecTex, q0, enuX, enuY, enuZ, h0a, hM3a);
+                            float hE0 = 0.0;
+                            vec3  gE0 = vec3(0.0);
+                            if (hM3a > kTdWaterMark) {
+                                TdState stR = tdBegin(q0, enuX, enuY, enuZ, h0a, hM3a);
+                                tdClipErosion(earthElevTex, stR, q0, enuX, enuY, enuZ, lod0);
+                                hE0 = stR.hEro;
+                                gE0 = stR.gEro;
+                                gTdHitEro  = vec4(gE0, hE0);
+                                gTdHitEroQ = q0;
+                                float surf0 = h0a + tdClipH(q0, enuX, enuY, enuZ, lod0) + hE0;
+                                float gap0  = tdAltitude(q0) - surf0;
+                                if (abs(gap0) > 0.25 * lod0) {
+                                    float dt = clamp(gap0 / max(abs(dir.z) + 0.35, 0.35), -0.04 * t0, 0.04 * t0);
+                                    float t1 = clamp(t0 + dt, 0.25, tExit);
+                                    vec3  q1 = vec3(0.0, 0.0, hEye) + t1 * dir;
+                                    float h0b, hM3b;
+                                    tdDemAt(earthElevTex, earthSpecTex, q1, enuX, enuY, enuZ, h0b, hM3b);
+                                    vec3  dq = q1 - q0;
+                                    float hE1 = hE0 + dot(gE0, dq.x * enuX + dq.y * enuY + dq.z * enuZ);
+                                    float surf1 = h0b + tdClipH(q1, enuX, enuY, enuZ, lod0) + hE1;
+                                    float gap1 = tdAltitude(q1) - surf1;
+                                    float den  = gap0 - gap1;
+                                    if (abs(den) > 1e-3)
+                                        t0 = clamp(mix(t0, t1, clamp(gap0 / den, -0.5, 1.5)), 0.25, tExit);
+                                }
+                            }
+                        }
+                        tHit = t0;
+                    }
                 } else {
                     tHit = terrainMarchDetailed(earthElevTex, earthSpecTex, hEye, dir, enuX, enuY, enuZ,
                                                 tSeed, tExit, pixAngle, kTerrainMaxSteps, 1.0, false,
@@ -6873,6 +6912,7 @@ void main() {
 #endif
 #endif // !SKY_OCEAN_ONLY
 
+#ifndef SKY_TERRAIN_ONLY
         // ── Ocean wave material (sea-level hits only, not terrain) ─────────────
         // ShaderToy "Seascape" by TDM adapted to Earth ENU/ECEF space.
         // heightMapTracing: 8-step secant refinement around the sea-sphere hit.
@@ -7802,6 +7842,7 @@ void main() {
             }
 #endif
         }
+#endif // !SKY_TERRAIN_ONLY
 
         // ── Reflect-Orbital beam ground-spot (C12) ──────────────────────────────────────────
         // Applies uniformly to whichever branch above produced surfColor (terrain or ocean) —

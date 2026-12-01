@@ -391,13 +391,13 @@ void SatelliteSim::recordTerrainRaster(VkCommandBuffer cmd, VulkanContext &ctx, 
     const float rMax = 1.05f * std::min(tCap, cp.terrainDistFadeEndM);
 
     const int trMode = (int)(terrainRaster + 0.5f);
-    const bool trueSurf = (trMode == 4);
+    const bool trueSurf = (trMode == 4 || trMode == 5);
     TerrainRasterPC pc{};
     pc.skyView = camera.viewMatrix();
     pc.proj = glm::vec4(1.0f / (tanH * aspect), 1.0f / tanH, kTrNearM, terrainRasterLift);
     pc.jit = glm::vec4(-2.0f * cp.taaJitter.x / (float)W, -2.0f * cp.taaJitter.y / (float)H, rMax, (float)(kTrRings - 1));
     pc.obsECEFDir = glm::vec4(obsDir, obsHeightOffset);
-    // grid.w: 0 = Phase 5C true un-lifted surface (1 sample/vert, no lift), 1 = 1-sample lifted seed, 5 = 5-sample lifted seed.
+    // grid.w: 0 = un-lifted surface (modes 4/5: 1 sample/vert, no lift), 1 = 1-sample lifted seed, 5 = 5-sample lifted seed.
     pc.grid = glm::vec4((float)kTrCols, 1.0f, 0.5f, trueSurf ? 0.0f : (terrainRasterSamples >= 3.0f ? 5.0f : 1.0f));
 
     // What is in view, per wedge (kTrCols / kTrSectors columns) and radial band (kTrBands ring ranges): the hull of a
@@ -509,8 +509,8 @@ void SatelliteSim::recordTerrainRaster(VkCommandBuffer cmd, VulkanContext &ctx, 
     vkCmdEndRenderPass(cmd);
 
     // The readers' flag (terrain_clip.glsl's tcAxE.w; recordTerrainClip wrote 0 this frame).
-    // 1.0 = conservative seed (modes 1/3), 2.0 = Phase 5C true un-lifted surface (mode 4, skips march).
+    // 1.0 = conservative seed (modes 1/3), 2.0 = true un-lifted surface (mode 4, Low), 3.0 = refined true surface (mode 5, Med/High).
     if (tcUboMapped && trMode != 2)   // (debug mode 2: the half-res depth's seed only)
-        static_cast<GpuTerrainClip *>(tcUboMapped)->axE.w = trueSurf ? 2.0f : 1.0f;
+        static_cast<GpuTerrainClip *>(tcUboMapped)->axE.w = (trMode == 5) ? 3.0f : (trMode == 4) ? 2.0f : 1.0f;
     trActiveNow = true;
 }
