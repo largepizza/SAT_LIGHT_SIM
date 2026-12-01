@@ -1,0 +1,18 @@
+# The Settings > Constellations "Brightness mitigation (speculative)" row (2026-11-30). The shipped Kessler prebake must
+# match the default (unmitigated) world; then the Orbital data centers group (index 2) is unfolded, dumped, the switch
+# clicked, and the roster's types read back. The global settings search does not list this row (it draws its own rows).
+time set 2036-11-20T16:45:00Z
+time pause
+wait settle
+kessler prebake require=1
+ui open settings tab=Constellations
+wait 3
+ui click ConstGrpName:2
+wait 3
+ui dump constellations
+capture constellations_odc ui=on
+ui click ConstMitig:2
+wait 5
+get photometry.brightness_mitigation
+const list
+capture constellations_odc_on ui=on

@@ -1536,6 +1536,7 @@ struct TopK
 void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float dt)
 {
     fprof::markReset();
+    applyConstMitigation(ctx); // a roster rebuild when the setting changed: before anything records a roster buffer
     cv2SyncShapeVolume(ctx);   // before anything below binds a set that reads the shape volume
     cv2EnsureCdcBuffer(ctx);   // ... or the clipmap
     skyTaaFrameDt = dt;
@@ -11525,6 +11526,35 @@ void SatelliteSim::rebuildRoster(VulkanContext &ctx)
     Log::line(msg);
 }
 
+// photometry.brightness_mitigation: every entry with a mitigated variant flies it (or its own type again). The orbits,
+// random streams and indices are unchanged (a type does not move a satellite), but the roster is rebuilt whole: the
+// GPU records carry the type, and the Kessler world hashes the types (the shipped prebake is the unmitigated sky's).
+void SatelliteSim::applyConstMitigation(VulkanContext &ctx)
+{
+    if (constMitigation == constMitigationApplied)
+        return;
+    constMitigationApplied = constMitigation;
+    bool changed = false;
+    auto apply = [&](ConstellationConfig &c, bool count)
+    {
+        if (c.typeIdxMitigated < 0 || c.typeIdxBase < 0)
+            return;
+        const uint32_t want = (uint32_t)(constMitigation ? c.typeIdxMitigated : c.typeIdxBase);
+        if (count && c.typeIdx != want)
+            changed = true;
+        c.typeIdx = want;
+    };
+    for (ConstellationConfig &c : constellations)
+        apply(c, true);
+    for (ConstellationConfig &c : constellationDefs) // rosterAdd's copies
+        apply(c, false);
+    if (changed && orbitsBuiltOnce)
+    {
+        rebuildRoster(ctx);
+        Log::line(constMitigation ? "brightness mitigation on: mitigated variants fly" : "brightness mitigation off");
+    }
+}
+
 // The constellation definitions the roster can draw from: every entry loaded at startup, in load order,
 // with its random stream recorded (captured after the first buildOrbits()).
 bool SatelliteSim::rosterRemove(VulkanContext &ctx, const std::string &name)
@@ -18196,6 +18226,16 @@ void SatelliteSim::loadDefinitions()
             continue;
         }
         c.typeIdx = it->second;
+        c.typeIdxBase = (int)c.typeIdx;
+        if (jc.contains("type_mitigated"))
+        {
+            const auto im = typeMap.find(jc["type_mitigated"].get<std::string>());
+            if (im != typeMap.end())
+                c.typeIdxMitigated = (int)im->second;
+            else
+                fprintf(stderr, "[SatelliteSim] Constellation '%s': unknown type_mitigated '%s' (ignored).\n",
+                        c.name.c_str(), jc["type_mitigated"].get<std::string>().c_str());
+        }
 
         std::string dist = jc.value("distribution", std::string("Walker"));
         if (dist == "RandomShell")
@@ -18443,7 +18483,7 @@ void SatelliteSim::loadDefinitions()
                 for (const ConstMember &m : c.members)
                     count += m.typeIdx == ti ? 1 : 0;
             }
-            else if (c.typeIdx == ti)
+            else if (c.typeIdx == ti || c.typeIdxMitigated == (int)ti) // a variant flies the same roster
                 count += (size_t)std::max(c.numPlanes, 0) * (size_t)std::max(c.perPlane, 0);
         int budget = count <= kSatLobeSmallRoster ? kSatLobeBudgetSmall : kSatLobeBudget;
         // The GEO belt (2026-10-20): ~200 of its ~400 satellites are above any observer's horizon at once, every
@@ -19080,8 +19120,15 @@ void SatelliteSim::buildOrbits()
     uint32_t firstBuildStream = 1u;
     // Terminator-aligned planes are anchored to the Sun at the sim's start (orbitElemsOf's raanAnchorT);
     // a rebuild later in the session must use that Sun, not today's.
+    // The MEAN Sun (the right ascension the equation of time is measured from) at raanAnchorT: its mean longitude L,
+    // sunDirEciAt()'s, advancing at kSSOPrecRate, so the plane keeps its mean local time at every date. The dusk node
+    // is 90 deg of right ascension east of it.
     if (!orbitsBuiltOnce)
-        orbitAnchorSunDirECI = sunDirECI;
+    {
+        const double tAnchor = (double)simInitDayJ2000 * 86400.0 + simInitSecInDay; // orbitElemsOf's raanAnchorT
+        const double meanSunRaDeg = std::fmod(280.46 + 0.9856474 * (tAnchor / 86400.0), 360.0);
+        orbitAnchorDuskRaan = (float)glm::radians(std::fmod(meanSunRaDeg + 90.0 + 360.0, 360.0));
+    }
     for (ConstellationConfig &c : constellations)
     {
         c.orbitStart = (uint32_t)satOrbits.size();
@@ -19126,9 +19173,9 @@ void SatelliteSim::buildOrbits()
         }
         else if (c.distribution == OrbitDistribution::Shells)
         {
-            // Dusk terminator node (LTAN 18:00): 90 deg east of the Sun in right ascension, anchored
+            // Dusk terminator node (LTAN 18:00): 90 deg east of the mean Sun in right ascension, anchored
             // at sim start like the Disk's below (see there for why).
-            const float raanDusk = atan2f(orbitAnchorSunDirECI.x, -orbitAnchorSunDirECI.y);
+            const float raanDusk = orbitAnchorDuskRaan;
             int ssoPlane = 0; // counts the entry's SSO planes for the node spread
             uint32_t clusterSerial = 0; // keys the per-cluster jitter
             for (const ShellGroup &g : c.groups)
@@ -19174,6 +19221,7 @@ void SatelliteSim::buildOrbits()
                                                  : phase0 + ((float)s + jPhase) / g.perPlane * glm::two_pi<float>();
                             satOrbits.push_back({raan + jRaan, incl + jIncl, u0, c.typeIdx, altS, 0.0f, 0.0f,
                                                  {0.0f, 0.0f, 1.0f}, g.sso});
+                            satOrbits.back().periodAltM = alt; // the shell's period: the slots never drift
                             setFormation(c, satOrbits.back(), s, g.perPlane, rot);
                         }
                     }
@@ -19219,7 +19267,7 @@ void SatelliteSim::buildOrbits()
                 // kSSOPrecRate*(simTime - t_start).  Anchoring here rather than at J2000
                 // eliminates the ~3° obliquity-driven phase error that accumulates when
                 // extrapolating 36+ years with a constant precession rate.
-                raan_d = atan2f(orbitAnchorSunDirECI.x, -orbitAnchorSunDirECI.y);
+                raan_d = orbitAnchorDuskRaan;
             }
 
             // Distribute satellites across numRings concentric rings.
@@ -19322,8 +19370,9 @@ void SatelliteSim::buildOrbits()
     for (SatOrbit &orb : satOrbits)
     {
         const double rCentre = (double)kEarthRadius + orb.altM; // a ring member's is its cluster centre's
+        const double rPeriod = orb.periodAltM >= 0.0f ? (double)kEarthRadius + orb.periodAltM : rCentre;
         orb.R_sat = (float)rCentre;
-        orb.meanMot = (float)sqrt(kGM / (rCentre * rCentre * rCentre));
+        orb.meanMot = (float)sqrt(kGM / (rPeriod * rPeriod * rPeriod));
         orb.cosI = cosf(orb.incl);
         orb.sinI = sinf(orb.incl);
         if (!orb.alignTerminator)

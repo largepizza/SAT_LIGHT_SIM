@@ -117,6 +117,16 @@
             "name": "GEO spin-stabilised weather satellite",
             "model": "geo_spinner",
             "mass_kg": 1200
+        },
+        {
+            "name": "SpaceX Starmind AI1 (mitigated, sun-synchronous)",
+            "model": "spacex_ai_sat_mitigated_sso",
+            "mass_kg": 3000
+        },
+        {
+            "name": "SpaceX Starmind AI1 (mitigated, 30 deg)",
+            "model": "spacex_ai_sat_mitigated_30",
+            "mass_kg": 3000
         }
     ],
     "constellations": [
@@ -355,6 +365,7 @@
             "name": "SpaceX Starmind - sun-synchronous X-ring",
             "category": "Orbital data centers",
             "type": "SpaceX Starmind AI1",
+            "type_mitigated": "SpaceX Starmind AI1 (mitigated, sun-synchronous)",
             "enabled": true,
             "distribution": "Shells",
             "cluster_size": 8,
@@ -362,7 +373,7 @@
             "cluster_radius_km": 0.35,
             "cluster_relative_orbit": "circular",
             "cluster_alt_jitter_km": 0.25,
-            "cluster_phase_jitter": 0.25,
+            "cluster_phase_jitter": 0.05,
             "cluster_raan_jitter_deg": 0.15,
             "cluster_incl_jitter_deg": 0.03,
             "raan_spread_deg": 10.0,
@@ -397,6 +408,7 @@
             "name": "SpaceX Starmind - 30 deg shells",
             "category": "Orbital data centers",
             "type": "SpaceX Starmind AI1",
+            "type_mitigated": "SpaceX Starmind AI1 (mitigated, 30 deg)",
             "enabled": true,
             "distribution": "Shells",
             "cluster_size": 8,
@@ -404,7 +416,7 @@
             "cluster_radius_km": 0.35,
             "cluster_relative_orbit": "circular",
             "cluster_alt_jitter_km": 0.25,
-            "cluster_phase_jitter": 0.25,
+            "cluster_phase_jitter": 0.05,
             "cluster_raan_jitter_deg": 0.15,
             "cluster_incl_jitter_deg": 0.03,
             "groups": [

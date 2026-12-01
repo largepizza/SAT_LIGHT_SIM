@@ -1,0 +1,49 @@
+# Starmind as filed vs brightness-mitigated (photometry.brightness_mitigation, 2026-11-30): the roster swap, the
+# launch phasing self-test, the CPU photometry's brightest peaks over 15 min of twilight at 50 N (the sun-synchronous
+# X-ring in the west) and at Rubin (the 30 deg shells overhead), and a close-up of each design.
+# tools/benchmarks/starmind_predict.py is the statistical version (no app).
+preset High
+time set 2036-11-20T16:45:00Z
+time pause
+observer lat=50 lon=10 agl=2
+wait settle
+const list
+launch check
+flares "SpaceX Starmind - sun-synchronous X-ring" window=900 top=10
+flares "SpaceX Starmind - 30 deg shells" window=900 top=10
+time set 2036-11-21T00:40:00Z
+observer lat=-30.24 lon=-70.74 agl=2
+wait settle
+flares "SpaceX Starmind - sun-synchronous X-ring" window=900 top=10
+flares "SpaceX Starmind - 30 deg shells" window=900 top=10
+set photometry.brightness_mitigation on
+wait 5
+const list
+time set 2036-11-20T16:45:00Z
+observer lat=50 lon=10 agl=2
+wait settle
+flares "SpaceX Starmind - sun-synchronous X-ring" window=900 top=10
+flares "SpaceX Starmind - 30 deg shells" window=900 top=10
+time set 2036-11-21T00:40:00Z
+observer lat=-30.24 lon=-70.74 agl=2
+wait settle
+flares "SpaceX Starmind - sun-synchronous X-ring" window=900 top=10
+flares "SpaceX Starmind - 30 deg shells" window=900 top=10
+# Close-ups: the mitigated design, then the filed one, same member, same moment, lit from below-left.
+time set 2037-03-20T00:00:00Z
+observer lat=35 lon=-100 agl=2
+select const "SpaceX Starmind - sun-synchronous X-ring" n=0
+follow offset=60,90,-25
+camera look sel
+camera fov=70
+wait settle
+capture closeup_mitigated scale=0.5
+set photometry.brightness_mitigation off
+wait 5
+select const "SpaceX Starmind - sun-synchronous X-ring" n=0
+follow offset=60,90,-25
+camera look sel
+camera fov=70
+wait settle
+capture closeup_filed scale=0.5
+const list

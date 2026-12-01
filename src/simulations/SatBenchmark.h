@@ -68,6 +68,11 @@ struct Benchmark
     std::map<std::string, BenchPublished> published;
     // Sampling
     double shellAltKm = 0.0, shellInclDeg = 0.0;
+    // A sun-synchronous shell (2026-11-30, "ltan_h": [6, 18]): each satellite's plane takes one of these local times of
+    // the ascending node (drawn evenly), its node at the Sun's right ascension + (LTAN - 12) h, +- ltanSpreadDeg
+    // (uniform). Empty = the default uniform node (a precessing Walker shell sampled over months).
+    std::vector<double> shellLtanH;
+    double shellLtanSpreadDeg = 0.0;
     std::string periodStart, periodEnd; // ISO dates; empty = not stated
     std::vector<BenchSite> sites;
     int censoredCount = -1;             // published count of censored ("not seen") observations

@@ -1,6 +1,6 @@
 {
     "name": "SpaceX Starmind AI1 orbital data center satellite",
-    "note": "Parity model for the v1.1 'SpaceX AI Satellites' type (Starmind AI1: up to a million satellites in sun-synchronous X-ring and 30 deg shells, FCC Table 1 of 29 May 2026). Body frame: +Z nadir, +X (the bus's long axis) as close to the Sun as it can be, +Y along the span. A flat 10 x 3 x 0.6 m bus (it stacks PEZ-style) with its 3 x 0.6 m end to the Sun; two white radiators, 10 m long, standing up from its zenith face and hanging from its nadir face (20 m top to bottom), edge-on to the Sun; two wings of three 3.2 m strips spanning 70 m, each on one truss to a pivot at its root, turning about the span axis to face the Sun. 10 lobes: a million satellites fly it. Trusses, gimbals, spars, fittings and terminals are render-only detail.",
+    "note": "Parity model for the v1.1 'SpaceX AI Satellites' type (Starmind AI1: up to a million satellites in sun-synchronous X-ring and 30 deg shells, FCC Table 1 of 29 May 2026; the AI1's dimensions as revised on SpaceX's Starmind page, autumn 2026). Body frame: +Z nadir, +X (the bus's long axis) as close to the Sun as it can be, +Y along the span. A flat 10 x 3 x 0.6 m bus (it stacks PEZ-style) with its 3 x 0.6 m end to the Sun; two white radiators, 10 m long, standing up from its zenith face and hanging from its nadir face (30 m top to bottom), edge-on to the Sun; two wings of three 3.2 m strips spanning 75 m, each on one truss to a pivot at its root, turning about the span axis to face the Sun. 10 lobes: a million satellites fly it. Trusses, gimbals, spars, fittings and terminals are render-only detail.",
     "deployment": {
         "unfold_delay_s": 600,
         "unfold_s": 600
@@ -106,8 +106,8 @@
             },
             "type": "plane",
             "group": "array",
-            "size": [3.2333, 30.0],
-            "position": [-3.3833, 20.0, 0],
+            "size": [3.2333, 32.5],
+            "position": [-3.3833, 21.25, 0],
             "rotation_deg": [180, 0, 0],
             "material": "solar_cell",
             "back_material": "array_back",
@@ -128,8 +128,8 @@
             },
             "type": "plane",
             "group": "array",
-            "size": [1.6166, 30.0],
-            "position": [0.8083, 20.0, 0],
+            "size": [1.6166, 32.5],
+            "position": [0.8083, 21.25, 0],
             "rotation_deg": [180, 0, 0],
             "material": "solar_cell",
             "back_material": "array_back"
@@ -144,8 +144,8 @@
             },
             "type": "plane",
             "group": "array",
-            "size": [1.6166, 30.0],
-            "position": [-0.8083, 20.0, 0],
+            "size": [1.6166, 32.5],
+            "position": [-0.8083, 21.25, 0],
             "rotation_deg": [180, 0, 0],
             "material": "solar_cell",
             "back_material": "array_back",
@@ -166,8 +166,8 @@
             },
             "type": "plane",
             "group": "array",
-            "size": [3.2333, 30.0],
-            "position": [3.3833, 20.0, 0],
+            "size": [3.2333, 32.5],
+            "position": [3.3833, 21.25, 0],
             "rotation_deg": [180, 0, 0],
             "material": "solar_cell",
             "back_material": "array_back"
@@ -182,8 +182,8 @@
             },
             "type": "plane",
             "group": "array",
-            "size": [3.2333, 30.0],
-            "position": [-3.3833, -20.0, 0],
+            "size": [3.2333, 32.5],
+            "position": [-3.3833, -21.25, 0],
             "rotation_deg": [180, 0, 0],
             "material": "solar_cell",
             "back_material": "array_back",
@@ -204,8 +204,8 @@
             },
             "type": "plane",
             "group": "array",
-            "size": [1.6166, 30.0],
-            "position": [0.8083, -20.0, 0],
+            "size": [1.6166, 32.5],
+            "position": [0.8083, -21.25, 0],
             "rotation_deg": [180, 0, 0],
             "material": "solar_cell",
             "back_material": "array_back"
@@ -220,8 +220,8 @@
             },
             "type": "plane",
             "group": "array",
-            "size": [1.6166, 30.0],
-            "position": [-0.8083, -20.0, 0],
+            "size": [1.6166, 32.5],
+            "position": [-0.8083, -21.25, 0],
             "rotation_deg": [180, 0, 0],
             "material": "solar_cell",
             "back_material": "array_back",
@@ -242,8 +242,8 @@
             },
             "type": "plane",
             "group": "array",
-            "size": [3.2333, 30.0],
-            "position": [3.3833, -20.0, 0],
+            "size": [3.2333, 32.5],
+            "position": [3.3833, -21.25, 0],
             "rotation_deg": [180, 0, 0],
             "material": "solar_cell",
             "back_material": "array_back"
@@ -258,8 +258,8 @@
             },
             "type": "plane",
             "group": "bus",
-            "size": [4.99, 9.65],
-            "position": [2.505, 0, 5.175],
+            "size": [4.99, 14.65],
+            "position": [2.505, 0, 7.675],
             "rotation_deg": [-90, 0, 0],
             "material": "radiator_white"
         },
@@ -273,8 +273,8 @@
             },
             "type": "plane",
             "group": "bus",
-            "size": [4.99, 9.65],
-            "position": [-2.505, 0, 5.175],
+            "size": [4.99, 14.65],
+            "position": [-2.505, 0, 7.675],
             "rotation_deg": [-90, 0, 0],
             "material": "radiator_white",
             "fold": {
@@ -294,8 +294,8 @@
             },
             "type": "plane",
             "group": "bus",
-            "size": [4.99, 9.65],
-            "position": [2.505, 0, -5.175],
+            "size": [4.99, 14.65],
+            "position": [2.505, 0, -7.675],
             "rotation_deg": [-90, 0, 0],
             "material": "radiator_white"
         },
@@ -309,8 +309,8 @@
             },
             "type": "plane",
             "group": "bus",
-            "size": [4.99, 9.65],
-            "position": [-2.505, 0, -5.175],
+            "size": [4.99, 14.65],
+            "position": [-2.505, 0, -7.675],
             "rotation_deg": [-90, 0, 0],
             "material": "radiator_white",
             "fold": {
@@ -399,7 +399,7 @@
             "type": "box",
             "group": "array",
             "size": [4.99, 0.15, 0.2],
-            "position": [2.505, 35.075, 0.05],
+            "position": [2.505, 37.575, 0.05],
             "material": "spar_metal",
             "render_only": true
         },
@@ -414,7 +414,7 @@
             "type": "box",
             "group": "array",
             "size": [4.99, 0.15, 0.2],
-            "position": [-2.505, 35.075, 0.05],
+            "position": [-2.505, 37.575, 0.05],
             "material": "spar_metal",
             "render_only": true,
             "fold": {
@@ -434,8 +434,8 @@
             },
             "type": "box",
             "group": "array",
-            "size": [0.35, 30.0, 0.3],
-            "position": [0, 20.0, 0.2],
+            "size": [0.35, 32.5, 0.3],
+            "position": [0, 21.25, 0.2],
             "material": "truss_frame",
             "render_only": true
         },
@@ -518,7 +518,7 @@
             "type": "box",
             "group": "array",
             "size": [4.99, 0.15, 0.2],
-            "position": [2.505, -35.075, 0.05],
+            "position": [2.505, -37.575, 0.05],
             "material": "spar_metal",
             "render_only": true
         },
@@ -533,7 +533,7 @@
             "type": "box",
             "group": "array",
             "size": [4.99, 0.15, 0.2],
-            "position": [-2.505, -35.075, 0.05],
+            "position": [-2.505, -37.575, 0.05],
             "material": "spar_metal",
             "render_only": true,
             "fold": {
@@ -553,8 +553,8 @@
             },
             "type": "box",
             "group": "array",
-            "size": [0.35, 30.0, 0.3],
-            "position": [0, -20.0, 0.2],
+            "size": [0.35, 32.5, 0.3],
+            "position": [0, -21.25, 0.2],
             "material": "truss_frame",
             "render_only": true
         },
@@ -800,12 +800,12 @@
             "subject": "attitude",
             "status": "sourced",
             "value": "Nadir-pointing (+Z nadir), the bus's long axis (+X) as close to the Sun as it can be; the wings track the Sun about the span axis (+Y, perpendicular to the Sun-nadir plane, so they face it exactly), then tilt off it by the flare-mitigation slider",
-            "source": "Starmind AI1 as specified by the project owner (2026-09-24, from the AI1 spec sheet image): 'two large sun pointing panels with a wingspan of 70m', 'edge on radiators on the top and bottom of the bus with a deployed height of 20m'; the bus 'flatter, proportions similar to a door ... as wide as the solar panels', 'the radiators need to be the same length as that body', panels and radiators extending 'horizontally (panels) and vertically (radiators)' with 'widths contained within the length of the bus', 'flat, so it can pancake on top of other datacenters' (PEZ-style stacking), and 'the larger gap between the panels and the satellite body ... with large trusses'. Second round (same day): 'One truss, per half, extending to the solar panel central pivot'; 'the radiators are pointed up and down (relative to the Earth) ... This will leave the smallest face (by area) facing the sun directly on the chassis. With the panels freed to that center pivot single truss, they can maintain alignment'. AI1 spec sheet: 150 kW solar array at 250 W/m2, 110 m2 deployable liquid radiator, 150 kW peak compute. The tilt joint is the v1.1 legacy type's (SunTrackingTilted), kept for the slider."
+            "source": "Starmind AI1 as specified by the project owner (2026-09-24, from the AI1 spec sheet image): 'two large sun pointing panels with a wingspan of 70m', 'edge on radiators on the top and bottom of the bus with a deployed height of 20m'; the bus 'flatter, proportions similar to a door ... as wide as the solar panels', 'the radiators need to be the same length as that body', panels and radiators extending 'horizontally (panels) and vertically (radiators)' with 'widths contained within the length of the bus', 'flat, so it can pancake on top of other datacenters' (PEZ-style stacking), and 'the larger gap between the panels and the satellite body ... with large trusses'. Second round (same day): 'One truss, per half, extending to the solar panel central pivot'; 'the radiators are pointed up and down (relative to the Earth) ... This will leave the smallest face (by area) facing the sun directly on the chassis. With the panels freed to that center pivot single truss, they can maintain alignment'. AI1 spec sheet: 150 kW solar array at 250 W/m2, 110 m2 deployable liquid radiator, 150 kW peak compute. REVISED 2026-11-30 to SpaceX's later AI1 figures (spacex.com/spacexai/starmind as summarized by en.wikipedia.org/wiki/Starmind_(satellite) and orbitalradar.com/starmind-tracker): 75 m wingspan, 30 m deployed height, 210 kW solar array, 160 m2 liquid radiator, 250 kW peak / 175 kW average compute; the July 2026 sheet's 70 m / 20 m / 150 kW / 110 m2 is superseded. The tilt joint is the v1.1 legacy type's (SunTrackingTilted), kept for the slider."
         },
         {
             "status": "derived",
             "value": "flat 10 x 3 x 0.6 m aluminium bus (a 4 t node); built as two 5 x 3 x 0.6 m halves hinged across the middle (they fold for launch)",
-            "source": "Starmind AI1 as specified by the project owner (2026-09-24, from the AI1 spec sheet image): 'two large sun pointing panels with a wingspan of 70m', 'edge on radiators on the top and bottom of the bus with a deployed height of 20m'; the bus 'flatter, proportions similar to a door ... as wide as the solar panels', 'the radiators need to be the same length as that body', panels and radiators extending 'horizontally (panels) and vertically (radiators)' with 'widths contained within the length of the bus', 'flat, so it can pancake on top of other datacenters' (PEZ-style stacking), and 'the larger gap between the panels and the satellite body ... with large trusses'. Second round (same day): 'One truss, per half, extending to the solar panel central pivot'; 'the radiators are pointed up and down (relative to the Earth) ... This will leave the smallest face (by area) facing the sun directly on the chassis. With the panels freed to that center pivot single truss, they can maintain alignment'. AI1 spec sheet: 150 kW solar array at 250 W/m2, 110 m2 deployable liquid radiator, 150 kW peak compute. Length DERIVED = the array chord (below); width and thickness estimates (+-50%). SatNews 2026-09-19 (FCC debris analysis): 'up to 4,000 kilograms' per node.",
+            "source": "Starmind AI1 as specified by the project owner (2026-09-24, from the AI1 spec sheet image): 'two large sun pointing panels with a wingspan of 70m', 'edge on radiators on the top and bottom of the bus with a deployed height of 20m'; the bus 'flatter, proportions similar to a door ... as wide as the solar panels', 'the radiators need to be the same length as that body', panels and radiators extending 'horizontally (panels) and vertically (radiators)' with 'widths contained within the length of the bus', 'flat, so it can pancake on top of other datacenters' (PEZ-style stacking), and 'the larger gap between the panels and the satellite body ... with large trusses'. Second round (same day): 'One truss, per half, extending to the solar panel central pivot'; 'the radiators are pointed up and down (relative to the Earth) ... This will leave the smallest face (by area) facing the sun directly on the chassis. With the panels freed to that center pivot single truss, they can maintain alignment'. AI1 spec sheet: 150 kW solar array at 250 W/m2, 110 m2 deployable liquid radiator, 150 kW peak compute. REVISED 2026-11-30 to SpaceX's later AI1 figures (spacex.com/spacexai/starmind as summarized by en.wikipedia.org/wiki/Starmind_(satellite) and orbitalradar.com/starmind-tracker): 75 m wingspan, 30 m deployed height, 210 kW solar array, 160 m2 liquid radiator, 250 kW peak / 175 kW average compute; the July 2026 sheet's 70 m / 20 m / 150 kW / 110 m2 is superseded. Length DERIVED = the array chord (below); width and thickness estimates (+-50%). SatNews 2026-09-19 (FCC debris analysis): 'up to 4,000 kilograms' per node.",
             "subjects": [
                 "bus", "bus_posx",
                 "bus_negx"
@@ -815,13 +815,13 @@
             "subject": "array_track",
             "status": "sourced",
             "value": "both wings on one gimbal about the span axis, tracking the Sun",
-            "source": "Starmind AI1 as specified by the project owner (2026-09-24, from the AI1 spec sheet image): 'two large sun pointing panels with a wingspan of 70m', 'edge on radiators on the top and bottom of the bus with a deployed height of 20m'; the bus 'flatter, proportions similar to a door ... as wide as the solar panels', 'the radiators need to be the same length as that body', panels and radiators extending 'horizontally (panels) and vertically (radiators)' with 'widths contained within the length of the bus', 'flat, so it can pancake on top of other datacenters' (PEZ-style stacking), and 'the larger gap between the panels and the satellite body ... with large trusses'. Second round (same day): 'One truss, per half, extending to the solar panel central pivot'; 'the radiators are pointed up and down (relative to the Earth) ... This will leave the smallest face (by area) facing the sun directly on the chassis. With the panels freed to that center pivot single truss, they can maintain alignment'. AI1 spec sheet: 150 kW solar array at 250 W/m2, 110 m2 deployable liquid radiator, 150 kW peak compute."
+            "source": "Starmind AI1 as specified by the project owner (2026-09-24, from the AI1 spec sheet image): 'two large sun pointing panels with a wingspan of 70m', 'edge on radiators on the top and bottom of the bus with a deployed height of 20m'; the bus 'flatter, proportions similar to a door ... as wide as the solar panels', 'the radiators need to be the same length as that body', panels and radiators extending 'horizontally (panels) and vertically (radiators)' with 'widths contained within the length of the bus', 'flat, so it can pancake on top of other datacenters' (PEZ-style stacking), and 'the larger gap between the panels and the satellite body ... with large trusses'. Second round (same day): 'One truss, per half, extending to the solar panel central pivot'; 'the radiators are pointed up and down (relative to the Earth) ... This will leave the smallest face (by area) facing the sun directly on the chassis. With the panels freed to that center pivot single truss, they can maintain alignment'. AI1 spec sheet: 150 kW solar array at 250 W/m2, 110 m2 deployable liquid radiator, 150 kW peak compute. REVISED 2026-11-30 to SpaceX's later AI1 figures (spacex.com/spacexai/starmind as summarized by en.wikipedia.org/wiki/Starmind_(satellite) and orbitalradar.com/starmind-tracker): 75 m wingspan, 30 m deployed height, 210 kW solar array, 160 m2 liquid radiator, 250 kW peak / 175 kW average compute; the July 2026 sheet's 70 m / 20 m / 150 kW / 110 m2 is superseded."
         },
         {
             "subject": "array",
             "status": "sourced",
             "value": "the wings tilted off the Sun, toward zenith, about the span by the flare-mitigation slider",
-            "source": "Starmind AI1 as specified by the project owner (2026-09-24, from the AI1 spec sheet image): 'two large sun pointing panels with a wingspan of 70m', 'edge on radiators on the top and bottom of the bus with a deployed height of 20m'; the bus 'flatter, proportions similar to a door ... as wide as the solar panels', 'the radiators need to be the same length as that body', panels and radiators extending 'horizontally (panels) and vertically (radiators)' with 'widths contained within the length of the bus', 'flat, so it can pancake on top of other datacenters' (PEZ-style stacking), and 'the larger gap between the panels and the satellite body ... with large trusses'. Second round (same day): 'One truss, per half, extending to the solar panel central pivot'; 'the radiators are pointed up and down (relative to the Earth) ... This will leave the smallest face (by area) facing the sun directly on the chassis. With the panels freed to that center pivot single truss, they can maintain alignment'. AI1 spec sheet: 150 kW solar array at 250 W/m2, 110 m2 deployable liquid radiator, 150 kW peak compute."
+            "source": "Starmind AI1 as specified by the project owner (2026-09-24, from the AI1 spec sheet image): 'two large sun pointing panels with a wingspan of 70m', 'edge on radiators on the top and bottom of the bus with a deployed height of 20m'; the bus 'flatter, proportions similar to a door ... as wide as the solar panels', 'the radiators need to be the same length as that body', panels and radiators extending 'horizontally (panels) and vertically (radiators)' with 'widths contained within the length of the bus', 'flat, so it can pancake on top of other datacenters' (PEZ-style stacking), and 'the larger gap between the panels and the satellite body ... with large trusses'. Second round (same day): 'One truss, per half, extending to the solar panel central pivot'; 'the radiators are pointed up and down (relative to the Earth) ... This will leave the smallest face (by area) facing the sun directly on the chassis. With the panels freed to that center pivot single truss, they can maintain alignment'. AI1 spec sheet: 150 kW solar array at 250 W/m2, 110 m2 deployable liquid radiator, 150 kW peak compute. REVISED 2026-11-30 to SpaceX's later AI1 figures (spacex.com/spacexai/starmind as summarized by en.wikipedia.org/wiki/Starmind_(satellite) and orbitalradar.com/starmind-tracker): 75 m wingspan, 30 m deployed height, 210 kW solar array, 160 m2 liquid radiator, 250 kW peak / 175 kW average compute; the July 2026 sheet's 70 m / 20 m / 150 kW / 110 m2 is superseded."
         },
         {
             "subjects": [
@@ -835,8 +835,8 @@
                 "wing_neg_2"
             ],
             "status": "derived",
-            "value": "per wing three 3.23 x 30 m strips (10 m chord), 5 to 35 m from the axis: 70 m tip to tip, 582 m2",
-            "source": "Starmind AI1 as specified by the project owner (2026-09-24, from the AI1 spec sheet image): 'two large sun pointing panels with a wingspan of 70m', 'edge on radiators on the top and bottom of the bus with a deployed height of 20m'; the bus 'flatter, proportions similar to a door ... as wide as the solar panels', 'the radiators need to be the same length as that body', panels and radiators extending 'horizontally (panels) and vertically (radiators)' with 'widths contained within the length of the bus', 'flat, so it can pancake on top of other datacenters' (PEZ-style stacking), and 'the larger gap between the panels and the satellite body ... with large trusses'. Second round (same day): 'One truss, per half, extending to the solar panel central pivot'; 'the radiators are pointed up and down (relative to the Earth) ... This will leave the smallest face (by area) facing the sun directly on the chassis. With the panels freed to that center pivot single truss, they can maintain alignment'. AI1 spec sheet: 150 kW solar array at 250 W/m2, 110 m2 deployable liquid radiator, 150 kW peak compute. Span sourced; area DERIVED from 150 kW at 250 W/m2 (600 m2), chord = 600 m2 / 60 m of wing, split in three strips as the spec-sheet image shows; the 3.5 m root gap bridged by one truss per wing, as the owner specified."
+            "value": "per wing three 3.23 x 32.5 m strips (9.7 m chord), 5 to 37.5 m from the axis: 75 m tip to tip, 631 m2",
+            "source": "Starmind AI1 as specified by the project owner (2026-09-24, from the AI1 spec sheet image): 'two large sun pointing panels with a wingspan of 70m', 'edge on radiators on the top and bottom of the bus with a deployed height of 20m'; the bus 'flatter, proportions similar to a door ... as wide as the solar panels', 'the radiators need to be the same length as that body', panels and radiators extending 'horizontally (panels) and vertically (radiators)' with 'widths contained within the length of the bus', 'flat, so it can pancake on top of other datacenters' (PEZ-style stacking), and 'the larger gap between the panels and the satellite body ... with large trusses'. Second round (same day): 'One truss, per half, extending to the solar panel central pivot'; 'the radiators are pointed up and down (relative to the Earth) ... This will leave the smallest face (by area) facing the sun directly on the chassis. With the panels freed to that center pivot single truss, they can maintain alignment'. AI1 spec sheet: 150 kW solar array at 250 W/m2, 110 m2 deployable liquid radiator, 150 kW peak compute. REVISED 2026-11-30 to SpaceX's later AI1 figures (spacex.com/spacexai/starmind as summarized by en.wikipedia.org/wiki/Starmind_(satellite) and orbitalradar.com/starmind-tracker): 75 m wingspan, 30 m deployed height, 210 kW solar array, 160 m2 liquid radiator, 250 kW peak / 175 kW average compute; the July 2026 sheet's 70 m / 20 m / 150 kW / 110 m2 is superseded. Span sourced (75 m); the chord kept at the bus's length (the owner's 'widths contained within the length of the bus'), so the area is DERIVED from the span: 631 m2, i.e. 333 W/m2 for 210 kW (24.5% of 1361 W/m2 - plausible for space cells; the old 250 W/m2 would need 840 m2, a 13 m chord wider than the bus). Split in three strips as the spec-sheet image shows; the 3.5 m root gap bridged by one truss per wing, as the owner specified."
         },
         {
             "subjects": [
@@ -846,8 +846,8 @@
                 "radiator_zenith_negx"
             ],
             "status": "derived",
-            "value": "two 10 x 9.65 m white radiators on the bus's nadir and zenith faces, edge-on to the Sun, 20 m top to bottom",
-            "source": "Starmind AI1 as specified by the project owner (2026-09-24, from the AI1 spec sheet image): 'two large sun pointing panels with a wingspan of 70m', 'edge on radiators on the top and bottom of the bus with a deployed height of 20m'; the bus 'flatter, proportions similar to a door ... as wide as the solar panels', 'the radiators need to be the same length as that body', panels and radiators extending 'horizontally (panels) and vertically (radiators)' with 'widths contained within the length of the bus', 'flat, so it can pancake on top of other datacenters' (PEZ-style stacking), and 'the larger gap between the panels and the satellite body ... with large trusses'. Second round (same day): 'One truss, per half, extending to the solar panel central pivot'; 'the radiators are pointed up and down (relative to the Earth) ... This will leave the smallest face (by area) facing the sun directly on the chassis. With the panels freed to that center pivot single truss, they can maintain alignment'. AI1 spec sheet: 150 kW solar array at 250 W/m2, 110 m2 deployable liquid radiator, 150 kW peak compute. Height sourced (20 m); length = the bus's, as the project owner specified. That is 193 m2 per face, more than the spec sheet's 110 m2 (a 2.75 m wide strip would match it): the owner's layout is used."
+            "value": "two 10 x 14.65 m white radiators on the bus's nadir and zenith faces, edge-on to the Sun, 30 m top to bottom",
+            "source": "Starmind AI1 as specified by the project owner (2026-09-24, from the AI1 spec sheet image): 'two large sun pointing panels with a wingspan of 70m', 'edge on radiators on the top and bottom of the bus with a deployed height of 20m'; the bus 'flatter, proportions similar to a door ... as wide as the solar panels', 'the radiators need to be the same length as that body', panels and radiators extending 'horizontally (panels) and vertically (radiators)' with 'widths contained within the length of the bus', 'flat, so it can pancake on top of other datacenters' (PEZ-style stacking), and 'the larger gap between the panels and the satellite body ... with large trusses'. Second round (same day): 'One truss, per half, extending to the solar panel central pivot'; 'the radiators are pointed up and down (relative to the Earth) ... This will leave the smallest face (by area) facing the sun directly on the chassis. With the panels freed to that center pivot single truss, they can maintain alignment'. AI1 spec sheet: 150 kW solar array at 250 W/m2, 110 m2 deployable liquid radiator, 150 kW peak compute. REVISED 2026-11-30 to SpaceX's later AI1 figures (spacex.com/spacexai/starmind as summarized by en.wikipedia.org/wiki/Starmind_(satellite) and orbitalradar.com/starmind-tracker): 75 m wingspan, 30 m deployed height, 210 kW solar array, 160 m2 liquid radiator, 250 kW peak / 175 kW average compute; the July 2026 sheet's 70 m / 20 m / 150 kW / 110 m2 is superseded. Height sourced (30 m, revised from 20 m); length = the bus's, as the project owner specified. That is 293 m2 per face, more than SpaceX's 160 m2 (110 m2 before the revision; 5.5 m wide radiators would match it): the owner's layout is used."
         },
         {
             "subject": "bus_metal",
@@ -882,7 +882,7 @@
                 "deployment"
             ],
             "status": "estimate",
-            "value": "STOWED (2026-10-20, issue 20261019_223922): a 10 x 3 m bus cannot lie across a Starship's ~8 m payload bay (the bus alone needs a 10.4 m circle), so it folds in half about its middle (y axis, the hinge 0.51 m above it on the nadir side): stowed it is 5.25 x 5 x 2.0 m (wing packs 1 m wide at the bus edges, each radiator a 12-cm pack on its face), a 7.2 m circle. Eight stack along the ship's axis in its ~17 m bay (2.1 m pitch). After release: 10 min (+-15%), then the bus unfolds over the first 2.2 min, the radiators over the next 2.5, the wings over the last 6",
+            "value": "STOWED (2026-10-20, issue 20261019_223922): a 10 x 3 m bus cannot lie across a Starship's ~8 m payload bay (the bus alone needs a 10.4 m circle), so it folds in half about its middle (y axis, the hinge 0.51 m above it on the nadir side): stowed it is 6.2 x 5.2 x 2.1 m (tools/make_rocket_models.py, 2026-11-30; wing packs 1 m wide at the bus edges, each radiator an 18-cm pack on its face). Eight stack along the ship's axis in its ~17 m bay (2.16 m pitch). After release: 10 min (+-15%), then the bus unfolds over the first 2.2 min, the radiators over the next 2.5, the wings over the last 6",
             "source": "Fit: SpaceX Starship payload user's guide (2020): 8 m usable diameter, 17.24 m cylindrical payload height (22 m with the nose); the fold scheme is an estimate, nothing about Starmind's stowage is published."
         }
     ]

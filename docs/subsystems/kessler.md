@@ -166,7 +166,7 @@ other agents). After the change the fingerprint above is also what Potato shows 
     The panel reads "<name> - on a collision course, impact in x s (v km/s closing)"; it lapses 2 s after the impact.
     `collisions_near` -> `standin_screen_px` is where to `select at`.
   - **Masses:** the pair's masses are the world's (`kesslerTypeMassKg`: the type's, else `defaultMassKg`; a Starmind is
-    2500 kg — the first cut read 500 for types without a mass), and the flash's fireball rides the mass-weighted
+    3000 kg since 2026-11-30, the filing's; 2500 before — the first cut read 500 for types without a mass), and the flash's fireball rides the mass-weighted
     centre of mass along the relative velocity turned into the frame at te (it used the sample time's ECI vector, up to
     6 h of orbit off).
   - **The sound:** one hit per collision on the `impact` layer (sound.md "Collision sounds").

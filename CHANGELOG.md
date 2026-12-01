@@ -11,6 +11,16 @@
 
 ### Fixes
 
+- **Starmind clusters stay evenly spaced.** Each Starmind cluster sits a little above or below its shell, and that
+  offset used to change its orbital period too. Over the years before 2036 the clusters drifted out of their slots,
+  so a plane's clusters bunched up at random, some within a few hundred metres of each other. Clusters now keep
+  their shell's period, as station-kept satellites do, and the even spacing holds at every date. The random scatter
+  in their positions along the orbit is also smaller, at 5% of the gap instead of 25%.
+- **Sun-synchronous orbits follow the mean Sun.** Their local time used to be off by up to 16 minutes, depending on
+  the date you started the sim. They now keep a fixed mean local time, as real sun-synchronous orbits do.
+- **Starmind AI1 updated to SpaceX's revised figures.** The wingspan is now 75 m instead of 70 m, the radiators are
+  30 m tall instead of 20 m, and the mass is 3 t instead of 2.5 t. Eight still fit in a Starship.
+
 - **Satellites in twilight now look like stars of the same brightness.** A Starmind formation of combined magnitude
   3.9 drew much brighter than the magnitude-3.7 star Fulu beside it after sunset. Satellites now fade against the
   twilight, moonlit and city sky exactly as the stars do: the twilight dimming and the naked-eye limit in each
@@ -21,6 +31,25 @@
 - **Reflect beams no longer show bands.** The light shafts of the Reflect beams were crossed by soft bands at
   fixed distances from the eye that slid along as you moved, most visible looking down on a beam from high up.
   The shafts now build up smoothly toward the ground. No change in frame time.
+
+### New
+
+- **Starmind brightness mitigation (speculative).** Settings > Constellations > Orbital data centers has a new
+  switch. SpaceX has announced no brightness mitigation for Starmind, so this applies Starlink's published measures:
+  a black bus with mirror film underneath and dark array backs. The 30-degree shells also keep their arrays within
+  22 degrees of flat, as Starlink does. The sun-synchronous satellites keep their arrays facing the Sun, because
+  holding them flat in a dawn-dusk orbit would cost most of their power.
+
+  Predicted brightness in twilight and at night, satellites at least 20 degrees up:
+
+  | | As published | Mitigated |
+  |---|---|---|
+  | 30-degree shells (median) | magnitude 3.3 | magnitude 8.0, about as faint as a mitigated Starlink |
+  | Sun-synchronous, 565 km (median) | magnitude 3.4 | magnitude 8.0 |
+
+  The sun-synchronous satellites are still bright in about a quarter of sightings, at magnitude 1.5 to 3.5. Those
+  are the times their huge Sun-facing arrays face the observer. Only turning the arrays away from the Sun for much
+  of the orbit would prevent it.
 
 ## v1.2.0 — 2026-11-26
 

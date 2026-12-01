@@ -138,6 +138,11 @@ bool loadBenchmark(const std::string &path, Benchmark &out, std::string &err)
         {
             b.shellAltKm = numOr(s["shell"], "alt_km", 0.0);
             b.shellInclDeg = numOr(s["shell"], "incl_deg", 0.0);
+            if (s["shell"].contains("ltan_h") && s["shell"]["ltan_h"].is_array())
+                for (const auto &v : s["shell"]["ltan_h"])
+                    if (v.is_number())
+                        b.shellLtanH.push_back(v.get<double>());
+            b.shellLtanSpreadDeg = numOr(s["shell"], "ltan_spread_deg", 0.0);
         }
         if (s.contains("period"))
         {

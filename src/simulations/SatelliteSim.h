@@ -345,6 +345,10 @@ struct ConstellationConfig
     // golden-ratio sequence over the entry's SSO planes (no clumps); random: uniform. 0 = tight nodes.
     float raanSpreadRad = 0.0f;
     bool raanSpreadRandom = false;
+    // Brightness-mitigated variant ("type_mitigated" in constellations.json, 2026-11-30): the type the entry flies
+    // while photometry.brightness_mitigation is on (applyConstMitigation); typeIdxBase = its "type". -1 = none.
+    int typeIdxBase = -1;
+    int typeIdxMitigated = -1;
     // List (2026-10-20): the members, one satellite each, in roster order (orbitStart + k = member k).
     std::vector<ConstMember> members;
     // Settings > Constellations groups the roster by this ("category" in constellations.json; empty =
@@ -2342,6 +2346,11 @@ struct SatOrbit
                            // Target = kEarthRadius × (cos(angle)×t1 + sin(angle)×t2).
     int32_t poolSlot = -1; // >= 0: a Kessler pool record (kPool[poolSlot]); its orbit lives there
     int32_t launchSlot = -1; // >= 0: a launch record (a train raising, a retiree deorbiting; SatelliteSimLaunches.cpp)
+    // The altitude whose period the satellite flies (>= 0; else altM's). A Shells cluster scattered in altitude
+    // (cluster_alt_jitter_km) keeps its SHELL's period, as a station-kept slot does: with its own, a 250 m offset
+    // drifts 2.4 km along the orbit per revolution, and phases counted from J2000 had turned the shipped even
+    // spacing into random gaps by the sim's dates (one 565 km plane in 2036: 0.04 to 488 km, 26 under 5 km).
+    float periodAltM = -1.0f;
 };
 
 // (2026-10-29, workstream A) satOrbits: the roster and the launch block in a vector; the Kessler pool's entries (one per
@@ -8100,6 +8109,13 @@ private:
     // computeNormal()), read back for the selection-panel "Power output" line in
     // formatSelectedSatInfo(). 0° = no mitigation, bit-identical to plain SunTracking.
     float flareMitigationTiltDeg = 0.0f;
+    // Brightness-mitigated constellation variants (photometry.brightness_mitigation, 2026-11-30; Settings >
+    // Constellations, a row under each group that has one): every entry with a "type_mitigated" flies that type
+    // instead (ConstellationConfig::typeIdxMitigated; Starmind's coated satellites with their per-orbit attitude).
+    // Applied at the top of recordCompute (applyConstMitigation: a roster rebuild when it changes). Off = the filed
+    // design as published, which states no mitigation.
+    bool constMitigation = false;
+    bool constMitigationApplied = false;
     // ── Dark-sky exposure gate (Milky Way / zodiacal / aurora) ────────────────
     // The city half of the sky background is the skyglow model since 2026-10-28 (skyglowGain, updateLightPollutionDome,
     // shaders/include/darksky.glsl): mwPollutionThresholdLo/Hi and darkSkyCityMag (a log ramp of the night map from
@@ -10210,7 +10226,10 @@ private:
     void createOrbitPipeline(VulkanContext &ctx);
     void uploadSatOrbits(VulkanContext &ctx);
     bool orbitsBuiltOnce = false; // buildOrbits() has run: later constellations seed from their name
-    glm::vec3 orbitAnchorSunDirECI{1.0f, 0.0f, 0.0f}; // sunDirECI at the first build (terminator planes)
+    // The dusk node (LTAN 18:00) of the MEAN Sun at the first build: terminator planes start from it (buildOrbits).
+    // A sun-synchronous plane follows the mean Sun; anchored on the true one, its local time was off by that start
+    // date's equation of time (up to 16 min, 4 deg of node) for the whole session.
+    float orbitAnchorDuskRaan = 0.0f;
     // Runtime roster changes (2026-10-15): every constellation loaded at startup, in load order, with its
     // random stream recorded — what rosterAdd() can put back.
     std::vector<ConstellationConfig> constellationDefs;
@@ -10225,6 +10244,7 @@ private:
     VkDescriptorPool rosterSetPool = VK_NULL_HANDLE;   // the pool the current swapped sets came from
     std::vector<std::pair<VkDescriptorPool, uint64_t>> rosterSetPoolsOld;   // (pool, retire frame)
     void rebuildRoster(VulkanContext &ctx);             // after `constellations` changed (drops index-keyed state)
+    void applyConstMitigation(VulkanContext &ctx);      // constMitigation -> the entries' types (a rebuild on change)
     bool rosterRemove(VulkanContext &ctx, const std::string &name);
     bool rosterAdd(VulkanContext &ctx, const std::string &name, std::string *why = nullptr);
     void createSatRebake(VulkanContext &ctx);                 // sat_rebake.comp pipeline + set (after createSatBuffers)

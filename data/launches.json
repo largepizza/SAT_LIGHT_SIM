@@ -234,7 +234,7 @@
     {"name": "Starmind", "match": ["SpaceX Starmind"], "vehicles": ["starship"],
      "deployment": {"start": "2028-03-01", "complete": "2036-09-01", "present_2026": 0, "shell_stagger": 1.5},
      "life_years": 6, "payload": 8, "park_km": 350, "raise_days": [25, 45], "deorbit_days": [20, 50], "batch_gap_days": 1.5,
-     "stack": {"layout": "pez", "pitch_m": 2.13, "member_center": [2.565, 0.0, 0.485]}},
+     "stack": {"layout": "pez", "pitch_m": 2.163, "member_center": [2.565, 0.0, 0.502]}},
     {"name": "Amazon Leo", "match": ["Amazon Leo"], "vehicles": ["new_glenn", "vulcan", "ariane6", "falcon9"],
      "deployment": {"start": "2025-04-28", "complete": "2029-07-30", "present_2026": 200},
      "sat_mass_kg": 600, "life_years": 5, "payload": 45, "park_km": 450, "raise_days": [20, 40], "deorbit_days": [30, 90], "batch_gap_days": 3},

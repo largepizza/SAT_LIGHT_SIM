@@ -227,7 +227,11 @@ also now owns the attitude types (`AttTarget`/`AttLaw`/`JointMode`/`AttitudeGrou
   files, every sample, and the comparison rows (mean/median pass within 0.3 mag; sd, phase slope,
   and the **phase-matched mean** — samples reweighted to the observed phase histogram, since the
   observers' geometry selection is unpublished — are informational). Plots:
-  `tools/benchmarks/plot_benchrun.py <report.json>`. Differential files run both references.
+  `tools/benchmarks/plot_benchrun.py <report.json>`. Differential files run both references. A sun-synchronous
+  shell (2026-11-30): `sampling.shell.ltan_h` [6, 18] puts each drawn satellite's node at the Sun's right ascension
+  + (LTAN - 12) h (+- `ltan_spread_deg`), the LTAN picked from the node draw itself (no extra random number: other
+  benchmarks' samples are unchanged). Uniform nodes over a 97-100 deg shell are NOT the dawn-dusk geometry (Starmind's
+  old m1000 3.60 was that). Prediction runs (no observations): `tools/benchmarks/starmind_predict.py`.
 - **Provenance** (`sources` block in a model file, milestone M4): entries `{subject | subjects[],
   status: sourced|derived|estimate|calibrated, value, source}` — `SatModel::sources`, checked by
   `unexplainedModelParts()`. Every group, component and model-local material must be covered;
@@ -846,10 +850,18 @@ also now owns the attitude types (`AttTarget`/`AttLaw`/`JointMode`/`AttitudeGrou
   body-mounted solar band), `spacex_ai_sat.json` (Starmind AI1, rebuilt twice 2026-09-24 to the project
   owner's reading of the AI1 spec sheet: nadir-pointing, a flat 10 x 3 x 0.6 m "door" bus that stacks
   PEZ-style with its 3 x 0.6 m end toward the Sun, two 10 m-long white radiators standing up and hanging
-  down from its flat faces (20 m top to bottom, edge-on to the Sun), and two 70 m-span wings of three
-  strips, each on ONE truss to a gimbal at its root, tracking the Sun about the span axis (then the
+  down from its flat faces (30 m top to bottom since 2026-11-30, edge-on to the Sun), and two 75 m-span wings of
+  three strips (631 m2: 333 W/m2 for SpaceX's revised 210 kW; 70 m / 20 m / 582 m2 until 2026-11-30, the July 2026
+  sheet), each on ONE truss to a gimbal at its root, tracking the Sun about the span axis (then the
   flare-mitigation tilt, toward zenith, about +Y); 10 lobes, flown by a million; trusses, gimbals,
-  spars and terminals are render-only), `reflect_orbital.json` (Reflect Orbital's published quad sail since 2026-11-04 — see "Reflect Orbital quad sail" below;
+  spars and terminals are render-only; 3000 kg, the filing's, in Kessler since 2026-11-30, was 2500). Its two
+  **brightness-mitigated variants** (`spacex_ai_sat_mitigated_sso.json`, `_30.json`, GENERATED from it by
+  `tools/make_starmind_mitigated.py` — rerun after editing the base; `--check`) are what
+  `photometry.brightness_mitigation` flies (constellations.json `type_mitigated`; SatelliteSim::applyConstMitigation
+  rebuilds the roster on a change): the bus black, the gen-2 dielectric film over its nadir face, a dark array
+  backsheet (11 lobes); the 30 deg variant's arrays track within 22 deg of flat (V2 Mini's conops), the SSO
+  variant's keep facing the Sun (in a dawn-dusk orbit the cell face's specular goes back sunward, never into a
+  night sky, and flat arrays would lose most of the power). Speculative: SpaceX has stated no mitigation), `reflect_orbital.json` (Reflect Orbital's published quad sail since 2026-11-04 — see "Reflect Orbital quad sail" below;
   until then a 55 m square membrane mirror; on `sun_reflect_ground_site`; its beams take
   the mirror's area and F0 from the lobes along the site-aimed axis — `bakeModelType` writes them into
   the legacy `crossSectionM2`/`mirrorFrac` the beam code reads, which a model type had left at 10 m²

@@ -62,14 +62,28 @@ lists its sections and topics with line numbers. New notes go next to the sectio
   rev. 2): SSO 565-585 km (10 shells), 707-744 (22), 967-1002 (22), 2 planes each; 30 deg at 550-568 km
   (10 shells, 26-32 deg), 686-718 (25), 946-978 (25), 30 planes x 333. The rows are per-group MAXIMA summing to
   1,198,120 against a 1,000,000 cap, so `per_plane` is scaled by 1e6 / 1,198,120 and rounded down to whole
-  clusters (988,672 flown). Rings of 8 (the user's reading of SpaceX's visualization; SpaceX's text says "10-ish
-  satellites" per cluster), circular relative orbits of rho = 0.35 km (700 m across: the formations are
-  reportedly under 750 m; neighbours 268 m apart). It was 2 km in the first cut, where each cluster RESOLVED into
+  clusters (988,672 flown). **FCC grant (DA 26-1273, 2026-11-25)**: 1,000,000 granted in part; nothing above 600 km
+  may operate until SpaceX files a final debris plan (only the 550-585 km groups are deployable), milestones 50% by
+  2038 and all by 2040 — the deployment era (launches.json, complete 2036-09) runs ahead of the licence on purpose
+  (the 2036 sky is the full table). The grant lists 97.2 deg for 707-744 km, which is NOT sun-synchronous there
+  (98.2-98.4): the sim keeps `computeSSOInclination` per shell (97.64 deg at 565 km, 99.48 at 1002 km, the grant's
+  97.7 / 99.4). LTAN 06:00 / 18:00 and the +-30 deg node tolerance are from sdross0's transcription (rev. 5,
+  unchanged since rev. 2), not visible in the FCC documents. Rings of 8 (the user's reading of SpaceX's
+  visualization; SpaceX's text says "10-ish satellites" in "tight formation" and has published no spacing, relative
+  orbit or box), circular relative orbits of rho = 0.35 km (700 m across, neighbours 268 m apart). **The 750 m
+  figure has no SpaceX source**: the only published design is Google's Project Suncatcher (81 satellites, 1 km
+  radius, HCW free-fall orbits, neighbours breathing 100-200 m). A ring held rigid in shape and orientation (as
+  many online visualizations draw it) needs continuous thrust; the passive relative orbit turns once an orbit. It was 2 km in the first cut, where each cluster RESOLVED into
   a small ring of points from the ground ("stars drawn as hollow rings"); at 350 m a cluster is about one point
   at a normal FOV. **Per-cluster jitter** (Shells only, `cluster_alt_jitter_km` 0.25, `cluster_phase_jitter`
-  0.25 of the gap between clusters (~80 km), `cluster_raan_jitter_deg` 0.15, `cluster_incl_jitter_deg` 0.03;
-  deterministic hash of (entry, cluster), not rand()) breaks the perfectly even strings of clusters along each
-  plane. Filed RAAN tolerance +-30 deg: modelled
+  0.05 of the gap between clusters (~100 km; 0.25 until 2026-11-30), `cluster_raan_jitter_deg` 0.15,
+  `cluster_incl_jitter_deg` 0.03; deterministic hash of (entry, cluster), not rand()) breaks the perfectly even
+  strings of clusters along each plane. **A scattered cluster keeps its shell's period** (`SatOrbit::periodAltM`,
+  2026-11-30): the altitude scatter moves its radius, not its mean motion, as a station-kept slot does. With its own
+  period a 250 m offset drifts 2.4 km along track per orbit (35 km a day), and the phase is counted from J2000
+  (u = u0 + n t), so by 2036 (~11 laps of drift) the even spacing was random: one 565 km plane's 434 cluster gaps
+  ran 0.04-488 km with 26 under 5 km (designed 52-143). Kessler, launches and the CPU photometry all read the
+  stored meanMot, so they follow. Filed RAAN tolerance +-30 deg: modelled
   per plane via `raan_spread_deg` (10 in the roster; `raan_spread` even = golden-ratio sequence | random). It
   replaced a single 1M-satellite dawn-dusk Disk (575-1925 km, 2000 rings). **Why the spread matters:** with
   tight nodes every shell of a node family shares ONE plane, and shells 1.6-1.8 km apart with 2-km rings
@@ -115,7 +129,7 @@ CPU `updatePositions()` is now **O(1)** — it only updates sun/moon/obsECI/eci2
 
 ### SSO precession model (alignTerminator=true)
 Inclination from J2 formula: `cos(i) = -kSSOPrecRate / (1.5 × n × kJ2 × (Re/a)²)`
-RAAN anchored at **sim-start** using `sunDirECI` (set by `updatePositions()` before `initConstellation()`): `raan_start = atan2(sunDirECI.x, -sunDirECI.y)`. GPU formula: `liveRaan = raan_start + kSSOPrecRate × (simTime − t_start)`. Anchoring at sim-start avoids the ~3° obliquity-driven phase error that accumulates when extrapolating from J2000 to a solstice epoch.
+RAAN anchored at **sim-start** on the **mean Sun** (2026-11-30; `orbitAnchorDuskRaan`, buildOrbits): `raan_start = L(t_start) + 90°`, L = 280.46° + 0.9856474°/day × d, `sunDirEciAt()`'s mean longitude. GPU formula: `liveRaan = raan_start + kSSOPrecRate × (simTime − t_start)`; L advances at the same 0.98565°/day, so the plane holds its mean local time at every date. Until 2026-11-30 the anchor was the TRUE Sun's right ascension (`atan2(sunDirECI.x, -sunDirECI.y)`): the planes' local time was off by the start date's equation of time (up to 16 min, 4° of node) for the whole session — a sun-synchronous orbit follows the mean Sun, and the true Sun wanders about it by the equation of time over the year (which the planes now show). Anchoring at sim-start (not J2000) avoids the ~3° obliquity-driven phase error of extrapolating 36 years with a constant rate. Known, negligible: the J2 term uses the mean radius 6371 km (equatorial 6378.137: +0.02° of inclination) and the rate is 2π / 365.25 d (tropical year 365.2422 d: 0.08° a decade). Solar-gravity inclination drift is not modelled (near zero at LTAN 06:00 / 18:00, Jordan et al. 1993). The 30° Shells keep fixed nodes (real ones regress 5.3-6.5°/day): harmless for evenly spread planes.
 
 ---
 

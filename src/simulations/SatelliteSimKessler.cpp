@@ -86,7 +86,7 @@ double defaultMassKg(const std::string &model, const std::string &name)
               {"guowang", 800},         {"iss", 420000},             {"tiangong", 100000},
               {"haven1", 14000},        {"haven2", 60000},           {"axiom_station", 60000},
               {"orbital_reef", 100000}, {"ross", 50000},             {"bharatiya_station", 52000},
-              {"starlab", 90000},       {"starship_depot", 200000},  {"spacex_ai_sat", 2500},
+              {"starlab", 90000},       {"starship_depot", 200000},  {"spacex_ai_sat", 3000},
               {"reflect_orbital", 500}, {"debris_fragment", 1},      {"hubble", 11110},
               {"starlink_v1_0", 260},   {"starlink_visorsat", 260}};
     for (const auto &m : kM)
@@ -5873,7 +5873,7 @@ bool SatelliteSim::kesslerCollPair(size_t evIdx, const kessler::Event &e, KCollV
     c.vrelL = glm::dvec3(glm::dot(vr, R), glm::dot(vr, Al), glm::dot(vr, Nn));
     c.vrel = glm::length(vr);
     // The world's masses (a pool piece its record's; a roster satellite its type's, defaultMassKg when the type has
-    // none: a Starmind is 2500 kg, which the first cut read as 500).
+    // none: a Starmind is 3000 kg (the filing, 2026-11-30; 2500 before), which the first cut read as 500).
     c.mT = massOfSat(c.tgt);
     c.mP = massOfSat(c.prj);
     c.massKg = std::min(c.mT, c.mP);

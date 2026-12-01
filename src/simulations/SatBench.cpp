@@ -370,6 +370,14 @@ bool runDistributionBenchmark(const Benchmark &b, const SatModel &m, const std::
             ++out.satelliteDraws;
             SatOrbitElems e;
             e.raan = rng.uniform() * 2.0 * kPi;
+            if (!b.shellLtanH.empty()) // sun-synchronous: the plane sits at its local time from the Sun
+            {
+                const size_t li = std::min(b.shellLtanH.size() - 1, (size_t)(e.raan / (2.0 * kPi) * b.shellLtanH.size()));
+                const double sunRa = std::atan2(sun.y, sun.x);
+                e.raan = std::fmod(sunRa + (b.shellLtanH[li] - 12.0) / 24.0 * 2.0 * kPi +
+                                       b.shellLtanSpreadDeg * (kPi / 180.0) * (2.0 * rng.uniform() - 1.0) + 4.0 * kPi,
+                                   2.0 * kPi);
+            }
             e.incl = incl;
             e.rSatM = rSat;
             e.meanMot = n;

@@ -4389,6 +4389,16 @@ void SatelliteSim::buildSettingsConstellationsTab(const UIInput &inp, UIRenderer
                             tx(Txt::TipOffDefaultTheErasSkyHas)))
                 launchEraBenchmarkShells = eraB;
         }
+        {
+            // A group with a brightness-mitigated variant (2026-11-30: Starmind) gets the switch (one setting for all).
+            bool anyVariant = false;
+            for (int ci : groups[g])
+                anyVariant = anyVariant || constellations[ci].typeIdxMitigated >= 0;
+            bool mit = constMitigation;
+            if (anyVariant && uiToggleRow(inp, ui, "ConstMitig", (int)g, tx(Txt::LblBrightnessMitigation), mit,
+                                          tx(Txt::TipBrightnessMitigation)))
+                constMitigation = mit;
+        }
 
         // ── Entries ────────────────────────────────────────────────
         for (int ci : groups[g])
@@ -9687,6 +9697,7 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         trailDecaySeconds = p.value("trail_decay_seconds", trailDecaySeconds);
         trailCompositeGain = p.value("trail_composite_gain", trailCompositeGain);
         flareMitigationTiltDeg = p.value("flare_mitigation_tilt_deg", flareMitigationTiltDeg);
+        constMitigation = p.value("brightness_mitigation", constMitigation); // applied by recordCompute
         satPartOcclusion = p.value("sat_part_occlusion", satPartOcclusion);
         envReflections = p.value("full_renderer_reflections", envReflections);
         sharpReflections = p.value("sharp_mirror_reflections", sharpReflections);
@@ -10784,6 +10795,7 @@ nlohmann::json SatelliteSim::buildSettingsJson()
         {"trail_decay_seconds", trailDecaySeconds},
         {"trail_composite_gain", trailCompositeGain},
         {"flare_mitigation_tilt_deg", flareMitigationTiltDeg},
+        {"brightness_mitigation", constMitigation},
         {"sat_part_occlusion", satPartOcclusion},
         {"full_renderer_reflections", envReflections},
         {"sharp_mirror_reflections", sharpReflections}};
