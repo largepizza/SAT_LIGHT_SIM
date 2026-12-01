@@ -4266,6 +4266,62 @@ void SatelliteSim::buildSettingsConstellationsTab(const UIInput &inp, UIRenderer
     int actSel = -1, actGo = -1; // applied after the layout below
 
     uiSection("ConstSec", 0, tx(Txt::SecConstellations));
+    // The roster sets (2026-11-30): the main roster and each file of constellation_sets/. One is flown at a time; a
+    // click swaps the whole roster at the top of the next frame (applyPendingRosterSet -> rosterSet).
+    if (rosterSets_.size() > 1 && !searchActive())
+    CLAY(CLAY_ID("ConstSets"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)},
+                                           .padding = {4, 4, 4, 2},
+                                           .childGap = 6,
+                                           .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
+                                           .layoutDirection = CLAY_LEFT_TO_RIGHT}})
+    {
+        text(CLAY_ID("ConstSetsLbl"), tx(Txt::LblRosterSet), 40, Pal::textHint, 10);
+        const std::string &shown = pendingRosterSetValid_ ? pendingRosterSet_ : activeSet_;
+        for (size_t si = 0; si < rosterSets_.size(); ++si)
+        {
+            const RosterSetInfo &rs = rosterSets_[si];
+            const bool active = rs.id == shown;
+            const Clay_ElementId id = CLAY_SIDI(kitStr("ConstSet"), (uint32_t)si);
+            const bool hovPrev = uiHov_[id.id];
+            CLAY(id, {.layout = {.sizing = {CLAY_SIZING_FIT(44), CLAY_SIZING_FIXED(18)},
+                                 .padding = {8, 8, 0, 0},
+                                 .childAlignment = {.x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER}},
+                      .backgroundColor = active ? Pal::btnAccent : hovPrev ? Pal::btnHover : Pal::btnIdle,
+                      .cornerRadius = CLAY_CORNER_RADIUS(3)})
+            {
+                const bool n = Clay_Hovered();
+                uiHovRoll(id.id, n);
+                sndClick(n, inp.lmbPressed);
+                if (n && inp.lmbPressed && !active)
+                {
+                    pendingRosterSet_ = rs.id;
+                    pendingRosterSetValid_ = true;
+                }
+                const char *count = rs.satellites >= 1000000 ? keep(std::string(uiKitStr("%.2fM", (double)rs.satellites / 1e6)))
+                                                             : keep(std::to_string(rs.satellites));
+                ui.tooltip(inp, n, keep(std::string(uiKitStr(tx(Txt::FmtRosterSetTip), rs.note.empty() ? rs.label.c_str() : rs.note.c_str(), count))),
+                           fs(11));
+                CLAY_TEXT(kitStr(rs.label.c_str()), CLAY_TEXT_CONFIG({.textColor = Pal::textPrimary, .fontSize = fs(10),
+                                                                    .wrapMode = CLAY_TEXT_WRAP_NONE}));
+            }
+        }
+    }
+    // The reference circles of the orbit lines (2026-11-30, SatelliteSimOrbitLines.cpp).
+    if (!searchActive())
+    CLAY(CLAY_ID("ConstRefLines"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)},
+                                               .padding = {4, 4, 2, 2},
+                                               .childGap = 6,
+                                               .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
+                                               .layoutDirection = CLAY_LEFT_TO_RIGHT}})
+    {
+        text(CLAY_ID("ConstRefLbl"), tx(Txt::LblOrbitRefLines), 40, Pal::textHint, 10);
+        if (pill("ConstRefTerm", 0, tx(Txt::BtnTerminator), orbitShowTerminator ? Pal::btnAccent : Pal::btnIdle, Pal::btnHover,
+                 tx(Txt::TipTerminatorLine), 76))
+            orbitShowTerminator = !orbitShowTerminator;
+        if (pill("ConstRefEq", 0, tx(Txt::BtnEquator), orbitShowEquator ? Pal::btnAccent : Pal::btnIdle, Pal::btnHover,
+                 tx(Txt::TipEquatorLine), 60))
+            orbitShowEquator = !orbitShowEquator;
+    }
     // Column header over the buttons: Show / Highlight / actions, the name, the satellite count.
     if (!searchActive())
     CLAY(CLAY_ID("ConstHeader"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)},
@@ -4275,6 +4331,7 @@ void SatelliteSim::buildSettingsConstellationsTab(const UIInput &inp, UIRenderer
     {
         text(CLAY_ID("ConstHdrShow"), "Show", 30, Pal::textHint, 10);
         text(CLAY_ID("ConstHdrHlt"), "Hlt", 30, Pal::textHint, 10);
+        text(CLAY_ID("ConstHdrOrb"), "Orbit", 30, Pal::textHint, 10);
         text(CLAY_ID("ConstHdrView"), "Actions", 84, Pal::textHint, 10);
         text(CLAY_ID("ConstHdrName"), "Name", 0.0f, Pal::textHint, 10);
         text(CLAY_ID("ConstHdrCount"), "Count", 64, Pal::textHint, 10, true);
@@ -4355,6 +4412,19 @@ void SatelliteSim::buildSettingsConstellationsTab(const UIInput &inp, UIRenderer
                      Pal::btnHover, tx(Txt::TipHighlightEveryEntryInThisGroup)))
                 for (int ci : groups[g])
                     constellations[ci].highlight = !allHlt;
+            {
+                int nOrb = 0, nCan = 0;
+                for (int ci : groups[g])
+                {
+                    nOrb += constellations[ci].orbitLines ? 1 : 0;
+                    nCan += constellations[ci].rings.empty() ? 0 : 1;
+                }
+                const bool allOrb = nCan > 0 && nOrb >= nCan;
+                if (pill("ConstGrpOrb", (int)g, tx(Txt::BtnOrb), nOrb == 0 ? Pal::btnIdle : allOrb ? Pal::btnAccent : Pal::btnAccentHv,
+                         Pal::btnHover, tx(Txt::TipOrbitLinesGroup), 30.0f, nCan > 0))
+                    for (int ci : groups[g])
+                        constellations[ci].orbitLines = !allOrb && !constellations[ci].rings.empty();
+            }
             const Clay_ElementId nid = CLAY_IDI("ConstGrpName", (int)g);
             CLAY(nid, {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(18)},
                                   .padding = {6, 0, 0, 0},
@@ -4422,6 +4492,9 @@ void SatelliteSim::buildSettingsConstellationsTab(const UIInput &inp, UIRenderer
                     c.enabled = !c.enabled;
                 if (pill("ConstHltBtn", ci, tx(Txt::BtnHlt), c.highlight ? Pal::btnHighlight : Pal::btnIdle, Pal::btnHighlightHv, nullptr))
                     c.highlight = !c.highlight;
+                if (pill("ConstOrbBtn", ci, tx(Txt::BtnOrb), c.orbitLines ? Pal::btnAccent : Pal::btnIdle, Pal::btnHover,
+                         tx(Txt::TipOrbitLines), 30.0f, !c.rings.empty()))
+                    c.orbitLines = !c.orbitLines;
                 // Actions (84 px): a station: Select + Go to; a List: its member list; else the 3D view.
                 CLAY(CLAY_IDI("ConstActs", ci), {.layout = {.sizing = {CLAY_SIZING_FIXED(84), CLAY_SIZING_FIXED(18)},
                                                             .childGap = 4,
@@ -4463,7 +4536,13 @@ void SatelliteSim::buildSettingsConstellationsTab(const UIInput &inp, UIRenderer
                         }
                     }
                 }
-                text(CLAY_IDI("ConstName", ci), c.name.c_str(), 0.0f, Pal::volLabel, 12);
+                {
+                    // A sun-synchronous entry with its lines on: how far its plane is from the terminator now.
+                    const double off = c.orbitLines ? orbitOffTerminatorDeg(c, tNow) : -1.0;
+                    text(CLAY_IDI("ConstName", ci),
+                         off >= 0.0 ? keep(std::string(uiKitStr(tx(Txt::FmtOffTerminator), c.name.c_str(), off))) : c.name.c_str(),
+                         0.0f, Pal::volLabel, 12);
+                }
                 text(CLAY_IDI("ConstCnt", ci), fmtCount(countOf(ci)), 64, Pal::textCamera, 11, true);
             }
             if (isList && constListOpen_ == ci && !searchActive())
@@ -9962,15 +10041,18 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         for (const auto &jc : j["constellations"])
             if (jc.contains("name"))
                 byName[jc["name"].get<std::string>()] = &jc;
-        for (auto &c : constellations)
-        {
-            auto it = byName.find(c.name);
-            if (it != byName.end())
+        // (the definitions too: the roster sets' entries live only there until their set is flown)
+        for (std::vector<ConstellationConfig> *list : {&constellations, &constellationDefs})
+            for (auto &c : *list)
             {
-                c.enabled = it->second->value("enabled", c.enabled);
-                c.highlight = it->second->value("highlight", c.highlight);
+                auto it = byName.find(c.name);
+                if (it != byName.end())
+                {
+                    c.enabled = it->second->value("enabled", c.enabled);
+                    c.highlight = it->second->value("highlight", c.highlight);
+                    c.orbitLines = it->second->value("orbits", c.orbitLines);
+                }
             }
-        }
     }
     if (j.contains("constellations_ui") && j["constellations_ui"].is_object())
     {
@@ -10128,6 +10210,16 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         launchPadGraphics = lj.value("pad_graphics", launchPadGraphics);
         launchDeployEra = lj.value("deployment_era", launchDeployEra);
         launchEraBenchmarkShells = lj.value("era_benchmark_shells", launchEraBenchmarkShells);
+    }
+
+    if (j.contains("orbit_lines") && j["orbit_lines"].is_object())
+    {
+        const auto &oj = j["orbit_lines"];
+        orbitShowTerminator = oj.value("terminator", orbitShowTerminator);
+        orbitShowEquator = oj.value("equator", orbitShowEquator);
+        orbitReferenceAltKm = settingClamp(oj.value("reference_alt_km", orbitReferenceAltKm), 0.0f, 40000.0f);
+        orbitLineWidthPx = settingClamp(oj.value("width_px", orbitLineWidthPx), 1.0f, 8.0f);
+        orbitLineOpacity = settingClamp(oj.value("opacity", orbitLineOpacity), 0.0f, 1.0f);
     }
 
     if (j.contains("planets"))
@@ -11396,9 +11488,21 @@ nlohmann::json SatelliteSim::buildSettingsJson()
     j["controls"]["invert_pad_y"] = invertPadY;
     j["controls"]["mouse_sensitivity"] = mouseSensMul;
 
+    // Every roster set's entries (the roster holds one set's; the others keep their state in the definitions).
     nlohmann::json constArr = nlohmann::json::array();
     for (const auto &c : constellations)
-        constArr.push_back({{"name", c.name}, {"enabled", c.enabled}, {"highlight", c.highlight}});
+        constArr.push_back({{"name", c.name}, {"enabled", c.enabled}, {"highlight", c.highlight}, {"orbits", c.orbitLines}});
+    for (const auto &d : constellationDefs)
+    {
+        bool flying = false;
+        for (const auto &c : constellations)
+            flying = flying || c.name == d.name;
+        if (!flying && d.set != activeSet_)
+            constArr.push_back({{"name", d.name}, {"enabled", d.enabled}, {"highlight", d.highlight}, {"orbits", d.orbitLines}});
+    }
+    j["orbit_lines"] = {{"terminator", orbitShowTerminator}, {"equator", orbitShowEquator},
+                        {"reference_alt_km", orbitReferenceAltKm}, {"width_px", orbitLineWidthPx},
+                        {"opacity", orbitLineOpacity}};
     j["constellations"] = constArr;
     // The Constellations tab's view (2026-10-21): which groups are unfolded, the open member list and its search.
     {

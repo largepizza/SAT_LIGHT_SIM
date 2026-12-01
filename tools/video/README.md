@@ -74,6 +74,24 @@ Start a new one by copying `projects/_template`.
 
 Restyle every video by editing `theme.py`.
 
+### The app's look (`"theme": "midnight"` in project.json)
+
+`apptheme.py` reads the app's Midnight UI theme from `src/simulations/UIPalette.h` (the fourth colour of every
+`X(...)` row), and `theme.use("midnight")` points every helper at it, so a video uses the colours the app draws
+with and follows them when they change. The rules:
+
+- A black frame. Panels are black at 88% opacity with a hairline border (`Pal::popupBg` / `popupBorder`).
+- Text is white. Secondary text is `Pal::textDim`.
+- Icons are the app's white pixel icons (`apptheme.icon("observer")` -> `assets/icons/ui/pixel--observer.png`),
+  drawn with hard pixels and never recoloured.
+- Amber (`Pal::reticule`) is sunlight and the thing selected. Cyan (`Pal::trkYou`) is the observer. The HUD's red
+  (`Pal::speedFwd`) marks the one thing being pointed at.
+- **One line of text per scene**, in a HUD strip along the bottom (`theme.line()`, `theme.LineScene`: set `LINE`
+  and draw in `body()`). No headings, no section labels, no sublines. Clip captions in the timeline use the same
+  strip. A line too long for the frame is reported at render time: shorten it.
+
+`projects/light_and_orbits` is built this way. `projects/sat_lighting` keeps the toolkit's first look.
+
 ## Data the app exports for videos
 
 - `SatModelTool <model.json>... --dump-json <file>` writes, per model (`MODEL` in the path is replaced by its

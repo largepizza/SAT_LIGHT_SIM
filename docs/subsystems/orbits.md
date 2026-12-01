@@ -112,6 +112,74 @@ lists its sections and topics with line numbers. New notes go next to the sectio
    infers one from the name). Rows are hover-keyed through `uiHov_`, so there is no per-entry hover state to size
 3. `MAX_SATELLITES = 10,000,000` — cap is generous; only relevant for very large test configs
 
+### Roster sets (2026-11-30)
+
+A **set** is another roster a player switches to at runtime: `data/constellation_sets/<id>.json` (copied to
+`<exe dir>/constellation_sets/`; the same schema as `constellations.json` plus `label`, `note`, `order`). Shipped:
+`demo` (Demonstrators: 5,040 satellites, see satellites.md "Demonstrator models"), `mirror_disk` (2,000,000
+single-lobe mirrors on a dawn-dusk disk, 500-2000 km) and `bench_10m` (10,000,000 geometry-model satellites in four
+shells). One set is flown at a time: Settings > Constellations > Roster, harness `roster set <id>|main`.
+
+- **Only the active set is in `constellations`.** The others' entries are definitions (`constellationDefs`,
+  `ConstellationConfig::set`): no orbit records, no GPU buffers, nothing per frame. A hidden entry (Show off) is not
+  free: `sat_orbit.comp` still reads its 64-byte record before discarding it, so a 10M set kept in the roster and
+  hidden costs most of the orbit pass. That is why sets swap instead of joining the roster (and `MAX_SATELLITES` is
+  10M in total).
+- **`rosterSet()` is one `rebuildRoster()`** (SatelliteSim.cpp): measured 87 ms to `demo`, 0.41 s to `mirror_disk`,
+  2.7 s to `bench_10m`, 0.89 s back to the main 1.38M (RTX 3070 Ti box, harness `roster set` -> `rebuild_ms`). Each
+  entry's Show / Highlight / Orbit state is kept across switches and saved for every set (settings.json
+  `constellations`). The active set is not saved: the app starts in the main roster.
+- **The main roster is bit-identical after a round trip**, at any sim time, which the Kessler prebake needs
+  (`kessler prebake require=1` passes after `roster set demo; roster set main`). What that took: a set's types are
+  appended AFTER every type the main roster, the debris kit and the rockets make (`firstSetType_`), so no type
+  index moves; its entries join `constellationDefs` after the first build, so no random stream or `defIndex`
+  moves; geostationary members' phases are solved at the first build's sim time on every build
+  (`orbitGeoAnchorT_`: the slot is time-invariant, the float it rounds to is not); the "Collision debris"
+  pseudo-constellation is in every set (`everySet`) and `kDebrisConst` is found again at each rebuild (it was left
+  stale by `roster remove`).
+- **Kessler:** the world's hash skips a set type no roster object flies (`worldHash(w, baseTypes)`), so set files
+  do not move the main roster's hash. A set other than the main one has no prebake by design: it is computed live
+  (a player's Explode works as in the main roster), logs no stale-prebake warning and writes no cache
+  (`kesslerWorldSet_`; its files would push the main roster's out of the three the cache folder keeps). Each
+  restart logs `kessler: world <hash> (settings^era, era, +types, roster, pool)`: which part moved when a prebake
+  goes stale.
+- **Lobe budgets:** a set type is baked for the most satellites any one set flies of it; a main type keeps the
+  budget it has without set files. A set that flies a main roster's MODEL at another scale declares its own type
+  (`bench_10m`: "Bench: Starlink V1.0", 2.5M at the 48-lobe budget, beside the main roster's 256-lobe shell); the
+  model bake cache is keyed by model and budget for that.
+- `rosterAdd` takes up to `kMaxConstellationBits` (256) entries (it stopped at 32, the old mask width, with 30
+  shipped).
+- A Disk with `align_terminator` takes `ltan_h` (the node's local time; 18 = dusk, 6 = dawn): the demo set's two
+  sun-synchronous bands are two entries so each has its own toggles and line colour.
+
+### Orbit lines (2026-11-30, `SatelliteSimOrbitLines.cpp`, `orbit_line.vert` / `.frag`)
+
+A ring per orbital plane of every constellation whose **Orbit** toggle is on (the ORB pill, `"orbit_lines"` in the
+roster file, harness `orbits "<name>" on`), and two reference circles, the **terminator** (the great circle whose
+plane faces the Sun) and the **equator** (`orbit_lines` in settings.json: `terminator`, `equator`,
+`reference_alt_km`, `width_px`, `opacity`).
+
+- **The rings are the planes `buildOrbits()` placed** (`ConstellationConfig::rings`, pushed in each distribution's
+  plane loop; a List entry: one per distinct plane; a RandomShell: none), so a line cannot disagree with its
+  satellites. A sun-synchronous ring's node advances in the vertex shader by `kSSOPrecRate x (t - anchor)`, the
+  satellites' own formula.
+- **Drawing:** one instanced line strip (361 vertices per ring, 32 bytes per instance in a slotted vertex buffer
+  rewritten each frame, 8192 rings at most), in the main pass after the planets. A real perspective divide, so the
+  clipper cuts a ring passing behind the camera. No hardware depth test: the fragment shader compares the pixel's
+  true distance with `sceneDepthTex` and the opaque-cloud distance (the star set's bindings 4 and 2), valid at
+  every render scale and with the sky TAA. Wide lines where the device has them (`VulkanContext::wideLinesSupported`,
+  width scaled with the target's height); 1 px elsewhere. Nothing is written or drawn while no line is on.
+- **The off-terminator angle** (`orbitOffTerminatorDeg`: 90 - |beta|, the angle between the plane and the
+  terminator plane) is shown beside a sun-synchronous entry's name while its lines are on, reported by `orbits
+  state`, and `orbits next "<name>" align|extreme` moves the clock to its next minimum / maximum
+  (`orbitNextTerminatorTurn`: a 6-hour grid over 400 days, golden-section refined).
+- **What it shows** (the sim's model, 565 km, 97.64 deg, 2036): the 18:00 band is nearest the terminator on 1 March
+  (3.0 deg, the equation of time's residue) and 11 October, farthest on 20 June (31.1 deg); the 06:00 band nearest
+  on 9 April (0.4 deg) and 3 September, farthest on 22 December (31.1 deg). A plane more than 23.3 deg off (90 deg
+  minus the Earth's angular radius, 66.7 deg) crosses the Earth's shadow: 3 May to 9 August for the dusk band,
+  4 November to 7 February for the dawn band. The two bands are tilted 7.6 deg from the pole on opposite sides, so
+  they take the Sun's 23.4 deg seasonal swing in turn.
+
 ### Current constellation roster (9 total, hardcoded fallback)
 | Name | Sats | Alt (km) | Incl | Dist | TypeIdx |
 |------|------|----------|------|------|---------|

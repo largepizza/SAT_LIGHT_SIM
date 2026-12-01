@@ -833,7 +833,12 @@ static void buildWorld(const SatelliteSim &sim, kessler::World &w, const std::ve
     w.reset();
 }
 
-static uint64_t worldHash(const kessler::World &w)
+// baseTypes: the types before the roster sets' (SatelliteSim::firstSetType). A set's type is hashed only when a
+// roster object flies it, so the main roster's hash (the shipped prebake's key) is the same whichever set files
+// are installed.
+// parts (optional, 4): the hash after the settings, the deployment era, the types and the roster - logged at a
+// restart, so a log shows WHICH of them moved when a prebake goes stale.
+static uint64_t worldHash(const kessler::World &w, size_t baseTypes, uint64_t *parts = nullptr)
 {
     uint64_t h = 1469598103934665603ull;
     h = fnvv(h, kCacheVersion);
@@ -867,9 +872,22 @@ static uint64_t worldHash(const kessler::World &w)
             m ^= m >> 29;
         }
         h = fnvv(h, m);
+        if (parts)
+        {
+            parts[0] = h ^ m; // (the settings alone would need a second pass: this moves with them, not with m)
+            parts[1] = m;
+        }
     }
-    for (const kessler::TypeInfo &t : w.types)
+    std::vector<uint8_t> setTypeFlown(w.types.size() > baseTypes ? w.types.size() - baseTypes : 0, 0);
+    if (!setTypeFlown.empty())
+        for (const kessler::RosterObj &r : w.roster)
+            if (r.type >= baseTypes && r.type < w.types.size())
+                setTypeFlown[r.type - baseTypes] = 1;
+    for (size_t ti = 0; ti < w.types.size(); ++ti)
     {
+        if (ti >= baseTypes && !setTypeFlown[ti - baseTypes])
+            continue;
+        const kessler::TypeInfo &t = w.types[ti];
         h = fnvv(h, t.massKg);
         h = fnvv(h, t.areaM2);
         h = fnvv(h, t.passive);
@@ -879,8 +897,12 @@ static uint64_t worldHash(const kessler::World &w)
         h = fnvv(h, t.kitKind);
         h = fnvv(h, t.stormLossP);
     }
+    if (parts)
+        parts[2] = h;
     if (!w.roster.empty())
         h = fnv(h, w.roster.data(), w.roster.size() * sizeof(kessler::RosterObj));
+    if (parts)
+        parts[3] = w.roster.empty() ? 0 : fnv(1469598103934665603ull, w.roster.data(), w.roster.size() * sizeof(kessler::RosterObj));
     return h;
 }
 
@@ -1060,7 +1082,9 @@ void SatelliteSim::kesslerShutdown()
     if (kWorker->th.joinable())
         kWorker->th.join();
     // Cache what was simulated (only while the player has caused nothing: their breakups are session state).
-    if (kUserEvents.empty() && kWorker->w.frontier > kCacheFrontier + 1.0)
+    // (A roster set other than the main one is never cached: its history is computed live when asked for, and its
+    // files would push the main roster's out of the three the cache folder keeps.)
+    if (kUserEvents.empty() && kesslerWorldSet_.empty() && kWorker->w.frontier > kCacheFrontier + 1.0)
         writeCache(std::filesystem::path(Paths::userDataDir()) / "kessler" / cacheName(kHash), kHash, kWorker->w,
                    kWorker->w.frontier);
     kEvents.clear();
@@ -1227,13 +1251,21 @@ void SatelliteSim::kesslerRestart(VulkanContext &ctx, const std::vector<kessler:
     // The world's build, its cache read and (a breakup before the CME) its first step: a pure function of these
     // inputs. On the main thread (async false), or (2026-10-21, a player breakup with no rollback point: ~220 ms) on a
     // thread of its own while sim time holds; kesslerRestartPoll installs the worker when it is done.
-    auto job = [this, userEvents, keepEngineBefore, keptEngine = std::move(keptEngine), keptPak = std::move(keptPak), snapPath = snapRestore, snapOk = kesslerSnapshots, snapDir = kesslerSnapDir(), pool0 = poolIdx0(), nRoster = activeSatCount, keptFrontier, startT, syncUntil,
+    auto job = [this, mainSet = kesslerWorldSet_.empty(), baseTypes = firstSetType_, userEvents, keepEngineBefore, keptEngine = std::move(keptEngine), keptPak = std::move(keptPak), snapPath = snapRestore, snapOk = kesslerSnapshots, snapDir = kesslerSnapDir(), pool0 = poolIdx0(), nRoster = activeSatCount, keptFrontier, startT, syncUntil,
                 raanAnchorT, tNow]() mutable -> RestartOut {
         RestartOut out;
         std::unique_ptr<KesslerWorker, KesslerWorkerDelete> wk(new KesslerWorker());
         buildWorld(*this, wk->w, satOrbits, activeSatCount, constellations, satTypes, raanAnchorT, kFuryArriveT,
                    kesslerRateMult, kesslerAvoidance, kesslerHorizonYears, kDebrisType, kDebrisConst, kDebrisKit);
-        out.hash = worldHash(wk->w);
+        uint64_t hashParts[4] = {};
+        out.hash = worldHash(wk->w, baseTypes, hashParts);
+        {
+            char hb[200];
+            snprintf(hb, sizeof(hb), "kessler: world %016llx (settings^era %016llx, era %016llx, +types %016llx, roster %016llx, pool %u)",
+                     (unsigned long long)out.hash, (unsigned long long)hashParts[0], (unsigned long long)hashParts[1],
+                     (unsigned long long)hashParts[2], (unsigned long long)hashParts[3], (unsigned)wk->w.s.poolCapacity);
+            Log::line(hb);
+        }
         const std::filesystem::path ex = std::filesystem::path(Paths::exeDir()) / "kessler_prebake";
         // (2026-11-18, h01) The staleness check: which prebakes ship next to the exe, whether one is this world's
         // (a stale one made every Sun's Fury past the user's own cache compute live, ~1 s per simulated day).
@@ -1252,7 +1284,8 @@ void SatelliteSim::kesslerRestart(VulkanContext &ctx, const std::vector<kessler:
             out.prebakeMatches = readCacheHead(ex / cacheName(out.hash), out.hash, ph);
             out.prebakeFrontier = out.prebakeMatches ? ph.frontier : 0.0;
             static std::atomic<uint64_t> warnedFor{0}; // (once per world, not at every restart)
-            if (!out.prebakeMatches && warnedFor.exchange(out.hash) != out.hash)
+            // (a roster set other than the main one has no prebake by design: computed live, no warning)
+            if (!out.prebakeMatches && mainSet && warnedFor.exchange(out.hash) != out.hash)
             {
                 std::string sh;
                 for (const std::string &s : out.prebakeShipped)
@@ -1737,7 +1770,7 @@ void SatelliteSim::kesslerSync(VulkanContext &ctx)
     if (kWorker->done && !kWorkerDone && kWorker->syncQ.empty())
     {
         kWorkerDone = true;
-        if (kUserEvents.empty() && kWorker->w.frontier > kCacheFrontier + 1.0)
+        if (kUserEvents.empty() && kesslerWorldSet_.empty() && kWorker->w.frontier > kCacheFrontier + 1.0)
             writeCache(std::filesystem::path(Paths::userDataDir()) / "kessler" / cacheName(kHash), kHash, kWorker->w,
                        kWorker->w.frontier);
     }

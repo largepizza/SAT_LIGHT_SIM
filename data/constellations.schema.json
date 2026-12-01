@@ -179,6 +179,23 @@
             "description": "Disk only: if true, override incl_deg and raan_deg so the orbital plane aligns with the Earth–Sun terminator and precesses at the SSO rate (~1 revolution per year). Gives a sun-synchronous orbit anchored to the day/night boundary.",
             "default": false
           },
+          "ltan_h": {
+            "type": "number",
+            "description": "Disk with align_terminator: the local time of the plane's ascending node, in hours. 18 = the dusk node, 6 = the dawn node.",
+            "default": 18
+          },
+          "orbit_lines": {
+            "type": "boolean",
+            "description": "Draw a line along each of the entry's orbital planes (the ORB toggle in Settings > Constellations).",
+            "default": false
+          },
+          "orbit_color": {
+            "type": "array",
+            "items": { "type": "number" },
+            "minItems": 3,
+            "maxItems": 3,
+            "description": "The orbit lines' colour, linear RGB 0-1. Absent: one from a palette by load order."
+          },
           "num_rings": {
             "type": "integer",
             "description": "Disk only: number of concentric rings. 1 = single ring at alt_km. The rings are evenly spaced around alt_km by ring_spacing_km.",

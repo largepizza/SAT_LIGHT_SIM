@@ -790,6 +790,10 @@ bool loadSatModel(const std::string &path, const std::string &id, SatModel &out,
             {
                 c.prim = PrimitiveKind::Sphere;
                 c.radius = jc.at("radius").get<float>();
+                // "subdivisions" (2026-11-30): icosphere levels, 20 x 4^n faces (2 = 320, the default; 3 = 1280).
+                // A demonstrator sphere checked against the closed-form phase curve needs 3: flat facets read a
+                // thin crescent too bright (0.7 mag at 150 deg of phase with 320, see satellites.md).
+                c.sphereSubdiv = std::clamp(jc.value("subdivisions", 2), 0, 3);
             }
             else if (type == "profile")
             {
@@ -1084,9 +1088,9 @@ void tessRevolved(TriSink &s, double r0, double r1, double h, bool caps, int mat
     }
 }
 
-void tessSphere(TriSink &s, double r, int mat)
+void tessSphere(TriSink &s, double r, int mat, int levels = 2)
 {
-    // Icosphere, 2 subdivisions (320 faces).
+    // Icosphere, `levels` subdivisions (2 = 320 faces).
     const double t = (1.0 + std::sqrt(5.0)) / 2.0;
     std::vector<glm::dvec3> v = {{-1, t, 0}, {1, t, 0}, {-1, -t, 0}, {1, -t, 0}, {0, -1, t}, {0, 1, t},
                                  {0, -1, -t}, {0, 1, -t}, {t, 0, -1}, {t, 0, 1}, {-t, 0, -1}, {-t, 0, 1}};
@@ -1095,7 +1099,7 @@ void tessSphere(TriSink &s, double r, int mat)
     std::vector<glm::ivec3> f = {{0, 11, 5}, {0, 5, 1}, {0, 1, 7}, {0, 7, 10}, {0, 10, 11}, {1, 5, 9}, {5, 11, 4},
                                  {11, 10, 2}, {10, 7, 6}, {7, 1, 8}, {3, 9, 4}, {3, 4, 2}, {3, 2, 6}, {3, 6, 8},
                                  {3, 8, 9}, {4, 9, 5}, {2, 4, 11}, {6, 2, 10}, {8, 6, 7}, {9, 8, 1}};
-    for (int level = 0; level < 2; ++level)
+    for (int level = 0; level < levels; ++level)
     {
         std::vector<glm::ivec3> nf;
         std::map<std::pair<int, int>, int> mid;
@@ -1247,7 +1251,7 @@ std::vector<SatTri> tessellateSatModel(const SatModel &m)
             tessRevolved(s, c.radius, c.radiusTop, c.height, c.caps, c.material);
             break;
         case PrimitiveKind::Sphere:
-            tessSphere(s, c.radius, c.material);
+            tessSphere(s, c.radius, c.material, c.sphereSubdiv);
             break;
         case PrimitiveKind::Profile:
             tessProfile(s, c);
@@ -1396,7 +1400,10 @@ double lobeIntensity(glm::dvec3 n, double area, double diffArea, double albedo, 
     double nh = glm::dot(n, h);
     double sin2 = glm::dot(glm::cross(n, h), glm::cross(n, h));
     double sh = std::max(0.0, glm::dot(s, h));
-    double F = f0 + (1.0 - f0) * std::pow(1.0 - sh, 5.0);
+    // F0 = 0 is no interface at all (index-matched): no specular at any angle. Schlick's form would still rise to 1
+    // at grazing incidence and give a "Lambert" surface a forward-scatter sheen (2026-11-30: the demonstrator
+    // sphere read 0.7 mag over the closed-form Lambert sphere at 150 deg of phase). No shipped material has F0 = 0.
+    double F = f0 > 0.0 ? f0 + (1.0 - f0) * std::pow(1.0 - sh, 5.0) : 0.0;
     // The share of sin²θh across the plane of incidence (n·q̂)², for the Sun's anisotropic disc.
     double a2q = a2, nq2 = 0.0;
     if (sunDisc)

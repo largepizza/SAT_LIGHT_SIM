@@ -531,6 +531,16 @@ function(sat_copy_runtime_files tgt)
                 COMMENT "Copying satellite models next to ${tgt}"
             )
         endif()
+        # Roster sets (2026-11-30, data/constellation_sets/<id>.json): rosters a player can switch to at runtime
+        # (demonstrators, a 10M benchmark), read from <exe dir>/constellation_sets at startup.
+        if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/data/constellation_sets")
+            add_custom_command(TARGET ${tgt} POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E copy_directory
+                    "${CMAKE_CURRENT_SOURCE_DIR}/data/constellation_sets"
+                    "$<TARGET_FILE_DIR:${tgt}>/constellation_sets"
+                COMMENT "Copying roster sets next to ${tgt}"
+            )
+        endif()
         # The default bookmarks (bookmarks.json + <id>.png thumbnails), loaded from <exe dir>/default_bookmarks:
         # they seed a first run's list and the Bookmarks window's "Restore defaults".
         if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/data/bookmarks")
@@ -599,6 +609,14 @@ function(sat_sync_runtime_sources tgt)
             COMMAND ${CMAKE_COMMAND} -E copy_directory
                 "${CMAKE_CURRENT_SOURCE_DIR}/data/satellite_models"
                 "$<TARGET_FILE_DIR:${tgt}>/satellite_models")
+    endif()
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/data/constellation_sets")
+        file(GLOB_RECURSE _sets CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/data/constellation_sets/*")
+        list(APPEND sync_files ${_sets})
+        list(APPEND sync_copies
+            COMMAND ${CMAKE_COMMAND} -E copy_directory
+                "${CMAKE_CURRENT_SOURCE_DIR}/data/constellation_sets"
+                "$<TARGET_FILE_DIR:${tgt}>/constellation_sets")
     endif()
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/data/bookmarks")
         file(GLOB_RECURSE _bookmarks CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/data/bookmarks/*")

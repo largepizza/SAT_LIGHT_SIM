@@ -147,6 +147,30 @@ also now owns the attitude types (`AttTarget`/`AttLaw`/`JointMode`/`AttitudeGrou
   Order 2 was tried first: 6-8% of E worst case (a twilight crescent on the limb is a sharp source);
   order 4 is ≤ 2.9% (`--selftest` gate 5%). `SatPhotResult::intensityEarth` is now ABSOLUTE (already
   × the irradiance). Benchmarks moved ≤ 0.05 mag.
+- **Demonstrator models (2026-11-30, `tools/make_demo_models.py` -> `demo_*.json`, the `demo` roster set).** Six
+  bare shapes, each showing one term: `demo_mirror` (one 10 m flat mirror, dark back, on a nadir-pointing bus with
+  +X toward the Sun; its normal 35 deg from nadir toward the Sun, so with the Sun on the horizontal the reflection
+  leaves 20 deg past nadir on the night side: a mirror t from nadir reflects along 2t - psi, psi = the Sun's angle
+  from nadir), `demo_mirror_down` (the same plate held at `sun_reflect_nadir`: straight down; flares only, a beam
+  needs a `sun_reflect_ground_site` target), `demo_radiator` (a Lambert white plate with +X exactly at the Sun and
+  its normal as near nadir as that allows: no direct sunlight, earthshine alone), `demo_two_lobe` (two mirrors
+  whose reflections leave 15 deg ahead of and behind `demo_mirror`'s: two ground points ~350 km apart along the
+  track; a ring of them flashes at two fixed places in an observer's sky, since the Earth turns ~22 km in the 48 s
+  between one satellite's two points and the beam is 5 km wide), `demo_sphere_matte` and
+  `demo_sphere_mirror` (5 m spheres). Their dark bus is `render_only`. All pass `--selftest`.
+  - **The spheres against the closed form** (`tools/benchmarks/demo_sphere_check.py` on a `--dump-json`): the
+    matte sphere is within 0.008 mag of (2/(3 pi)) rho r^2 (sin phi + (pi - phi) cos phi) to 120 deg of phase,
+    0.013 to 140, 0.028 to 160; the polished one within 0.09 mag of F r^2 / 4 to 120 deg (mean bias 0.025, sd 0.03),
+    0.16 at 120-140. They take `"subdivisions": 3` (1280 facets; a sphere's default stays 2 = 320) and are never
+    merged (budget 2048 for `demo_sphere*`).
+  - **A faceted mirror sphere glints facet by facet**: a curved facet's intrinsic spread (alpha^2 = Omega / 2 pi)
+    makes each lobe ~0.4 of the facet spacing wide at any subdivision, +-1 mag from one view to the next with the
+    `mirror` preset. The demo sphere is polished metal instead (roughness 0.1, wider than its facets' 5.7 deg
+    spacing). Cylinders share the mapping ((d phi)^2 / 12): not changed, every curved model's bake would move.
+  - **F0 = 0 is no specular at all** (`lobeIntensity`, `sat_orbit.comp` `lobeIntensity`, `sat_mesh.frag`): Schlick's
+    form rises to 1 at grazing incidence whatever F0 is, which gave a "Lambert" material a forward-scatter sheen
+    (the matte sphere read 0.17 mag over the closed form at 130 deg of phase, 0.7 at 150). No shipped material has
+    F0 = 0; every preset is 0.04 or more and unchanged.
 - **Validation + shape check.** At load every model is compared against a brute-force per-triangle
   evaluation (logged p95/max |Δmag| over configurations within 5 mag of its median brightness), and
   its rest/sunlit poses are written to `<user data>/satellite_models_debug/<id>_{rest,sunlit}.obj`

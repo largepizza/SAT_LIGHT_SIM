@@ -479,6 +479,9 @@ other agents). After the change the fingerprint above is also what Potato shows 
   first one's step; a pre-CME breakup: none); the worker opens it on its own thread (25 ms). **Rebuild it with
   `python tools/make_kessler_prebake.py [--days 1100]` after anything that moves the hash** (~20 min; the log says
   "no cache suns_fury_<hash>.pak" when it no longer matches).
+  - **Roster sets** (2026-11-30, orbits.md "Roster sets"): the hash skips a set's type that no roster object
+    flies, so installing set files does not move the main roster's hash; a set other than the main one is computed
+    live, never cached and logs no stale-prebake warning. Each restart logs the hash's parts.
   - **Staleness check** (2026-11-18, h01): `kesslerRestart` lists `<exe>/kessler_prebake/suns_fury_*.pak` right after
     the hash and records whether one is this world's (`RestartOut::prebakeMatches` -> `kPrebakeMatches`); the app logs
     `kessler: WARNING the shipped prebake (...) is not this world's` once per world, `kessler state` carries

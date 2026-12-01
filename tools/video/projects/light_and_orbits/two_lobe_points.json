@@ -1,0 +1,16 @@
+{
+ "note": "The two-mirror satellite's two reflection points at 2036-03-02T03:00:00Z (ahead, behind), computed by read_probe.reflection_points from a harness state of that satellite; make_probe.py samples its magnitude along the line through them.",
+ "b": {
+  "sat": 2555,
+  "points": [
+   [
+    1.6004915884249533,
+    -132.5506598638293
+   ],
+   [
+    -1.5046820869526978,
+    -132.16845153739968
+   ]
+  ]
+ }
+}

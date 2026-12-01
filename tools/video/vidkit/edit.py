@@ -33,7 +33,7 @@ def caption_png(text: str, width: int, height: int, path: Path, size: int | None
     """A transparent full-frame PNG with a caption on a soft dark band near the bottom."""
     img = Image.new("RGBA", (width, height), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
-    size = size or max(12, int(height * 0.034))
+    size = size or max(12, int(height * theme.CAPTION_SIZE))
 
     def load(sz):
         for name in ("segoeui.ttf", "arial.ttf", "DejaVuSans.ttf"):
@@ -50,10 +50,13 @@ def caption_png(text: str, width: int, height: int, path: Path, size: int | None
         if tw <= 0.88 * width or size <= 10:
             break
         size -= 1
-    x, y = (width - tw) // 2, height - th - int(height * 0.075)
-    pad = int(size * 0.55)
-    d.rounded_rectangle((x - pad, y - pad * 0.7, x + tw + pad, y + th + pad), radius=pad // 2, fill=(11, 13, 18, 170))
-    d.text((x - box[0], y - box[1]), text, font=font, fill=(232, 230, 225, 255))
+    x, y = (width - tw) // 2, height - th - int(height * theme.CAPTION_BOTTOM)
+    pad = int(size * theme.CAPTION_PAD)
+    border = theme.CAPTION_BORDER
+    d.rounded_rectangle((x - pad, y - pad * 0.7, x + tw + pad, y + th + pad), radius=int(pad * theme.CAPTION_RADIUS),
+                        fill=tuple(theme.CAPTION_BG), outline=tuple(border) if border else None,
+                        width=max(1, height // 720) if border else 0)
+    d.text((x - box[0], y - box[1]), text, font=font, fill=tuple(theme.CAPTION_TEXT))
     if mark is not None:  # a ring at the frame centre (a tracked object), labelled above it
         r = int(height * 0.045)
         cx, cy = width // 2, height // 2

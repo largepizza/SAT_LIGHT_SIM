@@ -303,6 +303,7 @@ struct SatComponent
     PrimitiveKind prim = PrimitiveKind::Plane;
     glm::vec3 size{1.0f};       // plane: (w, h, -); box: (x, y, z)
     float radius = 1.0f;        // cylinder, sphere; cone: bottom radius
+    int sphereSubdiv = 2;       // sphere: icosphere levels (20 x 4^n faces; "subdivisions")
     float radiusTop = 0.0f;     // cone
     float height = 1.0f;        // cylinder, cone
     bool caps = true;           // cylinder/cone end caps
