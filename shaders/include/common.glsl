@@ -222,4 +222,17 @@ float phaseCloud(float cosA) {
     return mix(fwd, bwd, 0.3);
 }
 
+#ifndef SKY_LITE
+// Per-ray far-layer share (2026-12-01, issue_20261201_202332): when the far cloud layer is active
+// (baseShare > 0, i.e. above far_layer_from_km), smoothly ramp its share toward 1.0 near the grazing
+// orbital horizon (mu = -dot(dir, up) from 0.28 down to 0.10) where clouds lie 1000-2500 km out and
+// the volumetric march's grazing steps and sparse orbit blocks pixelate / double-horizon. Faded in
+// over baseShare 0..0.12 so a climb past far_layer_from_km never pops.
+float cv2FarShareAt(float baseShare, float mu) {
+    if (baseShare <= 0.0) return 0.0;
+    float hz = smoothstep(0.28, 0.10, mu) * smoothstep(0.0, 0.12, baseShare);
+    return max(baseShare, hz);
+}
+#endif
+
 #endif // SATLIGHTSIM_COMMON_GLSL

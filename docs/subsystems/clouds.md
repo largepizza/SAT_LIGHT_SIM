@@ -3467,6 +3467,24 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
     frame scale, crisper cores from ~550 km; 1500 km shipped 21.6 ms vs march 27.5, the terminator's anvils kept (storm
     keep). Far pass ~1.9 ms (was ~2.2). Left: tower shadows cast on the far layer (the march draws grey streaks behind
     towers from ~550 km), cloud-scale relief at a grazing Sun.
+  - **Horizon banding, sparse-block depth, per-ray grazing handoff, and limb feathering** (2026-12-01,
+    `issue_20261201_202332`, plus `issue_20261201_201332` shot 2). Three cloud-side causes combined on the orbital limb:
+    (1) `cloud_v2_resolve.comp`'s sparse-orbit resolve (`sparse_block_orbit` 3/4) took a single block-constant
+    `dW / dWs` depth for the whole 4x4 block's reprojection and `outDepth`, so `sat_sky.frag`'s `tAirFrontM` air split
+    stepped in 4-render-px (5-swapchain-px) horizontal bands across curved horizon clouds; `cloud_v2_resolve.comp` now
+    computes per-pixel bilinear opacity-weighted depth at `posS` on sparse grids (and position-weighted `dClsW / dClsWs`
+    in the class-filtered path), removing 88-97% of the 5-px stripe power even with the far layer disabled.
+    (2) Under `CV2_FAR_KEEP` the global altitude `farBlend` left the volumetric march active at 1000-2500 km grazing
+    horizon angles (where `cv2FogDust` also ran unthinned), producing coarse blocks and a double horizon; `cv2FarShareAt`
+    (`common.glsl`, `#ifndef SKY_LITE`) ramps the per-ray far share toward 1.0 as `mu` drops from 0.28 to 0.10 (faded in
+    over `baseShare` 0..0.12 for smooth climbs), `cloud_v2_march.comp` skips non-storm rays once `gFarK >= 0.999`, and
+    `cv2FogDust` thins by `1.0 - gFarK`.
+    (3) `cloud_v2_far.comp` now feathers grazing limb clouds by `limbW = smoothstep(0.0, 0.075, muRaw)`, lets the grazing
+    footprint widen (`t * pixAng / max(muRaw, 0.04)`), damps limb relief `* smoothstep(0.04, 0.18, muRaw)`, and
+    `sat_sky.frag` composites `cloudFarImg` with a 4-tap bilinear `imageLoad` (guarded `#ifndef SKY_LITE` to keep
+    Planetarium at 205 KB / 225 KB budget). Measured (RTX 3070 Ti, 1920x1009, `harness_runs/qa-c03-final2`): GPU frame
+    time dropped across all three benchmark shots (shot 1 20.88 -> 16.72 ms, shot 4 17.08 -> 13.84 ms, shot 5
+    25.96 -> 22.45 ms).
 - **Review 19 (2026-10-01): ONE cloud placement at every distance.** Climbing straight up over one place, review 18's
   clouds were REPLACED between ~35 and 450 km: the near field (the cells thresholded by the 5-km map) and the far field
   (the imagery thresholded to the ~20 km fraction) were two placements switched by the pixel footprint (`farK`). Measured

@@ -4706,14 +4706,30 @@ void main() {
     // this composite, so the layer was drawn over every satellite model -- over a Reflect mirror from 16 m, the main
     // view's Earth as a dark crescent across the reflection.
     if (cloud.farBlend > 0.0 && !(meshHit && tMesh < raySphere(obsPos, dir, R_EARTH + 1500.0).x)) {
+        float tFarS = raySphere(obsPos, dir, R_EARTH + 1500.0).x;
+#ifdef SKY_LITE
+        float farK  = cloud.farBlend;
+        ivec2 fsz   = imageSize(cloudFarImg);
+        ivec2 fpx   = clamp(ivec2(gl_FragCoord.xy / vec2(cloud.skyScreenW, cloud.skyScreenH) * vec2(fsz)), ivec2(0), fsz - 1);
+        vec4  fl    = imageLoad(cloudFarImg, fpx);
+#else
+        float muFar = (tFarS > 0.0) ? max(-dot(dir, normalize(obsPos + dir * tFarS)), 0.0) : 0.0;
+        float farK  = (cloud.auroraLight.w > 0.0) ? cv2FarShareAt(cloud.farBlend, muFar) : cloud.farBlend;
         ivec2 fsz = imageSize(cloudFarImg);
-        ivec2 fpx = clamp(ivec2(gl_FragCoord.xy * vec2(fsz) / vec2(cloud.skyScreenW, cloud.skyScreenH)), ivec2(0), fsz - 1);
-        vec4  fl  = imageLoad(cloudFarImg, fpx);
-        float Tf  = mix(1.0, fl.a, cloud.farBlend);
-        cloudA.rgb += cloud.farBlend * fl.rgb * cloudB.rgb;
+        vec2  fpF = gl_FragCoord.xy * (vec2(fsz) / vec2(cloud.skyScreenW, cloud.skyScreenH)) - 0.5;
+        ivec2 fp0 = ivec2(floor(fpF));
+        vec2  fFr = fpF - vec2(fp0);
+        ivec2 fHi = fsz - 1;
+        vec4  fl  = mix(mix(imageLoad(cloudFarImg, clamp(fp0,               ivec2(0), fHi)),
+                            imageLoad(cloudFarImg, clamp(fp0 + ivec2(1, 0), ivec2(0), fHi)), fFr.x),
+                        mix(imageLoad(cloudFarImg, clamp(fp0 + ivec2(0, 1), ivec2(0), fHi)),
+                            imageLoad(cloudFarImg, clamp(fp0 + ivec2(1, 1), ivec2(0), fHi)), fFr.x), fFr.y);
+#endif
+        float Tf  = mix(1.0, fl.a, farK);
+        cloudA.rgb += farK * fl.rgb * cloudB.rgb;
         farOpq      = (1.0 - Tf) * dot(cloudB.rgb, vec3(1.0 / 3.0));
         cloudB.rgb *= Tf;
-        if (farOpq > 0.0) tFarL = raySphere(obsPos, dir, R_EARTH + 1500.0).x;
+        if (farOpq > 0.0 && tFarS > 0.0) tFarL = tFarS;
     }
 #endif
     // Target A's alpha is a signed distance in km (include/cloud_occlusion.glsl): >= 0 opaque.
@@ -5466,13 +5482,14 @@ void main() {
     if (apW > 0.0 || apLimb) {
         vec2  uvAp = gl_FragCoord.xy / vec2(cloud.skyScreenW, cloud.skyScreenH);
         float apL  = ((tBase.x > 0.0) ? min(tAtmos.y, tBase.x) : tAtmos.y) - tStart;
+        bool  limbChord = (obsR > R_ATMOS && tBase.x <= 0.0);
         float w  = apLimb ? 1.0 : apW;
         vec2  nE = skyApNorm(obsPos, dir, tEnd);
 #ifdef SKY_ONLY
         // Pure sky always terminates at atmosphere exit: pure 2D Sky-View LUT lookup on the last slice.
         float sEnd = float(kSkyApZ - 1);
 #else
-        float sEnd = skyApSlice(tEnd, tStart, apL);
+        float sEnd = skyApSlice(tEnd, tStart, apL, limbChord);
 #endif
         SkyApSum e = skyApReadBoth(uvAp, sEnd, false, apLimb, apLimbFc, apLimbWrap, apW);
         accumR    = mix(accumR,    e.accR * nE.x, w);
@@ -5491,7 +5508,7 @@ void main() {
             f  = e;
         } else {
             nF = skyApNorm(obsPos, dir, tF);
-            f  = skyApReadBoth(uvAp, skyApSlice(tF, tStart, apL), true, apLimb, apLimbFc, apLimbWrap, apW);
+            f  = skyApReadBoth(uvAp, skyApSlice(tF, tStart, apL, limbChord), true, apLimb, apLimbFc, apLimbWrap, apW);
         }
         accumRF   = mix(accumRF, f.accR * nF.x, w);
         accumMF   = mix(accumMF, f.accM * nF.y, w);
@@ -5502,7 +5519,7 @@ void main() {
             float cityC;
             if (abs(tC - tF) < 1.0)        cityC = f.city * nF.x;
             else if (abs(tC - tEnd) < 1.0) cityC = e.city * nE.x;
-            else                           cityC = skyApReadCityBoth(uvAp, skyApSlice(tC, tStart, apL), apLimb, apLimbFc, apLimbWrap, apW)
+            else                           cityC = skyApReadCityBoth(uvAp, skyApSlice(tC, tStart, apL, limbChord), apLimb, apLimbFc, apLimbWrap, apW)
                                                  * skyApNorm(obsPos, dir, tC).x;
             accumCityFront = mix(accumCityFront, cityC, w);
         }

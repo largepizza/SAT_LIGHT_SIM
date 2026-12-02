@@ -1463,7 +1463,7 @@ CV2Field cv2Field(CV2Pos q, float detailAmt, float fpM)
     // inside a tower or plate; the lobes reach ~1.5-2 km past it). Past full share the bake drops the cells holding no
     // storm, so the march skips them.
     {
-        float fk = cloud.auroraLight.w;
+        float fk = (gCv2FarKeep >= 0.0) ? gCv2FarKeep : cloud.auroraLight.w;
         if (fk > 0.0) {
             float keep = stU ? smoothstep(-3000.0, -1000.0, sg.m) : 0.0;
             f.sigma *= 1.0 - fk * (1.0 - keep);

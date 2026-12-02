@@ -316,6 +316,7 @@ void main()
     }
     vec4  clsT = vec4(0.0);   // (cls) the own-class samples' tent round this pixel
     float clsW = 0.0;
+    float dClsW = 0.0, dClsWs = 0.0;
     vec2  posS = (full || halfR || tFull) ? vec2(c) : (vec2(c) - vec2(off)) / float(kB);
     // (On the sparse grid the block's, from shared memory: see sBox.)
     int r3 = 1;
@@ -346,6 +347,7 @@ void main()
             vec2  dd = abs((tFull ? vec2(c + ivec2(dx, dy)) : vec2(pq)) - posS);
             float wk = max(1.0 - dd.x / 1.5, 0.0) * max(1.0 - dd.y / 1.5, 0.0);
             clsT += wk * s; clsW += wk;
+            if (dq > 0.0) { float opD = max(1.0 - s.a, 0.01); dClsW += wk * opD * dq; dClsWs += wk * opD; }
         }
         rMn = min(rMn, s.rgb); rMx = max(rMx, s.rgb);
         s = cv2ToMean(s);
@@ -457,7 +459,40 @@ void main()
     // below took it as 50 km away: nearly still, so the still weight and the wide box kept that ghost — every
     // small puff smeared into a streak behind itself and faded (the user's snapshot 2, 7.5 km over trade
     // cumulus: "small clouds get filtered out when moving or changing altitude").
-    float ndR = nd.x > 0.0 ? nd.x : (dNear < 1e29 ? dNear : 0.0);
+    // Position-interpolated cloud distance on sparse grids (2026-12-01, issue_20261201_202332): the
+    // unweighted 3x3 average dW / dWs is constant across every pixel of a kB x kB block (4x4 in orbit),
+    // which created a 4-row staircase in outDepth and split sat_sky.frag's airFront into horizontal
+    // 5-px stripes along the orbital horizon even after settling. Bilinearly interpolating (op * d, op)
+    // at this pixel's continuous coordinate posS removes the block staircase while staying smooth in motion.
+    float ndS = nd.x;
+    if (!(full || tFull || halfR)) {
+        if (cls) {
+            if (dClsWs > 1e-5) ndS = dClsW / dClsWs;
+            else if (nd.x > 0.0 && dWs > 1e-3) ndS = dW / dWs;
+        } else {
+            vec2  pD = clamp(posS, vec2(0.0), vec2(qs - 1));
+            ivec2 i0 = min(ivec2(floor(pD)), max(qs - 2, ivec2(0)));
+            vec2  fD = clamp(pD - vec2(i0), vec2(0.0), vec2(1.0));
+            float dwB = 0.0, dwsB = 0.0;
+            [[unroll]] for (int k = 0; k < 4; ++k) {
+                ivec2 o  = ivec2(k & 1, k >> 1);
+                ivec2 q  = min(i0 + o, qs - 1);
+                float dq = texelFetch(newDepthTex, q, 0).x;
+                if (dq > 0.0) {
+                    float wB = (o.x == 1 ? fD.x : 1.0 - fD.x) * (o.y == 1 ? fD.y : 1.0 - fD.y);
+                    float op = max(1.0 - texelFetch(newColorTex, q, 0).a, 0.01);
+                    dwB  += wB * op * dq;
+                    dwsB += wB * op;
+                }
+            }
+            if (dwsB > 1e-5) ndS = dwB / dwsB;
+            else if (nd.x > 0.0 && dWs > 1e-3) ndS = dW / dWs;
+        }
+    } else if (nd.x > 0.0 && dWs > 1e-3) {
+        ndS = dW / dWs;
+    }
+
+    float ndR = ndS > 0.0 ? ndS : (dNear < 1e29 ? dNear : 0.0);
     // TERRAIN BOUNDS THE PIXEL (issue_20261115_133245). The march stops at the ground, so nothing this pixel shows is
     // farther than the surface's distance tSurf. A ground pixel with no cloud of its own reprojected at infinity (or at a
     // far cloud's distance taken from the sky beyond the ridge, dNear), so its parallax was the 50-km floor's: "still" at
@@ -752,7 +787,8 @@ void main()
     // samples fell); still, the history above averages it, but in motion each 2x2 block took one sample, the sky
     // pass split the air in front of the haze tens of km too near, and along distant cloud edges dark 2x2 blocks
     // came and went (user snapshot 2, walking at 11 km). This frame's samples: nothing to reproject (review 15).
-    if (nd.x > 0.0 && dWs > 1e-3) nd.x = dW / dWs;   // and into the still history below: the same noise, slower
+    if ((nd.x > 0.0 || outC.a < 0.995) && ndS > 0.0) nd.x = ndS;
+    else if (nd.x > 0.0 && dWs > 1e-3) nd.x = dW / dWs;   // and into the still history below: the same noise, slower
     // Still also ALONG the ray (2026-11-22, issue_20261122_213657): the parallax is the eye's move across the ray, 0 at
     // the point the eye flies toward, so in fast flight the texels round the screen centre kept 90% of a distance the
     // eye had since closed by ~1 km a frame (~9 km behind at 60 km/s): the flashes' light (lightning.frag) read the
