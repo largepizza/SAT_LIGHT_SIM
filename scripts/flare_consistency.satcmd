@@ -1,0 +1,130 @@
+# Multi-angle, multi-sat-count glare spatial consistency regression test (issue_20261201_184001)
+# Uses `path goto` + `capture` so every frame writes a JSON sidecar with GPU `selection.glints`
+# for quantitative verification via: python tools/harness/flare_consistency.py check <run_dir>
+
+# 1. Exact issue repro: shot 1 & shot 2
+report load "C:/Code/Shader_Fun/user_data/reports/issue_20261201_184001" shot=1 trail=off
+settle 3
+capture repro_s1
+report load "C:/Code/Shader_Fun/user_data/reports/issue_20261201_184001" shot=2 trail=off
+settle 3
+capture repro_s2
+
+# 2. Smooth dolly forward through dense Starmind X-ring cluster (6.7 km -> 1.5 km, 100+ sats)
+report load "C:/Code/Shader_Fun/user_data/reports/issue_20261201_184001" shot=1 trail=off
+path clear
+path key 0.0 lat=46.339684 lon=-85.934250 alt=978800 az=75.446 el=-1.778 fov=50
+path key 1.0 lat=46.346584 lon=-85.895699 alt=978800 az=75.474 el=-1.751 fov=50
+path key 2.0 lat=46.351000 lon=-85.870000 alt=978800 az=75.490 el=-1.730 fov=50
+path goto 0.0
+settle 2
+capture dolly_00
+path goto 0.25
+settle 2
+capture dolly_01
+path goto 0.50
+settle 2
+capture dolly_02
+path goto 0.75
+settle 2
+capture dolly_03
+path goto 1.00
+settle 2
+capture dolly_04
+path goto 1.25
+settle 2
+capture dolly_05
+path goto 1.50
+settle 2
+capture dolly_06
+path goto 1.75
+settle 2
+capture dolly_07
+path goto 2.00
+settle 2
+capture dolly_08
+
+# 3. Oblique angle pan across screen quadrants (az 65 -> 85, el -5 -> +2)
+path clear
+path key 0.0 lat=46.346584 lon=-85.895699 alt=978800 az=65.0 el=-5.0 fov=50
+path key 1.0 lat=46.346584 lon=-85.895699 alt=978800 az=75.5 el=-1.75 fov=50
+path key 2.0 lat=46.346584 lon=-85.895699 alt=978800 az=85.0 el=2.0 fov=50
+path goto 0.0
+settle 2
+capture pan_00
+path goto 0.4
+settle 2
+capture pan_01
+path goto 0.8
+settle 2
+capture pan_02
+path goto 1.0
+settle 2
+capture pan_03
+path goto 1.2
+settle 2
+capture pan_04
+path goto 1.6
+settle 2
+capture pan_05
+path goto 2.0
+settle 2
+capture pan_06
+
+# 4. Tight FOV / few resolved satellites in frame (fov=12)
+path clear
+path key 0.0 lat=46.346584 lon=-85.895699 alt=978800 az=74.0 el=-2.0 fov=12
+path key 1.0 lat=46.346584 lon=-85.895699 alt=978800 az=76.5 el=-1.4 fov=12
+path goto 0.0
+settle 2
+capture tight_00
+path goto 0.25
+settle 2
+capture tight_01
+path goto 0.50
+settle 2
+capture tight_02
+path goto 0.75
+settle 2
+capture tight_03
+path goto 1.00
+settle 2
+capture tight_04
+
+# 5. Wide FOV / high sat count (fov=75)
+path clear
+path key 0.0 lat=46.343000 lon=-85.915000 alt=978800 az=70.0 el=-2.5 fov=75
+path key 1.0 lat=46.348000 lon=-85.885000 alt=978800 az=80.0 el=-1.0 fov=75
+path goto 0.0
+settle 2
+capture wide_00
+path goto 0.33
+settle 2
+capture wide_01
+path goto 0.66
+settle 2
+capture wide_02
+path goto 1.00
+settle 2
+capture wide_03
+
+# 6. Single selected satellite close-up lock
+path clear
+path key 0.0 lat=46.346584 lon=-85.895699 alt=978800 az=75.0 el=-1.75 fov=12
+path goto 0.0
+settle 3
+select pick 960 504
+settle 2
+capture single_00
+path clear
+path key 0.0 lat=46.346584 lon=-85.895699 alt=978800 az=75.0 el=-1.75 fov=12
+path key 1.0 lat=46.346584 lon=-85.895699 alt=978800 az=75.8 el=-1.60 fov=12
+path goto 0.33
+settle 2
+capture single_01
+path goto 0.66
+settle 2
+capture single_02
+path goto 1.00
+settle 2
+capture single_03

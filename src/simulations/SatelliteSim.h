@@ -1464,8 +1464,8 @@ struct GlarePC
 };
 static_assert(sizeof(GlarePC) == 128, "GlarePC layout (include/glare.glsl)");
 
-// Mesh glints found for glare (glare_find.comp -> glare_mesh.vert; include/glint_list.glsl).
-static constexpr uint32_t kMaxGlints = 64;
+// Mesh glints found for glare (glare_find.comp -> glare_finalize.comp -> glare_mesh.vert; include/glint_list.glsl).
+static constexpr uint32_t kMaxGlints = 512;
 struct GpuGlintList
 {
     uint32_t count;

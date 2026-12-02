@@ -9,7 +9,7 @@
 #ifndef GLINT_LIST_SET
 #define GLINT_LIST_SET 0
 #endif
-const uint kMaxGlints = 64u;
+const uint kMaxGlints = 512u;
 layout(set = GLINT_LIST_SET, binding = GLINT_LIST_BINDING, std430) GLINT_LIST_ACCESS buffer GlintList {
     uint count;                                              // append counter (may pass kMaxGlints)
     uint vertexCount, instanceCount, firstVertex, firstInstance; // VkDrawIndirectCommand

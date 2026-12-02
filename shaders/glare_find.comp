@@ -30,20 +30,25 @@ layout(set = 0, binding = 3, std430) readonly buffer MeshInstances { MeshInstanc
 
 const uint  kMaxGlareSlots = 512u;
 const float kFluxScale     = 16.0;
+const float kWeightScale   = 65536.0; // 2^16 fixed-point scale for centroid & tint (tile max 4096*65536 = 2^28 < 2^32; 4K Sun max 1.39e14 << 2^64)
 
 struct MeshGlareSlot {
     uint sumLLo;
     uint sumLHi;
-    uint sumW;
-    uint sumWX;
-    uint sumWY;
-    uint sumR;
-    uint sumG;
-    uint sumB;
+    uint sumWLo;
+    uint sumWHi;
+    uint sumWXLo;
+    uint sumWXHi;
+    uint sumWYLo;
+    uint sumWYHi;
+    uint sumRLo;
+    uint sumRHi;
+    uint sumGLo;
+    uint sumGHi;
+    uint sumBLo;
+    uint sumBHi;
     uint areaPx;
     uint maxLumBits;
-    uint pad0;
-    uint pad1;
 };
 layout(set = 0, binding = 2, std430) buffer MeshGlareAccum {
     MeshGlareSlot slots[kMaxGlareSlots];
@@ -69,23 +74,34 @@ void addU64(int slot, float val)
     if (hi > 0u) atomicAdd(slots[slot].sumLHi, hi);
 }
 
+#define ADD_U64_SMALL(slot, loField, hiField, val) \
+    do { \
+        uint _v = (val); \
+        if (_v > 0u) { \
+            uint _old = atomicAdd(slots[slot].loField, _v); \
+            if (_old + _v < _old) atomicAdd(slots[slot].hiField, 1u); \
+        } \
+    } while (false)
+
 void commitSlot(int slot, float fluxL, float w, float wx, float wy, float r, float g, float b, uint area, float maxL)
 {
     if (slot < 2 || slot >= int(kMaxGlareSlots) || fluxL <= 0.0) return;
     addU64(slot, fluxL);
-    uint uw = uint(clamp(w, 0.0, 4096.0) + 0.5);
+    // Fixed-point 64-bit centroid & tint accumulation: per-tile w <= 4096 -> w * 65536 <= 2^28 (< 2^32).
+    // Preserves sub-pixel precision (< 0.02 px) even for 1-pixel distant meshes while remaining overflow-proof on 4K Sun.
+    uint uw = uint(clamp(w * kWeightScale, 0.0, 268435456.0) + 0.5);
     if (uw > 0u) {
-        uint uwx = uint(clamp(wx, 0.0, 4096.0) + 0.5);
-        uint uwy = uint(clamp(wy, 0.0, 4096.0) + 0.5);
-        uint ur  = uint(clamp(r,  0.0, 4096.0) + 0.5);
-        uint ug  = uint(clamp(g,  0.0, 4096.0) + 0.5);
-        uint ub  = uint(clamp(b,  0.0, 4096.0) + 0.5);
-        atomicAdd(slots[slot].sumW,  uw);
-        atomicAdd(slots[slot].sumWX, uwx);
-        atomicAdd(slots[slot].sumWY, uwy);
-        atomicAdd(slots[slot].sumR,  ur);
-        atomicAdd(slots[slot].sumG,  ug);
-        atomicAdd(slots[slot].sumB,  ub);
+        uint uwx = uint(clamp(wx * kWeightScale, 0.0, 268435456.0) + 0.5);
+        uint uwy = uint(clamp(wy * kWeightScale, 0.0, 268435456.0) + 0.5);
+        uint ur  = uint(clamp(r  * kWeightScale, 0.0, 268435456.0) + 0.5);
+        uint ug  = uint(clamp(g  * kWeightScale, 0.0, 268435456.0) + 0.5);
+        uint ub  = uint(clamp(b  * kWeightScale, 0.0, 268435456.0) + 0.5);
+        ADD_U64_SMALL(slot, sumWLo,  sumWHi,  uw);
+        ADD_U64_SMALL(slot, sumWXLo, sumWXHi, uwx);
+        ADD_U64_SMALL(slot, sumWYLo, sumWYHi, uwy);
+        ADD_U64_SMALL(slot, sumRLo,  sumRHi,  ur);
+        ADD_U64_SMALL(slot, sumGLo,  sumGHi,  ug);
+        ADD_U64_SMALL(slot, sumBLo,  sumBHi,  ub);
     }
     if (area > 0u) atomicAdd(slots[slot].areaPx, area);
     atomicMax(slots[slot].maxLumBits, floatBitsToUint(maxL));

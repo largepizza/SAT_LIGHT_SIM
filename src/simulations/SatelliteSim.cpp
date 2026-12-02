@@ -4401,7 +4401,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         {
             const uint32_t hdr[8] = {0u, 0u, 1u, 0u, 0u, 0u, 0u, 0u}; // count 0; draw 0 vertices, 1 instance
             vkCmdUpdateBuffer(cmd, glintBuf, 0, sizeof(hdr), hdr);
-            vkCmdFillBuffer(cmd, meshGlareAccumBuf, 0, sizeof(uint32_t) * 12 * kMaxMeshGlareSlots, 0u);
+            vkCmdFillBuffer(cmd, meshGlareAccumBuf, 0, sizeof(uint32_t) * 16 * kMaxMeshGlareSlots, 0u);
             VkBufferMemoryBarrier gb[2] = {};
             gb[0].sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
             gb[0].srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
@@ -16216,7 +16216,7 @@ void SatelliteSim::createFlarePipelines(VulkanContext &ctx)
                          VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, glintBuf, glintMem);
         ctx.slotted(&glintReadBuf, &glintReadMem, &glintReadMapped, sizeof(GpuGlintList),
                     VK_BUFFER_USAGE_TRANSFER_DST_BIT, VulkanContext::kHostReadProps, "glintRead");
-        ctx.createBuffer(sizeof(uint32_t) * 12 * kMaxMeshGlareSlots,
+        ctx.createBuffer(sizeof(uint32_t) * 16 * kMaxMeshGlareSlots,
                          VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                          VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, meshGlareAccumBuf, meshGlareAccumMem);
         VkDescriptorSetLayoutBinding fb[4] = {

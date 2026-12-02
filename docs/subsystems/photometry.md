@@ -143,10 +143,14 @@ an aliased centre) and a blue anamorphic streak the sun doesn't have; both are g
   `tools/harness/glare_track.py`: the glint list is in `state` -> `selection.glints`, host copy `glintReadBuf`).
 - **Unified per-instance bright-region model glare (2026-11-30, `issue_20261130_193030`):** replaced the quarter-res
   5×5 local-maximum peak hunter (`glare_find.comp` reading `flareSourceImg.a`) with a 4×4-tile per-instance reduction
-  over full-res `meshColorImg` (`glare_find.comp` → `meshGlareAccumBuf`, 512 slots × 32 B → `glare_finalize.comp` →
-  `glintBuf`), plus a matching single-workgroup float32 reduction in `viewer_glare_find.comp`. Each glaring pixel
-  accumulates its normalized flux share `L_phot * inst.glareNorm` (integrating to ~1.0 per satellite regardless of
-  magnitude — zero uint32 overflow at mag −28), weighted centroid, tint, and glaring pixel count (`r_bright_px` +
+  over full-res `meshColorImg` (`glare_find.comp` → `meshGlareAccumBuf`, 512 slots × 64 B → `glare_finalize.comp` →
+  `glintBuf`, `kMaxGlints = 512`), plus a matching single-workgroup float32 reduction in `viewer_glare_find.comp`.
+  Flux (`sumL`), centroid (`sumW/WX/WY`), and tint (`sumR/G/B`) all accumulate in 64-bit fixed-point (`kFluxScale = 16`,
+  `kWeightScale = 65536`, 2026-12-01, `issue_20261201_184001`): per-tile `w * 65536 <= 2^28` gives `< 0.02 px` centroid
+  precision even on a 1-pixel distant mesh while staying 130,000× below `2^64` on a 4K solid Sun, and `kMaxGlints = 512`
+  matches `kMaxMeshGlareSlots` so dense clusters never drop glints via atomic races (`glare_cluster.comp` loops with
+  stride 64 over `glints.vertexCount`). Each glaring pixel accumulates its physical specular radiance (`sumL * inst.glareNorm`),
+  weighted centroid, tint, and glaring pixel count (`r_bright_px` +
   `gainScale` packed in `glintColor.a`, exact per-instance range in `glintPos.w`). Specular radiance threshold is
   `smoothstep(1.2, 6.0, l) * roughK` (replacing `150..1500`), so sunlit solar panels (`solar_cell`, `pi·L/E ~ 4..36`)
   and mirrors glare cleanly while diffuse/Earthshine (`<= 1.0`) and rough metal (`rough >= 0.10`) never do.

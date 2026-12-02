@@ -30,16 +30,20 @@ const float kFluxScale     = 16.0;
 struct MeshGlareSlot {
     uint sumLLo;
     uint sumLHi;
-    uint sumW;
-    uint sumWX;
-    uint sumWY;
-    uint sumR;
-    uint sumG;
-    uint sumB;
+    uint sumWLo;
+    uint sumWHi;
+    uint sumWXLo;
+    uint sumWXHi;
+    uint sumWYLo;
+    uint sumWYHi;
+    uint sumRLo;
+    uint sumRHi;
+    uint sumGLo;
+    uint sumGHi;
+    uint sumBLo;
+    uint sumBHi;
     uint areaPx;
     uint maxLumBits;
-    uint pad0;
-    uint pad1;
 };
 layout(set = 0, binding = 2, std430) readonly buffer MeshGlareAccum {
     MeshGlareSlot slots[kMaxGlareSlots];
@@ -59,20 +63,25 @@ float glareLogB(float flare)
     return 6.0 + 6.0 * (1.0 - exp(-(raw - 6.0) / 6.0));
 }
 
+float decodeU64(uint lo, uint hi)
+{
+    return float(hi) * 4294967296.0 + float(lo);
+}
+
 void main()
 {
     uint slot = gl_GlobalInvocationID.x;
     if (slot < 2u || slot >= kMaxGlareSlots) return;
 
     MeshGlareSlot acc = slots[slot];
-    if (acc.sumW == 0u || (acc.sumLLo == 0u && acc.sumLHi == 0u)) return;
+    if ((acc.sumWLo == 0u && acc.sumWHi == 0u) || (acc.sumLLo == 0u && acc.sumLHi == 0u)) return;
 
     MeshInstanceGlare inst = instances[slot];
     float wMesh = inst.rot[0].w;
     float px    = inst.rot[1].w;
     if (wMesh <= 0.0 || inst.glareNorm <= 0.0 || inst.glarePoint <= 0.0) return;
 
-    float sumL  = (float(acc.sumLHi) * 4294967296.0 + float(acc.sumLLo)) / kFluxScale;
+    float sumL  = decodeU64(acc.sumLLo, acc.sumLHi) / kFluxScale;
     float flare = sumL * inst.glareNorm * inst.glarePoint;
     float b     = glareLogB(flare);
     if (b <= pc.glareThreshold) return;
@@ -81,8 +90,15 @@ void main()
     float gainScale = clamp(wMesh * gainK, 0.0, 15.95);
     if (gainScale <= 1e-4) return;
 
-    vec2 uv = clamp(vec2(float(acc.sumWX), float(acc.sumWY)) / float(acc.sumW), 0.0, 1.0);
-    vec3 col = vec3(float(acc.sumR), float(acc.sumG), float(acc.sumB)) / float(acc.sumW);
+    float sumW  = decodeU64(acc.sumWLo,  acc.sumWHi);
+    float sumWX = decodeU64(acc.sumWXLo, acc.sumWXHi);
+    float sumWY = decodeU64(acc.sumWYLo, acc.sumWYHi);
+    float sumR  = decodeU64(acc.sumRLo,  acc.sumRHi);
+    float sumG  = decodeU64(acc.sumGLo,  acc.sumGHi);
+    float sumB  = decodeU64(acc.sumBLo,  acc.sumBHi);
+
+    vec2 uv  = clamp(vec2(sumWX, sumWY) / sumW, 0.0, 1.0);
+    vec3 col = vec3(sumR, sumG, sumB) / sumW;
     float cm = max(max(col.r, col.g), max(col.b, 1e-6));
     col /= cm;
 

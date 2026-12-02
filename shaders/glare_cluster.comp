@@ -75,9 +75,9 @@ void main()
     }
     // The mesh glints (glare_mesh_scene.vert): no occlusion test, as their glare has none. maxPointSize > 0.5 = the
     // list was written this frame.
-    if (gpc.maxPointSize > 0.5 && gl_WorkGroupID.x == 0u && gl_LocalInvocationID.x < kMaxGlints) {
-        uint i = gl_LocalInvocationID.x;
-        if (i < min(glints.vertexCount, kMaxGlints)) {
+    if (gpc.maxPointSize > 0.5 && gl_WorkGroupID.x == 0u) {
+        uint nGlints = min(glints.vertexCount, kMaxGlints);
+        for (uint i = gl_LocalInvocationID.x; i < nGlints; i += 64u) {
             vec4 p = glints.glintPos[i];
             float s = glareLogB(p.z) - gpc.threshold;
             if (s > 0.0)

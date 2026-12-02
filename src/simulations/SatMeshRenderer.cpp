@@ -813,9 +813,9 @@ void SatMeshRenderer::createViewerGlare(VulkanContext &ctx)
             throw std::runtime_error("SatMeshRenderer: viewer glare overlay pass");
     }
 
-    // The glint list: include/glint_list.glsl's layout (SatelliteSim's GpuGlintList, 64 entries).
-    const VkDeviceSize glintBytes = 32 + 64 * 16 * 2;
-    // Host-visible (2 KB): viewerGlintCount() reads the last frame's count for the harness.
+    // The glint list: include/glint_list.glsl's layout (SatelliteSim's GpuGlintList, 512 entries).
+    const VkDeviceSize glintBytes = 32 + 512 * 16 * 2;
+    // Host-visible (16 KB): viewerGlintCount() reads the last frame's count for the harness.
     makeHostBuffer(ctx, glintBytes,
                    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
                        VK_BUFFER_USAGE_TRANSFER_DST_BIT,
