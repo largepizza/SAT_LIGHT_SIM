@@ -686,7 +686,11 @@ terrain_detail.glsl first; invariants and the reasons behind them:
   first. A city record: slot index 0xFFFFFFFF (picking skips it), `meshPx = -1` (the trail pass skips
   it: `sat_point.vert` skips it when `manualTerrainTest` is 2, the trail pass's value — 1 is the LIVE
   draw at renderScale < 1, and keying on > 0.5 hid every sprite at the Medium preset (0.85); that path's
-  manual depth test takes a city light at 0.95 of its range, or the half-res ground hid most of them). The post-flare barrier covers
+  manual depth test takes a city light at 0.95 of its range, or the half-res ground hid most of them). That test
+  takes the FARTHEST of the 3x3 half-res depth texels round the light, soft over 0.92..1 (2026-12-01,
+  issue_20261201_195336): under the true-surface terrain raster (terrain_raster 4/5) the scene depth is the raster's,
+  drawn with the sky TAA jitter, and a single sample made far horizon lights blink with time paused (std 0.82 -> 0.19,
+  >8 levels 2.68% -> 0.28% at its shot 1). A light more than ~one texel below a crest stays hidden. The post-flare barrier covers
   `satListBuf` for INDIRECT_COMMAND_READ (the vertex count grows after the post-orbit barrier). Where the
   sprites carry the light the ground glitter keeps "Ground glitter under sprites" (`city_sprite_ground`
   0.6, slot 202, `cityParams.y`) — a point's display saturates, so sprites cannot carry a dense city's

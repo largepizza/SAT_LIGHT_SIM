@@ -1765,6 +1765,10 @@ launches follow per-program cadences (no real manifest).
     a cos^6 lobe, Lambert, 1 / (d^2 + 30^2), normalised to 1 at the centre, capped at 2.2): bright toward the mount and
     under the masts' aim, falling to the corners; each 10-m slab has its own shade (+-8%) and a weathered mottle at 7 m,
     both fading to their mean past the footprint.
+    A pad casts **no light on cloud, fog or rain** (2026-12-01, issue_20261201_194841): its one engine light per pad
+    (~5e4 cd upward within 300 km) was baked into the engine-light volume's radial steps and drew concentric bands in
+    the rain and low deck over the Gulf pads and blotches on the towers' clouds in motion. Only a burning engine
+    (`launchFillVisuals`) and a droneship's deck floods are engine lights; the pad keeps its sprites, apron and mesh floods.
   - Setting `launches.pad_graphics` (Settings > Launches > GRAPHICS "Launch site graphics"; independent of
     launches being on). Harness `launch pads`, `launch pad <site> [dist_m=] [az=] [h=]`. Cost (RTX 3070 Ti, 1600x900,
     Starbase from 900 m): sky pass within noise (8.09 vs 8.09 ms), scene depth +0.18 ms, CPU ~0; SKY_LITE SPV +288 B
