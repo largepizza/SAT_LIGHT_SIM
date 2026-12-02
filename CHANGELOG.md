@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Changed
+
+- **Wildfires and their smoke are off by default (`issue_20261201_201332`).** The smoke's path into the cloud layer
+  cost up to a third of the cloud march where a fire burned (shot 1: GPU 29.4 -> 20.4 ms at 1600x900) and cut dark
+  blocky holes in the clouds. They stay off until the plume rework. The setting was renamed (`clouds_v2.wildfire_rate`),
+  so a saved "on" from an older version also reads as off once; Weather > Controls > Wildfires turns them back on.
+- **The opening starts 350 m up (`issue_20261201_203017`).** It started on the ground, where the forest birds drowned
+  out the music and the camera felt glued down. At ~295 m above the delta the birds are silent and the train is framed
+  as before.
+
 ### Fixed
 
 - **Satellite flare glares jumping around (`issue_20261201_184001`).** Fixed integer quantization in the mesh glare centroid accumulator (`glare_find.comp` / `glare_finalize.comp`) that teleported distant satellite starbursts to screen corners and empty space, and raised the per-frame mesh glint cap (`kMaxGlints`) from 64 to 512 so dense clusters no longer drop or shuffle flares frame-to-frame.

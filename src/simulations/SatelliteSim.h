@@ -6806,7 +6806,12 @@ private:
     // Wildfires (2026-10-23, Wildfire.h, SatelliteSimWildfire.cpp): hashed on the biome map's fuel x the season's
     // dryness; smoke as plume Gaussians (a contiguous range of the dust list, spectral: smoke.glsl), the front as point
     // sprites (kFireBuf) and its light as engine lights.
-    float wildfireRate = 1.0f;     // clouds_v2.wildfires: x the calibrated fire rate (0 = none)
+    // OFF by default since 2026-12-01 (issue_20261201_201332: the smoke's particle -> cloud-layer path costs up to
+    // ~30 ms of cloud march and cuts blocky dark holes in the clouds; off until the plume rework). The key was renamed
+    // from "wildfires" so every saved 1.0 (settings.json, cinematic / tour key patches) reads as off once; the Weather
+    // window's slider still turns them on. At 0 every wildfire path returns early (weatherFillWildfires,
+    // smokeLayerBuild, weatherFillFireParams, recordWildfireGround, recordSmokeLayer).
+    float wildfireRate = 0.0f;     // clouds_v2.wildfire_rate: x the calibrated fire rate (0 = none)
     float wildfireSmoke = 0.93f;    // clouds_v2.wildfire_smoke (the user's look, baked 2026-11-18): x the smoke's optical depth (was 1.1, 2026-11-25 bake)
     float wildfireLight = 1.0f;    // clouds_v2.wildfire_light: x the fire front's light (points and the glow)
     // The smoke's look (2026-10-26, issues 20261026_204045 / _204239: "too beige", "do we have any controls for smoke?"):
@@ -11088,7 +11093,9 @@ static constexpr float kIntroCloudDriftRate = 6.55e-6f;
 // Where the opening puts the player (intro2's first key): the observer (metres above sea level, floored at the
 // ground) and the look (az / el / vertical FOV, degrees), facing north up Starmind's train.
 static constexpr double kIntroStartLatDeg = 33.56354697522229, kIntroStartLonDeg = -91.28908090163594;
-static constexpr float kIntroStartAltM = 54.56f;
+// 350 m above sea level (~295 m above the delta) since 2026-12-01, issue_20261201_203017: at the ground (54.56) the
+// forest birds (ambience.json, full at 30 m AGL, gone at 300 m) drowned the music and the opening felt glued down.
+static constexpr float kIntroStartAltM = 350.0f;
 static constexpr float kIntroStartAzDeg = 3.19f, kIntroStartElDeg = 18.25f, kIntroStartFovDeg = 46.50f;
 
 // ── UC3 the opening's captions (RELEASE_v1_1_PLAN.md) ─────────────────────

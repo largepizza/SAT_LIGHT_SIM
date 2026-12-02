@@ -521,7 +521,8 @@ for whenever the player un-maximizes later.
 `kIntroCloudPhase` (2.356 rad: the offset only, the player's drift rate is kept), any playing cinematic stopped,
 follow, Track and the inertial lock off, the clock at plain 1x running forward. The place and the look are the
 user's cinematic `intro2`'s first key (`kIntroStart*`, `SatelliteSim.h`): the Mississippi delta (Arkansas) at
-33.564 N, 91.289 W, 54.56 m above sea level (floored at the ground), az 3.19 / el 18.25 / FOV 46.5, facing north up
+33.564 N, 91.289 W, 350 m above sea level (~295 m above the ground; it was 54.56, on the ground, until 2026-12-01:
+issue_20261201_203017, the forest birds drowned the music there and the start felt glued down), az 3.19 / el 18.25 / FOV 46.5, facing north up
 Starmind's train at twilight, the Reflect mirrors' busiest beam site ~55 km east, a Starship climbing out of
 Starbase, Texas to the south. Applied once with `harnessApplyCam` (as the Cinematics playback applies a key: it
 sets `camera.azDeg` AND `obsFacing`, which `buildUI` derives the azimuth from). Then FPS mode on
