@@ -2296,6 +2296,89 @@ double satLobeVisibility(const SatOcclusion &occ, int li, int lobeGroup, const s
     return vis;
 }
 
+SatOcclusionPosed satPoseOcclusion(const SatOcclusion &occ, const std::vector<GpuSatLobe> &lobes,
+                                   const std::vector<GroupPose> &poses, glm::dvec3 src)
+{
+    SatOcclusionPosed p;
+    p.occluders.resize(occ.occluders.size());
+    for (size_t oi = 0; oi < occ.occluders.size(); ++oi)
+    {
+        // As satLobeVisibility: world -> occluder group rest frame -> occluder local frame.
+        const SatOccluder &o = occ.occluders[oi];
+        const GroupPose &Q = poses[o.group];
+        SatOcclusionPosed::Occluder &po = p.occluders[oi];
+        po.toLocal = glm::transpose(o.axes) * glm::transpose(Q.R);
+        po.origin = Q.t + satPivotOffset(occ.groups, poses, o.group, o.pivot);
+        po.centerLocal = glm::transpose(o.axes) * o.center;
+        po.index = (int)oi;
+    }
+    const size_t n = std::min(lobes.size(), occ.lobes.size());
+    p.first.assign(lobes.size(), 0);
+    p.count.assign(lobes.size(), 0);
+    p.mask.assign(lobes.size(), 0ull);
+    for (size_t li = 0; li < n; ++li)
+    {
+        const SatLobeSamples &S = occ.lobes[li];
+        p.first[li] = (int)p.samples.size();
+        p.mask[li] = S.occluderMask;
+        if (S.count == 0 || S.occluderMask == 0)
+            continue;
+        p.count[li] = S.count;
+        const int lobeGroup = (int)lobes[li].group;
+        const GroupPose &P = poses[lobeGroup];
+        for (int s = 0; s < S.count; ++s)
+        {
+            SatOcclusionPosed::Sample smp;
+            const glm::dvec3 nw = P.R * S.n[s];
+            const int sc = S.comp[s];
+            smp.pw = P.R * S.p[s] + P.t + 1e-4 * nw +
+                     (sc >= 0 && sc < (int)occ.compPivot.size() ? satPivotOffset(occ.groups, poses, lobeGroup, occ.compPivot[sc])
+                                                                : glm::dvec3(0.0));
+            smp.w = S.w[s];
+            smp.comp = sc;
+            for (size_t oi = 0; oi < occ.occluders.size() && smp.srcClear; ++oi)
+            {
+                if (!(S.occluderMask & (uint64_t(1) << oi)) || (int)oi == sc)
+                    continue;
+                const SatOcclusionPosed::Occluder &po = p.occluders[oi];
+                const glm::dvec3 org = po.toLocal * (smp.pw - po.origin) - po.centerLocal;
+                if (rayHitsOccluder(occ.occluders[oi], org, po.toLocal * src))
+                    smp.srcClear = false;
+            }
+            p.samples.push_back(smp);
+        }
+    }
+    return p;
+}
+
+glm::dvec2 satLobeVisibilityPosed(const SatOcclusionPosed &p, const SatOcclusion &occ, int li, glm::dvec3 obs)
+{
+    if (li < 0 || li >= (int)p.count.size() || p.count[li] == 0)
+        return glm::dvec2(1.0);
+    const uint64_t mask = p.mask[li];
+    double both = 0.0, obsOnly = 0.0;
+    for (int k = 0; k < p.count[li]; ++k)
+    {
+        const SatOcclusionPosed::Sample &smp = p.samples[(size_t)(p.first[li] + k)];
+        bool blocked = false;
+        for (size_t oi = 0; oi < p.occluders.size() && !blocked; ++oi)
+        {
+            if (!(mask & (uint64_t(1) << oi)) || (int)oi == smp.comp)
+                continue;
+            const SatOcclusionPosed::Occluder &po = p.occluders[oi];
+            const glm::dvec3 org = po.toLocal * (smp.pw - po.origin) - po.centerLocal;
+            blocked = rayHitsOccluder(occ.occluders[oi], org, po.toLocal * obs);
+        }
+        if (!blocked)
+        {
+            obsOnly += smp.w;
+            if (smp.srcClear)
+                both += smp.w;
+        }
+    }
+    return glm::dvec2(both, obsOnly);
+}
+
 GpuSatOcclusionPack packSatOcclusionGpu(const std::vector<AttitudeGroup> &groups, const SatOcclusion &occ,
                                         std::vector<GpuSatLobe> &lobes)
 {

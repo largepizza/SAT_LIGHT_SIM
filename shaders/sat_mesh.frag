@@ -38,6 +38,7 @@ layout(location = 4) flat in uint vComponent;
 layout(location = 5) flat in uint vInstance;
 layout(location = 6) in vec3 vRest;
 layout(location = 7) flat in uint vGroup;
+layout(location = 8) in vec3 vRestNormal; // rest-pose body normal (the lobe explorer's colour-by-lobe)
 
 layout(location = 0) out vec4 outColor;
 layout(location = 1) out float outDist; // scene mode: TRUE distance from the camera (m); other modes
@@ -538,6 +539,43 @@ float latticeCover(MeshMaterial mat)
     return mat.lattice.w > 1.5 ? grid : max(grid, diag); // a grid fin: plates, no diagonals
 }
 
+// ── The lobe explorer's colour-by-lobe (2026-12-01; SatMeshRenderer::setLobeTint, frame.tint) ──────────────────────
+// The table of the viewed type: per component (x = its first entry, y = its entry count), then the entries (xyz = a
+// lobe's rest-pose normal on that component, w = the lobe). A pixel takes the lobe of its component whose normal is
+// nearest its own rest normal: the photometric bake's assignment, read per pixel (no gl_PrimitiveID: that needs the
+// geometryShader feature, which MoltenVK lacks).
+layout(set = 0, binding = 11, std430) readonly buffer MeshLobeTint { vec4 lobeTint[]; };
+int lobeTintPick(uint comp, vec3 n)
+{
+    if (float(comp) >= frame.tint.z)
+        return -1;
+    const vec4 h = lobeTint[comp];
+    const int first = int(h.x), count = int(h.y);
+    int best = -1;
+    float bd = -2.0;
+    for (int k = 0; k < count; ++k) {
+        const vec4 e = lobeTint[first + k];
+        const float d = dot(e.xyz, n);
+        if (d > bd) { bd = d; best = int(e.w + 0.5); }
+    }
+    return best;
+}
+// The explorer's lobe colours (SatelliteSimLobeExplorer.cpp lobeColour: a curated dozen, then golden-angle hues), sRGB.
+vec3 lobeTintColour(int i)
+{
+    const vec3 k[12] = vec3[12](vec3(0.92, 0.34, 0.34), vec3(0.36, 0.72, 0.98), vec3(0.98, 0.79, 0.30),
+                                vec3(0.44, 0.82, 0.59), vec3(0.74, 0.48, 0.92), vec3(0.95, 0.60, 0.29),
+                                vec3(0.35, 0.88, 0.88), vec3(0.96, 0.52, 0.78), vec3(0.70, 0.86, 0.36),
+                                vec3(0.58, 0.62, 0.98), vec3(0.86, 0.70, 0.56), vec3(0.62, 0.90, 0.74));
+    if (i < 12)
+        return k[max(i, 0)];
+    const float h = fract(0.11 + 0.618034 * float(i)) * 6.0, s = 0.55, v = 0.95;
+    const float c = v * s, x = c * (1.0 - abs(mod(h, 2.0) - 1.0)), m = v - c;
+    vec3 r = h < 1.0 ? vec3(c, x, 0.0) : h < 2.0 ? vec3(x, c, 0.0) : h < 3.0 ? vec3(0.0, c, x)
+           : h < 4.0 ? vec3(0.0, x, c) : h < 5.0 ? vec3(x, 0.0, c) : vec3(c, 0.0, x);
+    return r + vec3(m);
+}
+
 void main()
 {
     MeshInstance inst = instances[vInstance];
@@ -811,6 +849,16 @@ void main()
 
     // Viewer output: the sky's own exposure curve, straight into the display-format target.
     vec3 col = vec3(1.0) - exp(-frame.camPos.w * L);
+    // The lobe explorer's colour-by-lobe (the viewed satellite only): flat lobe colours shaded by the view angle, so
+    // the shape reads whatever the lighting; a singled-out lobe stays coloured and the rest go grey.
+    if (frame.tint.x > 0.5 && vInstance == 0u) {
+        const int lobe = lobeTintPick(vComponent, normalize(vRestNormal));
+        const float shade = 0.22 + 0.78 * clamp(dot(normalize(vNormal), V), 0.0, 1.0);
+        vec3 tc = lobe >= 0 ? pow(lobeTintColour(lobe), vec3(2.2)) : vec3(0.02);
+        if (frame.tint.y > -0.5 && lobe != int(frame.tint.y + 0.5))
+            tc = vec3(dot(tc, vec3(0.2126, 0.7152, 0.0722)) * 0.25);
+        col = tc * shade;
+    }
     outColor = vec4(col, 1.0);
     outDist  = 0.0;
 }

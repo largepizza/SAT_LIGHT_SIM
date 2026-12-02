@@ -28,6 +28,9 @@ layout(set = 0, binding = 0, std140) uniform MeshFrame {
     // radius (m); flame1 xyz = the flame's axis x its length (m), w = brightness (0 = none).
     vec4 flame0;
     vec4 flame1;
+    // The lobe explorer's colour-by-lobe (viewer, instance 0): x = 1 to tint, y = the lobe singled out (-1 none),
+    // z = the viewed type's component count (sat_mesh.frag lobeTint; SatMeshRenderer::setLobeTint).
+    vec4 tint;
 } frame;
 
 struct MeshInstance {

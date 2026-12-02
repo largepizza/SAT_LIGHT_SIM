@@ -4758,7 +4758,8 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
 }
 
 // ─── Model viewer (Phase 4b) ─────────────────────────────────────────────────
-void SatelliteSim::openModelViewer(int typeIdx, const char *label, float altM, int satIndex, bool popOut)
+void SatelliteSim::openModelViewer(int typeIdx, const char *label, float altM, int satIndex, bool popOut,
+                                   bool openWindow)
 {
     if (typeIdx < 0 || typeIdx >= (int)satTypes.size() || !meshRenderer.typeMesh(typeIdx))
         return;
@@ -4783,7 +4784,8 @@ void SatelliteSim::openModelViewer(int typeIdx, const char *label, float altM, i
     viewerObsNextWall = 0.0; // refresh the readouts now
     viewerCheckValue[0][0] = viewerCheckValue[1][0] = viewerCheckValue[2][0] = viewerCheckNote[0] = '\0';
     viewerCheckAwaiting = viewerCheckRequested = false;
-    infoChrome.open = true;             // the satellite window
+    if (openWindow)
+        infoChrome.open = true;         // the satellite window (not when only the lobe explorer follows the selection)
     if (popOut)
         viewerChrome.open = true;       // ... and the 3D view on its own (the constellation VIEW)
 }
@@ -5178,9 +5180,9 @@ void SatelliteSim::recordModelViewer(VkCommandBuffer cmd, float dt)
 {
     FPROF_SCOPE("recordModelViewer");
     viewerMarkerLabels[0].on = viewerMarkerLabels[1].on = false;
-    if (meshRendererInit && (infoChrome.open || viewerChrome.open))
+    if (meshRendererInit && (infoChrome.open || viewerChrome.open || lexChrome.open))
         viewerSyncModel(); // the selection's slot may have staged since buildUI
-    if (!meshRendererInit || (!infoChrome.open && !viewerChrome.open) || viewerType < 0 ||
+    if (!meshRendererInit || (!infoChrome.open && !viewerChrome.open && !lexChrome.open) || viewerType < 0 ||
         viewerType >= (int)satTypes.size() || !meshRenderer.viewerView())
         return;
     const SatMeshRenderer::TypeMesh *tm = meshRenderer.typeMesh(viewerType);
@@ -5506,6 +5508,7 @@ void SatelliteSim::recordModelViewer(VkCommandBuffer cmd, float dt)
         }
     }
     viewerArmPartsDrawn_ = nArm;
+    frame.tint = lobeExplorerViewerTint(); // the lobe explorer's colour-by-lobe (SatelliteSimLobeExplorer.cpp)
     meshRenderer.recordViewer(cmd, frame, inst, viewerType, envProbes.probeSet(0), armInst, armTypes, nArm);
 
     // ── Glare on its glints (2026-09-26) ───────────────────────────────────

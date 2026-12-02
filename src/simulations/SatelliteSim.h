@@ -2917,7 +2917,8 @@ private:
     std::string constCategoryOf(const ConstellationConfig &c) const;
     // Open the satellite window (and, with popOut, the 3D view as well — what the constellation row's
     // VIEW does, since that caller asked for the view rather than the readout).
-    void openModelViewer(int typeIdx, const char *label, float altM, int satIndex = -1, bool popOut = false);
+    void openModelViewer(int typeIdx, const char *label, float altM, int satIndex = -1, bool popOut = false,
+                         bool openWindow = true); // openWindow false: retarget the viewer only (the lobe explorer)
     // The viewed object's model can change under the same index (2026-10-19): a rocket stages (stack -> upper stage), a
     // ship starts its entry, a transient becomes a fireball. Called by updateViewerView AND recordModelViewer (the
     // selection's slot is rewritten between them), so the switch lands in the frame it happens: same camera direction,
@@ -4351,7 +4352,10 @@ private:
     void lobeExplorerOpen(int sat);
     void buildLobeExplorerWindow(const UIInput &inp, UIRenderer &ui);
     void buildLobeExplorerMarks(float W, float H);
-    bool lobeExplorerScene(int sat, SatLobeMapScene &out, double &refMag);
+    bool lobeExplorerScene(int sat, double t, SatLobeMapScene &out, double *refMag = nullptr);
+    void lobeExplorerTrail();
+    glm::vec4 lobeExplorerViewerTint();             // frame.tint for the viewer render (recordModelViewer)
+    void lobeExplorerAimViewer(const glm::dvec3 &dBody); // the viewer's camera looks from this body direction
     bool lobeExplorerTick();
     bool lobeExplorerReady() const;
     void lobeExplorerColour();

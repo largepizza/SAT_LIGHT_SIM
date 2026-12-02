@@ -120,6 +120,9 @@ void SatMeshRenderer::init(VulkanContext &ctx, const EarthTextures &earth, const
     // By dirty range: writeShadowAccel marks the slot it writes.
     makeMirrorBuffer(ctx, (VkDeviceSize)kAccelSlots * kAccelStride * sizeof(glm::uvec4), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                      accelBuf, accelMem, &accelMapped, false, "meshShadowAccel");
+    // The lobe explorer's colour-by-lobe table, by dirty range (setLobeTint), zeros until set.
+    makeMirrorBuffer(ctx, (VkDeviceSize)kLobeTintCap * sizeof(glm::vec4), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, lobeTintBuf,
+                     lobeTintMem, &lobeTintMapped, false, "meshLobeTint");
 
     VkSamplerCreateInfo sci{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     sci.magFilter = VK_FILTER_LINEAR;
@@ -154,7 +157,8 @@ void SatMeshRenderer::cleanup(VkDevice d)
     destroy(d, checkReadMem, vmaFreeMem);
     destroy(d, checkPass, vkDestroyRenderPass);
     if (vctx_)
-        for (void *m : {checkFrameMapped, glareFrameMapped, sceneFrameMapped, frameMapped, instanceMapped, accelMapped})
+        for (void *m : {checkFrameMapped, glareFrameMapped, sceneFrameMapped, frameMapped, instanceMapped, accelMapped,
+                         lobeTintMapped})
             if (m)
                 vctx_->mirrorForget(m); // (frames in flight: no more copies into these)
     destroy(d, checkFrameBuf, vkDestroyBuffer);
@@ -207,6 +211,9 @@ void SatMeshRenderer::cleanup(VkDevice d)
     destroy(d, accelBuf, vkDestroyBuffer);
     destroy(d, accelMem, vmaFreeMem);
     accelMapped = nullptr;
+    destroy(d, lobeTintBuf, vkDestroyBuffer);
+    destroy(d, lobeTintMem, vmaFreeMem);
+    lobeTintMapped = nullptr;
     destroy(d, materialBuf, vkDestroyBuffer);
     destroy(d, materialMem, vmaFreeMem);
     destroy(d, occluderBuf, vkDestroyBuffer);
@@ -229,7 +236,7 @@ void SatMeshRenderer::createDescriptors(VulkanContext &ctx)
 {
     const VkShaderStageFlags vf = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
     const VkShaderStageFlags f = VK_SHADER_STAGE_FRAGMENT_BIT;
-    VkDescriptorSetLayoutBinding b[11] = {
+    VkDescriptorSetLayoutBinding b[12] = {
         {0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, vf, nullptr},
         {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, vf, nullptr},
         {2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, f, nullptr},
@@ -241,9 +248,10 @@ void SatMeshRenderer::createDescriptors(VulkanContext &ctx)
         {8, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, f, nullptr},  // every env probe's SH irradiance
         {9, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, f, nullptr}, // viewer background (HDR)
         {10, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, f, nullptr}, // shadow-ray accel (writeShadowAccel)
+        {11, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, f, nullptr}, // the lobe explorer's colour-by-lobe table
     };
     VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    li.bindingCount = 11;
+    li.bindingCount = 12;
     li.pBindings = b;
     vkCreateDescriptorSetLayout(ctx.device, &li, nullptr, &descLayout);
 
@@ -251,7 +259,7 @@ void SatMeshRenderer::createDescriptors(VulkanContext &ctx)
     // its own frame UBO (all can be recorded in one frame, and a shared host-written UBO would hold only
     // the last write).
     VkDescriptorPoolSize ps[3] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 4},
-                                  {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 24},
+                                  {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 28},
                                   {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 16}};
     VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     pi.poolSizeCount = 3;
@@ -283,7 +291,8 @@ void SatMeshRenderer::createDescriptors(VulkanContext &ctx)
     };
     VkDescriptorBufferInfo shInfo{probes_.shBuffer, 0, VK_WHOLE_SIZE};
     VkDescriptorBufferInfo accelInfo{accelBuf, 0, VK_WHOLE_SIZE};
-    VkWriteDescriptorSet w[7] = {};
+    VkDescriptorBufferInfo tintInfo{lobeTintBuf, 0, VK_WHOLE_SIZE};
+    VkWriteDescriptorSet w[8] = {};
     w[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 0, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
             nullptr, &frameInfo, nullptr};
     w[1] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 1, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
@@ -295,9 +304,21 @@ void SatMeshRenderer::createDescriptors(VulkanContext &ctx)
             nullptr, &shInfo, nullptr};
     w[6] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 10, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
             nullptr, &accelInfo, nullptr};
-    frameSafeUpdateDescriptorSets(ctx.device, 7, w, 0, nullptr);
+    w[7] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 11, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+            nullptr, &tintInfo, nullptr};
+    frameSafeUpdateDescriptorSets(ctx.device, 8, w, 0, nullptr);
     }
     writeGeometryDescriptors();
+}
+
+void SatMeshRenderer::setLobeTint(const glm::vec4 *data, uint32_t count)
+{
+    if (!lobeTintMapped || !vctx_)
+        return;
+    count = std::min(count, kLobeTintCap);
+    if (count > 0)
+        memcpy(lobeTintMapped, data, sizeof(glm::vec4) * count);
+    vctx_->mirrorDirty(lobeTintMapped, 0, sizeof(glm::vec4) * std::max(count, 1u));
 }
 
 // Binding 9 of the viewer's set only: the pipelines of the other two never read it.

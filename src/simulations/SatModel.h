@@ -595,6 +595,36 @@ std::vector<glm::dvec3> satSubTriangleCentroids(int m);
 double satLobeVisibility(const SatOcclusion &occ, int li, int lobeGroup, const std::vector<GroupPose> &poses,
                          glm::dvec3 src, bool testSource, glm::dvec3 obs);
 
+// satLobeVisibility for MANY observer directions at one pose and one source (2026-12-01, the lobe explorer's map):
+// the samples and occluders are posed once, and each sample's source ray is tested once. Same samples, masks,
+// pivots and ray tests, so it returns what satLobeVisibility does (the explorer's `lobex` checks it).
+struct SatOcclusionPosed
+{
+    struct Occluder
+    {
+        glm::dmat3 toLocal{1.0}; // world -> the occluder's local frame
+        glm::dvec3 origin{0.0};  // the occluder group's posed translation (with its pivot offset)
+        glm::dvec3 centerLocal{0.0};
+        int index = 0;           // into SatOcclusion::occluders
+    };
+    struct Sample
+    {
+        glm::dvec3 pw{0.0}; // world position, nudged off its surface
+        double w = 0.0;
+        int comp = -1;
+        bool srcClear = true;
+    };
+    std::vector<Occluder> occluders;
+    std::vector<Sample> samples;
+    std::vector<int> first, count; // per lobe, into samples
+    std::vector<uint64_t> mask;    // per lobe
+};
+SatOcclusionPosed satPoseOcclusion(const SatOcclusion &occ, const std::vector<GpuSatLobe> &lobes,
+                                   const std::vector<GroupPose> &poses, glm::dvec3 src);
+// Lobe li toward world direction obs: x = the share with both rays clear (satLobeVisibility with testSource), y =
+// the share with the observer ray clear (testSource false: earthshine). (1, 1) for a lobe that is never occluded.
+glm::dvec2 satLobeVisibilityPosed(const SatOcclusionPosed &p, const SatOcclusion &occ, int li, glm::dvec3 obs);
+
 // GPU form of SatOcclusion (sat_orbit.comp's SatOccluder / SatLobeSample; std430). Every position
 // and axis is in the ROOT TRIAD coordinates of its group's tree — the same convention as
 // GpuSatLobe::normalT — so the shader maps it to world with the group frame it already builds:
