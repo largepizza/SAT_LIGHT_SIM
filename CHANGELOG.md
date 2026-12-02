@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Added
+
+- **Lobe explorer.** The Info window's new "Lobes" button opens a window for the selected satellite: a map of how
+  bright it looks from every direction around it, for its Sun, earthshine and pose right now, beside the list of its
+  lobes. Colour the map by lobe or by magnitude; point at it to read the brightness and which lobes it comes from;
+  point at a lobe to see its light alone. The map shows the Sun, your direction, the Earth's disc and each lobe's
+  glint. A new demonstrator, "Demo: boxes with wings" (Demonstrators roster), is a box with two Sun-tracking wings to
+  learn it on.
+
 ### Fixed
 
 - **Satellite flare glares jumping around (`issue_20261201_184001`).** Fixed integer quantization in the mesh glare centroid accumulator (`glare_find.comp` / `glare_finalize.comp`) that teleported distant satellite starbursts to screen corners and empty space, and raised the per-frame mesh glint cap (`kMaxGlints`) from 64 to 512 so dense clusters no longer drop or shuffle flares frame-to-frame.

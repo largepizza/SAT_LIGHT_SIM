@@ -11,6 +11,8 @@ Bare-bones shapes that each show one term of the lighting model, flown by the "d
                       (two ground points ~350 km apart along the track).
   demo_sphere_matte   a Lambert sphere (closed-form phase curve).
   demo_sphere_mirror  a mirror sphere (the same brightness at every phase angle).
+  demo_box_wings      a box with two Sun-tracking wings: six face lobes plus the wings' two (the lobe explorer's
+                      teaching case).
 
 Sun-referenced body frame (the first, third and fourth): +Z = nadir exactly, +X = as near the Sun as that
 allows. On a dawn-dusk sun-synchronous orbit the Sun is near the horizontal, psi = 90 deg from nadir. A mirror
@@ -42,7 +44,15 @@ MATERIALS = [
     # The sphere's metal: polished, not a perfect mirror. A faceted sphere needs each facet's lobe as wide as the
     # facets are apart (5.7 deg at 3 subdivisions), or it glints facet by facet.
     {"name": "demo_polished", "preset": "mirror", "roughness": POLISH_ROUGHNESS},
+    # The box with wings (the lobe explorer's teaching case): a pale, satin box, shiny dark cells, a matte back.
+    {"name": "demo_box", "preset": "white_paint", "diffuse_albedo": 0.45, "specular_f0": 0.04, "roughness": 0.35},
+    {"name": "demo_cells", "preset": "solar_cell"},
+    {"name": "demo_back", "preset": "white_paint", "diffuse_albedo": 0.3, "specular_f0": 0.04, "roughness": 0.4},
 ]
+
+BOX_M = [3.0, 2.0, 1.0]       # the box with wings: x (velocity), y (cross-track), z (nadir)
+WING_M = [3.0, 5.0]           # each wing: x by y
+WING_GAP_M = 0.3              # between the box's side and a wing's root
 
 SUN_FRAME = [{
     "name": "bus",
@@ -175,6 +185,22 @@ def main():
         "(F = the mirror's reflectance).",
         ORBIT_FRAME, [{"name": "sphere", "type": "sphere", "group": "bus", "radius": SPHERE_R_M, "subdivisions": 3,
                       "material": "demo_polished"}])
+
+    wing_y = BOX_M[1] / 2 + WING_GAP_M + WING_M[1] / 2
+    wings = [{"name": "wing_" + tag, "type": "plane", "group": "wings", "size": WING_M,
+              "position": [0.0, sign * wing_y, 0.0], "rotation_deg": [180, 0, 0],
+              "material": "demo_cells", "back_material": "demo_back"} for tag, sign in (("left", 1.0), ("right", -1.0))]
+    models["demo_box_wings"] = model(
+        "Demo: box with wings",
+        f"A {BOX_M[0]:g} x {BOX_M[1]:g} x {BOX_M[2]:g} m box (six faces, six lobes) with two {WING_M[0]:g} x "
+        f"{WING_M[1]:g} m wings on one cross-track hinge that turn their cells to the Sun (two lobes: every cell "
+        "faces the same way, and so does every back). Body +Z = nadir, +X = velocity, +Y = cross-track. The lobe "
+        "explorer's teaching case: six face regions, three of them lit, and the wings' lobe sliding over them as the "
+        "hinge turns.",
+        ORBIT_FRAME + [{"name": "wings", "parent": "bus",
+                        "hinge": {"position": [0, 0, 0], "axis": [0, 1, 0]},
+                        "joint": {"mode": "track", "vector": [0, 0, -1], "target": "sun"}}],
+        [{"name": "box", "type": "box", "group": "bus", "size": BOX_M, "material": "demo_box"}] + wings)
 
     os.makedirs(OUT, exist_ok=True)
     for mid, m in models.items():

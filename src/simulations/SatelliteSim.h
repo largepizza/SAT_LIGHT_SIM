@@ -60,6 +60,7 @@ struct Active;
 struct Command;
 enum class Status;
 } // namespace harness
+struct SatLobeMapScene; // SatLobeMap.h: the lobe explorer's map scene
 
 // The knockout table and settings tab names live in SatelliteSimUI.cpp; the harness reads them by
 // name through these (docs/HARNESS.md: `knockout`, `ui open settings tab=...`).
@@ -4339,6 +4340,25 @@ private:
     void spaceWeatherRaster(double t);
     void spaceWeatherRecordUpload(VkCommandBuffer cmd);
     void spaceWeatherDestroy(VkDevice device);
+
+    // ── Lobe explorer (SatelliteSimLobeExplorer.cpp, 2026-12-01, .plans/LOBE_EXPLORER_PLAN.md) ────────────────────
+    // The selected model satellite's brightness map (SatLobeMap: body frame, every direction, split by lobe) beside
+    // its lobe list. Opened from the Info window's ACTIONS "Lobes" or the harness `lobex`; follows the selection.
+    struct LexState;                  // (defined in SatelliteSimLobeExplorer.cpp; shared_ptr so it may stay incomplete)
+    std::shared_ptr<LexState> lex_;
+    WindowChrome lexChrome;
+    bool hovLexClose = false;
+    void lobeExplorerOpen(int sat);
+    void buildLobeExplorerWindow(const UIInput &inp, UIRenderer &ui);
+    void buildLobeExplorerMarks(float W, float H);
+    bool lobeExplorerScene(int sat, SatLobeMapScene &out, double &refMag);
+    bool lobeExplorerTick();
+    bool lobeExplorerReady() const;
+    void lobeExplorerColour();
+    bool lobeExplorerEnsureImage(UIRenderer &ui);
+    void lobeExplorerRecordUpload(VkCommandBuffer cmd);
+    void lobeExplorerDestroy(VkDevice device);
+    int lobeExplorerHarness(const harness::Command &c, int frame, nlohmann::json &r, std::string &err);
     UIImage swEl;
     std::vector<UITextQuad> swQuads;
     std::vector<UITextRun> swRuns;

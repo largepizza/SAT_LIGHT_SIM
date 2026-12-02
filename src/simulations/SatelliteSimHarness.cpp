@@ -208,6 +208,7 @@ const char *kHelp =
     "time [set <iso>|add <s>|sun <el deg|noon|midnight> [rising|setting]|pause|play|scale <label>|reverse on/off]; "
     "observer lat= lon= [agl=|alt=]; beams [list|vol] | beams go [rank=] [dist_km=] [bearing=] [agl=|alt=] [look=site|up|none]; snapshot <profile_log.jsonl> [index=-1] [settings=on|off] [clamp=on] [drift=intro|default]; report list [dir] | report info <issue dir> | report load <issue dir> [shot=1] [settings=on|off] [clamp=on] [trail=on|off] | report shot [note] [new=1] [title=] [bar=1] | report mark [issue] shot= [pin=x,y|off] [rect=x,y,w,h|off] | report export [issue]; drift [default] [phase=] [rate=]; intro [state|play [at=<s>] [bench=1] [first=1]|skip|notice off]; camera [az= el= fov= roll=] | camera look|track <sun|moon|sel|planet name|off>; "
     "select sat <i> | select const <name> [n=<k>] | select planet <name> | select star <name> | select none; follow [off] [offset=x,y,z]; track [on|off]; viewer [aim=free|observer|toward|sun] [light=live|studio] [glare=on|off] [shadows=on|off] [dist=<radii>]; "
+    "lobex [open|close] [sat=<i>|selected] [colour=lobe|mag] [sun=|earth=|auto=on|off] [range=<b>,<f>] [lobe=<n>|none] [pointer=<lon>,<lat>|off] [grid|sunmark|you|earthmark|glints=on|off]; "
     "const <name|all> on|off [highlight=on|off] | const list; roster list | sets | set <id>|main | remove <name> | add <name>; orbits [state] | <name>|all on|off | terminator|equator on|off | alt <km> | width <px> | opacity <a> | next <name> align|extreme; set <section.key> <value>; get [section[.key]]; expect <key|cine.path> <value> [tol=]; "
     "exposure [auto|hold|fast]; "
     "preset <name>; knockout <none|mask|+key|-key ...> | knockout list; capture <name> [ui=on] [crop=x,y,w,h] [scale=s] [wait=1]; photo <name> [scale=1-4] [frames=N]; "
@@ -3038,6 +3039,15 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         r["message"] = bulkResult;
         return Status::Done;
     }
+    if (n == "lobex")
+    {
+        // The lobe explorer (SatelliteSimLobeExplorer.cpp): options on the first frame, then wait for the map.
+        std::string err;
+        const int done = lobeExplorerHarness(c, a.frame, r, err);
+        if (!err.empty())
+            fail("lobex: " + err);
+        return done ? Status::Done : Status::Pending;
+    }
     if (n == "viewer")
     {
         auto onOff =[&](const char *key, bool &v) {
@@ -4597,6 +4607,8 @@ Status SatelliteSim::harnessExec(harness::Active &a)
                 return &wxChrome;
             if (l == "skyevents" || l == "sky")
                 return &skChrome;
+            if (l == "lobes" || l == "lobex")
+                return &lexChrome;
             return nullptr;
         };
         if (sub == "dump")
@@ -4932,7 +4944,7 @@ Status SatelliteSim::harnessExec(harness::Active &a)
             if (lower(pos(1)) == "all")
                 consoleOpen_ = settingsChrome.open = viewControlsChrome.open = traceChrome.open = infoChrome.open =
                     viewerChrome.open = cineChrome.open = bmChrome.open = msChrome.open = rpChrome.open = wxChrome.open =
-                        skChrome.open = false;
+                        skChrome.open = lexChrome.open = false;
             else if (lower(pos(1)) == "console")
                 consoleOpen_ = false;
             else if (WindowChrome *ch = chromeOf(pos(1)))
