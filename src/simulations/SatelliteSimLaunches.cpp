@@ -989,6 +989,9 @@ void SatelliteSim::launchInitBlock(bool keepPlanes)
     L.walkOk = false;
     L.walkList.clear();
     L.visList.clear();
+    // (2026-12-01) It points into the batches just freed: a `state` (launchStateJson's capsule rows) before the next
+    // launchUpdate rebuilt it read freed memory - the harness's `roster set <id>; select const ...` crash.
+    L.crewList.clear();
     L.chunked.clear();
     ++L.batchEpoch;
     if (!keepPlanes)
