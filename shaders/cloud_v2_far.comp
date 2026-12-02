@@ -102,10 +102,16 @@ void main()
     // the half-res scene depth: from orbit it alternated per pixel over land (a dot grid through the layer),
     // and the bases already ride on the ground (cv2FarColumn's lift).
     if (eyeH > 16000.0 && t > 0.0 && cloud.farBlend > 0.0 && (cloud.dbgDisableMask & 32768u) == 0u && cv2.look.x > 0.0) {
-        vec3  rel = dir * t;
-        vec3  up  = normalize(eye + rel);
-        float mu  = max(-dot(dir, up), 0.02);
-        float fp  = t * pixAng / max(mu, 0.15);   // the ground footprint, stretched along a grazing view
+        vec3  rel   = dir * t;
+        vec3  up    = normalize(eye + rel);
+        float muRaw = max(-dot(dir, up), 0.0);
+        float mu    = max(muRaw, 0.02);
+        // Grazing footprint un-clamped down to muRaw = 0.04 (was 0.15): keeps nadir/mid views bit-identical
+        // while properly mip-filtering stretched grazing clouds along the limb (issue_20261201_202332).
+        float fp    = t * pixAng / max(muRaw, 0.04);
+        // Soft physical limb roll-off as the view goes tangent to the 1.5 km sphere so the horizon feathers
+        // smoothly into the atmospheric limb haze instead of clipping at a hard 1-px circle.
+        float limbW = smoothstep(0.0, 0.075, muRaw);
         CV2Pos p  = cv2Pos(rel, eyeH, enuToEcef);
 
         // The upper layers (altocumulus / altostratus, cirrus): thin, sampled inside their own lenses along the
@@ -160,8 +166,9 @@ void main()
             float hTop = c.base + span * mix(max(0.25, pow(c.e, 0.83)), mix(0.5, 1.0, c.e), c.strat);
             float muS  = dot(up, sunDir);
             // The slope's cosine relative to the flat top's; the shaded side keeps some (multiple scattering
-            // through the turret): a top tilted from the light reads darker, not black.
-            float relief = muS > 1e-3 ? clamp(mix(1.0, dot(n, sunDir) / muS, 0.5 * smoothstep(0.1, 0.5, c.e)), 0.4, 1.5) : 1.0;
+            // through the turret): a top tilted from the light reads darker, not black. Damped near the limb
+            // where the stretched footprint aliases finite-difference relief slopes.
+            float relief = muS > 1e-3 ? clamp(mix(1.0, dot(n, sunDir) / muS, 0.5 * smoothstep(0.1, 0.5, c.e) * smoothstep(0.04, 0.18, muRaw)), 0.4, 1.5) : 1.0;
             // Review 21: a partly covered pixel is that share of full-depth cloud and the rest clear (an AREA mix). It
             // was one cloud of the share x the depth: reflectance is concave in depth (half of a tau-20 cloud reflects
             // ~0.4 of its pixel, a tau-10 one ~0.2), so broken cloud from orbit was a uniform translucent grey that the
@@ -193,6 +200,8 @@ void main()
             Lout = Lh + Th * Lout;
             Tout *= Th;
         }
+        Lout *= limbW;
+        Tout  = mix(1.0, Tout, limbW);
     }
     imageStore(outFar, pix, vec4(Lout, Tout));
 }

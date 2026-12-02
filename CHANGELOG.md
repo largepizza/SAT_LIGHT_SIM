@@ -14,6 +14,7 @@
 
 ### Fixed
 
+- **Horizon cloud banding, pixelation, and stair-stepped limb edges (`issue_20261201_202332`, `issue_20261201_201332` shot 2).** Interpolated sparse-orbit cloud resolve depth bilinearly per pixel to eliminate 5-pixel horizontal scanline banding; ramped the far cloud layer smoothly to 1.0 near the grazing orbital horizon with limb feathering and bilinear compositing to remove coarse pixelation and double horizons; and switched orbital grazing sky rays in the 3D aerial-perspective limb LUT to tangent-centered `asinh` Z-slicing with telephoto frustum clamping and pinned limb-straddling rows, removing rectangular stair-stepped horizon cliffs, telephoto atmosphere bands, and bright limb hairlines while reducing orbital GPU frame times by 15-21%.
 - **Satellite flare glares jumping around (`issue_20261201_184001`).** Fixed integer quantization in the mesh glare centroid accumulator (`glare_find.comp` / `glare_finalize.comp`) that teleported distant satellite starbursts to screen corners and empty space, and raised the per-frame mesh glint cap (`kMaxGlints`) from 64 to 512 so dense clusters no longer drop or shuffle flares frame-to-frame.
 - **Banded rain and cloud light over launch pads (`issue_20261201_194841`).** Launch pads no longer light the clouds,
   fog and rain around them at night. That light drew concentric bands in the rain over the Gulf pads and grey blotches

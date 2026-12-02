@@ -58,22 +58,66 @@ vec4 skyApLimbFrame(mat3 camToENU, float fovY, float aspect, float obsR)
     float limbAtm = (obsR > R_ATMOS) ? skyApLimbZ(obsR, R_ATMOS) : limbZ;
     float band = skyApBand(fovY).y;
     float z0 = limbZ - band, z1 = max(limbZ, limbAtm) + band;
+    // Clamp the limb grid's sin(el) span to the camera's visible elevation range (+6% margin >= 3.5 rows)
+    // so narrow-FOV telephoto views don't spend 85% of the 64 rows off-screen above/below the frustum
+    // (2026-12-01, issue_20261201_202332 shot 3: 0.50 deg FOV was 97 px/row -> ~10 px/row).
+    if (sc < 0.97 * ce) {
+        vec3 rgt = camToENU * vec3(th * aspect, 0.0, 0.0);
+        vec3 upv = camToENU * vec3(0.0, th, 0.0);
+        vec3 bck = camToENU * vec3(0.0, 0.0, -1.0);
+        float vMin =  1.0, vMax = -1.0;
+        for (int iy = -1; iy <= 1; ++iy) {
+            for (int ix = -1; ix <= 1; ++ix) {
+                float dz = normalize(bck + float(ix) * rgt + float(iy) * upv).z;
+                vMin = min(vMin, dz);
+                vMax = max(vMax, dz);
+            }
+        }
+        float pad = max((vMax - vMin) * 0.06, 1e-4);
+        if (vMax + pad > z0 && vMin - pad < z1) {
+            float nz0 = max(z0, vMin - pad);
+            float nz1 = min(z1, vMax + pad);
+            if (nz1 > nz0 + 1e-5) {
+                z0 = nz0;
+                z1 = nz1;
+            }
+        }
+    }
     return vec4(atan(fwd.x, fwd.y), azH, z0, z1 - z0);
 }
 
-// Slice coordinate (0..Z-1) of distance t on a ray entering the atmosphere at tStart with length L (bilateral log).
+// Slice coordinate (0..Z-1) of distance t on a ray entering the atmosphere at tStart with length L.
+// Ground/Earth-hitting rays use bilateral log (dense air at the eye and/or Earth surface: u=0, u=1).
+// Orbital limb-grazing sky rays (limbChord: observer above R_ATMOS and ray misses R_EARTH) enter and
+// exit at 100 km vacuum while nearly all air mass, elevated terrain and limb clouds sit near the
+// tangent point u = 0.5; bilateral log puts slices 15..16 ~700-900 km apart right across u = 0.5
+// (+39% blue error on grazing terrain/cloud hits, issue_20261201_202332 shots 3 & 4). Those rays
+// use asinh centered at u = 0.5 (max error 40% -> 0.4%). Both maps agree exactly at u = 0 and u = 1.
+const float kSkyApLimbB    = 0.10;
+const float kSkyApLimbInvB = 10.0;
+const float kSkyApLimbAs   = 2.99822295;   // asinh(10.0)
+
 float skyApSliceU(float u, float a)
 {
     float fm = log(1.0 + 1.0 / a);
     return (log((a + u) / (a + 1.0 - u)) + fm) / (2.0 * fm) * float(kSkyApZ - 1);
 }
-float skyApSlice(float t, float tStart, float L)
+float skyApSlice(float t, float tStart, float L, bool limbChord)
 {
     L = max(L, 1.0);
-    return skyApSliceU(clamp((t - tStart) / L, 0.0, 1.0), cv2.skyAp.y / L);
+    float u = clamp((t - tStart) / L, 0.0, 1.0);
+    if (limbChord) {
+        float v = 2.0 * u - 1.0;
+        return 0.5 * (1.0 + asinh(v * kSkyApLimbInvB) / kSkyApLimbAs) * float(kSkyApZ - 1);
+    }
+    return skyApSliceU(u, cv2.skyAp.y / L);
 }
-float skyApSliceInvU(float s, float a)
+float skyApSliceInvU(float s, float a, bool limbChord)
 {
+    if (limbChord) {
+        float sn = 2.0 * s / float(kSkyApZ - 1) - 1.0;
+        return 0.5 + 0.5 * kSkyApLimbB * sinh(sn * kSkyApLimbAs);
+    }
     float e = exp((2.0 * s / float(kSkyApZ - 1) - 1.0) * log(1.0 + 1.0 / a));
     return (e * (a + 1.0) - a) / (1.0 + e);
 }
@@ -123,11 +167,38 @@ bool skyApLimbCoord(vec3 dir, vec4 fr, float limbZ, bool ground, out vec3 fc, ou
 #else
     if (fe < 0.0 || fe > float(kSkyApLimbE - 1)) return false;
 #endif
-    float fH = (limbZ - fr.z) / fr.w * float(kSkyApLimbE - 1);
-    if (ground) fe = min(fe, ceil(fH) - 1.0);
-    float e0 = min(floor(fe), float(kSkyApLimbE - 2));
-    e0 = ground ? min(e0, ceil(fH) - 2.0) : max(e0, floor(fH) + 1.0);
-    e0 = clamp(e0, 0.0, float(kSkyApLimbE - 2));
+    float fH  = (limbZ - fr.z) / fr.w * float(kSkyApLimbE - 1);
+    int   kG  = int(floor(fH));
+    int   kS  = kG + 1;
+    float eps = max(1e-5, abs(limbZ) * 2e-5);
+    float e0, ef;
+    if (kG >= 1 && kS <= kSkyApLimbE - 2 && eps < 0.4 * fr.w / float(kSkyApLimbE - 1)) {
+        if (ground) {
+            float fm = float(kG - 1);
+            if (fe >= fm) {
+                e0 = fm;
+                ef = clamp((fe - fm) / max(fH - fm, 1e-4), 0.0, 1.0);
+            } else {
+                e0 = clamp(floor(fe), 0.0, max(fm - 1.0, 0.0));
+                ef = clamp(fe - e0, 0.0, 1.0);
+            }
+        } else {
+            float fs = float(kS);
+            if (fe <= fs + 1.0) {
+                e0 = fs;
+                ef = clamp((fe - fH) / max(fs + 1.0 - fH, 1e-4), 0.0, 1.0);
+            } else {
+                e0 = clamp(floor(fe), fs + 1.0, float(kSkyApLimbE - 2));
+                ef = clamp(fe - e0, 0.0, 1.0);
+            }
+        }
+    } else {
+        if (ground) fe = min(fe, ceil(fH) - 1.0);
+        e0 = min(floor(fe), float(kSkyApLimbE - 2));
+        e0 = ground ? min(e0, ceil(fH) - 2.0) : max(e0, floor(fH) + 1.0);
+        e0 = clamp(e0, 0.0, float(kSkyApLimbE - 2));
+        ef = clamp(fe - e0, 0.0, 1.0);
+    }
     float da = atan(dir.x, dir.y) - fr.x;
     da -= 2.0 * PI * floor(da / (2.0 * PI) + 0.5);
     float fa = wrap ? (da / (2.0 * PI) + 0.5) * float(kSkyApLimbA) : (da / fr.y * 0.5 + 0.5) * float(kSkyApLimbA - 1);
@@ -136,7 +207,7 @@ bool skyApLimbCoord(vec3 dir, vec4 fr, float limbZ, bool ground, out vec3 fc, ou
 #else
     if (!wrap && (fa < 0.0 || fa > float(kSkyApLimbA - 1))) return false;
 #endif
-    fc = vec3(fa, e0, clamp(fe - e0, 0.0, 1.0));
+    fc = vec3(fa, e0, ef);
     return true;
 }
 

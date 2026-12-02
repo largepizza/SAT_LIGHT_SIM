@@ -162,6 +162,22 @@ atmHalfAvg3, airglow noise, cityBrightness) moved unchanged into `include/sky_at
   at issue_20261110_180445 shot 1 (111 km; the extrapolation had removed it, base +2 there). Its shot 3, and an orbit
   limb at night, are unchanged. The sky pass is unchanged in cost (shot 1, 3 interleaved reps: sky 6.49 -> 6.38 ms,
   GPU 21.10 +-0.85 -> 21.28 +-0.93). SKY_LITE has no limb volume and its SPIR-V is byte-identical.
+- **Orbital grazing-chord slicing, telephoto frustum clamping, and limb-row pinning** (2026-12-01,
+  `issue_20261201_202332` shots 3 & 4; `include/sky_ap.glsl`, `sky_ap.comp`, `sat_sky.frag`).
+  (1) Orbital rays that miss `R_EARTH` (`obsR > R_ATMOS && tBase.x <= 0.0`, `limbChord`) enter and exit at 100 km vacuum
+  while all dense air, elevated horizon terrain, and limb clouds sit near the tangent point `u = 0.5`; the bilateral-log
+  slice schedule packed slices at `u = 0` and `u = 1` and left a 700-900 km gap between slices 15 and 16 across `u = 0.5`,
+  causing +39% blue (+15..+24 RGB levels) jumps wherever a grazing ray hit terrain or cloud near the tangent point
+  (amplifying quarter-res `scene_depth.comp` `seedSky` steps into 5-px horizontal stair-step cliffs along the Andes
+  horizon in shot 4 and a sharp mountain-crest band in shot 3). `skyApSlice` / `skyApSliceInvU` now use tangent-centered
+  `asinh` spacing (`b = 0.10`) for `limbChord` rays (max blue error 40% -> 0.4%, exact endpoints at `u = 0` and `u = 1`,
+  homogeneous across every bilinear quad because `skyApLimbCoord` never blends ground and sky rows).
+  (2) `skyApLimbFrame` clamps `[z0, z1]` to the camera frustum's elevation range (+6% margin, >= 3.5 rows) when the pole
+  is outside the cone, keeping all 64 limb rows on-screen in narrow telephoto views (0.50 deg FOV: 97 -> ~10 px/row).
+  (3) `sky_ap.comp` and `skyApLimbCoord` pin the two rows straddling Earth's limb (`kG = floor(fH)`, `kS = kG + 1`) to
+  `limbZ +- eps` (`eps = max(1e-5, abs(limbZ) * 2e-5)`) and remap the two adjacent intervals `[kG - 1, fH]` and
+  `[fH, kS + 1]` without extrapolation or cross-limb bleed, removing the +10..+21 level bright limb hairline caused by
+  holding a ground row up to 1 full step below `limbZ`.
 
 ---
 

@@ -792,12 +792,21 @@ void main()
 
     // Knockout 32768 (volumetric cloud march) also covers v2.
     if ((cloud.dbgDisableMask & 32768u) != 0u || cv2.look.x <= 0.0) nSeg = 0;
+    // Per-ray far-layer thinning share (2026-12-01, issue_20261201_202332): ramps toward 1.0 near the
+    // grazing orbital limb so distant horizon clouds hand off cleanly to cloud_v2_far.comp (keeping storms).
+    float gFarK = cloud.auroraLight.w;
+    if (gFarK > 0.0) {
+        float tFl  = raySphere(eye, dir, R_EARTH + 1500.0).x;
+        float muFl = (tFl > 0.0) ? max(-dot(dir, normalize(eye + dir * tFl)), 0.0) : 0.0;
+        gFarK = cv2FarShareAt(gFarK, muFl);
+    }
+    gCv2FarKeep = gFarK;
 #if defined(CV2_STORM_BINDING)
     // THE FAR LAYER KEEPS THE STORMS, PER RAY (2026-11-30, issue_20261130_225726): past the far layer's full share
     // (cloud.auroraLight.w) the march draws the storms' towers and shields alone (clouds_v2_layers.glsl CV2_FAR_KEEP). A ray
     // whose shell segment meets no tower bin (~39 km, a tower listed out to its reach) and no shield bin, read every
     // <= 20 km along it, has nothing to draw: from 1500 km the storm-only march cost 6.1 ms over every cloud-shell pixel.
-    if (cloud.auroraLight.w >= 0.999 && nSeg > 0) {
+    if (gFarK >= 0.999 && nSeg > 0) {
         float tA = seg[0].x, tB = nSeg > 1 ? seg[1].y : seg[0].y;
         int   nP = clamp(int((tB - tA) * (1.0 / 20000.0)) + 2, 2, 16);
         bool  near = false;
@@ -1787,7 +1796,11 @@ void main()
     // band's middle, dimmed by the map's cover overhead and by the path to the fog's top (dust: its
     // scale height); the sky's zenith light; city light and the Moon at night. Composited by distance:
     // the part nearer than the clouds' mean depth in front of them, the rest behind.
-    if (cv2.fog.x > 0.0 || cv2.fog.w > 0.0 || cv2.fog2.w > 0.0) {
+    // Under CV2_FAR_KEEP (cloud.auroraLight.w > 0), fade and skip fog/dust with the non-storm share
+    // (2026-12-01, issue_20261201_202332): otherwise the unthinned 9 km fog band ran on the 4x4 orbit
+    // grid even at farBlend = 1 and carved rectangular stair-stepped cliffs along the 640 km horizon.
+    float fogFarK = 1.0 - gFarK;
+    if (fogFarK > 0.001 && (cv2.fog.x > 0.0 || cv2.fog.w > 0.0 || cv2.fog2.w > 0.0)) {
         float band = max(max((cv2.fog.x > 0.0) ? 1.6 * cv2.fog.y : 0.0, (cv2.fog.w > 0.0) ? 4.0 * cv2.fog2.x : 0.0),
                          (cv2.fog2.w > 0.0) ? 6.0 * kIceFogH : 0.0) + 5000.0;
         vec2  tbS  = raySphere(eye, dir, R_EARTH + band);
@@ -1895,7 +1908,7 @@ void main()
                                                      : exp(-0.5 * (a0 + a1) / kIceFogH);
                     si = ampI * meanI;
                 }
-                float sg = sf + ds + si;
+                float sg = (sf + ds + si) * fogFarK;
                 if (sg <= 0.0) continue;
                 float covA = clamp((textureLod(cv2WeatherTex, cv2FlowWeatherDirAt(pp), CV2_WX_LOD(2.0)).r * cv2.look.x - cv2.cover.x)
                                    / max(cv2.cover.y - cv2.cover.x, 1e-3), 0.0, 1.0);

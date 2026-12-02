@@ -480,6 +480,7 @@ vec3 cv2FlowWeatherDirAt(CV2Pos q)
 vec3 gCv2CycD = vec3(0.0);   // the march's main sample sets it (CV2_CYC_EXTERNAL); every cv2Field of that step reads it
 bool gCv2HurrNear = true;    // a cyclone's 1.3 CDO radii can touch this ray (the march sets it per ray; cv2HurrAt is skipped otherwise)
 bool gCv2FlowNear = true;    // a cyclone's bands' reach can touch this cell (the clipmap bake sets it per cell; the loop below is skipped otherwise)
+float gCv2FarKeep = -1.0;    // per-ray far-layer thinning share (march sets via cv2FarShareAt; < 0 falls back to cloud.auroraLight.w)
 vec3 cv2CycFlowAt(vec3 wd)
 {
     vec3 D = vec3(0.0);

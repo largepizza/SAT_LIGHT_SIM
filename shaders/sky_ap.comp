@@ -97,6 +97,17 @@ void main()
         float az = (fr.y >= PI - 1e-4) ? fr.x + (float(g.x) / float(kSkyApLimbA) - 0.5) * 2.0 * PI
                                        : fr.x + (float(g.x) / float(kSkyApLimbA - 1) * 2.0 - 1.0) * fr.y;
         float sz = clamp(fr.z + fr.w * float(g.y) / float(kSkyApLimbE - 1), -1.0, 1.0);
+        // Pin the two rows straddling Earth's limb right onto limbZ +- eps so neither side holds a
+        // row up to 1 full grid step away from the horizon (removes the bright limb hairline).
+        float limbZ = skyApLimbZ(obsPos.z, R_EARTH);
+        float fH    = (limbZ - fr.z) / fr.w * float(kSkyApLimbE - 1);
+        int   kG    = int(floor(fH));
+        int   kS    = kG + 1;
+        float eps   = max(1e-5, abs(limbZ) * 2e-5);
+        if (kG >= 1 && kS <= kSkyApLimbE - 2 && eps < 0.4 * fr.w / float(kSkyApLimbE - 1)) {
+            if (g.y == kG) sz = clamp(limbZ - eps, -1.0, 1.0);
+            if (g.y == kS) sz = clamp(limbZ + eps, -1.0, 1.0);
+        }
         float cz = sqrt(max(1.0 - sz * sz, 0.0));
         dir = vec3(sin(az) * cz, cos(az) * cz, sz);
     }
@@ -149,10 +160,11 @@ void main()
 
     float atmHPrev = max(0.0, length(obsPos + dir * tStart) - R_EARTH);
     vec3  atmEPrev = exp(-atmHPrev * kAtmInvH);
+    bool  limbChord = (obsPos.z > R_ATMOS && tBase.x <= 0.0);
     float aSl = cv2.skyAp.y / L;
     float tPrev = tStart;
     [[dont_unroll]] for (int z = 1; z < kSkyApZ; ++z) {
-        float tSl  = (z == kSkyApZ - 1) ? tEnd : tStart + L * skyApSliceInvU(float(z), aSl);
+        float tSl  = (z == kSkyApZ - 1) ? tEnd : tStart + L * skyApSliceInvU(float(z), aSl, limbChord);
         int   nSub = clamp(int(ceil((tSl - tPrev) / targetStepLen)), 1, 24);
         float segLen = (tSl - tPrev) / float(nSub);
         [[dont_unroll]] for (int i = 0; i < nSub; ++i) {
