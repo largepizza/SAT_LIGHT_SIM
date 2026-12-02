@@ -3260,7 +3260,7 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
   orbit" below) and puts the split where the air transmittance equals the samples' light-weighted mean (`aAcc`; solved
   on `cv2AirOD` by bisection, then the `optDepth` ratio at the split). The row of jagged blocks the reporter saw (29.99 S
   146.04 E, 452 m) was NOT the clouds: it was a wildfire pall at the horizon behind the rain, which took the rain's
-  split (weather.md "Smoke behind a cloud takes its own air"); knocked out by `clouds_v2.wildfires 0` or the
+  split (weather.md "Smoke behind a cloud takes its own air"); knocked out by `clouds_v2.wildfire_rate 0` or the
   composite's plume block. Horizon band luminance std (12 rows above the horizon, 9-px horizontal median against the
   rain streaks; `qa/waves/20261108/evidence/airsplit/band2.py`): HEAD 9.0, the smoke fix alone 5.3, with this march term
   2.8 (no wildfire at all: 2.7). Registers (`shaders reload`, RTX 3070 Ti): the march is 255 on weather-salvage

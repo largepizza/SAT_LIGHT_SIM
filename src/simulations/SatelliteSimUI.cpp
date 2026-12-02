@@ -10312,7 +10312,7 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         stormCycSpiralAB = c.value("storm_cyc_spiral", stormCycSpiralAB);
         stormIndexTight = c.value("storm_index_tight", stormIndexTight);
         stormShieldBinsAB = c.value("storm_shield_bins_ab", stormShieldBinsAB);
-        wildfireRate = settingClamp(c.value("wildfires", wildfireRate), 0.0f, 10.0f);
+        wildfireRate = settingClamp(c.value("wildfire_rate", wildfireRate), 0.0f, 10.0f); // (not the old "wildfires": off once)
         wildfireSmoke = settingClamp(c.value("wildfire_smoke", wildfireSmoke), 0.0f, 5.0f);
         wildfireLight = settingClamp(c.value("wildfire_light", wildfireLight), 0.0f, 5.0f);
         wildfireSmokeBright = settingClamp(c.value("wildfire_smoke_brightness", wildfireSmokeBright), 0.0f, 5.0f);
@@ -11178,7 +11178,7 @@ nlohmann::json SatelliteSim::buildSettingsJson()
         {"storm_cyc_spiral", stormCycSpiralAB},
         {"storm_index_tight", stormIndexTight},
         {"storm_shield_bins_ab", stormShieldBinsAB},
-        {"wildfires", wildfireRate},
+        {"wildfire_rate", wildfireRate},
         {"wildfire_smoke", wildfireSmoke},
         {"wildfire_light", wildfireLight},
         {"wildfire_smoke_brightness", wildfireSmokeBright},

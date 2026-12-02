@@ -852,7 +852,7 @@ lists its sections and topics with line numbers. New notes go next to the sectio
     and, with none in front (gBB ~ 1), skipped the smoke entirely: a pall 200-300 km out behind a thin high veil
     (45-80 km out, seen from 14 km) or behind a rain curtain (a few hundred m out) took the veil's / the rain's split
     and drew dark grey for the air it lacked: a line along the horizon, and the half-res "blocks" in the rain (gone on
-    leaving the curtain: no cloud on the ray, the smoke's own distance). Knock-outs: `clouds_v2.wildfires 0`, the
+    leaving the curtain: no cloud on the ray, the smoke's own distance). Knock-outs: `clouds_v2.wildfire_rate 0`, the
     composite's plume block off, or the sky's split at infinity removed both; the far layer, cirrus, fog, sky TAA, the
     march budget, the Sun volume, every term of the cloud's light did not. Now (`cloud_march.comp`, end of the plume
     block): `dustCloudsCS` also returns `tBack`, the light-weighted distance of the plumes past the cloud's first contact
@@ -1056,7 +1056,9 @@ lists its sections and topics with line numbers. New notes go next to the sectio
     0.06 of it at the head (~2000 suns m^2 for a big fire: x the night's ~2600x lift it lit the haze and the ground
     orange over a whole view from 5-100 km: "light is overwhelming"). Now it lights the smoke column's base and the
     ground round the fire, a few km.
-  - Settings `clouds_v2.wildfires` / `wildfire_smoke` (x optical depth) / `wildfire_light`, and (2026-10-26) the smoke's
+  - Settings `clouds_v2.wildfire_rate` (default 0 = OFF since 2026-12-01, issue_20261201_201332: the smoke costs up to
+    ~30 ms of cloud march and cuts dark blocky holes in the clouds until the plume rework; renamed from `wildfires` so
+    every saved 1.0 reads as off once) / `wildfire_smoke` (x optical depth) / `wildfire_light`, and (2026-10-26) the smoke's
     look: `wildfire_smoke_brightness` 1 (0-5, x its scattered light), `wildfire_smoke_tint` 0 (-1 blue-grey .. +1 brown),
     `wildfire_smoke_spread` 1 (0.25-4, x the plumes' and the pall's width, same mass), `wildfire_smoke_spectral` 0.6 (0-2, x
     the Angstrom exponent ~1.6: 0.6 = ~1, aged smoke's; 0 = grey) (Weather window > Controls > WILDFIRES). Harness `fires` also
