@@ -73,8 +73,20 @@ struct SatelliteSim::LexState
     };
     // The satellite shown and the options.
     int sat = -1;
-    int colourMode = 0; // 0 by lobe, 1 magnitude
+    int colourMode = 0; // 0 by lobe, 1 magnitude, 2 what part occlusion removes (needs useOcc)
     bool useSun = true, useEarth = true;
+    // Part occlusion in the map: window-local, started from the global setting when the window first opens.
+    bool useOcc = false, occInit = false;
+    std::unordered_map<uint32_t, std::shared_ptr<const SatOcclusion>> occOf; // per type (one copy each)
+    double lastEvalWall = -1e300;     // You / pointer evaluations with occlusion: at most 10 a second
+    glm::dvec2 lastPtrUV{-1.0, -1.0};
+    double occCheck = -1.0;           // max |posed - exact| visibility at You over the lobes (harness)
+    // The pass trail: the observer's body-frame direction over +-8 min, while the satellite is above their horizon.
+    std::vector<glm::dvec3> trail;
+    std::vector<double> trailDt;      // s from now, per point
+    int trailSat = -1;
+    double trailWall = -1e300, trailT = -1e300;
+    bool showTrail = true;
     bool showGrid = true, showSun = true, showYou = true, showEarth = true, showGlints = true;
     bool autoRange = false;
     double magBright = -4.0, magFaint = 12.0; // the fixed scale (standard magnitude, 1000 km)
@@ -107,19 +119,26 @@ struct SatelliteSim::LexState
     std::deque<std::string> text; // strings handed to Clay this frame
     // Each lobe's share at You and at the pointer.
     std::vector<double> youShare, ptrShare;
-    // What each lobe is made of, per type (satLobeLabels: a re-bake, so once per type).
-    std::unordered_map<uint32_t, std::vector<std::string>> labels;
+    // What each lobe is made of and the 3D view's colour-by-lobe table, per type (satLobeInfo: a re-bake, so once).
+    std::unordered_map<uint32_t, SatLobeInfo> infos;
+    const SatLobeInfo &info(const SatelliteType &t, uint32_t typeIdx)
+    {
+        auto it = infos.find(typeIdx);
+        if (it == infos.end())
+            it = infos.emplace(typeIdx, t.model ? satLobeInfo(*t.model, t.lobeBudget, t.lobes.size()) : SatLobeInfo{}).first;
+        return it->second;
+    }
     const std::string &label(const SatelliteType &t, uint32_t typeIdx, int li)
     {
         static const std::string none = "-";
-        auto it = labels.find(typeIdx);
-        if (it == labels.end())
-            it = labels.emplace(typeIdx, t.model ? satLobeLabels(*t.model, t.lobeBudget, t.lobes.size())
-                                                 : std::vector<std::string>{}).first;
-        return li >= 0 && li < (int)it->second.size() ? it->second[(size_t)li] : none;
+        const SatLobeInfo &in = info(t, typeIdx);
+        return li >= 0 && li < (int)in.labels.size() ? in.labels[(size_t)li] : none;
     }
+    // The 3D view (the Info window's render, shared): colour by lobe, and the type whose table is on the GPU.
+    bool tint3d = true;
+    int tintUploadedType = -1;
     double youI = 0.0, youSun = 0.0, youEarth = 0.0, ptrI = 0.0, ptrSun = 0.0, ptrEarth = 0.0;
-    double parityMag = 0.0, parityRef = 0.0; // map at You vs evalSatPhotometry (no occlusion)
+    double parityMag = 0.0, parityRef = 0.0; // map at You vs evalSatPhotometry (occlusion as the window's toggle)
     bool hovList[64] = {};
 
     const char *keep(std::string s)
@@ -133,7 +152,8 @@ namespace
 {
 bool sceneMoved(const SatLobeMapScene &a, const SatLobeMapScene &b)
 {
-    if (a.ok != b.ok || a.nLobes != b.nLobes || a.useSun != b.useSun || a.useEarth != b.useEarth)
+    if (a.ok != b.ok || a.nLobes != b.nLobes || a.useSun != b.useSun || a.useEarth != b.useEarth ||
+        a.useOcc != b.useOcc)
         return true;
     if (!a.ok)
         return false;
@@ -163,21 +183,27 @@ void SatelliteSim::lobeExplorerOpen(int sat)
 {
     if (!lex_)
         lex_ = std::make_shared<LexState>();
+    if (!lexChrome.open)
+    {
+        viewerAim = 1; // the 3D view starts from the observer's side: the satellite as you see it
+        viewerSpin = false;
+    }
     lex_->sat = sat;
     lex_->pinLobe = -1;
     lexChrome.open = true;
 }
 
-bool SatelliteSim::lobeExplorerScene(int sat, SatLobeMapScene &out, double &refMag)
+bool SatelliteSim::lobeExplorerScene(int sat, double t, SatLobeMapScene &out, double *refMag)
 {
     if (!lexSatOk(satOrbits, satTypes, sat))
         return false;
     const SatOrbit &orb = satOrbits[sat];
     const SatelliteType &type = satTypes[orb.typeIdx];
-    const double t = (double)simDayJ2000 * 86400.0 + simSecInDay;
+    const double tNow = (double)simDayJ2000 * 86400.0 + simSecInDay;
     const SatOrbitElems e = orbitElemsOf(orb);
     SatPhotInputs in;
-    in.sunDirEci = glm::dvec3(sunDirECI);
+    // Now: the frame's own Sun (what the selection panel uses); another moment (the pass trail): its Sun.
+    in.sunDirEci = std::fabs(t - tNow) < 1e-6 ? glm::dvec3(sunDirECI) : sunDirEciAt(t);
     in.obsEci = readoutObsEci(t);
     in.flareTiltRad = glm::radians((double)flareMitigationTiltDeg);
     in.mirrorBoost = mirrorBoost;
@@ -187,8 +213,25 @@ bool SatelliteSim::lobeExplorerScene(int sat, SatLobeMapScene &out, double &refM
         in.siteIdeal = satGroundSiteIdeal(groundSiteAim(), e, (uint32_t)sat, t, in.sunDirEci).ideal;
     }
     out = satLobeMapScene(type.groups, type.lobes, e, t, in);
-    // The parity reference: the selection panel's own evaluator, without occlusion (the map has none yet).
-    refMag = evalSatPhotometry(type.groups, type.lobes, e, t, in).magnitude1000;
+    if (lex_)
+    {
+        LexState &L = *lex_;
+        out.useSun = L.useSun;
+        out.useEarth = L.useEarth;
+        out.useOcc = L.useOcc && !type.occlusion.lobes.empty();
+        if (out.useOcc)
+        {
+            auto it = L.occOf.find(orb.typeIdx);
+            if (it == L.occOf.end())
+                it = L.occOf.emplace(orb.typeIdx, std::make_shared<const SatOcclusion>(type.occlusion)).first;
+            out.occ = it->second;
+        }
+    }
+    // The parity reference (on request: with occlusion it costs a station's whole sample set): the selection
+    // panel's own evaluator, Sun + earthshine, part occlusion as the window's toggle.
+    if (refMag)
+        *refMag = evalSatPhotometry(type.groups, type.lobes, e, t, in, nullptr, out.useOcc ? &type.occlusion : nullptr)
+                      .magnitude1000;
     return out.ok;
 }
 
@@ -283,25 +326,35 @@ bool SatelliteSim::lobeExplorerTick()
         L.sat = selectedSatIndex;
         L.pinLobe = -1;
     }
-    double ref = 0.0;
-    if (!lobeExplorerScene(L.sat, L.scene, ref))
+    if (!L.occInit)
+    {
+        L.occInit = true;
+        L.useOcc = satOcclusionActive(); // (then the window's own)
+    }
+    const double tNow = (double)simDayJ2000 * 86400.0 + simSecInDay;
+    if (!lobeExplorerScene(L.sat, tNow, L.scene))
     {
         L.scene = SatLobeMapScene{};
         return false;
     }
-    L.scene.useSun = L.useSun;
-    L.scene.useEarth = L.useEarth;
-    // You: the observer's direction, exact.
-    L.youShare.assign((size_t)L.scene.nLobes, 0.0);
-    L.youI = satLobeMapEval(L.scene, L.scene.obsBody, L.youShare.data(), &L.youSun, &L.youEarth);
+    // The 3D view is the viewer's render: point the viewer at this satellite (without opening the Info window).
+    if (viewerSatIndex != L.sat && meshRendererInit)
     {
-        SatLobeMapScene both = L.scene;
-        both.useSun = both.useEarth = true;
-        L.parityMag = satLobeMapMag1000(satLobeMapEval(both, both.obsBody, nullptr));
-        L.parityRef = ref;
+        const SatOrbit &orb = satOrbits[(size_t)L.sat];
+        if (meshRenderer.typeMesh((int)orb.typeIdx))
+            openModelViewer((int)orb.typeIdx, satTypes[orb.typeIdx].name.c_str(), orb.altM, L.sat, false, false);
     }
-    for (double &v : L.youShare)
-        v = L.youI > 0.0 ? v / L.youI : 0.0;
+    // You (and the pointer, in the window): exact, part occlusion included. With occlusion a station's evaluation
+    // costs milliseconds, so then at most 10 a second.
+    if (!L.scene.useOcc || wallS() - L.lastEvalWall > 0.1 || L.youShare.size() != (size_t)L.scene.nLobes)
+    {
+        L.lastEvalWall = wallS();
+        L.youShare.assign((size_t)L.scene.nLobes, 0.0);
+        L.youI = satLobeMapEval(L.scene, L.scene.obsBody, L.youShare.data(), &L.youSun, &L.youEarth);
+        for (double &v : L.youShare)
+            v = L.youI > 0.0 ? v / L.youI : 0.0;
+    }
+    lobeExplorerTrail();
     // A finished job.
     if (L.busy && L.fut.valid() && L.fut.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
     {
@@ -329,6 +382,80 @@ bool SatelliteSim::lobeExplorerTick()
         });
     }
     return (bool)L.shown && L.shown->sat == L.sat;
+}
+
+// The pass trail: where the observer is in the satellite's body frame over +-8 minutes (every 15 s) while it is above
+// their horizon. Each point is that moment's own body frame (the map itself is now's: the Sun drifts over a pass,
+// ~4 deg a minute in a nadir-pointing frame). Recomputed when the satellite changes, every 2 s of wall time, or
+// when the sim time jumps by more than 15 s.
+void SatelliteSim::lobeExplorerTrail()
+{
+    LexState &L = *lex_;
+    const double tNow = (double)simDayJ2000 * 86400.0 + simSecInDay;
+    if (L.trailSat == L.sat && wallS() - L.trailWall < 2.0 && std::fabs(tNow - L.trailT) < 15.0)
+        return;
+    L.trailSat = L.sat;
+    L.trailWall = wallS();
+    L.trailT = tNow;
+    L.trail.clear();
+    L.trailDt.clear();
+    if (!L.showTrail)
+        return;
+    for (double dt = -480.0; dt <= 480.0; dt += 15.0)
+    {
+        SatLobeMapScene sc;
+        if (!lobeExplorerScene(L.sat, tNow + dt, sc))
+            continue;
+        // Above the observer's horizon: the observer's up and the line of sight (both ECI, at that moment).
+        const glm::dvec3 obs = readoutObsEci(tNow + dt);
+        const glm::dvec3 los = sc.satEci - obs;
+        if (glm::dot(los, glm::normalize(obs)) <= 0.0)
+            continue;
+        L.trail.push_back(sc.obsBody);
+        L.trailDt.push_back(dt);
+    }
+}
+
+// The 3D view's colour-by-lobe for this frame's viewer render (recordModelViewer): on while the explorer is open with
+// its 3D tint and the viewer shows the explorer's satellite. Uploads the type's table when the viewed type changes.
+glm::vec4 SatelliteSim::lobeExplorerViewerTint()
+{
+    const glm::vec4 off(0.0f, -1.0f, 0.0f, 0.0f);
+    if (!lex_ || !lexChrome.open || !lex_->tint3d || viewerSatIndex < 0 || viewerSatIndex != lex_->sat ||
+        viewerType < 0 || viewerType >= (int)satTypes.size())
+        return off;
+    LexState &L = *lex_;
+    const SatLobeInfo &in = L.info(satTypes[(size_t)viewerType], (uint32_t)viewerType);
+    if (in.tint.empty() || in.tint.size() > SatMeshRenderer::kLobeTintCap)
+        return off;
+    if (L.tintUploadedType != viewerType)
+    {
+        meshRenderer.setLobeTint(in.tint.data(), (uint32_t)in.tint.size());
+        L.tintUploadedType = viewerType;
+    }
+    const int focus = L.hoverLobe >= 0 ? L.hoverLobe : L.pinLobe;
+    return glm::vec4(1.0f, (float)focus, (float)in.components, 0.0f);
+}
+
+// Turns the 3D view (the viewer's free camera) to look at the satellite from body-frame direction dBody: the map's
+// "look from here". The viewer's yaw / pitch are in the satellite's local east / north / up (ECEF), as `viewer aim=sun`.
+void SatelliteSim::lobeExplorerAimViewer(const glm::dvec3 &dBody)
+{
+    if (!lex_ || !lex_->scene.ok)
+        return;
+    const double t = (double)simDayJ2000 * 86400.0 + simSecInDay;
+    const double th = earthRotationAngle(t), ct = std::cos(th), st = std::sin(th);
+    auto toEcef = [&](glm::dvec3 v) { return glm::dvec3(ct * v.x + st * v.y, -st * v.x + ct * v.y, v.z); };
+    const glm::dvec3 P = toEcef(lex_->scene.satEci);
+    const glm::dvec3 up = glm::normalize(P);
+    glm::dvec3 east = glm::cross(glm::dvec3(0.0, 0.0, 1.0), up);
+    east = glm::length(east) > 1e-9 ? glm::normalize(east) : glm::dvec3(1.0, 0.0, 0.0);
+    const glm::dvec3 north = glm::cross(up, east);
+    const glm::dvec3 d = glm::normalize(toEcef(lex_->scene.R0 * dBody));
+    viewerAim = 0;
+    viewerSpin = false;
+    viewerPitchDeg = (float)glm::degrees(std::asin(glm::clamp(glm::dot(d, up), -1.0, 1.0)));
+    viewerYawDeg = (float)glm::degrees(std::atan2(glm::dot(d, north), glm::dot(d, east)));
 }
 
 // Is the map on screen current (the harness waits for it)?
@@ -380,7 +507,15 @@ void SatelliteSim::lobeExplorerColour()
             const float tot = g.total[cell];
             const float v = level(tot);
             glm::vec3 rgb(0.0f);
-            if (L.colourMode == 1)
+            if (L.colourMode == 2 && !g.totalNoOcc.empty())
+            {
+                // What part occlusion removes: 0 to 2 magnitudes on the heat scale, shaded by the unoccluded light so
+                // the dark directions stay dark.
+                const float no = g.totalNoOcc[cell];
+                const float dm = (no > 0.0f && tot > 0.0f) ? 2.5f * std::log10(no / tot) : (no > 0.0f ? 2.0f : 0.0f);
+                rgb = no > 0.0f ? heat(std::clamp(dm / 2.0f, 0.0f, 1.0f)) * (0.25f + 0.75f * level(no)) : heat(0.0f);
+            }
+            else if (L.colourMode == 1 || L.colourMode == 2)
                 rgb = tot > 0.0f ? heat(v) : heat(0.0f);
             else if (focus >= 0 && focus < g.nLobes)
             {
@@ -422,7 +557,7 @@ void SatelliteSim::buildLobeExplorerWindow(const UIInput &inp, UIRenderer &ui)
     const bool haveImg = lobeExplorerEnsureImage(ui);
     if (lexChrome.w <= 0.0f)
     {
-        lexChrome.w = std::min(1180.0f, std::max(820.0f, inp.screenW * 0.62f));
+        lexChrome.w = std::min(1260.0f, std::max(860.0f, inp.screenW * 0.68f));
         lexChrome.h = std::min(720.0f, std::max(520.0f, inp.screenH * 0.7f));
     }
     const bool satOk = lexSatOk(satOrbits, satTypes, L.sat);
@@ -443,12 +578,25 @@ void SatelliteSim::buildLobeExplorerWindow(const UIInput &inp, UIRenderer &ui)
             L.mapHover = true;
             L.mapUV = glm::dvec2((inp.mouseX - md.boundingBox.x) / md.boundingBox.width,
                                  (inp.mouseY - md.boundingBox.y) / md.boundingBox.height);
+            // A click: the 3D view looks at the satellite from there.
+            if (inp.lmbPressed)
+                lobeExplorerAimViewer(satLobeMapDir(L.mapUV.x, L.mapUV.y));
         }
     }
-    L.ptrShare.assign((size_t)nLobes, 0.0);
-    L.ptrI = L.ptrSun = L.ptrEarth = 0.0;
-    if (L.mapHover && L.scene.ok)
+    // (with part occlusion: only when the pointer moved or a quarter second passed: a station's exact evaluation
+    // costs milliseconds)
+    const bool ptrFresh = !L.scene.useOcc || L.ptrShare.size() != (size_t)nLobes ||
+                          glm::length(L.mapUV - L.lastPtrUV) > 1e-3 || wallS() - L.lastEvalWall > 0.25;
+    if (!L.mapHover || !L.scene.ok)
     {
+        L.ptrShare.assign((size_t)nLobes, 0.0);
+        L.ptrI = L.ptrSun = L.ptrEarth = 0.0;
+        L.lastPtrUV = glm::dvec2(-1.0);
+    }
+    else if (ptrFresh)
+    {
+        L.lastPtrUV = L.mapUV;
+        L.ptrShare.assign((size_t)nLobes, 0.0);
         L.ptrI = satLobeMapEval(L.scene, satLobeMapDir(L.mapUV.x, L.mapUV.y), L.ptrShare.data(), &L.ptrSun, &L.ptrEarth);
         for (double &v : L.ptrShare)
             v = L.ptrI > 0.0 ? v / L.ptrI : 0.0;
@@ -459,7 +607,7 @@ void SatelliteSim::buildLobeExplorerWindow(const UIInput &inp, UIRenderer &ui)
     auto text = [&](const char *s, Clay_Color c, int size) {
         CLAY_TEXT(cs(s), CLAY_TEXT_CONFIG({.textColor = c, .fontSize = fs(size), .wrapMode = CLAY_TEXT_WRAP_NONE}));
     };
-    const float leftW = std::floor(std::max(240.0f, 300.0f * uiScale / 1.5f));
+    const float leftW = std::floor(std::max(260.0f, 360.0f * uiScale / 1.5f));
 
     buildResizableWindow(
         inp, ui, lexChrome, 14, titleBuf, true, hovLexClose, 60.0f, 80.0f, 760.0f, 420.0f, 2200.0f, 1400.0f,
@@ -475,6 +623,34 @@ void SatelliteSim::buildLobeExplorerWindow(const UIInput &inp, UIRenderer &ui)
                                                      .childGap = 4,
                                                      .layoutDirection = CLAY_TOP_TO_BOTTOM}})
                 {
+                    // ── The 3D view: the Info window's render (shared), coloured by lobe ──
+                    const bool viewOk = satOk && viewerSatIndex == L.sat && meshRenderer.viewerRendered();
+                    {
+                        const float vw = leftW, vh = std::floor(leftW * 0.6f); // (the Info window's 5:3 crop)
+                        CLAY(CLAY_ID("LexViewBack"), {.layout = {.sizing = {CLAY_SIZING_FIXED(vw), CLAY_SIZING_FIXED(vh)},
+                                                                 .childAlignment = {.x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER}},
+                                                      .backgroundColor = {0, 0, 0, 255},
+                                                      .cornerRadius = CLAY_CORNER_RADIUS(3)})
+                        {
+                            if (viewOk)
+                                CLAY(CLAY_ID("LexViewImg"), {.layout = {.sizing = {CLAY_SIZING_FIXED(vw), CLAY_SIZING_FIXED(vh)}},
+                                                             .custom = {.customData = &viewerImageMini}}) {}
+                            else
+                                text(satOk ? tx(Txt::ValLexComputing) : "", Pal::textDim, 10);
+                        }
+                        CLAY(CLAY_ID("LexViewCtl"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)},
+                                                                .childGap = 4,
+                                                                .layoutDirection = CLAY_LEFT_TO_RIGHT}})
+                        {
+                            if (uiButton(inp, ui, "LexViewBtn", 0, tx(Txt::BtnLexLobeColours), tx(Txt::TipLexLobeColours), L.tint3d))
+                                L.tint3d = !L.tint3d;
+                            if (uiButton(inp, ui, "LexViewBtn", 1, tx(Txt::BtnLexFromYou), tx(Txt::TipLexFromYou), viewerAim == 1))
+                            {
+                                viewerAim = 1;
+                                viewerSpin = false;
+                            }
+                        }
+                    }
                     uiSection("LexSecLobes", 0, tx(Txt::SecLobes));
                     if (!satOk)
                         text(tx(Txt::NoteLobesSelectModel), Pal::textDim, 11);
@@ -578,10 +754,27 @@ void SatelliteSim::buildLobeExplorerWindow(const UIInput &inp, UIRenderer &ui)
                         text(tx(Txt::LblLexColour), Pal::volLabel, 10);
                         choice(tx(Txt::BtnLexByLobe), tx(Txt::TipLexByLobe), L.colourMode, 0);
                         choice(tx(Txt::BtnLexMagnitude), tx(Txt::TipLexMagnitude), L.colourMode, 1);
+                        // What part occlusion removes: only with occlusion on (and a model that has any).
+                        const bool canOcc = type && !type->occlusion.lobes.empty();
+                        if (uiButton(inp, ui, "LexTgl", tg++, tx(Txt::BtnLexShadowing),
+                                     canOcc ? tx(Txt::TipLexShadowing) : tx(Txt::TipLexNoOccluders), L.colourMode == 2,
+                                     canOcc && L.useOcc))
+                        {
+                            L.colourMode = 2;
+                            L.recolour = true;
+                        }
                         CLAY(CLAY_ID("LexGap1"), {.layout = {.sizing = {CLAY_SIZING_FIXED(10), CLAY_SIZING_FIXED(1)}}}) {}
                         text(tx(Txt::LblLexLight), Pal::volLabel, 10);
                         toggle(tx(Txt::BtnLexSun), tx(Txt::TipLexSun), L.useSun);
                         toggle(tx(Txt::BtnLexEarthshine), tx(Txt::TipLexEarthshine), L.useEarth);
+                        if (uiButton(inp, ui, "LexTgl", tg++, tx(Txt::BtnLexOcclusion),
+                                     canOcc ? tx(Txt::TipLexOcclusion) : tx(Txt::TipLexNoOccluders), L.useOcc && canOcc, canOcc))
+                        {
+                            L.useOcc = !L.useOcc;
+                            if (!L.useOcc && L.colourMode == 2)
+                                L.colourMode = 1;
+                            L.recolour = true;
+                        }
                         CLAY(CLAY_ID("LexGap2"), {.layout = {.sizing = {CLAY_SIZING_FIXED(10), CLAY_SIZING_FIXED(1)}}}) {}
                         toggle(tx(Txt::BtnLexAutoRange), tx(Txt::TipLexAutoRange), L.autoRange);
                     }
@@ -596,6 +789,11 @@ void SatelliteSim::buildLobeExplorerWindow(const UIInput &inp, UIRenderer &ui)
                         toggle(tx(Txt::BtnLexYou), tx(Txt::TipLexYou), L.showYou);
                         toggle(tx(Txt::BtnLexEarth), tx(Txt::TipLexEarth), L.showEarth);
                         toggle(tx(Txt::BtnLexGlints), tx(Txt::TipLexGlints), L.showGlints);
+                        if (uiButton(inp, ui, "LexTgl", tg++, tx(Txt::BtnLexTrail), tx(Txt::TipLexTrail), L.showTrail))
+                        {
+                            L.showTrail = !L.showTrail;
+                            L.trailWall = -1e300; // (recomputed, or cleared, next frame)
+                        }
                     }
 
                     // The map: 2:1, as wide as the column allows and the window's height leaves room for.
@@ -660,12 +858,12 @@ void SatelliteSim::buildLobeExplorerWindow(const UIInput &inp, UIRenderer &ui)
                         }
                         else
                             uiKV("LexKV", 1, tx(Txt::LblLexPointer), tx(Txt::ValLexPointAtMap));
-                        const bool occOn = satOcclusionActive() && !type->occlusion.lobes.empty();
+                        const int occStep = L.shown ? L.shown->grid.occStepDeg : 0;
+                        std::string occNote = occStep > 0 ? std::string(uiKitStr(tx(Txt::FmtLexOccStep), occStep)) : std::string();
                         uiKV("LexKV", 2, tx(Txt::LblLexMap),
                              L.keep(L.busy ? std::string(tx(Txt::ValLexComputing))
                                            : uiKitStr(tx(Txt::FmtLexMapInfo), kLexLon, kLexLat, nLobes,
-                                                      L.shown ? L.shown->grid.computeMs : 0.0,
-                                                      occOn ? tx(Txt::ValLexNoOcclusionYet) : "")));
+                                                      L.shown ? L.shown->grid.computeMs : 0.0, occNote.c_str())));
                     }
                 }
             }
@@ -734,6 +932,18 @@ void SatelliteSim::buildLobeExplorerMarks(float W, float H)
             const glm::vec2 p = at(n);
             ring(p, 4.0f, 1.5f, glm::vec4(0.45f, 0.75f, 1.0f, 1.0f));
             label(p.x + 6.0f, p.y - fsz * 0.6f, tx(Txt::ValLexEarth));
+            // Its night side (the Sun 6 deg or more below the ground's horizon: observers there see the satellite
+            // against a dark sky), stippled every 4 degrees.
+            const double cosDisc = std::cos(s.earthAngRadius);
+            for (int r = 0; r < 45; ++r)
+                for (int c = 0; c < 90; ++c)
+                {
+                    const glm::dvec3 d = satLobeMapDir((c + 0.5) / 90.0, (r + 0.5) / 45.0);
+                    if (glm::dot(d, n) <= cosDisc || !satLobeMapGroundDark(s, d))
+                        continue;
+                    const glm::vec2 q = at(d);
+                    L.quads.push_back({q.x - 1.0f, q.y - 1.0f, 2.0f, 2.0f, glm::vec4(0.62f, 0.55f, 1.0f, 0.55f)});
+                }
         }
         if (L.showGlints && L.shown)
         {
@@ -764,6 +974,19 @@ void SatelliteSim::buildLobeExplorerMarks(float W, float H)
             ring(p, 7.0f, 2.0f, glm::vec4(1.0f, 0.85f, 0.25f, a));
             label(p.x + 9.0f, p.y - fsz * 0.6f, tx(Txt::ValLexSun));
         }
+        if (L.showTrail && L.trailSat == L.sat)
+        {
+            // The pass: dim behind you, bright ahead, a larger dot each minute.
+            for (size_t k = 0; k < L.trail.size(); ++k)
+            {
+                const glm::vec2 q = at(L.trail[k]);
+                const double dt = L.trailDt[k];
+                const bool minute = std::fmod(std::fabs(dt), 60.0) < 1e-6;
+                const float hs = minute ? 2.0f : 1.0f;
+                L.quads.push_back({q.x - hs, q.y - hs, 2.0f * hs, 2.0f * hs,
+                                   glm::vec4(0.35f, 0.9f, 1.0f, dt < 0.0 ? 0.35f : 0.85f)});
+            }
+        }
         if (L.showYou)
         {
             const glm::vec2 p = at(s.obsBody);
@@ -782,24 +1005,28 @@ void SatelliteSim::buildLobeExplorerMarks(float W, float H)
     const float bh = 6.0f;
     const int steps = 96;
     const double mb = L.shownMagBright, mf = L.shownMagFaint;
+    const bool shadowing = L.colourMode == 2;
     for (int k = 0; k < steps; ++k)
     {
         const float t = (k + 0.5f) / steps;
-        const glm::vec3 c = L.colourMode == 1 ? heat(t) : glm::vec3(0.06f + 0.94f * t);
+        const glm::vec3 c = L.colourMode >= 1 ? heat(t) : glm::vec3(0.06f + 0.94f * t);
         L.legQuads.push_back({W * k / steps, 0.0f, W / steps + 0.5f, bh, glm::vec4(c, 1.0f)});
     }
-    for (int m = (int)std::ceil(mb); m <= (int)std::floor(mf); ++m)
-    {
-        if ((m % 2) != 0)
-            continue;
-        const float x = (float)((mf - m) / (mf - mb)) * W;
+    auto tick = [&](float x, const char *s) {
         L.legQuads.push_back({std::min(W - 1.0f, x), 0.0f, 1.0f, bh + 3.0f, glm::vec4(1, 1, 1, 0.6f)});
-        const char *p = L.keep(uiKitStr("%d", m));
-        L.legRuns.push_back({p, (int)std::strlen(p), std::clamp(x - 4.0f, 0.0f, W - 16.0f), bh + 3.0f});
-    }
+        const char *p = L.keep(s);
+        L.legRuns.push_back({p, (int)std::strlen(p), std::clamp(x - 4.0f, 0.0f, W - 22.0f), bh + 3.0f});
+    };
+    if (shadowing)
+        for (int k = 0; k <= 4; ++k) // 0 .. 2 magnitudes removed, more to the right
+            tick(W * k / 4.0f, uiKitStr("%.1f", 0.5 * k));
+    else
+        for (int m = (int)std::ceil(mb); m <= (int)std::floor(mf); ++m)
+            if ((m % 2) == 0)
+                tick((float)((mf - m) / (mf - mb)) * W, uiKitStr("%d", m));
     {
         // (its own row under the numbers)
-        const char *p = L.keep(tx(Txt::ValLexScaleNote));
+        const char *p = L.keep(shadowing ? tx(Txt::ValLexShadowScaleNote) : tx(Txt::ValLexScaleNote));
         L.legRuns.push_back({p, (int)std::strlen(p), 0.0f, bh + 4.0f + fsz * 1.35f});
     }
     L.legend.runs = L.legRuns.data();
@@ -867,12 +1094,57 @@ int SatelliteSim::lobeExplorerHarness(const harness::Command &c, int frame, nloh
                 L.colourMode = 0;
             else if (v == "mag" || v == "magnitude")
                 L.colourMode = 1;
+            else if (v == "shadow" || v == "shadowing" || v == "occ")
+                L.colourMode = 2; // (meaningful with occ=on)
             else
-                err = "colour=lobe|mag";
+                err = "colour=lobe|mag|shadow";
             L.recolour = true;
         }
         onOff("sun", L.useSun);
         onOff("earth", L.useEarth);
+        if (c.has("occ"))
+        {
+            L.occInit = true; // (the window's own from now on)
+            onOff("occ", L.useOcc);
+        }
+        if (c.has("tint"))
+            onOff("tint", L.tint3d);
+        if (c.has("look"))
+        {
+            // The 3D view's camera: from you (the viewer's Observer aim), from the Sun's side, or a map direction.
+            const std::string v = lowerS(c.str("look"));
+            double lon = 0.0, lat = 0.0;
+            if (v == "you")
+            {
+                viewerAim = 1;
+                viewerSpin = false;
+            }
+            else if (v == "sun")
+            {
+                SatLobeMapScene sc;
+                if (lobeExplorerScene(sat, (double)simDayJ2000 * 86400.0 + simSecInDay, sc))
+                {
+                    L.scene = sc;
+                    lobeExplorerAimViewer(sc.sunBody);
+                }
+            }
+            else if (std::sscanf(v.c_str(), "%lf,%lf", &lon, &lat) == 2)
+            {
+                SatLobeMapScene sc;
+                if (lobeExplorerScene(sat, (double)simDayJ2000 * 86400.0 + simSecInDay, sc))
+                {
+                    L.scene = sc;
+                    lobeExplorerAimViewer(satLobeMapDir(lon / 360.0 + 0.5, 0.5 - lat / 180.0));
+                }
+            }
+            else
+                err = "look=you|sun|<lon>,<lat>";
+        }
+        if (c.has("trail"))
+        {
+            onOff("trail", L.showTrail);
+            L.trailWall = -1e300;
+        }
         onOff("auto", L.autoRange);
         onOff("grid", L.showGrid);
         onOff("sunmark", L.showSun);
@@ -918,6 +1190,40 @@ int SatelliteSim::lobeExplorerHarness(const harness::Command &c, int frame, nloh
     }
     if (!lobeExplorerReady() && frame < 600)
         return 0;
+    // Parity, now (on request: with occlusion it is a station's whole sample set, twice): the exact evaluation at
+    // You with Sun + earthshine and the window's occlusion, against evalSatPhotometry with the same occlusion.
+    {
+        LexState &Lm = *lex_;
+        double ref = 0.0;
+        SatLobeMapScene sc;
+        if (lobeExplorerScene(Lm.sat, (double)simDayJ2000 * 86400.0 + simSecInDay, sc, &ref))
+        {
+            // You, fresh (the window's own is throttled with occlusion): the toggles as set.
+            Lm.youShare.assign((size_t)sc.nLobes, 0.0);
+            Lm.youI = satLobeMapEval(sc, sc.obsBody, Lm.youShare.data(), &Lm.youSun, &Lm.youEarth);
+            for (double &v : Lm.youShare)
+                v = Lm.youI > 0.0 ? v / Lm.youI : 0.0;
+            sc.useSun = sc.useEarth = true;
+            Lm.parityMag = satLobeMapMag1000(satLobeMapEval(sc, sc.obsBody, nullptr));
+            Lm.parityRef = ref;
+            // The grid's posed occlusion against satLobeVisibility at You, lobe by lobe.
+            Lm.occCheck = -1.0;
+            if (sc.useOcc && sc.occ)
+            {
+                const SatOcclusionPosed posed = satPoseOcclusion(*sc.occ, sc.lobes, sc.poses, sc.sunEci);
+                const glm::dvec3 ow = sc.R0 * sc.obsBody;
+                double worst = 0.0;
+                for (int li = 0; li < sc.nLobes && li < (int)sc.occ->lobes.size(); ++li)
+                {
+                    const int grp = (int)sc.lobes[(size_t)li].group;
+                    const glm::dvec2 v = satLobeVisibilityPosed(posed, *sc.occ, li, ow);
+                    worst = std::max(worst, std::fabs(v.x - satLobeVisibility(*sc.occ, li, grp, sc.poses, sc.sunEci, true, ow)));
+                    worst = std::max(worst, std::fabs(v.y - satLobeVisibility(*sc.occ, li, grp, sc.poses, sc.earthWorld.dir, false, ow)));
+                }
+                Lm.occCheck = worst;
+            }
+        }
+    }
     const LexState &L = *lex_;
     auto lonLat = [](const glm::dvec3 &d) {
         return nlohmann::json::array({glm::degrees(std::atan2(d.y, d.x)), glm::degrees(std::asin(std::clamp(-d.z, -1.0, 1.0)))});
@@ -925,9 +1231,13 @@ int SatelliteSim::lobeExplorerHarness(const harness::Command &c, int frame, nloh
     r["open"] = lexChrome.open;
     r["sat"] = L.sat;
     r["ready"] = lobeExplorerReady();
-    r["colour"] = L.colourMode == 1 ? "mag" : "lobe";
+    r["colour"] = L.colourMode == 2 ? "shadow" : L.colourMode == 1 ? "mag" : "lobe";
     r["sun"] = L.useSun;
     r["earth"] = L.useEarth;
+    r["occ"] = {{"on", L.scene.useOcc},
+                {"step_deg", L.shown ? L.shown->grid.occStepDeg : 0},
+                {"posed_vs_exact_max", L.occCheck}};
+    r["trail_points"] = (int)L.trail.size();
     r["scale"] = {L.shownMagBright, L.shownMagFaint};
     r["pinned_lobe"] = L.pinLobe + 1;
     if (L.shown)

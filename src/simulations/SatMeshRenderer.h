@@ -56,8 +56,11 @@ struct GpuMeshFrame
     // radius (m); flame1 xyz the flame's axis x its length (m), w brightness (0 = none).
     glm::vec4 flame0;
     glm::vec4 flame1;
+    // The lobe explorer's colour-by-lobe (2026-12-01, viewer only, instance 0): x = 1 to tint, y = the lobe to
+    // single out (-1 = none), z = the viewed type's component count (the header of setLobeTint's table).
+    glm::vec4 tint;
 };
-static_assert(sizeof(GpuMeshFrame) == 688, "GpuMeshFrame layout (sat_mesh_common.glsl)");
+static_assert(sizeof(GpuMeshFrame) == 704, "GpuMeshFrame layout (sat_mesh_common.glsl)");
 
 // std430 mirror of sat_mesh_common.glsl's MeshInstance.
 struct GpuMeshInstance
@@ -132,6 +135,11 @@ public:
     void init(VulkanContext &ctx, const EarthTextures &earth, const ProbeBindings &probes);
     // The model viewer's HDR background (SatEnvProbes::viewerBgView), sampled by sat_mesh_bg.frag.
     void setViewerBackground(VkImageView view, VkSampler sampler);
+    // The lobe explorer's colour-by-lobe table (2026-12-01, binding 11, sat_mesh.frag lobeTintPick): for the viewed
+    // type, first one vec4 per component (x = its first entry, y = its entry count), then the entries (xyz = a lobe's
+    // rest-pose normal on that component, w = the lobe index). Up to kLobeTintCap vec4s; frame.tint turns it on.
+    static constexpr uint32_t kLobeTintCap = 16384;
+    void setLobeTint(const glm::vec4 *data, uint32_t count);
     void cleanup(VkDevice device);
     // Builds every type's render mesh and uploads the shared buffers. Call once the roster is loaded.
     void setTypeModels(VulkanContext &ctx, const std::vector<TypeModel> &types);
@@ -267,6 +275,10 @@ private:
     VkBuffer accelBuf = VK_NULL_HANDLE;
     VmaAllocation accelMem = VK_NULL_HANDLE;
     void *accelMapped = nullptr;
+    // The lobe explorer's colour-by-lobe table (binding 11; setLobeTint).
+    VkBuffer lobeTintBuf = VK_NULL_HANDLE;
+    VmaAllocation lobeTintMem = VK_NULL_HANDLE;
+    void *lobeTintMapped = nullptr;
     bool accelEnabled = true;
     uint32_t accelSceneUsed = 0;
     // Builds slot `slot`'s accel from `inst` (its posed groups, Sun) and sets inst.earthShC.w = slot + 1

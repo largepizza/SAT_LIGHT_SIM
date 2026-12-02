@@ -10,6 +10,9 @@
   point at a lobe to see its light alone. The map shows the Sun, your direction, the Earth's disc and each lobe's
   glint. A new demonstrator, "Demo: boxes with wings" (Demonstrators roster), is a box with two Sun-tracking wings to
   learn it on.
+  The window also shows the satellite in 3D coloured by lobe (click the map to look from there), can turn on part
+  occlusion for itself and show how much it takes away ("Shadowing"), marks the night side of the Earth, where
+  observers see the satellite against a dark sky, and draws your path across the map over the pass.
 
 ### Changed
 

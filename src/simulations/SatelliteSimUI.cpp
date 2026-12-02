@@ -2235,7 +2235,8 @@ void SatelliteSim::buildTraceWindow(const UIInput &inp, UIRenderer &ui)
 void SatelliteSim::updateViewerView(const UIInput &inp, UIRenderer &ui)
 {
     FPROF_SCOPE("updateViewerView");
-    if (!meshRendererInit || (!infoChrome.open && !viewerChrome.open))
+    // (the lobe explorer shows the same render: 2026-12-01)
+    if (!meshRendererInit || (!infoChrome.open && !viewerChrome.open && !lexChrome.open))
         return; // nothing visible: no target to size, no drag to read, no readouts to refresh
     // A viewer tracking a satellite follows the selection (as the magnitude trace does), when the
     // newly selected satellite has a model.
@@ -2243,7 +2244,8 @@ void SatelliteSim::updateViewerView(const UIInput &inp, UIRenderer &ui)
         selectedSatIndex < (int)satOrbits.size() && meshRenderer.typeMesh((int)satOrbits[selectedSatIndex].typeIdx))
     {
         const SatOrbit &orb = satOrbits[selectedSatIndex];
-        openModelViewer((int)orb.typeIdx, satTypes[orb.typeIdx].name.c_str(), orb.altM, selectedSatIndex);
+        openModelViewer((int)orb.typeIdx, satTypes[orb.typeIdx].name.c_str(), orb.altM, selectedSatIndex, false,
+                        infoChrome.open || viewerChrome.open); // (the explorer alone does not open the Info window)
     }
     viewerSyncModel(); // a stage, ship entry or fireball under the same index: its model now
     if (infoChrome.w <= 0.0f)

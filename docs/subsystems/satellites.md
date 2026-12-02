@@ -695,14 +695,33 @@ also now owns the attitude types (`AttTarget`/`AttLaw`/`JointMode`/`AttitudeGrou
     (orbit, viewing geometry, Earth shadow, earthshine light, posed groups, unfold, build date), split out for the
     map; `evalSatPhotometry` calls it. Each lobe is evaluated with `satLobeIntensitySun` x litFactor and
     `satLobeEarthIntensity`, as `evalSatLobesPosed` / `evalSatLobesEarthPosed`, so the map at the observer's
-    direction equals the selection panel's magnitude (`lobex` reports `parity.diff`). No part occlusion yet (phase
-    2); with the global setting on, the window says the map leaves it out.
+    direction equals the selection panel's magnitude (`lobex` reports `parity.diff`, ~1e-15 mag).
+  - **Part occlusion (window-local "Occlusion", first value = the global setting):** the readouts at You and the
+    pointer use `satLobeVisibility` itself (exactly as `evalSatPhotometry`: the Sun needs both rays, earthshine the
+    observer ray); the grid uses `satPoseOcclusion` / `satLobeVisibilityPosed` (SatModel), the same samples, masks,
+    pivots and ray tests posed once per map with each sample's Sun ray tested once (`lobex` checks it against
+    `satLobeVisibility` lobe by lobe: `occ.posed_vs_exact_max` = 0). Visibility is computed on a grid whose cell
+    (1-30 deg) keeps the ray tests near 2.5e8 and interpolated onto the 1-degree light grid: 1 deg for the box, a
+    Starlink (30-47 ms a map), 9 deg for the ISS at 256 lobes (308 ms). "Shadowing" colours what it removes (0-2
+    mag). Measured 2026-12-01: the V2 Mini seen from below goes from mag 6.57 to 9.22 with occlusion, the black
+    bus face under the mirror film (lobe [+Z] black_paint) supplying 91% of the light without it.
   - **Colour:** by lobe (each cell's lobe shares x a palette colour, value = log brightness on the magnitude scale,
     a dark line where the brightest lobe changes; a hovered or pinned lobe shows its own light alone) or magnitude
     (heat scale). The scale is fixed (-4 to 12 at 1000 km) or fitted to the brightest cell (Auto range).
   - **Overlays** (UITextBlock quads over the image): 30-degree grid and body axes, the Sun, each lit lobe's mirror
-    direction (shown when its peak is >= 1e-3 of the map's brightest cell), the observer ("You") and the Earth's disc
-    (the directions toward the Earth, angular radius asin(R/r) about nadir).
+    direction (shown when its peak is >= 1e-3 of the map's brightest cell), the observer ("You"), the Earth's disc
+    (the directions toward the Earth, angular radius asin(R/r) about nadir) stippled where the ground under it is in
+    darkness (Sun below -6 deg there, `satLobeMapGroundDark`), and the pass ("Pass": the observer's body-frame
+    direction every 15 s over +-8 min while above their horizon, each point in that moment's own frame).
+  - **The 3D view is the viewer's render** (the Info window's 5:3 crop, `viewerImageMini`): the explorer keeps the
+    viewer alive and pointed at its satellite (`openModelViewer(..., openWindow = false)`: it does not open the Info
+    window), starts it from the observer's side, and a map click turns its free camera to look from that direction.
+    "Lobe colours" (`frame.tint`, GpuMeshFrame 704 B): sat_mesh.frag gives each pixel of the viewed satellite
+    (instance 0) the lobe of its component whose rest-pose normal is nearest its own (`vRestNormal`, binding 11
+    `MeshLobeTint`: per component a header, then (normal, lobe) entries from `satLobeInfo`'s re-bake), shaded by
+    the view angle; a pinned / hovered lobe stays coloured and the rest go grey. Per pixel rather than
+    `gl_PrimitiveID`, which needs the geometryShader feature (MoltenVK lacks it). The Info window's view shows the
+    tint too while it is on.
   - **Lobe list:** `satLobeLabels()` (SatLobeMap) names each lobe: the majority material by area, the two largest
     components, " (haze)" on a hazy material's second lobe, then which way it faces now ([+X] or its map lon, lat). It
     re-bakes the model once per type, because a type whose bake came from the bake cache has its lobes but not their

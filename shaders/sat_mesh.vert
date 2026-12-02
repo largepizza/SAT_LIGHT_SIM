@@ -17,6 +17,7 @@ layout(location = 4) flat out uint vComponent;
 layout(location = 5) flat out uint vInstance;
 layout(location = 6) out vec3 vRest;         // rest-pose body position (procedural patterns)
 layout(location = 7) flat out uint vGroup;
+layout(location = 8) out vec3 vRestNormal;   // rest-pose body normal (the lobe explorer's colour-by-lobe)
 // The scene pass draws each mesh twice (a depth pre-pass, then shading with depth EQUAL): both must
 // produce bit-identical positions.
 invariant gl_Position;
@@ -60,6 +61,7 @@ void main()
     vInstance  = uint(gl_InstanceIndex);
     vRest      = inPos;
     vGroup     = g;
+    vRestNormal = inNormal;
     gl_Position = frame.viewProj * vec4(vWorld, 1.0);
     // A station's module not launched yet (2026-10-21): every vertex of the part at one point outside the clip volume,
     // so its triangles have no area and draw nothing (the same in the depth pre-pass and the shading pass).
