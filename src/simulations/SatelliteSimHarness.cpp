@@ -610,6 +610,10 @@ json SatelliteSim::harnessStateJson()
     const double tK1 = harness::nowS();
     j["launches"] = launchStateJson();
     j["nlc"] = nlcStateJson();
+    j["plume_shell"] = {{"on", plumeShellOn}, {"any", plumeShellAny}, {"band_mask", plumeShellBandMask},
+                        {"ribbons", plumeShellRibbonsDrawn}, {"max_tau_0", plumeShellMaxTau[0]},
+                        {"max_tau_1", plumeShellMaxTau[1]}, {"half_km_0", plumeShellHalfKm[0]},
+                        {"half_km_1", plumeShellHalfKm[1]}, {"build_ms", plumeShellBuildMs}};
     const double tK2 = harness::nowS();
     j["state_ms"] = {{"kessler", (tK1 - tK0) * 1000.0}, {"launches", (tK2 - tK1) * 1000.0}};
     j["satellites"] = {{"visible_count", visibleCount}, {"active_count", activeSatCount},
@@ -955,7 +959,7 @@ json SatelliteSim::harnessStateJson()
     {
         static const char *kPass[kCv2PassStamps - 1] = {"lut_far", "lightning", "sun_horizon", "froxels", "sky_ap",
                                                         "layer_map", "tiles", "march_a", "march_b", "resolve_copy",
-                                                        "composite"};
+                                                        "composite", "plume_shell"};
         json pm, pr;
         for (uint32_t i = 0; i + 1 < kCv2PassStamps; ++i) { pm[kPass[i]] = cv2PassMsEased[i]; pr[kPass[i]] = cv2PassMsRaw[i]; }
         j["clouds_v2"]["pass_ms"] = pm;
@@ -6771,6 +6775,13 @@ Status SatelliteSim::harnessExec(harness::Active &a)
             const std::string serr = buildSmokeLayerPipeline(*ctx_, c.str("smoke_layer"));
             if (!serr.empty())
                 fail("shaders reload: smoke_layer: " + serr);
+        }
+        // (2026-12-01) The dispersed high-altitude plume shell (plume_shell.comp; plume_shell=<spv>, bare: shipped).
+        if (plumeShellPipeLayout)
+        {
+            const std::string perr = buildPlumeShellPipeline(*ctx_, c.str("plume_shell"));
+            if (!perr.empty())
+                fail("shaders reload: plume_shell: " + perr);
         }
         // The sky pass (sky= / sky_taa= / sky_lite=), and back to the shipped SPVs on a bare reload after an override.
         // (sky_lite=, 2026-11-22: Planetarium's SKY_LITE variant, rebuilt with the other sky pipelines.)

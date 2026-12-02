@@ -3626,6 +3626,42 @@ private:
     nlohmann::json nlcStateJson() const;
     // Every launch in [t0, t1] as its exhaust water at 80-115 km, added to `known` by batch key (SatelliteSimLaunches.cpp).
     void launchWaterDeposits(double t0, double t1, std::unordered_map<uint64_t, nlc::Deposit> &known);
+    // Dispersed high-altitude rocket exhaust shell (2026-12-01, issue_20261201_195523, SatelliteSimPlumeShell.cpp,
+    // shaders/plume_shell.comp): aged stratospheric/mesospheric trails (Band 0, 35-115 km) and dispersed vacuum bells
+    // (Band 1, 92-240 km) deposited from the un-decimated parcel polyline into two curved-Earth 2.5D tangent-plane maps.
+    struct PlumeShellRibbon
+    {
+        glm::dvec3 p0{0.0}, p1{0.0}; // Earth-fixed (ECEF) segment endpoints (m)
+        double sP = 0.0;             // horizontal Gaussian 1-sigma radius (m)
+        double sZ = 0.0;             // base vertical Gaussian 1-sigma thickness (m)
+        double Sigma = 0.0;          // optical cross-section (m^2)
+        double age = 0.0;            // exhaust age (s)
+    };
+    bool plumeShellOn = true; // launches.plume_shell: 2.5D dispersed high-altitude plume shell (false = legacy 3D Gaussians)
+    static constexpr uint32_t kPlumeShellRes = 192;
+    static constexpr uint32_t kPlumeShellBands = 2;
+    static constexpr VkDeviceSize kPlumeShellHeader = 128;
+    VkBuffer plumeShellBuf = VK_NULL_HANDLE;
+    VmaAllocation plumeShellMem = VK_NULL_HANDLE;
+    void *plumeShellMapped = nullptr;
+    VkDescriptorSetLayout plumeShellDescLayout = VK_NULL_HANDLE;
+    VkDescriptorPool plumeShellDescPool = VK_NULL_HANDLE;
+    VkDescriptorSet plumeShellDescSet = VK_NULL_HANDLE;
+    VkPipelineLayout plumeShellPipeLayout = VK_NULL_HANDLE;
+    VkPipeline plumeShellPipe = VK_NULL_HANDLE;
+    std::vector<PlumeShellRibbon> plumeShellRibbons;
+    bool plumeShellAny = false;
+    uint32_t plumeShellBandMask = 0u;
+    float plumeShellMaxTau[2] = {}, plumeShellHalfKm[2] = {};
+    int plumeShellRibbonsDrawn = 0;
+    double plumeShellBuildMs = 0.0;
+    void createPlumeShell(VulkanContext &ctx);
+    std::string buildPlumeShellPipeline(VulkanContext &ctx, const std::string &spv);
+    void writePlumeShellDescriptors(VulkanContext &ctx);
+    void plumeShellBegin();
+    void plumeShellBuild(const glm::dvec3 &up, double simTimeS, double dayness, double nightBoost, double vacNightBoost);
+    void recordPlumeShell(VkCommandBuffer cmd, const CloudMarchPC &cpc);
+    void destroyPlumeShell(VkDevice dev);
     // The clouds drawn this frame (harness `kessler state` -> dust.clouds): event index, kind, dust kg, small
     // fragments, age (s), the rank's effective size sqrt(amp / priority) (km), its light (amp, before the sky units), cut fade.
     std::vector<std::array<double, 12>> kDustDbg; // (+ 8..11: the jet share, the axis ratios major/mid, major/minor, major vs vrel deg)
@@ -7343,7 +7379,7 @@ private:
     // Per-pass GPU time inside the cloud bucket (2026-10-21, .plans/CLOUD_REBUILD_PLAN.md S0): kCv2PassStamps timestamps
     // at fixed points of recordCloudsV2 + one after cloud_march.comp; a pass skipped this frame is a zero interval.
     // Harness `state` -> clouds_v2.pass_ms (eased over ~30 frames) / pass_ms_raw.
-    static constexpr uint32_t kCv2PassStamps = 12;
+    static constexpr uint32_t kCv2PassStamps = 13;
     VkQueryPool cv2PassQuery = VK_NULL_HANDLE;
     uint32_t cv2PassStampNext = kCv2PassStamps;   // the next stamp this frame writes (cv2PassStampTo)
     bool  cv2PassStampsWrittenS[VulkanContext::kMaxFramesInFlight] = {}; // per slot: that frame wrote all of them

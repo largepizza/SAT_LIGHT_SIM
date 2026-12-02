@@ -933,6 +933,7 @@ void SatelliteSim::ensureCloudsV2Full(VulkanContext &ctx)
     destroyCloudCombineTargets(ctx.device);
     createCloudCombineTargets(ctx);
     writeNlcDescriptors(ctx);
+    writePlumeShellDescriptors(ctx);
     writePlumeBrickDescriptors(ctx);
 }
 
