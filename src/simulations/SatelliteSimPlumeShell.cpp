@@ -194,19 +194,18 @@ void SatelliteSim::plumeShellBuild(const glm::dvec3 &upIn, double simTimeS, doub
     glm::vec4 *texBase = reinterpret_cast<glm::vec4 *>(static_cast<char *>(plumeShellMapped) + kPlumeShellHeader);
     const size_t bandElems = (size_t)W * W;
 
-    static constexpr BandSplatCfg kBand0Cfg{30000.0, 118000.0, 75000.0, 3000.0, 1200.0, 16000.0, 125000.0};
-    static constexpr BandSplatCfg kBand1Cfg{88000.0, 240000.0, 135000.0, 14000.0, 3500.0, 30000.0, 260000.0};
+    static constexpr BandSplatCfg kBand0Cfg{40000.0, 118000.0, 78000.0, 4200.0, 2600.0, 18000.0, 125000.0};
+    static constexpr BandSplatCfg kBand1Cfg{88000.0, 240000.0, 135000.0, 15000.0, 4500.0, 32000.0, 260000.0};
 
     auto splatBand = [&](int bandIdx, const BandSplatCfg &cfg, glm::vec4 *outTex) -> BandResult {
         BandResult res;
         res.botM = (float)cfg.hMax;
         res.topM = (float)cfg.hMin;
 
-        const double angEye = std::acos(std::clamp(kRePS / (kRePS + std::max(hEye, 0.0)), 0.0, 1.0));
-        const double angTop = std::acos(std::clamp(kRePS / (kRePS + cfg.hTopHoriz), 0.0, 1.0));
-        const double angMax = std::min(angEye + angTop + 0.06, 1.25);
-        const double cosMin = std::cos(angMax);
-        const double rMax = kRePS * std::tan(angMax);
+        // Fixed wide horizon cutoff (independent of observer altitude hEye, as smokeLayerBuild:271) so climbing
+        // vertically never culls/unculls distant plumes or resizes the map texel footprint.
+        constexpr double cosMin = 0.25; // ~75.5 deg arc
+        constexpr double rMax = kRePS * 3.87298; // R * tan(acos(0.25))
 
         static thread_local std::vector<PlaneRibbon> pr;
         pr.clear();
@@ -256,14 +255,16 @@ void SatelliteSim::plumeShellBuild(const glm::dvec3 &upIn, double simTimeS, doub
             double sZBase = R.sZ;
             if (bandIdx == 0)
             {
-                const double stratW = glm::smoothstep(55000.0, 75000.0, hM) *
+                // Gentle mesospheric stratification (3.2-5.5 km sigma = ~7.5-13 km FWHM) so oblique views read as
+                // soft continuous layers rather than thin UFO saucers.
+                const double stratW = glm::smoothstep(60000.0, 80000.0, hM) *
                                       (1.0 - glm::smoothstep(98000.0, 118000.0, hM)) *
-                                      glm::smoothstep(120.0, 480.0, R.age);
-                sZBase = glm::mix(sZBase, std::clamp(sZBase, 2000.0, 4200.0), stratW);
+                                      glm::smoothstep(150.0, 540.0, R.age);
+                sZBase = glm::mix(sZBase, std::clamp(sZBase, 3200.0, 5500.0), stratW);
             }
             else
             {
-                sZBase = std::clamp(sZBase, 4000.0, 26000.0);
+                sZBase = std::clamp(sZBase, 4500.0, 30000.0);
             }
             const double sZ = std::clamp(std::sqrt(sZBase * sZBase + (0.35 * dh) * (0.35 * dh)), cfg.minSz, cfg.maxSz);
 
@@ -281,7 +282,7 @@ void SatelliteSim::plumeShellBuild(const glm::dvec3 &upIn, double simTimeS, doub
             q.ageN = glm::clamp((R.age - 60.0) / 840.0, 0.0, 1.0);
             pr.push_back(q);
 
-            const double pad = 3.2 * std::max(q.sA, q.sB);
+            const double pad = 4.2 * std::max(q.sA, q.sB);
             minX = std::min(minX, std::max(q.c.x - pad, -rMax));
             maxX = std::max(maxX, std::min(q.c.x + pad, rMax));
             minY = std::min(minY, std::max(q.c.y - pad, -rMax));
@@ -317,9 +318,14 @@ void SatelliteSim::plumeShellBuild(const glm::dvec3 &upIn, double simTimeS, doub
         sAge.assign(N2, 0.0f);
 
         const double ox = cx - half, oy = cy - half;
+        // 4.0 sigma cutoff on Band 1 (upper vacuum bells) eliminates any visible contour even under night boost;
+        // 3.5 sigma on Band 0 keeps CPU splat fast with smooth zero-step tails.
+        const double cutSig = bandIdx == 1 ? 4.0 : 3.5;
+        const double cutE = 0.5 * cutSig * cutSig;
+        const double cutSub = std::exp(-cutE);
         for (const PlaneRibbon &q : pr)
         {
-            const double R = 3.0 * std::max(q.sA, q.sB);
+            const double R = cutSig * std::max(q.sA, q.sB);
             const int i0 = std::max(0, (int)std::floor((q.c.x - R - ox) / tx));
             const int i1 = std::min(W - 1, (int)std::ceil((q.c.x + R - ox) / tx));
             const int j0 = std::max(0, (int)std::floor((q.c.y - R - oy) / tx));
@@ -338,10 +344,9 @@ void SatelliteSim::plumeShellBuild(const glm::dvec3 &upIn, double simTimeS, doub
                     const double u = px * q.a.x + py * q.a.y;
                     const double v = px * q.b.x + py * q.b.y;
                     const double e = 0.5 * (u * u * ia + v * v * ib);
-                    if (e > 4.5)
+                    if (e > cutE)
                         continue;
-                    // Smooth cutoff at 3.0 sigma (exp(-4.5) = 0.011109) so grazing rays see zero edge step
-                    const double w = q.peak * (std::exp(-e) - 0.011109);
+                    const double w = q.peak * (std::exp(-e) - cutSub);
                     const size_t k = row + (size_t)i;
                     sT[k] += (float)w;
                     sZ1[k] += (float)(w * q.zM);

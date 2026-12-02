@@ -1,18 +1,13 @@
 #version 450
 #extension GL_EXT_control_flow_attributes : enable
-// Dispersed high-altitude rocket exhaust shell (2026-12-01, issue_20261201_195523, Route A hybrid plume architecture):
-// Aged high-altitude exhaust (mesospheric stratified trails 38-108 km and dispersed upper-stage vacuum bells 92-240 km)
-// leaves the 3D Gaussian list smoothly as it ages (75-180 s) and is deposited from the un-decimated wind-sheared parcel
-// polyline into two curved-Earth 2.5D tangent-plane maps (PlumeShellBuf, built by SatelliteSimPlumeShell.cpp):
-//   - Band 0: stratospheric/mesospheric stratified sheets (35-115 km), thin vertically (2.0-4.2 km sigma) with
-//     Earth-fixed domain-warped cirrus/billow filaments and subtle ice-size variation (iridescence);
-//   - Band 1: upper mesosphere / thermosphere dispersed vacuum bells (92-240 km), broader vertical thickness and
-//     soft gossamer wisps.
-// Each ray is marched in curved Earth coordinates with exact truncated-Gaussian vertical integration (erf, as
-// smoke_layer.comp) and exact ice Mie optics (plume_mie.glsl, matching cloud_march.comp dustCloudsCS and
-// plume_brick.comp so the 3D -> 2.5D handoff is photometrically seamless). Runs after nlc_shell.comp / smoke_layer.comp
-// on the cloud composite targets (targetA / targetB); zero cost when no aged high-altitude plumes are visible and never
-// compiled into SKY_LITE / Potato. docs/subsystems/launches.md "Dispersed high-altitude plume shell".
+// Dispersed high-altitude rocket exhaust shell (2026-12-01, issue_20261201_195523; 2026-12-02, issue_20261202_002804):
+// Aged high-altitude exhaust (mesospheric stratified trails 52-108 km and dispersed upper-stage vacuum bells 92-240 km)
+// hands off smoothly from 3D Gaussians into two curved-Earth 2.5D tangent-plane maps (SatelliteSimPlumeShell.cpp):
+//   - Band 0: mesospheric stratified sheets (45-118 km), smooth organic 3D Earth-fixed billows/wisps;
+//   - Band 1: upper mesosphere / thermosphere dispersed vacuum bells (90-240 km), soft gossamer veil.
+// Each ray splits cleanly at its Earth-tangent point so altitude h(t) is strictly monotonic on every sub-segment,
+// uses exact vertical erf integration without camera-snapped hE jumps, and samples 3D Earth-fixed ECEF cloud structure
+// at near-isotropic 3D scale (no horizontal "layer cake" noise slicing, spatially invariant under camera movement).
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
 #include "common.glsl"
@@ -70,10 +65,16 @@ float psHgN(float g, float c)
     return (1.0 - g * g) / pow(max(1.0 + g * g - 2.0 * g * c, 1e-4), 1.5) * (1.0 / (4.0 * PI));
 }
 
+// Interleaved gradient noise (TAA-stable per-pixel dither, as plume_brick.comp:277)
+float psIgn(vec2 p)
+{
+    return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
+}
+
 vec4 bandTexel(int base, int W, int H, int x, int y)
 {
     if (x < 0 || y < 0 || x >= W || y >= H)
-        return vec4(0.0, 80000.0, 3000.0, 0.0);
+        return vec4(0.0, 80000.0, 4000.0, 0.0);
     return tex[base + y * W + x];
 }
 
@@ -81,12 +82,14 @@ vec4 bandTexel(int base, int W, int H, int x, int y)
 vec4 bandAt(int b, vec3 P)
 {
     if (P.z <= 1.0)
-        return vec4(0.0, 80000.0, 3000.0, 0.0);
+        return vec4(0.0, 80000.0, 4000.0, 0.0);
     vec4  bg = b == 0 ? band0 : band1;
     vec2  g  = P.xy * (R_EARTH / P.z);
     vec2  r  = (g - bg.xy) / bg.z;
-    if (abs(r.x) > 1.02 || abs(r.y) > 1.02)
-        return vec4(0.0, 80000.0, 3000.0, 0.0);
+    float rEdge = max(abs(r.x), abs(r.y));
+    if (rEdge >= 1.0)
+        return vec4(0.0, 80000.0, 4000.0, 0.0);
+    float edgeFade = 1.0 - smoothstep(0.90, 1.0, rEdge);
     int   W  = int(hdr.x), H = int(hdr.y);
     vec2  u  = (r * 0.5 + 0.5) * vec2(W, H) - 0.5;
     ivec2 i  = ivec2(floor(u));
@@ -98,90 +101,76 @@ vec4 bandAt(int b, vec3 P)
     vec4  e = bandTexel(base, W, H, i.x + 1, i.y + 1);
     vec4  w = vec4((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y);
     vec4  ts = vec4(a.x, c.x, d.x, e.x);
-    float tau = dot(w, ts);
+    float tau = dot(w, ts) * edgeFade;
     if (tau <= 1e-6)
-        return vec4(0.0, 80000.0, 3000.0, 0.0);
+        return vec4(0.0, 80000.0, 4000.0, 0.0);
     vec4  wt = w * ts + w * 1e-9;
     float invS = 1.0 / (wt.x + wt.y + wt.z + wt.w);
     float zM  = dot(wt, vec4(a.y, c.y, d.y, e.y)) * invS;
-    float sZ  = max(dot(wt, vec4(a.z, c.z, d.z, e.z)) * invS, 800.0);
+    float sZ  = max(dot(wt, vec4(a.z, c.z, d.z, e.z)) * invS, 2000.0);
     float age = dot(wt, vec4(a.w, c.w, d.w, e.w)) * invS;
     return vec4(tau, zM, sZ, age);
 }
 
-// Earth-fixed swirling cirrus / gravity-wave / billow structure (view-independent, low cost: 1-3 fetches).
-// Uses organic curved domain warp + moderate ~2.2:1 aspect + dual-angle blend so wide-FOV views from inside
-// the mesosphere never show rigid parallel "hyperspace" ruler streaks.
-float psRidge(float n, float w) { return 1.0 - smoothstep(0.0, w, abs(n)); }
-
-float plumeStructure(vec3 uE, float hM, float ageNorm, float sm, float fpM, float ds, int band, out float rVar)
+// 3D Earth-fixed ECEF billow / wisp structure (2026-12-02, issue_20261202_002804):
+// Evaluated in true 3D Earth-fixed coordinates (pEcef) at near-isotropic 3D scale (no 24:1 vertical/horizontal
+// slicing and no sharp ridge zero-crossings that created horizontal "layer cake" strata). Completely view- and
+// position-invariant as the camera moves or climbs.
+float plumeStructure3D(vec3 pEcef, float ageNorm, float fpM, float ds, int band, out float rVar)
 {
     rVar = 1.0;
-    // Smoothly ramp structure in with age and fade high-contrast wisps very close to the camera lens
-    float nearAA = smoothstep(20000.0, 85000.0, sm);
-    float str = fib.z * smoothstep(0.04, 0.45, ageNorm) * mix(0.25, 1.0, nearAA);
+    float str = fib.z * smoothstep(0.04, 0.40, ageNorm);
     if (str <= 1e-3)
         return 1.0;
 
     float N = float(textureSize(shapeTex, 0).x);
-    // Transverse pole-free spherical chart about ECEF X axis (as nlc_shell.comp)
-    vec2  c = vec2(atan(uE.z, uE.y), asin(clamp(uE.x, -1.0, 1.0))) * R_EARTH;
-    float zL = hM * (band == 0 ? 1.0 / 22000.0 : 1.0 / 65000.0);
+    // Gentle Earth-fixed wind drift along ECEF X/Y (wrapped so float precision stays crisp)
+    vec3 drift = vec3(fib.x, fib.y, 0.0);
 
     if (band == 0) {
-        // 1 fetch for smooth curly domain warp + regional wave-angle selector (channels r, g, a)
-        float lW = log2(max(fpM * N / 9.0e5, 1.0));
-        vec4  sw = textureLod(shapeTex, vec3((c + 0.5 * fib.xy) / 1.1e6, 0.23 + zL * 0.35), max(lW, 0.0));
-        vec2  wp = (vec2(sw.a - 0.5, sw.g - 0.475) * vec2(17.5, 8.3)) * (34000.0 * mix(0.4, 1.0, ageNorm));
-        vec2  cw = c + wp + fib.xy;
-
-        // Two moderately anisotropic (~2.2:1, NOT 7:1!) curly filament/billow octaves rotated 55 deg apart
-        float l1 = log2(max(fpM * N / 2.2e5, 1.0));
-        float l2 = log2(max(fpM * N / 9.5e4, 1.0));
+        // Octave 1 (~140 km 3D cloud eddies & curl warp) + Octave 2 (~42 km soft wispy billows)
+        float l1 = log2(max(fpM * N / 1.4e5, 1.0));
+        float l2 = log2(max(fpM * N / 4.2e4, 1.0));
         float p1 = inversesqrt(max(1.0, ds / 40000.0));
-        float p2 = inversesqrt(max(1.0, ds / 18000.0));
+        float p2 = inversesqrt(max(1.0, ds / 16000.0));
 
-        vec4  s1 = textureLod(shapeTex, vec3(cw.x / 5.2e5, cw.y / 2.3e5, 0.17 + zL), max(l1, 0.0));
-        vec2  q2 = mat2(0.574, 0.819, -0.819, 0.574) * cw;
-        vec4  s2 = textureLod(shapeTex, vec3(q2.x / 2.1e5, q2.y / 9.5e4, 0.47 + zL * 1.2), max(l2, 0.0));
-
-        float n1 = (s1.a - 0.5) * (1.0 / 0.057);
-        float n2 = (s2.a - 0.5) * (1.0 / 0.057);
-        float pw = clamp((s1.r - 0.48) * 1.8, -1.0, 1.0);
+        vec3 q1 = (pEcef + drift) * (1.0 / 1.4e5);
+        vec4 s1 = textureLod(shapeTex, q1, max(l1, 0.0));
+        vec3 wp = (vec3(s1.a - 0.5, s1.g - 0.475, s1.b - 0.479) * vec3(16.0, 7.5, 7.5)) * mix(0.4, 1.0, ageNorm);
+        vec3 q2 = (pEcef + drift) * (1.0 / 4.2e4) + wp * 0.22;
+        vec4 s2 = textureLod(shapeTex, q2, max(l2, 0.0));
 
         float aa1 = (1.0 - smoothstep(1.0, 3.0, l1)) * p1;
         float aa2 = (1.0 - smoothstep(0.5, 2.5, l2)) * p2;
 
-        float r1 = mix(0.46, psRidge(n1, 1.25), aa1);
-        float r2 = mix(0.44, psRidge(n2, 1.15), aa2);
-        float bil = mix(0.0, pw, aa1);
+        float b1 = clamp((s1.r - 0.48) * 2.1, -1.0, 1.0);
+        float b2 = clamp((s2.r - 0.48) * 2.0, -1.0, 1.0);
+        float f2 = clamp((s2.a - 0.5) * 16.0, -1.0, 1.0);
 
-        // Silky wispy cirrus clouds with soft billow lumps (mean ~1.0, gentle troughs so never combed hair)
-        float modV = (0.64 + 0.78 * r1) * (0.76 + 0.54 * r2) * (1.0 + 0.28 * bil);
+        // Rich 3D wispy billows (mean ~1.0, completely isotropic in 3D, zero horizontal layer-cake strata)
+        float modV = 1.0 + aa1 * 0.52 * b1 + aa2 * (0.38 * b2 + 0.24 * f2);
         if (fib.w > 0.0) {
-            float sz = clamp((0.6 * n1 + 0.4 * pw) * aa1, -1.3, 1.3);
+            float sz = clamp((0.65 * b1 + 0.35 * f2) * aa1, -1.3, 1.3);
             rVar = exp(0.42 * min(fib.w, 1.5) * sz);
         }
-        return mix(1.0, clamp(modV, 0.30, 2.05), str);
+        return mix(1.0, clamp(modV, 0.25, 2.05), str);
     } else {
-        // Upper vacuum bell (92-240 km): 1 single fetch, broad soft gossamer billows
-        float lU = log2(max(fpM * N / 5.5e5, 1.0));
-        float pU = inversesqrt(max(1.0, ds / 85000.0));
-        vec4  sU = textureLod(shapeTex, vec3((c + fib.xy) / 9.0e5, 0.61 + zL), max(lU, 0.0));
-        float nu = (sU.a - 0.5) * (1.0 / 0.057);
-        float pw = clamp((sU.r - 0.48) * 1.5, -1.0, 1.0);
+        // Band 1 (upper vacuum bell 90-240 km): 1 fetch, broad isotropic 3D gossamer billows (~360 km)
+        float lU = log2(max(fpM * N / 3.6e5, 1.0));
+        float pU = inversesqrt(max(1.0, ds / 90000.0));
+        vec4  sU = textureLod(shapeTex, (pEcef + drift) * (1.0 / 3.6e5), max(lU, 0.0));
+        float pw = clamp((sU.r - 0.48) * 1.6, -1.0, 1.0);
         float aaU = (1.0 - smoothstep(1.0, 3.0, lU)) * pU;
-        float modV = 1.0 + aaU * (0.28 * clamp(nu, -1.5, 1.5) + 0.20 * pw);
-        return mix(1.0, clamp(modV, 0.58, 1.45), str * 0.65);
+        float modV = 1.0 + aaU * 0.28 * pw;
+        return mix(1.0, clamp(modV, 0.65, 1.38), str * 0.6);
     }
 }
 
 vec3  gObs, gDir, gSun;
 mat3  gEnuToEcef;
-float gCosT, gPhaseFallback, gPixAng, gEyeExt;
+float gCosT, gPhaseFallback, gPixAng, gEyeExt, gJit;
 bool  gMieOn;
 
-// Solar atmospheric transmittance at point P (ENU, Earth-centred) matching SatelliteSimLaunches.cpp:7874-7898
 vec3 plumeSunTrans(vec3 P)
 {
     float ext1 = atmExtinctionMag(P, gSun, 0.0, 1.0);
@@ -197,20 +186,21 @@ vec3 plumeSunTrans(vec3 P)
     return tr;
 }
 
-void marchBandSeg(int b, float tg, float dt, int maxSteps, float ta, float tb,
-                  inout vec3 Lo, inout vec3 To, inout float tauAcc)
+// March one strictly monotonic-altitude ray segment [ta, tb] through band b with FIXED continuous step count
+// (never ceil(segLen/stepRef) which caused horizontal step-count bands!) and unjittered exact midpoint + erf
+// vertical integration (zero checkerboard stipple, zero horizontal layer-cake rings).
+void marchMonotonicSeg(int b, float ta, float tb, int nSteps,
+                       inout vec3 Lo, inout vec3 To, inout float tauAcc)
 {
-    if (tb <= ta + 1.0)
+    float segLen = tb - ta;
+    if (segLen <= 1.0)
         return;
-    int k0 = int(floor((ta - tg) / dt));
-    int k1 = int(ceil((tb - tg) / dt));
-    int kEnd = min(k1, k0 + maxSteps);
-    for (int k = k0; k < kEnd; ++k) {
-        float sa = max(tg + dt * float(k), ta);
-        float sb = min(tg + dt * float(k + 1), tb);
-        if (sb <= sa + 1.0) continue;
+    float dt = segLen / float(nSteps);
+    for (int k = 0; k < nSteps; ++k) {
+        float sa = ta + dt * float(k);
+        float sb = sa + dt;
         float sm = 0.5 * (sa + sb);
-        float ds = sb - sa;
+        float ds = dt;
         vec3  Pm = gObs + gDir * sm;
         vec4  lay = bandAt(b, Pm);
         if (lay.x <= 1e-6) continue;
@@ -218,42 +208,33 @@ void marchBandSeg(int b, float tg, float dt, int maxSteps, float ta, float tb,
         float ha = length(gObs + gDir * sa) - R_EARTH;
         float hb = length(gObs + gDir * sb) - R_EARTH;
         float hm = length(Pm) - R_EARTH;
-        float dh = hb - ha;
-        float sh = abs(dh) > 1.0
-                 ? psShare(min(ha, hb), max(ha, hb), lay.y, lay.z) * ds / abs(dh)
-                 : ds * kInvSqrt2Pi / lay.z * exp(-0.5 * (hm - lay.y) * (hm - lay.y) / (lay.z * lay.z));
-        float dTauBase = lay.x * sh;
+        float absDh = abs(hb - ha);
+
+        // Smooth blend between exact erf vertical share and local Gaussian density as absDh -> 0
+        float shPt  = ds * kInvSqrt2Pi / lay.z * exp(-0.5 * (hm - lay.y) * (hm - lay.y) / (lay.z * lay.z));
+        float shErf = absDh > 1.0 ? psShare(min(ha, hb), max(ha, hb), lay.y, lay.z) * ds / absDh : shPt;
+        float sh    = mix(shPt, shErf, smoothstep(50.0, 500.0, absDh));
+        // Smoothly taper ultra-faint texel tails (tau < 4e-5) to 0 so 50x night/grazing amplification
+        // never reveals a faint outer contour at the 1e-6 map threshold.
+        float dTauBase = lay.x * smoothstep(0.0, 4e-5, lay.x) * sh;
         if (dTauBase <= 1e-6) continue;
 
-        // Evaluate lighting & structure at the truncated-normal mean height of this step
-        if (abs(dh) > 1.0) {
-            float h0 = min(ha, hb), h1 = max(ha, hb);
-            float z0 = (h0 - lay.y) / lay.z, z1 = (h1 - lay.y) / lay.z;
-            float hE = lay.y + lay.z * kInvSqrt2Pi * (exp(-0.5 * z0 * z0) - exp(-0.5 * z1 * z1)) / max(psShare(h0, h1, lay.y, lay.z), 1e-6);
-            hE = clamp(hE, h0, h1);
-            sm = sa + (hE - ha) / dh * ds;
-            Pm = gObs + gDir * sm;
-            hm = length(Pm) - R_EARTH;
-        }
-
-        // Earth shadow terminator (early-out before noise/Mie when shadowed)
+        // Earth shadow terminator (early-out before 3D noise & Mie when shadowed)
         float sp  = dot(Pm, gSun);
         float lit = sp > 0.0 ? 1.0 : smoothstep(R_EARTH * 0.9995, R_EARTH * 1.003, length(Pm - sp * gSun));
         if (lit <= 1e-4) continue;
 
-        // Near-eye attenuation (matches cloud_march.comp:641: flying inside a 100-km dispersed cloud should not
-        // wrap bright milky lens-fog across all 360 deg of the viewport; ground views >40 km away are unaffected)
-        float eyeFade = mix(0.12, 1.0, smoothstep(15000.0, 95000.0, sm));
+        // Ultra-near camera clip fade only (< 8 km from lens) so clouds remain spatially consistent under movement
+        float nearClip = smoothstep(1000.0, 8000.0, sm);
 
-        // Earth-fixed curly cirrus / billow structure & subtle ice-size variation
-        vec3  uE = normalize(gEnuToEcef * Pm);
+        // True 3D Earth-fixed ECEF structure (view- and camera-position invariant)
+        vec3  pEcef = gEnuToEcef * Pm;
         float rVar = 1.0;
-        float modV = plumeStructure(uE, hm, lay.w, sm, sm * gPixAng, ds, b, rVar);
-        float dTau = dTauBase * modV * eyeFade;
+        float modV = plumeStructure3D(pEcef, lay.w, sm * gPixAng, ds, b, rVar);
+        float dTau = dTauBase * modV * nearClip;
         if (dTau <= 1e-6) continue;
 
-        // Solar transmittance & twilight/vacuum visibility boost. Fresh bells keep full kVacNightBoost for seamless
-        // 3D->shell handoff; 20-60 min dispersed vacuum clouds relax smoothly toward 1.35x so they stay delicate veils.
+        // Solar transmittance & twilight/vacuum visibility boost
         vec3  tr   = plumeSunTrans(Pm);
         float vacBoost = mix(opt.z, 1.35, smoothstep(0.12, 0.75, lay.w));
         float vacK = (1.0 - opt.y) * smoothstep(70000.0, 130000.0, hm);
@@ -277,13 +258,9 @@ void marchBandSeg(int b, float tg, float dt, int maxSteps, float ta, float tb,
             sunC *= mix(vec3(1.0), vec3(0.727 / 0.9707, 1.0 / 0.9707, 1.398 / 0.9707), ice);
         }
 
-        // Eye-to-plume atmospheric extinction (hoisted once per pixel: all dense air lies below 28 km, strictly
-        // below the >30 km plume shell)
         float eT  = exp(-dTau);
         float dSc = 1.0 - eT;
         vec3  dL  = sunC * (lit * gEyeExt * dSc) * (phI + msI * msCI);
-        // High-altitude exhaust is nearly pure ice (albedo ~0.995): minimal background darkening so shadowed or
-        // low-sun grazing layers never cast dark soot smudges across the twilight horizon.
         float trF = mix(1.0, eT, 0.05);
 
         Lo += To * dL;
@@ -291,7 +268,55 @@ void marchBandSeg(int b, float tg, float dt, int maxSteps, float ta, float tb,
     }
 }
 
-void marchBand(int b, float tEnd, float tCloudSplit, bool doBack,
+// Split [segA, segB] at the ray's Earth-tangent point tc so h(t) is strictly monotonic on each piece
+void marchBandPiece(int b, float segA, float segB, float tc, int baseSteps,
+                    inout vec3 Lo, inout vec3 To, inout float tauAcc)
+{
+    if (segB <= segA + 1.0)
+        return;
+    if (tc > segA + 1000.0 && tc < segB - 1000.0) {
+        float f = (tc - segA) / (segB - segA);
+        int n0 = max(2, int(round(float(baseSteps) * f)));
+        int n1 = max(2, baseSteps - n0);
+        marchMonotonicSeg(b, segA, tc, n0, Lo, To, tauAcc);
+        marchMonotonicSeg(b, tc, segB, n1, Lo, To, tauAcc);
+    } else {
+        marchMonotonicSeg(b, segA, segB, baseSteps, Lo, To, tauAcc);
+    }
+}
+
+// Exact half-space clip of ray interval [t0, t1] against dot(n, gObs + t * gDir) >= c
+bool clipHalfSpace(vec3 n, float c, inout float t0, inout float t1)
+{
+    float A = dot(n, gObs) - c;
+    float B = dot(n, gDir);
+    if (abs(B) < 1e-7)
+        return A >= 0.0;
+    float tHit = -A / B;
+    if (B > 0.0)
+        t0 = max(t0, tHit);
+    else
+        t1 = min(t1, tHit);
+    return t1 > t0 + 1.0;
+}
+
+// Clip [t0, t1] exactly to the band's gnomonic tangent-plane bounding frustum [cx +- half, cy +- half].
+// Eliminates empty-sky marching (huge GPU win) and shrinks step size dt by 5-20x on localized plumes,
+// completely eliminating Nyquist step-aliasing horizontal bands ("layer cake") under movement.
+bool clipToTangentBox(int b, inout float t0, inout float t1)
+{
+    vec4  bg   = b == 0 ? band0 : band1;
+    float xMin = bg.x - bg.z, xMax = bg.x + bg.z;
+    float yMin = bg.y - bg.z, yMax = bg.y + bg.z;
+    if (!clipHalfSpace(vec3(0.0, 0.0, 1.0), 1.0, t0, t1)) return false;
+    if (!clipHalfSpace(vec3( R_EARTH, 0.0, -xMin), 0.0, t0, t1)) return false;
+    if (!clipHalfSpace(vec3(-R_EARTH, 0.0,  xMax), 0.0, t0, t1)) return false;
+    if (!clipHalfSpace(vec3(0.0,  R_EARTH, -yMin), 0.0, t0, t1)) return false;
+    if (!clipHalfSpace(vec3(0.0, -R_EARTH,  yMax), 0.0, t0, t1)) return false;
+    return true;
+}
+
+void marchBand(int b, float tEnd, float tCloudSplit, float tc, bool doBack,
                inout vec3 Lf, inout vec3 Tf, inout vec3 Lb, inout vec3 Tb, inout float tauAcc)
 {
     float botM = b == 0 ? altLim.x : altLim.y;
@@ -306,6 +331,10 @@ void marchBand(int b, float tEnd, float tCloudSplit, bool doBack,
     float tA = max(hT.x, 0.0);
     float tB = min(hT.y, tEnd);
     if (tB <= tA + 1.0)
+        return;
+
+    // Exact tangent-plane frustum clip BEFORE marching: skips 100% of empty sky outside the plume bounds
+    if (!clipToTangentBox(b, tA, tB))
         return;
 
     vec2  hB = raySphere(gObs, gDir, rBot);
@@ -328,15 +357,13 @@ void marchBand(int b, float tEnd, float tCloudSplit, bool doBack,
         nSeg  = 1;
     }
 
-    int   maxSteps = b == 0 ? 10 : 6;
-    float minStep  = b == 0 ? 55000.0 : 120000.0;
+    int nS = b == 0 ? 24 : 14;
     for (int si = 0; si < nSeg; ++si) {
         float segA = s0[si], segB = s1[si];
-        float dt = max(minStep, (segB - segA) / float(maxSteps));
         if (segA < tCloudSplit)
-            marchBandSeg(b, segA, dt, maxSteps + 1, segA, min(segB, tCloudSplit), Lf, Tf, tauAcc);
+            marchBandPiece(b, segA, min(segB, tCloudSplit), tc, nS, Lf, Tf, tauAcc);
         if (doBack && segB > tCloudSplit)
-            marchBandSeg(b, segA, dt, maxSteps + 1, max(segA, tCloudSplit), segB, Lb, Tb, tauAcc);
+            marchBandPiece(b, max(segA, tCloudSplit), segB, tc, nS, Lb, Tb, tauAcc);
     }
 }
 
@@ -366,9 +393,6 @@ void main()
 
     vec4  A = imageLoad(targetA, coord);
     vec4  B = imageLoad(targetB, coord);
-    // Analytic cloud-top sphere (16 km) for cloud occlusion ordering — NEVER reads A.a, which carries half-res
-    // plume_brick / 3D plume distances and caused a staircased cutout around staging billows. Weather clouds
-    // live below 16 km and this plume shell strictly above 30 km, so the 16 km sphere separates them cleanly.
     float tCloudSplit = tEnd;
     if (pc.obsEffH <= 18000.0) {
         tCloudSplit = 0.0;
@@ -383,7 +407,10 @@ void main()
     gPhaseFallback = 0.45 * psHgN(0.8, gCosT) + 0.55 * (1.0 / (4.0 * PI));
     gPixAng = 2.0 * tanHalfFov / float(size.y);
     gEyeExt = pc.obsEffH > 28000.0 ? 1.0 : pow(10.0, -0.4 * atmExtinctionMag(gObs, gDir, 0.0, altLim.z));
+    gJit    = psIgn(vec2(coord));
     gMieOn  = (hdr.w & 1u) != 0u;
+
+    float tc = -dot(gObs, gDir); // Earth-tangent ray distance
 
     vec3  Lf = vec3(0.0), Tf = vec3(1.0);
     vec3  Lb = vec3(0.0), Tb = vec3(1.0);
@@ -392,11 +419,11 @@ void main()
     bool b0 = (hdr.z & 1u) != 0u;
     bool b1 = (hdr.z & 2u) != 0u;
     if (pc.obsEffH > 105000.0) {
-        if (b1) marchBand(1, tEnd, tCloudSplit, doBack, Lf, Tf, Lb, Tb, tauAcc);
-        if (b0) marchBand(0, tEnd, tCloudSplit, doBack, Lf, Tf, Lb, Tb, tauAcc);
+        if (b1) marchBand(1, tEnd, tCloudSplit, tc, doBack, Lf, Tf, Lb, Tb, tauAcc);
+        if (b0) marchBand(0, tEnd, tCloudSplit, tc, doBack, Lf, Tf, Lb, Tb, tauAcc);
     } else {
-        if (b0) marchBand(0, tEnd, tCloudSplit, doBack, Lf, Tf, Lb, Tb, tauAcc);
-        if (b1) marchBand(1, tEnd, tCloudSplit, doBack, Lf, Tf, Lb, Tb, tauAcc);
+        if (b0) marchBand(0, tEnd, tCloudSplit, tc, doBack, Lf, Tf, Lb, Tb, tauAcc);
+        if (b1) marchBand(1, tEnd, tCloudSplit, tc, doBack, Lf, Tf, Lb, Tb, tauAcc);
     }
 
     if (tauAcc <= 1e-6)

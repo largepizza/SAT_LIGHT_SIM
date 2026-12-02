@@ -771,14 +771,15 @@ launches follow per-program cadences (no real manifest).
     eye's gnomonic tangent plane (as the smoke layer), fitted to the ribbons in view: band 0 = 35-115 km (mesospheric
     sheets, vertical sigma held at 2-4.2 km once stratified), band 1 = 92-240 km (vacuum bells, 4-26 km). Two bands so
     a 75-km trail under a 140-km bell keeps its own height. CPU ~1.7-2.3 ms at 790-1180 ribbons (report shots).
-  - March (shaders/plume_shell.comp, after nlc_shell / smoke_layer on the composite targets): per band <= 10 / 6 steps,
-    exact erf vertical share per step (smoke_layer.comp's), lit at the step's truncated-normal mean height. Light =
-    addPlume's: Sun colour through the air + Chappuis ozone, ice Mie phase / mean colour (plume_mie.glsl), the stack's
-    multiple scattering (dustCloudsCS's msI), nightBoost and kVacNightBoost (relaxed to 1.35x as a bell ages: hours-old
-    bells were milky veils at 5x). Structure: Earth-fixed, two ~2.2:1 octaves of the shape volume's fBm 55 deg apart in
-    nlc_shell's transverse chart, domain-warped, footprint- and path-filtered; faded within ~15-95 km of the eye (as
-    dustCloudsCS's eye thinning) so flying inside one is not a lens fog. The clouds are ordered by an analytic 16-km
-    sphere, never targetA.a (it carries the half-res brick / plume distance: a staircase round the staging billow).
+  - March (shaders/plume_shell.comp, after nlc_shell / smoke_layer on the composite targets): clips each ray exactly
+    to the band's 4-plane gnomonic tangent-plane frustum (`clipToTangentBox`), splits at the Earth-tangent point so
+    h(t) is strictly monotonic, and marches 24 / 14 fixed steps with smooth midpoint/erf vertical integration (no
+    Nyquist step-aliasing "layer cake" bands or camera-locked step shifts; 2026-12-02, issue_20261202_002804).
+    Structure is evaluated in true 3D Earth-fixed ECEF coordinates (`plumeStructure3D`) at near-isotropic 3D scale,
+    spatially invariant under camera movement. Light = addPlume's: Sun colour through the air + Chappuis ozone, ice
+    Mie phase / mean colour (plume_mie.glsl), the stack's multiple scattering (dustCloudsCS's msI), nightBoost and
+    kVacNightBoost (relaxed to 1.35x as a bell ages). Horizon cutoff is altitude-independent (`cosMin = 0.25`) so
+    climbing never resizes the map footprint. Clouds are ordered by an analytic 16-km sphere, never targetA.a.
   - The 3D side: rims fade over 45-120 s of age (young bells keep them); with the shell on no flattening at all, with
     it off (`launches.plume_shell` false, the A/B) the flattening is along the parcel's TRUE vertical, at most 4:1.
   - Cost (qa-c04-final, 1920x1009, RTX 3070 Ti): plume_shell pass 0.32-0.81 ms (`clouds_v2.pass_ms.plume_shell`), GPU
