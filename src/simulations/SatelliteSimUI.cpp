@@ -1067,6 +1067,7 @@ void SatelliteSim::buildUI(float dt, UIRenderer &ui)
     fprof::mark("ui.seg5_missions_weather");
     buildInfoWindow(inp, ui);
     buildViewPopoutWindow(inp, ui);
+    buildLobeExplorerWindow(inp, ui); // SatelliteSimLobeExplorer.cpp
     buildFollowHud(inp, ui);
     buildSelectedSatPanel(inp, ui);
 
@@ -1105,6 +1106,8 @@ void SatelliteSim::buildUI(float dt, UIRenderer &ui)
         ui.addMouseCaptureRect(wxChrome.x, wxChrome.y, wxChrome.w, wxChrome.h);
     if (skChrome.open)
         ui.addMouseCaptureRect(skChrome.x, skChrome.y, skChrome.w, skChrome.h);
+    if (lexChrome.open)
+        ui.addMouseCaptureRect(lexChrome.x, lexChrome.y, lexChrome.w, lexChrome.h);
     if (cineChrome.open)
         ui.addMouseCaptureRect(cineChrome.x, cineChrome.y, cineChrome.w, cineChrome.h);
     // The satellite windows: without these a drag on a render also clicked the sky behind the window
@@ -2860,9 +2863,9 @@ void SatelliteSim::buildInfoWindow(const UIInput &inp, UIRenderer &ui)
                     uiStatTile("InfoTile", 3, tx(Txt::LblPhase), tileVal(viewerPhotValue[4]), Pal::textPrimary);
                 }
                 // ── ACTIONS: never collapsed, never scrolled away (2026-10-19) ─────────────────────
-                // One row, four equal buttons (2026-10-20, the user: "line up the Explode button"): Trace pass, Go to,
-                // Track act on the viewed satellite (selecting it first: Trace and Track work on the selection), and
-                // Explode, in the danger colour, last.
+                // One row of equal buttons (2026-10-20, the user: "line up the Explode button"): Trace pass, Go to,
+                // Track and Lobes act on the viewed satellite (selecting it first: Trace, Track and the lobe explorer
+                // work on the selection), and Explode, in the danger colour, last.
                 if (tracked)
                 {
                     buttonRow(10, [&]()
@@ -2901,6 +2904,23 @@ void SatelliteSim::buildInfoWindow(const UIInput &inp, UIRenderer &ui)
                                       {
                                           selectSatellite(viewerSatIndex);
                                           startTrack();
+                                      }
+                                  }
+                                  // The lobe explorer (2026-12-01, SatelliteSimLobeExplorer.cpp): this satellite's
+                                  // brightness map and lobes. It follows the selection, so it selects it.
+                                  const bool lexOn = lexChrome.open && lex_ && isSelected;
+                                  if (uiButton(inp, ui, "InfoActBtn", 3, tx(Txt::BtnLobes), tx(Txt::TipLobes), lexOn,
+                                               actOk && !viewTransient && viewerSatIndex >= 0 &&
+                                                   viewerSatIndex < (int)satOrbits.size() &&
+                                                   satTypes[satOrbits[viewerSatIndex].typeIdx].isModel(),
+                                               true))
+                                  {
+                                      if (lexOn)
+                                          lexChrome.open = false;
+                                      else
+                                      {
+                                          selectSatellite(viewerSatIndex);
+                                          lobeExplorerOpen(viewerSatIndex);
                                       }
                                   }
                                   // One click (2026-10-19): the ASAT strike (a 20-kg interceptor through the collision

@@ -681,6 +681,35 @@ also now owns the attitude types (`AttTarget`/`AttLaw`/`JointMode`/`AttitudeGrou
     That image is shown through **`UIImage`**, a Clay custom element (`UIRenderer::registerImage` /
     `updateImage`; each image gets its own descriptor set, drawn as a mode-2 quad). Lighting is
     Studio (sun at 35°) or Live (the sim's sun, including Earth's shadow); pose is Sunlit or Rest.
+- **Lobe explorer (2026-12-01, `SatLobeMap.h/.cpp` + `SatelliteSimLobeExplorer.cpp`, `.plans/LOBE_EXPLORER_PLAN.md`
+  phase 1).** A window (winId 14, `lexChrome`; Info window ACTIONS "Lobes", harness `lobex`) for the selected model
+  satellite: its brightness map beside its lobe list. It follows the selection.
+  - **The map is in the satellite's root body frame** (group 0's posed frame): the bus's faces stay put while the Sun,
+    the Earth and the observer move over it. Equirectangular, 360 x 180 cells, row 0 at the top; latitude toward
+    body -Z (zenith for a nadir-pointing bus), longitude 0 = +X in the centre, +Y to the right. It depends on the
+    Sun's body direction, the posed lobe normals, the lobe weights (unfolding, build date, area scale), the Earth's
+    shadow and the earthshine light, never on the observer, so it is recomputed only when one of those moves (Sun or
+    a normal > 0.05 deg, litFactor > 1e-3, earthshine E > 0.5%) on a worker thread (`std::async`, rows split over up
+    to 8 threads), at most 10 times a second.
+  - **One copy of the geometry:** `satPhotGeometry()` (SatPhotometry) is the first half of `evalSatPhotometry()`
+    (orbit, viewing geometry, Earth shadow, earthshine light, posed groups, unfold, build date), split out for the
+    map; `evalSatPhotometry` calls it. Each lobe is evaluated with `satLobeIntensitySun` x litFactor and
+    `satLobeEarthIntensity`, as `evalSatLobesPosed` / `evalSatLobesEarthPosed`, so the map at the observer's
+    direction equals the selection panel's magnitude (`lobex` reports `parity.diff`). No part occlusion yet (phase
+    2); with the global setting on, the window says the map leaves it out.
+  - **Colour:** by lobe (each cell's lobe shares x a palette colour, value = log brightness on the magnitude scale,
+    a dark line where the brightest lobe changes; a hovered or pinned lobe shows its own light alone) or magnitude
+    (heat scale). The scale is fixed (-4 to 12 at 1000 km) or fitted to the brightest cell (Auto range).
+  - **Overlays** (UITextBlock quads over the image): 30-degree grid and body axes, the Sun, each lit lobe's mirror
+    direction (shown when its peak is >= 1e-3 of the map's brightest cell), the observer ("You") and the Earth's disc
+    (the directions toward the Earth, angular radius asin(R/r) about nadir).
+  - **Lobe list:** `satLobeLabels()` (SatLobeMap) names each lobe: the majority material by area, the two largest
+    components, " (haze)" on a hazy material's second lobe, then which way it faces now ([+X] or its map lon, lat). It
+    re-bakes the model once per type, because a type whose bake came from the bake cache has its lobes but not their
+    triangles (the bake is deterministic, so the lobes match; a count mismatch leaves the names out). Each row also
+    has area, albedo, F0, roughness and the lobe's share at the observer (or at the map pointer).
+  - `demo_box_wings` (`tools/make_demo_models.py`, the `demo` roster set's "Demo: boxes with wings") is its teaching
+    case: a 3 x 2 x 1 m box (six face lobes) with two Sun-tracking wings on one hinge (cells and backs: two lobes).
 - **Meshes in the main view (Phase 4c/4d) + follow mode (4e).** Any model satellite whose mesh
   spans 1.5-3 px or more on screen is drawn by `SatMeshRenderer`'s **scene pass**, with no selection
   needed. It is recorded in `recordMeshScene()` just before `scene_depth.comp`.

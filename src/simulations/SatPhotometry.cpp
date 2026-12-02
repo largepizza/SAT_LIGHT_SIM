@@ -592,11 +592,11 @@ double satMagnitudeTo1000km(double mag, double rangeM)
     return mag - 5.0 * std::log10(rangeM / 1.0e6);
 }
 
-SatPhotResult evalSatPhotometry(const std::vector<AttitudeGroup> &groups, const std::vector<GpuSatLobe> &lobes,
-                                const SatOrbitElems &orbit, double tJ2000, const SatPhotInputs &in,
-                                const LegacyReflectance *legacy, const SatOcclusion *occ)
+SatPhotGeometry satPhotGeometry(const std::vector<AttitudeGroup> &groups, const SatOrbitElems &orbit, double tJ2000,
+                                const SatPhotInputs &in)
 {
-    SatPhotResult r;
+    SatPhotGeometry g;
+    SatPhotResult &r = g.r;
     r.orbit = satOrbitStateAt(orbit, tJ2000);
     const glm::dvec3 sat = r.orbit.posEci;
     const glm::dvec3 sun = glm::normalize(in.sunDirEci);
@@ -622,18 +622,19 @@ SatPhotResult evalSatPhotometry(const std::vector<AttitudeGroup> &groups, const 
     r.litFactor = proj > 0.0 ? smoothstep(rUmbra, rPenumbra, perpLen) : 1.0;
 
     // ── Earthshine: the lit cap of a Lambertian Earth — as modelFlux() ───────────────────────
-    double rOverD = kEarthRadiusM / orbit.rSatM; // sin of Earth's angular radius
-    double sinEta = std::sqrt(std::max(0.0, 1.0 - rOverD * rOverD));
-    double illumFrac = std::clamp((glm::dot(-nadir, sun) + sinEta) / (2.0 * sinEta), 0.0, 1.0); // legacy only
+    const double rOverD = kEarthRadiusM / orbit.rSatM; // sin of Earth's angular radius
+    g.rOverD = rOverD;
     r.earth = earthshineLight(nadir, sun, rOverD);
     r.earthIrradiance = r.earth.E;
     r.earthDir = r.earth.dir;
+    g.sun = sun;
+    g.o = o;
 
     // ── Attitude ────────────────────────────────────────────────────────────────────────────
     if (usesGroundSite(groups) && !in.hasSiteIdeal && !orbit.forceTumble)
     {
         r.supported = false;
-        return r;
+        return g;
     }
     AttGeometry geo;
     geo.nadir = nadir;
@@ -646,14 +647,33 @@ SatPhotResult evalSatPhotometry(const std::vector<AttitudeGroup> &groups, const 
     geo.jointsRest = orbit.restJoints;
     geo.flareTiltRad = in.flareTiltRad;
     geo.fixW = satAttOverride(orbit, tJ2000, geo.fixR); // (ECI: this evaluator's frame)
-    std::vector<GroupPose> poses = evalGroupPoses(groups, geo, false);
+    g.poses = evalGroupPoses(groups, geo, false);
+    g.unfold = satUnfoldAt(orbit, tJ2000); // a satellite still unfolding (launches)
+    // A station built module by module (2026-10-21): only the parts there on this date (SatComponent::sinceDays).
+    g.buildDays = orbit.buildByDate ? tJ2000 / 86400.0 : 1e30;
+    return g;
+}
+
+SatPhotResult evalSatPhotometry(const std::vector<AttitudeGroup> &groups, const std::vector<GpuSatLobe> &lobes,
+                                const SatOrbitElems &orbit, double tJ2000, const SatPhotInputs &in,
+                                const LegacyReflectance *legacy, const SatOcclusion *occ)
+{
+    const SatPhotGeometry g = satPhotGeometry(groups, orbit, tJ2000, in);
+    SatPhotResult r = g.r;
+    if (!r.supported)
+        return r;
+    const glm::dvec3 sun = g.sun, o = g.o, nadir = r.orbit.nadir;
+    const std::vector<GroupPose> &poses = g.poses;
 
     // ── Legacy two-surface model (GPU parity only) ──────────────────────────────────────────
     if (lobes.empty() && legacy)
     {
-        auto surfaceNormal = [&](int g, glm::dvec3 n) {
-            g = std::clamp(g, 0, (int)poses.size() - 1);
-            return glm::normalize(poses[g].R * glm::normalize(n));
+        const double rOverD = g.rOverD;
+        const double sinEta = std::sqrt(std::max(0.0, 1.0 - rOverD * rOverD));
+        const double illumFrac = std::clamp((glm::dot(-nadir, sun) + sinEta) / (2.0 * sinEta), 0.0, 1.0);
+        auto surfaceNormal = [&](int gi, glm::dvec3 n) {
+            gi = std::clamp(gi, 0, (int)poses.size() - 1);
+            return glm::normalize(poses[gi].R * glm::normalize(n));
         };
         const double refRange = 500000.0; // REF_RANGE
         double distFactor = refRange / std::max(r.rangeM, refRange);
@@ -668,9 +688,7 @@ SatPhotResult evalSatPhotometry(const std::vector<AttitudeGroup> &groups, const 
     }
 
     // ── Lobes ───────────────────────────────────────────────────────────────────────────────
-    const double unfold = satUnfoldAt(orbit, tJ2000); // a satellite still unfolding (launches)
-    // A station built module by module (2026-10-21): only the parts there on this date (SatComponent::sinceDays).
-    const double buildDays = orbit.buildByDate ? tJ2000 / 86400.0 : 1e30;
+    const double unfold = g.unfold, buildDays = g.buildDays;
     r.intensitySun = evalSatLobesPosed(lobes, groups, poses, sun, o, &r.dominantLobe, occ, true, unfold, buildDays);
     r.intensityEarth =
         r.earth.E > 0.0 ? evalSatLobesEarthPosed(lobes, groups, poses, r.earth, o, occ, unfold, buildDays) : 0.0;

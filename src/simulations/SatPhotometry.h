@@ -268,6 +268,23 @@ struct SatPhotResult
     bool legacy = false;
 };
 
+// The geometry half of evalSatPhotometry (2026-12-01, split out for the lobe explorer's map, SatLobeMap): the orbit,
+// the viewing geometry, the Earth's shadow, the earthshine light and the posed attitude groups. `r` carries orbit,
+// rangeM, sinElevation, phaseAngleRad, offSpecularRad, litFactor, earth*, and supported (false: a ground-site type
+// without its aim, and then `poses` is empty). Every consumer that needs these takes them from here.
+struct SatPhotGeometry
+{
+    SatPhotResult r;
+    glm::dvec3 sun{1.0, 0.0, 0.0}; // unit, toward the Sun (the inputs' frame, ECI)
+    glm::dvec3 o{0.0, 0.0, 1.0};   // unit, satellite -> observer
+    std::vector<GroupPose> poses;  // every attitude group, posed (empty when !r.supported)
+    double rOverD = 0.0;           // sin of the Earth's angular radius from the satellite
+    double unfold = 1.0;           // satUnfoldAt
+    double buildDays = 1e30;       // a station built module by module: days since J2000, else 1e30
+};
+SatPhotGeometry satPhotGeometry(const std::vector<AttitudeGroup> &groups, const SatOrbitElems &orbit, double tJ2000,
+                                const SatPhotInputs &in);
+
 // Evaluates one satellite. Geometry model: `lobes` non-empty (SatelliteType::lobes, or a SatModel's
 // bakeSatLobes()). Otherwise `legacy` must be given and the legacy two-surface flux is mirrored.
 // `occ` (Phase 3b, buildSatOcclusion) adds occlusion between parts: sunlight needs both rays clear,

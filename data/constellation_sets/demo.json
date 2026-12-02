@@ -32,6 +32,11 @@
       "name": "Demo: mirror sphere",
       "model": "demo_sphere_mirror",
       "mass_kg": 500
+    },
+    {
+      "name": "Demo: box with wings",
+      "model": "demo_box_wings",
+      "mass_kg": 500
     }
   ],
   "constellations": [
@@ -104,6 +109,17 @@
       "type": "Demo: mirror sphere",
       "distribution": "Walker",
       "alt_km": 600,
+      "incl_deg": 53.0,
+      "num_planes": 24,
+      "per_plane": 30,
+      "enabled": true
+    },
+    {
+      "name": "Demo: boxes with wings",
+      "category": "Demonstrators",
+      "type": "Demo: box with wings",
+      "distribution": "Walker",
+      "alt_km": 550,
       "incl_deg": 53.0,
       "num_planes": 24,
       "per_plane": 30,

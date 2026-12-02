@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Added
+
+- **Lobe explorer.** The Info window's new "Lobes" button opens a window for the selected satellite: a map of how
+  bright it looks from every direction around it, for its Sun, earthshine and pose right now, beside the list of its
+  lobes. Colour the map by lobe or by magnitude; point at it to read the brightness and which lobes it comes from;
+  point at a lobe to see its light alone. The map shows the Sun, your direction, the Earth's disc and each lobe's
+  glint. A new demonstrator, "Demo: boxes with wings" (Demonstrators roster), is a box with two Sun-tracking wings to
+  learn it on.
+
 ### Changed
 
 - **Wildfires and their smoke are off by default (`issue_20261201_201332`).** The smoke's path into the cloud layer
