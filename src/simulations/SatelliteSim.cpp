@@ -595,6 +595,7 @@ void SatelliteSim::init(VulkanContext &ctx)
     createCloudCombineTargets(ctx);        // ... and its half images, cloud_march 5/6/24/25
     createPlumeBricks(ctx);                // plume bricks (2026-11-15): cloud_march 27/28, the shape bake + scene depth
     createNlc(ctx);                        // noctilucent clouds (2026-11-16): the cloud targets + scene depth
+    createPlumeShell(ctx);                 // dispersed high-altitude launch plumes (2026-12-01): the same targets
     createSmokeLayer(ctx);                 // the wildfire smoke layer (2026-11-17): the same targets
     computeCloudExtentBuilt = computeCloudExtent(ctx);
     createRainParticles(ctx);              // rain at the eye (SatelliteSimRain.cpp): needs the cloud UBOs, flash buffer, depth
@@ -984,6 +985,7 @@ void SatelliteSim::recreateComputeScaledTargets(VulkanContext &ctx)
         createPlumeBrickTargets(ctx);
     }
     writeNlcDescriptors(ctx);   // (2026-11-16) the noctilucent pass writes the cloud targets just recreated
+    writePlumeShellDescriptors(ctx);   // (2026-12-01) and the dispersed high-altitude plume shell's
     writeSmokeLayerDescriptors(ctx);   // (2026-11-17) and the wildfire smoke layer's
 }
 
@@ -4127,8 +4129,11 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         recordCloudCombine(cmd, ctx, cpc);   // S9 full-res clouds: the final targets at full res (else nothing)
         recordNlc(cmd, cpc);   // (2026-11-16) the noctilucent cloud layer onto those targets (nlc_shell.comp)
         recordSmokeLayer(cmd, cpc);   // (2026-11-17) the wildfire smoke layer onto them (smoke_layer.comp)
+        if (cv2PassStampNext < kCv2PassStamps - 1)
+            cv2PassStampTo(cmd, kCv2PassStamps - 2);   // cloud_march.comp (the half-res composite) + combine + nlc + smoke_layer
+        recordPlumeShell(cmd, cpc);   // (2026-12-01) dispersed high-altitude launch plumes (plume_shell.comp)
         if (cv2PassStampNext < kCv2PassStamps)
-            cv2PassStampTo(cmd, kCv2PassStamps - 1);   // cloud_march.comp (the half-res composite) + the combine
+            cv2PassStampTo(cmd, kCv2PassStamps - 1);   // plume_shell.comp
 
         // Post-dispatch: transition both targets back to SHADER_READ_ONLY_OPTIMAL for
         // sat_sky.frag to sample. Explicit layout-transition barriers — the render pass's
@@ -9069,6 +9074,7 @@ void SatelliteSim::cleanup(VkDevice device)
     launchDestroy(device);
     destroyPlumeBricks(device);
     destroyNlc(device);
+    destroyPlumeShell(device);
     destroySmokeLayer(device);
     if (kDustBuf != VK_NULL_HANDLE)
     {

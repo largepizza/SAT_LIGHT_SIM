@@ -13,6 +13,13 @@
 
 ### Changed
 
+- **Old launch trails dissolve into wispy high-altitude cloud (`issue_20261201_195523`).** Exhaust a few minutes old
+  above ~40 km was drawn as a few huge separate ovals, some with bright diagonal needle cores and rim sprites that
+  turned with the camera. It now spreads into a continuous, wind-sheared sheet of thin ice cloud (and a soft upper
+  veil from the vacuum bell) that looks the same from the ground, beside it and from above, and evolves without
+  popping. The young plume, the jellyfish and the staging billow are unchanged. It is cheaper too: up to ~5 ms of GPU
+  saved on the report's busiest views. `launches.plume_shell` false brings back the old Gaussians.
+
 - **Wildfires and their smoke are off by default (`issue_20261201_201332`).** The smoke's path into the cloud layer
   cost up to a third of the cloud march where a fire burned (shot 1: GPU 29.4 -> 20.4 ms at 1600x900) and cut dark
   blocky holes in the clouds. They stay off until the plume rework. The setting was renamed (`clouds_v2.wildfire_rate`),

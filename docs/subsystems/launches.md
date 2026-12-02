@@ -756,6 +756,35 @@ launches follow per-program cadences (no real manifest).
     3 sigma of its frost point. From orbit the summer layer is a blue band above the limb, as in ISS photographs.
   - Seen from the ground it is faint at the app's night exposure, though ~10-100x the twilight sky's radiance (layer
     1e-4..1e-3 sky units at Sun -9 over Manitoba in July).
+- **The dispersed high-altitude plume shell (2026-12-01, issue_20261201_195523 "Noct clouds from launches", wave
+  20261201 c04).** Aged high exhaust is no longer drawn as 3D Gaussians: those were knots decimated up to 64x, so a
+  sheared trail became a handful of 15-190 km ellipsoids (345-375 of them covering 60-199 screens), billow noise faded
+  out above 70-100 km, and the mesospheric `flat` squash ran along `c2 = cross(a, b2)`, perpendicular to the TILTED
+  chord, not the vertical: 30:1 tilted pancakes, seen edge-on as bright diagonal needles. The rims (`shellK`) were built
+  in a basis from the line of sight, so they spun with the camera.
+  - Hand-off (launchFillVisuals): each parcel's shell share `shOf = smoothstep(38, 58 km, h) x smoothstep(75, 180 s,
+    age) x (1 - jellyW) x (1 - brickW)`. The 3D chord keeps `kappa m (1 - shOf)` and the shell gets the rest, so their
+    sum is the old cross-section at every age (no pop). The shell is fed from the UN-decimated parcels (`ps[]`, not
+    `pb[]` / decOf), coalesced into ribbons of >= 0.75 sigma / 3-8 km (`PlumeShellRibbon`). Exhaust in a plume brick's
+    leftover share (wB < 1) hands off the same way from the brick fallback.
+  - Map (SatelliteSimPlumeShell.cpp): two bands, each 128x128 texels of (tau, mid height, vertical sigma, age) on the
+    eye's gnomonic tangent plane (as the smoke layer), fitted to the ribbons in view: band 0 = 35-115 km (mesospheric
+    sheets, vertical sigma held at 2-4.2 km once stratified), band 1 = 92-240 km (vacuum bells, 4-26 km). Two bands so
+    a 75-km trail under a 140-km bell keeps its own height. CPU ~1.7-2.3 ms at 790-1180 ribbons (report shots).
+  - March (shaders/plume_shell.comp, after nlc_shell / smoke_layer on the composite targets): per band <= 10 / 6 steps,
+    exact erf vertical share per step (smoke_layer.comp's), lit at the step's truncated-normal mean height. Light =
+    addPlume's: Sun colour through the air + Chappuis ozone, ice Mie phase / mean colour (plume_mie.glsl), the stack's
+    multiple scattering (dustCloudsCS's msI), nightBoost and kVacNightBoost (relaxed to 1.35x as a bell ages: hours-old
+    bells were milky veils at 5x). Structure: Earth-fixed, two ~2.2:1 octaves of the shape volume's fBm 55 deg apart in
+    nlc_shell's transverse chart, domain-warped, footprint- and path-filtered; faded within ~15-95 km of the eye (as
+    dustCloudsCS's eye thinning) so flying inside one is not a lens fog. The clouds are ordered by an analytic 16-km
+    sphere, never targetA.a (it carries the half-res brick / plume distance: a staircase round the staging billow).
+  - The 3D side: rims fade over 45-120 s of age (young bells keep them); with the shell on no flattening at all, with
+    it off (`launches.plume_shell` false, the A/B) the flattening is along the parcel's TRUE vertical, at most 4:1.
+  - Cost (qa-c04-final, 1920x1009, RTX 3070 Ti): plume_shell pass 0.32-0.81 ms (`clouds_v2.pass_ms.plume_shell`), GPU
+    total vs base: shot 1 14.40 -> 13.74, shot 4 14.58 -> 13.32, shot 5 18.55 -> 14.91, shot 6 29.78 -> 23.82, shot 7
+    30.52 -> 26.87 ms. Planetarium / Potato: nothing (launchPlumesDrawn gates the splat and dispatch; sat_sky.frag
+    untouched). Harness `state` -> plume_shell; `shaders reload plume_shell=<spv>`.
 - **The second stage's jellyfish and hot staging (2026-10-30, issue 20261030_134020 "Second Stage Jellyfish").** The
   upper stage's vacuum exhaust used to be invisible: every parcel expanded at 2 km/s in every direction (~300 km wide
   3 min after leaving, optical depth ~2e-5), its young Gaussians lost the budget to the wide old bells, and the sim's

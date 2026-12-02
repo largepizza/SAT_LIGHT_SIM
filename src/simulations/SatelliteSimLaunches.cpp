@@ -6687,10 +6687,14 @@ static std::vector<float> gBrickGroupHalfKm; // (each lobe group's largest half 
 void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSky, double pixFull)
 {
     FPROF_SCOPE("launchFillVisuals");
+    plumeShellBegin();
     auto pt = std::chrono::steady_clock::now();
     launchFillPadLights(); // the pads' lights at night, whether or not anything flies (2026-10-19)
     if (!launchState || !launchesEnabled || !kFireMapped)
+    {
+        plumeShellBuild(glm::dvec3(obsDir), 0.0, 0.0, 10.0, kVacNightBoost);
         return;
+    }
     LaunchState &L = *launchState;
     L.profAdd(5, pt);
     struct ProfEnd
@@ -6706,7 +6710,10 @@ void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSk
     L.plasmaDbg.clear();
     L.stackDraws.clear();
     if (!L.loaded)
+    {
+        plumeShellBuild(glm::dvec3(obsDir), 0.0, 0.0, 10.0, kVacNightBoost);
         return;
+    }
     launchFillShipLights(); // the landing ships' lights at night (2026-10-20)
     launchFillShipGlow(out, n, toSky, pixFull); // ... and their floodlit decks
     const double t = (double)simDayJ2000 * 86400.0 + simSecInDay;
@@ -6744,6 +6751,8 @@ void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSk
         glm::vec4 clip{0.0f};
         double brickW = 0.0; // (2026-11-15) its share drawn in a plume brick (below), the rest in the list
         int kind = 0;        // (2026-11-15) 0 exhaust, 1 a hot-staging lobe, 2 a streak: the lobes get a brick of their own
+        glm::dvec3 p0Ecef{0.0}, p1Ecef{0.0}; // (2026-12-01) ECEF endpoints for aged brick fallback -> plume shell
+        double sP = 0.0, age = 0.0;
     };
     // (2026-10-26, issue 20261026_193912) each launch's count of candidates this frame, for the reserved share
     static std::vector<int> grpCount;
@@ -7830,6 +7839,10 @@ void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSk
             c.kind = curKind;
             c.jellyW = curJellyW;
             c.brickW = !plumeBricksOn ? 0.0 : curKind == 1 ? 1.0 : curKind == 0 ? curStaging : 0.0;
+            c.p0Ecef = CE - axE * hl;
+            c.p1Ecef = CE + axE * hl;
+            c.sP = sP;
+            c.age = age;
             // (2026-11-15, issue_20261115_164337 "often within the craft models") The shrink above keeps a Gaussian's
             // 2.5-sigma extent behind the nozzle, but the engine light (~1 / r^2 from the nozzle) lit its faint forward
             // tail far brighter than its core: an orange bell round the hull above the engines at night. The shader cuts
@@ -7853,24 +7866,35 @@ void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSk
             glm::dvec3 b2 = glm::cross(a, glm::normalize(toEnu(C)));
             b2 = glm::length(b2) > 1e-6 ? glm::normalize(b2) : glm::dvec3(1, 0, 0);
             const glm::dvec3 c2 = glm::cross(a, b2);
-            // (2026-11-16, phase 3, issue_20261115_165612: the high trails "too poofy ... would need to flatten out into
-            // a layer") In the mesosphere an old trail stops growing in depth: the air is stably stratified (a buoyancy
-            // period of ~5 min) while the wind's shear keeps spreading it sideways, so from a few minutes old its depth
-            // stays ~1.2 km (the mesospheric ice layers' thickness) while its width goes on growing. The across-trail
-            // radius in the vertical (c2) is held there, the level one (b2) keeps the radius: the same column seen
-            // from above or below, a thin bright sheet seen edge-on. 72-106 km, not the jellyfish (a vacuum plume). With launches.nlc (the mesosphere's
-            // physics: this and the ice layer).
+            // (2026-12-01, issue_20261201_195523) Aged mesospheric stratification now lives in the curved-Earth 2.5D
+            // plume shell (plume_shell.comp). The previous 30:1 squash along c2 (perpendicular to the tilted trail
+            // chord a, NOT true vertical) turned oblique trails into glowing tilted razor-blade needles. When the shell
+            // is active, remaining 3D Gaussians stay isotropic across the trail (sV = sP); when disabled (A/B toggle),
+            // flatten along true local vertical upL with a bounded 4:1 ratio so no razor needles ever form.
             const double hFl = glm::length(C) - kR;
-            const double flat = (nlcOn && curGround == 0 && !(curJellyW > 0.0))
+            const bool useShellLocal = plumeShellOn && launchPlumesDrawn();
+            const double flat = (!useShellLocal && nlcOn && curGround == 0 && !(curJellyW > 0.0))
                                     ? glm::smoothstep(72000.0, 80000.0, hFl) * (1.0 - glm::smoothstep(98000.0, 106000.0, hFl)) *
                                           glm::smoothstep(120.0, 600.0, age)
                                     : 0.0;
-            const double sV = glm::mix(sP, std::min(sP, 1200.0), flat);
-            const double iA = 1.0 / (sA * sA), iP = 1.0 / (sP * sP), iV = 1.0 / (sV * sV);
-            auto Mx = [&](int p, int q) { return iA * a[p] * a[q] + iP * b2[p] * b2[q] + iV * c2[p] * c2[q]; };
+            glm::dvec3 e1 = a, e2 = b2, e3 = c2;
+            double s1 = sA, s2 = sP, s3 = sP;
+            if (flat > 1e-4)
+            {
+                const glm::dvec3 upL = glm::normalize(toEnu(C));
+                glm::dvec3 aH = a - glm::dot(a, upL) * upL;
+                const double aHl = glm::length(aH);
+                e1 = aHl > 1e-4 ? aH / aHl : b2;
+                e2 = glm::cross(upL, e1);
+                e3 = upL;
+                s1 = glm::mix(sA, std::max(sA * aHl, sP), flat);
+                s3 = glm::mix(sP, std::max(0.25 * sP, std::min(sP, 1200.0)), flat);
+            }
+            const double iA = 1.0 / (s1 * s1), iP = 1.0 / (s2 * s2), iV = 1.0 / (s3 * s3);
+            auto Mx = [&](int p, int q) { return iA * e1[p] * e1[q] + iP * e2[p] * e2[q] + iV * e3[p] * e3[q]; };
             d.c = glm::vec4(glm::vec3(toEnu(rel)), (float)Sigma);
             d.ia = glm::vec4((float)Mx(0, 0), (float)Mx(1, 1), (float)Mx(2, 2),
-                             (float)(1.0 / (kTwoPi1p5 * sA * sP * sV)));
+                             (float)(1.0 / (kTwoPi1p5 * s1 * s2 * s3)));
             // The Sun's colour at the parcel (its path through the air; the Earth's shadow is the shader's) x albedo.
             const double h = glm::length(C) - kR;
             glm::dvec3 tr(1.0);
@@ -7983,9 +8007,13 @@ void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSk
             const double ventNear = (curVent && launchVentRimLod)
                                         ? glm::smoothstep(4.0, 9.0, range / std::max(std::max(sA, sP), 1.0))
                                         : 1.0;
+            // (2026-12-01, issue_20261201_195523) Fade view-dependent vE-oriented rim sprites out as exhaust ages
+            // (45 -> 120 s): young active vacuum bells keep crisp limb brightening, while aged dispersing trails never
+            // spawn rotating camera-aligned rim billboards.
+            const double rimAgeFade = 1.0 - glm::smoothstep(45.0, 120.0, age);
             const double shellK = curKind == 0 ? glm::smoothstep(55000.0, 65000.0, h) * glm::smoothstep(1500.0, 2500.0, sig) *
                                                      std::max(0.45 * glm::smoothstep(0.3, 2.0, sweep), freeShell) *
-                                                     (plumeBricksOn ? 1.0 - curStaging : 1.0) * ventNear
+                                                     (plumeBricksOn ? 1.0 - curStaging : 1.0) * ventNear * rimAgeFade
                                                : 0.0;
             if (shellK > 0.02)
             {
@@ -8225,6 +8253,118 @@ void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSk
             }
             live.push_back(ls);
         }
+        // (2026-12-01, issue_20261201_195523, Route A hybrid plume architecture) Partition aged high-altitude exhaust
+        // (h 38->58 km, age 75->180 s, outside active jellyfish streaks and staging bricks) continuously from the 3D
+        // Gaussian list into the 2.5D curved-Earth dispersed plume shell (plume_shell.comp). Shell deposition walks
+        // the UN-DECIMATED parcel polyline (ps[], never decOf=64) so wind-sheared trails remain smooth continuous
+        // ribbons while shOf[k] + (1 - shOf[k]) == 1 conserves exact optical cross-section across the handoff.
+        const bool useShell = plumeShellOn && launchPlumesDrawn();
+        static std::vector<double> shOf;
+        shOf.assign(B.parcels.size(), 0.0);
+        if (useShell)
+        {
+            for (size_t pi = 0; pi < B.parcels.size(); ++pi)
+            {
+                const launch::Parcel &pc = B.parcels[pi];
+                if (!ps[pi].ok || youngSkip[pi] || pc.ground != 0 || pc.turb || pc.thin)
+                    continue;
+                const double age = tau - pc.t0;
+                const double hM = glm::length(ps[pi].cE) - kR;
+                const double stgW = pc.stream >= 0 ? stagingAt(pc.t0, pc.stage) * glm::smoothstep(10.0, 20.0, age) : 0.0;
+                const double brickW = plumeBricksOn ? stgW : 0.0;
+                double jellyW = 0.0;
+                if (isAscentVac(pc) && streakShare > 0.0)
+                    jellyW = glm::smoothstep(100000.0, 110000.0, hM) *
+                             (1.0 - glm::smoothstep(std::max(streakEndS - kJellyHoldFadeS, 0.0), streakEndS, age));
+                shOf[pi] = glm::smoothstep(38000.0, 58000.0, hM) * glm::smoothstep(75.0, 180.0, age) *
+                           (1.0 - jellyW) * (1.0 - brickW);
+            }
+            int prevS = -1;
+            int segStart = -1;
+            double segSigma = 0.0, segAgeSum = 0.0, segSigSum = 0.0, segW = 0.0;
+            auto flushRibbon = [&](int iEnd) {
+                if (segStart < 0 || segSigma <= 1.0)
+                {
+                    segStart = -1;
+                    segSigma = segAgeSum = segSigSum = segW = 0.0;
+                    return;
+                }
+                const glm::dvec3 p0 = ps[(size_t)segStart].cE;
+                const glm::dvec3 p1 = ps[(size_t)iEnd].cE;
+                const double sMean = (segW > 0.0 ? segSigSum / segW : ps[(size_t)iEnd].sig) * (double)launchPlumeWidth;
+                const double aMean = segW > 0.0 ? segAgeSum / segW : (tau - B.parcels[(size_t)iEnd].t0);
+                plumeShellRibbons.push_back({p0, p1, sMean, sMean, segSigma, aMean});
+                segStart = -1;
+                segSigma = segAgeSum = segSigSum = segW = 0.0;
+            };
+            for (size_t pi = 0; pi < B.parcels.size(); ++pi)
+            {
+                const launch::Parcel &pc = B.parcels[pi];
+                if (!ps[pi].ok || youngSkip[pi])
+                {
+                    if (prevS >= 0 && segStart >= 0)
+                        flushRibbon(prevS);
+                    prevS = -1;
+                    continue;
+                }
+                if (prevS >= 0 && B.parcels[(size_t)prevS].stream != pc.stream)
+                {
+                    flushRibbon(prevS);
+                    prevS = -1;
+                }
+                if (!(shOf[pi] > 1e-4))
+                {
+                    if (prevS >= 0 && segStart >= 0)
+                        flushRibbon(prevS);
+                    prevS = pc.stream >= 0 ? (int)pi : -1;
+                    continue;
+                }
+                const double strK = streakShareAt(pc, ps[pi]);
+                const double condM = prevS >= 0 ? 0.5 * (ps[pi].cond + ps[(size_t)prevS].cond) : ps[pi].cond;
+                const double sigParcel =
+                    pc.kappa * pc.m * condM * gain * (1.0 - strK) * (double)B.plumeAppear * shOf[pi];
+                if (pc.stream < 0)
+                {
+                    const double sW = ps[pi].sig * (double)launchPlumeWidth;
+                    const glm::dvec3 hAx = pc.axis * (0.5 * pc.len);
+                    const double sigP = sigParcel * (double)wOf[pi];
+                    if (sigP > 1.0)
+                        plumeShellRibbons.push_back({ps[pi].cE - hAx, ps[pi].cE + hAx, sW, sW, sigP, tau - pc.t0});
+                    prevS = -1;
+                    continue;
+                }
+                if (prevS < 0)
+                {
+                    if (sigParcel > 1.0)
+                    {
+                        const double sW = ps[pi].sig * (double)launchPlumeWidth;
+                        const glm::dvec3 hAx = pc.axis * (0.5 * pc.len);
+                        plumeShellRibbons.push_back({ps[pi].cE - hAx, ps[pi].cE + hAx, sW, sW, sigParcel, tau - pc.t0});
+                    }
+                    prevS = (int)pi;
+                    continue;
+                }
+                if (segStart < 0)
+                    segStart = prevS;
+                segSigma += sigParcel;
+                segAgeSum += sigParcel * (tau - pc.t0);
+                segSigSum += sigParcel * 0.5 * (ps[(size_t)prevS].sig + ps[pi].sig);
+                segW += sigParcel;
+                const double sLim = 0.75 * std::max(ps[(size_t)segStart].sig, ps[pi].sig) * (double)launchPlumeWidth;
+                const double minSeg = (tau - pc.t0) > 180.0 ? 8000.0 : 3000.0;
+                const glm::dvec3 dSeg = ps[pi].cE - ps[(size_t)segStart].cE;
+                const double dhSeg = std::abs(glm::length(ps[pi].cE) - glm::length(ps[(size_t)segStart].cE));
+                const bool lastInStream = pi + 1 >= B.parcels.size() || B.parcels[pi + 1].stream != pc.stream || !ps[pi + 1].ok;
+                if (glm::length(dSeg) >= std::max(sLim, minSeg) || dhSeg >= std::max(0.45 * sLim, 2500.0) || lastInStream)
+                {
+                    flushRibbon((int)pi);
+                    segStart = lastInStream ? -1 : (int)pi;
+                }
+                prevS = (int)pi;
+            }
+            if (prevS >= 0 && segStart >= 0)
+                flushRibbon(prevS);
+        }
         int prev = -1;
         for (size_t pi = 0; pi < B.parcels.size(); ++pi)
         {
@@ -8265,9 +8405,10 @@ void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSk
             {
                 // A vent's jet stretch, the pad's ground cloud, or the first knot of a burn: as emitted.
                 const double Sigma = pc.kappa * pc.m * s.cond * gain * (double)wOf[pi] * (1.0 - strK) *
-                                     (pc.turb ? (double)launchStagingCloud : 1.0);
-                addPlume(s.cE, pc.axis, 0.5 * pc.len, s.sig, Sigma, s.sweep, pc.albedo, age, rimSeed, pc.stream >= 0,
-                         pc.tint);
+                                     (pc.turb ? (double)launchStagingCloud : 1.0) * (1.0 - shOf[pi]);
+                if (Sigma > 1.0)
+                    addPlume(s.cE, pc.axis, 0.5 * pc.len, s.sig, Sigma, s.sweep, pc.albedo, age, rimSeed, pc.stream >= 0,
+                             pc.tint);
             }
             else
             {
@@ -8277,15 +8418,16 @@ void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSk
                 const glm::dvec3 axE = sl > 1e-3 ? seg / sl : pc.axis;
                 double Sigma = 0.0;
                 for (int k = prev + 1; k <= (int)pi; ++k)
-                    Sigma += B.parcels[(size_t)k].kappa * B.parcels[(size_t)k].m;
+                    Sigma += B.parcels[(size_t)k].kappa * B.parcels[(size_t)k].m * (1.0 - shOf[(size_t)k]);
                 // The chord's condensed share: the mean of its two ends (the younger end alone made a new segment,
                 // born with nothing condensed, dimmer than the head it replaced: the trail pulsed once a knot).
                 Sigma *= 0.5 * (s.cond + q.cond) * gain * (1.0 - strK);
                 // Half the chord as the along-trail sigma joins neighbours smoothly; a young segment is tighter, so
                 // the head does not reach ahead of the stage.
                 const double cA = glm::mix(0.35, 0.5, glm::smoothstep(0.0, 3.0 * std::max(pc.dt, 0.5), age));
-                addPlume(0.5 * (s.cE + q.cE), axE, cA * sl, 0.5 * (s.sig + q.sig), Sigma, 0.5 * (s.sweep + q.sweep),
-                         pc.albedo, age, rimSeed, true, pc.tint);
+                if (Sigma > 1.0)
+                    addPlume(0.5 * (s.cE + q.cE), axE, cA * sl, 0.5 * (s.sig + q.sig), Sigma, 0.5 * (s.sweep + q.sweep),
+                             pc.albedo, age, rimSeed, true, pc.tint);
             }
             prev = (int)pi;
             // The head: from the youngest knot to the nozzle, while the burn goes on. (2026-11-15) Only for a stream the
@@ -8967,17 +9109,31 @@ void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSk
                 E.second = L.brickFrame;
                 wB = std::min(wB, E.first);
             }
-            // what the brick does not draw stays in the list (the hand-off; all of it with no brick slot)
+            // what the brick does not draw stays in the list (or hands off to the dispersed plume shell when aged & high)
             if (wB < 1.0)
+            {
+                const bool useShellFb = plumeShellOn && launchPlumesDrawn();
                 for (size_t k = gr.a; k < gr.b; ++k)
                 {
                     Cand c = bc[k];
-                    c.d.c.w *= (float)(1.0 - wB);
-                    c.pri *= 1.0 - wB;
+                    const double remW = 1.0 - wB;
+                    const double hC = glm::length(0.5 * (c.p0Ecef + c.p1Ecef)) - kR;
+                    const double shFb = (useShellFb && hC > 38000.0 && c.age > 75.0)
+                                            ? glm::smoothstep(38000.0, 58000.0, hC) * glm::smoothstep(75.0, 180.0, c.age)
+                                            : 0.0;
+                    if (shFb > 1e-4 && c.d.c.w > 0.0f)
+                    {
+                        const double sigSh = (double)c.d.c.w * remW * shFb;
+                        if (sigSh > 1.0)
+                            plumeShellRibbons.push_back({c.p0Ecef, c.p1Ecef, c.sP, c.sP, sigSh, c.age});
+                    }
+                    c.d.c.w *= (float)(remW * (1.0 - shFb));
+                    c.pri *= remW * (1.0 - shFb);
                     c.brickW = 0.0;
-                    if (c.d.c.w > 0.0f)
+                    if (c.d.c.w > 1.0f)
                         plumes.push_back(c);
                 }
+            }
             if (wB <= 0.0)
                 continue;
             GpuPlumeBrick B;
@@ -9271,6 +9427,7 @@ void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSk
         L.plumeCoverDrawn = 0.0;
     }
     L.plumeSkippedLast = L.plumeSkipped;
+    plumeShellBuild(glm::dvec3(obsDir), t, dayness, nightBoost, kVacNightBoost);
     L.prof[11] += (std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - sortT0).count() - L.prof[11]) / 30.0;
     uint32_t *fh = static_cast<uint32_t *>(kFireMapped);
     fh[0] = kFireCount;

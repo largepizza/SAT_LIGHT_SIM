@@ -1,0 +1,409 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : enable
+// Dispersed high-altitude rocket exhaust shell (2026-12-01, issue_20261201_195523, Route A hybrid plume architecture):
+// Aged high-altitude exhaust (mesospheric stratified trails 38-108 km and dispersed upper-stage vacuum bells 92-240 km)
+// leaves the 3D Gaussian list smoothly as it ages (75-180 s) and is deposited from the un-decimated wind-sheared parcel
+// polyline into two curved-Earth 2.5D tangent-plane maps (PlumeShellBuf, built by SatelliteSimPlumeShell.cpp):
+//   - Band 0: stratospheric/mesospheric stratified sheets (35-115 km), thin vertically (2.0-4.2 km sigma) with
+//     Earth-fixed domain-warped cirrus/billow filaments and subtle ice-size variation (iridescence);
+//   - Band 1: upper mesosphere / thermosphere dispersed vacuum bells (92-240 km), broader vertical thickness and
+//     soft gossamer wisps.
+// Each ray is marched in curved Earth coordinates with exact truncated-Gaussian vertical integration (erf, as
+// smoke_layer.comp) and exact ice Mie optics (plume_mie.glsl, matching cloud_march.comp dustCloudsCS and
+// plume_brick.comp so the 3D -> 2.5D handoff is photometrically seamless). Runs after nlc_shell.comp / smoke_layer.comp
+// on the cloud composite targets (targetA / targetB); zero cost when no aged high-altitude plumes are visible and never
+// compiled into SKY_LITE / Potato. docs/subsystems/launches.md "Dispersed high-altitude plume shell".
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+#include "common.glsl"
+#include "atmosphere.glsl"
+
+layout(push_constant) uniform PC {
+    mat4  skyView;     // ENU -> camera space (rotation)
+    float fovYRad;
+    float aspect;
+    float waveTime;
+    float obsEffH;
+    vec4  sunDirENU;
+    vec4  moonDirENU;
+    vec4  obsECEFDir;  // xyz the observer's ECEF unit vector, w obsHeightOffset (m)
+} pc;
+
+layout(std430, set = 0, binding = 0) readonly buffer PlumeShellBuf {
+    uvec4 hdr;     // x W, y H, z bandMask (bit 0 = band0, bit 1 = band1), w flags (bit 0 = plumeMieLoaded)
+    vec4  band0;   // xy center (cx, cy) on eye tangent plane (m), z half-size (m), w top altitude (m)
+    vec4  band1;   // xy center (cx, cy) on eye tangent plane (m), z half-size (m), w top altitude (m)
+    vec4  altLim;  // x band0 bot altitude (m), y band1 bot altitude (m), z extinctionCoeff, w unused
+    vec4  opt;     // x nightBoost, y dayness, z kVacNightBoost, w launchPlumeBright
+    vec4  fib;     // xy wind drift (m, wrapped by 102400 km), z fibreStrength, w iridescenceStrength
+    vec4  pad0;
+    vec4  pad1;
+    vec4  tex[];   // band 0: [0 .. W*H-1], band 1: [W*H .. 2*W*H-1]
+                   // each texel: (tauCol, zM, sZ, ageNorm)
+};
+
+layout(set = 0, binding = 1, rgba16f) uniform image2D targetA;   // rgb light in front (B_total), a air split
+layout(set = 0, binding = 2, rgba16f) uniform image2D targetB;   // rgb transmittance (A_total), a terrain Sun
+layout(set = 0, binding = 3) uniform sampler2D sceneDepthTex;     // ground distance (m)
+layout(set = 0, binding = 4) uniform sampler2D plumeMieTex;       // ice Mie table (plume_mie.glsl)
+#include "plume_mie.glsl"
+layout(set = 0, binding = 5) uniform sampler3D shapeTex;          // baked Perlin-Worley volume (cv2ShapeTex, repeat)
+
+const float kIceAlbedo  = 0.98;
+const float kInvSqrt2   = 0.70710678;
+const float kInvSqrt2Pi = 0.39894228;
+
+float psErf(float z)
+{
+    float z2 = z * z;
+    return sign(z) * sqrt(max(1.0 - exp(-z2 * (1.2732395 + 0.147 * z2) / (1.0 + 0.147 * z2)), 0.0));
+}
+
+float psShare(float h0, float h1, float zc, float s)
+{
+    float k = kInvSqrt2 / s;
+    return 0.5 * (psErf((h1 - zc) * k) - psErf((h0 - zc) * k));
+}
+
+float psHgN(float g, float c)
+{
+    return (1.0 - g * g) / pow(max(1.0 + g * g - 2.0 * g * c, 1e-4), 1.5) * (1.0 / (4.0 * PI));
+}
+
+vec4 bandTexel(int base, int W, int H, int x, int y)
+{
+    if (x < 0 || y < 0 || x >= W || y >= H)
+        return vec4(0.0, 80000.0, 3000.0, 0.0);
+    return tex[base + y * W + x];
+}
+
+// Bilinear read of band b at Earth-centred ENU point P; returns (tauCol, zM, sZ, ageNorm)
+vec4 bandAt(int b, vec3 P)
+{
+    if (P.z <= 1.0)
+        return vec4(0.0, 80000.0, 3000.0, 0.0);
+    vec4  bg = b == 0 ? band0 : band1;
+    vec2  g  = P.xy * (R_EARTH / P.z);
+    vec2  r  = (g - bg.xy) / bg.z;
+    if (abs(r.x) > 1.02 || abs(r.y) > 1.02)
+        return vec4(0.0, 80000.0, 3000.0, 0.0);
+    int   W  = int(hdr.x), H = int(hdr.y);
+    vec2  u  = (r * 0.5 + 0.5) * vec2(W, H) - 0.5;
+    ivec2 i  = ivec2(floor(u));
+    vec2  f  = u - vec2(i);
+    int   base = b * W * H;
+    vec4  a = bandTexel(base, W, H, i.x,     i.y);
+    vec4  c = bandTexel(base, W, H, i.x + 1, i.y);
+    vec4  d = bandTexel(base, W, H, i.x,     i.y + 1);
+    vec4  e = bandTexel(base, W, H, i.x + 1, i.y + 1);
+    vec4  w = vec4((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y);
+    vec4  ts = vec4(a.x, c.x, d.x, e.x);
+    float tau = dot(w, ts);
+    if (tau <= 1e-6)
+        return vec4(0.0, 80000.0, 3000.0, 0.0);
+    vec4  wt = w * ts + w * 1e-9;
+    float invS = 1.0 / (wt.x + wt.y + wt.z + wt.w);
+    float zM  = dot(wt, vec4(a.y, c.y, d.y, e.y)) * invS;
+    float sZ  = max(dot(wt, vec4(a.z, c.z, d.z, e.z)) * invS, 800.0);
+    float age = dot(wt, vec4(a.w, c.w, d.w, e.w)) * invS;
+    return vec4(tau, zM, sZ, age);
+}
+
+// Earth-fixed swirling cirrus / gravity-wave / billow structure (view-independent, low cost: 1-3 fetches).
+// Uses organic curved domain warp + moderate ~2.2:1 aspect + dual-angle blend so wide-FOV views from inside
+// the mesosphere never show rigid parallel "hyperspace" ruler streaks.
+float psRidge(float n, float w) { return 1.0 - smoothstep(0.0, w, abs(n)); }
+
+float plumeStructure(vec3 uE, float hM, float ageNorm, float sm, float fpM, float ds, int band, out float rVar)
+{
+    rVar = 1.0;
+    // Smoothly ramp structure in with age and fade high-contrast wisps very close to the camera lens
+    float nearAA = smoothstep(20000.0, 85000.0, sm);
+    float str = fib.z * smoothstep(0.04, 0.45, ageNorm) * mix(0.25, 1.0, nearAA);
+    if (str <= 1e-3)
+        return 1.0;
+
+    float N = float(textureSize(shapeTex, 0).x);
+    // Transverse pole-free spherical chart about ECEF X axis (as nlc_shell.comp)
+    vec2  c = vec2(atan(uE.z, uE.y), asin(clamp(uE.x, -1.0, 1.0))) * R_EARTH;
+    float zL = hM * (band == 0 ? 1.0 / 22000.0 : 1.0 / 65000.0);
+
+    if (band == 0) {
+        // 1 fetch for smooth curly domain warp + regional wave-angle selector (channels r, g, a)
+        float lW = log2(max(fpM * N / 9.0e5, 1.0));
+        vec4  sw = textureLod(shapeTex, vec3((c + 0.5 * fib.xy) / 1.1e6, 0.23 + zL * 0.35), max(lW, 0.0));
+        vec2  wp = (vec2(sw.a - 0.5, sw.g - 0.475) * vec2(17.5, 8.3)) * (34000.0 * mix(0.4, 1.0, ageNorm));
+        vec2  cw = c + wp + fib.xy;
+
+        // Two moderately anisotropic (~2.2:1, NOT 7:1!) curly filament/billow octaves rotated 55 deg apart
+        float l1 = log2(max(fpM * N / 2.2e5, 1.0));
+        float l2 = log2(max(fpM * N / 9.5e4, 1.0));
+        float p1 = inversesqrt(max(1.0, ds / 40000.0));
+        float p2 = inversesqrt(max(1.0, ds / 18000.0));
+
+        vec4  s1 = textureLod(shapeTex, vec3(cw.x / 5.2e5, cw.y / 2.3e5, 0.17 + zL), max(l1, 0.0));
+        vec2  q2 = mat2(0.574, 0.819, -0.819, 0.574) * cw;
+        vec4  s2 = textureLod(shapeTex, vec3(q2.x / 2.1e5, q2.y / 9.5e4, 0.47 + zL * 1.2), max(l2, 0.0));
+
+        float n1 = (s1.a - 0.5) * (1.0 / 0.057);
+        float n2 = (s2.a - 0.5) * (1.0 / 0.057);
+        float pw = clamp((s1.r - 0.48) * 1.8, -1.0, 1.0);
+
+        float aa1 = (1.0 - smoothstep(1.0, 3.0, l1)) * p1;
+        float aa2 = (1.0 - smoothstep(0.5, 2.5, l2)) * p2;
+
+        float r1 = mix(0.46, psRidge(n1, 1.25), aa1);
+        float r2 = mix(0.44, psRidge(n2, 1.15), aa2);
+        float bil = mix(0.0, pw, aa1);
+
+        // Silky wispy cirrus clouds with soft billow lumps (mean ~1.0, gentle troughs so never combed hair)
+        float modV = (0.64 + 0.78 * r1) * (0.76 + 0.54 * r2) * (1.0 + 0.28 * bil);
+        if (fib.w > 0.0) {
+            float sz = clamp((0.6 * n1 + 0.4 * pw) * aa1, -1.3, 1.3);
+            rVar = exp(0.42 * min(fib.w, 1.5) * sz);
+        }
+        return mix(1.0, clamp(modV, 0.30, 2.05), str);
+    } else {
+        // Upper vacuum bell (92-240 km): 1 single fetch, broad soft gossamer billows
+        float lU = log2(max(fpM * N / 5.5e5, 1.0));
+        float pU = inversesqrt(max(1.0, ds / 85000.0));
+        vec4  sU = textureLod(shapeTex, vec3((c + fib.xy) / 9.0e5, 0.61 + zL), max(lU, 0.0));
+        float nu = (sU.a - 0.5) * (1.0 / 0.057);
+        float pw = clamp((sU.r - 0.48) * 1.5, -1.0, 1.0);
+        float aaU = (1.0 - smoothstep(1.0, 3.0, lU)) * pU;
+        float modV = 1.0 + aaU * (0.28 * clamp(nu, -1.5, 1.5) + 0.20 * pw);
+        return mix(1.0, clamp(modV, 0.58, 1.45), str * 0.65);
+    }
+}
+
+vec3  gObs, gDir, gSun;
+mat3  gEnuToEcef;
+float gCosT, gPhaseFallback, gPixAng, gEyeExt;
+bool  gMieOn;
+
+// Solar atmospheric transmittance at point P (ENU, Earth-centred) matching SatelliteSimLaunches.cpp:7874-7898
+vec3 plumeSunTrans(vec3 P)
+{
+    float ext1 = atmExtinctionMag(P, gSun, 0.0, 1.0);
+    vec3  tr   = pow(vec3(10.0), -0.4 * min(vec3(0.11, 0.20, 0.42) * ext1, vec3(30.0)));
+    float rO   = R_EARTH + 25000.0;
+    float r    = length(P);
+    float cz   = dot(P, gSun) / max(r, 1.0);
+    float sin2 = (r / rO) * (r / rO) * max(1.0 - cz * cz, 0.0);
+    float sec  = 1.0 / sqrt(max(1.0 - sin2, 1e-3));
+    float rLow = cz < 0.0 ? r * sqrt(max(1.0 - cz * cz, 0.0)) : r;
+    float nX   = 1.0 - smoothstep(rO, rO + 10000.0, rLow);
+    tr *= exp(-vec3(0.019, 0.027, 0.0016) * min(sec, 12.0) * nX);
+    return tr;
+}
+
+void marchBandSeg(int b, float tg, float dt, int maxSteps, float ta, float tb,
+                  inout vec3 Lo, inout vec3 To, inout float tauAcc)
+{
+    if (tb <= ta + 1.0)
+        return;
+    int k0 = int(floor((ta - tg) / dt));
+    int k1 = int(ceil((tb - tg) / dt));
+    int kEnd = min(k1, k0 + maxSteps);
+    for (int k = k0; k < kEnd; ++k) {
+        float sa = max(tg + dt * float(k), ta);
+        float sb = min(tg + dt * float(k + 1), tb);
+        if (sb <= sa + 1.0) continue;
+        float sm = 0.5 * (sa + sb);
+        float ds = sb - sa;
+        vec3  Pm = gObs + gDir * sm;
+        vec4  lay = bandAt(b, Pm);
+        if (lay.x <= 1e-6) continue;
+
+        float ha = length(gObs + gDir * sa) - R_EARTH;
+        float hb = length(gObs + gDir * sb) - R_EARTH;
+        float hm = length(Pm) - R_EARTH;
+        float dh = hb - ha;
+        float sh = abs(dh) > 1.0
+                 ? psShare(min(ha, hb), max(ha, hb), lay.y, lay.z) * ds / abs(dh)
+                 : ds * kInvSqrt2Pi / lay.z * exp(-0.5 * (hm - lay.y) * (hm - lay.y) / (lay.z * lay.z));
+        float dTauBase = lay.x * sh;
+        if (dTauBase <= 1e-6) continue;
+
+        // Evaluate lighting & structure at the truncated-normal mean height of this step
+        if (abs(dh) > 1.0) {
+            float h0 = min(ha, hb), h1 = max(ha, hb);
+            float z0 = (h0 - lay.y) / lay.z, z1 = (h1 - lay.y) / lay.z;
+            float hE = lay.y + lay.z * kInvSqrt2Pi * (exp(-0.5 * z0 * z0) - exp(-0.5 * z1 * z1)) / max(psShare(h0, h1, lay.y, lay.z), 1e-6);
+            hE = clamp(hE, h0, h1);
+            sm = sa + (hE - ha) / dh * ds;
+            Pm = gObs + gDir * sm;
+            hm = length(Pm) - R_EARTH;
+        }
+
+        // Earth shadow terminator (early-out before noise/Mie when shadowed)
+        float sp  = dot(Pm, gSun);
+        float lit = sp > 0.0 ? 1.0 : smoothstep(R_EARTH * 0.9995, R_EARTH * 1.003, length(Pm - sp * gSun));
+        if (lit <= 1e-4) continue;
+
+        // Near-eye attenuation (matches cloud_march.comp:641: flying inside a 100-km dispersed cloud should not
+        // wrap bright milky lens-fog across all 360 deg of the viewport; ground views >40 km away are unaffected)
+        float eyeFade = mix(0.12, 1.0, smoothstep(15000.0, 95000.0, sm));
+
+        // Earth-fixed curly cirrus / billow structure & subtle ice-size variation
+        vec3  uE = normalize(gEnuToEcef * Pm);
+        float rVar = 1.0;
+        float modV = plumeStructure(uE, hm, lay.w, sm, sm * gPixAng, ds, b, rVar);
+        float dTau = dTauBase * modV * eyeFade;
+        if (dTau <= 1e-6) continue;
+
+        // Solar transmittance & twilight/vacuum visibility boost. Fresh bells keep full kVacNightBoost for seamless
+        // 3D->shell handoff; 20-60 min dispersed vacuum clouds relax smoothly toward 1.35x so they stay delicate veils.
+        vec3  tr   = plumeSunTrans(Pm);
+        float vacBoost = mix(opt.z, 1.35, smoothstep(0.12, 0.75, lay.w));
+        float vacK = (1.0 - opt.y) * smoothstep(70000.0, 130000.0, hm);
+        vec3  sunC = tr * kIceAlbedo * opt.x * (1.0 + (vacBoost - 1.0) * vacK) * opt.w;
+
+        // Multiple-scattering stack ramp (matches cloud_march.comp:929-931)
+        float xa = tauAcc;
+        tauAcc += dTau;
+        float xb = tauAcc;
+        float msI = (xb * (0.075 * (1.0 - exp(-0.6 * xb)) + 0.17 * (1.0 - exp(-0.25 * xb * xb))) -
+                     xa * (0.075 * (1.0 - exp(-0.6 * xa)) + 0.17 * (1.0 - exp(-0.25 * xa * xa)))) / max(dTau, 1e-9);
+
+        // Ice Mie phase & spectral scattering
+        vec3 phI = vec3(gPhaseFallback), msCI = vec3(1.0);
+        if (gMieOn) {
+            float rU = clamp(plumeReffUm(hm) * rVar, 0.05, 3.0);
+            phI  = plumeMiePhase(gCosT, rU);
+            msCI = plumeMieMean(rU);
+        } else {
+            float ice = smoothstep(30000.0, 100000.0, hm) * clamp(tr.b / max(tr.r, 1e-6), 0.0, 1.0);
+            sunC *= mix(vec3(1.0), vec3(0.727 / 0.9707, 1.0 / 0.9707, 1.398 / 0.9707), ice);
+        }
+
+        // Eye-to-plume atmospheric extinction (hoisted once per pixel: all dense air lies below 28 km, strictly
+        // below the >30 km plume shell)
+        float eT  = exp(-dTau);
+        float dSc = 1.0 - eT;
+        vec3  dL  = sunC * (lit * gEyeExt * dSc) * (phI + msI * msCI);
+        // High-altitude exhaust is nearly pure ice (albedo ~0.995): minimal background darkening so shadowed or
+        // low-sun grazing layers never cast dark soot smudges across the twilight horizon.
+        float trF = mix(1.0, eT, 0.05);
+
+        Lo += To * dL;
+        To *= trF;
+    }
+}
+
+void marchBand(int b, float tEnd, float tCloudSplit, bool doBack,
+               inout vec3 Lf, inout vec3 Tf, inout vec3 Lb, inout vec3 Tb, inout float tauAcc)
+{
+    float botM = b == 0 ? altLim.x : altLim.y;
+    float topM = b == 0 ? band0.w  : band1.w;
+    if (topM <= botM + 100.0)
+        return;
+    float rTop = R_EARTH + topM;
+    float rBot = R_EARTH + botM;
+    vec2  hT   = raySphere(gObs, gDir, rTop);
+    if (hT.y <= 0.0)
+        return;
+    float tA = max(hT.x, 0.0);
+    float tB = min(hT.y, tEnd);
+    if (tB <= tA + 1.0)
+        return;
+
+    vec2  hB = raySphere(gObs, gDir, rBot);
+    float s0[2], s1[2];
+    int   nSeg = 0;
+    if (hB.y > hB.x && hB.y > tA && hB.x < tB) {
+        if (hB.x > tA + 1.0) {
+            s0[nSeg] = tA;
+            s1[nSeg] = min(tB, hB.x);
+            ++nSeg;
+        }
+        if (tB > hB.y + 1.0) {
+            s0[nSeg] = max(tA, hB.y);
+            s1[nSeg] = tB;
+            ++nSeg;
+        }
+    } else {
+        s0[0] = tA;
+        s1[0] = tB;
+        nSeg  = 1;
+    }
+
+    int   maxSteps = b == 0 ? 10 : 6;
+    float minStep  = b == 0 ? 55000.0 : 120000.0;
+    for (int si = 0; si < nSeg; ++si) {
+        float segA = s0[si], segB = s1[si];
+        float dt = max(minStep, (segB - segA) / float(maxSteps));
+        if (segA < tCloudSplit)
+            marchBandSeg(b, segA, dt, maxSteps + 1, segA, min(segB, tCloudSplit), Lf, Tf, tauAcc);
+        if (doBack && segB > tCloudSplit)
+            marchBandSeg(b, segA, dt, maxSteps + 1, max(segA, tCloudSplit), segB, Lb, Tb, tauAcc);
+    }
+}
+
+void main()
+{
+    ivec2 size  = imageSize(targetA);
+    ivec2 coord = ivec2(gl_GlobalInvocationID.xy);
+    if (coord.x >= size.x || coord.y >= size.y || hdr.z == 0u)
+        return;
+
+    float tanHalfFov = tan(pc.fovYRad * 0.5);
+    mat3  camToENU   = mat3(transpose(pc.skyView));
+    vec2  uv  = (vec2(coord) + 0.5) / vec2(size);
+    vec2  ndc = uv * 2.0 - 1.0;
+    gDir = normalize(camToENU * vec3(ndc.x * tanHalfFov * pc.aspect, -ndc.y * tanHalfFov, -1.0));
+    gSun = normalize(pc.sunDirENU.xyz);
+    gObs = vec3(0.0, 0.0, R_EARTH + pc.obsEffH);
+
+    vec3 enuZ = normalize(pc.obsECEFDir.xyz);
+    vec3 enuX = normalize(cross(vec3(0.0, 0.0, 1.0), enuZ) + vec3(1e-12, 0.0, 0.0));
+    gEnuToEcef = mat3(enuX, cross(enuZ, enuX), enuZ);
+
+    vec2  hG   = raySphere(gObs, gDir, R_EARTH);
+    float tEnd = min(hG.x > 0.0 ? hG.x : 6.0e6, min(textureLod(sceneDepthTex, uv, 0.0).r, 6.0e6));
+    if (tEnd <= 1.0)
+        return;
+
+    vec4  A = imageLoad(targetA, coord);
+    vec4  B = imageLoad(targetB, coord);
+    // Analytic cloud-top sphere (16 km) for cloud occlusion ordering — NEVER reads A.a, which carries half-res
+    // plume_brick / 3D plume distances and caused a staircased cutout around staging billows. Weather clouds
+    // live below 16 km and this plume shell strictly above 30 km, so the 16 km sphere separates them cleanly.
+    float tCloudSplit = tEnd;
+    if (pc.obsEffH <= 18000.0) {
+        tCloudSplit = 0.0;
+    } else {
+        vec2 hC = raySphere(gObs, gDir, R_EARTH + 16000.0);
+        if (hC.x > 0.0)
+            tCloudSplit = min(hC.x, tEnd);
+    }
+    bool doBack = dot(B.rgb, vec3(0.2126, 0.7152, 0.0722)) > 1e-3;
+
+    gCosT = dot(gDir, gSun);
+    gPhaseFallback = 0.45 * psHgN(0.8, gCosT) + 0.55 * (1.0 / (4.0 * PI));
+    gPixAng = 2.0 * tanHalfFov / float(size.y);
+    gEyeExt = pc.obsEffH > 28000.0 ? 1.0 : pow(10.0, -0.4 * atmExtinctionMag(gObs, gDir, 0.0, altLim.z));
+    gMieOn  = (hdr.w & 1u) != 0u;
+
+    vec3  Lf = vec3(0.0), Tf = vec3(1.0);
+    vec3  Lb = vec3(0.0), Tb = vec3(1.0);
+    float tauAcc = 0.0;
+
+    bool b0 = (hdr.z & 1u) != 0u;
+    bool b1 = (hdr.z & 2u) != 0u;
+    if (pc.obsEffH > 105000.0) {
+        if (b1) marchBand(1, tEnd, tCloudSplit, doBack, Lf, Tf, Lb, Tb, tauAcc);
+        if (b0) marchBand(0, tEnd, tCloudSplit, doBack, Lf, Tf, Lb, Tb, tauAcc);
+    } else {
+        if (b0) marchBand(0, tEnd, tCloudSplit, doBack, Lf, Tf, Lb, Tb, tauAcc);
+        if (b1) marchBand(1, tEnd, tCloudSplit, doBack, Lf, Tf, Lb, Tb, tauAcc);
+    }
+
+    if (tauAcc <= 1e-6)
+        return;
+
+    A.rgb = A.rgb * Tf + Lf + B.rgb * Tf * Lb;
+    B.rgb *= Tf * Tb;
+    imageStore(targetA, coord, A);
+    imageStore(targetB, coord, B);
+}

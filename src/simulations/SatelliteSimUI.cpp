@@ -10206,6 +10206,7 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         launchLifeScale = settingClamp(lj.value("life_scale", launchLifeScale), 0.1f, 20.0f);
         launchPlumeGain = settingClamp(lj.value("plume_gain", launchPlumeGain), 0.0f, 100.0f);
         plumeBricksOn = lj.value("plume_bricks", plumeBricksOn);
+        plumeShellOn = lj.value("plume_shell", plumeShellOn);
         plumeBrickLobes = settingClamp(lj.value("plume_brick_lobes", plumeBrickLobes), 0.0f, 4.0f);
         plumeIridescence = settingClamp(lj.value("plume_iridescence", plumeIridescence), 0.0f, 4.0f);
         plumeMieOn = lj.value("plume_mie", plumeMieOn);
@@ -11586,7 +11587,7 @@ nlohmann::json SatelliteSim::buildSettingsJson()
     // Launches (SatelliteSimLaunches.cpp).
     j["launches"] = {{"enabled", launchesEnabled},
                      {"life_scale", launchLifeScale},
-                     {"plume_gain", launchPlumeGain}, {"plume_bricks", plumeBricksOn}, {"plume_brick_lobes", plumeBrickLobes}, {"plume_iridescence", plumeIridescence}, {"plume_mie", plumeMieOn}, {"nlc", nlcOn}, {"nlc_fibres", nlcFibres},
+                     {"plume_gain", launchPlumeGain}, {"plume_bricks", plumeBricksOn}, {"plume_shell", plumeShellOn}, {"plume_brick_lobes", plumeBrickLobes}, {"plume_iridescence", plumeIridescence}, {"plume_mie", plumeMieOn}, {"nlc", nlcOn}, {"nlc_fibres", nlcFibres},
                      {"rocket_gain", launchRocketGain},
                      {"engine_light_gain", engineLightGain},
                      {"engine_light_volume", engineLightVolume},
