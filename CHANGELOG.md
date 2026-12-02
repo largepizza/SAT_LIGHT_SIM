@@ -15,6 +15,13 @@
 ### Fixed
 
 - **Satellite flare glares jumping around (`issue_20261201_184001`).** Fixed integer quantization in the mesh glare centroid accumulator (`glare_find.comp` / `glare_finalize.comp`) that teleported distant satellite starbursts to screen corners and empty space, and raised the per-frame mesh glint cap (`kMaxGlints`) from 64 to 512 so dense clusters no longer drop or shuffle flares frame-to-frame.
+- **Banded rain and cloud light over launch pads (`issue_20261201_194841`).** Launch pads no longer light the clouds,
+  fog and rain around them at night. That light drew concentric bands in the rain over the Gulf pads and grey blotches
+  on the low cloud that swam in motion. The pads keep their floodlights, beacons and lit apron, and a burning engine
+  still lights the clouds.
+- **Far city lights blinking with time paused (`issue_20261201_195336`).** On Low and Medium the distant lights along
+  the horizon switched on and off from frame to frame, because their test against the ground used a depth that
+  shifted slightly every frame. They now hold steady; lights behind a ridge stay hidden.
 
 ## v1.2.2 — 2026-12-01
 

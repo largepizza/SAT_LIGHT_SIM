@@ -13886,13 +13886,12 @@ void SatelliteSim::launchFillPadLights()
         const LPad pd = padAtTime(L.pads[pi], t, launchDeployEra); // (as it stands at this date)
         if (pd.kind < 0)
             continue; // the deployment era: not built yet / cleared
-        // The floodlights' light on low cloud and fog over the pad (2026-10-20): one light per pad, mostly the floods'
-        // spill and their light off the pad's concrete (~5e4 cd upward, a Starship pad's more), not on the ground
-        // (sat_sky.frag's padGround draws the lit apron itself).
-        if (glm::length(pd.g * kR - eyeE) < 300e3)
-            engineLightAdd(ecefToEci(padPointEcef(pd, 0.0, pd.kind == 2 ? kPadTowerV : 0.0, 60.0), t),
-                           (pd.kind == 2 ? 0.8 : 0.5) * night, glm::vec3(1.0f, 0.93f, 0.80f), 80.0,
-                           glm::dvec3(0.0), 0.0, 0.0, true, 0.0);
+        // No light of the pad's own on low cloud, fog and rain (2026-12-01, issue_20261201_194841): the floods' spill
+        // was one engine light per pad within 300 km (engineLightAdd, ~5e4 cd upward). Baked into the light volume's
+        // radial steps (cloud_v2_flashvol.comp) a light that never goes out lit the rain and the low deck over the
+        // Gulf pads in concentric bands, and the towers' clouds in blotches that swam in motion. The pads keep their
+        // floods and beacons (the sprites below), the lit apron (sat_sky.frag's padGround) and the floods on the
+        // meshes; a burning engine is still a light on the clouds (launchFillVisuals).
         // On the meshes (the tower, the mount, a vehicle on the pad: sat_mesh.frag) each flood is its own light,
         // ~2e4 cd (0.16 suns x m^2) toward the pad (2026-10-21).
         if (glm::length(pd.g * kR - eyeE) < 6e3)

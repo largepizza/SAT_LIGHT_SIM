@@ -103,7 +103,21 @@ void main() {
     // it is nearer than the satellite's own range. (Until Phase 4 both used a 150 km cap instead,
     // so that from orbit the distant Earth did not swallow the satellites in front of it.)
     float terrainVis = 1.0;
-    if (pc.manualTerrainTest >= 0.5 || fragManualDepth > 0.5) {
+    if (fragManualDepth > 0.5) {
+        // A city light (2026-12-01, issue_20261201_195336): the FARTHEST of the 3x3 half-res depth texels round it,
+        // with a soft edge. Under the true-surface terrain raster (terrain_raster 4/5, Low / Medium) the scene depth
+        // is the raster's distance, drawn with the sky TAA's jitter: at a grazing angle the ground behind a far lamp
+        // moved by kilometres from frame to frame, across the lamp's own range, and whole stretches of the horizon's
+        // lights blinked on and off with time paused (~200 vs 6 levels). The window's far texel spans the jitter;
+        // a light more than a texel (~2 px) below a crest is still hidden.
+        ivec2 ds = textureSize(sceneDepthTex, 0);
+        ivec2 c0 = ivec2(gl_FragCoord.xy / pc.screenSizePx * vec2(ds));
+        float dMax = 0.0;
+        for (int dy = -1; dy <= 1; ++dy)
+            for (int dx = -1; dx <= 1; ++dx)
+                dMax = max(dMax, texelFetch(sceneDepthTex, clamp(c0 + ivec2(dx, dy), ivec2(0), ds - 1), 0).r);
+        terrainVis = smoothstep(0.92, 1.0, dMax / fragRangeM);
+    } else if (pc.manualTerrainTest >= 0.5) {
         vec2 depthUV = gl_FragCoord.xy / pc.screenSizePx;
         terrainVis = (texture(sceneDepthTex, depthUV).r < fragRangeM) ? 0.0 : 1.0;
     }
