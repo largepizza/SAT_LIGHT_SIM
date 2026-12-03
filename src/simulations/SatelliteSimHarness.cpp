@@ -491,6 +491,9 @@ json SatelliteSim::harnessStateJson()
     // The camera rig's double state (2026-11-14): the eye's direction (ECEF unit) and the look direction; lat_deg /
     // lon_deg above are float caches (~0.2-1.6 m), too coarse to measure a slow walk.
     j["observer"]["eye_dir_ecef"] = {camEyeDir.x, camEyeDir.y, camEyeDir.z};
+    // The bottom bar's nearest-place label (2026-12-02, SatelliteSimPlaces.cpp): "" = hidden.
+    j["observer"]["nearest_place"] = {{"name", std::string(nearestPlaceName_)}, {"dist", std::string(nearestPlaceDist_)},
+                                      {"tip", std::string(nearestPlaceTip_)}, {"scan_us", nearestPlaceScanUs_}};
     j["camera_rig"] = {{"fwd_ecef", {camFwd.x, camFwd.y, camFwd.z}}, {"up_ecef", {camUp.x, camUp.y, camUp.z}},
                        {"el_deg", camElDeg()}, {"roll_deg", camRollDeg()}, {"level_active", camLevelActive()},
                        {"level_enabled", camLevelEnabled}, {"level_km", camLevelAltKm}, {"eye_alt_m", camEyeAltM()},

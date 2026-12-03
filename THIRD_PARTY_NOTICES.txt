@@ -319,6 +319,17 @@ Source:  Shorelines between 60 S and 72 N from Natural Earth, 1:10m Physical
          and earth_elevation.png (see those entries).
 
 --------------------------------------------------------------------
+City names (the Look up field and the nearest-place label)
+--------------------------------------------------------------------
+File:    cities.tsv (baked by tools/make_cities.py: places of 20,000 people
+         or more, trimmed to name, position, population, country, region)
+Source:  GeoNames, cities15000 + countryInfo + admin1CodesASCII
+         (https://www.geonames.org, https://download.geonames.org/export/dump/)
+License: Creative Commons Attribution 4.0 International (CC BY 4.0),
+         https://creativecommons.org/licenses/by/4.0/ . Data by GeoNames;
+         modified (filtered and reformatted).
+
+--------------------------------------------------------------------
 Music
 --------------------------------------------------------------------
 Files:   assets/sound/music/* (tracks and their *_upwell stems)

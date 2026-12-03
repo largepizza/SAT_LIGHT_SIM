@@ -4,6 +4,13 @@
 
 ### Added
 
+- **Look up a place, and see where you are.** The bottom bar has a magnifier left of the latitude: click it,
+  type a city, a reflector site or a launch site in the panel that opens and press Enter (or the arrow) to go there,
+  200 m above the ground; clicking away cancels. Case, accents
+  and punctuation don't matter ("sao paulo", "new york"), the bigger city wins ("Paris"), and "Paris, Texas" or
+  "Portland, OR" narrows it; an unknown name reads "Not found". Left of the field, below 100 km, the bar names the
+  nearest city, reflector site or launch site and how far it is ("Lille 3 km"). City names: GeoNames (CC BY 4.0),
+  about 25,700 places of 20,000 people or more.
 - **Lobe explorer.** The Info window's new "Lobes" button opens a window for the selected satellite: a map of how
   bright it looks from every direction around it, for its Sun, earthshine and pose right now, beside the list of its
   lobes. Colour the map by lobe or by magnitude; point at it to read the brightness and which lobes it comes from;
@@ -52,6 +59,8 @@
   than a pixel that the frame-to-frame jitter hit or missed. They are now blurred by the pixel's true footprint in
   each direction. Flickering pixels over the reported Lille view: 1.8% -> 0.04%. Far lights near the horizon read as
   a softer glow with fewer, taller points than before; views from 3 km and 30 km are unchanged.
+- **Typing a longitude far from the current one no longer tilts the view.** A big jump in longitude (the typed
+  field, the new Look up) left the camera banked by up to ~100 degrees; the view now stays level.
 - **Horizon cloud banding, pixelation, and stair-stepped limb edges (`issue_20261201_202332`, `issue_20261201_201332` shot 2).** Interpolated sparse-orbit cloud resolve depth bilinearly per pixel to eliminate 5-pixel horizontal scanline banding; ramped the far cloud layer smoothly to 1.0 near the grazing orbital horizon with limb feathering and bilinear compositing to remove coarse pixelation and double horizons; and switched orbital grazing sky rays in the 3D aerial-perspective limb LUT to tangent-centered `asinh` Z-slicing with telephoto frustum clamping and pinned limb-straddling rows, removing rectangular stair-stepped horizon cliffs, telephoto atmosphere bands, and bright limb hairlines while reducing orbital GPU frame times by 15-21%.
 - **Satellite flare glares jumping around (`issue_20261201_184001`).** Fixed integer quantization in the mesh glare centroid accumulator (`glare_find.comp` / `glare_finalize.comp`) that teleported distant satellite starbursts to screen corners and empty space, and raised the per-frame mesh glint cap (`kMaxGlints`) from 64 to 512 so dense clusters no longer drop or shuffle flares frame-to-frame.
 - **Banded rain and cloud light over launch pads (`issue_20261201_194841`).** Launch pads no longer light the clouds,
