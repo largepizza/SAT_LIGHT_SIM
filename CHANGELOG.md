@@ -4,8 +4,9 @@
 
 ### Added
 
-- **Look up a place, and see where you are.** The bottom bar has a "Look up" field left of the latitude: click it,
-  type a city, a reflector site or a launch site and press Enter to go there, 200 m above the ground. Case, accents
+- **Look up a place, and see where you are.** The bottom bar has a magnifier left of the latitude: click it,
+  type a city, a reflector site or a launch site in the panel that opens and press Enter (or the arrow) to go there,
+  200 m above the ground; clicking away cancels. Case, accents
   and punctuation don't matter ("sao paulo", "new york"), the bigger city wins ("Paris"), and "Paris, Texas" or
   "Portland, OR" narrows it; an unknown name reads "Not found". Left of the field, below 100 km, the bar names the
   nearest city, reflector site or launch site and how far it is ("Lille 3 km"). City names: GeoNames (CC BY 4.0),

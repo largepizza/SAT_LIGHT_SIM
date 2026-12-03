@@ -140,7 +140,7 @@ SatelliteSim.cpp / SatelliteSimLaunches.cpp, some report and bookmark messages).
 - **Text fields (2026-10-03, SatelliteSimUI.cpp "Text fields"):** `textField` (a string) and `numberField` /
   `numberFieldD` (a value shown as text that becomes a text box on click — every shared slider row's value, the
   Photometry rows, the volumes, the Cinematics window). One field at a time has the keyboard (`textEdit_`): Enter /
-  Tab / a click elsewhere commits, Esc cancels, Ctrl+A/C/V; the field applies a commit when it is next drawn
+  Tab / a click elsewhere commits (a field that sets `blurCancels`, the Look up panel, drops it instead), Esc cancels, Ctrl+A/C/V; the field applies a commit when it is next drawn
   (`doneId`), so no callbacks. While one is focused `onKey` sends everything to it (`textEditKey`, before the
   console), `onChar` types into it, the polled movement keys (WASD, Q/E, zoom, follow mode's) are off and Esc does
   not quit. `textEditEndFrame` runs at the end of every `buildUI` path (a scope guard): a field not drawn this frame
@@ -232,7 +232,14 @@ SatelliteSim.cpp / SatelliteSimLaunches.cpp, some report and bookmark messages).
   max(0, offset - ground), the ground the GPU's when the depth pass runs. Harness `expect state.<path>`
   (`tools/harness/scripts/ui_windows.satcmd`).
 - **Look up + nearest place (2026-12-02, `SatelliteSimPlaces.cpp`):** left of the latitude the right panel has a
-  "Look up" `inlineTextField` (`SBLookupField`, empty edit text) and, left of that, the nearest-place label
+  magnifier button (`SBLookupBtn`, `kIconSearch`, drawn by `tools/make_icons.py search`) and, left of that, the
+  nearest-place label: "Lille 4 km | (magnifier)" (the user's design, 2026-12-02). The magnifier opens a dark rounded
+  `uiHudPanel` (`SBLookupPanel`, `lookupOpen_`) centred over it, holding a `textField` (`SBLookupField`, focused on
+  open) and a rightward-arrow button (`SBLookupGo`, `kIconAngleRight`). Only Enter or the arrow commits: the field
+  sets `textEdit_.blurCancels` each frame it is open, so a click outside the panel, Tab, or the magnifier again drops
+  the typed name (`textEditBlur`) and closes the panel, and a stray click never teleports. Esc also drops it but is
+  not offered, since Esc quits the app outside a field. A miss keeps the panel open with the name selected and an
+  amber "Not found" line under it. The label is
   (`SBNearest`: name + distance, the tooltip the region / country and kind). One index (`PlaceIndex`, built on first
   use) holds the cities of `data/cities.tsv` (GeoNames cities15000, places >= 20,000 people, ~25.7k rows, CC BY 4.0,
   baked by `tools/make_cities.py`; credit in THIRD_PARTY_NOTICES.txt), the loaded reflector sites (minus the

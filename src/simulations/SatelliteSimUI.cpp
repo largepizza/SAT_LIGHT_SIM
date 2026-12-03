@@ -59,6 +59,7 @@ static constexpr int kIconRecord = 31;   // pixel--record.png — record a video
 static constexpr int kIconMovement = 41;  // pixel--movement.png - the right HUD's Movement popup (2026-10-29)
 static constexpr int kIconViewPanel = 42; // pixel--view.png - the View popup
 static constexpr int kIconPin = 43;       // pixel--pin.png - pin a popup
+static constexpr int kIconSearch = 46;    // pixel--search.png - the bottom bar's Look up (2026-12-02)
 static constexpr int kIconSkyEvents = 32; // pixel--sky-events.png — the Sky events window (2026-10-27); 33-36 its kinds
 
 // The satellite action buttons (the selection panel's, the out-of-view chip's and the info window's)
@@ -679,6 +680,7 @@ void SatelliteSim::loadUiIcons(UIRenderer &ui)
             "assets/icons/ui/pixel--pin.png",           // 43: kIconPin
             "assets/icons/ui/pixel--sky-cometstorm.png", // 44: the Great Comet meteor storm (SatelliteSimSkyEvents.cpp)
             "assets/icons/ui/pixel--sky-cme.png",       // 45: a CME / geomagnetic storm (SatelliteSimSkyEvents.cpp)
+            "assets/icons/ui/pixel--search.png",        // 46: kIconSearch, the bottom bar's Look up
         };
         // The count comes from the list itself — the hand-maintained "bump this when you add an icon"
         // number used to be a silent way to drop the last icon of the array.
@@ -1520,26 +1522,128 @@ void SatelliteSim::buildRightHudPanel(const UIInput &inp, UIRenderer &ui)
                                            .backgroundColor = Pal::divider}) {}
         }
         {
-            const bool notFound = lookupNotFoundT_ > 0.0f;
-            std::string typed;
-            if (inlineTextField(inp, ui, CLAY_ID("SBLookupField"), notFound ? tx(Txt::LblLookUpNotFound) : tx(Txt::LblLookUp),
-                                std::string(), typed, (float)fs(12) * 7.0f, 12, notFound ? Pal::textWarn : Pal::textDim,
-                                tx(Txt::TipLookUp)))
+            // Look up (user's design, 2026-12-02): the bar shows only a magnifier; clicking it opens a dark rounded
+            // panel above it with the entry box and a rightward arrow. Enter or the arrow goes there; a click anywhere
+            // outside the panel (or the magnifier again, or Tab) drops what was typed and closes it, so a stray click
+            // never teleports. Esc also drops it but is not offered: Esc quits the app outside a text field.
+            const Clay_ElementId btnId = CLAY_ID("SBLookupBtn");
+            const Clay_ElementId fieldId = CLAY_ID("SBLookupField");
+            const Clay_ElementId panelId = CLAY_ID("SBLookupPanel");
+            auto focusField = [&](const std::string &text)
             {
-                typed = hudTrim(typed);
-                std::string went;
-                if (!typed.empty() && lookupPlace(typed, &went))
+                textEditFocus(fieldId.id, text);
+                textEdit_.blurCancels = true;
+                textEdit_.drawn = textEdit_.hovered = true; // the click that focused it is not a click elsewhere
+            };
+            {
+                const float sz = (float)kGearSz;
+                const bool hovPrev = Clay_PointerOver(btnId);
+                const Clay_Color bg = lookupOpen_ ? Pal::btnAccent : (hovPrev ? Pal::btnHover : Pal::panelBgFade);
+                CLAY(btnId, {.layout = {.sizing = {CLAY_SIZING_FIXED(sz), CLAY_SIZING_FIXED(sz)},
+                                        .childAlignment = {.x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER}},
+                             .backgroundColor = bg,
+                             .cornerRadius = CLAY_CORNER_RADIUS(4)})
                 {
+                    const bool n = Clay_Hovered();
+                    sndRollover(n, hovLookupBtn_);
+                    sndClick(n, inp.lmbPressed);
+                    hovLookupBtn_ = n;
+                    if (!lookupOpen_)
+                        ui.tooltip(inp, n, tx(Txt::TipLookUp), fs(11));
+                    if (n && inp.lmbPressed)
+                    {
+                        if (lookupOpen_)
+                        {
+                            if (textEdit_.id == fieldId.id)
+                                textEditCancel();
+                            lookupOpen_ = false;
+                        }
+                        else
+                        {
+                            lookupOpen_ = true;
+                            lookupNotFoundT_ = 0.0f;
+                            screenshotToastTimer = 0.0f; // the last "Went to" toast sits where the panel opens
+                            focusField(std::string());
+                        }
+                    }
+                    CLAY(CLAY_ID("SBLookupIcon"), {.layout = {.sizing = {CLAY_SIZING_FIXED(18), CLAY_SIZING_FIXED(18)}},
+                                                   .image = {.imageData = (void *)(intptr_t)(kIconSearch + 1)}}) {}
+                }
+            }
+            // A commit (Enter, or the arrow below) lands in doneId; anything else that ends the edit closes the panel.
+            if (lookupOpen_ && textEdit_.doneId == fieldId.id)
+            {
+                const std::string typed = hudTrim(textEdit_.doneBuf);
+                textEdit_.doneId = 0;
+                std::string went;
+                if (typed.empty())
+                    focusField(std::string());
+                else if (lookupPlace(typed, &went))
+                {
+                    lookupOpen_ = false;
                     snprintf(screenshotToastText, sizeof(screenshotToastText), tx(Txt::FmtLookUpWent), went.c_str());
                     screenshotToastTimer = 2.5f;
                     screenshotToastWarn = false;
                 }
-                else if (!typed.empty())
+                else
                 {
                     lookupNotFoundT_ = 3.0f;
-                    snprintf(screenshotToastText, sizeof(screenshotToastText), tx(Txt::FmtLookUpNotFound), typed.c_str());
-                    screenshotToastTimer = 3.0f;
-                    screenshotToastWarn = true;
+                    focusField(typed); // stays open with the name selected: the next key retypes it
+                }
+            }
+            else if (lookupOpen_ && textEdit_.id != fieldId.id)
+                lookupOpen_ = false;
+            if (lookupOpen_)
+            {
+                textEdit_.blurCancels = true;
+                // Over the magnifier, centred on it, kept on screen (last frame's layout, like the HUD popups).
+                const Clay_ElementData bd = Clay_GetElementData(btnId);
+                const Clay_ElementData pd = Clay_GetElementData(panelId);
+                const float pw = pd.found ? pd.boundingBox.width : (float)fs(12) * 18.0f;
+                const float ph = pd.found ? pd.boundingBox.height : (float)fs(12) + 24.0f;
+                const float bx = bd.found ? bd.boundingBox.x + bd.boundingBox.width * 0.5f : inp.screenW * 0.5f;
+                const float by = bd.found ? bd.boundingBox.y : inp.screenH - 50.0f;
+                Clay_FloatingElementConfig fl = {};
+                fl.offset = {std::clamp(bx - pw * 0.5f, 8.0f, std::max(8.0f, inp.screenW - pw - 8.0f)),
+                             std::max(8.0f, by - ph - 8.0f)};
+                fl.zIndex = 6;
+                fl.attachPoints = {.element = CLAY_ATTACH_POINT_LEFT_TOP, .parent = CLAY_ATTACH_POINT_LEFT_TOP};
+                fl.attachTo = CLAY_ATTACH_TO_ROOT;
+                CLAY(panelId, uiHudPanel(fl, 4))
+                {
+                    CLAY(CLAY_ID("SBLookupRow"), {.layout = {.sizing = {CLAY_SIZING_FIT(0), CLAY_SIZING_FIT(0)},
+                                                             .childGap = 6,
+                                                             .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
+                                                             .layoutDirection = CLAY_LEFT_TO_RIGHT}})
+                    {
+                        std::string none; // the box shows the live edit; a commit is read above, not here
+                        textField(inp, ui, fieldId, none, (float)fs(12) * 15.0f, 12, nullptr, 96);
+                        const Clay_ElementId goId = CLAY_ID("SBLookupGo");
+                        const float gsz = (float)fs(12) + 8.0f;
+                        const bool goHovPrev = Clay_PointerOver(goId);
+                        CLAY(goId, {.layout = {.sizing = {CLAY_SIZING_FIXED(gsz), CLAY_SIZING_FIXED(gsz)},
+                                               .childAlignment = {.x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER}},
+                                    .backgroundColor = goHovPrev ? Pal::btnAccentHv : Pal::btnAccent,
+                                    .cornerRadius = CLAY_CORNER_RADIUS(3)})
+                        {
+                            const bool n = Clay_Hovered();
+                            sndClick(n, inp.lmbPressed);
+                            ui.tooltip(inp, n, tx(Txt::TipLookUpGo), fs(11));
+                            if (n && inp.lmbPressed && textEdit_.id == fieldId.id)
+                                textEditCommit(); // read above next frame, like Enter
+                            CLAY(CLAY_ID("SBLookupGoIcon"), {.layout = {.sizing = {CLAY_SIZING_FIXED(gsz - 6.0f), CLAY_SIZING_FIXED(gsz - 6.0f)}},
+                                                             .image = {.imageData = (void *)(intptr_t)(kIconAngleRight + 1)}}) {}
+                        }
+                    }
+                    if (lookupNotFoundT_ > 0.0f)
+                    {
+                        const char *nf = tx(Txt::LblLookUpNotFound);
+                        CLAY_TEXT((Clay_String{false, (int32_t)strlen(nf), nf}),
+                                  CLAY_TEXT_CONFIG({.textColor = Pal::textWarn, .fontSize = fs(11), .wrapMode = CLAY_TEXT_WRAP_NONE}));
+                    }
+                    // A click on the panel's own padding is not "elsewhere": only outside it drops the edit.
+                    if (textEdit_.id == fieldId.id && Clay_Hovered())
+                        textEdit_.hovered = true;
                 }
             }
         }
@@ -6415,8 +6519,9 @@ const char *SatelliteSim::textFieldStr(const std::string &s)
 void SatelliteSim::textEditFocus(uint32_t id, const std::string &text)
 {
     if (textEdit_.id != 0 && textEdit_.id != id)
-        textEditCommit(); // clicking another field commits this one
+        textEditBlur(); // clicking another field commits this one (or drops it: blurCancels)
     textEdit_.id = id;
+    textEdit_.blurCancels = false;
     textEdit_.buf = text;
     textEdit_.caret = (int)text.size();
     textEdit_.selAll = true;
@@ -6439,6 +6544,15 @@ void SatelliteSim::textEditCommit()
     textEdit_.id = 0;
     textEdit_.selAll = false;
     textEdit_.anchor = -1;
+    taDragging_ = false;
+}
+
+void SatelliteSim::textEditCancel()
+{
+    textEdit_.id = 0;
+    textEdit_.selAll = false;
+    textEdit_.anchor = -1;
+    textEdit_.blurCancels = false;
     taDragging_ = false;
 }
 
@@ -6567,19 +6681,16 @@ bool SatelliteSim::textEditKey(int key, int action)
                 e.buf.insert(e.buf.begin() + e.caret++, '\n');
             break;
         }
-        [[fallthrough]];
-    case GLFW_KEY_TAB:
         if (action == GLFW_PRESS)
             textEditCommit();
         break;
+    case GLFW_KEY_TAB: // Tab leaves the field: commits, or drops the edit where a click elsewhere would (blurCancels)
+        if (action == GLFW_PRESS)
+            textEditBlur();
+        break;
     case GLFW_KEY_ESCAPE:
         if (action == GLFW_PRESS)
-        {
-            e.id = 0;
-            e.selAll = false;
-            e.anchor = -1;
-            taDragging_ = false;
-        }
+            textEditCancel();
         break;
     case GLFW_KEY_BACKSPACE:
         if (!textEditDropSel() && e.caret > 0)
@@ -6721,7 +6832,7 @@ void SatelliteSim::textEditEndFrame(const UIInput &inp)
             textEdit_.anchor = -1;
         }
         else if (inp.lmbPressed && !textEdit_.hovered)
-            textEditCommit(); // a click elsewhere
+            textEditBlur(); // a click elsewhere commits (Look up: drops it)
     }
     if (textEdit_.id == 0 || !inp.lmbDown)
         taDragging_ = false;

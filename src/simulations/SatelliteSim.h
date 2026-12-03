@@ -9177,11 +9177,17 @@ private:
         int  doneAge = 0;
         double t0 = 0.0;              // caret blink phase
         bool multiline = false;       // a textArea: Enter is a new line (Ctrl+Enter / Tab / a click elsewhere commit)
+        // Only Enter (or the field's own button, which calls textEditCommit) commits; a click elsewhere or Tab
+        // drops the edit (2026-12-02: the Look up field, where a stray click must not teleport). The field sets it
+        // each frame it is focused; textEditFocus clears it.
+        bool blurCancels = false;
         size_t maxLen = 120;
     } textEdit_;
     bool textEditing() const { return textEdit_.id != 0; }
     void textEditFocus(uint32_t id, const std::string &text);
     void textEditCommit();
+    void textEditCancel();       // drop the edit: nothing is applied
+    void textEditBlur() { textEdit_.blurCancels ? textEditCancel() : textEditCommit(); } // focus left the field
     bool textEditKey(int key, int action);  // onKey: true = consumed
     bool textEditSel(int &lo, int &hi) const; // the selected range [lo, hi), false = none
     bool textEditDropSel();                 // erase it (the caret lands at its start): true = there was one
@@ -9557,6 +9563,8 @@ private:
     float nearestPlaceAge_ = 1e9f;             // seconds since the last recompute
     float nearestPlaceScanUs_ = 0.0f;          // the last recompute's scan, microseconds (harness state)
     glm::dvec3 nearestPlaceAt_{0.0};           // the observer's unit vector at the last recompute
+    bool  lookupOpen_ = false;                 // the Look up panel is open over the magnifier (SatelliteSimUI.cpp)
+    bool  hovLookupBtn_ = false;
     float lookupNotFoundT_ = 0.0f;             // > 0: the field reads "Not found" (seconds left)
     int lookupGroundFrames_ = 0;               // > 0: frames until the look-up's altitude is re-based on the GPU ground
     double lookupLat_ = 0.0, lookupLon_ = 0.0; // where the last look-up went (the refine checks we are still there)
