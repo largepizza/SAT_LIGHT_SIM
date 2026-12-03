@@ -35,6 +35,7 @@
 #include <cstdio>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -954,9 +955,16 @@ bool selfTestOcclusionMasks(const SatModel &m, const std::vector<SatTri> &tris, 
         return (uint64_t)pack.maskWords[wordOff + 2u * idx] | ((uint64_t)pack.maskWords[wordOff + 2u * idx + 1u] << 32u);
     };
 
+    // Directions from mt19937's raw output only: std::normal_distribution differs between libstdc++ and MSVC,
+    // which made this gate test different configurations (and give a different p95) on Linux and Windows.
     std::mt19937 rng(7777);
-    std::normal_distribution<double> nd;
-    auto randDir = [&]() { return glm::normalize(glm::dvec3(nd(rng), nd(rng), nd(rng))); };
+    auto unit = [&]() { return ((double)rng() + 0.5) * (1.0 / 4294967296.0); };
+    auto randDir = [&]() {
+        const double z = 2.0 * unit() - 1.0;
+        const double phi = 2.0 * glm::pi<double>() * unit();
+        const double s = std::sqrt(std::max(0.0, 1.0 - z * z));
+        return glm::dvec3(s * std::cos(phi), s * std::sin(phi), z);
+    };
     std::vector<double> dmag;
     dmag.reserve((size_t)samples);
     for (int iter = 0; iter < samples; ++iter)
@@ -1050,7 +1058,7 @@ bool selfTestOcclusionMasks(const SatModel &m, const std::vector<SatTri> &tris, 
                             const uint32_t og = (mm.maskPack >> 19u) & 3u;
                             const uint32_t nSlices = (sliceCode == 1u) ? 16u : 32u;
                             float axF[3];
-                            memcpy(axF, &pack.maskWords[mm.maskWordOffset], 12);
+                            std::memcpy(axF, &pack.maskWords[mm.maskWordOffset], 12);
                             const glm::vec3 axisT(axF[0], axF[1], axF[2]);
                             glm::vec3 uT, vT;
                             satLobeBasis(axisT, uT, vT);

@@ -1147,7 +1147,12 @@ also now owns the attitude types (`AttTarget`/`AttLaw`/`JointMode`/`AttitudeGrou
   farthest-first from the heaviest sample) + `GpuSatLobeOccMeta` (16 B per lobe) + packed `16/32/64`-bit
   rigid-cluster octahedral bitmasks (`maskWords`, adaptive `32x32 -> 64x64 -> 128x128` for tight gaps like
   VisorSat's 8.5 cm visor; skipped on CPU-only `rocket_`/`pad_`/`ship_` models and cached in
-  `model_bake_cache.bin` v3). Same-group and `FixedAngle`-child occluders sharing a rigid cluster (and the
+  `model_bake_cache.bin`, now v5). The adaptive step picks a resolution from a p95 error over 128 random
+  directions; those directions come from `portableUnitDir` (raw `std::mt19937` output only), because
+  `std::normal_distribution` / `uniform_real_distribution` differ between libstdc++ and MSVC and made Linux bake
+  different tables than Windows (v1.2.3: VisorSat failed the Linux accuracy gate's oct-mask check, p95 0.124 vs
+  0.12, while Windows passed). The gate's oct-mask self-test draws portably for the same reason; both platforms
+  now bake identical tables and report identical numbers (VisorSat p95 0.0996). Same-group and `FixedAngle`-child occluders sharing a rigid cluster (and the
   same per-component `pivot`, so articulating multi-pivot groups like the ISS's beta gimbals stay live) bake
   into the octahedral bitmask (hemispherical for opaque lobes, full-sphere for translucent lobes) evaluated
   with a C0-continuous 4-corner bilinear filter (`sum_k w_k p_{O,k} p_{S,k}`); only articulating cross-group

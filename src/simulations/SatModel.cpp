@@ -74,6 +74,24 @@ glm::dmat3 bodyTriad(const AttitudeGroup &root)
     glm::dvec3 t3 = glm::cross(t1, t2);
     return glm::dmat3(t1, t2, t3);
 }
+
+// Random numbers that are the same on every standard library. std::mt19937's raw output is fixed by the
+// standard, but std::normal_distribution / uniform_real_distribution are not: libstdc++ and MSVC draw
+// different values from the same engine. The occlusion bake picks each mask's resolution from an error
+// estimate over random directions, so those distributions made Linux bake different tables than Windows
+// (and fail the accuracy gate's oct-mask check). Anything that decides baked data draws through these.
+double portableUnit(std::mt19937 &rng)
+{
+    return ((double)rng() + 0.5) * (1.0 / 4294967296.0); // (0, 1)
+}
+
+glm::vec3 portableUnitDir(std::mt19937 &rng)
+{
+    const double z = 2.0 * portableUnit(rng) - 1.0;
+    const double phi = 2.0 * glm::pi<double>() * portableUnit(rng);
+    const double s = std::sqrt(std::max(0.0, 1.0 - z * z));
+    return glm::vec3((float)(s * std::cos(phi)), (float)(s * std::sin(phi)), (float)z);
+}
 } // namespace
 
 // ── Names ─────────────────────────────────────────────────────────────────────────────────────
@@ -2852,17 +2870,15 @@ GpuSatOcclusionPack packSatOcclusionGpu(const std::vector<AttitudeGroup> &groups
 
                         auto evalSlicedErrP95 = [&](const std::vector<uint64_t> &tbl, int nSlices) -> double {
                             std::mt19937 rng((uint32_t)(li * 2654435761u + 131u));
-                            std::normal_distribution<float> nd(0.0f, 1.0f);
-                            std::uniform_real_distribution<double> ud(-glm::pi<double>(), glm::pi<double>());
                             std::vector<double> errs;
                             errs.reserve(128);
                             const double twoPi = 2.0 * glm::pi<double>();
                             for (int t = 0; t < 128; ++t)
                             {
-                                glm::vec3 v = glm::normalize(glm::vec3(nd(rng), nd(rng), nd(rng)));
+                                glm::vec3 v = portableUnitDir(rng);
                                 if (!fullSphere && v.z < 0.0f)
                                     v.z = -v.z;
-                                const double theta = ud(rng);
+                                const double theta = glm::pi<double>() * (2.0 * portableUnit(rng) - 1.0);
                                 const glm::dvec3 dBody = glm::normalize(tB * (double)v.x + bB * (double)v.y + nB * (double)v.z);
                                 const uint64_t exactM = evalExactAt(dBody, theta);
                                 double exactVis = 0.0;
@@ -3057,12 +3073,11 @@ GpuSatOcclusionPack packSatOcclusionGpu(const std::vector<AttitudeGroup> &groups
 
                 auto evalErrP95 = [&](const std::vector<uint64_t> &tbl, int res) -> double {
                     std::mt19937 rng((uint32_t)(li * 2654435761u + 97u));
-                    std::normal_distribution<float> nd(0.0f, 1.0f);
                     std::vector<double> errs;
                     errs.reserve(128);
                     for (int t = 0; t < 128; ++t)
                     {
-                        glm::vec3 v = glm::normalize(glm::vec3(nd(rng), nd(rng), nd(rng)));
+                        glm::vec3 v = portableUnitDir(rng);
                         if (!fullSphere && v.z < 0.0f)
                             v.z = -v.z;
                         const glm::dvec3 dW = glm::normalize(tW * (double)v.x + bW * (double)v.y + nW * (double)v.z);

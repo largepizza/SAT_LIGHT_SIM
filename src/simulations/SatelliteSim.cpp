@@ -19146,7 +19146,7 @@ void SatelliteSim::loadDefinitions()
             glm::vec4 gpuOriginT[kMaxAttitudeGroups] = {};
         };
         static constexpr uint32_t kBakeCacheMagic = 0x43424D53u; // "SMBC"
-        static constexpr uint32_t kBakeCacheVer = 4u;
+        static constexpr uint32_t kBakeCacheVer = 5u; // 5: occlusion-mask bake samples directions portably (same tables on every platform)
         const bool useCache = !(std::getenv("SATLIGHTSIM_NO_MODEL_CACHE") && std::getenv("SATLIGHTSIM_NO_MODEL_CACHE")[0] == '1');
         // Mirror pipeline_cache.bin placement: prefer exeDir_ when writable (shared across runs of this build),
         // else fall back to userDataDir_ (read-only install).
