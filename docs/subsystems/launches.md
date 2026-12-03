@@ -1965,7 +1965,8 @@ launches follow per-program cadences (no real manifest).
     tools/make_pad_coasts.py: a group spans at most 8 km (the 20 Louisiana pads are 4 patches) and every Starship site
     gets the 450-m disc.
   - **Numbers** (harness `deploy stats`, 2026-10-20 .. 2036-11-22, from the schedule; invalid batches still counted):
-    196,632 launches — Starmind 188,529 (123,584 first fills at 8 a ship + 64,945 refreshes), Starlink 2,975, Guowang
+    196,632 launches — Starmind 188,529 (123,584 first fills at 8 a ship + 64,945 refreshes; 10 a ship since
+    2026-12-02: 99,678 first fills, not re-measured), Starlink 2,975, Guowang
     2,138, Qianfan 1,037, DTC 1,019, Gen1 290, Reflect 231, Amazon Leo 228, crew ~175, OneWeb 27. Busiest day 107
     launches (2032-12-15), Starship 104 (2032-08-27); quarterly means ~99 a day mid-2032, 63 in 2036 (the old 2036 sky:
     ~54). Same-pad pairs within 90 min per week (`launch padstats hours=168`): 2032-09 at ~99 a day 398 (29 pads,

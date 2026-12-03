@@ -368,7 +368,7 @@
             "type_mitigated": "SpaceX Starmind AI1 (mitigated, sun-synchronous)",
             "enabled": true,
             "distribution": "Shells",
-            "cluster_size": 8,
+            "cluster_size": 10,
             "cluster_shape": "ring",
             "cluster_radius_km": 0.35,
             "cluster_relative_orbit": "circular",
@@ -384,7 +384,7 @@
                     "sun_synchronous": true,
                     "shells": 10,
                     "planes_per_shell": 2,
-                    "per_plane": 4168
+                    "per_plane": 4180
                 },
                 {
                     "alt_min_km": 707.0,
@@ -392,7 +392,7 @@
                     "sun_synchronous": true,
                     "shells": 22,
                     "planes_per_shell": 2,
-                    "per_plane": 4640
+                    "per_plane": 4650
                 },
                 {
                     "alt_min_km": 967.0,
@@ -400,7 +400,7 @@
                     "sun_synchronous": true,
                     "shells": 22,
                     "planes_per_shell": 2,
-                    "per_plane": 4808
+                    "per_plane": 4820
                 }
             ]
         },
@@ -411,7 +411,7 @@
             "type_mitigated": "SpaceX Starmind AI1 (mitigated, 30 deg)",
             "enabled": true,
             "distribution": "Shells",
-            "cluster_size": 8,
+            "cluster_size": 10,
             "cluster_shape": "ring",
             "cluster_radius_km": 0.35,
             "cluster_relative_orbit": "circular",
@@ -427,7 +427,7 @@
                     "incl_max_deg": 32.0,
                     "shells": 10,
                     "planes_per_shell": 30,
-                    "per_plane": 272
+                    "per_plane": 280
                 },
                 {
                     "alt_min_km": 686.0,
@@ -435,7 +435,7 @@
                     "incl_deg": 30.0,
                     "shells": 25,
                     "planes_per_shell": 30,
-                    "per_plane": 272
+                    "per_plane": 280
                 },
                 {
                     "alt_min_km": 946.0,
@@ -443,7 +443,7 @@
                     "incl_deg": 30.0,
                     "shells": 25,
                     "planes_per_shell": 30,
-                    "per_plane": 272
+                    "per_plane": 270
                 }
             ]
         },

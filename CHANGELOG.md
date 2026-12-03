@@ -23,6 +23,9 @@
 
 ### Changed
 
+- **Starmind flies in clusters of 10.** SpaceX describes each Starmind cluster as "10-ish satellites", so the
+  formation rings now hold 10 satellites instead of 8, and each Starship launches one full ring. The constellation
+  is still counted in satellites: 996,780 satellites in 99,678 clusters, against the 1,000,000 cap.
 - **Satellite part occlusion runs in real time.** Moved self-shadowing out of the per-satellite orbit pass into
   dedicated post-cull compute passes: complex articulated stations run one 64-thread workgroup per satellite with
   shared-memory posed occluders, while rigid parts and mass constellations use pre-baked adaptive octahedral

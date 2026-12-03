@@ -13,7 +13,7 @@ launch model itself (SatelliteSim::launchTraceBatchJson): pad, climb, max-Q, sta
 insertion, coast, deployment, raising, arrival, retirees, upper-stage deorbit / entry / a ship's catch, docking. The
 thresholds are THRESHOLDS below (one table: what each check is and why), applied here, so a run can be re-judged
 without the app. Plus `launch formation` for a formation program (Starmind): the train's arrangement from release
-to its rings of 8, now and with the old per-member schedule (before=1).
+to its rings of 10, now and with the old per-member schedule (before=1).
 
 Output (harness_runs/mission_ops/<stamp>/): traces/<epoch>.json (raw), formation*.json, report.json (machine:
 every check with its value, limit, status), report.md and report.html (the matrix + per-combo detail), and with
@@ -173,7 +173,7 @@ def evaluate_visits(check):
     return out
 
 
-# The formation (Starmind rings of 8): the train converges into its rings once the release offsets ease out.
+# The formation (Starmind rings of 10): the train converges into its rings once the release offsets ease out.
 FORMATION_THRESHOLDS = [
     ("ring_shape_err_after_2d_m_max", "<", 50.0, "from day 2 the eight hold their ring's shape (every pairwise distance within 50 m of the slots')"),
     ("shape_err_growth_after_2d_m_max", "<", 25.0, "and it only converges after that"),
@@ -520,7 +520,7 @@ def write_markdown(rep, path):
         bad = "; ".join(f"{c['metric']} = {fmt(c['value'])}" for c in v["checks"] if c["status"] == "FAIL")
         L.append(f"| {v['station']} | {v['spacecraft']} | {v['cargo']} | {v['fast_track']} | {fmt(v['hours_to_dock'])} | "
                  f"{v['abort']} | {v['status']} | {bad} |")
-    L.append("\n## Formation (rings of 8)\n")
+    L.append("\n## Formation (rings of 10)\n")
     for k, f in rep["formation"].items():
         L.append(f"- {k}: **{f['status']}** " + "; ".join(f"{c['metric']} = {fmt(c['value'])} ({c['status']})" for c in f["checks"]))
     open(path, "w", encoding="utf-8").write("\n".join(L) + "\n")
@@ -557,7 +557,7 @@ def write_html(rep, formation, path):
         h.append("</tr>")
     h.append("</table>")
     if formation:
-        h.append("<h2>Formation (rings of 8)</h2>")
+        h.append("<h2>Formation (rings of 10)</h2>")
         for k, f in formation.items():
             e = f["eval"]
             h.append(f"<h3>{html.escape(k)}: <span style='color:{STATUS_COLOR[e['status']]}'>{e['status']}</span></h3><ul>")

@@ -1,4 +1,4 @@
-# Starmind formations (2026-10-06 rework): each ring of 8 is a passive Clohessy-Wiltshire relative orbit
+# Starmind formations (2026-10-06 rework): each ring of 10 (8 until 2026-12-02) is a passive Clohessy-Wiltshire relative orbit
 # about its cluster centre (cluster_relative_orbit circular, rho 350 m), and the Shells clusters carry a
 # per-cluster jitter. Follows X-ring member 0 through one orbit (~96 min at 565 km) in 12 steps of 480 s,
 # the camera held 3 km from it in the satellite's frame on the sunward (+cross-track) side, other

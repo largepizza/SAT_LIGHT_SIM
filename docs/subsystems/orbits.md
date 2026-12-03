@@ -60,17 +60,23 @@ lists its sections and topics with line numbers. New notes go next to the sectio
 - **Starmind** (SpaceX orbital data centers) follows the 29 May 2026 letter to the FCC, Table 1
   (SAT-LOA-20260108-00016; transcribed in github.com/sdross0/orbital-datacenter-brightness ASSUMPTIONS.md
   rev. 2): SSO 565-585 km (10 shells), 707-744 (22), 967-1002 (22), 2 planes each; 30 deg at 550-568 km
-  (10 shells, 26-32 deg), 686-718 (25), 946-978 (25), 30 planes x 333. The rows are per-group MAXIMA summing to
-  1,198,120 against a 1,000,000 cap, so `per_plane` is scaled by 1e6 / 1,198,120 and rounded down to whole
-  clusters (988,672 flown). **FCC grant (DA 26-1273, 2026-11-25)**: 1,000,000 granted in part; nothing above 600 km
+  (10 shells, 26-32 deg), 686-718 (25), 946-978 (25), 30 planes x 333 (SSO per plane: 4,999 / 5,565 / 5,770). The
+  rows are per-group MAXIMA summing to 1,198,120 against a 1,000,000 cap, so `per_plane` (SATELLITES, not clusters:
+  a plane of n flies ceil(n / cluster_size) clusters) is scaled by 1e6 / 1,198,120 and rounded to whole clusters of
+  10, largest remainder first while the total stays under the cap: SSO 4,180 / 4,650 / 4,820, 30 deg 280 / 280 / 270
+  (996,780 satellites in 99,678 clusters; the 30 deg rows' 277.9 cannot all round up, the lower shell got the extra
+  cluster). **FCC grant (DA 26-1273, 2026-11-25)**: 1,000,000 granted in part; nothing above 600 km
   may operate until SpaceX files a final debris plan (only the 550-585 km groups are deployable), milestones 50% by
   2038 and all by 2040 — the deployment era (launches.json, complete 2036-09) runs ahead of the licence on purpose
   (the 2036 sky is the full table). The grant lists 97.2 deg for 707-744 km, which is NOT sun-synchronous there
   (98.2-98.4): the sim keeps `computeSSOInclination` per shell (97.64 deg at 565 km, 99.48 at 1002 km, the grant's
   97.7 / 99.4). LTAN 06:00 / 18:00 and the +-30 deg node tolerance are from sdross0's transcription (rev. 5,
-  unchanged since rev. 2), not visible in the FCC documents. Rings of 8 (the user's reading of SpaceX's
-  visualization; SpaceX's text says "10-ish satellites" in "tight formation" and has published no spacing, relative
-  orbit or box), circular relative orbits of rho = 0.35 km (700 m across, neighbours 268 m apart). **The 750 m
+  unchanged since rev. 2), not visible in the FCC documents. Rings of 10 (2026-12-02; 8 before, the user's reading
+  of SpaceX's visualization): SpaceX (M. Nicolls, Teslarati 2026-10-06, Spaceflight Now 2026-11-26) says "10-ish
+  satellites connected with 10 terabits or so of bandwidth" in "close formation" and "we need to figure out
+  proximity ops"; no spacing, shape, relative orbit or box is published. Circular relative orbits of rho = 0.35 km
+  (700 m across, neighbours 216 m apart; 268 m with 8). One Starship carries one ring: 10 AI1s stowed are 21.63 m
+  of the 22.04 m bay (`make_rocket_models.py --check`, capacity exactly 10). **The 750 m
   figure has no SpaceX source**: the only published design is Google's Project Suncatcher (81 satellites, 1 km
   radius, HCW free-fall orbits, neighbours breathing 100-200 m). A ring held rigid in shape and orientation (as
   many online visualizations draw it) needs continuous thrust; the passive relative orbit turns once an orbit. It was 2 km in the first cut, where each cluster RESOLVED into
