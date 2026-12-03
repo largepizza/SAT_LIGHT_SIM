@@ -741,7 +741,8 @@ json SatelliteSim::harnessStateJson()
                 in.hasSiteIdeal = true;
                 in.siteIdeal = satGroundSiteIdeal(groundSiteAim(), e, (uint32_t)selectedSatIndex, t, in.sunDirEci).ideal;
             }
-            const SatPhotResult pr = evalSatPhotometry(type.groups, type.lobes, e, t, in);
+            const SatPhotResult pr = evalSatPhotometry(type.groups, type.lobes, e, t, in, nullptr,
+                                                       satOcclusionActive() ? &type.occlusion : nullptr);
             json p = {{"mag", std::isfinite(pr.magnitude) ? pr.magnitude : 99.0},
                       {"range_m", pr.rangeM},
                       {"phase_deg", glm::degrees(pr.phaseAngleRad)},

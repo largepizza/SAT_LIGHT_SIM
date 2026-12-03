@@ -54,6 +54,9 @@
 #version 450
 layout(local_size_x = 64) in;
 
+#include "sat_photometry_common.glsl"
+#include "atmosphere.glsl"
+
 // ── GpuSatOrbit: all floats/uints, no vec3 (avoids std430 padding) ─────────
 // 16 × 4-byte fields = 64 bytes (was 112 before the per-type fields moved to SatType below).
 // Must match GpuSatOrbit in SatelliteSim.h.
@@ -111,167 +114,51 @@ layout(set = 0, binding = 0) readonly buffer SatOrbitBuf {
     SatOrbit orbits[];
 };
 
-// ── Per-type reflectance + attitude parameters (GpuSatType, 208 bytes) ─────────
-// Shared by every satellite of a type — a few KB total, so it stays cache-resident instead of
-// costing bandwidth per satellite. Must match GpuSatType / GpuAttGroup in SatelliteSim.h.
-//
-// Attitude (lighting overhaul Phase 2): each type is 1-2 RIGID GROUPS. A group's world frame is
-// built from two target directions (TRIAD: t1 = primary target exactly, t2 = normalize(t1 ×
-// secondary target), t3 = t1 × t2), then optionally rotated by a 1-DOF joint. Every body-frame
-// vector (surface normals, joint axis/vector) arrives pre-expressed in that triad's coordinates,
-// computed once per type on the CPU — so a world vector is just t1*v.x + t2*v.y + t3*v.z.
-struct AttGroup {
-    uint  law;                // ATT_LAW_*
-    uint  primaryTarget;      // ATT_T_*
-    uint  secondaryTarget;    // ATT_T_*
-    uint  jointMode;          // JOINT_*
-    vec3  jointAxisT;         // joint rotation axis (triad coordinates)
-    uint  jointTarget;        // ATT_T_* — Track/EdgeOn objective direction
-    vec3  jointVectorT;       // body vector the Track/EdgeOn objective applies to (triad coords)
-    float jointLimitRad;      // |rotation| clamp for Track/EdgeOn
-    float jointAngleRad;      // FixedAngle rotation
-    uint  parent;             // parent group index (always lower), ATT_NO_PARENT = root
-    float grpPad0, grpPad1;
-};
-struct SatType {
-    float baseColorR;         // satellite tint (r)
-    float baseColorG;         // satellite tint (g)
-    float baseColorB;         // satellite tint (b)
-    float crossSection;       // sqrt(area_m² / 10)
-
-    float specExp0;           // primary specular exponent
-    float specExp1;           // secondary specular exponent
-    float w1;                 // secondary surface weight
-    float diffuse;            // isotropic Lambertian floor
-
-    float mirrorFrac;         // near-perfect mirror fraction
-    uint  groupCount;         // 1..4 (parents before children)
-    uint  firstLobe;          // Phase 3 geometry model: first entry in lobes[]
-    uint  lobeCount;          // 0 = legacy two-surface reflectance
-
-    vec3  surfNormalT0;       // primary surface normal (triad coordinates of its group)
-    uint  surfGroup0;
-    vec3  surfNormalT1;       // secondary surface normal
-    uint  surfGroup1;
-
-    AttGroup groups[4];       // kMaxAttitudeGroups — read straight from the buffer, never copied
-                              // into a local (a dynamically indexed local array spills)
-
-    // Phase 3b occlusion between parts (model types; occluderCount 0 = never occluded).
-    vec4  originT[4];         // each group's rest hinge point (root: 0), root triad coordinates
-    uint  firstOccluder;      // first entry in occluders[]
-    uint  occluderCount;
-    float meshRadius;         // Phase 4d: mesh bounding radius (m), 0 = no model
-    float meshFill;           // its mean projected area / the bounding disc's (sat_flare.comp's resolved size)
-};
-// Earthshine table axes — must equal satphot::kEarthLut* (SatPhotometry.h).
-const int   EARTH_LUT_L = 64;           // rows: visible cap half-angle, degrees
-const int   EARTH_LUT_C = 128;          // columns: cos(Sun zenith at the sub-satellite point), -1..1
-const float EARTH_LUT_LAM_MIN = 10.0;
-const float EARTH_LUT_LAM_MAX = 85.0;
-const float EARTH_LUT_LN_FLOOR = -60.0; // stored where no lit ground is visible
+// ── Per-type reflectance + attitude parameters (GpuSatType, 416 bytes) ─────────
+// AttGroup / SatType / SatLobe / SatVisible / SatOccJob live in sat_photometry_common.glsl.
 // Header block = GpuSatTypeHeader in SatelliteSim.h (rewritten by the CPU every frame).
 layout(set = 0, binding = 5) readonly buffer SatTypeBuf {
     float   brightnessScale;  // global flux multiplier
     float   mirrorBoost;      // mirror peak multiplier
-    float   occlusionFluxFloor; // skip part occlusion below this UNOCCLUDED flux (it only dims)
-    uint    occlusionOn;      // 0 = knockout bit 1048576
+    float   occlusionFluxFloor; // skip part occlusion below this post-sky/extinction flux
+    uint    occlusionOn;      // 0 = off or knockout bit 1048576
     float   deltaTLo;         // (simTime - epochT0) - pc.deltaT: the low half of deltaT (orbitPhase)
     float   meshPixelAngle;   // Phase 4d: rad per screen pixel; 0 = meshes off
     float   pixelAngle;       // rad per screen pixel, always (formation merge)
     float   formationMerge;   // 0..1: an unresolved formation's light carried by its member 0
-    // Kessler (2026-10-16): satellites from poolBase on are Keplerian pool records (dead satellites,
-    // fragments) in KesslerBuf; scenNowSec = whole seconds since the scenario epoch (the CME's arrival).
     uint    poolBase;         // = the roster's satellite count + LAUNCH_CAP (the launch records)
     uint    poolCount;
     int     scenNowSec;
     uint    poolWord0;        // KesslerBuf word of the first pool record (16 words each)
-    // Per-constellation Show / Highlight bits (GpuSatTypeHeader, 2026-10-20): bit (c & 31) of word (c >> 5).
     uint    constEnabled[8];
     uint    constHighlight[8];
-    // Stations built module by module (2026-10-21): today, days since J2000 (1e9 = every part). GpuSatTypeHeader.
     float   buildDays;
-    uint    padB0, padB1, padB2;
-    // Earthshine table (satphot::earthshineLut(), written once by createSatBuffers): per (visible
-    // cap half-angle, cos of the Sun's zenith at the sub-satellite point) the ln irradiance and the
-    // tilt of its effective direction from nadir toward the Sun.
+    float   occSkyFactor;     // conservative day/twilight/moon multiplier (matches sat_flare.comp)
+    float   occExtinctCoeff;  // atmospheric extinction coeff (for post-extinction occlusion pre-cull)
+    uint    occSelectedSatIdx;// selected satellite index (always queued for exact GPU parity)
     vec2    earthLut[EARTH_LUT_L * EARTH_LUT_C];
-    // 2026-09-24: the order-4 SH fit of the cap's IRRADIANCE function (plane irradiance for any
-    // normal, SatEarthLight), coefficients as ratios to the vector irradiance: A = sh0..3,
-    // B = sh4..7, C = sh8..10.
     vec4    earthShA[EARTH_LUT_L * EARTH_LUT_C];
     vec4    earthShB[EARTH_LUT_L * EARTH_LUT_C];
     vec4    earthShC[EARTH_LUT_L * EARTH_LUT_C];
     SatType types[];
 };
 
-// ── Phase 3 geometry models: baked facet lobes (GpuSatLobe, 64 bytes) ──────────
-// Each lobe is exact for a flat face (curved surfaces merge into a few lobes whose angular spread
-// is folded into alpha2Mat). normalT is in the ROOT triad coordinates of the lobe's group tree —
-// world normal = groupFrame * normalT. Must match GpuSatLobe in SatModel.h.
-struct SatLobe {
-    vec3  normalT;
-    uint  group;
-    float area;               // m², specular term
-    float diffArea;           // m², diffuse term
-    float albedoD;            // Lambertian albedo
-    float f0;                 // Schlick F0
-    float alpha2Mat;          // GGX α² of material + normal spread (source size added below)
-    uint  sampleFirst;        // Phase 3b: first entry in lobeSamples[]
-    uint  sampleCount;        // 0 = never occluded
-    uint  occluderMask;       // bit i: the type's occluder i can block this lobe (0-31)
-    uint  distribution;       // bit 0: 0 = GGX, 1 = Beckmann; bits 1-7 the Minnaert code (lobeMinnaert); 8-31 build date
-    float transmission;       // Phase 4f: diffuse transmission (light from behind the face), V band
-    uint  occluderMaskHi;     // occluders 32-63
-    uint  stowPack;           // stowed parts (launches): bits 0-15 the area share lost stowed, 16-23 / 24-31 the
-                              // unfolding window (x 255); 0 = none. GpuSatLobe::stowPack, satLobeStowFactor()
-};
 layout(set = 0, binding = 8) readonly buffer SatLobeBuf {
     SatLobe lobes[];
 };
 
-// ── Phase 3b: occlusion between parts (GpuSatOccluder / GpuSatLobeSample in SatModel.h) ────────
-// One occluder per model component, and up to 16 area-weighted sample points per lobe, all in the
-// ROOT triad coordinates of their group's tree — world = groupFrame · pT + groupOffset. A lobe's
-// intensity is scaled by the weighted share of its samples whose rays toward the light and toward
-// the observer both leave the satellite. Hand-mirrored by satLobeVisibility() (SatModel.cpp).
-struct SatOccluder {
-    vec3  centerT;
-    uint  kind;               // 0 plane, 1 box, 2 cylinder, 3 cone (its larger radius), 4 sphere, 5 frustum
-    vec3  halfExt;            // plane (w/2, h/2, 0); box half extents; cylinder/cone (r, r, h/2); sphere r
-    uint  group;
-    vec3  axisXT;             // the component's local axes
-    float pivotXT;            // the component's joint pivot (root triad coords; 0 = the group hinge) —
-    vec3  axisYT;             //   Phase 4f per-component pivots (SatComponent::pivot)
-    float pivotYT;
-    vec3  axisZT;
-    float pivotZT;
+// ── Tier 1 part-occlusion queues (bindings 9 & 10, formerly occluders / lobeSamples) ─────────
+layout(set = 0, binding = 9) buffer SatOccListBuf {
+    uint occHeavyCount, occHeavyDispatchX, occHeavyDispatchY, occHeavyDispatchZ;
+    uint occLightCount, occLightDispatchX, occLightDispatchY, occLightDispatchZ;
+    uint occJobCount, occOverflowCount, occPad0, occPad1;
+    uint occHeavyIdx[SAT_OCC_MAX_HEAVY];
+    uint occLightIdx[SAT_OCC_MAX_JOBS];
 };
-layout(set = 0, binding = 9) readonly buffer SatOccluderBuf {
-    SatOccluder occluders[];
-};
-struct SatLobeSample {
-    vec3  pT;                 // on the lobe's surface, already nudged 1e-4 m off it
-    float weight;             // area share of the lobe
-    uint  comp;               // the component it lies on — that occluder is skipped
-    uint  smpPad0, smpPad1, smpPad2;
-};
-layout(set = 0, binding = 10) readonly buffer SatLobeSampleBuf {
-    SatLobeSample lobeSamples[];
+layout(set = 0, binding = 10) writeonly buffer SatOccJobBuf {
+    SatOccJob occJobs[];
 };
 
-// ── Output: compact pre-photometry GpuSatVisible list, finished in place by sat_flare.comp ──
-// Must match GpuSatVisible (32 bytes) in SatelliteSim.h. Appended here as:
-//   flareIntensity = raw flux (before sky/extinction/pollution), rangeM = range (m), color already
-//   eclipse-tinted; angularSize -1 = highlighted constellation, else 0 (sat_flare.comp sizes the sprite)
-struct SatVisible {
-    vec3  skyDir;
-    float flareIntensity;
-    uint  color;          // tint, packUnorm4x8 (alpha unused)
-    float angularSize;    // point sprite size (pixels)
-    float rangeM;         // distance to the object, m; 0 = at infinity (stars, planets)
-    float meshPx;         // pre-photometry: model mesh diameter on screen (px), 0 = none (Phase 4d)
-};
 layout(set = 0, binding = 1) writeonly buffer SatVisibleBuf {
     SatVisible visible[];
 };
@@ -416,17 +303,11 @@ layout(push_constant) uniform PC {
 } pc;
 
 // ── Constants ─────────────────────────────────────────────────────────────────
-const float PI            = 3.14159265358979;
-const float TWO_PI        = 6.28318530717959;
+// PI, TWO_PI, R_EARTH, K_FLUX, SUN_ALPHA, SUN_W_*, SUN_K_*, ATT_NO_PARENT live in sat_photometry_common.glsl.
 const float SSO_PREC_RATE = TWO_PI / (365.25 * 86400.0); // rad/s
 const float K_OMEGA_EARTH   = 7.2921159e-5; // rad/s, Earth sidereal rotation — matches CPU's kOmegaEarth
 
-// Reflectance-model constants (moved from sat_flare.comp with the model itself — see that file's
-// history for the reasoning behind each).
-const float R_EARTH      = 6371000.0;   // Earth radius (meters)
 const float REF_RANGE    = 500000.0;    // 500 km reference distance for 1/r² normalisation
-// Eclipse cones: umbra/penumbra half-angles from the Sun's and Earth's real sizes. At LEO this
-// reproduces the old fixed ±1% R_EARTH band (~64 km); at GEO the penumbra is ~400 km wide.
 const float R_SUN         = 6.96e8;     // Sun radius (meters)
 const float D_SUN         = 1.496e11;   // Earth-Sun distance, 1 AU (meters)
 const float kTanUmbra     = (R_SUN - R_EARTH) / D_SUN;  // umbra cone narrows with distance
@@ -453,17 +334,6 @@ const uint JOINT_EDGE_ON    = 2u;
 const uint JOINT_FIXED      = 3u;
 const uint JOINT_FLARE_TILT = 4u;
 const uint JOINT_EDGE_ON_CONT = 5u; // EdgeOn on one branch: continuous in time (SatModel.h EdgeOnContinuous)
-
-const uint ATT_NO_PARENT = 0xFFFFFFFFu;
-
-// Phase 3 photometry. Radiant intensity I (m² per unit solar irradiance) at range r gives
-// m = −26.74 − 2.5·log10(I/r²); the display chain's anchor is effectFlare 0.008 ↔ mag 6, so
-// flare = 0.008·10^(0.4·(6 + 26.74))·I/r² = K_FLUX·I/r².
-const float K_FLUX    = 9.979e10;
-// The Sun's disc as a source (2026-10-21; kSunAlpha / kSunW_* / kSunK_* in SatModel.h, sunDiscA2 in SatModel.cpp):
-// an anisotropic α² pair, a2p in the plane of incidence and a2q = a2p stretched by 1/(s·h)² across it.
-const float SUN_ALPHA = 0.00208;
-const float SUN_W_GGX = 1.125, SUN_K_GGX = 4.0, SUN_W_BECK = 0.5625, SUN_K_BECK = 3.0;
 
 // ── Integer hash for TargetedReflector target scoring ──────────────────────────
 // 2026-08-06: replaces a float-magnitude-sensitive hash11(float) that silently collapsed to a
@@ -595,12 +465,7 @@ mat3 groupFrame(AttGroup g, mat3 parentF, SatOrbit orb, vec3 nadir, vec3 vel, ve
                 rotateAboutAxis(F[2], k, theta));
 }
 
-// A child's parent is always a lower index, so frames are built in order into four fixed
-// registers — explicit selects instead of a dynamically indexed local array, which would spill.
-mat3 pickFrame(uint i, mat3 F0, mat3 F1, mat3 F2, mat3 F3)
-{
-    return (i == 0u) ? F0 : (i == 1u) ? F1 : (i == 2u) ? F2 : F3;
-}
+// pickFrame() lives in sat_photometry_common.glsl.
 
 void typeFrames(uint ti, SatOrbit orb, vec3 nadir, vec3 vel, vec3 siteIdeal,
                 out mat3 F0, out mat3 F1, out mat3 F2, out mat3 F3)
@@ -814,351 +679,8 @@ float legacyFlux(vec3 surfN0, vec3 surfN1, vec3 satNadir, vec3 satToObs, float l
     return solarFlare + earthFlare;
 }
 
-// ── Phase 3 geometry-model reflectance ────────────────────────────────────────
-// Intensity of one facet lobe per unit irradiance from direction s, seen from o — Lambertian
-// diffuse plus GGX/Schlick/Smith specular, the exact formula SatModel.cpp's validator uses.
-// `srcA2` widens the lobe by an isotropic light source's size (the Earth's); with sunDisc the source is the Sun's
-// disc, folded in anisotropically (sunA2: the disc's footprint on half vectors is an ellipse, 1/(s·h) wider across
-// the plane of incidence). sin²θh comes from the cross product, not 1−cos², so sub-degree mirror lobes stay precise
-// in float.
-void sunA2(float a2Mat, bool beck, float c, out float a2p, out float a2q)
-{
-    const float S = SUN_ALPHA * SUN_ALPHA;
-    float v = beck ? SUN_W_BECK : SUN_W_GGX, k = beck ? SUN_K_BECK : SUN_K_GGX;
-    float Sq = S / max(c * c, 0.0025);
-    a2p = a2Mat + S * (v + (1.0 - v) / (1.0 + k * a2Mat / S));
-    a2q = a2Mat + Sq * (v + (1.0 - v) / (1.0 + k * a2Mat / Sq));
-}
-
-// The specular part alone, for ns > 0 and no > 0.
-float lobeSpecular(vec3 n, SatLobe L, vec3 s, vec3 o, float srcA2, bool sunDisc)
-{
-    float ns = dot(n, s), no = dot(n, o);
-    vec3  h    = normalize(s + o);
-    float nh   = dot(n, h);
-    vec3  nxh  = cross(n, h);
-    float sin2 = dot(nxh, nxh);
-    float sh   = clamp(dot(s, h), 0.0, 1.0);
-    float a2   = L.alpha2Mat + srcA2;
-    // F0 = 0: no interface, no specular at any angle (SatModel.cpp lobeIntensity: the same rule).
-    float F    = L.f0 > 0.0 ? L.f0 + (1.0 - L.f0) * pow(1.0 - sh, 5.0) : 0.0;
-    bool  beck = (L.distribution & 1u) != 0u;
-    // The Sun's disc: (n·p)²/a2p + (n·q)²/a2q = sin2/a2p − nq2·(1/a2p − 1/a2q), q = s × o across the plane.
-    float a2q = a2, nq2 = 0.0;
-    if (sunDisc) {
-        sunA2(L.alpha2Mat, beck, sh, a2, a2q);
-        vec3  q   = cross(s, o);
-        float ql2 = dot(q, q);
-        if (ql2 > 1e-12) { float nq = dot(n, q); nq2 = min(sin2, nq * nq / ql2); }
-    }
-    float eps = sin2 / a2 - nq2 * (a2q - a2) / (a2 * a2q);
-    float aa  = sunDisc ? sqrt(a2 * a2q) : a2; // α_p α_q
-    if (beck) {
-        // Beckmann D and Walter et al. 2007's rational fit to its Smith G1 — mirror of the CPU
-        // lobeIntensity() (SatModel.cpp).
-        if (nh <= 0.0) return 0.0;
-        float nh2   = nh * nh;
-        float D     = sunDisc ? exp(-eps / nh2) / (PI * aa * nh2 * nh2) : exp(-sin2 / (nh2 * a2)) / (PI * a2 * nh2 * nh2);
-        float alpha = sqrt(a2);
-        float cs = ns / (alpha * sqrt(max(1e-12, 1.0 - ns * ns)));
-        float co = no / (alpha * sqrt(max(1e-12, 1.0 - no * no)));
-        float G1s = cs >= 1.6 ? 1.0 : (3.535 * cs + 2.181 * cs * cs) / (1.0 + 2.276 * cs + 2.577 * cs * cs);
-        float G1o = co >= 1.6 ? 1.0 : (3.535 * co + 2.181 * co * co) / (1.0 + 2.276 * co + 2.577 * co * co);
-        return L.area * D * F * G1s * G1o * 0.25;
-    }
-    float D;
-    if (sunDisc) {
-        float kap = eps + nh * nh;
-        D = 1.0 / (PI * aa * kap * kap);
-    } else {
-        float den = nh * nh * a2 + sin2;
-        D = a2 / (PI * den * den);
-    }
-    float G1s  = 2.0 * ns / (ns + sqrt(a2 + (1.0 - a2) * ns * ns));
-    float G1o  = 2.0 * no / (no + sqrt(a2 + (1.0 - a2) * no * no));
-    return L.area * D * F * G1s * G1o * 0.25;
-}
-
-// A launch record still unfolding (2026-10-19, flag bit 26): its progress, 0 stowed .. 1 deployed. Set per satellite
-// at the top of processSatellite. A lobe's area scales by its stowed share (satLobeStowFactor, SatModel.cpp).
+// ── Phase 3 geometry-model reflectance (BRDF/EarthLight live in sat_photometry_common.glsl) ──
 float gUnfoldP = 1.0;
-// A lobe of a part not built yet (stations module by module, 2026-10-21): distribution bits 8-31 = its build-date
-// code (satSinceCode, SatModel.h: floor(days since J2000) + 30001; 0 = always).
-float lobeBuilt(uint dist)
-{
-    uint code = dist >> 8;
-    return (code == 0u || float(code) - 30001.0 <= buildDays) ? 1.0 : 0.0;
-}
-float lobeStow(uint pk)
-{
-    if (pk == 0u || gUnfoldP >= 1.0) return 1.0;
-    float k = float(pk & 0xFFFFu) * (1.0 / 65535.0);
-    float p0 = float((pk >> 16) & 0xFFu) * (1.0 / 255.0), p1 = float(pk >> 24) * (1.0 / 255.0);
-    return 1.0 - k * (1.0 - smoothstep(p0, p1, gUnfoldP));
-}
-
-// The lobe's Minnaert k (distribution bits 1-7, satMinnaertCode in SatModel.h; 1 = Lambert).
-float lobeMinnaert(uint dist) { return 1.0 - float((dist >> 1) & 127u) * (1.0 / 127.0); }
-// Diffuse intensity per unit albedo and area for cos i = ns, cos e = no: Lambert ns·no/π, or Minnaert
-// (k+1)/(2π)·(ns·no)^k — the CPU minnaertDiffuse (SatModel.cpp).
-float lobeDiffuse(float ns, float no, float k)
-{
-    return k >= 0.9999 ? ns * no * (1.0 / PI) : (k + 1.0) * (0.5 / PI) * pow(ns * no, k);
-}
-
-// Under the Sun (its disc: lobeSpecular's sunDisc).
-float lobeIntensity(vec3 n, SatLobe L, vec3 s, vec3 o)
-{
-    float ns = dot(n, s), no = dot(n, o);
-    if (no <= 0.0) return 0.0;
-    // Phase 4f: light from BEHIND the face (a translucent array blanket), transmitted diffusely.
-    if (ns <= 0.0) return L.transmission * (1.0 / PI) * L.diffArea * (-ns) * no * lobeStow(L.stowPack) * lobeBuilt(L.distribution);
-    return (L.albedoD * L.diffArea * lobeDiffuse(ns, no, lobeMinnaert(L.distribution)) + lobeSpecular(n, L, s, o, 0.0, true)) *
-           lobeStow(L.stowPack) * lobeBuilt(L.distribution);
-}
-
-// -- Earthshine as a light (2026-09-24) - mirror of SatEarthLight (SatModel.h) --------------------
-// The lit cap is a broad source: diffuse (and transmitted) light is the plane irradiance of the whole
-// cap, an order-4 SH fit floored at the exact vector value; the specular glint stays the tilted single
-// source with the Earth's size folded into alpha. The single-direction form gave a face edge-on to
-// that direction nothing: the black sides of an Earth-lit satellite.
-struct EarthLight {
-    float E;     // vector irradiance, fraction of sunlight (0 = none)
-    vec3  dir;   // its direction
-    vec3  ez;    // nadir
-    vec3  ex;    // the Sun's side, perpendicular to nadir
-    vec4  shA;   // SH irradiance coefficients sh0..3 (absolute)
-    vec4  shB;   // sh4..7
-    vec4  shC;   // sh8..10
-    float a2;    // the Earth's angular size as alpha^2
-};
-
-float earthDiffuse(EarthLight e, vec3 n)
-{
-    vec3  ey = cross(e.ez, e.ex);
-    float x = dot(n, e.ex), y = dot(n, ey), z = dot(n, e.ez);
-    float x2 = x * x, y2 = y * y, z2 = z * z;
-    float s = e.shA.x + e.shA.y * z + e.shA.z * x + e.shA.w * (3.0 * z2 - 1.0) + e.shB.x * x * z
-            + e.shB.y * (x2 - y2) + e.shB.z * (35.0 * z2 * z2 - 30.0 * z2 + 3.0) + e.shB.w * x * z * (7.0 * z2 - 3.0)
-            + e.shC.x * (x2 - y2) * (7.0 * z2 - 1.0) + e.shC.y * x * z * (x2 - 3.0 * y2)
-            + e.shC.z * (x2 * x2 - 6.0 * x2 * y2 + y2 * y2);
-    return max(max(s, 0.0), e.E * max(dot(n, e.dir), 0.0));
-}
-
-// Intensity of one lobe under the Earth's light, already times irradiance (satLobeEarthIntensity).
-float lobeEarthIntensity(vec3 n, SatLobe L, EarthLight e, vec3 o)
-{
-    float no = dot(n, o);
-    if (no <= 0.0 || e.E <= 0.0) return 0.0;
-    // Minnaert under the broad cap: its irradiance En as one source at the effective cos i = En / E (satLobeEarthIntensity).
-    float En = earthDiffuse(e, n), k = lobeMinnaert(L.distribution);
-    float dif = En * (1.0 / PI);
-    if (k < 0.9999 && En > 0.0) dif = En * (k + 1.0) * (0.5 / PI) * pow(clamp(En / e.E, 1e-4, 1.0) * no, k - 1.0);
-    float I = (L.albedoD * dif + L.transmission * earthDiffuse(e, -n) * (1.0 / PI)) * L.diffArea * no;
-    if (dot(n, e.dir) > 0.0) I += e.E * lobeSpecular(n, L, e.dir, o, e.a2, false);
-    return I * lobeStow(L.stowPack) * lobeBuilt(L.distribution);
-}
-
-// ── Phase 3b occlusion between parts ──────────────────────────────────────────
-// True if the ray org + t·dir (t > tMin) hits the occluder; both in the occluder's LOCAL frame.
-// Mirror of rayHitsOccluder() in SatModel.cpp.
-bool rayHitsOccluder(uint kind, vec3 hf, vec3 org, vec3 dir)
-{
-    const float tMin = 1e-5;
-    if (kind == 0u) { // plane: local XY, |x| <= hf.x, |y| <= hf.y
-        if (abs(dir.z) < 1e-9) return false;
-        float t = -org.z / dir.z;
-        if (t <= tMin) return false;
-        vec2 p = org.xy + t * dir.xy;
-        return abs(p.x) <= hf.x && abs(p.y) <= hf.y;
-    }
-    if (kind == 1u) { // box: slabs
-        float tNear = -1e30, tFar = 1e30;
-        for (int a = 0; a < 3; ++a) {
-            if (abs(dir[a]) < 1e-12) {
-                if (abs(org[a]) > hf[a]) return false;
-                continue;
-            }
-            float t0 = (-hf[a] - org[a]) / dir[a];
-            float t1 = ( hf[a] - org[a]) / dir[a];
-            tNear = max(tNear, min(t0, t1));
-            tFar  = min(tFar,  max(t0, t1));
-        }
-        return tNear <= tFar && tFar > tMin;
-    }
-    if (kind == 5u) { // exact cone frustum (a Profile): radius hf.x at z = -hf.z, hf.y at +hf.z
-        float hh = hf.z, rm = 0.5 * (hf.x + hf.y), k = (hf.y - hf.x) / (2.0 * max(hh, 1e-9));
-        float q = rm + k * org.z, kd = k * dir.z;
-        float a = dot(dir.xy, dir.xy) - kd * kd;
-        float b = 2.0 * (dot(org.xy, dir.xy) - q * kd);
-        float c = dot(org.xy, org.xy) - q * q;
-        float ts[2] = float[2](-1.0, -1.0);
-        if (abs(a) > 1e-12) {
-            float disc = b * b - 4.0 * a * c;
-            if (disc >= 0.0) {
-                float sq = sqrt(disc);
-                ts[0] = (-b - sq) / (2.0 * a);
-                ts[1] = (-b + sq) / (2.0 * a);
-            }
-        } else if (abs(b) > 1e-12) {
-            ts[0] = -c / b;
-        }
-        for (int i = 0; i < 2; ++i) {
-            float z = org.z + ts[i] * dir.z;
-            if (ts[i] > tMin && abs(z) <= hh && rm + k * z >= 0.0) return true;
-        }
-        if (abs(dir.z) > 1e-12) {
-            for (int e = 0; e < 2; ++e) {
-                float rc = e == 0 ? hf.x : hf.y;
-                float t = ((e == 0 ? -hh : hh) - org.z) / dir.z;
-                if (t > tMin) {
-                    vec2 p = org.xy + t * dir.xy;
-                    if (dot(p, p) <= rc * rc) return true;
-                }
-            }
-        }
-        return false;
-    }
-    if (kind == 4u) { // sphere
-        float b = dot(org, dir), c = dot(org, org) - hf.x * hf.x;
-        float disc = b * b - c;
-        return disc >= 0.0 && (-b + sqrt(disc)) > tMin;
-    }
-    // Capped cylinder (a cone is bounded by the cylinder of its larger radius — conservative).
-    float r = hf.x, hh = hf.z;
-    float a = dot(dir.xy, dir.xy);
-    if (a > 1e-12) {
-        float b = 2.0 * dot(org.xy, dir.xy);
-        float c = dot(org.xy, org.xy) - r * r;
-        float disc = b * b - 4.0 * a * c;
-        if (disc >= 0.0) {
-            float sq = sqrt(disc);
-            float t1 = (-b - sq) / (2.0 * a), t2 = (-b + sq) / (2.0 * a);
-            if (t1 > tMin && abs(org.z + t1 * dir.z) <= hh) return true;
-            if (t2 > tMin && abs(org.z + t2 * dir.z) <= hh) return true;
-        }
-    }
-    if (abs(dir.z) > 1e-12) {
-        for (int k = 0; k < 2; ++k) {
-            float t = ((k == 0 ? -hh : hh) - org.z) / dir.z;
-            if (t > tMin) {
-                vec2 p = org.xy + t * dir.xy;
-                if (dot(p, p) <= r * r) return true;
-            }
-        }
-    }
-    return false;
-}
-
-vec3 pickOffset(uint i, vec3 t0, vec3 t1, vec3 t2, vec3 t3)
-{
-    return (i == 0u) ? t0 : (i == 1u) ? t1 : (i == 2u) ? t2 : t3;
-}
-
-// Translation of group gi's pose (world = F·pT + t). A root turns about the body origin, so its
-// offset is 0; a child's joint turned its frame by R = F·Fpᵀ about the hinge point, which the
-// parent's pose carried to Fp·originT + tp. Mirror of evalGroupPoses()' pose.t (SatModel.cpp).
-vec3 childOffset(uint ti, uint gi, mat3 F, mat3 Fp, vec3 tp)
-{
-    vec3 pivot = Fp * types[ti].originT[gi].xyz + tp;
-    return F * (transpose(Fp) * (tp - pivot)) + pivot;
-}
-
-void typeOffsets(uint ti, mat3 F0, mat3 F1, mat3 F2, mat3 F3,
-                 out vec3 t0, out vec3 t1, out vec3 t2, out vec3 t3)
-{
-    uint n = types[ti].groupCount;
-    t0 = vec3(0.0); t1 = vec3(0.0); t2 = vec3(0.0); t3 = vec3(0.0);
-    if (n > 1u && types[ti].groups[1].parent != ATT_NO_PARENT)
-        t1 = childOffset(ti, 1u, F1, F0, t0);
-    if (n > 2u && types[ti].groups[2].parent != ATT_NO_PARENT) {
-        uint p = types[ti].groups[2].parent;
-        t2 = childOffset(ti, 2u, F2, pickFrame(p, F0, F1, F1, F1), pickOffset(p, t0, t1, t1, t1));
-    }
-    if (n > 3u && types[ti].groups[3].parent != ATT_NO_PARENT) {
-        uint p = types[ti].groups[3].parent;
-        t3 = childOffset(ti, 3u, F3, pickFrame(p, F0, F1, F2, F2), pickOffset(p, t0, t1, t2, t2));
-    }
-}
-
-// x: share of lobe L that sees both the sun and the observer; y: share that sees the observer
-// (earthshine tests the observer ray only, as the CPU evaluator does). A sample whose observer ray
-// is blocked counts for neither, so its occluder loop stops there.
-// A component turning about its own pivot (one joint on several parallel axes — the ISS's beta
-// gimbals): its pose is its group's plus (F_parent − F_group)·pivotT. Mirror of satPivotOffset().
-vec3 pivotOffset(uint ti, uint g, vec3 pivotT, mat3 F0, mat3 F1, mat3 F2, mat3 F3)
-{
-    uint p = types[ti].groups[g].parent;
-    if (p == ATT_NO_PARENT || pivotT == vec3(0.0)) return vec3(0.0);
-    return (pickFrame(p, F0, F1, F2, F3) - pickFrame(g, F0, F1, F2, F3)) * pivotT;
-}
-
-vec2 lobeVisibility(uint ti, SatLobe L, mat3 F0, mat3 F1, mat3 F2, mat3 F3,
-                    vec3 t0, vec3 t1, vec3 t2, vec3 t3, vec3 sunDir, vec3 obsDir, bool testSun)
-{
-    mat3 FP = pickFrame(L.group, F0, F1, F2, F3);
-    vec3 tP = pickOffset(L.group, t0, t1, t2, t3);
-    uint firstOcc = types[ti].firstOccluder;
-    vec2 vis = vec2(0.0);
-    for (uint si = L.sampleFirst; si < L.sampleFirst + L.sampleCount; ++si) {
-        SatLobeSample S = lobeSamples[si];
-        vec3 pw = FP * S.pT + tP;
-        if (S.comp < types[ti].occluderCount) {
-            SatOccluder Oc = occluders[firstOcc + S.comp];
-            pw += pivotOffset(ti, L.group, vec3(Oc.pivotXT, Oc.pivotYT, Oc.pivotZT), F0, F1, F2, F3);
-        }
-        // 64-bit candidate mask as two words; a sample's own component never occludes it.
-        uvec2 mw = uvec2(L.occluderMask, L.occluderMaskHi);
-        if (S.comp < 32u) mw.x &= ~(1u << S.comp);
-        else if (S.comp < 64u) mw.y &= ~(1u << (S.comp - 32u));
-        bool bObs = false, bSun = false;
-        while (mw.x != 0u || mw.y != 0u) {
-            uint oi;
-            if (mw.x != 0u) { oi = uint(findLSB(mw.x)); mw.x &= mw.x - 1u; }
-            else            { oi = 32u + uint(findLSB(mw.y)); mw.y &= mw.y - 1u; }
-            SatOccluder O = occluders[firstOcc + oi];
-            mat3 FQ = pickFrame(O.group, F0, F1, F2, F3);
-            // World → the occluder's group (triad coords) → the occluder's local frame.
-            mat3 toLocal = transpose(mat3(O.axisXT, O.axisYT, O.axisZT)) * transpose(FQ);
-            vec3 tQ  = pickOffset(O.group, t0, t1, t2, t3) +
-                       pivotOffset(ti, O.group, vec3(O.pivotXT, O.pivotYT, O.pivotZT), F0, F1, F2, F3);
-            vec3 org = toLocal * (pw - tQ) - transpose(mat3(O.axisXT, O.axisYT, O.axisZT)) * O.centerT;
-            if (rayHitsOccluder(O.kind, O.halfExt, org, toLocal * obsDir)) { bObs = true; break; }
-            if (testSun && !bSun && rayHitsOccluder(O.kind, O.halfExt, org, toLocal * sunDir)) bSun = true;
-        }
-        if (!bObs) {
-            vis.y += S.weight;
-            if (!bSun) vis.x += S.weight;
-        }
-    }
-    return vis;
-}
-
-// Intensity lost to occlusion between parts (same units as modelIntensity · irradiance). Lobes
-// facing away from the light or the observer contribute nothing and cost nothing; a lobe carrying
-// under kOccMinLobeFrac of the unoccluded total is left unoccluded (worst case 48 × 1e-4 ≈ 0.005
-// mag, below the parity readout's 0.02 warning — the CPU evaluator has no such gate).
-const float kOccMinLobeFrac = 1e-4;
-float occludedIntensity(uint ti, mat3 F0, mat3 F1, mat3 F2, mat3 F3, EarthLight earth, vec3 satToObs,
-                        float litFactor, float total)
-{
-    vec3 t0, t1, t2, t3;
-    typeOffsets(ti, F0, F1, F2, F3, t0, t1, t2, t3);
-    float lost = 0.0;
-    uint first = types[ti].firstLobe;
-    uint count = types[ti].lobeCount;
-    for (uint li = first; li < first + count; ++li) {
-        SatLobe L = lobes[li];
-        if (L.sampleCount == 0u || (L.occluderMask | L.occluderMaskHi) == 0u) continue;
-        vec3 n = pickFrame(L.group, F0, F1, F2, F3) * L.normalT;
-        float cs = (litFactor > 0.0) ? lobeIntensity(n, L, pc.sunDirECI, satToObs) * litFactor : 0.0;
-        float ce = lobeEarthIntensity(n, L, earth, satToObs);
-        if (cs + ce <= kOccMinLobeFrac * total) continue;
-        vec2 vis = lobeVisibility(ti, L, F0, F1, F2, F3, t0, t1, t2, t3, pc.sunDirECI, satToObs, cs > 0.0);
-        lost += cs * (1.0 - vis.x) + ce * (1.0 - vis.y);
-    }
-    return lost;
-}
 
 float modelIntensity(uint ti, mat3 F0, mat3 F1, mat3 F2, mat3 F3, vec3 s, vec3 o)
 {
@@ -1168,7 +690,7 @@ float modelIntensity(uint ti, mat3 F0, mat3 F1, mat3 F2, mat3 F3, vec3 s, vec3 o
     for (uint li = first; li < first + count; ++li) {
         SatLobe L = lobes[li];
         vec3 n = pickFrame(L.group, F0, F1, F2, F3) * L.normalT;
-        I += lobeIntensity(n, L, s, o);
+        I += lobeIntensityAt(n, L, s, o, buildDays, gUnfoldP);
     }
     return I;
 }
@@ -1181,17 +703,13 @@ float modelEarthIntensity(uint ti, mat3 F0, mat3 F1, mat3 F2, mat3 F3, EarthLigh
     for (uint li = first; li < first + count; ++li) {
         SatLobe L = lobes[li];
         vec3 n = pickFrame(L.group, F0, F1, F2, F3) * L.normalT;
-        I += lobeEarthIntensity(n, L, e, o);
+        I += lobeEarthIntensityAt(n, L, e, o, buildDays, gUnfoldP);
     }
     return I;
 }
 
-// Earthshine at this satellite: bilinear lookup of earthLut — mirror of earthshineLookup() and
-// earthshineDirection() (SatPhotometry.cpp).
 EarthLight earthshineAt(float rOverD, vec3 satNadir)
 {
-    float E;
-    vec3  dir;
     float cosZ = dot(-satNadir, pc.sunDirECI);
     float lamDeg = degrees(acos(clamp(rOverD, 0.0, 1.0)));
     float fl = clamp((lamDeg - EARTH_LUT_LAM_MIN) / (EARTH_LUT_LAM_MAX - EARTH_LUT_LAM_MIN) * float(EARTH_LUT_L - 1),
@@ -1202,15 +720,14 @@ EarthLight earthshineAt(float rOverD, vec3 satNadir)
     int i00 = l0 * EARTH_LUT_C + c0;
     vec2 v = mix(mix(earthLut[i00], earthLut[i00 + 1], tc),
                  mix(earthLut[i00 + EARTH_LUT_C], earthLut[i00 + EARTH_LUT_C + 1], tc), tl);
-    E = (v.x <= EARTH_LUT_LN_FLOOR + 1.0) ? 0.0 : exp(v.x);
+    float E = (v.x <= EARTH_LUT_LN_FLOOR + 1.0) ? 0.0 : exp(v.x);
     vec3 perp = pc.sunDirECI - dot(pc.sunDirECI, satNadir) * satNadir;
     float pl = length(perp);
-    dir = (pl < 1e-6) ? satNadir : cos(v.y) * satNadir + sin(v.y) * (perp / pl);
+    vec3 dir = (pl < 1e-6) ? satNadir : cos(v.y) * satNadir + sin(v.y) * (perp / pl);
     EarthLight e;
     e.E   = E;
     e.dir = dir;
     e.ez  = satNadir;
-    // With the Sun on the axis the field is symmetric about it: any perpendicular will do.
     e.ex  = (pl > 1e-6) ? perp / pl
                         : normalize(cross(satNadir, abs(satNadir.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0)));
     e.shA = E * mix(mix(earthShA[i00], earthShA[i00 + 1], tc),
@@ -1220,32 +737,23 @@ EarthLight earthshineAt(float rOverD, vec3 satNadir)
     e.shC = E * mix(mix(earthShC[i00], earthShC[i00 + 1], tc),
                     mix(earthShC[i00 + EARTH_LUT_C], earthShC[i00 + EARTH_LUT_C + 1], tc), tl);
     float cosRho = sqrt(max(0.0, 1.0 - rOverD * rOverD));
-    float alphaE = rOverD / (1.0 + cosRho); // tan(rho/2)
+    float alphaE = rOverD / (1.0 + cosRho);
     e.a2 = alphaE * alphaE;
     return e;
 }
 
-// Physical flux in effectFlare units: sunlight (× Earth-shadow factor) plus earthshine from the lit
-// cap of a Lambertian Earth (albedo 0.3), whose ground points each carry their own Sun cosine — see
-// earthshineExact() (SatPhotometry.cpp). Until 2026-09-23 this was albedo·(R/d)²·(lit fraction),
-// which treated every lit point as if the Sun were overhead: 60-15,000x too bright at the twilight
-// geometry every ground observation is made in. (The legacy model's (1 − R/d)/2 term stays as-is in
-// legacyFlux so legacy types don't change.) Earth's angular radius ρ (sin ρ = R/d) widens every
-// lobe's response to it: α ≈ tan(ρ/2).
-float modelFlux(uint ti, mat3 F0, mat3 F1, mat3 F2, mat3 F3, vec3 satNadir, vec3 satToObs,
-                float litFactor, float range, float rOverD)
+// Physical unoccluded flux in effectFlare units. Part occlusion runs in dedicated post-cull
+// passes (sat_occlusion_heavy.comp / sat_occlusion_light.comp) before sat_flare.comp.
+float modelFluxUnoccluded(uint ti, mat3 F0, mat3 F1, mat3 F2, mat3 F3, vec3 satNadir, vec3 satToObs,
+                          float litFactor, float range, float rOverD, out float outTotal, out float outScale)
 {
     float Isun = (litFactor > 0.0)
         ? modelIntensity(ti, F0, F1, F2, F3, pc.sunDirECI, satToObs) : 0.0;
     EarthLight earth = earthshineAt(rOverD, satNadir);
     float Iearth = (earth.E > 0.0) ? modelEarthIntensity(ti, F0, F1, F2, F3, earth, satToObs) : 0.0;
-    float total = Isun * litFactor + Iearth;
-    float scale = K_FLUX / (range * range) * brightnessScale;
-    // Phase 3b occlusion between parts. It only ever dims, so a satellite already below the floor
-    // unoccluded skips it — at millions of satellites most of them.
-    if (occlusionOn != 0u && types[ti].occluderCount > 0u && total * scale >= occlusionFluxFloor)
-        total = max(0.0, total - occludedIntensity(ti, F0, F1, F2, F3, earth, satToObs, litFactor, total));
-    return total * scale;
+    outTotal = Isun * litFactor + Iearth;
+    outScale = K_FLUX / (range * range) * brightnessScale;
+    return outTotal * outScale;
 }
 
 // Orbital phase u = u0 + meanMot·deltaT, mod 2π, to ~1e-7 rad (≈ 1 m along-track) instead of the
@@ -1310,8 +818,9 @@ float formationDrift(uint sat, uint tau, float f)
 // say only whether a record is live: born = death = 0 hides it). Keep in step with SatelliteSim::kLaunchCap.
 const uint LAUNCH_CAP = 131072u;
 
-bool processSatellite(uint i, out SatVisible rec)
+bool processSatellite(uint i, out SatVisible rec, out uint outOccJobIdx)
 {
+    outOccJobIdx = 0xFFFFFFFFu;
     gUnfoldP = 1.0;
     // ── Kessler pool (2026-10-16): indices from poolBase are Keplerian records ──────────────────
     // (and the launch records before it: the same record format)
@@ -1792,11 +1301,13 @@ bool processSatellite(uint i, out SatVisible rec)
 
     // ── Reflectance ─────────────────────────────────────────────────────────────
     vec3  satToObs = normalize(-relPos);
+    float unoccTotal = 0.0, unoccScale = 0.0;
     float flare = (ty.lobeCount > 0u)
-        ? modelFlux(orb.typeIdx, F0, F1, F2, F3, satNadir, satToObs, litFactor, range, cosEta)
+        ? modelFluxUnoccluded(orb.typeIdx, F0, F1, F2, F3, satNadir, satToObs, litFactor, range, cosEta, unoccTotal, unoccScale)
         : legacyFlux(surfN0, surfN1, satNadir, satToObs, litFactor, earthIrr, distFactor,
                      ty.specExp0, ty.specExp1, ty.w1, ty.diffuse, ty.mirrorFrac, ty.crossSection);
     flare *= poolFlux; // a fragment: its share of the debris model's area (1 for everything else)
+    unoccScale *= poolFlux;
 
     // ── Eclipse reddening ──────────────────────────────────────────────────────
     // Sunlight reaching a satellite deep in the penumbra grazes Earth's atmosphere along a long
@@ -1852,6 +1363,78 @@ bool processSatellite(uint i, out SatVisible rec)
     rec = SatVisible(skyDir, flare, packUnorm4x8(vec4(outBaseColor, ty.meshFill)),
                      (highlightFlag < 0.0 ? -1.0 : 1.0) * (1.0 + mergeF + hlDebris + 512.0 * round(2.0 * (gateF - 1.0))),
                      range, meshPx);
+
+    // ── Tier 1 part-occlusion job enqueue (sky + extinction pre-culled) ────────
+    // Write SatOccJob directly into occJobs[] here so only a single uint index crosses the
+    // workgroup barrier in main() (saves ~31 VGPRs on every satellite).
+    if (occlusionOn != 0u && ty.lobeCount > 0u && (ty.occluderCount & SAT_OCC_COUNT_MASK) > 0u && unoccTotal > 0.0) {
+        bool isSel = (i == occSelectedSatIdx);
+        float clusterF = max(mergeF, gateF);
+        float estFlux = flare * clusterF * occSkyFactor;
+        bool queueOcc = isSel || (meshPx > 0.5);
+        if (!queueOcc && estFlux >= occlusionFluxFloor) {
+            if (occExtinctCoeff > 0.0) {
+                float extMag = atmExtinctionMag(pc.obsECI, -satToObs, range, occExtinctCoeff);
+                estFlux *= pow(10.0, -0.4 * extMag);
+            }
+            queueOcc = (estFlux >= occlusionFluxFloor);
+        }
+        if (queueOcc) {
+            bool isHeavy = (ty.occluderCount & SAT_OCC_HEAVY_BIT) != 0u;
+            uint jobIdx = atomicAdd(occJobCount, 1u);
+            // Reserve the last slot for the selected satellite so it can never be dropped even under extreme overflow.
+            if (isSel && jobIdx >= SAT_OCC_MAX_JOBS - 1u)
+                jobIdx = SAT_OCC_MAX_JOBS - 1u;
+            if (jobIdx < SAT_OCC_MAX_JOBS - 1u || (isSel && jobIdx == SAT_OCC_MAX_JOBS - 1u)) {
+                bool enqueued = false;
+                if (isHeavy) {
+                    uint hs = atomicAdd(occHeavyCount, 1u);
+                    if (hs < SAT_OCC_MAX_HEAVY) {
+                        occHeavyIdx[hs] = jobIdx;
+                        atomicMax(occHeavyDispatchX, hs + 1u);
+                        enqueued = true;
+                    }
+                }
+                // Automatic fallback to the light (1 thread/sat) queue if heavy is full — never drop a heavy job.
+                if (!enqueued) {
+                    uint ls = atomicAdd(occLightCount, 1u);
+                    if (isSel && ls >= SAT_OCC_MAX_JOBS - 1u)
+                        ls = SAT_OCC_MAX_JOBS - 1u;
+                    if (ls < SAT_OCC_MAX_JOBS - 1u || (isSel && ls == SAT_OCC_MAX_JOBS - 1u)) {
+                        occLightIdx[ls] = jobIdx;
+                        atomicMax(occLightDispatchX, (ls + 64u) / 64u);
+                        enqueued = true;
+                    }
+                }
+                if (enqueued) {
+                    SatOccJob J;
+                    J.q0 = satMat3ToQuat(F0);
+                    J.q1 = (ty.groupCount > 1u) ? satMat3ToQuat(F1) : J.q0;
+                    J.q2 = (ty.groupCount > 2u) ? satMat3ToQuat(F2) : J.q0;
+                    J.q3 = (ty.groupCount > 3u) ? satMat3ToQuat(F3) : J.q0;
+                    J.satToObs   = satToObs;
+                    J.litFactor  = litFactor;
+                    J.satNadir   = satNadir;
+                    J.rOverD     = cosEta;
+                    J.visSlot    = 0u; // filled in main() after compact-list append
+                    J.typeIdx    = orb.typeIdx;
+                    J.unoccTotal = unoccTotal;
+                    J.fluxScale  = unoccScale;
+                    J.unfoldP    = gUnfoldP;
+                    J.estAppMag  = 6.0 - 2.5 * log2(max(estFlux, 1e-30) / 0.008) * 0.30103;
+                    J.flags      = (isSel ? SAT_OCC_JOB_SELECTED_BIT : 0u)
+                                 | (orb.alignTerminator < -0.5 ? SAT_OCC_JOB_REST_JOINTS_BIT : 0u);
+                    J.pad0       = 0u;
+                    occJobs[jobIdx] = J;
+                    outOccJobIdx = jobIdx;
+                } else {
+                    atomicAdd(occOverflowCount, 1u);
+                }
+            } else {
+                atomicAdd(occOverflowCount, 1u);
+            }
+        }
+    }
     return true;
 }
 
@@ -1905,7 +1488,8 @@ void main()
 {
     uint i = gl_GlobalInvocationID.x;
     SatVisible rec;
-    bool vis = (i < pc.satCount) && processSatellite(i, rec);
+    uint occJobIdx = 0xFFFFFFFFu;
+    bool vis = (i < pc.satCount) && processSatellite(i, rec, occJobIdx);
 
     // ── Workgroup-aggregated append into the compact list ─────────────────────
     // Every barrier() below is reached by all 64 invocations (no early return above this point).
@@ -1932,6 +1516,8 @@ void main()
         uint slot = sWgBase + localSlot;
         visible[slot]       = rec;
         visibleSatIdx[slot] = i;
+        if (occJobIdx != 0xFFFFFFFFu)
+            occJobs[occJobIdx].visSlot = slot;
     }
 }
 #endif // SAT_CENSUS

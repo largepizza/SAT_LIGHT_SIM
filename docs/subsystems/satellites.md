@@ -1142,28 +1142,40 @@ also now owns the attitude types (`AttTarget`/`AttLaw`/`JointMode`/`AttitudeGrou
   station is far more expensive than a Starlink (the ISS: ~2300 samples at 48 lobes, more at the
   app's 256). Not measured yet. SatBench uses
   it by default (`--no-occlusion` = the M6 baseline).
-  **GPU (2026-09-23):** `packSatOcclusionGpu()` converts it to `GpuSatOccluder` (80 B) +
-  `GpuSatLobeSample` (32 B, point pre-nudged 1e-4 m) in ROOT TRIAD coordinates, like lobe normals,
-  and writes each lobe's `sampleFirst`/`sampleCount`/`occluderMask`; `satOccluderBuf` /
-  `satLobeSampleBuf` are bindings 9/10 of the `sat_orbit` set. The shader's group frames were
-  rotation-only, so `typeOffsets()` rebuilds each child's translation from the frames and
-  `GpuSatType::originT` (the rest hinge point) — the mirror of `evalGroupPoses()`' `pose.t`.
-  `modelFlux()` computes the unoccluded total first, and only then — if `occlusionOn`, the type has
-  occluders, and that total clears `occlusionFluxFloor` (mag `kOcclusionMagFloor` = 10; occlusion
-  only dims) — subtracts each lobe's blocked share. Lobes facing away cost nothing; a lobe under
-  1e-4 of the total is left unoccluded (≤ 0.005 mag, the one deliberate CPU/GPU difference). A
-  sample whose observer ray is blocked stops its occluder loop. The parity readout applies the same
-  on/floor gate. `--selftest` re-evaluates the packed GPU form in float the way the shader does
-  (`selfTestOcclusionGpuForm`) against `satLobeVisibility`: 0 of 23,200 lobe evaluations differ
-  across the five models, offsets within 3e-7 m. **In the app it is OPT-IN and off by default**
-  (`satPartOcclusion`, Photometry tab "Satellite part occlusion", settings key
-  `photometry.sat_part_occlusion`): measured 30.1 ms vs 2.8 ms orbit compute at 955k visible on the
-  10M stress roster, for a subtle effect — no preset or first run may turn it on. Knockout bit
-  1048576 can still force it off while it is on; both reach the shader as
-  `GpuSatTypeHeader::occlusionOn` (`satOcclusionActive()`). SatBench keeps it on by default (physics
-  validation, not an app setting). `data/custom/constellations_models_stress_10m.json`
-  is the 10M all-model roster to profile it with. Still to do: calibration + reference models (3c),
-  an inertial-pointing law (Hubble's attitude is an anti-sun stand-in).
+  **GPU (2026-09-23; Tier 1–3 real-time overhaul 2026-12-02):** `packSatOcclusionGpu()` converts it to
+  `GpuSatOccluder` (80 B) + `GpuSatLobeSample` (32 B, point pre-nudged 1e-4 m, progressively ordered
+  farthest-first from the heaviest sample) + `GpuSatLobeOccMeta` (16 B per lobe) + packed `16/32/64`-bit
+  rigid-cluster octahedral bitmasks (`maskWords`, adaptive `32x32 -> 64x64 -> 128x128` for tight gaps like
+  VisorSat's 8.5 cm visor; skipped on CPU-only `rocket_`/`pad_`/`ship_` models and cached in
+  `model_bake_cache.bin` v3). Same-group and `FixedAngle`-child occluders sharing a rigid cluster (and the
+  same per-component `pivot`, so articulating multi-pivot groups like the ISS's beta gimbals stay live) bake
+  into the octahedral bitmask (hemispherical for opaque lobes, full-sphere for translucent lobes) evaluated
+  with a C0-continuous 4-corner bilinear filter (`sum_k w_k p_{O,k} p_{S,k}`); only articulating cross-group
+  occluders stay live.
+  **Pipeline:** Occlusion moved out of `sat_orbit.comp` (freeing bindings 9/10 for `satOccListBuf` /
+  `satOccJobBuf`, keeping `sat_orbit.comp` at the 12-SSBO Vulkan limit floor and cutting ~30 ms off the 10M
+  unoccluded orbit dispatch via lower register pressure). `sat_orbit.comp` pre-culls candidates against a
+  conservative CPU-computed sky-suppression / `limitMag` / `skyGate` floor (`GpuSatTypeHeader::occSkyFactor`,
+  `occlusionFluxFloor`) and `atmExtinctionMag` (always queueing `occSelectedSatIdx` for exact GPU parity),
+  packing `GpuSatOccJob` (128 B, frames `F0..F3` as unit quaternions) into two indirect queues executed in
+  place on `satVisibleBuf` before `sat_flare.comp`:
+  - `sat_occlusion_heavy.comp` (1 workgroup = 64 threads per satellite; models with heavy live cross-group
+    work like stations and Starmind): threads `0..occCount-1` pose all `<= 64` occluders + pivots into shared
+    memory once (~11.4 KB total), resolve pure rigid-cluster lobes inline on 1 thread via their octahedral
+    bitmask, and flatten remaining cross-group samples across all 64 lanes with local bounding-sphere reject.
+  - `sat_occlusion_light.comp` (1 thread per satellite; rigid-baked and lightweight mass-constellation models
+    like VisorSat, V1.0, V2 Mini, OneWeb, Reflect Orbital): evaluates baked octahedral bitmasks in O(1) with
+    zero rays for rigid models, and uses an inverted occluder-outer loop (hoisted pose, bounding-sphere reject,
+    2-stage 4-sample LOD for dim non-selected dots `>= mag 4.5`) for the 1–2 remaining cross-group occluders.
+  Shared BRDF/earthshine/quaternion/octahedral code lives in `shaders/include/sat_photometry_common.glsl`.
+  `--selftest` verifies both `selfTestOcclusionGpuForm` (0.000% differ) and `selfTestOcclusionMasks`
+  (48/48 models pass `p95 <= 0.12`, `p50 <= 0.01` mag against exact CPU occlusion; all 10 published benchmarks
+  pass `accuracy-gate`). **Measured (RTX 3070 Ti, Medium, 2026-12-02):** main roster w/ stations `orbit`
+  **61.40 → 2.06 ms** (+0.63 ms over 1.43 ms off; GPU 72.67 → 12.06 ms); 10M stress (`bench_10m`) night
+  `orbit` **116.99 → 47.21 ms** (+1.71 ms over 45.50 ms off), twilight **127.59 → 47.64 ms** (+1.26 ms over
+  46.38 ms off); selected GPU-vs-CPU parity `|dmag| <= 5e-5` mag. Setting `satPartOcclusion` (`photometry.sat_part_occlusion`,
+  knockout bit `1048576`) remains opt-in until the user decides whether to flip the default. Still to do:
+  calibration + reference models (3c), an inertial-pointing law (Hubble's attitude is an anti-sun stand-in).
 
 ### AttitudeMode values (legacy — converted to groups at load)
 | Mode | surfN | Use case |

@@ -2379,8 +2379,69 @@ glm::dvec2 satLobeVisibilityPosed(const SatOcclusionPosed &p, const SatOcclusion
     return glm::dvec2(both, obsOnly);
 }
 
+int satRigidClusterRoot(const std::vector<AttitudeGroup> &groups, int g)
+{
+    int cur = g;
+    for (int depth = 0; depth < kMaxAttitudeGroups && cur >= 0 && cur < (int)groups.size(); ++depth)
+    {
+        const AttitudeGroup &ag = groups[cur];
+        if (ag.parent < 0 || (ag.jointMode != JointMode::None && ag.jointMode != JointMode::FixedAngle))
+            break;
+        cur = ag.parent;
+    }
+    return cur;
+}
+
+void satLobeBasis(glm::vec3 n, glm::vec3 &t, glm::vec3 &b)
+{
+    const float s = (n.z >= 0.0f) ? 1.0f : -1.0f;
+    const float a = -1.0f / (s + n.z);
+    const float c = n.x * n.y * a;
+    t = glm::vec3(1.0f + s * n.x * n.x * a, s * c, -s * n.x);
+    b = glm::vec3(c, s + n.y * n.y * a, -n.y);
+}
+
+glm::vec2 satHemiOctEncode(glm::vec3 v)
+{
+    v.z = std::max(v.z, 0.0f);
+    const float l1 = std::abs(v.x) + std::abs(v.y) + v.z;
+    const glm::vec2 p = glm::vec2(v.x, v.y) / std::max(l1, 1e-8f);
+    return glm::vec2(p.x + p.y, p.x - p.y) * 0.5f + 0.5f;
+}
+
+glm::vec3 satHemiOctDecode(glm::vec2 uv)
+{
+    const glm::vec2 e = uv * 2.0f - 1.0f;
+    const glm::vec2 p = glm::vec2(e.x + e.y, e.x - e.y) * 0.5f;
+    const float z = std::max(0.0f, 1.0f - std::abs(p.x) - std::abs(p.y));
+    return glm::normalize(glm::vec3(p.x, p.y, z));
+}
+
+glm::vec2 satFullOctEncode(glm::vec3 v)
+{
+    const float l1 = std::abs(v.x) + std::abs(v.y) + std::abs(v.z);
+    glm::vec2 p = glm::vec2(v.x, v.y) / std::max(l1, 1e-8f);
+    if (v.z < 0.0f)
+        p = glm::vec2((1.0f - std::abs(p.y)) * (p.x >= 0.0f ? 1.0f : -1.0f),
+                      (1.0f - std::abs(p.x)) * (p.y >= 0.0f ? 1.0f : -1.0f));
+    return p * 0.5f + 0.5f;
+}
+
+glm::vec3 satFullOctDecode(glm::vec2 uv)
+{
+    const glm::vec2 e = uv * 2.0f - 1.0f;
+    glm::vec3 v(e.x, e.y, 1.0f - std::abs(e.x) - std::abs(e.y));
+    if (v.z < 0.0f)
+    {
+        const float ox = v.x, oy = v.y;
+        v.x = (1.0f - std::abs(oy)) * (ox >= 0.0f ? 1.0f : -1.0f);
+        v.y = (1.0f - std::abs(ox)) * (oy >= 0.0f ? 1.0f : -1.0f);
+    }
+    return glm::normalize(v);
+}
+
 GpuSatOcclusionPack packSatOcclusionGpu(const std::vector<AttitudeGroup> &groups, const SatOcclusion &occ,
-                                        std::vector<GpuSatLobe> &lobes)
+                                        std::vector<GpuSatLobe> &lobes, bool bakeOctMasks)
 {
     GpuSatOcclusionPack pack;
     // Rest → root triad coordinates of a group's tree: c = Bᵀ v (as attTriadCoords, for points too).
@@ -2410,28 +2471,328 @@ GpuSatOcclusionPack packSatOcclusionGpu(const std::vector<AttitudeGroup> &groups
         g.pivotZT = pv.z;
         pack.occluders.push_back(g);
     }
+
+    // Reference pose for Tier 3 rigid-cluster octahedral bitmask baking (Fixed/None child joints
+    // sit at their exact fixed relative transforms, invariant to root orientation and articulating joints).
+    std::vector<GroupPose> poses0;
+    std::vector<int> clusterRoot(groups.size(), 0);
+    if (bakeOctMasks && !groups.empty() && !occ.occluders.empty())
+    {
+        AttGeometry geo0;
+        geo0.nadir = {0.0, 0.0, -1.0};
+        geo0.velocity = {1.0, 0.0, 0.0};
+        geo0.sun = {0.0, 1.0, 0.0};
+        geo0.siteIdeal = {0.0, 0.0, -1.0};
+        poses0 = evalGroupPoses(groups, geo0, false);
+        for (size_t gi = 0; gi < groups.size(); ++gi)
+            clusterRoot[gi] = satRigidClusterRoot(groups, (int)gi);
+    }
+
+    // Precompute rigid-cluster occluder transforms at poses0.
+    struct BakeOcc
+    {
+        glm::dmat3 toLocal{1.0};
+        glm::dvec3 tQ{0.0};
+        glm::dvec3 cLocal{0.0};
+    };
+    std::vector<BakeOcc> bakeOcc(occ.occluders.size());
+    if (!poses0.empty())
+    {
+        for (size_t oi = 0; oi < occ.occluders.size(); ++oi)
+        {
+            const SatOccluder &o = occ.occluders[oi];
+            const glm::dmat3 At = glm::transpose(o.axes);
+            bakeOcc[oi].toLocal = At * glm::transpose(poses0[o.group].R);
+            bakeOcc[oi].tQ = poses0[o.group].t + satPivotOffset(groups, poses0, o.group, o.pivot);
+            bakeOcc[oi].cLocal = At * o.center;
+        }
+    }
+
+    pack.lobeMeta.resize(lobes.size());
     for (size_t li = 0; li < lobes.size(); ++li)
     {
         GpuSatLobe &L = lobes[li];
+        GpuSatLobeOccMeta &meta = pack.lobeMeta[li];
         L.sampleFirst = (uint32_t)pack.samples.size();
         L.sampleCount = 0;
         L.occluderMask = 0;
         L.occluderMaskHi = 0;
+        meta.crossMaskLo = 0;
+        meta.crossMaskHi = 0;
+        meta.maskWordOffset = kOccMaskUnbaked;
+        meta.maskPack = 0;
         if (li >= occ.lobes.size() || occ.lobes[li].count == 0 || occ.lobes[li].occluderMask == 0)
             continue;
         const SatLobeSamples &S = occ.lobes[li];
-        for (int s = 0; s < S.count; ++s)
+
+        // Tier 2: order samples progressively (farthest-point starting from the heaviest sample) so
+        // the first 4 samples span the lobe evenly for brightness-based LOD / 2-stage early-out.
+        std::vector<int> order;
+        order.reserve((size_t)S.count);
+        std::vector<uint8_t> used((size_t)S.count, 0u);
+        int firstS = 0;
+        for (int s = 1; s < S.count; ++s)
+            if (S.w[s] > S.w[firstS])
+                firstS = s;
+        order.push_back(firstS);
+        used[(size_t)firstS] = 1u;
+        while ((int)order.size() < S.count)
+        {
+            int bestS = -1;
+            double bestD2 = -1.0;
+            for (int s = 0; s < S.count; ++s)
+            {
+                if (used[(size_t)s])
+                    continue;
+                double d2 = 1e300;
+                for (int picked : order)
+                {
+                    const glm::dvec3 dp = S.p[s] - S.p[picked];
+                    d2 = std::min(d2, glm::dot(dp, dp));
+                }
+                if (d2 > bestD2)
+                {
+                    bestD2 = d2;
+                    bestS = s;
+                }
+            }
+            if (bestS < 0)
+                break;
+            order.push_back(bestS);
+            used[(size_t)bestS] = 1u;
+        }
+
+        for (int idx : order)
         {
             GpuSatLobeSample g{};
             // The nudge satLobeVisibility applies after posing; rigid, so it can be baked in.
-            g.pT = toTriad((int)L.group, S.p[s] + 1e-4 * S.n[s]);
-            g.weight = (float)S.w[s];
-            g.comp = (uint32_t)S.comp[s];
+            g.pT = toTriad((int)L.group, S.p[idx] + 1e-4 * S.n[idx]);
+            g.weight = (float)S.w[idx];
+            g.comp = (uint32_t)S.comp[idx];
             pack.samples.push_back(g);
         }
         L.sampleCount = (uint32_t)S.count;
         L.occluderMask = (uint32_t)(S.occluderMask & 0xFFFFFFFFu);
         L.occluderMaskHi = (uint32_t)(S.occluderMask >> 32);
+
+        // Tier 3: split mask into rigid-cluster (baked into 16/32/64-bit octahedral bitmask) vs articulating
+        // cross-group (kept live). Covers 100% of rigid-cluster lobes on every model (up to 64 samples).
+        if (!poses0.empty() && S.count >= 1 && S.count <= kMaxLobeSamples && (int)L.group < (int)groups.size())
+        {
+            const int lg = (int)L.group;
+            const int lgCluster = clusterRoot[(size_t)lg];
+            const bool lgArtic = groups[(size_t)lg].parent >= 0 &&
+                                 groups[(size_t)lg].jointMode != JointMode::None &&
+                                 groups[(size_t)lg].jointMode != JointMode::FixedAngle;
+            auto hasFixedRelPose = [&](int og, const glm::dvec3 &oPiv) -> bool {
+                if (og < 0 || og >= (int)clusterRoot.size() || clusterRoot[(size_t)og] != lgCluster)
+                    return false;
+                const bool ogArtic = groups[(size_t)og].parent >= 0 &&
+                                     groups[(size_t)og].jointMode != JointMode::None &&
+                                     groups[(size_t)og].jointMode != JointMode::FixedAngle;
+                if (!lgArtic && !ogArtic)
+                    return true;
+                // Articulating group with per-component pivots (e.g., ISS beta gimbals): parts with
+                // different pivots translate relative to each other as the joint turns -> keep live.
+                for (int k = 0; k < S.count; ++k)
+                {
+                    const int sc = S.comp[k];
+                    const glm::dvec3 sPiv =
+                        (sc >= 0 && sc < (int)occ.compPivot.size()) ? occ.compPivot[(size_t)sc] : glm::dvec3(0.0);
+                    if (glm::length(sPiv - oPiv) > 1e-6)
+                        return false;
+                }
+                return true;
+            };
+            uint64_t rigidMask = 0, crossMask = 0;
+            for (size_t oi = 0; oi < occ.occluders.size(); ++oi)
+            {
+                if (!((S.occluderMask >> oi) & 1ull))
+                    continue;
+                if (hasFixedRelPose(occ.occluders[oi].group, occ.occluders[oi].pivot))
+                    rigidMask |= uint64_t(1) << oi;
+                else
+                    crossMask |= uint64_t(1) << oi;
+            }
+            meta.crossMaskLo = (uint32_t)(crossMask & 0xFFFFFFFFu);
+            meta.crossMaskHi = (uint32_t)(crossMask >> 32);
+
+            if (rigidMask == 0ull)
+            {
+                meta.maskWordOffset = kOccMaskRigidClear;
+                meta.maskPack = ((uint32_t)S.count << 8);
+            }
+            else
+            {
+                const bool fullSphere = L.transmission > 0.0f;
+                const glm::dmat3 B_root = bodyTriad(groups[attRootOf(groups, lg)]);
+                const glm::dmat3 F_lg = poses0[(size_t)lg].R * B_root;
+                glm::vec3 tF, bF;
+                satLobeBasis(L.normalT, tF, bF);
+                const glm::dvec3 tW = F_lg * glm::dvec3(tF);
+                const glm::dvec3 bW = F_lg * glm::dvec3(bF);
+                const glm::dvec3 nW = F_lg * glm::dvec3(L.normalT);
+
+                std::vector<int> rigidList;
+                for (size_t oi = 0; oi < occ.occluders.size(); ++oi)
+                    if ((rigidMask >> oi) & 1ull)
+                        rigidList.push_back((int)oi);
+
+                const int nS = S.count;
+                const int nR = (int)rigidList.size();
+                glm::dvec3 pw[kMaxLobeSamples];
+                int sComp[kMaxLobeSamples];
+                for (int k = 0; k < nS; ++k)
+                {
+                    const int orig = order[(size_t)k];
+                    sComp[k] = S.comp[orig];
+                    glm::dvec3 piv(0.0);
+                    if (sComp[k] >= 0 && sComp[k] < (int)occ.compPivot.size())
+                        piv = satPivotOffset(groups, poses0, lg, occ.compPivot[(size_t)sComp[k]]);
+                    pw[k] = poses0[(size_t)lg].R * (S.p[orig] + 1e-4 * S.n[orig]) + poses0[(size_t)lg].t + piv;
+                }
+                std::vector<glm::dvec3> orgLocal((size_t)(nS * nR));
+                for (int ri = 0; ri < nR; ++ri)
+                {
+                    const BakeOcc &bo = bakeOcc[(size_t)rigidList[(size_t)ri]];
+                    for (int k = 0; k < nS; ++k)
+                        orgLocal[(size_t)(ri * nS + k)] = bo.toLocal * (pw[k] - bo.tQ) - bo.cLocal;
+                }
+
+                const uint64_t fullBits = (nS == 64) ? ~uint64_t(0) : ((uint64_t(1) << nS) - 1ull);
+                auto evalDirMask = [&](const glm::dvec3 &dW) -> uint64_t {
+                    uint64_t m = fullBits;
+                    for (int ri = 0; ri < nR && m != 0ull; ++ri)
+                    {
+                        const int oi = rigidList[(size_t)ri];
+                        const SatOccluder &o = occ.occluders[(size_t)oi];
+                        const glm::dvec3 dLoc = bakeOcc[(size_t)oi].toLocal * dW;
+                        for (int k = 0; k < nS; ++k)
+                        {
+                            if (!((m >> k) & 1ull) || sComp[k] == oi)
+                                continue;
+                            if (rayHitsOccluder(o, orgLocal[(size_t)(ri * nS + k)], dLoc))
+                                m &= ~(uint64_t(1) << k);
+                        }
+                    }
+                    return m;
+                };
+
+                auto bakeTable = [&](int res, std::vector<uint64_t> &outTable, bool &allClear) {
+                    outTable.resize((size_t)(res * res));
+                    allClear = true;
+                    const float inv = 1.0f / (float)(res - 1);
+                    for (int iy = 0; iy < res; ++iy)
+                    {
+                        for (int ix = 0; ix < res; ++ix)
+                        {
+                            const glm::vec2 uv(ix * inv, iy * inv);
+                            const glm::vec3 v = fullSphere ? satFullOctDecode(uv) : satHemiOctDecode(uv);
+                            const glm::dvec3 dW = glm::normalize(tW * (double)v.x + bW * (double)v.y + nW * (double)v.z);
+                            const uint64_t m = evalDirMask(dW);
+                            outTable[(size_t)(iy * res + ix)] = m;
+                            if (m != fullBits)
+                                allClear = false;
+                        }
+                    }
+                };
+
+                auto evalErrP95 = [&](const std::vector<uint64_t> &tbl, int res) -> double {
+                    std::mt19937 rng((uint32_t)(li * 2654435761u + 97u));
+                    std::normal_distribution<float> nd(0.0f, 1.0f);
+                    std::vector<double> errs;
+                    errs.reserve(128);
+                    for (int t = 0; t < 128; ++t)
+                    {
+                        glm::vec3 v = glm::normalize(glm::vec3(nd(rng), nd(rng), nd(rng)));
+                        if (!fullSphere && v.z < 0.0f)
+                            v.z = -v.z;
+                        const glm::dvec3 dW = glm::normalize(tW * (double)v.x + bW * (double)v.y + nW * (double)v.z);
+                        const uint64_t exactM = evalDirMask(dW);
+                        double exactVis = 0.0;
+                        for (int k = 0; k < nS; ++k)
+                            if ((exactM >> k) & 1ull)
+                                exactVis += S.w[order[(size_t)k]];
+
+                        const glm::vec2 uv = fullSphere ? satFullOctEncode(v) : satHemiOctEncode(v);
+                        const glm::vec2 g = glm::clamp(uv, glm::vec2(0.0f), glm::vec2(1.0f)) * (float)(res - 1);
+                        const int x0 = std::min((int)g.x, res - 2), y0 = std::min((int)g.y, res - 2);
+                        const float fx = g.x - (float)x0, fy = g.y - (float)y0;
+                        const uint64_t m00 = tbl[(size_t)(y0 * res + x0)];
+                        const uint64_t m10 = tbl[(size_t)(y0 * res + x0 + 1)];
+                        const uint64_t m01 = tbl[(size_t)((y0 + 1) * res + x0)];
+                        const uint64_t m11 = tbl[(size_t)((y0 + 1) * res + x0 + 1)];
+                        const double w00 = (1.0 - fx) * (1.0 - fy), w10 = fx * (1.0 - fy),
+                                     w01 = (1.0 - fx) * fy, w11 = fx * fy;
+                        double lutVis = 0.0;
+                        for (int k = 0; k < nS; ++k)
+                        {
+                            const uint64_t bit = uint64_t(1) << k;
+                            const double p = ((m00 & bit) ? w00 : 0.0) + ((m10 & bit) ? w10 : 0.0) +
+                                             ((m01 & bit) ? w01 : 0.0) + ((m11 & bit) ? w11 : 0.0);
+                            lutVis += S.w[order[(size_t)k]] * p;
+                        }
+                        errs.push_back(std::abs(lutVis - exactVis));
+                    }
+                    std::sort(errs.begin(), errs.end());
+                    return errs[121]; // ~p95 of 128
+                };
+
+                std::vector<uint64_t> tbl;
+                bool allClear = true;
+                int res = 32;
+                bakeTable(res, tbl, allClear);
+
+                if (allClear)
+                {
+                    meta.maskWordOffset = kOccMaskRigidClear;
+                    meta.maskPack = ((uint32_t)nS << 8) | (fullSphere ? (1u << 16) : 0u);
+                }
+                else
+                {
+                    if (evalErrP95(tbl, res) > 0.03)
+                    {
+                        res = 64;
+                        bakeTable(res, tbl, allClear);
+                        if (nS <= 16 && evalErrP95(tbl, res) > 0.035)
+                        {
+                            res = 128;
+                            bakeTable(res, tbl, allClear);
+                        }
+                    }
+
+                    const uint32_t fmt = (nS <= 16) ? 0u : (nS <= 32) ? 1u : 2u;
+                    meta.maskWordOffset = (uint32_t)pack.maskWords.size();
+                    meta.maskPack = (uint32_t)res | ((uint32_t)nS << 8) | (fullSphere ? (1u << 16) : 0u) | (fmt << 17);
+                    const size_t nTex = tbl.size();
+                    if (fmt == 0u)
+                    {
+                        pack.maskWords.reserve(pack.maskWords.size() + (nTex + 1) / 2);
+                        for (size_t i = 0; i < nTex; i += 2)
+                        {
+                            const uint32_t lo = (uint32_t)(tbl[i] & 0xFFFFu);
+                            const uint32_t hi = (i + 1 < nTex) ? (uint32_t)(tbl[i + 1] & 0xFFFFu) : 0u;
+                            pack.maskWords.push_back(lo | (hi << 16));
+                        }
+                    }
+                    else if (fmt == 1u)
+                    {
+                        pack.maskWords.reserve(pack.maskWords.size() + nTex);
+                        for (size_t i = 0; i < nTex; ++i)
+                            pack.maskWords.push_back((uint32_t)(tbl[i] & 0xFFFFFFFFu));
+                    }
+                    else
+                    {
+                        pack.maskWords.reserve(pack.maskWords.size() + 2 * nTex);
+                        for (size_t i = 0; i < nTex; ++i)
+                        {
+                            pack.maskWords.push_back((uint32_t)(tbl[i] & 0xFFFFFFFFu));
+                            pack.maskWords.push_back((uint32_t)(tbl[i] >> 32));
+                        }
+                    }
+                }
+            }
+        }
     }
     return pack;
 }

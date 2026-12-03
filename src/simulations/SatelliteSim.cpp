@@ -580,6 +580,8 @@ void SatelliteSim::init(VulkanContext &ctx)
     createComputePipeline(ctx);
     createOrbitDescriptors(ctx);
     createOrbitPipeline(ctx);
+    createOcclusionDescriptors(ctx);
+    createOcclusionPipelines(ctx);
     createReflectorCensus(ctx); // the Reflectors tab's census: the orbit set + its own (SatelliteSimReflectorSites.cpp)
     createCloudMarchDescriptors(ctx); // needs cloudParamsBuf from createGlowResources above
     createCloudMarchPipeline(ctx);
@@ -3643,7 +3645,68 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
     {
         satHdr.brightnessScale = brightnessScale;
         satHdr.mirrorBoost = mirrorBoost;
-        satHdr.occlusionFluxFloor = (float)occlusionFluxFloor(brightnessScale);
+        // Conservative sky-suppression & visibility pre-cull for Tier 1 part occlusion (exact mirror of
+        // sat_flare.comp's day/twilight/moon terms + point_style.glsl's limitMag + skyGate lower bound).
+        // Because occlusion only dims, any satellite already guaranteed invisible unoccluded skips it.
+        const float sunElevOcc = glm::dot(sunDirECI, glm::normalize(obsECI));
+        const float tDayOcc = glm::clamp((sunElevOcc + 0.05f) / 0.39f, 0.0f, 1.0f);
+        const float dayBrightOcc = tDayOcc * tDayOcc;
+        const float obsHeightOcc = std::max(0.0f, glm::length(obsECI) - (float)kEarthRadius);
+        const float atmFracOcc = 1.0f - glm::clamp((obsHeightOcc - 40000.0f) / 60000.0f, 0.0f, 1.0f);
+        const float moonElevOcc = glm::dot(moonDirECI, glm::normalize(obsECI));
+        const float tMoonOcc = glm::clamp(moonElevOcc / 0.5f, 0.0f, 1.0f);
+        const float moonBrightOcc = tMoonOcc * tMoonOcc * std::max(moonDirENU.w, 0.0f);
+        const float dayTermOcc = 1.0f / (1.0f + dayBrightOcc * daySuppression * atmFracOcc);
+        const float dayTerm0Occ = 1.0f / (1.0f + 0.0164366f * daySuppression * atmFracOcc);
+        const float nightFOcc = glm::mix(1.0f, glm::clamp(-sunElevOcc * 5.0f, 0.0f, 1.0f), atmFracOcc);
+        const float occSkyFac =
+            std::min(dayTermOcc, std::max(nightFOcc, dayTerm0Occ)) / (1.0f + moonBrightOcc * moonSuppression * atmFracOcc);
+        const double limitFlux = 0.008 * std::pow(10.0, -0.4 * ((double)pointEffLimitMag() - 6.0));
+        const double minVisFlux = std::max((double)visThresh, limitFlux);
+        const double gainLin = std::pow(10.0, 0.4 * (double)satDisplayGainMag());
+        const double glintFlux = 0.5 / std::max(gainLin, 1e-6); // keep anything that could hit OCEAN_GLINT_THRESH
+        double occFloor = 0.8 * std::min(minVisFlux, glintFlux); // 0.8x (~0.24 mag) safety margin
+        // Fold in a provably conservative lower bound of the naked-eye skyGate across the whole sky.
+        if (skyGateValid_)
+        {
+            const float gateW = 1.0f - glm::smoothstep(0.0f, 0.0872f, sunElevOcc);
+            if (gateW > 0.01f)
+            {
+                float minRl = 1e30f;
+                for (int u = 0; u <= kSkyGateGu; ++u)
+                    for (int a = 0; a <= kSkyGateGa; ++a)
+                    {
+                        const int idx = u * (kSkyGateGa + 1) + a;
+                        minRl = std::min(minRl, skyGateGrid_[idx]);
+                    }
+                if (minRl > 1.05f && minRl < 1e20f)
+                {
+                    // Solve F * mix(1, skyGate(F / occSkyFac, minRl), gateW) == occFloor via bisection.
+                    double lo = occFloor, hi = std::max(occFloor * (double)minRl * 2.0, 1e-3);
+                    const double limPristFlux = 0.008 * std::pow(10.0, -0.4 * ((double)skyGateLimMag_ - 6.0));
+                    const double skyFacD = std::max((double)occSkyFac, 1e-6);
+                    auto evalAt = [&](double F) {
+                        const double physF = F / skyFacD;
+                        const double xp = std::min(limPristFlux / std::max(physF, 1e-30), 1e6);
+                        const double x = (double)minRl * xp;
+                        const double g = std::min(1.0, (1.0 + xp * xp * xp) / (1.0 + x * x * x));
+                        return F * ((1.0 - (double)gateW) + (double)gateW * g);
+                    };
+                    while (evalAt(hi) < occFloor && hi < 1e6)
+                        hi *= 4.0;
+                    for (int it = 0; it < 20; ++it)
+                    {
+                        const double mid = 0.5 * (lo + hi);
+                        if (evalAt(mid) < occFloor)
+                            lo = mid;
+                        else
+                            hi = mid;
+                    }
+                    occFloor = 0.85 * lo;
+                }
+            }
+        }
+        satHdr.occlusionFluxFloor = (float)occFloor;
         satHdr.occlusionOn = satOcclusionActive() ? 1u : 0u;
         satHdr.deltaTLo = orbitDeltaTLo;
         satHdr.meshPixelAngle = (debugDisableMask & kNoMeshBits) != 0u || !meshRendererInit
@@ -3656,6 +3719,9 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         satHdr.poolCount = kPoolGpu;
         satHdr.poolWord0 = kPoolWord0;
         satHdr.buildDays = launchDeployEra ? (float)(((double)simDayJ2000 * 86400.0 + simSecInDay) / 86400.0) : 1e9f;
+        satHdr.occSkyFactor = occSkyFac;
+        satHdr.occExtinctCoeff = extinctionCoeff;
+        satHdr.occSelectedSatIdx = (selectedSatIndex >= 0) ? (uint32_t)selectedSatIndex : 0xFFFFFFFFu;
         satHdr.scenNowSec = (int32_t)std::clamp(std::floor((double)simDayJ2000 * 86400.0 + simSecInDay - kesslerEpoch()),
                                                 -2147483000.0, 2147483000.0);
         for (uint32_t ci = 0; ci < (uint32_t)constellations.size() && ci < kMaxConstellationBits; ++ci)
@@ -3692,6 +3758,10 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         slowH = hashBytes(slowH, &satHdr.brightnessScale, sizeof(satHdr.brightnessScale));
         slowH = hashBytes(slowH, &satHdr.mirrorBoost, sizeof(satHdr.mirrorBoost));
         slowH = hashBytes(slowH, &satHdr.occlusionOn, sizeof(satHdr.occlusionOn));
+        slowH = hashBytes(slowH, &satHdr.occlusionFluxFloor, sizeof(satHdr.occlusionFluxFloor));
+        slowH = hashBytes(slowH, &satHdr.occSkyFactor, sizeof(satHdr.occSkyFactor));
+        slowH = hashBytes(slowH, &satHdr.occExtinctCoeff, sizeof(satHdr.occExtinctCoeff));
+        slowH = hashBytes(slowH, &satHdr.occSelectedSatIdx, sizeof(satHdr.occSelectedSatIdx));
         slowH = hashBytes(slowH, &satHdr.pixelAngle, sizeof(satHdr.pixelAngle));
         slowH = hashBytes(slowH, &satHdr.formationMerge, sizeof(satHdr.formationMerge));
         slowH = hashBytes(slowH, satHdr.constEnabled, sizeof(satHdr.constEnabled));
@@ -3871,18 +3941,28 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             vkCmdUpdateBuffer(cmd, satListBuf, offsetof(GpuSatListHeader, nearExactCount), sizeof(tbl), &tbl);
         }
 
-        VkBufferMemoryBarrier bmb{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
-        bmb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-        bmb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
-        bmb.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        bmb.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        bmb.buffer = satListBuf;
-        bmb.offset = 0;
-        bmb.size = VK_WHOLE_SIZE;
+        VkBufferMemoryBarrier bmb[2] = {};
+        uint32_t bmbCount = 1u;
+        bmb[0].sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+        bmb[0].srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        bmb[0].dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+        bmb[0].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        bmb[0].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        bmb[0].buffer = satListBuf;
+        bmb[0].offset = 0;
+        bmb[0].size = VK_WHOLE_SIZE;
+        if (satOcclusionActive())
+        {
+            const uint32_t occReset[12] = {0u, 0u, 1u, 1u, 0u, 0u, 1u, 1u, 0u, 0u, 0u, 0u};
+            vkCmdUpdateBuffer(cmd, satOccListBuf, 0, sizeof(occReset), occReset);
+            bmb[1] = bmb[0];
+            bmb[1].buffer = satOccListBuf;
+            bmbCount = 2u;
+        }
         vkCmdPipelineBarrier(cmd,
                              VK_PIPELINE_STAGE_TRANSFER_BIT,
                              VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                             0, 0, nullptr, 1, &bmb, 0, nullptr);
+                             0, 0, nullptr, bmbCount, bmb, 0, nullptr);
     }
 
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, orbitPipeline);
@@ -3894,13 +3974,10 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
     fprof::mark("rc.seg6_orbit");
     recordReflectorCensus(cmd, ctx, orbitPc); // only while asked (the Missions window's Reflectors tab, the harness)
 
-    // Barrier: sat_orbit.comp appended the compact visible list (records + slot→satellite index +
-    // header/indirect args) → sat_flare.comp finishes the records in place (READ|WRITE), and the
-    // indirect dispatch/draws read the args (INDIRECT_COMMAND_READ at DRAW_INDIRECT, which covers
-    // vkCmdDispatchIndirect too). Making the args visible to DRAW_INDIRECT here also covers the
-    // three satellite draws later this frame — sat_flare.comp never touches the args.
+    // Barrier: sat_orbit.comp appended the compact visible list (and Tier 1 occlusion queues when active).
     {
-        VkBufferMemoryBarrier bmb[3] = {};
+        VkBufferMemoryBarrier bmb[5] = {};
+        uint32_t bmbCount = 3u;
         for (VkBufferMemoryBarrier &b : bmb)
         {
             b.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
@@ -3915,10 +3992,48 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         bmb[1].buffer = satVisibleIdxBuf;
         bmb[2].buffer = satListBuf;
         bmb[2].dstAccessMask |= VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
+        if (satOcclusionActive())
+        {
+            bmb[3].buffer = satOccListBuf;
+            bmb[3].dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
+            bmb[4].buffer = satOccJobBuf;
+            bmb[4].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+            bmbCount = 5u;
+        }
         vkCmdPipelineBarrier(cmd,
                              VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                              VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
-                             0, 0, nullptr, 3, bmb, 0, nullptr);
+                             0, 0, nullptr, bmbCount, bmb, 0, nullptr);
+    }
+
+    // ── Tier 1–3 dedicated part-occlusion passes (in-place update of satVisibleBuf before sat_flare.comp) ──
+    if (satOcclusionActive())
+    {
+        SatOccPC occPc{};
+        occPc.sunDirECI = glm::vec4(sunDirECI, 0.0f);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
+                                occPipeLayout, 0, 1, &occDescSet, 0, nullptr);
+        vkCmdPushConstants(cmd, occPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT,
+                           0, sizeof(occPc), &occPc);
+        // Heavy models (1 workgroup = 64 threads per satellite) and light models (1 thread per satellite)
+        // touch disjoint visSlots and can run concurrently on the GPU.
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, occHeavyPipeline);
+        vkCmdDispatchIndirect(cmd, satOccListBuf, offsetof(GpuSatOccListHeader, heavyDispatchX));
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, occLightPipeline);
+        vkCmdDispatchIndirect(cmd, satOccListBuf, offsetof(GpuSatOccListHeader, lightDispatchX));
+
+        VkBufferMemoryBarrier ob{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
+        ob.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+        ob.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+        ob.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        ob.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        ob.buffer = satVisibleBuf;
+        ob.offset = 0;
+        ob.size = VK_WHOLE_SIZE;
+        vkCmdPipelineBarrier(cmd,
+                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                             0, 0, nullptr, 1, &ob, 0, nullptr);
     }
     // Barrier: sat_orbit.comp writes reflectBeamsBuf → beam_self_march.comp (below) reads
     // satENU/targetENU and overwrites blockAltM/blockOpacity for the same [0, beamCount) range.
@@ -4895,7 +5010,8 @@ double SatelliteSim::formationMagnitude(int satIdx, const SatPhotInputs &in, dou
     for (int k = first; k < end; ++k)
     {
         const SatelliteType &type = satTypes[satOrbits[k].typeIdx];
-        const SatPhotResult r = evalSatPhotometry(type.groups, type.lobes, orbitElemsOf(satOrbits[k]), tJ2000, in);
+        const SatPhotResult r = evalSatPhotometry(type.groups, type.lobes, orbitElemsOf(satOrbits[k]), tJ2000, in, nullptr,
+                                                  satOcclusionActive() ? &type.occlusion : nullptr);
         ++count;
         if (std::isfinite(r.magnitude))
             flux += std::pow(10.0, -0.4 * r.magnitude);
@@ -8431,10 +8547,9 @@ void SatelliteSim::updateSelectedPhotometry()
     legacy.crossSection = std::sqrt((double)type.crossSectionM2 / 10.0);
 
     SatPhotResult r = evalSatPhotometry(type.groups, type.lobes, e, pin.tAbs, in, &legacy);
-    // Occlusion between parts, gated exactly as sat_orbit.comp gates it: on, the type has
-    // occluders, and the UNOCCLUDED flux clears the floor.
-    if (pin.occlusionOn && r.supported && !r.legacy && !type.occlusion.occluders.empty() &&
-        r.flareUnits * pin.brightnessScale >= occlusionFluxFloor(pin.brightnessScale))
+    // Occlusion between parts: selected satellite is always queued on the GPU when occlusion is on
+    // (occSelectedSatIdx bypasses the sky/extinction floor for exact GPU parity at any magnitude).
+    if (pin.occlusionOn && r.supported && !r.legacy && !type.occlusion.occluders.empty())
         r = evalSatPhotometry(type.groups, type.lobes, e, pin.tAbs, in, &legacy, &type.occlusion);
 
     // ── Readout line: the ground observer's view (the Info window's rule; see above) ─────────────────────────
@@ -9058,12 +9173,17 @@ void SatelliteSim::cleanup(VkDevice device)
         std::filesystem::remove(std::filesystem::path(userDataDir_) / "session.lock", ec);
     }
 
-    // ── Orbit pipeline ─────────────────────────────────────────────────────────
+    // ── Orbit & part-occlusion pipelines ───────────────────────────────────────
     destroyReflectorCensus(device); // (its pipeline layout holds orbitDescLayout)
     vkDestroyPipeline(device, orbitPipeline, nullptr);
     vkDestroyPipelineLayout(device, orbitPipeLayout, nullptr);
     vkDestroyDescriptorPool(device, orbitDescPool, nullptr);
     vkDestroyDescriptorSetLayout(device, orbitDescLayout, nullptr);
+    vkDestroyPipeline(device, occHeavyPipeline, nullptr);
+    vkDestroyPipeline(device, occLightPipeline, nullptr);
+    vkDestroyPipelineLayout(device, occPipeLayout, nullptr);
+    vkDestroyDescriptorPool(device, occDescPool, nullptr);
+    vkDestroyDescriptorSetLayout(device, occDescLayout, nullptr);
     // ── Cloud march pipeline (C15-perf) ────────────────────────────────────────
     destroyCloudCombineTargets(device);
     destroyCloudCombine(device);
@@ -9572,6 +9692,12 @@ void SatelliteSim::cleanup(VkDevice device)
     vmaFreeMem(device, satOccluderMem, nullptr);
     vkDestroyBuffer(device, satLobeSampleBuf, nullptr);
     vmaFreeMem(device, satLobeSampleMem, nullptr);
+    vkDestroyBuffer(device, satOccListBuf, nullptr);
+    vmaFreeMem(device, satOccListMem, nullptr);
+    vkDestroyBuffer(device, satOccJobBuf, nullptr);
+    vmaFreeMem(device, satOccJobMem, nullptr);
+    vkDestroyBuffer(device, satOccMaskBuf, nullptr);
+    vmaFreeMem(device, satOccMaskMem, nullptr);
     vkDestroyBuffer(device, lightDomeBuf, nullptr);
     vmaFreeMem(device, lightDomeMem, nullptr);
     vkDestroyBuffer(device, satOrbitBuf, nullptr);
@@ -10903,6 +11029,20 @@ void SatelliteSim::createSatBuffers(VulkanContext &ctx)
     const VkDeviceSize sampleBytes = sizeof(GpuSatLobeSample) * std::max<size_t>(totalSamples, 1);
     satLobeSampleMapped = createMirrored(ctx, sampleBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, satLobeSampleBuf,
                                          satLobeSampleMem, false, "satLobeSample");
+
+    // Tier 1–3 dedicated part-occlusion queues & baked octahedral bitmask table.
+    ctx.createBuffer(sizeof(GpuSatOccListHeader),
+                     VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
+                         VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                     VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, satOccListBuf, satOccListMem);
+    ctx.createBuffer(sizeof(GpuSatOccJob) * kMaxOccJobs, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                     VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, satOccJobBuf, satOccJobMem);
+    size_t totalMaskWords = 0;
+    for (const SatelliteType &t : satTypes)
+        totalMaskWords += t.occlusionGpu.maskWords.size();
+    const VkDeviceSize maskBufBytes = sizeof(uint32_t) * std::max<size_t>(4u + totalLobes * 4u + totalMaskWords, 4u);
+    satOccMaskMapped = createMirrored(ctx, maskBufBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, satOccMaskBuf,
+                                      satOccMaskMem, false, "satOccMask");
 }
 
 // ─── createDescriptors ────────────────────────────────────────────────────────
@@ -11143,8 +11283,8 @@ void SatelliteSim::createOrbitDescriptors(VulkanContext &ctx)
     VkDescriptorBufferInfo visIdxInfo{satVisibleIdxBuf, 0, VK_WHOLE_SIZE};
     VkDescriptorBufferInfo listInfo{satListBuf, 0, VK_WHOLE_SIZE};
     VkDescriptorBufferInfo lobeInfo{satLobeBuf, 0, VK_WHOLE_SIZE};
-    VkDescriptorBufferInfo occluderInfo{satOccluderBuf, 0, VK_WHOLE_SIZE};
-    VkDescriptorBufferInfo sampleInfo{satLobeSampleBuf, 0, VK_WHOLE_SIZE};
+    VkDescriptorBufferInfo occListInfo{satOccListBuf, 0, VK_WHOLE_SIZE};
+    VkDescriptorBufferInfo occJobInfo{satOccJobBuf, 0, VK_WHOLE_SIZE};
 
     VkWriteDescriptorSet writes[11] = {};
     writes[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, orbitDescSet, 0, 0, 1,
@@ -11166,9 +11306,9 @@ void SatelliteSim::createOrbitDescriptors(VulkanContext &ctx)
     writes[8] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, orbitDescSet, 8, 0, 1,
                  VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &lobeInfo, nullptr};
     writes[9] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, orbitDescSet, 9, 0, 1,
-                 VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &occluderInfo, nullptr};
+                 VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &occListInfo, nullptr};
     writes[10] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, orbitDescSet, 10, 0, 1,
-                  VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &sampleInfo, nullptr};
+                  VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &occJobInfo, nullptr};
     frameSafeUpdateDescriptorSets(ctx.device, 11, writes, 0, nullptr);
     writeSatRosterDescriptors(ctx); // binding 11 (kesslerBuf), with the other per-satellite ones
 }
@@ -11201,6 +11341,75 @@ void SatelliteSim::createOrbitPipeline(VulkanContext &ctx)
     vkDestroyShaderModule(ctx.device, mod, nullptr);
 }
 
+// ─── createOcclusionDescriptors / createOcclusionPipelines ───────────────────
+// Descriptor set for sat_occlusion_heavy.comp & sat_occlusion_light.comp (8 SSBOs):
+//   0 satTypeBuf, 1 satLobeBuf, 2 satOccluderBuf, 3 satLobeSampleBuf,
+//   4 satOccListBuf, 5 satOccJobBuf, 6 satVisibleBuf, 7 satOccMaskBuf.
+void SatelliteSim::createOcclusionDescriptors(VulkanContext &ctx)
+{
+    VkDescriptorSetLayoutBinding bindings[8] = {};
+    for (uint32_t b = 0; b < 8; ++b)
+        bindings[b] = {b, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
+
+    VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    li.bindingCount = 8;
+    li.pBindings = bindings;
+    vkCreateDescriptorSetLayout(ctx.device, &li, nullptr, &occDescLayout);
+
+    VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 8};
+    VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    pi.poolSizeCount = 1;
+    pi.pPoolSizes = &ps;
+    pi.maxSets = 1;
+    vkCreateDescriptorPool(ctx.device, &pi, nullptr, &occDescPool);
+
+    VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    ai.descriptorPool = occDescPool;
+    ai.descriptorSetCount = 1;
+    ai.pSetLayouts = &occDescLayout;
+    vkAllocateDescriptorSets(ctx.device, &ai, &occDescSet);
+
+    VkDescriptorBufferInfo infos[8] = {
+        {satTypeBuf, 0, VK_WHOLE_SIZE},
+        {satLobeBuf, 0, VK_WHOLE_SIZE},
+        {satOccluderBuf, 0, VK_WHOLE_SIZE},
+        {satLobeSampleBuf, 0, VK_WHOLE_SIZE},
+        {satOccListBuf, 0, VK_WHOLE_SIZE},
+        {satOccJobBuf, 0, VK_WHOLE_SIZE},
+        {satVisibleBuf, 0, VK_WHOLE_SIZE},
+        {satOccMaskBuf, 0, VK_WHOLE_SIZE},
+    };
+    VkWriteDescriptorSet writes[8] = {};
+    for (uint32_t b = 0; b < 8; ++b)
+        writes[b] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, occDescSet, b, 0, 1,
+                     VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &infos[b], nullptr};
+    frameSafeUpdateDescriptorSets(ctx.device, 8, writes, 0, nullptr);
+}
+
+void SatelliteSim::createOcclusionPipelines(VulkanContext &ctx)
+{
+    VkPushConstantRange pcr{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(SatOccPC)};
+    VkPipelineLayoutCreateInfo li{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    li.setLayoutCount = 1;
+    li.pSetLayouts = &occDescLayout;
+    li.pushConstantRangeCount = 1;
+    li.pPushConstantRanges = &pcr;
+    vkCreatePipelineLayout(ctx.device, &li, nullptr, &occPipeLayout);
+
+    auto makePipe = [&](const char *spvPath, VkPipeline &outPipe) {
+        VkShaderModule mod = ctx.loadShader(spvPath);
+        VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+        ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, mod,
+                    "main", nullptr};
+        ci.layout = occPipeLayout;
+        if (vkCreateComputePipelines(ctx.device, ctx.pipelineCache, 1, &ci, nullptr, &outPipe) != VK_SUCCESS)
+            throw std::runtime_error(std::string("SatelliteSim: failed to create pipeline ") + spvPath);
+        vkDestroyShaderModule(ctx.device, mod, nullptr);
+    };
+    makePipe("shaders/sat_occlusion_heavy.comp.spv", occHeavyPipeline);
+    makePipe("shaders/sat_occlusion_light.comp.spv", occLightPipeline);
+}
+
 // ─── uploadSatOrbits ─────────────────────────────────────────────────────────
 // Bakes GpuSatOrbit data from satOrbits and uploads to satOrbitBuf; also (re)writes the per-type
 // GpuSatType table in satTypeBuf, which the orbit records index via typeIdx.
@@ -11215,6 +11424,17 @@ void SatelliteSim::uploadSatOrbits(VulkanContext &ctx)
     // GpuSatTypeHeader (which recordCompute() rewrites every frame). Rewritten on every rebake
     // along with the orbits, the same cadence these fields had while they lived in GpuSatOrbit.
     {
+        uint32_t totalLobesAll = 0;
+        for (const SatelliteType &t : satTypes)
+            totalLobesAll += (uint32_t)t.lobes.size();
+        uint32_t *maskWordsDst = static_cast<uint32_t *>(satOccMaskMapped);
+        maskWordsDst[0] = totalLobesAll;
+        maskWordsDst[1] = 0u;
+        maskWordsDst[2] = 0u;
+        maskWordsDst[3] = 0u;
+        GpuSatLobeOccMeta *metaDst = reinterpret_cast<GpuSatLobeOccMeta *>(maskWordsDst + 4u);
+        uint32_t nextMaskWord = 4u + totalLobesAll * 4u;
+
         uint32_t firstLobe = 0;     // running offset into satLobeBuf
         uint32_t firstOccluder = 0; // ... satOccluderBuf
         uint32_t firstSample = 0;   // ... satLobeSampleBuf
@@ -11246,19 +11466,51 @@ void SatelliteSim::uploadSatOrbits(VulkanContext &ctx)
             dst.firstLobe = firstLobe;
             dst.lobeCount = (uint32_t)type.lobes.size();
             GpuSatLobe *lobeDst = static_cast<GpuSatLobe *>(satLobeMapped) + firstLobe;
+            const GpuSatOcclusionPack &occ = type.occlusionGpu;
+            uint32_t liveWork = 0u;
+            auto popcnt32 = [](uint32_t v) -> uint32_t {
+                uint32_t c = 0u;
+                while (v) { v &= v - 1u; ++c; }
+                return c;
+            };
             for (size_t li = 0; li < type.lobes.size(); ++li)
             {
                 GpuSatLobe L = type.lobes[li];
                 L.sampleFirst += firstSample; // type-relative -> buffer offset
                 lobeDst[li] = L;
+                GpuSatLobeOccMeta m{};
+                if (li < occ.lobeMeta.size())
+                {
+                    m = occ.lobeMeta[li];
+                    if (m.maskWordOffset != kOccMaskUnbaked && m.maskWordOffset != kOccMaskRigidClear)
+                        m.maskWordOffset += nextMaskWord;
+                    const uint32_t liveBits = (m.maskWordOffset == kOccMaskUnbaked)
+                                                  ? (popcnt32(L.occluderMask) + popcnt32(L.occluderMaskHi))
+                                                  : (popcnt32(m.crossMaskLo) + popcnt32(m.crossMaskHi));
+                    liveWork += L.sampleCount * liveBits;
+                }
+                else
+                {
+                    liveWork += L.sampleCount * (popcnt32(L.occluderMask) + popcnt32(L.occluderMaskHi));
+                }
+                metaDst[firstLobe + li] = m;
+            }
+            if (!occ.maskWords.empty())
+            {
+                memcpy(maskWordsDst + nextMaskWord, occ.maskWords.data(), occ.maskWords.size() * sizeof(uint32_t));
+                nextMaskWord += (uint32_t)occ.maskWords.size();
             }
             firstLobe += (uint32_t)type.lobes.size();
             // Phase 3b occluders + lobe samples, packed the same way.
-            const GpuSatOcclusionPack &occ = type.occlusionGpu;
             for (int gi = 0; gi < kMaxAttitudeGroups; ++gi)
                 dst.originT[gi] = occ.originT[gi];
             dst.firstOccluder = firstOccluder;
-            dst.occluderCount = (uint32_t)occ.occluders.size();
+            // Flag complex rare models with substantial live cross-group ray work (ISS, Tiangong, stations)
+            // for workgroup-parallel occlusion (1 workgroup = 64 threads/sat in sat_occlusion_heavy.comp).
+            // Mass-constellation models (Starlink, Starmind, etc.) saturate SMs better at 1 thread/sat in light
+            // and never hit the 4096 heavy-queue cap (and any heavy overflow also falls back to light).
+            const bool isHeavyOcc = liveWork > 2048u || (type.lobes.size() > 64u && liveWork > 0u);
+            dst.occluderCount = (uint32_t)occ.occluders.size() | (isHeavyOcc ? kSatOccHeavyBit : 0u);
             dst.meshRadius = type.meshRadiusM; // Phase 4d (0 for legacy types)
             dst.meshFill = type.meshFill;
             if (!occ.occluders.empty())
@@ -11275,6 +11527,7 @@ void SatelliteSim::uploadSatOrbits(VulkanContext &ctx)
         ctx.mirrorDirty(satLobeMapped, 0, sizeof(GpuSatLobe) * firstLobe);
         ctx.mirrorDirty(satOccluderMapped, 0, sizeof(GpuSatOccluder) * firstOccluder);
         ctx.mirrorDirty(satLobeSampleMapped, 0, sizeof(GpuSatLobeSample) * firstSample);
+        ctx.mirrorDirty(satOccMaskMapped, 0, sizeof(uint32_t) * nextMaskWord);
     }
 
     // A rebake re-writes what every dispatch index means, but TargetedReflector selection and
@@ -11548,6 +11801,7 @@ void SatelliteSim::writeSatRosterDescriptors(VulkanContext &ctx, bool noDrain)
     add(orbitDescSet, 1, &vis);
     add(orbitDescSet, 6, &idx);
     add(orbitDescSet, 11, &kes);
+    add(occDescSet, 6, &vis);
     add(satRebakeDescSet, 0, &orb);
     add(satRebakeDescSet, 1, &base);
     add(satRebakeDescSet, 2, &kes);
@@ -11570,6 +11824,7 @@ bool SatelliteSim::swapSatRosterDescriptors(VulkanContext &ctx)
     // The sets writeSatRosterDescriptors writes, with every binding of their layouts (descSet: 1..12).
     const Pair pairs[] = {{&descSet, descLayout, 1, 12},
                           {&orbitDescSet, orbitDescLayout, 0, 12},
+                          {&occDescSet, occDescLayout, 0, 8},
                           {&satRebakeDescSet, satRebakeDescLayout, 0, 4},
                           {&citySpriteDescSet, citySpriteDescLayout, 0, 9},
                           {&kFireDescSet, kFireDescLayout, 0, 5}};
@@ -11582,19 +11837,19 @@ bool SatelliteSim::swapSatRosterDescriptors(VulkanContext &ctx)
         }
         else
             ++i;
-    VkDescriptorPoolSize ps[3] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 48},
+    VkDescriptorPoolSize ps[3] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 56},
                                   {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 8},
                                   {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 8}};
     VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     pi.poolSizeCount = 3;
     pi.pPoolSizes = ps;
-    pi.maxSets = 5;
+    pi.maxSets = 6;
     VkDescriptorPool pool = VK_NULL_HANDLE;
     if (vkCreateDescriptorPool(ctx.device, &pi, nullptr, &pool) != VK_SUCCESS)
         return false;
-    VkDescriptorSet fresh[5] = {};
+    VkDescriptorSet fresh[6] = {};
     std::vector<VkCopyDescriptorSet> copies;
-    for (int k = 0; k < 5; ++k)
+    for (int k = 0; k < 6; ++k)
     {
         if (*pairs[k].set == VK_NULL_HANDLE)
             continue;
@@ -11612,7 +11867,7 @@ bool SatelliteSim::swapSatRosterDescriptors(VulkanContext &ctx)
     }
     // Copying FROM a set a pending command buffer uses is allowed (only the destination must not be in use).
     vkUpdateDescriptorSets(ctx.device, 0, nullptr, (uint32_t)copies.size(), copies.data());
-    for (int k = 0; k < 5; ++k)
+    for (int k = 0; k < 6; ++k)
         if (fresh[k] != VK_NULL_HANDLE)
             *pairs[k].set = fresh[k];
     if (rosterSetPool != VK_NULL_HANDLE)
@@ -18084,9 +18339,11 @@ void SatelliteSim::bakeModelType(SatelliteType &t, const SatModel &model, int bu
     t.lobes = bakeSatLobes(model, tris, budget, stats, &lobeTris);
     t.lobeBudget = budget;
     validateSatLobes(model, tris, t.lobes, stats);
-    // Phase 3b occlusion between parts; also writes each lobe's sample range into t.lobes.
+    // Phase 3b occlusion between parts; skip Tier 3 GPU oct-mask baking on CPU-only rocket/pad/ship models.
     t.occlusion = buildSatOcclusion(model, tris, t.lobes, lobeTris);
-    t.occlusionGpu = packSatOcclusionGpu(t.groups, t.occlusion, t.lobes);
+    const bool cpuOnlyModel = t.modelId.rfind("rocket_", 0) == 0 || t.modelId.rfind("pad_", 0) == 0 ||
+                              t.modelId.rfind("ship_", 0) == 0;
+    t.occlusionGpu = packSatOcclusionGpu(t.groups, t.occlusion, t.lobes, !cpuOnlyModel);
     t.model = std::make_shared<const SatModel>(model); // Phase 4: the mesh renderer draws it
     // A ground-site mirror's beam (sat_orbit.comp: irradiance = S · area · mirrorFrac · cos) still
     // reads the legacy crossSection / mirrorFrac, which a model type left at 10 m² and 0 — so from the
@@ -18880,10 +19137,12 @@ void SatelliteSim::loadDefinitions()
             std::vector<SatLobeSamples> occLobes;
             std::vector<GpuSatOccluder> gpuOccluders;
             std::vector<GpuSatLobeSample> gpuSamples;
+            std::vector<GpuSatLobeOccMeta> gpuLobeMeta;
+            std::vector<uint32_t> gpuMaskWords;
             glm::vec4 gpuOriginT[kMaxAttitudeGroups] = {};
         };
         static constexpr uint32_t kBakeCacheMagic = 0x43424D53u; // "SMBC"
-        static constexpr uint32_t kBakeCacheVer = 1u;
+        static constexpr uint32_t kBakeCacheVer = 3u;
         const bool useCache = !(std::getenv("SATLIGHTSIM_NO_MODEL_CACHE") && std::getenv("SATLIGHTSIM_NO_MODEL_CACHE")[0] == '1');
         // Mirror pipeline_cache.bin placement: prefer exeDir_ when writable (shared across runs of this build),
         // else fall back to userDataDir_ (read-only install).
@@ -18943,7 +19202,7 @@ void SatelliteSim::loadDefinitions()
                     if (!rd(&idLen, 4) || idLen == 0 || idLen > 256u) { bakeCache.clear(); break; }
                     std::string id(idLen, '\0');
                     CachedModelBake e;
-                    uint32_t nL = 0, nOO = 0, nOP = 0, nOL = 0, nGO = 0, nGS = 0;
+                    uint32_t nL = 0, nOO = 0, nOP = 0, nOL = 0, nGO = 0, nGS = 0, nGM = 0, nMW = 0;
                     if (!rd(id.data(), idLen) ||
                         !rd(&e.fileHash, 8) || !rd(&e.budget, 4) ||
                         !rd(&e.crossSectionM2, 4) || !rd(&e.mirrorFrac, 4) ||
@@ -18953,7 +19212,9 @@ void SatelliteSim::loadDefinitions()
                         !rd(&e.droppedOccluders, 4) ||
                         !rd(e.gpuOriginT, sizeof(e.gpuOriginT)) ||
                         !rd(&nL, 4) || !rd(&nOO, 4) || !rd(&nOP, 4) || !rd(&nOL, 4) || !rd(&nGO, 4) || !rd(&nGS, 4) ||
-                        nL > 4096u || nOO > 256u || nOP > 16384u || nOL > 4096u || nGO > 256u || nGS > 65536u)
+                        !rd(&nGM, 4) || !rd(&nMW, 4) ||
+                        nL > 4096u || nOO > 256u || nOP > 16384u || nOL > 4096u || nGO > 256u || nGS > 65536u ||
+                        nGM > 4096u || nMW > 8000000u)
                     {
                         bakeCache.clear();
                         break;
@@ -18964,12 +19225,16 @@ void SatelliteSim::loadDefinitions()
                     e.occLobes.resize(nOL);
                     e.gpuOccluders.resize(nGO);
                     e.gpuSamples.resize(nGS);
+                    e.gpuLobeMeta.resize(nGM);
+                    e.gpuMaskWords.resize(nMW);
                     if ((nL && !rd(e.lobes.data(), nL * sizeof(GpuSatLobe))) ||
                         (nOO && !rd(e.occOccluders.data(), nOO * sizeof(SatOccluder))) ||
                         (nOP && !rd(e.occCompPivot.data(), nOP * sizeof(glm::dvec3))) ||
                         (nOL && !rd(e.occLobes.data(), nOL * sizeof(SatLobeSamples))) ||
                         (nGO && !rd(e.gpuOccluders.data(), nGO * sizeof(GpuSatOccluder))) ||
-                        (nGS && !rd(e.gpuSamples.data(), nGS * sizeof(GpuSatLobeSample))))
+                        (nGS && !rd(e.gpuSamples.data(), nGS * sizeof(GpuSatLobeSample))) ||
+                        (nGM && !rd(e.gpuLobeMeta.data(), nGM * sizeof(GpuSatLobeOccMeta))) ||
+                        (nMW && !rd(e.gpuMaskWords.data(), nMW * sizeof(uint32_t))))
                     {
                         bakeCache.clear();
                         break;
@@ -19006,6 +19271,8 @@ void SatelliteSim::loadDefinitions()
                     t.occlusion.droppedOccluders = c.droppedOccluders;
                     t.occlusionGpu.occluders = c.gpuOccluders;
                     t.occlusionGpu.samples = c.gpuSamples;
+                    t.occlusionGpu.lobeMeta = c.gpuLobeMeta;
+                    t.occlusionGpu.maskWords = c.gpuMaskWords;
                     std::memcpy(t.occlusionGpu.originT, c.gpuOriginT, sizeof(c.gpuOriginT));
                     t.model = std::make_shared<const SatModel>(*j.model);
                     t.crossSectionM2 = c.crossSectionM2;
@@ -19106,6 +19373,8 @@ void SatelliteSim::loadDefinitions()
                     const uint32_t nOL = (uint32_t)t.occlusion.lobes.size();
                     const uint32_t nGO = (uint32_t)t.occlusionGpu.occluders.size();
                     const uint32_t nGS = (uint32_t)t.occlusionGpu.samples.size();
+                    const uint32_t nGM = (uint32_t)t.occlusionGpu.lobeMeta.size();
+                    const uint32_t nMW = (uint32_t)t.occlusionGpu.maskWords.size();
                     wr(&idLen, 4);
                     wr(t.modelId.data(), idLen);
                     wr(&jobHashes[i], 8);
@@ -19116,13 +19385,15 @@ void SatelliteSim::loadDefinitions()
                     wr(&t.debrisArrayShare, 4); wr(&t.debrisRadiatorShare, 4);
                     wr(&drop, 4);
                     wr(t.occlusionGpu.originT, sizeof(t.occlusionGpu.originT));
-                    wr(&nL, 4); wr(&nOO, 4); wr(&nOP, 4); wr(&nOL, 4); wr(&nGO, 4); wr(&nGS, 4);
+                    wr(&nL, 4); wr(&nOO, 4); wr(&nOP, 4); wr(&nOL, 4); wr(&nGO, 4); wr(&nGS, 4); wr(&nGM, 4); wr(&nMW, 4);
                     wr(t.lobes.data(), nL * sizeof(GpuSatLobe));
                     wr(t.occlusion.occluders.data(), nOO * sizeof(SatOccluder));
                     wr(t.occlusion.compPivot.data(), nOP * sizeof(glm::dvec3));
                     wr(t.occlusion.lobes.data(), nOL * sizeof(SatLobeSamples));
                     wr(t.occlusionGpu.occluders.data(), nGO * sizeof(GpuSatOccluder));
                     wr(t.occlusionGpu.samples.data(), nGS * sizeof(GpuSatLobeSample));
+                    wr(t.occlusionGpu.lobeMeta.data(), nGM * sizeof(GpuSatLobeOccMeta));
+                    wr(t.occlusionGpu.maskWords.data(), nMW * sizeof(uint32_t));
                 }
                 out.close();
                 if (out.good())

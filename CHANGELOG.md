@@ -16,6 +16,18 @@
 
 ### Changed
 
+- **Satellite part occlusion runs in real time.** Moved self-shadowing out of the per-satellite orbit pass into
+  dedicated post-cull compute passes: complex articulated stations run one 64-thread workgroup per satellite with
+  shared-memory posed occluders, while rigid parts and mass constellations use pre-baked adaptive octahedral
+  visibility bitmasks (cached in `model_bake_cache.bin`) plus hoisted cross-group tests and brightness-based sample
+  LOD. On an RTX 3070 Ti (Medium), enabling part occlusion on the main roster with stations visible drops from
+  +59.8 ms to +0.63 ms (72.7 -> 12.1 ms GPU), and on the 10M geometry-model stress roster from +41–52 ms to
+  +1.3–1.7 ms (while also cutting ~30 ms off the 10M unoccluded orbit pass via lower register pressure).
+
+- **Reflect Orbital flies two sun-synchronous bands, like Starmind.** Its 5,000 mirrors were one ring in the dusk
+  plane. They now form the same X as Starmind's sun-synchronous satellites: 2,500 in the dusk band and 2,500 in the
+  dawn band, in 5 shells between 490 and 510 km, each plane's node spread up to 10 deg off the terminator.
+
 - **Old launch trails dissolve into wispy high-altitude cloud (`issue_20261201_195523`).** Exhaust a few minutes old
   above ~40 km was drawn as a few huge separate ovals, some with bright diagonal needle cores and rim sprites that
   turned with the camera. It now spreads into a continuous, wind-sheared sheet of thin ice cloud (and a soft upper

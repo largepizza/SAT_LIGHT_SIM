@@ -818,4 +818,18 @@ Tried and dropped: the fill / mass loops out of the light march's cv2Field copy 
   parcel of every built launch in the window, then the young exhaust's knots), paid on Medium and High wherever a
   plume is within range; not looked at here.
 
+- **Real-time satellite part occlusion (2026-12-02, Tiers 1–3; `sat_occlusion_heavy.comp` + `sat_occlusion_light.comp`,
+  `docs/subsystems/satellites.md` "Occlusion between parts"):** Moved part occlusion out of `sat_orbit.comp` into two
+  dedicated post-cull indirect passes before `sat_flare.comp` (workgroup-parallel 64 threads/sat w/ shared-memory posed
+  occluders for stations + 1 thread/sat with hoisted occluders, bounding-sphere reject, 2-stage 4-sample LOD, and
+  adaptive `32/64/128` 16/32/64-bit rigid-cluster octahedral visibility bitmasks for constellations). Measured
+  (RTX 3070 Ti, Medium, `occ_bench.satcmd`, Release):
+  - Main roster w/ stations overhead (`iss_off -> iss_on`): `orbit` **1.63 -> 61.40 ms (+59.77 ms)** before →
+    **1.43 -> 2.06 ms (+0.63 ms)** after (total GPU **72.67 -> 12.06 ms**, ~95× smaller occlusion cost).
+  - 10M geometry-model stress (`bench_10m`, night): `orbit` **75.70 -> 116.99 ms (+41.29 ms)** before →
+    **45.50 -> 47.21 ms (+1.71 ms)** after (**24× smaller occlusion cost**, plus **-30.2 ms even with occlusion off**
+    from removing the inline occlusion loop's register pressure in `sat_orbit.comp`).
+  - 10M stress twilight (Sun -3°): `orbit` **75.95 -> 127.59 ms (+51.64 ms)** before →
+    **46.38 -> 47.64 ms (+1.26 ms)** after (**41× smaller occlusion cost**).
+
 ---

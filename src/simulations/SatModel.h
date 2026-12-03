@@ -653,16 +653,46 @@ struct GpuSatLobeSample
 };
 static_assert(sizeof(GpuSatLobeSample) == 32, "GpuSatLobeSample layout mismatch");
 
+// Tier 3 per-lobe occlusion metadata (16 bytes std430, packed in satOccMaskBuf before maskWords[]).
+// Rigid-cluster occluders (same group + Fixed/None child joints) bake into a 32x32 or 64x64 uint16
+// octahedral bitmask over the lobe's <=16 samples; only crossMaskLo/Hi remain live ray tests.
+static constexpr uint32_t kOccMaskUnbaked = 0xFFFFFFFFu;    // use full L.occluderMask live
+static constexpr uint32_t kOccMaskRigidClear = 0xFFFFFFFEu; // rigid cluster never blocks any sample
+
+struct GpuSatLobeOccMeta
+{
+    uint32_t crossMaskLo = 0;               // articulating cross-group occluders (bits 0..31)
+    uint32_t crossMaskHi = 0;               // articulating cross-group occluders (bits 32..63)
+    uint32_t maskWordOffset = kOccMaskUnbaked; // uint32 word offset into maskWords[] (2 uint16s/word)
+    uint32_t maskPack = 0;                  // bits 0..7: res (32/64), 8..15: sampleCount, 16: fullSphere
+};
+static_assert(sizeof(GpuSatLobeOccMeta) == 16, "GpuSatLobeOccMeta layout mismatch");
+
 struct GpuSatOcclusionPack
 {
     std::vector<GpuSatOccluder> occluders;
     std::vector<GpuSatLobeSample> samples;
+    std::vector<GpuSatLobeOccMeta> lobeMeta; // parallel to lobes[]
+    std::vector<uint32_t> maskWords;         // packed uint16 octahedral bitmasks (2 per uint32)
     glm::vec4 originT[kMaxAttitudeGroups] = {}; // each group's rest hinge point (root: 0), triad coords
 };
-// Converts `occ` to GPU form and writes each lobe's sample range and occluder mask into `lobes`
-// (sampleFirst relative to pack.samples). With `occ` empty, every lobe is left unoccluded.
+
+// Rigid-cluster ancestor (walks None/Fixed edges). Two groups sharing a root never move relative
+// to each other when restJoints == false (e.g., VisorSat's bus + 24-deg fixed array).
+int satRigidClusterRoot(const std::vector<AttitudeGroup> &groups, int g);
+
+// Deterministic tangent basis & octahedral codecs (mirrored verbatim in sat_photometry_common.glsl).
+void satLobeBasis(glm::vec3 n, glm::vec3 &t, glm::vec3 &b);
+glm::vec2 satHemiOctEncode(glm::vec3 v);
+glm::vec3 satHemiOctDecode(glm::vec2 uv);
+glm::vec2 satFullOctEncode(glm::vec3 v);
+glm::vec3 satFullOctDecode(glm::vec2 uv);
+
+// Converts `occ` to GPU form, orders samples progressively (farthest-point), bakes Tier 3 rigid-cluster
+// octahedral bitmasks (adaptive 32x32 -> 64x64 on tight gaps), and writes each lobe's sample range
+// and occluder mask into `lobes` (sampleFirst relative to pack.samples).
 GpuSatOcclusionPack packSatOcclusionGpu(const std::vector<AttitudeGroup> &groups, const SatOcclusion &occ,
-                                        std::vector<GpuSatLobe> &lobes);
+                                        std::vector<GpuSatLobe> &lobes, bool bakeOctMasks = true);
 
 // Brute-force check of the baked lobes against per-triangle evaluation over random (sun,
 // observer) body-frame direction pairs. Fills stats.maxErrMag / p95ErrMag.

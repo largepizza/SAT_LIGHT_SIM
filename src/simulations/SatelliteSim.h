@@ -506,9 +506,55 @@ struct GpuSatTypeHeader
     // Stations built module by module (2026-10-21): today in days since J2000 (1e9 = every part: the deployment era
     // off). A lobe whose build-date code (GpuSatLobe::distribution bits 8-31) is later carries nothing.
     float buildDays = 1e9f;
-    uint32_t padB0 = 0, padB1 = 0, padB2 = 0;
+    // Tier 1 part-occlusion pre-cull (matches sat_flare.comp): conservative day/twilight/moon multiplier,
+    // atmospheric extinction coeff, and the selected satellite (always queued for exact GPU parity).
+    float occSkyFactor = 1.0f;
+    float occExtinctCoeff = 0.0f;
+    uint32_t occSelectedSatIdx = 0xFFFFFFFFu;
 };
 static_assert(sizeof(GpuSatTypeHeader) == 128, "GpuSatTypeHeader layout mismatch");
+
+// Tier 1 part-occlusion work queues (sat_orbit.comp -> sat_occlusion_heavy/light.comp).
+static constexpr uint32_t kMaxHeavyOccJobs = 4096u;
+static constexpr uint32_t kMaxOccJobs = 262144u;
+static constexpr uint32_t kSatOccHeavyBit = 0x80000000u;
+
+struct GpuSatOccJob
+{
+    glm::vec4 q0, q1, q2, q3; // posed SO(3) group frames F0..F3 as unit quaternions
+    glm::vec3 satToObs;
+    float litFactor;
+    glm::vec3 satNadir;
+    float rOverD;
+    uint32_t visSlot;
+    uint32_t typeIdx;
+    float unoccTotal;
+    float fluxScale;
+    float unfoldP;
+    float estAppMag;
+    uint32_t flags;
+    uint32_t pad0;
+};
+static_assert(sizeof(GpuSatOccJob) == 128, "GpuSatOccJob layout mismatch");
+
+struct GpuSatOccListHeader
+{
+    uint32_t heavyCount, heavyDispatchX, heavyDispatchY, heavyDispatchZ;
+    uint32_t lightCount, lightDispatchX, lightDispatchY, lightDispatchZ;
+    uint32_t jobCount, overflowCount, pad0, pad1;
+    uint32_t heavyIdx[kMaxHeavyOccJobs];
+    uint32_t lightIdx[kMaxOccJobs];
+};
+static_assert(offsetof(GpuSatOccListHeader, heavyDispatchX) == 4, "heavyDispatchX offset");
+static_assert(offsetof(GpuSatOccListHeader, lightDispatchX) == 20, "lightDispatchX offset");
+static_assert(offsetof(GpuSatOccListHeader, heavyIdx) == 48, "heavyIdx offset");
+
+struct SatOccPC
+{
+    glm::vec4 sunDirECI;
+    uint32_t pad[28];
+};
+static_assert(sizeof(SatOccPC) == 128, "SatOccPC must be 128 bytes");
 // The constellation index a satellite record carries is 8 bits wide (GpuSatOrbit::constIdx's low byte; Kessler
 // pool / launch records' typeConst word), so 256 constellations is the ceiling.
 static constexpr uint32_t kMaxConstellationBits = 256;
@@ -2630,6 +2676,14 @@ private:
     VkBuffer satLobeSampleBuf = VK_NULL_HANDLE;
     VmaAllocation satLobeSampleMem = VK_NULL_HANDLE;
     void *satLobeSampleMapped = nullptr;
+    // Tier 1–3 dedicated part-occlusion queues & baked octahedral bitmask table.
+    VkBuffer satOccListBuf = VK_NULL_HANDLE; // device-local GpuSatOccListHeader (also INDIRECT_BUFFER)
+    VmaAllocation satOccListMem = VK_NULL_HANDLE;
+    VkBuffer satOccJobBuf = VK_NULL_HANDLE; // device-local GpuSatOccJob[kMaxOccJobs]
+    VmaAllocation satOccJobMem = VK_NULL_HANDLE;
+    VkBuffer satOccMaskBuf = VK_NULL_HANDLE; // Tier 3 baked uint16 octahedral bitmasks (packed uint32[])
+    VmaAllocation satOccMaskMem = VK_NULL_HANDLE;
+    void *satOccMaskMapped = nullptr;
 
     // ── Satellite picking / selection tracking ────────────────────────────────
     // pickedVisibleBuf mirrors the 80-byte GpuSatListHeader every frame (host-visible, mapped
@@ -5167,6 +5221,14 @@ private:
     VkDescriptorSet orbitDescSet = VK_NULL_HANDLE;
     VkPipelineLayout orbitPipeLayout = VK_NULL_HANDLE;
     VkPipeline orbitPipeline = VK_NULL_HANDLE;
+
+    // ── sat_occlusion_heavy / sat_occlusion_light descriptors / pipelines ───────
+    VkDescriptorSetLayout occDescLayout = VK_NULL_HANDLE;
+    VkDescriptorPool occDescPool = VK_NULL_HANDLE;
+    VkDescriptorSet occDescSet = VK_NULL_HANDLE;
+    VkPipelineLayout occPipeLayout = VK_NULL_HANDLE;
+    VkPipeline occHeavyPipeline = VK_NULL_HANDLE;
+    VkPipeline occLightPipeline = VK_NULL_HANDLE;
 
     // ── Pipelines ─────────────────────────────────────────────────────────────
     VkPipelineLayout compPipeLayout = VK_NULL_HANDLE;
@@ -10398,6 +10460,8 @@ private:
     void createDescriptors(VulkanContext &ctx);
     void createOrbitDescriptors(VulkanContext &ctx);
     void createOrbitPipeline(VulkanContext &ctx);
+    void createOcclusionDescriptors(VulkanContext &ctx);
+    void createOcclusionPipelines(VulkanContext &ctx);
     void uploadSatOrbits(VulkanContext &ctx);
     bool orbitsBuiltOnce = false; // buildOrbits() has run: later constellations seed from their name
     // The dusk node (LTAN 18:00) of the MEAN Sun at the first build: terminator planes start from it (buildOrbits).

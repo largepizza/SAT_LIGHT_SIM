@@ -1,0 +1,420 @@
+// ── sat_occlusion_light.comp ──────────────────────────────────────────────────
+// Compute shader (Tier 1 + Tier 2 + Tier 3): per-satellite part occlusion (1 thread/sat)
+// for mass-constellation and rigid-baked models (Starlink, VisorSat, V1.0, V2 Mini, OneWeb,
+// Amazon Leo, Guowang, Reflect Orbital, GEO, Debris).
+//
+// Tier 3: Rigid-cluster occluders (same group + FixedAngle child joints) are evaluated in O(1)
+//         via bilinear-filtered 16/32/64-bit octahedral bitmasks in occMasks[] — zero rays for
+//         100% of rigid models (VisorSat, V1.0, Reflect Orbital, Debris).
+// Tier 2: Remaining articulating cross-group occluders use an inverted loop (pose each occluder
+//         ONCE per lobe — zero register spilling), local bounding-sphere reject, rigid-blocked
+//         sample skip, and brightness-based 2-stage 4-sample LOD for faint background dots.
+// ──────────────────────────────────────────────────────────────────────────────
+#version 450
+layout(local_size_x = 64) in;
+
+#include "sat_photometry_common.glsl"
+
+layout(set = 0, binding = 0) readonly buffer SatTypeBuf {
+    float   brightnessScale;
+    float   mirrorBoost;
+    float   occlusionFluxFloor;
+    uint    occlusionOn;
+    float   deltaTLo;
+    float   meshPixelAngle;
+    float   pixelAngle;
+    float   formationMerge;
+    uint    poolBase;
+    uint    poolCount;
+    int     scenNowSec;
+    uint    poolWord0;
+    uint    constEnabled[8];
+    uint    constHighlight[8];
+    float   buildDays;
+    float   occSkyFactor;
+    float   occExtinctCoeff;
+    uint    occSelectedSatIdx;
+    vec2    earthLut[EARTH_LUT_L * EARTH_LUT_C];
+    vec4    earthShA[EARTH_LUT_L * EARTH_LUT_C];
+    vec4    earthShB[EARTH_LUT_L * EARTH_LUT_C];
+    vec4    earthShC[EARTH_LUT_L * EARTH_LUT_C];
+    SatType types[];
+};
+
+layout(set = 0, binding = 1) readonly buffer SatLobeBuf {
+    SatLobe lobes[];
+};
+layout(set = 0, binding = 2) readonly buffer SatOccluderBuf {
+    SatOccluder occluders[];
+};
+layout(set = 0, binding = 3) readonly buffer SatLobeSampleBuf {
+    SatLobeSample lobeSamples[];
+};
+layout(set = 0, binding = 4) readonly buffer SatOccListBuf {
+    uint heavyCount, heavyDispatchX, heavyDispatchY, heavyDispatchZ;
+    uint lightCount, lightDispatchX, lightDispatchY, lightDispatchZ;
+    uint jobCount, overflowCount, pad0, pad1;
+    uint heavyIdx[SAT_OCC_MAX_HEAVY];
+    uint lightIdx[SAT_OCC_MAX_JOBS];
+};
+layout(set = 0, binding = 5) readonly buffer SatOccJobBuf {
+    SatOccJob jobs[];
+};
+layout(set = 0, binding = 6) buffer SatVisibleBuf {
+    SatVisible visible[];
+};
+// Layout: words 0..3 = header (word 0 = totalLobes), words 4..(4 + 4*totalLobes - 1) = GpuSatLobeOccMeta[],
+// followed by packed 16/32/64-bit octahedral bitmask tables (indexed directly by maskWordOffset).
+layout(set = 0, binding = 7) readonly buffer SatOccMaskBuf {
+    uint occMasks[];
+};
+
+layout(push_constant) uniform PC {
+    vec4 sunDirECI;
+    uvec4 pad[7];
+} pc;
+
+vec3 childOffset(uint ti, uint gi, mat3 F, mat3 Fp, vec3 tp)
+{
+    vec3 pivot = Fp * types[ti].originT[gi].xyz + tp;
+    return F * (transpose(Fp) * (tp - pivot)) + pivot;
+}
+
+void typeOffsets(uint ti, mat3 F0, mat3 F1, mat3 F2, mat3 F3,
+                 out vec3 t0, out vec3 t1, out vec3 t2, out vec3 t3)
+{
+    uint n = types[ti].groupCount;
+    t0 = vec3(0.0); t1 = vec3(0.0); t2 = vec3(0.0); t3 = vec3(0.0);
+    if (n > 1u && types[ti].groups[1].parent != ATT_NO_PARENT)
+        t1 = childOffset(ti, 1u, F1, F0, t0);
+    if (n > 2u && types[ti].groups[2].parent != ATT_NO_PARENT) {
+        uint p = types[ti].groups[2].parent;
+        t2 = childOffset(ti, 2u, F2, pickFrame(p, F0, F1, F1, F1), pickOffset(p, t0, t1, t1, t1));
+    }
+    if (n > 3u && types[ti].groups[3].parent != ATT_NO_PARENT) {
+        uint p = types[ti].groups[3].parent;
+        t3 = childOffset(ti, 3u, F3, pickFrame(p, F0, F1, F2, F2), pickOffset(p, t0, t1, t2, t2));
+    }
+}
+
+vec3 pivotOffset(uint ti, uint g, vec3 pivotT, mat3 F0, mat3 F1, mat3 F2, mat3 F3)
+{
+    uint p = types[ti].groups[g].parent;
+    if (p == ATT_NO_PARENT || pivotT == vec3(0.0)) return vec3(0.0);
+    return (pickFrame(p, F0, F1, F2, F3) - pickFrame(g, F0, F1, F2, F3)) * pivotT;
+}
+
+EarthLight earthshineAt(float rOverD, vec3 satNadir, vec3 sunDir)
+{
+    float cosZ = dot(-satNadir, sunDir);
+    float lamDeg = degrees(acos(clamp(rOverD, 0.0, 1.0)));
+    float fl = clamp((lamDeg - EARTH_LUT_LAM_MIN) / (EARTH_LUT_LAM_MAX - EARTH_LUT_LAM_MIN) * float(EARTH_LUT_L - 1),
+                     0.0, float(EARTH_LUT_L - 1));
+    float fc = clamp((cosZ + 1.0) * 0.5 * float(EARTH_LUT_C - 1), 0.0, float(EARTH_LUT_C - 1));
+    int l0 = min(int(fl), EARTH_LUT_L - 2), c0 = min(int(fc), EARTH_LUT_C - 2);
+    float tl = fl - float(l0), tc = fc - float(c0);
+    int i00 = l0 * EARTH_LUT_C + c0;
+    vec2 v = mix(mix(earthLut[i00], earthLut[i00 + 1], tc),
+                 mix(earthLut[i00 + EARTH_LUT_C], earthLut[i00 + EARTH_LUT_C + 1], tc), tl);
+    float E = (v.x <= EARTH_LUT_LN_FLOOR + 1.0) ? 0.0 : exp(v.x);
+    vec3 perp = sunDir - dot(sunDir, satNadir) * satNadir;
+    float pl = length(perp);
+    vec3 dir = (pl < 1e-6) ? satNadir : cos(v.y) * satNadir + sin(v.y) * (perp / pl);
+    EarthLight e;
+    e.E   = E;
+    e.dir = dir;
+    e.ez  = satNadir;
+    e.ex  = (pl > 1e-6) ? perp / pl
+                        : normalize(cross(satNadir, abs(satNadir.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0)));
+    e.shA = E * mix(mix(earthShA[i00], earthShA[i00 + 1], tc),
+                    mix(earthShA[i00 + EARTH_LUT_C], earthShA[i00 + EARTH_LUT_C + 1], tc), tl);
+    e.shB = E * mix(mix(earthShB[i00], earthShB[i00 + 1], tc),
+                    mix(earthShB[i00 + EARTH_LUT_C], earthShB[i00 + EARTH_LUT_C + 1], tc), tl);
+    e.shC = E * mix(mix(earthShC[i00], earthShC[i00 + 1], tc),
+                    mix(earthShC[i00 + EARTH_LUT_C], earthShC[i00 + EARTH_LUT_C + 1], tc), tl);
+    float cosRho = sqrt(max(0.0, 1.0 - rOverD * rOverD));
+    float alphaE = rOverD / (1.0 + cosRho);
+    e.a2 = alphaE * alphaE;
+    return e;
+}
+
+uvec2 fetchMask64(uint wordOff, uint res, uint fmt, uint x, uint y)
+{
+    uint idx = y * res + x;
+    if (fmt == 0u) {
+        uint w = occMasks[wordOff + (idx >> 1u)];
+        return uvec2((idx & 1u) != 0u ? (w >> 16u) : (w & 0xFFFFu), 0u);
+    }
+    if (fmt == 1u)
+        return uvec2(occMasks[wordOff + idx], 0u);
+    return uvec2(occMasks[wordOff + 2u * idx], occMasks[wordOff + 2u * idx + 1u]);
+}
+
+void sampleOctQuad(uint wordOff, uint res, uint fmt, bool fullSph, vec3 normalT, vec3 tB, vec3 bB, vec3 dG,
+                   out uvec2 c0, out uvec2 c1, out uvec2 c2, out uvec2 c3, out vec4 w)
+{
+    vec3 vl = vec3(dot(dG, tB), dot(dG, bB), dot(dG, normalT));
+    vec2 uv = fullSph ? satFullOctEncode(vl) : satHemiOctEncode(vl);
+    vec2 g = clamp(uv, vec2(0.0), vec2(1.0)) * float(res - 1u);
+    uint x0 = min(uint(g.x), res - 2u), y0 = min(uint(g.y), res - 2u);
+    float fx = g.x - float(x0), fy = g.y - float(y0);
+    c0 = fetchMask64(wordOff, res, fmt, x0,      y0);
+    c1 = fetchMask64(wordOff, res, fmt, x0 + 1u, y0);
+    c2 = fetchMask64(wordOff, res, fmt, x0,      y0 + 1u);
+    c3 = fetchMask64(wordOff, res, fmt, x0 + 1u, y0 + 1u);
+    w = vec4((1.0 - fx) * (1.0 - fy), fx * (1.0 - fy), (1.0 - fx) * fy, fx * fy);
+}
+
+// Inverted-loop hoisted ray test: poses each candidate occluder ONCE for the lobe, then tests
+// all still-live samples (clearing blocked bits in liveO / liveS). Supports Tier 2 progressive
+// 2-stage 4-sample LOD when lodMode > 0 (1 = 2-stage early-out, 2 = 4-sample cap).
+void evalLiveCrossMask(uint ti, SatLobe L, uvec2 cmask, mat3 F0, mat3 F1, mat3 F2, mat3 F3,
+                       vec3 t0, vec3 t1, vec3 t2, vec3 t3, vec3 sunDir, vec3 obsDir, bool testSun,
+                       uvec2 activeObsMask, uint lodMode, inout uvec2 liveO, inout uvec2 liveS)
+{
+    uint nS = L.sampleCount;
+    if (nS == 0u || (cmask.x | cmask.y) == 0u) return;
+    mat3 FP = pickFrame(L.group, F0, F1, F2, F3);
+    vec3 tP = pickOffset(L.group, t0, t1, t2, t3);
+    uint firstOcc = types[ti].firstOccluder;
+    uint occCount = types[ti].occluderCount & SAT_OCC_COUNT_MASK;
+    bool hasPivot = types[ti].groups[L.group].parent != ATT_NO_PARENT;
+
+    // Tier 2 progressive LOD: test first 4 farthest-point samples first when lodMode > 0.
+    uint passCount = (lodMode > 0u && nS > 4u) ? 4u : nS;
+    uvec2 mw = cmask;
+    while (mw.x != 0u || mw.y != 0u) {
+        uint oi;
+        if (mw.x != 0u) { oi = uint(findLSB(mw.x)); mw.x &= mw.x - 1u; }
+        else            { oi = 32u + uint(findLSB(mw.y)); mw.y &= mw.y - 1u; }
+        SatOccluder O = occluders[firstOcc + oi];
+        mat3 FQ = pickFrame(O.group, F0, F1, F2, F3);
+        mat3 invAxes = transpose(mat3(O.axisXT, O.axisYT, O.axisZT));
+        mat3 toLocal = invAxes * transpose(FQ);
+        vec3 tQ = pickOffset(O.group, t0, t1, t2, t3) +
+                  pivotOffset(ti, O.group, vec3(O.pivotXT, O.pivotYT, O.pivotZT), F0, F1, F2, F3);
+        vec3 baseOrg = -(toLocal * tQ + invAxes * O.centerT);
+        vec3 obsLocal = toLocal * obsDir;
+        vec3 sunLocal = toLocal * sunDir;
+        float br2 = occluderBoundR2(O.kind, O.halfExt);
+        // Combine FP -> occluder local once when samples have no per-component pivot!
+        mat3 sampleToLocal = toLocal * FP;
+        vec3 sampleBaseOrg = toLocal * tP + baseOrg;
+
+        for (uint k = 0u; k < passCount; ++k) {
+            uint bit = 1u << (k & 31u);
+            bool aliveO = (k < 32u) ? ((liveO.x & activeObsMask.x & bit) != 0u) : ((liveO.y & activeObsMask.y & bit) != 0u);
+            if (!aliveO) continue;
+            SatLobeSample S = lobeSamples[L.sampleFirst + k];
+            if (S.comp == oi) continue;
+            vec3 org = sampleToLocal * S.pT + sampleBaseOrg;
+            if (hasPivot && S.comp < occCount) {
+                SatOccluder Oc = occluders[firstOcc + S.comp];
+                org += toLocal * pivotOffset(ti, L.group, vec3(Oc.pivotXT, Oc.pivotYT, Oc.pivotZT), F0, F1, F2, F3);
+            }
+            if (rayHitsOccluderFast(O.kind, O.halfExt, br2, org, obsLocal)) {
+                if (k < 32u) liveO.x &= ~bit; else liveO.y &= ~bit;
+                continue;
+            }
+            bool aliveS = testSun && ((k < 32u) ? ((liveS.x & bit) != 0u) : ((liveS.y & bit) != 0u));
+            if (aliveS && rayHitsOccluderFast(O.kind, O.halfExt, br2, org, sunLocal)) {
+                if (k < 32u) liveS.x &= ~bit; else liveS.y &= ~bit;
+            }
+        }
+    }
+
+    if (passCount < nS) {
+        uint o4 = liveO.x & 0xFu;
+        uint s4 = testSun ? (liveS.x & 0xFu) : 0xFu;
+        bool uniform4 = ((o4 == 0u || o4 == 0xFu) && (s4 == 0u || s4 == 0xFu));
+        if (uniform4 || lodMode >= 2u) {
+            // Extrapolate 4-sample agreement (or hard 4-sample cap for mag >= 6) across remaining samples.
+            uvec2 fullBits = satFullSampleBits(nS);
+            if (o4 == 0u)      liveO = uvec2(0u);
+            else if (o4 < 0xFu) {
+                // Replicate 4-bit pattern across remaining bits for dim mag >= 6 dots.
+                uint rep = o4 | (o4 << 4u) | (o4 << 8u) | (o4 << 12u) | (o4 << 16u) | (o4 << 20u) | (o4 << 24u) | (o4 << 28u);
+                liveO &= uvec2(rep, rep) & fullBits;
+            }
+            if (testSun) {
+                if (s4 == 0u)      liveS = uvec2(0u);
+                else if (s4 < 0xFu) {
+                    uint rep = s4 | (s4 << 4u) | (s4 << 8u) | (s4 << 12u) | (s4 << 16u) | (s4 << 20u) | (s4 << 24u) | (s4 << 28u);
+                    liveS &= uvec2(rep, rep) & fullBits;
+                }
+            }
+            return;
+        }
+        // Partial shadow detected on first 4 samples (mag 4.5..6.0): refine remaining samples 4..nS-1.
+        mw = cmask;
+        while (mw.x != 0u || mw.y != 0u) {
+            uint oi;
+            if (mw.x != 0u) { oi = uint(findLSB(mw.x)); mw.x &= mw.x - 1u; }
+            else            { oi = 32u + uint(findLSB(mw.y)); mw.y &= mw.y - 1u; }
+            SatOccluder O = occluders[firstOcc + oi];
+            mat3 FQ = pickFrame(O.group, F0, F1, F2, F3);
+            mat3 invAxes = transpose(mat3(O.axisXT, O.axisYT, O.axisZT));
+            mat3 toLocal = invAxes * transpose(FQ);
+            vec3 tQ = pickOffset(O.group, t0, t1, t2, t3) +
+                      pivotOffset(ti, O.group, vec3(O.pivotXT, O.pivotYT, O.pivotZT), F0, F1, F2, F3);
+            vec3 baseOrg = -(toLocal * tQ + invAxes * O.centerT);
+            vec3 obsLocal = toLocal * obsDir;
+            vec3 sunLocal = toLocal * sunDir;
+            float br2 = occluderBoundR2(O.kind, O.halfExt);
+            mat3 sampleToLocal = toLocal * FP;
+            vec3 sampleBaseOrg = toLocal * tP + baseOrg;
+
+            for (uint k = 4u; k < nS; ++k) {
+                uint bit = 1u << (k & 31u);
+                bool aliveO = (k < 32u) ? ((liveO.x & activeObsMask.x & bit) != 0u) : ((liveO.y & activeObsMask.y & bit) != 0u);
+                if (!aliveO) continue;
+                SatLobeSample S = lobeSamples[L.sampleFirst + k];
+                if (S.comp == oi) continue;
+                vec3 org = sampleToLocal * S.pT + sampleBaseOrg;
+                if (hasPivot && S.comp < occCount) {
+                    SatOccluder Oc = occluders[firstOcc + S.comp];
+                    org += toLocal * pivotOffset(ti, L.group, vec3(Oc.pivotXT, Oc.pivotYT, Oc.pivotZT), F0, F1, F2, F3);
+                }
+                if (rayHitsOccluderFast(O.kind, O.halfExt, br2, org, obsLocal)) {
+                    if (k < 32u) liveO.x &= ~bit; else liveO.y &= ~bit;
+                    continue;
+                }
+                bool aliveS = testSun && ((k < 32u) ? ((liveS.x & bit) != 0u) : ((liveS.y & bit) != 0u));
+                if (aliveS && rayHitsOccluderFast(O.kind, O.halfExt, br2, org, sunLocal)) {
+                    if (k < 32u) liveS.x &= ~bit; else liveS.y &= ~bit;
+                }
+            }
+        }
+    }
+}
+
+void main()
+{
+    uint idx = gl_GlobalInvocationID.x;
+    if (idx >= lightCount || idx >= SAT_OCC_MAX_JOBS) return;
+    SatOccJob J = jobs[lightIdx[idx]];
+    uint ti = J.typeIdx;
+    uint gc = types[ti].groupCount;
+    mat3 F0 = satQuatToMat3(J.q0);
+    mat3 F1 = gc > 1u ? satQuatToMat3(J.q1) : F0;
+    mat3 F2 = gc > 2u ? satQuatToMat3(J.q2) : F0;
+    mat3 F3 = gc > 3u ? satQuatToMat3(J.q3) : F0;
+
+    vec3 sunDir = pc.sunDirECI.xyz;
+    vec3 obsDir = J.satToObs;
+    // Precompute group-frame view/sun directions once per satellite (Tier 3 fast lookup).
+    vec3 obsG0 = transpose(F0) * obsDir, sunG0 = transpose(F0) * sunDir;
+    vec3 obsG1 = gc > 1u ? transpose(F1) * obsDir : obsG0, sunG1 = gc > 1u ? transpose(F1) * sunDir : sunG0;
+    vec3 obsG2 = gc > 2u ? transpose(F2) * obsDir : obsG0, sunG2 = gc > 2u ? transpose(F2) * sunDir : sunG0;
+    vec3 obsG3 = gc > 3u ? transpose(F3) * obsDir : obsG0, sunG3 = gc > 3u ? transpose(F3) * sunDir : sunG0;
+
+    EarthLight earth = earthshineAt(J.rOverD, J.satNadir, sunDir);
+    bool isSel = (J.flags & SAT_OCC_JOB_SELECTED_BIT) != 0u;
+    bool restJoints = (J.flags & SAT_OCC_JOB_REST_JOINTS_BIT) != 0u;
+    uint lodMode = isSel ? 0u : (J.estAppMag >= 8.0 ? 2u : (J.estAppMag >= 4.5 ? 1u : 0u));
+    float minLobeFrac = (!isSel && J.estAppMag >= 5.0) ? 5e-4 : 1e-4;
+    float minLobeThresh = minLobeFrac * J.unoccTotal;
+
+    bool offsetsReady = false;
+    vec3 t0 = vec3(0.0), t1 = vec3(0.0), t2 = vec3(0.0), t3 = vec3(0.0);
+
+    float lost = 0.0;
+    uint first = types[ti].firstLobe;
+    uint count = types[ti].lobeCount;
+    uint totalMetaLobes = occMasks[0];
+
+    for (uint li = first; li < first + count; ++li) {
+        SatLobe L = lobes[li];
+        if (L.sampleCount == 0u || (L.occluderMask | L.occluderMaskHi) == 0u) continue;
+        vec3 n = pickFrame(L.group, F0, F1, F2, F3) * L.normalT;
+        float cs = (J.litFactor > 0.0) ? lobeIntensityAt(n, L, sunDir, obsDir, buildDays, J.unfoldP) * J.litFactor : 0.0;
+        float ce = lobeEarthIntensityAt(n, L, earth, obsDir, buildDays, J.unfoldP);
+        if (cs + ce <= minLobeThresh) continue;
+
+        bool testSun = cs > 0.0;
+        uvec2 fullBits = satFullSampleBits(L.sampleCount);
+
+        uint maskOff = SAT_OCC_MASK_UNBAKED;
+        uint maskPack = 0u;
+        uvec2 crossMask = uvec2(L.occluderMask, L.occluderMaskHi);
+        if (!restJoints && li < totalMetaLobes) {
+            uint mb = 4u + 4u * li;
+            maskOff = occMasks[mb + 2u];
+            if (maskOff != SAT_OCC_MASK_UNBAKED) {
+                crossMask = uvec2(occMasks[mb], occMasks[mb + 1u]);
+                maskPack  = occMasks[mb + 3u];
+            }
+        }
+
+        uvec2 mO0 = fullBits, mO1 = fullBits, mO2 = fullBits, mO3 = fullBits;
+        uvec2 mS0 = fullBits, mS1 = fullBits, mS2 = fullBits, mS3 = fullBits;
+        vec4 wO = vec4(1.0, 0.0, 0.0, 0.0);
+        vec4 wS = vec4(1.0, 0.0, 0.0, 0.0);
+
+        if (maskOff != SAT_OCC_MASK_UNBAKED && maskOff != SAT_OCC_MASK_RIGID_CLEAR) {
+            uint res = maskPack & 0xFFu;
+            bool fullSph = (maskPack & (1u << 16u)) != 0u;
+            uint fmt = (maskPack >> 17u) & 3u;
+            vec3 tB, bB;
+            satLobeBasis(L.normalT, tB, bB);
+            vec3 obsG = pickOffset(L.group, obsG0, obsG1, obsG2, obsG3);
+            sampleOctQuad(maskOff, res, fmt, fullSph, L.normalT, tB, bB, obsG, mO0, mO1, mO2, mO3, wO);
+            if (testSun) {
+                vec3 sunG = pickOffset(L.group, sunG0, sunG1, sunG2, sunG3);
+                sampleOctQuad(maskOff, res, fmt, fullSph, L.normalT, tB, bB, sunG, mS0, mS1, mS2, mS3, wS);
+            }
+        }
+
+        // Live ray-casting ONLY for articulating cross-group occluders (or unbaked/restJoints).
+        if ((crossMask.x | crossMask.y) != 0u) {
+            uvec2 anyObs = mO0 | mO1 | mO2 | mO3;
+            if ((anyObs.x | anyObs.y) != 0u) {
+                if (!offsetsReady) {
+                    typeOffsets(ti, F0, F1, F2, F3, t0, t1, t2, t3);
+                    offsetsReady = true;
+                }
+                uvec2 liveO = fullBits, liveS = fullBits;
+                evalLiveCrossMask(ti, L, crossMask, F0, F1, F2, F3, t0, t1, t2, t3,
+                                  sunDir, obsDir, testSun, anyObs, lodMode, liveO, liveS);
+                mO0 &= liveO; mO1 &= liveO; mO2 &= liveO; mO3 &= liveO;
+                if (testSun) { mS0 &= liveS; mS1 &= liveS; mS2 &= liveS; mS3 &= liveS; }
+            }
+        }
+
+        // Fast-path exit when all samples are clear across all 4 corners!
+        uvec2 allClear = (mO0 & mO1 & mO2 & mO3) & (testSun ? (mS0 & mS1 & mS2 & mS3) : fullBits);
+        uvec2 need = fullBits & ~allClear;
+        if ((need.x | need.y) == 0u) continue;
+
+        // Fast-path exit when all samples are 100% observer-blocked!
+        uvec2 anyObsAfter = mO0 | mO1 | mO2 | mO3;
+        if ((anyObsAfter.x | anyObsAfter.y) == 0u) {
+            lost += cs + ce;
+            continue;
+        }
+
+        // Exact rearranged weighted sum over ONLY the blocked / edge samples!
+        while (need.x != 0u || need.y != 0u) {
+            uint k;
+            bool hi;
+            if (need.x != 0u) { k = uint(findLSB(need.x)); need.x &= need.x - 1u; hi = false; }
+            else              { k = uint(findLSB(need.y)); need.y &= need.y - 1u; hi = true; }
+            uint bit = 1u << k;
+            float pO, pS;
+            if (!hi) {
+                pO = ((mO0.x & bit) != 0u ? wO.x : 0.0) + ((mO1.x & bit) != 0u ? wO.y : 0.0)
+                   + ((mO2.x & bit) != 0u ? wO.z : 0.0) + ((mO3.x & bit) != 0u ? wO.w : 0.0);
+                pS = testSun ? (((mS0.x & bit) != 0u ? wS.x : 0.0) + ((mS1.x & bit) != 0u ? wS.y : 0.0)
+                              + ((mS2.x & bit) != 0u ? wS.z : 0.0) + ((mS3.x & bit) != 0u ? wS.w : 0.0)) : 1.0;
+            } else {
+                pO = ((mO0.y & bit) != 0u ? wO.x : 0.0) + ((mO1.y & bit) != 0u ? wO.y : 0.0)
+                   + ((mO2.y & bit) != 0u ? wO.z : 0.0) + ((mO3.y & bit) != 0u ? wO.w : 0.0);
+                pS = testSun ? (((mS0.y & bit) != 0u ? wS.x : 0.0) + ((mS1.y & bit) != 0u ? wS.y : 0.0)
+                              + ((mS2.y & bit) != 0u ? wS.z : 0.0) + ((mS3.y & bit) != 0u ? wS.w : 0.0)) : 1.0;
+            }
+            float wSmp = lobeSamples[L.sampleFirst + (hi ? (k + 32u) : k)].weight;
+            lost += (cs * (1.0 - pO * pS) + ce * (1.0 - pO)) * wSmp;
+        }
+    }
+    visible[J.visSlot].flareIntensity = max(0.0, J.unoccTotal - lost) * J.fluxScale;
+}

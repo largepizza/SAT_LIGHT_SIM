@@ -451,17 +451,20 @@
             "name": "Reflect Orbital",
             "category": "Reflectors",
             "type": "Reflect Orbital mirror",
-            "alt_km": 500.0,
-            "incl_deg": 0.0,
-            "num_planes": 10,
-            "per_plane": 500,
             "enabled": true,
-            "distribution": "Disk",
-            "alt_jitter_km": 0.05,
-            "raan_deg": 0.0,
-            "align_terminator": true,
-            "num_rings": 3,
-            "ring_spacing_km": 10.0
+            "distribution": "Shells",
+            "cluster_alt_jitter_km": 0.05,
+            "raan_spread_deg": 10.0,
+            "groups": [
+                {
+                    "alt_min_km": 490.0,
+                    "alt_max_km": 510.0,
+                    "sun_synchronous": true,
+                    "shells": 5,
+                    "planes_per_shell": 2,
+                    "per_plane": 500
+                }
+            ]
         },
         {
             "name": "Space Junk",

@@ -916,6 +916,197 @@ bool selfTestOcclusionGpuForm(const SatModel &m, const std::vector<SatTri> &tris
     return ok;
 }
 
+// Tier 3 baked octahedral bitmask self-test: evaluates the exact GPU hybrid path (bilinear 4-corner
+// baked rigid-cluster uint16 masks ANDed with live cross-group ray tests) against CPU evalSatLobesPosed.
+bool selfTestOcclusionMasks(const SatModel &m, const std::vector<SatTri> &tris, int budget, int samples)
+{
+    SatLobeBakeStats st;
+    std::vector<std::vector<int>> lobeTris;
+    std::vector<GpuSatLobe> lobes = bakeSatLobes(m, tris, budget, st, &lobeTris);
+    SatOcclusion occ = buildSatOcclusion(m, tris, lobes, lobeTris);
+    GpuSatOcclusionPack pack = packSatOcclusionGpu(m.groups, occ, lobes);
+    const int nG = (int)m.groups.size();
+    int n32 = 0, n64 = 0, n128 = 0, nClear = 0, nUnbaked = 0;
+    for (const GpuSatLobeOccMeta &mm : pack.lobeMeta)
+    {
+        if (mm.maskWordOffset == kOccMaskUnbaked) ++nUnbaked;
+        else if (mm.maskWordOffset == kOccMaskRigidClear) ++nClear;
+        else if ((mm.maskPack & 0xFFu) == 128u) ++n128;
+        else if ((mm.maskPack & 0xFFu) == 64u) ++n64;
+        else ++n32;
+    }
+
+    std::vector<glm::mat3> Bt(nG);
+    for (int g = 0; g < nG; ++g)
+        Bt[g] = glm::mat3(attTriadCoords(m.groups, g, {1, 0, 0}), attTriadCoords(m.groups, g, {0, 1, 0}),
+                          attTriadCoords(m.groups, g, {0, 0, 1}));
+
+    auto fetchMask64 = [&](uint32_t wordOff, uint32_t res, uint32_t fmt, uint32_t x, uint32_t y) -> uint64_t {
+        const uint32_t idx = y * res + x;
+        if (fmt == 0u)
+        {
+            const uint32_t w = pack.maskWords[wordOff + (idx >> 1u)];
+            return (idx & 1u) != 0u ? (uint64_t)(w >> 16u) : (uint64_t)(w & 0xFFFFu);
+        }
+        if (fmt == 1u)
+            return (uint64_t)pack.maskWords[wordOff + idx];
+        return (uint64_t)pack.maskWords[wordOff + 2u * idx] | ((uint64_t)pack.maskWords[wordOff + 2u * idx + 1u] << 32u);
+    };
+
+    std::mt19937 rng(7777);
+    std::normal_distribution<double> nd;
+    auto randDir = [&]() { return glm::normalize(glm::dvec3(nd(rng), nd(rng), nd(rng))); };
+    std::vector<double> dmag;
+    dmag.reserve((size_t)samples);
+    for (int iter = 0; iter < samples; ++iter)
+    {
+        AttGeometry geo;
+        geo.nadir = randDir();
+        geo.velocity = glm::normalize(glm::cross(geo.nadir, randDir()));
+        geo.sun = randDir();
+        geo.siteIdeal = geo.nadir;
+        std::vector<GroupPose> poses = evalGroupPoses(m.groups, geo, false);
+        const glm::dvec3 obs = randDir();
+
+        const double refI = evalSatLobesPosed(lobes, m.groups, poses, geo.sun, obs, nullptr, &occ, true);
+        if (refI < 1e-6)
+            continue;
+
+        glm::mat3 F[4];
+        glm::vec3 t[4] = {};
+        for (int g = 0; g < nG; ++g)
+            F[g] = glm::mat3(poses[g].R) * glm::transpose(Bt[g]);
+        for (int g = 1; g < nG; ++g)
+            if (m.groups[g].parent >= 0)
+            {
+                const int p = m.groups[g].parent;
+                glm::vec3 pivot = F[p] * glm::vec3(pack.originT[g]) + t[p];
+                t[g] = F[g] * (glm::transpose(F[p]) * (t[p] - pivot)) + pivot;
+            }
+
+        auto pivOff = [&](int g, uint32_t comp) {
+            if (comp >= pack.occluders.size() || m.groups[g].parent < 0)
+                return glm::vec3(0.0f);
+            const GpuSatOccluder &Oc = pack.occluders[comp];
+            return (F[m.groups[g].parent] - F[g]) * glm::vec3(Oc.pivotXT, Oc.pivotYT, Oc.pivotZT);
+        };
+
+        double hybridI = 0.0;
+        for (size_t li = 0; li < lobes.size(); ++li)
+        {
+            const GpuSatLobe &L = lobes[li];
+            const glm::dvec3 n = satLobeNormalPosed(lobes, m.groups, poses, (int)li);
+            const double lobeI = satLobeIntensitySun(n, L.area, L.diffArea, L.albedoD, L.f0, L.alpha2Mat,
+                                                     satLobeBeckmann(L), geo.sun, obs, L.transmission,
+                                                     satLobeMinnaert(L));
+            if (lobeI <= 0.0)
+                continue;
+            const GpuSatLobeOccMeta &mm = pack.lobeMeta[li];
+            double vis = 1.0;
+            if (L.sampleCount > 0 && (L.occluderMask | L.occluderMaskHi) != 0)
+            {
+                if (mm.maskWordOffset == kOccMaskUnbaked)
+                {
+                    vis = satLobeVisibility(occ, (int)li, (int)L.group, poses, geo.sun, true, obs);
+                }
+                else
+                {
+                    const uint32_t nS = L.sampleCount;
+                    const uint64_t fullBits = (nS == 64u) ? ~uint64_t(0) : ((uint64_t(1) << nS) - 1ull);
+                    uint64_t mO0 = fullBits, mO1 = fullBits, mO2 = fullBits, mO3 = fullBits;
+                    uint64_t mS0 = fullBits, mS1 = fullBits, mS2 = fullBits, mS3 = fullBits;
+                    float wO0 = 1.0f, wO1 = 0.0f, wO2 = 0.0f, wO3 = 0.0f;
+                    float wS0 = 1.0f, wS1 = 0.0f, wS2 = 0.0f, wS3 = 0.0f;
+                    if (mm.maskWordOffset != kOccMaskRigidClear)
+                    {
+                        const uint32_t res = mm.maskPack & 0xFFu;
+                        const bool fullSph = (mm.maskPack & (1u << 16u)) != 0u;
+                        const uint32_t fmt = (mm.maskPack >> 17u) & 3u;
+                        const glm::mat3 Ft = glm::transpose(F[L.group]);
+                        const glm::vec3 obsG = Ft * glm::vec3(obs);
+                        const glm::vec3 sunG = Ft * glm::vec3(geo.sun);
+                        glm::vec3 tb, bb;
+                        satLobeBasis(L.normalT, tb, bb);
+                        auto sampleQuad = [&](glm::vec3 dG, uint64_t &c0, uint64_t &c1, uint64_t &c2, uint64_t &c3,
+                                              float &w0, float &w1, float &w2, float &w3) {
+                            const glm::vec3 vl(glm::dot(dG, tb), glm::dot(dG, bb), glm::dot(dG, L.normalT));
+                            const glm::vec2 uv = fullSph ? satFullOctEncode(vl) : satHemiOctEncode(vl);
+                            const glm::vec2 g = glm::clamp(uv, glm::vec2(0.0f), glm::vec2(1.0f)) * (float)(res - 1u);
+                            const uint32_t x0 = std::min((uint32_t)g.x, res - 2u), y0 = std::min((uint32_t)g.y, res - 2u);
+                            const float fx = g.x - (float)x0, fy = g.y - (float)y0;
+                            c0 = fetchMask64(mm.maskWordOffset, res, fmt, x0, y0);
+                            c1 = fetchMask64(mm.maskWordOffset, res, fmt, x0 + 1u, y0);
+                            c2 = fetchMask64(mm.maskWordOffset, res, fmt, x0, y0 + 1u);
+                            c3 = fetchMask64(mm.maskWordOffset, res, fmt, x0 + 1u, y0 + 1u);
+                            w0 = (1.0f - fx) * (1.0f - fy);
+                            w1 = fx * (1.0f - fy);
+                            w2 = (1.0f - fx) * fy;
+                            w3 = fx * fy;
+                        };
+                        sampleQuad(obsG, mO0, mO1, mO2, mO3, wO0, wO1, wO2, wO3);
+                        sampleQuad(sunG, mS0, mS1, mS2, mS3, wS0, wS1, wS2, wS3);
+                    }
+                    uint64_t cmask = ((uint64_t)mm.crossMaskHi << 32) | mm.crossMaskLo;
+                    if (cmask != 0ull)
+                    {
+                        uint64_t liveO = fullBits, liveS = fullBits;
+                        const glm::mat3 &FP = F[L.group];
+                        for (uint32_t k = 0; k < nS; ++k)
+                        {
+                            const GpuSatLobeSample &S = pack.samples[L.sampleFirst + k];
+                            const glm::vec3 pw = FP * S.pT + t[L.group] + pivOff((int)L.group, S.comp);
+                            uint64_t msk = cmask & (S.comp < 64u ? ~(uint64_t(1) << S.comp) : ~uint64_t(0));
+                            bool bO = false, bS = false;
+                            while (msk != 0ull)
+                            {
+                                int oi = 0;
+                                while (!((msk >> oi) & 1ull)) ++oi;
+                                msk &= msk - 1ull;
+                                const GpuSatOccluder &O = pack.occluders[(size_t)oi];
+                                const glm::mat3 At = glm::transpose(glm::mat3(O.axisXT, O.axisYT, O.axisZT));
+                                const glm::mat3 toLocal = At * glm::transpose(F[O.group]);
+                                const glm::vec3 org = toLocal * (pw - t[O.group] - pivOff((int)O.group, (uint32_t)oi)) - At * O.centerT;
+                                if (gpuRayHitsOccluder(O.kind, O.half, org, toLocal * glm::vec3(obs))) { bO = true; break; }
+                                if (!bS && gpuRayHitsOccluder(O.kind, O.half, org, toLocal * glm::vec3(geo.sun))) bS = true;
+                            }
+                            if (bO) liveO &= ~(uint64_t(1) << k);
+                            if (bS) liveS &= ~(uint64_t(1) << k);
+                        }
+                        mO0 &= liveO; mO1 &= liveO; mO2 &= liveO; mO3 &= liveO;
+                        mS0 &= liveS; mS1 &= liveS; mS2 &= liveS; mS3 &= liveS;
+                    }
+                    const uint64_t allClear = (mO0 & mO1 & mO2 & mO3) & (mS0 & mS1 & mS2 & mS3);
+                    uint64_t need = fullBits & ~allClear;
+                    double lost = 0.0;
+                    while (need != 0ull)
+                    {
+                        uint32_t k = 0;
+                        while (!((need >> k) & 1ull)) ++k;
+                        need &= need - 1ull;
+                        const uint64_t bit = uint64_t(1) << k;
+                        const float pO = ((mO0 & bit) ? wO0 : 0.0f) + ((mO1 & bit) ? wO1 : 0.0f) +
+                                         ((mO2 & bit) ? wO2 : 0.0f) + ((mO3 & bit) ? wO3 : 0.0f);
+                        const float pS = ((mS0 & bit) ? wS0 : 0.0f) + ((mS1 & bit) ? wS1 : 0.0f) +
+                                         ((mS2 & bit) ? wS2 : 0.0f) + ((mS3 & bit) ? wS3 : 0.0f);
+                        lost += pack.samples[L.sampleFirst + k].weight * (1.0 - (double)pO * (double)pS);
+                    }
+                    vis = std::max(0.0, 1.0 - lost);
+                }
+            }
+            hybridI += lobeI * vis;
+        }
+        const double dm = std::abs(-2.5 * std::log10(std::max(hybridI, 1e-30) / std::max(refI, 1e-30)));
+        dmag.push_back(dm);
+    }
+    std::sort(dmag.begin(), dmag.end());
+    const double p95 = dmag.empty() ? 0.0 : dmag[(size_t)(0.95 * (double)(dmag.size() - 1))];
+    const double p50 = dmag.empty() ? 0.0 : dmag[dmag.size() / 2];
+    const bool ok = p95 <= 0.12 && p50 <= 0.01;
+    std::printf("  %s occlusion oct-masks (%d 32x32, %d 64x64, %d 128x128, %d clear, %d live; %.1f KB): median %.4f, p95 %.4f mag (gate p95 <= 0.12, p50 <= 0.01)\n",
+                ok ? "ok  " : "FAIL", n32, n64, n128, nClear, nUnbaked, pack.maskWords.size() * 4.0 / 1024.0, p50, p95);
+    return ok;
+}
+
 // Benchmark file check (design page M3): a file's own observations must reproduce the statistics
 // the paper printed, which proves the transcription; a differential file's published difference
 // must follow from its two referenced files. Printed values are rounded, so a scalar may differ by
@@ -1471,6 +1662,7 @@ int main(int argc, char **argv)
             selfTestFailures += selfTestModel(m, tris, budget, selfTestSamples) ? 0 : 1;
             selfTestFailures += selfTestOcclusion(m, tris, std::max(200, selfTestSamples / 4)) ? 0 : 1;
             selfTestFailures += selfTestOcclusionGpuForm(m, tris, budget, std::max(200, selfTestSamples / 4)) ? 0 : 1;
+            selfTestFailures += selfTestOcclusionMasks(m, tris, budget, std::max(200, selfTestSamples / 4)) ? 0 : 1;
             selfTestFailures += selfTestTrace(m, id, budget) ? 0 : 1;
             selfTestFailures += selfTestBulkExport(m, budget) ? 0 : 1;
         }
