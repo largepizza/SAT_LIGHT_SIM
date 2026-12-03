@@ -91,7 +91,7 @@ convention; natural = `kSkyMagPristine` 22.0 mag/arcsec^2), so the sky is 22 - 2
   (0.4 + 0.6 ef) / 0.5556 (1 at the zenith, 1.8 at the horizon: the air path), dome = (ef - 0.259) / 0.741 (0 at the
   zenith, so the zenith has no azimuth seam; 1 at the horizon), ef = 0.35 / (z + 0.35).
 - **Recomputed** when the eye moves 200 m or 20 m in height (5-30k sources, 0.01-0.2 ms; nothing in a still view),
-  eased (`mwFadeInTimeS` toward a darker sky, `mwFadeOutTimeS` toward a brighter one), x "Skyglow (x calibrated)"
+  eased (`mwFadeInTimeS` toward a darker sky, `mwFadeOutTimeS` toward a brighter one), x "Skyglow (Light Pollution), x calibrated"
   (`photometry.skyglow_gain`, 1 = calibrated; Photometry slot 6, where "Pollution gain" was).
 - **lightDomeBuf** (36 floats, mirrored whole): [0,16) `lightDomeAz` = the legacy point-source wash-out R / (R + 15), R
   the ratio toward the sector's horizon (half at ~19 mag/arcsec^2), read by sat_flare.comp, planets, comets' heads and

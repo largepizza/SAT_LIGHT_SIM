@@ -27,6 +27,11 @@ flickering city lights, horizon clouds from orbit and jumping satellite glares.
 
 ### Changed
 
+- **The interface follows Windows' display scaling.** On a 4K (or any high-DPI) screen the UI is drawn at Text
+  scale times the monitor's display scaling, so at 150% it is half as big again and stays the same size on screen
+  when the window moves to a monitor with another setting. Text scale now goes up to 4x (it stopped at 2x).
+- **The skyglow slider says what it is.** Settings → Photometry → Sky dimming's "Skyglow (Light Pollution), x
+  calibrated" (was "Skyglow (x calibrated)"), so searching Settings for "light pollution" finds it.
 - **The Reflect beam sound has its own volume.** Settings → Sound → Ambience mix (advanced) has a "Reflect beams"
   slider for the beam glare chord and the beam-site hum, which used to share the "Space" slider. Its default is the
   old Space default, so the mix sounds the same until you move it; 0 silences the beams.

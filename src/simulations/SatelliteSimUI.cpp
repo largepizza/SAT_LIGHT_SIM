@@ -5379,7 +5379,9 @@ void SatelliteSim::buildSettingsDisplayTab(const UIInput &inp, UIRenderer &ui)
     }
     {
         float s = uiScaleUser;
-        if (stepper("UiScale", tx(Txt::LblTextScale), s, 0.75f, 2.0f, 0.125f, "%.2fx", 1.0f, nullptr))
+        // 0.75-4 (2026-12-03): the UI is drawn at this x Windows' display scaling for the window's monitor (uiDpiScale).
+        if (stepper("UiScale", tx(Txt::LblTextScale), s, kUiScaleUserMin, kUiScaleUserMax, 0.125f, "%.2fx", 1.0f,
+                    tx(Txt::TipTextScaleDisplayScaling)))
             uiScaleUser = s;
     }
     // (2026-10-21) The automatic part of the UI scale: smaller on a short window (1 at 1000 px and up, 0.77 at 768, 0.72 at 720),
@@ -9999,7 +10001,7 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         auto &d = j["display"];
         if (schemaMatches)
         {
-            uiScaleUser = std::clamp(d.value("ui_scale", uiScaleUser), 0.75f, 2.0f);
+            uiScaleUser = std::clamp(d.value("ui_scale", uiScaleUser), kUiScaleUserMin, kUiScaleUserMax);
             uiScaleAuto = d.value("ui_auto_scale", uiScaleAuto);
             renderScale = d.value("render_scale", renderScale);
             computeFollowsRenderScale = d.value("clouds_follow_render_scale", computeFollowsRenderScale);

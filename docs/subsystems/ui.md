@@ -159,10 +159,17 @@ SatelliteSim.cpp / SatelliteSimLaunches.cpp, some report and bookmark messages).
   over every window); a scroll container in another root passes that root's z (the note bar's `textArea(...,
   layerZ = 44)`). Tooltips (100) and root overlays (toasts, banners, the hints' popup and outline) are above windows on purpose.
 - **Low resolutions (2026-10-21; the user: "the Missions window occupies the entire screen basically"):**
-  - **The UI scale is the setting x the window's height.** `uiScaleUser` = "Text scale" (`display.ui_scale`, 1.5);
-    `uiScale`, which every builder reads, = it x `uiAutoScaleFactor(screenH)` = clamp(H / 1000, 0.7, 1) when "Scale
-    with window" (`display.ui_auto_scale`, on) — recomputed at the top of buildUI (`updateUiScale`). Nothing changes
-    at 1000 px and taller (a maximized window on a 1080p desktop is 1009). **`fs()` never lets the automatic factor take text below `kAutoFontFloorPx` = 12 px**
+  - **The UI scale is the setting x the monitor's display scaling x the window's height.** `uiScaleUser` = "Text
+    scale" (`display.ui_scale`, 1.5, 0.75-4: `kUiScaleUserMin/Max`; the cap was 2 until 2026-12-03); `uiDpiScale` =
+    `glfwGetWindowContentScale` of the window (1.5 at Windows' 150%; GLFW 3.4 makes the process per-monitor DPI
+    aware, so the swapchain is in real pixels and nothing stretches it; 1 on macOS, whose framebuffer is in points
+    since `GLFW_COCOA_RETINA_FRAMEBUFFER` is off), re-read every frame so moving to another monitor follows it.
+    `uiScaleOwn` = the two (the player's size, what fs()'s floor compares to); `uiScale`, which every builder reads,
+    = it x `uiAutoScaleFactor(screenH / uiDpiScale)` = clamp(logical H / 1000, 0.7, 1) when "Scale with window"
+    (`display.ui_auto_scale`, on) — recomputed at the top of buildUI (`updateUiScale`). So 4K at 150% lays out as
+    1440p at 100%. Nothing changes at 1000 logical px and taller (a maximized window on a 1080p desktop is 1009).
+    The harness pins the factor with `ui scale <x> dpi=1` (ui_lowres.py always does, so its sizes are real pixels
+    whatever the harness monitor's scaling); `state` -> `render.ui_dpi_scale` reads it. **`fs()` never lets the automatic factor take text below `kAutoFontFloorPx` = 12 px**
     (or the player's own size where that is smaller; it was 16 px, the bitmap font's floor, until the SDF atlas of
     2026-10-21), so on a short window text goes to 12-13 px along with the paddings, titles and fixed-size boxes. Never write `uiScale` itself: it is overwritten every frame.
   - **No window is larger than the screen:** `buildResizableWindow` caps the maximum AND minimum size at the screen

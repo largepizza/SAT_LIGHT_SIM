@@ -21,6 +21,9 @@ shade its own flares by default.
   dawn band, like Starmind's sun-synchronous satellites.
 - **Old launch trails turn to wispy high cloud.** Exhaust a few minutes old high up spreads into a thin, wind-sheared
   sheet of ice cloud instead of a few huge ovals, and it is up to ~5 ms cheaper on busy views.
+- **Sharp, right-sized UI on 4K screens.** The interface follows Windows' display scaling for the monitor the window
+  is on, so at 150% it is half as big again and keeps its size when you move the window to another monitor. Text
+  scale now goes up to 4x. If you had raised Text scale to make up for a high-DPI screen, you may want to lower it.
 - **A volume for the beam sound.** Settings > Sound > Ambience mix (advanced) has a "Reflect beams" slider.
 
 ## Changed defaults

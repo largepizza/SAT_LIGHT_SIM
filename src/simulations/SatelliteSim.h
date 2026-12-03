@@ -8013,15 +8013,39 @@ private:
     bool showIntro = true;
     bool uiVisible = true;
     bool iconsLoaded = false;
-    // UI scale (2026-10-21, low resolutions): `uiScaleUser` is the player's setting (display.ui_scale, "Text scale",
-    // 0.75-2.0); `uiScale` is what every builder reads = uiScaleUser x uiAutoScaleFactor(window height) when
-    // `uiScaleAuto` (display.ui_auto_scale, default on): 1 at 1000 px and taller (a maximized window on a 1080p desktop is ~1009), down to 0.7 at 700 px.
-    // Set once per frame at the top of buildUI (updateUiScale). fs() never lets the auto factor take text below kAutoFontFloorPx (12 px; 16 before the SDF font).
+    // UI scale (2026-10-21, low resolutions; 2026-12-03, high-DPI): `uiScaleUser` is the player's setting
+    // (display.ui_scale, "Text scale", kUiScaleUserMin-Max); `uiDpiScale` is the OS display scaling of the window's
+    // monitor (glfwGetWindowContentScale: 1.5 at Windows' 150%; GLFW 3.4 makes the process per-monitor DPI aware, so
+    // the window is in real pixels and nothing else stretches it). The player's own size is uiScaleUser x uiDpiScale;
+    // `uiScale`, what every builder reads, is that x uiAutoScaleFactor(window height / uiDpiScale) when `uiScaleAuto`
+    // (display.ui_auto_scale, default on): 1 at 1000 logical px and taller, down to 0.7 at 700. So a 4K screen at
+    // 150% is laid out as a 1440p one at 100%, at 1.5x the pixels. Set once per frame at the top of buildUI
+    // (updateUiScale). fs() never lets the auto factor take text below kAutoFontFloorPx (12 px; 16 before the SDF font).
+    static constexpr float kUiScaleUserMin = 0.75f, kUiScaleUserMax = 4.0f; // max 2.0 until 2026-12-03
     float uiScale = 1.5f;     // effective (per frame)
     float uiScaleUser = 1.5f; // the setting
+    float uiScaleOwn = 1.5f;  // uiScaleUser x uiDpiScale (per frame): the player's size before the window-height factor
+    float uiDpiScale = 1.0f;  // the monitor's display scaling (per frame)
+    float uiDpiOverride = 0.0f; // harness `ui scale ... dpi=`: > 0 pins uiDpiScale (0 = follow the monitor)
     bool uiScaleAuto = true;
     static float uiAutoScaleFactor(float screenH) { return screenH > 0.0f ? std::clamp(screenH / 1000.0f, 0.7f, 1.0f) : 1.0f; }
-    void updateUiScale(float screenH) { uiScale = uiScaleUser * (uiScaleAuto ? uiAutoScaleFactor(screenH) : 1.0f); }
+    float monitorDpiScale() const
+    {
+#ifdef __APPLE__
+        return 1.0f; // GLFW_COCOA_RETINA_FRAMEBUFFER is off: the framebuffer is already in points
+#else
+        float sx = 1.0f, sy = 1.0f;
+        if (win)
+            glfwGetWindowContentScale(win, &sx, &sy);
+        return std::isfinite(sy) && sy > 0.0f ? std::clamp(sy, 0.5f, 4.0f) : 1.0f;
+#endif
+    }
+    void updateUiScale(float screenH)
+    {
+        uiDpiScale = uiDpiOverride > 0.0f ? uiDpiOverride : monitorDpiScale();
+        uiScaleOwn = uiScaleUser * uiDpiScale;
+        uiScale = uiScaleOwn * (uiScaleAuto ? uiAutoScaleFactor(screenH / uiDpiScale) : 1.0f);
+    }
     // UI colour theme (UIPalette.h: 0 Default, 1 Navy, 2 Night red, 3 Midnight = the default), display.ui_theme. buildUI applies it
     // (applyUiTheme + the renderer's night filter) whenever it differs from what is applied.
     int uiTheme = 3; // Midnight (the default since 2026-10-15)
@@ -11082,7 +11106,7 @@ private:
     static constexpr int kAutoFontFloorPx = 12;
     uint16_t fs(int base) const
     {
-        const int eff = (int)(base * uiScale + 0.5f), user = (int)(base * uiScaleUser + 0.5f);
+        const int eff = (int)(base * uiScale + 0.5f), user = (int)(base * uiScaleOwn + 0.5f);
         return (uint16_t)std::max(8, std::max(eff, std::min(user, kAutoFontFloorPx)));
     }
     // Defined in SatelliteSimUI.cpp — need AudioSystem's complete type (only forward-declared here).
