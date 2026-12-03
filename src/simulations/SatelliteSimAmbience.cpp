@@ -764,7 +764,7 @@ void SatelliteSim::updateAmbience(float dt)
     ambience_->setFadeScales(ambFadeInScale, ambFadeOutScale);
     ambience_->setRootHz((float)std::exp2(tonal_.rootLog2));
     ambience_->setTonal(tonal_.scale, tonal_.chord, ambience_->tonality().tension);
-    for (size_t g = 0; g < Ambience::groupNames().size() && g < 6; ++g)
+    for (size_t g = 0; g < Ambience::groupNames().size() && g < 7; ++g)
         ambience_->setGroupGain(Ambience::groupNames()[g], ambGroupGain[g]);
     {
         FPROF_SCOPE("ambience.update");

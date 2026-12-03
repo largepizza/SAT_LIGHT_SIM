@@ -3,7 +3,7 @@
   "_about": [
     "Ambient sound layers (SatelliteSim ambience; loader src/simulations/Ambience.h, drivers in SatelliteSimAmbience.cpp).",
     "A layer's gain = gain x its group's gain x every 'when' ramp x the best 'any' alternative; it slews linearly to that, up in fade_in_s, down in fade_out_s.",
-    "Groups (Sound tab gains): wind water nature city space machines. A synth param given as {\"root\": k} is k x the tonal root, so pitched voices share one key.",
+    "Groups (Sound tab gains): wind water nature city space machines beams. A synth param given as {\"root\": k} is k x the tonal root, so pitched voices share one key.",
     "The tonal root FOLLOWS THE MUSIC (Sound tab 'Key follows the music'): the playing track's tonic at its live tuning, gliding to the next track's through the gap. Tracks are analysed at startup (src/MusicAnalysis.h; cached in <user data>/music_analysis).",
     "A param given as {\"tonal\": \"scale\" | \"chord\" | \"tension\"} gets a pitch-class mask relative to the root: the track's pitch set, the chord it is on now, the tension tones below.",
     "Ramp [a, b]: 0 at a -> 1 at b (a > b falls). [a, b, c, d]: rises a -> b, falls c -> d.",
@@ -325,7 +325,7 @@
     },
     {
       "id": "beam_glare",
-      "group": "space",
+      "group": "beams",
       "synth": "pad",
       "gain": 0.32,
       "fade_in_s": 0.5,
@@ -342,7 +342,7 @@
     },
     {
       "id": "beam_site_hum",
-      "group": "space",
+      "group": "beams",
       "synth": "bass",
       "gain": 0.55,
       "fade_in_s": 4.0,

@@ -8035,13 +8035,14 @@ private:
     float ambienceVol_ = 0.7f;
     // Sound tab (advanced) — persisted under "audio". Defaults are the user's own settings.json
     // (2026-09-26), rounded to 2 s.f. per the cloud/photometry rule: fades 0.27/0.32, root 41 Hz,
-    // group gains (Ambience::groupNames() order) 0.93 / 1.0 / 1.0 / 1.6 / 1.2 / 2.0.
+    // group gains (Ambience::groupNames() order) 0.93 / 1.0 / 1.0 / 1.6 / 1.2 / 2.0, then beams 1.2 (2026-12-02: the
+    // Reflect beam pad + site hum moved out of "space" into their own group, at space's default so the mix is unchanged).
     float musicGapS = 30.0f;          // silence between tracks, for the ambience
     float ambFadeInScale = 0.27f;     // multiplies every layer's fade_in_s
     float ambFadeOutScale = 0.32f;    // ... and fade_out_s
     float musicAltFade = 1.0f;        // music bus multiplier from altitude (updateAmbience)
     float ambRootHz = 41.0f;          // the tonal root every pitched ambience voice is a multiple of
-    float ambGroupGain[6] = {0.93f, 1.0f, 1.0f, 1.6f, 1.2f, 2.0f}; // Ambience::groupNames() order
+    float ambGroupGain[7] = {0.93f, 1.0f, 1.0f, 1.6f, 1.2f, 2.0f, 1.2f}; // Ambience::groupNames() order
     // ── Ambient sound (SatelliteSimAmbience.cpp, the layer table in Ambience.h) ─────────────────
     // The sim's side: the context drivers, computed each frame from the CAMERA (in follow mode the
     // camera, not the parked telescope — ambience is what the listener hears).

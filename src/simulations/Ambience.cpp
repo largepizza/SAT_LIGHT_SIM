@@ -369,7 +369,7 @@ bool Ambience::load(const std::string &path, std::string &err)
 
 const std::vector<std::string> &Ambience::groupNames()
 {
-    static const std::vector<std::string> k = {"wind", "water", "nature", "city", "space", "machines"};
+    static const std::vector<std::string> k = {"wind", "water", "nature", "city", "space", "machines", "beams"};
     return k;
 }
 

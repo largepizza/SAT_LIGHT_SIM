@@ -5048,6 +5048,7 @@ void SatelliteSim::buildSettingsSoundTab(const UIInput &inp, UIRenderer &ui)
         {tx(Txt::SldCity), &ambGroupGain[3], 0.0f, 2.0f, 0.05f, "%.2f", 106},
         {tx(Txt::SldSpace), &ambGroupGain[4], 0.0f, 2.0f, 0.05f, "%.2f", 107},
         {tx(Txt::SldMachines), &ambGroupGain[5], 0.0f, 2.0f, 0.05f, "%.2f", 108},
+        {tx(Txt::SldBeamSounds), &ambGroupGain[6], 0.0f, 2.0f, 0.05f, "%.2f", 109},
     };
     buildCloudSliderRows(inp, ui, amb, (int)(sizeof(amb) / sizeof(amb[0])), false);
     if (audio_)
@@ -10111,7 +10112,7 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         ambSoundQuick = a.value("sound_quick", ambSoundQuick);
         ambSoundInstant = a.value("sound_instant", ambSoundInstant);
         if (a.contains("ambience_groups") && a["ambience_groups"].is_object())
-            for (size_t g = 0; g < Ambience::groupNames().size() && g < 6; ++g)
+            for (size_t g = 0; g < Ambience::groupNames().size() && g < 7; ++g)
                 ambGroupGain[g] = a["ambience_groups"].value(Ambience::groupNames()[g], ambGroupGain[g]);
         if (audio_)
             audio_->setMusicGap(musicGapS);
@@ -11174,7 +11175,7 @@ nlohmann::json SatelliteSim::buildSettingsJson()
         {"sound_instant", ambSoundInstant}};
     {
         nlohmann::json g = nlohmann::json::object();
-        for (size_t k = 0; k < Ambience::groupNames().size() && k < 6; ++k)
+        for (size_t k = 0; k < Ambience::groupNames().size() && k < 7; ++k)
             g[Ambience::groupNames()[k]] = ambGroupGain[k];
         j["audio"]["ambience_groups"] = g;
     }

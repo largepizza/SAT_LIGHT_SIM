@@ -36,7 +36,9 @@ Location- and context-aware ambience on its own bus under the music (Settings �
   5/3, 2) of 4× and 3×, the cabin and aurora hums on 1× and 2× — they overlap in LEO and stay
   consonant. The first cut's FSK beeps (2.4 kHz, squared-off) and disk clicks + fan noise read as
   brash and as audio glitches; they were replaced by the two drones.
-- **Groups** (`"group"`: wind water nature city space machines) each have a gain on the Sound tab.
+- **Groups** (`"group"`: wind water nature city space machines beams) each have a gain on the Sound tab. `beams`
+  (2026-12-02) holds only `beam_glare` and `beam_site_hum`, so the Reflect beam sound has its own slider ("Reflect
+  beams", slot idx 109, default 1.2 = the `space` default it used to ride on).
 - **Rain (2026-09-28):** driver `rain` = the cloud field's rain rate at the eye (cloud_v2_march.comp ->
   `terrainFrame.w` -> `terrainFrameMapped[3]`, eased 2 s) — the value the on-screen streaks use; layer
   `rain` (group water) plays synth `rain`: a band-passed hiss, a low rumble for heavy rain and a Poisson
@@ -339,8 +341,8 @@ Location- and context-aware ambience on its own bus under the music (Settings �
   "Distant sounds arrive within 3 s" (`audio.sound_quick`, on: thunder and rocket noise never later than 3 s; off:
   the full speed-of-sound delay; "Thunder is played by a playhead" above).
   **Advanced**: "Key follows the music" (on), music gap, fade in/out multipliers, tonal root (used only
-  with the key not following), six group gains —
-  `buildCloudSliderRows(..., marksPreset=false)` at slot idx 99-108 (the slot arrays are 112 now;
+  with the key not following), seven group gains —
+  `buildCloudSliderRows(..., marksPreset=false)` at slot idx 99-109 (the slot arrays are 112 now;
   idx 110/111 are the satellite ocean-glint pair below, rendered from the Ocean tab).
 - Verification: docs/HARNESS.md "Ambient sound" — `audio state/record/expect/force/music/tonality`,
   `ambience_tour.satcmd` (self-checking), `ambience_beams.satcmd` (the glare drivers read back per

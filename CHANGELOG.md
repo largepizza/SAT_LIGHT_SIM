@@ -23,6 +23,9 @@
 
 ### Changed
 
+- **The Reflect beam sound has its own volume.** Settings → Sound → Ambience mix (advanced) has a "Reflect beams"
+  slider for the beam glare chord and the beam-site hum, which used to share the "Space" slider. Its default is the
+  old Space default, so the mix sounds the same until you move it; 0 silences the beams.
 - **Starmind flies in clusters of 10.** SpaceX describes each Starmind cluster as "10-ish satellites", so the
   formation rings now hold 10 satellites instead of 8, and each Starship launches one full ring. The constellation
   is still counted in satellites: 996,780 satellites in 99,678 clusters, against the 1,000,000 cap.
