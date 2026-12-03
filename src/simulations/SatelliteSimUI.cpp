@@ -1493,6 +1493,53 @@ void SatelliteSim::buildRightHudPanel(const UIInput &inp, UIRenderer &ui)
                                  .cornerRadius = CLAY_CORNER_RADIUS(Style::panelCornerRadius),
                                  .floating = {.offset = {-12.0f, -12.0f}, .zIndex = 5, .attachPoints = {.element = CLAY_ATTACH_POINT_RIGHT_BOTTOM, .parent = CLAY_ATTACH_POINT_RIGHT_BOTTOM}, .attachTo = CLAY_ATTACH_TO_ROOT}})
     {
+        // ── Nearest place + Look up (2026-12-02, SatelliteSimPlaces.cpp) ──────
+        // The label names the closest city / reflector site / launch site below 100 km (placesTick keeps it); the
+        // field takes a name and goes there. Compact (low resolutions) drops the label, never the field.
+        if (nearestPlaceName_[0] && !hudCompact_)
+        {
+            CLAY(CLAY_ID("SBNearest"), {.layout = {.sizing = {CLAY_SIZING_FIT(0), CLAY_SIZING_FIT(0)},
+                                                   .childGap = 5,
+                                                   .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
+                                                   .layoutDirection = CLAY_LEFT_TO_RIGHT}})
+            {
+                ui.tooltip(inp, Clay_Hovered(), nearestPlaceTip_, fs(11));
+                CLAY_TEXT((Clay_String{false, (int32_t)strlen(nearestPlaceName_), nearestPlaceName_}),
+                          CLAY_TEXT_CONFIG({.textColor = Pal::volLabel, .fontSize = fs(12), .wrapMode = CLAY_TEXT_WRAP_NONE}));
+                if (nearestPlaceDist_[0])
+                    CLAY_TEXT((Clay_String{false, (int32_t)strlen(nearestPlaceDist_), nearestPlaceDist_}),
+                              CLAY_TEXT_CONFIG({.textColor = Pal::textDim, .fontSize = fs(11), .wrapMode = CLAY_TEXT_WRAP_NONE}));
+            }
+            CLAY(CLAY_ID("SBDivNearest"), {.layout = {.sizing = {CLAY_SIZING_FIXED(1), CLAY_SIZING_FIXED(20)}},
+                                           .backgroundColor = Pal::divider}) {}
+        }
+        {
+            const bool notFound = lookupNotFoundT_ > 0.0f;
+            std::string typed;
+            if (inlineTextField(inp, ui, CLAY_ID("SBLookupField"), notFound ? tx(Txt::LblLookUpNotFound) : tx(Txt::LblLookUp),
+                                std::string(), typed, (float)fs(12) * 7.0f, 12, notFound ? Pal::textWarn : Pal::textDim,
+                                tx(Txt::TipLookUp)))
+            {
+                typed = hudTrim(typed);
+                std::string went;
+                if (!typed.empty() && lookupPlace(typed, &went))
+                {
+                    snprintf(screenshotToastText, sizeof(screenshotToastText), tx(Txt::FmtLookUpWent), went.c_str());
+                    screenshotToastTimer = 2.5f;
+                    screenshotToastWarn = false;
+                }
+                else if (!typed.empty())
+                {
+                    lookupNotFoundT_ = 3.0f;
+                    snprintf(screenshotToastText, sizeof(screenshotToastText), tx(Txt::FmtLookUpNotFound), typed.c_str());
+                    screenshotToastTimer = 3.0f;
+                    screenshotToastWarn = true;
+                }
+            }
+        }
+        CLAY(CLAY_ID("SBDivLookup"), {.layout = {.sizing = {CLAY_SIZING_FIXED(1), CLAY_SIZING_FIXED(20)}},
+                                      .backgroundColor = Pal::divider}) {}
+
         // ── Lat display (scroll to adjust) ────────────────────────────────
         CLAY(CLAY_ID("SBLatDisplay"), {.layout = {
                                            .sizing = {CLAY_SIZING_FIT(0), CLAY_SIZING_FIT(0)},

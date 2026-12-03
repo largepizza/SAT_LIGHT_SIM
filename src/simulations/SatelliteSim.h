@@ -9545,6 +9545,27 @@ private:
     bool setAltitudeFromText(const std::string &text);   // in the HUD's unit (km / mi), or with m/km/ft/mi
     void setObserverLatLon(double latDeg, double lonDeg);
 
+    // ── Places (2026-12-02, SatelliteSimPlaces.cpp): the bottom bar's Look up field + nearest-place label ─────
+    // One index of cities (data/cities.tsv, GeoNames), reflector sites (the loaded reflector_targets.json) and
+    // launch sites (launches.json "sites"), built on first use. placesTick (each frame) refreshes the nearest-place
+    // label at 4 Hz once the observer moved, and lands a look-up on the GPU's ground a few frames after the jump.
+    struct PlaceIndex;                         // (opaque; shared_ptr so the incomplete type can be destroyed here)
+    std::shared_ptr<PlaceIndex> places_;
+    char nearestPlaceName_[48] = {};           // the label ("" = hidden: above kNearestPlaceMaxAltM, or nothing near)
+    char nearestPlaceDist_[16] = {};           // "4 km" ("" under 1 km)
+    char nearestPlaceTip_[160] = {};           // the tooltip: full name, region / country, kind
+    float nearestPlaceAge_ = 1e9f;             // seconds since the last recompute
+    glm::dvec3 nearestPlaceAt_{0.0};           // the observer's unit vector at the last recompute
+    float lookupNotFoundT_ = 0.0f;             // > 0: the field reads "Not found" (seconds left)
+    int lookupGroundFrames_ = 0;               // > 0: frames until the look-up's altitude is re-based on the GPU ground
+    double lookupLat_ = 0.0, lookupLon_ = 0.0; // where the last look-up went (the refine checks we are still there)
+    static constexpr float kLookupAglM = 200.0f;            // a look-up lands this far above the ground
+    static constexpr float kNearestPlaceMaxAltM = 100000.0f; // the label shows below this altitude (MSL)
+    static constexpr double kNearestPlaceMaxKm = 500.0;     // ... and when the nearest place is this close
+    void placesEnsure();
+    void placesTick(float dt);
+    bool lookupPlace(const std::string &query, std::string *went = nullptr); // false = nothing matched
+
     // ── ECI → ENU rotation (updated each frame in updatePositions) ────────────
     // Encodes the surface-fixed observer's local frame in ECI coordinates.
     glm::vec4 eci2enuX{1, 0, 0, 0}; // East  basis in ECI

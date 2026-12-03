@@ -4,6 +4,12 @@
 
 ### Added
 
+- **Look up a place, and see where you are.** The bottom bar has a "Look up" field left of the latitude: click it,
+  type a city, a reflector site or a launch site and press Enter to go there, 200 m above the ground. Case, accents
+  and punctuation don't matter ("sao paulo", "new york"), the bigger city wins ("Paris"), and "Paris, Texas" or
+  "Portland, OR" narrows it; an unknown name reads "Not found". Left of the field, below 100 km, the bar names the
+  nearest city, reflector site or launch site and how far it is ("Lille 3 km"). City names: GeoNames (CC BY 4.0),
+  about 25,700 places of 20,000 people or more.
 - **Lobe explorer.** The Info window's new "Lobes" button opens a window for the selected satellite: a map of how
   bright it looks from every direction around it, for its Sun, earthshine and pose right now, beside the list of its
   lobes. Colour the map by lobe or by magnitude; point at it to read the brightness and which lobes it comes from;

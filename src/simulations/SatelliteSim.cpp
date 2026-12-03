@@ -1922,6 +1922,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
     if (followActive)
         updateFollow(dt); // Phase 4e: ride along with the followed satellite at this sim time
     inertialTick();       // the inertial camera lock: the view (and with hold the eye) fixed in ECI at this time
+    placesTick(dt);       // the bottom bar's nearest-place label + a look-up's landing (SatelliteSimPlaces.cpp)
     {
         CpuTimer _t(cpuAccumMs[CPU_UPDATE_POSITIONS]);
         updatePositions((double)simDayJ2000 * 86400.0 + simSecInDay, simDt);

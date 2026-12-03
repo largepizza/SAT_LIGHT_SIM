@@ -229,6 +229,24 @@ SatelliteSim.cpp / SatelliteSimLaunches.cpp, some report and bookmark messages).
   `obsHeightOffset` is already above SEA LEVEL (floored at the ground), so MSL = max(ground, offset) and AGL =
   max(0, offset - ground), the ground the GPU's when the depth pass runs. Harness `expect state.<path>`
   (`tools/harness/scripts/ui_windows.satcmd`).
+- **Look up + nearest place (2026-12-02, `SatelliteSimPlaces.cpp`):** left of the latitude the right panel has a
+  "Look up" `inlineTextField` (`SBLookupField`, empty edit text) and, left of that, the nearest-place label
+  (`SBNearest`: name + distance, the tooltip the region / country and kind). One index (`PlaceIndex`, built on first
+  use) holds the cities of `data/cities.tsv` (GeoNames cities15000, places >= 20,000 people, ~25.7k rows, CC BY 4.0,
+  baked by `tools/make_cities.py`; credit in THIRD_PARTY_NOTICES.txt), the loaded reflector sites (minus the
+  observer-spawn pin) and launches.json's sites. Matching folds case, Latin accents (UTF-8 U+00C0-U+017F) and
+  punctuation (apostrophes vanish, others separate words); tiers are whole name > name prefix > a later word's
+  prefix, ties go to the bigger city (sites count 0). Text after a comma narrows cities by country name / ISO2 /
+  region name / region code ("Portland, OR", "Paris, Texas", "usa" / "uk" aliases); a site is matched on its whole
+  name with the commas as spaces. A hit calls `setObserverLatLon`, sets `obsHeightOffset` = CPU DEM + 200 m
+  (`kLookupAglM`), cuts the temporal histories, and 4 frames later `placesTick` re-bases it on the GPU's ground
+  (`terrainFrameMapped[1]`, the harness `observer agl=` approach: the CPU DEM is off by hundreds of metres on a
+  coast). A miss leaves the observer, turns the readout amber "Not found" for 3 s and toasts. The label recomputes at
+  most 4 Hz and only after ~20 m of movement (a ~25k-entry dot-product scan, tens of microseconds); a city's distance
+  is shortened by 10 m x sqrt(population) so the city you stand in beats its suburb, a site's by 2 km. Hidden at or
+  above 100 km MSL, while following, beyond 500 km, and in compact mode (the field stays). Keystrokes go through
+  `textEdit_` like the other fields, so they never reach the camera. Harness: `ui click SBLookupField; ui type
+  Lille; ui key enter`; `state` carries `observer.nearest_place` {name, dist, tip}.
 - **HUD layout (2026-10-03):** the bottom-left panel is the clock, the time buttons and the picture buttons
   (Screenshot, HQ photo, Star trails); the bottom-right panel ends in the MENU buttons — Missions, Bookmarks,
   Cinematics, Issue reports, Settings (`menuBtn` in `buildRightHudPanel`: lit while the window is open; the Issue
