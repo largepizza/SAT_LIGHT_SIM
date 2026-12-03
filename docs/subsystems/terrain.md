@@ -745,6 +745,31 @@ terrain_detail.glsl first; invariants and the reasons behind them:
   to 0.02. A glitter point is hundreds of times the map's value, so points stayed crisp through thick cloud once the
   map blur was removed (user snapshot, Anchorage from 3 km). Not a blur of the map; same total light. A peak cap was
   tried first (dots at 1x the map on dark ground still read as points).
+- **The city pattern's footprint is an ellipse (2026-12-02, issue_20261202_183246, sat_sky.frag `cityFootN`,
+  `gCityFootA` / `gCityVA3` / `gCityUpK`).** `foot` (cFoot) clamps the slope at |cos| 0.2 — the LOD choices (street
+  share, posts to, layout end, sprites from) still use it — so toward a grazing view it is 5-50x narrower than the
+  pixel's real footprint ALONG the view. Below |cos| 0.2 the pattern is also evaluated at the JITTERED sample (the
+  SKY_TAA unjitter is off there, see the coast note below): a road or street across the view and every glitter point
+  were a tenth of a pixel tall, hit or missed by each jitter phase, and the resolve's clip showed them raw — "whole
+  roadways flashing" with time paused (Lille from 420 m, a 1.2-degree telephoto, every lit pixel at |cos| 0.01-0.03).
+  Now each feature is filtered by the ellipse's width across IT: `foot` across the view, `cFootA` (pixAngle x t / the
+  slope, floor 0.01) x the input/output pixel ratio along it (1 where |cos| > 0.3, the unjittered region). Roads:
+  across / along each segment (`fN` / `fT`; posts merge into a line by the along width). Streets: per grid direction
+  (`CityGrid.cs`), anisotropic pools and heads, posts -> lines per direction; once the width across the lines passes
+  0.4-0.7 of the spacing the three summed lines give way to their expected mean (the further ones carry light too).
+  Glitter: a point is stretched along the view to 0.6 x the long axis, its window with it (`Q(d)`, the round 0.55-cell
+  window at a = 1), and the cells read are the window's span column by column (a = 1: exactly the old 2x2; up to
+  ~2a + 2, capped 24); past `kGlitAMax` (4) of stretch the LEVEL coarsens instead. **The slope is the DEM's own normal**
+  (`terrainNormDem`, before the detail octaves), not the shading normal: read at the jittered sample, the detail swung
+  |cos| by tens of percent near grazing, and with it the stretch and the glitter's level — glitter alone stayed at 1.8%
+  of pixels past 8 levels with the shading normal, 0.05% with a smooth one. Measured paused, 51 frames, user settings,
+  sprites off, city rows of shot 3: std 0.87 -> 0.15, p99 11.3 -> 1.5, >8 levels 1.80% -> 0.04% (shot 1 1.89% ->
+  0.05%; the same frame with the lights off: std 0.07, 0%). Light kept: at fixed exposure without tonemap the region
+  means move -6..+1% (the point process's own variance at a coarsened level); with the tonemap's contrast the far
+  band reads ~15% darker, the same light spread over more pixels. 3 km and 30 km views over Lille: region means within
+  2%. Cost: GPU total +0.8-1.3 ms (two interleaved A/B rounds, 3 reps; sky pass +1.0) at 3 km over Lille, el -6 (RTX 3070 Ti,
+  1920x1009 at 0.67); a stretch cap of 2 instead of 4 cost the same. Not in
+  SKY_LITE (no jitter; 205 -> 208 KB of the 225-KB budget for the reshaped functions).
 - **City light LOD settings (review 13, Night lights tab, UBO `cityLod` / `cityLod2`, slots 221-226):** the ground
   footprints (m per pixel) where each layer ends — "Lamp posts to" `clouds.city_posts_footprint_m` 10, "Street grid
   to" `city_grid_footprint_m` 150, "Major roads to" `city_roads_footprint_m` 350 (capped by the layout), "Street

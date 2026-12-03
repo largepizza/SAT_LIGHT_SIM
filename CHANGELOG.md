@@ -45,6 +45,13 @@
 
 ### Fixed
 
+- **Distant city lights flickering on the ground (`issue_20261202_183246`, `issue_20261202_183434`).** Seen at a low,
+  grazing angle (a city from a few hundred metres up, worst through a zoomed lens), whole roads and the city's glitter
+  flashed from frame to frame even with time paused. The ground's street lights, major roads and glitter were blurred
+  for a pixel's width across the view but not for its much longer reach along it, so each light was a sliver thinner
+  than a pixel that the frame-to-frame jitter hit or missed. They are now blurred by the pixel's true footprint in
+  each direction. Flickering pixels over the reported Lille view: 1.8% -> 0.04%. Far lights near the horizon read as
+  a softer glow with fewer, taller points than before; views from 3 km and 30 km are unchanged.
 - **Horizon cloud banding, pixelation, and stair-stepped limb edges (`issue_20261201_202332`, `issue_20261201_201332` shot 2).** Interpolated sparse-orbit cloud resolve depth bilinearly per pixel to eliminate 5-pixel horizontal scanline banding; ramped the far cloud layer smoothly to 1.0 near the grazing orbital horizon with limb feathering and bilinear compositing to remove coarse pixelation and double horizons; and switched orbital grazing sky rays in the 3D aerial-perspective limb LUT to tangent-centered `asinh` Z-slicing with telephoto frustum clamping and pinned limb-straddling rows, removing rectangular stair-stepped horizon cliffs, telephoto atmosphere bands, and bright limb hairlines while reducing orbital GPU frame times by 15-21%.
 - **Satellite flare glares jumping around (`issue_20261201_184001`).** Fixed integer quantization in the mesh glare centroid accumulator (`glare_find.comp` / `glare_finalize.comp`) that teleported distant satellite starbursts to screen corners and empty space, and raised the per-frame mesh glint cap (`kMaxGlints`) from 64 to 512 so dense clusters no longer drop or shuffle flares frame-to-frame.
 - **Banded rain and cloud light over launch pads (`issue_20261201_194841`).** Launch pads no longer light the clouds,
