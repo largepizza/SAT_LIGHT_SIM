@@ -15,7 +15,12 @@ cmake --build build --config Release          # release build
 ```
 
 Run: `build/Debug/SAT_LIGHT_SIM_V_<version>.exe` (e.g. `build/Debug/SAT_LIGHT_SIM_V_1_2_2.exe` — the
-exact name tracks `VERSION`; see `CMakeLists.txt`'s `EXE_BASENAME`).
+exact name tracks `VERSION`; see `CMakeLists.txt`'s `EXE_BASENAME`). Each SatLightSim link deletes the older
+versions' `SAT_LIGHT_SIM_V_*` from its output dir (`cmake/PruneStaleExes.cmake`; a locked, still-running one
+is skipped until the next build). The name is also a cache entry (`SAT_EXE_BASENAME`) so that a version bump
+rewrites `CMakeCache.txt`, the only file VS Code's CMake Tools watches to reload its targets. Without it, a
+reconfigure from the command line left the status bar's run target on the previous version's exe (2026-12-02:
+1.2.0 kept launching after the 1.2.2 bump).
 
 Shaders: auto-detected glob (`shaders/*.vert|.frag|.comp`), compiled by `glslc`, copied as `shaders/*.spv`. New shader files are picked up automatically on next build.
 

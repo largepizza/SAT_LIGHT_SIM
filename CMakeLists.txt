@@ -38,6 +38,10 @@ string(STRIP "${APP_VERSION}" APP_VERSION)           # remove trailing newline
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION")
 string(REPLACE "." "_" VERSION_UNDERSCORED "${APP_VERSION}")
 set(EXE_BASENAME "SAT_LIGHT_SIM_V_${VERSION_UNDERSCORED}")  # e.g. SAT_LIGHT_SIM_V_1_0_0
+# Recorded in the cache so a version bump rewrites CMakeCache.txt: VS Code's CMake Tools reloads its target list
+# (the status bar's run target) only when that file changes, and cmake leaves it untouched when no entry changed.
+# Without this, a reconfigure from the command line left the run button launching the previous version's exe.
+set(SAT_EXE_BASENAME "${EXE_BASENAME}" CACHE INTERNAL "Versioned exe name; changes with VERSION")
 
 project(SatLightSim VERSION ${APP_VERSION} LANGUAGES CXX)
 message(STATUS "Building ${EXE_BASENAME}")
@@ -168,6 +172,11 @@ FetchContent_MakeAvailable(bc7enc_rdo)
 file(GLOB_RECURSE SOURCES CONFIGURE_DEPENDS "src/*.cpp")
 add_executable(SatLightSim ${SOURCES})
 set_target_properties(SatLightSim PROPERTIES OUTPUT_NAME "${EXE_BASENAME}")
+# Keep one versioned exe per output dir: delete the previous versions' SAT_LIGHT_SIM_V_* after each link.
+add_custom_command(TARGET SatLightSim POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -DDIR=$<TARGET_FILE_DIR:SatLightSim> -DKEEP=${EXE_BASENAME}
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/PruneStaleExes.cmake"
+    VERBATIM)
 target_include_directories(SatLightSim PRIVATE src ${clay_SOURCE_DIR} ${stb_SOURCE_DIR} ${miniaudio_SOURCE_DIR} ${vma_SOURCE_DIR}/include "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_sources(SatLightSim PRIVATE "${SAT_BUILD_STAMP_CPP}")
 add_dependencies(SatLightSim sat_build_stamp)
