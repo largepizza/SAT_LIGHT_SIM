@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## v1.2.3 — 2026-12-03
+
+A patch with place look-up on the bottom bar, the lobe explorer, real-time part occlusion (on for Starmind by
+default), Starmind in clusters of 10, Reflect Orbital in dawn and dusk bands, wispy old launch trails, and fixes to
+flickering city lights, horizon clouds from orbit and jumping satellite glares.
 
 ### Added
 
@@ -29,13 +33,13 @@
 - **Starmind flies in clusters of 10.** SpaceX describes each Starmind cluster as "10-ish satellites", so the
   formation rings now hold 10 satellites instead of 8, and each Starship launches one full ring. The constellation
   is still counted in satellites: 996,780 satellites in 99,678 clusters, against the 1,000,000 cap.
-- **Satellite part occlusion runs in real time.** Moved self-shadowing out of the per-satellite orbit pass into
-  dedicated post-cull compute passes: complex articulated stations run one 64-thread workgroup per satellite with
-  shared-memory posed occluders, while rigid parts and mass constellations use pre-baked adaptive octahedral
-  visibility bitmasks (cached in `model_bake_cache.bin`) plus hoisted cross-group tests and brightness-based sample
-  LOD. On an RTX 3070 Ti (Medium), enabling part occlusion on the main roster with stations visible drops from
-  +59.8 ms to +0.63 ms (72.7 -> 12.1 ms GPU), and on the 10M geometry-model stress roster from +41–52 ms to
-  +1.3–1.7 ms (while also cutting ~30 ms off the 10M unoccluded orbit pass via lower register pressure).
+- **Satellite part occlusion runs in real time, and is on for Starmind.** Parts of a modelled satellite shadow
+  and hide each other, so Starmind's mitigation panels now shade its own flares. Part occlusion (Settings →
+  Photometry, and the View popup) is now Off, Starmind or All; the default is Starmind. It moved into passes of its
+  own with shadowing worked out ahead of time per model (cached in `model_bake_cache.bin`). On an RTX 3070 Ti
+  (Medium), turning it on for the main roster with stations in view used to cost about 60 ms a frame and now costs
+  under 1 ms; on the ten-million-satellite benchmark roster it costs under 2 ms instead of 41-52 ms, and that roster
+  is about 30 ms faster with it off too.
 
 - **Reflect Orbital flies two sun-synchronous bands, like Starmind.** Its 5,000 mirrors were one ring in the dusk
   plane. They now form the same X as Starmind's sun-synchronous satellites: 2,500 in the dusk band and 2,500 in the
@@ -45,7 +49,8 @@
   above ~40 km was drawn as a few huge separate ovals, some with bright diagonal needle cores and rim sprites that
   turned with the camera. It now spreads into a continuous, wind-sheared sheet of thin ice cloud (and a soft upper
   veil from the vacuum bell) that looks the same from the ground, beside it and from above, and evolves without
-  popping. The young plume, the jellyfish and the staging billow are unchanged. It is cheaper too: up to ~5 ms of GPU
+  popping or stacking into bands as you move (`issue_20261202_002804`). The young plume, the jellyfish and the
+  staging billow are unchanged. It is cheaper too: up to ~5 ms of GPU
   saved on the report's busiest views. `launches.plume_shell` false brings back the old Gaussians.
 
 - **Wildfires and their smoke are off by default (`issue_20261201_201332`).** The smoke's path into the cloud layer
@@ -67,8 +72,14 @@
   a softer glow with fewer, taller points than before; views from 3 km and 30 km are unchanged.
 - **Typing a longitude far from the current one no longer tilts the view.** A big jump in longitude (the typed
   field, the new Look up) left the camera banked by up to ~100 degrees; the view now stays level.
-- **Horizon cloud banding, pixelation, and stair-stepped limb edges (`issue_20261201_202332`, `issue_20261201_201332` shot 2).** Interpolated sparse-orbit cloud resolve depth bilinearly per pixel to eliminate 5-pixel horizontal scanline banding; ramped the far cloud layer smoothly to 1.0 near the grazing orbital horizon with limb feathering and bilinear compositing to remove coarse pixelation and double horizons; and switched orbital grazing sky rays in the 3D aerial-perspective limb LUT to tangent-centered `asinh` Z-slicing with telephoto frustum clamping and pinned limb-straddling rows, removing rectangular stair-stepped horizon cliffs, telephoto atmosphere bands, and bright limb hairlines while reducing orbital GPU frame times by 15-21%.
-- **Satellite flare glares jumping around (`issue_20261201_184001`).** Fixed integer quantization in the mesh glare centroid accumulator (`glare_find.comp` / `glare_finalize.comp`) that teleported distant satellite starbursts to screen corners and empty space, and raised the per-frame mesh glint cap (`kMaxGlints`) from 64 to 512 so dense clusters no longer drop or shuffle flares frame-to-frame.
+- **The horizon from orbit: banded, blocky clouds and a stepped edge (`issue_20261201_202332`,
+  `issue_20261201_201332` shot 2).** Seen from orbit, the clouds near the horizon showed thin horizontal bands and
+  coarse blocks, sometimes a doubled horizon, and the Earth's edge was drawn in rectangular steps with bright
+  hairlines and bands through a zoomed lens. The clouds now blend smoothly into the far horizon and the atmosphere's
+  edge is smooth at every zoom. Views from orbit are also 15-21% faster on the GPU.
+- **Satellite flare glares jumping around (`issue_20261201_184001`).** A distant satellite's starburst sometimes
+  jumped to a corner of the screen or into empty sky, a rounding error in where its glare was centred. In dense
+  clusters flares also dropped out or swapped from frame to frame because only 64 glints fit in a frame; 512 fit now.
 - **Banded rain and cloud light over launch pads (`issue_20261201_194841`).** Launch pads no longer light the clouds,
   fog and rain around them at night. That light drew concentric bands in the rain over the Gulf pads and grey blotches
   on the low cloud that swam in motion. The pads keep their floodlights, beacons and lit apron, and a burning engine
