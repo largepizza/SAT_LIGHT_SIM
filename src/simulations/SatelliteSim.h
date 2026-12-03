@@ -9249,11 +9249,17 @@ private:
         int  doneAge = 0;
         double t0 = 0.0;              // caret blink phase
         bool multiline = false;       // a textArea: Enter is a new line (Ctrl+Enter / Tab / a click elsewhere commit)
+        // Only Enter (or the field's own button, which calls textEditCommit) commits; a click elsewhere or Tab
+        // drops the edit (2026-12-02: the Look up field, where a stray click must not teleport). The field sets it
+        // each frame it is focused; textEditFocus clears it.
+        bool blurCancels = false;
         size_t maxLen = 120;
     } textEdit_;
     bool textEditing() const { return textEdit_.id != 0; }
     void textEditFocus(uint32_t id, const std::string &text);
     void textEditCommit();
+    void textEditCancel();       // drop the edit: nothing is applied
+    void textEditBlur() { textEdit_.blurCancels ? textEditCancel() : textEditCommit(); } // focus left the field
     bool textEditKey(int key, int action);  // onKey: true = consumed
     bool textEditSel(int &lo, int &hi) const; // the selected range [lo, hi), false = none
     bool textEditDropSel();                 // erase it (the caret lands at its start): true = there was one
@@ -9616,6 +9622,30 @@ private:
     bool setLatLonFromText(const std::string &text, bool isLat); // "34.05", "34.05 S", "34.05, -118.24"
     bool setAltitudeFromText(const std::string &text);   // in the HUD's unit (km / mi), or with m/km/ft/mi
     void setObserverLatLon(double latDeg, double lonDeg);
+
+    // ── Places (2026-12-02, SatelliteSimPlaces.cpp): the bottom bar's Look up field + nearest-place label ─────
+    // One index of cities (data/cities.tsv, GeoNames), reflector sites (the loaded reflector_targets.json) and
+    // launch sites (launches.json "sites"), built on first use. placesTick (each frame) refreshes the nearest-place
+    // label at 4 Hz once the observer moved, and lands a look-up on the GPU's ground a few frames after the jump.
+    struct PlaceIndex;                         // (opaque; shared_ptr so the incomplete type can be destroyed here)
+    std::shared_ptr<PlaceIndex> places_;
+    char nearestPlaceName_[48] = {};           // the label ("" = hidden: above kNearestPlaceMaxAltM, or nothing near)
+    char nearestPlaceDist_[16] = {};           // "4 km" ("" under 1 km)
+    char nearestPlaceTip_[160] = {};           // the tooltip: full name, region / country, kind
+    float nearestPlaceAge_ = 1e9f;             // seconds since the last recompute
+    float nearestPlaceScanUs_ = 0.0f;          // the last recompute's scan, microseconds (harness state)
+    glm::dvec3 nearestPlaceAt_{0.0};           // the observer's unit vector at the last recompute
+    bool  lookupOpen_ = false;                 // the Look up panel is open over the magnifier (SatelliteSimUI.cpp)
+    bool  hovLookupBtn_ = false;
+    float lookupNotFoundT_ = 0.0f;             // > 0: the field reads "Not found" (seconds left)
+    int lookupGroundFrames_ = 0;               // > 0: frames until the look-up's altitude is re-based on the GPU ground
+    double lookupLat_ = 0.0, lookupLon_ = 0.0; // where the last look-up went (the refine checks we are still there)
+    static constexpr float kLookupAglM = 200.0f;            // a look-up lands this far above the ground
+    static constexpr float kNearestPlaceMaxAltM = 100000.0f; // the label shows below this altitude (MSL)
+    static constexpr double kNearestPlaceMaxKm = 500.0;     // ... and when the nearest place is this close
+    void placesEnsure();
+    void placesTick(float dt);
+    bool lookupPlace(const std::string &query, std::string *went = nullptr); // false = nothing matched
 
     // ── ECI → ENU rotation (updated each frame in updatePositions) ────────────
     // Encodes the surface-fixed observer's local frame in ECI coordinates.
@@ -11083,6 +11113,7 @@ private:
     static constexpr float kWinScreenMargin = 8.0f; // a window keeps this far inside the screen (size caps)
     // The right HUD panel's compact form (no FPS / version) when it would reach the left panel (buildRightHudPanel).
     bool hudCompact_ = false;
+    bool hudCompactNoPlace_ = false; // compact, step 2: no nearest-place label either (2026-12-02)
     float hudCompactKey_ = -1.0f; // screen size + UI scale it was decided for
     int hudCompactSettle_ = 0;
     // A window's DEFAULT extent (2026-10-21, low resolutions): `px` (its 1080p size, which it keeps on any screen

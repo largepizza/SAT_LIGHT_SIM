@@ -607,6 +607,30 @@ const float kCityArtBoost  = 3.5;      // an arterial's light per metre vs a res
 
 float cityG1(float d, float sg) { return exp(-0.5 * d * d / (sg * sg)) * (0.39894228 / sg); }
 
+// The pixel's footprint is an ELLIPSE on the ground (2026-12-02, issue_20261202_183246): `foot` (the caller's,
+// its slope clamped at |cos| 0.2 for the LOD choices) across the view, and gCityFootA x gCityUpK along the view's
+// ground direction gCityVA3 (ECEF, horizontal at the hit) — the slope NOT clamped, so 5-50x `foot` toward a
+// grazing horizon. gCityUpK = the input / output pixel ratio where the pattern is evaluated at the JITTERED sample
+// (|cos| < 0.2: the sky TAA's jitter moves it a whole input pixel along the view), 1 where it is unjittered.
+// Filtered by `foot` alone, a road or a street running across the view and every glitter point were a tenth of a
+// pixel tall at 420 m over Lille: hit or missed by each jitter phase, and the resolve's clip showed it raw — whole
+// roadways flashing with time paused. Lines and points are now filtered by the ellipse's width across THEM.
+// Not in SKY_LITE (Planetarium: no TAA jitter, and its SPIR-V budget): there the footprint stays round.
+#ifndef SKY_LITE
+float gCityFootA = 0.0;
+float gCityUpK   = 1.0;
+vec3  gCityVA3   = vec3(1.0, 0.0, 0.0);
+// The footprint across a feature whose normal makes cosine nA with the view's ground direction.
+float cityFootN(float foot, float nA) {
+    float fa = max(foot, gCityFootA * gCityUpK);
+    return sqrt(foot * foot + (fa * fa - foot * foot) * nA * nA);
+}
+#else
+const float gCityFootA = 0.0;
+const vec3  gCityVA3   = vec3(1.0, 0.0, 0.0);
+float cityFootN(float foot, float nA) { return foot; }
+#endif
+
 // Distance (metres) from pC to the major roads near uv, as the summed filtered line light.
 // Everything is taken in the anchor CELL's frame: a stored float ECEF endpoint minus the cell origin
 // (a multiple of 2048 m, exact in float) is exact, so the lines are world-fixed.
@@ -631,23 +655,29 @@ float cityRoadLight(vec2 uv, vec3 pC, float foot) {
         float len = max(length(ab), 1.0);
         float t  = clamp(dot(pC - a, ab) / (len * len), 0.0, 1.0);
         float d  = length(pC - (a + t * ab));
-        float sgm = sqrt(0.25 * wid * wid + 0.25 * foot * foot);
+        // The pixel's footprint across the road (fN) and along it (fT): a road across the view is filtered by
+        // the long axis of the footprint ellipse, one along it by the short one.
+        float ca  = dot(ab, gCityVA3) / len;
+        float fN  = cityFootN(foot, sqrt(max(1.0 - ca * ca, 0.0)));
+        float fT  = cityFootN(foot, ca);
+        float sgm = sqrt(0.25 * wid * wid + 0.25 * fN * fN);
         if (d > 4.0 * sgm) continue;
         // Light per metre of road, in "area units" (x the metres over which it counts as the city's
         // mean): major highways the brightest. Lit by posts every 40 m (dotted until the pixel cannot
         // resolve them), as the streets are.
         float k   = (cls > 1.5) ? 700.0 : (cls > 0.5 ? 450.0 : 250.0);
         float eLn = k * cityG1(d, sgm);
-        float sgP = sqrt(kCityPoolM * kCityPoolM + 0.25 * foot * foot);
-        float tLn = smoothstep(0.3 * 40.0, 0.55 * 40.0, sgP);
+        float sgP = sqrt(kCityPoolM * kCityPoolM + 0.25 * fN * fN);
+        float sgQ = sqrt(kCityPoolM * kCityPoolM + 0.25 * fT * fT);
+        float tLn = smoothstep(0.3 * 40.0, 0.55 * 40.0, sgQ);
         float ePt = 0.0;
         if (tLn < 1.0) {
             float al = t * len, m = floor(al / 40.0 + 0.5) * 40.0;
             for (int j = -1; j <= 1; ++j) {
                 float da = al - m - float(j) * 40.0;
-                ePt += exp(-0.5 * (d * d + da * da) / (sgP * sgP));
+                ePt += exp(-0.5 * (d * d / (sgP * sgP) + da * da / (sgQ * sgQ)));
             }
-            ePt *= k * 40.0 * 0.15915494 / (sgP * sgP);
+            ePt *= k * 40.0 * 0.15915494 / (sgP * sgQ);
         }
         e = max(e, mix(ePt, eLn, tLn));
     }
@@ -682,11 +712,14 @@ vec3 cityLampMean(float ledP) {
 // lines by tL, in "weight x 1/m^2 per base-unit^2" before the caller's normalisation. sgPoolU / sgHeadU:
 // sigmas in base units; postU / postArtU: post spacing in base units. ledP: the share of LED posts
 // (cores and arterials whiter — the user, 2026-09-29); signP: neon signs among arterial posts.
-vec3 cityStreetDir(float x, float y, float sgPoolU, float sgHeadU, float postU, float postArtU,
+// sgPoolU / sgHeadU: across the street (x), sgPoolV / sgHeadV: along it (y) — the pixel footprint's width across
+// and along this street direction (2026-12-02: the footprint is an ellipse, cityFootN).
+vec3 cityStreetDir(float x, float y, float sgPoolU, float sgHeadU, float sgPoolV, float sgHeadV, float postU, float postArtU,
                    float keepE, float keepO, float artN, int salt, float tL, float ledP, float signP,
                    inout vec3 poolOut) {
     float n0 = floor(x + 0.5);
     vec3  e  = vec3(0.0);
+    vec3  pS = vec3(0.0);
     for (int j = -1; j <= 1; ++j) {
         float ni  = n0 + float(j);
         bool  art = mod(ni, artN) < 0.5;
@@ -704,7 +737,6 @@ vec3 cityStreetDir(float x, float y, float sgPoolU, float sgHeadU, float postU, 
             vec3  pool = vec3(0.0), head = vec3(0.0);
             for (int k = -2; k <= 2; ++k) {
                 float dy = y - m - float(k) * ps;
-                float r2 = dx * dx + dy * dy;
                 // Each post its own: 0.5-1.5x, one in ten dark (mean 1: / 0.9), its own lamp type;
                 // on arterials, now and then a neon sign.
                 vec3  ph = tdRand3(ivec3(int(ni), int(mi) + k, salt + 17));
@@ -713,16 +745,30 @@ vec3 cityStreetDir(float x, float y, float sgPoolU, float sgHeadU, float postU, 
                 vec3  c  = cityLampColor(ph2.x, lp);
                 if (art && ph2.y < signP)
                     c = (ph2.z < 0.33) ? vec3(2.2, 0.35, 0.45) : (ph2.z < 0.66 ? vec3(0.35, 0.8, 2.1) : vec3(0.6, 1.8, 0.8));
-                pool += pw * c * exp(-0.5 * r2 / (sgPoolU * sgPoolU));
-                head += pw * c * exp(-0.5 * r2 / (sgHeadU * sgHeadU));
+                pool += pw * c * exp(-0.5 * (dx * dx / (sgPoolU * sgPoolU) + dy * dy / (sgPoolV * sgPoolV)));
+                head += pw * c * exp(-0.5 * (dx * dx / (sgHeadU * sgHeadU) + dy * dy / (sgHeadV * sgHeadV)));
             }
             // The heads are the lights seen; the pools are light ON the ground (the caller lights the
             // albedo with them, so the street and its texture show in each pool).
-            eP = w * 0.15915494 * kCityHeadShare * head / (sgHeadU * sgHeadU);
-            poolOut += (1.0 - tL) * w * 0.15915494 * (1.0 - kCityHeadShare) * pool / (sgPoolU * sgPoolU);
+            eP = w * 0.15915494 * kCityHeadShare * head / (sgHeadU * sgHeadV);
+            pS += (1.0 - tL) * w * 0.15915494 * (1.0 - kCityHeadShare) * pool / (sgPoolU * sgPoolV);
         }
         e += mix(eP, eL, tL);
     }
+    // Three lines are summed: once the footprint across them nears half the spacing (a street across a grazing view,
+    // 2026-12-02) the ones further out carry light too. There the lines give way to their expected mean (an
+    // arterial every artN-th line, the others kept at (keepE + keepO) / 2), heads and pools in their shares.
+#ifndef SKY_LITE
+    float mW = smoothstep(0.4, 0.7, sgPoolU);
+    if (mW > 0.0) {
+        float pA = 1.0 / artN;
+        vec3  lM = pA * (kCityArtBoost / postArtU) * cityLampMean(min(1.0, ledP + 0.25))
+                 + (1.0 - pA) * 0.5 * (keepE + keepO) / postU * cityLampMean(ledP);
+        e  = mix(e, mix(kCityHeadShare, 1.0, tL) * lM, mW);
+        pS = mix(pS, (1.0 - tL) * (1.0 - kCityHeadShare) * lM, mW);
+    }
+#endif
+    poolOut += pS;
     return e;
 }
 
@@ -827,6 +873,7 @@ vec3 cityRegionUp(ivec2 regId, int f, float sgn) {
 
 struct CityGrid {
     vec2  u;        // street-grid coordinates (base spacing 1)
+    vec2  cs;       // the x lines' normal in the face frame (cos, sin of the grid angle; before the organic warp)
     float sp;       // base street spacing (m)
     float artN;     // every artN-th base line is an arterial
     int   saltX, saltY;
@@ -932,7 +979,7 @@ CityGrid cityGridOf(ivec2 id, vec2 cc, vec3 r, vec3 rB, vec2 p2, ivec2 dAnc, int
     float warp = max(geo2.x * mix(1.0, 0.5, dens), (indep && dens < 0.6) ? 0.35 : 0.0);
     if (warp > 0.0)
         g.u += warp * vec2(sin(g.u.y * 0.21 + rB.x * 6.0), sin(g.u.x * 0.17 + rB.y * 6.0));
-    g.sp = sp; g.artN = artN;
+    g.sp = sp; g.artN = artN; g.cs = cs;
     g.oddX = 1.0;
     g.oddY = 1.0 - smoothstep(1.3, 1.7, geo.z);        // long blocks: the odd y lines go
     g.lots = geo2.z; g.perimP = geo2.w; g.slabP = geo3.x; g.bigM = geo3.y;
@@ -1041,6 +1088,7 @@ vec3 cityGlitterColor(float h, float ledP, float colP) {
 // One glitter level: cells of C = 8 * 2^k m (a divisor of the 4096-m anchor: world-fixed), a point in a
 // share `kGlitP` of them.
 const float kGlitP = 0.4;
+const float kGlitAMax = 4.0;   // the most a glitter point is stretched along the view before the level coarsens
 // The view for the glitter's point shape (set by the caller): the ray in ECEF and the pixel's footprint
 // ACROSS the view (m, unstretched). A pixel's ground footprint is long along the view's ground direction
 // and ~pixAngle x t across it; a round point of the stretched size drew as a wide horizontal smear on
@@ -1059,7 +1107,16 @@ float gCityPvCov = 0.0;
 vec2  gCityPvJit = vec2(0.0);
 float gCityPvRes = 0.0;
 float solarPulseCover(float x, float h, float P, float w);
-vec3 cityGlitterLevel(vec2 p2, ivec2 dAnc, int f, int k, float foot, float ledP, float twinkle, float pres) {
+// The view's ground direction in face frame f (the street grid's frame).
+vec2 cityViewA2(int f) {
+    ivec2 fax = tdFaceAxes(f);
+    vec2  v2  = vec2(gCityVA3[fax.x], gCityVA3[fax.y]);
+    float lv2 = length(v2);
+    return lv2 > 1e-3 ? v2 / lv2 : vec2(1.0, 0.0);
+}
+// footA: the footprint along the view (>= foot); footL: the one the level was chosen by (foot <= footL <= footA).
+vec3 cityGlitterLevel(vec2 p2, ivec2 dAnc, int f, int k, float foot, float footA, float footL, float ledP, float twinkle,
+                      float pres) {
     float C   = 8.0 * float(1 << k);
     int   per = 512 >> k;
     vec2  x   = p2 / C;
@@ -1071,15 +1128,42 @@ vec3 cityGlitterLevel(vec2 p2, ivec2 dAnc, int f, int k, float foot, float ledP,
     vec2  v2  = vec2(gCityViewE[fax.x], gCityViewE[fax.y]);
     float lv2 = length(v2);
     vec2  vA  = lv2 > 1e-3 ? v2 / lv2 : vec2(1.0, 0.0);
-    float sgA = sqrt(0.09 + 0.36 * foot * foot) / C;
+    // Along the view: the footprint ellipse's long axis (footA, 2026-12-02), so a point at a grazing view is about an
+    // input pixel tall on screen, not a tenth of one (it blinked with the jitter). The window below stretches with it
+    // (a = sgA / sgA0 along the view); at a = 1 all of this is the old round 0.55-cell window and nearest 2x2 cells.
+    float sgA  = sqrt(0.09 + 0.36 * footA * footA) / C;
+    float sgA0 = sqrt(0.09 + 0.36 * footL * footL) / C;
     float fX  = min(gCityFootX, foot);
     float sgX = sqrt(0.09 + 0.36 * fX * fX) / C;
     vec3  e   = vec3(0.0);
-    // The 2x2 cells nearest x (a point is at most ~0.3 cell wide at the chosen level): half the hashes of
-    // a 3x3 (performance matters: the night pattern is on every city pixel).
+    // The cells whose point (at 0.05..0.95 of its cell) can fall inside the window Q(d) < 0.55^2,
+    // Q(d) = (d.vA)^2 / a^2 + (d.vX)^2: column by column, the window's span over the column's d.x range.
+    // a = 1: the 2x2 cells nearest x (a point is at most ~0.3 cell wide at the chosen level; performance
+    // matters: the night pattern is on every city pixel); a few more along the view at a grazing one.
+#ifndef SKY_LITE
+    float ia2 = (sgA0 * sgA0) / (sgA * sgA);                         // 1 / a^2 (the form's determinant)
+    float qA  = vA.x * vA.x * ia2 + vA.y * vA.y;
+    float qB  = vA.x * vA.y * (ia2 - 1.0);
+    float qC  = vA.y * vA.y * ia2 + vA.x * vA.x;
+    float ex  = sqrt(0.3025 * qC / ia2);
+    int   i0  = int(ceil(x.x - ex - 0.95)) - int(xi.x), i1 = int(floor(x.x + ex - 0.05)) - int(xi.x);
+    int   nC  = 0;
+    for (int oi = i0; oi <= i1; ++oi) {
+      float dx0 = x.x - (xi.x + float(oi) + 0.95), dx1 = dx0 + 0.9;  // d.x over the column's points
+      float dxc = clamp(0.0, dx0, dx1);
+      float hw  = sqrt(max(0.0, (0.3025 - ia2 / qC * dxc * dxc) / qC));
+      float cA  = -qB / qC * dx0, cB = -qB / qC * dx1;
+      int   j0  = int(ceil(x.y - max(cA, cB) - hw - 0.95)) - int(xi.y);
+      int   j1  = int(floor(x.y - min(cA, cB) + hw - 0.05)) - int(xi.y);
+      for (int oj = j0; oj <= j1 && nC < 24; ++oj, ++nC) {
+        ivec2 o  = ivec2(oi, oj);
+#else   // SKY_LITE: round, the 2x2 cells nearest x
+    const float ia2 = 1.0;
     ivec2 o0 = ivec2(step(vec2(0.5), x - xi)) - 1;
-    for (int n = 0; n < 4; ++n) {
+    {
+      for (int n = 0; n < 4; ++n) {
         ivec2 o  = o0 + ivec2(n & 1, n >> 1);
+#endif
         ivec2 ci = dAnc * per + ivec2(xi) + o;
         vec3  r  = tdRand3(ivec3(ci, 3701 + 17 * k + f));
         // Presence ramps in over a band of the hash (same expectation as the hard cut): pres follows the
@@ -1098,16 +1182,17 @@ vec3 cityGlitterLevel(vec2 p2, ivec2 dAnc, int f, int k, float foot, float ledP,
         // share grows with the point's brightness, so the brightest pop instead of every point being the
         // same flat disc (the user: "look good, but are flat").
         float hs  = 0.08 + 0.3 * smoothstep(0.8, 3.0, w);
-        float r2d = dot(d, d);
         vec2  dv  = vec2(dot(d, vA), dot(d, vec2(-vA.y, vA.x)));
+        float r2d = dv.x * dv.x * ia2 + dv.y * dv.y;
         float q2  = dv.x * dv.x / (sgA * sgA) + dv.y * dv.y / (sgX * sgX);
-        // Windowed to zero at 0.55 cells: a point outside the 2x2 cells chosen is at least that far, so
-        // nothing is cut where the choice switches. Unwindowed, the halos' tails ended on the cells'
+        // Windowed to zero at 0.55 cells (along the view, 0.55 a): a point outside the cells chosen is at least that
+        // far, so nothing is cut where the choice switches. Unwindowed, the halos' tails ended on the cells'
         // centre lines: a crosshatch over sparse cities seen from orbit (user snapshot 5).
         float g   = ((1.0 - hs) * exp(-0.5 * q2) + hs * 0.25 * exp(-0.125 * q2)) / (sgA * sgX)
                   * (1.0 - smoothstep(0.1225, 0.3025, r2d));
         e += pw * w * cityGlitterColor(fract(r2.y * 7.31 + r2.z * 3.17), ledP, 1.0 - smoothstep(4.0, 16.0, foot))
            * g * 0.15915494;
+      }
     }
     return e / kGlitP;
 }
@@ -1121,16 +1206,21 @@ vec3 cityGlitter(vec2 p2, ivec2 dAnc, int f, float foot, float ledP, float dens0
     // each frame's jitter — far cities from orbit flickered (user snapshots 33-34, 2026-10-04; zoomed
     // in, where a light spans many pixels, they did not). Sized to the input sample, every jitter phase
     // sees each point and the resolve converges. 1 when not upscaling.
-    foot *= max(1.0, cloud.skyLodScreenH / max(cloud.skyScreenH, 1.0));
-    float lvl  = clamp(log2(max(foot * 4.0, 8.0) / 8.0), 0.0, 8.99);   // cell ~4 footprints, up to 4 km
+    float upS  = max(1.0, cloud.skyLodScreenH / max(cloud.skyScreenH, 1.0));
+    foot *= upS;
+    // Along the view, the footprint ellipse's long axis (cityFootN): a point is stretched to it, and the level is
+    // coarsened only past kGlitAMax of stretch, which bounds the cells read along the view (~2a + 2).
+    float footA = max(foot, gCityFootA * upS);
+    float footL = foot * max(1.0, footA / (foot * kGlitAMax));
+    float lvl  = clamp(log2(max(footL * 4.0, 8.0) / 8.0), 0.0, 8.99);  // cell ~4 footprints, up to 4 km
     int   k0   = int(floor(lvl));
     float fr   = lvl - float(k0);
     float tw   = smoothstep(15.0, 80.0, foot);
     float sd   = clamp(dens01, 0.04, 1.0);
     float pres = kGlitP * sd;
-    vec3  a    = cityGlitterLevel(p2, dAnc, f, k0, foot, ledP, tw, pres);
+    vec3  a    = cityGlitterLevel(p2, dAnc, f, k0, foot, footA, footL, ledP, tw, pres);
     if (fr > 0.02)
-        a = mix(a, cityGlitterLevel(p2, dAnc, f, k0 + 1, foot, ledP, tw, pres), smoothstep(0.0, 1.0, fr));
+        a = mix(a, cityGlitterLevel(p2, dAnc, f, k0 + 1, foot, footA, footL, ledP, tw, pres), smoothstep(0.0, 1.0, fr));
     return a / sd;
 }
 
@@ -1144,13 +1234,21 @@ vec3 cityNightGrid(CityGrid g, CityLayout L, float foot, float ledP, vec3 meanC,
     float sgPool = sqrt(kCityPoolM * kCityPoolM + fh) / sp;
     float sgHead = sqrt(kCityHeadM * kCityHeadM + fh) / sp;
     float postU  = kCityPostM / sp, postArtU = kCityPostArtM / sp;
-    float tL     = smoothstep(0.3 * postU, 0.55 * postU, sgPool);       // posts -> lines
+    float tL     = smoothstep(0.3 * postU, 0.55 * postU, sgPool);       // posts -> lines (the traffic lights)
+    // The footprint ellipse across the x lines (their normal is g.cs in the face frame) and across the y lines.
+    vec2  vA     = cityViewA2(L.f);
+    float fX     = cityFootN(foot, dot(g.cs, vA));
+    float fY     = cityFootN(foot, dot(vec2(-g.cs.y, g.cs.x), vA));
+    float sgPX   = sqrt(kCityPoolM * kCityPoolM + 0.25 * fX * fX) / sp, sgPY = sqrt(kCityPoolM * kCityPoolM + 0.25 * fY * fY) / sp;
+    float sgHX   = sqrt(kCityHeadM * kCityHeadM + 0.25 * fX * fX) / sp, sgHY = sqrt(kCityHeadM * kCityHeadM + 0.25 * fY * fY) / sp;
+    float tLX    = smoothstep(0.3 * postU, 0.55 * postU, sgPY);         // posts along an x line resolve by fY
+    float tLY    = smoothstep(0.3 * postU, 0.55 * postU, sgPX);
     float kE = artOnly ? 0.0 : L.keepE, kO = artOnly ? 0.0 : L.keepO;
     float linesW = kCityArtBoost / (artN * postArtU)
                  + (1.0 - 1.0 / artN) * 0.5 * (kE + kO) / postU;
     vec3 pl = vec3(0.0);
-    vec3 eg = cityStreetDir(u.x, u.y, sgPool, sgHead, postU, postArtU, kE, kO * g.oddX, artN, g.saltX, tL, ledP, 0.04 * gCitySign, pl)
-            + cityStreetDir(u.y, u.x, sgPool, sgHead, postU, postArtU, kE, kO * g.oddY, artN, g.saltY, tL, ledP, 0.04 * gCitySign, pl);
+    vec3 eg = cityStreetDir(u.x, u.y, sgPX, sgHX, sgPY, sgHY, postU, postArtU, kE, kO * g.oddX, artN, g.saltX, tLX, ledP, 0.04 * gCitySign, pl)
+            + cityStreetDir(u.y, u.x, sgPY, sgHY, sgPX, sgHX, postU, postArtU, kE, kO * g.oddY, artN, g.saltY, tLY, ledP, 0.04 * gCitySign, pl);
     vec3 eG = eg / (2.0 * linesW);
     poolG   = pl / (2.0 * linesW);
     // Traffic lights where two arterials cross, cycling with sim time. Close up only.
@@ -4132,6 +4230,7 @@ void main() {
 #endif
     MARCH_OUT vec2  hitUV     = vec2(0.0);
     MARCH_OUT vec3  terrainNorm = vec3(0.0, 0.0, 1.0); // overwritten on terrain hit
+    MARCH_OUT vec3  terrainNormDem = vec3(0.0);        // the DEM's own normal (no detail), ENU; 0 = not set
 
     // Procedural detail state at the hit, kept for the material/AO/shadow terms and debug views.
     vec3     terrainDebugColor = vec3(0.0);
@@ -4387,6 +4486,12 @@ void main() {
                                                          terrainH0, hMip3);   // the march's erosion, as a plane
                         slopeE += terrainDet.grad;
                     }
+#ifndef SKY_LITE
+                    {   // before the detail: smooth over the DEM's ~2.7-km texel (the city footprint's slope)
+                        vec3 nD = normalize(terrainUpE - dE2 * hEsE - dN2 * hNrE);
+                        terrainNormDem = vec3(dot(nD, enuX), dot(nD, enuY), dot(nD, enuZ));
+                    }
+#endif
                     vec3 nECEF  = normalize(terrainUpE - slopeE);
 #if !defined(SKY_ENV) && !defined(SKY_LITE)
                     float padCoreT = cloud.padInfo.x > 0.5 ? padCoreAt(terrainQ) : 0.0;
@@ -6379,6 +6484,7 @@ void main() {
         bool  cityLOk    = false;
         bool  cityFar    = false;
         float cFoot      = 1e9;
+        float cFootA     = 0.0;   // the footprint along the view, its slope not clamped (cityFootN)
         vec3  cQ         = vec3(0.0);
         // Low-preset procedural nighttime city lights run in the main view, Planetarium (SKY_LITE),
         // and sharp mirror reflections (SKY_REFL) — never falling back to blocky 5-km night-map squares.
@@ -6410,6 +6516,15 @@ void main() {
                 float cCos  = mix(abs(dot(dir, shadingN)), cCosS,
                                   smoothstep(100.0, 400.0, cPixAng * cT / max(cCosS, 0.2)));
                 cFoot = cPixAng * cT / max(cCos, 0.2);
+                // Along the view: the slope of the DEM's own normal (a hill facing the view is not stretched as the
+                // sphere is), not clamped at 0.2. Not the shading normal: read at the jittered sample, its detail
+                // octaves swung |cos| by tens of percent near grazing, and with it the footprint, the glitter's level
+                // and every point's stretch — the points flickered as much as before (Lille shot 3, glitter only:
+                // 1.8% of pixels past 8 levels with the shading normal, 0.05% with a smooth one).
+#ifndef SKY_LITE
+                float cCosD = (tHit > 0.0 && dot(terrainNormDem, terrainNormDem) > 0.5) ? abs(dot(dir, terrainNormDem)) : cCosS;
+                cFootA = cPixAng * cT / max(cCosD, 0.01);
+#endif
                 cityFar = cFoot >= cloud.cityLod.w;
                 if (cFoot < cloud.cityLod.w) {   // past it both patterns are uniform: orbit sees glitter (cityLightFar)
                     cityL   = cityLayout(cQ, enuX, enuY, enuZ, cityLum, cFoot < cloud.cityLod.y);
@@ -6883,6 +6998,21 @@ void main() {
                 gCityViewE = enuX * dir.x + enuY * dir.y + enuZ * dir.z;
                 gCityFootX = cPixAng * (tHit > 0.0 ? tHit : tSeaLvl)
                            * max(1.0, cloud.skyLodScreenH / max(cloud.skyScreenH, 1.0));
+                // The footprint ellipse's long axis (cityFootN): along the view's ground direction, an input pixel
+                // where the pattern is jittered (|cos| < 0.2 on the sphere, as the SKY_TAA unjitter test), an output
+                // one where it is not.
+#ifndef SKY_LITE
+                {
+                    vec3  hu  = normalize(hitPt);
+                    vec3  upE = enuX * hu.x + enuY * hu.y + enuZ * hu.z;
+                    vec3  vh  = gCityViewE - upE * dot(gCityViewE, upE);
+                    float lvh = length(vh);
+                    gCityVA3  = lvh > 1e-5 ? vh / lvh : vec3(1.0, 0.0, 0.0);
+                    gCityFootA = cFootA;
+                    gCityUpK  = mix(max(1.0, cloud.skyLodScreenH / max(cloud.skyScreenH, 1.0)), 1.0,
+                                    smoothstep(0.2, 0.3, abs(dot(dir, hu))));
+                }
+#endif
                 cityLights = mix(cityLights, vec3(dot(cityLights, vec3(0.2126, 0.7152, 0.0722))), cloud.cityLightsStrength);
             }
             // Under cloud a lamp is no longer a point (2026-10-10): the pattern puts a cell's whole light in one
