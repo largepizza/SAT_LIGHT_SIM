@@ -12,6 +12,7 @@
 
 #include <nlohmann/json.hpp>
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -24,6 +25,7 @@
 namespace
 {
     enum class PlaceKind : uint8_t { City, Reflector, Launch };
+    constexpr uint32_t kSitePop = 1000000; // a reflector / launch site's weight against a city's population in a tie
 
     struct Place
     {
@@ -154,12 +156,14 @@ namespace
 struct SatelliteSim::PlaceIndex
 {
     std::vector<Place> places;
+    std::vector<glm::vec3> dirs; // places[i].dir as floats, packed: the nearest-place scan's first pass reads only these
     struct Region
     {
         std::string name, norm, code; // code: ISO2 (country) / the admin1 code (region), lower case
     };
     std::vector<Region> countries, admin1s;
     int cities = 0, reflectors = 0, launches = 0;
+    double maxRadiusKm = 2.0; // the largest distance credit (placesTick): a site's 2 km, the biggest city's
 };
 
 void SatelliteSim::placesEnsure()
@@ -277,6 +281,13 @@ void SatelliteSim::placesEnsure()
     {
         Log::line(std::string("places: launches.json: ") + e.what());
     }
+    P.dirs.reserve(P.places.size());
+    for (const Place &p : P.places)
+    {
+        P.dirs.push_back(glm::vec3(p.dir));
+        if (p.kind == PlaceKind::City)
+            P.maxRadiusKm = std::max(P.maxRadiusKm, 0.01 * std::sqrt((double)p.pop));
+    }
     char buf[160];
     snprintf(buf, sizeof(buf), "places: %d cities, %d reflector sites, %d launch sites", P.cities, P.reflectors, P.launches);
     Log::line(buf);
@@ -338,12 +349,14 @@ bool SatelliteSim::lookupPlace(const std::string &query, std::string *went)
         }
         else
             t = std::max(placeTier(whole, p.norm[0]), parts.size() > 1 ? 0 : placeTier(q, p.norm[0]));
-        // Higher tier first; then the bigger city (sites count 0; the cities are listed biggest first).
-        if (t > bestTier || (t == bestTier && t > 0 && p.pop > bestPop))
+        // Higher tier first; then the bigger place. A site counts as a city of 1M: "kennedy" is the Kennedy pads,
+        // not Kennedy Town (Hong Kong), but a prefix shared with a megacity is still the megacity's.
+        const uint32_t pop = p.kind == PlaceKind::City ? p.pop : kSitePop;
+        if (t > bestTier || (t == bestTier && t > 0 && pop > bestPop))
         {
             best = i;
             bestTier = t;
-            bestPop = p.pop;
+            bestPop = pop;
         }
     }
     if (best < 0)
@@ -391,7 +404,7 @@ void SatelliteSim::placesTick(float dt)
     const float eyeAsl = std::max(obsTerrainH, obsHeightOffset);
     if (eyeAsl >= kNearestPlaceMaxAltM || followActive)
     {
-        nearestPlaceName_[0] = 0;
+        nearestPlaceName_[0] = nearestPlaceDist_[0] = nearestPlaceTip_[0] = 0;
         nearestPlaceAge_ = 1e9f; // recompute on the way back down
         return;
     }
@@ -402,19 +415,25 @@ void SatelliteSim::placesTick(float dt)
     nearestPlaceAt_ = at;
     placesEnsure();
     const PlaceIndex &P = *places_;
+    const auto scanT0 = std::chrono::steady_clock::now();
 
     // A city's distance is shortened by a rough radius from its population (10 m x sqrt(pop): Lille's 239k ~ 4.9 km,
     // Paris's 2.1M ~ 14.6 km, a 20k suburb ~ 1.4 km), a site's by 2 km: the place you stand in beats the next suburb.
     const double kR = 6371.0;
-    const double cosCap = std::cos((kNearestPlaceMaxKm + 50.0) / kR);
+    // The float pre-test's reach shrinks to (best score + the biggest radius) once something is found (the cities come
+    // biggest first, so the bound tightens early); never under 5 km, where a float cosine stops resolving distance.
+    auto cosReach = [&](double km)
+    { return (float)std::cos(std::clamp(km + 2.0, 5.0, kNearestPlaceMaxKm + 50.0) / kR); };
+    float cosCap = cosReach(1e30);
+    const glm::vec3 atF(at);
     int best = -1;
     double bestScore = 1e30, bestKm = 0.0;
-    for (int i = 0; i < (int)P.places.size(); ++i)
+    for (int i = 0; i < (int)P.dirs.size(); ++i)
     {
+        if (glm::dot(atF, P.dirs[i]) < cosCap) // (packed floats: ~25k in a few tens of microseconds)
+            continue;
         const Place &p = P.places[i];
         const double d = glm::dot(at, p.dir);
-        if (d < cosCap)
-            continue;
         const double km = kR * std::acos(std::min(1.0, d));
         const double score = km - (p.kind == PlaceKind::City ? 0.01 * std::sqrt((double)p.pop) : 2.0);
         if (score < bestScore)
@@ -422,11 +441,13 @@ void SatelliteSim::placesTick(float dt)
             bestScore = score;
             bestKm = km;
             best = i;
+            cosCap = cosReach(bestScore + P.maxRadiusKm);
         }
     }
+    nearestPlaceScanUs_ = (float)std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - scanT0).count();
     if (best < 0 || bestKm > kNearestPlaceMaxKm)
     {
-        nearestPlaceName_[0] = 0;
+        nearestPlaceName_[0] = nearestPlaceDist_[0] = nearestPlaceTip_[0] = 0;
         return;
     }
     const Place &p = P.places[best];

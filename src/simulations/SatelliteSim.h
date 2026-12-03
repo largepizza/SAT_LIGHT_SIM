@@ -9555,6 +9555,7 @@ private:
     char nearestPlaceDist_[16] = {};           // "4 km" ("" under 1 km)
     char nearestPlaceTip_[160] = {};           // the tooltip: full name, region / country, kind
     float nearestPlaceAge_ = 1e9f;             // seconds since the last recompute
+    float nearestPlaceScanUs_ = 0.0f;          // the last recompute's scan, microseconds (harness state)
     glm::dvec3 nearestPlaceAt_{0.0};           // the observer's unit vector at the last recompute
     float lookupNotFoundT_ = 0.0f;             // > 0: the field reads "Not found" (seconds left)
     int lookupGroundFrames_ = 0;               // > 0: frames until the look-up's altitude is re-based on the GPU ground
@@ -11030,6 +11031,7 @@ private:
     static constexpr float kWinScreenMargin = 8.0f; // a window keeps this far inside the screen (size caps)
     // The right HUD panel's compact form (no FPS / version) when it would reach the left panel (buildRightHudPanel).
     bool hudCompact_ = false;
+    bool hudCompactNoPlace_ = false; // compact, step 2: no nearest-place label either (2026-12-02)
     float hudCompactKey_ = -1.0f; // screen size + UI scale it was decided for
     int hudCompactSettle_ = 0;
     // A window's DEFAULT extent (2026-10-21, low resolutions): `px` (its 1080p size, which it keeps on any screen

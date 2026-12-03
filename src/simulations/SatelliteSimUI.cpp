@@ -419,6 +419,7 @@ void SatelliteSim::adjustLon(float deltaDeg)
     { return glm::dvec3(v.x * c - v.y * s, v.x * s + v.y * c, v.z); };
     camEyeDir = rotZ(camEyeDir);
     camFwd = rotZ(camFwd);
+    camUp = rotZ(camUp); // (2026-12-02: left behind, a big jump in longitude banked the view up to ~100 deg)
     camPublish();
 }
 
@@ -1469,17 +1470,22 @@ void SatelliteSim::buildRightHudPanel(const UIInput &inp, UIRenderer &ui)
         if (key != hudCompactKey_)
         {
             hudCompactKey_ = key;
-            hudCompact_ = false;
+            hudCompact_ = hudCompactNoPlace_ = false;
             hudCompactSettle_ = 2;
         }
         else if (hudCompactSettle_ > 0)
             --hudCompactSettle_;
-        else if (!hudCompact_)
+        else if (!hudCompactNoPlace_)
         {
+            // Two steps (2026-12-02): first the FPS and version, then (still too wide) the nearest-place label.
             const Clay_ElementData L = Clay_GetElementData(CLAY_ID("LeftPanel"));
             const Clay_ElementData R = Clay_GetElementData(CLAY_ID("RightPanel"));
             if (L.found && R.found && L.boundingBox.x + L.boundingBox.width + 8.0f > R.boundingBox.x)
+            {
+                if (hudCompact_)
+                    hudCompactNoPlace_ = true;
                 hudCompact_ = true;
+            }
         }
     }
 
@@ -1495,8 +1501,8 @@ void SatelliteSim::buildRightHudPanel(const UIInput &inp, UIRenderer &ui)
     {
         // ── Nearest place + Look up (2026-12-02, SatelliteSimPlaces.cpp) ──────
         // The label names the closest city / reflector site / launch site below 100 km (placesTick keeps it); the
-        // field takes a name and goes there. Compact (low resolutions) drops the label, never the field.
-        if (nearestPlaceName_[0] && !hudCompact_)
+        // field takes a name and goes there. Compact's second step (low resolutions) drops the label, never the field.
+        if (nearestPlaceName_[0] && !hudCompactNoPlace_)
         {
             CLAY(CLAY_ID("SBNearest"), {.layout = {.sizing = {CLAY_SIZING_FIT(0), CLAY_SIZING_FIT(0)},
                                                    .childGap = 5,

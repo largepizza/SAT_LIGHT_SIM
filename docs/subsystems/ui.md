@@ -174,7 +174,9 @@ SatelliteSim.cpp / SatelliteSimLaunches.cpp, some report and bookmark messages).
     72% of a short screen; Settings / Controls are sized on first build, not in init). New windows: size them the
     same way, never with a bare pixel size.
   - **The right HUD panel goes compact** (`hudCompact_`: no FPS or version label) when last frame's boxes show it
-    reaching the left panel (1024 px wide), re-decided whenever the screen or the UI scale changes.
+    reaching the left panel (1024 px wide), re-decided whenever the screen or the UI scale changes; if it still
+    reaches, step 2 (`hudCompactNoPlace_`, 2026-12-02) drops the nearest-place label too. Both stick until the
+    screen or UI scale changes.
   - Tooltips measure their text and stay on screen on the left too (a 550-px tip started at x -190).
   - **Check it:** `python tools/harness/ui_lowres.py run` (docs/HARNESS.md "Low-resolution UI check"): every window
     and the HUD at 1024x768 / 1280x720 / 1366x768 / 1600x900 / 1920x1009, failing on a window off screen or over 62%
@@ -236,17 +238,26 @@ SatelliteSim.cpp / SatelliteSimLaunches.cpp, some report and bookmark messages).
   baked by `tools/make_cities.py`; credit in THIRD_PARTY_NOTICES.txt), the loaded reflector sites (minus the
   observer-spawn pin) and launches.json's sites. Matching folds case, Latin accents (UTF-8 U+00C0-U+017F) and
   punctuation (apostrophes vanish, others separate words); tiers are whole name > name prefix > a later word's
-  prefix, ties go to the bigger city (sites count 0). Text after a comma narrows cities by country name / ISO2 /
+  prefix, ties go to the bigger place (a site counts as 1M people: "kennedy" is LC-39A, not Kennedy Town in Hong Kong;
+a megacity still wins a prefix it shares). Only the GeoNames name and ASCII name are searchable, not its alternate
+names ("Munich" finds it, "Munchen" does not). Text after a comma narrows cities by country name / ISO2 /
   region name / region code ("Portland, OR", "Paris, Texas", "usa" / "uk" aliases); a site is matched on its whole
   name with the commas as spaces. A hit calls `setObserverLatLon`, sets `obsHeightOffset` = CPU DEM + 200 m
   (`kLookupAglM`), cuts the temporal histories, and 4 frames later `placesTick` re-bases it on the GPU's ground
   (`terrainFrameMapped[1]`, the harness `observer agl=` approach: the CPU DEM is off by hundreds of metres on a
   coast). A miss leaves the observer, turns the readout amber "Not found" for 3 s and toasts. The label recomputes at
-  most 4 Hz and only after ~20 m of movement (a ~25k-entry dot-product scan, tens of microseconds); a city's distance
+  most 4 Hz and only after ~20 m of movement: a float pre-test over packed directions (`PlaceIndex::dirs`), its
+  reach shrinking to best score + the biggest city radius once a candidate is found (cities come biggest first), then
+  exact distances for what passes. 30-80 us a recompute (Lille, Paris, Tokyo, KSC, mid-Atlantic; 2026-12-02), under
+  0.3 ms a second while moving; scanning the `Place` structs (strings inline, ~150 B each) and taking every place
+  inside 550 km exactly measured 230-370 us. `state` -> `observer.nearest_place.scan_us` reports it. A city's distance
   is shortened by 10 m x sqrt(population) so the city you stand in beats its suburb, a site's by 2 km. Hidden at or
-  above 100 km MSL, while following, beyond 500 km, and in compact mode (the field stays). Keystrokes go through
+  above 100 km MSL, while following, and beyond 500 km. Compact mode has two steps since: FPS + version first, then,
+  if the panels still meet, the label (`hudCompactNoPlace_`); the field always stays. Keystrokes go through
   `textEdit_` like the other fields, so they never reach the camera. Harness: `ui click SBLookupField; ui type
-  Lille; ui key enter`; `state` carries `observer.nearest_place` {name, dist, tip}.
+  Lille; ui key enter`; `state` carries `observer.nearest_place` {name, dist, tip, scan_us}. `adjustLon` (every longitude
+  change, so the typed field too) rotates the rig's `camUp` with the eye and forward since then: left behind, a
+  look-up across the globe arrived banked by -95..+106 deg of roll (`state` -> `camera_rig.roll_deg`).
 - **HUD layout (2026-10-03):** the bottom-left panel is the clock, the time buttons and the picture buttons
   (Screenshot, HQ photo, Star trails); the bottom-right panel ends in the MENU buttons — Missions, Bookmarks,
   Cinematics, Issue reports, Settings (`menuBtn` in `buildRightHudPanel`: lit while the window is open; the Issue

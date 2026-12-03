@@ -493,7 +493,7 @@ json SatelliteSim::harnessStateJson()
     j["observer"]["eye_dir_ecef"] = {camEyeDir.x, camEyeDir.y, camEyeDir.z};
     // The bottom bar's nearest-place label (2026-12-02, SatelliteSimPlaces.cpp): "" = hidden.
     j["observer"]["nearest_place"] = {{"name", std::string(nearestPlaceName_)}, {"dist", std::string(nearestPlaceDist_)},
-                                      {"tip", std::string(nearestPlaceTip_)}};
+                                      {"tip", std::string(nearestPlaceTip_)}, {"scan_us", nearestPlaceScanUs_}};
     j["camera_rig"] = {{"fwd_ecef", {camFwd.x, camFwd.y, camFwd.z}}, {"up_ecef", {camUp.x, camUp.y, camUp.z}},
                        {"el_deg", camElDeg()}, {"roll_deg", camRollDeg()}, {"level_active", camLevelActive()},
                        {"level_enabled", camLevelEnabled}, {"level_km", camLevelAltKm}, {"eye_alt_m", camEyeAltM()},
