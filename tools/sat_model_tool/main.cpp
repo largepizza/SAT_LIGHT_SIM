@@ -926,11 +926,12 @@ bool selfTestOcclusionMasks(const SatModel &m, const std::vector<SatTri> &tris, 
     SatOcclusion occ = buildSatOcclusion(m, tris, lobes, lobeTris);
     GpuSatOcclusionPack pack = packSatOcclusionGpu(m.groups, occ, lobes);
     const int nG = (int)m.groups.size();
-    int n32 = 0, n64 = 0, n128 = 0, nClear = 0, nUnbaked = 0;
+    int n32 = 0, n64 = 0, n128 = 0, nSliced = 0, nClear = 0, nUnbaked = 0;
     for (const GpuSatLobeOccMeta &mm : pack.lobeMeta)
     {
         if (mm.maskWordOffset == kOccMaskUnbaked) ++nUnbaked;
         else if (mm.maskWordOffset == kOccMaskRigidClear) ++nClear;
+        else if (((mm.maskPack >> 21u) & 3u) > 0u) ++nSliced;
         else if ((mm.maskPack & 0xFFu) == 128u) ++n128;
         else if ((mm.maskPack & 0xFFu) == 64u) ++n64;
         else ++n32;
@@ -1022,29 +1023,81 @@ bool selfTestOcclusionMasks(const SatModel &m, const std::vector<SatTri> &tris, 
                         const uint32_t res = mm.maskPack & 0xFFu;
                         const bool fullSph = (mm.maskPack & (1u << 16u)) != 0u;
                         const uint32_t fmt = (mm.maskPack >> 17u) & 3u;
+                        const uint32_t sliceCode = (mm.maskPack >> 21u) & 3u;
                         const glm::mat3 Ft = glm::transpose(F[L.group]);
                         const glm::vec3 obsG = Ft * glm::vec3(obs);
                         const glm::vec3 sunG = Ft * glm::vec3(geo.sun);
                         glm::vec3 tb, bb;
                         satLobeBasis(L.normalT, tb, bb);
-                        auto sampleQuad = [&](glm::vec3 dG, uint64_t &c0, uint64_t &c1, uint64_t &c2, uint64_t &c3,
+                        auto sampleQuad = [&](uint32_t wOff, glm::vec3 dG, uint64_t &c0, uint64_t &c1, uint64_t &c2, uint64_t &c3,
                                               float &w0, float &w1, float &w2, float &w3) {
                             const glm::vec3 vl(glm::dot(dG, tb), glm::dot(dG, bb), glm::dot(dG, L.normalT));
                             const glm::vec2 uv = fullSph ? satFullOctEncode(vl) : satHemiOctEncode(vl);
                             const glm::vec2 g = glm::clamp(uv, glm::vec2(0.0f), glm::vec2(1.0f)) * (float)(res - 1u);
                             const uint32_t x0 = std::min((uint32_t)g.x, res - 2u), y0 = std::min((uint32_t)g.y, res - 2u);
                             const float fx = g.x - (float)x0, fy = g.y - (float)y0;
-                            c0 = fetchMask64(mm.maskWordOffset, res, fmt, x0, y0);
-                            c1 = fetchMask64(mm.maskWordOffset, res, fmt, x0 + 1u, y0);
-                            c2 = fetchMask64(mm.maskWordOffset, res, fmt, x0, y0 + 1u);
-                            c3 = fetchMask64(mm.maskWordOffset, res, fmt, x0 + 1u, y0 + 1u);
+                            c0 = fetchMask64(wOff, res, fmt, x0, y0);
+                            c1 = fetchMask64(wOff, res, fmt, x0 + 1u, y0);
+                            c2 = fetchMask64(wOff, res, fmt, x0, y0 + 1u);
+                            c3 = fetchMask64(wOff, res, fmt, x0 + 1u, y0 + 1u);
                             w0 = (1.0f - fx) * (1.0f - fy);
                             w1 = fx * (1.0f - fy);
                             w2 = (1.0f - fx) * fy;
                             w3 = fx * fy;
                         };
-                        sampleQuad(obsG, mO0, mO1, mO2, mO3, wO0, wO1, wO2, wO3);
-                        sampleQuad(sunG, mS0, mS1, mS2, mS3, wS0, wS1, wS2, wS3);
+                        if (sliceCode > 0u)
+                        {
+                            const uint32_t og = (mm.maskPack >> 19u) & 3u;
+                            const uint32_t nSlices = (sliceCode == 1u) ? 16u : 32u;
+                            float axF[3];
+                            memcpy(axF, &pack.maskWords[mm.maskWordOffset], 12);
+                            const glm::vec3 axisT(axF[0], axF[1], axF[2]);
+                            glm::vec3 uT, vT;
+                            satLobeBasis(axisT, uT, vT);
+                            const glm::vec3 ru = Ft * (F[og] * uT);
+                            const float theta = std::atan2(glm::dot(vT, ru), glm::dot(uT, ru));
+                            const float uTh = (theta + 3.14159265359f) * ((float)nSlices / 6.28318530718f);
+                            const float fl = std::floor(uTh);
+                            const float ft = uTh - fl;
+                            const uint32_t s0 = (uint32_t)((int)fl & (int)(nSlices - 1u));
+                            const uint32_t s1 = (s0 + 1u) & (nSlices - 1u);
+                            const uint32_t sliceWords = (fmt == 0u) ? ((res * res + 1u) >> 1u) : ((fmt == 1u) ? (res * res) : (2u * res * res));
+                            const uint32_t off0 = mm.maskWordOffset + 3u + s0 * sliceWords;
+                            const uint32_t off1 = mm.maskWordOffset + 3u + s1 * sliceWords;
+                            uint64_t nO0, nO1, nO2, nO3, nS0, nS1, nS2, nS3;
+                            float wO10, wO11, wO12, wO13, wS10, wS11, wS12, wS13;
+                            sampleQuad(off0, obsG, mO0, mO1, mO2, mO3, wO0, wO1, wO2, wO3);
+                            sampleQuad(off1, obsG, nO0, nO1, nO2, nO3, wO10, wO11, wO12, wO13);
+                            sampleQuad(off0, sunG, mS0, mS1, mS2, mS3, wS0, wS1, wS2, wS3);
+                            sampleQuad(off1, sunG, nS0, nS1, nS2, nS3, wS10, wS11, wS12, wS13);
+                            const uint64_t allClear = (mO0 & mO1 & mO2 & mO3 & nO0 & nO1 & nO2 & nO3) &
+                                                      (mS0 & mS1 & mS2 & mS3 & nS0 & nS1 & nS2 & nS3);
+                            uint64_t need = fullBits & ~allClear;
+                            double lost = 0.0;
+                            while (need != 0ull)
+                            {
+                                uint32_t k = 0;
+                                while (!((need >> k) & 1ull)) ++k;
+                                need &= need - 1ull;
+                                const uint64_t bit = uint64_t(1) << k;
+                                const float pO0 = ((mO0 & bit) ? wO0 : 0.0f) + ((mO1 & bit) ? wO1 : 0.0f) +
+                                                  ((mO2 & bit) ? wO2 : 0.0f) + ((mO3 & bit) ? wO3 : 0.0f);
+                                const float pO1 = ((nO0 & bit) ? wO10 : 0.0f) + ((nO1 & bit) ? wO11 : 0.0f) +
+                                                  ((nO2 & bit) ? wO12 : 0.0f) + ((nO3 & bit) ? wO13 : 0.0f);
+                                const float pS0 = ((mS0 & bit) ? wS0 : 0.0f) + ((mS1 & bit) ? wS1 : 0.0f) +
+                                                  ((mS2 & bit) ? wS2 : 0.0f) + ((mS3 & bit) ? wS3 : 0.0f);
+                                const float pS1 = ((nS0 & bit) ? wS10 : 0.0f) + ((nS1 & bit) ? wS11 : 0.0f) +
+                                                  ((nS2 & bit) ? wS12 : 0.0f) + ((nS3 & bit) ? wS13 : 0.0f);
+                                const float pO = pO0 + ft * (pO1 - pO0);
+                                const float pS = pS0 + ft * (pS1 - pS0);
+                                lost += pack.samples[L.sampleFirst + k].weight * (1.0 - (double)pO * (double)pS);
+                            }
+                            vis = std::max(0.0, 1.0 - lost);
+                            hybridI += lobeI * vis;
+                            continue;
+                        }
+                        sampleQuad(mm.maskWordOffset, obsG, mO0, mO1, mO2, mO3, wO0, wO1, wO2, wO3);
+                        sampleQuad(mm.maskWordOffset, sunG, mS0, mS1, mS2, mS3, wS0, wS1, wS2, wS3);
                     }
                     uint64_t cmask = ((uint64_t)mm.crossMaskHi << 32) | mm.crossMaskLo;
                     if (cmask != 0ull)
@@ -1102,8 +1155,8 @@ bool selfTestOcclusionMasks(const SatModel &m, const std::vector<SatTri> &tris, 
     const double p95 = dmag.empty() ? 0.0 : dmag[(size_t)(0.95 * (double)(dmag.size() - 1))];
     const double p50 = dmag.empty() ? 0.0 : dmag[dmag.size() / 2];
     const bool ok = p95 <= 0.12 && p50 <= 0.01;
-    std::printf("  %s occlusion oct-masks (%d 32x32, %d 64x64, %d 128x128, %d clear, %d live; %.1f KB): median %.4f, p95 %.4f mag (gate p95 <= 0.12, p50 <= 0.01)\n",
-                ok ? "ok  " : "FAIL", n32, n64, n128, nClear, nUnbaked, pack.maskWords.size() * 4.0 / 1024.0, p50, p95);
+    std::printf("  %s occlusion oct-masks (%d 32x32, %d 64x64, %d 128x128, %d 1dof-sliced, %d clear, %d live; %.1f KB): median %.4f, p95 %.4f mag (gate p95 <= 0.12, p50 <= 0.01)\n",
+                ok ? "ok  " : "FAIL", n32, n64, n128, nSliced, nClear, nUnbaked, pack.maskWords.size() * 4.0 / 1024.0, p50, p95);
     return ok;
 }
 

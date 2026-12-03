@@ -2617,6 +2617,364 @@ GpuSatOcclusionPack packSatOcclusionGpu(const std::vector<AttitudeGroup> &groups
             meta.crossMaskLo = (uint32_t)(crossMask & 0xFFFFFFFFu);
             meta.crossMaskHi = (uint32_t)(crossMask >> 32);
 
+            // Tier 3.5: 1-DOF sliced octahedral bitmask prebake (Starmind AI1, Starlink Gen2, Amazon Leo,
+            // OneWeb, Guowang, etc.). When all crossMask occluders belong to a single articulating group
+            // separated from lg by a single fixed hinge+axis (and no FixedAngle/per-component pivots),
+            // bake combined (rigid + articulating) visibility over 16 or 32 uniform theta slices in [-pi, pi)
+            // -> ZERO live rays on the GPU!
+            bool baked1Dof = false;
+            if (crossMask != 0ull && S.count >= 1 && S.count <= kMaxLobeSamples && lg >= 0 && lg < kMaxAttitudeGroups)
+            {
+                int og = -1;
+                bool ok1Dof = true;
+                for (int k = 0; k < S.count && ok1Dof; ++k)
+                {
+                    const int sc = S.comp[k];
+                    if (sc >= 0 && sc < (int)occ.compPivot.size() && glm::length(occ.compPivot[(size_t)sc]) > 1e-6)
+                        ok1Dof = false;
+                }
+                for (size_t oi = 0; oi < occ.occluders.size() && ok1Dof; ++oi)
+                {
+                    if (!((crossMask >> oi) & 1ull))
+                        continue;
+                    if (glm::length(occ.occluders[oi].pivot) > 1e-6)
+                        ok1Dof = false;
+                    if (og < 0)
+                        og = occ.occluders[oi].group;
+                    else if (occ.occluders[oi].group != og)
+                        ok1Dof = false;
+                }
+                if (ok1Dof && og >= 0 && og < kMaxAttitudeGroups && og != lg &&
+                    attRootOf(groups, lg) == attRootOf(groups, og))
+                {
+                    // Find lowest common ancestor of lg and og and verify all articulating joints on both
+                    // branches share a single hinge point and parallel axis (and no FixedAngle twist).
+                    int lca = -1;
+                    for (int a = lg; a >= 0 && lca < 0; a = groups[(size_t)a].parent)
+                        for (int b = og; b >= 0; b = groups[(size_t)b].parent)
+                            if (a == b)
+                            {
+                                lca = a;
+                                break;
+                            }
+                    bool hasAxis = false;
+                    glm::dvec3 hingeRest(0.0), axisRest(0.0);
+                    auto checkBranch = [&](int startG) {
+                        for (int g = startG; g != lca && g >= 0 && ok1Dof; g = groups[(size_t)g].parent)
+                        {
+                            const JointMode jm = groups[(size_t)g].jointMode;
+                            if (jm == JointMode::FixedAngle)
+                                ok1Dof = false;
+                            else if (jm != JointMode::None)
+                            {
+                                const glm::dvec3 ax = glm::normalize(glm::dvec3(groups[(size_t)g].jointAxis));
+                                if (!hasAxis)
+                                {
+                                    hingeRest = origin[(size_t)g];
+                                    axisRest = ax;
+                                    hasAxis = true;
+                                }
+                                else if (glm::length(origin[(size_t)g] - hingeRest) > 1e-5 ||
+                                         std::abs(glm::dot(ax, axisRest)) < 1.0 - 1e-5)
+                                {
+                                    ok1Dof = false;
+                                }
+                            }
+                        }
+                    };
+                    checkBranch(lg);
+                    checkBranch(og);
+                    if (ok1Dof && hasAxis)
+                    {
+                        const int nS = S.count;
+                        const bool fullSphere = L.transmission > 0.0f;
+                        const glm::dmat3 B_root = bodyTriad(groups[attRootOf(groups, lg)]);
+                        glm::vec3 tF, bF;
+                        satLobeBasis(L.normalT, tF, bF);
+                        const glm::dvec3 tB = B_root * glm::dvec3(tF);
+                        const glm::dvec3 bB = B_root * glm::dvec3(bF);
+                        const glm::dvec3 nB = B_root * glm::dvec3(L.normalT);
+                        const glm::vec3 axisT = glm::normalize(toTriad(lg, axisRest));
+
+                        glm::dvec3 pBody[kMaxLobeSamples];
+                        int sComp[kMaxLobeSamples];
+                        for (int k = 0; k < nS; ++k)
+                        {
+                            const int orig = order[(size_t)k];
+                            sComp[k] = S.comp[orig];
+                            pBody[k] = S.p[orig] + 1e-4 * S.n[orig];
+                        }
+
+                        // Precompute rigid occluders in lg's rest body frame (R_lg = I, t_lg = 0).
+                        std::vector<int> rigidList, crossList;
+                        for (size_t oi = 0; oi < occ.occluders.size(); ++oi)
+                        {
+                            if ((rigidMask >> oi) & 1ull)
+                                rigidList.push_back((int)oi);
+                            else if ((crossMask >> oi) & 1ull)
+                                crossList.push_back((int)oi);
+                        }
+                        struct LocalOcc
+                        {
+                            int oi = 0;
+                            glm::dmat3 toLocal{1.0};
+                            glm::dvec3 org[kMaxLobeSamples]{};
+                        };
+                        std::vector<LocalOcc> rigLoc(rigidList.size());
+                        const glm::dmat3 RlgT = glm::transpose(poses0[(size_t)lg].R);
+                        for (size_t ri = 0; ri < rigidList.size(); ++ri)
+                        {
+                            const int oi = rigidList[ri];
+                            const SatOccluder &o = occ.occluders[(size_t)oi];
+                            const glm::dmat3 Rr = RlgT * poses0[(size_t)o.group].R;
+                            const glm::dvec3 tr = RlgT * (poses0[(size_t)o.group].t - poses0[(size_t)lg].t);
+                            const glm::dmat3 At = glm::transpose(o.axes);
+                            rigLoc[ri].oi = oi;
+                            rigLoc[ri].toLocal = At * glm::transpose(Rr);
+                            const glm::dvec3 cLoc = At * o.center;
+                            for (int k = 0; k < nS; ++k)
+                                rigLoc[ri].org[k] = rigLoc[ri].toLocal * (pBody[k] - tr) - cLoc;
+                        }
+
+                        const uint64_t fullBits64 = (nS == 64) ? ~uint64_t(0) : ((uint64_t(1) << nS) - 1ull);
+                        auto evalExactAt = [&](const glm::dvec3 &dBody, double theta) -> uint64_t {
+                            uint64_t m = fullBits64;
+                            for (const LocalOcc &lo : rigLoc)
+                            {
+                                if (m == 0ull)
+                                    break;
+                                const SatOccluder &o = occ.occluders[(size_t)lo.oi];
+                                const glm::dvec3 dLoc = lo.toLocal * dBody;
+                                for (int k = 0; k < nS; ++k)
+                                    if (((m >> k) & 1ull) && sComp[k] != lo.oi && rayHitsOccluder(o, lo.org[k], dLoc))
+                                        m &= ~(uint64_t(1) << k);
+                            }
+                            if (m != 0ull)
+                            {
+                                const glm::dmat3 Rog = glm::dmat3(glm::rotate(glm::dmat4(1.0), theta, axisRest));
+                                const glm::dvec3 tog = hingeRest - Rog * hingeRest;
+                                const glm::dmat3 RogT = glm::transpose(Rog);
+                                for (int oi : crossList)
+                                {
+                                    if (m == 0ull)
+                                        break;
+                                    const SatOccluder &o = occ.occluders[(size_t)oi];
+                                    const glm::dmat3 At = glm::transpose(o.axes);
+                                    const glm::dmat3 toLoc = At * RogT;
+                                    const glm::dvec3 cLoc = At * o.center;
+                                    const glm::dvec3 dLoc = toLoc * dBody;
+                                    for (int k = 0; k < nS; ++k)
+                                    {
+                                        if (!((m >> k) & 1ull) || sComp[k] == oi)
+                                            continue;
+                                        const glm::dvec3 org = toLoc * (pBody[k] - tog) - cLoc;
+                                        if (rayHitsOccluder(o, org, dLoc))
+                                            m &= ~(uint64_t(1) << k);
+                                    }
+                                }
+                            }
+                            return m;
+                        };
+
+                        constexpr int kRes = 32;
+                        auto bakeSlices = [&](int nSlices, std::vector<uint64_t> &outTbl, bool &allClear) {
+                            outTbl.resize((size_t)(nSlices * kRes * kRes));
+                            allClear = true;
+                            const float inv = 1.0f / (float)(kRes - 1);
+                            const double twoPi = 2.0 * glm::pi<double>();
+                            // Precompute rigid base mask per (ix, iy) once across all slices!
+                            uint64_t rigidBase[kRes * kRes];
+                            glm::dvec3 dirBody[kRes * kRes];
+                            for (int iy = 0; iy < kRes; ++iy)
+                            {
+                                for (int ix = 0; ix < kRes; ++ix)
+                                {
+                                    const glm::vec2 uv(ix * inv, iy * inv);
+                                    const glm::vec3 v = fullSphere ? satFullOctDecode(uv) : satHemiOctDecode(uv);
+                                    const glm::dvec3 dBody = glm::normalize(tB * (double)v.x + bB * (double)v.y + nB * (double)v.z);
+                                    dirBody[iy * kRes + ix] = dBody;
+                                    uint64_t m = fullBits64;
+                                    for (const LocalOcc &lo : rigLoc)
+                                    {
+                                        if (m == 0ull)
+                                            break;
+                                        const SatOccluder &o = occ.occluders[(size_t)lo.oi];
+                                        const glm::dvec3 dLoc = lo.toLocal * dBody;
+                                        for (int k = 0; k < nS; ++k)
+                                            if (((m >> k) & 1ull) && sComp[k] != lo.oi && rayHitsOccluder(o, lo.org[k], dLoc))
+                                                m &= ~(uint64_t(1) << k);
+                                    }
+                                    rigidBase[iy * kRes + ix] = m;
+                                }
+                            }
+                            std::vector<LocalOcc> crLoc(crossList.size());
+                            for (int sl = 0; sl < nSlices; ++sl)
+                            {
+                                const double theta = -glm::pi<double>() + twoPi * (double)sl / (double)nSlices;
+                                const glm::dmat3 Rog = glm::dmat3(glm::rotate(glm::dmat4(1.0), theta, axisRest));
+                                const glm::dvec3 tog = hingeRest - Rog * hingeRest;
+                                const glm::dmat3 RogT = glm::transpose(Rog);
+                                for (size_t ci = 0; ci < crossList.size(); ++ci)
+                                {
+                                    const int oi = crossList[ci];
+                                    const SatOccluder &o = occ.occluders[(size_t)oi];
+                                    const glm::dmat3 At = glm::transpose(o.axes);
+                                    crLoc[ci].oi = oi;
+                                    crLoc[ci].toLocal = At * RogT;
+                                    const glm::dvec3 cLoc = At * o.center;
+                                    for (int k = 0; k < nS; ++k)
+                                        crLoc[ci].org[k] = crLoc[ci].toLocal * (pBody[k] - tog) - cLoc;
+                                }
+                                uint64_t *dstSl = outTbl.data() + (size_t)sl * (size_t)(kRes * kRes);
+                                for (int idx = 0; idx < kRes * kRes; ++idx)
+                                {
+                                    uint64_t m = rigidBase[idx];
+                                    if (m != 0ull)
+                                    {
+                                        const glm::dvec3 &dBody = dirBody[idx];
+                                        for (const LocalOcc &lo : crLoc)
+                                        {
+                                            if (m == 0ull)
+                                                break;
+                                            const SatOccluder &o = occ.occluders[(size_t)lo.oi];
+                                            const glm::dvec3 dLoc = lo.toLocal * dBody;
+                                            for (int k = 0; k < nS; ++k)
+                                                if (((m >> k) & 1ull) && sComp[k] != lo.oi && rayHitsOccluder(o, lo.org[k], dLoc))
+                                                    m &= ~(uint64_t(1) << k);
+                                        }
+                                    }
+                                    dstSl[idx] = m;
+                                    if (m != fullBits64)
+                                        allClear = false;
+                                }
+                            }
+                        };
+
+                        auto evalSlicedErrP95 = [&](const std::vector<uint64_t> &tbl, int nSlices) -> double {
+                            std::mt19937 rng((uint32_t)(li * 2654435761u + 131u));
+                            std::normal_distribution<float> nd(0.0f, 1.0f);
+                            std::uniform_real_distribution<double> ud(-glm::pi<double>(), glm::pi<double>());
+                            std::vector<double> errs;
+                            errs.reserve(128);
+                            const double twoPi = 2.0 * glm::pi<double>();
+                            for (int t = 0; t < 128; ++t)
+                            {
+                                glm::vec3 v = glm::normalize(glm::vec3(nd(rng), nd(rng), nd(rng)));
+                                if (!fullSphere && v.z < 0.0f)
+                                    v.z = -v.z;
+                                const double theta = ud(rng);
+                                const glm::dvec3 dBody = glm::normalize(tB * (double)v.x + bB * (double)v.y + nB * (double)v.z);
+                                const uint64_t exactM = evalExactAt(dBody, theta);
+                                double exactVis = 0.0;
+                                for (int k = 0; k < nS; ++k)
+                                    if ((exactM >> k) & 1ull)
+                                        exactVis += S.w[order[(size_t)k]];
+
+                                const glm::vec2 uv = fullSphere ? satFullOctEncode(v) : satHemiOctEncode(v);
+                                const glm::vec2 g = glm::clamp(uv, glm::vec2(0.0f), glm::vec2(1.0f)) * (float)(kRes - 1);
+                                const int x0 = std::min((int)g.x, kRes - 2), y0 = std::min((int)g.y, kRes - 2);
+                                const double fx = (double)(g.x - (float)x0), fy = (double)(g.y - (float)y0);
+                                const double w00 = (1.0 - fx) * (1.0 - fy), w10 = fx * (1.0 - fy),
+                                             w01 = (1.0 - fx) * fy, w11 = fx * fy;
+                                const double uTh = (theta + glm::pi<double>()) * ((double)nSlices / twoPi);
+                                const int fl = (int)std::floor(uTh);
+                                const double ft = uTh - (double)fl;
+                                const int s0 = fl & (nSlices - 1);
+                                const int s1 = (s0 + 1) & (nSlices - 1);
+                                const uint64_t *t0 = tbl.data() + (size_t)s0 * (size_t)(kRes * kRes);
+                                const uint64_t *t1 = tbl.data() + (size_t)s1 * (size_t)(kRes * kRes);
+                                const uint64_t a00 = t0[y0 * kRes + x0], a10 = t0[y0 * kRes + x0 + 1],
+                                               a01 = t0[(y0 + 1) * kRes + x0], a11 = t0[(y0 + 1) * kRes + x0 + 1];
+                                const uint64_t b00 = t1[y0 * kRes + x0], b10 = t1[y0 * kRes + x0 + 1],
+                                               b01 = t1[(y0 + 1) * kRes + x0], b11 = t1[(y0 + 1) * kRes + x0 + 1];
+                                double lutVis = 0.0;
+                                for (int k = 0; k < nS; ++k)
+                                {
+                                    const uint64_t bit = uint64_t(1) << k;
+                                    const double p0 = ((a00 & bit) ? w00 : 0.0) + ((a10 & bit) ? w10 : 0.0) +
+                                                      ((a01 & bit) ? w01 : 0.0) + ((a11 & bit) ? w11 : 0.0);
+                                    const double p1 = ((b00 & bit) ? w00 : 0.0) + ((b10 & bit) ? w10 : 0.0) +
+                                                      ((b01 & bit) ? w01 : 0.0) + ((b11 & bit) ? w11 : 0.0);
+                                    lutVis += S.w[order[(size_t)k]] * (p0 + ft * (p1 - p0));
+                                }
+                                errs.push_back(std::abs(lutVis - exactVis));
+                            }
+                            std::sort(errs.begin(), errs.end());
+                            return errs[121];
+                        };
+
+                        std::vector<uint64_t> sTbl;
+                        bool allClear = true;
+                        int nSlices = 16;
+                        bakeSlices(nSlices, sTbl, allClear);
+                        double errP95 = allClear ? 0.0 : evalSlicedErrP95(sTbl, nSlices);
+                        if (!allClear && errP95 > 0.03)
+                        {
+                            nSlices = 32;
+                            bakeSlices(nSlices, sTbl, allClear);
+                            errP95 = allClear ? 0.0 : evalSlicedErrP95(sTbl, nSlices);
+                        }
+                        if (allClear || errP95 <= 0.035)
+                        {
+                            baked1Dof = true;
+                            meta.crossMaskLo = 0u;
+                            meta.crossMaskHi = 0u;
+                            if (allClear)
+                            {
+                                meta.maskWordOffset = kOccMaskRigidClear;
+                                meta.maskPack = ((uint32_t)nS << 8) | (fullSphere ? (1u << 16) : 0u);
+                            }
+                            else
+                            {
+                                const uint32_t fmt = (nS <= 16) ? 0u : (nS <= 32) ? 1u : 2u;
+                                const uint32_t sliceCode = (nSlices == 16) ? 1u : 2u;
+                                meta.maskWordOffset = (uint32_t)pack.maskWords.size();
+                                meta.maskPack = (uint32_t)kRes | ((uint32_t)nS << 8) | (fullSphere ? (1u << 16) : 0u) |
+                                                (fmt << 17) | ((uint32_t)og << 19) | (sliceCode << 21);
+                                uint32_t axW[3];
+                                memcpy(axW, &axisT.x, 12);
+                                const size_t sliceTex = (size_t)(kRes * kRes);
+                                const size_t wordsPerSlice = (fmt == 0u) ? ((sliceTex + 1) / 2)
+                                                                         : (fmt == 1u ? sliceTex : 2 * sliceTex);
+                                pack.maskWords.reserve(pack.maskWords.size() + 3 + (size_t)nSlices * wordsPerSlice);
+                                pack.maskWords.push_back(axW[0]);
+                                pack.maskWords.push_back(axW[1]);
+                                pack.maskWords.push_back(axW[2]);
+                                for (int sl = 0; sl < nSlices; ++sl)
+                                {
+                                    const uint64_t *src = sTbl.data() + (size_t)sl * sliceTex;
+                                    if (fmt == 0u)
+                                    {
+                                        for (size_t i = 0; i < sliceTex; i += 2)
+                                        {
+                                            const uint32_t lo = (uint32_t)(src[i] & 0xFFFFu);
+                                            const uint32_t hi = (i + 1 < sliceTex) ? (uint32_t)(src[i + 1] & 0xFFFFu) : 0u;
+                                            pack.maskWords.push_back(lo | (hi << 16));
+                                        }
+                                    }
+                                    else if (fmt == 1u)
+                                    {
+                                        for (size_t i = 0; i < sliceTex; ++i)
+                                            pack.maskWords.push_back((uint32_t)(src[i] & 0xFFFFFFFFu));
+                                    }
+                                    else
+                                    {
+                                        for (size_t i = 0; i < sliceTex; ++i)
+                                        {
+                                            pack.maskWords.push_back((uint32_t)(src[i] & 0xFFFFFFFFu));
+                                            pack.maskWords.push_back((uint32_t)(src[i] >> 32));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (baked1Dof)
+                continue;
+
             if (rigidMask == 0ull)
             {
                 meta.maskWordOffset = kOccMaskRigidClear;

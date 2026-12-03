@@ -355,12 +355,91 @@ void main()
             uint res = maskPack & 0xFFu;
             bool fullSph = (maskPack & (1u << 16u)) != 0u;
             uint fmt = (maskPack >> 17u) & 3u;
+            uint sliceCode = (maskPack >> 21u) & 3u;
             vec3 tB, bB;
             satLobeBasis(L.normalT, tB, bB);
             vec3 obsG = pickOffset(L.group, obsG0, obsG1, obsG2, obsG3);
+            vec3 sunG = pickOffset(L.group, sunG0, sunG1, sunG2, sunG3);
+
+            if (sliceCode > 0u) {
+                // Tier 3.5: 1-DOF sliced octahedral bitmask (0 live rays!).
+                uint og = (maskPack >> 19u) & 3u;
+                uint nSlices = (sliceCode == 1u) ? 16u : 32u;
+                vec3 axisT = vec3(uintBitsToFloat(occMasks[maskOff]),
+                                  uintBitsToFloat(occMasks[maskOff + 1u]),
+                                  uintBitsToFloat(occMasks[maskOff + 2u]));
+                vec3 uT, vT;
+                satLobeBasis(axisT, uT, vT);
+                mat3 Flg = pickFrame(L.group, F0, F1, F2, F3);
+                mat3 Fog = pickFrame(og, F0, F1, F2, F3);
+                vec3 ru = transpose(Flg) * (Fog * uT);
+                float theta = atan(dot(vT, ru), dot(uT, ru));
+                float uTh = (theta + 3.14159265359) * (float(nSlices) / 6.28318530718);
+                float fl = floor(uTh);
+                float ft = uTh - fl;
+                uint s0 = uint(int(fl) & int(nSlices - 1u));
+                uint s1 = (s0 + 1u) & (nSlices - 1u);
+                uint sliceWords = (fmt == 0u) ? ((res * res + 1u) >> 1u) : ((fmt == 1u) ? (res * res) : (2u * res * res));
+                uint off0 = maskOff + 3u + s0 * sliceWords;
+                uint off1 = maskOff + 3u + s1 * sliceWords;
+
+                uvec2 nO0, nO1, nO2, nO3, nS0 = fullBits, nS1 = fullBits, nS2 = fullBits, nS3 = fullBits;
+                vec4 wO1, wS1 = vec4(1.0, 0.0, 0.0, 0.0);
+                sampleOctQuad(off0, res, fmt, fullSph, L.normalT, tB, bB, obsG, mO0, mO1, mO2, mO3, wO);
+                sampleOctQuad(off1, res, fmt, fullSph, L.normalT, tB, bB, obsG, nO0, nO1, nO2, nO3, wO1);
+                if (testSun) {
+                    sampleOctQuad(off0, res, fmt, fullSph, L.normalT, tB, bB, sunG, mS0, mS1, mS2, mS3, wS);
+                    sampleOctQuad(off1, res, fmt, fullSph, L.normalT, tB, bB, sunG, nS0, nS1, nS2, nS3, wS1);
+                }
+                uvec2 allClear = (mO0 & mO1 & mO2 & mO3 & nO0 & nO1 & nO2 & nO3)
+                               & (testSun ? (mS0 & mS1 & mS2 & mS3 & nS0 & nS1 & nS2 & nS3) : fullBits);
+                uvec2 need = fullBits & ~allClear;
+                if ((need.x | need.y) == 0u) continue;
+                uvec2 anyObsAfter = mO0 | mO1 | mO2 | mO3 | nO0 | nO1 | nO2 | nO3;
+                if ((anyObsAfter.x | anyObsAfter.y) == 0u) {
+                    lost += cs + ce;
+                    continue;
+                }
+                while (need.x != 0u || need.y != 0u) {
+                    uint k;
+                    bool hi;
+                    if (need.x != 0u) { k = uint(findLSB(need.x)); need.x &= need.x - 1u; hi = false; }
+                    else              { k = uint(findLSB(need.y)); need.y &= need.y - 1u; hi = true; }
+                    uint bit = 1u << k;
+                    float pO0, pO1, pS = 1.0;
+                    if (!hi) {
+                        pO0 = ((mO0.x & bit) != 0u ? wO.x : 0.0) + ((mO1.x & bit) != 0u ? wO.y : 0.0)
+                            + ((mO2.x & bit) != 0u ? wO.z : 0.0) + ((mO3.x & bit) != 0u ? wO.w : 0.0);
+                        pO1 = ((nO0.x & bit) != 0u ? wO1.x : 0.0) + ((nO1.x & bit) != 0u ? wO1.y : 0.0)
+                            + ((nO2.x & bit) != 0u ? wO1.z : 0.0) + ((nO3.x & bit) != 0u ? wO1.w : 0.0);
+                        if (testSun) {
+                            float pS0 = ((mS0.x & bit) != 0u ? wS.x : 0.0) + ((mS1.x & bit) != 0u ? wS.y : 0.0)
+                                      + ((mS2.x & bit) != 0u ? wS.z : 0.0) + ((mS3.x & bit) != 0u ? wS.w : 0.0);
+                            float pS1 = ((nS0.x & bit) != 0u ? wS1.x : 0.0) + ((nS1.x & bit) != 0u ? wS1.y : 0.0)
+                                      + ((nS2.x & bit) != 0u ? wS1.z : 0.0) + ((nS3.x & bit) != 0u ? wS1.w : 0.0);
+                            pS = mix(pS0, pS1, ft);
+                        }
+                    } else {
+                        pO0 = ((mO0.y & bit) != 0u ? wO.x : 0.0) + ((mO1.y & bit) != 0u ? wO.y : 0.0)
+                            + ((mO2.y & bit) != 0u ? wO.z : 0.0) + ((mO3.y & bit) != 0u ? wO.w : 0.0);
+                        pO1 = ((nO0.y & bit) != 0u ? wO1.x : 0.0) + ((nO1.y & bit) != 0u ? wO1.y : 0.0)
+                            + ((nO2.y & bit) != 0u ? wO1.z : 0.0) + ((nO3.y & bit) != 0u ? wO1.w : 0.0);
+                        if (testSun) {
+                            float pS0 = ((mS0.y & bit) != 0u ? wS.x : 0.0) + ((mS1.y & bit) != 0u ? wS.y : 0.0)
+                                      + ((mS2.y & bit) != 0u ? wS.z : 0.0) + ((mS3.y & bit) != 0u ? wS.w : 0.0);
+                            float pS1 = ((nS0.y & bit) != 0u ? wS1.x : 0.0) + ((nS1.y & bit) != 0u ? wS1.y : 0.0)
+                                      + ((nS2.y & bit) != 0u ? wS1.z : 0.0) + ((nS3.y & bit) != 0u ? wS1.w : 0.0);
+                            pS = mix(pS0, pS1, ft);
+                        }
+                    }
+                    float pO = mix(pO0, pO1, ft);
+                    lost += (cs * (1.0 - pO * pS) + ce * (1.0 - pO)) * lobeSamples[L.sampleFirst + (hi ? (k + 32u) : k)].weight;
+                }
+                continue;
+            }
+
             sampleOctQuad(maskOff, res, fmt, fullSph, L.normalT, tB, bB, obsG, mO0, mO1, mO2, mO3, wO);
             if (testSun) {
-                vec3 sunG = pickOffset(L.group, sunG0, sunG1, sunG2, sunG3);
                 sampleOctQuad(maskOff, res, fmt, fullSph, L.normalT, tB, bB, sunG, mS0, mS1, mS2, mS3, wS);
             }
         }

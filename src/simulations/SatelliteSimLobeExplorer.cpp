@@ -329,7 +329,9 @@ bool SatelliteSim::lobeExplorerTick()
     if (!L.occInit)
     {
         L.occInit = true;
-        L.useOcc = satOcclusionActive(); // (then the window's own)
+        L.useOcc = lexSatOk(satOrbits, satTypes, L.sat)
+                       ? satOcclusionForType(satTypes[satOrbits[L.sat].typeIdx])
+                       : satOcclusionActive(); // (then the window's own)
     }
     const double tNow = (double)simDayJ2000 * 86400.0 + simSecInDay;
     if (!lobeExplorerScene(L.sat, tNow, L.scene))

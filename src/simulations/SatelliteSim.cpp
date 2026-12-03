@@ -3418,7 +3418,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         parityPending.flareTiltRad = orbitPc.flareMitigationTiltRad;
         parityPending.brightnessScale = brightnessScale;
         parityPending.mirrorBoost = mirrorBoost;
-        parityPending.occlusionOn = satOcclusionActive();
+        parityPending.occlusionMode = satOcclusionMode();
         if (++parityFrameId == 0u)
             parityFrameId = 1u; // (0 = an untagged header)
         parityPending.frameId = parityFrameId;
@@ -3707,7 +3707,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             }
         }
         satHdr.occlusionFluxFloor = (float)occFloor;
-        satHdr.occlusionOn = satOcclusionActive() ? 1u : 0u;
+        satHdr.occlusionOn = (uint32_t)satOcclusionMode();
         satHdr.deltaTLo = orbitDeltaTLo;
         satHdr.meshPixelAngle = (debugDisableMask & kNoMeshBits) != 0u || !meshRendererInit
                                     ? 0.0f
@@ -5011,7 +5011,7 @@ double SatelliteSim::formationMagnitude(int satIdx, const SatPhotInputs &in, dou
     {
         const SatelliteType &type = satTypes[satOrbits[k].typeIdx];
         const SatPhotResult r = evalSatPhotometry(type.groups, type.lobes, orbitElemsOf(satOrbits[k]), tJ2000, in, nullptr,
-                                                  satOcclusionActive() ? &type.occlusion : nullptr);
+                                                  satOcclusionForType(type) ? &type.occlusion : nullptr);
         ++count;
         if (std::isfinite(r.magnitude))
             flux += std::pow(10.0, -0.4 * r.magnitude);
@@ -5127,7 +5127,7 @@ void SatelliteSim::updateViewerObserverInfo()
     if (!type.isModel())
         return;
     const SatPhotResult r = evalSatPhotometry(type.groups, type.lobes, e, t, in, nullptr,
-                                              satOcclusionActive() ? &type.occlusion : nullptr);
+                                              satOcclusionForType(type) ? &type.occlusion : nullptr);
     const glm::dvec3 rel = r.orbit.posEci - obs;
     const double range = glm::length(rel);
     const glm::dvec3 d = rel / std::max(range, 1e-6);
@@ -8079,7 +8079,7 @@ bool SatelliteSim::traceStale() const
            std::abs((double)obsRadius - traceSetup.obsRadiusM) > 1.0 ||
            (double)extinctionCoeff != traceSetup.extinctionK ||
            (double)glm::radians(flareMitigationTiltDeg) != traceSetup.flareTiltRad ||
-           (satOcclusionActive() && !type.occlusion.occluders.empty()) != traceSetup.occlusion;
+           satOcclusionForType(type) != traceSetup.occlusion;
 }
 
 void SatelliteSim::computeSelectedTrace()
@@ -8134,7 +8134,7 @@ void SatelliteSim::computeSelectedTrace()
     s.typeName = type.name;
     s.satelliteIndex = selectedSatIndex;
     s.lobeBudget = type.lobeBudget;
-    s.occlusion = satOcclusionActive() && !type.occlusion.occluders.empty();
+    s.occlusion = satOcclusionForType(type);
     s.orbit = orbitElemsOf(orb);
     s.obsDirEcef = glm::dvec3(obsDir);
     s.obsRadiusM = (double)obsEyeRadiusM(); // as updatePositions()
@@ -8331,7 +8331,7 @@ void SatelliteSim::startBulkExport()
     job->groups = type.groups;
     job->lobes = type.lobes;
     job->occlusion = type.occlusion;
-    job->occlusionOn = satOcclusionActive() && !type.occlusion.occluders.empty();
+    job->occlusionOn = satOcclusionForType(type);
 
     BulkExportSpec &sp = job->spec;
     sp.obsDirEcef = glm::dvec3(obsDir);
@@ -8485,7 +8485,7 @@ void SatelliteSim::updateSelectedPhotometry()
             tin.flareTiltRad = glm::radians((double)flareMitigationTiltDeg);
             tin.mirrorBoost = mirrorBoost;
             const SatPhotResult tr = evalSatPhotometry(tt.groups, tt.lobes, orbitElemsOf(so), tNowSel, tin, nullptr,
-                                                       satOcclusionActive() ? &tt.occlusion : nullptr);
+                                                       satOcclusionForType(tt) ? &tt.occlusion : nullptr);
             if (tr.supported && std::isfinite(tr.magnitude))
             {
                 snprintf(selPhotLine[0], sizeof(selPhotLine[0]), tx(Txt::FmtMag1000Km),
@@ -8549,7 +8549,9 @@ void SatelliteSim::updateSelectedPhotometry()
     SatPhotResult r = evalSatPhotometry(type.groups, type.lobes, e, pin.tAbs, in, &legacy);
     // Occlusion between parts: selected satellite is always queued on the GPU when occlusion is on
     // (occSelectedSatIdx bypasses the sky/extinction floor for exact GPU parity at any magnitude).
-    if (pin.occlusionOn && r.supported && !r.legacy && !type.occlusion.occluders.empty())
+    const bool pinOccForType = pin.occlusionMode > 0 && !type.occlusion.occluders.empty() &&
+                               (pin.occlusionMode >= 2 || type.isStarmindModel());
+    if (pinOccForType && r.supported && !r.legacy)
         r = evalSatPhotometry(type.groups, type.lobes, e, pin.tAbs, in, &legacy, &type.occlusion);
 
     // ── Readout line: the ground observer's view (the Info window's rule; see above) ─────────────────────────
@@ -11510,7 +11512,8 @@ void SatelliteSim::uploadSatOrbits(VulkanContext &ctx)
             // Mass-constellation models (Starlink, Starmind, etc.) saturate SMs better at 1 thread/sat in light
             // and never hit the 4096 heavy-queue cap (and any heavy overflow also falls back to light).
             const bool isHeavyOcc = liveWork > 2048u || (type.lobes.size() > 64u && liveWork > 0u);
-            dst.occluderCount = (uint32_t)occ.occluders.size() | (isHeavyOcc ? kSatOccHeavyBit : 0u);
+            dst.occluderCount = (uint32_t)occ.occluders.size() | (isHeavyOcc ? kSatOccHeavyBit : 0u) |
+                                (type.isStarmindModel() ? kSatOccStarmindBit : 0u);
             dst.meshRadius = type.meshRadiusM; // Phase 4d (0 for legacy types)
             dst.meshFill = type.meshFill;
             if (!occ.occluders.empty())
@@ -19142,7 +19145,7 @@ void SatelliteSim::loadDefinitions()
             glm::vec4 gpuOriginT[kMaxAttitudeGroups] = {};
         };
         static constexpr uint32_t kBakeCacheMagic = 0x43424D53u; // "SMBC"
-        static constexpr uint32_t kBakeCacheVer = 3u;
+        static constexpr uint32_t kBakeCacheVer = 4u;
         const bool useCache = !(std::getenv("SATLIGHTSIM_NO_MODEL_CACHE") && std::getenv("SATLIGHTSIM_NO_MODEL_CACHE")[0] == '1');
         // Mirror pipeline_cache.bin placement: prefer exeDir_ when writable (shared across runs of this build),
         // else fall back to userDataDir_ (read-only install).

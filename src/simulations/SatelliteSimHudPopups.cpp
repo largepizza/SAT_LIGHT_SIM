@@ -216,6 +216,11 @@ void SatelliteSim::buildHudPopup(const UIInput &inp, UIRenderer &ui, int which)
             uiToggleRow(inp, ui, "HudCoronagraph", 0, tx(Txt::LblCoronagraph), inertialOcculter, tx(Txt::TipCoronagraph));
             uiToggleRow(inp, ui, "HudEclipseGlasses", 0, tx(Txt::LblEclipseGlasses), eclipseGlasses, tx(Txt::TipEclipseGlasses));
             uiToggleRow(inp, ui, "HudPrecip", 0, tx(Txt::LblPrecipitation), precipParticles, tx(Txt::TipPrecipitationParticles));
+            static const char *kOccModes[3] = {tx(Txt::OptOccOff), tx(Txt::OptOccStarmind), tx(Txt::OptOccAll)};
+            if (int c = uiChoiceRow(inp, ui, "HudPartOcc", 0, tx(Txt::LblPartOcclusion), kOccModes, 3,
+                                    std::clamp(satPartOcclusion, 0, 2), tx(Txt::TipPartsOfAModelledSatelliteShadow));
+                c >= 0)
+                satPartOcclusion = c;
         }
     }
     const Clay_ElementData d = Clay_GetElementData(panelId);

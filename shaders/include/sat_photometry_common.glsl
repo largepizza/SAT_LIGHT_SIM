@@ -21,8 +21,9 @@ const uint  ATT_NO_PARENT = 0xFFFFFFFFu;
 
 // High bit of SatType::occluderCount flags heavy models (stations, >8 occluders or >48 lobes)
 // that dispatch to sat_occlusion_heavy.comp (1 workgroup per satellite).
-const uint  SAT_OCC_HEAVY_BIT  = 0x80000000u;
-const uint  SAT_OCC_COUNT_MASK = 0xFFFFu;
+const uint  SAT_OCC_HEAVY_BIT    = 0x80000000u;
+const uint  SAT_OCC_STARMIND_BIT = 0x40000000u;
+const uint  SAT_OCC_COUNT_MASK   = 0xFFFFu;
 
 const uint  SAT_OCC_JOB_SELECTED_BIT    = 1u;
 const uint  SAT_OCC_JOB_REST_JOINTS_BIT = 2u;

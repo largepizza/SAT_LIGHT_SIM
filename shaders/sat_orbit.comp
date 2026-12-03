@@ -1367,7 +1367,9 @@ bool processSatellite(uint i, out SatVisible rec, out uint outOccJobIdx)
     // ── Tier 1 part-occlusion job enqueue (sky + extinction pre-culled) ────────
     // Write SatOccJob directly into occJobs[] here so only a single uint index crosses the
     // workgroup barrier in main() (saves ~31 VGPRs on every satellite).
-    if (occlusionOn != 0u && ty.lobeCount > 0u && (ty.occluderCount & SAT_OCC_COUNT_MASK) > 0u && unoccTotal > 0.0) {
+    // occlusionOn: 0 = Off, 1 = Starmind only, 2 = All.
+    bool occTypeOn = (occlusionOn >= 2u) || (occlusionOn == 1u && (ty.occluderCount & SAT_OCC_STARMIND_BIT) != 0u);
+    if (occTypeOn && ty.lobeCount > 0u && (ty.occluderCount & SAT_OCC_COUNT_MASK) > 0u && unoccTotal > 0.0) {
         bool isSel = (i == occSelectedSatIdx);
         float clusterF = max(mergeF, gateF);
         float estFlux = flare * clusterF * occSkyFactor;

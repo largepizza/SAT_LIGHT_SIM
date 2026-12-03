@@ -5738,12 +5738,14 @@ void SatelliteSim::buildSettingsPhotometryRows(const UIInput &inp, UIRenderer &u
 
     if (part == 1)
         return;
-    // Occlusion between satellite parts (geometry-model types) — off by default, see
-    // satPartOcclusion (SatelliteSim.h). Same labeled-row + toggle pattern as "Play intro on startup".
+    // Occlusion between satellite parts (geometry-model types): 0 = Off, 1 = Starmind (default), 2 = All.
     if (uiFold(inp, "PhotoSec", 10, tx(Txt::SecSatelliteModels)))
     {
-        uiToggleRow(inp, ui, "SatOcclusionChk", 0, tx(Txt::LblPartOcclusion), satPartOcclusion,
-                    tx(Txt::TipPartsOfAModelledSatelliteShadow));
+        static const char *kOccModes[3] = {tx(Txt::OptOccOff), tx(Txt::OptOccStarmind), tx(Txt::OptOccAll)};
+        if (int c = uiChoiceRow(inp, ui, "SatOcclusionChk", 0, tx(Txt::LblPartOcclusion), kOccModes, 3,
+                                std::clamp(satPartOcclusion, 0, 2), tx(Txt::TipPartsOfAModelledSatelliteShadow));
+            c >= 0)
+            satPartOcclusion = c;
         uiToggleRow(inp, ui, "EnvReflChk", 0, tx(Txt::LblFullRendererReflections), envReflections,
                     tx(Txt::TipSatelliteModelsReflectAndAreLit));
         uiToggleRow(inp, ui, "SharpReflChk", 0, tx(Txt::LblSharpMirrorReflections), sharpReflections,
@@ -9803,7 +9805,26 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         trailCompositeGain = p.value("trail_composite_gain", trailCompositeGain);
         flareMitigationTiltDeg = p.value("flare_mitigation_tilt_deg", flareMitigationTiltDeg);
         constMitigation = p.value("brightness_mitigation", constMitigation); // applied by recordCompute
-        satPartOcclusion = p.value("sat_part_occlusion", satPartOcclusion);
+        if (p.contains("sat_part_occlusion"))
+        {
+            const auto &v = p["sat_part_occlusion"];
+            if (v.is_boolean())
+                satPartOcclusion = v.get<bool>() ? 2 : 0;
+            else if (v.is_number_integer())
+                satPartOcclusion = std::clamp(v.get<int>(), 0, 2);
+            else if (v.is_string())
+            {
+                std::string s = v.get<std::string>();
+                for (char &ch : s)
+                    ch = (char)std::tolower((unsigned char)ch);
+                if (s == "off" || s == "false" || s == "0")
+                    satPartOcclusion = 0;
+                else if (s == "starmind" || s == "1")
+                    satPartOcclusion = 1;
+                else if (s == "all" || s == "on" || s == "true" || s == "2")
+                    satPartOcclusion = 2;
+            }
+        }
         envReflections = p.value("full_renderer_reflections", envReflections);
         sharpReflections = p.value("sharp_mirror_reflections", sharpReflections);
     }

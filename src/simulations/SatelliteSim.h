@@ -288,6 +288,7 @@ struct SatelliteType
     float debrisArrayShare = 0.0f, debrisRadiatorShare = 0.0f;
     float meanAreaM2 = 0.0f, sizeM = 0.0f;
     bool isModel() const { return !lobes.empty(); }
+    bool isStarmindModel() const { return modelId.rfind("spacex_ai_sat", 0) == 0; }
 };
 
 // ── Constellation descriptor ───────────────────────────────────────────────────
@@ -518,6 +519,7 @@ static_assert(sizeof(GpuSatTypeHeader) == 128, "GpuSatTypeHeader layout mismatch
 static constexpr uint32_t kMaxHeavyOccJobs = 4096u;
 static constexpr uint32_t kMaxOccJobs = 262144u;
 static constexpr uint32_t kSatOccHeavyBit = 0x80000000u;
+static constexpr uint32_t kSatOccStarmindBit = 0x40000000u;
 
 struct GpuSatOccJob
 {
@@ -2735,7 +2737,7 @@ private:
         float flareTiltRad = 0.0f;
         float brightnessScale = 1.0f;
         float mirrorBoost = 1000.0f;
-        bool occlusionOn = true;
+        int occlusionMode = 1;
     };
     ParityInputs parityPending;
     // The header read back is not always the last dispatch's (it is a slotted readback: two frames old with two frames
@@ -5692,15 +5694,23 @@ private:
     // satellite, which that tier exists to avoid; the models take the analytic Earth light of earth_env.glsl).
     static constexpr uint32_t kNoMeshBits = kDebugBitMeshes | 262144u;
     static constexpr uint32_t kNoEnvBits = kNoMeshBits | 524288u;
-    // Occlusion between satellite parts is OFF by default (Photometry tab "Satellite part
-    // occlusion", persisted as photometry.sat_part_occlusion): it costs ~10x the orbit dispatch at
-    // 10M satellites for a subtle effect, so no preset or first run turns it on. The knockout bit
-    // above can still force it off while this is on (profiling A/B).
-    bool satPartOcclusion = false;
+    // Occlusion between satellite parts (View popup & Photometry tab "Part occlusion",
+    // persisted as photometry.sat_part_occlusion): 0 = Off, 1 = Starmind (default), 2 = All.
+    // The knockout bit above can still force it off while this is on (profiling A/B).
+    int satPartOcclusion = 1;
     float orbitDeltaTLo = 0.0f; // low half of this frame's orbit deltaT (GpuSatTypeHeader::deltaTLo)
+    int satOcclusionMode() const
+    {
+        return (debugDisableMask & kDebugBitSatOcclusion) == 0 ? std::clamp(satPartOcclusion, 0, 2) : 0;
+    }
     bool satOcclusionActive() const
     {
-        return satPartOcclusion && (debugDisableMask & kDebugBitSatOcclusion) == 0;
+        return satOcclusionMode() > 0;
+    }
+    bool satOcclusionForType(const SatelliteType &type) const
+    {
+        const int m = satOcclusionMode();
+        return m > 0 && !type.occlusion.occluders.empty() && (m >= 2 || type.isStarmindModel());
     }
     // Occlusion is skipped for satellites fainter than this, unoccluded (see occlusionFluxFloor).
     static constexpr double kOcclusionMagFloor = 10.0;

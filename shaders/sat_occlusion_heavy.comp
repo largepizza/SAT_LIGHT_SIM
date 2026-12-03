@@ -307,7 +307,7 @@ void main()
                         }
                     }
 
-                    // Pure rigid-cluster lobe: resolve directly via Tier 3 bitmask right here (0 rays!).
+                    // Pure rigid-cluster or 1-DOF sliced lobe: resolve directly via bitmask right here (0 rays!).
                     if (maskOff != SAT_OCC_MASK_UNBAKED && (liveMask.x | liveMask.y) == 0u) {
                         if (maskOff != SAT_OCC_MASK_RIGID_CLEAR) {
                             bool testSun = cs > 0.0;
@@ -315,24 +315,68 @@ void main()
                             uint res = maskPack & 0xFFu;
                             bool fullSph = (maskPack & (1u << 16u)) != 0u;
                             uint fmt = (maskPack >> 17u) & 3u;
+                            uint sliceCode = (maskPack >> 21u) & 3u;
                             vec3 tB, bB;
                             satLobeBasis(L.normalT, tB, bB);
+                            vec3 obsG = pickOffset(L.group, sObsG0, sObsG1, sObsG2, sObsG3);
+                            vec3 sunG = pickOffset(L.group, sSunG0, sSunG1, sSunG2, sSunG3);
                             uvec2 mO0, mO1, mO2, mO3, mS0 = fullBits, mS1 = fullBits, mS2 = fullBits, mS3 = fullBits;
                             vec4 wO, wS = vec4(1.0, 0.0, 0.0, 0.0);
-                            sampleOctQuad(maskOff, res, fmt, fullSph, L.normalT, tB, bB,
-                                          pickOffset(L.group, sObsG0, sObsG1, sObsG2, sObsG3), mO0, mO1, mO2, mO3, wO);
-                            if (testSun)
-                                sampleOctQuad(maskOff, res, fmt, fullSph, L.normalT, tB, bB,
-                                              pickOffset(L.group, sSunG0, sSunG1, sSunG2, sSunG3), mS0, mS1, mS2, mS3, wS);
-                            uvec2 allClear = (mO0 & mO1 & mO2 & mO3) & (testSun ? (mS0 & mS1 & mS2 & mS3) : fullBits);
-                            uvec2 need = fullBits & ~allClear;
-                            while (need.x != 0u || need.y != 0u) {
-                                uint k;
-                                if (need.x != 0u) { k = uint(findLSB(need.x)); need.x &= need.x - 1u; }
-                                else              { k = 32u + uint(findLSB(need.y)); need.y &= need.y - 1u; }
-                                float pO = evalSampleBitProb(mO0, mO1, mO2, mO3, wO, k);
-                                float pS = testSun ? evalSampleBitProb(mS0, mS1, mS2, mS3, wS, k) : 1.0;
-                                threadLost += (cs * (1.0 - pO * pS) + ce * (1.0 - pO)) * lobeSamples[L.sampleFirst + k].weight;
+                            if (sliceCode > 0u) {
+                                uint og = (maskPack >> 19u) & 3u;
+                                uint nSlices = (sliceCode == 1u) ? 16u : 32u;
+                                vec3 axisT = vec3(uintBitsToFloat(occMasks[maskOff]),
+                                                  uintBitsToFloat(occMasks[maskOff + 1u]),
+                                                  uintBitsToFloat(occMasks[maskOff + 2u]));
+                                vec3 uT, vT;
+                                satLobeBasis(axisT, uT, vT);
+                                mat3 Flg = pickFrame(L.group, sF0, sF1, sF2, sF3);
+                                mat3 Fog = pickFrame(og, sF0, sF1, sF2, sF3);
+                                vec3 ru = transpose(Flg) * (Fog * uT);
+                                float theta = atan(dot(vT, ru), dot(uT, ru));
+                                float uTh = (theta + 3.14159265359) * (float(nSlices) / 6.28318530718);
+                                float fl = floor(uTh);
+                                float ft = uTh - fl;
+                                uint s0 = uint(int(fl) & int(nSlices - 1u));
+                                uint s1 = (s0 + 1u) & (nSlices - 1u);
+                                uint sliceWords = (fmt == 0u) ? ((res * res + 1u) >> 1u) : ((fmt == 1u) ? (res * res) : (2u * res * res));
+                                uint off0 = maskOff + 3u + s0 * sliceWords;
+                                uint off1 = maskOff + 3u + s1 * sliceWords;
+                                uvec2 nO0, nO1, nO2, nO3, nS0 = fullBits, nS1 = fullBits, nS2 = fullBits, nS3 = fullBits;
+                                vec4 wO1, wS1 = vec4(1.0, 0.0, 0.0, 0.0);
+                                sampleOctQuad(off0, res, fmt, fullSph, L.normalT, tB, bB, obsG, mO0, mO1, mO2, mO3, wO);
+                                sampleOctQuad(off1, res, fmt, fullSph, L.normalT, tB, bB, obsG, nO0, nO1, nO2, nO3, wO1);
+                                if (testSun) {
+                                    sampleOctQuad(off0, res, fmt, fullSph, L.normalT, tB, bB, sunG, mS0, mS1, mS2, mS3, wS);
+                                    sampleOctQuad(off1, res, fmt, fullSph, L.normalT, tB, bB, sunG, nS0, nS1, nS2, nS3, wS1);
+                                }
+                                uvec2 allClear = (mO0 & mO1 & mO2 & mO3 & nO0 & nO1 & nO2 & nO3)
+                                               & (testSun ? (mS0 & mS1 & mS2 & mS3 & nS0 & nS1 & nS2 & nS3) : fullBits);
+                                uvec2 need = fullBits & ~allClear;
+                                while (need.x != 0u || need.y != 0u) {
+                                    uint k;
+                                    if (need.x != 0u) { k = uint(findLSB(need.x)); need.x &= need.x - 1u; }
+                                    else              { k = 32u + uint(findLSB(need.y)); need.y &= need.y - 1u; }
+                                    float pO = mix(evalSampleBitProb(mO0, mO1, mO2, mO3, wO, k),
+                                                   evalSampleBitProb(nO0, nO1, nO2, nO3, wO1, k), ft);
+                                    float pS = testSun ? mix(evalSampleBitProb(mS0, mS1, mS2, mS3, wS, k),
+                                                             evalSampleBitProb(nS0, nS1, nS2, nS3, wS1, k), ft) : 1.0;
+                                    threadLost += (cs * (1.0 - pO * pS) + ce * (1.0 - pO)) * lobeSamples[L.sampleFirst + k].weight;
+                                }
+                            } else {
+                                sampleOctQuad(maskOff, res, fmt, fullSph, L.normalT, tB, bB, obsG, mO0, mO1, mO2, mO3, wO);
+                                if (testSun)
+                                    sampleOctQuad(maskOff, res, fmt, fullSph, L.normalT, tB, bB, sunG, mS0, mS1, mS2, mS3, wS);
+                                uvec2 allClear = (mO0 & mO1 & mO2 & mO3) & (testSun ? (mS0 & mS1 & mS2 & mS3) : fullBits);
+                                uvec2 need = fullBits & ~allClear;
+                                while (need.x != 0u || need.y != 0u) {
+                                    uint k;
+                                    if (need.x != 0u) { k = uint(findLSB(need.x)); need.x &= need.x - 1u; }
+                                    else              { k = 32u + uint(findLSB(need.y)); need.y &= need.y - 1u; }
+                                    float pO = evalSampleBitProb(mO0, mO1, mO2, mO3, wO, k);
+                                    float pS = testSun ? evalSampleBitProb(mS0, mS1, mS2, mS3, wS, k) : 1.0;
+                                    threadLost += (cs * (1.0 - pO * pS) + ce * (1.0 - pO)) * lobeSamples[L.sampleFirst + k].weight;
+                                }
                             }
                         }
                     } else {
