@@ -511,6 +511,14 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
   `beamShafts` reads the shaft volume at the ray's transmittance checkpoints; sat_sky.frag's `bvGroundLight` lights the
   terrain (albedo x E x cos + 0.12 of it from the lit air) and the sea (`seaE`, + a faint blue reflection) at the clouds'
   scale (`cv2.beam.z`). The 256-beam ground-spot loop now runs only for solar parks' glints (or with the volume off).
+  **Overlapping boxes are summed** (issue_20261203_192945, 2026-12-03): each box holds only its own site's beams, and
+  close sites' +-200 km boxes overlap (the Mojave: Ivanpah, Springbok, Solar Star, Gemini ... 10-200 km apart), so every
+  reader adds the light of every box holding the point (`bvGroundLight` / `bvGroundLightRefl` in sat_sky.frag, the
+  march's `beamGather`, cloud_refl.comp's beam-lit clouds; directions irradiance-weighted). Until then each took the
+  FIRST slot whose box held it: a site in slot 3 inside slot 0's box read slot 0's light, near zero (Springbok dark
+  with Ivanpah lit, or the reverse, by slot order). `bvSiteAt` (first box) stays only for "is it in any box" and
+  debug view 8. Cost: none measurable (report shot 2, 1600x900, 2 interleaved reps: GPU 11.02 +- 1.64 -> 9.47 +- 0.80
+  ms, march 4.96 -> 4.72); the march stays at 255 registers either way (it is at 255 at 60d2369f, not 128).
   Beam-lit samples may take the faint / deep shortcuts (they save 1.6 ms at shot 1; barring beam-lit samples from them
   changed no pixel statistic). Terrain shadows the beams: a ray-map ray more than 350 m (a level) under the terrain is
   opaque from there down; the height is the ground pass's (the elevation map, ~2.7 km pixels, stored in its free half

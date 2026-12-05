@@ -374,6 +374,9 @@ layout(set = TD_CLIP_SET, binding = 3, r32f) uniform readonly image2D tdRasterT;
 bool bvGroundLight(vec3 rel, out float E, out vec3 L)
 {
     E = 0.0; L = vec3(0.0, 0.0, 1.0);
+    // Every box holding the point, summed: each holds only its own site's beams, and close sites' +-200 km boxes overlap
+    // (the first box alone lit a site's ground with a neighbour's light: issue_20261203_192945, the Mojave's sites).
+    vec3 dS = vec3(0.0);
     for (int s = 0; s < 4; ++s) {
         vec4 o = cv2BvHdr[s * 4];
         if (o.w < 0.5) continue;
@@ -388,12 +391,15 @@ bool bvGroundLight(vec3 rel, out float E, out vec3 L)
         float y00 = unpackHalf2x16(g00.y).x, y10 = unpackHalf2x16(g10.y).x, y01 = unpackHalf2x16(g01.y).x, y11 = unpackHalf2x16(g11.y).x;
         vec2  ex = mix(mix(a00, a10, w.x), mix(a01, a11, w.x), w.y);       // (E, oct x)
         float oy = mix(mix(y00, y10, w.x), mix(y01, y11, w.x), w.y);
-        E = ex.x * (1.0 / 1024.0);
+        float e  = ex.x * (1.0 / 1024.0);
+        if (e <= 0.0) continue;
         vec3 dB = normalize(vec3(ex.y, oy, max(1.0 - abs(ex.y) - abs(oy), 0.0) + 1e-4));
-        L = cv2BvHdr[s * 4 + 1].xyz * dB.x + cv2BvHdr[s * 4 + 2].xyz * dB.y + cv2BvHdr[s * 4 + 3].xyz * dB.z;
-        return E > 0.0;
+        dS += e * (cv2BvHdr[s * 4 + 1].xyz * dB.x + cv2BvHdr[s * 4 + 2].xyz * dB.y + cv2BvHdr[s * 4 + 3].xyz * dB.z);
+        E += e;
     }
-    return false;
+    if (E <= 0.0) return false;
+    L = normalize(dS);
+    return true;
 }
 bool bvAnySite() { return cv2BvHdr[0].w > 0.5 || cv2BvHdr[4].w > 0.5 || cv2BvHdr[8].w > 0.5 || cv2BvHdr[12].w > 0.5; }
 #include "sky_agx.glsl"   // skyAgX: the tonemap (AgX)
@@ -513,6 +519,9 @@ vec3 cv2SkyPsiAt(float mu, float h)
 bool bvGroundLightRefl(vec3 relMain, out float E, out vec3 L)
 {
     E = 0.0; L = vec3(0.0, 0.0, 1.0);
+    // Every box holding the point, summed: each holds only its own site's beams, and close sites' +-200 km boxes overlap
+    // (the first box alone lit a site's ground with a neighbour's light: issue_20261203_192945, the Mojave's sites).
+    vec3 dS = vec3(0.0);
     for (int s = 0; s < 4; ++s) {
         vec4 o = cv2BvHdr[s * 4];
         if (o.w < 0.5) continue;
@@ -527,12 +536,15 @@ bool bvGroundLightRefl(vec3 relMain, out float E, out vec3 L)
         float y00 = unpackHalf2x16(g00.y).x, y10 = unpackHalf2x16(g10.y).x, y01 = unpackHalf2x16(g01.y).x, y11 = unpackHalf2x16(g11.y).x;
         vec2  ex = mix(mix(a00, a10, w.x), mix(a01, a11, w.x), w.y);
         float oy = mix(mix(y00, y10, w.x), mix(y01, y11, w.x), w.y);
-        E = ex.x * (1.0 / 1024.0);
+        float e  = ex.x * (1.0 / 1024.0);
+        if (e <= 0.0) continue;
         vec3 dB = normalize(vec3(ex.y, oy, max(1.0 - abs(ex.y) - abs(oy), 0.0) + 1e-4));
-        L = cv2BvHdr[s * 4 + 1].xyz * dB.x + cv2BvHdr[s * 4 + 2].xyz * dB.y + cv2BvHdr[s * 4 + 3].xyz * dB.z;
-        return E > 0.0;
+        dS += e * (cv2BvHdr[s * 4 + 1].xyz * dB.x + cv2BvHdr[s * 4 + 2].xyz * dB.y + cv2BvHdr[s * 4 + 3].xyz * dB.z);
+        E += e;
     }
-    return false;
+    if (E <= 0.0) return false;
+    L = normalize(dS);
+    return true;
 }
 bool bvAnySiteRefl() { return cv2BvHdr[0].w > 0.5 || cv2BvHdr[4].w > 0.5 || cv2BvHdr[8].w > 0.5 || cv2BvHdr[12].w > 0.5; }
 #endif

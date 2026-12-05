@@ -171,7 +171,7 @@ void SatelliteSim::videoFrameTick(float dt)
     // (The frame a settle ends in still has its 0.5-s step: a command after the settle runs in that frame's buildUI.)
     const bool settleFrame = harnessSettleFrames_ > 0 || (harnessRunner_ && dt >= 0.99f * kHarnessSettleDt);
     const double d = settleFrame ? 1.0 / video_.options().fps : (double)dt;
-    video_.tick(d);
+    video_.tick(d, !settleFrame);
 }
 
 // The pre-UI hook (App calls it for the HQ photo's frames too, 2026-10-28): the turbulence warp runs here, then the

@@ -68,6 +68,16 @@ flickering city lights, horizon clouds from orbit and jumping satellite glares.
 
 ### Fixed
 
+- **No beam light on the ground at some reflector sites (`issue_20261203_192945`).** Where reflector sites sit close
+  together (the Mojave's solar parks, 10-200 km apart), the ground under one site's beams could stay dark while a
+  neighbour's was lit, depending on which site the app had picked up first. Each busy site's light covers 200 km
+  around it, and a spot inside two sites' areas read only the first site's light. It now adds up every site's light
+  there, on the ground, the sea and the clouds alike.
+- **A video recording that never finished after the app froze for a moment.** A freeze of over a second while
+  recording (taking an issue-report shot with many issues in the bin is one) cost the video that time but not the
+  sound, so the sound ran seconds ahead for the rest of the recording and the file took minutes to finish writing,
+  or never finished. The video now keeps the sound's clock through a freeze, and the file finishes in a fraction
+  of a second.
 - **Distant city lights flickering on the ground (`issue_20261202_183246`, `issue_20261202_183434`).** Seen at a low,
   grazing angle (a city from a few hundred metres up, worst through a zoomed lens), whole roads and the city's glitter
   flashed from frame to frame even with time paused. The ground's street lights, major roads and glitter were blurred

@@ -480,18 +480,26 @@ bool beamGather(vec3 pW, float h, vec3 dir, vec3 eye, out float Esum, out vec3 d
     Esum = 0.0; phSum = 0.0; dirSOut = vec3(0.0, 0.0, 1.0);
     if ((cloud.dbgDisableMask & 128u) != 0u || cv2.beam.z <= 0.0 || bvSiteCount == 0u)
         return false;
-    vec3 L;
-    int  s = bvSiteAt(pW - eye, L);
-    if (s < 0) return false;
-    vec4 t = textureLod(bvLightTex, bvUVWp(uint(s), L, 0), 0.0);
-    if (t.x <= 1e-6 * kBvScale) return false;
-    Esum = t.x * (1.0 / kBvScale);
-    vec3 dB = bvOctDec(t.zw);
-    dirSOut = bvSites[s].ax.xyz * dB.x + bvSites[s].ay.xyz * dB.y + bvSites[s].az.xyz * dB.z;
-    // Round 2: the two HG lobes summed over the beams, each at its own angle to the eye's line (plane 1's y): the beams
-    // come from all over the sky (half a site's light > 20-35 deg from their mean), and the lobes at the mean direction
-    // spread a satellite's silver lining over the whole deck.
-    phSum = textureLod(bvLightTex, bvUVWp(uint(s), L, 1), 0.0).y * (1.0 / kBvScale);
+    // Every box holding the sample, summed: each box holds only its own site's beams, and close sites' +-200 km boxes
+    // overlap (the first box alone left a site's own cloud lit by a neighbour's few beams: issue_20261203_192945).
+    vec3 dS = vec3(0.0);
+    for (uint s = 0u; s < min(bvSiteCount, kBvSites); ++s) {
+        vec3 L;
+        if (!bvInBox(s, pW - eye, L)) continue;
+        vec4 t = textureLod(bvLightTex, bvUVWp(s, L, 0), 0.0);
+        if (t.x <= 1e-6 * kBvScale) continue;
+        vec3 dB = bvOctDec(t.zw);
+        dS += t.x * (bvSites[s].ax.xyz * dB.x + bvSites[s].ay.xyz * dB.y + bvSites[s].az.xyz * dB.z);
+        Esum += t.x;
+        // Round 2: the two HG lobes summed over the beams, each at its own angle to the eye's line (plane 1's y): the
+        // beams come from all over the sky (half a site's light > 20-35 deg from their mean), and the lobes at the mean
+        // direction spread a satellite's silver lining over the whole deck.
+        phSum += textureLod(bvLightTex, bvUVWp(s, L, 1), 0.0).y;
+    }
+    if (Esum <= 0.0) return false;
+    Esum *= 1.0 / kBvScale;
+    phSum *= 1.0 / kBvScale;
+    dirSOut = normalize(dS);
     return true;
 }
 

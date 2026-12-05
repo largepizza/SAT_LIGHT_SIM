@@ -45,18 +45,21 @@ vec3 bvUVW(uint s, vec3 L) { return bvUVWp(s, L, 0); }
 
 // Inside a box: a column short of its walls (the light ends there; past it the shafts' per-beam integral, kMode 3).
 const float kBvInner = 188800.0;   // bvUnwarp(1 - 1 / 128)
-// The site whose box holds this observer-relative point (pR = world - eye), and the point in its frame; -1 = none.
+// Whether slot s's box holds this observer-relative point (pR = world - eye), and the point in its frame.
+bool bvInBox(uint s, vec3 pR, out vec3 L)
+{
+    vec3 v = pR - bvSites[s].o.xyz;
+    L = vec3(dot(v, bvSites[s].ax.xyz), dot(v, bvSites[s].ay.xyz), dot(v, bvSites[s].az.xyz));
+    return abs(L.x) < kBvInner && abs(L.y) < kBvInner && L.z > kBvZ0 && L.z < kBvZ1;
+}
+// The first site whose box holds the point, and the point in its frame; -1 = none. Only for "is it in a box at all":
+// the boxes are +-200 km and overlap where sites are close (the Mojave's are 10-200 km apart), and each holds only ITS
+// site's beams, so a point's light is the SUM over every box holding it (beamGather, bvGroundLight), never the first's.
 int bvSiteAt(vec3 pR, out vec3 L)
 {
     L = vec3(0.0);
-    for (uint s = 0u; s < min(bvSiteCount, kBvSites); ++s) {
-        vec3 v = pR - bvSites[s].o.xyz;
-        vec3 q = vec3(dot(v, bvSites[s].ax.xyz), dot(v, bvSites[s].ay.xyz), dot(v, bvSites[s].az.xyz));
-        if (abs(q.x) < kBvInner && abs(q.y) < kBvInner && q.z > kBvZ0 && q.z < kBvZ1) {
-            L = q;
-            return int(s);
-        }
-    }
+    for (uint s = 0u; s < min(bvSiteCount, kBvSites); ++s)
+        if (bvInBox(s, pR, L)) return int(s);
     return -1;
 }
 
