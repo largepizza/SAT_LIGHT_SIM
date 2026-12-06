@@ -555,11 +555,14 @@ void SatelliteSim::init(VulkanContext &ctx)
     // companion buffer — sat_orbit.comp reads this every frame (TargetedReflector target search),
     // but it never needs refreshing since the CPU arrays themselves never change after this point.
     {
-        std::vector<glm::vec4> targetsECEF(kNumReflectorTargets);
+        std::vector<glm::vec4> targetsECEF(kNumReflectorTargets * 2);
         for (int ti = 0; ti < kNumReflectorTargets; ++ti)
+        {
             targetsECEF[ti] = glm::vec4(reflectorTargetsECEF[ti], reflectorTargetsRadiusM[ti]);
-        memcpy(reflectorTargetsECEFMapped, targetsECEF.data(), sizeof(glm::vec4) * kNumReflectorTargets);
-        ctx.mirrorDirty(reflectorTargetsECEFMapped, 0, sizeof(glm::vec4) * kNumReflectorTargets);
+            targetsECEF[kNumReflectorTargets + ti] = glm::vec4(reflectorTargetWeight[ti] > 0.0f ? reflectorTargetWeight[ti] : 1.0f, 0.0f, 0.0f, 0.0f);
+        }
+        memcpy(reflectorTargetsECEFMapped, targetsECEF.data(), sizeof(glm::vec4) * kNumReflectorTargets * 2);
+        ctx.mirrorDirty(reflectorTargetsECEFMapped, 0, sizeof(glm::vec4) * kNumReflectorTargets * 2);
     }
     createSatBuffers(ctx);
     {
@@ -2495,9 +2498,19 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                         gb.groundHitY = hitENU.y;
                         gb.invFootprintSq = 1.0f / (footprintR * footprintR);
                         gb.invCoreSq = 1.0f / (coreR * coreR);
-                        // The spot is a disk now (sat_sky.frag): nothing past its soft edge.
-                        gb.cutoffSq = (footprintR * 1.15f) * (footprintR * 1.15f);
-                        gb.weight = intensity * rangeFade * elevFade * shadowAtten;
+                        // The spot is an ellipse on the ground (circular beam cross-section stretched by 1/sinElev):
+                        // cutoffSq conservatively bounds the major axis so sat_sky.frag's fast reject stays exact.
+                        float majorR = footprintR * 1.15f / std::max(sinElev, 0.10f);
+                        gb.cutoffSq = majorR * majorR;
+                        // Clear-air incoming extinction (matching beam_vol_warp.glsl bvAirTransmit) and horizontal
+                        // Lambertian sinElev factor so unboxed ground spots match bvGroundLight.
+                        float sCl = std::max(sinElev, 0.05f);
+                        float amGB = 1.0f / (sCl + 0.025f * std::exp(-11.0f * sCl));
+                        float hGroundGB = std::max(groundR - kEarthRadius, 0.0f);
+                        float tauGB = (0.10615f * atmosRayleighGain * std::exp(-hGroundGB / 7994.0f) +
+                                       0.02772f * atmosMieGain * std::exp(-hGroundGB / 1200.0f)) * amGB;
+                        float tAirGB = std::exp(-tauGB);
+                        gb.weight = intensity * rangeFade * elevFade * shadowAtten * tAirGB * std::max(sinElev, 0.0f);
                         // Ground -> satellite (the beam's light comes FROM there), octahedral in two
                         // snorm16s: the solar panels' specular lobe needs it (sat_sky.frag).
                         glm::vec3 toSat = -rDir;
@@ -2740,11 +2753,17 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                 const double R = std::max((double)e.footprintRadM, 100.0);
                 const double d2 = glm::dot(perp, perp);
                 if (d2 > R * R * cut * cut || glm::dot(toP, s) < -200.0) continue;   // outside it, or under its ground point
-                const double x = std::clamp((std::sqrt(d2) - 0.25 * R) / (0.9 * R), 0.0, 1.0);
-                const double disk = (1.0 - x * x * (3.0 - 2.0 * x)) * 1.885;
+                const double u = std::sqrt(d2) / R;
+                const double x = std::clamp((u - 0.68) / (1.12 - 0.68), 0.0, 1.0);
+                const double disk = (1.0 - 0.30 * std::min(u * u, 1.0)) * (1.0 - x * x * (3.0 - 2.0 * x)) * 1.3996;
                 const double b = std::clamp((hEye - ((double)e.blockAltM - 500.0)) / 500.0, 0.0, 1.0);
                 const double block = 1.0 + ((b * b * (3.0 - 2.0 * b)) - 1.0) * (double)e.blockOpacity;
-                const double E = (double)e.intensity * invW / (3.14159265358979 * R * R) * disk * block;
+                const double sCl = std::max(s.z, 0.05);
+                const double amE = 1.0 / (sCl + 0.025 * std::exp(-11.0 * sCl));
+                const double hhE = std::max(hEye, 0.0);
+                const double tAirE = std::exp(-((0.10615 * (double)atmosRayleighGain * std::exp(-hhE / 7994.0) +
+                                                 0.02772 * (double)atmosMieGain * std::exp(-hhE / 1200.0)) * amE));
+                const double E = (double)e.intensity * invW / (3.14159265358979 * R * R) * disk * block * tAirE;
                 if (E <= 0.0) continue;
                 Es += E;
                 dS += E * s;
@@ -2918,15 +2937,14 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         beamProximityGlow = (lastNearestBeamDistM >= 0.0f) ? (1.0f - sstep) * (1.0f - nearestBlockOpacity) : 0.0f;
     }
 
-    // Read previous frame's beamGlowDomeBuf (C12 follow-up #31) — one-frame-stale, same idiom as
-    // glowBuf/reflectBeamsBuf above. sat_orbit.comp stores raw atomicMax'd uint bit-patterns
-    // (floatBitsToUint on the GPU side), so reinterpret via memcpy rather than a direct float
-    // cast, matching glowBuf's own pattern.
+    // Read previous frame's beamGlowDomeBuf (C12 follow-up #31 + 2026-12-06 fixed-point atomicAdd):
+    // sat_orbit.comp accumulates raw skyglow x 4096 per sector; Reinhard-compress here to [0, 1).
     {
         const uint32_t *bgd = static_cast<const uint32_t *>(beamGlowDomeMapped);
         for (int i = 0; i < kNumBeamGlowSectors; ++i)
         {
-            memcpy(&beamGlowDomeAz[i], &bgd[i], sizeof(float));
+            const float raw = (float)bgd[i] * (1.0f / 4096.0f);
+            beamGlowDomeAz[i] = raw / (raw + 1.0f);
         }
     }
 
@@ -8055,8 +8073,12 @@ SatGroundSiteAim SatelliteSim::groundSiteAim() const
 {
     SatGroundSiteAim a;
     a.targetsEcef.reserve((size_t)std::max(0, reflectorTargetCount));
+    a.targetWeight.reserve((size_t)std::max(0, reflectorTargetCount));
     for (int k = 0; k < reflectorTargetCount; ++k) // the same floats reflectorTargetsECEFBuf holds
+    {
         a.targetsEcef.emplace_back(glm::dvec3(reflectorTargetsECEF[k]), (double)reflectorTargetsRadiusM[k]);
+        a.targetWeight.push_back((double)(reflectorTargetWeight[k] > 0.0f ? reflectorTargetWeight[k] : 1.0f));
+    }
     a.lockWindowS = reflectorLockWindowS;
     a.maxRateDegPerSec = mirrorMaxRateDegPerSec;
     a.minElevSin = sinf(glm::radians(reflectorMinElevDeg)); // as SatOrbitPC::minBeamElevSin
@@ -10914,7 +10936,8 @@ void SatelliteSim::createBuffers(VulkanContext &ctx)
     // other former reader, was retired 2026-08-09 — beam_self_march.comp doesn't need this buffer
     // at all, since it reconstructs each beam's ECEF endpoints from ReflectBeamsBuf's own ENU
     // offsets instead (see that shader's header).
-    VkDeviceSize reflECEFSize = sizeof(glm::vec4) * kNumReflectorTargets;
+    // Second half (offset kNumReflectorTargets) stores per-site demand weights (.x) for findWinner().
+    VkDeviceSize reflECEFSize = sizeof(glm::vec4) * (kNumReflectorTargets * 2);
     // Written rarely (target generation): its writers mark it dirty (ctx.mirrorDirtyAll).
     reflectorTargetsECEFMapped = createMirrored(ctx, reflECEFSize, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                                                 reflectorTargetsECEFBuf, reflectorTargetsECEFMem, false,
@@ -20144,6 +20167,7 @@ void SatelliteSim::generateReflectorTargetsRandomFallback()
         float cosLat = cosf(latRad);
         reflectorTargetsECEF[0] = glm::vec3(cosLat * cosf(lonRad), cosLat * sinf(lonRad), sinf(latRad));
         computeReflectorTargetElevationRadius(0);
+        reflectorTargetWeight[0] = 0.50f;
         reflectorObserverSpawnIdx = 0;
     }
     // Remaining slots: uniformly-random lat/lon points stored as unit ECEF vectors. Leaves the
@@ -20157,6 +20181,7 @@ void SatelliteSim::generateReflectorTargetsRandomFallback()
         float lon = (float)rand() / RAND_MAX * glm::two_pi<float>();
         reflectorTargetsECEF[ti] = glm::vec3(cosLat * cosf(lon), cosLat * sinf(lon), sinLat);
         computeReflectorTargetElevationRadius(ti);
+        reflectorTargetWeight[ti] = 1.0f;
     }
     reflectorTargetCount = kNumReflectorTargets - 1;
     fprintf(stderr, "[SatelliteSim] Using %d procedurally-random reflector targets.\n", reflectorTargetCount);
@@ -20250,6 +20275,21 @@ void SatelliteSim::loadReflectorTargets()
             reflectorSolarAreaM2[count] = jt.contains("area_km2")
                                               ? jt.value("area_km2", 1.0f) * 1e6f
                                               : std::max(capMw * 2.2e4f, 1e6f);
+            // Demand weight for TargetedReflector findWinner (2026-12-06 audit): utility solar farms
+            // bunch mirrors to clear the ~50 W/m^2 inverter floor, scaling smoothly with capacity (using
+            // area_km2 * 45 MW/km^2 when capacity_mw is 0, e.g. Mississippi Delta); lighting/daylight
+            // towns need only a few mirrors so they yield when a solar park is co-overhead.
+            if (k == ReflectorKind::Solar)
+            {
+                const float effMw = std::max(capMw, reflectorSolarAreaM2[count] * 4.5e-5f);
+                reflectorTargetWeight[count] = 1.0f + 0.55f * log2f(1.0f + effMw / 500.0f);
+            }
+            else if (k == ReflectorKind::Agriculture)
+                reflectorTargetWeight[count] = 0.90f;
+            else if (k == ReflectorKind::Daylight)
+                reflectorTargetWeight[count] = 0.75f;
+            else
+                reflectorTargetWeight[count] = 0.50f;
             // Single-axis trackers dominate utility PV in the Americas, India and Australia; fixed tilt
             // facing the equator elsewhere (the Gulf, China, Europe, Africa). "mount" overrides.
             const double lon = reflectorLonDeg[count], lat = reflectorLatDeg[count];

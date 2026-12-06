@@ -27,6 +27,15 @@ flickering city lights, horizon clouds from orbit and jumping satellite glares.
 
 ### Changed
 
+- **Reflect Orbital beams refined against published specs.** Reflect Orbital shells now fly at 600–625 km dawn–dusk
+  SSO (`±18°` RAAN spread covering ~2 h post-sunset / pre-sunrise) with 90% mirror reflectivity (yielding the published
+  ~5.6–5.9 km nadir beam spot). Beams pick up clear-air atmospheric extinction, warm Rayleigh reddening at lower
+  elevations, upper-air cone narrowing, a flatter limb-darkened solar disk profile (with true 1/sin(elevation) ground
+  ellipses on uncovered sites too), non-linear night-to-day brightness compression (so single mirrors read clearly above
+  moonlight while 100+ mirrors stay below noon daylight), and summed skyglow suppression in `beamGlowDome`. Targeting
+  prioritizes overhead, dusk/dawn utility solar parks by capacity above 20° elevation (defaults updated: min elevation
+  10° → 20°, lock window 90 → 45 s, mirror max slew rate 0.001 → 0.75°/s, slider up to 3.0°/s), and idle mirrors park
+  edge-on to the Sun instead of pre-aiming at a night site.
 - **The interface follows Windows' display scaling.** On a 4K (or any high-DPI) screen the UI is drawn at Text
   scale times the monitor's display scaling, so at 150% it is half as big again and stays the same size on screen
   when the window moves to a monitor with another setting. Text scale now goes up to 4x (it stopped at 2x).

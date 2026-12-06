@@ -447,13 +447,12 @@ float msOctaves(float od)
 // MEAN of 1 over the disk (peak 1.25). Until 2026-09-28 a Gaussian of sigma = the footprint, cut at
 // 4 sigma: a glow ~4x too wide around a very bright core, ending in a hard circle ("blobby beams with
 // sharp blob edges"), and every beam reached ~16x the area it lights (the cost).
-// Pass 13: a soft dome, not the physical flat disk: 1 - smoothstep(0.25 R, 1.15 R), mean 1 over the
-// unit disk's area (x 1.885, the same energy). The 2%-edged disk read as huge, hard-edged spotlights
-// (user snap, 24 km up); the Sun's disk in a real mirror is blurred by the mirror's figure and the air.
-// sat_sky.frag's ground spot uses the same profile.
+// 2026-12-06 audit (== beam_vol.glsl bvDisk): limb-darkened solar disk softened over 0.68..1.12 R for
+// residual mirror slope error & forward scatter, unit-mean over the disk of radius R (peak ~1.40x).
 float beamDisk(float d2, float R)
 {
-    return (1.0 - smoothstep(0.25 * R, 1.15 * R, sqrt(d2))) * 1.885;
+    float u = sqrt(d2) / R;
+    return (1.0 - 0.30 * min(u * u, 1.0)) * (1.0 - smoothstep(0.68, 1.12, u)) * 1.3996;
 }
 
 // A beam's MEAN irradiance over its disk, in Suns: its reflecting area (intensity x beam.w) spread over
@@ -558,8 +557,9 @@ vec3 beamFinish(vec3 pW, float h, vec3 dir, CV2Field f, float dayness, float og,
         msB = drop ? cv2.micro.w * tChB / (tChB + 2.0) * cv2DiffuseField(od, odBkB, hV, cosB, shB.z, 0.0) + min(cv2MicroOrders(od, cosB, shB), kCv2MoonMieCap)
                    : cv2.ms.z * cv2DiffuseField(od, odBkB, hV, cosB, cv2.ms.y, 1.0);
     }
-    return Esum * (ph * exp(-od) + msB * f.msBright)
-         * SUN_INTENSITY * cv2.beam.z * vec3(1.0, 0.97, 0.92) * (1.0 - dayness);
+    vec3 tint = vec3(1.0, 0.97, 0.92) * bvAirTint(dot(dirS, normalize(pW)), h, cloud.atmosRayleighGain);
+    return bvDisplayE(Esum, cv2.beam.z) * (ph * exp(-od) + msB * f.msBright)
+         * SUN_INTENSITY * tint * (1.0 - dayness);
 }
 
 // The cloud transmittance along this ray at distance t, from the march's checkpoints (where T fell

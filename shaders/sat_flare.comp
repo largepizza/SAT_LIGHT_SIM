@@ -348,12 +348,10 @@ void main() {
     const float kSatPollutionMaxDim = 0.85;
     effectFlare *= 1.0 - domeVal * kSatPollutionMaxDim * (1.0 - gateW);
 
-    // C12 follow-up #31: same suppression shape, second independent source — a nearby
-    // Reflect-Orbital beam should wash out this satellite the same way real light pollution does.
-    // beamGlowDome[] holds raw atomicMax'd uint bit-patterns (floatBitsToUint on the write side in
-    // sat_orbit.comp) — reinterpret via uintBitsToFloat before using, unlike lightDome[] which is
-    // a plain float buffer.
-    float beamDomeAz = mix(uintBitsToFloat(beamGlowDome[sec0w]), uintBitsToFloat(beamGlowDome[sec1w]), secFrac);
+    // C12 follow-up #31 + 2026-12-06 audit: beamGlowDome[] accumulates per-beam raw skyglow via
+    // fixed-point atomicAdd (x4096) in sat_orbit.comp so converged mirrors sum physically; Reinhard-compressed here.
+    float beamRawAz  = mix(float(beamGlowDome[sec0w]), float(beamGlowDome[sec1w]), secFrac) * (1.0 / 4096.0);
+    float beamDomeAz = beamRawAz / (beamRawAz + 1.0);
     float beamDomeVal = clamp(beamDomeAz * elevFalloff, 0.0, 1.0);
     const float kBeamPollutionMaxDim = 0.85;
     effectFlare *= 1.0 - beamDomeVal * kBeamPollutionMaxDim;

@@ -517,8 +517,9 @@ void main()
                                 float msB  = (cv2.ms.x > 0.5 && f.thin < 0.5)
                                            ? cv2.ms.z * reflDiffuseField(odB, tauB, cosB, cv2.ms.y)
                                            : pMSB * reflOctaves(odB);
-                                beamS = Esum * (phB * exp(-odB) + msB * f.msBright)
-                                      * SUN_INTENSITY * cv2.beam.z * vec3(1.0, 0.97, 0.92) * (1.0 - dayness);
+                                vec3 bTint = vec3(1.0, 0.97, 0.92) * bvAirTint(dot(dirB, up), p.h, cloud.atmosRayleighGain);
+                                beamS = bvDisplayE(Esum, cv2.beam.z) * (phB * exp(-odB) + msB * f.msBright)
+                                      * SUN_INTENSITY * bTint * (1.0 - dayness);
                             }
                         }
                     }
@@ -662,7 +663,9 @@ void main()
                     float c  = dot(dir, dS);
                     float rR = exp(-max(h, 0.0) / H_R), rM = exp(-max(h, 0.0) / H_M);
                     float dayP = clamp((dot(normalize(X), sunDir) + 0.2) / 0.5, 0.0, 1.0);
-                    vec3  sc = (BETA_R * (rR * phaseR(c)) + vec3(BETA_M * cv2.beam.y * rM * phaseM(c))) * (w.y * sLen);
+                    vec3  sc = (BETA_R * (rR * phaseR(c)) + vec3(BETA_M * cv2.beam.y * rM * phaseM(c)))
+                             * (w.y * bvDisplayScale(w.y * (1.0 / kBvScale)) * sLen)
+                             * bvAirTint(dot(dS, normalize(X)), h, cloud.atmosRayleighGain);
                     vec3  att = exp(-reflAirOD(satPos, dir, ts, BETA_R, BETA_M));
                     float cldVis = (ts <= meanT) ? 1.0 : Tout;
                     shaftAcc += (1.0 - dayP) * sc * att * cldVis;

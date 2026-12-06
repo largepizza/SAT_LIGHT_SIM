@@ -555,63 +555,56 @@ vec3 idealTowards(vec3 satEci, vec3 targetPos, vec3 fallback)
     return (len > 1e-5) ? n / len : fallback;
 }
 
-// Winning target (ORIGINAL index, or -1) for satellite satIdx at the given eval instant: argmax of
-// pairScore among night-side (at that instant), elevation-eligible candidates. A pure function of
-// its arguments — called once for the current lock window's own start instant and once for the
-// PREVIOUS window's, so temporal stability comes from the window boundaries themselves, not from
-// any persisted choice. (pairScore itself doesn't depend on the eval instant at all, only on the
-// eligible SET — so as long as a satellite's top-scoring target stays eligible across consecutive
-// windows, findWinner keeps returning it unprompted; a window boundary only actually changes the
-// winner when the incumbent drops out of eligibility.)
+// Winning target (ORIGINAL index, or -1) for satellite satIdx at the given eval instant:
+// physics-weighted deterministic score (horizontal ground yield * dusk/dawn demand * per-pair hash spread)
+// among dark-side (Sun >= 1 deg below horizon), elevation-eligible candidates. Pure function of its arguments
+// (time-reversible; keep in step with SatPhotometry.cpp findWinner).
 int findWinner(uint satIdx, vec3 satEciEval, float gmstEval)
 {
     int   best      = -1;
     float bestScore = -1.0;
     for (uint k = 0u; k < pc.targetCount; ++k) {
-        vec4 ecefR = targetsECEF[k];
-        vec3 tDir  = rotateEcefToEci(ecefR.xyz, gmstEval); // unit
-        if (dot(tDir, pc.sunDirECI) >= 0.0) continue;       // day-side at this eval instant
-        vec3  tPos    = ecefR.w * tDir;
-        float sinElev = dot(tDir, normalize(satEciEval - tPos));
+        vec4  ecefR  = targetsECEF[k];
+        vec3  tDir   = rotateEcefToEci(ecefR.xyz, gmstEval); // unit
+        float sunDot = dot(tDir, pc.sunDirECI);
+        if (sunDot >= -0.01745) continue;                     // require Sun >= 1 deg below horizon
+        vec3  tPos   = ecefR.w * tDir;
+        vec3  toSat  = satEciEval - tPos;
+        float slant2 = dot(toSat, toSat);
+        float invSl  = inversesqrt(max(slant2, 1.0));
+        float sinElev = dot(tDir, toSat) * invSl;
         if (sinElev < pc.minBeamElevSin) continue;
-        float score = pairScore(satIdx, k);
+        // Ground horizontal irradiance yield: cos(incidence) * sin(elev) * T_atm / slant^2
+        // (for unit vectors sunDir and toTarget, |sunDir + toTarget| = 2 cos(incidence)).
+        float cosInc = clamp(0.5 * length(pc.sunDirECI - toSat * invSl), 0.0, 1.0);
+        float sCl    = max(sinElev, 0.05);
+        float am     = 1.0 / (sCl + 0.025 * exp(-11.0 * sCl));
+        float yield  = cosInc * sinElev * exp(-0.134 * am) / max(slant2 * 1e-12, 0.01);
+        // Dusk/dawn peak demand bias (~2 h post-sunset / pre-sunrise): full weight in 1..33 deg depression,
+        // tapering to 0.35 in deep midnight so isolated polar/midnight sites are still serviced when alone.
+        float duskW   = mix(0.35, 1.0, smoothstep(-0.65, -0.45, sunDot));
+        // Per-site demand weight stored in the second half of reflectorTargetsECEFBuf (offset 201 = kNumReflectorTargets):
+        // larger utility solar parks pull more mirrors to clear the ~50 W/m^2 inverter threshold.
+        float demandW = max(targetsECEF[201u + k].x, 0.1);
+        float score   = yield * duskW * demandW * mix(0.55, 1.0, pairScore(satIdx, k));
         if (score > bestScore) { bestScore = score; best = int(k); }
     }
     return best;
 }
 
-// Nearest night-valid target's ideal aim direction, no elevation gate — the "there's nothing
-// beam-worthy right now, but don't do anything jarring" pre-aim fallback. Evaluated at an
-// arbitrary (satellite position, gmst) instant so it can serve both a live lookup and a
-// window-start lookup with the same function.
-//
-// 2026-10-22: the fallback's SITE is chosen once per lock window (nearFallbackIndex at the window's start, like
-// findWinner) and only its position is followed live (nearFallbackIdealFor). It used to re-pick the nearest site at
-// every frame, so when the nearest site switched mid-window the mirror snapped there in one frame (~8 degrees),
-// bypassing the rate-limited ease every other target change goes through: a mirror "turned on" instantly over the
-// new site.
-int nearFallbackIndex(vec3 satEciEval, float gmstEval)
+// Idle ("off") attitude when no ground site is eligible (2026-12-06 Reflect Orbital audit):
+// park edge-on to the Sun (mirror normal perpendicular to sunDirECI) so the mirror reflects zero
+// sunlight toward Earth — matching Reflect Orbital's published nominal off-mode and removing two
+// extra O(targetCount) scans per idle satellite. Keep in step with SatPhotometry.cpp idleStowIdeal().
+vec3 idleStowIdeal(vec3 satEci)
 {
-    vec3  zenithEval = normalize(satEciEval);
-    int   nearIdx = -1;
-    float nearCos = -2.0;
-    for (uint k = 0u; k < pc.targetCount; ++k) {
-        vec4 ecefR = targetsECEF[k];
-        vec3 tDir  = rotateEcefToEci(ecefR.xyz, gmstEval);
-        if (dot(tDir, pc.sunDirECI) >= 0.0) continue;
-        float c = dot(zenithEval, tDir);
-        if (c > nearCos) { nearCos = c; nearIdx = int(k); }
-    }
-    return nearIdx;
-}
-vec3 nearFallbackIdealFor(int nearIdx, vec3 satEciEval, float gmstEval)
-{
-    vec3 nadirEval = -normalize(satEciEval);
-    if (nearIdx >= 0)
-        return idealTowards(satEciEval, targetPosAt(nearIdx, gmstEval), nadirEval);
-    vec3  n   = pc.sunDirECI + nadirEval;
-    float len = length(n);
-    return (len > 1e-5) ? n / len : nadirEval;
+    vec3  nadir = -normalize(satEci);
+    vec3  perp  = nadir - pc.sunDirECI * dot(nadir, pc.sunDirECI);
+    float len   = length(perp);
+    if (len > 1e-4) return perp / len;
+    vec3  alt   = cross(pc.sunDirECI, vec3(0.0, 0.0, 1.0));
+    float alen  = length(alt);
+    return (alen > 1e-4) ? alt / alen : vec3(1.0, 0.0, 0.0);
 }
 
 // ── Legacy two-surface reflectance (types without a geometry model) ────────────
@@ -1089,22 +1082,17 @@ bool processSatellite(uint i, out SatVisible rec, out uint outOccJobIdx)
         bestIdx         = findWinner(i, satEciCur,  gmstEvalCur);  // THIS window's identity
         int bestIdxPrev = findWinner(i, satEciPrev, gmstEvalPrev); // PREVIOUS window's identity
 
-        // Where the mirror was, right as this window began (previous window's target, evaluated at
-        // THIS window's start instant) — and where it needs to end up, both at window start (to
-        // size the ease duration off a stable, per-window angle) and live right now (the actual
-        // blend target, so the mirror keeps tracking exactly once the ease completes).
-        // Fallback sites (no beam-worthy target): each window's nearest site, chosen at that window's start.
-        int fbCur  = (bestIdx < 0)     ? nearFallbackIndex(satEciCur, gmstEvalCur)   : -1;
-        int fbPrev = (bestIdxPrev < 0) ? nearFallbackIndex(satEciPrev, gmstEvalPrev) : -1;
+        // Where the mirror was right as this window began (previous window's target or edge-on stow),
+        // and where it needs to end up (both at window start to size the slew duration, and live now).
         vec3 startAim = (bestIdxPrev >= 0)
             ? idealTowards(satEciCur, targetPosAt(bestIdxPrev, gmstEvalCur), -normalize(satEciCur))
-            : nearFallbackIdealFor(fbPrev, satEciCur, gmstEvalCur);
+            : idleStowIdeal(satEciCur);
         vec3 destAtStart = (bestIdx >= 0)
             ? idealTowards(satEciCur, targetPosAt(bestIdx, gmstEvalCur), -normalize(satEciCur))
-            : nearFallbackIdealFor(fbCur, satEciCur, gmstEvalCur);
+            : idleStowIdeal(satEciCur);
         vec3 liveIdeal = (bestIdx >= 0)
             ? idealTowards(satECI, targetLivePos(bestIdx), satNadir)
-            : nearFallbackIdealFor(fbCur, satECI, pc.gmstNow);
+            : idleStowIdeal(satECI);
 
         float angle0       = acos(clamp(dot(startAim, destAtStart), -1.0, 1.0));
         float slewDuration = clamp(angle0 / radians(max(0.01, pc.mirrorMaxRateDegPerSec)),
@@ -1203,24 +1191,20 @@ bool processSatellite(uint i, out SatVisible rec, out uint outOccJobIdx)
                 // OBSERVER, so add an explicit distance falloff here specifically for the dome (a
                 // beam on the far side of the planet at the same azimuth as a star must not
                 // suppress it).
-                float targetDist        = length(targetENU);
-                const float kBeamDomeRangeM    = 80000.0;  // first-pass guess, tunable
-                // C12 follow-up #32: 3e-8 was WAY too small — for a well-aligned Reflect Mirror
-                // (crossSectionM2=2376, mirrorFrac=0.97), intensity peaks around ~3.1e6, giving
-                // domeRaw ~ 0.09 and domeVal ~ 0.086 even at point-blank range — nowhere near
-                // enough to visibly compete against kBeamDomeCompressK=1.0's denominator, which is
-                // why the Milky Way (and likely satellites/stars too, just less noticeably against
-                // a point source) weren't visibly dimming near a beam. Retuned so a well-aligned
-                // close mirror reaches domeRaw ~ 6 (domeVal ~ 0.86) instead.
-                const float kBeamDomeScale     = 2e-3;
-                const float kBeamDomeCompressK = 1.0;      // Reinhard-style, keeps domeVal in [0,1)
+                // 2026-12-06 audit: accumulate raw skyglow per sector via fixed-point atomicAdd (x4096)
+                // so converged mirrors sum physically instead of taking max over one mirror; consumers
+                // apply Reinhard raw / (raw + 1). Calibrated to arXiv:2608.06433: 1x 55 m mirror at 0 km
+                // gives raw ~1.1 (val ~0.52), 20-100 converged mirrors at 15 km give val ~0.95-0.99.
+                float targetDist             = length(targetENU);
+                const float kBeamDomeRangeM  = 80000.0;
+                const float kBeamDomeScale   = 5e-5;
                 float distFade = exp(-targetDist / kBeamDomeRangeM);
                 float domeRaw  = intensity * distFade * kBeamDomeScale;
-                float domeVal  = domeRaw / (domeRaw + kBeamDomeCompressK);
-                if (domeVal > 0.0) {
+                uint  domeFp   = uint(clamp(domeRaw * 4096.0, 0.0, 4194304.0));
+                if (domeFp > 0u) {
                     float az     = mod(atan(targetENU.x, targetENU.y) + TWO_PI, TWO_PI);
                     uint  sector = uint(az * (float(NUM_BEAM_GLOW_SECTORS) / TWO_PI)) & (NUM_BEAM_GLOW_SECTORS - 1u);
-                    atomicMax(beamGlowDome[sector], floatBitsToUint(domeVal));
+                    atomicAdd(beamGlowDome[sector], domeFp);
                 }
 
                 // C12 follow-up #34: physically-derived footprint radius, replacing the old flat

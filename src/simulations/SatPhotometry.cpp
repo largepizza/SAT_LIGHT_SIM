@@ -490,16 +490,29 @@ int findWinner(const SatGroundSiteAim &aim, uint32_t satIndex, const glm::dvec3 
                const glm::dvec3 &sun)
 {
     int best = -1;
-    float bestScore = -1.0f;
+    double bestScore = -1.0;
     for (size_t k = 0; k < aim.targetsEcef.size(); ++k)
     {
         const glm::dvec3 dir = ecefToEci(glm::dvec3(aim.targetsEcef[k]), gmst);
-        if (glm::dot(dir, sun) >= 0.0)
-            continue; // day side at this instant
+        const double sunDot = glm::dot(dir, sun);
+        if (sunDot >= -0.01745)
+            continue; // require Sun >= 1 deg below horizon (matches sat_orbit.comp)
         const glm::dvec3 pos = aim.targetsEcef[k].w * dir;
-        if (glm::dot(dir, glm::normalize(sat - pos)) < aim.minElevSin)
+        const glm::dvec3 toSat = sat - pos;
+        const double slant2 = glm::dot(toSat, toSat);
+        const double invSl = 1.0 / std::sqrt(std::max(slant2, 1.0));
+        const double sinElev = glm::dot(dir, toSat) * invSl;
+        if (sinElev < aim.minElevSin)
             continue;
-        const float score = groundPairScore(satIndex, (uint32_t)k);
+        const double cosInc = std::clamp(0.5 * glm::length(sun - toSat * invSl), 0.0, 1.0);
+        const double sCl = std::max(sinElev, 0.05);
+        const double am = 1.0 / (sCl + 0.025 * std::exp(-11.0 * sCl));
+        const double yield = cosInc * sinElev * std::exp(-0.134 * am) / std::max(slant2 * 1e-12, 0.01);
+        const double tDusk = std::clamp((sunDot - (-0.65)) / ((-0.45) - (-0.65)), 0.0, 1.0);
+        const double duskW = 0.35 + 0.65 * (tDusk * tDusk * (3.0 - 2.0 * tDusk));
+        const double demandW = k < aim.targetWeight.size() ? std::max(aim.targetWeight[k], 0.1) : 1.0;
+        const double spread = 0.55 + 0.45 * (double)groundPairScore(satIndex, (uint32_t)k);
+        const double score = yield * duskW * demandW * spread;
         if (score > bestScore)
         {
             bestScore = score;
@@ -508,38 +521,17 @@ int findWinner(const SatGroundSiteAim &aim, uint32_t satIndex, const glm::dvec3 
     }
     return best;
 }
-// The fallback's site is chosen once per lock window, at the window's start (sat_orbit.comp nearFallbackIndex);
-// only its position is followed live. Re-picking the nearest site every frame snapped the mirror to a new site in one
-// frame mid-window (2026-10-22).
-int nearFallbackIndex(const SatGroundSiteAim &aim, const glm::dvec3 &sat, double gmst, const glm::dvec3 &sun)
-{
-    const glm::dvec3 zenith = glm::normalize(sat);
-    int nearIdx = -1;
-    double nearCos = -2.0;
-    for (size_t k = 0; k < aim.targetsEcef.size(); ++k)
-    {
-        const glm::dvec3 dir = ecefToEci(glm::dvec3(aim.targetsEcef[k]), gmst);
-        if (glm::dot(dir, sun) >= 0.0)
-            continue;
-        const double c = glm::dot(zenith, dir);
-        if (c > nearCos)
-        {
-            nearCos = c;
-            nearIdx = (int)k;
-        }
-    }
-    return nearIdx;
-}
-glm::dvec3 nearFallbackIdealFor(const SatGroundSiteAim &aim, int nearIdx, const glm::dvec3 &sat, double gmst,
-                                const glm::dvec3 &sun)
+// Idle ("off") attitude: park edge-on to the Sun (matches sat_orbit.comp idleStowIdeal).
+glm::dvec3 idleStowIdeal(const glm::dvec3 &sat, const glm::dvec3 &sun)
 {
     const glm::dvec3 nadir = -glm::normalize(sat);
-    if (nearIdx >= 0)
-        return idealTowards(sat, aim.targetsEcef[nearIdx].w * ecefToEci(glm::dvec3(aim.targetsEcef[nearIdx]), gmst),
-                            sun, nadir);
-    const glm::dvec3 n = sun + nadir;
-    const double len = glm::length(n);
-    return len > 1e-5 ? n / len : nadir;
+    const glm::dvec3 perp = nadir - sun * glm::dot(nadir, sun);
+    const double len = glm::length(perp);
+    if (len > 1e-4)
+        return perp / len;
+    const glm::dvec3 alt = glm::cross(sun, glm::dvec3(0.0, 0.0, 1.0));
+    const double alen = glm::length(alt);
+    return alen > 1e-4 ? alt / alen : glm::dvec3(1.0, 0.0, 0.0);
 }
 } // namespace
 
@@ -567,14 +559,12 @@ SatGroundSiteResult satGroundSiteIdeal(const SatGroundSiteAim &aim, const SatOrb
     const int bestPrev = findWinner(aim, satIndex, satPrev, gmstPrev, sun);
     auto site = [&](int k, double gmst) { return aim.targetsEcef[k].w * ecefToEci(glm::dvec3(aim.targetsEcef[k]), gmst); };
     const glm::dvec3 nadirCur = -glm::normalize(satCur);
-    const int fbCur = best < 0 ? nearFallbackIndex(aim, satCur, gmstCur, sun) : -1;
-    const int fbPrev = bestPrev < 0 ? nearFallbackIndex(aim, satPrev, gmstPrev, sun) : -1;
     const glm::dvec3 startAim = bestPrev >= 0 ? idealTowards(satCur, site(bestPrev, gmstCur), sun, nadirCur)
-                                              : nearFallbackIdealFor(aim, fbPrev, satCur, gmstCur, sun);
+                                              : idleStowIdeal(satCur, sun);
     const glm::dvec3 destAtStart = best >= 0 ? idealTowards(satCur, site(best, gmstCur), sun, nadirCur)
-                                             : nearFallbackIdealFor(aim, fbCur, satCur, gmstCur, sun);
+                                             : idleStowIdeal(satCur, sun);
     const glm::dvec3 live = best >= 0 ? idealTowards(satNow, site(best, gmstNow), sun, -glm::normalize(satNow))
-                                      : nearFallbackIdealFor(aim, fbCur, satNow, gmstNow, sun);
+                                      : idleStowIdeal(satNow, sun);
     const double angle0 = std::acos(std::clamp(glm::dot(startAim, destAtStart), -1.0, 1.0));
     const double rate = std::max(0.01, aim.maxRateDegPerSec) * kPi / 180.0;
     const double slew = std::clamp(angle0 / rate, 0.001, W);

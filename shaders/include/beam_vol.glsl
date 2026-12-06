@@ -63,10 +63,12 @@ int bvSiteAt(vec3 pR, out vec3 L)
     return -1;
 }
 
-// The beam disk's profile (== cloud_v2_march.comp beamDisk): a soft dome of mean 1 over the disk of radius R.
+// The beam disk's profile (== cloud_v2_march.comp beamDisk; 2026-12-06 audit): limb-darkened solar disk
+// softened over 0.68..1.12 R for residual mirror slope error & forward scatter, unit-mean over radius R (K = 1.3996).
 float bvDisk(float d2, float R)
 {
-    return (1.0 - smoothstep(0.25 * R, 1.15 * R, sqrt(d2))) * 1.885;
+    float u = sqrt(d2) / R;
+    return (1.0 - 0.30 * min(u * u, 1.0)) * (1.0 - smoothstep(0.68, 1.12, u)) * 1.3996;
 }
 
 // The light volume's texel: x the irradiance with each beam attenuated only by cloud more than kBvNearM up ITS path (the

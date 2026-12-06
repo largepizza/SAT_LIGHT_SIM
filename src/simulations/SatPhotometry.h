@@ -209,8 +209,9 @@ inline double satUnfoldAt(const SatOrbitElems &e, double tJ2000)
 struct SatGroundSiteAim
 {
     std::vector<glm::dvec4> targetsEcef; // xyz = unit ECEF direction, w = ground radius (m)
-    double lockWindowS = 90.0;           // reflectorLockWindowS
-    double maxRateDegPerSec = 1.0;       // mirrorMaxRateDegPerSec
+    std::vector<double> targetWeight;    // per-target demand weight (solar capacity > daylight > pin; 1.0 if empty)
+    double lockWindowS = 45.0;           // reflectorLockWindowS
+    double maxRateDegPerSec = 0.75;      // mirrorMaxRateDegPerSec
     double minElevSin = 0.0;             // sin(reflectorMinElevDeg)
 };
 struct SatGroundSiteResult
