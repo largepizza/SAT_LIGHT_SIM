@@ -2704,7 +2704,7 @@ void SatelliteSim::fillCloudsV2Params(VulkanContext &ctx, const CloudMarchPC &cp
         // Same non-linear night-to-day compression as beam_vol_warp.glsl bvDisplayE().
         const float bEyeGain = std::max(cv2BeamLight, 0.0f);
         const float bEyeDisp = (bEyeGain * (1.0f / 280.0f)) *
-                               (cv2BeamEyeIrr + 0.90f * cv2BeamEyeIrr / (cv2BeamEyeIrr + 0.0012f));
+                               (cv2BeamEyeIrr + 0.65f * cv2BeamEyeIrr / (cv2BeamEyeIrr + 0.0010f));
         p.beamEye = glm::vec4(bEyeDisp,
                               1.0f - std::clamp((sunUpE + 0.2f) / 0.5f, 0.0f, 1.0f), 0.0f, 0.0f);
         p.beamEyeDir = glm::vec4(cv2BeamEyeDir, 0.0f);

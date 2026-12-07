@@ -499,10 +499,10 @@ void main()
                             vec3 bL;
                             if (!bvInBox(bs, rel, bL)) continue;
                             vec4 bt = textureLod(bvLightTex, bvUVWp(bs, bL, 0), 0.0);
-                            if (bt.x <= 1e-6 * kBvScale) continue;
+                            if (bt.y <= 1e-6 * kBvScale) continue;
                             vec3 dB = bvOctDec(bt.zw);
-                            btD += bt.x * (bvSites[bs].ax.xyz * dB.x + bvSites[bs].ay.xyz * dB.y + bvSites[bs].az.xyz * dB.z);
-                            btE += bt.x;
+                            btD += bt.y * (bvSites[bs].ax.xyz * dB.x + bvSites[bs].ay.xyz * dB.y + bvSites[bs].az.xyz * dB.z);
+                            btE += bt.y;
                         }
                         {
                             if (btE > 0.0 && dot(btD, btD) > 1e-20) {
@@ -510,7 +510,7 @@ void main()
                                 vec3  dirB = normalize(btD);
                                 float cosB = dot(dir, dirB);
                                 float muB  = max(dot(up, dirB), 0.15);
-                                float odB  = (f.thin > 0.5) ? (f.sigma * (1.0 - 0.45 * f.thin) * 400.0)
+                                float odB  = (f.thin > 0.5) ? (f.sigma * 400.0)
                                                             : (0.5 * f.sigma * max(f.topH - p.h, 0.0) / muB);
                                 float phB  = cv2.phase.y * cv2HG(cosB, cv2.phase.x) + cv2.phase.w * cv2HG(cosB, cv2.phase.z);
                                 float pMSB = 0.85 * cv2HG(cosB, 0.2) + 0.15 * cv2HG(cosB, -0.4);
@@ -518,7 +518,7 @@ void main()
                                            ? cv2.ms.z * reflDiffuseField(odB, tauB, cosB, cv2.ms.y)
                                            : pMSB * reflOctaves(odB);
                                 vec3 bTint = vec3(1.0, 0.97, 0.92) * bvAirTint(dot(dirB, up), p.h, cloud.atmosRayleighGain);
-                                beamS = bvDisplayE(Esum, cv2.beam.z) * (phB * exp(-odB) + msB * f.msBright)
+                                beamS = (Esum * cv2.beam.z) * (phB * exp(-odB) + msB * f.msBright)
                                       * SUN_INTENSITY * bTint * (1.0 - dayness);
                             }
                         }
@@ -664,7 +664,7 @@ void main()
                     float rR = exp(-max(h, 0.0) / H_R), rM = exp(-max(h, 0.0) / H_M);
                     float dayP = clamp((dot(normalize(X), sunDir) + 0.2) / 0.5, 0.0, 1.0);
                     vec3  sc = (BETA_R * (rR * phaseR(c)) + vec3(BETA_M * cv2.beam.y * rM * phaseM(c)))
-                             * (w.y * bvDisplayScale(w.y * (1.0 / kBvScale)) * sLen)
+                             * (w.y * sLen)
                              * bvAirTint(dot(dS, normalize(X)), h, cloud.atmosRayleighGain);
                     vec3  att = exp(-reflAirOD(satPos, dir, ts, BETA_R, BETA_M));
                     float cldVis = (ts <= meanT) ? 1.0 : Tout;
@@ -726,7 +726,9 @@ void main()
                 vec3  sc = BETA_R * colR * phaseR(b) + vec3(BETA_M * cv2.beam.y * colM * phaseM(b));
                 vec3  att = exp(-reflAirOD(satPos, dir, tq, BETA_R, BETA_M));
                 float cldVis = (tq <= meanT) ? 1.0 : Tout;
-                float irr = (beamLights[li].intensity * cv2.beam.w / (PI * Ro * Ro)) * kBvScale;
+                float eCol = beamLights[li].intensity * cv2.beam.w / (PI * R * R);
+                float siteK = (ownBox >= 0) ? bvSiteScale(bvSites[ownBox].az.w) : bvSiteScale(eCol);
+                float irr = (eCol * siteK) * (R * R) / (Ro * Ro) * kBvScale;
                 shaftAcc += irr * sc * (1.0 - dayP) * att * cldVis;
             }
         }

@@ -248,8 +248,11 @@ void main()
                     sgT.y = min(sgT.y, sgT.x + 80000.0);
                     if (sgT.y <= sgT.x) continue;
                     float tqS;
+                    // Scale by the SITE's unshadowed total irradiance (bvSites[q].az.w), matching kMode 2 GATHER:
+                    // scaling per individual beam (`bg.w`) applied the ~600x single-mirror boost to each of 100+
+                    // beams and summed them (~12x brighter than inside the box, turning the night sky noon-blue).
                     vec3  aS = bvColumnLight(eye, dir, sgT.x, sgT.y, b, bd.z, BETA_R, BETA_M, tqS)
-                             * (bg.w * bvDisplayScale(bg.w) * (R * R) / (Ro * Ro) * kBvScale);
+                             * (bg.w * bvSiteScale(bvSites[q].az.w) * (R * R) / (Ro * Ro) * kBvScale);
                     float wS = dot(aS, vec3(0.33));
                     tU += wS * tqS; wU += wS;
                     add += aS;
@@ -334,9 +337,9 @@ void main()
                     vec3  dS = bvSites[q].ax.xyz * dB.x + bvSites[q].ay.xyz * dB.y + bvSites[q].az.xyz * dB.z;
                     float c  = dot(dir, dS);
                     float dayP = clamp((dot(normalize(X), pc.sunDirENU.xyz) + 0.2) / 0.5, 0.0, 1.0);
-                    float eCell = w.y * (1.0 / kBvScale);
+                    // w.y and pM already carry bvSiteScale(bvSites[q].az.w) * kBvScale from kMode 2 GATHER (shadows stay linear).
                     vec3  sc = (BETA_R * (rR * phaseR(c) * w.y) + vec3(BETA_M * cv2.beam.y * rM * pM))
-                             * (len * bvDisplayScale(eCell))
+                             * len
                              * bvAirTint(dot(dS, normalize(X)), h, cloud.atmosRayleighGain);
                     // The air between the eye and the sample (straight, as the march's estimate: atmColumn's curved column
                     // matters only past the limb, where these boxes are not).
@@ -470,6 +473,8 @@ void main()
                   + 0.02772 * cloud.atmosMieGain * exp(-hCell * (1.0 / H_M));
     float E = 0.0, Ef = 0.0, PM = 0.0, PC = 0.0;
     vec3  D = vec3(0.0);
+    // Compress once per SITE against its unshadowed total irradiance so cloud shadows and disk falloff stay linear.
+    float siteK = bvSiteScale(bvSites[s].az.w);
     uint  kw = uint(c.z) >> 1;
     bool  hi = (c.z & 1) == 1;
     for (uint i = 0u; i < n; ++i) {
@@ -503,14 +508,15 @@ void main()
             odF = hf ? mix(mix(fa.y, fb.y, w.x), mix(fc.y, fd.y, w.x), w.y)
                      : mix(mix(fa.x, fb.x, w.x), mix(fc.x, fd.x, w.x), w.y);
         }
-        float e0 = sBg[i].w * bvDisk(d2, R) * exp(-tauAirV * bvAirmass(d.z));
+        float e0 = sBg[i].w * siteK * bvDisk(d2, R) * exp(-tauAirV * bvAirmass(d.z));
         float e = e0 * exp(-od), eF = e0 * exp(-odF);
         float cV = dot(V, d);
         E  += e;
         Ef += eF;
         PM += e * phaseM(cV);
         PC += eF * bvCloudPhase(cV);
-        D  += e0 * d;
+        // Weight direction by shadowed irradiance (tiny floor keeps D valid when deeply shadowed).
+        D  += max(eF, e0 * 1e-4) * d;
     }
     imageStore(bvLightImg, ivec3(c.xy, c.z + int(s) * kBvNZ), vec4(Ef * kBvScale, E * kBvScale, bvOctEnc(D)));
     ivec3 t1 = ivec3(c.x + kBvNX, c.y, c.z + int(s) * kBvNZ);

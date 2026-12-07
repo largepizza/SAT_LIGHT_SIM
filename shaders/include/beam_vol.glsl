@@ -76,10 +76,13 @@ float bvDisk(float d2, float R)
     return (1.0 - 0.30 * min(u * u, 1.0)) * (1.0 - smoothstep(0.68, 1.12, u)) * 1.3996;
 }
 
-// The light volume's texel: x the irradiance with each beam attenuated only by cloud more than kBvNearM up ITS path (the
-// clouds' read: the march's three reads up the beams take the near cloud), y the same with all the cloud (the air's: the
-// shafts), zw the irradiance-weighted direction toward the satellites, box frame, upper-hemisphere octahedral (z > 0).
-const float kBvNearM = 1950.0;   // == lightAmbOD's three beam reads (150 + 450 + 1350 m)
+// The light volume's texel: x the site-scaled irradiance with each beam attenuated only by cloud more than kBvNearM
+// up ITS path (the clouds' read: the march's three jittered reads up the beams take the near cloud), y the same with
+// all the cloud (the air's, the ground's, and the fallback for faint/deep cloud samples), zw the shadowed
+// irradiance-weighted direction toward the satellites, box frame, upper-hemisphere octahedral (z > 0).
+// 600 m (~2 z-cells) keeps sub-cell lobe self-shadowing in the march while letting each beam's own ray map shadow
+// anything thicker than a single puff (1950 m jumped completely above 1 km cumulus decks, lighting cloud bases).
+const float kBvNearM = 600.0;    // == lightAmbOD's three jittered beam reads (100 + 200 + 300 m)
 vec2 bvOctEnc(vec3 d) { d.z = max(d.z, 0.0); return d.xy / max(abs(d.x) + abs(d.y) + d.z, 1e-6); }
 vec3 bvOctDec(vec2 e) { return normalize(vec3(e, max(1.0 - abs(e.x) - abs(e.y), 0.0) + 1e-4)); }
 

@@ -7125,14 +7125,15 @@ void main() {
             float bvE; vec3 bvL;
             if ((cloud.dbgDisableMask & 128u) == 0u && bvGroundLight(hitPt - obsPos, bvE, bvL)) {
                 vec3 bvTint = vec3(1.0, 0.97, 0.92) * bvAirTint(dot(bvL, hitUp), max(length(hitPt) - R_EARTH, 0.0), cloud.atmosRayleighGain);
-                surfColor += dayColor * bvTint * (bvDisplayE(bvE, cv2.beam.z) * (1.0 - dayFrac))
+                // bvE already carries per-site compression (bvSiteScale in kMode 2): multiply linearly by cv2.beam.z.
+                surfColor += dayColor * bvTint * (bvE * cv2.beam.z * (1.0 - dayFrac))
                            * (max(dot(shadingN, bvL), 0.0) + 0.12 * skyView * terrainAO);
             }
 #ifndef SKY_NO_DEBUG_VIEWS
-            // harness `debugview beamground` (51): the beams' irradiance on the ground with every beam's cloud shadow,
-            // linear, 1 = 3e-3 Suns (red past it)
+            // harness `debugview beamground` (51): the beams' display-scaled irradiance on the ground with every
+            // beam's cloud shadow, linear, white = 0.5 display Suns (red past it)
             if (int(cloud.terrainDebugView + 0.5) == 51) {
-                float q = ((cloud.dbgDisableMask & 128u) == 0u && bvGroundLight(hitPt - obsPos, bvE, bvL)) ? bvE / 3e-3 : 0.0;
+                float q = ((cloud.dbgDisableMask & 128u) == 0u && bvGroundLight(hitPt - obsPos, bvE, bvL)) ? (bvE * cv2.beam.z) / 0.5 : 0.0;
                 terrainDebugColor = vec3(min(q, 1.0) + max(q - 1.0, 0.0), min(q, 1.0), min(q, 1.0));
                 terrainDebugActive = true;
             }
@@ -7153,7 +7154,7 @@ void main() {
                 vec3 nMain = vec3(dot(nE, mX), dot(nE, mY), dot(nE, mZ));
                 vec3 upMain = normalize(relMain + vec3(0.0, 0.0, R_EARTH + cloud.mwStar2.z));
                 vec3 bvTint = vec3(1.0, 0.97, 0.92) * bvAirTint(dot(bvL, upMain), max(length(hitPt) - R_EARTH, 0.0), cloud.atmosRayleighGain);
-                surfColor += dayColor * bvTint * (bvDisplayE(bvE, cv2Refl.beam.z) * (1.0 - dayFrac))
+                surfColor += dayColor * bvTint * (bvE * cv2Refl.beam.z * (1.0 - dayFrac))
                            * (max(dot(nMain, bvL), 0.0) + 0.12 * skyView * terrainAO);
             }
         }
@@ -7827,15 +7828,20 @@ void main() {
             // + the beams' light into the water (2026-11-24, bvGroundLight: as the Sun's, at the clouds' scale).
             vec3 bvSea = vec3(0.0);
 #if !defined(SKY_ENV) && !defined(SKY_LITE)
+            float bvSeaE = 0.0;
+            vec3  bvSeaL = vec3(0.0, 0.0, 1.0);
+            vec3  bvSeaTint = vec3(1.0);
             {
                 float bvE; vec3 bvL;
                 if ((cloud.dbgDisableMask & 128u) == 0u && bvGroundLight(hitPt - obsPos, bvE, bvL)) {
-                    vec3 bvTint = vec3(1.0, 0.97, 0.92) * bvAirTint(dot(bvL, surfUp), 0.0, cloud.atmosRayleighGain);
-                    bvSea = bvTint * (bvDisplayE(bvE, cv2.beam.z) * (1.0 - dayFrac)) * (max(dot(surfUp, bvL), 0.0) + 0.12);
+                    bvSeaTint = vec3(1.0, 0.97, 0.92) * bvAirTint(dot(bvL, surfUp), 0.0, cloud.atmosRayleighGain);
+                    bvSeaE = bvE * cv2.beam.z * (1.0 - dayFrac);
+                    bvSeaL = bvL;
+                    bvSea = bvSeaTint * bvSeaE * (max(dot(surfUp, bvL), 0.0) + 0.12);
                 }
 #ifndef SKY_NO_DEBUG_VIEWS
                 if (int(cloud.terrainDebugView + 0.5) == 51) {   // debugview beamground (the terrain's twin above)
-                    float q = ((cloud.dbgDisableMask & 128u) == 0u && bvGroundLight(hitPt - obsPos, bvE, bvL)) ? bvE / 3e-3 : 0.0;
+                    float q = ((cloud.dbgDisableMask & 128u) == 0u && bvGroundLight(hitPt - obsPos, bvE, bvL)) ? (bvE * cv2.beam.z) / 0.5 : 0.0;
                     terrainDebugColor = vec3(min(q, 1.0) + max(q - 1.0, 0.0), min(q, 1.0), min(q, 1.0));
                     terrainDebugActive = true;
                 }
@@ -8008,6 +8014,29 @@ void main() {
 #endif
             }
 #if !defined(SKY_LITE) && !defined(SKY_ENV)
+            // Reflect-Orbital beam glitter on the sea (2026-12-06): Beckmann microfacet lobe toward the converged
+            // mirror direction bvSeaL (+ 0.004 slope variance for the multi-mirror angular spread).
+            if (bvSeaE > 1e-4) {
+                float nlB  = dot(surfUp, bvSeaL);
+                if (nlB > 0.0) {
+                    vec3  hvB  = normalize(bvSeaL - dir);
+                    float nhB  = max(dot(waveN, hvB), 1e-3);
+                    float nvB  = max(dot(waveN, -dir), 1e-3);
+                    float nvMB = max(dot(surfUp, -dir), 1e-3);
+                    float wndB = 7.0 * clamp(seaState, 0.2, 2.5);
+                    float s2B  = 0.003 + 0.00512 * wndB + 0.06 * seaRoughFoot + 0.004;
+                    float c2B  = nhB * nhB;
+                    float DB   = exp(-(1.0 - c2B) / (c2B * s2B)) / (PI * s2B * c2B * c2B);
+                    float FB   = 0.02 + 0.98 * pow(1.0 - max(dot(hvB, -dir), 0.0), 5.0);
+                    float sqB  = sqrt(s2B);
+                    float aVB  = nvMB / (sqB * sqrt(max(1.0 - nvMB * nvMB, 1e-6)));
+                    float aLB  = max(nlB, 1e-3) / (sqB * sqrt(max(1.0 - nlB * nlB, 1e-6)));
+                    float gVB  = aVB < 1.6 ? (3.535 * aVB + 2.181 * aVB * aVB) / (1.0 + 2.276 * aVB + 2.577 * aVB * aVB) : 1.0;
+                    float gLB  = aLB < 1.6 ? (3.535 * aLB + 2.181 * aLB * aLB) / (1.0 + 2.276 * aLB + 2.577 * aLB * aLB) : 1.0;
+                    float glB  = PI * FB * DB * gVB * gLB / (4.0 * nvB);
+                    surfColor += bvSeaTint * bvSeaE * min(glB, 25.0);
+                }
+            }
             // The engine / floodlight / ship lights mirrored by the sea FROM WHERE THEY ARE (2026-10-20, issue
             // 20261020_181339 "Rocket Ocean Flare"): the Sun glint's Beckmann lobe, but with the light's direction taken
             // from this sea point (a light kilometres away is not at infinity) and its irradiance I / d^2 there (suns; I in
@@ -8253,7 +8282,12 @@ void main() {
                 // the beam's light comes from one point, so the glint is a sharp path across the rows.
                 vec3  bTint  = vec3(1.0, 0.97, 0.92) * bvAirTint(toSat.z, max(length(hitPt) - R_EARTH, 0.0), cloud.atmosRayleighGain);
                 float bE     = kBeamGroundScale * w * 2.0 * disk * skyGlowNorm;
-                if (bi < nUncov) surfColor += bTint * (bE * solarDiffK);
+                // Uncovered sites match bvGroundLight: shade terrain albedo & slope normal (w already includes sinElev).
+                if (bi < nUncov) {
+                    float uSkyV = 0.5 + 0.5 * dot(shadingN, normalize(hitPt));
+                    surfColor += dayColor * bTint * (bE * (1.0 - dayFrac) * solarDiffK)
+                               * (max(dot(shadingN, toSat), 0.0) / max(toSat.z, 0.15) + 0.12 * uSkyV);
+                }
                 if (solarCov > 0.0)
                     surfColor += bTint * (bE * solarCov * solarGlint(solarN, -dir, toSat, solarS2));
             }
@@ -8588,13 +8622,19 @@ void main() {
 
         // C12 follow-up #31 + 2026-12-06 audit: beamGlowDome[] accumulates per-beam raw skyglow via
         // fixed-point atomicAdd (x4096) in sat_orbit.comp so converged mirrors sum physically rather
-        // than saturating at the single brightest mirror; Reinhard-compressed here.
+        // than saturating at the single brightest mirror; Reinhard-compressed here, plus isotropic
+        // overhead skyglow when standing near/inside an active beam corridor.
         float beamRawAz  = mix(float(beamGlowDome[sec0w]), float(beamGlowDome[sec1w]), secFrac) * (1.0 / 4096.0);
-        float beamDomeAz = beamRawAz / (beamRawAz + 1.0);
+        float beamRawMax = 0.0;
+        for (int bgi = 0; bgi < 16; ++bgi) beamRawMax = max(beamRawMax, float(beamGlowDome[bgi]));
+        beamRawMax *= (1.0 / 4096.0);
+        float beamDomeAz  = beamRawAz / (beamRawAz + 1.0);
+        float beamDomeIso = beamRawMax / (beamRawMax + 1.0);
 #ifdef SKY_ENV
         float beamDomeVal = 0.0 * beamDomeAz * elevFalloffMW;
 #else
-        float beamDomeVal = clamp(beamDomeAz * elevFalloffMW, 0.0, 1.0);
+        float beamDomeVal = clamp(max(beamDomeAz * (0.45 + 0.55 * elevFalloffMW),
+                                      beamDomeIso * 0.85 * cloud.beamProximityGlow), 0.0, 1.0);
 #endif
         const float kMWBeamPollutionMaxDim = 0.99;
 

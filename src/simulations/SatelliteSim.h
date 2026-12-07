@@ -5210,7 +5210,8 @@ private:
     VkBuffer beamGlowDomeBuf = VK_NULL_HANDLE;
     VmaAllocation beamGlowDomeMem = VK_NULL_HANDLE;
     void *beamGlowDomeMapped = nullptr;
-    float beamGlowDomeAz[kNumBeamGlowSectors]{}; // CPU-side copy of the previous frame's contents
+    float beamGlowDomeAz[kNumBeamGlowSectors]{};  // CPU-side Reinhard-compressed copy of previous frame
+    float beamGlowDomeRaw[kNumBeamGlowSectors]{}; // CPU-side raw skyglow copy (linear, for NELM sky gate)
 
     // ── sat_flare.comp descriptors / pipeline ─────────────────────────────────
     VkDescriptorSetLayout descLayout = VK_NULL_HANDLE;
@@ -7500,6 +7501,8 @@ private:
     VkImageView cv2BvShaftView = VK_NULL_HANDLE;
     VmaAllocation cv2BvMapMem = VK_NULL_HANDLE;
     uint32_t cv2BvSites = 0, cv2BvBeams = 0, cv2BvFrame = 0;   // this frame's fill (the dispatches' sizes)
+    float cv2BeamNearWeight = 0.0f;                            // [0,1] active beam site near observer (night auto-exposure)
+    float cv2BeamNearestDistM = 1e9f;                          // distance (m) to nearest active beam volume site
     int bvSlotTarget[kBvSites] = {-1, -1, -1, -1};             // the reflector target each box slot holds (-1 = none)
     float cv2BeamVolOn = 1.0f;                                 // settings: clouds_v2.beam_volume
     bool cv2BvHdrLive = false;

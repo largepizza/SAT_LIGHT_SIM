@@ -2783,11 +2783,17 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             for (const BvRec &r : bvRecs)
                 siteE[r.ti] += (double)r.I * invW / (3.14159265358979 * std::max((double)r.R, 100.0) * std::max((double)r.R, 100.0)) * 1.0;
             std::vector<std::pair<double, int>> cand;
+            // Geometric horizon distance to a 60 km upper-air shaft + 150 km margin: drop sites far below
+            // the observer's horizon so ground/aircraft views don't waste volume slots or stretch bvShT1 to 5,000 km.
+            const double obsAltBv = std::max(followActive ? followRadiusM - 6371000.0 : (double)obsHeightOffset, 0.0);
+            const double dHorizObs = std::sqrt(std::max(0.0, (6371000.0 + obsAltBv) * (6371000.0 + obsAltBv) - 6371000.0 * 6371000.0));
+            const double dSiteMaxM = dHorizObs + 1000000.0;
             for (const auto &kv : siteE)
             {
                 const int ti = kv.first;
                 glm::dvec3 sEcef = glm::dvec3(reflectorTargetsECEF[ti]) * (double)reflectorTargetsRadiusM[ti];
                 double dist = glm::length(glm::dvec3(ecefPosToEnu(sEcef)));
+                if (dist > dSiteMaxM) continue;
                 cand.push_back({kv.second / (1.0 + (dist / 150000.0) * (dist / 150000.0)), ti});
             }
             std::sort(cand.begin(), cand.end(), [](const auto &x, const auto &y) { return x.first > y.first; });
@@ -2892,6 +2898,12 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             cv2BvFullBake = false;
             cv2BvSites = ns;
             cv2BvBeams = nb;
+            double nearSiteM = 1e9;
+            for (int k = 0; k < kBvSites; ++k)
+                if (cloudLights.bvSites[k].o.w > 0.5f && cloudLights.bvSites[k].az.w > 0.0f)
+                    nearSiteM = std::min(nearSiteM, glm::length(glm::dvec3(cloudLights.bvSites[k].o)));
+            cv2BeamNearestDistM = (float)nearSiteM;
+            cv2BeamNearWeight = (ns > 0) ? (1.0f - glm::smoothstep(200000.0f, 350000.0f, (float)nearSiteM)) : 0.0f;
         }
         // The ground spots of beams whose site has a light volume box are lit by the volume (sat_sky.frag bvGroundLight):
         // those entries go to the back; pad1 = how many precede them (the spot loop's count where no solar park needs
@@ -2945,6 +2957,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         for (int i = 0; i < kNumBeamGlowSectors; ++i)
         {
             const float raw = (float)bgd[i] * (1.0f / 4096.0f);
+            beamGlowDomeRaw[i] = raw;
             beamGlowDomeAz[i] = raw / (raw + 1.0f);
         }
     }
@@ -10226,6 +10239,10 @@ void SatelliteSim::readExposureMeter()
     // A bright resolved satellite in view (2026-10-07, satAdaptLum): the camera may stop down at night too — only
     // as far as the clipping asks (the frame mean of dark space never wants darker).
     day = std::max(day, glm::smoothstep(0.02f, 0.2f, satAdaptLum));
+    // Active Reflect-Orbital beam site near the observer (2026-12-06, issue_20261206_205648): allow auto-exposure to
+    // stop down bright beam-lit cloud decks and terrain at night. Because `want` is clamped <= 0, dark night views
+    // looking away from the beams still settle cleanly to 0 EV.
+    day = std::max(day, cv2BeamNearWeight);
     // Linear mean of the displayed frame ("Auto exposure target", 0.32 ~ 0.6 in sRGB; light3 made it a setting).
     const float kTarget = std::clamp(cv2AutoExposureTarget, 0.2f, 0.6f);
     float err = log2f(kTarget / std::max(meterMeanLum, 1e-3f)) - 4.0f * std::max(meterClipFrac - 0.04f, 0.0f);
@@ -17983,6 +18000,16 @@ void SatelliteSim::updateStars()
     // every star out — 2026-10-28, the inertial comet views from 80,000 km showed no stars)
     const float twL0 = atmFrac * exp2f(-kPsfK * (twBase + 0.5f * darkSkyTwilightAniso)); // at prox = 0 (antisolar)
     const float Lmoon = atmFrac * (moonBrightStar + snSkyBright) * exp2f(-kPsfK * 18.0f);
+    // Reflect-Orbital beam skyglow (2026-12-06): 1 mirror at site (raw ~1) ~4x full Moon in the beam (~16.5 mag/arcsec^2);
+    // 100 converged mirrors at Fairbanks (raw ~100) brighten the blue beam-lit corridor to twilight (~12-13 mag/arcsec^2),
+    // attenuating faint stars across the illuminated sky while bright satellites/planets remain visible.
+    const float L18 = exp2f(-kPsfK * 18.0f);
+    float beamRawMax = 0.0f;
+    for (int bi = 0; bi < kNumBeamGlowSectors; ++bi)
+        beamRawMax = std::max(beamRawMax, beamGlowDomeRaw[bi]);
+    const float beamNearK = (cv2BeamNearestDistM < 200000.0f) ? expf(-cv2BeamNearestDistM / 12000.0f) : 0.0f;
+    const float beamDomeIsoMax = beamRawMax / (beamRawMax + 1.0f);
+    const float LbeamZen = atmFrac * (beamRawMax * 0.25f * beamNearK) * 4.0f * L18;
     const glm::vec3 sunEnu = glm::normalize(glm::vec3(sunDirENU));
     // Schaefer-style naked-eye limit (Garstang 1986 / Schaefer 1990, simplified): V_lim = 7.93 - 5 log10(1 + 10^(4.316
     // - B/5)), i.e. the limiting intensity 10^(-0.4 x 7.93) x (1 + c sqrt(L))^2 with c = 10^4.316. starLimitBoost (mag)
@@ -17997,10 +18024,10 @@ void SatelliteSim::updateStars()
     };
     const float IlimPristine = ilimOf(Lp);
     // The darkest direction this frame: the zenith's city glow (the skyglow only brightens toward the horizon).
-    const float Lmin = Lp * (1.0f + skyglowRatioAt(0.0f, 1.0f)) + twL0 + Lmoon;
+    const float Lmin = Lp * (1.0f + skyglowRatioAt(0.0f, 1.0f)) + twL0 + Lmoon + LbeamZen;
     const float IlimMin = ilimOf(Lmin);
     starNelmZenith = -2.5f * log10f(ilimOf(Lp * (1.0f + skyglowRatioAt(0.0f, 1.0f)) +
-                                           twL0 * exp2f(kPsfK * darkSkyTwilightAniso * (0.5f + 0.5f * sunEnu.z)) + Lmoon));
+                                           twL0 * exp2f(kPsfK * darkSkyTwilightAniso * (0.5f + 0.5f * sunEnu.z)) + Lmoon + LbeamZen));
     // Under a dark sky the faint stars are drawn as if the point style's limit were starDarkExtraMag fainter
     // (stars.dark_sky_extra, 1 mag): the point model subtracts its value at the limit, so at limit 8 a mag-7.5 star is
     // ~0.004 of white — a naked-eye dark sky's peppering of faint stars read as nearly empty. Per star the intensity is
@@ -18103,7 +18130,6 @@ void SatelliteSim::updateStars()
             const int sec0 = (int)floorf(secF);
             const float secFrac = secF - float(sec0);
             const int s0 = ((sec0 % kNumLightSectors) + kNumLightSectors) % kNumLightSectors, s1 = (s0 + 1) % kNumLightSectors;
-            (void)s1; (void)secFrac;
             for (int g = 0; g <= kGu; ++g)
             {
                 const float uu = (float)g / kGu;
@@ -18111,7 +18137,11 @@ void SatelliteSim::updateStars()
                 const float ch = std::sqrt(std::max(1.0f - mu * mu, 0.0f));
                 const glm::vec3 d(sb * ch, cb * ch, mu);
                 const float prox = 0.5f + 0.5f * glm::dot(d, sunEnu);
-                const float L = Lp * (1.0f + skyglowRatioAt(bear, mu)) + twL0 * exp2f(kPsfK * darkSkyTwilightAniso * prox) + Lmoon;
+                const float bRawAz = beamGlowDomeRaw[s0] + (beamGlowDomeRaw[s1] - beamGlowDomeRaw[s0]) * secFrac;
+                const float bElF = 0.35f / (std::max(mu, 0.0f) + 0.35f);
+                const float bRawDir = std::max(bRawAz * (0.40f + 0.60f * bElF), beamRawMax * 0.25f * beamNearK);
+                const float Lbeam = atmFrac * bRawDir * 4.0f * L18;
+                const float L = Lp * (1.0f + skyglowRatioAt(bear, mu)) + twL0 * exp2f(kPsfK * darkSkyTwilightAniso * prox) + Lmoon + Lbeam;
                 gridLim[g][a] = ilimOf(L) / IlimPristine;
             }
         }
@@ -18182,7 +18212,8 @@ void SatelliteSim::updateStars()
             const float kIsotropicFrac = 0.4f; // S2c — same constant as sat_flare.comp / sat_sky.frag / cloud_march.comp
             const float domeVal = glm::clamp(domeAz * (kIsotropicFrac + (1.0f - kIsotropicFrac) * elevFalloff), 0.0f, 1.0f);
             const float beamDomeAz = beamGlowDomeAz[sec0w] + (beamGlowDomeAz[sec1w] - beamGlowDomeAz[sec0w]) * secFrac;
-            const float beamDomeVal = glm::clamp(beamDomeAz * elevFalloff, 0.0f, 1.0f);
+            const float beamDomeVal = glm::clamp(std::max(beamDomeAz * (0.40f + 0.60f * elevFalloff),
+                                                          beamDomeIsoMax * 0.65f * beamNearK), 0.0f, 1.0f);
             const float kStarBeamPollutionMaxDim = 0.99f;
 
             const float Iapp = rec.rawIntensity * T.x; // T.x = the extinction's transmission
@@ -18200,9 +18231,9 @@ void SatelliteSim::updateStars()
                 const float xp = IlimPristine / Iapp, x = rl * xp;
                 g = std::min(1.0f, (1.0f + xp * xp * xp) / (1.0f + x * x * x));
             }
-            // The city glow is in the naked-eye gate (g) when it is on: the old linear dome dim only without it.
+            // The city glow & beam skyglow are in the naked-eye gate (g) when it is on; linear dome dim only without it.
             float intensity = Iapp * nightFactorEff * g * (1.0f - (starSkyLimit ? 0.0f : domeVal) * kStarPollutionMaxDim) *
-                              (1.0f - beamDomeVal * kStarBeamPollutionMaxDim) * (1.0f - moonBrightStar * kStarMoonMaxDim) *
+                              (1.0f - (starSkyLimit ? 0.0f : beamDomeVal) * kStarBeamPollutionMaxDim) * (1.0f - moonBrightStar * kStarMoonMaxDim) *
                               (1.0f - std::min(snSkyBright, 1.0f) * kStarMoonMaxDim);
             if (darkAdd > 0.0f && intensity > 0.0f && intensity < 30.0f * Ithr)
             {
@@ -18312,7 +18343,12 @@ void SatelliteSim::updatePlanets()
         float domeVal = glm::clamp(domeAz * (kIsotropicFrac + (1.0f - kIsotropicFrac) * elevFalloff), 0.0f, 1.0f);
 
         float beamDomeAz = glm::mix(beamGlowDomeAz[sec0w], beamGlowDomeAz[sec1w], secFrac);
-        float beamDomeVal = glm::clamp(beamDomeAz * elevFalloff, 0.0f, 1.0f);
+        float beamRawMaxP = 0.0f;
+        for (int bi = 0; bi < kNumBeamGlowSectors; ++bi)
+            beamRawMaxP = std::max(beamRawMaxP, beamGlowDomeRaw[bi]);
+        float beamNearKP = (cv2BeamNearestDistM < 200000.0f) ? expf(-cv2BeamNearestDistM / 12000.0f) : 0.0f;
+        float beamDomeVal = glm::clamp(std::max(beamDomeAz * (0.40f + 0.60f * elevFalloff),
+                                                (beamRawMaxP / (beamRawMaxP + 1.0f)) * 0.65f * beamNearKP), 0.0f, 1.0f);
 
         // Line-of-sight extinction, as updateStars(), bounded by the planet's real distance (a
         // planet has one) so the column stops where the planet is.

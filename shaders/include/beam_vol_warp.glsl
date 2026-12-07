@@ -41,16 +41,20 @@ vec3 bvAirTint(float sinEl, float h, float rGain)
     vec3  t  = exp(-vec3(0.04637, 0.10792, 0.26460) * ex);
     return t / max(dot(t, vec3(0.2126, 0.7152, 0.0722)), 1e-4);
 }
-// Non-linear night-to-day beam brightness compression (2026-12-06 audit): lifts single-mirror spots (~6e-5 Suns,
-// ~32x full Moon) to read clearly above moonGain (0.013) while softly compressing 100-600+ converged mirrors below
-// noon daylight (1.0) instead of blowing out linearly. Scales smoothly with `gain` (cv2.beam.z, default 280).
+// Non-linear night-to-day beam brightness compression (2026-12-06 audit + Option A linear-shadow pass):
+// lifts a single 55 m mirror (~6e-5 Suns, ~30x full Moon) clearly above moonGain (0.013 -> ~0.037) while softly
+// compressing 100-500+ converged mirrors (~0.50-0.63 Suns) so night auto-exposure resolves cloud tops cleanly.
+// IMPORTANT: apply `bvSiteScale(E_site)` to the site's UNSHADOWED irradiance (`bvSites[s].az.w`), never to
+// post-shadow / post-disk cell irradiance, so cloud shadows `exp(-od)` and `bvDisk` edges stay strictly linear.
 float bvDisplayE(float E, float gain)
 {
-    return (gain * (1.0 / 280.0)) * (E + 0.90 * E / (E + 0.0012));
+    return (gain * (1.0 / 280.0)) * (E + 0.65 * E / (E + 0.0010));
 }
-// Ratio bvDisplayE(E, 280) / (E * 280) for scaling pre-weighted shaft/phase sums without dividing by E.
-float bvDisplayScale(float E)
+// Ratio bvDisplayE(E_site, 280) / (E_site * 280): multiplies physical irradiance (Suns) in the beam volume
+// and upper shafts so every consumer multiplies linearly by `cv2.beam.z`.
+float bvSiteScale(float Esite)
 {
-    return (1.0 + 0.90 / (E + 0.0012)) * (1.0 / 280.0);
+    return (1.0 + 0.65 / (max(Esite, 1e-7) + 0.0010)) * (1.0 / 280.0);
 }
+float bvDisplayScale(float E) { return bvSiteScale(E); }
 #endif

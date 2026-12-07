@@ -644,13 +644,24 @@ azimuth / elevation from the site and the Sun's elevation there).
   (`1 / fCone^2`), and tints shafts, clouds and ground with luminance-normalized Rayleigh reddening `bvAirTint(sinEl, h)`
   (warm amber at low elevation, neutral white at zenith). The radial profile `bvDisk`/`beamDisk` is an energy-conserving
   limb-darkened solar disk softened over 0.68..1.12 R (peak 1.40x, flat-topped core), and uncovered ground spots
-  (`sat_sky.frag`) project perpendicular to `toSat` for the real 1/sin(elev) ground ellipse. Display brightness passes
-  summed E through `bvDisplayE(E, gain)` (`beam_vol_warp.glsl`: `(gain/280) * (E + 0.90*E/(E + 0.0012))`), lifting a
-  single 55 m mirror (~6e-5 Suns, ~32x full Moon) clearly above `moonGain` (0.013) while softly compressing 100-600+
-  converged mirrors below noon daylight (1.0) across ground, sea, clouds, rain and shafts (`bvDisplayScale`). The
-  16-sector `beamGlowDome` accumulates per-beam raw skyglow via fixed-point `atomicAdd` (x4096) in `sat_orbit.comp`
-  (`kBeamDomeScale = 5e-5`, `kBeamDomeRangeM = 80 km`), Reinhard-compressed in readers so converged mirrors sum
-  physically. A site's rank for a light-volume box is sum(E) / (1 + (d / 150 km)^2); outside the 4 boxes `GroundBeamsBuf`
+  (`sat_sky.frag`) project perpendicular to `toSat` for the real 1/sin(elev) ground ellipse. Display brightness scales per
+  SITE using `bvSiteScale(E_site)` (`beam_vol_warp.glsl`: `(1 + 0.65/(E_site + 0.0010)) / 280`, matching `bvDisplayE(E, gain)
+  = (gain/280) * (E + 0.65*E/(E + 0.0010))`) inside `cloud_v2_beamvol.comp` `kMode 2` GATHER and `kMode 3` upper shafts
+  (`bvSites[s].az.w`), lifting a single 55 m mirror (~6e-5 Suns) to ~0.037 display Suns (~2.8x `moonGain`) while compressing
+  100-500+ converged mirrors (~0.50-0.63) without compressing post-shadow/post-disk irradiance: cloud shadows (`exp(-od)`)
+  and `bvDisk` edges stay strictly linear across clouds, terrain, sea, and shafts (including `15.5-60 km` upper-air columns).
+  Near-cloud handoff `kBvNearM` is `600 m` (~2 z-cells) paired with 3 jittered steps (`100/200/300 m`, `detailAmt` on step 0,
+  ice shadow `0.8`) and backed by `bvLightTex.y` (`Efull` -> `odVolNear`), eliminating bright/splotchy undersides on
+  `skipL`/`deepL` samples (`issue_20261206_150644`); `D` is weighted by shadowed irradiance, and `beamFinish` adds subtle
+  beam-lit blue Rayleigh air fill + ground bounce proportional to `Efull`. Bright beam-lit night scenes within 200-350 km
+  of an active box enable `readExposureMeter()` stop-down (`autoExposureEV <= 0`, `issue_20261206_205648`), keeping cloud
+  tops detailed in AgX and naturally dimming city lights/stars. The 16-sector `beamGlowDome` accumulates per-beam raw
+  skyglow via fixed-point `atomicAdd` (x4096) in `sat_orbit.comp` (`kBeamDomeScale = 5e-5`, `kBeamDomeRangeM = 80 km`),
+  feeding the Schaefer/Garstang NELM gate (`gridLim` in `updateStars()`, with near-site isotropic scatter `exp(-d / 12 km)`)
+  and Milky Way/planet attenuation so stars vanish naturally inside bright blue beam-lit corridors. Sites beyond the 60 km
+  shaft geometric horizon (+150 km margin) are culled from the 4 volume slots so `bvShT1` is not stretched to ~5,000 km;
+  ocean pixels under a box add a Beckmann beam glitter lobe, and uncovered `GroundBeamsBuf` spots shade terrain albedo and
+  slope normal. A site's rank for a light-volume box is sum(E) / (1 + (d / 150 km)^2); outside the 4 boxes `GroundBeamsBuf`
   (256 entries, with CPU `tAir * sinElev` and major-axis ellipse `cutoffSq`) carries it.
 - **Proposal, not built: sun spots of tumbling mirrors (2026-11-25).** A tumbling sail's Sun image (the same 0.53-deg
   cone, ~4.7 km across from 500 km, one mirror's E) sweeps the ground at 2 omega x slant: 10-800 km/s for its 40-600 s
