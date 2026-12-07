@@ -1,5 +1,82 @@
 # Changelog
 
+## v1.2.4 — 2026-12-06
+
+A patch focused on Reflect Orbital lighting accuracy (orbits, targeting, linear cloud/terrain/ocean shadows, smooth
+volumetric air columns, and skyglow attenuation), night & dark-adaptation auto-exposure with quick View popup controls,
+and fixes for sudden bright cloud flashes, hillside city-light streaks, adjacent reflector sites, and video freeze sync.
+
+### Added
+
+- **Auto-exposure controls in the bottom-right View popup.** Right below the Exposure slider, the View popup now
+  includes an **Auto exposure** toggle (showing the live metered EV in parentheses while active, and remembering your
+  last strength when toggled off and back on) and an **Auto target** slider (`0.20–0.60`, default `0.40`, with Reset)
+  when enabled.
+
+### Changed
+
+- **Reflect Orbital beams refined against published specs.** Reflect Orbital shells now fly at 600–625 km dawn–dusk
+  SSO (`±18°` RAAN spread covering ~2 h post-sunset / pre-sunrise) with 90% mirror reflectivity (yielding the published
+  ~5.6–5.9 km nadir beam spot). Beams pick up clear-air atmospheric extinction, warm Rayleigh reddening at lower
+  elevations, upper-air cone narrowing, a flatter limb-darkened solar disk profile (with true `1/sin(elevation)` ground
+  ellipses on uncovered sites too), non-linear night-to-day brightness compression (so single mirrors read clearly above
+  moonlight while 100+ mirrors stay below noon daylight), and summed skyglow suppression in `beamGlowDome`. Targeting
+  prioritizes overhead, dusk/dawn utility solar parks by capacity above 20° elevation (defaults updated: min elevation
+  10° → 20°, lock window 90 → 45 s, mirror max slew rate 0.001 → 0.75°/s, slider up to 3.0°/s), and idle mirrors park
+  edge-on to the Sun instead of pre-aiming at a night site.
+- **Linear Reflect cloud, terrain, ocean, and upper-air beam lighting (`issue_20261206_150644`, `issue_20261206_205648`,
+  `issue_20261206_214435`).** Beam display compression now scales once per reflector site against its unshadowed
+  irradiance instead of compressing shadowed samples, keeping cloud shadows and beam-spot edges strictly linear across
+  clouds, terrain, sea, and `15.5–60 km` upper-air shafts. Cloud beam lighting uses a finer `600 m` near-shadow handoff
+  backed by full-column optical depth (eliminating bright, splotchy cloud undersides), adds subtle beam-lit Rayleigh air
+  fill and ground bounce, upgrades the beam shaft volume to `320×180×64` with true 3D reprojection depth so distant
+  columns glide smoothly as you move, culls below-horizon sites from the active volume slots, adds Beckmann wave glitter
+  on ocean water under beams, and shades terrain albedo and slope normals on uncovered ground spots.
+- **Night beam stop-down and dark-adaptation auto-exposure (`issue_20261206_205648`, `issue_20261206_215137`).** Auto
+  exposure (renamed from "Auto exposure (day)" to "Auto exposure" in Settings → Photometry) now stops down at night near
+  active reflector sites so bright beam-lit cloud tops hold their detail under AgX instead of clipping to pure white,
+  and gently adapts upward (up to `+1.5 EV`) in very dark twilight and night skies (below `40–100 km`, when no bright
+  satellite or clipping is present), lifting twilight sky, airglow, skyglow, Milky Way, and stars cohesively through
+  global exposure.
+
+### Fixed
+
+- **Jumping vertical void cutting through constellations above reflector sites (`issue_20261206_221629`).** Moving
+  around a reflector site from high altitude (`43–59 km`) could carve a `22.5°`-wide empty vertical chasm through
+  overhead constellations such as Starmind. `beamGlowDome` now splits each beam's skyglow linearly across adjacent
+  azimuth sectors instead of jumping between discrete `22.5°` buckets, fades tropospheric beam scatter out over
+  `10–25 km` observer altitude with horizon-hugging elevation falloff, and no longer double-counts `skyGateGrid` on
+  satellites — keeping stratospheric/orbital constellations unbroken while still attenuating stars inside ground-level
+  blue beam corridors.
+- **Sudden bright white/golden cloud flashes across the sky (`issue_20261124_190819`, `issue_20261206_120756`,
+  `issue_20261206_151438`, `issue_20261206_160320`).** At night or twilight — whether stargazing still, scrubbing time,
+  or viewing Earth from orbit — clouds anywhere on the globe could flash pure white or golden-orange for a frame (or
+  freeze in place with dark `7×7` blocks while stationary). The beam light volume's `bvInBox()` bounds check did not
+  skip empty site slots (`o.w == 0`, zeroed axes), so whenever a lower Reflect Orbital slot vacated on an odd gather
+  frame while a higher slot stayed occupied, every cloud sample on Earth matched the vacated slot's stale center texel
+  and divided by a zero direction vector. Empty slots are now skipped in `bvInBox()`, slot handovers bake all z-blocks
+  of the gather volume in one frame, direction normalization is guarded against zero vectors, and `cloud_v2_resolve.comp`
+  sanitizes non-finite samples and releases single-frame spikes immediately.
+- **City light vertical streaks on hillsides and ridge-silhouette sprite strobing (`issue_20261203_193906`).** Looking
+  across mountain ridges at night (Changwon from 304 m, Medium/Low true-surface raster terrain), hillside city glitter
+  stretched into 14–16 px vertical "icicles" (from the coarse 2-texel DEM normal averaging opposite ridge slopes toward
+  flat plus unprojected cube-face anisotropy near cube corners) and city sprites behind ridges strobed every frame as
+  the TAA-jittered raster depth shifted half-res silhouettes. The ground footprint is now capped by the rendered
+  terrain's screen-space quad step and projected into cube-face coordinates, `scene_depth.comp` holds static terrain
+  depth while the camera is still in true-surface raster modes, and `sky_taa.comp` converges silhouette depth to the
+  sample closest to each pixel's centre. Severe flicker pixels over the reported Changwon crop: 1,092 -> 5 (218x drop);
+  vertical streaks eliminated without regressing Lille grazing-angle stability.
+- **No beam light on the ground at some reflector sites (`issue_20261203_192945`).** Where reflector sites sit close
+  together (the Mojave's solar parks, 10-200 km apart), the ground under one site's beams could stay dark while a
+  neighbour's was lit, depending on which site the app had picked up first. Each busy site's light covers 200 km
+  around it, and a spot inside two sites' areas read only the first site's light. It now adds up every site's light
+  there, on the ground, the sea and the clouds alike.
+- **A video recording that never finished after the app froze for a moment.** A freeze of over a second while
+  recording (taking an issue-report shot with many issues in the bin is one) cost the video that time but not the
+  sound, so the sound ran seconds ahead for the rest of the recording and the file took minutes to finish writing,
+  or never finished. The video now keeps the sound's clock through a freeze, and the file finishes in a fraction
+  of a second.
+
 ## v1.2.3 — 2026-12-03
 
 A patch with place look-up on the bottom bar, the lobe explorer, real-time part occlusion (on for Starmind by

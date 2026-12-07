@@ -374,6 +374,9 @@ layout(set = TD_CLIP_SET, binding = 3, r32f) uniform readonly image2D tdRasterT;
 bool bvGroundLight(vec3 rel, out float E, out vec3 L)
 {
     E = 0.0; L = vec3(0.0, 0.0, 1.0);
+    // Every box holding the point, summed: each holds only its own site's beams, and close sites' +-200 km boxes overlap
+    // (the first box alone lit a site's ground with a neighbour's light: issue_20261203_192945, the Mojave's sites).
+    vec3 dS = vec3(0.0);
     for (int s = 0; s < 4; ++s) {
         vec4 o = cv2BvHdr[s * 4];
         if (o.w < 0.5) continue;
@@ -388,12 +391,15 @@ bool bvGroundLight(vec3 rel, out float E, out vec3 L)
         float y00 = unpackHalf2x16(g00.y).x, y10 = unpackHalf2x16(g10.y).x, y01 = unpackHalf2x16(g01.y).x, y11 = unpackHalf2x16(g11.y).x;
         vec2  ex = mix(mix(a00, a10, w.x), mix(a01, a11, w.x), w.y);       // (E, oct x)
         float oy = mix(mix(y00, y10, w.x), mix(y01, y11, w.x), w.y);
-        E = ex.x * (1.0 / 1024.0);
+        float e  = ex.x * (1.0 / 1024.0);
+        if (e <= 0.0) continue;
         vec3 dB = normalize(vec3(ex.y, oy, max(1.0 - abs(ex.y) - abs(oy), 0.0) + 1e-4));
-        L = cv2BvHdr[s * 4 + 1].xyz * dB.x + cv2BvHdr[s * 4 + 2].xyz * dB.y + cv2BvHdr[s * 4 + 3].xyz * dB.z;
-        return E > 0.0;
+        dS += e * (cv2BvHdr[s * 4 + 1].xyz * dB.x + cv2BvHdr[s * 4 + 2].xyz * dB.y + cv2BvHdr[s * 4 + 3].xyz * dB.z);
+        E += e;
     }
-    return false;
+    if (E <= 0.0) return false;
+    L = normalize(dS);
+    return true;
 }
 bool bvAnySite() { return cv2BvHdr[0].w > 0.5 || cv2BvHdr[4].w > 0.5 || cv2BvHdr[8].w > 0.5 || cv2BvHdr[12].w > 0.5; }
 #include "sky_agx.glsl"   // skyAgX: the tonemap (AgX)
@@ -513,6 +519,9 @@ vec3 cv2SkyPsiAt(float mu, float h)
 bool bvGroundLightRefl(vec3 relMain, out float E, out vec3 L)
 {
     E = 0.0; L = vec3(0.0, 0.0, 1.0);
+    // Every box holding the point, summed: each holds only its own site's beams, and close sites' +-200 km boxes overlap
+    // (the first box alone lit a site's ground with a neighbour's light: issue_20261203_192945, the Mojave's sites).
+    vec3 dS = vec3(0.0);
     for (int s = 0; s < 4; ++s) {
         vec4 o = cv2BvHdr[s * 4];
         if (o.w < 0.5) continue;
@@ -527,12 +536,15 @@ bool bvGroundLightRefl(vec3 relMain, out float E, out vec3 L)
         float y00 = unpackHalf2x16(g00.y).x, y10 = unpackHalf2x16(g10.y).x, y01 = unpackHalf2x16(g01.y).x, y11 = unpackHalf2x16(g11.y).x;
         vec2  ex = mix(mix(a00, a10, w.x), mix(a01, a11, w.x), w.y);
         float oy = mix(mix(y00, y10, w.x), mix(y01, y11, w.x), w.y);
-        E = ex.x * (1.0 / 1024.0);
+        float e  = ex.x * (1.0 / 1024.0);
+        if (e <= 0.0) continue;
         vec3 dB = normalize(vec3(ex.y, oy, max(1.0 - abs(ex.y) - abs(oy), 0.0) + 1e-4));
-        L = cv2BvHdr[s * 4 + 1].xyz * dB.x + cv2BvHdr[s * 4 + 2].xyz * dB.y + cv2BvHdr[s * 4 + 3].xyz * dB.z;
-        return E > 0.0;
+        dS += e * (cv2BvHdr[s * 4 + 1].xyz * dB.x + cv2BvHdr[s * 4 + 2].xyz * dB.y + cv2BvHdr[s * 4 + 3].xyz * dB.z);
+        E += e;
     }
-    return false;
+    if (E <= 0.0) return false;
+    L = normalize(dS);
+    return true;
 }
 bool bvAnySiteRefl() { return cv2BvHdr[0].w > 0.5 || cv2BvHdr[4].w > 0.5 || cv2BvHdr[8].w > 0.5 || cv2BvHdr[12].w > 0.5; }
 #endif
@@ -1128,10 +1140,12 @@ vec3 cityGlitterLevel(vec2 p2, ivec2 dAnc, int f, int k, float foot, float footA
     vec2  v2  = vec2(gCityViewE[fax.x], gCityViewE[fax.y]);
     float lv2 = length(v2);
     vec2  vA  = lv2 > 1e-3 ? v2 / lv2 : vec2(1.0, 0.0);
-    // Along the view: the footprint ellipse's long axis (footA, 2026-12-02), so a point at a grazing view is about an
-    // input pixel tall on screen, not a tenth of one (it blinked with the jitter). The window below stretches with it
-    // (a = sgA / sgA0 along the view); at a = 1 all of this is the old round 0.55-cell window and nearest 2x2 cells.
-    float sgA  = sqrt(0.09 + 0.36 * footA * footA) / C;
+    // Along the view: the footprint ellipse's long axis (footA, 2026-12-02), projected into face
+    // coordinates (lv2: moving 1 m along the view in 3D moves lv2 m in p2, ~0.65 near cube corners),
+    // so a point at a grazing view is about an input pixel tall on screen, not stretched vertically
+    // near cube-face corners (issue_20261203_193906).
+    float fA2  = max(foot, footA * clamp(lv2, 0.5, 1.0));
+    float sgA  = sqrt(0.09 + 0.36 * fA2 * fA2) / C;
     float sgA0 = sqrt(0.09 + 0.36 * footL * footL) / C;
     float fX  = min(gCityFootX, foot);
     float sgX = sqrt(0.09 + 0.36 * fX * fX) / C;
@@ -6499,6 +6513,20 @@ void main() {
 #else
             bool cityRun = (cityLand || cityCoastK) && cloud.cityLightsStrength > 0.0 && cityLum > 1e-5;
 #endif
+#ifndef SKY_LITE
+            // Screen-space horizontal footprint of the actual rendered terrain surface (before cityRun branch so
+            // derivatives stay in uniform Earth-hit control flow). On steep bilinear DEM slopes and procedural hills
+            // where the 2-texel central-difference DEM normal averages opposite slopes toward flat (~0.01), cFootA
+            // from terrainNormDem can be 3-10x too wide and stretch glitter/roads into vertical streaks
+            // (issue_20261203_193906); min() with the measured quad step fixes those faces while staying immune to
+            // silhouette depth jumps (where dFdx/dFdy are huge) and keeping flat grazing plains (Lille) steady.
+            vec3 cQRaw  = tHit > 0.0 ? terrainQ : vec3(0.0, 0.0, obsEffH + 2.0) + max(tSeaLvl, 0.0) * dir;
+            vec3 cUpRaw = normalize(hitPt);
+            vec3 cDqX   = dFdx(cQRaw); cDqX -= cUpRaw * dot(cDqX, cUpRaw);
+            vec3 cDqY   = dFdy(cQRaw); cDqY -= cUpRaw * dot(cDqY, cUpRaw);
+            float cFootQuad = max(length(cDqX), length(cDqY))
+                            / max(1.0, cloud.skyLodScreenH / max(cloud.skyScreenH, 1.0));
+#endif
             if (cityRun) {
 #ifdef SKY_REFL
                 float cPixAng = starHdr1.x;
@@ -6524,6 +6552,7 @@ void main() {
 #ifndef SKY_LITE
                 float cCosD = (tHit > 0.0 && dot(terrainNormDem, terrainNormDem) > 0.5) ? abs(dot(dir, terrainNormDem)) : cCosS;
                 cFootA = cPixAng * cT / max(cCosD, 0.01);
+                if (tHit > 0.0) cFootA = min(cFootA, max(cFootQuad, cPixAng * cT));
 #endif
                 cityFar = cFoot >= cloud.cityLod.w;
                 if (cFoot < cloud.cityLod.w) {   // past it both patterns are uniform: orbit sees glitter (cityLightFar)
@@ -7094,14 +7123,17 @@ void main() {
         // to the colour (the spot loop below: the same on dark rock as on snow, no relief, no cloud shadow pattern).
         {
             float bvE; vec3 bvL;
-            if ((cloud.dbgDisableMask & 128u) == 0u && bvGroundLight(hitPt - obsPos, bvE, bvL))
-                surfColor += dayColor * vec3(1.0, 0.97, 0.92) * (bvE * cv2.beam.z * (1.0 - dayFrac))
+            if ((cloud.dbgDisableMask & 128u) == 0u && bvGroundLight(hitPt - obsPos, bvE, bvL)) {
+                vec3 bvTint = vec3(1.0, 0.97, 0.92) * bvAirTint(dot(bvL, hitUp), max(length(hitPt) - R_EARTH, 0.0), cloud.atmosRayleighGain);
+                // bvE already carries per-site compression (bvSiteScale in kMode 2): multiply linearly by cv2.beam.z.
+                surfColor += dayColor * bvTint * (bvE * cv2.beam.z * (1.0 - dayFrac))
                            * (max(dot(shadingN, bvL), 0.0) + 0.12 * skyView * terrainAO);
+            }
 #ifndef SKY_NO_DEBUG_VIEWS
-            // harness `debugview beamground` (51): the beams' irradiance on the ground with every beam's cloud shadow,
-            // linear, 1 = 3e-3 Suns (red past it)
+            // harness `debugview beamground` (51): the beams' display-scaled irradiance on the ground with every
+            // beam's cloud shadow, linear, white = 0.5 display Suns (red past it)
             if (int(cloud.terrainDebugView + 0.5) == 51) {
-                float q = ((cloud.dbgDisableMask & 128u) == 0u && bvGroundLight(hitPt - obsPos, bvE, bvL)) ? bvE / 3e-3 : 0.0;
+                float q = ((cloud.dbgDisableMask & 128u) == 0u && bvGroundLight(hitPt - obsPos, bvE, bvL)) ? (bvE * cv2.beam.z) / 0.5 : 0.0;
                 terrainDebugColor = vec3(min(q, 1.0) + max(q - 1.0, 0.0), min(q, 1.0), min(q, 1.0));
                 terrainDebugActive = true;
             }
@@ -7120,7 +7152,9 @@ void main() {
             if (bvGroundLightRefl(relMain, bvE, bvL)) {
                 vec3 nE = shadingN.x * enuX + shadingN.y * enuY + shadingN.z * enuZ;
                 vec3 nMain = vec3(dot(nE, mX), dot(nE, mY), dot(nE, mZ));
-                surfColor += dayColor * vec3(1.0, 0.97, 0.92) * (bvE * cv2Refl.beam.z * (1.0 - dayFrac))
+                vec3 upMain = normalize(relMain + vec3(0.0, 0.0, R_EARTH + cloud.mwStar2.z));
+                vec3 bvTint = vec3(1.0, 0.97, 0.92) * bvAirTint(dot(bvL, upMain), max(length(hitPt) - R_EARTH, 0.0), cloud.atmosRayleighGain);
+                surfColor += dayColor * bvTint * (bvE * cv2Refl.beam.z * (1.0 - dayFrac))
                            * (max(dot(nMain, bvL), 0.0) + 0.12 * skyView * terrainAO);
             }
         }
@@ -7794,13 +7828,20 @@ void main() {
             // + the beams' light into the water (2026-11-24, bvGroundLight: as the Sun's, at the clouds' scale).
             vec3 bvSea = vec3(0.0);
 #if !defined(SKY_ENV) && !defined(SKY_LITE)
+            float bvSeaE = 0.0;
+            vec3  bvSeaL = vec3(0.0, 0.0, 1.0);
+            vec3  bvSeaTint = vec3(1.0);
             {
                 float bvE; vec3 bvL;
-                if ((cloud.dbgDisableMask & 128u) == 0u && bvGroundLight(hitPt - obsPos, bvE, bvL))
-                    bvSea = vec3(1.0, 0.97, 0.92) * (bvE * cv2.beam.z * (1.0 - dayFrac)) * (max(dot(surfUp, bvL), 0.0) + 0.12);
+                if ((cloud.dbgDisableMask & 128u) == 0u && bvGroundLight(hitPt - obsPos, bvE, bvL)) {
+                    bvSeaTint = vec3(1.0, 0.97, 0.92) * bvAirTint(dot(bvL, surfUp), 0.0, cloud.atmosRayleighGain);
+                    bvSeaE = bvE * cv2.beam.z * (1.0 - dayFrac);
+                    bvSeaL = bvL;
+                    bvSea = bvSeaTint * bvSeaE * (max(dot(surfUp, bvL), 0.0) + 0.12);
+                }
 #ifndef SKY_NO_DEBUG_VIEWS
                 if (int(cloud.terrainDebugView + 0.5) == 51) {   // debugview beamground (the terrain's twin above)
-                    float q = ((cloud.dbgDisableMask & 128u) == 0u && bvGroundLight(hitPt - obsPos, bvE, bvL)) ? bvE / 3e-3 : 0.0;
+                    float q = ((cloud.dbgDisableMask & 128u) == 0u && bvGroundLight(hitPt - obsPos, bvE, bvL)) ? (bvE * cv2.beam.z) / 0.5 : 0.0;
                     terrainDebugColor = vec3(min(q, 1.0) + max(q - 1.0, 0.0), min(q, 1.0), min(q, 1.0));
                     terrainDebugActive = true;
                 }
@@ -7973,6 +8014,29 @@ void main() {
 #endif
             }
 #if !defined(SKY_LITE) && !defined(SKY_ENV)
+            // Reflect-Orbital beam glitter on the sea (2026-12-06): Beckmann microfacet lobe toward the converged
+            // mirror direction bvSeaL (+ 0.004 slope variance for the multi-mirror angular spread).
+            if (bvSeaE > 1e-4) {
+                float nlB  = dot(surfUp, bvSeaL);
+                if (nlB > 0.0) {
+                    vec3  hvB  = normalize(bvSeaL - dir);
+                    float nhB  = max(dot(waveN, hvB), 1e-3);
+                    float nvB  = max(dot(waveN, -dir), 1e-3);
+                    float nvMB = max(dot(surfUp, -dir), 1e-3);
+                    float wndB = 7.0 * clamp(seaState, 0.2, 2.5);
+                    float s2B  = 0.003 + 0.00512 * wndB + 0.06 * seaRoughFoot + 0.004;
+                    float c2B  = nhB * nhB;
+                    float DB   = exp(-(1.0 - c2B) / (c2B * s2B)) / (PI * s2B * c2B * c2B);
+                    float FB   = 0.02 + 0.98 * pow(1.0 - max(dot(hvB, -dir), 0.0), 5.0);
+                    float sqB  = sqrt(s2B);
+                    float aVB  = nvMB / (sqB * sqrt(max(1.0 - nvMB * nvMB, 1e-6)));
+                    float aLB  = max(nlB, 1e-3) / (sqB * sqrt(max(1.0 - nlB * nlB, 1e-6)));
+                    float gVB  = aVB < 1.6 ? (3.535 * aVB + 2.181 * aVB * aVB) / (1.0 + 2.276 * aVB + 2.577 * aVB * aVB) : 1.0;
+                    float gLB  = aLB < 1.6 ? (3.535 * aLB + 2.181 * aLB * aLB) / (1.0 + 2.276 * aLB + 2.577 * aLB * aLB) : 1.0;
+                    float glB  = PI * FB * DB * gVB * gLB / (4.0 * nvB);
+                    surfColor += bvSeaTint * bvSeaE * min(glB, 25.0);
+                }
+            }
             // The engine / floodlight / ship lights mirrored by the sea FROM WHERE THEY ARE (2026-10-20, issue
             // 20261020_181339 "Rocket Ocean Flare"): the Sun glint's Beckmann lobe, but with the light's direction taken
             // from this sea point (a light kilometres away is not at infinity) and its irradiance I / d^2 there (suns; I in
@@ -8204,22 +8268,28 @@ void main() {
                 float w = groundBeams[bi].weight;
                 if (w <= 0.0) continue;
 
-                // The spot is the Sun's limb-darkened DISK seen in the mirror (radius = the footprint,
-                // edge blurred over the mirror's width), with the same total energy as the Gaussian of
-                // sigma = footprint (plus a mirror-sized hotspot) it replaces (2026-09-28): that drew a
-                // glow ~4x the real spot, cut off hard at 4 sigma — the blobby, sharp-edged beams.
-                float rho2 = d2 * groundBeams[bi].invFootprintSq;
-                // Pass 13: the soft dome of cloud_v2_march.comp's beamDisk (same energy): the 2%-edged
-                // disk read as huge, hard-edged spotlights.
-                float disk = (1.0 - smoothstep(0.25, 1.15, sqrt(rho2))) * 1.885;
+                vec3  toSat  = solarOctDecode(groundBeams[bi].dirOct);
+                // Project horizontal displacement perpendicular to the slanted beam ray -> exact 1/sin(elev) ground ellipse.
+                float dProj  = dot(d, toSat.xy);
+                float dPerp2 = max(d2 - dProj * dProj, 0.0);
+                float u      = sqrt(dPerp2 * groundBeams[bi].invFootprintSq);
+                if (u > 1.15) continue;
+                // 2026-12-06 audit (== beam_vol.glsl bvDisk): limb-darkened solar disk softened over 0.68..1.12 R.
+                float disk   = (1.0 - 0.30 * min(u * u, 1.0)) * (1.0 - smoothstep(0.68, 1.12, u)) * 1.3996;
 
                 // The spot's light on the ground's own brightness (it was the same for every surface; a
                 // solar park's dark glass takes its share), plus the panels' glass mirroring the satellite:
                 // the beam's light comes from one point, so the glint is a sharp path across the rows.
-                float bE = kBeamGroundScale * w * 2.0 * disk * skyGlowNorm;
-                if (bi < nUncov) surfColor += vec3(bE * solarDiffK);
+                vec3  bTint  = vec3(1.0, 0.97, 0.92) * bvAirTint(toSat.z, max(length(hitPt) - R_EARTH, 0.0), cloud.atmosRayleighGain);
+                float bE     = kBeamGroundScale * w * 2.0 * disk * skyGlowNorm;
+                // Uncovered sites match bvGroundLight: shade terrain albedo & slope normal (w already includes sinElev).
+                if (bi < nUncov) {
+                    float uSkyV = 0.5 + 0.5 * dot(shadingN, normalize(hitPt));
+                    surfColor += dayColor * bTint * (bE * (1.0 - dayFrac) * solarDiffK)
+                               * (max(dot(shadingN, toSat), 0.0) / max(toSat.z, 0.15) + 0.12 * uSkyV);
+                }
                 if (solarCov > 0.0)
-                    surfColor += vec3(bE * solarCov * solarGlint(solarN, -dir, solarOctDecode(groundBeams[bi].dirOct), solarS2));
+                    surfColor += bTint * (bE * solarCov * solarGlint(solarN, -dir, toSat, solarS2));
             }
         }
 #elif defined(SKY_REFL)
@@ -8241,9 +8311,17 @@ void main() {
                     if (d2 > groundBeams[bi].cutoffSq) continue;
                     float w = groundBeams[bi].weight;
                     if (w <= 0.0) continue;
-                    float rho2 = d2 * groundBeams[bi].invFootprintSq;
-                    float disk = (1.0 - smoothstep(0.25, 1.15, sqrt(rho2))) * 1.885;
-                    surfColor += vec3(kBeamGroundScale * w * 2.0 * disk * skyGlowNorm);
+                    vec2  oe = unpackSnorm2x16(groundBeams[bi].dirOct);
+                    vec3  od = vec3(oe, 1.0 - abs(oe.x) - abs(oe.y));
+                    if (od.z < 0.0) od.xy = (1.0 - abs(od.yx)) * vec2(od.x >= 0.0 ? 1.0 : -1.0, od.y >= 0.0 ? 1.0 : -1.0);
+                    vec3  toSat  = normalize(od);
+                    float dProj  = dot(d, toSat.xy);
+                    float dPerp2 = max(d2 - dProj * dProj, 0.0);
+                    float u      = sqrt(dPerp2 * groundBeams[bi].invFootprintSq);
+                    if (u > 1.15) continue;
+                    float disk   = (1.0 - 0.30 * min(u * u, 1.0)) * (1.0 - smoothstep(0.68, 1.12, u)) * 1.3996;
+                    vec3  bTint  = vec3(1.0, 0.97, 0.92) * bvAirTint(toSat.z, max(length(hitPt) - R_EARTH, 0.0), cloud.atmosRayleighGain);
+                    surfColor += bTint * (kBeamGroundScale * w * 2.0 * disk * skyGlowNorm);
                 }
             }
         }
@@ -8542,15 +8620,22 @@ void main() {
             satAdaptK   = pow(10.0, -0.4 * cloud.mwStar2.y);
         }
 
-        // C12 follow-up #31: same suppression shape, second independent source — a nearby
-        // Reflect-Orbital beam should wash out the Milky Way the same way real light pollution
-        // does. beamGlowDome[] holds raw atomicMax'd uint bit-patterns (floatBitsToUint on the
-        // write side in sat_orbit.comp) — reinterpret via uintBitsToFloat, unlike lightDome[].
-        float beamDomeAz = mix(uintBitsToFloat(beamGlowDome[sec0w]), uintBitsToFloat(beamGlowDome[sec1w]), secFrac);
+        // C12 follow-up #31 + 2026-12-06 audit + issue_20261206_221629: beamGlowDome[] accumulates per-beam raw
+        // tropospheric skyglow via fixed-point atomicAdd (x4096) in sat_orbit.comp. Fade out above the troposphere
+        // (10..25 km), hug the low-elevation column (elevFalloffMW^2) away from the site, and add isotropic
+        // overhead skyglow only when standing near/inside an active beam corridor (`cloud.beamProximityGlow`).
+        float beamAtmFrac = 1.0 - smoothstep(10000.0, 25000.0, obsEffH);
+        float beamRawAz   = mix(float(beamGlowDome[sec0w]), float(beamGlowDome[sec1w]), secFrac) * (1.0 / 4096.0);
+        float beamRawMax  = 0.0;
+        for (int bgi = 0; bgi < 16; ++bgi) beamRawMax = max(beamRawMax, float(beamGlowDome[bgi]));
+        beamRawMax *= (1.0 / 4096.0);
+        float beamDomeAz  = beamRawAz / (beamRawAz + 1.0);
+        float beamDomeIso = beamRawMax / (beamRawMax + 1.0);
 #ifdef SKY_ENV
         float beamDomeVal = 0.0 * beamDomeAz * elevFalloffMW;
 #else
-        float beamDomeVal = clamp(beamDomeAz * elevFalloffMW, 0.0, 1.0);
+        float beamDomeVal = clamp(max(beamDomeAz * elevFalloffMW * elevFalloffMW,
+                                      beamDomeIso * 0.85 * cloud.beamProximityGlow) * beamAtmFrac, 0.0, 1.0);
 #endif
         const float kMWBeamPollutionMaxDim = 0.99;
 

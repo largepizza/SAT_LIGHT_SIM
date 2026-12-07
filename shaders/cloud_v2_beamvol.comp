@@ -121,13 +121,15 @@ uint bvCullBlock(uint s, vec3 Lb, float rb)
 
 // The beams' air along a stretch [t0, t1] of a view ray in closed form (per unit irradiance): Rayleigh + aerosol, each
 // integrated over the height along the stretch (exact for a height linear in t), at the beam's angle to the view
-// (cosine b), x the night share and the air's extinction to the stretch's middle (tq, returned).
-vec3 bvColumnLight(vec3 eye, vec3 dir, float t0, float t1, float b, vec3 BETA_R, float BETA_M, out float tq)
+// (cosine b), x incoming clear-air transmittance/reddening, the night share and the air's extinction to the stretch's
+// middle (tq, returned).
+vec3 bvColumnLight(vec3 eye, vec3 dir, float t0, float t1, float b, float sinEl, vec3 BETA_R, float BETA_M, out float tq)
 {
     float h0 = length(eye + dir * t0) - R_EARTH, h1 = length(eye + dir * t1) - R_EARTH;
     float len = t1 - t0;
     tq = 0.5 * (t0 + t1);
     vec3  X  = eye + dir * tq;
+    float hM = max(0.5 * (h0 + h1), 0.0);
     float dayP = clamp((dot(normalize(X), pc.sunDirENU.xyz) + 0.2) / 0.5, 0.0, 1.0);
     float ca = exp(-max(h0, 0.0) / H_R), cb = exp(-max(h1, 0.0) / H_R), dh = (h1 - h0) / H_R;
     float colR = abs(dh) < 1e-3 ? len * 0.5 * (ca + cb) : len * (ca - cb) / dh;
@@ -135,7 +137,11 @@ vec3 bvColumnLight(vec3 eye, vec3 dir, float t0, float t1, float b, vec3 BETA_R,
     float colM = abs(dh) < 1e-3 ? len * 0.5 * (ca + cb) : len * (ca - cb) / dh;
     vec3  sc = BETA_R * colR * phaseR(b) + vec3(BETA_M * cv2.beam.y * colM * phaseM(b));
     vec3  tau = BETA_R * (H_R * atmColumn(eye, dir, tq, H_R)) + vec3(BETA_M * 1.1 * H_M * atmColumn(eye, dir, tq, H_M));
-    return sc * (1.0 - dayP) * exp(-tau);
+    vec3  inAir = bvAirTransmit(sinEl, hM, cloud.atmosRayleighGain, cloud.atmosMieGain)
+                * bvAirTint(sinEl, hM, cloud.atmosRayleighGain);
+    // Upper-air cone narrowing toward ~612 km orbit: radius scales by (1 - h / H_sat), irradiance by 1 / fCone^2.
+    float fCone = clamp(1.0 - hM * (1.0 / 612000.0), 0.7, 1.0);
+    return sc * inAir * (1.0 / (fCone * fCone)) * (1.0 - dayP) * exp(-tau);
 }
 
 // The clouds' reference phase for plane 1's y (the march's two HG lobes, cv2.phase; beamFinish scales its own phase at
@@ -207,7 +213,7 @@ void main()
         // from the box's TOP: a low beam's air between a wall and the top was nobody's, and the clusters' sum was not the
         // volume's: the box's outline in the sky, issue_20261124_085028.)
         vec3  U = vec3(0.0);
-        float tU = 0.0, wU = 0.0;
+        float tU = 0.0, wU = 0.0, tU0 = 1e30, tU1 = 0.0;
         for (uint q = 0u; q < kBvSites; ++q) {
             if (q >= bvSiteCount || bvSites[q].o.w < 0.5) continue;
             uint b0 = uint(bvSites[q].ax.w), nb = uint(bvSites[q].ay.w);
@@ -242,8 +248,13 @@ void main()
                     sgT.y = min(sgT.y, sgT.x + 80000.0);
                     if (sgT.y <= sgT.x) continue;
                     float tqS;
-                    vec3  aS = bvColumnLight(eye, dir, sgT.x, sgT.y, b, BETA_R, BETA_M, tqS) * (bg.w * (R * R) / (Ro * Ro) * kBvScale);
+                    // Scale by the SITE's unshadowed total irradiance (bvSites[q].az.w), matching kMode 2 GATHER:
+                    // scaling per individual beam (`bg.w`) applied the ~600x single-mirror boost to each of 100+
+                    // beams and summed them (~12x brighter than inside the box, turning the night sky noon-blue).
+                    vec3  aS = bvColumnLight(eye, dir, sgT.x, sgT.y, b, bd.z, BETA_R, BETA_M, tqS)
+                             * (bg.w * bvSiteScale(bvSites[q].az.w) * (R * R) / (Ro * Ro) * kBvScale);
                     float wS = dot(aS, vec3(0.33));
+                    if (wS > 0.0) { tU0 = min(tU0, sgT.x); tU1 = max(tU1, sgT.y); }
                     tU += wS * tqS; wU += wS;
                     add += aS;
                 }
@@ -283,12 +294,19 @@ void main()
             float colM = abs(dh) < 1e-3 ? len * 0.5 * (ca + cb) : len * (ca - cb) / dh;
             vec3  sc = BETA_R * colR * phaseR(b) + vec3(BETA_M * cv2.beam.y * colM * phaseM(b));
             vec3  tau = BETA_R * (H_R * atmColumn(eye, dir, tq, H_R)) + vec3(BETA_M * 1.1 * H_M * atmColumn(eye, dir, tq, H_M));
-            vec3  add = (beamLights[li].intensity * cv2.beam.w / (PI * R * R)) * (R * R) / (Ro * Ro) * sc * (1.0 - dayP) * exp(-tau) * kBvScale;
+            float hM  = max(0.5 * (h0 + h1), 0.0);
+            float fCone = clamp(1.0 - hM * (1.0 / 612000.0), 0.7, 1.0);
+            vec3  inAir = bvAirTransmit(sinE, hM, cloud.atmosRayleighGain, cloud.atmosMieGain)
+                        * bvAirTint(sinE, hM, cloud.atmosRayleighGain) * (1.0 / (fCone * fCone));
+            float eCol  = beamLights[li].intensity * cv2.beam.w / (PI * R * R);
+            vec3  add = (eCol * bvDisplayScale(eCol)) * (R * R) / (Ro * Ro) * sc * inAir * (1.0 - dayP) * exp(-tau) * kBvScale;
             U += add;
             float wl = dot(add, vec3(0.33));
+            if (wl > 0.0) { tU0 = min(tU0, t0); tU1 = max(tU1, t1); }
             tU += wl * tq; wU += wl;
         }
         tU = (wU > 0.0) ? min(tU / wU, 0.999 * bvShT1()) : -1.0;
+        if (wU > 0.0) { tU0 = min(tU0, tU); tU1 = max(tU1, tU + 1.0); }
 
         // Each texel: rgb the integral to its slice's FAR end; a the centroid of the slice's own light, as a fraction of the
         // slice's length (0.5 = spread evenly), from which beamShafts rebuilds the integral inside the slice. (Until
@@ -301,11 +319,20 @@ void main()
         for (int k = 0; k < kBvShZ; ++k) {
             float t1 = shT0 * exp(float(k + 1) * shC), iLen = 1.0 / max(t1 - tP, 1e-3);
             float wS = 0.0, wX = 0.0;   // the slice's light (luminance) and its first moment in the slice's fraction
-            if (tU >= tP && tU < t1) { acc += U; float l = dot(U, vec3(0.333)); wS += l; wX += l * (tU - tP) * iLen; }
+            // Distribute upper-air column U smoothly over its actual depth span [tU0, tU1] rather than dumping
+            // 100% into a single discrete depth slice (avoids jumps as camera motion shifts slice boundaries).
+            if (wU > 0.0 && tU1 > tP && tU0 < t1) {
+                float u0 = max(tP, tU0), u1 = min(t1, tU1);
+                float frac = (u1 - u0) / max(tU1 - tU0, 1.0);
+                vec3  uAdd = U * frac;
+                acc += uAdd;
+                float l = dot(uAdd, vec3(0.333));
+                wS += l; wX += l * (0.5 * (u0 + u1) - tP) * iLen;
+            }
             for (uint q = 0u; q < kBvSites; ++q) {
                 float a0 = max(tP, iv[q].x), a1 = min(t1, iv[q].y);
                 if (a1 <= a0) continue;
-                int   n = clamp(int(ceil((a1 - a0) / 750.0)), 1, 8);
+                int   n = clamp(int(ceil((a1 - a0) / 500.0)), 1, 16);
                 float len = (a1 - a0) / float(n);
                 for (int j = 0; j < n; ++j) {
                     float ta = a0 + (float(j) + 0.5) * len;
@@ -322,7 +349,10 @@ void main()
                     vec3  dS = bvSites[q].ax.xyz * dB.x + bvSites[q].ay.xyz * dB.y + bvSites[q].az.xyz * dB.z;
                     float c  = dot(dir, dS);
                     float dayP = clamp((dot(normalize(X), pc.sunDirENU.xyz) + 0.2) / 0.5, 0.0, 1.0);
-                    vec3  sc = (BETA_R * (rR * phaseR(c) * w.y) + vec3(BETA_M * cv2.beam.y * rM * pM)) * len;
+                    // w.y and pM already carry bvSiteScale(bvSites[q].az.w) * kBvScale from kMode 2 GATHER (shadows stay linear).
+                    vec3  sc = (BETA_R * (rR * phaseR(c) * w.y) + vec3(BETA_M * cv2.beam.y * rM * pM))
+                             * len
+                             * bvAirTint(dot(dS, normalize(X)), h, cloud.atmosRayleighGain);
                     // The air between the eye and the sample (straight, as the march's estimate: atmColumn's curved column
                     // matters only past the limb, where these boxes are not).
                     vec3  tau = BETA_R * (H_R * atmColumn(eye, dir, ta, H_R)) + vec3(BETA_M * 1.1 * H_M * atmColumn(eye, dir, ta, H_M));
@@ -432,10 +462,13 @@ void main()
     }
 
     // ── GATHER ── (a 4 x 4 x 4 block per workgroup: its beams culled into shared memory; half the blocks a frame,
-    // alternate z blocks: each cell's light is at most a frame old, ~0.25 ms saved)
-    uint  s = gl_WorkGroupID.z / uint(kBvNZ / 8);
+    // alternate z blocks: each cell's light is at most a frame old, ~0.25 ms saved; all blocks when bvPad0 != 0 so a
+    // slot that just changed hands never carries half a box of the previous site's irradiance for a frame)
+    uint  zGroups = (bvPad0 != 0u) ? uint(kBvNZ / 4) : uint(kBvNZ / 8);
+    uint  s = gl_WorkGroupID.z / zGroups;
     if (s >= min(bvSiteCount, kBvSites)) return;
-    uint  bz = (gl_WorkGroupID.z - s * uint(kBvNZ / 8)) * 2u + (bvFrame & 1u);   // the block's z index in the site
+    uint  zb = gl_WorkGroupID.z - s * zGroups;
+    uint  bz = (bvPad0 != 0u) ? zb : (zb * 2u + (bvFrame & 1u));   // the block's z index in the site
     ivec3 c = ivec3(gl_GlobalInvocationID.xy, int(bz * 4u + gl_LocalInvocationID.z));
     vec3  L = vec3(bvColCentre(vec2(c.xy)), kBvZ0 + (float(c.z) + 0.5) * kBvCellZ);
     vec2  bc; float br;
@@ -445,8 +478,15 @@ void main()
     // The eye's line to the cell (box frame): each beam's phase toward the eye at its own angle (plane 1).
     vec3  vO = -bvSites[s].o.xyz;
     vec3  V  = normalize(L - vec3(dot(vO, bvSites[s].ax.xyz), dot(vO, bvSites[s].ay.xyz), dot(vO, bvSites[s].az.xyz)));
+    // Precompute vertical clear-air optical depths above this cell once; each beam multiplies by its own airmass.
+    float siteH0 = length(bvSites[s].o.xyz + vec3(0.0, 0.0, R_EARTH + eyeH)) - R_EARTH;
+    float hCell  = max(siteH0 + L.z - dot(L.xy, L.xy) * (0.5 / R_EARTH), 0.0);
+    float tauAirV = 0.10615 * cloud.atmosRayleighGain * exp(-hCell * (1.0 / H_R))
+                  + 0.02772 * cloud.atmosMieGain * exp(-hCell * (1.0 / H_M));
     float E = 0.0, Ef = 0.0, PM = 0.0, PC = 0.0;
     vec3  D = vec3(0.0);
+    // Compress once per SITE against its unshadowed total irradiance so cloud shadows and disk falloff stay linear.
+    float siteK = bvSiteScale(bvSites[s].az.w);
     uint  kw = uint(c.z) >> 1;
     bool  hi = (c.z & 1) == 1;
     for (uint i = 0u; i < n; ++i) {
@@ -480,14 +520,15 @@ void main()
             odF = hf ? mix(mix(fa.y, fb.y, w.x), mix(fc.y, fd.y, w.x), w.y)
                      : mix(mix(fa.x, fb.x, w.x), mix(fc.x, fd.x, w.x), w.y);
         }
-        float e0 = sBg[i].w * bvDisk(d2, R);
+        float e0 = sBg[i].w * siteK * bvDisk(d2, R) * exp(-tauAirV * bvAirmass(d.z));
         float e = e0 * exp(-od), eF = e0 * exp(-odF);
         float cV = dot(V, d);
         E  += e;
         Ef += eF;
         PM += e * phaseM(cV);
         PC += eF * bvCloudPhase(cV);
-        D  += e0 * d;
+        // Weight direction by shadowed irradiance (tiny floor keeps D valid when deeply shadowed).
+        D  += max(eF, e0 * 1e-4) * d;
     }
     imageStore(bvLightImg, ivec3(c.xy, c.z + int(s) * kBvNZ), vec4(Ef * kBvScale, E * kBvScale, bvOctEnc(D)));
     ivec3 t1 = ivec3(c.x + kBvNX, c.y, c.z + int(s) * kBvNZ);

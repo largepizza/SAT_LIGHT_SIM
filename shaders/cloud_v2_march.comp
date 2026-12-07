@@ -234,7 +234,7 @@ void lightAmbOD(vec3 rel, vec3 ldir, vec3 up, float eyeH, mat3 enuToEcef, int nL
 #ifdef CV2_REG_GUARD
     if (cv2.misc.x < -1.0) atomicAdd(cv2EvalCount[7], 1u);   // never runs: the register guard (top of file)
 #endif
-    float s = 0.0, lSeg = lSeg0, sb = 0.0, sg = 150.0;
+    float s = 0.0, lSeg = lSeg0, sb = 0.0, sg = 100.0;
     // The light samples read the field at a footprint of samp.w x the march's length ("Light march footprint",
     // 0.04 = 320 m of an 8-km march): a POINT sample standing for kilometres of path is in a cloud or in a gap, so
     // each view sample came back sunlit or black by chance, the grain on every lit / shadowed boundary (raw
@@ -271,7 +271,7 @@ void lightAmbOD(vec3 rel, vec3 ldir, vec3 up, float eyeH, mat3 enuToEcef, int nL
         vec3  off = (k < nL) ? ldir * (s + ((lodN && k + 1 < nL) ? lSeg * (1.0 + kLightRatio) : lSeg) * fract(jitter + 0.6180340 * float(k)))
                   : (k == nL) ? ldir * (cv2.light.x * (1.2 + 0.8 * fract(jitter + 0.4142136)))
                   : (k == nL + 1) ? up * 250.0
-                  : (k <= nL + 4) ? bdir * (sb + sg * 0.5)
+                  : (k <= nL + 4) ? bdir * (sb + sg * fract(jitter + 0.6180340 * float(k)))
                   : ldir * (-cv2.ms.w * ((k == nL + 5) ? 0.25 * fract(jitter + 0.3819660) : 0.25 + 0.75 * fract(jitter + 0.7639320)))
                     + up * (kCv2BackJitZ * (fract(jitter + 0.2112) - 0.5) * ((k == nL + 5) ? 1.0 : -1.0))
                     + normalize(cross(ldir, up) + vec3(1e-4, 0.0, 0.0)) * (kCv2BackJitH * (fract(jitter + 0.5698) - 0.5) * ((k == nL + 5) ? 1.0 : -1.0));
@@ -304,7 +304,7 @@ void lightAmbOD(vec3 rel, vec3 ldir, vec3 up, float eyeH, mat3 enuToEcef, int nL
             gCv2LayMask = (cv2.cdcA.w > 0.5 && dot(rel + off, rel + off) > cv2.cdcC.z * cv2.cdcC.z)
                         ? cv2CdcMask(rel + off, R_EARTH + eyeH) : 0xFFFFu;
 #endif
-            lf = cv2Field(cv2Pos(rel + off, eyeH, enuToEcef), k < 2 ? detailAmt : 0.0, fpFar);
+            lf = cv2Field(cv2Pos(rel + off, eyeH, enuToEcef), (k < 2 || k == nL + 2) ? detailAmt : 0.0, fpFar);
         }
         CV2_CNT(k < nL ? 3 : k == nL ? 4 : k == nL + 1 ? 5 : 6);
         if (k < nL) {
@@ -321,8 +321,9 @@ void lightAmbOD(vec3 rel, vec3 ldir, vec3 up, float eyeH, mat3 enuToEcef, int nL
         } else if (k == nL + 1) {
             sigUp = lf.sigma;
         } else if (k <= nL + 4) {
-            odBeam += lf.sigma * (1.0 - 0.45 * lf.thin) * sg;
-            sb += sg; sg *= 3.0;
+            // 3 jittered steps (100, 200, 300 m = 600 m == kBvNearM), with detail on the first step and ice shadow 0.8.
+            odBeam += lf.sigma * (1.0 - 0.8 * lf.thin) * sg;
+            sb += sg; sg += 100.0;
         } else {
             // The far side's two reads as a sample of the neighbourhood behind the sample: their mean and variance through
             // the gamma model over cv2.ms.w (the first read is held in sb: the beams, which used it, ran before k = nL + 5).
@@ -447,13 +448,12 @@ float msOctaves(float od)
 // MEAN of 1 over the disk (peak 1.25). Until 2026-09-28 a Gaussian of sigma = the footprint, cut at
 // 4 sigma: a glow ~4x too wide around a very bright core, ending in a hard circle ("blobby beams with
 // sharp blob edges"), and every beam reached ~16x the area it lights (the cost).
-// Pass 13: a soft dome, not the physical flat disk: 1 - smoothstep(0.25 R, 1.15 R), mean 1 over the
-// unit disk's area (x 1.885, the same energy). The 2%-edged disk read as huge, hard-edged spotlights
-// (user snap, 24 km up); the Sun's disk in a real mirror is blurred by the mirror's figure and the air.
-// sat_sky.frag's ground spot uses the same profile.
+// 2026-12-06 audit (== beam_vol.glsl bvDisk): limb-darkened solar disk softened over 0.68..1.12 R for
+// residual mirror slope error & forward scatter, unit-mean over the disk of radius R (peak ~1.40x).
 float beamDisk(float d2, float R)
 {
-    return (1.0 - smoothstep(0.25 * R, 1.15 * R, sqrt(d2))) * 1.885;
+    float u = sqrt(d2) / R;
+    return (1.0 - 0.30 * min(u * u, 1.0)) * (1.0 - smoothstep(0.68, 1.12, u)) * 1.3996;
 }
 
 // A beam's MEAN irradiance over its disk, in Suns: its reflecting area (intensity x beam.w) spread over
@@ -475,34 +475,51 @@ float beamIrradiance(uint bli, float R)
 // volume's, as the Sun's light march and its volume split the path. With the near cloud in the volume and one 150-m read,
 // its 625-m cells smeared each lobe's shadow over its neighbours: a flat, over-bright deck (issue_20261124_000411 shot 2:
 // deck mean 188 -> 225 levels). Read 2 km up-beam instead, a sample beside a slanted beam took that beam's light.
-bool beamGather(vec3 pW, float h, vec3 dir, vec3 eye, out float Esum, out vec3 dirSOut, out float phSum)
+bool beamGather(vec3 pW, float h, vec3 dir, vec3 eye, out float Esum, out float Efull, out vec3 dirSOut, out float phSum)
 {
-    Esum = 0.0; phSum = 0.0; dirSOut = vec3(0.0, 0.0, 1.0);
+    Esum = 0.0; Efull = 0.0; phSum = 0.0; dirSOut = vec3(0.0, 0.0, 1.0);
     if ((cloud.dbgDisableMask & 128u) != 0u || cv2.beam.z <= 0.0 || bvSiteCount == 0u)
         return false;
-    vec3 L;
-    int  s = bvSiteAt(pW - eye, L);
-    if (s < 0) return false;
-    vec4 t = textureLod(bvLightTex, bvUVWp(uint(s), L, 0), 0.0);
-    if (t.x <= 1e-6 * kBvScale) return false;
-    Esum = t.x * (1.0 / kBvScale);
-    vec3 dB = bvOctDec(t.zw);
-    dirSOut = bvSites[s].ax.xyz * dB.x + bvSites[s].ay.xyz * dB.y + bvSites[s].az.xyz * dB.z;
-    // Round 2: the two HG lobes summed over the beams, each at its own angle to the eye's line (plane 1's y): the beams
-    // come from all over the sky (half a site's light > 20-35 deg from their mean), and the lobes at the mean direction
-    // spread a satellite's silver lining over the whole deck.
-    phSum = textureLod(bvLightTex, bvUVWp(uint(s), L, 1), 0.0).y * (1.0 / kBvScale);
+    // Every box holding the sample, summed: each box holds only its own site's beams, and close sites' +-200 km boxes
+    // overlap (the first box alone left a site's own cloud lit by a neighbour's few beams: issue_20261203_192945).
+    vec3 dS = vec3(0.0);
+    for (uint s = 0u; s < min(bvSiteCount, kBvSites); ++s) {
+        vec3 L;
+        if (!bvInBox(s, pW - eye, L)) continue;
+        vec4 t = textureLod(bvLightTex, bvUVWp(s, L, 0), 0.0);
+        if (t.x <= 1e-6 * kBvScale) continue;
+        vec3 dB = bvOctDec(t.zw);
+        dS += t.x * (bvSites[s].ax.xyz * dB.x + bvSites[s].ay.xyz * dB.y + bvSites[s].az.xyz * dB.z);
+        Esum  += t.x;
+        Efull += t.y;
+        // Round 2: the two HG lobes summed over the beams, each at its own angle to the eye's line (plane 1's y): the
+        // beams come from all over the sky (half a site's light > 20-35 deg from their mean), and the lobes at the mean
+        // direction spread a satellite's silver lining over the whole deck.
+        phSum += textureLod(bvLightTex, bvUVWp(s, L, 1), 0.0).y;
+    }
+    if (Esum <= 0.0 || dot(dS, dS) <= 1e-20) return false;
+    Esum  *= 1.0 / kBvScale;
+    Efull *= 1.0 / kBvScale;
+    phSum *= 1.0 / kBvScale;
+    dirSOut = normalize(dS);
     return true;
 }
 
-// odMarch: the cloud between this sample and the satellites, three coarse steps up the beam (150, 450, 1350 m,
-// lightAmbOD), with the depth to the column's top as a floor (a deck lit from above); beyond, the volume's (beamGather).
+// odMarch: the cloud between this sample and the satellites, three jittered steps up the beam (100, 200, 300 m =
+// kBvNearM, lightAmbOD), backed by the beam volume's own multi-beam near optical depth (odVolNear from Efull / Esum)
+// so wispy/deep samples (noNearMarch) or single-direction misses never light cloud undersides brightly.
 vec3 beamFinish(vec3 pW, float h, vec3 dir, CV2Field f, float dayness, float og, vec4 hab,
-                float Esum, vec3 dirS, float phSum, float odMarch, float hV)
+                float Esum, float Efull, vec3 dirS, float phSum, float odMarch, float hV, bool noNearMarch)
 {
+    vec3  upB = normalize(pW);
+    float muB = max(dot(upB, dirS), 0.15);
+    float fullRatio = clamp(Efull / max(Esum, 1e-12), 1e-5, 1.0);
+    float odVolNear = -log(fullRatio);
+    float odColFloor = 0.5 * f.sigma * max(f.topH - h, 0.0) / muB;
     float od;
-    if (f.thin > 0.5) od = f.sigma * (1.0 - 0.45 * f.thin) * 400.0;
-    else od = max(odMarch, 0.5 * f.sigma * max(f.topH - h, 0.0) / max(dot(normalize(pW), dirS), 0.15));
+    if (f.thin > 0.5) od = f.sigma * 400.0;   // f.sigma already delta-scaled (FINDINGS.md #3)
+    else if (noNearMarch) od = max(odVolNear, odColFloor);
+    else od = max(odMarch, max(0.7 * odVolNear, odColFloor));
     float cosB = dot(dir, dirS);
     vec3  ph   = vec3(phSum / Esum);
     // The beams' spread: the per-beam lobes (phSum) over the lobes at the mean direction scale the droplet phase below.
@@ -537,21 +554,24 @@ vec3 beamFinish(vec3 pW, float h, vec3 dir, CV2Field f, float dayness, float og,
         if (liq < 1.0) phR += og * (1.0 - liq) * (0.25 * opS + vec3(0.15 * cv2PillarOptics(dir, dirS)));
         ph = mix(ph, phR, f.rain);
     }
-    // Multiple scattering: the Moon's model, the slab's diffuse field (cv2DiffuseField, cv2.ms.x 1), its far side the path to
-    // the column's base along the beam (the Moon's odBkA: no field reads). Until 2026-11-13 the beams kept the octaves after
-    // the Sun and Moon left them (issue_20261113_183043 "Reflect cloud lighting"): a deck under a beam, seen from above, was
-    // a flat blue wash (no light built up inside it to come back out of its top), brightest looking toward the satellites.
-    // Shot 1's lit tiles +4-6 levels, register count 128 unchanged, cloud march within the A-vs-A spread.
+    // Multiple scattering: the Moon's / Sun's slab diffuse field (cv2DiffuseField, cv2.ms.x 1), its far side the path to
+    // the column's base along the beam (odBkB).
     float pMS = 0.85 * cv2HG(cosB, 0.2) + 0.15 * cv2HG(cosB, -0.4);
     float msB = pMS * msOctaves(od);
     if (cv2.ms.x > 0.5 && f.thin < 0.5) {
-        float odBkB = f.sigma * min(f.hf * max(f.topH - h, 0.0) / max(1.0 - f.hf, 0.05) / max(dot(normalize(pW), dirS), 0.1), cv2.ms.w);
+        float odBkB = f.sigma * min(f.hf * max(f.topH - h, 0.0) / max(1.0 - f.hf, 0.05) / max(dot(upB, dirS), 0.1), cv2.ms.w);
         float tChB = od + odBkB;
         msB = drop ? cv2.micro.w * tChB / (tChB + 2.0) * cv2DiffuseField(od, odBkB, hV, cosB, shB.z, 0.0) + min(cv2MicroOrders(od, cosB, shB), kCv2MoonMieCap)
                    : cv2.ms.z * cv2DiffuseField(od, odBkB, hV, cosB, cv2.ms.y, 1.0);
     }
-    return Esum * (ph * exp(-od) + msB * f.msBright)
-         * SUN_INTENSITY * cv2.beam.z * vec3(1.0, 0.97, 0.92) * (1.0 - dayness);
+    vec3 tint = vec3(1.0, 0.97, 0.92) * bvAirTint(dot(dirS, upB), h, cloud.atmosRayleighGain);
+    // Subtle beam-lit Rayleigh sky fill (cool blue from the lit air above, diffusely transmitted through the cloud)
+    // plus beam-lit ground bounce proportional to Efull (stays dark under opaque overcast, gently lifts broken bases).
+    vec3 beamAmb = vec3(0.35, 0.55, 1.0) * (0.045 / (1.0 + 0.11 * od) * f.ambient);
+    vec3 beamBnc = tint * (0.10 * fullRatio * max(dot(upB, dirS), 0.0) * (1.0 - f.hf) * (1.0 - f.hf) * cv2.look2.x);
+    // Esum already carries per-site compression (bvSiteScale in kMode 2): multiply linearly by cv2.beam.z so shadows stay true.
+    return (Esum * cv2.beam.z) * ((ph * exp(-od) + msB * f.msBright) * tint + beamAmb + beamBnc)
+         * SUN_INTENSITY * (1.0 - dayness);
 }
 
 // The cloud transmittance along this ray at distance t, from the march's checkpoints (where T fell
@@ -622,7 +642,7 @@ vec3 bvShaftAt(vec2 uv, float t)
     return mix(lo, hi.rgb, F);
 }
 
-vec3 beamShafts(vec2 uv, float tMax, vec4 tq, out float tShaft)
+vec3 beamShafts(vec2 uv, vec3 dir, float tMax, vec4 tq, out float tShaft)
 {
     tShaft = 0.0;
     float tE = min(tMax, bvShT1());
@@ -635,7 +655,22 @@ vec3 beamShafts(vec2 uv, float tMax, vec4 tq, out float tShaft)
         vec3 s4 = bvShaftAt(uv, tE);
         acc += (s1 - s0) * 0.65 + (s2 - s1) * 0.35 + (s3 - s2) * 0.125 + (s4 - s3) * 0.05;
     }
-    if (dot(acc, vec3(1.0)) > 0.0) tShaft = min(tq.x, tE) * 0.5;
+    if (dot(acc, vec3(1.0)) > 0.0) {
+        // True 3D distance along `dir` to the nearest illuminated site (issue_20261206_214435):
+        // min(tq.x, tE) * 0.5 was 2x too close over terrain and 3x too far above the horizon, causing
+        // cloud_v2_resolve.comp to reproject beam columns with wrong parallax and step/jump while moving.
+        float bestT = min(tq.x, tE) * 0.5;
+        float bestD2 = 1e30;
+        for (uint s = 0u; s < min(bvSiteCount, kBvSites); ++s) {
+            if (bvSites[s].o.w < 0.5) continue;
+            vec3  o  = bvSites[s].o.xyz + bvSites[s].az.xyz * 4000.0;
+            float ts = max(dot(dir, o), 0.0);
+            vec3  dp = o - dir * ts;
+            float d2 = dot(dp, dp);
+            if (d2 < bestD2) { bestD2 = d2; bestT = ts; }
+        }
+        tShaft = clamp(bestT, bvShT0(), min(tq.x, tE));
+    }
     return acc * (1.0 / kBvScale) * vec3(1.0, 0.97, 0.92) * SUN_INTENSITY * cv2.beam.x * cv2.beam.z;
 }
 
@@ -1428,9 +1463,9 @@ void main()
             vec3 keyS = vec3(0.0);
             bool  wantL = dot(keyCol, keyCol) > 0.0;
             float odL = 0.0, sigUp = 0.0, odB = 0.0;
-            float bE = 0.0, bPh = 0.0;
+            float bE = 0.0, bEf = 0.0, bPh = 0.0;
             vec3  bDir = vec3(0.0, 0.0, 1.0);
-            bool  wantB = dayness < 0.9 && beamGather(pW, p.h, dir, eye, bE, bDir, bPh);
+            bool  wantB = dayness < 0.9 && beamGather(pW, p.h, dir, eye, bE, bEf, bDir, bPh);
             // The optical depth away from the light (the slab's far side): marched (lightAmbOD) near; past a 150-m pixel (from
             // ~80 km up) the path to the column's base along the light (no field reads: the march cost 1.4 ms of an orbit view,
             // where no wisp is resolved). Nor for a sample the eye sees through less than a tenth of the cloud it is in (2026-11-06:
@@ -1751,7 +1786,7 @@ void main()
                                 * (1.0 - dayness) * kCityUpwellStrength * cloud.ambientGain;
                     }
                 }
-                if (wantB) nightS += beamFinish(pW, p.h, dir, f, dayness, og, habRay, bE, bDir, bPh, odB, bH[bj]);
+                if (wantB) nightS += beamFinish(pW, p.h, dir, f, dayness, og, habRay, bE, bEf, bDir, bPh, odB, bH[bj], skipL || deepL);
             }
 
             vec3  S     = keyS + ambS + bounceS + nightS;
@@ -2041,7 +2076,7 @@ void main()
     float tShaft = 0.0;
     if (cv2.beam.x > 0.0 && cloud.showBeamDebugRays != 0u && (cloud.dbgDisableMask & 128u) == 0u
         && cv2.beam.z > 0.0 && bvSiteCount > 0u)
-        shaftRgb = beamShafts((vec2(pix) + subPx) / vec2(halfSize), tScene, tq, tShaft);
+        shaftRgb = beamShafts((vec2(pix) + subPx) / vec2(halfSize), dir, tScene, tq, tShaft);
     outRgb += shaftRgb;
     // A shaft in clear sky reprojects at ITS distance, not at infinity: the resolve's parallax at the
     // pixel's depth is what keeps a moving camera's history on the shaft (it smeared while walking).

@@ -69,6 +69,9 @@ clamped on screen each frame. Persisted: `hud.movement_panel` / `hud.view_panel`
   pan-drift on without Alt / RMB (the coasting look has no drag since 2026-10-29; the mouse steers only while the look button is held) plus momentum WASD / Q/E (`cineMomentum`: input accelerates to full speed in ~0.9 s, releasing does not slow it, the opposite key brakes; 2026-10-30) and eased zoom (`cineEase`, `cineSm*`) in the movement block of recordCompute; Altitude gauge MSL / AGL (`altModeSeaLevel`, also Settings >
   Display).
 - **View**: Exposure slider (-3..+3 EV, detent at 0, Reset) = `cv2ExposureEV`, the Photometry slider ("clouds_v2.exposure_ev");
+  Auto exposure toggle (`HudAutoExposure`, `cv2AutoExposure > 0`, showing live metered `autoExposureEV` in parentheses when
+  active and remembering the last non-zero strength in `hudAutoExpSaved_`) plus Auto target slider (`HudAutoTargetTrack` /
+  `HudAutoTargetReset`, 0.20..0.60, default 0.40, = `cv2AutoExpTarget`, visible while Auto exposure is on);
   Coronagraph = `inertialOcculter`, no longer gated on the inertial lock (every `inertialActive && inertialOcculter` test
   is `inertialOcculter`; `hud.right_panel.coronagraph`, Settings > Photometry > EXPOSURE; the Sky events window's "Occult the
   Sun" is the same switch); Precipitation = `precipParticles` (`clouds_v2.precipitation`, Settings > Weather): only the

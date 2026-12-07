@@ -1286,7 +1286,7 @@ static_assert(sizeof(GpuBeamCloudLight) == 48, "GpuBeamCloudLight layout mismatc
 // BeamVolBeam in beam_cloud_lights.glsl.
 static constexpr int kBvSites = 4, kBvMaxBeams = 512;
 static constexpr int kBvNX = 128, kBvNY = 128, kBvNZ = 64, kBvRays = 20;   // == beam_vol.glsl
-static constexpr int kBvShX = 160, kBvShY = 90, kBvShZ = 64;               // the shafts' volume (== beam_vol.glsl)
+static constexpr int kBvShX = 320, kBvShY = 180, kBvShZ = 64;              // the shafts' volume (== beam_vol.glsl)
 struct GpuBeamVolSite
 {
     glm::vec4 o;    // xyz: box origin (the site's ground point), observer-relative ENU; w: 1 = valid
@@ -5210,7 +5210,8 @@ private:
     VkBuffer beamGlowDomeBuf = VK_NULL_HANDLE;
     VmaAllocation beamGlowDomeMem = VK_NULL_HANDLE;
     void *beamGlowDomeMapped = nullptr;
-    float beamGlowDomeAz[kNumBeamGlowSectors]{}; // CPU-side copy of the previous frame's contents
+    float beamGlowDomeAz[kNumBeamGlowSectors]{};  // CPU-side Reinhard-compressed copy of previous frame
+    float beamGlowDomeRaw[kNumBeamGlowSectors]{}; // CPU-side raw skyglow copy (linear, for NELM sky gate)
 
     // ── sat_flare.comp descriptors / pipeline ─────────────────────────────────
     VkDescriptorSetLayout descLayout = VK_NULL_HANDLE;
@@ -5527,6 +5528,8 @@ private:
     uint32_t satOrbitCacheFrames = 0;
     bool satOrbitSkippedLast = false;
     bool sceneDepthHoldsNoSurface = true;             // sceneDepthImg/QImg hold kNoSurfaceT (created so; knockout 1024)
+    uint64_t sceneDepthHoldHash = 0;                  // still-camera hash for true-surface raster depth hold
+    bool sceneDepthHoldValid = false;
     float obsTerrainH = 0.0f;                         // terrain elevation at observer lat/lon (m)
     float obsHeightOffset = 0.0f;                     // user-controlled height above terrain (m, Q/E/Z)
     // The eye's distance from the Earth's centre, as the shaders place it: max(ground, height offset)
@@ -7498,6 +7501,8 @@ private:
     VkImageView cv2BvShaftView = VK_NULL_HANDLE;
     VmaAllocation cv2BvMapMem = VK_NULL_HANDLE;
     uint32_t cv2BvSites = 0, cv2BvBeams = 0, cv2BvFrame = 0;   // this frame's fill (the dispatches' sizes)
+    float cv2BeamNearWeight = 0.0f;                            // [0,1] active beam site near observer (night auto-exposure)
+    float cv2BeamNearestDistM = 1e9f;                          // distance (m) to nearest active beam volume site
     int bvSlotTarget[kBvSites] = {-1, -1, -1, -1};             // the reflector target each box slot holds (-1 = none)
     float cv2BeamVolOn = 1.0f;                                 // settings: clouds_v2.beam_volume
     bool cv2BvHdrLive = false;
@@ -8432,14 +8437,14 @@ private:
     // reversible) with a fixed-width sim-time window a satellite commits to one target for. See
     // sat_orbit.comp's TargetedReflector block and CLAUDE.md for the full design. Same settings
     // slider slot (Settings → Beams), retitled "Target lock window (s)".
-    float reflectorLockWindowS = 90.0f;
+    float reflectorLockWindowS = 45.0f; // (2026-12-06 audit: tighter acquisition/release at 0.75 deg/s; was 90.0)
     // 2026-08-06 same-day follow-up: real angular-rate cap for the rate-limited ease that smooths
     // a TargetedReflector mirror's orientation across a target change — see sat_orbit.comp's
     // TargetedReflector block (nearFallbackIdeal/startAim/destAtStart) for how the ease duration
     // is derived from this and the actual angle to cover. The window-crossfade-only version
     // shipped earlier the same day only covered one of several transition cases and wasn't tied to
     // real angular distance, which read as satellites snapping to target.
-    float mirrorMaxRateDegPerSec = 0.001f;
+    float mirrorMaxRateDegPerSec = 0.75f; // (2026-12-06 audit: physical reaction-wheel rate; was 0.001)
     // S1 follow-up (RELEASE_v1_1_PLAN.md): minimum acceptable local elevation angle of the
     // satellite as seen FROM a candidate ground target, in degrees. Below this, a target is
     // rejected outright by sat_orbit.comp's TargetedReflector selection (grazing beams suffer
@@ -8450,7 +8455,7 @@ private:
     // per-candidate in the shader). This is now the ONLY floor — the 2026-08-06 reversibility
     // rework removed the separate release floor/hysteresis margin along with the persisted lock it
     // existed to protect (temporal stability now comes from reflectorLockWindowS instead).
-    float reflectorMinElevDeg = 10.0f;
+    float reflectorMinElevDeg = 20.0f; // (2026-12-06 audit: ~5-6 min passes at 600-625 km; was 10.0)
     // (beamExtinctionMult lived here — user-tunable extra extinction for the deleted analytic
     // beam sky tube. Removed in C12 follow-up #44 along with the tube itself: the replacement
     // per-sample beam-cloud term is a real volumetric contribution composited through the cloud
@@ -9767,6 +9772,7 @@ private:
     // whatever reason. Consumed by updatePositions() in place of the bare kEarthRadius constant
     // when converting reflectorTargetsECEF to a real ECI position.
     float reflectorTargetsRadiusM[kNumReflectorTargets]{};
+    float reflectorTargetWeight[kNumReflectorTargets]{}; // demand weight for findWinner (solar capacity > daylight > pin)
     int beamSiteConverged[kNumReflectorTargets]{}; // converged beams per site, last beam readback (harness `beams`)
     glm::dvec3 beamSiteDirEcef[kNumReflectorTargets]{}; // their summed ground->satellite directions (ECEF)
     // Per-site local ENU frame (2026-08-12), computed once alongside the radius above and never
@@ -10407,6 +10413,8 @@ private:
     HudPopup hudMove, hudView;
     bool hovHudMoveBtn = false, hovHudViewBtn = false, hovHudPin[2] = {false, false};
     bool hudSliderDrag_ = false;
+    bool hudTargetDrag_ = false;
+    float hudAutoExpSaved_ = 1.0f;
     void buildHudPopup(const UIInput &inp, UIRenderer &ui, int which); // 0 Movement, 1 View
     void hudPopupsTick(const UIInput &inp, UIRenderer &ui);            // buildUI: unpinned ones close on a click in the sim
     bool precipParticles = true;       // clouds_v2.precipitation: draw the rain / snow particles round the eye

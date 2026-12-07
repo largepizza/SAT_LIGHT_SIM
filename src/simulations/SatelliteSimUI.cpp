@@ -8025,7 +8025,7 @@ void SatelliteSim::buildSettingsBeamsTab(const UIInput &inp, UIRenderer &ui)
         // "Beam footprint (m)" slider (see [[feedback_cloud_slider_arrays]] — no array resize
         // needed, this is filling an already-accounted-for index). Real angular-rate cap for the
         // TargetedReflector orientation ease — see sat_orbit.comp's TargetedReflector block.
-        {tx(Txt::SldMirrorMaxSlewRateDegS), &mirrorMaxRateDegPerSec, 0.001f, 1.0f, 0.001f, "%.3f", 40},
+        {tx(Txt::SldMirrorMaxSlewRateDegS), &mirrorMaxRateDegPerSec, 0.001f, 3.0f, 0.01f, "%.2f", 40},
         {tx(Txt::SldBeamMaxRangeM), &beamMaxRangeM, 50000.0f, 2000000.0f, 50000.0f, "%.0f", 41},
         {tx(Txt::SldBeamSkyGlowGain), &beamSkyGlowGain, 0.0f, 0.05f, 0.001f, "%.3f", 42},
         // 2026-08-06 reversibility rework: replaces the old rate-limited "Mirror slew rate

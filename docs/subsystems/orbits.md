@@ -632,19 +632,49 @@ azimuth / elevation from the site and the Sun's elevation there).
   ground spot, no cloud light, no shaft and no light-volume beam, and the census skips it: every site's beam count falls
   to ~1/20 (Nuuk at the report's instant 17 vs 356 with the scenario off) and the sky keeps the lost mirrors only as
   tumbling glints (the flare photometry of their tumbling attitude).
-- **How a site's light scales with its mirrors.** One beam's ground irradiance, in Suns, is E = A F cos(i) lit /
-  (pi R^2), R = sqrt(A / pi) + slant x tan(0.2665 deg) (sat_orbit.comp `intensity` = 1361 A F cos(i) beamGain lit; every
-  consumer divides by 1361 beamGain, `cv2.beam.w`). The model mirror: A = 256.4 m^2 (the coplanar film lobe,
-  `crossSectionM2`), F ~0.92-0.95 (the `mirror` preset), so at 500 km slant and normal incidence R = 2.33 km and E =
-  1.4e-5 Suns (~19 mW/m^2, ~1.8 lx, ~8x a full Moon); at 1000 km slant R doubles and E quarters. Everything downstream
-  is LINEAR in the sum of the converged beams' E (each with its own cloud transmittance): the ground under the light
-  volume adds albedo x sum(E) x `cv2.beam.z` ("Beam light on cloud", 29) x (cos + 0.12) in day-colour units
-  (sat_sky.frag `bvGroundLight`), cloud light is the same sum x 29 x the droplet / HG phase at each beam's own angle,
-  and the shafts integrate the air's sum(E) x (Rayleigh + 1.6 x Mie) along the view (`cv2.beam.x`, `cv2.beam.y`). So a
-  site of N similar mirrors is N x one mirror's look: 356 converged at Nuuk ~5e-3 Suns (x29 on display: ~0.15 of the
-  daylight level), 17 ~2.4e-4. A site's rank for a light-volume box is sum(E) / (1 + (d / 150 km)^2); the sky-glow dome
-  takes the max of each beam's compressed term per sector, not the sum. Outside the 4 boxes the old ground spot (the
-  CPU-culled GroundBeamsBuf, 256 entries, `kBeamGroundScale` x weight x the disk) carries it, also linear.
+- **How a site's light scales with its mirrors (updated 2026-12-06 Reflect Orbital audit).** One beam's TOA irradiance,
+  in Suns, is E = A F cos(i) lit / (pi R^2), R = sqrt(A / pi) + slant x tan(0.2665 deg) (sat_orbit.comp `intensity` =
+  1361 A F cos(i) beamGain lit; every consumer divides by 1361 beamGain, `cv2.beam.w`). The 55 m quad-sail model has
+  A = 2819.3 m^2 (`crossSectionM2`) and F = 0.90 (`mirror` preset, matching Reflect Orbital's measured ~90% vapor-deposited
+  Al film) in 600-625 km dawn-dusk SSO (`constellations.json`, `raan_spread_deg` 18 deg covering ~2 h post-sunset /
+  pre-sunrise while staying inside the ~24 deg sunlit terminator limit; ~5.6-5.9 km nadir spots, matching FCC
+  SAT-LOA-20250701-00129 / Everyday Astronaut / Kocifaj et al. 2026 `arXiv:2608.06433`). `cloud_v2_beamvol.comp` multiplies
+  each beam's irradiance by clear-air incoming transmittance `bvAirTransmit(sinEl, h)` (Rozenberg airmass, matching
+  `common.glsl`'s Rayleigh + aerosol optical depths), narrows upper-air shafts above 15.5 km along the ~612 km cone
+  (`1 / fCone^2`), and tints shafts, clouds and ground with luminance-normalized Rayleigh reddening `bvAirTint(sinEl, h)`
+  (warm amber at low elevation, neutral white at zenith). The radial profile `bvDisk`/`beamDisk` is an energy-conserving
+  limb-darkened solar disk softened over 0.68..1.12 R (peak 1.40x, flat-topped core), and uncovered ground spots
+  (`sat_sky.frag`) project perpendicular to `toSat` for the real 1/sin(elev) ground ellipse. Display brightness scales per
+  SITE using `bvSiteScale(E_site)` (`beam_vol_warp.glsl`: `(1 + 0.65/(E_site + 0.0010)) / 280`, matching `bvDisplayE(E, gain)
+  = (gain/280) * (E + 0.65*E/(E + 0.0010))`) inside `cloud_v2_beamvol.comp` `kMode 2` GATHER and `kMode 3` upper shafts
+  (`bvSites[s].az.w`), lifting a single 55 m mirror (~6e-5 Suns) to ~0.037 display Suns (~2.8x `moonGain`) while compressing
+  100-500+ converged mirrors (~0.50-0.63) without compressing post-shadow/post-disk irradiance: cloud shadows (`exp(-od)`)
+  and `bvDisk` edges stay strictly linear across clouds, terrain, sea, and shafts (including `15.5-60 km` upper-air columns).
+  Near-cloud handoff `kBvNearM` is `600 m` (~2 z-cells) paired with 3 jittered steps (`100/200/300 m`, `detailAmt` on step 0,
+  ice shadow `0.8`) and backed by `bvLightTex.y` (`Efull` -> `odVolNear`), eliminating bright/splotchy undersides on
+  `skipL`/`deepL` samples (`issue_20261206_150644`); `D` is weighted by shadowed irradiance, and `beamFinish` adds subtle
+  beam-lit blue Rayleigh air fill + ground bounce proportional to `Efull`. Bright beam-lit night scenes within 200-350 km
+  of an active box enable `readExposureMeter()` stop-down (`autoExposureEV <= 0`, `issue_20261206_205648`), keeping cloud
+  tops detailed in AgX and naturally dimming city lights/stars; very dark atmospheric scenes (`meterMeanLum < 0.012` linear,
+  below `40-100 km`, no bright satellite or clipping) allow gentle upward dark-adaptation (`autoExposureEV` up to
+  `+1.5 EV * cv2AutoExposure`, `issue_20261206_215137`), lifting twilight sky, airglow, skyglow, Milky Way, and stars
+  cohesively through `globalExposureEV()`. The shaft volume (`kBvShX x kBvShY x kBvShZ = 320 x 180 x 64`) distributes
+  upper-air columns `U` across their actual depth span `[tU0, tU1]`, steps up to `16` times/slice (`<= 500 m`) inside
+  boxes, and `beamShafts` writes the true 3D distance to the nearest illuminated site into `tShaft` so
+  `cloud_v2_resolve.comp` reprojects distant beam columns without parallax stepping (`issue_20261206_214435`). The 16-sector
+  `beamGlowDome` accumulates per-beam raw skyglow via fixed-point `atomicAdd` (x4096) in `sat_orbit.comp`
+  (`kBeamDomeScale = 5e-5`, `kBeamDomeRangeM = 80 km`), splitting linearly across adjacent sector centers
+  (`secF = az * (16 / TWO_PI) - 0.5`) so moving around a site never jumps across 22.5-deg boundaries
+  (`issue_20261206_221629`). Its skyglow gates the Schaefer/Garstang NELM map (`gridLim` in `updateStars()`, with near-site
+  isotropic scatter `exp(-d / 12 km)`), Milky Way (`sat_sky.frag`), planets (`updatePlanets()`), and satellites
+  (`sat_flare.comp`, weighted by `1 - gateW` so `skyGateGrid` is never double-counted); all consumers fade tropospheric beam
+  scatter out over `10-25 km` observer altitude (`beamAtmFrac`) and hug low elevation (`elevFalloff^2`), preventing
+  high-altitude views from carving an empty vertical chasm through constellations while keeping ground-level blue beam
+  corridors star-free. Sites beyond the 60 km
+  shaft geometric horizon (+150 km margin) are culled from the 4 volume slots so `bvShT1` is not stretched to ~5,000 km;
+  ocean pixels under a box add a Beckmann beam glitter lobe, and uncovered `GroundBeamsBuf` spots shade terrain albedo and
+  slope normal. A site's rank for a light-volume box is sum(E) / (1 + (d / 150 km)^2); outside the 4 boxes `GroundBeamsBuf`
+  (256 entries, with CPU `tAir * sinElev` and major-axis ellipse `cutoffSq`) carries it.
 - **Proposal, not built: sun spots of tumbling mirrors (2026-11-25).** A tumbling sail's Sun image (the same 0.53-deg
   cone, ~4.7 km across from 500 km, one mirror's E) sweeps the ground at 2 omega x slant: 10-800 km/s for its 40-600 s
   tumble at 500-2500 km. About 30% of sunlit tumbling mirrors aim at the Earth at any instant. Within ~25 km of the eye
@@ -690,20 +720,24 @@ within the sun's ~1°/day drift against a ~90s window).
 At each eval instant, `findWinner()` re-derives the satellite's own ECI position (`satEciAt`, same
 closed-form math as the real position, evaluated at `evalDeltaT`) and scans **every** loaded target
 (`pc.targetCount`, not a pre-filtered subset — the old per-frame CPU night-side compaction is gone),
-rotating each target's static ECEF entry by `gmstEval`, rejecting day-side-at-that-instant and
-anything below `pc.minBeamElevSin` (local elevation of the satellite *as seen from the target*), and
-taking the `pairScore(satIdx, ORIGINAL target index)` argmax among survivors. Called once for the
-CURRENT window's start (`bestIdx`) and once for the PREVIOUS window's (`bestIdxPrev`) — both
-constant across their own whole window, since they only depend on that window's own start instant,
-not on which frame within it asks. `pairScore` doesn't depend on the eval instant at all, only on
-which targets are eligible — so a satellite's top-scoring target keeps winning unprompted across
-consecutive windows as long as it stays eligible; a window boundary only actually changes the
-winner when the incumbent drops out (day-side, or below `minBeamElevSin`).
+rotating each target's static ECEF entry by `gmstEval`, rejecting sites where the Sun is above `-1 deg`
+(`dot(tDir, sunDirECI) >= -0.01745`) and anything below `pc.minBeamElevSin` (default `reflectorMinElevDeg` =
+`20 deg`, giving ~5-6 min passes at 600-625 km; `reflectorLockWindowS` default tightened `90 -> 45 s` for crisper
+acquisition/release). **2026-12-06 physics- & demand-weighted scoring:** each eligible candidate scores by
+`yield * duskW * demandW * mix(0.55, 1.0, pairScore(satIdx, k))`, where `yield = cosInc * sinElev * exp(-0.134 * am) /
+slantMm^2` concentrates mirrors onto overhead, high-yield sites instead of grazing horizons, `duskW` favors the ~2 h
+post-sunset/pre-sunrise demand band (`1.0` in 1-33 deg solar depression, tapering to `0.35` in deep midnight), `demandW`
+(packed in the second half of `reflectorTargetsECEFBuf`, offset 201) weights utility solar parks by capacity/area
+(`1 + 0.55 log2(1 + effMW/500)`, bunching mirrors toward the ~50 W/m^2 inverter floor) above agriculture (`0.90`),
+polar daylight towns (`0.75`) and the spawn pin (`0.50`), and the `0.55..1.0` integer hash spreads satellites smoothly
+across co-overhead parks. Called once for the CURRENT window's start (`bestIdx`) and once for the PREVIOUS window's
+(`bestIdxPrev`) — still a pure function of sim time and mirrored verbatim in `SatPhotometry.cpp`.
 
-`pairScore` is a pure function of the `(satellite, target)` pair (all-integer hash, see the block
-comment above `hashU`/`pairScore` in `sat_orbit.comp`), independent of scan order and of how many
-other candidates exist — the same load-spreading property the old `hash11`-based score was designed
-to have, minus the magnitude-collapse bug.
+**Idle edge-on stow (2026-12-06):** when a satellite has no eligible target (`bestIdx < 0`), `idleStowIdeal()` parks the
+mirror edge-on to the Sun (`mirrorN perp sunDirECI`) instead of pre-aiming at the nearest night-side site — matching
+Reflect Orbital's published nominal "off" mode, suppressing unintended off-target flares, and eliminating two 68-target
+fallback scans per idle satellite. `mirrorMaxRateDegPerSec` default raised from `0.001` to `0.75 deg/s` (slider ceiling
+`3.0 deg/s`) to match physical reaction-wheel tracking/slewing (~0.35 deg/s peak zenith tracking at 625 km).
 
 **Beams need sunlight (2026-10-04):** a beam's intensity is x the satellite's Earth-shadow `litFactor` (the
 soft umbra/penumbra, now computed before the ground-site block): until then a mirror in the Earth's shadow beamed

@@ -468,8 +468,8 @@ const std::vector<SatMaterial> &satMaterialPresetsBase()
         {"antenna_panel", 0.05f, 0.04f, 0.10f, {0.25f, 0.25f, 0.28f}},
         // Optical solar reflector: silvered quartz tiles — nearly a mirror.
         {"osr_radiator", 0.05f, 0.90f, 0.01f, {0.85f, 0.88f, 0.92f}},
-        // Large flat mirror (Reflect Orbital-class): near-perfect specular.
-        {"mirror", 0.00f, 0.95f, 0.0005f, {0.90f, 0.92f, 0.95f}},
+        // Large flat mirror (Reflect Orbital-class): near-perfect specular (~90% flight vapor-deposited Al).
+        {"mirror", 0.00f, 0.90f, 0.0005f, {0.90f, 0.92f, 0.95f}},
         // Bare 304L stainless (Starship-class tanks): a metal - the specular is steel-tinted, F0 ~0.55
         // across V - with a broad lobe from the ring welds and the wavy, dented tank walls, and a little
         // diffuse from the brushed/oxidised finish. INITIAL ESTIMATE.

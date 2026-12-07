@@ -359,6 +359,14 @@ see the last bullets), `recordPrePass` → `recordSkyTaa`:
   0-19 per frame; the TAA off 0. GPU +0.08 ms at Chamonix (noise; 168 registers either way, +768 B binary), tstab
   at the c26 ridge walk 1.21 -> 1.07, pitch 1.34 -> 1.05, c26's three edge views at the A-vs-A floor. A few 1x2
   specks remain per frame (a sky-depth texel itself opaque at a near distance): not chased.
+- **Still-view closest-sample depth convergence (2026-12-06, `issue_20261203_193906`, `sky_taa.comp`,
+  `skyTaaHistDepthImg[2]` `VK_FORMAT_R32G32_SFLOAT`).** Under temporal upscaling (`render_scale < 1.0`), writing the
+  current jittered input texel's depth directly to `outDepth` flipped silhouette pixels between foreground ridge and
+  background valley every frame, strobing hardware-depth-tested points restored by `taa_depth_restore.frag`. The depth
+  history now stores `(depth, d2Best)` in `rg32f` (squared distance in output px² from pixel centre to the chosen input
+  sample). While still (`eyeDelta.w > 1.5`) and not on dynamic meshes (`dynNb`/`dynC`), moving clouds (`cloudNb`) or
+  running sea, `sky_taa.comp` keeps the depth of the sample that landed closest to the output pixel's centre so every
+  silhouette converges within one Halton cycle; motion resets `.g` to `1e9` for zero depth lag.
 - Run with `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation` after touching any of this; the harness run's
   `app_stdout.txt` holds the messages. `scripts/sky_taa.satcmd` (set `display.sky_taa` with `true`/`false`).
 

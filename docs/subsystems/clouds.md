@@ -511,6 +511,14 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
   `beamShafts` reads the shaft volume at the ray's transmittance checkpoints; sat_sky.frag's `bvGroundLight` lights the
   terrain (albedo x E x cos + 0.12 of it from the lit air) and the sea (`seaE`, + a faint blue reflection) at the clouds'
   scale (`cv2.beam.z`). The 256-beam ground-spot loop now runs only for solar parks' glints (or with the volume off).
+  **Overlapping boxes are summed** (issue_20261203_192945, 2026-12-03): each box holds only its own site's beams, and
+  close sites' +-200 km boxes overlap (the Mojave: Ivanpah, Springbok, Solar Star, Gemini ... 10-200 km apart), so every
+  reader adds the light of every box holding the point (`bvGroundLight` / `bvGroundLightRefl` in sat_sky.frag, the
+  march's `beamGather`, cloud_refl.comp's beam-lit clouds; directions irradiance-weighted). Until then each took the
+  FIRST slot whose box held it: a site in slot 3 inside slot 0's box read slot 0's light, near zero (Springbok dark
+  with Ivanpah lit, or the reverse, by slot order). `bvSiteAt` (first box) stays only for "is it in any box" and
+  debug view 8. Cost: none measurable (report shot 2, 1600x900, 2 interleaved reps: GPU 11.02 +- 1.64 -> 9.47 +- 0.80
+  ms, march 4.96 -> 4.72); the march stays at 255 registers either way (it is at 255 at 60d2369f, not 128).
   Beam-lit samples may take the faint / deep shortcuts (they save 1.6 ms at shot 1; barring beam-lit samples from them
   changed no pixel statistic). Terrain shadows the beams: a ray-map ray more than 350 m (a level) under the terrain is
   opaque from there down; the height is the ground pass's (the elevation map, ~2.7 km pixels, stored in its free half
@@ -3024,28 +3032,14 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
   looking up through rain, review 3). A ray that runs out of budget (`misc.x`,
   presets 160-640) is FILLED with the path's mean extinction and the cloud's mean colour, not left
   transparent (that was the horizon "seeing through" the clouds).
-- **OPEN: a one-frame white Earth from far orbit in time-lapse** (issue_20261124_190819, wave 20261124 c07): replaying
-  the report's trail (6395 km, 1 day/s, ~80 min of sim a frame) the night side's clouds render pure white with black gaps
-  on ONE frame of 240 (frame 201, 2037-03-14 06:25Z; mean luma 26.1 vs 9.7; the same frame every replay after a
-  `report load`). The cloud composite's own radiance is white there (debugview cloudrad). It is NOT lightning.frag (the
-  whole draw discarded: still there) nor the flash-volume bake (skipped: still there). Gone with `launches.enabled` false,
-  `launches.plume_bricks` false or `launches.plume_gain` 0 (Starship launches from Starbase Louisiana at 06:14-06:22Z,
-  at night); `engine_light_volume` 0 keeps it. `lightning_light` 0 and `lightning_rate` 0 also remove it, unexplained
-  (no shared path found: likely an indirect effect on the plume list / brick budget). A `path goto` to the same pose and
-  time does not show it: it needs the frame-to-frame 80-min step. Suspect: a plume brick built across a time-lapse
-  step (`launchFillVisuals` brick builder: `B.sun.w = alb / sw`, `B.misc.w = eRef / sw`; the composite takes the brick
-  as one more plume via bindings 27 / 28, header word 1 bit 31). Tried: no bricks while the sim step exceeds 10 s a frame
-  (the builder's slot test): frame 201 still 26.1, so the brick BUILD across the step is not it; the composite ignoring
-  the bricks' output (its bit-31 block off) keeps it too. So the many switches that remove it (launches, plume bricks,
-  plume gain, lightning light, lightning rate, the far layer, the march) do not share an obvious path: a fragile,
-  sequence-dependent state (a budget, an upload or a readback landing on that frame) is the likelier class. Not fixed.
-  **Round b (2026-11-24, wave d1):** a per-frame dump of every input the march, resolve and composite take (both UBOs, the
-  push constants, the flash-buffer read-back head, the dust / brick / engine counts) is byte-identical on frames 197-205
-  between a clean and a flashing replay of the same session: the cause is GPU-side state, not a host decision. It is
-  session-dependent: 0 of 13 replays flashed in a fresh app on a quiet machine, and a flashing session stopped after a
-  `shaders reload` of a byte-identical resolve. The composite without its dust / plume block still flashed (so not the
-  plume path); synchronization validation reported no hazard in the cloud passes; one frame in flight and a CPU-loaded
-  machine were clean. Evidence and the dump patch: `qa/waves/20261124/evidence/d1/` (gitignored).
+- **FIXED (2026-12-06): one-frame white/golden cloud flashes (and black `7×7` NaN halos) across the globe** (`issue_20261124_190819`, `issue_20261206_120756`, `issue_20261206_151438`, `issue_20261206_160320`):
+  - **Root cause (`shaders/include/beam_vol.glsl` `bvInBox`):** The beam light volume keeps up to `kBvSites = 4` site slots (`bvSlotTarget[k]`), preserving each slot's index so an empty slot (`bvSites[s].o.w == 0`, zeroed axes `ax = ay = az = 0`) can precede an occupied higher slot (`s < bvSiteCount`). Every other consumer (`cloud_v2_beamvol.comp` `kMode 3/4`, `cloud_refl.comp`, `sat_sky.frag` `bvGroundLight`) checked `o.w < 0.5`, **except `bvInBox()`**. With zeroed axes, `bvInBox` computed `L = (0, 0, 0)` and returned `true` for **every cloud sample on Earth**. Because `L.z = 0` sits in even z-block `bz = 2` (`(0 - (-2500)) / 281.25 = 8.89`) and `cloud_v2_beamvol.comp` `kMode 2` (GATHER) only updates half the z-blocks per frame (`bz = ... + (bvFrame & 1)`), whenever a lower slot vacated on an **odd `bvFrame`**, `bz = 2` kept the vacated site's full center irradiance (`t.x >> 0`) for 1 frame. `beamGather()` then summed `dS = 0` and passed `dirS = normalize(vec3(0.0)) = NaN` into `beamFinish()`: IEEE `max(NaN, 0.15)` / `bvAirTint(clamp(NaN, ...))` clamped to horizon sunset tint (flooding every cloud on Earth with Rayleigh-reddened golden/white beam light, `R >> G >> B`), while `NaN`-propagating branches poisoned `cloud_v2_resolve.comp`'s `7×7` box into black squares (and `uK = 1` still-orbit mode froze the single-frame spike in `histColorTex` for 3–5+ s). That explains every mystery across all four reports: why it started on 2026-11-24 (the day `cloud_v2_beamvol.comp` landed), why it hit only night-side clouds (`1 - dayness`), why 57/59 reproduced flashes landed on one `mod 2` frame parity (`bvFrame & 1`), why time-scrubbing / altitude sweeps / stargazing triggered it as Reflect Orbital sites rotated out of the top-8 list, why `clouds_v2.beam_volume 0` wiped `bvSlotTarget` and killed it, and why unrelated toggles (`plume_bricks`, `lightning`, `shaders reload`) intermittently hid it by shifting `bvFrame` parity on the vacate frame.
+  - **Fix:**
+    1. `shaders/include/beam_vol.glsl`: `bvInBox()` now returns `false` immediately when `bvSites[s].o.w < 0.5`.
+    2. `shaders/cloud_v2_march.comp` (`beamGather`) and `shaders/cloud_refl.comp`: guard `dot(dS, dS) > 1e-20` before `normalize(dS)` so zero direction vectors can never emit `NaN`.
+    3. `shaders/cloud_v2_beamvol.comp` (`kMode 2`) and `src/simulations/SatelliteSimCloudsV2.cpp`: when `cv2BvFullBakeNow` (`bvPad0 != 0`, slot handover), dispatch all `kBvNZ / 4` z-blocks instead of half so a newly assigned slot never carries 1 frame of the previous site's irradiance in alternate z-blocks.
+    4. `shaders/cloud_v2_resolve.comp` (defensive): `cv2Sanitize()` guards every `newColorTex`/`fullColorTex` fetch and `sampleHistory()` against non-finite / `>4096` values, and still-mode `uK` releases (`0`) if `hist > 4 * rMx + 0.05`.
+  - **Verification (`harness_runs/verify_flash_fix`, 1,904 frames at `1920×1009`):** `issue_20261206_160320` `s12_trail` 600f: `4 -> 0` flashes (`max_d 2.03`); `s11_fwd5m` 501f: `2 -> 0` flashes (`max_d 0.21`); `s12_1h` 501f: `5 -> 0` flashes (frame 237 dead-night mean `103.9 -> 5.3`); post-`+10h` `debugview cloudrad` 151f: `11+ -> 0` flashes (frame 38 mean `159.6 -> 78.0`); normal post-`+10h` 151f: `11+ -> 0` flashes. `SKY_LITE` 209/225 KB; all modified SPVs pass `spirv-val`.
 - **Lightning as LIGHT (2026-11-21, issue_20261121_163317; `include/flash_volume.glsl`, `cloud_v2_flashvol.comp`,
   `lightning.frag` boltLightAt, `SatelliteSim::boltLightAssign`).** A flash lights the cloud through the cloud around
   it, by the formula the march gives a cloud sample under a reflector beam (`beamFinish`): E (ph e^-od + ms D), with E the

@@ -48,7 +48,7 @@ layout(set = 0, binding = 1) uniform sampler2D earthSpecTex;
 // .r the distance; .g (2026-10-25, the half-res pass) the terrain's soft sun shadow at the hit (terrainSunShadow, 0 dark
 // .. 1 lit), or > 1.5 where it was not computed. sat_sky.frag reads it at the texels matching its pixel's surface instead
 // of marching toward the Sun per pixel (1.7-2.5 ms of the sky pass on sunlit ground at 1920x1009).
-layout(set = 0, binding = 2, rg32f) uniform writeonly image2D sceneDepth;
+layout(set = 0, binding = 2, rg32f) uniform image2D sceneDepth;
 // Phase 4c: satellite meshes (SatMeshRenderer's scene pass, full swap extent, 0 = no mesh). They are
 // surfaces like terrain, so the shared depth is the nearest of the two — every volumetric march
 // then stops at a satellite exactly as it stops at a mountain.
@@ -174,10 +174,20 @@ void main() {
             seedSky = dMin >= kNoSurfaceT * 0.5;
             tStart  = max(2.0, dMin * 0.995 - 0.5);
             if (trueSurface) {
-                // Phase 5C true-surface raster mode (Low preset): un-lifted raster distance IS the surface.
+                // Phase 5C true-surface raster mode (Low/Medium): un-lifted raster distance IS the surface.
                 // Skip terrainMarchDetailed completely; open-ocean hits are voided below to keep OCEAN_ONLY stencil.
-                if (tExit < cloud.terrainDistFadeEndM && !seedSky && dMin > 0.25)
+                // Still-camera hold (quarterPass < -1.5, issue_20261203_193906): the raster is drawn with sky TAA
+                // jitter, so re-reading seedDepthTex every frame shifts half-res silhouettes and strobes occluded
+                // city sprites; hold the previous frame's static terrain/sea/sky depth while still updating sun
+                // shadows and dynamic meshes below.
+                const bool holdSurface = pc.quarterPass < -1.5;
+                vec2 prevD = holdSurface ? imageLoad(sceneDepth, coord).rg : vec2(0.0, 3.0);
+                if (holdSurface && prevD.g < 2.5) {
+                    if (prevD.r < 0.5 * kNoSurfaceT && prevD.g < 2.2)
+                        tHit = min(prevD.r, tExit);
+                } else if (tExit < cloud.terrainDistFadeEndM && !seedSky && dMin > 0.25) {
                     tHit = min(dMin, tExit);
+                }
             }
         }
         if (!trueSurface && tExit < cloud.terrainDistFadeEndM && !seedSky) {

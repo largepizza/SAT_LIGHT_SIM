@@ -56,6 +56,17 @@ frame), `src/VideoEncoder.h/.cpp` (NV12 BT.709 limited range -> H.264 .mp4: Wind
   from stop to file (the user's own 104-s clip 78 s; an earlier one never finished: no moov atom); with the sound
   off, or without the photo, 0.1 s. `video stop` / the `video: done` log line carry `finish` (seconds after stop:
   `gpu_copies_s`, `close_start_s`, `close_end_s`, `done_s`, `finalize_s`) and `audio_held_max_s`.
+- **Freezes keep the sound's clock** (issue_20261203_192945, 2026-12-03). App caps a frame's dt at 1 s, so a longer
+  freeze (an issue-report shot with the Issue reports window open reloads the whole bin: 2-4 s at 331 issues) was lost
+  from the video's clock but not the sound's: the sound ran that far ahead for the rest of the recording, was held,
+  and at stop `writeSound(true)` dumped it past the last frame, where the sink writer took **91.7 s** to reach the close
+  (two ~2-s freezes; `finish.close_start_s`; the file's tracks 26.7 s video / 30.7 s sound). Now (1) on a wall clock
+  `VideoRecorder::tick` measures the time since the last tick itself (settle frames excepted: `tick(d, wallDt)`), so a
+  freeze is repeated / skipped like any slow frame; (2) the worker writes the held sound after the skip and after every
+  repeated frame, not after an item's up to 120 repeats (in the user's recording one item took 121 s: the video up to
+  ~4 s ahead of the sound inside that loop); (3) the end writes no sound past the video's end. Same repro after: close
+  0.07 s after stop, tracks 30.27 / 30.29 s, wall 30.3 s (`--sound --fixed-dt 0`, the user's settings, a copy of the
+  bin's report.json + thumbnails in the run folder, `ui open reports`, two `report shot`s, a `photo`).
 - **Progress and closing.** While the file is written the badge reads "Writing the video... N% (a of b frames)", then
   "finishing the file" (`VideoRecorder::framesWritten / framesTotal / finalizing`). A close (window, Esc, harness
   `quit`) while a video is busy is held (`Simulation::holdQuit`, App's main loop): the recording stops, the app keeps

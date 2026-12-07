@@ -115,19 +115,25 @@ bool VideoRecorder::start(VulkanContext &ctx, uint32_t srcW, uint32_t srcH, cons
         constexpr double kSoundLeadS = 0.5, kSoundHoldMaxS = 120.0;
         std::deque<std::vector<float>> held;
         int64_t heldFrames = 0;
+        // all (the end): the rest, but never past the video's end. Sound beyond it (time the video lost) written there ran
+        // seconds ahead of the last frame, and the sink writer took ~90 s over it (issue_20261203_192945's video); the
+        // players cut a longer track anyway.
         auto writeSound = [&](bool all)
         {
+            const int64_t endFrames = (int64_t)std::llround((double)index / cfg.fps * cfg.audioRate);
             while (!held.empty())
             {
-                const int64_t n = (int64_t)(held.front().size() / 2);
+                int64_t n = (int64_t)(held.front().size() / 2);
                 const double soundEnd = (double)(audioOut + n) / (double)cfg.audioRate;
                 if (!all && soundEnd > (double)index / cfg.fps + kSoundLeadS &&
                     (double)heldFrames / (double)cfg.audioRate < kSoundHoldMaxS)
                     break;
-                if (!failed && !enc->writeAudio(held.front().data(), (uint32_t)n))
+                if (all)
+                    n = std::clamp<int64_t>(endFrames - audioOut, 0, n);
+                if (n > 0 && !failed && !enc->writeAudio(held.front().data(), (uint32_t)n))
                     failed = true;
                 audioOut += n;
-                heldFrames -= n;
+                heldFrames -= (int64_t)(held.front().size() / 2);
                 held.pop_front();
             }
         };
@@ -174,17 +180,24 @@ bool VideoRecorder::start(VulkanContext &ctx, uint32_t srcW, uint32_t srcH, cons
                 cap_.release(it.slot); // shutdown(cancel): nothing more is written
                 continue;
             }
-            index += it.skip;
             const double t0 = wallNow();
             const FrameCapture::Slot &s = cap_.slot(it.slot);
             if (!failed)
                 convertToNV12(s.map, (size_t)cap_.width() * 4, cap_.bgra(), cfg.width, cfg.height, y.data(), uv.data());
             cap_.release(it.slot);
             const double t1 = wallNow();
+            // The sound follows the video frame by frame (the skipped gap, then each repeat): written only after an item's
+            // up to 120 repeats, the video ran up to ~4 s ahead of the sound inside the loop, and the sink writer, which
+            // interleaves the two, blocked its writes (one item took 121 s in issue_20261203_192945's video).
+            index += it.skip;
+            if (it.skip > 0)
+                writeSound(false);
             for (int r = 0; r < it.repeat && !failed; ++r)
+            {
                 if (!enc->write(y.data(), uv.data(), index++))
                     failed = true;
-            writeSound(false); // the video moved on: the sound up to it
+                writeSound(false); // the video moved on: the sound up to it
+            }
             const double t2 = wallNow();
             std::lock_guard<std::mutex> lk(mx_);
             if (failed && workerErr_.empty())
@@ -243,8 +256,11 @@ bool VideoRecorder::start(VulkanContext &ctx, uint32_t srcW, uint32_t srcH, cons
     return true;
 }
 
-void VideoRecorder::tick(double dt)
+void VideoRecorder::tick(double dt, bool wallDt)
 {
+    const double now = wallNow();
+    const double sinceLast = now - lastTickWall_;
+    lastTickWall_ = now;
     if (state_ == State::Recording && due_ > 0 && !opt_.lossless)
     {
         // Last frame owed video frames but recorded no copy (no copy hook ran: a photo frame, a skipped present):
@@ -268,9 +284,14 @@ void VideoRecorder::tick(double dt)
     // frame's tick, so its own stall (~0.1 s: the readback ring, the encoder open) lands in the SECOND frame's dt, and
     // on a wall clock is taken out of it. (Before 2026-11-12 each dt was added after placing its frame: frame 0 held
     // for the stall and the whole video ran ~0.1 s behind the wall clock, a constant lead of the sound track.)
+    // On a wall clock the time since the last tick is measured here, not taken from dt: App caps dt at 1 s, so a longer
+    // freeze (the Issue reports window reloading 331 issues: 2-4 s) was lost from the video's clock while the sound kept
+    // it, and the sound ran seconds ahead for the rest of the recording (issue_20261203_192945's video: held, then
+    // dumped at the end, where Media Foundation took ~90 s over it). The freeze is now repeated / skipped like any other.
+    // (The first tick's interval spans start()'s stall: it is never measured, as before.)
     if (framesRendered_ > 1)
     {
-        clock_ += std::max(0.0, dt - stallS_);
+        clock_ += (opt_.wallClock && wallDt) ? std::max(0.0, sinceLast) : std::max(0.0, dt - stallS_);
         stallS_ = 0.0;
     }
     // Video frame k shows [k / fps, (k + 1) / fps): this frame owes every frame up to its own.

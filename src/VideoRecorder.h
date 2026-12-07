@@ -61,7 +61,9 @@ public:
     bool busy() const { return state_ != State::Idle; }
     const VideoRecordOptions &options() const { return opt_; }
 
-    void tick(double dt);
+    // dt: the frame's time. With wallClock (and wallDt) the recorder measures the wall time since the last tick itself:
+    // App caps a frame's dt at 1 s, and a longer freeze lost from the video's clock put the sound seconds ahead of it.
+    void tick(double dt, bool wallDt = true);
     void requestFrame() { requested_ = true; } // lossless mode: capture this frame (path play)
     bool wantsCapture() const { return state_ == State::Recording && due_ > 0; }
     bool canCapture() const { return state_ == State::Recording && cap_.freeSlots() > 0; }
@@ -101,6 +103,7 @@ private:
     State state_ = State::Idle;
     double clock_ = 0.0;      // seconds of video time owed
     double stallS_ = 0.0;     // start()'s own duration, taken out of the next dt (wallClock)
+    double lastTickWall_ = 0.0; // wallNow() at the last tick (wallClock: the next frame's dt)
     int due_ = 0;             // video frames this frame stands for
     bool requested_ = false;  // lossless: requestFrame() this frame
     int carry_ = 0;           // frames dropped since the last capture (the next one repeats for them)

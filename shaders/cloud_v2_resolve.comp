@@ -131,7 +131,18 @@ vec4 sampleHistory(vec2 uv, vec2 size)
            + textureLod(histColorTex, vec2(tp0.x,  tp3.y),  0.0) * (w0.x  * w3.y)
            + textureLod(histColorTex, vec2(tp12.x, tp3.y),  0.0) * (w12.x * w3.y)
            + textureLod(histColorTex, vec2(tp3.x,  tp3.y),  0.0) * (w3.x  * w3.y);
+    if (any(isnan(r)) || any(isinf(r))) return vec4(0.0, 0.0, 0.0, 1.0);
     return vec4(max(r.rgb, vec3(0.0)), clamp(r.a, 0.0, 1.0));
+}
+
+// Guard against NaN/+Inf (e.g. rgba16f overflow > 65504) entering the 3x3 / 7x7 clamp boxes or
+// shared ring (issue_20261206_151438: a single Inf texel poisoned the 7x7 square halo around a
+// low cloud via mix(NaN, hist, 1.0) = NaN -> wiped to black).
+vec4 cv2Sanitize(vec4 v)
+{
+    return (any(isnan(v)) || any(isinf(v)))
+        ? vec4(0.0, 0.0, 0.0, 1.0)
+        : vec4(clamp(v.rgb, vec3(0.0), vec3(4096.0)), clamp(v.a, 0.0, 1.0));
 }
 
 bool tileFull(ivec2 p)
@@ -145,7 +156,7 @@ bool tileFull(ivec2 p)
 vec4 freshAt(ivec2 p)
 {
     p = clamp(p, ivec2(0), gHalf - 1);
-    return tileFull(p) ? texelFetch(fullColorTex, p, 0) : texelFetch(newColorTex, min(p >> 1, gQs - 1), 0);
+    return cv2Sanitize(tileFull(p) ? texelFetch(fullColorTex, p, 0) : texelFetch(newColorTex, min(p >> 1, gQs - 1), 0));
 }
 
 // Review 9: the clamp works on the cloud's MEAN COLOUR (rgb / opacity) and its transmittance, not on the
@@ -195,7 +206,7 @@ void main()
             int dx = k % 7 - 3, dy = k / 7 - 3;
             if (abs(dx) < 2 && abs(dy) < 2) continue;
             ivec2 pq = clamp(bS + ivec2(dx, dy), ivec2(0), qsS - 1);
-            vec4  sv = texelFetch(newColorTex, pq, 0);
+            vec4  sv = cv2Sanitize(texelFetch(newColorTex, pq, 0));
             float dq = texelFetch(newDepthTex, pq, 0).x;
             if (dq > 0.0) wD = min(wD, dq);
             bool sameD = (dRef > 0.0) ? (dq > 0.0 && abs(dq - dRef) < kWideColorDepthTol * dRef) : (dq <= 0.0);
@@ -214,7 +225,7 @@ void main()
             for (int dy = -1; dy <= 1; ++dy)
             for (int dx = -1; dx <= 1; ++dx) {
                 ivec2 pq = clamp(bS + ivec2(dx, dy), ivec2(0), qsS - 1);
-                vec4 sv = texelFetch(newColorTex, pq, 0);
+                vec4 sv = cv2Sanitize(texelFetch(newColorTex, pq, 0));
                 float dq = texelFetch(newDepthTex, pq, 0).x;
                 if (dq > 0.0) { dNB = min(dNB, dq); float op = 1.0 - sv.a; dWB += op * dq; dWsB += op; }
                 if ((dx == 0) != (dy == 0)) axB += sv;
@@ -272,11 +283,11 @@ void main()
     gHalf = halfSize; gQs = qs; gAdaptive = rate == 3;
     bool  tFull = tileFull(c);             // adaptive: this pixel was marched at full rate
 
-    vec4 nc = texelFetch(newColorTex, b, 0);
+    vec4 nc = cv2Sanitize(texelFetch(newColorTex, b, 0));
     vec2 nd = texelFetch(newDepthTex, b, 0).xy;
     if (tFull) {
         isNew = true;
-        nc = texelFetch(fullColorTex, c, 0);
+        nc = cv2Sanitize(texelFetch(fullColorTex, c, 0));
         nd = texelFetch(fullDepthTex, c, 0).xy;
     }
 
@@ -338,7 +349,7 @@ void main()
         ivec2 pq = clamp(b + ivec2(dx, dy), ivec2(0), qs - 1);
         if (halfR && ((pq.x + pq.y + par) & 1) != 0) continue;
         if (cls && !cv2SameClass(tFull ? c + ivec2(dx, dy) : cv2SamplePix(pq, gPerPix))) continue;
-        vec4 s = tFull ? freshAt(c + ivec2(dx, dy)) : texelFetch(newColorTex, pq, 0);
+        vec4 s = tFull ? freshAt(c + ivec2(dx, dy)) : cv2Sanitize(texelFetch(newColorTex, pq, 0));
         float dq = tFull ? texelFetch(fullDepthTex, clamp(c + ivec2(dx, dy), ivec2(0), gHalf - 1), 0).x
                          : texelFetch(newDepthTex, pq, 0).x;
         if (dq > 0.0) { dNear = min(dNear, dq); float op = 1.0 - s.a; dW += op * dq; dWs += op; }
@@ -377,7 +388,7 @@ void main()
         [[dont_unroll]] for (int k = 0; k < 8; ++k) {
             ivec2 o = ivec2(k < 3 ? k - 1 : (k < 5 ? (k == 3 ? -1 : 1) : k - 6), k < 3 ? -1 : (k < 5 ? 0 : 1));
             float wk = (o.x == 0 || o.y == 0) ? 2.0 : 1.0;
-            blur += wk * texelFetch(newColorTex, clamp(c + o, ivec2(0), qs - 1), 0);
+            blur += wk * cv2Sanitize(texelFetch(newColorTex, clamp(c + o, ivec2(0), qs - 1), 0));
         }
         blur *= 1.0 / 16.0;
     }
@@ -388,15 +399,15 @@ void main()
         // motion pulls it halfway toward, as the sparse grid's bilinear estimate does (below). Its raw
         // single sample left the surfaces grainy in motion.
         if (isNew) {
-            spatial = 0.5 * nc + 0.125 * (texelFetch(newColorTex, clamp(c + ivec2(1, 1), ivec2(0), qs - 1), 0)
-                                        + texelFetch(newColorTex, clamp(c + ivec2(-1, 1), ivec2(0), qs - 1), 0)
-                                        + texelFetch(newColorTex, clamp(c + ivec2(1, -1), ivec2(0), qs - 1), 0)
-                                        + texelFetch(newColorTex, clamp(c + ivec2(-1, -1), ivec2(0), qs - 1), 0));
+            spatial = 0.5 * nc + 0.125 * (cv2Sanitize(texelFetch(newColorTex, clamp(c + ivec2(1, 1), ivec2(0), qs - 1), 0))
+                                        + cv2Sanitize(texelFetch(newColorTex, clamp(c + ivec2(-1, 1), ivec2(0), qs - 1), 0))
+                                        + cv2Sanitize(texelFetch(newColorTex, clamp(c + ivec2(1, -1), ivec2(0), qs - 1), 0))
+                                        + cv2Sanitize(texelFetch(newColorTex, clamp(c + ivec2(-1, -1), ivec2(0), qs - 1), 0)));
         } else {
             ivec2 n0 = clamp(c + ivec2(1, 0), ivec2(0), qs - 1), n1 = clamp(c - ivec2(1, 0), ivec2(0), qs - 1);
             ivec2 n2 = clamp(c + ivec2(0, 1), ivec2(0), qs - 1), n3 = clamp(c - ivec2(0, 1), ivec2(0), qs - 1);
-            spatial = 0.25 * (texelFetch(newColorTex, n0, 0) + texelFetch(newColorTex, n1, 0)
-                            + texelFetch(newColorTex, n2, 0) + texelFetch(newColorTex, n3, 0));
+            spatial = 0.25 * (cv2Sanitize(texelFetch(newColorTex, n0, 0)) + cv2Sanitize(texelFetch(newColorTex, n1, 0))
+                            + cv2Sanitize(texelFetch(newColorTex, n2, 0)) + cv2Sanitize(texelFetch(newColorTex, n3, 0)));
             vec2 d0 = texelFetch(newDepthTex, n0, 0).xy, d1 = texelFetch(newDepthTex, n1, 0).xy;
             vec2 d2 = texelFetch(newDepthTex, n2, 0).xy, d3 = texelFetch(newDepthTex, n3, 0).xy;
             float wd = float(d0.x > 0.0) + float(d1.x > 0.0) + float(d2.x > 0.0) + float(d3.x > 0.0);
@@ -411,7 +422,7 @@ void main()
         spatial = mix(nc, 0.25 * ax, 0.5);
     } else {
         vec2 posQ = clamp((vec2(c) - vec2(off)) / float(kB) + 0.5, vec2(0.5), vec2(qs) - 0.5);
-        spatial = textureLod(newColorTex, posQ / vec2(textureSize(newColorTex, 0)), 0.0);
+        spatial = cv2Sanitize(textureLod(newColorTex, posQ / vec2(textureSize(newColorTex, 0)), 0.0));
     }
     // On the sparse grid what fast motion leans on is the smooth estimate, not the block's one sample: blur
     // was nc there, so past ~16 px of parallax every 2x2 block went flat (4x4-pixel squares all over a
@@ -425,8 +436,10 @@ void main()
     vec2 tqPos = clamp((vec2(c) - vec2(off)) / float(kB) + 0.5, vec2(1.0), vec2(qs) - 1.0);
     vec2 tqIq  = 1.0 / vec2(textureSize(newColorTex, 0));
     if (tentQ) {
-        blur = 0.25 * (textureLod(newColorTex, (tqPos + vec2(-0.5, -0.5)) * tqIq, 0.0) + textureLod(newColorTex, (tqPos + vec2(0.5, -0.5)) * tqIq, 0.0) +
-                       textureLod(newColorTex, (tqPos + vec2(-0.5,  0.5)) * tqIq, 0.0) + textureLod(newColorTex, (tqPos + vec2(0.5,  0.5)) * tqIq, 0.0));
+        blur = 0.25 * (cv2Sanitize(textureLod(newColorTex, (tqPos + vec2(-0.5, -0.5)) * tqIq, 0.0))
+                     + cv2Sanitize(textureLod(newColorTex, (tqPos + vec2( 0.5, -0.5)) * tqIq, 0.0))
+                     + cv2Sanitize(textureLod(newColorTex, (tqPos + vec2(-0.5,  0.5)) * tqIq, 0.0))
+                     + cv2Sanitize(textureLod(newColorTex, (tqPos + vec2( 0.5,  0.5)) * tqIq, 0.0)));
     }
     // Across a surface edge the estimates between rays are the own-class tent (the bilinear and [1 2 1] taps above mix
     // the classes): a pixel's own ray keeps half its share, as the sparse grid's axial mix does.
@@ -628,7 +641,7 @@ void main()
                 ivec2 pq = clamp(b + ivec2(dx, dy), ivec2(0), qs - 1);
                 if (halfR && ((pq.x + pq.y + par) & 1) != 0) continue;
                 if (cls && !cv2SameClass(tFull ? c + ivec2(dx, dy) : cv2SamplePix(pq, gPerPix))) continue;
-                vec4 s = tFull ? freshAt(c + ivec2(dx, dy)) : texelFetch(newColorTex, pq, 0);
+                vec4 s = tFull ? freshAt(c + ivec2(dx, dy)) : cv2Sanitize(texelFetch(newColorTex, pq, 0));
                 float dq = tFull ? texelFetch(fullDepthTex, clamp(c + ivec2(dx, dy), ivec2(0), gHalf - 1), 0).x
                                  : texelFetch(newDepthTex, pq, 0).x;
                 if (dq > 0.0) dWide = min(dWide, dq);
@@ -699,6 +712,13 @@ void main()
         // clamp must let through quickly), up to 1 from ~64-96 frames on.
         float uK = (1.0 - smoothstep(0.05, 0.15, max(motTrue, eyePx / min(min(min(dNear, dWide), ndR > 0.0 ? ndR : 1e30), capD))))
                  * cv2.cu2.w;
+        // Still-mode spike release (2026-12-06, issue_20261206_120756 / issue_20261206_151438):
+        // With uK = 1 unclamped history, a 1-frame anomalous spike from cloud_v2_march.comp stayed trapped in
+        // histColorTex for 3-5+ s (kStillW = 3/8 or 1/15). When hist is grossly brighter than every one of the
+        // 49 current 7x7 samples (rMx already holds the 7x7 max at stillW = 1), drop uK so the radiance clamp
+        // releases the trapped spike on the very next frame; normal still frames keep uK = 1 bit-identically.
+        if (uK > 0.0 && (hist.r + hist.g + hist.b) > max(4.0 * (rMx.r + rMx.g + rMx.b) + 0.05, 1e-4))
+            uK = 0.0;
         vec4 hc = cv2FromMean(clamp(cv2ToMean(hist), bLo, bHi));
         hc = mix(hc, hist, uK);
         // Review 20b: and never brighter (or darker) than the new samples' own RADIANCE box. The mean colour divides
@@ -753,10 +773,10 @@ void main()
         // orange band along the bottom and right edges).
         if (tentQ && mf > 0.0 && !cls) {
             const vec2 wLo = vec2(0.5), wHi = vec2(qs) - 0.5;
-            vec4 wide = 0.25 * (textureLod(newColorTex, clamp(tqPos + vec2(-1.5, -1.5), wLo, wHi) * tqIq, 0.0) +
-                                textureLod(newColorTex, clamp(tqPos + vec2( 1.5, -1.5), wLo, wHi) * tqIq, 0.0) +
-                                textureLod(newColorTex, clamp(tqPos + vec2(-1.5,  1.5), wLo, wHi) * tqIq, 0.0) +
-                                textureLod(newColorTex, clamp(tqPos + vec2( 1.5,  1.5), wLo, wHi) * tqIq, 0.0));
+            vec4 wide = 0.25 * (cv2Sanitize(textureLod(newColorTex, clamp(tqPos + vec2(-1.5, -1.5), wLo, wHi) * tqIq, 0.0)) +
+                                cv2Sanitize(textureLod(newColorTex, clamp(tqPos + vec2( 1.5, -1.5), wLo, wHi) * tqIq, 0.0)) +
+                                cv2Sanitize(textureLod(newColorTex, clamp(tqPos + vec2(-1.5,  1.5), wLo, wHi) * tqIq, 0.0)) +
+                                cv2Sanitize(textureLod(newColorTex, clamp(tqPos + vec2( 1.5,  1.5), wLo, wHi) * tqIq, 0.0)));
             blur = mix(blur, 0.5 * (blur + wide), mf);
         }
         // Review 7: a full-rate pixel in motion leans on the tent by how much of this frame it takes (the

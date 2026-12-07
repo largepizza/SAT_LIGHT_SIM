@@ -42,8 +42,11 @@ Each row:
 ```
 
 Rules: read the images (`read_image`) for a shot with a pin or an area — `crop` before the whole frame, and
-read the pin as "the problem is HERE". If a title is empty, derive a 5-word label from the description and say
-so. `area` is your guess, not the app's `category` field.
+read the pin as "the problem is HERE". Before launching the harness on any non-obvious visual bug, run a quick
+Python pixel-forensics pass on the reporter's PNG and `report.json` (exact RGB values, spatial grid period / FFT
+to identify pass resolution or `kB` checkerboard block size, spectral hue, streak aspect ratio, and sidecar state
+such as `terrain_raster`, `sparse_block_now`, `still_frames`, `trail`). If a title is empty, derive a 5-word label
+from the description and say so. `area` is your guess, not the app's `category` field.
 
 ## 2b. Check history before anyone writes a fix
 
