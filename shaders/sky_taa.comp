@@ -22,9 +22,9 @@ layout(local_size_x = 16, local_size_y = 16) in;
 layout(set = 0, binding = 0) uniform sampler2D curColor;    // this frame, jittered
 layout(set = 0, binding = 1) uniform sampler2D curDepth;    // this frame's unified depth (log)
 layout(set = 0, binding = 2) uniform sampler2D histColor;   // last frame's resolved colour (linear filter)
-layout(set = 0, binding = 3) uniform sampler2D histDepth;   // last frame's depth (nearest)
+layout(set = 0, binding = 3) uniform sampler2D histDepth;   // last frame's depth (.r) + closest-sample dist^2 (.g) (nearest)
 layout(set = 0, binding = 4, rgba16f) uniform writeonly image2D outColor;
-layout(set = 0, binding = 5, r32f)    uniform writeonly image2D outDepth;
+layout(set = 0, binding = 5, rg32f)   uniform writeonly image2D outDepth;
 
 layout(push_constant) uniform PC {
     vec4 c2e0, c2e1, c2e2;   // camera -> ENU (this frame), rows; w: jitter x, jitter y (input px), input width
@@ -94,6 +94,7 @@ void main() {
     bool  up   = isz != sz;            // uniform: temporal upscaling
     vec3  cur;
     float d;
+    float d2Best = 1e9;                // squared distance (output px^2) from p's centre to the chosen depth sample
     float conf = 1.0;                  // how close this frame's nearest sample landed (upscaling)
     float confWide = 1.0;              // the same at the input pixel's scale (taken in motion: see below)
     float yMax = 0.0, y2nd = 0.0;      // the 3x3's largest and second-largest luma
@@ -103,7 +104,7 @@ void main() {
     // Something in the 3x3 that moves on its own (sat_sky.frag's alpha marker 0.875: a mesh, or plume / flame light):
     // reprojection assumes a static world, so there the still view's exemptions (no clip, the widened depth test)
     // would keep a moving rocket's history where it was — trails behind every model (issue 20261021_174219 shot 3).
-    bool dynNb = false, dynC = false;
+    bool dynNb = false, dynC = false, cloudNb = false;
     // World-down on the screen at this pixel (for edgeBlend): this pixel's camera ray moved a little along -up (ENU z
     // in camera space is c2e2.xyz), projected; the nearest of the eight neighbours.
     ivec2 eo;
@@ -123,6 +124,10 @@ void main() {
         seaA = c4.a;
         dynC = c4.a > 0.85 && c4.a < 0.95;
         d    = texelFetch(curDepth, p, 0).r;
+        {
+            vec2 jit = vec2(pc.c2e0.w, pc.c2e1.w);
+            d2Best = dot(jit, jit);
+        }
         // The neighbourhood of this frame's samples (YCoCg mean and deviation).
         for (int k = 0; k < 9; ++k) {
             ivec2 q = clamp(p + ivec2(k % 3 - 1, k / 3 - 1), ivec2(0), sz - 1);
@@ -130,6 +135,7 @@ void main() {
             vec3  y = toYCoCg(fin(cq4.rgb));
             m1 += y; m2 += y * y; y2nd = max(y2nd, min(yMax, y.x)); yMax = max(yMax, y.x);
             dynNb = dynNb || (cq4.a > 0.85 && cq4.a < 0.95);
+            cloudNb = cloudNb || (cq4.a > 0.77 && cq4.a < 0.83);
             float dq = texelFetch(curDepth, q, 0).r;
             dLo3 = min(dLo3, dq); dHi3 = max(dHi3, dq);
         }
@@ -160,27 +166,31 @@ void main() {
             cs9[k] = texelFetch(curColor, clamp(c + ivec2(k % 3 - 1, k / 3 - 1), ivec2(0), isz - 1), 0);
             meshNb = meshNb || (cs9[k].a > 0.89 && cs9[k].a < 0.95);
         }
+        float dBest = 1.0;
         for (int k = 0; k < 9; ++k) {
             ivec2 q  = clamp(c + ivec2(k % 3 - 1, k / 3 - 1), ivec2(0), isz - 1);
             vec4  cq4 = cs9[k];
             vec3  cq = edgeBlend(cq4, q, eo, isz - 1);
             dynNb = dynNb || (cq4.a > 0.85 && cq4.a < 0.95);
+            cloudNb = cloudNb || (cq4.a > 0.77 && cq4.a < 0.83);
             vec2  dO = meshNb ? floor((vec2(q) + 0.5) * k2o) + 0.5 - (vec2(p) + 0.5)
                               : (vec2(q) + 0.5 + jit - ip) * k2o;      // sample -> pixel, OUTPUT px
-            float w  = exp(-dot(dO, dO) * (1.0 / (2.0 * 0.6 * 0.6)));
+            float d2 = dot(dO, dO);
+            float w  = exp(-d2 * (1.0 / (2.0 * 0.6 * 0.6)));
             acc += cq * w; ws += w; wMax = max(wMax, w);
-            wMaxW = max(wMaxW, exp(-dot(dO, dO) / sW2));
+            wMaxW = max(wMaxW, exp(-d2 / sW2));
             vec3  y = toYCoCg(cq);
             m1 += y; m2 += y * y; y2nd = max(y2nd, min(yMax, y.x)); yMax = max(yMax, y.x);
             float dq = texelFetch(curDepth, q, 0).r;
             dLo3 = min(dLo3, dq); dHi3 = max(dHi3, dq);
+            if (d2 < d2Best) { d2Best = d2; dBest = dq; }
         }
         cur  = acc / max(ws, 1e-6);
         conf = wMax;
         confWide = wMaxW;
         seaA = texelFetch(curColor, c, 0).a;
         dynC = seaA > 0.85 && seaA < 0.95;
-        d    = texelFetch(curDepth, c, 0).r;
+        d    = dBest;
     }
     // The neighbourhood's mean luma WITHOUT its brightest sample, for the flash rule: lightning raises all nine,
     // a lone spark (a glint on a wave facet, a far light caught by one jitter phase in 16) does not, and it used
@@ -352,6 +362,21 @@ void main() {
     if (dbg == 1) res = dW < 0.0 ? vec3(1.0) : vec3(dW, dClip, dCls);
     if (dbg == 2) res = vec3(dPar, dParF, dMv) / 8.0;
     imageStore(outColor, p, vec4(max(fin(res), vec3(0.0)), 1.0));
+    // Still-view depth convergence (2026-12-06, issue_20261203_193906): at render_scale < 1.0, writing
+    // raw jittered depth flipped silhouette pixels between foreground ridge and background valley every
+    // frame, strobing hardware-depth-tested points (stars, satellites, lightning) along terrain silhouettes.
+    // While still (and not on dynamic meshes, moving clouds or running sea), keep the depth of the jittered
+    // sample that landed closest to this output pixel's centre (dist^2 in .g): every silhouette pixel
+    // converges to exact full-res depth within one Halton cycle; motion resets .g to 1e9 for zero lag.
+    float dOut  = d;
+    float d2Out = 1e9;
+    const bool holdDepth = pc.eyeDelta.w > 1.5 && !dynNb && !dynC
+                        && !((cloudNb || seaA < 0.75) && pc.eyeDelta.w < 2.5);
+    if (holdDepth) {
+        vec2 hd = texelFetch(histDepth, p, 0).rg;
+        if (d2Best < hd.y) { dOut = d;         d2Out = d2Best; }
+        else               { dOut = abs(hd.x); d2Out = hd.y;   }
+    }
     // A moving thing's depth is stored negated (the next frame's dynNb); taa_depth_restore.frag takes abs().
-    imageStore(outDepth, p, vec4(dynC ? -max(d, 1e-7) : d, 0.0, 0.0, 0.0));
+    imageStore(outDepth, p, vec4(dynC ? -max(dOut, 1e-7) : dOut, d2Out, 0.0, 0.0));
 }

@@ -5527,6 +5527,8 @@ private:
     uint32_t satOrbitCacheFrames = 0;
     bool satOrbitSkippedLast = false;
     bool sceneDepthHoldsNoSurface = true;             // sceneDepthImg/QImg hold kNoSurfaceT (created so; knockout 1024)
+    uint64_t sceneDepthHoldHash = 0;                  // still-camera hash for true-surface raster depth hold
+    bool sceneDepthHoldValid = false;
     float obsTerrainH = 0.0f;                         // terrain elevation at observer lat/lon (m)
     float obsHeightOffset = 0.0f;                     // user-controlled height above terrain (m, Q/E/Z)
     // The eye's distance from the Earth's centre, as the shaders place it: max(ground, height offset)

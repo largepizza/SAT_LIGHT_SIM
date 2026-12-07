@@ -889,6 +889,7 @@ void SatelliteSim::recreateComputeScaledTargets(VulkanContext &ctx)
     vkDestroyImage(ctx.device, sceneDepthImg, nullptr);
     vmaFreeMem(ctx.device, sceneDepthMem, nullptr);
     sceneDepthImg = VK_NULL_HANDLE;
+    sceneDepthHoldValid = false;
     sceneDepthMem = VK_NULL_HANDLE;
     sceneDepthView = VK_NULL_HANDLE;
     vkDestroyImageView(ctx.device, sceneDepthQView, nullptr);
@@ -3560,7 +3561,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         // hazard against the PREVIOUS frame's compute read has to be covered. Benign in practice
         // with one frame in flight plus the fence wait, but sync-validation flags its absence.
         ctx.imageBarrier(cmd, sceneDepthImg,
-                         VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+                         VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
                          VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL,
                          VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
                          VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
@@ -3570,10 +3571,40 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                                 sceneDepthPipeLayout, 0, 1, trSeedsDepth ? &sceneDepthRDescSet : &sceneDepthDescSet, 0, nullptr);
         if (tcOn)
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, sceneDepthPipeLayout, 1, 1, &tcSet, 0, nullptr);
-        // Modes 4 & 5 (true-surface raster terrain, Low/Medium): quarterPass = -1 skips terrainMarchDetailed in scene_depth.comp.
+        // Modes 4 & 5 (true-surface raster terrain, Low/Medium): quarterPass = -1 skips terrainMarchDetailed in
+        // scene_depth.comp. When the camera, observer and terrain settings are unchanged from the previous frame,
+        // pass -2 to hold the static terrain/sea/sky depth and avoid per-frame TAA-jitter silhouette strobing on
+        // occluded city sprites (issue_20261203_193906).
         const int trModeDepth = (int)(terrainRaster + 0.5f);
         if (trSeedsDepth && (trModeDepth == 4 || trModeDepth == 5))
-            dpc.quarterPass = -1.0f;
+        {
+            uint64_t h = 14695981039346656037ull;
+            auto mixBytes = [&](const void *ptr, size_t n) {
+                const auto *b = static_cast<const uint8_t *>(ptr);
+                for (size_t i = 0; i < n; ++i)
+                    h = (h ^ b[i]) * 1099511628211ull;
+            };
+            mixBytes(&halfW, sizeof(halfW));
+            mixBytes(&halfH, sizeof(halfH));
+            mixBytes(&dpc.skyView, sizeof(dpc.skyView));
+            mixBytes(&dpc.fovYRad, sizeof(dpc.fovYRad));
+            mixBytes(&dpc.aspect, sizeof(dpc.aspect));
+            mixBytes(&dpc.obsECEFDir, sizeof(dpc.obsECEFDir));
+            mixBytes(&dpc.debugDisableMask, sizeof(dpc.debugDisableMask));
+            mixBytes(&terrainDetailStrength, sizeof(terrainDetailStrength));
+            mixBytes(&terrainDetailAmpM, sizeof(terrainDetailAmpM));
+            mixBytes(&terrainDetailErode, sizeof(terrainDetailErode));
+            mixBytes(&terrainDetailGain, sizeof(terrainDetailGain));
+            mixBytes(&terrainRaster, sizeof(terrainRaster));
+            mixBytes(&terrainRasterLift, sizeof(terrainRasterLift));
+            dpc.quarterPass = (sceneDepthHoldValid && h == sceneDepthHoldHash) ? -2.0f : -1.0f;
+            sceneDepthHoldHash = h;
+            sceneDepthHoldValid = true;
+        }
+        else
+        {
+            sceneDepthHoldValid = false;
+        }
         vkCmdPushConstants(cmd, sceneDepthPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT,
                            0, sizeof(dpc), &dpc);
         vkCmdDispatch(cmd, (halfW + 15) / 16, (halfH + 15) / 16, 1);
@@ -3634,6 +3665,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                                  VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
             }
             sceneDepthHoldsNoSurface = true;
+            sceneDepthHoldValid = false;
         }
     }
     if ((debugDisableMask & 1024u) != 0u && (debugDisableMask & 262144u) == 0u)
@@ -15398,10 +15430,10 @@ void SatelliteSim::createSkyTaaResources(VulkanContext &ctx)
         ctx.createImage(W, H, VK_FORMAT_R16G16B16A16_SFLOAT,
                         VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
                         skyTaaHistColorImg[k], skyTaaHistColorMem[k]);
-        ctx.createImage(W, H, VK_FORMAT_R32_SFLOAT, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+        ctx.createImage(W, H, VK_FORMAT_R32G32_SFLOAT, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
                         skyTaaHistDepthImg[k], skyTaaHistDepthMem[k]);
         skyTaaHistColorView[k] = makeView(skyTaaHistColorImg[k], VK_FORMAT_R16G16B16A16_SFLOAT);
-        skyTaaHistDepthView[k] = makeView(skyTaaHistDepthImg[k], VK_FORMAT_R32_SFLOAT);
+        skyTaaHistDepthView[k] = makeView(skyTaaHistDepthImg[k], VK_FORMAT_R32G32_SFLOAT);
     }
     {   // History images live in GENERAL (storage writes, sampled reads, blit source).
         VkCommandBuffer c = ctx.beginOneTimeCommands();

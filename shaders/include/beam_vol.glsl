@@ -46,8 +46,13 @@ vec3 bvUVW(uint s, vec3 L) { return bvUVWp(s, L, 0); }
 // Inside a box: a column short of its walls (the light ends there; past it the shafts' per-beam integral, kMode 3).
 const float kBvInner = 188800.0;   // bvUnwarp(1 - 1 / 128)
 // Whether slot s's box holds this observer-relative point (pR = world - eye), and the point in its frame.
+// Empty slots (o.w == 0, axes == 0) can precede occupied ones because slots keep their index; without the o.w
+// check L evaluates to (0,0,0) and matches every point on Earth against the vacated slot's stale center texel
+// on odd bvFrames (kMode 2 clears half the z-blocks per frame), flashing the sky and dividing by |dS| == 0.
 bool bvInBox(uint s, vec3 pR, out vec3 L)
 {
+    L = vec3(0.0);
+    if (bvSites[s].o.w < 0.5) return false;
     vec3 v = pR - bvSites[s].o.xyz;
     L = vec3(dot(v, bvSites[s].ax.xyz), dot(v, bvSites[s].ay.xyz), dot(v, bvSites[s].az.xyz));
     return abs(L.x) < kBvInner && abs(L.y) < kBvInner && L.z > kBvZ0 && L.z < kBvZ1;

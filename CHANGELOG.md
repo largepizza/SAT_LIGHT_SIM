@@ -77,6 +77,24 @@ flickering city lights, horizon clouds from orbit and jumping satellite glares.
 
 ### Fixed
 
+- **Sudden bright white/golden cloud flashes across the sky (`issue_20261124_190819`, `issue_20261206_120756`,
+  `issue_20261206_151438`, `issue_20261206_160320`).** At night or twilight — whether stargazing still, scrubbing time,
+  or viewing Earth from orbit — clouds anywhere on the globe could flash pure white or golden-orange for a frame (or
+  freeze in place with dark `7×7` blocks while stationary). The beam light volume's `bvInBox()` bounds check did not
+  skip empty site slots (`o.w == 0`, zeroed axes), so whenever a lower Reflect Orbital slot vacated on an odd gather
+  frame while a higher slot stayed occupied, every cloud sample on Earth matched the vacated slot's stale center texel
+  and divided by a zero direction vector. Empty slots are now skipped in `bvInBox()`, slot handovers bake all z-blocks
+  of the gather volume in one frame, direction normalization is guarded against zero vectors, and `cloud_v2_resolve.comp`
+  sanitizes non-finite samples and releases single-frame spikes immediately.
+- **City light vertical streaks on hillsides and ridge-silhouette sprite strobing (`issue_20261203_193906`).** Looking
+  across mountain ridges at night (Changwon from 304 m, Medium/Low true-surface raster terrain), hillside city glitter
+  stretched into 14–16 px vertical "icicles" (from the coarse 2-texel DEM normal averaging opposite ridge slopes toward
+  flat plus unprojected cube-face anisotropy near cube corners) and city sprites behind ridges strobed every frame as
+  the TAA-jittered raster depth shifted half-res silhouettes. The ground footprint is now capped by the rendered
+  terrain's screen-space quad step and projected into cube-face coordinates, `scene_depth.comp` holds static terrain
+  depth while the camera is still in true-surface raster modes, and `sky_taa.comp` converges silhouette depth to the
+  sample closest to each pixel's centre. Severe flicker pixels over the reported Changwon crop: 1,092 -> 5 (218x drop);
+  vertical streaks eliminated without regressing Lille grazing-angle stability.
 - **No beam light on the ground at some reflector sites (`issue_20261203_192945`).** Where reflector sites sit close
   together (the Mojave's solar parks, 10-200 km apart), the ground under one site's beams could stay dark while a
   neighbour's was lit, depending on which site the app had picked up first. Each busy site's light covers 200 km

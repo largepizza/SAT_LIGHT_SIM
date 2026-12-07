@@ -495,7 +495,7 @@ bool beamGather(vec3 pW, float h, vec3 dir, vec3 eye, out float Esum, out vec3 d
         // direction spread a satellite's silver lining over the whole deck.
         phSum += textureLod(bvLightTex, bvUVWp(s, L, 1), 0.0).y;
     }
-    if (Esum <= 0.0) return false;
+    if (Esum <= 0.0 || dot(dS, dS) <= 1e-20) return false;
     Esum *= 1.0 / kBvScale;
     phSum *= 1.0 / kBvScale;
     dirSOut = normalize(dS);

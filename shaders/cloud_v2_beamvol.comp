@@ -447,10 +447,13 @@ void main()
     }
 
     // ── GATHER ── (a 4 x 4 x 4 block per workgroup: its beams culled into shared memory; half the blocks a frame,
-    // alternate z blocks: each cell's light is at most a frame old, ~0.25 ms saved)
-    uint  s = gl_WorkGroupID.z / uint(kBvNZ / 8);
+    // alternate z blocks: each cell's light is at most a frame old, ~0.25 ms saved; all blocks when bvPad0 != 0 so a
+    // slot that just changed hands never carries half a box of the previous site's irradiance for a frame)
+    uint  zGroups = (bvPad0 != 0u) ? uint(kBvNZ / 4) : uint(kBvNZ / 8);
+    uint  s = gl_WorkGroupID.z / zGroups;
     if (s >= min(bvSiteCount, kBvSites)) return;
-    uint  bz = (gl_WorkGroupID.z - s * uint(kBvNZ / 8)) * 2u + (bvFrame & 1u);   // the block's z index in the site
+    uint  zb = gl_WorkGroupID.z - s * zGroups;
+    uint  bz = (bvPad0 != 0u) ? zb : (zb * 2u + (bvFrame & 1u));   // the block's z index in the site
     ivec3 c = ivec3(gl_GlobalInvocationID.xy, int(bz * 4u + gl_LocalInvocationID.z));
     vec3  L = vec3(bvColCentre(vec2(c.xy)), kBvZ0 + (float(c.z) + 0.5) * kBvCellZ);
     vec2  bc; float br;

@@ -3944,7 +3944,7 @@ void SatelliteSim::recordCloudsV2(VkCommandBuffer cmd, VulkanContext &ctx, const
                           VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
         }
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cv2BvPipelines[2]);
-        vkCmdDispatch(cmd, kBvNX / 4, kBvNY / 4, (uint32_t)kBvNZ / 8u * cv2BvSites);   // half the z blocks a frame
+        vkCmdDispatch(cmd, kBvNX / 4, kBvNY / 4, (cv2BvFullBakeNow ? (uint32_t)kBvNZ / 4u : (uint32_t)kBvNZ / 8u) * cv2BvSites);   // half the z blocks a frame (all on slot handover)
         memoryBarrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
                       VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                       VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);

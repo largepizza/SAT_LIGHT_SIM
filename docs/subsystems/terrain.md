@@ -770,6 +770,24 @@ terrain_detail.glsl first; invariants and the reasons behind them:
   2%. Cost: GPU total +0.8-1.3 ms (two interleaved A/B rounds, 3 reps; sky pass +1.0) at 3 km over Lille, el -6 (RTX 3070 Ti,
   1920x1009 at 0.67); a stretch cap of 2 instead of 4 cost the same. Not in
   SKY_LITE (no jitter; 205 -> 208 KB of the 225-KB budget for the reshaped functions).
+  **Quad-footprint cap + cube-face projection + raster depth hold (2026-12-06, `issue_20261203_193906`).** On narrow
+  mountain ridges (Changwon from 304 m, `terrain_raster = 5`), two separate artefacts appeared: (1) `terrainNormDem`'s
+  ±1-texel (7.4 km) central difference averaged opposite slopes toward flat (`|cos| ~ 0.01`) and `cityGlitterLevel`
+  applied 3D ground-metre `footA` in 2D cube-face `p2` without multiplying by `lv2 = length(vec2(gCityViewE[fax]))`
+  (`~0.66` near cube-face corners), stretching hillside city glitter into 14–16 px vertical "icicles" and blurring
+  horizontal roads; and (2) in true-surface raster modes (`terrain_raster` 4/5), `recordTerrainRaster` renders
+  `seedDepthTex` with `cp.taaJitter`, so `scene_depth.comp` (`quarterPass = -1`) overwrote `sceneDepthImg` every frame
+  with jittered silhouettes and strobed occluded city sprites (`sat_point.frag`) between 3 and 248 every frame. Now
+  `sat_sky.frag` computes screen-space horizontal quad derivatives `cFootQuad` (before the `cityRun` branch, in uniform
+  Earth-hit control flow) and clamps `cFootA = min(cFootA, max(cFootQuad, cPixAng * cT))` on terrain hits (immune to
+  silhouette depth jumps where `dFdx/dFdy` are huge; captures bilinear DEM + procedural hill slope without micro-bump
+  flicker), `cityGlitterLevel` scales `fA2 = max(foot, footA * clamp(lv2, 0.5, 1.0))`, and `scene_depth.comp` accepts
+  `quarterPass = -2` when `sceneDepthHoldHash` (camera, observer, resolution, terrain settings) is unchanged to hold
+  static terrain/sea/sky depth while still updating sun shadows and dynamic meshes. Measured paused (10 frames,
+  Changwon crop `x=6..1920, y=385..649`, `terrain_raster = 5`): severe flicker `n_gt24_sd` 1,092 -> 5 (218x drop,
+  `gt24_sd` 0.216% -> 0.0010%), occluded sprite `(1688, 558)` `[248, 3, 248, 3, 248]` -> `[248]*10`, vertical streaks
+  gone; Lille regression (`issue_20261202_183246`, 6 frames): shot 1 `gt8_sd` 0.0011%, shot 3 `gt8_sd` 0.0023%;
+  `SKY_LITE` SPIR-V 209 / 225 KB.
 - **City light LOD settings (review 13, Night lights tab, UBO `cityLod` / `cityLod2`, slots 221-226):** the ground
   footprints (m per pixel) where each layer ends — "Lamp posts to" `clouds.city_posts_footprint_m` 10, "Street grid
   to" `city_grid_footprint_m` 150, "Major roads to" `city_roads_footprint_m` 350 (capped by the layout), "Street

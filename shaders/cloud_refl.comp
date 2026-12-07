@@ -505,7 +505,7 @@ void main()
                             btE += bt.x;
                         }
                         {
-                            if (btE > 0.0) {
+                            if (btE > 0.0 && dot(btD, btD) > 1e-20) {
                                 float Esum = btE * (1.0 / kBvScale);
                                 vec3  dirB = normalize(btD);
                                 float cosB = dot(dir, dirB);

@@ -1140,10 +1140,12 @@ vec3 cityGlitterLevel(vec2 p2, ivec2 dAnc, int f, int k, float foot, float footA
     vec2  v2  = vec2(gCityViewE[fax.x], gCityViewE[fax.y]);
     float lv2 = length(v2);
     vec2  vA  = lv2 > 1e-3 ? v2 / lv2 : vec2(1.0, 0.0);
-    // Along the view: the footprint ellipse's long axis (footA, 2026-12-02), so a point at a grazing view is about an
-    // input pixel tall on screen, not a tenth of one (it blinked with the jitter). The window below stretches with it
-    // (a = sgA / sgA0 along the view); at a = 1 all of this is the old round 0.55-cell window and nearest 2x2 cells.
-    float sgA  = sqrt(0.09 + 0.36 * footA * footA) / C;
+    // Along the view: the footprint ellipse's long axis (footA, 2026-12-02), projected into face
+    // coordinates (lv2: moving 1 m along the view in 3D moves lv2 m in p2, ~0.65 near cube corners),
+    // so a point at a grazing view is about an input pixel tall on screen, not stretched vertically
+    // near cube-face corners (issue_20261203_193906).
+    float fA2  = max(foot, footA * clamp(lv2, 0.5, 1.0));
+    float sgA  = sqrt(0.09 + 0.36 * fA2 * fA2) / C;
     float sgA0 = sqrt(0.09 + 0.36 * footL * footL) / C;
     float fX  = min(gCityFootX, foot);
     float sgX = sqrt(0.09 + 0.36 * fX * fX) / C;
@@ -6511,6 +6513,20 @@ void main() {
 #else
             bool cityRun = (cityLand || cityCoastK) && cloud.cityLightsStrength > 0.0 && cityLum > 1e-5;
 #endif
+#ifndef SKY_LITE
+            // Screen-space horizontal footprint of the actual rendered terrain surface (before cityRun branch so
+            // derivatives stay in uniform Earth-hit control flow). On steep bilinear DEM slopes and procedural hills
+            // where the 2-texel central-difference DEM normal averages opposite slopes toward flat (~0.01), cFootA
+            // from terrainNormDem can be 3-10x too wide and stretch glitter/roads into vertical streaks
+            // (issue_20261203_193906); min() with the measured quad step fixes those faces while staying immune to
+            // silhouette depth jumps (where dFdx/dFdy are huge) and keeping flat grazing plains (Lille) steady.
+            vec3 cQRaw  = tHit > 0.0 ? terrainQ : vec3(0.0, 0.0, obsEffH + 2.0) + max(tSeaLvl, 0.0) * dir;
+            vec3 cUpRaw = normalize(hitPt);
+            vec3 cDqX   = dFdx(cQRaw); cDqX -= cUpRaw * dot(cDqX, cUpRaw);
+            vec3 cDqY   = dFdy(cQRaw); cDqY -= cUpRaw * dot(cDqY, cUpRaw);
+            float cFootQuad = max(length(cDqX), length(cDqY))
+                            / max(1.0, cloud.skyLodScreenH / max(cloud.skyScreenH, 1.0));
+#endif
             if (cityRun) {
 #ifdef SKY_REFL
                 float cPixAng = starHdr1.x;
@@ -6536,6 +6552,7 @@ void main() {
 #ifndef SKY_LITE
                 float cCosD = (tHit > 0.0 && dot(terrainNormDem, terrainNormDem) > 0.5) ? abs(dot(dir, terrainNormDem)) : cCosS;
                 cFootA = cPixAng * cT / max(cCosD, 0.01);
+                if (tHit > 0.0) cFootA = min(cFootA, max(cFootQuad, cPixAng * cT));
 #endif
                 cityFar = cFoot >= cloud.cityLod.w;
                 if (cFoot < cloud.cityLod.w) {   // past it both patterns are uniform: orbit sees glitter (cityLightFar)

@@ -119,6 +119,34 @@ actually showed.
   replaced by a broad veiling glare). That is a new judgement for the user, not a silent close — say what
   changed and let them file it.
 
+## Fast triage and debugging discipline (avoid 45-minute harness loops)
+
+The harness launch gate costs ≥30 s plus boot per process. Treating the harness as a brute-force search engine
+(one launch per hypothesis) turns a 5-minute diagnosis into a 45-minute session. Follow these five rules:
+
+1. **Pixel forensics and metadata analysis *before* the first harness launch (0 launches).** Inspect the
+   reporter's `shot_NN.png` and `report.json` with Python first: exact RGB matrices, 2D FFT / spatial grid
+   period (e.g. a `4.5 px` or `6.0 px` period immediately identifies `kB = 3` or `kB = 4` at `render_scale = 0.67`),
+   spectral ratios (Rayleigh-reddened warm vs blue-white lightning), aspect ratios, and sidecar state (`sun_el`,
+   `terrain_raster`, `still_frames`, `sparse_block_now`, `trail`). Most blind hypotheses die before launch 1.
+2. **Check `git log` and prior open/fixed reports before theorising.** Search recent commits and `docs/subsystems/`
+   for the exact symptom and nearby dates; linking a report to a recent regression commit or an already-documented
+   open class saves hours of re-discovering prior knockout matrices.
+3. **One batched 25–60 s isolation script instead of sequential single-variable launches.** Never spend one launch
+   per toggle. Pack `report load`, a short temporal stack (6–10 frames), and 4–6 orthogonal knockouts or
+   `debugview` captures into **one** `.satcmd` script (one boot, one cooldown) so a single run falsifies multiple
+   hypotheses and separates stacked bugs at once.
+4. **Inspect zoomed visual crops and single-pixel traces after every fix — never trust whole-frame means alone.**
+   Aggregate mean/p99 numbers can improve while the reported artefact is untouched. Always compare 4× zoomed crops
+   around the pin/area and per-pixel frame traces before claiming a fix.
+5. **Split fast iteration from heavy gates, and time-box non-deterministic bugs.** During hypothesis iteration,
+   bundle the target repro plus key regression views into one <90 s batch (and use `path play ... scale=0.25` when
+   scanning a long trail for transient spikes); run heavy gates (`selftest.py`, `tstab.py`, `hitch_check.py`) only
+   after the fix is visually and numerically confirmed. If a bug matches a known non-deterministic GPU/driver class,
+   fails to reproduce in 2–3 targeted replays, and static shader/barrier/`spirv-val` audits find no deterministic
+   path, stop burning harness time, record the forensic evidence, and propose either a defensive clamp or targeted
+   live-session instrumentation.
+
 ## Clustering rules
 
 - **One cluster = one root cause one agent can fix.** Same subsystem, same mechanism. If the fix for A cannot

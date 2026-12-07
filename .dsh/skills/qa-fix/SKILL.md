@@ -36,6 +36,19 @@ Then `read_image` the reporter's `shot_NN.png` (crop first if the brief names on
 they do not match, find out why before going on: wrong build, a setting, time not paused, a different
 resolution. Say which in the report back.
 
+**Fast diagnosis discipline (no 45-minute blind harness sweeps):**
+- Run Python pixel forensics (RGB patches, 2D FFT / grid period, aspect ratio, `report.json` state & trail) and
+  check `git log` / `docs/subsystems/` for related recent commits or open bugs *before* launching the harness.
+- Combine reproduction + 4–6 orthogonal setting knockouts / `debugview` captures into **one** batched `.satcmd`
+  script (~25–60 s) instead of one launch per hypothesis. Use `path play ... scale=0.25` when scanning long trails
+  for transient flashes.
+- After each edit, inspect 4× zoomed crops around the pin/area and per-pixel temporal traces — never rely solely on
+  whole-frame means. Keep hypothesis iteration in one <90 s batch and run heavy gates (`selftest`, `tstab`,
+  `hitch_check`) only once the fix is visually and numerically confirmed.
+- **Non-determinism stop rule:** if an issue matches a known non-deterministic GPU/driver class, does not reproduce
+  in 2–3 targeted replays, and static shader/barrier/`spirv-val` checks find no deterministic path, stop burning
+  harness time, record the forensic evidence, and report `not reproducible` (with optional defensive mitigation).
+
 ## 3. Fix
 
 Minimal, in the mechanism the hypothesis names. Do not retune anything the report does not mention, and do not
