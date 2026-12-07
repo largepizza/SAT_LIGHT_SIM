@@ -586,6 +586,7 @@ void SatelliteSim::init(VulkanContext &ctx)
     createOcclusionDescriptors(ctx);
     createOcclusionPipelines(ctx);
     createReflectorCensus(ctx); // the Reflectors tab's census: the orbit set + its own (SatelliteSimReflectorSites.cpp)
+    createSatStats(ctx);        // satellite light statistics & sweeps (SatelliteSimSatStats.cpp)
     createCloudMarchDescriptors(ctx); // needs cloudParamsBuf from createGlowResources above
     createCloudMarchPipeline(ctx);
     createTerrainClip(ctx);           // the height clipmap: its set layout joins the depth and sky pipeline layouts
@@ -4199,6 +4200,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
     {
         ctx.writeTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 2);
     }
+    recordSatStats(cmd, ctx, orbitPc); // satellite light statistics & sweeps (runs even when paused)
     ctx.writeTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 3);
 
     // ── Dispatch: cloud_march.comp — half-resolution cloud/cirrus march (C15-perf) ──────────
@@ -9244,6 +9246,7 @@ void SatelliteSim::cleanup(VkDevice device)
     }
 
     // ── Orbit & part-occlusion pipelines ───────────────────────────────────────
+    destroySatStats(device);        // (its pipeline layout holds orbitDescLayout)
     destroyReflectorCensus(device); // (its pipeline layout holds orbitDescLayout)
     vkDestroyPipeline(device, orbitPipeline, nullptr);
     vkDestroyPipelineLayout(device, orbitPipeLayout, nullptr);
@@ -10966,6 +10969,16 @@ void SatelliteSim::recordFrameReadbacks(VkCommandBuffer cmd, VulkanContext &ctx)
     copy(beamGlowDomeBuf, rbBeamGlowDome, sizeof(float) * kNumBeamGlowSectors);
     if (censusRanS[ctx.frameSlot])
         copy(censusBuf, rbCensus, sizeof(GpuReflectorCensus)); // the reflector-site census (SatelliteSimReflectorSites.cpp)
+    if (satStatsSlotMaskS[ctx.frameSlot] != 0u)
+    {
+        // Copy only up through the highest active slot (slot 0 = live, slots 1..4 = sweep batch).
+        uint32_t mask = satStatsSlotMaskS[ctx.frameSlot];
+        uint32_t hiSlot = 0u;
+        for (uint32_t s = 0u; s < kSatStatsSlots; ++s)
+            if ((mask & (1u << s)) != 0u)
+                hiSlot = s;
+        copy(satStatsBuf, rbSatStats, (VkDeviceSize)(hiSlot + 1u) * sizeof(GpuSatStatsSlot));
+    }
     // The head of the clouds' flash buffer (the lightning pass's flash list, rain map, light at the eye, tornado
     // columns; the eval counters): the host reads the slot's copy.
     if (cv2FlashBuf && cv2FlashHeadBuf)

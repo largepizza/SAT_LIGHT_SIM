@@ -512,6 +512,12 @@ static_assert(sizeof(GpuSatLobe) == 64, "GpuSatLobe layout mismatch");
 static constexpr float kSunAlpha = 0.00208f;
 static constexpr float kSunW_GGX = 1.125f, kSunK_GGX = 4.0f;   // w(x) for GGX lobes
 static constexpr float kSunW_Beck = 0.5625f, kSunK_Beck = 3.0f; // and Beckmann lobes
+// Exact limb-darkened solar disc convolved with narrow Beckmann mirror roughness (2026-12-07):
+// for ultra-sharp Beckmann mirrors (α < 0.00158, α² < kMirrorSunDiscMaxA2), folding the Sun's 0.2666 deg disc
+// into a Gaussian (or worse, GGX's 1/θ⁴ tail) smears the beam kilometers past the real solar limb. Keep in step
+// with sat_photometry_common.glsl / sat_mesh.frag.
+static constexpr float kSunAngularRadiusRad = 0.004654f; // Sun angular radius (rad, 0.2666 deg)
+static constexpr float kMirrorSunDiscMaxA2  = 2.5e-6f;   // α ≈ 0.00158 threshold for sharp Beckmann solar-disc path
 
 struct SatLobeBakeStats
 {

@@ -201,11 +201,59 @@ layout(set = 0, binding = 7) buffer SatListBuf {
     vec4  nearRel[NEAR_EXACT_MAX];
 };
 
-// Workgroup-aggregated append: one global atomicAdd per 64 satellites instead of one per
-// visible satellite (several hundred thousand same-address atomics at 10M). Shared memory +
-// barrier() rather than subgroup ballot — core GLSL 450, so nothing to check on MoltenVK/GCN1.
+// ── Workgroup-aggregated append / SAT_STATS globals ───────────────────────────
 shared uint sWgCount;
 shared uint sWgBase;
+
+#ifdef SAT_STATS
+// ── Satellite light statistics pass (-DSAT_STATS -> sat_orbit_stats.comp.spv) ──
+// Reuses set 0 (read-only: never mutates visible[], reflectBeams[], beamGlowDome[],
+// occJobs[], or nearCand[]) and writes per-constellation / elevation / magnitude
+// histograms into set 1 (5 slots: slot 0 = live frame, slots 1..4 = fast GPU sweep).
+const uint STATS_MAX_CONST = 64u;
+const uint STATS_EL_BANDS  = 5u;   // 0: 0-10, 1: 10-20, 2: 20-30, 3: 30-45, 4: 45-90 deg
+const uint STATS_MAG_BINS  = 32u;  // bin 0: <= -3.5, bin b (1..30): (-3.5+0.5*(b-1), -3.5+0.5*b], bin 31: > 11.5
+const uint STATS_SLOTS     = 5u;
+
+struct SatStatsParams {
+    vec4  moonDirECI_light; // xyz = moonDirECI, w = moonLight (phase law)
+    vec4  skyTerms;         // x = extinctionCoeff, y = daySuppression, z = moonSuppression, w = deltaTLo
+    ivec4 meta;             // x = scenNowSec, y = useLightDome, z = pad0, w = pad1
+    vec4  lightDome[4];     // 16 azimuth sectors packed into 4 vec4s
+};
+layout(set = 1, binding = 0) uniform SatStatsParamsUBO {
+    SatStatsParams statsParams[STATS_SLOTS];
+};
+
+struct SatStatsSlot {
+    uint totalAboveHoriz[STATS_MAX_CONST];
+    uint totalSunlit[STATS_MAX_CONST];
+    uint physPeakFlare[STATS_MAX_CONST];
+    uint skyPeakFlare[STATS_MAX_CONST];
+    uint physFluxSum[STATS_MAX_CONST];
+    uint physFluxBand[STATS_EL_BANDS];
+    uint physFluxFaintBand[STATS_EL_BANDS];
+    uint padBand[6];
+    uint physHist[STATS_MAX_CONST * STATS_EL_BANDS * STATS_MAG_BINS];
+    uint skyHist[STATS_MAX_CONST * STATS_EL_BANDS * STATS_MAG_BINS];
+    uint physOmegaSum[STATS_EL_BANDS * STATS_MAG_BINS];
+    uint skyOmegaSum[STATS_EL_BANDS * STATS_MAG_BINS];
+};
+layout(set = 1, binding = 1) buffer SatStatsBuf {
+    SatStatsSlot statsSlots[];
+};
+
+uint  gStatsConstIdx  = 0u;
+float gStatsLitFactor = 0.0;
+float gStatsOmegaRadS = 0.0;
+vec3  gStatsLosECI    = vec3(0.0, 0.0, 1.0);
+
+#define EVAL_DELTA_T_LO  statsParams[pc.padMask0].skyTerms.w
+#define EVAL_SCEN_NOW_S  statsParams[pc.padMask0].meta.x
+#else
+#define EVAL_DELTA_T_LO  deltaTLo
+#define EVAL_SCEN_NOW_S  scenNowSec
+#endif
 
 // ── Reflector ground targets: static per-target ECEF direction + ground radius ────────────────
 // Uploaded once at target-generation time and never rewritten per frame (unlike the old per-frame
@@ -826,22 +874,22 @@ bool processSatellite(uint i, out SatVisible rec, out uint outOccJobIdx)
         orb = orbits[i];
         // Destroyed / re-entered, or dead (tumbling). Before the scenario epoch only what the player broke up (a
         // breakup before the CME starts the scenario there: negative seconds); the words are kNever otherwise.
-        if (int(kw[2u * i + 1u]) <= scenNowSec)
+        if (int(kw[2u * i + 1u]) <= EVAL_SCEN_NOW_S)
             return false;
         // The deployment era (2026-10-20, SatelliteSimLaunches.cpp rosterLife): the roster's born / gone seconds after
         // the dead / end words (2 more per satellite): a slot whose first fill has not arrived, or a retired group.
         {
             uint nR = poolBase - LAUNCH_CAP;
-            if (scenNowSec < int(kw[2u * nR + 2u * i]) || scenNowSec >= int(kw[2u * nR + 2u * i + 1u]))
+            if (EVAL_SCEN_NOW_S < int(kw[2u * nR + 2u * i]) || EVAL_SCEN_NOW_S >= int(kw[2u * nR + 2u * i + 1u]))
                 return false;
         }
-        deadNow = int(kw[2u * i]) <= scenNowSec;
+        deadNow = int(kw[2u * i]) <= EVAL_SCEN_NOW_S;
     } else {
         bool isLaunch = i < poolBase;
         uint j = isLaunch ? (i - (poolBase - LAUNCH_CAP)) | 0x20000000u : i - poolBase; // (the tumble axis hash)
         uint w = isLaunch ? poolWord0 - 16u * LAUNCH_CAP + (i - (poolBase - LAUNCH_CAP)) * 16u : poolWord0 + j * 16u;
         int born = int(kw[w + 13u]), death = int(kw[w + 14u]);
-        if (scenNowSec < born || scenNowSec >= death)
+        if (EVAL_SCEN_NOW_S < born || EVAL_SCEN_NOW_S >= death)
             return false;
         uint tc = kw[w + 15u];
         orb.typeIdx = tc & 0xFFFFu;
@@ -865,7 +913,7 @@ bool processSatellite(uint i, out SatVisible rec, out uint outOccJobIdx)
         poolFlux = uintBitsToFloat(kw[w + 12u]);
         // Kepler: M = M_epoch + n·deltaT (exact two-float product), argp and raan linear in time.
         float n = uintBitsToFloat(kw[w + 3u]);
-        float M = orbitPhase(uintBitsToFloat(kw[w + 0u]), n, pc.deltaT, deltaTLo);
+        float M = orbitPhase(uintBitsToFloat(kw[w + 0u]), n, pc.deltaT, EVAL_DELTA_T_LO);
         float argp = uintBitsToFloat(kw[w + 1u]) + uintBitsToFloat(kw[w + 8u]) * pc.deltaT;
         float raan = uintBitsToFloat(kw[w + 2u]) + uintBitsToFloat(kw[w + 9u]) * pc.deltaT;
         float a = uintBitsToFloat(kw[w + 4u]), e = uintBitsToFloat(kw[w + 5u]);
@@ -897,9 +945,9 @@ bool processSatellite(uint i, out SatVisible rec, out uint outOccJobIdx)
     if (!isPool) {
     // ── Orbital phase (epoch-delta trick + a two-float product, see orbitPhase) ─
     // orb.u0 = fmod(original_u0 + meanMot*epochT0, 2π), so phase = u0 + meanMot*deltaT.
-    float u    = orbitPhase(orb.u0, orb.meanMot, pc.deltaT, deltaTLo);
+    float u    = orbitPhase(orb.u0, orb.meanMot, pc.deltaT, EVAL_DELTA_T_LO);
     if (deadNow && (orb.constIdx & FORMATION_BIT) != 0u)
-        u += TWO_PI * formationDrift(i, uint(scenNowSec - int(kw[2u * i])), fract(pc.deltaT));
+        u += TWO_PI * formationDrift(i, uint(EVAL_SCEN_NOW_S - int(kw[2u * i])), fract(pc.deltaT));
     float cosU = cos(u);
     float sinU = sin(u);
 
@@ -941,8 +989,8 @@ bool processSatellite(uint i, out SatVisible rec, out uint outOccJobIdx)
         orb.tumbleAxisZ = ax.z;
         orb.tumbleRate = 0.0;
         // A floored modulo (before the CME the seconds are negative; GLSL's % is undefined there): uint(s) is s + 2^32.
-        uint tm = uint(scenNowSec) % Pd;
-        if (scenNowSec < 0)
+        uint tm = uint(EVAL_SCEN_NOW_S) % Pd;
+        if (EVAL_SCEN_NOW_S < 0)
             tm = (tm + Pd - (0xFFFFFFFFu % Pd + 1u) % Pd) % Pd;
         orb.tumblePhase = ph0 + TWO_PI * (float(tm) + fract(pc.deltaT)) / float(Pd);
         orb.constIdx &= ~FORMATION_BIT;              // its tumble slots now hold the tumble, not the formation
@@ -951,6 +999,7 @@ bool processSatellite(uint i, out SatVisible rec, out uint outOccJobIdx)
     }
     vec3 relPos = satECI - pc.obsECI;
 
+#ifndef SAT_STATS
     // ── Close range: the CPU's vector (double) in place of the subtraction above ───────────────────────────────────
     // satECI and obsECI are floats of ~7e6 m: the phase, its sine and cosine and the products each round to ~0.5 m,
     // differently every frame, so the difference carries 1-3 m of noise whatever the range: nothing at 500 km, a
@@ -975,6 +1024,7 @@ bool processSatellite(uint i, out SatVisible rec, out uint outOccJobIdx)
             }
         }
     }
+#endif
 
     // ── Earth occultation cull ────────────────────────────────────────────────
     // When sinEl < elevCutoff the infinite line of sight passes through Earth
@@ -1142,6 +1192,7 @@ bool processSatellite(uint i, out SatVisible rec, out uint outOccJobIdx)
         // needs to be to actually see it is a render-time distance check in the consumer shaders
         // (cloud_march.comp / sat_sky.frag) instead, using a smooth cutoff rather than a fragile
         // horizon test — see TERRAIN_PLAN.md C12 follow-up #5 for the full rationale.
+#ifndef SAT_STATS
         if (bestIdx >= 0) {
             vec3 targetECI    = targetLivePos(bestIdx);
             vec3 targetRelPos = targetECI - pc.obsECI;
@@ -1265,6 +1316,7 @@ bool processSatellite(uint i, out SatVisible rec, out uint outOccJobIdx)
                 }
             }
         }
+#endif
     }
 
     // ── ECI-relative position → local ENU sky direction ───────────────────────
@@ -1356,6 +1408,19 @@ bool processSatellite(uint i, out SatVisible rec, out uint outOccJobIdx)
                      (highlightFlag < 0.0 ? -1.0 : 1.0) * (1.0 + mergeF + hlDebris + 512.0 * round(2.0 * (gateF - 1.0))),
                      range, meshPx);
 
+#ifdef SAT_STATS
+    gStatsConstIdx  = orb.constIdx & CONST_IDX_MASK;
+    gStatsLitFactor = litFactor;
+    {
+        vec3 vSatECI = velHat * (orb.R_sat * orb.meanMot);
+        vec3 vObsECI = vec3(-K_OMEGA_EARTH * pc.obsECI.y, K_OMEGA_EARTH * pc.obsECI.x, 0.0);
+        vec3 vRel    = vSatECI - vObsECI;
+        vec3 losHat  = -satToObs;
+        float vPerp  = length(vRel - losHat * dot(vRel, losHat));
+        gStatsOmegaRadS = vPerp / max(range, 100.0);
+        gStatsLosECI    = losHat;
+    }
+#else
     // ── Tier 1 part-occlusion job enqueue (sky + extinction pre-culled) ────────
     // Write SatOccJob directly into occJobs[] here so only a single uint index crosses the
     // workgroup barrier in main() (saves ~31 VGPRs on every satellite).
@@ -1429,6 +1494,7 @@ bool processSatellite(uint i, out SatVisible rec, out uint outOccJobIdx)
             }
         }
     }
+#endif
     return true;
 }
 
@@ -1476,6 +1542,109 @@ void main()
     atomicAdd(cDir[3 * bestIdx + 0], d.x);
     atomicAdd(cDir[3 * bestIdx + 1], d.y);
     atomicAdd(cDir[3 * bestIdx + 2], d.z);
+}
+#elif defined(SAT_STATS)
+void main()
+{
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= pc.satCount) return;
+
+    SatVisible rec;
+    uint occJobIdx = 0xFFFFFFFFu;
+    if (!processSatellite(i, rec, occJobIdx))
+        return;
+
+    // Sky statistics cover the upper hemisphere (local elevation >= 0 deg).
+    vec3 skyDir = rec.skyDir;
+    if (skyDir.z < 0.0)
+        return;
+
+    uint sIdx = min(pc.padMask0, STATS_SLOTS - 1u);
+    uint cIdx = min(gStatsConstIdx, STATS_MAX_CONST - 1u);
+
+    // Disjoint elevation bands: 0: 0-10, 1: 10-20, 2: 20-30, 3: 30-45, 4: 45-90 deg.
+    uint elBand = 0u;
+    if      (skyDir.z >= 0.70710678) elBand = 4u; // >= 45 deg
+    else if (skyDir.z >= 0.50000000) elBand = 3u; // >= 30 deg
+    else if (skyDir.z >= 0.34202014) elBand = 2u; // >= 20 deg
+    else if (skyDir.z >= 0.17364818) elBand = 1u; // >= 10 deg
+
+    atomicAdd(statsSlots[sIdx].totalAboveHoriz[cIdx], 1u);
+    if (gStatsLitFactor > 0.05)
+        atomicAdd(statsSlots[sIdx].totalSunlit[cIdx], 1u);
+
+    float rawFlare = rec.flareIntensity;
+    if (rawFlare <= 1e-20)
+        return;
+
+    // ── Atmospheric extinction (exact match to sat_flare.comp) ────────────────
+    float extCoeff = statsParams[sIdx].skyTerms.x;
+    float colRay   = atmColumn(pc.obsECI, gStatsLosECI, rec.rangeM, ATM_H_RAY);
+    float colAer   = atmColumn(pc.obsECI, gStatsLosECI, rec.rangeM, ATM_H_AER);
+    float extMag   = extCoeff * (ATM_F_RAY * colRay + (1.0 - ATM_F_RAY) * colAer);
+    float extinctT = pow(10.0, -0.4 * extMag);
+    float physFlare = rawFlare * extinctT;
+
+    // ── Sky-gated / perceived suppression (exact match to sat_flare.comp) ─────
+    float sunElev     = dot(pc.sunDirECI, normalize(pc.obsECI));
+    float tDay        = clamp((sunElev + 0.05) / 0.39, 0.0, 1.0);
+    float dayBright   = tDay * tDay;
+    float obsHeight   = max(0.0, length(pc.obsECI) - R_EARTH);
+    float atmFrac     = 1.0 - clamp((obsHeight - 40000.0) / 60000.0, 0.0, 1.0);
+    float daySupp     = statsParams[sIdx].skyTerms.y;
+    float moonSupp    = statsParams[sIdx].skyTerms.z;
+    float moonElev    = dot(statsParams[sIdx].moonDirECI_light.xyz, normalize(pc.obsECI));
+    float tm          = clamp(moonElev / 0.5, 0.0, 1.0);
+    float moonBright  = tm * tm * statsParams[sIdx].moonDirECI_light.w;
+    float dayTerm     = 1.0 / (1.0 + dayBright * daySupp * atmFrac);
+    float dayTerm0    = 1.0 / (1.0 + 0.0164366 * daySupp * atmFrac);
+    float nightF      = mix(1.0, clamp(-sunElev * 5.0, 0.0, 1.0), atmFrac);
+    float effectFlare = physFlare * min(dayTerm, max(nightF, dayTerm0)) / (1.0 + moonBright * moonSupp * atmFrac);
+
+    if (statsParams[sIdx].meta.y != 0) {
+        float azLP = mod(atan(skyDir.x, skyDir.y) + TWO_PI, TWO_PI);
+        float secF = azLP * (16.0 / TWO_PI) - 0.5;
+        int   sec0 = int(floor(secF));
+        float secFrac = secF - float(sec0);
+        int   sec0w = ((sec0 % 16) + 16) % 16;
+        int   sec1w = (sec0w + 1) % 16;
+        float d0 = statsParams[sIdx].lightDome[sec0w >> 2][sec0w & 3];
+        float d1 = statsParams[sIdx].lightDome[sec1w >> 2][sec1w & 3];
+        float domeAz = mix(d0, d1, secFrac);
+        float elevFalloff = 0.35 / (max(skyDir.z, 0.0) + 0.35);
+        float domeVal = clamp(domeAz * (0.4 + 0.6 * elevFalloff), 0.0, 1.0);
+        effectFlare *= 1.0 - domeVal * 0.85;
+    }
+
+    uint omegaU = uint(clamp(round(gStatsOmegaRadS * 1.0e5), 0.0, 1.0e7)); // 0.01 mrad/s units
+
+    if (physFlare > 1e-10) {
+        atomicMax(statsSlots[sIdx].physPeakFlare[cIdx], floatBitsToUint(physFlare));
+        float physMag = 6.0 - 2.5 * log2(max(physFlare, 1e-30) / 0.008) * 0.30103;
+        uint  pBin = uint(clamp(int(ceil((physMag + 3.5) * 2.0)), 0, int(STATS_MAG_BINS - 1u)));
+        uint  hIdx = (cIdx * STATS_EL_BANDS + elBand) * STATS_MAG_BINS + pBin;
+        atomicAdd(statsSlots[sIdx].physHist[hIdx], 1u);
+        atomicAdd(statsSlots[sIdx].physOmegaSum[elBand * STATS_MAG_BINS + pBin], omegaU);
+
+        // Flux in 1e-5 mag-0 star units (mag 6.0 -> ~398, mag 0.0 -> 100000, capped at 2e6 ~ mag -3.25).
+        float fluxMag0 = physFlare * 0.49763396;
+        uint  fluxU = uint(clamp(round(fluxMag0 * 1.0e5), 0.0, 2.0e6));
+        if (fluxU > 0u) {
+            atomicAdd(statsSlots[sIdx].physFluxSum[cIdx], fluxU);
+            atomicAdd(statsSlots[sIdx].physFluxBand[elBand], fluxU);
+            if (physMag >= 6.0)
+                atomicAdd(statsSlots[sIdx].physFluxFaintBand[elBand], fluxU);
+        }
+    }
+
+    if (effectFlare > 1e-10) {
+        atomicMax(statsSlots[sIdx].skyPeakFlare[cIdx], floatBitsToUint(effectFlare));
+        float skyMag = 6.0 - 2.5 * log2(max(effectFlare, 1e-30) / 0.008) * 0.30103;
+        uint  sBin = uint(clamp(int(ceil((skyMag + 3.5) * 2.0)), 0, int(STATS_MAG_BINS - 1u)));
+        uint  hIdx = (cIdx * STATS_EL_BANDS + elBand) * STATS_MAG_BINS + sBin;
+        atomicAdd(statsSlots[sIdx].skyHist[hIdx], 1u);
+        atomicAdd(statsSlots[sIdx].skyOmegaSum[elBand * STATS_MAG_BINS + sBin], omegaU);
+    }
 }
 #else
 void main()

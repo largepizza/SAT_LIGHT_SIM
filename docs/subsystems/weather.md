@@ -1686,13 +1686,20 @@ lists its sections and topics with line numbers. New notes go next to the sectio
   - **Tick**: with storms stamped a face is due once "Weather cube tick (s)" behind (`clouds_v2.weather_tick_s` 10, no UI;
     was a fixed 45 s: every re-bake stepped a hurricane's arms ~2 km). 10 s is <= ~0.5 km of a hurricane's motion, a tenth
     of a texel. Faces out of view (the cap the eye sees, acos(R / (R + h)), + 54.7 deg of a face's half-width + 6 deg) are
-    due at a quarter of the rate. Outside time warp a due face is baked over `kCv2WxSlices` (4) frames of rows (`wx.z` =
-    the first row; ~0.13-0.32 ms a slice). In time warp (`6 x frameDt > due`) the faces go in one dispatch with a FACE MASK
-    (`evo1.w`'s bits; the dispatch's z is the n-th set face) and a quota of ceil(faces in view x frameDt / tick) a frame,
-    the most behind first, in view first, one out of view when the quota leaves room; all six after a settings change or
-    a jump. With time held (paused, `wait settle`) every face is re-baked when the storms uploaded change
-    (`cv2WxStormSig`: tower / shield / cyclone counts): a cube baked on a jump's frame before the catalog had that moment's
-    storms kept a hurricane without its arms until time ran.
+    due at a quarter of the rate. **Continuous visible-rect updates** (2026-12-07, issue_20261207_124735 "Cloud steps"):
+    whenever `cv2WxRectBake` is on and the observer's visible cap fits in small face rectangles (`weatherViewRect`, e.g.
+    ~8-15% of one face from the ground), all non-empty visible rectangles bake together at a much finer cadence `rectDue`
+    (`0.15 s` of sim time when total visible rect share <= 0.25, ramping linearly up to `due` over share `0.25..1.0`),
+    both inside and outside fast time warp. At `10x` and faster on the ground every frame updates the visible weather cap
+    (~0.32 ms on RTX 3070 Ti for ~15% face area across 2 faces, zero visible lag in both forward and reverse time;
+    `cv2WxRectT` tracks each face's last rect/full write time so `fabs(t - cv2WxRectT[f])` works in reverse time too, and
+    harness `state` -> `weather.cube.rect_lag_s` reports it); at `1x` it runs once every ~9 frames (~0.036 ms/frame
+    amortized, sub-LSB of 8-bit coverage). Background full faces and outside-rect areas still update at `4 x due` (in
+    `kCv2WxSlices` (4) row slices outside fast time warp, so there are no full-face frame-time spikes). From orbit where
+    `weatherViewRect` does not apply or `totalRectShare` approaches 1, `due` keeps the original `10 s` / quota cadence.
+    With time held (paused, `wait settle`) every face is re-baked when the storms uploaded change (`cv2WxStormSig`: tower /
+    shield / cyclone counts): a cube baked on a jump's frame before the catalog had that moment's storms kept a hurricane
+    without its arms until time ran.
   - Measured (RTX 3070 Ti, 1600x900, the user's settings, Hurricane Sara from 950 km): march 16.13 vs 16.22 ms (1024),
     128 registers; bake ~0.7-1.3 ms a face (level 0 ~0.4 + stamp, level 1 ~0.27, coarser ~0.2); 1x: a 0.13-0.3 ms slice
     on ~5% of frames; 1 min/s: slices, ~0.4 ms a frame; 5 min/s: 2 faces a frame (~2.6 ms); 1 h/s: 4 faces (~5 ms, was

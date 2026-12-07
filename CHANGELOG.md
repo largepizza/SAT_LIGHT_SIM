@@ -1,5 +1,35 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Satellite Light Statistics profiling panel.** Accessible from a new Hubble-style satellite icon on the bottom-right HUD bar (`TimeSatStatsBtn`, `winId = 15`), backed by a zero-idle-cost GPU compute variant of `sat_orbit.comp` (`-DSAT_STATS` → `sat_orbit_stats.comp.spv`). Supports instant re-slicing across **Physical V** vs **Sky-Gated** brightness, elevation cutoffs (`>0°`, `>10°`, `>20°`, `>30°`), and 0.5-mag thresholds (`≤0`..`≤10` presets + steppers); per-constellation and per-category tables with click-to-highlight and A/B **Pin Baseline** deltas; **Integrated Diffuse Sky Brightening** (NSB % over 22.0 mag/arcsec², Δmag/arcsec², μcd/m², plus unresolved `mag ≥ 6` fog); **Survey & Astrophotography Trail Rate** (expected trails/exposure and contamination probability across Rubin/LSST, Wide-field Astro, Deep-sky Scope, and All-sky Camera presets); **Over Time** curves with Civil/Nautical/Astronomical twilight shading, Solar-Elevation X-axis toggle, live rolling tape, and fast headless GPU sweeps (**Night**, **24h**, and **June vs. December Solstice** comparison); **Distribution** CDF/Histogram and 3-zone elevation breakdown; and self-describing **CSV** and **JSON** exports into `user_data/exports/`.
+- **Horizon & limb Rayleigh reddening on satellite points and flares.** `sat_flare.comp` now tints non-highlighted
+  satellites along the observer→satellite line of sight using its curved-Earth molecular column (`atmRayleighTint` in
+  `atmosphere.glsl`, matching `common.glsl`'s Rayleigh optical depths and scaling with the Extinction slider). Overhead
+  and deep-space satellites stay neutral white while low-elevation and Earth-limb flares shift smoothly through warm
+  yellow to amber-orange across point sprites, bloom coronas, and diffraction glares — matching the reddened Reflect
+  Orbital beams.
+
+### Fixed
+
+- **Continuous cloud evolution during timelapses.** `SatelliteSim::recordWeatherEvolution` previously held the weather
+  cube frozen for `weather_tick_s` (`10 s` of sim time, or `37.5 s` with storms off) at `1x`, `10x`, and `1 min/s`
+  before re-baking a full 2048 face across 4 row slices, causing clouds near the coverage threshold to pop, thin out,
+  or reshape in chunky 10-second steps. From ground and low-altitude viewpoints where the visible cap fits in small
+  `weatherViewRect` patches (~8–15% of a face), all visible patches now re-bake together continuously (`~0.15 s`
+  sim-time cadence — every frame at `10x` and faster, ~0.32 ms GPU, and every ~9 frames at `1x`), with background full
+  faces still sliced at `4× due` and orbital views keeping their existing cadence. Also fixed reverse-time visible-rect
+  lag tracking (`REV 10x`, etc.) where `std::max(cv2WxRectT, cv2WxBakedT)` previously pinned lag to the older full-face
+  timestamp.
+- **Reflect Orbital off-axis mirror flare tail.** Switched the `"mirror"` material preset from GGX to Beckmann with an
+  exact limb-darkened solar-disc convolution for ultra-sharp Beckmann mirrors (`α < 0.00158`) across CPU photometry,
+  GPU photometry, and mesh parity checks, eliminating the unphysical GGX `1/θ⁴` tail that kept 55 m reflectors flaring
+  around mag `−5` tens of kilometers outside their target spot. Added a realistic `0.8%` diffuse scatter floor to
+  Reflect Orbital's aluminized film so mirrors drop cleanly past the real elliptical solar-disc footprint to a normal
+  naked-eye sunlit spacecraft (`~mag +0.4` overhead to `+2.1` at `30°` elevation) outside the beam.
+
 ## v1.2.4 — 2026-12-06
 
 A patch focused on Reflect Orbital lighting accuracy (orbits, targeting, linear cloud/terrain/ocean shadows, smooth

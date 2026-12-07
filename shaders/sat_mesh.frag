@@ -102,6 +102,27 @@ float specCos(vec3 N, vec3 V, vec3 L, float a2, float f0, bool beckmann, bool su
     float sin2 = dot(cx, cx); // exact near the peak, where 1 − nh² cancels
     float lh = max(dot(L, H), 0.0);
     float F  = f0 > 0.0 ? f0 + (1.0 - f0) * pow(1.0 - lh, 5.0) : 0.0; // F0 = 0: no specular (SatModel.cpp lobeIntensity)
+    // Ultra-sharp Beckmann mirrors lit by the Sun (2026-12-07; mirrors SatModel.cpp / sat_photometry_common.glsl).
+    if (sunDisc && beckmann && a2 < 2.5e-6) {
+        if (F <= 0.0) return 0.0;
+        const float kSunR = 0.004654;
+        vec3  r     = 2.0 * nl * N - L;
+        float theta = atan(length(cross(r, V)), clamp(dot(r, V), -1.0, 1.0));
+        float w     = max(2.0 * sqrt(max(a2, 0.0)), 1e-5);
+        float x     = (theta - kSunR) / w;
+        if (x > 8.5) return 0.0;
+        float ax    = abs(x);
+        float t     = 1.0 / (1.0 + 0.3275911 * ax);
+        float poly  = t * (0.254829592 + t * (-0.284496736 + t * (1.421413741 + t * (-1.453152027 + t * 1.061405429))));
+        float erfcA = poly * exp(-min(ax * ax, 80.0));
+        float gate  = 0.5 * (x >= 0.0 ? erfcA : 2.0 - erfcA);
+        float wr2   = (w / kSunR) * (w / kSunR);
+        float u2    = min((theta / kSunR) * (theta / kSunR), 1.0);
+        float mu    = sqrt((1.0 - u2) + 0.5 * wr2) / sqrt(1.0 + 0.5 * wr2);
+        float ld    = 1.0 - 0.6 * (1.0 - mu);
+        float pSun  = ld * gate / (0.8 * PI * kSunR * kSunR * (1.0 + 0.32 * wr2));
+        return PI * F * pSun * min(nl / nv, 1.0);
+    }
     float a2q = a2, nq2 = 0.0;
     if (sunDisc) {
         float a2m = a2;

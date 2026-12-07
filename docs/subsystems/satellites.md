@@ -103,6 +103,15 @@ also now owns the attitude types (`AttTarget`/`AttLaw`/`JointMode`/`AttitudeGrou
   Against a brute-force limb-darkened-disc convolution: peak within 0.006 (GGX) / 0.036 (Beckmann) mag to 75 deg of
   incidence, a round reflected beam. Until then one isotropic `SUN_ALPHA` = 0.0023: 1/cos θ too bright at oblique
   incidence (-0.95 mag at 70 deg) and cos θ too narrow across the plane of incidence (the Iridium flare validation).
+  **Ultra-sharp Beckmann mirrors (`a2Mat < kMirrorSunDiscMaxA2` = 2.5e-6, α < 0.00158; 2026-12-07):** when lit by
+  the Sun (`sunDisc`), `lobeIntensity()` / `sat_photometry_common.glsl` `lobeSpecular()` / `sat_mesh.frag` `specCos()`
+  evaluate the limb-darkened solar disc (`kSunAngularRadiusRad` = 0.004654 rad, u = 0.6) convolved with the mirror's
+  narrow Gaussian slope width `w = 2 α` (Abramowitz-Stegun `erfc` gate, reciprocal `min(ns, no)` cosine factor) instead
+  of folding `kSunAlpha` into a microfacet NDF — eliminating the GGX 1/θ⁴ tail (which held a 55 m reflector at ~mag −5
+  fifty km outside its beam) and Beckmann's wide Gaussian skirt past the limb. The `"mirror"` preset is Beckmann
+  (`alpha 0.0005`, `F0 0.90`); `iridium_block1.json` keeps `"distribution": "ggx"` explicitly for its Ron Lee 1997 fit,
+  and `reflect_orbital.json` adds `diffuse_albedo 0.008` (realistic ~0.8% VDA film / seam scatter, ~mag +0.4 overhead
+  to +2.1 at 30 deg outside the beam).
   Callers: `satLobeIntensitySun()` (a lobe's own α²) for sunlight, `satLobeIntensity()` (α² with an isotropic source
   folded in) for the Earth; never add kSunAlpha² by hand. No `mirrorBoost`/`crossSection`/`specExp` hacks.
   **A material's haze** (2026-10-21, JSON `"haze": {"fraction", "roughness"}`, `SatMaterial::hazeFraction`): a share

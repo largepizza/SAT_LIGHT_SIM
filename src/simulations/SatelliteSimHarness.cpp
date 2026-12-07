@@ -209,6 +209,7 @@ const char *kHelp =
     "observer lat= lon= [agl=|alt=]; beams [list|vol] | beams go [rank=] [dist_km=] [bearing=] [agl=|alt=] [look=site|up|none]; snapshot <profile_log.jsonl> [index=-1] [settings=on|off] [clamp=on] [drift=intro|default]; report list [dir] | report info <issue dir> | report load <issue dir> [shot=1] [settings=on|off] [clamp=on] [trail=on|off] | report shot [note] [new=1] [title=] [bar=1] | report mark [issue] shot= [pin=x,y|off] [rect=x,y,w,h|off] | report export [issue]; drift [default] [phase=] [rate=]; intro [state|play [at=<s>] [bench=1] [first=1]|skip|notice off]; camera [az= el= fov= roll=] | camera look|track <sun|moon|sel|planet name|off>; "
     "select sat <i> | select const <name> [n=<k>] | select planet <name> | select star <name> | select none; follow [off] [offset=x,y,z]; track [on|off]; viewer [aim=free|observer|toward|sun] [light=live|studio] [glare=on|off] [shadows=on|off] [dist=<radii>]; "
     "lobex [open|close] [sat=<i>|selected] [colour=lobe|mag|shadow] [sun=|earth=|occ=|auto=on|off] [range=<b>,<f>] [lobe=<n>|none] [pointer=<lon>,<lat>|off] [grid|sunmark|you|earthmark|glints|trail=on|off] [tint=on|off] [look=you|sun|<lon>,<lat>]; "
+    "satstats [state|open|close|sweep <night|24h|solstice|live>|pin [clear]|export <csv|json>] [mag=<v>] [elev=0|10|20|30] [mode=phys|sky] [group=const|cat] [inst=rubin|wide|deep|allsky] [tab=counts|time|dist] [metric=counts|trails|nsb] [xaxis=time|sun]; "
     "const <name|all> on|off [highlight=on|off] | const list; roster list | sets | set <id>|main | remove <name> | add <name>; orbits [state] | <name>|all on|off | terminator|equator on|off | alt <km> | width <px> | opacity <a> | next <name> align|extreme; set <section.key> <value>; get [section[.key]]; expect <key|cine.path> <value> [tol=]; "
     "exposure [auto|hold|fast]; "
     "preset <name>; knockout <none|mask|+key|-key ...> | knockout list; capture <name> [ui=on] [crop=x,y,w,h] [scale=s] [wait=1]; photo <name> [scale=1-4] [frames=N]; "
@@ -1042,8 +1043,10 @@ json SatelliteSim::harnessStateJson()
             // and each face's lag behind sim time now.
             const double tNow = (double)simDayJ2000 * 86400.0 + simSecInDay;
             nlohmann::json lag = nlohmann::json::array();
+            nlohmann::json rlag = nlohmann::json::array();
             for (double b : cv2WxBakedT) lag.push_back(b < -1e29 ? -1.0 : tNow - b);
-            w["cube"] = {{"rebakes", cv2WxRebakes}, {"all_six_bakes", cv2WxAllSixBakes}, {"face_lag_s", lag},
+            for (double b : cv2WxRectT) rlag.push_back(b < -1e29 ? -1.0 : tNow - b);
+            w["cube"] = {{"rebakes", cv2WxRebakes}, {"all_six_bakes", cv2WxAllSixBakes}, {"face_lag_s", lag}, {"rect_lag_s", rlag},
                          {"one_face", cv2WxOneFace}, {"rect_bake", cv2WxRectBake}, {"rect_bakes", cv2WxRectBakes}, {"env_job_ms", stormEnvJobMs}, {"env_late", stormEnvLateCount}, {"tick_s", cv2WxTickS}, {"bake_ms", cv2WxBakeMs}, {"bake_faces", cv2WxLastBakeFaces}, {"bake_ms_per_face", cv2WxBakeMsPerFace}};
         }
         {   // Each tornado drawn: its funnel's base (the drawn cloud's, probed on the GPU) and the light on it.
@@ -4618,6 +4621,8 @@ Status SatelliteSim::harnessExec(harness::Active &a)
                 return &skChrome;
             if (l == "lobes" || l == "lobex")
                 return &lexChrome;
+            if (l == "satstats" || l == "stats")
+                return &satStatsChrome;
             return nullptr;
         };
         if (sub == "dump")
@@ -4911,6 +4916,16 @@ Status SatelliteSim::harnessExec(harness::Active &a)
                     const std::string t = lower(c.str("tab"));
                     skTab = (t == "spaceweather" || t == "space" || t == "weather" || t == "aurora") ? 1 : 0;
                 }
+                if (ch == &satStatsChrome)
+                {
+                    satStatsWant(4);
+                    if (c.has("tab"))
+                    {
+                        const std::string t = lower(c.str("tab"));
+                        int tid = (t == "time" || t == "curve" || t == "overtime") ? 1 : (t == "dist" || t == "distribution" ? 2 : 0);
+                        satStatsConfigure(NAN, -1, -1, -1, -1, tid, -1, -1);
+                    }
+                }
                 if (ch == &wxChrome)
                 {
                     wxRowsWall = -1e300;
@@ -4922,7 +4937,8 @@ Status SatelliteSim::harnessExec(harness::Active &a)
                 }
             }
             if (c.has("tab") && lower(pos(1)) != "missions" && lower(pos(1)) != "mission" && lower(pos(1)) != "weather" &&
-                lower(pos(1)) != "skyevents" && lower(pos(1)) != "sky")
+                lower(pos(1)) != "skyevents" && lower(pos(1)) != "sky" && lower(pos(1)) != "satstats" &&
+                lower(pos(1)) != "stats")
             {
                 const int t = settingsTabIndexByName(c.str("tab"));
                 if (t < 0)
@@ -4944,19 +4960,20 @@ Status SatelliteSim::harnessExec(harness::Active &a)
             };
             if (lower(pos(1)) == "all" || pos(1).empty())
                 for (WindowChrome *ch : {&settingsChrome, &viewControlsChrome, &traceChrome, &infoChrome, &viewerChrome,
-                                         &cineChrome, &bmChrome, &msChrome, &rpChrome, &wxChrome, &skChrome})
+                                         &cineChrome, &bmChrome, &msChrome, &rpChrome, &wxChrome, &skChrome,
+                                         &satStatsChrome})
                     reset(*ch);
             else if (WindowChrome *ch = chromeOf(pos(1)))
                 reset(*ch);
             else
-                fail("ui reset: settings, viewcontrols, trace, info, viewer, cine, bookmarks, reports, missions, all");
+                fail("ui reset: settings, viewcontrols, trace, info, viewer, cine, bookmarks, reports, missions, satstats, all");
         }
         else if (sub == "close")
         {
             if (lower(pos(1)) == "all")
                 consoleOpen_ = settingsChrome.open = viewControlsChrome.open = traceChrome.open = infoChrome.open =
                     viewerChrome.open = cineChrome.open = bmChrome.open = msChrome.open = rpChrome.open = wxChrome.open =
-                        skChrome.open = lexChrome.open = false;
+                        skChrome.open = lexChrome.open = satStatsChrome.open = false;
             else if (lower(pos(1)) == "console")
                 consoleOpen_ = false;
             else if (WindowChrome *ch = chromeOf(pos(1)))
@@ -7662,6 +7679,110 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         r = json::parse(lastSweepRecordJson);
         r["message"] = "sweep: " + std::to_string(r["knockout_sweep"]["steps"].size()) + " steps, baseline " +
                        std::to_string(r["knockout_sweep"]["baseline"]["total"].get<double>()) + " ms";
+        return Status::Done;
+    }
+
+    if (n == "satstats")
+    {
+        const std::string sub = lower(pos(0));
+        // Apply any configuration flags on every subcommand.
+        if (a.frame == 0)
+        {
+            float magV = NAN;
+            int elevIdx = -1, magMode = -1, grpMode = -1, instIdx = -1, tabIdx = -1, metIdx = -1, xAx = -1;
+            if (c.has("mag")) magV = (float)c.num("mag", 7.0);
+            if (c.has("elev"))
+            {
+                const int e = (int)std::round(c.num("elev", 20.0));
+                elevIdx = (e >= 30) ? 3 : (e >= 20 ? 2 : (e >= 10 ? 1 : 0));
+            }
+            if (c.has("mode"))
+            {
+                const std::string m = lower(c.str("mode"));
+                magMode = (m == "sky" || m == "sky_gated" || m == "eye") ? 1 : 0;
+            }
+            if (c.has("group"))
+            {
+                const std::string g = lower(c.str("group"));
+                grpMode = (g == "cat" || g == "category") ? 1 : 0;
+            }
+            if (c.has("inst"))
+            {
+                const std::string k = lower(c.str("inst"));
+                instIdx = (k == "wide") ? 1 : (k == "deep" ? 2 : (k == "allsky" || k == "all" ? 3 : 0));
+            }
+            if (c.has("tab"))
+            {
+                const std::string t = lower(c.str("tab"));
+                tabIdx = (t == "time" || t == "curve") ? 1 : (t == "dist" || t == "distribution" ? 2 : 0);
+            }
+            if (c.has("metric"))
+            {
+                const std::string m = lower(c.str("metric"));
+                metIdx = (m == "trails" || m == "trail") ? 1 : (m == "nsb" ? 2 : 0);
+            }
+            if (c.has("xaxis"))
+            {
+                const std::string x = lower(c.str("xaxis"));
+                xAx = (x == "sun" || x == "el") ? 1 : 0;
+            }
+            satStatsConfigure(magV, elevIdx, magMode, grpMode, instIdx, tabIdx, metIdx, xAx);
+            if (sub == "open")
+            {
+                satStatsChrome.open = true;
+                uiVisible = true;
+            }
+            else if (sub == "close")
+            {
+                satStatsChrome.open = false;
+                r["satstats"] = satStatsJson();
+                return Status::Done;
+            }
+            else if (sub == "pin")
+            {
+                satStatsPinBaseline(lower(pos(1)) == "clear" || lower(pos(1)) == "off");
+            }
+            else if (sub == "sweep")
+            {
+                const std::string m = lower(pos(1));
+                int sm = (m == "night") ? 1 : (m == "24h" ? 2 : ((m == "solstice" || m == "solstices") ? 3 : 0));
+                satStatsStartSweep(sm);
+            }
+            a.scratch["start_gen"] = satStatsJson().value("live_gen", (uint64_t)0);
+        }
+
+        satStatsWant(4);
+        const json cur = satStatsJson();
+        if (sub == "sweep" && lower(pos(1)) != "live")
+        {
+            if (cur["sweep"]["running"].get<bool>() && a.frame < 400)
+                return Status::Pending;
+        }
+        else
+        {
+            if (cur.value("live_gen", (uint64_t)0) == a.scratch["start_gen"].get<uint64_t>() && a.frame < 60)
+                return Status::Pending;
+        }
+
+        if (sub == "export")
+        {
+            const std::string fmt = lower(pos(1));
+            std::string path, err;
+            const bool ok = (fmt == "json") ? satStatsExportJson(path, err) : satStatsExportCsv(path, err);
+            if (!ok)
+                fail("satstats export: " + err);
+            r["path"] = path;
+            r["message"] = "exported " + path;
+        }
+        r["satstats"] = satStatsJson();
+        if (!r.contains("message"))
+        {
+            const auto &live = r["satstats"]["live"];
+            r["message"] = "visible=" + std::to_string(live.value("visible", 0)) + " sunlit=" +
+                           std::to_string(live.value("sunlit", 0)) + " sweep=" +
+                           std::to_string(r["satstats"]["sweep"].value("completed", 0)) + "/" +
+                           std::to_string(r["satstats"]["sweep"].value("total", 0));
+        }
         return Status::Done;
     }
 

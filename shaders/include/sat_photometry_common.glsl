@@ -16,6 +16,8 @@ const float SUN_W_GGX     = 1.125;
 const float SUN_K_GGX     = 4.0;
 const float SUN_W_BECK    = 0.5625;
 const float SUN_K_BECK    = 3.0;
+const float SUN_ANGULAR_R = 0.004654; // SatModel.h kSunAngularRadiusRad (0.2666 deg)
+const float MIRROR_SUN_DISC_MAX_A2 = 2.5e-6; // SatModel.h kMirrorSunDiscMaxA2 (alpha ~ 0.00158)
 
 const uint  ATT_NO_PARENT = 0xFFFFFFFFu;
 
@@ -212,6 +214,27 @@ float lobeSpecular(vec3 n, SatLobe L, vec3 s, vec3 o, float srcA2, bool sunDisc)
     float a2   = L.alpha2Mat + srcA2;
     float F    = L.f0 > 0.0 ? L.f0 + (1.0 - L.f0) * pow(1.0 - sh, 5.0) : 0.0;
     bool  beck = (L.distribution & 1u) != 0u;
+    // Ultra-sharp Beckmann mirrors lit by the Sun (2026-12-07; mirrors SatModel.cpp lobeIntensity / sat_mesh.frag):
+    // limb-darkened solar disc convolved with narrow Gaussian mirror slope blur (w = 2 alpha).
+    if (sunDisc && beck && L.alpha2Mat < MIRROR_SUN_DISC_MAX_A2) {
+        if (F <= 0.0) return 0.0;
+        vec3  r     = 2.0 * ns * n - s;
+        float theta = atan(length(cross(r, o)), clamp(dot(r, o), -1.0, 1.0));
+        float w     = max(2.0 * sqrt(max(L.alpha2Mat, 0.0)), 1e-5);
+        float x     = (theta - SUN_ANGULAR_R) / w;
+        if (x > 8.5) return 0.0;
+        float ax    = abs(x);
+        float t     = 1.0 / (1.0 + 0.3275911 * ax);
+        float poly  = t * (0.254829592 + t * (-0.284496736 + t * (1.421413741 + t * (-1.453152027 + t * 1.061405429))));
+        float erfcA = poly * exp(-min(ax * ax, 80.0));
+        float gate  = 0.5 * (x >= 0.0 ? erfcA : 2.0 - erfcA);
+        float wr2   = (w / SUN_ANGULAR_R) * (w / SUN_ANGULAR_R);
+        float u2    = min((theta / SUN_ANGULAR_R) * (theta / SUN_ANGULAR_R), 1.0);
+        float mu    = sqrt((1.0 - u2) + 0.5 * wr2) / sqrt(1.0 + 0.5 * wr2);
+        float ld    = 1.0 - 0.6 * (1.0 - mu);
+        float pSun  = ld * gate / (0.8 * PI * SUN_ANGULAR_R * SUN_ANGULAR_R * (1.0 + 0.32 * wr2));
+        return L.area * min(ns, no) * F * pSun;
+    }
     float a2q = a2, nq2 = 0.0;
     if (sunDisc) {
         sunA2(L.alpha2Mat, beck, sh, a2, a2q);
