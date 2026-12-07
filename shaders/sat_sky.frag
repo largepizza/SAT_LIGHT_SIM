@@ -8620,12 +8620,13 @@ void main() {
             satAdaptK   = pow(10.0, -0.4 * cloud.mwStar2.y);
         }
 
-        // C12 follow-up #31 + 2026-12-06 audit: beamGlowDome[] accumulates per-beam raw skyglow via
-        // fixed-point atomicAdd (x4096) in sat_orbit.comp so converged mirrors sum physically rather
-        // than saturating at the single brightest mirror; Reinhard-compressed here, plus isotropic
-        // overhead skyglow when standing near/inside an active beam corridor.
-        float beamRawAz  = mix(float(beamGlowDome[sec0w]), float(beamGlowDome[sec1w]), secFrac) * (1.0 / 4096.0);
-        float beamRawMax = 0.0;
+        // C12 follow-up #31 + 2026-12-06 audit + issue_20261206_221629: beamGlowDome[] accumulates per-beam raw
+        // tropospheric skyglow via fixed-point atomicAdd (x4096) in sat_orbit.comp. Fade out above the troposphere
+        // (10..25 km), hug the low-elevation column (elevFalloffMW^2) away from the site, and add isotropic
+        // overhead skyglow only when standing near/inside an active beam corridor (`cloud.beamProximityGlow`).
+        float beamAtmFrac = 1.0 - smoothstep(10000.0, 25000.0, obsEffH);
+        float beamRawAz   = mix(float(beamGlowDome[sec0w]), float(beamGlowDome[sec1w]), secFrac) * (1.0 / 4096.0);
+        float beamRawMax  = 0.0;
         for (int bgi = 0; bgi < 16; ++bgi) beamRawMax = max(beamRawMax, float(beamGlowDome[bgi]));
         beamRawMax *= (1.0 / 4096.0);
         float beamDomeAz  = beamRawAz / (beamRawAz + 1.0);
@@ -8633,8 +8634,8 @@ void main() {
 #ifdef SKY_ENV
         float beamDomeVal = 0.0 * beamDomeAz * elevFalloffMW;
 #else
-        float beamDomeVal = clamp(max(beamDomeAz * (0.45 + 0.55 * elevFalloffMW),
-                                      beamDomeIso * 0.85 * cloud.beamProximityGlow), 0.0, 1.0);
+        float beamDomeVal = clamp(max(beamDomeAz * elevFalloffMW * elevFalloffMW,
+                                      beamDomeIso * 0.85 * cloud.beamProximityGlow) * beamAtmFrac, 0.0, 1.0);
 #endif
         const float kMWBeamPollutionMaxDim = 0.99;
 

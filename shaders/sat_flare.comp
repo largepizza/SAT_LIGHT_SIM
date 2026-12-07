@@ -348,13 +348,16 @@ void main() {
     const float kSatPollutionMaxDim = 0.85;
     effectFlare *= 1.0 - domeVal * kSatPollutionMaxDim * (1.0 - gateW);
 
-    // C12 follow-up #31 + 2026-12-06 audit: beamGlowDome[] accumulates per-beam raw skyglow via
-    // fixed-point atomicAdd (x4096) in sat_orbit.comp so converged mirrors sum physically; Reinhard-compressed here.
-    float beamRawAz  = mix(float(beamGlowDome[sec0w]), float(beamGlowDome[sec1w]), secFrac) * (1.0 / 4096.0);
-    float beamDomeAz = beamRawAz / (beamRawAz + 1.0);
-    float beamDomeVal = clamp(beamDomeAz * elevFalloff, 0.0, 1.0);
+    // C12 follow-up #31 + 2026-12-06 audit + issue_20261206_221629: beamGlowDome[] accumulates per-beam raw
+    // tropospheric skyglow via fixed-point atomicAdd (x4096) in sat_orbit.comp. Fade out above the troposphere
+    // (10..25 km) so stratospheric/orbital views never carve a phantom vertical chasm through constellations,
+    // hug the low-elevation column (elevFalloff^2), and step aside when skyGateGrid (`gateW`) already carries it.
+    float beamAtmFrac = 1.0 - smoothstep(10000.0, 25000.0, obsHeight);
+    float beamRawAz   = mix(float(beamGlowDome[sec0w]), float(beamGlowDome[sec1w]), secFrac) * (1.0 / 4096.0);
+    float beamDomeAz  = beamRawAz / (beamRawAz + 1.0);
+    float beamDomeVal = clamp(beamDomeAz * elevFalloff * elevFalloff * beamAtmFrac, 0.0, 1.0);
     const float kBeamPollutionMaxDim = 0.85;
-    effectFlare *= 1.0 - beamDomeVal * kBeamPollutionMaxDim;
+    effectFlare *= 1.0 - beamDomeVal * kBeamPollutionMaxDim * (1.0 - gateW);
 
     // ── Soft brightness ceiling relative to the sun (S3, RELEASE_v1_1_PLAN.md) ───────────────
     // Root cause of "reflector out-shines the sun": the flare-source pass (flare_source.vert)

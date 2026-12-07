@@ -1286,7 +1286,7 @@ static_assert(sizeof(GpuBeamCloudLight) == 48, "GpuBeamCloudLight layout mismatc
 // BeamVolBeam in beam_cloud_lights.glsl.
 static constexpr int kBvSites = 4, kBvMaxBeams = 512;
 static constexpr int kBvNX = 128, kBvNY = 128, kBvNZ = 64, kBvRays = 20;   // == beam_vol.glsl
-static constexpr int kBvShX = 160, kBvShY = 90, kBvShZ = 64;               // the shafts' volume (== beam_vol.glsl)
+static constexpr int kBvShX = 320, kBvShY = 180, kBvShZ = 64;              // the shafts' volume (== beam_vol.glsl)
 struct GpuBeamVolSite
 {
     glm::vec4 o;    // xyz: box origin (the site's ground point), observer-relative ENU; w: 1 = valid
@@ -10413,6 +10413,8 @@ private:
     HudPopup hudMove, hudView;
     bool hovHudMoveBtn = false, hovHudViewBtn = false, hovHudPin[2] = {false, false};
     bool hudSliderDrag_ = false;
+    bool hudTargetDrag_ = false;
+    float hudAutoExpSaved_ = 1.0f;
     void buildHudPopup(const UIInput &inp, UIRenderer &ui, int which); // 0 Movement, 1 View
     void hudPopupsTick(const UIInput &inp, UIRenderer &ui);            // buildUI: unpinned ones close on a click in the sim
     bool precipParticles = true;       // clouds_v2.precipitation: draw the rain / snow particles round the eye

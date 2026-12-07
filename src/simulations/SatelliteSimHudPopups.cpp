@@ -22,6 +22,7 @@ namespace
 {
 constexpr int kIconPinH = 43; // SatelliteSimUI.cpp loadUiIcons: 41 movement, 42 view, 43 pin
 constexpr float kDefaultExposureEV = 0.0f;
+constexpr float kDefaultAutoTarget = 0.40f;
 } // namespace
 
 // Called from buildUI after the scene pick: an unpinned popup closes when the player clicks in the sim (a click on
@@ -212,6 +213,71 @@ void SatelliteSim::buildHudPopup(const UIInput &inp, UIRenderer &ui, int which)
                     if (uiButton(inp, ui, "HudExposureReset", 0, tx(Txt::BtnResetShort), tx(Txt::TipResetExposure), false, dirty))
                         cv2ExposureEV = kDefaultExposureEV;
                 }
+            }
+            // Auto exposure toggle (with live metered EV readout) + target slider when enabled (mirrors Photometry tab).
+            {
+                bool autoOn = cv2AutoExposure > 0.01f;
+                if (autoOn)
+                    hudAutoExpSaved_ = cv2AutoExposure;
+                static char aeLbl[40];
+                if (autoOn && std::abs(autoExposureEV) > 0.005f)
+                    snprintf(aeLbl, sizeof(aeLbl), "%s (%+.2f)", tx(Txt::LblAutoExposure), autoExposureEV);
+                else
+                    snprintf(aeLbl, sizeof(aeLbl), "%s", tx(Txt::LblAutoExposure));
+                if (uiToggleRow(inp, ui, "HudAutoExposure", 0, aeLbl, autoOn, tx(Txt::TipAutoExposureHud)))
+                    cv2AutoExposure = autoOn ? std::clamp(hudAutoExpSaved_, 0.1f, 1.0f) : 0.0f;
+
+                if (cv2AutoExposure > 0.01f)
+                {
+                    const Clay_ElementId tid = CLAY_ID("HudAutoTargetTrack");
+                    const float vmin = 0.20f, vmax = 0.60f;
+                    const Clay_ElementData td = Clay_GetElementData(tid);
+                    if (td.found)
+                    {
+                        const Clay_BoundingBox bb = td.boundingBox;
+                        const bool over = inp.mouseX >= bb.x - 4 && inp.mouseX <= bb.x + bb.width + 4 &&
+                                          inp.mouseY >= bb.y - 5 && inp.mouseY <= bb.y + bb.height + 5;
+                        if (inp.lmbPressed && over)
+                            hudTargetDrag_ = true;
+                        if (hudTargetDrag_ && inp.lmbDown && bb.width > 1.0f)
+                        {
+                            float nv = vmin + std::clamp((inp.mouseX - bb.x) / bb.width, 0.0f, 1.0f) * (vmax - vmin);
+                            nv = std::round(nv / 0.01f) * 0.01f;
+                            cv2AutoExposureTarget = std::clamp(nv, vmin, vmax);
+                        }
+                    }
+                    if (!inp.lmbDown)
+                        hudTargetDrag_ = false;
+                    static char tgBuf[16];
+                    snprintf(tgBuf, sizeof(tgBuf), "%.2f", cv2AutoExposureTarget);
+                    CLAY(CLAY_ID("HudAutoTargetRow"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT((float)fs(20) + 6.0f)},
+                                                                  .padding = {2, 2, 2, 2},
+                                                                  .childGap = 6,
+                                                                  .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
+                                                                  .layoutDirection = CLAY_LEFT_TO_RIGHT}})
+                    {
+                        CLAY_TEXT(kitStr(tx(Txt::LblAutoTarget)), CLAY_TEXT_CONFIG({.textColor = Pal::volLabel, .fontSize = fs(12), .wrapMode = CLAY_TEXT_WRAP_NONE}));
+                        CLAY(tid, {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED((float)fs(10))}},
+                                   .backgroundColor = Pal::trackBg,
+                                   .cornerRadius = CLAY_CORNER_RADIUS(3)})
+                        {
+                            const float f = std::clamp((cv2AutoExposureTarget - vmin) / (vmax - vmin), 0.0f, 1.0f);
+                            CLAY(CLAY_ID("HudAutoTargetFill"), {.layout = {.sizing = {CLAY_SIZING_PERCENT(std::max(f, 0.012f)), CLAY_SIZING_GROW(0)}},
+                                                                .backgroundColor = Pal::btnAccent,
+                                                                .cornerRadius = CLAY_CORNER_RADIUS(3)}) {}
+                        }
+                        CLAY(CLAY_ID("HudAutoTargetVal"), {.layout = {.sizing = {CLAY_SIZING_FIXED((float)fs(36)), CLAY_SIZING_FIT(0)},
+                                                                      .childAlignment = {.x = CLAY_ALIGN_X_RIGHT}}})
+                        {
+                            CLAY_TEXT(kitStr(tgBuf), CLAY_TEXT_CONFIG({.textColor = Pal::textPrimary, .fontSize = fs(11), .wrapMode = CLAY_TEXT_WRAP_NONE}));
+                        }
+                        const bool dirtyT = std::abs(cv2AutoExposureTarget - kDefaultAutoTarget) > 1e-4f;
+                        if (uiButton(inp, ui, "HudAutoTargetReset", 0, tx(Txt::BtnResetShort), tx(Txt::TipResetAutoTarget), false, dirtyT))
+                            cv2AutoExposureTarget = kDefaultAutoTarget;
+                    }
+                }
+                else
+                    hudTargetDrag_ = false;
             }
             uiToggleRow(inp, ui, "HudCoronagraph", 0, tx(Txt::LblCoronagraph), inertialOcculter, tx(Txt::TipCoronagraph));
             uiToggleRow(inp, ui, "HudEclipseGlasses", 0, tx(Txt::LblEclipseGlasses), eclipseGlasses, tx(Txt::TipEclipseGlasses));

@@ -1200,11 +1200,19 @@ bool processSatellite(uint i, out SatVisible rec, out uint outOccJobIdx)
                 const float kBeamDomeScale   = 5e-5;
                 float distFade = exp(-targetDist / kBeamDomeRangeM);
                 float domeRaw  = intensity * distFade * kBeamDomeScale;
-                uint  domeFp   = uint(clamp(domeRaw * 4096.0, 0.0, 4194304.0));
-                if (domeFp > 0u) {
-                    float az     = mod(atan(targetENU.x, targetENU.y) + TWO_PI, TWO_PI);
-                    uint  sector = uint(az * (float(NUM_BEAM_GLOW_SECTORS) / TWO_PI)) & (NUM_BEAM_GLOW_SECTORS - 1u);
-                    atomicAdd(beamGlowDome[sector], domeFp);
+                if (domeRaw > 0.0) {
+                    // Split linearly across the two adjacent sector centers (-0.5 matches all readers)
+                    // so moving around a site never jumps in discrete 22.5-degree steps (issue_20261206_221629).
+                    float az   = mod(atan(targetENU.x, targetENU.y) + TWO_PI, TWO_PI);
+                    float secF = az * (float(NUM_BEAM_GLOW_SECTORS) / TWO_PI) - 0.5;
+                    int   sec0 = int(floor(secF));
+                    float frac = secF - float(sec0);
+                    uint  s0   = uint(((sec0 % int(NUM_BEAM_GLOW_SECTORS)) + int(NUM_BEAM_GLOW_SECTORS)) % int(NUM_BEAM_GLOW_SECTORS));
+                    uint  s1   = (s0 + 1u) & (NUM_BEAM_GLOW_SECTORS - 1u);
+                    uint  fp0  = uint(clamp(domeRaw * (1.0 - frac) * 4096.0, 0.0, 4194304.0));
+                    uint  fp1  = uint(clamp(domeRaw * frac * 4096.0, 0.0, 4194304.0));
+                    if (fp0 > 0u) atomicAdd(beamGlowDome[s0], fp0);
+                    if (fp1 > 0u) atomicAdd(beamGlowDome[s1], fp1);
                 }
 
                 // C12 follow-up #34: physically-derived footprint radius, replacing the old flat

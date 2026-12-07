@@ -655,10 +655,22 @@ azimuth / elevation from the site and the Sun's elevation there).
   `skipL`/`deepL` samples (`issue_20261206_150644`); `D` is weighted by shadowed irradiance, and `beamFinish` adds subtle
   beam-lit blue Rayleigh air fill + ground bounce proportional to `Efull`. Bright beam-lit night scenes within 200-350 km
   of an active box enable `readExposureMeter()` stop-down (`autoExposureEV <= 0`, `issue_20261206_205648`), keeping cloud
-  tops detailed in AgX and naturally dimming city lights/stars. The 16-sector `beamGlowDome` accumulates per-beam raw
-  skyglow via fixed-point `atomicAdd` (x4096) in `sat_orbit.comp` (`kBeamDomeScale = 5e-5`, `kBeamDomeRangeM = 80 km`),
-  feeding the Schaefer/Garstang NELM gate (`gridLim` in `updateStars()`, with near-site isotropic scatter `exp(-d / 12 km)`)
-  and Milky Way/planet attenuation so stars vanish naturally inside bright blue beam-lit corridors. Sites beyond the 60 km
+  tops detailed in AgX and naturally dimming city lights/stars; very dark atmospheric scenes (`meterMeanLum < 0.012` linear,
+  below `40-100 km`, no bright satellite or clipping) allow gentle upward dark-adaptation (`autoExposureEV` up to
+  `+1.5 EV * cv2AutoExposure`, `issue_20261206_215137`), lifting twilight sky, airglow, skyglow, Milky Way, and stars
+  cohesively through `globalExposureEV()`. The shaft volume (`kBvShX x kBvShY x kBvShZ = 320 x 180 x 64`) distributes
+  upper-air columns `U` across their actual depth span `[tU0, tU1]`, steps up to `16` times/slice (`<= 500 m`) inside
+  boxes, and `beamShafts` writes the true 3D distance to the nearest illuminated site into `tShaft` so
+  `cloud_v2_resolve.comp` reprojects distant beam columns without parallax stepping (`issue_20261206_214435`). The 16-sector
+  `beamGlowDome` accumulates per-beam raw skyglow via fixed-point `atomicAdd` (x4096) in `sat_orbit.comp`
+  (`kBeamDomeScale = 5e-5`, `kBeamDomeRangeM = 80 km`), splitting linearly across adjacent sector centers
+  (`secF = az * (16 / TWO_PI) - 0.5`) so moving around a site never jumps across 22.5-deg boundaries
+  (`issue_20261206_221629`). Its skyglow gates the Schaefer/Garstang NELM map (`gridLim` in `updateStars()`, with near-site
+  isotropic scatter `exp(-d / 12 km)`), Milky Way (`sat_sky.frag`), planets (`updatePlanets()`), and satellites
+  (`sat_flare.comp`, weighted by `1 - gateW` so `skyGateGrid` is never double-counted); all consumers fade tropospheric beam
+  scatter out over `10-25 km` observer altitude (`beamAtmFrac`) and hug low elevation (`elevFalloff^2`), preventing
+  high-altitude views from carving an empty vertical chasm through constellations while keeping ground-level blue beam
+  corridors star-free. Sites beyond the 60 km
   shaft geometric horizon (+150 km margin) are culled from the 4 volume slots so `bvShT1` is not stretched to ~5,000 km;
   ocean pixels under a box add a Beckmann beam glitter lobe, and uncovered `GroundBeamsBuf` spots shade terrain albedo and
   slope normal. A site's rank for a light-volume box is sum(E) / (1 + (d / 150 km)^2); outside the 4 boxes `GroundBeamsBuf`

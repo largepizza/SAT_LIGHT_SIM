@@ -27,7 +27,7 @@ const float kBvDiskCut = 1.15;                        // == kBeamDiskCut
 // its length (cloud_v2_march.comp bvShaftAt rebuilds the integral inside a slice from it). The depth range is the boxes' (the CPU: bvSites[0].md.w
 // / [1].md.w): 50 m .. ~200 km past the farthest box near the sites, only their range from orbit (it was a fixed 50 m -
 // 3000 km: 80-km slices at a site 460 km away, the beams' streak smeared into the deck behind it).
-const int   kBvShX = 160, kBvShY = 90, kBvShZ = 64;   // == SatelliteSim.h
+const int   kBvShX = 320, kBvShY = 180, kBvShZ = 64;   // == SatelliteSim.h (2x finer XY: eliminates 12-px stepping on distant columns)
 float bvShT0() { return max(bvSites[0].md.w, 50.0); }
 float bvShT1() { return max(bvSites[1].md.w, 4.0 * bvShT0()); }
 float bvShC()  { return log(bvShT1() / bvShT0()) / float(kBvShZ); }
