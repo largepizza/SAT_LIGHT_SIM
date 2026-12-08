@@ -166,7 +166,8 @@ used by model files, which add parent-child trees; see
 | `joint.axis` | `[x, y, z]` | `[1, 0, 0]` | The rotation axis, in the group's body frame |
 | `joint.vector` | `[x, y, z]` | `[0, 0, 1]` | The body vector that `track` and `edge_on` aim. Must not be parallel to the axis |
 | `joint.target` | target | `sun` | What `track` and `edge_on` aim at |
-| `joint.limit_deg` | number ≥ 0 | 180 | Rotation limit for `track` and `edge_on` |
+| `joint.limit_deg` | number | 180 | Rotation limit for `track` and `edge_on`, either side of the rest angle. With `limit_ref` `limb` it is added to the limb dip and may be negative (down to −90) |
+| `joint.limit_ref` | `rest` or `limb` | `rest` | `limb`: the limit is `limit_deg` plus the dip of the Earth's limb below the satellite's horizontal, \( \arccos(R_\oplus / r) \), at the satellite's own radius (23.2° at 560 km, 29.6° at 960 km) |
 | `joint.angle_deg` | number | 0 | The rotation for `fixed` |
 
 Joint modes: `none`; `track` (turn so `vector` points as close as possible at `target`, like a solar-array
@@ -174,6 +175,12 @@ gimbal); `edge_on` (turn so `vector` is perpendicular to `target`, the smaller o
 `edge_on_continuous` (edge-on on one fixed solution, so the joint turns smoothly once per orbit instead of swapping
 solutions twice an orbit: a thermal radiator); `fixed` (a constant `angle_deg`); `flare_mitigation_tilt` (the
 angle of the global *Flare mitigate tilt* setting).
+
+`limit_ref` `limb` exists for arrays that must stay edge-on to the Earth's limb at every altitude. On a
+nadir-locked parent whose tracked vector points at the zenith at rest, `limit_deg` 0 with `limit_ref` `limb` lets
+the array tilt toward the Sun until its face lies along the line to the limb, and no further: the ground cannot
+see the cells, and the back stays dark until the Sun drops below the limb. A fixed `limit_deg` gives that only at
+one altitude.
 
 Targets:
 
@@ -433,9 +440,13 @@ band's angle off the terminator.
 
 A constellation entry with `"type_mitigated"` switches its satellites to that `satellite_types` entry when **Settings
 → Constellations → Orbital data centers → Brightness mitigation (speculative)** (`photometry.brightness_mitigation`
-in `settings.json`) is enabled. Both shipped Starmind entries name mitigated variants (black bus, gen-2 dielectric
-mirror film over the nadir face, dark array backsheet; the sun-synchronous variant keeps its arrays aimed at the Sun
-while the 30° variant keeps arrays within 22° of flat).
+in `settings.json`) is enabled. Both shipped Starmind entries name mitigated variants: a black bus whose nadir face is
+gen-2 dielectric mirror film, a dark array backsheet, and arrays that track the Sun down to a **floor**. An array
+stops turning once its cell face would point less than the floor above the satellite's horizontal: 20° for the
+sun-synchronous variant (`limit_deg` 70), 45° for the 30° variant (`limit_deg` 45). Above the floor the cells
+cannot face the ground, and the back of the array never faces the Sun. The cost is array power: about 92% (SSO)
+and 84% (30°) of plain Sun tracking, averaged over the orbit. [Orbits](../simulation/orbits.md) gives the measured
+effect on the night sky.
 
 ## Worked examples
 

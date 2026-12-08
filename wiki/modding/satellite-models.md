@@ -175,7 +175,9 @@ joint with a zero axis, and a `track`, `edge_on` or `edge_on_continuous` joint w
 axis.
 
 For a joint that aims a vector, `vector` should be perpendicular to the hinge axis (the component along the axis
-is ignored), and `limit_deg` should match the real mechanism's travel. For a radiator that must stay edge-on to
+is ignored), and `limit_deg` should match the real mechanism's travel or the attitude rule being modelled
+(`"limit_ref": "limb"` measures the limit from the Earth's limb at the satellite's own altitude; see
+[Constellations](constellations.md#attitude-groups)). For a radiator that must stay edge-on to
 the Sun, prefer `edge_on_continuous` to `edge_on`: `edge_on` takes the smaller of the two edge-on solutions, which
 swaps sides twice an orbit (the radiator flips 180° in a moment), while `edge_on_continuous` keeps one solution
 and turns smoothly once per orbit, as the ISS's thermal radiators do.
@@ -459,7 +461,7 @@ silently drops the change. Each generated file says so in its `note`.
 | `tools/make_geo_models.py` | `geo_comsat_large`, `geo_comsat_medium`, `geo_weather`, `geo_spinner` |
 | `tools/make_debris_models.py` | `debris_{panel,radiator,chunk}_{s,m,l}` |
 | `tools/make_reflector_model.py` | `reflect_orbital` (55 × 55 m quad-sail on crossed telescoping booms, 2819.3 m² film; knobs `--side`, `--cant-deg`, `--outer-sag`, `--boom-sag`, `--gap`) |
-| `tools/make_starmind_mitigated.py` | `spacex_ai_sat_mitigated_sso`, `spacex_ai_sat_mitigated_30` (dark-bus / dielectric-film variants derived from `spacex_ai_sat`) |
+| `tools/make_starmind_mitigated.py` | `spacex_ai_sat_mitigated_sso`, `spacex_ai_sat_mitigated_30` (brightness-mitigated variants derived from `spacex_ai_sat`: the bus rebuilt as single-sided panels whose nadir face is dielectric film, a dark backsheet, and the array's Sun-tracking floor, 20° SSO / 45° 30°); `--check` fails when the files differ from what the script writes |
 | `tools/make_demo_models.py` | `demo_{mirror,mirror_down,radiator,two_lobe,sphere_matte,sphere_mirror,box_wings}` (the Demonstrators roster set) |
 
 **Stations.** Every wing turns about its own long axis (a child group with a pivot per wing) and is attached to its

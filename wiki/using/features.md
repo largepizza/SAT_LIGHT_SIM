@@ -150,7 +150,7 @@ the sections scroll.
 | MISSION *(open)* | For a launch object: its timeline and milestones, with buttons to skip between them; see [Missions](missions.md#the-mission-section-in-the-info-window) |
 | BRIGHTNESS *(open)* | Magnitude as seen, above the air, the extinction, the magnitude at 1000 km, the phase angle, and for a formation satellite the formation's combined magnitude |
 | SKY POSITION *(open)* | Visibility, elevation, azimuth and range from your position |
-| ORBIT *(open)* | Altitude, inclination, RAAN, period, and the power lost to the flare-mitigation tilt. Not shown for a rocket or a re-entry |
+| ORBIT *(open)* | Altitude, inclination, RAAN, period, and **Power**: for a satellite with a Sun-tracking array, its output as a share of an array facing the Sun ("85% of Sun-facing", "0% (Earth's shadow)"); for a simple satellite type, the power lost to the flare-mitigation tilt. Not shown for a rocket or a re-entry |
 | MODEL (TECHNICAL) | Type, model id, size, mesh (triangle and part counts) |
 | 3D VIEW | Camera (Free, From you, Toward you), light (Live, Studio), pose (Sunlit, Rest), and switches for Spin, Shadows, Reflections, Surface detail, Glare and Markers (a cyan dot and line toward you; for a mirror, an orange line to the ground site it is aiming at); **Reset view** |
 | PHOTOMETRY CHECK | A photometric check: the rendered picture integrated into a magnitude (Render), the brightness model's value (Model) and the difference; **Run check** |
@@ -288,7 +288,12 @@ window driven by a read-only GPU census:
   survey presets (Rubin/LSST, Wide-field Astro, Deep-sky Scope, All-sky Camera).
 - **Time curves and distributions**: multi-series curves (**Live tape**, **Night** sunset-to-sunrise, **24h**, **June
   vs December Solstices**) with twilight shading, magnitude CDF/histogram with IAU Mag 7 marker, and self-describing
-  CSV / JSON exports to `exports/` in the user data folder.
+  CSV / JSON exports to `exports/` in the user data folder. Each file name carries the cut it was taken with
+  (magnitude, elevation, physical or sky-gated), so several cuts of one sweep sit side by side.
+
+The census does not apply part occlusion. A surface that only another part hides, such as a coating modelled as
+a thin plane over a painted face, is counted as if it were bare, so a model meant for these statistics should
+model such a coating as the face itself.
 
 ## The Sun's Fury
 
