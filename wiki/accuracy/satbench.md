@@ -54,8 +54,10 @@ skipped: there both are float noise.
 
 The gap that remains is float32 against double. The orbital phase product \( u_0 + n\,\Delta t \), the one
 large-number operation, is computed on the GPU as an exact two-float product, which leaves about 1 m median
-and 9 m maximum of position error from rounding of the final angle. That is far below 0.02 mag from the ground;
-it can exceed it only with the camera within a few kilometres of a satellite.
+and 9 m maximum of position error from rounding of the final angle. Within 20 km of the eye, the orbit shader
+lists nearby satellites and the CPU evaluates the nearest 128 plus the ridden satellite relative to the eye in
+double precision, so close-up points and 3D meshes agree to well under a millimetre. Each dispatch of
+`sat_orbit.comp` tags its frame header so `updateSelectedPhotometry()` compares matching frames.
 
 ## SatBench: simulating a campaign
 

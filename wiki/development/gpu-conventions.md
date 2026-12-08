@@ -9,15 +9,19 @@ image is wrong.
 ## `VulkanContext`
 
 `VulkanContext` (`src/VulkanContext.h`) holds the core objects simulations read (`device`, `physicalDevice`,
-`graphicsQueue`, `commandPool`, `commandBuffer` (the current frame slot's), `swapExtent`, `swapFormat`,
+`allocator`, `graphicsQueue`, `commandPool`, `commandBuffer` (the current frame slot's), `swapExtent`, `swapFormat`,
 `swapImages`, `renderPass`, `renderPassLoad`, `renderPassBoot`, `framebuffers`, `depthFormat`, `pipelineCache`)
-and a few helpers; the helpers for memory the CPU and GPU share are listed under [Frames in flight](#frames-in-flight):
+and a few helpers; all GPU buffer and image allocations go through VulkanMemoryAllocator (`VmaAllocation`, with
+`vmaFreeMem()`, `vmaMapMem()`, `vmaUnmapMem()` and `vmaInvalidateMem()` wrappers for teardown and mapping). The
+helpers for memory the CPU and GPU share are listed under [Frames in flight](#frames-in-flight):
 
 | Helper | What it does |
 |---|---|
 | `loadShader(path)` | a `VkShaderModule` from a `.spv` file |
-| `createBuffer(size, usage, props, buf, mem)` | buffer plus bound memory |
-| `createImage(w, h, fmt, usage, img, mem, mips = 1, depth = 1)` | 2D or 3D image plus bound memory |
+| `createBuffer(size, usage, props, buf, mem)` | buffer plus VMA allocation (`VmaAllocation`) |
+| `createImage(w, h, fmt, usage, img, mem, mips = 1, depth = 1)` | 2D or 3D image plus VMA allocation (`createImageEx()` for custom `VkImageCreateInfo`) |
+| `loadSlbcTexture(path, out)` | pre-mipped `.slbc` (BC7/BC4) texture upload with optional embedded CPU preview (`bcCompressionSupported` guard) |
+| `logVmaStats(tag)` | logs VMA dedicated and host memory block totals |
 | `findMemoryType(filter, props)` | a memory type index |
 | `generateMipmaps(cmd, img, fmt, w, h, mips)` | blits mips 1..n-1 from mip 0 (in `TRANSFER_DST_OPTIMAL` on entry); all mips end in `SHADER_READ_ONLY_OPTIMAL` |
 | `bestBlitFilter(fmt)` | `LINEAR` if the format supports linear blit filtering, else `NEAREST` |
@@ -61,7 +65,7 @@ through these helpers:
 | `slotted(&buf, &mem, &ptr, size, usage, props, name)` | staging the CPU fills and this frame copies, the UI's vertex and index buffers, host readback targets | one copy per slot; the bound variables are swapped at `beginFrameSlot()` |
 | `readbackCreate(size, &ptr, name)` | a GPU result the CPU reads (the glow histogram, the beam list, the clouds' flash buffer head) | one host-cached copy per slot, filled by a copy the frame records (`recordFrameReadbacks()`); after `beginFrameSlot()` the pointer holds the data of `completedFrame()` |
 | `stagingAlloc(bytes)` | staging for an image upload recorded into this frame (the radar, the Kessler tracker's globe, the cyclone track map) | slot-owned host memory, reused when the slot comes round |
-| `deferDestroy(buf, mem)` | a buffer a frame in flight may still use | destroyed once its last user has finished |
+| `deferDestroy(buf, mem)` | a buffer a frame in flight may still use (buffers only; pipelines, render passes, framebuffers and images are not deferred and must call `drainFrames()` first) | destroyed once its last user has finished |
 
 !!! warning "Invariant"
     A CPU write into a mirrored buffer that is not `whole` must be marked with `mirrorDirty()`, or the GPU never
@@ -79,12 +83,31 @@ exactly one rendered frame per recorded frame.
 
 **Descriptor writes and recreation drain.** A descriptor set the previous frame bound must not be rewritten while
 that frame runs, so every `vkUpdateDescriptorSets` outside `init()` goes through `frameSafeUpdateDescriptorSets()`,
-which drains the frames in flight first (and counts the write). Resource recreation at runtime (the render-scale
-targets, the low-resolution sky, the deferred full-sky pipelines, the swapchain) calls `drainFrames()`. A steady
-frame does neither: the harness's `perf` reports a `frames_in_flight` block (about 400 KB uploaded a frame, 0
-drains, 0 descriptor writes, 0 one-time submits). **A drain or a descriptor write every frame is a bug**: it
-silently restores the single frame. The timestamp query pool holds `kTimestampCount` slots per frame slot, and
-each frame writes and resolves its own range.
+which drains the frames in flight first (and counts the write). Pipelines, render passes, framebuffers and images
+are not covered by `deferDestroy()` (which handles buffers only): any code that destroys one at runtime — such as
+recreating the render-scale targets, the low-resolution sky (`destroySkyLowResResources()` in
+`applyGraphicsPreset()` and the Render scale stepper), the deferred full-sky pipelines, or the swapchain — calls
+`ctx.drainFrames()` first so the previous frame in flight finishes using it. A steady frame does neither: the
+harness's `perf` reports a `frames_in_flight` block (about 400 KB uploaded a frame, 0 drains, 0 descriptor writes,
+0 one-time submits). **A drain or a descriptor write every frame is a bug**: it silently restores the single frame.
+The timestamp query pool holds `kTimestampCount` slots per frame slot, and each frame writes and resolves its own
+range.
+
+**Non-blocking Kessler pool growth and weather envelope joins.** Two background workloads avoid stalling a frame in
+flight:
+
+- **Kessler GPU pool growth:** re-pointing the six descriptor sets that bind the satellite/debris pool buffers
+  (`descSet`, `orbitDescSet`, `occDescSet`, `satRebakeDescSet`, `citySpriteDescSet`, `kFireDescSet`) allocates fresh
+  sets from a new descriptor pool, copies existing bindings, writes the new pool buffers into them and swaps the
+  handles (`swapSatRosterDescriptors()`). The old sets stay valid for frames in flight and their pool is destroyed
+  once those frames retire. While pre-allocated pool buffers are not yet ready (`kesslerGrowReady()`), the mirror
+  sync stops at the first record past GPU capacity and holds sim time at the mirrored frontier instead of blocking
+  the frame (harness `kessler state` reports `pool_capacity_gpu` and `grow_holds`; profiling sections
+  `kessler.growWaitPrealloc` and `kessler.growDescriptors`).
+- **Weather envelope-index join:** at the end of a frame, the weather bake's envelope-index job is waited for at
+  most 1 ms (`kStormEnvJoinWaitMs`, using a spin because MSVC timed waits oversleep). If still running, the frame's
+  bake reads the previous index and the next frame joins and uploads it without starting a new job (harness `state`
+  reports `weather.cube.env_late`; profiling section `storms.envJoinWait`).
 
 ## Synchronisation
 
@@ -214,9 +237,25 @@ These rules come from 32-bit floats on a planet 6.4 million metres in radius.
 
 **Never store a distance in a half float.** An `RGBA16F` channel tops out at 65 504, which a near-horizon
 cloud distance in metres exceeds; the overflow to infinity then silently disables whatever compares against
-it. Distances go in `R32F` targets (the shared scene depth is half-resolution `R32_SFLOAT`, metres along the
-view ray), or in kilometres where a half float is unavoidable (the cloud composite's alpha stores a signed
-distance in km).
+it. Distances go in 32-bit float targets, or in kilometres where a half float is unavoidable (the cloud composite's
+alpha stores a signed distance in km).
+
+**Unified scene depth and surface tags.** The shared scene depth (`sceneDepth` in `scene_depth.comp`) is
+half-resolution `RG32_SFLOAT`: `.r` holds surface distance in metres along the view ray, and `.g` encodes the
+surface tag (terrain sun shadow `0..1`, `2.0` not computed, `2.25` strictly open ocean, `3.0` satellite or rocket
+mesh). In the half-resolution cloud composite (`cloud_march.comp`), a resolved volumetric-cloud texel whose
+distance lies past the surface is dropped **only** where `.g > 2.5` (a satellite or rocket mesh, where resolve
+history can hold cloud from behind a hull that moved in front of it). Terrain and sea keep their resolved cloud
+and haze: their resolved distance is an opacity-weighted mean over the surrounding 3x3 samples, which along a
+ridge against hazy sky mixes in far sky dust and would otherwise falsely discard foreground haze as behind the
+ridge.
+
+**Accumulate additive glare in 16-bit float.** Glare sprites (`glare.frag` for satellites, `glare_mesh.frag` for
+mesh glints) render additively into a dedicated full-resolution `RGBA16F` target (`glareAccumImg`, created with
+`VK_IMAGE_USAGE_TRANSFER_DST_BIT` and cleared each frame satellites are enabled) in `recordCompute()` right after
+the glare clusters. `flare_composite.frag` then adds that float sum to the swapchain in one write after the
+bloom's soft knee, keeping glare above the bloom ceiling without the per-sprite 8-bit sRGB rounding that turns
+overlapping flare halos into stepped rings.
 
 **Never form an absolute ECEF position in a float in a shader.** A float has about 0.5 m of resolution at the
 Earth's radius. Positions are made relative to the observer on the CPU in double precision, and lattices for
@@ -306,22 +345,29 @@ Host-visible memory is not ordinary RAM, and two access patterns are slow enough
   sequential copy is fast. Large per-frame structures written slot by slot (the storm buffer's tower, shield and
   envelope indices) are filled into host memory first and copied in one pass.
 
-The clouds' flash buffer (the Sun transmittance volume, the rain map, the god-ray froxels) lives in device-local,
-host-visible memory when the device offers it, because every lit cloud sample and the sky pass's god rays read
-it and reads of system memory cross PCIe. `SATLIGHTSIM_FLASH_HOSTMEM=1` forces it into system memory.
+The clouds' flash buffer (the Sun shadow lattices read by every lit cloud sample and god-ray pixel, plus the flash
+list, rain map and eval counters) is always allocated in device-local memory. The preferred type is device-local
+and host-visible (the BAR heap, or all of VRAM with Resizable BAR), which keeps a CPU mapping for the harness's
+`state sun_volume=1` readout. On GPUs that offer no device-local host-visible memory type, it falls back to plain
+unmapped device-local memory zeroed by `vkCmdFillBuffer`; CPU writes arrive through transfer patches and fills, and
+CPU reads use a per-slot copy of the buffer's head, so runtime behaviour is identical without crossing PCIe. The
+startup log records the placement (`clouds v2: flash buffer in device-local host-visible memory`,
+`device-local memory (not mapped)`, or `host memory`). For A/B testing, `SATLIGHTSIM_FLASH_DEVONLY=1` forces the
+unmapped device-local placement and `SATLIGHTSIM_FLASH_HOSTMEM=1` forces system RAM.
 
 ## Validation layers
 
 Debug builds enable `VK_LAYER_KHRONOS_validation` automatically. For a Release build, set the environment
-variable when launching through the harness:
+variables when launching through the harness:
 
 ```bash
 VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation python tools/harness/run.py my.satcmd
 ```
 
-The messages land in the run folder's `app_stdout.txt`. Run with validation after touching render passes,
-image uploads, barriers or anything near the photo target; it is how a mip-size mismatch (Vulkan mip sizes
-round down) and a render-pass dependency mismatch were found.
+Messages land in the run folder's `app_stdout.txt`; setting `VK_KHRONOS_VALIDATION_LOG_FILENAME=<file>` writes
+them to a dedicated file alongside. Run with validation after touching render passes, image uploads, barriers,
+runtime resource recreation or anything near the photo target; a `"currently in use by VkCommandBuffer"` message
+on a destroy flags a missing `ctx.drainFrames()` before tearing down a non-deferred resource.
 
 ## Where in the code
 

@@ -202,8 +202,8 @@ been run through a copy of the V1.0 campaign (twilight, ≥ 20°, fully sunlit) 
 | ISS | −0.59 (about −2.5 overhead at 415 km) | observers report −2 to −4 on favourable passes; dimensions sourced, every surface material an estimate |
 | Tiangong | 0.73 (about −1.3 overhead at 386 km) | attitude and materials estimated |
 | Starship HLS depot | 2.20, sd 1.3 | length, solar band, attitude and the bare-steel skin are estimates; the real depot's insulating tiles are unpublished |
-| SpaceX AI satellite (Starmind AI1) | 3.60, sd 1.5 (1000 km, 99.5° shell) | the bus's 30 m² aluminium face looks at the Earth and glints sunlight down when the Sun is just below the satellite's horizon (phase 80–140°) |
-| Reflect Orbital mirror | — | operational mirror size from the quoted 55 × 55 m |
+| SpaceX AI satellite (Starmind AI1) | mean 3.37 (SSO 565 km), 3.40 (SSO 985 km), 3.30 (30° 559 km); mitigated variants: 7.04 / 6.49 / 7.97 | predictions from `tools/benchmarks/starmind_predict.py` (3000 samples, Sun ≤ −6°, el ≥ 20°); bare 30 m² aluminium nadir face and 631 m² solar array (`75 m` span, `30 m` radiators) |
+| Reflect Orbital mirror | — | 55 × 55 m quad-sail (four scalloped aluminised-film quadrants on crossed booms, 2819.3 m² film; Beckmann `mirror` preset with 0.008 diffuse albedo) |
 | Haven-1 | 2.98 | layouts of every future station from the operators' concept art and published dimensions |
 | Haven-2 | 0.78 | four radially docked modules, a pair of wings on each |
 | Axiom Station | 1.27 | curved body-mounted array plus Kapton wings on the power module |
@@ -253,15 +253,18 @@ Each of these is measured against an exact reference by the self-tests.
 | The Earth as a uniform Lambertian sphere, albedo 0.3 | no clouds, oceans, glint or seasonal albedo | model limit |
 | Chapman-column extinction (fitted `erfcx`) against a brute-force ray integral | ≤ 0.32% of the column | `--selftest` |
 | Extinction with fixed 8 km / 1.2 km scale heights and a 60/40 split | no weather or site haze | model limit |
-| The Sun's disc as an anisotropic \( \alpha^2 \) pair, against the lobe convolved with a limb-darkened disc | peak: GGX ≤ 0.006 mag, Beckmann ≤ 0.036 mag, incidence 0–75° and α 0–0.3 (≤ 0.05 at 80°); the reflected beam is round but its half-maximum radius is about 0.15° against the disc's 0.26° | brute-force study |
+| The Sun's disc as an anisotropic \( \alpha^2 \) pair, against the lobe convolved with a limb-darkened disc (or exact solar-disc convolution for Beckmann \( \alpha < 0.00158 \)) | peak: GGX ≤ 0.006 mag, Beckmann ≤ 0.036 mag, incidence 0–75° and α 0–0.3 (≤ 0.05 at 80°); ultra-sharp Beckmann mirrors use the exact limb-darkened solar disc (`kMirrorSunDiscMaxA2`) so wings drop cleanly past the solar limb | brute-force study |
 | The Earth's shadow is geometric | no atmospheric dimming of grazing sunlight: 1–3 mag too bright within ~30 km of tangent height | model limit |
 | Facets merged beyond the lobe budget (48, or 256 for rosters of 10 000 or fewer) | exact for the shipped models within budget, except the ISS (514 exact lobes): p95 0.08, max 5.6 mag at 256, in rare geometries where module-cylinder facets merge; Hubble at a forced 24: p95 0.20 | lobe validator |
 
 ## Frame, precision and scope
 
-- **GPU orbit math is float32.** The orbital phase is formed exactly; what remains is float rounding of the
-  final angle and position, a few metres. It exceeds the 0.02 mag parity threshold only with the camera very
-  close to a satellite; close-up rendering uses a double-precision, camera-relative path.
+- **GPU orbit math is float32, with a double-precision close-up path.** The orbital phase is formed exactly; what
+  remains is float rounding of the final angle and position (about 1 m median). Within 20 km of the eye, the
+  orbit shader lists nearby satellites and the CPU evaluates the nearest 128 plus the ridden satellite in double
+  precision relative to the eye, so close-up points and 3D models agree to well under a millimetre (0.00 px
+  frame-to-frame point drift at 11 m; 0.003 px mean / 0.005 px max model drift riding at 62 m and 0.67 render
+  scale). Each dispatch tags its header so the GPU/CPU parity check compares matching frames.
 - **Benchmarks exclude penumbra**, as the papers do. The app draws satellites in penumbra.
 - **Legacy two-surface types are not physical magnitudes.** They cannot be traced, exported or benchmarked
   until they have geometry models.

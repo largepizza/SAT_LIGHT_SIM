@@ -90,8 +90,8 @@ Counts are of entries (one entry may cover several parts): S sourced, D derived,
 | `iss` | International Space Station | 12 / 3 / 0 / 5 | sourced geometry, estimated surfaces | NASA ATCS overview (radiators, Z-93 coating); module and truss tables; NASA and Wikipedia for the solar wings and iROSAs; NASA body frame and XVV attitude | none |
 | `tiangong` | Tiangong (three modules) | 2 / 4 / 0 / 5 | sourced geometry, estimated surfaces | Wikipedia and eoPortal (module sizes, T shape, wing span); China Space Report (two-axis wings); attitude estimated | none |
 | `hubble` | Hubble Space Telescope | none | example, no `sources` | tube and array sizes in the model's note; attitude a stand-in (aperture away from the Sun) | none |
-| `reflect_orbital` | Reflect Orbital mirror | 1 / 2 / 0 / 3 | low confidence | Earendil-1 (18 m demonstrator: aluminised membrane, ~5 km spot); the quoted 55 × 55 m full-scale mirror | none |
-| `spacex_ai_sat` | SpaceX Starmind AI1 | 3 / 3 / 0 / 4 | low confidence | the AI1 specification as given by the project owner (70 m span, edge-on radiators, flat stacking bus); materials borrowed or estimated | none |
+| `reflect_orbital` | Reflect Orbital mirror | 1 / 4 / 0 / 5 | low confidence | Reflect Orbital Figure 2 quad-sail layout (scaled to 55 × 55 m, 2819.3 m² film on crossed telescoping booms); aluminised VDA film (`mirror` preset with 0.8% diffuse scatter) | none |
+| `spacex_ai_sat` | SpaceX Starmind AI1 | 3 / 3 / 0 / 5 | low confidence | SpaceX AI1 specification as revised (75 m span, 30 m edge-on radiators, flat stacking bus); materials borrowed or estimated | none |
 | `starship_depot` | Starship HLS propellant depot | 2 / 1 / 0 / 3 | low confidence | Starship's 9 m diameter; HLS's body-mounted solar band; length, attitude and skin estimated | none |
 | `haven1` | Vast Haven-1 | 1 / 0 / 0 / 5 | low confidence | Wikipedia (10.1 × 4.4 m module); arrays sized to the roster type's cross-section | none |
 | `haven2` | Vast Haven-2 | 0 / 0 / 0 / 6 | low confidence | press (module about 15 m); layout and arrays estimated | none |

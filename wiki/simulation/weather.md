@@ -119,6 +119,16 @@ thinner, and a dominant tower past about 0.42 reaches the anvil and flares its h
 (1 = dominant, the only one that can reach the anvil; 0.7 and 0.5 = flanking), a size (which scales its radius
 between 0.7 and 1.3 × "Cb tower radius (km)"), an overshoot hash and a seed.
 
+The tower's drawn top climbs to the anvil over **"Tower growth time"** (`clouds_v2.storm_tower_rise_min`, default
+120 min; 0 = off) on a cubic ease-out, \( 1 - (1 - \text{age}/T)^3 \), capping the column, its flat top and
+(squared) the storm cumulus and cloud field around it. About a third of anvil-reaching towers (overshoot hash > 0.6)
+raise their head's top over the core into an **overshooting top**—a broad, low swell of the tower's own head
+about 0.55 tower radii across, rising by up to **"Cb overshoot"** (`clouds_v2.cb_overshoot_km`, default 0 km) + 600 m
+above the anvil lid and pulsing continuously on a 10-20 sim-minute cycle. Over every tower's top the cloud margin
+falls steeply (10 m per metre of height) so nothing stands above it. Storm towers and anvils use the cumulus layer's
+cloud material (density, billow erosion, scattering multipliers and thermal bubbles, with fine bubbles disabled on
+storms).
+
 - **Multicell**: new towers form on the flank opposite the shear, 0.8-1.4 tower radii from the last.
 - **Supercell**: the dominant tower grows over 22-28 min to a peak of 0.85-1 and lives 2-4 h; its flanking towers
   (peak 0.5-0.8) start from 15 min on and step down beside it.
@@ -137,16 +147,19 @@ thickness and an age. The volumetric clouds draw the anvil from the shields, not
 cumulonimbus typing, so an anvil only ever stands over a storm.
 
 For the single-cell kinds the shield is fed by the dominant towers while they are above 0.42 (`anvOn` to
-`anvOff`, precomputed at birth):
+`anvOff`, precomputed at birth; gated by `clouds_v2.storm_single_anvils`: 0 = none, 1 = supercells, 2 = all):
 
-- It rises over 15 min after a tower first reaches the anvil, centred on that tower's head blown downwind.
+- It spreads over **"Anvil formation time"** (`clouds_v2.storm_anvil_form_min`, default 240 min) after a dominant
+  tower first reaches the anvil, centred on that tower's head blown downwind. Both the shield's strength and the
+  tower's flared head follow the ramp \( g(0.6 + 0.4g) \), so visible presence
+  (`smoothstep(0.05, 0.6, strength)`) rises from 10% to 90% over 0.385 of the formation time.
 - Its length grows with the storm's upper wind (6-18 m/s, drawn at birth) to at most 45 km (air-mass),
   90 km (multicell) or 160 km (supercell).
 - \( r_A \) is the flared head's radius (1.15 × the tower radius × flare) times 0.55 rising to 1 as the anvil matures; \( r_B = 1.15\,r_A + 0.25\,L \).
-- After the last tower falls below the anvil the shield **lingers**: 35-70 min for an air-mass storm, 45-90 min
-  for a multicell, 60-120 min for a supercell (× "Storm lifetime"). It drifts downwind at 0.8 × the upper wind,
-  thins (thickness down to 0.4 of full) and widens, and its age (`age01`, 0 to 1) tells the shader to fray it.
-  Orphan anvils turning into cirrus.
+- After the last tower falls below the anvil the shield **lingers** for 1-2× **"Anvil decay time"**
+  (`clouds_v2.storm_anvil_decay_min`, default 240 min for an air-mass storm; multicells × 45/35, supercells × 60/35;
+  all × "Storm lifetime"). It drifts downwind at 0.8 × the upper wind, thins (thickness down to 0.4 of full) and
+  widens, and its age (`age01`, 0 to 1) tells the shader to fray it: orphan anvils turning into cirrus.
 
 The linger is drawn after everything the towers took from the storm's generator, so it does not change the
 towers. `Storm::life` includes it; the spawn rate is calibrated on the towers' life alone, so the number of
@@ -187,9 +200,25 @@ trailing rain, the shelf-cloud band ahead of the line and the clear air ahead of
 
 A storm also brings its own cloud field: the weather bake (`cloud_v2_weather.comp`) stamps a broken cumulus field
 thickening toward each tower inside the storm's envelope, a raining stratiform deck under the anvil's forward
-flank, a clear moat at the envelope's edge and, for line systems, the trailing stratiform region and shelf band.
-Inside a storm's envelope only the storm's own rain falls (the map's rain is suppressed), with a rain-free base
-on the rear flank. The detail, and why the bake reads a separate envelope index, is rendering; it is on
+flank, an optional clear moat at the envelope's edge and, for line systems, the trailing stratiform region and shelf
+band. Inside a storm's envelope only the storm's own rain falls (the map's rain is suppressed), with a rain-free base
+on the rear flank.
+
+- **Storm moats.** A clear moat around a storm is drawn twice: the weather bake lowers low-cloud coverage over it, and
+  the cloud march's mid layer (altocumulus) gives way over it. It extends from the edge of the storm's own cumulus
+  (\( 1.15\,R_c \) + "Storm cumulus reach") out by **"Storm moat width (km)"** (`storm_moat_width_km`, 12 km),
+  feathered over **"Storm moat feathering"** (`storm_moat_feather`, 0.6) of the width, around the fraction
+  **"Storm moat frequency"** (`storm_moat_frequency`, 0.5) of storms (seeded from the dominant tower), scaled by
+  **"Storm clear moat"** (`storm_moat`, 0). With the moat at 0, the mid layer gives way only over the towers
+  themselves (\( 1.15\,R_c \)), so storms stand inside the surrounding deck.
+- **Interior cumulus.** The cumulus inside a storm object (within its towers' radius plus half "Storm cumulus reach")
+  is shaped by **"Storm tower height"** (`storm_tower_height`, 0.28: tower height as a share of the cumulonimbus top),
+  **"Storm fullness"** (`storm_fullness`, 0.28: raising the floor and filling canyons between towers), **"Storm overhang"**
+  (`storm_overhang`, 0.43: flared heads over narrower stems), **"Storm puffiness"** (`storm_puffiness`, 0.41: lobe size),
+  and **"Storm billow lobes"** (`storm_billow_lobes`, 1.8). "Storm cumulus top" (`cb_cumulus_top_km`, 12 km) shapes only
+  the outer half of a storm object's reach band.
+
+The detail, and why the bake reads a separate envelope index, is rendering; it is on
 [Storms in the clouds](../rendering/clouds/storms.md).
 
 ## Tornadoes and waterspouts
@@ -203,18 +232,50 @@ A storm's tornado is fixed by its id like everything else about it (`tornadoOf()
 - **Terrain gate**: a supercell's tornado needs low, open ground. At its touchdown time the storm's centre and four
   points about 20 km round it (±0.18°) must all be below 1000 m with under 400 m between the highest and lowest.
   The test is made once per storm at its own touchdown time, not per frame. Waterspouts have no gate.
-- **Place**: on the rear flank, just past the dominant tower's rain core: \( (-0.65\,\hat{s} + 0.7\,\hat{p})
-  \times 1.1\,R_c \) from the tower's axis, with \( \hat{s} \) the shear, \( \hat{p} \) across it and \( R_c \)
-  the tower's own radius at maturity (a waterspout 0.3 of that). The rain core reaches 0.9 of the radius, so the
-  funnel stands under the rain-free base.
+- **Place**: on the rear flank of the dominant tower along \( -0.65\,\hat{s} + 0.7\,\hat{p} \) (with \( \hat{s} \) the
+  shear, \( \hat{p} \) across it and \( R_c \) the tower's radius at maturity). A supercell has two candidate places:
+  an **outer** site at \( 1.1\,R_c \) (the rain-free base past the rain core, when the map's low deck reaches there)
+  and an **inner** site at \( 0.8\,R_c \) (under the tower's own base, just inside its edge, where the rain core has
+  faded). A waterspout sits at \( 0.3\,R_c \).
 - **Width**: a tornado's radius is 60-220 m (most near the small end), a waterspout's 25-65 m.
 
-Tornadoes are drawn for storms whose dominant tower stands within about 200 km of the eye. The funnel hangs from
-the cloud base actually drawn over it: up to four funnel columns a frame are probed by the lightning pass for the
-first height with cloud and the optical depth above it, and the funnel runs into that base and is lit as the
-cloud march lights it. The geometry, the spin, the lighting and the opacity are on
-[Storms in the clouds](../rendering/clouds/storms.md). The roar is the ambience layer `tornado_roar` (see
-[Ambience](../sound/ambience.md)).
+Tornadoes are drawn for storms whose dominant tower stands within about 200 km of the eye, and only under a real
+storm base. Up to four nearby funnel columns a frame are probed by `cloud_v2_lightning.comp` (threads 2-5) for cloud
+within 3.5 km of the ground with an optical depth of at least 3 above it. For a supercell, the probe checks both the
+outer and inner sites: the funnel is drawn at the outer site while a storm base stands over it, otherwise at the inner
+site, and holds its placement while that base holds. Presence (`TornadoNow::present`) eases in and out over ~0.25 s
+and scales the funnel, wall cloud, debris cloud and roar; when the volumetric clouds (and thus the lightning pass) are
+off, no tornado is drawn.
+
+The funnel runs into the probed base and is lit as the cloud march lights it. In `cloud_march.comp`, non-smoke plumes
+(the funnel, debris and wall cloud) composite against the cloud's luminance-weighted centroid depth (12-bit log depth
+codes) and pull the sky pass's air split to a two-layer split at the plumes' near distance (soft minimum of closest
+approaches, 3 km scale), so haze behind an opaque funnel does not bleed through it. The Weather window's radar marks
+each tornado on the ground with a red down-pointing triangle (white outline) at the drawn site (waterspouts only over
+water). The geometry, spin and lighting are on [Storms in the clouds](../rendering/clouds/storms.md), and the roar is
+the ambience layer `tornado_roar` on [Ambience](../sound/ambience.md).
+
+## Lightning
+
+While [Weather, rain, lightning, fog](../rendering/clouds/weather.md#lightning) covers the channel geometry, glow,
+and thunder synthesis, the storm-scale rules for heavy-rain flashes, through-rain visibility and ground lighting live
+alongside the weather simulation:
+
+- **Heavy-rain zones.** Outside storm envelopes, `cv2RainZoneProbe` in `cloud_v2_lightning.comp` spawns flashes in
+  pre-marked heavy-rain bins whose raining column passes the deep-cloud gate (`clouds_v2.lightning_rain_rate`, default
+  6.0 flashes/min per 20 × 20 km). Any bin whose air 500 m above ground is below 2.5 °C (snow or mixed precipitation on
+  the radar) is skipped so strikes occur only in rain.
+- **Through-rain visibility and time warp.** Channel pieces below the cloud base—and pieces up to 600 m above the base
+  (`lightning color rain_above_m=`) when everything in the cloud composite in front of the pixel begins before the ray
+  reaches the cloud base—skip the cloud composite's depth when viewed from below the base, stay occluded by terrain, sea
+  and meshes via scene depth, and keep at least 35% of their light (`lightning color rain_floor=`, `BoltColour` `wet.w`)
+  with a soft neutral wet glow. Above 30× time scale, every listed flash stays drawn for 0.3 s of wall time
+  (sim time / scale) fading as \( 0.8\,(1 - (t/0.3)^2) \) from its first return stroke; 1× and 10× are unchanged.
+- **Ground and sea illumination.** While a flash is up, `lightning.frag`'s flash pass lights the ground and sea (albedo
+  0.15, local up, without terrain shadowing). A ground stroke's trunk acts as a line light from the cloud base to the
+  strike point (0.1 Suns·m² per metre: ~7 lux at 1 km, ~full Moon at 5 km), and an in-cloud flash acts as a point light
+  on the base beneath it (20 Suns·m²). The light follows the stroke flicker, dims through intervening cloud, air and rain
+  (0.35 /km × storm strength), lifts at night like moonlight, and scales with "Lightning glow".
 
 ## The surface wind at the eye
 
@@ -274,6 +335,11 @@ on a second **scout catalog** with the same environment and settings, on a worke
 When sim time moves more than 2 h a frame for two frames in a row (one week per second and faster) the storms are
 hidden: each frame would be a new, unrelated set of storms. A single jump still computes them.
 
+At the end of the frame, the weather bake's storm envelope-index job is waited for at most 1 ms
+(`kStormEnvJoinWaitMs`, implemented as a spin rather than a timed sleep). If it is still running, that frame's bake
+reads the previous index, and the next frame joins the job, uploads it and starts no new job
+(`storms.envJoinWait`, `weather.cube.env_late`).
+
 Harness `state` → `weather.gpu_hash` / `env_hash` is a checksum of everything the storm buffer gives the GPU, for
 checking that a change leaves it unchanged.
 
@@ -284,13 +350,29 @@ All under `clouds_v2` in settings.json; Settings → Weather → Storm objects a
 | UI label | settings.json key | Default | Effect |
 |---|---|---|---|
 | Storm objects | `storm_objects` | true | off: no storm towers at all (the cloud map only) |
-| Storm frequency (x) | `storm_frequency` | 1 | × the calibrated spawn rate |
-| Storm lifetime (x) | `storm_life` | 1 | × every lifetime (towers, systems, anvil linger) |
-| Storm complexes (x) | `storm_complexes` | 1 | × the squall lines' and MCSs' spawn rate |
+| Storm frequency (x) | `storm_frequency` | 0.2 | × the calibrated spawn rate |
+| Storm lifetime (x) | `storm_life` | 5 | × every lifetime (towers, systems, anvil linger) |
+| Tower growth time (min) | `storm_tower_rise_min` | 120 | cubic ease-out rise to the anvil (0 = off) |
+| Anvil formation time (min) | `storm_anvil_form_min` | 240 | time for a storm's anvil shield to spread |
+| Anvil decay time (min) | `storm_anvil_decay_min` | 240 | base linger after the last tower drops (air-mass) |
+| Single-storm anvils | `storm_single_anvils` | 2 | 0 = none, 1 = supercells only, 2 = all |
+| Storm complex gap | `storm_complex_gap` | 2 | 3-h bin spacing between organised complexes |
+| Storm complexes (x) | `storm_complexes` | 0.9 | × the squall lines' and MCSs' spawn rate |
 | Tropical cyclones (x) | `storm_cyclones` | 1 | × each basin's cyclones a season |
-| Storm cloud field | `storm_field` | 1 | each storm's own cloud stamped into the weather cube |
-| Storm clear moat | `storm_moat` | 1 | the clear moat round a storm |
-| Cb tower radius (km) | `cb_radius_km` | 15 | a tower's base radius (km); flanking offsets scale with it |
+| Storm cloud field | `storm_field` | 0.65 | each storm's own cloud stamped into the weather cube |
+| Storm clear moat | `storm_moat` | 0 | the clear moat round a storm |
+| Storm moat width (km) | `storm_moat_width_km` | 12 | moat width past the storm's cumulus |
+| Storm moat feathering | `storm_moat_feather` | 0.6 | outer-edge feathering share of the moat width |
+| Storm moat frequency | `storm_moat_frequency` | 0.5 | share of storms that carve a moat |
+| Storm tower height | `storm_tower_height` | 0.28 | towers' height as a share of the cumulonimbus top |
+| Storm fullness | `storm_fullness` | 0.28 | fills canyons and raises the floor between towers |
+| Storm overhang | `storm_overhang` | 0.43 | flared heads overhanging narrower stems |
+| Storm puffiness | `storm_puffiness` | 0.41 | lobe scale inside the storm mass |
+| Storm billow lobes | `storm_billow_lobes` | 1.8 | cumulus-scale lobe weight on deep convection |
+| Cb tower radius (km) | `cb_radius_km` | 20 | a tower's base radius (km); flanking offsets scale with it |
+| Storm cumulus top (km) | `cb_cumulus_top_km` | 12 | top of the outer half of a storm's cumulus reach band |
+| Cb overshoot (km) | `cb_overshoot_km` | 0 | extra overshoot swell height above the anvil lid |
+| Lightning rate: heavy rain | `lightning_rain_rate` | 6 | flashes/min per 20 × 20 km in deep non-snow rain zones |
 | Surface wind (x) | `surface_wind_gain` | 1 | × the mean surface wind at the eye |
 | Storm outflow (m/s) | `storm_outflow_mps` | 8 | a tower's outflow at full strength |
 | Gust fronts | `gust_fronts` | 1 | × the gust fronts |
@@ -299,8 +381,10 @@ All under `clouds_v2` in settings.json; Settings → Weather → Storm objects a
 
 `storms` (counts and the nearest towers), `storms list [kind=] [n=]`, `storms go storm=<id> | kind=squall|mcs|super
 [day=1]`, `storms tornado [spout=1] [dist_km=] [alt=]` (the next daylit tornado among the storms alive over the
-next 12 h, time set into it), `storms tornado draw=0|1`, and `state` → `weather` (counts, `cpu_ms_split`,
-`tornado_list`, `line_systems`, `shields`). See [Automation harness](../development/harness.md).
+next 12 h, time set into it), `storms tornado draw=0|1`, `weather radar` (`radar.tornadoes_on_map`,
+`radar.tornado_marks`), `lightning color rain_floor=`, `lightning color rain_above_m=`, `lightning ground`, and
+`state` → `weather` (counts, `cpu_ms_split`, `cube.env_late`, `tornado_list` with `present`, `placement`, `found`,
+`found_outer`, `found_inner`, `tower_km`, `rc_km`, `line_systems`, `shields`). See [Automation harness](../development/harness.md).
 `tools/weather_tool/` builds and prints the catalog offline.
 
 ## Where in the code
@@ -310,7 +394,11 @@ next 12 h, time set into it), `storms tornado draw=0|1`, and `state` → `weathe
   seasons.
 - `src/simulations/StormClimatology.h`, `.cpp`: the flash climatology (table or analytic).
 - `src/simulations/SatelliteSimWeather.cpp`: `updateStorms()` (the `wx::Env` the catalog reads, the storm
-  buffer), `tornadoOf()`, `weatherFillTornadoes()`, the storm indices.
+  buffer, `kStormEnvJoinWaitMs`), `tornadoOf()`, `weatherFillTornadoes()`, the storm indices.
 - `src/simulations/SatelliteSimRain.cpp`: `surfaceWindAt()`.
+- `src/simulations/SatelliteSimLightning.cpp`, `shaders/lightning.vert`, `shaders/lightning.frag`,
+  `shaders/include/lightning_draw.glsl`, `shaders/cloud_v2_lightning.comp`: lightning zone probes, tornado column
+  probes, through-rain channel visibility and ground illumination.
+- `shaders/cloud_march.comp`: non-smoke plume compositing and two-layer air split.
 - `src/simulations/Wildfire.cpp`: `wx::windAt()`.
 - `tools/weather_tool/main.cpp`: the offline catalog tool.

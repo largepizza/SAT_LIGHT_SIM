@@ -32,3 +32,9 @@ Vulkan on Windows, Linux and macOS.
 Every page outside [History](history/index.md) describes the project **as it is now**. Pages are updated in
 dedicated wiki passes from notes left during development. See [Working on this wiki](development/wiki.md)
 and the [style guide](development/style-guide.md).
+
+## License
+
+The project's own code is licensed under the MIT License (`LICENSE.md`). Bundled third-party content keeps its own
+terms (`THIRD_PARTY_NOTICES.txt`), including CC BY-NC-SA for the Seascape-derived ocean functions in
+`shaders/sat_sky.frag` and the RSSVE city-light textures, so distributed builds are non-commercial.

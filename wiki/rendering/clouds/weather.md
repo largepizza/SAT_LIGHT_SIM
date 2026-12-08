@@ -40,25 +40,30 @@ sky's temporal AA, at full resolution, so neither the cloud history nor the sky'
 
 ## Rain shafts
 
-Rain shafts are part of the field: below a cloud's base, where the weather map precipitates, the low layer
-returns rain curtains instead of cloud ([The cloud field](field.md)). Heavy rain falls in a core under each dominant
-storm tower's body, a little longer downwind; a storm's forward flank and a squall line's trailing region rain from
-the stratiform deck the storm stamps into the weather cube ([Storms](storms.md#the-weather-bakes-storm-stamp)).
-Lighter, intermittent rain falls wherever the map's precipitation says; inside a storm's envelope only the storm's
-own rain falls.
+Rain shafts are part of the field: below a cloud's base, where the weather map precipitates and a cloud body is
+drawn over the column (`cv2FieldLow()` scales map rain by `smoothstep(0, 0.08, mBase)`, where `mBase` is the
+body's margin at its base before lobes; sub-pixel footprints keep the mean), the low layer returns rain curtains
+instead of cloud ([The cloud field](field.md)). Heavy rain falls in a core under each dominant storm tower's body
+(`gCv2RainCore`), reaching up to the field's drawn base (`gCv2BaseLow`) with no clear gap below the cloud, a little
+longer downwind; a storm's forward flank and a squall line's trailing region rain from the stratiform deck the storm
+stamps into the weather cube ([Storms](storms.md#the-weather-bakes-storm-stamp)). Lighter, intermittent rain falls
+wherever the map's precipitation says; inside a storm's envelope only the storm's own rain falls. Drops at the eye,
+the radar and the curtains all read this one field.
 
-In the march a rain sample is cheap (no fine steps, one sample standing for four coarse steps, a two-step light
-march) and uses the rain phase: a sub-degree diffraction spike plus a broad refracted lobe, with the primary and
-secondary rainbows ([The cloud march](march.md)). Lit through the cloud above, a shaft is dark under a Cb and bright
-at its sunlit edge, which is where rainbows show: at storms near the terminator, with a low Sun behind the
-observer. A clear bow needs dense shafts: below a "Rain" of about 1.5 it barely shows, so the default is 3.0. Where
-the shafts' air is below freezing they are snow, which shows faint ice optics and no bow.
+In the march a rain sample is cheap (no fine steps, one sample standing for four coarse steps below the cloud base
+where `f.rain > 0.9 && f.hf <= 0`, while the 400-m rain floor inside and above thin cloud is marched like cloud so
+thin cloud margins over rain are never stepped over) and uses a two-step light march with the rain phase: a
+sub-degree diffraction spike plus a broad refracted lobe, with the primary and secondary rainbows
+([The cloud march](march.md)). Lit through the cloud above, a shaft is dark under a Cb and bright at its sunlit
+edge, which is where rainbows show: at storms near the terminator, with a low Sun behind the observer. A clear bow
+needs dense shafts (controlled by "Rain", default 1.0). Where the shafts' air is below freezing they are snow,
+which shows ice optics and no bow.
 
 The Reflect beams light the shafts at night by the same rule (`beamFinish()`). Their phase follows the temperature
 of the shafts' air, 500 m above the ground under the eye (`cv2.precip.w` is its liquid share): liquid rain shows the
-bow opposite the satellites; snow takes the snow phase, broad lobes with a faint 22 deg halo and sundogs around the
-satellites and no bow. Light pillars rising from the beams' ground spots (ice plates reflecting the lit snow below)
-are not modelled.
+bow opposite the satellites; snow takes the snow phase, with ice halos from the crystal-optics table (`cv2IceOptics`)
+and no bow. Light pillars rising from the beams' ground spots (ice plates reflecting the lit snow below) are not
+modelled.
 
 ## Precipitation at the eye
 
@@ -213,16 +218,32 @@ march):
 - **Raindrops** take the rain phase, a diffraction spike plus a broad refracted lobe, and the rainbow optics:
   drops 42 deg from the antisolar point flash the bow's colours, drops toward the Sun glow in its diffraction
   lobe.
-- **Snowflakes** take the snow phase (broad lobes, a little of the ice optics and the pillar) plus a plate glint:
-  each flake is tilted up to about 12 deg from level and turns as it flutters, flashing when its face mirrors
-  the key light into the eye.
+- **Snowflakes** take the snow phase (broad lobes, ice optics and the pillar) plus a plate glint: each flake is
+  tilted up to about 12 deg from level and turns as it flutters, flashing when its face mirrors the key light into
+  the eye.
 - **Diamond dust** draws only the glints of plates tumbling in every orientation, with no diffuse light; it does
   not occlude.
 
-The fragment shader applies the sky's tonemap (with its highlight roll-off) and blends **premultiplied**,
-`ONE, ONE_MINUS_SRC_ALPHA`: a drop dimmer than the sky behind it darkens it, as a real one does. Particles are
-depth-tested against the unified scene depth at their range, so terrain, opaque cloud and meshes in front hide
-them. Below 100 percent render scale with the sky TAA off they test the half-res scene depth instead.
+For ice halos across cirrus, snow shafts, diamond dust and eye particles, `cv2IceOptics` samples
+`assets/textures/ice_optics.rgba8` (a 244 × 277 × 31 RGBA8 table, 8.4 MB, Monte-Carlo ray-traced through hexagonal
+ice prisms by `tools/make_ice_optics.py`) across five crystal populations: random columns (22 deg halo), compact
+random crystals (46 deg halo), flat plates (sundogs, parhelic circle, circumzenithal and circumhorizon arcs,
+subsun, subparhelia), singly oriented columns (tangent, circumscribed, supralateral and infralateral arcs) and
+Parry-oriented columns (Parry arcs). The table is indexed by scattering angle, azimuth and light elevation over the
+crystals' own vertical (from orbit, the ice sample's vertical; light from below produces the mirror pattern) and
+weighted by region habit (`cv2IceHabit`, controlled by "Ice optics: column share" 0.33 and "Ice optics: Parry
+share" 0.14). "Ice optics: traced crystal table" (1) switches between the traced table and the analytic lobes (which
+also stand in if the asset is absent); the sun pillar stays analytic (wobbling plates).
+
+The fragment shader (`rain_particles.frag`) reads the resolved background from the sky TAA's two history colour
+images with one `texelFetch` (bindings 4 and 5; current image bit and availability flag in push-constant
+`obsECEFDir.w`), floors each particle's contribution at `kCv2PrecipFloor` (1.3) × the background radiance × its
+alpha under a white ceiling (`y + bg (1 - a) <= 1`), applies the sky's tonemap (with its highlight roll-off) and
+blends **premultiplied** (`ONE, ONE_MINUS_SRC_ALPHA`). Particles dimmer than their background thus add a subtle
+brightening (`bg × (1 + 0.3 alpha)`) instead of subtracting light into black silhouettes against bright clouds; when
+the sky TAA did not run that frame or for diamond dust (alpha 0), the floor is skipped. Particles are depth-tested
+against the unified scene depth at their range, so terrain, opaque cloud and meshes in front hide them. Below
+100 percent render scale with the sky TAA off they test the half-res scene depth instead.
 
 The draw happens only when the lightning pass ran this frame, the eye is below 6 km, and the previous frame's
 map held rain (or there is diamond dust in sunshine). It costs about 0.35 ms for rain and 0.2 ms for snow at the
@@ -260,68 +281,86 @@ flowchart LR
 
 ### Where flashes come from
 
-Workgroup 0 of the lightning pass (256 threads) walks two sources around the observer, out to the horizon of
+Workgroup 0 of the lightning pass (256 threads) walks three sources around the observer, out to the horizon of
 12 km cloud tops:
 
 - **Storm towers.** The storm buffer's towers ([Storms](storms.md#towers)); only **dominant**, anvil-reaching
-  towers flash. Their rate is "Lightning rate: Cb towers (/min each)" (1.1) × the tower's activity (its strength
-  from 0.35 to 0.75), with up to three flashes per tower per slot.
+  towers flash (around a hurricane eye, the ring of eyewall tower objects still produces flashes even though the
+  cloud eyewall is drawn by the storm mass). Their rate is "Lightning rate: Cb towers (/min each)" (3.7) ×
+  `smoothstep(0.35, 0.75, strength)` × the storm's kind multiplier (air-mass 1, multicell 2, supercell 12,
+  squall line / MCS 3 per tower, tropical cyclone 0.35), capped at 240/min with up to three flashes per tower per
+  slot. Each tower's kind rides in the low three bits of its integer reach.
 - **Storm regions.** A fixed equal-angle lattice of 64 × 64 regions on each of the six cube faces of the drifted
   sphere, about 156 km across, the same at any eye altitude (only how far out it is walked changes, so climbing
-  or descending never reshuffles the flashes). Each region draws candidate flashes at the most active rate,
-  "Lightning rate: storms (/min per 20 km)" (0.53 flashes a minute per 20 × 20 km of full-strength storm, scaled
-  by the region's true area), at random points inside it. Each candidate reads the weather cube at its point (the
-  deep-convective type, the coverage and the rain) and the strongest storm tower whose reach covers it, and is kept
-  with probability equal to the storm's activity there. This thinning makes the rate per area follow the storms while
-  only the few candidates alive this frame read them. A whole storm system flashes, its stratiform region included,
-  but never a map region with no storm in it.
+  or descending never reshuffles the flashes). Candidates are drawn at "Lightning rate: storms (/min per 20 km)"
+  (3.0, scaled by region area and the storm kind's share: air-mass 0.15, multicell 0.3, supercell / line systems
+  1.0) inside a storm's deep cloud away from its dominant towers (flanking towers, thick anvil near the core, line
+  cells). Each candidate passes a column probe (`cv2Field()`) and never flashes in clear or storm-free map regions.
+- **Heavy-rain lightning zones.** The lightning pass's last 96 workgroups maintain a zone map over 1/16th of the
+  globe per frame (full globe in 16 frames) across 6 × 256 × 256 cube-face storm bins (~39 km) within the eye's
+  reach. Bins with weather-map rain above 0.08 and air temperature at 500 m AGL at least 2.5 C (skipping snow
+  and mixed-precipitation zones) probe up to 4 columns for a continuous raining cloud-and-rain run at least 2 km
+  deep containing cloud and topping above 0.25 of Cb height. Passing bins store their base, top and rain rate and
+  set a 16-bit mask in their 156 km region. Lattice 2 draws candidates in those zone bins outside any storm tower's
+  reach at "Lightning rate: heavy rain (/min per 20 km)" (6.0), taking one midpoint field sample and an ordinary
+  storm's cloud-to-ground share. The Weather window's world flash-rate estimate counts towers and storm regions and
+  excludes this source because the zone map covers only the eye's reach.
 
 The schedule is hashed from the source and a 2 s slot of **sim time**; the current and the previous slot are
 evaluated. It is deterministic and reversible: replaying or reversing time shows the same flashes, and with time
 paused a flash stays frozen (harness `time add 0.25` steps through one).
 
-**The column probe.** Each live flash samples `cv2Field()` at 16 heights from 150 m above the ground to above the
-tropopause (the Cb type's top + 1.5 km) and takes the lowest and highest heights holding cloud (density without
-rain or thin ice above 4e-4 /m) as the base and top of the cloud **actually drawn** there. With no cloud, or less
-than 1.5 km of it, there is no flash.
+**The column probe.** Each live flash in storm towers and storm regions samples `cv2Field()` at 16 heights from
+150 m above the ground to above the tropopause (the Cb type's top + 1.5 km) and takes the lowest and highest heights
+holding cloud (density without rain or thin ice above 4e-4 /m) as the base and top of the cloud **actually drawn**
+there. With no cloud, or less than 1.5 km of it, there is no flash.
 
 **Kinds.**
 
 | Kind | Share | Where |
 |---|---|---|
-| cloud-to-ground (1) | up to 30 percent, where the storm is strong | origin at 25 to 45 percent of the cloud's depth; ground point 1.5 to 9 km aside |
-| spider lightning (3) | about 40 percent | 150 m under the cloud base, spreading near-level |
-| in cloud (0) | the remainder | 30 to 75 percent of the cloud's depth |
+| cloud-to-ground (1) | "Cloud-to-ground share" (0.30; supercells take 0.4× of this) | origin at 25 to 45 percent of the cloud's depth; ground point 1.5 to 9 km aside |
+| spider lightning (3) | 4/7 of remaining non-CG flashes | 150 m under the cloud base, spreading near-level |
+| in cloud (0) | 3/7 of remaining non-CG flashes | 30 to 75 percent of the cloud's depth |
 | red sprite (2) | "Lightning sprites (chance)" (0.013) per ground stroke | about 75 km up, within about 15 km of the stroke |
 
 **Timing** (`cv2FlashIntensity()`, `include/cloud_lightning.glsl`): a 50 ms stepped leader with no brightness of
 its own, then for a ground stroke 1 to 4 return strokes (sharp pulses decaying over 35 ms) over a fading
 continuing current, lasting 0.25 to 0.85 s in all; an in-cloud flash flickers through 2 to 6 softer pulses
 (60 ms) over 0.35 to 1.15 s. A sprite starts 4 ms after the return stroke, rises over 12 ms and decays over
-about 70 ms. Up to 128 flashes are listed (`kCv2FlashMax`), each a 64 B record: origin, ground point, kind, id,
-shape seed, age, distance, the cloud's base and top, strength, duration.
+about 70 ms. Up to 128 flashes are listed (`kCv2FlashMax`), each a 96 B record (`CV2Flash`): origin and ground point
+as Earth-fixed direction + altitude (`.e`/`.f`), kind, id, shape seed, age, distance, cloud base and top, strength
+and duration.
 
 ### The channel
 
 `updateLightningBolts()` reads the previous frame's list, only if the lightning pass wrote it last frame (a stale
-list would hang on screen), together with the observer direction it was written in. For each new flash
-`buildBoltTree()` builds the channel **once** as geometry, a fractal tree grown from the flash's seed by midpoint
-displacement down to pieces about 3 pixels long at the flash's distance (4 m to 2.5 km), and caches it by id until
-the flash has ended. "Lightning tendrils" (1.23) scales the branch and tendril counts.
+list would hang on screen). For each new flash `buildBoltTree()` builds the channel **once** in the flash's
+Earth-fixed frame as a pure function of its record (seed, id, kind, cloud base and top, strike point), with no
+observer position or distance entering generation, so the same flash at the same sim instant produces the exact same
+tree (`lightning` -> `trees[].hash`) from every viewpoint and run. The tree is built at full detail (5–20 m pieces,
+up to ~9,000 vertices) as midpoint-displacement paths storing each vertex's subdivision level; each frame the draw
+picks, per path, the level whose pieces are ~2.5 px at that path's distance. `BoltTool` runs the generator
+standalone.
+
+Paths are fitted to the drawn ground (DEM + procedural detail evaluated on the GPU by `bolt_ground.comp` and read
+back two frames later): ground strokes and reaching branches terminate on the ground, streamers root on it, and
+near-level sheets stay at least 120 m above relief. "Lightning tendrils" (1.23) scales the branch and tendril counts.
 
 - **Cloud-to-ground.** The main channel wanders inside the cloud from the charge region, leaves the cloud's flank
-  or base, and comes down **slanted** to the ground point, covering most of the sideways distance on the way.
-  Branches leave the channel about every 260 m, always down and outward and shorter the lower they start; they
-  carry twigs, and the twigs many dim tendrils (fewer far away, where they would be sub-pixel). Two to five
-  short upward streamers rise from the ground near the strike.
-- **In cloud and spider.** Three to six arms spread nearly level for 6 to 30 km (longer in strong storms),
-  branching into a web of twigs and drooping tendrils.
+  or base, and descends **slanted** to the ground point. Stratified stepped-leader branches
+  (\(4\text{--}13 \times \sqrt{\text{tendrils}}\)) leave the channel downward 14–48 deg off the channel-to-vertical
+  trend, run up to 3 km, end in air, fork again and carry fine tendrils. Two to five short upward streamers rise
+  from the ground near the strike.
+- **In cloud and spider.** Spider lightning is a forking sheet: 3 to 6 arms spread nearly level for 6 to 30 km,
+  shedding side branches and forking at their ends into two or three shorter arms; an in-cloud flash joins two such
+  sheets 1.2 to 4.5 km apart by a channel.
 - **Sprite.** A head with 20 to 45 tendrils hanging 12 to 35 km, forking and splaying as they fall, and a few
   streamers rising from the head.
 
 Each frame the host uploads the live flashes (`GpuBoltFlash`: frame, intensity, age, state, four glow emitters)
-and their segments (`GpuBoltSeg`, 32 B; up to 131 072) in this frame's eye-centred frame. The state animates the
-tree: during the leader the revealed part works down the channel (faint, its tips brighter); a ground stroke's
+and their visible segments (`GpuBoltSeg`, 32 B; up to 131 072) in this frame's eye-centred frame. The state animates
+the tree: during the leader the revealed part works down the channel (faint, its tips brighter); a ground stroke's
 branches light with the first return stroke and fade within about 0.1 s while the main channel carries the later
 strokes; a spider spreads through its web at 150 km/s, its front brightest.
 
@@ -334,28 +373,35 @@ after the sky TAA, so a flash lasting a few frames is neither averaged away nor 
 tonemap. For the tonemap \( 1 - e^{-x} \) this is exactly the tonemap of the summed light,
 \( T(a + b) = T(a) + T(b)(1 - T(a)) \), so any number of overlapping strokes saturate instead of clipping.
 
-**Glow.** One full-screen triangle loops over the flashes' emitters (the origin; a ground stroke's exit from the
-cloud; the advancing fronts of three spider arms). At each pixel it reads the four half-res cloud-composite
-texels around it, each with its own distance and opacity (one filtered distance would mix a cloud's with the
-no-cloud marker), skipping texels flagged as an emissive volume's distance ([Temporal resolve](temporal.md)), and
-lights the cloud there by `boltGlow()`: a diffusion core about 4 km wide whose distance is floored at about 3.5 km
-(the light has crossed at least that much cloud wherever it leaves it, so no cloud surface shows a point-like lamp),
-and a faint tail with a 15 km scale, windowed to zero by 45 km. From orbit a flash is a soft patch 10 to 20 km
-across. × "Lightning glow" (0.088). A sprite's head is instead a flattened red glow about 15 km across, seen through
-the air. The same pass, in another mode, lights clouds, haze and ground with burning rocket engines and pad
-floodlights at night ([Launch visuals](../launch-visuals.md)).
+**Flash light volume and glow.** Each of the 16 nearest emitters (flash origin, cloud exit, two descent points on a
+ground stroke, spreading spider fronts) holds a small optical-depth volume (32 azimuths × 32 elevations × 16
+distances out to 24 km), baked by `cloud_v2_flashvol.comp` when an emitter is new or moves 600 m (at most 4 per
+frame, none without a flash). Each distance step reads 6 places with no per-direction jitter and stores optical
+depth, transmittance and depth centre. In `lightning.frag` (when `clouds_v2.lightning_light` is 1, default; 0 falls
+back to distance-only `boltGlow()`), one full-screen triangle reads the four half-res cloud-composite texels around
+each pixel (skipping emissive-volume texels), evaluates `fvOdFine()` (cubic B-spline over directions and eased
+inside distance steps, blending optical depths for flashes), and lights clouds with the cloud march's reflector-beam
+formula: distance irradiance × `(two-lobe phase × e^-od + diffuse field)` tinted to `(0.68, 0.64, 1.0)` × factor
+\(N \le 40\) from the flash's own cloud depth, confining light inside its cloud and blocking light across thick
+cloud. A sprite's head draws a flattened red glow about 15 km across through the air. The same pass, in another
+mode, lights clouds, haze and ground with burning rocket engines and pad floodlights at night
+([Launch visuals](../launch-visuals.md)).
 
-**Channels.** One antialiased quad per segment, at the channel's **true luminous width**: 3 m for a return
-stroke's main channel, 1.2 m for branches, 0.6 m for twigs, 0.35 m for tendrils; 380 m tapering to 120 m for a
-sprite's tendrils (red, the tips leaning violet). A channel thinner than a pixel is drawn one pixel wide with its
-energy scaled by its true width, so a far stroke is a fine dim line and never fatter than it is. A halo of the
-light scattered by rain and air (70 m about the main channel, 22 m about branches, 1.5 to 22 px) widens it.
-Terrain hides a channel through the depth test, and the cloud and rain in front of it through
-`cloudPointVisibilityAt()`; inside a cloud only its glow shows. × "Lightning bolts" (1.25).
+**Channels and stroke colour.** One antialiased quad per segment at its **true luminous width** (3 m main channel,
+1.2 m branches, 0.6 m twigs, 0.35 m tendrils; 380 m tapering to 120 m for sprite tendrils), clamped to at least one
+pixel wide with energy scaled by true width. "Lightning glow colour" (`lightning_colour`, 1.0, range 0–2) mixes
+physical stroke colours (0 = near-white, 2 = more saturated): a `(0.68, 0.62, 1.0)` N II / H-alpha core (~30,000 K
+plasma that clips to white on near trunks), a 6 m violet corona sheath (`(0.55, 0.18, 1.0)`, ×0.7 width and ×2.2
+energy per branch order, 60% of a leader), and an analytic \(1/r^2\) segment-integral air-scattered glow—indigo
+`(0.30, 0.13, 1.0)` in clear air, shifting to the stroke's colour at 2× energy and 3× core width where cloud or
+rain stands in front. Sprites keep their red/violet colours. Terrain hides channels through the depth test, and
+cloud/rain in front occludes them through `cloudPointVisibilityAt()`; in heavy rain (composite opaque 30–90 m out)
+or storm curtains (0.8–2 km out), distant ground strokes are hidden behind the composite and bright flash-lit cloud
+further reduces contrast. Scaled by "Lightning bolts" (1.4).
 
 **Air.** Channels and glow are dimmed by the air **column** between the eye and the point (`boltAir()`: 8 km scale
-height, an optical depth of about 0.15 per scale height), so a flash seen from orbit crosses only the air below
-the eye rather than a fixed haze length.
+height, optical depth ~0.15 per scale height), with blue absorbed fastest (`0.58 / 0.99 / 2.0` RGB exponents on
+channel and flash-lit cloud), so flashes from orbit cross only the air below the eye.
 
 The lightning draw costs about 0.3 ms.
 
@@ -380,11 +426,13 @@ gated on it, so the Sound tab lists thunder only when there is some. The synth's
 
 ### Harness
 
-`lightning` lists the flashes in progress, their built trees and drawn segments, and the thunder sources (age,
-distance, extent, time to arrival, pieces, whether heard), pending rolls and level; `lightning spawn
+`lightning` lists the flashes in progress, their built trees (`trees[].hash`) and drawn segments, and the thunder
+sources (age, distance, extent, time to arrival, pieces, whether heard), pending rolls and level; `lightning spawn
 kind=cg|ic|spider|sprite dist_km= az= ...` places a flash by hand, which runs through the same channel, glow and
-thunder code. `audio record` carries the sound shells on its own clock. See
-[Automation harness](../../development/harness.md).
+thunder code. `lightning stats on|off|reset` and `lightning stats [name]` count every flash once while sim time runs
+(writing `.boltstats.json`); `lightning goto id=|t= [at=]` jumps sim time to a counted flash; `lightning color ...`
+tunes stroke hues and widths live, and `lightning color knock=<bits>` isolates occlusion/depth tests.
+`audio record` carries the sound shells on its own clock. See [Automation harness](../../development/harness.md).
 
 ## Fog, dust and ice fog
 
@@ -419,10 +467,11 @@ dense thing drawn as cloud ([Storms](storms.md#haboob-dust-walls)).
 
 Over the ice sheets under a clear sky: Antarctica (everything south of about 72 to 80 deg S, the ice shelves
 included, and Antarctic land north of that), Greenland's interior above 800 to 1600 m, and the high Arctic's
-land. A thin haze of ice crystals with a 250 m scale height, patchy, with ground extinction "Ice fog density"
-(0.000079 /m) × "Ice fog amount" (0.42). It is lit with halo-rich ice optics (22 and 46 deg halos, sundogs,
-parhelic circle, circumzenithal arc) and a **sun pillar**, for the Sun or the Moon; at the eye it sparkles as
-diamond dust ([particles](#precipitation-at-the-eye)) at a rate of the ice fog's density / 5e-5 per metre.
+land. A thin haze of ice crystals with a 250 m scale height, varying both by ~30 km cluster patches and by large-scale
+region (`cv2DirNoise` at ~960 km and ~590 km scales mapped to 0.12–1.0, mean ~0.65), with ground extinction "Ice fog
+density" (0.00072 /m) × "Ice fog amount" (1.2) and no global eye-altitude fade. It is lit with halo-rich ice optics
+(`cv2IceOptics`) and a **sun pillar**, for the Sun or the Moon; at the eye it sparkles as diamond dust
+([particles](#precipitation-at-the-eye)) at a rate of the ice fog's density / 5e-5 per metre.
 
 ### The fog march
 
@@ -513,28 +562,32 @@ The weather cube (2048 × 2048 a face, ~5 km a texel, 9 mips; [The cloud field](
 moves, for the map's evolution and for the storms stamped into it ([Storms](storms.md#the-weather-bakes-storm-stamp)).
 `SatelliteSim::recordWeatherEvolution()` decides what to bake each frame:
 
-- **When a face is due.** With storms stamped, once it is "Weather cube tick" (10 s of sim time) behind, the faces
-  out of view (beyond the eye's horizon cap plus a face's half-width) at a quarter of that rate. Without storms, once
-  it lags by about 300 m of the evolution wind's drift. A settings change or a jump of more than 15 min makes every
-  face stale. With time held, every face is re-baked when the storms uploaded change.
-- **At ordinary speed** a due face is baked over four frames of rows (0.13-0.3 ms a slice).
-- **In time warp** (once six frames of sim time pass a face's due time) the faces go in one dispatch with a face mask,
-  at most ceil(faces in view × frame step / tick) a frame, the most behind first, in view first, plus one face out of
-  view when the quota leaves room. A face in view bakes its levels of 128 texels and more a side (levels 0-4) only
-  over the **rectangle the eye can see**: its horizon cap plus 12 deg (the cloud tops beyond the horizon, the flow's
-  and evolution's displacements, the Sun volume's and the lightning lattice's reach) projected onto the face, padded;
-  coarser levels and faces whose rectangle covers over half of them bake whole. The rest of an in-view face is due at
-  the out-of-view rate and shares the frame's single full-face bake with the faces out of view, the most behind
-  first. Same-time baking keeps every face at one moment, so the storms' stamped cloud moves as one body.
+- **Continuous visible-rectangle cadence.** Whenever sim time advances from ground and low-altitude viewpoints
+  (where `totalRectShare`, the sum of visible rectangle area shares across in-view faces, is at most 0.25), all
+  non-empty visible rectangles (`weatherViewRect`, `weather_rect_bake`) bake together on a 0.15 s sim-time cadence
+  (`rectDue`, every frame at 10× and faster, about every 9 frames at 1×). Above `totalRectShare = 0.25`, `rectDue`
+  ramps linearly up to `due` ("Weather cube tick", 10 s) over `[0.25, 1.0]` so orbital cost stays low.
+- **Full faces and background refresh.** Without storms or rect bakes, a face becomes due once it lags by ~300 m of
+  evolution wind drift or by `due`. Outside-rect areas and faces out of view (beyond the eye's horizon cap plus a
+  face's half-width) refresh at `4 × due` in four-frame row slices outside fast time warp. `cv2WxRectT[f]` tracks
+  each face's last rect write (updated by both rect and full bakes) so lag tracking is symmetric in forward and
+  reverse time. A settings change or a jump of more than 15 min makes every face stale; with time held, every face
+  re-bakes when uploaded storms change.
+- **In time warp** (once six frames of sim time pass a face's due time) faces dispatch with a face mask, at most
+  ceil(faces in view × frame step / tick) per frame, most behind first, in view first, plus one out-of-view face
+  when quota permits. In-view faces bake levels of 128 texels and up (levels 0–4) over `weatherViewRect`: the
+  eye's horizon cap plus 12 deg projected onto the face, padded; coarser levels and rectangles exceeding half the
+  face bake whole. Same-time baking keeps every face at one moment so stamped storm clouds move as one body.
 
 Level 0 (2048) computes the coverage and precipitation at its own resolution and takes the cloud type and ground
-height from level 1, baked first in the same frame. A face costs about 0.7-1.3 ms; near storms at 1 h/s about
-1.35 ms, of which the storm stamp is ~0.25 and the cyclone supersample ~0.12 (RTX 3070 Ti).
+height from level 1, baked first in the same frame. A full face costs about 0.7–1.3 ms (near storms at 1 h/s about
+1.35 ms, of which the storm stamp is ~0.25 ms and cyclone supersampling ~0.12 ms on an RTX 3070 Ti); low-altitude
+visible-rectangle updates cost ~0.32 ms across two faces (0.036 ms/frame amortized at 1×).
 
 Settings without UI: `clouds_v2.weather_tick_s` (10), `weather_one_face` (false; true bakes one face a frame, an A/B),
 `weather_rect_bake` (true), `weather_rect_levels` (5), `weather_rect_max_share` (0.5), `weather_rect_margin_deg` (12).
-Harness `state` → `weather.cube` (rebakes, all-six bakes, face lag, tick, `bake_ms`, `bake_faces`, `rect_bake`,
-`rect_bakes`, `env_job_ms`); `shaders reload weather=<spv>` A/Bs a bake variant in one app.
+Harness `state` → `weather.cube` (`rebakes`, `all_six_bakes`, `face_lag_s`, `rect_lag_s`, `tick_s`, `bake_ms`,
+`bake_faces`, `rect_bake`, `rect_bakes`, `env_job_ms`); `shaders reload weather=<spv>` A/Bs a bake variant in one app.
 
 ## With the volumetric clouds off
 
@@ -553,18 +606,23 @@ Weather tab (keys under `clouds_v2`):
 
 | Label | Key | Default |
 |---|---|---|
-| Lightning rate: storms (/min per 20 km) | `lightning_storm_rate_per_area` | 0.53 (0 = off) |
-| Lightning rate: Cb towers (/min each) | `lightning_rate` | 1.1 (0 = off) |
+| Lightning rate: storms (/min per 20 km) | `lightning_storm_rate_per_area` | 3.0 (0 = off) |
+| Lightning rate: Cb towers (/min each) | `lightning_rate` | 3.7 (0 = off) |
+| Lightning rate: heavy rain (/min per 20 km) | `lightning_rain_rate` | 6.0 (0 = off) |
+| Cloud-to-ground share | `lightning_cg_share` | 0.30 |
 | Lightning glow | `lightning_glow` | 0.088 |
-| Lightning bolts | `lightning_bolt` | 1.25 |
+| Lightning bolts | `lightning_bolt` | 1.4 |
+| Lightning glow colour | `lightning_colour` | 1.0 (0-2) |
 | Lightning tendrils | `lightning_tendrils` | 1.23 |
 | Lightning sprites (chance) | `lightning_sprites` | 0.013 |
+
+Without UI: `lightning_light` (`1`, 0 = distance-only glow).
 
 **Rain & snow**
 
 | Label | Key | Default |
 |---|---|---|
-| Rain | `rain_amount` | 3.0 (0 = no shafts, no drops) |
+| Rain | `rain_amount` | 1.0 (0 = no shafts, no drops) |
 | Drops at the eye (visibility) | `rain_streaks` | 3.1 (1 = physical, up to 10) |
 | Drop reach (m) | `drop_reach_m` | 33 (4 to 64) |
 | Drop particles (x1000, nearest box) | `rain_particles_k` | 16 |
@@ -587,8 +645,8 @@ Weather tab (keys under `clouds_v2`):
 | Dust amount | `dust_amount` | 0.5 |
 | Dust height (m) | `dust_height_m` | 1500 |
 | Dust density (1/m) | `dust_density` | 0.00025 |
-| Ice fog amount | `ice_fog_amount` | 0.42 |
-| Ice fog density (1/m) | `ice_fog_density` | 0.000079 |
+| Ice fog amount | `ice_fog_amount` | 1.2 |
+| Ice fog density (1/m) | `ice_fog_density` | 0.00072 |
 
 **Cloud shadows & god rays**
 
@@ -599,25 +657,30 @@ Weather tab (keys under `clouds_v2`):
 | Terrain god rays (0/1) | `terrain_godrays` | 1 |
 | Haze near clouds | `haze_aloft` | 1.9 (0-20) |
 
-In "Rebuild experiments": "God-ray froxels (0/1)" (`godray_froxels`, 1) and "God ray reads (near, 8 = full)"
-(`godray_reads`, 8). The storm-object settings are listed on [Storms](storms.md#settings), the weather-evolution
-sliders on [the field page](field.md#settings). "Optics (halos, rainbows)" is on the Clouds tab
-([march](march.md#settings)).
+On the Clouds tab: "Ice optics: traced crystal table" (`ice_optics_table`, 1), "Ice optics: column share"
+(`ice_optics_columns`, 0.33), "Ice optics: Parry share" (`ice_optics_parry`, 0.14), and "Optics (halos, rainbows)"
+([march](march.md#settings)). In "Rebuild experiments": "God-ray froxels (0/1)" (`godray_froxels`, 1) and "God ray
+reads (near, 8 = full)" (`godray_reads`, 8). The storm-object settings are listed on [Storms](storms.md#settings),
+the weather-evolution sliders on [the field page](field.md#settings).
 
 ## Where in the code
 
-- `shaders/cloud_v2_lightning.comp`: the flash schedule and column probe, the eye rain map, the eye Sun ray, the
-  light on a drop at the eye, the tornado probes, the Sun transmittance volume and cloud-over-ground bakes.
+- `shaders/cloud_v2_lightning.comp`: the flash schedule (towers, storm regions, heavy-rain lightning zones) and
+  column probe, the eye rain map, the eye Sun ray, the light on a drop at the eye, the tornado probes, the Sun
+  transmittance volume and cloud-over-ground bakes.
 - `shaders/include/cloud_lightning.glsl`: `CV2FlashBuf` layout, `cv2FlashIntensity()`, `cv2RainMapAt()`,
   `cv2RainBurst()`, the Sun transmittance volume and froxel lookups; mirrored on the host by `kCv2FlashMax`,
   `kCv2RainMapOffset`, `kCv2FlashBufBytes` and the other `kCv2*Offset` constants in `src/simulations/SatelliteSim.h`.
 - `shaders/cloud_v2_froxel.comp`: the god-ray froxel volume.
-- `shaders/rain_particles.vert/.frag`, `shaders/include/rain_particles.glsl`: the particles;
-  `src/simulations/SatelliteSimRain.cpp`: `recordRainParticles()`, `updateRainMotion()`, `surfaceWindAt()`.
-- `shaders/include/cv2_optics.glsl`: the rain, ice and pillar optics shared by the march and the particles.
-- `src/simulations/SatelliteSimLightning.cpp`: `updateLightningBolts()`, `buildBoltTree()`, `recordLightning()`,
-  `addThunderSource()`; `shaders/lightning.vert/.frag`, `shaders/include/lightning_draw.glsl` (`boltGlow()`,
-  `boltAir()`).
+- `shaders/rain_particles.vert/.frag`, `shaders/include/rain_particles.glsl`: the particles (including the
+  background radiance floor); `src/simulations/SatelliteSimRain.cpp`: `recordRainParticles()`,
+  `updateRainMotion()`, `surfaceWindAt()`.
+- `shaders/include/cv2_optics.glsl`, `tools/make_ice_optics.py`, `assets/textures/ice_optics.rgba8`: the rain,
+  traced crystal-table ice and pillar optics shared by the march and the particles.
+- `src/simulations/SatelliteSimLightning.cpp`, `src/simulations/LightningBolt.cpp/.h`, `tools/bolt_tool/main.cpp`:
+  `updateLightningBolts()`, `buildBoltTree()`, `recordLightning()`, `addThunderSource()`; `shaders/bolt_ground.comp`,
+  `shaders/cloud_v2_flashvol.comp`, `shaders/include/flash_volume.glsl` (`fvOdFine()`), `shaders/lightning.vert/.frag`,
+  `shaders/include/lightning_draw.glsl` (`boltGlow()`, `boltAir()`).
 - `src/simulations/SatelliteSimAmbience.cpp`: `updateThunder()`, `thunderStep()`, `thunderRecordTick()`, and the
   rain and wind drivers.
 - `shaders/include/clouds_v2.glsl`: `cv2FogDust()`, `cv2DirNoise()`, `cv2PillarOptics()`, the rain branch of

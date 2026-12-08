@@ -1,10 +1,11 @@
 # Sun, Moon and planets
 
-The ephemerides of the Sun, the Moon and the five naked-eye planets plus Uranus, the Moon's brightness,
-how eclipses are computed and found, and the star catalogue. How the Moon's disk, the corona and the
-eclipse sky are drawn is on [Moon and eclipses](../rendering/moon-and-eclipses.md). All of this runs on
-the CPU in double precision once per frame (`updatePositions()`), from the sim time \( t \) in seconds
-since J2000 (see [Time and reference frames](time-and-frames.md)).
+The ephemerides of the Sun, the Moon (including lunar base glints), the five naked-eye planets plus
+Uranus, eclipses and celestial event finding, and the star catalogue (including the 2037 Betelgeuse supernova).
+How the Moon's disk, the corona and the eclipse sky are drawn is on
+[Moon and eclipses](../rendering/moon-and-eclipses.md); [Comets](comets.md) covers comets and their tails.
+All of this runs on the CPU in double precision once per frame (`updatePositions()`), from the sim time \( t \)
+in seconds since J2000 (see [Time and reference frames](time-and-frames.md)).
 
 Throughout, \( d = t / 86400 \) is days since J2000 and \( T = d / 36525 \) Julian centuries.
 
@@ -34,11 +35,34 @@ r_\odot = 1.00014 - 0.01671\cos g - 0.00014\cos 2g\ \ \text{AU},
 
 and the Sun's **true angular radius** \( \arcsin(R_\odot / r_\odot) \) with \( R_\odot = 6.96 \times
 10^8 \) m runs from 0.2624 deg in July to 0.2711 deg in January. It is what decides whether a solar
-eclipse is total or annular.
+eclipse is total or annular. The drawn disc multiplies this true radius by **Sun size (x real)**
+(`clouds.sun_size`, range 0.25 to 4, default 1) across all sky variants (full sky, Planetarium/probe
+`SKY_LITE`/`SKY_ENV`, and Potato `sat_sky_minimal.frag`), passed in the frame UBO (`surgeInfo.w`) and
+integrated into the refraction table's visible-disc share. Within about 2 deg of the Moon, the drawn
+radius eases back to true size regardless of the slider so eclipses remain accurate.
 
 The direction is geocentric: the Sun's parallax from the Earth's surface (at most 8.8 arcsec) is ignored,
 except in the eclipse limits below. Near the horizon the drawn Sun is refracted, flattened and possibly mirrored by
 the air's profile at the eye; see [The Sun as an object](../rendering/refraction.md).
+
+### Eclipse glasses and the solar corona
+
+**Eclipse glasses** (`hud.right_panel.eclipse_glasses`, default off; in the View popup and Settings >
+Photometry > Exposure) draw the Sun's disc at its true radius as through a solar filter: limb darkening,
+sunspots, and the Moon's silhouette in black during a partial eclipse, without glare, aureole, lens flare
+or bloom. Only the Sun itself is filtered while the rest of the frame keeps its normal exposure. Each
+pixel retains its bent-path atmospheric transmittance—with disc-centre loss divided out so a setting Sun
+remains flattened, orange-red, and bright enough to show spots—and at totality the Moon stays black while
+the corona draws normally. Eclipse glasses and the coronagraph ("Occult the Sun" under inertial lock) are
+mutually exclusive and apply to full sky variants only (`SKY_LITE` draws its standard disc).
+
+During totality, and whenever the coronagraph occulter is active, a dynamic **solar corona** is built each
+frame (`SatelliteSimCorona.cpp`) as a pure function of sim time from the 11-year solar cycle, a warped
+heliospheric current sheet, polar coronal holes, helmet streamers tied to heliographic longitudes and large
+sunspot groups, and CMEs (Earth-directed halos preceding space-weather storms and cycle-driven limb CMEs).
+In the coronagraph view the corona is lifted radially by \( r^{1.2} \) (`photometry.corona_display_lift`).
+Planetarium (`SKY_LITE`) uses a simpler symmetric corona. See
+[Moon and eclipses](../rendering/moon-and-eclipses.md) for the rendering details.
 
 ### Sunspots
 
@@ -52,8 +76,12 @@ bookmarks see the same disc (`fillSunspots()`):
 - Each sits 6-32° from the solar equator in either hemisphere, tilted by **Joy's law** (the leader nearer the
   equator, by about half the latitude), and is carried across the disc east to west by the Sun's **differential
   rotation**, a synodic rate of \( 14.713 - 2.396\sin^2\varphi - 1.787\sin^4\varphi - 0.9856 \) °/day.
-- The Sun's Fury's flare region is a large delta group at 14° N that crosses the central meridian at the scenario's
-  X-class flare and stays on the disc for the two weeks around it ([Kessler syndrome](kessler.md)).
+- The Sun's Fury's flare region is an abnormally large complex of five umbrae in one merged penumbra with
+  large followers (\( 0.54 \times 0.25 \) solar radii) at 14° N, sized by `refraction.fury_spot_msh` (default
+  12000 millionths of the solar hemisphere, about twice the April 1947 record of ~6100 MSH and five times
+  Carrington's 1859 group of ~2300 MSH). It crosses the central meridian at the scenario's X-class flare
+  (14 July 2037 09:30 UTC), remains visible across the disc from 7 July to 21 July 2037, and sits 17° east
+  of the central meridian during the 13 July 2037 total solar eclipse ([Kessler syndrome](kessler.md)). <!-- history-ok -->
 
 The 16 largest groups on the visible side are sent to the sky pass, which draws them; see
 [The Sun as an object](../rendering/refraction.md#sunspots). The Sun's rotation axis is taken as the ecliptic pole.
@@ -94,10 +122,9 @@ deep space):
 \]
 
 and its true angular radius is \( \arcsin(1737.4\ \text{km} / |\mathbf{r}_\text{moon} -
-\mathbf{r}_\text{obs}|) \). The disk is drawn larger than true by "Moon size (x real)" (default 2.5,
-because the real half-degree disk is a few pixels at a wide field of view), except within a few degrees of
-the Sun: between 4 and 1.5 deg of separation the scale eases back to 1, so a solar eclipse's contacts,
-totality and annularity happen at their real times.
+\mathbf{r}_\text{obs}|) \). The disk scales by **Moon size (x real)** (`clouds.moon_size`, default 1,
+range 0.25 to 4), except within a few degrees of the Sun: between 4 and 1.5 deg of separation the scale
+eases back to 1, so a solar eclipse's contacts, totality and annularity happen at their real times.
 
 ### Orientation
 
@@ -121,7 +148,7 @@ near the ecliptic pole, so the face is tilted as it really is), the observer's o
 seen from deep space. The drawn surface (albedo and relief maps) is on
 [Moon and eclipses](../rendering/moon-and-eclipses.md#the-moons-disc).
 
-### Brightness: the phase law
+### Brightness and the night key light
 
 The Moon's light relative to full Moon follows Allen's phase law,
 
@@ -130,15 +157,47 @@ The Moon's light relative to full Moon follows Allen's phase law,
 \]
 
 which is about 0.09 at quarter and 0.04 for a 32% crescent, far less than the lit fraction because of the
-lunar surface's opposition surge. This value drives the Moon's light on clouds, the ground, the sky and
-the star field. The drawn disc follows the same law at the viewer's own phase angle (which differs from the
-geocentric one from deep space), shaded with the Lommel-Seeliger law of the regolith; the lit **fraction**
-\( (1 - \hat{\mathbf{s}}\cdot\hat{\mathbf{m}})/2 \) remains only in its earthshine term and in the Planetarium tier's simpler shading.
+lunar surface's opposition surge. The drawn disc follows the same law at the viewer's own phase angle
+(which differs from the geocentric one from deep space), shaded with the Lommel-Seeliger law of the regolith;
+the lit **fraction** \( (1 - \hat{\mathbf{s}}\cdot\hat{\mathbf{m}})/2 \) remains only in its earthshine
+term and in the Planetarium tier's simpler shading.
+
+For scene lighting, the Moon and the scripted 2037 Betelgeuse supernova combine into a single directional
+**night key light** (`nightKeyLightENU()`): its direction is the light-weighted mean of the two sources
+(a Moon below the horizon does not pull the direction downward), its strength is their summed irradiance
+relative to the full Moon (0.31 lux; the supernova peaks at V = -11.2, giving 0.077 lux, or about a quarter
+of full Moon), and its colour (`nightKeyTint()`) blends the Moon's lunar-eclipse tint toward white by the
+supernova's share. Every moonlit surface—ground, sea glint path and foam, clouds' key light with phase
+and halos, moonlit sky colour, and Milky Way / zodiacal-light dimming—takes this night key light. The Moon's
+own disc, corona and halo remain on the Moon itself; Planetarium (`SKY_LITE`) and reflection probes use
+the Moon alone.
 
 !!! note
     The satellites' moonlit-sky suppression in `sat_flare.comp` computes its own moon term from the lit
     fraction rather than the phase-law value (see
     [Seeing a satellite from the ground](visibility.md#sky-brightness)).
+
+### Lunar base glints
+
+Two south-pole lunar bases defined in `data/lunar_bases.json`—China's ILRS on Shackleton's south-east
+ridge (88.8° S, 123.4° E; 1 km² in 500 rows, built January 2032 to June 2035) and NASA's Artemis Base Camp
+on the Shackleton–de Gerlache connecting ridge (89.684° S, 196.739° E; 0.1 km² in 100 rows, built June 2032
+to December 2033)—carry vertical sun-tracking solar arrays (`LunarBases.cpp`). Because the Sun stays within
+~1.5° of the polar horizon, vertical panels tracking the Sun's azimuth reflect sunlight back toward the
+Sun's azimuth at elevation \( 2\,\text{lean} - e_\odot \). A glint reaches Earth only when Earth stands near
+the Sun's azimuth in the base's sky (within a few degrees of full Moon) and near that elevation (the Moon
+near an orbital node during eclipse seasons).
+
+Each row carries a hashed Gaussian tilt error (0.8° / 0.6°), azimuth error (0.3° / 0.25°), and 0.05° panel
+flatness over Schlick cover glass (`F0 = 0.04`). The observed flux sums each row's mirrored solar-disc lobe
+\( R(i) A_\text{row} \cos(i) \, p(\Delta) / D^2 \) in units of solar irradiance, reproducing
+\( m = -26.74 - 2.5 \log_{10}(R A \cos i / (\Omega_\odot D^2)) \) for a single aligned panel, cut by the
+base's 1.5° local rim horizon and by Earth eclipses. Over November 2036 to November 2038, ILRS glints
+brighter than mag 3 (above the air) 12 times (peaking at mag -1.2 to -2.4) and Artemis 7 times (mag 0 to
++1.9), each window lasting 2–11 hours within 0.4°–5° of full Moon. Each glint renders as a point source on
+the drawn Moon (`kFireBuf` bloom and glare, refracted and extinguished like a star) and appears as a
+`MOON BASE GLINT` entry in [Sky events](../using/sky-events.md). See [Lunar bases](../modding/lunar-bases.md)
+for the JSON schema and `LunarGlintTool`.
 
 ## Eclipses
 
@@ -206,6 +265,21 @@ The search times were reproduced independently from the formulas on this page. T
 `tools/harness/scripts/eclipses_2037.satcmd` views both from Australian sites at their real UTC
 times, and the harness `eclipse solar|lunar` command finds the next one and places the observer under it.
 
+### Conjunctions, occultations, and Sky events
+
+`SatelliteSimSkyEvents.cpp` searches a rolling 2-year horizon off the main thread (~150 ms total,
+restarting whenever sim time jumps forward more than 30 days or moves backward) using the sim's own
+positions (Moon of date, planets J2000). Alongside solar/lunar eclipses, lunar base glints, comets,
+meteor showers, and the 2037 Betelgeuse supernova, it detects:
+
+- **Conjunctions**: two planets from Mercury through Saturn within 2.5 deg, or the Moon and a planet
+  brighter than mag 1.5 within 1.5 deg, both at least 12 deg from the Sun.
+- **Lunar occultations**: Mercury through Saturn passing behind the drawn Moon. A Watch lands one minute
+  before the planet reappears at the drawn Moon's limb, placing the observer under a clear dark sky at the
+  Watch moment.
+
+See [Sky events](../using/sky-events.md) for the HUD window, Watch camera behaviour, and harness commands.
+
 ## Planets
 
 Mercury, Venus, Mars, Jupiter, Saturn and Uranus are computed (Neptune, at magnitude 7.8, is never
@@ -251,27 +325,56 @@ up to about a magnitude too faint when the rings are wide open. The phase angle 
 A planet's magnitude is converted to a relative flux \( 10^{-0.4V} \) and goes through the same sky,
 extinction, light-pollution and point-spread chain as a star (see
 [Seeing a satellite from the ground](visibility.md)), except that planets do not twinkle: their discs average
-the scintillation out, though their images still jitter with the turbulence. Colours are
-fixed tints (planets have no B−V index to derive them from); Mars is the only one that is distinctly
-coloured.
+the scintillation out, though their images still jitter with the turbulence. Each planet has a single true
+mean colour shared between its point source and its resolved disc (`planet_disc.frag`) so the point-to-disc
+transition keeps its hue: Mars is butterscotch in linear RGB `(1, 0.62, 0.32)` from its full-disc
+reflectance spectrum under sunlight (\( B - V \approx 1.35 \)), with its surface texture's own tint divided
+out so only albedo detail remains; Jupiter and Saturn take their map mean colours (\( B - V \) of 0.87 and
+1.04); and Mercury, Venus, and Uranus use flat colours.
 
 ## Stars
 
-The star field is the **Yale Bright Star Catalogue**, 5th revised edition (Hoffleit and Warren 1991,
-CDS V/50): all 8404 stars brighter than \( V = 6.5 \), the catalogue's own completeness limit and the
-naked-eye limit under a dark sky. `tools/parse_bsc.py` downloads it from CDS and writes
-`src/simulations/star_catalog.h` (right ascension and declination J2000, V magnitude, B−V), sorted
-brightest first.
+The star field comes from `assets/stars/star_catalog.bin`, generated by `tools/make_star_catalog.py` from
+the **HYG database v4.1** (CC BY-SA 4.0): 61,816 stars down to \( V = 8.5 \), sorted brightest first,
+including 417 stars with IAU proper names alongside Bayer/Flamsteed designations, spectral type,
+constellation, \( B - V \) colour index, and distance (for example, Betelgeuse at 168 pc). If the binary
+catalogue is missing, `star_catalog.h` provides a fallback compiled-in Yale Bright Star Catalogue subset
+(8,404 stars to \( V = 6.5 \), without names).
 
 Each star's relative flux is \( 10^{-0.4V} \) (capped at 8, about \( V = -2.3 \)), and its colour comes
-from B−V through a linear ramp:
+from \( B - V \) through a linear ramp:
 
 \[
 (R, G, B) = \big(\operatorname{clamp}(0.9 + 0.1\,\beta,\ 0.6, 1),\ \operatorname{clamp}(1 - 0.15\,\beta,\ 0.5, 1),\ \operatorname{clamp}(1 - 0.9\,\beta,\ 0.1, 1)\big), \qquad \beta = B - V.
 \]
 
-Each frame the J2000 unit vectors are rotated into the observer's ENU frame, and the brightness goes
-through the visibility chain.
+Each frame, J2000 unit vectors rotate into the observer's ENU frame in worker chunks. Only a brightest-first
+prefix brighter than both the point style's limit and the darkest direction's naked-eye limit is written
+and drawn. When `stars.sky_limit` is enabled, each star is gated by a Schaefer-style naked-eye limiting
+magnitude (NELM) evaluated on a per-frame sky grid from city light pollution, twilight, moonlight, and the
+2037 supernova, tuned by `stars.limit_boost` (default 1.2 mag). Under pristine skies, faint stars draw
+deeper by `stars.dark_sky_extra` (default 1.0 mag); above the atmosphere, stars are not gated by the
+twilight sky. Named stars and stars brighter than \( V = 4.5 \) can be clicked in the sky to inspect their
+name, designations, spectral type, constellation, magnitude, distance, and colour.
+
+### Betelgeuse variability and the 2037 supernova
+
+When `stars.betelgeuse_variable` is enabled, Betelgeuse oscillates with a ~416-day pulsation and ~2100-day
+long secondary period (±0.35 mag around its catalogue \( V \approx 0.45 \)). With `stars.supernova`
+enabled, Betelgeuse explodes as a Type II-P supernova on 25 December 2037 at 03:00 UTC (`supernovaMagAt()`,
+pure function of sim time):
+
+- **Breakout and rise**: shock breakout reaches mag -6 within ~20 minutes and -7 by 6 hours, rising to a
+  blue-white peak of \( V = -11.2 \) at day 7 (0.077 lux, about a quarter of full Moon).
+- **Plateau and drop**: a hydrogen-recombination plateau fades gradually to -10.2 by day 100, followed by
+  a 3.2-mag drop over 25 days.
+- **Radioactive tail**: an orange-red \( ^{56}\text{Co} \) tail fading at 0.98 mag per 100 days (steepening
+  after day 400 as dust forms), dropping below \( V = +0.5 \) roughly two years after explosion.
+
+While brighter than mag -1, the supernova renders as a `kFireBuf` point source with bloom and glare, is
+visible in daylight near peak, dims faint stars like moonlight, and contributes to `nightKeyLightENU()` for
+ground, sea, cloud, and sky illumination. It appears as a `SUPERNOVA` event in
+[Sky events](../using/sky-events.md).
 
 ## Precession
 
@@ -283,28 +386,45 @@ but a star's position relative to the Sun, the Moon or the horizon is off by up 
 
 ## Atmospheric refraction
 
-Stars, planets and the Sun's disc are refracted by the air above the observer: within about 1.7° of the horizon
-each is placed at its **apparent** elevation from a table traced through the air's profile at the eye (a standard
-atmosphere, the surface layer over a warmer or cooler sea, sometimes an elevated inversion), so a star a little below
-the true horizon still shows and one below the apparent horizon does not. Higher up the refraction continues as
-Saemundsson's formula scaled to the table. The same table gives the turbulence that makes stars twinkle and their
-images jitter. Satellites and the Moon are not refracted. The model, its profile and the table are on
+Stars, planets, the Moon, comet heads and comae, and the Sun's disc are refracted by the air above the
+observer: within about 1.7° of the horizon each is placed at its **apparent** elevation from a table traced
+through the air's profile at the eye (a standard atmosphere, the surface layer over a warmer or cooler sea,
+sometimes an elevated inversion), so a body a little below the true horizon still shows and one below the
+apparent horizon does not. Higher up the refraction continues as Saemundsson's formula scaled to the table.
+The same table gives the turbulence that makes stars twinkle and their images jitter. Satellites are not
+refracted. The model, its profile and the table are on
 [The Sun as an object](../rendering/refraction.md).
 
 ## Settings
 
-| UI label | `settings.json` key | Default |
+| UI label / location | `settings.json` key | Default |
 |---|---|---|
-| Moon size (x real) (Photometry tab) | `clouds.moon_size` | 2.5 |
-| Planets on/off, per planet (Constellations tab) | `planets.show_planets`, `planets.list` | on |
+| Moon size (x real) (Sky tab > The Moon) | `clouds.moon_size` | `1` |
+| Sun size (x real) (Sky tab > Refraction and mirages) | `clouds.sun_size` | `1` |
+| Eclipse glasses (View popup / Photometry > Exposure) | `hud.right_panel.eclipse_glasses` | `false` |
+| Fury sunspot area (MSH, no UI) | `refraction.fury_spot_msh` | `12000` |
+| Coronagraph radial lift (no UI) | `photometry.corona_display_lift` | `1.2` |
+| Moon base glints (Sky tab > The Moon) | `moon_bases.enabled` | `true` |
+| Moon base array errors (x) | `moon_bases.tilt_jitter_scale` | `1` |
+| Moon base event limit (mag) | `moon_bases.event_mag_limit` | `3` |
+| Planets on/off, per planet (Sky tab > Planets) | `planets.show_planets`, `planets.list` | `true` |
+| Faint stars only under dark skies (Sky tab > Stars) | `stars.sky_limit` | `true` |
+| Naked-eye limit boost (mag) | `stars.limit_boost` | `1.2` |
+| Dark-sky extra stars (mag) | `stars.dark_sky_extra` | `1` |
+| Betelgeuse supernova | `stars.supernova` | `true` |
+| Betelgeuse varies | `stars.betelgeuse_variable` | `true` |
 
 ## Where in the code
 
 | File | Function / symbol |
 |---|---|
 | `src/simulations/SatPhotometry.cpp` | `sunDirEciAt()`, `sunDistAuAt()`, `moonGeoEciAt()` |
-| `src/simulations/SatelliteSim.cpp` | `updatePositions()` (Moon size, phase law, the Moon's IAU body frame, eclipse fractions, planets), `keplerEclipticPos()`, `planetApparentMagnitude()`, `kPlanetElements`, `kPlanetColor`, `discOverlapFrac()`, `findEclipse()`, `initStars()`, `updateStars()`, `updatePlanets()` |
-| `src/simulations/SatelliteSimRefraction.cpp` | `fillSunspots()`, `refractEnu()` (stars and planets near the horizon) |
+| `src/simulations/SatelliteSim.cpp` | `updatePositions()`, `keplerEclipticPos()`, `planetApparentMagnitude()`, `kPlanetElements`, `discOverlapFrac()`, `findEclipse()`, `updateStars()`, `updatePlanets()` |
+| `src/simulations/SatelliteSimStars.cpp` | `loadStarCatalog()`, `nightKeyLightENU()`, `nightKeyTint()`, `supernovaMagAt()`, `betelgeuseMagAt()`, `supernovaFill()` |
+| `src/simulations/SatelliteSimPlanets.cpp`, `shaders/planet_disc.frag` | Resolved planet discs and true mean colours |
+| `src/simulations/LunarBases.h`, `LunarBases.cpp`, `SatelliteSimMoonBases.cpp` | Lunar base glint photometry, row scatter, and `MOON BASE GLINT` search |
+| `src/simulations/SatelliteSimCorona.cpp` | Dynamic solar corona and CME model |
+| `src/simulations/SatelliteSimSkyEvents.cpp` | Off-thread event search (eclipses, conjunctions, occultations, glints, supernova) |
+| `src/simulations/SatelliteSimRefraction.cpp` | `fillSunspots()`, `refractEnu()` |
 | `shaders/include/eclipse.glsl` | `eclipseSunVis()`, `eclipseSkyLight()` |
-| `src/simulations/star_catalog.h` | the catalogue (generated) |
-| `tools/parse_bsc.py` | catalogue generator |
+| `assets/stars/star_catalog.bin`, `tools/make_star_catalog.py` | HYG v4.1 binary star catalogue and generator (`star_catalog.h` fallback) |

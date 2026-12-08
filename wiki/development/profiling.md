@@ -163,9 +163,12 @@ polls while it runs. A scenario that shared the machine is rerun (`--alone-retri
     belongs in the load, not the first frame. The launch batch builds (about 8 ms of wall time a frame, the bulk after a
     time jump on a background thread), the plume
     parcels, the debris cascade's mirror (3 ms a frame), its reuse-history prune (about 1 ms a frame), the GPU debris
-    pool's growth, the ambience voices, the storm catalog's bin builds, the Weather window's event search and the
-    weather bake's storm index all work this way; see [Code architecture](architecture.md#threads). A one-time
-    pipeline a button needs (the weather radar's) is built during loading, not on first use.
+    pool's growth (`kessler.growWaitPrealloc` / `kessler.growDescriptors`, swapping descriptor sets without stalling
+    while sim time holds at the mirrored frontier), the ambience voices, the storm catalog's bin builds, the Weather
+    window's event search and the weather bake's storm envelope-index job (`storms.envJoinWait`, capped at a 1 ms spin
+    wait via `kStormEnvJoinWaitMs` before falling back to the previous index) all work this way; see
+    [Code architecture](architecture.md#threads). A one-time pipeline a button needs (the weather radar's) is built
+    during loading, not on first use.
 
 ## Knockout bits
 
@@ -199,7 +202,7 @@ Performance → *Knockouts* (it reads **Skip** while the bit is set, **On** othe
 | 32768 | `volumetric_cloud_march` | the volumetric cloud march (and the far cloud layer) |
 | 65536 | `sat_sky_glow_bins` | the sky pass's 64-bin satellite sky-glow loop |
 | 131072 | `beam_tile_cull_disabled` | **an optimisation A/B, not a feature**: forces the beam loops' full-buffer scan instead of the per-tile culled lists. The image must be identical; its sweep cost is the saving, with the opposite sign to every other row |
-| 1048576 | `sat_part_occlusion` | occlusion between satellite parts (when it is enabled at all) |
+| 1048576 | `sat_part_occlusion` | real-time occlusion between satellite parts (`sat_occlusion_heavy.comp` / `sat_occlusion_light.comp`, when active under `photometry.sat_part_occlusion`) |
 | 2097152 | `sat_meshes` | satellite meshes in the main view |
 | 4194304 | `water_map` | the water map in the shared terrain height function |
 | 8388608 | `mesh_shadow_accel_disabled` | **an optimisation A/B**: the satellite meshes' shadow rays go back to testing every occluder of the model per pixel instead of the posed, Sun-binned occluder grid ([Satellite meshes](../rendering/satellite-meshes.md)). Same image; its sweep cost is the saving |
@@ -270,8 +273,10 @@ Finer attribution inside the cloud bucket comes from `state`: `clouds_v2.pass_ms
 the bucket (a timer of its own with nine stamps), and `clouds_v2.eval_count` the number of cloud field evaluations per
 caller, filled only by shader variants compiled with `-DCV2_EVAL_COUNT` and loaded with `shaders reload`. Evaluation
 counts are not cost: coarse steps through empty air are most of the evaluations and cheap. `weather.cube.bake_ms`
-(and `bake_faces`, `bake_ms_per_face`, `rect_bakes`, `env_job_ms`) times the weather cube's re-bakes, which matter in
-time warp ([Weather](../rendering/clouds/weather.md)).
+(and `bake_faces`, `bake_ms_per_face`, `rect_bakes`, `env_job_ms`, `env_late`) times the weather cube's re-bakes and
+reports late envelope-index joins, which matter in time warp ([Weather](../rendering/clouds/weather.md)). For the
+debris cascade, `kessler state` reports `pool_capacity_gpu` and `grow_holds`, and `kessler mem` breaks down memory by
+structure. Per-cell auto exposure in benchmarks is metered with `exposure fast` and locked with `exposure hold`.
 
 ```
 preset Medium
@@ -295,17 +300,21 @@ comparison:
 
 1. Keep **one app running** (`live.py start`) and compare variants inside it, interleaved (A, B, A, B), at fixed,
    settled views.
-2. Build the variants' SPIR-V (`cmake --build build --config Release --target CompileShaders`) and load each
-   with `shaders reload march=<spv path>` (also `resolve=`, `lightning=`, `composite=` for those cloud passes,
-   `sky=` and `sky_taa=` for the sky pass, `weather=` for the weather bake), which rebuilds those pipelines from the
-   files on disk without a relaunch. Copy the SPIR-V into `build/Release/shaders/` by hand: the full build's
-   post-build copy fails while the app holds the files open. Variants made by text substitution of one shader file
-   are the quickest way to try several restructurings in one launch.
-3. **Check the register count before timing.** `shaders reload` reports the driver's statistics for the
-   rebuilt pipeline (register count, binary size, spill memory) through `VK_KHR_pipeline_executable_properties`
-   (`sky_stats` for the sky pass's TAA pipeline, which sits at 168 registers).
+2. Build the variants' SPIR-V (`cmake --build build --config Release --target CompileShaders`, or use
+   `tools/harness/shader_variant.py` to compile text-substituted variants from one source) and load each with
+   `shaders reload march=<spv path>` (also `resolve=`, `lightning=`, `composite=` and `cdc=` for cloud passes;
+   `weather=`, `depth=`, `bolt=`, `brick=`, `nlc=`, `smoke_layer=` and `plume_shell=` for weather, scene depth,
+   lightning, plumes and smoke/NLC; `sky=`, `sky_taa=` and `sky_lite=` for the sky pass), which rebuilds those
+   pipelines from the files on disk without a relaunch. Copy hand-built SPIR-V into `build/Release/shaders/` (`shader_variant.py`
+   writes directly into the build's `shaders/` folder): the full build's post-build copy fails while the app holds
+   the files open.
+3. **Check the register count before timing.** `shaders reload` reports the driver's statistics for the rebuilt
+   pipeline (register count, binary size, spill memory) through `VK_KHR_pipeline_executable_properties` (`stats` for
+   `cloud_v2_march`, `sky_stats` for the sky pass). Setting `SATLIGHTSIM_SKY_TILE_STATS=1` logs the same VGPR and
+   spill statistics for all four sky TAA stencil bucket pipelines (`SKY_ONLY`, `OCEAN_ONLY`, `TERRAIN_ONLY`, `MIXED_FULL`).
    On NVIDIA the cloud march compiles either to 128 registers or to roughly 220 to 230, and the second is 20 to 60% slower
-   whatever the change was meant to do. A variant that flipped allocation measures the flip, not the change
+   whatever the change was meant to do; the sky TAA stencil buckets face a similar cliff (127 or 168 registers vs 255
+   with local-memory spill). A variant that flipped allocation measures the flip, not the change
    ([GPU conventions](gpu-conventions.md#register-pressure-in-the-cloud-march)). `wg=<X>x<Y>` sets the march's
    workgroup size (specialisation constants), which bounds the registers a thread may get.
 4. Check images too: capture the same settled views for each variant and compare with `imgtools.py diff`. A
@@ -321,6 +330,7 @@ the same script ([Automation harness](harness.md#analysis-tools)):
 | Tool | Measures | Use it for |
 |---|---|---|
 | `tools/harness/matrix_suite.py` | altitude rows (the ground to 5000 km) and context rows (storms, sea, night, beams, aurora, a followed satellite, a launch, an eclipse) crossed with motion columns (still, flicker, time running, walking, boost, looking round, climbing): GPU cost, still-view noise and motion error | the first check for anything that moves or changes with altitude |
+| `tools/harness/cloudsky_matrix.py` | 57 cells crossing altitude (2 m to 850 km), weather, lighting, motion and inter-cell jumps (`gen` / `score` / `compare` / `jumpscore`); run with `--settings user_data/settings.json` and per-cell `exposure fast`/`hold` | cloud, terrain and sky changes across tiers and altitudes |
 | `tools/harness/frame_bench.py` | wall-clock frame time with uncapped present in the matrix scenes: stills, time at 1x, 1 min/s and 1 h/s, every motion path | changes to how CPU and GPU overlap, or to the CPU's serial part; A/B frames in flight with `SATLIGHTSIM_FRAMES_IN_FLIGHT=1` against the default 2 |
 | `tools/harness/cloud_suite.py` | eleven ordinary daytime cloud scenes, each settled, paused, live and in motion | cloud changes, beside the storm views |
 | `tools/harness/launch_bench.py` | fixed launch scenes with launches on and off | the launch system's own cost |
@@ -338,14 +348,17 @@ These rules come from many measured passes over the renderer; each one has been 
 - **Have the GPU to yourself.** Another app on the GPU (another agent's harness run) adds 20 to 100 ms to frames and
   can make a scene look several milliseconds more expensive than it is. Treat a measurement taken while another app
   ran as void.
-- **Wait for the caches to refill.** A `shaders reload`, a `report load`, a time jump or a change to the cloud field
-  invalidates the cloud density clipmap, the Sun transmittance volume and the temporal histories; for 100 to 150
-  frames afterwards the clouds cost up to twice their settled cost. Measure after that, and never compare a refilling
-  frame with a settled one.
+- **Wait for the caches to refill and transient slow phases to clear.** A `shaders reload`, a `report load`, a time jump or a
+  change to the cloud field invalidates the cloud density clipmap, the Sun transmittance volume and the temporal
+  histories; for 100 to 150 frames afterwards the clouds cost up to twice their settled cost, and after a view change
+  the clipmap's motion guard waits 16 still frames before re-baking over roughly 70 frames. In addition, after a
+  `report load`, `shaders reload`, or cloud setting change, the cloud passes can run 20 to 25% slower in transient
+  phases lasting roughly 200 to 900 frames: wait at least 350 frames and compare the best of 3 interleaved repetitions
+  in one app. Never compare a refilling frame with a settled one.
 - **Check images against the noise floor.** Capture the same view with the same shader reloaded twice: that
   difference is the floor. A variant whose difference from the baseline stays under it draws the same image.
-- **Check the register count first** (NVIDIA's 128-register cliff in the cloud march; [GPU
-  conventions](gpu-conventions.md#register-pressure-in-the-cloud-march)).
+- **Check the register count first** (NVIDIA's 128-register cliff in the cloud march and the 127/168 vs 255-register
+  cliff in the sky TAA stencil buckets; [GPU conventions](gpu-conventions.md#register-pressure-in-the-cloud-march)).
 - **A group of 32 rays costs its slowest ray.** A skip that differs between neighbouring rays (a per-tower reject, an
   early exit of opaque rays) often costs more in divergence than it saves; an exact skip that every ray of a group
   takes together (a bound tested against uniforms, a cutoff computed on the CPU) is the kind that pays.
@@ -368,8 +381,9 @@ These rules come from many measured passes over the renderer; each one has been 
 | `src/simulations/SatelliteSim.cpp` | `updateGpuTimingStats()`, `beginCpuFrameTiming()`, the timestamp writes |
 | `src/simulations/SatelliteSimUI.cpp` | `kDebugToggles[]`, the Performance tab (`buildSettingsPerformanceTab()`), `savePerfSnapshot()`, `buildPerfSnapshotJson()`, `startKnockoutSweep()`, `updateKnockoutSweep()` |
 | `src/simulations/SatelliteSimHarness.cpp` | `perf`, `hitches`, `sweep`, `shaders reload`, `knockout` |
+| `src/simulations/SatelliteSimSkyTiles.cpp` | sky TAA stencil bucket pipelines and `SATLIGHTSIM_SKY_TILE_STATS` |
 | `tools/perf_analysis/` | `analyze_profile.py`, `live_perf_table.py` |
 | `tools/harness/launch_bench.py`, `tools/harness/scripts/hitch_ladder*.satcmd` | launch cost benchmark, hitch ladders |
 | `tools/harness/hitch_check.py`, `tools/harness/hitch_thresholds.json` | the hitch regression check and its limits |
-| `tools/harness/matrix_suite.py`, `frame_bench.py`, `cloud_suite.py` | the matrix, frame-time and cloud benchmarks |
+| `tools/harness/matrix_suite.py`, `cloudsky_matrix.py`, `frame_bench.py`, `cloud_suite.py`, `shader_variant.py` | the matrix, clouds-and-sky matrix, frame-time, cloud benchmarks and shader variant builder |
 | `src/Log.cpp` | `Log::lineDeferred()`, the writer thread for hitch lines |

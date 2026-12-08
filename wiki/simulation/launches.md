@@ -36,12 +36,12 @@ roster satellite is a position in a plane, and its occupant changes at each refr
 | Starlink direct-to-cell | Starlink Gen3 Direct-to-Cell | Starship | 36 | 5 y |
 | Starlink | Starlink Gen2, Gen3 Broadband | Starship | 30 | 5 y |
 | Starlink Gen1 | Starlink Gen1 | Falcon 9 | 31 | 5 y |
-| Starmind | SpaceX Starmind | Starship | 8 | 6 y |
+| Starmind | SpaceX Starmind | Starship | 10 | 6 y |
 | Amazon Leo | Amazon Leo | New Glenn, Vulcan, Ariane 64, Falcon 9 | 45 | 5 y |
 | Guowang | Guowang | Long March 5B / 8A, Zhuque-3 | 10 | 6 y |
 | Qianfan | Qianfan | Long March 6A / 8A, Zhuque-3, Tianlong-3, Pallas-1 | 18 | 6 y |
 | OneWeb | OneWeb | Falcon 9, LVM3 | 36 | 7 y |
-| Reflect Orbital | Reflect Orbital | Falcon 9 | 40 | 5 y |
+| Reflect Orbital | Reflect Orbital | Starship | 25 | 5 y |
 
 The crew and cargo programs (ISS, Tiangong, the commercial stations, Progress, Tianzhou, Cargo Dragon) use
 the same scheduler with a `crew` block; see [Crew and cargo flights](crew-flights.md).
@@ -59,7 +59,7 @@ batch is a run of neighbouring slots. Per plane:
 
 - a hashed **phase** \( \phi \in [0, 1) \) of the refresh cycle, so planes do not refresh in step;
 - \( n_b = \lceil N_{\text{plane}} / p \rceil \) batches per refresh, where the payload \( p \) is rounded
-  down to a whole number of formation clusters (a Starmind ring of 8 always flies together);
+  down to a whole number of formation clusters (a Starmind ring of 10 always flies together);
 - a batch gap \( g = \min(\texttt{batch\_gap\_days}, L / n_b) \).
 
 ### Arrival times
@@ -133,7 +133,7 @@ After insertion the upper stage coasts in the parking orbit (radius \( r_p \), `
    its slot with zero relative speed.
 
 **Formations** raise as one group: every member of a cluster takes its leader's wait, ramp and residual, so
-a Starmind ring of 8 (one Starship launch) climbs as a ring, the eight within a few km of each other, and
+a Starmind ring of 10 (one Starship launch) climbs as a ring, the ten within a few km of each other, and
 arrives in its formation.
 
 A first fill (below) replaces nobody; a lattice refresh's members arrive in occupied slots, whose old
@@ -168,10 +168,17 @@ The deploy interval is raised until consecutive members stay at least 30 m apart
 | Release | Push | Interval |
 |---|---|---|
 | Starship door (Starmind, Starlink) | 0.7 m/s | 45 s |
+| Starship door (Reflect Orbital) | 1.0 m/s | 150 s |
 | Falcon 9 dispenser point | 0.45 m/s | about 67 s |
 | Starlink Gen1 flat stack | 0.3 m/s | 100 s |
 | Guowang column | 0.4 m/s | 75 s |
 | Qianfan flat stack | 0.35 m/s | about 86 s |
+
+Reflect Orbital uses a wider 150 s interval and 1.0 m/s separation speed so consecutive 55 m quad sails (78 m tip
+to tip) stay at least 150 m apart over their 6-h free flight and unfold clear of each other, while still clearing
+the ship within 60 minutes (avoiding the drifting Clohessy-Wiltshire loop's self-crossing near 0.72 orbit). Its
+`batch_gap_days` of 27 spreads each ring's refresh across the 5-year design life (40 launches a year for 5000
+mirrors at 25 a ship).
 
 !!! warning "Invariant"
     The push from a stage is never purely radial. A radial impulse is, in the Clohessy-Wiltshire solution, a
@@ -213,6 +220,7 @@ module can carry `"since"` (absent before that date). The fields are documented 
 | Starmind AI1 | 600 s | 600 s (radiators first, then trusses and wings) |
 | Starlink V2 Mini, DTC, V3 | 900 s | 240 s |
 | Starlink V1.5 | 600 s | 300 s |
+| Reflect Orbital quad sail | 600 s | 900 s (crossed telescoping booms and scalloped film) |
 | Guowang, Qianfan | 300 s | 600 s |
 | Amazon Leo | 300 s | 480 s |
 | OneWeb | 240 s | 420 s |
@@ -229,12 +237,14 @@ A program's `"stack"` says how its satellites ride:
 
 | Layout | Used by | Geometry | Exit |
 |---|---|---|---|
-| `pez` | Starmind, Starlink, direct-to-cell on Starship | flat across the ship at the door | out of the door, up and a little back |
+| `pez` | Starmind, Starlink, direct-to-cell, Reflect Orbital on Starship | flat across the ship at the door | out of the door, up and a little back |
 | `flat` | Starlink Gen1 on Falcon 9 (2 × 16), Qianfan (2 × 9) | nadir face down, one or two a tier | up and a little back, off the stack's side |
 | `column` | Guowang (two tiers of five) | around a dispenser column, nadir face out | radially |
 
-Payloads per launch follow from what fits: eight Starmind satellites (each bus folded in half, stowed
-6.2 × 5.0 × 2.1 m) fit Starship's 8.2 × 22 m bay. `tools/make_rocket_models.py` measures every model stowed,
+Payloads per launch follow from what fits: ten Starmind AI1 satellites (each bus folded in half, stowed
+6.2 × 5.0 × 2.1 m, `pitch_m` 2.163 m) fill 21.63 m of Starship's 8.2 × 22.04 m bay, and twenty-five 55 m Reflect
+Orbital quad-sail mirrors (~300 kg each, 7.5 t a ship; booms telescoped to 6% and film bundled radially into a
+5.45 × 5.45 × 0.81 m cross, `pitch_m` 0.87 m) fit one per layer. `tools/make_rocket_models.py` measures every model stowed,
 derives the stack numbers (`pitch_m`, `offset_m`, `member_center`, `column_radius_m`), checks the stack fits
 every fairing the program flies, writes the dispensers, and with `--check` fails when `launches.json`
 disagrees. Amazon Leo and OneWeb have no stack (no column of their stowed models fits the fairings); their
@@ -283,8 +293,9 @@ The Missions window's Ongoing tab opens with BUILD-OUT: per cohort, satellites d
 launches a day (the first-fill rate from the curve's slope plus the refreshes of planes past their first
 life); see [Missions](../using/missions.md). The ambience counts only the satellites present.
 
-Over the scenario the build-up peaks around 2032 at roughly a hundred launches a day, almost all Starship
-launches of Starmind; at the 2036 roster the Starmind refreshes alone are about 50 Starship launches a day.
+Over the scenario the build-up peaks around 2032 at roughly 80 to 100 launches a day, almost all Starship
+launches of Starmind; at the 2036 roster (996 780 satellites in 99 678 clusters of 10) the Starmind refreshes
+alone are about 45 Starship launches a day.
 
 Off, every roster satellite is present at every date and only the refresh lattice flies.
 
@@ -357,6 +368,7 @@ Far points keep the round-robin's record error: a kilometre at 300 km is a coupl
 | Satellite design life | `launches.life_scale` | ×1 (choices ×0.5, ×1, ×2, ×4) |
 | After the Sun's Fury | `launches.after_storm` | Stand down (0); Resume (1) |
 | In the deployment era (benchmark shells) | `launches.era_benchmark_shells` | off |
+| High-altitude plume shell (no UI) | `launches.plume_shell` | on |
 
 These controls are in **Settings > Launches**, section LAUNCHES, with the "Watch the next launch", "Watch a
 twilight launch", "Watch a Starship catch" and "Watch a retired satellite re-enter" buttons (each lands on the
@@ -413,8 +425,18 @@ later. That thread builds them in chunks, and each frame the main thread moves t
 into the batch cache within about 2 ms. The batches are identical to those built on the main thread
 (`SATLIGHTSIM_LAUNCH_BG=0` turns the background build off for the A/B: `launch list` and `padstats` match). A jump
 to a busy deployment-era day (about 9700 batches) fills in about a second, with the launch CPU near 3.4 ms a frame
-over the first ~40 frames; a bookmark Go fills in under 40 frames at 1.3-2.3 ms. Plume candidates below a quarter of
-the last frame's priority cut are not finished, which keeps the Twilight Starship bookmark near 1.5 ms at 1x.
+over the first ~40 frames; a bookmark Go fills in under 40 frames at 1.3-2.3 ms.
+
+**Exhaust parcels and the plume shell.** A launch's exhaust parcels are built on a worker thread (at most 4 builds
+in flight); a finished build whose launch has not been requested for 4 frames (moved out of view or across a
+clock jump) is dropped and rebuilt when drawn again. Plume candidates below a quarter of the last frame's
+priority cut are not finished, which keeps the Twilight Starship bookmark near 1.5 ms at 1x. Aged high-altitude
+exhaust (above roughly 40-60 km and older than roughly 75-180 s) hands over continuously from 3D Gaussians to a
+2.5D curved-Earth dispersed plume shell (`SatelliteSimPlumeShell.cpp`, `shaders/plume_shell.comp`,
+`launches.plume_shell`, off on Planetarium and Potato): un-decimated parcel ribbons splat into two 128×128
+eye-tangent maps (35-115 km mesospheric sheets and 92-240 km vacuum bells) and are ray-integrated with exact erf
+vertical shares, costing 0.32-0.81 ms GPU and 1.7-2.3 ms CPU while dropping total frame GPU time by 0.7-6.0 ms on
+heavy trail views. Young plumes, jellyfish streaks and staging bricks remain 3D.
 
 ## Where in the code
 
@@ -423,6 +445,8 @@ the last frame's priority cut are not finished, which keeps the Twilight Starshi
 | `data/launches.json` | sites, vehicles, programs, deployment blocks, roster history |
 | `src/simulations/Launches.h/.cpp` | the catalogue loader, `SCurve`, `rampPhase()`, `cwState()` / `cwFree()`, rocket tracks, exhaust parcels |
 | `src/simulations/SatelliteSimLaunches.cpp` | `buildPlanes()`, `candidate()`, `nextCrossing()`, `rivalBucket()`, `buildBatch()`, `memberState()`, `memberRecord()`, `memberUnfold()`, `stackSlot()`, `ensureFairing()`, `launchUpdate()`, `rosterLifeEnsure()`, `deployRows()`, `buildLaunchSettingsSection()` |
+| `src/simulations/SatelliteSimPlumeShell.cpp` | `plumeShellBegin()`, `plumeShellBuild()` (2.5D high-altitude plume shell maps) |
 | `src/simulations/SatModel.cpp` | `stow`, `fold`, `since`, `deployment`, `docking_ports` |
 | `shaders/sat_orbit.comp` | launch records, born / gone seconds, open-book and unfolding flags |
+| `shaders/plume_shell.comp` | curved-ray integration of aged mesospheric and vacuum plume shells |
 | `tools/make_rocket_models.py` | stacks, dispensers and fairing fit checks |

@@ -22,8 +22,10 @@ Orbit views therefore show the map unchanged, and the hand-off from pattern to m
 (streets, rows, roads) use exact box-filtered coverage (`cityBoxCover()`, `solarPulseCover()`), so they keep
 their mean at any footprint without aliasing.
 
-The **footprint** that drives each fade is the ground footprint stretched along the view,
-`pixAngle x t / max(|dir . n|, 0.2)`.
+The **footprint** that drives each LOD fade is the ground footprint clamped at `|cos| = 0.2`,
+`pixAngle x t / max(|dir . n|, 0.2)`. For filtering night streets, roads, and glitter, the shader uses the
+pixel's full **elliptical footprint**—`foot` across the view and the along-view axis `footA` from the DEM normal—capped
+on terrain hits by the screen-space quad step (see [Glitter](#glitter) and [Presets and temporal anti-aliasing](#presets-and-temporal-anti-aliasing)).
 
 ## Where cities are: the night map
 
@@ -125,8 +127,9 @@ The **pools light the ground**: they multiply the final day albedo's brightness 
 streets, roofs and textures show in each pool), times the face's up-facing (lamps are overhead, so relief
 shades), times the terrain AO. Brightness only: a green lawn map does not make suburbs glow green.
 
-As posts become unresolved they merge into lines, then into a uniform glow normalised to the expected lamp
-density. Arterial streets and commercial strips along them are brighter (`strip`), voids are dark, and a 2 km
+As posts become unresolved they merge into lines by the ellipse's width along the street, and three summed street
+lines give way to their expected mean once the ellipse's width across them passes about half the spacing.
+Arterial streets and commercial strips along them are brighter (`strip`), voids are dark, and a 2 km
 value noise varies the brightness. The mean ramps from 0.12 of the map close up to 1 at the layout's end, so a
 city core at the night exposure is not a lit sheet.
 
@@ -136,16 +139,22 @@ A real light saturates its own pixel, so a distant city glitters rather than glo
 draws a world-fixed lattice of points at every distance past the lamp posts:
 
 - cells of \( 8 \cdot 2^k \) m, \( k \) = 0-9 (8 m to 4 km), chosen so a cell spans about four pixel footprints;
-  two adjacent levels cross-fade;
-- the 2 x 2 nearest cells are tested, so a point is never cut at a cell edge;
+  two adjacent levels cross-fade. `cityGlitterLevel()` projects the along-view footprint `footA` into cube-face
+  coordinates via `clamp(lv2, 0.5, 1.0)`;
+- the 2 x 2 nearest cells are tested (expanding along the stretch), so a point is never cut at a cell edge;
 - a cell holds a point with probability \( 0.4 \times \) the glitter density: a suburb is fewer points at the
   same total brightness, and city edges stay crisp;
 - each point has a lognormal weight (mean 1) and the result is divided by the occupancy, so the mean is 1;
 - each is a 0.3 m source drawn with a star-like spread (a core plus a halo whose share grows with brightness),
   windowed to 0.55 cells;
-- the spread is **anisotropic**: along the view's ground direction it uses the stretched footprint, across it
-  the plain pixel footprint (`gCityViewE`, `gCityFootX`). A round point of the stretched size would draw far
-  towns as wide horizontal smears; this keeps them dots on screen;
+- the spread and filtering use the pixel's ground **ellipse**: `foot` across the view (`|cos|` clamped at 0.2)
+  and `footA = pixAngle * distance / max(slope, 0.01)` along it using the DEM normal (before detail octaves, so
+  the shading normal's micro-relief cannot flicker the footprint), scaled by the input/output pixel ratio when
+  evaluated at the jittered sample (`|cos| < 0.2`). On terrain hits, `cFootA` is capped by the rendered terrain's
+  screen-space horizontal quad step `cFootQuad` (from `dFdx`/`dFdy` of the Earth-hit point in uniform control flow,
+  scaled by `skyLodScreenH / skyScreenH`, applied via `min(..., max(cFootQuad, cPixAng * cT))`) so narrow DEM ridges
+  do not stretch hillside lights into vertical streaks. Glitter points stretch along the view to `0.6 *` the long
+  axis (coarsening a level past 4x);
 - under the temporal upscale (render scale below 100%) the footprint is that of the rendered (input) pixel,
   so every point is at least an input sample wide and every jitter phase sees it;
 - a slow scintillation past 15-80 m per pixel, at "City light twinkle rate";
@@ -162,8 +171,8 @@ width (12, 18, 30 m). Ferries and tracks are dropped. The app uploads the file a
 28); without it, the header says "no roads".
 
 `cityRoadLight()` reads up to 64 segments of the pixel's cell. Endpoints are taken relative to the anchor cell's
-origin, a multiple of 2048 m, so the subtraction of float ECEF values is exact. Each road is a line of light by
-class, dotted into posts every 40 m close up, and fades out by "Major roads to".
+origin, a multiple of 2048 m, so the subtraction of float ECEF values is exact. Each road is filtered by the
+ellipse's width across the segment, dotted into posts every 40 m close up, and fades out by "Major roads to".
 
 ### Layers by footprint
 
@@ -179,10 +188,12 @@ The night layers end at ground footprints set on the Night lights tab, each fadi
 ### Under clouds
 
 Seen through cloud, the city lights are not blurred: they are attenuated by the cloud composite like everything
-else behind a cloud, and the clouds carry the cities' glow themselves ("City light on clouds", the march's city
-upwelling). Light that really diffuses through a deck spreads over about the deck's thickness, a few km, which is
-less than one texel of the night map. Mixing the lights toward a coarse mip of the map by the cloud's opacity
-would turn every city under thin or broken cloud, seen from orbit, into a grey wash with the cloud's outline.
+else behind a cloud, and the volumetric clouds themselves are lit from below by the night map (mip 3, ~39 km)
+using direct attenuation to the cloud base plus the slab's diffuse field (`cv2.grain.y` in `cloud_v2_march.comp`,
+scaled by "City light on clouds"), so cloud bases glow brightest and vary with viewing angle. Light that really
+diffuses through a deck spreads over about the deck's thickness, a few km, which is less than one texel of the
+night map. Mixing the lights toward a coarse mip of the map by the cloud's opacity would turn every city under
+thin or broken cloud, seen from orbit, into a grey wash with the cloud's outline.
 
 What does change under cloud is the **point** structure. A glitter point carries a whole cell's light in one
 pixel, hundreds of times the map's value, so it would stay a crisp dot through a deck whose transmittance is well
@@ -221,12 +232,12 @@ no pipeline of their own.
 - **Records**: slot index `0xFFFFFFFF` (picking skips it) and `meshPx = -1` (the trail pass skips it), recorded
   at 99.5% of the range. Up to 131072 extra slots in the visible list.
 - **Depth**: a city light skips the hardware depth test (`sat_point.vert` gives it depth 0) and is tested in
-  the fragment shader (`sat_point.frag`) against the unjittered half-resolution scene depth, at 0.95 of its
-  recorded range. Under the sky TAA the hardware depth is restored from this frame's jittered sample, and at a
-  crest seen at a low angle a pixel's sample hits the ridge in some jitter phases and the ground beyond in
-  others: a light just behind the crest would be hidden and drawn by turns. The 5% margin keeps the half-res,
-  filtered ground around a light (which stands only a few metres above it) from hiding it; only real relief in
-  front does.
+  the fragment shader (`sat_point.frag`) against the half-resolution scene depth over the **3 × 3 texels** around its
+  pixel, visible by the **farthest** of them with a soft edge (`smoothstep(0.92, 1.0, ...)` of 0.95 of its recorded
+  range). When true-surface raster terrain (`terrain_raster` 4 or 5) runs with TAA jitter, `scene_depth.comp` holds
+  static terrain depth (`quarterPass = -2`) while camera and terrain settings are unchanged, preventing horizon crests
+  from strobing occluded sprites; a light more than about one depth texel (~2 px) below a crest remains hidden. The
+  5% range margin keeps the filtered ground around a light (standing only a few metres above it) from hiding it.
 - **Where they sit**: on the DEM plus the water map (the terrain detail is left out). With the terrain
   knocked out (knockout bit 1, set by Planetarium) the ground is drawn as the sea-level sphere, and the
   lights sit on it. They are not drawn under Potato: their eye height comes from the terrain frame the depth
@@ -252,10 +263,13 @@ standing at the current date.
 
 The procedural city lights and the city day layout run in the full sky shader, so every preset with it (Low and
 up) draws them, independent of the procedural terrain detail switch. The `SKY_LITE` variant (Planetarium) compiles
-the whole procedural city out (layout, glitter, roads, farms, beaches, rooftop PV, solar parks) and draws the night
-map with the tiled city detail textures; Potato's sky shader (`sat_sky_minimal.frag`) does the same, and the
-environment probes and mirror reflections (`SKY_ENV`) take the night map alone. Farms and beaches belong to the terrain
-detail (`tdEnabled()`), so they need "Terrain detail" above 0 (Terrain tab) and the full sky shader. See
+out the whole procedural city (layout, glitter, roads, farms, beaches, rooftop PV, solar parks) and the night city
+detail texture: its night cities are the city light sprites over a smooth `LITE_CITY_GLOW` (0.04) fraction of the
+night map where sprites draw (fading back to the full map over 100–150 km), while keeping the tiled day city detail
+texture. Potato's sky shader (`sat_sky_minimal.frag`) binds and reads no city detail textures at all, drawing the day
+map by day and the night map × 1.3 at night across the terminator (with no sprites), and the environment probes and
+mirror reflections (`SKY_ENV`) take the night map alone. Farms and beaches belong to the terrain detail
+(`tdEnabled()`), so they need "Terrain detail" above 0 (Terrain tab) and the full sky shader. See
 [Weak-hardware tiers](hardware-tiers.md).
 
 Under the [sky TAA](atmosphere-and-sky.md#sky-taa) a light smaller than a pixel would be caught by only some
@@ -263,19 +277,20 @@ of the sub-pixel jitter positions. Three rules keep distant city lights steady:
 
 - **Unjittered inputs.** Where the view meets the ground at more than about 12 deg (\( |\cos| > 0.2 \) between
   the unjittered ray and the local up), the city lights read the night map, the terrain contour of
-  `cityTerrainLimit()` and their own pattern (layout, lamp lines, glitter) at the pixel's **unjittered**
-  point: the jittered hit moved back along the hit's tangent plane (`uvTaa0`, `taaDn`). Those inputs switch a
-  light on or off (the map minus its blue base crosses zero at a city's fringe, the contour cuts over 120 m
-  of height, and the glitter concentrates a sparse fringe's light into a few bright points), so a jittered
-  read would light a point in only some phases. Toward a grazing horizon the tangent-plane point slides
-  kilometres for half a pixel and is wrong over hills, so the jittered point is kept there.
+  `cityTerrainLimit()`, their **land-versus-sea decision**, and their own pattern (layout, lamp lines, glitter) at
+  the pixel's **unjittered** point: the jittered hit moved back along the hit's tangent plane (`uvTaa0`, `taaDn`).
+  Past the terrain march, land vs. sea reads the water map at the unjittered UV; inside the march, where the water
+  map's signed shore distance is within ~2 km plus jitter, it evaluates `tdDemAt()` at the unjittered point so
+  coastal lights never flicker into sea samples. Toward a grazing horizon the tangent-plane point slides kilometres
+  for half a pixel and is wrong over hills, so the jittered point is kept there (and elliptical footprint filtering
+  prevents sub-pixel strobing).
 - **Still history.** When nothing moved in a frame (the eye moved less than 1 cm, the view did not turn, and
   sim time advanced by at most 1.5 times the frame step since the last resolve), `sky_taa.comp` keeps its
-  history unclipped and its flash rule uses the neighbourhood's mean without its brightest sample. A light
-  caught by one phase in 16 then averages over all the phases instead of blinking, and a lone glint does not
-  flash.
-- **Sprite depth** tested against the unjittered half-res scene depth at 0.95 of the range (see
-  [City light sprites](#city-light-sprites)).
+  history unclipped, converges static pixel depth (`rg32f` `(depth, d2Best)`) to the jittered sample closest to pixel
+  centre, and bases its flash rule on the neighbourhood's mean without its brightest sample. A light caught by one
+  phase in 16 then averages over all phases instead of blinking, and a lone glint does not flash.
+- **Sprite depth** tested against the 3 × 3 farthest half-res scene depth with a soft edge at 0.95 of the range,
+  backed by static depth hold in true-surface raster modes (see [City light sprites](#city-light-sprites)).
 
 ## The day side
 
@@ -410,6 +425,9 @@ city sprites about 0. On the Low preset the pattern costs about +0.7 ms over Los
 | `shaders/sat_sky.frag` | `cityFrame()`, `cityLayout()`, `cityGridOf()`, `cityStyleWeights()`, `cityLightPattern()`, `cityNightGrid()`, `cityLightFar()`, `cityGlitter()`, `cityLampColor()`, `cityRoadLight()`, `cityDayAlbedo()`, `cityDayGrid()`, `cityDayFar()`, `farmDayAlbedo()`, `farmRects()`, `beachAt()`, `solarSiteAt()`, `solarGlint()` |
 | `shaders/include/terrain.glsl` | `cityTerrainLimit()` |
 | `shaders/city_sprites.comp` | the far city sprites (and their launch-pad exclusion) |
-| `shaders/sat_sky.frag` (again) | `gCityFlat` (the points under cloud), `padGroundAt()`'s exclusion of the night map |
+| `shaders/sat_point.frag` | city sprite 3 × 3 farthest-depth test |
+| `shaders/sky_taa.comp` | still history, flash gate, and static-depth convergence |
+| `shaders/cloud_v2_march.comp` | city light reaching volumetric clouds from below |
+| `shaders/sat_sky.frag` (again) | `gCityFlat` (the points under cloud), `cFootQuad` elliptical cap, unjittered coast test, `padGroundAt()`'s exclusion of the night map |
 | `src/simulations/SatelliteSim.cpp` | `fillSolarSites()`, the city sprite dispatch, `createCityRoads()` |
 | `tools/make_city_roads.py` | the roads bake |

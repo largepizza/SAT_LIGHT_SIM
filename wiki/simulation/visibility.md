@@ -12,16 +12,19 @@ and `sat_flare.comp` applies, in order:
 
 \[
 F_\text{shown} = \operatorname{ceil}\!\Big(
-\frac{F}{1 + (D\,s_d + M\,s_m)\,a}
-\cdot 10^{-0.4\,X}
-\cdot (1 - 0.85\,P)
-\cdot (1 - 0.85\,P_b)\Big)
+F \cdot S_\text{sky} \cdot 10^{-0.4\,X} \cdot G_\text{sky}
+\cdot \big(1 - 0.85\,P\,(1 - w_g)\big)
+\cdot \big(1 - 0.85\,P_b\,(1 - w_g)\big)
+\Big)
 \]
 
-where \( D \) and \( M \) are the day and moon sky brightness, \( a \) the share of the atmosphere still
-above the observer, \( X \) the extinction in magnitudes, \( P \) the light-pollution dome and \( P_b \)
-the dome from Reflect-Orbital beams in that direction. Each term is described below. Stars and planets
-use the same terms, computed on the CPU (`updateStars()`, `updatePlanets()`), with the differences noted.
+where \( S_\text{sky} \) is the daytime/twilight and lunar suppression factor, \( X \) is atmospheric
+extinction in magnitudes, \( G_\text{sky} \) is the shared star/satellite naked-eye sky-brightness gate
+(with active weight \( w_g \)), and \( P \) and \( P_b \) are the city light-pollution and Reflect-Orbital
+beam-glow domes (which step aside when \( w_g \) already carries them). Peak-normalized Rayleigh reddening
+(`atmRayleighTint()`) tints the displayed sprite, bloom, and glare without altering reported magnitudes.
+Each term is described below. Stars and planets use the same sky-gate and extinction terms, computed on the
+CPU (`updateStars()`, `updatePlanets()`).
 
 ## Earth's shadow
 
@@ -133,39 +136,56 @@ The horizon value is larger than a classic airmass formula would give (Kasten an
 about 38 times \( k \)) because the low aerosol layer stacks up along grazing paths. Real clear-sky V-band
 values of \( k \) are 0.2 to 0.3 at sea level; the default 0.18 is a clear sky.
 
+### Rayleigh reddening
+
+For non-highlighted satellites, `sat_flare.comp` applies peak-normalized Rayleigh reddening along the
+observer-to-satellite line of sight (`atmRayleighTint(colRay, pc.extinctionCoeff)` in
+`shaders/include/atmosphere.glsl`), reusing the curved-Earth molecular column `colRay` already computed for
+scalar extinction:
+
+\[
+\text{ex} = \max(\text{colRay} - 1, 0) \cdot \max(4k, 0), \qquad
+\mathbf{t} = \big(1,\; e^{-0.06155\,\text{ex}},\; e^{-0.21823\,\text{ex}}\big).
+\]
+
+Overhead and above-atmosphere satellites stay neutral white (`1, 1, 1`), while low-elevation and limb-grazing
+flares shift warm yellow to amber-orange consistently across point sprites, bloom halos, and diffraction
+glares (matching `bvAirTint()` on Reflect Orbital beams). Keeping the red channel at 1 keeps all channels in
+\( (0, 1] \) for `packUnorm4x8`, and the scalar magnitude \( X \) carries the intensity attenuation, so
+reported photometric magnitudes are unchanged.
+
 ### Limits
 
-Fixed scale heights and a fixed 60/40 split; no weather, no site-specific haze, no wavelength dependence
-(stars and satellites are not reddened by extinction); no refraction, so apparent elevations are
-geometric.
+Fixed scale heights and a fixed 60/40 split; no weather, no site-specific haze, and no refraction (apparent
+elevations are geometric). Stars are not tinted by `atmRayleighTint()`.
 
 ## Sky brightness
 
-A satellite seen against a bright sky is harder to see. The model treats this as a division of its flux
-by a sky term, uniform over the sky:
+A satellite seen against a bright sky is harder to see. Satellites share the stars' twilight curve and
+naked-eye sky-brightness gate so equally bright stars and satellites match across twilight, moonlight, and
+urban skyglow:
 
-\[
-F \leftarrow \frac{F}{1 + (D\,s_d + M\,s_m)\,a}.
-\]
+1. **Daylight and twilight suppression:** `sat_flare.comp` computes
+   \( D = \operatorname{clamp}((\sin e_\odot + 0.05)/0.39, 0, 1)^2 \), where \( e_\odot \) is the Sun's
+   geocentric elevation (rad), and the twilight factor \( \text{nightF} = \operatorname{clamp}(-5 e_\odot, 0, 1) \)
+   (clamped at the sunset day-term value \( \text{dayTerm}_0 \) so daytime brightness is unchanged):
 
-- **Daylight** \( D = t^2 \), \( t = \operatorname{clamp}\!\big((\sin e_\odot + 0.05)/0.39,\ 0, 1\big) \),
-  with \( e_\odot \) the Sun's geocentric elevation at the observer. \( D \) rises from 0 at
-  \( e_\odot \approx -2.9 \) deg to 1 at about 20 deg. \( s_d \) is "Day suppress" (default 570).
-- **Moonlight** \( M = t_m^2\, \ell \), \( t_m = \operatorname{clamp}(\sin e_\text{moon} / 0.5,\ 0, 1) \)
-  (full by 30 deg of Moon elevation), where \( \ell = (1 - \hat{\mathbf{s}}\cdot\hat{\mathbf{m}})/2 \) is
-  the Moon's lit fraction. \( s_m \) is "Moon suppress" (default 6.6).
-- **Altitude** \( a \) is 1 up to 40 km and falls linearly to 0 at 100 km: above the atmosphere the sky
-  is black whatever the Sun does.
+   \[
+   S_\text{sky} = \frac{\min\!\big(\text{dayTerm},\ \max(\text{nightF},\ \text{dayTerm}_0)\big)}{1 + M\,s_m\,a},
+   \qquad \text{dayTerm} = \frac{1}{1 + D\,s_d\,a},
+   \]
 
-The sky is uniform in this term: there is no brighter twilight glow toward the Sun and no brightening
-around the Moon's disk.
-
-**Stars and planets** use a separate, older form of the same idea: they are multiplied by a night factor
-\( \operatorname{clamp}(-5\sin e_\odot,\ 0, 1) \) (dark from about 11.5 deg of solar depression) and by
-\( 1 - 0.9\,M_\star \), where \( M_\star \) uses the Moon's **phase-law brightness** (relative to full,
-see [Sun, Moon and planets](sun-moon-planets.md#brightness-the-phase-law)) instead of the lit fraction.
-From orbit (where \( a = 0 \)) their gate is instead the Sun-glare visibility, so a sunlit view hides
-them.
+   where \( s_d \) is "Day suppress" (default 570), \( s_m \) is "Moon suppress" (default 6.6),
+   \( M = t_m^2\,\ell \) with \( t_m = \operatorname{clamp}(\sin e_\text{moon} / 0.5, 0, 1) \), and \( a \)
+   is the atmospheric fraction (1 up to 40 km, falling linearly to 0 at 100 km).
+2. **Shared naked-eye sky gate (`skyGateGrid`):** `updateStars()` in `SatelliteSim.cpp` builds a per-direction
+   visibility-limit grid (`gridLim`, uploaded via the point-style UBO) using the Schaefer/Garstang model
+   combining directional twilight anisotropy, Moon phase-law brightness (relative to full rather than lit
+   fraction), artificial skyglow, and near-site `beamGlowDome` skyglow. `sat_flare.comp` evaluates
+   `skyGateAt(skyDir, satFlareToMag(physFlare * gateF))` over solar elevations below 5 deg (`gateW`), testing
+   an unresolved formation (under ~2–6 px) as one point of its combined light (`gateF`), just as the visibility
+   threshold tests a merged leader on its merged light. From orbit (\( a = 0 \)), stars and planets use the
+   Sun-glare visibility gate instead.
 
 ## Light pollution
 
@@ -205,14 +225,27 @@ P = \operatorname{clamp}\!\Big(c(A)\,\big[\,0.4 + 0.6\,\tfrac{0.35}{\max(\sin e,
 
 The bracket is 1 at the horizon and 0.56 at the zenith. Without the 0.4 isotropic share it would be 0.26
 at the zenith, and no city could noticeably brighten the sky overhead; real urban skyglow brightens the
-zenith by over an order of magnitude. The object's flux is then multiplied by \( 1 - 0.85P \) for
-satellites and \( 1 - 0.99P \) for stars and planets, so the brightest objects still show in a city.
+zenith by over an order of magnitude. When the shared `skyGateGrid` is inactive (`gateW = 0`), an object's
+flux is multiplied by \( 1 - 0.85P \) for satellites and \( 1 - 0.99P \) for stars and planets, so the
+brightest objects still show in a city.
+
+**Diffuse sky features (Milky Way and zodiacal light).** Because the rendered night background is not itself
+brightened by artificial skyglow, `shaders/include/darksky.glsl` scales the Milky Way (direct and sea
+reflection) and zodiacal light by both the directional detection threshold `darkSkyVis` (faint regions vanish
+first) and `darkSkyArtContrast(dir) = 1 / (1 + ratio)`, where `ratio` is the skyglow model's
+artificial-to-natural sky brightness ratio in that direction (matching the contrast an eye adapted to the
+brighter sky perceives). Neither term applies to aurora or comets.
 
 ### Beams
 
-Reflect-Orbital beams landing near the observer fill a second 16-sector dome (`beamGlowDome`, built in
-`sat_orbit.comp` by `atomicMax`), with a 80 km distance falloff from the observer to the beam's site. It
-dims objects the same way, without the isotropic floor (a beam is a horizon-hugging source). See
+Reflect-Orbital beams landing near the observer accumulate raw per-beam skyglow in a second 16-sector dome
+(`beamGlowDome` in `sat_orbit.comp`) via fixed-point `atomicAdd` (`x4096`) split linearly across adjacent
+sector centres (`kBeamDomeScale = 5e-5`, `kBeamDomeRangeM = 80 km`), then Reinhard-compressed
+(`raw / (raw + 1)`). `updateStars()` folds the directional and 12 km near-site isotropic scatter into
+`skyGateGrid` and `starNelmZenith`, while `sat_sky.frag` and `updatePlanets()` apply matching near-site
+isotropic beam attenuation. In `sat_flare.comp`, `beamGlowDome` steps aside where `skyGateGrid` is active
+(`1 - gateW`), hugs low elevations with `elevFalloff^2`, and fades out over 10–25 km observer altitude
+(`beamAtmFrac`) so stratospheric and orbital views keep unbroken constellations. See
 [Reflectors and beams](reflectors.md).
 
 ## The brightness ceiling
@@ -263,6 +296,25 @@ fainter by \( 5\log_{10}(\text{aperture}/7\,\text{mm}) \). \( A_\text{max} \) is
 A satellite whose shown brightness falls below "Vis threshold" (default 0.0001 in flare units, about
 mag 10.7) is dropped before drawing.
 
+## Satellite Light Statistics
+
+The **Satellite Light Statistics** window (`SatelliteSimSatStats.cpp`, opened from the bottom-right HUD bar;
+harness `satstats`) measures constellation visibility, sky brightening, and astrophotography impact from a
+read-only GPU compute variant of `sat_orbit.comp` compiled with `-DSAT_STATS` (`sat_orbit_stats.comp.spv`).
+
+- **5-slot telemetry & sweeps (`GpuSatStatsSlot`):** slot 0 tracks the live frame (even while paused), while
+  slots 1–4 run headless 4-sample-per-frame GPU time-window sweeps (Night sunset-to-sunrise, 24 h, and June vs
+  December Solstices) without touching live rendering buffers or `simTime`.
+- **Histograms & re-slicing:** each slot records 64 constellations × 5 elevation bands (0–10, 10–20, 20–30,
+  30–45, 45–90 deg) × 32 half-magnitude bins (\(-3.5\) to \(+11.5\)) for both **Physical V** and
+  **Sky-Gated** brightness, plus summed linear flux (total and `mag >= 6` unresolved fog) and summed
+  transverse angular speeds (`v_perp / range`).
+- **Derived metrics & exports:** per-constellation/category tables with A/B **Pin Baseline** deltas,
+  integrated diffuse night-sky brightening (NSB % over 22.0 mag/arcsec², \(\Delta\)mag/arcsec², μcd/m²,
+  unresolved fog share), survey trail rates and frame contamination probabilities across four presets
+  (Rubin/LSST, Wide-field Astro, Deep-sky Scope, All-sky Camera), magnitude CDF/histogram plots with IAU Mag 7
+  markers, and CSV/JSON exports to `user_data/exports/`.
+
 ## Settings
 
 | UI label (Photometry tab) | `settings.json` key | Default |
@@ -283,10 +335,12 @@ mag 10.7) is dropped before drawing.
 
 | File | Function / symbol |
 |---|---|
-| `shaders/sat_orbit.comp` | Earth shadow (`litFactor`), eclipse tint, horizon cull, beam glow dome |
-| `shaders/sat_flare.comp` | sky suppression, extinction, light pollution, the glow and glint ceiling, point size |
-| `shaders/include/atmosphere.glsl` | `atmColumnInf()`, `atmColumn()`, `atmExtinctionMag()` |
+| `shaders/sat_orbit.comp` | Earth shadow (`litFactor`), eclipse tint, horizon cull, `beamGlowDome`, `-DSAT_STATS` telemetry |
+| `shaders/sat_flare.comp` | sky suppression, `skyGateAt()`, extinction, `atmRayleighTint()`, light pollution, `beamGlowDome`, point size |
+| `shaders/include/atmosphere.glsl` | `atmColumnInf()`, `atmColumn()`, `atmExtinctionMag()`, `atmRayleighTint()` |
+| `shaders/include/darksky.glsl` | `darkSkyArtRatio()`, `darkSkyArtContrast()`, `darkSkyVis()` |
 | `shaders/include/point_style.glsl` | `pointPsf()`, `satFlareToMag()`, `pointSpriteSizePx()` |
 | `src/simulations/SatPhotometry.cpp` | `atmColumn()`, `atmExtinctionMag()` (CPU mirror) |
 | `src/simulations/SatelliteSim.cpp` | `updateLightPollutionDome()`, `updateStars()`, `updatePlanets()` |
-| `src/simulations/SatelliteSim.h` | `pointPsf()`, `opticsGainMag()` |
+| `src/simulations/SatelliteSimSatStats.cpp` | `Satellite Light Statistics` window, sweeps, survey presets, CSV/JSON export |
+| `src/simulations/SatelliteSim.h` | `pointPsf()`, `opticsGainMag()`, `GpuSatStatsSlot` |

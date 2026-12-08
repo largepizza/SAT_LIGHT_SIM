@@ -10,7 +10,7 @@ The rendering passes themselves (what each shader computes and in what order) ar
 
 | Layer | Files | Role | Changes |
 |---|---|---|---|
-| Platform | `src/VulkanContext.h/.cpp` | instance, device, swapchain, render passes, depth buffer, the frame slots (command buffers, fences, semaphores) and the helpers for memory the CPU and GPU share, timestamp queries, pipeline cache, and small helpers | rarely |
+| Platform | `src/VulkanContext.h/.cpp`, `src/VmaImpl.cpp`, `src/BcTexFormat.h` | instance, device, VMA sub-allocator, swapchain, render passes, depth buffer, pre-mipped `.slbc` texture loading, the frame slots (command buffers, fences, semaphores) and the helpers for memory the CPU and GPU share, timestamp queries, pipeline cache, and small helpers | rarely |
 | Framework | `src/App.h/.cpp`, `src/Simulation.h`, `src/UIRenderer.h/.cpp`, `src/AudioSystem.h/.cpp`, `src/Harness.h/.cpp`, `src/FrameCapture`, `src/VideoEncoder`, `src/VideoRecorder`, `src/Log`, `src/Paths` | the window, the frame loop, UI rendering, audio, the harness's command language, frame readback and video encoding | occasionally |
 | Simulation | `src/simulations/SatelliteSim*` and its helpers | everything the app actually does | constantly |
 
@@ -154,7 +154,8 @@ source files by subject:
 | `SatelliteSimHarness.cpp` | every harness command (`harnessExec()`), the state JSON written beside captures, the console |
 | `SatelliteSimAmbience.cpp` | the ambience's context drivers, tonality, thunder, the music fades ([Sound](../sound/index.md)) |
 | `SatelliteSimCinematic.cpp` | cinematic playback and export |
-| `SatelliteSimTutorial.cpp` | the first-run tutorial |
+| `SatelliteSimHints.cpp` | the first-run hints (the only teaching path; replayed with *Replay Intro*) and the light-preset graphics notice (`GraphicsAutoNotice`) |
+| `SatelliteSimPlaces.cpp` | city, reflector site and launch site lookup (`data/cities.tsv`, `reflector_targets.json`, `launches.json`) and the bottom-right nearest-place label |
 | `SatelliteSimBootChooser.cpp` | the startup graphics chooser and the deferred full-sky pipelines |
 | `SatelliteSimBookmarks.cpp` | bookmarks and their thumbnail atlas |
 | `SatelliteSimReports.cpp`, `SatelliteSimReportsWindow.cpp` | issue reports: shots, the note bar, the window, the export ([Issue reports](issue-reports.md)) |
@@ -245,6 +246,17 @@ brightness^2.2), because the UI blends linearly into an sRGB swapchain. Setting 
 
 The `boot:` lines in the log are the first place to look when startup slows down.
 
+## Memory, textures and lazy resources
+
+- **VMA sub-allocation.** All GPU buffers and images are allocated through VulkanMemoryAllocator (`VulkanContext::allocator`, `src/VmaImpl.cpp`, enabling `VK_EXT_memory_budget` when supported) with persistently mapped host-visible buffers and zero raw `vkAllocateMemory` calls. Sub-allocation packs roughly 174 allocations into about 34 Vulkan memory blocks and logs `VMA[init_done]` usage statistics after `init()`.
+- **Pre-mipped BC7/BC4 textures (`.slbc`).** Seven static textures (`8k_earth_daymap`, `8k_earth_nightmap`, `8k_earth_clouds`, `city_day_detail`, `city_night_detail`, `terrain_materials`, `planet_maps`) ship pre-baked by `TexBakeTool` (`src/BcTexFormat.h`) as pre-mipped `.bc7` and `.bc4` files with embedded CPU previews (`earthDayCpu`, `earthNightCpu`, `earthCloudsCpu`). `VulkanContext::loadSlbcTexture()` checks `bcCompressionSupported` and falls back to `.jpg` or `.rgba8` when block compression is unavailable. Lossless data textures (`earth_elevation` R8 with sea level at 15/255, `earth_water_*` RG8, `moon_maps` RGBA16F, `milky_way` RGBA16F) stay uncompressed.
+- **Lazy targets and volumes.** Heavy GPU resources allocate on first use rather than unconditionally at startup:
+  - volumetric cloud pipelines, 3D noise bakes, cloud targets and the 96 MB `cv2CdcBuf` defer on light tiers until volumetric clouds run (`ensureCloudsV2Full()`);
+  - the 96 MB Beam Light Volumes (`ensureCv2BeamVol()`), dust march pipeline variants (`ensureCv2DustPipelines()`) and active 3D noise lobe variants (`ensureCv2ActiveNoiseVolumes()`) create on demand;
+  - `SatMeshRenderer`'s full-resolution scene targets (95 MB at 1080p) bind a 1x1 placeholder until meshes appear, skipping empty render-pass clears;
+  - `trailAccumImg` (16.6 MB) uses a 1x1 placeholder until trails are enabled, and `turbFrameImg` (8.3 MB) allocates on demand when seeing turbulence warp runs.
+- **Zero-copy cloud history and startup caches.** The volumetric cloud temporal history alternates descriptor sets through `cv2HistParity` with no per-frame copy. Compute pipelines compile in parallel batches (`makeComputePipelinesBatch()`), and the baked satellite models cache to disk in `model_bake_cache.bin` (bypassed with `SATLIGHTSIM_NO_MODEL_CACHE=1`).
+
 ## The pipeline cache
 
 `VulkanContext` keeps its own pipeline cache, `pipeline_cache.bin`, next to the executable (or in the user
@@ -270,7 +282,8 @@ The renderer and the simulation run on the main thread. Work moved off it:
 | screenshot encoder | PNG encoding of a screenshot or capture; the next `finalizeScreenshot()` joins the previous encode |
 | video worker (`VideoRecorder`) | converts read-back frames to NV12 and feeds the encoder ([Video recording](#video-recording)) |
 | log writer (`Log::lineDeferred()`) | writes and syncs log lines a slow frame would otherwise pay for (the hitch lines, the launch jobs' and tornado probes' messages) |
-| model bakes at startup | the satellite, rocket, pad and ship models are tessellated and baked on up to 15 threads, largest first, their log lines written in roster order afterwards |
+| model bakes at startup | the satellite, rocket, pad and ship models are tessellated and baked on up to 15 threads, largest first, their log lines written in roster order afterwards; warm launches load the baked result from `model_bake_cache.bin` (`SATLIGHTSIM_NO_MODEL_CACHE=1` forces a fresh bake) |
+| compute pipeline batches | `makeComputePipelinesBatch()` compiles compute pipelines in parallel across worker threads |
 | `parallelFor()` | short-lived threads that evaluate the satellite mesh instances' photometry and poses each frame, and build new launch batches in parallel (at most about 8 ms of building a frame) |
 | the launch batch builder | after a time jump of an hour or more, after a walk with many batches missing, or past 1 h/s of warp, builds the missing launch batches in chunks at below-normal priority on all cores but two; the main thread moves each finished prefix into the cache within about 2 ms a frame |
 | Missions window refresh | builds the batches the Missions window's rows need on a worker of its own; the rows wait for it |
@@ -278,7 +291,7 @@ The renderer and the simulation run on the main thread. Work moved off it:
 | the debris cascade worker (`KesslerWorker`) | the Sun's Fury collision engine, at below-normal priority, simulating a minute of the current time warp ahead of sim time; the main thread mirrors its output within a budget of a few milliseconds a frame, and sim time holds at the mirrored frontier |
 | debris restart, dispose and retire threads | rebuilding the debris world after a breakup that has no rollback point, freeing a replaced world, freeing the GPU buffers a pool growth retired |
 | the storm catalog's thread pool | a persistent pool (3/4 of the hardware threads, at most 12; `SATLIGHTSIM_STORM_THREADS` overrides it) that builds missing storm spawn bins, squall-line bins and cyclone seasons after a time jump, lists towers and shields into their bins each frame, and builds a wildfire's front points; the results are joined in a fixed order, so they are identical to a serial build |
-| the storm envelope index | in time warp, the weather bake's envelope index is built on threads of its own while the main thread records the frame, and joined before the frame's uploads |
+| the storm envelope index | in time warp, the weather bake's envelope index is built on threads of its own while the main thread records the frame, and joined at frame end with at most a 1 ms spin (`kStormEnvJoinWaitMs`); if still running, the frame reads the previous index and the next frame joins and uploads it |
 | the Weather window's event search | the forward search for the featured events runs on a second ("scout") storm catalog on a worker while the window is open; the main catalog is never asked about other times, since that would evict the bins the renderer needs |
 | wildfire world scan | the fires burning worldwide, for the Weather window's cards |
 | harness watchdog | hard-exits a harness run past its `--timeout` |
@@ -290,7 +303,7 @@ The renderer and the simulation run on the main thread. Work moved off it:
 | `src/main.cpp` | flag parsing, log, working directory, simulation choice |
 | `src/App.cpp` | `run()`, `drawFrame()`, `bootFrame()`, `bootStatus()`, `photoProgressFrame()`, GLFW callbacks |
 | `src/Simulation.h` | the interface |
-| `src/VulkanContext.h/.cpp` | platform layer, frame slots and the shared-memory helpers, timestamp slots, `beginPhotoTarget()`, pipeline cache |
+| `src/VulkanContext.h/.cpp`, `src/VmaImpl.cpp`, `src/BcTexFormat.h` | platform layer, VMA allocator, `.slbc` loader, frame slots and shared-memory helpers, timestamp slots, `beginPhotoTarget()`, pipeline cache |
 | `src/FrameCapture.*`, `src/VideoEncoder.*`, `src/VideoRecorder.*`, `src/simulations/SatelliteSimVideo.cpp` | video recording |
 | `src/Paths.cpp` | `exeDir()`, `userDataDir()` |
 | `src/simulations/SatelliteSim.h` | the class, all members and GPU struct mirrors, `kLaunchCap`, `poolIdx0()`, `SatRng` |

@@ -8,24 +8,37 @@ Most controls can be rebound in Settings → **Controls**. The movement keys **W
 
 ## Keyboard and mouse
 
+The mouse looks around in two modes, switched with **Tab** (or right-click to exit FPS mode; opening a window or
+editing text also switches to menu mode):
+
+- **FPS mode** (on at start): moving the mouse looks directly with the cursor hidden and captured.
+- **Menu mode**: the cursor is free to click buttons and windows; hold the right mouse button and drag to look
+  around.
+
 ### Looking and zooming
 
 | Input | Action |
 |---|---|
-| Right mouse button, drag | Look around (the cursor is captured while the button is held) |
+| Mouse move (FPS mode) / Right mouse button, drag (menu mode) | Look around |
+| `Z` / `C` (held) | Roll left / right (45 deg/s; ×2 with boost, ×0.25 in fine mode), when the horizon is free |
 | Scroll wheel | Zoom (changes the field of view) |
 | `=` / `-` (held) | Zoom in / out |
 | `0` | Reset the zoom |
-| Left Alt, while dragging with the right button | Toggle **Cinematic Pan**: the view keeps drifting smoothly after you move the mouse |
+| Left Alt, while dragging with the right button | Toggle **Cinematic Pan**: impulse drift capped at 90 deg/s |
+
+In **Cinematic mode** (the **Movement** popup on the bottom-right bar), dragging with the right mouse button steers
+smoothly (smoothed over 0.12 s, up to 360 deg/s) and coasts on release (up to 45 deg/s, with no drag, until you
+steer against it or hold the right button at rest for ~0.3 s); `W A S D`, `Q` / `E` and scroll zoom also ease in
+smoothly.
 
 ### Moving
 
 | Input | Action |
 |---|---|
-| `W` `A` `S` `D` | Walk or fly forward, left, back, right over the Earth |
-| `Q` (held) | Climb |
-| `E` (held) | Descend (never below the ground) |
-| `Z` | Back down to the ground |
+| `W` `A` `S` `D` | Fly forward, left, back, right in 3D along the camera's view direction (look up to climb, look down to descend; slides along the ground at the floor) |
+| `Q` (held) | Climb (pure vertical up) |
+| `E` (held) | Descend (pure vertical down, never below the ground) |
+| `X` | Reset elevation (back down to the ground) |
 | Left Shift (held) | Move fast (boost) |
 | Left Ctrl | Toggle fine (slow) movement. Pressing boost switches fine mode off |
 
@@ -45,8 +58,11 @@ second.
 
 | Input | Action |
 |---|---|
-| Left click | Select the satellite, rocket, fireball or planet under the cursor (a planet wins when both are under it) |
-| `T` | Select the object nearest the centre of the screen |
+| Left click | In FPS mode, pick at the screen centre crosshair; in menu mode, select the satellite, rocket, fireball, comet, Moon-base glint, planet or star under the cursor (planets win over satellites; Galilean moons pick when clear of Jupiter) |
+| `I` | Open or close the selected object's **Info** window |
+| `G` | **Go to** the selected object, or leave Go to and stay where the camera is (**Stay here**) |
+| `H` | **Go to: Return** (return to the followed object's default view, or follow the last object again) |
+| `T` | **Track** on / off (during Go to, toggles **Aim: locked / free**) |
 | `F` | Star trails (long exposure) on / off |
 | F12 | Screenshot, without the interface (unless *Screenshots include the UI* is on) |
 | F10 | Screenshot with the interface |
@@ -56,11 +72,10 @@ second.
 | F6 | Start / stop recording a video (see [Videos](features.md#videos)) |
 | `M` | Open or close the [Missions](missions.md) window |
 | `N` | Open or close the [Weather](weather.md) window |
+| `K` | Open or close the [Sky events](sky-events.md) window |
 | `]` / `[` | Skip to the next / previous [mission milestone](missions.md#mission-milestones) of the followed or selected launch object |
-| `G` | Leave Go to and stay where the camera is (see [Follow mode](#follow-mode-go-to)) |
-| `H` | Go to: return to the followed object's default view, or follow the last object again |
-| Tab | Hide / show the interface |
-| `C` | Gamepad virtual cursor on / off (no effect with a mouse) |
+| Tab | **Toggle Cursor**: switch between FPS look mode and menu cursor mode |
+| `U` | **Toggle UI**: hide / show the interface |
 | F11 | Fullscreen / windowed (fixed key, works during the intro) |
 | Esc | Quit. While a cinematic plays or exports, Esc stops it instead; while a text field is being edited, Esc cancels the edit; while a key or button rebind is waiting, Esc cancels it; while the issue note bar is open, Esc closes it |
 | `` ` `` | Developer console (see [Automation harness](../development/harness.md)) |
@@ -68,7 +83,8 @@ second.
 **Scrolling over the position readout.** Hover the latitude, longitude or altitude at the bottom right and scroll
 to change it: 5 degrees per notch for latitude and longitude, 5% of the altitude (at least 10 m) per notch for
 altitude. Hold the boost key for five times the step, or the fine key for a fifth of it. Clicking one of them, or
-the clock at the bottom left, lets you type a value instead (see [Typing values](#typing-values)).
+the clock at the bottom left, lets you type a value instead (see [Typing values](#typing-values)). Clicking the
+**Look up** magnifier button beside them lets you jump directly to any city, reflector site or launch site by name.
 
 ## Gamepad
 
@@ -99,36 +115,55 @@ the panel shows which is focused. The ring is shown only while the gamepad was t
 **B goes back one layer**: it closes the satellite's info window, 3D view or trace window first, then ends Go to,
 then releases Track, then clears the selection.
 
-**Virtual cursor.** Menu (Start) turns on a cursor driven by the right stick; **A** clicks with it. Use it for the
-settings and the other windows, which are mouse-driven. While the cursor is on, the right stick does not look
-around and A does not select at the centre.
+**Virtual cursor.** Menu (Start) turns on a cursor driven by the right stick while keeping FPS mode available for
+the left stick and triggers. With the virtual cursor active, **A** clicks and selects where the cursor points;
+without it, **A** selects at the screen centre.
 
-**Intro and tutorial.** During the intro, Menu (Start) skips it. While the tutorial card is up, Menu (Start)
-goes to the next card and View skips the tutorial.
+**Intro.** During the intro, Menu (Start) skips it.
 
 **Inverting the look axes.** Settings → Controls → *Invert look* has separate switches for the mouse and
 the controller, horizontal and vertical.
 
-## Movement speed follows your height
+## Movement speed, horizon auto-level and HUD popups
 
-Near the ground, walking speed is proportional to your height above the ground, so you can approach a cloud, a
-ridge or a satellite mesh without overshooting it, and still cross a continent quickly from orbit.
+Near the ground, flying speed is proportional to your height above the ground, so you can approach a cloud, a
+ridge or a satellite mesh without overshooting it, and still cross a continent or orbit quickly from high altitude.
 
-| Mode | Horizontal speed | Vertical speed (`Q`/`E`) |
+| Mode | Forward / sideways speed (`W A S D`) | Vertical speed (`Q`/`E`) |
 |---|---|---|
-| Normal | *k* × height above ground per second, between 3 m/s and about 510 km/s | *k* × (10 m/s + 0.5 × height above ground) |
-| Boost | 6.25 × normal, up to about 3200 km/s | 10 × normal |
+| Normal | *k* × height above ground per second (at least 3 m/s, uncapped) | *k* × (10 m/s + 0.5 × height above ground) |
+| Boost | 6.25 × normal | 10 × normal |
 | Fine | 1/16 × normal | 0.1 × normal |
 
-*k* is **Move speed (x height per s)** in Settings → Controls (default 1, range 0.05 to 5). The horizontal speed
-is an angle over the Earth (0.08 radian per second at most in normal mode), so the cap is the same at every
-height. You can climb to 100 000 km above sea level; `Z` puts you back on the ground.
+*k* is **Move speed (x height per s)** in Settings → Controls (default 1, range 0.05 to 5). A frame's step toward
+the Earth covers at most half the height above the ground, so dives from orbit slow smoothly near the surface. You
+can climb to 100 000 km above sea level; `X` puts you back on the ground.
+
+**Horizon auto-level.** Below the **Auto-level up to (km)** threshold (Settings → Controls, default 1000 km),
+when **Auto-level the horizon** is on, the camera yaws about local up, pitch stops at ±89 deg and any roll eases
+back to level over ~0.3 s. Above that height, or with auto-level off, the camera turns freely about its own axes
+with no pitch limit and `Z` / `C` roll it.
 
 | Setting | `settings.json` key | Default |
 |---|---|---|
 | Move speed (x height per s) | `camera.move_speed_per_height` | 1 |
+| Auto-level the horizon | `camera.auto_level` | on |
+| Auto-level up to (km) | `camera.auto_level_km` | 1000 (10 to 2000) |
 | Invert mouse X / Y | `controls.invert_mouse_x` / `invert_mouse_y` | off |
 | Invert controller X / Y | `controls.invert_pad_x` / `invert_pad_y` | off |
+
+### Movement and View popups
+
+Two buttons beside the altitude readout on the bottom-right bar open compact popups over the HUD. An unpinned popup
+closes on any click outside it; clicking its pin icon (top right) keeps it open and lets you drag it by its title,
+saving its position across launches.
+
+- **Movement**: **Reference frame** (**Earth**, or **Stars** for inertial lock—holds the view fixed relative to the
+  stars and, above 100 km, holds the eye in space so the Earth rotates beneath, with `W A S D` flying in the
+  camera's frame and `Q` / `E` changing altitude at the same speed as Earth-frame flight), **Cinematic mode**, and
+  **Altitude gauge** (**MSL** / **AGL**).
+- **View**: **Exposure** (a -3 to +3 stop offset with Reset), **Coronagraph** (hides the Sun's disc, glare and bloom
+  from anywhere, star-locked or not), and **Precipitation** (rain and snow particles around the camera).
 
 ## Follow mode (Go to)
 
@@ -143,14 +178,18 @@ key during the flight skips to its end.
 
 While following:
 
+- The observer **is the camera**: the selection panel's magnitude, the Info window's sky position and brightness,
+  the 3D view's Observer preset and "highest in your sky" picks all describe what is seen from the camera. Only
+  your last ground position is remembered for **Exit** and `settings.json`.
 - `W A S D`, `Q` and `E` move the camera around the object, in your own horizontal frame. The speed is 0.6 ×
-  the distance per second (0.5 m/s to 20 km/s), times 10 with boost or 0.1 in fine mode.
+  the distance per second (0.5 m/s to 20 km/s), times 10 with boost or 0.1 in fine mode. Flying more than **100 km**
+  from the followed object automatically ends Go to (the same as pressing **Stay here** / `G`).
 - The camera never goes below the ground or the sea: at the ground it slides along it.
 - A bar at the top of the screen shows the object, its distance and these buttons:
 
 | Button | Key | What it does |
 |---|---|---|
-| **Aim: locked** / **Aim: free** | | Locked keeps the object centred while you move; looking around with the right mouse button switches to free |
+| **Aim: locked** / **Aim: free** | `T` | Locked keeps the object centred while you move; looking around switches to free |
 | **Return** | `H` | Flies back to the default view of the object: behind it along its motion over the ground (for a slow rocket, its engine end) and above it |
 | `<` and **Next: ... >** | `[` / `]` | For a launch object, the previous and next [mission milestone](missions.md#mission-milestones) |
 | **Stay here** | `G` | Leaves Go to without flying home: you become a free observer exactly where the camera is, with its view and zoom. Paused, the object stays beside you; with time running it flies on |
@@ -194,10 +233,7 @@ and its gamepad button.
 Climb and descend on the gamepad are the analog triggers and are not part of the button bindings; binding a button
 to *Raise* or *Lower Elevation* adds it as a full-speed alternative. Bindings are saved in `settings.json`.
 
-The rest of the Controls tab holds *Movement* (the move speed below), *Mouse* (a reminder that the right button
-drag looks around, the wheel zooms and a left click selects), *Invert look* (mouse and controller, each axis) and
-*Help*, whose **Controls overlay** switch opens a small window listing the current bindings, in keyboard or
-gamepad order depending on which you used last.
+The rest of the Controls tab holds *Movement* (move speed and horizon auto-level), *Mouse* (FPS mode vs right-drag, wheel zoom and click to select), *Invert look* (mouse and controller, each axis) and *Help*, whose **Controls overlay** switch opens a small window listing the current bindings, in keyboard or gamepad order depending on which you used last.
 
 ## Typing values
 
@@ -223,6 +259,12 @@ type `w` or `q` safely.
 - `src/simulations/SatelliteSim.cpp`: the `keybindings` table in `init()`, `dispatchKeyAction()`, `onKey()`,
   `pollGamepad()`, `padContextButton()`, ground movement in `recordCompute()`; follow mode in `startFollow()`,
   `updateFollow()`, `stopFollowHere()` and `followReturn()`.
+- `src/simulations/SatelliteSimCamera.cpp`: the double-precision camera rig (`camEyeDir`, `camFwd`, `camUp`) and
+  horizon auto-level.
+- `src/simulations/SatelliteSimFps.cpp`: FPS mouse mode vs menu cursor mode.
+- `src/simulations/SatelliteSimHudPopups.cpp`: the Movement and View HUD popups.
+- `src/simulations/SatelliteSimInertial.cpp`: Stars reference frame and cinematic look mode.
+- `src/simulations/SatelliteSimHints.cpp`: first-run and contextual hints.
 - `src/simulations/SatelliteSim.h`: the `KB` enum.
 - `src/simulations/SatelliteSimUI.cpp`: the Controls tab (`buildSettingsControlsTab()`), the follow bar
   (`buildFollowHud()`), mouse look and picking in `buildUI()`, the text fields (`textField()`, `numberField()`, `inlineTextField()`, `textEditKey()`).

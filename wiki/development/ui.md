@@ -70,16 +70,25 @@ later in `buildUI()` is drawn on top. A window's own floating children (chips ov
 marker labels) must use the **same** `zIndex` as the window; a higher one draws them over any later window that
 covers their parent.
 
-**Low resolutions.** Every builder reads `uiScale`, the effective scale set once per frame at the top of
-`buildUI()` (`updateUiScale()`): the setting `uiScaleUser` (`display.ui_scale`) times `uiAutoScaleFactor()` =
-clamp(window height / 1000, 0.7, 1) while `uiScaleAuto` (`display.ui_auto_scale`) is on. `fs()` never lets the
-automatic factor take text below 12 px (`kAutoFontFloorPx`), or below the player's own size where that is already
-smaller. Window sizes and minimums are capped at the screen less 8 px every frame
-(`buildResizableWindow()`), and windows are kept on screen after a resolution change. A window's default size is
-its 1080p size where it fits and a share of the screen otherwise, so give a new window a share-based default
-rather than a fixed pixel size. `tools/harness/ui_lowres.py run` opens every window alone at its default and
-checks it, and the HUD, at 1024 x 768, 1280 x 720, 1366 x 768, 1600 x 900 and 1920 x 1009
-([Harness](harness.md#analysis-tools)).
+**Low resolutions and display scaling.** Every builder reads `uiScale`, the effective scale computed once per frame at
+the top of `buildUI()` (`updateUiScale()`):
+
+\[
+\text{uiScaleOwn} = \text{uiScaleUser} \times \text{uiDpiScale}, \qquad
+\text{uiScale} = \text{uiScaleOwn} \times \text{uiAutoScaleFactor}\!\left(\frac{\text{screenH}}{\text{uiDpiScale}}\right)
+\]
+
+where `uiScaleUser` is *Text scale* (`display.ui_scale`, range 0.75 to 4, default 1.5), `uiDpiScale` is the monitor's
+content scale from `glfwGetWindowContentScale()` (clamped 0.5 to 4; 1 on macOS where the framebuffer is already in
+points), and `uiAutoScaleFactor(h) = clamp(h / 1000, 0.7, 1)` when *Scale with window* (`display.ui_auto_scale`,
+default on) is enabled. Because the window-height factor divides by `uiDpiScale` first, a 4K display at 150% Windows
+scaling lays out like a 1440p display at 100%, rendered at 1.5× the pixels. `fs()` never lets the automatic factor
+take text below 12 px (`kAutoFontFloorPx`), or below the player's own size (`uiScaleOwn`) where that is already
+smaller. Window sizes and minimums are capped at the screen less 8 px every frame (`buildResizableWindow()`), and
+windows are kept on screen after a resolution change. A window's default size is its 1080p size where it fits and a
+share of the screen otherwise, so give a new window a share-based default rather than a fixed pixel size.
+`tools/harness/ui_lowres.py run` opens every window alone at its default and checks it, and the HUD, at
+1024 x 768, 1280 x 720, 1366 x 768, 1600 x 900 and 1920 x 1009 ([Harness](harness.md#analysis-tools)).
 
 **Opacity.** A window's panel alpha is *Window opacity* (Display tab, `display.window_opacity`, 60 to 100%,
 default 100% = opaque), applied in `buildResizableWindow()`.
@@ -236,16 +245,120 @@ not the sky.
 ## Inspecting a layout
 
 The harness's `ui dump [name]` records every drawn rectangle, text, image and scissor with its box and element
-id, and checks for text cut by its scissor, text off the window, and overlapping text under the same scissor
-(`UIRenderer::requestLayoutDump()`). Read those checks before looking at a screenshot. Element ids are what
-`ui click` targets. See [Automation harness](harness.md).
+id (plus layout-only targets such as `CineCaption` as kind `box`), and checks for text cut by its scissor, text off
+the window, and overlapping text under the same scissor (`UIRenderer::requestLayoutDump()`). Read those checks before
+looking at a screenshot. Element ids are what `ui click` targets. For saved cinematics, `cine preview` renders a fast
+motion `.mp4` preview at reduced resolution before an HQ export. See [Automation harness](harness.md).
+
+## Player-facing text
+
+All player-facing UI strings live in one table, `src/text/ui_text_en.inc`, with one `UI_TEXT(Id, "text")` entry per
+string, read in code via `tx(Txt::Id)` or `txc(Txt::Id)` (`src/UiText.h`, `src/UiText.cpp`, `src/UiTextClay.h`).
+This covers window titles, buttons, tooltips, settings labels and notes, section headings, toasts, opening captions,
+hints, the boot chooser, loading-screen steps, and the feature windows. Formatted strings keep their `printf`
+placeholders in the table. Settings keys, harness messages, log lines, persisted keybinding action names (in
+`SatelliteSim.cpp`), and data names stay in code. `docs/UI_TEXT.md` documents the text rules, and
+`tools/ui_text_check.py` verifies the table against the codebase for unknown or unused ids, non-ASCII characters, and
+format argument counts.
+
+## HUD kit, caption band, and place lookup
+
+Four shared HUD helpers keep panels, overlays, and prompts consistent (`SatelliteSimUI.cpp`):
+
+- `uiHudPanel(fl, childGap)` draws the dark rounded HUD panel (`Pal::panelBg`, `Style::panelCornerRadius`, padding
+  `10/10/8/8`), shared by `LeftPanel`, `SelSatPanel`, and the Movement and View popups.
+- `uiKeycap(...)` renders a keyboard keycap or gamepad button glyph (amber pulsing for expected input, green when held).
+- `actionLabel(kb[, gamepad])` returns a `KB_*` binding's current key or pad-button label by value (`"-"` when unbound),
+  following the last-used input device when no flag is specified.
+- `uiBottomClearance(screenH)` computes the vertical offset needed for a bottom-centred card to clear both corner
+  toolbars.
+
+The opening caption band (`CineCaption`, reading `NoteIntro*` entries) caps its width at `min(W - 24, fs(19) * 40)`,
+wraps by word, takes no input, and sits 90 px up or above `uiBottomClearance()`. `ui_lowres.py` tests both
+`intro_caption` and `intro_caption_menu` views.
+
+The bottom-right bar hosts a Look up magnifier and a nearest-place label (`SatelliteSimPlaces.cpp`). Typing a city,
+reflector target, or launch site and pressing Enter moves the observer 200 m AGL on the CPU DEM (then re-bases onto
+the GPU terrain 4 frames later); clicking outside the panel or pressing Tab cancels. Matching ignores case, Latin
+accents, and punctuation, ranks exact match > name prefix > word prefix (ties broken by population, with sites treated
+as 1M), and narrows on text after a comma (country, ISO code, region, or region code). Cities come from
+`data/cities.tsv` (GeoNames `cities15000` filtered to >= 20,000 residents, 25,680 rows baked by
+`tools/make_cities.py`), combined with the loaded `reflector_targets.json` and `launches.json` sites. The
+nearest-place readout shows below 100 km MSL within 500 km when not following, shortening city distances by
+`10 m * sqrt(population)` so a city beats its suburbs.
+
+## Settings search
+
+The search box above the Settings tab strip filters rows across all tabs case-insensitively: every query word must
+appear in the row's label or in its section title (which includes the entire section). Matches render in-place with
+working controls under a link to their tab and section heading. Hidden advanced tabs are still searched and counted
+(`N more in the advanced tabs`) with a button to reveal them. Clicking a tab or Clear exits search.
+
+Rows built from the UI kit and `buildCloudSliderRows()` register automatically; custom hand-built rows call
+`searchRow(id, label[, tip])` (wrapping sub-controls in `SearchRowScope`), and non-row decorative text skips drawing
+while `searchActive()` is true.
+
+## Opening, hints, and event windows
+
+**The opening.** When `display.play_intro_on_startup` is on (or *Replay Intro* is triggered), the session begins at
+2036-11-25 23:15:46.57 UTC with cloud phase 2.356 rad and the observer at 33.564 N, 91.289 W at 350 m MSL (~295 m AGL, <!-- history-ok -->
+above the forest/dawn bird ambience ceiling so music is unobstructed), facing north up Starmind's train (az 3.19,
+el 18.25, FOV 46.5) with FPS mode active and the clock running at 1x. Nothing drives the camera or clock; seven
+`CineCaption` beats play on a frame-time clock at 7.61 s per songbeat (`"SAT LIGHT SIM"` at 45.66 s, ending at 53.27 s).
+Corner toolbars and popups stay hidden until the player first enters menu mode or the captions end. Over the 53.27-s
+caption window, the first-run UC1 graphics benchmark averages GPU frame time (12 ms target): it steps the preset down
+one tier above 33 ms and up one tier below 4.8 ms, leaving High, Ultra, and Custom unchanged. When a first-run opening,
+boot chooser pick, or crash recovery lands on Planetarium or Potato, `GraphicsAutoNotice` displays for 20 s once per
+session explaining how to switch to Low.
+
+**Hints (`SatelliteSimHints.cpp`).** A single bottom-centred `HintPopup` handles all onboarding and contextual prompts
+(`display.hints`, default on; `display.tutorial_done` persists completion of the first-run pass). During the first-run
+pass (first launch or *Replay Intro*), hints 1–10 teach look, WASD, Shift boost (ordered ahead of Q/E once 1 s of
+movement is satisfied), Q/E vertical travel, zoom, cursor (`Tab`/RMB, triggered immediately by two quick FPS clicks within
+5 s), satellite selection, time controls, menu buttons (outlining toolbars), and returning to FPS mode. Hints never
+appear before the third opening caption (15.22 s), space 3 s apart with 0.3 s fades, vanish 2 s after their gate is
+met, and rest 30 s after 20 s ignored (up to two offers; cursor, selection, and final hints never time out).
+Contextual hints 11–19 run in every session until satisfied or offered twice (`display.hint_gates`,
+`display.hint_offers`), covering the first menu-mode RMB drag, `Z`/`C` roll above auto-level, `G` go-to on selection,
+the View coronagraph after 4 s near the Sun, Movement star lock above 35,786 km, and music-gap prompts (every 240 s if
+silent) for Sky events, Missions, Weather, and `F12`/`F8`.
+
+**Event windows (`SatelliteSimEventWindows.cpp`).** Twelve story milestones in `kEventWinDefs` open a centred modal
+card (960 x 320 banner from `assets/events/<id>.png`, UTC timestamp, title, short text, and resume button) and pause
+sim time when the running clock crosses them or a Watch lands on them (`sky_events.windows`, default on). Jumping the
+clock directly past an event via bookmark, snapshot, rollback, or `time set` does not trigger a window, and windows are
+suppressed during opening captions, cinematics, video export, and HQ photos. Triggering an explosion before the Sun's
+Fury CME shows a confirmation dialog first because a pre-CME player breakup voids the shipped Kessler prebake.
+
+## Satellite Light Statistics panel
+
+The Satellite Light Statistics window (`winId = 15`, `SatelliteSimSatStats.cpp`) opens from `TimeSatStatsBtn` on the
+bottom-right HUD bar (`assets/icons/ui/pixel--satstats.png`, generated by `tools/make_icons.py satstats`). A read-only
+compute variant of `shaders/sat_orbit.comp` compiled with `-DSAT_STATS` (`sat_orbit_stats.comp.spv`, mirroring
+`SAT_CENSUS`) writes into a 5-slot buffer (`GpuSatStatsSlot`, 84,544 B/slot indexed by `SatOrbitPC::padMask0`): slot 0
+collects live telemetry even while paused, and slots 1–4 run 4-sample-per-frame headless GPU time-window sweeps without
+modifying live render buffers or `simTime`.
+
+Each slot records 64 constellations x 5 elevation bands x 32 half-mag bins (-3.5 to +11.5) for both Physical V and
+Sky-Gated magnitudes, summed linear flux (total and `mag >= 6` unresolved fog), and summed transverse angular speed
+(`v_perp / range`). The panel slices this data on the CPU into per-constellation and per-category tables (with
+click-to-highlight and Pin Baseline A/B deltas), integrated diffuse sky brightening (NSB % over 22.0 mag/arcsec^2,
+`Delta mag/arcsec^2`, `ucd/m^2`, unresolved fog share), survey exposure-contamination estimates across four presets
+(Rubin/LSST, Wide-field Astro, Deep-sky Scope, All-sky Camera), multi-series twilight-shaded time curves (Live tape,
+Night, 24h, June vs December Solstices), a magnitude CDF/histogram plot (`UIPlot`), and self-describing CSV
+(`sat-light-sim-stats-curve/1`) and JSON (`sat-light-sim-stats/1`) exports under `user_data/exports/`.
 
 ## Where in the code
 
 | File | What |
 |---|---|
 | `src/UIRenderer.h/.cpp` | Clay setup, `beginFrame()`, `record()`, `loadFont()`, `loadIcons()`, `registerImage()`, `UITextBlock`, `textAdvance()`, `setColorFilter()`, `holdDragScroll()`, `updateWindowChrome()`, `tooltip()`, `scrollbar()`, layout dump |
-| `src/simulations/SatelliteSimUI.cpp` | every panel and window, `buildResizableWindow()`, the text fields and `textArea()`, slider rows, `syncUiTheme()` |
+| `src/simulations/SatelliteSimUI.cpp` | panels and windows, `buildResizableWindow()`, text fields and `textArea()`, slider rows, HUD kit, settings search, `syncUiTheme()` |
+| `src/simulations/SatelliteSimHints.cpp` | first-run onboarding pass (`HintPopup`) and contextual hints |
+| `src/simulations/SatelliteSimEventWindows.cpp` | modal story event windows (`kEventWinDefs`) and pre-CME explosion warning |
+| `src/simulations/SatelliteSimPlaces.cpp` | bottom-right place lookup and nearest-place readout (`data/cities.tsv`) |
+| `src/simulations/SatelliteSimSatStats.cpp` | Satellite Light Statistics panel (`winId = 15`), GPU sweep scheduling, CSV/JSON export |
 | `src/simulations/UIPalette.h` | `UI_PALETTE`, `applyUiTheme()`, the theme names |
-| `tools/make_icons.py` | icon geometry |
+| `src/text/ui_text_en.inc`, `src/UiText.h/.cpp`, `src/UiTextClay.h` | centralized UI text table and `tx()` / `txc()` lookups |
+| `tools/make_icons.py`, `tools/make_cities.py`, `tools/ui_text_check.py` | icon geometry, city gazetteer bake, UI text table validation |
 | `shaders/ui.vert`, `shaders/ui.frag` | the UI shaders |

@@ -2,12 +2,16 @@
 
 "The Sun's Fury" is a Kessler-syndrome scenario that happens in sim time: a solar storm kills satellites, the
 dead ones collide, every collision makes debris, and the debris makes more collisions. This page covers the
-physical model (the storm, the breakup model, the collision engine, drag), how the history is computed and kept
-reversible, and how debris, dust clouds and re-entries are drawn. The launches that stop after the storm are on
-[Launches](launches.md); the aurora the storm brings is on [Aurora and airglow](../rendering/aurora-airglow.md).
+physical model (the storm, the breakup model, the collision engine, drag), up-close collisions, how the history
+is computed, cached and kept reversible, and how debris, dust clouds, bands, rings and re-entries are drawn. The
+launches that stop after the storm are on [Launches](launches.md); the aurora the storm brings is on
+[Aurora and airglow](../rendering/aurora-airglow.md); the modal story notifications are on
+[Sky events](../using/sky-events.md).
 
 There is no mode to switch on. Before the storm arrives nothing differs from the plain sky, unless the player
-breaks something up, which starts the scenario at that moment.
+breaks something up, which starts the scenario at that moment. Graphics presets change what is drawn, never what
+is simulated: the same cascade, prebake, collisions, debris and re-entries run on every tier (including Potato
+and Planetarium), and switching presets mid-cascade restarts nothing.
 
 ## The scenario
 
@@ -15,7 +19,9 @@ A Carrington-class coronal mass ejection (CME) leaves the Sun on 2037-07-14 at 0
 Earth 17.5 h later, on 2037-07-15 at 03:00 UTC, two days after the Great Australian Eclipse. Its arrival is <!-- history-ok -->
 the scenario's **epoch**: every time in it is counted in whole seconds from that moment (see
 [Time and reference frames](time-and-frames.md#scenario-seconds)). The storm drives the space-weather model to
-Kp about 11 for about half a day, so the aurora reaches mid-latitudes.
+Kp about 11 for about half a day, so the aurora reaches mid-latitudes. Its Watch is offered on every graphics
+preset (on Potato and Planetarium the storm night shows the dying satellites, collision flashes, debris and
+re-entries, plus dust clouds on Planetarium, without the aurora).
 
 What follows, in order:
 
@@ -33,12 +39,27 @@ What follows, in order:
     stations (anything over 10 t: shielded and redundant). 85% of the deaths come in the first 15 hours, most
     of them early; the rest are latent failures over the following 1 to 21 days. Debris is passive and is not
     killed.
-2. **Dead formation members bump their neighbours.** A dead member of a Starmind ring stops holding its
+2. **Sun-reflecting mirrors lose control.** Any satellite type whose attitude aims a ground site (Reflect Orbital's
+   55 m film sails at 500 km) uses a dedicated storm-loss probability of **95%** (`kFuryMirrorLossP`,
+   `TypeInfo::stormLossP`) instead of the generic altitude table. The storm lifts thermospheric density at 500 km
+   roughly eightfold; aerodynamic drag torque on a face-on sail (~0.3 N·m with a ~1 m centre-of-pressure offset)
+   saturates small reaction wheels within minutes, leaving only mirrors already feathered edge-on or safed in
+   Earth's shadow in control. Each lost mirror fails between 0.5 and 13 hours after CME arrival (front-loaded on
+   the density surge) as an ordinary storm kill: it tumbles, makes no beam, ground spot, cloud light or shaft,
+   performs no collision avoidance, and re-enters within weeks (ballistic coefficient about 0.3 kg/m²).
+3. **Dead formation members bump their neighbours.** A dead member of a Starmind ring stops holding its
    station and drifts into the next member of its cluster after a lognormal delay (median 4 days). Each bump
    kills that neighbour with probability one half, and a killed neighbour drifts on into the next.
-3. **The collision engine carries the cascade forward.** Every 6 hours of sim time it samples who is close
+4. **The collision engine carries the cascade forward.** Every 6 hours of sim time it samples who is close
    to whom and draws collisions at physical rates. Every collision is a debris cloud from the NASA Standard
    Breakup Model, and the debris joins the next sample.
+
+Four modal **event windows** mark the scenario as the running clock crosses them (see
+[Sky events](../using/sky-events.md)): the CME's arrival (`suns_fury`), the cascade's first collision
+(`first_collision`), and 10% (`destroyed_10`) and 50% (`destroyed_50`) of the roster satellites present at the
+CME destroyed. The share milestones fire at their exact second (the \( k \)-th earliest death among satellites
+present at the CME, \( k = \lceil \text{share} \cdot N_0 \rceil \)). Each window pauses time, snaps the clock
+to the event's moment, and sets the rate to 1x forward.
 
 A dead satellite tumbles on its orbit until drag brings it down; a destroyed one is gone. Each roster
 satellite therefore has a **fate** at any sim time: working, dead (tumbling), destroyed (broken up) or
@@ -48,7 +69,7 @@ lost crewed station gets no more crew flights (see [Crew flights](crew-flights.m
 ## The history: an event log
 
 A collision depends on everything that collided before it, so unlike the rest of the simulation the scenario
-has a genuine history. It is kept as an **append-only event log** (`kessler::Event`): a time, the objects
+has a genuine history. It is kept as an **append-only event log** (`kessler::EventLog`): a time, the objects
 involved, a kind and an origin.
 
 | Kind | What |
@@ -64,6 +85,17 @@ creates and the born, dead and end seconds of the objects it touches. Everything
 the current second**: a record is shown between its born and death seconds, a roster satellite tumbles from its
 dead second and vanishes at its end second. Playing time back before an event simply stops drawing its results,
 so time runs both ways exactly, as everywhere else in the simulation.
+
+**Compact single-copy storage.** The engine holds one copy of the event log in fixed-table segments of 65 536
+entries that never move in memory; the main thread reads it directly through a view (`KEventView`) up to the
+count it has mirrored. Each event keeps a 20-byte core: an engine collision's time, seed and `sampleDt` are
+rebuilt from its 6-hour step and pair (`engineEventOf()`), and a small-fragment hit's projectile mass is rebuilt
+from its step and target (`gridProjectileMass()`) while its speed sits in the core. Scripted events, player
+breakups, catastrophic pair collisions (used by the tracker's significant breakups) and anything that does not
+rebuild bit-for-bit are spilled whole. The remaining 40 bytes of per-event detail (position, velocity, dust mass,
+fragment counts, pair relative speed) live in per-segment arrays that are dropped once a whole segment is more
+than 31 days behind the player's time and behind every rollback checkpoint; rewinding further than that already
+replays the cascade and rebuilds them.
 
 Random numbers come from hashes of (seed, index, channel), never from a shared stream. Engine seeds are
 derived from the 6-hour step's own index on a fixed grid from the epoch, and a step applies its scripted events,
@@ -117,6 +149,15 @@ The size distribution is truncated to \( [0.1\ \text{m}, L_\text{max}] \), where
 the larger object's bounding diameter (at most 25 m), and it is cut at 1 m into two populations, handled
 differently below.
 
+**Momentum conservation in pair collisions.** In a catastrophic pair collision, each large piece keeps a share
+\( \beta = 1 - 0.8\,u^{1.5} \) (\( u \in [0, 1] \) hashed per piece, giving \( \beta \in [0.2, 1] \) with mean
+0.68) of its parent's velocity relative to the pair's centre of mass, plus its ejecta kick (`planFragments()`).
+All records of the breakup are then shifted together so their mass-weighted mean velocity equals the
+centre-of-mass velocity exactly. Each parent's debris therefore runs on in its own stream along the relative
+velocity, with slower contact-zone pieces between them, while total momentum is conserved. The small-fragment
+population (`planSmall()`) applies the same two-stream model and centre-of-mass shift, and the event's recorded
+velocity (used by the dust cloud, bands and tracker Watch) is the centre-of-mass velocity.
+
 **What happens to the objects.** A catastrophic collision ends both. A cratering collision that leaves no piece
 over 1 m, by a projectile that survives it, on a target it does not kill, changes nothing visible and is not
 recorded (once debris abounds there are millions of these). A cratering hit kills a working satellite with
@@ -124,20 +165,23 @@ probability one half: it tumbles from then on. When a formation member breaks up
 sweeps through its cluster within minutes: each neighbour is damaged (killed, tumbling) with probability 0.6.
 
 Each breakup also records its **dust**: 5% of the fragmented mass as fine dust (30% of that for a cratering
-hit), its small fragments' count and rms ejection speed, and where and how fast the parent was moving. These
-drive the [dust cloud](#dust-clouds).
+hit), its small fragments' count and rms ejection speed, and where and how fast the event moves. These drive
+the [dust clouds, bands and rings](#dust-clouds-bands-and-rings).
 
 ## Large pieces: records drawn with the debris kit
 
 Fragments of 1 m and more are what can be seen, so each is a **record** of its own in the debris pool: a
 Keplerian orbit (see [Orbits](orbits.md#records-beyond-the-roster)) with a born second, a death second, a mass,
-a radius and a ballistic coefficient \( C_d A/m \) with \( C_d = 2.2 \).
+a radius and a ballistic coefficient \( C_d A/m \) with \( C_d = 2.2 \). To avoid storing the pool a third time,
+the CPU satellite table (`SatOrbitTable`) synthesises pool-slot entries on demand from the mirror's `kPool`
+array rather than keeping a separate copy of every debris orbit.
 
 - **Count.** Up to 96 records per breakup while the pool is empty, fewer as it fills; beyond that each record
   stands for several real pieces (its weight). The large pieces never carry more than 60% of the parents' mass.
-- **Orbit.** The parent's state plus the fragment's ejection velocity, converted to elements. A child keeps its
-  parent's secular rates plus the J2 *difference* between its orbit and the parent's, so a cloud spreads around
-  its parent's plane by differential precession while the roster itself needs no J2.
+- **Orbit.** The breakup's centre-of-mass velocity plus the fragment's parent-stream and ejection velocity,
+  converted to elements. A child keeps its parent's secular rates plus the J2 *difference* between its orbit and
+  the parent's, so a cloud spreads around its parent's plane by differential precession while the roster itself
+  needs no J2.
 - **Spin.** Large pieces tumble slowly, seconds to a couple of minutes a turn: their glints are long flashes.
 - **Appendages shear off whole.** The size distribution was made for compact bodies. When a satellite larger
   than 20 m shatters, 2 to 6 solar array sections (if arrays are more than 20% of its surface) and 1 or 2
@@ -217,8 +261,9 @@ with the velocity it had relative to the target at the sample time, expressed in
 along-track, orbit normal) and turned into that frame at the event time (`Event::sampleDt` carries the offset
 between the two times). The impact speed and geometry are the ones the engine sampled, and both objects' fragments
 start from one point: the event's recorded place (`Event::pos`, `Event::vel`). That is where its
-[dust cloud](#dust-clouds) is drawn and where the [tracker's](#the-kessler-tracker) Watch looks. Harness
-`kessler poscheck [n=] [ev=]` measures every piece's distance from that place at the event time (0 km).
+[dust cloud](#dust-clouds-bands-and-rings) is drawn and where the [tracker's](#the-kessler-tracker) Watch looks.
+Harness `kessler poscheck [n=] [ev=]` measures every piece's distance from that place at the event time (0 km)
+and checks the debris centroid against the centre-of-mass velocity.
 
 **Before the storm** (only when the player breaks something up early), working satellites dodge everything
 (avoidance 1) and are left out of the sample: only the dead, the debris and passive junk collide. The
@@ -228,28 +273,87 @@ configured avoidance applies from the CME on.
 
 A record's death second is its drag lifetime: the time for its orbit to decay to about 120 km, integrated
 through a piecewise exponential atmosphere for moderate solar activity, with eccentric orbits losing their
-apogee first. During the storm the thermosphere's density is multiplied by \( 1 + 7\,s(t) \), with \( s \) the
-scripted storm's shape. From 12 days after the CME the storm's factor is exactly zero, so lifetimes depend only
-on the orbit and \( C_d A/m \); they come from a lazily filled table (perigee height × log ballistic coefficient,
-log-interpolated). Orbits do not visibly decay before the re-entry second; the object vanishes from its altitude
-and the fireball appears below it.
+apogee first. A ballistic fragment whose perigee is already at or below 120 km dies where its descending arc
+reaches 100 km (`ballisticEntryDelay()`), rather than at the breakup moment. During the storm the thermosphere's
+density is multiplied by \( 1 + 7\,s(t) \), with \( s \) the scripted storm's shape. From 12 days after the CME
+the storm's factor is exactly zero, so lifetimes depend only on the orbit and \( C_d A/m \); they come from a
+lazily filled table (perigee height × log ballistic coefficient, log-interpolated). Orbits do not visibly decay
+before the re-entry second; the object vanishes from its altitude and the fireball appears below it.
+
+## Collisions up close
+
+Collisions within 3000 km of the observer receive render-only close-up effects (`kesslerFillCollisions()`,
+`kesslerCollisionJobs()`, toggled by `kessler.collision_closeup`, default on). Both tracked pair collisions and
+bright small-fragment grid hits participate:
+
+- **Pair approach stand-in.** Because the engine spreads collisions over the 6-hour step, the projectile's real
+  record is thousands of kilometres away at the impact time. For the final 45 s (`kCollApproachS`) before a pair
+  collision, a stand-in projectile is drawn along its true approach line (the target's state plus the relative
+  velocity in the target's radial, along-track and normal frame times \( t - t_e \)), as a mesh in a reserved
+  launch chunk (`kCollMeshSlots`) when resolved and as a sunlit point while unresolved, in the projectile's own
+  attitude. The stand-in is selectable as a transient (`SelTransient` kind 10, panel reading
+  `"<name> - on a collision course, impact in x s"`).
+- **Grid hits.** Hits by small 0.1 to 1 m fragments from the density grid have no approach projectile; their
+  flash and sound use the fragment's mass and impact speed. Because grid hits outnumber pair collisions roughly
+  10 to 20 times (mostly tens-of-gram pieces cratering fragments), a grid hit is drawn up close only when its
+  peak flash at the eye reaches magnitude 1 or brighter (`kCollGridMaxMag = 1.0`), yielding roughly as many
+  drawn grid hits as pair collisions.
+- **Impact flash and fireball.** At impact, a flash powered by \( 10^{-3} \) of the smaller body's kinetic
+  energy (capped at flare 400) follows \( 0.8\,e^{-t/0.08\text{ s}} + 0.2\,e^{-t/0.3\text{ s}} \), cooling from
+  white to orange with \( e^{-t/0.2\text{ s}} \). An emissive fireball rides the centre of mass and expands at
+  0.15 of the closing speed for 3 s; its resolved surface brightness is capped at its hot size (30 ms,
+  \( s_{\text{hot}} \)) and falls as \( (s_{\text{hot}} / s)^2 \) as the vapour grows, keeping a nearby camera
+  from being engulfed. At any time warp, the frame whose sim interval crosses \( t_e \) and the following frame
+  show the flash at peak so brief impacts are not skipped.
+- **Sub-second birth and death gates.** Because the GPU's orbit shader (`sat_orbit.comp`) gates records and
+  roster fates on whole seconds, the mirror enforces sub-second precision around impacts so satellites do not
+  switch to dead or spawn converging fragments during the fraction of a second before \( t_e \):
+  - `kesslerRosterHold()` holds every roster satellite killed by a nearby collision (its two bodies and
+    neighbours within 200 km dying in that second) whole in its own attitude until continuous sim time reaches
+    \( t_e \).
+  - `kFirstBounds` and `kPoolUnborn` gate newly born pool slots (`bornSec = kNever` on the GPU until \( t_e \)):
+    `kesslerShowGen()` and `kesslerShowUnborn()` compare each record's exact event time against continuous sim
+    time, revealing new fragments on the first frame at or after \( t_e \) (and keeping a reused slot on its
+    previous generation until then). Scrubbing backward in time re-arms both gates.
+- **Collision sound.** Each collision drawn up close triggers one hit on the `impact` layer of the ambient
+  synth (see [Ambient sound](../sound/ambience.md)): gain from centre-of-mass kinetic energy and distance
+  (\( (1 + d / 2\text{ km})^{-0.75} \) in orbit), a falling 30 to 80 Hz bass thump, a crack and a short FDN
+  reverb up close; when the observer is below 100 km altitude, a slow low-passed boom (~250 Hz) with a long
+  dark tail on a 300 km distance scale.
 
 ## Computing the history in the background
 
 The world (`kessler::World`) lives on a worker thread at below-normal priority, using about half the cores for
-placing objects. It is **lazy**: it simulates only a minute of the current time warp ahead of sim time (at
-least two days, and always the storm's first two days), and idles otherwise. After a fast warp it stops rather
-than computing hundreds of days ahead.
+placing objects (and all cores but one while replaying or while the player waits at the frontier, on a
+persistent thread pool `ChunkPool`). It is **lazy**: it simulates only a minute of the current time warp ahead
+of sim time (at least two days, and always the storm's first two days), and idles otherwise. After a fast warp
+it stops rather than computing hundreds of days ahead.
 
 The main thread **mirrors** the worker's output each frame: new and changed records, roster changes, events
-and small-fragment streams, worked through within a time budget per frame, then uploaded (a persistent 16 MB
-staging buffer, at most about 16 000 new records a frame). At fast warps the deaths of records already on the GPU
-are sent in the order they arrive, at most about 24 000 (about 2 ms) a frame, without sorting the backlog; the
-roster's dirty list sorts only what is new; and when the GPU pool grows, the buffers it replaced are freed on a
-thread. Sim time may run about two seconds of the current
-warp (at most one 6-hour step) past what has been mirrored; past that it **holds**, with a banner, "Computing
-the debris cascade: day n of N", until the worker catches up. The live counts in the settings are gathered over about a
-second of frames, not walked all at once.
+and small-fragment streams, worked through within a time budget per frame (3 ms normally, 12 ms while time is
+held), then uploaded (a persistent 16 MB staging buffer, at most about 16 000 new records a frame). At fast
+warps the deaths of records already on the GPU are sent in the order they arrive, at most about 24 000 (about
+2 ms) a frame, without sorting the backlog, and the roster's dirty list sorts only what is new.
+
+**Non-blocking GPU pool growth.** GPU pool buffers quadruple in size up to the 5 million-record cap. Once the
+pool passes 40% of its current capacity, the next size's buffers are allocated ahead on a worker thread
+(`kesslerPreallocTick()`). When growth triggers during a frame, the five descriptor sets that bind the pool's
+buffers (`descSet`, `orbitDescSet`, `satRebakeDescSet`, `citySpriteDescSet`, `kFireDescSet`) are copied into
+fresh sets from a pool of their own and swapped (`swapSatRosterDescriptors()`), while the old sets and buffers
+stay valid for frames in flight and are destroyed a few frames later. If the mirror reaches capacity before the
+pre-allocated buffers are ready (`kesslerGrowReady`), sync stops at that record and sim time holds at the
+mirrored frontier rather than blocking the frame.
+
+**Memory bounds and backpressure.** `World::capJournal()` enforces the 1 million-entry rollback journal cap at
+every step, and lone checkpoints left more than a day behind the player are dropped. Generations of a pool slot
+superseded more than 8 days before the player's time are dropped when the worker publishes
+(`KesslerWorker::pruneOldGenerations()`), the worker pauses while more than 3 million published pool changes
+await mirroring, and the mirror drops small-fragment streams and re-entry hour buckets more than 30 days behind
+sim time (`kesslerPruneOldIndexes()`).
+
+Sim time may run about two seconds of the current warp (at most one 6-hour step) past what has been mirrored;
+past that it **holds**, with a banner, "Computing the debris cascade: day n of N", until the worker catches up.
+The live counts in the settings are gathered over about a second of frames, not walked all at once.
 
 ### Player breakups
 
@@ -257,6 +361,12 @@ The info window's **Explode** button breaks up the selected satellite or debris 
 time, at any date. Rockets, raising trains and retiring satellites cannot be broken up, nor a satellite whose
 slot is not filled yet. A breakup before the CME starts the scenario at that step (switching it on if it was
 off).
+
+**Pre-CME warning.** When the clock is before the CME and no player breakup before the epoch exists yet,
+clicking **Explode** opens a warning modal (`explode_warning.png`: *"WARNING / Exploding satellites disrupts
+the space-time continuum. Are you sure?"* with **Yes**, **No**, and **PRAISE BE TO THE SUN**, the third button
+jumping to the Sun's Fury Watch). A breakup before the CME moves the world's start to that step, bypassing the
+shipped prebake so the cascade computes live. The warning pauses time and restores the clock rate it found.
 
 A breakup is computed **in place**, without replaying the history:
 
@@ -283,24 +393,41 @@ histories.
     Every change to `World` state must be journaled (`jPool()`, `jSimple()`, `jDeposit()`), or a rollback
     silently keeps it and the in-place and rebuilt histories diverge.
 
-The player's breakups are session state. Settings > THE SUN'S FURY lists them and can undo them all ("Undo my
-breakups"), which re-simulates without them.
+The player's breakups are session state. Settings > Launches > THE SUN'S FURY lists them and can undo them all
+("Undo my breakups"), which re-simulates without them.
 
-### The cache
+### Shipped prebake, user cache and world snapshots
 
-The engine's events and the frontier are written to `<user data>/kessler/suns_fury_<hash>.bin` when the worker
-finishes or the app exits, only longer than what is already cached, and never while the player has breakups.
-The hash covers the roster and its deployment dates, the types, the scenario settings, the debris kit and a
-version number. A later launch replays the cache (applying events without sampling) instead of re-sampling; a
-breakup before the CME ignores it. The three newest caches are kept.
+The default Sun's Fury history ships **prebaked** in `data/kessler/suns_fury_<hash>.pak` (copied to
+`<exe dir>/kessler_prebake/`), covering about 1100 days past the CME in roughly 34 to 44 MB. The compact
+format (`KSF3`, `packEngineEvents()` / `EngineEventReader`) stores per 6-hour step only the sorted Rice-coded
+targets of small-fragment grid hits and varint pair collisions; event times, seeds, `sampleDt`, and grid-hit
+projectile speeds and masses are recomputed on replay with a per-step verification check, ensuring replay is
+bit-identical to live sampling (verified with harness `kessler fingerprint`).
+
+Replay applies events without sampling, preparing each breakup's pure outputs in parallel on all cores but one
+(`World::applyBatch()`). The world hash covers the roster and its deployment dates, satellite types, scenario
+settings, the debris kit and `kCacheVersion`. The app picks the longest matching history from the user cache
+(`<user data>/kessler/suns_fury_<hash>.pak`, keeping the three newest) and the shipped prebake; any player
+breakup truncates replay to its step (or skips the prebake altogether if before the CME). When a data or
+logic change moves the hash, rebuild the prebake with `python tools/make_kessler_prebake.py` (~15 to 20 min);
+harness `kessler prebake require=1` fails when the shipped prebake is stale.
 
 !!! warning "Invariant"
     Bump `kCacheVersion` in `SatelliteSimKessler.cpp` whenever the world's logic changes. The hash sees data,
-    not code, so an old cache would otherwise replay a history the new code would not produce.
+    not code, so an old cache or prebake would otherwise replay a history the new code would not produce.
+
+**World snapshots.** For the default history (no player breakups, `kessler.snapshots` on), the app maintains in
+`<user data>/kessler/` an append-only archive of small-fragment re-entry streams (`suns_fury_<hash>.streams`)
+and up to four full-world snapshots (`suns_fury_<hash>_dNNNNN.snap`, about 0.9 to 1.4 GB each) at 30-day marks
+(at least 60 days apart). One snapshot is written in the background during a catch-up wait. A later jump past a
+snapshot, or a deep rewind requiring replay, restarts asynchronously from the latest snapshot at or before the
+target time instead of replaying from the CME (for example, jumping from day 100 to day 535 takes about 7 s
+instead of 35 to 50 s). Snapshots are not shipped because of their size.
 
 ## Slot recycling
 
-The pool holds up to 5 million **live** pieces (about 580 MB of GPU memory when full). A record's slot is
+The pool holds up to 5 million **live** pieces (about 553 MB of GPU memory when full). A record's slot is
 released 300 s after its death (re-entry or destruction, so the fireball can finish) and reused by the next
 record born after that, from a last-in-first-out free list fed in time order. Re-entry is therefore the garbage
 collection. Each reuse is a new **generation** of the slot. The list is deterministic, so a replay reassigns
@@ -308,18 +435,25 @@ every slot identically and the event log's references stay valid.
 
 The worker's change log carries a copy of every record as placed, so a piece that lives and is superseded
 between two hand-overs still reaches the main thread. The main thread shows, per slot, the generation alive at
-the current second, keeps the generations of reused slots from the last 7 days to play backwards over, and
-re-checks a slot when sim time crosses a second at which it changes hands, in either direction. Playing back
-further than that rebuilds the world from its event log (a replay, no sampling).
+the current second (gated to the exact event time for newborn pieces), keeps the generations of reused slots
+from the last 7 days to play backwards over, and re-checks a slot when sim time crosses a second at which it
+changes hands, in either direction. Playing back further than that rebuilds the world from its event log (or
+latest snapshot).
 
-## Dust clouds
+## Dust clouds, bands and rings
 
-Each breakup of the last 3 hours with dust is drawn as a sunlit cloud along its parent's orbit, beside the aurora
-in the half-resolution cloud pass (`cloud_march.comp`).
+A breakup's dust evolves through three stages drawn in the half-resolution cloud pass (`cloud_march.comp`,
+`dustCloudsCS`): a young cloud along the orbit (0.2 s to 3 h), an orbital band (0.5 h to 11-14 h), and a
+merged orbital dust ring around the Earth (~12 h to 30 days).
 
-**Shape: a tube along the orbit.** The fragments' positions follow the Clohessy-Wiltshire solution for velocity
-kicks \( \Delta\mathbf{v} \sim \mathcal{N}(0, \sigma_v^2 I) \) at the breakup (\( x \) radial, \( y \)
-along-track, \( z \) cross-track, \( n \) the mean motion):
+### Stage 1: young clouds and collision streams
+
+Each breakup of the last 3 hours with dust is drawn as a sunlit cloud following its event's orbit
+(`kesslerFillDust()`).
+
+**Tube along the orbit.** For isotropic kicks \( \Delta\mathbf{v} \sim \mathcal{N}(0, \sigma_v^2 I) \) at the
+breakup (\( x \) radial, \( y \) along-track, \( z \) cross-track, \( n \) the mean motion), the fragments
+follow the Clohessy-Wiltshire solution:
 
 \[
 \begin{aligned}
@@ -330,7 +464,7 @@ z &= \tfrac{\sin nt}{n}\,\Delta v_z,
 \]
 
 with \( \sigma_v \) the small fragments' rms kick, clamped to 80 to 500 m/s. The cloud is cut into pieces along
-\( y \) (arc length on the parent's orbit). Each piece holds the fragments at that \( y \): Gaussian across, with
+\( y \) (arc length on the orbit). Each piece holds the fragments at that \( y \): Gaussian across, with
 the radial mean and spread conditional on \( y \), and a cross-track width \( \sigma_v|\sin\theta|/n \) where
 \( \theta = nt + y/r \) is the angle those fragments have travelled since the breakup. So the tube **pinches**
 through the breakup point and the point opposite it, where every fragment's orbit crosses, as real debris
@@ -344,23 +478,74 @@ Because it never steps, the cloud stretches into an arc without jumps; the end p
 so pieces appear and leave with almost no weight. Lumps along the cloud are a smooth noise in the fragments'
 along-track kick, so they move and stretch with the fragments.
 
-**Light.** The optical depth through each Gaussian is closed form (an error function along the ray). It is
-single-scattered with a phase \( 0.6\,\text{HG}(0.7) + 0.4 \) isotropic and an albedo of 0.25, shadowed by the
-Earth at the ray's closest approach, extinguished by the air, and hidden by cloud from below. Brightness is a
-physical estimate put on the point sources' scale: a cloud of magnitude \( m \) carries the on-screen energy of
-a star of magnitude \( m \). The sky's own night radiance is not physical (the night exposure is a display
-choice), so the dust is calibrated through the magnitude scale rather than in sky units. Physically a cloud fades
-below the dark sky within minutes; "Dust cloud brightness" (default ×100) keeps it visible longer. A big parent's
-cloud grows as the square root of its dust past about 5 t at the default gain, so a station's cloud does not
-blow out the view.
+**Directional collision streams.** For a collision (pair or grid hit), a share of the young cloud's light is
+drawn as **two directional streams** along the relative velocity while the tube keeps the core at the centre of
+mass (`kessler.dust_jets`, default on):
 
-**Budget.** The dust may use up to 384 of the 1024 Gaussians a frame of the shared emissive list (the rest go to
-fireball trails and rocket plumes). Clouds are ranked by **surface brightness**: their amplitude over
-(along-track spread × half-width + (nearest part's range × 0.02 rad)²), so fresh, dense clouds win over old ones
-spread across the sky, and a cloud smaller than about a degree ranks as if it were that size. Every cloud kept
-gets at least its minimum number of pieces (15, fewer for a cloud small on screen) and the rest is shared out in
-proportion to what each wants. Clouds near the budget's cut fade by priority, except the first 60% of those
-kept, so nothing pops as the view moves. A cloud fades out over the last 40% of its 3 hours.
+- In a **catastrophic pair collision**, the two streams follow the momentum model (each side keeping a share
+  \( \beta \) with mean 0.68 of its parent's velocity relative to the centre of mass, 75% of the cloud's light
+  split by mass share).
+- In a **cratering or grid hit**, target ejecta sprays forward and back along the impactor's path (65% of the
+  light), faster with specific energy.
+- While streams are active, the core's isotropic kick is capped at \( 0.25\,v_{\text{rel}} \) so low-speed
+  formation bumps stay elongated rather than spherical. Cone half-angles narrow with specific energy (ejecta
+  40 to 15 deg, parent stream 30 to 10 deg).
+- Each stream is 7 Gaussians placed by the linear Clohessy-Wiltshire map of its mean kick and covariance; the
+  streams hand their light back to the tube as they reach 1500 to 3000 km or 20 to 30 minutes of age.
+  Explosions have no impact direction and stay round.
+
+**Light and close-up blending.** The optical depth through each Gaussian is closed form (an error function along
+the ray). It is single-scattered with a phase \( 0.6\,\text{HG}(0.7) + 0.4 \) isotropic and an albedo of 0.25,
+shadowed by the Earth at the ray's closest approach, extinguished by the air, and hidden by cloud from below.
+Brightness is a physical estimate put on the point sources' scale: a cloud of magnitude \( m \) carries the
+on-screen energy of a star of magnitude \( m \). Physically a cloud fades below the dark sky within minutes;
+"Dust cloud brightness" (default ×1000) keeps it visible longer. A big parent's cloud grows as the square root
+of its dust past about 5 t at ×100, so a station's cloud does not blow out the view.
+
+A cloud starts at 0.2 s of spread. When a piece is resolved up close (its smallest sigma growing from 1.5 to 8
+half-resolution pixels), its light blends geometrically from point-source units to physical surface brightness
+(\( \pi \times \) radiance per unit solar irradiance \( \times \) "Dust cloud brightness"), so from close range
+a fresh cloud reads as a faint veil rather than filling the screen in white.
+
+### Stage 2: orbital bands
+
+From 0.5 hours until an event's hour reaches 11 to 14 hours of age, the along-track spread
+\( \sigma_v |4\sin(nt)/n - 3t| \) stretches thousands of kilometres (wrapping into a full orbit past ~2 h). The
+band pass draws each event as a chain of clumps along its orbit: 400 km along-track sigma, 1.5 sigma spacing,
+up to 36 clumps per band (`kClumpsMax`), with radial and cross-track spread floored at 20 km and capped at
+250 km. On long or wrapped bands each clump's along-track sigma is at least 0.8 of its spacing so the ring is
+continuous rather than beaded. Each band's light decays with \( e^{-\text{age}/3\text{ d}} \), scales by
+`kRingGain` (2.0) in point-source units, and fades smoothly into the dust rings as the event's hour crosses
+11 to 14 hours. Bands are ranked independent of the camera so view motion never reorders them.
+
+### Stage 3: orbital dust rings
+
+From roughly 12 hours to 30 days after breakup, near-circular breakups (perigee above 150 km) are merged by
+orbital plane into persistent rings around the Earth (`kesslerDustRings()`, `kessler.dust_rings`, default on):
+
+- **Plane bins.** Events are accumulated into bins of 25 km in semi-major axis, 1 deg in inclination and 4 deg
+  in ascending node. As sim time advances, only the hour entering (11 to 14 h) and the hour leaving (30 days)
+  are scanned.
+- **Spreading and decay.** A ring's light decays as \( e^{-\text{age}/3\text{ d}} \) with a square-root knee at
+  \( 2 \times 10^4 \), scaled by `kShellGain` (120) \( \times \) `kessler.dust_ring_gain` in point-source units.
+  Its cross-track width grows with age from differential J2 nodal precession of the fragments (for example, a
+  51.6 deg ISS-like ring widens from 95 to 151 to 302 km sigma at 1, 3 and 7 days, capped at 1500 km).
+- **Geometry.** The brightest bins by surface brightness are drawn with 24 to 64 clumps each (spacing
+  \( D = 0.8\sqrt{a\,w_R} \), along-track sigma \( 0.6\,D \)). In a late cascade overlapping rings form a broad
+  haze across the sky from low Earth orbit and a halo around the Earth from high orbit; a single satellite's
+  ring is drawn but stays faint.
+
+### Budget
+
+The dust system may use up to `kDustMax` = 640 of the 1024 Gaussians per frame of the shared emissive list (the
+rest go to fireball trails and rocket plumes):
+
+- **Young clouds and tubes:** up to 240 Gaussians (each young collision reserves 14 slots for its two streams).
+  Clouds are ranked by surface brightness, every kept cloud receives its minimum pieces (15, fewer when small
+  on screen), and clouds near the cut fade smoothly by priority (never the top 60%) and over the last 40% of
+  their 3-hour window.
+- **Orbital bands:** up to 144 Gaussians (`kRingBudget`), with the band at the cut fading by priority.
+- **Orbital dust rings:** up to 256 Gaussians (`kShellBudget`), with the ring at the cut fading by priority.
 
 ## Re-entries
 
@@ -411,24 +596,23 @@ selected.
 
 ## Measured behaviour
 
-With the shipped roster at the physical rate (RTX 3070 Ti, 1600x900):
+With the shipped roster at the physical rate (RTX 3070 Ti, 1600×900, 16 threads):
 
-| Day after the CME | State |
-|---|---|
-| 30 | about 100 000 large pieces of the largest class |
-| 60 | about 150 000 catastrophic collisions, 314 000 dead and 155 000 destroyed satellites, about 640 000 large pieces |
-| 100 | 934 000 satellites destroyed; 3.6 million large pieces live; 80 to 90 thousand small re-entries an hour worldwide (about 4400 glowing at once), against about 50 large ones |
-| 365 | 1.07 million satellites destroyed; live pieces down to 1.4 million as they shatter and re-enter |
-
-The cascade runs away. That is the expected outcome for about a million satellites in narrow shells, where each
-catastrophic collision between two Starminds makes about 1800 pieces over 10 cm. The 5 million slots are full
-from about day 80. One simulated year computes in about 8.5 minutes: days 0 to 50 in 28 s, about 3 s per sim-day
-at the busiest stretch (days 60 to 100), about 1.2 s per sim-day after. The working set grows to about 1.9 GB at
-day 50, 3.2 GB at day 100 and 4.3 GB near day 350, mostly the event log.
-
-Drawing is cheap: with a full pool the orbit pass costs about 2.2 ms. What slows a player down is the hold while
-warping past the computed frontier, and the engine's threads competing for the CPU during the busiest stretch.
-The CPU bucket `kessler` (Performance tab, harness `perf`) holds the main thread's share.
+- **Cascade scale.** The cascade runs away as expected for about a million satellites in narrow shells: by day
+  60 there are hundreds of thousands of collisions and dead satellites, the 5 million large-piece pool fills
+  around day 80, and by day 100 small re-entries reach tens of thousands per hour worldwide. Of the 5000 Reflect
+  Orbital mirrors, 95% lose control during the storm's first 13 hours, leaving about 250 in control and dropping
+  active beams worldwide by roughly 95%.
+- **Prebake replay and snapshots.** From a fresh start, jumping across the cascade replays the shipped prebake
+  instead of sampling live: about 2.5 s to two months past the storm, ~24 to 32 s to the Betelgeuse Watch (~170
+  days past the CME), and ~7 s to re-enter a date past a cached world snapshot (e.g. day 100 to day 535). At
+  1 week/s from the CME, sim time runs through the prebaked range without holding. Live sampling past the
+  prebake runs at roughly 0.4 to 1.1 s per simulated day depending on cascade density.
+- **Memory.** Working set is about 3.0 to 4.1 GB at day 170 and about 4.1 GB at day 1100 (event log ~650 MB,
+  small-fragment streams ~730 MB, world and mirror pools ~1.0 GB combined, death buckets ~220 MB).
+- **Frame cost.** Drawing is cheap: with a full pool the orbit pass costs about 2.2 ms, dust rings add under
+  0.7 ms GPU and 0.4 ms CPU at worst cascade views, and collision dust streams add ~0.4 ms GPU. The CPU bucket
+  `kessler` (Performance tab, harness `perf`) holds the main thread's share.
 
 ## The Kessler tracker
 
@@ -459,7 +643,7 @@ inputs change (a finished walk, a drag, the Sun moving about a degree), at most 
 
 ## Settings
 
-The settings are in **Settings > Launches**: THE SUN'S FURY holds the simulation, GRAPHICS: DEBRIS AND
+The UI settings are in **Settings > Launches**: THE SUN'S FURY holds the simulation, GRAPHICS: DEBRIS AND
 RE-ENTRIES the look. Changing the rate, avoidance or horizon re-simulates from the storm; the graphics settings
 re-simulate nothing.
 
@@ -469,40 +653,55 @@ re-simulate nothing.
 | Collision rate (×0.1, ×1, ×10, ×100) | `kessler.rate_multiplier` | 1 (physical) |
 | Collision avoidance (0, 50, 90, 99%) | `kessler.avoidance` | 0.9 |
 | Simulate up to (5, 20, 50 y) | `kessler.horizon_years` | 20 |
-| Dust cloud brightness (×1 to ×1000) | `kessler.dust_gain` | 100 |
+| Dust cloud brightness (×1 to ×1000) | `kessler.dust_gain` | 1000 |
 | Fireball material colours (Off, Subtle, Vivid) | `kessler.fireball_colors` | 0.8 (Vivid) |
 | Small re-entry brightness (Off, ×1 to ×100) | `kessler.small_reentry_gain` | 30 |
+
+Additional `settings.json` keys without UI controls (for testing and A/B checks):
+
+| `settings.json` key | Default | Effect |
+|---|---|---|
+| `kessler.snapshots` | `true` | save and restore user-cache world snapshots at 30-day marks |
+| `kessler.collision_closeup` | `true` | draw up-close collision stand-ins, flashes and fireballs |
+| `kessler.dust_jets` | `true` | draw directional dust streams along collision relative velocity |
+| `kessler.dust_rings` | `true` | draw orbital dust rings from ~12 h to 30 days (off = bands only, faded by 4 h) |
+| `kessler.dust_ring_gain` | `1.0` | brightness multiplier for orbital dust rings |
 
 Avoidance is the share of encounters between a working satellite and a tracked object (a dead satellite or a
 fragment) that the working satellite dodges; dead satellites dodge nothing. THE SUN'S FURY also has "Watch the
 next re-entry", live counts (days since the storm, how far the history is computed, collisions), "Open the Kessler
 tracker" and, when the player has broken something, their count and "Undo my breakups". The default bookmark
 "The Sun's Fury" lands on the storm's first night over Monument Valley, and the Missions window's Upcoming tab
-carries a card counting down to the CME. Launches stand down at the CME; see [Launches](launches.md).
+and Sky events window carry cards for the CME. Launches stand down at the CME; see [Launches](launches.md).
 
-The harness has `kessler state | wait [days=] [done] | breakup <sat> [kind=explosion|asat] | collide <a> <b> |
-select [k=] | select dead | reentry` (see [Harness](../development/harness.md)).
+The harness has `kessler state | mem | fingerprint | prebake [require=1] | savecache [out=] | poscheck [n=] [ev=] |
+wait [days=] [done] | breakup <sat> [kind=explosion|asat] | collide <a> <b> | select [k=] | select dead | reentry`
+(see [Harness](../development/harness.md)).
 
 ## Limits
 
 - Orbits do not decay before re-entry: drag sets only the death second.
 - Small-small collisions are not modelled; the small fragments are orbit-averaged in longitude.
 - Collision avoidance is a constant share, not a manoeuvre.
-- Dust is drawn for 3 hours (after that the ring around the orbit is physically invisible); there are no
-  impact flashes and no re-entry smoke trails lit after dusk.
+- Dust rings decay with a 3-day timescale and are dropped after 30 days; seen from inside Earth's umbra far out
+  on the antisolar line, sunlit dust rings are not drawn.
+- Re-entry smoke trails lit after dusk are not modelled, and tumbling mirrors cast no moving sun spots on the
+  ground.
 - The storm's kill probabilities are a scenario's choice, not a radiation-effects model.
 
 ## Where in the code
 
 | File | Function / symbol |
 |---|---|
-| `src/simulations/Kessler.h/.cpp` | `kessler::World` (`apply()`, `simulate()`, `rollback()`, `checkpoint()`), `Event` (`pos`, `vel`, `sampleDt`), `breakupCollision()`, `breakupExplosion()`, `engineSample()`, `DebrisGrid`, `decayTime()`, `stormSeedEvents()`, `deadTumble()`, `formationDriftTurns()` |
-| `src/simulations/SatelliteSimKessler.cpp` | `KesslerWorker`, `kesslerRestart()`, `kesslerSync()`, `kesslerBreakupInPlace()`, `explodeSatellite()`, `rosterFateAt()`, `kesslerFillDust()`, `kesslerFillFireballs()`, `fbFrag()`, `kesslerGoToNextReentry()`, the cache, `buildKesslerSettingsSection()`, `buildKesslerGraphicsSection()`, `kCacheVersion` |
+| `src/simulations/Kessler.h/.cpp` | `kessler::World` (`apply()`, `applyBatch()`, `simulate()`, `rollback()`, `checkpoint()`, `capJournal()`, `saveState()`), `EventLog`, `Event` (`pos`, `vel`, `sampleDt`), `breakupCollision()`, `breakupExplosion()`, `planFragments()`, `planSmall()`, `engineSample()`, `DebrisGrid`, `decayTime()`, `ballisticEntryDelay()`, `stormSeedEvents()`, `deadTumble()`, `formationDriftTurns()`, `packEngineEvents()`, `EngineEventReader` |
+| `src/simulations/SatelliteSimKessler.cpp` | `KesslerWorker`, `kesslerRestart()`, `kesslerSync()`, `kesslerPreallocTick()`, `kesslerBreakupInPlace()`, `explodeSatellite()`, `rosterFateAt()`, `kesslerFillCollisions()`, `kesslerRosterHold()`, `kesslerShowGen()`, `kesslerShowUnborn()`, `kesslerFillDust()`, `kesslerDustRings()`, `kesslerFillFireballs()`, `fbFrag()`, `kesslerGoToNextReentry()`, snapshots and cache, `buildKesslerSettingsSection()`, `buildKesslerGraphicsSection()`, `kCacheVersion`, `kFuryMirrorLossP` |
 | `src/simulations/SatelliteSimKesslerTracker.cpp` | the Missions window's Kessler tab: `buildKesslerTrackerTab()`, the globe raster, `kesslerWatchEvent()`, `kesslerWatchPieceTick()` |
-| `src/simulations/SatelliteSim.cpp` | the frontier hold in `recordCompute()` |
+| `src/simulations/SatelliteSimEventWindows.cpp` | `kEventWinDefs` (`suns_fury`, `first_collision`, `destroyed_10`, `destroyed_50`), `explodeWarnNeeded()` |
+| `src/simulations/SatelliteSim.h/.cpp` | `SatOrbitTable`, `swapSatRosterDescriptors()`, the frontier hold in `recordCompute()` |
 | `src/simulations/SpaceWeather.cpp` | the scripted storm (`spaceWeatherSetScriptedStorm()`) |
 | `shaders/sat_orbit.comp` | dead satellites' tumble and drift, pool records |
 | `shaders/sat_rebake.comp` | re-baking pool records' phases with the roster's |
 | `shaders/kessler_fireballs.comp` | fireball heads appended to the visible list |
-| `shaders/cloud_march.comp` | dust clouds and emissive trails (`dustCloudsCS`) |
+| `shaders/cloud_march.comp` | dust clouds, bands, rings and emissive trails (`dustCloudsCS`) |
 | `tools/make_debris_models.py` | the debris kit models |
+| `tools/make_kessler_prebake.py` | builds `data/kessler/suns_fury_<hash>.pak` |

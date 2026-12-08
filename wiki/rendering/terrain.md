@@ -9,19 +9,22 @@ the water map, the march that finds the surface, and how land is shaded. The oce
 
 ## Overview
 
-One height function, \( H = \text{DEM} + \text{water} + \text{detail} \), is evaluated by three passes at
-three resolutions. They agree on where the surface is because they call the same code with the same level
-of detail:
+One height function, \( H = \text{DEM} + \text{water} + \text{detail} \), is evaluated across the raster pass, the depth
+passes, and the sky pass. They agree on where the surface is because they call the same height code with the same
+level of detail:
 
 ```mermaid
 flowchart LR
-  Q["scene_depth.comp<br/>quarter-res pass"] -->|seed + eye ground| H["scene_depth.comp<br/>half-res pass"]
-  H -->|sceneDepthImg| S["sat_sky.frag<br/>full-res march + shading"]
+  R["terrain_raster.vert/.frag<br/>polar mesh (< 30 km)"] -->|tdRasterT| H["scene_depth.comp<br/>half-res pass"]
+  Q["scene_depth.comp<br/>quarter-res pass (mode 0)"] -->|seed + eye ground| H
+  H -->|sceneDepthImg| S["sat_sky.frag<br/>shading (+ march or refine)"]
+  R -->|tdRasterT| S
   H -->|sceneDepthImg| C["clouds, beams,<br/>flare sources"]
 ```
 
 The half-resolution result, `sceneDepthImg`, is the frame's shared depth: every volumetric march and
-occlusion test stops at it. The full-resolution march in `sat_sky.frag` finds the exact hit and shades it.
+occlusion test stops at it. Below 30 km eye altitude, the polar raster pass (`terrain_raster.vert`/`.frag`) provides
+either a conservative seed or the true surface directly, and `sat_sky.frag` resolves and shades the terrain hit.
 
 ## The DEM
 
@@ -70,11 +73,17 @@ The "specular" binding (`earthSpecTex`) is the **water map**, an R8G8 image bake
 | G | the surface level of the nearest water body, in DEM units (15 = sea level, decoded like the DEM) |
 
 The bake takes the shoreline from Natural Earth 10 m land and lakes (public domain), rasterised at 16K between
-60 S and 72 N; the distance field is averaged down to the 8K texels, so the zero crossing (the coast) is
+60 S and 72 N; the distance field is averaged 2 × 2 down to 8K, so the zero crossing (the coast) is
 sub-texel, about 1 km accurate. Outside that latitude band (ice shelves, sea-ice coasts) it uses the 8K mask.
-Each connected water body's level is the median DEM over its interior: the DEM stores a lake's flat surface.
-Land texels carry their nearest body's level, so the shore code knows what it meets. Natural Earth zips are
-cached in `build/ne_cache/`.
+To preserve narrow channels (1–2 px wide fjords, sounds, and estuaries) that a 2 × 2 average would lose, water
+removed by a 3 × 3 opening at 16K is detected separately; wherever the DEM's footprint reaches sea level (15/255)
+and the nearest water body is the sea, the 8K field receives a smooth Gaussian bump (`K_CHANNEL` 0.12 texel,
+\(\sigma = 0.8\) texel, gain 2) so the channel stays water without creasing the shore ramp along texel edges. The
+bake applies the same bump (`K_DUNK` 0.25) to coastal land texels where the DEM byte is 15, the nearest body is the
+sea (within 3 texels), and the 8K day map is sea blue (\((b - (r + g)/2) / \text{luminance} > 0.22\)), leaving
+green polders and deltas at DEM 0 as land. Each connected water body's level is the median DEM over its interior:
+the DEM stores a lake's flat surface. Land texels carry their nearest body's level, so the shore code knows what it
+meets. Natural Earth zips are cached in `build/ne_cache/`.
 
 `waterAdjustHeight()` turns a DEM height and a water-map sample into the ground height:
 
@@ -82,12 +91,14 @@ cached in `build/ne_cache/`.
   open ocean is never a "lake" a few microns above the sea sphere.
 - **Land within 3 km of a shore** (`kShoreBankM`) is banked up to at least the level, fading over those
   3 km, so no wall of water stands above a dip.
-- **Land near the shore** is capped by a ramp rising 0.25 m per metre from the waterline (`kShoreSlope`).
-  The DEM's land baseline (16/255) is 35 m above the sea, and without the ramp every coast would be a 35 m
-  step. The cap lets go between 1.5 and 3 km inland (`kShoreRampM`), so a mountain rising from a lake keeps
+- **Land near the shore** is capped by a ramp rising 0.25 m per metre from the waterline (`kShoreSlope`),
+  preventing the DEM's 35 m land baseline (16/255) from turning every coast into a step. Within 800 m of the shore,
+  land is never lowered below `hS` (the DEM height at that point's shore above the water level, found down the
+  distance field's gradient, faded to 0 at 800 m), preserving steep fjord walls while keeping flat beaches and polders
+  on the ramp. The cap lets go between 1.5 and 3 km inland (`kShoreRampM`), so a mountain rising from a lake keeps
   its slope.
-- If the map was not baked (G = 0), the old rule applies: water only where the mask says water and the DEM
-  is below 160 m, at sea level.
+- If the map was not baked (G = 0), water appears only where the mask says water and the DEM is below 160 m, at sea
+  level.
 
 **Coves and headlands.** The baked shore is a smooth curve at km scale. `tdShoreOffset()` moves the shoreline
 by one octave of anchored 1024 m value noise, up to 700 m either way, only within about 1.1 km of the shore
@@ -175,8 +186,25 @@ The slope damping (after Inigo Quilez's "Elevated") keeps steep flanks smooth an
 ridges and in valleys: the look of eroded terrain without a simulation. `e` is "Detail erosion".
 
 The octave-0 amplitude (`tdAmp0()`) is "Detail height" x "Terrain detail" x **roughness** x a coast fade
-(`smoothstep(0, 80 m, h0)`), and zero on water. Each further octave is scaled by "Detail roughness" (the
-gain, default 0.5).
+(`smoothstep(0, 80 m, h0)`), and zero on water. Detail is skipped altogether on low, flat land such as deltas and
+coastal plains where the octave-0 amplitude falls below about 4 cm (zero below 2 cm, eased in to 4 cm). Each further
+octave is scaled by "Detail roughness" (the gain, default 0.5).
+
+### Height clipmap
+
+The value octaves for the terrain marches and raster pass are cached in a toroidal height clipmap
+(`shaders/include/terrain_clip.glsl`, `shaders/terrain_clip_bake.comp`): 11 nested 1024 × 1024 levels around the
+observer (level `j` stores the octaves at geometry LOD \(1\,\text{m} \cdot 2^j\), texel spacing `lod / 3`, on the
+tangent plane at an anchor point). As the observer moves, only newly entered strips are baked; jumps and terrain or
+launch-pad changes re-bake the full clipmap. Readers blend two levels with each octave's LOD weight, matching the
+procedural height up to bilinear texel interpolation. Erosion octaves stay unbaked because their gullies crease at
+pixel scale, and the shading normal's fine octaves stay procedural.
+
+`clouds.terrain_clipmap` (default 1, no UI; 0 forces procedural shaders) controls the clipmap, which occupies 113 MB of
+VRAM (46 MB R32F heights and 67 MB RGBA16F coarse surface and gradient for terrain shadows). Because the clipmap + 3D
+aerial-perspective LUT variants bind 19 per-stage samplers (`maxPerStageDescriptorSampledImages >= 19`) and 5
+storage images (`tdRasterT`), GPUs below those limits run the procedural shaders instead. Harness `state` reports
+`observer.terrain_clip`.
 
 **Roughness** (`tdRoughness()`) is the DEM's *signed* relief against the 21 km mean, plus elevation:
 
@@ -245,9 +273,9 @@ Not part of the marched surface:
 ### The observer's ground
 
 `observerEffHeightDetailed()` evaluates the full height function under the eye and takes the maximum with
-the user's height offset. The quarter-resolution pass computes it once per frame into `terrainFrameBuf`
-(`.x`; `.y` is the same without the user offset), and the sky pass and cloud passes read it. The eye is 2 m
-above it (`observerPos()`), so the eye can never sit inside a detail bump.
+the user's height offset. A one-workgroup frame pass in `scene_depth.comp` (`quarterPass = 2`) computes it once per
+frame into `terrainFrameBuf` (`.x`; `.y` is the same without the user offset), and the raster, sky, and cloud passes
+read it. The eye is 2 m above it (`observerPos()`), so the eye can never sit inside a detail bump.
 
 !!! warning "Invariant: one eye height"
     Every pass that produces or consumes a distance must use the same eye height. A pass with its own idea of
@@ -270,11 +298,13 @@ above it (`observerPos()`), so the eye can never sit inside a detail bump.
 
 Each step reads the DEM, then works from cheapest to dearest:
 
-1. **Far above everything.** If the ray is above `DEM + tail bound + erosion bound`, step on that gap. Only
+1. **Over open water.** Away from coast patches, launch pads, and storm surges, the march advances up to the water
+   map's distance to any land minus 4.5 km, capped at 12 km per step.
+2. **Far above everything.** If the ray is above `DEM + tail bound + erosion bound`, step on that gap. Only
    the DEM was fetched.
-2. **Near.** Evaluate the coarse octaves; take the gap against `coarse height + tdRemainingBound()`, the most
+3. **Near.** Evaluate the coarse octaves; take the gap against `coarse height + tdRemainingBound()`, the most
    the octaves not yet run can add.
-3. **Close.** Only if that gap is not positive, evaluate the full height with the erosion and take the true
+4. **Close.** Only if that gap is not positive, evaluate the full height with the erosion and take the true
    gap.
 
 A step is `clamp(0.6 * gap, minStep, maxStep)` with
@@ -298,41 +328,84 @@ A step is `clamp(0.6 * gap, minStep, maxStep)` with
 The shading pass keeps the hit's erosion plane in `gTdHitEro`, so the shading normal reuses it
 (`terrainDetailLinEro()`).
 
-### The seed pyramid
+### The seed pyramid and polar raster terrain
 
-The march is the most expensive per-pixel work at ground level. Each pass starts from a coarser pass's
-answer instead of from the eye:
+The march is the most expensive per-pixel work at ground level. Each pass avoids marching from the eye by starting
+from a coarser or rasterized surface (`clouds.terrain_raster`, modes 0–5):
+
+- **Polar raster terrain (`terrain_raster.vert`/`.frag`, `SatelliteSimTerrainRaster.cpp`).** Below 30 km eye
+  altitude (when the height clipmap and detail are active, and outside terrain debug views, knockouts 1/1024, or
+  `SATLIGHTSIM_NO_TERRAIN_RASTER=1`), a polar grid around the observer (512 bearings × 448 `sinh`-spaced rings) is
+  displaced in the vertex shader by the DEM + clipmap value octaves + erosion and rasterized at the sky pass's own
+  resolution, projection, and TAA jitter into `tdRasterT` (R32F distance + reverse-Z D32 depth). Harness `state`
+  reports `observer.terrain_raster`.
+  - **Mode 0**: raster off; uses the quarter-res march seed in `scene_depth.comp`.
+  - **Mode 1 (Ultra default)**: conservative lifted seed. Each vertex takes the highest of 5 samples around it
+    (`terrain_raster_samples` 5 or 1), plus missing-octave and erosion bounds, plus `terrain_raster_lift` (0.03) ×
+    cell + 0.25 m. Replaces the quarter-res march as the half-res depth seed, and `sat_sky.frag` starts from
+    `max(halfSeed, rasterSeed * 0.9995 - 0.25)` and skips the march when the ray misses the raster mesh. Modes `2` and
+    `3` are debug modes seeding only depth or only sky.
+  - **Mode 4 (Low default)**: un-lifted true-surface raster. Evaluates 1 un-lifted height sample per vertex at
+    ground-referenced slant distance. Both `scene_depth.comp` (`quarterPass = -1`) and `sat_sky.frag` skip
+    `terrainMarchDetailed()` completely: `scene_depth.comp` reads the 2 × 2 `tdRasterT` minimum, voids open-ocean hits,
+    and runs terrain sun shadows; `sat_sky.frag` shades directly at `tR` with full procedural detail normals.
+  - **Mode 5 (Medium and High default)**: refined true-surface raster. `scene_depth.comp` skips the march
+    (`quarterPass = -1`), and `sat_sky.frag` evaluates one `tdDemAt` + clipmap + erosion tap at `tR` (populating
+    `gTdHitEro`/`gTdHitEroQ` for exact erosion normals) plus one linearized-erosion secant refinement step when the
+    gap exceeds `0.25 * lod`.
+- **Static depth hold.** In true-surface raster modes (4 and 5), `tdRasterT` carries TAA jitter, so
+  `scene_depth.comp` runs with `quarterPass = -2` whenever `sceneDepthHoldHash` (camera, observer, resolution, and
+  terrain settings) is unchanged, holding static terrain/sea/sky depth steady while still updating sun shadows and
+  dynamic meshes.
 
 | Pass | Resolution | Max steps | Starts from | Writes |
 |---|---|---|---|---|
-| `scene_depth.comp`, quarter | 1/4 of the swap extent | 192 | the eye | `sceneDepthQImg`; `terrainFrameBuf` (the eye's ground) |
-| `scene_depth.comp`, half | 1/2 | 192 | the minimum of its 2 x 2 quarter texels, x 0.995 - 0.5 m; rays whose four seeds were all sky are skipped | `sceneDepthImg` = min(terrain or sea, satellite mesh distance) |
-| `sat_sky.frag` | full (or the render scale) | 224 | the minimum of its 2 x 2 half texels, same rule | its own hit, for shading |
+| `terrain_raster.vert`/`.frag` | sky pass | — | polar grid (< 30 km) | `tdRasterT` (R32F) |
+| `scene_depth.comp`, frame | 1 workgroup | — | observer | `terrainFrameBuf` (the eye's ground) |
+| `scene_depth.comp`, quarter (mode 0) | 1/4 of the swap extent | 192 | the eye | `sceneDepthQImg` |
+| `scene_depth.comp`, half | 1/2 | 192 (0 in modes 4–5) | minimum of 2 × 2 `sceneDepthQImg` or `tdRasterT` | `sceneDepthImg` = min(terrain or sea, satellite mesh distance) |
+| `sat_sky.frag` | full (or render scale) | 224 (0 in modes 4–5) | `max(halfSeed, rasterSeed)` (or `tdRasterT` directly) | its own hit, for shading |
 
-**Why seeding is conservative.** A coarser pass's hit tolerance is one of *its* pixels, so it is wider: it
-stops early and counts near misses of a crest as hits. A seed is therefore never past the surface the finer
+**Why seeding is conservative.** In marched modes, a coarser pass's hit tolerance is one of *its* pixels, so it is
+wider: it stops early and counts near misses of a crest as hits. A seed is therefore never past the surface the finer
 pass will find, and the 0.5% slack covers only float error. Each pass's descriptor set samples the *other*
-image (binding 7), so neither is read in the layout it is being written in.
+image (binding 7), so neither is read in the layout it is being written in. Pure dry-land tiles dispatch the
+`SKY_TERRAIN_ONLY` sky-shader variant (`sat_sky_taa_terrain_clip.frag.spv`), compiling out the ocean block.
 
 `sceneDepthImg` is RG32F: R is linear metres along the view ray, `kNoSurfaceT` (1e30) for sky; G is the
 terrain's sun shadow at the hit (below). Its size is half the
 swap extent (half the render-scaled extent when "Clouds follow render scale" is on), always matching the cloud
 march targets, so `cloud_march.comp` can read it 1:1 with `texelFetch`. Knockout bit
-1024 fills it with "nothing" (meshes only) and skips both passes. See
+1024 fills it with "nothing" (meshes only) and skips both depth passes. See
 [GPU conventions](../development/gpu-conventions.md) for the shared-depth contract.
+
+### Silhouette edge coverage
+
+When sky TAA (`-DSKY_TAA`) is on and the sky pass runs the terrain march (`terrain_raster` modes 0–3), rays that
+miss or hit more than 15% farther than the half-res seed `tNear` measure how closely they grazed a crest:
+`tdEdgeCoverage()` scans 32 points two footprints apart past `tNear` plus a golden-section search around the closest
+approach, recording the minimum gap `e` in pixel footprints. Because the march treats `e <= 1` as a hit, the
+silhouette is the `e = 1` line; where `e - 1 < 1` (scaled to render pixels when upscaling), the sky pass writes `e - 1`
+into colour alpha `0.98..0.995` (the Moon marker uses `0.96..0.978`). `sky_taa.comp` blends those edge samples
+toward their world-down neighbour (projected ENU up) by `1 - e` before neighbourhood statistics, giving a 1-px
+anti-aliased edge on every frame even in motion. Not active with TAA off, in `SKY_LITE`, or in modes 4 and 5.
 
 ### Classifying the hit
 
-After the full-resolution march, `sat_sky.frag` decides what the pixel's surface is:
+After the full-resolution march (or raster hit), `sat_sky.frag` decides what the pixel's surface is:
 
 1. **A hit on water** (`hMip3 <= kTdWaterMark`):
     - a **lake** (its level above 0) becomes water at its own level: `tSeaLvl` is the hit distance and
       `waterLevelM` the level, and the pixel takes the ocean path;
     - the **sea** voids the hit.
-2. **A miss that ends on the sea sphere over land** becomes a terrain hit there. Land can read 0 m (river
-   deltas), and whether the march landed on the sphere or passed it is step-size luck.
+2. **A miss that ends on the sea sphere over land** becomes a terrain hit there—unless it sits at sea level and the
+   day map paints it sea blue amidst relief (`seaLevelDayDunk()`), in which case it becomes sea. Land can read 0 m
+   (river deltas), and whether the march landed on the sphere or passed it is step-size luck.
 3. **Any other miss that meets the sea sphere** is tested once with `tdDemAt()` at that point, so water or
    land follows the march's own shoreline (with the coves), not the raw map's.
+4. **Sea-blue land texels amidst relief**: where land above sea level (with DEM ~20 km mean above 100–200 m) lands on
+   a day-map texel painted sea blue, the sky shader takes the least-blue of eight neighbouring texels (2 and 4 texels
+   away), keeping flat coasts untouched.
 
 !!! warning "Invariant: the sea is not terrain"
     Over water, the height function returns exactly the sea sphere, which also bounds the march. Whether a ray
@@ -365,13 +438,16 @@ A satellite mesh nearer than all of this becomes the pixel's surface ([Satellite
   cloud shadow, so under an overcast the march would change the pixel by less than a thousandth of the sunlit
   ground's light. Not in `SKY_LITE` or `SKY_ENV`.
 - **At half resolution** ("Terrain shadows at half resolution", on by default): the half-res depth pass computes the
-  shadow once per texel at its own hit and stores it in `sceneDepthImg.g`. The sky pass takes the bilinear mean of the
-  four half-res texels around the pixel whose surface is the pixel's own (distance within 2 % + 5 m) and marches per
-  pixel only where none is (a silhouette, a mesh).
+  shadow once per texel at its own hit—covering all land the sky pass shades as terrain, including 0 m land—and
+  stores it in `sceneDepthImg.g`. The sky pass takes the bilinear mean of the four half-res texels around the pixel
+  whose surface is the pixel's own (distance within 2 % + 5 m) and marches per pixel only where none is (a
+  silhouette, a mesh).
 
-The terrain also shadows the **air**: its Sun-horizon map (`cloud_v2_terrsun.comp`) joins the clouds' Sun
-transmittance in the god rays ("Terrain god rays"; see
-[Atmosphere and sky](atmosphere-and-sky.md#god-rays-shadows-on-the-air)).
+The terrain also shadows the **air** and **clouds**: its Sun-horizon map (`cloud_v2_terrsun.comp`, `cv2TerrSunT`) joins
+the clouds' Sun transmittance in the god rays ("Terrain god rays"; see
+[Atmosphere and sky](atmosphere-and-sky.md#god-rays-shadows-on-the-air)), and `cloud_v2_march.comp` multiplies a cloud
+sample's sunlight by it when the Sun is below 20 deg (while the map is active: Sun up at the eye, below 60 km,
+terrain in reach; moonlight is unshadowed).
 
 ## Land shading
 
@@ -456,7 +532,9 @@ The array is binding 27 of the sky pass, a `sampler2DArray`: the stage's 16th an
 \[ \text{surface} = (\text{direct} + \text{sky} + \text{night sky}) \cdot \text{AO} + \text{city} + \text{moon} \]
 
 Flooded paddies and solar-park glass add their own sky reflection and Sun glint
-([Cities](cities.md)). Reflect-beam ground spots are added after the land or sea branch
+([Cities](cities.md)). Reflect-Orbital beams light the ground from the per-site beam light volume
+(`cloud_v2_beamvol.comp`, `clouds_v2.beam_volume` = 1; 0 uses the legacy flat spot) using albedo × irradiance ×
+cosine with cloud shadows and mountain occlusion at the "Beam light on cloud" scale
 ([Reflectors and beams](../simulation/reflectors.md)).
 
 ### The sky's light on the ground
@@ -635,6 +713,10 @@ All on the Terrain tab, stored in `settings.json` under `clouds`. "Night sky lig
 | Terrain sky light | `terrain_sky_light` | 8 | x the sky ambient on the ground (0-20) |
 | Night sky light | `terrain_night_sky_light` | 0.2 | moonless night sky on the albedo, fraction of the full Moon |
 | Terrain shadows at half resolution (0/1) (Weather tab, Rebuild experiments) | `terrain_shadow_half_res` | 1 | the sun shadow from the half-res depth pass; 0 = marched per pixel |
+| (none, `settings.json` only) | `terrain_clipmap` | 1 | height clipmap cache for value octaves (0 = procedural shaders) |
+| (none, `settings.json` only) | `terrain_raster` | 5 (Med/High), 4 (Low), 1 (Ultra) | polar raster mode: 0 off, 1–3 conservative seed, 4 un-lifted surface, 5 refined surface |
+| (none, `settings.json` only) | `terrain_raster_lift` | 0.03 | conservative seed lift fraction of cell size (modes 1–3) |
+| (none, `settings.json` only) | `terrain_raster_samples` | 5 | vertex neighbourhood samples for conservative seed (1 or 5) |
 
 Two `clouds_v2` keys on the Clouds tab change the ground's sky light: "Sky model (0 single / 1 multi-scatter +
 ozone)" (`sky_multiple_scattering`, 1) and "Ground light under cloud (0/1)" (`ground_overcast`, 1; needs the sky
@@ -677,13 +759,16 @@ and hit. Note that it does not run the fragment shader's classification step.
 | File | What |
 |---|---|
 | `shaders/include/terrain.glsl` | DEM decode, `waterAdjustHeight()`, `cityTerrainLimit()`, `observerEffHeight()`, ENU basis |
-| `shaders/include/terrain_detail.glsl` | `tdDemAt()`, `tdSurgeAt()`, value and erosion octaves, LODs, `terrainMarchDetailed()`, `terrainSunShadow()`, `observerEffHeightDetailed()` |
-| `shaders/scene_depth.comp` | the quarter and half passes, `terrainFrameBuf`, the half-res sun shadow |
-| `shaders/sat_sky.frag` | the seeded full-res march, hit classification, `tmSample()`, land shading, `fireScarAt()`, `smokeSunTransmit()` |
+| `shaders/include/terrain_detail.glsl` | `tdDemAt()`, `tdSurgeAt()`, value and erosion octaves, LODs, `terrainMarchDetailed()`, `terrainSunShadow()`, `tdEdgeCoverage()`, `observerEffHeightDetailed()` |
+| `shaders/include/terrain_clip.glsl`, `shaders/terrain_clip_bake.comp` | toroidal 11-level height clipmap bake and lookup (`tdClipH()`) |
+| `shaders/terrain_raster.vert`, `shaders/terrain_raster.frag` | polar raster terrain mesh into `tdRasterT` |
+| `shaders/scene_depth.comp` | the frame, quarter, and half depth passes, `terrainFrameBuf`, static depth hold, the half-res sun shadow |
+| `shaders/sat_sky.frag` | seeded march or raster hit/refinement, hit classification, `seaLevelDayDunk()`, `tmSample()`, land shading, `fireScarAt()`, `smokeSunTransmit()` |
+| `shaders/sky_taa.comp` | analytic terrain silhouette edge blending |
 | `shaders/include/cloud_lightning.glsl` | `cv2GroundSkyAt()`, `cv2VtAt()`: the ground's sky light and the cloud over it |
 | `src/simulations/SatelliteSimWeather.cpp` | `weatherFillSeaParams()`, `surgeAtDir()`: the surge's parameters and CPU mirror |
 | `shaders/terrain_probe.comp` | the harness probe |
-| `src/simulations/SatelliteSim.cpp` | texture loading (`readRawR8()`), the anchor cell and observer texel in the CloudParams fill |
+| `src/simulations/SatelliteSim.cpp`, `SatelliteSimTerrainClip.cpp`, `SatelliteSimTerrainRaster.cpp` | texture loading (`readRawR8()`), clipmap and polar raster passes, anchor cell and observer texel in `CloudParams` |
 | `shaders/include/terrain_detail.glsl` (again) | `tdPadFlat()` (pad grading), `tdCoastPatch()`, `tdCoastWm()` (coast patches) |
 | `shaders/sat_sky.frag` (again) | `padGroundAt()`, `padFlood()`, `padCoreAt()`, the coast patches' ground colour |
 | `src/simulations/SatelliteSimLaunches.cpp` | `launchFillPadParams()`: the pads and coast patches into the UBO |

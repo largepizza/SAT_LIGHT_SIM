@@ -135,7 +135,10 @@ hit, over \( \pm \min(60\,\text{m},\; 2.5 \max(1, \text{seaState}) / \cos\theta)
 1. five coarse steps to the **first** crossing (a secant alone converges on the back faces of crests);
 2. up to six secant steps, stopping at 1 mm.
 
-Beyond, the sea-sphere hit is used and the waves are carried by the normal.
+For the wave trace, normal, and glints, the eye stands at least 1 m above 0.8 of the highest crest the wave
+octaves can produce for the sea state at the eye (static in time), while the sky, atmosphere, and shared depth
+keep the true eye; the trace bracket never starts behind the eye (not in `SKY_LITE`). Beyond 5 km or 8 km of
+altitude, the sea-sphere hit is used and the waves are carried by the normal.
 
 ## The normal, and filtering by footprint
 
@@ -180,27 +183,24 @@ far sea.
 
 ### Reflected clouds
 
-The clouds in the reflection are read from the **on-screen** half-resolution cloud targets at the reflected
-direction's projection (not in environment probes):
+A dedicated quarter-resolution compute pass (`shaders/cloud_v2_searefl.comp`, covering the frame plus 25 % past
+each edge) marches the coarse cloud field along the **mirrored ray of the flat sea**:
 
-- five taps along the screen's vertical, spread by distance and roughness;
-- weighted per texel by opacity, since the filtered alpha mixes in the no-cloud marker;
-- faded over 30% past the frame edge, so the fade lies outside the frame;
-- leaning back toward the clear-sky march with roughness and past 3-30 km;
-- **under an overcast**, the clear-sky share is darkened by the sea point's own cloud shadow
-  (`mix(0.35, 1, cloudShadow)`), so the sea is not brighter than the cloud deck over it. It reads the
-  filtered shadow (the [1 2 1] tent over the half-res cloud target): the raw tap carries the cloud march's
-  2 × 2 ordered shadow offsets, which under broken cloud would print a grid of white dots on the reflection
-  that shimmers as the waves move;
-- **texels lit only by a nearby light are dropped where they cannot lie on the reflected ray.** The lookup at
-  the mirrored direction assumes what it finds is at infinity. A texel holding only emissive or plume light
-  (a flame, a rocket's lit exhaust, a re-entry trail) is flagged and carries that light's distance; it is
-  dropped when the reflected ray, seen from this sea point, misses the light's position by more than 2-6 deg.
-  A flame composited in front of a real cloud sits in that cloud's unflagged texel, so the same test is also
-  run against the engine-light list: where the mirrored direction falls within a light's flame and glow on
-  screen (at least 3 deg, about 600 m) and the flame dominates the texel against the cloud just outside it,
-  the texels there are dropped too. The lights themselves are reflected from where they really are (next
-  section). Real clouds are not tested: their screen-space reflection stays an approximation.
+- 14 jittered \(u^2\) steps from the cloud shell's entry out to 160 km, lit by the Sun transmittance volume, the
+  sample's own column, the diffuse-field model, the Sun/sky table, and the cloud-over-ground map (no light march),
+  weighted by \( e^{-t / 40\,\text{km}} \) for foreground air and accumulated over frames (weight 0.2) with exact
+  sea-point reprojection;
+- outputs reflected cloud light and the remaining clear-sky share (gaps plus foreground air, shadowed under decks)
+  into two regions of the far cloud layer's image, then builds a 6-level mip chain (levels 1–3 in shared memory
+  per 8 × 8 workgroup, levels 4–6 in a second dispatch with specialization constant 2, stored under each region);
+- `sat_sky.frag` reads that mip chain at the wave facets' **mean** reflected direction—the flat sea's mirror
+  direction lifted three times as far as the reflected sky's roughness lift (because grazing facets tilted toward the
+  eye mirror cloud above the horizon), blurred to the facets' 0.1 rad spread via one trilinear fetch—and composes
+  `clear * share + light`. Wave facets still drive Fresnel and the clear-sky reflection.
+
+Controlled by `clouds_v2.sea_refl_march` (default 1; 0 falls back to the clear reflection dimmed by the cloud
+shadow). Not run above 30 km, with volumetric clouds off, in `SKY_LITE`, or in environment probes. Cost is about
+0.5 ms on an RTX 3070 Ti at 1080p.
 
 ### Engine lights and floodlights
 
@@ -213,7 +213,9 @@ A light whose lobe peak could not reach \(10^{-5}\) is skipped before the lobe i
 A light near the eye therefore mirrors at its true specular point. For a source at height \(H\) and horizontal
 distance \(D\), seen from an eye at height \(h\), the mirror point lies \( D h / (h + H) \) from the eye, at a
 depression of \( \arctan((H + h)/D) \): always deeper below the horizon than the source is above it. Satellite
-glints keep the infinite-distance geometry, which is under 1 deg off at hundreds of km. Not in SKY_LITE or the
+glints keep the infinite-distance geometry, which is under 1 deg off at hundreds of km. Reflect-Orbital ground
+beams light the sea from the per-site beam light volume (`cloud_v2_beamvol.comp`, `clouds_v2.beam_volume` = 1)
+with water diffuse light plus a faint sky reflection at the "Beam light on cloud" scale. Not in `SKY_LITE` or the
 environment probes. Cost is within run-to-run noise.
 
 ### Storm sea trails
@@ -252,18 +254,25 @@ instead of flattening it, the glitter path survives at every distance, from orbi
 **Sparkles.** The lobe is a pixel's mean. A sea is millions of facets, and the few tilted right each mirror the
 Sun's whole disc, so where they cover a small share of the pixel the light arrives as flashes. In the full variants:
 
-- the facets' share of the pixel is \( f_s = \text{glint} / (F \cdot 1.8\times10^{5}) \) (the disc's radiance in
-  these units), and a pixel holds \( N = \max(150, (\text{footprint} / 0.3\,\text{m})^2) \) facets;
-- sparkles are 2 × 2-pixel cells: a cell lights with chance \( q = \operatorname{clamp}(4 f_s N, 0.02, 1) \), redrawn
-  six times a second of sim time by an integer hash of the cell and the time step;
-- 40 % of the glint stays the smooth path and 60 % rides in the sparkles, a lit cell carrying \(0.6/q\) of the mean
-  (up to 30 times it), so the energy is kept; the glint is capped at 4000;
-- from orbit a pixel covers millions of facets, \(q\) reaches 1 and the glint is its smooth mean.
+- sparkles live on a **world-fixed lattice in the wave field's own coordinates**, rotated to the view's azimuth in
+  22.5-deg steps (two neighbouring orientations cross-faded), with cells of \( 0.25\,\text{m} \times 2^k \) spanning
+  about two pixel footprints along and across the view (two adjacent cell sizes blended);
+- below 0.25 m, cells follow the pixel footprint down to \( 1/32 \) of 0.25 m while holding the 150-facet reference
+  density, \( 150 \,(C / 0.25\,\text{m})^2 \) (clamped via `min(150, 2400 * Cu * Cv)`);
+- each cell represents one facet whose unresolved Gaussian slope (with the glint lobe's own variance) rotates
+  continuously at its own rate; it flashes when that slope mirrors the Sun to the eye within a disc radius capped
+  where the slope PDF stays near-constant (\( r \le \sigma \), \( r \le \sigma^2 / (2 |m|) \));
+- 40 % of the light remains in the smooth glitter path, and 60 % rides in the sparkles; a lit cell carries the
+  mean glint divided by the flash chance \(q\) (with the energy removed by the disc cap returned to the smooth glint
+  as `wL = flash / q + 1 - pL / q`, keeping the mean exact at every mirror slope);
+- the lattice is evaluated at the **unjittered** ray's hit on the sea, so the [sky TAA](atmosphere-and-sky.md#sky-taa)
+  jitter does not shift a sparkle between cells; a lit sparkle with \(q < 0.5\) is flagged to `sky_taa.comp`
+  (alpha 0.6) so it flashes cleanly rather than smearing into history;
+- sparkles stay anchored to their patch of water as the camera moves, and from high altitude each cell holds many
+  facets so \(q\) reaches 1 and sparkles converge smoothly to the mean.
 
-A lit sparkle where \(q < 0.5\) is flagged to the [sky TAA](atmosphere-and-sky.md#sky-taa) (alpha 0.6), which takes it whole instead
-of averaging it into the history: a real flash on the waves in a still view. The hash must be an integer hash: a
-`sin`-based hash of large arguments draws repeating diagonal streaks across the glint. `SKY_LITE` keeps the smooth
-lobe, capped at 400. The same physics for the Sun's own disc is on [The Sun as an object](refraction.md).
+`SKY_LITE` keeps the smooth lobe, capped at 400. The same physics for the Sun's own disc is on
+[The Sun as an object](refraction.md).
 
 ### Foam, whitecaps, surf and wet sand
 
@@ -310,6 +319,9 @@ Stored in `settings.json` under `clouds`. Ocean tab unless noted.
 | Ocean MW refl (Atmosphere tab) | `ocean_mw_refl_gain` | 0.4 | Milky Way in the sea |
 
 "Storm surge" (`clouds_v2.storm_surge`, default 1, 0-2, no UI row) scales the cyclones' surge; 0 turns it off.
+"Sea reflection march" (`clouds_v2.sea_refl_march`, default 1, no UI row) runs `cloud_v2_searefl.comp`; 0 falls
+back to clear sky dimmed by cloud shadow. "Beam volume" (`clouds_v2.beam_volume`, default 1, no UI row) enables the
+per-site Reflect-Orbital beam light volume on the sea and ground.
 
 The graphics presets set the three sample counts (Planetarium and Potato: 3 / 5 / 3 and no ocean reflection,
 knockout bit 8; the others 3 / 5 / 6).
@@ -332,7 +344,9 @@ Harness `debugview`:
 
 | File | What |
 |---|---|
-| `shaders/sat_sky.frag` | `seaHeight()`, `seaMap()`, `seaMapDetail()`, `seaRippleLevel()`, `oceanSeaState()`, `shoreSignedDist()`, the ocean branch of `main()` (glint, sparkles, flood water) |
+| `shaders/sat_sky.frag` | `seaHeight()`, `seaMap()`, `seaMapDetail()`, `seaRippleLevel()`, `oceanSeaState()`, `shoreSignedDist()`, the ocean branch of `main()` (glint, water-fixed sparkles, reflected cloud mip read, flood water) |
+| `shaders/cloud_v2_searefl.comp` | quarter-res mirrored cloud march and 6-level mip reduction |
+| `src/simulations/SatelliteSimCloudsV2.cpp` | `cloud_v2_searefl.comp` dispatch and mip chain |
 | `shaders/include/terrain_detail.glsl` | `tdSurgeAt()`, the surge in `tdDemAt()` |
 | `src/simulations/SatelliteSimWeather.cpp` | `weatherFillSeaParams()`: the nearest cyclones and their surge into `CloudParams` |
 | `shaders/sat_flare.comp` | the satellite ocean-glint list |

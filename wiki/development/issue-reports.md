@@ -48,7 +48,7 @@ Each entry of `shots` holds everything needed to stand where the reporter stood 
 | `record` | the perf snapshot record: view (observer direction and height, camera), the cloud map's drift, the full settings, GPU and CPU timings, sim time |
 | `state` | the harness state JSON at that frame (selection, exposure, cloud rate, the Moon, ...) |
 | `capture` | what the temporal passes were doing: the cloud and sky TAA histories valid or not, the live render scale, the auto-exposure offset, whether the UI was visible, the image size, the eye's speed and turn rate over the last 0.25 s |
-| `frame_ms` | statistics of the last 240 frame times |
+| `frame_ms` | statistics of the last 240 interactive frame times (excluding the HQ photo target's offscreen frames and the frame immediately after a photo) |
 | `trail` | the camera's last 12 s at 30 Hz, its last row the shot's own pose |
 | `settings_changed_since_previous` | a leaf-by-leaf diff of the settings against the issue's previous shot (camera, observer and time left out) |
 | `pin` | `{x, y}`, 0..1 from the image's top left: where in the frame the problem is |
@@ -88,9 +88,10 @@ re-reads a file before each of its own edits, so a tool's write is not lost unle
 
 **Images.** One 2048 x 2048 atlas, registered as the UI's third external image (of four: see
 [UI](ui.md#images-and-plots)), holds a 1024 x 576 preview of the selected shot and 96 thumbnail cells handed out
-least-recently-drawn first. At most one image file is read per frame, and never a PNG while a capture is being
-encoded (the encoder may be writing it). An older shot without a thumbnail gets one made from its PNG when first
-shown.
+least-recently-drawn first. Only thumbnails inside the window's scroll view hold atlas cells; a thumbnail that
+finds no free cell waits for one rather than giving up. At most one image file is read per frame, and never a PNG
+while a capture is being encoded (the encoder may be writing it). An older shot without a thumbnail gets one made
+from its PNG when first shown.
 
 **Pin and area.** A click on the shot's frame sets its pin; a drag marks its area and writes the crop PNG beside
 the shot (not while a capture is in flight). Pin, area and the drag's rubber band are drawn in one custom element
@@ -102,7 +103,9 @@ the cloud drift, with the temporal histories reset. *Go + settings* also applies
 replace the player's and are what is saved on exit, which is why it is a separate button.
 
 **Text boxes.** The description and the notes are `textArea()` boxes that wrap their own text and draw only the
-visible lines through a `UITextBlock` ([UI](ui.md#text-fields)).
+visible lines through a `UITextBlock` ([UI](ui.md#text-fields)). `reportFlushEdit()` saves any active text box
+(title, description or shot note) whenever it leaves the screen: *Back*, opening another issue, *Export zip*,
+*Refresh*, *Go*, *Delete* and closing the window all flush it first, so an export always zips the text just typed.
 
 ## Export
 
@@ -174,7 +177,7 @@ written. In a script, write the path with forward slashes: the parser takes a ba
 | File | What |
 |---|---|
 | `src/simulations/SatelliteSimReports.cpp` | `reportTakeShot()`, `reportTick()` (trail sampling, reload), `reportSetField()`, `buildReportBar()`, `reportDir()` |
-| `src/simulations/SatelliteSimReportsWindow.cpp` | `buildReportsWindow()`, the image atlas, pin and area (`reportSetRect()`), `reportExportZip()`, `ZipWriter` |
+| `src/simulations/SatelliteSimReportsWindow.cpp` | `buildReportsWindow()`, `reportFlushEdit()`, the image atlas, pin and area (`reportSetRect()`), `reportExportZip()`, `ZipWriter` |
 | `src/simulations/SatelliteSimHarness.cpp` | the `report` command; `harnessApplyViewRecord()` (shared with `snapshot`) |
 | `src/simulations/SatelliteSim.h` | `settingClamp()`, `settingsRawImport_`, the text limits, `shotHidesOverlays()` |
 | `tools/harness/reports.py` | triage, resolution, import |

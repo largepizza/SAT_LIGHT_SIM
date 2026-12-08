@@ -122,28 +122,54 @@ offset by about the basin's mean count a year.
 | eye radius | \( 0.45\,r_{\text{mw}} \), opening between 33 and 45 m/s |
 | central dense overcast (CDO) radius | 120-300 km by the storm's size, growing in between 14 and 40 m/s |
 | outer bands | 350-800 km by size, 0.4 of that for a weak storm |
-| spiral arms | \( 2 + 3\,\mathrm{smoothstep}(28, 65, v) \pm 0.35 \): 2 for a tropical storm, up to about 5 at Category 5 |
-| arm pitch | \( 30^\circ - 8^\circ \) × intensity (intensity = smoothstep(17.5, 75, v)) |
-| band rotation | 0.04 × the turn |
+| spiral arms | `wx::applyCycloneShape`: fixed by "Hurricane main arms" (`storm_cyc_arms`, 0 = intensity-scaled \( 2 + 3\,\mathrm{smoothstep}(28, 65, v) \pm 0.35 \), 2 for a tropical storm to ~5.4 at Category 5) |
+| arm pitch | \( 30^\circ - 8^\circ \) × intensity (intensity = smoothstep(17.5, 75, v)), tightened by "Hurricane arm tightness" (`storm_cyc_tightness`, × pitch cotangent) |
+| band rotation | 0.04 × the turn × "Hurricane arm speed" (`storm_cyc_arm_speed`) |
 
 ### The eyewall, CDO and bands as data
 
-What the catalog hands the renderer:
+`wx::applyCycloneShape()` applies the arm count, pitch and rotation speed to `wx::CycloneState` before band towers are
+placed so the towers, weather bake and upper deck agree. What the catalog and cloud field build from that state:
 
 - **Towers** (`cycloneTowersAt()`, storms over 20 m/s): an **eyewall** of 18 regenerating towers on a ring at
   0.85-1.15 \( r_{\text{mw}} \), turning cyclonically at a quarter of the circulation's turn, each pulsing over
   40-65 min with a strength of 0.55-1 by intensity; and 6 **inner rainband** towers on the crests of the spiral
-  arms, 2 to 5 \( r_{\text{mw}} \) out. Their heads blow outward from the centre (the outflow aloft). They do
-  not flare: the CDO is the anvil.
-- **Shields** (`cycloneShieldsAt()`): the **CDO** as a round shield with an eye (strength rising from 15 to
-  35 m/s); a thin, aged **outflow cirrus** sheet to max(1.6 × CDO, 0.6 × outer bands) at a quarter strength; and
-  **arm cirrus**, a chain of 4 thin capsules along each arm's crest from inside the CDO's edge to the outer bands,
-  a quarter of the arms' spacing wide, weaker outward (× "Hurricane arm cirrus").
-- **The weather bake** draws the spiral bands themselves (logarithmic spirals trailing the rotation, crest at
-  \( \theta = h\,(2\pi m/n - \ln(r/r_{\text{mw}}) / \tan\psi - \theta_{\text{rot}}) \) for arm *m* of *n*), the
-  eyewall ring, an overcast raining deck under the CDO (heaviest near \( r_{\text{mw}} \), light stratiform rain
-  at its edge) and a differential rotation of the map's own cloud about the centre, so the surrounding cloud
-  trails round it in spirals. The details are on [Storms in the clouds](../rendering/clouds/storms.md).
+  arms, 2 to 5 \( r_{\text{mw}} \) out. Their heads blow outward from the centre (the outflow aloft) and do not
+  flare: the CDO is the anvil. In the cloud march, the eyewall towers give way to the storm mass's own eyewall by
+  `hurricane_eyewall × storm_mass × eye_grown_share` and are capped at 0.8 of the Cb height (`kCycWallCap`, standing
+  ~3 km under the CDO lid with no flared head or overshooting swell) so the overcast remains unbroken from orbit while
+  keeping tower structure inside the eye and below; the weather bake keeps the full towers so their rain, radar stamp
+  and lightning stay intact.
+- **Central dense overcast (CDO) and eyewall mass**: in the low cloud field (`cv2LowA`), the CDO is one continuous
+  storm mass (`clouds_v2.storm_mass`) reaching to its tropopause top beneath the high-layer ice sheet. With **"Hurricane
+  fill"** (`hurricane_fill`, 1) its top rises as a smooth ramp from 0.35 of the span at 0.9 CDO radii to the CDO sheet
+  base at the eyewall with full overcast underneath; **"Hurricane smoothing"** (`hurricane_smoothing`, 0.77) attenuates
+  lobes (×0.58), erosion (×0.44) and shallow cut-through (×0.3) within 1.3 CDO radii. Within about one \( r_{\text{mw}} \)
+  of the eye, **"Hurricane eyewall"** (`hurricane_eyewall`, 0.56) raises the mass 4 km higher with every cell a tower.
+- **Eye bowl and eye cloud**: the weather bake clears only 0.45-0.8 eye radii in 2D, while the low field carves the
+  eye as a stadium widening upward (0.85 to 1.2 eye radii, sloping outward from ~0.16 of the span at the eye's edge to
+  full height at 1.5 eye radii) with fluted, bulging walls. **"Hurricane eye cloud"** (`hurricane_eye_cloud`, 0.51) sets
+  the share of the ~600 m low floor deck inside the eye radius that remains (1 = overcast eye with a few holes, 0.5 =
+  half over weaker cells, 0 = clear eye showing the sea), removed cell-by-cell in `cv2LowA`.
+- **Upper deck and outflow canopy** (`cycloneShieldsAt()`, `cv2CycSpiral` mode 1): the **CDO** shield (strength rising
+  from 15 to 35 m/s, outer edge notched between arms and frayed into spiral streaks with a ±140 m top ripple driven by
+  **"Hurricane sheet swirl"**) plus one cirrus-deck disc per cyclone evaluated on the strongest shield of a sample. That
+  deck draws the arms' cirrus along the low arms' logarithmic spirals and the **outflow canopy**: an outflow sheet (to
+  its reach, bounded by the anvil sampler's 1.3× early-out) thinned by two whole-count waves of anticyclonic spiral
+  streaks (~60° off the tangent, \( \theta - 0.55\ln r \)) bent by a slow angular wave, with **"Hurricane outflow
+  streaks"** setting contrast outward and two angular waves notching the edge. (`storm_cyc_spiral false` is an A/B
+  fallback to the old capsule-chain deck.)
+- **The weather bake** (`cloud_v2_weather.comp`) draws the low spiral bands (logarithmic spirals trailing the rotation,
+  crest at \( \theta = h\,(2\pi m/n - \ln(r/r_{\text{mw}}) / \tan\psi - \theta_{\text{rot}}) \) for arm *m* of *n*,
+  preserving the ~4-arm angular width via \( b^p \) with \( p = (4/n)^2 \) and narrowing along each arm, using whole
+  multiples of \( \theta \) to avoid `atan` seams and `edge0 < edge1` in `smoothstep` to avoid wedge inversion), plus
+  \( 2n + 1 \) finer broken minor swirls at 0.8 pitch (**"Hurricane minor swirls"** shapes only the weather bake), the
+  eyewall ring, a raining overcast CDO deck reaching out along the arms (`radius × (1 + 0.8 k (0.5 - band))`), and a
+  differential rotation of the map's cloud.
+- **Cyclone flow map and clipmap**: the vortex flow map (`cv2CycFlowAt()`, rotating cloud texture around hurricanes and
+  supercell mesocyclones) is evaluated at every main step of the cloud march on rays near a vortex (reused by that step's
+  light march samples) and at each point of the occupancy clipmap bake, keeping the clipmap conservative across the high
+  shear near \( r_{\text{mw}} \). See [Storms in the clouds](../rendering/clouds/storms.md).
 
 ## Wind field
 
@@ -199,13 +225,31 @@ Ti, 1600x900). It is not drawn in the SKY_LITE or SKY_ENV sky variants.
 
 ## Settings
 
+All under `clouds_v2` in settings.json; Settings → Weather → Storm objects and the Weather window's Controls tab.
+
 | UI label | settings.json key | Default | Effect |
 |---|---|---|---|
-| Tropical cyclones (x) | `clouds_v2.storm_cyclones` | 1 | × each basin's count a season |
-| Hurricane arm cirrus | `clouds_v2.storm_arm_cirrus` | 1 | × the cirrus along the arms (0 = none) |
-| Storm surge (x) | `clouds_v2.storm_surge` | 1 | × the surge (0-2); in the Weather window's Controls |
+| Tropical cyclones (x) | `storm_cyclones` | 1 | × each basin's count a season |
+| Storm mass | `storm_mass` | 0.62 | deep storm mass filling the CDO and eyewall |
+| Hurricane main arms | `storm_cyc_arms` | 0 | fixed main spiral arm count (0 = intensity-scaled, 2 to 5.4) |
+| Hurricane arm tightness | `storm_cyc_tightness` | 0.88 | × the spiral arm pitch cotangent |
+| Hurricane arm speed | `storm_cyc_arm_speed` | 1.3 | × the band rotation rate |
+| Hurricane minor swirls | `storm_cyc_minor_swirls` | 1.1 | \( 2n + 1 \) finer bands in the weather bake |
+| Hurricane deck spiral | `storm_cyc_deck_spiral` | 0.45 | spiral notch and arm cirrus strength on the upper deck |
+| Hurricane arm cirrus | `storm_arm_cirrus` | 0.67 | × the cirrus along the arms (0 = none) |
+| Hurricane outflow cirrus | `storm_cyc_outflow` | 0.92 | × the outflow canopy strength and reach |
+| Hurricane outflow streaks | `storm_cyc_streaks` | 0.23 | anticyclonic streak contrast in the outflow canopy |
+| Hurricane sheet swirl | `hurricane_sheet_swirl` | 0.67 | CDO sheet spiral outline, edge frays and top ripple |
+| Hurricane eyewall | `hurricane_eyewall` | 0.56 | storm-mass eyewall height and tower fade share |
+| Hurricane fill | `hurricane_fill` | 1 | smooth low-cloud ramp up to the CDO base (0 = towers only) |
+| Hurricane smoothing | `hurricane_smoothing` | 0.77 | reduces low-cloud lobes, erosion and cut-through inside 1.3 CDO radii |
+| Hurricane eye cloud | `hurricane_eye_cloud` | 0.51 | share of the ~600 m low deck inside the eye radius |
+| Hurricane rotation | `hurricane_rotation` | 0.6 | vortex flow-map angular speed as a share of surface wind |
+| Hurricane flow turns | `hurricane_flow_turns` | 0.93 | winding turns per flow-map window |
+| Hurricane flow blend | `hurricane_flow_blend` | 0.11 | cross-fade share at flow-map window renewal |
+| Storm surge (x) | `storm_surge` | 1 | × the surge (0-2); in the Weather window's Controls |
 
-"Storm objects" off removes cyclones too.
+"Storm objects" off removes cyclones too. Without UI: `clouds_v2.storm_cyc_spiral` (true; false = A/B fallback deck).
 
 ## Harness
 
@@ -217,10 +261,13 @@ Ti, 1600x900). It is not drawn in the SKY_LITE or SKY_ENV sky variants.
 ## Where in the code
 
 - `src/simulations/Weather.cpp`: `kBasins`, `kRoutes*`, the name lists, `buildSeason()`, `cyclonesAt()`,
-  `cycloneTowersAt()`, `cycloneShieldsAt()`, `cycloneCategoryName()`.
+  `applyCycloneShape()`, `cycloneTowersAt()`, `cycloneShieldsAt()`, `cycloneCategoryName()`.
 - `src/simulations/SatelliteSimWeather.cpp`: `surgeParamsOf()`, `surgeAtDir()` (the CPU mirror),
-  `weatherFillSeaParams()` (the two nearest cyclones into the UBO).
+  `weatherFillSeaParams()` (the two nearest cyclones into the UBO), `kCycWallCap`.
 - `src/simulations/SatelliteSimRain.cpp`: the cyclone term of `surfaceWindAt()`.
 - `shaders/include/terrain_detail.glsl`: `tdSurgeAt()`; `shaders/include/terrain.glsl`: `waterAdjustHeightSurge()`.
+- `shaders/include/clouds_v2.glsl`, `shaders/include/cv2_storms.glsl`: `cv2LowA` (storm mass, ramp, eye bowl, eye
+  cloud), `cv2CycSpiral()`, `cv2CycFlowAt()`.
+- `shaders/cloud_v2_march.comp`, `shaders/cloud_v2_cdc.comp`: per-step cyclone flow evaluation matching the clipmap.
 - `shaders/cloud_v2_weather.comp`: the bands, CDO deck and swirl in the weather bake.
 - `src/simulations/SatelliteSimWeatherCyclones.cpp`: the Weather window's Cyclones tab and milestones.

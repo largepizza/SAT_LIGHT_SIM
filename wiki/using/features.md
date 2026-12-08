@@ -1,21 +1,38 @@
 # Features tour
 
-A walk through what you can do in SAT LIGHT SIM: find your way around the screen, pick out satellites, rockets and
-planets, inspect one in 3D, plot how bright it gets over a pass, control time, watch launches, storms and the Sun's
-Fury, save places as bookmarks, take pictures, videos and films, report a problem, and find your way around the
-settings. The keys are on [Controls](controls.md), the Missions window on [Missions](missions.md), the Weather window
-on [Weather](weather.md); how each thing is computed is linked from each section.
+A walk through what you can do in SAT LIGHT SIM: find your way around the screen, pick out satellites, rockets,
+stars and planets, inspect one in 3D, plot how bright it gets over a pass, control time, watch launches, storms,
+celestial events and the Sun's Fury, inspect satellite light statistics, save places as bookmarks, take pictures,
+videos and films, report a problem, and find your way around the settings. The keys are on [Controls](controls.md),
+the Missions window on [Missions](missions.md), the Sky events window on [Sky events](sky-events.md), and the Weather
+window on [Weather](weather.md); how each thing is computed is linked from each section.
 
 ## The screen
 
-Two panels sit along the bottom of the screen; **Tab** hides them for a clean view.
+Two panels sit along the bottom of the screen; **U** hides them for a clean view, and **Tab** toggles between FPS
+look mode (cursor hidden) and menu cursor mode.
 
 | Panel | Contents |
 |---|---|
 | Bottom left | The UTC clock and speed, the time buttons (slower, pause, faster, reverse) and the picture buttons (Screenshot, HQ photo, Star trails, Record video) |
-| Bottom right | Latitude, longitude, altitude with an **MSL / AGL** switch (above sea level or above the ground), the frame rate, the version, and the menu buttons: **Missions**, **Weather**, **Bookmarks**, **Cinematics**, **Issue reports** and **Settings**. A menu button is lit while its window is open |
+| Bottom right | Nearest-place label (when below 100 km MSL and within 500 km), **Look up** magnifier button, latitude, longitude, altitude, **Movement** and **View** popup buttons, the frame rate, the version, and the menu buttons: **Missions**, **Weather**, **Sky events**, **Satellite light statistics**, **Bookmarks**, **Cinematics**, **Issue reports** and **Settings**. A menu button is lit while its window is open |
 
-The icons are solid white silhouettes; hover any button to see its name.
+The icons are solid white silhouettes; hover any button to see its name. On narrow windows, the frame rate and
+version (and then the nearest-place label) drop automatically so the panels stay apart.
+
+**Look up a place.** Click the magnifier beside the latitude to search any city of 20,000+ people (`data/cities.tsv`),
+reflector site (`reflector_targets.json`) or launch site (`launches.json`) by name—optionally narrowed after a
+comma by country, ISO code, region or region code (`Paris, Texas`, `Portland, OR`). Press **Enter** or the arrow
+button to move 200 m above the ground there; clicking outside or pressing **Tab** cancels.
+
+**Movement and View popups.** The two buttons beside the altitude open small rounded popups over the bottom-right bar
+(click the pin at top right to keep one open and drag it by its title; pinned popups return at the same place on the
+next launch):
+
+- **Movement**: **Reference frame** (**Earth**, or **Stars** to hold the view on the stars and, above 100 km, hold
+  the eye in space), **Cinematic mode**, and **Altitude gauge** (**MSL** or **AGL**).
+- **View**: **Exposure** (-3 to +3 stops with Reset), **Coronagraph** (hides the Sun's disc, glare and bloom
+  anywhere), and **Precipitation** (rain and snow particles around the camera).
 
 **Typing a position or a time.** Click the clock, the latitude, the longitude or the altitude and it becomes a
 text box (Enter applies, Esc cancels):
@@ -30,12 +47,19 @@ Text that does not parse shows an amber notice and changes nothing. Moving the o
 
 ## Selecting satellites, rockets and planets
 
-Left-click a point of light to select it, or press `T` (A on a gamepad) to select whatever is nearest the centre
-of the screen. Planets (Mercury, Venus, Mars, Jupiter, Saturn, Uranus) win over satellites when both are under the
-cursor. Clicking empty sky clears the selection.
+Left-click to select an object: in FPS mode left-click picks at the screen centre crosshair; in menu mode it picks
+under the cursor (on a gamepad, **A** picks at the screen centre or under the virtual cursor). Planets (Mercury, Venus,
+Mars, Jupiter, Saturn, Uranus) win over satellites when both are under the cursor, and Galilean moons are pickable
+when clear of Jupiter on screen (> 8 px from its centre or 4 px outside its disc). Clicking empty sky clears the
+selection.
 
-Besides satellites, these can be selected:
+Besides satellites and planets, these can be selected:
 
+- **named stars and bright stars** (stronger than V 4.5) from `assets/stars/star_catalog.bin` (61,816 stars to V 8.5,
+  417 with IAU proper names): shows name, spectral type, constellation, magnitude, distance, designations and colour;
+- **comets** (the Great Comet of 2037);
+- **Moon-base glints** (click within 8 px of a drawn glint): shows base, magnitude seen / above air, arrays, phase
+  angle, glint window and lit rows; **Track** follows it;
 - **rocket stages**, from the pad to their re-entry, and Starship's ship on its way home;
 - **re-entry fireballs**: a retired satellite or a spent stage burning up, and the re-entries of the
   [Sun's Fury](#the-suns-fury);
@@ -67,19 +91,19 @@ what it is:
 | A fireball | `Re-entry fireball` |
 | A satellite in a train or deorbiting | Its type and phase with its height: `raising to slot, 412/565 km`, `parking orbit`, `in the dispenser`, `deorbiting` |
 
-Then its brightness as an apparent magnitude (for a planet: magnitude, distance and phase). The magnitude is always
-what you see from your position on the ground, also while you are following the object: *below your horizon*,
-*dark* (in the Earth's shadow, or a rocket that is not burning), or the magnitude after the atmosphere's
+Then its brightness as an apparent magnitude (for a planet: magnitude, distance and phase). The magnitude is what you
+see from the camera's current position—including while you are following the object in **Go to**: *below your
+horizon*, *dark* (in the Earth's shadow, or a rocket that is not burning), or the magnitude after the atmosphere's
 extinction. For a burning rocket it is its flame's.
 
 A satellite's panel has a row of icon buttons. Hover one to see its name.
 
 | Button | What it does |
 |---|---|
-| **Info** (an italic *i*) | Opens the satellite window: a 3D view and the satellite's status, brightness, orbit and mission. Objects with a geometry model only |
-| **Go to** (an eye) | Flies out to the object and rides along with it ([follow mode](controls.md#follow-mode-go-to)). Objects with a geometry model only (every modelled satellite, rocket and debris piece) |
+| **Info** (an italic *i*, `I`) | Opens the satellite window: a 3D view and the satellite's status, brightness, orbit and mission. Objects with a geometry model only |
+| **Go to** (an eye, `G`) | Flies out to the object and rides along with it ([follow mode](controls.md#follow-mode-go-to)); `G` again leaves Go to where the camera is. Objects with a geometry model only (every modelled satellite, rocket and debris piece) |
 | **Trace pass** | Plots the satellite's brightness over its current or next pass |
-| **Track** (a sight) | Keeps the camera pointed at the object while you stay where you are. Works for everything selectable |
+| **Track** (a sight, `T`) | Keeps the camera pointed at the object while you stay where you are; during Go to, toggles **Aim: locked / free**. Works for everything selectable |
 
 A lit button means the action is active (the eye while following, the reticle while tracking). When the selected
 object is off screen, a chip at the top left of the screen, *Selected: name (out of view)*, carries the same
@@ -136,7 +160,7 @@ re-entry, and for a visiting spacecraft its phase: *Since separation*, *Docked s
 UTC time and the number of days, *Since undocking* (or *Since unberthing*), *Since entry interface*. Durations read
 `42 s`, `12 m 03 s`, `4 h 12 m` or `116 d 17 h`.
 
-The readouts always refer to your parked position on the ground, even while you are following the object. An
+The readouts refer to the camera's current position (including while you are following the object in Go to). An
 object that the Earth hides from you reads *Below horizon* in SKY POSITION and BRIGHTNESS.
 When the object changes into what continues it (a rocket stack into its upper stage at staging, a stage into its
 re-entry fireball, a satellite in a train into its slot on arrival), the window and its 3D view follow it, keeping
@@ -229,16 +253,57 @@ so on), the storms near you, the named tropical cyclones with their tracks, and 
 has one **Watch** button that takes you to it while it is happening. How the storms work is on
 [Weather](../simulation/weather.md).
 
+## Sky events, comets and meteors
+
+The **Sky events** button (a crescent moon, bottom right) or **K** opens the [Sky events](sky-events.md) window with
+two tabs:
+
+- **Events**: **ONE-TIME EVENTS** pinned at the top (the Great Comet of 2037, its meteor storm, the Sun's Fury,
+  and the Betelgeuse supernova), **ONGOING** (active events with **Start**, **End** and **Watch** buttons), **NEXT OF
+  EACH KIND** (folded), and **UPCOMING** (the next ten events within two years: solar and lunar eclipses, planetary
+  and lunar conjunctions, lunar occultations, Moon-base array glints, meteor showers and G3+ solar storms). Every
+  event has one **Watch** button that jumps to it in a clear sky at 1x with the subject framed.
+- **Space weather**: live auroral ovals for both hemispheres, Kp index, storm scale, oval edge, solar cycle,
+  drivers, substorm state, **Watch the aurora** and upcoming storms.
+
+Key scripted events and dynamic sky phenomena include:
+
+- **Betelgeuse supernova**: a Type II-P supernova starting 25 December 2037 at 03:00 UTC, peaking at magnitude
+  -11.2 a week later (visible in daylight, dimming faint stars and adding ambient light to ground and clouds) before
+  fading back after roughly two years. <!-- history-ok -->
+- **The Great Comet of 2037**: full 3D dust and ion tails ([Comets](../simulation/comets.md)), showing an anti-tail at
+  closest approach on 17 March 2037 and shedding a meteor storm peaking on 17 March 2037 at 03:30 UTC (ZHR 8400). <!-- history-ok -->
+- **Meteors**: real-time streaks with heads at 1x, time-lapse streaks from 10x up to 1 h/s (with head flare capped at
+  the 1x peak via `meteors.timelapse_head_cap`, default on), and hidden past 1 h/s. See [Meteors](../rendering/meteors.md).
+
+## Satellite light statistics
+
+The **Satellite light statistics** button (a satellite icon on the bottom-right bar) opens a compact profiling
+window driven by a read-only GPU census:
+
+- **Per-constellation and per-category tables**: visible and sunlit counts, peak / median / P90 magnitudes (both
+  physical V and sky-gated), flux share, click-to-highlight, and A/B **Pin Baseline** deltas.
+- **Diffuse sky brightening and survey impact**: integrated natural-sky brightening (NSB % over 22.0 mag/arcsec²,
+  Δmag/arcsec², μcd/m², unresolved fog share for mag ≥ 6) and expected trails / contamination probability across four
+  survey presets (Rubin/LSST, Wide-field Astro, Deep-sky Scope, All-sky Camera).
+- **Time curves and distributions**: multi-series curves (**Live tape**, **Night** sunset-to-sunrise, **24h**, **June
+  vs December Solstices**) with twilight shading, magnitude CDF/histogram with IAU Mag 7 marker, and self-describing
+  CSV / JSON exports to `exports/` in the user data folder.
+
 ## The Sun's Fury
 
 On 15 July 2037 at 03:00 UTC <!-- history-ok -->, two days after the Great Australian Eclipse, a Carrington-class
 solar storm arrives. Its aurora reaches the mid-latitudes, it kills a share of the satellites in orbit, and the dead
 tumble and collide. Every collision is a cloud of debris that feeds the next: a Kessler cascade, computed at
 physical rates. Before the storm nothing differs from the plain sky. There is no mode to switch on: the storm
-happens when sim time gets there. The [Missions](missions.md#the-suns-fury-card) window counts down to it and its
-**Watch** goes to the storm's first night; its **Kessler** tab
-[tracks the cascade](missions.md#kessler-the-debris-tracker) with counts, a globe of the debris shells and the latest
-breakups.
+happens when sim time gets there. The [Sky events](sky-events.md) window counts down to it and its **Watch** goes to
+the storm's first night; the [Missions](missions.md#kessler-the-debris-tracker) window's **Kessler** tab tracks the
+cascade with counts, a globe of the debris shells and the latest breakups.
+
+The cascade runs identically on every graphics tier (**Potato**, **Planetarium**, and Low–Ultra) from a shipped
+prebaked event log (`data/kessler/suns_fury_<hash>.pak`, covering 1,102 days past the storm), so switching presets
+mid-cascade changes only what is drawn and Watch is available on every preset (without the aurora on Planetarium and
+Potato).
 
 What you can see after it:
 
@@ -248,8 +313,8 @@ What you can see after it:
 - re-entry fireballs as drag brings things down: a glow from about 100 km, a breakup flash, then a train of
   fragments, some tinted by what burns; and, once the cascade runs, many small meteor-like streaks.
 
-The cascade is computed in the background, a little ahead of sim time. When time runs faster than it can be
-computed, time holds and a banner says "Computing the debris cascade". The results are cached in the user data
+The cascade is replayed or computed in the background, a little ahead of sim time. When time runs faster than it can
+be prepared, time holds and a banner says "Computing the debris cascade". The results are cached in the user data
 folder (`kessler/`), so a second visit is quick. How it all works is on [The Sun's Fury](../simulation/kessler.md).
 
 ### Breaking a satellite up
@@ -275,7 +340,7 @@ In Settings → **Launches**, sections THE SUN'S FURY and GRAPHICS: DEBRIS AND R
 | Collision rate | `kessler.rate_multiplier` | x1 | x0.1, x1, x10, x100. x1 is physical; higher is faster, not realistic. Re-simulates from the storm |
 | Collision avoidance | `kessler.avoidance` | 90% | 0%, 50%, 90%, 99%: the share of encounters a working satellite dodges. Re-simulates |
 | Simulate up to | `kessler.horizon_years` | 20 y | 5, 20 or 50 years after the storm |
-| Dust cloud brightness | `kessler.dust_gain` | x100 | x1, x10, x30, x100, x1000. At x1 (the physical estimate) a cloud fades below the dark sky within minutes |
+| Dust cloud brightness | `kessler.dust_gain` | x1000 | x1, x10, x30, x100, x1000. At x1 (the physical estimate) a cloud fades below the dark sky within minutes |
 | Fireball material colours | `kessler.fireball_colors` | Vivid | Off, Subtle, Vivid: aluminium white, copper green, titanium blue-white, sodium yellow, lithium crimson |
 | Small re-entry brightness | `kessler.small_reentry_gain` | x30 | Off, x1, x3, x10, x30, x100 for the small fragments' streaks. x1 is physical, about magnitude +1 from 100 km |
 
@@ -299,8 +364,8 @@ clouds drift, so the place and time alone would show different weather).
 - Each bookmark is a card: the thumbnail (click it to go there), its name (click to rename), when and where it
   was taken, and **Go**, **Update** (replace it with the current view and a new thumbnail) and **Delete** (click
   twice to confirm).
-- **Go** ends follow mode and Track and jumps straight there. A bookmark taken while following a satellite comes
-  back as a free camera at the camera's place.
+- **Go** ends follow mode, Track and the Stars reference-frame lock, and jumps straight there. A bookmark taken
+  while following a satellite comes back as a free camera at the camera's place.
 - **Restore defaults** adds back any of the bookmarks that ship with the sim that are missing from the list. It
   leaves your own bookmarks alone.
 
@@ -367,8 +432,13 @@ folder.
 
 - By default the video holds the scene alone, while you still see the interface on screen. **Videos include the UI**
   records the interface too.
-- The video keeps real time: a frame the program did not draw in time repeats the previous one, so motion plays at
-  the speed you saw it.
+- The video carries a stereo 48 kHz AAC audio track (`Settings > Display > Video > Sound`: **Everything**,
+  **Ambience only** for laying your own music over ambience, or **Off**; independent of master volume so a muted
+  app still records sound, and silent in slower-than-real-time cinematic exports).
+- The video keeps real time across frame drops and freezes: the recorder measures wall time and fills short gaps with
+  the last frame (up to 2 s), keeping sound in sync. While finishing, a top-left badge shows write progress; closing
+  the app while recording or writing finishes the file cleanly before exit (closing a second time cancels and deletes
+  the partial file).
 - Recording costs almost nothing on the frame rate: the frames are copied from the GPU two frames later and encoded on
   a separate thread.
 - On Windows the encoder is the one Windows ships (a hardware encoder where the graphics driver provides one); on
@@ -381,6 +451,7 @@ folder.
 | Videos include the UI | `display.video_ui` | off |
 | Frame rate | `display.video_fps` | 60 (30 or 60) |
 | Resolution (of the window) | `display.video_scale` | 100% (100, 75 or 50%) |
+| Sound | `display.video_sound` | Everything |
 
 ## Cinematics
 
@@ -440,25 +511,22 @@ to Open again. The format and the developer's side are on [Issue reports](../dev
 
 ## Settings
 
-The **Settings** button (a gear, bottom right) opens the settings window. Its tabs are listed down the left side
-under four headings, in a list that scrolls on its own. Seven tabs are always there; eight more appear when **Show
-advanced settings** (Display tab) is on.
+The **Settings** button (a gear, bottom right) opens the settings window. A live **Search** box at the top of the
+tab strip filters matching settings across every tab. Eight tabs are always shown under four headings; four more
+appear when **Show advanced settings** (Display tab) is on.
 
 | Heading | Tab | What it holds |
 |---|---|---|
-| GENERAL | Display | *Graphics*: preset, render scale, automatic render scale, clouds following the render scale, temporal anti-aliasing, frame limiter, beam pointing rays. *Window*: window mode, text scale, units, UI theme, window opacity. *Screenshots*. *Video*. *HQ photo*. *Startup*: play the intro on startup, ask for the graphics mode on startup, replay the intro or the tutorial. *Settings*: show advanced settings, dev mode, reset to defaults |
-| | Controls | *Movement* (move speed), *Bindings* (each action's key and gamepad button, with Rebind and Bind), *Mouse* (look, zoom, select), *Invert look*, *Help* (the controls overlay); see [Controls](controls.md) |
+| GENERAL | Display | *Graphics*: preset, render scale, automatic render scale, clouds following the render scale, temporal anti-aliasing, frame limiter, beam pointing rays. *Window*: window mode, text scale, units, altitude gauge, UI theme, window opacity. *Screenshots*. *Video*. *HQ photo*. *Startup*: play the intro on startup, ask for the graphics mode on startup, show hints, replay the intro. *Settings*: show advanced settings, dev mode, reset to defaults |
+| | Controls | *Movement* (move speed, horizon auto-level), *Bindings* (each action's key and gamepad button, with Rebind and Bind), *Mouse* (FPS look vs right-drag, zoom, select), *Invert look*, *Help* (the controls overlay); see [Controls](controls.md) |
 | | Sound | Volume, music, ambience and the ambience mix; see [Sound](../sound/index.md) |
 | SKY | Constellations | The constellations, grouped (below); the planets; a button that opens the Launches tab |
+| | Sky | Foldable sections for everything in the natural sky: stars, planets, the Moon, comets, meteors, refraction and mirages, dark-sky gate, Milky Way (and zoomed star clouds), seeing, scattering (orbit colour grade and aerial-perspective volume), airglow, zodiacal light, and aurora (with a live readout of space weather) |
 | | Launches | Rocket, exhaust and launch-site graphics, the debris and re-entry graphics, the launch settings and the Sun's Fury; see [Missions](missions.md#settings-the-launches-tab) |
-| | Photometry | *Exposure and Moon* (exposure, auto exposure, highlight roll-off, white balance, the Moon's drawn size), *Brightness*, *Sky dimming*, *Point sources*, *Bloom and glare*, *Dark sky* (Milky Way and zodiacal light), *Star trails*, *Satellite models* (part occlusion, reflections), *Bulk export* |
+| | Photometry | *Exposure and Moon* (exposure, AgX tonemap range 1.4, auto exposure target 0.40, highlight roll-off, white balance 0.6 held to 6 deg using cloud sunlight, the Moon's drawn size), *Brightness*, *Sky dimming*, *Point sources*, *Bloom and glare*, *Star trails*, *Satellite models* (part occlusion, reflections), *Beams* (orbital-mirror beams and cloud light; overlapping ±200 km site boxes sum together), *Bulk export* |
 | RENDERING *(advanced)* | Clouds | The volumetric clouds: shape, lighting, quality |
-| | Weather | Storm objects, storms, lightning, rain and snow, weather evolution, fog, dust, ice fog, cloud shadows and god rays, and experimental rendering options |
-| | Atmosphere | Scattering, airglow, zodiacal light, aurora (with a live readout of the current space weather) |
-| | Terrain | Relief detail, materials, shadows, close-up textures |
-| | Night lights | City lights, roads, light sprites, night sky light |
-| | Ocean | Waves, sea state, reflections, satellite glints on the water |
-| | Beams | Orbital-mirror beams and their light in the clouds |
+| | Weather | Storm objects, storms, lightning, rain and snow, weather evolution, fog, dust, ice fog, cloud shadows and god rays |
+| | Terrain | Relief detail, materials, shadows, close-up textures, plus foldable **Night lights** (city lights, roads, sprites, night sky light) and **Ocean** (waves, sea state, reflections, glints) sections |
 | | Performance | The GPU and CPU cost of each part of the frame, *Save snapshot*, the knockout sweep and the knockout switches; see [Profiling](../development/profiling.md) |
 | ABOUT | Attributions | Credits for data, imagery, textures and sounds |
 
@@ -493,17 +561,21 @@ three are under *Point sources*, the last under *Bloom and glare*.
 | Resolved satellites | `photometry.sat_resolved` | 1 (0 to 1) | A modelled satellite a few pixels across fades from a point into its model's real surface brightness, so the point does not blaze beside a dim model |
 | Satellite adaptation | `photometry.sat_adaptation` | 1 (0 to 2) | Bright satellite models filling the view, or a bright Earth seen from orbit, dim the faint points, as an eye adapts (up to 8 magnitudes) |
 | Merge formations | `photometry.formation_merge` | 1 (0 to 1) | A formation too small to resolve is drawn as one point with the members' combined light |
-| Glare cluster merge | `photometry.glare_cluster_merge` | 1 (0 to 1) | Lights glaring close together give up their spikes to a soft shared glow: the brightest keeps most of its star. 0 gives every light its own star |
+| Glare cluster merge | `photometry.glare_cluster_merge` | 0.72 (0 to 1) | Lights glaring close together give up their spikes to a soft shared glow: the brightest keeps most of its star. 0 gives every light its own star |
 
 ## Where in the code
 
 - `src/simulations/SatelliteSimUI.cpp`: the HUD (`buildUI()`, `buildRightHudPanel()`), the typed fields
   (`setSimTimeFromText()`, `setLatLonFromText()`, `setAltitudeFromText()`), the selection panel
   (`buildSelectedSatPanel()`), the info window (`buildInfoWindow()`), trace window, settings tabs
-  (`buildSettingsConstellationsTab()`) and the UI kit (`uiSection()`, `uiKV()`, `uiStatTile()`, `uiButton()`,
-  `uiToggleRow()`, `uiChoiceRow()`).
+  (`buildSettingsConstellationsTab()`, `buildSettingsSkyTab()`) and the UI kit (`uiSection()`, `uiKV()`,
+  `uiStatTile()`, `uiButton()`, `uiToggleRow()`, `uiChoiceRow()`).
 - `src/simulations/SatelliteSim.cpp`: the selection's text (`formatSelectedSatInfo()`), screenshots
   (`requestScreenshot()`), HQ photos (`requestPhoto()`), follow mode (`updateFollow()`), traces and bulk export.
+- `src/simulations/SatelliteSimPlaces.cpp`: place look-up and nearest-place readout.
+- `src/simulations/SatelliteSimSkyEvents.cpp`, `src/simulations/SatelliteSimSpaceWeather.cpp`: the Sky events window.
+- `src/simulations/SatelliteSimSatStats.cpp`: the Satellite light statistics window.
+- `src/simulations/SatelliteSimHudPopups.cpp`: the Movement and View HUD popups.
 - `src/simulations/SatelliteSimKessler.cpp`: breakups from the window (`kesslerBreakupFromUi()`) and the Sun's Fury
   settings.
 - `src/simulations/SatelliteSimBookmarks.cpp`: bookmarks.
@@ -511,4 +583,4 @@ three are under *Point sources*, the last under *Bloom and glare*.
 - `src/simulations/SatelliteSimCinematic.cpp`, `src/simulations/Cinematic.cpp`: cinematics.
 - `src/simulations/SatelliteSimVideo.cpp` (`videoToggle()`, `videoStart()`), `src/VideoRecorder.cpp`,
   `src/VideoEncoder.cpp`, `src/FrameCapture.cpp`: video recording.
-- `src/simulations/SatelliteSimTutorial.cpp`: the tutorial.
+- `src/simulations/SatelliteSimHints.cpp`: first-run and contextual hints.

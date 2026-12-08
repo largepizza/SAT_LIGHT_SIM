@@ -22,7 +22,13 @@ direction, then carries whole days in or out with a loop (so reversed time is ha
 absolute time \( t = 86400\,\text{simDayJ2000} + \text{simSecInDay} \) is only formed in double, where
 its resolution is about \( 2 \times 10^{-7} \) s at the sim's epoch.
 
-The sim starts at 2036-11-22 02:06:22 UTC, a California twilight chosen for the intro. <!-- history-ok -->
+The simulator's default epoch (used by non-intro launches and the automation harness) is 2036-11-22 02:06:22 UTC. <!-- history-ok -->
+When the playable opening runs (`display.play_intro_on_startup`, or "Replay Intro" in Settings), its first frame
+sets 2036-11-25 23:15:46.57 UTC (`kIntroSimStartJ2000S`, a first-quarter 50% Moon), cloud-map phase 2.356 rad, <!-- history-ok -->
+and the observer in the Mississippi delta (33.564 N, 91.289 W, 350 m MSL) facing north up Starmind's train
+(azimuth 3.19 deg, elevation 18.25 deg, FOV 46.5 deg) with FPS mode on and the clock running at 1x. From that
+frame on, the player has full control of the camera and clock while seven timed captions play over 53.27 s on a
+frame-time clock.
 
 ### Scenario seconds
 
@@ -161,6 +167,25 @@ The height is capped at 100 000 km above sea level (`kMaxObsHeightM`).
 
 `observerEciAt()` computes it in double; the GPU receives it as a float vector.
 
+### Inertial reference frame (Stars)
+
+The Movement popup on the right HUD panel switches the observer's reference frame between **Earth** (ECEF,
+rotating with the planet) and **Stars** (the inertial / sidereal lock, `SatelliteSimInertial.cpp`). In the
+**Stars** frame, the camera's look direction is held fixed in ECI while sim time advances; from orbital altitude,
+with `inertialHold` active, the eye position is also held fixed in ECI so Earth rotates underneath. On the ground
+(without `inertialHold`), the eye stays fixed on Earth while the view direction tracks the sky like an alt-azimuth
+mount.
+
+Mouse look, `Q`/`E`, and altitude-field edits remain active: `inertialTick()` adopts changes to both `obsDir` and
+altitude in the previous frame's ECI before rotating into the new frame. While the eye is held in ECI space, `WASD`
+flies in the camera's own frame (`inertialFly()`): forward along the look direction and sideways along the rolled
+screen right at the height-scaled speed, clamping any single inward step to half the height above terrain so a long
+frame cannot dive through the surface. Entering follow mode, Track, or a cinematic ends the inertial lock.
+
+A **Sun** reference frame is not offered: it would behave like the Earth frame rotated once per year, while Track
+and Sky Events Watches already keep the Sun centred in view. The **Coronagraph** toggle in the View popup (hiding
+the Sun's disc, glare and bloom) works independently of the reference frame.
+
 ### Follow mode
 
 When the camera rides with a satellite, its position is held in double ECEF (`followObsEcef`), the
@@ -196,6 +221,7 @@ Two rules follow, and the rendering code relies on them:
 | UI label | `settings.json` key | Default |
 |---|---|---|
 | Time scale (time bar) | `time.scale_idx` | 0 (1x) |
+| Play intro on startup (Display tab) | `display.play_intro_on_startup` | off (after first play) |
 
 Observer latitude, longitude and height are persisted under `observer`.
 
@@ -204,7 +230,9 @@ Observer latitude, longitude and height are persisted under `observer`.
 | File | Function / symbol |
 |---|---|
 | `src/simulations/SatPhotometry.cpp` | `earthRotationAngle()`, `observerEciAt()`, `sunDirEciAt()`, `moonGeoEciAt()` |
-| `src/simulations/SatelliteSim.cpp` | time advance and the Kessler frontier hold in `recordCompute()`, `updatePositions()` (ENU basis, Sun, Moon, planets) |
+| `src/simulations/SatelliteSim.cpp` | time advance and the Kessler frontier hold in `recordCompute()`, `updatePositions()` (ENU basis, Sun, Moon, planets), `updateIntro()`, `startIntroReplay()` |
+| `src/simulations/SatelliteSimInertial.cpp` | `inertialStart()`, `inertialTick()`, `inertialFly()`, `inertialStop()` |
+| `src/simulations/SatelliteSimHudPopups.cpp` | Movement and View HUD popups (reference frame, cinematic mode, exposure, coronagraph) |
 | `shaders/sat_rebake.comp` | the GPU epoch rebake |
-| `src/simulations/SatelliteSim.h` | `obsEyeRadiusM()`, `kMaxObsHeightM`, `kTimeScales` |
+| `src/simulations/SatelliteSim.h` | `obsEyeRadiusM()`, `kMaxObsHeightM`, `kTimeScales`, `kIntroSimStartJ2000S`, `kIntroStart*` |
 | `shaders/include/terrain.glsl` | `enuBasis()`, `observerEffHeight()`, `observerPos()` |

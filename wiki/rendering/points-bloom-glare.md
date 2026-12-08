@@ -14,10 +14,12 @@ Satellites reach the screen through one **compact visible list** (`satVisibleBuf
 1. `sat_orbit.comp` appends every satellite above the observer's horizon, one shared-memory count per
    workgroup and one global atomic per 64 satellites, and keeps the indirect arguments current with
    `atomicMax`.
-2. `sat_flare.comp`, dispatched indirectly over that list, finishes each record **in place**: the day and
-   Moon sky dimming, line-of-sight extinction, light pollution, the mesh hand-off and the sprite
-   size. Its output brightness is the **displayed effectFlare** (see [Displayed brightness](#displayed-brightness)),
-   with 0.008 equal to magnitude 6 before the display shift.
+2. `sat_flare.comp`, dispatched indirectly over that list, finishes each record **in place**: the day,
+   twilight (`clamp(-sin(sunEl) * 5, 0, 1)`, held at the sunset day-term floor) and Moon (phase-law light, not lit
+   fraction) sky dimming, line-of-sight extinction, the naked-eye sky gate (`skyGateAt()` from `updateStars()`)
+   and light pollution, the mesh hand-off and the sprite size. An unresolved formation is tested at its combined
+   cluster light. Its output brightness is the **displayed effectFlare** (see
+   [Displayed brightness](#displayed-brightness)), with 0.008 equal to magnitude 6 before the display shift.
 3. `city_sprites.comp` appends finished records for far city lights; launch pad lights, rockets and re-entry
    fireballs are appended the same way (see [Launch visuals](launch-visuals.md)).
 4. The point, flare-source, glare and trail draws are `vkCmdDrawIndirect` over the list.
@@ -58,20 +60,25 @@ shaders as `satGainMag` in `GpuPointStyle`.
 
 **Resolved satellites.** A model satellite stops being a point once it covers a few pixels. Its effective
 diameter is \(d = \text{meshPx}\sqrt{\text{fill}}\), where `meshPx` is its bounding diameter on screen and *fill*
-is the type's mean projected area over its bounding disc (about 0.10 for a Starmind satellite, 0.32 for a Reflect
-Orbital mirror), carried in the record colour's alpha. As \(d\) grows from 0.8 to 2.5 px the sprite blends
-(geometrically) from the point-style brightness to the model's own mean surface brightness through the sky
-exposure and tonemap (`resolvedSatFlare()`):
+is the type's mean projected area over its bounding disc (about 0.10 for a Starmind satellite, 0.25–0.32 for a
+Reflect Orbital mirror), carried in the record colour's alpha. Over a logarithmic ramp in \(d\) from 0.15 to
+3.0 px (`smoothstep(log2(0.15), log2(3.0), log2(d))`), the sprite blends geometrically from the point-style
+brightness to the model's own mean surface brightness through the sky exposure and tonemap (`resolvedSatFlare()`):
 
 \[
 \text{peak} = 1 - \exp\!\left(-\frac{k_\text{phys}\,F_\text{raw}}{N_\text{px}}\right),
 \qquad k_\text{phys} = \frac{\pi \cdot \text{skyExposure}}{K_\text{flux}\cdot \text{brightnessScale}\cdot \Omega_\text{pix}}
 \]
 
-with \(N_\text{px}\) the object's area in pixels. The sprite spreads over that area
-(\(\sigma^2 = \sigma_0^2 + N_\text{px}/2\pi\)) with its drawn flux kept, and never reads brighter than the
-unresolved point. The point style is white at about magnitude 1.5 and a model's pixel at about −7.5: without the
-blend a satellite a few pixels wide would be a blazing point beside a grey model.
+with \(N_\text{px}\) the object's area in pixels. Distant ground-view satellites (well below 0.15 px) keep
+exact star parity, while pulling away from a model spreads the sensitivity transition across range so
+\(1/r^2\) dimming cancels it. The sprite spreads over that area (\(\sigma^2 = \sigma_0^2 + N_\text{px}/2\pi\))
+with its drawn flux kept, and never reads brighter than the unresolved point. To keep grey diffuse or earthlit
+resolved sprites from igniting white bloom pillows beside 3D models, `sat_flare.comp` packs `bloomGlareKeep`
+into the output colour's alpha: 1 for unresolved points, stars and city sprites, ramping to 0 where a resolved
+sprite's mean displayed brightness falls below `0.8..2.5` in sky-exposure units. The point style is white at
+about magnitude 1.5 and a model's pixel at about −7.5: without the blend a satellite a few pixels wide would be a
+blazing point beside a grey model.
 
 **Satellite adaptation.** A camera or an eye adapted to a bright resolved satellite, or to the lit Earth, does
 not see faint points. Every point (satellites, stars and planets) is dimmed by
@@ -117,10 +124,20 @@ D = 10^{-0.4\,\gamma\,(m - m_\text{ref})} - 10^{-0.4\,\gamma\,(m_\text{lim} - m_
   writes a zero record past it, so faint satellites cost no fill.
 
 Each shader converts its own units first: satellites from effectFlare (`satFlareToMag()`, 0.008 ↦ 6), stars and
-planets from relative flux \(10^{-0.4m}\) (`relFluxToMag()`). The parameters live in a small UBO
+planets from relative flux \(10^{-0.4m}\) (`relFluxToMag()`). Point sprites average their Gaussian PSF over the
+pixel, keeping their drawn light constant at any sub-pixel position. The parameters live in a small UBO
 (`GpuPointStyle`, rewritten every frame). The effective reference and limit magnitudes shift with the global
 exposure, so stars and satellites dim with the sky's exposure (see
 [Atmosphere and sky](atmosphere-and-sky.md#exposure)).
+
+**Seeing, twinkle and skyglow.** `star_point.vert` modulates each star's brightness (planets off) by the
+refraction table's saturated Rytov scintillation index times three sines at 1.1–3.4 Hz × `refraction.speed`, using
+a fixed per-star phase hashed from its catalogue index. Both star twinkle and the post-pass atmospheric turbulence
+warp (`turb_warp.frag`) run on sim time and scale with `refraction.turbulence` (see
+[The Sun as an object](refraction.md)). Light pollution uses one physical skyglow model (Falchi et al. convention,
+natural sky = 22.0 mag/arcsec²): 394k night-map sources within 300 km (`skyglow_sources.bin`) summed by Walker's
+law into a zenith ratio and per-sector directional excess (`photometry.skyglow_gain`, default 1.0), which feeds
+the naked-eye limit grid shared by stars and satellites (see [Atmosphere and sky](atmosphere-and-sky.md)).
 
 ## Drawing points and occluding them
 
@@ -132,8 +149,8 @@ the nearest of terrain, sea, opaque cloud, mesh and Moon into the unified depth
 |---|---|---|---|
 | satellites (`sat_point`) | their range, in the unified log encoding | `cloudPointVisibilityAt()`, per fragment, power 2 | hardware depth; a manual half-res test on the trail draws and at render scale below 1 |
 | stars, planets (`star_point`) | infinity (`kDepthFar`) | the filtered cloud alpha (any opaque cloud hides) × transmittance to a power | hardware depth, plus a cull inside the Moon's disc |
-| city sprites | their range × 0.995 | as satellites | as satellites; the manual test takes them at 95 % of their range |
-| a sprite handing over to its mesh | 98 % of its range | as satellites | stays in front of its own mesh |
+| city sprites | their range × 0.995 | as satellites | farthest of the 3×3 half-res `sceneDepthTex` texels around the pixel, with a soft edge (`smoothstep(0.92, 1.0, dMax / rangeM)`) |
+| a sprite handing over to its mesh | 95 % of its range | as satellites | stays in front of its own mesh across 4–10 px |
 
 **Cloud occlusion of a point** (`shaders/include/cloud_occlusion.glsl`). The cloud target's alpha is a **signed
 distance in km**: ≥ 0 an opaque cloud, < 0 minus the mean distance of translucent cloud. For each of the four
@@ -158,8 +175,10 @@ about 1000 km), and appends at most `kCitySpriteMax` = 131 072 records. A cell h
 set by the night map's density, a few metres above the DEM, above the sea-level horizon, within the city's
 terrain limit, and only where a pixel spans more ground than "City sprites from (m/px)": near the eye the
 ground pattern draws the lights instead. Each light's effectFlare follows the cell's area and \(1/r^2\), the air
-along the slant path and scintillation, capped at 8 so it never glares. Their placement and colours belong to
-[Cities, farms and solar parks](cities.md).
+along the slant path and scintillation, capped at 8 so it never glares. `sat_point.frag` tests each city sprite
+against the farthest depth in the 3×3 half-res `sceneDepthTex` neighbourhood with a soft edge so grazing terrain
+raster TAA jitter does not blink horizon lines while lights more than ~2 px below a crest stay hidden. Their
+placement and colours belong to [Cities, farms and solar parks](cities.md).
 
 ## Bloom
 
@@ -168,13 +187,13 @@ The bloom is a quarter-resolution broad glow, built in three stages.
 ```mermaid
 flowchart LR
   A["flare-source pass<br/>sprite seeds, Sun seed,<br/>mesh_bloom.frag"] --> B["flareSourceImg<br/>RGBA16F, 1/4 res"]
-  B --> C["glare_find.comp<br/>(alpha: mesh glints)"]
+  M["meshColorImg<br/>RGBA32F, full res"] --> C["glare_find.comp → glare_finalize.comp<br/>(per-instance mesh glints)"]
   B --> D["flare_blur.comp<br/>narrow H, narrow V,<br/>wide H, wide V + add"]
-  D --> E["flare_composite.frag<br/>soft knee, additive"]
+  D --> E["flare_composite.frag<br/>soft knee + glareAccumImg, additive"]
 ```
 
 1. **Flare source** (`flare_source.vert/.frag`, its own render pass).
-    - Each satellite seeds a small Gaussian of strength \(\operatorname{clamp}(\log_2(F_c)/2,\ 0,\ 4)\),
+    - Each satellite seeds a small Gaussian of strength \(\operatorname{clamp}(\log_2(F_c)/2,\ 0,\ 4) \cdot \text{bloomGlareKeep}\),
       tested per fragment against cloud (`cloudPointVisibilityAt()`, power 1) and the half-res scene depth.
       \(F_c\) is the record's effectFlare \(F\) through a **soft ceiling** relative to the Sun's own seed,
       \(F_c = R F / (F + R)\) with \(R\) = 40 (`sunFlareRefIntensity`, passed as `FlareSourcePC::satCeilingBits`):
@@ -182,8 +201,9 @@ flowchart LR
       ordering is kept. The same ceiling applies to the sky glow bins and the ocean glints, whose response is
       tuned to it; the point and the glare read the uncapped value.
     - The Sun adds its own seed (instance index 1), × its cloud transmittance and the share seen past the Moon.
-    - `mesh_bloom.frag` adds the satellite meshes' light (see
-      [Satellite meshes](satellite-meshes.md#how-meshes-join-the-frame)).
+    - `mesh_bloom.frag` adds the satellite meshes' light directly from `meshColorImg` (the larger of the
+      energy-matched sprite seed and the displayed surface-brightness response scaled by `photometry.model_glare`;
+      see [Satellite meshes](satellite-meshes.md#how-meshes-join-the-frame)).
 2. **Blur** (`flare_blur.comp`, four dispatches, ping-pong between the source and a scratch image): a narrow
    separable 9-tap Gaussian (the corona right around each source), then a wide one (σ = 10 texels, about 40
    screen pixels, taps every 2 texels to 3.6 σ) scaled by "Flare streak" and added. Both are separable
@@ -192,33 +212,38 @@ flowchart LR
    adaptation gain (0.35 by day to 1 at night). A **soft knee on luminance** caps it: unchanged below 0.45,
    then an exponential approach to 0.8 with a continuous slope. The cap keeps a satellite's own core brighter
    than its glow, and the soft knee keeps overlapping glows of a dense constellation from flattening into white
-   plateaus with hard edges.
+   plateaus with hard edges. After the soft knee, the composite adds the full-resolution float sum from
+   `glareAccumImg` in one write, so the glare stays above the bloom's ceiling without 8-bit sRGB rounding bands.
 
 The bloom has no spikes: those are the glare.
 
 ## Glare
 
-The glare is the sharp part of a bright source: a full-resolution sprite drawn over the bloom. One profile
-serves every source, as a camera's aperture gives every point light the same spikes
-(`shaders/include/glare.glsl`, `glareProfile()`):
+The glare is the sharp part of a bright source: a full-resolution sprite drawn into the dedicated `RGBA16F`
+target `glareAccumImg` (cleared whenever satellites are on and composited in one pass by `flare_composite.frag`,
+avoiding 8-bit sRGB rounding bands where overlapping glares meet). One profile serves every source, as a
+camera's aperture gives every point light the same spikes (`shaders/include/glare.glsl`, `glareProfile()`):
 
-- a **core**, a Gaussian about a pixel and a half wide;
-- a tight **halo**, \(\exp(-r / (0.05R + 1.5))\);
+- a **core**, a Gaussian about a pixel and a half wide (faded out for extended bright faces wider than ~3 px,
+  where the mesh's own blazing surface is the core);
+- a tight **halo**, \(\exp(-r / (0.05R + 1.5))\), widened to wrap extended bright faces;
 - **spikes** ("Glare spikes" of them), each with its own hashed length (45-100 % of the radius), brightness and
   angular offset, drawn as a line of **constant pixel width** so it stays sharp and anti-aliased at any radius,
-  fading along its length as \((1 - r/\text{len})^{\text{falloff}}\);
+  fading along its length as \((1 - r/\text{len})^{\text{falloff}}\), with softer inner pinch on extended faces;
 - everything windowed by \((1 - x^2)^2\) to zero at the sprite's edge, so overlapping glares sum softly.
 
-**Which sources glare.** A source's response is \(b = \operatorname{clamp}(\log_2(\text{effectFlare})/2,\ 0,\ b_\text{max})\),
-with \(b_\text{max}\) = 8 for satellite sprites (the uncapped record, so a very bright flare keeps growing its
-spikes) and 4 for mesh glints; it glares when \(b\) exceeds "Glare threshold". The sprite radius is
+**Which sources glare.** A source's response (`glareLogB()`) is \(b = 0.5\log_2(\max(\text{effectFlare}, 1))\)
+up to \(b = 6.0\), then a smooth asymptotic shoulder \(6 + 6\,(1 - \exp(-(b_\text{raw} - 6)/6))\) up to
+\(b_\text{max} = 12.0\), leaving ground-view satellites unchanged while scaling smoothly up to close solar panels
+and Sun-class Reflect mirrors. A source glares when \(b\) exceeds "Glare threshold". The sprite radius is
 
 \[
-R = \text{sizePx} \cdot (0.6 + b - \text{threshold}) \cdot \text{near}(r),
+R = \max\!\big(\text{sizePx} \cdot (0.6 + b - \text{threshold}) \cdot \text{near}(r),\ R_\text{ext}\big),
 \qquad \text{sizePx} = \text{"Glare size"} \cdot H / 1080
 \]
 
-so the size is independent of resolution, clamped to the device's maximum point size.
+where \(R_\text{ext} = r_\text{bright}\,(1.6 + 0.35\,(b - \text{threshold}))\) expands the reach past extended
+bright mesh faces of screen radius \(r_\text{bright}\), clamped to the device's maximum point size (up to 2048 px).
 
 **Proximity** (`glareNearScale()`). `near(r)` ramps smoothly from "Glare near gain" at range 0 to exactly 1 at
 "Glare near range" and beyond (and is 1 for an unknown range). A satellite seen from the ground keeps the
@@ -227,51 +252,44 @@ from the record itself: a sprite's `rangeM`, a glint's stored range.
 
 ### Satellite glare
 
-`glare.vert/.frag`, one point sprite per listed satellite, drawn over the bloom composite. It takes the larger of
-the record's effectFlare and its `glareFlare` (the glare a point-like mesh hands back to its sprite). Visibility
-is tested **once, at the source's screen position**: per-texel cloud occlusion and the half-res scene depth.
+`glare.vert/.frag`, one point sprite per listed satellite, drawn into `glareAccumImg`. It takes the larger of
+`flareIntensity * bloomGlareKeep` and `glareFlare` (the glare a point-like mesh hands back to its sprite).
+Visibility is tested **once, at the source's screen position**: per-texel cloud occlusion and the half-res scene depth.
 
 ### Mesh glints
 
-A mesh has no single point to glare from; its light is wherever its surfaces glint.
+A resolved mesh accumulates its bright-region glare directly per instance rather than hunting 5×5 local peaks:
 
-1. `mesh_bloom.frag` writes each quarter-res texel's mesh light into the flare source's **alpha**, in effectFlare
-   units (instance `glareNorm` = the sprite's effectFlare per unit of bloom seed). Satellite sprites write
-   alpha 0. Like the bloom seed, it takes only the pixel's photometric share of the light, so render-only
-   components (which are not in the photometric model) neither bloom nor glare. Only **Sun-like** surface
-   brightness counts, ramped in between 150 and 1500 in the mesh units (π × radiance / irradiance): the Sun in a
-   mirror reaches about 4 × 10⁴, an OSR radiator about 2000, while a rough-metal edge glint stays below about 50.
-   The value is stored as \( \log_2(1 + \text{effectFlare}) \): the half-float target overflows past 65 504,
-   and a linear cap would turn a close mirror into a plateau of equal texels whose maximum is picked by texel
-   order rather than at the Sun's image.
-2. `glare_find.comp` (only in frames that drew meshes, before the blur) lists every 5 × 5 local maximum of the
-   alpha whose 5 × 5 sum passes the threshold, at most 64 (`GpuGlintList`, `include/glint_list.glsl`). The
-   position is found to a fraction of a texel, since a texel of this quarter-res target is 4 screen pixels and a
-   glare placed on texel centres would hold still and then jump. The Sun's image is close to a Gaussian lobe,
-   whose logarithm is a parabola, so a parabola through the log light of the peak texel and its two neighbours
-   on each axis gives the true peak. On a flat-topped glint (the Sun's image in a mirror can be a streak at
-   nearly one brightness) the peak is blended toward the centroid of the light within 10 % of the peak over a
-   9 × 9 window, by how much such light there is besides the peak texel's own, so the glare sits mid-plateau
-   rather than on its first texel, and a lone peak keeps its parabola position.
-3. `glare_mesh.vert/.frag` draw them with the same profile, through their own indirect arguments.
+1. `glare_find.comp` (only in frames that drew meshes) scans full-resolution `meshColorImg` in 4×4 pixel tiles
+   and accumulates per-instance specular solar glare into 512 `MeshGlareAccum` slots (64 B each). Like the bloom
+   seed, it counts only the pixel's photometric share of the light, gated by **Sun-like** surface brightness
+   `smoothstep(1.2, 6.0, l) * roughK` (where `roughK` ramps from 1 to 0 over roughness 0.04–0.10): sunlit solar
+   panels (`pi*L/E` ~ 4–36), mirrors, and OSR radiators glare, while diffuse paint (`<= 1.0`), earthshine
+   (`<= 0.30`), and rough metal (`>= 0.10`) never glare. Physical radiance `l * glareW` is summed in exact
+   64-bit unsigned fixed-point (`kFluxScale = 16.0`), and centroid and tint weights
+   \(\log_2(1 + \min(l, 65535))^2 \cdot \text{glareW}\) are summed in 64-bit fixed-point scaled by
+   `kWeightScale = 65536.0` (\(2^{16}\)), giving `< 0.02` px centroid precision on a 1-pixel mesh while staying
+   overflow-proof even on a 4K solid Sun.
+2. `glare_finalize.comp` decodes each active slot, converts summed radiance to `effectFlare` via `inst.glareNorm`,
+   scales resolved model glare by `photometry.model_glare` past `8 → 24` px, computes the bright-region screen
+   radius `srcRadPx`, and appends up to `kMaxGlints = 512` entries to `GpuGlintList` (`include/glint_list.glsl`),
+   storing exact per-instance range `length(inst.origin.xyz)`.
+3. `glare_mesh_scene.vert/.frag` draw one glare sprite per entry into `glareAccumImg` via `vkCmdDrawIndirect`.
 
-**Point-like meshes.** While a mesh is still small on screen (below `kGlarePointPx` = 12 px, fully resolved by
-three times that), its glare stays the **sprite's**, at the sprite's position: `sat_flare.comp` writes
-effectFlare × the CPU's glare keep weight into the record's last field. Counting all of a small mesh's light as
-glints would put its one glare on whichever few texels happen to be brightest, and it would jump about.
-
-Only the **Sun-like share** of a small mesh's light keeps that sprite glare all the way to 36 px. The CPU computes
-the share per instance (`glintShare`) with `mesh_bloom.frag`'s own test: each lobe's sunlight weighted by
-smoothstep(150, 1500) of π × its mean radiance per unit irradiance. The rest (diffuse, glossy and earthshine light)
-stops glaring as the mesh fades in (about 1.5 to 3 px). A backlit, earthlit satellite many pixels wide therefore
-reads as a dark silhouette, not a starburst; a Reflect mirror's glint share is 1.
+**Sprite-to-mesh glare handoff.** Below `5` px on screen, glare belongs 100 % to the sprite (`glare.vert`, with
+range pulled to `0.95` to prevent self-occlusion); from `5` to `10` px it crossfades linearly in excess
+\(s = \text{glareLogB}(\text{flare}) - \text{threshold}\) into the per-instance bright-region glare
+(`glare_mesh_scene.vert`); above `10` px it is 100 % mesh glare. The CPU computes each instance's Sun-like
+specular share (`glintShare`) with `glare_find.comp`'s own `smoothstep(1.2, 6.0, piL) * roughK` test: only that
+specular share holds sprite glare through the diffuse fade-out, so a backlit, earthlit satellite many pixels wide
+reads as a dark silhouette rather than a starburst.
 
 ### Glare clusters
 
 A camera gives every point light the same spikes, so a tight group of bright lights (a formation, a launch pad's
 floods, a lit Reflect ring) would draw as overlapping stars: a spiky tangle. `glare_cluster.comp` (after
-`glare_find.comp`, over the visible list and the mesh glints) sums every source that glares this frame into a
-coarse screen grid, a tile about 1/68 of the view height, with weight
+`glare_finalize.comp`, over `drawVertexCount` of the visible list and up to `kMaxGlints = 512` mesh glints) sums
+every source that glares this frame into a coarse screen grid, a tile about 1/68 of the view height, with weight
 
 \[
 q = \left(\frac{F}{F_\text{threshold}}\right)^2 \cdot \text{visibility}
@@ -314,14 +332,16 @@ A long-exposure accumulation, toggled by the HUD's "Star trails" button (default
 | Point max size (px) (Photometry) | `photometry.point_sigma_max_px` | 6.0 |
 | Flare glow gain (Photometry) | `photometry.flare_glow_gain` | 0.005 |
 | Flare streak (Photometry) | `photometry.flare_streak_gain` | 0.35 |
-| Glare gain (Photometry) | `photometry.glare_gain` | 0.684 |
-| Glare size (px) (Photometry) | `photometry.glare_size_px` | 29.79 |
-| Glare threshold (Photometry) | `photometry.glare_threshold` | 1.765 |
-| Glare falloff (Photometry) | `photometry.glare_falloff` | 4.678 |
-| Glare spikes (Photometry) | `photometry.glare_spikes` | 10 |
+| Glare gain (Photometry) | `photometry.glare_gain` | 0.11 |
+| Glare size (px) (Photometry) | `photometry.glare_size_px` | 57 |
+| Glare threshold (Photometry) | `photometry.glare_threshold` | 1.9 |
+| Glare falloff (Photometry) | `photometry.glare_falloff` | 3.9 |
+| Glare spikes (Photometry) | `photometry.glare_spikes` | 8 |
 | Glare near gain (Photometry) | `photometry.glare_near_gain` | 8.0 |
-| Glare near range (km) (Photometry) | `photometry.glare_near_range_km` | 21.86 |
-| Glare cluster merge (Photometry) | `photometry.glare_cluster_merge` | 1 (0 = every light its own star) |
+| Glare near range (km) (Photometry) | `photometry.glare_near_range_km` | 1.0 |
+| Glare cluster merge (Photometry) | `photometry.glare_cluster_merge` | 0.72 (0 = every light its own star) |
+| Model glare (Photometry) | `photometry.model_glare` | 1.0 (0 = off) |
+| Skyglow (x calibrated) (Photometry) | `photometry.skyglow_gain` | 1.0 |
 | Resolved satellites (Photometry) | `photometry.sat_resolved` | 1 |
 | Satellite adaptation (Photometry) | `photometry.sat_adaptation` | 1 (range 0-2) |
 | Merge formations (Photometry) | `photometry.formation_merge` | 1 |
@@ -340,12 +360,15 @@ proximity scaling leaves exactly those untouched beyond the near range. City spr
 - `shaders/sat_point.vert/.frag`, `shaders/star_point.vert/.frag`, `shaders/city_sprites.comp`.
 - `shaders/flare_source.vert/.frag`, `shaders/flare_blur.comp`, `shaders/flare_composite.frag`,
   `shaders/mesh_bloom.frag`.
-- `shaders/glare.vert/.frag`, `shaders/glare_find.comp`, `shaders/glare_cluster.comp`,
-  `shaders/glare_mesh.vert/.frag`, `shaders/include/glare_mesh_vert.glsl`.
-- `shaders/sat_flare.comp` (the displayed effectFlare, resolved factor, merge), `shaders/sat_orbit.comp` (the
-  formation merge's slot weights).
-- `src/simulations/SatelliteSim.cpp`: the adaptation (`satAdaptMag`, `satDisplayGainMag()`) and the per-instance
-  `glintShare` in the mesh instance evaluation.
+- `shaders/glare.vert/.frag`, `shaders/glare_find.comp`, `shaders/glare_finalize.comp`,
+  `shaders/glare_cluster.comp`, `shaders/glare_mesh.vert/.frag`, `shaders/include/glare_mesh_vert.glsl`,
+  `shaders/viewer_glare_find.comp`.
+- `shaders/sat_flare.comp` (the displayed effectFlare, twilight/sky gate, resolved factor, merge),
+  `shaders/sat_orbit.comp` (the formation merge's slot weights).
+- `src/simulations/SatelliteSim.cpp`: the adaptation (`satAdaptMag`, `satDisplayGainMag()`), the per-instance
+  `glintShare` and 5–10 px glare handoff in `recordMeshScene()`, `glareAccumImg`, `updateStars()` (sky gate),
+  and the skyglow model (`assets/textures/skyglow_sources.bin`, built by `tools/make_skyglow_sources.py`).
+- `src/simulations/SatelliteSimTurbulence.cpp`, `shaders/turb_warp.frag`: seeing warp and `turbClock_`.
 - `shaders/trail_fade.comp`, `shaders/trail_composite.frag`.
-- `src/simulations/SatelliteSim.cpp`: `recordCompute()` (flare source, glare find, blur, trails),
-  `recordDraw()` (points, stars, planets, composite, glare), `updateStars()`, `updatePlanets()`, `pointPsf()`.
+- `src/simulations/SatelliteSim.cpp`: `recordCompute()` (flare source, glare find/finalize/cluster, glare pass,
+  blur, trails), `recordDraw()` (points, stars, planets, composite), `pointPsf()`.

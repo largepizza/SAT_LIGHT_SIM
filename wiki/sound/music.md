@@ -72,7 +72,8 @@ How it is played:
     {"driver": "rocket_mag",   "in": [-10, -8, -5.5, -3],  "out": [1.0, 0.85, 0.4, 0]},
     {"driver": "stage_mag",    "in": [-13, -11, -8],       "out": [1.0, 0.6, 0]},
     {"driver": "fireball_mag", "in": [-7, -5, -3, -1],     "out": [1.0, 0.8, 0.4, 0]},
-    {"driver": "dust_mag",     "in": [-8, -6, -4, -2],     "out": [1.0, 0.8, 0.4, 0]}
+    {"driver": "dust_mag",     "in": [-8, -6, -4, -2],     "out": [1.0, 0.8, 0.4, 0]},
+    {"driver": "beam_near",    "in": [0.5, 2, 6, 15],      "out": [0, 0.6, 0.9, 1.0]}
   ],
   "fade_in_s": 2.0,
   "fade_out_s": 6.0
@@ -88,6 +89,7 @@ A block with a single `driver` / `in` / `out` instead of `sources` is one source
 | `stage_mag` | sunlit rocket stages coasting close by |
 | `fireball_mag` | re-entry fireballs |
 | `dust_mag` | the dust clouds of collisions and breakups |
+| `beam_near` | converged Reflect beams whose target site is within 5 km of the eye (3D distance: full to 5 km, smoothstep to 0 at 12 km; each beam weighted by \( 1 / (1 + (\text{aim error} / 10^\circ)^2) \)), eased over 1.5 s |
 
 The four `*_mag` drivers are an equivalent apparent magnitude at the camera: the summed flux of every source
 of that kind, as a magnitude (30 when there is none, more negative when brighter). A source counts when it is
@@ -95,7 +97,9 @@ on screen (with a soft frame edge) or near the camera (fully within 8 km for a r
 15 km for a fireball, 20 km for a dust cloud, and not at all past six times that). So a launch watched from the
 pad or followed with Go to lifts the stem fully whichever way the camera looks, while a faint dot hundreds of
 kilometres away does nothing: a Starship seen from about 12 km is near magnitude -10.6, a small rocket near
--8. The drivers ease up in 0.15 s and down in 0.8 s.
+-8. The drivers ease up in 0.15 s and down in 0.8 s. `beam_near` does the same for a Reflect Orbital ground
+site: standing in a lit spot swells the music whichever way the camera looks (even when the overhead mirrors are
+off screen) and fades over the stem's 6 s release as you leave.
 
 The gain slides linearly toward its target: up to full in `fade_in_s`, down in `fade_out_s`. Between tracks
 it keeps its value, so a spectacle that outlasts a track carries into the next track's stem. The stem plays on

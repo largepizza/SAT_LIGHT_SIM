@@ -50,7 +50,7 @@ Keys starting with `_` (`_about`, `_note`) are comments and are ignored.
 |---|---|---|
 | `id` | string, required | unique name; used by the harness (`audio force`, `audio expect`) and the Sound tab readout |
 | `synth` / `loop` / `events` | exactly one | the voice: a synth kind, one sample file to loop, or a list of files to fire as one-shots |
-| `group` | string | one of `wind`, `water`, `nature`, `city`, `space`, `machines`; each has its own gain on the Sound tab |
+| `group` | string | one of `wind`, `water`, `nature`, `city`, `space`, `machines`, `beams`; each has its own gain on the Sound tab |
 | `gain` | number, default 1 | the layer's full-scale gain |
 | `fade_in_s` | number, default 1.5 | seconds from silent to full gain (minimum 0.05) |
 | `fade_out_s` | number, default 0.8 | seconds from full gain to silent (minimum 0.05) |
@@ -148,7 +148,9 @@ it, not the parked ground observer.
 | `gust` | 0..2 | the envelope of the gust fronts the rain and snow particles are blown by: 0 in calm air, about 1.5 at a strong gust's peak, rising over 1 to 2 s and decaying over 5 to 20 s ([Weather](../rendering/clouds/weather.md)) |
 | `surface_wind` | 0..2 | the surface wind's speed at the eye over 15 m/s: the mean wind, storm outflow, gust fronts and a tropical cyclone's wind field |
 | `tornado` | 0..2 | the funnels on the ground near the listener, each \( \sqrt{w / 150\,\text{m}} \times \ell / (1 + (d / 2\,\text{km})^2) \) for a funnel of width \(w\), lifecycle \(\ell\) (rising as it touches down, gone as it ropes out) and distance \(d\) to its nearest point between the ground and its cloud base; a waterspout counts half |
-| `thunder` | 0/1 | 1 while thunder or a rocket's roar is arriving, about to arrive (within about 2 s) or ended less than 4 s ago; 0 otherwise ([below](#rain-and-thunder)) |
+| `thunder` | 0/1 | 1 while thunder is arriving, about to arrive (within about 2 s) or ended less than 4 s ago; 0 otherwise ([below](#rain-and-thunder)) |
+| `rocket` | 0/1 | 1 from about 3 s before a rocket roar or rumble arrives to 6 s after the last; 0 otherwise ([below](#rockets)) |
+| `impact` | 0/1 | 1 from a nearby collision projectile's approach (45 s) to 6 s after the impact, or when a rocket ignition, staging or relight thump is about to sound ([below](#collisions)) |
 | `aurora` | 0..1 | inside the auroral oval (the band only, no curtain noise), 0 when the aurora gain is 0 |
 
 The land-cover classification uses the map as drawn, so the sound agrees with the ground the player sees.
@@ -163,6 +165,7 @@ not ice" is the better test for open grassland.
 | `glare_n` | count | how many flares are glaring on screen; each counts fully once it is 0.4 past the glare threshold. Eased up in 0.1 s, down in 0.6 s |
 | `glare_sum` | arbitrary | their combined strength past the threshold, eased the same way |
 | `beam_site` | count | Reflect beams converged on ground sites near the listener: each counts 1 within 15 km, \( 1/(1 + (e/25\,\text{km})^2) \) beyond, where \(e\) is the distance past 15 km. Eased over 1.5 s |
+| `beam_near` | count | Reflect beams converged on a ground site within 5 km of the eye (3D distance: full to 5 km, smoothstep to 0 at 12 km; each beam weighted by \( 1 / (1 + (\text{aim error} / 10^\circ)^2) \)). Eased over 1.5 s; drives the music upwell stem inside a lit site ([Music and tonality](music.md#upwell-stems)) |
 | `rocket_mag`, `stage_mag`, `fireball_mag`, `dust_mag` | mag | the upwell stem's other sources: burning engines, sunlit coasting stages close by, re-entry fireballs, collision dust clouds, each summed over the sources on screen or near the camera as an equivalent apparent magnitude (30 = none). Eased up in 0.15 s, down in 0.8 s ([Music and tonality](music.md#upwell-stems)) |
 | `music_gap` | 0..1 | 0 while a track plays; a triangle over the silent gap between tracks (0, 1 halfway, 0); 1 when no music is audible (player off or paused, music volume or the altitude fade below 3%). Moves at most 1/4 per second |
 
@@ -259,14 +262,16 @@ classes taken from the music's own key.
 | `pad` | the glare chorus ([below](#the-beam-sounds)) | `level f0_hz scale_mask chord_mask tension_mask voices hollow bright detune_cents warp_cents warp_rate glide_s attack_s release_s bloom bloom_s shimmer cutoff_hz reverb reverb_s spread hp_hz` |
 | `bass` | the beam-site pedal ([below](#the-beam-sounds)) | `level f0_hz fifth sub bright hollow beat_hz throb throb_rate bend_cents bend_rate drive cutoff_hz width hp_hz` |
 | `rain` | a band-passed hiss, a low rumble for heavy rain, a Poisson stream of drop ticks each with its own resonance, level and pan | `level intensity drops hiss_hz rumble width` |
-| `thunder` | streamed voices for thunder and rockets, driven by events from the sim ([below](#rain-and-thunder)) | `level trigger distance_km energy pan` |
+| `thunder` | streamed voices for thunder (with close-strike snap, crackle and boom) and for rockets (roar and far rumble), driven by events from the sim ([below](#rain-and-thunder)) | `level trigger distance_km energy pan` |
+| `impact` | one-shot hits for close satellite collisions and rocket ignition, staging and relight thumps: a high-passed crack, a low-passed noise body, a falling-octave sine thump and an FDN reverb; not high-passed, soft-limited onto 0.98 above 0.8 ([below](#collisions)) | `level` |
 | `beeps` | FSK data bursts (unused by the shipped table) | `level rate carrier_hz spread tone_ms tones_min tones_max gap_ms doppler width bright_hz symbols` |
 | `disk` | seek clicks and fan noise (unused) | `level activity whine whine_hz fan fan_hz click_hz seek_ms clicks width` |
 | `chorus` | procedural VLF chorus, whistlers and sferics, flanged (unused; a recorded loop is used instead) | `level hiss chorus_rate chorus_hz chorus_rise chorus_ms cluster whistler_rate crackle width flange flange_rate flange_ms flange_fb` |
 | `saw` | a detuned saw stack (unused) | `level f0_hz voices detune_cents fall_oct sub bright drive shimmer shimmer_rate lfo_cents lfo_rate_hz spread hp_hz` |
 
-Every voice's output is high-passed: sub-bass under the music costs headroom and reads as mud. The wind's
-gusts swing in decibels, not linearly, so they are audible as gusts.
+Every voice's output except `impact` (whose sub-bass thump is the point) is high-passed: sub-bass under the
+music costs headroom and reads as mud. The wind's gusts swing in decibels, not linearly, so they are audible as
+gusts.
 
 ## The shipped layers
 
@@ -276,22 +281,25 @@ gusts swing in decibels, not linearly, so they are audible as gusts.
 | water | `rain`, `thunder`, `beach_waves`, `sea_open` |
 | nature | `gulls` (events), `crickets`, `tropical_night`, `birds_forest`, `birds_dawn`, `jungle_day`, `jungle_night` |
 | city | `city_day`, `city_night` |
-| space | `beam_glare`, `beam_site_hum`, `leo_cabin` (80 km to 6000 km), `aurora_hum`, `vlf_earth` (medium orbit), `firmament` (high orbit), `comms_drone` |
+| space | `rocket`, `impact`, `leo_cabin` (80 km to 6000 km), `aurora_hum`, `vlf_earth` (medium orbit), `firmament` (high orbit), `comms_drone` |
 | machines | `datacenter_hum` (inside the AI datacenter disk) |
+| beams | `beam_glare`, `beam_site_hum` |
 
 The ground wind follows the weather overhead (`cloud`): a full bed under cloud and a light breeze in clear
 air, so the wind is loud in some places and quiet in others. The open-sea surf (`sea_open`) grows louder, fizzier
 and quicker with `surface_wind`: a storm sea, or a hurricane's. The `thunder` layer is up only while `thunder` is (so
-*Ambience now* lists it only when there is some) and below about 12 to 25 km above the ground; it carries the
-rockets' roar as well as thunder ([Rockets](#rockets)). Crickets and tropical night sounds fall silent
-in Reflect Orbital light (`beam` above 20 000). Most nature and city layers fade out under time warp faster
-than 300x.
+*Ambience now* lists it only when there is some) and below about 12 to 25 km above the ground. Rockets play on their
+own `rocket` layer (heard from any height; [Rockets](#rockets)), and close satellite collisions plus rocket
+ignition, staging and relight thumps play on `impact` ([Collisions](#collisions)). Crickets and tropical night sounds
+fall silent in Reflect Orbital light (`beam` above 20 000). Most nature and city layers fade out under time warp
+faster than 300x.
 
 ## The beam sounds
 
-Two layers answer the Reflect Orbital mirrors. Both are gated on `music_gap`, so they speak only between
-tracks; while a track plays, its upwell stem answers the glare instead (see [Music and
-tonality](music.md#upwell-stems)).
+Two layers answer the Reflect Orbital mirrors. They live in their own `beams` group (the Sound tab's *Reflect beams*
+slider, default 1.2), so setting it to 0 silences both without affecting the rest of `space`. Both are gated on
+`music_gap`, so they speak only between tracks; while a track plays, its upwell stem answers the glare and nearby
+beam sites instead (see [Music and tonality](music.md#upwell-stems)).
 
 **`beam_glare`** (synth `pad`) is screen-space: it follows `glare_n` and `glare_sum`, the flares actually
 glaring in view. One flare is two hollow voices (odd harmonics through a low-pass and a long reverb tail), the
@@ -310,7 +318,8 @@ louder, gains drive and sub, throbs faster and sags further and more slowly in p
 
 ## Rain and thunder
 
-Rain, the storm wind, tornadoes, thunder and the rockets' roar are all procedural: there are no sample files for them.
+Rain, the storm wind, tornadoes, thunder, rockets and satellite collisions are all procedural: there are no sample
+files for them.
 
 **Rain.** The cloud renderer keeps a 32 x 32 map of the rain rate around the eye (40 m cells, about 640 m
 either side). The `rain` driver is the mean of its central 6 x 6 cells, so what is heard is what falls on
@@ -329,55 +338,88 @@ close up, with fast gusts and flutter so it never settles into a steady hiss, an
 kilometre. Recorded alone offline it measures about -36 dBFS RMS 1 km from a funnel (the whole ambience there about
 -35), -39 at 3 km and -48 at 12 km.
 
-**Thunder is streamed from sound shells.** When a lightning flash first appears, the host builds its channel as
+**Thunder is streamed by a playhead per flash.** When a lightning flash first appears, the host builds its channel as
 geometry (see [Weather: lightning](../rendering/clouds/weather.md#lightning)), and every flash except a red sprite
-becomes a sound source: the pieces of its main channel and branches (positions, directions and lengths, branches
-at half weight) in Earth-fixed axes. Up to 48 sources are kept, each for 150 s of sim time. The sound leaves the
-channel at the return stroke and spreads at 343 m/s in sim time, so a piece at distance \(d\) from the listener is
-heard when
+becomes an Earth-fixed sound source: the pieces of its main channel and branches (positions, directions and lengths,
+branches at half weight). Up to 96 sources are kept (`kThunderMaxSources`); when the list is full, the least relevant
+source leaves first (already heard or passed, otherwise the farthest).
 
-\[
-g = d - 343\,(t - t_0)
-\]
+The sound front leaves the channel at the return stroke at 343 m/s of sim time. Per source, `thunderStep()` keeps a
+**playhead**: the path difference in metres behind the channel's nearest piece (to the listener's current position)
+that has already been heard. Once the front reaches the listener, the playhead advances monotonically behind the
+front and never faster than 3x sound speed, playing the pieces it crosses in order of path difference. Their power
+is each piece's length times its weight over \(d^2\) (stronger sideways to the line of sight), eased 15 ms up and
+80 ms down, with level \(270 \sqrt{P}\) times the flash's energy (1 for a ground stroke, 0.6 in cloud) faded out
+between 20 and 40 km, and pan from the arrivals' bearing against the camera.
 
-crosses zero. Each frame `thunderStep()` finds the pieces whose \(g\) changed sign between last frame's listener and
-time and this frame's, whatever moved it: time passing, or the listener. Their power is each piece's length times
-its weight over \(d^2\), more where the piece lies across the line of sight (a tortuous channel radiates mostly
-sideways). The level sent to the synth is \(270 \sqrt{P / T}\) for the power \(P\) arriving over the frame's
-duration \(T\), scaled by the flash's energy (1 for a ground stroke, 0.6 in cloud) and faded out between 20 and
-40 km, with the arrivals' mean distance and their bearing against the camera's heading as the pan.
-
-So the roll is the channel's geometry as heard from where the listener is now:
+So the roll reflects the channel's geometry as heard from where the listener is:
 
 - standing still, near pieces arrive first: a channel lying across the sky claps, one running away rumbles long
   and low;
-- flying toward a storm, the sound arrives sooner and compressed (at most 3x); outrunning it, it never arrives;
-- paused, nothing arrives; under time warp it rolls faster;
+- flying toward a storm, the sound arrives sooner and compressed (at most 3x); outrunning it waits until the front
+  catches up;
+- paused, the playhead holds and resumes when time continues; under time warp it rolls faster;
 - a teleport (more than 5 km in a frame) or a jump of more than 20 s of sim time arrives silently.
 
-The `thunder` synth has 8 streamed voices, one per sounding flash (`AmbientSynth::pushEvent()`, a lock-free queue
-carrying the voice, level, distance and pan). Each voice is pink and brown noise under that level, with a flicker
-of about 10 Hz and peals of 0.3 to 1.2 s, low-passed by the distance (about 3 kHz at 1 km, 1.1 kHz at 5 km, 650 Hz
-at 10 km, 350 Hz at 20 km), with a ripping crackle within about 4 km. All voices feed a shared low rumble that
-decays over about 2 s and joins the peals into one roll. A voice that hears nothing for 2 s is free for another
-flash. The synth's `trigger` parameter still starts a generic roll, for `SoundTool`.
+**Sound travel delay.** Settings > Sound *Sounds arrive instantly* (`audio.sound_instant`, default on) starts
+thunder, rocket roars and rocket ignition, staging and relight bangs 0.15 s after their event at any distance (a
+thunder roll still lasts as long as its channel's path differences; 0.15 s lets the layer's 0.1 s fade-in open
+before a close snap and keeps the retarded-time scan well-defined). With *Sounds arrive instantly* off, those sounds
+travel at 343 m/s, either capped at 3 s by *Distant sounds arrive within 3 s* (`audio.sound_quick`, default on, shown
+only when instant is off) or uncapped at the full 3 s per km.
 
-Measured with the layer alone at gain 1 (loudest second, RMS): a ground stroke 1.5 km away about -16 dBFS, 5 km
--19, 12 km -25. A strike 3 km away is about 10 dB over the music in the full mix.
+**Voices, close strikes and peak scaling.** The `thunder` synth has 8 streamed voices (`AmbientSynth::pushEvent()`, a
+lock-free queue). Each flash keeps its own voice; a new flash takes a free voice, or shares the voice nearest in
+distance (powers add) when all 8 are busy, so no roll is dropped or stolen mid-roll. Each voice is pink and brown
+noise with a ~10 Hz flicker and peals of 0.3 to 1.2 s, low-passed by distance (about 3 kHz at 1 km, 1.1 kHz at 5 km,
+650 Hz at 10 km, 350 Hz at 20 km), with ripping crackle within 4 km, feeding a shared 2 s low rumble. A channel
+whose nearest piece is within 8 km also triggers one close-strike event as its roll starts: a **snap** (bright noise
+under 1 ms up, fading fastest with distance and gone by 6 km), a **crackle** (sharp ticks thinning over half a
+second) and a **boom** (a sine falling 75 to 34 Hz with low brown noise, carrying to 8 km; beyond 8 km only the roll
+plays). Loud rolls track a decaying peak and scale gently above 2.5 instead of clamping flat at the limiter, keeping
+a close strike's bang-and-decay shape. The output soft-limits onto 0.98 above 0.8. The `trigger` parameter starts a
+generic roll for `SoundTool`.
+
+Harness `lightning thunder log|state|save|load|sim` captures a session's flashes and replays them on a virtual clock
+(configurable frame time, moving listener and pauses) into a WAV.
 
 ## Rockets
 
-Each burning rocket within about 150 km is heard on a thunder voice of its own. Its sound is the one it
-made at the **retarded time**: the latest moment \(\tau\) whose sound, travelling at 343 m/s through air that moves
-with the Earth, reaches the listener now. `launchSounds()` scans back over 440 s (150 km of sound) for the latest
-such moment, in either direction of approach, so a booster's supersonic descent is heard in reverse order; it stops
-once the burns that made the sound have been heard. The level grows with the square root of the engines' mass flow,
-falls with distance and thins with the air at the rocket. A rocket voice is a steady low roar instead of peals
-(brown and pink noise low-passed by the distance, over a sub-bass layer around 62 Hz), with Mach-wave crackle that
-fades out by 40 km, a punch when the roar first arrives (three times louder over about 1.4 s, with a burst of
-crackle and a thump falling from about 70 to 30 Hz), and a send into an echo (a feedback delay network with a 3.4 s
-decay) for the roar off the ground and the landscape. 300 m from a pad it measures about -23 dBFS while the roar
-lasts, 25 km away about -31, with most of its energy in the sub-bass.
+Rockets play on their own `rocket` layer (group `space`, using a `thunder` synth whose 8 voices are dedicated to
+rockets), heard from any height and never competing with lightning voices. Each burning stage has two components:
+
+- **Roar through the air.** `launchSounds()` scans back over 440 s (150 km of sound) for the **retarded time**: the
+  latest moment \(\tau\) whose sound reaches the listener now under the active delay setting (0.15 s with *Sounds
+  arrive instantly* on, or 343 m/s capped at 3 s / uncapped). Level grows with the square root of the engines' mass
+  flow, falls with distance, and thins with air density at the rocket and at the listener (fading out between 12 and
+  25 km altitude). The voice layers brown and pink noise low-passed by distance over 62 Hz and ~36 Hz sub-bass bands,
+  with Mach-wave crackle within 40 km, building over ~3 s as it first arrives.
+- **Far rumble.** The stage as it burns now (undelayed, following the collisions' \((1 + r / 300\,\text{km})^{-0.75}\)
+  distance law), faded in between 8 and 40 km or above the atmosphere and reaching 2000 km: low brown noise under
+  ~115 Hz in slow swells. Both components feed a 3.4 s FDN echo.
+
+**Ignition, staging and relight thumps.** Ignition, staging and booster relights (boostback, entry, landing burn)
+each fire a hit on the `impact` layer (`launchThumps()`): a crisp bang through the air when its sound arrives (within
+150 km, delayed by the same travel-time setting) and an undelayed distant boom using the collisions' distance law
+and low-pass shaping.
+
+Measured for a Starship lift-off at play gains (master 0.4, ambience 0.7): the roar measures about -15.0 dBFS RMS
+300 m from the pad (under 80 Hz -15.3 dBFS), -23.5 at 5 km, -30.9 at 25 km, and -36.6 at 100 km (centroid 54 Hz).
+
+## Collisions
+
+Each satellite collision drawn up close (pair collisions and bright grid hits) fires one hit on the `impact` layer
+(group `space`, synth `impact`, `impactStep()`) in the frame whose sim interval holds the impact (skipped across
+jumps larger than 20 s). Because space carries no sound, the hit follows a film convention scaled by centre-of-mass
+kinetic energy, pair mass and distance:
+
+- **In orbit (listener at or above 100 km):** distance law \((1 + d / 2\,\text{km})^{-0.75}\), cutoff 1.5 to 9 kHz,
+  2 to 30 ms attack, a 15 ms high-passed crack and a short FDN reverb.
+- **Below 100 km:** distance law \((1 + d / 300\,\text{km})^{-0.75}\), a slow low-passed boom around 250 Hz with an
+  80 ms attack, no crack and a long dark reverb tail.
+
+In both cases, bass (a sine thump falling an octave onto 30 to 80 Hz) scales with kinetic energy and pair mass.
+Harness `kessler state` reports `collision_sounds` and `collision_sound_preview`.
 
 ## Samples
 
@@ -453,9 +495,11 @@ ends). `--analyze` runs the soundtrack analysis described on [Music and tonality
 | UI label (Sound tab) | `settings.json` key | Default |
 |---|---|---|
 | Ambience | `audio.ambience_vol` | 0.7 |
+| Sounds arrive instantly | `audio.sound_instant` | on |
+| Distant sounds arrive within 3 s (shown when instant is off) | `audio.sound_quick` | on |
 | Fade in x (advanced) | `audio.ambience_fade_in_scale` | 0.27 |
 | Fade out x (advanced) | `audio.ambience_fade_out_scale` | 0.32 |
-| Wind & air, Water, Nature, City, Space, Machines (advanced) | `audio.ambience_groups.<group>` | 0.93, 1.0, 1.0, 1.6, 1.2, 2.0 |
+| Wind & air, Water, Nature, City, Space, Machines, Reflect beams (advanced) | `audio.ambience_groups.<group>` | 0.93, 1.0, 1.0, 1.6, 1.2, 2.0, 1.2 |
 
 The Sound tab also shows *Ambience now*, the audible layers loudest first. It is the quickest way to tell a
 wrong layer from a wrong mix while flying around.
@@ -465,11 +509,11 @@ wrong layer from a wrong mix while flying around.
 | File | Main functions |
 |---|---|
 | `src/simulations/Ambience.h/.cpp` | `Ambience::load()`, `evalTarget()`, `update()`, `tickEvents()`, `stateJson()` |
-| `src/simulations/SatelliteSimAmbience.cpp` | `initAmbience()` (registers the drivers), `computeAmbienceContext()` (including the rain, wind and tornado drivers), `updateAmbience()`, `updateThunder()`, `thunderStep()` (the sound shells and the rocket voices) |
+| `src/simulations/SatelliteSimAmbience.cpp` | `initAmbience()` (registers the drivers), `computeAmbienceContext()` (including rain, wind, tornado and `beam_near` drivers), `updateAmbience()`, `updateThunder()`, `thunderStep()`, `thunderInsertSource()`, `rocketStep()`, `impactStep()`, `impactShape()` |
 | `src/simulations/SatelliteSimLightning.cpp` | `addThunderSource()` (a flash's channel as a sound source) |
 | `src/simulations/SatelliteSimRain.cpp` | `surfaceWindAt()`: the surface wind and gust fronts behind `gust`, `surface_wind` and `rain_driven` |
-| `src/simulations/SatelliteSimLaunches.cpp` | `launchSounds()` (each rocket's level, distance and pan at its retarded time) |
-| `src/AmbientSynth.h/.cpp` | `AmbientSynth::create()`, one class per kind (`ThunderSynth` also plays the rockets) |
+| `src/simulations/SatelliteSimLaunches.cpp` | `launchSounds()`, `launchThumps()` (each rocket's roar, far rumble and ignition/staging/relight thumps) |
+| `src/AmbientSynth.h/.cpp` | `AmbientSynth::create()`, one class per kind (`ThunderSynth` plays thunder and rockets; `ImpactSynth` plays collisions and rocket thumps) |
 | `src/AudioSystem.h/.cpp` | `addAmbienceLoop()`, `addAmbienceSynth()`, `playAmbienceOneShot()`, `renderWav()` |
 | `tools/make_ambience.py` | the samples and `CREDITS.txt` |
 | `tools/sound_tool/main.cpp` | `SoundTool` |

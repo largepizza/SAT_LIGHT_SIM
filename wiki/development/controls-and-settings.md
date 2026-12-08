@@ -26,35 +26,40 @@ The default table is initialised in `SatelliteSim::init()`:
 
 | Index | Action | Key | Pad | Kind |
 |---|---|---|---|---|
-| `KB_TOGGLE_UI` | Toggle UI | Tab | View (Back) | event |
-| `KB_PAUSE` | Pause/Resume | Space | X | event |
+| `KB_TOGGLE_UI` | Toggle UI | `U` | View (Back) | event |
+| `KB_PAUSE` | Pause/Resume | `Space` | X | event |
 | `KB_SLOWER` | Slow Down | `,` | D-pad down | event |
 | `KB_FASTER` | Speed Up | `.` | D-pad up | event |
-| `KB_REVERSE` | Reverse Time | R | Y | event |
-| `KB_MOVE_BOOST` | Move Fast | Left Shift | left stick click | held |
-| `KB_MOVE_FINE` | Move Fine | Left Ctrl | none | event (toggles fine movement) |
-| `KB_CINEMATIC` | Cinematic Pan | Left Alt | none | event (toggles camera drift while panning) |
-| `KB_RAISE_ELEV` | Raise Elevation | Q | right trigger (analog) | held |
-| `KB_LOWER_ELEV` | Lower Elevation | E | left trigger (analog) | held |
-| `KB_RESET_ELEV` | Reset Elevation | Z | none | event |
+| `KB_REVERSE` | Reverse Time | `R` | Y | event |
+| `KB_MOVE_BOOST` | Move Fast | `Left Shift` | left stick click | held |
+| `KB_MOVE_FINE` | Move Fine | `Left Ctrl` | none | event (toggles fine movement) |
+| `KB_CINEMATIC` | Cinematic Pan | `Left Alt` | none | event (toggles camera drift while panning) |
+| `KB_RAISE_ELEV` | Raise Elevation | `Q` | right trigger (analog) | held |
+| `KB_LOWER_ELEV` | Lower Elevation | `E` | left trigger (analog) | held |
+| `KB_RESET_ELEV` | Reset Elevation | `X` | none | event |
 | `KB_ZOOM_IN` | Zoom In | `=` | right bumper | held |
 | `KB_ZOOM_OUT` | Zoom Out | `-` | left bumper | held |
-| `KB_ZOOM_RESET` | Reset Zoom | 0 | right stick click | event |
-| `KB_SELECT_SAT` | Select Satellite | T | A | event (the satellite nearest the screen centre) |
-| `KB_SCREENSHOT` | Screenshot | F12 | none | event |
-| `KB_TOGGLE_CURSOR` | Toggle Cursor | C | Start (Menu) | event (the gamepad's virtual cursor) |
-| `KB_TOGGLE_TRAILS` | Star Trails | F | none | event |
-| `KB_SAVE_SNAPSHOT` | Save Snapshot | F9 | none | event (a shot into the active issue report) |
-| `KB_PHOTO` | HQ Photo | F8 | none | event |
-| `KB_REPORT_NEW` | New Issue Snapshot | F7 | none | event (a shot that starts a new issue) |
-| `KB_SCREENSHOT_UI` | Screenshot with UI | F10 | none | event |
-| `KB_MISSIONS` | Missions | M | none | event (the Missions window) |
-| `KB_FOLLOW_STAY` | Leave Go To Here | G | none | event (end Go to as a free observer where the camera is) |
-| `KB_FOLLOW_RETURN` | Go To: Return | H | none | event (back to the followed object, or follow the last one again) |
+| `KB_ZOOM_RESET` | Reset Zoom | `0` | right stick click | event |
+| `KB_SELECT_SAT` | Select Satellite | none | A | event (centre pick; mouse left click selects) |
+| `KB_SCREENSHOT` | Screenshot | `F12` | none | event |
+| `KB_TOGGLE_CURSOR` | Toggle Cursor | `Tab` | Start (Menu) | event (FPS mode on keyboard; virtual cursor on gamepad) |
+| `KB_TOGGLE_TRAILS` | Star Trails | `F` | none | event |
+| `KB_SAVE_SNAPSHOT` | Save Snapshot | `F9` | none | event (a shot into the active issue report) |
+| `KB_PHOTO` | HQ Photo | `F8` | none | event |
+| `KB_REPORT_NEW` | New Issue Snapshot | `F7` | none | event (a shot that starts a new issue) |
+| `KB_SCREENSHOT_UI` | Screenshot with UI | `F10` | none | event |
+| `KB_MISSIONS` | Missions | `M` | none | event (the Missions window) |
+| `KB_FOLLOW_STAY` | Go To / Leave Here | `G` | none | event (with selection: Go to it; while following: leave Go to where camera is) |
+| `KB_FOLLOW_RETURN` | Go To: Return | `H` | none | event (back to the followed object, or follow the last one again) |
 | `KB_MILESTONE_NEXT` | Next Mission Milestone | `]` | none | event |
 | `KB_MILESTONE_PREV` | Previous Mission Milestone | `[` | none | event |
-| `KB_WEATHER` | Weather | N | none | event (the Weather window) |
-| `KB_VIDEO` | Record Video | F6 | none | event (start or stop a video recording) |
+| `KB_WEATHER` | Weather | `N` | none | event (the Weather window) |
+| `KB_VIDEO` | Record Video | `F6` | none | event (start or stop a video recording) |
+| `KB_SKY_EVENTS` | Sky Events | `K` | none | event (the Sky events window) |
+| `KB_INFO` | Info Window | `I` | none | event (the selected satellite's Info window) |
+| `KB_TRACK` | Track | `T` | none | event (toggle Track on/off; during Go to, toggles aim lock) |
+| `KB_ROLL_LEFT` | Roll Left | `Z` | none | held (roll left while the horizon is free) |
+| `KB_ROLL_RIGHT` | Roll Right | `C` | none | held (roll right while the horizon is free) |
 
 Event actions are dispatched by `dispatchKeyAction()`, shared by `onKey()` (keyboard) and `pollGamepad()`
 (gamepad edge detection), so the two input paths cannot drift apart. Held actions are polled each frame in
@@ -74,7 +79,11 @@ The settings display, rebinding, hover arrays (sized by `KB_COUNT`), the key-nam
 (`keyDisplayName()`) and persistence then work without further changes.
 
 Bindings are saved under `controls.keybindings` as a list of `{action, key, gp_button}`, matched by action
-name on load. An action missing from the file keeps its default.
+name on load; action names stay in code (`SatelliteSim.cpp`) rather than the UI text table so saved bindings remain
+stable. An action missing from the file keeps its default. A layout version (`kKeyLayoutVersion`, saved as
+`controls.key_layout`, currently 4) handles one-time migrations of older defaults (dropping stale `T` on Select
+Satellite and `Tab` on Toggle UI, preserving `"Leave Go To Here"` under `"Go To / Leave Here"`, moving Reset
+Elevation from `Z` to `X`, and assigning `Tab` to Toggle Cursor and `U` to Toggle UI).
 
 While a row is listening (`listening` or `listeningPad`), `onKey()` consumes the next key before any dispatch: Esc
 cancels either kind of rebind, any other key becomes the binding of a keyboard row. Esc quits the app only when
@@ -91,20 +100,60 @@ meaning that depends on what is on screen:
 
 | State | Button | Meaning |
 |---|---|---|
-| the first-run tutorial is showing | Start / View | next card / skip the tutorial |
 | a satellite is selected | D-pad left / right | move the focus ring over the selection panel's buttons (Info, Go to, Trace pass, Track) |
-| a satellite is selected | A | press the focused button, through that button's own click path |
+| a satellite is selected (FPS mode, popup button aimed) | A | press the selection popup button under the screen centre |
+| a satellite is selected | A | press the focused selection button, through that button's own click path |
 | any | B | go back one layer: close the 3D view, info or trace window, then leave Go to, then release Track, then clear the selection |
 
 The focus ring and a hint line under the selection panel show only while the gamepad was the last input
-device. The windows themselves are operated with the virtual cursor (Start toggles it), which overrides the
-mouse for the UI pass (`Simulation::virtualCursor()`).
+device. The windows themselves are operated with the virtual cursor (Start toggles it while leaving FPS mode on),
+which overrides the mouse for the UI pass (`Simulation::virtualCursor()`). With the virtual cursor visible in FPS
+mode, A clicks at the virtual cursor rather than at the screen centre, so pad players can select satellites directly
+under the cursor.
 
-The default pad layout has a version number (`kPadLayoutVersion`, saved as `controls.pad_layout`). When a
+The default pad layout has a version number (`kPadLayoutVersion`, saved as `controls.pad_layout`, currently 2). When a
 settings file's layout is older, its saved pad buttons are dropped once (keys are kept), so an old binding
 does not collide with a button the new layout gives a context meaning.
 
 The harness's `pad <button>` presses a button without a controller, through the same path.
+
+## Mouse, FPS mode, and camera rig
+
+**Camera rig (`SatelliteSimCamera.cpp`).** The canonical camera state is stored in double-precision Earth-fixed
+(ECEF) unit vectors (`camEyeDir`, `camFwd`, `camUp`) plus height `obsHeightOffset`. `obsDir`, `obsFacing`, latitude/
+longitude, `camera.azDeg`/`elDeg`/`rollDeg`, and the view matrix are derived copies published by `camSync()`. All
+movement and turns go through the `cam*` setters; any unconverted write to a mirror copy is adopted by `camSync()` and
+counted in `adopted_writes`. Building the view directly from look and up vectors avoids any zenith/nadir azimuth snap.
+
+**Horizon auto-level.** Controlled by *Auto-level the horizon* (`camera.auto_level`, default on) and *Auto-level up
+to (km)* (`camera.auto_level_km`, default 1000, range 10 to 2000). Below that altitude when enabled, mouse yaw turns
+about local up, pitch stops at +/-89 deg, and roll eases back to level (`tau = 0.3 s`). Above it, or with auto-level
+off, the camera rotates freely around its own axes with no pitch limit, and `Z`/`C` roll at 45 deg/s (x2 with boost,
+x0.25 with fine movement).
+
+**FPS mode and Menu mode (`SatelliteSimFps.cpp`).** *FPS mode* (`camera.fps_mode`, default on; `Tab` toggles) hides
+and captures the OS cursor (using GLFW raw motion when supported) and steers the camera with mouse movement without
+holding a button. A left click picks at the window centre (in window coordinates, shared with pad centre-pick) and
+flashes a 12 px ring (0.9 s for a lone click, +1 s per subsequent click up to 5 s, then a 0.3 s fade). While a
+selection popup (`SelSatPanel`) is drawn in FPS mode, the screen centre acts as its pointer (with a steady 4 px dot,
+`kFpsDotDiamPx`, hidden in clean screenshots), while all other HUD elements remain inert: Info and Trace open their
+windows (switching to menu mode), while Go to and Track stay in FPS mode. Right-clicking (which does not start a
+drag), opening any window, showing the note bar, opening the console or a text field, or losing window focus exits to
+Menu mode. *Mouse sensitivity* (Controls > MOUSE, `controls.mouse_sensitivity`, 0.1 to 4, default 1) scales the
+0.12 deg/px look rate in both mouse modes (gamepad look is unaffected).
+
+**Cinematic look mode.** In cinematic look mode (Movement popup), the mouse steers only while RMB is held: look rate
+follows the mouse rate smoothed over 0.12 s (capped at 360 deg/s). On release, the camera coasts at the smoothed
+rate capped at 45 deg/s (releases slower than 0.5 deg/s stop immediately); holding RMB with a stationary mouse stops
+the coast in about 0.3 s. Capture changes and mode switches discard mouse deltas for two frames so cursor warps
+never cause a sudden spin. Alt pan-drift (RMB + Alt) keeps its impulse model capped at 90 deg/s. All look rates are
+per-second and frame-rate independent.
+
+**Go to and observer.** While following an object in Go to, the camera *is* the observer for selection magnitudes, Info
+window sky coordinates, the 3D view's "you" marker, and "highest in your sky" picks; only the last ground position is
+kept for Exit/Return and `settings.json`. Player movement (WASD, Q/E, or gamepad) past 100 km (`kFollowLeaveM`) from
+the target ends Go to at the camera's location. During Go to, `Track` (`T`) toggles aim lock (`Aim: locked / free`).
+Loading any recorded view (a bookmark, an issue shot, or a snapshot) clears the star lock.
 
 ## `settings.json`
 
@@ -206,38 +255,42 @@ Editing a slider on any tab switches the graphics preset label to Custom unless 
 
 ## Settings tabs and sections
 
-The tab names are `kSettingsTabNames[]` in `SatelliteSimUI.cpp`. A tab's **index** is persisted
-(`display.active_tab`) and indexes the tab hover array, so a new tab is **appended** to the array. The strip on
-screen is a separate list, `kSettingsStrip[]`: tab indices in display order, with a negative entry standing for a
-heading (`-1 - i` is `kSettingsStripHeadings[i]`: GENERAL, SKY, RENDERING, ABOUT). The strip is its own vertical
-scroll view, so a long strip never stretches a short window.
+The tab names are `kSettingsTabNames[]` (`kSettingsTabCount = 17`) in `SatelliteSimUI.cpp`. A tab's **index** is
+persisted (`display.active_tab`) and indexes the tab hover array, so a new tab is **appended** to the array. The
+strip on screen is a separate list, `kSettingsStrip[]`: visible tab indices in display order, with negative entries
+standing for headings (`-1 - i` is `kSettingsStripHeadingText[i]`: GENERAL, SKY, RENDERING, ABOUT). Five legacy
+indices have no button in the strip and resolve through `settingsTabCanonical()` to folds inside their current parent
+tab, keeping saved `active_tab` values and harness `tab=` names working. The strip is its own vertical scroll view,
+so a long strip never stretches a short window.
 
-| Index | Tab | Heading | Advanced |
-|---|---|---|---|
-| 4 | Display | GENERAL | |
-| 2 | Controls | GENERAL | |
-| 1 | Sound | GENERAL | |
-| 0 | Constellations | SKY | |
-| 15 | Launches | SKY | |
-| 5 | Photometry | SKY | |
-| 6 | Clouds | RENDERING | yes |
-| 12 | Weather | RENDERING | yes |
-| 9 | Atmosphere | RENDERING | yes |
-| 8 | Terrain | RENDERING | yes |
-| 13 | Night lights | RENDERING | yes |
-| 7 | Ocean | RENDERING | yes |
-| 10 | Beams | RENDERING | yes |
-| 14 | Performance | RENDERING | yes |
-| 11 | Attributions | ABOUT | |
+| Index | Tab | Heading | Advanced | Notes |
+|---|---|---|---|---|
+| 4 | Display | GENERAL | | |
+| 2 | Controls | GENERAL | | |
+| 1 | Sound | GENERAL | | |
+| 0 | Constellations | SKY | | |
+| 16 | Sky | SKY | | stars, planets, Moon, comets, meteors, Moon bases, refraction, Milky Way, scattering, aurora |
+| 15 | Launches | SKY | | |
+| 5 | Photometry | SKY | | includes Reflect beams |
+| 6 | Clouds | RENDERING | yes | |
+| 12 | Weather | RENDERING | yes | |
+| 8 | Terrain | RENDERING | yes | includes Night lights and Ocean folds |
+| 14 | Performance | RENDERING | yes | |
+| 11 | Attributions | ABOUT | | |
+| 3 | Camera | — | | folds into Controls (*Mouse* section) |
+| 7 | Ocean | — | | folds into Terrain (`settingsTabCanonical(7) == 8`) |
+| 9 | Atmosphere | — | | folds into Sky (`settingsTabCanonical(9) == 16`) |
+| 10 | Beams | — | | folds into Photometry (`settingsTabCanonical(10) == 5`) |
+| 13 | Night lights | — | | folds into Terrain (`settingsTabCanonical(13) == 8`) |
 
-Index 3 ("Camera") has no button: its content is the Controls tab's *Mouse* section, and a saved
-`active_tab` of 3 opens Controls. `settingsTabIsAdvanced()` is the single test for "shown only with Show advanced
-settings" (used by the UI, the toggle and the harness); a heading is drawn only when a tab under it is visible.
-`settingsTabIndexByName()` finds a tab by name, case-blind (it also accepts "Aurora" for the Atmosphere tab).
+`settingsTabIsAdvanced()` is the single test for "shown only with Show advanced settings" (used by the UI, the toggle
+and the harness); a heading is drawn only when a tab under it is visible. `settingsTabIndexByName()` finds a tab by
+name, case-blind (it also maps `"Aurora"` to Sky, index 16). The Weather window opens directly on its Storms tab
+(Storms, Radar, Cyclones, Controls).
 
-Long tabs group their sliders into collapsible sections with `buildCloudSliderSections(..., base)`. Each tab
-owns a range of section slots (`cloudSectionOpen[]`, sized `kCloudSectionSlots`): Clouds 0 to 11, Weather 12
-to 23, Atmosphere 24 to 29, Terrain 30 to 35. Section open state is session state and starts collapsed.
+Long tabs group their sliders into collapsible sections with `buildCloudSliderSections(..., base)`. Each tab owns a
+range of section slots (`cloudSectionOpen[]`, sized `kCloudSectionSlots = 48`): Clouds 0 to 11, Weather 12 to 23,
+Atmosphere/Sky 24 to 29, Terrain 30 to 35. Section open state is session state and starts collapsed.
 
 ## The UI kit
 
@@ -293,17 +346,27 @@ several times over at millions of satellites.
 **High is the compiled-in defaults.** Its row repeats the member defaults from `SatelliteSim.h`. Change a
 default that appears in `PresetValues` and the High row in the same edit.
 
+**Orbit render scale.** Above 30 km of eye altitude (turning off again below 25 km), the frame renders at
+`min(render_scale, orbit_render_scale)` and volumetric clouds follow that scale (`display.orbit_render_scale_on`
+default on; `display.orbit_render_scale` default 80%, where 100% disables the reduction). When automatic render scale
+is enabled, the orbit scale acts as its ceiling above 30 km. The reduction does not apply to HQ photos, Planetarium,
+or Potato. From orbit, the cloud sparse march switches to one ray per 4 x 4 block (`clouds_v2.sparse_block_orbit` 4)
+and keeps that block rate while the camera moves (`clouds_v2.sparse_block_orbit_moving` 1). Crossing the 30 km
+threshold recreates render targets in a single ~80 ms frame.
+
 ### Keeping the light tiers light
 
 Planetarium and Potato draw the sky with their own fragment shaders (`sat_sky_lite.frag.spv`, which is
 `sat_sky.frag` compiled with `-DSKY_LITE`, and `sat_sky_minimal.frag`), and on the old GPUs they exist for, the
-compiled size of that shader is what limits occupancy ([Hardware tiers](../rendering/hardware-tiers.md)). The
-build therefore fails when either passes its SPIR-V budget: 225 KB for SKY_LITE and 46 KB for the minimal sky
-(`SKY_LITE_MAX_BYTES` and `SKY_MINIMAL_MAX_BYTES` in `CMakeLists.txt`, checked by `cmake/CheckSpvSize.cmake`,
-which deletes the oversized file so the next build checks it again). A runtime knockout or an `if (false)` still
-compiles every call into the variant: a new feature must be left out of SKY_LITE with `#ifndef SKY_LITE` (and
-out of `sat_sky_minimal.frag`), and its CPU work skipped for those presets. Raise a budget only with a measurement
-on the target hardware.
+compiled size of that shader is what limits occupancy ([Hardware tiers](../rendering/hardware-tiers.md)). Potato draws
+cities from the night-lights map alone at every altitude (day map by day, night map x 1.3 at night, blended across
+the terminator) and binds no city detail texture, whereas Planetarium (`SKY_LITE`) tiles the city detail textures
+over the night map. The build fails when either shader passes its SPIR-V budget: 225 KB for SKY_LITE and 46 KB for
+the minimal sky (`SKY_LITE_MAX_BYTES` and `SKY_MINIMAL_MAX_BYTES` in `CMakeLists.txt`, checked by
+`cmake/CheckSpvSize.cmake`, which deletes the oversized file so the next build checks it again). A runtime knockout
+or an `if (false)` still compiles every call into the variant: a new feature must be left out of SKY_LITE with
+`#ifndef SKY_LITE` (and out of `sat_sky_minimal.frag`), and its CPU work skipped for those presets. Raise a budget
+only with a measurement on the target hardware.
 
 Device limits get the same treatment at startup: `VulkanContext::logDeviceLimits()` logs every limit the app sits
 near and refuses to run, naming the limit, on a GPU below one. Per-stage storage images are one of them, at the
@@ -342,6 +405,16 @@ The chooser is shown when *Ask for graphics mode on startup* is on (Display tab,
 *Ask on every startup* box; `display.ask_graphics_mode`, default on, also on when the key is absent), and always
 after a session that did not exit cleanly.
 
+**First-run opening, hints, and benchmark.** On a genuine first launch (`display.tutorial_done` / `firstRunDone` false;
+persisted under `display.tutorial_done` for compatibility with older settings files), the opening captions play over
+free live camera control while the `HintPopup` system ([UI (Clay)](ui.md#opening-hints-and-event-windows)) teaches
+the controls inline. Over the 53.27-s caption period, the UC1 graphics benchmark averages GPU frame time: it steps the
+preset down one tier above 33 ms (under ~30 FPS) and up one tier below 4.8 ms, leaving High, Ultra, and Custom
+untouched (and skipping the adjustment if the boot chooser was shown or crash recovery stepped the preset down).
+Whenever a first-run opening, boot-chooser pick, or crash recovery finishes on Planetarium or Potato,
+`GraphicsAutoNotice` displays at top centre for 20 s explaining that light presets omit clouds and simplify terrain,
+sky, and sea, and pointing to Low in Settings > Display > Preset.
+
 **After an unclean exit** (the previous session's `session.lock` sentinel is still in the user data folder) the
 preset steps down one tier (`crashRecoveryPreset()`): a full tier to Planetarium, Planetarium or Potato to Potato.
 With the chooser up, that tier is the pre-selection and the chooser says why; with it off, it is applied with a
@@ -362,13 +435,31 @@ A harness run skips the chooser and the safety net; `run.py --boot-chooser N` an
 | UI label | Key | Default |
 |---|---|---|
 | Ask for graphics mode on startup | `display.ask_graphics_mode` | on |
+| Play intro on startup | `display.play_intro_on_startup` | on |
+| Show hints | `display.hints` | on |
 
 ## Defaults
 
 The compiled-in member initialisers in `SatelliteSim.h` are the out-of-box look: a packaged build has no
 `settings.json`, so a fresh install is those initialisers plus the first-run preset. They hold the project's tuned
-settings, which is also what the High preset applies. Tuned defaults are written to two significant figures for
-legibility; round a value taken from a tuned settings file before baking it in.
+settings, which is also what the High preset applies. Tuned defaults are generally rounded to two significant figures
+for legibility (`clouds_v2.ms_side_escape` 0.31, `display.sky_taa_weight` 0.42, `display.sky_taa_weight_moving` 0.49);
+six coordinate scales (`shape_period_m` 3099.5476, `detail_period_m` 341.17648, `cirrus_period_m` 23438.914,
+`flow_period_km` 6693.213, `mid_field_km` 2470.5884, and `clouds.drift_rate` 3.7104073e-6) stay exact because they
+multiply large world coordinates or months of sim time, where rounding shifts cloud placement across the globe.
+
+Several behaviour and rendering switches default in `SatelliteSim.h` without dedicated UI sliders or with paired
+controls:
+
+- **Wildfires and smoke:** `clouds_v2.wildfire_rate` defaults to `0` (all wildfire CPU/GPU paths return early);
+  wildfire smoke defaults to `wildfire_smoke` 1.1, `wildfire_smoke_brightness` 0.70, `wildfire_smoke_tint` -0.52,
+  `wildfire_smoke_spectral` 0.72, spread 1.0.
+- **Cloud march and resolve (`settings.json` only):** `clouds_v2.sparse_block` 2, `clouds_v2.sparse_block_orbit` 4,
+  `clouds_v2.sparse_block_orbit_moving` 1, `clouds_v2.history_depth_test` 0, `clouds_v2.cdc_base_band` 1.
+- **Staging plume bricks (`settings.json` only):** `launches.plume_bricks` true, `launches.plume_brick_lobes` 1,
+  `launches.plume_iridescence` 1.
+- **Sun, eclipse glasses, and sky events:** `hud.right_panel.eclipse_glasses` off (mutually exclusive with
+  coronagraph), `refraction.fury_spot_msh` 12000, `sky_events.windows` on.
 
 `tools/settings_defaults_diff.py [settings.json]` lists every key in a settings file whose value differs from
 its compiled-in default. It parses `applySettingsJson()` to find the member behind each key and reads that
@@ -377,21 +468,32 @@ first run to look the same; runtime state (camera, observer, window geometry) is
 
 ## Movement speed
 
-WASD movement (the W, A, S, D keys are fixed, not part of the binding table; the left stick adds to them) is
-an arc rate along the ground. At normal speed it is *Move speed (x height per s)* (Controls tab,
-`camera.move_speed_per_height`, default 1) times the height above the ground per second, never below 3 m/s and
-never above 0.08 rad/s of arc (about 510 km/s, so movement in orbit is fast). Boost multiplies the rate by
-6.25 (cap 0.5 rad/s) and fine movement by 1/16. Q and E move vertically at the same setting times
-(10 m/s + 0.5 x the height above the ground), x10 with boost and x0.1 with fine movement, never below the
-ground. While a text field is focused or a cinematic is playing, movement keys are ignored.
+WASD movement (the W, A, S, D keys are fixed, not part of the binding table; the left stick adds to them) flies in 3D
+along the camera's forward and right vectors (`camFwd` and camera right), climbing or descending with view pitch and
+sliding along the ground at the floor. At normal speed it is *Move speed (x height per s)* (Controls tab,
+`camera.move_speed_per_height`, default 1) times the height above the ground per second, never below 3 m/s and with no
+upper cap (so orbital speeds scale proportionally with altitude). Boost multiplies the rate by 6.25 and fine
+movement by 1/16; a frame's downward step toward Earth is clamped to at most half the height above the ground so dives
+from orbit slow cleanly rather than overshooting the surface. Inertial hold (the Stars frame) moves at the same speed
+rule.
+
+Q and E (plus gamepad analog triggers `gpElevRaise` / `gpElevLower`) move at the same setting times
+`(10 m/s + 0.5 * height)`, x10 with boost and x0.1 with fine movement, never below the ground. While horizon
+auto-level is active (`camera.auto_level` on and eye below `camera.auto_level_km`), they move along the local up;
+when auto-level is off or above that height, they move along `camUp` (blending smoothly via `camVertFreeWeight()`
+between `auto_level_km` and `1.25 * auto_level_km`). While a text field is focused or a cinematic is playing, movement
+keys are ignored.
 
 ## Where in the code
 
 | File | What |
 |---|---|
 | `src/simulations/SatelliteSim.h` | `KeyBinding`, `KB`, `GraphicsPreset`, `CloudSlider`, slot constants, every setting's member and default |
-| `src/simulations/SatelliteSim.cpp` | the `keybindings` initializer, `dispatchKeyAction()`, `onKey()`, `pollGamepad()`, `padContextButton()`, `padBack()` |
+| `src/simulations/SatelliteSim.cpp` | the `keybindings` initializer, `dispatchKeyAction()`, `onKey()`, `pollGamepad()`, `padContextButton()`, `padBack()`, movement & Go to |
+| `src/simulations/SatelliteSimCamera.cpp` | `camEyeDir`/`camFwd`/`camUp` rig, `camSync()`, `camVertFreeWeight()`, horizon auto-level |
+| `src/simulations/SatelliteSimFps.cpp` | FPS mode (`fpsLive_`), OS cursor capture, centre-pick ring, selection popup centre pointer |
 | `src/simulations/SatelliteSimUI.cpp` | `loadSettings()`, `applySettingsJson()`, `settingClamp()` users, `numberField()`, `buildSettingsJson()`, `saveSettings()`, `applyGraphicsPreset()`, `recommendedPresetForDevice()`, `seedGraphicsPresetFromDevice()`, `crashRecoveryPreset()`, `buildCloudSliderRows()`, `buildCloudSliderSections()`, the tab tables (`kSettingsTabNames`, `kSettingsStrip`), the UI kit |
+| `src/simulations/SatelliteSimHints.cpp`, `SatelliteSimEventWindows.cpp` | first-run / contextual hints and story event windows |
 | `src/simulations/SatelliteSimBootChooser.cpp` | `prepareBootChooser()`, `applyBootChoice()`, `ensureFullSkyPipelines()`, `updateBootSafetyNet()` |
 | `src/App.cpp` | `runBootChooser()`, `buildBootChooserUI()`: the chooser on the loading screen |
 | `src/VulkanContext.cpp`, `cmake/CheckSpvSize.cmake` | `logDeviceLimits()`; the light-tier SPIR-V budget check |

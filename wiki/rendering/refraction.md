@@ -44,7 +44,9 @@ steeper than about -34 mK/m over a warm sea) bends them up, which is the inferio
 - **Stepping.** Midpoint steps of \( d\hat{\mathbf{d}}/ds = \nabla \ln n - (\nabla \ln n \cdot \hat{\mathbf{d}})\,\hat{\mathbf{d}} \),
   sized by the local scale the profile varies on (1.5 km in the troposphere, down to the height above the surface in
   the surface layer and a fifth of the inversion's thickness inside it) and by the ray's curvature.
-- **Ends.** At the top of the air (100 km), on the sea or ground (`refr::kHit`), or trapped in a duct after 4000 km.
+- **Ends.** At the top of the air (100 km), on the sea or ground (`refr::kHit`), or trapped in a duct after 4000 km
+  of path inside the air (the straight vacuum leg from orbit to the top of the air does not count toward the limit,
+  so limb-grazing rays from orbit trace through and flatten the Sun and Moon at the limb).
 - **Per entry** (`refr::Entry`): the refraction per colour channel (apparent minus true elevation), the Rayleigh,
   Mie, ozone and haze-near-clouds columns along the **bent** path, the rms angle-of-arrival jitter
   \( \sqrt{2.91\, D^{-1/3} \int C_n^2\, ds} \) with an aperture \( D \) = 1 cm, and the scintillation index
@@ -84,23 +86,31 @@ ground-beams buffer (`GpuRefraction`, binding 21 of the sky pass), which already
 Drawn by `sat_sky.frag` in the full sky variants (`SKY_SUN_SHADOW`). Each pixel's ray is treated as an
 **apparent** direction:
 
-1. **Turbulence.** The apparent elevation is jittered by a value-noise field (cells about 40 arcsec across and 12
-   arcsec high) that drifts with the wind and boils over time, scaled by the table's rms jitter at that elevation.
-   The limb shimmers; the stars twinkle from the same table.
-2. **Bending.** Per colour channel the table gives the true direction the light came from. A channel whose ray ends
-   on the sea or ground draws nothing. The disc is drawn 1.5 times its true radius (0.007 rad), or at its true radius
-   near the Moon.
-3. **Mirages show below the drawn sea line.** Over the far sea (no terrain, mesh or opaque cloud on the ray) the
+1. **Bending.** Per colour channel the table gives the true direction the light came from. A channel whose ray ends
+   on the sea or ground draws nothing. The disc is drawn at its true angular radius (`sunAngRTrue`, 0.2624°-0.2711°
+   over the year) times "Sun size (x real)" (`clouds.sun_size`, default 1), passed in `surgeInfo.w`; within ~2° of
+   the Moon (or with **Eclipse glasses** enabled) it eases back to its true radius.
+2. **Mirages show below the drawn sea line.** Over the far sea (no terrain, mesh or opaque cloud on the ray) the
    table, not the drawn horizon, decides what is visible: the inverted image of an inferior mirage appears below the
    sea line, as the Etruscan vase merges into the Omega Sun.
-4. **Light.** Each disc pixel's transmittance comes from the table's columns along its bent path (Rayleigh + Mie ×
-   1.1 + ozone + the haze near clouds, the latter from the weather about 80 km toward the Sun), times the cloud,
-   smoke and dust composite in colour (`cloudB.rgb`). The disc's radiance is physical: \( 4\pi / \Omega_\odot /
-   (1 - u/3) \approx 2.3\times10^{5} \) in the sky's units (π × radiance per unit solar irradiance, with phase
-   functions of mean 1), times "Sun disc gain", the exposure and limb darkening \( 1 - 0.6\,(1 - \mu) \), and it is
-   shown per channel as \( 1 - e^{-L/250} \). A clean sea-horizon Sun is brilliant yellow-orange; a dim red disc
-   needs a long, dirty column or smoke.
-5. **Dispersion** leaves a green rim on the upper limb, and a green flash when a mirage magnifies it.
+3. **Light and cloud aureole.** Each disc pixel's transmittance comes from the table's columns along its bent path
+   (Rayleigh + Mie × 1.1 + ozone + the haze near clouds, the latter from the weather about 80 km toward the Sun), times
+   the cloud, smoke and dust composite in colour (`cloudB.rgb`). The disc fades out as the cloud transmittance falls
+   from 0.1 to 0.02 (optically thick below that). A cloud between the eye and the Sun adds a forward-diffraction glow
+   (the **aureole**):
+   \( \pi L / E = \frac{0.25}{\sigma^2}\,\tau\,e^{-\tau}\,\exp\!\left(-\frac{\theta^2}{2\sigma^2}\right) \)
+   with \( \sigma^2 = 0.012^2 + (r_\odot / 2)^2 \) (\( r_\odot \) the drawn disc radius), scaled by the Sun's air
+   transmittance. The disc's radiance is physical: \( 4\pi / \Omega_\odot / (1 - u/3) \approx 2.3\times10^{5} \) in the
+   sky's units (π × radiance per unit solar irradiance, with phase functions of mean 1), times "Sun disc gain", the
+   exposure and limb darkening \( 1 - 0.6\,(1 - \mu) \), and it is shown per channel as \( 1 - e^{-L/250} \). A clean
+   sea-horizon Sun is brilliant yellow-orange; a dim red disc needs a long, dirty column or smoke.
+4. **Dispersion** leaves a green rim on the upper limb, and a green flash when a mirage magnifies it.
+5. **Eclipse glasses** (`hud.right_panel.eclipse_glasses`, View popup and Photometry > Exposure; exclusive with the
+   coronagraph, full sky variants only): draws the disc at its true radius as through a solar filter — limb darkening,
+   sunspots, and the Moon's bite in black during a partial eclipse — with no glare, aureole, lens flare or bloom. Each
+   pixel keeps its bent-path transmittance (a setting Sun stays flattened and orange-red) while the air's loss at the
+   disc centre is divided out so spots stay visible near the horizon; at totality the Moon is black and the corona
+   draws normally. Only the Sun is filtered; the rest of the frame keeps its exposure.
 
 What reddens a low Sun is only the columns along its path (Rayleigh, the Mie aerosol and the haze near clouds) and
 whatever the cloud composite holds toward it (cloud, smoke, dust). The fog and dust layers of the cloud march are part
@@ -124,9 +134,10 @@ umbra inside a ragged, filamented penumbra; complex (delta) groups have several 
 groups toward the limb. Spots show wherever the disc is not saturated: a low or hazy Sun, or a zoomed view through
 haze.
 
-The Sun's Fury's flare region is a large delta group at 14° N that crosses the central meridian at the scenario's
-X-class flare (17.5 h before the CME's arrival, see [Kessler syndrome](../simulation/kessler.md)) and stays on the
-disc for the weeks around it.
+The Sun's Fury's flare region is a large delta complex at 14° N (`refraction.fury_spot_msh`, default 12000 millionths
+of the solar hemisphere, range 100-40000): five umbrae in one merged penumbra with large followers spanning
+0.54 × 0.25 solar radii, crossing the central meridian at the scenario's X-class flare (17.5 h before the CME's
+arrival, see [Kessler syndrome](../simulation/kessler.md)) and visible across the disc for two weeks around it.
 
 ### Glare and corona
 
@@ -144,10 +155,33 @@ see [Moon and eclipses](moon-and-eclipses.md#solar-eclipses). The lens flare is 
 [Atmosphere and sky](atmosphere-and-sky.md#lens-flare).
 
 !!! note "Light tiers and probes"
-    `SKY_LITE` and Potato draw a hand-tinted disc reddened by its height above the limb, with the same glare lobes,
-    and do not read the refraction table. The `SKY_ENV` probes leave the Sun's disc out.
+    `SKY_LITE` and Potato (`sat_sky_minimal.frag`) draw a hand-tinted disc reddened by its height above the limb, at
+    the same drawn radius (`surgeInfo.w`) with the same glare lobes, and do not read the refraction table. The `SKY_ENV`
+    probes leave the Sun's disc out.
 
-## Stars and planets
+## Seeing: turbulence warp and twinkle
+
+Atmospheric seeing acts as one screen-space post-pass warp (`turb_warp.frag`, `SatelliteSimTurbulence.cpp`) plus the
+stars' brightness twinkle (`star_point.vert`), both driven by the refraction table's \( C_n^2 \) profile and both
+evolving on **sim time** (`turbClock_` = sim seconds × "Turbulence speed (x)", frozen when paused):
+
+- **Screen-space warp.** After the main pass (sky, Milky Way and its star-cloud points, Moon, Sun, stars, planets,
+  satellites, meshes) and before the UI, the composed frame is copied and resampled with a 5-tap Catmull-Rom filter.
+  The pass runs only when the largest displacement in view (\( 3\sigma \)) reaches 0.3 px (disabled on Potato; ~0.27 ms
+  at 1920×1009 when active, 0 otherwise).
+- **Amplitude.** The rms displacement per axis at a pixel is the table's angle-of-arrival rms at its apparent
+  elevation (\( D = 1\text{ cm} \)), times the share of the turbulent column in front of what the pixel shows
+  (\( 1 - e^{-d/\text{aoaS}} \), with \( d \) from scene depth and the cloud composite and `aoaS` the
+  \( C_n^2 \)-weighted mean distance along the ray), faded out between 30 and 80 km of eye altitude.
+- **Eddy band and blur.** The variance is distributed evenly over the eddy band \( D/\text{aoaS} \dots L_0/\text{aoaS} \)
+  (outer scale \( L_0 = 0.4 \times \text{air height} \), clamped 1-50 m): six octaves of vector value noise on fixed
+  angular cells (\( 1\,\mu\text{rad} \times 2^k \) × `refraction.cell_size`) carry resolved eddies (faded in over
+  1.5-3.0 px, out over 48-96 px) as displacement, each capped at 1/8 of its cell so it never folds; the unresolved
+  sub-pixel part applies as a blur (at most 1.5 px). Each octave is a frozen 3D ECEF lattice on spheres at 100 / 300 /
+  900 m around the eye drifting at 0.8 cells/s, staying anchored on the scene as the camera turns and updating when
+  the eye moves ~1 m. The Sun's and Moon's limbs boil through this warp rather than jittering in `sat_sky.frag`.
+
+## Stars, planets and the Moon
 
 `updateStars()` and `updatePlanets()` call `refractEnu()` for every object within about 1.7° of the limb (stars only
 at night):
@@ -155,11 +189,13 @@ at night):
 - the object is placed at the **primary image's** apparent elevation, so a star a little below the true horizon
   still shows, and one below the apparent horizon does not;
 - its record's `meshPx` carries \( 1 + \lfloor \text{aoa}/\mu\text{rad} \rfloor + 0.99\,\sigma_I \).
-  `star_point.vert` jitters the image by the angle of arrival (sines with a per-star phase) and twinkles it by
-  \( \sigma_I / 0.55 \).
+  `star_point.vert` twinkles the star's brightness using \( \sigma_I / 0.55 \) modulated by three sines
+  (1.1-3.4 Hz × "Turbulence speed (x)") with a fixed per-star phase hashed from its catalogue index. Point sprites
+  (stars, planets, satellites) average their Gaussian PSF over the pixel so sub-pixel motion does not pulse.
 
-Planets are placed and jittered the same way but do not twinkle: their 10-40 arcsec discs average the
-scintillation out. Satellites and the Moon are not refracted.
+Planets are placed the same way and boil through the screen-space warp, but do not twinkle: their 10-40 arcsec discs
+average scintillation out. In full sky variants, the Moon is drawn through the same refraction table as the Sun
+([Moon and eclipses](moon-and-eclipses.md#the-moons-disc)); satellites are not refracted.
 
 ## The sea glint's sparkle
 
@@ -169,24 +205,30 @@ See [The sea](sea.md#the-sun-glint).
 
 ## Settings
 
-No UI rows; the keys live under `refraction` in `settings.json`.
+Sky tab ("Refraction and mirages" and "Seeing (twinkle, turbulence)" folds) and `settings.json`:
 
-| Key | Default | Effect |
-|---|---|---|
-| `refraction.enabled` | true | the Sun's disc and the stars bent by the table (off: the disc unbent; the stars keep their turbulence) |
-| `refraction.mirage` | 1 | × the surface layer's and the inversion's temperature steps (0-5) |
-| `refraction.turbulence` | 1 | × \( C_n^2 \): the limb's shimmer, the stars' twinkle and jitter (0-20) |
-| `refraction.dispersion` | 1 | × the physical dispersion: the green rim (0-10) |
-| `refraction.sun_disc_gain` | 1 | × the Sun disc's physical radiance (0-10) |
-| `refraction.force_sea_air_dt` | -100 | the surface-minus-air step in K; below -50 = from place and time |
-| `refraction.force_inversion_m` | -1 | below 0 = from place and time, 0 = none, above 0 = the inversion's height in m |
-| `refraction.force_inversion_dt` / `_dz` | 2 / 15 | the forced inversion's warming (K) and thickness (m) |
+| UI label (location) | Key | Default | Effect |
+|---|---|---|---|
+| Refraction (Sky > Refraction and mirages) | `refraction.enabled` | true | bends the Sun, Moon and stars through the table (off: unbent, turbulence keeps running) |
+| Mirage strength (x) (Sky) | `refraction.mirage` | 1 | × the surface layer's and inversion's temperature steps (0-5) |
+| Dispersion / green rim (x) (Sky) | `refraction.dispersion` | 1 | × the physical dispersion: the green rim (0-10) |
+| Sun disc brightness (x) (Sky) | `refraction.sun_disc_gain` | 1 | × the Sun disc's physical radiance (0-10) |
+| Sun size (x real) (Sky) | `clouds.sun_size` | 1 | × the Sun's true angular radius (0.25-4; true near the Moon) |
+| Turbulence strength (x) (Sky > Seeing) | `refraction.turbulence` | 1 | × \( C_n^2 \): warp amplitude and star twinkle (0-20; 0 disables both) |
+| Turbulence cell size (x) (Sky > Seeing) | `refraction.cell_size` | 1 | × the eddy cells' angular scale (0.25-4) |
+| Turbulence speed (x) (Sky > Seeing) | `refraction.speed` | 1 | × the warp drift and twinkle frequency (0-4; 0 freezes) |
+| Eclipse glasses (View / Photometry) | `hud.right_panel.eclipse_glasses` | false | solar-filter view of the Sun's disc (exclusive with coronagraph) |
+| — | `refraction.fury_spot_msh` | 12000 | area of the Sun's Fury spot group in MSH (100-40000) |
+| — | `refraction.force_sea_air_dt` | -100 | forced surface-minus-air step in K; below -50 = from place and time |
+| — | `refraction.force_inversion_m` | -1 | below 0 = from place and time, 0 = none, above 0 = forced inversion height in m |
+| — | `refraction.force_inversion_dt` / `_dz` | 2 / 15 | forced inversion's warming (K) and thickness (m) |
 
 ## Debugging
 
 Harness `refraction [rebuild]` prints the profile, the apparent horizon, the Sun's refraction and visible share,
 samples of the apparent-to-true map, the sunspot groups (`sunspot_groups`, `solar_cycle`) and the build time; `state`
-carries the same under `refraction`. The `force_*` keys set up a mirage or an inversion on demand.
+carries the same under `refraction`, `sun` (`size_x`, `drawn_radius_deg`), and `turbulence`. The `force_*` keys set
+up a mirage or an inversion on demand.
 
 ## Where in the code
 
@@ -194,6 +236,8 @@ carries the same under `refraction`. The `force_*` keys set up a mirage or an in
 |---|---|
 | `src/simulations/Refraction.h`, `Refraction.cpp` | `refr::Profile`, `refr::build()` (the tracer), `refr::lookup()`, `refr::saemundsson()` |
 | `src/simulations/SatelliteSimRefraction.cpp` | `refrProfileAt()`, `updateRefraction()`, `refrDerive()`, `fillSunspots()`, `refractEnu()`, `refractionJson()` |
-| `shaders/sat_sky.frag` | `refrLookup()`, `refrTau()`, `sunspotFactor()`, the Sun disc block |
-| `shaders/star_point.vert` | the stars' jitter and twinkle from `meshPx` |
+| `src/simulations/SatelliteSimTurbulence.cpp` | `createTurbWarp()`, eddy-band UBO and dispatch |
+| `shaders/sat_sky.frag` | `refrLookup()`, `refrTau()`, `sunspotFactor()`, the Sun disc and cloud aureole |
+| `shaders/turb_warp.frag` | screen-space turbulence warp and sub-pixel blur |
+| `shaders/star_point.vert` | the stars' brightness twinkle from `meshPx` |
 | `src/simulations/SatelliteSim.cpp` | `updateStars()`, `updatePlanets()` |
