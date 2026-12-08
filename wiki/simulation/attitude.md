@@ -119,7 +119,9 @@ a = \mathbf{j}\cdot\hat{\mathbf{t}},\quad b = (\hat{\mathbf{k}}\times\mathbf{j})
 `track` maximises it: \( \theta = \operatorname{atan2}(b, a) \). `edge_on` zeroes it:
 \( \theta_1 = \operatorname{atan2}(-a, b) \) and \( \theta_2 = \theta_1 \pm \pi \), the one of smaller
 magnitude. `edge_on_continuous` always takes \( \theta_1 \), the solution that turns
-\( \hat{\mathbf{k}}\times\mathbf{j} \) toward the target. All are then clamped to \( \pm \) the joint limit (`jointLimitDeg`, default 180). When an
+\( \hat{\mathbf{k}}\times\mathbf{j} \) toward the target. All are then clamped to \( \pm \) the joint limit (`jointLimitDeg`, default 180). A joint with
+`limit_ref` `limb` (`jointLimitFromLimb`) adds the dip of the Earth's limb at the satellite's own radius,
+\( \arccos(R_\oplus / r) \), to that limit, on the CPU and in `sat_orbit.comp` alike. When an
 authored \( \mathbf{j} \) is not exactly perpendicular to \( \hat{\mathbf{k}} \), its component along
 the axis is removed first.
 

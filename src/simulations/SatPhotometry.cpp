@@ -629,6 +629,7 @@ SatPhotGeometry satPhotGeometry(const std::vector<AttitudeGroup> &groups, const 
     AttGeometry geo;
     geo.nadir = nadir;
     geo.velocity = r.orbit.velocity;
+    geo.radiusM = glm::length(r.orbit.posEci);
     geo.sun = sun;
     geo.siteIdeal = in.hasSiteIdeal ? in.siteIdeal : nadir;
     geo.tumbleAngle = r.orbit.tumbleAngle;
@@ -642,6 +643,28 @@ SatPhotGeometry satPhotGeometry(const std::vector<AttitudeGroup> &groups, const 
     // A station built module by module (2026-10-21): only the parts there on this date (SatComponent::sinceDays).
     g.buildDays = orbit.buildByDate ? tJ2000 / 86400.0 : 1e30;
     return g;
+}
+
+double satArrayPowerFrac(const std::vector<AttitudeGroup> &groups, const SatPhotGeometry &g)
+{
+    int trk = -1;
+    for (size_t gi = 0; gi < groups.size() && trk < 0; ++gi)
+        if (groups[gi].jointMode == JointMode::Track && groups[gi].jointTarget == AttTarget::Sun)
+            trk = (int)gi;
+    if (trk < 0 || g.poses.size() != groups.size())
+        return -1.0;
+    int leaf = trk; // the chain below the tracker (Starmind: array_track -> array, the flare-tilt child)
+    for (size_t gi = (size_t)trk + 1; gi < groups.size(); ++gi)
+        if (groups[gi].parent == leaf)
+            leaf = (int)gi;
+    // The tracked vector as the joint uses it: perpendicular to the joint axis (toGpuAttGroup's projection).
+    const glm::dvec3 axis = glm::normalize(glm::dvec3(groups[trk].jointAxis));
+    glm::dvec3 v = glm::dvec3(groups[trk].jointVector);
+    v -= glm::dot(v, axis) * axis;
+    if (glm::length(v) < 1e-9)
+        return -1.0;
+    const glm::dvec3 n = g.poses[(size_t)leaf].R * glm::normalize(v);
+    return std::max(0.0, glm::dot(n, g.sun)) * g.r.litFactor;
 }
 
 SatPhotResult evalSatPhotometry(const std::vector<AttitudeGroup> &groups, const std::vector<GpuSatLobe> &lobes,

@@ -498,9 +498,39 @@ shell.
 **Brightness-mitigated variants (speculative).** Enabling "Brightness mitigation (speculative)" under
 Settings > Constellations > Orbital data centers (`photometry.brightness_mitigation`) switches any entry
 that defines `type_mitigated` in `constellations.json` to its mitigated satellite model without changing its
-orbits. Both Starmind variants use a black bus, gen-2 dielectric film over the nadir face and a dark array
-backsheet; the sun-synchronous variant keeps its arrays facing the Sun (sending their specular reflection
-sunward, away from night skies), while the 30 deg variant holds its arrays within 22 deg of flat.
+orbits. Both Starmind variants use a black bus whose nadir face is gen-2 dielectric film and a dark array
+backsheet. Their arrays track the Sun down to a floor: they stop turning once the cell face would point less
+than 20 deg (sun-synchronous) or 45 deg (30 deg shells) above the satellite's horizontal.
+
+The floor is chosen against two failure modes. An array tilted toward the Earth shows its cells to the ground,
+which in twilight is the brightest thing on the satellite. An array clamped flatter than the Earth's limb
+(the limb dips \( \arccos(R_\oplus / r) \) below the horizontal: 23 deg at 560 km, 26 to 30 deg on the 686 to
+1002 km shells) shows its back to the Sun when the Sun is below the satellite's horizon but above the limb, and
+the 631 m\(^2\) back is then about magnitude 3 to 4 from the ground. A floor never lets the back face the Sun.
+Starlink's rule, arrays edge-on to the limb, satisfies both conditions exactly; as a fixed 22 deg it does so only
+at 550 km.
+
+Measured with the Satellite Light Statistics sweeps from Cerro Pachon (30 S) over three nights (an equinox
+and both solstices), counting Starmind brighter than magnitude 6 and at least 10 deg up, as Starmind-hours per
+night with the full roster's orbits flown by each attitude, and array power as a share of plain Sun tracking:
+
+| Attitude | SSO twilight / dark | SSO power | 30 deg twilight / dark | 30 deg power |
+|---|---|---|---|---|
+| As filed (bare aluminium nadir face, tracking) | 34,699 / 24,087 | 100% | 26,845 / 25,929 | 100% |
+| Mitigated materials, plain tracking | 18,129 / 2,798 | 100% | 18,397 / 7,923 | 100% |
+| Within 22 deg of flat | 8,371 / 3,286 | 38% | 5,374 / 9,887 | 64% |
+| Edge-on to the limb (`limit_ref` `limb`, `limit_deg` −1) | 7,018 / 90 | 44% | 3,354 / 962 | 68% |
+| Floor 20 deg (shipped SSO) | 9,467 / 286 | 92% | 12,810 / 2,027 | 95% |
+| Floor 45 deg (shipped 30 deg) | 5,120 / 36 | 70% | 3,799 / 227 | 84% |
+
+"Twilight" is the Sun 6 to 18 deg below the horizon, "dark" more than 18 deg. Within 22 deg of flat is worse in
+full darkness than plain tracking on the 30 deg shells, for the reason above. On the shipped roster the mean number of
+Starmind brighter than magnitude 6 in a fully dark sky at Cerro Pachon falls from 4,201 to 43 at the equinox, 8,341 to 236
+on June 21 and 3,449 to 30 on December 21. <!-- history-ok -->
+What stays bright is front-lit cells in SSO twilight and earthshine on the white radiators of the 30 deg shells:
+second-surface-mirror radiators would take the 30 deg twilight count from 3,799 to 186, and the shipped variants
+do not fly them. The global flare-mitigation tilt works against a floor: on a clamped array it turns the back
+toward the Sun again.
 
 ### The Reflect Orbital roster
 

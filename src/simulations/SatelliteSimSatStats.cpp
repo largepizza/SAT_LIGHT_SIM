@@ -1200,7 +1200,10 @@ bool SatelliteSim::satStatsExportCsv(std::string &outPath, std::string &err)
     std::filesystem::create_directories(dir, ec);
     char stamp[32];
     formatUtcStamp(st.liveSimT, stamp, sizeof(stamp), true, true);
-    const std::filesystem::path path = dir / ("satstats_" + seriesKind + "_" + stamp + ".csv");
+    // The cut goes in the name too: one sweep exported at several thresholds / elevations must not overwrite itself.
+    char cut[48];
+    snprintf(cut, sizeof(cut), "_m%g_e%g_%s", st.magThresh, kElevCutoffDeg[st.elevIdx], skyGated ? "sky" : "phys");
+    const std::filesystem::path path = dir / ("satstats_" + seriesKind + "_" + stamp + cut + ".csv");
 
     std::ofstream f(path, std::ios::out | std::ios::trunc);
     if (!f)
@@ -1419,7 +1422,10 @@ bool SatelliteSim::satStatsExportJson(std::string &outPath, std::string &err)
     std::filesystem::create_directories(dir, ec);
     char stamp[32];
     formatUtcStamp(satStats_->liveSimT, stamp, sizeof(stamp), true, true);
-    const std::filesystem::path path = dir / (std::string("satstats_") + stamp + ".json");
+    char cut[48];
+    snprintf(cut, sizeof(cut), "_m%g_e%g_%s", satStats_->magThresh, kElevCutoffDeg[satStats_->elevIdx],
+             satStats_->magMode == 1 ? "sky" : "phys");
+    const std::filesystem::path path = dir / (std::string("satstats_") + stamp + cut + ".json");
     std::ofstream f(path, std::ios::out | std::ios::trunc);
     if (!f)
     {

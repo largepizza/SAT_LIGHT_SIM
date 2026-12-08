@@ -202,7 +202,7 @@ been run through a copy of the V1.0 campaign (twilight, ≥ 20°, fully sunlit) 
 | ISS | −0.59 (about −2.5 overhead at 415 km) | observers report −2 to −4 on favourable passes; dimensions sourced, every surface material an estimate |
 | Tiangong | 0.73 (about −1.3 overhead at 386 km) | attitude and materials estimated |
 | Starship HLS depot | 2.20, sd 1.3 | length, solar band, attitude and the bare-steel skin are estimates; the real depot's insulating tiles are unpublished |
-| SpaceX AI satellite (Starmind AI1) | mean 3.37 (SSO 565 km), 3.40 (SSO 985 km), 3.30 (30° 559 km); mitigated variants: 7.04 / 6.49 / 7.97 | predictions from `tools/benchmarks/starmind_predict.py` (3000 samples, Sun ≤ −6°, el ≥ 20°); bare 30 m² aluminium nadir face and 631 m² solar array (`75 m` span, `30 m` radiators) |
+| SpaceX AI satellite (Starmind AI1) | mean 3.37 (SSO 565 km), 3.40 (SSO 985 km), 3.30 (30° 559 km); mitigated variants: 7.79 / 7.25 / 8.38 (medians 8.40 / 8.62 / 8.69) | predictions from `tools/benchmarks/starmind_predict.py` (3000 samples, Sun ≤ −6°, el ≥ 20°); bare 30 m² aluminium nadir face and 631 m² solar array (`75 m` span, `30 m` radiators) |
 | Reflect Orbital mirror | — | 55 × 55 m quad-sail (four scalloped aluminised-film quadrants on crossed booms, 2819.3 m² film; Beckmann `mirror` preset with 0.008 diffuse albedo) |
 | Haven-1 | 2.98 | layouts of every future station from the operators' concept art and published dimensions |
 | Haven-2 | 0.78 | four radially docked modules, a pair of wings on each |

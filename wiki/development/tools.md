@@ -35,7 +35,7 @@ status, and any unexplained part).
 | `--set [<model>/]<material>.<field>=<value>` | override a material after loading (echoed into reports) |
 | `--summarize-samples <csv>` | statistics of a samples CSV (a SatBench run's, or the app's bulk export); checks a run's own statistics are reproduced |
 | `--replay-trace <csv> [--models-dir D]` | re-evaluate an exported magnitude trace from the inputs in its header and check every row matches |
-| `--pass <spec.json> [--pass-out <out.json>]` | evaluate a satellite along a given track of states (for example a TLE propagated with SGP4) sample by sample, with occlusion and extinction; how real passes are replayed against observations (repeatable without `--pass-out`) |
+| `--pass <spec.json> [--pass-out <out.json>]` | evaluate a satellite along a given track of states (for example a TLE propagated with SGP4) sample by sample, with occlusion and extinction; how real passes are replayed against observations (repeatable without `--pass-out`); each sample also carries `array_power`, the Sun-tracking array's output as a share of Sun-facing (`satArrayPowerFrac()`) |
 | `--dump-json <out.json>` | the model's triangles, its lobes at several budget levels, lobe-against-brute-force validation samples and brightness spheres, for visualisation; `MODEL` in the path is replaced by the model id |
 | `--flare-tilt <deg>` | the flare-mitigation tilt the attitude law applies |
 

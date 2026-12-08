@@ -286,6 +286,12 @@ struct SatPhotGeometry
 SatPhotGeometry satPhotGeometry(const std::vector<AttitudeGroup> &groups, const SatOrbitElems &orbit, double tJ2000,
                                 const SatPhotInputs &in);
 
+// Solar-array power (2026-12-07): the share of a Sun-facing array's power a model's Sun-tracking array makes now. The
+// array is the first group whose joint tracks the Sun; its tracked vector, carried through every joint of the chain below
+// it (a "limit_deg" clamp, the flare-mitigation tilt), is dotted with the Sun and scaled by the Earth-shadow factor.
+// -1 when the type has no Sun-tracking joint (or `g` has no poses).
+double satArrayPowerFrac(const std::vector<AttitudeGroup> &groups, const SatPhotGeometry &g);
+
 // Evaluates one satellite. Geometry model: `lobes` non-empty (SatelliteType::lobes, or a SatModel's
 // bakeSatLobes()). Otherwise `legacy` must be given and the legacy two-surface flux is mirrored.
 // `occ` (Phase 3b, buildSatOcclusion) adds occlusion between parts: sunlight needs both rays clear,

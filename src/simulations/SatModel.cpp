@@ -152,6 +152,11 @@ AttitudeGroup parseAttitudeGroupJson(const nlohmann::json &jg, size_t idx, std::
         g.jointVector = jsonVec3(jj, "vector", g.jointVector);
         g.jointTarget = jsonTarget(jj, "target", g.jointTarget, where, warn);
         g.jointLimitDeg = jj.value("limit_deg", g.jointLimitDeg);
+        const std::string ref = jj.value("limit_ref", std::string("rest"));
+        if (ref == "limb")
+            g.jointLimitFromLimb = true;
+        else if (ref != "rest")
+            warn.push_back(where + ": unknown joint limit_ref '" + ref + "' (rest | limb)");
         g.jointAngleDeg = jj.value("angle_deg", g.jointAngleDeg);
     }
     // A child's hinge axis IS its joint axis — the hinge block wins over joint.axis.
@@ -234,6 +239,8 @@ nlohmann::json attitudeGroupToJson(const AttitudeGroup &g, const std::vector<Att
             jj["vector"] = vecJson(g.jointVector);
             jj["target"] = attTargetName(g.jointTarget);
             jj["limit_deg"] = g.jointLimitDeg;
+            if (g.jointLimitFromLimb)
+                jj["limit_ref"] = "limb";
         }
         if (g.jointMode == JointMode::FixedAngle)
             jj["angle_deg"] = g.jointAngleDeg;
@@ -283,6 +290,7 @@ GpuAttGroup toGpuAttGroup(const std::vector<AttitudeGroup> &groups, int gi)
     o.jointTarget = (uint32_t)g.jointTarget;
     o.jointVectorT = attTriadCoords(groups, gi, vec);
     o.jointLimitRad = glm::radians(g.jointLimitDeg);
+    o.jointLimitLimb = g.jointLimitFromLimb ? 1.0f : 0.0f;
     o.jointAngleRad = glm::radians(g.jointAngleDeg);
     o.parent = g.parent >= 0 ? (uint32_t)g.parent : 0xFFFFFFFFu;
     return o;
@@ -383,6 +391,11 @@ std::vector<GroupPose> evalGroupPoses(const std::vector<AttitudeGroup> &groups, 
                     theta = std::abs(th1) <= std::abs(th2) ? th1 : th2;
                 }
                 double lim = glm::radians((double)g.jointLimitDeg);
+                if (g.jointLimitFromLimb)
+                {
+                    const double r = geo.radiusM > kAttEarthRadiusM ? geo.radiusM : kAttDefaultRadiusM;
+                    lim += std::acos(kAttEarthRadiusM / r);
+                }
                 theta = std::clamp(theta, -lim, lim);
             }
             glm::dmat3 Rj = axisAngle(k, theta);

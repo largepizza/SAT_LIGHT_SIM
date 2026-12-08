@@ -346,7 +346,9 @@ click-to-highlight and Pin Baseline A/B deltas), integrated diffuse sky brighten
 `Delta mag/arcsec^2`, `ucd/m^2`, unresolved fog share), survey exposure-contamination estimates across four presets
 (Rubin/LSST, Wide-field Astro, Deep-sky Scope, All-sky Camera), multi-series twilight-shaded time curves (Live tape,
 Night, 24h, June vs December Solstices), a magnitude CDF/histogram plot (`UIPlot`), and self-describing CSV
-(`sat-light-sim-stats-curve/1`) and JSON (`sat-light-sim-stats/1`) exports under `user_data/exports/`.
+(`sat-light-sim-stats-curve/1`) and JSON (`sat-light-sim-stats/1`) exports under `user_data/exports/`, named
+`satstats_<series>_<stamp>_m<mag>_e<elev>_<phys|sky>` so exports of different cuts do not overwrite each other. The
+pass runs without part occlusion.
 
 ## Where in the code
 

@@ -401,6 +401,7 @@ bool selfTestModel(const SatModel &m, const std::vector<SatTri> &tris, int budge
         // Brute force over posed triangles, same poses, same sources.
         AttGeometry geo;
         geo.nadir = st.nadir;
+        geo.radiusM = glm::length(st.posEci);
         geo.velocity = st.velocity;
         geo.sun = in.sunDirEci;
         geo.siteIdeal = in.hasSiteIdeal ? in.siteIdeal : st.nadir;
@@ -571,6 +572,7 @@ bool selfTestOcclusion(const SatModel &m, const std::vector<SatTri> &tris, int s
         // Reference: posed triangles, 25+ points each (baryFor), rays against all other triangles.
         AttGeometry geo;
         geo.nadir = so.nadir;
+        geo.radiusM = glm::length(so.posEci);
         geo.velocity = so.velocity;
         geo.sun = in.sunDirEci;
         geo.siteIdeal = in.hasSiteIdeal ? in.siteIdeal : so.nadir;

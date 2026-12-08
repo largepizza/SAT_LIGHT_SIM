@@ -1,5 +1,25 @@
 # Changelog
 
+## v1.2.6 — 2026-12-07
+
+A Starmind attitude release: the brightness-mitigated Starmind fly a Sun-tracking floor benchmarked with the
+Satellite Light Statistics sweeps, their mirror film becomes the bus's nadir face, the Info window shows array power,
+attitude joints can be limited relative to the Earth's limb, and statistics exports no longer overwrite each other.
+
+### Changed
+
+- **Brightness-mitigated Starmind fly a new array attitude.** With *Brightness mitigation (speculative)* on, the arrays follow the Sun but never tilt their cells below a floor above the satellite's horizon: 20° in the sun-synchronous planes, 45° in the 30° shells (was: tracking in the sun-synchronous planes, within 22° of flat in the 30° shells). Measured with the Satellite Light Statistics sweeps at Rubin Observatory, the mean number of Starminds brighter than mag 6 above 10° in full darkness falls from 4,201 to 43 at the equinox (8,341 to 236 on June 21) against the design as filed. The 22° rule lit the arrays' backs from below on the higher shells and showed more satellites in full darkness than plain Sun tracking; the floor keeps 92% (sun-synchronous) and 84% (30°) of the arrays' power, against 64% for the old rule.
+- **The mitigated Starmind's mirror film is its nadir face.** Its bus is now built of panels, so no painted face sits hidden under the film (that face glinted in the Satellite Light Statistics counts, which do not model part occlusion).
+
+### Added
+
+- **Array power in the satellite Info window.** ORBIT → Power shows a modelled satellite's solar-array output now, as a share of facing the Sun (its attitude limits, the flare-mitigation tilt and the Earth's shadow included).
+- **Attitude joints can be limited relative to the Earth's limb** (`"limit_ref": "limb"`): the clamp follows the limb's dip at each satellite's altitude.
+
+### Fixed
+
+- Satellite Light Statistics exports carry their cut in the file name (`_m6_e10_phys`), so exporting one sweep at several thresholds no longer overwrites the previous file.
+
 ## v1.2.5 — 2026-12-07
 
 A feature and accuracy release introducing the GPU-backed Satellite Light Statistics profiling panel, horizon & limb

@@ -68,6 +68,15 @@ also now owns the attitude types (`AttTarget`/`AttLaw`/`JointMode`/`AttitudeGrou
   (`MeshComponents` binding 7, `instPivotOffset`). Any child group, including one with children of its
   own: the offset involves only the component's group and its parent (the ISS's Zvezda arrays pivot
   on the SARJ group, which carries the beta group).
+  **Joint limit from the limb (2026-12-07):** a Track/EdgeOn joint's `"limit_ref": "limb"` makes its clamp
+  `limit_deg` + acos(R / r) at the satellite's own radius (`AttitudeGroup::jointLimitFromLimb`; GPU
+  `AttGroup.jointLimitLimb` in the old pad slot, `orb.R_sat`; CPU `AttGeometry::radiusM`, which every orbit-driven
+  caller sets — 0 falls back to a 560 km orbit, `kAttDefaultRadiusM`, for the illustrative/tool poses only). It is
+  Starlink's "arrays edge-on to the Earth's limb" at any altitude. GPU/CPU parity measured 2026-12-07 on clamped
+  690-970 km Starminds in twilight: |dmag| < 5e-5.
+  **Array power** (`satArrayPowerFrac`, SatPhotometry): the first group tracking the Sun is the array; its tracked
+  vector carried down the chain below it (clamp, flare tilt) dotted with the Sun, times the shadow factor. The Info
+  window's ORBIT "Power" row shows it for model types ("% of Sun-facing"); `SatModelTool --pass` writes `array_power`.
   All vectors in a tree use the ROOT's triad coordinates; on the GPU `typeFrames()` builds up to 4
   world frames parents-first into fixed registers (`pickFrame` selects — no dynamically indexed
   local array). `evalGroupPoses()` is the CPU mirror (hand-kept in step with `groupFrame()`).
@@ -265,6 +274,33 @@ also now owns the attitude types (`AttTarget`/`AttLaw`/`JointMode`/`AttitudeGrou
   + (LTAN - 12) h (+- `ltan_spread_deg`), the LTAN picked from the node draw itself (no extra random number: other
   benchmarks' samples are unchanged). Uniform nodes over a 97-100 deg shell are NOT the dawn-dusk geometry (Starmind's
   old m1000 3.60 was that). Prediction runs (no observations): `tools/benchmarks/starmind_predict.py`.
+- **Starmind attitude benchmark (2026-12-07).** Brightness-mitigated array laws compared on identical orbits: a
+  scratch roster set flying each variant on the Starmind SSO and 30 deg entries (~500k each, 22 entries, ~11M
+  satellites in one launch), Satellite Light Statistics Night + Solstice sweeps at Rubin (Cerro Pachon), physical V,
+  mag <= 6, el >= 10 deg, Kessler off; power = orbit-average `array_power` over each shell's orbits through 2037
+  (`SatModelTool --pass`). Starmind-hours per night (mean of equinox / Jun 21 / Dec 21), twilight -6..-18 | dark < -18,
+  power as a share of tracking:
+
+  | law | SSO twi / dark | SSO power | 30 deg twi / dark | 30 deg power |
+  |---|---|---|---|---|
+  | as filed (aluminium, tracking) | 34,699 / 24,087 | 100% | 26,845 / 25,929 | 100% |
+  | mitigated, tracking | 18,129 / 2,798 | 100% | 18,397 / 7,923 | 100% |
+  | within 22 deg of flat (the old 30 deg variant) | 8,371 / 3,286 | 38% | 5,374 / 9,887 | 64% |
+  | limb, `limit_ref` limb, -1 deg | 7,018 / 90 | 44% | 3,354 / 962 | 68% |
+  | floor 0 / 10 / 20 deg | 14,648 / 1,162; 11,911 / 647; **9,467 / 286** | 99 / 97 / **92%** | 12,810 / 2,027 (20) | 95% (20) |
+  | floor 30 / 45 deg | 7,419 / 78; 5,120 / 36 | 85 / 70% | 8,506 / 512 (35); **3,799 / 227 (45)** | 89 / **84%** |
+  | floor 45 + `osr_radiator` radiators | | | 186 / 8 | 84% |
+
+  The 22 deg clamp is worse in darkness than tracking: with the Sun between 22 deg and the limb dip (26-30 deg at
+  686-1002 km) below a satellite's horizon, it still lights the satellite, and the clamped array's BACK faces it (mag
+  3-4 overhead). Hiding the cells (within the dip of zenith) and keeping the back dark (within 90 deg of the Sun) are
+  both met only edge-on to the limb; the floor keeps tracking past it instead. With the floor, the 30 deg shells'
+  twilight count is the white radiators' earthshine (OSR radiators: 20x fewer); the SSO's is the front-lit cells.
+  The film matters in darkness: SSO floor 20 with the nadir face painted black instead, 16,097 / 9,740. A flare-
+  mitigation tilt on top of a clamp turns the back toward the Sun again (flat 22 + 20 deg tilt: dark 9,887 -> 28,649).
+  Main roster at Rubin, mean Starmind count brighter than mag 6 above 10 deg in full darkness, as filed -> mitigated:
+  equinox 4,201 -> 43, Jun 21 8,341 -> 236, Dec 21 3,449 -> 30 (twilight 29,275 -> 4,661; 49,881 -> 14,237; 15,438 ->
+  2,811). Scripts: the session's scratch `make_bench2.py` / `analyze.py` / `power.py` (not kept); the method is above.
 - **Provenance** (`sources` block in a model file, milestone M4): entries `{subject | subjects[],
   status: sourced|derived|estimate|calibrated, value, source}` — `SatModel::sources`, checked by
   `unexplainedModelParts()`. Every group, component and model-local material must be covered;
@@ -986,10 +1022,12 @@ also now owns the attitude types (`AttTarget`/`AttLaw`/`JointMode`/`AttitudeGrou
   **brightness-mitigated variants** (`spacex_ai_sat_mitigated_sso.json`, `_30.json`, GENERATED from it by
   `tools/make_starmind_mitigated.py` — rerun after editing the base; `--check`) are what
   `photometry.brightness_mitigation` flies (constellations.json `type_mitigated`; SatelliteSim::applyConstMitigation
-  rebuilds the roster on a change): the bus black, the gen-2 dielectric film over its nadir face, a dark array
-  backsheet (11 lobes); the 30 deg variant's arrays track within 22 deg of flat (V2 Mini's conops), the SSO
-  variant's keep facing the Sun (in a dawn-dusk orbit the cell face's specular goes back sunward, never into a
-  night sky, and flat arrays would lose most of the power). Speculative: SpaceX has stated no mitigation), `reflect_orbital.json` (Reflect Orbital's published quad sail since 2026-11-04 — see "Reflect Orbital quad sail" below;
+  rebuilds the roster on a change): the bus black, the gen-2 dielectric film AS its nadir face (since 2026-12-07 the
+  bus is built of single-sided panels: a film plane 1 cm over a painted box face left a face only part occlusion hid,
+  which the Satellite Light Statistics pass does not run — its grazing glint was most of the "mitigated" count in
+  full darkness), a dark array backsheet (10 lobes). Attitude (2026-12-07 benchmark, below): the arrays track the Sun
+  with a FLOOR — the cell face never points less than 20 deg (SSO) / 45 deg (30 deg shells) above the satellite's
+  horizon (gimbal `limit_deg` 70 / 45). Speculative: SpaceX has stated no mitigation), `reflect_orbital.json` (Reflect Orbital's published quad sail since 2026-11-04 — see "Reflect Orbital quad sail" below;
   until then a 55 m square membrane mirror; on `sun_reflect_ground_site`; its beams take
   the mirror's area and F0 from the lobes along the site-aimed axis — `bakeModelType` writes them into
   the legacy `crossSectionM2`/`mirrorFrac` the beam code reads, which a model type had left at 10 m²

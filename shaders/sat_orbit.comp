@@ -507,7 +507,10 @@ mat3 groupFrame(AttGroup g, mat3 parentF, SatOrbit orb, vec3 nadir, vec3 vel, ve
             float th2 = th1 + (th1 < 0.0 ? PI : -PI);
             theta = (abs(th1) <= abs(th2)) ? th1 : th2;
         }
-        theta = clamp(theta, -g.jointLimitRad, g.jointLimitRad);
+        // "limit_ref": "limb": the limit is measured from the Earth's limb at this satellite's radius (a
+        // nadir-locked array held within it is edge-on to, or turned away from, every line of sight from the ground).
+        float lim = g.jointLimitRad + (g.jointLimitLimb > 0.5 ? acos(R_EARTH / orb.R_sat) : 0.0);
+        theta = clamp(theta, -lim, lim);
     }
     return mat3(rotateAboutAxis(F[0], k, theta), rotateAboutAxis(F[1], k, theta),
                 rotateAboutAxis(F[2], k, theta));
