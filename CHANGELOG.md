@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## v1.2.5 — 2026-12-07
+
+A feature and accuracy release introducing the GPU-backed Satellite Light Statistics profiling panel, horizon & limb
+Rayleigh reddening on satellite flares, exact limb-darkened solar-disc photometry for ultra-sharp Reflect Orbital
+mirrors, continuous cloud evolution during timelapses, an explicit MIT license for the project's source code with a
+refreshed app icon, and a full wiki refresh.
 
 ### Added
 
@@ -11,6 +16,10 @@
   and deep-space satellites stay neutral white while low-elevation and Earth-limb flares shift smoothly through warm
   yellow to amber-orange across point sprites, bloom coronas, and diffraction glares — matching the reddened Reflect
   Orbital beams.
+- **MIT source license & refreshed app icon.** Added `LICENSE.md` releasing SAT LIGHT SIM's own source code under the
+  MIT License (while third-party assets and adapted shaders retain their notices in `THIRD_PARTY_NOTICES.txt`), updated
+  `assets/icon.png` and `resources/windows/app.ico`, and added `tools/make_app_ico.py` to regenerate the multi-size
+  Windows icon.
 
 ### Fixed
 
