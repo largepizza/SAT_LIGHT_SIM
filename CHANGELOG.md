@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## v1.2.6 — 2026-12-07
+
+A Starmind attitude release: the brightness-mitigated Starmind fly a Sun-tracking floor benchmarked with the
+Satellite Light Statistics sweeps, their mirror film becomes the bus's nadir face, the Info window shows array power,
+attitude joints can be limited relative to the Earth's limb, and statistics exports no longer overwrite each other.
 
 ### Changed
 
