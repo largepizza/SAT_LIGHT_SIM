@@ -7,15 +7,22 @@ SpaceX has published no brightness mitigation for Starmind (its January 2026 nar
 "industry-leading brightness mitigations"). These variants apply Starlink's published measures to the AI1 so the
 sim can show what they would buy (photometry.brightness_mitigation; constellations.json "type_mitigated"):
 
-  both orbits   the bus black (Low Reflectivity Black, SpaceX 2022) with the gen-2 dielectric mirror film over its
-                nadir face (a narrow specular lobe in place of bare aluminium's broad one), and an opaque dark array
-                backsheet (V2 Mini) in place of the white substrate
-  SSO           the arrays keep tracking the Sun. In a dawn-dusk orbit the Sun stays 58-82 deg off the orbit plane,
-                so the cell face looks at the Sun and its specular goes back sunward, out of every night observer's
-                sky; holding the arrays flat would cost most of the power all orbit long
-  30 deg        Starlink's on-station conops (V2 Mini): the arrays track the Sun but stay within 22 deg of flat,
-                so near the terminator the lit cell face looks up and the dark back down (~17% of orbit-average
-                power with the Sun in the orbit plane; SpaceX quotes ~25% for "terminator tracking")
+  both orbits   the bus black (Low Reflectivity Black, SpaceX 2022) with the gen-2 dielectric mirror film as its nadir
+                face (a narrow specular lobe in place of bare aluminium's broad one), and an opaque dark array backsheet
+                (V2 Mini) in place of the white substrate
+  attitude      a FLOOR on the Sun-tracking arrays: they track the Sun exactly until the cell face would point
+                less than FLOOR_DEG above the satellite's local horizontal, and hold there (the gimbal limit is
+                90 - floor; the bus is nadir-locked). The cells then never look down at the
+                night side under them, and their back never turns to the Sun. SSO floor 20 deg (92% of tracking's
+                orbit-average power), 30 deg shells floor 45 deg (84%).
+
+Why not Starlink's "within 22 deg of flat" (2026-12-07 attitude benchmark, Rubin, equinox + solstice nights, Satellite
+Light Statistics): Starlink holds its arrays edge-on to the Earth's limb, which IS ~22 deg at 550 km, but the limb dips
+26-30 deg at the Starmind 30 deg shells' 686-978 km. When the Sun is between 22 deg and the limb dip below a satellite's
+horizon (it is still lit, and seen from astronomically dark sites) the 22 deg clamp turns the 631 m2 array's back to
+the Sun, mag 3-4: more Starminds brighter than mag 6 in full darkness than with no mitigation of the attitude at all,
+at 64% of tracking's power. Floor 45 deg: 40x fewer in darkness, 30% fewer in twilight, at 84%. (The joint can also
+follow the limb exactly - "limit_ref": "limb" - which fixes the backs at 67.5% power; the floor still does better.)
 
 The base model stays the source of truth for geometry, stowage and deployment: rerun this after editing it.
 """
@@ -31,23 +38,37 @@ BASE = MODELS / "spacex_ai_sat.json"
 SPACEX_2022 = ("SpaceX, 'Brightness Mitigation Best Practices for Satellite Operators' (2022, "
                "api.starlink.com/public-files/BrightnessMitigationBestPracticesSatelliteOperators.pdf)")
 MALLAMA_2023 = "Mallama, Cole, Harrington & Maley 2023 (arXiv:2306.06657) section 5"
+# Lowest elevation of the cell face above the satellite's local horizontal (see the docstring).
+FLOOR_DEG = {"sso": 20.0, "30": 45.0}
+
 SPECULATIVE = ("SPECULATIVE: SpaceX states no mitigation for Starmind (sdross0/orbital-datacenter-brightness "
                "ASSUMPTIONS.md rev. 5; FCC DA 26-1273 imposes none). ")
 
 
-def film(name, x, fold):
-    c = {
-        "name": name,
-        "type": "plane",
-        "group": "bus",
-        "size": [4.99, 3.0],
-        "position": [x, 0, 0.31],
-        "single_sided": True,
-        "material": "dielectric_mirror_gen2",
-    }
-    if fold is not None:
-        c["fold"] = copy.deepcopy(fold)
-    return c
+def bus_panels(box):
+    """One bus half (a 4.99 x 3 x 0.6 m box) as single-sided panels: the gen-2 film IS its nadir face, black paint the
+    zenith, the two sides and the outer end. A box under a film 1 cm proud kept a painted nadir face that only part
+    occlusion hid (the Satellite Light Statistics pass has none: its grazing glint counted as the satellite), and the two
+    halves' inner ends face each other across 2 cm, never seen. The -X half keeps its launch fold on every panel."""
+    x = box["position"][0]
+    sx, sy, sz = box["size"]
+    side = 1.0 if x > 0 else -1.0
+    tag = "posx" if x > 0 else "negx"
+    def panel(name, size, pos, rot, material):
+        c = {"name": "bus_%s_%s" % (name, tag), "type": "plane", "group": "bus", "size": size, "position": pos,
+             "single_sided": True, "material": material}
+        if rot:
+            c["rotation_deg"] = rot
+        if "fold" in box:
+            c["fold"] = copy.deepcopy(box["fold"])
+        return c
+    return [
+        panel("nadir_film", [sx, sy], [x, 0, sz / 2], None, "dielectric_mirror_gen2"),
+        panel("zenith", [sx, sy], [x, 0, -sz / 2], [180, 0, 0], "bus_metal"),
+        panel("side_py", [sx, sz], [x, sy / 2, 0], [-90, 0, 0], "bus_metal"),
+        panel("side_ny", [sx, sz], [x, -sy / 2, 0], [90, 0, 0], "bus_metal"),
+        panel("end", [sz, sy], [x + side * sx / 2, 0, 0], [0, 90 * side, 0], "bus_metal"),
+    ]
 
 
 def variant(base, orbit):
@@ -56,12 +77,10 @@ def variant(base, orbit):
     m["name"] = "SpaceX Starmind AI1, brightness-mitigated (%s)" % ("sun-synchronous" if sso else "30 deg shells")
     m["note"] = (
         "GENERATED by tools/make_starmind_mitigated.py from spacex_ai_sat.json - do not edit. " + SPECULATIVE +
-        "Starlink's measures on the AI1: the bus black with the gen-2 dielectric mirror film over its nadir face, "
-        "the array backs an opaque dark backsheet; " +
-        ("the arrays keep tracking the Sun (in a dawn-dusk orbit their specular goes back sunward, out of the "
-         "night sky)." if sso else
-         "the arrays track the Sun within 22 deg of flat (Starlink's on-station conops), so near the terminator "
-         "the lit face looks up.") +
+        "Starlink's measures on the AI1: the bus black with the gen-2 dielectric mirror film as its nadir face, "
+        "the array backs an opaque dark backsheet; the arrays track the Sun but never point their cells less than "
+        "%.0f deg above the satellite's horizon (they never look down at the night side, and their backs never turn "
+        "to the Sun)." % FLOOR_DEG[orbit] +
         " Geometry, stowage and deployment are the base model's. Base note: " + base["note"])
 
     for mat in m["materials"]:
@@ -72,18 +91,20 @@ def variant(base, orbit):
             mat.clear()
             mat.update({"name": "array_back", "preset": "array_backsheet_dark"})
 
-    # The film over each bus half's nadir face (the -X half folds for launch with its bus half).
-    fold = next(c.get("fold") for c in m["components"] if c["name"] == "bus_negx")
-    comps = m["components"]
-    at = next(i for i, c in enumerate(comps) if c["name"] == "bus_negx") + 1
-    comps[at:at] = [film("nadir_mirror_film_posx", 2.505, None), film("nadir_mirror_film_negx", -2.505, fold)]
+    # Each bus half becomes panels whose nadir face is the film (bus_panels).
+    comps = []
+    for c in m["components"]:
+        comps += bus_panels(c) if c["name"] in ("bus_posx", "bus_negx") else [c]
+    m["components"] = comps
 
-    if not sso:
-        g = next(g for g in m["attitude_groups"] if g["name"] == "array_track")
-        g["joint"]["limit_deg"] = 22.0
+    g = next(g for g in m["attitude_groups"] if g["name"] == "array_track")
+    g["joint"]["limit_deg"] = 90.0 - FLOOR_DEG[orbit]  # the bus is nadir-locked: from zenith = 90 - elevation
 
     src = m["sources"]
     for s in src:
+        if "bus_posx" in s.get("subjects", []):  # the bus's geometry entry: now its panels
+            s["subjects"] = ["bus"] + [c["name"] for c in comps if c["name"].startswith("bus_") and
+                                       c["name"] not in ("bus_nadir_film_posx", "bus_nadir_film_negx")]
         if s.get("subject") == "bus_metal":
             s.update({"status": "estimate", "value": "Low Reflectivity Black paint (black_paint preset) on the bus",
                       "source": SPECULATIVE + SPACEX_2022 + ": 'Low Reflectivity Black' for complex parts."})
@@ -91,21 +112,21 @@ def variant(base, orbit):
             s.update({"status": "estimate", "value": "opaque dark-pigmented backsheet (array_backsheet_dark preset)",
                       "source": SPECULATIVE + SPACEX_2022 + ": an opaque pigment for the solar backsheet, so the "
                       "array back does not glow like a lampshade (V2 Mini)."})
-        elif s.get("subject") == "array_track" and not sso:
+        elif s.get("subject") == "array_track":
             s.update({"status": "estimate",
-                      "value": "both wings on one gimbal about the span axis, tracking the Sun but held within "
-                               "22 deg of flat (cells toward zenith)",
-                      "source": SPECULATIVE + MALLAMA_2023 + " (SpaceX private communication): 'Gen 2 Starlinks "
-                      "place the solar arrays edge-on to the Earth's limb'; the 22 deg limit is "
-                      "starlink_v2_mini.json's (benchmarked: 7.90 vs the published 7.87 at 1000 km). " +
-                      SPACEX_2022 + ": terminator tracking costs ~25% of power."})
-        elif s.get("subject") == "array_track" and sso:
-            s["value"] += (" (kept in the sun-synchronous variant: the Sun stays 58-82 deg off a dawn-dusk orbit's "
-                           "plane, so the cell face's specular goes back sunward, never into a night sky)")
+                      "value": "both wings on one gimbal about the span axis, tracking the Sun but never pointing the "
+                               "cells less than %.0f deg above the satellite's horizon (gimbal within %.0f deg of "
+                               "zenith)" % (FLOOR_DEG[orbit], 90.0 - FLOOR_DEG[orbit]),
+                      "source": SPECULATIVE + "Chosen by the 2026-12-07 attitude benchmark (tools/make_starmind_"
+                      "mitigated.py docstring): " + MALLAMA_2023 + " (SpaceX private communication): 'Gen 2 Starlinks "
+                      "place the solar arrays edge-on to the Earth's limb' - a 22 deg clamp at 550 km, which at the "
+                      "Starmind shells' 686-1002 km turns the array's back to the Sun; the floor keeps tracking past "
+                      "the limb instead. " + SPACEX_2022 + ": terminator tracking costs ~25% of power."})
     src.append({
-        "subjects": ["nadir_mirror_film_posx", "nadir_mirror_film_negx"],
+        "subjects": ["bus_nadir_film_posx", "bus_nadir_film_negx"],
         "status": "estimate",
-        "value": "gen-2 dielectric (Bragg) mirror film over the bus's nadir face, 0.01 m proud of it",
+        "value": "gen-2 dielectric (Bragg) mirror film as the bus's nadir face (the bus modelled as panels, so no "
+                 "painted face hides under it)",
         "source": SPECULATIVE + SPACEX_2022 + ": 'SpaceX covers the bottom of its satellites with a second-"
                   "generation dielectric mirror film'; the preset is starlink_v2_mini.json's.",
     })

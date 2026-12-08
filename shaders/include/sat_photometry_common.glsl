@@ -52,7 +52,8 @@ struct AttGroup {
     float jointLimitRad;
     float jointAngleRad;
     uint  parent;
-    float grpPad0, grpPad1;
+    float jointLimitLimb; // 1 = jointLimitRad is added to the limb dip acos(R_EARTH / R_sat) ("limit_ref": "limb")
+    float grpPad1;
 };
 
 struct SatType {

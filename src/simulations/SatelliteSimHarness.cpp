@@ -761,6 +761,7 @@ json SatelliteSim::harnessStateJson()
             AttGeometry geo;
             geo.nadir = pr.orbit.nadir;
             geo.velocity = pr.orbit.velocity;
+            geo.radiusM = glm::length(pr.orbit.posEci);
             geo.sun = in.sunDirEci;
             geo.siteIdeal = in.hasSiteIdeal ? in.siteIdeal : geo.nadir;
             geo.tumbleAngle = pr.orbit.tumbleAngle;
@@ -3973,6 +3974,7 @@ Status SatelliteSim::harnessExec(harness::Active &a)
             AttGeometry geo;
             geo.nadir = st.nadir;
             geo.velocity = st.velocity;
+            geo.radiusM = glm::length(st.posEci);
             geo.sun = sunDirEciAt(t);
             geo.siteIdeal = geo.nadir;
             geo.tumbleAngle = st.tumbleAngle;

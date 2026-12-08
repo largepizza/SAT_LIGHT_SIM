@@ -350,7 +350,8 @@
             "axis": { "$ref": "#/$defs/vec3" },
             "vector": { "$ref": "#/$defs/vec3" },
             "target": { "$ref": "#/$defs/att_target" },
-            "limit_deg": { "type": "number", "minimum": 0, "default": 180, "description": "Rotation clamp for track/edge_on." },
+            "limit_deg": { "type": "number", "minimum": -90, "default": 180, "description": "Rotation clamp for track/edge_on (with limit_ref 'limb', added to the Earth-limb dip, so it may be negative)." },
+            "limit_ref": { "type": "string", "enum": ["rest", "limb"], "default": "rest", "description": "'limb': the clamp is limit_deg plus the Earth-limb dip at the satellite's own radius, acos(R / r) (23.2 deg at 560 km, 29.6 at 960). On a nadir-locked parent whose tracked vector is zenith at rest, limit_deg 0 holds that face edge-on to the Earth's limb at every altitude." },
             "angle_deg": { "type": "number", "default": 0, "description": "Rotation for mode 'fixed'." }
           },
           "required": ["mode"],

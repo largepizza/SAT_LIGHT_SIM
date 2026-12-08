@@ -5192,6 +5192,21 @@ void SatelliteSim::updateViewerObserverInfo()
     }
     if (!type.isModel())
         return;
+    // A model's Sun-tracking array (2026-12-07): its power now, as a share of facing the Sun (the clamp of a
+    // brightness-mitigated array, the flare-mitigation tilt and the Earth's shadow included).
+    if (viewerOrbitCount == 4)
+    {
+        const SatPhotGeometry pg = satPhotGeometry(type.groups, e, t, in);
+        const double pw = satArrayPowerFrac(type.groups, pg);
+        if (pw >= 0.0)
+        {
+            if (pg.r.litFactor <= 0.0)
+                snprintf(viewerOrbitValue[4], sizeof(viewerOrbitValue[4]), "%s", tx(Txt::FmtArrayPowerShadow));
+            else
+                snprintf(viewerOrbitValue[4], sizeof(viewerOrbitValue[4]), tx(Txt::FmtArrayPower), pw * 100.0);
+            viewerOrbitCount = 5;
+        }
+    }
     const SatPhotResult r = evalSatPhotometry(type.groups, type.lobes, e, t, in, nullptr,
                                               satOcclusionForType(type) ? &type.occlusion : nullptr);
     const glm::dvec3 rel = r.orbit.posEci - obs;
@@ -5410,6 +5425,7 @@ void SatelliteSim::recordModelViewer(VkCommandBuffer cmd, float dt)
     else
         P = glm::normalize(glm::dvec3(obsDir)) * (satphot::kEarthRadiusM + (double)viewerAltM);
     const glm::dvec3 up = glm::normalize(P);
+    geo.radiusM = glm::length(P);
     glm::dvec3 east = glm::cross(glm::dvec3(0.0, 0.0, 1.0), up);
     east = glm::length(east) > 1e-9 ? glm::normalize(east) : glm::dvec3(1.0, 0.0, 0.0);
     const glm::dvec3 north = glm::cross(up, east);
@@ -6248,6 +6264,7 @@ void SatelliteSim::recordMeshScene(VkCommandBuffer cmd, VulkanContext &ctx, floa
         AttGeometry geo;
         geo.nadir = eciToEcef(r.orbit.nadir);
         geo.velocity = eciToEcef(r.orbit.velocity);
+        geo.radiusM = glm::length(r.orbit.posEci);
         geo.sun = eciToEcef(glm::dvec3(sunDirECI));
         geo.siteIdeal = in.hasSiteIdeal ? eciToEcef(in.siteIdeal) : geo.nadir;
         geo.tumbleAngle = r.orbit.tumbleAngle;

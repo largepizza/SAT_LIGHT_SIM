@@ -12,7 +12,7 @@
 //                  observer's geodetic height (WGS84) above the extinction's sphere
 //   samples        [{t_j2000, pos_eci_m[3], vel_eci_mps[3], obs_eci_m[3]}]  — the sim's ECI (GMST-rotated, = TEME)
 // output (JSON, "sat-light-sim-pass/1"): per sample the magnitude above the atmosphere and apparent, range,
-// elevation, phase, Earth-shadow factor, sun / earthshine split, the dominant lobe, each lobe's posed normal and
+// elevation, phase, Earth-shadow factor, sun / earthshine split, the Sun-tracking array's power (satArrayPowerFrac), the dominant lobe, each lobe's posed normal and
 // sunlit intensity (no occlusion), the root group's rotation (rest body -> ECI) and the Sun / observer directions
 // in the rest body frame (for plotting the observer on a model's brightness map).
 #include "pass_eval.h"
@@ -114,10 +114,12 @@ bool runPassCommand(const std::string &specPath, const std::string &outPath)
         in.obsEci = obs;
         in.flareTiltRad = tilt;
         const SatPhotResult r = evalSatPhotometry(m.groups, lobes, e, t, in, nullptr, occOn ? &occ : nullptr);
+        const double arrayPower = satArrayPowerFrac(m.groups, satPhotGeometry(m.groups, e, t, in));
 
         // The same poses the evaluator used, for the body-frame directions and the per-lobe terms.
         AttGeometry geo;
         geo.nadir = r.orbit.nadir;
+        geo.radiusM = glm::length(r.orbit.posEci);
         geo.velocity = r.orbit.velocity;
         geo.sun = glm::normalize(in.sunDirEci);
         geo.flareTiltRad = tilt;
@@ -158,6 +160,7 @@ bool runPassCommand(const std::string &specPath, const std::string &outPath)
                         {"lit", r.litFactor},
                         {"intensity_sun", r.intensitySun},
                         {"intensity_earth", r.intensityEarth},
+                        {"array_power", arrayPower}, // satArrayPowerFrac: -1 = no Sun-tracking array
                         {"dominant_lobe", r.dominantLobe},
                         {"sun_body", j3(sunB)},
                         {"obs_body", j3(obsB)},

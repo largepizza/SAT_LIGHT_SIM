@@ -72,6 +72,10 @@ enum class JointMode : uint32_t
 // Upper bound on groups per type the GPU record carries (root + children, parents first).
 // Must match SatType::groups in sat_orbit.comp.
 static constexpr int kMaxAttitudeGroups = 4;
+// The Earth radius the attitude limb uses (= satphot::kEarthRadiusM = R_EARTH in sat_photometry_common.glsl), and the
+// radius a "limit_ref": "limb" joint assumes when an AttGeometry gives none (a 560 km orbit).
+static constexpr double kAttEarthRadiusM = 6371000.0;
+static constexpr double kAttDefaultRadiusM = kAttEarthRadiusM + 560000.0;
 
 struct AttitudeGroup
 {
@@ -88,6 +92,10 @@ struct AttitudeGroup
     glm::vec3 jointVector{0.0f, 0.0f, 1.0f}; // body vector the Track/EdgeOn objective applies to
     AttTarget jointTarget = AttTarget::Sun;
     float jointLimitDeg = 180.0f; // |rotation| clamp for Track/EdgeOn
+    // "limit_ref": "limb" (2026-12-07): the clamp is jointLimitDeg PLUS the Earth-limb dip at the satellite's own radius,
+    // acos(R / r) (23.2 deg at 560 km, 29.6 at 960). On a nadir-locked parent whose tracked vector is zenith at rest,
+    // limit_deg -1 keeps that face 1 deg inside the cone no line of sight from the ground reaches, at every altitude.
+    bool jointLimitFromLimb = false;
     float jointAngleDeg = 0.0f;   // FixedAngle rotation
 
     bool operator==(const AttitudeGroup &o) const
@@ -97,6 +105,7 @@ struct AttitudeGroup
                secondaryAxis == o.secondaryAxis && secondaryTarget == o.secondaryTarget &&
                jointMode == o.jointMode && jointAxis == o.jointAxis && jointVector == o.jointVector &&
                jointTarget == o.jointTarget && jointLimitDeg == o.jointLimitDeg &&
+               jointLimitFromLimb == o.jointLimitFromLimb &&
                jointAngleDeg == o.jointAngleDeg;
     }
 };
@@ -122,7 +131,8 @@ struct GpuAttGroup
 
     float jointAngleRad;
     uint32_t parent; // parent group index, 0xFFFFFFFF = root
-    float pad0, pad1;
+    float jointLimitLimb; // 1 = jointLimitRad is added to the limb dip acos(R_EARTH / R_sat) (AttitudeGroup::jointLimitFromLimb)
+    float pad1;
 };
 static_assert(sizeof(GpuAttGroup) == 64, "GpuAttGroup layout mismatch");
 
@@ -167,6 +177,9 @@ struct AttGeometry
     double tumbleAngle = 0.0;
     glm::dvec3 tumbleAxis{0.0, 0.0, 1.0};
     double flareTiltRad = 0.0;
+    // Distance of the satellite from the Earth's centre (m), for a "limit_ref": "limb" joint. 0 = not given: the limb
+    // of a 560 km orbit (kAttDefaultRadiusM) — the illustrative / tool poses only; every orbit-driven caller sets it.
+    double radiusM = 0.0;
     bool forceTumble = false; // a dead satellite (Kessler): the root tumbles whatever its law
     bool jointsRest = false;  // "open book" (a train raising, launches): every joint at its rest angle
     // Attitude override (launches, 2026-10-20): a satellite in a payload stack, just released from it, a fairing half
