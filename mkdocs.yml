@@ -81,6 +81,7 @@ nav:
       - Controls: using/controls.md
       - Features tour: using/features.md
       - Missions and launches: using/missions.md
+      - Sky events: using/sky-events.md
       - Weather window: using/weather.md
       - Graphics settings: using/graphics-settings.md
   - Modding:
@@ -88,15 +89,18 @@ nav:
       - Constellations: modding/constellations.md
       - Satellite models: modding/satellite-models.md
       - Reflector targets: modding/reflector-targets.md
+      - Lunar bases: modding/lunar-bases.md
   - Simulation:
       - simulation/index.md
       - Time and reference frames: simulation/time-and-frames.md
       - Orbits and constellations: simulation/orbits.md
+      - Demonstrators and roster sets: simulation/demonstrators.md
       - Attitude: simulation/attitude.md
       - Satellite photometry: simulation/photometry.md
       - Seeing a satellite from the ground: simulation/visibility.md
       - Reflectors and beams: simulation/reflectors.md
       - Sun, Moon and planets: simulation/sun-moon-planets.md
+      - Comets: simulation/comets.md
       - Launches and deployment: simulation/launches.md
       - Rocket flight and recovery: simulation/rockets.md
       - Crew flights: simulation/crew-flights.md
@@ -126,6 +130,8 @@ nav:
       - The sea: rendering/sea.md
       - Cities, farms and solar parks: rendering/cities.md
       - Aurora and airglow: rendering/aurora-airglow.md
+      - Noctilucent clouds: rendering/noctilucent-clouds.md
+      - Meteor showers: rendering/meteors.md
       - Moon and eclipses: rendering/moon-and-eclipses.md
       - Points, bloom and glare: rendering/points-bloom-glare.md
       - Satellite meshes: rendering/satellite-meshes.md

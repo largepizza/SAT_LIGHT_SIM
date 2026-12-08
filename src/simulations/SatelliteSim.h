@@ -9847,6 +9847,80 @@ private:
     nlohmann::json reflectorSitesJson();
     void buildReflectorSitesTab(const UIInput &inp, UIRenderer &ui);
 
+    // ── Satellite light statistics panel (2026-12-07, SatelliteSimSatStats.cpp) ───────────────────────────────
+    // Compiles sat_orbit.comp with -DSAT_STATS (sat_orbit_stats.comp.spv): reuses set 0 read-only and writes
+    // per-constellation / elevation / half-mag histograms, angular-speed sums (for survey trail rates), and
+    // integrated diffuse flux into set 1 (5 slots: slot 0 = live frame, slots 1..4 = fast GPU sweeps).
+    static constexpr uint32_t kSatStatsMaxConst = 64u;
+    static constexpr uint32_t kSatStatsElBands  = 5u;
+    static constexpr uint32_t kSatStatsMagBins  = 32u;
+    static constexpr uint32_t kSatStatsSlots    = 5u;
+    struct GpuSatStatsParams
+    {
+        glm::vec4  moonDirECI_light; // xyz = moonDirECI, w = moonLight
+        glm::vec4  skyTerms;         // x = extinctionCoeff, y = daySuppression, z = moonSuppression, w = deltaTLo
+        glm::ivec4 meta;             // x = scenNowSec, y = useLightDome, z = pad0, w = pad1
+        glm::vec4  lightDome[4];     // 16 azimuth sectors
+    };
+    struct GpuSatStatsSlot
+    {
+        uint32_t totalAboveHoriz[kSatStatsMaxConst];
+        uint32_t totalSunlit[kSatStatsMaxConst];
+        uint32_t physPeakFlare[kSatStatsMaxConst];
+        uint32_t skyPeakFlare[kSatStatsMaxConst];
+        uint32_t physFluxSum[kSatStatsMaxConst];
+        uint32_t physFluxBand[kSatStatsElBands];
+        uint32_t physFluxFaintBand[kSatStatsElBands];
+        uint32_t padBand[6];
+        uint32_t physHist[kSatStatsMaxConst * kSatStatsElBands * kSatStatsMagBins];
+        uint32_t skyHist[kSatStatsMaxConst * kSatStatsElBands * kSatStatsMagBins];
+        uint32_t physOmegaSum[kSatStatsElBands * kSatStatsMagBins];
+        uint32_t skyOmegaSum[kSatStatsElBands * kSatStatsMagBins];
+    };
+    static_assert(sizeof(GpuSatStatsParams) == 112);
+    static_assert(sizeof(GpuSatStatsSlot) == 84544);
+    VkBuffer              satStatsParamsBuf  = VK_NULL_HANDLE;
+    VmaAllocation         satStatsParamsMem  = VK_NULL_HANDLE;
+    VkBuffer              satStatsBuf        = VK_NULL_HANDLE;
+    VmaAllocation         satStatsMem        = VK_NULL_HANDLE;
+    VkDescriptorSetLayout satStatsDescLayout = VK_NULL_HANDLE;
+    VkDescriptorPool      satStatsDescPool   = VK_NULL_HANDLE;
+    VkDescriptorSet       satStatsDescSet    = VK_NULL_HANDLE;
+    VkPipelineLayout      satStatsPipeLayout = VK_NULL_HANDLE;
+    VkPipeline            satStatsPipeline   = VK_NULL_HANDLE;
+    int                   rbSatStats         = -1;
+    void                 *satStatsMapped     = nullptr;
+    uint32_t              satStatsSlotMaskS[VulkanContext::kMaxFramesInFlight] = {};
+    struct SatStatsDispatchedSlot
+    {
+        double   simT = 0.0;
+        float    sunElevDeg = 0.0f;
+        float    moonElevDeg = 0.0f;
+        int      sweepId = 0;      // 0 = live frame, >0 = active sweep generation
+        int      sweepIndex = -1;  // sample index inside the sweep
+        int      sweepSeries = 0;  // 0 = primary, 1 = winter solstice comparison
+    };
+    SatStatsDispatchedSlot satStatsDispatchedS[VulkanContext::kMaxFramesInFlight][kSatStatsSlots] = {};
+    uint64_t              satStatsWantFrame  = 0;
+    WindowChrome          satStatsChrome;
+    bool                  hovTimeSatStats    = false;
+    bool                  hovSatStatsClose   = false;
+    struct SatStatsState;
+    std::shared_ptr<SatStatsState> satStats_;
+    void           createSatStats(VulkanContext &ctx);
+    void           destroySatStats(VkDevice device);
+    void           recordSatStats(VkCommandBuffer cmd, VulkanContext &ctx, const SatOrbitPC &pc);
+    void           satStatsCollect(VulkanContext &ctx);
+    void           satStatsWant(int frames);
+    void           buildSatStatsWindow(const UIInput &inp, UIRenderer &ui);
+    void           satStatsStartSweep(int mode);
+    void           satStatsPinBaseline(bool clear = false);
+    bool           satStatsExportCsv(std::string &outPath, std::string &err);
+    bool           satStatsExportJson(std::string &outPath, std::string &err);
+    nlohmann::json satStatsJson();
+    bool           satStatsConfigure(float magThresh, int elevIdx, int magMode, int groupMode, int instIdx, int tabIdx,
+                                     int curveMetric, int xAxisMode);
+
     // Mirror slew rate for TargetedReflector: maximum degrees the mirror normal
     // may rotate per real second.  Prevents instant snapping when the nearest
     // valid target changes (e.g. a target crosses into daylight and a different

@@ -24,12 +24,14 @@ passes is fixed.
 flowchart TD
   subgraph RC["SatelliteSim::recordCompute()"]
     MS["mesh scene pass<br/>(depth pre-pass, shading, env probes,<br/>sharp reflections) — full res"]
-    SDQ["scene_depth.comp quarter pass<br/>terrain from the eye — 1/4 res"]
+    TRR["terrain_raster (below 30 km) — sky res"]
+    SDQ["scene_depth.comp quarter pass<br/>(above 30 km / raster off) — 1/4 res"]
     SDH["scene_depth.comp half pass<br/>terrain + mesh distance — 1/2 res"]
     ORB["sat_orbit.comp<br/>orbit, attitude, reflectance, beams"]
     BSM["beam_self_march.comp<br/>cloud occlusion per beam"]
-    CV2["recordCloudsV2()<br/>weather, far layer, lightning,<br/>march, resolve — 1/2 res"]
-    CM["cloud_march.comp<br/>cloud composite targets — 1/2 res"]
+    CV2["recordCloudsV2()<br/>weather, far layer, lightning,<br/>march, resolve, sky_ap — 1/2 res / 3D LUT"]
+    CM["cloud_march.comp + nlc_shell /<br/>smoke_layer / plume_shell"]
+    STC["sky_tile_classify.comp<br/>(32x32 TAA stencil buckets)"]
     FL["sat_flare.comp (indirect)<br/>photometry of the visible list"]
     CS["city_sprites.comp<br/>far city lights appended"]
     FS["flare-source render pass — 1/4 res"]
@@ -37,21 +39,22 @@ flowchart TD
     FB["flare_blur.comp x4 — 1/4 res"]
     TR["trails (optional) — full res"]
     MV["model viewer (optional)"]
-    MS --> SDQ --> SDH --> ORB --> BSM --> CV2 --> CM --> FL --> CS --> FS --> GF --> FB --> TR --> MV
+    MS --> TRR --> SDQ --> SDH --> ORB --> BSM --> CV2 --> CM --> STC --> FL --> CS --> FS --> GF --> FB --> TR --> MV
   end
   subgraph PP["recordPrePass()"]
-    TAA["sky TAA: jittered sat_sky.frag,<br/>sky_taa.comp, blit"]
+    TAA["sky TAA: S8 stencil stamp +<br/>4-bucket sat_sky.frag, sky_taa.comp, blit"]
     LOW["or render scale &lt; 1:<br/>small sky target, blit"]
   end
-  subgraph MP["main render pass"]
+  subgraph MP["main render pass (scene, then load pass for UI)"]
     BG["sat_sky.frag (or TAA depth restore)"]
-    PT["satellite points, stars, planets"]
+    PT["satellite points, stars, planet points &amp; discs"]
     BL["bloom composite, glare sprites"]
-    TC["trail composite"]
-    UI["UI"]
-    BG --> PT --> BL --> TC --> UI
+    TC["trail composite, lightning, rain particles"]
+    EM["recordExposureMeter() (central 60%, pre-UI)"]
+    UI["renderPassLoad: UI"]
+    BG --> PT --> BL --> TC --> EM --> UI
   end
-  RC --> PP --> MP --> SC["recordScreenshotCopy()<br/>exposure meter, screenshots"]
+  RC --> PP --> MP --> SC["recordScreenshotCopy()<br/>screenshots (HQ photo meter)"]
 ```
 
 ### Compute and offscreen work
@@ -59,31 +62,44 @@ flowchart TD
 | # | Pass | Writes | Resolution | Notes |
 |---|---|---|---|---|
 | 1 | `recordMeshScene()` → `SatMeshRenderer::recordScene()` | mesh radiance RGBA32F, true distance R32F, reflection G-buffer RGBA32UI | full | depth pre-pass, then shading with depth EQUAL; environment probe faces and sharp mirror reflections are rendered here too. See [Satellite meshes](satellite-meshes.md). |
-| 2 | `scene_depth.comp`, quarter pass | `sceneDepthQImg` R32F, `terrainFrameBuf` (the eye's ground height) | ¼ | marches the terrain from the eye |
-| 3 | `scene_depth.comp`, half pass | `sceneDepthImg` R32F | ½ | seeded by the quarter pass; takes the minimum with the mesh distance. See [Terrain](terrain.md). |
-| 4 | `sat_orbit.comp` | compact visible list, beam list, beam glow dome | one thread per satellite | orbit, attitude, reflectance; appends visible satellites |
-| 5 | `beam_self_march.comp` | per-beam cloud block altitude and opacity | one thread per beam | see [Reflectors and beams](../simulation/reflectors.md) |
-| 6 | `recordCloudsV2()` | resolved clouds (½), far cloud layer (full) | ½ / full | see [Temporal resolve and the far layer](clouds/temporal.md) |
-| 7 | `cloud_march.comp` | `cloudMarchTargetA/B` RGBA16F | ½ | the composite targets the sky pass reads: cloud light, transmittance, ground shadow, aurora, red airglow, lightning, rain drops |
-| 8 | `sat_flare.comp` (indirect) | the finished visible list | per visible satellite | photometry: sky dimming, extinction, light pollution, sprite size, mesh hand-off |
-| 9 | `city_sprites.comp` | appends to the visible list | 7 lattice levels | far city lights as point sources |
-| 10 | flare-source render pass | `flareSourceImg` RGBA16F | ¼ | bloom seeds of the sprites, the Sun and the meshes |
-| 11 | `glare_find.comp` | glint list | ¼ | only in frames that drew meshes |
-| 12 | `flare_blur.comp` ×4 | `flareSourceImg` | ¼ | narrow and wide Gaussians |
-| 13 | `trail_fade.comp` + splats | `trailAccumImg` RGBA16F | full | only with star trails on |
-| 14 | `recordModelViewer()` | the viewer's target | window size | only with the satellite info window or 3D view open |
+| 2 | `recordTerrainRaster()` (`terrain_raster.vert/.frag`) | `seedDepthTex` R32F | sky | below 30 km eye height; rasterizes a polar grid around the observer as a conservative seed for half-res and full-res terrain marches. See [Terrain](terrain.md). |
+| 3 | `scene_depth.comp`, quarter pass | `sceneDepthQImg` R32F, `terrainFrameBuf` (the eye's ground height) | ¼ | runs above 30 km or when the terrain raster is off |
+| 4 | `scene_depth.comp`, half pass | `sceneDepthImg` R32F | ½ | seeded by the raster or quarter pass; takes the minimum with the mesh distance and encodes surface material in `.g`. See [Terrain](terrain.md). |
+| 5 | `sat_orbit.comp` | compact visible list, beam list, beam glow dome | one thread per satellite | orbit, attitude, reflectance; appends visible satellites. Reuses cached buffers when paused and unchanged (staggered on alternating frames on Low at 1×). |
+| 6 | `beam_self_march.comp` | per-beam cloud block altitude and opacity | one thread per beam | see [Reflectors and beams](../simulation/reflectors.md) |
+| 7 | `recordCloudsV2()` | resolved clouds (½), far cloud layer (full), `skyApImg` 3D LUT | ½ / full / 160×154×96 | includes weather, Sun LUT, lightning, `sky_ap.comp` (skipping `cloud_v2_froxel.comp` below 1000 km when the volume covers god rays); see [Temporal resolve and the far layer](clouds/temporal.md). |
+| 8 | `cloud_march.comp` + shell passes | `cloudMarchTargetA/B` RGBA16F | ½ (or full combine) | composites clouds, ground shadow, aurora, red airglow, lightning, rain drops and plume bricks; followed by `nlc_shell.comp`, `smoke_layer.comp` and `plume_shell.comp` |
+| 9 | `sky_tile_classify.comp` | tile stencil commands + lists | 32×32 tiles | classifies screen tiles from `sceneDepthImg` into `SKY_ONLY`, `OCEAN_ONLY`, `TERRAIN_ONLY` and `MIXED_FULL` for Sky TAA |
+| 10 | `sat_flare.comp` (indirect) | the finished visible list | per visible satellite | photometry: sky dimming, extinction, light pollution, sprite size, mesh hand-off |
+| 11 | `city_sprites.comp` | appends to the visible list | 7 lattice levels | far city lights as point sources |
+| 12 | flare-source render pass | `flareSourceImg` RGBA16F | ¼ | bloom seeds of the sprites, the Sun and the meshes |
+| 13 | `glare_find.comp` | glint list | ¼ | only in frames that drew meshes |
+| 14 | `flare_blur.comp` ×4 | `flareSourceImg` | ¼ | narrow and wide Gaussians |
+| 15 | `trail_fade.comp` + splats | `trailAccumImg` RGBA16F | full | only with star trails on |
+| 16 | `recordModelViewer()` | the viewer's target | window size | only with the satellite info window or 3D view open |
 
 ### Background, main pass and after
 
 - **Sky TAA path** (default at render scale 1): `recordPrePass()` renders `sat_sky.frag -DSKY_TAA` offscreen
   with a sub-pixel jitter, resolves it against its history in `sky_taa.comp` and blits the result into the
-  swapchain image. The main pass opens by restoring the depth (`taa_depth_restore.frag`).
-- **Render scale below 1**: the sky renders into a smaller target and is blitted up into the swapchain.
+  swapchain image. When the aerial-perspective + limb volume covers the screen (below 1000 km), a vertex-only
+  stencil pass (`sky_tile.vert`) stamps the `SKY_ONLY`, `OCEAN_ONLY` and `TERRAIN_ONLY` tiles into an 8-bit
+  stencil attachment (leaving `MIXED_FULL` from the stencil clear), and each non-empty bucket draws one
+  fullscreen triangle with `VK_COMPARE_OP_EQUAL` and `-DSKY_AP_ONLY` (compiling out the per-pixel atmosphere
+  raymarch loop). The main pass opens by restoring the depth (`taa_depth_restore.frag`).
+- **Render scale below 1** (without TAA, or on light tiers): the sky renders into a smaller target and is blitted
+  up into the swapchain.
 - **Otherwise**: `sat_sky.frag` is the first draw of the main pass.
-- **Main pass draw order**: background (or depth restore) → satellite points → stars → planets → bloom
-  composite → glare sprites (satellites, then mesh glints) → trail composite → UI.
-- **After the pass**: `recordScreenshotCopy()` blits the centre of the presented image to 64 × 36 for the
-  auto-exposure meter, and copies a screenshot when one is pending.
+- **Main pass draw order**: background (or depth restore) → satellite points → stars → planet points and
+  [resolved planet discs](../simulation/sun-moon-planets.md) → [comet composite](../simulation/comets.md) →
+  bloom composite → glare sprites (satellites, then mesh glints) → trail composite → lightning channels and
+  post-TAA flash cloud light (`lightning.frag`) → rain/snow particles → optional screen-space atmospheric
+  seeing warp (`turb_warp.frag`).
+- **Exposure metering and UI split**: when auto exposure is active, the scene pass ends before the UI so
+  `recordExposureMeter()` can blit the central 60 % of the presented image to 64 × 36 without UI overlay
+  panels skewing the meter; the UI then draws in `renderPassLoad`.
+- **After the pass**: `recordScreenshotCopy()` copies a pending screenshot (and runs `recordExposureMeter()` on
+  HQ photos, which draw no UI).
 
 Details of each of these are on [Atmosphere and sky](atmosphere-and-sky.md).
 
@@ -114,8 +130,10 @@ pass.
 | Size | Images |
 |---|---|
 | full | swapchain and depth, mesh scene targets, far cloud layer, sky TAA colour, depth and histories, trail accumulator |
+| sky | `seedDepthTex` R32F (terrain raster seed) |
 | ½ = ⌈W/2⌉ | `sceneDepthImg`, every clouds screen image, `cloudMarchTargetA/B` |
 | ¼ = ⌈W/4⌉ | `sceneDepthQImg`, `flareSourceImg`, its scratch image |
+| fixed | `skyApImg` (`160 × 154 × 96` 3D RGBA16F aerial-perspective + limb LUT) |
 
 !!! warning "Invariant"
     `sceneDepthImg` and the half-resolution cloud targets have **identical dimensions**: half the swap
@@ -205,10 +223,25 @@ E = \operatorname{mix}(10,\ 1.8,\ \text{dayness}^{0.4}) \cdot 2^{\,\text{EV}_\te
 \qquad \text{dayness} = \operatorname{clamp}\!\left(\frac{\sin(\text{Sun elevation}) + 0.2}{1.2}\right)
 \]
 
-The tonemap blends \(1 - e^{-x}\) toward a long-shoulder curve. The auto-exposure offset comes from metering
-the displayed frame. The global exposure term \(2^{\text{EV}}\) also shifts the point sources' reference
-magnitudes and scales the Milky Way, so everything on screen agrees. Full detail:
-[Atmosphere and sky](atmosphere-and-sky.md#exposure).
+The tonemap defaults to AgX (with an exponential-to-long-shoulder curve as the alternative). The auto-exposure
+offset comes from metering the pre-UI frame (`recordExposureMeter()`): daytime stop-down, night stop-down near
+active Reflect beam sites, gentle upward dark-adaptation in dark scenes, and an orbit spot meter on the lit Earth.
+The global exposure term \(2^{\text{EV}}\) also shifts the point sources' reference magnitudes and scales the Milky
+Way, so everything on screen agrees. Full detail: [Atmosphere and sky](atmosphere-and-sky.md#exposure).
+
+### Memory and startup
+
+- **VulkanMemoryAllocator (VMA)**: all GPU buffers and images in `VulkanContext` (`src/VmaImpl.cpp`) sub-allocate
+  through VMA with `VK_EXT_memory_budget` when supported.
+- **Pre-mipped BC7/BC4 textures**: `TexBakeTool` (`src/BcTexFormat.h`) bakes seven static textures (Earth day,
+  night, clouds, city day/night detail, terrain materials, planet maps) into `.slbc` files with embedded CPU
+  previews; `VulkanContext::loadSlbcTexture()` falls back to `.jpg`/`.rgba8` if BC compression is unsupported.
+- **Lazy targets and pipelines**: volumetric cloud pipelines/volumes (`ensureCloudsV2Full()`), beam light
+  volumes (`ensureCv2BeamVol()`), dust march pipelines, 3D noise lobe variants, `SatMeshRenderer` scene targets,
+  `trailAccumImg`, `turbFrameImg`, `skyApImg` (`ensureSkyAp()`), and the Sky TAA stencil-bucket pipelines allocate
+  on first use, keeping light tiers lean.
+- **Parallel pipeline creation and model cache**: compute pipelines compile in batches
+  (`makeComputePipelinesBatch()`), and baked satellite models load from `model_bake_cache.bin`.
 
 ### How the subsystems meet
 
@@ -241,8 +274,10 @@ so editing one rebuilds all shaders.
 | `glare.glsl` | the glare sprite profile and its push constants |
 | `glint_list.glsl` | the mesh glint list |
 | `cloud_occlusion.glsl` | how a point source is hidden by cloud |
-| `terrain.glsl`, `terrain_detail.glsl` | the DEM, the height function and the terrain march |
-| `clouds_v2.glsl`, `cloud_lightning.glsl`, `beam_cloud_lights.glsl`, `reflect_beam.glsl` | the cloud field and its companions |
+| `terrain.glsl`, `terrain_detail.glsl`, `terrain_clip.glsl` | the DEM, the height function, clipmap and the terrain march |
+| `clouds_v2.glsl`, `clouds_v2_params.glsl`, `clouds_v2_samplers.glsl`, `clouds_v2_low.glsl`, `clouds_v2_layers.glsl` | the cloud field, parameters, sampler bindings, weather helpers and multi-layer evaluation |
+| `cloud_lightning.glsl`, `beam_cloud_lights.glsl`, `reflect_beam.glsl` | lightning, god rays, multiple scattering and Reflect beam optics |
+| `sky_ap.glsl`, `sky_atmos.glsl` | the 3D aerial-perspective + limb LUT and shared atmosphere step/shadow helpers |
 | `sat_mesh_common.glsl`, `earth_env.glsl` | the mesh renderer's buffers and its analytic Earth fallback |
 
 !!! warning "Invariant"
@@ -251,9 +286,12 @@ so editing one rebuilds all shaders.
     later field silently reads its neighbour. Run `python tools/check_cloud_params.py` after touching either.
     See [GPU conventions](../development/gpu-conventions.md).
 
-`sat_sky.frag` is compiled six ways: plain, `SKY_TAA`, `SKY_LITE`, `SKY_ENV`, `SKY_ENV SKY_REFL`, plus the
-separate Potato shader `sat_sky_minimal.frag`. The variants are described on
-[Atmosphere and sky](atmosphere-and-sky.md#shader-variants) and [Weak-hardware tiers](hardware-tiers.md).
+`sat_sky.frag` is compiled across plain, clipmap (`-DTD_CLIPMAP -DSKY_AP_TEX`), `SKY_TAA`, stencil-bucket
+(`SKY_ONLY`, `OCEAN_ONLY`, `TERRAIN_ONLY`, `MIXED_FULL` with `-DSKY_AP_ONLY`), `SKY_LITE`, `SKY_ENV`, and
+`SKY_ENV SKY_REFL` variants, alongside the separate Potato shader `sat_sky_minimal.frag`. Shader builds run a
+targeted `spirv-opt` pass that eliminates dead code and simplifies CFG/SSA while omitting exhaustive function
+inlining. The variants are described on [Atmosphere and sky](atmosphere-and-sky.md#shader-variants) and
+[Weak-hardware tiers](hardware-tiers.md).
 
 ## Reading the rest of this section
 
@@ -268,6 +306,7 @@ separate Potato shader `sat_sky_minimal.frag`. The variants are described on
 | [Cities, farms and solar parks](cities.md) | procedural ground detail and night lights |
 | [Aurora and airglow](aurora-airglow.md) | emissive upper-atmosphere layers |
 | [Moon and eclipses](moon-and-eclipses.md) | the Moon's disc and both kinds of eclipse |
+| [Meteors](meteors.md) | meteor showers, fireballs, bolides and persistent trains |
 | [Points, bloom and glare](points-bloom-glare.md) | point sprites, the shared PSF, bloom, glare, trails |
 | [Satellite meshes](satellite-meshes.md) | the mesh renderer, environment probes, mirror reflections, the model viewer |
 | [Launch visuals](launch-visuals.md) | rocket plumes and flames, engine light on clouds and ground, pad smoke, pad and ship meshes and lights |
@@ -276,8 +315,12 @@ separate Potato shader `sat_sky_minimal.frag`. The variants are described on
 ## Where in the code
 
 - `src/App.cpp`: `App::drawFrame()`, the frame skeleton.
+- `src/VmaImpl.cpp`, `src/BcTexFormat.h`: VMA allocator integration and `.slbc` BC7/BC4 texture container.
 - `src/simulations/SatelliteSim.cpp`: `recordCompute()`, `recordPrePass()`, `recordDraw()`,
-  `recordScreenshotCopy()`, `recordMeshScene()`.
-- `src/simulations/SatelliteSimCloudsV2.cpp`: `recordCloudsV2()`.
+  `recordExposureMeter()`, `recordScreenshotCopy()`, `recordMeshScene()`.
+- `src/simulations/SatelliteSimCloudsV2.cpp`: `recordCloudsV2()`, `ensureSkyAp()`.
+- `src/simulations/SatelliteSimSkyTiles.cpp`: `createSkyTileResources()`, stencil-masked Sky TAA buckets.
+- `src/simulations/SatelliteSimTerrainRaster.cpp`: `recordTerrainRaster()`.
+- `src/simulations/SatelliteSimPlumeShell.cpp`: `recordPlumeShell()`.
 - `src/VulkanContext.h`: the timestamp slot table.
 - `shaders/include/depth.glsl`, `shaders/include/common.glsl`: the shared conventions.

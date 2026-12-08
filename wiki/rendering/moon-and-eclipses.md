@@ -14,7 +14,7 @@ ride in the `CloudParams` UBO and the push constants:
 | Value | Where | Meaning |
 |---|---|---|
 | `moonDirENU.xyz` | `SatDrawPC`, `PointDrawPC` | the **topocentric** direction from the observer (up to about 1° of parallax from the ground, far more from deep space) |
-| `moonDirENU.w` | `SatDrawPC` | the Moon's **light relative to full**, from the phase law \( V(a) = V_0 + 0.026\,a + 4\times10^{-9} a^4 \) (a = phase angle, degrees). Every moonlit term (clouds, ground, sky, halo, star and satellite dimming) reads it. A quarter Moon gives about 0.09 of full, a 32 % crescent about 0.04. |
+| `moonDirENU.w` | `SatDrawPC` | the **night key** strength relative to full Moon: the Moon's phase-law light \( V(a) = V_0 + 0.026\,a + 4\times10^{-9} a^4 \) (scaled by lunar-eclipse dimming) summed with the 2037 Betelgeuse supernova's light when active. Every moonlit term reads it. A quarter Moon gives about 0.09 of full, a 32 % crescent about 0.04; the supernova at V -11.2 adds 0.25 (0.077 lux vs full Moon's 0.31 lux). |
 | `moonDirENU.w` | `PointDrawPC` | the drawn angular radius (rad), for the star cull |
 | `cloud.moonCenter.xyz` | UBO | the Moon's centre from the Earth's centre, in the observer's ENU axes, km |
 | `cloud.moonCenter.w` | UBO | the drawn angular radius (rad) |
@@ -24,6 +24,7 @@ ride in the `CloudParams` UBO and the push constants:
 | `cloud.moonMisc.w` | UBO | the Moon's distance, km |
 | `cloud.moonPole.xyz`, `cloud.moonPrime.xyz` | UBO | the Moon's body frame in the observer's ENU: its north pole and the direction of its prime meridian on the equator (the IAU rotation model, below) |
 | `cloud.moonPole.w`, `cloud.moonPrime.w` | UBO | "Moon relief" and "Moon shadows" |
+| `cloud.moonTint` | UBO | RGB colour tint applied to moonlit surfaces during a lunar eclipse |
 | `cloud.taaJitter.w` | UBO | the Sun's **true** angular radius (0.2624° in July to 0.2711° in January) |
 
 The Sun's true radius is what decides whether an eclipse is total or annular, so it is computed from the Sun's
@@ -34,12 +35,17 @@ season the eclipse code costs nothing but the branch.
 
 ## The Moon's disc
 
-`sat_sky.frag` intersects each pixel's ray with a sphere of angular radius `cloud.moonCenter.w` around the
-Moon's direction. On a hit:
+`sat_sky.frag` tests each pixel's ray against the Moon's sphere of angular radius `cloud.moonCenter.w`. In full sky
+variants, the ray first passes through the same [refraction table](refraction.md) as the Sun (`refrLookup()`): each
+pixel's apparent elevation maps per colour channel to the true direction the light came from (channels whose ray hits
+the ground draw nothing), and the disc limb is anti-aliased per channel from the small offset angle across one input
+pixel (with the normal taken from the lateral offset). Moon pixels carry the sky TAA marker `0.975`, and on a still
+view the TAA resolve skips the flash rule on them so crater rims and the limb accumulate cleanly without staircase
+flicker. `SKY_LITE` and `SKY_ENV` keep the unrefracted straight ray. On a hit:
 
-- **Size.** The drawn radius is the true radius × "Moon size (x real)" (default 2.5: the true 0.5° is only a
-  few pixels at a wide field of view). Within 1.5°-4° of the Sun the scale eases back to 1, so a solar eclipse's
-  contacts, totality and annularity happen at their real geometry.
+- **Size.** The drawn radius is the true radius × "Moon size (x real)" (default 1, its true 0.5° disc). Within
+  1.5°-4° of the Sun any larger scale eases back to 1, so a solar eclipse's contacts, totality and annularity happen
+  at their real geometry.
 - **Orientation: the real rotation.** The surface point is turned into the Moon's body frame (`cloud.moonPrime`,
   `moonPole`) and looked up by selenographic longitude and latitude. The body frame is the IAU WGCCRE 2009 rotation
   model (Archinal et al. 2011: the pole's right ascension and declination and the prime meridian's angle, with the
@@ -71,17 +77,33 @@ Moon's direction. On a hit:
   scale keeps the full Moon's total light. A constant 0.605 stands in for the limb darkening the photo carried.
 - **Earthshine** \(0.0008\,\mu\,(1 - f)\), with \(f\) the lit fraction: strongest at new Moon, when the Earth seen
   from the Moon is full.
-- **Air.** The disc is attenuated by the camera-side Rayleigh and Mie column, like a surface.
+- **Air.** In full sky variants, extinction uses the bent path's air columns plus haze near clouds toward the Moon;
+  other variants attenuate by the camera-side Rayleigh and Mie column.
 - **Occlusion.** Any terrain, sea or opaque cloud on the pixel's ray hides it.
+- **Moon-base glints.** Solar-array glints from [Lunar bases](../modding/lunar-bases.md) are pickable within 8 px of a
+  drawn glint (displaying the base, magnitude, array area/rows, phase angle, glint window and lit rows).
 
 **Variants.** The environment probes (`SKY_ENV`) draw the map without relief or shadows. `SKY_LITE` (Planetarium)
 reads the map with the implicit level and keeps Lambert × the lit fraction with the limb darkening
 \(0.35 + 0.65\sqrt{\mu}\), within its size budget. Potato's `sat_sky_minimal.frag` keeps a face-on full-Moon photo:
 `updateMoonDescriptor()` rebinds binding 2 when the minimal sky is in use.
 
-**Glow.** After the tonemap the Moon adds a tight corona at the disc's edge and a wide diffuse halo, both scaled
-by the air the ray crosses, so neither appears above the atmosphere. See
-[Atmosphere and sky](atmosphere-and-sky.md#moonlight-moon-glow).
+**Glow and sky dimming.** After the tonemap the Moon adds a tight corona and a wide diffuse halo centred on the
+refracted Moon as seen, scaled by the air the ray crosses so neither appears above the atmosphere. In full sky
+variants, the moonlit sky, corona and halo are weighted by what the pixel shows of the air: behind a cloud by the
+cloud's transmittance, and in front of a cloud by the share of the ray's Rayleigh in-scatter \( (1 - e^{-\tau}) \) in
+front of the cloud (from the composite air split), keeping the halo cut at the horizon (`hClip`) for both shares.
+`moonSkyBgMag` adds the Moon's phase-law light (18 mag/arcsec² at full Moon high up, scaled by \( (\sin el / 0.5)^2 \)
+and the air's share) to `darkSkyVis` in linear light, dimming the Milky Way, star clouds, zodiacal light and sea
+reflection from the faint arms inward. See [Atmosphere and sky](atmosphere-and-sky.md#moonlight-moon-glow).
+
+### Night key and the 2037 supernova
+
+The Moon and the 2037 Betelgeuse supernova (Type II-P, peak V -11.2) fold into one directional **night key** light
+(`nightKey`) whose direction is their light-weighted mean (a Moon below the horizon does not pull it down) and whose
+strength is their summed light relative to the full Moon. The ground (direct and moonlit sky ambient), sea glint and
+foam, cloud key light (with phase, halos and bows), moonlit sky colour and Milky Way / zodiacal light dimming all read
+the night key, while the Moon's disc, corona and halo stay on the Moon. `SKY_LITE` and `SKY_ENV` keep the Moon alone.
 
 ### Depth
 
@@ -90,8 +112,8 @@ The Moon writes its own distance into the unified depth when no nearer surface d
 - stars and planets behind it are hidden by the hardware depth test (they draw at infinity);
 - satellites, all nearer than the Moon, draw in front of it.
 
-`star_point.vert` additionally culls stars inside the Moon's drawn radius (`PointDrawPC::moonDirENU.w`) before
-rasterising them, and the Milky Way and zodiacal light are gated off on the disc.
+`star_point.vert` additionally culls stars inside the Moon's drawn (refracted) radius (`PointDrawPC::moonDirENU.w`)
+before rasterising them, and the Milky Way and zodiacal light are gated off on the disc.
 
 ## Lunar eclipses
 
@@ -105,14 +127,13 @@ point**:
 4. The visible share of the Sun is one minus the overlap of the two discs (`discOverlapFrac()`), which gives the
    penumbra's gradual darkening and the umbra's edge with no special cases.
 5. Inside the umbra, red light refracted into the shadow by the Earth's atmosphere,
-   \( (1, 0.33, 0.12) \times 0.025 \), weaker toward the umbra's centre.
+   \( (1, 0.33, 0.12) \times 0.025 \), brightest at the umbra's edge and dimming to 0.45 at its centre.
 
-The rest of the scene follows from the same data: the Moon's light on everything else is `moonDirENU.w`, which
-the CPU computes from the phase alone.
-
-!!! note
-    The light the Moon casts on the ground and clouds during a lunar eclipse is not dimmed by the eclipse;
-    only the disc's own shading is.
+Each frame near a lunar eclipse, the CPU integrates this disc shading over the visible lunar face into an RGB factor
+relative to the uneclipsed Moon. Its luminance scales the Moon's light (`moonDirENU.w`) for everything the Moon lights
+(clouds, ground, sea, moonlit sky, halo, star dimming), and its colour (`CloudParams.moonTint`) tints them — falling to
+about 0.007 of full Moon (~5.4 mag) and deep red at totality, clamped from below by `clouds.moon_eclipse_floor`
+(default 0.04 of full Moon) so clouds remain faintly red-lit at totality while the Moon's disc keeps its full darkening.
 
 ## Solar eclipses
 
@@ -123,10 +144,13 @@ everything the Sun lights.
 
 Near the Moon (centre separation below about 2°, eased between 0.02 and 0.035 rad) the Sun's disc changes:
 
-- it takes its **true** radius (it is normally drawn 1.5 times larger for visibility);
+- it takes its **true** radius regardless of the "Sun size" slider (`clouds.sun_size`, default 1);
 - pixels on the Moon's disc hide it;
 - the glare lobes and the wide corona scale with `cloud.moonMisc.x`, the share of the Sun the observer sees;
-- at totality (weight \((1 - \text{share})^6\)) the **solar corona** is drawn around the Moon's black disc.
+- at totality — weighted by \( (1 - \operatorname{smoothstep}(0, 0.02, \text{share}))^2 \) — the **solar corona**
+  is drawn around the Sun **as seen** (its refracted disc's ray);
+- when the Sun is hidden (totality or coronagraph), the zodiacal light brightens inward as the F-corona rather than
+  stopping 5-10° from the Sun.
 
 The lens flare and the Sun's bloom seed (`FlareSourcePC::sunRefIntensity`) scale with the same share. The
 satellites' soft brightness ceiling (`SatFlarePC::sunRefIntensity`) deliberately does not: it caps every
@@ -154,7 +178,8 @@ sky light for exposure.
 
 ### The sky in the Moon's shadow
 
-In the atmosphere loop, every sunlit sample's attenuation becomes
+In the atmosphere loop, aerial-perspective volume (`sky_ap.comp`) and sea reflection march, every sunlit sample calls
+one shared helper `eclipseLightK()` (exactly 1 outside the penumbra):
 
 \[
 a \leftarrow a \left[ v_D + (1 - v_D)\,k\,S(p) \right],
@@ -179,8 +204,8 @@ Every term lit by the Sun must take it, or that part of the scene stays at full 
 | land, direct sun | `sat_sky.frag` (`sunDiscVis`) | `moonSunVisible()` = direct |
 | sea, direct sun | `sat_sky.frag` (`directSun`) | direct |
 | terrain sky light | `sat_sky.frag` (`skyAmbientTerrain`) | sky light |
-| cloud key light, per sample | `cloud_v2_march.comp` | direct |
-| cloud sky light (zenith cache) | `cloud_v2_march.comp` | sky light |
+| cloud key light, per sample | `cloud_v2_march.comp` | direct (`eclipseSunVis`) |
+| cloud sky light (zenith cache) and deck diffuse sunlight | `cloud_v2_march.comp` | sky light, direct |
 | fog and dust, Sun and sky | `cloud_v2_march.comp` fog/dust march | direct, sky light |
 | far cloud layer | `cloud_v2_far.comp` | direct, sky light |
 | Sun disc, glare, corona | `sat_sky.frag` | the observer's share |
@@ -201,48 +226,56 @@ sources follow the global exposure (`globalExposureEV()`), which an eclipse does
 
 ## The solar corona
 
-`solarCoronaAt()` in `sat_sky.frag` gives the corona's radiance relative to the drawn Sun disc. It is evaluated
-only near totality and within 9 solar radii of the Sun (`kCoronaMaxR`), and scaled by `kCoronaGain` = 0.4.
+`fillCorona()` (`SatelliteSimCorona.cpp`) computes the dynamic solar corona on the CPU each frame as a pure function
+of sim time (passed via `GpuRefraction::cor*`), and `solarCoronaDyn()` in `sat_sky.frag` evaluates it out to
+24 solar radii (`kCoronaMaxR`, fading over the outer half and scaled by `kCoronaGain` = 0.4; `SKY_LITE` keeps a
+simpler symmetric corona within its SPIR-V budget):
 
-- **Field lines.** The fibres follow a **dipole's** field lines (\(\sin^2\theta / r\) constant) out to a source
-  surface at 2.5 R (`kCoronaRss`), and are radial beyond it. Each point is mapped to its field line's footpoint
-  angle on the limb, and the fibre pattern is the cirrus noise volume (`cloudNoiseTex`) read on a circle of
-  footpoints: fine across the lines, stretched about 20 times along them. Polar plumes fan out and low-latitude
-  lines arch toward the solar equator.
-- **Symmetry.** Footpoints are mirrored about the solar equator, where the two hemispheres' lines meet. Taking
-  them per hemisphere independently would make the fibres jump there and draw a straight seam out of the limb.
-- **Streamers.** A coarse read of the same volume gives a few broad bundles along the same lines, and a narrow
-  **stalk** along the solar equator beyond about 1.5 R where the lines from both poles meet.
-- **Brightness.** Baumbach's K-corona profile: \(1.425\,r^{-7} + 2.565\,r^{-17}\) for the inner corona and
-  \(0.0532\,r^{-2.2}\) for the outer, carried mostly by the streamers, faded to zero before the cut-off radius.
-- **Colour.** Pearl white, slightly warmer at the limb.
-- **Chromosphere and prominences.** An H-alpha pink rim about 0.015 R thick, and prominences up to about 0.1 R
-  where a noise read exceeds a threshold. They show where the Moon's edge is narrower than the Sun's
-  chromosphere (near second and third contact) or a prominence stands taller.
-- **Axis.** The Sun's rotation axis is taken as the ecliptic pole projected on the sky (the real axis is 7° off).
+- **Solar cycle and current sheet.** Near solar minimum the corona flattens into a belt along a nearly flat neutral
+  current sheet with polar coronal holes full of plumes; near maximum it rounds out, with the current sheet warped up
+  to ~70° and streamers at all latitudes as the Sun turns with a 27.2753-day synodic Carrington period.
+- **Field lines and symmetry.** Fibres follow dipole field lines (\(\sin^2\theta / r\) constant) out to a source
+  surface at 2.5 R (`kCoronaRss`) and run radial beyond it, with footpoints mirrored across the solar equator so
+  hemispheres join without a seam. Past ~3 R the smooth K-corona background falls away faster than ray bundles and
+  helmet streamers, leaving beams in the outer corona.
+- **Mip-chained fibres.** Because `cloudNoiseTex` has no hardware mips, the shader cross-fades a hand-made octave
+  chain by texels per pixel (2.6× octave where resolved, coarser octaves elsewhere; 6.3× filaments only where resolved
+  inside ~8 R) so rays flow smoothly under time warp without TAA choppiness.
+- **Streamers and sunspot limbs.** Up to 12 soft-capped helmet streamers (living 2-5 rotations along the current sheet,
+  or anywhere near maximum) plus the largest sunspot groups near the limbs project along the east and west limbs.
+- **CMEs.** Up to 6 soft-capped CMEs combine Earth-directed halo CMEs behind geomagnetic storms (leaving at transit time
+  before arrival, e.g. the Sun's Fury 17.5 h before impact) and limb CMEs (three-part bubble: bright loop, dark cavity,
+  bright core) governed by the solar cycle and their own launch bin's Kp. Limb CMEs cross the 24 R field in ~3-18 h,
+  fade in over 1 h and out over 12-24 R, sweep corona rays aside and blow out crossed streamers (which reform over
+  ~1 day).
+- **Colour, chromosphere and axis.** Pearl white (slightly warmer at the limb) with an H-alpha pink chromosphere rim
+  (~0.015 R) and prominences up to ~0.1 R; the Sun's rotation axis is taken as the ecliptic pole projected on the sky.
 
 ## Settings
 
 | UI label (tab) | `settings.json` key | Default |
 |---|---|---|
-| Moon size (x real) (Photometry) | `clouds.moon_size` | 2.5 |
-| Moon relief (x LOLA heights) (Photometry) | `clouds.moon_relief` | 1 (0-4) |
-| Moon shadows (0/1) (Photometry) | `clouds.moon_shadows` | 1 |
-| Moon gain (Terrain): the moonlight's brightness on terrain and clouds | `clouds.moon_gain` | 0.0053 |
+| Moon size (x real) (Sky > The Moon) | `clouds.moon_size` | 1 (0.25-4) |
+| Moon relief (x LOLA heights) (Sky > The Moon) | `clouds.moon_relief` | 1 (0-4) |
+| Moon shadows (0/1) (Sky > The Moon) | `clouds.moon_shadows` | 1 |
+| Moon gain (Terrain) | `clouds.moon_gain` | 0.0053 |
+| — | `clouds.moon_eclipse_floor` | 0.04 (0-1) |
+| Sun size (x real) (Sky > Refraction and mirages) | `clouds.sun_size` | 1 (0.25-4) |
 
-The eclipse model has no settings; its constants (`kEclipseSkyBlurKm` 180, `kEclipseSideKm` 80,
-`kEclipseMultiScatter` 2, `kCoronaGain` 0.4) are in the shaders. The harness command `eclipse solar|lunar` jumps
-to the next eclipse and places the observer in it (see [Automation harness](../development/harness.md)). Harness
-`state` → `moon` reports the libration (`libration_lon_deg`, `libration_lat_deg`), the pole's position angle
-(`pole_pa_deg`) and the sublunar point (`sublunar_lat_deg`, `sublunar_lon_deg`).
+The eclipse geometry constants (`kEclipseSkyBlurKm` 180, `kEclipseSideKm` 80, `kEclipseMultiScatter` 2, `kCoronaGain`
+0.4) live in the shaders. The harness command `eclipse solar|lunar` jumps to the next eclipse and places the observer in
+it (see [Automation harness](../development/harness.md)). Harness `state` → `moon` reports the libration
+(`libration_lon_deg`, `libration_lat_deg`), the pole's position angle (`pole_pa_deg`) and the sublunar point
+(`sublunar_lat_deg`, `sublunar_lon_deg`).
 
 ## Where in the code
 
 - `shaders/sat_sky.frag`: the "Moon disc" block, `moonMapUV()`, `moonTerrainSunVis()`, `discOverlapFrac()`,
-  `moonSunVisible()`, `solarCoronaAt()`, the eclipse terms in the atmosphere loop and the Sun disc block.
+  `moonSunVisible()`, `solarCoronaDyn()`, the eclipse terms in the atmosphere loop and the Sun disc block.
+- `src/simulations/SatelliteSimCorona.cpp`: `fillCorona()` (dynamic corona, streamers, CMEs).
 - `tools/make_moon_maps.py`: the albedo and elevation map.
-- `shaders/include/eclipse.glsl`: `eclipseSunVis()`, `eclipseSkyLight()`.
-- `shaders/cloud_v2_march.comp`, `shaders/cloud_v2_far.comp`: the cloud and fog terms.
+- `shaders/include/eclipse.glsl`: `eclipseSunVis()`, `eclipseSkyLight()`, `eclipseLightK()`.
+- `shaders/cloud_v2_march.comp`, `shaders/cloud_v2_far.comp`: the cloud, deck diffuse and fog terms.
+- `shaders/sky_ap.comp`: aerial-perspective eclipse attenuation.
 - `shaders/star_point.vert`: the star cull behind the Moon.
-- `src/simulations/SatelliteSim.cpp`: the Moon block of `updatePositions()` (the IAU body frame), `skyExposure()`,
-  the `CloudParams` fill, `createMoonMap()`, `updateMoonDescriptor()`.
+- `src/simulations/SatelliteSim.cpp`: `updatePositions()` (IAU body frame, lunar eclipse light/tint integration, night key), `skyExposure()`, `CloudParams` fill, `createMoonMap()`, `updateMoonDescriptor()`.

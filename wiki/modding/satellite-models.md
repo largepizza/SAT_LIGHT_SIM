@@ -1,9 +1,9 @@
 # Satellite models
 
 A satellite model is a JSON file in `satellite_models/` describing a spacecraft's geometry: primitives (planes,
-boxes, cylinders, cones, spheres, bodies of revolution, fins) with physical materials, mounted on rigid attitude
-groups that can turn on hinges. One file serves both the brightness model and the 3D view: at start-up it is
-reduced to a set of reflection lobes for the photometry, and tessellated separately for drawing. The same format
+polygons, boxes, cylinders, cones, spheres, bodies of revolution, fins) with physical materials, mounted on rigid
+attitude groups that can turn on hinges. One file serves both the brightness model and the 3D view: at start-up it
+is reduced to a set of reflection lobes for the photometry, and tessellated separately for drawing. The same format
 describes satellites, stations, rockets, launch pads, landing ships and debris. This page documents the format,
 the material presets, the generated models and how to check a model. How lobes and brightness are computed is on
 [Satellite photometry](../simulation/photometry.md); how a mesh is drawn is on
@@ -68,10 +68,11 @@ One component is one primitive in one material, attached to one group.
 | `type` | Required fields | Shape (before rotation) |
 |---|---|---|
 | `plane` | `size: [w, h]` | A `w` × `h` rectangle in the XY plane, front face toward +Z |
+| `polygon` | `vertices: [[x, y], ...]` | A flat membrane outline in the XY plane, counter-clockwise from +Z, star-shaped about its vertex mean (≥ 3 vertices). Front face toward +Z; never occludes other parts |
 | `box` | `size: [x, y, z]` | A box centred on `position` |
 | `cylinder` | `radius`, `height` | Axis along Z, centred, 32 facets around |
 | `cone` | `radius_bottom`, `height` | A frustum along Z: `radius_bottom` at −Z, `radius_top` (default 0, a true cone) at +Z |
-| `sphere` | `radius` | |
+| `sphere` | `radius` | Icosphere; optional `subdivisions` (0 to 3, default `2` = 320 faces; `3` = 1280 faces) |
 | `profile` | `profile: [[z, r], ...]` | A body of revolution about Z through the listed meridian points (below) |
 | `fin` | `root_chord`, `span` | A tapered, swept, thick fin (below) |
 
@@ -117,8 +118,8 @@ bounding box.
 | `name` | string | `component<index>` | Used by `sources` and in reports |
 | `type` | string | required | One of the primitives above |
 | `material` | string | required | A model-local material or a preset name |
-| `back_material` | string | the front material | Plane: the material of the back face. Fin: the −Y faces |
-| `single_sided` | boolean | false | Plane only: no back face at all |
+| `back_material` | string | the front material | Plane and polygon: the material of the back face. Fin: the −Y faces |
+| `single_sided` | boolean | false | Plane and polygon only: no back face at all |
 | `caps` | boolean | true (profile: false) | Cylinder and cone: close the ends. Profile: see above |
 | `group` | name or index | group 0 | The attitude group it is mounted on |
 | `position` | `[x, y, z]` | `[0, 0, 0]` | Where it sits, from the group's origin (see [Coordinates](#coordinates-and-units)) |
@@ -206,9 +207,9 @@ overrides any field:
 | `preset` | string | none | Base material. An unknown name is logged and the defaults below are used |
 | `diffuse_albedo` | 0 to 1 | 0.1 | Diffuse albedo \( \rho_d \) |
 | `minnaert` | 0.2 to 1 | 1 | Minnaert exponent \( k \) of the diffuse term; 1 is Lambert (below) |
-| `specular_f0` | 0 to 1 | 0.04 | Reflectance at normal incidence: about 0.04 for paint and glass, 0.9 for metal and mirrors |
+| `specular_f0` | 0 to 1 | 0.04 | Reflectance at normal incidence: `0` disables the specular term completely; about 0.04 for paint and glass, 0.9 for metal and mirrors |
 | `roughness` | number | 0.2 | Microfacet \( \alpha \): 0.0005 is a mirror, 0.5 matte |
-| `distribution` | `ggx` or `beckmann` | `ggx` | GGX has long tails; Beckmann's are Gaussian, right for smooth dielectric films |
+| `distribution` | `ggx` or `beckmann` | `ggx` | GGX has long tails; Beckmann's are Gaussian, right for smooth dielectric films and sharp mirrors |
 | `haze` | `{"fraction": f, "roughness": α}` | none | A share \( f \) (0 to 1) of the specular reflectance in a second lobe of roughness α (default 0.04), same distribution (below) |
 | `color` | `[r, g, b]` | `[1, 1, 1]` | Visual tint in the 3D view and the OBJ export |
 | `transmission` | 0 to 1 | 0 | Diffuse transmission: the share of light falling on the other side that leaves this side, diffusely |
@@ -222,6 +223,12 @@ per unit area instead of Lambert's \( \rho_d \cos i \cos e / \pi \): the same wi
 than Lambert with either grazing. Rough and painted surfaces often behave so; Mallama measured \( k \approx 0.58 \)
 for the original Starlink. The value is stored at a resolution of 1/127, and a value outside [0.2, 1] is logged and
 replaced by 1. Transmission stays Lambertian. The 2020 Starlink models use 0.65.
+
+**Ultra-sharp Beckmann mirrors.** When `distribution` is `beckmann` and `roughness` is below `0.00158`
+(\( \alpha^2 < 2.5 \times 10^{-6} \)), direct sunlight uses an exact limb-darkened solar-disc convolution instead of
+folding the Sun's angular width into the microfacet lobe. This gives a sharp solar-disc footprint without a
+\( 1/\theta^4 \) GGX tail or wide Gaussian wings past the solar limb. `iridium_block1.json` explicitly sets
+`"distribution": "ggx"` to keep its fitted flare wings.
 
 **Haze.** A silvered or polished film puts most of its reflection in a sharp core and scatters a share into wide
 wings around it, which one lobe cannot do. With `"haze": {"fraction": 0.3, "roughness": 0.04}` the material
@@ -271,7 +278,7 @@ Sources column says otherwise.
 | `stainless_steel` | 0.05 | 0.55 | 0.12 | 0.76 0.76 0.75 | Bare stainless tank walls (Starship class) |
 | `antenna_panel` | 0.05 | 0.04 | 0.10 | 0.25 0.25 0.28 | Flat phased-array face |
 | `osr_radiator` | 0.05 | 0.90 | 0.01 | 0.85 0.88 0.92 | Silvered-quartz optical solar reflector: nearly a mirror |
-| `mirror` | 0.00 | 0.95 | 0.0005 | 0.90 0.92 0.95 | Large flat mirror (Reflect Orbital class) |
+| `mirror` | 0.00 | 0.90 | 0.0005 (Beckmann) | 0.90 0.92 0.95 | Large flat mirror (Reflect Orbital class): sharp solar-disc path |
 | `dielectric_mirror_gen1` | 0.030 | 0.90 | 0.03 (Beckmann) | 0.70 0.72 0.78 | Starlink first-generation nadir mirror film |
 | `dielectric_mirror_gen2` | 0.003 | 0.90 | 0.03 (Beckmann) | 0.70 0.72 0.78 | Second-generation film: a tenth of the diffuse floor |
 | `truss` | 0.30 | 0.60 | 0.30 | 0.72 0.72 0.74 | Aluminium lattice, coverage 0.3 |
@@ -289,18 +296,20 @@ launch are drawn and lit part-unfolded. The model says how, with two component f
 (deployed) over `unfold_s`, starting `unfold_delay_s` after the satellite's release, each satellite's delay
 varied by ±15 %. Without the block (or with `unfold_s` 0) the satellite arrives deployed.
 
-**`stow`** packs a part along an axis, like an accordion array or a folded radiator:
+**`stow`** packs a part along an axis (an accordion array or folded radiator) or radially across it (a sail unfurling
+along diagonal booms):
 
 | Field | Default | Meaning |
 |---|---|---|
-| `axis` | required | The direction it packs along (rest body frame) |
-| `root` | 0 | The plane `dot(axis, x) = root` it packs toward |
-| `scale` | 0.05 | Its extent beyond that plane when fully stowed, as a share of the deployed extent (1 = never stowed) |
+| `mode` | `"plane"` | `"plane"` packs along `axis`; `"radial"` shrinks both extents across `axis` (area scales as `scale`²) |
+| `axis` | required | The direction it packs along (or the normal axis for `"radial"`, rest body frame) |
+| `root` | 0 | `"plane"` only: the plane `dot(axis, x) = root` it packs toward |
+| `scale` | 0.05 | Its extent beyond the root (or radial extent) when fully stowed, as a share of the deployed extent (`1` = never stowed; clamped to `[0.01, 1]` for `"radial"`) |
 | `phase` | `[0, 1]` | The window of P over which it unfolds (rounded to 1/255) |
 
-The part's extent beyond the root plane is scaled by `mix(scale, 1, smoothstep(p0, p1, P))`. The brightness
-follows it: every lobe the part contributes to loses the matching share of its area, on the GPU and in the CPU
-evaluator alike.
+For `"plane"`, the part's extent beyond the root plane is scaled by `s = mix(scale, 1, smoothstep(p0, p1, P))` and
+its lobe area scales as `s`. For `"radial"`, both axes perpendicular to `axis` scale by `s` and its lobe area
+scales as `s`². The brightness follows on the GPU and in the CPU evaluator alike.
 
 **`fold`** turns a part about a hinge line after the stow scaling: an array pack folded flat over the bus, or half
 a bus folded over the other.
@@ -431,7 +440,7 @@ For real shapes, start from a shipped model of a similar layout:
 | `hubble.json` | A tube with arrays |
 | `iss.json` | A four-group tree with parallel gimbals (pivots), translucent arrays, an open truss, continuous edge-on radiators, docking ports |
 | `tiangong.json` | A station built module by module (`since`) |
-| `reflect_orbital.json` | A large mirror aimed at a ground site |
+| `reflect_orbital.json` | A scalloped four-quadrant `polygon` sail with `radial` stow, aimed at a ground site |
 | `debris_fragment.json` | The smallest file: two plates and a box, tumbling |
 | `rocket_starship_upper.json` | Profiles, fins, an `arc_material` heat shield, `hex_tiles`, engine bells with `soot` insides |
 
@@ -449,6 +458,9 @@ silently drops the change. Each generated file says so in its `note`.
 | `tools/make_ship_models.py` | `ship_droneship`, `ship_jacklyn`, `ship_robot` |
 | `tools/make_geo_models.py` | `geo_comsat_large`, `geo_comsat_medium`, `geo_weather`, `geo_spinner` |
 | `tools/make_debris_models.py` | `debris_{panel,radiator,chunk}_{s,m,l}` |
+| `tools/make_reflector_model.py` | `reflect_orbital` (55 × 55 m quad-sail on crossed telescoping booms, 2819.3 m² film; knobs `--side`, `--cant-deg`, `--outer-sag`, `--boom-sag`, `--gap`) |
+| `tools/make_starmind_mitigated.py` | `spacex_ai_sat_mitigated_sso`, `spacex_ai_sat_mitigated_30` (dark-bus / dielectric-film variants derived from `spacex_ai_sat`) |
+| `tools/make_demo_models.py` | `demo_{mirror,mirror_down,radiator,two_lobe,sphere_matte,sphere_mirror,box_wings}` (the Demonstrators roster set) |
 
 **Stations.** Every wing turns about its own long axis (a child group with a pivot per wing) and is attached to its
 module by a render-only yoke or mast. Photometric hulls are split into one profile per meridian segment, so each
@@ -502,7 +514,11 @@ lobe counts and the 95th-percentile and maximum magnitude error of the baked lob
 evaluation, and `satellite_models_debug/<id>_rest.obj` and `<id>_sunlit.obj` (with `.mtl` files) are written to
 the user data folder. The OBJ files are Y-up with the zenith up, one in the rest pose and one posed in sunlight;
 open them in any 3D viewer to check that the parts sit where you meant. Then select one of your satellites in the
-sky and open **Info** to see it rendered, and **Trace pass** to see its predicted brightness.
+sky and open **Info** to see it rendered, **Trace pass** to see its predicted brightness, and **Lobes** (harness
+`lobex`) to open the **Lobe explorer**. The Lobe explorer maps the satellite's 1000-km magnitude toward every
+body-frame direction (equirectangular, 1° cells, −Z at the top, +X in the centre), lists every lobe's share of
+the observer's light, toggles Sun, earthshine and part occlusion independently, and colours the 3D Info view by
+lobe. `demo_box_wings` in the `demo` roster set is its teaching model.
 
 ## Common mistakes
 
@@ -530,4 +546,6 @@ sky and open **Info** to see it rendered, and **Trace pass** to see its predicte
 - `src/simulations/SatelliteSim.cpp`: `loadModelType()` and `bakeModelType()`; the by-name loading of launch models
   in `loadDefinitions()`.
 - `src/simulations/SatMesh.cpp`: the render tessellation.
-- `tools/sat_model_tool/main.cpp`: SatModelTool; `tools/make_*_models.py`: the generators.
+- `src/simulations/SatLobeMap.cpp`, `src/simulations/SatelliteSimLobeExplorer.cpp`: the Lobe explorer map and window.
+- `tools/sat_model_tool/main.cpp`: SatModelTool; `tools/make_*_models.py`, `tools/make_reflector_model.py`,
+  `tools/make_starmind_mitigated.py`: the generators.

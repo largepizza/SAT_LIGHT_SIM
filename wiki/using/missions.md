@@ -1,22 +1,23 @@
 # Missions
 
 Everything in the sky that comes and goes is gathered in one place: the **Missions** window lists the next
-launches, what is flying now and the Sun's Fury, and tracks the debris cascade; a launch object's **mission
+launches, what is flying now, the Kessler debris tracker and lit Reflect Orbital sites; a launch object's **mission
 milestones** let you skip from one event of its flight to the next; and Settings → **Launches** holds the settings
 for launches and the Sun's Fury. This page explains all three. How launches are scheduled and how rockets fly is on
 [Launches](../simulation/launches.md), [Rocket flight](../simulation/rockets.md) and
 [Crew flights](../simulation/crew-flights.md); the storm and the debris cascade are on
-[The Sun's Fury](../simulation/kessler.md). Storms, hurricanes and wildfires have a window of their own, described
-on [Weather](weather.md).
+[The Sun's Fury](../simulation/kessler.md). Celestial events (including the Sun's Fury card) are in
+[Sky events](sky-events.md), and storms, hurricanes and wildfires have a window of their own on
+[Weather](weather.md).
 
 ## Opening the window
 
 The rocket button, the first of the menu buttons on the bottom-right panel, or **M** ("Missions" in the key
-bindings). The window opens at the right edge of the screen and can be moved and resized. Its top row holds three
-tabs, **Upcoming**, **Ongoing** and **Kessler**, and the current sim time in UTC. A line under the tabs (amber)
-reports the result of the last button you pressed, for example what a Watch has put in view or why nothing was found;
-it disappears after 12 s. A docking port is named as words (*IDA-2 Harmony forward*, *node port nadir*) here, in the
-follow bar and in the milestones.
+bindings). The window opens at the right edge of the screen and can be moved and resized. Its top row holds four
+tabs—**Upcoming**, **Ongoing**, **Kessler** and **Reflectors**—and the current sim time in UTC. A line under the tabs
+(amber) reports the result of the last button you pressed, for example what a Watch has put in view or why nothing
+was found; it disappears after 12 s. A docking port is named as words (*IDA-2 Harmony forward*, *node port nadir*)
+here, in the follow bar and in the milestones.
 
 The rows are refreshed twice a second, and at once after a jump in time; only the countdowns change every frame.
 
@@ -29,12 +30,12 @@ see, sets time to 1x and puts the subject in view; the line under the tabs says 
 |---|---|
 | A launch (Upcoming) | 5 s before lift-off, on the ground 5 km from the pad (on land), the camera on the rocket with a 40 degree view. The rocket is selected but the camera is not locked to it: you watch it climb away |
 | A twilight launch | The same, 5 s before lift-off, but 12 km from the pad with a 60 degree view, so the exhaust can spread over the sky as it climbs into sunlight |
-| The Sun's Fury | The storm's first night over Monument Valley, three and a half hours after it arrives, the aurora overhead |
 | A crew flight or a rocket in flight (Ongoing) | Flies out to it and rides along ([follow mode](controls.md#follow-mode-go-to)) |
 | A crewed station | Selects it and flies alongside |
 | A train of new satellites | Rides along with the nearest of them |
 | Retired satellites coming down | The next retired satellite of any program burning up over a dark sky, seen from the ground beside its track (on the side with the clearer sky), in mid-glow about 35 s before it breaks up. The fireball is selected and tracked |
 | A breakup (Kessler tab) | 3 s after it, 80 km beside the orbit and 25 km below it, so the debris is seen against space; a piece of it is selected and tracked |
+| A reflector site (Reflectors tab) | On the ground 15 km from the site, side-on to its mean beam, looking at the air 1.5 km above it |
 
 ## Upcoming
 
@@ -62,16 +63,7 @@ Under the list, whatever their order, two launches are always shown:
 | NEXT TWILIGHT LAUNCH (JELLYFISH) | The next lift-off within a week with the Sun 5 to 10 degrees below the pad. The exhaust high up is then sunlit while the ground below is already dark, and spreads into a glowing bell. With the Sun lower than that, the bell stays in the Earth's shadow |
 | NEXT CREWED LAUNCH | The next crew flight to any station |
 
-### The Sun's Fury card
-
-A card pinned under the list, always visible on the Upcoming tab, follows the [Sun's Fury](../simulation/kessler.md),
-the scripted solar storm of 15 July 2037 <!-- history-ok -->. Before the storm it counts down to the arrival of the
-coronal mass ejection and gives the times of the flare and of the arrival. Once the storm has arrived it reads
-**DAY n** and the cascade's counts: dead satellites tumbling, satellites destroyed or re-entered, collisions and how
-many were catastrophic. On a short window the card keeps only its title, countdown and button.
-
-Its **Watch** goes to the storm night (the same view as the bookmark *The Sun's Fury*). When the scenario is off, a
-**Settings** button opens Settings → Launches, where it can be switched on.
+The [Sun's Fury](sky-events.md) countdown and Watch live on the **Sky events** window (`K`).
 
 ## Ongoing
 
@@ -86,7 +78,7 @@ The Ongoing tab lists what is happening now, in sections, in this order. Each ro
 | SATELLITE OPERATIONS | Per program, the trains of new satellites climbing to their slots (count, progress, next arrival) and the retired satellites coming down (next re-entry) |
 | BUILD-OUT (DEPLOYMENT ERA) | Deployment era only, last. A summary line, *n of N constellations complete*, with **Show** / **Hide**, then one row per constellation: satellites in place out of the target, the share, launches a day, the date it completes (or completed), with a progress bar. The rows start hidden once every constellation is complete |
 
-A station that has been destroyed or has re-entered (after a breakup in the [Sun's Fury](#the-suns-fury-card) or
+A station that has been destroyed or has re-entered (after a breakup in the [Sun's Fury](../simulation/kessler.md) or
 one you caused) reads *Destroyed* or *Re-entered* with the date and "no more crew flights", and its Watch is
 disabled. A station that has not been launched yet in the deployment era reads *Not launched yet*.
 
@@ -113,6 +105,14 @@ The third tab follows the debris cascade of the Sun's Fury.
 
 With the scenario off, the tab says so and offers **Open the settings**.
 
+## Reflectors: lit sites worldwide
+
+The fourth tab lists every site Reflect Orbital mirrors are beaming sunlight at worldwide at the current moment,
+busiest first. A header reports how many live mirrors are beaming and at how many sites; each row shows the site's
+kind (`SOLAR`, `FARMLAND` or `POLAR TOWN`), name, count of sunlit mirrors aimed at it, mean beam compass azimuth and
+elevation seen from the site, the Sun's elevation there, and **Watch**. The counts come from a full-Earth GPU
+census (`sat_orbit.comp` with `-DSAT_CENSUS`) that runs while the tab is open.
+
 ## Settings: the Launches tab
 
 Settings → **Launches** (under SKY, after Constellations) holds every setting for launches and the Sun's Fury, in four
@@ -124,16 +124,16 @@ sections, graphics first. A button at its top opens the Missions window, and the
 | UI label | `settings.json` key | Default | Effect |
 |---|---|---|---|
 | Launch site graphics | `launches.pad_graphics` | on | The pads on the ground: graded concrete, flame trenches, towers, landing zones, their lights at night; no city lights within about 3 km |
-| Plume opacity (x) | `launches.plume_gain` | 1 (0 to 5) | How thick the exhaust trails and the high bells are |
-| Plume brightness (x) | `launches.plume_brightness` | 1 (0 to 5) | How much light the exhaust scatters |
-| Plume width (x) | `launches.plume_width` | 1 (0.25 to 4) | The width of the exhaust; the same exhaust, so a wider plume is thinner |
-| Plume billows (x) | `launches.plume_billows` | 1 (0 to 3) | The contrast of the exhaust's billows |
-| Plume growth (x) | `launches.plume_growth` | 1 (0 to 5) | How fast the exhaust spreads as it mixes with the air. Changing it rebuilds the plumes in view (a short pause) |
+| Plume opacity (x) | `launches.plume_gain` | 0.23 (0 to 5) | How thick the exhaust trails and the high bells are |
+| Plume brightness (x) | `launches.plume_brightness` | 1.06 (0 to 5) | How much light the exhaust scatters |
+| Plume width (x) | `launches.plume_width` | 0.88 (0.25 to 4) | The width of the exhaust; the same exhaust, so a wider plume is thinner |
+| Plume billows (x) | `launches.plume_billows` | 0.99 (0 to 3) | The contrast of the exhaust's billows |
+| Plume growth (x) | `launches.plume_growth` | 0.43 (0 to 5) | How fast the exhaust spreads as it mixes with the air. Changing it rebuilds the plumes in view (a short pause) |
 | Ground clouds (x) | `launches.ground_cloud_gain` | 1 (0 to 5) | The steam cloud at lift-off and the dust or spray at a landing |
 | Flame brightness (x) | `launches.rocket_gain` | 1 (0 to 10) | The rockets' flames |
-| Rocket light on clouds (x) | `launches.engine_light_gain` | 1 (0 to 10) | At night the engines light the clouds, haze, exhaust and ground around them |
+| Rocket light on clouds (x) | `launches.engine_light_gain` | 0.905 (0 to 10) | At night the engines light the clouds, haze, exhaust and ground around them |
 
-Every slider at 1 is the tuned look; **Reset exhaust to defaults** puts them all back.
+**Reset exhaust to defaults** puts all exhaust and jellyfish-streak sliders back to these tuned defaults.
 
 ### GRAPHICS: DEBRIS AND RE-ENTRIES
 
@@ -233,6 +233,8 @@ section right after STATUS, open by default:
   (`missionsOngoingAct()`).
 - `src/simulations/SatelliteSimKesslerTracker.cpp`: the Kessler tab (`buildKesslerTrackerTab()`), its globe and the
   breakups' Watch (`kesslerWatchEvent()`).
+- `src/simulations/SatelliteSimReflectorSites.cpp`: the Reflectors tab (`buildReflectorSitesTab()`,
+  `reflectorSiteWatch()`).
 - `src/simulations/SatelliteSimLaunches.cpp`: the schedule queries behind the rows (`launchUpcoming()`), the launch
   Watch (`launchWatchKey()`), the retiree Watch (`launchGoToNextReentry()`), the catch (`launchWatchCatch()`), the
   Launches tab's sections (`buildLaunchGraphicsSection()`, `buildLaunchSettingsSection()`), the milestones

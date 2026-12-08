@@ -5,6 +5,7 @@
   {
    "name": "mma_silver_teflon",
    "preset": "mirror",
+   "distribution": "ggx",
    "diffuse_albedo": 0.02,
    "specular_f0": 0.88,
    "roughness": 0.0005,

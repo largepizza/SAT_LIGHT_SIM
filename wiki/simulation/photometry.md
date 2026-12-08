@@ -175,14 +175,26 @@ its Main Mission Antennas (see [Results](../accuracy/results.md#iridium-flares))
 
 ### The Sun's disc as a source
 
-The Sun is not a point: its angular radius \( R \) is about 0.27 deg. Rather than convolving every lobe with the
-disc, the disc is folded into the lobe's roughness, though not as one isotropic number. A disc of fixed angular
-size maps onto half vectors as an **ellipse**: semi-axis \( R/2 \) in the plane of incidence and
-\( R/(2\cos\theta_d) \) across it, where \( \theta_d \) is the angle between the Sun and the half vector (from
-\( d\omega_o = 4(\hat{\mathbf{o}}\cdot\hat{\mathbf{h}})\,d\omega_h \)). Every lobe lit by the Sun therefore takes
-an anisotropic \( \alpha^2 \) pair in the frame \( (\hat{\mathbf{p}}, \hat{\mathbf{q}}, \hat{\mathbf{h}}) \), with
-\( \hat{\mathbf{p}} \) in the plane of the Sun and the observer and
-\( \hat{\mathbf{q}} \propto \hat{\mathbf{s}}\times\hat{\mathbf{o}} \) across it:
+The Sun is not a point: its angular radius \( R_\odot \) is 0.004654 rad (0.2666 deg). The model handles
+two roughness regimes:
+
+- **Ultra-sharp Beckmann mirrors** (`"distribution": "beckmann"` with
+  \( \alpha^2 < \text{kMirrorSunDiscMaxA2} = 2.5 \times 10^{-6} \), i.e. \( \alpha < 0.00158 \), which
+  includes the built-in `"mirror"` preset at \( F_0 = 0.90 \), \( \alpha = 0.0005 \)): `lobeIntensity()` in
+  `SatModel.cpp`, `lobeSpecular()` in `shaders/include/sat_photometry_common.glsl`, and `specCos()` in
+  `shaders/sat_mesh.frag` evaluate an explicit limb-darkened solar-disc convolution (\( u = 0.6 \)) with
+  Gaussian edge width \( w = 2\alpha \) via an Abramowitz-Stegun \( \operatorname{erfc} \) gate and
+  \( \min(\mu_s, \mu_o) \) cosine factor. A 55 m sail shines around mag \( -15 \) to \( -16.8 \) inside
+  its solar-disc footprint and drops cleanly past the limb to its diffuse/seam scatter outside the beam.
+  (`iridium_block1.json` explicitly sets `"distribution": "ggx"` to keep its Ron Lee 1997 haze-wing fit.)
+- **General lobes** (GGX, or Beckmann with \( \alpha^2 \ge 2.5 \times 10^{-6} \)): rather than convolving
+  every lobe with the disc, the disc is folded into the lobe's roughness as an **ellipse** in half-vector
+  space—semi-axis \( R_\odot/2 \) in the plane of incidence and \( R_\odot/(2\cos\theta_d) \) across it,
+  where \( \theta_d \) is the angle between the Sun and the half vector (from
+  \( d\omega_o = 4(\hat{\mathbf{o}}\cdot\hat{\mathbf{h}})\,d\omega_h \)). Every lobe lit by the Sun takes an
+  anisotropic \( \alpha^2 \) pair in the frame \( (\hat{\mathbf{p}}, \hat{\mathbf{q}}, \hat{\mathbf{h}}) \),
+  with \( \hat{\mathbf{p}} \) in the plane of the Sun and the observer and
+  \( \hat{\mathbf{q}} \propto \hat{\mathbf{s}}\times\hat{\mathbf{o}} \) across it:
 
 \[
 \alpha_p^2 = \alpha_m^2 + S\,w\!\left(\frac{\alpha_m^2}{S}\right), \qquad
@@ -194,26 +206,25 @@ c = \hat{\mathbf{s}}\cdot\hat{\mathbf{h}},
 w(x) = v + \frac{1 - v}{1 + kx}, \qquad S = \alpha_\odot^2, \quad \alpha_\odot = 0.00208,
 \]
 
-where \( \alpha_m \) is the lobe's own roughness. \( \alpha_\odot = (R/2)\sqrt{1 - u/3} \) is the centre of a
-limb-darkened disc (\( u = 0.6 \)). \( S\,w \) is the disc's share of the convolution's peak: the disc's centre for
-a material sharper than the disc, its variance for a broad one (GGX \( v = 1.125,\ k = 4 \); Beckmann
-\( v = 0.5625,\ k = 3 \), since GGX's peak curvature is twice Beckmann's at one \( \alpha \)). \( D \) is the
-anisotropic GGX or Beckmann distribution of that pair; the masking term keeps \( \alpha_p \). The Earth, a broad
-isotropic source, keeps a plain \( \alpha^2 \) sum (see
-[Earthshine](#a-broad-source-the-spherical-harmonic-fit)).
-
-Against the material lobe convolved with a limb-darkened disc by brute force, the peak agrees within 0.006 mag
-(GGX) and 0.036 mag (Beckmann) for incidence 0 to 75 deg and \( \alpha \) 0 to 0.3, and the energy within 0.3%.
-A flat mirror's reflected beam is round, as the Sun's image is; its half-maximum radius is about 0.15 deg
-against the disc's 0.26 deg, because the kernel is GGX-shaped with its peak and energy matched rather than a
-true disc. There is no separate "mirror boost" or cross-section fudge for geometry-model types.
+where \( \alpha_m \) is the lobe's own roughness, \( \alpha_\odot = (R_\odot/2)\sqrt{1 - u/3} \) is the
+centre of a limb-darkened disc (\( u = 0.6 \)), and \( S\,w \) is the disc's share of the convolution's peak:
+the disc's centre for a material sharper than the disc, its variance for a broad one (GGX \( v = 1.125,\ k = 4 \);
+Beckmann \( v = 0.5625,\ k = 3 \), since GGX's peak curvature is twice Beckmann's at one \( \alpha \)). \( D \)
+is the anisotropic GGX or Beckmann distribution of that pair; the masking term keeps \( \alpha_p \). Against
+the material lobe convolved with a limb-darkened disc by brute force, the peak agrees within 0.006 mag (GGX)
+and 0.036 mag (Beckmann) for incidence 0 to 75 deg and \( \alpha \) 0 to 0.3, and the energy within 0.3%. The
+Earth, a broad isotropic source, keeps a plain \( \alpha^2 \) sum (see
+[Earthshine](#a-broad-source-the-spherical-harmonic-fit)). There is no separate "mirror boost" or
+cross-section fudge for geometry-model types.
 
 !!! warning "Invariant"
-    The disc term exists in four copies that must agree: `sunDiscA2()` in `src/simulations/SatModel.cpp`,
-    `sunA2()` in `shaders/sat_orbit.comp` and in `shaders/sat_mesh.frag`, and `sun_a2()` in
-    `tools/video/vidkit/photometry.py`. Code lights a lobe by the Sun with `satLobeIntensitySun()` (the lobe's
-    own \( \alpha^2 \); the disc is added inside) and by an isotropic source with `satLobeIntensity()` (the
-    source's \( \alpha^2 \) already folded in). Never add \( \alpha_\odot^2 \) by hand.
+    The solar-disc terms exist in four copies that must agree: `sunDiscA2()` / `lobeIntensity()` in
+    `src/simulations/SatModel.cpp`, `sunA2()` / `lobeSpecular()` in
+    `shaders/include/sat_photometry_common.glsl` (used by `sat_orbit.comp` and the occlusion shaders),
+    `specCos()` in `shaders/sat_mesh.frag`, and `sun_a2()` in `tools/video/vidkit/photometry.py`. Code lights
+    a lobe by the Sun with `satLobeIntensitySun()` (the lobe's own \( \alpha^2 \); the disc is applied inside)
+    and by an isotropic source with `satLobeIntensity()` (the source's \( \alpha^2 \) already folded in). Never
+    add \( \alpha_\odot^2 \) by hand.
 
 ## Earthshine
 
@@ -339,17 +350,40 @@ models.
 
 ### On the GPU
 
-The occluders and samples are packed (`packSatOcclusionGpu()`) into `GpuSatOccluder` (80 bytes) and
-`GpuSatLobeSample` (32 bytes) records in root-triad coordinates, the same convention as lobe normals
-(see [Attitude](attitude.md#gpu-form)). `modelFlux()` in `sat_orbit.comp` computes the unoccluded total
-first; only if occlusion is on, the type has occluders, and that total is brighter than mag 10 does it
-subtract each lobe's blocked share. Lobes carrying less than \( 10^{-4} \) of the total are left
-unoccluded (at most 0.005 mag). Coincident surfaces put samples exactly on shadow edges, where float and
-double can disagree, so models leave small gaps between touching parts.
+Self-shadowing runs in **post-cull GPU passes** after `sat_orbit.comp`, so unoccluded visibility culling and
+non-occluded constellations pay no ray-tracing cost:
 
-Occlusion is **off by default** in the app ("Satellite part occlusion", Photometry tab): it makes the
-orbit pass roughly ten times more expensive at millions of satellites, for a subtle effect. The
-benchmarks run with it on.
+1. **Pre-cull & job packing (`sat_orbit.comp`):** `modelFlux()` computes the unoccluded total first. Only if
+   occlusion is active (`photometry.sat_part_occlusion` > 0, gated for Starmind-only mode via
+   `SAT_OCC_STARMIND_BIT = 0x40000000u` in `SatType::occluderCount`), the type has occluders, and the
+   estimate passes a conservative sky-suppression, `limitMag`, `skyGate`, and `atmExtinctionMag` floor (the
+   selected satellite `occSelectedSatIdx` is always queued for exact GPU/CPU parity), the shader packs a
+   128-byte `GpuSatOccJob` (group frames as unit quaternions) into `satOccListBuf` / `satOccJobBuf` (capacity
+   `SAT_OCC_MAX_JOBS = 262144`, last slot reserved for `occSelectedSatIdx`).
+2. **Prebaked octahedral visibility bitmasks (`packSatOcclusionGpu()`, `model_bake_cache.bin` v4):**
+   - **Rigid-cluster occluders** bake into adaptive `32x32` → `64x64` → `128x128` 2D octahedral bitmasks
+     per lobe.
+   - **1-DOF articulating cross-group occluders** (when all cross-group occluders share one hinge and axis
+     relative to the lobe, covering Starmind AI1, Starlink V1.5/V2 Mini/V3, Amazon Leo, OneWeb, Guowang) bake
+     combined visibility over 16 or 32 uniform \( \theta \in [-\pi, \pi) \) slices (`32x32`, 16/32/64-bit)
+     and evaluate on GPU via trilinear interpolation with zero live rays, falling back automatically to 2D
+     rigid masks plus live rays if `errP95 > 0.035` mag.
+3. **Heavy & light workgroup passes:** Jobs with `liveWork > 2048 || (lobes > 64 && liveWork > 0)` dispatch
+   to `shaders/sat_occlusion_heavy.comp` (one 64-thread workgroup per satellite with shared-memory posed
+   occluders, overflowing automatically to the light queue above `SAT_OCC_MAX_HEAVY = 4096`); all remaining
+   jobs (including mass 1-DOF sliced constellations) run in `shaders/sat_occlusion_light.comp` (one thread per
+   satellite). Both write the updated flux in place to `satVisibleBuf` before `sat_flare.comp`.
+4. **Live-ray pruning and LOD:** Live ray loops reject via local-space bounding spheres
+   (`rayHitsOccluderFast()`), pose each cross-group occluder once per lobe, order samples progressively
+   (farthest-point from heaviest), and apply a 2-stage 4-sample LOD for faint non-selected background dots
+   (\( \ge \text{mag } 4.5 \), hard cap at mag `8.0`). Lobes carrying less than \( 10^{-4} \) of the total are
+   left unoccluded (at most 0.005 mag). Coincident surfaces put samples on shadow edges where float and double
+   can disagree, so models leave small gaps between touching parts.
+
+**Satellite part occlusion** has three modes (`0 = Off`, `1 = Starmind` [default], `2 = All`), switched in
+Settings > Photometry or the bottom-right View popup. In `Starmind` mode, non-Starmind types bypass the
+occlusion queues with zero extra buffer reads. `formationMagnitude()` also evaluates with active occlusion so
+`Formation of N` readouts match occluded per-satellite brightness.
 
 ## The legacy two-surface model
 
@@ -418,21 +452,41 @@ pre-photometry flux the GPU wrote for it. A difference above 0.02 mag is logged 
 observer very close to the satellite. Legacy types are compared in their own units through a mirror of
 the legacy formula.
 
+## Lobe explorer
+
+The **Lobe explorer** (Info window ACTIONS > "Lobes", harness `lobex`; `src/simulations/SatLobeMap.cpp`,
+`SatelliteSimLobeExplorer.cpp`) renders the selected model satellite's 1000 km standard-magnitude map across
+every outgoing direction in the satellite's body frame (equirectangular, 1-degree cells, `-Z` at the top, `+X`
+at the centre) for its live Sun, earthshine and joint pose.
+
+- **Colour modes:** colour by dominant lobe (each lobe's share tints the cell, brightness shades it, boundaries
+  mark where the brightest lobe switches) or by magnitude (heat scale, fixed \(-4\) to 12 or auto).
+- **Overlays & toggles:** 30-degree grid, Sun direction, each lit lobe's mirror direction, the observer dot and
+  pass track, Earth's disc (with night side stippled), and independent toggles for sunlight, earthshine and
+  part occlusion (highlighting removed flux).
+- **Parity:** the map calls `satPhotGeometry()` and the same per-lobe functions as the selection readout,
+  matching it to floating-point precision (\(\sim 10^{-15}\) mag). `demo_box_wings` in the
+  [Demonstrators](demonstrators.md) roster is its minimal teaching case (a box's six face lobes plus two
+  Sun-tracking wings).
+
 ## Settings
 
 | UI label (Photometry tab) | `settings.json` key | Default |
 |---|---|---|
 | Brightness | `photometry.brightness_scale` | 0.93 |
 | Mirror boost (legacy model only) | `photometry.mirror_boost` | 1000 |
-| Satellite part occlusion | `photometry.sat_part_occlusion` | off |
+| Satellite part occlusion | `photometry.sat_part_occlusion` | 1 (`Starmind`) |
 | Flare mitigate tilt (deg) | `photometry.flare_mitigation_tilt_deg` | 0 |
 
 ## Where in the code
 
 | File | Function / symbol |
 |---|---|
-| `src/simulations/SatModel.h/.cpp` | `tessellateSatModel()`, `bakeSatLobes()`, `lobeIntensity()`, `validateSatLobes()`, `buildSatOcclusion()`, `satLobeVisibility()`, `packSatOcclusionGpu()`, `SatEarthLight`, `kSunAlpha`, `sunDiscA2()`, `minnaertDiffuse()`, `satLobeIntensitySun()`, `satMinnaertCode()`, `SatMaterial::hazeFraction` |
+| `src/simulations/SatModel.h/.cpp` | `tessellateSatModel()`, `bakeSatLobes()`, `lobeIntensity()`, `validateSatLobes()`, `buildSatOcclusion()`, `satLobeVisibility()`, `packSatOcclusionGpu()`, `SatEarthLight`, `kSunAlpha`, `kMirrorSunDiscMaxA2`, `sunDiscA2()`, `minnaertDiffuse()`, `satLobeIntensitySun()`, `satMinnaertCode()`, `SatMaterial::hazeFraction` |
 | `src/simulations/SatPhotometry.cpp` | `earthshineExact()`, `earthshineLut()`, `earthshineLight()`, `evalSatPhotometry()`, `satMagnitudeFromIntensity()` |
+| `src/simulations/SatLobeMap.cpp`, `SatelliteSimLobeExplorer.cpp` | `satPhotGeometry()` lobe-explorer map and window |
 | `src/simulations/SatelliteSim.cpp` | `bakeModelType()` (budget, validation), `updateSelectedPhotometry()` (parity) |
-| `shaders/sat_orbit.comp` | `lobeIntensity()`, `earthshineAt()`, `modelFlux()`, `occludedIntensity()`, `legacyFlux()`, `sunA2()`, `lobeDiffuse()`, `K_FLUX`, `SUN_ALPHA` |
+| `shaders/include/sat_photometry_common.glsl` | `lobeSpecular()`, `lobeIntensityAt()`, `lobeEarthIntensityAt()`, `sunA2()`, `rayHitsOccluderFast()`, `SAT_OCC_STARMIND_BIT`, `K_FLUX` |
+| `shaders/sat_orbit.comp` | `modelFlux()`, `earthshineAt()`, `legacyFlux()`, `GpuSatOccJob` pre-cull & packing |
+| `shaders/sat_occlusion_heavy.comp`, `shaders/sat_occlusion_light.comp` | post-cull GPU self-shadowing (1-DOF sliced & 2D bitmasks + live ray tests) |
 | `tools/sat_model_tool/` | `SatModelTool`: bake, validate and self-test models without the app |

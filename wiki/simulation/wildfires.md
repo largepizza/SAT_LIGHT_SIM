@@ -1,12 +1,14 @@
 # Wildfires
 
 Wildfires burn where the land-cover map has fuel and the season is dry, and like storms they are a pure function
-of sim time. This page covers the model: the biome map and its built-up mask, how often and where fires start,
-a fire's lifecycle and its burnt ellipse, the active arc of its front, and its smoke: how much it makes, where it
-is injected, and the trajectories that carry it on the wind. How the front's points, the flames, the burn scars,
-the glow and the smoke Gaussians are drawn is on [Storms in the clouds](../rendering/clouds/storms.md), and how
-smoke dims and reddens the Sun and the sky is on [Atmosphere and sky](../rendering/atmosphere-and-sky.md). The
-Weather window's Wildfire card is on [The Weather window](../using/weather.md).
+of sim time. Wildfires are **off by default** (`clouds_v2.wildfire_rate` = 0, returning early from every wildfire CPU
+and GPU path with zero cost); enabling them in the Weather window's Controls tab activates the model. This page covers
+the model: the biome map and its built-up mask, how often and where fires start, a fire's lifecycle and its burnt
+ellipse, the active arc of its front, and its smoke: how much it makes, where it is injected, the trajectories that
+carry it on the wind, and the regional smoke layer. How the front's points, the flames, the burn scars, the glow and
+the smoke Gaussians are drawn is on [Storms in the clouds](../rendering/clouds/storms.md), and how smoke dims and
+reddens the Sun and the sky is on [Atmosphere and sky](../rendering/atmosphere-and-sky.md). The Weather window's
+Wildfire card is on [The Weather window](../using/weather.md).
 
 ## The biome map
 
@@ -64,7 +66,8 @@ Fires are hashed per **1° cell and 1-day bin** (`fireInCell()`). A cell's chanc
 \lambda = 0.045 \cdot f \cdot p_{\text{biome}} \cdot \text{burnable} \cdot \text{dryness}^2 \cdot \cos\varphi
 \]
 
-at a random point inside the cell, with \( f \) = "Wildfires (x)" and an ignition propensity by biome:
+at a random point inside the cell, with \( f \) = "Wildfires x" (`wildfire_rate`, default 0; values below assume
+\( f = 1 \)) and an ignition propensity by biome:
 
 | Biome | Propensity |
 |---|---|
@@ -197,32 +200,77 @@ time, step by step on a fixed schedule of ages (`fireSmokeStepS()`: steps of 0.1
 The trail's length is fixed per fire, \( (3 + 9\,\text{size}) \times 0.8 \) h (2-14 h), its last segments fading
 over the final 20%. Only the head segment (the column's last minute or so) rides on the current wind.
 
-### The pall
+### The pall and the smoke layer
 
-Smoke older than the trail is one flat, **mass-conserving** pall per fire: what the fire made over its life past the
-trail, less a removal time of about 4 days. It sits at the mass-weighted mean of parcels emitted on a 4-h grid over
-the 36 h past the trail (weights \( \sin^2 \) of their place in that window), each carried 2-50 h by the winds it
-met, and its width (20-350 km) comes from their spread. One big fire's pall is about 0.01-0.05 in optical depth seen
-from above; a fire season's palls overlap into the regional haze. `wx::fireSmokeAt()` integrates the same
-trajectory for one age (the harness's views).
+Wildfire smoke is split into two parts:
+
+- **Fresh columns over the fronts** remain as Gaussians in the dust list (below).
+- **Aged smoke** (the trail from ~0.5-1.5 h of age, handed over smoothly, and each fire's **mass-conserving pall**)
+  forms a **regional haze layer** (`SatelliteSimSmokeLayer.cpp`, `shaders/smoke_layer.comp`), enabled by
+  `clouds_v2.wildfire_smoke_layer` (default 1; 0 falls back to trail and pall Gaussians).
+
+Each fire's pall collects what the fire made over its life past the trail, less a removal time of about 4 days. It sits
+at the mass-weighted mean of parcels emitted on a 4-h grid over the 36 h past the trail (weights \( \sin^2 \) of their
+place in that window), each carried 2-50 h by the winds it met, and its width (20-350 km) comes from their spread.
+`wx::fireSmokeAt()` integrates the same trajectory for one age (used by harness views).
+
+For the haze layer, the aged smoke's mass (× 3 for aged smoke's higher extinction from secondary aerosol and particle
+growth) is spread—the pall by a further 60 km (`clouds_v2.wildfire_smoke_layer_spread_km`) and the trail by
+\( 25\,\text{km} \times \sqrt{\text{age in h}} \)—and summed into a **128 × 128 map** of column optical depth, mid
+height and thickness on the eye's tangent plane, rebuilt each frame. `shaders/smoke_layer.comp` integrates each
+pixel's ray through it in curved coordinates after the cloud composite (exact vertical integration over 25-km steps on
+a fixed grid along the ray, physical Angstrom exponent ~1.6, spectral albedo 0.93 / 0.90 / 0.86 so aged smoke absorbs
+blue, Henyey-Greenstein \( g = 0.6 \) plus two multiple-scattering octaves, downward-scattered sunlight and clear sky
+through the smoke above).
+
+The layer splits the ray at the texel's cloud distance (smoke in front of the clouds' light, the rest behind their
+transmittance) and shifts the sky pass's air split toward the haze by the haze's share of the texel's opacity. Haze
+behind the texel's cloud distance counts toward that split distance and toward the haze opacity only in proportion to
+what is seen through the cloud: each behind-cloud step's weight is multiplied by the cloud's transmittance and the
+haze's transmittance in front, giving haze opacity \( 1 - T_f\bigl(1 - \alpha_B(1 - T_b)\bigr) \) (which reduces to
+\( 1 - T_f T_b \) on clear pixels, while an opaque cloud keeps the split with the haze in front of it so horizon
+clouds do not show a discontinuity). The layer forms a deep haze band toward the horizon, greys and warms the sky,
+dims and reddens the Sun, glare and sunset, and shades the ground's sunlight (direct beam plus a two-stream diffuse
+share passed to `sat_sky.frag` `smokeSunTransmit` as undrawn Gaussians).
 
 ### Colour and light
 
-Smoke is grey: fresh smoke (with black carbon) a little darker, single-scattering albedo 0.45, aged smoke and the
-pall paler and slightly cooler, 0.6. It is lit by the Sun's colour at each piece (its path through the air), shadowed
-by the Earth per pixel, and by a blue sky. Its scattering is as spectral as its extinction (Angstrom exponent about
-1.6 × "Smoke spectral"), so thin smoke is blue-grey from the side, a thick column grey, and the Sun and the land seen
-through it turn yellow to red. Brown-orange appears only where the light crossed smoke or air toward a low Sun.
+Fresh smoke (with black carbon) is darker (single-scattering albedo 0.45) and aged smoke and the pall are paler and
+slightly cooler (albedo 0.6, or spectral albedo 0.93 / 0.90 / 0.86 in the haze layer). Smoke is lit by the Sun's colour
+at each piece (its path through the air), shadowed by the Earth per pixel and by the Moon during a solar eclipse
+(both sunlight and sky light), and by a blue sky. Its scattering is as spectral as its extinction (Angstrom exponent
+about 1.6 × "Smoke spectral"), so thin smoke is blue-grey from the side, a thick column grey, and the Sun and the land
+seen through it turn yellow to red. Brown-orange appears only where the light crossed smoke or air toward a low Sun.
 
-### The drawn geometry
+### The drawn geometry and graphics tiers
 
-The fires within 600 km of the eye (up to 3000 km from orbit, faded over the last 20% of the reach) are drawn, the
-nearest first. A fire's sources and pall become Gaussians in the dust list: each trail segment between two knots is
-cut into up to 12 round pieces along a Catmull-Rom curve through the neighbouring knots, at most about 2.2 × the
-smoke's width apart and never closer than 6 px on screen, sharing its mass; every smoke Gaussian is at least
-about 1.5 full-resolution pixels thick as seen (the pall 3), its column kept. The budget is 640 smoke Gaussians a
-frame, with at least 96 left for the flames. `SATLIGHTSIM_SMOKE_PIECES=0` draws single segments (an A/B). See
-[Storms in the clouds](../rendering/clouds/storms.md).
+Fires within 600 km of the eye (up to 3000 km from orbit, faded over the last 20% of the reach) are drawn, nearest
+first. Wildfire smoke (front streaks, smoke at the flames, palls and the smoke layer) is built and drawn only on the
+full graphics tiers: on the Planetarium and Potato tiers (`wildfireSmokeDrawn()` false), smoke gains are treated as 0
+so the dust list holds no smoke Gaussians, the smoke layer map is empty and `smoke_layer.comp` is not recorded, while
+the fires themselves (front points, flames, embers and glow) still draw and the user's "Wildfire smoke" setting is
+untouched.
+
+On full tiers, each active front section is drawn as a chain of 1, 2 or 4 sub-pieces along the actual front (192 front
+samples with 2 × 2 covariances interpolated between knots), sharing the segment's piece budget with the nodes along the
+fresh trail. Pixel-size floors use each Gaussian's nearest range, and billow contrast falls as
+\( 1 / \sqrt{\text{path}} \) where a ray's path through a Gaussian exceeds 1.5× its smallest sigma.
+
+- **Curved-Earth evaluation.** Smoke Gaussians wide enough for Earth's curvature to matter (drop over 3 horizontal
+  sigma exceeding 0.15 of their thickness, such as palls or long trail pieces when the smoke layer is off) are evaluated
+  on the curved sphere (`smokeCurvedInt`): height above the sphere through the centre plus the tangent-plane offset,
+  integrated with 8-point Gauss-Legendre quadrature over the exact ray intervals inside the sheet's shell and
+  horizontal footprint. Only rays within 1-2× the sheet's tilt of grazing, or an eye between the flat and curved sheets,
+  take the curved branch (blended with the flat closed form); per-Gaussian data is computed on the CPU in double and
+  read once per 16 × 16 tile.
+- **Air-brightness split.** Where wildfire smoke lies in front of a cloud, `cloud_v2_combine.comp` splits the air in
+  front of the cloud in air-brightness space (`smokeAirSplitM()`), inverting the ray's own molecular air brightness
+  \( 1 - e^{-0.2\,c(t)} \) (where \( c \) is the molecular column `atmColumn` from the eye) by a 14-step bisection
+  between the smoke's and the cloud's distances.
+- **Dust-list sharing.** The dust list is shared dynamically between launches and weather (`clouds_v2.wildfire_dust_share`,
+  default 1): launches run first and leave what weather asked for on the previous frame (tornadoes, haboobs, the smoke's
+  demand and the flame band's 256-entry floor; at least 256 entries left, and never below the launch plumes' 384 floor),
+  and smoke uses the list up to its end minus the flames' floor. See [Storms in the clouds](../rendering/clouds/storms.md).
 
 ## The front, flames and glow (summary)
 
@@ -234,7 +282,16 @@ What the renderer is given, from the model above:
   scar, spot fires ahead of the head. A big fire's head reads about magnitude 2 from orbit. A GPU pass
   (`wildfire_ground.comp`) puts every point and flame on the detailed terrain, which the CPU does not know.
 - **Flames**: within 40 km, emissive Gaussian tongues along the arc, 0.66 × the flame height tall and
-  0.35 × it + 0.05 × min(spacing, 6 × height) wide, at most half the height + 1 m deep across the front.
+  0.35 × it + 0.05 × min(spacing, 6 × height) wide, at most half the height + 1 m deep across the front. Close up,
+  each flame's height, sway, flicker and shed puff are driven by smooth value noise and a sawtooth in sim time at a
+  puffing rate of \( 1.5 / \sqrt{D} \) Hz (\( D = 4 \times \) the flame's base half width), pulsing at ~0.3-0.8 Hz and
+  flickering at 1-2.5 Hz at 1× speed.
+
+!!! warning "Invariant"
+    A flame's puffing rate must be computed once from its tongue size at full activity and heat 1, never from its live
+    size. Because every animation phase is `sim_time × rate` (and sim time is ~1.2 × 10⁹ s since J2000), any drift in
+    the rate with live fire activity shifts the phase across frames and turns the flame into frame-to-frame noise.
+
 - **Burn scars**: the nearest 8 fires' burnt ellipses (with their fingers) turn the day map charcoal with ash and
   unburnt islands; the scar ends with the fire.
 - **Glow**: at night the nearest 6 fires within 120 km light their smoke's base and the ground round them, a few
@@ -246,20 +303,24 @@ All under `clouds_v2` in settings.json; the Weather window's Controls tab, WILDF
 
 | UI label | settings.json key | Default | Effect |
 |---|---|---|---|
-| Wildfires (x) | `wildfires` | 1 | × the calibrated fire rate (0 = none) |
-| Wildfire smoke | `wildfire_smoke` | 1 | × the smoke's optical depth (columns and pall) |
-| Smoke brightness | `wildfire_smoke_brightness` | 1 | × the light the smoke scatters |
-| Smoke tint (-1 blue .. +1 brown) | `wildfire_smoke_tint` | 0 | the smoke's own colour |
+| Wildfires x | `wildfire_rate` | 0 | × the calibrated fire rate (0 = none; 0-10) |
+| Wildfire smoke | `wildfire_smoke` | 0.93 | × the smoke's optical depth (columns, pall and layer) |
+| Smoke brightness | `wildfire_smoke_brightness` | 0.7 | × the light the smoke scatters |
+| Smoke tint (-1 blue .. +1 brown) | `wildfire_smoke_tint` | -0.52 | the smoke's own colour |
 | Smoke spread (x) | `wildfire_smoke_spread` | 1 | × the plumes' and pall's width, same mass |
-| Smoke spectral (x) | `wildfire_smoke_spectral` | 0.6 | × the Angstrom exponent (1 ≈ 1.6, fresh smoke; 0 = grey) |
+| Smoke spectral (x) | `wildfire_smoke_spectral` | 0.72 | × the Angstrom exponent (1 ≈ 1.6, fresh smoke; 0 = grey) |
 | Wildfire light | `wildfire_light` | 1 | × the front's light (points and glow) |
+
+Without UI: `wildfire_smoke_layer` (1; 0 = trail and pall Gaussians), `wildfire_smoke_layer_spread_km` (60),
+`wildfire_dust_share` (1; dynamic dust-list share-out), `wildfire_debug` (bit 32 = no pall, bit 64 = no section chains).
 
 ## Harness
 
 `biome [<lat> <lon>] [export=<png>]` (the class there, or the whole map as a PNG), `fires [world=1]` (the fires
-drawn, the nearest's smoke knots, `front_burnable_share`, `smoke_traj_steps_frame`, cache sizes; `world=1` the
-worldwide count and the fronts on lit land), `fires go [k] [view=side|under|orbit] [...]` (skips fires whose
-burning share is under 0.4), `fires look [k] [what=head|plume]`. See [Automation harness](../development/harness.md).
+drawn, the nearest's smoke knots, `front_burnable_share`, `smoke_traj_steps_frame`, `smoke_gaussians`,
+`smoke_demand`, `weather_dust_want`, `smoke_layer`, cache sizes; `world=1` the worldwide count and the fronts on lit
+land), `fires go [k] [view=side|under|orbit] [...]` (skips fires whose burning share is under 0.4), `fires look [k]
+[what=head|plume]`, and `shaders reload smoke_layer=<spv>`. See [Automation harness](../development/harness.md).
 
 ## Where in the code
 
@@ -268,6 +329,10 @@ burning share is under 0.4), `fires look [k] [what=head|plume]`. See [Automation
   `fireFrontHeat()`, `fireBurningShare()`, `windAt()`, `fireInjectionHeightM()`, `fireSmokeRiseM()`,
   `fireSmokeAdvect()`, `fireSmokeAt()`, `firesBorn()`, `firesWorld()`.
 - `src/simulations/SatelliteSimWildfire.cpp`: the fires near the eye (cached per day bin), the smoke sources,
-  trajectories and pall, the points, flames and glow, the burn scars' UBO.
+  trajectories and pall, the points, flames (constant puffing rate) and glow, the burn scars' UBO, tier gate (`wildfireSmokeDrawn()`).
+- `src/simulations/SatelliteSimSmokeLayer.cpp`, `shaders/smoke_layer.comp`: the 128 × 128 aged-smoke haze layer,
+  curved-coordinate integration, air split and hidden-haze weighting.
 - `shaders/wildfire_ground.comp`: points and flames onto the drawn ground.
-- `shaders/include/smoke.glsl`, `shaders/cloud_march.comp`: how smoke is composited and lit.
+- `shaders/include/smoke.glsl`, `shaders/include/cloud_occlusion.glsl`, `shaders/cloud_march.comp`,
+  `shaders/cloud_v2_combine.comp`, `shaders/sat_sky.frag`: curved smoke Gaussians, `smokeAirSplitM()`,
+  `smokeSunTransmit` and plume compositing.

@@ -206,6 +206,7 @@ if(WIN32)
 endif()
 # The app icon (assets/icon.png, 16-256 px in app.ico): Explorer's file icon, and GLFW picks the GLFW_ICON
 # resource up for the window and the taskbar. Linux sets it at runtime from assets/icon.png (App::initWindow).
+# After changing assets/icon.png, regenerate app.ico with `python tools/make_app_ico.py`.
 if(WIN32)
     target_sources(SatLightSim PRIVATE resources/windows/app.rc)
 endif()
@@ -411,6 +412,12 @@ set(SAT_CENSUS_SPV "${SHADER_OUT_DIR}/sat_orbit_census.comp.spv")
 sat_add_shader(${SAT_CENSUS_SPV} "${SHADER_SRC_DIR}/sat_orbit.comp" "Compiling shader: sat_orbit.comp (SAT_CENSUS variant)"
                DEFINES -DSAT_CENSUS)
 list(APPEND SPV_FILES ${SAT_CENSUS_SPV})
+
+# Third compile of sat_orbit.comp with -DSAT_STATS: satellite light statistics & time-window sweeps.
+set(SAT_STATS_SPV "${SHADER_OUT_DIR}/sat_orbit_stats.comp.spv")
+sat_add_shader(${SAT_STATS_SPV} "${SHADER_SRC_DIR}/sat_orbit.comp" "Compiling shader: sat_orbit.comp (SAT_STATS variant)"
+               DEFINES -DSAT_STATS)
+list(APPEND SPV_FILES ${SAT_STATS_SPV})
 
 # And -DSKY_ENV -DSKY_REFL: the env renderer along reflected rays of mirror-smooth mesh pixels.
 set(SKY_REFL_SPV "${SHADER_OUT_DIR}/sat_sky_refl.frag.spv")

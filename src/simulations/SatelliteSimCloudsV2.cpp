@@ -539,8 +539,12 @@ void SatelliteSim::createCloudsV2(VulkanContext &ctx)
         cv2WxPool = pool;
         cv2WxSetLayout = bl;
         const double t0 = (double)simDayJ2000 * 86400.0 + simSecInDay;
-        for (double &b : cv2WxBakedT)
-            b = t0;
+        for (int f = 0; f < 6; ++f)
+        {
+            cv2WxBakedT[f] = t0;
+            cv2WxRectT[f] = t0;
+            cv2WxRect[f] = glm::ivec4(0, 0, (int)kCv2WeatherFace, (int)kCv2WeatherFace);
+        }
         cv2WxHash = weatherBakeHash();
     }
 
@@ -3495,148 +3499,186 @@ void SatelliteSim::recordWeatherEvolution(VkCommandBuffer cmd)
             if (std::acos(std::clamp(ax[f], -1.0, 1.0)) < cap)
                 viewMask |= 1u << f;
     }
-    int face = -1;
-    double worst = 0.0;
-    int nDue = 0;
-    uint32_t dueMask = 0u;
-    for (int f = 0; f < 6; ++f)
-    {
-        const bool inView = (viewMask >> f) & 1u;
-        const double lag = std::fabs(t - cv2WxBakedT[f]);
-        const bool isDue = cv2WxBakedT[f] < -1e29 || lag > (inView ? due : 4.0 * due);
-        if (!isDue)
-            continue;
-        ++nDue;
-        dueMask |= 1u << f;
-        if (lag > worst)
-        {
-            worst = lag;
-            face = f;
-        }
-    }
-    // Time warp (2026-10-23, issue 20261023_224032 "Weather system updates choppy"): one face a frame covers the cube in
-    // six frames, and once six frames of sim time pass `due` each face's storms jumped by six frames at a time, every face
-    // at its own moment (from orbit: storm clouds stepping, a face at a time). Past a 15-min jump updateStorms makes every
-    // face stale each frame, and the worst-first pick then took face 0 every frame: the other five froze until the warp
-    // stopped. Then ALL SIX faces are baked together, every frame they are due, at one sim time (z = the faces).
+    // Every face after a settings change or a jump the cube must follow everywhere: cv2WxBakedT < -1e29.
     const double frameDt = std::fabs(t - cv2WxPrevT);
     cv2WxPrevT = t;
-    const bool allSix = face >= 0 && (nDue == 6 || 6.0 * frameDt > due) && !cv2WxOneFace;
-    // ...the due faces in view, and the most behind of those out of view (or all six after a jump / a settings change).
-    // (Every face after a settings change or a jump the cube must follow everywhere: cv2WxBakedT < -1e29.)
-    uint32_t faceMask = 0u;
     bool anyInvalid = false;
     for (double b : cv2WxBakedT)
         anyInvalid = anyInvalid || b < -1e29;
-    if (allSix && !anyInvalid)
-    {
-        // A quota scaled by the warp, so faces come due on different frames: as many faces a frame as the faces in view
-        // x the frame's sim time / the tick (1 min/s: one a frame; 1 h/s: all in view), the most behind first, in view
-        // first; one out of view only when the quota leaves room.
-        int nVis = 0;
-        for (int f = 0; f < 6; ++f)
-            nVis += (viewMask >> f) & 1u ? 1 : 0;
-        int quota = std::clamp((int)std::ceil((double)std::max(nVis, 1) * frameDt / due), 1, 6);
-        for (int pass = 0; pass < 2 && quota > 0; ++pass)
-            for (int take = (pass == 0 ? quota : std::min(quota, 1)); take > 0; --take)
-            {
-                int best = -1;
-                double bl = -1.0;
-                for (int f = 0; f < 6; ++f)
-                {
-                    const bool inView = (viewMask >> f) & 1u;
-                    if (((dueMask >> f) & 1u) == 0u || ((faceMask >> f) & 1u) || inView != (pass == 0))
-                        continue;
-                    const double lag = std::fabs(t - cv2WxBakedT[f]);
-                    if (lag > bl)
-                    {
-                        bl = lag;
-                        best = f;
-                    }
-                }
-                if (best < 0)
-                    break;
-                faceMask |= 1u << best;
-                --quota;
-            }
-        if (faceMask == 63u || faceMask == 0u)
-            faceMask = 0u;   // (0: all six)
-    }
-    // (2026-10-27, weather perf pass 2) In time warp a face in view bakes its two finest levels (~80% of a face's cost)
-    // only over the rectangle the eye can see: its horizon + 12 deg (the cloud tops past the horizon, the flow's and the
-    // evolution's displacements, the Sun volume's and the lightning lattice's reach). The rest of such a face is due at the
-    // out-of-view rate and takes the frame's one full bake in turn with the faces out of view. A face whose rectangle is
-    // over half of it bakes whole, as before; outside time warp (slices) nothing changes.
-    uint32_t rectMask = 0u;
-    if (allSix && !anyInvalid && cv2WxRectBake)
+
+    // Continuous visible-rect weather evolution (2026-12-07, issue_20261207_124735 "Cloud steps"):
+    // When the eye sees only a small cap of the cube (ground / flight / low altitude, weatherViewRect true),
+    // baking the visible patch costs ~0.10-0.25 ms, so update all visible patches together continuously
+    // (~0.15 s sim time: every frame at 10x and faster, every ~9 frames at 1x, sub-LSB of 8-bit coverage)
+    // instead of freezing the cube for `due` (10 s) and jumping in chunky steps / 4-frame row slices.
+    // As the visible share grows toward orbit, `rectDue` ramps smoothly back up to `due` so orbital perf
+    // stays unchanged. Background faces and outside-rect areas keep their 4 * due maintenance cadence.
+    glm::ivec4 rc[6]{};
+    bool rok[6]{}, rempty[6]{};
+    double fullLag[6]{}, visLag[6]{};
+    double totalRectShare = 0.0;
+    const double faceArea = (double)kCv2WeatherFace * (double)kCv2WeatherFace;
+    const bool rectAllowed = !anyInvalid && cv2WxRectBake && !cv2WxOneFace && (evolving || stormsStamped);
+    if (rectAllowed)
     {
         const double capR = std::acos(std::clamp(satphot::kEarthRadiusM / (satphot::kEarthRadiusM + eyeH), -1.0, 1.0)) +
                             glm::radians((double)std::clamp(cv2WxRectMarginDeg, 4.0f, 60.0f));
-        glm::ivec4 rc[6];
-        bool rok[6];
-        double visLag[6], fullLag[6];
         for (int f = 0; f < 6; ++f)
         {
             const bool inView = (viewMask >> f) & 1u;
             fullLag[f] = std::fabs(t - cv2WxBakedT[f]);
             rok[f] = inView && weatherViewRect(f, mapEye, capR, rc[f]);
+            rempty[f] = rok[f] && (rc[f].z <= rc[f].x || rc[f].w <= rc[f].y);
             visLag[f] = fullLag[f];
             if (rok[f])
             {
                 const glm::ivec4 &o = cv2WxRect[f];
-                const bool empty = rc[f].z <= rc[f].x || rc[f].w <= rc[f].y;
-                const bool inside = empty || (rc[f].x >= o.x && rc[f].y >= o.y && rc[f].z <= o.z && rc[f].w <= o.w);
-                visLag[f] = std::fabs(t - (inside ? std::max(cv2WxRectT[f], cv2WxBakedT[f]) : cv2WxBakedT[f]));
+                const bool inside = rempty[f] || (rc[f].x >= o.x && rc[f].y >= o.y && rc[f].z <= o.z && rc[f].w <= o.w);
+                // cv2WxRectT[f] tracks the last write time of cv2WxRect[f] (updated by both rect and full bakes),
+                // so fabs(t - cv2WxRectT[f]) stays accurate in both forward and reverse time.
+                visLag[f] = inside ? std::fabs(t - cv2WxRectT[f]) : fullLag[f];
+                if (!rempty[f])
+                    totalRectShare += (double)(rc[f].z - rc[f].x) * (double)(rc[f].w - rc[f].y) / faceArea;
             }
         }
-        int nVis = 0;
-        for (int f = 0; f < 6; ++f)
-            nVis += (viewMask >> f) & 1u ? 1 : 0;
-        int quota = std::clamp((int)std::ceil((double)std::max(nVis, 1) * frameDt / due), 1, 6);
-        uint32_t rectSel = 0u, fullSel = 0u;
-        // The faces in view whose visible part is due, the most behind first, up to the quota (as before).
-        for (; quota > 0; --quota)
-        {
-            int best = -1;
-            double bl = due;
-            for (int f = 0; f < 6; ++f)
-                if (((viewMask >> f) & 1u) && !(((rectSel | fullSel) >> f) & 1u) && visLag[f] > bl)
-                {
-                    bl = visLag[f];
-                    best = f;
-                }
-            if (best < 0)
-                break;
-            (rok[best] ? rectSel : fullSel) |= 1u << best;
-        }
-        // One full bake a frame: the most behind of the faces out of view and the rest of the faces in view.
-        if (quota > 0 || rectSel != 0u)
-        {
-            int best = -1;
-            double bl = 4.0 * due;
-            for (int f = 0; f < 6; ++f)
-                if (!((fullSel >> f) & 1u) && fullLag[f] > bl)
-                {
-                    bl = fullLag[f];
-                    best = f;
-                }
-            if (best >= 0)
-            {
-                fullSel |= 1u << best;
-                rectSel &= ~(1u << best);
-            }
-        }
-        for (int f = 0; f < 6; ++f)
-            if ((rectSel >> f) & 1u)
-                cv2WxRect[f] = rc[f];
-        faceMask = rectSel | fullSel;
-        rectMask = rectSel;
-        if (faceMask == 0u)
-            face = -1;   // nothing due this frame
-        else if (faceMask == 63u)
-            faceMask = 0u;
     }
-    // Outside time warp a due face is re-baked over kCv2WxSlices frames of rows (one 2048 face is ~1.2 ms of GPU).
+    else
+    {
+        for (int f = 0; f < 6; ++f)
+            fullLag[f] = visLag[f] = std::fabs(t - cv2WxBakedT[f]);
+    }
+    constexpr double kRectBaseDueS = 0.15;
+    const double shareK = std::clamp((totalRectShare - 0.25) / 0.75, 0.0, 1.0);
+    const double rectDue = std::min(due, kRectBaseDueS + shareK * (due - kRectBaseDueS));
+
+    int face = -1;
+    double worst = 0.0;
+    int nDue = 0;
+    uint32_t dueMask = 0u;
+    uint32_t contRectMask = 0u;
+    bool anyRectDue = false;
+    for (int f = 0; f < 6; ++f)
+    {
+        const bool inView = (viewMask >> f) & 1u;
+        if (rok[f] && !rempty[f])
+        {
+            contRectMask |= 1u << f;
+            if (visLag[f] >= rectDue)
+                anyRectDue = true;
+        }
+        // Full-face due check: a face whose visible cap is maintained by rect bakes only needs full-face
+        // refreshes at the background (4 * due) cadence; non-rect in-view faces keep `due`.
+        const double fullThreshold = (inView && !rok[f]) ? due : 4.0 * due;
+        const bool isDue = cv2WxBakedT[f] < -1e29 || fullLag[f] > fullThreshold;
+        if (!isDue)
+            continue;
+        ++nDue;
+        dueMask |= 1u << f;
+        if (fullLag[f] > worst)
+        {
+            worst = fullLag[f];
+            face = f;
+        }
+    }
+
+    // Time warp (2026-10-23, issue 20261023_224032 "Weather system updates choppy"): one face a frame covers the cube in
+    // six frames, and once six frames of sim time pass `due` each face's storms jumped by six frames at a time, every face
+    // at its own moment (from orbit: storm clouds stepping, a face at a time). Past a 15-min jump updateStorms makes every
+    // face stale each frame, and the worst-first pick then took face 0 every frame: the other five froze until the warp
+    // stopped. Then ALL SIX faces are baked together, every frame they are due, at one sim time (z = the faces).
+    const bool warpMode = 6.0 * frameDt > due && !cv2WxOneFace;
+    const bool allSix = (anyInvalid || ((face >= 0 || anyRectDue) && (nDue == 6 || warpMode))) && !cv2WxOneFace;
+    uint32_t faceMask = 0u;
+    uint32_t rectMask = 0u;
+    if (allSix && !anyInvalid)
+    {
+        if (cv2WxRectBake)
+        {
+            int nVis = 0;
+            for (int f = 0; f < 6; ++f)
+                nVis += ((viewMask >> f) & 1u) && !rok[f] ? 1 : 0;
+            int quota = std::clamp((int)std::ceil((double)std::max(nVis, 1) * frameDt / due), 1, 6);
+            uint32_t rectSel = anyRectDue ? contRectMask : 0u;
+            uint32_t fullSel = 0u;
+            // Non-rect in-view faces (e.g. orbit), most behind first, up to the quota.
+            for (; quota > 0; --quota)
+            {
+                int best = -1;
+                double bl = due;
+                for (int f = 0; f < 6; ++f)
+                    if (((viewMask >> f) & 1u) && !rok[f] && !((fullSel >> f) & 1u) && fullLag[f] > bl)
+                    {
+                        bl = fullLag[f];
+                        best = f;
+                    }
+                if (best < 0)
+                    break;
+                fullSel |= 1u << best;
+            }
+            // One full bake a frame: the most behind of the faces out of view and the rest of the faces in view.
+            if (quota > 0 || rectSel != 0u)
+            {
+                int best = -1;
+                double bl = 4.0 * due;
+                for (int f = 0; f < 6; ++f)
+                    if (!((fullSel >> f) & 1u) && fullLag[f] > bl)
+                    {
+                        bl = fullLag[f];
+                        best = f;
+                    }
+                if (best >= 0)
+                {
+                    fullSel |= 1u << best;
+                    rectSel &= ~(1u << best);
+                }
+            }
+            for (int f = 0; f < 6; ++f)
+                if ((rectSel >> f) & 1u)
+                    cv2WxRect[f] = rc[f];
+            faceMask = rectSel | fullSel;
+            rectMask = rectSel;
+            if (faceMask == 0u)
+                face = -1;   // nothing due this frame
+            else if (faceMask == 63u && rectMask == 0u)
+                faceMask = 0u;
+        }
+        else
+        {
+            int nVis = 0;
+            for (int f = 0; f < 6; ++f)
+                nVis += (viewMask >> f) & 1u ? 1 : 0;
+            int quota = std::clamp((int)std::ceil((double)std::max(nVis, 1) * frameDt / due), 1, 6);
+            for (int pass = 0; pass < 2 && quota > 0; ++pass)
+                for (int take = (pass == 0 ? quota : std::min(quota, 1)); take > 0; --take)
+                {
+                    int best = -1;
+                    double bl = -1.0;
+                    for (int f = 0; f < 6; ++f)
+                    {
+                        const bool inView = (viewMask >> f) & 1u;
+                        if (((dueMask >> f) & 1u) == 0u || ((faceMask >> f) & 1u) || inView != (pass == 0))
+                            continue;
+                        if (fullLag[f] > bl)
+                        {
+                            bl = fullLag[f];
+                            best = f;
+                        }
+                    }
+                    if (best < 0)
+                        break;
+                    faceMask |= 1u << best;
+                    --quota;
+                }
+            if (faceMask == 63u || faceMask == 0u)
+                faceMask = 0u;   // (0: all six)
+        }
+    }
+
+    // Outside time warp:
+    //  - Any visible-cap rects due (`anyRectDue`) bake together at the same sim time `t` (~0.15 ms total on ground).
+    //  - Background full faces (and non-rect in-view faces from orbit) keep baking in kCv2WxSlices row slices so
+    //    there are no full-face frame-time spikes.
+    const uint32_t contRectSel = (!allSix && anyRectDue) ? contRectMask : 0u;
     int slice = -1;
     if (allSix)
         cv2WxSliceFace = -1;
@@ -3653,12 +3695,23 @@ void SatelliteSim::recordWeatherEvolution(VkCommandBuffer cmd)
         cv2WxSliceNext = 1;
         slice = 0;
     }
-    if (face < 0)
+
+    const bool doAllSix = allSix && (anyInvalid || face >= 0 || faceMask != 0u);
+    const bool doSlice = !allSix && face >= 0 && slice >= 0;
+    const bool doContRect = contRectSel != 0u;
+    if (!doAllSix && !doSlice && !doContRect)
+    {
+        cv2WxLastAllSix = false;
         return;
-    if (stormsStamped && slice <= 0)
+    }
+    if (stormsStamped && (doAllSix || doContRect || slice == 0))
         buildStormEnvIndex();   // the storms' cloud field: the towers as they are now, where the cube is read for them
-    cv2WxLastAllSix = allSix;
-    if (allSix)
+    // Pre-start the async storm envelope job at the top of next frame's recordCompute whenever bakes are running
+    // every 1-2 frames (fast time warp, or continuous rect updates at 10x+), avoiding main-thread CPU stalls.
+    cv2WxLastAllSix = (doAllSix && warpMode) || (doContRect && frameDt >= 0.5 * rectDue);
+
+    const glm::ivec4 fullRect(0, 0, (int)kCv2WeatherFace, (int)kCv2WeatherFace);
+    if (doAllSix)
     {
         for (int f = 0; f < 6; ++f)
             if (faceMask == 0u || (faceMask >> f) & 1u)
@@ -3669,16 +3722,42 @@ void SatelliteSim::recordWeatherEvolution(VkCommandBuffer cmd)
                     ++cv2WxRectBakes;
                 }
                 else
+                {
                     cv2WxBakedT[f] = t;
+                    cv2WxRectT[f] = t;
+                    cv2WxRect[f] = fullRect;
+                }
                 ++cv2WxRebakes;
             }
         ++cv2WxAllSixBakes;
         face = -1;
     }
-    else if (slice == 0)
+    else
     {
-        cv2WxBakedT[face] = t;
-        ++cv2WxRebakes;
+        if (doSlice)
+        {
+            if (slice == 0)
+            {
+                cv2WxBakedT[face] = t;
+                ++cv2WxRebakes;
+            }
+            if (slice == kCv2WxSlices - 1 && !((contRectSel >> face) & 1u))
+            {
+                cv2WxRectT[face] = t;
+                cv2WxRect[face] = fullRect;
+            }
+        }
+        if (doContRect)
+        {
+            for (int f = 0; f < 6; ++f)
+                if ((contRectSel >> f) & 1u)
+                {
+                    cv2WxRect[f] = rc[f];
+                    cv2WxRectT[f] = t;
+                    ++cv2WxRectBakes;
+                    ++cv2WxRebakes;
+                }
+        }
     }
 
     auto faceBarrier = [&](VkImageLayout from, VkImageLayout to, VkAccessFlags sa, VkAccessFlags da) {
@@ -3703,17 +3782,46 @@ void SatelliteSim::recordWeatherEvolution(VkCommandBuffer cmd)
     }
     faceBarrier(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_SHADER_READ_BIT,
                 VK_ACCESS_SHADER_WRITE_BIT);
-    recordWeatherBakeDispatches(cmd, face, faceMask, slice, rectMask);
+    if (doAllSix)
+    {
+        recordWeatherBakeDispatches(cmd, -1, faceMask, -1, rectMask);
+    }
+    else
+    {
+        if (doSlice)
+            recordWeatherBakeDispatches(cmd, face, 0u, slice, 0u);
+        if (doSlice && doContRect)
+        {
+            VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+            mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+            mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0,
+                                 nullptr, 0, nullptr);
+        }
+        if (doContRect)
+            recordWeatherBakeDispatches(cmd, -1, contRectSel, -1, contRectSel);
+    }
     faceBarrier(VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_SHADER_WRITE_BIT,
                 VK_ACCESS_SHADER_READ_BIT);
     if (cv2WxQuery)
     {
         vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, cv2WxQuery, 2 * cv2WxSlot + 1);
         cv2WxStamped[cv2WxSlot] = true;
-        int n = 0;
-        for (int f = 0; f < 6; ++f)
-            n += (face >= 0 ? f == face : (faceMask == 0u || (faceMask >> f) & 1u)) ? 1 : 0;
-        cv2WxStampedFaces[cv2WxSlot] = slice >= 0 ? (float)n / (float)kCv2WxSlices : (float)n;
+        float facesDone = 0.0f;
+        if (doAllSix)
+        {
+            for (int f = 0; f < 6; ++f)
+                if (faceMask == 0u || (faceMask >> f) & 1u)
+                    facesDone += ((rectMask >> f) & 1u) ? (float)((double)(cv2WxRect[f].z - cv2WxRect[f].x) * (double)(cv2WxRect[f].w - cv2WxRect[f].y) / faceArea) : 1.0f;
+        }
+        else
+        {
+            if (doSlice)
+                facesDone += 1.0f / (float)kCv2WxSlices;
+            if (doContRect)
+                facesDone += (float)totalRectShare;
+        }
+        cv2WxStampedFaces[cv2WxSlot] = facesDone;
     }
 }
 

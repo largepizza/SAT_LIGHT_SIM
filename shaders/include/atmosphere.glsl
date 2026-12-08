@@ -71,6 +71,17 @@ float atmExtinctionMag(vec3 p, vec3 d, float L, float k)
     return k * (ATM_F_RAY * atmColumn(p, d, L, ATM_H_RAY) + (1.0 - ATM_F_RAY) * atmColumn(p, d, L, ATM_H_AER));
 }
 
+// Peak-normalized Rayleigh reddening along a line of sight (2026-12-07): excess molecular column above
+// 1 sea-level zenith airmass (0 at zenith / above atmosphere; climbs toward the horizon and through
+// Earth's limb from orbit), using common.glsl's BETA_R_BASE * H_R = (0.04637, 0.10792, 0.26460) divided
+// by red so every channel stays in (0, 1] (safe for packUnorm4x8 without clipping R). Scaled by k / 0.25
+// (default extinctionCoeff = 0.25 mag/airmass -> 1.0; k = 0 disables reddening).
+vec3 atmRayleighTint(float colRay, float k)
+{
+    float ex = max(colRay - 1.0, 0.0) * max(k * 4.0, 0.0);
+    return vec3(1.0, exp(-0.06155 * ex), exp(-0.21823 * ex));
+}
+
 // Ozone (the Chappuis band) along a ray from p along d (2026-10-26): a uniform layer from 15 to 35 km holding the
 // vertical optical depth 0.019 / 0.027 / 0.0016 (680 / 550 / 440 nm, ~300 DU), crossed for the ray's exact length in
 // it (the difference of two forward chords, cancellation-free as raySphere). It was a thin shell at 25 km x the secant

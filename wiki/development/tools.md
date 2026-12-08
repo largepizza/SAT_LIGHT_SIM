@@ -10,7 +10,7 @@ matplotlib; `tools/perf_analysis/requirements.txt`). Scripts without dependencie
 
 ## C++ tools
 
-All three are excluded from the default build (`EXCLUDE_FROM_ALL`); build them by name.
+Standalone C++ tools are excluded from the default build (`EXCLUDE_FROM_ALL`); build them by name.
 
 ### SatModelTool
 
@@ -74,6 +74,33 @@ copy and mipmap blits in one command buffer, submit and wait), by default with a
 device per cycle. Each step appends an fsynced line to a log, so an interrupted run names the cycle and step it
 reached. Run it from the repository root.
 
+### BoltTool
+
+```bash
+cmake --build build --config Release --target BoltTool
+build/Release/BoltTool.exe stats [n=200]
+build/Release/BoltTool.exe dump kind=cg|ic|spider|sprite seed=7 [tendrils=1.23] [fit=<relief m>]
+```
+
+Runs the lightning channel generator (`src/simulations/LightningBolt.cpp`) without the app. `stats` reports
+branch counts, vertex counts, straightness and determinism across each flash kind; `dump` writes one channel's
+pieces as JSON to stdout (`fit=` exercises terrain fitting against synthetic relief and reports minimum
+clearance). `tools/bolt_tool/sheet.py` renders dumps into a contact sheet. See
+[Weather: lightning](../rendering/clouds/weather.md#lightning).
+
+### TexBakeTool
+
+```bash
+cmake --build build --config Release --target TexBakeTool
+build/Release/TexBakeTool.exe [--force] [--assets assets/textures]
+```
+
+Multithreaded offline BC7/BC4 texture baker (`bc7enc_rdo`, `src/BcTexFormat.h`). Converts seven static textures
+(`8k_earth_daymap`, `8k_earth_nightmap`, `8k_earth_clouds`, `city_day_detail`, `city_night_detail`,
+`terrain_materials`, `planet_maps`) into pre-mipped `.bc7` and `.bc4` (`.slbc`) files with optional embedded CPU
+downsampled previews. Lossless data maps (`earth_elevation`, `earth_water_*`, `moon_maps`, `milky_way`) stay
+uncompressed. See [Code architecture](architecture.md#memory-textures-and-lazy-resources).
+
 ## Asset bakers
 
 Generated assets are produced by scripts and committed. Edit the script's declarations, not the output, and
@@ -93,6 +120,8 @@ rebuild afterwards so the runtime-file sync copies the result next to the execut
 | `tools/make_moon_maps.py [--width 2048] [--preview out.png]` | `assets/textures/moon_maps.rgba16f` | the NASA SVS CGI Moon Kit: the LROC WAC colour mosaic and LOLA `ldem_16` elevation, cached in `build/moon_cache/` | an RGBA16F equirectangular mip chain in selenographic longitude and latitude: RGB albedo, A the height in km. numpy, Pillow ([Moon and eclipses](../rendering/moon-and-eclipses.md)) |
 | `tools/make_storm_climatology.py --hrmc <nc> --lrdc <nc>` | `assets/textures/storm_climatology.bin` | the NASA LIS/OTD gridded lightning climatology (local copies; the download needs a free Earthdata login) | monthly and diurnal flash density for the storm catalog; without the file the catalog uses its analytic model. numpy, h5py ([Weather](../simulation/weather.md)) |
 | `tools/make_pad_coasts.py` | `data/launch_coasts.json` | Natural Earth 10 m land and lakes (the same cache as the water map) | a small signed-distance grid of the coastline around each group of coastal launch sites, with every pad's graded disc forced to land, and each patch's ground colour. Needs numpy and pyshp. Re-run after editing the sites in `data/launches.json` ([Terrain](../rendering/terrain.md)) |
+| `tools/make_kessler_prebake.py [--days 1100] [--exe ...]` | `data/kessler/suns_fury_<hash>.pak` (copied to `<exe dir>/kessler_prebake/`) | the app run through the harness at built-in defaults (`kessler wait days=<N> maxs=0`, `kessler savecache`) | bakes the Sun's Fury event log (1100+ days past the CME, ~31.3M events in ~45 MB using Rice-coded grid hits and pair collisions); ~20-40 min per run. Re-run whenever a change moves the world hash, checked by harness `kessler prebake [require=1]` and `kessler fingerprint` ([The Sun's Fury](../simulation/kessler.md)) |
+| `tools/make_cities.py <geonames_dir> data/cities.tsv` | `data/cities.tsv` | GeoNames `cities15000.zip`, `countryInfo.txt` and `admin1CodesASCII.txt` (CC BY 4.0) | 25 680 populated places of at least 20 000 people (1.1 MB) with ASCII-folded country and region names, used by the HUD's Look up field and nearest-place label ([Features](../using/features.md)) |
 
 ## Model generators
 
@@ -122,16 +151,34 @@ little-endian dimensions, so the app reads them without an image decoder.
 | Script | Checks |
 |---|---|
 | `tools/check_cloud_params.py` | the C++ `GpuCloudParams` and the GLSL `CloudParams` block have the same fields in the same order; exit 1 on a mismatch. Run after touching either ([GPU conventions](gpu-conventions.md#the-cloudparams-uniform-block)) |
+| `tools/doc_budget.py` | the always-loaded `CLAUDE.md` and `AGENTS.md` stay under 32 KB together and every file in `docs/subsystems/` appears in `AGENTS.md`'s subsystem map; exit 1 on failure |
 | `tools/settings_defaults_diff.py [settings.json]` | every key in a settings file whose value differs from its compiled-in default, by parsing `applySettingsJson()` for the member behind each key ([Controls and settings](controls-and-settings.md#defaults)) |
 | `tools/wiki/check.py [--lint]` | the wiki's strict build, history-leak lint and inbox report ([Working on this wiki](wiki.md)) |
+
+## Agent and harness helpers
+
+The repository's agent-facing reference lives in `docs/subsystems/` (one file per subsystem, mapped in `AGENTS.md`).
+These helpers inspect large source/doc files, read harness results without dumping them whole, and test shader
+variants:
+
+| Script | What |
+|---|---|
+| `tools/outline.py <file> [-g regex] [--deep]` | prints a Markdown, C++, GLSL or Python file's section headings or functions with line ranges |
+| `tools/harness/res.py [run\|live\|<name part>]` | reads harness `results.jsonl` compactly: one line per command, `-g` dotted paths with fnmatch keys, `--keys` result shapes, `--perf` / `--ab` tables grouping `perf name=<view>_<variant>_r<k>` repetitions, and `--base` for deltas against another run |
+| `tools/harness/hdoc.py <cmd>` | looks up command rows and sections in `docs/HARNESS.md` |
+| `tools/harness/shader_variant.py <slot> --tag t -s "OLD=>NEW"` | compiles a text-substituted shader variant with the build's own `glslc` flags (each substitution must match once across the shader and its headers; an unmodified variant is byte-identical to the build's SPIR-V) and prints its `shaders reload` command |
+
+Harness commands also enforce per-command wall-clock stall budgets (`maxs=`, `limit cmd=`, with `maxs=0` disabling
+the cap for intentionally long bakes such as `make_kessler_prebake.py`); see [Automation harness](harness.md).
 
 ## Analysis
 
 | Script | What |
 |---|---|
 | `tools/perf_analysis/analyze_profile.py [profile_log.jsonl]` | reads perf snapshots and knockout sweeps: GPU cost by resolution and per megapixel, a matched-altitude resolution ratio, knockout costs, correlations with scene variables, plots under `analysis_output/`, and a ranked table per sweep ([Profiling](profiling.md#perf-snapshots-and-analyze_profilepy)) |
-| `tools/perf_analysis/live_perf_table.py <outbox.json\|results.jsonl> [baseline]` | tabulates harness `perf name=` results, optionally against a baseline |
+| `tools/perf_analysis/live_perf_table.py <outbox.json\|results.jsonl> [baseline]` | tabulates harness `perf name=` results, optionally against a baseline (`tools/harness/res.py --perf --base` covers the same comparison directly) |
 | `tools/cloud_ms_reference.py [--quick] [--png out.png]` | a path-traced reference for the clouds' multiple scattering: renders small cloud blobs lit from several sides and prints, per blob, the correlation and mean level of the march's multiple-scattering models against it (numpy, scipy, Pillow) |
+| `tools/cloud_micro_reference.py [--quick] [--d 20] [--gain 1.8] [--below] [--contrast] [--png out.png]` | path-traced reference for the cloud march's droplet phase model (Jendersie & d'Eon 2023 HG + Draine fit to Lorenz-Mie for 5-50 um droplets) on blobs and flat decks (`slab`): prints correlation and mean brightness against the reference; `--below` places the eye straight under the cloud to measure cloud-base brightness, and `--contrast` measures sunlit vs shaded halves (numpy, scipy, Pillow; [The cloud march](../rendering/clouds/march.md)) |
 | `tools/cloud_stats.py image.png [...] [--km-per-px] [--crop] [--mask]` | cloud-field statistics for comparing renders from space with satellite imagery: cover, perimeter-area fractal dimension, object-size exponent, the mask's spectral slope, holes per 1000 km² (numpy, scipy, Pillow) |
 | `tools/run_latest.py [--no-gate] [-- app args]` | starts the newest `build/Release` executable interactively (a person's normal launch, the shared `user_data/` settings), through the harness's launch gate, and records its exit |
 | `tools/make_capture_bundle.sh` | macOS: wraps the built executable in a minimal `.app` that declares `MetalCaptureEnabled`, so MoltenVK's auto-capture or Xcode can capture a GPU frame for occupancy analysis (reading the trace needs full Xcode) |
@@ -165,7 +212,10 @@ the roster at load.
 | `tools/sat_model_tool/main.cpp`, `bench_run.cpp`, `pass_eval.cpp`, `dump_json.cpp` | SatModelTool |
 | `tools/sound_tool/main.cpp` | SoundTool |
 | `tools/upload_stress/main.cpp` | UploadStress |
-| `tools/*.py` | bakers, model generators and checkers |
+| `tools/bolt_tool/main.cpp`, `tools/bolt_tool/sheet.py` | BoltTool and contact-sheet renderer |
+| `tools/tex_bake_tool/main.cpp`, `src/BcTexFormat.h` | TexBakeTool |
+| `tools/*.py` | bakers, model generators, reference tracers, `outline.py` and checkers |
+| `tools/harness/res.py`, `hdoc.py`, `shader_variant.py` | harness result reader, doc lookup and shader-variant builder |
 | `tools/benchmarks/`, `tools/perf_analysis/` | analysis scripts |
 | `cmake/AccuracyGate.cmake` | the accuracy gate's list of checks |
 | `tools/video/vidkit/`, `tools/video/projects/` | the video toolkit and its projects |

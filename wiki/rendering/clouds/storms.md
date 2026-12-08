@@ -84,81 +84,46 @@ pool, each chunk appending to its own list, the lists joined in order, so the re
     `GpuStormTower`, `GpuStormShield` and `GpuStormCyclone` must stay byte-for-byte the GLSL records; their sizes are
     `static_assert`ed, their field order is not.
 
-## Towers
+## Towers and anvil shields
 
-`cv2ColumnSigma()` (`shaders/include/clouds_v2.glsl`) draws the deep convection. It runs first in `cv2Field()`
-because the low layer needs two of its outputs, the proximity to a tower (the storm cumulus rises there) and the rain
-core under it.
+With `clouds_v2.storm_unified` enabled (default `1`, march specialization constant 4), storm towers and anvil shields do not evaluate separate cloud densities or separate noise volumes. Instead, `cv2StormGeom()` (`shaders/include/clouds_v2_layers.glsl`) computes a signed geometry margin in metres for both towers and the anvil plate without noise fetches, while reporting storm strength, tower proximity, overhead dominant head distance, and the heavy rain core (`gCv2RainCore`).
 
-1. Above the highest a tower can reach (the cumulonimbus top for the latitude's tropopause, plus the overshoot), it
-   returns before any lookup: two atans and a hash probe per sample above the storms would cost every ray.
-2. It reads the point's bin and loops over the towers listed there, skipping any whose reach the point is outside.
-3. For each tower it sizes the radius from "Cb tower radius" by the tower's size, strength and role; a weaker tower
-   is **shorter**, not thinner. Only anvil-reaching (dominant) towers get the waist, the flared head under the lid,
-   the downwind head drift and, on about a third, an overshooting dome. The head's width and drift are the storm's
-   own factors (`CV2Tower.c.zw`), which grow as the storm matures and are largest for supercells and organised
-   systems. The full profile is on [the field page](field.md).
-4. The best margin over all candidate towers is kept, together with that tower's height fraction, top, bearing and
-   lift gradient, and the lobes are fetched once after the loop.
+`cv2FieldLow()` (`shaders/include/clouds_v2_low.glsl`) divides that margin by `storm_unified_scale_m` (4000 m per margin unit), joins it with the cumulus margin via a smooth max, and carves both cumulus and storms with a single set of billow-lobe and billow-erosion fetches (`storm_unified_ramp_m` 250 m or 1.5 footprints). Towers and anvil plates therefore share the cumulus layer's material — congestus density, multiple-scattering and ambient multipliers, and thermal bubbles — with fine bubbles turned off on storms so tall convective walls do not read as pitted sponges. Setting `storm_unified` to `0` selects the legacy separate-density path (`cv2ColumnSigma()` and full `cv2AnvilSigmaP()`).
 
-Alongside the density it reports the storm strength (the mid layer gives way to it), the proximity for the storm
-cumulus, how close a dominant head is overhead (the anvil hangs lower there), and the **rain core**: heavy rain
-under a dominant tower's body, a little longer downwind, written to `gCv2RainCore` for the low layer's rain branch.
+### Towers
 
-A tropical cyclone's eyewall and inner-band towers do not flare: the cyclone's central dense overcast is their anvil.
-With flared heads every eyewall tower would reach across the eye, and every sample there would walk a full bin.
+`cv2StormGeom()` walks the sample's tower bin (returning early above the latitude's cumulonimbus top plus overshoot so high-altitude rays skip the hash probe and two `atan`s) and keeps the strongest tower margin:
 
-## Anvil shields
+- **Sizing and growth.** Each tower's radius scales with `"Cb tower radius"`, size, strength, and role (weaker towers are shorter rather than thinner). Only dominant (anvil-reaching) towers develop a waist, a flared head under the tropopause lid, and downwind head drift (`CV2Tower.c.zw`, largest on supercells and organised systems). A tower's drawn top climbs to the anvil on a cubic ease-out \(1 - (1 - \text{age} / T)^3\) over `"Tower growth time"` (`storm_tower_rise_min`, default `120` min; `0` disables the ramp), capping the column, flat top, storm cumulus, and surrounding field (`CV2Tower.c.w`).
+- **Overshooting tops.** About one third of anvil-reaching towers (overshoot hash > 0.6) raise a broad mound about 0.55 tower radii across up to `"Cb overshoot"` (`cb_overshoot_km`, default `0`) + 600 m above the anvil lid, pulsing continuously on a 10–20 sim-minute cycle. Above every tower's top, the margin falls 10 m per metre of height so nothing projects past it, and the march shell extends `"Cb overshoot"` + 800 m over the tropics' anvil lid so domes are not clipped flat.
+- **Bubbles and lobe motion.** `"Storm bubbles"` (`storm_bubbles`, default `0.5`) carves and bulges towers and turrets up to ~400 m past the storm surface (omitted on the anvil plate and overshooting domes). Storm-scale lobes rise at 1.5× the wind by sliding the storm noise anchor on the CPU along the short lattice vector of the noise tile nearest the observer's up.
+- **Rain core.** `gCv2RainCore` extends up to `kCv2RainCoreUpM` (6000 m) above the cumulonimbus type's base, elongated slightly downwind under dominant towers. `cv2LowA()` terminates the rain branch at its rain floor 400 m above the field's drawn base (`gCv2BaseLow`, where the tower stands), so rain starts seamlessly at the drawn cloud bottom with no clear air gap. Below the drawn base, the storm's height fraction is carried negated so rain-only air skips cloud-body shading while the cloud body recovers it with `abs()`.
 
-Every storm carries an anvil **shield**: a capsule along the upper wind from just upwind of its anvil-reaching towers'
-heads to a length that grows with the storm, with a radius growing toward its far end. It outlives the towers that fed
-it, drifting downwind, thinning and fraying, so a dead storm leaves an orphan anvil turning into cirrus. Squall lines
-and mesoscale convective systems have one long capsule behind the line; a tropical cyclone has its central dense
-overcast with an eye, a weak outflow sheet past it and chains of thin capsules along its arms (the arm cirrus).
+A tropical cyclone's eyewall and inner-band towers do not flare: the cyclone's central dense overcast (CDO) serves as their anvil, preventing eyewall towers from reaching across the eye and filling every bin there.
 
-`cv2ShieldAt()` (cv2_storms.glsl) reads the point's shield bin and returns the strongest shield's strength there,
-tapered toward the capsule's far end, the point's distance from the spine in radii, the thickness factor and the age.
-A bin lists its shields strongest first and a shield's share never exceeds its strength, so the loop stops at the
-first shield that cannot beat the best found. A cyclone's shield opens over its eye.
+### Anvil shields
 
-`cv2AnvilSigmaP()` turns that into density under the tropopause:
+Single cells spread an anvil shield according to `"Single-storm anvils"` (`storm_single_anvils`, default `2`: `0` none, `1` supercells, `2` all); squall lines and mesoscale convective systems carry the main regional anvils (at most one per 6-deg cell and 3-h bin, separated by `"Storm complex spacing"`, `storm_complex_gap`, default `2`). Each shield is a capsule along the upper wind widening toward its far end, outliving the towers that fed it as an orphan anvil.
 
-- **Outline.** The strength is frayed at two scales, by the cluster field and by the storm-lobe volume at one and
-  three times its scale, more as the shield ages. The fray factor is floored at 0.8, so the outline never reaches
-  past the 1.6 radii the shield is binned to; past 1.25 / 0.8 radii, with no dominant head near, the function returns
-  before its texture fetches. Presence is 0 at the 0.05 cutoff: a little density kept at the edge would draw a hard
-  arc along any view grazing it.
-- **Body.** Thickness "Anvil thickness" × the outline × the shield's thickness factor, plus "Anvil hang" under a
-  dominant head; a lumpy underside, a flat lid with low domes; an aged shield is thinner ice. Density × "Anvils".
-- **Presence below the band.** The high (cirrus) layer gives way under a shield; with storm objects on that presence
-  comes from the same lookup.
+- **Formation and decay.** A storm's shield forms once when its first dominant tower reaches the anvil lid (strength 0.42), ramping over \(\min(\text{storm\_anvil\_form\_min},\; 0.7 \times \text{fed span})\) (`storm_anvil_form_min`, default `240` min), holds steady while fed, and lingers after the last tower falls back for 1–2× `"Anvil decay time"` (`storm_anvil_decay_min`, default `240` min for air-mass storms; multicells × 45/35, supercells × 60/35). Both shield strength and tower head flare follow \(g\,(0.6 + 0.4\,g)\) (`presence = smoothstep(0.05, 0.6, strength)`), packed into `CV2Tower.c.z`.
+- **Plate union and outline.** `cv2ShieldAtR()` (`shaders/include/cv2_storms.glsl`) selects the shield with the largest **plate margin** \((a - 0.5) \times \text{thickness} \times \text{age}\), where \(a\) is plate presence, uniting overlapping shields without seams or thickness steps. Non-cyclone shields squash their upwind cap ×1.8 along the spine for a sharp upwind edge and perturb their outline with three analytic sine waves (0.7–2 radii wavelengths, seeded per storm in `b.w`).
+- **Fibrous plate.** Inside the plate, density has no holes: storm lobes only bulge (`anvil_lid_lobes` default `0.1` on the lid, reduced to ~5% over tower heads; `anvil_under_lobes` default `0.7` on the underside), `"Anvil erosion"` (`anvil_erosion`, default `0.26`) retains that share of cumulonimbus erosion, the skin ramps over 3× the storm surface ramp, and `cv2AnvilFibre()` combs the ice along the wind using absolute drifted Perlin + Worley coordinates (`anvil_fibres` default `0.67`, `anvil_fibre_along_km` 15 km, `anvil_fibre_across_m` 1500 m).
+- **Thin-ice veil.** Beyond the plate (`0.46–0.66` presence fade-out so no gap opens), `cv2AnvilSigmaP()` adds the thin-ice veil at coarse march steps without a light march, reading its fray from a single 4×-wider fetch of `cv2AnvilFibreTex()` and lighting it as a deck with slant Sun self-shadow \(\sigma\,(top - h) / \mu_0 \times 0.5\). It also provides high-layer cirrus suppression under the shield.
 
-While storm objects are off (`cv2ShieldHead.y` is 0) the shield is fed by the weather map's cumulonimbus typing
-instead: the cube read at the point and 12, 25 and 40 km upwind.
+While storm objects are off (`cv2ShieldHead.y` is `0`), `cv2AnvilSigmaP()` reads the weather map's cumulonimbus typing at the point and 12, 25, and 40 km upwind instead.
 
 ## The weather bake's storm stamp
 
-The weather map knows nothing of the storms, so each storm stamps its own cloud into the weather cube when a face is
-baked (`cloud_v2_weather.comp`, `stormStampTowers()` then `stormStampFinish()`). Without it a storm could stand in clear
-map air, its rain falling from nothing under its anvil.
+The weather map knows nothing of individual storms, so each storm stamps its own cloud into the weather cube when a face is baked (`cloud_v2_weather.comp`, `stormStampTowers()` then `stormStampFinish()`). Without it a storm could stand in clear map air, its rain falling from nothing under its anvil.
 
 ### The envelope index
 
-The bake needs every tower whose **envelope** reaches a texel, \( E = \text{reach} + \max(40\ \text{km}, 0.8\,\text{reach}) \)
-(`cv2StormEnvRadius()`), well past the anvil. Listing towers that far in the march's index would multiply the tower
-search, so the bake reads a second index of its own (`buildStormEnvIndex()`): its own copy of the towers and shields,
-each placed where the low cloud reads the weather cube for it. The low cloud reads the cube through the flow
-(`cv2FlowDisp`, up to hundreds of km), so the copy uses the tower's **flowed** position (`stormFlowedDir()`, a double
-CPU replica of the shader's flow); stamped at the unflowed position, a storm's field lands beside it. Shield envelope
-bins are 64 a face side.
+The bake needs every tower whose **envelope** reaches a texel, \( E = \text{reach} + \max(40\ \text{km}, 0.8\,\text{reach}) \) (`cv2StormEnvRadius()`), well past the anvil. Listing towers that far in the march's index would multiply the tower search, so the bake reads a second index of its own (`buildStormEnvIndex()`): its own copy of the towers and shields, each placed where the low cloud reads the weather cube for it. The low cloud reads the cube through the flow (`cv2FlowDisp`, up to hundreds of km), so the copy uses the tower's **flowed** position (`stormFlowedDir()`, a double CPU replica of the shader's flow); stamped at the unflowed position, a storm's field lands beside it. Shield envelope bins are 64 a face side.
 
-The envelope index is built only on a frame the bake runs (~1-1.3 ms). In time warp, `updateStorms()` runs at the top
-of the frame and the envelope index is built on worker threads of its own, joined before the frame's uploads
-(`clouds_v2.storm_env_async`); the result is identical.
+The envelope index is built only on a frame the bake runs (~1–1.3 ms). In time warp, `updateStorms()` runs at the top of the frame and the envelope index is built on worker threads of its own, joined before the frame's uploads (`clouds_v2.storm_env_async`); the result is identical.
 
 !!! warning "Invariant"
-    `stormFlowedDir()` duplicates `cv2FlowDisp()` in double. Changing the flow's waves in one and not the other
-    moves every storm's stamped cloud away from its towers.
+    `stormFlowedDir()` duplicates `cv2FlowDisp()` in double. Changing the flow's waves in one and not the other moves every storm's stamped cloud away from its towers.
 
 ### What a storm stamps
 
@@ -167,147 +132,77 @@ In coverage units, per texel:
 | Channel | Air-mass cells, multicells, supercells | Squall lines and MCSs (from the shield copy) |
 |---|---|---|
 | convective cloud | a broken cumulus field over the envelope's inner part, congestus within "Storm cumulus reach" of the tower | |
-| stratiform deck | the forward flank: an ellipse under the anvil downwind of a dominant tower | the trailing stratiform region behind the line, and a shelf band 1-22 km ahead of it |
-| rain | under that deck, heaviest near the tower | the trailing region (weaker in the transition zone 12-55 km behind) |
-| clear moat | at the envelope's edge (subsidence) | 25-90 km ahead of the line |
+| stratiform deck | the forward flank: an ellipse under the anvil downwind of a dominant tower | the trailing stratiform region behind the line, and a shelf band 1–22 km ahead of it |
+| rain | under that deck, heaviest near the tower | the trailing region (weaker in the transition zone 12–55 km behind) |
+| clear moat | at the envelope's edge (subsidence) | 25–90 km ahead of the line |
 
-A squall line **bows**: its middle towers stand ahead of its ends (the bow is packed into the shield's rain field), and
-every distance is measured from the spine moved forward by it. No rain falls ahead of a line. A supercell's
-**rear-flank rain-free base**, where its tornado stands, clears the map's rain there (`gRainFree`).
+A squall line **bows**: its middle towers stand ahead of its ends (the bow is packed into the shield's rain field), and every distance is measured from the spine moved forward by it. No rain falls ahead of a line. A supercell's **rear-flank rain-free base**, where its tornado stands, clears the map's rain there (`gRainFree`).
 
-The stamp then reshapes the texel: a convective share types it toward congestus, a deck share toward stratiform
-(the low layer thickens a raining stratiform deck into nimbostratus), the moat subtracts coverage. Inside an envelope
-only the storm's own rain falls: the map's precipitation is cut by 95 percent there. With storm objects on, the map's
-own bright broken regions stop at congestus; cumulonimbus and its convective rain come only from storms. "Storm cloud
-field" scales the whole stamp; "Storm clear moat" the moat.
+The stamp then reshapes the texel: a convective share types it toward congestus, a deck share toward stratiform (the low layer thickens a raining stratiform deck into nimbostratus), and the moat subtracts coverage. Inside an envelope only the storm's own rain falls: the map's precipitation is cut by 95 percent there. With storm objects on, the map's own bright broken regions stop at congestus; cumulonimbus and its convective rain come only from storms. `"Storm cloud field"` scales the whole stamp; `"Storm clear moat"` scales the moat.
 
 ### Tropical cyclones
 
-`stormStampFinish()` adds each cyclone (up to 8) around its flowed centre:
+`wx::applyCycloneShape()` applies `wx::CycloneShape` (`storm_cyc_arms` default `0` = intensity-driven, `storm_cyc_tightness` `0.88`, `storm_cyc_arm_speed` `1.3`, `storm_cyc_minor_swirls` `1.1`, `storm_cyc_deck_spiral` `0.45`, `storm_cyc_outflow` `0.92`, `storm_cyc_streaks` `0.23`) to cyclone states before band towers are placed, keeping towers, weather bake, and upper deck consistent. `stormStampFinish()` adds each cyclone (up to 8) around its flowed centre:
 
-- **Spiral arms**: logarithmic spirals trailing the rotation, as many as the cyclone's arm count (2 for a tropical
-  storm to about 5 at Category 5; a fractional count crossfades only over the last 15 percent before the next whole
-  number, since half-and-half mixtures interfere into rings), pitch 30 deg tightening to 22 deg with intensity, turning
-  with the circulation. Each arm is thin (it covers about 15-23 percent of its period), pinches and swells along its
-  length, feathers into filaments at its edge, breaks up outward and fades to wisps; its edge is roughened by the map
-  read at a permuted direction (unrelated real cloud structure). Three weaker, finer arms run between them.
-- **Eyewall**: a ring of convection at the radius of maximum wind, with the heaviest rain.
-- **Central dense overcast**: a deck under the CDO shield, floored at the full coverage threshold so the low cloud is
-  overcast whatever the map has there, fading out between 0.75 and 1.1 of the CDO's radius. It rains heaviest near the
-  radius of maximum wind, thinning to light stratiform rain at its edge.
-- **Eye**: cleared outright.
-- **Swirl**: the bake reads the source map through a static differential rotation about each cyclone (cyclonic, up to
-  0.6-1.5 rad near the CDO, none past the outer bands, `cycloneSwirl()`), so the map's own cloud near a storm trails
-  round it in spirals. It is static in the storm's frame: a rotation growing with time would wind up without end. The
-  noise the march textures the clouds with does not swirl.
+- **Spiral arms.** Logarithmic spirals trailing the rotation (2 for a tropical storm up to ~5 at Category 5 when `storm_cyc_arms` is `0`; fractional counts crossfade over the last 15 percent before the next integer). In the weather bake each arm keeps the angular width of ~4 arms (\(b^p,\; p = (4/n)^2\)), narrows along its length, feathers and breaks up outward, and uses integer multiples of \(\theta\) (avoiding `atan` branch-cut seams) with `edge0 < edge1` smoothsteps. `"Hurricane minor swirls"` adds \(2n + 1\) finer bands at 0.8× pitch in the low-cloud weather bake only.
+- **Low cloud ramp, smoothing, and eye bowl.** Under `"Hurricane fill"` (`hurricane_fill`, default `1`), the low storm mass under the CDO is one deep overcast cloud whose top ramps smoothly from 0.35 of the span at 0.9 CDO radii up to the CDO sheet's base at the eyewall. `"Hurricane smoothing"` (`hurricane_smoothing`, default `0.77`) reduces lobes (×0.58), erosion (×0.44), and shallow cut-through (×0.3) within 1.3 CDO radii. The eye is a bowl: the weather bake clears 0.45–0.8 eye radii in 2D, while `cv2LowA()` clears inside the eye radius and slopes the eyewall from ~0.16 of the span at the eye's edge to full height at 1.5 eye radii. `"Hurricane eye cloud"` (`hurricane_eye_cloud`, default `0.51`) sets cell-by-cell how much of the ~600 m low floor deck remains inside the eye (`1` = overcast eye with few holes, `0` = clear eye).
+- **Eyewall and CDO upper deck.** The 18 eyewall tower objects (`role 1`, `cycloneTowersAt()`) fade out in the march by `Hurricane eyewall × Storm mass × eye_grown_share` and are capped at 0.8 of Cb height (`kCycWallCap`, ~3 km below the CDO lid, without flared head or overshoot), keeping the CDO unbroken from orbit while towers stay visible inside the eye or below; the weather bake keeps their full copy for rain, radar, and lightning. Above, each cyclone has one CDO shield plus one cirrus-deck disc (`cv2CycSpiral()` in `cv2_storms.glsl`, applied to the strongest shield only, toggled by `storm_cyc_spiral` `true`): mode 0 notches the CDO outer edge between the arms; mode 1 draws the arms' cirrus along the low arms' log spirals plus the **outflow canopy** (the outflow sheet thinned by two whole-count anticyclonic streak waves ~60 deg off tangent, \(\theta - 0.55 \ln r\), bent by slow angular waves, with contrast set by `"Hurricane outflow streaks"` and an edge notched inward, capped at 1.3× outflow reach).
+- **Swirl.** The bake reads the source map through a static differential rotation about each cyclone (cyclonic, up to 0.6–1.5 rad near the CDO, none past the outer bands, `cycloneSwirl()`), so surrounding cloud trails in spirals without winding up over time.
 
-A hurricane's arms and eye edge are a few km sharp, so where a cyclone can reach a texel the cyclone part of the stamp
-is averaged over 3 × 3 points of the texel; the tower and line fields are smooth over tens of km and are read once at
-its centre. Point-sampled, whole texels would switch on and off as the storm moves through the map.
-
-The cyclone's wind also raises the sea state and, on a coast, the sea itself (storm surge): see [The sea](../sea.md)
-and [Tropical cyclones](../../simulation/tropical-cyclones.md).
+Because a hurricane's arms and eye edge are a few km sharp, where a cyclone can reach a texel the cyclone part of the stamp is averaged over 3 × 3 points; the smoother tower and line fields are sampled once at texel centre. The cyclone's wind also raises the sea state and coastal storm surge ([The sea](../sea.md), [Tropical cyclones](../../simulation/tropical-cyclones.md)).
 
 ### When faces are re-baked
 
-With storms stamped, a face is due once "Weather cube tick" (10 s of sim time) behind, faces out of view at a quarter
-of that rate; at ordinary speed a due face is baked over four frames of rows, and in time warp the faces go by a quota
-per frame, the visible part of an in-view face only. A sim-time jump of more than 15 min marks every face stale; with
-time held, every face is re-baked when the storms uploaded change, so a cube baked on a jump's first frame (before the
-catalog had that moment's storms) does not keep a hurricane without its arms. Details are on
-[Weather, rain, lightning, fog](weather.md#re-baking-the-weather-cube).
+With storms stamped, a face is due once `"Weather cube tick"` (10 s of sim time) behind, faces out of view at a quarter of that rate; at ordinary speed a due face is baked over four frames of rows, and in time warp faces update by a per-frame quota over the visible part of in-view faces. A sim-time jump exceeding 15 min marks every face stale; with time held, every face re-bakes when the uploaded storms change. Details are on [Weather, rain, lightning, fog](weather.md#re-baking-the-weather-cube).
 
 ## Tornadoes
 
-A tornado (or a waterspout) is not part of the cloud field: it is a set of plume Gaussians in the dust list that
-`cloud_march.comp`'s volumetric composite draws with the launch plumes and smoke
-([Launch visuals](../launch-visuals.md)). `SatelliteSim::weatherFillTornadoes()` builds them each frame for the
-funnels on the ground within 250 km (from dominant towers within 200 km; whether and where a storm puts one down is
-`tornadoOf()`, a pure function of the storm).
+A tornado (or waterspout) is not part of the cloud field: it is a set of plume Gaussians in the dust list that `cloud_march.comp`'s volumetric composite draws alongside launch plumes and smoke ([Launch visuals](../launch-visuals.md)). `SatelliteSim::weatherFillTornadoes()` builds them each frame for grounded funnels within 250 km (from dominant towers within 200 km; `tornadoOf()` determines where and when a storm produces one).
 
-**Parts.** A funnel of 10 dense, narrow Gaussians (peak optical depth 40 at a sigma of a third of the funnel's radius,
-so the visible edge sits at the radius), widening 2.2-3 times to the base, lowering over its first ~90 s and roping
-out (thinner, bent) over its last third; a lowered wall cloud under the base (sigma 700 m, 300 m at sea, 200 m thick,
-optical depth 8); and once it touches down a debris cloud (optical depth 6) or a spray ring at sea (3). They stand
-on the full-resolution DEM under the funnel (read once per ~500 m of its track), within the procedural terrain detail's
-tens of metres of the drawn ground.
+**Parts.** A funnel of 10 dense, narrow Gaussians (peak optical depth 40 at a sigma of a third of the funnel's radius, placing the visible edge at the radius), widening 2.2–3× to the base, lowering over its first ~90 s and roping out over its last third; a lowered wall cloud under the base (sigma 700 m, 300 m at sea, 200 m thick, optical depth 8); and once touched down a debris cloud (optical depth 6) or spray ring at sea (3). They stand on the full-resolution DEM under the funnel (read once per ~500 m of track).
 
-**Hung from the drawn base.** Threads 2-5 of the lightning pass probe up to four funnel columns (the nearest
-funnels' Earth-fixed directions, passed in the flash buffer): from the ground up in 250 m steps, then 5 bisections, to
-the first height where the field (rain and thin ice left out) passes 1e-3 /m, and the optical depth above it in 12
-steps. The host reads the answers the next frame, eases them per storm over ~0.4 s, and runs the funnel 250 m into
-that base with the wall cloud just under it; the cloud in front hides the join. Without a probe result (volumetric
-clouds off, or no cloud found over it yet) it hangs from the cumulonimbus type's base. The haboob grid holds its clear air back within 3.5-6.5 km of a
-tornado, so a funnel always has its storm's base to hang from.
+**Base probe and dual placement.** A tornado or waterspout is drawn and heard only under a real storm base: threads 2–5 of `cloud_v2_lightning.comp` probe up to four nearest funnel columns from the ground up in 250 m steps plus 5 bisections to the first height where cloud (excluding rain and thin ice) passes `1e-3 /m`, and require cloud within 3.5 km of the ground with optical depth at least 3 above it. `TornadoNow::present` eases over ~0.25 s and multiplies the funnel, wall cloud, debris cloud, and roar; with no probe (clouds v2 or lightning pass off) no tornado draws. A supercell's tornado checks two rear-flank places (`-0.65 × shear + 0.7 × across`): **outer** at 1.1× mature radius (the rain-free base past the rain core) and **inner** at 0.8× mature radius (under the tower's own base just inside its edge where the rain core fades). The funnel draws at the outer place while a storm base stands over it, otherwise at the inner place, holding its spot while that base persists. The Weather window's radar marks each grounded tornado with a red down-pointing triangle with a white outline at the drawn location (waterspouts only over water). The haboob grid holds its clear air back within 3.5–6.5 km of a tornado.
 
-**Light.** A funnel is lit as the march lights the base it hangs from: the sky's light through the column's diffuse
-transmission \( T_d = 1/(1 + 0.11\,\tau) \) plus 0.35 × (0.3 + 0.7 \(T_d\)) from below, relative to clear sky, its sky
-hue kept only by \(T_d\) (grey under a storm), and a little Sun. At night it is unlit; lightning lights it.
+**Light.** A funnel is lit like the base it hangs from: sky light through the column's diffuse transmission \( T_d = 1/(1 + 0.11\,\tau) \) plus \(0.35 \times (0.3 + 0.7\,T_d)\) from below, relative to clear sky, keeping sky hue only by \(T_d\) (grey under a storm) plus a little Sun; at night it is unlit except by lightning.
 
-**In the composite.** A tornado Gaussian is marked by its seed (`seedK` ≥ 256, `ib.w` ≥ 1024), which carries a spin
-phase. `cloud_march.comp` reads the billow field in log-polar coordinates about its centre turned by that phase
-(`tornadoCyl()`), so the funnel, wall cloud and debris rotate as rigid bodies at their own rates. It keeps 0.3 of its
-optical depth in the billows' troughs, adds no albedo to the sky-light give-back (it carries its own sky light, so
-what is behind it is blocked, not passed through), and is exempt from the thinning applied to a Gaussian the eye is
-inside. Like every plume it is composited through the cloud by depth, and it pulls the sky pass's air split toward its
-own distance by its opacity in front of the cloud, so the haze in front of rain or fog behind the funnel is not
-painted over it. With the probe, the ~40 field evaluations per funnel on one thread cost nothing measurable.
+**In the composite.** Tornado Gaussians carry a spin phase in their seed (`seedK` ≥ 256, `ib.w` ≥ 1024); `cloud_march.comp` reads the billow field in log-polar coordinates rotated by that phase (`tornadoCyl()`) so the funnel, wall cloud, and debris spin as rigid bodies. They retain 0.3 of their optical depth in billow troughs, add no sky-light give-back albedo, and skip the near-eye thinning. For non-smoke plumes (including tornadoes, even where wildfire glow reaches them), the sky pass splits the air in front of the composite as two layers — plumes and cloud mass each seen through the nearer one — at the plumes' near distance (soft minimum of closest approaches, 3 km scale), while the cloud opacity profile carries the luminance-weighted cloud centroid depth (12-bit log codes) to dim cloud light behind nearer plumes.
 
 ## Haboob dust walls
 
-A haboob's wall is cloud in the field: marched, light-marched and shadowed like cumulus, and tinted. Each frame
-`weatherFillDustGrid()` (SatelliteSimHaboob.cpp) rasterises the storms' gust fronts (`haboobFrontOf()`, see
-[Haboobs](../../simulation/haboobs.md)) into a **512 × 512 grid** in the storm buffer, on the tangent plane at the
-observer's sea-level point, cells 400 m near the ground growing by 0.6 percent of the eye's altitude to 6 km. Per cell,
-32 bits:
+A haboob's wall is cloud in the field: marched, light-marched, shadowed like cumulus, and tinted. Each frame `weatherFillDustGrid()` (`src/simulations/SatelliteSimHaboob.cpp`) rasterises the storms' gust fronts (`haboobFrontOf()`, see [Haboobs](../../simulation/haboobs.md)) into a **512 × 512 grid** in the storm buffer on the tangent plane at the observer's sea-level point, cells 400 m near the ground growing by 0.6 percent of eye altitude to 6 km. Per cell, 32 bits:
 
 | Bits | Field |
 |---|---|
-| 0-15 | the wall's strength e, 0 to 1: nothing ahead of the front, full just behind its foot, half over the pall behind it, gone ~26 km back, × a smooth noise along the front (3.5 km knots), so the wall is a row of heads |
-| 16-27 | its top, in 2 m units: the head's height falling to 0.4 of it over the pall |
-| 28-31 | the clear air ahead of the front, 0 to 1 |
+| 0–15 | the wall's strength \(e\), 0 to 1: nothing ahead of the front, full just behind its foot, half over the pall behind it, gone ~26 km back, × smooth noise along the front (3.5 km knots) so the wall forms a row of heads |
+| 16–27 | its top, in 2 m units: head height falling to 0.4 of it over the pall |
+| 28–31 | the clear air ahead of the front, 0 to 1 |
 
-Each front point stamps a strip along the front, in 16 row bands on the storm pool's threads; the strongest stamp wins
-a cell. The grid is rebuilt when sim time moves 2 s or the eye a quarter cell; only the rows that changed are copied.
-`cv2DustWallAt()` reads it C1-bilinearly (linear facets of 0.4-3 km cells draw straight creases on the wall's face).
+Each front point stamps a strip along the front in 16 row bands on the storm pool's threads; the strongest stamp wins a cell. The grid rebuilds when sim time moves 2 s or the eye moves a quarter cell, uploading only changed rows. `cv2DustWallAt()` reads it \(C^1\)-bilinearly so 0.4–3 km cells do not draw linear creases on the wall's face.
 
-**Shape** (`cv2DustWallSigma()`): the low layer's 3D margin, \( m = e + 1.6\,\text{lobes} - g(z) \), with \(z\) the
-height over the wall's top; \(g\) is least at the **nose**, 0.35 of the top, so the head runs ahead of its foot. The
-lobes are the cumulus shape volume at a 4 km period read at an anchor that moves with the nearest wall over the ground
-and rises 2 m/s, so the billows churn up the face. Extinction 0.016 /m at the core (a few hundred metres of visibility).
+**Shape** (`cv2DustWallSigma()`): the low layer's 3D margin \( m = e + 1.6\,\text{lobes} - g(z) \), with \(z\) the height over the wall's top; \(g\) is least at the **nose**, 0.35 of the top, so the head overhangs its foot. The lobes read the cumulus shape volume at a 4 km period from an anchor moving with the nearest wall over the ground and rising 2 m/s, churning up the face. Core extinction is 0.016 /m.
 
-**Light.** The dust's share of a sample rides in `CV2Field.soft` as a negative value (another field member pushes
-the march past its register budget; every reader of `soft` takes max(soft, 0)), and the march multiplies that share
-of the key light by `kCv2DustTint` (0.95, 0.70, 0.45) and the sky light by its square (light scattered many times in a
-thick wall).
+**Light.** Dust share rides in `CV2Field.soft` as a negative value (keeping `CV2Field` within the march's register budget; readers take `max(soft, 0)`), and the march tints that share of key light by `kCv2DustTint` `(0.95, 0.70, 0.45)` and sky light by its square.
 
-**Clear air.** Ahead of the front the air sinks and dries: the low cloud and its rain are removed outright,
-\( \times (1 - \text{smoothstep}(0, 0.8, \text{clear})) \), up to the walls' highest top (1.35 × the tallest head,
-about 3 km above the ground) and fading over the next 400 m (`kCv2DustClearFadeM`), from 8 km behind the front to
-~12 km ahead. Both the top and the lateral edge are displaced by the wall's lobe volume, so the cleared region's
-edges read as raised, lumpy cloud bases rather than cut planes, and the storm's cumulus above stays whole. A partial
-clearing would leave a veil every ray marches and lights.
+**Clear air.** Ahead of the front, sinking air removes the low cloud and its rain outright, \(\times (1 - \text{smoothstep}(0, 0.8, \text{clear}))\), up to the walls' highest top (1.35× the tallest head, ~3 km AGL) fading over 400 m (`kCv2DustClearFadeM`), from 8 km behind the front to ~12 km ahead. Top and lateral edges are displaced by the wall's lobe volume so the cleared boundary reads as raised, lumpy cloud bases while leaving the storm's cumulus above intact.
 
-**Two builds of the march.** The haboob code, merely present in the inlined field, costs every view 0.5-1.2 ms of
-cloud march (code size, not loads). The march's pipelines (pass A and pass B) are therefore built twice through
-specialization constant 3 (`kCv2DustOn`, under `CV2_DUST_SPEC`), and the host binds the dust-free pair whenever the grid holds no wall
-(`dustGpuOn`). The density clipmap starts a new epoch whenever the dust field changes, so cells baked empty under the
-clear air do not keep skipping cloud after the swap. Other shaders that call `cv2Field()` keep the code.
+**Two builds of the march.** Because the inlined haboob code adds 0.5–1.2 ms to every march view even with empty grids, the march pipelines (pass A and pass B) are specialized on constant 3 (`kCv2DustOn`, under `CV2_DUST_SPEC`), and the host binds the dust-free pair whenever `dustGpuOn` is false. The density clipmap starts a new epoch whenever the dust field changes so cells baked empty under clear air do not keep skipping cloud.
 
-**Far field.** Beyond the grid (from orbit) the walls are plume Gaussians in the dust list's aerosol range, faded in
-over the grid's outer 15 percent; with "Haboobs as cloud" off they are drawn everywhere.
+**Far field.** Beyond the grid (from orbit) the walls are plume Gaussians in the dust list's aerosol range, faded in over the grid's outer 15 percent; with `"Haboobs as cloud"` off they draw everywhere.
+
+## Lightning, rain illumination, and storm motion
+
+- **Lightning pass culling and strike placement.** `cloud_v2_lightning.comp` (workgroup 0) builds a bitmask of the `6 × 64 × 64` storm regions from the storm-bin table each frame (each listed bin marks its region and 1-bin neighbours; face-border regions are always walked) and skips empty regions before drawing candidate flashes. A share of a dominant tower's ground strokes (air-mass 0.15, multicell 0.25, supercell 0.45, squall line and MCS 0.4) start in the downshear anvil (shear bearing ±26 deg, 0.25–0.6 reach, at least 6 km out) when anvil cloud is present there, striking into 30–45 dBZ stratiform rain; outside storm envelopes and heavy-rain lightning zones, cumulus rain bands produce zero storm-object flashes. The Weather window's radar plots the last 5 minutes of in-reach flashes (`strikeRing_`, 4096 CPU marks: yellow crosses for ground strokes, blue dots for other flashes, toggled by `"Strikes"`).
+- **Stroke occlusion and phase.** Ground strokes are hidden by the depth buffer and the opaque cloud/rain composite ahead of them (e.g. opaque at 0.8–2 km outside rain near a supercell, 30–90 m inside 4.8 /km rain). Flashes and engine lights evaluate an analytic Henyey-Greenstein + Draine droplet phase fit at `r_eff = 10 um` (with the ice lobe above the glaciation band); Reflect-Orbital beams evaluate the Mie table at the sample's droplet size (forward peak capped at 40).
+- **Sunrise/sunset bases and rain shading.** Inside a cloud, own-cloud Sun-shadow diffuse transmission \(1 / (1 + 0.11\,\tau)\) is weighted by the Sun's top-of-cloud flux factor \(f_\mu = \min(\mu_0\,(2 + 3\,\mu_0) \times 0.375,\; 1)\) (`1` above ~42 deg elevation, `0.013` at +1 deg), keeping storm undersides dark at low Sun. Rain alone below a cloud base (shafts and scud) receives zero own-cloud diffuse transmission; the cloud above shadows it by Beer's law, and its diffuse light comes from the sky probe and the deck-above term. The Sun transmittance volume counts rain at full extinction (~0.36 /km at 1 mm/h, 1.6 at 10, 4.3 at 50, Marshall-Palmer).
+- **Altostratus and clipmap motion guard.** Soft/deck altostratus sheets (no erosion) shade at coarse steps (one sample per two steps) like cirrus and rain. Inside the cloud shell (below `cdc_motion_low_max_m`, 30 000 m), the occupancy clipmap's motion guard tolerates larger frame steps (`cdc_motion_low_frac` 0.25, `cdc_motion_low_epoch` 4) and includes `cv2ShapeFrame` in its epoch so fast flight between storm decks keeps the clipmap active.
 
 ## Wildfires
 
-Wildfires draw no cloud in the field. Their parts, all covered on [Wildfires](../../simulation/wildfires.md):
+Wildfires draw no cloud in the field; simulation details are on [Wildfires](../../simulation/wildfires.md):
 
-- **Smoke**: plume Gaussians in the dust list's aerosol range, composited by `cloud_march.comp` with spectral
-  extinction (`shaders/include/smoke.glsl`); the Sun on land and sea under it is dimmed by `smokeSunTransmit()` in
-  `sat_sky.frag`, skipped under full cloud shadow.
-- **Flames** near the eye: emissive Gaussians in the same list.
-- **The burning front**: point sprites appended by `kessler_fireballs.comp`, moved onto the drawn ground by
-  `wildfire_ground.comp`.
-- **Burn scars**: `fireScarAt()` in `sat_sky.frag`.
+- **Close-up flame band** (`wildfire_flame_band`, default `1`): within 40 km of the nearest front point (faded 25–40 km), active fronts (`wx::fireFrontWiggleM()` four-octave arc displacement) draw as a band of emissive tongues (~9 px apart on screen, LOD-selected nearest first within a 512-Gaussian budget, overlap-divided along grazing views). Resolved tongues render 1–4 swaying/pulsing flames (shedding flame puffs, with trailing and spot flames); unresolved segments become ribbon segments. Embers spawn as point sprites on 2.5–7 s cycles drifting with 10-m wind, and dark smoke puffs rise within 8 km below the smoke streaks.
+- **Smoke curtains and air split** (`wildfire_smoke_curtain` `1`, `wildfire_smoke_alloc` `1`): low-layer smoke and palls emit from the bearing-ranked middle section of the front. Trail segments allocate in two passes (in-view first, up to a quarter of remaining budget off-screen, water-fill shared up to 32 pieces/segment), built from the smoke's covariance on nested fixed-emission-time nodes in the dust list's aerosol range (`shaders/include/smoke.glsl`). Where smoke lies in front of or behind a cloud's first contact, `dustCloudsCS()` computes `tBack` (light-weighted smoke distance past contact) and foreground/background opacity, merging with the cloud distance in air-brightness space via `smokeAirSplitM()` (\(1 - e^{-\tau}\) with \(\tau = 0.108\) per molecular column + \(0.0138\) per aerosol column) and passing the merged distance in `DA.a` (flagged by the half-float's lowest mantissa bit) to `cloud_v2_combine.comp`. Smoke palls' Earth-curvature drop fades within 4→2 vertical sigma of the sheet.
+- **Burning front sprites and burn scars**: `kessler_fireballs.comp` appends burning-front point sprites snapped to terrain by `wildfire_ground.comp`; `fireScarAt()` in `sat_sky.frag` draws burn scars, and `smokeSunTransmit()` dims Sun on land and sea under smoke.
 
 ## Costs
 
@@ -315,55 +210,83 @@ On an RTX 3070 Ti (1600 × 900 unless noted):
 
 | Item | Cost |
 |---|---|
-| `updateStorms()` | ~1 ms CPU a frame while time runs (catalog 0.15, tower bins 0.15-0.2, index 0.25-0.3, shields 0.3-0.45); 6-15 ms on the frame after a jump (new spawn bins, a new year's cyclone seasons) |
-| envelope index | ~1.1-1.3 ms CPU on frames the bake runs (off the main thread in time warp) |
+| `updateStorms()` | ~1 ms CPU a frame while time runs (catalog 0.15, tower bins 0.15–0.2, index 0.25–0.3, shields 0.3–0.45); 6–15 ms on the frame after a jump (new spawn bins, a new year's cyclone seasons) |
+| envelope index | ~1.1–1.3 ms CPU on frames the bake runs (off the main thread in time warp) |
 | weather bake near storms | ~1.35 ms GPU a face at 1 h/s (storm stamp ~0.25, cyclone supersample ~0.12) |
-| tower and shield loops | ~0 in hurricane, squall-line and supercell views; ~1 and ~1.8 ms of cloud march in a storm cluster (the Maritime Continent) |
-| a hurricane's eyewall towers | ~6.7 ms of cloud march from 12 km over the eye (their cloud, not the search) |
-| anvils | 3-4 ms of cloud march in a hurricane or storm cluster view |
-| haboob wall | 0.1-0.4 ms of cloud march; the grid 1.3-1.9 ms CPU a rebuild on workers |
-| tornado probes | within noise |
+| unified storms vs separate shields | 49.0 → 28.9 ms cloud march at 11 km near an anvil (1920 × 1009), then 22.2 → 16.4 ms with `anvil_fibres`; flying 4.9 km/s between storm decks ~50 → ~28 ms |
+| hurricane CDO and eyewall | under CDO at 11.9 km (1080p): 29.5 → 18.9 ms GPU; eye from above: 56.8 → 46.0 ms; capping eyewall towers at 69 km: 27.2 → 24.6 ms GPU |
+| lightning region mask | 8.5 → 4.9 ms from 3780 km at night (1920 × 1009) |
+| haboob wall | 0.1–0.4 ms of cloud march; the grid 1.3–1.9 ms CPU a rebuild on workers |
+| close-up wildfire flame band | +0.35 ms GPU, +0.9 ms CPU at 50 m night view |
+| tornado probes | within noise (±0.15 ms) |
 
-What storms cost is mostly the cloud they add, not the search for it.
+What storms cost is mostly the cloud they add, not the spatial search for it.
 
 ## Settings
 
-Weather tab, "Storm objects" section, and the Weather window's Controls (keys under `clouds_v2`):
+Weather tab, `"Storm objects"` section, and the Weather window's Controls (keys under `clouds_v2` unless noted):
 
 | Label | Key | Default |
 |---|---|---|
-| Storm objects (Weather window) | `storm_objects` | on (off: no towers, no shields, the map alone) |
-| Storm frequency (x) | `storm_frequency` | 1 |
-| Storm lifetime (x) | `storm_life` | 1 |
-| Storm cloud field | `storm_field` | 1 (0 = the map alone) |
-| Storm clear moat | `storm_moat` | 1 |
-| Storm complexes (x) | `storm_complexes` | 1 |
-| Tropical cyclones (x) | `storm_cyclones` | 1 |
-| Haboobs (x) (Weather window) | `haboobs` | 1 |
-| Haboobs as cloud (Weather window) | `haboob_field` | on (off: plume Gaussians everywhere) |
-| Anvils | `anvil` | 8 |
-| Anvil thickness (km) | `anvil_thick_km` | 3.7 |
-| Anvil hang (km) | `anvil_hang_km` | 0.87 |
+| Storm objects (Weather window) | `weather.storm_objects` | on |
+| Storm frequency (x) | `weather.storm_frequency` | `0.2` |
+| Storm lifetime (x) | `weather.storm_life` | `5` |
+| Storm complexes (x) | `storm_complexes` | `0.9` |
+| Storm complex spacing | `storm_complex_gap` | `2` |
+| Single-storm anvils | `storm_single_anvils` | `2` |
+| Anvil formation time (min) | `storm_anvil_form_min` | `240` |
+| Anvil decay time (min) | `storm_anvil_decay_min` | `240` |
+| Tower growth time (min) | `storm_tower_rise_min` | `120` |
+| Storm cloud field | `storm_field` | `0.65` |
+| Storm clear moat | `storm_moat` | `0` |
+| Storm moat width (km) | `storm_moat_width_km` | `12` |
+| Storm moat feather | `storm_moat_feather` | `0.6` |
+| Storm moat frequency | `storm_moat_frequency` | `0.5` |
+| Storm tower height | `storm_tower_height` | `0.28` |
+| Storm fullness | `storm_fullness` | `0.28` |
+| Storm overhang | `storm_overhang` | `0.43` |
+| Storm puffiness | `storm_puffiness` | `0.41` |
+| Storm billow lobes | `storm_billow_lobes` | `1.8` |
+| Storm mass | `storm_mass` | `0.62` |
+| Storm bubbles | `storm_bubbles` | `0.5` |
+| Anvils | `anvil` | `0.42` |
+| Anvil thickness (km) | `anvil_thick_km` | `0.05` (clamped to `0.3` km on GPU) |
+| Anvil hang (km) | `anvil_hang_km` | `2.8` |
+| Anvil fibres | `anvil_fibres` | `0.67` |
+| Anvil erosion | `anvil_erosion` | `0.26` |
+| Cb overshoot (km) | `cb_overshoot_km` | `0` |
+| Tropical cyclones (x) | `storm_cyclones` | `1` |
+| Hurricane main arms | `storm_cyc_arms` | `0` (by intensity) |
+| Hurricane arm tightness | `storm_cyc_tightness` | `0.88` |
+| Hurricane arm speed | `storm_cyc_arm_speed` | `1.3` |
+| Hurricane minor swirls | `storm_cyc_minor_swirls` | `1.1` |
+| Hurricane deck spiral | `storm_cyc_deck_spiral` | `0.45` |
+| Hurricane outflow cirrus | `storm_cyc_outflow` | `0.92` |
+| Hurricane outflow streaks | `storm_cyc_streaks` | `0.23` |
+| Hurricane sheet swirl | `hurricane_sheet_swirl` | `0.67` |
+| Hurricane eyewall | `hurricane_eyewall` | `0.56` |
+| Hurricane fill | `hurricane_fill` | `1` |
+| Hurricane smoothing | `hurricane_smoothing` | `0.77` |
+| Hurricane eye cloud | `hurricane_eye_cloud` | `0.51` |
+| Haboobs (x) (Weather window) | `haboobs` | `1` |
+| Haboobs as cloud (Weather window) | `haboob_field` | on |
 
-Without UI: `storm_index_tight` (true; false lists every bin of a shape's bounding rectangle, an A/B),
-`storm_shield_bins_ab` (0; 64 lists shields in 64 bins a face side, an A/B), `storm_env_async` (true),
-`weather_tick_s` (10). The tower shape sliders ("Cb tower radius", "Cb head flare", "Cb head drift", "Storm cumulus
-reach" and the rest) are listed on [the field page](field.md#settings).
+Without UI: `storm_unified` (`1`), `storm_unified_scale_m` (`4000`), `storm_unified_ramp_m` (`250`), `storm_unified_lobes` (`1`), `anvil_lid_lobes` (`0.1`), `anvil_under_lobes` (`0.7`), `anvil_fibre_along_km` (`15`), `anvil_fibre_across_m` (`1500`), `storm_cyc_spiral` (`true`), `storm_index_tight` (`true`), `storm_shield_bins_ab` (`0`), `storm_env_async` (`true`), `weather_tick_s` (`10`), `cdc_motion_low_frac` (`0.25`), `cdc_motion_low_epoch` (`4`), `cdc_motion_low_max_m` (`30000`), `wildfire_flame_band` (`1`), `wildfire_smoke_alloc` (`1`), `wildfire_smoke_curtain` (`1`), `wildfire_scars` (`true`), `wildfire_debug` (`0`). The remaining tower shape sliders are listed on [the field page](field.md#settings).
 
-Debug view 7 (optical depth per layer) shows the dust wall in red with the low layer, towers and anvils in blue.
-Harness: `storms`, `storms go`, `storms list`, `storms tornado`, `haboob`, `state` → `weather` (towers, shields,
-cyclones, `tornado_list`, `cube`, `gpu_hash`); see [Automation harness](../../development/harness.md).
+Debug view 7 (optical depth per layer) shows the dust wall in red with the low layer, towers, and anvils in blue. Harness: `storms`, `storms go`, `storms list`, `storms tornado`, `haboob`, `lightning map`, `lightning color knock=<bits>`, `fires`, `state` → `weather` (towers, shields, cyclones, `tornado_list`, `cube`, `gpu_hash`); see [Automation harness](../../development/harness.md).
 
 ## Where in the code
 
-- `shaders/include/cv2_storms.glsl`: the storm buffer, `cv2StormBinKeyN()`, `cv2StormBin()`, `cv2ShieldAt()`,
-  `cv2DustWallAt()`, the envelope bins.
-- `shaders/include/clouds_v2.glsl`: `cv2ColumnSigma()`, `cv2AnvilSigmaP()`, `cv2DustWallSigma()`, the dust clear air
-  and `kCv2DustOn` in `cv2Field()`.
+- `shaders/include/cv2_storms.glsl`: the storm buffer, `cv2StormBinKeyN()`, `cv2StormBin()`, `cv2ShieldAtR()`, `cv2CycSpiral()`, `cv2DustWallAt()`, the envelope bins.
+- `shaders/include/clouds_v2_layers.glsl`: `cv2StormGeom()`, `cv2ColumnSigma()`, `cv2AnvilSigmaP()`, `cv2CdoShare()`, `cv2Field()`.
+- `shaders/include/clouds_v2_low.glsl`: `cv2LowA()`, `cv2FieldLow()`, `cv2AnvilFibre()`, `cv2DustWallSigma()`, `gCv2RainCore`.
 - `shaders/cloud_v2_weather.comp`: `stormStampTowers()`, `stormStampFinish()`, `cycloneSwirl()`, `cycloneNear()`.
-- `shaders/cloud_v2_lightning.comp`: flashes from the towers, the tornado column probes (threads 2-5).
-- `shaders/cloud_march.comp`: the plume composite (`dustCloudsCS()`, `tornadoCyl()`).
-- `src/simulations/SatelliteSimWeather.cpp`: `updateStorms()`, `listStormBins()`, `fillStormIndex()`,
-  `buildStormEnvIndex()`, `stormFlowedDir()`, `tornadoOf()`, `weatherFillTornadoes()`.
-- `src/simulations/SatelliteSimHaboob.cpp`: `haboobFrontOf()`, `weatherFillDustGrid()`, the far-field Gaussians.
-- `src/simulations/Weather.h/.cpp`: the catalog.
+- `shaders/cloud_v2_lightning.comp`: region mask culling, flashes from towers/rain zones, tornado column probes (threads 2–5).
+- `shaders/cloud_v2_march.comp` & `shaders/cloud_v2_combine.comp`: droplet phase lighting, diffuse own-cloud weighting, air-split combine (`DA.a`).
+- `shaders/cloud_march.comp`: the plume composite (`dustCloudsCS()`, `tornadoCyl()`, `smokeAirSplitM()`).
+- `shaders/lightning.frag`: `boltDropPhase()` droplet phase for lightning flashes and engine lights.
+- `src/simulations/SatelliteSimWeather.cpp`: `updateStorms()`, `listStormBins()`, `fillStormIndex()`, `buildStormEnvIndex()`, `stormFlowedDir()`, `tornadoOf()`, `weatherFillTornadoes()`.
+- `src/simulations/SatelliteSimHaboob.cpp`: `haboobFrontOf()`, `weatherFillDustGrid()`, far-field Gaussians.
+- `src/simulations/SatelliteSimWildfire.cpp`: `wx::fireFrontWiggleM()`, close-up flame band, smoke curtains, embers.
+- `src/simulations/SatelliteSimLightning.cpp`: `strikeRing_`, radar strike marks, lightning stats.
+- `src/simulations/Weather.h/.cpp`: the catalog and `wx::applyCycloneShape()`.

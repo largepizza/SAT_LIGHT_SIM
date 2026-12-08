@@ -302,7 +302,9 @@ void main() {
     // read as pops). The ECI line of sight is rebuilt from the ENU sky direction (the ENU basis
     // rows are an orthonormal ECI frame) — the relative position no longer reaches this pass.
     vec3  losECI = skyDir.x * pc.enuX.xyz + skyDir.y * pc.enuY.xyz + skyDir.z * pc.enuZ.xyz;
-    float extinctMag = atmExtinctionMag(pc.obsECI, losECI, range, pc.extinctionCoeff);
+    float colRay = atmColumn(pc.obsECI, losECI, range, ATM_H_RAY);
+    float colAer = atmColumn(pc.obsECI, losECI, range, ATM_H_AER);
+    float extinctMag = pc.extinctionCoeff * (ATM_F_RAY * colRay + (1.0 - ATM_F_RAY) * colAer);
     float extinctT = pow(10.0, -0.4 * extinctMag);
     effectFlare *= extinctT;
     float physFlare = flare * extinctT; // the light a model shows (no sky suppression): the resolved factor's
@@ -434,7 +436,11 @@ void main() {
             bloomGlareKeep = mix(1.0, smoothstep(0.8, 2.5, surfX), resolvedK);
         }
     }
-    uint outColorPacked = packUnorm4x8(vec4(satCol.rgb, bloomGlareKeep));
+    // Observer->satellite Rayleigh reddening (2026-12-07): warms low-elevation and limb-grazing satellites,
+    // flares, bloom halos and diffraction glares to match the reddened Reflect beams, while leaving zenith,
+    // orbital space views, and census highlight tints unchanged.
+    vec3 rayTint = highlighted ? vec3(1.0) : atmRayleighTint(colRay, pc.extinctionCoeff);
+    uint outColorPacked = packUnorm4x8(vec4(satCol.rgb * rayTint, bloomGlareKeep));
     float glareFlare = 0.0;
     if (sat.meshPx > nominatePx) {
         uint satI = visibleSatIdx[idx];

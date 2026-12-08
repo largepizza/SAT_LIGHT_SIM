@@ -43,10 +43,16 @@ flowchart LR
 The dust buffer is shared with the [Kessler dust clouds and re-entry trails](../simulation/kessler.md), and with
 the other volumetric events drawn the same way: [wildfire smoke and flames](../simulation/wildfires.md), the far
 field of [haboob](../simulation/haboobs.md) dust walls and tornado funnels. Of its 1024 Gaussians the Kessler dust
-takes at most 384, re-entry fireball trails up to 704, and plumes and flames the rest. Plumes are capped at 384
-Gaussians a frame (a wide one covers much of the screen and costs every pixel it covers). Everything on this page
+takes at most 384, re-entry fireball trails up to 704, and plumes and flames the rest. Launches go first, leaving
+what weather requested last frame (tornadoes, haboobs, wildfire smoke demand, and the flame floor of 256; at least
+256 slots overall, never cutting plumes below 384). Plumes have a 384-Gaussian floor and top up by screen
+coverage (`launches.plume_cover_max`, default 16 screens), easing the room 3% per frame. Everything on this page
 that lives in the list (plumes, flames, ground clouds) is shaded and composited by the same code as smoke and
 funnels, described under [Shading](#shading-in-dustcloudscs).
+
+Under the weak-hardware tiers ([Potato and Planetarium](hardware-tiers.md)), `SatelliteSim::launchPlumesDrawn()`
+is false: no exhaust parcels, plumes, plume bricks or launch-made noctilucent clouds are built or drawn, and a
+launch renders only the rocket's point, 3D model, 4-Gaussian engine flame and engine light.
 
 ## Exhaust parcels
 
@@ -100,10 +106,25 @@ The scattering cross-section per kilogram (`kappaAt`) runs from 10 m²/kg low do
 A burn's parcels are the knots of a polyline. Each Gaussian spans the chord between two neighbouring knots as they
 are now (centre the midpoint, axis and length the chord), so the trail bends and shears with the winds that carry
 it. Its along-trail sigma is 0.35 to 0.5 of the chord (tighter while young, so it does not reach ahead of the
-stage); its radius and condensed share are the means of its two ends. The newest piece, the **head**, runs from the
-youngest knot to the burning stage's nozzle and grows with the burn; when the next knot is born the segment that
-replaces it is the same Gaussian. So the trail leaves the stage continuously, with no step each time a parcel is
-emitted.
+stage); its radius and condensed share are the means of its two ends. The newest piece of the older polyline runs from the youngest parcel to the stage, while the **young exhaust** of a
+burning stage (its first 10 s of age) is drawn as Gaussian pieces between knots at **fixed ages** behind the
+nozzle (`0, 0.02, 0.05, 0.1, 0.2, 0.35, 0.5, 0.75, 1, 1.5, 2, 3, 4, 5.5, 7.5, 10` s). Each knot is interpolated
+between the two parcels that bracket it in emission time, reading the parcels' state at the knot's own age, so the
+young cone stays identical across the 1–1.5 s parcel emission cycle instead of pulsing. In `cloud_march.comp`,
+a burning stage's exhaust Gaussians are clipped at the nozzle plane in closed form and lit at the centroid of the
+remaining segment, preventing exhaust glow from wrapping over the hull. When a worker plume build finishes while its
+launch is already flying, it eases in over ~0.75 s; rebuilds triggered by changing "Plume growth" or dispersal keep
+the previous plume drawn until the new build is ready.
+
+**Orbital vent and train dispersion.** Starship's upper stage vents continuously throughout its orbital flight
+(from SECO to the deorbit burn, and from burn end until just before entry interface), reading from the ground at
+twilight as a sunlit fan of ice opening behind the ship. Rather than building parcels, `launchFillVisuals()` draws
+17 knots per frame up to 360 s of age behind the ship (gas vented aft at `orbit_vent_m_s` = 250 m/s with
+`orbit_vent_spread_m_s` = 80 m/s and `orbit_vent_kg_s` = 5 kg/s, coasted ballistically), joined by one Gaussian
+per chord and scaled by `launches.orbit_vent` (default `0.29`, 0 = off). `launches.vent_rim_lod` (true) fades the
+vent's rims within ~4–9 sigma of the eye. Deployed payload train members separate ahead of the venting ship via a
+retrograde along-track push graded linearly by release order (`train_spread_mps`, Starship `0.7` m/s for the first
+member down to `0` for the last).
 
 Old, wide parcels overlap their neighbours, so a burn's knots are **thinned by width**, continuously. A knot's
 level is \( \lambda = \log_2(\sigma / 1.5\,\ell) \) (its width over its spacing \( \ell \)), limited to one level
@@ -114,12 +135,34 @@ centre, radius and condensed share move to their means), so when it is dropped t
 chord that replaces it: the cross-section is kept and nothing jumps. The puffs of a ground cloud are never dropped;
 each is drawn × \( 2^\lambda \) (at most 16) instead.
 
-### Rims
+### Rims, jellyfish, hot staging and plume bricks
 
 High up (above 60 km, radius over 2 km) a parcel that has swept up about its own mass of air piles gas at its rim:
 a limb-brightened shell, the "jellyfish" bell. Up to 45% of its cross-section goes to the rim. Along a trail the rim
 is a tube whose limb is two Gaussians beside the segment, as long as it, so neighbours join into the tube's two
 edges. A lone parcel, or a trail seen end-on, gets a ring of 7 Gaussians round the line of sight.
+
+Above ~100 km, the upper stage's exhaust spreads at 0.3× the exhaust speed (plume divergence), condenses ~3× faster
+above 100–160 km, receives ×5 night sunlight above 70–130 km, and gives every Gaussian a limb-brightened rim above
+90–140 km. **Streaks** fan out of the bright nucleus: \(K\) polylines (`launches.json` `upper_engines`, 6 for
+Starship; 4 filaments for a single nozzle) carrying 40% of the young vacuum exhaust (up to 240 s of age), offset by
+1.0–1.8× the plume radius and 0.1× wide, sharp near the ship and widening/fading after "Jellyfish streak length"
+along short Catmull-Rom pieces of the trajectory curve. Each parcel shares its cross-section across the streak knots
+by the overlap of its emission interval `[age, age + dt]` (with the youngest interval since the last parcel read
+from the next parcel's pre-built history so streaks always reach the burning nozzle), phase-averaged over the
+emission cycle so close-up streaks do not pulse at 1 Hz.
+
+**Hot staging and plume bricks.** Vehicles with `hot_staging` (Starship, Soyuz-2, Long March 2F) emit 18
+turbulent lobes around the interstage at separation (0.4–1.4 km/s outward, 250–550 m wide growing to a few km in
+~30 s, orange-tinted `(1, 0.78, 0.5)`, ~2× billow contrast with a second octave, plume seeds 192–255). With
+`launches.plume_bricks` enabled (default true), a launch's staging cloud (the hot-staging lobes and exhaust from
+~10 s before to ~90 s after staging) is splatted into a 64³ volumetric **plume brick** (`SatelliteSimPlumeBricks.cpp`,
+`shaders/plume_brick.comp`) and raymarched with WDAS cauliflower billow lobes (`launches.plume_brick_lobes`), a
+smoothly warped envelope outline (0.4-brick cells, 0.05 displacement) so hot-staging clouds bulge organically, a
+light march toward the Sun, and multiple scattering. Up to 4 bricks run per frame, prioritising hot-staging lobes
+and compact groups, preserving slot holders and cross-fading over ~1/3 s; a brick wider than ~150–250 km falls
+back to Gaussians. Upper-stage exhaust water deposited at 80–115 km over the past 9 days also feeds the 83 km
+noctilucent cloud shell (`shaders/nlc_shell.comp`); see [Noctilucent clouds](noctilucent-clouds.md).
 
 ### Colour
 
@@ -128,10 +171,15 @@ Each plume Gaussian's colour is the Sun's light at the parcel times its albedo:
 1. The sunlight's path through the air (per-channel extinction coefficients 0.11, 0.2, 0.42 of the grey column).
 2. The ozone shell's Chappuis absorption along the Sun's path (vertical optical depth 0.019 / 0.027 / 0.0016 at
    680 / 550 / 440 nm), counted once with the secant capped at 12.
-3. From 30 to 100 km the sub-micron ice scatters blue more than red (Angström exponent 1.5, luminance kept), but
-   only as far as the sunlight there still has its blue. This is why twilight plumes, like noctilucent clouds, are
-   off-white to blue, and why there is no magenta band between the orange low trail and the white bell.
+3. **Ice Mie optics** (`plume_mie.glsl`, `assets/textures/plume_mie.rgba16f`, built by
+   `tools/make_mie_lut.py --ice`): 12 effective radii from 0.05 to 3 µm (effective variance 0.03, 2048 angles),
+   storing spectral single scattering in rows 0–11 and sphere-mean multiple-scattering colour in rows 12–23. The
+   effective radius follows altitude (3 µm below 15 km, 0.8 at 35 km, 0.25 at 60 km, 0.1 at 100 km, 0.06 above
+   150 km) and, inside plume bricks, the cube root of local density, modulated in patches by `launches.plume_iridescence`
+   (0.55–1.8× at 1). Both plume renderers (bricks and Gaussians, `cloud_march` binding 29) use it when
+   `launches.plume_mie` is on.
 
+Both smoke and rocket plumes also take the Moon's shadow during a solar eclipse (for both sunlight and sky light).
 Below 25 km the CPU adds the blue sky's light on the parcel and, where that is more than 2% of the Sun's, applies
 the Earth's shadow to the Sun's part itself and passes the sky's share of the colour to the shader, which lights
 that share isotropically with half the self-shadow. Above 25 km the shader draws the Earth's shadow per pixel (the
@@ -147,16 +195,23 @@ night exposure is not physical: a sunlit plume against the dark sky would otherw
 ### Budget
 
 Candidates are ranked by cross-section over range squared, raised by their peak optical depth. Only the drawn ones
-and the first past the cut are sorted (`std::partial_sort`). Near the cut a Gaussian fades by priority, to zero at
-the cut and full at three times it, so pieces of a trail do not switch on and off as plumes age and the view moves.
+and the first past the cut are sorted (`std::partial_sort`). The total plume room has a 384-Gaussian floor and tops
+up by screen coverage until candidate cones fill `launches.plume_cover_max` screens (default 16), leaving at least
+256 slots (or whatever weather requested last frame) for weather.
 
-**Each launch keeps a share.** Every launch drawing plumes is reserved its strongest
-\( R = \min(48, \text{room} / (2\,n_{launches})) \) Gaussians, drawn whatever their rank; the rest of the budget
-goes by priority. \( R \) is eased by a quarter of a rank a frame (taken at once only when it must halve, after a
-jump), and a launch's last 8 reserved ranks fade, so a new launch starting to draw does not cut pieces out of an
-older plume: an old bell thins out over a minute or so instead. Candidates under a quarter of last frame's cut, and
-of their launch's weakest reserved priority, are not finished at all, which saves the colour and rim work on the
-CPU.
+**Eased priority fading.** Near the cut, Gaussians fade by **eased priority** rather than rank so pieces of a trail
+or bell do not pop in and out as other candidates appear:
+
+- **Each launch keeps a share.** Every launch drawing plumes is reserved its strongest
+  \( R = \min(48, \text{room} / (2\,n_{launches})) \) Gaussians, drawn whatever their rank. That launch's reserved
+  share fades between the priorities at ranks \( R_e - 8 \) and \( R_e \) (eased in log space 6% per frame, with
+  nothing held past \( R_e + 16 \)), and \( R_e \) itself eases by a quarter of a rank a frame (snapping only when it
+  must halve).
+- **Global cut.** Near the global limit, Gaussians fade against an eased cut priority moving toward `kPlumeCutHeadroom`
+  (40) ranks above the count limit (never below the hard cut); entries faded to 0 are omitted from upload.
+- **Young vacuum hold.** The young vacuum exhaust's priority hold (`Cand::jellyW`) fades smoothly over the last 30 s
+  of the streak window (`kJellyHoldFadeS`) and over 100–110 km altitude. Candidates below a quarter of last frame's
+  cut and of their launch's weakest reserved priority skip CPU colour and rim evaluation.
 
 ## Shading in `dustCloudsCS`
 
@@ -204,13 +259,14 @@ Knockout bits 16777216 (tile cull and faint skip off) and 33554432 (CPU cull off
   \( 2\mu\,\big((\tfrac12 + \tfrac34\mu)\,T_d - T_{sun}\big) \) with \( \mu \) the Sun's cosine, isotropically. A
   plume or ground cloud under an overcast is therefore lit as the clouds round it are, not as under a clear sky.
   Tornado funnels are lit on the CPU through their storm's column instead.
-- **Phase and multiple scattering.** Single scattering uses an ice phase, 0.45 HG(g 0.8) + 0.55 isotropic. The
-  Sun's and the sky's multiple scattering is that of the **stack** of Gaussians along the ray,
-  \( \tau\,m(\tau) \) with \( m(x) = 0.075\,(1 - e^{-0.6x}) + 0.17\,(1 - e^{-0.25x^2}) \): each Gaussian takes its
-  share \( x_b\,m(x_b) - x_a\,m(x_a) \), where the running optical depth goes from \( x_a \) to \( x_b \) across it.
-  The second term brings an optically thick sunlit steam cloud to about albedo / π. Taken per Gaussian instead, a
-  trail or smoke pall made of hundreds of thin pieces would lose most of its light. The engine lights use only the
-  first term, per Gaussian.
+- **Phase and multiple scattering.** With `launches.plume_mie` on, single scattering and the sphere-mean
+  multiple-scattering colour come from `plume_mie.rgba16f` (ice Mie optics); otherwise single scattering uses
+  0.45 HG(g 0.8) + 0.55 isotropic. The Sun's and the sky's multiple scattering is that of the **stack** of
+  Gaussians along the ray, \( \tau\,m(\tau) \) with \( m(x) = 0.075\,(1 - e^{-0.6x}) + 0.17\,(1 - e^{-0.25x^2}) \):
+  each Gaussian takes its share \( x_b\,m(x_b) - x_a\,m(x_a) \), where the running optical depth goes from
+  \( x_a \) to \( x_b \) across it. The second term brings an optically thick sunlit steam cloud to about albedo / π.
+  Taken per Gaussian instead, a trail or smoke pall made of hundreds of thin pieces would lose most of its light.
+  The engine lights use only the first term, per Gaussian.
 
 !!! warning "Invariant"
     A half-res texel with no cloud of its own but a plume or flame carries that light's distance in the cloud
@@ -350,16 +406,16 @@ is scenery: no point.
 ## Engine and flood light
 
 At night a burning engine lights everything around it. Every burn counts (ascent, boostback, entry, landing), as
-does a returning ship's entry glow and each launch pad's and landing ship's floodlights.
+does a returning ship's entry glow, each landing ship's deck floodlights, and meteors. Launch pads at night do **not**
+register engine lights in the air, cloud or fog: pad floods and beacons are point sprites (`launchFillPadLights()`),
+the pad apron is lit in `sat_sky.frag`, and tower and mount meshes receive floods as mesh local lights within 6 km.
 
 **Sources.** `engineLightAdd()` registers a point light. Its intensity in suns × m² (the irradiance at 1 m, in units
 of the Sun's) comes from the flame's magnitude at 100 km through `flameIntensitySunsM2()` (magnitude 0 = 2.54e-6
 lux, the Sun 1.27e5 lux): a Super Heavy at −6 is about 6e6 cd, which gives a cloud base 3 km up about 0.7 lux,
 roughly three full Moons. The flame's light sits 0.4 of the flame's length behind the exits, with a soft core
 radius \( r_0 \) of half that length (at least 25 m). Its colour is the flame's pushed 85% toward deep orange (deeper
-for sooty fuels). A pad counts as 0.5 suns × m² (a Starship pad 0.8) placed 60 m over its centre, lighting low
-cloud and fog only (the ground pattern draws the pad's own lit apron); a landing ship's deck floods as 0.3, 15 m
-over the deck.
+for sooty fuels). A landing ship's deck floods count as 0.3 suns × m², 15 m over the deck.
 
 **Night lift.** By day the lights are physical, so nothing shows. At night they are raised by the same factor as the
 Moon's light, `moonGain` / 2e-6, about 2600: the night exposure is not physical. Each light's reach is where a white
@@ -387,15 +443,24 @@ light:
 
 - **Clouds and fog.** The cloud composite's opacity from a 3×3 tent of the half-res transmittance, and its distance
   from an opacity-weighted [1 2 1] tent over the 3×3 texels, so a strongly lit deck's outline and gaps are smooth
-  rather than half-res steps. Irradiance 0.85 × opacity^1.5 / (r² + r0²), × 0.35 when the light is on the far side
-  of the cloud from the eye (diffuse transmission). Flagged plume texels are skipped.
+  rather than half-res steps. With `launches.engine_light_volume` on (default 1), up to six engine lights hold
+  slots in the lightning flashes' **light volume** (`cloud_v2_flashvol.comp`, 32×32 directions × 16 distances to
+  24 km; flashes take slots first out of the 16 shared slots). The volume measures the cloud optical depth between
+  the light and the lit point (read 200 m short of the lit point with cubic B-spline directional blending, pixel
+  opacity for the lit point's own cloud, and `clouds_v2.ms_side_escape` for the diffuse slab): a cloud of a few
+  optical depths passes most light and goes dark past ~10, preventing a rocket inside a deck from blowing out the
+  clouds behind it. A moving light pre-bakes its next volume ahead (100–600 m along its path) and blends by travel; a
+  standing light re-bakes on cloud drift and fades over 0.3 s. Lights without a volume slot (more than six, beyond
+  24 km from the cloud layer, or on Potato/Planetarium) fall back to distance alone:
+  \( 0.85 \times \text{opacity}^{1.5} / (r^2 + r_0^2) \), × 0.35 on the far side of the cloud. Flagged plume texels
+  are skipped.
 - **Ground and sea.** Albedo 0.15 × the cosine to the light, behind the clouds' transmittance, not on the rocket's
-  own hull (a cylinder up the nose axis) and not on mesh pixels (those are lit in `sat_mesh.frag`). Pad lights skip
-  this term.
+  own hull (a cylinder up the nose axis) and not on mesh pixels (those are lit in `sat_mesh.frag`).
 - **Haze.** Single scattering by air and low haze (scale heights 8 km and 1.5 km) at the light's height, integrated
   in closed form along the ray (the integral of \( 1/(d^2 + s^2) \) is an arctangent), ending at the ground or, in
-  the cloud's share of the pixel, at the cloud. The light's own extent softens the 1/d core in quadrature
-  (\( d^2 + 0.12\,r_0^2 \)), a glow concentrated on the light with no flat disc.
+  the cloud's share of the pixel, at the cloud, and attenuated by the same light volume when active. The light's own
+  extent softens the 1/d core in quadrature (\( d^2 + 0.12\,r_0^2 \)), a glow concentrated on the light with no
+  flat disc.
 - Each term fades over the outer 40% of the light's reach, so its edge is never a circle.
 
 ### On the exhaust
@@ -437,17 +502,21 @@ reserved launch slots at the end of the launch record range, each kind past abou
 | 48 | stacked payloads still on their stage (`launchStackJobs()`) |
 | 8 | landing ships and their securing robots (`launchShipJobs()`) |
 
-Each is an explicit state (position, velocity, axis, optionally a full attitude) rewritten every frame. Pads stand on
-their plateau with the Earth's rotation as velocity. A landing ship rides a swell (heave, pitch and roll from three
+Each is an explicit state (position, velocity, axis, optionally a full attitude) rewritten every frame. At staging,
+`launchMeshJobs()` places the upper stage's aft end at the stack top minus the upper model top and parts the stages
+smoothly (40 m/s over 5 s, fading out by SECO), while the booster flips over a 16-s causal Hann window around its
+centre of mass (0.3 of its length up). Pads stand on their plateau with the Earth's rotation as velocity (omitted
+under Planetarium, which draws no terrain relief). A landing ship rides a swell (heave, pitch and roll from three
 sinusoids of about 7, 9.5 and 12.5 s, hashed per ship, scaled by the sea state at the ship, eased over 20 s; the
 larger Jacklyn moves 0.6 as much), and the booster on its deck, its lights and its securing robot move with it. The
 robot (`ship_robot`) drives out 75 s after touchdown at 0.6 m/s and swings its clamp arms under the booster (the
 model's unfolding, 15 s).
 
-Open lattices with members under a pixel (a catch tower from a kilometre, grid fins) use a per-pixel threshold that
-changes every frame while the sky TAA runs, so the TAA averages them to their coverage. A grid fin's cells are
-drawn solid at the grid's mean once a cell is under 3 to 6 px. Meshes glare only where a reflection is a compact
-image of the Sun (roughness below about 0.1), so stainless steel and paint do not glare along their edges; see
+Open lattices with members under a pixel (a catch tower from a kilometre, grid fins) use a per-pixel threshold:
+ground-fixed towers step every frame while sky TAA runs so TAA averages them to their coverage, whereas moving rocket
+grid fins hold a fixed threshold so they stay steady. A grid fin's cells are drawn solid at the grid's mean once a
+cell is under 3 to 6 px. Meshes glare only where a reflection is a compact image of the Sun (roughness below about
+0.1), so stainless steel and paint do not glare along their edges; see
 [Points, bloom and glare](points-bloom-glare.md).
 
 ## Pad and ship lights at night
@@ -474,26 +543,43 @@ on it (−3.5); once its mesh resolves, the mesh lights take over.
 
 ## Settings
 
-**Settings > Launches**, section GRAPHICS: ROCKETS AND EXHAUST. Every exhaust slider at 1 is the tuned look;
-"Reset exhaust to defaults" sets them all back to 1.
+**Settings > Launches**, section GRAPHICS: ROCKETS AND EXHAUST. The compiled-in defaults hold the tuned look;
+"Reset exhaust to defaults" restores them.
 
 | UI label | settings.json key | Range | Default |
 |---|---|---|---|
 | Launch site graphics | `launches.pad_graphics` | on / off | on |
-| Plume opacity (x) | `launches.plume_gain` | 0-5 | 1 |
-| Plume brightness (x): × the scattered light | `launches.plume_brightness` | 0-5 | 1 |
-| Plume width (x): same cross-section, so wider is thinner | `launches.plume_width` | 0.25-4 | 1 |
-| Plume billows (x): the noise's contrast | `launches.plume_billows` | 0-3 | 1 |
-| Plume growth (x): the turbulent growth and dispersal parcels are built with | `launches.plume_growth` | 0-5 | 1 |
+| Plume opacity (x) | `launches.plume_gain` | 0-5 | 0.23 |
+| Plume brightness (x): × the scattered light | `launches.plume_brightness` | 0-5 | 1.06 |
+| Plume width (x): same cross-section, so wider is thinner | `launches.plume_width` | 0.25-4 | 0.88 |
+| Plume billows (x): the noise's contrast | `launches.plume_billows` | 0-3 | 0.99 |
+| Plume growth (x): the turbulent growth and dispersal parcels are built with | `launches.plume_growth` | 0-5 | 0.43 |
 | Ground clouds (x): lift-off steam, landing dust or spray | `launches.ground_cloud_gain` | 0-5 | 1 |
 | Flame brightness (x) | `launches.rocket_gain` | 0-10 | 1 |
-| Rocket light on clouds (x) | `launches.engine_light_gain` | 0-10 | 1 |
-| (no UI) plume dispersal with age, 0 = off | `launches.plume_dispersal` | ≥ 0 | 1 |
+| Rocket light on clouds (x) | `launches.engine_light_gain` | 0-10 | 0.905 |
+| Jellyfish streaks (0 = one per engine) | `launches.jelly_streak_count` | 0-12 | 0 |
+| Jellyfish streak brightness (x) | `launches.jelly_streak_brightness` | 0-5 | 1 |
+| Jellyfish streak spread (x) | `launches.jelly_streak_spread` | 0-5 | 0.95 |
+| Jellyfish streak length (s) | `launches.jelly_streak_length_s` | 2-240 | 26 |
+| Jellyfish streak diffusion (x) | `launches.jelly_streak_diffusion` | 0-10 | 0.59 |
+| Jellyfish nucleus brightness (x) | `launches.jelly_nucleus_brightness` | 0-10 | 1.04 |
+| Hot-staging cloud (x) | `launches.jelly_staging_cloud` | 0-5 | 1.90 |
+| Starship orbital vent (x) | `launches.orbit_vent` | 0-4 | 0.29 |
+| (no UI) plume dispersal with age, 0 = off | `launches.plume_dispersal` | ≥ 0 | 2.9 |
+| (no UI) plume coverage cap (screens), 0 = 384 cap only | `launches.plume_cover_max` | ≥ 0 | 16 |
+| (no UI) volumetric staging-cloud bricks | `launches.plume_bricks` | true / false | true |
+| (no UI) plume brick billow lobes, 0 = smooth | `launches.plume_brick_lobes` | ≥ 0 | 1 |
+| (no UI) plume Mie ice optics | `launches.plume_mie` | true / false | true |
+| (no UI) plume ice radius patch modulation | `launches.plume_iridescence` | 0-4 | 1 |
+| (no UI) orbital vent rim LOD fade | `launches.vent_rim_lod` | true / false | true |
+| (no UI) engine-light cloud volume, 0 = distance only | `launches.engine_light_volume` | 0 / 1 | 1 |
+| (no UI) noctilucent clouds and fibres | `launches.nlc`, `launches.nlc_fibres` | bool, ≥ 0 | true, 1 |
 
-Opacity, brightness, width and billows act at once. Growth and dispersal are built into the parcels, so changing
-them rebuilds the plumes in view (a moment). The same tab's LAUNCHES and THE SUN'S FURY sections are on
-[Launches](../simulation/launches.md#settings) and [Kessler syndrome](../simulation/kessler.md#settings); its
-GRAPHICS: DEBRIS AND RE-ENTRIES section (dust, fireball colours, small re-entries) on the latter.
+Opacity, brightness, width, billows, jellyfish, vent and light sliders act at once. Growth and dispersal are built
+into the parcels, so changing them rebuilds the plumes in view (keeping the old plume drawn until ready). The same
+tab's LAUNCHES and THE SUN'S FURY sections are on [Launches](../simulation/launches.md#settings) and
+[Kessler syndrome](../simulation/kessler.md#settings); its GRAPHICS: DEBRIS AND RE-ENTRIES section (dust, fireball
+colours, small re-entries) on the latter.
 
 ## Costs and limits
 
@@ -521,18 +607,25 @@ strong.
 The harness (see [Harness](../development/harness.md)) has `launch next ... pad_dist_m=<m> [lead=<s>] [side=-1]`
 (on the ground beside a pad), `launch landing [booster=1] [droneship=1]` and `launch droneship`, `launch pad <site>`
 and `launch state`, which reports `ground_clouds`, `engine_lights`, `engine_light_gain`, `engine_light_adapt`,
-`plume_high`, `dust_list` (the list's counts by kind) and `cpu_split_ms`; `shaders reload` also reports the
-composite's register count. Scripts: `tools/harness/scripts/pad_smoke.satcmd`, `follow_visuals.satcmd`,
-`droneship.satcmd`. Pause time and clear the clouds (`set clouds_v2.coverage 0`) before judging a ground cloud.
+`engine_light_volumes` (and bakes), `plume_high`, `dust_list` (the list's counts by kind) and `cpu_split_ms`;
+`lightning light e_side= e_single= e_skin_m= e_level= e_od=` tunes or probes the engine-light volume, and
+`shaders reload` also reports the composite's register count. Scripts: `tools/harness/scripts/pad_smoke.satcmd`,
+`follow_visuals.satcmd`, `droneship.satcmd`. Pause time and clear the clouds (`set clouds_v2.coverage 0`) before
+judging a ground cloud.
 
 ## Where in the code
 
 - `src/simulations/Launches.cpp` / `.h`: `makeParcel()`, `Parcel::at()`, `ParcelOpts`.
 - `src/simulations/SatelliteSimLaunches.cpp`: `buildParcels()` (ascent, burns, ground clouds, landings),
-  `engineGeomOf()`, `launchFillVisuals()` (flames, points, plumes, budget), `engineLightAdd()`, `meshLightAdd()`,
-  `engineLightsFlush()` (adaptation, upload), `flameIntensitySunsM2()`, `launchFillPadLights()`, `padLightsOf()`,
-  `launchFillShipLights()`, `shipLightsOf()`, `launchFillShipGlow()`, `shipSwell()`, `shipFrame()`,
+  `engineGeomOf()`, `launchFillVisuals()` (flames, points, plumes, orbital vent, budget), `engineLightAdd()`,
+  `meshLightAdd()`, `engineLightsFlush()` (adaptation, upload), `flameIntensitySunsM2()`, `launchFillPadLights()`,
+  `padLightsOf()`, `launchFillShipLights()`, `shipLightsOf()`, `launchFillShipGlow()`, `shipSwell()`, `shipFrame()`,
   `launchMeshJobs()`, `launchShipJobs()`, `launchStackJobs()`.
+- `src/simulations/SatelliteSimPlumeBricks.cpp`, `shaders/plume_brick.comp`: volumetric staging-cloud bricks.
+- `src/simulations/SatelliteSimNLC.cpp`, `shaders/nlc_shell.comp`: launch-fed noctilucent cloud shell.
+- `shaders/include/plume_mie.glsl`, `assets/textures/plume_mie.rgba16f`, `tools/make_mie_lut.py`: ice Mie optics.
+- `src/simulations/SatelliteSimLightning.cpp`, `shaders/cloud_v2_flashvol.comp`, `shaders/include/flash_volume.glsl`:
+  engine-light cloud volume.
 - `src/simulations/SatelliteSim.cpp`: `recordMeshScene()` (mesh local lights, lattice threshold phase).
 - `shaders/cloud_march.comp`: `dustCloudsCS()`, `dustSegW()`, `cullDustForTile()` and the plume compositing at the
   end of `main()`; `shaders/cloud_v2_march.comp` writes the opacity profile (`cv2Profile`).

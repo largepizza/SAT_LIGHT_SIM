@@ -44,7 +44,12 @@ are welcome; long narratives are not.
 | 1.0 | 2026-04-18 | `v1_0` | first release: the satellite flare visualizer, Reflect Orbital mirrors, Moon, cinematic mode |
 | 1.1.0 | 2026-08-15 | `v1.1.0` | terrain, volumetric clouds (v1), aurora, airglow, planets, controller support, the intro cinematic; no `CHANGELOG.md` section of its own |
 | 1.1.1 | 2026-09-08 (tag 2026-09-10) | `v1.1.1` | zodiacal light, weak-hardware tiers (Potato / Planetarium), the 128-byte push-constant trim, cross-platform release CI |
-| 1.2.0 | unreleased | none | the internal version in `VERSION`: geometry-model satellites and photometric benchmarking, satellite meshes, clouds v2, terrain detail, cities, the sea, the Moon as a body, sound, the automation harness |
+| 1.2.0 | 2026-11-26 | `v1.2.0` | geometry-model satellites and photometric benchmarking, satellite meshes, clouds v2, storm objects, terrain detail, cities, the sea, Moon and eclipses, Sky events (comets, meteors, supernova, lunar bases), Kessler syndrome (The Sun's Fury), sound, automation harness |
+| 1.2.1 | 2026-11-28 | `v1.2.1` | macOS / MoltenVK hotfix: clouds v2 resolve fits Metal's 32 KB threadgroup memory ceiling (28,416 B); Planetarium atmosphere 5–6 view samples |
+| 1.2.2 | 2026-12-01 | `v1.2.2` | render-backend rework (stencil-bucketed sky passes, true-surface raster terrain, hardware-filtered `sky_ap` LUT, BC7/BC4 textures, VMA), mirror reflections of the real sky, model glare revamp, roster sets & demonstrators, Starmind audit |
+| 1.2.3 | 2026-12-03 | `v1.2.3` | place look-up on the bottom bar, lobe explorer, real-time part occlusion (on for Starmind), Starmind clusters of 10, Reflect Orbital dawn/dusk bands, wispy launch trails, city-light flicker & horizon-cloud fixes |
+| 1.2.4 | 2026-12-06 | `v1.2.4` | Reflect Orbital beam audit & linear cloud/terrain/ocean/air-column lighting, night beam stop-down & dark-adaptation auto-exposure (with View popup controls), empty-slot cloud flash fix, hillside city-light streak fix, video freeze sync |
+| 1.2.5 | 2026-12-07 | `v1.2.5` | Satellite Light Statistics profiling panel, horizon & limb Rayleigh reddening on satellite flares, exact limb-darkened solar-disc Beckmann mirror photometry, continuous weather-cube timelapse evolution, MIT license & refreshed app icon |
 
 Dates are the tag's commit date from `git log`; the 1.1.1 changelog heading gives the release day. The
 project began on 2026-03-11 as a general shader playground ("Shader_Fun"); the satellite simulation started

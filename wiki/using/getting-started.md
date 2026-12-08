@@ -41,7 +41,7 @@ reflector_targets.json         ground sites for orbital mirrors (moddable)
 satellite_models/              one geometry file per satellite type (moddable)
 default_bookmarks/             the bookmarks that ship with the sim
 shaders/                       compiled shaders
-assets/                        textures, sounds, music, icons
+assets/                        textures, star catalogue, sounds, music, icons
 THIRD_PARTY_NOTICES.txt
 lib/  + the .command launcher  macOS only: the Vulkan loader and MoltenVK
 ```
@@ -87,42 +87,34 @@ details are on [Building and releasing](../development/building.md).
    step when the measurement calls for it: down when frames are slow (more than about 18 ms: Medium to Low, Low
    to Planetarium, Planetarium to Potato), up when they are fast (under about 5 ms: Potato to Planetarium, Low to
    Medium, Medium to High). A notice then says which preset is active. A skipped intro changes nothing.
-4. **The tutorial.** After the intro, a card at the bottom of the screen walks you through the program in thirteen
-   steps; see [The tutorial](#the-tutorial) below. It runs once; Settings → Display → **Replay tutorial** runs it
-   again.
+4. **First-run hints.** During and after the intro, small on-screen hints teach the controls one at a time based on
+   what you have not done yet; see [First-run and contextual hints](#first-run-and-contextual-hints) below.
+   Settings → Display → *Startup* → **Show hints** (`display.hints`, default on) switches all hints on or off, and
+   **Replay intro** runs the intro and teaches every hint again.
 
 Whether the intro plays at every launch is the **Play intro on startup** setting (Display tab; on for a new
-install). **Replay intro** plays it once on demand.
+install). When a first run's opening (or a startup-chooser pick or crash recovery) ends on **Planetarium** or
+**Potato**, a 20-second notice at the top centre explains that clouds and volumetric effects are off and suggests
+trying **Low** in Settings → Display → Preset.
 
-### The tutorial
+### First-run and contextual hints
 
-One card at a time, each finished by doing what it asks. A picture of the keyboard, mouse or gamepad lights the
-input to use, and the cards that are about the interface outline just the button they mean.
+Each hint shows one line beside keycaps (or gamepad button icons) matching your live bindings, and outlines the
+relevant toolbar button when pointing out the time bar or a menu window. One hint appears at a time and fades
+away two seconds after you perform the action (or rests after 20 seconds if ignored):
 
-| Step | What it asks |
-|---|---|
-| Look around | Drag with the right mouse button (or the right stick) |
-| Move over the Earth | Walk with `W A S D` (or the left stick) |
-| Climb and descend | `Q` and `E` (or the triggers) |
-| Go faster | Hold boost while moving |
-| Pick a satellite | Click one, or press `T` (A) for the one nearest the middle of the view |
-| Satellite info | Open the selected satellite's window with **Info** |
-| Go to: ride along | Fly out to it with **Go to**, then leave: **Exit** flies you home, **Stay here** (`G`) leaves you floating where the camera is |
-| Trace and Track | Try **Trace pass** or **Track** |
-| Time | Slow down, pause, speed up or reverse time |
-| Pictures | The screenshot, HQ photo and star trails buttons |
-| Missions: what's next | Open the [Missions](missions.md) window (the rocket button or `M`) and use a **Watch** on its Upcoming tab: a launch, or the Sun's Fury |
-| Missions: under way | Look at the Ongoing tab for 5 s, or use one of its buttons |
-| Menus | Bookmarks, Cinematics, Issue reports and Settings |
+- **First-run pass**: look around, move with `W A S D`, hold **Shift** to go faster, climb and descend with `Q`
+  and `E`, zoom with the scroll wheel, switch between FPS look mode and menu cursor mode (`Tab` or right-click),
+  select a satellite, use the time bar, and open a menu window. Two quick clicks in FPS mode bring up the cursor
+  hint immediately, and entering menu mode for the first time reminds you that dragging with the right mouse
+  button looks around.
+- **Contextual hints**: once relevant, hints remind you of `Z` / `C` roll (above the horizon auto-level height),
+  `G` for Go to (with a satellite selected), the **View** popup's coronagraph (when looking near the Sun), the
+  **Movement** popup's star reference-frame lock (above 35,786 km), and—during pauses between music tracks—the Sky
+  events, Missions, Weather and picture keys (`F12` / `F8`).
 
-The steps about the selected satellite need a satellite with a 3D model; when none is selected, the card offers
-**Pick one for me** (with a mouse), which selects a sunlit station or Starlink high in your sky and turns the camera to it. Once the
-Missions step has moved the clock and taken you somewhere, every later card offers **Back to** *date and time*,
-which returns you to the time, place, view, clock speed and clouds you had before. When the program is on
-Planetarium or Potato, a last **Graphics** card says that there are no clouds and that **Low** (Settings → Display →
-Preset) brings them and every other effect back at half resolution.
-
-**Skip** ends the tutorial; with a gamepad, **Start** goes to the next card and **View** skips.
+Hints never appear during a cinematic, an HQ photo or while the interface is hidden. With a gamepad, **Start**
+skips the intro and toggles the virtual cursor.
 
 !!! note "Crash recovery"
     The program keeps a `session.lock` file while it runs. If it is still there at the next launch, the previous
@@ -150,7 +142,7 @@ What is in it:
 | `pipeline_cache.bin` | Compiled shader pipelines, so later launches start fast (next to the exe when writable). Safe to delete |
 | `session.lock` | Present while the program runs; see crash recovery above |
 | `cinematics/` | Saved cinematics, one JSON file each |
-| `videos/` | Recorded videos (F6), `satlight_<date>_<time>.mp4` |
+| `videos/` | Recorded videos (F6), `satlight_<date>_<time>.mp4` with a stereo 48 kHz AAC audio track (`Everything`, `Ambience only` or `Off` under Settings → Display → *Video* → **Sound**) |
 | `traces/` | Magnitude traces exported as CSV |
 | `exports/` | Bulk brightness exports (CSV) |
 | `perf_profiles/profile_log.jsonl` | Performance snapshots: one line per issue shot (F9, F7) and per Settings → Performance → Save snapshot |

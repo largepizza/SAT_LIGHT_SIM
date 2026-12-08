@@ -469,7 +469,9 @@ const std::vector<SatMaterial> &satMaterialPresetsBase()
         // Optical solar reflector: silvered quartz tiles — nearly a mirror.
         {"osr_radiator", 0.05f, 0.90f, 0.01f, {0.85f, 0.88f, 0.92f}},
         // Large flat mirror (Reflect Orbital-class): near-perfect specular (~90% flight vapor-deposited Al).
-        {"mirror", 0.00f, 0.90f, 0.0005f, {0.90f, 0.92f, 0.95f}},
+        // Beckmann (sharp solar-disc path in lobeIntensity for α² < kMirrorSunDiscMaxA2): a flat mirror has no
+        // GGX 1/θ⁴ power-law tail (which kept a 55 m reflector at mag −5 fifty km outside its spot).
+        {"mirror", 0.00f, 0.90f, 0.0005f, {0.90f, 0.92f, 0.95f}, true},
         // Bare 304L stainless (Starship-class tanks): a metal - the specular is steel-tinted, F0 ~0.55
         // across V - with a broad lobe from the ring welds and the wavy, dented tank walls, and a little
         // diffuse from the brushed/oxidised finish. INITIAL ESTIMATE.
@@ -1422,6 +1424,33 @@ double lobeIntensity(glm::dvec3 n, double area, double diffArea, double albedo, 
     // at grazing incidence and give a "Lambert" surface a forward-scatter sheen (2026-11-30: the demonstrator
     // sphere read 0.7 mag over the closed-form Lambert sphere at 150 deg of phase). No shipped material has F0 = 0.
     double F = f0 > 0.0 ? f0 + (1.0 - f0) * std::pow(1.0 - sh, 5.0) : 0.0;
+    // Ultra-sharp Beckmann mirrors lit by the Sun (2026-12-07): evaluate the limb-darkened solar disc convolved
+    // with the mirror's narrow Gaussian slope spread (w = 2 α) instead of approximating the hard-edged Sun as a
+    // microfacet NDF. Mirrors sat_photometry_common.glsl lobeSpecular() and sat_mesh.frag specCos().
+    if (sunDisc && beckmann && a2 < (double)kMirrorSunDiscMaxA2)
+    {
+        if (F <= 0.0)
+            return diffuse;
+        const glm::dvec3 r = 2.0 * ns * n - s;
+        const double theta = std::atan2(glm::length(glm::cross(r, o)), std::clamp(glm::dot(r, o), -1.0, 1.0));
+        const double w = std::max(2.0 * std::sqrt(std::max(a2, 0.0)), 1e-5);
+        const double R = (double)kSunAngularRadiusRad;
+        const double x = (theta - R) / w;
+        if (x > 8.5)
+            return diffuse;
+        const double ax = std::abs(x);
+        const double t = 1.0 / (1.0 + 0.3275911 * ax);
+        const double poly = t * (0.254829592 +
+                                 t * (-0.284496736 + t * (1.421413741 + t * (-1.453152027 + t * 1.061405429))));
+        const double erfcAx = poly * std::exp(-std::min(ax * ax, 80.0));
+        const double gate = 0.5 * (x >= 0.0 ? erfcAx : 2.0 - erfcAx);
+        const double wr2 = (w / R) * (w / R);
+        const double u2 = std::min((theta / R) * (theta / R), 1.0);
+        const double mu = std::sqrt((1.0 - u2) + 0.5 * wr2) / std::sqrt(1.0 + 0.5 * wr2);
+        const double ld = 1.0 - 0.6 * (1.0 - mu);
+        const double pSun = ld * gate / (0.8 * kPi * R * R * (1.0 + 0.32 * wr2));
+        return diffuse + area * std::min(ns, no) * F * pSun;
+    }
     // The share of sin²θh across the plane of incidence (n·q̂)², for the Sun's anisotropic disc.
     double a2q = a2, nq2 = 0.0;
     if (sunDisc)

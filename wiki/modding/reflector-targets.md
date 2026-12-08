@@ -87,6 +87,13 @@ glitters with their reflections.
   minimum elevation, and prefers each site by a fixed per-satellite, per-site preference, so the mirrors spread
   over the available sites. Its choice is held for a lock window and the mirror slews between sites at a limited
   rate. All of it is a pure function of time, so running time backwards reproduces the same beams.
+- **Look-up and nearest place.** All loaded target names are indexed by the bottom-right HUD **Look up** search
+  field (alongside cities in `data/cities.tsv` and launch sites in `launches.json`), and appear in the
+  nearest-place label when within 500 km and below 100 km MSL.
+
+The shipped `data/reflector_targets.json` contains 68 targets: 59 `solar` sites (including the 6 km² Mississippi
+Delta Farmland agrivoltaics site near the opening vantage), 1 `agriculture` site (Iowa Corn Belt), 7 `daylight`
+sites, and 1 `none` spawn pin.
 
 | Setting (Beams tab) | `settings.json` key | Default |
 |---|---|---|
@@ -130,5 +137,6 @@ facing south.
 - `src/simulations/SatelliteSim.cpp`: `loadReflectorTargets()` (this file),
   `generateReflectorTargetsRandomFallback()`, `computeReflectorTargetElevationRadius()`, `fillSolarSites()` (the
   parks drawn each frame).
+- `src/simulations/SatelliteSimPlaces.cpp`: Look-up search and nearest-place HUD label.
 - `shaders/sat_orbit.comp`: the per-satellite choice of site.
 - `shaders/sat_sky.frag`: drawing the parks.

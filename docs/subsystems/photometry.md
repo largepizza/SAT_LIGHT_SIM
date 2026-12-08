@@ -141,6 +141,14 @@ an aliased centre) and a blue anamorphic streak the sun doesn't have; both are g
   much light besides the peak's is in it (flat tops). At texel centres the glare moved in 4-px jumps with holds —
   the "wandering" glare of the release cinematic's mirror shot (`scripts/mirror_glare.satcmd`,
   `tools/harness/glare_track.py`: the glint list is in `state` -> `selection.glints`, host copy `glintReadBuf`).
+- **Observer→satellite Rayleigh reddening (2026-12-07):** `sat_flare.comp` multiplies `satCol.rgb` (non-highlighted
+  satellites) by `atmRayleighTint(colRay, pc.extinctionCoeff)` (`include/atmosphere.glsl`), reusing the curved-Earth
+  molecular column `colRay = atmColumn(pc.obsECI, losECI, range, ATM_H_RAY)` already computed for scalar extinction.
+  Excess column above 1 zenith airmass (`ex = max(colRay - 1.0, 0.0) * max(k * 4.0, 0.0)`) applies peak-normalized
+  Rayleigh optical-depth differences (`vec3(1.0, exp(-0.06155 * ex), exp(-0.21823 * ex))`, matching `common.glsl`'s
+  `BETA_R_BASE * H_R` so channels stay in `(0, 1]` for `packUnorm4x8` without clipping R). Zenith and deep-space views
+  stay neutral; low-elevation and limb-grazing satellites warm cleanly across point sprites, bloom coronas, and
+  diffraction glares to match reddened Reflect Orbital beams without changing reported magnitudes.
 - **Unified per-instance bright-region model glare (2026-11-30, `issue_20261130_193030`):** replaced the quarter-res
   5×5 local-maximum peak hunter (`glare_find.comp` reading `flareSourceImg.a`) with a 4×4-tile per-instance reduction
   over full-res `meshColorImg` (`glare_find.comp` → `meshGlareAccumBuf`, 512 slots × 64 B → `glare_finalize.comp` →
@@ -272,5 +280,17 @@ struct GpuGlowBuf {
 `static_assert(sizeof(GpuGlowBuf) == kGlowBins * 4 + 16 + kMaxFlares * 16)`
 
 `kGlowBins` and `kMaxFlares` must match constants in `sat_sky.frag`. `glowBuf` must be zeroed with `vkCmdFillBuffer` before each `sat_flare.comp` dispatch (floatBitsToUint(0.0) == 0u, so fill value 0 correctly marks bins empty).
+
+---
+
+## Subsystem: Satellite Light Statistics GPU Pass (`-DSAT_STATS`, 2026-12-07)
+
+`sat_orbit.comp` compiled a third time with `-DSAT_STATS` (`sat_orbit_stats.comp.spv`, managed in `SatelliteSimSatStats.cpp`) reuses `orbitDescSet` (set 0) **read-only** (`#ifndef SAT_STATS` skips `nearCand`, `reflectBeams`, `beamGlowDome`, `occJobs`, `visible`, `listCount`) and accumulates full-roster sky statistics into a 5-slot set-1 buffer (`GpuSatStatsSlot`, 84,544 bytes/slot, indexed by unused `SatOrbitPC::padMask0`):
+
+- **Slot 0**: live-frame telemetry (runs only while `satStatsChrome.open`, recording, or requested by the harness; executes outside `!satOrbitReuse` so it works even while paused).
+- **Slots 1..4**: 4-sample-per-frame headless GPU sweeps (**Night** sunset→sunrise, **24h**, and **June 21 vs December 21 Solstices** at the current observer latitude) without disturbing the live camera or `simTime`.
+- **Histograms**: 64 constellation slots × 5 disjoint elevation bands (`0–10°`, `10–20°`, `20–30°`, `30–45°`, `45–90°`) × 32 half-mag bins (`≤ -3.5` to `> +11.5`) for **both** Physical V (atmospheric extinction only) and Sky-Gated (day/twilight/moon/light-pollution suppressed), enabling instant zero-recompute CPU re-slicing.
+- **Population metrics**: summed physical flux (`1e-5` mag-0 units) per constellation and elevation band (all sunlit + unresolved `mag ≥ 6.0` fog) for diffuse NSB brightening vs 22.0 mag/arcsec²; and summed transverse angular speed $\omega = v_\perp / \rho$ (`0.01 mrad/s` units) per `(elBand, magBin)` for the Bassa/Tyson expected trails-per-exposure formula across Rubin/LSST, Wide-field Astro, Deep-sky Scope, and All-sky Camera presets.
+- **Exports**: `<user data>/exports/satstats_*.csv` (`sat-light-sim-stats-curve/1`) and `satstats_*.json` (`sat-light-sim-stats/1`).
 
 ---

@@ -38,7 +38,10 @@ photometry's, per pixel:
 
 - Lambert diffuse, or Minnaert where the material sets an exponent (`minnaertFac()`, for the Sun, the Moon,
   the local lights and the earthshine or probe irradiance alike);
-- GGX (or Beckmann, per material) × Schlick Fresnel × Smith shadowing (Walter's rational fit for Beckmann);
+- GGX (or Beckmann, per material) × Schlick Fresnel × Smith shadowing (Walter's rational fit for Beckmann); for
+  near-perfect mirrors (`rough < 0.005`, `a2 < 2.5e-5`), `specCosMirrorSun()` renders an exact limb-darkened
+  0.267° solar disc plus a tight micro-haze in the visual pass (`check` mode and photometry keep GGX), keeping
+  sharp mirror reflections free of wide GGX glare fog;
 - the Sun's disc folded into the roughness as the photometry's anisotropic pair (`sunA2()`, see
   [Satellite photometry](../simulation/photometry.md#the-suns-disc-as-a-source));
 - a material's haze as a second lobe at its own roughness, \((1 - f)\) core + \(f\) haze (`specCosMat()`). The
@@ -122,8 +125,9 @@ default chosen from the preset) adds visible structure that is **photometrically
 - the features are large enough to see with the whole model in frame: 0.4 m array modules with gaps and a
   0.25° tilt per module, cells within them, MLI quilting seams and 12 cm crinkle;
 - heat-shield tiles are 0.31 m hexagons in staggered rows with 6 mm gaps showing the lighter felt, each tile a
-  little darker or lighter and about 0.6° off the surface, with 1.5 % pale replacement tiles; they fade to the
-  plain material once a tile is under about 3 pixels.
+  little darker or lighter and about 0.6° off the surface, with 1.5 % pale replacement tiles (1.6× the tiles'
+  level, darker than the felt so each keeps its outline); they fade to the plain material once a tile is under
+  about 3 pixels.
 
 The viewer's "Detail" button toggles the patterns.
 
@@ -135,9 +139,11 @@ member width solved on the CPU for the same area fraction) in the depth pre-pass
 threshold, so sub-pixel members at a distance become the right fraction of pixels, with the far side's inner faces
 visible behind them:
 
-- in the main view with the sky's temporal anti-aliasing on, the threshold is interleaved gradient noise stepped
-  by the golden ratio every frame, so the TAA averages a sub-pixel lattice (a catch tower from a kilometre away) to
-  its mean coverage, a fine translucent lattice rather than a fixed speckle that swims as the view moves;
+- in the main view with the sky's temporal anti-aliasing on, **ground-fixed** lattices (such as a launch pad's
+  catch tower) use interleaved gradient noise stepped by the golden ratio every frame so TAA averages them to
+  their mean coverage; lattices on models that **move relative to the ground** (satellites, station trusses,
+  rocket grid fins) keep one fixed per-pixel threshold so they stay steady when ridden, because TAA only
+  reprojects the static world;
 - elsewhere (the viewer's MSAA, the TAA off) it is a fixed per-pixel hash.
 
 A material named `gridfin` is a rocket's grid fin: a square grid of plates with no diagonals. Once a cell is
@@ -171,7 +177,9 @@ flowchart LR
    which of them got a mesh would change every frame.
 5. **Per instance**, evaluated in parallel on the CPU in double: the pose (`evalGroupPoses()`), the photometry
    (`evalSatPhotometry()`: lit factor, earthshine), the fades, the bloom scale, the glare normalisation and the
-   glint direction.
+   glint direction. Separately, `sat_orbit.comp` lists every satellite within 20 km of the eye so the CPU can
+   evaluate the nearest 128 — and always the ridden satellite — in double precision relative to the eye, keeping
+   points and models aligned to well under a millimetre.
 
 **The followed satellite** is always meshed, decided on the CPU, even in the Earth's shadow where the GPU never
 lists it.
@@ -205,23 +213,23 @@ While handing over, a meshed satellite's sprite is placed **on its glint**: at t
 lobe, weighted by that lobe's specular share, rather than at the model's centre, so the flare does not jump
 when the mesh's own glints take over. The image point (where the mirror direction from the camera meets the
 lobe's plane, computed on the CPU in double) is clamped to the lobe's extent as a **square** of the lobe's area,
-along the group's own in-plane body axes. A circle of half the side would cut off the corners: a 55 m Reflect
-mirror seen a few degrees off its beam axis has the Sun's image about 35 m from its centre, toward a corner. It is drawn at 98 % of its range so its own mesh does not depth-hide it.
+along the group's own in-plane body axes. A circle of half the side would cut off the corners: an 18 m quad-sail
+Reflect Orbital mirror seen a few degrees off its beam axis can place the Sun's image near a corner of its
+~12 m half-diagonal. It is drawn at 95 % of its range so its own mesh does not depth-hide it across 4–10 px.
 
-**Energy-matched bloom.** Each instance's `bloomScale` is the bloom seed its sprite would have put down,
-\(b(\text{effectFlare}) \times\) the point disc area, per unit of rendered flux \(\sum L\,\Omega\,r^2/\pi = I\),
-times the share the sprite has given up. Sprite bloom plus mesh bloom therefore stays constant as a satellite
-resolves, and on a large model the glow sits on the glint. `glareNorm` (the sprite's effectFlare per unit of
-seed) lets a mesh glint glare as the sprite did (see [Points, bloom and glare](points-bloom-glare.md#mesh-glints)).
-
-**Only a compact image of the Sun glares.** The pixel's alpha also carries whether its surface may glare,
-\(1 - \operatorname{smoothstep}(0.04, 0.10, \alpha)\) of its roughness (`meshGlareRoughK()`): mirrors, quartz
-radiators, dielectric film and solar glass glare; stainless steel (0.12) and paint do not. A rough lobe spreads
-the Sun over degrees, but at grazing incidence (Fresnel near 1, the masking term's \(1/2\alpha\)) it still reaches
-glare levels, and every edge and panel seam of a sunlit Starship would flare. A hazy material's core and haze
-lobes are gated separately, each by its own roughness, so a haze broader than α 0.10 adds no glare. The viewer's glare source
-applies the same gate. Mesh glints take part in the screen-space glare clustering like every other glare (see
-[Points, bloom and glare](points-bloom-glare.md)).
+**Energy-matched bloom and bright-region glare.** Each instance's `bloomScale` is the bloom seed its sprite
+would have put down, \(b(\text{effectFlare}) \times\) the point disc area, per unit of rendered flux
+\(\sum L\,\Omega\,r^2/\pi = I\), times the share the sprite has given up. `mesh_bloom.frag` takes the larger of
+this energy-matched seed and the pixel's own displayed surface-brightness bloom (scaled by
+`photometry.model_glare`), so sprite bloom plus mesh bloom stays continuous and close-up bright models bloom
+over their full area. `glareNorm` lets a mesh glint glare as the sprite did: `glare_find.comp` accumulates
+full-resolution specular light per instance (`smoothstep(1.2, 6.0, pi*L/E) * roughK`, where `roughK` ramps
+from 1 to 0 over roughness 0.04–0.10) into `MeshGlareAccum` using exact 64-bit fixed-point radiance and
+bounded centroid weights, and `glare_finalize.comp` emits `GpuGlintList` entries. Sprite glare crossfades
+linearly into per-instance bright-region mesh glare over `5 → 10` px (`glare_mesh_scene.vert`). Sunlit solar
+panels (`pi*L/E` ~ 4–36), mirrors and OSR radiators glare, while diffuse paint (`<= 1.0`), earthshine
+(`<= 0.30`) and rough metal (stainless steel at 0.12) do not. The viewer's glare source applies the same gate,
+and scene mesh glints take part in screen-space glare clustering (see [Points, bloom and glare](points-bloom-glare.md)).
 
 **Picking.** Meshed satellites are hit-tested against their model's bounding circle (`meshDrawn`), ahead of
 sprites, since they have no sprite left to click.
@@ -283,12 +291,15 @@ moves on its own, so each has a rule for it:
   lights cloud and fog on a mesh pixel only in front of the mesh; and `cloud_march.comp` drops a resolved
   volumetric cloud whose distance is past the texel's surface (the cloud resolve's history would otherwise carry
   the clouds behind a moving hull across it as dark blocks).
-- **Sky TAA.** The resolve reprojects a static world, and meshes (satellites, rockets, pads) have no motion
-  vectors. The sky pass marks a mesh pixel, and a texel lit only by the plume and flame Gaussians, with alpha
-  0.875 in the TAA input; `sky_taa.comp` stores such pixels' depth negated, so the next frame knows where they
-  were (`taa_depth_restore.frag` takes the absolute value). Wherever this frame's 3×3 or the history's 2×2 holds
-  one, the still view's exemptions are off: the history is clipped and depth-tested as in motion. A moving rocket
-  therefore leaves no trail or translucent ghost.
+- **Sky TAA and temporal upscaling.** The resolve reprojects a static world, and meshes (satellites, rockets,
+  pads) have no motion vectors. The sky pass marks a mesh pixel, and a texel lit only by the plume and flame
+  Gaussians, with alpha 0.875 in the TAA input; `sky_taa.comp` stores such pixels' depth negated, so the next
+  frame knows where they were (`taa_depth_restore.frag` takes the absolute value). Wherever this frame's 3×3 or
+  the history's 2×2 holds one, the still view's exemptions are off: the history is clipped and depth-tested as
+  in motion. Under temporal upscaling (render scale below 100 %), mesh pixels — and background samples beside
+  open-lattice members, decided at the low-resolution pixel centre — are placed at the low-resolution pixel
+  centre rather than the jittered sample position, so a moving rocket or ridden station leaves no ghost and
+  holds steady.
 
 **Veiling glare over a mesh.** The Sun's glare lobes and corona in `sat_sky.frag` are veiling light (scatter in
 the eye or lens), in front of whatever the Sun is seen past. Over a mesh pixel they are kept while the Sun itself
@@ -296,8 +307,10 @@ is not hidden at its own screen position (the scene depth there is sky), so a ba
 its earthlit side instead of standing out as a cut-out. Terrain and opaque cloud keep the per-pixel gate: a ridge
 or a deck in front of the Sun hides its halo.
 
-Meshes are not drawn under the Potato tier (`sat_sky_minimal.frag` has no composite for them) or with knockout
-bit 2097152.
+Planetarium (`SKY_LITE`) draws 3D satellite and rocket meshes with the same hand-off, shadows, bloom and glare,
+omitting environment probes, sharp mirror reflections, launch pad towers/tanks and backlit veiling glare (see
+[Weak-hardware tiers](hardware-tiers.md)). Meshes are not drawn under the Potato tier (`sat_sky_minimal.frag`
+has no composite for them) or with knockout bit 2097152.
 
 ## Reflections
 
@@ -368,13 +381,28 @@ mirror-smooth material, largest on screen first):
 1. The scene shading pass writes the **sharp share** \(1 - \operatorname{smoothstep}(0.004, 0.02, \alpha)\) of the
    reflection to the G-buffer instead of reading a probe: the `mirror` preset entirely, an OSR radiator about
    three quarters. The rest of the lobe still reads the probe.
-2. `SatMeshRenderer::recordReflections()` draws `sat_sky.frag -DSKY_ENV -DSKY_REFL` once per instance, from the
-   instance's own position, inside its screen rectangle, into an RGBA16F target. Each pixel discards unless it
-   belongs to that instance and renders the sky along the stored reflected direction, × the stored weight.
-3. `mesh_refl_add.comp` adds that into the mesh radiance over the union of the rectangles, rescaling the alpha's
-   photometric share, since a reflection is not part of the model the bloom is normalised by.
+2. Execution is deferred (`SatelliteSim::recordDeferredReflections()`) until immediately after `recordCloudsV2()`,
+   so both passes below consume the current frame's Cloud v2 state, Sun/multiple-scattering LUTs, Reflect Orbital
+   beam light volume (`cv2BvLightTex` / `cv2BvGround`), and `kDustBuf` rocket plumes.
+3. **Tier 2 (`shaders/cloud_refl.comp`)** runs over 2×2 masked quads (`reflGbuf.w == slotId`) for pixel-sharp
+   mirror silhouettes, tracing bounced rays through: an 18-step 3D volumetric Cloud v2 march for low-altitude
+   craft (`< 80–220` km) transitioning smoothly (`45–110` km) into the analytic orbital multi-layer cloud field
+   (`cv2FarColumn`, six mid/high layers, and beam-lit clouds); 16-step cloud-shadowed Reflect Orbital beam shafts
+   and closed-form upper-air columns; and cooperative workgroup bounced-ray cone culling over `kDustBuf` for
+   rocket plumes and twilight jellyfish bells (`plumeMieTex` ice optics, self-shadowing, Earth/cloud shadows,
+   engine lights, and front/behind-cloud compositing).
+4. **Tier 1 (`sat_sky.frag -DSKY_ENV -DSKY_REFL`)** renders once per instance from the instance's own position
+   inside its screen rectangle into an `RGBA16F` target, discarding pixels of other instances and shading the
+   bounced direction with ozone absorption, multiple scattering, hemispherical twilight terrain ambient, Reflect
+   Orbital beam ground-spot illumination (transformed from satellite ENU to main observer ENU), world-locked
+   procedural nighttime city lights, full Milky Way look with `satAdaptMag` adaptation and widened 20°–60°
+   reflected-Sun glare suppression, adapted reflected stars (`envStars` with a 0.015–0.08 rad sun-suppression
+   cone), and the Tier 2 cloud/beam/plume composite. (Satellite-in-mirror reflections are not drawn.)
+5. `mesh_refl_add.comp` adds the result into the mesh radiance over the union of the rectangles, rescaling the
+   alpha's photometric share, since a reflection is not part of the model the bloom is normalised by.
 
-This is exact for a flat mirror at any zoom, and costs a sky render of the mirror's screen area.
+This gives main-view parity for flat mirrors at any zoom at the cost of a bounded sky/cloud reflection render
+over the mirror's screen area.
 
 ## The model viewer
 
@@ -415,7 +443,8 @@ rendered offscreen by `recordModelViewer()` (in `recordCompute()`, whenever eith
   Each line pixel takes the line's own depth there, so the model hides the part of a line behind it; the dots
   are always visible unless the Earth hides them. Segments are clipped in clip space (w ≥ 10⁻³, |x|, |y| ≤ 1.5 w)
   before the divide, so a line passing near or behind the camera does not project to millions of pixels. The
-  observer marker is the parked ground observer, never the camera.
+  observer marker shows the active observer — the camera itself while in Follow mode, otherwise the ground
+  observer.
 
 ### Glare on the viewer's glints
 
@@ -423,13 +452,14 @@ With "Glare" on (Live light, a tracked satellite), `SatMeshRenderer::recordViewe
 glare on the glints that make the flare the ground observer sees:
 
 1. a half-resolution Sun-only render from the viewer camera, in shading **mode 3** (the check's shading,
-   writing the **specular** sunlight as \(L d^2\));
-2. `viewer_glare_find.comp` converts each texel to effectFlare (\(L d^2 \Omega/\pi\) × the observer's flare
-   per unit intensity, including extinction) and finds 5 × 5 maxima as `glare_find.comp` does;
-3. `glare_mesh.vert/.frag` draw them additively onto the resolved image.
+   writing the **specular** sunlight as \(L d^2\) and \(\pi L_\text{spec} / E_\text{sun}\));
+2. `viewer_glare_find.comp` runs a single-workgroup float32 reduction with the same `smoothstep(1.2, 6.0, pi*L/E)`
+   specular gate as the main scene, converts summed flux to effectFlare via the observer's display-adapted
+   `flarePerI`, and outputs a bright-region centroid and screen radius `srcRadPx`;
+3. `glare_mesh.vert/.frag` draw the glare additively onto the resolved image.
 
-Only reflections glare, so a Sun-facing rough array does not. The glints carry the viewer camera's range, so
-they take the full proximity glare size. At the "Observer" camera preset the glints carry exactly their share
+Only specular reflections glare, so a Sun-facing rough array does not. The glints carry the viewer camera's range,
+so they take the full proximity glare size. At the "Observer" camera preset the glints carry exactly their share
 of the ground flare.
 
 ### The photometric check
@@ -449,11 +479,13 @@ accepted errors are listed in [Results and known residuals](../accuracy/results.
 
 ## Follow mode
 
-In follow mode ("Go to") the camera rides with a satellite: the eye is satellite + an offset in its
-along/cross/radial frame, in double, and the sky shaders receive it as the observer. The followed satellite is
-always meshed (even in shadow), its sprite fade goes through the same keep list, and the scene projection's
-reverse-Z keeps a mesh centimetres from the camera precise. The camera and flight logic belong to
-[Controls](../using/controls.md).
+In follow mode ("Go to", key `G`) the camera rides with a satellite and **is** the active observer: the eye is
+satellite + an offset in its along/cross/radial frame, in double, and the sky shaders, selection panel magnitude,
+Info window sky position and brightness, and the 3D view's observer marker and Observer preset all describe what
+is seen from the camera. Only the last ground position is remembered for Exit and Return and for `settings.json`.
+The followed satellite is always meshed (even in shadow), its sprite fade goes through the same keep list, and
+the scene projection's reverse-Z keeps a mesh centimetres from the camera precise. The camera and flight logic
+belong to [Controls](../using/controls.md).
 
 ## Settings
 
@@ -461,10 +493,13 @@ reverse-Z keeps a mesh centimetres from the camera precise. The camera and fligh
 |---|---|---|
 | Full-renderer reflections (Photometry) | `photometry.full_renderer_reflections` | on |
 | Sharp mirror reflections (Photometry) | `photometry.sharp_mirror_reflections` | on |
-| Satellite part occlusion (Photometry) | `photometry.sat_part_occlusion` | off |
+| Model glare (Photometry) | `photometry.model_glare` | 1.0 |
+| Satellite part occlusion (Photometry / View popup) | `photometry.sat_part_occlusion` | 1 (`Starmind`; 0 = Off, 2 = All) |
 
-The mesh pass's knockout bit (2097152) and the shadow acceleration's (8388608) are profiling switches, not
-settings.
+`photometry.sat_part_occlusion` gates GPU point-photometry self-occlusion (using 1-DOF sliced and 2D rigid
+octahedral visibility masks plus live fallback passes); close-up rendered meshes always cast exact per-pixel
+self-shadow rays in `sat_mesh.frag`. The mesh pass's knockout bit (2097152) and the shadow acceleration's
+(8388608) are profiling switches, not settings.
 
 ## Where in the code
 
@@ -473,13 +508,15 @@ settings.
   `GpuMeshFrame` (with the local lights and the viewer's flame), `GpuMeshInstance`.
 - `src/simulations/SatEnvProbes.h/.cpp`: probes and the viewer background.
 - `src/simulations/SatMesh.h/.cpp`: `buildSatRenderMesh()`.
-- `src/simulations/SatelliteSim.cpp`: `recordMeshScene()`, `renderScheduledEnvProbes()`,
-  `nearestRenderedProbe()`, `envActive()`, `recordModelViewer()`, `viewerSyncModel()`;
+- `src/simulations/SatelliteSim.cpp`: `recordMeshScene()`, `recordDeferredReflections()`,
+  `renderScheduledEnvProbes()`, `nearestRenderedProbe()`, `envActive()`, `recordModelViewer()`, `viewerSyncModel()`;
+  `src/simulations/SatelliteSimCloudsV2.cpp`: `cloud_refl.comp` setup;
   `src/simulations/SatelliteSimLaunches.cpp`: the launch objects' mesh jobs, `launchArmJobs()`, `viewerArmParts()`,
   `meshLightAdd()`, `meshLightMask()`; `src/simulations/SatelliteSimUI.cpp`:
   `updateViewerView()`, the info window and pop-out, `viewerGoneFate()`, `buildViewerGoneLabel()`;
-  `shaders/sat_sky.frag`: the veiling-glare gate over meshes, the joint-bilateral upsample and the TAA marker;
-  `shaders/scene_depth.comp` (`meshDistAt()`), `shaders/sky_taa.comp`, `shaders/taa_depth_restore.frag`.
+  `shaders/sat_sky.frag`: the veiling-glare gate over meshes, the joint-bilateral upsample, the TAA marker and
+  `SKY_REFL`; `shaders/scene_depth.comp` (`meshDistAt()`), `shaders/sky_taa.comp`, `shaders/taa_depth_restore.frag`.
 - `shaders/sat_mesh.vert/.frag`, `shaders/include/sat_mesh_common.glsl`, `shaders/include/earth_env.glsl`,
-  `shaders/mesh_bloom.frag`, `shaders/mesh_refl_add.comp`, `shaders/env_probe_sh.comp`,
-  `shaders/sat_mesh_bg.frag`, `shaders/sat_mesh_marker.frag`, `shaders/viewer_glare_find.comp`.
+  `shaders/cloud_refl.comp`, `shaders/mesh_bloom.frag`, `shaders/glare_find.comp`, `shaders/glare_finalize.comp`,
+  `shaders/mesh_refl_add.comp`, `shaders/env_probe_sh.comp`, `shaders/sat_mesh_bg.frag`,
+  `shaders/sat_mesh_marker.frag`, `shaders/viewer_glare_find.comp`.

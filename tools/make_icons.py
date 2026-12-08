@@ -522,7 +522,39 @@ def build_sky_cme():
     return [sun, a1, a2]
 
 
+def build_satstats():
+    """Satellite light statistics (2026-12-07): a Hubble-style cylindrical spacecraft tilted 45 deg
+    with two rectangular solar array wings extending to upper-left and lower-right."""
+    # Local rotated frame centered at (24, 24):
+    # u = along telescope axis (lower-left -> upper-right)
+    # v = along solar-array axis (upper-left -> lower-right)
+    inv_s2 = 0.70710678
+    def rot_rect(u0, u1, v0, v1):
+        def fn(px, py):
+            dx, dy = px - 24.0, py - 24.0
+            u = (dx - dy) * inv_s2
+            v = (dx + dy) * inv_s2
+            return (u0 <= u <= u1) and (v0 <= v <= v1)
+        return fn
+
+    # Cylindrical Hubble body: aft bay + narrower forward optical tube + small angled aperture lip
+    body = lambda px, py: (
+        rot_rect(-14.0, 2.5, -5.8, 5.8)(px, py)
+        or rot_rect(2.5, 13.5, -4.3, 4.3)(px, py)
+    )
+    # Subtle telescope ring notch on the body (leaves the core connected)
+    body_cut = lambda px, py: rot_rect(1.5, 3.2, -5.8, -3.4)(px, py) or rot_rect(1.5, 3.2, 3.4, 5.8)(px, py)
+    # Struts joining the two solar wings to the spacecraft body
+    strut = rot_rect(-1.8, 1.8, -10.5, 10.5)
+    # Two symmetrical rectangular solar array wings with a clean mid-panel fold gap
+    wing_l = rot_rect(-5.2, 5.2, -23.0, -9.8)
+    wing_r = rot_rect(-5.2, 5.2, 9.8, 23.0)
+    wing_cut = lambda px, py: rot_rect(-5.5, 5.5, -17.3, -15.5)(px, py) or rot_rect(-5.5, 5.5, 15.5, 17.3)(px, py)
+    return [cut(body, body_cut), strut, cut(wing_l, wing_cut), cut(wing_r, wing_cut)]
+
+
 ICONS = {
+    "satstats": build_satstats,
     "sky-cometstorm": build_sky_cometstorm,
     "sky-cme": build_sky_cme,
     "storm-tornado": build_storm_tornado,
@@ -564,7 +596,7 @@ ICONS = {
 # Drawn in the HUD's "pixel" style: solid silhouettes with hard edges on a 24-px grid, doubled to 48 —
 # the look of the gear, the camera, play / pause, the crosshair and the eye. Soft-edged thin strokes
 # beside them read as another icon family (the user, 2026-10-03).
-PIXEL_STYLE = {"storm-tornado", "storm-hurricane", "storm-haboob", "storm-supercell", "storm-squall",
+PIXEL_STYLE = {"satstats", "storm-tornado", "storm-hurricane", "storm-haboob", "storm-supercell", "storm-squall",
                "storm-waterspout", "storm-fire", "storm-cell", "weather", "movement", "view", "pin", "search", "missions", "report", "bookmark", "film", "photo", "camera", "record", "maximize", "observer", "spin", "studio",
                "sky-events", "sky-solar", "sky-lunar", "sky-conjunction", "sky-occultation", "sky-moonglint", "sky-meteors", "sky-comet", "sky-supernova", "sky-cometstorm", "sky-cme"}
 

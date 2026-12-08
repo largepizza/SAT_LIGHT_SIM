@@ -69,7 +69,8 @@ uint32_t SatelliteSim::fpsWindowMask() const
                          traceChrome.open,    msChrome.open,           skChrome.open,   wxChrome.open,
                          cineChrome.open,     bmChrome.open,           rpChrome.open,   reportBarOpen_,
                          evw_.open,           // an event window / the explode warning (SatelliteSimEventWindows.cpp)
-                         lexChrome.open};     // the lobe explorer (SatelliteSimLobeExplorer.cpp)
+                         lexChrome.open,      // the lobe explorer (SatelliteSimLobeExplorer.cpp)
+                         satStatsChrome.open}; // satellite light statistics (SatelliteSimSatStats.cpp)
     uint32_t m = 0;
     for (size_t i = 0; i < sizeof(open) / sizeof(open[0]); ++i)
         if (open[i])

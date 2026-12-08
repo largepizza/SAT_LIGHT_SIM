@@ -20,16 +20,16 @@ answer.
 | Attitude | Rigid groups with closed-form pointing laws and 1-DOF joints | No attitude noise or control error |
 | Reflectance | Facet lobes: Lambert + GGX or Beckmann microfacet, Schlick Fresnel, Smith shadowing | Merged facets beyond a lobe budget; material values partly estimated |
 | Earthshine | Exact irradiance from the lit cap of a Lambertian Earth, albedo 0.3 | Uniform albedo, no clouds or ocean glint |
-| Self-shadowing | Ray tests between a model's primitives (opt-in) | 16 sample points per component |
+| Self-shadowing | Prebaked 2D rigid and 1-DOF sliced octahedral visibility bitmasks plus live ray tests in post-cull GPU passes (default on for Starmind; Off / Starmind / All) | Up to 64 sample points per lobe |
 | Earth's shadow | Umbra/penumbra cones from the Sun's and Earth's real sizes | Smoothstep across the penumbra, no refraction into the umbra |
-| Atmosphere (point sources) | Two-component Chapman extinction, sky-brightness suppression, light-pollution dome | Fixed scale heights, no weather in the extinction |
+| Atmosphere (point sources) | Two-component Chapman extinction, Rayleigh reddening along the sightline, shared star/satellite twilight and Schaefer/Garstang sky-brightness gate, Walker's-law skyglow and beam-glow domes | Fixed scale heights, no weather in the extinction |
 | Sun | Astronomical Almanac low-precision series, about 0.01 deg | Mean equinox of date |
 | Moon | Meeus chapter 47 main terms, about 0.05 deg | Truncated series |
 | Planets | JPL approximate Keplerian elements, Schlyter magnitudes | No light time, no Saturn rings in the magnitude |
 | Stars | Yale Bright Star Catalogue, 8404 stars to V = 6.5 | J2000 positions, no precession or proper motion |
 | Launches | Per-program cadences refreshing every plane once per design life; trains raised in closed form | Synthetic schedule, not a manifest |
 | Rockets | Closed-form booster and upper-stage tracks, deorbit, entry, recovery | No guidance or 3-D aerodynamics |
-| Debris (Kessler scenario) | NASA Standard Breakup Model, cube-method collision rates, drag lifetimes | Orbits do not decay until re-entry; small-small collisions omitted |
+| Debris (Kessler scenario) | NASA Standard Breakup Model, cube-method collision rates, drag lifetimes, closed-form ballistic re-entry trajectories (perigee \( \le 120 \) km crossing 100 km), and Clohessy-Wiltshire breakup dust bands (30 min to 4 h) | Non-ballistic orbits do not decay until re-entry; small-small collisions omitted |
 
 The model stops at the top of the atmosphere for brightness: a magnitude computed by the photometric
 model is the **above-atmosphere** (exo-atmospheric) apparent V magnitude. Extinction, sky brightness and
@@ -45,14 +45,19 @@ flowchart LR
   T --> P[push constants<br/>deltaT hi+lo, GMST, window phase]
   C1 --> P
   P --> G1[sat_orbit.comp<br/>every satellite: orbit, attitude,<br/>reflectance, shadow, beams]
-  G1 --> G2[sat_flare.comp<br/>visible list only: sky, extinction,<br/>pollution, point size]
+  G1 --> GO[sat_occlusion_heavy / light<br/>post-cull self-shadowing]
+  GO --> G2[sat_flare.comp<br/>visible list only: sky, extinction,<br/>reddening, pollution, point size]
   T --> E[evalSatPhotometry<br/>CPU double, one satellite]
   E -. parity check .-> G2
 ```
 
 - **The GPU (float32)** evaluates every satellite every frame. `shaders/sat_orbit.comp` computes the
-  orbit, attitude, reflectance and Earth shadow of each satellite and appends those above the horizon to
-  a compact list. `shaders/sat_flare.comp` then applies everything that depends on the observer's sky.
+  orbit, attitude, unoccluded reflectance and Earth shadow of each satellite and appends those above the
+  horizon to a compact list. When self-shadowing is active, `shaders/sat_occlusion_heavy.comp` and
+  `shaders/sat_occlusion_light.comp` refine visible candidates in place before `shaders/sat_flare.comp`
+  applies everything that depends on the observer's sky. Read-only compiled variants of `sat_orbit.comp`
+  also power the global reflector-site census (`-DSAT_CENSUS`) and the Satellite Light Statistics panel
+  (`-DSAT_STATS`).
 - **The CPU (float64)** owns everything that is computed once per frame (the Sun, the Moon, the planets,
   the observer's frame) and is the reference for anything that must be *measured*: the selected
   satellite's magnitude readout, pass traces, bulk exports and the SatBench campaigns in
@@ -117,7 +122,8 @@ orbital phase after a week. The rules that keep the simulation accurate:
 | Page | Covers |
 |---|---|
 | [Time and reference frames](time-and-frames.md) | sim time, J2000, GMST, ECI/ECEF/ENU, the observer's eye, precision |
-| [Orbits and constellations](orbits.md) | circular orbits, Walker/Shells/RandomShell/Disk/List, SSO, the GPU orbit pass and rebake, launch and debris records, error budget |
+| [Orbits and constellations](orbits.md) | circular orbits, Walker/Shells/RandomShell/Disk/List, roster sets, orbit lines, SSO, the GPU orbit pass and rebake, launch and debris records, error budget |
+| [Demonstrators](demonstrators.md) | the seven minimal demonstrator models, closed-form sphere checks, and sun-synchronous terminator bands |
 | [Attitude](attitude.md) | rigid attitude groups, pointing laws, joints, kinematic trees, legacy modes |
 | [Satellite photometry](photometry.md) | facet lobes, BRDF, earthshine, self-occlusion, magnitudes, CPU evaluator |
 | [Seeing a satellite from the ground](visibility.md) | Earth shadow, extinction, sky brightness, light pollution, point drawing |
@@ -139,8 +145,9 @@ orbital phase after a week. The rules that keep the simulation accurate:
 | `src/simulations/SatPhotometry.h/.cpp` | time and frame helpers, Sun and Moon, orbit state, earthshine, extinction, the CPU evaluator |
 | `src/simulations/SatModel.h/.cpp` | attitude groups, geometry models, lobe baking, occlusion |
 | `src/simulations/SatelliteSim.cpp` | `updatePositions()`, `buildOrbits()`, `uploadSatOrbits()`, stars and planets |
-| `shaders/sat_orbit.comp` | per-satellite orbit, attitude, reflectance, Earth shadow, beams |
-| `shaders/sat_flare.comp` | per-visible-satellite sky effects and point size |
+| `shaders/sat_orbit.comp` | per-satellite orbit, attitude, reflectance, Earth shadow, beams (plus `-DSAT_CENSUS` and `-DSAT_STATS` variants) |
+| `shaders/sat_occlusion_heavy.comp`, `shaders/sat_occlusion_light.comp`, `shaders/include/sat_photometry_common.glsl` | post-cull GPU satellite self-shadowing and shared BRDF/occlusion primitives |
+| `shaders/sat_flare.comp` | per-visible-satellite sky effects, Rayleigh reddening, and point size |
 | `shaders/include/atmosphere.glsl` | extinction along a line of sight |
 | `shaders/include/point_style.glsl` | magnitude to point-spread function |
 | `src/simulations/Launches.h/.cpp`, `SatelliteSimLaunches.cpp` | launch schedule, rocket tracks, trains, retirees |

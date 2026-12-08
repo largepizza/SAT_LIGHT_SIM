@@ -60,6 +60,7 @@ static constexpr int kIconMovement = 41;  // pixel--movement.png - the right HUD
 static constexpr int kIconViewPanel = 42; // pixel--view.png - the View popup
 static constexpr int kIconPin = 43;       // pixel--pin.png - pin a popup
 static constexpr int kIconSearch = 46;    // pixel--search.png - the bottom bar's Look up (2026-12-02)
+static constexpr int kIconSatStats = 47;  // pixel--satstats.png - Satellite light statistics window (2026-12-07)
 static constexpr int kIconSkyEvents = 32; // pixel--sky-events.png — the Sky events window (2026-10-27); 33-36 its kinds
 
 // The satellite action buttons (the selection panel's, the out-of-view chip's and the info window's)
@@ -681,6 +682,7 @@ void SatelliteSim::loadUiIcons(UIRenderer &ui)
             "assets/icons/ui/pixel--sky-cometstorm.png", // 44: the Great Comet meteor storm (SatelliteSimSkyEvents.cpp)
             "assets/icons/ui/pixel--sky-cme.png",       // 45: a CME / geomagnetic storm (SatelliteSimSkyEvents.cpp)
             "assets/icons/ui/pixel--search.png",        // 46: kIconSearch, the bottom bar's Look up
+            "assets/icons/ui/pixel--satstats.png",      // 47: kIconSatStats, Satellite light statistics window
         };
         // The count comes from the list itself — the hand-maintained "bump this when you add an icon"
         // number used to be a silent way to drop the last icon of the array.
@@ -1066,6 +1068,7 @@ void SatelliteSim::buildUI(float dt, UIRenderer &ui)
     buildMissionsWindow(inp, ui);
     buildWeatherWindow(inp, ui);
     buildSkyEventsWindow(inp, ui);
+    buildSatStatsWindow(inp, ui); // SatelliteSimSatStats.cpp
     updateViewerView(inp, ui); // the satellite windows' shared prologue (target, drag, readouts)
     fprof::mark("ui.seg5_missions_weather");
     buildInfoWindow(inp, ui);
@@ -1109,6 +1112,8 @@ void SatelliteSim::buildUI(float dt, UIRenderer &ui)
         ui.addMouseCaptureRect(wxChrome.x, wxChrome.y, wxChrome.w, wxChrome.h);
     if (skChrome.open)
         ui.addMouseCaptureRect(skChrome.x, skChrome.y, skChrome.w, skChrome.h);
+    if (satStatsChrome.open)
+        ui.addMouseCaptureRect(satStatsChrome.x, satStatsChrome.y, satStatsChrome.w, satStatsChrome.h);
     if (lexChrome.open)
         ui.addMouseCaptureRect(lexChrome.x, lexChrome.y, lexChrome.w, lexChrome.h);
     if (cineChrome.open)
@@ -1829,6 +1834,14 @@ void SatelliteSim::buildRightHudPanel(const UIInput &inp, UIRenderer &ui)
             skChrome.open = !skChrome.open;
             if (skChrome.open)
                 skUpcomingWall = -1e300;
+        }
+        menuBtn(CLAY_ID("TimeSatStatsBtn"), CLAY_ID("TimeSatStatsIcon"), kIconSatStats, hovTimeSatStats, Pal::btnAccent,
+                satStatsChrome.open, "Satellite light statistics", toggled);
+        if (toggled)
+        {
+            satStatsChrome.open = !satStatsChrome.open;
+            if (satStatsChrome.open)
+                satStatsWant(4);
         }
         menuBtn(CLAY_ID("TimeBookmarkBtn"), CLAY_ID("TimeBookmarkIcon"), kIconBookmark, hovTimeBookmark, Pal::btnAccent,
                 bmChrome.open, "Bookmarks", toggled);

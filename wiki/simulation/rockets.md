@@ -145,9 +145,9 @@ flowchart TD
 
 The **payload mass** is the program's `payload_mass_kg`, or its `sat_mass_kg` times the satellites per launch, times a
 hashed factor between 0.9 and 1.1 per launch. A vehicle with `rtls_max_kg` > 0 flies back to its pad (return to launch
-site, RTLS) when the payload is at most that. With Falcon 9's 7000 kg: OneWeb (36 x 148 kg) and Reflect Orbital
-(40 x 170 kg) return to the landing zone; Starlink Gen1 (31 x 300 kg), Amazon Leo and Crew Dragon (12.5 t) land at
-sea. A returning Falcon booster has its own track (`L.boosterRtls`) with a boostback. Its touchdown point is the pad's
+site, RTLS) when the payload is at most that. With Falcon 9's 7000 kg: OneWeb (36 × 148 kg) returns to the
+landing zone; Starlink Gen1 (31 × 300 kg), Amazon Leo and Crew Dragon (12.5 t) land at sea. (Reflect Orbital flies
+only on Starship, 25 × 300 kg = 7.5 t, caught by the tower.) A returning Falcon booster has its own track (`L.boosterRtls`) with a boostback. Its touchdown point is the pad's
 centre, and over its last 150 s (by time, the last 15 s purely vertical) it slides 2.3 km aside to the landing zone and
 the zone's ground height.
 
@@ -198,9 +198,12 @@ horizontal speed eased by a smoothstep from the MECO value to the parking orbit'
 because \(x\) is an arc along the ground and the stage's speed at altitude \(h\) covers ground at \(R/(R+h)\) of it.
 
 Between MECO and SECO the stage's position blends from the Earth-fixed ground track into the inertial plane, with a
-smoothstep weight running from 0 at staging to 1 at SECO. The upper track is integrated on its own and stands about a
-kilometre from the booster's at separation, so that difference is added at staging and faded out with the same weight:
-the upper stage leaves exactly where the stack was.
+smoothstep weight running from 0 at staging to 1 at SECO. At staging, both stages' track points are their aft ends;
+`stageSepEcef()` places the upper stage's aft end along the stack's axis at the stack model's top less the upper
+model's top (measured from the rocket models when the launch state is built: Starship 72.32 m, on the hot-staging
+ring; Falcon 9 37.52 m), then parts the stages with a smooth separation push reaching 40 m/s over 5 s (peak
+12 m/s²). That offset and any difference from the upper track fade out together with the blend into the inertial
+plane, reaching zero at SECO.
 
 After SECO the stage is on a circular **parking orbit** of radius \(r_{\text{park}} = R + h_{\text{park}}\), at the
 program's `park_km`:
@@ -267,8 +270,13 @@ toward up on the branch [-90, 270) degrees so that nothing it flies wraps (`boos
 - otherwise after staging: engines first, along \(-\mathbf v\);
 - landed: upright.
 
-The raw angle is averaged over the last 10 s. Every change (the flip after MECO, the flip back after an RTLS
-boostback) passes through the vertical, and the averaged angle turns at no more than about 18 deg/s.
+The raw angle is smoothed with a causal Hann window 16 s long (`kBoosterTurnS`) over `boosterPitchRaw()` sampled on
+a fixed 0.5-s grid (`boosterPsi()`). Every change (the 180-degree flip after MECO, the flip back after an RTLS
+boostback) passes through the vertical as a bell-shaped slew peaking at 22.3 deg/s with angular acceleration
+starting and ending at zero (at most about 5 deg/s²). Because the weights slide continuously over the fixed 0.5-s
+grid, the attitude never steps between frames. During the post-MECO flip, `boosterPivotShiftEcef()` turns the booster
+about its centre of mass (0.3 of its length up from the engines) rather than its aft end; that pivot shift fades
+out over 40 s after the flip so the track point returns to the aft end for the burns and landing.
 
 !!! warning "Invariant"
     Average the booster's pitch **angle**, never its nose vectors. After an RTLS boostback the engines-first and
@@ -455,7 +463,9 @@ design life", "Deployment era") on [Launches](launches.md#settings).
 - Harness `launch check` reports, among others, the fastest nose turns of booster and upper stage, the upper stage's
   largest 1-s step through the deorbit burn and entry interface, the booster's lean by altitude, and touchdown offsets,
   heights and speeds per landing kind.
-- `launch trace` follows one launch through its phases; `tools/harness/mission_ops.py run` traces the next launch of
+- `launch trace` follows one launch through its phases (its `meco_staging` step checks `stack_offset_m`,
+  `stage_gap_m`, `sep_axis_clearance_min_m`, `sep_gap_5s_m`, `booster_flip_rate_max_deg_s`, and
+  `booster_flip_accel_max_deg_s2`); `tools/harness/mission_ops.py run` traces the next launch of
   every vehicle and program pair at several epochs and judges each phase against one threshold table.
 - `launch next`, `launch deorbit`, `launch vent`, `launch landing`, `launch droneship` and `launch ships` frame the
   moments above. See [Harness](../development/harness.md).
@@ -465,7 +475,7 @@ design life", "Deployment era") on [Launches](launches.md#settings).
 | File | What |
 |---|---|
 | `src/simulations/Launches.h/.cpp` | `Vehicle` (catalog fields), `Track`, `boosterTrack()`, `upperTrack()`, `airDensity()` |
-| `src/simulations/SatelliteSimLaunches.cpp` | `planRecovery()`, `boosterLandingAt()`, `rocketPos()`, `trackEcef()`, `deorbitPos()`, `deorbitBurnShape()`, `shipEntry()`, `planShipLanding()`, `shipDescentEcef()`, `shipEcef()`, `shipSwell()`, `boosterPitchRaw()`, `upperNoseRaw()`, `stageNose()`, `upperFrame()`, `ventStart()`, `transientLegs()` |
+| `src/simulations/SatelliteSimLaunches.cpp` | `planRecovery()`, `boosterLandingAt()`, `rocketPos()`, `trackEcef()`, `stageSepEcef()`, `deorbitPos()`, `deorbitBurnShape()`, `shipEntry()`, `planShipLanding()`, `shipDescentEcef()`, `shipEcef()`, `shipSwell()`, `boosterPitchRaw()`, `boosterPsi()`, `boosterPivotShiftEcef()`, `upperNoseRaw()`, `stageNose()`, `upperFrame()`, `ventStart()`, `transientLegs()` |
 | same file | the deorbit plan in `buildBatch()` (`setDeorbit`) |
 | same file | transients: `transientLabelOf()`, `transientExactState()`, `transientContinue()`, `followTransientUpdate()`, `selTransientUpdate()`, `launchRocketTransient()` |
 | same file | milestones: `missionBatchMilestones()`, `missionFinish()`, `missionJump()`, `missionAttachAt()`, `missionAttachAfterJump()` |

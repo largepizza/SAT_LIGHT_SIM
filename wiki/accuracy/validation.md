@@ -230,6 +230,19 @@ about 0.5 mag at the same geometry, consistently from pass to pass). The face al
 so the visual agreement guards against regressions; the light-curve shapes within each Pomenis pass follow to
 0.35 mag rms.
 
+## Analytical checks with demonstrator models
+
+The `demo` roster set (`data/constellation_sets/demo.json`, models written by `tools/make_demo_models.py`) pairs
+single-effect satellites against closed-form analytical curves (`tools/benchmarks/demo_sphere_check.py`):
+
+- **Matte Lambert sphere** (5 m radius, `subdivisions: 3` = 1280 facets, `specular_f0: 0` so Schlick Fresnel adds no
+  grazing specular sheen): agrees with the closed-form Lambert sphere phase curve within 0.008 mag out to 120° of
+  phase, 0.013 mag to 140°, and 0.028 mag to 160°.
+- **Polished metal sphere** (`roughness: 0.1`): agrees with \( F r^2 / 4 \) within 0.09 mag out to 120°.
+- **Flat mirrors and earthshine plate**: checked in-app against predicted ground points, reading mag −12.7 for a
+  flat mirror (−2.0 at 30 km), −11.7 per lobe on a two-mirror model (+3.8 between lobes), −13.0 directly below a
+  45° nadir-reflecting mirror, and +3.4 from earthlight alone on an edge-on white plate.
+
 ## What the app draws: GPU against CPU
 
 ![GPU against CPU magnitude for twelve constellations](img/gpu_cpu_parity.png)

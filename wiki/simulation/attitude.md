@@ -85,6 +85,17 @@ are carried with it. A dead roster satellite's spin is an integer period of 40 t
 600 s and a phase, both hashed from its index, with a hashed axis. Its angle is taken modulo one period from
 the scenario's whole seconds, so it is exact at any date on the GPU as well as the CPU.
 
+**Sun-reflecting mirrors during The Sun's Fury.** Any satellite type whose attitude aims at a ground site
+(`sun_reflect_ground_site`, such as Reflect Orbital's 55 m film sails) suffers a 95% attitude-control loss
+during the storm (`kFuryMirrorLossP = 0.95`, applied via `TypeInfo::stormLossP` in `stormSeedEvents()`),
+spread front-loaded between 0.5 and 13 h after CME arrival. Because the geomagnetic surge lifts the
+thermosphere roughly eightfold at orbital altitude, aerodynamic drag torque on a large sail (~0.3 N m for a
+~1 m centre-of-pressure offset) saturates small reaction wheels within minutes on a face-on pass; only
+mirrors already feathered edge-on to the flow or safed in Earth's shadow keep control. Each lost mirror enters
+forced tumble (producing loose glints only), stops aiming at ground sites (emitting no beam, ground spot,
+cloud light, or shaft), ceases debris avoidance, and decays within weeks (ballistic coefficient
+~0.3 kg m⁻²).
+
 ## One-axis joints
 
 Any group may carry one joint: a rotation by \( \theta \) about a body axis \( \hat{\mathbf{k}} \) (for a
@@ -230,4 +241,5 @@ nadir-pointing group, with the reason in `satlight_log.txt`. Every launch writes
 |---|---|
 | `src/simulations/SatModel.h/.cpp` | `AttitudeGroup`, `AttTarget`, `JointMode`, `GpuAttGroup`, `attTriadCoords()`, `evalGroupPoses()`, `satPivotOffset()` |
 | `src/simulations/SatelliteSim.cpp` | `legacyAttitudeGroup()`, `resolveAttitude()`, `writeResolvedSatTypes()` |
+| `src/simulations/SatelliteSimKessler.cpp`, `src/simulations/Kessler.cpp` | `kFuryMirrorLossP`, `TypeInfo::stormLossP`, `stormSeedEvents()` |
 | `shaders/sat_orbit.comp` | `attTargetDir()`, `groupFrame()`, `typeFrames()`, `pickFrame()`, `childOffset()`, `pivotOffset()` |

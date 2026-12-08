@@ -167,7 +167,7 @@ def build(side=55.0, cant_deg=0.0, outer_sag=0.9, boom_sag=0.25, gap=0.15):
                  % (side, cant_deg, outer_sag, boom_sag, gap, area)),
         "deployment": {"unfold_delay_s": 600, "unfold_s": 900},
         "materials": [
-            {"name": "mirror_film", "preset": "mirror"},
+            {"name": "mirror_film", "preset": "mirror", "diffuse_albedo": 0.008},
             {"name": "film_back", "preset": "aluminum", "diffuse_albedo": 0.1, "roughness": 0.3},
             {"name": "boom", "preset": "aluminum", "diffuse_albedo": 0.35, "roughness": 0.25},
             {"name": "bus_dark", "preset": "black_paint"},
@@ -200,10 +200,13 @@ def build(side=55.0, cant_deg=0.0, outer_sag=0.9, boom_sag=0.25, gap=0.15):
             {"subjects": ["bus", "bus_panel"], "status": "derived",
              "value": "2.44 x 0.70 x 0.50 m bus behind a 0.4 m deployer hub, a solar panel on its back",
              "source": srcs + " (the 2439.59 mm dimension); width, depth and the panel are estimates."},
-            {"subject": "mirror_film", "status": "derived", "value": "the mirror preset (F0 0.95, alpha 0.0005)",
-             "source": "Aluminised film (Wikipedia, 'Reflect Orbital': 'plastic film coated in aluminum'). A ~5 km "
-                       "spot from ~625 km is ~8 mrad, about the Sun's own 9.3 mrad disk, so the film adds almost no "
-                       "blur - near-perfect specular is consistent."},
+            {"subject": "mirror_film", "status": "derived",
+             "value": "the mirror preset (Beckmann sharp solar disc, F0 0.90, alpha 0.0005) plus 0.008 diffuse albedo",
+             "source": "Aluminised film (~90% flight vapor-deposited Al on thin polymer; Reflect Orbital / NASA solar "
+                       "sail VDA film). A ~5.7 km nadir spot from ~612 km is the Sun's 9.3 mrad disc, so the specular "
+                       "core uses the sharp Beckmann solar-disc convolution (drops cleanly past the limb instead of a "
+                       "GGX 1/theta^4 tail), while 0.8% Lambertian diffuse scatter models film micro-roughness, seams, "
+                       "and tensioned-edge scatter (~mag +0.4 overhead to +2.1 at 30 deg outside the beam)."},
             {"subject": "film_back", "status": "estimate", "value": "dull aluminium (albedo 0.1, roughness 0.3)",
              "source": "Back of the membrane unpublished."},
             {"subject": "boom", "status": "estimate", "value": "aluminium (albedo 0.35, roughness 0.25)",

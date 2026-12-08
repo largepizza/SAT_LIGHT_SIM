@@ -1,9 +1,10 @@
 # Aurora and airglow
 
 The emissive upper atmosphere: the faint airglow that every night sky carries, and the aurora around the
-geomagnetic poles. Both are drawn as emission added to the sky; neither lights the ground. The scattering
-atmosphere they sit in is on [Atmosphere and sky](atmosphere-and-sky.md); the half-resolution compute pass that
-draws the aurora is shared with the clouds ([The cloud march](clouds/march.md)).
+geomagnetic poles. Both are drawn as emission added to the sky; airglow does not light the ground, while the aurora
+contributes a sky-integrated ambient light to the clouds, sea and ground. The scattering atmosphere they sit in is on
+[Atmosphere and sky](atmosphere-and-sky.md); the half-resolution compute pass that draws the aurora is shared with the
+clouds ([The cloud march](clouds/march.md)).
 
 ## Where each part is computed
 
@@ -17,7 +18,7 @@ draws the aurora is shared with the clouds ([The cloud march](clouds/march.md)).
 
 The half-resolution results are added to the cloud composite's in-scattered light (`B_total`, stored in the
 cloud target A), which `sat_sky.frag` composites as `color x cloudB + cloudA`. The aurora therefore respects the
-shared scene depth: terrain in front hides it ([Terrain](terrain.md#the-seed-pyramid)).
+shared scene depth: terrain in front hides it ([Terrain](terrain.md#the-terrain-march)).
 
 ## Airglow
 
@@ -36,9 +37,19 @@ The density at a sample is \( \exp(-((h - h_{\text{peak}})/w)^2) \) times the st
 `night = 1 - clamp((up . sun + 0.15) / 0.3, 0, 1)`. Looking across the terminator, the night side glows and the
 day side does not. There is no Earth-shadow test beyond that.
 
-**Patchiness.** Each band is multiplied by `0.6 + 0.4` of a slowly drifting warped Perlin noise over the sky
-direction, and by a coverage mask (`smoothstep(-0.2, 0.5, noise)`, a separate seed per band) mixed in by
-"Airglow coverage". Real airglow is structured into patches and gravity-wave bands, not a uniform shell.
+**Patchiness and time evolution.** Each band is multiplied by `0.6 + 0.4` of a warped Perlin noise over the sky
+direction, and by a coverage mask (`smoothstep(-0.2, 0.5, noise)`, a separate seed per band) mixed in by "Airglow
+coverage". The noise traces a closed loop through noise space once per UTC day (radius 0.6, ~70 m/s morphing) while
+the patterns turn about the pole at twice the clouds' drift phase (~47 m/s zonal), so nothing jumps at 00:00 UTC.
+Per-sample brightness also follows hours \( t \) since local sunset (each curve averaging ~1 over a night):
+
+- **Green:** \( 0.85 + 0.4\,e^{-0.4 t} \) plus a post-midnight bump.
+- **Sodium:** scaled by a winter maximum (~2-3× summer at 45° latitude).
+- **Red:** \( 0.66 + 2.06\,e^{-t/2} \), multiplied by up to 2.5 in the equatorial-anomaly arcs
+  (\( |\text{geomagnetic lat}| \approx 15^\circ \)) until 3-7 h after sunset.
+
+Above 40-100 km of eye altitude, the bands multiply by the Sun's glare gate (`skyGlareVisibility`, matching the Milky
+Way), so the limb line disappears when the Sun is on screen (not in `SKY_LITE` / Planetarium).
 
 **Polar boost** (red only): \( 1 + \text{"Airglow polar boost"} \times \text{ss}(45^\circ, 12^\circ, \theta) \)
 times a coverage mask, where \( \theta \) is the geomagnetic colatitude: the red line brightens toward the
@@ -47,28 +58,32 @@ auroral zones.
 **Where they are marched.**
 
 - Green and sodium peak inside the main atmosphere loop's range (its ceiling is about 100 km), so they accumulate
-  in that loop at no extra march cost.
+  in that loop at no extra march cost, naturally covered by clouds in front of them.
 - Red peaks at 275 km, well past that ceiling. Extending the main loop for one band would coarsen the
   near-surface scattering everything else depends on, so red has its own 16-step midpoint march from 100 km to
-  500 km, at half resolution in `cloud_march.comp`. The march is cut at the scene depth. Its legs follow the eye:
-  from below the shell, inside it, or above it (the ray direction and the eye's position select the near or far
-  root, so the march works with the observer flying through the band).
+  500 km, at half resolution in `cloud_march.comp` (`airglowRedMarchCS()`). The march is cut at the scene depth.
+  Its legs follow the eye: from below the shell, inside it, or above it (the ray direction and the eye's position
+  select the near or far root, so the march works with the observer flying through the band). Seen from below the
+  100-km shell, red airglow is multiplied by the cloud composite's transmittance (`A_total`: cirrus, clouds and plumes)
+  before adding to `B_total`, and is skipped completely where `A_total < 1e-3`. From orbit (above the shell), it
+  marches from the eye to the top of the air in front of every cloud and adds unchanged.
 
 **Variants.** Planetarium and Potato knock out the red march (bit 16); environment probes keep green and sodium
-but have no red airglow. `SKY_LITE` (Planetarium) compiles out the noise-based green and sodium terms and draws the
-green band in closed form instead, with no patchiness: the band's column along the ray, without a march.
+but have no red airglow. `SKY_LITE` (Planetarium) draws both the **green and sodium** bands in closed form once per
+pixel at the full sky's mean level (no patches or coverage noise):
 
-- A ray that grazes the shell at tangent height \( h_T \) holds \( 1.813\sqrt{2 r_0 w}\,
-  \exp(-((h_T - 96\,\text{km})/w)^2) \) of it, \( r_0 \) the shell's radius and \( w \) its half-width (1.813 is
+- A ray that grazes a shell at tangent height \( h_T \) holds \( 1.813\sqrt{2 r_0 w}\,
+  \exp(-((h_T - h_\text{peak})/w)^2) \) of it, \( r_0 \) the shell's radius and \( w \) its half-width (1.813 is
   the integral of \( e^{-u^4} \)).
 - A ray that crosses the shell at local zenith angle \( Z \) holds \( w\sqrt{\pi}/\cos Z \) per crossing: two
   crossings if it passes under the shell and out again, one if it starts inside the shell.
 - A ray from above the shell that ends on the Earth keeps its crossing only near the limb (faded out as
   \( \cos Z \) rises from 0.18 to 0.32), so the night disc seen from orbit is not tinted green.
-- The column is capped at the grazing peak and gated by the night at the ray's point nearest the Earth.
-
-From orbit at night this draws the faint green line that marks the Earth's limb; from the ground, a glow low in
-the sky. It costs about 3 KB of SPIR-V in the Planetarium variant.
+- The column is capped at the grazing peak, gated by night at the ray's point nearest Earth, multiplied by `0.6` (the
+  patch mean) × \( (1 - 0.727 \times \text{airglow\_coverage\_gain}) \) (with green additionally × `0.73` for the
+  share under the full sky march's 100-km ceiling), and scaled by the evening decay, sodium's winter maximum, and
+  `skyGlareVisibility` from orbit. It obeys the same `clouds.airglow_gain`, per-band gain, and `airglow_coverage_gain`
+  settings.
 
 ## Aurora
 
@@ -256,8 +271,8 @@ sight leave the shell.
   dips below the inner sphere has a **near leg** and a **far leg** (beyond the dip); both are marched
   (`auroraMarchSegment()`). Dropping the far leg halves the path near the horizon and the aurora looks cut off at
   a fixed altitude.
-- **Terrain.** Both legs end at the scene depth, and a ray whose entry into the real shell is behind terrain
-  skips the march.
+- **Terrain and clouds.** Both legs end at the scene depth; rays whose entry into the real shell is behind terrain,
+  rays sunlit at every sample point, and rays behind opaque cloud seen from below skip the march.
 - **Bounding test.** Five points along the path; if all lie more than 10 deg beyond the largest colatitude the
   oval can light this frame, the ray is skipped. Most of the sky away from the poles costs nothing.
 - **Steps.** Adaptive: \( N = \text{clamp}(\lfloor L / 15\,\text{km} \rfloor, 4, 64) \) per leg, evenly spaced.
@@ -336,17 +351,20 @@ scaled by "Storm features":
 
 - **Brightness**: the march's sum x `kAuroraScale` (1e-6) x "Aurora gain".
 - **Light pollution**: the aurora is treated as an extended source of a magnitude per square arcsecond and dimmed
-  against the sky background's (`darkSkySurfMag()`, `darkSkyVis()`). The background is **physical**
-  (`darkSkySkyMagLinear()`): skyglow is light added to the natural sky, so
-  \[ m_\text{sky} = 22 - 2.5\log_{10}\!\left(1 + \frac{d \cdot e(z)}{0.0241}\right) \]
-  combined with the twilight term, where \(d\) is the [light-pollution dome](atmosphere-and-sky.md)'s linear city
-  brightness in that direction (its \( d/(d + 0.08) \) compression and "Pollution gain" undone) and \(e(z)\) the
-  dome's elevation term. A downtown core reads about 18 mag/arcsec² (Bortle 8-9), rural Arizona or Iowa farmland
-  about 21.3, Fairbanks about 20. The aurora's own surface brightness runs at the physical 2.5 mag per decade, so
-  a storm's bright arcs survive a suburban sky while its faint diffuse parts fade, and the gate is exactly 1 under
-  a pristine sky. The Milky Way and zodiacal light keep their own, artistic gate (`darkSkySkyMag()`, a log ramp of
-  the dome toward 13 mag/arcsec²), which is right for a fade but not as a brightness: on it a faint glow reads
-  most of the way to a city.
+  against the physical sky background (`darkSkySurfMag()`, `darkSkyVis()`, `darkSkySkyMag()` in
+  `shaders/include/darksky.glsl`). The background combines twilight (`darkSkyTwilightMag()`) and artificial skyglow
+  (`darkSkyPollutionMagPhys()`):
+
+  \[ m_\text{sky,art} = 22.0 - 2.5\log_{10}(1 + \text{ratio}), \qquad \text{ratio} = Z \cdot \text{iso}(el) + D(az) \cdot \text{dome}(el) \]
+
+  where `skyglowInfo.x` is the zenith ratio \( Z \) and `lightDomeEased[16]` holds each compass sector's directional
+  excess \( D \) (recomputed on the CPU when the eye moves 200 m by summing 394k baked sources from
+  `assets/textures/skyglow_sources.bin` within 300 km using Walker's law and height attenuation, scaled by
+  `photometry.skyglow_gain` = 1; calibrated to 0.27 mag rms across 16 reference sites from Paranal 22.0 to Manhattan
+  17.1). `iso` runs from 1 at the zenith to 1.8 at the horizon, and `dome` runs from 0 at the zenith to 1 at the
+  horizon. The Milky Way, zodiacal light, comet tails, stars and aurora all share this physical sky model, with
+  `darkSkyArtContrast()` additionally dividing out \( 1 + \text{ratio} \) where skyglow is not rendered in the
+  background. Under a pristine sky the gate returns 1.
 - **Moonlight**: dimmed by up to 85% under a high, full Moon.
 - **From orbit**: those two gates are for a sky seen through the air; they fade out between 40 and 100 km of eye
   altitude, so from space the aurora shows against the night side.
@@ -355,8 +373,16 @@ scaled by "Storm features":
   path to infinity runs into the ground.
 - **Clouds**: from below 95 km, the aurora is hidden by the cloud transmittance in front of it (cubed).
 
-The aurora puts no light on the ground or the sea surface: a real aurora lights the ground no more than a full
-Moon does, and colourlessly to the eye; the sky's own light reaches the ground through the sky ambient.
+### Light on clouds, sea and ground
+
+Once a frame, `auroraSkyLightCpu()` (`src/simulations/SpaceWeather.cpp`) integrates the oval's column brightness over
+the sky (treating 557.7 nm green as a layer at 120 km and 630 nm red — the curtains' red tops plus the storm-time
+equatorward red glow — as a layer at 280 km) using the curved-Earth \( h/r^3 \) irradiance kernel over 8 rings × 16
+azimuths (256 evaluations total, zero GPU cost). The resulting RGB irradiance in units of the full Moon overhead
+(`CloudParams.auroraLight`, scaled by `clouds.aurora_light`, default 1) adds to the night sky light on the clouds'
+ambient, far cloud layer, lightning, sea reflection and ground. Bright storms grow as the activity brightness squared
+and turn red-dominant (green share drops to ~0.4 in great storms, ~0.23 of a full Moon in the Sun's Fury; ~0.03 green
+at Kp 5 overhead; ~0 on the horizon), fading out between 20 and 100 km of eye altitude.
 
 ### Other views
 
@@ -374,20 +400,23 @@ with them off). The red airglow march (16 fixed steps) would cost about 1 ms at 
 
 ## Settings
 
-Atmosphere tab ("Airglow & zodiacal light" and "Aurora" sections); all under `clouds` in `settings.json`.
+Sky tab ("Airglow & zodiacal light" and "Aurora" folds); all keys below live under `clouds` in `settings.json` except
+`photometry.skyglow_gain`.
 
 | UI label | Key | Default |
 |---|---|---|
-| Airglow gain | `airglow_gain` | 0.066 |
+| Airglow gain | `airglow_gain` | 0.77 |
 | Airglow green | `airglow_green_gain` | 0.053 |
-| Airglow red | `airglow_red_gain` | 0.013 |
-| Airglow sodium | `airglow_sodium_gain` | 0.08 |
-| Airglow coverage | `airglow_coverage_gain` | 0.32 |
+| Airglow red | `airglow_red_gain` | 0.005 |
+| Airglow sodium | `airglow_sodium_gain` | 0.095 |
+| Airglow coverage | `airglow_coverage_gain` | 0.47 |
 | Airglow polar boost (red) | `airglow_polar_gain` | 2.4 |
+| Skyglow (x calibrated) (Sky > Milky Way) | `photometry.skyglow_gain` | 1 |
 | Space weather (0 manual / 1 auto) | `aurora_activity_auto` | 1 |
 | Aurora Kp (manual) | `aurora_kp_manual` | 3 (range 0-11) |
 | Storm frequency (x) | `aurora_storm_rate` | 1 (range 0-5) |
 | Aurora gain | `aurora_gain` | 0.1 |
+| — | `aurora_light` | 1 (range 0-10) |
 | Coverage freq | `aurora_coverage_freq` | 0.58 |
 | Coverage az freq | `aurora_coverage_az_freq` | 3.1 |
 | Coverage drift | `aurora_coverage_drift_rate` | 0.0012 |
@@ -412,20 +441,21 @@ Potato turn off both.
     city's skyglow gates the aurora out, so a site such as Fairbanks shows little. The harness command
     `aurora [next <kp>|substorm|kp <v>|auto]` reports the activity, jumps sim time to the peak of the next storm or
     just after the next substorm onset, or fixes Kp; `state` carries an `aurora` block (Kp, G scale, drivers, the
-    oval's magnetic latitudes, the observer's MLAT and MLT) and a `light_dome` block (the 16 sectors, the gained
-    values and the dark-sky dome). See `docs/HARNESS.md`.
+    oval's magnetic latitudes, the observer's MLAT and MLT) and a `sky_quality` / `light_dome` block (zenith and
+    low-elevation mag/arcsec², NELM, ratio, 16-sector directional excess). See `docs/HARNESS.md`.
 
 ## Where in the code
 
 | File | What |
 |---|---|
 | `shaders/cloud_march.comp` | `auroraMarchCS()`, `auroraMarchSegment()`, `auroraCurtainSample()`, `auroraSheetIndex()`, `auroraSheetLight()`, `auroraArcWeight()`, `auroraStormRed()`, `airglowRedMarchCS()` |
-| `shaders/include/darksky.glsl` | `darkSkySkyMagLinear()` (the aurora's physical sky background), `darkSkySurfMag()`, `darkSkyVis()` |
+| `shaders/include/darksky.glsl` | `darkSkyArtRatio()`, `darkSkyPollutionMagPhys()`, `darkSkyArtContrast()`, `darkSkySkyMag()`, `darkSkySurfMag()`, `darkSkyVis()` |
+| `tools/make_skyglow_sources.py` | bakes `assets/textures/skyglow_sources.bin` (394k sources) |
 | `shaders/include/aurora_oval.glsl` | the oval's geometry: `auroraOvalGeom()`, `auroraOvalBand()`, `auroraDiscreteShare()` |
-| `src/simulations/SpaceWeather.h/.cpp` | `spaceWeatherAt()`, `spaceWeatherKp()`, `auroraOvalBounds()`, `auroraGpuParams()` (the UBO block), `auroraOvalWeightCpu()` (the CPU mirror), `geomagStormScale()` |
+| `src/simulations/SpaceWeather.h/.cpp` | `spaceWeatherAt()`, `spaceWeatherKp()`, `auroraOvalBounds()`, `auroraGpuParams()`, `auroraOvalWeightCpu()`, `auroraSkyLightCpu()`, `geomagStormScale()` |
 | `shaders/aurora_noise.comp` | the noise bake |
-| `shaders/sat_sky.frag` | green and sodium airglow, `auroraSampleAt()`, `envAurora()`, the sea reflection |
+| `shaders/sat_sky.frag`, `shaders/include/sky_atmos.glsl` | green and sodium airglow, `auroraSampleAt()`, `envAurora()`, the sea reflection |
 | `shaders/include/cloud_params.glsl` | the aurora and airglow UBO fields |
-| `src/simulations/SatelliteSim.cpp` | `createAuroraNoisePipeline()`; the per-frame space weather, the derived storm level and the aurora UBO fields (`auroraMidnight`, `auroraOval`, `auroraSub`, `auroraOval2`) |
-| `src/simulations/SatelliteSimUI.cpp` | the Atmosphere tab's aurora sliders and the AURORA NOW readout |
+| `src/simulations/SatelliteSim.cpp` | `createAuroraNoisePipeline()`, `updateLightPollutionDome()`, per-frame space weather and aurora UBO/light fields |
+| `src/simulations/SatelliteSimUI.cpp` | the Sky tab's airglow and aurora sliders and the AURORA NOW readout |
 | `src/simulations/SatelliteSimHarness.cpp` | the harness `aurora` command |

@@ -30,8 +30,9 @@ the satellites themselves.
 |---|---|
 | [Getting started](getting-started.md) | Download, install, build from source, the first launch, where files are kept |
 | [Controls](controls.md) | Keyboard, mouse and gamepad, rebinding, movement speed, follow mode, typing values |
-| [Features tour](features.md) | Selecting satellites, rockets and planets, the satellite window, magnitude traces, time, launches, the Sun's Fury, bookmarks, photos, cinematics, issue reports, the settings tabs |
-| [Missions](missions.md) | The Missions window: upcoming launches, what is flying, the Kessler tracker and the Sun's Fury, each with one Watch button |
+| [Features tour](features.md) | Selecting satellites, rockets, stars and planets, the satellite window, magnitude traces, time, launches, the Sun's Fury, satellite light statistics, bookmarks, photos, cinematics, issue reports, the settings tabs |
+| [Missions](missions.md) | The Missions window: upcoming launches, what is flying, the Kessler tracker and lit reflector sites, each with one Watch button |
+| [Sky events](sky-events.md) | The Sky events window: eclipses, conjunctions, occultations, the Great Comet, the Sun's Fury, Betelgeuse, meteor showers and space weather |
 | [Weather](weather.md) | The Weather window: radar, storm events (tornadoes, hurricanes, haboobs, wildfires), tropical cyclones, one Watch per event |
 | [Graphics settings](graphics-settings.md) | Presets, render scale, temporal anti-aliasing, frame limiter, UI themes, the sliders that cost the most |
 
@@ -45,19 +46,27 @@ the satellites themselves.
 |                                                                    |
 |            [selection panel next to the selected object]           |
 |                                                                    |
-| [time bar: UTC time, speed,     ]    [lat | lon | alt  MSL        ]|
-| [ < || > R   camera photo trails]    [flag rocket bookmark film gear]|
+| [time bar: UTC time, speed,     ]  [place | search | lat lon alt] |
+| [ < || > R   camera photo trails]  [move view | menu buttons     ] |
 +--------------------------------------------------------------------+
 ```
 
 - The **time bar** (bottom left) shows the simulated UTC time and the time speed, with buttons for slower,
-  pause, faster, reverse, and the picture buttons: screenshot, HQ photo and star trails. Click the clock to
-  type a time.
-- The **position readout** (bottom right) shows the observer's latitude, longitude and altitude. Hover any of
-  them and scroll to change it, or click to type a value. The small button beside the altitude switches between
-  height above sea level (MSL) and above the ground (AGL). The panel ends in the menu buttons: Missions (a rocket),
-  Weather (a cloud), Bookmarks, Cinematics, Issue reports (a flag) and Settings (the gear).
-- **Tab** hides and shows the whole interface.
+  pause, faster, reverse, and the picture buttons: screenshot, HQ photo, star trails and record video. Click the
+  clock to type a time.
+- The **position and menu bar** (bottom right) shows the nearest city or site (when below 100 km MSL and within
+  500 km), a **Look up** magnifier button for jumping to a place by name, and the observer's latitude, longitude and
+  altitude. Hover any coordinate and scroll to change it, or click to type a value. Beside the altitude sit the
+  **Movement** and **View** popup buttons (for reference frame, cinematic mode, MSL / AGL altitude gauge, exposure
+  offset, coronagraph and precipitation), followed by the frame rate, version and menu buttons: **Missions** (a
+  rocket), **Weather** (a cloud), **Sky events** (a crescent moon), **Satellite light statistics** (a satellite),
+  **Bookmarks**, **Cinematics**, **Issue reports** (a flag) and **Settings** (the gear).
+- **Tab** switches between FPS look mode (cursor hidden) and menu cursor mode; **U** hides and shows the whole
+  interface.
+- Every action uses one consistent name across the interface: **Go to** flies out and rides along (where **Track**
+  toggles *Aim: locked / free*), **Track** keeps the camera aimed from where you stand, and **Watch** jumps to an
+  event. Loading a recorded view (a bookmark's **Go** or an issue shot's **Go**) ends the star reference-frame
+  lock.
 
 !!! tip
     The program starts at a fixed moment in late 2036 and runs on real UTC: the Sun, Moon, planets and eclipses

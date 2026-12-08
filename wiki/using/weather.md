@@ -17,6 +17,9 @@ bindings). The window has four tabs, **Radar**, **Storms**, **Cyclones** and **C
 are alive worldwide. A line under the tabs (amber) reports the result of the last button you pressed, for example
 what a Watch has put in view; it disappears after 12 s. Nothing in the window is computed while it is closed.
 
+The window relies on the volumetric clouds, so on **Planetarium** and **Potato** its HUD button is dimmed and opening
+it shows a short notice instead of its tabs.
+
 ## Watch: one button for every event
 
 Every card and row in the window has a single button, **Watch**. It always lands on the event *already happening*:
@@ -39,7 +42,7 @@ Every card and row in the window has a single button, **Watch**. It always lands
 
 A local precipitation radar centred on you, north up. The rain it shows is the rain the clouds draw: the cloud map's
 precipitation and the storms' rain cores, about 120 m above the ground. It needs the volumetric clouds, so it is not
-available on the **Potato** preset.
+available on the **Planetarium** or **Potato** presets.
 
 - **Colours** follow the usual weather-radar scale in dBZ, from 10 to 70: rain green through yellow and red to
   magenta, snow in blues, mixed rain and snow in pinks. You are the coloured dot in the middle, with range rings
@@ -47,6 +50,11 @@ available on the **Potato** preset.
 - **Range**: 50, 150 or 400 km.
 - **Clouds** draws the low cloud's cover faintly under the echoes. **Labels** names the storms; the number on a
   storm is its place in the Storms list.
+- **Strikes** (on by default) marks lightning from the last 5 minutes of sim time at its Earth-fixed starting
+  position: a yellow cross for a cloud-to-ground stroke and a small blue dot for any other flash (in-cloud, spider or
+  sprite), fading with age, with a live tally under the radar (*"lightning, last 5 min: ground N / in cloud M"*). Storms
+  drift away from their older strikes; strikes are not drawn on the loop's past frames, and at high time scales (above
+  about 10x) short flashes can fall between frames.
 - **Storm markers** sit on each storm's strongest tower. Hover one for its kind, stage, age and lightning; click it
   to select it, which shows its details and a **Watch** under the radar.
 - **Tropical cyclones** in range are drawn with their tracks and names.
@@ -111,30 +119,35 @@ The named storms: every tropical cyclone, one per basin and season, with its who
 
 ## Controls
 
-The storm settings most worth changing. The same values, and many more (rain, lightning, the towers' shapes), are in
-Settings → **Weather**, which **All weather settings** opens. Every value can be typed or stepped with **-** and
+The storm settings most worth changing. The same values, and many more (rain, heavy-rain lightning, the towers' shapes),
+are in Settings → **Weather**, which **All weather settings** opens. Every value can be typed or stepped with **-** and
 **+**; changing one sets the graphics preset to Custom.
 
 | UI label | `settings.json` key | Default | Effect |
 |---|---|---|---|
 | Storm objects | `clouds_v2.storm_objects` | on | Off: no storms at all, only the cloud map |
-| Storm frequency (x) | `clouds_v2.storm_frequency` | 1 | How many storms form. Changing it rebuilds every storm |
-| Storm lifetime (x) | `clouds_v2.storm_life` | 1 | How long every storm lives. Changing it rebuilds every storm |
-| Storm cloud field | `clouds_v2.storm_field` | 1 | The cloud each storm brings round itself |
-| Storm clear moat | `clouds_v2.storm_moat` | 1 | The clear ring round a storm |
-| Hurricane arm cirrus | `clouds_v2.storm_arm_cirrus` | 1 | The ice veils along a tropical cyclone's spiral arms (0 = none) |
+| Storm frequency (x) | `clouds_v2.storm_frequency` | 0.2 | How many storms form. Changing it rebuilds every storm |
+| Storm lifetime (x) | `clouds_v2.storm_life` | 5 | How long every storm lives. Changing it rebuilds every storm |
+| Storm cloud field | `clouds_v2.storm_field` | 0.65 | The cloud each storm brings round itself |
+| Storm clear moat | `clouds_v2.storm_moat` | 0 | The clear ring round a storm (0 = no moat) |
+| Hurricane arm cirrus | `clouds_v2.storm_arm_cirrus` | 0.67 | The ice veils along a tropical cyclone's spiral arms (0 = none) |
 | Storm surge (x) | `clouds_v2.storm_surge` | 1 | How far a tropical cyclone raises the sea on the coast (0 to 2) |
-| Wildfires (x) | `clouds_v2.wildfires` | 1 | How many fires start (0 = none) |
-| Wildfire smoke | `clouds_v2.wildfire_smoke` | 1 | How thick the smoke is |
-| Smoke brightness | `clouds_v2.wildfire_smoke_brightness` | 1 | How much light the smoke scatters |
-| Smoke tint (-1 blue .. +1 brown) | `clouds_v2.wildfire_smoke_tint` | 0 | The smoke's own colour; 0 is neutral grey |
+| Wildfires (x) | `clouds_v2.wildfire_rate` | 0 | How many fires start (off by default; raise to enable wildfires) |
+| Wildfire smoke | `clouds_v2.wildfire_smoke` | 0.93 | How thick the smoke is |
+| Smoke brightness | `clouds_v2.wildfire_smoke_brightness` | 0.7 | How much light the smoke scatters |
+| Smoke tint (-1 blue .. +1 brown) | `clouds_v2.wildfire_smoke_tint` | -0.52 | The smoke's own colour; 0 is neutral grey |
 | Smoke spread (x) | `clouds_v2.wildfire_smoke_spread` | 1 | The width of the plumes; the same smoke, thinner when wider |
-| Smoke spectral (x) | `clouds_v2.wildfire_smoke_spectral` | 0.6 | How strongly the smoke reddens what is seen through it; 0 is grey at every wavelength |
+| Smoke spectral (x) | `clouds_v2.wildfire_smoke_spectral` | 0.72 | How strongly the smoke reddens what is seen through it; 0 is grey at every wavelength |
 | Wildfire light | `clouds_v2.wildfire_light` | 1 | The burning front's points of light and their glow at night |
 | Haboobs (x) | `clouds_v2.haboobs` | 1 | The dust walls storms raise over deserts (0 = none) |
 | Haboobs as cloud | `clouds_v2.haboob_field` | on | The dust walls drawn as billowing, cumulus-like cloud near you. Off: a simpler, smoother look everywhere |
-| Lightning rate: Cb towers (/min each) | `clouds_v2.lightning_rate` | 1.1 | Flashes a minute from each full-grown storm tower |
-| Lightning rate: storms (/min per 20 km) | `clouds_v2.lightning_storm_rate_per_area` | 0.53 | Flashes over the cloud map's stormy regions |
+| Lightning rate: Cb towers (/min each) | `clouds_v2.lightning_rate` | 3.7 | Flashes a minute from each full-grown storm tower |
+| Lightning rate: storms (/min per 20 km) | `clouds_v2.lightning_storm_rate_per_area` | 3 | Flashes over the cloud map's stormy regions |
+
+Lightning also strikes in deep heavy-rain columns away from storm objects (pre-marked as lightning zones within the
+observer's reach), controlled in Settings → **Weather** → **Lightning** by *Lightning rate: heavy rain (/min per 20 km)*
+(`clouds_v2.lightning_rain_rate`, default `6`). Because the zone map covers only the eye's reach, the Weather window's
+storm lightning estimates reflect storm towers and storm regions only.
 
 ## Tips
 
