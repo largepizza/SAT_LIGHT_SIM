@@ -3118,7 +3118,6 @@ private:
     // per pixel (sat_sky.frag SKY_REFL) instead of a probe texel; needs envReflections.
     bool sharpReflections = true;
     static constexpr int kMaxSharpReflInstances = 4;
-    static constexpr int kEnvRendersPerFrame = 1;
     struct EnvProbeSlot
     {
         bool rendered = false;
@@ -3129,7 +3128,9 @@ private:
         bool wanted = false;      // assigned this frame
         double renderedWall = 0.0; // glfwGetTime() of the last render
         double renderedSimT = 0.0; // ... and its sim time (J2000 s): a jump re-renders it whole
-        uint32_t faceCursor = 0;   // refresh: the next pair of faces to re-render
+        uint32_t faceCursor = 0;   // refresh: the next face to re-render
+        bool refreshing = false;   // a face-by-face refresh is under way
+        float renderedSunEl = 0.0f; // the Sun's elevation at the observer (rad) when it was last rendered whole
     };
     EnvProbeSlot envSlots[SatEnvProbes::kProbes];
     uint64_t envFrame = 0;
@@ -3144,9 +3145,6 @@ private:
     float viewerExposureNow = 1.8f; // the model viewer's exposure this frame (recordModelViewer)
     float viewerGlareEased = 1.0f;  // its sun-glare gate for stars / Milky Way (skyGlareEased's rule)
     void renderEnvProbe(VkCommandBuffer cmd, int slot, const glm::dvec3 &posEcef, uint32_t faceMask = 0x3Fu);
-    // Picks (and schedules) a scene probe for an instance at posEcef; kNoProbe until rendered.
-    uint32_t assignEnvProbe(const glm::dvec3 &posEcef, int sat);
-    uint32_t nearestRenderedProbe(const glm::dvec3 &posEcef) const; // kNoProbe if none within 1000 km
     int viewerProbeSat = -1; // the satellite slot 0 was last rendered for (a new one renders all faces)
     void renderScheduledEnvProbes(VkCommandBuffer cmd);
     void writeMeshSceneDescriptors(VulkanContext &ctx); // sky 22/23, scene_depth 3 (init + resize)

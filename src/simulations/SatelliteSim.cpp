@@ -6018,141 +6018,53 @@ void SatelliteSim::renderEnvProbe(VkCommandBuffer cmd, int slot, const glm::dvec
     envSlots[slot].renderedSimT = (double)simDayJ2000 * 86400.0 + simSecInDay;
 }
 
-uint32_t SatelliteSim::assignEnvProbe(const glm::dvec3 &posEcef, int sat)
-{
-    // Its own probe, however far the satellite has moved since it was rendered: the scheduler refreshes
-    // it, and a stale probe of the right satellite beats switching lighting (see the member comment).
-    for (int s = 1; s < SatEnvProbes::kProbes; ++s)
-    {
-        EnvProbeSlot &e = envSlots[s];
-        if (e.owner == sat && (e.rendered || e.wanted))
-        {
-            e.wanted = true;
-            e.wantEcef = posEcef;
-            e.lastUsed = envFrame;
-            return (uint32_t)s;
-        }
-    }
-    // Else share the nearest probe close enough to stand in for this position; one nobody has claimed
-    // this frame becomes this satellite's (the instances come largest first).
-    const double alt = glm::length(posEcef) - (double)kEarthRadius;
-    const double reuse = std::max(20000.0, 0.02 * alt);
-    int best = -1;
-    double bestD = reuse;
-    for (int s = 1; s < SatEnvProbes::kProbes; ++s)
-    {
-        const EnvProbeSlot &e = envSlots[s];
-        if (!e.rendered && !e.wanted)
-            continue;
-        const double d = glm::length((e.wanted ? e.wantEcef : e.posEcef) - posEcef);
-        if (d < bestD)
-        {
-            bestD = d;
-            best = s;
-        }
-    }
-    if (best >= 0)
-    {
-        EnvProbeSlot &e = envSlots[best];
-        if (!e.wanted)
-        {
-            e.owner = sat;
-            e.wanted = true;
-            e.wantEcef = posEcef;
-        }
-        e.lastUsed = envFrame;
-        return (uint32_t)best;
-    }
-    // Else the least recently used slot nobody wants this frame.
-    uint64_t oldest = UINT64_MAX;
-    for (int s = 1; s < SatEnvProbes::kProbes; ++s)
-        if (!envSlots[s].wanted && envSlots[s].lastUsed < oldest)
-        {
-            oldest = envSlots[s].lastUsed;
-            best = s;
-        }
-    if (best < 0)
-        return kNoProbe; // every slot is in use this frame
-    EnvProbeSlot &e = envSlots[best];
-    e.rendered = false;
-    e.owner = sat;
-    e.wanted = true;
-    e.wantEcef = posEcef;
-    e.lastUsed = envFrame;
-    return (uint32_t)best;
-}
-
-uint32_t SatelliteSim::nearestRenderedProbe(const glm::dvec3 &posEcef) const
-{
-    int best = -1;
-    double bestD = 1.0e6; // beyond this the Earth below is a different one
-    for (int s = 1; s < SatEnvProbes::kProbes; ++s)
-    {
-        const EnvProbeSlot &e = envSlots[s];
-        if (!e.rendered)
-            continue;
-        const double d = glm::length(e.posEcef - posEcef);
-        if (d < bestD)
-        {
-            bestD = d;
-            best = s;
-        }
-    }
-    return best < 0 ? kNoProbe : (uint32_t)best;
-}
-
+// The scene's ONE shared probe (slot 1): anchored at the hero craft (wantEcef, set by recordMeshScene), at most one
+// face a frame. A new probe, or one a jump in sim time has made wrong, renders all six faces at once; otherwise it is
+// re-rendered face by face when the hero has drifted max(20 km, 2% of its altitude) from where it was rendered, or the
+// Sun has moved a degree (a pad through a sunset; the clouds' drift alone is not followed). Six frames a cycle:
+// 16k texels a frame, where seven 256^2 probes re-rendered two faces a frame (131k) whenever one drifted 2 km.
 void SatelliteSim::renderScheduledEnvProbes(VkCommandBuffer cmd)
 {
-    const double now = glfwGetTime();
+    EnvProbeSlot &e = envSlots[1];
+    if (!e.wanted)
+        return;
     const double simT = (double)simDayJ2000 * 86400.0 + simSecInDay;
-    // (over 10 wall seconds of the current warp: running at a day a second is not a jump, and the 3-s refresh holds)
+    // (over 10 wall seconds of the current warp: running at a day a second is not a jump)
     const double kEnvProbeSimJumpS = std::max(1800.0, 10.0 * (timePaused ? 0.0 : (double)kTimeScales[timeScaleIdx]));
-    for (int n = 0; n < kEnvRendersPerFrame; ++n)
+    const float sunEl = std::asin(glm::clamp(sunDirENU.w, -1.0f, 1.0f));
+    if (!e.rendered || std::abs(simT - e.renderedSimT) > kEnvProbeSimJumpS)
     {
-        int best = -1;
-        double bestScore = 0.0;
-        for (int s = 1; s < SatEnvProbes::kProbes; ++s)
-        {
-            const EnvProbeSlot &e = envSlots[s];
-            if (!e.wanted)
-                continue;
-            // New probes first; then the one furthest from its instance, past ~1/10 of the reuse
-            // radius; then any older than 3 s (clouds drift, the Earth turns, settings change).
-            const double alt = glm::length(e.wantEcef) - (double)kEarthRadius;
-            const double drift = glm::length(e.wantEcef - e.posEcef);
-            double score = !e.rendered ? 1e30 : drift / std::max(2000.0, 0.002 * alt);
-            if (e.rendered && score < 1.0)
-                score = (now - e.renderedWall > 3.0) ? 0.5 : 0.0;
-            // A jump in sim time (a bookmark, Go to, a script's `time sun`) re-renders it whole, first among the
-            // rendered: refreshed a pair of faces at a time after 3 s of WALL time, a probe made by day lit a launch
-            // pad's tanks pale blue-white after a jump to night until it caught up (2026-10-20).
-            if (e.rendered && std::abs(simT - e.renderedSimT) > kEnvProbeSimJumpS)
-                score = 1e29;
-            if (score > bestScore)
-            {
-                bestScore = score;
-                best = s;
-            }
-        }
-        if (best < 0)
-            break;
-        // A new probe renders all six faces; a refresh renders two, so a satellite passing the drift
-        // threshold every few frames (7.6 km/s against a 2 km threshold, close up) does not pay for a
-        // whole cube each frame. Its position counts as updated once all six have been redone.
-        EnvProbeSlot &e = envSlots[best];
-        if (!e.rendered || std::abs(simT - e.renderedSimT) > kEnvProbeSimJumpS)
-        {
-            renderEnvProbe(cmd, best, e.wantEcef);
-            e.faceCursor = 0;
-        }
-        else
-        {
-            const glm::dvec3 prev = e.posEcef;
-            renderEnvProbe(cmd, best, e.wantEcef, (1u << e.faceCursor) | (1u << ((e.faceCursor + 1u) % 6u)));
-            e.faceCursor = (e.faceCursor + 2u) % 6u;
-            if (e.faceCursor != 0u)
-                e.posEcef = prev;
-        }
+        // A jump (a bookmark, Go to, a script's `time sun`): a probe made by day lit a launch pad's tanks pale
+        // blue-white after a jump to night until it caught up (2026-10-20).
+        renderEnvProbe(cmd, 1, e.wantEcef);
+        e.faceCursor = 0;
+        e.refreshing = false;
+        e.renderedSunEl = sunEl;
+        return;
+    }
+    if (!e.refreshing)
+    {
+        const double alt = glm::length(e.wantEcef) - (double)kEarthRadius;
+        const double drift = glm::length(e.wantEcef - e.posEcef);
+        if (drift <= std::max(20000.0, 0.02 * alt) && std::abs(sunEl - e.renderedSunEl) <= glm::radians(1.0f))
+            return;
+        e.refreshing = true;
+        e.faceCursor = 0;
+    }
+    // Its position counts as updated once all six faces have been redone.
+    const glm::dvec3 prev = e.posEcef;
+    const double prevSimT = e.renderedSimT;
+    renderEnvProbe(cmd, 1, e.wantEcef, 1u << e.faceCursor);
+    e.faceCursor = (e.faceCursor + 1u) % 6u;
+    if (e.faceCursor != 0u)
+    {
+        e.posEcef = prev;
+        e.renderedSimT = prevSimT;
+    }
+    else
+    {
+        e.refreshing = false;
+        e.renderedSunEl = sunEl;
     }
 }
 
@@ -6733,18 +6645,27 @@ void SatelliteSim::recordMeshScene(VkCommandBuffer cmd, VulkanContext &ctx, floa
     }
     if (envActive() && !insts.empty())
     {
-        std::vector<uint32_t> slots(insts.size());
-        for (size_t i = 0; i < insts.size(); ++i)
-            slots[i] = assignEnvProbe(instEcef[i], instSat[i]);
+        // The shared scene probe's anchor: the followed craft, else the largest on screen (the instances come largest
+        // first). Every instance within 1000 km of where it was rendered takes it (beyond, the Earth below is a
+        // different one: the analytic fallback).
+        size_t hero = 0;
+        if (followActive)
+            for (size_t i = 0; i < insts.size(); ++i)
+                if (instSat[i] == followSatIndex)
+                {
+                    hero = i;
+                    break;
+                }
+        EnvProbeSlot &e = envSlots[1];
+        e.wanted = true;
+        e.owner = instSat[hero];
+        e.wantEcef = instEcef[hero];
+        e.lastUsed = envFrame;
         renderScheduledEnvProbes(cmd);
-        for (size_t i = 0; i < insts.size(); ++i)
-        {
-            uint32_t s = slots[i];
-            if (s == kNoProbe || !envSlots[s].rendered)
-                s = nearestRenderedProbe(instEcef[i]);
-            if (s != kNoProbe)
-                insts[i].probeSlot = s; // (mesh_deferred_light.comp picks the cube by it)
-        }
+        if (e.rendered)
+            for (size_t i = 0; i < insts.size(); ++i)
+                if (glm::length(e.posEcef - instEcef[i]) < 1.0e6)
+                    insts[i].probeSlot = 1u; // (mesh_deferred_light.comp picks the cube by it)
     }
     ctx.writeTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 10); // env probes done
     meshProbeStampWritten_ = true;
