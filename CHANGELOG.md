@@ -1,10 +1,11 @@
 # Changelog
 
-## Unreleased
+## v1.2.7 — 2026-12-09
 
-A model rendering rework: satellites, stations, rockets and pads are drawn at the window's full resolution with 4x
+A model rendering release: satellites, stations, rockets and pads are drawn at the window's full resolution with 4x
 anti-aliasing at every preset and render scale, with shadow maps, and are sorted against clouds and air by their real
-depth.
+depth. Daytime clouds from high orbit are white again, and the Milky Way washes out under lit Reflect beams as the
+stars do.
 
 ### Changed
 
