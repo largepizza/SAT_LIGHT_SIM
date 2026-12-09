@@ -333,11 +333,9 @@ see the last bullets), `recordPrePass` → `recordSkyTaa`:
   frame knows where they were, and wherever the 3x3 or the history's 2x2 holds one (`dynNb`) the still view's
   exemptions are off: no unclipped history, no widened depth test. A descending ship from below was a translucent,
   dotted ghost: its history (the sky) passed the widened test and was kept unclipped at the still weight.
-  **A mesh pixel's marker is 0.90625 (2026-11-21, issue_20261121_154126), the emissive composite's stays 0.875:** the
-  mesh targets are read at the input pixel's centre, not along the jittered ray, so when upscaling the resolve places
-  every sample of a 3x3 that holds a mesh sample at the full-resolution texel under its centre (`meshNb`). Placed
-  jittered, a model with no usable history (one the camera rides with) wobbled by the frame's jitter, up to 0.75
-  output px at 67% (satellites.md, "Steady while the camera rides with a model").
+  **No mesh marker (2026-12-08):** meshes are composited over the resolved sky (satellites.md, "Deferred 4x MSAA
+  pipeline"), so the resolve never sees one; 0.90625 and `meshNb` are gone, the emissive composite's 0.875 stays
+  (satellites.md, "Steady while the camera rides with a model").
 - **Terrain edge samples (2026-11-23, wave c26):** alpha 0.98-0.995 marks a pixel a terrain silhouette crosses,
   (a - 0.98) / 0.015 = its distance to the silhouette in pixels (terrain.md "Edge coverage"); `edgeBlend` mixes the
   sample toward its world-down neighbour by 1 - that, before the neighbourhood statistics, in both the 100% and the
@@ -469,7 +467,8 @@ the closed-form airglow limb): ~13 KB of SKY_LITE headroom left. Raise a budget 
 **2026-11-21: SKY_LITE is 229,584 B of 230,400** (it stood at 230,364, 36 B under, before the mesh composite went in). The
 composite costs +768 B (one `imageLoad` of the mesh distance a pixel, the colour's on a hit, the tests on `meshHit`); it is
 paid for by `MARCH_OUT` (sat_sky.frag, at `tHit`'s declaration): the twelve variables only the terrain march writes are
-`const` in SKY_LITE, which has no march, so glslang folds every branch on them when it parses (-1,548 B of code that
+`const` in SKY_LITE, which has no march, so glslang folds every branch on them when it parses. **2026-12-08: 212,312 B**
+(the in-sky mesh composite is gone: meshes are the deferred pipeline's on every tier, 18 KB of headroom) (-1,548 B of code that
 could never run; glslc runs without `-O`, and a runtime `if (tHit > 0.0)` is kept whole). The full, env, refl and TAA
 variants compile to the same bytes as before. The same trick is there for the next feature that needs room: a value
 that is fixed in SKY_LITE should be a `const` there, not a variable that happens never to change.

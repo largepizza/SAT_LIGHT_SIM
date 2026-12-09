@@ -142,7 +142,8 @@ def pick_buckets(rows, spec, n=6):
 
 
 ABBR = {"sky_background_draw": "sky", "cloud_march": "cloud", "scene_depth": "depth", "orbit_compute": "orbit",
-        "flare_compute": "flare", "satellite_star_draw": "points", "ui_overlay": "ui", "beam_cloud_block": "beam"}
+        "flare_compute": "flare", "satellite_star_draw": "points", "ui_overlay": "ui", "beam_cloud_block": "beam",
+        "env_probes": "probes", "mesh_scene": "mesh", "sharp_refl": "refl"}
 
 
 def print_table(header, rows):

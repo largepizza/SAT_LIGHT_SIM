@@ -2257,7 +2257,7 @@ struct GpuCloudParams
     // per panorama texel where the zoomed view starts / is complete, z the share of lattice cells holding a point, w a
     // point's sigma (input px); mwStar1 x / y the glow's smoothstep (the faint sky between the star clouds stays smooth),
     // z the brightness distribution's exponent a (w = (1 - a) u^-a), w the lattice cell (input px); mwStar2 x the nebula
-    // exclusion (0-1), yzw unused.
+    // exclusion (0-1), y satAdaptMag, z the main observer's eye height (m), w the beams' isotropic sky glow (beamSkyIsoRaw).
     glm::vec4 mwStar0;
     glm::vec4 mwStar1;
     glm::vec4 mwStar2;
@@ -3101,16 +3101,12 @@ private:
     // SatEnvProbes renders sat_sky.frag (-DSKY_ENV) as six cube faces around a satellite: the mesh
     // shader reflects that and takes its SH irradiance as diffuse light, so a mirror shows the real
     // Earth, clouds, aurora and Milky Way, and an edge-on face is lit by the Earth it sees. Slot 0 is
-    // the model viewer's (a face per frame while it is open, Live light); scene instances share the
-    // rest. A probe belongs to the satellite it was made for and FOLLOWS it (2026-09-25): its owner
-    // keeps it however far it drifts between refreshes; another instance shares the nearest probe within
-    // max(20 km, 2% of its altitude), else takes the least recently used slot. kEnvRendersPerFrame
-    // probes are (re)rendered per frame, new ones first, then the one that has drifted furthest. Until
-    // its own probe exists an instance borrows the nearest rendered one; with none it falls back to
-    // earth_env.glsl + the photometric earthshine. Probes used to be tied to positions: at 5 min/s a
-    // satellite outran the 20 km reuse radius every frame, took a fresh slot, and every instance but
-    // the one rendered that frame dropped to the (differently lit) fallback — the ambient light of
-    // everything flickered.
+    // the model viewer's (a face per frame while it is open, Live light). Slot 1 is the scene's ONE shared probe
+    // (2026-12-08, 128^2): anchored at the hero (the followed craft, else the first instance) and read by every
+    // instance within 1000 km of it. All six faces when it is new or sim time jumps; otherwise one face a frame
+    // once the anchor has drifted max(20 km, 2% of its altitude) or the Sun's elevation moved 1 deg
+    // (renderScheduledEnvProbes). An instance with no rendered probe falls back to earth_env.glsl + the
+    // photometric earthshine. (Until then: seven 256^2 probes, each following its own satellite.)
     SatEnvProbes envProbes;
     bool envReflections = true; // Settings → Display "Full-renderer reflections" (off = the analytic fallback)
     // Settings → Photometry "Sharp mirror reflections" (2026-09-25): the mirror-smooth pixels of up to
@@ -3118,7 +3114,15 @@ private:
     // per pixel (sat_sky.frag SKY_REFL) instead of a probe texel; needs envReflections.
     bool sharpReflections = true;
     static constexpr int kMaxSharpReflInstances = 4;
-    static constexpr int kEnvRendersPerFrame = 1;
+    // Settings → Photometry "Model shadow maps" (2026-12-08, `photometry.mesh_shadow_maps`): the Sun's shadows on up to
+    // SatMeshRenderer::kMaxShadowHeroes models in view (the largest on screen, the followed / selected craft always)
+    // come from a shadow map each — soft edges, every part's real shape, trusses, and neighbours shadowing each other
+    // (a rocket and its tower) — instead of the analytic rays against each model's own occluder primitives. Off = the
+    // analytic rays for every model (the same frame as before the maps existed: the A/B).
+    bool meshShadowMaps = true;
+    int meshShadowHeroSat[4] = {-1, -1, -1, -1}; // last frame's heroes (satellite indices): they keep their maps
+                                                 // against a rival of nearly the same size on screen
+    static constexpr float kMeshShadowMinPx = 24.0f; // a hero's least size on screen (its bounding sphere's diameter)
     struct EnvProbeSlot
     {
         bool rendered = false;
@@ -3129,7 +3133,9 @@ private:
         bool wanted = false;      // assigned this frame
         double renderedWall = 0.0; // glfwGetTime() of the last render
         double renderedSimT = 0.0; // ... and its sim time (J2000 s): a jump re-renders it whole
-        uint32_t faceCursor = 0;   // refresh: the next pair of faces to re-render
+        uint32_t faceCursor = 0;   // refresh: the next face to re-render
+        bool refreshing = false;   // a face-by-face refresh is under way
+        float renderedSunEl = 0.0f; // the Sun's elevation at the observer (rad) when it was last rendered whole
     };
     EnvProbeSlot envSlots[SatEnvProbes::kProbes];
     uint64_t envFrame = 0;
@@ -3144,13 +3150,13 @@ private:
     float viewerExposureNow = 1.8f; // the model viewer's exposure this frame (recordModelViewer)
     float viewerGlareEased = 1.0f;  // its sun-glare gate for stars / Milky Way (skyGlareEased's rule)
     void renderEnvProbe(VkCommandBuffer cmd, int slot, const glm::dvec3 &posEcef, uint32_t faceMask = 0x3Fu);
-    // Picks (and schedules) a scene probe for an instance at posEcef; kNoProbe until rendered.
-    uint32_t assignEnvProbe(const glm::dvec3 &posEcef, int sat);
-    uint32_t nearestRenderedProbe(const glm::dvec3 &posEcef) const; // kNoProbe if none within 1000 km
     int viewerProbeSat = -1; // the satellite slot 0 was last rendered for (a new one renders all faces)
     void renderScheduledEnvProbes(VkCommandBuffer cmd);
     void writeMeshSceneDescriptors(VulkanContext &ctx); // sky 22/23, scene_depth 3 (init + resize)
     float skyExposure() const; // sat_sky.frag's exposure for this frame (bloom threshold)
+    // sat_sky.frag's white-balance divisor for this frame (its "Auto-exposure tone mapping" block), for the deferred
+    // mesh lighting's own tonemap (mesh_deferred_light.comp). Keep in step with the shader.
+    glm::vec3 skyWhiteBalanceDiv() const;
 
     // ── Phase 4e: follow mode ─────────────────────────────────────────────────────────────────────
     // The observer is MOVED to the satellite: it rides at `followOffset` in the satellite's local
@@ -5411,6 +5417,18 @@ private:
     bool skyGateValid_ = false;
     float skyGateLimMag_ = 0.0f, skyGateMu0_ = 0.0f, skyGateElSpan_ = 1.0f;
     float skyGateGrid_[(kSkyGateGu + 1) * (kSkyGateGa + 1)] = {};
+    // The stars' sky brightness this frame (updateStars), in linear units of 10^(-0.4 B), B in mag/arcsec^2: the terms
+    // the gate grid sums per direction (starSkyLum), kept so the harness reads the same sum (`stars skymag`).
+    struct StarSkyTerms
+    {
+        float Lp = 0.0f, twL0 = 0.0f, Lmoon = 0.0f, beamAtmFrac = 0.0f, beamIsoRaw = 0.0f;
+        glm::vec3 sunEnu{0.0f, 0.0f, 1.0f};
+    } starSky_;
+    float starSkyLum(float bearingRad, float mu) const;
+    // The Reflect-Orbital beams' isotropic sky glow near a lit site, raw dome units: the brightest sector x 0.25 x
+    // exp(-d / 12 km), d the nearest beam volume site. The stars' sky and the Milky Way's (sat_sky.frag beamSkyRatio, via
+    // cloud.mwStar2.w) both take it.
+    float beamSkyIsoRaw() const;
     // The scripted Betelgeuse supernova (Type II-P), 2037-12-25. A pure function of sim time.
     bool supernovaEnabled = true;                     // stars.supernova
     bool betelgeuseVariable = true;                   // stars.betelgeuse_variable
@@ -5598,17 +5616,22 @@ private:
     // before buildUI/recordCompute run, so these hold the previous completed frame's
     // GPU time when buildUI reads them, and get refreshed for the following frame's
     // display at the top of recordCompute().
-    float gpuMsSmoothed[8] = {};     // scene depth, beam cloud block, orbit compute, cloud march,
-                                     // flare compute, sky background draw, satellite+star draw,
-                                     // UI overlay — order fixed by VulkanContext's slot table;
-                                     // kPerfLabels[] and savePerfSnapshot() mirror it
+    // The bucket count and the keys every JSON writer uses (the harness `perf` / `state`, perf snapshots, the
+    // knockout sweep). Order = gpuMsSmoothed[]'s: the eight slot-to-slot buckets of VulkanContext's table, then
+    // the three taken out of them (env probes + mesh scene out of scene depth, sharp reflections out of flare).
+    static constexpr int kGpuBuckets = 11;
+    static constexpr const char *kGpuBucketKeys[kGpuBuckets] = {
+        "scene_depth", "beam_cloud_block", "orbit_compute", "cloud_march", "flare_compute", "sky_background_draw",
+        "satellite_star_draw", "ui_overlay", "env_probes", "mesh_scene", "sharp_refl"};
+    bool meshProbeStampWritten_ = false; // recordMeshScene wrote timestamp slot 10 this frame
+    float gpuMsSmoothed[kGpuBuckets] = {}; // order: kGpuBucketKeys; kPerfLabels[] mirrors it
     float gpuMsTotalSmoothed = 0.0f; // whole-frame GPU time
     // UNSMOOTHED copies of the same eight deltas, written by the same updateGpuTimingStats() call.
     // The EMA above exists so the HUD numbers don't flicker; the automated knockout sweep wants
     // the opposite (a clean per-frame sample it can average over its OWN fixed window), and reading
     // an EMA there would have meant either waiting out its ~40-frame settle at every one of the
     // sweep's kDebugToggleCount+1 steps or silently letting the previous step bleed into the next.
-    float gpuMsRaw[8] = {};
+    float gpuMsRaw[kGpuBuckets] = {};
     float gpuMsRawTotal = 0.0f;
 
     // ── CPU frame timing (2026-08-10) ─────────────────────────────────────────
@@ -5773,7 +5796,7 @@ private:
     int sweepBitCount = 0;
     bool sweepSavedPaused = false;
     // Sized +2, not +1: baseline, every measured bit, and the trailing baseline re-measure.
-    float sweepAccum[kDebugToggleSlots + 2][8] = {}; // [step][bucket] running sum, ms
+    float sweepAccum[kDebugToggleSlots + 2][kGpuBuckets] = {}; // [step][bucket] running sum, ms
     float sweepAccumTotal[kDebugToggleSlots + 2] = {};
     // CPU wall-clock frame time, averaged over the SAME windows as the GPU buckets. Originally the
     // record carried only `cpuDt` — a single instantaneous frame sampled on whichever frame the
@@ -5964,7 +5987,8 @@ private:
     VkDescriptorPool skyTaaPool = VK_NULL_HANDLE;
     VkDescriptorSetLayout skyTaaResolveLayout = VK_NULL_HANDLE, skyTaaRestoreLayout = VK_NULL_HANDLE;
     VkPipelineLayout skyTaaResolvePipeLayout = VK_NULL_HANDLE, skyTaaRestorePipeLayout = VK_NULL_HANDLE;
-    VkPipeline skyTaaResolvePipeline = VK_NULL_HANDLE, skyTaaRestorePipeline = VK_NULL_HANDLE;
+    VkPipeline skyTaaResolvePipeline = VK_NULL_HANDLE, skyTaaRestorePipeline = VK_NULL_HANDLE,
+               skyTaaRestoreCloudPipeline = VK_NULL_HANDLE;
     VkDescriptorSet skyTaaResolveSet[2] = {}, skyTaaRestoreSet[2] = {};
     // Temporal UPSCALING (2026-10-04): below render scale 100% the sky pass renders into the top-left
     // skyTaaInExtent() of its (full-size) input images with a jitter in INPUT pixels, and the resolve
@@ -10690,7 +10714,7 @@ private:
     std::string reloadCloudsV2Shaders(VulkanContext &ctx, const std::string &marchSpv, std::string &stats,
                                       uint32_t wgX = 0, uint32_t wgY = 0, const std::string &resolveSpv = {},
                                       const std::string &lightningSpv = {}, const std::string &compositeSpv = {},
-                                      const std::string &cdcSpv = {});
+                                      const std::string &cdcSpv = {}, const std::string &farSpv = {});
     // harness `shaders reload sky=<spv> sky_taa=<spv>`: the full sky pass's fragment SPVs (the plain one, used at 100% with
     // the sky TAA off and by the low-res prepass, and the SKY_TAA one); "" = the shipped files. Rebuilds the full sky
     // pipelines from them (the same destroy + create as ensureFullSkyPipelines); stats = the TAA pipeline's (else the plain
@@ -10703,7 +10727,7 @@ private:
     // thread (65536 / the group's threads), i.e. the march's occupancy. Harness `shaders reload wg=`.
     uint32_t cv2MarchWg[2] = {16, 16};
     uint32_t cv2StormSpecBuilt = 1u;    // the march pipelines' storm_unified specialization (rebuilt when the setting changes)
-    std::string cv2LastSpv[5];          // the last `shaders reload` overrides (march, resolve, lightning, composite, cdc)
+    std::string cv2LastSpv[6];          // the last `shaders reload` overrides (march, resolve, lightning, composite, cdc, far)
     void writeCloudsV2ConsumerDescriptors(VulkanContext &ctx); // cloud_march / beam_self_march bindings
     void recordCloudsV2(VkCommandBuffer cmd, VulkanContext &ctx, const CloudMarchPC &cpc);
     void fillCloudsV2Params(VulkanContext &ctx, const CloudMarchPC &cpc);

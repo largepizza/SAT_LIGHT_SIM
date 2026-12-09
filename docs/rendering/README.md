@@ -48,9 +48,9 @@ There is one command buffer and one frame in flight (`App::drawFrame`). The orde
 
 | # | Pass | Writes | Resolution | Notes |
 |---|---|---|---|---|
-| 1 | `recordMeshScene` → `SatMeshRenderer::recordScene` | mesh radiance RGBA32F, true distance R32F, reflection G-buffer RGBA32UI | full | Depth pre-pass, then the shading pass with depth EQUAL. Env-probe cube faces (`SKY_ENV`) and sharp mirror reflections (`SKY_REFL` + `mesh_refl_add.comp`) are rendered here too. |
+| 1 | `recordMeshScene` → `SatMeshRenderer::recordScene` | 4x MSAA mesh G-buffer (3 RGBA8 + R8 + D32F), the heroes' Sun shadow maps (4 x 1024² depth) | full | No lighting here. The shared env probe's cube face (`SKY_ENV`) is rendered here too. Lighting, the air / cloud in front and the resolve are `mesh_deferred_light.comp`, after the clouds and the sharp mirror passes (`mesh_refl_gbuf.comp`, `cloud_refl.comp`, `SKY_REFL`); `mesh_composite.frag` blends the result in the main pass. |
 | 2 | `scene_depth.comp`, quarter pass | `sceneDepthQImg` R32F; `terrainFrameBuf` (eye ground height) | ¼ | Terrain from the eye |
-| 3 | `scene_depth.comp`, half pass | `sceneDepthImg` R32F, linear metres | ½ | Seeded by the quarter pass; takes the min with the mesh distance |
+| 3 | `scene_depth.comp`, half pass | `sceneDepthImg` R32F, linear metres | ½ | Seeded by the quarter pass (no meshes in it since 2026-12-08) |
 | 4 | `sat_orbit.comp` | compact visible list, beam list, beam glow dome | per satellite | Orbit, attitude, reflectance. Appends visible satellites. |
 | 5 | `beam_self_march.comp` | per-beam cloud block altitude and opacity | per beam | Marches the cloud field along each Reflect beam |
 | 6 | `recordCloudsV2` | resolved cloud image + depth (½), far layer (full) | see CLOUDS_TEMPORAL | weather bake (one face) → far layer → lightning → light volume → tiles → march A/B → resolve → history copy |
@@ -176,7 +176,7 @@ height reads for clouds use the *undrifted* direction.
 | Producer | Consumer | Through |
 |---|---|---|
 | terrain (`scene_depth`) | clouds | `sceneDepthImg`: every cloud ray ends at the surface, with a soft contact fade over a few pixel footprints |
-| meshes | terrain depth, clouds, beams, sky | mesh distance min'd into `sceneDepthImg`; `sat_sky.frag` reads the full-res mesh targets and treats a nearer mesh as the pixel's surface |
+| meshes | terrain depth, clouds, sky | the deferred lighting pass tests each mesh pixel against `sceneDepthImg`, reads the cloud in front from the cloud march's opacity profile and the air from the aerial-perspective volume; `sat_sky.frag` reads the mesh distance only at the Sun's place |
 | terrain | the sky pass's own march | `sceneDepthImg` (½) seeds the full-res march (the ½ pass itself is seeded from ¼) |
 | clouds | terrain and sea shading | `cloudMarchTargetB.a` = per-pixel sun transmittance through the cloud field to the surface point (the ground shadow) |
 | clouds | sky composite | `cloudMarchTargetA` = cloud radiance + signed-km occlusion distance; `B.rgb` = transmittance |

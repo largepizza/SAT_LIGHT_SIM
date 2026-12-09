@@ -1,10 +1,22 @@
 #version 450
-// Sky TAA (sky_taa.comp): the background was rendered offscreen and blitted into the swapchain, so the
-// main pass's depth attachment starts cleared. This first draw of the main pass writes the background's
-// unified depth back (from sat_sky.frag -DSKY_TAA's R32F copy; colour writes are masked off), so the
-// stars, planets and satellites that follow are occluded by terrain, sea, cloud and meshes as before.
+// Sky TAA (sky_taa.comp): restores the background's unified log-depth into the main render pass (colour writes off).
+// sky_taa.comp stores depth in .r (negated for dynamic pixels) and flags opaque-cloud-only depth via .g < 0:
+//   mode 0 (before meshes): restore solid terrain/ocean/Moon depth only (cloud pixels -> 1.0) so meshes are never
+//                           hard-clipped by half-res opaque cloud depth (they veil smoothly via volT/volA);
+//   mode 1 (after meshes, depthCompareOp=LESS): restore opaque-cloud depth where .g < 0 for stars/points behind clouds;
+//   mode 2 (no meshes): restore all depth in one draw.
 layout(set = 0, binding = 0) uniform sampler2D skyDepth;
+layout(push_constant) uniform PC { float mode; } pc;
 void main() {
-    // abs: sky_taa.comp negates the depth of things that move on their own (a marker for its next frame).
-    gl_FragDepth = abs(texelFetch(skyDepth, ivec2(gl_FragCoord.xy), 0).r);
+    vec2 hd = texelFetch(skyDepth, ivec2(gl_FragCoord.xy), 0).rg;
+    if (pc.mode > 0.5 && pc.mode < 1.5) {
+        if (hd.y >= 0.0) discard;
+        gl_FragDepth = abs(hd.x);
+        return;
+    }
+    if (pc.mode < 0.5 && hd.y < 0.0) {
+        gl_FragDepth = 1.0;
+        return;
+    }
+    gl_FragDepth = abs(hd.x);
 }

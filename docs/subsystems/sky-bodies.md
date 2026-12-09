@@ -149,6 +149,25 @@ convention; natural = `kSkyMagPristine` 22.0 mag/arcsec^2), so the sky is 22 - 2
   points) and 0.45 darker than 2025's. The reporter's eye is 560 m above the app's ground (DEM 3184 m; the real ground
   is ~2480 m: the DEM reads ~30% high there, Mexico City 2960 m vs 2240), which the altitude term turns into 20.52
   against 20.15 at the ground.
+- **The Reflect-Orbital beams' glow is the stars' term** (2026-12-08, issue_20261208_232622 "Milky way brightness
+  gating"). The Milky Way, the zodiacal light and the sea's Milky Way reflection take the beams as SKY BRIGHTNESS, the
+  sum the faint stars' naked-eye limit takes (`SatelliteSim::starSkyLum`; GPU twin `beamSkyRatio`, sat_sky.frag, beside
+  `moonSkyBgMag`): the beam glow dome's sector x (0.25 / (el + 0.25))^2, or the isotropic glow near a lit site
+  (`beamSkyIsoRaw` = the brightest sector x 0.25 x exp(-d / 12 km), d the nearest beam volume site; uploaded in
+  `cloud.mwStar2.w`), as 4 x raw x an 18 mag/arcsec^2 sky, x (1 - smoothstep(10, 25 km, eye height)). The shader takes
+  it as a ratio to the natural 22 sky (x 10^1.6), adds it to the background in linear light (`skyBgMagAdd`, as the Moon)
+  and to the contrast loss as the city glow: visibility x 1 / (1 + darkSkyArtRatio + beam ratio). The beam light is
+  rendered in the sky only as the shaft column and the proximity wash, not as the modelled glow, so it takes the
+  contrast term as the city glow does. Ratio 0 with no beam lit: a dark site renders as before (Paranal, the galactic
+  centre overhead, old vs new shader in one app at the A-A floor). SKY_ENV (probes, mirrors) keeps no beam term.
+  Change the CPU and the shader together. It replaced a separate linear dim, 1 - 0.99 x a compressed R / (R + 1) dome
+  with its own elevation shape (0.35 / (el + 0.35)) and proximity term (`beamProximityGlow`): at the report's view
+  (Garissa, 1.75 km, ~22 km from a lit solar site, Sun -18.9) the stars' sky read 13.3 (toward the beam, el 5) to 16.1
+  mag/arcsec^2 (everywhere else: the isotropic glow, ratio 223; naked-eye limit 2.3 at the zenith) while the band's
+  background read 21.9-22.0, and the band (+91-96% over the sky without it in its core) showed through the lit column;
+  now 0 within the same-frame floor. Read-outs: `stars skymag [az= el=]` (the stars' sky in a direction) and
+  `debugview mwskymag` (52: the band's background; decode the capture with the sRGB curve) agree within 0.02 mag at
+  five directions of that view.
 - **Known residuals**: the map does not know lighting codes or shielding (Flagstaff 1.1 too bright; La Palma's ORM is
   right only through the altitude term), clips everything brighter than a suburb, and smears every light over ~5 km;
   the sky pass's own rendered city glow (the orange in-scatter, `accumCity`) is a separate model and is not calibrated

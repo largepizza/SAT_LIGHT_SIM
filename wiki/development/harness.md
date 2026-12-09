@@ -284,7 +284,10 @@ stripes mean height or convergence jitter), `erosion`; the terrain lighting term
 `skyamb`, `night`, `moon`, `aurora`, `gates`, `factors`, `skyambraw`, `suntint`, `aofactors`, `day`, `nightmap`,
 `geodot`, `sunvis`, `nightsky`, `citylights`), `solar` (solar parks), `pads` (launch pads: ground cover, city
 exclusion, lamps); the sea (`oceanrefl`, `oceanfresnel`, `oceanstate`, `oceansurf`, `oceannormal`, `oceanshore`,
-`oceanshadow`); and the cloud composite (`cloudairsplit`, `cloudtrans`, `cloudrad`, `cloudalpha`). They are not
+`oceanshadow`); the cloud composite (`cloudairsplit`, `cloudtrans`, `cloudrad`, `cloudalpha`); and `mwskymag`, the
+sky background the Milky Way is gated on (city glow, twilight, the Moon and the Reflect beams' glow), written as
+linear values on the sRGB target (decode a capture with the sRGB curve). `stars skymag [az= el=]` reports the sky
+brightness the faint stars' naked-eye limit takes in one direction; the two agree within 0.02 mag. They are not
 persisted. The lighting term views write linear radiance (x100) straight into the frame, bypassing exposure and
 tonemapping, so `tools/harness/lightscan.py` can decode a pixel back to a number and a hue.
 

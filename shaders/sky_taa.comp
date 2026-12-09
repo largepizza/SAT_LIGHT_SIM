@@ -101,7 +101,7 @@ void main() {
     float seaA = 1.0;                  // sat_sky.frag's sea marker: 1 not sea, else 0.5 x (1 - storm trail share)
     vec3 m1 = vec3(0.0), m2 = vec3(0.0);
     float dLo3 = 1.0, dHi3 = 0.0;      // this frame's 3x3 depth range (the still-view disocclusion test)
-    // Something in the 3x3 that moves on its own (sat_sky.frag's alpha marker 0.875: a mesh, or plume / flame light):
+    // Something in the 3x3 that moves on its own (sat_sky.frag's alpha marker 0.875: plume / flame light):
     // reprojection assumes a static world, so there the still view's exemptions (no clip, the widened depth test)
     // would keep a moving rocket's history where it was — trails behind every model (issue 20261021_174219 shot 3).
     bool dynNb = false, dynC = false, cloudNb = false;
@@ -152,29 +152,14 @@ void main() {
         // turning or moving (Low; 2026-10-29). confWide is the nearest sample's weight under a kernel 0.6 INPUT px
         // wide (= the old one at 100%); still views keep conf (the sharp accumulation of the jittered phases).
         const float sW2 = 2.0 * 0.36 * max(k2o.x * k2o.x, 1.0);
-        // A MESH sample (sat_sky.frag's marker 0.90625; 2026-11-21, issue_20261121_154126 "jitter on models") was not
-        // taken along the jittered ray: it is the full-resolution mesh target's texel under the input pixel's CENTRE,
-        // and whether a sample beside it is mesh or background was decided there too. Placed at the jittered positions
-        // like the rest, the whole mesh image was laid down displaced by the frame's jitter (up to 0.75 output px a
-        // frame at 67%), and a model the camera rides with has no history to average that (it moves 100+ m a frame
-        // against the static world this resolve reprojects): every model wobbled, 0.67 px mean / 1.07 max frame to
-        // frame on the ISS truss. So where the 3x3 holds a mesh sample, every sample is placed at the centre texel it
-        // stands for (the background between a truss's members is smooth: its own jitter is worth nothing there).
-        vec4 cs9[9];
-        bool meshNb = false;
-        for (int k = 0; k < 9; ++k) {
-            cs9[k] = texelFetch(curColor, clamp(c + ivec2(k % 3 - 1, k / 3 - 1), ivec2(0), isz - 1), 0);
-            meshNb = meshNb || (cs9[k].a > 0.89 && cs9[k].a < 0.95);
-        }
         float dBest = 1.0;
         for (int k = 0; k < 9; ++k) {
             ivec2 q  = clamp(c + ivec2(k % 3 - 1, k / 3 - 1), ivec2(0), isz - 1);
-            vec4  cq4 = cs9[k];
+            vec4  cq4 = texelFetch(curColor, q, 0);
             vec3  cq = edgeBlend(cq4, q, eo, isz - 1);
             dynNb = dynNb || (cq4.a > 0.85 && cq4.a < 0.95);
             cloudNb = cloudNb || (cq4.a > 0.77 && cq4.a < 0.83);
-            vec2  dO = meshNb ? floor((vec2(q) + 0.5) * k2o) + 0.5 - (vec2(p) + 0.5)
-                              : (vec2(q) + 0.5 + jit - ip) * k2o;      // sample -> pixel, OUTPUT px
+            vec2  dO = (vec2(q) + 0.5 + jit - ip) * k2o;      // sample -> pixel, OUTPUT px
             float d2 = dot(dO, dO);
             float w  = exp(-d2 * (1.0 / (2.0 * 0.6 * 0.6)));
             acc += cq * w; ws += w; wMax = max(wMax, w);
@@ -370,13 +355,17 @@ void main() {
     // converges to exact full-res depth within one Halton cycle; motion resets .g to 1e9 for zero lag.
     float dOut  = d;
     float d2Out = 1e9;
+    bool  outCloud = (seaA > 0.77 && seaA < 0.83);
     const bool holdDepth = pc.eyeDelta.w > 1.5 && !dynNb && !dynC
                         && !((cloudNb || seaA < 0.75) && pc.eyeDelta.w < 2.5);
     if (holdDepth) {
-        vec2 hd = texelFetch(histDepth, p, 0).rg;
-        if (d2Best < hd.y) { dOut = d;         d2Out = d2Best; }
-        else               { dOut = abs(hd.x); d2Out = hd.y;   }
+        vec2  hd  = texelFetch(histDepth, p, 0).rg;
+        float hd2 = abs(hd.y);
+        if (d2Best < hd2) { dOut = d;         d2Out = d2Best; }
+        else              { dOut = abs(hd.x); d2Out = hd2; outCloud = hd.y < 0.0; }
     }
-    // A moving thing's depth is stored negated (the next frame's dynNb); taa_depth_restore.frag takes abs().
-    imageStore(outDepth, p, vec4(dynC ? -max(dOut, 1e-7) : dOut, d2Out, 0.0, 0.0));
+    // A moving thing's depth is stored negated in .r (the next frame's dynNb); an opaque-cloud-only pixel's depth is
+    // flagged via .g's sign bit so taa_depth_restore.frag can restore solid depth before meshes and cloud depth after.
+    float d2Store = outCloud ? -max(d2Out, 1e-6) : d2Out;
+    imageStore(outDepth, p, vec4(dynC ? -max(dOut, 1e-7) : dOut, d2Store, 0.0, 0.0));
 }

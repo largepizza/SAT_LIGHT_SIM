@@ -2478,33 +2478,10 @@ void main() {
         }
         if (wS > 1e-4) rd.x = dS / wS;
     }
-    // Resolved cloud BEHIND this texel's surface (2026-10-21, issue 20261021_174219 shot 2): the v2 march clamps its
-    // new samples to the scene depth, but the resolve's history does not know about a surface that moved in front of
-    // it — flying past a landing Starship at 86 m/s, the far cumulus behind the hull stayed in the hull's texels as
-    // blocky dark patches (the sparse grid refreshes a texel every 4th frame). A cloud whose distance is past the
-    // surface cannot be seen here: dropped, over a margin (a cloud meeting a slope keeps its soft contact).
-    // With full-res clouds the combine pass adds each pixel's own resolved cloud back on top of this texel's (the
-    // derivatives below), and that cloud stood behind the surface too: a texel dropped here is flagged to it (DB.a -1)
-    // so it adds none (2026-11-10, issue_20261110_184611 "Odd transparency on rockets": a Starship inside its plume
-    // took the far cloud behind it back from the full-res resolve, half-res-stepped, cloud-shaped patches that slid
-    // with the eye, with the cloud's distance as the alpha, so sat_sky.frag's mesh test dropped the exhaust in front of
-    // the hull there too).
-    // MESH texels only (2026-11-12, issue_20261112_215754 "Black line on sky terrain intersection"; scene_depth.comp .g 3).
-    // Both cases above are a hull holding the history of the cloud behind it. On terrain and the sea the resolved
-    // distance is not evidence of that: it is the opacity-weighted mean of the 3x3 NEW samples round the pixel
-    // (cloud_v2_resolve.comp, review 20c), so along a ridge against a hazy sky the crest's texels carried the sky samples'
-    // dust distance (~25 km at opacity ~0.55) against a surface 5 km out, and the drop removed the dust IN FRONT of the
-    // ridge (which the march had clamped correctly): a 1-2 px dark band along every silhouette over haze, 10 levels deep
-    // for the first ~60 frames after a history reset and 24 once the still view had settled (~120 frames). Filling the
-    // dropped texel from its same-surface neighbours held only for those first frames (then they were "behind" too:
-    // 0 -> 16-19 levels); a fill on a hull drew the limb's haze onto it. On a mesh the pollution is what makes the drop fire in
-    // motion (the hull's own fresh samples hold no cloud; the samples beside it hold the cloud behind), so it stays as is.
-    bool cv2Behind = false;
-    if (tScene < kNoSurfaceT && rd.x > 1.0 && texelFetch(sceneDepthTex, coord, 0).g > 2.5) {
-        float kBehind = smoothstep(tScene * 1.05 + 20.0, tScene * 1.25 + 60.0, rd.x);
-        rc = mix(rc, vec4(0.0, 0.0, 0.0, 1.0), kBehind);
-        if (kBehind > 0.5) { rd = vec2(0.0, -1.0); cv2Behind = true; }
-    }
+    // (Until 2026-12-08 the resolved cloud BEHIND a satellite / rocket mesh's texel was dropped here, and flagged to
+    // cloud_v2_combine.comp as DB.a -1: the scene depth held the meshes, so the hull's texels kept the history of the
+    // cloud behind it. Meshes are composited over the finished sky now (mesh_composite.frag): the cloud is marched and
+    // resolved along the whole ray behind them, and mesh_deferred_light.comp takes the part in front of the hull.)
     // Review 18: the far cloud layer (cloud_v2_far.comp, composited by sat_sky.frag) takes over the volumetric
     // clouds by its share (CloudParams.farBlend); at 1 the march is not even dispatched (stale image).
     // (With the far layer keeping the storms, cloud.auroraLight.w > 0, the march thinned its other clouds itself and its
@@ -3133,7 +3110,7 @@ void main() {
     imageStore(targetA, coord, vec4(B_total, occKm));
     imageStore(targetB, coord, vec4(A_total, terrainSunT));
     if (fullRes) {
-        imageStore(targetDB, coord, vec4(gBA, cv2Behind ? -1.0 : gBB));   // (-1: the cloud behind the surface, above)
+        imageStore(targetDB, coord, vec4(gBA, gBB));
         // DA.a: the plume / emissive distance (km), negated - 2 when not smoke-dominated (no air pull); -1 = none.
         // (smoke: its distance already capped at the cloud's own, as above: the combine pass has no profile)
         // (the flag: tSmD holds smoke behind the cloud, possibly beyond it: the combine splits without its max())

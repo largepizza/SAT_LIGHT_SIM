@@ -213,7 +213,7 @@ const char *kHelp =
     "const <name|all> on|off [highlight=on|off] | const list; roster list | sets | set <id>|main | remove <name> | add <name>; orbits [state] | <name>|all on|off | terminator|equator on|off | alt <km> | width <px> | opacity <a> | next <name> align|extreme; set <section.key> <value>; get [section[.key]]; expect <key|cine.path> <value> [tol=]; "
     "exposure [auto|hold|fast]; "
     "preset <name>; knockout <none|mask|+key|-key ...> | knockout list; capture <name> [ui=on] [crop=x,y,w,h] [scale=s] [wait=1]; photo <name> [scale=1-4] [frames=N]; "
-    "state [name]; probe <x> <y>; perf [frames=N] [name=]; hitches [clear|threshold <ms>] [top=] [list=]; sweep; shaders reload [march=<spv>] [composite=<spv>] [cdc=<spv>] [brick=<spv>] [nlc=<spv>] [smoke_layer=<spv>] [bolt=<spv>] [sky=<spv>] [sky_taa=<spv>] [sky_lite=<spv>] [wg=<X>x<Y>]; lightning [spawn kind= dist_km= az= ...|check [off]|rebuild|hold [s=]|ground [level=] [line=] [point=] [rain=]|light [side=] [single=] [src_m=] [level=] [ncap=] [e_side=] [e_single=] [e_skin_m=] [e_level=] [e_od=] [e_od_light=] [e_view=]|color [gain=] [core=r,g,b] [sheath=r,g,b] [sheath_share=] [sheath_order=] [sheath_leader=] [sheath_m=] [sheath_taper=] [glow=r,g,b] [glow_share=] [wet=r,g,b] [wet_share=] [wet_wide=] [wet_floor=] [wet_gain=] [rain_floor=] [rain_above_m=] [air=r,g,b] [cloud=r,g,b] [reset=1] [knock=<bits>]|stats on|off|reset|[name]|goto id=|t= [at=] [sync=1]|map [minutes=5] [range=] [rows=] [open=1] [strikes=0|1] [clear=1]] | lightning thunder log on|off|clear | state [name] | save <name> | load <file> | sim [name] [dt_ms=] [seconds=] [speed=] [hold_at=] [hold_s=] [jitter=]; eclipse solar|lunar; skyevents [state]|events|list <kind>|watch <solar|lunar|conjunction|occultation|moonglint|meteors|comet|supernova|cme|cometstorm|row|special <0-3>|aurora [t=]> [n=]|spaceweather; stars [state]|find <name>|select <name>; moonbase [state]|windows [days=] [limit=] [jitter=]|base <i> [lean=] [jitter=]; meteors [state]|count [minutes=] [lm=] [shower=]|force [kind=meteor|fireball|bolide] [shower=] [mag=] [az=] [el=] [v=] [delay=]|go [shower=]; comets [state]|list [days=]|watch [k|great] [days=] [sun_max=] [orbit=1]; aurora [next <kp>|substorm|kp <v>|auto]; missions [state]|go <i|twilight|crew|fury|fury_night> [watch=1]|reflectors [row=<i>]|tab <name>; weather [state]|radar [range=50|150|400] [clouds=] [labels=] [loop=]|go <k> [list=near|world]|watch <k>|cyclones [basin=]|cyclone <name> [go=near|orbit|eye|landfall] [watch=1] [milestone=]|tab <name>; launch [state]|list [hours=]|next [when=any|twilight|day|night]|look [stage=]|select [kind=]|reentry|vent|ship|check|padstats [hours=]; deploy [state]|stats [from=] [to=] [step=]; bookmark add [name] [id=] [scale=] [paused=]|go <n>|update <n>|rename <n> <name>|delete <n>|restore|list; pad <a|b|x|y|start|view|up|down|left|right|...> [x= y=]; fps on|off|state; mouse move dx= dy= [frames=] | mouse click left|right [x= y=] | mouse scroll dy= | mouse aim <Id>[:i] [tol=] [frames=]; hints on|off|reset|state|set <gate> [0|1]|force <n>|gap [s=] [pad=0|1]; events list|state|on|off|fire <id> [total=0|1]|ack [choice=1|2|3] [soft=1]; debugview <off|normals|detail|steps|albedo|shadow|rough|elevzebra|distzebra|oceanrefl..|cloudairsplit..>; ui show|hide|scale <x> [auto=0|1] [dpi=<x>]|open <win> [tab=]|close <win|all>|click <Id>[:i]|hover <Id>[:i]|off|type <text>|key <name>; cine new|name|shot|key|play|export|preview <file> [shot=] [scale=] [fps=]|save|load|state|stop; "
+    "state [name]; probe <x> <y>; perf [frames=N] [name=]; hitches [clear|threshold <ms>] [top=] [list=]; sweep; shaders reload [march=<spv>] [composite=<spv>] [cdc=<spv>] [far=<spv>] [brick=<spv>] [nlc=<spv>] [smoke_layer=<spv>] [bolt=<spv>] [sky=<spv>] [sky_taa=<spv>] [sky_lite=<spv>] [wg=<X>x<Y>]; lightning [spawn kind= dist_km= az= ...|check [off]|rebuild|hold [s=]|ground [level=] [line=] [point=] [rain=]|light [side=] [single=] [src_m=] [level=] [ncap=] [e_side=] [e_single=] [e_skin_m=] [e_level=] [e_od=] [e_od_light=] [e_view=]|color [gain=] [core=r,g,b] [sheath=r,g,b] [sheath_share=] [sheath_order=] [sheath_leader=] [sheath_m=] [sheath_taper=] [glow=r,g,b] [glow_share=] [wet=r,g,b] [wet_share=] [wet_wide=] [wet_floor=] [wet_gain=] [rain_floor=] [rain_above_m=] [air=r,g,b] [cloud=r,g,b] [reset=1] [knock=<bits>]|stats on|off|reset|[name]|goto id=|t= [at=] [sync=1]|map [minutes=5] [range=] [rows=] [open=1] [strikes=0|1] [clear=1]] | lightning thunder log on|off|clear | state [name] | save <name> | load <file> | sim [name] [dt_ms=] [seconds=] [speed=] [hold_at=] [hold_s=] [jitter=]; eclipse solar|lunar; skyevents [state]|events|list <kind>|watch <solar|lunar|conjunction|occultation|moonglint|meteors|comet|supernova|cme|cometstorm|row|special <0-3>|aurora [t=]> [n=]|spaceweather; stars [state]|find <name>|select <name>|skymag [az= el=]; moonbase [state]|windows [days=] [limit=] [jitter=]|base <i> [lean=] [jitter=]; meteors [state]|count [minutes=] [lm=] [shower=]|force [kind=meteor|fireball|bolide] [shower=] [mag=] [az=] [el=] [v=] [delay=]|go [shower=]; comets [state]|list [days=]|watch [k|great] [days=] [sun_max=] [orbit=1]; aurora [next <kp>|substorm|kp <v>|auto]; missions [state]|go <i|twilight|crew|fury|fury_night> [watch=1]|reflectors [row=<i>]|tab <name>; weather [state]|radar [range=50|150|400] [clouds=] [labels=] [loop=]|go <k> [list=near|world]|watch <k>|cyclones [basin=]|cyclone <name> [go=near|orbit|eye|landfall] [watch=1] [milestone=]|tab <name>; launch [state]|list [hours=]|next [when=any|twilight|day|night]|look [stage=]|select [kind=]|reentry|vent|ship|check|padstats [hours=]; deploy [state]|stats [from=] [to=] [step=]; bookmark add [name] [id=] [scale=] [paused=]|go <n>|update <n>|rename <n> <name>|delete <n>|restore|list; pad <a|b|x|y|start|view|up|down|left|right|...> [x= y=]; fps on|off|state; mouse move dx= dy= [frames=] | mouse click left|right [x= y=] | mouse scroll dy= | mouse aim <Id>[:i] [tol=] [frames=]; hints on|off|reset|state|set <gate> [0|1]|force <n>|gap [s=] [pad=0|1]; events list|state|on|off|fire <id> [total=0|1]|ack [choice=1|2|3] [soft=1]; debugview <off|normals|detail|steps|albedo|shadow|rough|elevzebra|distzebra|oceanrefl..|cloudairsplit..|mwskymag>; ui show|hide|scale <x> [auto=0|1] [dpi=<x>]|open <win> [tab=]|close <win|all>|click <Id>[:i]|hover <Id>[:i]|off|type <text>|key <name>; cine new|name|shot|key|play|export|preview <file> [shot=] [scale=] [fps=]|save|load|state|stop; "
     "window <W>x<H>; path clear|key <t> ...|goto <t>|play [fps=] [record=] [frames=] [video=]; video start [name] [fps=] [scale=] [ui=on] [sound=all|ambience|off]|stop|state; overlay text|label|clear ...; "
     "audio [state [name]] | audio record <name> [seconds=] [bus=] [solo=<layer>[+<layer>]] | audio expect <layers> [absent=] | "
     "audio force <layer> <gain|off> | audio music [next|prev|pause|play|end] | audio tonality [wait]; "
@@ -628,6 +628,11 @@ json SatelliteSim::harnessStateJson()
                        // (2026-11-21) the models drawn as meshes in the last frame's scene pass (satellites, stations,
                        // rockets, pads): 0 under Potato or the sat_meshes knockout, > 0 on Planetarium beside a model
                        {"meshes_drawn", meshDrawn.size()},
+                       // (2026-12-08) the Sun's shadow maps of the last frame's scene pass: layers drawn (heroes, at
+                       // most 4; 0 with photometry.mesh_shadow_maps off) and the instance draws into them (a hero +
+                       // the neighbours inside its frustum)
+                       {"mesh_shadow_layers", meshRendererInit ? meshRenderer.shadowLayersLast() : 0u},
+                       {"mesh_shadow_draws", meshRendererInit ? meshRenderer.shadowDrawsLast() : 0u},
                        // close-range positions (2026-11-21): the satellites the GPU listed within near_radius_m of the
                        // eye last frame, and how many the CPU placed in double for this frame's dispatch
                        {"near_listed", nearCandTotal}, {"near_exact", nearExactUsed}, {"near_radius_m", nearRadiusM},
@@ -1140,11 +1145,9 @@ json SatelliteSim::harnessStateJson()
         j["weather"] = w;
     }
     j["state_ms"]["weather"] = (harness::nowS() - tW0) * 1000.0;
-    static const char *kBucketKeys[8] = {"scene_depth", "beam_cloud_block", "orbit_compute", "cloud_march",
-                                         "flare_compute", "sky_background_draw", "satellite_star_draw", "ui_overlay"};
     json g;
-    for (int b = 0; b < 8; ++b)
-        g[kBucketKeys[b]] = gpuMsRaw[b];
+    for (int b = 0; b < kGpuBuckets; ++b)
+        g[kGpuBucketKeys[b]] = gpuMsRaw[b];
     g["total"] = gpuMsRawTotal;
     j["gpu_ms_last_frame"] = g;
     j["gpu_ms_smoothed_total"] = gpuMsTotalSmoothed;
@@ -5297,11 +5300,9 @@ Status SatelliteSim::harnessExec(harness::Active &a)
                 a.scratch["tots"].push_back(gpuMsRawTotal);
                 if (gpuMsRawTotal > a.scratch.value("worst", 0.0))
                 {
-                    static const char *kB[8] = {"scene_depth", "beam_cloud_block", "orbit_compute", "cloud_march",
-                                                "flare_compute", "sky_background_draw", "satellite_star_draw", "ui_overlay"};
                     json w;
-                    for (int b = 0; b < 8; ++b)
-                        w[kB[b]] = gpuMsRaw[b];
+                    for (int b = 0; b < kGpuBuckets; ++b)
+                        w[kGpuBucketKeys[b]] = gpuMsRaw[b];
                     w["frame"] = i;
                     a.scratch["worst"] = (double)gpuMsRawTotal;
                     a.scratch["worstFrame"] = w;
@@ -6752,7 +6753,7 @@ Status SatelliteSim::harnessExec(harness::Active &a)
             fail("shaders reload: wg=<X>x<Y>");
         ctx_->capturePipelineStats = true;   // the statistics below need it; startup does not ask for it
         const std::string err = reloadCloudsV2Shaders(*ctx_, c.str("march"), stats, wgX, wgY, c.str("resolve"), c.str("lightning"),
-                                                        c.str("composite"), c.str("cdc"));
+                                                        c.str("composite"), c.str("cdc"), c.str("far"));
         ctx_->capturePipelineStats = false;
         if (!err.empty())
             fail("shaders reload: " + err);
@@ -6868,13 +6869,14 @@ Status SatelliteSim::harnessExec(harness::Active &a)
                 idx = i;
         // Ocean views (sat_sky.frag, 2026-09-30) sit at 40..45.
         static const char *kOceanViews[] = {"oceanrefl", "oceanfresnel", "oceanstate", "oceansurf", "oceannormal", "oceanshore",
-                                            "cloudairsplit", "cloudtrans", "cloudrad", "cloudalpha", "oceanshadow", "beamground"};
-        for (int i = 0; i < 12; ++i)
+                                            "cloudairsplit", "cloudtrans", "cloudrad", "cloudalpha", "oceanshadow", "beamground",
+                                            "mwskymag"};
+        for (int i = 0; i < 13; ++i)
             if (v == kOceanViews[i])
                 idx = 40 + i;
         if (idx < 0 && !v.empty() && isdigit((unsigned char)v[0]))
             idx = (int)parseNum(v, "debugview");
-        if (idx < 0 || (idx >= viewCount && (idx < 40 || idx > 51)))
+        if (idx < 0 || (idx >= viewCount && (idx < 40 || idx > 52)))
             fail("debugview: off | normals | detail | steps | albedo | shadow | rough | elevzebra | distzebra | erosion | "
                  "terms | direct | skyamb | night | moon | aurora | gates | factors | skyambraw | suntint | aofactors | "
                  "day | nightmap | geodot | sunvis | nightsky | citylights | solar "
@@ -7575,8 +7577,7 @@ Status SatelliteSim::harnessExec(harness::Active &a)
     // ── perf ────────────────────────────────────────────────────────────────────
     if (n == "perf")
     {
-        static const char *kBucketKeys[8] = {"scene_depth", "beam_cloud_block", "orbit_compute", "cloud_march",
-                                             "flare_compute", "sky_background_draw", "satellite_star_draw", "ui_overlay"};
+        static constexpr const char *const *kBucketKeys = kGpuBucketKeys;
         static const char *kCpuKeys[CPU_COUNT] = {"build_ui", "update_positions", "beam_readback", "update_stars",
                                                   "light_pollution_dome", "update_planets", "orbit_rebake", "kessler", "launches"};
         constexpr int kWarmup = 3; // gpuMsRaw lags a frame; skip the frames around the command itself
@@ -7585,7 +7586,7 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         {
             if (!ctx_ || ctx_->timestampPeriodNs <= 0.0)
                 fail("perf: GPU timestamp queries are not supported on this device");
-            a.scratch["gpu"] = std::vector<double>(8, 0.0);
+            a.scratch["gpu"] = std::vector<double>(kGpuBuckets, 0.0);
             a.scratch["cpu"] = std::vector<double>(CPU_COUNT, 0.0);
             a.scratch["totals"] = json::array();
             a.scratch["walls"] = json::array();
@@ -7598,7 +7599,7 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         a.scratch["last"] = now;
         if (a.frame > kWarmup)
         {
-            for (int b = 0; b < 8; ++b)
+            for (int b = 0; b < kGpuBuckets; ++b)
                 a.scratch["gpu"][b] = a.scratch["gpu"][b].get<double>() + gpuMsRaw[b];
             for (int k = 0; k < CPU_COUNT; ++k)
                 a.scratch["cpu"][k] = a.scratch["cpu"][k].get<double>() + cpuMsRaw[k];
@@ -7628,7 +7629,7 @@ Status SatelliteSim::harnessExec(harness::Active &a)
             return json{{"mean", sum / v.size()}, {"min", v.front()}, {"p50", q(0.5)}, {"p90", q(0.9)}, {"max", v.back()}};
         };
         json g;
-        for (int b = 0; b < 8; ++b)
+        for (int b = 0; b < kGpuBuckets; ++b)
             g[kBucketKeys[b]] = a.scratch["gpu"][b].get<double>() / frames;
         json cpu;
         for (int k = 0; k < CPU_COUNT; ++k)

@@ -1,5 +1,35 @@
 # Changelog
 
+## v1.2.7 — 2026-12-09
+
+A model rendering release: satellites, stations, rockets and pads are drawn at the window's full resolution with 4x
+anti-aliasing at every preset and render scale, with shadow maps, and are sorted against clouds and air by their real
+depth. Daytime clouds from high orbit are white again, and the Milky Way washes out under lit Reflect beams as the
+stars do.
+
+### Changed
+
+- **Models are drawn at full resolution with 4x anti-aliasing, whatever the render scale.** They no longer pass through the sky's render scale and temporal filter: panels, trusses and thin parts stay crisp and steady while you ride with a satellite or lower the render scale, and clouds and plumes no longer leave a low-resolution fringe round a model.
+- **Models sit correctly in the air and cloud.** The haze in front of a distant pad or rocket comes from the sky's own air volume, and a cloud or plume covers only the part of a model that is behind it.
+- **One shared environment probe lights every model in the scene** (reflections and ambient light), refreshed one face a frame. Less video memory, the same picture.
+- Faster with models in view: the ISS filling the frame 17.3 -> 13.6 ms a frame, a Starship launch 18.6 -> 16.7 ms (RTX 3070 Ti, 1920x1009).
+
+### Added
+
+- **Model shadow maps** (Settings -> Photometry, `photometry.mesh_shadow_maps`, on by default). The Sun's shadows on the four largest models in view, and on the one you follow or have selected, come from shadow maps: trusses cast shadows, and neighbours shadow each other (a rocket and its tower, a docked capsule and the station). Shadow edges are softer than before on station close-ups; turning it off restores the built-in shadows.
+- Performance tab: three more GPU buckets (environment probes, model scene, sharp reflections).
+
+### Fixed
+
+- **A nearby model no longer vanishes for single frames when its dark side faces you.** Riding with a Starmind
+  satellite towards sunset, a cluster neighbour in front of the Sun dropped out on some frames and the Sun flashed
+  through it.
+- **Aliasing and shimmer on models** when the render scale is below 100% or the camera rides with a satellite.
+- A model hidden behind a cloud or a ridge no longer blooms or glints through it.
+- Daytime clouds seen from high orbit are white again, not blue-grey: the far cloud layer (drawn from a few hundred km up) is now seen through the air in front of it, as the nearer clouds are, and under a high Sun it is as thick as the clouds themselves (its "Far cloud layer density" setting now applies under a low Sun, where it stands in for the tops' shadows). Zooming out over a cloud deck no longer turns it bluer and dimmer where the far layer takes over.
+- **The Milky Way washes out under lit Reflect beams as the stars do.** Near a lit site the band (and the zodiacal light, and the band's reflection in the sea) is gated by the same sky brightness that hides the faint stars, instead of a separate dimming that let it show through a beam column. Unchanged under a dark sky with no beams.
+- With the Sun behind a model, the Sun's lens flare glow no longer shows round it in parts of the sky, which left a black rectangle in the glare. The Sun's glare and flare now fade with the share of its disc a model covers, so a Sun passing a panel's edge no longer blinks.
+
 ## v1.2.6 — 2026-12-07
 
 A Starmind attitude release: the brightness-mitigated Starmind fly a Sun-tracking floor benchmarked with the

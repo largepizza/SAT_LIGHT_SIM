@@ -293,8 +293,12 @@ layout(set = 0, binding = 19) uniform sampler2D sceneDepthTex;
 layout(set = 0, binding = 26, std430) readonly buffer TerrainFrame { vec4 terrainFrame; };
 // Phase 4c — satellite meshes (SatMeshRenderer's scene pass, full swap extent). Storage images, not
 // samplers: this shader is one binding from the 16 sampled-image floor (CLAUDE.md, hardware table).
-layout(set = 0, binding = 22, rgba32f) uniform readonly image2D meshColorImg; // pre-exposure radiance
-layout(set = 0, binding = 23, r32f)    uniform readonly image2D meshDistImg;  // true distance, 0 = none
+// (Binding 22 was the satellite meshes' radiance until 2026-12-08. Meshes are no longer drawn by this pass:
+// mesh_deferred_light.comp lights and resolves them at the swapchain's resolution and mesh_composite.frag blends them
+// over this pass's output, whatever scale it rendered at. Binding 23, their distance at the swapchain's resolution
+// (|t|, 0 = no mesh), is read only at the Sun's own place on screen: a mesh in front of the Sun hides its glare and
+// its lens flare, as terrain does.)
+layout(set = 0, binding = 23, r32f)    uniform readonly image2D meshDistImg;
 #ifdef SKY_ENV
 // The star catalogue for the env renderer (2026-09-25; the main view draws stars as points, which a
 // probe or a mirror never saw): SatelliteSim::createStarEnvBuffer. starHdr0 = the point model
@@ -2880,156 +2884,39 @@ vec3 auroraGlowAt(vec3 posDirECEF, vec3 sunDirECEF, float t, float storm) {
 // bokehMult: independent brightness scalar for the ghost/bokeh elements (f2–f6).
 // Use a small value (e.g. 0.3) for satellites, larger (e.g. 2.0) for the sun.
 // Separates corona brightness (intens) from artifact brightness (bokehMult).
-vec3 lensFlare(vec2 uv, vec2 pos, float intens, float bokehMult) {
-
-    // uvd: radially distorted UV -- uv * |uv|.
-    // Near screen centre uvd ~= 0; toward edges it bends outward.
-    // Ghost artifacts use uvd so their positions follow the curved optical path
-    // of real multi-element lens reflections.
-    vec2 uvd = uv * length(uv);
-
-    // d: displacement from current fragment to source.
-    vec2 d = uv - pos;
-
-    // dist: radius^0.1 -- nearly 1.0 everywhere, dips to 0 right at the source.
-    // Used as a small radial term in f0's shimmer modulation.
-    float dist = pow(length(d), 0.1);
-
-    // ang: polar angle [-pi, +pi] around the source.
-    // Used to sample the noise texture angularly so the corona has irregular lobes.
-    float ang = atan(d.y, d.x);
-
-    // ── Angular corona noise via texture lookup ────────────────────────────────
-    // Replicates the original ShaderToy formula:
-    //   noise(sin(ang*4 + pos.x)*4 - cos(ang*3 + pos.y))
-    //
-    // The argument is a smoothly-varying scalar that changes both with the angle
-    // around the source (ang) and with the source's screen position (pos.x, pos.y).
-    // This means each satellite at a different screen position has a unique corona
-    // shape -- the lobes don't align between adjacent satellites.
-    //
-    // Mapping the scalar to a UV coordinate for noiseTex:
-    //   We use a 1D slice along the texture's x-axis (v = 0.5, middle row).
-    //   The u coordinate wraps via the REPEAT sampler so any float value is valid.
-    //   The noise value (red channel) is then passed into sin(...*16)*0.1 which
-    //   creates fine angular variation (+/-10%) around the corona rim.
-    // noiseSeed is a smoothly-varying float that changes with angle and source position.
-    // We map it into [0,1] UV space by dividing by the expected range (~8) and adding
-    // 0.5 to centre it, then rely on REPEAT wrapping for values outside [0,1].
-    // Using fract() explicitly makes the wrapping behaviour unambiguous.
-    // The v coordinate is fixed at 0.25 (upper quarter of texture, away from the
-    // edge to avoid any border artifacts on some hardware).
-    float noiseSeed = sin(ang * 4.0 + pos.x) * 4.0 - cos(ang * 3.0 + pos.y);
-    float noiseU    = fract(noiseSeed * 0.125 + 0.5); // map [-8,+8] -> [0,1], wrapping
-    float angNoise  = texture(noiseTex, vec2(noiseU, 0.25)).r;
-
-    // ── Source glow: Lorentzian corona centered on the source ─────────────────
-    // The Lorentzian  1/(r * scale + 1)  is wider and softer than a Gaussian,
-    // matching real lens-coating scatter on a bright point source.
-    //
-    float scale = 1200.0; // corona radius: higher = tighter. 60 = wide (visible at 200px), 1200 = tight (visible at ~15px)
-    //   r = 0.005 (~5px at 1080p):  f0 = 1/(0.005*60+1) = 0.77
-    //   r = 0.02  (~22px):          f0 = 1/(0.02 *60+1) = 0.45
-    //   r = 0.05  (~54px):          f0 = 1/(0.05 *60+1) = 0.25
-    //   r = 0.10  (~108px):         f0 = 1/(0.10 *60+1) = 0.14
-    //   r = 0.20  (~216px):         f0 = 1/(0.20 *60+1) = 0.077
-    // This gives a wide, visible corona that extends well past the satellite dot
-    // and fades naturally without a hard edge.  The old scale of 200 fell to
-    // <0.05 at only 50px, making the corona invisible at our additive blend scale.
-    //
-    // The modulation line applies the noise-driven angular shimmer:
-    //   sin(angNoise * 16) * 0.1  -- fine ripple from texture (+/- 10% per lobe)
-    //   dist * 0.1                -- barely-there radial taper (~constant ~1)
-    //   + 0.8                     -- base boost so the corona is always bright
-    // sin(noise*16) oscillates rapidly around the corona, creating 8-16 irregular
-    // bright lobes -- the airy-disk / human-eye diffraction pattern.
-    float f0 = 1.0 / (length(d) * scale + 1.0);
-    f0 = f0 + f0 * (sin(angNoise * 16.0) * 20.8 + dist);
-    // Scale by intensity so dimmer satellites have a proportionally smaller corona.
-    f0 *= 0.1;// + intens * 0.5);
-
-    // ── Large near-source bloom: soft blob mirrored through screen centre ──────
-    // Placed at -1.2*pos (reflected slightly beyond centre).
-    // Represents light that bounced backward through the lens and re-emerged near
-    // the entrance pupil.  Multiplier 4.0 (reduced from original 7.0) and
-    // contribution capped below to prevent peripheral over-saturation.
-    float f1 = max(0.01 - pow(length(uv + 1.2 * pos), 1.9), 0.0) * 4.0;
-    f1 *= 0.6;
-
-    // ── Ghost artifacts: fade when source is near screen centre ───────────────
-    // When pos ~= (0,0) (looking directly at the source), uvd + k*pos ~= uvd,
-    // which is nearly zero everywhere near centre.  The Lorentzian denominator
-    // (1 + 32*r^2) then approaches 1 everywhere, lighting up the entire screen.
-    //
-    // ghostFade = smoothstep(0.03, 0.12, |pos|):
-    //   source within ~3% screen height of centre: ghosts = 0
-    //   source more than 12% screen height off-centre: ghosts full
-    // This also makes physical sense: looking directly at the source means ghost
-    // reflection paths don't form visible off-axis elements.
-    float ghostFade = smoothstep(0.03, 0.12, length(pos));
-
-    // ── Bokeh halos: large circular rings reflected through screen centre ──────
-    // Classic rainbow-ringed bokeh circles opposite the source.
-    // Lorentzian  1/(1 + 32*r^2)  matches wide, soft real ghost disc profiles.
-    // Three slightly offset RGB positions produce chromatic aberration fringing.
-
-    // Cubed (2026-10-21 QA): the plain Lorentzian's tail (half brightness at 0.18 of the screen, a quarter at 0.3)
-    // laid a ~0.05 linear brown wash over half the frame whenever the Sun was in view from orbit, and a backlit
-    // station 150 m away (its earthlit side ~0.003) disappeared under it. A ghost is a disc with an edge, not a veil.
-    float f2  = pow(1.0/(1.0 + 32.0*pow(length(uvd + 0.80*pos), 2.0)), 3.0) * 0.25 * bokehMult;
-    float f22 = pow(1.0/(1.0 + 32.0*pow(length(uvd + 0.85*pos), 2.0)), 3.0) * 0.23 * bokehMult;
-    float f23 = pow(1.0/(1.0 + 32.0*pow(length(uvd + 0.90*pos), 2.0)), 3.0) * 0.21 * bokehMult;
-
-    // ── Star-shaped secondary bokeh (between source and centre) ───────────────
-    // uvx = 1.5*uv - 0.5*uvd.  The 2.4 exponent gives a slightly star-shaped
-    // profile (intermediate between circle and square).
-    // RGB variants at 0.40/0.45/0.50*pos create a second tier of chromatic split.
-    vec2 uvx = mix(uv, uvd, -0.5);
-    float f4  = max(0.01 - pow(length(uvx + 0.40*pos), 2.4), 0.0) * 6.0;
-    float f42 = max(0.01 - pow(length(uvx + 0.45*pos), 2.4), 0.0) * 5.0;
-    float f43 = max(0.01 - pow(length(uvx + 0.50*pos), 2.4), 0.0) * 3.0;
-
-    // ── Compact sparkle dots along the flare axis ─────────────────────────────
-    // High exponent (5.5) = sharp dropoff = tight bright pinpoints at 0.2/0.4/0.6*pos.
-    uvx = mix(uv, uvd, -0.4);
-    float f5  = max(0.01 - pow(length(uvx + 0.20*pos), 5.5), 0.0) * 2.0;
-    float f52 = max(0.01 - pow(length(uvx + 0.40*pos), 5.5), 0.0) * 2.0;
-    float f53 = max(0.01 - pow(length(uvx + 0.60*pos), 5.5), 0.0) * 2.0;
-
-    // ── Broad streaks on the camera-side of centre ────────────────────────────
-    // Negative multiplier places these between centre and the source.
-    // Low exponent (1.6) = broad, diffuse -- reads as a smear on the front element.
-    uvx = mix(uv, uvd, -0.5);
-    float f6  = max(0.01 - pow(length(uvx - 0.300*pos), 1.6), 0.0) * 6.0;
-    float f62 = max(0.01 - pow(length(uvx - 0.325*pos), 1.6), 0.0) * 3.0;
-    float f63 = max(0.01 - pow(length(uvx - 0.350*pos), 1.6), 0.0) * 5.0;
-
-    // (A "radial ray fan" sunburst stand-in for screen-space godrays lived here briefly,
-    // 2026-07-29 — reverted same day per user feedback: too sharply-defined/star-like for the
-    // soft, astigmatism-like human-eye look this flare is going for, and made the many-satellite
-    // Reflect-Orbital case look worse, not better. The prior streak/bokeh terms above (f4-f6) are
-    // the preferred "spike" look. Screen-space godrays remain a real, unimplemented want — see
-    // TERRAIN_PLAN.md's follow-up log for the "threshold + depth-subtract + radial blur" direction
-    // proposed instead.)
-
-    // ── Assemble ──────────────────────────────────────────────────────────────
-    vec3 c = vec3(0.0);
-
-    // Source corona -- achromatic (warm white set by call-site tint).
-    c += vec3(f0);
-    c += vec3(f1 * 0.5);  // bloom at -1.2*pos
-
-    // Ghost terms: chromatic, gated by ghostFade to prevent centre blowout.
-    // bokehMult independently scales all ghost/reflection artifacts from the corona (f0).
-    c.r += (f2  + f4  + f5  + f6)  * 0.4 * ghostFade * bokehMult;
-    c.g += (f22 + f42 + f52 + f62) * 0.4 * ghostFade * bokehMult;
-    c.b += (f23 + f43 + f53 + f63) * 0.4 * ghostFade * bokehMult;
-
-    // Slight vignette: outer screen positions have more lens distortion.
-    c = c * 1.3 - vec3(length(uvd) * 0.05);
-
-    return max(c, vec3(0.0));
+#include "lens_flare.glsl" // vec3 lensFlare(uv, pos, intens, bokehMult), shared with mesh_deferred_light.comp
+#ifndef SKY_ENV
+#include "sun_disc_taps.glsl"
+// The share of the Sun's drawn disc (centre uvC, radius rUv in uv-y units) seen past the surfaces in front: the
+// veil's (glare lobes + corona) and the lens flare's, identical in mesh_deferred_light.comp's sunDiscSeen. A tap is
+// hidden by a satellite mesh (any of its pixel's four samples: the distance target != 0) or by the scene depth's
+// surface: for the veil only one nearer than the sea-level sphere (its visible share already holds the horizon), taps
+// off screen skipped; for the flare any surface, taps clamped to the screen (its centre test did both).
+float sunDiscSeen(vec2 uvC, float rUv, vec3 obsPos, bool flare)
+{
+    float tHFs = tan(pc.fovYRad * 0.5);
+    ivec2 msz  = imageSize(meshDistImg);
+    float ss = 0.0, ns = 0.0;
+    for (int k = 0; k < SUN_DISC_TAPS; ++k) {
+        vec2 uk = uvC + rUv * vec2(kSunDiscTap[k].x / pc.aspect, kSunDiscTap[k].y);
+        if (flare) uk = clamp(uk, vec2(0.0), vec2(0.99999));
+        else if (any(lessThan(uk, vec2(0.0))) || any(greaterThanEqual(uk, vec2(1.0)))) continue;
+        bool  hid = imageLoad(meshDistImg, ivec2(uk * vec2(msz))).r != 0.0;
+        float dk  = texture(sceneDepthTex, uk).r;
+        if (!hid && dk < kNoSurfaceT * 0.5) {
+            if (flare) hid = true;
+            else {
+                vec3  ck3 = normalize(vec3((uk.x - 0.5) * pc.aspect * 2.0 * tHFs, -(uk.y - 0.5) * 2.0 * tHFs, -1.0));
+                float tSk = raySphere(obsPos, transpose(mat3(pc.skyView)) * ck3, R_EARTH).x;
+                hid = tSk <= 0.0 || dk < 0.98 * tSk;
+            }
+        }
+        ss += hid ? 0.0 : 1.0;
+        ns += 1.0;
+    }
+    return ns > 0.0 ? ss / ns : 1.0;
 }
+#endif
 
 // ── Ocean wave functions (adapted from "Seascape" by Alexander Alekseev aka TDM, 2014)
 // License: CC-BY-NC-SA 3.0 — tdmaav@gmail.com
@@ -4115,6 +4002,29 @@ float moonSkyBgMag(float bgMag, float moonK) {
     return -(1.0 / kM) * log(exp(-kM * bgMag) + moonK * exp(-kM * 18.0));
 }
 
+#ifndef SKY_LITE
+// The Reflect-Orbital beams' glow as SKY BRIGHTNESS (2026-12-08, issue_20261208_232622 "Milky way brightness gating"):
+// the stars' model term for term (SatelliteSim::starSkyLum, the naked-eye limit's grid), so a sky that gates the faint
+// stars out gates the band out too. beamGlowDome[] = sat_orbit.comp's raw glow per sector (fixed point x4096) hugging the
+// low sky (0.25 / (el + 0.25))^2; cloud.mwStar2.w = the isotropic glow near a lit site (SatelliteSim::beamSkyIsoRaw);
+// faded out over 10-25 km of eye height. The stars take 4 x raw x an 18 mag/arcsec^2 sky: returned here as a ratio to
+// the natural 22 one (x 10^1.6), darkSkyArtRatio's unit. 0 with no beam lit (a dark site is unchanged).
+float beamSkyRatio(vec3 dir, float eyeH) {
+    float secF  = mod(atan(dir.x, dir.y) + 6.283185307, 6.283185307) * (16.0 / 6.283185307) - 0.5;
+    int   s0    = int(floor(secF));
+    float sf    = secF - float(s0);
+    s0 = ((s0 % 16) + 16) % 16;
+    float rawAz = mix(float(beamGlowDome[s0]), float(beamGlowDome[(s0 + 1) % 16]), sf) * (1.0 / 4096.0);
+    float elF   = 0.25 / (max(dir.z, 0.0) + 0.25);
+    return (1.0 - smoothstep(10000.0, 25000.0, eyeH)) * max(rawAz * elF * elF, cloud.mwStar2.w) * (4.0 * 39.810717);
+}
+// A light of `ratio` x the natural sky added to a background, in linear light (as moonSkyBgMag).
+float skyBgMagAdd(float bgMag, float ratio) {
+    const float kM = 0.4 * 2.302585093;
+    return -(1.0 / kM) * log(exp(-kM * bgMag) + ratio * exp(-kM * kSkyMagPristine));
+}
+#endif
+
 void main() {
     // Runtime-tunable scattering strength — shadows the physical base constants (common.glsl)
     // with the user-facing "Rayleigh gain"/"Mie/haze gain" sliders, visible to every use of
@@ -4643,30 +4553,9 @@ void main() {
     // Effective surface distance: terrain if found, else sea level
 #ifdef SKY_ONLY
     const float tSurface = -1.0;
-    const bool  meshHit  = false;
-    const float tMesh    = 0.0;
-    const ivec2 meshPx   = ivec2(0);
 #else
+    // (Satellite meshes are not this pass's surfaces since 2026-12-08: mesh_composite.frag draws them over its output.)
     float tSurface = (tHit > 0.0) ? tHit : tSeaLvl;
-
-    // ── Phase 4c: a satellite mesh nearer than terrain/ocean is this pixel's surface ──────────
-#if defined(SKY_ENV) || defined(SKY_OCEAN_ONLY)
-    const bool meshHit = false; // meshes route to MIXED_FULL (or probes see no meshes)
-    const float tMesh  = 0.0;
-    const ivec2 meshPx = ivec2(0);
-#else
-#ifdef SKY_LITE
-    ivec2 meshPx  = ivec2(gl_FragCoord.xy);
-#else
-    ivec2 meshTexSize = imageSize(meshDistImg);
-    ivec2 meshPx  = min(ivec2(gl_FragCoord.xy / vec2(cloud.skyScreenW, cloud.skyScreenH) * vec2(meshTexSize)),
-                        meshTexSize - 1);
-#endif
-    float tMesh   = imageLoad(meshDistImg, meshPx).r;
-    bool  meshHit = tMesh > 0.0 && (tSurface <= 0.0 || tMesh < tSurface);
-    if (meshHit)
-        tSurface = tMesh;
-#endif
 #endif // !SKY_ONLY
 
     // ── Half-resolution cloud composite sample (hoisted early) ─────────────────
@@ -4725,7 +4614,6 @@ void main() {
     // neighbors.
     vec3  cloudARgb = vec3(0.0);
     vec3  cloudBRgb = vec3(0.0);
-    bool  meshTexelTested = false;   // the mesh's depth test already applied per texel (the joint-bilateral below)
 #ifndef SKY_LITE
     float tCloudOccEdge   = -2.0;    // the opaque cloud's distance (km, -1 none) from the joint-bilateral's texels; -2 unset
 #endif
@@ -4766,14 +4654,7 @@ void main() {
             float lDk = log(max(texelFetch(sceneDepthTex, clamp(i0 + ivec2(k & 1, k >> 1), ivec2(0), ds - 1), 0).r, 1.0));
             dMin = min(dMin, lDk); dMax = max(dMax, lDk);
         }
-        // A mesh pixel always takes this path, and tests each texel's composite against the mesh on its own
-        // (2026-10-21, issue 20261021_174219: "artifacting on trusses"). The test used to be ONE filtered alpha after
-        // the blend (kM below): at a silhouette it averaged a texel marched to the mesh (the fog in front, near) with
-        // one marched past it (a cloud bank tens of km out), called the result "behind" and dropped the fog in front
-        // too, so every mesh edge against cloud was a dark half-res staircase (a catch tower's edge, the mount).
-        // (Merged 2026-10-22 into the 5x5 depth-texel weighting: on a cloud grid finer than the depth's, the test takes
-        // the four cloud texels round the depth texel's centre, never a filtered alpha.)
-        if (dMax - dMin > 0.1 || lF - dMax > 0.1 || meshHit) {
+        if (dMax - dMin > 0.1 || lF - dMax > 0.1) {
             ivec2 cs = textureSize(cloudTargetA, 0);
             vec3  sa = vec3(0.0), sb = vec3(0.0);
             float sw = 0.0, so = 0.0, sd = 0.0;   // + the opaque share and its distance (tCloudOcclude, below)
@@ -4787,15 +4668,6 @@ void main() {
                 vec2  uq = (vec2(tq) + 0.5) / vec2(ds);
                 vec3  ak = textureLod(cloudTargetA, uq, 0.0).rgb;
                 vec3  bk = textureLod(cloudTargetB, uq, 0.0).rgb;
-                if (meshHit) {   // (same test as kM below, per texel; the no-cloud marker is far past any mesh)
-                    vec4 ga = (cs == ds) ? vec4(texelFetch(cloudTargetA, tq, 0).a)
-                                         : textureGather(cloudTargetA, uq, 3);
-                    float kMk = 0.0;
-                    for (int g = 0; g < 4; ++g)
-                        kMk += 0.25 * (1.0 - smoothstep(tMesh, tMesh * 1.25 + 20.0, abs(ga[g]) * 1000.0));
-                    ak *= kMk;
-                    bk = mix(vec3(1.0), bk, kMk);
-                }
                 sa += w * ak;
                 sb += w * bk;
                 sw += w;
@@ -4809,7 +4681,6 @@ void main() {
             if (sw > 0.0) {
                 cloudARgb = sa / sw;
                 cloudBRgb = sb / sw;
-                meshTexelTested = meshHit;
                 tCloudOccEdge = (so >= 0.5 * sw) ? sd / max(so, 1e-9) : -1.0;
             }
         }
@@ -4821,10 +4692,7 @@ void main() {
     // (its clouds are faded out by the same share in cloud_march.comp; aurora, airglow and beam light stay
     // in front): color' = (color T_f + B_f) T + A.
     float farOpq = 0.0, tFarL = 1e12;
-    // A mesh nearer than the layer hides it (2026-11-30, issue_20261130_225726): a mesh pixel's cloud test ran above, before
-    // this composite, so the layer was drawn over every satellite model -- over a Reflect mirror from 16 m, the main
-    // view's Earth as a dark crescent across the reflection.
-    if (cloud.farBlend > 0.0 && !(meshHit && tMesh < raySphere(obsPos, dir, R_EARTH + 1500.0).x)) {
+    if (cloud.farBlend > 0.0) {
         float tFarS = raySphere(obsPos, dir, R_EARTH + 1500.0).x;
 #ifdef SKY_LITE
         float farK  = cloud.farBlend;
@@ -6040,22 +5908,7 @@ void main() {
     // optical depth from the observer to the surface. Transmittance = e^(-tau).
     // We ADD attenuated surface colour to the atmosphere scatter already in `color`.
 #ifndef SKY_ONLY
-    if (meshHit) {
-        // Phase 4c: the mesh's own radiance, lit in sat_mesh.frag, through the air in front of it.
-        vec3 meshAttn = exp(-(BETA_R * odR_cam + BETA_M * 1.1 * odM_cam));
-        vec3 mRad = imageLoad(meshColorImg, meshPx).rgb * meshAttn;
-#if !defined(SKY_LITE) && !defined(SKY_ENV)
-        // Dark-sky shadow toe lift (2026-11-30): when the camera is dark-adapted enough to show stars, faint
-        // Earth-lit faces (L ~ 0.001..0.05) are lifted gently so they read as softly illuminated rather than
-        // pitch black, narrowing the display gap to unresolved points while leaving sunlit faces (L >= 0.3) untouched.
-        float mDay = clamp((sunDirENU.w + 0.2) / 1.2, 0.0, 1.0);
-        float mNight = 1.0 - smoothstep(0.0, 0.25, mDay);
-        float mLum = dot(mRad, vec3(0.2126, 0.7152, 0.0722));
-        if (mNight > 0.0 && mLum > 1e-6)
-            mRad *= 1.0 + 2.2 * exp(-mLum * 25.0) * mNight;
-#endif
-        color += mRad;
-    } else if (tSurface > 0.0 && max(cloudB.r, max(cloudB.g, cloudB.b)) < SKY_SURF_HIDDEN_T) {
+    if (tSurface > 0.0 && max(cloudB.r, max(cloudB.g, cloudB.b)) < SKY_SURF_HIDDEN_T) {
         // The surface behind (nearly) opaque cloud (2026-10-26): the composite below multiplies it by cloudB.rgb, under
         // SKY_SURF_HIDDEN_T here, so its shading is skipped — from above a cumulus field or a deck most of the terrain / sea
         // was shaded to be multiplied by ~0. Only the sky TAA's sea flag is kept: a sea pixel under opaque cloud gives the
@@ -7796,6 +7649,12 @@ void main() {
                         float tmR = clamp(NK(nkR).z / 0.5, 0.0, 1.0);
                         rMwSkyBgMag = moonSkyBgMag(rMwSkyBgMag, tmR * tmR * NK(nkR).w);
                     }
+#ifdef SKY_ENV
+                    const float rMwBeamR = 0.0;
+#else
+                    float rMwBeamR = beamSkyRatio(reflDir, obsEffH);   // the beams' glow, as the direct view
+                    rMwSkyBgMag = skyBgMagAdd(rMwSkyBgMag, rMwBeamR);
+#endif
                     float rMwLum      = dot(rMwColor, vec3(0.2126, 0.7152, 0.0722));
                     float rMwObjMag   = darkSkySurfMag(rMwLum, kMwRefLum, kMwRefMag,
                                                        kMwMagSpread);
@@ -7808,7 +7667,7 @@ void main() {
                         pow(10.0, -0.4 * atmExtinctionMag(hitPt, reflDir, 0.0, cloud.extinctionCoeff));
 
                     reflColor += rMwColor * darkSkyVis(rMwObjMag, rMwSkyBgMag)
-                               * darkSkyArtContrast(reflDir, 1.0) // as the direct view
+                               / (1.0 + darkSkyArtRatio(reflDir) + rMwBeamR) // as the direct view
                                * extinctionMwRefl * reflCloudOccl * reflTerrainOccl
                                * cloud.oceanMwReflGain * featureReflFade * (1.0 - 0.5 * seaRough);
                 }
@@ -8428,21 +8287,7 @@ void main() {
     // auroraMarchCS, with its own cloud-suppression already applied there using the local cloud
     // opacity. No separate aurora term needed here; it is terrain-occluded at march time along
     // with everything else in the composite.
-    // Review 22b: a satellite mesh nearer than the cloud is in FRONT of it. The march clamps to the half-res scene
-    // depth, which misses a mesh's thin parts (panels, truss), and the far cloud layer has no depth test, so clouds
-    // were composited over the model (user: "clouds visible through sat 3d models"). The cloud's distance is its
-    // signed alpha (km; the no-cloud marker is far past any mesh).
-#ifndef SKY_ENV
-    // Soft over the mesh's own depth (2026-10-20): a burning stage sits INSIDE its exhaust, whose light-weighted
-    // distance (the alpha of a texel with no cloud, cloud_march.comp tEmitNear) is about the hull's own, so a hard
-    // test drew the hull as black blotches through the lit exhaust wherever the billows moved that distance a few
-    // metres behind it. Clouds km in front or behind are unchanged.
-    if (meshHit && !meshTexelTested) {
-        float kM = 1.0 - smoothstep(tMesh, tMesh * 1.25 + 20.0, abs(cloudA.a) * 1000.0);
-        cloudB.rgb = mix(vec3(1.0), cloudB.rgb, kM);
-        cloudA.rgb *= kM;
-    }
-#endif
+    // (A satellite mesh in front of the cloud: mesh_deferred_light.comp, which composites the meshes over this pass.)
     color = color * cloudB.rgb + cloudA.rgb + (cityGlowFront + airFront) * (vec3(1.0) - cloudB.rgb);
 #ifdef SKY_ENV
     // From orbit the curtains are in front of every cloud deck: added on top.
@@ -8529,12 +8374,8 @@ void main() {
     // Review 11: only where the ground (or the limb, for a ray that misses it) is SUNLIT. The curve was fitted
     // to the day side; applied at night its x^2.2 crushed city light, moonlit cloud, airglow and aurora ~10x
     // (the night side from orbit read nearly black; the user's report). Faded over -6 .. +3 deg of Sun there.
-    // Do not crush 3D spacecraft meshes with the Earth-fitted x^2.2 grade (2026-11-30).
-#ifndef SKY_LITE
-    if (cloud.taaJitter.z > 0.0 && !meshHit) {
-#else
+    // (3D spacecraft meshes never take this Earth-fitted grade: they are not drawn by this pass.)
     if (cloud.taaJitter.z > 0.0) {
-#endif
         vec3  pG   = obsPos + dir * ((tSurface > 0.0) ? tSurface : max(-dot(obsPos, dir), 0.0));
         float dayG = smoothstep(-0.10, 0.05, dot(normalize(pG), sunDir));
         vec3  g  = min(1.16 * pow(max(color, vec3(0.0)), vec3(2.2)), vec3(1.0));
@@ -8586,17 +8427,6 @@ void main() {
         float moonBrightSky = tm * tm * NK(nkM).w;
         const float kMWMoonMaxDim = 0.95;
 
-        // Directional dome geometry — sector lookup shared with beamDomeVal below and with the
-        // dark-sky sky-background estimate. Interpolated between the two nearest sector CENTERS,
-        // same as every other consumer of this dome.
-        float azLP    = mod(atan(dir.x, dir.y) + 6.283185307, 6.283185307);
-        float secF    = azLP * (16.0 / 6.283185307) - 0.5;
-        int   sec0    = int(floor(secF));
-        float secFrac = secF - float(sec0);
-        int   sec0w   = ((sec0 % 16) + 16) % 16;
-        int   sec1w   = (sec0w + 1) % 16;
-        float elevFalloffMW = 0.35 / (max(dir.z, 0.0) + 0.35);
-
         // Sky background surface brightness for THIS view direction (mag/arcsec^2). Replaces
         // cloud.mwSuppressEased, a single non-directional scalar derived from a MAX over all 16
         // sectors — so a city on one horizon suppressed the Milky Way everywhere, including the
@@ -8610,6 +8440,25 @@ void main() {
         float mwSkyBgMag = darkSkySkyMag(dir, sunDirENU);
 #endif
         mwSkyBgMag = moonSkyBgMag(mwSkyBgMag, moonBrightSky * atmFracSky);
+        // The Reflect-Orbital beams' glow (beamSkyRatio, the stars' term): added to the background as the Moon is, and to
+        // the contrast loss as the city glow is (below). It replaced (issue_20261208_232622) a separate linear dim
+        // (1 - 0.99 x a compressed R / (R + 1) dome with its own elevation shape), which left the band showing through a
+        // lit beam column that had gated every faint star out. Not in a probe / mirror (SKY_ENV): the main observer's.
+#ifdef SKY_ENV
+        const float mwBeamR = 0.0;
+#else
+        float mwBeamR = beamSkyRatio(dir, obsEffH);
+        mwSkyBgMag = skyBgMagAdd(mwSkyBgMag, mwBeamR);
+#ifndef SKY_NO_DEBUG_VIEWS
+        // debugview mwskymag (52): r = this background (mag/arcsec^2) as (mag - 10) / 16, g = the contrast the artificial
+        // light leaves (1 / (1 + city ratio + beam ratio)), b = the beam ratio as r / (1 + r). Linear: decode the capture's sRGB.
+        if (int(cloud.terrainDebugView + 0.5) == 52) {
+            terrainDebugColor  = vec3(clamp((mwSkyBgMag - 10.0) / 16.0, 0.0, 1.0),
+                                      1.0 / (1.0 + darkSkyArtRatio(dir) + mwBeamR), mwBeamR / (1.0 + mwBeamR));
+            terrainDebugActive = true;
+        }
+#endif
+#endif
         // Camera/eye adaptation to a blazing resolved satellite/mirror or sunlit Earth filling the frame
         // (cloud.mwStar2.y = satAdaptMag in magnitudes; 0 on dark ground/night skies): shifts the background
         // threshold identically to point-source adaptation (stars/satellites) so the Milky Way vanishes when
@@ -8619,25 +8468,6 @@ void main() {
             mwSkyBgMag -= cloud.mwStar2.y;
             satAdaptK   = pow(10.0, -0.4 * cloud.mwStar2.y);
         }
-
-        // C12 follow-up #31 + 2026-12-06 audit + issue_20261206_221629: beamGlowDome[] accumulates per-beam raw
-        // tropospheric skyglow via fixed-point atomicAdd (x4096) in sat_orbit.comp. Fade out above the troposphere
-        // (10..25 km), hug the low-elevation column (elevFalloffMW^2) away from the site, and add isotropic
-        // overhead skyglow only when standing near/inside an active beam corridor (`cloud.beamProximityGlow`).
-        float beamAtmFrac = 1.0 - smoothstep(10000.0, 25000.0, obsEffH);
-        float beamRawAz   = mix(float(beamGlowDome[sec0w]), float(beamGlowDome[sec1w]), secFrac) * (1.0 / 4096.0);
-        float beamRawMax  = 0.0;
-        for (int bgi = 0; bgi < 16; ++bgi) beamRawMax = max(beamRawMax, float(beamGlowDome[bgi]));
-        beamRawMax *= (1.0 / 4096.0);
-        float beamDomeAz  = beamRawAz / (beamRawAz + 1.0);
-        float beamDomeIso = beamRawMax / (beamRawMax + 1.0);
-#ifdef SKY_ENV
-        float beamDomeVal = 0.0 * beamDomeAz * elevFalloffMW;
-#else
-        float beamDomeVal = clamp(max(beamDomeAz * elevFalloffMW * elevFalloffMW,
-                                      beamDomeIso * 0.85 * cloud.beamProximityGlow) * beamAtmFrac, 0.0, 1.0);
-#endif
-        const float kMWBeamPollutionMaxDim = 0.99;
 
         // Atmospheric extinction along THIS ray (atmosphere.glsl) — the same line-of-sight column
         // sat_flare.comp and updateStars() use, so the Milky Way, stars and satellites in one
@@ -8775,9 +8605,8 @@ void main() {
 #ifdef SKY_ENV
                           * darkSkyArtContrast(dir, atmFracSky) // the glow's contrast loss (darksky.glsl)
 #else
-                          * darkSkyArtContrast(dir, 1.0)
+                          / (1.0 + darkSkyArtRatio(dir) + mwBeamR) // the city's and the beams' contrast loss
 #endif
-                          * (1.0 - beamDomeVal * kMWBeamPollutionMaxDim)
                           * extinctionMW
                           * sunGlareSuppress
                           * (tSurface > 0.0 ? 0.0 : 1.0) // blocked by terrain/ocean
@@ -8955,6 +8784,10 @@ void main() {
         float zodSkyBgMag = darkSkySkyMag(dir, sunDirENU);
 #endif
         zodSkyBgMag = moonSkyBgMag(zodSkyBgMag, moonBrightZ * atmFracSkyZ);
+#ifndef SKY_ENV
+        float zodBeamR = beamSkyRatio(dir, obsEffH);   // the beams' glow, as the Milky Way's
+        zodSkyBgMag = skyBgMagAdd(zodSkyBgMag, zodBeamR);
+#endif
 
         const float kZodRefLum    = 0.01;
         const float kZodRefMag    = 21.6;
@@ -8972,7 +8805,7 @@ void main() {
 #ifdef SKY_ENV
                              * darkSkyArtContrast(dir, atmFracSkyZ); // as the Milky Way's
 #else
-                             * darkSkyArtContrast(dir, 1.0);
+                             / (1.0 + darkSkyArtRatio(dir) + zodBeamR);
 #endif
 
         color += zodCol * zodShape * cloud.eclipticPoleENU.w * visibilityZod * cloud.exposureScale;
@@ -9074,24 +8907,10 @@ void main() {
         // which fades but never reaches zero for real cloud, so it read as "doesn't occlude."
         float sunGate    = (tSurface > 0.0 || tCloudOcclude >= 0.0) ? 0.0 : 1.0;
         // The glare lobes and corona are VEILING light (the eye's / lens's scatter of the Sun), in front of anything
-        // the Sun is seen past. Over a satellite mesh they are kept while the Sun itself is not hidden at its own
-        // screen position (2026-10-21 QA: Haven-2 backlit from 158 m was the same grey as the glare halo round it,
-        // because the halo stopped at its outline: the earthlit side was drawn, with no contrast left). Terrain and
-        // cloud keep the old per-pixel gate (a ridge or deck in front of a sunset Sun hides its halo).
+        // the Sun is seen past. Terrain and cloud keep the per-pixel gate here (a ridge or deck in front of a sunset
+        // Sun hides its halo); over a satellite mesh they are kept while the Sun itself is not hidden at its own
+        // screen position (2026-10-21 QA, Haven-2 backlit): mesh_deferred_light.comp sunLens.
         float veilGate   = sunGate;
-#if !defined(SKY_ENV) && !defined(SKY_LITE)
-        if (meshHit && tCloudOcclude < 0.0) {
-            vec3 sc = mat3(pc.skyView) * normalize(pc.sunDirENU.xyz);
-            veilGate = 1.0;
-            if (sc.z < -0.01) {
-                float tHFv = tan(pc.fovYRad * 0.5);
-                vec2  su   = vec2(sc.x, -sc.y) / (-sc.z * tHFv * 2.0);
-                vec2  suv  = vec2(su.x / pc.aspect + 0.5, su.y + 0.5);
-                if (all(greaterThanEqual(suv, vec2(0.0))) && all(lessThanEqual(suv, vec2(1.0))))
-                    veilGate = texture(sceneDepthTex, suv).r >= kNoSurfaceT * 0.5 ? 1.0 : 0.0;
-            }
-        }
-#endif
         // Solar eclipse (2026-09-30): near the Moon the disc takes its TRUE radius (it may be drawn larger, "Sun size")
         // and is hidden where the Moon is; the glare and corona dim with the share of the Sun the
         // observer still sees, and at totality the solar corona shows round the Moon's black disc.
@@ -9200,7 +9019,7 @@ void main() {
             // (the aureole, below), so a thin cloud crossing the disc read as behind it. The march stops at T 0.01, so
             // the stored transmittance means "opaque" below ~0.02: the disc fades out over 0.02-0.1.
             float gateR = (tSurface > 0.0) ? 0.0 : 1.0;
-            if (tabOn && tHit <= 0.0 && tSeaLvl > 0.0 && !meshHit && !moonDiscHit) gateR = 1.0;
+            if (tabOn && tHit <= 0.0 && tSeaLvl > 0.0 && !moonDiscHit) gateR = 1.0;
             // The cloud's transmittance over the disc is a 4x4-texel tent of the half-res composite: its per-texel grain
             // (the march's jitter) near the cutoff otherwise switches whole texels of a saturated disc on and off.
             vec3  cloudTs = cloudB.rgb;
@@ -9247,7 +9066,7 @@ void main() {
                     vec2  uvS  = vec2(suS.x / pc.aspect + 0.5, suS.y + 0.5);
                     float rUv  = rD / (2.0 * tHFs);                 // the drawn radius in uv (y)
                     vec3  cs = vec3(0.0);
-                    float ss = 0.0, ns = 0.0;
+                    float ns = 0.0;
                     for (int k = 0; k < 5; ++k) {
                         vec2 o  = (k == 0) ? vec2(0.0) : 0.7 * rUv * vec2((k == 1) ? 1.0 : (k == 2) ? -1.0 : 0.0, (k == 3) ? 1.0 : (k == 4) ? -1.0 : 0.0);
                         vec2 uk = uvS + vec2(o.x / pc.aspect, o.y);
@@ -9259,20 +9078,13 @@ void main() {
                             ck *= mix(1.0, imageLoad(cloudFarImg, fpx).a, cloud.farBlend);
                         }
                         cs += ck;
-                        // A surface in front of the Sun (terrain, a mesh) hides it; the smooth sea-level horizon does not
-                        // count here (visS, the refraction table's share, already does: it is not counted twice).
-                        float dk = texture(sceneDepthTex, uk).r;
-                        float hidden = 0.0;
-                        if (dk < kNoSurfaceT * 0.5) {
-                            vec3  ck3 = normalize(vec3((uk.x - 0.5) * pc.aspect * 2.0 * tHFs, -(uk.y - 0.5) * 2.0 * tHFs, -1.0));
-                            vec3  dk3 = transpose(mat3(pc.skyView)) * ck3;
-                            float tSk = raySphere(obsPos, dk3, R_EARTH).x;
-                            hidden = (tSk <= 0.0 || dk < 0.98 * tSk) ? 1.0 : 0.0;
-                        }
-                        ss += 1.0 - hidden;
                         ns += 1.0;
                     }
-                    if (ns > 0.0) { cloudAtSun = cs / ns; surfAtSun = ss / ns; }
+                    if (ns > 0.0) cloudAtSun = cs / ns;
+                    // A surface in front of the Sun (terrain, a mesh) hides it, by the share of the disc it covers (16 taps,
+                    // sunDiscSeen); the smooth sea-level horizon does not count here (visS, the refraction table's share,
+                    // already does: it is not counted twice).
+                    surfAtSun = sunDiscSeen(uvS, rUv, obsPos, false);
                 }
             }
             vec3  Tc   = TcAir * cloudAtSun;
@@ -9412,7 +9224,17 @@ void main() {
                 // Terrain occlusion, same technique/reasoning as the satellite loop above — a
                 // local ridge or mountain blocking the sun's own direction (distinct from limbZ's
                 // Earth-curvature horizon test above) now correctly hides its flare too.
+#if !defined(SKY_ENV)
+                // A mesh in front of the Sun hides it too (the scene depth holds no meshes since 2026-12-08), in EVERY
+                // variant: the sky TAA's pure-sky tiles (SKY_ONLY) skipped it and drew the flare round a Sun hidden
+                // behind a panel while the limb's tiles did not (issue_20261208_232321, a black tile-aligned rectangle
+                // in the glare). Both by the SHARE of the drawn disc they cover (16 taps, sunDiscSeen; the same in
+                // mesh_deferred_light.comp): one tap at the centre switched the flare whole, so a disc sliding past a
+                // panel's edge blinked the glow over the whole screen.
+                float sunTerrainOccl = sunDiscSeen(sunScreenUV, cloud.surgeInfo.w / (2.0 * tanHF), vec3(0.0), true);
+#else
                 float sunTerrainOccl = (texture(sceneDepthTex, sunScreenUV).r >= kNoSurfaceT * 0.5) ? 1.0 : 0.0;
+#endif
                 flareAccum += lensFlare(fragUV, sunUV, sunIntensity, 2.0) * sunTint * sunFade * 0.45
                             * min(sunCloudOccl, cloud.sunCloudT) * sunTerrainOccl
                             * (cloud.moonMisc.y > 0.5 ? cloud.moonMisc.x : 1.0);   // the Sun seen past the Moon
@@ -9437,22 +9259,18 @@ void main() {
 #endif
 #ifdef SKY_TAA
     // Alpha 1 = not sea; [0, 0.5] = sea, 0.5 x (1 - trail). Cloud in front keeps its own clip (it would ghost).
-    if (gTaaSeaTrail >= 0.0 && !meshHit && !terrainDebugActive)
+    if (gTaaSeaTrail >= 0.0 && !terrainDebugActive)
         outColor.a = 0.5 * (1.0 - clamp(gTaaSeaTrail * (1.0 - localCloudOpacity), 0.0, 1.0));
     // 0.6 = a Sun-glint sparkle (gSeaSpark): sky_taa.comp takes it at once.
-    if (gSeaSpark > 0.5 && !meshHit && !terrainDebugActive && localCloudOpacity < 0.5) outColor.a = 0.6;
-    // 0.875 = something that moves on its own the resolve cannot reproject (2026-10-21, issue 20261021_174219: "crazy
-    // trails on all models" with TAA on): a satellite / rocket / pad mesh, or a texel lit only by the plume and flame
-    // Gaussians (the composite's emissive flag, read gathered: a filtered alpha is no flag). sky_taa.comp clips and
-    // depth-tests them even when the view is still.
+    if (gSeaSpark > 0.5 && !terrainDebugActive && localCloudOpacity < 0.5) outColor.a = 0.6;
+    // 0.875 = something that moves on its own the resolve cannot reproject (2026-10-21, issue 20261021_174219): a
+    // texel lit only by the plume and flame Gaussians (the composite's emissive flag, read gathered: a filtered alpha
+    // is no flag). sky_taa.comp clips and depth-tests them even when the view is still. (Meshes had this marker, and
+    // 0.90625, until 2026-12-08: they are not in this pass's image any more.)
     {
         vec4 gE = textureGather(cloudTargetA, cloudUV, 3);
-        if (meshHit || cloudAlphaIsEmit(gE.x) || cloudAlphaIsEmit(gE.y) || cloudAlphaIsEmit(gE.z) || cloudAlphaIsEmit(gE.w))
+        if (cloudAlphaIsEmit(gE.x) || cloudAlphaIsEmit(gE.y) || cloudAlphaIsEmit(gE.z) || cloudAlphaIsEmit(gE.w))
             outColor.a = 0.875;
-        // 0.90625 = a MESH pixel (2026-11-21, issue_20261121_154126 "jitter on models"; still inside sky_taa.comp's
-        // 0.85-0.95 range): the mesh targets were read at meshPx, this pixel's CENTRE, not along the jittered ray, so
-        // when upscaling the resolve places this sample there and not at the jittered position.
-        if (meshHit) outColor.a = 0.90625;
     }
     // 0.975 = the Moon's disc (2026-10-28, issue 20261028_191038): with the view still, sky_taa.comp keeps its history
     // there (no flash rule: a crater rim's or the limb's jittered samples reset it every frame, the flicker).
@@ -9466,7 +9284,6 @@ void main() {
     // front of the distant Earth seen from orbit passes and one behind a mountain does not.
     float tOcclude = (tHit >= 0.0) ? tHit : tSeaLvl;
     if (tOcclude < 0.0 && tCloudOcclude >= 0.0) tOcclude = tCloudOcclude;
-    if (meshHit) tOcclude = (tOcclude >= 0.0) ? min(tOcclude, tMesh) : tMesh;
     // The Moon at its distance (2026-09-30): stars and planets behind it are depth-occluded, satellites
     // (nearer) draw in front.
     if (tOcclude < 0.0 && moonDiscHit) tOcclude = cloud.moonMisc.w * 1000.0;
@@ -9477,7 +9294,7 @@ void main() {
     // eye's parallax for its weight / clip there (issue 20261022_174155, run 2: the stacked edge copies climbing
     // under a deck were on these pixels, not on sky-depth ones).
     // (0.875, the moving-object marker above, wins: sky_taa.comp's ranges are 0.77-0.83 and 0.85-0.95.)
-    if (tHit < 0.0 && tSeaLvl < 0.0 && !meshHit && tCloudOcclude >= 0.0 && !terrainDebugActive && outColor.a != 0.875) outColor.a = 0.8;
+    if (tHit < 0.0 && tSeaLvl < 0.0 && tCloudOcclude >= 0.0 && !terrainDebugActive && outColor.a != 0.875) outColor.a = 0.8;
 #ifdef TD_EDGE_AA
     // 0.98-0.995 = a terrain EDGE pixel (TERRAIN_EDGES_PLAN 1.1): this ray passed the nearest crest round it within
     // e < 1 pixel of the march's silhouette (edgeE, terrain_detail.glsl tdEdgeCoverage); sky_taa.comp blends it toward

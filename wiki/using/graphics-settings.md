@@ -154,7 +154,9 @@ march a quarter of the pixels they march at 100%. The clouds' noise detail is st
 resolution pixel, so their texture is kept, only softer.
 
 Satellites, stars, planets, city light sprites, satellite meshes and the interface always render at full
-resolution, so the points stay sharp.
+resolution, so the points stay sharp. Satellite, station and rocket models also get 4x anti-aliasing at every
+preset and render scale, and never pass through the temporal anti-aliasing, so panels and trusses stay steady
+while you ride with a satellite.
 
 With temporal anti-aliasing on (the default), a reduced render scale is **upscaled over time** (next section),
 so 50% keeps most of the detail of 100%. With temporal anti-aliasing off, the background is simply stretched to
@@ -294,9 +296,13 @@ tab (turn on *Show advanced settings* in Display) or inside a fold on **Sky** / 
 Some photometry options are expensive at the scale of a million satellites:
 
 - **Part occlusion** (Photometry, *Satellite models*): parts of a modelled satellite shadow and hide each other.
-  Off by default; with millions of satellites it costs roughly ten times the orbit computation.
+  The default applies it to Starmind only; *All* applies it to every modelled satellite, and with millions of
+  satellites that costs roughly ten times the orbit computation.
 - **Full-renderer reflections** and **Sharp mirror reflections** (Photometry, *Satellite models*): what satellite
   meshes reflect. They only cost anything when satellites are drawn as meshes.
+- **Model shadow maps** (Photometry, `photometry.mesh_shadow_maps`, on): the Sun's shadows on the four largest
+  models in view, and on the one you follow or have selected, come from shadow maps, so trusses cast shadows and
+  neighbours shadow each other. They cost about the same as the built-in shadows they replace.
 
 ### Aerial perspective volume
 

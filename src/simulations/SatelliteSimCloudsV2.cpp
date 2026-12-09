@@ -1153,6 +1153,8 @@ void SatelliteSim::createCloudsV2Targets(VulkanContext &ctx)
     cv2ScreenResetOnly = cv2ScreenResetOnly || cv2HistoryValid;   // the Sun shadow grids keep (recordCloudsV2 params)
     cv2HistoryValid = false;
     cv2SeaReflRanLast = false;   // (the far layer's image is new: no reflection history in it)
+    if (meshRendererInit) // the deferred mesh lighting reads the opacity profile (the cloud in front of a mesh)
+        meshRenderer.setCloudProfile(cv2ProfileBuf);
 }
 
 void SatelliteSim::destroyCloudsV2Targets(VkDevice device)
@@ -1244,7 +1246,7 @@ void SatelliteSim::makeSmoothTilePipelines(VulkanContext &ctx, const char *march
 std::string SatelliteSim::reloadCloudsV2Shaders(VulkanContext &ctx, const std::string &marchSpv, std::string &stats,
                                                 uint32_t wgX, uint32_t wgY, const std::string &resolveSpv,
                                                 const std::string &lightningSpv, const std::string &compositeSpv,
-                                                const std::string &cdcSpv)
+                                                const std::string &cdcSpv, const std::string &farSpv)
 {
     // Each override (harness `shaders reload march= resolve= lightning= composite=`) loads another SPV, so several
     // experiments can share one live app without overwriting the shipped SPVs; an empty one loads the shipped file.
@@ -1253,6 +1255,7 @@ std::string SatelliteSim::reloadCloudsV2Shaders(VulkanContext &ctx, const std::s
     gCv2StormSpec = cv2StormUnified > 0.5f ? 1u : 0u;
     cv2StormSpecBuilt = gCv2StormSpec;
     cv2LastSpv[0] = marchSpv; cv2LastSpv[1] = resolveSpv; cv2LastSpv[2] = lightningSpv; cv2LastSpv[3] = compositeSpv; cv2LastSpv[4] = cdcSpv;
+    cv2LastSpv[5] = farSpv;
     vkDeviceWaitIdle(ctx.device);
     std::string err;
     auto swap = [&](VkPipeline &p, const char *spv, VkPipelineLayout layout, const uint32_t *wg) {
@@ -1325,7 +1328,7 @@ std::string SatelliteSim::reloadCloudsV2Shaders(VulkanContext &ctx, const std::s
         }
     }
     cv2SunLutKey[0] = -1.0f;   // bake it again with the new shader
-    swap(cv2FarPipeline, "shaders/cloud_v2_far.comp.spv", cv2MarchPipeLayout, nullptr);
+    swap(cv2FarPipeline, pick(farSpv, "shaders/cloud_v2_far.comp.spv"), cv2MarchPipeLayout, nullptr);   // (far=, 2026-12-08)
     swap(cv2SeaReflPipeline, "shaders/cloud_v2_searefl.comp.spv", cv2MarchPipeLayout, nullptr);
     try
     {
@@ -1841,6 +1844,8 @@ bool SatelliteSim::ensureSkyAp(VulkanContext &ctx)
     VkWriteDescriptorSet w[2] = {imageWrite(skyApSet, 0, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &stor),
                                  imageWrite(tcSet, 4, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &samp)};
     frameSafeUpdateDescriptorSets(dev, 2, w, 0, nullptr);
+    if (meshRendererInit) // the meshes' lighting reads it too (the air in front of a mesh)
+        meshRenderer.setSkyAp(skyApView, skyApSampler, VK_IMAGE_LAYOUT_GENERAL);
     Log::line("sky: 3D aerial-perspective + limb LUT created (" + std::to_string(kSkyApX) + "x" +
               std::to_string(kSkyApH) + "x" + std::to_string(kSkyApD) + " RGBA16F, " +
               std::to_string(kSkyApBytes >> 20) + " MB)");
@@ -4137,8 +4142,10 @@ void SatelliteSim::recordCloudsV2(VkCommandBuffer cmd, VulkanContext &ctx, const
                 dispatchLimb = false;
         }
         vkCmdDispatch(cmd, (kSkyApX + 7) / 8, (kSkyApY + 7) / 8, dispatchLimb ? 2 : 1);
+        // (the sky pass and the meshes' lighting, mesh_deferred_light.comp, read it)
         memoryBarrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
-                      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+                      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                      VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
         ((GpuCloudV2Params *)cv2ParamsMapped)->skyAp.x = apLimb ? 2.0f : 1.0f;   // the mirror is copied up after the frame is recorded
         skyApRanThisFrame = true;
         skyApLimbRanThisFrame = apLimb;

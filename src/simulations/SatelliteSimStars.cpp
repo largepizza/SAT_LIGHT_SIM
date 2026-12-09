@@ -455,5 +455,40 @@ harness::Status SatelliteSim::harnessStars(harness::Active &a)
         r["message"] = (sub == "select" ? "selected " : "found ") + starDisplayName(i);
         return harness::Status::Done;
     }
-    throw std::runtime_error("stars: state | find <name> | select <name>");
+    if (sub == "skymag")
+    {
+        // The stars' sky brightness in one direction (starSkyLum: the sum the naked-eye limit's grid takes), mag/arcsec^2,
+        // and its parts. Default: the camera's look direction. Compare with `debugview mwskymag` (the Milky Way's
+        // background in sat_sky.frag) at the same direction (issue_20261208_232622).
+        const float az = (float)c.num("az", camera.azDeg);
+        const float el = (float)c.num("el", camera.elDeg);
+        const float bear = glm::radians(az), mu = std::sin(glm::radians(el));
+        const StarSkyTerms &k = starSky_;
+        auto mag = [](float L) { return L > 0.0f ? -2.5f * std::log10(L) : 99.0f; };
+        const float L = starSkyLum(bear, mu);
+        StarSkyTerms nb = k;
+        nb.beamAtmFrac = 0.0f;
+        std::swap(starSky_, nb);
+        const float Lnb = starSkyLum(bear, mu);
+        std::swap(starSky_, nb);
+        nlohmann::json raw = nlohmann::json::array();
+        for (int i = 0; i < kNumBeamGlowSectors; ++i) raw.push_back(beamGlowDomeRaw[i]);
+        r["az_deg"] = az;
+        r["el_deg"] = el;
+        r["sky_mag"] = mag(L);
+        r["sky_mag_no_beams"] = mag(Lnb);
+        r["beam_mag"] = mag(L - Lnb);
+        r["beam_ratio"] = (L - Lnb) / k.Lp; // the beams' light / the natural 22 mag/arcsec^2 sky (sat_sky.frag beamSkyRatio)
+        r["city_ratio"] = skyglowRatioAt(bear, mu);
+        r["moon_mag"] = mag(k.Lmoon);
+        r["beam_iso_raw"] = k.beamIsoRaw;
+        r["beam_atm_frac"] = k.beamAtmFrac;
+        r["beam_dome_raw"] = raw;
+        char b[160];
+        snprintf(b, sizeof(b), "az %.1f el %.1f: sky %.2f mag/arcsec^2 (%.2f without the beams), beam ratio %.3g", az, el,
+                 mag(L), mag(Lnb), (L - Lnb) / k.Lp);
+        r["message"] = b;
+        return harness::Status::Done;
+    }
+    throw std::runtime_error("stars: state | find <name> | select <name> | skymag [az= el=]");
 }

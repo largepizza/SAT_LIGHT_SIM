@@ -287,3 +287,11 @@ Open problems, limitations, and note/code drift surfaced while folding the 2026-
 - **2026-12-07** — Sun transmittance volume grazing limit: with the Sun within ~2° of the horizon, height-spaced knots (~340 m / sin(elevation) ≈ 19 km at 1°) can leak orange light under a storm tower seen against the Sun (`2026-11-21-sun-volume-time-lapse.md`).
 - **2026-12-07** — God-ray froxel volume clamps samples at the sea-level sphere (`cloud_v2_froxel.comp`), eliminating sea rings, but elevated terrain hills can still place a slice's far sample inside land (`2026-11-24-froxel-sea-clamp.md`).
 - **2026-12-07** — Cyclone / hurricane block and plume-edge artifacts logged in the 2026-11-11 pass (`2026-11-11-blocks.md`, `2026-11-11-plumes.md`, `2026-11-11-tornado.md`): tornado watch visibility in dense rain and coarse flow-map block edges remain open refinement targets.
+
+
+## Recorded 2026-12-09 (wiki pass)
+
+- **2026-12-09** — The far cloud layer's darker half is bluer than the march draws it: on the tropical deck of issue 20261208_232440 the top-50% R/B is 0.89 against the march's 0.97, though the brightest tops now match.
+- **2026-12-09** — Sun shadow-map limits on models: with the whole ISS in one 1024² layer a texel is ~11 cm, so a shadow edge is 4-5 px wide at 70 m where the ray-traced one is sharp; a docked vehicle's shadows come at the station's texel; a box truss the light crosses twice shades by one face's cover, not 1 - (1 - c)².
+- **2026-12-09** — The cloud in front of a model uses the cloud march's opacity profile; where a texel has none (exhaust, smoke, fog) the light-weighted distance ±15% stands in, so fog thinner than that spread, and a texel mixing plume and cloud, are approximate.
+- **2026-12-09** — `GpuMeshInstance::trans[2].w` (the instance's motion against the static world) is still written by `evalInstance` but read only by the forward shader paths; the deferred scene pipeline has no use for it.

@@ -187,7 +187,7 @@ The bloom is a quarter-resolution broad glow, built in three stages.
 ```mermaid
 flowchart LR
   A["flare-source pass<br/>sprite seeds, Sun seed,<br/>mesh_bloom.frag"] --> B["flareSourceImg<br/>RGBA16F, 1/4 res"]
-  M["meshColorImg<br/>RGBA32F, full res"] --> C["glare_find.comp → glare_finalize.comp<br/>(per-instance mesh glints)"]
+  M["mesh HDR target<br/>RGBA32F, full res"] --> C["glare_find.comp → glare_finalize.comp<br/>(per-instance mesh glints)"]
   B --> D["flare_blur.comp<br/>narrow H, narrow V,<br/>wide H, wide V + add"]
   D --> E["flare_composite.frag<br/>soft knee + glareAccumImg, additive"]
 ```
@@ -201,9 +201,9 @@ flowchart LR
       ordering is kept. The same ceiling applies to the sky glow bins and the ocean glints, whose response is
       tuned to it; the point and the glare read the uncapped value.
     - The Sun adds its own seed (instance index 1), × its cloud transmittance and the share seen past the Moon.
-    - `mesh_bloom.frag` adds the satellite meshes' light directly from `meshColorImg` (the larger of the
+    - `mesh_bloom.frag` adds the satellite meshes' light directly from the mesh lighting pass's HDR target (the larger of the
       energy-matched sprite seed and the displayed surface-brightness response scaled by `photometry.model_glare`;
-      see [Satellite meshes](satellite-meshes.md#how-meshes-join-the-frame)).
+      see [Satellite meshes](satellite-meshes.md#rendering-the-scene-meshes)).
 2. **Blur** (`flare_blur.comp`, four dispatches, ping-pong between the source and a scratch image): a narrow
    separable 9-tap Gaussian (the corona right around each source), then a wide one (σ = 10 texels, about 40
    screen pixels, taps every 2 texels to 3.6 σ) scaled by "Flare streak" and added. Both are separable
@@ -260,7 +260,7 @@ Visibility is tested **once, at the source's screen position**: per-texel cloud 
 
 A resolved mesh accumulates its bright-region glare directly per instance rather than hunting 5×5 local peaks:
 
-1. `glare_find.comp` (only in frames that drew meshes) scans full-resolution `meshColorImg` in 4×4 pixel tiles
+1. `glare_find.comp` (only in frames that drew meshes) scans the full-resolution mesh HDR target in 4×4 pixel tiles
    and accumulates per-instance specular solar glare into 512 `MeshGlareAccum` slots (64 B each). Like the bloom
    seed, it counts only the pixel's photometric share of the light, gated by **Sun-like** surface brightness
    `smoothstep(1.2, 6.0, l) * roughK` (where `roughK` ramps from 1 to 0 over roughness 0.04–0.10): sunlit solar
