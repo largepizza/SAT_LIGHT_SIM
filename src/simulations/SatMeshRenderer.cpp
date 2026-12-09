@@ -130,6 +130,8 @@ void SatMeshRenderer::init(VulkanContext &ctx, const EarthTextures &earth, const
     sci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
     sci.addressModeU = sci.addressModeV = sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     vkCreateSampler(ctx.device, &sci, nullptr, &sampler);
+    sci.magFilter = sci.minFilter = VK_FILTER_NEAREST; // texelFetch only (the G-buffer, the lighting's outputs)
+    vkCreateSampler(ctx.device, &sci, nullptr, &nearestSampler);
 
     createDescriptors(ctx);
     createViewerPass(ctx);
@@ -137,6 +139,7 @@ void SatMeshRenderer::init(VulkanContext &ctx, const EarthTextures &earth, const
     createScenePass(ctx);
     createViewerGlare(ctx); // its source pass must exist before createPipelines builds glareSrcMeshPipe
     createPipelines(ctx);
+    createDeferred(ctx);
     Log::line(std::string("mesh renderer: viewer MSAA ") + (samples == VK_SAMPLE_COUNT_4_BIT ? "4x" : "off"));
 }
 
@@ -158,7 +161,7 @@ void SatMeshRenderer::cleanup(VkDevice d)
     destroy(d, checkPass, vkDestroyRenderPass);
     if (vctx_)
         for (void *m : {checkFrameMapped, glareFrameMapped, sceneFrameMapped, frameMapped, instanceMapped, accelMapped,
-                         lobeTintMapped})
+                         lobeTintMapped, deferredMapped})
             if (m)
                 vctx_->mirrorForget(m); // (frames in flight: no more copies into these)
     destroy(d, checkFrameBuf, vkDestroyBuffer);
@@ -183,12 +186,21 @@ void SatMeshRenderer::cleanup(VkDevice d)
     glareFrameMapped = nullptr;
     destroy(d, reflPipe, vkDestroyPipeline);
     destroy(d, reflPass, vkDestroyRenderPass);
-    destroy(d, reflAddPipe, vkDestroyPipeline);
-    destroy(d, reflAddPipeLayout, vkDestroyPipelineLayout);
-    destroy(d, reflAddPool, vkDestroyDescriptorPool);
-    destroy(d, reflAddLayout, vkDestroyDescriptorSetLayout);
-    destroy(d, sceneMeshPipe, vkDestroyPipeline);
-    destroy(d, sceneDepthPipe, vkDestroyPipeline);
+    destroy(d, sceneGbufPipe, vkDestroyPipeline);
+    destroy(d, lightPipe, vkDestroyPipeline);
+    destroy(d, reflGbufPipe, vkDestroyPipeline);
+    destroy(d, deferredPipeLayout, vkDestroyPipelineLayout);
+    destroy(d, deferredPool, vkDestroyDescriptorPool);
+    destroy(d, deferredLayout, vkDestroyDescriptorSetLayout);
+    destroy(d, deferredBuf, vkDestroyBuffer);
+    destroy(d, deferredMem, vmaFreeMem);
+    deferredMapped = nullptr;
+    destroy(d, compositeColorPipe, vkDestroyPipeline);
+    destroy(d, compositeDepthPipe, vkDestroyPipeline);
+    destroy(d, compositePipeLayout, vkDestroyPipelineLayout);
+    destroy(d, compositePool, vkDestroyDescriptorPool);
+    destroy(d, compositeLayout, vkDestroyDescriptorSetLayout);
+    destroy(d, nearestSampler, vkDestroySampler);
     destroy(d, scenePass, vkDestroyRenderPass);
     destroy(d, sceneFrameBuf, vkDestroyBuffer);
     destroy(d, sceneFrameMem, vmaFreeMem);
@@ -234,8 +246,9 @@ void SatMeshRenderer::destroyGeometry()
 // ─── Descriptors ──────────────────────────────────────────────────────────────────────────────────
 void SatMeshRenderer::createDescriptors(VulkanContext &ctx)
 {
-    const VkShaderStageFlags vf = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
-    const VkShaderStageFlags f = VK_SHADER_STAGE_FRAGMENT_BIT;
+    // (+ compute: mesh_deferred_light.comp lights the scene's G-buffer from the same set)
+    const VkShaderStageFlags vf = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
+    const VkShaderStageFlags f = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
     VkDescriptorSetLayoutBinding b[12] = {
         {0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, vf, nullptr},
         {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, vf, nullptr},
@@ -519,7 +532,7 @@ void SatMeshRenderer::createPipelines(VulkanContext &ctx)
     VkPipelineDynamicStateCreateInfo dys{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
     dys.dynamicStateCount = 2;
     dys.pDynamicStates = dyn;
-    VkPipelineColorBlendAttachmentState cba[3] = {};
+    VkPipelineColorBlendAttachmentState cba[kGbufTargets] = {};
     for (auto &a : cba)
         a.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT |
                            VK_COLOR_COMPONENT_A_BIT;
@@ -616,13 +629,9 @@ void SatMeshRenderer::createPipelines(VulkanContext &ctx)
           glareSrcMeshPipe);
     // Scene: infinite reverse-Z (SatelliteSim::recordMeshScene builds depth = near / distance), so
     // GREATER and a clear to 0 — meshes from centimetres to a thousand km apart all keep precision.
-    // Two passes (recordScene): depth first — only the open-lattice cut-outs run — then shading with
-    // depth EQUAL and forced early fragment tests (sat_mesh.frag's MESH_*_PASS variants), so each
-    // covered pixel is shaded once however many layers of a station overlap there.
-    build("shaders/sat_mesh.vert.spv", "shaders/sat_mesh_depth.frag.spv", true, scenePass, VK_SAMPLE_COUNT_1_BIT,
-          sceneDepthPipe, 3, VK_COMPARE_OP_GREATER, true, false);
-    build("shaders/sat_mesh.vert.spv", "shaders/sat_mesh_scene.frag.spv", true, scenePass, VK_SAMPLE_COUNT_1_BIT,
-          sceneMeshPipe, 3, VK_COMPARE_OP_EQUAL, false, true);
+    // One pass into the 4x G-buffer (sat_mesh.frag's MESH_GBUF_PASS: no lighting, so overdraw is cheap).
+    build("shaders/sat_mesh.vert.spv", "shaders/sat_mesh_gbuf.frag.spv", true, scenePass, kGbufSamples, sceneGbufPipe,
+          kGbufTargets, VK_COMPARE_OP_GREATER, true, true);
 }
 
 // ─── Viewer target ────────────────────────────────────────────────────────────────────────────────
@@ -1200,66 +1209,97 @@ void SatMeshRenderer::recordCheck(VkCommandBuffer cmd, const GpuMeshFrame &frame
                          nullptr);
 }
 
-// ─── Scene pass (4c) ──────────────────────────────────────────────────────────────────────────────
+// ─── Scene: the deferred mesh pipeline (2026-12-08) ───────────────────────────────────────────────
+// docs/subsystems/satellites.md "Deferred mesh pipeline". Three steps, all at the swapchain's resolution whatever the
+// sky's render scale: recordScene (the 4x MSAA G-buffer), recordLighting (mesh_deferred_light.comp: lit, tonemapped
+// per sample, resolved), recordComposite (blended over the finished background inside the main pass).
+namespace
+{
+// The G-buffer's formats (include/mesh_gbuf.glsl). The depth is the scene's own infinite reverse-Z.
+const VkFormat kGbufFormats[SatMeshRenderer::kGbufTargets] = {VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R8G8B8A8_UNORM,
+                                                              VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R8_UNORM};
+
+VkRect2D rectUnion(const VkRect2D &a, const VkRect2D &b)
+{
+    if (a.extent.width == 0 || a.extent.height == 0)
+        return b;
+    if (b.extent.width == 0 || b.extent.height == 0)
+        return a;
+    const int32_t x0 = std::min(a.offset.x, b.offset.x), y0 = std::min(a.offset.y, b.offset.y);
+    const int32_t x1 = std::max(a.offset.x + (int32_t)a.extent.width, b.offset.x + (int32_t)b.extent.width);
+    const int32_t y1 = std::max(a.offset.y + (int32_t)a.extent.height, b.offset.y + (int32_t)b.extent.height);
+    return {{x0, y0}, {(uint32_t)(x1 - x0), (uint32_t)(y1 - y0)}};
+}
+} // namespace
+
 void SatMeshRenderer::createScenePass(VulkanContext &ctx)
 {
-    // 0 radiance, 1 distance, 2 the sharp-reflection G-buffer, 3 depth.
-    VkAttachmentDescription att[4] = {};
-    const VkFormat fmts[3] = {VK_FORMAT_R32G32B32A32_SFLOAT, VK_FORMAT_R32_SFLOAT, VK_FORMAT_R32G32B32A32_UINT};
-    for (int i = 0; i < 3; ++i)
+    // 0-3 the G-buffer, 4 depth: all 4x (kGbufSamples), kept for mesh_deferred_light.comp to read per sample.
+    // The pass clears only its render area (the rectangle the lighting will read), so the layouts are held, not
+    // UNDEFINED: ensureSceneTarget() puts the images in them.
+    // The depth must be a float format: near / z of a mesh 1000 km away is 2e-8, under a 24-bit step.
     {
-        att[i].format = fmts[i];
-        att[i].samples = VK_SAMPLE_COUNT_1_BIT;
+        VkFormatProperties fp{};
+        vkGetPhysicalDeviceFormatProperties(ctx.physicalDevice, VK_FORMAT_D32_SFLOAT, &fp);
+        const VkFormatFeatureFlags need = VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
+        gbufDepthFormat = (fp.optimalTilingFeatures & need) == need ? VK_FORMAT_D32_SFLOAT : ctx.depthFormat;
+    }
+    const int nG = kGbufTargets;
+    VkAttachmentDescription att[kGbufTargets + 1] = {};
+    for (int i = 0; i < nG; ++i)
+    {
+        att[i].format = kGbufFormats[i];
+        att[i].samples = kGbufSamples;
         att[i].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
         att[i].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
         att[i].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
         att[i].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-        att[i].initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-        att[i].finalLayout = VK_IMAGE_LAYOUT_GENERAL; // read with imageLoad by compute and fragment passes
+        att[i].initialLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        att[i].finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     }
-    att[3].format = ctx.depthFormat;
-    att[3].samples = VK_SAMPLE_COUNT_1_BIT;
-    att[3].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-    att[3].storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-    att[3].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-    att[3].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-    att[3].initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    att[3].finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-    VkAttachmentReference colorRefs[3] = {{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL},
-                                          {1, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL},
-                                          {2, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL}};
-    VkAttachmentReference depthRef{3, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
+    att[nG].format = gbufDepthFormat;
+    att[nG].samples = kGbufSamples;
+    att[nG].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    att[nG].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    att[nG].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    att[nG].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    att[nG].initialLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+    att[nG].finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+    VkAttachmentReference colorRefs[kGbufTargets];
+    for (int i = 0; i < nG; ++i)
+        colorRefs[i] = {(uint32_t)i, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
+    VkAttachmentReference depthRef{(uint32_t)nG, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
     VkSubpassDescription sub{};
     sub.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
-    sub.colorAttachmentCount = 3;
+    sub.colorAttachmentCount = (uint32_t)nG;
     sub.pColorAttachments = colorRefs;
     sub.pDepthStencilAttachment = &depthRef;
-    // In: last frame's compute/fragment reads before we overwrite. Out: this frame's scene_depth.comp,
-    // sat_sky.frag and the bloom draw read the results.
+    // In: last frame's lighting pass read them. Out: this frame's reads them.
     VkSubpassDependency dep[2] = {};
     dep[0].srcSubpass = VK_SUBPASS_EXTERNAL;
     dep[0].dstSubpass = 0;
-    dep[0].srcStageMask = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+    dep[0].srcStageMask = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
     dep[0].dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT;
-    dep[0].srcAccessMask = 0;
-    dep[0].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    dep[0].srcAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    dep[0].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT |
+                           VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT;
     dep[1].srcSubpass = 0;
     dep[1].dstSubpass = VK_SUBPASS_EXTERNAL;
-    dep[1].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-    dep[1].dstStageMask = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
-    dep[1].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-    dep[1].dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT; // + mesh_refl_add.comp
+    dep[1].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+    dep[1].dstStageMask = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+    dep[1].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    dep[1].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
     VkRenderPassCreateInfo rpci{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
-    rpci.attachmentCount = 4;
+    rpci.attachmentCount = (uint32_t)nG + 1;
     rpci.pAttachments = att;
     rpci.subpassCount = 1;
     rpci.pSubpasses = &sub;
     rpci.dependencyCount = 2;
     rpci.pDependencies = dep;
     if (vkCreateRenderPass(ctx.device, &rpci, nullptr, &scenePass) != VK_SUCCESS)
-        throw std::runtime_error("SatMeshRenderer: scene render pass");
+        throw std::runtime_error("SatMeshRenderer: G-buffer render pass");
 
-    // The sharp-reflection pass: SKY_REFL's radiance, cleared, then read by mesh_refl_add.comp.
+    // The sharp-reflection pass: SKY_REFL's radiance, cleared, then read by mesh_deferred_light.comp.
     VkAttachmentDescription ra{};
     ra.format = VK_FORMAT_R16G16B16A16_SFLOAT;
     ra.samples = VK_SAMPLE_COUNT_1_BIT;
@@ -1279,7 +1319,7 @@ void SatMeshRenderer::createScenePass(VulkanContext &ctx)
     rdep[0].dstSubpass = 0;
     rdep[0].srcStageMask = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
     rdep[0].dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
-    rdep[0].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT; // the G-buffer the fragment reads
+    rdep[0].srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT; // the reflection G-buffer; last frame's read
     rdep[0].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT;
     rdep[1].srcSubpass = 0;
     rdep[1].dstSubpass = VK_SUBPASS_EXTERNAL;
@@ -1298,6 +1338,161 @@ void SatMeshRenderer::createScenePass(VulkanContext &ctx)
         throw std::runtime_error("SatMeshRenderer: reflection render pass");
 }
 
+// Set 1 of the lighting pass (mesh_deferred_light.comp), its two pipelines and its UBO.
+void SatMeshRenderer::createDeferred(VulkanContext &ctx)
+{
+    makeMirrorBuffer(ctx, sizeof(DeferredParams), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, deferredBuf, deferredMem,
+                     &deferredMapped, true, "meshDeferred");
+    const VkShaderStageFlags c = VK_SHADER_STAGE_COMPUTE_BIT;
+    VkDescriptorSetLayoutBinding b[16] = {
+        {12, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, c, nullptr}, // the clouds' composite targets
+        {13, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, c, nullptr},
+        {14, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, c, nullptr}, // the sky's noise texture (the lens flare)
+        {15, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, c, nullptr}, // the scene depth (what hides the Sun)
+        {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, c, nullptr}, // g0
+        {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, c, nullptr}, // g1
+        {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, c, nullptr}, // g2
+        {3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, c, nullptr}, // g3
+        {4, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, c, nullptr}, // depth
+        {5, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kProbeCubes, c, nullptr},
+        {6, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, c, nullptr},
+        {7, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, c, nullptr}, // display
+        {8, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, c, nullptr}, // HDR
+        {9, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, c, nullptr}, // distance
+        {10, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, c, nullptr}, // the reflection G-buffer
+        {11, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, c, nullptr}, // SKY_REFL's radiance
+    };
+    VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    li.bindingCount = 16;
+    li.pBindings = b;
+    vkCreateDescriptorSetLayout(ctx.device, &li, nullptr, &deferredLayout);
+    VkDescriptorPoolSize ps[3] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kGbufTargets + 1 + kProbeCubes + 4},
+                                  {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1},
+                                  {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 5}};
+    VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    pi.poolSizeCount = 3;
+    pi.pPoolSizes = ps;
+    pi.maxSets = 1;
+    vkCreateDescriptorPool(ctx.device, &pi, nullptr, &deferredPool);
+    VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    ai.descriptorPool = deferredPool;
+    ai.descriptorSetCount = 1;
+    ai.pSetLayouts = &deferredLayout;
+    vkAllocateDescriptorSets(ctx.device, &ai, &deferredSet);
+    VkDescriptorBufferInfo ubo{deferredBuf, 0, sizeof(DeferredParams)};
+    VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, deferredSet, 6, 0, 1,
+                           VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &ubo, nullptr};
+    frameSafeUpdateDescriptorSets(ctx.device, 1, &w, 0, nullptr);
+
+    const VkDescriptorSetLayout sets[2] = {descLayout, deferredLayout};
+    VkPushConstantRange pcr{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(int32_t) * 4};
+    VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    pli.setLayoutCount = 2;
+    pli.pSetLayouts = sets;
+    pli.pushConstantRangeCount = 1;
+    pli.pPushConstantRanges = &pcr;
+    vkCreatePipelineLayout(ctx.device, &pli, nullptr, &deferredPipeLayout);
+    const char *files[2] = {"shaders/mesh_deferred_light.comp.spv", "shaders/mesh_refl_gbuf.comp.spv"};
+    VkPipeline *pipes[2] = {&lightPipe, &reflGbufPipe};
+    for (int i = 0; i < 2; ++i)
+    {
+        VkShaderModule cs = ctx.loadShader(files[i]);
+        VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+        ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, cs,
+                    "main", nullptr};
+        ci.layout = deferredPipeLayout;
+        if (vkCreateComputePipelines(ctx.device, ctx.pipelineCache, 1, &ci, nullptr, pipes[i]) != VK_SUCCESS)
+            throw std::runtime_error(std::string("SatMeshRenderer: pipeline ") + files[i]);
+        vkDestroyShaderModule(ctx.device, cs, nullptr);
+    }
+}
+
+void SatMeshRenderer::setProbeCubes(const VkImageView *views, int n, VkSampler smp)
+{
+    for (int i = 0; i < kProbeCubes; ++i)
+        probeCubeViews[i] = (i < n && views[i]) ? views[i] : (n > 0 ? views[0] : VK_NULL_HANDLE);
+    probeCubeSampler = smp;
+    writeDeferredDescriptors();
+}
+
+void SatMeshRenderer::setCloudTargets(VkImageView a, VkImageView b, VkSampler smp)
+{
+    cloudTargetViews[0] = a;
+    cloudTargetViews[1] = b;
+    cloudTargetSampler = smp;
+    writeDeferredDescriptors();
+}
+
+void SatMeshRenderer::setLensTextures(VkImageView noise, VkSampler noiseSmp, VkImageView sceneDepth,
+                                      VkSampler sceneDepthSmp)
+{
+    lensViews[0] = noise;
+    lensSamplers[0] = noiseSmp;
+    lensViews[1] = sceneDepth;
+    lensSamplers[1] = sceneDepthSmp;
+    writeDeferredDescriptors();
+}
+
+void SatMeshRenderer::writeDeferredDescriptors()
+{
+    if (!deferredSet)
+        return;
+    std::vector<VkWriteDescriptorSet> w;
+    VkDescriptorImageInfo cl[2], ln[2];
+    for (int i = 0; i < 2; ++i)
+        if (lensViews[i] && lensSamplers[i])
+        {
+            ln[i] = {lensSamplers[i], lensViews[i], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+            w.push_back({VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, deferredSet, (uint32_t)(14 + i), 0, 1,
+                         VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &ln[i], nullptr, nullptr});
+        }
+    if (cloudTargetViews[0] && cloudTargetViews[1] && cloudTargetSampler)
+        for (int i = 0; i < 2; ++i)
+        {
+            cl[i] = {cloudTargetSampler, cloudTargetViews[i], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+            w.push_back({VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, deferredSet, (uint32_t)(12 + i), 0, 1,
+                         VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &cl[i], nullptr, nullptr});
+        }
+    VkDescriptorImageInfo g[kGbufTargets + 1], cubes[kProbeCubes], out[5];
+    if (gbufView[0])
+    {
+        for (int i = 0; i <= kGbufTargets; ++i)
+        {
+            g[i] = {nearestSampler, i < kGbufTargets ? gbufView[i] : gbufDepthView,
+                    i < kGbufTargets ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+                                     : VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
+            w.push_back({VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, deferredSet, (uint32_t)i, 0, 1,
+                         VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &g[i], nullptr, nullptr});
+        }
+        const VkImageView ov[5] = {sceneDisplayView, sceneColorViewH, sceneDistViewH, sceneReflGViewH, reflRadView};
+        for (int i = 0; i < 5; ++i)
+        {
+            out[i] = {VK_NULL_HANDLE, ov[i], VK_IMAGE_LAYOUT_GENERAL};
+            w.push_back({VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, deferredSet, (uint32_t)(7 + i), 0, 1,
+                         VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &out[i], nullptr, nullptr});
+        }
+    }
+    if (probeCubeViews[0] && probeCubeSampler)
+    {
+        for (int i = 0; i < kProbeCubes; ++i)
+            cubes[i] = {probeCubeSampler, probeCubeViews[i], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        w.push_back({VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, deferredSet, 5, 0, (uint32_t)kProbeCubes,
+                     VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, cubes, nullptr, nullptr});
+    }
+    if (!w.empty())
+        frameSafeUpdateDescriptorSets(device_, (uint32_t)w.size(), w.data(), 0, nullptr);
+    if (compositeSet && sceneDisplayView)
+    {
+        VkDescriptorImageInfo ci[2] = {{nearestSampler, sceneDisplayView, VK_IMAGE_LAYOUT_GENERAL},
+                                       {nearestSampler, sceneDistViewH, VK_IMAGE_LAYOUT_GENERAL}};
+        VkWriteDescriptorSet cw[2] = {};
+        for (int i = 0; i < 2; ++i)
+            cw[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, compositeSet, (uint32_t)i, 0, 1,
+                     VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &ci[i], nullptr, nullptr};
+        frameSafeUpdateDescriptorSets(device_, 2, cw, 0, nullptr);
+    }
+}
+
 void SatMeshRenderer::destroySceneTarget()
 {
     destroy(device_, sceneFb, vkDestroyFramebuffer);
@@ -1313,13 +1508,22 @@ void SatMeshRenderer::destroySceneTarget()
     destroy(device_, reflRadMem, vmaFreeMem);
     destroy(device_, sceneColorViewH, vkDestroyImageView);
     destroy(device_, sceneDistViewH, vkDestroyImageView);
-    destroy(device_, sceneDepthView, vkDestroyImageView);
+    destroy(device_, sceneDisplayView, vkDestroyImageView);
     destroy(device_, sceneColor, vkDestroyImage);
     destroy(device_, sceneDist, vkDestroyImage);
-    destroy(device_, sceneDepth, vkDestroyImage);
+    destroy(device_, sceneDisplay, vkDestroyImage);
     destroy(device_, sceneColorMem, vmaFreeMem);
     destroy(device_, sceneDistMem, vmaFreeMem);
-    destroy(device_, sceneDepthMem, vmaFreeMem);
+    destroy(device_, sceneDisplayMem, vmaFreeMem);
+    for (int i = 0; i < kGbufTargets; ++i)
+    {
+        destroy(device_, gbufView[i], vkDestroyImageView);
+        destroy(device_, gbuf[i], vkDestroyImage);
+        destroy(device_, gbufMem[i], vmaFreeMem);
+    }
+    destroy(device_, gbufDepthView, vkDestroyImageView);
+    destroy(device_, gbufDepth, vkDestroyImage);
+    destroy(device_, gbufDepthMem, vmaFreeMem);
     sceneW = sceneH = 0;
 }
 
@@ -1331,32 +1535,39 @@ bool SatMeshRenderer::ensureSceneTarget(VulkanContext &ctx, uint32_t w, uint32_t
         return false;
     vkDeviceWaitIdle(ctx.device);
     destroySceneTarget();
-    makeImage(ctx, w, h, VK_FORMAT_R32G32B32A32_SFLOAT, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_STORAGE_BIT |
-                  VK_IMAGE_USAGE_TRANSFER_DST_BIT,
-              VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_ASPECT_COLOR_BIT, sceneColor, sceneColorMem, sceneColorViewH);
-    makeImage(ctx, w, h, VK_FORMAT_R32_SFLOAT, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_STORAGE_BIT |
-                  VK_IMAGE_USAGE_TRANSFER_DST_BIT,
-              VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_ASPECT_COLOR_BIT, sceneDist, sceneDistMem, sceneDistViewH);
-    makeImage(ctx, w, h, VK_FORMAT_R32G32B32A32_UINT, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_STORAGE_BIT |
-                  VK_IMAGE_USAGE_TRANSFER_DST_BIT,
-              VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_ASPECT_COLOR_BIT, sceneReflG, sceneReflGMem, sceneReflGViewH);
-    makeImage(ctx, w, h, VK_FORMAT_R32G32B32A32_UINT, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
-              VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_ASPECT_COLOR_BIT, reflCloud, reflCloudMem, reflCloudViewH);
-    makeImage(ctx, w, h, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_STORAGE_BIT |
-                  VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+    const VkImageUsageFlags store = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    // The lighting pass's outputs: HDR radiance (a = slot + 1 + share; mesh_bloom.frag, glare_find.comp), the
+    // nearest sample's distance, the display colour x coverage.
+    makeImage(ctx, w, h, VK_FORMAT_R32G32B32A32_SFLOAT, store, VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_ASPECT_COLOR_BIT,
+              sceneColor, sceneColorMem, sceneColorViewH);
+    makeImage(ctx, w, h, VK_FORMAT_R32_SFLOAT, store | VK_IMAGE_USAGE_SAMPLED_BIT, VK_SAMPLE_COUNT_1_BIT,
+              VK_IMAGE_ASPECT_COLOR_BIT, sceneDist, sceneDistMem, sceneDistViewH);
+    makeImage(ctx, w, h, VK_FORMAT_R16G16B16A16_SFLOAT, store | VK_IMAGE_USAGE_SAMPLED_BIT, VK_SAMPLE_COUNT_1_BIT,
+              VK_IMAGE_ASPECT_COLOR_BIT, sceneDisplay, sceneDisplayMem, sceneDisplayView);
+    makeImage(ctx, w, h, VK_FORMAT_R32G32B32A32_UINT, store, VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_ASPECT_COLOR_BIT,
+              sceneReflG, sceneReflGMem, sceneReflGViewH);
+    makeImage(ctx, w, h, VK_FORMAT_R32G32B32A32_UINT, store, VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_ASPECT_COLOR_BIT,
+              reflCloud, reflCloudMem, reflCloudViewH);
+    makeImage(ctx, w, h, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | store,
               VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_ASPECT_COLOR_BIT, reflRad, reflRadMem, reflRadView);
-    makeImage(ctx, w, h, ctx.depthFormat, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, VK_SAMPLE_COUNT_1_BIT,
-              VK_IMAGE_ASPECT_DEPTH_BIT, sceneDepth, sceneDepthMem, sceneDepthView);
-    VkImageView views[4] = {sceneColorViewH, sceneDistViewH, sceneReflGViewH, sceneDepthView};
+    for (int i = 0; i < kGbufTargets; ++i)
+        makeImage(ctx, w, h, kGbufFormats[i], VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                  kGbufSamples, VK_IMAGE_ASPECT_COLOR_BIT, gbuf[i], gbufMem[i], gbufView[i]);
+    makeImage(ctx, w, h, gbufDepthFormat, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+              kGbufSamples, VK_IMAGE_ASPECT_DEPTH_BIT, gbufDepth, gbufDepthMem, gbufDepthView);
+    VkImageView views[kGbufTargets + 1];
+    for (int i = 0; i < kGbufTargets; ++i)
+        views[i] = gbufView[i];
+    views[kGbufTargets] = gbufDepthView;
     VkFramebufferCreateInfo fci{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
     fci.renderPass = scenePass;
-    fci.attachmentCount = 4;
+    fci.attachmentCount = kGbufTargets + 1;
     fci.pAttachments = views;
     fci.width = w;
     fci.height = h;
     fci.layers = 1;
     if (vkCreateFramebuffer(ctx.device, &fci, nullptr, &sceneFb) != VK_SUCCESS)
-        throw std::runtime_error("SatMeshRenderer: scene framebuffer");
+        throw std::runtime_error("SatMeshRenderer: G-buffer framebuffer");
     VkFramebufferCreateInfo rfci{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
     rfci.renderPass = reflPass;
     rfci.attachmentCount = 1;
@@ -1368,9 +1579,10 @@ bool SatMeshRenderer::ensureSceneTarget(VulkanContext &ctx, uint32_t w, uint32_t
         throw std::runtime_error("SatMeshRenderer: reflection framebuffer");
     sceneW = w;
     sceneH = h;
-    // Defined contents + GENERAL layout before the first frame's readers (the pass also clears).
+    // Defined contents + their layouts before the first frame's readers. The G-buffer's contents stay undefined:
+    // the first pass clears the whole of it (sceneFresh), and nothing reads outside a cleared rectangle.
     VkCommandBuffer cmd = ctx.beginOneTimeCommands();
-    for (VkImage img : {sceneColor, sceneDist, sceneReflG, reflCloud, reflRad})
+    for (VkImage img : {sceneColor, sceneDist, sceneDisplay, sceneReflG, reflCloud, reflRad})
     {
         ctx.imageBarrier(cmd, img, 0, VK_ACCESS_TRANSFER_WRITE_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
                          VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
@@ -1378,7 +1590,28 @@ bool SatMeshRenderer::ensureSceneTarget(VulkanContext &ctx, uint32_t w, uint32_t
         VkImageSubresourceRange rng{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
         vkCmdClearColorImage(cmd, img, VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &rng);
     }
+    for (int i = 0; i < kGbufTargets; ++i)
+        ctx.imageBarrier(cmd, gbuf[i], 0, VK_ACCESS_SHADER_READ_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
+                         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+    {
+        VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+        b.srcAccessMask = 0;
+        b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        b.newLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+        b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        b.image = gbufDepth;
+        b.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0,
+                             nullptr, 0, nullptr, 1, &b);
+    }
     ctx.endOneTimeCommands(cmd);
+    sceneFresh = true;
+    sceneRectPrev = {};
+    sceneRectLit = {};
+    sceneLit = false;
+    reflGDirty = false;
     if (bloomDescSet)
     {
         VkDescriptorImageInfo ii{VK_NULL_HANDLE, sceneColorViewH, VK_IMAGE_LAYOUT_GENERAL};
@@ -1386,18 +1619,40 @@ bool SatMeshRenderer::ensureSceneTarget(VulkanContext &ctx, uint32_t w, uint32_t
                                 VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &ii, nullptr, nullptr};
         frameSafeUpdateDescriptorSets(device_, 1, &w0, 0, nullptr);
     }
-    writeReflAddDescriptors();
+    writeDeferredDescriptors();
     return true;
 }
 
 void SatMeshRenderer::recordScene(VkCommandBuffer cmd, const GpuMeshFrame &frame,
                                   const std::vector<GpuMeshInstance> &insts, const std::vector<int> &types,
-                                  const std::vector<VkDescriptorSet> &probeSets)
+                                  const DeferredParams &dp, VkRect2D rect)
 {
+    sceneRectLit = {};
     if (!sceneFb)
         return;
-    memcpy(sceneFrameMapped, &frame, sizeof(frame));
     const size_t n = std::min(insts.size(), (size_t)kMaxInstances - 2);
+    // The rectangle this frame's meshes can touch, and last frame's (to be cleared): outside both nothing is
+    // rendered, lit or changed. No mesh in either = no pass at all.
+    {
+        const VkRect2D full{{0, 0}, {sceneW, sceneH}};
+        VkRect2D cur{};
+        if (n && vertexBuf)
+        {
+            const int32_t x0 = std::clamp(rect.offset.x, 0, (int32_t)sceneW), y0 = std::clamp(rect.offset.y, 0, (int32_t)sceneH);
+            const int32_t x1 = std::clamp(rect.offset.x + (int32_t)rect.extent.width, 0, (int32_t)sceneW);
+            const int32_t y1 = std::clamp(rect.offset.y + (int32_t)rect.extent.height, 0, (int32_t)sceneH);
+            if (x1 > x0 && y1 > y0)
+                cur = {{x0, y0}, {(uint32_t)(x1 - x0), (uint32_t)(y1 - y0)}};
+        }
+        sceneRectLit = sceneFresh && cur.extent.width ? full : rectUnion(cur, sceneRectPrev);
+        sceneRectPrev = cur;
+        sceneLit = cur.extent.width != 0;
+        if (sceneRectLit.extent.width == 0)
+            return;
+        sceneFresh = false;
+    }
+    memcpy(sceneFrameMapped, &frame, sizeof(frame));
+    memcpy(deferredMapped, &dp, sizeof(dp));
     if (n)
         memcpy(static_cast<char *>(instanceMapped) + 2 * sizeof(GpuMeshInstance), insts.data(),
                n * sizeof(GpuMeshInstance)); // slots 2.. (0 = viewer, 1 = check)
@@ -1427,45 +1682,224 @@ void SatMeshRenderer::recordScene(VkCommandBuffer cmd, const GpuMeshFrame &frame
         }
     }
 
-    VkClearValue clears[4] = {};
-    clears[3].depthStencil = {0.0f, 0}; // reverse-Z
+    VkClearValue clears[kGbufTargets + 1] = {};
+    clears[kGbufTargets].depthStencil = {0.0f, 0}; // reverse-Z: 0 = no mesh
     VkRenderPassBeginInfo rbi{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
     rbi.renderPass = scenePass;
     rbi.framebuffer = sceneFb;
-    rbi.renderArea = {{0, 0}, {sceneW, sceneH}};
-    rbi.clearValueCount = 4;
+    rbi.renderArea = sceneRectLit;
+    rbi.clearValueCount = kGbufTargets + 1;
     rbi.pClearValues = clears;
     vkCmdBeginRenderPass(cmd, &rbi, VK_SUBPASS_CONTENTS_INLINE);
-    if (n && vertexBuf)
+    if (sceneLit)
     {
         VkViewport vp{0.0f, 0.0f, (float)sceneW, (float)sceneH, 0.0f, 1.0f};
-        VkRect2D sc{{0, 0}, {sceneW, sceneH}};
         vkCmdSetViewport(cmd, 0, 1, &vp);
-        vkCmdSetScissor(cmd, 0, 1, &sc);
+        vkCmdSetScissor(cmd, 0, 1, &sceneRectLit);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeLayout, 0, 1, &descSetScene, 0, nullptr);
         VkDeviceSize off = 0;
         vkCmdBindVertexBuffers(cmd, 0, 1, &vertexBuf, &off);
         vkCmdBindIndexBuffer(cmd, indexBuf, 0, VK_INDEX_TYPE_UINT32);
-        // Depth pre-pass, then shading with depth EQUAL (see createPipelines).
-        for (VkPipeline pipe : {sceneDepthPipe, sceneMeshPipe})
-        {
-            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
-            VkDescriptorSet bound = VK_NULL_HANDLE;
-            for (size_t i = 0; i < n; ++i)
-                if (const TypeMesh *tm = typeMesh(types[i]))
-                {
-                    if (i < probeSets.size() && probeSets[i] != bound) // each instance's own probe (set 1)
-                    {
-                        bound = probeSets[i];
-                        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeLayout, 1, 1, &bound, 0,
-                                                nullptr);
-                    }
-                    vkCmdDrawIndexed(cmd, tm->indexCount, 1, tm->firstIndex, tm->vertexOffset, (uint32_t)(2 + i));
-                }
-        }
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, sceneGbufPipe);
+        for (size_t i = 0; i < n; ++i)
+            if (const TypeMesh *tm = typeMesh(types[i]))
+                vkCmdDrawIndexed(cmd, tm->indexCount, 1, tm->firstIndex, tm->vertexOffset, (uint32_t)(2 + i));
     }
     vkCmdEndRenderPass(cmd);
 }
+
+// The sharp-reflection G-buffer of the mirror instances' rectangles (mesh_refl_gbuf.comp), for cloud_refl.comp and
+// SKY_REFL. Cleared first: they read it wherever their rectangles reach. With no rectangle it is cleared once.
+void SatMeshRenderer::recordReflGbuf(VkCommandBuffer cmd, const std::vector<VkRect2D> &rects)
+{
+    if (!sceneReflG || !reflGbufPipe)
+        return;
+    if (rects.empty() && !reflGDirty)
+        return;
+    VkMemoryBarrier pre{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    pre.srcAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+    pre.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                         VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &pre, 0, nullptr, 0, nullptr);
+    VkClearColorValue zero{};
+    VkImageSubresourceRange rng{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    vkCmdClearColorImage(cmd, sceneReflG, VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &rng);
+    VkMemoryBarrier post{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    post.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    post.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 1, &post, 0,
+                         nullptr, 0, nullptr);
+    reflGDirty = !rects.empty();
+    if (rects.empty() || !sceneLit)
+        return;
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, reflGbufPipe);
+    const VkDescriptorSet sets[2] = {descSetScene, deferredSet};
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, deferredPipeLayout, 0, 2, sets, 0, nullptr);
+    for (const VkRect2D &r : rects)
+    {
+        if (r.extent.width == 0 || r.extent.height == 0)
+            continue;
+        const int32_t pc[4] = {r.offset.x, r.offset.y, (int32_t)r.extent.width, (int32_t)r.extent.height};
+        vkCmdPushConstants(cmd, deferredPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), pc);
+        vkCmdDispatch(cmd, (r.extent.width + 7) / 8, (r.extent.height + 7) / 8, 1);
+    }
+    VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+    mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 1, &mb, 0,
+                         nullptr, 0, nullptr);
+}
+
+// Lights and resolves the G-buffer over the rectangle recordScene() cleared and drew (mesh_deferred_light.comp).
+void SatMeshRenderer::recordLighting(VkCommandBuffer cmd)
+{
+    if (!lightPipe || !sceneFb || sceneRectLit.extent.width == 0)
+        return;
+    // Last frame's readers of the three outputs (the bloom draw, glare_find.comp, the composite) are done.
+    VkMemoryBarrier pre{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    pre.srcAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    pre.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+    vkCmdPipelineBarrier(cmd,
+                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+                             VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &pre, 0, nullptr, 0, nullptr);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, lightPipe);
+    const VkDescriptorSet sets[2] = {descSetScene, deferredSet};
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, deferredPipeLayout, 0, 2, sets, 0, nullptr);
+    const VkRect2D &r = sceneRectLit;
+    const int32_t pc[4] = {r.offset.x, r.offset.y, (int32_t)r.extent.width, (int32_t)r.extent.height};
+    vkCmdPushConstants(cmd, deferredPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), pc);
+    vkCmdDispatch(cmd, (r.extent.width + 7) / 8, (r.extent.height + 7) / 8, 1);
+    VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+    mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 1, &mb, 0,
+                         nullptr, 0, nullptr);
+}
+
+// mesh_composite.frag's two pipelines in the main pass (colour: premultiplied blend, depth test, no write; depth:
+// colour off, depth write).
+void SatMeshRenderer::createCompositePipelines(VulkanContext &ctx, VkRenderPass mainPass)
+{
+    VkDescriptorSetLayoutBinding b[2] = {
+        {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+        {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}};
+    VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    li.bindingCount = 2;
+    li.pBindings = b;
+    vkCreateDescriptorSetLayout(ctx.device, &li, nullptr, &compositeLayout);
+    VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2};
+    VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    pi.poolSizeCount = 1;
+    pi.pPoolSizes = &ps;
+    pi.maxSets = 1;
+    vkCreateDescriptorPool(ctx.device, &pi, nullptr, &compositePool);
+    VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    ai.descriptorPool = compositePool;
+    ai.descriptorSetCount = 1;
+    ai.pSetLayouts = &compositeLayout;
+    vkAllocateDescriptorSets(ctx.device, &ai, &compositeSet);
+    VkPushConstantRange pcr{VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(float)};
+    VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    pli.setLayoutCount = 1;
+    pli.pSetLayouts = &compositeLayout;
+    pli.pushConstantRangeCount = 1;
+    pli.pPushConstantRanges = &pcr;
+    vkCreatePipelineLayout(ctx.device, &pli, nullptr, &compositePipeLayout);
+
+    VkShaderModule vs = ctx.loadShader("shaders/taa_fullscreen.vert.spv");
+    VkShaderModule fs = ctx.loadShader("shaders/mesh_composite.frag.spv");
+    VkPipelineShaderStageCreateInfo st[2] = {};
+    st[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vs, "main",
+             nullptr};
+    st[1] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, fs, "main",
+             nullptr};
+    VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+    VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+    ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    VkPipelineViewportStateCreateInfo vps{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
+    vps.viewportCount = 1;
+    vps.scissorCount = 1;
+    VkDynamicState dyn[2] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+    VkPipelineDynamicStateCreateInfo dys{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+    dys.dynamicStateCount = 2;
+    dys.pDynamicStates = dyn;
+    VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+    rs.polygonMode = VK_POLYGON_MODE_FILL;
+    rs.cullMode = VK_CULL_MODE_NONE;
+    rs.lineWidth = 1.0f;
+    VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+    ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+    for (int k = 0; k < 2; ++k)
+    {
+        VkPipelineDepthStencilStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+        ds.depthTestEnable = VK_TRUE;
+        ds.depthWriteEnable = k == 1 ? VK_TRUE : VK_FALSE;
+        ds.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL; // unified scene depth (include/depth.glsl): LESS, cleared to 1
+        VkPipelineColorBlendAttachmentState cba{};
+        cba.colorWriteMask = k == 0 ? (VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT |
+                                       VK_COLOR_COMPONENT_A_BIT)
+                                    : 0;
+        cba.blendEnable = k == 0 ? VK_TRUE : VK_FALSE;
+        cba.srcColorBlendFactor = VK_BLEND_FACTOR_ONE; // premultiplied
+        cba.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+        cba.colorBlendOp = VK_BLEND_OP_ADD;
+        cba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+        cba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+        cba.alphaBlendOp = VK_BLEND_OP_ADD;
+        VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+        cb.attachmentCount = 1;
+        cb.pAttachments = &cba;
+        VkGraphicsPipelineCreateInfo ci{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+        ci.stageCount = 2;
+        ci.pStages = st;
+        ci.pVertexInputState = &vi;
+        ci.pInputAssemblyState = &ia;
+        ci.pViewportState = &vps;
+        ci.pRasterizationState = &rs;
+        ci.pMultisampleState = &ms;
+        ci.pDepthStencilState = &ds;
+        ci.pColorBlendState = &cb;
+        ci.pDynamicState = &dys;
+        ci.layout = compositePipeLayout;
+        ci.renderPass = mainPass; // compatible with renderPassLoad (same formats)
+        if (vkCreateGraphicsPipelines(ctx.device, ctx.pipelineCache, 1, &ci, nullptr,
+                                      k == 0 ? &compositeColorPipe : &compositeDepthPipe) != VK_SUCCESS)
+            throw std::runtime_error("SatMeshRenderer: mesh composite pipeline");
+    }
+    vkDestroyShaderModule(ctx.device, vs, nullptr);
+    vkDestroyShaderModule(ctx.device, fs, nullptr);
+    writeDeferredDescriptors();
+}
+
+void SatMeshRenderer::recordComposite(VkCommandBuffer cmd, uint32_t w, uint32_t h)
+{
+    if (!compositeColorPipe || !sceneLit || w != sceneW || h != sceneH)
+        return;
+    // Only the rectangle this frame's meshes can touch (recordScene).
+    const VkRect2D sc = sceneRectPrev;
+    if (sc.extent.width == 0)
+        return;
+    const VkViewport vp{0.0f, 0.0f, (float)w, (float)h, 0.0f, 1.0f};
+    vkCmdSetViewport(cmd, 0, 1, &vp);
+    vkCmdSetScissor(cmd, 0, 1, &sc);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, compositePipeLayout, 0, 1, &compositeSet, 0, nullptr);
+    const float depthOnly[2] = {0.0f, 1.0f};
+    const VkPipeline pipes[2] = {compositeColorPipe, compositeDepthPipe};
+    for (int k = 0; k < 2; ++k)
+    {
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipes[k]);
+        vkCmdPushConstants(cmd, compositePipeLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(float), &depthOnly[k]);
+        vkCmdDraw(cmd, 3, 1, 0, 0);
+    }
+    // The caller's pipelines use the full-frame viewport and scissor: put them back.
+    const VkRect2D full{{0, 0}, {w, h}};
+    vkCmdSetScissor(cmd, 0, 1, &full);
+}
+
 
 // ─── Shadow-ray acceleration (2026-10-20) ─────────────────────────────────────────────────────────
 // sat_mesh.frag's shadow rays used to loop over every occluder of the model per pixel, composing each
@@ -1588,10 +2022,6 @@ void SatMeshRenderer::writeShadowAccel(uint32_t slot, GpuMeshInstance &inst, int
 }
 
 // ─── Sharp reflections (2026-09-25) ───────────────────────────────────────────────────────────────
-struct ReflAddPC
-{
-    int32_t x, y, w, h;
-};
 
 void SatMeshRenderer::createReflPipeline(VulkanContext &ctx, VkPipelineLayout skyLayout)
 {
@@ -1646,62 +2076,13 @@ void SatMeshRenderer::createReflPipeline(VulkanContext &ctx, VkPipelineLayout sk
         vkDestroyShaderModule(ctx.device, vs, nullptr);
         vkDestroyShaderModule(ctx.device, fs, nullptr);
     }
-    // mesh_refl_add.comp: the mesh radiance (read-write) and the SKY_REFL output.
-    {
-        VkDescriptorSetLayoutBinding b[2] = {
-            {0, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
-            {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}};
-        VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-        li.bindingCount = 2;
-        li.pBindings = b;
-        vkCreateDescriptorSetLayout(ctx.device, &li, nullptr, &reflAddLayout);
-        VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 2};
-        VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-        pi.poolSizeCount = 1;
-        pi.pPoolSizes = &ps;
-        pi.maxSets = 1;
-        vkCreateDescriptorPool(ctx.device, &pi, nullptr, &reflAddPool);
-        VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-        ai.descriptorPool = reflAddPool;
-        ai.descriptorSetCount = 1;
-        ai.pSetLayouts = &reflAddLayout;
-        vkAllocateDescriptorSets(ctx.device, &ai, &reflAddSet);
-        VkPushConstantRange pcr{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(ReflAddPC)};
-        VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-        pli.setLayoutCount = 1;
-        pli.pSetLayouts = &reflAddLayout;
-        pli.pushConstantRangeCount = 1;
-        pli.pPushConstantRanges = &pcr;
-        vkCreatePipelineLayout(ctx.device, &pli, nullptr, &reflAddPipeLayout);
-        VkShaderModule cs = ctx.loadShader("shaders/mesh_refl_add.comp.spv");
-        VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
-        ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, cs,
-                    "main", nullptr};
-        ci.layout = reflAddPipeLayout;
-        if (vkCreateComputePipelines(ctx.device, ctx.pipelineCache, 1, &ci, nullptr, &reflAddPipe) != VK_SUCCESS)
-            throw std::runtime_error("SatMeshRenderer: reflection add pipeline");
-        vkDestroyShaderModule(ctx.device, cs, nullptr);
-    }
-    writeReflAddDescriptors();
-}
-
-void SatMeshRenderer::writeReflAddDescriptors()
-{
-    if (!reflAddSet || !sceneColorViewH || !reflRadView)
-        return;
-    VkDescriptorImageInfo ii[2] = {{VK_NULL_HANDLE, sceneColorViewH, VK_IMAGE_LAYOUT_GENERAL},
-                                   {VK_NULL_HANDLE, reflRadView, VK_IMAGE_LAYOUT_GENERAL}};
-    VkWriteDescriptorSet w[2] = {};
-    for (int i = 0; i < 2; ++i)
-        w[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, reflAddSet, (uint32_t)i, 0, 1,
-                VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &ii[i], nullptr, nullptr};
-    frameSafeUpdateDescriptorSets(device_, 2, w, 0, nullptr);
+    // (mesh_deferred_light.comp adds the SKY_REFL output to the mirror's samples: recordLighting.)
 }
 
 void SatMeshRenderer::recordReflections(VkCommandBuffer cmd, VkDescriptorSet skyDescSet,
                                         const std::vector<ReflDraw> &draws, uint32_t pcSize)
 {
-    if (draws.empty() || !reflPipe || !reflFb || !reflAddPipe)
+    if (draws.empty() || !reflPipe || !reflFb)
         return;
     VkClearValue clear{};
     VkRenderPassBeginInfo rbi{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
@@ -1715,33 +2096,15 @@ void SatMeshRenderer::recordReflections(VkCommandBuffer cmd, VkDescriptorSet sky
     vkCmdSetViewport(cmd, 0, 1, &vp);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, reflPipe);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, skyLayout_, 0, 1, &skyDescSet, 0, nullptr);
-    int32_t x0 = INT32_MAX, y0 = INT32_MAX, x1 = 0, y1 = 0;
     for (const ReflDraw &d : draws)
     {
         vkCmdSetScissor(cmd, 0, 1, &d.rect);
         vkCmdPushConstants(cmd, skyLayout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, pcSize, d.pc);
         vkCmdDraw(cmd, 3, 1, 0, 0);
-        x0 = std::min(x0, d.rect.offset.x);
-        y0 = std::min(y0, d.rect.offset.y);
-        x1 = std::max(x1, d.rect.offset.x + (int32_t)d.rect.extent.width);
-        y1 = std::max(y1, d.rect.offset.y + (int32_t)d.rect.extent.height);
     }
-    vkCmdEndRenderPass(cmd);
-
-    // Into the mesh radiance, over the union of the rectangles.
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, reflAddPipe);
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, reflAddPipeLayout, 0, 1, &reflAddSet, 0, nullptr);
-    const ReflAddPC pc{x0, y0, x1 - x0, y1 - y0};
-    vkCmdPushConstants(cmd, reflAddPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
-    vkCmdDispatch(cmd, (uint32_t)(pc.w + 15) / 16, (uint32_t)(pc.h + 15) / 16, 1);
-    // Visible to everything that reads the mesh radiance after this (scene_depth / sat_sky / bloom).
-    VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
-    mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-    mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 1, &mb, 0,
-                         nullptr, 0, nullptr);
+    vkCmdEndRenderPass(cmd); // (recordLighting reads the result: the pass's own dependency covers it)
 }
+
 
 // ─── Bloom source (4c) ────────────────────────────────────────────────────────────────────────────
 struct MeshBloomPC

@@ -237,9 +237,11 @@ struct VulkanContext {
     //  10 env probes done             SatelliteSim::recordMeshScene (or right after it, when it left early)
     //  11 mesh scene done             SatelliteSim::recordCompute (after recordMeshScene)
     //  12 sharp reflections done      SatelliteSim::recordCompute (after recordDeferredReflections)
-    // Slots 9-12 are SUB-INTERVALS of the buckets above (9-11 lie inside 0..1, 12 inside 4..5):
+    //  13 mesh lighting done          SatelliteSim::recordCompute (after SatMeshRenderer::recordLighting)
+    // Slots 9-13 are SUB-INTERVALS of the buckets above (9-11 lie inside 0..1, 12-13 inside 4..5):
     // updateGpuTimingStats() takes them out of scene_depth / flare_compute and reports them as the
-    // env_probes, mesh_scene and sharp_refl buckets (2026-12-08), so the buckets still sum to the total.
+    // env_probes, mesh_scene (10..11 + 12..13) and sharp_refl buckets (2026-12-08), so the buckets still sum to the
+    // total.
     // Every slot is written every frame: resolveTimestamps() waits on all of them.
     //
     // History: cloud_shadow.comp (C12) held a slot here until the pipeline-unification pass
@@ -254,7 +256,7 @@ struct VulkanContext {
     // "orbit_compute" in kPerfLabels[]/the JSON keys — now measures both passes combined. Every
     // downstream slot NUMBER is unchanged from before this pass existed. Slot numbers are
     // documented here and nowhere else authoritative.
-    static constexpr uint32_t kTimestampCount = 13;
+    static constexpr uint32_t kTimestampCount = 14;
     VkQueryPool queryPool         = VK_NULL_HANDLE;
     double      timestampPeriodNs = 0.0;   // ns/tick, from device limits; 0 = unsupported
     bool        timestampsReady   = false; // false until one full frame has been resolved

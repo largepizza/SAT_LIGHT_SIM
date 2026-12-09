@@ -3151,6 +3151,9 @@ private:
     void renderScheduledEnvProbes(VkCommandBuffer cmd);
     void writeMeshSceneDescriptors(VulkanContext &ctx); // sky 22/23, scene_depth 3 (init + resize)
     float skyExposure() const; // sat_sky.frag's exposure for this frame (bloom threshold)
+    // sat_sky.frag's white-balance divisor for this frame (its "Auto-exposure tone mapping" block), for the deferred
+    // mesh lighting's own tonemap (mesh_deferred_light.comp). Keep in step with the shader.
+    glm::vec3 skyWhiteBalanceDiv() const;
 
     // ── Phase 4e: follow mode ─────────────────────────────────────────────────────────────────────
     // The observer is MOVED to the satellite: it rides at `followOffset` in the satellite's local

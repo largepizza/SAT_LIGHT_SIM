@@ -1,0 +1,571 @@
+#version 450
+// The scene meshes' lighting and resolve (2026-12-08; docs/subsystems/satellites.md "Deferred mesh pipeline").
+//
+// sat_mesh.frag -DMESH_GBUF_PASS rasterised the visible meshes at the swapchain's resolution with 4x MSAA into the
+// G-buffer of include/mesh_gbuf.glsl. This pass lights it — the same model as sat_mesh.frag's forward shading (which
+// the model viewer and the photometric check still use): sunlight with the model's own shadows, transmission,
+// earthshine / the probe's irradiance, moonlight, local lights, the reflected environment, a burning stage's nozzles —
+// and resolves it, per pixel:
+//   no covered sample       nothing (zeros);
+//   four alike              shaded ONCE (the interior of every face: almost all of a model's pixels);
+//   an edge                 each distinct covered sample shaded, TONEMAPPED, then averaged (a sunlit edge on black
+//                           space is thousands of times the white point: averaging the radiance first leaves every
+//                           edge pixel white, i.e. no anti-aliasing at all).
+// Out, at the swapchain's resolution:
+//   outDisplay  rgb = the display-linear colour x coverage (premultiplied), a = what of the background it hides:
+//               mesh_composite.frag blends it over the finished background in the main pass (ONE, 1 - a), whatever
+//               scale the sky rendered at;
+//   outHdr      rgb = pre-exposure radiance (the pixel's mean), a = instance slot + 1 + meshSharePack: what the
+//               scene pass's colour target was — mesh_bloom.frag and glare_find.comp read it unchanged;
+//   outDist     the nearest covered sample's true distance (m), 0 = no mesh, NEGATIVE under half coverage (the
+//               composite writes the mesh's depth only where it is positive).
+//
+// The air in front of a mesh (a rocket seen from the ground, a station through a telescope by day). The mesh's light
+// is dimmed by the air's transmittance T to it (the analytic columns of atmosphere.glsl) before the tonemap. The air's
+// own light in front of it is a share f = (1 - T) / (1 - T of the whole ray) of the sky's in that direction, which the
+// background already holds: with the display curve 1 - exp(-x), tm(I f + T L) = M + (1 - M)(1 - (1 - bg)^f) exactly
+// (M = tm(T L), bg = tm(I)), ~ M + (1 - M) f bg — so the composite lets (1 - M) f of the background through the mesh.
+// In orbit both are nothing (f = 0, T = 1); a station through the whole atmosphere by day is screened by the sky.
+//
+// Cloud, exhaust and haze in front of a mesh: the clouds' composite targets (cloud_march.comp's: A = the light
+// scattered toward the eye and its light-weighted distance, B = the transmittance) hold the pixel's WHOLE column, and
+// the sky pass has already put it over the background. A mesh takes the share of it that is nearer than itself — the
+// column as one slab at its light-weighted distance, soft over the mesh's own depth (a burning stage sits inside its
+// exhaust), from the four cloud texels round the pixel: L' = L T_air B_front + A_front, before the tonemap. The march
+// itself no longer stops at a mesh, so the cloud BEHIND a mesh's edge is whole (it used to be cut to the mesh's
+// half-resolution outline).
+//
+// -DMESH_REFL_GBUF: instead writes the sharp-reflection G-buffer (the reflected ray and its weight for the mirror-smooth
+// pixels of an instance picked for sharp reflections) for cloud_refl.comp and sat_sky.frag's SKY_REFL, which run
+// between the two; the lighting then adds their result (reflRadImg) to those samples.
+layout(local_size_x = 8, local_size_y = 8) in;
+
+#include "common.glsl"
+#include "terrain.glsl"
+#include "sat_mesh_common.glsl"
+#include "earth_env.glsl"
+uint gSelfComp = 0xFFFFFFFFu; // the component being shaded: a primitive never occludes its own surface
+#define MESH_SELF_COMPONENT gSelfComp
+#include "sat_mesh_light.glsl"
+#include "mesh_gbuf.glsl"
+#include "atmosphere.glsl"
+
+layout(set = 1, binding = 0) uniform sampler2DMS gbuf0;
+layout(set = 1, binding = 1) uniform sampler2DMS gbuf1; // the normal
+layout(set = 1, binding = 2) uniform sampler2DMS gbuf2; // the ids
+layout(set = 1, binding = 3) uniform sampler2DMS gbuf3; // the transmission multiplier
+layout(set = 1, binding = 4) uniform sampler2DMS gbufDepth;
+layout(set = 1, binding = 5) uniform samplerCube probeCubes[8]; // SatEnvProbes::kProbes; an unrendered slot = slot 0's
+layout(set = 1, binding = 6, std140) uniform MeshDeferred {
+    vec4 camRight; // xyz = the camera's right axis (world) x tan(half the horizontal fov), w = the projection's near (m)
+    vec4 camUp;    // xyz = its up axis x tan(half the vertical fov), w = 1 / width
+    vec4 camFwd;   // xyz = its forward axis, w = 1 / height
+    vec4 tone;     // the sky's cv2.tone (sky_agx.glsl): x = AgX on, w = its range
+    vec4 wbDiv;    // xyz = the sky's white-balance divisor (SatelliteSim::skyWhiteBalanceDiv), w = highlight roll-off
+    vec4 misc;     // x = the dark-sky toe lift's amount (0..1; sat_sky.frag's mNight)
+    vec4 air;      // xyz = the Rayleigh optical depth of a sea-level vertical column (BETA_R x H_R), w = the haze's
+    // The Sun's veiling light and lens flare over mesh pixels (sunLens below; sat_sky.frag's own, per frame):
+    vec4 lensSun;  // xyz = the Sun's centre AS SEEN (refracted; world axes), w = the corona's sigma (rad)
+    vec4 lensA;    // x = the disc's visible share x the share seen past the Moon (0 = no veil), y = cloud.sunCloudT,
+                   // z = the drawn radius (rad), w = 1: the full tiers' veil (tinted and dimmed by the centre's
+                   // transmittance), 0: SKY_LITE's (sunCol)
+    vec4 lensCol;  // rgb = sat_sky.frag's sunCol, w = the lens flare's gain (0 = none)
+    vec4 lensTc;   // the air columns at the Sun's centre (refrSunCol: Rayleigh, Mie, ozone, haze; x < 0 = the exact path)
+    vec4 lensB;    // x = the haze near clouds x BETA_M (per metre of lensTc.w), y = its flat-layer optical depth
+} dfr;
+layout(set = 1, binding = 7, rgba16f) uniform writeonly image2D outDisplay;
+layout(set = 1, binding = 8, rgba32f) uniform writeonly image2D outHdr;
+layout(set = 1, binding = 9, r32f)    uniform writeonly image2D outDist;
+#ifdef MESH_REFL_GBUF
+layout(set = 1, binding = 10, rgba32ui) uniform writeonly uimage2D reflG;
+#else
+layout(set = 1, binding = 10, rgba32ui) uniform readonly uimage2D reflG;
+#endif
+layout(set = 1, binding = 11, rgba16f) uniform readonly image2D reflRadImg;
+layout(set = 1, binding = 12) uniform sampler2D cloudTargetA; // sat_sky.frag's bindings 10 / 11
+layout(set = 1, binding = 13) uniform sampler2D cloudTargetB;
+layout(set = 1, binding = 14) uniform sampler2D noiseTex;      // sat_sky.frag's binding 1 (lensFlare)
+layout(set = 1, binding = 15) uniform sampler2D sceneDepthTex; // scene_depth.comp's distance (terrain, the sea)
+layout(push_constant) uniform PC {
+    ivec4 rect; // xy = the first pixel, zw = the size of the rectangle to shade
+} pc;
+
+#define cv2 dfr
+#include "sky_agx.glsl"
+#undef cv2
+
+#include "lens_flare.glsl"
+
+const vec3 kLum = vec3(0.2126, 0.7152, 0.0722);
+// Vulkan's standard 4x sample positions.
+const vec2 kSamplePos[4] = vec2[4](vec2(0.375, 0.125), vec2(0.875, 0.375), vec2(0.125, 0.625), vec2(0.625, 0.875));
+
+struct GSample {
+    vec3  world;   // camera-relative (the scene's frame: the camera is the origin)
+    float t;       // true distance (m)
+    vec3  N;
+    float rough;
+    vec3  diffC;
+    float transM;
+    uint  inst, matLocal, comp;
+    bool  renderOnly;
+};
+
+// The world position of depth `d` (near / view z) at framebuffer position `xy` (pixels).
+vec3 worldAt(vec2 xy, float d, out float t)
+{
+    vec2 ndc = xy * vec2(dfr.camUp.w, dfr.camFwd.w) * 2.0 - 1.0;
+    vec3 ray = dfr.camFwd.xyz + ndc.x * dfr.camRight.xyz - ndc.y * dfr.camUp.xyz;
+    float z  = dfr.camRight.w / d;
+    t = z * length(ray);
+    return frame.camPos.xyz + ray * z;
+}
+
+GSample loadSample(ivec2 p, int s, float d, vec3 n, vec4 ids)
+{
+    GSample g;
+    g.world = worldAt(vec2(p) + kSamplePos[s], d, g.t);
+    g.N = n;
+    gbufUnpackIds(ids, g.matLocal, g.renderOnly, g.inst, g.comp);
+    vec4 g0 = texelFetch(gbuf0, p, s);
+    g.diffC = g0.rgb * g0.rgb;
+    g.rough = gbufRoughDecode(g0.a, materials[instances[g.inst].firstMaterial + g.matLocal].roughness);
+    g.transM = gbufTransDecode(texelFetch(gbuf3, p, s).r);
+    return g;
+}
+
+// The share of a sample's reflection that the sharp pass draws, its ray and its weight (sat_mesh.frag's rule: the
+// mirror-smooth core lobe of an instance picked for sharp reflections; blocked rays draw nothing).
+float sharpShare(MeshInstance inst, float rough)
+{
+    return inst.earthShC.y > 0.5 ? 1.0 - smoothstep(0.004, 0.02, rough) : 0.0;
+}
+
+#ifdef MESH_REFL_GBUF
+void main()
+{
+    if (any(greaterThanEqual(ivec2(gl_GlobalInvocationID.xy), pc.rect.zw))) return;
+    ivec2 p = pc.rect.xy + ivec2(gl_GlobalInvocationID.xy);
+    uvec4 outv = uvec4(0u);
+    for (int s = 0; s < 4; ++s) {
+        float d = texelFetch(gbufDepth, p, s).r;
+        if (d <= 0.0) continue;
+        GSample g = loadSample(p, s, d, gbufNormalDecode(texelFetch(gbuf1, p, s)), texelFetch(gbuf2, p, s));
+        MeshInstance inst = instances[g.inst];
+        float sharp = sharpShare(inst, g.rough);
+        if (sharp <= 0.0) continue;
+        MeshMaterial mat = materials[inst.firstMaterial + g.matLocal];
+        const float hazeF = float(mat.beckmann >> 16u) * (1.0 / 65535.0);
+        vec3  V  = normalize(frame.camPos.xyz - g.world);
+        float nv = max(dot(g.N, V), 1e-3);
+        vec3  Rd = reflect(-V, g.N);
+        gSelfComp = g.comp;
+        if (frame.params.y > 0.5 && dot(Rd, g.N) > 0.0 &&
+            !(frame.params.x > 0.5 && inst.occluderCount > 0u && shadowBlocked(inst, g.world, Rd, false))) {
+            float Fr = (hazeF > 0.0 ? 1.0 - hazeF : 1.0) *
+                       (mat.f0 + (max(1.0 - g.rough, mat.f0) - mat.f0) * pow(1.0 - nv, 5.0));
+            vec3 w = (mat.f0 >= 0.5 ? mat.color : vec3(1.0)) * Fr * sharp * inst.origin.w;
+            outv = uvec4(packUnorm2x16(gbufOctEncode(Rd) * 0.5 + 0.5), packHalf2x16(w.rg),
+                         packHalf2x16(vec2(w.b, 0.0)), g.inst + 1u);
+        }
+        break; // the pixel's first covered sample speaks for it (a mirror is flat: its samples agree)
+    }
+    imageStore(reflG, p, outv);
+}
+#else
+
+vec3 probeEnv(uint slot, vec3 Rd, float rough)
+{
+    // The full renderer's view from the satellite: a mip whose texel spans the lobe (~2 alpha). Probes differ in
+    // size, so the mip-0 texel and the last useful level come from the cube itself.
+#define PROBE_CASE(i) case i: { \
+        float texelRad = 1.5707963 / float(textureSize(probeCubes[i], 0).x); \
+        float maxLod = float(textureQueryLevels(probeCubes[i])) - 2.0; \
+        return textureLod(probeCubes[i], Rd, clamp(log2(max(2.0 * rough / texelRad, 1.0)), 0.0, maxLod)).rgb; }
+    switch (int(slot)) {
+        PROBE_CASE(0) PROBE_CASE(1) PROBE_CASE(2) PROBE_CASE(3) PROBE_CASE(4) PROBE_CASE(5) PROBE_CASE(6) PROBE_CASE(7)
+    }
+#undef PROBE_CASE
+    return vec3(0.0);
+}
+
+// sat_mesh.frag's scene shading of one G-buffer sample: the pre-exposure radiance x the hand-off fade, with the sharp
+// pass's reflection (reflAdd, already weighted) where this sample asked for one. photFrac = the photometric share of
+// its light (what seeds the bloom), glareK = whether its reflection may glare.
+vec3 shade(GSample g, uvec4 rg, vec3 reflRad, out float photFrac, out float glareK)
+{
+    MeshInstance inst = instances[g.inst];
+    MeshMaterial mat  = materials[inst.firstMaterial + g.matLocal];
+    const float hazeF  = float(mat.beckmann >> 16u) * (1.0 / 65535.0);
+    const float hazeAl = float(mat.pattern >> 16u) * (1.0 / 65535.0);
+    const float hazeA2 = max(hazeAl * hazeAl, 1e-8);
+    const float minK   = 1.0 - float((mat.beckmann >> 1u) & 127u) * (1.0 / 127.0); // Minnaert k (1 = Lambert)
+    mat.beckmann &= 0xFFFFu;
+    gSelfComp = g.comp;
+
+    const vec3  N  = g.N;
+    const vec3  P  = g.world;
+    const vec3  V  = normalize(frame.camPos.xyz - P);
+    const float nv = max(dot(N, V), 1e-3);
+    const float a2    = max(g.rough * g.rough, 1e-8);
+    const bool  beck  = (mat.beckmann & 1u) != 0u;
+    const vec3  diffC = g.diffC;
+    const vec3  specC = mat.f0 >= 0.5 ? mat.color : vec3(1.0); // metals tint their reflection
+    const bool  shadows = frame.params.x > 0.5;
+
+    vec3 L = vec3(0.0);
+
+    // ── Sun ──────────────────────────────────────────────────────────────────
+    vec3  S  = inst.sun.xyz;
+    float ns = dot(N, S);
+    bool  sunTested = false, sunBlocked = false;
+    if (inst.sun.w > 0.0 && ns > 0.0) {
+        sunBlocked = shadows && inst.occluderCount > 0u && shadowBlocked(inst, P, S, true);
+        sunTested  = true;
+        if (!sunBlocked) {
+            vec3 E = inst.sunColor.rgb * inst.sun.w;
+            float sc = a2 < 2.5e-5 ? specCosMirrorSun(N, V, S, a2, mat.f0) : specCos(N, V, S, a2, mat.f0, beck, true);
+            vec3 Lspec = E * specC * sc;
+            if (hazeF > 0.0) // the haze lobe
+                Lspec = (1.0 - hazeF) * Lspec + hazeF * (E * specC * specCos(N, V, S, hazeA2, mat.f0, beck, true));
+            L += E * diffC * (ns * minnaertFac(ns, nv, minK)) + Lspec;
+        }
+    }
+
+    // ── Transmission: light on the far side of a translucent blanket leaks through ──
+    const float Tm = mat.extra.a;
+    const vec3  tC = Tm * g.transM * mat.extra.rgb;
+    if (Tm > 0.0) {
+        float nsB = -ns;
+        if (inst.sun.w > 0.0 && nsB > 0.0) {
+            if (!sunTested)
+                sunBlocked = shadows && inst.occluderCount > 0u && shadowBlocked(inst, P, S, true);
+            if (!sunBlocked)
+                L += inst.sunColor.rgb * inst.sun.w * tC * nsB;
+        }
+    }
+
+    // ── Earthshine (diffuse; its specular part is the reflection below) ─────
+    const bool  hasProbe = inst.probeSlot < kProbeCount;
+    const float eDif  = instEarthDiffuse(inst, N);
+    const float eMinn = (minK < 0.9999 && inst.earthshine.w > 0.0)
+                            ? minnaertFac(clamp(eDif / inst.earthshine.w, 1e-4, 1.0), nv, minK) : 1.0;
+    vec3 earthPhot = diffC * (eDif * eMinn);
+    if (Tm > 0.0)
+        earthPhot += tC * instEarthDiffuse(inst, -N);
+    vec3 earthDrawn = earthPhot;
+    if (hasProbe) {
+        earthDrawn = diffC * eMinn * probeIrradiance(inst.probeSlot, N);
+        if (Tm > 0.0)
+            earthDrawn += tC * probeIrradiance(inst.probeSlot, -N);
+    }
+    // What the photometric model counts (sunlight + earthshine through its lobes): the bloom seed's share.
+    const vec3 Lphot = L + earthPhot;
+    L += earthDrawn;
+
+    // ── Moonlight ────────────────────────────────────────────────────────────
+    {
+        float nm = max(dot(N, frame.moonDir.xyz), 0.0);
+        L += frame.moonDir.w * diffC * (nm * minnaertFac(nm, nv, minK));
+    }
+
+    // ── Local lights: a burning engine, the floods of a pad or a ship at night ──
+    {
+        uint lmask = uint(inst.trans[1].w + 0.5);
+        int nLoc = lmask == 0u ? 0 : int(frame.lightInfo.x + 0.5);
+        for (int i = 0; i < nLoc; ++i) {
+            if ((lmask & (1u << uint(i))) == 0u) continue;
+            vec3  dl = frame.lightPos[i].xyz - P;
+            float r2 = dot(dl, dl);
+            float rs = frame.lightCol[i].w;
+            float E  = frame.lightPos[i].w / (r2 + rs * rs);
+            if (E * frame.camPos.w < 1e-4) continue;
+            vec3  l  = dl * inversesqrt(max(r2, 1e-6));
+            float nl = dot(N, l);
+            float sinA = rs * inversesqrt(r2 + rs * rs); // a sphere light wraps past the terminator
+            float nlw = clamp((nl + sinA) / (1.0 + sinA), 0.0, 1.0);
+            if (nlw <= 0.0) continue;
+            vec4  ad = frame.lightDir[i];
+            if (ad.w > -1.5)
+                E *= smoothstep(ad.w, min(ad.w + 0.17 * sqrt(max(1.0 - ad.w * ad.w, 0.0)) + 0.015, 1.0), dot(-l, ad.xyz));
+            L += frame.lightCol[i].rgb * E * (diffC * (nlw * minnaertFac(nlw, nv, minK)) +
+                 (nl > 0.0 ? specC * specCosMat(N, V, l, a2, mat.f0, beck, false, hazeF, hazeA2) : vec3(0.0)));
+        }
+    }
+
+    // ── Reflection of the Earth / atmosphere / clouds ────────────────────────
+    bool sharpDrawn = false;
+    if (frame.params.y > 0.5) {
+        vec3 Rd = reflect(-V, N);
+        bool blocked = dot(Rd, N) <= 0.0 || (shadows && inst.occluderCount > 0u && shadowBlocked(inst, P, Rd, false));
+        if (!blocked) {
+            // The core lobe, then a hazy material's haze lobe at its own roughness (hazeF of the reflectance).
+            for (int lb = 0; lb < (hazeF > 0.0 ? 2 : 1); ++lb) {
+                const float rough = lb == 0 ? g.rough : hazeAl;
+                const float wLb   = hazeF > 0.0 ? (lb == 0 ? 1.0 - hazeF : hazeF) : 1.0;
+                float Fr = wLb * (mat.f0 + (max(1.0 - rough, mat.f0) - mat.f0) * pow(1.0 - nv, 5.0));
+                float sharp = lb == 0 ? sharpShare(inst, rough) : 0.0;
+                if (sharp > 0.0) sharpDrawn = true;
+                vec3 env = vec3(0.0);
+                if (sharp >= 1.0) {
+                    // all of it in the sharp pass
+                } else if (hasProbe) {
+                    env = probeEnv(inst.probeSlot, Rd, rough);
+                } else {
+                    vec3  ro  = P - frame.earthCenter.xyz;
+                    float h   = max(length(ro) - R_EARTH, 1000.0);
+                    float lod = log2(max(2.0 * rough * h / 4900.0, 1.0));
+                    env = earthEnv(ro, Rd, frame.sunDir.xyz, lod, frame.earthCenter.w);
+                }
+                L += env * specC * Fr * (1.0 - sharp);
+            }
+        }
+    }
+
+    // ── A burning rocket stage's nozzles (the bells' "soot", lattice.w = 1) ──
+    float engineGlow = fract(inst.earthShC.w) / 0.49; // (w's fraction: its integer part is the accel slot)
+    if (engineGlow > 0.0 && abs(mat.lattice.w - 1.0) < 0.5) {
+        float throat = clamp(0.5 + 0.5 * dot(N, V), 0.0, 1.0); // looking up the bell: the hot end shows
+        float t2     = throat * throat;
+        vec3  phys   = mix(vec3(3.0, 1.3, 0.45), vec3(14.0, 10.0, 6.5), t2);
+        vec3  capD   = mix(vec3(2.0, 0.7, 0.18), vec3(3.2, 1.9, 0.9), t2);
+        L += engineGlow * min(phys, capD / max(frame.camPos.w, 1e-3));
+    }
+
+    photFrac = g.renderOnly ? 0.0 : clamp(dot(Lphot, kLum) / max(dot(L, kLum), 1e-12), 0.0, 0.999);
+    glareK   = meshGlareRoughK(g.rough);
+    L *= inst.origin.w;
+    // The sharp pass's reflection of this pixel, if it was made for this instance (its weight is in it).
+    if (sharpDrawn && rg.w == g.inst + 1u) {
+        float l0 = dot(L, kLum);
+        L += reflRad;
+        photFrac *= l0 / max(dot(L, kLum), 1e-12);
+    }
+    return L;
+}
+// ── The Sun's veiling light and lens flare over a mesh ───────────────────────────────────────────────────────────────
+// sat_sky.frag adds the Sun's glare lobes and corona (the eye's / lens's scatter: VEILING light, in front of whatever
+// the Sun is seen past) and the camera's lens flare after its tonemap, on every pixel. Meshes are composited over
+// that pass now, so the same terms are repeated here for the share of a pixel a mesh covers (the background keeps
+// its own under the rest). The per-frame factors are the sky's: the visible share of the disc, the share seen past the
+// Moon, the eye's Sun-line cloud transmittance, the centre's air transmittance (from the refraction table's columns,
+// or the exact path above it; the haze near clouds at a fixed mean, not looked up from the weather), and at the Sun's
+// own place on screen the cloud composite and the surfaces in front of it (5 taps across the disc: terrain from the
+// scene depth, a mesh from the G-buffer). Not repeated: the far cloud layer's share of that composite.
+vec2 dirToUv(vec3 d, out float z)
+{
+    z = dot(d, dfr.camFwd.xyz);
+    return vec2(dot(d, dfr.camRight.xyz) / dot(dfr.camRight.xyz, dfr.camRight.xyz),
+                -dot(d, dfr.camUp.xyz) / dot(dfr.camUp.xyz, dfr.camUp.xyz)) / max(z, 1e-6) * 0.5 + 0.5;
+}
+// 1 = nothing in front of the Sun at uv: no mesh, and no terrain (the smooth sea-level horizon does not count: the
+// visible share already holds it).
+float sunSeenAt(vec2 uk, vec3 ro)
+{
+    float dk = textureLod(sceneDepthTex, uk, 0.0).r;
+    if (dk < kNoSurfaceT * 0.5) {
+        vec2  nk  = uk * 2.0 - 1.0;
+        vec3  dk3 = normalize(dfr.camFwd.xyz + nk.x * dfr.camRight.xyz - nk.y * dfr.camUp.xyz);
+        float tSk = raySphere(ro, dk3, R_EARTH).x;
+        if (tSk <= 0.0 || dk < 0.98 * tSk) return 0.0;
+    }
+    ivec2 q = ivec2(uk / vec2(dfr.camUp.w, dfr.camFwd.w));
+    if (all(greaterThanEqual(q, pc.rect.xy)) && all(lessThan(q, pc.rect.xy + pc.rect.zw)) && texelFetch(gbufDepth, q, 0).r > 0.0)
+        return 0.0;
+    return 1.0;
+}
+vec3 sunLens(vec3 rd, vec2 uv, vec3 ro)
+{
+    vec3  lens   = vec3(0.0);
+    float aspect = length(dfr.camRight.xyz) / length(dfr.camUp.xyz);
+    vec3  sApp   = dfr.lensSun.xyz;
+    float cosAp  = dot(rd, sApp);
+    if (dfr.lensA.x > 0.0 && cosAp > 0.825) {   // (34 deg: < 1e-6 of the glare / corona past it)
+        vec3  cloudAtSun = vec3(1.0);
+        float surfAtSun  = 1.0;
+        float z;
+        vec2  uvS = dirToUv(sApp, z);
+        if (z > 0.01) {
+            float rUv = dfr.lensA.z * 0.5 / length(dfr.camUp.xyz);   // the drawn radius in uv (y)
+            vec3  cs = vec3(0.0);
+            float ss = 0.0, ns = 0.0;
+            for (int k = 0; k < 5; ++k) {
+                vec2 o  = (k == 0) ? vec2(0.0) : 0.7 * rUv * vec2((k == 1) ? 1.0 : (k == 2) ? -1.0 : 0.0, (k == 3) ? 1.0 : (k == 4) ? -1.0 : 0.0);
+                vec2 uk = uvS + vec2(o.x / aspect, o.y);
+                if (any(lessThan(uk, vec2(0.0))) || any(greaterThanEqual(uk, vec2(1.0)))) continue;
+                cs += textureLod(cloudTargetB, uk, 0.0).rgb;
+                ss += sunSeenAt(uk, ro);
+                ns += 1.0;
+            }
+            if (ns > 0.0) { cloudAtSun = cs / ns; surfAtSun = ss / ns; }
+        }
+        vec3  gCol  = dfr.lensCol.rgb;
+        float gs    = 1.0;
+        float veilT = dfr.lensA.y;
+        if (dfr.lensA.w > 0.5) {
+            vec3 BR  = dfr.air.xyz / H_R;
+            vec3 tau;
+            if (dfr.lensTc.x >= 0.0) {
+                tau = BR * dfr.lensTc.x + vec3(dfr.air.w / H_M * dfr.lensTc.y) + vec3(0.019, 0.027, 0.0016) * dfr.lensTc.z
+                    + vec3(dfr.lensB.x * dfr.lensTc.w);
+            } else {
+                float r = length(ro), cz = dot(ro, sApp) / r;
+                tau = BR * (atmColumnInf(r, cz, H_R) * H_R) + vec3(dfr.air.w / H_M * (atmColumnInf(r, cz, H_M) * H_M))
+                    + atmOzoneTau(ro, sApp) + vec3(dfr.lensB.y / max(cz, 0.05));
+            }
+            vec3  Tc = exp(-tau) * cloudAtSun;
+            gs    = 1.0 - exp(-60.0 * dot(Tc, kLum));   // the veil follows the light that arrives
+            gCol  = mix(gCol, 1.5 * Tc / max(max(Tc.r, max(Tc.g, Tc.b)), 1e-6), 0.8);
+            veilT = min(dot(cloudAtSun, vec3(1.0 / 3.0)), veilT);
+        }
+        float angAp  = acos(clamp(cosAp, -1.0, 1.0));
+        float gAp    = max(cosAp, 0.0);
+        float glareA = pow(gAp, 1800.0) * 0.85 + pow(gAp, 320.0) * 0.13 + pow(gAp, 55.0) * 0.03;
+        float coronA = exp(-angAp * angAp / (2.0 * dfr.lensSun.w * dfr.lensSun.w));
+        lens += (glareA + 0.12 * coronA) * (surfAtSun * dfr.lensA.x * gs * veilT) * gCol;
+    }
+    if (dfr.lensCol.w > 0.0) {
+        float z;
+        vec2  uvS = dirToUv(frame.sunDir.xyz, z);   // (the flare is about the TRUE Sun, as in the sky pass)
+        if (z > 0.01) {
+            vec2  uc   = clamp(uvS, vec2(0.0), vec2(1.0));
+            float occl = min(dot(textureLod(cloudTargetB, uc, 0.0).rgb, vec3(1.0 / 3.0)), dfr.lensA.y);
+            if (textureLod(sceneDepthTex, uc, 0.0).r < kNoSurfaceT * 0.5) occl = 0.0;
+            ivec2 q = ivec2(uvS / vec2(dfr.camUp.w, dfr.camFwd.w));
+            if (all(greaterThanEqual(uvS, vec2(0.0))) && all(greaterThanEqual(q, pc.rect.xy)) && all(lessThan(q, pc.rect.xy + pc.rect.zw))
+                && texelFetch(gbufDepth, q, 0).r > 0.0)
+                occl = 0.0;
+            if (occl > 0.0)
+                lens += lensFlare((uv - 0.5) * vec2(aspect, 1.0), (uvS - 0.5) * vec2(aspect, 1.0), 10.0, 2.0)
+                      * vec3(1.4, 1.2, 0.9) * (dfr.lensCol.w * occl);
+        }
+    }
+    return lens;
+}
+
+
+// The sky's display transform (sat_sky.frag "Auto-exposure tone mapping"): the white balance, the exposure, the curve.
+// L = the mesh's light at the eye (through the air); volT / volA = the cloud in front of it (its transmittance and
+// its own light).
+vec3 toneMap(vec3 L, vec3 volT, vec3 volA)
+{
+    // Dark-sky shadow toe lift (2026-11-30, sat_sky.frag's mesh composite): faint Earth-lit faces are lifted gently
+    // while the camera is dark-adapted; sunlit faces are untouched.
+    float lum = dot(L, kLum);
+    if (dfr.misc.x > 0.0 && lum > 1e-6)
+        L *= 1.0 + 2.2 * exp(-lum * 25.0) * dfr.misc.x;
+    L = L * volT + volA;
+    vec3 xe = frame.camPos.w * (L / dfr.wbDiv.xyz);
+    if (dfr.tone.x > 0.5) return skyAgX(xe);
+    return mix(vec3(1.0) - exp(-xe), vec3(1.0) - 1.0 / (vec3(1.0) + xe + 0.5 * xe * xe), dfr.wbDiv.w);
+}
+
+void main()
+{
+    if (any(greaterThanEqual(ivec2(gl_GlobalInvocationID.xy), pc.rect.zw))) return;
+    ivec2 p = pc.rect.xy + ivec2(gl_GlobalInvocationID.xy);
+
+    float d[4];
+    int covered = 0;
+    for (int s = 0; s < 4; ++s) {
+        d[s] = texelFetch(gbufDepth, p, s).r;
+        covered += d[s] > 0.0 ? 1 : 0;
+    }
+    if (covered == 0) {
+        imageStore(outDisplay, p, vec4(0.0));
+        imageStore(outHdr, p, vec4(0.0));
+        imageStore(outDist, p, vec4(0.0));
+        return;
+    }
+    float tMin = 1e30;
+    vec4 ids[4];
+    vec3 n[4];
+    for (int s = 0; s < 4; ++s) {
+        ids[s] = texelFetch(gbuf2, p, s);
+        n[s]   = gbufNormalDecode(texelFetch(gbuf1, p, s));
+    }
+    // Each covered sample's representative: the first earlier sample of the same surface (ids equal, depth within
+    // 2%, normals within ~16 deg). Only representatives are shaded; an interior pixel has one.
+    int rep[4];
+    float weight[4] = float[4](0.0, 0.0, 0.0, 0.0); // the samples it stands for, each x its opacity (an open lattice)
+    float covSum = 0.0;
+    for (int s = 0; s < 4; ++s) {
+        rep[s] = -1;
+        if (d[s] <= 0.0) continue;
+        rep[s] = s;
+        for (int j = 0; j < s; ++j) {
+            if (rep[j] != j) continue;
+            if (ids[j] == ids[s] && abs(d[j] - d[s]) < 0.02 * max(d[j], d[s]) && dot(n[j], n[s]) > 0.96) {
+                rep[s] = j;
+                break;
+            }
+        }
+        float op = gbufOpacity(ids[s]);
+        weight[rep[s]] += op;
+        covSum += op;
+    }
+
+    for (int s = 0; s < 4; ++s)
+        if (d[s] > 0.0) {
+            float t;
+            worldAt(vec2(p) + kSamplePos[s], d[s], t);
+            tMin = min(tMin, t);
+        }
+    // The air in front (see the header): T to the nearest sample, f = its share of the whole ray's.
+    vec3 airT = vec3(1.0), airF = vec3(0.0);
+    {
+        vec2 ndc = (vec2(p) + 0.5) * vec2(dfr.camUp.w, dfr.camFwd.w) * 2.0 - 1.0;
+        vec3 rd  = normalize(dfr.camFwd.xyz + ndc.x * dfr.camRight.xyz - ndc.y * dfr.camUp.xyz);
+        vec3 ro  = frame.camPos.xyz - frame.earthCenter.xyz;
+        vec3 tauF = dfr.air.xyz * atmColumn(ro, rd, tMin, H_R) + dfr.air.w * atmColumn(ro, rd, tMin, H_M);
+        if (max(tauF.x, max(tauF.y, tauF.z)) > 1e-5) {
+            vec3 tauA = max(dfr.air.xyz * atmColumn(ro, rd, 0.0, H_R) + dfr.air.w * atmColumn(ro, rd, 0.0, H_M), tauF);
+            airT = exp(-tauF);
+            airF = clamp((1.0 - airT) / max(1.0 - exp(-tauA), vec3(1e-6)), 0.0, 1.0);
+        }
+    }
+
+    // The cloud in front (see the header).
+    vec3 volT = vec3(1.0), volA = vec3(0.0);
+    {
+        vec2 uv = (vec2(p) + 0.5) * vec2(dfr.camUp.w, dfr.camFwd.w);
+        vec4 ga = abs(textureGather(cloudTargetA, uv, 3)) * 1000.0;
+        float kM = 0.25 * dot(vec4(1.0), vec4(1.0) - smoothstep(vec4(tMin), vec4(tMin * 1.25 + 20.0), ga));
+        if (kM > 0.0) {
+            volA = textureLod(cloudTargetA, uv, 0.0).rgb * kM;
+            volT = mix(vec3(1.0), textureLod(cloudTargetB, uv, 0.0).rgb, kM);
+        }
+    }
+
+    uvec4 rg   = imageLoad(reflG, p);
+    vec3  refl = rg.w != 0u ? imageLoad(reflRadImg, p).rgb : vec3(0.0);
+    vec3  disp = vec3(0.0), hdr = vec3(0.0);
+    float slotA = 0.0;
+    float wBest = 0.0;
+    for (int s = 0; s < 4; ++s) {
+        if (rep[s] != s) continue;
+        GSample g = loadSample(p, s, d[s], n[s], ids[s]);
+        float photFrac, glareK;
+        vec3  L = shade(g, rg, refl, photFrac, glareK);
+        float w = weight[s] * 0.25;
+        disp += w * toneMap(L * airT, volT, volA);
+        hdr  += w * L;
+        if (weight[s] > wBest) {
+            wBest = weight[s];
+            slotA = float(g.inst + 1u) + meshSharePack(photFrac, glareK);
+        }
+    }
+    // What of the background the pixel hides: its coverage, less the (1 - M) f the air in front lets through.
+    float cov = covSum * 0.25;
+    float fl  = dot(airF, kLum);
+    if (dfr.lensA.x > 0.0 || dfr.lensCol.w > 0.0) {
+        vec2 uv  = (vec2(p) + 0.5) * vec2(dfr.camUp.w, dfr.camFwd.w);
+        vec2 ndc = uv * 2.0 - 1.0;
+        vec3 rd  = normalize(dfr.camFwd.xyz + ndc.x * dfr.camRight.xyz - ndc.y * dfr.camUp.xyz);
+        disp += cov * sunLens(rd, uv, frame.camPos.xyz - frame.earthCenter.xyz);
+    }
+    imageStore(outDisplay, p, vec4(disp, cov - fl * max(cov - dot(disp, kLum), 0.0)));
+    imageStore(outHdr, p, vec4(hdr, slotA));
+    imageStore(outDist, p, vec4(covSum >= 2.0 ? tMin : -tMin, 0.0, 0.0, 0.0));
+}
+#endif

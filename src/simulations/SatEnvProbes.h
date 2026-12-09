@@ -49,6 +49,8 @@ public:
     // sat_mesh.frag set 1: binding 0 = this probe's cube (samplerCube).
     VkDescriptorSetLayout probeSetLayout() const { return meshSetLayout; }
     VkDescriptorSet probeSet(int slot) const { return meshSets[(slot >= 0 && slot < kProbes) ? slot : 0]; }
+    // The probe's cube itself (mesh_deferred_light.comp binds all of them as one array).
+    VkImageView cubeView(int slot) const { return probes[(slot >= 0 && slot < kProbes) ? slot : 0].cubeView; }
     // vec4 sh[kProbes * 9]: E(n)/π = Σ sh[slot*9 + k].rgb · P_k(n) (env_probe_sh.comp).
     VkBuffer shBuffer() const { return shBuf; }
     VkDeviceSize shBufferSize() const { return sizeof(glm::vec4) * 9 * kProbes; }
