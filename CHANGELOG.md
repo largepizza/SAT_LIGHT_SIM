@@ -393,6 +393,10 @@ no longer stalls before the Sun's Fury.
 
 ### Fixed
 
+- **No more black patches over the sky and terrain with aerial perspective on** (contributed by ted505, PR #8): on
+  some GPUs the shader compiler regrouped a product in the atmosphere's Sun-column scaling so that it overflowed, and
+  the bad values spread through the aerial-perspective volume as black voids (seen over Western Downs, and on an
+  orbital limb). The scaling is now one bounded exponential of the height difference.
 - **Starships no longer lift off through a landed ship** (`issue_20261219_114215`): a returning ship picks a tower that no
   launch needs around its catch and that no other ship is hanging from.
 - **Inland lake shores** (`issue_20261219_124207`): no more spikes and water walls where a lake winds through canyons (Lake

@@ -58,6 +58,9 @@ atmHalfAvg3, airglow noise, cityBrightness) moved unchanged into `include/sky_at
   the sea, many after every history reset and in motion (blue-noise-patterned: the rain texels' distances). `skyApNorm`
   integrates exp(-h / H) by Simpson along any segment climbing or falling under half a scale height (both sides use it).
   White isolated pixels in the report's path: 4800 / 10704 / 7212 per frame -> 0.
+- The atmosphere step scales the Sun's optical columns with one bounded exponential of the height difference.
+  An overflowing intermediate in the split exponential can propagate through the accumulated scattering and
+  across the aerial-perspective LUT's filtered texels, leaving black patches across the sky and terrain.
 - **The pass** (one thread a tile, after the froxel pass in the cloud bucket, march set + set 1, the march's push
   constants): steps follow the slices, cut into sub-steps no longer than the pixel loop's step (100 km / "View samples
   min"); the god rays read the tile's own froxel column (the same ray and offset); the shadowed air's sky light is taken at

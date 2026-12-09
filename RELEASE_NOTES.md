@@ -98,6 +98,7 @@ Press **F**, or the telescope button in the bottom-left panel.
 
 ## Fixes
 
+- No more black patches over the sky and terrain with aerial perspective on, seen on some GPUs (thanks to ted505).
 - Lightning is drawn as it happens again, hidden by rain and cloud.
 - Starships no longer lift off through a landed ship.
 - Inland lake shores (Lake Powell, Lake Mead) without spikes or water walls.
