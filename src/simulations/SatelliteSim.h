@@ -2257,7 +2257,7 @@ struct GpuCloudParams
     // per panorama texel where the zoomed view starts / is complete, z the share of lattice cells holding a point, w a
     // point's sigma (input px); mwStar1 x / y the glow's smoothstep (the faint sky between the star clouds stays smooth),
     // z the brightness distribution's exponent a (w = (1 - a) u^-a), w the lattice cell (input px); mwStar2 x the nebula
-    // exclusion (0-1), yzw unused.
+    // exclusion (0-1), y satAdaptMag, z the main observer's eye height (m), w the beams' isotropic sky glow (beamSkyIsoRaw).
     glm::vec4 mwStar0;
     glm::vec4 mwStar1;
     glm::vec4 mwStar2;
@@ -5417,6 +5417,18 @@ private:
     bool skyGateValid_ = false;
     float skyGateLimMag_ = 0.0f, skyGateMu0_ = 0.0f, skyGateElSpan_ = 1.0f;
     float skyGateGrid_[(kSkyGateGu + 1) * (kSkyGateGa + 1)] = {};
+    // The stars' sky brightness this frame (updateStars), in linear units of 10^(-0.4 B), B in mag/arcsec^2: the terms
+    // the gate grid sums per direction (starSkyLum), kept so the harness reads the same sum (`stars skymag`).
+    struct StarSkyTerms
+    {
+        float Lp = 0.0f, twL0 = 0.0f, Lmoon = 0.0f, beamAtmFrac = 0.0f, beamIsoRaw = 0.0f;
+        glm::vec3 sunEnu{0.0f, 0.0f, 1.0f};
+    } starSky_;
+    float starSkyLum(float bearingRad, float mu) const;
+    // The Reflect-Orbital beams' isotropic sky glow near a lit site, raw dome units: the brightest sector x 0.25 x
+    // exp(-d / 12 km), d the nearest beam volume site. The stars' sky and the Milky Way's (sat_sky.frag beamSkyRatio, via
+    // cloud.mwStar2.w) both take it.
+    float beamSkyIsoRaw() const;
     // The scripted Betelgeuse supernova (Type II-P), 2037-12-25. A pure function of sim time.
     bool supernovaEnabled = true;                     // stars.supernova
     bool betelgeuseVariable = true;                   // stars.betelgeuse_variable

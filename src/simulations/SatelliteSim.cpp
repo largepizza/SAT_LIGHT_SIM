@@ -3187,7 +3187,9 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             // filling the frame) so the Milky Way adapts alongside stars; mwStar2.z carries the main observer's eye
             // altitude (m above R_EARTH) so SKY_REFL can transform ground hits into main-observer ENU for beam spots.
             const float mainObsEyeH = (float)((followActive ? followRadiusM : (double)obsEyeRadiusM()) - (double)kEarthRadius);
-            cp.mwStar2 = glm::vec4(std::clamp(mwStarNebula, 0.0f, 1.0f), satAdaptMag, mainObsEyeH, 0.0f);
+            // mwStar2.w: the beams' isotropic sky glow near a lit site (beamSkyIsoRaw; sat_sky.frag beamSkyRatio), so the
+            // Milky Way's sky takes the stars' beam term exactly (issue_20261208_232622).
+            cp.mwStar2 = glm::vec4(std::clamp(mwStarNebula, 0.0f, 1.0f), satAdaptMag, mainObsEyeH, beamSkyIsoRaw());
         }
         // Zodiacal light (see GpuCloudParams / cloud_params.glsl). eclipticPoleENU is
         // recomputed each frame in updatePositions(), alongside the Milky Way basis.
@@ -18098,6 +18100,39 @@ float SatelliteSim::skyglowRatioAt(float bearingRad, float z) const
            std::max(Dd, 0.0f) * std::max(ef - 0.2593f, 0.0f) * (1.0f / 0.7407f);
 }
 
+float SatelliteSim::beamSkyIsoRaw() const
+{
+    float rawMax = 0.0f;
+    for (int i = 0; i < kNumBeamGlowSectors; ++i)
+        rawMax = std::max(rawMax, beamGlowDomeRaw[i]);
+    const float nearK = (cv2BeamNearestDistM < 200000.0f) ? expf(-cv2BeamNearestDistM / 12000.0f) : 0.0f;
+    return rawMax * 0.25f * nearK;
+}
+
+// The sky's brightness in one direction for the faint stars' naked-eye limit (the terms in updateStars): the natural sky x
+// (1 + the city glow's ratio), twilight (its anisotropy one exp2 toward the Sun), the Moon / supernova, and the
+// Reflect-Orbital beams' glow (2026-12-06, issue_20261206_221629): the dome's sector hugging the low sky
+// (0.25 / (mu + 0.25))^2, or the isotropic glow near a lit site, as 4 x raw x an 18 mag/arcsec^2 sky, faded out above
+// the troposphere. sat_sky.frag's beamSkyRatio is its GPU twin for the Milky Way, zodiacal light and the sea's reflection
+// (issue_20261208_232622): change one, change both.
+float SatelliteSim::starSkyLum(float bearingRad, float mu) const
+{
+    const StarSkyTerms &k = starSky_;
+    const float kPsfK = 1.3287712f; // 0.4 * log2(10)
+    const float secF = bearingRad * ((float)kNumLightSectors / (2.0f * glm::pi<float>())) - 0.5f;
+    const int sec0 = (int)floorf(secF);
+    const float secFrac = secF - float(sec0);
+    const int s0 = ((sec0 % kNumLightSectors) + kNumLightSectors) % kNumLightSectors, s1 = (s0 + 1) % kNumLightSectors;
+    const float ch = std::sqrt(std::max(1.0f - mu * mu, 0.0f));
+    const glm::vec3 d(std::sin(bearingRad) * ch, std::cos(bearingRad) * ch, mu);
+    const float prox = 0.5f + 0.5f * glm::dot(d, k.sunEnu);
+    const float bRawAz = beamGlowDomeRaw[s0] + (beamGlowDomeRaw[s1] - beamGlowDomeRaw[s0]) * secFrac;
+    const float bElF = 0.25f / (std::max(mu, 0.0f) + 0.25f);
+    const float bRawDir = std::max(bRawAz * (bElF * bElF), k.beamIsoRaw);
+    const float Lbeam = k.beamAtmFrac * bRawDir * 4.0f * exp2f(-kPsfK * 18.0f);
+    return k.Lp * (1.0f + skyglowRatioAt(bearingRad, mu)) + k.twL0 * exp2f(kPsfK * darkSkyTwilightAniso * prox) + k.Lmoon + Lbeam;
+}
+
 // ─── updateLightPollutionDome ────────────────────────────────────────────────
 // The skyglow model above, recomputed when the eye moves 200 m or 20 m in height, eased (mwFadeInTimeS toward a
 // darker sky, mwFadeOutTimeS toward a brighter one: a flight over a town's edge does not pop), and uploaded: [0,16)
@@ -18320,8 +18355,9 @@ void SatelliteSim::updateStars()
         beamRawMax = std::max(beamRawMax, beamGlowDomeRaw[bi]);
     const float beamNearK = (cv2BeamNearestDistM < 200000.0f) ? expf(-cv2BeamNearestDistM / 12000.0f) : 0.0f;
     const float beamDomeIsoMax = beamRawMax / (beamRawMax + 1.0f);
-    const float LbeamZen = beamAtmFrac * (beamRawMax * 0.25f * beamNearK) * 4.0f * L18;
+    const float LbeamZen = beamAtmFrac * beamSkyIsoRaw() * 4.0f * L18;
     const glm::vec3 sunEnu = glm::normalize(glm::vec3(sunDirENU));
+    starSky_ = {Lp, twL0, Lmoon, beamAtmFrac, beamSkyIsoRaw(), sunEnu};
     // Schaefer-style naked-eye limit (Garstang 1986 / Schaefer 1990, simplified): V_lim = 7.93 - 5 log10(1 + 10^(4.316
     // - B/5)), i.e. the limiting intensity 10^(-0.4 x 7.93) x (1 + c sqrt(L))^2 with c = 10^4.316. starLimitBoost (mag)
     // reaches a keen dark-adapted eye's ~7.8 under a pristine sky, fading out as the sky brightens; the zoom's optics
@@ -18436,24 +18472,11 @@ void SatelliteSim::updateStars()
         for (int a = 0; a <= kGa; ++a)
         {
             const float bear = (float)a * (2.0f * glm::pi<float>() / kGa);
-            const float sb = std::sin(bear), cb = std::cos(bear);
-            const float secF = bear * sectorK - 0.5f;
-            const int sec0 = (int)floorf(secF);
-            const float secFrac = secF - float(sec0);
-            const int s0 = ((sec0 % kNumLightSectors) + kNumLightSectors) % kNumLightSectors, s1 = (s0 + 1) % kNumLightSectors;
             for (int g = 0; g <= kGu; ++g)
             {
                 const float uu = (float)g / kGu;
                 const float mu = std::min(mu0 + elSpan * uu * uu, 1.0f);
-                const float ch = std::sqrt(std::max(1.0f - mu * mu, 0.0f));
-                const glm::vec3 d(sb * ch, cb * ch, mu);
-                const float prox = 0.5f + 0.5f * glm::dot(d, sunEnu);
-                const float bRawAz = beamGlowDomeRaw[s0] + (beamGlowDomeRaw[s1] - beamGlowDomeRaw[s0]) * secFrac;
-                const float bElF = 0.25f / (std::max(mu, 0.0f) + 0.25f);
-                const float bRawDir = std::max(bRawAz * (bElF * bElF), beamRawMax * 0.25f * beamNearK);
-                const float Lbeam = beamAtmFrac * bRawDir * 4.0f * L18;
-                const float L = Lp * (1.0f + skyglowRatioAt(bear, mu)) + twL0 * exp2f(kPsfK * darkSkyTwilightAniso * prox) + Lmoon + Lbeam;
-                gridLim[g][a] = ilimOf(L) / IlimPristine;
+                gridLim[g][a] = ilimOf(starSkyLum(bear, mu)) / IlimPristine;
             }
         }
         // The satellites take the same gate (sat_flare.comp via uploadPointStyle; issue_20261130_173631: a Starmind
