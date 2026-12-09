@@ -3461,6 +3461,41 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
     frame scale, crisper cores from ~550 km; 1500 km shipped 21.6 ms vs march 27.5, the terminator's anvils kept (storm
     keep). Far pass ~1.9 ms (was ~2.2). Left: tower shadows cast on the far layer (the march draws grey streaks behind
     towers from ~550 km), cloud-scale relief at a grazing Sun.
+  - **The far layer's light is seen through the air in front of it, and its density follows the Sun** (2026-12-08,
+    issue_20261208_232440 "Day clouds read as blue": zooming out from 273 km over a tropical Pacific deck, 8 N 149 E,
+    Sun 75 deg, the reporter's `far_layer_from_km` 200 / `full_km` 400). **The blue is the far layer, not the air or
+    the march.** Same ground patch, same pose, altitude sweep (`qa/waves/20261208/evidence/c02/patch2.py`): the
+    brightest 5% display R/B 0.985 (273 km), 0.984 (300), 0.968 (350), then 0.840 from 400 km on, flat to 0.811 at
+    9,259 km: the step is the far share, not the aerial-perspective volume's 1000-km cut (no step there). The march
+    alone (far layer off, `wait 300` for the clipmap to refill), same patch: 0.980 / 0.979 / 0.967 at 600 / 2,277 /
+    9,259 km, white and opaque at every altitude; the far layer alone at 273 km: 0.842. Two causes: (1) the layer's
+    light had NO extinction by the air in front of it (cloud_v2_far.comp), while sat_sky.frag adds the haze up to its
+    sphere (`tFarL`) x (1 - T), as for the march, whose samples each carry `cv2AirOD`: now x e^-(the same curved
+    column, eye to the 1.5-km sphere); (2) the deck itself: `far_layer_density` 0.26 (the 2026-11-30 fit) makes it a
+    translucent quarter of the march's optical depth, broken and see-through to the blue sea and haze. (1) is fixed:
+    R/B 0.834 -> 0.861 at 600 km, the reporter's shot 1 area 0.836 -> 0.864, shot 2 0.907 -> 0.930, shot 3 (273 km)
+    unchanged; clear sea within 0.6 level; the cloudy Earth under the limb from 400 km 3-6 levels darker (its clouds
+    now behind the limb path's air, as the march's are), the sky above the limb unchanged; far pass 0.84 -> 0.81 ms
+    at shot 1 (separate launches). (2): one constant density could not fit both (far_fit score, fit views / deck:
+    0.26 -> 1.05 / 1.36, 0.5 -> 1.22 / 0.68, 1.0 -> 1.43 / 0.41). The fitted density is not a property of the deck
+    but of the light: it stands in for the 3D tops' self-shadow, which a uniform slab cannot cast, and all four fit
+    views have the Sun 6 deg up. Turrets of aspect ~1 shade a share 1 - e^-(tan zenith) of the field (all of it at a
+    grazing Sun, none at noon), so `cfDensityScale(mu0)` (cv2_far_lit.glsl, used by cloud_v2_far.comp and cloud_refl.comp
+    Part B) applies the setting in that share of its log: tau x density^(1 - e^-(tan zenith)). Grazing / night / the
+    fit views: the fitted factor, unchanged (fit-view scores identical to 4 decimals); Sun 75 deg: x 0.26^0.02, the
+    column's own depth. No new setting; "Far cloud layer density" (slot 253, same range, default 0.26) is now "the
+    slab's depth under a low Sun". far_fit.py has this deck as its fifth view (E600deck, loaded from the issue: Sun 75 deg)
+    and `--iters`; one round with it moved sky light 0.75 -> 0.99, softness 1.7 -> 2.27, low Sun 0.21 -> 0 for a total
+    1.55 -> 1.50, trading C1500 (0.19 -> 0.40) for D300 / B510 (-0.24): not adopted, the seven defaults stand. Same
+    live app, same views (`fiteval.py`): four fit views 1.107 (before) / 1.107 (after), deck 1.193 / 0.445. Reporter's
+    shot 1 area R/B 0.836 (before both) -> 0.855 (air) -> 0.964, shot 2 0.907 -> 0.929 -> 0.980, shot 3 0.980 x3.
+    Sweep, the reporter's 200 / 400 km: every adjacent step <= 0.014 (350 -> 400 was -0.100; then 0.959 flat to 0.955
+    at 600, 0.947 at 9,259 with defaults); brightest-5% luminance across the hand-over within +2.6% / step (was -8.9%).
+    Left: the far deck's darker half is still bluer than the march's (top-50% R/B 0.89 vs 0.97: its gaps and thin
+    edges show the sea), and the clear-sea share of broken cumulus is unchanged by this (F510noon, Sun 60 deg: march
+    0.019, far 0.024 before / 0.023 after at 5 levels; 0.111 / 0.103 / 0.102 at 10). Far pass at shot 1, interleaved
+    in one app: 0.836 -> 0.839 ms. Limb from 400 km within 1.5 levels per row of before, the sky above it 0.0; the
+    sea's cloud reflection (searefl, unchanged shader) and a Reflect mirror's face (cloud_refl.comp) unbroken.
   - **Horizon banding, sparse-block depth, per-ray grazing handoff, and limb feathering** (2026-12-01,
     `issue_20261201_202332`, plus `issue_20261201_201332` shot 2). Three cloud-side causes combined on the orbital limb:
     (1) `cloud_v2_resolve.comp`'s sparse-orbit resolve (`sparse_block_orbit` 3/4) took a single block-constant

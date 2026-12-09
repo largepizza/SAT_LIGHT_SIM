@@ -140,12 +140,12 @@ vec3 dustMul(DustCloud d, vec3 v)
 }
 
 // Far orbital cloud layer helpers (== cloud_v2_far.comp, using cv2SunLutTex for fast ozone sunlight/sky).
-float farTau(CV2Far c)
+float farTau(CV2Far c, float densK)
 {
     if (c.frac <= 0.0) return 0.0;
     float span  = max(c.top - c.base, 200.0);
     float thick = span * mix(max(0.3, pow(c.e, 0.83)), mix(0.5, 1.0, c.e), c.strat);
-    return c.sigma * thick * 0.6 * cv2.farTune.z;
+    return c.sigma * thick * 0.6 * densK;   // (cv2_far_lit.glsl cfDensityScale)
 }
 // The far layer's light: the march's source terms on the slab, shared with cloud_v2_far.comp (2026-11-30), so a mirror's
 // orbital clouds and the view's far layer are the same image.
@@ -577,7 +577,7 @@ void main()
                     }
 
                     CV2Far c    = cv2FarColumn(p, fp);
-                    float  tau  = farTau(c);
+                    float  tau  = farTau(c, cfDensityScale(dot(up, sunDir)));
                     vec3   Lf   = vec3(0.0);
                     float  Tf   = 1.0;
                     if (tau > 1e-3) {
