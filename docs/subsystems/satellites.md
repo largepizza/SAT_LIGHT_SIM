@@ -813,6 +813,14 @@ also now owns the attitude types (`AttTarget`/`AttLaw`/`JointMode`/`AttitudeGrou
       close-up `mesh_scene` 2.89 -> 0.99 ms, total GPU 5.52 -> 3.59 ms).
     `scene_depth.comp` holds no mesh (the sky marches behind one as if it were not there); `sat_sky.frag` reads the
     mesh distance only at the Sun's place on screen (a hull in front of the Sun's disc).
+    INVARIANT: the Sun's veil (glare lobes + corona: 5 taps over the drawn disc) and its lens flare (glow, rays,
+    ghosts: the centre tap) are decided by the same rule in both passes and in EVERY sky variant: a mesh is at a tap
+    when ANY of the pixel's four samples is covered (`sat_sky.frag` reads the distance target != 0;
+    `mesh_deferred_light.comp` `meshAtPx` reads the four G-buffer samples). Issue_20261208_232321: the sky TAA's
+    pure-sky tiles (`-DSKY_ONLY`) compiled the flare's mesh test out, so with the Sun behind a Starmind panel those
+    tiles drew the flare's glow and rays while the limb's tiles (other variants) and the mesh pass did not: a black
+    rectangle on the 32-px tile grid (40 display px at render scale 0.80) in a warm glare (sky (80,70,58) against
+    (4,6,23) inside it at the reporter's view; the 5-tap veil itself already said hidden in every tile).
     - **The air in front of a mesh comes from the sky's own aerial-perspective volume** (`airFront`, `sky_ap.glsl`,
       deferred set 1 binding 19; `setDeferredAp` hands over this frame's `skyAp` / `frox`), read exactly as
       `sat_sky.frag` reads it in front of terrain. INVARIANT: it is not a share of the background's in-scatter. The

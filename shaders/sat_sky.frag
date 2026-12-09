@@ -9183,8 +9183,11 @@ void main() {
                 // local ridge or mountain blocking the sun's own direction (distinct from limbZ's
                 // Earth-curvature horizon test above) now correctly hides its flare too.
                 float sunTerrainOccl = (texture(sceneDepthTex, sunScreenUV).r >= kNoSurfaceT * 0.5) ? 1.0 : 0.0;
-#if !defined(SKY_ENV) && !defined(SKY_ONLY)
+#if !defined(SKY_ENV)
                 // (2026-12-08) A mesh in front of the Sun hides it too (the scene depth holds no meshes any more).
+                // In EVERY variant, the sky TAA's pure-sky tiles (SKY_ONLY) included: a mesh may cover any tile, and
+                // they drew the flare's glow and rays round a Sun hidden behind a panel while the limb's tiles did not
+                // (issue_20261208_232321, a black tile-aligned rectangle in the glare).
                 if (all(greaterThanEqual(sunScreenUV, vec2(0.0))) && all(lessThan(sunScreenUV, vec2(1.0)))
                     && imageLoad(meshDistImg, ivec2(sunScreenUV * vec2(imageSize(meshDistImg)))).r != 0.0)
                     sunTerrainOccl = 0.0;
