@@ -10702,7 +10702,7 @@ private:
     std::string reloadCloudsV2Shaders(VulkanContext &ctx, const std::string &marchSpv, std::string &stats,
                                       uint32_t wgX = 0, uint32_t wgY = 0, const std::string &resolveSpv = {},
                                       const std::string &lightningSpv = {}, const std::string &compositeSpv = {},
-                                      const std::string &cdcSpv = {});
+                                      const std::string &cdcSpv = {}, const std::string &farSpv = {});
     // harness `shaders reload sky=<spv> sky_taa=<spv>`: the full sky pass's fragment SPVs (the plain one, used at 100% with
     // the sky TAA off and by the low-res prepass, and the SKY_TAA one); "" = the shipped files. Rebuilds the full sky
     // pipelines from them (the same destroy + create as ensureFullSkyPipelines); stats = the TAA pipeline's (else the plain
@@ -10715,7 +10715,7 @@ private:
     // thread (65536 / the group's threads), i.e. the march's occupancy. Harness `shaders reload wg=`.
     uint32_t cv2MarchWg[2] = {16, 16};
     uint32_t cv2StormSpecBuilt = 1u;    // the march pipelines' storm_unified specialization (rebuilt when the setting changes)
-    std::string cv2LastSpv[5];          // the last `shaders reload` overrides (march, resolve, lightning, composite, cdc)
+    std::string cv2LastSpv[6];          // the last `shaders reload` overrides (march, resolve, lightning, composite, cdc, far)
     void writeCloudsV2ConsumerDescriptors(VulkanContext &ctx); // cloud_march / beam_self_march bindings
     void recordCloudsV2(VkCommandBuffer cmd, VulkanContext &ctx, const CloudMarchPC &cpc);
     void fillCloudsV2Params(VulkanContext &ctx, const CloudMarchPC &cpc);

@@ -22,6 +22,20 @@
 #ifndef CV2_FAR_LIT_GLSL
 #define CV2_FAR_LIT_GLSL
 
+// The slab's optical depth scale for "Far cloud layer density" (farTune.z) under a Sun mu0 up (2026-12-08,
+// issue_20261208_232440 "Day clouds read as blue"). The density is FITTED to the march (tools/harness/far_fit.py): it
+// stands for what a flat slab cannot draw, the tops' and cells' shading by each other's relief, and the fit's four views
+// all have the Sun 6 deg up. Shadows of turrets about as tall as they are wide cover 1 - e^-(tan zenith) of the tops: all
+// of them at 6 deg, a quarter at 75 deg. The fitted factor applies in that share of its log: density^g. At a high Sun the
+// column keeps most of its own depth: under the noon Sun over a tropical deck (8 N 149 E) the layer at 0.26 was a
+// translucent quarter of the march's deck, blue-grey (display R/B of the brightest tops 0.85 against the march's 0.98). A
+// low Sun and the night (mu0 <= 0) keep the fitted factor exactly; 0 still clears the layer and 1 is the column's own depth.
+float cfDensityScale(float mu0)
+{
+    float tz = sqrt(max(1.0 - mu0 * mu0, 0.0)) / max(mu0, 1e-3);
+    return pow(max(cv2.farTune.z, 0.0), 1.0 - exp(-tz));
+}
+
 // (== cloud_v2_march.comp: keep in step.)
 float cfMicroReff(float hf, float topH, float h)
 {

@@ -1246,7 +1246,7 @@ void SatelliteSim::makeSmoothTilePipelines(VulkanContext &ctx, const char *march
 std::string SatelliteSim::reloadCloudsV2Shaders(VulkanContext &ctx, const std::string &marchSpv, std::string &stats,
                                                 uint32_t wgX, uint32_t wgY, const std::string &resolveSpv,
                                                 const std::string &lightningSpv, const std::string &compositeSpv,
-                                                const std::string &cdcSpv)
+                                                const std::string &cdcSpv, const std::string &farSpv)
 {
     // Each override (harness `shaders reload march= resolve= lightning= composite=`) loads another SPV, so several
     // experiments can share one live app without overwriting the shipped SPVs; an empty one loads the shipped file.
@@ -1255,6 +1255,7 @@ std::string SatelliteSim::reloadCloudsV2Shaders(VulkanContext &ctx, const std::s
     gCv2StormSpec = cv2StormUnified > 0.5f ? 1u : 0u;
     cv2StormSpecBuilt = gCv2StormSpec;
     cv2LastSpv[0] = marchSpv; cv2LastSpv[1] = resolveSpv; cv2LastSpv[2] = lightningSpv; cv2LastSpv[3] = compositeSpv; cv2LastSpv[4] = cdcSpv;
+    cv2LastSpv[5] = farSpv;
     vkDeviceWaitIdle(ctx.device);
     std::string err;
     auto swap = [&](VkPipeline &p, const char *spv, VkPipelineLayout layout, const uint32_t *wg) {
@@ -1327,7 +1328,7 @@ std::string SatelliteSim::reloadCloudsV2Shaders(VulkanContext &ctx, const std::s
         }
     }
     cv2SunLutKey[0] = -1.0f;   // bake it again with the new shader
-    swap(cv2FarPipeline, "shaders/cloud_v2_far.comp.spv", cv2MarchPipeLayout, nullptr);
+    swap(cv2FarPipeline, pick(farSpv, "shaders/cloud_v2_far.comp.spv"), cv2MarchPipeLayout, nullptr);   // (far=, 2026-12-08)
     swap(cv2SeaReflPipeline, "shaders/cloud_v2_searefl.comp.spv", cv2MarchPipeLayout, nullptr);
     try
     {

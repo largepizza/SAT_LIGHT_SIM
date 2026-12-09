@@ -22,7 +22,7 @@ depth.
 
 - **Aliasing and shimmer on models** when the render scale is below 100% or the camera rides with a satellite.
 - A model hidden behind a cloud or a ridge no longer blooms or glints through it.
-- Clouds seen from high orbit are a little less blue: the far cloud layer (drawn from ~400 km up) is now seen through the air in front of it, as the nearer clouds are. A thick cloud deck still reads bluer and dimmer from orbit than from below ~350 km (the far layer draws it too thin); that part is open.
+- Daytime clouds seen from high orbit are white again, not blue-grey: the far cloud layer (drawn from a few hundred km up) is now seen through the air in front of it, as the nearer clouds are, and under a high Sun it is as thick as the clouds themselves (its "Far cloud layer density" setting now applies under a low Sun, where it stands in for the tops' shadows). Zooming out over a cloud deck no longer turns it bluer and dimmer where the far layer takes over.
 
 ## v1.2.6 — 2026-12-07
 
