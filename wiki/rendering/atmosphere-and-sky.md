@@ -22,7 +22,7 @@ only where the sky pass consumes them.
 | 19 | `scene_depth.comp` | `sceneDepthTex`, ½ res, metres |
 | 20 | `sat_flare.comp` | the ocean-glint list |
 | 21 | CPU | Reflect-beam ground spots, solar park sites, and the refraction table with the sunspots ([The Sun as an object](refraction.md)) |
-| 22 / 23 | mesh scene pass | mesh radiance / distance, full res (`imageLoad`) |
+| 23 | mesh lighting pass | the models' true distance, full res (`imageLoad`), read only over the Sun's disc |
 | 26 | `scene_depth.comp` | `terrainFrame.x`, the eye's detailed ground height |
 | 29 | `cloud_v2_far.comp` | the far cloud layer, full res (`imageLoad`, excluded from `SKY_LITE`) |
 | 30 | cloud passes | the clouds' flash buffer: the Sun/night transmittance volume, the god-ray froxels, the multiple-scattering table \( \Psi \), the ground's sky-light table and the cloud cover map over the ground |
@@ -46,8 +46,11 @@ storage images read with `imageLoad` and the 3D aerial-perspective LUT sits in `
    starts from the larger of the half-res `sceneDepthTex` and the pixel's raster seed (mode 5 evaluates one
    clipmap/erosion tap plus one secant refinement step at the raster hit; see [Terrain](terrain.md)); a ray
    that misses falls through to the sea-level sphere and the water test (see [The sea](sea.md)).
-4. **Mesh.** `tMesh` from the full-resolution mesh distance. If it is nearer than the terrain or sea,
-   `tSurface = tMesh`: from here on the atmosphere loop, every disc gate and the depth stop at the mesh.
+
+Satellite, station and rocket models are not surfaces of this pass: they are drawn, lit and composited over its
+result by their own [deferred pipeline](satellite-meshes.md#rendering-the-scene-meshes), which reads the air in
+front of a model from this pass's aerial-perspective volume. The sky reads the models' distance only over the Sun's
+disc ([Sun disc, glare and corona](#sun-disc-glare-and-corona)).
 
 ## Reading the clouds
 
@@ -328,7 +331,7 @@ In order of `main()`:
 - **The surface**: land or sea shading × \(\exp(-\tau_\text{cam})\). City-light anisotropic ground filtering
   caps the long-axis footprint `cFootA` with the rendered terrain's screen-space horizontal quad step `cFootQuad`
   (scaled by `skyLodScreenH / skyScreenH`) and scales `footA` into cube-face coordinates in `cityGlitterLevel` via
-  `clamp(lv2, 0.5, 1.0)`. A mesh pixel adds the mesh radiance × the same transmittance. Reflect-beam ground spots
+  `clamp(lv2, 0.5, 1.0)`. Reflect-beam ground spots
   (shaded with terrain albedo and slope normals) and beam-lit ocean wave glitter are part of the surface shading;
   the cloud transmittance volume (`clouds_v2.night_volume` 1) supplies night cloud shadows from the Moon or 2037
   supernova when the Sun is below −5.7° and Moon light is at least 1 % of full.
@@ -339,7 +342,6 @@ In order of `main()`:
 ## The cloud composite
 
 ```glsl
-if (meshHit && abs(cloudA.a) * 1000.0 > tMesh) { cloudB.rgb = vec3(1.0); cloudA.rgb = vec3(0.0); }
 color = color * cloudB.rgb + cloudA.rgb + (cityGlowFront + airFront) * (1.0 - cloudB.rgb);
 ```
 
@@ -358,11 +360,9 @@ it. A separate airlight in the march reads darker than the sky's at a grazing Su
 dark silhouettes. The city glow in front of a cloud is kept out of its attenuation for the same reason;
 otherwise night clouds along a lit horizon form a black band.
 
-**The mesh test.** `cloud_march.comp` drops a resolved cloud texel behind the texel's surface only when
-`sceneDepth.g == 3` (a satellite or rocket mesh), so terrain ridges and the sea keep their resolved cloud and
-haze. In `sat_sky.frag`, because the march clamps only to the half-resolution scene depth (which misses thin
-trusses or panels) and the far layer has no depth test, a mesh pixel whose cloud is farther than the mesh skips
-the composite.
+**Models.** The composite holds the whole cloud column whatever model is in front of or behind it. The
+[mesh pipeline](satellite-meshes.md#the-air-and-cloud-in-front-of-a-model) takes the share of the cloud nearer
+than a model from the cloud march's opacity profile and draws the model over this composite.
 
 ## Exposure
 
@@ -465,8 +465,14 @@ product of:
   gate is per texel, faint outer arms drop out first while the core hangs on;
 - **artificial skyglow adaptation contrast**: `darkSkyArtContrast(dir) = 1 / (1 + ratio)` scales the feature by
   the eye's adaptation against the skyglow model's artificial-to-natural brightness ratio;
-- a nearby Reflect beam's sky glow (`beamGlowDome`, faded over 10–25 km observer altitude, plus near-site
-  isotropic scatter);
+- a lit Reflect beam's sky glow, taken as **sky brightness**, the same term the faint stars' naked-eye limit sums
+  (`beamSkyRatio()`, the GPU twin of `SatelliteSim::starSkyLum`): the beam glow dome's sector hugging the low sky,
+  \((0.25 / (el + 0.25))^2\), or near a lit site the isotropic glow (the brightest sector × 0.25 ×
+  \(e^{-d / 12\,	ext{km}}\)), as 4 × the raw glow × an 18 mag/arcsec² sky, faded out over 10–25 km of eye height.
+  It is added to the background in linear light before `darkSkyVis` (as the Moon is), and to the contrast loss as
+  the city glow is: visibility × \(1 / (1 + 	ext{city ratio} + 	ext{beam ratio})\). So the band washes out under
+  a lit beam column exactly as the stars do, and with no beam lit the ratio is 0. Probes and mirror reflections
+  (`SKY_ENV`) take no beam term;
 - line-of-sight extinction (`atmExtinctionMag()`, shared with satellites and stars);
 - the Sun's glare: zero within about 7° of a Sun above the horizon, full beyond about 29°;
 - not behind a surface or the Moon's disc;
@@ -479,7 +485,7 @@ An analytic cone in the ecliptic: an inner fade clear of the solar corona (0.09�
 elongation, plus a dim gegenschein patch (7 % of the cone) opposite the Sun. When the Sun is occulted (solar
 eclipse totality or inertial-lock coronagraph), the zodiacal light brightens inward as the F-corona instead of
 stopping 5–10° from the Sun. Its colour is a pale warm white, and its visibility uses the same gates as the
-Milky Way (`darkSkyVis`, `darkSkyArtContrast`, `moonSkyBgMag`, except Sun glare) with its own surface-brightness
+Milky Way (`darkSkyVis`, `darkSkyArtContrast`, `moonSkyBgMag`, the beams' sky brightness, except Sun glare) with its own surface-brightness
 anchor (0.01 ↦ 21.6 mag/arcsec²) and cloud transmittance squared.
 
 ### Moonlight, Moon glow
@@ -500,8 +506,14 @@ aureole (\(\pi L / E = 0.25/\sigma^2 \cdot \tau e^{-\tau} \cdot \text{Gaussian}(
 \(\sigma^2 = 0.012^2 + (r_\text{disc}/2)^2\)). All of that is on [The Sun as an object](refraction.md).
 
 Three stacked glare lobes and a wide corona are added as veiling light over everything in front (clouds,
-terrain, sea), following the light reaching the eye from the Sun (cloud composite and scene depth sampled at 5
-points over the drawn disc, `cloud.sunCloudT`, and visible disc share). Near the Moon the disc is hidden under
+terrain, sea), following the light reaching the eye from the Sun (the cloud composite sampled at 5 points over the
+drawn disc, `cloud.sunCloudT`, and the visible disc share). A model or a ridge in front of the Sun dims them by the
+share of the drawn disc it covers (`sunDiscSeen()`): 16 taps over the disc in a sunflower spiral of equal areas
+(`include/sun_disc_taps.glsl`), a tap covered when any of its pixel's four model samples is, or the scene depth there
+is a surface nearer than the sea-level sphere. With no row or column of taps for an edge to cross at once, a Sun
+sliding behind a panel's edge fades in 1/16 steps. The mesh lighting pass computes the same share with the same taps
+from its G-buffer and draws the glare over the models' pixels, so the halo is one image across both (see
+[Satellite meshes](satellite-meshes.md#the-sun-behind-a-model)). Near the Moon the disc is hidden under
 the Moon's disc, glare and corona scale by `(1 - smoothstep(0, 0.02, share seen))^2` near totality, and at
 totality (or with inertial lock's "Occult the Sun" coronagraph, lifted by \(r^{1.2}\) via
 `photometry.corona_display_lift`) a dynamic solar corona renders out to 24 \(R_\odot\) with a solar-cycle
@@ -533,8 +545,10 @@ In the main render pass after the sky background:
 ### Lens flare
 
 `lensFlare()` draws ghosts and a starburst for the **Sun only**, in screen space. Its visibility is tested at
-the Sun's own screen position, not the pixel's: the cloud transmittance there, `cloud.sunCloudT`, the half-res
-scene depth (a ridge hides it), and the share of the Sun seen past the Moon.
+the Sun's own screen position, not the pixel's: the cloud transmittance there, `cloud.sunCloudT`, the share of
+the drawn disc seen past models and surfaces (`sunDiscSeen()`, the taps clamped to the screen, any surface
+counting), and the share of the Sun seen past the Moon. Every variant with a screen applies the disc share, the sky
+TAA's pure-sky tiles included, and the mesh lighting pass repeats the flare over the models' pixels.
 
 The large bokeh ghost is a disc reflected through the screen centre, drawn as three offset colour copies (the
 chromatic fringe), each with the profile
@@ -548,9 +562,11 @@ their glow is the bloom and glare of [Points, bloom and glare](points-bloom-glar
 ## Depth output
 
 ```
-t = terrain hit, else sea / far-land hit, else opaque cloud distance;  t = min(t, tMesh);  else the Moon's distance
+t = terrain hit, else sea / far-land hit, else opaque cloud distance;  else the Moon's distance
 gl_FragDepth = t >= 0 ? sceneDepthFromDistance(t) : 1.0
 ```
+
+The models' composite (`mesh_composite.frag`) then writes their depth where a model covers half the pixel or more.
 
 `SKY_TAA` writes the same value to an `rg32f` colour copy (`skyTaaHistDepthImg[2]` storing `(depth, d2Best)`);
 `SKY_ENV` has no depth attachment. While still on static geometry, `sky_taa.comp` converges each pixel's depth
@@ -588,7 +604,7 @@ flowchart LR
     - **Analytic terrain edges.** When a ray misses terrain (or hits > 15 % farther than the half-res seed),
       `tdEdgeCoverage()` scans the true height along the ray and stores `e - 1` (gap in pixel footprints) in
       the colour alpha `[0.98, 0.995]` (moving the Moon's alpha marker range to `[0.96, 0.978]`, with opaque
-      cloud at `0.8` and moving meshes/plumes at `0.875`). Before computing neighbourhood statistics,
+      cloud at `0.8` and plume or flame light at `0.875`). Before computing neighbourhood statistics,
       `sky_taa.comp` blends such edge samples toward their world-down neighbour by `1 - e`, giving a 1-px ramp
       on every frame including motion and flashes.
     - **This frame's estimate and neighbourhood.** At 100 % the estimate is the pixel's own sample. When
@@ -660,11 +676,12 @@ averaged into the history, where a lone flash would come out about ten times dim
 the eye moves (a glint on a sub-pixel wave facet caught by one jitter phase) is capped at the 3 × 3's second-largest
 luma, since in motion the history does not average it away.
 
-**Things that move on their own.** Reprojection assumes a static world, and satellite meshes and plume or flame
-light have no motion vectors. `sat_sky.frag` marks them (alpha 0.875: a mesh pixel, or a composite texel flagged as
-emissive), and the resolve stores their depth negated so the next frame knows where they were
+**Things that move on their own.** Reprojection assumes a static world, and plume or flame light has no motion
+vectors. `sat_sky.frag` marks it (alpha 0.875: a composite texel flagged as emissive), and the resolve stores their depth negated so the next frame knows where they were
 (`taa_depth_restore.frag` takes the absolute value). Wherever the 3 × 3 or the history's 2 × 2 holds one, the still
-view's exemptions (no clip, the widened depth test) are off, so a moving rocket leaves no trail.
+view's exemptions (no clip, the widened depth test) are off, so a moving rocket's flame leaves no trail. Satellite,
+station and rocket models need no such rule: they are not in this image (see
+[Satellite meshes](satellite-meshes.md#rendering-the-scene-meshes)).
 
 **Unjittered city lights.** City lights are pixel-sized points that their inputs switch on and off (the night map
 near zero at a city's fringe, the terrain contour, the glitter pattern), so under the jitter a light could be lit

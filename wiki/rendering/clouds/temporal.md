@@ -515,8 +515,19 @@ across `far_layer_from_km` stay smooth).
   finds the field margin at which `cv2FieldLow()`'s eroded density is positive, by a 10-step bisection on the same
   terms, and the pixel's cloud share ramps up from there over 1.25 × the cells' sub-pixel spread (plus a lobe width
   while the cells resolve), tuned by "Far cloud layer edge softness" (1.7).
-- **Optical depth:** \( \tau = \sigma_\text{type} \cdot \text{thickness}(e) \cdot 0.6 \cdot \) "density"
-  (0.26). "Coverage bias" (−0.19, field units) shifts the threshold.
+- **Optical depth:** \( \tau = \sigma_\text{type} \cdot \text{thickness}(e) \cdot 0.6 \cdot D \). "Coverage bias"
+  (−0.19, field units) shifts the threshold. The factor \(D\) follows the Sun (`cfDensityScale()`). "Far cloud layer
+  density" (0.26, fitted on views with the Sun 6° up) stands in for the 3D tops' self-shadow, which a uniform slab
+  cannot cast. Turrets about as tall as they are wide shade a share \(1 - e^{-\tan z_\odot}\) of the field, so the
+  setting is applied in that share of its logarithm: \(D = \text{density}^{\,1 - e^{-\tan z_\odot}}\). A grazing Sun,
+  night and the fit views keep the fitted factor; a high Sun gets the column's own depth, so an overcast deck is as
+  opaque and white from 9,000 km as the march draws it from 300 km. A constant density cannot fit both: 0.26 leaves
+  a noon deck a translucent quarter of its depth, 1.0 over-darkens the grazing-Sun views.
+- **The air in front.** The layer's light reaches the eye through the air between the eye and the 1.5 km sphere,
+  as each volumetric march sample's does: × \(e^{-(\tau_R + \tau_M)}\), the curved Chapman column of
+  `atmosphere.glsl`. `sat_sky.frag` adds the haze in front of the layer up to the same sphere, so the layer's light
+  and the haze over it are not counted twice, and a daytime deck stays white from high orbit rather than turning
+  blue-grey where the far layer takes over from the march.
 - **Slant coverage:** at a zenith angle z, the apparent cover is \( 1 - (1 - f)^{1 + k \tan z} \) (k "slant
   coverage", 0 by default, capped at 12).
 - **Relief:** two more columns a footprint away give e's gradient, which tilts the shading.
@@ -540,8 +551,8 @@ layer (`L = Lm + Tm * Lout`, `Tout *= Tm`).
 
 **Composite.** `cloud_march.comp` fades non-storm clouds out by the far share, and `sat_sky.frag` reads
 `cloudFarImg` with a 4-tap bilinear `imageLoad` (nearest tap on `SKY_LITE`) and places the far layer **behind** the
-half-res composite: \( c' = (c\,T_f + L_f)\,T + L \), so aurora, airglow and beam light stay in front. Any satellite
-model (`meshHit`) nearer than the 1.5 km cloud sphere hides the far layer behind it. The far layer has no scene-depth
+half-res composite: \( c' = (c\,T_f + L_f)\,T + L \), so aurora, airglow and beam light stay in front. Satellite
+models are drawn over the finished sky by their own pipeline. The far layer has no scene-depth
 test against terrain, no Cb towers, no rain and no ground shadow.
 
 ## Debug views
@@ -631,7 +642,9 @@ Without UI (`clouds_v2` keys in `settings.json`): `full_res_moving_mode` (1), `s
 - `shaders/cloud_march.comp`: the post pass, `dustCloudsCS()`, the ground shadow lookup, the derivatives.
 - `shaders/cloud_v2_combine.comp`: the full-resolution combine.
 - `shaders/cloud_v2_far.comp`: the far layer; `cv2FarColumn()` in `shaders/include/clouds_v2.glsl`; `cfSlabLit()` in
-  `shaders/include/cv2_far_lit.glsl`.
+  `shaders/include/cv2_far_lit.glsl` (with `cfDensityScale()`). `tools/harness/far_fit.py` fits the far layer's
+  settings against the march on five views (four broken-cumulus views under a 6° Sun and a near-overcast tropical
+  deck under a 75° Sun, nadir from 600 km), `--iters N` rounds.
 - `shaders/include/common.glsl`: `cv2FarShareAt()`.
 - `shaders/include/cloud_occlusion.glsl`: `cloudPointVisibility()`, `cloudPointVisibilityAt()`, the emissive flag,
   `smokeAirSplitM()`.

@@ -104,7 +104,9 @@ twelve march-only variables (`MARCH_OUT`) declared `const` so glslang drops unre
 | half of the terrain's zenith sky-ambient integration (`N_ZT` 4 → 2) | |
 
 City light sprites and 3D satellite/rocket meshes stay: the CPU appends sprites on the sea-level sphere and draws
-meshes with the same point hand-off, shadows, bloom, glare, and follow-mode close-up as Low and above. On the
+meshes through the same deferred 4 × MSAA pipeline, with the same point hand-off, shadows, bloom, glare, and
+follow-mode close-up as Low and above; their reflections are a lightweight analytic Earth and limb
+(`fastEarthEnv()`) with no per-pixel reflection occluder loop. On the
 reference machine SKY_LITE takes the frame from about 2 FPS (full shader) to about 20 FPS.
 
 ### What the build enforces
@@ -185,8 +187,8 @@ paused and non-camera inputs are unchanged. Above 30 km (`full_rate_above_km`), 
 4 × 4 block (`clouds_v2.sparse_block_orbit` 4) and keep the block while moving (`clouds_v2.sparse_block_orbit_moving` 1)
 under the turn/jump/zoom gate (`clouds_v2.orbit_gate`). Near satellites (within 20 km, nearest 128 plus the ridden
 satellite) are evaluated in double precision on the CPU so points and 3D models agree to sub-millimetre precision
-and hold steady at any render scale (`sky_taa.comp` centres model and adjacent samples and locks open-lattice coverage
-thresholds on moving models).
+and hold steady at any render scale (the [meshes](satellite-meshes.md#rendering-the-scene-meshes) are drawn at the
+window's resolution with 4 × MSAA, outside the sky's render scale and temporal filter).
 
 Low is Medium's look at half resolution: every effect on, with lighter march budgets, at render scale 0.5.
 Planetarium is the tier with clouds and terrain off. Its knockout mask holds terrain relief (1), ocean reflection (8),
@@ -230,7 +232,7 @@ short notice says so. When the startup chooser is shown, it pre-selects the next
 
 "Render scale" (Display tab, 50-100%) shrinks the background: the sky, terrain and sea pass and, with "Clouds
 follow render scale" on, the volumetric clouds and the terrain depth pass. Satellites, stars, planets, city
-light sprites, satellite meshes and the UI always render at full resolution.
+light sprites, satellite meshes (with 4 × MSAA) and the UI always render at full resolution.
 
 - **The half-resolution compute passes follow it.** The scene depth (and its quarter-resolution seed), the cloud
   march targets and the clouds' screen images are sized by `computeHalfExtent()`: half of the **scaled** extent,
