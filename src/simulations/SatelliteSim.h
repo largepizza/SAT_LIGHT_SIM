@@ -3118,6 +3118,15 @@ private:
     // per pixel (sat_sky.frag SKY_REFL) instead of a probe texel; needs envReflections.
     bool sharpReflections = true;
     static constexpr int kMaxSharpReflInstances = 4;
+    // Settings → Photometry "Model shadow maps" (2026-12-08, `photometry.mesh_shadow_maps`): the Sun's shadows on up to
+    // SatMeshRenderer::kMaxShadowHeroes models in view (the largest on screen, the followed / selected craft always)
+    // come from a shadow map each — soft edges, every part's real shape, trusses, and neighbours shadowing each other
+    // (a rocket and its tower) — instead of the analytic rays against each model's own occluder primitives. Off = the
+    // analytic rays for every model (the same frame as before the maps existed: the A/B).
+    bool meshShadowMaps = true;
+    int meshShadowHeroSat[4] = {-1, -1, -1, -1}; // last frame's heroes (satellite indices): they keep their maps
+                                                 // against a rival of nearly the same size on screen
+    static constexpr float kMeshShadowMinPx = 24.0f; // a hero's least size on screen (its bounding sphere's diameter)
     static constexpr int kEnvRendersPerFrame = 1;
     struct EnvProbeSlot
     {

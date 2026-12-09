@@ -5927,6 +5927,8 @@ void SatelliteSim::buildSettingsPhotometryRows(const UIInput &inp, UIRenderer &u
                     tx(Txt::TipSatelliteModelsReflectAndAreLit));
         uiToggleRow(inp, ui, "SharpReflChk", 0, tx(Txt::LblSharpMirrorReflections), sharpReflections,
                     tx(Txt::TipMirrorsAReflectOrbitalMembraneQuartz));
+        uiToggleRow(inp, ui, "MeshShadowChk", 0, tx(Txt::LblMeshShadowMaps), meshShadowMaps,
+                    tx(Txt::TipMeshShadowMaps));
     }
     // The Reflect-Orbital beams were their own tab (Beams); they are satellite lighting, so they fold in here.
     if (uiFold(inp, "PhotoSec", 30, tx(Txt::SecReflectOrbitalBeams)))
@@ -10011,6 +10013,7 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         }
         envReflections = p.value("full_renderer_reflections", envReflections);
         sharpReflections = p.value("sharp_mirror_reflections", sharpReflections);
+        meshShadowMaps = p.value("mesh_shadow_maps", meshShadowMaps);
     }
 
     if (j.contains("display"))
@@ -11123,7 +11126,8 @@ nlohmann::json SatelliteSim::buildSettingsJson()
         {"brightness_mitigation", constMitigation},
         {"sat_part_occlusion", satPartOcclusion},
         {"full_renderer_reflections", envReflections},
-        {"sharp_mirror_reflections", sharpReflections}};
+        {"sharp_mirror_reflections", sharpReflections},
+        {"mesh_shadow_maps", meshShadowMaps}};
 
     j["display"] = {
         {"ui_scale", uiScaleUser},

@@ -157,6 +157,7 @@ void SatMeshRenderer::init(VulkanContext &ctx, const EarthTextures &earth, const
     createViewerPass(ctx);
     createCheckPass(ctx);
     createScenePass(ctx);
+    createShadowPass(ctx);
     createViewerGlare(ctx); // its source pass must exist before createPipelines builds glareSrcMeshPipe
     createPipelines(ctx);
     createDeferred(ctx);
@@ -210,6 +211,18 @@ void SatMeshRenderer::cleanup(VkDevice d)
     destroy(d, lightPipe, vkDestroyPipeline);
     destroy(d, reflGbufPipe, vkDestroyPipeline);
     destroy(d, deferredPipeLayout, vkDestroyPipelineLayout);
+    destroy(d, shadowPipe, vkDestroyPipeline);
+    destroy(d, shadowPipeLayout, vkDestroyPipelineLayout);
+    for (int i = 0; i < kMaxShadowHeroes; ++i)
+    {
+        destroy(d, shadowFb[i], vkDestroyFramebuffer);
+        destroy(d, shadowLayerView[i], vkDestroyImageView);
+    }
+    destroy(d, shadowArrayView, vkDestroyImageView);
+    destroy(d, shadowImg, vkDestroyImage);
+    destroy(d, shadowMem, vmaFreeMem);
+    destroy(d, shadowSampler, vkDestroySampler);
+    destroy(d, shadowPass, vkDestroyRenderPass);
     destroy(d, deferredPool, vkDestroyDescriptorPool);
     destroy(d, deferredLayout, vkDestroyDescriptorSetLayout);
     destroy(d, deferredBuf, vkDestroyBuffer);
@@ -1364,7 +1377,8 @@ void SatMeshRenderer::createDeferred(VulkanContext &ctx)
     makeMirrorBuffer(ctx, sizeof(DeferredParams), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, deferredBuf, deferredMem,
                      &deferredMapped, true, "meshDeferred");
     const VkShaderStageFlags c = VK_SHADER_STAGE_COMPUTE_BIT;
-    VkDescriptorSetLayoutBinding b[16] = {
+    VkDescriptorSetLayoutBinding b[17] = {
+        {16, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, c, nullptr}, // the Sun's shadow maps (a depth array)
         {12, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, c, nullptr}, // the clouds' composite targets
         {13, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, c, nullptr},
         {14, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, c, nullptr}, // the sky's noise texture (the lens flare)
@@ -1383,10 +1397,10 @@ void SatMeshRenderer::createDeferred(VulkanContext &ctx)
         {11, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, c, nullptr}, // SKY_REFL's radiance
     };
     VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    li.bindingCount = 16;
+    li.bindingCount = 17;
     li.pBindings = b;
     vkCreateDescriptorSetLayout(ctx.device, &li, nullptr, &deferredLayout);
-    VkDescriptorPoolSize ps[3] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kGbufTargets + 1 + kProbeCubes + 4},
+    VkDescriptorPoolSize ps[3] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kGbufTargets + 1 + kProbeCubes + 5},
                                   {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1},
                                   {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 5}};
     VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
@@ -1458,7 +1472,13 @@ void SatMeshRenderer::writeDeferredDescriptors()
     if (!deferredSet)
         return;
     std::vector<VkWriteDescriptorSet> w;
-    VkDescriptorImageInfo cl[2], ln[2];
+    VkDescriptorImageInfo cl[2], ln[2], sh;
+    if (shadowArrayView && shadowSampler)
+    {
+        sh = {shadowSampler, shadowArrayView, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
+        w.push_back({VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, deferredSet, 16, 0, 1,
+                     VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &sh, nullptr, nullptr});
+    }
     for (int i = 0; i < 2; ++i)
         if (lensViews[i] && lensSamplers[i])
         {
@@ -1555,6 +1575,7 @@ bool SatMeshRenderer::ensureSceneTarget(VulkanContext &ctx, uint32_t w, uint32_t
         return false;
     vkDeviceWaitIdle(ctx.device);
     destroySceneTarget();
+    ensureShadowMaps(ctx); // (once: it does not depend on the size)
     const VkImageUsageFlags store = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     // The lighting pass's outputs: HDR radiance (a = slot + 1 + share; mesh_bloom.frag, glare_find.comp), the
     // nearest sample's distance, the display colour x coverage.
@@ -1645,9 +1666,10 @@ bool SatMeshRenderer::ensureSceneTarget(VulkanContext &ctx, uint32_t w, uint32_t
 
 void SatMeshRenderer::recordScene(VkCommandBuffer cmd, const GpuMeshFrame &frame,
                                   const std::vector<GpuMeshInstance> &insts, const std::vector<int> &types,
-                                  const DeferredParams &dp, VkRect2D rect)
+                                  const DeferredParams &dp, VkRect2D rect, const ShadowPlan &shadows)
 {
     sceneRectLit = {};
+    shadowLayersUsed = shadowDrawsUsed = 0;
     if (!sceneFb)
         return;
     const size_t n = std::min(insts.size(), (size_t)kMaxInstances - 2);
@@ -1672,7 +1694,6 @@ void SatMeshRenderer::recordScene(VkCommandBuffer cmd, const GpuMeshFrame &frame
         sceneFresh = false;
     }
     memcpy(sceneFrameMapped, &frame, sizeof(frame));
-    memcpy(deferredMapped, &dp, sizeof(dp));
     if (n)
         memcpy(static_cast<char *>(instanceMapped) + 2 * sizeof(GpuMeshInstance), insts.data(),
                n * sizeof(GpuMeshInstance)); // slots 2.. (0 = viewer, 1 = check)
@@ -1701,6 +1722,13 @@ void SatMeshRenderer::recordScene(VkCommandBuffer cmd, const GpuMeshFrame &frame
             accelSceneUsed += mapped[order[k].second].earthShC.w >= 1.0f ? 1u : 0u;
         }
     }
+    {
+        // The Sun's shadow maps of this frame's heroes, drawn before the G-buffer pass; the lighting's UBO with them.
+        DeferredParams d = dp;
+        recordShadowMaps(cmd, frame, static_cast<GpuMeshInstance *>(instanceMapped) + 2, types, sceneLit ? n : 0, shadows,
+                         d);
+        memcpy(deferredMapped, &d, sizeof(d));
+    }
 
     VkClearValue clears[kGbufTargets + 1] = {};
     clears[kGbufTargets].depthStencil = {0.0f, 0}; // reverse-Z: 0 = no mesh
@@ -1726,6 +1754,470 @@ void SatMeshRenderer::recordScene(VkCommandBuffer cmd, const GpuMeshFrame &frame
                 vkCmdDrawIndexed(cmd, tm->indexCount, 1, tm->firstIndex, tm->vertexOffset, (uint32_t)(2 + i));
     }
     vkCmdEndRenderPass(cmd);
+}
+
+// ─── The Sun's shadow maps (2026-12-08, mesh rework phase 2; the header's "The Sun's shadow maps") ──────────────────
+namespace
+{
+// mesh_shadow.vert's push constant.
+struct ShadowPC
+{
+    glm::mat4 lightVP;
+    glm::vec4 pad[4];
+};
+static_assert(sizeof(ShadowPC) == 128, "ShadowPC layout (mesh_shadow.vert)");
+static_assert(sizeof(SatMeshRenderer::DeferredParams) == 12 * 16 + SatMeshRenderer::kMaxShadowHeroes * (64 + 16),
+              "DeferredParams layout (mesh_deferred_light.comp's MeshDeferred)");
+// The pass's depth bias, in texel slopes (the receiver side's biases are mesh_deferred_light.comp's kShadow*).
+const float kShadowSlopeBias = 1.5f;
+// A layer's window on its hero: half the hero's width over 2^zoom, zoom 0..kShadowMaxZoom, as the camera closes in.
+const int kShadowMaxZoom = 4;
+// A window's centre moves in steps of this many texels (whole texels: the grid stays put on the hero; a multiple of
+// 3: so do the lattice dither's 3x3 cells, mesh_shadow.frag).
+const float kShadowSnapTexels = 18.0f;
+} // namespace
+
+void SatMeshRenderer::createShadowPass(VulkanContext &ctx)
+{
+    // The format: one a comparison sampler filters linearly (the PCF's 2x2 taps), D32_SFLOAT first.
+    bool linear = false;
+    {
+        auto feats = [&](VkFormat f) {
+            VkFormatProperties fp{};
+            vkGetPhysicalDeviceFormatProperties(ctx.physicalDevice, f, &fp);
+            return fp.optimalTilingFeatures;
+        };
+        const VkFormatFeatureFlags need = VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
+        const VkFormatFeatureFlags lin = need | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+        const VkFormatFeatureFlags f32 = feats(VK_FORMAT_D32_SFLOAT), f16 = feats(VK_FORMAT_D16_UNORM);
+        if ((f32 & lin) == lin)
+            shadowFormat = VK_FORMAT_D32_SFLOAT, linear = true;
+        else if ((f16 & lin) == lin)
+            shadowFormat = VK_FORMAT_D16_UNORM, linear = true;
+        else
+            shadowFormat = (f32 & need) == need ? VK_FORMAT_D32_SFLOAT : VK_FORMAT_D16_UNORM; // (D16: always there)
+    }
+    // One layer a pass: cleared, drawn, then read by the lighting (and held in that layout from frame to frame,
+    // drawn or not: ensureShadowMaps puts every layer in it).
+    VkAttachmentDescription att{};
+    att.format = shadowFormat;
+    att.samples = VK_SAMPLE_COUNT_1_BIT;
+    att.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    att.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    att.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    att.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    att.initialLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+    att.finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+    VkAttachmentReference depthRef{0, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
+    VkSubpassDescription sub{};
+    sub.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+    sub.pDepthStencilAttachment = &depthRef;
+    VkSubpassDependency dep[2] = {};
+    dep[0].srcSubpass = VK_SUBPASS_EXTERNAL; // last frame's lighting read it
+    dep[0].dstSubpass = 0;
+    dep[0].srcStageMask = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+    dep[0].dstStageMask = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+    dep[0].srcAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    dep[0].dstAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT;
+    dep[1].srcSubpass = 0;
+    dep[1].dstSubpass = VK_SUBPASS_EXTERNAL; // this frame's reads it
+    dep[1].srcStageMask = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+    dep[1].dstStageMask = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+    dep[1].srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    dep[1].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    VkRenderPassCreateInfo rpci{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
+    rpci.attachmentCount = 1;
+    rpci.pAttachments = &att;
+    rpci.subpassCount = 1;
+    rpci.pSubpasses = &sub;
+    rpci.dependencyCount = 2;
+    rpci.pDependencies = dep;
+    if (vkCreateRenderPass(ctx.device, &rpci, nullptr, &shadowPass) != VK_SUCCESS)
+        throw std::runtime_error("SatMeshRenderer: shadow render pass");
+
+    VkSamplerCreateInfo sci{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+    sci.magFilter = sci.minFilter = linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
+    sci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+    sci.addressModeU = sci.addressModeV = sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    sci.compareEnable = VK_TRUE;
+    sci.compareOp = VK_COMPARE_OP_LESS_OR_EQUAL; // lit where the reference is no deeper than the map
+    vkCreateSampler(ctx.device, &sci, nullptr, &shadowSampler);
+
+    // The pipeline: the renderer's set 0 (instances, materials, components) and the layer's matrix.
+    VkPushConstantRange pcr{VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(ShadowPC)};
+    VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    pli.setLayoutCount = 1;
+    pli.pSetLayouts = &descLayout;
+    pli.pushConstantRangeCount = 1;
+    pli.pPushConstantRanges = &pcr;
+    vkCreatePipelineLayout(ctx.device, &pli, nullptr, &shadowPipeLayout);
+
+    VkShaderModule v = ctx.loadShader("shaders/mesh_shadow.vert.spv"), f = ctx.loadShader("shaders/mesh_shadow.frag.spv");
+    VkPipelineShaderStageCreateInfo st[2] = {};
+    st[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, v, "main", nullptr};
+    st[1] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, f, "main",
+             nullptr};
+    VkVertexInputBindingDescription bind{0, sizeof(SatMeshVertex), VK_VERTEX_INPUT_RATE_VERTEX};
+    VkVertexInputAttributeDescription attr[3] = {
+        {0, 0, VK_FORMAT_R32G32B32_SFLOAT, (uint32_t)offsetof(SatMeshVertex, pos)},
+        {2, 0, VK_FORMAT_R32G32_SFLOAT, (uint32_t)offsetof(SatMeshVertex, uv)},
+        {3, 0, VK_FORMAT_R32_UINT, (uint32_t)offsetof(SatMeshVertex, packed)},
+    };
+    VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+    vi.vertexBindingDescriptionCount = 1;
+    vi.pVertexBindingDescriptions = &bind;
+    vi.vertexAttributeDescriptionCount = 3;
+    vi.pVertexAttributeDescriptions = attr;
+    VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+    ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    VkPipelineViewportStateCreateInfo vps{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
+    vps.viewportCount = 1;
+    vps.scissorCount = 1;
+    VkDynamicState dyn[3] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_DEPTH_BIAS};
+    VkPipelineDynamicStateCreateInfo dys{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+    dys.dynamicStateCount = 3;
+    dys.pDynamicStates = dyn;
+    VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+    rs.polygonMode = VK_POLYGON_MODE_FILL;
+    // Both faces: a thin part is two coplanar quads, an open shell (a nozzle, a dish) has no far side to cull to.
+    rs.cullMode = VK_CULL_MODE_NONE;
+    rs.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+    rs.lineWidth = 1.0f;
+    rs.depthBiasEnable = VK_TRUE; // slope-scaled, set per pass (vkCmdSetDepthBias)
+    VkPipelineMultisampleStateCreateInfo msci{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+    msci.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+    VkPipelineDepthStencilStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+    ds.depthTestEnable = VK_TRUE;
+    ds.depthWriteEnable = VK_TRUE;
+    ds.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL; // 0 = the Sun's side, cleared to 1
+    VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO}; // no colour
+    VkGraphicsPipelineCreateInfo ci{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+    ci.stageCount = 2;
+    ci.pStages = st;
+    ci.pVertexInputState = &vi;
+    ci.pInputAssemblyState = &ia;
+    ci.pViewportState = &vps;
+    ci.pRasterizationState = &rs;
+    ci.pMultisampleState = &msci;
+    ci.pDepthStencilState = &ds;
+    ci.pColorBlendState = &cb;
+    ci.pDynamicState = &dys;
+    ci.layout = shadowPipeLayout;
+    ci.renderPass = shadowPass;
+    if (vkCreateGraphicsPipelines(ctx.device, ctx.pipelineCache, 1, &ci, nullptr, &shadowPipe) != VK_SUCCESS)
+        throw std::runtime_error("SatMeshRenderer: pipeline shaders/mesh_shadow.frag.spv");
+    vkDestroyShaderModule(ctx.device, v, nullptr);
+    vkDestroyShaderModule(ctx.device, f, nullptr);
+    Log::line(std::string("mesh renderer: Sun shadow maps ") + (shadowFormat == VK_FORMAT_D32_SFLOAT ? "D32F" : "D16") +
+              (linear ? ", linear PCF" : ", nearest PCF"));
+}
+
+void SatMeshRenderer::ensureShadowMaps(VulkanContext &ctx)
+{
+    if (shadowImg || !shadowPass)
+        return;
+    VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    ci.imageType = VK_IMAGE_TYPE_2D;
+    ci.format = shadowFormat;
+    ci.extent = {kShadowMapSize, kShadowMapSize, 1};
+    ci.mipLevels = 1;
+    ci.arrayLayers = kMaxShadowHeroes;
+    ci.samples = VK_SAMPLE_COUNT_1_BIT;
+    ci.tiling = VK_IMAGE_TILING_OPTIMAL;
+    ci.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    ctx.createImageEx(ci, shadowImg, shadowMem);
+    VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    vci.image = shadowImg;
+    vci.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
+    vci.format = shadowFormat;
+    vci.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, (uint32_t)kMaxShadowHeroes};
+    vkCreateImageView(ctx.device, &vci, nullptr, &shadowArrayView);
+    for (int i = 0; i < kMaxShadowHeroes; ++i)
+    {
+        vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        vci.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, (uint32_t)i, 1};
+        vkCreateImageView(ctx.device, &vci, nullptr, &shadowLayerView[i]);
+        VkFramebufferCreateInfo fci{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
+        fci.renderPass = shadowPass;
+        fci.attachmentCount = 1;
+        fci.pAttachments = &shadowLayerView[i];
+        fci.width = fci.height = kShadowMapSize;
+        fci.layers = 1;
+        if (vkCreateFramebuffer(ctx.device, &fci, nullptr, &shadowFb[i]) != VK_SUCCESS)
+            throw std::runtime_error("SatMeshRenderer: shadow framebuffer");
+    }
+    // Every layer into the layout the pass and the lighting's descriptor hold it in. (Contents undefined until a
+    // layer's first pass: nothing samples a layer that was not drawn that frame.)
+    VkCommandBuffer cmd = ctx.beginOneTimeCommands();
+    VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+    b.srcAccessMask = 0;
+    b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    b.newLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+    b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    b.image = shadowImg;
+    b.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, (uint32_t)kMaxShadowHeroes};
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr, 0,
+                         nullptr, 1, &b);
+    ctx.endOneTimeCommands(cmd);
+}
+
+void SatMeshRenderer::recordShadowMaps(VkCommandBuffer cmd, const GpuMeshFrame &frame, GpuMeshInstance *mapped,
+                                       const std::vector<int> &types, size_t n, const ShadowPlan &plan,
+                                       DeferredParams &d)
+{
+    for (int k = 0; k < kMaxShadowHeroes; ++k)
+    {
+        d.shadowVP[k] = glm::mat4(1.0f);
+        d.shadowInfo[k] = glm::vec4(1.0f, 1.0f, 0.0f, 0.0f);
+    }
+    if (!shadowPipe || !shadowImg || !vertexBuf || n == 0 || plan.count <= 0)
+        return;
+    glm::vec3 S(frame.sunDir);
+    if (glm::dot(S, S) < 1e-12f)
+        return;
+    S = glm::normalize(S);
+    // The camera (the origin of the scene's frame): its axes x tan(half fov), and a pixel's angle.
+    const glm::vec3 camR(d.camRight), camU(d.camUp), camF(d.camFwd);
+    const float pixAngle = 2.0f * glm::length(camU) * d.camFwd.w;
+    // Every instance's bounding sphere, as posed (the scene's camera-relative frame; r = 0: no mesh). Read once:
+    // `mapped` may be write-combined memory.
+    struct Ball
+    {
+        glm::vec3 c;
+        float r;
+    };
+    std::vector<Ball> balls(n, Ball{glm::vec3(0.0f), 0.0f});
+    for (size_t i = 0; i < n; ++i)
+        if (const TypeMesh *tm = typeMesh(types[i]); tm && tm->boundsRadius > 0.0f)
+        {
+            const GpuMeshInstance &in = mapped[i];
+            const glm::vec3 o(in.origin), t(in.trans[0]), a0(in.rot[0]), a1(in.rot[1]), a2(in.rot[2]);
+            balls[i] = {o + t + glm::mat3(a0, a1, a2) * tm->boundsCenter, tm->boundsRadius};
+        }
+
+    // 1. Each hero's layer: its frame and its window.
+    struct Layer
+    {
+        int hero;
+        glm::vec3 hc, X, Y;
+        float R, W; // the sphere's radius (x 1.05), the window's half width
+        glm::vec2 ctr;
+        uint32_t mapN;
+    };
+    Layer layers[kMaxShadowHeroes];
+    int nLayers = 0;
+    for (int h = 0; h < std::min(plan.count, (int)kMaxShadowHeroes); ++h)
+    {
+        const int hi = plan.hero[h];
+        if (hi < 0 || (size_t)hi >= n || balls[hi].r <= 0.0f)
+            continue;
+        bool twice = false;
+        for (int k = 0; k < nLayers; ++k)
+            twice = twice || layers[k].hero == hi;
+        if (twice)
+            continue;
+        const glm::vec3 hc = balls[hi].c;
+        const float R = balls[hi].r * 1.05f;
+        // The light's axes: Z the Sun's direction; X a body axis of the hero made perpendicular to it (its first,
+        // or its second where the first lies within ~18 deg of the Sun), so the map's grid turns with the body.
+        glm::vec3 X(0.0f);
+        for (int c = 0; c < 3 && glm::dot(X, X) < 0.1f; ++c)
+        {
+            glm::vec3 a(mapped[hi].rot[c]);
+            if (glm::dot(a, a) < 1e-12f)
+                continue;
+            a = glm::normalize(a);
+            const glm::vec3 p = a - S * glm::dot(a, S);
+            if (glm::dot(p, p) > 0.1f)
+                X = glm::normalize(p);
+        }
+        if (glm::dot(X, X) < 0.1f) // (no usable body axis: any perpendicular)
+            X = glm::normalize(glm::cross(S, std::abs(S.z) < 0.9f ? glm::vec3(0.0f, 0.0f, 1.0f) : glm::vec3(1.0f, 0.0f, 0.0f)));
+        const glm::vec3 Y = glm::cross(S, X);
+        // The layer's window on the hero, in the light's XY about the sphere's centre: the whole sphere (half width
+        // R) from afar; closer, the part of it the camera can see — the view pyramid between the sphere's nearest and
+        // farthest depths, projected — at half width R / 2^zoom, its centre on a grid of kShadowSnapTexels texels of
+        // that zoom. Every zoom's texel grid is the hero's own (R / 512 / 2^zoom from its centre along its axes), so
+        // a shadow keeps its place as the window follows the view; only a change of zoom re-filters it.
+        float W = R;
+        glm::vec2 ctr(0.0f);
+        {
+            const float zc = glm::dot(hc, camF), zn = std::max(zc - R, 0.02f), zf = zc + R;
+            if (zf > zn)
+            {
+                glm::vec2 lo(1e30f), hi2(-1e30f);
+                for (int k = 0; k < 8; ++k)
+                {
+                    const glm::vec3 P = ((k & 4) ? zf : zn) *
+                                        (camF + ((k & 1) ? 1.0f : -1.0f) * camR + ((k & 2) ? 1.0f : -1.0f) * camU) - hc;
+                    const glm::vec2 q(glm::dot(P, X), glm::dot(P, Y));
+                    lo = glm::min(lo, q);
+                    hi2 = glm::max(hi2, q);
+                }
+                lo = glm::max(lo, glm::vec2(-R));
+                hi2 = glm::min(hi2, glm::vec2(R));
+                if (hi2.x > lo.x && hi2.y > lo.y)
+                {
+                    // (x 1.15: room for the centre's snap, half a step = 9 texels = W / 57, and the PCF's edge)
+                    const float need = 0.5f * std::max(hi2.x - lo.x, hi2.y - lo.y) * 1.15f;
+                    int zoom = 0;
+                    while (zoom < kShadowMaxZoom && R / (float)(1 << (zoom + 1)) >= need)
+                        ++zoom;
+                    if (zoom > 0)
+                    {
+                        W = R / (float)(1 << zoom);
+                        const float step = kShadowSnapTexels * 2.0f * W / (float)kShadowMapSize;
+                        ctr = glm::round(0.5f * (lo + hi2) / step) * step;
+                    }
+                }
+            }
+        }
+        // Its size in texels: the whole layer, or less for a hero small on screen (a texel no finer than half a
+        // pixel at the sphere's near side).
+        uint32_t mapN = kShadowMapSize;
+        {
+            const float pixM = std::max(glm::length(hc) - R, 0.0f) * pixAngle; // a pixel there (m)
+            const float want = 2.0f * W / std::max(0.5f * pixM, 1e-6f);
+            while (mapN > 128u && (float)(mapN / 2u) >= want)
+                mapN /= 2u;
+        }
+        layers[nLayers++] = {hi, hc, X, Y, R, W, ctr, mapN};
+    }
+    if (nLayers == 0)
+        return;
+
+    // 2. Who samples which layer: a hero its own; any other instance the layer whose column it reaches into (within
+    // 8 x the two radii along the Sun's direction: past that a shadow is all penumbra anyway), preferring one that
+    // holds it whole, then the one it sits deepest in. Outside the layer's square a pixel keeps the analytic test
+    // (mesh_deferred_light.comp shadowMapSun).
+    struct Reach
+    {
+        glm::vec2 q; // the instance's centre in the layer's window (m from the window's centre)
+        float zc;    // its centre along the Sun's direction
+        bool in;     // it reaches into the layer's column
+    };
+    auto reach = [&](const Layer &L, size_t j) {
+        const glm::vec3 dv = balls[j].c - L.hc;
+        const float r = balls[j].r;
+        const glm::vec2 q = glm::vec2(glm::dot(dv, L.X), glm::dot(dv, L.Y)) - L.ctr;
+        const bool in = r > 0.0f && std::abs(q.x) < L.W + r && std::abs(q.y) < L.W + r &&
+                        std::abs(glm::dot(dv, S)) < 8.0f * (L.R + r);
+        return Reach{q, glm::dot(balls[j].c, S), in};
+    };
+    std::vector<int8_t> sampled(n, (int8_t)-1);
+    for (int k = 0; k < nLayers; ++k)
+        sampled[layers[k].hero] = (int8_t)k;
+    for (size_t j = 0; j < n; ++j)
+    {
+        if (sampled[j] >= 0 || balls[j].r <= 0.0f)
+            continue;
+        float best = 1e30f;
+        for (int k = 0; k < nLayers; ++k)
+        {
+            const Reach rc = reach(layers[k], j);
+            if (!rc.in)
+                continue;
+            const float off = std::max(std::abs(rc.q.x), std::abs(rc.q.y));
+            const float score = (off + balls[j].r <= layers[k].W ? 0.0f : 1.0f) + off / (layers[k].W + balls[j].r);
+            if (score < best)
+            {
+                best = score;
+                sampled[j] = (int8_t)k;
+            }
+        }
+    }
+    for (size_t j = 0; j < n; ++j)
+        if (sampled[j] >= 0)
+            mapped[j].trans[3].w = (float)(sampled[j] + 1);
+
+    // 3. Each layer: the hero, the instances that sample it, and the others in its column that stand on the Sun's
+    // side of the lowest of those (they can shadow one of them); nearest the window's centre first.
+    struct Caster
+    {
+        float key; // samplers first, then by distance from the window's centre
+        uint32_t i;
+    };
+    std::vector<Caster> casters;
+    for (int k = 0; k < nLayers; ++k)
+    {
+        const Layer &L = layers[k];
+        float zLoRecv = glm::dot(L.hc, S) - L.R; // the lowest receiver's far side
+        for (size_t j = 0; j < n; ++j)
+            if (sampled[j] == k && (int)j != L.hero)
+                zLoRecv = std::min(zLoRecv, glm::dot(balls[j].c, S) - balls[j].r);
+        casters.clear();
+        for (size_t j = 0; j < n; ++j)
+        {
+            if ((int)j == L.hero)
+                continue;
+            const Reach rc = reach(L, j);
+            if (!rc.in || (sampled[j] != k && rc.zc + balls[j].r <= zLoRecv))
+                continue;
+            casters.push_back({glm::length(rc.q) + (sampled[j] == k ? 0.0f : 1e9f), (uint32_t)j});
+        }
+        if (casters.size() > (size_t)kShadowMaxCasters - 1)
+        {
+            std::partial_sort(casters.begin(), casters.begin() + (kShadowMaxCasters - 1), casters.end(),
+                              [](const Caster &a, const Caster &b) { return a.key != b.key ? a.key < b.key : a.i < b.i; });
+            // (one left out that was to sample this layer is not in it: back to the analytic test)
+            for (size_t c = (size_t)kShadowMaxCasters - 1; c < casters.size(); ++c)
+                if (sampled[casters[c].i] == k)
+                    mapped[casters[c].i].trans[3].w = 0.0f;
+            casters.resize((size_t)kShadowMaxCasters - 1);
+        }
+        // The depth range: the hero and every caster whole (nothing is clipped at the near or far plane).
+        float zHi = glm::dot(L.hc, S) + L.R, zLo = glm::dot(L.hc, S) - L.R;
+        for (const Caster &c : casters)
+        {
+            const float zc = glm::dot(balls[c.i].c, S), r = balls[c.i].r * 1.05f;
+            zHi = std::max(zHi, zc + r);
+            zLo = std::min(zLo, zc - r);
+        }
+        const float range = std::max(zHi - zLo, 1e-3f), W = L.W;
+        // clip = ((dot(P - hc, X) - ctr.x) / W, (dot(P - hc, Y) - ctr.y) / W, (zHi - dot(P, S)) / range, 1)
+        glm::mat4 M(0.0f);
+        M[0] = glm::vec4(L.X.x / W, L.Y.x / W, -S.x / range, 0.0f);
+        M[1] = glm::vec4(L.X.y / W, L.Y.y / W, -S.y / range, 0.0f);
+        M[2] = glm::vec4(L.X.z / W, L.Y.z / W, -S.z / range, 0.0f);
+        M[3] = glm::vec4((-glm::dot(L.hc, L.X) - L.ctr.x) / W, (-glm::dot(L.hc, L.Y) - L.ctr.y) / W, zHi / range, 1.0f);
+        d.shadowVP[k] = M;
+        d.shadowInfo[k] = glm::vec4(2.0f * W / (float)L.mapN, range, (float)L.mapN / (float)kShadowMapSize, 1.0f);
+
+        VkClearValue clear{};
+        clear.depthStencil = {1.0f, 0};
+        VkRenderPassBeginInfo rbi{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
+        rbi.renderPass = shadowPass;
+        rbi.framebuffer = shadowFb[k];
+        rbi.renderArea = {{0, 0}, {L.mapN, L.mapN}}; // (the layer's top-left mapN^2: the lighting reads no further)
+        rbi.clearValueCount = 1;
+        rbi.pClearValues = &clear;
+        vkCmdBeginRenderPass(cmd, &rbi, VK_SUBPASS_CONTENTS_INLINE);
+        VkViewport vp{0.0f, 0.0f, (float)L.mapN, (float)L.mapN, 0.0f, 1.0f};
+        vkCmdSetViewport(cmd, 0, 1, &vp);
+        vkCmdSetScissor(cmd, 0, 1, &rbi.renderArea);
+        vkCmdSetDepthBias(cmd, 0.0f, 0.0f, kShadowSlopeBias);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, shadowPipe);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, shadowPipeLayout, 0, 1, &descSetScene, 0, nullptr);
+        VkDeviceSize off = 0;
+        vkCmdBindVertexBuffers(cmd, 0, 1, &vertexBuf, &off);
+        vkCmdBindIndexBuffer(cmd, indexBuf, 0, VK_INDEX_TYPE_UINT32);
+        ShadowPC pc{};
+        pc.lightVP = M;
+        vkCmdPushConstants(cmd, shadowPipeLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(pc), &pc);
+        auto draw = [&](size_t i) {
+            const TypeMesh *tm = typeMesh(types[i]);
+            vkCmdDrawIndexed(cmd, tm->indexCount, 1, tm->firstIndex, tm->vertexOffset, (uint32_t)(2 + i));
+            ++shadowDrawsUsed;
+        };
+        draw((size_t)L.hero);
+        for (const Caster &c : casters)
+            draw(c.i);
+        vkCmdEndRenderPass(cmd);
+    }
+    shadowLayersUsed = (uint32_t)nLayers;
 }
 
 // The sharp-reflection G-buffer of the mirror instances' rectangles (mesh_refl_gbuf.comp), for cloud_refl.comp and

@@ -6965,7 +6965,76 @@ void SatelliteSim::recordMeshScene(VkCommandBuffer cmd, VulkanContext &ctx, floa
         y1 = std::min(std::ceil(y1), H);
         if (x1 > x0 && y1 > y0)
             rect = {{(int32_t)x0, (int32_t)y0}, {(uint32_t)(x1 - x0), (uint32_t)(y1 - y0)}};
-        meshRenderer.recordScene(cmd, frame, insts, types, dp, rect);
+        // ── The Sun's shadow maps: this frame's heroes (SatMeshRenderer.h "The Sun's shadow maps") ──────────────
+        // The followed and the selected craft if drawn and sunlit, then the largest lit models in view by bounding
+        // radius / distance, past kMeshShadowMinPx across; last frame's heroes count 25% larger, so two models of
+        // nearly one size do not trade their maps (and their look) from frame to frame. A model wholly inside a
+        // chosen hero's column (a vehicle docked to the station) is not a hero: it is drawn into that hero's map and
+        // reads it, and its own map would draw the station again (four maps of the ISS for its three visitors).
+        SatMeshRenderer::ShadowPlan shadowPlan{};
+        int shadowHeroSat[SatMeshRenderer::kMaxShadowHeroes] = {-1, -1, -1, -1};
+        int shadowHeroCand[SatMeshRenderer::kMaxShadowHeroes] = {0, 0, 0, 0};
+        if (meshShadowMaps && !insts.empty())
+        {
+            struct Cand
+            {
+                float score;
+                int i;
+                bool pinned;
+                glm::vec3 c;
+                float r;
+            };
+            std::vector<Cand> sc;
+            const float halfDiag = std::atan(std::sqrt(tanX * tanX + tanY * tanY));
+            for (size_t i = 0; i < insts.size(); ++i)
+            {
+                const SatMeshRenderer::TypeMesh *tm = meshRenderer.typeMesh(types[i]);
+                if (!tm || tm->boundsRadius <= 0.0f || insts[i].sun.w <= 0.0f || insts[i].origin.w <= 0.0f)
+                    continue;
+                const glm::mat3 R0(glm::vec3(insts[i].rot[0]), glm::vec3(insts[i].rot[1]), glm::vec3(insts[i].rot[2]));
+                const glm::vec3 c = glm::vec3(insts[i].origin) + glm::vec3(insts[i].trans[0]) + R0 * tm->boundsCenter;
+                const float rad = tm->boundsRadius, dist = std::max(glm::length(c), 1e-3f);
+                const bool pinned = (followActive && instSat[i] == followSatIndex) ||
+                                    (selectedSatIndex >= 0 && instSat[i] == selectedSatIndex);
+                if (!pinned)
+                {
+                    if (2.0f * rad / dist / (float)pixAngle < kMeshShadowMinPx)
+                        continue;
+                    if (dist > rad && std::acos(glm::clamp(glm::dot(c, camF) / dist, -1.0f, 1.0f)) - std::asin(rad / dist) > halfDiag)
+                        continue; // out of view
+                }
+                float score = rad / dist;
+                for (int prev : meshShadowHeroSat)
+                    if (prev >= 0 && prev == instSat[i])
+                        score *= 1.25f;
+                sc.push_back({score, (int)i, pinned, c, rad});
+            }
+            std::sort(sc.begin(), sc.end(), [](const Cand &a, const Cand &b) {
+                return a.pinned != b.pinned ? a.pinned : (a.score != b.score ? a.score > b.score : a.i < b.i);
+            });
+            const glm::vec3 sunW = glm::normalize(glm::vec3(frame.sunDir));
+            for (const Cand &cd : sc)
+            {
+                if (shadowPlan.count >= SatMeshRenderer::kMaxShadowHeroes)
+                    break;
+                bool covered = false;
+                for (int k = 0; k < shadowPlan.count && !cd.pinned && !covered; ++k)
+                {
+                    const Cand &h = sc[shadowHeroCand[k]];
+                    const glm::vec3 dv = cd.c - h.c;
+                    const float along = glm::dot(dv, sunW), hR = h.r * 1.05f;
+                    covered = glm::length(dv - sunW * along) + cd.r <= hR && std::abs(along) < 8.0f * (hR + cd.r);
+                }
+                if (covered)
+                    continue;
+                shadowHeroCand[shadowPlan.count] = (int)(&cd - sc.data());
+                shadowPlan.hero[shadowPlan.count] = cd.i;
+                shadowHeroSat[shadowPlan.count] = instSat[cd.i];
+                ++shadowPlan.count;
+            }
+        }
+        std::copy(std::begin(shadowHeroSat), std::end(shadowHeroSat), std::begin(meshShadowHeroSat));
+        meshRenderer.recordScene(cmd, frame, insts, types, dp, rect, shadowPlan);
         if (insts.empty())
             meshSceneDirty = false;
     }
