@@ -875,7 +875,13 @@ also now owns the attitude types (`AttTarget`/`AttLaw`/`JointMode`/`AttitudeGrou
     is cut off part-way through its fade; the nomination size is 0.8× it, and it rises by 30% while the
     atomic counter says the list overflowed. Until then the first 64 appended were drawn — in
     atomic-append (random) order: in the AI ring ~250 satellites are mesh-sized at once, so which got a
-    mesh changed every frame and neighbours flickered 50/50 between mesh and sprite. The instances are
+    mesh changed every frame and neighbours flickered 50/50 between mesh and sprite. **The listing comes
+    before the point's visibility cull** (`belowVis` in `sat_flare.comp`): a model past `nominatePx` is
+    listed whatever its point flux, and only its sprite record stays invisible. Before 2026-12-09 the cull
+    returned first, so a backlit Starmind 110 m from a followed cluster mate (dark side to the eye, the Sun
+    behind it) left the draw list on every frame its flux dipped under `visThresh`: at 10x near sunset from
+    orbit, 30-40% of frames, and its silhouette stopped hiding the Sun (wave 20261208 c04; the followed
+    satellite itself is CPU-listed and was never affected). The instances are
     evaluated in parallel (`parallelFor`, SatelliteSim.cpp: `evalSatPhotometry` + `evalGroupPoses` per
     instance, a few µs each).
   - **Fades are decided on the CPU, this frame, in double** (mesh fades in over meshFadePx-2× it, 1.5-3

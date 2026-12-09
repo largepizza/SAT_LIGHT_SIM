@@ -378,7 +378,12 @@ void main() {
     // The entry stays in the list as an invisible record — sat_point.vert discards it.
     // A merged formation leader on the light it will draw (x mergeF, below): on its own member's it was culled while
     // the cluster still showed (a twilight Starmind ring of combined mag 3.9 vanished beside a 3.7 star that showed).
-    if (effectFlare * max(mergeF, 1.0) < pc.visThresh) {
+    // A satellite whose MODEL spans nominatePx is never culled here: it is listed below for the CPU to draw as a mesh
+    // whatever its point's flux. A backlit Starmind 110 m away (its dark side to the eye, the Sun behind it) sent less
+    // light than the threshold, so its mesh dropped out of the draw list on the frames its flux dipped under it and the
+    // Sun shone through where it stood (wave 20261208 c04). Its record is still the invisible one (after the listing).
+    const bool belowVis = effectFlare * max(mergeF, 1.0) < pc.visThresh;
+    if (belowVis && !(sat.meshPx > nominatePx)) {
         emit(idx, SatVisible(vec3(0.0, 0.0, 1.0), 0.0, 0u, 0.0, 0.0, 0.0));
         return;
     }
@@ -475,6 +480,10 @@ void main() {
                 }
                 break;
             }
+    }
+    if (belowVis) { // listed as a mesh above; no point, glow or glint (as before the listing moved past the cull)
+        emit(idx, SatVisible(vec3(0.0, 0.0, 1.0), 0.0, 0u, 0.0, 0.0, 0.0));
+        return;
     }
 
     // The sky glow and the ocean glints: the members' own light (not merged).
