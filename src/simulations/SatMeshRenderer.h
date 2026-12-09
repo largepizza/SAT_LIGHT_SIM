@@ -300,7 +300,7 @@ public:
     // `shadows`: the instances that take the Sun's light through a shadow map this frame (count 0 = none).
     void recordScene(VkCommandBuffer cmd, const GpuMeshFrame &frame, const std::vector<GpuMeshInstance> &insts,
                      const std::vector<int> &types, const DeferredParams &dp, VkRect2D rect,
-                     const ShadowPlan &shadows = ShadowPlan{});
+                     const ShadowPlan &shadows); // (no default: GCC rejects ShadowPlan{} inside the enclosing class)
     // The sharp-reflection G-buffer of the mirror instances' rectangles (mesh_refl_gbuf.comp), before cloud_refl.comp
     // and recordReflections() read it.
     void recordReflGbuf(VkCommandBuffer cmd, const std::vector<VkRect2D> &rects);
