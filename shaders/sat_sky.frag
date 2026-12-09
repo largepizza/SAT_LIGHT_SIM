@@ -3970,6 +3970,29 @@ float moonSkyBgMag(float bgMag, float moonK) {
     return -(1.0 / kM) * log(exp(-kM * bgMag) + moonK * exp(-kM * 18.0));
 }
 
+#ifndef SKY_LITE
+// The Reflect-Orbital beams' glow as SKY BRIGHTNESS (2026-12-08, issue_20261208_232622 "Milky way brightness gating"):
+// the stars' model term for term (SatelliteSim::starSkyLum, the naked-eye limit's grid), so a sky that gates the faint
+// stars out gates the band out too. beamGlowDome[] = sat_orbit.comp's raw glow per sector (fixed point x4096) hugging the
+// low sky (0.25 / (el + 0.25))^2; cloud.mwStar2.w = the isotropic glow near a lit site (SatelliteSim::beamSkyIsoRaw);
+// faded out over 10-25 km of eye height. The stars take 4 x raw x an 18 mag/arcsec^2 sky: returned here as a ratio to
+// the natural 22 one (x 10^1.6), darkSkyArtRatio's unit. 0 with no beam lit (a dark site is unchanged).
+float beamSkyRatio(vec3 dir, float eyeH) {
+    float secF  = mod(atan(dir.x, dir.y) + 6.283185307, 6.283185307) * (16.0 / 6.283185307) - 0.5;
+    int   s0    = int(floor(secF));
+    float sf    = secF - float(s0);
+    s0 = ((s0 % 16) + 16) % 16;
+    float rawAz = mix(float(beamGlowDome[s0]), float(beamGlowDome[(s0 + 1) % 16]), sf) * (1.0 / 4096.0);
+    float elF   = 0.25 / (max(dir.z, 0.0) + 0.25);
+    return (1.0 - smoothstep(10000.0, 25000.0, eyeH)) * max(rawAz * elF * elF, cloud.mwStar2.w) * (4.0 * 39.810717);
+}
+// A light of `ratio` x the natural sky added to a background, in linear light (as moonSkyBgMag).
+float skyBgMagAdd(float bgMag, float ratio) {
+    const float kM = 0.4 * 2.302585093;
+    return -(1.0 / kM) * log(exp(-kM * bgMag) + ratio * exp(-kM * kSkyMagPristine));
+}
+#endif
+
 void main() {
     // Runtime-tunable scattering strength — shadows the physical base constants (common.glsl)
     // with the user-facing "Rayleigh gain"/"Mie/haze gain" sliders, visible to every use of
@@ -7594,6 +7617,12 @@ void main() {
                         float tmR = clamp(NK(nkR).z / 0.5, 0.0, 1.0);
                         rMwSkyBgMag = moonSkyBgMag(rMwSkyBgMag, tmR * tmR * NK(nkR).w);
                     }
+#ifdef SKY_ENV
+                    const float rMwBeamR = 0.0;
+#else
+                    float rMwBeamR = beamSkyRatio(reflDir, obsEffH);   // the beams' glow, as the direct view
+                    rMwSkyBgMag = skyBgMagAdd(rMwSkyBgMag, rMwBeamR);
+#endif
                     float rMwLum      = dot(rMwColor, vec3(0.2126, 0.7152, 0.0722));
                     float rMwObjMag   = darkSkySurfMag(rMwLum, kMwRefLum, kMwRefMag,
                                                        kMwMagSpread);
@@ -7606,7 +7635,7 @@ void main() {
                         pow(10.0, -0.4 * atmExtinctionMag(hitPt, reflDir, 0.0, cloud.extinctionCoeff));
 
                     reflColor += rMwColor * darkSkyVis(rMwObjMag, rMwSkyBgMag)
-                               * darkSkyArtContrast(reflDir, 1.0) // as the direct view
+                               / (1.0 + darkSkyArtRatio(reflDir) + rMwBeamR) // as the direct view
                                * extinctionMwRefl * reflCloudOccl * reflTerrainOccl
                                * cloud.oceanMwReflGain * featureReflFade * (1.0 - 0.5 * seaRough);
                 }
@@ -8366,17 +8395,6 @@ void main() {
         float moonBrightSky = tm * tm * NK(nkM).w;
         const float kMWMoonMaxDim = 0.95;
 
-        // Directional dome geometry — sector lookup shared with beamDomeVal below and with the
-        // dark-sky sky-background estimate. Interpolated between the two nearest sector CENTERS,
-        // same as every other consumer of this dome.
-        float azLP    = mod(atan(dir.x, dir.y) + 6.283185307, 6.283185307);
-        float secF    = azLP * (16.0 / 6.283185307) - 0.5;
-        int   sec0    = int(floor(secF));
-        float secFrac = secF - float(sec0);
-        int   sec0w   = ((sec0 % 16) + 16) % 16;
-        int   sec1w   = (sec0w + 1) % 16;
-        float elevFalloffMW = 0.35 / (max(dir.z, 0.0) + 0.35);
-
         // Sky background surface brightness for THIS view direction (mag/arcsec^2). Replaces
         // cloud.mwSuppressEased, a single non-directional scalar derived from a MAX over all 16
         // sectors — so a city on one horizon suppressed the Milky Way everywhere, including the
@@ -8390,6 +8408,25 @@ void main() {
         float mwSkyBgMag = darkSkySkyMag(dir, sunDirENU);
 #endif
         mwSkyBgMag = moonSkyBgMag(mwSkyBgMag, moonBrightSky * atmFracSky);
+        // The Reflect-Orbital beams' glow (beamSkyRatio, the stars' term): added to the background as the Moon is, and to
+        // the contrast loss as the city glow is (below). It replaced (issue_20261208_232622) a separate linear dim
+        // (1 - 0.99 x a compressed R / (R + 1) dome with its own elevation shape), which left the band showing through a
+        // lit beam column that had gated every faint star out. Not in a probe / mirror (SKY_ENV): the main observer's.
+#ifdef SKY_ENV
+        const float mwBeamR = 0.0;
+#else
+        float mwBeamR = beamSkyRatio(dir, obsEffH);
+        mwSkyBgMag = skyBgMagAdd(mwSkyBgMag, mwBeamR);
+#ifndef SKY_NO_DEBUG_VIEWS
+        // debugview mwskymag (52): r = this background (mag/arcsec^2) as (mag - 10) / 16, g = the contrast the artificial
+        // light leaves (1 / (1 + city ratio + beam ratio)), b = the beam ratio as r / (1 + r). Linear: decode the capture's sRGB.
+        if (int(cloud.terrainDebugView + 0.5) == 52) {
+            terrainDebugColor  = vec3(clamp((mwSkyBgMag - 10.0) / 16.0, 0.0, 1.0),
+                                      1.0 / (1.0 + darkSkyArtRatio(dir) + mwBeamR), mwBeamR / (1.0 + mwBeamR));
+            terrainDebugActive = true;
+        }
+#endif
+#endif
         // Camera/eye adaptation to a blazing resolved satellite/mirror or sunlit Earth filling the frame
         // (cloud.mwStar2.y = satAdaptMag in magnitudes; 0 on dark ground/night skies): shifts the background
         // threshold identically to point-source adaptation (stars/satellites) so the Milky Way vanishes when
@@ -8399,25 +8436,6 @@ void main() {
             mwSkyBgMag -= cloud.mwStar2.y;
             satAdaptK   = pow(10.0, -0.4 * cloud.mwStar2.y);
         }
-
-        // C12 follow-up #31 + 2026-12-06 audit + issue_20261206_221629: beamGlowDome[] accumulates per-beam raw
-        // tropospheric skyglow via fixed-point atomicAdd (x4096) in sat_orbit.comp. Fade out above the troposphere
-        // (10..25 km), hug the low-elevation column (elevFalloffMW^2) away from the site, and add isotropic
-        // overhead skyglow only when standing near/inside an active beam corridor (`cloud.beamProximityGlow`).
-        float beamAtmFrac = 1.0 - smoothstep(10000.0, 25000.0, obsEffH);
-        float beamRawAz   = mix(float(beamGlowDome[sec0w]), float(beamGlowDome[sec1w]), secFrac) * (1.0 / 4096.0);
-        float beamRawMax  = 0.0;
-        for (int bgi = 0; bgi < 16; ++bgi) beamRawMax = max(beamRawMax, float(beamGlowDome[bgi]));
-        beamRawMax *= (1.0 / 4096.0);
-        float beamDomeAz  = beamRawAz / (beamRawAz + 1.0);
-        float beamDomeIso = beamRawMax / (beamRawMax + 1.0);
-#ifdef SKY_ENV
-        float beamDomeVal = 0.0 * beamDomeAz * elevFalloffMW;
-#else
-        float beamDomeVal = clamp(max(beamDomeAz * elevFalloffMW * elevFalloffMW,
-                                      beamDomeIso * 0.85 * cloud.beamProximityGlow) * beamAtmFrac, 0.0, 1.0);
-#endif
-        const float kMWBeamPollutionMaxDim = 0.99;
 
         // Atmospheric extinction along THIS ray (atmosphere.glsl) — the same line-of-sight column
         // sat_flare.comp and updateStars() use, so the Milky Way, stars and satellites in one
@@ -8555,9 +8573,8 @@ void main() {
 #ifdef SKY_ENV
                           * darkSkyArtContrast(dir, atmFracSky) // the glow's contrast loss (darksky.glsl)
 #else
-                          * darkSkyArtContrast(dir, 1.0)
+                          / (1.0 + darkSkyArtRatio(dir) + mwBeamR) // the city's and the beams' contrast loss
 #endif
-                          * (1.0 - beamDomeVal * kMWBeamPollutionMaxDim)
                           * extinctionMW
                           * sunGlareSuppress
                           * (tSurface > 0.0 ? 0.0 : 1.0) // blocked by terrain/ocean
@@ -8735,6 +8752,10 @@ void main() {
         float zodSkyBgMag = darkSkySkyMag(dir, sunDirENU);
 #endif
         zodSkyBgMag = moonSkyBgMag(zodSkyBgMag, moonBrightZ * atmFracSkyZ);
+#ifndef SKY_ENV
+        float zodBeamR = beamSkyRatio(dir, obsEffH);   // the beams' glow, as the Milky Way's
+        zodSkyBgMag = skyBgMagAdd(zodSkyBgMag, zodBeamR);
+#endif
 
         const float kZodRefLum    = 0.01;
         const float kZodRefMag    = 21.6;
@@ -8752,7 +8773,7 @@ void main() {
 #ifdef SKY_ENV
                              * darkSkyArtContrast(dir, atmFracSkyZ); // as the Milky Way's
 #else
-                             * darkSkyArtContrast(dir, 1.0);
+                             / (1.0 + darkSkyArtRatio(dir) + zodBeamR);
 #endif
 
         color += zodCol * zodShape * cloud.eclipticPoleENU.w * visibilityZod * cloud.exposureScale;

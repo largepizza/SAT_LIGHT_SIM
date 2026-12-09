@@ -22,6 +22,7 @@ depth.
 
 - **Aliasing and shimmer on models** when the render scale is below 100% or the camera rides with a satellite.
 - A model hidden behind a cloud or a ridge no longer blooms or glints through it.
+- **The Milky Way washes out under lit Reflect beams as the stars do.** Near a lit site the band (and the zodiacal light, and the band's reflection in the sea) is gated by the same sky brightness that hides the faint stars, instead of a separate dimming that let it show through a beam column. Unchanged under a dark sky with no beams.
 
 ## v1.2.6 — 2026-12-07
 
