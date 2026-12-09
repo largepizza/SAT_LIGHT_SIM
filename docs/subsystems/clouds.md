@@ -3461,6 +3461,26 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
     frame scale, crisper cores from ~550 km; 1500 km shipped 21.6 ms vs march 27.5, the terminator's anvils kept (storm
     keep). Far pass ~1.9 ms (was ~2.2). Left: tower shadows cast on the far layer (the march draws grey streaks behind
     towers from ~550 km), cloud-scale relief at a grazing Sun.
+  - **The far layer's light is seen through the air in front of it; over a deck it is too translucent** (2026-12-08,
+    issue_20261208_232440 "Day clouds read as blue": zooming out from 273 km over a tropical Pacific deck, 8 N 149 E,
+    Sun 75 deg, the reporter's `far_layer_from_km` 200 / `full_km` 400). **The blue is the far layer, not the air or
+    the march.** Same ground patch, same pose, altitude sweep (`qa/waves/20261208/evidence/c02/patch2.py`): the
+    brightest 5% display R/B 0.985 (273 km), 0.984 (300), 0.968 (350), then 0.840 from 400 km on, flat to 0.811 at
+    9,259 km: the step is the far share, not the aerial-perspective volume's 1000-km cut (no step there). The march
+    alone (far layer off, `wait 300` for the clipmap to refill), same patch: 0.980 / 0.979 / 0.967 at 600 / 2,277 /
+    9,259 km, white and opaque at every altitude; the far layer alone at 273 km: 0.842. Two causes: (1) the layer's
+    light had NO extinction by the air in front of it (cloud_v2_far.comp), while sat_sky.frag adds the haze up to its
+    sphere (`tFarL`) x (1 - T), as for the march, whose samples each carry `cv2AirOD`: now x e^-(the same curved
+    column, eye to the 1.5-km sphere); (2) the deck itself: `far_layer_density` 0.26 (the 2026-11-30 fit) makes it a
+    translucent quarter of the march's optical depth, broken and see-through to the blue sea and haze. (1) is fixed:
+    R/B 0.834 -> 0.861 at 600 km, the reporter's shot 1 area 0.836 -> 0.864, shot 2 0.907 -> 0.930, shot 3 (273 km)
+    unchanged; clear sea within 0.6 level; the cloudy Earth under the limb from 400 km 3-6 levels darker (its clouds
+    now behind the limb path's air, as the march's are), the sky above the limb unchanged; far pass 0.84 -> 0.81 ms
+    at shot 1 (separate launches). (2) is open: one density cannot fit both kinds of field. far_fit.py's score
+    (`fitscore.py`, its 4 views + this deck at 600 km nadir): density 0.26 -> fit views 1.05, deck 1.36; 0.5 -> 1.22 /
+    0.68; 1.0 -> 1.43 / 0.41 (deck top-5% R/B 0.971, brighter than the march at sun gain 0.46). A deck-aware
+    opacity (the slab's tau toward the march's own for stratiform / overcast columns) refitted on both is the next
+    step; the zoom's far -> march switch is still a +0.10 R/B jump at ~345 km (was +0.13).
   - **Horizon banding, sparse-block depth, per-ray grazing handoff, and limb feathering** (2026-12-01,
     `issue_20261201_202332`, plus `issue_20261201_201332` shot 2). Three cloud-side causes combined on the orbital limb:
     (1) `cloud_v2_resolve.comp`'s sparse-orbit resolve (`sparse_block_orbit` 3/4) took a single block-constant
