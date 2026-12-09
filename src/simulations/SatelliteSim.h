@@ -5598,17 +5598,22 @@ private:
     // before buildUI/recordCompute run, so these hold the previous completed frame's
     // GPU time when buildUI reads them, and get refreshed for the following frame's
     // display at the top of recordCompute().
-    float gpuMsSmoothed[8] = {};     // scene depth, beam cloud block, orbit compute, cloud march,
-                                     // flare compute, sky background draw, satellite+star draw,
-                                     // UI overlay — order fixed by VulkanContext's slot table;
-                                     // kPerfLabels[] and savePerfSnapshot() mirror it
+    // The bucket count and the keys every JSON writer uses (the harness `perf` / `state`, perf snapshots, the
+    // knockout sweep). Order = gpuMsSmoothed[]'s: the eight slot-to-slot buckets of VulkanContext's table, then
+    // the three taken out of them (env probes + mesh scene out of scene depth, sharp reflections out of flare).
+    static constexpr int kGpuBuckets = 11;
+    static constexpr const char *kGpuBucketKeys[kGpuBuckets] = {
+        "scene_depth", "beam_cloud_block", "orbit_compute", "cloud_march", "flare_compute", "sky_background_draw",
+        "satellite_star_draw", "ui_overlay", "env_probes", "mesh_scene", "sharp_refl"};
+    bool meshProbeStampWritten_ = false; // recordMeshScene wrote timestamp slot 10 this frame
+    float gpuMsSmoothed[kGpuBuckets] = {}; // order: kGpuBucketKeys; kPerfLabels[] mirrors it
     float gpuMsTotalSmoothed = 0.0f; // whole-frame GPU time
     // UNSMOOTHED copies of the same eight deltas, written by the same updateGpuTimingStats() call.
     // The EMA above exists so the HUD numbers don't flicker; the automated knockout sweep wants
     // the opposite (a clean per-frame sample it can average over its OWN fixed window), and reading
     // an EMA there would have meant either waiting out its ~40-frame settle at every one of the
     // sweep's kDebugToggleCount+1 steps or silently letting the previous step bleed into the next.
-    float gpuMsRaw[8] = {};
+    float gpuMsRaw[kGpuBuckets] = {};
     float gpuMsRawTotal = 0.0f;
 
     // ── CPU frame timing (2026-08-10) ─────────────────────────────────────────
@@ -5773,7 +5778,7 @@ private:
     int sweepBitCount = 0;
     bool sweepSavedPaused = false;
     // Sized +2, not +1: baseline, every measured bit, and the trailing baseline re-measure.
-    float sweepAccum[kDebugToggleSlots + 2][8] = {}; // [step][bucket] running sum, ms
+    float sweepAccum[kDebugToggleSlots + 2][kGpuBuckets] = {}; // [step][bucket] running sum, ms
     float sweepAccumTotal[kDebugToggleSlots + 2] = {};
     // CPU wall-clock frame time, averaged over the SAME windows as the GPU buckets. Originally the
     // record carried only `cpuDt` — a single instantaneous frame sampled on whichever frame the

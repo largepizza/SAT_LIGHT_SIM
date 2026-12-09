@@ -1159,18 +1159,21 @@ void SatelliteSim::updateGpuTimingStats(VulkanContext &ctx)
     // cost used to be folded silently into orbit compute, which is why that bucket always read a
     // suspiciously flat 0.37-0.59 ms) and scene depth, the new shared terrain-depth pass; cloud
     // shadow map went away when its dispatch was folded into cloud_march.comp.
-    float raw[8] = {
-        (float)(t[1] - t[0]), // scene depth compute (shared terrain/ocean depth)
+    float raw[kGpuBuckets] = {
+        (float)((t[1] - t[0]) - (t[11] - t[9])), // scene depth compute (shared terrain/ocean depth), less the mesh pass
         (float)(t[2] - t[1]), // beam cloud block compute (C12 follow-up #33)
         (float)(t[3] - t[2]), // orbit compute
         (float)(t[4] - t[3]), // cloud march compute (incl. the per-pixel cloud shadow)
-        (float)(t[5] - t[4]), // flare compute
+        (float)(t[5] - t[12]), // flare compute (after the sharp reflections, which have their own bucket)
         (float)(t[6] - t[5]), // sky/terrain/ocean bg + cloud composite fragment shader
         (float)(t[7] - t[6]), // satellite points + star draw
         (float)(t[8] - t[7]), // UI overlay
+        (float)(t[10] - t[9]),  // environment probes (SatEnvProbes faces rendered this frame)
+        (float)(t[11] - t[10]), // mesh scene pass (SatMeshRenderer::recordScene)
+        (float)(t[12] - t[4]),  // sharp mirror reflections (recordDeferredReflections)
     };
     const float kAlpha = 0.1f; // low-pass so the HUD numbers don't flicker frame to frame
-    for (int i = 0; i < 8; ++i)
+    for (int i = 0; i < kGpuBuckets; ++i)
     {
         gpuMsRaw[i] = raw[i];
         gpuMsSmoothed[i] = glm::mix(gpuMsSmoothed[i], raw[i], kAlpha);
@@ -3462,7 +3465,13 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
     // ── Phase 4c: satellite meshes (before scene_depth, which folds their distance in) ────────────
     {
         FPROF_SCOPE("rc.recordMeshScene");
+        // Timestamp slots 9-11 (VulkanContext's table): the probes and the mesh pass as their own buckets.
+        ctx.writeTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 9);
+        meshProbeStampWritten_ = false;
         recordMeshScene(cmd, ctx, dt);
+        if (!meshProbeStampWritten_)
+            ctx.writeTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 10);
+        ctx.writeTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 11);
     }
 
     // ── Dispatch: scene_depth.comp — shared terrain/ocean depth (pipeline unification) ──────────
@@ -4335,6 +4344,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
     // cloud_refl.comp and SKY_REFL read the current frame's Cloud v2 state and Sun/MS LUT,
     // and before sat_flare / mesh_bloom / glare_find / sat_sky consume meshColorImg.
     recordDeferredReflections(cmd, ctx);
+    ctx.writeTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 12);
 
     // (cloud_shadow.comp dispatched here — a fixed 128x128 observer-centred tangent-plane grid,
     //  plus the texel-snapping machinery it needed to stop shadows swimming as the observer
@@ -6650,6 +6660,8 @@ void SatelliteSim::recordMeshScene(VkCommandBuffer cmd, VulkanContext &ctx, floa
             }
         }
     }
+    ctx.writeTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 10); // env probes done
+    meshProbeStampWritten_ = true;
     // This frame's sprite weights for sat_flare.comp (host-coherent; read by this frame's dispatch),
     // and the size past which it lists candidates for next frame (below the fade-in, so none is missed).
     if (meshKeepMapped)
