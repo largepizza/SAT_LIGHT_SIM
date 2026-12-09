@@ -16,7 +16,8 @@
 //               mesh_composite.frag blends it over the finished background in the main pass (ONE, 1 - a), whatever
 //               scale the sky rendered at;
 //   outHdr      rgb = pre-exposure radiance (the pixel's mean), a = instance slot + 1 + meshSharePack: what the
-//               scene pass's colour target was — mesh_bloom.frag and glare_find.comp read it unchanged;
+//               scene pass's colour target was, x the cloud in front, 0 behind terrain (mesh_bloom.frag and
+//               glare_find.comp read it: a glint behind a cloud or a ridge seeds no bloom or glare);
 //   outDist     the nearest covered sample's true distance (m), 0 = no mesh, NEGATIVE under half coverage (the
 //               composite writes the mesh's depth only where it is positive).
 //
@@ -537,7 +538,8 @@ void main()
         }
     }
 
-    uvec4 rg   = imageLoad(reflG, p);
+    // (the mirror targets are 1x1 until a model with a mirror-smooth material is drawn: ensureSceneTarget)
+    uvec4 rg   = all(lessThan(p, imageSize(reflG))) ? imageLoad(reflG, p) : uvec4(0u);
     vec3  refl = rg.w != 0u ? imageLoad(reflRadImg, p).rgb : vec3(0.0);
     vec3  disp = vec3(0.0), hdr = vec3(0.0);
     float slotA = 0.0;
@@ -565,6 +567,14 @@ void main()
         disp += cov * sunLens(rd, uv, frame.camPos.xyz - frame.earthCenter.xyz);
     }
     imageStore(outDisplay, p, vec4(disp, cov - fl * max(cov - dot(disp, kLum), 0.0)));
+    // The bloom / glint light (FINDINGS #4): what the cloud in front lets through, and none from behind terrain
+    // or the sea (2% + 2 m of slack: the scene depth is a coarser grid than the mesh, and a pad stands ON it). The
+    // air is not applied: the instance's bloomScale / glareNorm are normalised on the sprite's light.
+    {
+        vec2 uv = (vec2(p) + 0.5) * vec2(dfr.camUp.w, dfr.camFwd.w);
+        hdr *= volT;
+        if (textureLod(sceneDepthTex, uv, 0.0).r < tMin * 0.98 - 2.0) hdr = vec3(0.0);
+    }
     imageStore(outHdr, p, vec4(hdr, slotA));
     imageStore(outDist, p, vec4(covSum >= 2.0 ? tMin : -tMin, 0.0, 0.0, 0.0));
 }

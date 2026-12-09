@@ -211,7 +211,10 @@ public:
     //                    it, depth-tested against the background's depth (terrain, sea, opaque cloud), then the
     //                    meshes' own depth written for the points / stars / planets drawn after.
     // With no mesh in this frame or the last, none of it runs.
-    bool ensureSceneTarget(VulkanContext &ctx, uint32_t w, uint32_t h); // true if (re)created
+    // `refl`: the three mirror-reflection targets (40 B a pixel) at full size too; without it they stay 1x1 and no
+    // reflection rectangle may be drawn. Asking for them later re-creates the targets once.
+    bool ensureSceneTarget(VulkanContext &ctx, uint32_t w, uint32_t h, bool refl = false); // true if (re)created
+    bool reflTargetsFull() const { return reflFull; }
     uint32_t sceneWidth() const { return sceneW; }
     uint32_t sceneHeight() const { return sceneH; }
     VkImageView sceneColorView() const { return sceneColorViewH; }
@@ -395,6 +398,7 @@ private:
     VkRenderPass scenePass = VK_NULL_HANDLE;   // the G-buffer pass
     VkPipeline sceneGbufPipe = VK_NULL_HANDLE; // sat_mesh.frag -DMESH_GBUF_PASS, 4x
     uint32_t sceneW = 0, sceneH = 0;
+    bool reflFull = false; // the mirror-reflection targets are at the scene's size (else 1x1)
     // The lighting pass's outputs: HDR radiance, distance, display colour x coverage.
     VkImage sceneColor = VK_NULL_HANDLE, sceneDist = VK_NULL_HANDLE, sceneDisplay = VK_NULL_HANDLE;
     VmaAllocation sceneColorMem = VK_NULL_HANDLE, sceneDistMem = VK_NULL_HANDLE, sceneDisplayMem = VK_NULL_HANDLE;

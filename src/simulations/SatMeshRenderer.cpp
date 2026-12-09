@@ -1525,14 +1525,18 @@ void SatMeshRenderer::destroySceneTarget()
     destroy(device_, gbufDepth, vkDestroyImage);
     destroy(device_, gbufDepthMem, vmaFreeMem);
     sceneW = sceneH = 0;
+    reflFull = false;
 }
 
-bool SatMeshRenderer::ensureSceneTarget(VulkanContext &ctx, uint32_t w, uint32_t h)
+bool SatMeshRenderer::ensureSceneTarget(VulkanContext &ctx, uint32_t w, uint32_t h, bool refl)
 {
     w = std::max(w, 1u);
     h = std::max(h, 1u);
-    if (w == sceneW && h == sceneH)
+    if (w == sceneW && h == sceneH && (!refl || reflFull))
         return false;
+    // The mirror-reflection targets (reflection G-buffer, its cloud and sky results: 40 B a pixel) only once a
+    // model with a mirror-smooth material is drawn: until then 1x1, and mesh_deferred_light.comp reads no mirror.
+    const uint32_t rw = refl ? w : 1u, rh = refl ? h : 1u;
     vkDeviceWaitIdle(ctx.device);
     destroySceneTarget();
     const VkImageUsageFlags store = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
@@ -1544,11 +1548,11 @@ bool SatMeshRenderer::ensureSceneTarget(VulkanContext &ctx, uint32_t w, uint32_t
               VK_IMAGE_ASPECT_COLOR_BIT, sceneDist, sceneDistMem, sceneDistViewH);
     makeImage(ctx, w, h, VK_FORMAT_R16G16B16A16_SFLOAT, store | VK_IMAGE_USAGE_SAMPLED_BIT, VK_SAMPLE_COUNT_1_BIT,
               VK_IMAGE_ASPECT_COLOR_BIT, sceneDisplay, sceneDisplayMem, sceneDisplayView);
-    makeImage(ctx, w, h, VK_FORMAT_R32G32B32A32_UINT, store, VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_ASPECT_COLOR_BIT,
+    makeImage(ctx, rw, rh, VK_FORMAT_R32G32B32A32_UINT, store, VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_ASPECT_COLOR_BIT,
               sceneReflG, sceneReflGMem, sceneReflGViewH);
-    makeImage(ctx, w, h, VK_FORMAT_R32G32B32A32_UINT, store, VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_ASPECT_COLOR_BIT,
+    makeImage(ctx, rw, rh, VK_FORMAT_R32G32B32A32_UINT, store, VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_ASPECT_COLOR_BIT,
               reflCloud, reflCloudMem, reflCloudViewH);
-    makeImage(ctx, w, h, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | store,
+    makeImage(ctx, rw, rh, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | store,
               VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_ASPECT_COLOR_BIT, reflRad, reflRadMem, reflRadView);
     for (int i = 0; i < kGbufTargets; ++i)
         makeImage(ctx, w, h, kGbufFormats[i], VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
@@ -1572,13 +1576,14 @@ bool SatMeshRenderer::ensureSceneTarget(VulkanContext &ctx, uint32_t w, uint32_t
     rfci.renderPass = reflPass;
     rfci.attachmentCount = 1;
     rfci.pAttachments = &reflRadView;
-    rfci.width = w;
-    rfci.height = h;
+    rfci.width = rw;
+    rfci.height = rh;
     rfci.layers = 1;
     if (vkCreateFramebuffer(ctx.device, &rfci, nullptr, &reflFb) != VK_SUCCESS)
         throw std::runtime_error("SatMeshRenderer: reflection framebuffer");
     sceneW = w;
     sceneH = h;
+    reflFull = refl;
     // Defined contents + their layouts before the first frame's readers. The G-buffer's contents stay undefined:
     // the first pass clears the whole of it (sceneFresh), and nothing reads outside a cleared rectangle.
     VkCommandBuffer cmd = ctx.beginOneTimeCommands();
@@ -2082,7 +2087,7 @@ void SatMeshRenderer::createReflPipeline(VulkanContext &ctx, VkPipelineLayout sk
 void SatMeshRenderer::recordReflections(VkCommandBuffer cmd, VkDescriptorSet skyDescSet,
                                         const std::vector<ReflDraw> &draws, uint32_t pcSize)
 {
-    if (draws.empty() || !reflPipe || !reflFb)
+    if (draws.empty() || !reflPipe || !reflFb || !reflFull)
         return;
     VkClearValue clear{};
     VkRenderPassBeginInfo rbi{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};

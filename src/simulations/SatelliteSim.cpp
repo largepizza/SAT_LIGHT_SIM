@@ -6698,9 +6698,22 @@ void SatelliteSim::recordMeshScene(VkCommandBuffer cmd, VulkanContext &ctx, floa
     // BEFORE renderScheduledEnvProbes() binds skyDescSet.
     if (!insts.empty())
     {
-        if (meshRenderer.sceneWidth() != ctx.swapExtent.width || meshRenderer.sceneHeight() != ctx.swapExtent.height)
+        // The mirror-reflection targets come with the first model that has a mirror-smooth material (and stay).
+        bool wantRefl = meshRenderer.reflTargetsFull();
+        if (!wantRefl && sharpReflections && envActive())
+            for (int t : types)
+            {
+                const SatMeshRenderer::TypeMesh *tm = meshRenderer.typeMesh(t);
+                if (tm && tm->hasSharp)
+                {
+                    wantRefl = true;
+                    break;
+                }
+            }
+        if (meshRenderer.sceneWidth() != ctx.swapExtent.width || meshRenderer.sceneHeight() != ctx.swapExtent.height ||
+            wantRefl != meshRenderer.reflTargetsFull())
         {
-            meshRenderer.ensureSceneTarget(ctx, ctx.swapExtent.width, ctx.swapExtent.height);
+            meshRenderer.ensureSceneTarget(ctx, ctx.swapExtent.width, ctx.swapExtent.height, wantRefl);
             writeMeshSceneDescriptors(ctx);
         }
         meshSceneDirty = true;
@@ -6781,7 +6794,7 @@ void SatelliteSim::recordMeshScene(VkCommandBuffer cmd, VulkanContext &ctx, floa
     // kMaxSharpReflInstances, the biggest on screen first, since the cost is a sky render of that area.
     // Queued here and executed by recordDeferredReflections() right after recordCloudsV2() so
     // cloud_refl.comp and SKY_REFL see the current frame's freshly baked Cloud v2 state & Sun LUT.
-    if (sharpReflections && envActive() && !insts.empty())
+    if (sharpReflections && envActive() && !insts.empty() && meshRenderer.reflTargetsFull())
     {
         const float W = (float)ctx.swapExtent.width, H = (float)ctx.swapExtent.height;
         struct Cand
