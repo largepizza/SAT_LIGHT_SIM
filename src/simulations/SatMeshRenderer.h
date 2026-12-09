@@ -67,7 +67,9 @@ struct GpuMeshInstance
 {
     glm::vec4 origin;     // xyz body origin, w = fade
     glm::vec4 rot[12];    // group g column c = rot[g*3+c]
-    glm::vec4 trans[4];
+    glm::vec4 trans[4];   // xyz group g's translation; [0].w the build-date code, [1].w the local lights' mask, [2].w = 1
+                          // moving against the static world, [3].w = its Sun shadow-map layer + 1 (0 = none; the
+                          // scene only, written by SatMeshRenderer::recordShadowMaps)
     glm::vec4 sun;        // xyz, w = litFactor
     glm::vec4 sunColor;   // rgb, w = Earth's α² (earthshine lobe width)
     glm::vec4 earthshine; // xyz, w = irradiance (fraction of sunlight)
@@ -244,12 +246,39 @@ public:
         glm::mat4 apEnu{1.0f}; // world (ECEF axes) -> the sky's ENU frame at the eye
         glm::vec4 apSun{0.0f}; // xyz = the Sun's direction (ENU), w = the vertical field of view (rad)
         glm::vec4 apCam{0.0f}; // x = the aspect ratio
+        // The Sun's shadow maps (recordShadowMaps fills them: the caller's values are overwritten), per layer:
+        glm::mat4 shadowVP[4];   // world (camera-relative) -> the layer's clip space (xy -1..1, z 0 the Sun's side .. 1)
+        glm::vec4 shadowInfo[4]; // x = a texel across (m), y = the depth range (m), z = the layer's size in use /
+                                 // kShadowMapSize (its top-left corner), w = 1 drawn this frame
     };
     // This frame's aerial-perspective volume, once the clouds have recorded it (after recordScene, before
     // recordLighting): patches the two fields of the params recordScene uploaded.
     void setDeferredAp(const glm::vec4 &skyAp, const glm::vec4 &frox);
     // The volume's 3D texture (binding 19; a placeholder 3D view until it exists: never read while skyAp.x is 0).
     void setSkyAp(VkImageView view, VkSampler smp, VkImageLayout layout);
+    // ── The Sun's shadow maps (2026-12-08, mesh rework phase 2) ─────────────────────────────────────────────────
+    // Up to kMaxShadowHeroes "hero" instances a frame (the caller's choice: the largest on screen and the followed /
+    // selected craft) get the Sun's direct light through a real directional shadow map instead of the analytic rays
+    // against their occluder primitives: one layer each of a kShadowMapSize^2 depth array, a tight orthographic frustum
+    // round the hero's bounding sphere (x 1.05) looking down the Sun's direction, its texel grid ANCHORED TO THE
+    // HERO'S BODY (centred on the sphere, turned about the Sun's axis with the body's axes), so the shadow does not
+    // swim as the camera or the craft moves. Close in, the layer covers only the part of the hero in view (half its
+    // width over a power of two, on the same grid); far off, it uses fewer texels. Every instance whose sphere reaches
+    // into that frustum's column (a rocket on its pad beside the tower) is drawn into the layer too where it samples
+    // it or can shadow what does, and one without a layer of its own samples it.
+    // mesh_shadow.vert / .frag draw every component (render-only parts, the open lattices by their cover);
+    // mesh_deferred_light.comp's shadowMapSun reads it with a 9-tap PCF (GpuMeshInstance::trans[3].w = layer + 1,
+    // 0 = none: the analytic rays, which also remain for every ray that is not the Sun's).
+    static constexpr int kMaxShadowHeroes = 4;
+    static constexpr uint32_t kShadowMapSize = 1024; // = mesh_deferred_light.comp's kShadowMapSize
+    static constexpr int kShadowMaxCasters = 16;     // instances drawn into one layer (the hero + its neighbours)
+    struct ShadowPlan
+    {
+        int count = 0;                                      // 0 = no shadow maps this frame
+        int hero[kMaxShadowHeroes] = {-1, -1, -1, -1};      // indices into recordScene's insts
+    };
+    uint32_t shadowLayersLast() const { return shadowLayersUsed; } // layers drawn by the last recordScene
+    uint32_t shadowDrawsLast() const { return shadowDrawsUsed; }   // instance draws into them
     static constexpr int kGbufTargets = 4;
     static constexpr VkSampleCountFlagBits kGbufSamples = VK_SAMPLE_COUNT_4_BIT; // (4x is in every device's limits)
     static constexpr int kProbeCubes = 8; // = SatEnvProbes::kProbes
@@ -266,8 +295,10 @@ public:
     void setLensTextures(VkImageView noise, VkSampler noiseSmp, VkImageView sceneDepth, VkSampler sceneDepthSmp);
     // `insts[i]` is drawn with the mesh of `types[i]` (at most kMaxInstances - 2 of them). `rect`: the pixels the
     // meshes can touch (conservative); the pass and the lighting are limited to it and to last frame's.
+    // `shadows`: the instances that take the Sun's light through a shadow map this frame (count 0 = none).
     void recordScene(VkCommandBuffer cmd, const GpuMeshFrame &frame, const std::vector<GpuMeshInstance> &insts,
-                     const std::vector<int> &types, const DeferredParams &dp, VkRect2D rect);
+                     const std::vector<int> &types, const DeferredParams &dp, VkRect2D rect,
+                     const ShadowPlan &shadows = ShadowPlan{});
     // The sharp-reflection G-buffer of the mirror instances' rectangles (mesh_refl_gbuf.comp), before cloud_refl.comp
     // and recordReflections() read it.
     void recordReflGbuf(VkCommandBuffer cmd, const std::vector<VkRect2D> &rects);
@@ -449,6 +480,24 @@ private:
     VkSampler lensSamplers[2] = {};
     void createDeferred(VulkanContext &ctx);
     void writeDeferredDescriptors();
+    // The Sun's shadow maps: the depth array (D32_SFLOAT where it filters linearly under a comparison sampler, else
+    // D16_UNORM), one framebuffer per layer, the depth-only pass and pipeline (mesh_shadow.vert / .frag).
+    VkFormat shadowFormat = VK_FORMAT_D32_SFLOAT;
+    VkRenderPass shadowPass = VK_NULL_HANDLE;
+    VkPipelineLayout shadowPipeLayout = VK_NULL_HANDLE; // set 0 = descLayout + the layer's matrix (push constant)
+    VkPipeline shadowPipe = VK_NULL_HANDLE;
+    VkSampler shadowSampler = VK_NULL_HANDLE;           // comparison (LESS_OR_EQUAL)
+    VkImage shadowImg = VK_NULL_HANDLE;
+    VmaAllocation shadowMem = VK_NULL_HANDLE;
+    VkImageView shadowArrayView = VK_NULL_HANDLE, shadowLayerView[kMaxShadowHeroes] = {};
+    VkFramebuffer shadowFb[kMaxShadowHeroes] = {};
+    uint32_t shadowLayersUsed = 0, shadowDrawsUsed = 0;
+    void createShadowPass(VulkanContext &ctx);
+    void ensureShadowMaps(VulkanContext &ctx); // the 16 MB array, made with the first scene target
+    // Plans and draws the frame's layers; sets the sampled layer of each instance (mapped[i].trans[3].w) and
+    // d.shadowVP / shadowInfo.
+    void recordShadowMaps(VkCommandBuffer cmd, const GpuMeshFrame &frame, GpuMeshInstance *mapped,
+                          const std::vector<int> &types, size_t n, const ShadowPlan &plan, DeferredParams &d);
     // The composite (mesh_composite.frag) in the main pass.
     VkDescriptorSetLayout compositeLayout = VK_NULL_HANDLE;
     VkDescriptorPool compositePool = VK_NULL_HANDLE;

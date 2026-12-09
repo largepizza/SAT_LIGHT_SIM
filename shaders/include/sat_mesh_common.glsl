@@ -36,7 +36,8 @@ layout(set = 0, binding = 0, std140) uniform MeshFrame {
 struct MeshInstance {
     vec4 origin;      // xyz world position of the body origin, w = fade (1 = opaque)
     vec4 rot[12];     // group g's rotation, column c = rot[g * 3 + c].xyz (posed = R·rest + t)
-    vec4 trans[4];    // group g's translation (xyz)
+    vec4 trans[4];    // group g's translation (xyz); [3].w = the instance's Sun shadow-map layer + 1 (0 = none: the scene's
+                      // deferred lighting, mesh_deferred_light.comp shadowMapSun)
     vec4 sun;         // xyz unit sun direction, w = litFactor (Earth-shadow, 0..1)
     vec4 sunColor;    // rgb transmitted sunlight tint, w = Earth's angular α² for the earthshine lobe
     vec4 earthshine;  // xyz unit direction of the effective earthshine source, w = irradiance (× sun)

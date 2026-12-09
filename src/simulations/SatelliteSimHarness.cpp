@@ -628,6 +628,11 @@ json SatelliteSim::harnessStateJson()
                        // (2026-11-21) the models drawn as meshes in the last frame's scene pass (satellites, stations,
                        // rockets, pads): 0 under Potato or the sat_meshes knockout, > 0 on Planetarium beside a model
                        {"meshes_drawn", meshDrawn.size()},
+                       // (2026-12-08) the Sun's shadow maps of the last frame's scene pass: layers drawn (heroes, at
+                       // most 4; 0 with photometry.mesh_shadow_maps off) and the instance draws into them (a hero +
+                       // the neighbours inside its frustum)
+                       {"mesh_shadow_layers", meshRendererInit ? meshRenderer.shadowLayersLast() : 0u},
+                       {"mesh_shadow_draws", meshRendererInit ? meshRenderer.shadowDrawsLast() : 0u},
                        // close-range positions (2026-11-21): the satellites the GPU listed within near_radius_m of the
                        // eye last frame, and how many the CPU placed in double for this frame's dispatch
                        {"near_listed", nearCandTotal}, {"near_exact", nearExactUsed}, {"near_radius_m", nearRadiusM},

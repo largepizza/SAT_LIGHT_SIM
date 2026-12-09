@@ -89,6 +89,10 @@ layout(set = 1, binding = 6, std140) uniform MeshDeferred {
     mat4 apEnu;    // world (ECEF axes) -> the sky's ENU frame at the eye (a rotation)
     vec4 apSun;    // xyz = the Sun's direction (ENU), w = the vertical field of view (rad)
     vec4 apCam;    // x = the aspect ratio
+    // The Sun's shadow maps (shadowMapSun below; SatMeshRenderer::recordShadowMaps): per layer of shadowMaps,
+    mat4 shadowVP[4];   // world (camera-relative) -> the layer's clip space: xy -1..1, z 0 (the Sun's side) .. 1
+    vec4 shadowInfo[4]; // x = a texel across (m), y = the depth range (m), z = the window's size / the layer's
+                        // (its top-left corner: a hero small on screen takes fewer texels), w = 1: drawn this frame
 } dfr;
 layout(set = 1, binding = 7, rgba16f) uniform writeonly image2D outDisplay;
 layout(set = 1, binding = 8, rgba32f) uniform writeonly image2D outHdr;
@@ -107,6 +111,7 @@ layout(set = 1, binding = 15) uniform sampler2D sceneDepthTex; // scene_depth.co
 // x = first contact | half opacity << 12 | T x 254 << 24, y = last contact | ...; all ones = no cloud on the ray.
 // dfr.lensB.zw = the cloud grid's size (0 = no profile: clouds off).
 layout(std430, set = 1, binding = 18) readonly buffer CloudProfile { uvec2 cv2Profile[]; };
+layout(set = 1, binding = 16) uniform sampler2DArrayShadow shadowMaps; // the hero instances' Sun shadow maps (LEQUAL)
 layout(push_constant) uniform PC {
     ivec4 rect; // xy = the first pixel, zw = the size of the rectangle to shade
 } pc;
@@ -267,6 +272,62 @@ vec3 probeEnv(uint slot, vec3 Rd, float rough)
     return vec3(0.0);
 }
 
+// ── The Sun's shadow maps (2026-12-08, mesh rework phase 2; SatMeshRenderer::recordShadowMaps) ──────────────────────
+// An instance with a layer (inst.trans[3].w = layer + 1: one of the frame's hero instances, or a neighbour inside a
+// hero's frustum) takes the Sun's direct light through that layer instead of the analytic rays against its own
+// occluder primitives: the real triangles, every part (trusses, render-only fittings) and the neighbours in the
+// frustum (a rocket and its tower shadow each other), as a FRACTION — 9 taps on a 3x3 grid one texel apart, each a
+// hardware 2x2 comparison: together a filter of weights (1-f, 1, 1, f) a side over 4x4 texels, so an edge is a ramp
+// ~3 texels wide (a hero 100 m across: 0.3 m, the Sun's own penumbra ~30 m behind the caster). A REGULAR grid, not a
+// rotated disc, for two reasons: it sums any pattern of period 3 texels to exactly its mean wherever it sits (the
+// 3x3 threshold an unresolved truss is drawn through, mesh_shadow.frag: an even partial shadow, where 9 taps on a
+// Vogel disc left the 4x4 pattern they were tried on visible as a hatch), and it is fixed in the map — the map's
+// grid is anchored to the hero's body, so a shadow's edge is the same from frame to frame however the camera moves;
+// a screen-space rotation would crawl, with no temporal filter over the meshes to hide it.
+// Against acne: the lookup point moved along the normal by a texel x sin(incidence), each tap's reference depth
+// carried along the receiver's own plane (from its normal: exact on a flat face), a constant bias of a fraction of
+// a texel, and the pass's slope-scaled depth bias (for what the G-buffer's normal is not: detail-tilted, or smooth
+// across a facet).
+// False = no layer, or this point is outside its map (a part swung past the hero's bounds): the analytic test.
+const float kShadowMapSize      = 1024.0; // = SatMeshRenderer::kShadowMapSize
+const float kShadowTapTexels    = 1.0;    // the taps' spacing: 1, or the 3-texel pattern no longer sums to its mean
+const float kShadowNormalOffset = 1.0;    // texels x sin(incidence)
+const float kShadowBiasTexels   = 0.6;    // texels (as metres along the Sun's direction)
+
+bool shadowMapSun(MeshInstance inst, vec3 P, vec3 N, float ns, out float vis)
+{
+    vis = 1.0;
+    int layer = int(inst.trans[3].w + 0.5) - 1;
+    if (layer < 0) return false;
+    const vec4 info = dfr.shadowInfo[layer];
+    const mat4 M    = dfr.shadowVP[layer];
+    vec4 c  = M * vec4(P + N * (info.x * kShadowNormalOffset * sqrt(max(1.0 - ns * ns, 0.0))), 1.0);
+    // The layer's window is its top-left mapN^2 texels (a hero small on screen takes fewer).
+    const float mapN = info.z * kShadowMapSize;
+    vec2 tx = (c.xy * 0.5 + 0.5) * mapN;
+    const float edge = kShadowTapTexels + 2.0;
+    if (any(lessThan(tx, vec2(edge))) || any(greaterThan(tx, vec2(mapN - edge))) || c.z <= 0.0 || c.z >= 1.0)
+        return false;
+    vec2 uv = tx * (1.0 / kShadowMapSize);
+    // The receiver's plane in the map: its depth per texel along u and v (N in the light's axes; M's rows are the
+    // axes over the window's half width).
+    const float halfW = 0.5 * mapN * info.x;
+    vec2 nXY  = vec2(dot(N, vec3(M[0].x, M[1].x, M[2].x)), dot(N, vec3(M[0].y, M[1].y, M[2].y))) * halfW;
+    // (ns floored at 0.45: a slope of 2 texels of depth a texel at most, so an outer tap's reference cannot run
+    // further than that in front of a caster close to a grazing receiver. Past the floor the pass's slope-scaled
+    // bias and the normal offset carry the face. Against a floor of 0.15 the bench views differed in < 1000 pixels
+    // of 1.9 M, by at most 28 levels.)
+    vec2 grad = nXY * (info.x / (max(ns, 0.45) * info.y));
+    float zb  = c.z - kShadowBiasTexels * info.x / info.y;
+    float sum = 0.0;
+    for (int i = 0; i < 9; ++i) {
+        vec2 o = vec2(float(i % 3) - 1.0, float(i / 3) - 1.0) * kShadowTapTexels;
+        sum += texture(shadowMaps, vec4(uv + o * (1.0 / kShadowMapSize), float(layer), zb + dot(grad, o)));
+    }
+    vis = sum * (1.0 / 9.0);
+    return true;
+}
+
 // sat_mesh.frag's scene shading of one G-buffer sample: the pre-exposure radiance x the hand-off fade, with the sharp
 // pass's reflection (reflAdd, already weighted) where this sample asked for one. photFrac = the photometric share of
 // its light (what seeds the bloom), glareK = whether its reflection may glare.
@@ -298,7 +359,11 @@ vec3 shade(GSample g, uvec4 rg, vec3 reflRad, out float photFrac, out float glar
     float ns = dot(N, S);
     bool  sunTested = false, sunBlocked = false;
     if (inst.sun.w > 0.0 && ns > 0.0) {
-        sunBlocked = shadows && inst.occluderCount > 0u && shadowBlocked(inst, P, S, true);
+        // Through the instance's shadow map where it has one (a fraction: soft edges), else the analytic rays.
+        float sunVis = 1.0;
+        const bool sunMapped = shadows && shadowMapSun(inst, P, N, ns, sunVis);
+        sunBlocked = sunMapped ? sunVis <= 0.0
+                               : shadows && inst.occluderCount > 0u && shadowBlocked(inst, P, S, true);
         sunTested  = true;
         if (!sunBlocked) {
             vec3 E = inst.sunColor.rgb * inst.sun.w;
@@ -306,7 +371,8 @@ vec3 shade(GSample g, uvec4 rg, vec3 reflRad, out float photFrac, out float glar
             vec3 Lspec = E * specC * sc;
             if (hazeF > 0.0) // the haze lobe
                 Lspec = (1.0 - hazeF) * Lspec + hazeF * (E * specC * specCos(N, V, S, hazeA2, mat.f0, beck, true));
-            L += E * diffC * (ns * minnaertFac(ns, nv, minK)) + Lspec;
+            const vec3 Lsun = E * diffC * (ns * minnaertFac(ns, nv, minK)) + Lspec;
+            L += sunMapped ? Lsun * sunVis : Lsun;
         }
     }
 

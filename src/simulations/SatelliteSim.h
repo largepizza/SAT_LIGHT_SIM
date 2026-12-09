@@ -3101,16 +3101,12 @@ private:
     // SatEnvProbes renders sat_sky.frag (-DSKY_ENV) as six cube faces around a satellite: the mesh
     // shader reflects that and takes its SH irradiance as diffuse light, so a mirror shows the real
     // Earth, clouds, aurora and Milky Way, and an edge-on face is lit by the Earth it sees. Slot 0 is
-    // the model viewer's (a face per frame while it is open, Live light); scene instances share the
-    // rest. A probe belongs to the satellite it was made for and FOLLOWS it (2026-09-25): its owner
-    // keeps it however far it drifts between refreshes; another instance shares the nearest probe within
-    // max(20 km, 2% of its altitude), else takes the least recently used slot. kEnvRendersPerFrame
-    // probes are (re)rendered per frame, new ones first, then the one that has drifted furthest. Until
-    // its own probe exists an instance borrows the nearest rendered one; with none it falls back to
-    // earth_env.glsl + the photometric earthshine. Probes used to be tied to positions: at 5 min/s a
-    // satellite outran the 20 km reuse radius every frame, took a fresh slot, and every instance but
-    // the one rendered that frame dropped to the (differently lit) fallback — the ambient light of
-    // everything flickered.
+    // the model viewer's (a face per frame while it is open, Live light). Slot 1 is the scene's ONE shared probe
+    // (2026-12-08, 128^2): anchored at the hero (the followed craft, else the first instance) and read by every
+    // instance within 1000 km of it. All six faces when it is new or sim time jumps; otherwise one face a frame
+    // once the anchor has drifted max(20 km, 2% of its altitude) or the Sun's elevation moved 1 deg
+    // (renderScheduledEnvProbes). An instance with no rendered probe falls back to earth_env.glsl + the
+    // photometric earthshine. (Until then: seven 256^2 probes, each following its own satellite.)
     SatEnvProbes envProbes;
     bool envReflections = true; // Settings → Display "Full-renderer reflections" (off = the analytic fallback)
     // Settings → Photometry "Sharp mirror reflections" (2026-09-25): the mirror-smooth pixels of up to
@@ -3118,6 +3114,15 @@ private:
     // per pixel (sat_sky.frag SKY_REFL) instead of a probe texel; needs envReflections.
     bool sharpReflections = true;
     static constexpr int kMaxSharpReflInstances = 4;
+    // Settings → Photometry "Model shadow maps" (2026-12-08, `photometry.mesh_shadow_maps`): the Sun's shadows on up to
+    // SatMeshRenderer::kMaxShadowHeroes models in view (the largest on screen, the followed / selected craft always)
+    // come from a shadow map each — soft edges, every part's real shape, trusses, and neighbours shadowing each other
+    // (a rocket and its tower) — instead of the analytic rays against each model's own occluder primitives. Off = the
+    // analytic rays for every model (the same frame as before the maps existed: the A/B).
+    bool meshShadowMaps = true;
+    int meshShadowHeroSat[4] = {-1, -1, -1, -1}; // last frame's heroes (satellite indices): they keep their maps
+                                                 // against a rival of nearly the same size on screen
+    static constexpr float kMeshShadowMinPx = 24.0f; // a hero's least size on screen (its bounding sphere's diameter)
     struct EnvProbeSlot
     {
         bool rendered = false;
