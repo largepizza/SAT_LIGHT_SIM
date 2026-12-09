@@ -24,6 +24,7 @@ depth.
 - A model hidden behind a cloud or a ridge no longer blooms or glints through it.
 - Daytime clouds seen from high orbit are white again, not blue-grey: the far cloud layer (drawn from a few hundred km up) is now seen through the air in front of it, as the nearer clouds are, and under a high Sun it is as thick as the clouds themselves (its "Far cloud layer density" setting now applies under a low Sun, where it stands in for the tops' shadows). Zooming out over a cloud deck no longer turns it bluer and dimmer where the far layer takes over.
 - **The Milky Way washes out under lit Reflect beams as the stars do.** Near a lit site the band (and the zodiacal light, and the band's reflection in the sea) is gated by the same sky brightness that hides the faint stars, instead of a separate dimming that let it show through a beam column. Unchanged under a dark sky with no beams.
+- With the Sun behind a model, the Sun's lens flare glow no longer shows round it in parts of the sky, which left a black rectangle in the glare. The Sun's glare and flare now fade with the share of its disc a model covers, so a Sun passing a panel's edge no longer blinks.
 
 ## v1.2.6 — 2026-12-07
 

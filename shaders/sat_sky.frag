@@ -2885,6 +2885,38 @@ vec3 auroraGlowAt(vec3 posDirECEF, vec3 sunDirECEF, float t, float storm) {
 // Use a small value (e.g. 0.3) for satellites, larger (e.g. 2.0) for the sun.
 // Separates corona brightness (intens) from artifact brightness (bokehMult).
 #include "lens_flare.glsl" // vec3 lensFlare(uv, pos, intens, bokehMult), shared with mesh_deferred_light.comp
+#ifndef SKY_ENV
+#include "sun_disc_taps.glsl"
+// The share of the Sun's drawn disc (centre uvC, radius rUv in uv-y units) seen past the surfaces in front: the
+// veil's (glare lobes + corona) and the lens flare's, identical in mesh_deferred_light.comp's sunDiscSeen. A tap is
+// hidden by a satellite mesh (any of its pixel's four samples: the distance target != 0) or by the scene depth's
+// surface: for the veil only one nearer than the sea-level sphere (its visible share already holds the horizon), taps
+// off screen skipped; for the flare any surface, taps clamped to the screen (its centre test did both).
+float sunDiscSeen(vec2 uvC, float rUv, vec3 obsPos, bool flare)
+{
+    float tHFs = tan(pc.fovYRad * 0.5);
+    ivec2 msz  = imageSize(meshDistImg);
+    float ss = 0.0, ns = 0.0;
+    for (int k = 0; k < SUN_DISC_TAPS; ++k) {
+        vec2 uk = uvC + rUv * vec2(kSunDiscTap[k].x / pc.aspect, kSunDiscTap[k].y);
+        if (flare) uk = clamp(uk, vec2(0.0), vec2(0.99999));
+        else if (any(lessThan(uk, vec2(0.0))) || any(greaterThanEqual(uk, vec2(1.0)))) continue;
+        bool  hid = imageLoad(meshDistImg, ivec2(uk * vec2(msz))).r != 0.0;
+        float dk  = texture(sceneDepthTex, uk).r;
+        if (!hid && dk < kNoSurfaceT * 0.5) {
+            if (flare) hid = true;
+            else {
+                vec3  ck3 = normalize(vec3((uk.x - 0.5) * pc.aspect * 2.0 * tHFs, -(uk.y - 0.5) * 2.0 * tHFs, -1.0));
+                float tSk = raySphere(obsPos, transpose(mat3(pc.skyView)) * ck3, R_EARTH).x;
+                hid = tSk <= 0.0 || dk < 0.98 * tSk;
+            }
+        }
+        ss += hid ? 0.0 : 1.0;
+        ns += 1.0;
+    }
+    return ns > 0.0 ? ss / ns : 1.0;
+}
+#endif
 
 // ── Ocean wave functions (adapted from "Seascape" by Alexander Alekseev aka TDM, 2014)
 // License: CC-BY-NC-SA 3.0 — tdmaav@gmail.com
@@ -9034,7 +9066,7 @@ void main() {
                     vec2  uvS  = vec2(suS.x / pc.aspect + 0.5, suS.y + 0.5);
                     float rUv  = rD / (2.0 * tHFs);                 // the drawn radius in uv (y)
                     vec3  cs = vec3(0.0);
-                    float ss = 0.0, ns = 0.0;
+                    float ns = 0.0;
                     for (int k = 0; k < 5; ++k) {
                         vec2 o  = (k == 0) ? vec2(0.0) : 0.7 * rUv * vec2((k == 1) ? 1.0 : (k == 2) ? -1.0 : 0.0, (k == 3) ? 1.0 : (k == 4) ? -1.0 : 0.0);
                         vec2 uk = uvS + vec2(o.x / pc.aspect, o.y);
@@ -9046,24 +9078,13 @@ void main() {
                             ck *= mix(1.0, imageLoad(cloudFarImg, fpx).a, cloud.farBlend);
                         }
                         cs += ck;
-                        // A surface in front of the Sun (terrain, a mesh) hides it; the smooth sea-level horizon does not
-                        // count here (visS, the refraction table's share, already does: it is not counted twice).
-                        float dk = texture(sceneDepthTex, uk).r;
-                        float hidden = 0.0;
-                        if (dk < kNoSurfaceT * 0.5) {
-                            vec3  ck3 = normalize(vec3((uk.x - 0.5) * pc.aspect * 2.0 * tHFs, -(uk.y - 0.5) * 2.0 * tHFs, -1.0));
-                            vec3  dk3 = transpose(mat3(pc.skyView)) * ck3;
-                            float tSk = raySphere(obsPos, dk3, R_EARTH).x;
-                            hidden = (tSk <= 0.0 || dk < 0.98 * tSk) ? 1.0 : 0.0;
-                        }
-                        {
-                            ivec2 msz = imageSize(meshDistImg);
-                            if (imageLoad(meshDistImg, clamp(ivec2(uk * vec2(msz)), ivec2(0), msz - 1)).r != 0.0) hidden = 1.0;
-                        }
-                        ss += 1.0 - hidden;
                         ns += 1.0;
                     }
-                    if (ns > 0.0) { cloudAtSun = cs / ns; surfAtSun = ss / ns; }
+                    if (ns > 0.0) cloudAtSun = cs / ns;
+                    // A surface in front of the Sun (terrain, a mesh) hides it, by the share of the disc it covers (16 taps,
+                    // sunDiscSeen); the smooth sea-level horizon does not count here (visS, the refraction table's share,
+                    // already does: it is not counted twice).
+                    surfAtSun = sunDiscSeen(uvS, rUv, obsPos, false);
                 }
             }
             vec3  Tc   = TcAir * cloudAtSun;
@@ -9203,12 +9224,16 @@ void main() {
                 // Terrain occlusion, same technique/reasoning as the satellite loop above — a
                 // local ridge or mountain blocking the sun's own direction (distinct from limbZ's
                 // Earth-curvature horizon test above) now correctly hides its flare too.
+#if !defined(SKY_ENV)
+                // A mesh in front of the Sun hides it too (the scene depth holds no meshes since 2026-12-08), in EVERY
+                // variant: the sky TAA's pure-sky tiles (SKY_ONLY) skipped it and drew the flare round a Sun hidden
+                // behind a panel while the limb's tiles did not (issue_20261208_232321, a black tile-aligned rectangle
+                // in the glare). Both by the SHARE of the drawn disc they cover (16 taps, sunDiscSeen; the same in
+                // mesh_deferred_light.comp): one tap at the centre switched the flare whole, so a disc sliding past a
+                // panel's edge blinked the glow over the whole screen.
+                float sunTerrainOccl = sunDiscSeen(sunScreenUV, cloud.surgeInfo.w / (2.0 * tanHF), vec3(0.0), true);
+#else
                 float sunTerrainOccl = (texture(sceneDepthTex, sunScreenUV).r >= kNoSurfaceT * 0.5) ? 1.0 : 0.0;
-#if !defined(SKY_ENV) && !defined(SKY_ONLY)
-                // (2026-12-08) A mesh in front of the Sun hides it too (the scene depth holds no meshes any more).
-                if (all(greaterThanEqual(sunScreenUV, vec2(0.0))) && all(lessThan(sunScreenUV, vec2(1.0)))
-                    && imageLoad(meshDistImg, ivec2(sunScreenUV * vec2(imageSize(meshDistImg)))).r != 0.0)
-                    sunTerrainOccl = 0.0;
 #endif
                 flareAccum += lensFlare(fragUV, sunUV, sunIntensity, 2.0) * sunTint * sunFade * 0.45
                             * min(sunCloudOccl, cloud.sunCloudT) * sunTerrainOccl
