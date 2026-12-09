@@ -28,6 +28,26 @@ void makeHostBuffer(VulkanContext &ctx, VkDeviceSize size, VkBufferUsageFlags us
         vmaUnmapMem(ctx.device, mem);
 }
 
+// A device-local buffer filled once from `data` through a staging copy: the vertex and index data. In host memory
+// a draw fetches its vertices across the bus — a 32k-triangle rocket stack (3.5 MB of vertices) cost ~0.5 ms a draw
+// in a pass with a trivial vertex shader, no fragment shader and a 128^2 target (2026-12-08, measured with the Sun's
+// shadow maps, which draw the scene's largest meshes a second time).
+void makeDeviceBuffer(VulkanContext &ctx, VkDeviceSize size, VkBufferUsageFlags usage, const void *data, VkBuffer &buf,
+                      VmaAllocation &mem)
+{
+    size = std::max<VkDeviceSize>(size, 16);
+    VkBuffer stage = VK_NULL_HANDLE;
+    VmaAllocation stageMem{};
+    makeHostBuffer(ctx, size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, data, stage, stageMem);
+    ctx.createBuffer(size, usage | VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, buf, mem);
+    VkCommandBuffer cmd = ctx.beginOneTimeCommands();
+    VkBufferCopy region{0, 0, size};
+    vkCmdCopyBuffer(cmd, stage, buf, 1, &region);
+    ctx.endOneTimeCommands(cmd);
+    vkDestroyBuffer(ctx.device, stage, nullptr);
+    vmaFreeMem(ctx.device, stageMem, nullptr);
+}
+
 // A buffer the CPU rewrites each frame and the GPU reads (frames in flight, VulkanContext::mirrorUpload): mapped
 // with one frame in flight, else device-local with a shadow copied at the start of each frame's GPU work.
 void makeMirrorBuffer(VulkanContext &ctx, VkDeviceSize size, VkBufferUsageFlags usage, VkBuffer &buf, VmaAllocation &mem,
@@ -431,10 +451,10 @@ void SatMeshRenderer::setTypeModels(VulkanContext &ctx, const std::vector<TypeMo
         Log::line("mesh renderer: model '" + tm.model->id + "' " + std::to_string(out.triangles) +
                   " triangles, " + std::to_string(out.occluderCount) + " occluders");
     }
-    makeHostBuffer(ctx, verts.size() * sizeof(SatMeshVertex), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, verts.data(),
-                   vertexBuf, vertexMem);
-    makeHostBuffer(ctx, idx.size() * sizeof(uint32_t), VK_BUFFER_USAGE_INDEX_BUFFER_BIT, idx.data(), indexBuf,
-                   indexMem);
+    makeDeviceBuffer(ctx, verts.size() * sizeof(SatMeshVertex), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, verts.data(),
+                     vertexBuf, vertexMem);
+    makeDeviceBuffer(ctx, idx.size() * sizeof(uint32_t), VK_BUFFER_USAGE_INDEX_BUFFER_BIT, idx.data(), indexBuf,
+                     indexMem);
     makeHostBuffer(ctx, mats.size() * sizeof(GpuSatMeshMaterial), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                    mats.empty() ? nullptr : mats.data(), materialBuf, materialMem);
     makeHostBuffer(ctx, occs.size() * sizeof(GpuSatMeshOccluder), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
