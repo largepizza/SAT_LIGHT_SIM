@@ -5975,7 +5975,8 @@ private:
     VkDescriptorPool skyTaaPool = VK_NULL_HANDLE;
     VkDescriptorSetLayout skyTaaResolveLayout = VK_NULL_HANDLE, skyTaaRestoreLayout = VK_NULL_HANDLE;
     VkPipelineLayout skyTaaResolvePipeLayout = VK_NULL_HANDLE, skyTaaRestorePipeLayout = VK_NULL_HANDLE;
-    VkPipeline skyTaaResolvePipeline = VK_NULL_HANDLE, skyTaaRestorePipeline = VK_NULL_HANDLE;
+    VkPipeline skyTaaResolvePipeline = VK_NULL_HANDLE, skyTaaRestorePipeline = VK_NULL_HANDLE,
+               skyTaaRestoreCloudPipeline = VK_NULL_HANDLE;
     VkDescriptorSet skyTaaResolveSet[2] = {}, skyTaaRestoreSet[2] = {};
     // Temporal UPSCALING (2026-10-04): below render scale 100% the sky pass renders into the top-left
     // skyTaaInExtent() of its (full-size) input images with a jitter in INPUT pixels, and the resolve

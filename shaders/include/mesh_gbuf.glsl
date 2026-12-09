@@ -2,16 +2,16 @@
 #define SATLIGHTSIM_MESH_GBUF_GLSL
 // The scene meshes' G-buffer (2026-12-08, the deferred mesh pipeline: docs/subsystems/satellites.md "Deferred mesh
 // pipeline"). Written by sat_mesh.frag -DMESH_GBUF_PASS at the swapchain's resolution with 4x MSAA, read per sample by
-// mesh_deferred_light.comp. Four colour attachments and the depth (infinite reverse-Z, near / z: 0 = no mesh):
+// mesh_deferred_light.comp. Three RGBA8 colour attachments and the depth (infinite reverse-Z, near / z: 0 = no mesh):
 //
 //   g0  RGBA8   rgb = sqrt(diffuse colour: tint x albedo x the pattern's multiplier)
 //               a   = the roughness (alpha) as a log2 ratio to its material's, 1/16 octave steps (64 = unchanged)
 //   g1  RGBA8   the shading normal (world), octahedral, 16 bits a coordinate: rg = x (high, low byte), ba = y
-//   g2  RGBA8   rg = the material's index in its type (10 bits) | render-only part << 10
+//   g2  RGBA8   rg = material index in type (10 bits) | render-only << 10 | 5-bit aux << 11
+//                    (aux = sample opacity for open lattices, else sqrt(transM / 16) for translucent blankets)
 //               ba = the instance's buffer slot (9 bits) | the component (7 bits, 127 = past the occluders) << 9
-//   g3  R8      sqrt(the pattern's transmission multiplier / 16)
 //
-// Only RGBA8 / R8 UNORM: colour attachments every Vulkan device must support, at 4x (a multisampled integer
+// Only RGBA8 UNORM: colour attachments every Vulkan device must support, at 4x (a multisampled integer
 // attachment is optional: framebufferIntegerColorSampleCounts; so is RGBA16_UNORM as an attachment). A 16-bit integer
 // is two UNORM8 channels, exact (nothing blends or filters them: every sample is one fragment's write).
 
@@ -60,15 +60,16 @@ float gbufTransEncode(float transM) { return sqrt(clamp(transM / 16.0, 0.0, 1.0)
 float gbufTransDecode(float v) { return v * v * 16.0; }
 
 const uint kGbufCompNone = 127u;
-// `opacity` (0..1, 5 bits): the share of each of the fragment's samples its surface fills (an open lattice's member
-// narrower than a sample's share of the pixel; 1 for everything else).
-vec4 gbufPackIds(uint matLocal, bool renderOnly, uint instSlot, uint comp, float opacity)
+// `aux` (0..1, 5 bits): for an open lattice (`mat.lattice.x < 1`), the share of each of the fragment's samples its
+// surface fills; for solid / translucent materials, `gbufTransEncode(transM)`. Lattices never transmit.
+vec4 gbufPackIds(uint matLocal, bool renderOnly, uint instSlot, uint comp, float aux)
 {
-    uint b = (matLocal & 0x3FFu) | (renderOnly ? 0x400u : 0u) | (uint(clamp(opacity, 0.0, 1.0) * 31.0 + 0.5) << 11u);
+    uint b = (matLocal & 0x3FFu) | (renderOnly ? 0x400u : 0u) | (uint(clamp(aux, 0.0, 1.0) * 31.0 + 0.5) << 11u);
     uint a = (instSlot & 0x1FFu) | (min(comp, kGbufCompNone) << 9u);
     return vec4(gbufPack16(b), gbufPack16(a));
 }
 float gbufOpacity(vec4 v) { return float(gbufUnpack16(v.xy) >> 11u) * (1.0 / 31.0); }
+float gbufTrans(vec4 v) { return gbufTransDecode(gbufOpacity(v)); }
 void gbufUnpackIds(vec4 v, out uint matLocal, out bool renderOnly, out uint instSlot, out uint comp)
 {
     uint b = gbufUnpack16(v.xy), a = gbufUnpack16(v.zw);

@@ -1250,7 +1250,7 @@ namespace
 {
 // The G-buffer's formats (include/mesh_gbuf.glsl). The depth is the scene's own infinite reverse-Z.
 const VkFormat kGbufFormats[SatMeshRenderer::kGbufTargets] = {VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R8G8B8A8_UNORM,
-                                                              VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R8_UNORM};
+                                                              VK_FORMAT_R8G8B8A8_UNORM};
 
 VkRect2D rectUnion(const VkRect2D &a, const VkRect2D &b)
 {
@@ -1377,7 +1377,7 @@ void SatMeshRenderer::createDeferred(VulkanContext &ctx)
     makeMirrorBuffer(ctx, sizeof(DeferredParams), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, deferredBuf, deferredMem,
                      &deferredMapped, true, "meshDeferred");
     const VkShaderStageFlags c = VK_SHADER_STAGE_COMPUTE_BIT;
-    VkDescriptorSetLayoutBinding b[19] = {
+    VkDescriptorSetLayoutBinding b[18] = {
         {19, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, c, nullptr}, // the sky's aerial-perspective volume
         {18, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, c, nullptr}, // the cloud march's opacity profile
         {16, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, c, nullptr}, // the Sun's shadow maps (a depth array)
@@ -1388,7 +1388,6 @@ void SatMeshRenderer::createDeferred(VulkanContext &ctx)
         {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, c, nullptr}, // g0
         {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, c, nullptr}, // g1
         {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, c, nullptr}, // g2
-        {3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, c, nullptr}, // g3
         {4, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, c, nullptr}, // depth
         {5, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kProbeCubes, c, nullptr},
         {6, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, c, nullptr},
@@ -1399,7 +1398,7 @@ void SatMeshRenderer::createDeferred(VulkanContext &ctx)
         {11, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, c, nullptr}, // SKY_REFL's radiance
     };
     VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    li.bindingCount = 19;
+    li.bindingCount = 18;
     li.pBindings = b;
     vkCreateDescriptorSetLayout(ctx.device, &li, nullptr, &deferredLayout);
     VkDescriptorPoolSize ps[4] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kGbufTargets + 1 + kProbeCubes + 6},
@@ -1535,10 +1534,11 @@ void SatMeshRenderer::writeDeferredDescriptors()
     {
         for (int i = 0; i <= kGbufTargets; ++i)
         {
+            const uint32_t bind = (i < kGbufTargets) ? (uint32_t)i : 4u;
             g[i] = {nearestSampler, i < kGbufTargets ? gbufView[i] : gbufDepthView,
                     i < kGbufTargets ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
                                      : VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
-            w.push_back({VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, deferredSet, (uint32_t)i, 0, 1,
+            w.push_back({VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, deferredSet, bind, 0, 1,
                          VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &g[i], nullptr, nullptr});
         }
         const VkImageView ov[5] = {sceneDisplayView, sceneColorViewH, sceneDistViewH, sceneReflGViewH, reflRadView};
@@ -1602,18 +1602,22 @@ void SatMeshRenderer::destroySceneTarget()
     destroy(device_, gbufDepth, vkDestroyImage);
     destroy(device_, gbufDepthMem, vmaFreeMem);
     sceneW = sceneH = 0;
-    reflFull = false;
+    reflDiv = 0;
+    reflW = reflH = 0;
 }
 
-bool SatMeshRenderer::ensureSceneTarget(VulkanContext &ctx, uint32_t w, uint32_t h, bool refl)
+bool SatMeshRenderer::ensureSceneTarget(VulkanContext &ctx, uint32_t w, uint32_t h, uint32_t wantReflDiv)
 {
     w = std::max(w, 1u);
     h = std::max(h, 1u);
-    if (w == sceneW && h == sceneH && (!refl || reflFull))
+    if (wantReflDiv > 2u)
+        wantReflDiv = 2u;
+    if (w == sceneW && h == sceneH && (wantReflDiv == 0u || wantReflDiv == reflDiv))
         return false;
-    // The mirror-reflection targets (reflection G-buffer, its cloud and sky results: 40 B a pixel) only once a
-    // model with a mirror-smooth material is drawn: until then 1x1, and mesh_deferred_light.comp reads no mirror.
-    const uint32_t rw = refl ? w : 1u, rh = refl ? h : 1u;
+    // The mirror-reflection targets (reflection G-buffer, its cloud and sky results: 40 B a pixel at 1x, 10 B/px at
+    // half-res on Low/Medium) only once a model with a mirror-smooth material is drawn: until then 1x1.
+    const uint32_t rw = wantReflDiv == 0u ? 1u : std::max((w + wantReflDiv - 1u) / wantReflDiv, 1u);
+    const uint32_t rh = wantReflDiv == 0u ? 1u : std::max((h + wantReflDiv - 1u) / wantReflDiv, 1u);
     vkDeviceWaitIdle(ctx.device);
     destroySceneTarget();
     ensureShadowMaps(ctx); // (once: it does not depend on the size)
@@ -1661,7 +1665,9 @@ bool SatMeshRenderer::ensureSceneTarget(VulkanContext &ctx, uint32_t w, uint32_t
         throw std::runtime_error("SatMeshRenderer: reflection framebuffer");
     sceneW = w;
     sceneH = h;
-    reflFull = refl;
+    reflDiv = wantReflDiv;
+    reflW = rw;
+    reflH = rh;
     // Defined contents + their layouts before the first frame's readers. The G-buffer's contents stay undefined:
     // the first pass clears the whole of it (sceneFresh), and nothing reads outside a cleared rectangle.
     VkCommandBuffer cmd = ctx.beginOneTimeCommands();
@@ -1832,12 +1838,14 @@ void SatMeshRenderer::createShadowPass(VulkanContext &ctx)
         const VkFormatFeatureFlags need = VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
         const VkFormatFeatureFlags lin = need | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
         const VkFormatFeatureFlags f32 = feats(VK_FORMAT_D32_SFLOAT), f16 = feats(VK_FORMAT_D16_UNORM);
-        if ((f32 & lin) == lin)
-            shadowFormat = VK_FORMAT_D32_SFLOAT, linear = true;
-        else if ((f16 & lin) == lin)
+        // Prefer D16_UNORM with hardware PCF filtering (8 MB vs 16 MB for 4x 1024^2, ~2 mm depth step over a 150 m
+        // orthographic hero frustum — >30x finer than a texel), falling back to D32_SFLOAT.
+        if ((f16 & lin) == lin)
             shadowFormat = VK_FORMAT_D16_UNORM, linear = true;
+        else if ((f32 & lin) == lin)
+            shadowFormat = VK_FORMAT_D32_SFLOAT, linear = true;
         else
-            shadowFormat = (f32 & need) == need ? VK_FORMAT_D32_SFLOAT : VK_FORMAT_D16_UNORM; // (D16: always there)
+            shadowFormat = (f16 & need) == need ? VK_FORMAT_D16_UNORM : VK_FORMAT_D32_SFLOAT;
     }
     // One layer a pass: cleared, drawn, then read by the lighting (and held in that layout from frame to frame,
     // drawn or not: ensureShadowMaps puts every layer in it).
@@ -2636,17 +2644,17 @@ void SatMeshRenderer::createReflPipeline(VulkanContext &ctx, VkPipelineLayout sk
 void SatMeshRenderer::recordReflections(VkCommandBuffer cmd, VkDescriptorSet skyDescSet,
                                         const std::vector<ReflDraw> &draws, uint32_t pcSize)
 {
-    if (draws.empty() || !reflPipe || !reflFb || !reflFull)
+    if (draws.empty() || !reflPipe || !reflFb || reflDiv == 0u || reflW == 0u || reflH == 0u)
         return;
     VkClearValue clear{};
     VkRenderPassBeginInfo rbi{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
     rbi.renderPass = reflPass;
     rbi.framebuffer = reflFb;
-    rbi.renderArea = {{0, 0}, {sceneW, sceneH}};
+    rbi.renderArea = {{0, 0}, {reflW, reflH}};
     rbi.clearValueCount = 1;
     rbi.pClearValues = &clear;
     vkCmdBeginRenderPass(cmd, &rbi, VK_SUBPASS_CONTENTS_INLINE);
-    const VkViewport vp{0.0f, 0.0f, (float)sceneW, (float)sceneH, 0.0f, 1.0f};
+    const VkViewport vp{0.0f, 0.0f, (float)reflW, (float)reflH, 0.0f, 1.0f};
     vkCmdSetViewport(cmd, 0, 1, &vp);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, reflPipe);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, skyLayout_, 0, 1, &skyDescSet, 0, nullptr);

@@ -785,11 +785,12 @@ also now owns the attitude types (`AttTarget`/`AttLaw`/`JointMode`/`AttitudeGrou
     scale, panels and trusses shimmering; the TAA reprojects a static world and has no history for a model that
     moves against it). Four steps, all in `SatMeshRenderer`:
     - **G-buffer** (`recordScene`, `sat_mesh.frag -DMESH_GBUF_PASS` = `sat_mesh_gbuf.frag.spv`, packing in
-      `include/mesh_gbuf.glsl`): 4x MSAA, three RGBA8 + one R8 + D32F reverse-Z (0 = no mesh), drawn only inside the
+      `include/mesh_gbuf.glsl`): 4x MSAA, three RGBA8 + D32F reverse-Z (0 = no mesh; 64 B/px), drawn only inside the
       meshes' screen rectangle. One draw a mesh, no depth pre-pass: the pass does no lighting, so overdraw is cheap.
       An **open lattice is fractional sample coverage**: `keep * 4` of the four samples are kept (the mask rotated by
-      a per-pixel hash) and the rest of the coverage rides in the ids' spare bits as an opacity, so a truss is the
-      same every frame. The golden-ratio stepped threshold that the sky TAA averaged is not used in this pass.
+      a per-pixel hash) and the rest of the coverage rides in `g2`'s 5 spare bits as an opacity (solid / translucent
+      materials reuse those same 5 bits for `transM`, removing the old 4th R8 attachment). The golden-ratio stepped
+      threshold that the sky TAA averaged is not used in this pass.
     - **Lighting + resolve** (`recordLighting`, `mesh_deferred_light.comp`, BRDF in `include/sat_mesh_light.glsl`):
       runs after the clouds and the sharp reflections. It lights each distinct sample of a pixel, tonemaps PER SAMPLE
       with the sky's display transform (white balance, AgX / legacy curve, dark-sky toe lift: an edge resolved
@@ -797,9 +798,19 @@ also now owns the attitude types (`AttTarget`/`AttLaw`/`JointMode`/`AttitudeGrou
       (RGBA16F, premultiplied), HDR (RGBA32F pre-exposure: the mesh bloom's and `glare_find.comp`'s source) and true
       distance (R32F, 0 = none: never a half-float). It also repeats the Sun's veiling glare and lens flare
       (`include/lens_flare.glsl`) for the pixels a mesh covers.
-    - **Composite** (`mesh_composite.frag`, main pass, ONE / ONE_MINUS_SRC_ALPHA) over the upscaled background.
+    - **Composite** (`mesh_composite.frag`, main pass, ONE / ONE_MINUS_SRC_ALPHA) over the upscaled background. With
+      Sky TAA on, `taa_depth_restore.frag` restores solid terrain/ocean/Moon depth first (`mode 0`), then
+      `mesh_composite.frag` runs (so half-res opaque-cloud depth never hard-clips a mesh — clouds veil smoothly via
+      `volT`/`volA`), then `skyTaaRestoreCloudPipeline` restores opaque-cloud depth (`mode 1`, `LESS`) for stars and
+      points behind clouds (`sky_taa.comp` flags opaque-cloud-only pixels via `outDepth.g`'s sign bit, 0 extra VRAM).
     - **Sharp reflections**: `mesh_refl_gbuf.comp.spv` (the lighting shader with `-DMESH_REFL_GBUF`: the same sample
-      decode and reflection rule) writes the bounced rays; the result is added in the lighting pass.
+      decode and reflection rule) writes the bounced rays; the result is added in the lighting pass. On Low/Medium
+      (`renderScaleNow < 0.75`), mirror targets (`sceneReflG`, `reflCloud`, `reflRad`) run at half-res (`reflDiv = 2`,
+      1/4 VRAM, ~2.9x faster `sharp_refl`: 7.77 -> 2.71 ms on Low) with slot-aware 2x2 bilinear filtering in
+      `mesh_deferred_light.comp`.
+    - **Planetarium (`SKY_LITE`) fast reflections**: `DeferredParams::misc.y = 1` skips per-pixel reflection occluder
+      ray loops and uses lightweight analytic `fastEarthEnv()` instead of the 16-step `earthEnv()` fallback (ISS
+      close-up `mesh_scene` 2.89 -> 0.99 ms, total GPU 5.52 -> 3.59 ms).
     `scene_depth.comp` holds no mesh (the sky marches behind one as if it were not there); `sat_sky.frag` reads the
     mesh distance only at the Sun's place on screen (a hull in front of the Sun's disc).
     - **The air in front of a mesh comes from the sky's own aerial-perspective volume** (`airFront`, `sky_ap.glsl`,
@@ -823,13 +834,15 @@ also now owns the attitude types (`AttTarget`/`AttLaw`/`JointMode`/`AttitudeGrou
       normalised on the sprite's light).
     - **Procedural line patterns** (cell gaps, seams, truss members) are filtered with a tent two footprints wide:
       under MSAA a one-pixel box left sub-pixel lines stepping from row to row as they moved.
-    - **Mirror targets are allocated on demand** (`ensureSceneTarget(..., refl)`, `reflTargetsFull()`): the bounce
-      G-buffer, cloud and radiance targets (40 B/px) are 1x1 until a `hasSharp` model is drawn, then stay.
-    Memory at the swap extent: G-buffer 4x(12 + 1 + 4) = 68 B/px, display 8, HDR 16, distance 4 (the forward pass
-    it replaced: 20 B/px). Measured (RTX 3070 Ti, 1920x1009, the user's settings, GPU frame ms before -> after):
-    Starmind at 740 km 16.3 -> 15.2, ISS at 70 m 17.3 -> 13.8, Reflect mirror 27.0 -> 26.0, Starship launch
-    18.6 -> 16.9; the `mesh_scene` bucket (G-buffer + lighting) 0.7-1.7 ms. Sky TAA pipeline 255 registers before
-    and after. Buckets: `env_probes`, `mesh_scene`, `sharp_refl` (perf.md).
+    - **Mirror targets are allocated on demand** (`ensureSceneTarget(..., wantReflDiv)`, `reflDivisor()`): the bounce
+      G-buffer, cloud and radiance targets (40 B/px at 1x, 10 B/px at half-res on Low/Medium) are 1x1 until a
+      `hasSharp` model is drawn, then stay (resizing between half-res and full-res on preset changes).
+    Memory at the swap extent: G-buffer 4x(12 + 4) = 64 B/px, display 8, HDR 16, distance 4 (total 92 B/px; shadow
+    maps prefer D16_UNORM = 8 MB vs 16 MB for 4x 1024^2). Measured (RTX 3070 Ti, 1920x1009, the user's settings, GPU
+    frame ms before -> after): Starmind at 740 km 16.3 -> 15.6, ISS at 70 m 17.3 -> 14.2 (Planetarium 5.5 -> 3.6),
+    Reflect mirror 27.0 -> 22.2 (Low 18.9 -> 14.0), Starship launch 18.6 -> 17.5 (Low 7.4); the `mesh_scene` bucket
+    0.25-1.75 ms. Sky TAA pipeline 255 registers before and after. Buckets: `env_probes`, `mesh_scene`, `sharp_refl`
+    (perf.md).
   - **Choice (4d):** `sat_orbit.comp` writes each model satellite's on-screen diameter into the
     pre-photometry record (`GpuSatVisible::meshPx`, from `GpuSatType::meshRadius` and
     `GpuSatTypeHeader::meshPixelAngle`; the latter is 0 when meshes are off). `sat_flare.comp`
@@ -884,7 +897,8 @@ also now owns the attitude types (`AttTarget`/`AttLaw`/`JointMode`/`AttitudeGrou
   - **The Sun's shadow maps (2026-12-08, `photometry.mesh_shadow_maps`, Settings -> Photometry "Model shadow maps",
     default on; `SatMeshRenderer::recordShadowMaps`, `mesh_shadow.vert/.frag`, `shadowMapSun` in
     mesh_deferred_light.comp).** Up to `kMaxShadowHeroes` (4) hero instances a frame take the Sun's direct light
-    through a directional shadow map instead of the analytic rays: one layer each of a 1024^2 D32F array (deferred
+    through a directional shadow map instead of the analytic rays: one layer each of a 1024^2 D16_UNORM (fallback
+    D32F) array (deferred
     set 1 binding 16, a comparison sampler; `MeshDeferred::shadowVP[4]` / `shadowInfo[4]`;
     `GpuMeshInstance::trans[3].w` = layer + 1, 0 = none). Heroes are chosen in `recordMeshScene`: the followed and
     the selected craft always, then the largest on screen, at least 24 px across (`kMeshShadowMinPx`), last frame's

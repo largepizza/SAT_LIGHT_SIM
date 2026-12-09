@@ -6624,21 +6624,25 @@ void SatelliteSim::recordMeshScene(VkCommandBuffer cmd, VulkanContext &ctx, floa
     if (!insts.empty())
     {
         // The mirror-reflection targets come with the first model that has a mirror-smooth material (and stay).
-        bool wantRefl = meshRenderer.reflTargetsFull();
-        if (!wantRefl && sharpReflections && envActive())
+        // On Low/Medium (renderScaleNow < 0.75) they run at half-res (1/4 VRAM, ~3.5x faster SKY_REFL + cloud_refl).
+        uint32_t wantReflDiv = meshRenderer.reflDivisor();
+        bool hasSharpVisible = false;
+        if (sharpReflections && envActive())
             for (int t : types)
             {
                 const SatMeshRenderer::TypeMesh *tm = meshRenderer.typeMesh(t);
                 if (tm && tm->hasSharp)
                 {
-                    wantRefl = true;
+                    hasSharpVisible = true;
                     break;
                 }
             }
+        if (hasSharpVisible || wantReflDiv != 0u)
+            wantReflDiv = (renderScaleNow < 0.75f) ? 2u : 1u;
         if (meshRenderer.sceneWidth() != ctx.swapExtent.width || meshRenderer.sceneHeight() != ctx.swapExtent.height ||
-            wantRefl != meshRenderer.reflTargetsFull())
+            wantReflDiv != meshRenderer.reflDivisor())
         {
-            meshRenderer.ensureSceneTarget(ctx, ctx.swapExtent.width, ctx.swapExtent.height, wantRefl);
+            meshRenderer.ensureSceneTarget(ctx, ctx.swapExtent.width, ctx.swapExtent.height, wantReflDiv);
             writeMeshSceneDescriptors(ctx);
         }
         meshSceneDirty = true;
@@ -6728,7 +6732,7 @@ void SatelliteSim::recordMeshScene(VkCommandBuffer cmd, VulkanContext &ctx, floa
     // kMaxSharpReflInstances, the biggest on screen first, since the cost is a sky render of that area.
     // Queued here and executed by recordDeferredReflections() right after recordCloudsV2() so
     // cloud_refl.comp and SKY_REFL see the current frame's freshly baked Cloud v2 state & Sun LUT.
-    if (sharpReflections && envActive() && !insts.empty() && meshRenderer.reflTargetsFull())
+    if (sharpReflections && envActive() && !insts.empty() && meshRenderer.reflDivisor() != 0u)
     {
         const float W = (float)ctx.swapExtent.width, H = (float)ctx.swapExtent.height;
         struct Cand
@@ -6776,13 +6780,23 @@ void SatelliteSim::recordMeshScene(VkCommandBuffer cmd, VulkanContext &ctx, floa
         pendingCloudReflPcs.reserve(cs.size());
         const glm::vec4 moonEnu = nightKeyLightENU();
         const float obsEyeH = (float)(obsRadius - (double)kEarthRadius);
+        const uint32_t rDiv = std::max(meshRenderer.reflDivisor(), 1u);
+        const int32_t rMaxW = (int32_t)meshRenderer.reflWidth();
+        const int32_t rMaxH = (int32_t)meshRenderer.reflHeight();
         for (const Cand &c : cs)
         {
+            const int32_t rx0 = std::clamp(c.r.offset.x / (int32_t)rDiv, 0, std::max(rMaxW - 1, 0));
+            const int32_t ry0 = std::clamp(c.r.offset.y / (int32_t)rDiv, 0, std::max(rMaxH - 1, 0));
+            const int32_t rx1 = std::min((c.r.offset.x + (int32_t)c.r.extent.width + (int32_t)rDiv - 1) / (int32_t)rDiv, rMaxW);
+            const int32_t ry1 = std::min((c.r.offset.y + (int32_t)c.r.extent.height + (int32_t)rDiv - 1) / (int32_t)rDiv, rMaxH);
+            if (rx1 <= rx0 || ry1 <= ry0)
+                continue;
+            const VkRect2D rr{{rx0, ry0}, {(uint32_t)(rx1 - rx0), (uint32_t)(ry1 - ry0)}};
             insts[c.i].earthShC.y = 1.0f; // sat_mesh.frag: write the G-buffer for its smooth pixels
             SatDrawPC pc = envSkyPC(instEcef[c.i], glm::dmat3(1.0), fovY, aspect, skyExposure(), skyGlareEased);
             pc.aspect = (float)(2 + c.i + 1); // its slot + 1 (the G-buffer's w); slots 0/1 are the viewer's
             pendingReflPcs.push_back(pc);
-            pendingReflRects.push_back(c.r);
+            pendingReflRects.push_back(rr);
 
             const glm::vec3 satRelEnu = ecefToEnu * glm::vec3(instEcef[c.i] - obsEcef);
             const double satAltM = std::max(glm::length(instEcef[c.i]) - (double)kEarthRadius, 0.0);
@@ -6790,11 +6804,11 @@ void SatelliteSim::recordMeshScene(VkCommandBuffer cmd, VulkanContext &ctx, floa
             crpc.satRelObs = glm::vec4(satRelEnu, obsEyeH);
             crpc.sunDirENU = sunDirENU;
             crpc.moonDirENU = moonEnu;
-            crpc.obsECEFDir = glm::vec4(obsDir, (float)pixAngle);
-            crpc.rectX = c.r.offset.x;
-            crpc.rectY = c.r.offset.y;
-            crpc.rectW = (int32_t)c.r.extent.width;
-            crpc.rectH = (int32_t)c.r.extent.height;
+            crpc.obsECEFDir = glm::vec4(obsDir, (float)(pixAngle * (double)rDiv));
+            crpc.rectX = rr.offset.x;
+            crpc.rectY = rr.offset.y;
+            crpc.rectW = (int32_t)rr.extent.width;
+            crpc.rectH = (int32_t)rr.extent.height;
             crpc.slotId = (uint32_t)(2 + c.i + 1);
             crpc.farBlend = cloudFarBlendAt(satAltM);
             crpc.waveTime = (float)simSecInDay;
@@ -6821,9 +6835,11 @@ void SatelliteSim::recordMeshScene(VkCommandBuffer cmd, VulkanContext &ctx, floa
                             std::clamp(cv2ToneContrast, 0.5f, 2.0f), std::clamp(cv2ToneRange, 0.5f, 2.0f));
         dp.wbDiv = glm::vec4(skyWhiteBalanceDiv(), std::clamp(cv2HighlightRolloff, 0.0f, 1.0f));
         {
-            // sat_sky.frag's dark-sky toe lift for meshes (not in SKY_LITE).
+            // Dark-sky toe lift (x) keeps dark-side Earth-lit radiators readable on Planetarium too; y = 1 on SKY_LITE
+            // selects lightweight analytic Earth reflections and skips per-pixel reflection occluder loops.
             const float mDay = glm::clamp((sunDirENU.w + 0.2f) / 1.2f, 0.0f, 1.0f);
-            dp.misc.x = (debugDisableMask & 524288u) ? 0.0f : 1.0f - glm::smoothstep(0.0f, 0.25f, mDay);
+            dp.misc.x = 1.0f - glm::smoothstep(0.0f, 0.25f, mDay);
+            dp.misc.y = (debugDisableMask & 524288u) ? 1.0f : 0.0f;
         }
         // The air in front of a mesh: the optical depth of a sea-level vertical column (BETA x H; common.glsl).
         dp.air = glm::vec4(glm::vec3(5.8e-6f, 13.5e-6f, 33.1e-6f) * atmosRayleighGain * 7994.0f,
@@ -9103,10 +9119,13 @@ void SatelliteSim::recordDraw(VkCommandBuffer cmd, VulkanContext &ctx, float dt)
     // depth-occlusion tradeoff.
     if (skyTaaUsedThisFrame)
     {
-        // Sky TAA: the background is already in the swapchain (recordPrePass); restore its depth for
-        // the point draws below (colour writes off). The sky timestamp was written in the prepass.
+        // Sky TAA: the background is already in the swapchain (recordPrePass); restore solid terrain/ocean depth
+        // first (mode 0) when meshes draw so half-res opaque cloud depth never hard-clips meshes (clouds veil them
+        // smoothly via volT/volA), then restore opaque-cloud depth after recordComposite (mode 1, LESS).
+        const float mode = (meshRendererInit && meshesDrawnThisFrame) ? 0.0f : 2.0f;
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, skyTaaRestorePipeline);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, skyTaaRestorePipeLayout, 0, 1, &skyTaaRestoreSet[1 - skyTaaHist], 0, nullptr);
+        vkCmdPushConstants(cmd, skyTaaRestorePipeLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(float), &mode);
         vkCmdDraw(cmd, 3, 1, 0, 0);
     }
     else if (renderScaleNow >= 0.999f)
@@ -9163,9 +9182,21 @@ void SatelliteSim::recordDraw(VkCommandBuffer cmd, VulkanContext &ctx, float dt)
     }
 
     // ── Pass 1.2: the satellite meshes (lit and resolved at this resolution by mesh_deferred_light.comp), over the
-    // background whatever scale it rendered at, depth-tested against it; then their own depth for what follows.
+    // background whatever scale it rendered at, depth-tested against solid terrain/ocean; then their own depth, and
+    // finally opaque-cloud depth (LESS) so stars/points behind opaque clouds stay occluded.
     if (meshRendererInit && meshesDrawnThisFrame)
+    {
         meshRenderer.recordComposite(cmd, ctx.swapExtent.width, ctx.swapExtent.height);
+        if (skyTaaUsedThisFrame && skyTaaRestoreCloudPipeline)
+        {
+            const float mode = 1.0f;
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, skyTaaRestoreCloudPipeline);
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, skyTaaRestorePipeLayout, 0, 1,
+                                    &skyTaaRestoreSet[1 - skyTaaHist], 0, nullptr);
+            vkCmdPushConstants(cmd, skyTaaRestorePipeLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(float), &mode);
+            vkCmdDraw(cmd, 3, 1, 0, 0);
+        }
+    }
 
     // ── Pass 1.5: comet tails and comae (SatelliteSimComets.cpp): at infinity, after the sky, under the points ──
     cometsRecordDraw(cmd, ctx, pc);
@@ -16008,9 +16039,12 @@ void SatelliteSim::createSkyTaaResources(VulkanContext &ctx)
 
     // ── The depth restore (first draw of the main pass; colour writes off) ──────────────────────
     {
+        VkPushConstantRange pr{VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(float)};
         VkPipelineLayoutCreateInfo plci{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
         plci.setLayoutCount = 1;
         plci.pSetLayouts = &skyTaaRestoreLayout;
+        plci.pushConstantRangeCount = 1;
+        plci.pPushConstantRanges = &pr;
         vkCreatePipelineLayout(ctx.device, &plci, nullptr, &skyTaaRestorePipeLayout);
         VkShaderModule vert = ctx.loadShader("shaders/taa_fullscreen.vert.spv");
         VkShaderModule frag = ctx.loadShader("shaders/taa_depth_restore.frag.spv");
@@ -16040,6 +16074,11 @@ void SatelliteSim::createSkyTaaResources(VulkanContext &ctx)
         ci.renderPass = ctx.renderPass; // compatible with renderPassLoad (same formats)
         if (vkCreateGraphicsPipelines(ctx.device, ctx.pipelineCache, 1, &ci, nullptr, &skyTaaRestorePipeline) != VK_SUCCESS)
             throw std::runtime_error("SatelliteSim: failed to create sky TAA depth restore pipeline");
+        // Second variant (mode 1, after mesh composite): writes opaque-cloud depth with LESS so clouds nearer than
+        // stars/points still occlude them without overwriting nearer meshes.
+        ds.depthCompareOp = VK_COMPARE_OP_LESS;
+        if (vkCreateGraphicsPipelines(ctx.device, ctx.pipelineCache, 1, &ci, nullptr, &skyTaaRestoreCloudPipeline) != VK_SUCCESS)
+            throw std::runtime_error("SatelliteSim: failed to create sky TAA cloud depth restore pipeline");
         vkDestroyShaderModule(ctx.device, vert, nullptr);
         vkDestroyShaderModule(ctx.device, frag, nullptr);
     }
@@ -16068,6 +16107,7 @@ void SatelliteSim::destroySkyTaaResources(VkDevice device)
     destroySkyTaaTilePipelines(device);
     dp(skyTaaResolvePipeline);
     dp(skyTaaRestorePipeline);
+    dp(skyTaaRestoreCloudPipeline);
     dl(skyTaaResolvePipeLayout);
     dl(skyTaaRestorePipeLayout);
     if (skyTaaPool) vkDestroyDescriptorPool(device, skyTaaPool, nullptr);

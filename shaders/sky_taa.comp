@@ -355,13 +355,17 @@ void main() {
     // converges to exact full-res depth within one Halton cycle; motion resets .g to 1e9 for zero lag.
     float dOut  = d;
     float d2Out = 1e9;
+    bool  outCloud = (seaA > 0.77 && seaA < 0.83);
     const bool holdDepth = pc.eyeDelta.w > 1.5 && !dynNb && !dynC
                         && !((cloudNb || seaA < 0.75) && pc.eyeDelta.w < 2.5);
     if (holdDepth) {
-        vec2 hd = texelFetch(histDepth, p, 0).rg;
-        if (d2Best < hd.y) { dOut = d;         d2Out = d2Best; }
-        else               { dOut = abs(hd.x); d2Out = hd.y;   }
+        vec2  hd  = texelFetch(histDepth, p, 0).rg;
+        float hd2 = abs(hd.y);
+        if (d2Best < hd2) { dOut = d;         d2Out = d2Best; }
+        else              { dOut = abs(hd.x); d2Out = hd2; outCloud = hd.y < 0.0; }
     }
-    // A moving thing's depth is stored negated (the next frame's dynNb); taa_depth_restore.frag takes abs().
-    imageStore(outDepth, p, vec4(dynC ? -max(dOut, 1e-7) : dOut, d2Out, 0.0, 0.0));
+    // A moving thing's depth is stored negated in .r (the next frame's dynNb); an opaque-cloud-only pixel's depth is
+    // flagged via .g's sign bit so taa_depth_restore.frag can restore solid depth before meshes and cloud depth after.
+    float d2Store = outCloud ? -max(d2Out, 1e-6) : d2Out;
+    imageStore(outDepth, p, vec4(dynC ? -max(dOut, 1e-7) : dOut, d2Store, 0.0, 0.0));
 }

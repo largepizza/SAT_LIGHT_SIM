@@ -40,7 +40,6 @@ layout(location = 8) in vec3 vRestNormal; // rest-pose body normal (the lobe exp
 layout(location = 0) out vec4  outG0;
 layout(location = 1) out vec4  outG1;
 layout(location = 2) out vec4  outG2;
-layout(location = 3) out float outG3;
 #else
 layout(location = 0) out vec4 outColor;
 layout(location = 1) out float outDist; // other modes have no attachment at location 1 and the write is dropped
@@ -332,9 +331,9 @@ void main()
         outG0 = vec4(sqrt(clamp(sf.tint * (mat.albedo * sf.albedoM), vec3(0.0), vec3(1.0))),
                      gbufRoughEncode(rough, mat.roughness));
         outG1 = gbufNormalEncode(N);
+        const float gAux = mat.lattice.x < 1.0 ? gOpacity : gbufTransEncode(sf.transM);
         outG2 = gbufPackIds(vMaterial - inst.firstMaterial, instCompRenderOnly(inst, vComponent), vInstance, vComponent,
-                            gOpacity);
-        outG3 = gbufTransEncode(sf.transM);
+                            gAux);
     }
 #else
     const float a2    = max(sf.rough * sf.rough, 1e-8);

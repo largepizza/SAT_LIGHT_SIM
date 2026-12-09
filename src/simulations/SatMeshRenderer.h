@@ -213,10 +213,12 @@ public:
     //                    it, depth-tested against the background's depth (terrain, sea, opaque cloud), then the
     //                    meshes' own depth written for the points / stars / planets drawn after.
     // With no mesh in this frame or the last, none of it runs.
-    // `refl`: the three mirror-reflection targets (40 B a pixel) at full size too; without it they stay 1x1 and no
-    // reflection rectangle may be drawn. Asking for them later re-creates the targets once.
-    bool ensureSceneTarget(VulkanContext &ctx, uint32_t w, uint32_t h, bool refl = false); // true if (re)created
-    bool reflTargetsFull() const { return reflFull; }
+    // `reflDiv`: 0 = mirror-reflection targets stay 1x1 (no mirror drawn); 1 = full-res; 2 = half-res (Low/Medium).
+    // Asking for them later or changing divisor re-creates the targets once.
+    bool ensureSceneTarget(VulkanContext &ctx, uint32_t w, uint32_t h, uint32_t wantReflDiv = 0); // true if (re)created
+    uint32_t reflDivisor() const { return reflDiv; }
+    uint32_t reflWidth() const { return reflW; }
+    uint32_t reflHeight() const { return reflH; }
     uint32_t sceneWidth() const { return sceneW; }
     uint32_t sceneHeight() const { return sceneH; }
     VkImageView sceneColorView() const { return sceneColorViewH; }
@@ -279,7 +281,7 @@ public:
     };
     uint32_t shadowLayersLast() const { return shadowLayersUsed; } // layers drawn by the last recordScene
     uint32_t shadowDrawsLast() const { return shadowDrawsUsed; }   // instance draws into them
-    static constexpr int kGbufTargets = 4;
+    static constexpr int kGbufTargets = 3;
     static constexpr VkSampleCountFlagBits kGbufSamples = VK_SAMPLE_COUNT_4_BIT; // (4x is in every device's limits)
     static constexpr int kProbeCubes = 8; // = SatEnvProbes::kProbes
     // Every env probe's cube, for the lighting pass (an instance's probeSlot indexes them). Null views take view 0.
@@ -443,7 +445,8 @@ private:
     VkRenderPass scenePass = VK_NULL_HANDLE;   // the G-buffer pass
     VkPipeline sceneGbufPipe = VK_NULL_HANDLE; // sat_mesh.frag -DMESH_GBUF_PASS, 4x
     uint32_t sceneW = 0, sceneH = 0;
-    bool reflFull = false; // the mirror-reflection targets are at the scene's size (else 1x1)
+    uint32_t reflDiv = 0; // 0 = 1x1 placeholder, 1 = full-res mirror targets, 2 = half-res (Low/Medium)
+    uint32_t reflW = 0, reflH = 0;
     // The lighting pass's outputs: HDR radiance, distance, display colour x coverage.
     VkImage sceneColor = VK_NULL_HANDLE, sceneDist = VK_NULL_HANDLE, sceneDisplay = VK_NULL_HANDLE;
     VmaAllocation sceneColorMem = VK_NULL_HANDLE, sceneDistMem = VK_NULL_HANDLE, sceneDisplayMem = VK_NULL_HANDLE;
