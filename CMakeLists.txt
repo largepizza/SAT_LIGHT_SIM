@@ -462,14 +462,20 @@ sat_add_shader(${SKY_TAA_MIXED_CLIP_SPV} "${SHADER_SRC_DIR}/sat_sky.frag" "Compi
                DEFINES -DSKY_TAA -DTD_CLIPMAP -DSKY_AP_TEX -DSKY_AP_ONLY)
 list(APPEND SPV_FILES ${SKY_TAA_ONLY_SPV} ${SKY_TAA_OCEAN_SPV} ${SKY_TAA_TERRAIN_CLIP_SPV} ${SKY_TAA_MIXED_CLIP_SPV})
 
-# Two more compiles of sat_mesh.frag for the scene pass's depth pre-pass (SatMeshRenderer).
-foreach(MESH_VARIANT depth scene)
+# The scene meshes' G-buffer pass: sat_mesh.frag -DMESH_GBUF_PASS (SatMeshRenderer, the deferred mesh pipeline).
+foreach(MESH_VARIANT gbuf)
     string(TOUPPER ${MESH_VARIANT} MESH_VARIANT_UC)
     set(MESH_VARIANT_SPV "${SHADER_OUT_DIR}/sat_mesh_${MESH_VARIANT}.frag.spv")
     sat_add_shader(${MESH_VARIANT_SPV} "${SHADER_SRC_DIR}/sat_mesh.frag" "Compiling shader: sat_mesh.frag (${MESH_VARIANT} pass variant)"
                    DEFINES -DMESH_${MESH_VARIANT_UC}_PASS)
     list(APPEND SPV_FILES ${MESH_VARIANT_SPV})
 endforeach()
+
+# The sharp-reflection G-buffer: mesh_deferred_light.comp -DMESH_REFL_GBUF (the same sample decode and reflection rule).
+set(MESH_REFL_GBUF_SPV "${SHADER_OUT_DIR}/mesh_refl_gbuf.comp.spv")
+sat_add_shader(${MESH_REFL_GBUF_SPV} "${SHADER_SRC_DIR}/mesh_deferred_light.comp" "Compiling shader: mesh_deferred_light.comp (MESH_REFL_GBUF variant)"
+               DEFINES -DMESH_REFL_GBUF)
+list(APPEND SPV_FILES ${MESH_REFL_GBUF_SPV})
 
 add_custom_target(CompileShaders ALL DEPENDS ${SPV_FILES})
 add_dependencies(SatLightSim CompileShaders)

@@ -649,6 +649,16 @@ void SatelliteSim::init(VulkanContext &ctx)
         meshSceneDirty = false;
         meshRenderer.createBloomPipeline(ctx, flareSourceRenderPass);
         meshRenderer.createReflPipeline(ctx, skyBgPipeLayout); // sharp reflections: the sky's own layout
+        meshRenderer.createCompositePipelines(ctx, ctx.renderPass); // the meshes over the background, in the main pass
+        {
+            VkImageView cubes[SatEnvProbes::kProbes];
+            for (int i = 0; i < SatEnvProbes::kProbes; ++i)
+                cubes[i] = envProbes.cubeView(i);
+            meshRenderer.setProbeCubes(cubes, SatEnvProbes::kProbes, envProbes.sampler());
+        }
+        meshRenderer.setCloudTargets(cloudMarchTargetAView, cloudMarchTargetBView, cloudMarchSampler);
+        meshRenderer.setLensTextures(noiseTexView, noiseSampler, sceneDepthView, sceneDepthSampler);
+        meshRenderer.setCloudProfile(cv2ProfileBuf); // (null before the clouds' targets exist: they set it again)
         meshRendererInit = true;
         writeMeshSceneDescriptors(ctx);
     }
@@ -840,6 +850,8 @@ void SatelliteSim::recreateComputeScaledTargets(VulkanContext &ctx)
     skyWrites[1] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, skyDescSet, 11, 0, 1,
                     VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &skyBInfo, nullptr, nullptr};
     frameSafeUpdateDescriptorSets(ctx.device, 2, skyWrites, 0, nullptr);
+    if (meshRendererInit) // the deferred mesh lighting reads them too (the cloud in front of a mesh)
+        meshRenderer.setCloudTargets(cloudMarchTargetAView, cloudMarchTargetBView, cloudMarchSampler);
 
     VkDescriptorImageInfo storageAInfo{VK_NULL_HANDLE, cloudMarchTargetAView, VK_IMAGE_LAYOUT_GENERAL};
     VkDescriptorImageInfo storageBInfo{VK_NULL_HANDLE, cloudMarchTargetBView, VK_IMAGE_LAYOUT_GENERAL};
@@ -901,6 +913,8 @@ void SatelliteSim::recreateComputeScaledTargets(VulkanContext &ctx)
     sceneDepthQView = VK_NULL_HANDLE;
     createSceneDepthResources(ctx); // recreates both images/views; leaves them in SHADER_READ_ONLY_OPTIMAL
     writeSceneDepthSeedDescriptors(ctx);
+    if (meshRendererInit) // the deferred mesh lighting reads it at the Sun's place on screen
+        meshRenderer.setLensTextures(noiseTexView, noiseSampler, sceneDepthView, sceneDepthSampler);
 
     VkDescriptorImageInfo depthStorageInfo{VK_NULL_HANDLE, sceneDepthView, VK_IMAGE_LAYOUT_GENERAL};
     VkDescriptorImageInfo depthSampledInfo{sceneDepthSampler, sceneDepthView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
@@ -1159,18 +1173,21 @@ void SatelliteSim::updateGpuTimingStats(VulkanContext &ctx)
     // cost used to be folded silently into orbit compute, which is why that bucket always read a
     // suspiciously flat 0.37-0.59 ms) and scene depth, the new shared terrain-depth pass; cloud
     // shadow map went away when its dispatch was folded into cloud_march.comp.
-    float raw[8] = {
-        (float)(t[1] - t[0]), // scene depth compute (shared terrain/ocean depth)
+    float raw[kGpuBuckets] = {
+        (float)((t[1] - t[0]) - (t[11] - t[9])), // scene depth compute (shared terrain/ocean depth), less the mesh pass
         (float)(t[2] - t[1]), // beam cloud block compute (C12 follow-up #33)
         (float)(t[3] - t[2]), // orbit compute
         (float)(t[4] - t[3]), // cloud march compute (incl. the per-pixel cloud shadow)
-        (float)(t[5] - t[4]), // flare compute
+        (float)(t[5] - t[13]), // flare compute (after the sharp reflections and the mesh lighting: their own buckets)
         (float)(t[6] - t[5]), // sky/terrain/ocean bg + cloud composite fragment shader
         (float)(t[7] - t[6]), // satellite points + star draw
         (float)(t[8] - t[7]), // UI overlay
+        (float)(t[10] - t[9]),  // environment probes (SatEnvProbes faces rendered this frame)
+        (float)((t[11] - t[10]) + (t[13] - t[12])), // meshes: the G-buffer pass + the deferred lighting and resolve
+        (float)(t[12] - t[4]),  // sharp mirror reflections (recordDeferredReflections)
     };
     const float kAlpha = 0.1f; // low-pass so the HUD numbers don't flicker frame to frame
-    for (int i = 0; i < 8; ++i)
+    for (int i = 0; i < kGpuBuckets; ++i)
     {
         gpuMsRaw[i] = raw[i];
         gpuMsSmoothed[i] = glm::mix(gpuMsSmoothed[i], raw[i], kAlpha);
@@ -3459,10 +3476,16 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         parityRing[parityFrameId & 7u] = parityPending;
     }
 
-    // ── Phase 4c: satellite meshes (before scene_depth, which folds their distance in) ────────────
+    // ── Satellite meshes: the G-buffer pass (their lighting: after the clouds, recordLighting below) ────────────
     {
         FPROF_SCOPE("rc.recordMeshScene");
+        // Timestamp slots 9-11 (VulkanContext's table): the probes and the mesh pass as their own buckets.
+        ctx.writeTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 9);
+        meshProbeStampWritten_ = false;
         recordMeshScene(cmd, ctx, dt);
+        if (!meshProbeStampWritten_)
+            ctx.writeTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 10);
+        ctx.writeTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 11);
     }
 
     // ── Dispatch: scene_depth.comp — shared terrain/ocean depth (pipeline unification) ──────────
@@ -4323,11 +4346,13 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         ctx.imageBarrier(cmd, cloudMarchTargetAImg,
                          VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
                          VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT); // (+ mesh_deferred_light.comp)
         ctx.imageBarrier(cmd, cloudMarchTargetBImg,
                          VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
                          VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT); // (+ mesh_deferred_light.comp)
     }
     ctx.writeTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 4);
 
@@ -4335,6 +4360,18 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
     // cloud_refl.comp and SKY_REFL read the current frame's Cloud v2 state and Sun/MS LUT,
     // and before sat_flare / mesh_bloom / glare_find / sat_sky consume meshColorImg.
     recordDeferredReflections(cmd, ctx);
+    ctx.writeTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 12);
+    // The meshes' deferred lighting and resolve (mesh_deferred_light.comp): after the sharp reflections it adds,
+    // before the bloom draw and glare_find.comp, which read its HDR output.
+    if (meshRendererInit)
+    {
+        // This frame's aerial-perspective volume (recordCloudsV2 has set the mirrored cv2.skyAp.x if it ran).
+        const GpuCloudV2Params *cp = (const GpuCloudV2Params *)cv2ParamsMapped;
+        meshRenderer.setDeferredAp((cp && skyApRanThisFrame && skyApView) ? cp->skyAp : glm::vec4(0.0f),
+                                   cp ? cp->frox : glm::vec4(0.0f, 0.0f, 0.0f, -1.0f));
+        meshRenderer.recordLighting(cmd);
+    }
+    ctx.writeTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 13);
 
     // (cloud_shadow.comp dispatched here — a fixed 128x128 observer-centred tangent-plane grid,
     //  plus the texel-snapping machinery it needed to stop shadows swimming as the observer
@@ -5831,8 +5868,58 @@ float SatelliteSim::skyExposure() const
     return glm::mix(10.0f, 1.8f, powf(dayness, 0.4f)) * exp2f(globalExposureEV());
 }
 
+glm::vec3 SatelliteSim::skyWhiteBalanceDiv() const
+{
+    const float wbAmt = std::clamp(cv2WhiteBalance, 0.0f, 1.0f);
+    if (wbAmt <= 0.0f)
+        return glm::vec3(1.0f);
+    const bool lite = (debugDisableMask & 524288u) != 0u; // SKY_LITE: no ozone, no limit along the Sun's colour
+    const glm::dvec3 betaR0(5.8e-6, 13.5e-6, 33.1e-6);    // common.glsl BETA_R_BASE
+    const double kHR = 7994.0, kHM = 1200.0, betaM = 2.1e-5 * (double)atmosMieGain;
+    const double cW = (double)sunDirENU.z;
+    const double obsH = std::max((followActive ? followRadiusM : (double)obsEyeRadiusM()) - satphot::kEarthRadiusM, 0.0);
+    const double refH = cv2WbAtEye > 0.5f ? obsH : glm::mix(2000.0, obsH, glm::smoothstep(60000.0, 200000.0, obsH));
+    const glm::dvec3 p(0.0, 0.0, satphot::kEarthRadiusM + refH), d(glm::normalize(glm::dvec3(sunDirENU)));
+    const double cloudSun = cv2WbCloudSun > 0.5f ? std::max((double)cv2CloudSunRayleigh, 1e-3) : 0.0;
+    const bool ownSun = cloudSun > 0.0 && !lite;
+    const glm::dvec3 bR = ownSun ? betaR0 * cloudSun : betaR0 * (double)atmosRayleighGain;
+    glm::dvec3 tau = bR * (atmColumn(p, d, 0.0, kHR) * kHR) +
+                     glm::dvec3(betaM * 1.1 * atmColumn(p, d, 0.0, kHM) * kHM);
+    if (ownSun)
+    {
+        // atmosphere.glsl atmOzoneTau: a uniform layer from 15 to 35 km.
+        auto chord = [&](double rS) {
+            const double lp = glm::length(p), b = glm::dot(p, d), disc = b * b - (lp - rS) * (lp + rS);
+            if (disc <= 0.0)
+                return 0.0;
+            const double q = std::sqrt(disc);
+            return std::max(-b + q, 0.0) - std::max(-b - q, 0.0);
+        };
+        const double L = chord(satphot::kEarthRadiusM + 35000.0) - chord(satphot::kEarthRadiusM + 15000.0);
+        tau += glm::dvec3(0.019, 0.027, 0.0016) * (std::max(L, 0.0) / 20000.0);
+    }
+    const glm::dvec3 sunW = glm::exp(-tau);
+    glm::dvec3 wb = sunW / std::max(glm::dot(sunW, glm::dvec3(0.2126, 0.7152, 0.0722)), 1e-4);
+    if (!lite)
+    {
+        // atmosphere.glsl cv2WbLimit: within 0.4 .. 2.5 along the sunlight's own colour.
+        const glm::dvec3 lw = glm::log(glm::max(wb, glm::dvec3(1e-4)));
+        const double e = std::max(std::max(std::abs(lw.x), std::abs(lw.y)), std::abs(lw.z));
+        wb = glm::exp(lw * std::min(1.0, 0.9162907 / std::max(e, 1e-6)));
+    }
+    const double hold = std::max(std::sin(glm::radians((double)std::clamp(cv2WbHoldDeg, 1.5f, 30.0f))), 0.03);
+    const double k = (double)wbAmt * glm::smoothstep(0.02, hold, cW);
+    return glm::vec3(glm::mix(glm::dvec3(1.0), glm::clamp(wb, glm::dvec3(0.4), glm::dvec3(2.5)), k));
+}
+
 void SatelliteSim::writeMeshSceneDescriptors(VulkanContext &ctx)
 {
+    // The aerial-perspective volume for the meshes' lighting (a placeholder 3D view until ensureSkyAp makes it).
+    if (meshRendererInit)
+        meshRenderer.setSkyAp(skyApView ? skyApView : (cv2BvDummyView ? cv2BvDummyView : auroraNoiseView),
+                              skyApSampler ? skyApSampler : (cv2ClampSampler ? cv2ClampSampler : noiseSampler),
+                              (skyApView || cv2BvDummyView) ? VK_IMAGE_LAYOUT_GENERAL
+                                                            : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     if (!meshRendererInit)
         return;
     VkDescriptorImageInfo colorInfo{VK_NULL_HANDLE, meshRenderer.sceneColorView(), VK_IMAGE_LAYOUT_GENERAL};
@@ -5931,141 +6018,53 @@ void SatelliteSim::renderEnvProbe(VkCommandBuffer cmd, int slot, const glm::dvec
     envSlots[slot].renderedSimT = (double)simDayJ2000 * 86400.0 + simSecInDay;
 }
 
-uint32_t SatelliteSim::assignEnvProbe(const glm::dvec3 &posEcef, int sat)
-{
-    // Its own probe, however far the satellite has moved since it was rendered: the scheduler refreshes
-    // it, and a stale probe of the right satellite beats switching lighting (see the member comment).
-    for (int s = 1; s < SatEnvProbes::kProbes; ++s)
-    {
-        EnvProbeSlot &e = envSlots[s];
-        if (e.owner == sat && (e.rendered || e.wanted))
-        {
-            e.wanted = true;
-            e.wantEcef = posEcef;
-            e.lastUsed = envFrame;
-            return (uint32_t)s;
-        }
-    }
-    // Else share the nearest probe close enough to stand in for this position; one nobody has claimed
-    // this frame becomes this satellite's (the instances come largest first).
-    const double alt = glm::length(posEcef) - (double)kEarthRadius;
-    const double reuse = std::max(20000.0, 0.02 * alt);
-    int best = -1;
-    double bestD = reuse;
-    for (int s = 1; s < SatEnvProbes::kProbes; ++s)
-    {
-        const EnvProbeSlot &e = envSlots[s];
-        if (!e.rendered && !e.wanted)
-            continue;
-        const double d = glm::length((e.wanted ? e.wantEcef : e.posEcef) - posEcef);
-        if (d < bestD)
-        {
-            bestD = d;
-            best = s;
-        }
-    }
-    if (best >= 0)
-    {
-        EnvProbeSlot &e = envSlots[best];
-        if (!e.wanted)
-        {
-            e.owner = sat;
-            e.wanted = true;
-            e.wantEcef = posEcef;
-        }
-        e.lastUsed = envFrame;
-        return (uint32_t)best;
-    }
-    // Else the least recently used slot nobody wants this frame.
-    uint64_t oldest = UINT64_MAX;
-    for (int s = 1; s < SatEnvProbes::kProbes; ++s)
-        if (!envSlots[s].wanted && envSlots[s].lastUsed < oldest)
-        {
-            oldest = envSlots[s].lastUsed;
-            best = s;
-        }
-    if (best < 0)
-        return kNoProbe; // every slot is in use this frame
-    EnvProbeSlot &e = envSlots[best];
-    e.rendered = false;
-    e.owner = sat;
-    e.wanted = true;
-    e.wantEcef = posEcef;
-    e.lastUsed = envFrame;
-    return (uint32_t)best;
-}
-
-uint32_t SatelliteSim::nearestRenderedProbe(const glm::dvec3 &posEcef) const
-{
-    int best = -1;
-    double bestD = 1.0e6; // beyond this the Earth below is a different one
-    for (int s = 1; s < SatEnvProbes::kProbes; ++s)
-    {
-        const EnvProbeSlot &e = envSlots[s];
-        if (!e.rendered)
-            continue;
-        const double d = glm::length(e.posEcef - posEcef);
-        if (d < bestD)
-        {
-            bestD = d;
-            best = s;
-        }
-    }
-    return best < 0 ? kNoProbe : (uint32_t)best;
-}
-
+// The scene's ONE shared probe (slot 1): anchored at the hero craft (wantEcef, set by recordMeshScene), at most one
+// face a frame. A new probe, or one a jump in sim time has made wrong, renders all six faces at once; otherwise it is
+// re-rendered face by face when the hero has drifted max(20 km, 2% of its altitude) from where it was rendered, or the
+// Sun has moved a degree (a pad through a sunset; the clouds' drift alone is not followed). Six frames a cycle:
+// 16k texels a frame, where seven 256^2 probes re-rendered two faces a frame (131k) whenever one drifted 2 km.
 void SatelliteSim::renderScheduledEnvProbes(VkCommandBuffer cmd)
 {
-    const double now = glfwGetTime();
+    EnvProbeSlot &e = envSlots[1];
+    if (!e.wanted)
+        return;
     const double simT = (double)simDayJ2000 * 86400.0 + simSecInDay;
-    // (over 10 wall seconds of the current warp: running at a day a second is not a jump, and the 3-s refresh holds)
+    // (over 10 wall seconds of the current warp: running at a day a second is not a jump)
     const double kEnvProbeSimJumpS = std::max(1800.0, 10.0 * (timePaused ? 0.0 : (double)kTimeScales[timeScaleIdx]));
-    for (int n = 0; n < kEnvRendersPerFrame; ++n)
+    const float sunEl = std::asin(glm::clamp(sunDirENU.w, -1.0f, 1.0f));
+    if (!e.rendered || std::abs(simT - e.renderedSimT) > kEnvProbeSimJumpS)
     {
-        int best = -1;
-        double bestScore = 0.0;
-        for (int s = 1; s < SatEnvProbes::kProbes; ++s)
-        {
-            const EnvProbeSlot &e = envSlots[s];
-            if (!e.wanted)
-                continue;
-            // New probes first; then the one furthest from its instance, past ~1/10 of the reuse
-            // radius; then any older than 3 s (clouds drift, the Earth turns, settings change).
-            const double alt = glm::length(e.wantEcef) - (double)kEarthRadius;
-            const double drift = glm::length(e.wantEcef - e.posEcef);
-            double score = !e.rendered ? 1e30 : drift / std::max(2000.0, 0.002 * alt);
-            if (e.rendered && score < 1.0)
-                score = (now - e.renderedWall > 3.0) ? 0.5 : 0.0;
-            // A jump in sim time (a bookmark, Go to, a script's `time sun`) re-renders it whole, first among the
-            // rendered: refreshed a pair of faces at a time after 3 s of WALL time, a probe made by day lit a launch
-            // pad's tanks pale blue-white after a jump to night until it caught up (2026-10-20).
-            if (e.rendered && std::abs(simT - e.renderedSimT) > kEnvProbeSimJumpS)
-                score = 1e29;
-            if (score > bestScore)
-            {
-                bestScore = score;
-                best = s;
-            }
-        }
-        if (best < 0)
-            break;
-        // A new probe renders all six faces; a refresh renders two, so a satellite passing the drift
-        // threshold every few frames (7.6 km/s against a 2 km threshold, close up) does not pay for a
-        // whole cube each frame. Its position counts as updated once all six have been redone.
-        EnvProbeSlot &e = envSlots[best];
-        if (!e.rendered || std::abs(simT - e.renderedSimT) > kEnvProbeSimJumpS)
-        {
-            renderEnvProbe(cmd, best, e.wantEcef);
-            e.faceCursor = 0;
-        }
-        else
-        {
-            const glm::dvec3 prev = e.posEcef;
-            renderEnvProbe(cmd, best, e.wantEcef, (1u << e.faceCursor) | (1u << ((e.faceCursor + 1u) % 6u)));
-            e.faceCursor = (e.faceCursor + 2u) % 6u;
-            if (e.faceCursor != 0u)
-                e.posEcef = prev;
-        }
+        // A jump (a bookmark, Go to, a script's `time sun`): a probe made by day lit a launch pad's tanks pale
+        // blue-white after a jump to night until it caught up (2026-10-20).
+        renderEnvProbe(cmd, 1, e.wantEcef);
+        e.faceCursor = 0;
+        e.refreshing = false;
+        e.renderedSunEl = sunEl;
+        return;
+    }
+    if (!e.refreshing)
+    {
+        const double alt = glm::length(e.wantEcef) - (double)kEarthRadius;
+        const double drift = glm::length(e.wantEcef - e.posEcef);
+        if (drift <= std::max(20000.0, 0.02 * alt) && std::abs(sunEl - e.renderedSunEl) <= glm::radians(1.0f))
+            return;
+        e.refreshing = true;
+        e.faceCursor = 0;
+    }
+    // Its position counts as updated once all six faces have been redone.
+    const glm::dvec3 prev = e.posEcef;
+    const double prevSimT = e.renderedSimT;
+    renderEnvProbe(cmd, 1, e.wantEcef, 1u << e.faceCursor);
+    e.faceCursor = (e.faceCursor + 1u) % 6u;
+    if (e.faceCursor != 0u)
+    {
+        e.posEcef = prev;
+        e.renderedSimT = prevSimT;
+    }
+    else
+    {
+        e.refreshing = false;
+        e.renderedSunEl = sunEl;
     }
 }
 
@@ -6620,36 +6619,56 @@ void SatelliteSim::recordMeshScene(VkCommandBuffer cmd, VulkanContext &ctx, floa
     ++envFrame;
     for (EnvProbeSlot &e : envSlots)
         e.wanted = false;
-    std::vector<VkDescriptorSet> probeSets(insts.size(), envProbes.ready() ? envProbes.probeSet(0) : VK_NULL_HANDLE);
     // Lazy scene target hydration: allocate full-res 95 MB mesh targets on the first frame with visible meshes,
     // BEFORE renderScheduledEnvProbes() binds skyDescSet.
     if (!insts.empty())
     {
-        if (meshRenderer.sceneWidth() != ctx.swapExtent.width || meshRenderer.sceneHeight() != ctx.swapExtent.height)
+        // The mirror-reflection targets come with the first model that has a mirror-smooth material (and stay).
+        bool wantRefl = meshRenderer.reflTargetsFull();
+        if (!wantRefl && sharpReflections && envActive())
+            for (int t : types)
+            {
+                const SatMeshRenderer::TypeMesh *tm = meshRenderer.typeMesh(t);
+                if (tm && tm->hasSharp)
+                {
+                    wantRefl = true;
+                    break;
+                }
+            }
+        if (meshRenderer.sceneWidth() != ctx.swapExtent.width || meshRenderer.sceneHeight() != ctx.swapExtent.height ||
+            wantRefl != meshRenderer.reflTargetsFull())
         {
-            meshRenderer.ensureSceneTarget(ctx, ctx.swapExtent.width, ctx.swapExtent.height);
+            meshRenderer.ensureSceneTarget(ctx, ctx.swapExtent.width, ctx.swapExtent.height, wantRefl);
             writeMeshSceneDescriptors(ctx);
         }
         meshSceneDirty = true;
     }
     if (envActive() && !insts.empty())
     {
-        std::vector<uint32_t> slots(insts.size());
-        for (size_t i = 0; i < insts.size(); ++i)
-            slots[i] = assignEnvProbe(instEcef[i], instSat[i]);
+        // The shared scene probe's anchor: the followed craft, else the largest on screen (the instances come largest
+        // first). Every instance within 1000 km of where it was rendered takes it (beyond, the Earth below is a
+        // different one: the analytic fallback).
+        size_t hero = 0;
+        if (followActive)
+            for (size_t i = 0; i < insts.size(); ++i)
+                if (instSat[i] == followSatIndex)
+                {
+                    hero = i;
+                    break;
+                }
+        EnvProbeSlot &e = envSlots[1];
+        e.wanted = true;
+        e.owner = instSat[hero];
+        e.wantEcef = instEcef[hero];
+        e.lastUsed = envFrame;
         renderScheduledEnvProbes(cmd);
-        for (size_t i = 0; i < insts.size(); ++i)
-        {
-            uint32_t s = slots[i];
-            if (s == kNoProbe || !envSlots[s].rendered)
-                s = nearestRenderedProbe(instEcef[i]);
-            if (s != kNoProbe)
-            {
-                insts[i].probeSlot = s;
-                probeSets[i] = envProbes.probeSet((int)s);
-            }
-        }
+        if (e.rendered)
+            for (size_t i = 0; i < insts.size(); ++i)
+                if (glm::length(e.posEcef - instEcef[i]) < 1.0e6)
+                    insts[i].probeSlot = 1u; // (mesh_deferred_light.comp picks the cube by it)
     }
+    ctx.writeTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 10); // env probes done
+    meshProbeStampWritten_ = true;
     // This frame's sprite weights for sat_flare.comp (host-coherent; read by this frame's dispatch),
     // and the size past which it lists candidates for next frame (below the fade-in, so none is missed).
     if (meshKeepMapped)
@@ -6709,7 +6728,7 @@ void SatelliteSim::recordMeshScene(VkCommandBuffer cmd, VulkanContext &ctx, floa
     // kMaxSharpReflInstances, the biggest on screen first, since the cost is a sky render of that area.
     // Queued here and executed by recordDeferredReflections() right after recordCloudsV2() so
     // cloud_refl.comp and SKY_REFL see the current frame's freshly baked Cloud v2 state & Sun LUT.
-    if (sharpReflections && envActive() && !insts.empty())
+    if (sharpReflections && envActive() && !insts.empty() && meshRenderer.reflTargetsFull())
     {
         const float W = (float)ctx.swapExtent.width, H = (float)ctx.swapExtent.height;
         struct Cand
@@ -6784,7 +6803,195 @@ void SatelliteSim::recordMeshScene(VkCommandBuffer cmd, VulkanContext &ctx, floa
     }
     if (!insts.empty() || meshSceneDirty)
     {
-        meshRenderer.recordScene(cmd, frame, insts, types, probeSets);
+        // The deferred lighting's camera and display transform (mesh_deferred_light.comp's MeshDeferred).
+        SatMeshRenderer::DeferredParams dp{};
+        const float tanY = std::tan(0.5f * fovY), tanX = tanY * aspect;
+        const glm::mat3 vr(view); // world (ECEF axes) -> view: its rows are the camera's axes
+        const glm::vec3 camR(vr[0][0], vr[1][0], vr[2][0]), camU(vr[0][1], vr[1][1], vr[2][1]),
+            camF(-vr[0][2], -vr[1][2], -vr[2][2]);
+        const float W = (float)ctx.swapExtent.width, H = (float)ctx.swapExtent.height;
+        dp.camRight = glm::vec4(camR * tanX, nearM);
+        dp.camUp = glm::vec4(camU * tanY, 1.0f / W);
+        dp.camFwd = glm::vec4(camF, 1.0f / H);
+        // The sky's frame for its aerial-perspective volume (ENU at the eye; camera.viewMatrix() is ENU -> view).
+        dp.apEnu = glm::mat4(glm::transpose(glm::mat3(camera.viewMatrix())) * vr);
+        dp.apSun = glm::vec4(glm::vec3(sunDirENU), fovY);
+        dp.apCam = glm::vec4(aspect, 0.0f, 0.0f, 0.0f);
+        dp.tone = glm::vec4(cv2Tonemap > 0.5f ? 1.0f : 0.0f, std::clamp(cv2ToneSat, 0.0f, 2.0f),
+                            std::clamp(cv2ToneContrast, 0.5f, 2.0f), std::clamp(cv2ToneRange, 0.5f, 2.0f));
+        dp.wbDiv = glm::vec4(skyWhiteBalanceDiv(), std::clamp(cv2HighlightRolloff, 0.0f, 1.0f));
+        {
+            // sat_sky.frag's dark-sky toe lift for meshes (not in SKY_LITE).
+            const float mDay = glm::clamp((sunDirENU.w + 0.2f) / 1.2f, 0.0f, 1.0f);
+            dp.misc.x = (debugDisableMask & 524288u) ? 0.0f : 1.0f - glm::smoothstep(0.0f, 0.25f, mDay);
+        }
+        // The air in front of a mesh: the optical depth of a sea-level vertical column (BETA x H; common.glsl).
+        dp.air = glm::vec4(glm::vec3(5.8e-6f, 13.5e-6f, 33.1e-6f) * atmosRayleighGain * 7994.0f,
+                           2.1e-5f * atmosMieGain * 1.1f * 1200.0f);
+        {
+            // The Sun's veiling light (glare lobes + corona) and lens flare over mesh pixels: sat_sky.frag's per-frame
+            // factors ("Sun disc + atmospheric corona" and "Sun lens flare"), which that pass no longer applies to them.
+            const bool lite = (debugDisableMask & 524288u) != 0u; // SKY_LITE: no refraction table, no eclipse glasses
+            const glm::vec3 up = glm::normalize(glm::vec3(frame.camPos) - glm::vec3(frame.earthCenter));
+            const glm::vec3 sunW = glm::normalize(glm::vec3(frame.sunDir));
+            const float obsR = glm::length(glm::vec3(frame.camPos) - glm::vec3(frame.earthCenter));
+            const float limbZ = obsR > kEarthRadius
+                                    ? -std::sqrt(std::max(0.0f, 1.0f - (kEarthRadius / obsR) * (kEarthRadius / obsR)))
+                                    : 0.0f;
+            const float sunZ = sunDirENU.w;
+            const bool tabOn = !lite && refrGpu.info.x > 1.5f;
+            const float refrR = lite ? 0.0f : refrGpu.sun.x;
+            glm::vec3 puS = up - sunW * glm::dot(up, sunW);
+            puS = glm::dot(puS, puS) > 1e-12f ? glm::normalize(puS) : glm::vec3(0.0f);
+            const glm::vec3 sunApp = glm::normalize(sunW * std::cos(refrR) + puS * std::sin(refrR));
+            const float sunsetT = glm::clamp(1.0f - (sunZ - limbZ) / 0.15f, 0.0f, 1.0f);
+            const float geomFade = glm::smoothstep(limbZ - sunAngRTrue, limbZ + sunAngRTrue, sunZ);
+            const float visS = tabOn ? glm::clamp(refrGpu.sun.y, 0.0f, 1.0f) : geomFade;
+            const bool glasses = !lite && eclipseGlasses;
+            const bool veilOn = sunZ > limbZ - 0.1f && !glasses;
+            dp.lensSun = glm::vec4(sunApp, glm::mix(0.035f, 0.08f, sunsetT * sunsetT));
+            dp.lensA = glm::vec4(veilOn ? visS * moonEclipseSolarObs : 0.0f, sunCloudTEased,
+                                 sunAngRTrue * std::clamp(sunSizeScale, 0.25f, 4.0f), lite ? 0.0f : 1.0f);
+            const bool flareOn = sunZ > limbZ - 0.05f && !glasses;
+            const float flareK = glm::clamp((sunZ - limbZ) * 8.0f, 0.0f, 1.0f) * 0.45f *
+                                 (moonEclipseSolarPossible ? moonEclipseSolarObs : 1.0f);
+            dp.lensCol = glm::vec4(glm::mix(glm::vec3(1.5f, 1.3f, 1.0f), glm::vec3(1.8f, 0.7f, 0.2f), sunsetT * 0.7f),
+                                   flareOn ? flareK : 0.0f);
+            dp.lensTc = lite ? glm::vec4(-1.0f) : refrGpu.sunCol;
+            // The haze near clouds toward the Sun: the sky looks the weather up 80 km that way (0.25 .. 1.6 x the
+            // setting); here its clear-to-broken mean.
+            const float hazeK = lite ? 0.0f : std::max(cv2HazeAloft, 0.0f) * 0.5f;
+            const float betaM = 2.1e-5f * atmosMieGain;
+            dp.lensB = glm::vec4(hazeK * betaM,
+                                 tabOn ? hazeK * betaM * 2500.0f * std::exp(-std::max(obsR - kEarthRadius, 0.0f) / 2500.0f)
+                                       : 0.0f,
+                                 0.0f, 0.0f);
+        }
+        // The cloud grid's size: the opacity profile's blocks (0 = none: no cloud in front is read off it).
+        if (cv2ProfileBuf && !cloudsV2Off())
+        {
+            dp.lensB.z = (float)cv2HalfW;
+            dp.lensB.w = (float)cv2HalfH;
+        }
+        // The pixels the meshes can touch: each one's bounding sphere, projected (a circle in tan space about its
+        // centre, as wide as the sphere's far side reaches radially: conservative), with room for moved parts.
+        float x0 = W, y0 = H, x1 = 0.0f, y1 = 0.0f;
+        for (size_t i = 0; i < insts.size(); ++i)
+        {
+            const SatMeshRenderer::TypeMesh *tm = meshRenderer.typeMesh(types[i]);
+            if (!tm)
+                continue;
+            const glm::mat3 R0(glm::vec3(insts[i].rot[0]), glm::vec3(insts[i].rot[1]), glm::vec3(insts[i].rot[2]));
+            const glm::vec3 c = glm::vec3(insts[i].origin) + glm::vec3(insts[i].trans[0]) + R0 * tm->boundsCenter;
+            const float rad = tm->boundsRadius * 1.3f + 0.5f, dist = glm::length(c);
+            bool whole = dist <= rad * 1.02f;
+            float cx = 0.0f, cy = 0.0f, rx = 0.0f, ry = 0.0f;
+            if (!whole)
+            {
+                const float alpha = std::asin(rad / dist);
+                const float theta = std::acos(glm::clamp(glm::dot(c, camF) / dist, -1.0f, 1.0f));
+                if (theta - alpha >= 1.5f)
+                    continue; // all of it behind / far beside the view
+                whole = theta + alpha >= 1.45f;
+                if (!whole)
+                {
+                    const float zc = glm::dot(c, camF);
+                    const float rT = std::tan(theta + alpha) - std::tan(theta);
+                    cx = (glm::dot(c, camR) / zc / tanX * 0.5f + 0.5f) * W;
+                    cy = (-glm::dot(c, camU) / zc / tanY * 0.5f + 0.5f) * H;
+                    rx = rT / tanX * 0.5f * W + 4.0f;
+                    ry = rT / tanY * 0.5f * H + 4.0f;
+                }
+            }
+            if (whole)
+            {
+                x0 = y0 = 0.0f;
+                x1 = W;
+                y1 = H;
+                break;
+            }
+            x0 = std::min(x0, cx - rx);
+            y0 = std::min(y0, cy - ry);
+            x1 = std::max(x1, cx + rx);
+            y1 = std::max(y1, cy + ry);
+        }
+        VkRect2D rect{};
+        x0 = std::max(std::floor(x0), 0.0f);
+        y0 = std::max(std::floor(y0), 0.0f);
+        x1 = std::min(std::ceil(x1), W);
+        y1 = std::min(std::ceil(y1), H);
+        if (x1 > x0 && y1 > y0)
+            rect = {{(int32_t)x0, (int32_t)y0}, {(uint32_t)(x1 - x0), (uint32_t)(y1 - y0)}};
+        // ── The Sun's shadow maps: this frame's heroes (SatMeshRenderer.h "The Sun's shadow maps") ──────────────
+        // The followed and the selected craft if drawn and sunlit, then the largest lit models in view by bounding
+        // radius / distance, past kMeshShadowMinPx across; last frame's heroes count 25% larger, so two models of
+        // nearly one size do not trade their maps (and their look) from frame to frame. A model wholly inside a
+        // chosen hero's column (a vehicle docked to the station) is not a hero: it is drawn into that hero's map and
+        // reads it, and its own map would draw the station again (four maps of the ISS for its three visitors).
+        SatMeshRenderer::ShadowPlan shadowPlan{};
+        int shadowHeroSat[SatMeshRenderer::kMaxShadowHeroes] = {-1, -1, -1, -1};
+        int shadowHeroCand[SatMeshRenderer::kMaxShadowHeroes] = {0, 0, 0, 0};
+        if (meshShadowMaps && !insts.empty())
+        {
+            struct Cand
+            {
+                float score;
+                int i;
+                bool pinned;
+                glm::vec3 c;
+                float r;
+            };
+            std::vector<Cand> sc;
+            const float halfDiag = std::atan(std::sqrt(tanX * tanX + tanY * tanY));
+            for (size_t i = 0; i < insts.size(); ++i)
+            {
+                const SatMeshRenderer::TypeMesh *tm = meshRenderer.typeMesh(types[i]);
+                if (!tm || tm->boundsRadius <= 0.0f || insts[i].sun.w <= 0.0f || insts[i].origin.w <= 0.0f)
+                    continue;
+                const glm::mat3 R0(glm::vec3(insts[i].rot[0]), glm::vec3(insts[i].rot[1]), glm::vec3(insts[i].rot[2]));
+                const glm::vec3 c = glm::vec3(insts[i].origin) + glm::vec3(insts[i].trans[0]) + R0 * tm->boundsCenter;
+                const float rad = tm->boundsRadius, dist = std::max(glm::length(c), 1e-3f);
+                const bool pinned = (followActive && instSat[i] == followSatIndex) ||
+                                    (selectedSatIndex >= 0 && instSat[i] == selectedSatIndex);
+                if (!pinned)
+                {
+                    if (2.0f * rad / dist / (float)pixAngle < kMeshShadowMinPx)
+                        continue;
+                    if (dist > rad && std::acos(glm::clamp(glm::dot(c, camF) / dist, -1.0f, 1.0f)) - std::asin(rad / dist) > halfDiag)
+                        continue; // out of view
+                }
+                float score = rad / dist;
+                for (int prev : meshShadowHeroSat)
+                    if (prev >= 0 && prev == instSat[i])
+                        score *= 1.25f;
+                sc.push_back({score, (int)i, pinned, c, rad});
+            }
+            std::sort(sc.begin(), sc.end(), [](const Cand &a, const Cand &b) {
+                return a.pinned != b.pinned ? a.pinned : (a.score != b.score ? a.score > b.score : a.i < b.i);
+            });
+            const glm::vec3 sunW = glm::normalize(glm::vec3(frame.sunDir));
+            for (const Cand &cd : sc)
+            {
+                if (shadowPlan.count >= SatMeshRenderer::kMaxShadowHeroes)
+                    break;
+                bool covered = false;
+                for (int k = 0; k < shadowPlan.count && !cd.pinned && !covered; ++k)
+                {
+                    const Cand &h = sc[shadowHeroCand[k]];
+                    const glm::vec3 dv = cd.c - h.c;
+                    const float along = glm::dot(dv, sunW), hR = h.r * 1.05f;
+                    covered = glm::length(dv - sunW * along) + cd.r <= hR && std::abs(along) < 8.0f * (hR + cd.r);
+                }
+                if (covered)
+                    continue;
+                shadowHeroCand[shadowPlan.count] = (int)(&cd - sc.data());
+                shadowPlan.hero[shadowPlan.count] = cd.i;
+                shadowHeroSat[shadowPlan.count] = instSat[cd.i];
+                ++shadowPlan.count;
+            }
+        }
+        std::copy(std::begin(shadowHeroSat), std::end(shadowHeroSat), std::begin(meshShadowHeroSat));
+        meshRenderer.recordScene(cmd, frame, insts, types, dp, rect, shadowPlan);
         if (insts.empty())
             meshSceneDirty = false;
     }
@@ -6792,13 +6999,18 @@ void SatelliteSim::recordMeshScene(VkCommandBuffer cmd, VulkanContext &ctx, floa
 
 void SatelliteSim::recordDeferredReflections(VkCommandBuffer cmd, VulkanContext &ctx)
 {
-    if (pendingReflPcs.empty() || !meshRendererInit)
+    if (!meshRendererInit)
     {
         pendingReflPcs.clear();
         pendingReflRects.clear();
         pendingCloudReflPcs.clear();
         return;
     }
+    // The mirrors' reflection G-buffer (mesh_refl_gbuf.comp, from the meshes' G-buffer), read by the two passes below.
+    // With no mirror on screen it is cleared once.
+    meshRenderer.recordReflGbuf(cmd, pendingReflRects);
+    if (pendingReflPcs.empty())
+        return;
     // Tier 2: bounced-ray Cloud v2 reflection pass over mirror rects only (0.0 ms when no mirror is on screen).
     if (!cloudsV2Off() && !cv2FullDeferred && cloudReflPipeline && cloudReflDescSet &&
         meshRenderer.sceneReflGView() && meshRenderer.reflCloudView())
@@ -8949,6 +9161,11 @@ void SatelliteSim::recordDraw(VkCommandBuffer cmd, VulkanContext &ctx, float dt)
         // draw above is diagnostically skipped, so the query pool never has an unwritten slot.
         ctx.writeTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 6);
     }
+
+    // ── Pass 1.2: the satellite meshes (lit and resolved at this resolution by mesh_deferred_light.comp), over the
+    // background whatever scale it rendered at, depth-tested against it; then their own depth for what follows.
+    if (meshRendererInit && meshesDrawnThisFrame)
+        meshRenderer.recordComposite(cmd, ctx.swapExtent.width, ctx.swapExtent.height);
 
     // ── Pass 1.5: comet tails and comae (SatelliteSimComets.cpp): at infinity, after the sky, under the points ──
     cometsRecordDraw(cmd, ctx, pc);

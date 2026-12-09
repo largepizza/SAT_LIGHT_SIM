@@ -23,14 +23,14 @@ sim->buildUI(dt, ui)     → Clay layout; camera look; mouse capture rects
 sim->recordCompute(cmd)  → WASD movement; simTime advance;
                            CPU updatePositions() — sun/moon/obsECI/eci2enu/reflector targets only;
                            orbit rebake check (every 7 sim-days);
-                           recordMeshScene() — Phase 4c mesh instances (CPU double poses, camera-
-                                               relative) + env-probe cube faces. Runs BEFORE
-                                               scene_depth.comp, so clouds and beams clamp to a
-                                               mesh (two mesh draws: the depth pre-pass, then the
-                                               scene pass with depth EQUAL; then, for mirror pixels,
-                                               the SKY_REFL sharp-reflection pass + mesh_refl_add)
+                           recordMeshScene() — mesh instances (CPU double poses, camera-relative), the
+                                               shared env probe's cube face, the heroes' Sun shadow
+                                               maps and the meshes' 4x MSAA G-buffer. The meshes are
+                                               NOT in scene_depth: their lighting runs after the
+                                               clouds (below) and sorts them against the air and the
+                                               cloud (satellites.md, "Deferred 4x MSAA pipeline")
                            dispatch 1: scene_depth.comp   (twice: a quarter-res seed pass, then the
-                                                            half-res shared terrain/ocean/MESH depth —
+                                                            half-res shared terrain/ocean depth —
                                                             the detailed terrain march, terrain_detail.glsl;
                                                             also writes the observer's ground height into
                                                             terrainFrameBuf for sat_sky.frag; then the
@@ -49,6 +49,10 @@ sim->recordCompute(cmd)  → WASD movement; simTime advance;
                                                             far layer, as needed; then cloud_march.comp:
                                                             half-res composite + aurora/airglow-red +
                                                             beam rays + per-pixel cloud ground shadow)
+                           recordDeferredReflections()    (mirror pixels: mesh_refl_gbuf, cloud_refl.comp,
+                                                            the SKY_REFL sky pass)
+                           mesh_deferred_light.comp       (lights + tonemaps each MSAA sample, the air and
+                                                            cloud in front, resolve: display / HDR / distance)
                            dispatch 5: sat_flare.comp     (INDIRECT; photometry in place on the
                                                             compact list: sky/extinction/pollution +
                                                             visibility culling + sprite size)
@@ -67,7 +71,7 @@ sim->recordPrePass(cmd)  → the sky TAA (jittered sky pass → sky_taa.comp res
                            upscaler below 100%) → blit into the swapchain; or, TAA off / SKY_LITE below
                            100%, the low-res sky → vkCmdBlitImage. Nothing at 100% with TAA off
 vkCmdBeginRenderPass     → owned by App
-sim->recordDraw(cmd)     → sky/ground background (the mesh is a surface in it, Phase 4c) →
+sim->recordDraw(cmd)     → sky/ground background → mesh_composite.frag (the resolved meshes) →
                            satellite points → stars → planets → flare composite → glare
                            (satellite sprites + mesh glints) → trail composite
 ui.record(cmd)           → Clay → Vulkan quads/text/icons on top

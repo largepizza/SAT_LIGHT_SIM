@@ -193,7 +193,7 @@ void SatEnvProbes::init(VulkanContext &ctx, VkPipelineLayout skyLayout)
     bgPass = makeColorPass(ctx.device, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 
     // Probe images: cube-compatible, 6 layers, full mip chain.
-    for (int slot = 0; slot < kProbes; ++slot)
+    for (int slot = 0; slot < kLiveProbes; ++slot)
     {
         Probe &p = probes[slot];
         p.size = faceSize(slot);
@@ -237,6 +237,8 @@ void SatEnvProbes::init(VulkanContext &ctx, VkPipelineLayout skyLayout)
         VkCommandBuffer cmd = ctx.beginOneTimeCommands();
         for (Probe &p : probes)
         {
+            if (!p.image)
+                continue;
             const uint32_t kMips = p.mips;
             barrier(cmd, p.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0,
                     VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
@@ -274,7 +276,7 @@ void SatEnvProbes::init(VulkanContext &ctx, VkPipelineLayout skyLayout)
         pi.pPoolSizes = ps;
         pi.maxSets = 2 * kProbes;
         vkCreateDescriptorPool(ctx.device, &pi, nullptr, &pool);
-        for (int i = 0; i < kProbes; ++i)
+        for (int i = 0; i < kLiveProbes; ++i)
         {
             VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
             ai.descriptorPool = pool;
@@ -366,8 +368,8 @@ void SatEnvProbes::init(VulkanContext &ctx, VkPipelineLayout skyLayout)
         vkDestroyShaderModule(ctx.device, vs, nullptr);
         vkDestroyShaderModule(ctx.device, fs, nullptr);
     }
-    Log::line("env probes: viewer 6 x " + std::to_string(kViewerFaceSize) + "^2, " + std::to_string(kProbes - 1) +
-              " scene probes of 6 x " + std::to_string(kSceneFaceSize) + "^2");
+    Log::line("env probes: viewer 6 x " + std::to_string(kViewerFaceSize) + "^2, one shared scene probe of 6 x " +
+              std::to_string(kSceneFaceSize) + "^2");
 }
 
 void SatEnvProbes::destroyViewerBg()
@@ -410,7 +412,7 @@ void SatEnvProbes::cleanup(VkDevice d)
 void SatEnvProbes::recordProbe(VkCommandBuffer cmd, int slot, VkDescriptorSet skyDescSet, const void *pcs,
                                uint32_t pcSize, uint32_t faceMask)
 {
-    if (!envPipe || slot < 0 || slot >= kProbes || (faceMask & 0x3Fu) == 0u)
+    if (!envPipe || slot < 0 || slot >= kLiveProbes || (faceMask & 0x3Fu) == 0u)
         return;
     Probe &p = probes[slot];
     const uint32_t kFaceSize = p.size, kMips = p.mips;

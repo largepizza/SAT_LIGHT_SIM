@@ -49,10 +49,10 @@ layout(set = 0, binding = 1) uniform sampler2D earthSpecTex;
 // .. 1 lit), or > 1.5 where it was not computed. sat_sky.frag reads it at the texels matching its pixel's surface instead
 // of marching toward the Sun per pixel (1.7-2.5 ms of the sky pass on sunlit ground at 1920x1009).
 layout(set = 0, binding = 2, rg32f) uniform image2D sceneDepth;
-// Phase 4c: satellite meshes (SatMeshRenderer's scene pass, full swap extent, 0 = no mesh). They are
-// surfaces like terrain, so the shared depth is the nearest of the two — every volumetric march
-// then stops at a satellite exactly as it stops at a mountain.
-layout(set = 0, binding = 3, r32f) uniform readonly image2D meshDistImg;
+// (Binding 3 was the satellite meshes' distance until 2026-12-08: meshes are no longer part of the shared depth. They are
+// composited over the finished background at the swapchain's resolution, and take the cloud in front of them from the
+// clouds' own targets — mesh_deferred_light.comp. A mesh folded into this half-resolution depth cut every march at its
+// dilated outline: the cloud behind a mesh's edge was missing in half-resolution blocks.)
 // The frame's CloudParams UBO — for the procedural terrain detail (terrain_detail.glsl), so this
 // pass marches exactly the surface sat_sky.frag draws.
 #define CLOUD_PARAMS_BINDING 4
@@ -68,26 +68,6 @@ layout(set = 0, binding = 7) uniform sampler2D seedDepthTex;
 #include "terrain.glsl"
 #include "terrain_detail.glsl"
 
-
-// Nearest mesh distance over the full-resolution texels this half-resolution texel covers, and the ring of one pixel
-// round them (2026-10-21, issue 20261021_174219). An open lattice (a catch tower's truss, dithered without the sky TAA)
-// left some half-res texels wholly in its holes: those were marched past the tower, their neighbours only to it, and
-// the truss drew as a field of odd squares. Ringed, every texel a member touches is marched to the mesh; sat_sky.frag
-// tests each texel's composite against a mesh pixel's own distance (its joint-bilateral upsample).
-float meshDistAt(ivec2 halfCoord, ivec2 halfSize)
-{
-    ivec2 full = imageSize(meshDistImg);
-    vec2  k    = vec2(full) / vec2(halfSize);
-    ivec2 a    = max(ivec2(vec2(halfCoord) * k) - 1, ivec2(0));
-    ivec2 b    = min(ivec2(vec2(halfCoord + 1) * k) + 1, full) - 1;
-    float t    = kNoSurfaceT;
-    for (int y = a.y; y <= max(b.y, a.y); ++y)
-        for (int x = a.x; x <= max(b.x, a.x); ++x) {
-            float d = imageLoad(meshDistImg, min(ivec2(x, y), full - 1)).r;
-            if (d > 0.0) t = min(t, d);
-        }
-    return t;
-}
 
 void main() {
     ivec2 size  = imageSize(sceneDepth);
@@ -116,8 +96,7 @@ void main() {
     // so a uniform kNoSurfaceT reproduces the pre-unification behaviour (volumetrics and beams
     // unoccluded by terrain) — making the whole architecture a single A/B checkbox.
     if ((pc.debugDisableMask & 1024u) != 0u) {
-        float tMesh = meshDistAt(coord, size);
-        imageStore(sceneDepth, coord, vec4(tMesh, tMesh < kNoSurfaceT ? 3.0 : 2.0, 0.0, 0.0));   // (.g 3: a mesh, below)
+        imageStore(sceneDepth, coord, vec4(kNoSurfaceT, 2.0, 0.0, 0.0));
         return;
     }
 
@@ -206,7 +185,6 @@ void main() {
     //   1.75        = unshadowed strictly dry land (BIT_LAND)
     //   2.0         = pure sky (when .r >= 0.5*kNoSurfaceT) or coastal/mixed surface (BIT_LAND|BIT_OCEAN)
     //   2.25        = strictly open ocean (tHit < 0, earthSpecTex.r > 0.70, BIT_OCEAN)
-    //   3.0         = satellite / rocket mesh (BIT_LAND|BIT_OCEAN; cloud_march.comp tests > 2.5)
     float shadow = 2.0;
     if (!quarter && tHit > 0.0) {
         vec3  q   = vec3(0.0, 0.0, obsEffH + 2.0) + tHit * dir;
@@ -246,10 +224,7 @@ void main() {
     // march found any, else the sea-level sphere. Converted to the large-finite sentinel so every
     // consumer can use a branch-free min()/>= without its own "did we hit anything" guard.
     float tSurface = (tHit > 0.0) ? tHit : tSeaLvl;
-    // The quarter pass only seeds the half-res one: no satellite meshes in it.
     float tOut = tSurface > 0.0 ? tSurface : kNoSurfaceT;
-    // .g 3 = a satellite / rocket MESH is this texel's surface (2026-11-12, issue_20261112_215754): cloud_march.comp drops
-    // resolved cloud "behind the surface" on meshes only.
-    float tMesh = quarter ? kNoSurfaceT : meshDistAt(coord, size);
-    imageStore(sceneDepth, coord, vec4(min(tOut, tMesh), tMesh < tOut ? 3.0 : shadow, 0.0, 0.0));
+    // (.g was 3 on a satellite / rocket mesh until 2026-12-08: no mesh is in this depth any more.)
+    imageStore(sceneDepth, coord, vec4(tOut, shadow, 0.0, 0.0));
 }

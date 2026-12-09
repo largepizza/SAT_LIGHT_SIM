@@ -5529,6 +5529,10 @@ void SatelliteSim::buildSettingsPerformanceTab(const UIInput &inp, UIRenderer &u
     for (int pi = 0; pi < 8; ++pi)
         if (pi != 1) // slot 1 (the retired beam cloud block) always reads 0: no row
         uiKV("PerfGpuKV", pi, kPerfLabels[pi], uiKitStr("%.2f", gpuMsSmoothed[pi]), lw);
+    // The 3D models' own buckets (kGpuBucketKeys 8-10): environment probes, the mesh pass, sharp reflections.
+    static const char *kPerfLabelsMesh[3] = {tx(Txt::OptEnvProbes), tx(Txt::OptMeshScene), tx(Txt::OptSharpRefl)};
+    for (int pi = 0; pi < 3; ++pi)
+        uiKV("PerfGpuKV", 9 + pi, kPerfLabelsMesh[pi], uiKitStr("%.2f", gpuMsSmoothed[8 + pi]), lw);
     uiKV("PerfGpuKV", 8, tx(Txt::LblTotal), uiKitStr("%.2f", gpuMsTotalSmoothed), lw, &Pal::textPrimary);
 
     // ── CPU frame breakdown: "Other" is the wall clock minus everything measured — present/vsync wait, driver
@@ -5923,6 +5927,8 @@ void SatelliteSim::buildSettingsPhotometryRows(const UIInput &inp, UIRenderer &u
                     tx(Txt::TipSatelliteModelsReflectAndAreLit));
         uiToggleRow(inp, ui, "SharpReflChk", 0, tx(Txt::LblSharpMirrorReflections), sharpReflections,
                     tx(Txt::TipMirrorsAReflectOrbitalMembraneQuartz));
+        uiToggleRow(inp, ui, "MeshShadowChk", 0, tx(Txt::LblMeshShadowMaps), meshShadowMaps,
+                    tx(Txt::TipMeshShadowMaps));
     }
     // The Reflect-Orbital beams were their own tab (Beams); they are satellite lighting, so they fold in here.
     if (uiFold(inp, "PhotoSec", 30, tx(Txt::SecReflectOrbitalBeams)))
@@ -10007,6 +10013,7 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         }
         envReflections = p.value("full_renderer_reflections", envReflections);
         sharpReflections = p.value("sharp_mirror_reflections", sharpReflections);
+        meshShadowMaps = p.value("mesh_shadow_maps", meshShadowMaps);
     }
 
     if (j.contains("display"))
@@ -11119,7 +11126,8 @@ nlohmann::json SatelliteSim::buildSettingsJson()
         {"brightness_mitigation", constMitigation},
         {"sat_part_occlusion", satPartOcclusion},
         {"full_renderer_reflections", envReflections},
-        {"sharp_mirror_reflections", sharpReflections}};
+        {"sharp_mirror_reflections", sharpReflections},
+        {"mesh_shadow_maps", meshShadowMaps}};
 
     j["display"] = {
         {"ui_scale", uiScaleUser},
@@ -11984,6 +11992,9 @@ nlohmann::json SatelliteSim::buildPerfSnapshotJson(float cpuDt)
         {"sky_background_draw", gpuMsSmoothed[5]},
         {"satellite_star_draw", gpuMsSmoothed[6]},
         {"ui_overlay", gpuMsSmoothed[7]},
+        {"env_probes", gpuMsSmoothed[8]},
+        {"mesh_scene", gpuMsSmoothed[9]},
+        {"sharp_refl", gpuMsSmoothed[10]},
         {"total", gpuMsTotalSmoothed}};
     j["cpu_frame"] = {
         {"dt_ms", cpuDt * 1000.0f},
@@ -12123,7 +12134,7 @@ void SatelliteSim::startKnockoutSweep()
     {
         sweepAccumTotal[s] = 0.0f;
         sweepAccumCpu[s] = 0.0f;
-        for (int b = 0; b < 8; ++b)
+        for (int b = 0; b < kGpuBuckets; ++b)
             sweepAccum[s][b] = 0.0f;
         for (int c = 0; c < CPU_COUNT; ++c)
             sweepAccumCpuBucket[s][c] = 0.0f;
@@ -12140,7 +12151,7 @@ void SatelliteSim::updateKnockoutSweep(float cpuDt)
     ++sweepFrame;
     if (sweepFrame > kSweepSettleFrames)
     {
-        for (int b = 0; b < 8; ++b)
+        for (int b = 0; b < kGpuBuckets; ++b)
             sweepAccum[sweepStep][b] += gpuMsRaw[b];
         sweepAccumTotal[sweepStep] += gpuMsRawTotal;
         sweepAccumCpu[sweepStep] += cpuDt * 1000.0f;
@@ -12170,9 +12181,7 @@ void SatelliteSim::updateKnockoutSweep(float cpuDt)
     const float inv = 1.0f / (float)kSweepSampleFrames;
     // Bucket key order matches gpuMsSmoothed[]'s slot semantics — same names savePerfSnapshot's
     // gpu_timing_ms uses, so a sweep step and a plain snapshot are directly comparable.
-    static const char *kBucketKeys[8] = {
-        "scene_depth", "beam_cloud_block", "orbit_compute", "cloud_march",
-        "flare_compute", "sky_background_draw", "satellite_star_draw", "ui_overlay"};
+    static constexpr const char *const *kBucketKeys = kGpuBucketKeys;
     // Order must match the CpuBucket enum in SatelliteSim.h.
     static const char *kCpuBucketKeys[CPU_COUNT] = {
         "build_ui", "update_positions", "beam_readback", "update_stars",
@@ -12180,7 +12189,7 @@ void SatelliteSim::updateKnockoutSweep(float cpuDt)
     auto bucketsOf = [&](int step)
     {
         nlohmann::json o;
-        for (int b = 0; b < 8; ++b)
+        for (int b = 0; b < kGpuBuckets; ++b)
             o[kBucketKeys[b]] = sweepAccum[step][b] * inv;
         o["total"] = sweepAccumTotal[step] * inv;
         // Wall-clock frame time over the same window. `cpu_frame_ms` MINUS `total` is the

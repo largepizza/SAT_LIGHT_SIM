@@ -628,6 +628,11 @@ json SatelliteSim::harnessStateJson()
                        // (2026-11-21) the models drawn as meshes in the last frame's scene pass (satellites, stations,
                        // rockets, pads): 0 under Potato or the sat_meshes knockout, > 0 on Planetarium beside a model
                        {"meshes_drawn", meshDrawn.size()},
+                       // (2026-12-08) the Sun's shadow maps of the last frame's scene pass: layers drawn (heroes, at
+                       // most 4; 0 with photometry.mesh_shadow_maps off) and the instance draws into them (a hero +
+                       // the neighbours inside its frustum)
+                       {"mesh_shadow_layers", meshRendererInit ? meshRenderer.shadowLayersLast() : 0u},
+                       {"mesh_shadow_draws", meshRendererInit ? meshRenderer.shadowDrawsLast() : 0u},
                        // close-range positions (2026-11-21): the satellites the GPU listed within near_radius_m of the
                        // eye last frame, and how many the CPU placed in double for this frame's dispatch
                        {"near_listed", nearCandTotal}, {"near_exact", nearExactUsed}, {"near_radius_m", nearRadiusM},
@@ -1140,11 +1145,9 @@ json SatelliteSim::harnessStateJson()
         j["weather"] = w;
     }
     j["state_ms"]["weather"] = (harness::nowS() - tW0) * 1000.0;
-    static const char *kBucketKeys[8] = {"scene_depth", "beam_cloud_block", "orbit_compute", "cloud_march",
-                                         "flare_compute", "sky_background_draw", "satellite_star_draw", "ui_overlay"};
     json g;
-    for (int b = 0; b < 8; ++b)
-        g[kBucketKeys[b]] = gpuMsRaw[b];
+    for (int b = 0; b < kGpuBuckets; ++b)
+        g[kGpuBucketKeys[b]] = gpuMsRaw[b];
     g["total"] = gpuMsRawTotal;
     j["gpu_ms_last_frame"] = g;
     j["gpu_ms_smoothed_total"] = gpuMsTotalSmoothed;
@@ -5297,11 +5300,9 @@ Status SatelliteSim::harnessExec(harness::Active &a)
                 a.scratch["tots"].push_back(gpuMsRawTotal);
                 if (gpuMsRawTotal > a.scratch.value("worst", 0.0))
                 {
-                    static const char *kB[8] = {"scene_depth", "beam_cloud_block", "orbit_compute", "cloud_march",
-                                                "flare_compute", "sky_background_draw", "satellite_star_draw", "ui_overlay"};
                     json w;
-                    for (int b = 0; b < 8; ++b)
-                        w[kB[b]] = gpuMsRaw[b];
+                    for (int b = 0; b < kGpuBuckets; ++b)
+                        w[kGpuBucketKeys[b]] = gpuMsRaw[b];
                     w["frame"] = i;
                     a.scratch["worst"] = (double)gpuMsRawTotal;
                     a.scratch["worstFrame"] = w;
@@ -7575,8 +7576,7 @@ Status SatelliteSim::harnessExec(harness::Active &a)
     // ── perf ────────────────────────────────────────────────────────────────────
     if (n == "perf")
     {
-        static const char *kBucketKeys[8] = {"scene_depth", "beam_cloud_block", "orbit_compute", "cloud_march",
-                                             "flare_compute", "sky_background_draw", "satellite_star_draw", "ui_overlay"};
+        static constexpr const char *const *kBucketKeys = kGpuBucketKeys;
         static const char *kCpuKeys[CPU_COUNT] = {"build_ui", "update_positions", "beam_readback", "update_stars",
                                                   "light_pollution_dome", "update_planets", "orbit_rebake", "kessler", "launches"};
         constexpr int kWarmup = 3; // gpuMsRaw lags a frame; skip the frames around the command itself
@@ -7585,7 +7585,7 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         {
             if (!ctx_ || ctx_->timestampPeriodNs <= 0.0)
                 fail("perf: GPU timestamp queries are not supported on this device");
-            a.scratch["gpu"] = std::vector<double>(8, 0.0);
+            a.scratch["gpu"] = std::vector<double>(kGpuBuckets, 0.0);
             a.scratch["cpu"] = std::vector<double>(CPU_COUNT, 0.0);
             a.scratch["totals"] = json::array();
             a.scratch["walls"] = json::array();
@@ -7598,7 +7598,7 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         a.scratch["last"] = now;
         if (a.frame > kWarmup)
         {
-            for (int b = 0; b < 8; ++b)
+            for (int b = 0; b < kGpuBuckets; ++b)
                 a.scratch["gpu"][b] = a.scratch["gpu"][b].get<double>() + gpuMsRaw[b];
             for (int k = 0; k < CPU_COUNT; ++k)
                 a.scratch["cpu"][k] = a.scratch["cpu"][k].get<double>() + cpuMsRaw[k];
@@ -7628,7 +7628,7 @@ Status SatelliteSim::harnessExec(harness::Active &a)
             return json{{"mean", sum / v.size()}, {"min", v.front()}, {"p50", q(0.5)}, {"p90", q(0.9)}, {"max", v.back()}};
         };
         json g;
-        for (int b = 0; b < 8; ++b)
+        for (int b = 0; b < kGpuBuckets; ++b)
             g[kBucketKeys[b]] = a.scratch["gpu"][b].get<double>() / frames;
         json cpu;
         for (int k = 0; k < CPU_COUNT; ++k)

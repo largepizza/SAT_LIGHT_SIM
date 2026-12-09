@@ -67,7 +67,9 @@ struct GpuMeshInstance
 {
     glm::vec4 origin;     // xyz body origin, w = fade
     glm::vec4 rot[12];    // group g column c = rot[g*3+c]
-    glm::vec4 trans[4];
+    glm::vec4 trans[4];   // xyz group g's translation; [0].w the build-date code, [1].w the local lights' mask, [2].w = 1
+                          // moving against the static world, [3].w = its Sun shadow-map layer + 1 (0 = none; the
+                          // scene only, written by SatMeshRenderer::recordShadowMaps)
     glm::vec4 sun;        // xyz, w = litFactor
     glm::vec4 sunColor;   // rgb, w = Earth's α² (earthshine lobe width)
     glm::vec4 earthshine; // xyz, w = irradiance (fraction of sunlight)
@@ -198,22 +200,112 @@ public:
                      VkDescriptorSet probeSet);
     const float *checkPixels() const { return static_cast<const float *>(checkMapped); }
 
-    // ── Scene pass (4c) ─────────────────────────────────────────────────────────────
-    // Satellite meshes in the main view, rendered BEFORE scene_depth.comp into two full-swap-extent
-    // storage-capable targets that the rest of the frame reads with imageLoad: RGBA32F pre-exposure
-    // radiance (sat_sky.frag composites it as a surface, with the atmosphere in front of it) and R32F
-    // TRUE distance from the camera (0 = no mesh; scene_depth.comp mins it into the shared depth).
-    // Always recorded — with no instances it only clears, so every consumer can read it blind.
-    bool ensureSceneTarget(VulkanContext &ctx, uint32_t w, uint32_t h); // true if (re)created
+    // ── Scene: the deferred mesh pipeline (2026-12-08) ─────────────────────────────────────────────
+    // docs/subsystems/satellites.md "Deferred mesh pipeline". Satellite meshes in the main view, always at the
+    // swapchain's resolution whatever the sky's render scale:
+    //   recordScene      sat_mesh.frag -DMESH_GBUF_PASS into a 4x MSAA G-buffer (include/mesh_gbuf.glsl), over the
+    //                    rectangle the meshes can touch only;
+    //   recordLighting   mesh_deferred_light.comp: lit per distinct sample, tonemapped per sample, resolved into
+    //                    the display target (premultiplied by coverage), the HDR target (RGBA32F pre-exposure
+    //                    radiance, a = slot + 1 + share: mesh_bloom.frag, glare_find.comp) and the distance (R32F,
+    //                    true metres to the nearest covered sample, 0 = no mesh);
+    //   recordComposite  inside the main render pass, right after the background: the display target blended over
+    //                    it, depth-tested against the background's depth (terrain, sea, opaque cloud), then the
+    //                    meshes' own depth written for the points / stars / planets drawn after.
+    // With no mesh in this frame or the last, none of it runs.
+    // `refl`: the three mirror-reflection targets (40 B a pixel) at full size too; without it they stay 1x1 and no
+    // reflection rectangle may be drawn. Asking for them later re-creates the targets once.
+    bool ensureSceneTarget(VulkanContext &ctx, uint32_t w, uint32_t h, bool refl = false); // true if (re)created
+    bool reflTargetsFull() const { return reflFull; }
     uint32_t sceneWidth() const { return sceneW; }
     uint32_t sceneHeight() const { return sceneH; }
     VkImageView sceneColorView() const { return sceneColorViewH; }
     VkImageView sceneDistView() const { return sceneDistViewH; }
     VkBuffer instanceBuffer() const { return instanceBuf; }
-    // `insts[i]` is drawn with the mesh of `types[i]` and probe set `probeSets[i]` (at most
-    // kMaxInstances - 2 of them).
+    // The lighting pass's own inputs (mesh_deferred_light.comp's MeshDeferred): the camera, for a sample's world
+    // position from its depth, and the sky's display transform.
+    struct DeferredParams
+    {
+        glm::vec4 camRight; // xyz = the camera's right axis (world) x tan(half the horizontal fov), w = near (m)
+        glm::vec4 camUp;    // xyz = its up axis x tan(half the vertical fov), w = 1 / width
+        glm::vec4 camFwd;   // xyz = its forward axis, w = 1 / height
+        glm::vec4 tone;     // the sky's cv2.tone (x = AgX on)
+        glm::vec4 wbDiv;    // xyz = the sky's white-balance divisor, w = its highlight roll-off
+        glm::vec4 misc;     // x = the dark-sky toe lift's amount
+        glm::vec4 air;      // xyz = BETA_R x H_R (a sea-level vertical column's Rayleigh optical depth), w = the haze's
+        // The Sun's veiling light and lens flare over mesh pixels (mesh_deferred_light.comp sunLens):
+        glm::vec4 lensSun;  // xyz = the Sun's centre as seen (world axes), w = the corona's sigma (rad)
+        glm::vec4 lensA;    // x = visible share x share past the Moon (0 = no veil), y = sunCloudT, z = drawn radius (rad),
+                            // w = 1 the full tiers' veil / 0 SKY_LITE's
+        glm::vec4 lensCol;  // rgb = the sky's sunCol, w = the lens flare's gain (0 = none)
+        glm::vec4 lensTc;   // the air columns at the Sun's centre (GpuRefraction::sunCol)
+        glm::vec4 lensB;    // x = the haze near clouds x BETA_M, y = its flat-layer optical depth, zw = the cloud grid's size
+        // The sky's aerial-perspective volume (mesh_deferred_light.comp airFront):
+        glm::vec4 skyAp{0.0f}; // the clouds' cv2.skyAp this frame (x = 0: no volume): setDeferredAp(), after the clouds
+        glm::vec4 frox{0.0f, 0.0f, 0.0f, -1.0f}; // cv2.frox (w = the tiles' jitter phase): setDeferredAp()
+        glm::mat4 apEnu{1.0f}; // world (ECEF axes) -> the sky's ENU frame at the eye
+        glm::vec4 apSun{0.0f}; // xyz = the Sun's direction (ENU), w = the vertical field of view (rad)
+        glm::vec4 apCam{0.0f}; // x = the aspect ratio
+        // The Sun's shadow maps (recordShadowMaps fills them: the caller's values are overwritten), per layer:
+        glm::mat4 shadowVP[4];   // world (camera-relative) -> the layer's clip space (xy -1..1, z 0 the Sun's side .. 1)
+        glm::vec4 shadowInfo[4]; // x = a texel across (m), y = the depth range (m), z = the layer's size in use /
+                                 // kShadowMapSize (its top-left corner), w = 1 drawn this frame
+    };
+    // This frame's aerial-perspective volume, once the clouds have recorded it (after recordScene, before
+    // recordLighting): patches the two fields of the params recordScene uploaded.
+    void setDeferredAp(const glm::vec4 &skyAp, const glm::vec4 &frox);
+    // The volume's 3D texture (binding 19; a placeholder 3D view until it exists: never read while skyAp.x is 0).
+    void setSkyAp(VkImageView view, VkSampler smp, VkImageLayout layout);
+    // ── The Sun's shadow maps (2026-12-08, mesh rework phase 2) ─────────────────────────────────────────────────
+    // Up to kMaxShadowHeroes "hero" instances a frame (the caller's choice: the largest on screen and the followed /
+    // selected craft) get the Sun's direct light through a real directional shadow map instead of the analytic rays
+    // against their occluder primitives: one layer each of a kShadowMapSize^2 depth array, a tight orthographic frustum
+    // round the hero's bounding sphere (x 1.05) looking down the Sun's direction, its texel grid ANCHORED TO THE
+    // HERO'S BODY (centred on the sphere, turned about the Sun's axis with the body's axes), so the shadow does not
+    // swim as the camera or the craft moves. Close in, the layer covers only the part of the hero in view (half its
+    // width over a power of two, on the same grid); far off, it uses fewer texels. Every instance whose sphere reaches
+    // into that frustum's column (a rocket on its pad beside the tower) is drawn into the layer too where it samples
+    // it or can shadow what does, and one without a layer of its own samples it.
+    // mesh_shadow.vert / .frag draw every component (render-only parts, the open lattices by their cover);
+    // mesh_deferred_light.comp's shadowMapSun reads it with a 9-tap PCF (GpuMeshInstance::trans[3].w = layer + 1,
+    // 0 = none: the analytic rays, which also remain for every ray that is not the Sun's).
+    static constexpr int kMaxShadowHeroes = 4;
+    static constexpr uint32_t kShadowMapSize = 1024; // = mesh_deferred_light.comp's kShadowMapSize
+    static constexpr int kShadowMaxCasters = 16;     // instances drawn into one layer (the hero + its neighbours)
+    struct ShadowPlan
+    {
+        int count = 0;                                      // 0 = no shadow maps this frame
+        int hero[kMaxShadowHeroes] = {-1, -1, -1, -1};      // indices into recordScene's insts
+    };
+    uint32_t shadowLayersLast() const { return shadowLayersUsed; } // layers drawn by the last recordScene
+    uint32_t shadowDrawsLast() const { return shadowDrawsUsed; }   // instance draws into them
+    static constexpr int kGbufTargets = 4;
+    static constexpr VkSampleCountFlagBits kGbufSamples = VK_SAMPLE_COUNT_4_BIT; // (4x is in every device's limits)
+    static constexpr int kProbeCubes = 8; // = SatEnvProbes::kProbes
+    // Every env probe's cube, for the lighting pass (an instance's probeSlot indexes them). Null views take view 0.
+    void setProbeCubes(const VkImageView *views, int n, VkSampler smp);
+    // The clouds' composite targets (sat_sky.frag's cloudTargetA / B), for the cloud in front of a mesh: at init and
+    // whenever they are recreated.
+    void setCloudTargets(VkImageView a, VkImageView b, VkSampler smp);
+    // The cloud march's opacity profile (mesh_deferred_light.comp binding 18; null: the instance buffer stands in
+    // and DeferredParams::lensB.zw must be 0).
+    void setCloudProfile(VkBuffer buf);
+    // The sky's noise texture (the lens flare) and the scene depth (what hides the Sun), for the Sun's veiling light
+    // and lens flare over mesh pixels: at init and whenever the scene depth is recreated.
+    void setLensTextures(VkImageView noise, VkSampler noiseSmp, VkImageView sceneDepth, VkSampler sceneDepthSmp);
+    // `insts[i]` is drawn with the mesh of `types[i]` (at most kMaxInstances - 2 of them). `rect`: the pixels the
+    // meshes can touch (conservative); the pass and the lighting are limited to it and to last frame's.
+    // `shadows`: the instances that take the Sun's light through a shadow map this frame (count 0 = none).
     void recordScene(VkCommandBuffer cmd, const GpuMeshFrame &frame, const std::vector<GpuMeshInstance> &insts,
-                     const std::vector<int> &types, const std::vector<VkDescriptorSet> &probeSets);
+                     const std::vector<int> &types, const DeferredParams &dp, VkRect2D rect,
+                     const ShadowPlan &shadows = ShadowPlan{});
+    // The sharp-reflection G-buffer of the mirror instances' rectangles (mesh_refl_gbuf.comp), before cloud_refl.comp
+    // and recordReflections() read it.
+    void recordReflGbuf(VkCommandBuffer cmd, const std::vector<VkRect2D> &rects);
+    void recordLighting(VkCommandBuffer cmd);
+    // mainPass: the swapchain render pass recordComposite() is recorded inside.
+    void createCompositePipelines(VulkanContext &ctx, VkRenderPass mainPass);
+    void recordComposite(VkCommandBuffer cmd, uint32_t w, uint32_t h);
     // Mesh glints into the flare/bloom source (4c): a fullscreen additive draw, recorded INSIDE the
     // caller's flare-source render pass, turning the over-white part of the scene radiance (times
     // `exposure`, the sky's) into the same log-compressed glow the satellite sprites seed there.
@@ -223,12 +315,12 @@ public:
                      float surfGain);
 
     // ── Sharp reflections (2026-09-25) ──────────────────────────────────────────────────────────
-    // The scene pass also writes a reflection G-buffer (RGBA32UI, sceneReflGView): for each mirror-smooth
+    // recordReflGbuf() writes a reflection G-buffer (RGBA32UI, sceneReflGView): for each mirror-smooth
     // pixel of an instance flagged for it (GpuMeshInstance::earthShC.y), the reflected direction, its
     // weight and slot + 1. recordReflections() then draws sat_sky.frag's SKY_REFL variant once per such
     // instance (its own SatDrawPC: the instance's position as the observer, slot + 1 in `aspect`), inside
-    // its screen rectangle, into an RGBA16F target, and mesh_refl_add.comp adds that into the mesh
-    // radiance. skyLayout: SatelliteSim's skyBgPipeLayout (the pass binds the sky's own set).
+    // its screen rectangle, into an RGBA16F target, which recordLighting() adds to those pixels.
+    // skyLayout: SatelliteSim's skyBgPipeLayout (the pass binds the sky's own set).
     void createReflPipeline(VulkanContext &ctx, VkPipelineLayout skyLayout);
     VkImageView sceneReflGView() const { return sceneReflGViewH; }
     VkImageView reflCloudView() const { return reflCloudViewH; }
@@ -348,14 +440,70 @@ private:
     void createCheckPass(VulkanContext &ctx);
 
     // Scene pass.
-    VkRenderPass scenePass = VK_NULL_HANDLE;
-    VkPipeline sceneMeshPipe = VK_NULL_HANDLE;  // shading, depth EQUAL after the pre-pass
-    VkPipeline sceneDepthPipe = VK_NULL_HANDLE; // depth pre-pass (lattice cut-outs only)
+    VkRenderPass scenePass = VK_NULL_HANDLE;   // the G-buffer pass
+    VkPipeline sceneGbufPipe = VK_NULL_HANDLE; // sat_mesh.frag -DMESH_GBUF_PASS, 4x
     uint32_t sceneW = 0, sceneH = 0;
-    VkImage sceneColor = VK_NULL_HANDLE, sceneDist = VK_NULL_HANDLE, sceneDepth = VK_NULL_HANDLE;
-    VmaAllocation sceneColorMem = VK_NULL_HANDLE, sceneDistMem = VK_NULL_HANDLE, sceneDepthMem = VK_NULL_HANDLE;
-    VkImageView sceneColorViewH = VK_NULL_HANDLE, sceneDistViewH = VK_NULL_HANDLE, sceneDepthView = VK_NULL_HANDLE;
+    bool reflFull = false; // the mirror-reflection targets are at the scene's size (else 1x1)
+    // The lighting pass's outputs: HDR radiance, distance, display colour x coverage.
+    VkImage sceneColor = VK_NULL_HANDLE, sceneDist = VK_NULL_HANDLE, sceneDisplay = VK_NULL_HANDLE;
+    VmaAllocation sceneColorMem = VK_NULL_HANDLE, sceneDistMem = VK_NULL_HANDLE, sceneDisplayMem = VK_NULL_HANDLE;
+    VkImageView sceneColorViewH = VK_NULL_HANDLE, sceneDistViewH = VK_NULL_HANDLE, sceneDisplayView = VK_NULL_HANDLE;
+    VkImage gbuf[kGbufTargets] = {}, gbufDepth = VK_NULL_HANDLE;
+    VmaAllocation gbufMem[kGbufTargets] = {}, gbufDepthMem = VK_NULL_HANDLE;
+    VkImageView gbufView[kGbufTargets] = {}, gbufDepthView = VK_NULL_HANDLE;
+    VkFormat gbufDepthFormat = VK_FORMAT_D32_SFLOAT;
     VkFramebuffer sceneFb = VK_NULL_HANDLE;
+    VkSampler nearestSampler = VK_NULL_HANDLE;
+    bool sceneFresh = true;      // the G-buffer has never been cleared: the next pass takes the whole frame
+    bool sceneLit = false;       // this frame has meshes (recordScene drew them)
+    bool reflGDirty = false;     // the reflection G-buffer holds a previous frame's rectangles
+    VkRect2D sceneRectPrev{};    // the rectangle this frame's meshes can touch (next frame: to be cleared)
+    VkRect2D sceneRectLit{};     // this frame's pass + lighting rectangle (it and last frame's)
+    // The lighting pass (mesh_deferred_light.comp; set 0 = descSetScene, set 1 = deferredSet).
+    VkDescriptorSetLayout deferredLayout = VK_NULL_HANDLE;
+    VkDescriptorPool deferredPool = VK_NULL_HANDLE;
+    VkDescriptorSet deferredSet = VK_NULL_HANDLE;
+    VkPipelineLayout deferredPipeLayout = VK_NULL_HANDLE;
+    VkPipeline lightPipe = VK_NULL_HANDLE, reflGbufPipe = VK_NULL_HANDLE;
+    VkBuffer deferredBuf = VK_NULL_HANDLE;
+    VmaAllocation deferredMem = VK_NULL_HANDLE;
+    void *deferredMapped = nullptr;
+    VkImageView probeCubeViews[kProbeCubes] = {};
+    VkSampler probeCubeSampler = VK_NULL_HANDLE; // not owned
+    VkImageView cloudTargetViews[2] = {};        // not owned
+    VkSampler cloudTargetSampler = VK_NULL_HANDLE;
+    VkBuffer cloudProfileBuf = VK_NULL_HANDLE; // not owned
+    VkImageView skyApViewH = VK_NULL_HANDLE;   // not owned
+    VkSampler skyApSmp = VK_NULL_HANDLE;
+    VkImageLayout skyApLayout = VK_IMAGE_LAYOUT_GENERAL;
+    VkImageView lensViews[2] = {};               // the noise texture, the scene depth (not owned)
+    VkSampler lensSamplers[2] = {};
+    void createDeferred(VulkanContext &ctx);
+    void writeDeferredDescriptors();
+    // The Sun's shadow maps: the depth array (D32_SFLOAT where it filters linearly under a comparison sampler, else
+    // D16_UNORM), one framebuffer per layer, the depth-only pass and pipeline (mesh_shadow.vert / .frag).
+    VkFormat shadowFormat = VK_FORMAT_D32_SFLOAT;
+    VkRenderPass shadowPass = VK_NULL_HANDLE;
+    VkPipelineLayout shadowPipeLayout = VK_NULL_HANDLE; // set 0 = descLayout + the layer's matrix (push constant)
+    VkPipeline shadowPipe = VK_NULL_HANDLE;
+    VkSampler shadowSampler = VK_NULL_HANDLE;           // comparison (LESS_OR_EQUAL)
+    VkImage shadowImg = VK_NULL_HANDLE;
+    VmaAllocation shadowMem = VK_NULL_HANDLE;
+    VkImageView shadowArrayView = VK_NULL_HANDLE, shadowLayerView[kMaxShadowHeroes] = {};
+    VkFramebuffer shadowFb[kMaxShadowHeroes] = {};
+    uint32_t shadowLayersUsed = 0, shadowDrawsUsed = 0;
+    void createShadowPass(VulkanContext &ctx);
+    void ensureShadowMaps(VulkanContext &ctx); // the 16 MB array, made with the first scene target
+    // Plans and draws the frame's layers; sets the sampled layer of each instance (mapped[i].trans[3].w) and
+    // d.shadowVP / shadowInfo.
+    void recordShadowMaps(VkCommandBuffer cmd, const GpuMeshFrame &frame, GpuMeshInstance *mapped,
+                          const std::vector<int> &types, size_t n, const ShadowPlan &plan, DeferredParams &d);
+    // The composite (mesh_composite.frag) in the main pass.
+    VkDescriptorSetLayout compositeLayout = VK_NULL_HANDLE;
+    VkDescriptorPool compositePool = VK_NULL_HANDLE;
+    VkDescriptorSet compositeSet = VK_NULL_HANDLE;
+    VkPipelineLayout compositePipeLayout = VK_NULL_HANDLE;
+    VkPipeline compositeColorPipe = VK_NULL_HANDLE, compositeDepthPipe = VK_NULL_HANDLE;
     VkImage sceneReflG = VK_NULL_HANDLE;              // reflection G-buffer (RGBA32UI)
     VmaAllocation sceneReflGMem = VK_NULL_HANDLE;
     VkImageView sceneReflGViewH = VK_NULL_HANDLE;
@@ -369,12 +517,6 @@ private:
     VkRenderPass reflPass = VK_NULL_HANDLE;
     VkPipelineLayout skyLayout_ = VK_NULL_HANDLE;     // not owned
     VkPipeline reflPipe = VK_NULL_HANDLE;
-    VkDescriptorSetLayout reflAddLayout = VK_NULL_HANDLE;
-    VkDescriptorPool reflAddPool = VK_NULL_HANDLE;
-    VkDescriptorSet reflAddSet = VK_NULL_HANDLE;
-    VkPipelineLayout reflAddPipeLayout = VK_NULL_HANDLE;
-    VkPipeline reflAddPipe = VK_NULL_HANDLE;
-    void writeReflAddDescriptors();
     VkBuffer sceneFrameBuf = VK_NULL_HANDLE;
     VmaAllocation sceneFrameMem = VK_NULL_HANDLE;
     void *sceneFrameMapped = nullptr;

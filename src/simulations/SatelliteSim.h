@@ -3101,16 +3101,12 @@ private:
     // SatEnvProbes renders sat_sky.frag (-DSKY_ENV) as six cube faces around a satellite: the mesh
     // shader reflects that and takes its SH irradiance as diffuse light, so a mirror shows the real
     // Earth, clouds, aurora and Milky Way, and an edge-on face is lit by the Earth it sees. Slot 0 is
-    // the model viewer's (a face per frame while it is open, Live light); scene instances share the
-    // rest. A probe belongs to the satellite it was made for and FOLLOWS it (2026-09-25): its owner
-    // keeps it however far it drifts between refreshes; another instance shares the nearest probe within
-    // max(20 km, 2% of its altitude), else takes the least recently used slot. kEnvRendersPerFrame
-    // probes are (re)rendered per frame, new ones first, then the one that has drifted furthest. Until
-    // its own probe exists an instance borrows the nearest rendered one; with none it falls back to
-    // earth_env.glsl + the photometric earthshine. Probes used to be tied to positions: at 5 min/s a
-    // satellite outran the 20 km reuse radius every frame, took a fresh slot, and every instance but
-    // the one rendered that frame dropped to the (differently lit) fallback — the ambient light of
-    // everything flickered.
+    // the model viewer's (a face per frame while it is open, Live light). Slot 1 is the scene's ONE shared probe
+    // (2026-12-08, 128^2): anchored at the hero (the followed craft, else the first instance) and read by every
+    // instance within 1000 km of it. All six faces when it is new or sim time jumps; otherwise one face a frame
+    // once the anchor has drifted max(20 km, 2% of its altitude) or the Sun's elevation moved 1 deg
+    // (renderScheduledEnvProbes). An instance with no rendered probe falls back to earth_env.glsl + the
+    // photometric earthshine. (Until then: seven 256^2 probes, each following its own satellite.)
     SatEnvProbes envProbes;
     bool envReflections = true; // Settings → Display "Full-renderer reflections" (off = the analytic fallback)
     // Settings → Photometry "Sharp mirror reflections" (2026-09-25): the mirror-smooth pixels of up to
@@ -3118,7 +3114,15 @@ private:
     // per pixel (sat_sky.frag SKY_REFL) instead of a probe texel; needs envReflections.
     bool sharpReflections = true;
     static constexpr int kMaxSharpReflInstances = 4;
-    static constexpr int kEnvRendersPerFrame = 1;
+    // Settings → Photometry "Model shadow maps" (2026-12-08, `photometry.mesh_shadow_maps`): the Sun's shadows on up to
+    // SatMeshRenderer::kMaxShadowHeroes models in view (the largest on screen, the followed / selected craft always)
+    // come from a shadow map each — soft edges, every part's real shape, trusses, and neighbours shadowing each other
+    // (a rocket and its tower) — instead of the analytic rays against each model's own occluder primitives. Off = the
+    // analytic rays for every model (the same frame as before the maps existed: the A/B).
+    bool meshShadowMaps = true;
+    int meshShadowHeroSat[4] = {-1, -1, -1, -1}; // last frame's heroes (satellite indices): they keep their maps
+                                                 // against a rival of nearly the same size on screen
+    static constexpr float kMeshShadowMinPx = 24.0f; // a hero's least size on screen (its bounding sphere's diameter)
     struct EnvProbeSlot
     {
         bool rendered = false;
@@ -3129,7 +3133,9 @@ private:
         bool wanted = false;      // assigned this frame
         double renderedWall = 0.0; // glfwGetTime() of the last render
         double renderedSimT = 0.0; // ... and its sim time (J2000 s): a jump re-renders it whole
-        uint32_t faceCursor = 0;   // refresh: the next pair of faces to re-render
+        uint32_t faceCursor = 0;   // refresh: the next face to re-render
+        bool refreshing = false;   // a face-by-face refresh is under way
+        float renderedSunEl = 0.0f; // the Sun's elevation at the observer (rad) when it was last rendered whole
     };
     EnvProbeSlot envSlots[SatEnvProbes::kProbes];
     uint64_t envFrame = 0;
@@ -3144,13 +3150,13 @@ private:
     float viewerExposureNow = 1.8f; // the model viewer's exposure this frame (recordModelViewer)
     float viewerGlareEased = 1.0f;  // its sun-glare gate for stars / Milky Way (skyGlareEased's rule)
     void renderEnvProbe(VkCommandBuffer cmd, int slot, const glm::dvec3 &posEcef, uint32_t faceMask = 0x3Fu);
-    // Picks (and schedules) a scene probe for an instance at posEcef; kNoProbe until rendered.
-    uint32_t assignEnvProbe(const glm::dvec3 &posEcef, int sat);
-    uint32_t nearestRenderedProbe(const glm::dvec3 &posEcef) const; // kNoProbe if none within 1000 km
     int viewerProbeSat = -1; // the satellite slot 0 was last rendered for (a new one renders all faces)
     void renderScheduledEnvProbes(VkCommandBuffer cmd);
     void writeMeshSceneDescriptors(VulkanContext &ctx); // sky 22/23, scene_depth 3 (init + resize)
     float skyExposure() const; // sat_sky.frag's exposure for this frame (bloom threshold)
+    // sat_sky.frag's white-balance divisor for this frame (its "Auto-exposure tone mapping" block), for the deferred
+    // mesh lighting's own tonemap (mesh_deferred_light.comp). Keep in step with the shader.
+    glm::vec3 skyWhiteBalanceDiv() const;
 
     // ── Phase 4e: follow mode ─────────────────────────────────────────────────────────────────────
     // The observer is MOVED to the satellite: it rides at `followOffset` in the satellite's local
@@ -5598,17 +5604,22 @@ private:
     // before buildUI/recordCompute run, so these hold the previous completed frame's
     // GPU time when buildUI reads them, and get refreshed for the following frame's
     // display at the top of recordCompute().
-    float gpuMsSmoothed[8] = {};     // scene depth, beam cloud block, orbit compute, cloud march,
-                                     // flare compute, sky background draw, satellite+star draw,
-                                     // UI overlay — order fixed by VulkanContext's slot table;
-                                     // kPerfLabels[] and savePerfSnapshot() mirror it
+    // The bucket count and the keys every JSON writer uses (the harness `perf` / `state`, perf snapshots, the
+    // knockout sweep). Order = gpuMsSmoothed[]'s: the eight slot-to-slot buckets of VulkanContext's table, then
+    // the three taken out of them (env probes + mesh scene out of scene depth, sharp reflections out of flare).
+    static constexpr int kGpuBuckets = 11;
+    static constexpr const char *kGpuBucketKeys[kGpuBuckets] = {
+        "scene_depth", "beam_cloud_block", "orbit_compute", "cloud_march", "flare_compute", "sky_background_draw",
+        "satellite_star_draw", "ui_overlay", "env_probes", "mesh_scene", "sharp_refl"};
+    bool meshProbeStampWritten_ = false; // recordMeshScene wrote timestamp slot 10 this frame
+    float gpuMsSmoothed[kGpuBuckets] = {}; // order: kGpuBucketKeys; kPerfLabels[] mirrors it
     float gpuMsTotalSmoothed = 0.0f; // whole-frame GPU time
     // UNSMOOTHED copies of the same eight deltas, written by the same updateGpuTimingStats() call.
     // The EMA above exists so the HUD numbers don't flicker; the automated knockout sweep wants
     // the opposite (a clean per-frame sample it can average over its OWN fixed window), and reading
     // an EMA there would have meant either waiting out its ~40-frame settle at every one of the
     // sweep's kDebugToggleCount+1 steps or silently letting the previous step bleed into the next.
-    float gpuMsRaw[8] = {};
+    float gpuMsRaw[kGpuBuckets] = {};
     float gpuMsRawTotal = 0.0f;
 
     // ── CPU frame timing (2026-08-10) ─────────────────────────────────────────
@@ -5773,7 +5784,7 @@ private:
     int sweepBitCount = 0;
     bool sweepSavedPaused = false;
     // Sized +2, not +1: baseline, every measured bit, and the trailing baseline re-measure.
-    float sweepAccum[kDebugToggleSlots + 2][8] = {}; // [step][bucket] running sum, ms
+    float sweepAccum[kDebugToggleSlots + 2][kGpuBuckets] = {}; // [step][bucket] running sum, ms
     float sweepAccumTotal[kDebugToggleSlots + 2] = {};
     // CPU wall-clock frame time, averaged over the SAME windows as the GPU buckets. Originally the
     // record carried only `cpuDt` — a single instantaneous frame sampled on whichever frame the

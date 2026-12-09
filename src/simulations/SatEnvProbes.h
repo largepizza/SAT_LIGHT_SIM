@@ -31,12 +31,18 @@ struct VulkanContext;
 class SatEnvProbes
 {
 public:
-    static constexpr int kProbes = 8; // slot 0: the model viewer
+    // The shaders' array of probe cubes holds kProbes; kLiveProbes of them exist: slot 0 = the model viewer, slot 1 =
+    // the scene's ONE shared probe (anchored at the hero craft; SatelliteSim::renderScheduledEnvProbes). The other
+    // slots alias slot 1 (six more 256^2 cubes + mips, ~25 MB, and their churn, until 2026-12-08).
+    static constexpr int kProbes = 8;
+    static constexpr int kLiveProbes = 2;
     // Texels per face edge. The viewer's probe is what a mirror filling the window reflects, so it is
     // finer (0.18 deg per texel, finer than the 8K Earth texture seen from orbit); it is re-rendered a
     // face per frame. 128 (0.7 deg) read as pixelated in mirrors.
     static constexpr uint32_t kViewerFaceSize = 512;
-    static constexpr uint32_t kSceneFaceSize = 256; // 0.35 deg
+    // The scene probe lights rough and metallic surfaces from its mip chain and its SH (mirror-smooth faces of the
+    // largest craft take per-pixel reflections, SKY_REFL): 128 (0.7 deg), one face re-rendered a frame.
+    static constexpr uint32_t kSceneFaceSize = 128;
     static uint32_t faceSize(int slot) { return slot == 0 ? kViewerFaceSize : kSceneFaceSize; }
     static uint32_t mipCount(int slot); // full chain: log2(faceSize) + 1
     static constexpr VkFormat kFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
@@ -48,7 +54,10 @@ public:
 
     // sat_mesh.frag set 1: binding 0 = this probe's cube (samplerCube).
     VkDescriptorSetLayout probeSetLayout() const { return meshSetLayout; }
-    VkDescriptorSet probeSet(int slot) const { return meshSets[(slot >= 0 && slot < kProbes) ? slot : 0]; }
+    static int liveSlot(int slot) { return slot <= 0 ? 0 : (slot < kLiveProbes ? slot : 1); }
+    VkDescriptorSet probeSet(int slot) const { return meshSets[liveSlot(slot)]; }
+    // The probe's cube itself (mesh_deferred_light.comp binds all of them as one array).
+    VkImageView cubeView(int slot) const { return probes[liveSlot(slot)].cubeView; }
     // vec4 sh[kProbes * 9]: E(n)/π = Σ sh[slot*9 + k].rgb · P_k(n) (env_probe_sh.comp).
     VkBuffer shBuffer() const { return shBuf; }
     VkDeviceSize shBufferSize() const { return sizeof(glm::vec4) * 9 * kProbes; }

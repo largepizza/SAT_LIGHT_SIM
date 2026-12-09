@@ -182,8 +182,8 @@ by the same point, bloom and glare draws. Picking skips them (index sentinel), a
   - Instances without a probe borrow the nearest rendered one.
 - **Sharp mirror reflections.** For mirror-smooth pixels of up to 4 instances,
   `sat_sky.frag -DSKY_ENV -DSKY_REFL` renders the sky along each pixel's reflected direction, from the
-  instance's own position, inside its screen rectangle. `mesh_refl_add.comp` adds that into the mesh
-  radiance. This is exact for a flat mirror at any zoom.
+  instance's own position, inside its screen rectangle. `mesh_deferred_light.comp` adds that to the mesh's
+  light. This is exact for a flat mirror at any zoom.
 
 ### 7.3 How meshes join the rest of the frame
 

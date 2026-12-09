@@ -945,7 +945,7 @@ launches follow per-program cadences (no real manifest).
     landing). Clear the clouds (`set clouds_v2.coverage 0`) and pause time after a jump.
 - **Mesh glare needs a compact Sun image** (2026-10-19): sat_mesh.frag packs `meshGlareRoughK` (1 below roughness
   0.04, 0 past 0.10) with the photometric share into the scene target's alpha (`meshSharePack`: share 64 levels, flag 8;
-  mesh_bloom.frag and mesh_refl_add.comp unpack it), and mode 3 (the viewer's glare source) multiplies its specular by
+  mesh_bloom.frag unpacks it; mesh_deferred_light.comp writes it), and mode 3 (the viewer's glare source) multiplies its specular by
   it. Rough lobes (stainless 0.12, paint) reached the Sun-like radiance test at grazing incidence (Fresnel -> 1, the
   masking term's 1/(2 alpha)) along every edge and panel seam of a Starship in daylight: dozens of glares. Mirrors,
   OSR, dielectric film and solar glass (0.05: 0.93) still glare.
