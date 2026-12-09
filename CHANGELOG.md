@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Prevent black sky and terrain patches caused by non-finite scattering in the aerial-perspective volume.
+
 ## v1.2.6 — 2026-12-07
 
 A Starmind attitude release: the brightness-mitigated Starmind fly a Sun-tracking floor benchmarked with the
