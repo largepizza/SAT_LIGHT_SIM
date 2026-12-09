@@ -185,7 +185,6 @@ void main() {
     //   1.75        = unshadowed strictly dry land (BIT_LAND)
     //   2.0         = pure sky (when .r >= 0.5*kNoSurfaceT) or coastal/mixed surface (BIT_LAND|BIT_OCEAN)
     //   2.25        = strictly open ocean (tHit < 0, earthSpecTex.r > 0.70, BIT_OCEAN)
-    //   3.0         = satellite / rocket mesh (BIT_LAND|BIT_OCEAN; cloud_march.comp tests > 2.5)
     float shadow = 2.0;
     if (!quarter && tHit > 0.0) {
         vec3  q   = vec3(0.0, 0.0, obsEffH + 2.0) + tHit * dir;

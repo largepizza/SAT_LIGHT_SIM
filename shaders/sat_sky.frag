@@ -295,9 +295,9 @@ layout(set = 0, binding = 26, std430) readonly buffer TerrainFrame { vec4 terrai
 // samplers: this shader is one binding from the 16 sampled-image floor (CLAUDE.md, hardware table).
 // (Binding 22 was the satellite meshes' radiance until 2026-12-08. Meshes are no longer drawn by this pass:
 // mesh_deferred_light.comp lights and resolves them at the swapchain's resolution and mesh_composite.frag blends them
-// over this pass's output, whatever scale it rendered at. `meshHit` below is a constant false; the branches it guards
-// are dead and fold away. Binding 23, their distance at the swapchain's resolution (|t|, 0 = no mesh), is read only at
-// the Sun's own place on screen: a mesh in front of the Sun hides its glare and its lens flare, as terrain does.)
+// over this pass's output, whatever scale it rendered at. Binding 23, their distance at the swapchain's resolution
+// (|t|, 0 = no mesh), is read only at the Sun's own place on screen: a mesh in front of the Sun hides its glare and
+// its lens flare, as terrain does.)
 layout(set = 0, binding = 23, r32f)    uniform readonly image2D meshDistImg;
 #ifdef SKY_ENV
 // The star catalogue for the env renderer (2026-09-25; the main view draws stars as points, which a
@@ -4498,16 +4498,9 @@ void main() {
     // Effective surface distance: terrain if found, else sea level
 #ifdef SKY_ONLY
     const float tSurface = -1.0;
-    const bool  meshHit  = false;
-    const float tMesh    = 0.0;
-    const ivec2 meshPx   = ivec2(0);
 #else
+    // (Satellite meshes are not this pass's surfaces since 2026-12-08: mesh_composite.frag draws them over its output.)
     float tSurface = (tHit > 0.0) ? tHit : tSeaLvl;
-
-    // (2026-12-08) Satellite meshes are not this pass's surfaces any more (mesh_composite.frag draws them over it).
-    const bool meshHit = false;
-    const float tMesh  = 0.0;
-    const ivec2 meshPx = ivec2(0);
 #endif // !SKY_ONLY
 
     // ── Half-resolution cloud composite sample (hoisted early) ─────────────────
@@ -4566,7 +4559,6 @@ void main() {
     // neighbors.
     vec3  cloudARgb = vec3(0.0);
     vec3  cloudBRgb = vec3(0.0);
-    bool  meshTexelTested = false;   // the mesh's depth test already applied per texel (the joint-bilateral below)
 #ifndef SKY_LITE
     float tCloudOccEdge   = -2.0;    // the opaque cloud's distance (km, -1 none) from the joint-bilateral's texels; -2 unset
 #endif
@@ -4607,14 +4599,7 @@ void main() {
             float lDk = log(max(texelFetch(sceneDepthTex, clamp(i0 + ivec2(k & 1, k >> 1), ivec2(0), ds - 1), 0).r, 1.0));
             dMin = min(dMin, lDk); dMax = max(dMax, lDk);
         }
-        // A mesh pixel always takes this path, and tests each texel's composite against the mesh on its own
-        // (2026-10-21, issue 20261021_174219: "artifacting on trusses"). The test used to be ONE filtered alpha after
-        // the blend (kM below): at a silhouette it averaged a texel marched to the mesh (the fog in front, near) with
-        // one marched past it (a cloud bank tens of km out), called the result "behind" and dropped the fog in front
-        // too, so every mesh edge against cloud was a dark half-res staircase (a catch tower's edge, the mount).
-        // (Merged 2026-10-22 into the 5x5 depth-texel weighting: on a cloud grid finer than the depth's, the test takes
-        // the four cloud texels round the depth texel's centre, never a filtered alpha.)
-        if (dMax - dMin > 0.1 || lF - dMax > 0.1 || meshHit) {
+        if (dMax - dMin > 0.1 || lF - dMax > 0.1) {
             ivec2 cs = textureSize(cloudTargetA, 0);
             vec3  sa = vec3(0.0), sb = vec3(0.0);
             float sw = 0.0, so = 0.0, sd = 0.0;   // + the opaque share and its distance (tCloudOcclude, below)
@@ -4628,15 +4613,6 @@ void main() {
                 vec2  uq = (vec2(tq) + 0.5) / vec2(ds);
                 vec3  ak = textureLod(cloudTargetA, uq, 0.0).rgb;
                 vec3  bk = textureLod(cloudTargetB, uq, 0.0).rgb;
-                if (meshHit) {   // (same test as kM below, per texel; the no-cloud marker is far past any mesh)
-                    vec4 ga = (cs == ds) ? vec4(texelFetch(cloudTargetA, tq, 0).a)
-                                         : textureGather(cloudTargetA, uq, 3);
-                    float kMk = 0.0;
-                    for (int g = 0; g < 4; ++g)
-                        kMk += 0.25 * (1.0 - smoothstep(tMesh, tMesh * 1.25 + 20.0, abs(ga[g]) * 1000.0));
-                    ak *= kMk;
-                    bk = mix(vec3(1.0), bk, kMk);
-                }
                 sa += w * ak;
                 sb += w * bk;
                 sw += w;
@@ -4650,7 +4626,6 @@ void main() {
             if (sw > 0.0) {
                 cloudARgb = sa / sw;
                 cloudBRgb = sb / sw;
-                meshTexelTested = meshHit;
                 tCloudOccEdge = (so >= 0.5 * sw) ? sd / max(so, 1e-9) : -1.0;
             }
         }
@@ -4662,10 +4637,7 @@ void main() {
     // (its clouds are faded out by the same share in cloud_march.comp; aurora, airglow and beam light stay
     // in front): color' = (color T_f + B_f) T + A.
     float farOpq = 0.0, tFarL = 1e12;
-    // A mesh nearer than the layer hides it (2026-11-30, issue_20261130_225726): a mesh pixel's cloud test ran above, before
-    // this composite, so the layer was drawn over every satellite model -- over a Reflect mirror from 16 m, the main
-    // view's Earth as a dark crescent across the reflection.
-    if (cloud.farBlend > 0.0 && !(meshHit && tMesh < raySphere(obsPos, dir, R_EARTH + 1500.0).x)) {
+    if (cloud.farBlend > 0.0) {
         float tFarS = raySphere(obsPos, dir, R_EARTH + 1500.0).x;
 #ifdef SKY_LITE
         float farK  = cloud.farBlend;
@@ -8254,21 +8226,7 @@ void main() {
     // auroraMarchCS, with its own cloud-suppression already applied there using the local cloud
     // opacity. No separate aurora term needed here; it is terrain-occluded at march time along
     // with everything else in the composite.
-    // Review 22b: a satellite mesh nearer than the cloud is in FRONT of it. The march clamps to the half-res scene
-    // depth, which misses a mesh's thin parts (panels, truss), and the far cloud layer has no depth test, so clouds
-    // were composited over the model (user: "clouds visible through sat 3d models"). The cloud's distance is its
-    // signed alpha (km; the no-cloud marker is far past any mesh).
-#ifndef SKY_ENV
-    // Soft over the mesh's own depth (2026-10-20): a burning stage sits INSIDE its exhaust, whose light-weighted
-    // distance (the alpha of a texel with no cloud, cloud_march.comp tEmitNear) is about the hull's own, so a hard
-    // test drew the hull as black blotches through the lit exhaust wherever the billows moved that distance a few
-    // metres behind it. Clouds km in front or behind are unchanged.
-    if (meshHit && !meshTexelTested) {
-        float kM = 1.0 - smoothstep(tMesh, tMesh * 1.25 + 20.0, abs(cloudA.a) * 1000.0);
-        cloudB.rgb = mix(vec3(1.0), cloudB.rgb, kM);
-        cloudA.rgb *= kM;
-    }
-#endif
+    // (A satellite mesh in front of the cloud: mesh_deferred_light.comp, which composites the meshes over this pass.)
     color = color * cloudB.rgb + cloudA.rgb + (cityGlowFront + airFront) * (vec3(1.0) - cloudB.rgb);
 #ifdef SKY_ENV
     // From orbit the curtains are in front of every cloud deck: added on top.
@@ -8355,12 +8313,8 @@ void main() {
     // Review 11: only where the ground (or the limb, for a ray that misses it) is SUNLIT. The curve was fitted
     // to the day side; applied at night its x^2.2 crushed city light, moonlit cloud, airglow and aurora ~10x
     // (the night side from orbit read nearly black; the user's report). Faded over -6 .. +3 deg of Sun there.
-    // Do not crush 3D spacecraft meshes with the Earth-fitted x^2.2 grade (2026-11-30).
-#ifndef SKY_LITE
-    if (cloud.taaJitter.z > 0.0 && !meshHit) {
-#else
+    // (3D spacecraft meshes never take this Earth-fitted grade: they are not drawn by this pass.)
     if (cloud.taaJitter.z > 0.0) {
-#endif
         vec3  pG   = obsPos + dir * ((tSurface > 0.0) ? tSurface : max(-dot(obsPos, dir), 0.0));
         float dayG = smoothstep(-0.10, 0.05, dot(normalize(pG), sunDir));
         vec3  g  = min(1.16 * pow(max(color, vec3(0.0)), vec3(2.2)), vec3(1.0));
@@ -8900,24 +8854,10 @@ void main() {
         // which fades but never reaches zero for real cloud, so it read as "doesn't occlude."
         float sunGate    = (tSurface > 0.0 || tCloudOcclude >= 0.0) ? 0.0 : 1.0;
         // The glare lobes and corona are VEILING light (the eye's / lens's scatter of the Sun), in front of anything
-        // the Sun is seen past. Over a satellite mesh they are kept while the Sun itself is not hidden at its own
-        // screen position (2026-10-21 QA: Haven-2 backlit from 158 m was the same grey as the glare halo round it,
-        // because the halo stopped at its outline: the earthlit side was drawn, with no contrast left). Terrain and
-        // cloud keep the old per-pixel gate (a ridge or deck in front of a sunset Sun hides its halo).
+        // the Sun is seen past. Terrain and cloud keep the per-pixel gate here (a ridge or deck in front of a sunset
+        // Sun hides its halo); over a satellite mesh they are kept while the Sun itself is not hidden at its own
+        // screen position (2026-10-21 QA, Haven-2 backlit): mesh_deferred_light.comp sunLens.
         float veilGate   = sunGate;
-#if !defined(SKY_ENV) && !defined(SKY_LITE)
-        if (meshHit && tCloudOcclude < 0.0) {
-            vec3 sc = mat3(pc.skyView) * normalize(pc.sunDirENU.xyz);
-            veilGate = 1.0;
-            if (sc.z < -0.01) {
-                float tHFv = tan(pc.fovYRad * 0.5);
-                vec2  su   = vec2(sc.x, -sc.y) / (-sc.z * tHFv * 2.0);
-                vec2  suv  = vec2(su.x / pc.aspect + 0.5, su.y + 0.5);
-                if (all(greaterThanEqual(suv, vec2(0.0))) && all(lessThanEqual(suv, vec2(1.0))))
-                    veilGate = texture(sceneDepthTex, suv).r >= kNoSurfaceT * 0.5 ? 1.0 : 0.0;
-            }
-        }
-#endif
         // Solar eclipse (2026-09-30): near the Moon the disc takes its TRUE radius (it may be drawn larger, "Sun size")
         // and is hidden where the Moon is; the glare and corona dim with the share of the Sun the
         // observer still sees, and at totality the solar corona shows round the Moon's black disc.
@@ -9026,7 +8966,7 @@ void main() {
             // (the aureole, below), so a thin cloud crossing the disc read as behind it. The march stops at T 0.01, so
             // the stored transmittance means "opaque" below ~0.02: the disc fades out over 0.02-0.1.
             float gateR = (tSurface > 0.0) ? 0.0 : 1.0;
-            if (tabOn && tHit <= 0.0 && tSeaLvl > 0.0 && !meshHit && !moonDiscHit) gateR = 1.0;
+            if (tabOn && tHit <= 0.0 && tSeaLvl > 0.0 && !moonDiscHit) gateR = 1.0;
             // The cloud's transmittance over the disc is a 4x4-texel tent of the half-res composite: its per-texel grain
             // (the march's jitter) near the cutoff otherwise switches whole texels of a saturated disc on and off.
             vec3  cloudTs = cloudB.rgb;
@@ -9273,22 +9213,18 @@ void main() {
 #endif
 #ifdef SKY_TAA
     // Alpha 1 = not sea; [0, 0.5] = sea, 0.5 x (1 - trail). Cloud in front keeps its own clip (it would ghost).
-    if (gTaaSeaTrail >= 0.0 && !meshHit && !terrainDebugActive)
+    if (gTaaSeaTrail >= 0.0 && !terrainDebugActive)
         outColor.a = 0.5 * (1.0 - clamp(gTaaSeaTrail * (1.0 - localCloudOpacity), 0.0, 1.0));
     // 0.6 = a Sun-glint sparkle (gSeaSpark): sky_taa.comp takes it at once.
-    if (gSeaSpark > 0.5 && !meshHit && !terrainDebugActive && localCloudOpacity < 0.5) outColor.a = 0.6;
-    // 0.875 = something that moves on its own the resolve cannot reproject (2026-10-21, issue 20261021_174219: "crazy
-    // trails on all models" with TAA on): a satellite / rocket / pad mesh, or a texel lit only by the plume and flame
-    // Gaussians (the composite's emissive flag, read gathered: a filtered alpha is no flag). sky_taa.comp clips and
-    // depth-tests them even when the view is still.
+    if (gSeaSpark > 0.5 && !terrainDebugActive && localCloudOpacity < 0.5) outColor.a = 0.6;
+    // 0.875 = something that moves on its own the resolve cannot reproject (2026-10-21, issue 20261021_174219): a
+    // texel lit only by the plume and flame Gaussians (the composite's emissive flag, read gathered: a filtered alpha
+    // is no flag). sky_taa.comp clips and depth-tests them even when the view is still. (Meshes had this marker, and
+    // 0.90625, until 2026-12-08: they are not in this pass's image any more.)
     {
         vec4 gE = textureGather(cloudTargetA, cloudUV, 3);
-        if (meshHit || cloudAlphaIsEmit(gE.x) || cloudAlphaIsEmit(gE.y) || cloudAlphaIsEmit(gE.z) || cloudAlphaIsEmit(gE.w))
+        if (cloudAlphaIsEmit(gE.x) || cloudAlphaIsEmit(gE.y) || cloudAlphaIsEmit(gE.z) || cloudAlphaIsEmit(gE.w))
             outColor.a = 0.875;
-        // 0.90625 = a MESH pixel (2026-11-21, issue_20261121_154126 "jitter on models"; still inside sky_taa.comp's
-        // 0.85-0.95 range): the mesh targets were read at meshPx, this pixel's CENTRE, not along the jittered ray, so
-        // when upscaling the resolve places this sample there and not at the jittered position.
-        if (meshHit) outColor.a = 0.90625;
     }
     // 0.975 = the Moon's disc (2026-10-28, issue 20261028_191038): with the view still, sky_taa.comp keeps its history
     // there (no flash rule: a crater rim's or the limb's jittered samples reset it every frame, the flicker).
@@ -9302,7 +9238,6 @@ void main() {
     // front of the distant Earth seen from orbit passes and one behind a mountain does not.
     float tOcclude = (tHit >= 0.0) ? tHit : tSeaLvl;
     if (tOcclude < 0.0 && tCloudOcclude >= 0.0) tOcclude = tCloudOcclude;
-    if (meshHit) tOcclude = (tOcclude >= 0.0) ? min(tOcclude, tMesh) : tMesh;
     // The Moon at its distance (2026-09-30): stars and planets behind it are depth-occluded, satellites
     // (nearer) draw in front.
     if (tOcclude < 0.0 && moonDiscHit) tOcclude = cloud.moonMisc.w * 1000.0;
@@ -9313,7 +9248,7 @@ void main() {
     // eye's parallax for its weight / clip there (issue 20261022_174155, run 2: the stacked edge copies climbing
     // under a deck were on these pixels, not on sky-depth ones).
     // (0.875, the moving-object marker above, wins: sky_taa.comp's ranges are 0.77-0.83 and 0.85-0.95.)
-    if (tHit < 0.0 && tSeaLvl < 0.0 && !meshHit && tCloudOcclude >= 0.0 && !terrainDebugActive && outColor.a != 0.875) outColor.a = 0.8;
+    if (tHit < 0.0 && tSeaLvl < 0.0 && tCloudOcclude >= 0.0 && !terrainDebugActive && outColor.a != 0.875) outColor.a = 0.8;
 #ifdef TD_EDGE_AA
     // 0.98-0.995 = a terrain EDGE pixel (TERRAIN_EDGES_PLAN 1.1): this ray passed the nearest crest round it within
     // e < 1 pixel of the march's silhouette (edgeE, terrain_detail.glsl tdEdgeCoverage); sky_taa.comp blends it toward

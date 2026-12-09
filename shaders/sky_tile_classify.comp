@@ -3,10 +3,10 @@
 // Dispatches 1 workgroup (8x8 threads) per 32x32 target-pixel tile. Each thread inspects its
 // sub-patch of the half-res sceneDepthTex (plus a 2-texel halo for horizon/coastline/TAA-jitter
 // safety) and classifies the tile into one of 4 disjoint buckets:
-//   0: SKY_ONLY     (-DSKY_ONLY)         — pure open sky, zero terrain/ocean/mesh (stamped stencil=0)
+//   0: SKY_ONLY     (-DSKY_ONLY)         — pure open sky, zero terrain/ocean (stamped stencil=0)
 //   1: OCEAN_ONLY   (-DSKY_OCEAN_ONLY)   — strictly open ocean, zero land/city    (stamped stencil=1)
 //   2: TERRAIN_ONLY (-DSKY_TERRAIN_ONLY) — strictly dry land + sky, zero ocean    (stamped stencil=2)
-//   3: MIXED_FULL   (full sat_sky)       — coast, lake, mesh, or land+ocean mixed (cleared stencil=3)
+//   3: MIXED_FULL   (full sat_sky)       — coast, lake, or land+ocean mixed (cleared stencil=3)
 // Stencil is fast-cleared to 3 on render-pass begin, so buckets 0..2 emit 32x32 stamp quads;
 // all 4 heavy fragment buckets then render as single fullscreen triangles with hardware Coarse Stencil
 // rejection — zero diagonal quad overdraw and native Morton scanline texture cache locality.
@@ -75,7 +75,7 @@ void main()
                 else if (d.g >= 2.15 && d.g <= 2.35)
                     localMask |= BIT_OCEAN;
                 else
-                    localMask |= (BIT_LAND | BIT_OCEAN); // coastal shadow (<0), coast/lake (2.0), or mesh (3.0)
+                    localMask |= (BIT_LAND | BIT_OCEAN); // coastal shadow (<0) or coast/lake (2.0)
             }
         }
     }
