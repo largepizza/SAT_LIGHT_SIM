@@ -175,7 +175,6 @@ vec4 atmStepAttn(float oo, float b2, float tS, float hS, vec2 eS, vec2 odS, vec2
     float k  = clamp((r1 - r0) * kAtmInvH.y, -30.0, 30.0);
     float xM = abs(k) < 1e-3 ? 0.5 : -log(1.0 - 0.5 * (1.0 - exp(-k))) / k;
     vec3  xs = vec3(0.2113249, 0.7886751, xM);
-    vec2  eRefInv = exp(min(hRef * kAtmInvH.xy, vec2(80.0)));   // (where 3 nodes run the air is low: no overflow)
     vec3  sR = vec3(0.0), aM = vec3(0.0);
     float wR = 0.0;
     [[dont_unroll]] for (int j = 0; j < 3; ++j) {
@@ -184,7 +183,9 @@ vec4 atmStepAttn(float oo, float b2, float tS, float hS, vec2 eS, vec2 odS, vec2
         vec2  e   = exp(-h * kAtmInvH.xy);
         float dh  = h - hS;
         vec2  cam = odS + (abs(dh) > 8.0 ? (eS - e) * (kAtmH.xy / dh) : 0.5 * (eS + e)) * ((t - tS) * vec2(1.0, mK));
-        vec2  sun = cS * (e * eRefInv);   // (exp(-(h - hRef) / H), from the node's own exponentials)
+        // Scale by the height difference in one exponential. Multiplying separate exponentials
+        // gives intermediate values large enough to overflow when the compiler reassociates with cS.
+        vec2  sun = cS * exp(clamp((hRef - h) * kAtmInvH.xy, vec2(-80.0), vec2(70.0)));
         vec3  a   = exp(-(BR * (cam.x + sun.x) + BM * 1.1 * (cam.y + sun.y) + oz));
         if (j < 2) { sR += e.x * a; wR += e.x; }
         if (j == 2) aM = a;
