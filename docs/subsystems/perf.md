@@ -22,6 +22,13 @@ done), 6 (UI overlay done); `SatelliteSim` writes 1-3 in `recordCompute` (cloud 
 compute / flare compute done) and 4 in `recordDraw` (sky background draw done — this is what
 isolates the fullscreen atmosphere/terrain/ocean shader's own cost from the satellite/star point
 draws that follow it in the same render pass; they used to be one fused bucket).
+**Mesh buckets (2026-12-08):** slots 9-13 split three more buckets out — `env_probes` (the probe cube faces),
+`mesh_scene` (shadow maps + the 4x MSAA G-buffer + `mesh_deferred_light.comp`) and `sharp_refl` (the mirror passes:
+bounce G-buffer, `cloud_refl.comp`, SKY_REFL) — in `perf` results, the perf snapshot, the Performance tab and
+`res.py --perf` (columns probes / mesh / refl). They were inside scene_depth and flare_compute before.
+Reference (RTX 3070 Ti, 1920x1009, the user's settings; frame / mesh / refl ms): Starmind at 740 km 15.9 / 0.59 / 0,
+ISS at 70 m 13.6 / 1.64 / 0, a Reflect mirror half the frame 26.5 / 1.14 / 10.7, Starship launch 16.7 / 0.30 / 0;
+`env_probes` 0.00-0.01. The mirror view's cost is the SKY_REFL sky render, not the meshes.
 `SatelliteSim::updateGpuTimingStats()` EMA-smooths the six deltas into `gpuMsSmoothed[6]`,
 displayed in Settings → Performance → "GPU FRAME (ms)" (the Display tab until 2026-10-03) (one-frame-stale, same pattern as
 `peakMagnitude`).

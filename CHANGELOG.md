@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased
+
+A model rendering rework: satellites, stations, rockets and pads are drawn at the window's full resolution with 4x
+anti-aliasing at every preset and render scale, with shadow maps, and are sorted against clouds and air by their real
+depth.
+
+### Changed
+
+- **Models are drawn at full resolution with 4x anti-aliasing, whatever the render scale.** They no longer pass through the sky's render scale and temporal filter: panels, trusses and thin parts stay crisp and steady while you ride with a satellite or lower the render scale, and clouds and plumes no longer leave a low-resolution fringe round a model.
+- **Models sit correctly in the air and cloud.** The haze in front of a distant pad or rocket comes from the sky's own air volume, and a cloud or plume covers only the part of a model that is behind it.
+- **One shared environment probe lights every model in the scene** (reflections and ambient light), refreshed one face a frame. Less video memory, the same picture.
+- Faster with models in view: the ISS filling the frame 17.3 -> 13.6 ms a frame, a Starship launch 18.6 -> 16.7 ms (RTX 3070 Ti, 1920x1009).
+
+### Added
+
+- **Model shadow maps** (Settings -> Photometry, `photometry.mesh_shadow_maps`, on by default). The Sun's shadows on the four largest models in view, and on the one you follow or have selected, come from shadow maps: trusses cast shadows, and neighbours shadow each other (a rocket and its tower, a docked capsule and the station). Shadow edges are softer than before on station close-ups; turning it off restores the built-in shadows.
+- Performance tab: three more GPU buckets (environment probes, model scene, sharp reflections).
+
+### Fixed
+
+- **Aliasing and shimmer on models** when the render scale is below 100% or the camera rides with a satellite.
+- A model hidden behind a cloud or a ridge no longer blooms or glints through it.
+
 ## v1.2.6 — 2026-12-07
 
 A Starmind attitude release: the brightness-mitigated Starmind fly a Sun-tracking floor benchmarked with the

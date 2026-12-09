@@ -1,8 +1,8 @@
 #version 450
 // ── glare_mesh.frag — the glare of a satellite MESH's glint (see glare_mesh.vert) ─────────────
-// include/glare.glsl's pattern, as a sprite's glare (glare.frag). No occlusion test: the glint was
-// found in the mesh's own rendered light (mesh_bloom.frag → glare_find.comp), which the mesh bloom
-// does not test against clouds either.
+// include/glare.glsl's pattern, as a sprite's glare (glare.frag). No occlusion test HERE: the glint was
+// found in the mesh's own rendered light (mesh_bloom.frag → glare_find.comp), and that light is already
+// dimmed by the cloud in front and zeroed behind terrain (mesh_deferred_light.comp's HDR target).
 
 #include "glare.glsl"
 
