@@ -658,6 +658,7 @@ void SatelliteSim::init(VulkanContext &ctx)
         }
         meshRenderer.setCloudTargets(cloudMarchTargetAView, cloudMarchTargetBView, cloudMarchSampler);
         meshRenderer.setLensTextures(noiseTexView, noiseSampler, sceneDepthView, sceneDepthSampler);
+        meshRenderer.setCloudProfile(cv2ProfileBuf); // (null before the clouds' targets exist: they set it again)
         meshRendererInit = true;
         writeMeshSceneDescriptors(ctx);
     }
@@ -4363,7 +4364,13 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
     // The meshes' deferred lighting and resolve (mesh_deferred_light.comp): after the sharp reflections it adds,
     // before the bloom draw and glare_find.comp, which read its HDR output.
     if (meshRendererInit)
+    {
+        // This frame's aerial-perspective volume (recordCloudsV2 has set the mirrored cv2.skyAp.x if it ran).
+        const GpuCloudV2Params *cp = (const GpuCloudV2Params *)cv2ParamsMapped;
+        meshRenderer.setDeferredAp((cp && skyApRanThisFrame && skyApView) ? cp->skyAp : glm::vec4(0.0f),
+                                   cp ? cp->frox : glm::vec4(0.0f, 0.0f, 0.0f, -1.0f));
         meshRenderer.recordLighting(cmd);
+    }
     ctx.writeTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 13);
 
     // (cloud_shadow.comp dispatched here — a fixed 128x128 observer-centred tangent-plane grid,
@@ -5907,6 +5914,12 @@ glm::vec3 SatelliteSim::skyWhiteBalanceDiv() const
 
 void SatelliteSim::writeMeshSceneDescriptors(VulkanContext &ctx)
 {
+    // The aerial-perspective volume for the meshes' lighting (a placeholder 3D view until ensureSkyAp makes it).
+    if (meshRendererInit)
+        meshRenderer.setSkyAp(skyApView ? skyApView : (cv2BvDummyView ? cv2BvDummyView : auroraNoiseView),
+                              skyApSampler ? skyApSampler : (cv2ClampSampler ? cv2ClampSampler : noiseSampler),
+                              (skyApView || cv2BvDummyView) ? VK_IMAGE_LAYOUT_GENERAL
+                                                            : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     if (!meshRendererInit)
         return;
     VkDescriptorImageInfo colorInfo{VK_NULL_HANDLE, meshRenderer.sceneColorView(), VK_IMAGE_LAYOUT_GENERAL};
@@ -6879,6 +6892,10 @@ void SatelliteSim::recordMeshScene(VkCommandBuffer cmd, VulkanContext &ctx, floa
         dp.camRight = glm::vec4(camR * tanX, nearM);
         dp.camUp = glm::vec4(camU * tanY, 1.0f / W);
         dp.camFwd = glm::vec4(camF, 1.0f / H);
+        // The sky's frame for its aerial-perspective volume (ENU at the eye; camera.viewMatrix() is ENU -> view).
+        dp.apEnu = glm::mat4(glm::transpose(glm::mat3(camera.viewMatrix())) * vr);
+        dp.apSun = glm::vec4(glm::vec3(sunDirENU), fovY);
+        dp.apCam = glm::vec4(aspect, 0.0f, 0.0f, 0.0f);
         dp.tone = glm::vec4(cv2Tonemap > 0.5f ? 1.0f : 0.0f, std::clamp(cv2ToneSat, 0.0f, 2.0f),
                             std::clamp(cv2ToneContrast, 0.5f, 2.0f), std::clamp(cv2ToneRange, 0.5f, 2.0f));
         dp.wbDiv = glm::vec4(skyWhiteBalanceDiv(), std::clamp(cv2HighlightRolloff, 0.0f, 1.0f));
@@ -6928,6 +6945,12 @@ void SatelliteSim::recordMeshScene(VkCommandBuffer cmd, VulkanContext &ctx, floa
                                  tabOn ? hazeK * betaM * 2500.0f * std::exp(-std::max(obsR - kEarthRadius, 0.0f) / 2500.0f)
                                        : 0.0f,
                                  0.0f, 0.0f);
+        }
+        // The cloud grid's size: the opacity profile's blocks (0 = none: no cloud in front is read off it).
+        if (cv2ProfileBuf && !cloudsV2Off())
+        {
+            dp.lensB.z = (float)cv2HalfW;
+            dp.lensB.w = (float)cv2HalfH;
         }
         // The pixels the meshes can touch: each one's bounding sphere, projected (a circle in tan space about its
         // centre, as wide as the sphere's far side reaches radially: conservative), with room for moved parts.

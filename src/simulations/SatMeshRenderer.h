@@ -237,8 +237,19 @@ public:
                             // w = 1 the full tiers' veil / 0 SKY_LITE's
         glm::vec4 lensCol;  // rgb = the sky's sunCol, w = the lens flare's gain (0 = none)
         glm::vec4 lensTc;   // the air columns at the Sun's centre (GpuRefraction::sunCol)
-        glm::vec4 lensB;    // x = the haze near clouds x BETA_M, y = its flat-layer optical depth
+        glm::vec4 lensB;    // x = the haze near clouds x BETA_M, y = its flat-layer optical depth, zw = the cloud grid's size
+        // The sky's aerial-perspective volume (mesh_deferred_light.comp airFront):
+        glm::vec4 skyAp{0.0f}; // the clouds' cv2.skyAp this frame (x = 0: no volume): setDeferredAp(), after the clouds
+        glm::vec4 frox{0.0f, 0.0f, 0.0f, -1.0f}; // cv2.frox (w = the tiles' jitter phase): setDeferredAp()
+        glm::mat4 apEnu{1.0f}; // world (ECEF axes) -> the sky's ENU frame at the eye
+        glm::vec4 apSun{0.0f}; // xyz = the Sun's direction (ENU), w = the vertical field of view (rad)
+        glm::vec4 apCam{0.0f}; // x = the aspect ratio
     };
+    // This frame's aerial-perspective volume, once the clouds have recorded it (after recordScene, before
+    // recordLighting): patches the two fields of the params recordScene uploaded.
+    void setDeferredAp(const glm::vec4 &skyAp, const glm::vec4 &frox);
+    // The volume's 3D texture (binding 19; a placeholder 3D view until it exists: never read while skyAp.x is 0).
+    void setSkyAp(VkImageView view, VkSampler smp, VkImageLayout layout);
     static constexpr int kGbufTargets = 4;
     static constexpr VkSampleCountFlagBits kGbufSamples = VK_SAMPLE_COUNT_4_BIT; // (4x is in every device's limits)
     static constexpr int kProbeCubes = 8; // = SatEnvProbes::kProbes
@@ -247,6 +258,9 @@ public:
     // The clouds' composite targets (sat_sky.frag's cloudTargetA / B), for the cloud in front of a mesh: at init and
     // whenever they are recreated.
     void setCloudTargets(VkImageView a, VkImageView b, VkSampler smp);
+    // The cloud march's opacity profile (mesh_deferred_light.comp binding 18; null: the instance buffer stands in
+    // and DeferredParams::lensB.zw must be 0).
+    void setCloudProfile(VkBuffer buf);
     // The sky's noise texture (the lens flare) and the scene depth (what hides the Sun), for the Sun's veiling light
     // and lens flare over mesh pixels: at init and whenever the scene depth is recreated.
     void setLensTextures(VkImageView noise, VkSampler noiseSmp, VkImageView sceneDepth, VkSampler sceneDepthSmp);
@@ -427,6 +441,10 @@ private:
     VkSampler probeCubeSampler = VK_NULL_HANDLE; // not owned
     VkImageView cloudTargetViews[2] = {};        // not owned
     VkSampler cloudTargetSampler = VK_NULL_HANDLE;
+    VkBuffer cloudProfileBuf = VK_NULL_HANDLE; // not owned
+    VkImageView skyApViewH = VK_NULL_HANDLE;   // not owned
+    VkSampler skyApSmp = VK_NULL_HANDLE;
+    VkImageLayout skyApLayout = VK_IMAGE_LAYOUT_GENERAL;
     VkImageView lensViews[2] = {};               // the noise texture, the scene depth (not owned)
     VkSampler lensSamplers[2] = {};
     void createDeferred(VulkanContext &ctx);

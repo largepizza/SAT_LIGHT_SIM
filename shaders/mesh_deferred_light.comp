@@ -27,14 +27,23 @@
 // background already holds: with the display curve 1 - exp(-x), tm(I f + T L) = M + (1 - M)(1 - (1 - bg)^f) exactly
 // (M = tm(T L), bg = tm(I)), ~ M + (1 - M) f bg — so the composite lets (1 - M) f of the background through the mesh.
 // In orbit both are nothing (f = 0, T = 1); a station through the whole atmosphere by day is screened by the sky.
+// That share is the fallback (SKY_LITE, above 1000 km, the volume knocked out). With the sky's aerial-perspective
+// volume (sky_ap.comp, dfr.skyAp.x > 0) the air's light in front of the mesh is read from it at the mesh's distance,
+// as sat_sky.frag reads it in front of terrain (airFront), and added to the mesh's before the tonemap: the share
+// under-read it 2-3x a few km out along the ground (the near air is lit by the full Sun, the horizon's is not), and
+// a launch pad seen from 4 km stood dark and unhazed on hazed terrain.
 //
 // Cloud, exhaust and haze in front of a mesh: the clouds' composite targets (cloud_march.comp's: A = the light
 // scattered toward the eye and its light-weighted distance, B = the transmittance) hold the pixel's WHOLE column, and
-// the sky pass has already put it over the background. A mesh takes the share of it that is nearer than itself — the
-// column as one slab at its light-weighted distance, soft over the mesh's own depth (a burning stage sits inside its
-// exhaust), from the four cloud texels round the pixel: L' = L T_air B_front + A_front, before the tonemap. The march
-// itself no longer stops at a mesh, so the cloud BEHIND a mesh's edge is whole (it used to be cut to the mesh's
-// half-resolution outline).
+// the sky pass has already put it over the background. A mesh takes the share of it that is nearer than itself, from
+// the four cloud texels round the pixel (bilinear): L' = L T_air B_front + A_front, before the tonemap. The share is
+// read off the cloud march's own opacity profile of that ray (cv2Profile: first contact, half opacity, last contact;
+// nothing in front of the first, all of it behind the last), so a rocket in front of a cumulus bank is clear of it and
+// one climbing through it fades with the cloud between. Where the ray has no profile (exhaust, smoke, fog, the far
+// layer) the column stands at its light-weighted distance +-15%, cloud_march.comp's own stand-in; opacity whose
+// distance is nearer than the cloud's first contact (exhaust in front of a far cloud) takes the larger of the two.
+// The march itself no longer stops at a mesh, so the cloud BEHIND a mesh's edge is whole (it used to be cut to the
+// mesh's half-resolution outline). No march is repeated here: fog thinner than its own spread is the approximation.
 //
 // -DMESH_REFL_GBUF: instead writes the sharp-reflection G-buffer (the reflected ray and its weight for the mirror-smooth
 // pixels of an instance picked for sharp reflections) for cloud_refl.comp and sat_sky.frag's SKY_REFL, which run
@@ -73,6 +82,13 @@ layout(set = 1, binding = 6, std140) uniform MeshDeferred {
     vec4 lensCol;  // rgb = sat_sky.frag's sunCol, w = the lens flare's gain (0 = none)
     vec4 lensTc;   // the air columns at the Sun's centre (refrSunCol: Rayleigh, Mie, ozone, haze; x < 0 = the exact path)
     vec4 lensB;    // x = the haze near clouds x BETA_M (per metre of lensTc.w), y = its flat-layer optical depth
+                   // zw = the cloud grid's size (the opacity profile's blocks; 0 = none)
+    // The sky's aerial-perspective volume (airFront below; include/sky_ap.glsl reads these two as cv2.skyAp / cv2.frox):
+    vec4 skyAp;    // the clouds' cv2.skyAp THIS frame: x = 0 no volume (the analytic air stands in), 1 tiles, 2 + limb
+    vec4 frox;     // cv2.frox (w = the tiles' jitter phase)
+    mat4 apEnu;    // world (ECEF axes) -> the sky's ENU frame at the eye (a rotation)
+    vec4 apSun;    // xyz = the Sun's direction (ENU), w = the vertical field of view (rad)
+    vec4 apCam;    // x = the aspect ratio
 } dfr;
 layout(set = 1, binding = 7, rgba16f) uniform writeonly image2D outDisplay;
 layout(set = 1, binding = 8, rgba32f) uniform writeonly image2D outHdr;
@@ -87,6 +103,10 @@ layout(set = 1, binding = 12) uniform sampler2D cloudTargetA; // sat_sky.frag's 
 layout(set = 1, binding = 13) uniform sampler2D cloudTargetB;
 layout(set = 1, binding = 14) uniform sampler2D noiseTex;      // sat_sky.frag's binding 1 (lensFlare)
 layout(set = 1, binding = 15) uniform sampler2D sceneDepthTex; // scene_depth.comp's distance (terrain, the sea)
+// cloud_v2_march.comp's opacity profile per 2x2 block of the cloud grid (cloud_march.comp's binding 26, its layout):
+// x = first contact | half opacity << 12 | T x 254 << 24, y = last contact | ...; all ones = no cloud on the ray.
+// dfr.lensB.zw = the cloud grid's size (0 = no profile: clouds off).
+layout(std430, set = 1, binding = 18) readonly buffer CloudProfile { uvec2 cv2Profile[]; };
 layout(push_constant) uniform PC {
     ivec4 rect; // xy = the first pixel, zw = the size of the rectangle to shade
 } pc;
@@ -96,6 +116,63 @@ layout(push_constant) uniform PC {
 #undef cv2
 
 #include "lens_flare.glsl"
+
+// The sky's aerial-perspective volume (sky_ap.comp, this frame's): the air's own light and optical depth along each
+// screen tile's ray, and the limb volume for rays near the horizon. Not in the reflection G-buffer variant.
+#ifndef MESH_REFL_GBUF
+#define cv2 dfr
+vec3 cv2FroxJitter()   // == include/cloud_lightning.glsl
+{
+    return (cv2.frox.w < 0.0) ? vec3(0.5) : fract(vec3(0.5) + cv2.frox.w * vec3(0.8191725, 0.6710436, 0.5497005));
+}
+#define SKY_AP_TEX
+#define SKY_AP_SET 1
+#define SKY_AP_BINDING 19
+#include "sky_ap.glsl"
+#undef cv2
+// The air between the eye and a mesh at distance t along the pixel's ray (uv, world origin ro from the Earth's centre,
+// direction rd): its own light L (the sky's units, as sat_sky.frag sums it in front of a surface) and its transmittance
+// T. sat_sky.frag's own lookup (its apW / apLimb block and the volume's read after the loop); where that pass runs its
+// per-pixel loop instead (the band without a limb volume) the tile volume stands in. false = no volume this frame.
+bool airFront(vec2 uv, vec3 ro, vec3 rd, float t, out vec3 L, out vec3 T)
+{
+    L = vec3(0.0);
+    T = vec3(1.0);
+    if (dfr.skyAp.x < 0.5) return false;
+    mat3  toEnu  = mat3(dfr.apEnu);
+    vec3  dir    = normalize(toEnu * rd);
+    float obsR   = length(ro);
+    vec3  obsPos = vec3(0.0, 0.0, obsR);
+    vec2  tAtmos = raySphere(obsPos, dir, R_ATMOS);
+    float tStart = max(tAtmos.x, 0.0);
+    if (tAtmos.y <= 0.0 || t <= tStart + 1.0) return true;   // (in orbit beside the mesh: no air between)
+    vec2  tBase  = raySphere(obsPos, dir, R_EARTH);
+    float apL    = ((tBase.x > 0.0) ? min(tAtmos.y, tBase.x) : tAtmos.y) - tStart;
+    bool  limbChord = (obsR > R_ATMOS && tBase.x <= 0.0);
+    float limbZ   = (obsR > R_EARTH) ? -sqrt(max(0.0, 1.0 - (R_EARTH / obsR) * (R_EARTH / obsR))) : 0.0;
+    float limbAtm = (obsR > R_ATMOS) ? -sqrt(max(0.0, 1.0 - (R_ATMOS / obsR) * (R_ATMOS / obsR))) : limbZ;
+    float fovY    = dfr.apSun.w;
+    vec2  apBnd   = skyApBand(fovY);
+    float outside = max(limbZ - dir.z, dir.z - max(limbZ, limbAtm));
+    float apW     = smoothstep(apBnd.x, apBnd.y, outside);
+    bool  apLimb = false, apLimbWrap = false;
+    vec3  apLimbFc = vec3(0.0);
+    if (apW < 1.0 && dfr.skyAp.x > 1.5) {
+        mat3 camToEnu = mat3(toEnu * normalize(dfr.camRight.xyz), toEnu * normalize(dfr.camUp.xyz), -(toEnu * dfr.camFwd.xyz));
+        apLimb = skyApLimbCoord(dir, skyApLimbFrame(camToEnu, fovY, dfr.apCam.x, obsR), skyApLimbZ(obsR, R_EARTH),
+                                tBase.x > 0.0, apLimbFc, apLimbWrap);
+    }
+    float tt = min(t, tStart + apL);
+    vec2  nF = skyApNorm(obsPos, dir, tt);
+    SkyApSum f = skyApReadBoth(uv, skyApSlice(tt, tStart, apL, limbChord), false, apLimb, apLimbFc, apLimbWrap, apW);
+    vec3  BR   = dfr.air.xyz * (1.0 / H_R);         // BETA_R
+    float BM   = dfr.air.w * (1.0 / (1.1 * H_M));   // BETA_M (the extinction's is x 1.1)
+    float cosA = dot(dir, dfr.apSun.xyz);
+    L = SUN_INTENSITY * (phaseR(cosA) * BR * (f.accR * nF.x) + vec3(phaseM(cosA) * BM * (f.accM * nF.y))) + f.shadow * nF.x;
+    T = exp(-(BR * (f.odR * nF.x) + vec3(BM * 1.1 * (f.odM * nF.y))));
+    return true;
+}
+#endif
 
 const vec3 kLum = vec3(0.2126, 0.7152, 0.0722);
 // Vulkan's standard 4x sample positions.
@@ -461,6 +538,31 @@ vec3 toneMap(vec3 L, vec3 volT, vec3 volA)
     return mix(vec3(1.0) - exp(-xe), vec3(1.0) - 1.0 / (vec3(1.0) + xe + 0.5 * xe * xe), dfr.wbDiv.w);
 }
 
+// The share of a cloud texel's composite opacity that is nearer than t (see the header): 0 before the first of three
+// depths, oh at the second, 1 from the third.
+float frontShare3(vec3 k, float oh, float t)
+{
+    return t <= k.x ? 0.0
+         : t < k.y ? oh * (t - k.x) / max(k.y - k.x, 1e-3)
+         : t < k.z ? mix(oh, 1.0, (t - k.y) / max(k.z - k.y, 1e-3)) : 1.0;
+}
+float cv2ProfileDepth(uint code) { return exp2(float(code & 0xFFFu) * (27.0 / 4094.0)); }
+// coord: the texel of the cloud composite (size osz); rsz: the cloud grid's size; gaM: the texel's distance (m).
+float cloudFrontShare(ivec2 coord, ivec2 osz, ivec2 rsz, float gaM, float t)
+{
+    float s = frontShare3(gaM * vec3(0.85, 1.0, 1.15), 0.5, t);
+    if (rsz.x <= 0) return s;
+    ivec2 pb = min((coord * rsz) / max(osz, ivec2(1)), rsz - 1) >> 1;
+    uvec2 pr = cv2Profile[pb.y * ((rsz.x + 1) / 2) + pb.x];
+    if (pr.x == 0xFFFFFFFFu) return s;
+    float tF = cv2ProfileDepth(pr.x), tL = max(cv2ProfileDepth(pr.y), tF);
+    bool  hH = ((pr.x >> 12u) & 0xFFFu) != 0xFFFu;
+    float tH = hH ? clamp(cv2ProfileDepth(pr.x >> 12u), tF, tL) : tL;
+    float oh = hH ? clamp(0.5 / max(1.0 - float(pr.x >> 24u) * (1.0 / 254.0), 0.5), 0.0, 1.0) : 1.0;
+    float c  = frontShare3(vec3(tF, tH, tL), oh, t);
+    return gaM < 0.85 * tF ? max(c, s) : c;
+}
+
 void main()
 {
     if (any(greaterThanEqual(ivec2(gl_GlobalInvocationID.xy), pc.rect.zw))) return;
@@ -512,13 +614,17 @@ void main()
             worldAt(vec2(p) + kSamplePos[s], d[s], t);
             tMin = min(tMin, t);
         }
-    // The air in front (see the header): T to the nearest sample, f = its share of the whole ray's.
-    vec3 airT = vec3(1.0), airF = vec3(0.0);
+    // The air in front (see the header): T to the nearest sample; its own light from the sky's aerial-perspective
+    // volume (airL), else f = its share of the whole ray's (airF: no volume on the lite tiers and above 1000 km).
+    vec3 airT = vec3(1.0), airF = vec3(0.0), airL = vec3(0.0);
     {
-        vec2 ndc = (vec2(p) + 0.5) * vec2(dfr.camUp.w, dfr.camFwd.w) * 2.0 - 1.0;
+        vec2 uvA = (vec2(p) + 0.5) * vec2(dfr.camUp.w, dfr.camFwd.w);
+        vec2 ndc = uvA * 2.0 - 1.0;
         vec3 rd  = normalize(dfr.camFwd.xyz + ndc.x * dfr.camRight.xyz - ndc.y * dfr.camUp.xyz);
         vec3 ro  = frame.camPos.xyz - frame.earthCenter.xyz;
-        vec3 tauF = dfr.air.xyz * atmColumn(ro, rd, tMin, H_R) + dfr.air.w * atmColumn(ro, rd, tMin, H_M);
+        vec3 tauF = vec3(0.0);
+        if (!airFront(uvA, ro, rd, tMin, airL, airT))
+            tauF = dfr.air.xyz * atmColumn(ro, rd, tMin, H_R) + dfr.air.w * atmColumn(ro, rd, tMin, H_M);
         if (max(tauF.x, max(tauF.y, tauF.z)) > 1e-5) {
             vec3 tauA = max(dfr.air.xyz * atmColumn(ro, rd, 0.0, H_R) + dfr.air.w * atmColumn(ro, rd, 0.0, H_M), tauF);
             airT = exp(-tauF);
@@ -530,11 +636,24 @@ void main()
     vec3 volT = vec3(1.0), volA = vec3(0.0);
     {
         vec2 uv = (vec2(p) + 0.5) * vec2(dfr.camUp.w, dfr.camFwd.w);
-        vec4 ga = abs(textureGather(cloudTargetA, uv, 3)) * 1000.0;
-        float kM = 0.25 * dot(vec4(1.0), vec4(1.0) - smoothstep(vec4(tMin), vec4(tMin * 1.25 + 20.0), ga));
-        if (kM > 0.0) {
-            volA = textureLod(cloudTargetA, uv, 0.0).rgb * kM;
-            volT = mix(vec3(1.0), textureLod(cloudTargetB, uv, 0.0).rgb, kM);
+        vec3 Tc = textureLod(cloudTargetB, uv, 0.0).rgb;
+        vec3 Ac = textureLod(cloudTargetA, uv, 0.0).rgb;
+        if (min(Tc.r, min(Tc.g, Tc.b)) < 0.999 || max(Ac.r, max(Ac.g, Ac.b)) > 1e-6) {
+            ivec2 osz = textureSize(cloudTargetA, 0);
+            vec2  tc  = uv * vec2(osz) - 0.5;
+            ivec2 c0  = ivec2(floor(tc));
+            vec2  fr  = tc - vec2(c0);
+            vec4  ga  = abs(textureGather(cloudTargetA, uv, 3)) * 1000.0;   // (0,1) (1,1) (1,0) (0,0)
+            vec4  wB  = vec4((1.0 - fr.x) * fr.y, fr.x * fr.y, fr.x * (1.0 - fr.y), (1.0 - fr.x) * (1.0 - fr.y));
+            const ivec2 kOff[4] = ivec2[4](ivec2(0, 1), ivec2(1, 1), ivec2(1, 0), ivec2(0, 0));
+            ivec2 rsz = ivec2(dfr.lensB.zw);
+            float kM  = 0.0;
+            for (int i = 0; i < 4; ++i)
+                kM += wB[i] * cloudFrontShare(clamp(c0 + kOff[i], ivec2(0), osz - 1), osz, rsz, ga[i], tMin);
+            if (kM > 0.0) {
+                volA = Ac * kM;
+                volT = mix(vec3(1.0), Tc, kM);
+            }
         }
     }
 
@@ -550,7 +669,8 @@ void main()
         float photFrac, glareK;
         vec3  L = shade(g, rg, refl, photFrac, glareK);
         float w = weight[s] * 0.25;
-        disp += w * toneMap(L * airT, volT, volA);
+        // (the air's light: what is in front of the cloud whole, what is behind it through the cloud: half each)
+        disp += w * toneMap(L * airT, volT, volA + airL * mix(vec3(1.0), volT, 0.5));
         hdr  += w * L;
         if (weight[s] > wBest) {
             wBest = weight[s];

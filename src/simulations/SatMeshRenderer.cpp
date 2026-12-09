@@ -1344,7 +1344,9 @@ void SatMeshRenderer::createDeferred(VulkanContext &ctx)
     makeMirrorBuffer(ctx, sizeof(DeferredParams), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, deferredBuf, deferredMem,
                      &deferredMapped, true, "meshDeferred");
     const VkShaderStageFlags c = VK_SHADER_STAGE_COMPUTE_BIT;
-    VkDescriptorSetLayoutBinding b[16] = {
+    VkDescriptorSetLayoutBinding b[18] = {
+        {19, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, c, nullptr}, // the sky's aerial-perspective volume
+        {18, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, c, nullptr}, // the cloud march's opacity profile
         {12, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, c, nullptr}, // the clouds' composite targets
         {13, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, c, nullptr},
         {14, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, c, nullptr}, // the sky's noise texture (the lens flare)
@@ -1363,14 +1365,15 @@ void SatMeshRenderer::createDeferred(VulkanContext &ctx)
         {11, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, c, nullptr}, // SKY_REFL's radiance
     };
     VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    li.bindingCount = 16;
+    li.bindingCount = 18;
     li.pBindings = b;
     vkCreateDescriptorSetLayout(ctx.device, &li, nullptr, &deferredLayout);
-    VkDescriptorPoolSize ps[3] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kGbufTargets + 1 + kProbeCubes + 4},
+    VkDescriptorPoolSize ps[4] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kGbufTargets + 1 + kProbeCubes + 5},
                                   {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1},
-                                  {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 5}};
+                                  {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 5},
+                                  {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1}};
     VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-    pi.poolSizeCount = 3;
+    pi.poolSizeCount = 4;
     pi.pPoolSizes = ps;
     pi.maxSets = 1;
     vkCreateDescriptorPool(ctx.device, &pi, nullptr, &deferredPool);
@@ -1423,6 +1426,31 @@ void SatMeshRenderer::setCloudTargets(VkImageView a, VkImageView b, VkSampler sm
     writeDeferredDescriptors();
 }
 
+void SatMeshRenderer::setSkyAp(VkImageView view, VkSampler smp, VkImageLayout layout)
+{
+    if (view == skyApViewH && smp == skyApSmp && layout == skyApLayout)
+        return;
+    skyApViewH = view;
+    skyApSmp = smp;
+    skyApLayout = layout;
+    writeDeferredDescriptors();
+}
+
+void SatMeshRenderer::setDeferredAp(const glm::vec4 &skyAp, const glm::vec4 &frox)
+{
+    if (!deferredMapped)
+        return;
+    DeferredParams *dp = (DeferredParams *)deferredMapped;
+    dp->skyAp = skyApViewH ? skyAp : glm::vec4(0.0f);
+    dp->frox = frox;
+}
+
+void SatMeshRenderer::setCloudProfile(VkBuffer buf)
+{
+    cloudProfileBuf = buf;
+    writeDeferredDescriptors();
+}
+
 void SatMeshRenderer::setLensTextures(VkImageView noise, VkSampler noiseSmp, VkImageView sceneDepth,
                                       VkSampler sceneDepthSmp)
 {
@@ -1439,6 +1467,14 @@ void SatMeshRenderer::writeDeferredDescriptors()
         return;
     std::vector<VkWriteDescriptorSet> w;
     VkDescriptorImageInfo cl[2], ln[2];
+    VkDescriptorBufferInfo prof{cloudProfileBuf ? cloudProfileBuf : instanceBuf, 0, VK_WHOLE_SIZE};
+    if (prof.buffer)
+        w.push_back({VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, deferredSet, 18, 0, 1,
+                     VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &prof, nullptr});
+    VkDescriptorImageInfo ap{skyApSmp, skyApViewH, skyApLayout};
+    if (skyApViewH && skyApSmp)
+        w.push_back({VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, deferredSet, 19, 0, 1,
+                     VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &ap, nullptr, nullptr});
     for (int i = 0; i < 2; ++i)
         if (lensViews[i] && lensSamplers[i])
         {
