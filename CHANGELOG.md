@@ -22,7 +22,7 @@ depth.
 
 - **Aliasing and shimmer on models** when the render scale is below 100% or the camera rides with a satellite.
 - A model hidden behind a cloud or a ridge no longer blooms or glints through it.
-- With the Sun behind a model, the Sun's lens flare glow no longer shows round it in parts of the sky, which left a black rectangle in the glare.
+- With the Sun behind a model, the Sun's lens flare glow no longer shows round it in parts of the sky, which left a black rectangle in the glare. The Sun's glare and flare now fade with the share of its disc a model covers, so a Sun passing a panel's edge no longer blinks.
 
 ## v1.2.6 — 2026-12-07
 

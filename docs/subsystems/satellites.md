@@ -813,14 +813,26 @@ also now owns the attitude types (`AttTarget`/`AttLaw`/`JointMode`/`AttitudeGrou
       close-up `mesh_scene` 2.89 -> 0.99 ms, total GPU 5.52 -> 3.59 ms).
     `scene_depth.comp` holds no mesh (the sky marches behind one as if it were not there); `sat_sky.frag` reads the
     mesh distance only at the Sun's place on screen (a hull in front of the Sun's disc).
-    INVARIANT: the Sun's veil (glare lobes + corona: 5 taps over the drawn disc) and its lens flare (glow, rays,
-    ghosts: the centre tap) are decided by the same rule in both passes and in EVERY sky variant: a mesh is at a tap
-    when ANY of the pixel's four samples is covered (`sat_sky.frag` reads the distance target != 0;
-    `mesh_deferred_light.comp` `meshAtPx` reads the four G-buffer samples). Issue_20261208_232321: the sky TAA's
-    pure-sky tiles (`-DSKY_ONLY`) compiled the flare's mesh test out, so with the Sun behind a Starmind panel those
-    tiles drew the flare's glow and rays while the limb's tiles (other variants) and the mesh pass did not: a black
-    rectangle on the 32-px tile grid (40 display px at render scale 0.80) in a warm glare (sky (80,70,58) against
-    (4,6,23) inside it at the reporter's view; the 5-tap veil itself already said hidden in every tile).
+    INVARIANT: the Sun's veil (glare lobes + corona) and its lens flare (glow, rays, ghosts) are scaled by the SHARE
+    of the Sun's drawn disc seen past the surfaces in front, computed by one function in both passes and in EVERY sky
+    variant: `sunDiscSeen` in `sat_sky.frag` and in `mesh_deferred_light.comp`, over the same 16 taps
+    (`include/sun_disc_taps.glsl`, a sunflower spiral over the disc: equal areas, so an edge sliding across the disc
+    changes the share in 1/16 steps). A tap is hidden by a mesh when ANY of its pixel's four samples is covered (the
+    sky reads the distance target != 0; the mesh pass `meshAtPx`, the four G-buffer samples) or by the scene depth's
+    surface (the veil: only one nearer than the sea-level sphere, off-screen taps skipped; the flare: any surface,
+    taps clamped to the screen, as its centre test did). The cloud in front stays the veil's 5 taps / the flare's
+    centre. Issue_20261208_232321: (1) the sky TAA's pure-sky tiles (`-DSKY_ONLY`) compiled the flare's mesh test
+    out, so with the Sun behind a Starmind panel those tiles drew the flare's glow and rays while the limb's tiles and
+    the mesh pass did not: a black rectangle on the 32-px tile grid (sky (80,70,58) against (4,6,23) inside it); (2)
+    the flare was then gated by ONE centre tap, so a disc grazing a panel's edge switched the whole-screen glow on and
+    off. With the share, a half-covered disc draws ~80% of the glow (the reporter's trail, frames 55-63: 10.9-12.4 of
+    a 13.9 full level, steps <= 8% a frame, against 5.4 <-> 14.6 before), and across the panel's edge the mesh and
+    the sky beside it differ by <= 3 levels. Cost (RTX 3070 Ti, 1920x1009, the reporter's view, interleaved x3): the
+    sky bucket 1.58 -> 1.60 ms; SKY_LITE +3,520 B (212,312 -> 215,832). The flare's 16 taps run on every pixel (the
+    flare is drawn on all of them), the veil's within 34 deg of the Sun; the addresses are the same for every pixel.
+    Measuring a crossing: `path play` of a report's trail moves a FREE observer, whose `obsDir` is a float vec3: at
+    970 km it lands in ~0.4 m steps, so a model 132 m away jumps 16-32 px between frames and the share with it. Ride
+    with `follow sat= offset=` (double) for a smooth crossing.
     - **The air in front of a mesh comes from the sky's own aerial-perspective volume** (`airFront`, `sky_ap.glsl`,
       deferred set 1 binding 19; `setDeferredAp` hands over this frame's `skyAp` / `frox`), read exactly as
       `sat_sky.frag` reads it in front of terrain. INVARIANT: it is not a share of the background's in-scatter. The

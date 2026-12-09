@@ -542,6 +542,7 @@ vec2 dirToUv(vec3 d, out float z)
     return vec2(dot(d, dfr.camRight.xyz) / dot(dfr.camRight.xyz, dfr.camRight.xyz),
                 -dot(d, dfr.camUp.xyz) / dot(dfr.camUp.xyz, dfr.camUp.xyz)) / max(z, 1e-6) * 0.5 + 0.5;
 }
+#include "sun_disc_taps.glsl"
 // A mesh at pixel q: ANY of its four samples covered, the sky pass's own test (sat_sky.frag reads outDist != 0, which
 // is any covered sample). Sample 0 alone disagreed with it on a lattice truss's partly covered pixels.
 bool meshAtPx(ivec2 q)
@@ -551,18 +552,33 @@ bool meshAtPx(ivec2 q)
         if (texelFetch(gbufDepth, q, s).r > 0.0) return true;
     return false;
 }
-// 1 = nothing in front of the Sun at uv: no mesh, and no terrain (the smooth sea-level horizon does not count: the
-// visible share already holds it).
-float sunSeenAt(vec2 uk, vec3 ro)
+// The share of the Sun's drawn disc (centre uvC, radius rUv in uv-y units) seen past the surfaces in front: sat_sky.frag's
+// sunDiscSeen exactly (the same 16 taps, include/sun_disc_taps.glsl). A tap is hidden by a mesh (meshAtPx) or by the
+// scene depth's surface: for the veil only one nearer than the sea-level sphere (the visible share already holds the
+// horizon), taps off screen skipped; for the flare any surface, taps clamped to the screen.
+float sunDiscSeen(vec2 uvC, float rUv, vec3 ro, bool flare)
 {
-    float dk = textureLod(sceneDepthTex, uk, 0.0).r;
-    if (dk < kNoSurfaceT * 0.5) {
-        vec2  nk  = uk * 2.0 - 1.0;
-        vec3  dk3 = normalize(dfr.camFwd.xyz + nk.x * dfr.camRight.xyz - nk.y * dfr.camUp.xyz);
-        float tSk = raySphere(ro, dk3, R_EARTH).x;
-        if (tSk <= 0.0 || dk < 0.98 * tSk) return 0.0;
+    float aspect = length(dfr.camRight.xyz) / length(dfr.camUp.xyz);
+    float ss = 0.0, ns = 0.0;
+    for (int k = 0; k < SUN_DISC_TAPS; ++k) {
+        vec2 uk = uvC + rUv * vec2(kSunDiscTap[k].x / aspect, kSunDiscTap[k].y);
+        if (flare) uk = clamp(uk, vec2(0.0), vec2(0.99999));
+        else if (any(lessThan(uk, vec2(0.0))) || any(greaterThanEqual(uk, vec2(1.0)))) continue;
+        bool  hid = meshAtPx(ivec2(uk / vec2(dfr.camUp.w, dfr.camFwd.w)));
+        float dk  = textureLod(sceneDepthTex, uk, 0.0).r;
+        if (!hid && dk < kNoSurfaceT * 0.5) {
+            if (flare) hid = true;
+            else {
+                vec2  nk  = uk * 2.0 - 1.0;
+                vec3  dk3 = normalize(dfr.camFwd.xyz + nk.x * dfr.camRight.xyz - nk.y * dfr.camUp.xyz);
+                float tSk = raySphere(ro, dk3, R_EARTH).x;
+                hid = tSk <= 0.0 || dk < 0.98 * tSk;
+            }
+        }
+        ss += hid ? 0.0 : 1.0;
+        ns += 1.0;
     }
-    return meshAtPx(ivec2(uk / vec2(dfr.camUp.w, dfr.camFwd.w))) ? 0.0 : 1.0;
+    return ns > 0.0 ? ss / ns : 1.0;
 }
 vec3 sunLens(vec3 rd, vec2 uv, vec3 ro)
 {
@@ -578,16 +594,16 @@ vec3 sunLens(vec3 rd, vec2 uv, vec3 ro)
         if (z > 0.01) {
             float rUv = dfr.lensA.z * 0.5 / length(dfr.camUp.xyz);   // the drawn radius in uv (y)
             vec3  cs = vec3(0.0);
-            float ss = 0.0, ns = 0.0;
+            float ns = 0.0;
             for (int k = 0; k < 5; ++k) {
                 vec2 o  = (k == 0) ? vec2(0.0) : 0.7 * rUv * vec2((k == 1) ? 1.0 : (k == 2) ? -1.0 : 0.0, (k == 3) ? 1.0 : (k == 4) ? -1.0 : 0.0);
                 vec2 uk = uvS + vec2(o.x / aspect, o.y);
                 if (any(lessThan(uk, vec2(0.0))) || any(greaterThanEqual(uk, vec2(1.0)))) continue;
                 cs += textureLod(cloudTargetB, uk, 0.0).rgb;
-                ss += sunSeenAt(uk, ro);
                 ns += 1.0;
             }
-            if (ns > 0.0) { cloudAtSun = cs / ns; surfAtSun = ss / ns; }
+            if (ns > 0.0) cloudAtSun = cs / ns;
+            surfAtSun = sunDiscSeen(uvS, rUv, ro, false);
         }
         vec3  gCol  = dfr.lensCol.rgb;
         float gs    = 1.0;
@@ -619,10 +635,8 @@ vec3 sunLens(vec3 rd, vec2 uv, vec3 ro)
         vec2  uvS = dirToUv(frame.sunDir.xyz, z);   // (the flare is about the TRUE Sun, as in the sky pass)
         if (z > 0.01) {
             vec2  uc   = clamp(uvS, vec2(0.0), vec2(1.0));
-            float occl = min(dot(textureLod(cloudTargetB, uc, 0.0).rgb, vec3(1.0 / 3.0)), dfr.lensA.y);
-            if (textureLod(sceneDepthTex, uc, 0.0).r < kNoSurfaceT * 0.5) occl = 0.0;
-            if (all(greaterThanEqual(uvS, vec2(0.0))) && meshAtPx(ivec2(uvS / vec2(dfr.camUp.w, dfr.camFwd.w))))
-                occl = 0.0;
+            float occl = min(dot(textureLod(cloudTargetB, uc, 0.0).rgb, vec3(1.0 / 3.0)), dfr.lensA.y)
+                       * sunDiscSeen(uvS, dfr.lensA.z * 0.5 / length(dfr.camUp.xyz), ro, true);
             if (occl > 0.0)
                 lens += lensFlare((uv - 0.5) * vec2(aspect, 1.0), (uvS - 0.5) * vec2(aspect, 1.0), 10.0, 2.0)
                       * vec3(1.4, 1.2, 0.9) * (dfr.lensCol.w * occl);
