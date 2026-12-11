@@ -515,8 +515,8 @@ ground a floor, `camSetEyeDir` carrying the look; under inertial hold the look i
 from orbit looking down Q slides the view toward the screen's top. `camVertFreeWeight()` is the weight of `camUp`
 against the local up: 0 below `camLevelAltKm`, smoothstep to 1 at `kCamVertBlend` (1.25) x it, 1 with auto-level
 off; the move is along the normalised blend, so the direction turns continuously across the limit instead of jumping
-by up to the look's pitch (90 deg looking straight down). The rate is unchanged. Follow mode's Q / E (the satellite's
-frame, `updateFollow`) are untouched.
+by up to the look's pitch (90 deg looking straight down). The rate is unchanged. The direction is `camVertMoveDir()`,
+which Go to's Q / E use too (below).
 
 **Measured.** No snap: `viewMatrix()` was lookAt(az / el, up = Up, North past |el| 88): -87.9 -> -88.1 deg from 420 km
 turned the image by the azimuth (mean change 40 levels); now 8.3 (cloud detail; 2.7 at 10 km). A level camera's frames
@@ -544,6 +544,21 @@ and pressing W never brought anyone down. Inertial hold's fly (`inertialFly`) wa
 camera's right too (rolled 90 at 420 km, D goes straight down with the view held on the stars). Stars frame verified
 (`harness_runs/cam_stars`: held and actual view / eye equal to 0.0000 deg through time, W, drag and roll; `inertial
 state` -> `actual_view_off_deg`, `actual_eye_off_deg`, `roll_deg`).
+
+**Go to flies where you look too** (issue_20261210_183404). `updateFollow`'s step takes free flight's basis: W / S
+along `camFwd`, A / D along `camRightEcef()`, Q / E along `camVertMoveDir()`, then into the object's along / cross /
+radial frame as before. With the aim locked on the object (T), forward is the exact line to it
+(`-followOffset`, this frame's axes: the locked look is last frame's), so W closes the distance and S backs off; a W
+step there stops at half the distance (the 0.5 m/s speed floor could otherwise carry it through the object under
+~0.8 m and flip the view). Everything Go to-specific stays: the speed (0.6 x the distance, boost x10, fine x0.1), the
+`kMaxObsHeightM` reach, the 100 km end (`kFollowLeaveM`), the floor (`followFloorM`, the camera slides along it), the
+typing / console / cinematic gate, a move key ending a Go to flight. Until then Go to stepped along the heading, its
+right and the local up: W never changed the height. Measured (`harness_runs/c02_before` / `c02_after`, the
+reporter's Starmind at 984 km, time paused, `follow log` over each held move): W looking down 30 flew at -0.004 deg
+before, -30.000 after; up 60: W +60.000, S -60.000, D -0.003; rolled 90 (auto-level off) D -90.0 (was 0); Q with
+auto-level on 90.0 from the horizontal at el -30 and +60; with it off, at el -30, 60.0 (along the camera's up, as
+free flight; was 90). Every frame's step / (0.6 x distance x dt) = 1.0000 before and after. The harness's `inertial
+move` drives this movement too.
 
 **Still open.** Bookmarks and
 cinematic keys store az / el only, so they restore level. Settings load restores the elevation and position but faces
