@@ -9,14 +9,11 @@
   or quitting while one plays puts back the clouds, photometry, rosters and render settings you had before it
   started. A stopped tour used to leave its shot's settings in place and saved (cloud coverage 0: "the clouds have
   disappeared").
+
 ### Changed
 
 - **Go to flies where you look, as free flight does.** Riding with an object, W / S move along the view and A / D along the screen's right (rolled with the camera), so looking down and pressing W descends; Q / E follow the same rule as free flight (straight up / down while the horizon auto-levels, along the screen's up when it is free). With the view locked on the object (T), W flies straight at it and S backs away. The speed, the 100 km "Go to ends" distance and the ground floor are unchanged.
-### Changed
-
 - **A large lit satellite in view now dims the stars and the Milky Way as an eye adapting to it would.** The satellite adaptation measures the model's light over the 20-degree field around it (the field an eye adapts to), not over the whole frame: riding 100 m from a sunlit Starmind, the stars and the band lose ~2.9 magnitudes instead of ~0.5, while a model a few pixels across, one in the Earth's shadow, or one off screen still costs nothing.
-### Changed
-
 - **Idle Reflect Orbital mirrors stow knife-edge to both the Sun and the Earth** (`issue_20261210_183029`). A mirror
   with no site to light used to park edge-on to the Sun but with its film facing the ground, so everyone under it saw
   the sunlit Earth mirrored in 2,819 m² of film: idle mirrors shone at mag 0-2 at dusk (the reported one 1.35, 85% of
@@ -24,8 +21,6 @@
   three twilights (an equinox and both solstices) at the reporter's site, idle mirrors brighter than mag 3 drop from
   275 mirror-hours to none. What still shows is the sunlit booms and bus (mag 4-6). The cost, were it real: in the
   dawn-dusk orbit the sail then faces the airflow, about 14 times the drag of the old stow.
-### Changed
-
 - **Brightness-mitigated Starminds keep their mitigation while they climb.** A raising train still flies "open book" (arrays flat, the low-drag pose) in its parking orbit and below 500 km, where the drag of Sun-facing arrays would eat the climb; above 500 km each satellite eases into its on-station attitude over 3 hours. The reporter's raising Starmind at 650 km goes from mag 2.6 to mag 10; raising Starminds bright enough to see in full darkness at Rubin fall about 9x. Starlink and the as-filed Starmind are unchanged.
 - **Brightness-mitigated Starminds no longer flash near twilight.** Their flat underside acted as a mirror whenever the Sun sat just above the Earth's edge as seen from the satellite: one Starmind reached mag -2, a formation of 10 mag -5.6. The mitigated body now flies tilted 4 degrees so the mirror's reflection always misses the Earth; its solar arrays point exactly as before, so it costs no power. The reported flash is now mag 6.8, and on-station Starminds brighter than mag 0 at Rubin drop from 529 satellite-hours on the June solstice night to none.
 
