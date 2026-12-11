@@ -77,6 +77,18 @@ also now owns the attitude types (`AttTarget`/`AttLaw`/`JointMode`/`AttitudeGrou
   **Array power** (`satArrayPowerFrac`, SatPhotometry): the first group tracking the Sun is the array; its tracked
   vector carried down the chain below it (clamp, flare tilt) dotted with the Sun, times the shadow factor. The Info
   window's ORBIT "Power" row shows it for model types ("% of Sun-facing"); `SatModelTool --pass` writes `array_power`.
+  **One-axis arrays and yaw (2026-12-10, issue_20261210_183750):** an array tracking about the cross-track hinge (+Y)
+  of a bus yawed along the velocity (`secondary` +X -> `velocity`) follows only the Sun's in-plane component: its best
+  is cos(beta). Orbit-average share over the sunlit arc (`SatModelTool --pass`, uniform planes, Mar 20 / Jun 21 /
+  Dec 21 2036): 59 / 70 / 70% in the 86-89 deg shells (a dawn-dusk plane 2-6%), 74-82% at 50-55 deg. Yaw steering
+  is `secondary` +X -> `sun` (TRIAD puts +X on the Sun's horizontal direction, so the hinge is square to the Sun):
+  100% at every beta, the nadir face unchanged. Its singular moment is orbit noon in a plane with beta near 0: the bus
+  turns 180 deg about nadir at a peak rate of (orbit rate) / tan(beta) — 0.03 deg/s at beta 64, 0.6 at 5, 6.3 at 0.5
+  deg (1160 km), a flip within seconds below ~0.1 deg; there is no rate cap (the law is closed-form in time). Flown by
+  Qianfan (since 2026-12-10), Starlink V1.5 and the Starmind models. Still yawed along the velocity, power as above:
+  Guowang, OneWeb, Iridium (published: no yaw steering, its flares depend on it), the stations and GEO buses;
+  Starlink V2 Mini / V3 read 49-54% (their 22 deg joint limit too; benchmark-fitted, not changed). Amazon Leo's panel turns
+  about the vertical (published): 76-84%, 71% at beta 0.
   All vectors in a tree use the ROOT's triad coordinates; on the GPU `typeFrames()` builds up to 4
   world frames parents-first into fixed registers (`pickFrame` selects — no dynamically indexed
   local array). `evalGroupPoses()` is the CPU mirror (hand-kept in step with `groupFrame()`).
