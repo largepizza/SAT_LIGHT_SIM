@@ -131,6 +131,10 @@ struct SatOrbitElems
     double argpDot = 0.0, raanDot = 0.0;
     bool forceTumble = false; // a dead satellite: the root group tumbles whatever its law
     bool restJoints = false;  // a train raising in the "open book" configuration (launches): joints at rest
+    // ... leaving it (2026-12-10, SatModel::openBookBelowM): from restEaseT0 the joints go from rest to their law's
+    // angle over restEaseDur, a smoothstep of the progress (satRestEaseAt). restEaseDur 0 = at rest. sat_orbit.comp
+    // reads the same from a launch record's tumble words (flag bit 27).
+    double restEaseT0 = 0.0, restEaseDur = 0.0;
     // A satellite unfolding after its release (launches, 2026-10-19): its stowable parts (SatComponent::stow) go from
     // stowed to deployed as the progress clamp((t - unfoldT0) / unfoldDur, 0, 1) goes 0 -> 1 (satUnfoldAt).
     // unfoldDur 0 = deployed. sat_orbit.comp reads the same from a launch record's tumble words (flag bit 26).
@@ -197,6 +201,18 @@ inline double satUnfoldAt(const SatOrbitElems &e, double tJ2000)
         return 1.0;
     const double p = (tJ2000 - e.unfoldT0) / e.unfoldDur;
     return p < 0.0 ? 0.0 : p > 1.0 ? 1.0 : p;
+}
+// The share of the joints' law angle of a satellite in the open book at t (AttGeometry::restEase): 0 at rest, easing
+// to 1 (SatOrbitElems::restEaseT0 / restEaseDur; sat_orbit.comp gJointsLaw). Without restJoints the law (1).
+inline double satRestEaseAt(const SatOrbitElems &e, double tJ2000)
+{
+    if (!e.restJoints)
+        return 1.0;
+    if (e.restEaseDur <= 0.0)
+        return 0.0;
+    double p = (tJ2000 - e.restEaseT0) / e.restEaseDur;
+    p = p < 0.0 ? 0.0 : p > 1.0 ? 1.0 : p;
+    return p * p * (3.0 - 2.0 * p);
 }
 
 // ── Ground-site mirror aim (TargetedReflector / SunReflectGroundSite) ─────────────────────────

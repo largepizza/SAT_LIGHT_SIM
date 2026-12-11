@@ -2803,6 +2803,12 @@ static bool memberState(const SatelliteSim &sim, const LBatch &B, const LMember 
     return true;
 }
 
+// Leaving the open book (SatModel::openBookBelowM, 2026-12-10): the joints ease from rest to their law's angle over
+// 3 h, a smoothstep of the progress. The joint then turns at most at its law's own rate: s(t) x theta(t) changes at
+// s' theta + s theta', and with s' <= 1.5 / T, theta <= the joint limit (Starmind: 45 / 70 deg) and the law's
+// Sun-tracking rate ~0.063 deg/s, theta x 6 / T < 0.063 deg/s needs T > ~1.9 h for 70 deg.
+static constexpr double kOpenBookEaseS = 3.0 * 3600.0;
+
 // A member's unfolding (2026-10-19): a train member leaves its dispenser stowed and its model's stowable parts
 // (arrays, radiators: SatComponent::stow) unfold over SatModel::unfoldDurS, starting unfoldDelayS (+-15% per member)
 // after its release; a retiree is deployed. t0 / dur as SatOrbitElems::unfoldT0 / unfoldDur (dur 0 = deployed).
@@ -2900,12 +2906,39 @@ static bool memberRecord(const SatelliteSim &sim, const LBatch &B, const LMember
     double uT0 = 0.0, uDur = 0.0;
     memberUnfold(sim, mb, kind, uT0, uDur);
     const bool unfolding = uDur > 0.0 && t < uT0 + uDur;
-    g.typeConst = (uint32_t)so.typeIdx | ((so.constIdx & 0xFFu) << 16) | (kind == 0 ? (1u << 25) : 0u) |
-                  (unfolding ? (1u << 26) : 0u);
+    // Open book only where the drag buys something (2026-12-10, issue_20261210_183859): a model with
+    // "open_book_below_km" (SatModel::openBookBelowM) leaves it when its climb passes that height, its joints easing
+    // from rest to its on-station law over kOpenBookEaseS (bit 27: the tumble words hold the ease's progress as
+    // bit 26 holds the unfolding's; never both, the ease starts after the unfolding ends). Below it, and for every
+    // model without the key (Starlink, the as-filed Starmind), the whole raise is open book, as before.
+    bool openBook = kind == 0, easing = false;
+    double eT0 = 0.0;
+    if (kind == 0 && !unfolding && so.typeIdx < sim.satTypes.size() && sim.satTypes[so.typeIdx].model &&
+        sim.satTypes[so.typeIdx].model->openBookBelowM > 0.0)
+    {
+        const double rX = kR + sim.satTypes[so.typeIdx].model->openBookBelowM;
+        if (rX < mb.rSlot)
+        {
+            // memberState's climb: the radius goes linearly from the parking orbit to the slot over [sRaise, +tRamp].
+            const double f = glm::clamp((rX - B.rPark) / std::max(mb.rSlot - B.rPark, 1.0), 0.0, 1.0);
+            eT0 = std::max(mb.sRaise + f * mb.tRamp, uT0 + uDur);
+            if (t >= eT0 + kOpenBookEaseS)
+                openBook = false;
+            else
+                easing = true;
+        }
+    }
+    g.typeConst = (uint32_t)so.typeIdx | ((so.constIdx & 0xFFu) << 16) | (openBook ? (1u << 25) : 0u) |
+                  (unfolding ? (1u << 26) : 0u) | (easing ? (1u << 27) : 0u);
     if (unfolding)
     {
         g.tumbleRate = (float)(1.0 / uDur);
         g.tumblePhase = (float)((tEpoch - uT0) / uDur);
+    }
+    else if (easing)
+    {
+        g.tumbleRate = (float)(1.0 / kOpenBookEaseS);
+        g.tumblePhase = (float)((tEpoch - eT0) / kOpenBookEaseS);
     }
     ce = SatOrbitElems{};
     ce.kepler = true;
@@ -2917,7 +2950,10 @@ static bool memberRecord(const SatelliteSim &sim, const LBatch &B, const LMember
     ce.rSatM = el.a;
     ce.ecc = el.e;
     ce.incl = el.i;
-    ce.restJoints = kind == 0;
+    ce.restJoints = openBook;
+    ce.restEaseT0 = eT0; // (also once past it: harness `state` rest_ease_t0)
+    if (easing)
+        ce.restEaseDur = kOpenBookEaseS;
     if (unfolding)
     {
         ce.unfoldT0 = uT0;
@@ -10991,7 +11027,7 @@ nlohmann::json SatelliteSim::launchJitterJson(int maxBatches)
 }
 
 // Selects the nearest drawn train member (kind 0) or retiree (1) above the horizon (harness `launch select`).
-bool SatelliteSim::launchSelect(int kind, std::string &msg, int member)
+bool SatelliteSim::launchSelect(int kind, std::string &msg, int member, bool easing)
 {
     if (!launchState)
         return false;
@@ -11005,10 +11041,15 @@ bool SatelliteSim::launchSelect(int kind, std::string &msg, int member)
         const SlotInfo &si = L.slots[s];
         if (!si.shown || (int)(si.owner % 2) != kind || (member >= 0 && (int)si.m != member))
             continue;
-        const glm::dvec3 P = satOrbitStateAt(L.elems[s], (double)simDayJ2000 * 86400.0 + simSecInDay).posEci;
+        const double tNow = (double)simDayJ2000 * 86400.0 + simSecInDay;
+        // (2026-12-10, harness `easing=1`) only a member leaving its open book now (SatModel::openBookBelowM), anywhere
+        if (easing && !(L.elems[s].restJoints && L.elems[s].restEaseDur > 0.0 && tNow > L.elems[s].restEaseT0 &&
+                        tNow < L.elems[s].restEaseT0 + L.elems[s].restEaseDur))
+            continue;
+        const glm::dvec3 P = satOrbitStateAt(L.elems[s], tNow).posEci;
         const glm::dvec3 rel = P - eye;
         const double d = glm::length(rel);
-        if (glm::dot(rel / d, up) < 0.05 || d >= best)
+        if ((!easing && glm::dot(rel / d, up) < 0.05) || d >= best)
             continue;
         best = d;
         bestSlot = (int)s;

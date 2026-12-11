@@ -365,7 +365,7 @@ std::vector<GroupPose> evalGroupPoses(const std::vector<AttitudeGroup> &groups, 
         }
 
         GroupPose pose = pre;
-        if (!jointsAtZero && !geo.jointsRest && g.jointMode != JointMode::None)
+        if (!jointsAtZero && !(geo.jointsRest && geo.restEase <= 0.0) && g.jointMode != JointMode::None)
         {
             glm::dvec3 k = glm::normalize(pre.R * glm::dvec3(g.jointAxis));
             double theta = 0.0;
@@ -398,6 +398,8 @@ std::vector<GroupPose> evalGroupPoses(const std::vector<AttitudeGroup> &groups, 
                 }
                 theta = std::clamp(theta, -lim, lim);
             }
+            if (geo.jointsRest)
+                theta *= std::min(geo.restEase, 1.0); // easing out of the open book (sat_orbit.comp: gJointsLaw)
             glm::dmat3 Rj = axisAngle(k, theta);
             glm::dvec3 pivot = pre.R * origin[gi] + pre.t; // hinge point (root: body origin)
             pose.R = Rj * pre.R;
@@ -723,6 +725,7 @@ bool loadSatModel(const std::string &path, const std::string &id, SatModel &out,
         {
             out.unfoldDelayS = std::max(0.0, j["deployment"].value("unfold_delay_s", 0.0));
             out.unfoldDurS = std::max(0.0, j["deployment"].value("unfold_s", 0.0));
+            out.openBookBelowM = std::max(0.0, j["deployment"].value("open_book_below_km", 0.0)) * 1000.0;
         }
         // Provenance (benchmarking M4) — informational; SatModelTool reports coverage.
         // An entry names one `subject` or several `subjects` sharing the same provenance.

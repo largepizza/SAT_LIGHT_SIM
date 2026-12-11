@@ -313,6 +313,26 @@ also now owns the attitude types (`AttTarget`/`AttLaw`/`JointMode`/`AttitudeGrou
   Main roster at Rubin, mean Starmind count brighter than mag 6 above 10 deg in full darkness, as filed -> mitigated:
   equinox 4,201 -> 43, Jun 21 8,341 -> 236, Dec 21 3,449 -> 30 (twilight 29,275 -> 4,661; 49,881 -> 14,237; 15,438 ->
   2,811). Scripts: the session's scratch `make_bench2.py` / `analyze.py` / `power.py` (not kept); the method is above.
+- **The mitigated bus is pitched 4 deg (2026-12-10, issue_20261210_184407).** With a nadir-locked bus the film's
+  mirror direction reaches the ground only while the Sun is just above the satellite's limb, but the Beckmann lobe
+  (alpha 0.03) reaches observers low toward the Sun: the reporter's 30 deg-shell Starmind at 692 km, Sun 0.51 deg
+  above the solid limb, mirror direction 0.51 deg clear of the limb, observer 1.98 deg off it (half-vector 1.03 deg,
+  0.70 of the lobe peak): I_sun 1,662, mag -3.07 above the atmosphere, -1.99 apparent, -5.57 for its formation of 10
+  (350 m apart = 0.009 deg at 2,207 km: one point). Brighter than apparent mag 0 for 37 s (single) / 53 s
+  (formation), never brighter than -2. `make_starmind_mitigated.py` pitches the bus `BUS_PITCH_DEG` about Y (bus
+  primary axis `(sin p, 0, cos p)`: the film leans away from the Sun's side) and shrinks the array gimbal limit by the
+  same angle (45 -> 41, SSO 70 -> 66 from the bus's zenith), so the arrays' pose and power are unchanged (orbit
+  average 100% on both shells). The mirror direction moves 2p clear of the limb. Pitch vs the reporter's instant,
+  apparent single / formation: 1 deg -0.87 / -3.4; 2 deg +0.95 / -1.6 (30 s brighter than 0); 3 deg +3.51 / +0.9;
+  4 deg +6.80 / +4.3 (in app: 6.77, parity dmag -1.7e-5). Rubin, main roster only (launches off), Starmind-hours
+  per night brighter than mag 0 at el >= 0, Jun 21 dark: 529 -> 0 (other nights 0 -> 0); brighter than mag -2: 47 ->
+  0; brighter than 2.5 (a formation of 10 brighter than 0): 1,458 -> 0. Brighter than 6 above 10 deg, Jun 21 dark
+  1,815 -> 1,006, twilight +0.04 to +3%. With launches on, what is left brighter than 0 comes from launch records
+  (the open book below 500 km, retirees): dark mean of the three nights 195 -> 4.
+  Not modelled: the limb air the Sun's ray crosses (tangent height 27 km here) would dim such a flash ~1 mag and
+  redden it (ozone tau 0.7-1.2, Rayleigh 0.14, refraction flattening 0.8; disc-averaged transmission ~0.38); `litFactor`
+  is a hard-sphere penumbra for every satellite, so adding it is its own change. The film's 0.90 reflectance / alpha
+  0.03 is an estimate fitted to the V2 Mini (7.90 vs 7.87 observed), not a measurement of Starmind.
 - **Provenance** (`sources` block in a model file, milestone M4): entries `{subject | subjects[],
   status: sourced|derived|estimate|calibrated, value, source}` — `SatModel::sources`, checked by
   `unexplainedModelParts()`. Every group, component and model-local material must be covered;

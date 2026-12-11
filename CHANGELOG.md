@@ -24,6 +24,10 @@
   three twilights (an equinox and both solstices) at the reporter's site, idle mirrors brighter than mag 3 drop from
   275 mirror-hours to none. What still shows is the sunlit booms and bus (mag 4-6). The cost, were it real: in the
   dawn-dusk orbit the sail then faces the airflow, about 14 times the drag of the old stow.
+### Changed
+
+- **Brightness-mitigated Starminds keep their mitigation while they climb.** A raising train still flies "open book" (arrays flat, the low-drag pose) in its parking orbit and below 500 km, where the drag of Sun-facing arrays would eat the climb; above 500 km each satellite eases into its on-station attitude over 3 hours. The reporter's raising Starmind at 650 km goes from mag 2.6 to mag 10; raising Starminds bright enough to see in full darkness at Rubin fall about 9x. Starlink and the as-filed Starmind are unchanged.
+- **Brightness-mitigated Starminds no longer flash near twilight.** Their flat underside acted as a mirror whenever the Sun sat just above the Earth's edge as seen from the satellite: one Starmind reached mag -2, a formation of 10 mag -5.6. The mitigated body now flies tilted 4 degrees so the mirror's reflection always misses the Earth; its solar arrays point exactly as before, so it costs no power. The reported flash is now mag 6.8, and on-station Starminds brighter than mag 0 at Rubin drop from 529 satellite-hours on the June solstice night to none.
 
 ## v1.2.7 — 2026-12-09
 
