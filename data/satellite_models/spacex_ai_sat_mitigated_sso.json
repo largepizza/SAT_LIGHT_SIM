@@ -40,9 +40,9 @@
             "name": "bus",
             "primary": {
                 "axis": [
-                    0,
-                    0,
-                    1
+                    0.069756,
+                    0.0,
+                    0.997564
                 ],
                 "target": "nadir"
             },
@@ -78,7 +78,7 @@
                     -1
                 ],
                 "target": "sun",
-                "limit_deg": 70.0
+                "limit_deg": 66.0
             }
         },
         {
@@ -1851,7 +1851,7 @@
         {
             "subject": "array_track",
             "status": "estimate",
-            "value": "both wings on one gimbal about the span axis, tracking the Sun but never pointing the cells less than 20 deg above the satellite's horizon (gimbal within 70 deg of zenith)",
+            "value": "both wings on one gimbal about the span axis, tracking the Sun but never pointing the cells less than 20 deg above the satellite's horizon (gimbal within 66 deg of the bus's zenith, which the bus pitch tilts 4 deg toward the Sun)",
             "source": "SPECULATIVE: SpaceX states no mitigation for Starmind (sdross0/orbital-datacenter-brightness ASSUMPTIONS.md rev. 5; FCC DA 26-1273 imposes none). Chosen by the 2026-12-07 attitude benchmark (tools/make_starmind_mitigated.py docstring): Mallama, Cole, Harrington & Maley 2023 (arXiv:2306.06657) section 5 (SpaceX private communication): 'Gen 2 Starlinks place the solar arrays edge-on to the Earth's limb' - a 22 deg clamp at 550 km, which at the Starmind shells' 686-1002 km turns the array's back to the Sun; the floor keeps tracking past the limb instead. SpaceX, 'Brightness Mitigation Best Practices for Satellite Operators' (2022, api.starlink.com/public-files/BrightnessMitigationBestPracticesSatelliteOperators.pdf): terminator tracking costs ~25% of power."
         },
         {
@@ -1921,6 +1921,12 @@
             "status": "estimate",
             "value": "STOWED (2026-10-20, issue 20261019_223922): a 10 x 3 m bus cannot lie across a Starship's ~8 m payload bay (the bus alone needs a 10.4 m circle), so it folds in half about its middle (y axis, the hinge 0.51 m above it on the nadir side): stowed it is 6.2 x 5.2 x 2.1 m (tools/make_rocket_models.py, 2026-11-30; wing packs 1 m wide at the bus edges, each radiator an 18-cm pack on its face). Eight stack along the ship's axis in its ~17 m bay (2.16 m pitch). After release: 10 min (+-15%), then the bus unfolds over the first 2.2 min, the radiators over the next 2.5, the wings over the last 6",
             "source": "Fit: SpaceX Starship payload user's guide (2020): 8 m usable diameter, 17.24 m cylindrical payload height (22 m with the nose); the fold scheme is an estimate, nothing about Starmind's stowage is published."
+        },
+        {
+            "subject": "bus",
+            "status": "estimate",
+            "value": "nadir-pointing bus pitched 4 deg about its Y axis, the nadir film tilted away from the Sun's azimuth",
+            "source": "SPECULATIVE: SpaceX states no mitigation for Starmind (sdross0/orbital-datacenter-brightness ASSUMPTIONS.md rev. 5; FCC DA 26-1273 imposes none). SpaceX, 'Brightness Mitigation Best Practices for Satellite Operators' (2022, api.starlink.com/public-files/BrightnessMitigationBestPracticesSatelliteOperators.pdf): SpaceX 'will orient the flat satellite nadir surface so that the specular peak never intersects Earth'. The pitch keeps the film's mirror direction 8 deg clear of the Earth's limb, beyond its lobe (issue_20261210_184407; tools/make_starmind_mitigated.py docstring)."
         },
         {
             "subjects": [
