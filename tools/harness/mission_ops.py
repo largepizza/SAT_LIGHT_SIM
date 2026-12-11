@@ -4,7 +4,7 @@ traced through its phases, with PASS / FAIL per vehicle x phase.
 
     python tools/harness/mission_ops.py run                      # numeric traces at the default epochs (~2-4 min)
     python tools/harness/mission_ops.py run --captures           # + per-phase captures and contact sheets (~20 min)
-    python tools/harness/mission_ops.py run --vehicle falcon9 --epochs 2036-11-22
+    python tools/harness/mission_ops.py run --vehicle falcon9 --epochs 2040-12-08
     python tools/harness/mission_ops.py report <run dir>         # re-evaluate a run's stored traces (no app)
 
 One app (tools/harness/live.py, its own live folder) serves the whole run. For each epoch it asks
@@ -35,7 +35,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, "..", ".."))
 OUT_ROOT = os.path.join(REPO, "harness_runs", "mission_ops")
 
-DEFAULT_EPOCHS = ["2036-11-22", "2031-06-01", "2026-11-05"]
+DEFAULT_EPOCHS = ["2040-12-08", "2031-06-01", "2026-11-05"]
 
 PHASES = ["pad_liftoff", "ascent", "max_q", "meco_staging", "booster_recovery", "upper_ascent", "fairing_sep",
           "insertion", "coast", "deployment", "raising", "arrival", "retiree_deorbit", "docking", "upper_deorbit",
@@ -87,7 +87,9 @@ THRESHOLDS = [
     ("deployment", "min_stage_gap_2h_m", ">", 1.0, "", "nor through the stage"),
     ("deployment", "min_stage_gap_after_orbit_m", ">", 500.0, "", "the train drifts away: no member comes back to the stage an orbit later"),
     ("raising", "max_proper_accel_after_2_5d_m_s2", "<", 0.3, "", "a gentle climb once the release offset is gone (the radius ramp's corners: 0.1-0.25 m/s per s)"),
-    ("raising", "descend_after_2_5d_m_max", "<", 200.0, "", "the climb does not sink (raising is monotonic)"),
+    # (600 since 2026-12-11: the drop between two 600-s samples includes the member's own ring orbit, which breathes
+    # +-rho/2 in radius once an orbit: 104-110 m at Starmind's old 0.35 km rings, 445 m at 1.5 km, the ratio of the radii)
+    ("raising", "descend_after_2_5d_m_max", "<", 600.0, "", "the climb does not sink (raising is monotonic but for the ring orbit's own breathing)"),
     ("raising", "max_1s_step_over_circular_m", "<", 100.0, "", "no position jumps while raising"),
     ("arrival", "pos_err_m_max", "<", 50.0, "", "arrives on its slot"),
     ("arrival", "vel_err_m_s_max", "<", 1.0, "", "at the slot's velocity"),
@@ -243,6 +245,10 @@ def evaluate_trace(tr):
                 continue
             v, ok = check_one(po, metric, op, limit)
             if v is None or ok is None:
+                continue
+            # (-1 = never sampled: the stage had re-entered before a member was 3/4 of an orbit old. Its deorbit
+            # burn is 0.6-1.4 h after the deployment, hashed per launch: zhuque3 / Guowang 2040-12-08, 0.63 h.)
+            if metric == "min_stage_gap_after_orbit_m" and v == -1.0:
                 continue
             st = "PASS" if ok else ("WARN" if owner == "landing" else "INFO" if owner == "info" else "FAIL")
             res["checks"].append({"metric": metric, "value": v, "op": op, "limit": limit, "status": st, "why": why})

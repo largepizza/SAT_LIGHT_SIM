@@ -384,11 +384,11 @@ struct LPad
     double onlineT = -1e300;       // the deployment era: built from this date (the earliest of its sites)
     bool fictional = false;
     // What stands here by date (2026-10-21): (from J2000 s, kind; -1 = nothing), sorted; `kind` above is the last
-    // (the 2036 pad, drawn at every date with the deployment era off). Built by buildPads from the sites'
+    // (the 2040 pad, drawn at every date with the deployment era off). Built by buildPads from the sites'
     // pad_history or their vehicles' online dates (39A: Shuttle pad, Falcon from 2017, its Starship tower 2027-03).
     std::vector<std::pair<double, int>> kindHist;
 };
-// The pad's kind at t (-1 = not there), with its time-dependent radii. era false: the 2036 pad always.
+// The pad's kind at t (-1 = not there), with its time-dependent radii. era false: the 2040 pad always.
 static int padKindAt(const LPad &p, double t, bool era)
 {
     if (!era)
@@ -1241,7 +1241,7 @@ static void buildPads(SatelliteSim::LaunchState &L)
     }
     // Each pad's history (2026-10-21): per site its pad_history, else a pad from its online date (kind 0) raised to
     // each vehicle's kind from the date that vehicle flies there (onlineFor: 39A's Starship tower); the pad is the
-    // largest of its sites' kinds at each change point. The 2036 kind (`kind`) is unchanged.
+    // largest of its sites' kinds at each change point. The 2040 kind (`kind`) is unchanged.
     auto siteKindAt = [&](size_t si, double t) {
         const launch::Site &st = L.cat.sites[si];
         if (!st.padHistory.empty())
@@ -1294,7 +1294,7 @@ static void buildPads(SatelliteSim::LaunchState &L)
             if (pd.kindHist.empty() || pd.kindHist.back().second != k)
                 pd.kindHist.push_back({t, k});
         }
-        // The 2036 pad keeps the kind buildPads gave it (and its landing zone); the era draws the history.
+        // The 2040 pad keeps the kind buildPads gave it (and its landing zone); the era draws the history.
         pd.onlineT = 1e300;
         for (const auto &h : pd.kindHist)
             if (h.second >= 0)
@@ -1521,6 +1521,8 @@ static void buildPlanes(SatelliteSim::LaunchState &L, const std::vector<SatOrbit
             return a.key < b.key || (a.key == b.key && (a.plane < b.plane || (a.plane == b.plane && a.b < b.b)));
         });
         co.curve.fit(dp.startT, dp.completeT, dp.steep, L.cat.referenceT, co.N > 0.0 ? dp.present / co.N : 0.0);
+        if (dp.mid > 0.0 && dp.mid < 1.0)
+            co.curve.m = dp.mid; // a late centre: a slow start (Starmind 0.6)
         double cum = 0.0;
         for (const FB &f : fb)
         {
@@ -11187,7 +11189,7 @@ void SatelliteSim::buildLaunchSettingsSection(const UIInput &inp, UIRenderer &ui
                     tx(Txt::TipEveryConstellationIsKeptFlyingEach)))
         launchesEnabled = on;
     bool eraOn = launchDeployEra;
-    if (uiToggleRow(inp, ui, "LaunchEra", 0, tx(Txt::LblDeploymentEra20192036), eraOn,
+    if (uiToggleRow(inp, ui, "LaunchEra", 0, tx(Txt::LblDeploymentEra20192040), eraOn,
                     tx(Txt::TipTheConstellationsAreBuiltUpBy)))
         launchDeployEra = eraOn;
     if (!launchesEnabled)
@@ -16237,7 +16239,7 @@ nlohmann::json SatelliteSim::missionSubjectJson(const MissionSubject &s) const
 }
 
 // ── The deployment era (2026-10-20) ──────────────────────────────────────────────────────────────────
-// The constellations are BUILT UP between the late 2010s and 2036: every plane a program's "deployment" block covers is
+// The constellations are BUILT UP between the late 2010s and 2040: every plane a program's "deployment" block covers is
 // first filled by launches along the block's S-curve (LPlane::fillT, buildPlanes), and a slot is not there before its
 // first fill arrives; stations, the 2020 benchmark shells and the debris field follow "roster_history" (count over
 // time, members in a hashed order). rosterLife holds each roster satellite's born / gone second (since the Kessler

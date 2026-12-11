@@ -479,7 +479,7 @@ layout(set = 0, binding = CLOUD_PARAMS_BINDING) uniform CloudParams {
     // glow N2+ blue), z "Arc systems" (0 = every sheet alike, the old even rings; 1 = sheets grouped into a few
     // bright arc systems), w "Storm red glow" (the 630-nm red equatorward of the oval in storms).
     vec4  auroraStorm;
-    // -- The night key light (944 -> 960; was auroraSky, unread since 2026-10-28): the Moon and the 2037 supernova as one
+    // -- The night key light (944 -> 960; was auroraSky, unread since 2026-10-28): the Moon and the 2041 supernova as one
     // directional source (SatelliteSim::nightKeyLightENU): xyz = direction (ENU), w = its light vs the full Moon.
     // w = 0: no supernova up, sat_sky.frag uses the Moon (moonDirENU) as before.
     vec4  nightKeyENU;

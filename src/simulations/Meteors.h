@@ -30,7 +30,7 @@ struct Shower
     double radiantSpreadDeg; // the radiant's spread (sporadic: its sources' widths)
 };
 
-constexpr int kGreatComet = 12; // the Great Comet of 2037's debris (2026-10-30): its activity is a function of TIME, not of the
+constexpr int kGreatComet = 12; // the Great Comet of 2041's debris (2026-10-30): its activity is a function of TIME, not of the
                                 // Sun's longitude (a one-time event: see cometStorm())
 constexpr int kSporadic = 13;   // the last entry: the sporadic background (its radiants drawn per meteor). Its generator seed
                                 // is still the old row number 12 (Meteors.cpp), so no sporadic meteor moved when the comet row was added
@@ -49,10 +49,10 @@ glm::dvec3 radiantEci(int s, double lamDeg);
 double zhrAtTime(int s, double t);
 glm::dvec3 radiantEciAtTime(int s, double t);
 double speedKmsAtTime(int s, double t);
-// The Great Comet of 2037's meteor storm (2026-10-30; CLAUDE.md "Meteors"): Earth crossing the cloud of big grains the comet
-// shed round its sungrazing perihelion (2037-02-17), which it meets only round its closest approach to the comet (560,000 km,
+// The Great Comet of 2041's meteor storm (2026-10-30; CLAUDE.md "Meteors"): Earth crossing the cloud of big grains the comet
+// shed round its sungrazing perihelion (2041-04-30), which it meets only round its closest approach to the comet (560,000 km,
 // tPeak). The ZHR spikes there (half-maximum ~1.4 h before, ~1.8 h after; nothing before ~14 h ahead of it) and a residual
-// fades through 2037. [t0, t1]: ZHR >= ~10.
+// fades through 2041. [t0, t1]: ZHR >= ~10.
 struct CometStorm { double tPeak, t0, t1, zhrPeak; };
 const CometStorm &cometStorm();
 // Meteoroids per km^2 per hour brighter than absolute magnitude +6.5 for a ZHR and population index (Koschack &

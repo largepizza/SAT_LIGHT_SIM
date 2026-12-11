@@ -441,13 +441,14 @@ void SatelliteSim::init(VulkanContext &ctx)
         std::ofstream sentinelOut(crashSentinelPath, std::ios::trunc);
     }
 
-    // Fixed start time: 2036-11-22 02:06:22 UTC (the first intro's California twilight; the harness's default
-    // moment, which baselines and scripts assume). The intro sets its own moment since 2026-11-13 (kIntroSimStartJ2000S).
+    // Fixed start time: 2040-12-08 02:06:22 UTC (the harness's default moment, which baselines and scripts assume):
+    // two weeks after the FCC's date for the whole Starmind constellation (2040-11-25, where the deployment era's
+    // Starmind block ends), the Moon a 19% evening crescent. The intro sets its own moment (kIntroSimStartJ2000S).
     // J2000.0 = 2000-01-01 12:00:00 UTC = Unix 946728000
-    // 2036-06-21 00:00:00 UTC = Unix 2097619200 = 1150891200 s from J2000
-    // It was 2036-11-21 20:51:21 under the old Earth rotation angle (no GMST term); + kGmstShiftS turns the
-    // Earth back to that view. Stored split so float deltaT stays small regardless of time-warp distance.
-    constexpr int64_t kInitWholeSec = 1150891200LL + 153 * 24 * 60 * 60 + 20 * 60 * 60 + 51 * 60 + 21 + (int64_t)kGmstShiftS;
+    // Until 2026-12-10 the story ran four years earlier and this was 2036-11-22 02:06:22 UTC (a 17% crescent): the
+    // same time of day 1477 days = 50 lunations on. Stored split so float deltaT stays small regardless of
+    // time-warp distance.
+    constexpr int64_t kInitWholeSec = 1291817182LL; // 2040-12-08T02:06:22Z, s since J2000
     simDayJ2000 = kInitWholeSec / 86400LL;
     simSecInDay = (double)(kInitWholeSec % 86400LL);
     simInitDayJ2000 = simDayJ2000;
@@ -3293,7 +3294,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             cp.terrainMaterialStrength = terrainMaterialStrength;
             cp.terrainTextureStrength = terrainTextureStrength;
             cp.terrainDebugView = (float)terrainDebugView;
-            cp.terrainErosion = glm::vec4(terrainErosionStrength, terrainErosionBranch, terrainNightSkyLight, terrainSkyLight); // (the 2037 supernova lights through the night key, nightKeyENU)
+            cp.terrainErosion = glm::vec4(terrainErosionStrength, terrainErosionBranch, terrainNightSkyLight, terrainSkyLight); // (the 2041 supernova lights through the night key, nightKeyENU)
         }
         cp.cloudOpacityScale = cloudOpacityScale;
         cp.cityLightBlurLod = 0.0f; // unread since 2026-10-06 (the blur under cloud was removed)
@@ -12363,7 +12364,8 @@ void SatelliteSim::rebuildRoster(VulkanContext &ctx)
 
 // photometry.brightness_mitigation: every entry with a mitigated variant flies it (or its own type again). The orbits,
 // random streams and indices are unchanged (a type does not move a satellite), but the roster is rebuilt whole: the
-// GPU records carry the type, and the Kessler world hashes the types (the shipped prebake is the unmitigated sky's).
+// GPU records carry the type. The Kessler world is the SAME either way (buildWorld gives a variant its base type:
+// one shipped prebake serves both, 2026-12-11).
 void SatelliteSim::applyConstMitigation(VulkanContext &ctx)
 {
     if (constMitigation == constMitigationApplied)
@@ -19236,6 +19238,7 @@ void SatelliteSim::loadDefinitions()
         }
         c.clusterAltJitterM = jc.value("cluster_alt_jitter_km", 0.0f) * 1000.0f;
         c.clusterPhaseJitter = jc.value("cluster_phase_jitter", 0.0f);
+        c.walkerPhasing = jc.value("walker_phasing", -1.0f);
         c.clusterRaanJitterRad = glm::radians(jc.value("cluster_raan_jitter_deg", 0.0f));
         c.clusterInclJitterRad = glm::radians(jc.value("cluster_incl_jitter_deg", 0.0f));
         c.raanSpreadRad = glm::radians(jc.value("raan_spread_deg", 0.0f));
@@ -20296,6 +20299,7 @@ void SatelliteSim::buildOrbits()
                     const float f = g.shells > 1 ? (float)k / (float)(g.shells - 1) : 0.5f;
                     const float alt = glm::mix(g.altMinM, g.altMaxM, f);
                     const float incl = g.sso ? computeSSOInclination(alt) : glm::mix(g.inclMin, g.inclMax, f);
+                    float shellPhase0 = 0.0f; // walker_phasing: the start of this shell's first plane
                     for (int p = 0; p < g.planes; ++p)
                     {
                         // SSO: planes spread evenly from the dusk node (2 = dusk + dawn, the X-ring).
@@ -20311,7 +20315,17 @@ void SatelliteSim::buildOrbits()
                         if (g.sso)
                             ++ssoPlane;
                         c.rings.push_back({raan, incl, alt, g.sso});
-                        const float phase0 = (float)rng.next() / SatRng::kMax * glm::two_pi<float>();
+                        float phase0 = (float)rng.next() / SatRng::kMax * glm::two_pi<float>();
+                        if (c.walkerPhasing >= 0.0f)
+                        {
+                            // Walker phasing: the shell's first plane keeps its random start; each next plane is
+                            // advanced by F / planes of the gap between clusters, so the shell flies as one lattice.
+                            if (p == 0)
+                                shellPhase0 = phase0;
+                            const int C0 = std::max(1, c.clusterSize);
+                            const int K = std::max(1, (g.perPlane + C0 - 1) / C0);
+                            phase0 = shellPhase0 + (float)p * c.walkerPhasing / (float)g.planes * glm::two_pi<float>() / (float)K;
+                        }
                         // Per-cluster scatter (a satellite is its own cluster without clusters).
                         const int C = std::max(1, c.clusterSize);
                         const uint32_t ci = c.defIndex; // load order: stable across rebuilds

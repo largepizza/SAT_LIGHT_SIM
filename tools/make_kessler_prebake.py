@@ -34,7 +34,7 @@ def main():
     before = set(glob.glob(os.path.join(dest, "suns_fury_*.pak")))
     # Sim time at the bake's end (held there until the cascade arrives): the engine then takes every core, and the
     # mirror keeps no history ahead of "now" (at the default start it would keep every generation of every slot).
-    cme = 1184511600.0  # 2037-07-15 03:00 UTC, J2000 s (SatelliteSimKessler.cpp kFuryArriveT)
+    cme = 1306681200.0  # 2041-05-29 03:00 UTC, J2000 s (SatelliteSimKessler.cpp kFuryArriveT)
     script = "\n".join([
         "# made by tools/make_kessler_prebake.py",
         "wait 30",

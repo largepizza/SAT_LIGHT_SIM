@@ -43,10 +43,10 @@ namespace
 {
 constexpr double kDay = 86400.0;
 constexpr double kLeadS = 45.0;         // Go to / Watch: this long before lift-off
-constexpr double kFuryFlareLead = 17.5 * 3600.0; // the X-class flare: 2037-07-14 09:30 UTC, 17.5 h before the arrival
+constexpr double kFuryFlareLead = 17.5 * 3600.0; // the X-class flare: 2041-05-28 09:30 UTC, 17.5 h before the arrival
 // The default bookmark "The Sun's Fury" (data/bookmarks/bookmarks.json): Monument Valley, its view and cloud drift.
 constexpr double kFuryObs[3] = {-0.27445882795077464, -0.7499940459914896, 0.6018149904557067};
-constexpr double kFuryBookmarkT = 1184524200.0; // 3.5 h after the arrival
+constexpr double kFuryBookmarkT = 1306693800.0; // 2041-05-29 06:30 UTC, 3.5 h after the arrival
 constexpr double kFuryDriftPhase = 2.3823554348512275;
 constexpr float kFuryDriftRate = 6.499999926745659e-06f;
 
@@ -725,7 +725,7 @@ void SatelliteSim::buildMissionsWindow(const UIInput &inp, UIRenderer &ui)
                         }
                         if (!n3)
                             text(launchesEnabled ? tx(Txt::NoteNothingRaisingOrDeorbiting) : tx(Txt::NoteLaunchesAreOffSettingsLaunches), Pal::textDim, 11);
-                        // The deployment era (2026-10-20): each constellation's build-out to its 2036 size. LAST since
+                        // The deployment era (2026-10-20): each constellation's build-out to its 2040 size. LAST since
                         // 2026-10-21 (QA: with ~20 cohort rows on top, the stations and rockets in flight were scrolled
                         // out of view), and collapsed by default once every cohort is complete.
                         if (launchDeployEra)

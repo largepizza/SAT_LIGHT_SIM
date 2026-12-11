@@ -6,7 +6,7 @@ scenes, each with launches ON and OFF (the system's whole cost is the difference
     python tools/harness/launch_bench.py compare <baseline.json> <new.json>     # per scene: before -> after (delta)
 
 Scenes (all at 1600x900 unless --window):
-  bookmark_2036      the default "Twilight Starship Launch" bookmark (2036-11-22, Louisiana, T+290 s), 1x
+  bookmark_2036      the default "Twilight Starship Launch" bookmark (2040-12-08 since the re-date, Louisiana, T+290 s), 1x
   bookmark_2036_1h   the same at 1 h/s     bookmark_2036_1d   at 1 d/s   (fixed 1/60 s steps: sim time per frame)
   era_2032_busy      2032-08-27 (the busiest Starship day of the deployment era), the Gulf coast at dusk, 1x
   night_close        the next night Starship launch, T+60 s, following the stack from 300 m (flames, plumes, lights)

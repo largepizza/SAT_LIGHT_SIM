@@ -6,10 +6,10 @@ placeholder. The folder ships with the app (assets/ is copied next to the exe an
 
     lunar_eclipse.png           every umbral lunar eclipse (partial and total)
     comet_inner_planets.png     the Great Comet crosses Mars's orbit
+    african_eclipse.png         the 2041-04-30 total solar eclipse (the comet beside the Sun)
     comet_perihelion.png        the Great Comet survives perihelion
     comet_passes_earth.png      the Great Comet's closest approach
     comet_meteor_storm.png      the comet's meteor storm ("The Comet's Parting Omen")
-    australasian_eclipse.png    the 2037-07-13 total solar eclipse
     suns_fury.png               the Sun's Fury (the CME's arrival)
     first_collision.png         the first collision of the cascade
     destroyed_10.png            10% of satellites destroyed

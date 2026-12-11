@@ -196,7 +196,7 @@ layout(set = 0, binding = 8) uniform sampler3D cloudNoiseTex;
 // hand-copied here; see cloud_params.glsl for why that was a standing hazard.
 #define CLOUD_PARAMS_BINDING 9
 #include "cloud_params.glsl"
-// The NIGHT KEY light (2026-10-28, issue 20261028_222111): the Moon, or the Moon + the 2037 supernova as one directional
+// The NIGHT KEY light (2026-10-28, issue 20261028_222111): the Moon, or the Moon + the 2041 supernova as one directional
 // source (CloudParams.nightKeyENU, w 0 = no supernova up). Everything the Moon LIGHTS reads it (terrain, the sea's glint
 // and foam, the flat clouds, the moonlit sky, the Milky Way's / zodiacal light's dimming); the Moon's disc, corona and
 // halo stay on moonDirENU. Not in SKY_ENV (another ENU frame) or SKY_LITE (its size budget): the Moon alone there.
@@ -3871,7 +3871,7 @@ vec3 refrTau(vec4 c, vec3 BR, float BM, float hazeK)
 // ── Sunspots (2026-10-27, issue 20261027_000948) ──────────────────────────────────────────────────────────────────
 // Active regions as BIPOLAR GROUPS on the solar sphere (SatelliteSimRefraction.cpp fillSunspots: a pure function of sim
 // time, in the 11-year cycle's numbers, latitudes and Joy's-law tilts, rotating with the Sun's differential rotation;
-// the Sun's Fury's flare region near the central meridian on 2037-07-14). Each group is a leader spot (west, nearer
+// the Sun's Fury's flare region near the central meridian on 2041-05-28). Each group is a leader spot (west, nearer
 // the equator), a follower or a cluster of followers, and a scatter of PORES: pinprick dots with no penumbra. Only
 // spots past ~2500 km have an umbra inside a ragged, filamented penumbra; a complex (delta) group has umbrae sharing
 // one penumbra. Faculae brighten the groups toward the limb. Sizes are in the sphere's radius (the DRAWN disc).

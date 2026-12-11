@@ -1,7 +1,7 @@
 // SatelliteSimSkyEvents.cpp — the Sky events window (2026-10-27; CLAUDE.md "Sky events window").
 //
 // Celestial events, built as the shell later features plug into (the Moon-base solar-array glints, the scripted
-// Betelgeuse supernova of 2037-12-25, meteor showers): every kind is one row of kSkyKinds below — an id, a card title,
+// Betelgeuse supernova of 2041-12-25, meteor showers): every kind is one row of kSkyKinds below — an id, a card title,
 // an icon, a SEARCH (a pure function of a time range, run on a worker) and a WATCH (lands on the event already
 // happening, at 1x, unpaused, in frame, with a toast saying what you see) and the card's two text lines. The window,
 // the worker, the upcoming list and the harness `skyevents` only go through that table.
@@ -90,7 +90,7 @@ const char *bodyName(int b)
 {
     if (b == sky::kBodyMoon) return tx(Txt::ValMoon);
     if (b == sky::kBodySun) return tx(Txt::ValSun);
-    if (b >= sky::kBodyStar0) return tx(Txt::ValBetelgeuse); // (the one star event: the 2037 supernova)
+    if (b >= sky::kBodyStar0) return tx(Txt::ValBetelgeuse); // (the one star event: the 2041 supernova)
     if (b >= sky::kBodyComet0) return tx(Txt::ValComet);
     if (b >= sky::kBodyMoonBase0) return tx(Txt::ValMoonBase);
     return b >= 0 && b < kPlanetCount ? kPlanetNames[b] : "?";
@@ -1202,7 +1202,7 @@ bool SatelliteSim::skyWatchCme(const sky::Event &e, std::string &msg)
 }
 
 // ── The Great Comet's meteor storm (2026-10-30; Meteors.h cometStorm): a fixed scripted event, one record when its window
-// [ZHR passes 10 before the peak .. falls back under 10 in December 2037] meets the range. Watch = a dark site with the
+// [ZHR passes 10 before the peak .. falls back under 10 in March 2042] meets the range. Watch = a dark site with the
 // radiant up, near the peak (or now, when it is under way): meteorWatchShower.
 void SatelliteSim::skySearchCometStorm(const sky::SearchCtx &c, std::vector<sky::Event> &out) const
 {
@@ -1380,7 +1380,7 @@ const char *SatelliteSim::skStr(const char *fmt, ...)
 }
 
 // ── The special (one-time, scripted) events (2026-10-30) ───────────────────────────────────────────────────────────────
-// The Sun's Fury, the Great Comet of 2037, its meteor storm and the Betelgeuse supernova are always listed on top, whatever
+// The Sun's Fury, the Great Comet of 2041, its meteor storm and the Betelgeuse supernova are always listed on top, whatever
 // the date: built once here from their own searches over a window round each (not from the 2-year search), in time order.
 void SatelliteSim::skyEventsRefreshSpecial()
 {
@@ -1402,7 +1402,7 @@ void SatelliteSim::skyEventsRefreshSpecial()
         std::vector<sky::Event> t;
         skySearchComets(c, t);
         for (const sky::Event &e : t)
-            if (std::strncmp(e.label, "C/2036 X1", 9) == 0) v.push_back(e);
+            if (std::strncmp(e.label, "C/2041 C1", 9) == 0) v.push_back(e);
     }
     {
         const meteors::CometStorm &cs = meteors::cometStorm();
@@ -1537,7 +1537,7 @@ void SatelliteSim::buildSkyEventsWindow(const UIInput &inp, UIRenderer &ui)
     // Ongoing: under way now, the special rows (their own section, with the same controls) left out.
     auto isSpecial = [&](const sky::Event &e) {
         return (e.kind == sky::kCme && e.a == 1) || e.kind == sky::kSupernova || e.kind == sky::kCometStorm ||
-               (e.kind == sky::kComet && std::strncmp(e.label, "C/2036 X1", 9) == 0);
+               (e.kind == sky::kComet && std::strncmp(e.label, "C/2041 C1", 9) == 0);
     };
     skOngoing.clear();
     for (int k = 0; k < sky::kKindCount; ++k)

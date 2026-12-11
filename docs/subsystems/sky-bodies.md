@@ -811,7 +811,7 @@ camera reaches, Jupiter is ~24 px across, Venus near inferior conjunction ~28, S
   designation / HR / HIP, colour (B-V). No Track / Info buttons. Its place: `starEnuNow(i)` (this frame's eci2enu, the
   drawn record's refraction when current).
 - **The 2037 Betelgeuse supernova** (`supernovaMagAt`, a pure function of sim time; `stars.supernova`, default on):
-  breakout 2037-12-25 03:00 UTC (`kSupernovaT0`), V to -6 in 20 min, the cooling envelope to -7 by 6 h, the rise to
+  breakout 2041-12-25 03:00 UTC (`kSupernovaT0`; 2037-12-25 until the 2026-12-10 re-date), V to -6 in 20 min, the cooling envelope to -7 by 6 h, the rise to
   -11.2 at day 7 (M_V ~ -17.8 at 168 pc with A_V ~0.5: the bright end of II-P), the plateau to -10.2 by day 100, the
   drop of 3.2 mag over 25 days, the 56Co tail (0.98 mag / 100 d, + 0.4 / 100 d from day 400 as dust forms); B-V -0.35
   (breakout) .. 1.5 (tail). Below +0.5 again ~2 years on (`supernovaEndT`). Before it Betelgeuse varies about V 0.45
@@ -820,8 +820,12 @@ camera reaches, Jupiter is ~24 px across, Venus near inferior conjunction ~28, S
   record is dark; by day it keeps 6.5 mag of contrast (visible in daylight near its peak). Its light dims the faint
   stars like moonlight, and **it lights the Earth as a second Moon: the NIGHT KEY light** (2026-10-28, issue
   20261028_222111; `nightKeyLightENU()`, SatelliteSimStars.cpp): the Moon and the supernova folded into ONE directional
-  source — direction = their light-weighted mean (each weighted by its own horizon gate, so a set Moon does not tilt it
-  down; exact when one dominates), w = their summed light vs the full Moon (`snLightK` = 10^(-0.4 (V + 12.7)) above
+  source — direction = the BRIGHTER one's own (each weighed by its light x its own horizon gate, the rule the night
+  transmittance volume picks by; 2026-12-11, issue_20261211_122049: it was their light-weighted mean, a point of empty
+  sky between two lights of similar brightness, and the cirrus 22 deg halo and the corona were drawn round that
+  point; the dimmer light now adds its light but has no halo of its own, and the key jumps from one to the other
+  where their light crosses: two halos need a second night light through every cloud shader), w = their summed
+  light vs the full Moon (`snLightK` = 10^(-0.4 (V + 12.7)) above
   the air: illuminance 2.54e-6 lux x 10^(-0.4 m), -11.2 = 0.077 lux against the full Moon's 0.31, i.e. 0.25 of it, a
   gibbous Moon's light from a point). With no supernova up it IS moonDirENU (nothing changes). The cloud passes take
   it as `CloudMarchPC::moonDirENU` (the v2 march's key light, phases, ice / rain optics; the far layer; the rain's key;

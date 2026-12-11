@@ -312,8 +312,12 @@ follow mode is a free camera at the camera's place.
   `tools/harness/scripts/default_bookmarks.satcmd`** (header: the run.py line and the copy into data/bookmarks); the
   storm phase comes from harness `drift phase=` (`drift default` = the compiled-in offset), and `bookmark add id=`
   replaces a seeded default. The Venezuela rainbow is framed from the user's snapshot (record 40, 2026-10-04, at
-  rain 3.0 — the shipped `rain_amount` since 2026-10-06). **The list (2026-10-06, the user's picks): Great
-  Australian Eclipse, Blood Moon from Anchorage (14:10 UTC, the Moon ~29 deg up in the WSW over the city, 60 m up),
+  rain 3.0 — the shipped `rain_amount` since 2026-10-06). **The list (2026-10-06, the user's picks; five re-shot on the 2026-12-10 dates: Great African Eclipse 2041-04-30
+  11:52:31 with the comet beside the Sun (id `default_eclipse_solar_2041`; the old id still passes
+  `defaultBookmarkNeeds`), Starmind Formation Rings 2041-01-15, The Sun's Fury 2041-05-29 06:30, Twilight Starship
+  Launch 2040-12-08 12:20:34, Starmind Deployment 2040-12-08 02:42:13; the other five keep their 2036-37 dates, whose
+  weather and Sun they were framed on, with Starmind 65-79% built there): Great
+  Australian Eclipse (now African), Blood Moon from Anchorage (14:10 UTC, the Moon ~29 deg up in the WSW over the city, 60 m up),
   Solar Storm (the old "Aurora from Orbit"), Beam-lit Snow over Antarctica (the user's "Satbow over Antartica" at
   McMurdo: the bow was the beams lighting snow as rain, fixed the same day), Rainbow over Venezuela, Starmind
   Formation Rings.** Removed: Reflect Orbital over Anchorage, AI Satellites at Twilight, Los Angeles by Night,

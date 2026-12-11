@@ -138,7 +138,7 @@ struct Stack
 };
 
 // The deployment era (2026-10-20, launches.json "deployment"): how a program's constellations were BUILT UP before
-// they reached the 2036 roster. One cohort per block (an optional "match" narrows it to some of the program's
+// they reached the 2040 roster. One cohort per block (an optional "match" narrows it to some of the program's
 // constellations): its satellites arrive along an S-curve from `start` to `complete`, passing `present` satellites at
 // the reference date (2026-10-20). Each plane's slots are filled by first-fill launches in that order (shells one
 // after another, overlapping by `stagger`); a slot is not there before its first fill arrives. Later refreshes follow
@@ -149,6 +149,8 @@ struct Deployment
     double startT = 0.0, completeT = 0.0; // J2000 s
     double present = 0.0;             // satellites up at the reference date
     double steep = 8.0;               // the logistic's steepness over [start, complete]
+    double mid = -1.0;                // "midpoint" (0..1 of [start, complete]): the logistic's centre, in place of the
+                                      // one solved from `present` (< 0: solved; 0.5 when nothing is up at the reference)
     double stagger = 1.0;             // shells: the last starts this many "shell fill spans" after the first
     std::vector<int> earlyVehicles;   // before earlyUntilT the program flies these instead (Falcon 9 before Starship)
     double earlyUntilT = -1e300;
@@ -368,7 +370,8 @@ Parcel makeParcel(double t0, const glm::dvec3 &p0, const glm::dvec3 &v0, double 
 double hash01(uint64_t seed, uint64_t index, uint32_t channel);
 
 // A deployment cohort's S-curve (2026-10-20): the cumulative share f(t) of its satellites arrived, a logistic of
-// steepness k over [S, C] normalised to 0 at S and 1 at C, its midpoint m solved so that f(tRef) = fRef.
+// steepness k over [S, C] normalised to 0 at S and 1 at C, its midpoint m solved so that f(tRef) = fRef (or given:
+// a deployment block's "midpoint").
 struct SCurve
 {
     double S = 0.0, C = 1.0, k = 8.0, m = 0.5;

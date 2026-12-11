@@ -67,24 +67,29 @@ lists its sections and topics with line numbers. New notes go next to the sectio
   (996,780 satellites in 99,678 clusters; the 30 deg rows' 277.9 cannot all round up, the lower shell got the extra
   cluster). **FCC grant (DA 26-1273, 2026-11-25)**: 1,000,000 granted in part; nothing above 600 km
   may operate until SpaceX files a final debris plan (only the 550-585 km groups are deployable), milestones 50% by
-  2038 and all by 2040 — the deployment era (launches.json, complete 2036-09) runs ahead of the licence on purpose
-  (the 2036 sky is the full table). The grant lists 97.2 deg for 707-744 km, which is NOT sun-synchronous there
+  2038 and all by 2040 — the deployment era (launches.json) follows it since 2026-12-10: first launch 2027-08,
+  complete 2040-11-25 (launches.md "The deployment era"); it ran to 2036-09 before. The grant lists 97.2 deg for 707-744 km, which is NOT sun-synchronous there
   (98.2-98.4): the sim keeps `computeSSOInclination` per shell (97.64 deg at 565 km, 99.48 at 1002 km, the grant's
   97.7 / 99.4). LTAN 06:00 / 18:00 and the +-30 deg node tolerance are from sdross0's transcription (rev. 5,
   unchanged since rev. 2), not visible in the FCC documents. Rings of 10 (2026-12-02; 8 before, the user's reading
   of SpaceX's visualization): SpaceX (M. Nicolls, Teslarati 2026-10-06, Spaceflight Now 2026-11-26) says "10-ish
   satellites connected with 10 terabits or so of bandwidth" in "close formation" and "we need to figure out
-  proximity ops"; no spacing, shape, relative orbit or box is published. Circular relative orbits of rho = 0.35 km
-  (700 m across, neighbours 216 m apart; 268 m with 8). One Starship carries one ring: 10 AI1s stowed are 21.63 m
+  proximity ops"; no spacing, shape, relative orbit or box is published. Circular relative orbits of rho = 1.5 km
+  (`cluster_radius_km`, the user's reading of SpaceX's 2026-11 visualization, 2026-12-10: 3 km across, neighbours
+  927 m apart; 0.35 km = 700 m across before, where a cluster was about one point). One Starship carries one ring: 10 AI1s stowed are 21.63 m
   of the 22.04 m bay (`make_rocket_models.py --check`, capacity exactly 10). **The 750 m
   figure has no SpaceX source**: the only published design is Google's Project Suncatcher (81 satellites, 1 km
   radius, HCW free-fall orbits, neighbours breathing 100-200 m). A ring held rigid in shape and orientation (as
   many online visualizations draw it) needs continuous thrust; the passive relative orbit turns once an orbit. It was 2 km in the first cut, where each cluster RESOLVED into
   a small ring of points from the ground ("stars drawn as hollow rings"); at 350 m a cluster is about one point
-  at a normal FOV. **Per-cluster jitter** (Shells only, `cluster_alt_jitter_km` 0.25, `cluster_phase_jitter`
-  0.05 of the gap between clusters (~100 km; 0.25 until 2026-11-30), `cluster_raan_jitter_deg` 0.15,
-  `cluster_incl_jitter_deg` 0.03; deterministic hash of (entry, cluster), not rand()) breaks the perfectly even
-  strings of clusters along each plane. **A scattered cluster keeps its shell's period** (`SatOrbit::periodAltM`,
+  at a normal FOV. **Per-cluster jitter** (Shells only, `cluster_alt_jitter_km` 0.05, `cluster_phase_jitter`
+  0.01 of the gap between clusters (~100 km), `cluster_raan_jitter_deg` 0.03, `cluster_incl_jitter_deg` 0.006;
+  deterministic hash of (entry, cluster), not rand(); a fifth of the 0.25 / 0.05 / 0.15 / 0.03 it was until
+  2026-12-10, the user: SpaceX shows "a much more organized arrangement") only roughens the even
+  strings of clusters along each plane. **`walker_phasing` F** (Shells only, 1 in the roster, 2026-12-10): each plane
+  of a shell starts F / planes of one cluster gap ahead of the plane before it, so a shell's planes fly as one
+  regular lattice (the shell's first plane keeps its hashed start); omitted = every plane at a hashed phase, the
+  look before. **A scattered cluster keeps its shell's period** (`SatOrbit::periodAltM`,
   2026-11-30): the altitude scatter moves its radius, not its mean motion, as a station-kept slot does. With its own
   period a 250 m offset drifts 2.4 km along track per orbit (35 km a day), and the phase is counted from J2000
   (u = u0 + n t), so by 2036 (~11 laps of drift) the even spacing was random: one 565 km plane's 434 cluster gaps

@@ -1,4 +1,4 @@
-// SatelliteSimStars.cpp — the star catalogue's metadata, selectable stars and the scripted 2037 Betelgeuse supernova
+// SatelliteSimStars.cpp — the star catalogue's metadata, selectable stars and the scripted 2041 Betelgeuse supernova
 // (2026-10-27; CLAUDE.md "Stars").
 //
 // The catalogue is assets/stars/star_catalog.bin (tools/make_star_catalog.py: the HYG database v4.1 to V 8.5, ~62k
@@ -10,7 +10,7 @@
 // kPlanetCount + i, which clashed with the Galilean moons). The panel, the harness and the Sky events read its place
 // through starEnuNow.
 //
-// The supernova: Betelgeuse (168 pc, Joyce et al. 2020; A_V ~0.5) explodes as a Type II-P on 2037-12-25 03:00 UTC.
+// The supernova: Betelgeuse (168 pc, Joyce et al. 2020; A_V ~0.5) explodes as a Type II-P on 2041-12-25 03:00 UTC.
 // Its V light curve (supernovaMagAt) is a pure function of sim time: shock breakout (minutes, to -6), the cooling
 // envelope (-7 by 6 h), the rise to a peak of -11.2 a week later (M_V ~ -17.8, the bright end of II-P), the
 // hydrogen-recombination plateau slowly fading to -10.2 over ~3 months, the drop off the plateau (3.2 mag in 25 days)
@@ -277,13 +277,16 @@ glm::vec4 SatelliteSim::nightKeyLightENU() const
     const float gm = gate(dm.z), am = wm * gm, as = snLightK * gate(ds.z);
     if (am + as <= 1e-6f)
         return moonDirENU;
-    const glm::vec3 d = am * dm + as * ds;
-    const float dl = glm::length(d);
-    const glm::vec3 dir = dl > 1e-6f ? d / dl : ds;
-    // Their summed light; a Moon gated off (below the horizon) adds nothing where the supernova sets the direction.
-    const float fs = as / (am + as);
-    const float w = wm + snLightK - wm * (1.0f - gm) * fs;
-    return glm::vec4(dir, w);
+    // The DIRECTION is the brighter light's own (2026-12-11, issue_20261211_122049), the rule the night transmittance
+    // volume picks its light by (SatelliteSimCloudsV2.cpp). It was their weighted mean: with the two alike in
+    // brightness that is a point of empty sky between them, and everything with a phase function (the cirrus 22 deg
+    // halo, the corona, the silver lining, the sea's glint) was drawn round it. The dimmer light still adds its
+    // light (x its own horizon gate: the shaders gate the key by the direction's elevation) but has no halo of its
+    // own: one night light is all the cloud shaders carry.
+    const float gs = gate(ds.z);
+    if (as > am)
+        return glm::vec4(ds, snLightK + wm * gm);
+    return glm::vec4(dm, wm + snLightK * gs);
 }
 
 // The night key's colour at luminance 1 (cloud.moonTint): the Moon's lunar-eclipse tint, mixed toward white by the

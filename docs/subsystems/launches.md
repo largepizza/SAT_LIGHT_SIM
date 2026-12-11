@@ -1929,13 +1929,35 @@ launches follow per-program cadences (no real manifest).
     tower; touchdown on the deck 0 m off centre, 0 m above it; 1-s speed before touchdown <= 31 m/s (the end of a ~50
     m/s^2 burn); the booster on a steaming ship 0 m off its deck. Perf (RTX 3070 Ti, 1600x900, 1.5 km from the ship):
     GPU 13.8 ms by day, 12.5-21 ms at night (the cloud lit by the landing burn), CPU ~0 for the ships.
-- **The deployment era: the constellations are BUILT UP from the late 2010s to 2036 (2026-10-20, branch kessler;
+- **The deployment era: the constellations are BUILT UP from the late 2010s to 2040 (2026-10-20, branch kessler;
   setting `launches.deployment_era`, default on, Missions > Controls / Settings > Constellations "Deployment era
-  (2019-2036)"; off = the 2036 roster at every date, the A/B).** Until then the full 2036 roster stood in the sky at any
+  (2019-2040)"; off = the full roster at every date, the A/B).** Until then the full roster stood in the sky at any
   date. Now:
+  - **The schedule follows the FCC grant (2026-12-10, the user's re-date; DA 26-1273 and Spaceflight Now
+    2026-11-26).** Starmind: first launch 2027-08 ("Q3 2027"), complete 2040-11-25 (the grant's 100% milestone),
+    `midpoint` 0.6 (see Data). It ran 2027-06 .. 2036-06 before, with a default start of 2036-11-22. Starship pad
+    `online` dates after 2029-06-01 are stretched x2 from that date (Louisiana A-1 2029-06 .. J-2 2034-06, the Gulf
+    platforms 2030-12 .. 2034-04, Starbase South 2030-08 .. 2032-08, Pacific polar 2031-06 .. 2034-06, Cape Atlantic
+    2031-12 / 2032-12): the slower ramp needs them later. Space Junk grows 80,000 (2033-06) -> 300,000 (2040-11-25).
+    The default start is 2040-12-08 02:06:22 (`kInitWholeSec`: 50 lunations after the old one, the same time of day
+    and Moon phase). **Numbers** (`deploy stats` 2026-10-20 .. 2040-12-08): 180,274 launches, Starmind 168,431 (99,678
+    first fills + 68,753 refreshes) — by year 2027 307, 2028 937, 2029 1,733, 2030 3,107, 2031 5,473, 2032 9,195,
+    2033 12,592, 2034 17,564, 2035 20,719, 2036 21,211, 2037 19,500, 2038 19,107, 2039 19,372, 2040 17,614. Busiest day
+    74 launches (2036-05-21; 107 on the old schedule), Starship 71 (2036-10-16). At the default start: Starmind
+    996,780 deployed, 44.3 launches a day (refreshes), the roster 1,385,449 of 1,388,617, 42 Starship pads. Same-pad
+    pairs within 90 min per week (measured at the symmetric curve, before `midpoint`): 21 at 2030-06 (17.6 a day on
+    12 sites), 22 at 2034-06 (57 a day), 19 at the default start. `launch trace from=2040-12-08 days=400` finds 28 of
+    33 vehicle / program pairs (the selftest wants 20). mission_ops.py `THRESHOLDS`: `descend_after_2_5d_m_max` is 600 m
+    (200 before), because the drop between two 600-s samples includes the member's ring orbit breathing +-rho/2 (104 m at
+    0.35 km rings, 445 m at 1.5 km); `min_stage_gap_after_orbit_m` = -1 (the stage re-entered before a member was 3/4
+    of an orbit old: zhuque3 / Guowang at this date, deorbit burn 0.63 h after the deployment) is not judged. The numbers further down this section are the old
+    schedule's.
   - **Data** (data/launches.json): a program's `deployment` block(s) (one cohort each; `match` narrows a block to some of
     the program's constellations, e.g. Starlink Gen2 vs Gen3 Broadband): `start`, `complete`, `present_2026` (satellites
-    up at `deployment_reference` 2026-10-20), `steepness` (8), `shell_stagger` (Starmind 1.5), `early_vehicles` +
+    up at `deployment_reference` 2026-10-20), `steepness` (8), `midpoint` (0..1, optional: where between start and complete the logistic is centred, replacing the
+    fitted centre `SCurve::m`; Starmind 0.6, because the symmetric fit put 661 Starmind launches in Aug-Dec 2027 where
+    the plan is a slow start, "significant volume" in 2028 and "very large volume" in 2029: 0.6 gives 307),
+    `shell_stagger` (Starmind 1.5), `early_vehicles` +
     `early_until` (Starlink and DTC fly Falcon 9 until 2027-06: no stack, the satellites leave stowed from the dispenser
     point). `min_first_life` (0.25): a first-filled slot's first lattice refresh comes at least that x the design life
     later. Site `online` (+ `online_for: {vehicle: date}`, 39A's Starship tower 2027-03) and `fictional`; vehicle
@@ -1979,7 +2001,7 @@ launches follow per-program cadences (no real manifest).
     pads on the water (the graded apron is a small island; no coast patch: they are > 10 km offshore).
     tools/make_pad_coasts.py: a group spans at most 8 km (the 20 Louisiana pads are 4 patches) and every Starship site
     gets the 450-m disc.
-  - **Numbers** (harness `deploy stats`, 2026-10-20 .. 2036-11-22, from the schedule; invalid batches still counted):
+  - **Numbers on the old schedule** (harness `deploy stats`, 2026-10-20 .. 2036-11-22, from the schedule; invalid batches still counted):
     196,632 launches — Starmind 188,529 (123,584 first fills at 8 a ship + 64,945 refreshes; 10 a ship since
     2026-12-02: 99,678 first fills, not re-measured), Starlink 2,975, Guowang
     2,138, Qianfan 1,037, DTC 1,019, Gen1 290, Reflect 231, Amazon Leo 228, crew ~175, OneWeb 27. Busiest day 107
@@ -1991,8 +2013,8 @@ launches follow per-program cadences (no real manifest).
     1,380,509 there); the lattice refreshes are unchanged where they exist, but a plane first filled less than 0.25 L
     before a lattice refresh skips it (batches live at the default start 5,187 vs 5,363 era off; trains 16,422 vs 16,782).
     The schedule moved anyway: adding sites to Starship's list re-hashes every launch's pad, so the default bookmarks
-    "Twilight Starship Launch" (now 2036-11-22 12:10 UTC, T+290 s from Louisiana E-1, Sun -7.7 deg; the script searches
-    from 11:50)
+    "Twilight Starship Launch" (2040-12-08 12:20:34 UTC since the re-date, from Louisiana E-1; it was 2036-11-22 12:10
+    UTC, T+290 s, Sun -7.7 deg; the script searches from 11:50)
     and "Starmind Deployment" were re-shot (tools/harness/scripts/default_bookmarks.satcmd). `launch look` prefers the
     launch `launch next` went to (with dozens of pads the nearest stage was often another rocket on its pad).
   - **Missions window**: Ongoing opens with BUILD-OUT (DEPLOYMENT ERA) — per cohort deployed / target, launches a day

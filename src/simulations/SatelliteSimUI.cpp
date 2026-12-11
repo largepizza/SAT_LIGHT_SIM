@@ -675,7 +675,7 @@ void SatelliteSim::loadUiIcons(UIRenderer &ui)
             "assets/icons/ui/pixel--sky-moonglint.png", // 37: the Moon-base glints (SatelliteSimSkyEvents.cpp)
             "assets/icons/ui/pixel--sky-meteors.png",   // 38: meteor showers (SatelliteSimSkyEvents.cpp)
             "assets/icons/ui/pixel--sky-comet.png",     // 39: comets (SatelliteSimSkyEvents.cpp)
-            "assets/icons/ui/pixel--sky-supernova.png", // 40: the 2037 Betelgeuse supernova (SatelliteSimStars.cpp)
+            "assets/icons/ui/pixel--sky-supernova.png", // 40: the 2041 Betelgeuse supernova (SatelliteSimStars.cpp)
             "assets/icons/ui/pixel--movement.png",      // 41: kIconMovement (SatelliteSimHudPopups.cpp too)
             "assets/icons/ui/pixel--view.png",          // 42: kIconViewPanel
             "assets/icons/ui/pixel--pin.png",           // 43: kIconPin
@@ -1198,10 +1198,10 @@ void SatelliteSim::buildLeftHudPanel(const UIInput &inp, UIRenderer &ui)
             // Click to type a time (2026-10-03): "2036-11-22 02:06", or "02:06:30" for today (setSimTimeFromText).
             std::string typed;
             if (inlineTextField(inp, ui, CLAY_ID("TimeField"), timeBuf, timeBuf + 4, typed, 0.0f, 12,
-                                Pal::textDim, "Click to type a UTC time: 2036-11-22 02:06, or 02:06:30 for today") &&
+                                Pal::textDim, "Click to type a UTC time: 2040-12-08 02:06, or 02:06:30 for today") &&
                 !setSimTimeFromText(typed))
             {
-                snprintf(screenshotToastText, sizeof(screenshotToastText), tx(Txt::ToastNotATimeTry203611), typed.c_str());
+                snprintf(screenshotToastText, sizeof(screenshotToastText), tx(Txt::ToastNotATimeTry204012), typed.c_str());
                 screenshotToastTimer = 3.0f;
                 screenshotToastWarn = true;
             }
@@ -4265,7 +4265,7 @@ void SatelliteSim::buildSettingsSkyTab(const UIInput &inp, UIRenderer &ui)
             };
             buildCloudSliderRows(inp, ui, st, 2, false);
         }
-        uiToggleRow(inp, ui, "SkySupernova", 0, tx(Txt::LblBetelgeuseSupernova20371225), supernovaEnabled,
+        uiToggleRow(inp, ui, "SkySupernova", 0, tx(Txt::LblBetelgeuseSupernova20411225), supernovaEnabled,
                     tx(Txt::TipTheScriptedSupernovaBrighterThanThe));
         uiToggleRow(inp, ui, "SkyBetelVar", 0, tx(Txt::LblBetelgeuseVaries), betelgeuseVariable,
                     tx(Txt::TipBeforeTheSupernovaIts416Day));
@@ -4354,7 +4354,7 @@ void SatelliteSim::buildSettingsSkyTab(const UIInput &inp, UIRenderer &ui)
 
     if (uiFold(inp, "SkySec", 3, tx(Txt::SecComets)))
     {
-        uiToggleRow(inp, ui, "SkyComets", 0, tx(Txt::LblComets), cometsEnabled, tx(Txt::TipTheGreatCometOf2037And));
+        uiToggleRow(inp, ui, "SkyComets", 0, tx(Txt::LblComets), cometsEnabled, tx(Txt::TipTheGreatCometOf2041And));
         if (uiToggleRow(inp, ui, "SkyCometsMinor", 0, tx(Txt::LblMinorComets), cometsMinor,
                         tx(Txt::TipAFewFaintCometsAYear)))
             cometsRefreshCatalog((double)simDayJ2000 * 86400.0 + simSecInDay, true);
@@ -10396,7 +10396,7 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
 
     if (j.contains("stars") && j["stars"].is_object())
     {
-        // The stars (2026-10-27, SatelliteSimStars.cpp): faint stars only under dark skies, the 2037 supernova.
+        // The stars (2026-10-27, SatelliteSimStars.cpp): faint stars only under dark skies, the 2041 supernova.
         const auto &sj = j["stars"];
         const bool sn0 = supernovaEnabled;
         starSkyLimit = sj.value("sky_limit", starSkyLimit);

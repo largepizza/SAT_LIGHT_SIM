@@ -1691,7 +1691,7 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
     note "The Sun volume stays on in time-lapse"). A fix needs knots along the ray, or a second read, at a low Sun.
   - **The volume at night holds the night key (2026-11-23, nightvol; `clouds_v2.night_volume`, default 1).** With the Sun
     below -5.7 deg at the eye the volume was off. It is now baked along the NIGHT key: the brighter of the Moon and the
-    2037 supernova, each by its light x its horizon gate as `nightKeyLightENU` weighs them, never their merged direction
+    2037 supernova, each by its light x its horizon gate as `nightKeyLightENU` picks its own direction (the same rule since 2026-12-11), never a merged direction
     (a volume baked between them shadows along neither; the light march keeps the merged light). Below 1% of the full
     Moon there is none. `cv2.stvKey` (appended to the cv2 UBO): xyz the volume's direction (Earth-fixed, the Sun by day),
     w 1 = on for the night key. `stvH.z` stays the SUN's flag, so every Sun consumer (god rays, froxels, fog and dust, the

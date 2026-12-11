@@ -424,7 +424,8 @@ plume / streak values (SatelliteSimLaunches.cpp).
 
 ## Fixed Simulation State
 
-**Start time**: UTC 2036-11-22 02:06:22 (`kInitWholeSec`; the cloud drift's reference epoch `kCloudDriftEpochS`
+**Start time**: UTC 2040-12-08 02:06:22 (`kInitWholeSec`; 2036-11-22 02:06:22 until the 2026-12-10 re-date, 50
+lunations earlier: the same time of day and Moon phase, which is why older notes and most harness scenes quote it; the cloud drift's reference epoch `kCloudDriftEpochS`
 is still 2036-06-21 00:00:00 = J2000 s 1,150,891,200). Sim time is real UTC (the Earth rotation angle is GMST).
 **Observer**: 67°S 67°W → ECEF `obsDir = {0.1527, -0.3596, -0.9205}`, facing north — this is only the
 compiled-in fallback used before `loadSettings()`/the intro cinematic override it; see below for

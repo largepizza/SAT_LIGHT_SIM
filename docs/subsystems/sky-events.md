@@ -14,7 +14,7 @@ The crescent-Moon button `TimeSkyBtn` beside Weather on the right HUD panel (`pi
 `tools/make_icons.py`: `sky-events`, `sky-solar`, `sky-lunar`, `sky-conjunction`, `sky-occultation`), key K
 (`KB_SKY_EVENTS`), window id 13, `skChrome`; harness `ui open skyevents`, `skyevents ...` (docs/HARNESS.md).
 - **It is the shell later features plug into** (the user's plan: Moon-base solar-array glints, a scripted Betelgeuse
-  supernova on 2037-12-25, meteor showers with their own particles). **A kind is one row of `SkyEventsFriend::kinds`**
+  supernova on 2041-12-25, meteor showers with their own particles). **A kind is one row of `SkyEventsFriend::kinds`**
   (`SkyKindDef`): id (harness / json name), card title, icon, accent, SEARCH (`void (SatelliteSim::*)(const
   sky::SearchCtx &, std::vector<sky::Event> &) const`: append every event in [ctx.t0, ctx.t1], a pure function of the
   range, run on a worker: read only ephemeris functions, constants and the context — never members the main thread
@@ -60,7 +60,7 @@ The crescent-Moon button `TimeSkyBtn` beside Weather on the right HUD panel (`pi
   every size. Captures: `harness_runs/sky/r1`..`r5` (untracked).
 - Not included (the user's call): ISS / station transits of the Sun or Moon. Open: a partial solar eclipse is lost in the
   Sun's glare (the renderer's); a planet emerging beside a bright Moon is faint (the point photometry's Moon
-  suppression); a Watch after the CME (2037-07-15) holds at the Kessler frontier while the cascade computes; clouds can
+  suppression); a Watch after the CME (2041-05-29) holds at the Kessler frontier while the cascade computes; clouds can
   still hide an event (solar eclipses take the central line whatever the weather).
 
 - **Round 2 (2026-10-30, issue 20261029_205641): tabs, one-time events, Ongoing, space weather.** The window has two tabs
@@ -95,15 +95,24 @@ short text, one button. The explode warning (kessler.md "The explode warning") i
   `Ev*`), the Sky events kind whose Watch lands on it, the trigger (a moment; a share of satellites destroyed), what it needs (the Sun's Fury on, the supernova on) and its accent (the frame and title).
   **To add an event:** a row, its `EvRow`, its moments in `eventWinMomentsOf`, its text. The moments: lunar eclipses =
   every umbral one (partial and total, `findEclipse`; recurring: each one fires) over [now - 2 y, now + 4 y] on a worker
-  (`evMomentsJob_`, re-run when the clock nears an end); the Australasian eclipse = `findEclipse(solar)` from
-  2037-07-10 (greatest eclipse, 2037-07-13); the Great Comet entering the inner planets = crossing Mars's orbit (1.5237
+  (`evMomentsJob_`, re-run when the clock nears an end); the Great African Eclipse (`african_eclipse`; `australasian_eclipse`, 2037-07-13, until the 2026-12-10 re-date) =
+  `findEclipse(solar)` from `kSolarSearchFrom` 2041-04-27 (greatest eclipse 2041-04-30 11:52:31); the Great Comet entering the inner planets = crossing Mars's orbit (1.5237
   AU) inbound (bisection on `comet::stateAt`); surviving perihelion = perihelion + 6 h (out of the corona); passing Earth =
   its least distance to `skyEarthHelioAt` (6-h scan + golden section); the meteor storm = `cometStorm().tPeak` (the
   same closest approach within minutes: shown one after the other when the clock crosses both in one frame); the Sun's
   Fury = `kesslerEpoch()` (the CME's arrival, when the satellites die; the flare is 17.5 h before); the first collision =
   the earliest engine collision or bump in the event log (a sliced scan, re-run when the log is rebuilt); Betelgeuse
   explodes = `kSupernovaT0` (the breakout), fades = `supernovaEndT()` (below the star it was, +0.5). `events list`
-  prints them all. In order (UTC): the comet crosses Mars's orbit 2036-12-27 20:17; the total lunar eclipse 2037-01-31 13:59; the comet survives perihelion 2037-02-17 22:49; it passes the Earth 2037-03-17 03:29:59 and its meteor storm peaks 03:30:00; the Australasian eclipse 2037-07-13 02:43; the Sun's Fury 2037-07-15 03:00; the first collision 2037-07-15 03:37 (the default history: a background engine collision 37 min after the arrival); the partial lunar eclipse 2037-07-27 04:09; 10% destroyed 2037-09-10 04:41:08 (its own second, where the window puts the clock; 15% on 09-24); 50% between 2037-09-24 and 12-01 (68% on 12-01, 70.6% on 2040-07-01: the default history's share levels off); Betelgeuse explodes 2037-12-25 03:00; it fades 2040-01-12 07:31; lunar eclipses go on (2039-06-06, ...; none umbral in 2038).
+  prints them all. In order (UTC, since the 2026-12-10 re-date; `EvRow` / `kEventWinDefs` are in this order): the
+  total lunar eclipse 2040-11-18 19:05; the comet crosses Mars's orbit 2041-03-10 00:53:50; the Great African Eclipse
+  2041-04-30 11:52:31 (10.0 S 12.0 E; the comet 1.65 deg from the Sun at mag -7.9, the Fury's sunspot group 19 deg
+  short of the central meridian); the comet survives perihelion 2041-05-01 03:25:59; it passes the Earth 2041-05-29
+  02:29:59 and its meteor storm peaks 02:30:00; the Sun's Fury 03:00:00; the first collision 03:21:32; 10% destroyed
+  2041-07-10 21:28:49 and 50% 2041-08-17 02:03:46 (prebake 860a1d0f8478145e, 2026-12-11; 69.6% by 2041-10-15, levelling
+  off near 72%; in the 2037 history 10% came on day 57 and 50% between days 71 and 139); the partial lunar eclipse
+  2041-11-08 04:35; Betelgeuse explodes 2041-12-25 03:00, now AFTER the 50% window (it came before it in 2037); it
+  fades 2044-01-12 07:31. `tools/harness/scripts/event_windows.satcmd` (run with `--fixed-dt 0.05`) passes whole on
+  these dates (2026-12-11); its section 10 meets the 2041-11-08 lunar eclipse where it met Betelgeuse.
 - **Running vs set: one place.** `eventWinAdvance(tBefore, tAfter)` runs in recordCompute after the clock's advance and
   the Kessler frontier hold: a moment is looked for only in what the clock RAN FORWARD through this frame,
   (tBefore, tAfter], at any rate. **A clock running back opens nothing**: rewinding is navigation, and the card shows
@@ -372,14 +381,23 @@ the Great Comet's elements against the sim's own Earth). Sky-event kind `comet` 
   parabolas, hyperbolas and long ellipses alike, a pure function of sim time. The observer is `skyEarthHelioAt(t)`
   (SatelliteSim.cpp: `keplerEclipticPos(kEarthElements)`, the planets' Earth) + `obsECI` turned into the ecliptic, so a
   close comet shows its parallax (~0.7 deg at 560,000 km).
-- **The Great Comet of 2037** (`C/2036 X1`, `comet::greatComet()`): a retrograde Kreutz-like sungrazer, q 0.0062 AU
-  (1.33 solar radii), i 142 deg, perihelion 2037-02-17 16:49 UTC (behind the Sun at that moment; near the Feb 15 new
-  Moon, clear of the 2037-01-31 lunar eclipse; visible in daylight / bright twilight a few degrees from the Sun the days
-  round it), then out along the Sun-Earth line: a morning object 20-35 deg from the Sun for weeks (phase ~140 deg: the
-  forward-scattering surge, as McNaught), passing **560,000 km from the Earth on 2037-03-17 03:30 UTC** (outside the
-  Moon's orbit, over the northern hemisphere, at the Mar 16 new Moon, far from the 2037-07-13 solar eclipse; it sweeps
-  ~90 deg of sky in hours, mag ~-6, the coma ~15-20 deg across, the tail ~120 deg), then an evening object fading over
-  a month. To move it: edit and re-run `tools/comet_design.py` (it mirrors the Earth elements and checks the closest
+- **The Great Comet of 2041** (`C/2041 C1`, `comet::greatComet()`; the Great Comet of 2037 until the 2026-12-10
+  re-date): a retrograde Kreutz-like sungrazer, q 0.0062 AU (1.33 solar radii), i 142 deg, node 247.8317, argument of
+  perihelion 189.3239, perihelion 2041-04-30 21:25:59 UTC: the day of the total solar eclipse, 9.5 h after greatest
+  eclipse, where it hangs 1.65 deg (11.6 solar radii) from the black disc at mag -7.9. **Perihelion cannot sit on the
+  eclipse's minute AND the Earth pass on the CME**: the solver fixes the pass and the fall from perihelion to the
+  Earth's distance takes ~28.2 d, so the pass (2041-05-29 02:30) was put 30 min before the CME (03:00) and perihelion
+  landed where it did. **Seen in an eclipse** (`cometEclipseSun`, SatelliteSimComets.cpp): by day the head is dimmed
+  by the sky's brightness and the tail is not built; in a solar eclipse both follow the sky's light
+  (`moonEclipseSkyObs`, as the planets' day dimming does; floor 3e-4), the tail is built once that share is under
+  0.25, and comet_composite.frag's `cometSkyMag` scales its twilight, daylight and Sun-glare terms by it
+  (`pc.screen.z`). Using the Sun's covered-disc share instead bloomed the head to twice the Moon's width. After
+  perihelion it goes out along the Sun-Earth line: a morning object for weeks (phase ~140 deg: the
+  forward-scattering surge, as McNaught), passing **560,000 km from the Earth on 2041-05-29 02:30 UTC** (outside the
+  Moon's orbit; it sweeps ~90 deg of sky in hours, mag ~-6, the coma ~15-20 deg across, the tail ~120 deg), then
+  fading over a month. The meteor storm (`meteors::kStormPeakT`, row `comet_2041`) is narrow: half its peak 1.4 h
+  before and 1.8 h after.
+  To move it: edit and re-run `tools/comet_design.py` (it mirrors the Earth elements and checks the closest
   approach by brute force) and paste the elements into `makeGreat()`.
 - **Minor comets** (`minorCometsOfYear`): 6 a year hashed from (year, index); 60% long-period (q 0.35-2.75 AU, e
   0.995-1.002, H 4.5-11), 40% Jupiter-family (q 0.9-2.3, e 0.3-0.65, i < 26 deg, H 8-13), named from the half-month of

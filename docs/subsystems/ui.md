@@ -232,7 +232,7 @@ SatelliteSim.cpp / SatelliteSimLaunches.cpp, some report and bookmark messages).
   caption strings are `Txt::NoteIntro*` (keyframe `text` is a Txt; `kIntroNoCaption` = none).
 - **HUD text entry (2026-10-03):** the time bar's clock and the right panel's latitude, longitude and altitude are
   `inlineTextField`s (a readout until clicked; the box starts with an edit form — signed decimal degrees, the
-  altitude in the HUD's unit). `setSimTimeFromText` takes "2036-11-22 02:06[:30]", ISO with T/Z, or "HH:MM[:SS]"
+  altitude in the HUD's unit). `setSimTimeFromText` takes "2040-12-08 02:06[:30]", ISO with T/Z, or "HH:MM[:SS]"
   for the current date — the WHOLE text must match one form, the day must exist in its month and the year be
   1800-2200 (a day was only checked against 31, so 2036-11-31 rolled over to December 1); `setLatLonFromText` takes a sign or N/S/E/W and "lat, lon" in either field;
   `setAltitudeFromText` takes km/mi (the HUD's unit) or a m/km/ft/mi suffix, MSL or AGL by the HUD's toggle. Text
@@ -580,7 +580,12 @@ UC1 benchmark and the end; nothing in it touches the camera, the observer or the
 default rather than the fixed `WIN_W`x`WIN_H` (1280x720). `WIN_W`/`WIN_H` are still passed as the restore size
 for whenever the player un-maximizes later.
 
-**The first frame.** The moment `kIntroSimStartJ2000S` (2036-11-25 23:15:46.57 UTC), the cloud map's phase
+**The first frame.** The moment `kIntroSimStartJ2000S` (2040-11-09 23:26:01 UTC, the user's pick 2026-12-11 after the
+re-date: the observer's Sun at -4.8 deg, the cinematic's own twilight, a 31% Moon 29 deg up in the SSW, a Starship
+141 s out of Starbase Louisiana J-2 (lift-off 23:23:40) low in the south, the horizon beam in the east. No evening of
+the new schedule has that twilight, a half Moon and an eastward Gulf launch together; 2040-12-10 23:58:41.6, with a
+half Moon and twin Starships but the Sun 12.5 deg down, was tried first and was too dark. 2036-11-25 23:15:46.57
+before the re-date, which the place, the cloud phase and the notes below were picked for), the cloud map's phase
 `kIntroCloudPhase` (2.356 rad: the offset only, the player's drift rate is kept), any playing cinematic stopped,
 follow, Track and the inertial lock off, the clock at plain 1x running forward. The place and the look are the
 user's cinematic `intro2`'s first key (`kIntroStart*`, `SatelliteSim.h`): the Mississippi delta (Arkansas) at
@@ -601,7 +606,7 @@ cinematic's at 23:14:16) with the Sun ~4.5 deg up at the pad; the opening starts
 cinematic did, the observer's Sun at -4.1 deg, the Moon 50% lit, ~42 deg up in the south. Launches, beams and
 satellites are pure functions of sim time, so the moment is identical on every machine. The default cloud phase
 put a bank over the train and the beam at Nov 25; a sweep of 9 phases picked 2.356 (clear over the vantage, the
-beam showing). `kInitWholeSec` (the boot time, 2036-11-22 02:06:22) is unchanged: harness runs start there.
+beam showing). `kInitWholeSec` (the boot time; 2040-12-08 02:06:22 since the re-date below) is its own constant: harness runs start there.
 
 **The player has control throughout.** Movement (WASD along the look in 3D, Q / E, boost, all the way to orbit),
 look, zoom, picking (the FPS centre click and its ring, or a menu-mode click), the clock's keys (Space is Pause)

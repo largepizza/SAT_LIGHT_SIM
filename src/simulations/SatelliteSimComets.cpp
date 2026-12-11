@@ -1,6 +1,6 @@
 // SatelliteSimComets.cpp — comets in the sky (2026-10-27, particles 2026-10-28; CLAUDE.md "Comets"; Comets.h).
 //
-// Per frame (cometsUpdate, recordCompute after updatePlanets): the catalog near now (the Great Comet of 2037 + the
+// Per frame (cometsUpdate, recordCompute after updatePlanets): the catalog near now (the Great Comet of 2041 + the
 // hashed minor comets), each one's geometry from the observer (heliocentric ecliptic, the planets' Earth + the
 // observer's offset: a comet 560,000 km away shows a degree of parallax), its magnitude, and for the brightest few
 // the tails as 3D PARTICLES (comet::buildParticles: dust grains released over the last weeks and flown under the
@@ -179,7 +179,14 @@ void SatelliteSim::cometsUpdate()
     const glm::vec3 obsN = glm::normalize(obsECI);
     const float sunElev = glm::dot(sunDirECI, obsN);
     const float tD = glm::clamp((sunElev + 0.05f) / 0.39f, 0.0f, 1.0f);
-    const float dayBright = tD * tD;
+    // A solar eclipse darkens the day (2026-12-10: the Great Comet stands 1.7 deg from the Sun at the total eclipse of
+    // 2041-04-30): the Sun's light on the sky at the observer, moonEclipseSkyObs - the share the sky itself and the
+    // planets' day dimming take (~0.05 at totality: the sky is lit from outside the umbra). The head's day
+    // suppression, the tails' day gate below and the composite's sky brightness (comet_composite.frag cometSkyMag,
+    // pc.screen.z) all take it. (With the share of the DISC seen, floored at 3e-4, the head lost its day suppression
+    // altogether and bloomed to twice the Moon's width in the eclipse's exposure.)
+    cometEclipseSun = moonEclipseSolarPossible ? std::clamp(moonEclipseSkyObs, 3.0e-4f, 1.0f) : 1.0f;
+    const float dayBright = tD * tD * cometEclipseSun;
     const float obsH = std::max(0.0f, glm::length(obsECI) - (float)satphot::kEarthRadiusM);
     const float atmFrac = 1.0f - glm::clamp((obsH - 40000.0f) / 60000.0f, 0.0f, 1.0f);
     const float moonElev = glm::dot(moonDirECI, obsN);
@@ -246,8 +253,8 @@ void SatelliteSim::cometsUpdate()
         CometNow &cn = cometNow_[k];
         if (cn.g.mag > 9.0 || !cometTailsEnabled) continue;
         // By day on the ground (the Sun > ~6 deg up) the sky is ~4-6 mag/arcsec^2: no tail survives the gate, so
-        // its geometry is not built.
-        if (sunDirENU.w > 0.1f && atmFrac > 0.9f) continue;
+        // its geometry is not built. (Not in a deep solar eclipse: under a quarter of the day's light.)
+        if (sunDirENU.w > 0.1f && atmFrac > 0.9f && cometEclipseSun > 0.25f) continue;
         cn.tailSlot = nT++;
     }
     cometsBuildTails(t, oh);
@@ -847,7 +854,7 @@ void SatelliteSim::cometsRecordDraw(VkCommandBuffer cmd, VulkanContext &ctx, con
     const bool occ = inertialOcculter; // (the inertial lock's occulter: no Sun, no glare)
     pc.misc = glm::vec4(cometTailGainDisplay, ppc.manualTerrainTest, (sunDirENU.w > limbZ && !occ) ? 1.0f : 0.0f,
                         occ ? 1.0f : glm::mix(skyGlareEased, 1.0f, cometAtmFrac));
-    pc.screen = glm::vec4((float)ctx.swapExtent.width, (float)ctx.swapExtent.height, 1.0f, 0.0f);
+    pc.screen = glm::vec4((float)ctx.swapExtent.width, (float)ctx.swapExtent.height, cometEclipseSun, 0.0f);
     VkViewport vp{0, 0, (float)ctx.swapExtent.width, (float)ctx.swapExtent.height, 0, 1};
     VkRect2D sc{{0, 0}, ctx.swapExtent};
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, cometPipeline);

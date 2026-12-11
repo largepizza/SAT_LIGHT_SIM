@@ -2297,7 +2297,7 @@ void SatelliteSim::fillCloudsV2Params(VulkanContext &ctx, const CloudMarchPC &cp
         const double sinE = glm::dot(s, up);
         const glm::dvec3 east = glm::normalize(glm::cross(glm::dvec3(0.0, 0.0, 1.0), up));
         // The transmittance volume's LIGHT (2026-11-23, nightvol): the Sun while it is up at the eye (as before), else the
-        // night key: the brighter of the Moon and the 2037 supernova, each by its light x its horizon gate (as
+        // night key: the brighter of the Moon and the 2041 supernova, each by its light x its horizon gate (as
         // nightKeyLightENU weighs them). NOT their merged direction: a volume baked between the two shadows along neither.
         // Below 1% of the full Moon (a new Moon, the Moon down) there is no night volume.
         int    stvKeyNow = 0;

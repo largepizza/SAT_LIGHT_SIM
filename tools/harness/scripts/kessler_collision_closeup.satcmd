@@ -1,3 +1,5 @@
+# (STALE since the 2026-12-10 re-date: this collision belongs to the 2037 cascade's prebake. Find one in the rebaked
+#  cascade (860a1d0f8478145e, 2026-12-11) with `missions tab kessler` / `missions watch` and re-time the two `time set` lines.)
 # A Starmind x Starmind collision seen from ~800 m (issue 20261029_213225, 2037-07-15 06:19:50.6 UTC):
 # the projectile's stand-in approaching on its real relative velocity, the flash, the fireball, the debris and dust.
 #   python tools/harness/run.py tools/harness/scripts/kessler_collision_closeup.satcmd

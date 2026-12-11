@@ -385,6 +385,7 @@ bool Catalog::load(const std::string &path, std::string &err)
                     }
                     dp.present = std::max(b.value("present_2026", 0.0), 0.0);
                     dp.steep = b.value("steepness", dp.steep);
+                    dp.mid = b.value("midpoint", dp.mid);
                     dp.stagger = std::max(b.value("shell_stagger", dp.stagger), 0.0);
                     if (b.contains("early_vehicles"))
                     {

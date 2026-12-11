@@ -3,7 +3,7 @@
 //
 // App-independent: the orbits (a perihelion state carried by a universal-variable Kepler propagator, so parabolas,
 // hyperbolas and long ellipses alike), the magnitude law, the dust phase function, the catalog (the scripted Great
-// Comet of 2037 + deterministic minor comets hashed from (year, index)), and the tails as 3D particles (dust grains,
+// Comet of 2041 + deterministic minor comets hashed from (year, index)), and the tails as 3D particles (dust grains,
 // ion parcels: buildParticles; the ion tail axis). Everything is a pure function of sim time t (seconds since J2000) in the J2000 mean-ecliptic
 // heliocentric frame the planets use (SatelliteSim.cpp keplerEclipticPos), in AU and days.
 // The renderer (SatelliteSimComets.cpp) projects what this produces for the observer.
@@ -32,7 +32,7 @@ struct Elements
     double gas = 1.0;         // gas richness (ion tail, the coma's C2 green)
     double comaKm = 1.2e5;    // visible coma radius at 1 AU (scales as r^-0.5, capped)
     uint32_t seed = 0;
-    bool great = false;       // the scripted Great Comet of 2037
+    bool great = false;       // the scripted Great Comet of 2041
     bool periodic = false;    // a Jupiter-family comet ("P/" designation)
     // derived (comet::finalize)
     glm::dvec3 pHat{1, 0, 0}, tHat{0, 1, 0}; // perihelion direction and the direction of motion there (ecliptic)

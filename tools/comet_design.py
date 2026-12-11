@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Solve the elements of the scripted Great Comet of 2037 against the sim's own ephemeris.
+"""Solve the elements of the scripted Great Comet of 2041 against the sim's own ephemeris.
 
 The sim's Earth is the JPL/Standish EM-barycentre row of kEarthElements (SatelliteSim.cpp), evaluated at
 T = (seconds since J2000 / 86400) / 36525 — this script mirrors keplerEclipticPos exactly. The comet is a
@@ -144,7 +144,10 @@ def check(el, label):
 
 
 if __name__ == '__main__':
-    el = solve('2037-03-17T03:30:00', q=0.0062, inc_deg=142.0, d_km=560000.0)
+    # The encounter is half an hour before the Sun's Fury's CME arrives (2041-05-29 03:00 UTC); perihelion then falls on
+    # the evening of the total solar eclipse of 2041-04-30 (the fall from perihelion to the Earth's distance takes 28.2 d).
+    # The first design was '2037-03-17T03:30:00' (perihelion 2037-02-17).
+    el = solve('2041-05-29T02:30:00', q=0.0062, inc_deg=142.0, d_km=560000.0)
     Tp_iso = datetime.fromtimestamp(el['Tp'] + J2000.timestamp(), timezone.utc)
     print(f"perihelion {Tp_iso}  (t = {el['Tp']:.1f} s since J2000), {el['dt_days']:.3f} d before the encounter")
     print(f"q {el['q']} AU  i {el['i']:.4f}  Omega {el['Om']:.4f}  omega {el['om']:.4f}")

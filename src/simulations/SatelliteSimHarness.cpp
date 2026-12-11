@@ -3947,7 +3947,7 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         if (sub == "stats")
         {
             const double from = launch::dateToJ2000(c.str("from", "2026-10-20"));
-            const double to = launch::dateToJ2000(c.str("to", "2036-11-22"));
+            const double to = launch::dateToJ2000(c.str("to", "2040-12-08"));
             if (std::isnan(from) || std::isnan(to) || to <= from)
                 fail("deploy stats: from= / to= as YYYY-MM-DD, from < to");
             r["stats"] = deployStatsJson(from, to, c.num("step", 30.0));

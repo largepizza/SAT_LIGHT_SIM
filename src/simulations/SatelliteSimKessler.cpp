@@ -44,9 +44,13 @@ inline int kesslerSeek64(FILE *f, long long off, int whence)
 #endif
 }
 
-// 2037-07-14 09:30 UTC the flare, 2037-07-15 03:00 UTC the CME's arrival (17.5 h: Carrington's transit).
-constexpr double kFuryFlareT = 1184448600.0;
-constexpr double kFuryArriveT = 1184511600.0;
+// 2041-05-28 09:30 UTC the flare, 2041-05-29 03:00 UTC the CME's arrival (17.5 h: Carrington's transit). The great
+// sunspot group was on the disc at the total solar eclipse of 2041-04-30 (11:52 UTC, Africa); the arrival is 28.6 days
+// = one solar rotation after it, and half an hour after the Great Comet's closest approach to the Earth (Comets.cpp
+// makeGreat, 02:30 UTC: the meteor storm's peak, ZHR still ~6600 at the arrival). Until 2026-12-10 the story ran four years
+// earlier (flare 2037-07-14, arrival 2037-07-15, two days after the 2037-07-13 eclipse).
+constexpr double kFuryFlareT = 1306618200.0;
+constexpr double kFuryArriveT = 1306681200.0;
 constexpr double kFuryPeakKp = 11.0;
 constexpr uint64_t kStormSeed = 0x5EEDF0221ull;
 // (2026-11-24, issue_20261124_194453) The share of the sun-reflecting mirrors (Reflect Orbital's 55-m, 500-kg film
@@ -805,6 +809,18 @@ static void buildWorld(const SatelliteSim &sim, kessler::World &w, const std::ve
         r.formQ = o.formQ;
         r.formK = o.formK;
         r.type = (uint16_t)o.typeIdx;
+        // A brightness-mitigated variant (photometry.brightness_mitigation) is the same satellite to the cascade: its
+        // base type here. The engine reads a roster object's type for its mass, area and debris shares only
+        // (Kessler.cpp), and a coating and a 4 deg bus pitch change none of them: the variants' measured mesh areas
+        // differ by 0.2-1.6% (the models' triangulation). With the variant's own index the world hash moved with the
+        // setting and the shipped prebake never matched a player who had it on (issue_20261211_121804: the whole
+        // cascade computed live on a jump to Betelgeuse).
+        if (o.constIdx < consts.size())
+        {
+            const ConstellationConfig &cm = consts[o.constIdx];
+            if (cm.typeIdxMitigated >= 0 && cm.typeIdxBase >= 0 && (int)o.typeIdx == cm.typeIdxMitigated)
+                r.type = (uint16_t)cm.typeIdxBase;
+        }
         r.constIdx = (uint8_t)o.constIdx;
         if (o.formation && o.constIdx < consts.size())
         {
@@ -3359,7 +3375,7 @@ void SatelliteSim::kesslerFillDust(float pixelAngle)
                 }
                 s->moonBasesFill();                                    // the lunar bases' glints (SatelliteSimMoonBases.cpp)
                 s->cometsFillHeads();                                  // the comets' heads (SatelliteSimComets.cpp)
-                s->supernovaFill();                                    // the 2037 Betelgeuse supernova (SatelliteSimStars.cpp)
+                s->supernovaFill();                                    // the 2041 Betelgeuse supernova (SatelliteSimStars.cpp)
                 s->engineLightsFlush(); // the burning engines' and the pads' light (dust buffer tail, header word 1)
                 const float ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - l0).count();
                 s->cpuAccumMs[CPU_LAUNCHES] += ms;
@@ -5685,7 +5701,7 @@ void SatelliteSim::buildKesslerSettingsSection(const UIInput &inp, UIRenderer &u
 {
     uiSection("LdSec", 1, tx(Txt::SecTheSunsFury));
     bool on = kesslerEnabled;
-    if (uiToggleRow(inp, ui, "KesslerOn", 0, tx(Txt::LblScenarioAStormOn203707), on,
+    if (uiToggleRow(inp, ui, "KesslerOn", 0, tx(Txt::LblScenarioAStormOn204105), on,
                     tx(Txt::TipACarringtonClassSolarStormArrives)))
     {
         kesslerEnabled = on;

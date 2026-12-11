@@ -4,6 +4,12 @@
 
 ### Fixed
 
+- **The Sun's Fury no longer computes from scratch when brightness mitigation is on** (`issue_20261211_121804`). The
+  shipped cascade is now used with either setting: a jump to Betelgeuse's explosion replays it in about 25 seconds
+  where it used to compute for minutes.
+- **Halos at night form around the Moon or Betelgeuse, not between them** (`issue_20261211_122049`). With both in
+  the sky at similar brightness, the cirrus halo and corona were drawn around a point of empty sky halfway between
+  the two. They now form around the brighter of the two.
 - **Qianfan satellites now turn their solar array face-on to the Sun in every orbit.** The bus yaws about the vertical so the array's hinge stays square to the Sun (yaw steering); before, it stayed lined up with the direction of flight and the array could only follow the Sun within the orbit's plane, so in the near-polar shells it was often far off the Sun (43% of full power in the reported frame, under 2% in dawn-dusk planes). Seen from the ground the typical Qianfan is unchanged (under 0.1 mag in the median), but in twilight more of them pass brighter than magnitude 6 (at Rubin on June 21, 34 -> 55 above 10 deg at Sun -12; 73 -> 69 at Sun -25).
 - Playing a cinematic no longer replaces your own look: stopping it, letting it finish, starting another, an export,
   or quitting while one plays puts back the clouds, photometry, rosters and render settings you had before it
@@ -12,6 +18,22 @@
 
 ### Changed
 
+- **The story now runs on the real Starmind schedule, and ends in 2041.** After the FCC's grant (first launch in
+  2027, half the constellation by late 2038, all of it by 2040-11-25) the app starts on 2040-12-08 with the
+  constellation complete, and the deployment era builds it from August 2027: a slow first year (about 300 Starmind
+  launches in 2027, 900 in 2028, 1,700 in 2029), a peak of about 21,000 a year in 2035-36, at most 74 launches on
+  one day (107 before). The Starship pads open over twice as many years. Setting: "Deployment era (2019-2040)".
+- **The comet, the eclipse and the Sun's Fury now belong to one story.** The Great Comet (now C/2041 C1) reaches
+  perihelion on the day of the real total solar eclipse of 2041-04-30, the "Great African Eclipse": at totality
+  it hangs beside the black Sun, and the sunspot group that will flare is already on the disc. One solar rotation
+  later, on 2041-05-29, the comet passes the Earth, its meteor storm peaks, and half an hour afterwards the
+  storm from the Sun arrives. Betelgeuse explodes on Christmas Day 2041. The comet and its tail show during a
+  solar eclipse (they used to be hidden whenever the Sun was up).
+- **Starmind's formations are rings 3 km across** (1.5 km in radius; 700 m before) **in an orderly lattice**: the
+  planes of a shell are phased against each other and the clusters keep much closer to their slots. New
+  constellations.json field `walker_phasing`; new launches.json deployment field `midpoint`.
+- Five default bookmarks moved to the new dates (Great African Eclipse, Starmind Formation Rings, The Sun's Fury,
+  Twilight Starship Launch, Starmind Deployment); the opening plays on 2040-11-09.
 - **Go to flies where you look, as free flight does.** Riding with an object, W / S move along the view and A / D along the screen's right (rolled with the camera), so looking down and pressing W descends; Q / E follow the same rule as free flight (straight up / down while the horizon auto-levels, along the screen's up when it is free). With the view locked on the object (T), W flies straight at it and S backs away. The speed, the 100 km "Go to ends" distance and the ground floor are unchanged.
 - **A large lit satellite in view now dims the stars and the Milky Way as an eye adapting to it would.** The satellite adaptation measures the model's light over the 20-degree field around it (the field an eye adapts to), not over the whole frame: riding 100 m from a sunlit Starmind, the stars and the band lose ~2.9 magnitudes instead of ~0.5, while a model a few pixels across, one in the Earth's shadow, or one off screen still costs nothing.
 - **Idle Reflect Orbital mirrors stow knife-edge to both the Sun and the Earth** (`issue_20261210_183029`). A mirror

@@ -34,7 +34,7 @@ layout(push_constant) uniform PC {
     vec4 sunDirENU;   // xyz, w = sin(elevation)
     vec4 obs;         // x observer radius (m), y extinction k, z atmFrac, w moonBright
     vec4 misc;        // x display gain, y manual terrain test, z the Sun above the apparent horizon, w glare gate
-    vec4 screen;      // xy full-res size
+    vec4 screen;      // xy full-res size, z the Sun's light on the sky in a solar eclipse (1 = none; SatelliteSimComets.cpp)
 } pc;
 
 layout(location = 0) in vec2 vUV;
@@ -47,17 +47,18 @@ float cometSkyMag(vec3 d)
     const float kM = 0.4 * 2.302585093;
     float L = exp(-kM * darkSkyPollutionMagPhys(d));
     float atm = pc.obs.z;
-    L += atm * exp(-kM * darkSkyTwilightMag(d, pc.sunDirENU.xyz, pc.sunDirENU.w));
+    float ecl = pc.screen.z; // a solar eclipse dims every term the Sun lights
+    L += atm * ecl * exp(-kM * darkSkyTwilightMag(d, pc.sunDirENU.xyz, pc.sunDirENU.w));
     float cosS = clamp(dot(d, pc.sunDirENU.xyz), -1.0, 1.0);
     float thDeg = degrees(acos(cosS));
     if (pc.sunDirENU.w > -0.02) {
         float s = smoothstep(-0.02, 0.5, pc.sunDirENU.w);
         float mDay = 11.0 - 7.0 * sqrt(s);
         float aur = 1.0 + 9.0 / max(thDeg * thDeg, 0.09);
-        L += atm * exp(-kM * mDay) * aur;
+        L += atm * ecl * exp(-kM * mDay) * aur;
     }
     if (pc.misc.z > 0.5)
-        L += exp(-kM * 9.0) * 4.0 / max(thDeg * thDeg, 0.09);
+        L += ecl * exp(-kM * 9.0) * 4.0 / max(thDeg * thDeg, 0.09);
     L += atm * pc.obs.w * exp(-kM * 18.0);
     return -(1.0 / kM) * log(max(L, 1e-30));
 }

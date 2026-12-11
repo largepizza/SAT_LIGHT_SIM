@@ -13,8 +13,9 @@ maths, the breakup model, the engine, the deterministic `kessler::World`), `Sate
 side: worker thread, mirror, GPU uploads, cache, UI, labels), `shaders/sat_orbit.comp` (pool records, dead
 satellites), `shaders/sat_rebake.comp`, `SpaceWeather.cpp` (the scripted storm).
 
-**It is not a mode: it happens in sim time.** A Carrington-class CME (flare 2037-07-14 09:30 UTC, arrival
-2037-07-15 03:00 UTC = the scenario EPOCH, Kp ~11 for ~half a day; `spaceWeatherSetScriptedStorm`, the aurora
+**It is not a mode: it happens in sim time.** A Carrington-class CME (flare 2041-05-28 09:30 UTC `kFuryFlareT`,
+arrival 2041-05-29 03:00 UTC `kFuryArriveT` = the scenario EPOCH; 2037-07-14 / 07-15 until the 2026-12-10 re-date,
+see "The story's dates" below; Kp ~11 for ~half a day; `spaceWeatherSetScriptedStorm`, the aurora
 follows with no other code) kills a share of the satellites (by altitude and inclination, crewed stations 10x
 less; hash-chosen, `stormSeedEvents`); dead formation members bump their neighbours (lognormal median 4 days,
 each bump kills with p 1/2 and may chain); then the cube-method engine carries the collisions forward. **Before
@@ -45,12 +46,37 @@ change; Planetarium 2.76 / 2.33 and 24.5 / 26.9 s, Medium 2.28 / 3.00 and 27.8 /
 other agents). After the change the fingerprint above is also what Potato shows in a Medium -> Planetarium -> Potato
 -> Medium walk at day 57.
 
+- **The story's dates (2026-12-10, the user's re-date to the FCC grant's schedule).** The epoch is one solar rotation
+  after the real total solar eclipse of 2041-04-30 (greatest 11:52:31 UTC over Angola, the "Great African Eclipse"),
+  and 30 min after the Great Comet's closest approach (2041-05-29 02:30, meteor storm ZHR ~6600 at the arrival): the
+  CME strikes while the Earth is inside the comet's debris. **The link is narrative and timing only: no comet-debris
+  kill term is modelled** (an honest estimate is 0.04-0.08% of Starmind against the CME's 1.5%). `kFuryArriveT` is in
+  `worldHash`, so the epoch alone made every shipped prebake stale (`kCacheVersion` 22 unchanged). Rebaked 2026-12-11:
+  `data/kessler/suns_fury_860a1d0f8478145e.pak` (43.6 MB, 1100 days, 30.1 M events, 13 min wall with
+  `tools/make_kessler_prebake.py`, whose `cme` constant follows the epoch). **The new default history**: the first
+  collision 2041-05-29 03:21:32 (21.5 min after the arrival), 10% destroyed 2041-07-10 21:28:49 (day 42.8), 50%
+  2041-08-17 02:03:46 (day 80.0), 69.6% on 2041-10-15 (day 139), 70.3% 2042-01-13, 71.2% 2042-10-15, 71.9% 2044-05-15
+  (it levels off as before; the 2037 history reached 10% on day 57 and 50% between days 71 and 139). Other numbers
+  in this file are the 2037 history's unless dated later. rosterLife's born / gone are int32
+  seconds from the epoch (+-68 y: the 2019 births fit). `kFuryBookmarkT` = epoch + 3.5 h.
+- **Brightness mitigation does not change the world (2026-12-11, issue_20261211_121804).** `buildWorld` gives a
+  roster object flying its constellation's `type_mitigated` variant the BASE type: the engine reads the type for
+  mass, area and debris shares only, and the variants are the same 3000 kg satellite (their measured mesh fills
+  differ by 0.2-1.6%, the models' triangulation). With the variant's own index `worldHash` moved with
+  `photometry.brightness_mitigation` (roster part 5f5c2fa03f2ddacb, world e3486f5ffe7dadda, against the default
+  860a1d0f8478145e), so a player with it on never matched the shipped prebake and every jump past the CME
+  computed the cascade live (~1-2 s a day: minutes to reach Betelgeuse, day 210). Now both settings are world
+  860a1d0f8478145e: a jump to 2042-01-01 (day 217) replays the prebake in 24 s (RTX 3070 Ti; replay is
+  applies-bound, ~9 days a second there), and a second jump to the same date is 0.2 s.
 - **The flare's sunspot group** (`SatelliteSimRefraction.cpp` fillSunspots, the block after the 48 hashed slots; drawn
   by sat_sky.frag `sunspotFactor`, complexity `cx` 2): heliographic latitude +14 deg (in the ecliptic-pole frame the
-  spots use), crossing the central meridian at the flare (2037-07-14 09:30 UTC), carried by the differential rotation
-  (13.58 deg/day synodic at 14 deg): over the east limb 2037-07-07 ~18 UTC, 17 deg east of the central meridian at the
-  2037-07-13 eclipse (~03 UTC), over the west limb 2037-07-21 ~01 UTC; grown from flare - 16 d to - 9 d, decaying from
-  + 9 d (so full size the whole time it is on the disc). Its size is `refraction.fury_spot_msh` (`furySpotMsh`, default
+  spots use), crossing the central meridian at the flare (2041-05-28 09:30 UTC), carried by the differential rotation
+  (13.58 deg/day synodic at 14 deg, one turn = 26.5 d) and on the disc for TWO passages: the one before the flare's
+  (over the east limb 2041-04-25 ~06 UTC, 19 deg east of the central meridian at the 2041-04-30 11:52 total eclipse,
+  which is 27.9 d before the flare: "a sunspot larger than any on record, turning toward the Earth"; over the west
+  limb 05-08 ~12 UTC) and the flare's own (east limb 05-21 ~18 UTC, west limb 06-04 ~01 UTC). `lonCM` adds one turn
+  for times earlier than half a rotation before the flare; grown from flare - 38 d to - 30 d (it comes over the
+  east limb still growing), decaying from + 9 d to + 20 d. Its size is `refraction.fury_spot_msh` (`furySpotMsh`, default
   12000 millionths of the solar hemisphere, umbrae + penumbrae; clamp 100-40000): the half-length E = 0.24 sqrt(MSH /
   5250), every spot scaling with E. The shader draws it as a complex: the leader a merged penumbra holding five umbrae
   (0.40-0.65 of the leader radius, spread over 0.85 of it), followers 0.85 / 0.45 x the leader (ordinary groups 0.70 /

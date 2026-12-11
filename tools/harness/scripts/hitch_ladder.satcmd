@@ -1,7 +1,7 @@
 # Frame hitches across the time-scale ladder (CLAUDE.md "Frame profile and hitches"): each rate 180 frames from the
 # default start, then `hitches` (wall p50 / p99 / max and the hitch frames with their sections). Variants used on
 # 2026-10-20: --settings <a copy of the user's settings.json>; `time set 2031-06-15T12:00:00Z` first; `kessler wait
-# days=32; time set 2037-08-15T12:00:00Z` first (after the CME).
+# days=32; time set 2041-06-30T12:00:00Z` first (after the CME).
 hitches threshold 50
 # right after load
 time scale 1x; time play; hitches clear; wait 180; hitches top=10 list=12  # load 1x

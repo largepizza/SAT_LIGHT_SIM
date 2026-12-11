@@ -257,6 +257,11 @@
             "minimum": 0,
             "default": 0
           },
+          "walker_phasing": {
+            "type": "number",
+            "description": "Shells only: Walker phasing factor F. Each plane of a shell starts F / planes_per_shell of the gap between clusters ahead of the plane before it, so a shell's planes fly as one regular lattice; the shell's first plane keeps a random start. Omitted: every plane starts at a random phase.",
+            "minimum": 0
+          },
           "cluster_phase_jitter": {
             "type": "number",
             "description": "Shells only: each cluster's position along its orbit is offset by up to +-this fraction of the gap between neighbouring clusters.",

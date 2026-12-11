@@ -349,6 +349,10 @@ struct ConstellationConfig
     // gap between neighbouring clusters), node and inclination (rad). 0 = none.
     float clusterAltJitterM = 0.0f;
     float clusterPhaseJitter = 0.0f;
+    // Shells only: Walker phasing F (< 0 = off: every plane starts at a random phase). Each plane of a shell
+    // is advanced by F / planes of the gap between clusters over the plane before it; the shell's first
+    // plane keeps its random start (shells at different altitudes slip past each other anyway).
+    float walkerPhasing = -1.0f;
     float clusterRaanJitterRad = 0.0f;
     float clusterInclJitterRad = 0.0f;
     // Shells, sun-synchronous groups: each plane's node is offset from its terminator node (LTAN
@@ -1170,7 +1174,7 @@ struct GpuCloudV2Params
     // z the margin's (x the same fade: cv2LowA's m0, past the lobes' reach); w unused
     glm::vec4 cloudflip;
     // (2026-11-23, nightvol) The transmittance volume's light (cloud_lightning.glsl cv2Stv): xyz its direction (Earth-fixed,
-    // unit; the Sun by day, else the brighter of the Moon and the 2037 supernova), w 1 = the volume is on for the NIGHT key
+    // unit; the Sun by day, else the brighter of the Moon and the 2041 supernova), w 1 = the volume is on for the NIGHT key
     // (stvH.z stays the Sun's flag: every Sun consumer keeps reading only that).
     glm::vec4 stvKey;
 };
@@ -3366,7 +3370,7 @@ private:
     VmaAllocation satPhaseBaseMem = VK_NULL_HANDLE;
 
     // ── Kessler syndrome: "The Sun's Fury" (SatelliteSimKessler.cpp, 2026-10-16) ─────────────────
-    // A scripted Carrington-class CME arrives after the 2037-07-13 eclipse; it kills a share of the
+    // A scripted Carrington-class CME arrives on 2041-05-29, a solar rotation after the 2041-04-30 eclipse; it kills a share of the
     // satellites (they tumble), dead formation members bump their neighbours, and a statistical
     // collision engine (cube method, kessler::World on a worker thread) carries the cascade forward:
     // every breakup a NASA-SBM debris cloud of Keplerian pool records. Everything is a pure function of
@@ -4032,7 +4036,7 @@ private:
     static uint32_t meshLightMask(const struct GpuMeshFrame &frame, const glm::dvec3 &centre, double radius, double exposure);
     int launchAfterStorm = 0;       // launches.after_storm: 0 stand down for good at the CME, 1 resume after 3 weeks
     // The deployment era (2026-10-20, launches.deployment_era; launches.json "deployment" / "roster_history" / site and
-    // vehicle "online" dates): the constellations are BUILT UP by launches from the late 2010s to 2036 instead of
+    // vehicle "online" dates): the constellations are BUILT UP by launches from the late 2010s to 2040 instead of
     // standing complete at any date. Each roster satellite's born / gone second (rosterLife, 2 per satellite, seconds
     // since kesslerEpoch(); INT32_MIN+1 / kNever = always) is uploaded after the Kessler roster words (sat_orbit.comp)
     // and read by the Kessler world (no collisions before a satellite exists). Off: everything always there (as before).
@@ -4555,7 +4559,7 @@ private:
     void skySearchMeteorShowers(const sky::SearchCtx &c, std::vector<sky::Event> &out) const;
     bool skyWatchMeteorShower(const sky::Event &e, std::string &msg);
     // ── Comets (2026-10-27, SatelliteSimComets.cpp + Comets.h; CLAUDE.md "Comets") ──────────────────────────────
-    // The Great Comet of 2037 (a scripted sungrazer passing 560,000 km from the Earth) and minor comets hashed per year,
+    // The Great Comet of 2041 (a scripted sungrazer passing 560,000 km from the Earth) and minor comets hashed per year,
     // on heliocentric conics (pure functions of sim time). The head is a point in kFireBuf (point, bloom, glare); the
     // tails are 3D particle clouds (comet::buildParticles: dust grains under mu (1 - beta), ion parcels in the solar
     // wind) splatted into a half-res target (comet_splat.vert/.frag, cometsRecordSplat) and composited with the coma
@@ -4603,6 +4607,7 @@ private:
     std::vector<CometNow> cometNow_;         // this frame
     std::vector<CometTailCache> cometTails_;
     float cometMoonBright = 0.0f, cometAtmFrac = 1.0f;
+    float cometEclipseSun = 1.0f; // the Sun's light on the sky in a solar eclipse (1 = none): cometsUpdate
     double cometCpuMs = 0.0;
     uint64_t cometTailBuilds = 0;
     uint32_t cometDrawsLast = 0;
@@ -5370,7 +5375,7 @@ private:
     VkPipelineLayout starPipeLayout = VK_NULL_HANDLE;
     VkPipeline starPipeline = VK_NULL_HANDLE;
     uint32_t starCount = 0;
-    // ── The star catalogue's metadata, the faint stars, the selectable stars and the 2037 supernova (2026-10-27,
+    // ── The star catalogue's metadata, the faint stars, the selectable stars and the 2041 supernova (2026-10-27,
     // SatelliteSimStars.cpp; CLAUDE.md "Stars"). starRecords / starInfo_ are one list sorted by magnitude (brightest
     // first), from assets/stars/star_catalog.bin (tools/make_star_catalog.py: HYG v4.1 to mag 8.5), else the
     // compiled-in BSC5 set (star_catalog.h, no names). A selected star is selectedStarIndex (its index; the other selections
@@ -5433,10 +5438,10 @@ private:
     // exp(-d / 12 km), d the nearest beam volume site. The stars' sky and the Milky Way's (sat_sky.frag beamSkyRatio, via
     // cloud.mwStar2.w) both take it.
     float beamSkyIsoRaw() const;
-    // The scripted Betelgeuse supernova (Type II-P), 2037-12-25. A pure function of sim time.
+    // The scripted Betelgeuse supernova (Type II-P), 2041-12-25. A pure function of sim time.
     bool supernovaEnabled = true;                     // stars.supernova
     bool betelgeuseVariable = true;                   // stars.betelgeuse_variable
-    static constexpr double kSupernovaT0 = 1198594800.0; // 2037-12-25 03:00:00 UTC (s since J2000): shock breakout
+    static constexpr double kSupernovaT0 = 1324825200.0; // 2041-12-25 03:00:00 UTC (s since J2000): shock breakout
     static double supernovaMagAt(double t, float *bv = nullptr); // apparent V (extinction by the ISM in it), 99 before
     static double supernovaEndT();                    // when it fades below the star it was (+0.5)
     float betelgeuseMagAt(double t, float *bv) const;   // the star's V and B-V now (the supernova from kSupernovaT0)
@@ -6263,7 +6268,7 @@ private:
                                            // (the volume off while a frame's sim step is past sun_volume_max_step_s): the A/B
     float cv2SunVolumeOn = 1.0f;           // diagnostic (r1022): 0 = no Sun transmittance volume (clouds lit by the light march alone)
     // 2026-11-23 (nightvol): with the Sun down at the eye, the transmittance volume is baked along the night key light (the
-    // brighter of the Moon and the 2037 supernova): far cloud shadows by moonlight, on moonlit ground, and the faint / rain /
+    // brighter of the Moon and the 2041 supernova): far cloud shadows by moonlight, on moonlit ground, and the faint / rain /
     // deep light paths for moonlit samples (clouds_v2.night_volume; 0 = the Moon by its light march alone, the A/B).
     float cv2NightVolumeOn = 1.0f;
     int   cv2StvKeyUsed = -1;              // which light the volume holds: 0 the Sun, 1 the Moon, 2 the supernova (-1 none)
@@ -10304,7 +10309,7 @@ private:
         double lo = 0.0, hi = 0.0;        // the range the lunar eclipses cover
         std::vector<double> lunarT;
         std::vector<uint8_t> lunarTotal;
-        double solarT = -1.0;             // the 2037-07-13 total solar eclipse (greatest eclipse)
+        double solarT = -1.0;             // the 2041-04-30 total solar eclipse (greatest eclipse)
         double cometInT = -1.0;           // the Great Comet crosses Mars's orbit inbound
         double cometEarthT = -1.0;        // its closest approach to the Earth
     };
@@ -11387,7 +11392,15 @@ static constexpr int kNumTimeScales = 9;
 // observer's Sun is -4.1 deg (the cinematic's -4.8). Found with `launch list` over Nov 23-27 (Nov 24's
 // 41% Moon has an earlier, brighter twilight launch from a Boca Chica sea platform).
 // Launches, beams and satellites are pure functions of sim time, so this moment is the same on every machine.
-static constexpr double kIntroSimStartJ2000S = 1164539746.5667517; // 2036-11-25T23:15:46.567Z
+//
+// RE-DATED 2026-12-10/11 with the story (the full Starmind constellation is 2040's, SatelliteSim.cpp's start time):
+// the same place and look on 2040-11-09 at 23:26:01 UTC (the user's pick, 2026-12-11), the old twilight with a 31%
+// Moon: a Starship lifted off eastward from Starbase Louisiana J-2 at 23:23:40, so the opening starts 141 s into its
+// flight (330.6 s on the 2036 date). The new schedule has no eastward launch from the Gulf at that twilight on a
+// half-Moon evening (`launch list` over Nov 9-14, Dec 8-13 and Jan 6-11; the other 30 deg launch near the old Sun
+// was 2041-01-06 at 22%). First tried: 2040-12-10 23:58:41.6 (a 50% Moon and two Starships 7 s apart from Louisiana
+// F-1 and C-1, but the observer's Sun at -12.5 deg: too dark).
+static constexpr double kIntroSimStartJ2000S = 1289388361.0; // 2040-11-09T23:26:01Z
 // The cloud map's phase at the opening's start (`drift phase=` in the harness). The cinematic was framed on the
 // default map (2.774 at its own time); at Nov 25 that phase puts a cloud bank over the opening train and the
 // horizon beam, and a sweep of 9 phases found 2.356 clear over the vantage with the beam showing. Session state,
@@ -11418,7 +11431,7 @@ struct IntroKeyframe
 static constexpr Txt kIntroNoCaption = Txt::Count;
 static constexpr float songbeat = 7.61f; // beat timings below are synced to this (music tempo)
 static constexpr IntroKeyframe kIntroKeyframes[] = {
-    {songbeat * 0.0f, Txt::NoteIntroYear},                // "2036" title/date card
+    {songbeat * 0.0f, Txt::NoteIntroYear},                // "2040" title/date card
     {songbeat * 1.0f, Txt::NoteIntroMegaconstellations},  // the first narrative line
     {songbeat * 2.0f, Txt::NoteIntroSunlightGlint},
     {songbeat * 3.0f, Txt::NoteIntroOrbitalNetwork},
@@ -11428,7 +11441,7 @@ static constexpr IntroKeyframe kIntroKeyframes[] = {
     {songbeat * 7.0f, kIntroNoCaption},                   // the end (53.27 s)
 };
 static constexpr int kIntroKeyframeCount = sizeof(kIntroKeyframes) / sizeof(kIntroKeyframes[0]);
-static constexpr int kIntroYearIndex = 0;  // "2036" title/date card
+static constexpr int kIntroYearIndex = 0;  // "2040" title/date card
 static constexpr int kIntroTitleIndex = 6; // "SAT LIGHT SIM"
 // The UC1 benchmark measures over the whole caption period (the player on the ground, steering).
 static constexpr float kIntroBenchEndT = songbeat * 7.0f;

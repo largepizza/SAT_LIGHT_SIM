@@ -280,7 +280,8 @@ uint32_t SatelliteSim::defaultBookmarkNeeds(const std::string &id)
     // skyEventNeeds.)
     if (id == "default_aurora_orbit")
         return kNeedAurora;
-    if (id == "default_eclipse_solar_2037" || id == "default_blood_moon_anchorage")
+    // ("default_eclipse_solar_2037": the eclipse bookmark before the 2026-12-10 re-date, still in a player's seeded list.)
+    if (id == "default_eclipse_solar_2041" || id == "default_eclipse_solar_2037" || id == "default_blood_moon_anchorage")
         return kNeedEclipse;
     return 0u;
 }
