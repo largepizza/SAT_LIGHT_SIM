@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **A large lit satellite in view now dims the stars and the Milky Way as an eye adapting to it would.** The satellite adaptation measures the model's light over the 20-degree field around it (the field an eye adapts to), not over the whole frame: riding 100 m from a sunlit Starmind, the stars and the band lose ~2.9 magnitudes instead of ~0.5, while a model a few pixels across, one in the Earth's shadow, or one off screen still costs nothing.
+
 ## v1.2.7 — 2026-12-09
 
 A model rendering release: satellites, stations, rockets and pads are drawn at the window's full resolution with 4x

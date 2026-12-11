@@ -535,7 +535,7 @@ json SatelliteSim::harnessStateJson()
     // The global exposure (SatelliteSim.h): the user's EV, the metered auto offset and the meter's
     // last reading of the displayed frame (linear mean, fraction clipped white).
     j["exposure"] = {{"ev", cv2ExposureEV}, {"auto_ev", autoExposureEV}, {"global_ev", globalExposureEV()},
-                     {"sat_adapt_mag", satAdaptMag}, {"sat_adapt_lum", satAdaptLum}, {"sat_adapt_frame_mag", satAdaptFrameMag}, {"sat_gain_mag", satDisplayGainMag()},
+                     {"sat_adapt_mag", satAdaptMag}, {"sat_adapt_lum", satAdaptLum}, {"sat_adapt_frame_lum", satAdaptFrameLum},{"sat_adapt_frame_mag", satAdaptFrameMag}, {"sat_gain_mag", satDisplayGainMag()},
                      {"meter_mean", meterMeanLum}, {"meter_clip", meterClipFrac}};
     j["moon"] = {{"az_deg", azDegOf(moon)}, {"el_deg", elDegOf(moon)}, {"illum", moonIllumFrac}, {"brightness_vs_full", moonDirENU.w},
                  {"dist_km", moonDistM * 1e-3},
@@ -5200,6 +5200,7 @@ Status SatelliteSim::harnessExec(harness::Active &a)
                 a.scratch["totSum"] = 0.0;
                 a.scratch["nT"] = 0;
                 a.scratch["tots"] = json::array();   // review 22: per-frame GPU totals (spikes, not just the mean)
+                a.scratch["adapt"] = json::array();  // the satellite adaptation per frame (sat_adapt_mag)
                 harnessFixedDtOverride_ = (float)(1.0 / fps);
                 timePaused = true; // the path owns the clock
                 harnessTrack_ = 0;
@@ -5281,6 +5282,7 @@ Status SatelliteSim::harnessExec(harness::Active &a)
                     if (a.scratch.contains("worstFrame"))
                         r["gpu_worst_frame_ms"] = a.scratch["worstFrame"];
                 }
+                r["sat_adapt_mag"] = a.scratch["adapt"];
                 if (!rec.empty())
                     r["pattern"] = harnessRunner_->capturePath(rec + "_%05d", ".png");
                 if (vid)
@@ -5309,6 +5311,9 @@ Status SatelliteSim::harnessExec(harness::Active &a)
                 }
                 a.scratch["nT"] = a.scratch["nT"].get<int>() + 1;
             }
+            // The satellite adaptation every frame (2026-12-10, issue_20261210_184158): pumping shows in this trace.
+            if (i > 0)
+                a.scratch["adapt"].push_back(std::round((double)satAdaptMag * 1000.0) / 1000.0);
             const double fps = a.scratch["fps"];
             const double tp = cineKeys().front().t + i / fps;
             HarnessCamKey k = harnessEvalPath(tp);

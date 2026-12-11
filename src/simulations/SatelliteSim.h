@@ -8376,7 +8376,8 @@ private:
     // cluster 500 m away hides the mag-5 satellites behind it. "Satellite adaptation" (photometry.sat_adaptation).
     float satAdaptationStrength = 1.0f;
     float satAdaptMag = 0.0f;        // eased (magnitudes the points lose)
-    float satAdaptLum = 0.0f;        // last frame's resolved-satellite light / frame (harness)
+    float satAdaptLum = 0.0f;        // last frame's resolved-satellite light / its adaptation field (20 deg cone)
+    float satAdaptFrameLum = 0.0f;   // the same light / the whole frame (harness: the rule before 2026-12-10)
     float satAdaptFrameMag = 0.0f;   // above the air: the frame's own displayed luminance's share (harness)
     float formationMergeStrength = 1.0f; // "Merge unresolved formations" (photometry.formation_merge)
     float satDisplayGainMag() const { return exposureGainMag() - satAdaptMag; }
