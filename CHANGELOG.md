@@ -15,6 +15,15 @@
 ### Changed
 
 - **A large lit satellite in view now dims the stars and the Milky Way as an eye adapting to it would.** The satellite adaptation measures the model's light over the 20-degree field around it (the field an eye adapts to), not over the whole frame: riding 100 m from a sunlit Starmind, the stars and the band lose ~2.9 magnitudes instead of ~0.5, while a model a few pixels across, one in the Earth's shadow, or one off screen still costs nothing.
+### Changed
+
+- **Idle Reflect Orbital mirrors stow knife-edge to both the Sun and the Earth** (`issue_20261210_183029`). A mirror
+  with no site to light used to park edge-on to the Sun but with its film facing the ground, so everyone under it saw
+  the sunlit Earth mirrored in 2,819 m² of film: idle mirrors shone at mag 0-2 at dusk (the reported one 1.35, 85% of
+  it earthshine). The film now stands vertical, edge-on to the Sun and to the ground: that mirror is mag 5.2, and over
+  three twilights (an equinox and both solstices) at the reporter's site, idle mirrors brighter than mag 3 drop from
+  275 mirror-hours to none. What still shows is the sunlit booms and bus (mag 4-6). The cost, were it real: in the
+  dawn-dusk orbit the sail then faces the airflow, about 14 times the drag of the old stow.
 
 ## v1.2.7 — 2026-12-09
 
