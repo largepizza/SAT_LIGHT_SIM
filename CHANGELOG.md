@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Qianfan satellites now turn their solar array face-on to the Sun in every orbit.** The bus yaws about the vertical so the array's hinge stays square to the Sun (yaw steering); before, it stayed lined up with the direction of flight and the array could only follow the Sun within the orbit's plane, so in the near-polar shells it was often far off the Sun (43% of full power in the reported frame, under 2% in dawn-dusk planes). Seen from the ground, the typical Qianfan is a little fainter (0.1-0.3 mag in the median), but a few more pass brighter than magnitude 6 in twilight.
+
 ## v1.2.7 — 2026-12-09
 
 A model rendering release: satellites, stations, rockets and pads are drawn at the window's full resolution with 4x
