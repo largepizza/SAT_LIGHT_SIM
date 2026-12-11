@@ -11047,6 +11047,10 @@ void SatelliteSim::saveSettings()
         return;
 
     nlohmann::json j = buildSettingsJson();
+    // A cinematic running (the app closing mid-play, a hint's save): the look is its shot's, not the player's.
+    // Persist the player's, saved at cineStart (issue_20261210_185039).
+    if (cineActive() && cineSavedLook_.is_object())
+        j.merge_patch(cineSavedLook_);
     auto path = (std::filesystem::path(userDataDir_) / "settings.json").string();
     try
     {
