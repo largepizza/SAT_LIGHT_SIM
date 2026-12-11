@@ -2579,6 +2579,10 @@ public:
     // submission) need App::mainLoop to pace them manually; VSync (FIFO) paces itself.
     float targetFpsCap() const override
     {
+        // An every-frame recording is paced at the video's rate: drawn faster, the sim would run fast-forward in
+        // front of the player (a 144 Hz display into a 60-fps video); the player's own cap would only slow it.
+        if (videoForcedActive())
+            return 1.0f / videoForcedDt_;
         switch (fpsCapMode)
         {
         case FpsCapMode::Cap30:
@@ -9037,9 +9041,27 @@ private:
     std::string videoLastFile_;
     bool quitHeldForVideo_ = false;  // the app was asked to close while a video was busy: it closes once it is written
     bool videoCancelOnQuit_ = false; // ...and was closed again while held: cleanup cancels the file instead
-    void videoToggle();                                    // KB_VIDEO / the HUD button
+    // forced: an every-frame recording (below). A recording of either kind is stopped by either key and the button.
+    void videoToggle(bool forced = false);                 // KB_VIDEO / the HUD button; KB_VIDEO_FORCED
     // sound: 0 off, 1 everything, 2 ambience only, -1 = videoSoundSetting.
-    bool videoStart(const VideoRecordOptions &o, bool byHarness, std::string &err, int sound = -1);
+    bool videoStart(const VideoRecordOptions &o, bool byHarness, std::string &err, int sound = -1, bool forced = false);
+    // ── Every-frame ("forced") recording (KB_VIDEO_FORCED, harness `video start forced=on`, 2026-12-11) ──
+    // For a view the machine cannot draw at the video's frame rate. Every frame drawn is one video frame (the
+    // recorder's lossless mode) and the frame's dt is 1 / fps whatever the frame took (frameDt), so the file plays at a
+    // steady rate with the sim's own motion in it; the player sees the app in slow motion meanwhile (30 fps drawn into
+    // a 60-fps video: half speed). Silent: the sound runs on the device's clock, not the video's (as a cinematic
+    // export). The frame thread waits for a free readback buffer here (videoForcedStep), never drops.
+    bool videoForced_ = false;         // this recording is an every-frame one
+    float videoForcedDt_ = 0.0f;       // its frame step, 1 / fps
+    float videoLookScale_ = 1.0f;      // this frame's step / the wall time it took: the mouse look's scale (buildUI)
+    float videoForcedSpeed_ = 1.0f;    // the same, eased: the badge's "0.52x"
+    double videoForcedLastWall_ = 0.0; // steady-clock seconds at the last videoForcedStep (0 = none yet)
+    double videoClockSkewS_ = 0.0;     // wall seconds the shown clock did not take (presentClockS)
+    bool videoForcedActive() const { return videoForced_ && video_.recording(); }
+    float videoForcedStep(float realDt);                   // frameDt: the step; waits for a readback buffer
+    // Steady-clock seconds on the clock the picture is shown at: the wall's, except that a frame of an every-frame
+    // recording advances it by the frame's step. For fades timed outside the sim clock (the tornado's presence).
+    double presentClockS() const;
     void videoStop();
     void videoFrameTick(float dt);                         // recordCompute: the recorder's clock
     void videoPostUiCopy(VkCommandBuffer cmd, VulkanContext &ctx, VkImage image); // recordScreenshotCopy (ui=on)
@@ -9274,7 +9296,8 @@ private:
         KB_TRACK = 31,         // event — Track (lock the camera on the selection) on / off; T
         KB_ROLL_LEFT = 32,     // held — roll the camera left while the horizon is free (above auto-level); Z
         KB_ROLL_RIGHT = 33,    // held — ... right; C
-        KB_COUNT = 34,
+        KB_VIDEO_FORCED = 34,  // event — start / stop an every-frame video recording (videoToggle(true)); F5
+        KB_COUNT = 35,
     };
 
     // Dispatches the event-style action for keybindings[bindIdx] — shared by onKey()

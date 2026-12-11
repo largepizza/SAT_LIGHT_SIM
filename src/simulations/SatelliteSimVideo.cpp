@@ -14,18 +14,25 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
 #include <filesystem>
+#include <thread>
 
 namespace fs = std::filesystem;
 
 const char *keyDisplayName(int key); // SatelliteSimUI.cpp
 
 // ─── Start / stop ─────────────────────────────────────────────────────────────────────────────────
-bool SatelliteSim::videoStart(const VideoRecordOptions &o, bool byHarness, std::string &err, int sound)
+static double steadyS()
+{
+    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+bool SatelliteSim::videoStart(const VideoRecordOptions &o, bool byHarness, std::string &err, int sound, bool forced)
 {
     if (!ctx_)
     {
@@ -35,6 +42,11 @@ bool SatelliteSim::videoStart(const VideoRecordOptions &o, bool byHarness, std::
     if (video_.busy())
     {
         err = video_.recording() ? tx(Txt::ValAlreadyRecording) : tx(Txt::ValThePreviousVideoIsStillBeing);
+        return false;
+    }
+    if (forced && cineFixedDt_ > 0.0f)
+    {
+        err = tx(Txt::ValACinematicExportIsRunning); // it owns the frame step (frameDt)
         return false;
     }
     // The swapchain's size (the photo target is never recorded: App skips the copy while it is up).
@@ -55,7 +67,10 @@ bool SatelliteSim::videoStart(const VideoRecordOptions &o, bool byHarness, std::
     const bool offline = audio_ && audio_->isOffline();
     VideoRecordOptions opt = o;
     opt.wallClock = !harness::active() || harness::options().fixedDt <= 0.0f;
-    if (buses && audio_ && audio_->isInitialized() && (!o.lossless || offline))
+    opt.fps = std::clamp(opt.fps, 1.0, 240.0);
+    if (forced)
+        opt.lossless = true; // every frame drawn is one video frame (and silent unless offline, as any lossless export)
+    if (buses && audio_ && audio_->isInitialized() && (!opt.lossless || offline))
     {
         AudioSystem *a = audio_;
         opt.audioRate = (int)a->captureRate();
@@ -71,7 +86,11 @@ bool SatelliteSim::videoStart(const VideoRecordOptions &o, bool byHarness, std::
     }
     videoSoundOn_ = opt.audioRate > 0 && audio_->startCapture(buses);
     videoByHarness_ = byHarness;
-    Log::line("video: recording " + o.path + " (" + video_.stats().value("encoder", std::string()) + ", " +
+    videoForced_ = forced;
+    videoForcedDt_ = (float)(1.0 / opt.fps);
+    videoLookScale_ = videoForcedSpeed_ = 1.0f;
+    videoForcedLastWall_ = 0.0;
+    Log::line("video: recording " + o.path + (forced ? " [every frame]" : "") + " (" + video_.stats().value("encoder", std::string()) + ", " +
               std::to_string(video_.stats().value("width", 0)) + "x" + std::to_string(video_.stats().value("height", 0)) +
               " @ " + std::to_string((int)o.fps) + " fps, sound " +
               (videoSoundOn_ ? (sound == 2 ? std::string("ambience") : std::string("all")) : std::string("off")) + ", opened in " + std::to_string((int)((harness::nowS() - t0) * 1000.0)) +
@@ -85,7 +104,7 @@ void SatelliteSim::videoStop()
         video_.stop();
 }
 
-void SatelliteSim::videoToggle()
+void SatelliteSim::videoToggle(bool forced)
 {
     if (video_.recording())
     {
@@ -119,17 +138,69 @@ void SatelliteSim::videoToggle()
     o.scale = videoScaleSetting;
     o.ui = videoUiSetting;
     std::string err;
-    if (!videoStart(o, false, err))
+    if (!videoStart(o, false, err, -1, forced))
     {
         snprintf(screenshotToastText, sizeof(screenshotToastText), tx(Txt::ToastVideoFailed), err.c_str());
         screenshotToastTimer = 5.0f;
         screenshotToastWarn = true;
         return;
     }
-    snprintf(screenshotToastText, sizeof(screenshotToastText), tx(Txt::ToastRecordingVideoToStop),
-             keyDisplayName(keybindings[KB_VIDEO].key));
-    screenshotToastTimer = 2.5f;
+    if (forced)
+        snprintf(screenshotToastText, sizeof(screenshotToastText), tx(Txt::ToastRecordingEveryFrameToStop),
+                 (int)std::lround(video_.options().fps), keyDisplayName(keybindings[KB_VIDEO_FORCED].key));
+    else
+        snprintf(screenshotToastText, sizeof(screenshotToastText), tx(Txt::ToastRecordingVideoToStop),
+                 keyDisplayName(keybindings[KB_VIDEO].key));
+    screenshotToastTimer = forced ? 4.0f : 2.5f;
     screenshotToastWarn = false;
+}
+
+// ─── Every-frame recording: the frame's step ──────────────────────────────────────────────────────
+// frameDt calls this before the frame is built (App: after finalizeScreenshot, so last frame's copies have been
+// handed to the worker). The step is 1 / fps whatever the frame took. The recording is lossless, so the frame needs a
+// readback buffer: all busy means the encoder is behind, and the frame thread waits here for the worker to free one
+// (never a drop; the wait is the recording running slower). A worker that frees none in kStallS has stalled: the
+// recording is stopped there (what is written is kept) instead of holding the app.
+float SatelliteSim::videoForcedStep(float realDt)
+{
+    constexpr double kStallS = 3.0;
+    if (!video_.canCapture())
+    {
+        const double w0 = steadyS();
+        while (!video_.canCapture() && video_.recording() && steadyS() - w0 < kStallS)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        if (!video_.canCapture() && video_.recording())
+        {
+            Log::line("video: every-frame recording stopped: no readback buffer came free in " + std::to_string((int)kStallS) +
+                      " s (the encoder stalled)");
+            video_.stop();
+            if (!videoByHarness_)
+            {
+                snprintf(screenshotToastText, sizeof(screenshotToastText), tx(Txt::ToastVideoFailed),
+                         tx(Txt::ValTheEncoderStalled));
+                screenshotToastTimer = 5.0f;
+                screenshotToastWarn = true;
+            }
+            videoLookScale_ = 1.0f;
+            return realDt;
+        }
+    }
+    // The wall time the last frame took, measured here (App caps realDt at 1 s; the wait above is part of it).
+    const double now = steadyS();
+    const double wall = videoForcedLastWall_ > 0.0 ? std::max(now - videoForcedLastWall_, 1.0e-4) : (double)std::max(realDt, 1.0e-4f);
+    videoForcedLastWall_ = now;
+    const double step = (double)videoForcedDt_;
+    videoClockSkewS_ += wall - step;
+    // Mouse look is in pixels, not a rate: scaled by step / wall, a pan plays back at the speed of the hand (unscaled,
+    // 30 fps drawn into a 60-fps video would show it twice as fast). At most 1: a frame drawn early is paced by App.
+    videoLookScale_ = (float)std::clamp(step / wall, 0.0, 1.0);
+    videoForcedSpeed_ += ((float)std::min(step / wall, 4.0) - videoForcedSpeed_) * 0.1f;
+    return videoForcedDt_;
+}
+
+double SatelliteSim::presentClockS() const
+{
+    return steadyS() - videoClockSkewS_;
 }
 
 // ─── Closing while a video is busy ────────────────────────────────────────────────────────────────
@@ -164,8 +235,14 @@ void SatelliteSim::videoFrameTick(float dt)
         if (videoSoundOn_ && audio_)
             audio_->stopCapture();
         videoSoundOn_ = false;
+        videoForced_ = false;
+        videoLookScale_ = 1.0f;
         return;
     }
+    // An every-frame recording: this frame into the file (videoForcedStep saw to a free buffer; a harness settle
+    // frame does not wait and is left out when none is free).
+    if (videoForced_ && video_.canCapture())
+        video_.requestFrame();
     // A harness settle frame is 0.5 s of frame time with the sim held: one video frame each (the convergence plays
     // back fast instead of as 30 copies of every settle frame).
     // (The frame a settle ends in still has its 0.5-s step: a command after the settle runs in that frame's buildUI.)
@@ -265,7 +342,10 @@ void SatelliteSim::buildVideoHud(const UIInput &inp, UIRenderer &ui)
         return;
     static char buf[192];
     const double s = video_.secondsRecorded();
-    if (video_.recording())
+    if (video_.recording() && videoForced_)
+        snprintf(buf, sizeof(buf), tx(Txt::FmtRecEveryFrameToStop), (int)s / 60, (int)s % 60, (double)videoForcedSpeed_,
+                 keyDisplayName(keybindings[KB_VIDEO_FORCED].key));
+    else if (video_.recording())
         snprintf(buf, sizeof(buf), tx(Txt::FmtRecToStop), (int)s / 60, (int)s % 60,
                  keyDisplayName(keybindings[KB_VIDEO].key));
     else

@@ -773,6 +773,13 @@ void SatelliteSim::buildUI(float dt, UIRenderer &ui)
         const bool fpsHeld = fpsLive_;
         if (fpsHeld && !fpsOsCaptured_)
             dmx = dmy = 0.0f;
+        // An every-frame recording (SatelliteSimVideo.cpp): the frame took longer than the step it stands for, and the
+        // mouse moved for all of that time. Scaled to the step, a pan plays back at the speed of the hand.
+        if (videoForcedActive())
+        {
+            dmx *= videoLookScale_;
+            dmy *= videoLookScale_;
+        }
         if (harnessMouseFrames_ > 0)
         {
             if (fpsHeld)
@@ -5447,6 +5454,11 @@ void SatelliteSim::buildSettingsDisplayTab(const UIInput &inp, UIRenderer &ui)
                                    tx(Txt::TipFramesPerSecondOfTheVideo));
         if (fc >= 0)
             videoFpsSetting = fc == 1 ? 60.0f : 30.0f;
+        {
+            char k2[24];
+            snprintf(k2, sizeof(k2), "%s", keyDisplayName(keybindings[KB_VIDEO_FORCED].key));
+            uiKV("VideoForced", 0, tx(Txt::LblRecordEveryFrame), uiKitStr(tx(Txt::FmtRecordEveryFrameNote), k2));
+        }
         static const char *kScale[] = {"100%", "75%", "50%"};
         const int cur = videoScaleSetting > 0.87f ? 0 : (videoScaleSetting > 0.62f ? 1 : 2);
         const int sc = uiChoiceRow(inp, ui, "VideoScale", 0, tx(Txt::LblResolutionOfTheWindow), kScale, 3, cur,
@@ -8380,6 +8392,7 @@ void SatelliteSim::buildViewControlsBody(const UIInput &inp, UIRenderer &ui)
         {keybindings[KB_SCREENSHOT_UI].action, KB_SCREENSHOT_UI},
         {keybindings[KB_PHOTO].action, KB_PHOTO},
         {keybindings[KB_VIDEO].action, KB_VIDEO},
+        {keybindings[KB_VIDEO_FORCED].action, KB_VIDEO_FORCED},
         {keybindings[KB_SAVE_SNAPSHOT].action, KB_SAVE_SNAPSHOT},
         {keybindings[KB_REPORT_NEW].action, KB_REPORT_NEW},
         {keybindings[KB_MISSIONS].action, KB_MISSIONS},

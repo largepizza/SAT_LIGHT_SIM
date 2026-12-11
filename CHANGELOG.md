@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Added
+
+- **Record every frame (F5).** A second way to record video, for views your machine cannot draw at the video's frame
+  rate (High settings at 30 fps into a 60-fps video). Every frame drawn goes into the file, however long it took, so
+  the video is perfectly steady and shows the sky's own motion: no repeated frames. While you record, the app runs
+  in slow motion and the mouse turns the view more slowly, so a pan plays back at the speed your hand moved. The
+  video uses the frame rate, resolution and UI choices under Settings > Display > VIDEO and has no sound. F5 again
+  (or F6, or the record button) stops it. The key can be rebound under Controls ("Record Every Frame").
+
 ### Fixed
 
 - **The Sun's Fury no longer computes from scratch when brightness mitigation is on** (`issue_20261211_121804`). The

@@ -79,6 +79,36 @@ frame), `src/VideoEncoder.h/.cpp` (NV12 BT.709 limited range -> H.264 .mp4: Wind
   drift ~0.1 level per 8 frames for 160+ frames in storm views (the first cut stopped at ~30 frames there with
   reference errors of 2 levels mean, 30 p99); a drift grows with the lag, a view's own flicker much less.
 
+### Every-frame recording (2026-12-11)
+
+`KB_VIDEO_FORCED` (F5, "Record Every Frame") / harness `video start forced=on`: a video of a view the machine cannot
+draw at the video's frame rate. `videoStart(..., forced)` makes the recording lossless (`VideoRecorder::requestFrame`
+every frame, from `videoFrameTick`) and `frameDt` returns `1 / fps` while `videoForcedActive()`, whatever the frame
+took (after a cinematic export's step and the harness's settle / path override, before `--fixed-dt`). Everything on
+the frame step (sim time, seeing, clouds, the temporal passes' frame counts) therefore advances as on a machine that
+holds the rate; the player sees the app in slow motion and the file plays at full speed. Same file settings as F6
+(`display.video_fps`, `video_scale`, `video_ui`); either key or the HUD button stops a recording of either kind.
+- **Back-pressure, never a drop.** `videoForcedStep` (called by `frameDt`, i.e. after `finalizeScreenshot` handed last
+  frame's copies to the worker) waits for a free readback buffer; none in 3 s means the encoder stalled, and the
+  recording is stopped with what is written.
+- **Silent live.** The device's sound runs on the wall clock (the rule for every lossless export); offline (a muted
+  harness run) the mix is pumped with the video's clock as before.
+- **Mouse look is scaled by step / wall time of the frame** (`videoLookScale_`, <= 1, applied to `dmx` / `dmy` in
+  buildUI before the harness's synthetic deltas): mouse deltas are pixels, not a rate, so unscaled a pan played back
+  faster than the hand moved by the slowdown. Keys, sticks and the cinematic modes are rates x dt already.
+- **Paced at the video's rate** (`targetFpsCap` returns `fps` while it runs): drawn faster, the sim would run
+  fast-forward in front of the player; the player's own cap would only slow the recording. With VSync (FIFO) the
+  sleep and the vblank beat (measured 24 frames/s drawn for a 30-fps recording on a 144 Hz monitor): slower, not worse.
+- **Wall-clock readers that shape the picture follow the video's clock:** the auto exposure's controller takes the
+  step as its dt; the tornado's presence fade reads `presentClockS()` (the steady clock minus the wall time the
+  recording did not take, `videoClockSkewS_`); automatic render scale goes to its ceiling and holds (no frame rate
+  to keep). The other wall-clock reads are throttles of background work (refraction tables, Kessler ranking, UI
+  refreshes), which only land earlier in video time.
+- Measured (RTX 3070 Ti, 1920x1072, the user's settings, `--fixed-dt 0`, Alps 2.5 km AGL by day, ~41 frames/s drawn):
+  forced 60 fps: 167 frames = 167 captures, 0 dropped, 0 repeated, 2.78 s of video in 4.08 s (`forced_speed` 0.72),
+  72 frames = 1.200 s of sim time; the F6 recording of the same view: 120 frames from 91 captures, 29 repeated.
+  ffprobe: every frame 1/60 s (1/30 s at `fps=30`).
+
 ## HQ photo (review 13, 2026-09-30)
 
 F8 (`KB_PHOTO`) or the sparkle-camera button beside the screenshot button in the bottom-left time bar:

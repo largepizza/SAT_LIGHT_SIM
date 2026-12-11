@@ -497,8 +497,9 @@ void SatelliteSim::init(VulkanContext &ctx)
         {"Track", GLFW_KEY_T, -1, false, false},                                             // KB_TRACK (event) — lock the camera on the selection
         {"Roll Left", GLFW_KEY_Z, -1, true, false},                                          // KB_ROLL_LEFT (held) — only while the horizon is free (camLevelActive false)
         {"Roll Right", GLFW_KEY_C, -1, true, false},                                         // KB_ROLL_RIGHT (held)
+        {"Record Every Frame", GLFW_KEY_F5, -1, false, false},                               // KB_VIDEO_FORCED (event) — start / stop an every-frame video (videoToggle(true))
     };
-    static_assert(KB_COUNT == 34, "KB enum and keybindings initializer are out of sync");
+    static_assert(KB_COUNT == 35, "KB enum and keybindings initializer are out of sync");
 
     // Launch breadcrumbs: one fsynced `init: <step>` log line before each step (a launch that dies
     // names the step it died in), and a bootStatus() line for the loading screen (App), which
@@ -749,6 +750,17 @@ void SatelliteSim::updateDynamicResolution()
         dynResGpuMs *= 0.3f + 0.7f * (sCap * sCap) / (renderScale * renderScale);
         renderScale = sCap;
         dynResNextChangeS = now + 0.75;
+        return;
+    }
+    // An every-frame recording (SatelliteSimVideo.cpp) has no frame rate to keep: the full scale, held.
+    if (videoForcedActive())
+    {
+        if (renderScale < maxS - 1e-3f)
+        {
+            dynResGpuMs *= 0.3f + 0.7f * (maxS * maxS) / (renderScale * renderScale);
+            renderScale = std::round(maxS * 100.0f) / 100.0f;
+        }
+        dynResNextChangeS = now + 1.5;
         return;
     }
     if (now < dynResNextChangeS)
@@ -10520,8 +10532,10 @@ void SatelliteSim::recordScreenshotCopy(VkCommandBuffer cmd, VulkanContext &ctx,
 void SatelliteSim::readExposureMeter()
 {
     const double now = glfwGetTime();
-    const float dt = (float)std::clamp(now - meterLastT, 0.0, 0.25);
+    float dt = (float)std::clamp(now - meterLastT, 0.0, 0.25);
     meterLastT = now;
+    if (videoForcedActive())
+        dt = videoForcedDt_; // an every-frame recording: the exposure eases on the video's clock, not the wall's
     if (!ctx_ || !meterMapped || !meterPendingS[ctx_->frameSlot])
     {
         if (cv2AutoExposure <= 0.0f)
@@ -11069,6 +11083,9 @@ void SatelliteSim::dispatchKeyAction(int bindIdx, bool fromPad)
         break;
     case KB_VIDEO:
         videoToggle();
+        break;
+    case KB_VIDEO_FORCED:
+        videoToggle(true);
         break;
     case KB_SAVE_SNAPSHOT:
         snapshotKeyPending = true;
