@@ -23,3 +23,7 @@ dropped: part of each orbit the film still faces the sunlit Earth (more mag < 3 
 full sunlight pressure (~0.024 N on 2,819 m^2). The knife-edge stow's own cost, were it real: in the dawn-dusk orbit its
 normal is near the velocity, so the sail faces the airflow (orbit-mean |n.v| 0.94 vs 0.07 film-down, ~0.026 N at
 600 km at mean solar activity), and the mean slew from tracking to stow is 95 deg (66 film-down, 45 Sun-facing).
+A zero-drag alternative was also measured and dropped: edge-on to the airflow, the normal along the orbit normal
+tilted 10-15 deg toward the zenith. It reflects the Sun safely into space (>= 8.6 deg above the limb) and shows the
+ground only sky, but the Sun-lit film's 0.8% diffuse scatter makes it mag 1-2 (252 | 27 mirror-hours brighter than
+mag 3, against 0 | 0 for the knife-edge stow).

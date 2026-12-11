@@ -760,6 +760,11 @@ visible).
   Cd 2.2; x3-4 at solar maximum): in the dawn-dusk orbit B faces the airflow, ~14x A's drag. Mean slew from tracking
   to stow A 66, B 95, C 45 deg (127 s at 0.75 deg/s for B); the ease is clamped to the lock window (45 s), so a
   release faster than the rate cap is pre-existing and more frequent with B.
+- Measured and not used, D (edge-on to the airflow): normal = the orbit normal on the Sun's side tilted nu toward the
+  zenith. Zero drag, the Sun's image clears the limb by >= 2 nu - 35.6 + 23.95 deg (8.6 at nu 10), the ground sees
+  only sky in it, light pressure out of plane. But the film faces the Sun, and its 0.008 diffuse albedo over 2,819 m^2
+  is a 22 m^2 white card in full sunlight: mag 1-2 to observers on the Sun's side (mag < 3 idle mirror-hours, same
+  bench: nu 10 252 | 27, nu 15 225 | 26, against B's 0 | 0). Any Sun-lit film stow inherits that.
 
 `mirrorMaxRateDegPerSec` default raised from `0.001` to `0.75 deg/s` (2026-12-06, slider ceiling `3.0 deg/s`) to match
 physical reaction-wheel tracking/slewing (~0.35 deg/s peak zenith tracking at 625 km).
