@@ -5453,6 +5453,7 @@ void SatelliteSim::recordModelViewer(VkCommandBuffer cmd, float dt)
         geo.tumbleAxis = eciToEcef(e.tumbleAxis);
         geo.forceTumble = e.forceTumble;
         geo.jointsRest = e.restJoints;
+        geo.restEase = satRestEaseAt(e, tNow);
         glm::dmat3 Rf;
         geo.fixW = satAttOverride(e, tNow, Rf);
         if (geo.fixW > 0.0) // ECI -> this view's ECEF
@@ -6272,6 +6273,7 @@ void SatelliteSim::recordMeshScene(VkCommandBuffer cmd, VulkanContext &ctx, floa
         geo.tumbleAxis = eciToEcef(e.tumbleAxis);
         geo.forceTumble = e.forceTumble;
         geo.jointsRest = e.restJoints;
+        geo.restEase = satRestEaseAt(e, tNow);
         geo.flareTiltRad = in.flareTiltRad;
         {
             glm::dmat3 Rf;

@@ -24,6 +24,15 @@ the Sun, mag 3-4: more Starminds brighter than mag 6 in full darkness than with 
 at 64% of tracking's power. Floor 45 deg: 40x fewer in darkness, 30% fewer in twilight, at 84%. (The joint can also
 follow the limb exactly - "limit_ref": "limb" - which fixes the backs at 67.5% power; the floor still does better.)
 
+  raising       open book (every joint at rest: the arrays flat with the bus, the low-drag pose of a fresh train) only
+                below OPEN_BOOK_BELOW_KM; above it the attitude above, its mitigation included, eased in over 3 h
+                ("deployment": "open_book_below_km"). A train parks at 350 km and climbs to 550-1002 km over 14-36 days
+                (launches.json, ~190 m/s to 697 km: ~9e-5 m/s2 of thrust). The Sun-tracking arrays' drag (orbit-average
+                frontal ~320 m2, Cd 2.2, 3,000 kg, CIRA-72 mean density) is 72% of that thrust at 350 km, 12% at 450,
+                5% at 500 (15% at solar maximum), 2% at 550: below ~500 km the open book buys the climb, above it the
+                attitude costs almost nothing. (2026-12-10, issue_20261210_183859: flat to the sky the whole climb, a
+                raising AI1 was mag 2.7 in full darkness with none of the type's mitigation.)
+
 The base model stays the source of truth for geometry, stowage and deployment: rerun this after editing it.
 """
 import copy
@@ -40,6 +49,8 @@ SPACEX_2022 = ("SpaceX, 'Brightness Mitigation Best Practices for Satellite Oper
 MALLAMA_2023 = "Mallama, Cole, Harrington & Maley 2023 (arXiv:2306.06657) section 5"
 # Lowest elevation of the cell face above the satellite's local horizontal (see the docstring).
 FLOOR_DEG = {"sso": 20.0, "30": 45.0}
+# Raising: the open book (every joint at rest, the low-drag pose) only below this height (see the docstring).
+OPEN_BOOK_BELOW_KM = 500.0
 
 SPECULATIVE = ("SPECULATIVE: SpaceX states no mitigation for Starmind (sdross0/orbital-datacenter-brightness "
                "ASSUMPTIONS.md rev. 5; FCC DA 26-1273 imposes none). ")
@@ -99,6 +110,9 @@ def variant(base, orbit):
 
     g = next(g for g in m["attitude_groups"] if g["name"] == "array_track")
     g["joint"]["limit_deg"] = 90.0 - FLOOR_DEG[orbit]  # the bus is nadir-locked: from zenith = 90 - elevation
+
+    # Raising: open book only below OPEN_BOOK_BELOW_KM, the attitude above (see the docstring).
+    m["deployment"]["open_book_below_km"] = OPEN_BOOK_BELOW_KM
 
     src = m["sources"]
     for s in src:

@@ -182,6 +182,9 @@ struct AttGeometry
     double radiusM = 0.0;
     bool forceTumble = false; // a dead satellite (Kessler): the root tumbles whatever its law
     bool jointsRest = false;  // "open book" (a train raising, launches): every joint at its rest angle
+    // With jointsRest: the share of each joint's law angle (0 = at rest; a raising satellite easing out of the open
+    // book above SatModel::openBookBelowM, satRestEaseAt). sat_orbit.comp: gJointsLaw.
+    double restEase = 0.0;
     // Attitude override (launches, 2026-10-20): a satellite in a payload stack, just released from it, a fairing half
     // or a rocket stage. The root group's body -> world rotation is slerp(the law's, fixR, fixW): fixW 1 = fixR alone.
     double fixW = 0.0;
@@ -432,6 +435,10 @@ struct SatModel
     // Deployment after release from a launch vehicle (JSON "deployment", 2026-10-19): the stowable components unfold
     // over unfoldDurS, starting unfoldDelayS after the satellite leaves its dispenser. 0 = arrives deployed.
     double unfoldDelayS = 0.0, unfoldDurS = 0.0;
+    // (JSON "deployment": "open_book_below_km", 2026-12-10) A train member raising flies "open book" (every joint at
+    // rest: the low-drag pose) only below this height above the Earth's radius (m), and its on-station law above it,
+    // eased in over kOpenBookEaseS (SatelliteSimLaunches.cpp memberRecord). 0 = open book the whole raise.
+    double openBookBelowM = 0.0;
     // Docking ports (JSON "docking_ports", 2026-10-20, crew rotations): where a visiting spacecraft docks, in the
     // ROOT group's body frame (the station's), the contact point and the port's outward axis. Render/mission data
     // only (no photometry).

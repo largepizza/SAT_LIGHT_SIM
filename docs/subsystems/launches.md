@@ -362,6 +362,21 @@ launches follow per-program cadences (no real manifest).
   configuration that makes fresh trains bright (SpaceX's description; the operating "shark fin" is the roster
   satellite on station). Models whose rest pose is flat (Starlink V2 Mini / V3 / DTC, Guowang, Qianfan, OneWeb,
   Starmind) show it; V1.5 and Amazon Leo rest as a vertical fin. CPU/GPU parity holds (dmag ~1e-5).
+- **Open book only where the drag buys something** (2026-12-10, issue_20261210_183859): a model's `"deployment":
+  {"open_book_below_km": h}` (`SatModel::openBookBelowM`) keeps the open book only below h; `memberRecord` finds when
+  the member's linear climb passes h (after its unfolding) and from then its joints ease from rest to the on-station
+  law over `kOpenBookEaseS` = 3 h, a smoothstep (record bit 27, the tumble words hold the ease's rate / value at the
+  epoch as bit 26 holds the unfolding's; `SatOrbitElems::restEaseT0/Dur`, `satRestEaseAt`, `AttGeometry::restEase`,
+  sat_orbit.comp `gJointsLaw`; the occlusion job treats an easing pose as rest: live ray casts). The smoothstep keeps
+  the joint's turn under the law's own Sun-tracking rate (s' theta + s theta' with s' <= 1.5/T: T > ~1.9 h for a
+  70-deg limit; measured on a 30-deg orbit 0.0420 vs the law's 0.0422 deg/s). Models without the key (Starlink, the
+  as-filed Starmind) fly open book the whole raise. Only the two mitigated Starmind variants set it: 500 km
+  (`make_starmind_mitigated.py`: the tracking arrays' drag is 72% of a 350 -> 697 km climb's ~9e-5 m/s^2 at 350 km,
+  5% at 500, 15% there at solar maximum). Measured (Rubin, Satellite Light Statistics, raising Starminds = launches
+  on - off, mag <= 6, el >= 10, mean of 2036-03-20 / 06-22 / 12-22 nights): twilight 1,350 -> 570, dark 660 -> 71
+  Starmind-hours; the reporter's member (650 km) mag 2.61 -> 10.2; orbit-average array power while raising, open book
+  -> law: 30 deg 0.28 -> 0.56, SSO 0.11 -> 0.88. Harness: `launch select kind=train easing=1`, `state`
+  `selection.photometry.rest_ease` / `rest_ease_t0`.
 - **International launches** (2026-10-19): Qianfan (Spacesail) is in the roster as one Shells entry (phase 1 as
   flown: 72 x 18 at ~1070 km, 89 deg; two ESTIMATED shells toward the ~14,000 planned, 11,664 in all; model
   `qianfan.json`, estimates) with its own program (Long March 6A / 8A, Zhuque-3, Tianlong-3, Pallas-1). Zhuque-3

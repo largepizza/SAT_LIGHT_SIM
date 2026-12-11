@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **Brightness-mitigated Starminds keep their mitigation while they climb.** A raising train still flies "open book" (arrays flat, the low-drag pose) in its parking orbit and below 500 km, where the drag of Sun-facing arrays would eat the climb; above 500 km each satellite eases into its on-station attitude over 3 hours. The reporter's raising Starmind at 650 km goes from mag 2.6 to mag 10; raising Starminds bright enough to see in full darkness at Rubin fall about 9x. Starlink and the as-filed Starmind are unchanged.
+
 ## v1.2.7 — 2026-12-09
 
 A model rendering release: satellites, stations, rockets and pads are drawn at the window's full resolution with 4x

@@ -447,6 +447,9 @@ vec3 rotateAboutAxis(vec3 v, vec3 k, float theta)
 // body vector in root triad coordinates vT maps to world as F * vT. A root builds the frame from
 // its attitude law; a child starts from its parent's frame (`parentF`). Either may then turn by its
 // 1-DOF joint. Hand-mirrored on the CPU by evalGroupPoses() (SatModel.cpp) — keep them in step.
+// gJointsLaw: the share of each joint's law angle (1; a launch record easing out of the open book, flag bit 27:
+// 0 -> 1, CPU AttGeometry::restEase / satRestEaseAt). Set per satellite in processSatellite.
+float gJointsLaw = 1.0;
 mat3 groupFrame(AttGroup g, mat3 parentF, SatOrbit orb, vec3 nadir, vec3 vel, vec3 siteIdeal)
 {
     mat3 F;
@@ -512,6 +515,7 @@ mat3 groupFrame(AttGroup g, mat3 parentF, SatOrbit orb, vec3 nadir, vec3 vel, ve
         float lim = g.jointLimitRad + (g.jointLimitLimb > 0.5 ? acos(R_EARTH / orb.R_sat) : 0.0);
         theta = clamp(theta, -lim, lim);
     }
+    theta *= gJointsLaw;
     return mat3(rotateAboutAxis(F[0], k, theta), rotateAboutAxis(F[1], k, theta),
                 rotateAboutAxis(F[2], k, theta));
 }
@@ -866,6 +870,7 @@ bool processSatellite(uint i, out SatVisible rec, out uint outOccJobIdx)
 {
     outOccJobIdx = 0xFFFFFFFFu;
     gUnfoldP = 1.0;
+    gJointsLaw = 1.0;
     // ── Kessler pool (2026-10-16): indices from poolBase are Keplerian records ──────────────────
     // (and the launch records before it: the same record format)
     bool  isPool   = i >= poolBase - LAUNCH_CAP;
@@ -906,6 +911,14 @@ bool processSatellite(uint i, out SatVisible rec, out uint outOccJobIdx)
             // Unfolding after its release (launches): the tumble words hold the progress's rate and value at the
             // orbit epoch (CPU mirror satUnfoldAt); the joints stay at rest and nothing tumbles.
             gUnfoldP = clamp(orb.tumblePhase + orb.tumbleRate * pc.deltaT, 0.0, 1.0);
+            orb.tumbleRate = 0.0;
+            orb.tumblePhase = 0.0;
+        } else if (((tc >> 27) & 1u) != 0u && orb.alignTerminator < -0.5) {
+            // Easing out of the open book (launches, 2026-12-10; with bit 25): the tumble words hold the progress
+            // (rate, value at the orbit epoch); the joints turn from rest to their law as its smoothstep (CPU mirror
+            // satRestEaseAt). The occlusion job still takes them as not at the law's pose (rest-joints flag below).
+            orb.alignTerminator = 0.0;
+            gJointsLaw = smoothstep(0.0, 1.0, clamp(orb.tumblePhase + orb.tumbleRate * pc.deltaT, 0.0, 1.0));
             orb.tumbleRate = 0.0;
             orb.tumblePhase = 0.0;
         }
@@ -1485,7 +1498,7 @@ bool processSatellite(uint i, out SatVisible rec, out uint outOccJobIdx)
                     J.unfoldP    = gUnfoldP;
                     J.estAppMag  = 6.0 - 2.5 * log2(max(estFlux, 1e-30) / 0.008) * 0.30103;
                     J.flags      = (isSel ? SAT_OCC_JOB_SELECTED_BIT : 0u)
-                                 | (orb.alignTerminator < -0.5 ? SAT_OCC_JOB_REST_JOINTS_BIT : 0u);
+                                 | (orb.alignTerminator < -0.5 || gJointsLaw < 1.0 ? SAT_OCC_JOB_REST_JOINTS_BIT : 0u);
                     J.pad0       = 0u;
                     occJobs[jobIdx] = J;
                     outOccJobIdx = jobIdx;

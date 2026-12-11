@@ -4168,7 +4168,8 @@ private:
     nlohmann::json launchFormationJson(uint64_t key, int samples, bool before = false);
     void launchExactElems(bool on);                 // harness `launch exact on|off`
     void launchLegacyRecords(bool on);              // harness `launch legacy on|off`
-    bool launchSelect(int kind, std::string &msg, int member = -1); // member >= 0: only that member of a batch
+    bool launchSelect(int kind, std::string &msg, int member = -1, // member >= 0: only that member of a batch
+                      bool easing = false); // only a raising member easing out of its open book, above the horizon or not
     bool launchGoToNextReentry(std::string &msg, bool watch = false); // watch: mid-glow, the fireball tracked
     bool launchGoToVent(std::string &msg);
     bool launchGoToShipEntry(std::string &msg);

@@ -636,6 +636,7 @@ SatPhotGeometry satPhotGeometry(const std::vector<AttitudeGroup> &groups, const 
     geo.tumbleAxis = orbit.tumbleAxis;
     geo.forceTumble = orbit.forceTumble;
     geo.jointsRest = orbit.restJoints;
+    geo.restEase = satRestEaseAt(orbit, tJ2000); // (easing out of the open book, launches)
     geo.flareTiltRad = in.flareTiltRad;
     geo.fixW = satAttOverride(orbit, tJ2000, geo.fixR); // (ECI: this evaluator's frame)
     g.poses = evalGroupPoses(groups, geo, false);
