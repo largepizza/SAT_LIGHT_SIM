@@ -9083,6 +9083,11 @@ private:
     double cineShotSim_ = 0.0;            // the shot's sim time at its start (when no key sets it)
     float  cineFixedDt_ = 0.0f;           // > 0 while exporting: 1 / fps (frameDt)
     bool   cineSavedPaused_ = false;
+    // The player's own look while a cinematic runs (issue_20261210_185039): cineLookSettings() and the cloud map's
+    // drift at cineStart, put back by cineStop on every way out and written by saveSettings in place of the shot's.
+    nlohmann::json cineSavedLook_;
+    double cineSavedDriftOffset_ = 0.0;
+    float  cineSavedDriftRate_ = 0.0f;
     bool   cineVideoExport_ = false; // the preview export writes one .mp4 (video_) instead of PNG frames (2026-10-25)
     float  cineSavedFullRateKm_ = 0.0f, cineSavedSparse_ = 0.0f;
     float  cineSavedPointSigma_ = 0.0f, cineSavedPointMax_ = 0.0f, cineSavedGlare_ = 0.0f;

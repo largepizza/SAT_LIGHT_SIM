@@ -103,7 +103,16 @@ window, not just more pixels. The bloom's radius is in its own texels and is NOT
 `cineKeys()`), so a path authored by a script shows in the window and the reverse. `cineTick` runs right after
 `harnessTick` in buildUI; while `cineActive()` WASD/Q-E and mouse look are off and `timePaused` is held (sim time
 set per frame from the shot). A cut applies the shot's stored look (`cineLookSettings`: clouds, clouds_v2,
-photometry, constellations, planets, render settings — never observer/camera/time/window/keys/audio). Export
+photometry, constellations, planets, render settings — never observer/camera/time/window/keys/audio). **The look
+is the cinematic's only while it runs**: `cineStart` keeps the player's (`cineSavedLook_` = `cineLookSettings()`, the
+same key set, plus the cloud map's drift offset / rate) and `cineStop` — every way out goes through it: Finished,
+Stopped, Esc, restarted (the stop runs before the new snapshot, so it is still the player's), a load of another
+file, an export done or cancelled, the harness budget — applies the entries a cut changed (`cineLookPatch`, nothing
+when the shots store no look) and resets the sky TAA / cloud history as a cut does. `saveSettings` while one runs
+(the app closing mid-play, a hint's save) merges the saved look over the shot's. A look changed DURING playback is
+dropped at the stop; scrubbing the timeline while idle still applies a shot's look (authoring, the player's own
+choice). Until 2026-12-10 a stop restored only `timePaused` and the HQ fields, so a stopped tour kept its shot's look
+for good (issue_20261210_185039: cloud coverage 0 and 153 other keys saved to settings.json). Export
 preview: `cineFixedDt_` = 1/fps (`frameDt`), one capture per frame, waiting for the COPY only. Export HQ: the photo
 target stays up for the whole export (`photoScaleActive`, saved/restored like `requestPhoto`), each pose settled
 "HQ photo settle frames" before its copy. The window's sliders hit-test their own laid-out track (the settings

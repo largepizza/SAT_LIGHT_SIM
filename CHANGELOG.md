@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Playing a cinematic no longer replaces your own look: stopping it, letting it finish, starting another, an export,
+  or quitting while one plays puts back the clouds, photometry, rosters and render settings you had before it
+  started. A stopped tour used to leave its shot's settings in place and saved (cloud coverage 0: "the clouds have
+  disappeared").
+
 ## v1.2.7 — 2026-12-09
 
 A model rendering release: satellites, stations, rockets and pads are drawn at the window's full resolution with 4x

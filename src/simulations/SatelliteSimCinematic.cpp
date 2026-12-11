@@ -276,6 +276,10 @@ void SatelliteSim::cineStart(CineRun mode, bool oneShot)
         return;
     }
     cineSavedPaused_ = timePaused;
+    // The player's look, before any cut replaces it (a restart stopped the last run above, which put this back).
+    cineSavedLook_ = cineLookSettings();
+    cineSavedDriftOffset_ = cloudDriftPhaseOffset;
+    cineSavedDriftRate_ = cloudDriftRate;
     timePaused = true; // the cinematic owns the clock
     cineRun_ = mode;
     cineT_ = 0.0;
@@ -365,6 +369,26 @@ void SatelliteSim::cineStart(CineRun mode, bool oneShot)
     Log::line("cinematic: start " + cine_.name + " (" + std::to_string(cineFrames_) + " frames)");
 }
 
+// The entries of `saved` (a cineLookSettings object) that differ in `now`: objects recurse, anything else is
+// compared whole. Applied as a settings patch, it puts the saved look back and touches nothing a cut left alone.
+static nlohmann::json cineLookPatch(const nlohmann::json &saved, const nlohmann::json &now)
+{
+    nlohmann::json out = nlohmann::json::object();
+    for (auto it = saved.begin(); it != saved.end(); ++it)
+    {
+        const auto n = now.find(it.key());
+        if (it->is_object() && n != now.end() && n->is_object())
+        {
+            nlohmann::json sub = cineLookPatch(*it, *n);
+            if (!sub.empty())
+                out[it.key()] = std::move(sub);
+        }
+        else if (n == now.end() || *n != *it)
+            out[it.key()] = *it;
+    }
+    return out;
+}
+
 void SatelliteSim::cineStop(const char *why)
 {
     if (!cineActive())
@@ -378,6 +402,24 @@ void SatelliteSim::cineStop(const char *why)
         glareSizePx = cineSavedGlare_;
         cineHqSettingsSaved_ = false;
         photoScaleActive = 0;
+    }
+    // The player's look back (issue_20261210_185039: a stopped tour left its shot's cloud coverage 0 in the
+    // player's settings for good). Only what a cut changed is applied, so a run whose shots store no look costs
+    // nothing here.
+    if (cineSavedLook_.is_object())
+    {
+        const nlohmann::json patch = cineLookPatch(cineSavedLook_, cineLookSettings());
+        const bool driftChanged = cloudDriftPhaseOffset != cineSavedDriftOffset_ || cloudDriftRate != cineSavedDriftRate_;
+        if (!patch.empty())
+            applySettingsJson(patch, true);
+        cloudDriftPhaseOffset = cineSavedDriftOffset_;   // session state "Store look" keeps with a shot, as a cut sets it
+        cloudDriftRate = cineSavedDriftRate_;
+        if (!patch.empty() || driftChanged)
+        {
+            skyTaaHistValid = false;   // as at a cut: the shot's look must not smear into the player's
+            cv2HistoryValid = false;
+        }
+        cineSavedLook_ = nlohmann::json();
     }
     const bool exported = cineRun_ == CineRun::ExportPreview || cineRun_ == CineRun::ExportHQ;
     cineRun_ = CineRun::Idle;
