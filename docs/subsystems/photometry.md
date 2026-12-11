@@ -63,8 +63,19 @@ to the magnitude (the UBO's reference magnitude already carries the shift for st
   than the point.
 - **Adaptation** ("Satellite adaptation" `photometry.sat_adaptation` 1): points (satellites, stars, planets) lose
   max(2.5 log10(1 + S / 0.003), above the air 2.5 log10(1 + M / 0.01)) magnitudes, eased 0.25 s up / 2.5 s down,
-  capped at 8: S = the drawn meshes' light on screen per frame pixel in the sky exposure's units, M = the exposure
-  meter's displayed mean (auto exposure on). The ground keeps its day/moon/pollution suppression (the M term is
+  capped at 8: S = the drawn meshes' light in their adaptation field in the sky exposure's units, M = the exposure
+  meter's displayed mean (auto exposure on: with `clouds_v2.auto_exposure` 0 the meter does not run and M is 0).
+  The field (2026-12-10, issue_20261210_184158) is CIE 88's adaptation luminance L20: the models' light within a
+  20 deg cone on each model (membership eased over 8-12 deg; the brightest cone wins) over the cone's pixels, or
+  over the models' own area (bounding disc x `meshFill`) when they cover more, so S never exceeds their mean
+  surface brightness; a frame narrower than the cone is the field, and S is never below the frame mean (the rule
+  until then: `state` `exposure.sat_adapt_frame_lum`). The frame mean let a sunlit Starmind 100 m away (~4% of a
+  54 deg frame, a 20 deg cone being ~5% of it) cost 0.54 mag with the Milky Way at full strength behind it; the
+  cone makes it 2.89 (the band's contrast 24 -> 0.8 levels; the model's own pixels unchanged, it is not in
+  `satDisplayGainMag`). The same model 30x farther (~25 px) spreads its light over the cone: 0.02 mag; that view's
+  measured 0.16 is its cluster neighbours a few km off, lit surface ~1% of their cone (the frame mean: 0.01). A
+  model in the Earth's shadow costs 0; a Reflect mirror's glint at 4 km stays at the cap (frame-mean S 27).
+  Linear in covered area on purpose: L20 is a mean luminance. The ground keeps its day/moon/pollution suppression (the M term is
   gated above 40-100 km). User snapshot (Antarctic limb from 583 km) 2.7 mag; a Reflect mirror reflecting the Sun
   from 4 km, the cap. S past 0.02-0.2 also lets the auto exposure stop down at night (only as clipping asks).
 - **Formation merge** ("Merge formations" `photometry.formation_merge` 1, sat_orbit.comp): over a cluster 3 -> 1

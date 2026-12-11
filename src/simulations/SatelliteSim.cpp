@@ -6577,15 +6577,33 @@ void SatelliteSim::recordMeshScene(VkCommandBuffer cmd, VulkanContext &ctx, floa
     meshesDrawnThisFrame = !insts.empty();
 
     // ── Satellite adaptation (2026-10-07) ─────────────────────────────────────────────────────────
-    // The resolved satellites' light in view, as a share of the frame in the sky exposure's units (a sunlit white
-    // face filling the frame at the night exposure ~10): sat_flare.comp's satPhysK x raw flux = the sum of its
-    // model's pixels before the tonemap. The points lose 2.5 log10(1 + S / 0.003) magnitudes (0.75 at S 0.003, 3.8
-    // at 0.1: a sunlit StarMind 500 m away), as an eye or camera adapts — fast toward the light, slowly back.
+    // The resolved satellites' light in view, as a share of the adaptation field (the 20 deg cone below) in the sky
+    // exposure's units (a sunlit white face filling it at the night exposure ~10): sat_flare.comp's satPhysK x raw
+    // flux = the sum of its model's pixels before the tonemap. The points lose 2.5 log10(1 + S / 0.003) magnitudes
+    // (0.75 at S 0.003, 3.8 at 0.1), as an eye or camera adapts — fast toward the light, slowly back.
     {
         const double pixA = 2.0 * std::tan(glm::radians((double)camera.fovYDeg) * 0.5) / (double)std::max(1u, ctx.swapExtent.height);
         const double physK = glm::pi<double>() * (double)skyExposure() /
                              (satphot::kFluxToFlare * std::max((double)brightnessScale, 1e-6) * pixA * pixA);
         const float W = (float)ctx.swapExtent.width, H = (float)ctx.swapExtent.height;
+        // The adaptation field (2026-12-10, issue_20261210_184158): an eye looking at a model adapts to the luminance
+        // around it, not to the frame's mean. CIE 88's adaptation luminance L20 is the mean over a 20 deg cone on the
+        // line of sight: S is the models' light in such a cone on each model (the brightest cone), over the cone's
+        // pixels, or over the models' own area when they fill more (then S is their mean surface brightness and goes
+        // no further), never below the frame mean. A frame narrower than the cone is the field. The frame mean (until
+        // then the whole rule) cost a sunlit Starmind 100 m away (~4% of a 54 deg frame, the Milky Way behind it)
+        // 0.54 mag; the cone, 2.9. A model a few px across has its light spread over the cone: nothing.
+        constexpr double kConeHalfDeg = 10.0;
+        const double conePx = std::min(glm::two_pi<double>() * (1.0 - std::cos(glm::radians(kConeHalfDeg))) / (pixA * pixA),
+                                       (double)W * (double)H);
+        // Membership eased over 8-12 deg off the subject, so a model crossing the cone's edge does not step it.
+        const double cosIn = std::cos(glm::radians(0.8 * kConeHalfDeg)), cosOut = std::cos(glm::radians(1.2 * kConeHalfDeg));
+        struct InView
+        {
+            glm::vec3 dir;
+            double light, areaPx;
+        };
+        std::vector<InView> inView;
         double light = 0.0;
         for (size_t i = 0; i < results.size(); ++i)
         {
@@ -6593,9 +6611,27 @@ void SatelliteSim::recordMeshScene(VkCommandBuffer cmd, VulkanContext &ctx, floa
             float sx, sy;
             if (r.ok && projectSkyDirToScreen(r.drawn.enuDir, W, H, sx, sy) && sx > -r.drawn.radiusPx &&
                 sy > -r.drawn.radiusPx && sx < W + r.drawn.radiusPx && sy < H + r.drawn.radiusPx)
+            {
                 light += (double)r.adaptLight;
+                // Its area on screen: the bounding disc x the model's mean projected fill (resolvedSatFlare's).
+                const double fill = std::max((double)satTypes[r.type].meshFill, 0.01);
+                inView.push_back({r.drawn.enuDir, (double)r.adaptLight, 0.7854 * (double)r.px * (double)r.px * fill});
+            }
         }
-        satAdaptLum = (float)(physK * light / ((double)W * (double)H));
+        double coneLum = light / ((double)W * (double)H);
+        satAdaptFrameLum = (float)(physK * coneLum);
+        for (const InView &s : inView)
+        {
+            double l = 0.0, a = 0.0;
+            for (const InView &o : inView)
+            {
+                const double w = glm::smoothstep(cosOut, cosIn, (double)glm::dot(s.dir, o.dir));
+                l += w * o.light;
+                a += w * o.areaPx;
+            }
+            coneLum = std::max(coneLum, l / std::max(a, conePx));
+        }
+        satAdaptLum = (float)(physK * coneLum);
         // Above the air, the frame itself (the exposure meter's mean of the DISPLAYED frame, 0..1): there is no sky
         // to suppress points, and with the lit Earth or a sunlit cluster correctly exposed in view an eye or camera
         // does not see mag-5 points (ISS photographs of the day side show no stars). 2.5 log10(1 + M / 0.01): the
