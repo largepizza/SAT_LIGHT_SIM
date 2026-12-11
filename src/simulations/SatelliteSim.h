@@ -3336,6 +3336,9 @@ private:
     // between, so the move direction turns continuously as the eye crosses the auto-level height.
     double camVertFreeWeight() const;
     static constexpr double kCamVertBlend = 1.25;
+    // Q / E's unit direction (ECEF): the local up blended toward camUp by camVertFreeWeight(). Free flight and Go to
+    // (updateFollow) both move along it; W / S / A / D along camFwd / camRightEcef() ("Fly where you look").
+    glm::dvec3 camVertMoveDir() const;
     // The eye moves: the look and up are carried along (the rotation taking the old local up to the new one), so the
     // heading, elevation and roll stay what they were relative to the ground.
     void camSetEyeDir(const glm::dvec3 &dir);

@@ -1796,9 +1796,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             else
             {
                 const glm::dvec3 U = camEyeDir;
-                glm::dvec3 dir = (1.0 - wFree) * U + wFree * camUp;
-                const double dl = glm::length(dir);
-                dir = dl > 1e-9 ? dir / dl : camUp;
+                const glm::dvec3 dir = camVertMoveDir(); // (the same direction Go to's Q / E take, updateFollow)
                 // In double, as WASD's step; the ground is the same floor (a step into it keeps the part along it).
                 const double R = (double)kEarthRadius;
                 const glm::dvec3 np = U * (R + (double)obsHeightOffset) + dir * ((double)(raiseAmt - lowerAmt) * (double)rate * (double)dt);
@@ -7601,19 +7599,19 @@ void SatelliteSim::updateFollow(float dt)
             followFlightT = 1e9;
     }
 
-    // WASD / Q-E, in the observer's own horizontal frame (as on the ground), converted to the
-    // satellite's frame. Speed scales with the distance, so 10 km → 10 m is a few seconds' travel.
+    // WASD / Q-E fly where you look, as free flight does (issue_20261210_183404), converted to the satellite's frame.
+    // Speed scales with the distance, so 10 km → 10 m is a few seconds' travel.
     // Not while typing, nor while a cinematic owns the camera (its keys set the offset every frame).
     if (win && dt > 0.0f && followFlight == 0 && !textEditing() && !consoleOpen_ && !cineActive())
     {
-        const bool boost = glfwGetKey(win, keybindings[KB_MOVE_BOOST].key) == GLFW_PRESS || gpHeld(KB_MOVE_BOOST);
+        const bool boost = glfwGetKey(win, keybindings[KB_MOVE_BOOST].key) == GLFW_PRESS || gpHeld(KB_MOVE_BOOST) || harnessMoveBoost_;
         const bool fine = fineMoveToggled && !boost;
         float fwd = (glfwGetKey(win, GLFW_KEY_W) == GLFW_PRESS ? 1.0f : 0.0f) - (glfwGetKey(win, GLFW_KEY_S) == GLFW_PRESS ? 1.0f : 0.0f);
         float right = (glfwGetKey(win, GLFW_KEY_D) == GLFW_PRESS ? 1.0f : 0.0f) - (glfwGetKey(win, GLFW_KEY_A) == GLFW_PRESS ? 1.0f : 0.0f);
-        fwd = glm::clamp(fwd + gpMoveFwd, -1.0f, 1.0f);
-        right = glm::clamp(right + gpMoveRight, -1.0f, 1.0f);
-        const float raise = std::max((glfwGetKey(win, keybindings[KB_RAISE_ELEV].key) == GLFW_PRESS || gpHeld(KB_RAISE_ELEV)) ? 1.0f : 0.0f, gpElevRaise);
-        const float lower = std::max((glfwGetKey(win, keybindings[KB_LOWER_ELEV].key) == GLFW_PRESS || gpHeld(KB_LOWER_ELEV)) ? 1.0f : 0.0f, gpElevLower);
+        fwd = glm::clamp(fwd + gpMoveFwd + harnessMove_.x, -1.0f, 1.0f); // (harness `inertial move`: held input, as free flight)
+        right = glm::clamp(right + gpMoveRight + harnessMove_.y, -1.0f, 1.0f);
+        const float raise = std::max({(glfwGetKey(win, keybindings[KB_RAISE_ELEV].key) == GLFW_PRESS || gpHeld(KB_RAISE_ELEV)) ? 1.0f : 0.0f, gpElevRaise, harnessMove_.z});
+        const float lower = std::max({(glfwGetKey(win, keybindings[KB_LOWER_ELEV].key) == GLFW_PRESS || gpHeld(KB_LOWER_ELEV)) ? 1.0f : 0.0f, gpElevLower, -harnessMove_.z});
         const float up = raise - lower;
         if (fwd != 0.0f || right != 0.0f || up != 0.0f)
         {
@@ -7622,9 +7620,19 @@ void SatelliteSim::updateFollow(float dt)
                 speed *= 10.0;
             if (fine)
                 speed *= 0.1;
-            const glm::dvec3 f = glm::dvec3(obsFacing), u = glm::dvec3(obsDir);
-            const glm::dvec3 rt = glm::normalize(glm::cross(f, u));
-            const glm::dvec3 d = speed * (double)dt * ((double)fwd * f + (double)right * rt + (double)up * u);
+            // Free flight's basis ("Fly where you look", ui.md): W / S along the look, A / D along the camera's right
+            // (rolled with it), Q / E along camVertMoveDir() (the local up while auto-levelling, the camera's up when
+            // the horizon is free). Until 2026-12-10 Go to stepped along the heading, its right and the local up, so W
+            // never changed the height. Aim locked on the object, the look IS the line to it (re-aimed every frame):
+            // forward is that line exactly (W closes the distance, S backs off), and a W step stops at half the
+            // distance (under ~0.8 m the 0.5 m/s floor could carry it through the object and flip the view).
+            const double offL = glm::length(followOffset);
+            const bool aimF = followAimLock && offL > 0.01;
+            const glm::dvec3 f = aimF ? -(followOffset.x * Th + followOffset.y * Nh + followOffset.z * Rh) / offL : camFwd;
+            const glm::dvec3 rt = glm::normalize(camRightEcef()), u = camVertMoveDir();
+            glm::dvec3 d = speed * (double)dt * ((double)fwd * f + (double)right * rt + (double)up * u);
+            if (aimF && glm::dot(d, f) > 0.5 * offL)
+                d -= f * (glm::dot(d, f) - 0.5 * offL);
             followOffset += glm::dvec3(glm::dot(d, Th), glm::dot(d, Nh), glm::dot(d, Rh));
             const double offLen = glm::length(followOffset);   // the same reach as kMaxObsHeightM (review 16)
             if (offLen > (double)kMaxObsHeightM)
