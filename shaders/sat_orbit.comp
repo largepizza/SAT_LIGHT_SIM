@@ -643,18 +643,21 @@ int findWinner(uint satIdx, vec3 satEciEval, float gmstEval)
     return best;
 }
 
-// Idle ("off") attitude when no ground site is eligible (2026-12-06 Reflect Orbital audit):
-// park edge-on to the Sun (mirror normal perpendicular to sunDirECI) so the mirror reflects zero
-// sunlight toward Earth — matching Reflect Orbital's published nominal off-mode and removing two
-// extra O(targetCount) scans per idle satellite. Keep in step with SatPhotometry.cpp idleStowIdeal().
+// Idle ("off") attitude when no ground site is eligible: knife-edge to the Sun AND to the Earth
+// (2026-12-10, issue_20261210_183029). The normal is sun x nadir: perpendicular to the Sun (no
+// sunlight reflected anywhere: Reflect Orbital's published off-mode) and horizontal (a ray from any
+// ground point leaves the film still climbing, so no observer sees the Earth mirrored in it; the
+// 2026-12-06 stow, the nadir projected off the Sun line, faced the film down and showed the sunlit
+// Earth: mag 1-2 idle mirrors at dusk). Undefined only with the Sun on the nadir line (over the
+// subsolar point, or in the Earth's shadow): there it turns about the Sun line, never toward it.
+// Keep in step with SatPhotometry.cpp idleStowIdeal().
 vec3 idleStowIdeal(vec3 satEci)
 {
-    vec3  nadir = -normalize(satEci);
-    vec3  perp  = nadir - pc.sunDirECI * dot(nadir, pc.sunDirECI);
-    float len   = length(perp);
-    if (len > 1e-4) return perp / len;
-    vec3  alt   = cross(pc.sunDirECI, vec3(0.0, 0.0, 1.0));
-    float alen  = length(alt);
+    vec3  edge = cross(pc.sunDirECI, -normalize(satEci));
+    float len  = length(edge);
+    if (len > 1e-4) return edge / len;
+    vec3  alt  = cross(pc.sunDirECI, vec3(0.0, 0.0, 1.0)); // the Sun is never within 66 deg of the pole
+    float alen = length(alt);
     return (alen > 1e-4) ? alt / alen : vec3(1.0, 0.0, 0.0);
 }
 

@@ -521,14 +521,14 @@ int findWinner(const SatGroundSiteAim &aim, uint32_t satIndex, const glm::dvec3 
     }
     return best;
 }
-// Idle ("off") attitude: park edge-on to the Sun (matches sat_orbit.comp idleStowIdeal).
+// Idle ("off") attitude: knife-edge to the Sun and to the Earth, normal = sun x nadir (matches
+// sat_orbit.comp idleStowIdeal; issue_20261210_183029).
 glm::dvec3 idleStowIdeal(const glm::dvec3 &sat, const glm::dvec3 &sun)
 {
-    const glm::dvec3 nadir = -glm::normalize(sat);
-    const glm::dvec3 perp = nadir - sun * glm::dot(nadir, sun);
-    const double len = glm::length(perp);
+    const glm::dvec3 edge = glm::cross(sun, -glm::normalize(sat));
+    const double len = glm::length(edge);
     if (len > 1e-4)
-        return perp / len;
+        return edge / len;
     const glm::dvec3 alt = glm::cross(sun, glm::dvec3(0.0, 0.0, 1.0));
     const double alen = glm::length(alt);
     return alen > 1e-4 ? alt / alen : glm::dvec3(1.0, 0.0, 0.0);

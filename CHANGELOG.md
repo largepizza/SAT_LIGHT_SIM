@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **Idle Reflect Orbital mirrors stow knife-edge to both the Sun and the Earth** (`issue_20261210_183029`). A mirror
+  with no site to light used to park edge-on to the Sun but with its film facing the ground, so everyone under it saw
+  the sunlit Earth mirrored in 2,819 m² of film: idle mirrors shone at mag 0-2 at dusk (the reported one 1.35, 85% of
+  it earthshine). The film now stands vertical, edge-on to the Sun and to the ground: that mirror is mag 5.2, and over
+  three twilights (an equinox and both solstices) at the reporter's site, idle mirrors brighter than mag 3 drop from
+  275 mirror-hours to none. What still shows is the sunlit booms and bus (mag 4-6). The cost, were it real: in the
+  dawn-dusk orbit the sail then faces the airflow, about 14 times the drag of the old stow.
+
 ## v1.2.7 — 2026-12-09
 
 A model rendering release: satellites, stations, rockets and pads are drawn at the window's full resolution with 4x

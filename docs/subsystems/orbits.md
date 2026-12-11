@@ -733,11 +733,36 @@ polar daylight towns (`0.75`) and the spawn pin (`0.50`), and the `0.55..1.0` in
 across co-overhead parks. Called once for the CURRENT window's start (`bestIdx`) and once for the PREVIOUS window's
 (`bestIdxPrev`) — still a pure function of sim time and mirrored verbatim in `SatPhotometry.cpp`.
 
-**Idle edge-on stow (2026-12-06):** when a satellite has no eligible target (`bestIdx < 0`), `idleStowIdeal()` parks the
-mirror edge-on to the Sun (`mirrorN perp sunDirECI`) instead of pre-aiming at the nearest night-side site — matching
-Reflect Orbital's published nominal "off" mode, suppressing unintended off-target flares, and eliminating two 68-target
-fallback scans per idle satellite. `mirrorMaxRateDegPerSec` default raised from `0.001` to `0.75 deg/s` (slider ceiling
-`3.0 deg/s`) to match physical reaction-wheel tracking/slewing (~0.35 deg/s peak zenith tracking at 625 km).
+**Idle knife-edge stow (2026-12-06, normal rule 2026-12-10):** when a satellite has no eligible target (`bestIdx < 0`),
+`idleStowIdeal()` parks the mirror with its normal along `normalize(sunDirECI x nadir)`: edge-on to the Sun (no sunlight
+reflected anywhere: Reflect Orbital's published nominal "off" mode) AND horizontal, so the film plane holds both the
+Sun line and the vertical. A ray from any ground point reaches the satellite climbing at >= the horizon dip (24 deg at
+600 km) and a horizontal mirror keeps its climb, so no observer sees the Earth in the film; tilting the normal more than
+~dip/2 off horizontal would show them the Earth's limb. Mirrored verbatim in `SatPhotometry.cpp` (`idleStowIdeal`, CPU
+bench vs `satGroundSiteIdeal` 1.7e-6 deg). Exact degeneracy (Sun on the nadir line) falls back to `sun x Z` (the Sun is
+never within 66 deg of the pole). Like any normal defined from the Sun-nadir plane (the 2026-12-06 rule had the same),
+the stow turns about the Sun line at orbital rate / sin|beta|: for |beta| < ~5 deg faster than 0.75 deg/s, and
+discontinuously at beta = 0, over the subsolar point (day below) and the antisolar point (in the shadow) only; it is
+topologically unavoidable for a law that stays perpendicular to both. The roster's dawn-dusk SSO keeps |beta| >= 54 deg
+all year: max 0.076 deg/s (3 orbits at 1 s, every 5 days of 2036). The model's secondary axis (velocity) is near the
+normal twice an orbit there, so the sail's roll about its normal flips 180 deg then (the quad sail is symmetric: not
+visible).
+- Why (issue_20261210_183029): the 2026-12-06 rule took the nadir projected off the Sun line, i.e. the film facing
+  the ground, and every observer under it saw the sunlit Earth mirrored in 2,819 m^2 (reported mirror mag 1.35, i_earth
+  2.588 vs i_sun 0.449; now mag 5.23, i_earth 0.007). Measured with a scratch CPU bench (the roster's 5,000 mirrors,
+  `evalSatPhotometry`, extinction k 0.18, user reflector settings 45 s / 0.75 deg/s / 20 deg; nights of 2036-03-20,
+  06-25, 12-21; idle mirror-hours above 10 deg, twilight -6..-18 | dark < -18), Tokyo-W and Cerro Pachon summed:
+  brighter than mag 3, A (2026-12-06) 386 | 18, B (this) 0 | 0, C (Sun-facing) 407 | 43; brighter than mag 6,
+  A 1388 | 466, B 734 | 356, C 945 | 360. What B leaves at mag 4-6 is the sunlit booms and bus, which any edge-on stow
+  exposes (in A the film hid them from the ground); the film's own light above mag 6 is 0.7 | 0 vs A 850 | 121.
+- Cost, were it real (89% of mirror time is idle in the roster): orbit-mean |n.v| A 0.07, B 0.94, C 0.28; |n.sun|
+  A 0, B 0, C 1. Face-on the sail sees ~0.024 N of sunlight pressure and ~0.026 N of drag at 600 km (rho 1.5e-13,
+  Cd 2.2; x3-4 at solar maximum): in the dawn-dusk orbit B faces the airflow, ~14x A's drag. Mean slew from tracking
+  to stow A 66, B 95, C 45 deg (127 s at 0.75 deg/s for B); the ease is clamped to the lock window (45 s), so a
+  release faster than the rate cap is pre-existing and more frequent with B.
+
+`mirrorMaxRateDegPerSec` default raised from `0.001` to `0.75 deg/s` (2026-12-06, slider ceiling `3.0 deg/s`) to match
+physical reaction-wheel tracking/slewing (~0.35 deg/s peak zenith tracking at 625 km).
 
 **Beams need sunlight (2026-10-04):** a beam's intensity is x the satellite's Earth-shadow `litFactor` (the
 soft umbra/penumbra, now computed before the ground-site block): until then a mirror in the Earth's shadow beamed
