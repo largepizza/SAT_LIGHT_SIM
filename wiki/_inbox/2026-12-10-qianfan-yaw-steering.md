@@ -13,6 +13,7 @@ array to cos(beta): orbit-average 59-70% of full power in 86-89 deg shells (2-6%
 
 ## History
 Until 2026-12-10 Qianfan copied Guowang's velocity-yawed bus; issue_20261210_183750 rode beside a Qianfan in the 89 deg
-shell at beta ~64 deg and saw the array 64.5 deg off the Sun (43% power). Ground brightness after the change (CPU
-evaluator at Cerro Pachon, three dates): median 0.1-0.3 mag fainter, the count brighter than mag 6 above 10 deg in
-twilight ~2 -> ~10-14.
+shell at beta ~64 deg and saw the array 64.5 deg off the Sun (43% power). Ground brightness after the change at
+Cerro Pachon (no part occlusion, as the app draws Qianfan): the same satellites' median changes by +0.02..+0.08 mag
+(fainter); brighter than mag 6 above 10 deg at Sun -12 roughly doubles (CPU evaluator, Mar 20 / Jun 21 / Dec 21:
+15 -> 35, 21 -> 45, 21 -> 34; in the app on Jun 21: 34 -> 55), at Sun -25 slightly fewer (in the app 73 -> 69).
