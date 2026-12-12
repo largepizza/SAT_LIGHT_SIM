@@ -10,10 +10,10 @@ Reads the float dumps `captures/ev_*.f32` (+ `.sensor.json`) of that run and wri
     sheet_overview.png   every frame whole, one asinh stretch per frame (the same for its three bands)
     sheet_deep.png       every frame whole, 4 x 4 binned, hard stretch to 3 % of the overview's range: what shows
                          a layer's rectangle, a seam between two layers or a feather that ends too soon
-    sheet_crops.png      native-scale crops (1 pixel = 1 sensor pixel): each layer's centre and its north-east
-                         corner where the frame holds it (the edge and the feather)
+    sheet_crops_N.png    native-scale crops (1 pixel = 1 target pixel): each layer's centre, its north-east
+                         corner and its east edge where the frame holds them (the edge and the feather)
 
-Stretch: per band black = the band's median (the sky), v = asinh(beta (e - black) / span) / asinh(beta) with one
+Stretch: per band black = the band's 2nd percentile (the sky), v = asinh(beta (e - black) / span) / asinh(beta) with one
 span per frame (the 99.9th percentile above black of its brightest band) and beta = 300. No noise is added: these
 are the electrons the exposure holds, not a simulated read-out.
 """
@@ -52,7 +52,8 @@ def stretch(a, black, span, beta):
 
 def levels(a):
     sub = a[::7, ::7, :]
-    black = np.median(sub.reshape(-1, sub.shape[2]), axis=0)
+    # the 2nd percentile, not the median: a nebula that fills the frame (Carina on a small sensor) holds the median
+    black = np.percentile(sub.reshape(-1, sub.shape[2]), 2.0, axis=0)
     span = max(float(np.percentile(sub[:, :, b], 99.9) - black[b]) for b in range(sub.shape[2]))
     return black, max(span, 1.0)
 

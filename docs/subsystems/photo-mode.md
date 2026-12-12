@@ -991,13 +991,13 @@ into `PhotoTool` (`tools/photo_tool/main.cpp`, EXCLUDE_FROM_ALL, explicit source
   lines, magnified 15.7 x): 779 ms of 1.49 s; one line under a narrowband filter is a third of that. A moving
   field pays the raster again whenever its drift leaves the margin.
 - **Gate**: `build/dso_venv/Scripts/python tools/harness/sensor_nebula_gate.py` (one launch; numpy, scipy, Pillow).
-  44 rows, all pass. What it holds and what it measured:
+  56 rows, all pass. What it holds and what it measured:
   - electrons: the frame total, a 4 x 3 grid of boxes (or annuli to 10 arcmin) and every pixel against the reference
     reader's Rayleighs x the conversion written out in the gate (curve values interpolated by hand): M42 + the
     Horsehead on `widefield` binned 4 at roll 0 and 35 (R 8.369e7, G 4.652e7, B 1.977e7 e- in 60 s), the eastern
-    Veil on `smartscope` at roll 0 and -50, M27 on `sct8` binned 4: every row within 0.0011 % (limits 1 % / 3 % /
-    0.5 % of the peak per pixel). That common -0.0011 % was the first value of `kRayleighPhotons` (0.018704029
-    against 0.0187042315); the constant is corrected.
+    Veil on `smartscope` at roll 0 and -50, M27 on `sct8` binned 4: totals within 0.0001 %, boxes within 2e-6 of
+    the box, the worst pixel 2e-5 of the brightest (limits 1 % / 3 % / 0.5 %). (The first run read -0.0011 % on
+    every row: `kRayleighPhotons` had been typed 0.018704029 for 0.0187042315. The gate is that sharp.)
   - position: the least-squares offset of the app's frame against the reference at the same centre / roll / scale
     is under 1e-6 px in all five frames (limit 0.5 px); the frame at roll 35 against the reference at roll 0
     correlates at r = -0.001, so a wrong roll would not pass.
@@ -1005,7 +1005,7 @@ into `PhotoTool` (`tools/photo_tool/main.cpp`, EXCLUDE_FROM_ALL, explicit source
     so the planetary's model (5.43e6 e- when the layers are off) is not under it; `sensor sky objects` drops
     NGC 6853 when its layer is drawn.
   - a moving field: M27 alone, 6 s under a fixed mount (1 raster with a 64 px margin in 2 tiles, 24 stamps) holds
-    615,865 e- against 615,912 tracked (-0.008 %).
+    615,871 e- against 615,918 tracked (-0.008 %).
   - narrowband: M27 through `filter=ha` 3.039e6 e- in 30 s = its H-alpha alone by hand; a V = 10, B-V = 0.65 star
     13,505 e- in 10 s = 7 nm of R's continuum (0.0000 %); a 21.8 mag/arcsec^2 sky 0.4238 e-/px (-0.002 %).
   - The reference reader and the loader share the resampling rule by construction (`check_nebula_loader.py`), so
@@ -1016,6 +1016,24 @@ into `PhotoTool` (`tools/photo_tool/main.cpp`, EXCLUDE_FROM_ALL, explicit source
   `manifest.json` (146 files) is in `build/Release` and in the package with no CMake change. The NSNS layers are
   CC BY-NC-SA: a commercial build leaves the folder out and the provider reports `note` (no nebulae, the
   planetaries' models back).
+- **Evidence** (`tools/harness/scripts/sensor_nebula_evidence.satcmd` run through the gate's `--also`, then
+  `tools/photo/nebula_evidence_sheets.py <run>`: whole frames, a hard "deep" stretch and native crops at each
+  layer's centre, north-east corner and east edge; 300 s, stars, sky 21.8, pupil PSF). What the frames show:
+  - M42, the Flame and the Horsehead, the Rosette, the Veil's arcs (red and teal apart), the North America, M27
+    and Carina read as themselves; under a fixed mount (60 s, `widefield` binned 2) the nebulae smear along the
+    same 78 px as the star trails. Where M42's layer lies over the Horsehead's there is no seam.
+  - **A layer whose footprint cuts through real emission ends in a straight edge.** The feather is 6 arcmin at
+    most (64 layer px) and what it fades is `R - background_R`, so the edge shows wherever the border is far above
+    the layer's background: the Horsehead's south and west sides (122 and 82 R above it: IC 434 runs off the 2
+    degree cut) are a plain rectangle in a 3 degree frame, and a 24 arcmin feather only softens it. The same
+    borders, in R above the background, just inside the feather: Carina W 144, M8 E 97, Flaming Star W 87, North
+    America S 68, Heart E 62, M16 E 54, M20 S 48; about 40 or under for the rest, under 4 for M27, M1, M97, the Helix and
+    the Veil. The cure is in the data (a wider cut, or a coarse all-sky H-alpha map under the layers), not here.
+  - The layers' own marks show at a hard stretch: M27's [OIII] has a dark wedge from the core to the south-west
+    and both its lines a dimple west of the core (star removal); the Horsehead's H-alpha a cross near Alnitak;
+    faint backgrounds are mottled at a few R.
+  - At the Tucson site of the gates the sky model reads 18.5 to 19.6 mag/arcsec^2 and buries everything but M42
+    and M27 in a display stretch: the evidence frames set `sky=21.8`.
 - Open: no PSF on this light (the layers are 10 arcsec sharp at best: on `sct8` they are already 26 px soft, on
   `landscape` they are sub-pixel and would need the star PSF); a layer magnified more than about 4 x shows its
   bilinear facets (SHASSA's 48 arcsec on anything but `landscape`); the nebulae are not in the exposure's noise
