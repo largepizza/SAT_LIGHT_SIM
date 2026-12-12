@@ -2272,8 +2272,12 @@ struct GpuCloudParams
     // Sun's (the render's white), so the hook's u -> electrons (x the Sun's band factor) lands each band's own level;
     // a mono instrument gets its one band's ratio in all three. 1 with no photo state (photoSceneApplyGains).
     glm::vec4 sensorSkyTint[4];
+    // -- cityGlowTint (12448 -> 12464, 2026-12-12, photo/domecolour): xyz the eye's city skyglow colour at luminance 1, the
+    // observer's lamp mix scattered by the air (photo::cityGlowRgb(photo::lampMixAt(obs))): the colour a colour sensor's
+    // daylight-balanced frame shows for the same place. sat_sky.frag's dome (accumCity, cityGlowFront). w unused.
+    glm::vec4 cityGlowTint;
 };
-static_assert(sizeof(GpuCloudParams) == 12448, "GpuCloudParams layout mismatch");
+static_assert(sizeof(GpuCloudParams) == 12464, "GpuCloudParams layout mismatch");
 // sat_sky_minimal.frag declares only these two at their offsets (its SPIR-V budget): keep its CloudParamsSun in step.
 static_assert(offsetof(GpuCloudParams, skyScreenH) == 528, "sat_sky_minimal.frag CloudParamsSun.skyScreenH offset");
 static_assert(offsetof(GpuCloudParams, surgeInfo) == 11168, "sat_sky_minimal.frag CloudParamsSun.surgeInfo offset");
@@ -10017,6 +10021,12 @@ private:
     // The sky background's colour per starSkyLum term (natural, city, Moon, beams) for the sensor render: the photo state's
     // band factors over the Sun's (SatelliteSimPhotoSceneHook.cpp); (1, 1, 1) with no photo state.
     void photoSceneSkyTint(glm::vec4 out[4]) const;
+    // The eye's city skyglow colour at luminance 1 (GpuCloudParams::cityGlowTint): photo::cityGlowRgb of the observer's
+    // lamp mix (photo::lampMixAt), the same data and 0.25-degree cell as PhotoState::skyColourRefresh, so the eye's dome
+    // and a colour frame's skyglow agree in hue. Cached per cell (SatelliteSimPhotoSceneHook.cpp).
+    glm::vec3 cityGlowTint() const;
+    mutable glm::vec2 cityGlowCell_ = glm::vec2(1e9f);
+    mutable glm::vec3 cityGlowTint_ = glm::vec3(1.0f);
     void recordPhotoScene(VkCommandBuffer cmd, VulkanContext &ctx);   // recordPrePass: the SKY_SENSOR draw
     void destroyPhotoScene(VkDevice device);
     harness::Status harnessSensorScene(harness::Active &a);

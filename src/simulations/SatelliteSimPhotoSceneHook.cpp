@@ -179,6 +179,19 @@ void SatelliteSim::photoSceneSkyTint(glm::vec4 out[4]) const
         }
 }
 
+glm::vec3 SatelliteSim::cityGlowTint() const
+{
+    const glm::vec2 cell(std::round(obsLatDeg * 4.0f) / 4.0f, std::round(obsLonDeg * 4.0f) / 4.0f);
+    if (cell != cityGlowCell_)
+    {
+        cityGlowCell_ = cell;
+        double rgb[3];
+        photo::cityGlowRgb(photo::lampMixAt((double)cell.x, (double)cell.y), rgb);
+        cityGlowTint_ = glm::vec3((float)rgb[0], (float)rgb[1], (float)rgb[2]);
+    }
+    return cityGlowTint_;
+}
+
 void SatelliteSim::photoScenePoll(VulkanContext &ctx)
 {
     if (!photo_) return;
