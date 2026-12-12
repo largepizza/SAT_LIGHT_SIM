@@ -24,3 +24,6 @@ Crescent, Heart, Bubble, North America, California, IC 1396, Jellyfish, Cave). A
 by under 20 % against a plain level in all but one field, and a tilt over 15 R is dropped for the level alone.
 hips2fits returns the Dec = +90 face turned 180 degrees (FITS's default LONPOLE at the pole): it is labelled
 (180, +90) in the manifest, measured against the per-field cutouts (r = -0.10 the other way, 0.9999 this way).
+Cost: with the underlay on every exposure rasters the whole frame (a 4096 x 4096 frame pays 0.5 - 0.8 s, where a field
+with no layer paid nothing), and a narrowband sky is the continuum plus the underlay's H-alpha. The wider Carina cut
+holds a CCD bleed trail of p Carinae (about 30 arcmin, up to 4700 R) that the builder does not patch.

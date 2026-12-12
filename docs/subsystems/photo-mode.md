@@ -1037,41 +1037,56 @@ into `PhotoTool` (`tools/photo_tool/main.cpp`, EXCLUDE_FROM_ALL, explicit source
   flat-topped: a lower limit). A window should show both next to the frame.
 - **Cost and memory.** Decoded images (full layers, overviews, pre-binned copies) are kept as float32 up to 256 MB
   (`NebulaLayers::setCacheLimit`, `sensor nebula cache=`), least recently used first out; an 1800 x 1800 line is
-  13 MB; M42 + the Horsehead in three lines hold 37 MB, the whole gate plus eleven evidence frames 145 MB.
+  13 MB, Orion's 3120 x 3120 lines 39 MB each, an underlay face 9.4 MB; the Orion field alone holds 133 MB
+  (three lines, their overviews, one face), and the gate plus the twelve evidence frames stay between 185 and
+  254 MB by evicting: the limit is now within reach of an ordinary session.
   A layer's lines are decoded in parallel (`std::async`), the resampling runs on up to 16 threads.
 - **Measured** (RTX 3070 Ti, Release, 2026-12-12; `sensor state` -> `nebulae.exposure`): reading the manifest
   1.9 ms. Decoding costs 25 ms a file for a 1200 x 1200 line and 51 ms for a 1712 x 1712 one (summed over the
-  threads; six files at once take 29 ms of wall time). First exposure with a layer, `widefield` binned 4 on M42 +
-  the Horsehead (2 layers x 3 lines, minified 3.8 x: box 548 x 780): raster 78 ms = decode 29 + resample 45 + the
-  upload, of a 232 ms exposure; again at another roll 59 ms with nothing decoded. The Veil on `smartscope` (1920 x
-  1080, magnified 3.3 x, 3 lines): 192 ms first (decode 53), 139 ms after. `widefield` native 4096 x 4096 on M42
-  (box 2189 x 2525, 6 line images): 200 ms of a 1.06 s exposure. M27 on `sct8` 4096 x 4096 (box 3776 x 3776, 3
-  lines, magnified 15.7 x): 779 ms of 1.49 s; one line under a narrowband filter is a third of that. A moving
-  field pays the raster again whenever its drift leaves the margin.
+  threads; six files at once take 29 ms of wall time). **With the underlay every exposure's raster box is the
+  whole frame** (before it, the box was the layers' footprint and a field with no layer paid nothing). First
+  exposure on the Orion field, `widefield` binned 4 (1562 x 1044; 1 layer x 3 lines + 1 face): raster 237 ms =
+  decode 139 + resample 86 + the upload, of a 394 ms exposure; again at another roll 113 ms with nothing decoded;
+  the same field with the underlay off 75 ms (box 819 x 818). The underlay alone, same target: 49 ms. The Veil on
+  `smartscope` (1920 x 1080, 3 lines, 2 faces): 184 ms first (decode 53), 128 ms after. `widefield` native
+  4096 x 4096: Orion 601 - 636 ms of a 1.5 s exposure, the Veil 785 ms, Carina 546 ms; M27 on `sct8` 4096 x 4096
+  619 ms of 1.32 s (H-alpha alone under the filter 320 ms, [OIII] alone, which has no underlay, 179 ms). A fixed
+  mount over 60 s on Orion binned 2 (box 3252 x 2216 with its margin): 1.59 s of a 3.37 s exposure. A moving
+  field pays the raster again whenever its drift leaves the margin. The underlay's share is the resampling of
+  one or two faces over every output pixel (about 17 ns a pixel of wall time): it is the first thing to cut (a face magnified
+  20 - 100 x is smooth enough to be rastered at a quarter of the frame and upscaled).
 - **Gate**: `build/dso_venv/Scripts/python tools/harness/sensor_nebula_gate.py` (one launch; numpy, scipy, Pillow).
-  56 rows, all pass. What it holds and what it measured:
+  77 rows, all pass. What it holds and what it measured:
   - electrons: the frame total, a 4 x 3 grid of boxes (or annuli to 10 arcmin) and every pixel against the reference
-    reader's Rayleighs x the conversion written out in the gate (curve values interpolated by hand): M42 + the
-    Horsehead on `widefield` binned 4 at roll 0 and 35 (R 8.369e7, G 4.652e7, B 1.977e7 e- in 60 s), the eastern
-    Veil on `smartscope` at roll 0 and -50, M27 on `sct8` binned 4: totals within 0.0001 %, boxes within 2e-6 of
-    the box, the worst pixel 2e-5 of the brightest (limits 1 % / 3 % / 0.5 %). (The first run read -0.0011 % on
-    every row: `kRayleighPhotons` had been typed 0.018704029 for 0.0187042315. The gate is that sharp.)
+    reader's Rayleighs x the conversion written out in the gate (curve values interpolated by hand): the Orion
+    field (the `orion` layer over the underlay) on `widefield` binned 4 at roll 0 and 35 (R 1.845e8, G 5.647e7,
+    B 2.025e7 e- in 60 s at roll 0), the eastern Veil on `smartscope` at roll 0 and -50, M27 on `sct8` binned 4:
+    totals within 0.0001 %, boxes within 5e-6 of the box (M27's annuli 4e-5), the worst pixel 2e-5 of the brightest (limits 1 % / 3 % /
+    0.5 %). (The first run read -0.0011 % on every row: `kRayleighPhotons` had been typed 0.018704029 for
+    0.0187042315. The gate is that sharp.) The hand values moved with the data: before the one Orion field and
+    the underlay this frame held R 8.369e7, G 4.652e7, B 1.977e7.
+  - the underlay: the same Orion frame with `underlay=0` (R 9.935e7, G 4.924e7, B 2.043e7: the layer alone, on
+    its scalar `background_R`), and a field with no layer in it (the lambda Orionis ring, 83.8 / +9.9, roll 20:
+    R 9.693e7, G 8.651e6 e- in 60 s, nothing in B because only [OIII] reaches it), each against the reader to the
+    same limits; the state must list no layer in the target there and one face under the Orion field.
   - position: the least-squares offset of the app's frame against the reference at the same centre / roll / scale
-    is under 1e-6 px in all five frames (limit 0.5 px); the frame at roll 35 against the reference at roll 0
-    correlates at r = -0.001, so a wrong roll would not pass.
-  - with and without: (stars + nebulae) - (stars alone) on M27 = the layer by hand (3.080e6 e- in 30 s through V),
-    so the planetary's model (5.43e6 e- when the layers are off) is not under it; `sensor sky objects` drops
-    NGC 6853 when its layer is drawn.
-  - a moving field: M27 alone, 6 s under a fixed mount (1 raster with a 64 px margin in 2 tiles, 24 stamps) holds
-    615,871 e- against 615,918 tracked (-0.008 %).
-  - narrowband: M27 through `filter=ha` 3.039e6 e- in 30 s = its H-alpha alone by hand; a V = 10, B-V = 0.65 star
-    13,505 e- in 10 s = 7 nm of R's continuum (0.0000 %); a 21.8 mag/arcsec^2 sky 0.4238 e-/px (-0.002 %).
+    is under 1e-6 px in all seven frames (limit 0.5 px); the frame at roll 35 against the reference at roll 0
+    correlates at r = 0.000, so a wrong roll would not pass.
+  - with and without: (stars + nebulae) - (stars alone) on M27 = the layer over the underlay by hand (3.091e6 e-
+    in 30 s through V), so the planetary's model (5.43e6 e- when the layers are off) is not under it; `sensor sky
+    objects` drops NGC 6853 when its layer is drawn.
+  - a moving field: M27 alone, 6 s under a fixed mount (1 raster with a 64 px margin in 4 tiles, 24 stamps) holds
+    618,008 e- against 618,144 tracked (-0.022 %, limit 0.2 %).
+  - narrowband: M27 through `filter=ha` 3.403e6 e- in 30 s = its H-alpha and the underlay's by hand; a V = 10,
+    B-V = 0.65 star 13,502 e- in 10 s against 13,505 = 7 nm of R's continuum (-0.02 %: the aperture now sits on
+    the underlay's gradient); a 21.8 mag/arcsec^2 sky through the Ha filter 0.4776 e-/px = the sky's 0.4238 + the
+    underlay's 0.0538 at that field (-0.002 %): **a narrowband sky is no longer the continuum alone**.
   - The reference reader and the loader share the resampling rule by construction (`check_nebula_loader.py`), so
     these rows test everything between the loader and the target: pointing, roll, the pixel grid, the line
     conversion, the layers' time, the stamps. They do not test the layers' own calibration.
 - Packaging: `assets/` reaches the exe whole (POST_BUILD copy + `sat_sync_runtime_sources`) and
   `cmake/PackageRelease.cmake` ships `assets/` whole, so `assets/dso/nebulae/` with its `LICENSE.txt` and
-  `manifest.json` (146 files) is in `build/Release` and in the package with no CMake change. The NSNS layers are
+  `manifest.json` (150 files, 68.0 MB) is in `build/Release` and in the package with no CMake change. The NSNS layers are
   CC BY-NC-SA: a commercial build leaves the folder out and the provider reports `note` (no nebulae, the
   planetaries' models back).
 - **Evidence** (`tools/harness/scripts/sensor_nebula_evidence.satcmd` run through the gate's `--also`, then
@@ -1079,7 +1094,9 @@ into `PhotoTool` (`tools/photo_tool/main.cpp`, EXCLUDE_FROM_ALL, explicit source
   layer's centre, north-east corner and east edge; 300 s, stars, sky 21.8, pupil PSF). What the frames show:
   - M42, the Flame and the Horsehead, the Rosette, the Veil's arcs (red and teal apart), the North America, M27
     and Carina read as themselves; under a fixed mount (60 s, `widefield` binned 2) the nebulae smear along the
-    same 78 px as the star trails. Where M42's layer lies over the Horsehead's there is no seam.
+    same 78 px as the star trails. In the app's frames (stars on) the former Horsehead and Carina cuts leave no
+    line at native scale or at the deep stretch, and Barnard's Loop's side of the Orion frame glows from the
+    underlay.
   - **Edges** (`tools/photo/nebula_edge_check.py <captures dir>`: the reference reader's composite of each
     evidence frame, and per layer, line and side the step across the feather beyond the slope on either side of
     it, from zone medians one feather wide). Before the underlay and the wider cuts 60 of 106 borders in these
@@ -1093,18 +1110,26 @@ into `PhotoTool` (`tools/photo_tool/main.cpp`, EXCLUDE_FROM_ALL, explicit source
     carries its star-subtraction dots to that line. A wider cross-fade or a middle-resolution skirt would hide it
     (open, below).
   - The layers' own marks show at a hard stretch: M27's [OIII] has a dark wedge from the core to the south-west
-    and both its lines a dimple west of the core (star removal); the Horsehead's H-alpha a cross near Alnitak;
-    faint backgrounds are mottled at a few R.
+    and both its lines a dimple west of the core (star removal); Orion's H-alpha a cross near Alnitak;
+    faint backgrounds are mottled at a few R. **Carina's wider SHASSA cut holds a CCD bleed trail** of p Carinae
+    (158.0 / -61.69): a horizontal bar about 30 arcmin long, up to 4700 R, plain in the 300 s frame; another,
+    east of the nebula's core, was already in the old cut. SHASSA's continuum subtraction does not remove them and the builder
+    has no patch step (open). The underlay itself carries a bright bar west of M42 near 81.5 / -5.4 (origin
+    not examined), visible only where no layer covers it.
   - At the Tucson site of the gates the sky model reads 18.5 to 19.6 mag/arcsec^2 and buries everything but M42
     and M27 in a display stretch: the evidence frames set `sky=21.8`.
 - Open, edges: (1) the nine H-alpha fields the underlay does not resolve keep a soft edge of 10 - 90 R; the cure is
   in the data: the builder already caches each NSNS field's `halpha_wide` cutout (the field + 2 deg at 30 arcsec),
   which would make a middle-resolution skirt layer under each of them. (2) The feather's 64-pixel cap is still a
   constant; with the underlay under it a wider cross-fade costs nothing in level and would soften the texture
-  line. (3) The Heart and the Soul are one field on the sky (2.7 deg apart) and still two layers. (4) The underlay
+  line. Tried offline at 15 % of the short side with a 512-pixel cap: Orion's square is gone, but an object that
+  fills its field loses light in the ring (share of the layer's light in a 15 % ring: Orion 16 %, the Veil 17 %,
+  the Cone 29 %; in the present 5 % ring 2, 3 and 11 %), so the width has to be per layer, from where its own
+  emission ends: a `feather_px` in the manifest. (3) The Heart and the Soul are one field on the sky (2.7 deg apart) and still two layers. (4) The underlay
   is sampled bilinearly from 4.6 arcmin pixels: fine for a 6 arcmin beam, facets on nothing yet seen.
   (5) The underlay is in every exposure: gates that measure a sky level with nebulae on now hold 1 - 100 R of
-  H-alpha (0.1 % of a 21.8 mag sky per Rayleigh through R); `sensor_nebula_gate.py` is the only gate re-run.
+  H-alpha (0.1 % of a 21.8 mag sky per Rayleigh through R) and pay its raster; `sensor_nebula_gate.py` is the
+  only gate re-run with it. (6) The bleed trails in Carina (above) want a per-object patch list in the builder.
 - Open: no PSF on this light (the layers are 10 arcsec sharp at best: on `sct8` they are already 26 px soft, on
   `landscape` they are sub-pixel and would need the star PSF); a layer magnified more than about 4 x shows its
   bilinear facets (SHASSA's 48 arcsec on anything but `landscape`); the nebulae are not in the exposure's noise

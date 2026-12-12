@@ -493,7 +493,7 @@ struct SatelliteSim::PhotoState
     harness::Status harnessSky(SatelliteSim &sim, harness::Active &a); // `sensor sky ...`
     static void registerSkySources();  // the provider, after the built-in four
     // ── Nebula emission layers (SatelliteSimPhotoNebula.cpp; photo-mode.md "Nebula layers in exposures") ──
-    // The 28 calibrated layers of assets/dso/nebulae as smooth light: resampled onto the target per exposure
+    // The calibrated layers of assets/dso/nebulae (and the all-sky H-alpha underlay) as smooth light: resampled onto the target per exposure
     // (photo::NebulaLayers), each line's Rayleighs to electrons through Instrument::lineElectronsPerPxSec, added
     // through the image layers. Nothing is opened until an exposure whose field holds a layer. `sensor set
     // nebulae=0|1` (wantNebulae); `sensor nebula` for the read-out and the cache.
