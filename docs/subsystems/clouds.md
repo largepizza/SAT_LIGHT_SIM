@@ -1734,6 +1734,17 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
     black blotches between the shield's lit underside. cv2ColumnSigma's `hf` is now (zeta - 0.7) / 0.3 in the head
     (`bestFull`), its density still by zeta. Underside 0.02 -> 0.14 linear (tower walls 0.10), grey with darker (not black) mammatus-like blotches;
     storm views elsewhere within ~1 level; cost within noise; 128 registers.
+    With storms through the cumulus field (`cv2StormGeom`, the default) the restart is weighted by `oK`, how far the
+    head has FLARED past its trunk at the sample's height (`smoothstep(0.02 Rc, 0.1 Rc, dF)`, dF the trumpet's added
+    radius), carried in `bestFull`, which only `hfT` reads. The trumpet starts at `topC - hH` (zeta ~0.73-0.77 for a
+    12-14 km tower at the default "Anvil hang"), below which the head is still the trunk: without the weight the restart
+    put hf 0 on the trunk at zeta ~0.63-0.72, and the march's city light from below (depth to the base
+    `hf (top - h) / (1 - hf)`) lit a flat sodium band right round every anvil-reaching tower at night
+    (issue_20261211_174239; band / tower 40 rows below, 8-bit luminance at the reporter's three views: 14.4 -> 1.31,
+    5.8 -> 1.03, 12.0 -> 1.19; the overhang's city-lit underside 16.6 -> 16.2; a city-lit low deck unchanged). The same
+    trunk strip took a little more ground bounce by day and the head's smoother, thinner material (`sigK`, `billow` in
+    cv2FieldLow read `sg.hf`): a daytime storm from 9.7 km changes by up to 35 levels there, 0.13 / 255 over the frame,
+    the same as with no restart at all. The legacy `cv2ColumnSigma` path (storm_unified 0) keeps the unweighted restart.
   - **Anvil puffiness** ("Anvil puffiness" `anvil_puffiness` 1, "Anvil top lift (m)" `anvil_lift_m` 800, slots 310-311, UBO
     `anvil3`; `cv2ColumnSigma`): the anvils are the anvil-reaching towers' flared heads, and their lobes and erosion were faded
     out over the head's last 1.5 km for the map-fed shield's thin lid (off by default): smooth plates with knife edges, "an

@@ -13,6 +13,10 @@
 
 ### Fixed
 
+- **No more glowing band across storm towers at night** (`issue_20261211_174239`). Over a lit city, a bright yellow
+  (or dim red-brown) stripe ran right round each anvil-reaching tower at the height where it meets its anvil, as if
+  the city lit a cloud base there. The city's light now reaches only the anvil's overhang, which is open to the ground
+  below; the tower's body stays dark.
 - **The Sun's Fury no longer computes from scratch when brightness mitigation is on** (`issue_20261211_121804`). The
   shipped cascade is now used with either setting: a jump to Betelgeuse's explosion replays it in about 25 seconds
   where it used to compute for minutes.

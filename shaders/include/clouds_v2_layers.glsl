@@ -1186,7 +1186,12 @@ CV2Storm cv2StormGeom(CV2Pos q, float fpM)
             // anvils" of issues 20261107_125130, 20261106_171931, 20261106_184711 (2026-11-10).
             float hH   = clamp(1.5 * cv2.anvil2.x + cv2.anvil2.y, 600.0, 0.45 * max(topC - base, 300.0));
             float sH   = clamp((q.h - (topC - hH)) / hH, 0.0, 1.0);
-            r += (Rc * cv2.column2.y * cv2TowerAnvilK(tw.c) - rW) * (sH * sH) * fl;
+            float dF   = (Rc * cv2.column2.y * cv2TowerAnvilK(tw.c) - rW) * (sH * sH) * fl;
+            r += dF;
+            // oK: the head has flared out past its trunk at this height (2026-12-11, issue_20261211_174239): 0 on the trunk,
+            // under the flare, 1 once the trumpet stands out ~2 km (past the lobes' ~1 km), where its underside is open to the
+            // ground below. The head's restarted height fraction (hfT, after the loop) is for that overhang only.
+            float oK   = smoothstep(0.02 * Rc, 0.1 * Rc, dF);
             float rnd  = min(full > 0.5 ? 1500.0 : 3000.0, 0.5 * max(topC - base, 1.0));
             // The overshooting top (issue 20261105_201719): the head's own top SWELLS up through the lid over the core, a
             // broad low mound (~0.55 Rc across, ~1 km high at most) carrying the head's lobes and bubbles, merging into the
@@ -1217,7 +1222,7 @@ CV2Storm cv2StormGeom(CV2Pos q, float fpM)
             float wB   = clamp(0.5 + (mT - best) / kU, 0.0, 1.0);
             bestTop  = mix(bestTop, topC + sw, wB);
             bestZeta = mix(bestZeta, zeta, wB);
-            bestFull = mix(bestFull, full, wB);
+            bestFull = mix(bestFull, full * oK, wB);   // (read only by hfT: the restart's weight, x the overhang)
             best     = cv2SMax(best, mT, kU);
             if (inAnvil) {
                 vec3  dn2  = dh - eastW * (cv2.column2.z * cv2TowerDriftK(tw.c) + 4000.0);
@@ -1232,6 +1237,11 @@ CV2Storm cv2StormGeom(CV2Pos q, float fpM)
     }
     g.near = near; g.storm = storm; g.prox = prox; g.inner = inner;
     float zC = clamp(bestZeta, 0.0, 1.0);
+    // The head's height fraction restarts at zeta 0.7 (cv2ColumnSigma's, 2026-10-24) only where the head has flared out
+    // over open air (bestFull carries x oK). The head's flare starts at topC - hH (zeta ~0.73-0.77 for a 12-14 km tower),
+    // so the restart reached down onto the TRUNK: hf 0 at zeta ~0.63-0.72, with ~9 km of tower below, lit a horizontal band
+    // right round the tower from edge to edge as the base a city lights from below (the march's "CITY LIGHT FROM BELOW":
+    // depth to the base hf (top - h) / (1 - hf) = 0), issue_20261211_174239 "Odd nightlight bands across anvil clouds".
     float hfT = clamp(mix(zC, (zC - 0.7) * (1.0 / 0.3), smoothstep(0.5, 0.7, zC) * bestFull), 0.0, 1.0);
     // The shield (the strongest capsule over this point): a lens under the lid, thickest over the storm, thin at its
     // edge, hanging lower under a tower's head. Its outline is the margin's zero, frayed by the cumulus lobes.
