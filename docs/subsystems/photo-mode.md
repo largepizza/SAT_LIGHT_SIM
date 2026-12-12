@@ -508,6 +508,15 @@ Sun -15 degrees, time paused. Measured 2026-12-12 (30 checks, all pass):
   `PhotoMinus` / `PhotoPlus:<n>` (0 az, 1 alt, 2 RA, 3 Dec, 4 roll, 5 exposure, 6 subs, 7 gap, 8 seeing, 9 focus, 10
   kappa, 11 black, 12 white, 13 stretch). A row scrolled out of the window cannot be clicked: fold the groups above
   it first. `tools/harness/ui_lowres.py` has the window as its `photo` view.
+- **Checked (2026-12-12, RTX 3070 Ti, Release).** `tools/harness/scripts/photo_window.satcmd` drives the window end
+  to end in one launch (160 commands, 21 s): the HUD button's first opening (landscape, fixed, binned), two
+  instruments, a 4 x 10 s sequence, the stack, the export (4 files), every group, a 60 s tripod exposure, F, then
+  1920 x 1009; each click is followed by `sensor state` / `sensor cam state`. `ui_lowres.py check` passes on its
+  dumps and on the `photo` view at the five sizes (310 views, no failure). "Combine again" on 6 x 5 s wide-field
+  subs with satellites crossing: clip threshold 3 to 1.5 moves the rejected light from 1.2297e8 to 1.2353e8 e-,
+  and Mean puts it back in the stack (mean 1995.9 to 1999.1 e-/px). A settings file with a `photo` block, the three
+  old trail keys and a "Star Trails" binding on J loads: the block is applied at the first opening, the keys are
+  ignored, J opens the window.
 
 ### The gate (`tools/harness/sensor_gate.py`)
 
