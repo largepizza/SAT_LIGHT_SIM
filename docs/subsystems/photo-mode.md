@@ -383,15 +383,18 @@ into `PhotoTool` (`tools/photo_tool/main.cpp`, EXCLUDE_FROM_ALL, explicit source
 - **M42's inner 3 arcmin is not photometric in any line.** In the 97 arcsec box on theta1 Ori C where MUSE measured
   H-alpha 96 kR, [OIII] 62 kR and [SII] 3.8 kR (Weilbacher et al. 2015, Table 4, observed), the layers hold 124 kR
   (81% of the box on the plateau), 180 kR and 33 kR: 1.29, 2.9 and 8.9 times the measurement. So the H-alpha
-  plateau is not a clip of a correctly scaled image (a clip would read low), and [SII]/H-alpha is a uniform 0.27
-  out to 2 arcmin, which a real nebula is not. Cause not established. A continuum would do it for [SII]: the four
-  Trapezium stars through a 4 nm filter carry several times the nebula's [SII] in that box, if the survey's star
-  subtraction leaves their light spread over the saturated core; it explains about a third of the [OIII] excess.
+  plateau is not a clip of a correctly scaled image (a clip would read low). **The cause in [OIII] and [SII] is
+  star light**: the survey does not subtract the Trapezium or theta2 Ori A / B there. Its [OIII] has a 400 kR
+  plateau within 1 px of theta1 Ori C (296 kR over the box before the star pass); pass 1 replaces it by a 54 arcsec
+  disc filled from a rim that is still the stars' halo (a flat disc with a bright crescent, the layer's 399 kR
+  `peak_R`), and leaves theta2 Ori A / B in [SII] (its 53 kR `peak_R`): on the Bright Bar they fail the local-sigma
+  test. Look at `build/dso_evidence/m42_core_lines.png` (rows H-alpha, [OIII], [SII]; source, after pass 1, final).
+  The manifest carries this as the object's `caveat` (also on the Horsehead, IC 443 and M27, from the list file).
   From 3 arcmin outwards M42 falls to [OIII]/H-alpha 0.42 - 0.29 and [SII]/H-alpha 0.18 - 0.12 in energy (no
   published value found for those radii). The integrated H-alpha check (0.58 of the radio value) is dominated by
   this core. `build/dso_cache/m42/hst_ha_core.fits` from the prototype is the obvious patch for the core.
 - **The sources clip, at a level that changes from field to field**: M42's H-alpha is flat at 128 kR over 11.5
-  arcmin^2 holding 12.6% of the field's flux (its [OIII] is recorded to 399 kR), M27 is flat at 6.6 kR and 14 kR,
+  arcmin^2 holding 12.6% of the field's flux (its [OIII] "peak" of 399 kR is the Trapezium, see above), M27 is flat at 6.6 kR and 14 kR,
   M17 and M97 have flat tops too; SHASSA stops at 9.5 kR (M8, Carina, Tarantula). `clips` in the manifest marks them
   (the 20 brightest pixels agree to 0.2%); such a layer is a lower limit in its core.
 - **NSNS removes compact objects with its stars.** M57 is a hole in H-alpha and a 43 R smudge in [OIII]: it is listed

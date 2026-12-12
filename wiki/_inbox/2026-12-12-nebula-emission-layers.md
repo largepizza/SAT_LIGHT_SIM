@@ -19,7 +19,9 @@ objects use NSNS's own WHAM-based scale times that median. Claimed accuracy: H-a
 [OIII] and [SII] carry the survey's stated +-30%; against published spectra (in energy: a Rayleigh ratio times
 1.311 for [OIII]/H-alpha, 0.976 for [SII]/H-alpha) M27's [OIII] and the Veil's and IC 443's [SII] agree, M27's
 [SII] reads 4 - 5 times low against one uncertain slit, and M42's inner 3 arcmin is not photometric in any line
-(1.29, 2.9 and 8.9 times MUSE's H-alpha, [OIII] and [SII] in a 97 arcsec box on the Trapezium). Clipped or flat-topped sources are flagged per line (`clips`): M42's
+(1.29, 2.9 and 8.9 times MUSE's H-alpha, [OIII] and [SII] in a 97 arcsec box on the Trapezium: the survey leaves
+the Trapezium's and theta2 Ori's star light in [OIII] and [SII]). Known defects of an object are its `caveat` in
+the manifest. Clipped or flat-topped sources are flagged per line (`clips`): M42's
 H-alpha core (128 kR over 11.5 arcmin^2), M27, M17, M97, and SHASSA's 9.5 kR ceiling in M8, Carina and the Tarantula.
 Stars are removed in two passes (Gaia G < 12 by catalogue; G 12 - 15 by a blind detection that a star position and
 the star's own flux must confirm, plus compact holes in [OIII] / [SII] that H-alpha does not share).

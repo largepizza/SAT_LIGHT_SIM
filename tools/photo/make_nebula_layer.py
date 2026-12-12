@@ -609,6 +609,8 @@ def build_object(obj, cache_root, float_root, out_dir, median_gain=None):
     entry = {"id": obj["id"], "name": obj["name"], "catalog": obj["catalog"], "source": obj["source"],
              "licence": src["licence"], "resolution_arcsec": max(src["resolution"], obj["scale"]),
              "ra": ra, "dec": dec, "width": n, "height": n, "lines": {}}
+    if obj.get("caveat"):                                  # a known defect of this object, from the list
+        entry["caveat"] = obj["caveat"]
     os.makedirs(os.path.join(float_root, obj["id"]), exist_ok=True)
     ha_holes = None
     for line, hips in src["hips"].items():
