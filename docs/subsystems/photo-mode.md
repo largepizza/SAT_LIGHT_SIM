@@ -197,3 +197,132 @@ re-measure a finished run; `--json` writes the rows. The script pins Tucson (lat
   450 ms.
 - The `landscape` preset's sky falls to about half from the centre to the frame's median (cos^3 over a 104-degree
   field; 7744 e- median against 15801 at the centre in the 1800 s frame): there is no flat-field step in phase 1.
+
+## Subsystem: Photo mode sensor library (`src/photo/` FitsWriter, Wcs, SensorModel, Stack; 2026-12-11)
+
+The CPU half of photo mode. No Vulkan, no external library; compiled into SatLightSim by the `src/*.cpp` glob and
+into `PhotoTool` (`tools/photo_tool/main.cpp`, EXCLUDE_FROM_ALL, explicit source list). Nothing in the app calls it yet.
+
+- **Buffers are planar, row-major, TOP-DOWN** (row 0 is the top of the picture); plane p starts at p x width x height.
+- **FitsWriter** writes one primary HDU: BITPIX 16 with BZERO 32768 for unsigned data, signed 16, or BITPIX -32;
+  NAXIS 2, or NAXIS 3 with NAXIS3 = 3. Big-endian, 2880-byte blocks. FITS row 1 is the bottom row, so a top-down
+  buffer is written last row first. `FitsHeader` keeps ordered 80-character cards; the mandatory cards belong to the
+  writer. The writer never adds a wall-clock card: same inputs, same bytes.
+- **The truth sidecar is JSON** ("satlightsim-photo-truth-1"): per frame, each streak's endpoints in FITS px and
+  RA/Dec, magnitude, angular rate, electrons, id, constellation; each drawn star to `starMagLimit`.
+- **Wcs** is the gnomonic (TAN) projection in double. Its pixel coordinates are FITS pixels (1-based, the centre of the
+  bottom-left pixel = (1,1), y up); `rasterToFits` is fx = rx + 0.5, fy = height - ry + 0.5. Roll 0, no flips = north
+  up, east left; roll is the position angle of image-up, north through east. CD = s x [[-cos r, sin r], [sin r, cos r]].
+- **The header always carries LONPOLE = 180**: wcslib's default flips to 0 at CRVAL2 = +90 and would rotate a polar
+  field by 180 degrees. Measured against astropy: < 1.3e-9 px at 0.2 arcsec/px, < 7e-12 px at 88 arcsec/px, poles and
+  RA = 0 included. SIP: A/B polynomials on pixel - CRPIX, inverted by fixed-point iteration.
+- **SensorModel**, per pixel: mean = max(signal, 0) + (sky + dark + hot rate) x t; e = Poisson(mean); e += N(0, read);
+  e = min(e, fullWell); ADU = clamp(floor(bias + e / gain + 0.5), 0, 2^bits - 1). The clip comes after the read noise,
+  so a saturated pixel reads exactly bias + fullWell / gain. Poisson is exact below `gaussianThreshold` (1000).
+- **Determinism**: xoshiro256** seeded per (seed, frame index, plane, row), so a frame is identical for any thread
+  count and frame k needs no earlier frame. No `<random>` distributions. Bit-equality holds within one build only.
+- **Bayer** is RGGB from the raster's top-left pixel; in the bottom-up FITS file that reads GBRG for an even height.
+- **stackSigmaClip**: pass 1 uses the median and 1.4826 x MAD (two streaks in twenty frames inflate a standard
+  deviation enough to hide themselves); later passes use the survivors' mean and standard deviation and re-test EVERY
+  sample. A pass that would leave fewer than `minKeep` samples is not applied.
+- **The rejected-light map** is the sum over rejected samples of (sample - stacked value); sum(frames) = N x stack +
+  rejected holds per pixel. It is not zero-mean on clean sky (Poisson skew: +1.07 e-/px over 20 frames of a 400 e-
+  sky), so integrate it over a footprint or subtract the off-streak level.
+- **LiveStack** keeps four running images (Welford mean and M2, accepted count, rejected light), 14 bytes a sample;
+  kappa is scaled to the Student-t quantile for n - 1 degrees of freedom. Without the noise model the first
+  `warmupFrames` samples are accepted unconditionally, so a streak in them stays in the mean, diluted.
+- **Measured** (20 subs, a 2000 e- streak in two): plain mean keeps 9.4 sigma_frame, the clip leaves 1.0, the rejected
+  map holds 99.2% of the streak flux (live stack 98.8%); the clip costs 3.6% in stack noise. Noise variance within
+  1.5 sigma of the model over 2.1 Mpx at 2.5, 200 and 20,000 e-.
+- **Gates**: `PhotoTool selftest` (61 checks); `tools/photo/check_photo_tool.py` in a venv with astropy and numpy
+  (40 checks, opens the demo FITS files in astropy).
+
+## Subsystem: Pupil PSF (`src/photo/PupilPsf.*`, `PsfFft.*`, `tools/psf_tool`, `tools/photo/psf_reference.py`; 2026-12-11)
+
+- `photo::buildPsf` computes the PSF on the CPU, no Vulkan, no dependency: the sum over the band of |FFT(pupil)|^2,
+  convolved with Moffat seeing (beta 4.765), integrated over sensor pixels. It runs when the instrument changes, never
+  per frame: ~0.1 s at grid 1024 with 5 wavelengths, ~0.6 s at 2048, ~1.2 s for a 3x3 field set. Nothing in the app
+  calls it yet (the splats use a Gaussian).
+- **Units**: arcsec on the sky, mm in the pupil, nm for wavelengths. Kernels are row-major, +y is increasing row,
+  angles are degrees from +x towards +y. "Energy" is a fraction of the light through the pupil.
+- **The pupil** is rasterised with analytic edge coverage: aperture, central obstruction, radial vanes (a vane at a
+  throws spikes at a+90 and a+270), offset struts, a Bahtinov or hex-segment mask, a transmission image, and
+  Zernike Noll 4-11 in waves RMS at 550 nm.
+- **Invariant**: the fine grid is normalised by the energy through the pupil, not by Parseval, and is divided by
+  sinc^2(r / N), the envelope the antialiased pupil puts on the image. Without the first the peak reads 0.4% high;
+  without the second the halo is up to 2.5x too faint at the grid edge.
+- **Invariant**: a grid is trusted to 65% of its half-width (`kMeasuredFrac`). Past that the folded-back wings draw a
+  faint axis-aligned cross, so the wide kernel is clamped there and the power laws take over.
+- **Two tiers**: core (sum 1, grows to `coreEnergy` 0.90, at most 31 px) and wide (wings only, zero under the core,
+  sum 1); `coreWeight + wingWeight = 1`. Renderer contract: faint star = F x core; bright star =
+  F x (coreWeight x core + wingWeight x wide); beyond the wide kernel, F x radial(r) per arcsec^2 plus
+  F x lineDensity(r) per arcsec along each spike angle. Halo plus spikes integrate to 0.9985.
+- `oversample` (odd) gives the whole-pixel integral every 1/os pixel, so a sub-pixel star reads its own phase.
+- **Seeing and diffraction do not add in quadrature of FWHMs**, because of the r^-3 diffraction wings: an 8-inch SCT in
+  3 arcsec seeing gives 3.22 arcsec, quadrature 3.05.
+- **Measured**: Airy null 1.2216 lambda/D, encircled energy 0.8378, obstruction 0.33 within 2e-5 of peak of the Bessel
+  form, Strehl within 0.1% of Marechal at 0.05 waves, C++ vs numpy 1e-6..3e-5 RMS of peak (6e-4 with a Bahtinov mask).
+- **Rubin geometry**: obstruction 0.612 (batoid); spider as four 50 mm struts, normals 45 / 135 deg, offsets +-400 mm
+  (imSim; the width is inferred), giving 4 spikes.
+- **Gates**: `PsfTool selftest` (24 checks); `tools/photo/psf_reference.py` (15 checks, needs scipy).
+
+## Subsystem: Deep star tiles (tools only; `tools/make_deep_star_catalog.py`, `tools/photo/`; 2026-12-12)
+
+- `tools/make_deep_star_catalog.py` builds `build/star_cache/deep/star_tiles_g<limit>.bin` ('SLST') and
+  `star_counts.bin` ('SLSN'); nothing is committed and the app does not read them yet. Format:
+  `tools/photo/STAR_TILES_FORMAT.md`. Reference reader: `tools/photo/star_tiles.py` (`cone`). Fill:
+  `tools/photo/star_fill.py`. Gate: `tools/photo/check_star_tiles.py`.
+- **Source**: Gaia DR3 `gaia_source_lite` on the ESA archive TAP, anonymous (60 s and 50,000 rows per query). Every
+  query is a `source_id` range (a HEALPix pixel); magnitude slices are more than 10x slower.
+- **Sizes**: G < 12 holds 3,088,011 stars in 50.8 MB (G 11: 21.1 MB, G 10: 8.7 MB; estimates G 13: 120 MB, G 14:
+  271 MB, G 15: 593 MB). `star_counts.bin` is 7.7 MB.
+- **Tiles** are HEALPix nested level 6 (49,152 tiles, 0.84 deg^2, bounding radius 0.9552 deg), the same index as
+  Gaia's `source_id >> 47`. A record is 16 bytes: u16 x, y in 1/65536 of the tile edge (0.052 arcsec worst); u16 G and
+  V in 0.001 mag offset -2; i16 B-V; i16 pmra, pmdec in 0.5 mas/yr; u16 flags. Stars are sorted by G inside a tile, and
+  `cum[tile][k]` gives the prefix brighter than G 6 + k.
+- **G is floored**, so every stored G is below `limitG` and the fill starts exactly at `limitG`: no star is drawn twice.
+- **Positions** are ICRS at epoch J2000.0: Gaia's 2016.0 positions moved back with Gaia's proper motion, no radial
+  velocity. V and B-V come from G and BP-RP by the Gaia DR3 relations (documentation 5.5.1), B-V clamped at 1.70.
+  Against HYG: V median +0.006, robust sigma 0.019.
+- **Hand-over**: HYG supplies the star to V 7.0 and wherever Gaia has no proper motion; Gaia supplies the rest.
+- **HYG's right ascensions are short by pmra x 8.75 yr x (1/cos dec - 1)** (15.7 arcsec for Epsilon Indi).
+  `load_hyg()` corrects it; `tools/make_star_catalog.py` does not, so `assets/stars/star_catalog.bin` carries it.
+- **The fill** draws exactly Gaia's measured count per tile per half magnitude (G 8 to 21, from one GROUP BY over all
+  1,811,709,771 sources). Each star is a pure function of (seed, tile, bin, i) through a splitmix64 hash, so any two
+  fields agree star for star. Density is constant inside a tile: real + fill agrees with direct Gaia cone counts
+  within 10% per half magnitude in three test fields, up to 7% high in total in a patchy galactic-plane field.
+- **Licences**: Gaia DR3 is CC BY-SA 3.0 IGO with the DPAC acknowledgement; HYG is CC BY-SA 4.0. Both are share-alike
+  and apply to a shipped tile file.
+
+## Subsystem: Deep-sky objects (`data/dso_catalog.json`, `tools/make_dso_catalog.py`, `tools/photo/dso_*.py`; 2026-12-11)
+
+- Deep-sky objects are stored as physical emission, never as pictures: a parametric table for clusters, galaxies and
+  planetary nebulae, and calibrated emission layers for showpiece nebulae. The app does not draw them yet.
+- `data/dso_catalog.json` (776 KB, one object per line, 3358 objects: 2321 galaxies, 486 open clusters, 155
+  globulars, 129 planetary nebulae, 267 nebulae) is generated from OpenNGC (CC BY-SA 4.0), the Harris 2010 globular
+  catalogue and the Dias open-cluster catalogue; sources download into `build/dso_cache/`.
+- Nebula entries carry position and extent only (`"layer": true`): their catalogue magnitudes are visual estimates.
+- **Every parametric profile integrates to the entry's V magnitude.** A reference image is flux per pixel in units of
+  a magnitude-0 source, so sum = 10^(-0.4 m).
+- **Globulars** use the analytic King (1962) profile with r_c and c solved per cluster onto Harris's half-light radius
+  and central V surface brightness: Harris's own r_c and c are King (1966) parameters and are 0.45 mag off in the
+  analytic profile for 47 Tuc (kept as `rc_h`, `c_h`). A globular resolves into stars through the `gc_lf` table in the
+  JSON header; the smooth remainder is total minus drawn stars, so stars + remainder conserve V exactly. M13 at V 16
+  gives about 1650 stars carrying about 60% of the light.
+- **Galaxies** are a Sersic bulge plus exponential disc: bulge fraction from Hubble stage, scale solved so the B
+  surface brightness at the catalogue radius is 25 mag/arcsec^2; 456 of 2321 have no root and use h = R25/3.2.
+- **Open clusters** are N stars with fluxes f_1 x i^-p summing to V in a Plummer cloud. Their bright members are also
+  in the real star catalogues: a renderer draws procedural cluster stars only fainter than the real tier's limit.
+- `tools/photo/dso_render.py` is the reference a shader is checked against; `tools/photo/dso_check.py` is its gate
+  (10 objects within 0.05 mag; galaxy mean B surface brightness inside D25 within 0.3 mag; M13 resolved).
+- **Emission layers** are linear surface brightness in Rayleighs (1 R = 1e6/(4 pi) photons cm^-2 s^-1 sr^-1), built by
+  `tools/photo/make_nebula_layer.py`. The absolute scale comes from a calibrated low-resolution survey, transferred to
+  a linear higher-resolution image by a fit over the survey's linear range only (30-300 R, clear of the core).
+  **Totals are never matched**: the Finkbeiner composite reads 5.1 kR at the Trapezium where about 74 kR is expected
+  at its beam, and SHASSA clips at 9.5 kR. A morphology source with no linear relation to the calibrated survey is
+  rejected (SkyMapper r, ZTF r, DSS2 red all fail in M42).
+- **A layer in Rayleighs overflows a half-float** in bright cores (M42 exceeds 65,504 R): layers are stored
+  log-encoded or in kR.
+- The M42 H-alpha prototype (NSNS DR0.2 morphology, 2 deg at 6 arcsec/px) holds 0.935 R sr inside 30 arcmin, 0.66 of
+  the extinction-free value implied by 374 Jy at 1.42 GHz; the source clips in the core, so that is a lower limit.
+  NSNS is CC BY-NC-SA 4.0: no layer built from it ships until that licence question is decided.
