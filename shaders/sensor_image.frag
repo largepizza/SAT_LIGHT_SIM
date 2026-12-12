@@ -5,10 +5,11 @@ layout(push_constant) uniform PC
 {
     vec4 rect;
     vec4 misc;
+    vec4 src;
 } pc;
 layout(location = 0) out vec4 outE;
 void main()
 {
-    ivec2 t = ivec2(gl_FragCoord.xy) - ivec2(pc.rect.xy);
+    ivec2 t = ivec2(gl_FragCoord.xy) - ivec2(pc.rect.xy) + ivec2(pc.src.xy);
     outE = vec4(texelFetch(src, t, 0).rgb * pc.misc.z, 0.0);
 }

@@ -10,10 +10,14 @@ worked out here or by the stand-alone libraries (SkyTool, tools/photo/dso_render
               two providers would be such a pair)
   photometry  five isolated catalogue stars on sct8: aperture electrons = Z_V 10^(-0.4 V) A tau QE T        (2 %)
   epoch       Barnard's Star sits where Gaia's proper motion puts it at the sim's date                       (1 px)
+              (a 10 px aperture: in 2036 it passes 7.4 arcsec from a G 11.9 star)
   M13         research1m: electrons of the deep-sky provider + the real-tier stars = the catalogue V         (5 %)
               and the light in annuli = the King profile of tools/photo/dso_render.py                        (10 %)
   M31, M57    widefield / sct8: the object's electrons in the image = the catalogue magnitude                (3 %)
   viewfinder  a capture of the viewfinder = the stretched CPU dump, on a frame holding a smooth image
+  compute     the image add on the path without float32 blending = the blend path's frame total      (0.001 %)
+  moving      M57 under a fixed mount (layers shifted per batch) adds what it adds under equatorial      (0.1 %)
+  thinning    the fill in M13's tiles is cut to the surrounding tiles' counts (the model draws the cluster)
 
     python tools/harness/sensor_sky_gate.py                  # launch, measure, print; exit 1 on a failure
     python tools/harness/sensor_sky_gate.py --run <run dir>  # measure an existing run again (no launch)
@@ -66,6 +70,9 @@ def barnard_at(epoch):
     return ra, dec
 
 
+MOVING_MARK = "sensor sky frac=0.1 once=1"  # a no-op that marks where the moving-field exposures start
+
+
 def build_script():
     bra, bdec = barnard_at(epoch_of(T_BARNARD))
     s = [OBS, "time pause"]
@@ -78,20 +85,23 @@ def build_script():
               "sensor sky stars file=cnt_" + name]
         if name == "pole":
             s += ["sensor dump file=phot_pole"]
-    # epoch: Barnard's Star at the boresight, by the hand value
+    # epoch: Barnard's Star at the boresight, by the hand value. A 10 px aperture (4.5 sigma): in 2036 a G 11.9 star
+    # sits 7.4 arcsec (19 px) from it and carries 8.6 % of its light
     s += ["time set " + T_BARNARD, "wait settle", "sensor point ra=%.7f dec=%.7f roll=0" % (bra, bdec), "sensor set t=10",
-          "sensor expose", "sensor stats r=40", "sensor sky stars file=barnard"]
+          "sensor expose", "sensor stats r=10", "sensor sky stars file=barnard"]
     # M57 on sct8, with and without the deep-sky provider; the viewfinder against the dump on the frame with it
     s += ["time set " + T_M57, "wait settle", "sensor point ra=283.3962 dec=33.0286 roll=0", "sensor set t=60",
           "sensor sky dso=0", "sensor expose", "sensor stats", "sensor dump file=m57_off",
           "sensor sky dso=1", "sensor expose", "sensor stats", "sensor sky objects", "sensor dump file=m57_on",
           "sensor png file=m57_cpu", "wait 3", "capture m57_view wait=1"]
-    # M13 on research1m
+    # M13 on research1m. Without the fill: with the cluster drawn the fill of its tiles is thinned, so the two frames
+    # would differ by more than the cluster. Then once with the fill, for the thinning row.
     s += ["sensor use research1m mode=window", "sensor set t=60", "time set " + T_M13, "wait settle",
           "sensor point ra=250.4235 dec=36.4613 roll=0",
-          "sensor sky dso=0", "sensor expose", "sensor stats", "sensor dump file=m13_off",
+          "sensor sky fill=0 dso=0", "sensor expose", "sensor stats", "sensor dump file=m13_off",
           "sensor sky dso=1", "sensor expose", "sensor stats", "sensor sky objects", "sensor sky stars file=m13",
-          "sensor dump file=m13_on"]
+          "sensor dump file=m13_on",
+          "sensor sky fill=1 dso=0", "sensor expose", "sensor sky dso=1", "sensor expose", "sensor sky stars file=m13_fill"]
     # M31 on widefield (three bands)
     s += ["sensor use widefield mode=window", "sensor set t=300 substep=0.5", "time set " + T_M31, "wait settle",
           "sensor point ra=10.6848 dec=41.2691 roll=0",
@@ -100,7 +110,14 @@ def build_script():
     # the image-add pass on the path for a device without float32 blending: M57 again
     s += ["sensor set accum=compute", "sensor use sct8 mode=window", "sensor set t=60", "time set " + T_M57, "wait settle",
           "sensor point ra=283.3962 dec=33.0286 roll=0", "sensor expose", "sensor stats", "sensor png file=m57_compute",
-          "sensor set accum=auto", "sensor off"]
+          "sensor set accum=auto"]
+    # a moving field: M57 under a fixed mount (its layer shifted per batch, remade as it drifts) against equatorial,
+    # each with and without the objects; 6 s at 0.05 s sub-steps = 8 batches, 25 px of drift per batch
+    s += ["sensor use sct8 mode=window", "sensor set t=6 substep=0.05", MOVING_MARK]
+    for track in ("fixed", "equatorial"):
+        s += ["sensor point ra=283.3962 dec=33.0286 roll=0", "sensor set track=" + track,
+              "sensor sky dso=0", "sensor expose", "sensor stats", "sensor sky dso=1", "sensor expose", "sensor stats"]
+    s += ["sensor set substep=0.5", "sensor off"]
     return "\n".join(s) + "\n"
 
 
@@ -325,7 +342,7 @@ def measure(run, skytool):
         row("epoch: Barnard's Star, centroid from the hand position (2036.47)", float(math.hypot(mx - cx, my - cy)), 0.0, 1.0, "px",
             rel=False, note="list: V %.2f at %.2f px from the centre; J2000 place is %.0f px away" % (
                 app["v"][k], d[k], 3600.0 * math.hypot(bdec - 4.693391, (bra - 269.452077) * math.cos(bdec * RAD)) / st["target"]["scale_arcsec_px"]))
-        row("epoch: Barnard's Star, electrons in a 40 px aperture (V from the list)", float(stt["aperture"]["electrons"][0]),
+        row("epoch: Barnard's Star, electrons in a 10 px aperture (V from the list)", float(stt["aperture"]["electrons"][0]),
             point_rate(instrument("sct8"), 0, float(app["v"][k])) * st["accumulated_s"], 2.0, "%")
     else:
         rows.append({"check": "epoch: Barnard's Star", "pass": False, "note": "no exposure"})
@@ -414,6 +431,32 @@ def measure(run, skytool):
     else:
         rows.append({"check": "image add, compute path", "pass": False, "note": "no exposure"})
 
+    # ── a moving field: the shifted layers put in what the static layer does ──
+    try:
+        at = [i for i, (c, r, ok, _) in enumerate(res) if c == MOVING_MARK][0]
+        tail = res[at:]
+        tot = [r["total_e"][0] for c, r, ok, _ in tail if c.startswith("sensor stats") and ok][:4]
+        exps = [r["sensor"]["sky"]["exposure"] for c, r, ok, _ in tail if c.startswith("sensor expose") and ok][:4]
+        row("moving field: M57 6 s under a fixed mount against equatorial (electrons the objects added)", tot[1] - tot[0], tot[3] - tot[2],
+            0.1, "%", note="%d rasters over the fixed exposure, %d layers failed" % (exps[1].get("rasters", 0), exps[1].get("layers_failed", 0)))
+    except Exception as ex:  # noqa: BLE001
+        rows.append({"check": "moving field: shifted layers", "pass": False, "note": repr(ex)})
+
+    # ── the fill where a cluster is drawn: thinned to the surrounding tiles' counts ──
+    # (with the objects off nothing is thinned: that exposure's fill is what Gaia counted, the cluster's stars included)
+    at = [i for i, (c, r, ok, _) in enumerate(res) if "file=m13_fill" in c]
+    if at:
+        two = [r["sensor"]["sky"]["exposure"] for c, r, ok, _ in res[:at[0]] if c.startswith("sensor expose") and ok][-2:]
+        e_off, e_on = two[0], two[1]
+        row("fill stars in M13's field with the cluster drawn = those without it less the thinned", e_on.get("fill", 0),
+            e_off.get("fill", 0) - e_on.get("fill_thinned", 0), 0.0, "stars", rel=False,
+            note="%d without the cluster drawn (Gaia's counts there hold its stars), %d dropped in %d tiles"
+                 % (e_off.get("fill", 0), e_on.get("fill_thinned", 0), e_on.get("fill_thinned_tiles", 0)))
+        rows.append({"check": "fill thinned in M13's tiles: more than half dropped", "pass": bool(e_on.get("fill_thinned", 0) > e_on.get("fill", 0)),
+                     "note": "%d kept, %d dropped" % (e_on.get("fill", 0), e_on.get("fill_thinned", 0))})
+    else:
+        rows.append({"check": "fill thinned in M13's tiles", "pass": False, "note": "no exposure"})
+
     # ── the viewfinder against the CPU dump, on the M57 frame ──
     try:
         from PIL import Image
@@ -480,7 +523,7 @@ def main():
                   u if u == "%" else " " + u, r["limit"], u if u == "%" else " " + u, "PASS" if r["pass"] else "FAIL",
                   ("  (" + r["note"] + ")") if "note" in r else ""))
         else:
-            print("%-86s FAIL  (%s)" % (r["check"], r.get("note", "")))
+            print("%-86s %s  (%s)" % (r["check"], "PASS" if r["pass"] else "FAIL", r.get("note", "")))
     for c, e in bad:
         print("command failed: %s -> %s" % (c, e))
     path = args.json or os.path.join(run, "sensor_sky_gate.json")

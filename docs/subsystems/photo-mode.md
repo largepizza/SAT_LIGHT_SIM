@@ -30,7 +30,8 @@ Part of the subsystem notes (`docs/subsystems/`, map in `AGENTS.md` §4). Do not
   frame delivery, the control methods. `SatelliteSimPhotoSources.cpp`: `addBatch`, the providers, `emit` /
   `pushInst`, the satellite dispatch and collect, the sky grid. `SatelliteSimPhotoDraw.cpp`: GPU objects, the
   splat / background / compute-accumulate passes, the viewfinder, `readTarget`. `SatelliteSimPhotoHarness.cpp`:
-  the `sensor` command.
+  the `sensor` command. `SatelliteSimPhotoSky.cpp`: the deep stars, the fill, the deep-sky objects, the limiting
+  magnitude, the image layers, `sensor sky`.
 - **The registries are free functions in `satphoto`** (process-wide, one `PhotoState` per app) because code
   outside `SatelliteSim` cannot name `PhotoState`. Each seam's default is the phase-1 behaviour.
 - **Pixel convention** (instances, truth lists, `sensor stats`): continuous target pixels, (0, 0) = the top-left
@@ -44,11 +45,11 @@ Part of the subsystem notes (`docs/subsystems/`, map in `AGENTS.md` §4). Do not
   planar float32 raster in electrons per second over a rectangle of the target). The batch carries the boundary
   times and axes, the instrument and `rate(vmag, bv, band)`, the field's radius, and `limitRate` (0 today).
   `recordBatch` / `collect` / `pending` are the GPU route (the satellites). The built-in four are stars, planets,
-  test sources, satellites, always first and in that order: the instance queue's order is unchanged, which is
+  test sources, satellites, always first and in that order (then `sky`, "Sky content" below): the instance queue's order is unchanged, which is
   what keeps the float32 sums identical. `truthSources` lists a provider's fixed sources for the frame's truth.
-- **A smooth image lives on the CPU** (`PhotoState::smooth`, electrons): `readTarget` adds it to the copy of the
-  target, so stats, dump, png and the frame hook have it and the viewfinder does not. Nothing allocates it until
-  a provider calls `addImage`.
+- **A smooth image is an image layer on the GPU** (`PhotoState::layerCreate` / `layerAdd`, "Image layers" below):
+  `addImage` uploads the raster and the next draw adds it x the batch's time into the target, so the viewfinder,
+  stats, dump, png and the frame hook all have it. Nothing is allocated until a provider adds one.
 - **PSF** (`satphoto::PsfModel`, `psfModel()`): `PhotoState::refreshPsf()` (target resize, `sensor set`, `begin`)
   configures the model in use and caches `sigmaPx` and `psfReachPx` (the cull margin of `pushInst`, 4 sigma + 2
   for `GaussianPsf`). `kernels()` (a `photo::PsfResult`) and `wideFluxThreshold()` are the later tiers, null /
@@ -174,6 +175,170 @@ Part of the subsystem notes (`docs/subsystems/`, map in `AGENTS.md` §4). Do not
   value is used. `sensor set sky=<mag>` replaces the model with a set brightness.
 - `starSkyLum` reads this frame's `starSky_` terms: a stepped exposure's sky is the sky at its start.
 - The analytic sum at the target's centre is kept (`background_expected_e`).
+
+### Sky content (`SatelliteSimPhotoSky.cpp`: deep stars, fill, deep-sky objects, the limit; 2026-12-12)
+
+- **What an exposure draws beyond planets and satellites**: the deep star tiles (`assets/stars/deep/star_tiles_g12.bin`,
+  Gaia G < 12 with the HYG stars at the bright end), the statistical stars below them (`star_counts.bin`, to G 21) and
+  the deep-sky objects of `dso_catalog.json`, all through one provider (`PhotoState::SkySource`, name `sky`, after the
+  built-in four). `sensor set stars=0` (`wantStars`) turns all of it off; `wantDeepStars` / `wantFill` / `wantDso`
+  (`sensor sky deep= fill= dso=`) one by one.
+- **Loaded by the first exposure that wants stars** (`Sky::load`), never at start-up: the tiles' two tables (1.3 MB),
+  the fill's counts and colours (7.3 MB), the object catalogue (95 to 104 ms in all, about 74 of them the JSON). Tile
+  records are read from the file per query. A missing file is named in `sensor state` -> `sky.note` and that part is
+  skipped: without the tiles the stars are the HYG catalogue of the eye view (the built-in provider, `stars_from`
+  says so), without the counts they stop at G 12. `sensor sky reload [dir=]` opens the files again (another folder,
+  or the fallback on purpose).
+- **Who owns which star.** The tile file holds every star of the HYG catalogue's range (HYG rows to V 7, Gaia rows
+  below), so while the tiles are open the built-in HYG provider draws nothing and lists nothing
+  (`PhotoState::deepOwnsStars`, set per exposure). The tiles hold G < 12 and the fill G >= 12; a deep-sky object's
+  generated stars brighter than the tier's limit are not drawn (`notBrighterThanV` = 12: the catalogue has them).
+  The gate proves it three ways: the drawn list equals `SkyTool field` star for star, it holds no more pairs within
+  2 arcsec than the files do, and an isolated star's aperture holds one star's electrons.
+- **The fill is thinned where a globular is drawn.** Gaia's counts for a tile holding a globular cluster include the
+  cluster's own stars, and the fill would scatter them over the whole tile (level 6, 0.84 square degrees) while the
+  object model draws the cluster again: on M13 with the 1 m, 11,783 fill stars carrying 19 % of the cluster's
+  light. So for each tile a drawn globular touches, a (tile, half-magnitude bin) holding more than 1.3 x the
+  median of the ring of tiles 1 to 3 degrees outside the cluster + 3 keeps only its first `median` fill stars (a
+  fill star is a pure function of its index, so the kept ones are the same every time): `sky.exposure.fill_thinned`
+  / `fill_thinned_tiles`; M13's field keeps 1,250 of them. The real tier (G < 12) is left alone: those are real
+  stars at their real places, and the model skips its own stars above that limit. Open clusters are not thinned:
+  their members are a small part of a tile's count, and on the Milky Way's ridge the ring's median is below the
+  tile's own field count (the test thinned 651 tiles of a `landscape` frame when it included them). A globular
+  against the bulge has the same bias, smaller than the double count it removes.
+- **Epoch.** Positions are asked for at `2000 + t0 / (365.25 x 86400)` (the sim's date as a Julian epoch): the tile
+  reader moves each star by its proper motion in double. Fill stars and deep-sky objects do not move.
+- **The limit** (`PhotoState::skyBegin`, per exposure). A source is skipped when its electrons over the exposure are
+  under `limitFraction` (0.1, `sensor sky frac=`) x the 1-sigma noise inside its own footprint: footprint =
+  `4 pi (sigma^2 + 1/12)` pixels (the noise-equivalent area of the Gaussian on the pixel grid), noise per pixel =
+  (sky at the boresight + dark) x T + read noise^2, from the instrument and the sky in use. That rate is
+  `sourceLimitRate` (`SourceBatch::limitRate`, band 0; the built-in providers ignore it). With three bands a star is
+  kept when any band passes.
+- **The cut actually applied** is the brightest of three (`sky.limit.cut_by`): `noise` (above); `catalogue` (the fill
+  ends at G 21, the tiles at G 12 without it); `count` (the list may hold `skyStarCap` stars, 2,000,000: Gaia's own
+  counts over the field's tiles say what a limit asks for, and the cut steps brighter by half magnitudes until it
+  fits). The tile query is in Gaia G, so the noise limit is turned into the G that holds every star above it in some
+  band whatever its colour (`g_noise_limit`), and each star is then tested on its own rate.
+- **Where the simulator runs out of stars before the instrument does**: every telescope preset. The 0.1-sigma rule
+  asks for stars 4.25 mag below the 5-sigma limit, and the 5-sigma limit itself passes G 21 for the 1 m and for
+  Rubin (table below): there the frame is complete to G 21 only and the light of the fainter stars is missing (no
+  unresolved-starlight layer). The two camera presets are cut by the count instead, in rich fields.
+- **Drawn once.** A source whose pixel at the exposure's start, middle and end agrees within 0.05 px (the threshold
+  `emit` uses within a batch) is static on the sensor: in a stepped exposure it is ONE splat carrying rate x T, queued
+  with the first batch (extinction at mid-exposure). Under equatorial tracking that is every star; under alt-az the
+  stars near the boresight (the field rotates about it); under fixed tracking the stars at the celestial pole; under
+  satellite tracking none. A moving source is drawn per batch: one swept segment when its path over the batch is
+  straight and uniform within 0.05 px (checked at the middle boundary), else one per sub-step. A live exposure
+  accumulates per batch (the viewfinder shows it building). `sensor sky once=0` is the per-batch behaviour for an A/B.
+- **Deep-sky objects.** Globulars: `resolveGlobular` to the exposure's limit (never past the star list's cut), their
+  smooth remainder scaled by `remainderFlux / totalFlux`. Galaxies and planetary nebulae: `dsoRasterizeSmooth`.
+  Open clusters: their star list with the same two cuts. Nebulae (`"layer": true`) are skipped: emission layers are
+  another pass. An object smaller than 1.5 sigma of the PSF is a point source (the raster has no PSF). Each object's
+  colour turns V flux into the bands (`bandMagFromV` at its B-V, 0.7 when the catalogue has none); extinction is taken
+  at the object's centre.
+- **The smooth raster** is in the target's own gnomonic grid (`DsoRaster`: boresight at the centre, roll = the
+  position angle of image-up) when the window is centred. A window off the axis is rastered about its own centre's
+  direction (`smooth_recentred`): the two grids differ by the field angle squared (4 px at the corner of a 4096 px
+  window 1.75 deg off Rubin's axis).
+- **A field static on the sky** (the target's corners within 0.05 px over the exposure: equatorial tracking) gets one
+  raster over the objects' union box, one layer, added once x T.
+- **A moving field** (alt-az rotation, a fixed mount): the objects' rasters are made once, through the first batch's
+  middle axes, and packed into atlas layers as wide as the target (shelves, in catalogue order; one layer per
+  object cost about 5 ms each in image and staging allocations, 3.3 s for the 596 objects of a `landscape` frame).
+  Per batch each object's box is added as stamps one pixel apart along the path of its centre over the batch
+  (straight between the batch's ends, at most 256 stamps, each with its share of the batch's time:
+  `layerAddRect`), so a trailed nebula is smeared like the stars beside it, to whole pixels. The atlas is remade
+  when a frozen raster would be wrong by more than a few pixels: an object's centre 64 px from where it was
+  rastered (what the target's edge clipped then, and what had not yet entered), or the field turned so far that a
+  point at an object's radius is 3 px off (`sky.exposure.rasters`, `stamps`). Extinction is frozen at each raster.
+  Until 2026-12-12 a moving field rastered the union box every batch and stamped it once at the batch's middle:
+  12.9 s of a 14.1 s `landscape` 30 s exposure, and a nebula trailed as a row of discs.
+- **Smooth light has no PSF**: a galaxy's core is as sharp as the model. The pupil PSF's work, not done here.
+- **Gate**: `python tools/harness/sensor_sky_gate.py` (one launch, ~60 s; needs numpy, Pillow and
+  `build/Release/SkyTool.exe`; `--run <folder>` measures an existing run, `--also x.satcmd` appends commands).
+
+Measured 2026-12-12 (RTX 3070 Ti, Release, `sensor_sky_gate.py`; epoch 2036.25 to 2036.58):
+
+| Check | Measured | Expected | Error | Limit |
+|---|---|---|---|---|
+| Stars drawn, pole field (`sct8`, G <= 21) | 471 (11 real + 460 fill) | 471 (`SkyTool field`) | 0 in one list only, 4.8e-11 px | equal |
+| Stars drawn, galactic plane | 3354 (31 + 3323) | 3354 | 0, 9.7e-11 px | equal |
+| Stars drawn, mid latitude | 1138 (14 + 1124) | 1138 | 0, 1.2e-11 px | equal |
+| Pairs within 2 arcsec, pole / plane / mid | 0 / 34 / 1 | 0 / 34 / 1 (the files' own) | 0 | no more |
+| 5 isolated stars V 10.4 to 11.2, `sct8` 60 s | aperture electrons | rate x T | -0.0008 to +0.0060 % | 2 % |
+| Barnard's Star, 2036: centroid | 0.061 px from the hand position | (J2000 place: 993 px away) | 0.061 px | 1 px |
+| Barnard's Star: electrons (r = 10 px) | 241322 | 241344 | -0.0090 % | 2 % |
+| M13 `research1m` 60 s: object stars + smooth | 9.81264e8 e- | 9.81271e8 | -0.0007 % | 5 % |
+| M13: with the real tier's stars inside 2 r_h | 1.03282e9 e- | 1.0098e9 (catalogue V 5.78) | +2.28 % | 5 % |
+| M13 profile, six annuli 0 to 10 arcmin | | `dso_render.py` | -6.8 to +3.1 % | 10 % |
+| M31 `widefield` 300 s, G band | 2.69716e8 e- | 2.70101e8 | -0.14 % | 3 % |
+| M57 `sct8` 60 s | 2.98944e6 e- | 2.98942e6 | +0.0008 % | 3 % |
+| Image add, compute path: M57 frame total | 7.35137e7 e- | the blend path's | +0.0000 % | 0.001 % |
+| Moving field: M57 6 s, fixed mount | 298941 e- | 298944 (equatorial) | -0.0010 % | 0.1 % |
+| Fill in M13's field, cluster drawn | 1250 stars | 11783 - 10533 thinned | 0 | equal |
+| Viewfinder over M57 against the CPU dump | 81.72 levels | 80.86 | +0.86 | 3 levels |
+
+- The M13 frames are taken without the fill: with the cluster drawn its tiles are thinned, so a with / without
+  pair would differ by more than the cluster (the gate's first version read -11.8 % that way).
+- The first Barnard run failed at a 40 px aperture (+8.7 %, centroid 1.5 px): in 2036 a real G 11.86 star sits
+  7.4 arcsec (19 px) from Barnard's Star with 8.6 % of its light. The gate measures inside 10 px.
+- `sensor_gate.py` passes to the digits of the table below ("Measurements") with the sky provider registered.
+
+Limits and cost per preset (sky set to 21.8 mag/arcsec^2, no extinction, 2 arcsec seeing, no satellites or planets;
+Scutum, RA 282 Dec -6, unless noted; stepped, 0.5 s sub-steps; wall = the whole exposure, +-15 % run to run):
+
+| Preset, exposure, tracking | 5-sigma | 0.1-sigma limit | Cut at | Stars (real + fill + object) | Instances | Wall | HYG-only wall |
+|---|---|---|---|---|---|---|---|
+| `sct8` 60 s equatorial | V 20.06 | V 24.31 | G 21 (catalogue) | 51 + 143,552 | 143,337 | 225 ms | 142 ms (16 instances) |
+| `research1m` 60 s equatorial | V 21.96 | V 26.21 | G 21 (catalogue) | 52 + 147,415 | 147,160 | 191 ms | |
+| `rubin` window 30 s alt-az | r 23.89 | r 28.14 | G 21 (catalogue) | 24 + 79,250 | 159,481 | 106 ms | |
+| `rubin`, 0.8 arcsec, sky 21.2 | r 24.61 | r 28.85 | G 21 (catalogue) | 23 + 78,748 | 157,796 | 93 ms | |
+| `widefield` 300 s equatorial | G 18.43 | G 22.68 | G 17.5 (count) | 8,897 + 1,932,479 + 3,518 | 1,942,283 | 1,399 ms | |
+| `landscape` 30 s fixed, az 180 alt 45 | G 11.79 | G 16.04 | G 12.5 (count) | 898,793 + 546,549 + 1,201 | 4,244,941 | 4,359 ms | 61 ms (522,694) |
+
+- Rubin's single 30 s visit is quoted at about r 24.5 at 5 sigma; here 24.61 at 0.8 arcsec seeing and a
+  21.2 mag/arcsec^2 sky, 23.89 at 2 arcsec and 21.8. The `sct8` figure (V 20.06 in 60 s) is the ideal case: optimal
+  extraction over the footprint, no tracking error, the preset's throughput.
+- **Drawn once, measured** (`once=0` is the old per-batch drawing): `widefield` 300 s 1,399 ms against 9,995 ms
+  (1.94 M instances against 77.7 M; emit 164 ms against 5,086 ms); `sct8` 60 s 225 against 252 ms (143 k against
+  1.15 M instances). `rubin` alt-az is unchanged (104 to 106 ms): every star moves, one segment per batch each.
+- Where the time goes: `widefield`, the tile query 459 ms (1.94 M stars), emit 164 ms, the rest is the queue
+  draining at 262,144 instances a frame (47 frames). `landscape`, 3,215 ms in `dsoRasterizeSmooth` for 596 objects
+  (5 ms each: the library subdivides a pixel 5 x 5 up to nine levels where an object's core is far smaller than
+  a 30 arcsec pixel), once per exposure; query 424 ms, emit 414 ms.
+- Objects, same machine: M13 on `research1m` 60 s 672 ms (84,834 object stars; raster 384 ms); M31 on `widefield`
+  300 s 3,255 ms (raster 1,494 ms, one 4096 x 4096 three-band layer); NGC 6946 on a `rubin` window 30 s alt-az
+  4,569 ms, of which four rasters 4,496 ms (the field turns 3 px at the galaxy's radius every batch and a half);
+  M57 trailed 6 s on `sct8` 24 ms (one raster, 196 stamps).
+- Memory held between exposures: tile tables 1.31 MB, fill tables 7.31 MB, the exposure's list 64 bytes a source
+  (10 MB for the `sct8` frame, 136 MB at the 2,000,000 cap; freed when the next exposure starts) and the layers
+  (M13: 64 MB; M31 on `widefield`: 256 MB, until the next exposure or `clear`). The raster's CPU buffers (a
+  target-sized scratch and the planes, up to 256 MB) are freed after each raster.
+- First exposure of a session against a repeat (`sct8` 60 s, files in the OS cache): 298 ms against 194 ms; the
+  load is 95 to 104 ms of it. A cold disk was not measured.
+- Not done: a PSF on the smooth light; unresolved starlight below the cut; one raster per exposure for a field
+  that rotates (an add that resamples through an affine map instead of whole-pixel stamps).
+
+### Image layers: the image-add pass (`sensor_image.vert` / `.frag` / `.comp`)
+
+- "Add this float32 image, in electrons per second, times a time, into the target." `PhotoState::layerCreate(ePerSec,
+  x, y, w, h)` uploads a planar raster (bands x h x w, row 0 at the top, clipped to the target) as a texture
+  (`R32_SFLOAT` with one band, else `R32G32B32A32_SFLOAT`); `layerAdd(id, seconds, dx, dy)` queues one add, the
+  rectangle shifted by whole pixels; `layerAddRect(id, seconds, sx, sy, w, h, dstX, dstY)` adds a sub-rectangle of
+  the layer anywhere (an atlas); both are clipped to the target; `layerRelease(id)` frees it once no frame in flight
+  can use it; `layersReset()` drops all (every new exposure, `clear`, a target resize). One texel is one target
+  pixel (`texelFetch`): nothing is filtered or convolved.
+- The add runs in `PhotoState::draw` with the splats: a quad over the rectangle in the target's render pass
+  (additive), or `sensor_image.comp` (`imageLoad` + `imageStore`) where the target accumulates in compute. So the
+  viewfinder, `stats` / `dump` / `png` and the frame hook all read the same target; `PhotoState::smooth` and the
+  CPU-side sum in `readTarget` are gone.
+- `layerCreate` / `layerAdd` / `layerRelease` are safe inside `SourceProvider::addBatch` (command recording): the
+  upload is a staging buffer copied by the frame's own commands, and nothing waits for the GPU. `layersReset` waits
+  for the frames in flight. `SourceBatch::addImage` is create + add x the batch's time + release.
+- Push constants (`SensorImagePC`, 48 bytes): `rect` = the clipped rectangle in target pixels, `misc` = target w, h,
+  seconds, `src` = the layer texel under the rectangle's first pixel.
+- At most 1024 layers at once (one descriptor set each); a full-target layer is 64 MB (one band) or 256 MB (three)
+  beside the target's 256 MB, plus the same again in staging for three frames.
 
 ### Tracking and the two drivers
 
@@ -316,7 +481,8 @@ into `PhotoTool` (`tools/photo_tool/main.cpp`, EXCLUDE_FROM_ALL, explicit source
 ## Subsystem: Deep star tiles (tools only; `tools/make_deep_star_catalog.py`, `tools/photo/`; 2026-12-12)
 
 - `tools/make_deep_star_catalog.py` builds `build/star_cache/deep/star_tiles_g<limit>.bin` ('SLST') and
-  `star_counts.bin` ('SLSN'); nothing is committed and the app does not read them yet. Format:
+  `star_counts.bin` ('SLSN'); the G < 12 tier and the counts ship in `assets/stars/deep/` and photo mode reads them
+  ("Sky content" above). Format:
   `tools/photo/STAR_TILES_FORMAT.md`. Reference reader: `tools/photo/star_tiles.py` (`cone`). Fill:
   `tools/photo/star_fill.py`. Gate: `tools/photo/check_star_tiles.py`.
 - **Source**: Gaia DR3 `gaia_source_lite` on the ESA archive TAP, anonymous (60 s and 50,000 rows per query). Every
@@ -343,7 +509,7 @@ into `PhotoTool` (`tools/photo_tool/main.cpp`, EXCLUDE_FROM_ALL, explicit source
   within 10% per half magnitude in three test fields, up to 7% high in total in a patchy galactic-plane field.
 - **Licences**: Gaia DR3 is CC BY-SA 3.0 IGO with the DPAC acknowledgement; HYG is CC BY-SA 4.0. Both are share-alike
   and apply to a shipped tile file.
-- **C++ side** (`src/photo/StarTiles.h/.cpp`, no Vulkan; the app does not call it yet): `StarTiles` holds the two
+- **C++ side** (`src/photo/StarTiles.h/.cpp`, no Vulkan; called by `SatelliteSimPhotoSky.cpp`): `StarTiles` holds the two
   tables and reads a tile's prefix on demand (`preload` reads all records); `cone()` selects on the J2000 position as
   the reference does and returns positions at an epoch; `field()` takes a `SkyField` (tangent-plane rectangle in the
   `photo::Wcs` orientation: roll 0 = north up, west right) and selects on the position at the epoch, padding the tile
@@ -365,7 +531,8 @@ into `PhotoTool` (`tools/photo_tool/main.cpp`, EXCLUDE_FROM_ALL, explicit source
 ## Subsystem: Deep-sky objects (`data/dso_catalog.json`, `tools/make_dso_catalog.py`, `tools/photo/dso_*.py`; 2026-12-11)
 
 - Deep-sky objects are stored as physical emission, never as pictures: a parametric table for clusters, galaxies and
-  planetary nebulae, and calibrated emission layers for showpiece nebulae. The app does not draw them yet.
+  planetary nebulae, and calibrated emission layers for showpiece nebulae. Photo mode draws the first three
+  ("Sky content" above); the emission layers are not drawn yet.
 - `data/dso_catalog.json` (776 KB, one object per line, 3358 objects: 2321 galaxies, 486 open clusters, 155
   globulars, 129 planetary nebulae, 267 nebulae) is generated from OpenNGC (CC BY-SA 4.0), the Harris 2010 globular
   catalogue and the Dias open-cluster catalogue; sources download into `build/dso_cache/`.
@@ -394,7 +561,7 @@ into `PhotoTool` (`tools/photo_tool/main.cpp`, EXCLUDE_FROM_ALL, explicit source
 - The M42 H-alpha prototype (NSNS DR0.2 morphology, 2 deg at 6 arcsec/px) holds 0.935 R sr inside 30 arcmin, 0.66 of
   the extinction-free value implied by 374 Jy at 1.42 GHz; the source clips in the core, so that is a lower limit.
   NSNS is CC BY-NC-SA 4.0: no layer built from it ships until that licence question is decided.
-- **C++ side** (`src/photo/DsoModel.h/.cpp`; the app does not call it yet): `DsoCatalog` loads the JSON and finds the
+- **C++ side** (`src/photo/DsoModel.h/.cpp`; called by `SatelliteSimPhotoSky.cpp`): `DsoCatalog` loads the JSON and finds the
   objects touching a cone or a `SkyField`; `dsoSurfaceBrightness` is the smooth model in flux / arcsec^2 (mag-0
   units) at an (east, north) offset; `resolveGlobular` and `dsoOpenClusterStars` return star lists;
   `dsoRasterizeSmooth` adds an object's smooth component to a float image (top-down, `photo::Wcs` orientation).

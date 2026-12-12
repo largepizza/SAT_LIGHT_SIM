@@ -461,7 +461,9 @@ struct SatelliteSim::PhotoState
     // ePerSec: planar bands x h x w, row 0 at the top (SourceBatch::addImage's raster). The rectangle is clipped
     // to the target. Returns the layer's id, or -1 (nothing inside the target, or no GPU target yet).
     int layerCreate(const float *ePerSec, int x, int y, int w, int h);
-    void layerAdd(int id, double seconds);
+    void layerAdd(int id, double seconds, int dx = 0, int dy = 0); // dx, dy: the rectangle shifted by whole pixels
+    // The layer's sub-rectangle (sx, sy, w, h in its texels) added with its first texel at target pixel (dstX, dstY).
+    void layerAddRect(int id, double seconds, int sx, int sy, int w, int h, int dstX, int dstY);
     void layerRelease(int id);
     void layersReset();                                          // every layer dropped; waits for the frames in flight
     bool layersPrepare(VkCommandBuffer cmd, VulkanContext &ctx); // draw(): uploads; true = adds are queued

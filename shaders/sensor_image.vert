@@ -6,6 +6,7 @@ layout(push_constant) uniform PC
 {
     vec4 rect; // x, y, w, h in target pixels (inside the target)
     vec4 misc; // target w, target h, seconds, 0
+    vec4 src;  // the layer texel under the rectangle's first pixel (x, y), 0, 0
 } pc;
 void main()
 {

@@ -17,6 +17,8 @@
 #include "photo/DsoModel.h"
 #include "photo/StarTiles.h"
 
+#include <iterator>
+
 using namespace satphoto;
 
 namespace
@@ -62,8 +64,10 @@ struct SatelliteSim::PhotoState::Layers
     {
         int id;
         float seconds;
+        int sx, sy, w, h; // the layer's sub-rectangle (layer texels)
+        int X, Y;         // where its first texel lands in the target (clipped at draw time)
     };
-    static constexpr uint32_t kMaxLayers = 64;
+    static constexpr uint32_t kMaxLayers = 1024;
     static constexpr int kRetireDraws = (int)VulkanContext::kMaxFramesInFlight + 1;
     std::vector<Layer> list;
     std::vector<Add> adds;
@@ -102,8 +106,9 @@ struct SensorImagePC
 {
     float rect[4]; // x, y, w, h (target pixels)
     float misc[4]; // target w, h, seconds, 0
+    float src[4];  // the layer texel under the rectangle's first pixel (x, y), 0, 0
 };
-static_assert(sizeof(SensorImagePC) == 32, "SensorImagePC layout (sensor_image.vert / .frag / .comp)");
+static_assert(sizeof(SensorImagePC) == 48, "SensorImagePC layout (sensor_image.vert / .frag / .comp)");
 
 int SatelliteSim::PhotoState::layerCreate(const float *ePerSec, int x, int y, int w, int h)
 {
@@ -272,10 +277,22 @@ int SatelliteSim::PhotoState::layerCreate(const float *ePerSec, int x, int y, in
     return id;
 }
 
-void SatelliteSim::PhotoState::layerAdd(int id, double seconds)
+void SatelliteSim::PhotoState::layerAdd(int id, double seconds, int dx, int dy)
+{
+    if (!layers || id < 0 || (size_t)id >= layers->list.size() || !layers->list[(size_t)id].img) return;
+    const Layers::Layer &L = layers->list[(size_t)id];
+    layerAddRect(id, seconds, 0, 0, L.w, L.h, L.x + dx, L.y + dy);
+}
+
+void SatelliteSim::PhotoState::layerAddRect(int id, double seconds, int sx, int sy, int w, int h, int dstX, int dstY)
 {
     if (!layers || id < 0 || (size_t)id >= layers->list.size() || !layers->list[(size_t)id].img || !(seconds > 0.0)) return;
-    layers->adds.push_back({id, (float)seconds});
+    const Layers::Layer &L = layers->list[(size_t)id];
+    if (sx < 0) dstX -= sx, w += sx, sx = 0;
+    if (sy < 0) dstY -= sy, h += sy, sy = 0;
+    w = std::min(w, L.w - sx), h = std::min(h, L.h - sy);
+    if (w <= 0 || h <= 0) return;
+    layers->adds.push_back({id, (float)seconds, sx, sy, w, h, dstX, dstY});
 }
 
 void SatelliteSim::PhotoState::layerRelease(int id)
@@ -369,7 +386,17 @@ void SatelliteSim::PhotoState::layersDraw(VkCommandBuffer cmd, VulkanContext &ct
     {
         Layers::Layer &L = G.list[(size_t)a.id];
         if (!L.img || L.upload) continue;
-        SensorImagePC pc{{(float)L.x, (float)L.y, (float)L.w, (float)L.h}, {(float)imgW, (float)imgH, a.seconds, 0.0f}};
+        // The shifted rectangle, clipped to the target: the shaders write every pixel of rect and read src + offset.
+        const int X = a.X, Y = a.Y;
+        const int xa = std::max(X, 0), ya = std::max(Y, 0), xb = std::min(X + a.w, (int)imgW), yb = std::min(Y + a.h, (int)imgH);
+        if (xb <= xa || yb <= ya)
+        {
+            if (L.releaseWhenDrawn && L.retire < 0) L.retire = Layers::kRetireDraws;
+            continue;
+        }
+        SensorImagePC pc{{(float)xa, (float)ya, (float)(xb - xa), (float)(yb - ya)},
+                         {(float)imgW, (float)imgH, a.seconds, 0.0f},
+                         {(float)(a.sx + xa - X), (float)(a.sy + ya - Y), 0.0f, 0.0f}};
         if (G.compute) // one add's writes before the next one's reads (and the accumulation's before the first)
             ctx.imageBarrier(cmd, img, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
                              VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
@@ -377,7 +404,7 @@ void SatelliteSim::PhotoState::layersDraw(VkCommandBuffer cmd, VulkanContext &ct
                              VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
         vkCmdBindDescriptorSets(cmd, bp, G.layout, 0, 1, &L.set, 0, nullptr);
         vkCmdPushConstants(cmd, G.layout, stages, 0, sizeof(pc), &pc);
-        if (G.compute) vkCmdDispatch(cmd, ((uint32_t)L.w + 7u) / 8u, ((uint32_t)L.h + 7u) / 8u, 1);
+        if (G.compute) vkCmdDispatch(cmd, ((uint32_t)(xb - xa) + 7u) / 8u, ((uint32_t)(yb - ya) + 7u) / 8u, 1);
         else vkCmdDraw(cmd, 6, 1, 0, 0);
         ++G.addsDrawn;
         if (L.releaseWhenDrawn && L.retire < 0) L.retire = Layers::kRetireDraws;
@@ -406,6 +433,7 @@ struct SatelliteSim::PhotoState::Sky
     std::string note;
     double loadMs = 0.0;
     std::string deepDir, dsoPath;
+    std::string dirOverride; // `sensor sky reload dir=`: another folder for the two star files (a test of the fallback)
 
     // ── The exposure's limit ──
     struct Limit
@@ -443,7 +471,7 @@ struct SatelliteSim::PhotoState::Sky
     bool built = false;
     photo::SkyField field;
     double epochYear = 2000.0;
-    size_t nReal = 0, nFill = 0, nDsoStars = 0, nStatic = 0, nSkippedFaint = 0;
+    size_t nReal = 0, nFill = 0, nDsoStars = 0, nStatic = 0, nSkippedFaint = 0, nThinned = 0, thinnedTiles = 0;
     double queryMs = 0.0, dsoMs = 0.0, rasterMs = 0.0, emitMs = 0.0;
     uint64_t instances = 0;
     // The deep-sky objects of the field.
@@ -455,6 +483,10 @@ struct SatelliteSim::PhotoState::Sky
         double drawnFlux = 0, skippedFlux = 0, remainderFlux = 0, totalFlux = 0;
         bool asPoint = false, below = false;
         double smoothE[3] = {0, 0, 0}; // electrons per second the raster put into the target
+        // A moving field: its raster's place in an atlas layer, and where that box sat in the target then.
+        int layer = -1;                // the atlas layer, -1 = none
+        int sx = 0, sy = 0, bw = 0, bh = 0, bx = 0, by = 0;
+        double cx = 0, cy = 0;         // the pixel of its centre when it was rastered
     };
     std::vector<Obj> objs;
     bool fieldStatic = true; // the target's corners stay within 0.05 px on the sky over the exposure
@@ -462,9 +494,13 @@ struct SatelliteSim::PhotoState::Sky
     int layer = -1;          // the smooth image of a static exposure
     double layerSum[3] = {0, 0, 0};
     std::vector<float> scratch, planes;
+    Basis anchor{};                    // a moving field: the axes its objects' layers were rastered through
+    bool objLayers = false;
+    uint32_t rasters = 0, layersFailed = 0, stamps = 0;
 
     void load(SatelliteSim &sim);
-    void rasterSmooth(SatelliteSim &sim, PhotoState &P, const Basis &B, const ObsFrame &obs, double kExt, int &x0, int &y0, int &w, int &h);
+    void rasterSmooth(SatelliteSim &sim, PhotoState &P, const Basis &B, const ObsFrame &obs, double kExt, int &x0, int &y0, int &w, int &h,
+                      bool perObject = false);
 };
 
 void SatelliteSim::PhotoState::Sky::load(SatelliteSim &sim)
@@ -473,15 +509,19 @@ void SatelliteSim::PhotoState::Sky::load(SatelliteSim &sim)
     tried = true;
     const double t0 = nowMsSky();
     const std::filesystem::path exe(sim.exeDir_);
-    deepDir = (exe / "assets" / "stars" / "deep").string();
+    const std::filesystem::path deep = dirOverride.empty() ? exe / "assets" / "stars" / "deep" : std::filesystem::path(dirOverride);
+    deepDir = deep.string();
     dsoPath = (exe / "dso_catalog.json").string();
+    note.clear();
+    tiles.close();
+    fill.close();
     std::string err;
-    if (!tiles.open((exe / "assets" / "stars" / "deep" / "star_tiles_g12.bin").string(), &err))
+    if (!tiles.open((deep / "star_tiles_g12.bin").string(), &err))
         note = "deep star tiles: " + err + " (the HYG stars to V 8.5 only)";
-    else if (!fill.open((exe / "assets" / "stars" / "deep" / "star_counts.bin").string(), &err))
+    else if (!fill.open((deep / "star_counts.bin").string(), &err))
         note = "faint-star fill: " + err + " (real stars to G " + std::to_string(tiles.limitG()).substr(0, 4) + " only)";
     std::string derr;
-    dsoOk = dso.loadFile(dsoPath, &derr);
+    if (!dsoOk) dsoOk = dso.loadFile(dsoPath, &derr); // kept across a reload
     if (!dsoOk) note += std::string(note.empty() ? "" : "; ") + "dso_catalog.json: " + derr + " (no deep-sky objects)";
     loadMs = nowMsSky() - t0;
     Log::line("photo: sky content loaded in " + std::to_string(loadMs) + " ms" + (note.empty() ? "" : " (" + note + ")"));
@@ -497,11 +537,15 @@ void SatelliteSim::PhotoState::skyBegin(SatelliteSim &sim)
     S.serial = serial;
     S.batches = 0;
     S.built = false;
-    S.srcs.clear();
+    std::vector<Sky::Src>().swap(S.srcs); // not clear(): a 2,000,000-star list is 128 MB, the next may be 3 MB
     S.moving.clear();
     S.objs.clear();
     S.layer = -1;
-    S.nReal = S.nFill = S.nDsoStars = S.nStatic = S.nSkippedFaint = 0;
+    S.objLayers = false;
+    S.rasters = 0;
+    S.stamps = 0;
+    S.layersFailed = 0;
+    S.nReal = S.nFill = S.nDsoStars = S.nStatic = S.nSkippedFaint = S.nThinned = S.thinnedTiles = 0;
     S.queryMs = S.dsoMs = S.rasterMs = S.emitMs = 0.0;
     S.instances = 0;
     S.smoothRecentred = false;
@@ -644,6 +688,50 @@ void SatelliteSim::PhotoState::skyBegin(SatelliteSim &sim)
         }
         return keep;
     };
+    // Gaia's counts in a tile that holds a globular cluster include the cluster's own stars, which the fill would
+    // spread evenly over the tile while the object model draws the cluster again (M13: 9x the field's fill stars,
+    // 19 % of the cluster's light twice). Such a tile's bins are thinned to the median count of the tiles in a ring
+    // around the cluster: fill star i of a bin is kept when i < that count (the stars of a bin are independent
+    // draws, so the first k are a fair sample). Globulars only: an open cluster's few hundred members are a small
+    // part of its tile's count, and against the ridge of the Milky Way the ring's median is below the tile's own
+    // field count, so the test would thin real field stars there (651 tiles of a `landscape` frame).
+    std::vector<int> dsoHit;
+    std::unordered_map<uint64_t, uint32_t> thin; // (tile << 8 | bin) -> stars kept
+    if (wantDso && S.dsoOk) S.dso.inField(F, dsoHit);
+    if (haveFill)
+        for (const int idx : dsoHit)
+        {
+            const photo::DsoObject &o = S.dso.objects()[(size_t)idx];
+            if (o.kind != photo::DsoKind::Globular) continue;
+            const double rDeg = o.radiusArcsec / 3600.0;
+            std::vector<uint32_t> inner, mid, outer, ring;
+            photo::healpix::queryDisc(S.fill.level(), o.raDeg, o.decDeg, rDeg, inner);
+            photo::healpix::queryDisc(S.fill.level(), o.raDeg, o.decDeg, rDeg + 1.0, mid);
+            photo::healpix::queryDisc(S.fill.level(), o.raDeg, o.decDeg, rDeg + 3.0, outer);
+            std::set_difference(outer.begin(), outer.end(), mid.begin(), mid.end(), std::back_inserter(ring));
+            if (ring.size() < 4) continue;
+            std::vector<uint32_t> c(ring.size());
+            for (int b = 0; b < S.fill.bins(); ++b)
+            {
+                for (size_t k = 0; k < ring.size(); ++k) c[k] = S.fill.count(ring[k], b);
+                std::nth_element(c.begin(), c.begin() + (ptrdiff_t)(c.size() / 2), c.end());
+                const uint32_t ref = c[c.size() / 2];
+                for (const uint32_t t : inner)
+                    if ((double)S.fill.count(t, b) > 1.3 * (double)ref + 3.0)
+                    {
+                        const uint64_t key = ((uint64_t)t << 8) | (uint64_t)b;
+                        const auto it = thin.find(key);
+                        if (it == thin.end()) thin[key] = ref;
+                        else it->second = std::min(it->second, ref);
+                    }
+            }
+        }
+    {
+        std::vector<uint64_t> tl;
+        for (const auto &kv : thin) tl.push_back(kv.first >> 8);
+        std::sort(tl.begin(), tl.end());
+        S.thinnedTiles = (size_t)(std::unique(tl.begin(), tl.end()) - tl.begin());
+    }
     if (haveTiles)
     {
         deepOwnsStars = true;
@@ -655,6 +743,16 @@ void SatelliteSim::PhotoState::skyBegin(SatelliteSim &sim)
         for (const photo::SkyStar &s : stars)
         {
             Sky::Src o;
+            if ((s.flags & photo::kSkyStarFill) && !thin.empty())
+            {
+                const auto it = thin.find(((uint64_t)(uint32_t)s.tile << 8) | (uint64_t)(s.index >> 32));
+                if (it != thin.end() && (uint32_t)(s.index & 0xffffffffll) >= it->second)
+                {
+                    ++S.nThinned;
+                    --S.nFill;
+                    continue;
+                }
+            }
             if (!ratesOf(s.v, s.bv, o.rate))
             {
                 ++S.nSkippedFaint;
@@ -678,9 +776,11 @@ void SatelliteSim::PhotoState::skyBegin(SatelliteSim &sim)
     const double d0 = nowMsSky();
     if (wantDso && S.dsoOk)
     {
-        std::vector<int> hit;
-        S.dso.inField(F, hit);
+        const std::vector<int> &hit = dsoHit;
         const double tierV = haveTiles ? (double)S.tiles.limitG() : -std::numeric_limits<double>::infinity();
+        double dsoCap = std::numeric_limits<double>::infinity();
+        if (haveTiles && std::string(reason) == "count") dsoCap = gCut;
+        else if (haveTiles && S.fill.isOpen()) dsoCap = S.fill.mag0() + S.fill.bins() * S.fill.dmag();
         const double sinLimb = -std::sqrt(std::max(0.0, 1.0 - std::pow(satphot::kEarthRadiusM / std::max(obsR, satphot::kEarthRadiusM), 2.0)));
         for (const int idx : hit)
         {
@@ -697,12 +797,13 @@ void SatelliteSim::PhotoState::skyBegin(SatelliteSim &sim)
                 S.objs.push_back(rec);
                 continue;
             }
-            // The faintest V worth a star of this colour, at the object's own extinction; never past the star list's cut.
+            // The faintest V worth a star of this colour, at the object's own extinction; never past where the
+            // field's stars stop (dsoCap: the count cut, else the end of the fill's magnitudes, drawn or not).
             const double tr = std::pow(10.0, -0.4 * atmExtinctionMag(fm.obsEci, od, 0.0, kExt));
             double vLim = -99.0;
             for (int b = 0; b < nb; ++b)
                 vLim = std::max(vLim, -2.5 * std::log10(S.lim.limitRate[b] / (I.pointElectronsPerSec(photo::bandMagFromV(I.bands[(size_t)b].name, 0.0, bvO), b) * tr)));
-            vLim = std::min(vLim, haveTiles ? gCut : vLim);
+            vLim = std::min(vLim, dsoCap);
             photo::DsoStarList list;
             bool haveList = false;
             if (o.kind == photo::DsoKind::Globular)
@@ -769,8 +870,13 @@ void SatelliteSim::PhotoState::skyBegin(SatelliteSim &sim)
 
 // The smooth light of the field's objects through one set of axes: planar bands x h x w electrons per second (in
 // S.planes) over the target's rectangle [x0, x0 + w) x [y0, y0 + h). w = 0: nothing to add.
+//
+// perObject: the objects' rasters are packed (shelves, in catalogue order) into atlas layers as wide as the target,
+// each object's box recorded in its Obj (layer, sx / sy, bw / bh, bx / by, and the pixel of its centre through B in
+// cx / cy), and nothing is returned in planes: what a moving field adds per batch, each box at its own shift. One
+// layer per object cost about 5 ms each in image and staging allocations (596 objects in a `landscape` frame).
 void SatelliteSim::PhotoState::Sky::rasterSmooth(SatelliteSim &sim, PhotoState &P, const Basis &B, const ObsFrame &obs, double kExt,
-                                                 int &x0, int &y0, int &w, int &h)
+                                                 int &x0, int &y0, int &w, int &h, bool perObject)
 {
     (void)sim;
     x0 = y0 = w = h = 0;
@@ -829,38 +935,97 @@ void SatelliteSim::PhotoState::Sky::rasterSmooth(SatelliteSim &sim, PhotoState &
         ux0 = std::min(ux0, hbox.x0), uy0 = std::min(uy0, hbox.y0), ux1 = std::max(ux1, hbox.x1), uy1 = std::max(uy1, hbox.y1);
     }
     if (hits.empty()) return;
-    x0 = ux0, y0 = uy0, w = ux1 - ux0, h = uy1 - uy0;
     if (scratch.size() != (size_t)W * H) scratch.assign((size_t)W * H, 0.0f);
-    planes.assign((size_t)nb * w * h, 0.0f);
-    for (const Hit &hb : hits)
+    // Where each object's raster goes in the planes: the union box (one image), or a shelf of an atlas.
+    struct Place
     {
-        Obj &rec = objs[hb.obj];
-        const photo::DsoObject &o = dso.objects()[(size_t)rec.index];
-        const photo::DsoRasterResult res = photo::dsoRasterizeSmooth(o, R, scratch.data(), photo::DsoBand::V, rec.smoothScale);
-        const glm::dvec3 od(o.unit[0], o.unit[1], o.unit[2]);
-        const double tr = std::pow(10.0, -0.4 * atmExtinctionMag(obs.obsEci, od, 0.0, kExt));
-        const double bvO = o.hasBv ? o.bv : 0.7;
-        double k[3] = {0, 0, 0};
-        for (int bnd = 0; bnd < nb; ++bnd)
-            k[bnd] = I.pointElectronsPerSec(photo::bandMagFromV(I.bands[(size_t)bnd].name, 0.0, bvO), bnd) * tr;
-        const int bx0 = std::max(res.x0, ux0), by0 = std::max(res.y0, uy0), bx1 = std::min(res.x1, ux1), by1 = std::min(res.y1, uy1);
-        double sum = 0.0;
-        for (int yy = by0; yy < by1; ++yy)
+        int atlas, ax, ay;
+    };
+    std::vector<Place> place(hits.size(), Place{0, 0, 0});
+    std::vector<int> atlasH;
+    if (perObject)
+    {
+        int ax = 0, ay = 0, sh = 0;
+        for (size_t i = 0; i < hits.size(); ++i)
         {
-            const float *src = scratch.data() + (size_t)yy * W;
-            for (int bnd = 0; bnd < nb; ++bnd)
+            const int bw = hits[i].x1 - hits[i].x0, bh = hits[i].y1 - hits[i].y0;
+            if (ax + bw > W) ay += sh, ax = 0, sh = 0;
+            if (ay + bh > H)
             {
-                float *dst = planes.data() + ((size_t)bnd * h + (size_t)(yy - uy0)) * w - ux0;
-                const float kk = (float)k[bnd];
-                for (int xx = bx0; xx < bx1; ++xx) dst[xx] += src[xx] * kk;
+                atlasH.push_back(ay + sh);
+                ax = ay = sh = 0;
             }
-            for (int xx = bx0; xx < bx1; ++xx) sum += src[xx];
+            place[i] = Place{(int)atlasH.size(), ax, ay};
+            ax += bw;
+            sh = std::max(sh, bh);
         }
-        for (int bnd = 0; bnd < nb; ++bnd) rec.smoothE[bnd] = sum * k[bnd];
-        // The raster's own box back to zero for the next object.
-        for (int yy = std::max(res.y0, 0); yy < std::min(res.y1, H); ++yy)
-            std::fill(scratch.begin() + (ptrdiff_t)((size_t)yy * W + std::max(res.x0, 0)),
-                      scratch.begin() + (ptrdiff_t)((size_t)yy * W + std::min(res.x1, W)), 0.0f);
+        atlasH.push_back(ay + sh);
+    }
+    else
+    {
+        x0 = ux0, y0 = uy0, w = ux1 - ux0, h = uy1 - uy0;
+        atlasH.push_back(h);
+    }
+    size_t next = 0;
+    for (int atlas = 0; atlas < (int)atlasH.size(); ++atlas)
+    {
+        const int pw = perObject ? W : w, ph = atlasH[(size_t)atlas];
+        planes.assign((size_t)nb * pw * ph, 0.0f);
+        const size_t firstHit = next;
+        for (; next < hits.size() && place[next].atlas == atlas; ++next)
+        {
+            const Hit &hb = hits[next];
+            Obj &rec = objs[hb.obj];
+            const photo::DsoObject &o = dso.objects()[(size_t)rec.index];
+            const photo::DsoRasterResult res = photo::dsoRasterizeSmooth(o, R, scratch.data(), photo::DsoBand::V, rec.smoothScale);
+            const glm::dvec3 od(o.unit[0], o.unit[1], o.unit[2]);
+            const double tr = std::pow(10.0, -0.4 * atmExtinctionMag(obs.obsEci, od, 0.0, kExt));
+            const double bvO = o.hasBv ? o.bv : 0.7;
+            double k[3] = {0, 0, 0};
+            for (int bnd = 0; bnd < nb; ++bnd)
+                k[bnd] = I.pointElectronsPerSec(photo::bandMagFromV(I.bands[(size_t)bnd].name, 0.0, bvO), bnd) * tr;
+            // What is copied: the raster's box inside the union box, or (perObject) inside the object's own box.
+            const int cx0 = perObject ? hb.x0 : ux0, cy0 = perObject ? hb.y0 : uy0, cx1 = perObject ? hb.x1 : ux1, cy1 = perObject ? hb.y1 : uy1;
+            const int bx0 = std::max(res.x0, cx0), by0 = std::max(res.y0, cy0), bx1 = std::min(res.x1, cx1), by1 = std::min(res.y1, cy1);
+            // Target pixel (xx, yy) is plane texel (xx - ox, yy - oy).
+            const int ox = perObject ? hb.x0 - place[next].ax : ux0, oy = perObject ? hb.y0 - place[next].ay : uy0;
+            double sum = 0.0;
+            for (int yy = by0; yy < by1; ++yy)
+            {
+                const float *src = scratch.data() + (size_t)yy * W;
+                for (int bnd = 0; bnd < nb; ++bnd)
+                {
+                    float *dst = planes.data() + ((size_t)bnd * ph + (size_t)(yy - oy)) * pw - ox;
+                    const float kk = (float)k[bnd];
+                    for (int xx = bx0; xx < bx1; ++xx) dst[xx] += src[xx] * kk;
+                }
+                for (int xx = bx0; xx < bx1; ++xx) sum += src[xx];
+            }
+            for (int bnd = 0; bnd < nb; ++bnd) rec.smoothE[bnd] = sum * k[bnd];
+            if (perObject)
+            {
+                const double cz0 = glm::dot(od, B.z);
+                rec.layer = cz0 > 0.2 && sum > 0.0 ? -2 : -1; // -2: in this atlas, the layer is made below
+                rec.sx = place[next].ax, rec.sy = place[next].ay, rec.bw = hb.x1 - hb.x0, rec.bh = hb.y1 - hb.y0;
+                rec.bx = hb.x0, rec.by = hb.y0;
+                if (rec.layer == -2)
+                {
+                    rec.cx = P.centreX() + P.focalPx() * glm::dot(od, B.x) / cz0;
+                    rec.cy = P.centreY() - P.focalPx() * glm::dot(od, B.y) / cz0;
+                }
+            }
+            // The raster's own box back to zero for the next object.
+            for (int yy = std::max(res.y0, 0); yy < std::min(res.y1, H); ++yy)
+                std::fill(scratch.begin() + (ptrdiff_t)((size_t)yy * W + std::max(res.x0, 0)),
+                          scratch.begin() + (ptrdiff_t)((size_t)yy * W + std::min(res.x1, W)), 0.0f);
+        }
+        if (perObject)
+        {
+            const int id = ph > 0 ? P.layerCreate(planes.data(), 0, 0, pw, ph) : -1;
+            if (id < 0) ++layersFailed;
+            for (size_t i = firstHit; i < next; ++i)
+                if (objs[hits[i].obj].layer == -2) objs[hits[i].obj].layer = id;
+        }
     }
 }
 
@@ -976,6 +1141,7 @@ struct SatelliteSim::PhotoState::SkySource final : SourceProvider
             {
                 const double tMid = 0.5 * (P.t0 + P.tEnd);
                 S.rasterSmooth(sim, P, P.basisAt(P.t0), obsFrameAt(P.obsU, P.obsR, tMid), b.extinctionCoeff, x0, y0, w, h);
+                ++S.rasters;
                 if (w > 0) S.layer = P.layerCreate(S.planes.data(), x0, y0, w, h);
                 for (int k = 0; k < nb && w > 0; ++k)
                     for (size_t i = 0; i < (size_t)w * h; ++i) S.layerSum[k] += S.planes[(size_t)k * w * h + i];
@@ -985,12 +1151,71 @@ struct SatelliteSim::PhotoState::SkySource final : SourceProvider
         }
         else
         {
-            S.rasterSmooth(sim, P, b.basisMid, b.obsMid, b.extinctionCoeff, x0, y0, w, h);
-            if (w > 0) b.addImage(S.planes.data(), x0, y0, w, h);
-            if (first)
-                for (int k = 0; k < nb && w > 0; ++k)
-                    for (size_t i = 0; i < (size_t)w * h; ++i) S.layerSum[k] += S.planes[(size_t)k * w * h + i];
+            // A moving field. Each object's raster is made once, through this batch's middle axes, into an atlas
+            // layer, and added per batch at the whole-pixel shifts of the object's centre. The layers are remade
+            // when a frozen raster would be wrong by more than a few pixels: an object's centre 64 px from where
+            // it was rastered (what the target's edge clipped then), or the field turned so far that a point at
+            // an object's radius is 3 px off.
+            const double f = P.focalPx(), scale = P.cur().plateScaleArcsec(P.bin);
+            auto pix = [&](const Basis &B, const glm::dvec3 &d, double &x, double &y) {
+                const double cz = glm::dot(d, B.z);
+                if (cz < 0.2) return false;
+                x = P.centreX() + f * glm::dot(d, B.x) / cz;
+                y = P.centreY() - f * glm::dot(d, B.y) / cz;
+                return true;
+            };
+            bool remake = !S.objLayers;
+            if (!remake)
+            {
+                const double rot = std::acos(std::clamp(glm::dot(S.anchor.x, b.basisMid.x), -1.0, 1.0));
+                for (const Sky::Obj &rec : S.objs)
+                {
+                    if (rec.smoothScale <= 0.0 || rec.asPoint || rec.below) continue;
+                    const photo::DsoObject &o = S.dso.objects()[(size_t)rec.index];
+                    const glm::dvec3 od(o.unit[0], o.unit[1], o.unit[2]);
+                    double xa, ya, xn, yn;
+                    if (!pix(S.anchor, od, xa, ya) || !pix(b.basisMid, od, xn, yn)) continue;
+                    if (std::abs(xn - xa) > 64.0 || std::abs(yn - ya) > 64.0) remake = true;
+                    if (rec.layer >= 0 && rot * o.radiusArcsec / scale > 3.0) remake = true;
+                    if (remake) break;
+                }
+            }
+            if (remake)
+            {
+                for (Sky::Obj &rec : S.objs)
+                {
+                    if (rec.layer >= 0) P.layerRelease(rec.layer);
+                    rec.layer = -1;
+                }
+                S.anchor = b.basisMid;
+                S.objLayers = true;
+                S.rasterSmooth(sim, P, b.basisMid, b.obsMid, b.extinctionCoeff, x0, y0, w, h, true);
+                if (S.rasters++ == 0)
+                    for (const Sky::Obj &rec : S.objs)
+                        for (int k = 0; k < nb; ++k) S.layerSum[k] += rec.layer >= 0 ? rec.smoothE[k] : 0.0;
+            }
+            for (const Sky::Obj &rec : S.objs)
+            {
+                if (rec.layer < 0) continue;
+                const photo::DsoObject &o = S.dso.objects()[(size_t)rec.index];
+                // Smeared as the stars are: stamps a pixel apart along the centre's path over the batch (straight
+                // between its ends), at most 256 of them, each carrying its share of the batch's time.
+                const glm::dvec3 od(o.unit[0], o.unit[1], o.unit[2]);
+                double xa, ya, xb, yb;
+                if (!pix(b.B[0], od, xa, ya) || !pix(b.B[n], od, xb, yb)) continue;
+                const int m = (int)std::clamp(std::ceil(std::max(std::abs(xb - xa), std::abs(yb - ya))), 1.0, 256.0);
+                for (int j = 0; j < m; ++j)
+                {
+                    const double u = (j + 0.5) / m, xn = xa + (xb - xa) * u, yn = ya + (yb - ya) * u;
+                    P.layerAddRect(rec.layer, b.total / m, rec.sx, rec.sy, rec.bw, rec.bh, rec.bx + (int)std::lround(xn - rec.cx),
+                                   rec.by + (int)std::lround(yn - rec.cy));
+                }
+                S.stamps += (uint32_t)m;
+            }
         }
+        // The raster's CPU buffers are not kept (a target-sized scratch and up to three target-sized planes: 256 MB).
+        std::vector<float>().swap(S.planes);
+        std::vector<float>().swap(S.scratch);
         S.rasterMs += nowMsSky() - r0;
     }
     void truthSources(SatelliteSim &sim, double limitMagV, const TruthAdd &add) override
@@ -1058,10 +1283,11 @@ nlohmann::json SatelliteSim::PhotoState::skyJson() const
                       {"expected_stars", L.expectedStars}};
         j["exposure"] = {{"built", S.built && S.serial == serial}, {"epoch_year", S.epochYear}, {"real", S.nReal}, {"fill", S.nFill},
                          {"dso_stars", S.nDsoStars}, {"sources", S.srcs.size()}, {"static", S.nStatic},
-                         {"moving", S.moving.size()}, {"under_limit", S.nSkippedFaint}, {"instances", S.instances},
+                         {"moving", S.moving.size()}, {"under_limit", S.nSkippedFaint}, {"fill_thinned", S.nThinned},
+                         {"fill_thinned_tiles", S.thinnedTiles}, {"instances", S.instances},
                          {"field_static", S.fieldStatic}, {"objects", S.objs.size()}, {"smooth_recentred", S.smoothRecentred},
                          {"smooth_e_per_s", arr(S.layerSum)}, {"query_ms", S.queryMs}, {"dso_ms", S.dsoMs},
-                         {"raster_ms", S.rasterMs}, {"emit_ms", S.emitMs},
+                         {"raster_ms", S.rasterMs}, {"rasters", S.rasters}, {"stamps", S.stamps}, {"layers_failed", S.layersFailed}, {"emit_ms", S.emitMs},
                          {"field", {{"ra", S.field.raDeg}, {"dec", S.field.decDeg}, {"roll", S.field.rollDeg},
                                     {"width_deg", S.field.widthDeg}, {"height_deg", S.field.heightDeg}}}};
     }
@@ -1149,7 +1375,18 @@ harness::Status SatelliteSim::PhotoState::harnessSky(SatelliteSim &sim, harness:
         r["objects"] = arr;
         return Status::Done;
     }
-    if (what != "state") return fail("sensor sky: [state] [deep=0|1] [fill=0|1] [dso=0|1] [frac=<f>] [cap=<n>] [once=0|1] | stars [file=] | objects");
+    if (what == "reload")
+    {
+        // Open the files again at the next exposure (after replacing them), optionally from another folder.
+        if (exposing) return fail("sensor sky reload: an exposure is running");
+        if (!sky) sky = std::make_shared<Sky>();
+        sky->tried = false;
+        sky->built = false;
+        sky->dirOverride = c.str("dir", "");
+        r["sky"] = skyJson();
+        return Status::Done;
+    }
+    if (what != "state") return fail("sensor sky: [state] [deep=0|1] [fill=0|1] [dso=0|1] [frac=<f>] [cap=<n>] [once=0|1] | stars [file=] | objects | reload [dir=]");
     if (c.has("deep")) wantDeepStars = c.flag("deep", true);
     if (c.has("fill")) wantFill = c.flag("fill", true);
     if (c.has("dso")) wantDso = c.flag("dso", true);
