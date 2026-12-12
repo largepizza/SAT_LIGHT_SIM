@@ -9953,6 +9953,11 @@ private:
     std::shared_ptr<PhotoState> photo_;
     void recordPhoto(VkCommandBuffer cmd, VulkanContext &ctx, const SatOrbitPC &livePc); // recordCompute: accumulate
     void recordPhotoView(VkCommandBuffer cmd, VulkanContext &ctx);                       // recordDraw: the viewfinder
+    // The eye's picture held over a scene render (photo-mode.md, "The scene in an exposure"): the frame before the
+    // render takes the camera is copied before the UI (wantsPreUiCopy / recordPreUiCopy, the image in TRANSFER_SRC) and
+    // recordPhotoView draws it while the render runs with the viewfinder off.
+    bool photoEyeHoldGrabWanted() const;
+    void recordPhotoEyeHoldGrab(VkCommandBuffer cmd, VulkanContext &ctx, VkImage image);
     void destroyPhoto(VkDevice device);
     harness::Status harnessSensor(harness::Active &a);
     // ── BEGIN photo mode, the extended scene (SatelliteSimPhotoScene.cpp; photo-mode.md "The extended scene") ──────

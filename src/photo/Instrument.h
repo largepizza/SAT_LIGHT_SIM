@@ -86,6 +86,9 @@ struct Instrument
     double pixelUm = 5.0;
     std::vector<InstrumentBand> bands; // 1 (mono + filter) or 3 (R, G, B)
     double readNoiseE = 2.0, darkEPerS = 0.0, fullWellE = 50000.0, gainEPerAdu = 1.0;
+    // Hot pixels, when the camera's switch asks for them (hot_pixel_fraction, hot_pixel_e_per_s; no preset gives its
+    // own): representative of an uncooled CMOS sensor, 0.02 % of the pixels at 20 e-/s mean extra dark current.
+    double hotPixelFraction = 2e-4, hotPixelEPerS = 20.0;
     int bitDepth = 16;
     bool bayer = false;
     std::string filter;

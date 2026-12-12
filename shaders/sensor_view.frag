@@ -7,13 +7,19 @@ layout(push_constant) uniform PC
     vec4 rect;  // x0, y0, x1, y1 of the sensor's rectangle, framebuffer pixels
     vec4 black; // rgb = black point (electrons) per band, a = bands (1 or 3)
     vec4 scale; // rgb = 1 / (white - black) per band, a = asinh softening beta (0 = linear)
-    vec4 tex;   // xy = the target's size (texels), zw = texels per framebuffer pixel
+    vec4 tex;   // xy = the target's size (texels), zw = texels per framebuffer pixel (z < 0: a held frame, shown 1:1)
 } pc;
 layout(location = 0) out vec4 outColor;
 
 void main()
 {
     vec2 f = gl_FragCoord.xy;
+    if (pc.tex.z < 0.0)
+    {
+        // A held copy of the eye's picture (a swapchain-format image the size of the frame): the texel as it is.
+        outColor = vec4(texelFetch(uSensor, ivec2(f), 0).rgb, 1.0);
+        return;
+    }
     if (f.x < pc.rect.x || f.y < pc.rect.y || f.x >= pc.rect.z || f.y >= pc.rect.w)
     {
         outColor = vec4(0.0, 0.0, 0.0, 1.0);

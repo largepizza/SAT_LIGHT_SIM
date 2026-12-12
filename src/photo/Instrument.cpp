@@ -366,6 +366,8 @@ bool parseInstruments(const std::string &jsonText, std::vector<Instrument> &out,
         in.readNoiseE = s.value("read_noise_e", in.readNoiseE);
         in.darkEPerS = s.value("dark_e_per_s", in.darkEPerS);
         in.fullWellE = s.value("full_well_e", in.fullWellE);
+        in.hotPixelFraction = s.value("hot_pixel_fraction", in.hotPixelFraction);
+        in.hotPixelEPerS = s.value("hot_pixel_e_per_s", in.hotPixelEPerS);
         in.gainEPerAdu = s.value("gain_e_per_adu", in.gainEPerAdu);
         in.bitDepth = s.value("bit_depth", in.bitDepth);
         in.bayer = s.value("bayer", false);

@@ -533,6 +533,53 @@ void SatelliteSim::PhotoState::Sky::load(SatelliteSim &sim)
     Log::line("photo: sky content loaded in " + std::to_string(loadMs) + " ms" + (note.empty() ? "" : " (" + note + ")"));
 }
 
+// The noise inside a star's footprint over an exposure of T seconds whose middle has the axes Bm and the observer fm,
+// and the limits it gives. Noise per pixel: sky (at the boresight) + dark + read, from the instrument.
+SatelliteSim::PhotoState::SkyNoise SatelliteSim::PhotoState::skyNoise(SatelliteSim &sim, const Basis &Bm, const ObsFrame &fm, double T) const
+{
+    const photo::Instrument &I = cur();
+    const int nb = bands();
+    const double kExt = extinction ? (double)sim.extinctionCoeff : 0.0;
+    SkyNoise L;
+    T = std::max(T, 1e-6);
+    L.transmission = std::pow(10.0, -0.4 * atmExtinctionMag(fm.obsEci, Bm.z, 0.0, kExt));
+    L.nEffPx = 4.0 * kPiP * (sigmaPx * sigmaPx + 1.0 / 12.0);
+    double lum = 0.0;
+    if (wantSky)
+    {
+        if (!std::isnan(skyMagOverride)) lum = std::pow(10.0, -0.4 * skyMagOverride);
+        else
+        {
+            const glm::dvec3 enu(glm::dot(Bm.z, fm.ex), glm::dot(Bm.z, fm.ey), glm::dot(Bm.z, fm.ez));
+            double bearing = std::atan2(enu.x, enu.y);
+            if (bearing < 0.0) bearing += 2.0 * kPiP;
+            lum = (double)sim.starSkyLum((float)bearing, (float)std::max(enu.z, 0.0));
+        }
+    }
+    L.skyLum = lum;
+    for (int b = 0; b < nb; ++b)
+    {
+        L.skyRate[b] = I.skyElectronsPerPxSec(0.0, b, bin) * lum;
+        const double perPx = (L.skyRate[b] + I.darkEPerS * bin * bin) * T + I.readNoiseE * I.readNoiseE * bin * bin;
+        L.noiseE[b] = std::sqrt(L.nEffPx * perPx);
+        L.limitRate[b] = limitFraction * L.noiseE[b] / T;
+        const double r0 = I.pointElectronsPerSec(0.0, b) * L.transmission;
+        L.magNoise[b] = -2.5 * std::log10(L.limitRate[b] / r0);
+        L.mag5Sigma[b] = -2.5 * std::log10(5.0 * L.noiseE[b] / T / r0);
+    }
+    return L;
+}
+
+// An exposure started now (the window's read-out before the shutter opens): the sensor's axes and the observer at the
+// sim's time. An exposure's own numbers are skyBegin's, at its middle.
+SatelliteSim::PhotoState::SkyNoise SatelliteSim::PhotoState::limitPreview(SatelliteSim &sim) const
+{
+    const double tNow = (double)sim.simDayJ2000 * 86400.0 + sim.simSecInDay;
+    const glm::dvec3 u = glm::normalize(glm::dvec3(sim.obsDir));
+    const ObsFrame f = obsFrameAt(u, sim.followActive ? sim.followRadiusM : (double)sim.obsEyeRadiusM(), tNow);
+    return skyNoise(sim, basisNow(sim), f, exposureS);
+}
+
 // The limit, then the sources of this exposure. Called at the end of begin(): t0, the tracking and the PSF are set.
 void SatelliteSim::PhotoState::skyBegin(SatelliteSim &sim)
 {
@@ -567,29 +614,18 @@ void SatelliteSim::PhotoState::skyBegin(SatelliteSim &sim)
     const ObsFrame fm = obsFrameAt(obsU, obsR, tMid);
     const double kExt = extinction ? (double)sim.extinctionCoeff : 0.0;
     Sky::Limit L;
-    L.transmission = std::pow(10.0, -0.4 * atmExtinctionMag(fm.obsEci, Bm.z, 0.0, kExt));
-    L.nEffPx = 4.0 * kPiP * (sigmaPx * sigmaPx + 1.0 / 12.0);
-    double lum = 0.0;
-    if (wantSky)
     {
-        if (!std::isnan(skyMagOverride)) lum = std::pow(10.0, -0.4 * skyMagOverride);
-        else
+        const SkyNoise N = skyNoise(sim, Bm, fm, T);
+        L.transmission = N.transmission;
+        L.nEffPx = N.nEffPx;
+        for (int b = 0; b < nb; ++b)
         {
-            const glm::dvec3 enu(glm::dot(Bm.z, fm.ex), glm::dot(Bm.z, fm.ey), glm::dot(Bm.z, fm.ez));
-            double bearing = std::atan2(enu.x, enu.y);
-            if (bearing < 0.0) bearing += 2.0 * kPiP;
-            lum = (double)sim.starSkyLum((float)bearing, (float)std::max(enu.z, 0.0));
+            L.skyRate[b] = N.skyRate[b];
+            L.noiseE[b] = N.noiseE[b];
+            L.limitRate[b] = N.limitRate[b];
+            L.magNoise[b] = N.magNoise[b];
+            L.mag5Sigma[b] = N.mag5Sigma[b];
         }
-    }
-    for (int b = 0; b < nb; ++b)
-    {
-        L.skyRate[b] = I.skyElectronsPerPxSec(0.0, b, bin) * lum;
-        const double perPx = (L.skyRate[b] + I.darkEPerS * bin * bin) * T + I.readNoiseE * I.readNoiseE * bin * bin;
-        L.noiseE[b] = std::sqrt(L.nEffPx * perPx);
-        L.limitRate[b] = limitFraction * L.noiseE[b] / T;
-        const double r0 = I.pointElectronsPerSec(0.0, b) * L.transmission;
-        L.magNoise[b] = -2.5 * std::log10(L.limitRate[b] / r0);
-        L.mag5Sigma[b] = -2.5 * std::log10(5.0 * L.noiseE[b] / T / r0);
     }
     sourceLimitRate = L.limitRate[0];
     // The Gaia G that holds every star above the limit in some band, whatever its colour, with no extinction.
