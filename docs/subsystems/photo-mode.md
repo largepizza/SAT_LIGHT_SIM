@@ -525,3 +525,87 @@ into `PhotoTool` (`tools/photo_tool/main.cpp`, EXCLUDE_FROM_ALL, explicit source
   under-resolves).
 - Measured (Release, one thread): catalogue load 74 ms; lookup of a 3.5 deg field 0.05 ms; M13 resolved to V 16
   0.28 ms (1682 stars), to V 22 17 ms (126,712); M13's smooth raster at 1024 x 1024, 2 arcsec/px, 14 ms.
+
+
+## Subsystem: The extended scene (`SatelliteSimPhotoScene.cpp`, `sat_sky.frag -DSKY_SENSOR`, `tools/harness/sensor_scene_gate.py`; 2026-12-12)
+
+The air, twilight, clouds, terrain, sea, city lights, aurora, airglow, Moon-lit surfaces, Milky Way, zodiacal light
+and skyglow as **linear radiance in a float32 image at the sensor's projection**. Not yet added to `sensor expose`:
+the interface is the five functions below and the harness command `sensorscene` (`hdoc.py sensorscene`).
+
+- **Unit: u.** 1 u = the radiance of a white diffuser under the Sun above the air = E_sun / pi = -26.74 + 2.5
+  log10(pi x 206264.8^2) = **1.075 mag/arcsec^2 (V)** = 4.01e4 cd/m^2 (`kPhotoSceneUnitMag`). The sky pass's linear
+  `color` is already in u by day (zenith, Sun 45 deg up, 4.5 km: 0.105 u = 4200 cd/m^2). Electrons:
+  `u x Instrument::skyElectronsPerPxSec(1.075, band)`. A 22.0 mag/arcsec^2 sky is 4.27e-9 u.
+- **The eye's night is not in u.** With the eye's gains a moonless dark zenith reads 2.65e-4 u (10.0 mag/arcsec^2;
+  1.81e-4 of it airglow): 62,000 x the physical sky. Every night source carries its own look gain, so the sensor
+  render swaps the gains, it does not scale the frame.
+- **`sat_sky_sensor.frag.spv` / `sat_sky_sensor_clip.frag.spv`** are `sat_sky.frag -DSKY_SENSOR` (+ `TD_CLIPMAP`): the
+  tap sits right after the half-res cloud composite, before the eye's Milky Way / zodiacal
+  blocks, exposure and tonemap, and returns early. `pc.sunDirENU.w` carries `flags + log10(G) / 16` (the variant
+  re-derives sin(Sun el) from `.z`, as SKY_ENV). Every other variant is byte-identical with and without it (checked by
+  SHA-1 over all `.spv`); the two shared edits are macros that expand to the old constants (`SKY_CITY_GROUND_K`,
+  `SKY_NIGHT_GLOW_K`).
+- **The pre-gain G.** The cloud targets are half-float (smallest step 6e-8, ceiling 65,504): a 4e-9 u night would be
+  zero. The physical gain set is uploaded x G and the tap divides by G. Auto: G = 1e6 with the Sun below -18 degrees,
+  else 1. The Sun's terms in the cloud march, on terrain and on the sea carry no G (the air's in-scatter is x G in the
+  variant), so **G must be 1 while the Sun lights anything**: with G = 1e3 at Sun -15 the terrain renders black.
+  Across 95 renders (night, Moon, twilight, city from 3 km, aurora) no pixel is non-finite or at the ceiling; the
+  brightest pre-gained value is 627 (a city light, 6.3e-4 u).
+- **The physical gain set** (`photoSceneApplyGains`, called just before the `CloudParams` upload): Moon light
+  2.5e-6 x G of the Sun's; night-sky light on surfaces 0.003 of the full Moon's; aurora x 4.27e-8 / 0.02 x G with the
+  eye's Moon dim divided out; city light on the ground 1.25e-5 u x G per unit of the night map (1.0 = 0.5 cd/m^2) and
+  the clouds' city upwell by the same ratio; airglow off (it is in the background), or with flag 16 at half the
+  natural zenith sky with the background giving that half up; the twilight ramp's uniforms disabled (twilight is the
+  rendered scatter); white balance, TAA jitter and the orbit grade zero.
+- **The background is the model the stars are gated by**, in the tap, for sky rays, x the cloud transmittance:
+  `darkSkySkyMag` (natural 22.0 + the city dome) + `moonSkyBgMag` + `beamSkyRatio`, the Milky Way from its magnitude
+  anchor, and the zodiacal light + gegenschein from Leinert et al. (1998) in S10 units (2.08e-11 u): 259 x (90 /
+  elongation)^2.23 in the ecliptic inside 90 degrees, 147 at 135, 180 at the antisolar point, x exp(-1.5 (sin b / sin
+  elongation)^2), **minus the pole's 77** (the natural sky already holds the all-sky part). The Moon's scatter in the
+  air is this model, not the render: surfaces and the sea do not reflect a Moon-lit sky.
+- **It takes the frame.** `photoSceneBegin` aims the camera (boresight, roll, a field of view that covers the field at
+  the window's aspect, below the camera's own 0.5 degree limit), pauses time, turns sky TAA and render scale off,
+  marches the clouds at full rate and restarts their history; `recordPhotoScene` (top of `recordPrePass`) draws the
+  variant into an R32G32B32A32_SFLOAT image at the swapchain extent each frame; `photoSceneFinish` reads it back and
+  restores everything. **The eye's picture is wrong for those frames** (physical gains, the sensor's camera).
+  Alpha = the surface's distance in metres where the ray ends on terrain or sea, else -(cloud transmittance).
+- **Interface** (`SatelliteSim.h`, one block): `PhotoSceneRequest {azDeg, altDeg, rollDeg, fieldWDeg, fieldHDeg,
+  preGain (0 = auto), flags, settleFrames = 48}`; `bool photoSceneBegin(rq, err)`; `bool photoSceneBusy()`;
+  `bool photoSceneFinish(err)`; `bool photoSceneResample(outW, outH, fieldWDeg, fieldHDeg, std::vector<float>& rgba)`
+  (gnomonic, bilinear, row 0 at the top, rgb in u); flags `kPhotoSceneEyeGains` 1 (the eye's own linear value: the
+  radiance probe), `NoBackground` 2, `NoMilkyWay` 4, `NoZodiacal` 8, `Airglow` 16. Cost at 1280 x 720 (RTX 3070 Ti):
+  16-18 ms per frame (22 looking along a cloud deck), 15-20 ms to read back; 48 frames = 0.8-0.9 s per call.
+- **Narrow fields** hold numerically to 0.01 degrees (a Moon-lit cloud reads 1.37 / 1.29 / 1.20 / 1.21e-6 u at 11.8 /
+  0.79 / 0.1 / 0.01 degrees; a Moon-lit cumulus 1.49 / 1.45 / 1.47 / 1.56e-6 u at 11.8 / 1.28 / 0.79 / 0.1). What
+  breaks first is the cloud march's per-pixel dither: 20 / 16 / 10.5 % rms grain on a Moon-lit cumulus at 8 / 48 / 160
+  frames at 0.79 degrees, and no cloud structure below about half a degree (a 0.1 degree field of cloud is grain).
+  Terrain 150 m away is smooth below 0.1 degrees. The mean is settled by 8 frames.
+- **Gate** (`python tools/harness/sensor_scene_gate.py`, one launch, 30 s): the rendered zenith against `stars
+  skymag`, limit 0.2 mag. Measured: moonless dark site 21.951 against 21.972 (-0.021); full Moon 82 degrees up 17.984
+  against 18.134 (-0.150, all of it a cloud of transmittance 0.991 left at coverage 0: 2.4e-8 u with `bg=0`); Sun -12
+  16.206 against 16.210 (-0.004; 4.85 before the twilight ramp followed the render, sky-bodies.md); Phoenix 17.239
+  against 17.233 (+0.005).
+- **Per source, measured** (clear sky unless said; reference values from the literature as remembered, not looked up):
+  - Moon-lit snow, Moon 42.8 degrees up: 1.41e-6 u = an albedo of 0.83 under 2.5e-6 x sin(el). Moon-lit desert, Moon
+    77 degrees up: 3.8e-7 u (albedo 0.16). Moon-lit cumulus tops, Moon 56 degrees up: 0.8 to 2.2e-6 u, patch mean
+    1.7e-6 (reflectance 0.82).
+  - City lights from 3 km over Phoenix (a 6 x 3.5 km footprint): mean 0.11 cd/m^2, median 0.009, 99th percentile
+    1.4, brightest pixel 25 (VIIRS-class city cores average 0.1 to 0.3 cd/m^2).
+  - Aurora from Coldfoot: Kp 7 with a substorm 4.6 to 6.4e-8 u in the bright forms (10 to 13 kR of 557.7 nm, IBC II;
+    a G3 storm's brightest forms reach IBC III, 4.8e-7 u); Kp 9 2.4e-8 (the oval has moved south); Kp 0 9e-10.
+  - Airglow with flag 16: 2.0e-9 u rendered at the zenith (target 2.13e-9), total 22.00 against the model's 21.95;
+    at 15 degrees the rendered layer is 2.8 x its zenith value (van Rhijn x extinction) and the sky reads 21.30, about
+    0.65 mag brighter than the flat-background default.
+  - Milky Way toward the galactic centre, 41 degrees up: 1.19e-8 u = 20.9 mag/arcsec^2 (21 expected).
+  - Zodiacal light on the Sun's vertical, Sun -20: 19.54 / 21.04 / 22.23 mag/arcsec^2 at 30 / 60 / 90 degrees
+    (the table less the pole: 19.1 / 20.8 / 22.1 above the air; the 30 degree point is 10 degrees up); gegenschein
+    2.0e-9 u (103 S10: 2.1e-9). The eye block's shape through a magnitude anchor read 22.0 / 21.8 / none.
+  - Clouds on a moonless night over open ocean: 1.1e-9 u against 6.8e-9 for the clear sky beside them (dark clouds,
+    as it should be). Over Hawaii's island they read 2.1e-8 u, three times the sky: not traced (the towns' upwell?).
+- **Open**: the rendered twilight scatter is 10 to 30 x the real one (twilight illuminance tables, as remembered) and still doubles the natural sky at Sun -18
+  (4.4e-9 u at 55 degrees from the Sun at -20), and shows contour bands in a stretched frame; the clouds' own twilight
+  light is quantised by the half-float below about 1e-6 u (Sun -13 to -18, G = 1); the aurora's skyglow gate in
+  `cloud_march.comp` is still the eye's; the Moon's and Sun's discs, the Moon glitter on the sea and lightning are
+  the eye's values / G (not physical); the render is at window resolution, so a sensor wider than the window is
+  upsampled; nothing dims the eye's view while a render runs.

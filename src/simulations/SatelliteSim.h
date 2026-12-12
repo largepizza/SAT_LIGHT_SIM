@@ -5464,6 +5464,7 @@ private:
     {
         float Lp = 0.0f, twL0 = 0.0f, Lmoon = 0.0f, beamAtmFrac = 0.0f, beamIsoRaw = 0.0f;
         glm::vec3 sunEnu{0.0f, 0.0f, 1.0f};
+        float twLive = 1.0f; // the weight of the twilight's anisotropy + low-sky terms (darksky.glsl darkSkyTwilightMag `live`)
     } starSky_;
     float starSkyLum(float bearingRad, float mu) const;
     // The Reflect-Orbital beams' isotropic sky glow near a lit site, raw dome units: the brightest sector x 0.25 x
@@ -8466,11 +8467,13 @@ private:
     // darkSkyTwilightMag() in shaders/include/darksky.glsl for the model and why the old
     // nightFactorEff ramp alone was not enough (it stops suppressing anything with the sun only
     // 11.5 deg down, and is the same in every direction).
-    float darkSkyTwilightMag0 = 12.0f;   // sky brightness with the sun ON the horizon (mag/arcsec^2)
-    float darkSkyTwilightEndDeg = 18.0f; // solar depression at which the sky reaches pristine — the
-                                         // real end of astronomical twilight, and the main knob for
+    // 2026-12-12: fitted to the rendered scatter with photo mode's radiance probe (darksky.glsl kTwilightShape; were
+    // 12 / 18 / 3 on a straight ramp, 5 to 7 magnitudes darker than the sky drawn through twilight).
+    float darkSkyTwilightMag0 = 5.4f;    // the zenith's brightness with the sun ON the horizon (mag/arcsec^2)
+    float darkSkyTwilightEndDeg = 24.0f; // solar depression at which the twilight is gone (the rendered scatter still
+                                         // doubles the natural sky at 18 deg) — the main knob for
                                          // "how long after sunset does the Milky Way appear"
-    float darkSkyTwilightAniso = 3.0f;   // magnitudes the antisolar sky is darker than the solar side
+    float darkSkyTwilightAniso = 1.0f;   // magnitudes the antisolar point is darker than the Sun's
     // Temporal easing, now applied to the DOME (the gate's input) rather than to a final
     // visibility scalar — so the hysteresis still smooths a flight over a city boundary without
     // flattening the per-direction/per-sample structure the gate exists to produce.
@@ -10039,6 +10042,39 @@ private:
     void recordPhotoView(VkCommandBuffer cmd, VulkanContext &ctx);                       // recordDraw: the viewfinder
     void destroyPhoto(VkDevice device);
     harness::Status harnessSensor(harness::Active &a);
+    // ── BEGIN photo mode, the extended scene (SatelliteSimPhotoScene.cpp; photo-mode.md "The extended scene") ──────
+    // The scene (air, clouds, terrain, sea, city lights, aurora, the sky's background, the Milky Way, the zodiacal light)
+    // as LINEAR RADIANCE in u (1 u = E_sun / pi = 1.075 mag/arcsec^2 in V) in a float32 image, gnomonic about a boresight
+    // of its own. For its frames it takes the frame's camera, a physical gain set (photoSceneApplyGains) and draws
+    // sat_sky.frag -DSKY_SENSOR into its target; photoSceneFinish gives everything back. Nothing exists until the first use.
+    struct PhotoSceneRequest
+    {
+        double azDeg = 0.0, altDeg = 90.0;                // the boresight in the observer's ENU frame, degrees
+        double rollDeg = 0.0;                             // the image's up turned anticlockwise from the zenith's side
+        double fieldWDeg = 60.0, fieldHDeg = 40.0;        // the field the render must cover (the sensor's)
+        float preGain = 0.0f;                             // G for the half-float cloud targets; 0 = automatic
+        uint32_t flags = 0;                               // kPhotoScene* below
+        int settleFrames = 48;                            // frames rendered before the read (the clouds' history)
+    };
+    static constexpr uint32_t kPhotoSceneEyeGains = 1u;   // the eye's gains and constants: the eye's own HDR at the tap
+    static constexpr uint32_t kPhotoSceneNoBackground = 2u;
+    static constexpr uint32_t kPhotoSceneNoMilkyWay = 4u;
+    static constexpr uint32_t kPhotoSceneNoZodiacal = 8u;
+    static constexpr uint32_t kPhotoSceneAirglow = 16u;   // render the airglow at half the natural zenith sky (the background gives it up)
+    static constexpr double kPhotoSceneUnitMag = 1.075;   // 1 u in mag/arcsec^2 (V): e-/px/s = u x skyElectronsPerPxSec(1.075)
+    struct PhotoSceneState;
+    std::shared_ptr<PhotoSceneState> photoScene_;
+    bool photoSceneBegin(const PhotoSceneRequest &rq, std::string *err = nullptr); // takes the view; false = busy / unsupported
+    bool photoSceneBusy() const;                          // settle frames still to render
+    bool photoSceneFinish(std::string *err = nullptr);    // reads the target back, restores the eye's view
+    // The last render resampled onto a sensor grid of outW x outH covering fieldW x fieldH degrees about the same
+    // boresight: RGBA float32, row 0 at the top; rgb in u, a = the surface's distance in m, else -(cloud transmittance).
+    bool photoSceneResample(int outW, int outH, double fieldWDeg, double fieldHDeg, std::vector<float> &rgba) const;
+    void photoSceneApplyGains(GpuCloudParams &cp);                    // recordCompute: the CloudParams fill's last word
+    void recordPhotoScene(VkCommandBuffer cmd, VulkanContext &ctx);   // recordPrePass: the SKY_SENSOR draw
+    void destroyPhotoScene(VkDevice device);
+    harness::Status harnessSensorScene(harness::Active &a);
+    // ── END photo mode, the extended scene ───────────────────────────────────────────────────────────────────────────
     void           createSatStats(VulkanContext &ctx);
     void           destroySatStats(VkDevice device);
     void           recordSatStats(VkCommandBuffer cmd, VulkanContext &ctx, const SatOrbitPC &pc);

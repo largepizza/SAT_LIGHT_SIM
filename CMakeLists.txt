@@ -438,6 +438,17 @@ sat_add_shader(${SKY_ENV_SPV} "${SHADER_SRC_DIR}/sat_sky.frag" "Compiling shader
                DEFINES -DSKY_ENV)
 list(APPEND SPV_FILES ${SKY_ENV_SPV})
 
+# -DSKY_SENSOR: photo mode's scene as linear radiance into a float32 target (SatelliteSimPhotoScene.cpp), tapped
+# after the cloud composite, before the exposure and the tonemap. Two builds, as the eye's inline sky: the procedural
+# terrain and the clipmap's (-DTD_CLIPMAP). Neither takes -DSKY_AP_TEX: the half-float AP volume cannot hold a night sky.
+set(SKY_SENSOR_SPV "${SHADER_OUT_DIR}/sat_sky_sensor.frag.spv")
+sat_add_shader(${SKY_SENSOR_SPV} "${SHADER_SRC_DIR}/sat_sky.frag" "Compiling shader: sat_sky.frag (SKY_SENSOR variant)"
+               DEFINES -DSKY_SENSOR)
+set(SKY_SENSOR_CLIP_SPV "${SHADER_OUT_DIR}/sat_sky_sensor_clip.frag.spv")
+sat_add_shader(${SKY_SENSOR_CLIP_SPV} "${SHADER_SRC_DIR}/sat_sky.frag" "Compiling shader: sat_sky.frag (SKY_SENSOR + TD_CLIPMAP variant)"
+               DEFINES -DSKY_SENSOR -DTD_CLIPMAP)
+list(APPEND SPV_FILES ${SKY_SENSOR_SPV} ${SKY_SENSOR_CLIP_SPV})
+
 # Second compile of sat_orbit.comp with -DSAT_CENSUS: the reflector-site census.
 set(SAT_CENSUS_SPV "${SHADER_OUT_DIR}/sat_orbit_census.comp.spv")
 sat_add_shader(${SAT_CENSUS_SPV} "${SHADER_SRC_DIR}/sat_orbit.comp" "Compiling shader: sat_orbit.comp (SAT_CENSUS variant)"
