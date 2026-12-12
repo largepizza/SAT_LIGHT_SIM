@@ -3,10 +3,13 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cmath>
 #include <fstream>
 #include <sstream>
+#include <thread>
+#include <vector>
 
 // A port of tools/photo/dso_render.py. The star lists use numpy's own generator (SeedSequence -> PCG64, its
 // uniform and Poisson draws), so a cluster's stars are the reference's for the same seed.
@@ -1028,16 +1031,57 @@ DsoRasterResult dsoRasterizeSmooth(const DsoObject &obj, const DsoRaster &raster
             }
         return res;
     }
-    for (int j = res.y0; j < res.y1; ++j)
-        for (int i = res.x0; i < res.x1; ++i)
+    // Pixels are independent, so a large box (M31 on `widefield`: 12 M pixels, 1.5 s on one thread) is cut into
+    // rows for the machine's cores. Each row keeps its own sum and the sums are added in row order: the image and
+    // the reported flux do not depend on the number of threads.
+    const int rows = res.y1 - res.y0, cols = res.x1 - res.x0;
+    if (rows <= 0 || cols <= 0)
+        return res;
+    std::vector<double> rowFlux(static_cast<size_t>(rows), 0.0);
+    auto band0 = [&](int jBegin, int jEnd) {
+        for (int j = jBegin; j < jEnd; ++j)
         {
-            const double v = integrateCell(m, map, i + 0.5, j + 0.5, 1.0, 0) * fluxScale;
-            if (v == 0.0)
-                continue;
-            const float add = static_cast<float>(v);
-            image[static_cast<size_t>(j) * raster.width + static_cast<size_t>(i)] += add;
-            res.fluxAdded += static_cast<double>(add);
+            double sum = 0.0;
+            for (int i = res.x0; i < res.x1; ++i)
+            {
+                const double v = integrateCell(m, map, i + 0.5, j + 0.5, 1.0, 0) * fluxScale;
+                if (v == 0.0)
+                    continue;
+                const float add = static_cast<float>(v);
+                image[static_cast<size_t>(j) * raster.width + static_cast<size_t>(i)] += add;
+                sum += static_cast<double>(add);
+            }
+            rowFlux[static_cast<size_t>(j - res.y0)] = sum;
         }
+    };
+    const int workers = static_cast<size_t>(rows) * cols >= kDsoRasterThreadPixels
+                            ? std::min(rows, raster.threads > 0 ? raster.threads : static_cast<int>(std::clamp(std::thread::hardware_concurrency(), 1u, 16u)))
+                            : 1;
+    if (workers <= 1)
+        band0(res.y0, res.y1);
+    else
+    {
+        // Rows are handed out a few at a time: the cost is in the rows through the core, not spread evenly.
+        std::atomic<int> nextRow{res.y0};
+        auto work = [&]() {
+            constexpr int kChunk = 8;
+            for (;;)
+            {
+                const int j = nextRow.fetch_add(kChunk);
+                if (j >= res.y1)
+                    return;
+                band0(j, std::min(j + kChunk, res.y1));
+            }
+        };
+        std::vector<std::thread> pool;
+        for (int t = 1; t < workers; ++t)
+            pool.emplace_back(work);
+        work();
+        for (std::thread &th : pool)
+            th.join();
+    }
+    for (double v : rowFlux)
+        res.fluxAdded += v;
     return res;
 }
 

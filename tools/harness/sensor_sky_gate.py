@@ -420,13 +420,27 @@ def measure(run, skytool):
             e_dso, e_cat * (1.0 - members / total_flux), 0.5, "%",
             note="expected = V %.2f less its members in the real tier (reference reader); %.4f of the King light is inside the inscribed circle" % (
                 obj["v"], fr))
-        row("M13: + its real-tier members against the whole catalogue V", e_dso + e_cat * members / total_flux, e_cat, 0.5, "%",
-            note="%d real-tier stars within 2 r_h in the frame carry %.0f e- (%.2f %% of V)" % (len(real), e_real, 100.0 * e_real / e_cat))
+        # The cluster as drawn: the object's light in the picture + the real-tier stars the app drew inside the
+        # members' cone (the app's own list, no brighter than a member can be), less the field's share.
+        cone = stars[(stars["kind"] == 3) & (sep <= r_in * 3600.0) & (stars["v"] >= g["dm"] - 3.0)]
+        e_cone = float(sum(point_rate(inst, 0, float(v)) for v in cone["v"]) * T)
+        e_field = e_cat * f_field / total_flux
+        row("M13: + the real-tier stars drawn inside %.1f arcmin, against the whole catalogue V" % (r_in * 60.0),
+            e_dso + e_cone - e_field, e_cat, 0.5, "%",
+            note="%d real-tier stars drawn there carry %.0f e- (%.2f %% of V; the field's share %.2f %%); inside 2 r_h: %d stars, %.2f %%" % (
+                len(cone), e_cone, 100.0 * e_cone / e_cat, 100.0 * e_field / e_cat, len(real), 100.0 * e_real / e_cat))
+        row("M13: real-tier stars drawn inside the members' cone", len(cone), me.get("members_stars", -1), 0, "stars", rel=False)
+        # The profile of the cluster as drawn: the object's light and those real-tier stars, per annulus (the
+        # field's share by area).
         edges = np.array([0.0, 0.5, 1.0, 2.0, 3.5, 6.0, 10.0]) * 60.0
         enc = dso_render.king_enclosed(edges, g["rc"] * 60.0, rt)
+        sep_c = np.hypot(cone["x"] - me["x"], cone["y"] - me["y"]) * inst["scale"]
+        e_c = np.array([point_rate(inst, 0, float(v)) for v in cone["v"]]) * T
         for i in range(len(edges) - 1):
             m = (c["r"] >= edges[i]) & (c["r"] < edges[i + 1])
-            meas = float(c["diff"][:, :, 0][m].sum())
+            hi = min(edges[i + 1], r_in * 3600.0)
+            share = e_field * max(0.0, hi * hi - edges[i] * edges[i]) / (r_in * 3600.0) ** 2
+            meas = float(c["diff"][:, :, 0][m].sum()) + float(e_c[(sep_c >= edges[i]) & (sep_c < edges[i + 1])].sum()) - share
             row("M13 profile: %.1f - %.1f arcmin" % (edges[i] / 60.0, edges[i + 1] / 60.0), meas,
                 float(enc[i + 1] - enc[i]) * e_cat, 10.0, "%")
 

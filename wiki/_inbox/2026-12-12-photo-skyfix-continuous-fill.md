@@ -15,8 +15,12 @@ A cluster's light budget is the catalogue V less its members in the real G < 12 
 field's share subtracted). A globular's fitted tidal radius in `data/dso_catalog.json` is bounded by 3 x Harris's
 own (`"fit": "rh+rt"` for 19 clusters). The smooth raster of deep-sky objects uses the true tangent point for a
 window off the optical axis, stamps objects of 8 px of support or less on rings about their own centre (0.43 ms
-against 7.3 ms each, totals within 0.11 %), and skips an object whose smooth light is under 0.1 sigma over its
-own footprint.
+against 7.3 ms each, totals within 0.11 %), rasterises a pixel box of 65,536 pixels or more on the machine's cores
+(rows in parallel, the same picture bit for bit: M31 in 2048 px 258 ms -> 29 ms), and skips an object whose smooth
+light is under 0.1 sigma over its own footprint. Where a cluster has no smooth remainder left to take the members'
+light (an open cluster, or a globular resolved to its last star), its generated stars are dimmed by
+(total - members) / drawn: M13 on `research1m` 60 s, object light plus the real-tier stars drawn inside 8.4 arcmin
+less the field's share, is the catalogue V to -0.0007 % (`sensor_sky_gate.py`, limit 0.5 %).
 
 ## History
 Until 2026-12-12 the fill was uniform inside each tile with exactly Gaia's count, and wide exposures of the Milky

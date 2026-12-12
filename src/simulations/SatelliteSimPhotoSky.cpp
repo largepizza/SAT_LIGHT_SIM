@@ -814,7 +814,9 @@ void SatelliteSim::PhotoState::skyBegin(SatelliteSim &sim)
                     list.remainderFlux = std::max(0.0, owed - list.drawnFlux);
                     rec.smoothScale = list.remainderFlux / list.totalFlux;
                 }
-                else if (list.drawnFlux > 0.0)
+                // No remainder left to take it (an open cluster, or a globular resolved to its last star: M13 on
+                // `research1m` draws 95.8 % of V as stars against 94.8 % owed): the generated stars are dimmed.
+                if (list.drawnFlux > owed && list.drawnFlux > 0.0)
                     rec.starScale = std::clamp(owed / list.drawnFlux, 0.0, 1.0);
             }
             if (haveList)

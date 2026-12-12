@@ -479,6 +479,23 @@ int selftest(const std::string &deep, const std::string &catPath)
                       "M51 %.2f deg off the boresight, window at (%d, %d): worst pixel %.1e of the peak against the whole picture's crop, flux %.7f of it",
                       std::hypot(1.1 * std::cos(o->decDeg * 0.0174533), 0.9), x0, y0, dmax / std::max(peak, 1e-300), rb.fluxAdded / std::max(ra.fluxAdded, 1e-300));
             }
+            // a large object: rows on the machine's cores give the picture one thread gives, bit for bit
+            if (const DsoObject *o = cat.find("NGC0224"))
+            {
+                DsoRaster R;
+                R.raDeg = o->raDeg, R.decDeg = o->decDeg, R.arcsecPerPixel = 5.76, R.width = R.height = 2048;
+                std::vector<float> a(static_cast<size_t>(R.width) * R.height, 0.0f), b(a.size(), 0.0f);
+                R.threads = 1;
+                double t0 = nowMs();
+                const DsoRasterResult ra = dsoRasterizeSmooth(*o, R, a.data());
+                const double msOne = nowMs() - t0;
+                R.threads = 0;
+                t0 = nowMs();
+                const DsoRasterResult rb = dsoRasterizeSmooth(*o, R, b.data());
+                const double msAll = nowMs() - t0;
+                check("raster: rows in parallel", ra.fluxAdded > 0.0 && a == b && ra.fluxAdded == rb.fluxAdded,
+                      "M31 at 5.76 arcsec / px, 2048 px: identical picture and flux; %.0f ms on one thread, %.0f ms on the cores", msOne, msAll);
+            }
             const DsoObject *m13 = cat.find("M13");
             if (m13)
             {

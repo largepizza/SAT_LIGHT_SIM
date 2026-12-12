@@ -156,6 +156,7 @@ struct DsoRaster
     // off the optical axis gives its own: the tangent point may lie outside the picture.
     double boresightX = std::numeric_limits<double>::quiet_NaN(), boresightY = std::numeric_limits<double>::quiet_NaN();
     bool exact = false; // true: every object by pixel subdivision, the small ones too (the reference of the stamp)
+    int threads = 0;    // rows of a large pixel box in parallel: 0 = the machine's cores (at most 16), 1 = none
 };
 
 struct DsoRasterResult
@@ -177,6 +178,8 @@ struct DsoRasterResult
 // sample shared by area among the pixels its own small square covers: a few thousand profile evaluations instead
 // of the subdivision's 5 x 5 cells nine levels deep (SkyTool selftest "small objects" has the agreement and time).
 constexpr double kDsoStampSupportPx = 8.0;
+// A pixel box of at least this many pixels is rasterised on the machine's cores (rows in parallel).
+constexpr size_t kDsoRasterThreadPixels = 65536;
 DsoRasterResult dsoRasterizeSmooth(const DsoObject &obj, const DsoRaster &raster, float *image,
                                    DsoBand band = DsoBand::V, double fluxScale = 1.0, double cutoffRadii = 1.5);
 
