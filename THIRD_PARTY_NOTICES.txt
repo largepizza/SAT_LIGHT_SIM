@@ -392,6 +392,43 @@ Fallback: Yale Bright Star Catalogue, 5th Revised Edition
          positions/magnitudes only).
 
 --------------------------------------------------------------------
+Deep star catalogue (photo mode)
+--------------------------------------------------------------------
+Files:   assets/stars/deep/star_tiles_g12.bin (3,088,011 stars brighter
+         than Gaia G 12: positions at epoch J2000.0, G, V, B-V, proper
+         motions) and assets/stars/deep/star_counts.bin (star counts per
+         HEALPix tile per half magnitude, G 8 to 21), both derived by
+         tools/make_deep_star_catalog.py.
+Source:  Gaia Data Release 3 (Gaia Collaboration, Vallenari et al. 2023,
+         A&A 674, A1), table gaia_source_lite, from the ESA Gaia Archive
+         (https://gea.esac.esa.int/archive/).
+         This work has made use of data from the European Space Agency
+         (ESA) mission Gaia (https://www.cosmos.esa.int/gaia), processed
+         by the Gaia Data Processing and Analysis Consortium (DPAC,
+         https://www.cosmos.esa.int/web/gaia/dpac/consortium). Funding
+         for the DPAC has been provided by national institutions, in
+         particular the institutions participating in the Gaia
+         Multilateral Agreement.
+License: Creative Commons Attribution-ShareAlike 3.0 IGO (CC BY-SA 3.0
+         IGO, https://creativecommons.org/licenses/by-sa/3.0/igo/).
+         (c) ESA/Gaia/DPAC.
+Source:  HYG database v4.1, Astronomy Nexus (David Nash), as credited
+         under "Star catalogue" above: the stars to V 7.0, and the stars
+         for which Gaia gives no proper motion.
+License: Creative Commons Attribution-ShareAlike 4.0 International
+         (https://creativecommons.org/licenses/by-sa/4.0/).
+Changes: Gaia's epoch 2016.0 positions were moved to J2000.0 with Gaia's
+         proper motions; V and B-V were computed from G and BP-RP with
+         the Gaia DR3 photometric relations; values were quantised into
+         16-byte records and sorted into HEALPix tiles; the counts file
+         is an aggregate of the whole Gaia DR3 source table.
+         Both files are derived databases (adaptations) of share-alike
+         material and are distributed under the same terms: the Gaia DR3
+         content under CC BY-SA 3.0 IGO, the HYG content under CC BY-SA
+         4.0. Anyone may copy and redistribute them, and build on them,
+         under those licences with these credits.
+
+--------------------------------------------------------------------
 Deep-sky object catalogue
 --------------------------------------------------------------------
 Files:   data/dso_catalog.json, derived by tools/make_dso_catalog.py

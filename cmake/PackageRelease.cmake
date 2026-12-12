@@ -81,6 +81,7 @@ foreach(f data/constellations.json
           data/geo_satellites.json
           data/lunar_bases.json
           data/instruments.json
+          data/dso_catalog.json
           data/cities.tsv
           THIRD_PARTY_NOTICES.txt)
     if(NOT EXISTS "${SRC_DIR}/${f}")
