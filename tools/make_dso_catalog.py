@@ -35,7 +35,9 @@ MODELS (all sizes in arcmin unless a key says arcsec; every profile integrates t
         mu_V(0) 0.45 mag too bright). So "rc" / "c" / "rt" are the ANALYTIC profile's parameters, solved per cluster
         to reproduce Harris' r_h and mu_V(0) at the catalogue V_t ("fit": "rh+mu0"); Harris' own values are kept as
         "rc_h" / "c_h". Without r_h or mu_V(0), or without a root, Harris' rc and c are used as they are
-        ("fit": "harris"). The cluster resolves into stars through "gc_lf" (below) and the apparent V distance
+        ("fit": "harris"). Where that fit would put rt past 3 x Harris' own rc 10^c (19 clusters whose V_t, r_h
+        and mu_V(0) disagree: Terzan 1 asks for 335'), rt is held there and c solved for r_h alone
+        ("fit": "rh+rt"; mu_V(0) is then not reproduced). The cluster resolves into stars through "gc_lf" (below) and the apparent V distance
         modulus "dm".
   gal   Sersic bulge + exponential disc. Bulge-to-total from the Hubble stage T by Simien & de Vaucouleurs (1986,
         ApJ 302, 564, eq. 4):  dm = 0.324 x - 0.054 x^2 + 0.0047 x^3, x = T + 5, B/T = 10^(-0.4 dm). Bulge Sersic
@@ -353,6 +355,27 @@ def king_fit(vt, rh, mu0):
     return rh / king_rh_over_rc(c), c
 
 
+RT_CAP = 3.0             # the fitted tidal radius may reach this many times Harris' own (rc 10^c), no more
+
+
+def king_fit_rt(rh, rt):
+    """(rc arcmin, c) of the analytic profile with half-light radius rh and tidal radius rt (both arcmin):
+    rt / rh = 10^c / (rh/rc)(c) grows with c. None when rt is too close to rh for a King profile."""
+    def f(c):
+        return 10.0 ** c / king_rh_over_rc(c) - rt / rh
+    lo, hi = 0.3, 3.5
+    if not (f(lo) < 0.0 < f(hi)):
+        return None
+    for _ in range(50):
+        m = 0.5 * (lo + hi)
+        if f(m) < 0.0:
+            lo = m
+        else:
+            hi = m
+    c = 0.5 * (lo + hi)
+    return rh / king_rh_over_rc(c), c
+
+
 # ------------------------------------------------------------------------------------------------ globular LF
 def gc_lf_table():
     """Stars per bin per L_V,sun (RGB + subgiants + main sequence), HB and AGB counts, and the raw light sum."""
@@ -527,6 +550,15 @@ def main():
             kf = king_fit(g["vt"], g["rh"], g["mu0"])
             if kf:
                 rc_m, c_m, fit = round(kf[0], 4), round(kf[1], 3), "rh+mu0"
+                # V_t, r_h and mu_V(0) of a reddened or core-collapsed cluster can disagree so far that the
+                # two-parameter fit pays with the tidal radius (Terzan 1: c 3.25, rt 335'; its mean brightness
+                # inside r_h is 4.6 mag below mu_V(0)). rt is the object's extent, so it is bounded by Harris'
+                # own: past RT_CAP x (rc 10^c) the profile keeps r_h, takes the capped rt, and lets mu_V(0) go.
+                rt_cap = RT_CAP * g["rc"] * 10.0 ** g["c"]
+                if kf[0] * 10.0 ** kf[1] > rt_cap:
+                    kr = king_fit_rt(g["rh"], rt_cap)
+                    if kr:
+                        rc_m, c_m, fit = round(kr[0], 4), round(kr[1], 3), "rh+rt"
         o["gc"] = {k: v for k, v in (
             ("rc", rc_m), ("c", c_m), ("rt", round(rc_m * 10.0 ** c_m, 3)), ("fit", fit),
             ("rc_h", g["rc"]), ("c_h", g["c"]), ("rh", g.get("rh")),
