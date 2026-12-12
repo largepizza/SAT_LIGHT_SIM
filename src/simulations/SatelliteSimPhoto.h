@@ -501,6 +501,10 @@ struct SatelliteSim::PhotoState
     std::shared_ptr<Nebula> nebula;
     bool wantNebulae = true;
     double nebulaFeather = 0.05;        // a layer's edge fades over this fraction of its shorter side (4 to 64 layer pixels)
+    // The all-sky H-alpha underlay (the manifest's "underlay": Finkbeiner's composite on six cube faces) under the
+    // layers, in absolute Rayleighs: the sky is not black between the showpieces, and a layer's edge fades into it
+    // (its border-match surface comes off instead of background_R). `sensor nebula underlay=0|1`, `sensor set underlay=`.
+    bool nebulaUnderlay = true;
     void nebulaBegin(SatelliteSim &sim); // begin(), before skyBegin: the layers this exposure's field touches
     // True when this exposure draws a layer for a dso_catalog.json object: the sky provider leaves its parametric
     // model out (M27, M97, the Helix).

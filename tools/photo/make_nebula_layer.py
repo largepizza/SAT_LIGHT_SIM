@@ -8,6 +8,7 @@ per line, plus a 4 x 4 binned overview of each).
     python tools/photo/make_nebula_layer.py --only veil m42    # rebuild two objects (the manifest keeps the rest)
     python tools/photo/make_nebula_layer.py --download-only    # fill build/dso_cache/layers/ and stop
     python tools/photo/make_nebula_layer.py --no-download      # build from the cache only
+    python tools/photo/make_nebula_layer.py --only --underlay  # (re)build the all-sky H-alpha underlay alone
 
 Run it in a venv with numpy, scipy and Pillow (build/dso_venv). Resumable: every cutout and star list is a file in
 build/dso_cache/layers/<id>/ (not committed); a built object's float layers and manifest entry stay in
@@ -41,6 +42,13 @@ PIPELINE ("a calibrated survey sets the absolute scale, a higher-resolution imag
      shape alone the detector eats real knots), or, for a hole in [OIII] / [SII], where H-alpha has no hole.
   6. Per line the manifest records the fit (slope, offset, RMS, pixels), clipping (plateau area and its flux
      fraction), both star passes' counts, the noise floor and the background.
+  7. The underlay (--underlay; kept once built): the calibration survey itself, all sky, as six cube faces (TAN,
+     92 degrees, 1536 px: 4.6 arcmin at a face's centre, 2.3 at its edge; the composite is 6 arcmin FWHM on
+     3.4 arcmin HEALPix pixels), in the layers' own format. Nothing is fitted or removed: it IS the scale.
+  8. Border match (every run, every layer, every line): what the layer reads along its border above its
+     surroundings (the underlay for H-alpha, zero for [OIII] and [SII]; segment medians in a ring two feather
+     widths deep), fitted with a bilinear surface. The loader takes that surface off instead of background_R when
+     it draws the underlay, so a layer's edge fades into what lies around it. See border_match().
 
 WHAT THE BUILD SHOWS (2026-12-12; numbers in docs/subsystems/photo-mode.md, "Deep-sky objects"):
   - NSNS / Finkbeiner slopes sit near 0.9 wherever there is 30 - 300 R emission to fit.
@@ -552,6 +560,120 @@ def bin_mean(a, k):
     return a.reshape(h // k, k, w // k, k).mean(axis=(1, 3))
 
 
+UNDERLAY_FACES = ((0.0, 0.0), (90.0, 0.0), (180.0, 0.0), (270.0, 0.0), (0.0, 90.0), (0.0, -90.0))
+UNDERLAY_FOV, UNDERLAY_N = 92.0, 1536        # each face reaches 1 degree (26 px) past the cube's edge
+UNDERLAY_STEP_R = 0.02                       # the code's step at the faint end, Rayleighs (2 % of the 1 R sky)
+UNDERLAY_FEATHER_PX = 8                      # a face's edge weight: inside the 26 px two faces share
+BORDER_TILT_MAX_R = 15.0                     # |s1| + |s2| + |s3| above this: match the level only (border_match)
+
+
+def build_underlay(cache_root, out_dir, download=True):
+    """The all-sky H-alpha underlay: the Finkbeiner composite on six cube faces, in the layers' format."""
+    cache = os.path.join(cache_root, "_underlay")
+    os.makedirs(cache, exist_ok=True)
+    faces, total = [], 0
+    for k, (ra, dec) in enumerate(UNDERLAY_FACES):
+        path = os.path.join(cache, "face%d_%.5fdeg_%d.fits" % (k, UNDERLAY_FOV, UNDERLAY_N))
+        if not download and not os.path.isfile(path):
+            raise RuntimeError("underlay face %d is not in the cache" % k)
+        img, scale_deg, crpix = fetch(cache, "face%d" % k, CAL_HIPS, ra, dec, UNDERLAY_FOV, UNDERLAY_N)
+        n = UNDERLAY_N
+        if abs(crpix[0] - n / 2.0) > 1e-6 or abs(crpix[1] - n / 2.0) > 1e-6:
+            raise RuntimeError("unexpected CRPIX %r from hips2fits" % (crpix,))
+        if not np.isfinite(img).all():
+            raise RuntimeError("underlay face %d has no-data pixels" % k)
+        code, a_, b_, c_, _ = encode(img, UNDERLAY_STEP_R / ENC_Q)
+        fname, oname = "underlay_halpha_%d.png" % k, "underlay_halpha_%d_q.png" % k
+        save_png16(os.path.join(out_dir, fname), code)
+        dec_l0 = decode(code, a_, b_, c_)
+        ov = bin_mean(dec_l0, OVERVIEW)
+        v = np.log1p(np.maximum(ov - c_, 0.0) / a_) / b_
+        save_png16(os.path.join(out_dir, oname), np.clip(np.rint(v) + 1.0, 1.0, 65535.0).astype(np.uint16))
+        nbytes = os.path.getsize(os.path.join(out_dir, fname)) + os.path.getsize(os.path.join(out_dir, oname))
+        total += nbytes
+        # hips2fits writes a TAN about Dec = +90 with FITS's default LONPOLE for that one case (0, not 180): the
+        # image it returns for (ra, +90) is the usual north-up TAN about (ra + 180, +90). Measured: against the
+        # per-field cutouts the north face correlates at -0.10 as (0, 90) and 0.9999 as (180, 90). The south
+        # pole and every other centre follow the usual convention. check_nebula_layers.py holds this.
+        if dec == 90.0:
+            ra = (ra + 180.0) % 360.0
+        faces.append({"id": "underlay_%d" % k, "ra": ra, "dec": dec, "width": n, "height": n,
+                      "scale_arcsec": scale_deg * 3600.0,
+                      "lines": {"halpha": {"file": fname, "overview": oname, "a": a_, "b": b_, "c": c_,
+                                           "wavelength_nm": LINES["halpha"][1], "peak_R": float(img.max()),
+                                           "median_R": float(np.median(img)), "background_R": 0.0,
+                                           "noise_R": UNDERLAY_STEP_R / ENC_Q, "bytes": nbytes}}})
+        print("  underlay face %d (%5.1f, %5.1f)  median %.2f R  peak %.0f R  %d KB" % (
+            k, ra, dec, np.median(img), img.max(), nbytes // 1024), flush=True)
+    return {
+        "id": "halpha_allsky", "name": "All-sky H-alpha (Finkbeiner 2003 composite of WHAM, VTSS and SHASSA)",
+        "source": "finkbeiner", "licence": "ODbL-1.0 (the CDS HiPS CDS/P/Finkbeiner; see LICENSE.txt)",
+        "line": "halpha", "resolution_arcmin": CAL_BEAM,
+        "projection": "six cube faces, each a layer entry: TAN about its (ra, dec), %g degrees wide, so a face "
+                      "reaches 1 degree past the cube's edge and neighbours overlap" % UNDERLAY_FOV,
+        "composite": "absolute Rayleighs under every layer: out = out (1 - alpha) + R alpha per face in this "
+                     "order, alpha = coverage x smoothstep(distance to the face's edge / feather_px). No "
+                     "background is subtracted. A layer's H-alpha then goes over it minus its border_match "
+                     "surface instead of its background_R",
+        "calibration": "the composite's own Rayleighs, unchanged (it is the scale every layer's H-alpha is fitted "
+                       "to): WHAM's 1 degree beam north of Dec -30 where VTSS has no field, SHASSA and VTSS at "
+                       "6 arcmin elsewhere; continuum-subtracted, geocoronal line removed, [NII] partly inside the "
+                       "wide-field surveys' filters; bright cores clip (SHASSA near 9.5 kR)",
+        "feather_px": UNDERLAY_FEATHER_PX, "bytes": total, "faces": faces,
+    }
+
+
+def border_match(L, e, line="halpha", segments=12):
+    """What a layer's line reads above its surroundings along its border, as a bilinear surface in the layer's
+    pixel: S = s0 + s1 u + s2 v + s3 u v, u = (col - (W - 1)/2) / (W/2), v = (row - (H - 1)/2) / (H/2) (row 0 =
+    north). The surroundings are the underlay for H-alpha and zero for [OIII] and [SII] (no survey of them exists).
+    Fitted to the medians of (layer - surroundings) in `segments` stretches of each side of a ring two feather
+    widths deep: a median, so a filament that crosses the border does not pull it; four numbers, so it cannot
+    follow one. L: nebula_layers.Layers on the built folder (the shipped codes are what the loader will see)."""
+    import nebula_layers as nl
+    img = L.image(e["id"], line)
+    H, W = img.shape
+    feather = min(max(0.05 * min(W, H), 4.0), nl.FEATHER_MAX_PX)
+    ring = int(min(math.ceil(2.0 * feather), min(W, H) // 4))
+    st = max(1, min(W, H) // 600)
+    rows, cols = np.mgrid[0:H:st, 0:W:st]
+    d4 = np.stack([rows, H - 1 - rows, cols, W - 1 - cols])               # distance to N, S, E, W
+    keep = d4.min(axis=0) < ring
+    rows, cols, side = rows[keep], cols[keep], d4.argmin(axis=0)[keep]
+    diff = img[rows, cols]
+    if line == "halpha":
+        ra, dec = nl.layer_pixel_to_sky(e, cols, rows)
+        diff = diff - L.underlay_at(ra, dec)
+    against = "underlay" if line == "halpha" else "zero"
+    u = (cols - (W - 1) / 2.0) / (W / 2.0)
+    v = (rows - (H - 1) / 2.0) / (H / 2.0)
+    seg = np.floor(np.where(side < 2, cols / float(W), rows / float(H)) * segments).astype(int)
+    pts = []
+    for s_ in range(4):
+        for g_ in range(segments):
+            m = (side == s_) & (seg == g_) & np.isfinite(diff)
+            if m.sum() >= 10:
+                pts.append((u[m].mean(), v[m].mean(), float(np.median(diff[m]))))
+    if len(pts) < 8:
+        return None
+    pts = np.array(pts)
+    A = np.stack([np.ones(len(pts)), pts[:, 0], pts[:, 1], pts[:, 0] * pts[:, 1]], axis=1)
+    coef, *_ = np.linalg.lstsq(A, pts[:, 2], rcond=None)
+    method = "bilinear fit to segment medians of (layer - %s) along the border" % against
+    tilt = float(np.abs(coef[1:]).sum())
+    if tilt > BORDER_TILT_MAX_R:
+        # More tilt than a zero-level error can be: the underlay does not resolve this field (WHAM's 1 degree
+        # beam smears a neighbour into one side), or the nebula itself runs off one side. Bending the layer to
+        # follow it would trade a soft edge for a wrong nebula, and measured it buys little (2026-12-12: the
+        # bilinear term lowers the H-alpha border's rms by under 20 % in every field but the Flaming Star).
+        # Only the level is matched.
+        coef = np.array([float(np.median(pts[:, 2])), 0.0, 0.0, 0.0])
+        method = "median of (layer - %s) along the border (the bilinear fit tilts %.0f R: not used)" % (against, tilt)
+    res = pts[:, 2] - A @ coef
+    return {"against": against, "surface": [float("%.6g" % c) for c in coef], "rms_R": float(np.sqrt(np.mean(res ** 2))),
+            "max_R": float(np.abs(res).max()), "points": len(pts), "ring_px": ring, "method": method}
+
+
 def build_object(obj, cache_root, float_root, out_dir, median_gain=None):
     """Build every line of one object. Returns its manifest entry, or raises."""
     src = SOURCES[obj["source"]]
@@ -718,6 +840,12 @@ MANIFEST_HEAD = {
                     "overview for a field coarser than 4 layer pixels per output pixel); never average stored values. "
                     "Do not clamp negative values before averaging: the noise is zero-mean about the background",
     "lines": {k: {"label": v[0], "wavelength_nm": v[1]} for k, v in LINES.items()},
+    "border_match": "per line, when the manifest has an underlay: surface = [s0, s1, s2, s3], the bilinear "
+                    "surface S = s0 + s1 u + s2 v + s3 u v in Rayleighs, u = (col - (width - 1)/2) / (width/2), "
+                    "v = (row - (height - 1)/2) / (height/2), evaluated at the layer pixel under an output "
+                    "pixel's centre: what the layer reads along its border above the underlay (H-alpha) or above "
+                    "zero ([OIII], [SII]: 'against'). A reader that draws the underlay subtracts S where it would "
+                    "subtract background_R, in every line; rms_R / max_R are the misfit of the border's segment medians",
     "fields": "per line: peak_R, background_R (median of the field edge: the layer includes the diffuse sky around "
               "the object), noise_R (fluctuation at 10-50 arcsec scales in the quietest tenth of the field), clips (the "
               "source saturates: its 20 brightest pixels agree to 0.2%; "
@@ -730,7 +858,8 @@ MANIFEST_HEAD = {
 def main(argv):
     ap = argparse.ArgumentParser(description="Build the calibrated nebula emission layers (Rayleighs) of "
                                              "data/dso_nebula_layers.json into assets/dso/nebulae/.")
-    ap.add_argument("--only", nargs="*", help="object ids (default: every object of the list)")
+    ap.add_argument("--only", nargs="*", help="object ids (default: every object of the list; none: no object)")
+    ap.add_argument("--underlay", action="store_true", help="(re)build the all-sky H-alpha underlay")
     ap.add_argument("--download-only", action="store_true", help="fill build/dso_cache/layers/ and stop")
     ap.add_argument("--no-download", action="store_true", help="build from the cache only")
     ap.add_argument("--workers", type=int, default=3, help="simultaneous requests while downloading")
@@ -739,7 +868,7 @@ def main(argv):
     with open(os.path.join(ROOT, "data", "dso_nebula_layers.json"), encoding="utf-8") as f:
         objs = json.load(f)["objects"]
     skipped = {o["id"]: o["skip"] for o in objs if o.get("skip")}
-    todo = [o for o in objs if (not a.only or o["id"] in a.only) and o["id"] not in skipped]
+    todo = [o for o in objs if (a.only is None or o["id"] in a.only) and o["id"] not in skipped]
     cache_root = os.path.join(ROOT, "build", "dso_cache", "layers")
     float_root = os.path.join(ROOT, "build", "dso_layers")
     out_dir = os.path.join(ROOT, "assets", "dso", "nebulae")
@@ -797,23 +926,61 @@ def main(argv):
             failed[o["id"]] = "%s: %s" % (type(e).__name__, str(e)[:200])
             print("  %-13s NOT BUILT: %s" % (o["id"], failed[o["id"]]), flush=True)
 
+    # the underlay: built on request, kept (like an object) in build/dso_layers/_underlay/entry.json
+    upath = os.path.join(float_root, "_underlay", "entry.json")
+    if a.underlay:
+        print("[2b] underlay")
+        os.makedirs(os.path.dirname(upath), exist_ok=True)
+        with open(upath, "w", encoding="utf-8", newline="\n") as f:
+            json.dump(build_underlay(cache_root, out_dir, not a.no_download), f)
+    underlay = None
+    if os.path.isfile(upath):
+        with open(upath, encoding="utf-8") as f:
+            underlay = json.load(f)
+
     man = dict(MANIFEST_HEAD)
     man["slope_summary"] = {s: {"n": len(g), "median": float(np.median(g)), "min": float(min(g)), "max": float(max(g))}
                             for s, g in by_src.items()}
     man["layers"] = [built[o["id"]] for o in objs if o["id"] in built]
     man["not_built"] = [{"id": o["id"], "name": o["name"], "reason": skipped.get(o["id"]) or failed.get(o["id"], "not attempted")}
                         for o in objs if o["id"] not in built]
-    with open(os.path.join(out_dir, "manifest.json"), "w", encoding="utf-8", newline="\n") as f:
-        f.write("{\n")
-        for k, v in man.items():
-            if k in ("layers", "not_built"):
-                f.write(' "%s": [\n%s\n ],\n' % (k, ",\n".join("  " + json.dumps(e) for e in v)))
-            else:
-                f.write(' "%s": %s,\n' % (k, json.dumps(v)))
-        f.write(' "bytes_total": %d\n}\n' % sum(l["bytes"] for e in man["layers"] for l in e["lines"].values()))
-    tot = sum(l["bytes"] for e in man["layers"] for l in e["lines"].values())
-    print("[3] manifest: %d objects, %d images, %.1f MB; not built: %s" % (
-        len(man["layers"]), 2 * sum(len(e["lines"]) for e in man["layers"]), tot / 1e6,
+    tot = sum(l["bytes"] for e in man["layers"] for l in e["lines"].values()) + (underlay["bytes"] if underlay else 0)
+
+    def write_manifest():
+        with open(os.path.join(out_dir, "manifest.json"), "w", encoding="utf-8", newline="\n") as f:
+            f.write("{\n")
+            for k, v in man.items():
+                if k in ("layers", "not_built"):
+                    f.write(' "%s": [\n%s\n ],\n' % (k, ",\n".join("  " + json.dumps(e) for e in v)))
+                elif k == "underlay":
+                    head = {k_: v_ for k_, v_ in v.items() if k_ != "faces"}
+                    f.write(' "underlay": {%s, "faces": [\n%s\n ]},\n' % (
+                        json.dumps(head)[1:-1], ",\n".join("  " + json.dumps(e) for e in v["faces"])))
+                else:
+                    f.write(' "%s": %s,\n' % (k, json.dumps(v)))
+            f.write(' "bytes_total": %d\n}\n' % tot)
+
+    for e in man["layers"]:
+        for ln in e["lines"].values():
+            ln.pop("border_match", None)
+    if underlay:
+        man["underlay"] = underlay
+        write_manifest()                                        # the reader needs the faces to fit against
+        import nebula_layers
+        L = nebula_layers.Layers(out_dir)
+        print("[3] border match (layer - underlay along each border for H-alpha, layer - 0 for the others; bilinear surface)")
+        for e in man["layers"]:
+            for line in e["lines"]:
+                bm = border_match(L, e, line)
+                if bm:
+                    e["lines"][line]["border_match"] = bm
+                    print("  %-13s %-6s surface %s  rms %.1f R  max %.1f R (noise %.2f R)%s" % (
+                        e["id"], line, " ".join("%7.1f" % c for c in bm["surface"]), bm["rms_R"], bm["max_R"],
+                        e["lines"][line]["noise_R"], "" if bm["method"].startswith("bilinear") else "  level only"), flush=True)
+    write_manifest()
+    print("[4] manifest: %d objects, %d images%s, %.1f MB; not built: %s" % (
+        len(man["layers"]), 2 * sum(len(e["lines"]) for e in man["layers"]),
+        " + the underlay's 12" if underlay else "", tot / 1e6,
         ", ".join(e["id"] for e in man["not_built"]) or "none"))
     return 0
 

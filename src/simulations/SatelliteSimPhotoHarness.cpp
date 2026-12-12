@@ -141,6 +141,7 @@ harness::Status SatelliteSim::harnessSensor(harness::Active &a)
         if (c.has("bg")) P.wantSky = c.flag("bg", true);
         if (c.has("satlimit")) P.satMagLimit = c.num("satlimit", 20.0);
         if (c.has("nebulae")) P.wantNebulae = c.flag("nebulae", true);
+        if (c.has("underlay")) P.nebulaUnderlay = c.flag("underlay", true);
         if (c.has("filter"))
         {
             std::string ferr;
@@ -377,7 +378,7 @@ harness::Status SatelliteSim::harnessSensor(harness::Active &a)
         r["stretch"] = {{"black", {bl[0], bl[1], bl[2]}}, {"white", {wh[0], wh[1], wh[2]}}, {"beta", beta}};
         return Status::Done;
     }
-    return fail("sensor: state | list | use <id> [mode= bin= dx= dy= filter=] | nebula [on|off|list] | point [az= alt=|ra= dec=|sat= lead=] [roll=] | set ... | "
+    return fail("sensor: state | list | use <id> [mode= bin= dx= dy= filter=] | nebula [on|off|list] [underlay=0|1] | point [az= alt=|ra= dec=|sat= lead=] [roll=] | set ... | "
                 "star ra= dec= mag= | expose [t=] [live=1] [wait=1] | stats [x= y=|ra= dec=] [r=] | sats [n=] | dump [file=] | "
                 "png [file=] | stretch [auto] [black= white= beta=] | view on|off | clear | off");
 }

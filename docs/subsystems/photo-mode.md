@@ -801,11 +801,39 @@ into `PhotoTool` (`tools/photo_tool/main.cpp`, EXCLUDE_FROM_ALL, explicit source
 
 ### Nebula emission layers (`assets/dso/nebulae/`, `data/dso_nebula_layers.json`, `tools/photo/make_nebula_layer.py`, `nebula_layers.py`, `check_nebula_layers.py`; 2026-12-12)
 
-- 28 nebulae ship as calibrated layers, 47.8 MB: 22 from NSNS DR0.2 in H-alpha, [OIII] 5007 and [SII] 6716+6731
-  (6 arcsec pixels, 8 for fields over 2.5 deg; about 10 arcsec usable), and the six south of NSNS's -16 deg limit
-  (M8, M20, Helix, Carina, Tarantula, Cat's Paw) in H-alpha only from SHASSA at 48 arcsec. The list, with each
-  field and its `dso_catalog.json` ids, is `data/dso_nebula_layers.json`. Exposures draw them: "Nebula layers in
-  exposures" below.
+- 26 fields ship as calibrated layers over one all-sky H-alpha underlay, 68.0 MB (cap 80): 21 from NSNS DR0.2 in
+  H-alpha, [OIII] 5007 and [SII] 6716+6731 (6 arcsec pixels, 8 for fields over 2.5 deg; about 10 arcsec usable),
+  and five south of NSNS's -16 deg limit (Lagoon + Trifid, Helix, Carina, Tarantula, Cat's Paw) in H-alpha only
+  from SHASSA at 48 arcsec. The list, with each field and its `dso_catalog.json` ids, is
+  `data/dso_nebula_layers.json`. Exposures draw them: "Nebula layers in exposures" below.
+- **Neighbours are one field.** `orion` (5.2 deg at 6 arcsec, 3120 x 3120, 15.4 MB) holds M42, M43, the Running
+  Man, the Flame, the Horsehead and IC 434: the former `m42` and `horsehead` cuts (2 deg each) ended on IC 434 and
+  showed as a rectangle. `m8` (4 deg) holds the Lagoon and the Trifid (the former `m20` is gone); `carina` is 5.2
+  deg (was 3.2). A list entry carries every catalogue id it covers, so `nebulaOwns` and the catalogue's links are
+  as before. Sizes: the six replaced or widened files were 5.5 MB, the three new fields are 15.6 MB.
+- **The underlay** (`manifest.json` -> `underlay`, files `underlay_halpha_<0..5>.png` + `_q`, 9.7 MB) is the
+  Finkbeiner (2003) composite itself, the map every layer's H-alpha is fitted to, in its own Rayleighs and in the
+  layers' format: six cube faces, each a layer entry (TAN about (0, 0), (90, 0), (180, 0), (270, 0), (180, +90),
+  (0, -90); 92 deg and 1536 px, so a face reaches 1 deg = 26 px past the cube's edge and neighbours overlap;
+  4.6 arcmin pixels at a face's centre, 2.3 at its edge, against the composite's 6 arcmin FWHM on 3.4 arcmin
+  HEALPix pixels). Code step 0.02 R at the faint end (a = 10, c = 0.1: the composite's floor), 0.2 % above 10 R.
+  Calibration: nothing is fitted or removed; it is WHAM's 1 degree beam where neither SHASSA nor VTSS has a
+  field (most of the north) and 6 arcmin elsewhere, continuum-subtracted, with [NII] partly inside the wide-field
+  filters and bright cores clipped (SHASSA near 9.5 kR). Median 0.9 R at high latitude, 4 R on the Orion face.
+  **hips2fits returns the Dec = +90 face turned by 180 deg** (FITS's default LONPOLE for that one case): the image
+  it gives for (0, +90) is the usual north-up TAN about (180, +90), and the manifest says so. Measured: against
+  the per-field calibration cutouts the north face correlates at -0.10 labelled (0, 90) and 0.9999 labelled
+  (180, 90). The data gate holds it (faces agree where they overlap to 0.1 - 1.8 %, median; each layer's own
+  calibration cutout against the underlay r > 0.996).
+- **Border match** (`border_match` per line: `surface` = [s0, s1, s2, s3], Rayleighs). What the line reads along
+  the layer's border above its surroundings, as S = s0 + s1 u + s2 v + s3 u v with u = (col - (W - 1)/2) / (W/2),
+  v = (row - (H - 1)/2) / (H/2). The surroundings are the underlay for H-alpha and zero for [OIII] and [SII].
+  Fitted (builder step 8, every run, from the shipped codes) to the medians of 12 stretches of each side of a
+  ring two feather widths deep. When the three tilt terms sum to more than 15 R only the level is kept (9 of 68
+  lines: the Heart, California, Crescent, M17, Bubble and Flaming Star in H-alpha): a larger tilt is the underlay
+  not resolving the field, and bending the layer to follow it would trade a soft edge for a wrong nebula. Measured,
+  the bilinear terms lower the border's rms by under 20 % in every H-alpha field but the Flaming Star (90 -> 37 R
+  for a 90 R tilt), which is why nothing of higher order is fitted.
 - **Format.** `manifest.json` + per object per line `<id>_<line>.png` and `<id>_<line>_q.png` (the 4 x 4 mean of the
   decoded layer): 16-bit greyscale PNG, value 0 = no data, else **R = c + a (exp(b (v - 1)) - 1)** with the line's
   a, b, c from the manifest (b = 0.002, a = 250 x the noise floor, c = the floor). The quantisation error is at most
@@ -815,14 +843,14 @@ into `PhotoTool` (`tools/photo_tool/main.cpp`, EXCLUDE_FROM_ALL, explicit source
   radians. That half-pixel asymmetry is hips2fits's CRPIX = n/2, kept so the grid is the one that was measured:
   Gaia stars against a DSS2 red cutout on the same grid sit within 0.15 px (median) for every 6 - 8 arcsec layer and
   0.48 px for the 48 arcsec ones; the nebulosity itself registers on the red plate within 0.5 px where it correlates.
-- **PNG, not raw.** A raw 16-bit copy is 161 MB, the PNGs 47.7 MB (0.63 bytes a pixel: the code's step follows the
-  noise, so the noise costs about 3 bits). A layer is at most 1800 x 1800, decoded on demand off the launch path with
+- **PNG, not raw.** The PNGs take 0.5 - 0.6 bytes a pixel (the code's step follows the
+  noise, so the noise costs about 3 bits). A layer is at most 3120 x 3120 (Orion; the rest 1800 or less), decoded on demand off the launch path with
   `stbi_load_16`; the raw-file rule of `docs/FREEZES.md` is about launch-time decodes of far larger maps. If on-demand
   decoding ever has to go, the codes pre-decode to raw uint16 unchanged.
 - **Minifying** happens after decoding to linear Rayleighs: 2 x 2 box mips of the decoded image (or the `_q` overview
   for a wide field, so a 20-degree frame never opens the full layers). Stored codes are logarithmic and must never be
   averaged. Negative values are noise about the background: clamp after resampling, if at all. Where layers overlap
-  (M42 and the Horsehead field) the finer one wins; they are the same sky, never a sum.
+  the finer one wins; they are the same sky, never a sum (only the Heart and the Soul still touch, by 1.5 arcmin).
 - 1 R = 1e10/(4 pi) photons m^-2 s^-1 sr^-1 = 0.018704 photons s^-1 m^-2 arcsec^-2 at any wavelength (656.28, 500.68,
   672.4 nm for the energy). `nebula_layers.py` (field centre, roll, plate scale, size, line -> Rayleighs + coverage)
   is the reference the C++ loader is checked against: identity on a layer's own grid to 1e-11, the integral within
@@ -834,9 +862,11 @@ into `PhotoTool` (`tools/photo_tool/main.cpp`, EXCLUDE_FROM_ALL, explicit source
   is SHASSA or VTSS at 6 arcmin where those exist and WHAM's 1 degree beam elsewhere (most of the northern sky); a
   6 arcmin fit against a 1 degree map is biased low (slopes 0.28 - 0.85) and means nothing. A fit is kept when the
   20-arcmin high-pass of both maps correlates above 0.9 over the fitted pixels (0.97 - 0.99 where resolved) and the
-  slopes over 30 - 300 R and 10 - 300 R agree within 5%. Six NSNS fields pass: M42 0.903, Horsehead 0.908, Rosette
-  0.969, Cone 1.015, M17 1.196, M16 1.332. Every other NSNS object takes NSNS's own scale (it is calibrated on WHAM)
-  times their median, 0.992. SHASSA fields fit at 0.97 - 1.05, as they must.
+  slopes over 30 - 300 R and 10 - 300 R agree within 5%. Five NSNS fields pass: Orion 0.928 (as two fields: M42
+  0.903, Horsehead 0.908), Rosette 0.969, Cone 1.015, M17 1.196, M16 1.332. Every other NSNS object takes NSNS's
+  own scale (it is calibrated on WHAM) times their median. **The shipped unfitted layers were built on 0.992** (the
+  median when Orion was two fields); the median of the five is 1.015, so rebuilding one of them alone moves it
+  2.3 % against its neighbours. SHASSA fields fit at 0.97 - 1.05, as they must.
 - **Accuracy that can be claimed.** H-alpha: +-20% on the scale (the spread of those six slopes, on top of WHAM's
   own calibration), not counting clipped cores, and "H-alpha" includes part of [NII] (the 3.5 nm filter passes 6548
   and some of 6584: [NII]-strong objects read high). [OIII] and [SII]: NSNS states +-30% (reference-star photometry
@@ -897,14 +927,33 @@ into `PhotoTool` (`tools/photo_tool/main.cpp`, EXCLUDE_FROM_ALL, explicit source
   cut runs into the archive's 60 s limit in the Milky Way.
 - Licence: every NSNS-derived file is CC BY-NC-SA 4.0 (non-commercial, share-alike; `assets/dso/nebulae/LICENSE.txt`,
   `THIRD_PARTY_NOTICES.txt`). The app is free, so they ship; a commercial build must leave that folder out.
-- Gate: `tools/photo/check_nebula_layers.py` in `build/dso_venv` (round trip, WCS, size, reader decide the exit code;
-  flux and ratios are reported). `tools/photo/nebula_contact_sheet.py` writes the sheets to `build/dso_evidence/`.
+- Licence of the underlay: the CDS HiPS `CDS/P/Finkbeiner` it is cut from declares `ODbL-1.0` (attribution, and a
+  database adapted from it stays under ODbL; `hips_copyright` CNRS/Unistra, `obs_copyright` "Composite map by
+  Douglas Finkbeiner (2004)", "available to the public"). The six `underlay_halpha_*` files are shipped under
+  ODbL-1.0 with that attribution and the three surveys' acknowledgements (`LICENSE.txt` section 5); it is not
+  non-commercial, so a commercial build may keep the underlay and the SHASSA layers and drop only the NSNS ones.
+  As read from the HiPS record and the paper, not from counsel.
+- Gate: `tools/photo/check_nebula_layers.py` in `build/dso_venv` (round trip, WCS, size, reader and the underlay's
+  faces decide the exit code; flux, ratios and borders are reported). `tools/photo/nebula_contact_sheet.py` writes
+  the sheets to `build/dso_evidence/`.
+- **The border table** (check [7]; reported, a side is flagged past 3 x the line's `noise_R`). Per layer, line and
+  side, the median and 90th percentile in the feather strip of what the edge steps from: `R - background_R` with
+  the underlay off, `R - border surface - underlay` (H-alpha) or `R - border surface` (the others) as drawn.
+  Flagged layers, 2026-12-12: underlay off H-alpha 19 of 26, [OIII] 13 of 21, [SII] 10 of 21; as drawn 9, 9, 6.
+  Worst side medians before (above `background_R`): Horsehead S 127 R, Heart E 72, Carina W 49 (p90 287), M8 E 60
+  (p90 368), North America S 53 (p90 183). As drawn: Orion 1.9 R at most (1.1 x noise), Carina 1.6, M8 2.2,
+  Rosette 1.1, every SHASSA field under 0.5 x noise. **Still flagged in H-alpha: the fields the underlay does not
+  resolve** (WHAM's beam): Flaming Star W 92 R (41 x; IC 410 just outside its south-east corner is smeared into
+  the underlay), Crescent E -55, Heart N -16 / E 15, Bubble 15, North America W -12, California, IC 1396,
+  Jellyfish, Cave. [OIII] and [SII] flags are small in Rayleighs (Orion [OIII] W -0.6 R against a 0.16 R noise).
 
 ### Nebula layers in exposures (`src/photo/NebulaLayers.*`, `SatelliteSimPhotoNebula.cpp`, `tools/nebula_tool`, `tools/harness/sensor_nebula_gate.py`; 2026-12-12)
 
-- The 28 layers are in every exposure (`PhotoState::wantNebulae`, on by default; `sensor set nebulae=0|1`, `sensor
-  nebula`): subs, stacks and FITS exports read the same target. Nothing is opened at start-up: the manifest is read
-  by the first exposure with nebulae on (1.9 ms), a PNG by the first exposure whose field holds its layer.
+- The 26 layers and the all-sky H-alpha underlay are in every exposure (`PhotoState::wantNebulae`, on by default;
+  `sensor set nebulae=0|1`, `sensor nebula`; the underlay has its own switch, `PhotoState::nebulaUnderlay`, `sensor
+  nebula underlay=0|1` / `sensor set underlay=`, on by default): subs, stacks and FITS exports read the same
+  target. Nothing is opened at start-up: the manifest is read by the first exposure with nebulae on, a PNG by the
+  first exposure whose field holds its layer; with the underlay on that is every exposure (one to three faces).
 - **The loader** (`photo::NebulaLayers`, no Vulkan; `NebulaTool` drives it without the app). `renderLayer` is the
   reference reader's `render_one`, operation for operation: the integer part of the scale ratio as a box pre-binning
   of the decoded image (the shipped `_q` overview from 4 up), then k x k bilinear samples per output pixel
@@ -912,17 +961,26 @@ into `PhotoTool` (`tools/photo_tool/main.cpp`, EXCLUDE_FROM_ALL, explicit source
   layer's footprint and on data. The field's trigonometry is replaced by dot products: a direction is linear in the
   output pixel, and so are its components along a layer's east / north / centre axes (both grids are central
   projections of one sphere, so a layer's footprint is a quadrilateral and its four corners bound its box).
-  `tools/photo/check_nebula_loader.py` holds the two together: 9 single-layer cases (own scale, overview, bins 2 / 3 /
-  16, magnified, SHASSA, edges) and 4 composites agree to 1e-7 of the value (float32 against float64), coverage
-  exactly.
-- **The composite** (`NebulaLayers::composite`, mirrored by `Layers.composite` in `nebula_layers.py`). Per line, the
-  layers coarsest first: `out = out (1 - alpha) + (R - background_R) x gain x alpha`, `alpha` = coverage x feather.
-  The finer layer lies over the coarser (M42 over the Horsehead field's edge): the same sky, never a sum. Each
-  line's `background_R` comes off, because a layer holds its field's diffuse sky and the app has no other diffuse
-  H-alpha: without it a layer's rectangle shows. The feather is a smoothstep of the distance to the layer's edge
-  over 5 % of its shorter side, clamped to 4 to 64 layer pixels (`PhotoState::nebulaFeather`, `sensor nebula
-  feather=`). Negative values (noise about the background) are kept: clamping would bias the mean up. `gain` is the
-  extinction at the layer's centre, frozen per raster; a layer whose centre is under the horizon is left out.
+  `tools/photo/check_nebula_loader.py` holds the two together: 13 single-layer cases (own scale, overview, bins 2 / 3 /
+  16, magnified, SHASSA, edges, the 3120 px layer's corner, three underlay faces) and 10 composites (with and
+  without the underlay, a cube corner where three faces meet, the north pole over five faces, a level-only border
+  match) agree to 1.4e-7 of the value (float32 against float64), coverage exactly.
+- **The composite** (`NebulaLayers::composite`, mirrored by `Layers.composite` in `nebula_layers.py`). Per line:
+  first the underlay's faces the field touches (H-alpha only), in the manifest's order and in ABSOLUTE Rayleighs,
+  `out = out (1 - alpha) + R x gain x alpha` with `alpha` = coverage x a smoothstep over the faces' fixed 8 pixels
+  (inside the 26 two faces share, so the cross-fade is complete and the sky has no seam at a cube edge); then the
+  layers coarsest first, `out = out (1 - alpha) + (R - B) x gain x alpha`, `alpha` = coverage x feather. The finer
+  layer lies over the coarser: the same sky, never a sum. **B is the line's border-match surface** (see "Nebula
+  emission layers"), evaluated at the layer pixel under the output pixel's centre, whenever an underlay face is
+  drawn (in `use` with a gain above 0): an H-alpha edge then fades into the underlay, an [OIII] or [SII] edge to
+  zero along its own plane. With the underlay off B is the scalar `background_R` in every line and the layers fade
+  to zero from one level, as they did before there was an underlay. The feather is a smoothstep of the distance to
+  the layer's edge over 5 % of its shorter side, clamped to 4 to 64 layer pixels (`kNebulaFeatherMaxPx`;
+  `PhotoState::nebulaFeather`, `sensor nebula feather=`). Negative values (noise about the background) are kept:
+  clamping would bias the mean up. `gain` is the extinction at the layer's centre, frozen per raster; a layer
+  whose centre is under the horizon is left out. The underlay has no centre: it takes the extinction at the
+  field's centre (one value for the frame) and is left out when that is under the horizon. `renderLayer` with a
+  negative feather leaves `cover` bare (the reader's `render_one`), which is what `NebulaTool render-one` asks.
 - **Line light to electrons** (`Instrument::lineElectronsPerPxSec`): `R x 0.018704 photons s^-1 m^-2 arcsec^-2 x
   (arcsec/px)^2 x A_eff x tau x QE_b x T_b(lambda)`, then x cos^3 of the field angle (a pixel off the axis sees less
   sky; the sky background has the same term). No magnitude and no zero point: a line is not a continuum.
@@ -1022,18 +1080,31 @@ into `PhotoTool` (`tools/photo_tool/main.cpp`, EXCLUDE_FROM_ALL, explicit source
   - M42, the Flame and the Horsehead, the Rosette, the Veil's arcs (red and teal apart), the North America, M27
     and Carina read as themselves; under a fixed mount (60 s, `widefield` binned 2) the nebulae smear along the
     same 78 px as the star trails. Where M42's layer lies over the Horsehead's there is no seam.
-  - **A layer whose footprint cuts through real emission ends in a straight edge.** The feather is 6 arcmin at
-    most (64 layer px) and what it fades is `R - background_R`, so the edge shows wherever the border is far above
-    the layer's background: the Horsehead's south and west sides (122 and 82 R above it: IC 434 runs off the 2
-    degree cut) are a plain rectangle in a 3 degree frame, and a 24 arcmin feather only softens it. The same
-    borders, in R above the background, just inside the feather: Carina W 144, M8 E 97, Flaming Star W 87, North
-    America S 68, Heart E 62, M16 E 54, M20 S 48; about 40 or under for the rest, under 4 for M27, M1, M97, the Helix and
-    the Veil. The cure is in the data (a wider cut, or a coarse all-sky H-alpha map under the layers), not here.
+  - **Edges** (`tools/photo/nebula_edge_check.py <captures dir>`: the reference reader's composite of each
+    evidence frame, and per layer, line and side the step across the feather beyond the slope on either side of
+    it, from zone medians one feather wide). Before the underlay and the wider cuts 60 of 106 borders in these
+    frames stepped by more than 3 x the line's noise, the worst 173 R (the Horsehead cut's south side, 85 x: IC 434
+    ran off it); now 15 of 64, the worst 23 R in H-alpha (North America S, where the underlay is WHAM's beam) and
+    12.6 R on the Rosette's east side (9.4 x its 1.35 R noise). Orion: no side over 8.3 R (S, 4.9 x); Carina: none
+    over 14 R (2.5 x). With the underlay switched off the same layers give 31 of 64.
+  - **What still shows at the deep stretch is a change of texture, not of level**: inside a layer the picture is
+    6 - 48 arcsec sharp, outside it the underlay is 6 arcmin (or 1 degree) smooth, and the 64-pixel feather (6.4
+    arcmin of Orion, 16 of Carina) cross-fades between them along a straight line. Carina's SHASSA layer also
+    carries its star-subtraction dots to that line. A wider cross-fade or a middle-resolution skirt would hide it
+    (open, below).
   - The layers' own marks show at a hard stretch: M27's [OIII] has a dark wedge from the core to the south-west
     and both its lines a dimple west of the core (star removal); the Horsehead's H-alpha a cross near Alnitak;
     faint backgrounds are mottled at a few R.
   - At the Tucson site of the gates the sky model reads 18.5 to 19.6 mag/arcsec^2 and buries everything but M42
     and M27 in a display stretch: the evidence frames set `sky=21.8`.
+- Open, edges: (1) the nine H-alpha fields the underlay does not resolve keep a soft edge of 10 - 90 R; the cure is
+  in the data: the builder already caches each NSNS field's `halpha_wide` cutout (the field + 2 deg at 30 arcsec),
+  which would make a middle-resolution skirt layer under each of them. (2) The feather's 64-pixel cap is still a
+  constant; with the underlay under it a wider cross-fade costs nothing in level and would soften the texture
+  line. (3) The Heart and the Soul are one field on the sky (2.7 deg apart) and still two layers. (4) The underlay
+  is sampled bilinearly from 4.6 arcmin pixels: fine for a 6 arcmin beam, facets on nothing yet seen.
+  (5) The underlay is in every exposure: gates that measure a sky level with nebulae on now hold 1 - 100 R of
+  H-alpha (0.1 % of a 21.8 mag sky per Rayleigh through R); `sensor_nebula_gate.py` is the only gate re-run.
 - Open: no PSF on this light (the layers are 10 arcsec sharp at best: on `sct8` they are already 26 px soft, on
   `landscape` they are sub-pixel and would need the star PSF); a layer magnified more than about 4 x shows its
   bilinear facets (SHASSA's 48 arcsec on anything but `landscape`); the nebulae are not in the exposure's noise

@@ -21,8 +21,13 @@ reader (tools/photo/nebula_layers.py) and compares them with what the builder le
   5. Size on disk per object and overall.
 
   6. The reader   identity on a layer's own grid, a 180 degree roll, and flux conservation when minifying.
+  7. Borders      per layer, line and side: what is left in the feather strip above background_R (what the edge
+                  steps from with nothing under it) and, for H-alpha, above the underlay + the border surface (what
+                  it steps from as drawn by default), against the line's noise. Flagged past 3 x noise, not failing.
+  8. The underlay its six faces cover the sky and agree where they overlap; it matches the calibration cutout
+                  every layer was fitted to (when build/dso_cache/layers has them).
 
-Only 1, 2, 5 and 6 decide the exit code.
+Only 1, 2, 5, 6 and 8 decide the exit code.
 """
 import json
 import math
@@ -49,7 +54,7 @@ R_SR_TO_ERG = mk.R_TO_ERG_SR         # erg cm^-2 s^-1 per (R sr) at H-alpha
 # VizieR J/A+A/397/213); T_e is 8000 K where no measurement is quoted (the prediction goes as T^-0.67: +-1000 K
 # is -+8%).
 RADIO = [
-    ("m42", 83.82, -5.39, 30.0, 361.6, 5.0, 8500.0,
+    ("orion", 83.82, -5.39, 30.0, 361.6, 5.0, 8500.0,
      "Orion A, mean of 342.6 / 382.2 / 351.5 / 369.9 Jy at 5 GHz (Mezger & Henderson 1967, Reifenstein+ 1970, "
      "Wilson+ 1970, Kuchar & Clark 1997; P03)"),
     ("m17", 275.11, -16.18, 15.0, 513.5, 5.0, 8000.0,
@@ -79,12 +84,12 @@ HALPHA = [
 # layer's "H-alpha" reads high by 1 + 0.375 [NII]/H-alpha and every ratio to it low by the same factor. Each
 # expected range below therefore runs from the published value divided by that factor up to the published value.
 RATIOS = [
-    ("m42", "oiii", ("box", 83.82, -5.39, 2.5, 3.0), (0.833 / (1 + 0.375 * 0.252), 0.833),
+    ("orion", "oiii", ("box", 83.82, -5.39, 2.5, 3.0), (0.833 / (1 + 0.375 * 0.252), 0.833),
      "0.833 observed, integrated over a 5' x 6' mosaic on the Trapezium, [NII]/H-alpha 0.252 (Sanchez et al. 2007, "
      "A&A 465, 207, Tables 1 and 3); 0.84 in a 97\" box (Weilbacher et al. 2015, Table 4)"),
-    ("m42", "sii", ("box", 83.82, -5.39, 2.5, 3.0), (0.034 / (1 + 0.375 * 0.252), 0.034),
+    ("orion", "sii", ("box", 83.82, -5.39, 2.5, 3.0), (0.034 / (1 + 0.375 * 0.252), 0.034),
      "0.034 observed in the same mosaic (Sanchez et al. 2007, Table 3)"),
-    ("m42", "oiii", ("annulus", 83.82, -5.39, 4.0, 10.0), (0.0, 0.833),
+    ("orion", "oiii", ("annulus", 83.82, -5.39, 4.0, 10.0), (0.0, 0.833),
      "no number found for 4 - 10': the ratio falls outwards (O'Dell & Harris 2010), so below the inner 0.83"),
     ("m27", "oiii", ("disc", 299.9016, 22.721, 4.5), (11.06 / 3.07 / (1 + 0.375 * 1.29), 11.06 / 2.62),
      "one slit: 5007/H-beta 11.06, H-alpha/H-beta 2.62, [NII]6584/H-alpha 0.97 (Acker et al. 1992, VizieR V/84); "
@@ -327,7 +332,7 @@ def check_ratios(L):
 # box 4" south of theta1 Ori C, H-alpha 3.358, [OIII] 5007 2.813, [SII] 6716 0.057 and 6731 0.071 of H-beta
 # (observed, not dereddened). Baldwin et al. 1991 and O'Dell & Harris 2010 give 1.73e-13 and 1.90e-13 for H-beta.
 APERTURES = [
-    ("m42", 83.8186, -5.3897 - 4.0 / 3600.0, 48.4,
+    ("orion", 83.8186, -5.3897 - 4.0 / 3600.0, 48.4,
      {"halpha": 1.623e-13 * 3.358, "oiii": 1.623e-13 * 2.813, "sii": 1.623e-13 * (0.057 + 0.071)},
      "Weilbacher et al. 2015, Table 4 (MUSE, 96.8\" box 4\" south of theta1 Ori C, observed)"),
 ]
@@ -365,6 +370,12 @@ def check_size(L):
         total += sz
         print("    %-14s %4d x %-4d %5.1f\"/px  %-18s %7.2f MB" % (
             e["id"], e["width"], e["height"], e["scale_arcsec"], "+".join(e["lines"]), sz / 1e6))
+    if L.faces:
+        sz = sum(os.path.getsize(os.path.join(L.folder, e["lines"]["halpha"][k])) for e in L.faces.values() for k in ("file", "overview"))
+        total += sz
+        e = next(iter(L.faces.values()))
+        print("    %-14s %d faces of %d x %-4d %5.1f'/px at the centre  halpha  %7.2f MB" % (
+            "underlay", len(L.faces), e["width"], e["height"], e["scale_arcsec"] / 60.0, sz / 1e6))
     total += os.path.getsize(os.path.join(L.folder, "manifest.json"))
     print("    total %.2f MB (budget %.0f MB)" % (total / 1e6, SIZE_BUDGET_MB))
     return total / 1e6 <= SIZE_BUDGET_MB
@@ -409,6 +420,131 @@ def check_reader(L):
     return ok
 
 
+BORDER_FLAG = 3.0        # a border whose median residual exceeds this many noise_R is flagged (reported, not failing)
+
+
+def check_borders(L):
+    """Every layer's four borders: what is left where the composite's feather takes the layer to its surroundings.
+    The strip is the feather's own width (5 % of the shorter side, 4 to 64 px), corners left out. Two readings:
+      underlay off  R - background_R: what the edge steps down from when it fades to zero from one level
+      as drawn      R - border surface - underlay (H-alpha) or R - border surface ([OIII], [SII]): what it steps
+                    from with the underlay on, the default
+    med / p90 are over the strip's pixels, in Rayleighs. Reported, not failing: a flag says the edge will show."""
+    print("[7] borders: residual in the feather strip, Rayleighs (median / 90th percentile per side); "
+          "* = |median| > %g x noise_R" % BORDER_FLAG)
+    flagged = {"zero": [], "underlay": []}
+    rows_out = []
+    for e in L.manifest["layers"]:
+        W, H = e["width"], e["height"]
+        F = int(min(max(0.05 * min(W, H), 4.0), nl.FEATHER_MAX_PX))
+        st = max(1, min(W, H) // 800)
+        rr, cc = np.mgrid[0:H:st, 0:W:st]
+        sides = {"N": (rr < F) & (cc >= F) & (cc < W - F), "S": (rr >= H - F) & (cc >= F) & (cc < W - F),
+                 "E": (cc < F) & (rr >= F) & (rr < H - F), "W": (cc >= W - F) & (rr >= F) & (rr < H - F)}
+        for line, ln in e["lines"].items():
+            img = L.image(e["id"], line)[::st, ::st]
+            modes = [("zero", img - ln["background_R"])]
+            if L.faces and ln.get("border_match"):
+                ring = sides["N"] | sides["S"] | sides["E"] | sides["W"]
+                res = np.full(img.shape, np.nan)
+                res[ring] = img[ring] - L.border_surface(e["id"], line, cc[ring], rr[ring])
+                if line == "halpha":
+                    ra, dec = nl.layer_pixel_to_sky(e, cc[ring], rr[ring])
+                    res[ring] -= L.underlay_at(ra, dec)
+                modes.append(("underlay", res))
+            for mode, res in modes:
+                cells, worst = [], 0.0
+                for k in "NSEW":
+                    v = res[sides[k]]
+                    v = v[np.isfinite(v)]
+                    med, p90 = (float(np.median(v)), float(np.percentile(v, 90))) if v.size else (0.0, 0.0)
+                    worst = max(worst, abs(med) / max(ln["noise_R"], 1e-6))
+                    cells.append("%s %6.1f /%6.1f" % (k, med, p90))
+                flag = worst > BORDER_FLAG
+                if flag:
+                    flagged[mode].append("%s %s" % (e["id"], line))
+                rows_out.append((mode, "    %-14s %-6s noise %5.2f  %s  worst %5.1f x%s" % (
+                    e["id"], line, ln["noise_R"], "  ".join(cells), worst, " *" if flag else "")))
+    for mode in ("zero", "underlay"):
+        print("  -- %s --" % ("underlay off: R - background_R (the edge fades to zero from one level)" if mode == "zero" else
+                              "as drawn by default: R - border surface - underlay for H-alpha, R - border surface for [OIII] and [SII]"))
+        for m, text in rows_out:
+            if m == mode:
+                print(text)
+    cnt = {ln: sum(1 for e in L.manifest["layers"] if ln in e["lines"]) for ln in ("halpha", "oiii", "sii")}
+    for mode, what in (("zero", "underlay off"), ("underlay", "as drawn")):
+        print("    flagged, %-12s: %s" % (what, ", ".join("%s %d of %d" % (
+            ln, sum(f.endswith(" " + ln) for f in flagged[mode]), cnt[ln]) for ln in ("halpha", "oiii", "sii"))))
+    if flagged["underlay"]:
+        print("    still flagged as drawn: %s" % ", ".join(flagged["underlay"]))
+
+
+def check_underlay(L, objs):
+    """The underlay's six faces: they agree with each other where they overlap (a face mislabelled or turned would
+    not), and with the calibration cutout each layer was fitted to (the same survey, fetched separately)."""
+    print("[8] the all-sky H-alpha underlay")
+    if not L.faces:
+        print("    none in the manifest")
+        return True
+    ok = True
+    faces = list(L.faces.values())
+    rng = np.random.default_rng(7)
+    v = rng.normal(size=(200000, 3))
+    v /= np.linalg.norm(v, axis=1)[:, None]
+    ra, dec = np.degrees(np.arctan2(v[:, 1], v[:, 0])) % 360.0, np.degrees(np.arcsin(v[:, 2]))
+    vals, inside = [], []
+    for e in faces:
+        col, row = nl.sky_to_layer_pixel(e, ra, dec)
+        ins = np.nan_to_num(np.minimum(np.minimum(col + 0.5, e["width"] - 0.5 - col), np.minimum(row + 0.5, e["height"] - 0.5 - row)), nan=-1.0)
+        img = L.image(e["id"], "halpha")
+        vals.append(ndimage.map_coordinates(img, [np.nan_to_num(row), np.nan_to_num(col)], order=1, mode="nearest"))
+        inside.append(ins)
+    vals, inside = np.array(vals), np.array(inside)
+    covered = (inside > 0).sum(axis=0)
+    print("    sky covered by at least one face: %.4f%% (200,000 random directions); by two or more: %.2f%%" % (
+        100.0 * (covered >= 1).mean(), 100.0 * (covered >= 2).mean()))
+    ok &= bool((covered >= 1).all())
+    worst = 0.0
+    for i in range(len(faces)):
+        for j in range(i + 1, len(faces)):
+            m = (inside[i] > 2) & (inside[j] > 2)
+            if m.sum() < 50:
+                continue
+            a, b = vals[i][m], vals[j][m]
+            r = float(np.corrcoef(np.log(a), np.log(b))[0, 1])
+            d = float(np.median(np.abs(a - b) / (0.5 * (a + b))))
+            worst = max(worst, d)
+            good = r > 0.98 and d < 0.03
+            ok &= good
+            print("    %s / %s overlap: %5d points, log-correlation %.4f, median |difference| %.2f%%  %s" % (
+                faces[i]["id"], faces[j]["id"], int(m.sum()), r, 100 * d, "ok" if good else "FAIL"))
+    cache_root = os.path.join(ROOT, "build", "dso_cache", "layers")
+    n = 0
+    for e in L.manifest["layers"]:
+        o = objs.get(e["id"])
+        wf = mk.wide_fov(o["fov"]) if o else 0.0
+        ncal = int(round(wf * 60.0))
+        path = os.path.join(cache_root, e["id"], "cal_%.5fdeg_%d.fits" % (wf, ncal))
+        if not o or not os.path.isfile(path):
+            continue
+        cal, _ = mk.read_fits(path)
+        cs = math.degrees(2.0 * math.tan(math.radians(wf / 2.0)) / ncal)
+        yy, xx = np.mgrid[10:ncal - 10:6, 10:ncal - 10:6]
+        c = ncal / 2.0 - 1.0
+        ra_, dec_ = nl._tan_to_sky(-np.radians((xx - c) * cs), np.radians((yy - c) * cs), o["ra"], o["dec"])
+        u, t = L.underlay_at(ra_, dec_), cal[yy, xx]
+        r = float(np.corrcoef(np.log(np.maximum(u.ravel(), 0.05)), np.log(np.maximum(t.ravel(), 0.05)))[0, 1])
+        d = float(np.median(u - t))
+        good = r > 0.98 or float(np.std(t)) < 0.05
+        ok &= good
+        n += 1
+        print("    %-14s underlay against its calibration cutout: log-correlation %.4f, median difference %+.2f R  %s" % (
+            e["id"], r, d, "ok" if good else "FAIL"))
+    if not n:
+        print("    (no calibration cutouts in build/dso_cache/layers: the comparison with them is skipped)")
+    return ok
+
+
 def main():
     L = nl.Layers()
     with open(os.path.join(ROOT, "data", "dso_nebula_layers.json"), encoding="utf-8") as f:
@@ -427,7 +563,9 @@ def main():
     check_ratios(L)
     ok &= check_size(L)
     ok &= check_reader(L)
-    print("RESULT: %s" % ("PASS (round trip, WCS, size, reader)" if ok else "FAIL"))
+    check_borders(L)
+    ok &= check_underlay(L, objs)
+    print("RESULT: %s" % ("PASS (round trip, WCS, size, reader, underlay)" if ok else "FAIL"))
     return 0 if ok else 1
 
 

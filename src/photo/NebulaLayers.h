@@ -18,6 +18,12 @@
 //   Minifying: decode to linear first, box-average by the integer part of the scale ratio (the shipped 4 x 4
 //       overview when that is 4 or more), then k x k bilinear samples per output pixel. Never average stored codes.
 //   Overlap: the finer layer lies over the coarser (the same sky, never a sum).
+//   Underlay (manifest "underlay"): the all-sky H-alpha map as six cube faces, each read like a layer (TAN about its
+//       centre, 92 degrees wide, so neighbours overlap). composite() lays the faces it is given down first, in
+//       ABSOLUTE Rayleighs, and then takes each layer's lines minus their border-match surface (what the line reads
+//       along the layer's border above the underlay for H-alpha, above zero for [OIII] and [SII], bilinear in the
+//       layer's pixel) instead of minus background_R: an H-alpha edge fades into the underlay, the others to zero
+//       along a plane.
 
 #include <cstddef>
 #include <cstdint>
@@ -42,6 +48,10 @@ struct NebulaLineInfo
     double wavelengthNm = 0.0, peakR = 0.0, backgroundR = 0.0, noiseR = 0.0;
     bool clips = false;            // the source is flat-topped in this line: the core is a lower limit
     double plateauArcmin2 = 0.0;   // ... over this much sky
+    // The manifest's border_match: S = s0 + s1 u + s2 v + s3 u v Rayleighs, u = (col - (width - 1)/2) / (width/2),
+    // v = (row - (height - 1)/2) / (height/2). What comes off instead of backgroundR where the underlay is drawn.
+    bool hasBorderMatch = false;
+    double borderMatch[4] = {0, 0, 0, 0};
 };
 
 struct NebulaLayerInfo
@@ -53,8 +63,13 @@ struct NebulaLayerInfo
     NebulaLineInfo line[kNebulaLines];
     double centre[3] = {0, 0, 1}, east[3] = {1, 0, 0}, north[3] = {0, 1, 0}; // unit vectors, ICRS
     double halfDiagRad = 0.0;                                               // the footprint's bounding radius
-    double featherPx(double fraction) const;                                // the feather's width in layer pixels
+    bool underlay = false;      // a face of the all-sky underlay: absolute Rayleighs, under every layer
+    double edgePx = 0.0;        // ... and its fixed edge weight (the manifest's underlay.feather_px)
+    // The feather's width in layer pixels: clamp(fraction x the shorter side, 4, kNebulaFeatherMaxPx); a face of the
+    // underlay has its own fixed width whatever is asked.
+    double featherPx(double fraction) const;
 };
+constexpr double kNebulaFeatherMaxPx = 64.0;
 
 // An output grid. right / up / fwd are orthonormal (ICRS): image right, image up, the boresight.
 struct NebulaView
@@ -74,6 +89,7 @@ struct NebulaRender
     int x0 = 0, y0 = 0, w = 0, h = 0;
     std::vector<float> value; // the mean of the valid samples, Rayleighs (0 where none); nothing subtracted
     std::vector<float> cover; // the fraction of the pixel's samples on the layer's data, x the feather when asked
+    std::vector<float> surface; // the line's border-match surface under each pixel's centre, when asked (else empty)
     int bin = 1, samples = 1; // what was used: the pre-binning (>= 4: the overview) and k
 };
 
@@ -84,20 +100,30 @@ class NebulaLayers
     bool open(const std::string &folder, std::string *err = nullptr);
     bool isOpen() const { return !layers_.empty(); }
     const std::string &folder() const { return folder_; }
+    // The layers, then the underlay's faces (NebulaLayerInfo::underlay): indices into this are what every call takes.
     const std::vector<NebulaLayerInfo> &layers() const { return layers_; }
+    int layerCount() const { return layerCount_; }                  // without the underlay's faces
+    bool hasUnderlay() const { return (int)layers_.size() > layerCount_; }
+    const std::string &underlayName() const { return underlayName_; }
     int find(const std::string &id) const;                // -1 = none
     int findCatalogId(const std::string &catalogId) const; // the layer that carries a dso_catalog.json id; -1 = none
     double wavelengthNm(int line) const { return wavelengthNm_[line]; }
 
     // The layers within radiusRad of a direction (plus their own bounding radius) that carry `line` (-1: any),
     // finest pixel first (the reference reader's covering()).
+    // The underlay's faces are not among them:
     std::vector<int> covering(const double dir[3], double radiusRad, int line = -1) const;
+    // The underlay's faces within radiusRad of a direction, in the manifest's order (the reader's underlay_covering()).
+    std::vector<int> underlayCovering(const double dir[3], double radiusRad) const;
 
     // The reference reader's render_one() on the rectangle [x0, x1) x [y0, y1) of the view, cut to the layer's
     // bounding box there. featherFraction > 0 multiplies `cover` by a smoothstep of the distance to the layer's
-    // edge (NebulaLayerInfo::featherPx), evaluated at the pixel's centre. False: the line is absent or a file failed.
+    // edge (NebulaLayerInfo::featherPx), evaluated at the pixel's centre; an underlay face has its own edge weight at
+    // any fraction >= 0, and a negative fraction leaves `cover` bare (the reader's render_one). False: the line is
+    // absent or a file failed.
+    // borderSurface fills NebulaRender::surface where the line has a border match.
     bool renderLayer(int layer, int line, const NebulaView &view, int x0, int y0, int x1, int y1, NebulaRender &out,
-                     double featherFraction = 0.0, std::string *err = nullptr);
+                     double featherFraction = 0.0, std::string *err = nullptr, bool borderSurface = false);
 
     // Every layer on a rectangle, as electrons per pixel per second per band.
     struct CompositeParams
@@ -105,9 +131,11 @@ class NebulaLayers
         int x0 = 0, y0 = 0, x1 = 0, y1 = 0;      // the rectangle (it may reach outside the sensor: a margin)
         int bands = 1;
         double k[kNebulaLines][3] = {};          // electrons / px / s per Rayleigh: [line][band]
-        std::vector<int> use;                    // layer indices (any order)
+        std::vector<int> use;                    // layer indices (any order); underlay faces among them are drawn first
         std::vector<double> gain;                // per entry of `use`: a transmission (empty = 1)
-        bool subtractBackground = true;          // each line's background_R comes off: a layer holds its field's diffuse sky
+        // Each line's background comes off a layer (it holds its field's diffuse sky): its border-match surface
+        // when an underlay face is in `use` with a gain above 0, else background_R. Nothing comes off the underlay.
+        bool subtractBackground = true;
         double featherFraction = 0.05;           // the edge fades over this fraction of the layer's shorter side
         bool pixelSolidAngle = true;             // x cos^3 of the field angle: a pixel off the axis sees less sky
     };
@@ -127,8 +155,9 @@ class NebulaLayers
         double decodeMs = 0.0, resampleMs = 0.0;
         int decodes = 0;
     };
-    // Per line: the layers coarsest first, out = out (1 - alpha) + (R - background) gain alpha with alpha = coverage
-    // x feather; then planes[b] += k[line][b] x that. Lines with no response in any band are not opened.
+    // Per line: the underlay's faces (absolute), then the layers coarsest first, out = out (1 - alpha) +
+    // (R - background) gain alpha with alpha = coverage x feather; then planes[b] += k[line][b] x that. Lines with
+    // no response in any band are not opened.
     bool composite(const NebulaView &view, const CompositeParams &p, Composite &out, std::string *err = nullptr);
 
     // Decoded images are kept (full layers, overviews, pre-binned copies) up to this many bytes, least recently
@@ -161,6 +190,8 @@ class NebulaLayers
 
     std::string folder_;
     std::vector<NebulaLayerInfo> layers_;
+    int layerCount_ = 0;
+    std::string underlayName_;
     double wavelengthNm_[kNebulaLines] = {656.28, 500.68, 672.4};
     struct Entry
     {

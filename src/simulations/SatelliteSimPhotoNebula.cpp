@@ -49,7 +49,9 @@ struct SatelliteSim::PhotoState::Nebula
     bool built = false;
     int batches = 0;
     bool fieldStatic = true;
-    std::vector<int> hit;            // the layers the field touches at its start, middle or end
+    std::vector<int> hit;            // the layers the field touches at its start, middle or end, then the underlay's faces
+    int underlayFaces = 0;           // ... how many of them are faces (0: the underlay is off, absent or has no response)
+    double underlayGain = 0.0;       // the transmission the first raster gave the underlay (at the field's centre)
     double k[photo::kNebulaLines][3] = {}; // electrons / px / s per Rayleigh: [line][band]
     bool anyResponse = false;
     // The raster in use: its box in target pixels when it was made (it may reach outside the target: the margin of
@@ -121,16 +123,18 @@ bool SatelliteSim::PhotoState::Nebula::raster(SatelliteSim &sim, PhotoState &P, 
     for (int l = 0; l < photo::kNebulaLines; ++l)
         for (int b = 0; b < 3; ++b) cp.k[l][b] = k[l][b];
     cp.featherFraction = P.nebulaFeather;
-    // Extinction at each layer's centre, frozen for this raster; a layer under the horizon is left out.
+    // Extinction at each layer's centre, frozen for this raster; a layer under the horizon is left out. The
+    // underlay has no centre of its own: the field's (one value for the frame, as a layer has one for its field).
     const double sinLimb = -std::sqrt(std::max(0.0, 1.0 - std::pow(satphot::kEarthRadiusM / std::max(P.obsR, satphot::kEarthRadiusM), 2.0)));
     for (const int li : hit)
     {
         const photo::NebulaLayerInfo &L = lib.layers()[(size_t)li];
-        const glm::dvec3 d(L.centre[0], L.centre[1], L.centre[2]);
+        const glm::dvec3 d = L.underlay ? glm::normalize(B.z) : glm::dvec3(L.centre[0], L.centre[1], L.centre[2]);
         double g = 0.0;
         if (glm::dot(d, obs.ez) >= sinLimb) g = std::pow(10.0, -0.4 * atmExtinctionMag(obs.obsEci, d, 0.0, kExt));
         cp.use.push_back(li);
         cp.gain.push_back(g);
+        if (L.underlay && rasters == 0) underlayGain = g;
     }
     photo::NebulaLayers::Composite c;
     std::string err;
@@ -206,6 +210,8 @@ void SatelliteSim::PhotoState::nebulaBegin(SatelliteSim &sim)
     N.built = false;
     N.batches = 0;
     N.hit.clear();
+    N.underlayFaces = 0;
+    N.underlayGain = 0.0;
     N.tiles.clear(); // begin() dropped every image layer (layersReset)
     N.haveRaster = false;
     N.rasters = N.stamps = N.layersFailed = 0;
@@ -246,6 +252,10 @@ void SatelliteSim::PhotoState::nebulaBegin(SatelliteSim &sim)
         for (const Basis *b : {&Bm, &B1})
             if (!pixelOf(*b, d, x, y) || std::abs(x - cornersX[c]) + std::abs(y - cornersY[c]) >= 0.05) N.fieldStatic = false;
     }
+    // The underlay's faces too (they follow the layers in the library's list). They are listed even when H-alpha
+    // reaches no band (an [OIII] filter): the composite then opens none of them, and the layers' other lines still
+    // take their border surfaces, as they do in every other filter.
+    const bool under = nebulaUnderlay && N.lib.hasUnderlay();
     std::vector<char> in(N.lib.layers().size(), 0);
     for (const Basis *b : {&B0, &Bm, &B1})
     {
@@ -254,9 +264,15 @@ void SatelliteSim::PhotoState::nebulaBegin(SatelliteSim &sim)
         for (int k = 0; k < 4; ++k) rad = std::max(rad, std::acos(std::clamp(glm::dot(c, dirOfPx(*b, cornersX[k], cornersY[k])), -1.0, 1.0)));
         const double cd[3] = {c.x, c.y, c.z};
         for (const int li : N.lib.covering(cd, rad + 1024.0 / f)) in[(size_t)li] = 1;
+        if (under)
+            for (const int li : N.lib.underlayCovering(cd, rad + 1024.0 / f)) in[(size_t)li] = 1;
     }
     for (size_t i = 0; i < in.size(); ++i)
-        if (in[i]) N.hit.push_back((int)i);
+        if (in[i])
+        {
+            N.hit.push_back((int)i);
+            N.underlayFaces += N.lib.layers()[i].underlay ? 1 : 0;
+        }
     N.built = true;
 }
 
@@ -336,7 +352,7 @@ struct SatelliteSim::PhotoState::NebulaSource final : SourceProvider
         // Stamps a pixel apart along the path, or half a layer pixel apart where the layers are coarser than the
         // target (a 6 arcsec layer on a 0.4 arcsec pixel is smooth over 8 px): at most 256.
         double finest = 1e30;
-        for (const int li : N.hit) finest = std::min(finest, N.lib.layers()[(size_t)li].scaleArcsec);
+        for (const int li : N.hit) finest = std::min(finest, N.lib.layers()[(size_t)li].scaleArcsec * (N.lib.layers()[(size_t)li].underlay ? 0.25 : 1.0));
         const double spacing = std::max(1.0, 0.5 * finest / P.cur().plateScaleArcsec(P.bin));
         const int m = (int)std::clamp(std::ceil(std::max(std::abs(xb - xa), std::abs(yb - ya)) / spacing), 1.0, 256.0);
         for (int j = 0; j < m; ++j)
@@ -375,6 +391,7 @@ nlohmann::json SatelliteSim::PhotoState::nebulaJson() const
     nlohmann::json j;
     j["enabled"] = wantNebulae;
     j["feather"] = nebulaFeather;
+    j["underlay"] = nebulaUnderlay;
     const photo::Instrument &I = cur();
     // The conversion, whether or not anything is loaded: each line through each band of this instrument.
     static const double kLambda[photo::kNebulaLines] = {656.28, 500.68, 672.4};
@@ -400,7 +417,9 @@ nlohmann::json SatelliteSim::PhotoState::nebulaJson() const
     const Nebula &N = *nebula;
     j["loaded"] = N.lib.isOpen();
     j["dir"] = N.dir;
-    j["layers"] = N.lib.layers().size();
+    j["layers"] = N.lib.layerCount();
+    j["underlay_loaded"] = N.lib.hasUnderlay();
+    if (N.lib.hasUnderlay()) j["underlay_name"] = N.lib.underlayName();
     j["manifest_ms"] = N.loadMs;
     if (!N.note.empty()) j["note"] = N.note;
     j["cache"] = {{"bytes", N.lib.cacheBytes()}, {"limit_bytes", N.lib.cacheLimit()}, {"decodes", N.lib.decodes()}, {"decode_ms_total", N.lib.decodeMsTotal()}};
@@ -420,11 +439,20 @@ nlohmann::json SatelliteSim::PhotoState::nebulaJson() const
     e["box"] = {N.bx, N.by, N.bw, N.bh};
     e["e_per_s"] = {N.rateTotal[0], N.rateTotal[1], N.rateTotal[2]};
     if (!N.error.empty()) e["error"] = N.error;
+    // The underlay in this exposure: how many of its faces the field touches, what they put in, their transmission.
+    {
+        double ue[3] = {0, 0, 0};
+        for (const Nebula::Used &u : N.used)
+            if (u.layer >= N.lib.layerCount())
+                for (int b = 0; b < 3; ++b) ue[b] += u.electrons[b];
+        e["underlay"] = {{"faces", N.underlayFaces}, {"transmission", N.underlayGain}, {"e_per_s", {ue[0], ue[1], ue[2]}}};
+    }
     // The layers in the field, with what the data cannot claim (the manifest's caveat, the lines that clip).
     nlohmann::json arr = nlohmann::json::array();
     for (const int li : N.hit)
     {
         const photo::NebulaLayerInfo &L = N.lib.layers()[(size_t)li];
+        if (L.underlay) continue;
         nlohmann::json o = {{"id", L.id}, {"name", L.name}, {"source", L.source}, {"scale_arcsec", L.scaleArcsec},
                             {"size_px", {L.width, L.height}}, {"ra", L.raDeg}, {"dec", L.decDeg}, {"catalog", L.catalog}};
         if (!L.caveat.empty()) o["caveat"] = L.caveat;
@@ -454,7 +482,7 @@ nlohmann::json SatelliteSim::PhotoState::nebulaJson() const
     return j;
 }
 
-// ── Harness: sensor nebula [on|off|list] [feather=] [cache=<MB>] [flush=1] ────────────────────────────────────────
+// ── Harness: sensor nebula [on|off|list] [underlay=0|1] [feather=] [cache=<MB>] [flush=1] ────────────────────────────────────────
 harness::Status SatelliteSim::PhotoState::harnessNebula(SatelliteSim &sim, harness::Active &a)
 {
     using harness::Status;
@@ -466,10 +494,11 @@ harness::Status SatelliteSim::PhotoState::harnessNebula(SatelliteSim &sim, harne
     else if (what == "off" || what == "0") wantNebulae = false;
     else if (!what.empty() && what != "list" && what != "state")
     {
-        a.error = "sensor nebula: [on|off|list] [feather=<0..0.5>] [cache=<MB>] [flush=1]";
+        a.error = "sensor nebula: [on|off|list] [underlay=0|1] [feather=<0..0.5>] [cache=<MB>] [flush=1]";
         return Status::Error;
     }
     if (c.has("feather")) nebulaFeather = std::clamp(c.num("feather", 0.05), 0.0, 0.5);
+    if (c.has("underlay")) nebulaUnderlay = c.flag("underlay", true);
     if (c.has("cache")) N.lib.setCacheLimit((size_t)(std::clamp(c.num("cache", 256.0), 0.0, 8192.0) * 1048576.0));
     if (c.flag("flush", false)) N.lib.clearCache();
     if (what == "list")
@@ -478,6 +507,7 @@ harness::Status SatelliteSim::PhotoState::harnessNebula(SatelliteSim &sim, harne
         nlohmann::json arr = nlohmann::json::array();
         for (const photo::NebulaLayerInfo &L : N.lib.layers())
         {
+            if (L.underlay) continue;
             nlohmann::json lines = nlohmann::json::array();
             for (int l = 0; l < photo::kNebulaLines; ++l)
                 if (L.line[l].present) lines.push_back(photo::nebulaLineKey(l));

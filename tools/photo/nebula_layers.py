@@ -29,6 +29,12 @@ CONVENTIONS
       pixel edges); `coverage` is the fraction of a pixel's samples that did.
   Overlap: where two layers cover the same sky, the one with the finer pixel wins (it is the same sky, never a sum).
   Negative values are noise about the background and are kept: clamp after resampling, if at all.
+  Underlay (manifest "underlay"): the all-sky H-alpha map as six cube faces, each an entry like a layer (TAN about
+      its centre, 92 degrees wide so neighbours overlap). With it on, composite() lays the faces down first in
+      ABSOLUTE Rayleighs (edge weight over a fixed "feather_px"), then each layer's lines minus their
+      "border_match" surface instead of background_R: the surface is what the line reads along the layer's border
+      above the underlay (H-alpha) or above zero ([OIII], [SII]: they have no underlay), bilinear in the layer's
+      pixel, so an H-alpha edge fades into the underlay and the others to zero without a step.
 """
 import argparse
 import json
@@ -44,6 +50,7 @@ ROOT = os.path.dirname(os.path.dirname(HERE))
 ARCSEC = math.pi / 648000.0
 R_TO_PHOTONS = 1.0e10 / (4.0 * math.pi) * ARCSEC ** 2          # photons s^-1 m^-2 arcsec^-2 per Rayleigh
 H_C = 6.62607015e-34 * 2.99792458e8                             # J m
+FEATHER_MAX_PX = 64.0                                           # a layer's edge fades over at most this many of its pixels
 
 
 def decode(code, a, b, c):
@@ -121,7 +128,13 @@ class Layers:
         with open(os.path.join(self.folder, "manifest.json"), encoding="utf-8") as f:
             self.manifest = json.load(f)
         self.entries = {e["id"]: e for e in self.manifest["layers"]}
+        self.underlay = self.manifest.get("underlay") or {}
+        self.faces = {e["id"]: e for e in self.underlay.get("faces", [])}
         self._cache = {}
+
+    def entry(self, obj_id):
+        """A layer's manifest entry, or an underlay face's."""
+        return self.entries[obj_id] if obj_id in self.entries else self.faces[obj_id]
 
     def wavelength_nm(self, line):
         return self.manifest["lines"][line]["wavelength_nm"]
@@ -138,7 +151,7 @@ class Layers:
         """The decoded layer (float64 Rayleighs, NaN = no data; row 0 = north, col 0 = east)."""
         key = (obj_id, line, overview)
         if key not in self._cache:
-            ln = self.entries[obj_id]["lines"][line]
+            ln = self.entry(obj_id)["lines"][line]
             code = read_png16(os.path.join(self.folder, ln["overview" if overview else "file"]))
             self._cache[key] = decode(code, ln["a"], ln["b"], ln["c"])
         return self._cache[key]
@@ -157,9 +170,43 @@ class Layers:
                 out.append(e)
         return [e["id"] for e in sorted(out, key=lambda e: e["scale_arcsec"])]
 
+    def underlay_covering(self, ra, dec, radius_deg, line="halpha"):
+        """Ids of the underlay's faces within radius of a point, in the manifest's order (none for another line)."""
+        out = []
+        for e in self.faces.values():
+            if line not in e["lines"]:
+                continue
+            c = (math.sin(math.radians(dec)) * math.sin(math.radians(e["dec"])) + math.cos(math.radians(dec)) *
+                 math.cos(math.radians(e["dec"])) * math.cos(math.radians(ra - e["ra"])))
+            sep = math.acos(max(-1.0, min(1.0, c)))
+            hx = 0.5 * e["width"] * e["scale_arcsec"] * ARCSEC
+            hy = 0.5 * e["height"] * e["scale_arcsec"] * ARCSEC
+            if sep <= math.radians(radius_deg) + math.atan(math.hypot(hx, hy)) + e["scale_arcsec"] * ARCSEC:
+                out.append(e["id"])
+        return out
+
+    def underlay_at(self, ra, dec, line="halpha"):
+        """The underlay at sky positions (degrees), Rayleighs: one bilinear sample of the face the point lies
+        deepest inside (the composite's cross-fade between faces is not reproduced: the faces agree where they
+        overlap to the interpolation). NaN where there is no underlay."""
+        ra, dec = np.asarray(ra, float), np.asarray(dec, float)
+        out = np.full(ra.shape, np.nan)
+        best = np.full(ra.shape, 0.0)
+        for i, e in self.faces.items():
+            if line not in e["lines"]:
+                continue
+            col, row = sky_to_layer_pixel(e, ra, dec)
+            inside = np.minimum(np.minimum(col + 0.5, e["width"] - 0.5 - col), np.minimum(row + 0.5, e["height"] - 0.5 - row))
+            take = np.nan_to_num(inside, nan=-1.0) > best
+            if take.any():
+                img = self.image(i, line)
+                out[take] = ndimage.map_coordinates(np.nan_to_num(img, nan=0.0), [row[take], col[take]], order=1, mode="nearest")
+                best[take] = inside[take]
+        return out
+
     def render_one(self, obj_id, line, ra, dec, roll, scale, width, height):
         """One layer onto the field. Returns (Rayleighs with NaN outside the layer, coverage 0..1)."""
-        e = self.entries[obj_id]
+        e = self.entry(obj_id)
         ratio = scale / e["scale_arcsec"]
         m = max(1, int(math.floor(ratio)))
         if m >= 4:                                               # the shipped overview, then the rest
@@ -215,30 +262,64 @@ class Layers:
         """The app's edge weight of one layer on the field (src/photo/NebulaLayers.cpp): a smoothstep of the
         distance from the layer's edge, in layer pixels, over clamp(fraction x the shorter side, 4, 64) pixels,
         taken at each field pixel's centre."""
-        e = self.entries[obj_id]
-        if fraction <= 0.0:
+        e = self.entry(obj_id)
+        if obj_id in self.faces:                                  # an underlay face: a fixed width, whatever is asked
+            px = float(self.underlay.get("feather_px", 0.0))
+        else:
+            px = min(max(fraction * min(e["width"], e["height"]), 4.0), FEATHER_MAX_PX) if fraction > 0.0 else 0.0
+        if px <= 0.0:
             return np.ones((height, width))
-        ys, xs = np.mgrid[0:height, 0:width].astype(float)
-        r_, d_ = field_to_sky(ra, dec, roll, scale, width, height, xs, ys)
-        col, row = sky_to_layer_pixel(e, r_, d_)
+        col, row = self.pixel_centres(obj_id, ra, dec, roll, scale, width, height)
         edge = np.minimum(np.minimum(col + 0.5, e["width"] - 0.5 - col), np.minimum(row + 0.5, e["height"] - 0.5 - row))
-        t = np.clip(np.nan_to_num(edge, nan=0.0) / min(max(fraction * min(e["width"], e["height"]), 4.0), 64.0), 0.0, 1.0)
+        t = np.clip(np.nan_to_num(edge, nan=0.0) / px, 0.0, 1.0)
         return t * t * (3.0 - 2.0 * t)
 
+    def pixel_centres(self, obj_id, ra, dec, roll, scale, width, height):
+        """The layer pixel (col, row) under each field pixel's centre."""
+        ys, xs = np.mgrid[0:height, 0:width].astype(float)
+        r_, d_ = field_to_sky(ra, dec, roll, scale, width, height, xs, ys)
+        return sky_to_layer_pixel(self.entry(obj_id), r_, d_)
+
+    def border_surface(self, obj_id, line, col, row):
+        """A layer line's "border_match" surface at layer pixels (col, row), in Rayleighs: s0 + s1 u + s2 v + s3 u v
+        with u = (col - (width - 1)/2) / (width/2) and v = (row - (height - 1)/2) / (height/2). None: no surface."""
+        e = self.entry(obj_id)
+        m = e["lines"][line].get("border_match")
+        if not m:
+            return None
+        s = m["surface"]
+        u = (np.asarray(col, float) - (e["width"] - 1) / 2.0) / (e["width"] / 2.0)
+        v = (np.asarray(row, float) - (e["height"] - 1) / 2.0) / (e["height"] / 2.0)
+        return s[0] + s[1] * u + s[2] * v + s[3] * u * v
+
     def composite(self, ra, dec, roll, scale, width, height, line, feather=0.05, subtract_background=True, ids=None,
-                  gains=None):
-        """What the app's exposure holds of a line, in Rayleighs (0 where no layer reaches): the layers coarsest
-        first, out = out (1 - alpha) + (R - background_R) gain alpha, alpha = coverage x feather. The finer layer
-        lies over the coarser; a layer's own diffuse sky (background_R) is taken off; its edge fades out."""
+                  gains=None, underlay=True, underlay_gain=1.0):
+        """What the app's exposure holds of a line, in Rayleighs (0 where nothing reaches). With the underlay (H-alpha
+        only, when the manifest has one): its faces first in absolute Rayleighs, out = out (1 - alpha) + R gain alpha
+        with alpha = coverage x the faces' fixed edge weight. Then the layers coarsest first,
+        out = out (1 - alpha) + (R - B) gain alpha, alpha = coverage x feather: the finer layer lies over the
+        coarser and its edge fades out. B is the line's border_match surface when the underlay is drawn (so an
+        H-alpha edge meets the underlay, an [OIII] or [SII] edge meets zero along a tilted plane) and
+        background_R otherwise (the edge meets zero from one level)."""
         radius = 0.7072 * max(width, height) * scale / 3600.0
         ids = ids if ids is not None else self.covering(ra, dec, radius, line)
         ids = sorted([i for i in ids if line in self.entries[i]["lines"]],
                      key=lambda i: (-self.entries[i]["scale_arcsec"], list(self.entries).index(i)))
         out = np.zeros((height, width))
+        match = bool(underlay and underlay_gain > 0.0 and self.underlay_covering(ra, dec, radius, "halpha"))
+        faces = self.underlay_covering(ra, dec, radius, line) if match else []
+        for i in faces:
+            one, c = self.render_one(i, line, ra, dec, roll, scale, width, height)
+            alpha = c * self.feather(i, ra, dec, roll, scale, width, height)
+            out = np.where(alpha > 0, out * (1.0 - alpha) + np.nan_to_num(one, nan=0.0) * underlay_gain * alpha, out)
         for i in ids:
             one, c = self.render_one(i, line, ra, dec, roll, scale, width, height)
             alpha = c * self.feather(i, ra, dec, roll, scale, width, height, feather)
             bg = self.entries[i]["lines"][line]["background_R"] if subtract_background else 0.0
+            if match and subtract_background:
+                col, row = self.pixel_centres(i, ra, dec, roll, scale, width, height)
+                surf = self.border_surface(i, line, col, row)
+                bg = bg if surf is None else np.nan_to_num(surf, nan=0.0)
             val = (np.nan_to_num(one, nan=0.0) - bg) * (1.0 if gains is None else gains.get(i, 1.0))
             out = np.where(alpha > 0, out * (1.0 - alpha) + val * alpha, out)
         return out

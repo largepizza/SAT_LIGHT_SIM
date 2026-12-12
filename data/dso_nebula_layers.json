@@ -8,8 +8,7 @@
   "shassa": "SHASSA continuum-subtracted H-alpha (48 arcsec pixels, clips near 9.5 kR): the six objects NSNS does not cover"
  },
  "objects": [
-  {"id":"m42","name":"Orion Nebula, M43 and the Running Man","catalog":["NGC1976","NGC1982","NGC1977"],"ra":83.82,"dec":-5.15,"fov":2.0,"scale":6.0,"source":"nsns","caveat":"Within 3 arcmin of theta1 Ori C no line is verified. H-alpha is flat-topped at 128 kR. Star light of the Trapezium and of theta2 Ori A / B remains in the source's [OIII] and [SII]: the Trapezium is a refilled 54 arcsec disc with a bright rim in [OIII], theta2 Ori A / B remain in [SII], and peak_R of both lines is star light. Against a published MUSE aperture (97 arcsec box) the layers read 1.29 x (H-alpha), 2.9 x ([OIII]) and 8.9 x ([SII]); the stars explain most of the [SII] excess and little of the [OIII] excess, the rest is open."},
-  {"id":"horsehead","name":"Horsehead and Flame","catalog":["IC0434","NGC2024"],"ra":85.3,"dec":-2.2,"fov":2.0,"scale":6.0,"source":"nsns","caveat":"[OIII] peak_R is the halo of Alnitak / sigma Ori, not nebula."},
+  {"id":"orion","name":"Orion: M42, M43, the Running Man, the Flame, the Horsehead and IC 434","catalog":["NGC1976","NGC1982","NGC1977","IC0434","NGC2024"],"ra":84.56,"dec":-3.7,"fov":5.2,"scale":6.0,"source":"nsns","caveat":"Within 3 arcmin of theta1 Ori C no line is verified. H-alpha is flat-topped at 128 kR. Star light of the Trapezium and of theta2 Ori A / B remains in the source's [OIII] and [SII]: the Trapezium is a refilled 54 arcsec disc with a bright rim in [OIII], theta2 Ori A / B remain in [SII], and peak_R of both lines is star light. Against a published MUSE aperture (97 arcsec box) the layers read 1.29 x (H-alpha), 2.9 x ([OIII]) and 8.9 x ([SII]); the stars explain most of the [SII] excess and little of the [OIII] excess, the rest is open. [OIII] near Alnitak and sigma Ori is the halo of those stars, not nebula."},
   {"id":"rosette","name":"Rosette Nebula","catalog":["NGC2238","NGC2237","NGC2239","NGC2246"],"ra":97.98,"dec":4.95,"fov":2.2,"scale":6.0,"source":"nsns"},
   {"id":"north_america","name":"North America and Pelican","catalog":["NGC7000","IC5070"],"ra":313.9,"dec":44.3,"fov":4.0,"scale":8.0,"source":"nsns"},
   {"id":"veil","name":"Veil Nebula (Cygnus Loop)","catalog":["NGC6960","NGC6992","NGC6995","NGC6979"],"ra":312.75,"dec":30.9,"fov":3.8,"scale":8.0,"source":"nsns"},
@@ -31,10 +30,9 @@
   {"id":"cave","name":"Cave Nebula","catalog":["C009"],"ra":344.2,"dec":62.6,"fov":1.2,"scale":6.0,"source":"nsns"},
   {"id":"wizard","name":"Wizard Nebula","catalog":["NGC7380"],"ra":341.84,"dec":58.13,"fov":1.0,"scale":6.0,"source":"nsns"},
   {"id":"flaming_star","name":"Flaming Star Nebula","catalog":["IC0405"],"ra":79.2,"dec":34.3,"fov":1.6,"scale":6.0,"source":"nsns"},
-  {"id":"m8","name":"Lagoon Nebula","catalog":["NGC6523"],"ra":270.92,"dec":-24.38,"fov":1.6,"scale":48.0,"source":"shassa","nsns_covered":false},
-  {"id":"m20","name":"Trifid Nebula","catalog":["NGC6514"],"ra":270.6,"dec":-23.0,"fov":1.0,"scale":48.0,"source":"shassa","nsns_covered":false},
+  {"id":"m8","name":"Lagoon and Trifid Nebulae","catalog":["NGC6523","NGC6514"],"ra":271.0,"dec":-23.8,"fov":4.0,"scale":48.0,"source":"shassa","nsns_covered":false},
   {"id":"helix","name":"Helix Nebula","catalog":["NGC7293"],"ra":337.4107,"dec":-20.8373,"fov":1.0,"scale":48.0,"source":"shassa","nsns_covered":false},
-  {"id":"carina","name":"Carina Nebula","catalog":["NGC3372"],"ra":161.26,"dec":-59.87,"fov":3.2,"scale":48.0,"source":"shassa","nsns_covered":false},
+  {"id":"carina","name":"Carina Nebula","catalog":["NGC3372"],"ra":161.0,"dec":-59.7,"fov":5.2,"scale":48.0,"source":"shassa","nsns_covered":false},
   {"id":"tarantula","name":"Tarantula Nebula","catalog":["NGC2070"],"ra":84.68,"dec":-69.1,"fov":1.6,"scale":48.0,"source":"shassa","nsns_covered":false},
   {"id":"cats_paw","name":"Cat's Paw Nebula","catalog":["NGC6334"],"ra":260.2,"dec":-35.95,"fov":1.6,"scale":48.0,"source":"shassa","nsns_covered":false}
  ]

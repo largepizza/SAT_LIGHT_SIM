@@ -4,10 +4,11 @@
 //   NebulaTool render-one <folder> <id> <line> <ra> <dec> <roll> <arcsecPerPx> <w> <h> <out.f32>
 //       one layer, one line, as the reference reader's render_one(): two float32 planes, w x h each, row 0 at the
 //       top: Rayleighs (NaN where the layer has no data) and coverage.
-//   NebulaTool composite <folder> <ra> <dec> <roll> <arcsecPerPx> <w> <h> <out.f32> [feather=0.05] [background=1]
-//       every layer on the field, backgrounds subtracted, edges feathered, the finer over the coarser: three
-//       float32 planes (H-alpha, [OIII], [SII]) in Rayleighs, w x h each. No solid-angle term.
-//   NebulaTool time <folder> <ra> <dec> <roll> <arcsecPerPx> <w> <h>
+//   NebulaTool composite <folder> <ra> <dec> <roll> <arcsecPerPx> <w> <h> <out.f32> [feather=0.05] [background=1] [underlay=1]
+//       every layer on the field over the all-sky H-alpha underlay, backgrounds subtracted (the border surface where
+//       the underlay is drawn), edges feathered, the finer over the coarser: three float32 planes (H-alpha, [OIII],
+//       [SII]) in Rayleighs, w x h each. No solid-angle term.
+//   NebulaTool time <folder> <ra> <dec> <roll> <arcsecPerPx> <w> <h> [underlay=1]
 //       decode and resample timings of a composite, cold and warm.
 //
 // <folder> is assets/dso/nebulae. tools/photo/check_nebula_loader.py compares the dumps with
@@ -65,6 +66,7 @@ int main(int argc, char **argv)
     {
         for (const NebulaLayerInfo &L : lib.layers())
         {
+            if (L.underlay) std::printf("(underlay) ");
             std::printf("%-14s ra %8.3f dec %7.3f %4d x %4d at %6.3f\"  lines", L.id.c_str(), L.raDeg, L.decDeg, L.width, L.height, L.scaleArcsec);
             for (int l = 0; l < kNebulaLines; ++l)
                 if (L.line[l].present) std::printf(" %s(bg %.1f R, peak %.0f R%s)", nebulaLineKey(l), L.line[l].backgroundR, L.line[l].peakR, L.line[l].clips ? ", clips" : "");
@@ -78,7 +80,7 @@ int main(int argc, char **argv)
         const int w = std::atoi(argv[9]), h = std::atoi(argv[10]);
         const NebulaView view = NebulaView::fromRaDecRoll(std::atof(argv[5]), std::atof(argv[6]), std::atof(argv[7]), std::atof(argv[8]), w, h);
         NebulaRender r;
-        if (layer < 0 || line < 0 || !lib.renderLayer(layer, line, view, 0, 0, w, h, r, 0.0, &err))
+        if (layer < 0 || line < 0 || !lib.renderLayer(layer, line, view, 0, 0, w, h, r, -1.0, &err))
         {
             std::fprintf(stderr, "NebulaTool: %s\n", err.empty() ? "no such layer / line" : err.c_str());
             return 1;
@@ -109,6 +111,9 @@ int main(int argc, char **argv)
         if (cmd == "composite" && argc >= 12) p.subtractBackground = std::atoi(argv[11]) != 0;
         const double radius = std::atan(0.5 * std::hypot((double)w, (double)h) / view.focalPx);
         p.use = lib.covering(view.fwd, radius);
+        const bool underlay = cmd == "composite" ? (argc < 13 || std::atoi(argv[12]) != 0) : (argc < 10 || std::atoi(argv[9]) != 0);
+        if (underlay)
+            for (const int f : lib.underlayCovering(view.fwd, radius)) p.use.push_back(f);
         NebulaLayers::Composite c;
         const double t0 = nowMs();
         if (!lib.composite(view, p, c, &err))
