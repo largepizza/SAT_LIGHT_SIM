@@ -116,17 +116,27 @@ struct PsfBuildParams
     int maxCoreSize = 31;          // ... or reaches this size (odd)
     int coreSize = 0;              // > 0: force the core size (odd)
     int wideSize = 129;            // wide-wing kernel size (odd); clamped to the trusted 65% of the grid. 0: no wide tier
+    int oversample = 1;            // kernel samples per pixel per axis (odd, <= 15): sub-pixel phases, see PsfKernel
     bool describeWings = true;     // spike search + radial profile (PsfWings)
     double wingMaxRadiusArcsec = 0.0; // radial profile reach; 0: 4096 sensor pixels
 };
 
+// A pixel-integrated kernel. With oversample = 1, data[row * size + col] is the fraction of a star's light in the
+// pixel (col - size/2, row - size/2) away from the pixel the star is centred in, and the kernel sums to 1.
+// With oversample = os > 1 the same integral (still over one whole pixel) is given every 1 / os pixel:
+// sample (x, y) is the pixel centred ((x - size/2) / os, (y - size/2) / os) pixels from the star. A star at a
+// sub-pixel offset reads the samples at stride os starting at its phase; the centred phase sums to 1 and the
+// other phases to within the kernel's edge loss of it. (Bilinear-shifting an os = 1 kernel instead blurs a
+// sampled PSF; it is exact only when the core is far below a pixel.)
 struct PsfKernel
 {
-    int size = 0; // odd; the source is at the centre of pixel (size / 2, size / 2)
-    std::vector<float> data; // size * size, sums to 1
-    double plateScaleArcsec = 0.0;
-    double halfExtentArcsec = 0.0; // centre to the kernel's edge
-    double energyFraction = 0.0;   // of the whole PSF's energy that this kernel's footprint holds
+    int size = 0;       // array dimension, odd: (pixels - 1) * oversample + 1
+    int pixels = 0;     // footprint in sensor pixels, odd
+    int oversample = 1;
+    std::vector<float> data; // size * size
+    double plateScaleArcsec = 0.0; // per sensor pixel (the sample pitch is plateScaleArcsec / oversample)
+    double halfExtentArcsec = 0.0; // centre to the edge of the footprint
+    double energyFraction = 0.0;   // of the whole PSF's energy inside this kernel's footprint (centred phase)
 };
 
 struct PsfSpike

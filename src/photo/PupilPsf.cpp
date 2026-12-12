@@ -668,6 +668,10 @@ std::vector<double> psfFindSpikes(const PsfFineGrid &grid)
         }
         if (!isMax)
             continue;
+        // A spike is narrow: 6 degrees to either side the excess has at least halved. A coma flare is a broad lobe.
+        const double e6a = s[static_cast<size_t>((b + 24) % nb)] - med, e6b = s[static_cast<size_t>((b - 24 + nb) % nb)] - med;
+        if (e6a > 0.5 * (v - med) || e6b > 0.5 * (v - med))
+            continue;
         double m0 = 0.0, m1 = 0.0;
         for (int d = -6; d <= 6; ++d)
         {
@@ -711,7 +715,9 @@ PsfResult buildPsf(const PsfBuildParams &p)
     const double target = seeing > 0.0 ? std::max(tDiff, seeing / 6.0) : tDiff;
     // S is capped so the grid always spans at least +-8 pixels: past the cap (a core thousands of times under a
     // pixel) M takes up the rest, and all but the middle of the seeing grid comes from the wing model.
-    const int S = std::min(oddCeil(p.plateScaleArcsec / target), (n / 16) | 1);
+    // S is also a multiple of the kernel oversampling, so every sub-pixel phase lands on a whole sample.
+    const int os = std::clamp(p.oversample | 1, 1, 15);
+    const int S = os * std::max(1, std::min(oddCeil(p.plateScaleArcsec / (target * os)), ((n / 16) / os) | 1));
     const double dDet = p.plateScaleArcsec / S;
     const int M = oddCeil(dDet / tDiff);
     const double dFine = dDet / M;
@@ -917,14 +923,18 @@ PsfResult buildPsf(const PsfBuildParams &p)
     const int hWide = p.wideSize > 0 ? std::min({(p.wideSize - 1) / 2, hMax, hWideMax}) : 0;
     const int hCoreMax = std::max(1, std::min((std::max(p.maxCoreSize, 3) - 1) / 2, hMax));
     const int hForced = p.coreSize > 0 ? std::max(0, std::min((p.coreSize - 1) / 2, hMax)) : -1;
+    // pix holds the pixel integral at every sub-pixel phase: sample (x, y) is a whole pixel centred (x - hQ) / os
+    // pixels from the source. os = 1: one sample per pixel.
     const int hP = std::max({hWide, hCoreMax, hForced});
-    const int kP = 2 * hP + 1;
+    const int hQ = hP * os;
+    const int kP = 2 * hQ + 1;
+    const int stepS = S / os;
     std::vector<double> pix(static_cast<size_t>(kP) * kP, 0.0);
     psfParallelFor(kP, [&](int ky) {
-        const int cy = c + (ky - hP) * S;
+        const int cy = c + (ky - hQ) * stepS;
         for (int kx = 0; kx < kP; ++kx)
         {
-            const int cx = c + (kx - hP) * S;
+            const int cx = c + (kx - hQ) * stepS;
             double v = 0.0;
             for (int yy = cy - hs; yy <= cy + hs; ++yy)
             {
@@ -935,11 +945,12 @@ PsfResult buildPsf(const PsfBuildParams &p)
             pix[static_cast<size_t>(ky) * kP + kx] = v;
         }
     });
+    // Energy in the (2h + 1)^2 pixels around a source at a pixel centre (the phase-0 samples).
     auto boxEnergy = [&](int h) {
         double e = 0.0;
-        for (int y = hP - h; y <= hP + h; ++y)
-            for (int x = hP - h; x <= hP + h; ++x)
-                e += pix[static_cast<size_t>(y) * kP + x];
+        for (int y = -h; y <= h; ++y)
+            for (int x = -h; x <= h; ++x)
+                e += pix[static_cast<size_t>(hQ + y * os) * kP + (hQ + x * os)];
         return e;
     };
     int hCore = hForced;
@@ -958,44 +969,38 @@ PsfResult buildPsf(const PsfBuildParams &p)
     const double eCore = boxEnergy(hCore);
     if (!(eCore > 0.0))
         return fail("empty PSF");
-    {
-        PsfKernel &k = res.core;
-        k.size = 2 * hCore + 1;
+    auto fillKernel = [&](PsfKernel &k, int h, double energy, int hZero) {
+        const int hk = h * os;
+        k.size = 2 * hk + 1;
+        k.pixels = 2 * h + 1;
+        k.oversample = os;
         k.plateScaleArcsec = p.plateScaleArcsec;
-        k.halfExtentArcsec = (hCore + 0.5) * p.plateScaleArcsec;
-        k.energyFraction = eCore;
-        k.data.resize(static_cast<size_t>(k.size) * k.size);
+        k.halfExtentArcsec = (h + 0.5) * p.plateScaleArcsec;
+        k.energyFraction = energy;
+        k.data.assign(static_cast<size_t>(k.size) * k.size, 0.0f);
+        float peak = 0.0f;
         for (int y = 0; y < k.size; ++y)
+        {
             for (int x = 0; x < k.size; ++x)
-                k.data[static_cast<size_t>(y) * k.size + x] =
-                    static_cast<float>(pix[static_cast<size_t>(y + hP - hCore) * kP + (x + hP - hCore)] / eCore);
-    }
+            {
+                if (hZero >= 0 && std::abs(y - hk) <= hZero * os && std::abs(x - hk) <= hZero * os)
+                    continue;
+                const float v = static_cast<float>(pix[static_cast<size_t>(y + hQ - hk) * kP + (x + hQ - hk)] / energy);
+                k.data[static_cast<size_t>(y) * k.size + x] = v;
+                peak = std::max(peak, v);
+            }
+        }
+        return peak;
+    };
+    fillKernel(res.core, hCore, eCore, -1);
     res.coreFraction = eCore;
     if (hWide > hCore)
     {
         const double eWing = boxEnergy(hWide) - eCore;
         if (eWing > 0.0)
         {
-            PsfKernel &k = res.wide;
-            k.size = 2 * hWide + 1;
-            k.plateScaleArcsec = p.plateScaleArcsec;
-            k.halfExtentArcsec = (hWide + 0.5) * p.plateScaleArcsec;
-            k.energyFraction = eWing;
-            k.data.assign(static_cast<size_t>(k.size) * k.size, 0.0f);
-            float peak = 0.0f;
-            for (int y = 0; y < k.size; ++y)
-            {
-                for (int x = 0; x < k.size; ++x)
-                {
-                    if (std::abs(y - hWide) <= hCore && std::abs(x - hWide) <= hCore)
-                        continue;
-                    const float v = static_cast<float>(pix[static_cast<size_t>(y + hP - hWide) * kP + (x + hP - hWide)] / eWing);
-                    k.data[static_cast<size_t>(y) * k.size + x] = v;
-                    peak = std::max(peak, v);
-                }
-            }
+            res.wingPeak = fillKernel(res.wide, hWide, eWing, hCore);
             res.wingFraction = eWing;
-            res.wingPeak = peak;
         }
     }
     res.coreWeight = res.coreFraction / (res.coreFraction + res.wingFraction);
@@ -1075,7 +1080,7 @@ PsfFieldSet buildPsfFieldSet(const PsfBuildParams &params, const PsfFieldAberrat
         corner.optics.zernike.astigVertical += field.astigWaves;
         corner.optics.zernike.defocus += field.defocusWaves;
         const PsfResult r = buildPsf(corner);
-        p.coreSize = r.ok ? r.core.size : params.maxCoreSize;
+        p.coreSize = r.ok ? r.core.pixels : params.maxCoreSize;
     }
     const double norm = std::sqrt(aspect * aspect + 1.0);
     for (int iy = 0; iy < gridN; ++iy)

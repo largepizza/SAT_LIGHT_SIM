@@ -34,11 +34,11 @@ def odd_ceil(x):
     return k if k % 2 else k + 1
 
 
-def grid_plan(aperture_mm, lam_min_nm, plate, seeing):
+def grid_plan(aperture_mm, lam_min_nm, plate, seeing, n=1024, oversample=1):
     """(S, M, d_fine): seeing-grid samples per pixel, fine samples per seeing sample, fine scale in arcsec."""
     t_diff = 0.5 * lam_min_nm * 1e-6 / aperture_mm * ARCSEC
     target = max(t_diff, seeing / 6.0) if seeing > 0 else t_diff
-    s = odd_ceil(plate / target)
+    s = oversample * max(1, min(odd_ceil(plate / (target * oversample)), ((n // 16) // oversample) | 1))
     d_det = plate / s
     m = odd_ceil(d_det / t_diff)
     return s, m, d_det / m
@@ -139,7 +139,7 @@ def reference_psf(o, n=1024, ss=4):
     else:
         lams = [o.get("lambda", 550.0)]
     seeing = o.get("seeing", 0.0)
-    s, m, d_fine = grid_plan(o["aperture"], min(lams), o["scale"], seeing)
+    s, m, d_fine = grid_plan(o["aperture"], min(lams), o["scale"], seeing, n, int(o.get("oversample", 1)))
     fine = diffraction_grid(o, lams, [1.0] * len(lams), d_fine, n, ss)
     c = n // 2
     if m == 1:
@@ -161,9 +161,20 @@ def reference_kernel(o, size, n=1024, ss=4):
     """The size x size pixel kernel, sum 1, plus the fraction of the energy it holds and the FWHM in arcsec."""
     det, d_det, s, _ = reference_psf(o, n, ss)
     c = n // 2
-    h = (size * s - 1) // 2
-    pix = det[c - h:c + h + 1, c - h:c + h + 1].reshape(size, s, size, s).sum(axis=(1, 3))
-    return pix / pix.sum(), float(pix.sum()), fwhm_radial(det, c) * d_det
+    os_ = int(o.get("oversample", 1))
+    if os_ == 1:
+        h = (size * s - 1) // 2
+        pix = det[c - h:c + h + 1, c - h:c + h + 1].reshape(size, s, size, s).sum(axis=(1, 3))
+        return pix / pix.sum(), float(pix.sum()), fwhm_radial(det, c) * d_det
+    # Oversampled: a whole-pixel box sum every s / os samples, from an integral image; normalised by the centred phase.
+    hs, step, hk = (s - 1) // 2, s // os_, (size // 2) * os_
+    integral = np.zeros((n + 1, n + 1))
+    integral[1:, 1:] = det.cumsum(axis=0).cumsum(axis=1)
+    pos = c + np.arange(-hk, hk + 1) * step
+    lo, hi = pos - hs, pos + hs + 1
+    pix = integral[np.ix_(hi, hi)] - integral[np.ix_(lo, hi)] - integral[np.ix_(hi, lo)] + integral[np.ix_(lo, lo)]
+    energy = float(pix[::os_, ::os_].sum())
+    return pix / energy, energy, fwhm_radial(det, c) * d_det
 
 
 def fwhm_radial(img, c):
@@ -261,6 +272,9 @@ CASES = [
     ("offset struts (rubin-like)", {"aperture": 8360.0, "obstruction": 0.612, "struts": [(45.0, 400.0, 50.0), (45.0, -400.0, 50.0),
                                     (135.0, 400.0, 50.0), (135.0, -400.0, 50.0)], "lambda": 620.0, "scale": 0.2, "seeing": 0.7}, 25),
     ("landscape 88 arcsec/px", {"aperture": 7.78, "band": (450.0, 650.0, 5), "scale": 88.0, "seeing": 3.0}, 9),
+    ("landscape, 5x oversampled", {"aperture": 7.78, "band": (450.0, 650.0, 5), "scale": 88.0, "seeing": 3.0, "oversample": 5}, 9),
+    ("newt 4 vanes, 3x oversampled", {"aperture": 200.0, "obstruction": 0.25, "vanes": 4, "vanewidth": 2.0, "vanerot": 15.0,
+                                      "lambda": 550.0, "scale": 0.4, "seeing": 1.0, "coma8": 0.1, "oversample": 3}, 15),
 ]
 
 

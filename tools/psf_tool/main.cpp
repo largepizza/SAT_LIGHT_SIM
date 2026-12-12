@@ -12,7 +12,7 @@
 //   defocus= astig5= astig6= coma7= coma8= tref9= tref10= sph=   (waves RMS at zref=nm [550])
 //   lambda=nm [550]  or  band=loNm:hiNm:count
 //   seeing=arcsec [0]  beta= [4.765]  scale=arcsec/px [1]  grid=N [1024]
-//   core=size  coreenergy= [0.9]  maxcore= [31]  wide=size [129]
+//   core=size  coreenergy= [0.9]  maxcore= [31]  wide=size [129]  oversample=n [1] (kernel samples per pixel)
 //   kernel=full|core|wide [full: coreWeight * core + wingWeight * wide over the wide extent]
 //   decades= [6] (PNG range below the peak)  zoom= (PNG pixels per kernel pixel; default fits ~768 px)
 
@@ -310,6 +310,49 @@ void testKernels()
           "core + wing = %.5f of the whole PSF", r.coreFraction + r.wingFraction);
 }
 
+// Oversampled kernels: the centred phase is the plain kernel, every phase holds the star's light, and a phase's
+// centroid sits where the star is.
+void testOversample()
+{
+    PsfBuildParams p = sct(0.0);
+    p.coreSize = 15;
+    p.wideSize = 0;
+    p.describeWings = false;
+    const PsfResult a = buildPsf(p);
+    p.oversample = 3;
+    const PsfResult b = buildPsf(p);
+    bool ok = a.ok && b.ok && b.core.oversample == 3 && b.core.pixels == 15 && b.core.size == 43 && a.subSamples == b.subSamples;
+    double diff = 0.0, sumLo = 1e9, sumHi = 0.0, worstCentroid = 0.0;
+    if (ok)
+    {
+        const int os = 3, hk = b.core.size / 2;
+        for (int y = 0; y < 15; ++y)
+            for (int x = 0; x < 15; ++x)
+                diff = std::max(diff, static_cast<double>(std::fabs(a.core.data[static_cast<size_t>(y) * 15 + x] -
+                                                                    b.core.data[static_cast<size_t>(y * os) * b.core.size + x * os])));
+        for (int py = -1; py <= 1; ++py)
+            for (int px = -1; px <= 1; ++px)
+            {
+                // The pixels centred (px / 3 + j, py / 3 + k) pixels from the star, for whole j, k.
+                double sum = 0.0, mx = 0.0, my = 0.0;
+                for (int k = -6; k <= 6; ++k)
+                    for (int j = -6; j <= 6; ++j)
+                    {
+                        const double v = b.core.data[static_cast<size_t>(hk + py + k * os) * b.core.size + (hk + px + j * os)];
+                        sum += v;
+                        mx += v * (px / 3.0 + j);
+                        my += v * (py / 3.0 + k);
+                    }
+                sumLo = std::min(sumLo, sum);
+                sumHi = std::max(sumHi, sum);
+                worstCentroid = std::max({worstCentroid, std::fabs(mx / sum), std::fabs(my / sum)});
+            }
+    }
+    check("oversampled kernel", ok && diff < 1e-6 && sumLo > 0.98 && sumHi < 1.02 && worstCentroid < 0.02,
+          "3x: centred phase vs plain kernel max diff %.1e; the 9 phases sum to %.4f..%.4f over 13x13 px; centroid within %.4f px of the star", diff,
+          sumLo, sumHi, worstCentroid);
+}
+
 void testSeeing()
 {
     // Moffat alone: an aperture whose diffraction core is 60x under the seeing.
@@ -477,6 +520,18 @@ void testTiming()
         std::printf("[TIME] 8-inch SCT, 5 wavelengths, 2\" seeing, grid %d: %.0f ms (best of 3)\n", n, best);
     }
     p.gridSize = 1024;
+    {
+        PsfBuildParams f = p;
+        f.wideSize = 0;
+        f.describeWings = false;
+        PsfFieldAberration fa;
+        fa.comaWaves = 0.1;
+        fa.astigWaves = 0.1;
+        const auto t0 = std::chrono::steady_clock::now();
+        const PsfFieldSet fs = buildPsfFieldSet(f, fa, 3);
+        std::printf("[TIME] same, 3x3 field set (core kernels only), grid 1024: %.0f ms for %d builds + 1\n",
+                    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(), static_cast<int>(fs.psf.size()));
+    }
     p.band = PsfBand::mono(550.0);
     std::printf("[TIME] same, monochromatic, grid 1024: %.0f ms\n", buildPsf(p).buildMs);
 }
@@ -489,6 +544,7 @@ int selftest()
     testVanes(4, 33.0, 4, 33.0, 90.0);
     testStrehl();
     testKernels();
+    testOversample();
     testSeeing();
     testWingAsymptote();
     testSpikeLine();
@@ -609,6 +665,7 @@ int render(int argc, char **argv)
         else if (k == "coreenergy") p.coreEnergy = d;
         else if (k == "maxcore") p.maxCoreSize = static_cast<int>(d);
         else if (k == "wide") p.wideSize = static_cast<int>(d);
+        else if (k == "oversample") p.oversample = static_cast<int>(d);
         else if (k == "decades") decades = d;
         else if (k == "zoom") zoom = static_cast<int>(d);
         else if (k == "pupil") pupil = d != 0.0;
@@ -660,8 +717,9 @@ int render(int argc, char **argv)
     }
     if (FILE *f = std::fopen((out + ".json").c_str(), "w"))
     {
-        std::fprintf(f, "{\n\"kernel\": \"%s\", \"size\": %d, \"plateScaleArcsec\": %.9g,\n", kernel.c_str(), size, p.plateScaleArcsec);
-        std::fprintf(f, "\"coreSize\": %d, \"wideSize\": %d, \"coreFraction\": %.9g, \"wingFraction\": %.9g,\n", r.core.size, r.wide.size,
+        std::fprintf(f, "{\n\"kernel\": \"%s\", \"size\": %d, \"oversample\": %d, \"plateScaleArcsec\": %.9g,\n", kernel.c_str(), size, r.core.oversample,
+                     p.plateScaleArcsec);
+        std::fprintf(f, "\"coreSize\": %d, \"wideSize\": %d, \"coreFraction\": %.9g, \"wingFraction\": %.9g,\n", r.core.pixels, r.wide.pixels,
                      r.coreFraction, r.wingFraction);
         std::fprintf(f, "\"coreWeight\": %.9g, \"wingWeight\": %.9g, \"wingPeak\": %.9g,\n", r.coreWeight, r.wingWeight, r.wingPeak);
         std::fprintf(f, "\"strehl\": %.9g, \"fwhmArcsec\": %.9g, \"gridSize\": %d, \"subSamples\": %d, \"fineFactor\": %d,\n", r.strehl, r.fwhmArcsec,
@@ -698,7 +756,7 @@ int render(int argc, char **argv)
     }
     std::printf("%s: %s kernel %dx%d at %.4g\"/px | core %d (%.4f) wide %d (%.4f) | strehl %.4f fwhm %.4f\" | S=%d M=%d pupil %.0f samples | "
                 "%d spikes | %.0f ms\n",
-                out.c_str(), kernel.c_str(), size, size, p.plateScaleArcsec, r.core.size, r.coreFraction, r.wide.size, r.wingFraction, r.strehl,
+                out.c_str(), kernel.c_str(), size, size, p.plateScaleArcsec, r.core.pixels, r.coreFraction, r.wide.pixels, r.wingFraction, r.strehl,
                 r.fwhmArcsec, r.subSamples, r.fineFactor, r.minPupilSamples, static_cast<int>(r.wings.spikes.size()), r.buildMs);
     return 0;
 }
