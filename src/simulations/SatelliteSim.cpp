@@ -18222,7 +18222,7 @@ float SatelliteSim::starSkyLum(float bearingRad, float mu) const
     const float bRawDir = std::max(bRawAz * (bElF * bElF), k.beamIsoRaw);
     const float Lbeam = k.beamAtmFrac * bRawDir * 4.0f * exp2f(-kPsfK * 18.0f);
     const float hz = 1.0f - glm::clamp(mu, 0.0f, 1.0f); // the low sky's twilight (darksky.glsl kTwilightHorizonMag = 1.8)
-    return k.Lp * (1.0f + skyglowRatioAt(bearingRad, mu)) + k.twL0 * exp2f(kPsfK * (darkSkyTwilightAniso * prox + 1.8f * hz * hz)) + k.Lmoon + Lbeam;
+    return k.Lp * (1.0f + skyglowRatioAt(bearingRad, mu)) + k.twL0 * exp2f(kPsfK * k.twLive * (darkSkyTwilightAniso * prox + 1.8f * hz * hz)) + k.Lmoon + Lbeam;
 }
 
 // ─── updateLightPollutionDome ────────────────────────────────────────────────
@@ -18438,7 +18438,8 @@ void SatelliteSim::updateStars()
     // (twilight and moonlight are the AIR's light: none above it. From orbit with the Sun up the twilight sky gated
     // every star out — 2026-10-28, the inertial comet views from 80,000 km showed no stars)
     // (the anisotropy is measured from the zenith, whose prox is 0.5 + 0.5 sin(Sun's elevation): twBase is the zenith's)
-    const float twL0 = atmFrac * exp2f(-kPsfK * (twBase + darkSkyTwilightAniso * (0.5f + 0.5f * glm::normalize(glm::vec3(sunDirENU)).z))); // at prox = 0 (antisolar), overhead
+    const float twLive = 1.0f - glm::smoothstep(6.0f, 8.0f, twT); // the anisotropy and the low sky's term die with the twilight (darksky.glsl `live`)
+    const float twL0 = atmFrac * exp2f(-kPsfK * (twBase + twLive * darkSkyTwilightAniso * (0.5f + 0.5f * glm::normalize(glm::vec3(sunDirENU)).z))); // at prox = 0 (antisolar), overhead
     const float Lmoon = atmFrac * (moonBrightStar + snSkyBright) * exp2f(-kPsfK * 18.0f);
     // Reflect-Orbital tropospheric beam skyglow (2026-12-06, issue_20261206_221629):
     // fades out above the troposphere (10..25 km) so stratospheric/orbital views never carve a dark vertical
@@ -18453,7 +18454,7 @@ void SatelliteSim::updateStars()
     const float beamDomeIsoMax = beamRawMax / (beamRawMax + 1.0f);
     const float LbeamZen = beamAtmFrac * beamSkyIsoRaw() * 4.0f * L18;
     const glm::vec3 sunEnu = glm::normalize(glm::vec3(sunDirENU));
-    starSky_ = {Lp, twL0, Lmoon, beamAtmFrac, beamSkyIsoRaw(), sunEnu};
+    starSky_ = {Lp, twL0, Lmoon, beamAtmFrac, beamSkyIsoRaw(), sunEnu, twLive};
     // Schaefer-style naked-eye limit (Garstang 1986 / Schaefer 1990, simplified): V_lim = 7.93 - 5 log10(1 + 10^(4.316
     // - B/5)), i.e. the limiting intensity 10^(-0.4 x 7.93) x (1 + c sqrt(L))^2 with c = 10^4.316. starLimitBoost (mag)
     // reaches a keen dark-adapted eye's ~7.8 under a pristine sky, fading out as the sky brightens; the zoom's optics
@@ -18470,7 +18471,7 @@ void SatelliteSim::updateStars()
     const float Lmin = Lp * (1.0f + skyglowRatioAt(0.0f, 1.0f)) + twL0 + Lmoon + LbeamZen;
     const float IlimMin = ilimOf(Lmin);
     starNelmZenith = -2.5f * log10f(ilimOf(Lp * (1.0f + skyglowRatioAt(0.0f, 1.0f)) +
-                                           twL0 * exp2f(kPsfK * darkSkyTwilightAniso * (0.5f + 0.5f * sunEnu.z)) + Lmoon + LbeamZen));
+                                           twL0 * exp2f(kPsfK * twLive * darkSkyTwilightAniso * (0.5f + 0.5f * sunEnu.z)) + Lmoon + LbeamZen));
     // Under a dark sky the faint stars are drawn as if the point style's limit were starDarkExtraMag fainter
     // (stars.dark_sky_extra, 1 mag): the point model subtracts its value at the limit, so at limit 8 a mag-7.5 star is
     // ~0.004 of white — a naked-eye dark sky's peppering of faint stars read as nearly empty. Per star the intensity is

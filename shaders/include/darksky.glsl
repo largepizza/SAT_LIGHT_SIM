@@ -163,7 +163,11 @@ float darkSkyTwilightMag(vec3 dir, vec3 sunDirENU, float sunSinEl) {
     int   ti = min(int(t), 7);
     float base = mix(cloud.darkSkyTwilightMag0, kTwilightFloorMag, mix(kTwilightShape[ti], kTwilightShape[ti + 1], t - float(ti)));
     float hz = 1.0 - clamp(dir.z, 0.0, 1.0);
-    return base + cloud.darkSkyTwilightAniso * 0.5 * (sunDirENU.z - dot(dir, sunDirENU)) - kTwilightHorizonMag * hz * hz;
+    // The anisotropy and the low sky's brightening die with the twilight, over the last quarter of EndDeg (Sun -18 to
+    // -24 with the defaults: every measured angle keeps them whole). At full night the term is the flat 26.0 floor,
+    // 2.5 % of the natural sky; left whole, the low-sky term made the horizon's model sky 13 % brighter all night.
+    float live = 1.0 - smoothstep(6.0, 8.0, t);
+    return base + live * (cloud.darkSkyTwilightAniso * 0.5 * (sunDirENU.z - dot(dir, sunDirENU)) - kTwilightHorizonMag * hz * hz);
 }
 
 // ── Combined sky background ──────────────────────────────────────────────────

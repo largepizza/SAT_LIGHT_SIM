@@ -5464,6 +5464,7 @@ private:
     {
         float Lp = 0.0f, twL0 = 0.0f, Lmoon = 0.0f, beamAtmFrac = 0.0f, beamIsoRaw = 0.0f;
         glm::vec3 sunEnu{0.0f, 0.0f, 1.0f};
+        float twLive = 1.0f; // the weight of the twilight's anisotropy + low-sky terms (darksky.glsl darkSkyTwilightMag `live`)
     } starSky_;
     float starSkyLum(float bearingRad, float mu) const;
     // The Reflect-Orbital beams' isotropic sky glow near a lit site, raw dome units: the brightest sector x 0.25 x
