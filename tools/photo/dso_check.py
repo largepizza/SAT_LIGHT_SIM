@@ -117,6 +117,37 @@ def main():
         draw.text((ox + 6, oy + 4), "%s  %s  V %.2f  %.1f\"/px" % (name, k, obj["v"], tr["scale"]), fill=255)
         draw.text((ox + 6, oy + 16), "log stretch %.1f - %.1f mag/arcsec2" % (mu_b, mu_f), fill=200)
 
+    # ---- extents: a globular's tidal radius is its footprint in every renderer (the field query, the raster box,
+    # the star list); the two-parameter King fit once put it at 335' for Terzan 1. Bounds: 3 x Harris' own
+    # rc 10^c where the profile was fitted, 2 deg in any case, and 2 .. 45 half-light radii (Harris' own table
+    # reaches 36).
+    bad, worst = [], None
+    for o in cat["objects"]:
+        if o["kind"] != "gc":
+            continue
+        g = o["gc"]
+        rt_h = g["rc_h"] * 10.0 ** g["c_h"]
+        why = []
+        if g["fit"] != "harris" and g["rt"] > 3.0 * rt_h * 1.01:      # rc and c are stored rounded
+            why.append("rt %.1f' > 3 x Harris %.1f'" % (g["rt"], rt_h))
+        if g["rt"] > 120.0:
+            why.append("rt %.1f' > 120'" % g["rt"])
+        if g.get("rh") and not (2.0 <= g["rt"] / g["rh"] <= 45.0):
+            why.append("rt / r_h = %.1f" % (g["rt"] / g["rh"]))
+        if abs(g["rt"] - g["rc"] * 10.0 ** g["c"]) > 0.01 * g["rt"]:
+            why.append("rt is not rc 10^c")
+        if why:
+            bad.append("%s: %s" % (o["id"], "; ".join(why)))
+        if worst is None or g["rt"] > worst[1]:
+            worst = (o["id"], g["rt"])
+    ngc = sum(1 for o in cat["objects"] if o["kind"] == "gc")
+    print("\nglobular extents: %d clusters, largest rt %.1f' (%s), %d capped at 3 x Harris; %d out of bounds" % (
+        ngc, worst[1], worst[0], sum(1 for o in cat["objects"] if o["kind"] == "gc" and o["gc"]["fit"] == "rh+rt"),
+        len(bad)))
+    for line in bad:
+        print("  EXTENT FAIL " + line)
+    fails += len(bad)
+
     # ---- M13 resolved to V 16
     m13 = dr.find(cat, "M13")
     res = dr.resolve_globular(cat, m13, 16.0)
@@ -148,7 +179,7 @@ def main():
     path = os.path.join(OUT, "contact_sheet.png")
     sheet.save(path)
     print("\ncontact sheet: " + path)
-    print("FAIL (%d)" % fails if fails else "PASS (magnitudes + M13); surface-brightness rows as listed")
+    print("FAIL (%d)" % fails if fails else "PASS (magnitudes + extents + M13); surface-brightness rows as listed")
     return 1 if fails else 0
 
 

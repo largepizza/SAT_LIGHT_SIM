@@ -148,16 +148,22 @@ void dsoStarToSky(const DsoObject &obj, const DsoStar &star, double &raDeg, doub
 
 struct DsoRaster
 {
-    double raDeg = 0.0, decDeg = 0.0; // boresight: pixel coordinate (width / 2, height / 2)
+    double raDeg = 0.0, decDeg = 0.0; // boresight: the tangent point of the picture's gnomonic grid
     double rollDeg = 0.0;             // position angle of picture-up, north through east
-    double arcsecPerPixel = 1.0;
+    double arcsecPerPixel = 1.0;      // at the boresight
     int width = 0, height = 0;
+    // The boresight's pixel coordinate. NaN (the default): the picture's centre, (width / 2, height / 2). A window
+    // off the optical axis gives its own: the tangent point may lie outside the picture.
+    double boresightX = std::numeric_limits<double>::quiet_NaN(), boresightY = std::numeric_limits<double>::quiet_NaN();
+    bool exact = false; // true: every object by pixel subdivision, the small ones too (the reference of the stamp)
+    int threads = 0;    // rows of a large pixel box in parallel: 0 = the machine's cores (at most 16), 1 = none
 };
 
 struct DsoRasterResult
 {
     double fluxAdded = 0.0; // what this call put into the image
     bool point = false;     // the object was far below a pixel and went in as a point
+    bool stamp = false;     // a small object: integrated on rings about its own centre (kDsoStampSupportPx)
     int x0 = 0, y0 = 0, x1 = 0, y1 = 0; // the pixel box touched, [x0, x1) x [y0, y1)
 };
 
@@ -167,6 +173,13 @@ struct DsoRasterResult
 // flux; an object under 0.02 px across goes in as a bilinear point. Pixels are weighted by their true solid angle
 // (cos^3 of the field angle). Globulars and planetaries are drawn out to their edge, galaxies to a circle of
 // cutoffRadii x radiusArcsec. Open clusters and nebulae add nothing.
+// An object whose support is at most kDsoStampSupportPx pixels is integrated in its own tangent plane instead, on
+// rings about its centre (5 % apart, at most a quarter pixel, the samples a quarter pixel apart along a ring), each
+// sample shared by area among the pixels its own small square covers: a few thousand profile evaluations instead
+// of the subdivision's 5 x 5 cells nine levels deep (SkyTool selftest "small objects" has the agreement and time).
+constexpr double kDsoStampSupportPx = 8.0;
+// A pixel box of at least this many pixels is rasterised on the machine's cores (rows in parallel).
+constexpr size_t kDsoRasterThreadPixels = 65536;
 DsoRasterResult dsoRasterizeSmooth(const DsoObject &obj, const DsoRaster &raster, float *image,
                                    DsoBand band = DsoBand::V, double fluxScale = 1.0, double cutoffRadii = 1.5);
 

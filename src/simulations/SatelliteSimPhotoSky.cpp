@@ -482,6 +482,11 @@ struct SatelliteSim::PhotoState::Sky
         size_t stars = 0, skipped = 0;
         double drawnFlux = 0, skippedFlux = 0, remainderFlux = 0, totalFlux = 0;
         bool asPoint = false, below = false;
+        bool faint = false;            // its smooth light is under the limit over its whole footprint: not drawn
+        // A cluster's members in the real tier: V flux inside membersArcsec less the field's (an annulus outside
+        // the cluster), stars no brighter than a member can be. The model's light budget is the total less this.
+        double membersFlux = 0, membersArcsec = 0, membersFieldFlux = 0, starScale = 1.0;
+        size_t membersStars = 0;
         double smoothE[3] = {0, 0, 0}; // electrons per second the raster put into the target
         // A moving field: its raster's place in an atlas layer, and where that box sat in the target then.
         int layer = -1;                // the atlas layer, -1 = none
@@ -490,7 +495,8 @@ struct SatelliteSim::PhotoState::Sky
     };
     std::vector<Obj> objs;
     bool fieldStatic = true; // the target's corners stay within 0.05 px on the sky over the exposure
-    bool smoothRecentred = false;
+    bool smoothRecentred = false; // always false: the raster takes the boresight's pixel (DsoRaster::boresightX)
+    size_t nSmoothFaint = 0, nStamp = 0;
     int layer = -1;          // the smooth image of a static exposure
     double layerSum[3] = {0, 0, 0};
     std::vector<float> scratch, planes;
@@ -549,6 +555,7 @@ void SatelliteSim::PhotoState::skyBegin(SatelliteSim &sim)
     S.queryMs = S.dsoMs = S.rasterMs = S.emitMs = 0.0;
     S.instances = 0;
     S.smoothRecentred = false;
+    S.nSmoothFaint = S.nStamp = 0;
     for (double &v : S.layerSum) v = 0.0;
     deepOwnsStars = false;
 
@@ -688,50 +695,10 @@ void SatelliteSim::PhotoState::skyBegin(SatelliteSim &sim)
         }
         return keep;
     };
-    // Gaia's counts in a tile that holds a globular cluster include the cluster's own stars, which the fill would
-    // spread evenly over the tile while the object model draws the cluster again (M13: 9x the field's fill stars,
-    // 19 % of the cluster's light twice). Such a tile's bins are thinned to the median count of the tiles in a ring
-    // around the cluster: fill star i of a bin is kept when i < that count (the stars of a bin are independent
-    // draws, so the first k are a fair sample). Globulars only: an open cluster's few hundred members are a small
-    // part of its tile's count, and against the ridge of the Milky Way the ring's median is below the tile's own
-    // field count, so the test would thin real field stars there (651 tiles of a `landscape` frame).
+    // The count table already has the globular clusters' own stars taken out (make_deep_star_catalog.py
+    // remove_globulars), so the fill is drawn as it comes: nothing is thinned here.
     std::vector<int> dsoHit;
-    std::unordered_map<uint64_t, uint32_t> thin; // (tile << 8 | bin) -> stars kept
     if (wantDso && S.dsoOk) S.dso.inField(F, dsoHit);
-    if (haveFill)
-        for (const int idx : dsoHit)
-        {
-            const photo::DsoObject &o = S.dso.objects()[(size_t)idx];
-            if (o.kind != photo::DsoKind::Globular) continue;
-            const double rDeg = o.radiusArcsec / 3600.0;
-            std::vector<uint32_t> inner, mid, outer, ring;
-            photo::healpix::queryDisc(S.fill.level(), o.raDeg, o.decDeg, rDeg, inner);
-            photo::healpix::queryDisc(S.fill.level(), o.raDeg, o.decDeg, rDeg + 1.0, mid);
-            photo::healpix::queryDisc(S.fill.level(), o.raDeg, o.decDeg, rDeg + 3.0, outer);
-            std::set_difference(outer.begin(), outer.end(), mid.begin(), mid.end(), std::back_inserter(ring));
-            if (ring.size() < 4) continue;
-            std::vector<uint32_t> c(ring.size());
-            for (int b = 0; b < S.fill.bins(); ++b)
-            {
-                for (size_t k = 0; k < ring.size(); ++k) c[k] = S.fill.count(ring[k], b);
-                std::nth_element(c.begin(), c.begin() + (ptrdiff_t)(c.size() / 2), c.end());
-                const uint32_t ref = c[c.size() / 2];
-                for (const uint32_t t : inner)
-                    if ((double)S.fill.count(t, b) > 1.3 * (double)ref + 3.0)
-                    {
-                        const uint64_t key = ((uint64_t)t << 8) | (uint64_t)b;
-                        const auto it = thin.find(key);
-                        if (it == thin.end()) thin[key] = ref;
-                        else it->second = std::min(it->second, ref);
-                    }
-            }
-        }
-    {
-        std::vector<uint64_t> tl;
-        for (const auto &kv : thin) tl.push_back(kv.first >> 8);
-        std::sort(tl.begin(), tl.end());
-        S.thinnedTiles = (size_t)(std::unique(tl.begin(), tl.end()) - tl.begin());
-    }
     if (haveTiles)
     {
         deepOwnsStars = true;
@@ -743,16 +710,6 @@ void SatelliteSim::PhotoState::skyBegin(SatelliteSim &sim)
         for (const photo::SkyStar &s : stars)
         {
             Sky::Src o;
-            if ((s.flags & photo::kSkyStarFill) && !thin.empty())
-            {
-                const auto it = thin.find(((uint64_t)(uint32_t)s.tile << 8) | (uint64_t)(s.index >> 32));
-                if (it != thin.end() && (uint32_t)(s.index & 0xffffffffll) >= it->second)
-                {
-                    ++S.nThinned;
-                    --S.nFill;
-                    continue;
-                }
-            }
             if (!ratesOf(s.v, s.bv, o.rate))
             {
                 ++S.nSkippedFaint;
@@ -821,14 +778,57 @@ void SatelliteSim::PhotoState::skyBegin(SatelliteSim &sim)
             }
             else
                 rec.smoothScale = 1.0;
+            // The cluster's light budget. The real tier draws the cluster's own bright stars at their real places,
+            // so the model owes the catalogue's total LESS those: not less the stars it generated above the tier
+            // (M13: the real members carry 2.3 % of the total more than the generated ones did, and the cluster
+            // read +2.3 %). Members = the tier's stars inside the footprint that are no brighter than a member can
+            // be, less the field's share from an annulus outside the cluster. A globular's smooth remainder takes
+            // the difference; an open cluster has none, so its generated stars are dimmed (never brightened).
+            if (haveList && haveTiles && list.totalFlux > 0.0)
+            {
+                const bool gc = o.kind == photo::DsoKind::Globular;
+                const double rIn = gc ? std::min(o.rtArcmin, o.rhArcmin > 0.0 ? 5.0 * o.rhArcmin : o.rtArcmin) / 60.0 : 0.9 * o.diamArcmin / 60.0;
+                const double rA = std::max(1.5 * rIn, o.radiusArcsec / 3600.0), rB = std::sqrt(rA * rA + 1.44);
+                const double vBright = gc ? (o.hasDistanceModulus ? o.distanceModulus - 3.0 : -99.0) : o.v1 - 0.5;
+                std::vector<photo::SkyStar> near;
+                S.tiles.cone(o.raDeg, o.decDeg, rB, tierV, S.epochYear, near);
+                double in = 0.0, field = 0.0;
+                size_t nIn = 0;
+                for (const photo::SkyStar &st : near)
+                {
+                    if ((double)st.v < vBright) continue;
+                    double u[3];
+                    photo::healpix::unitVector(st.raDeg, st.decDeg, u);
+                    const double sep = photo::healpix::separationDeg(u, o.unit);
+                    const double fl = std::pow(10.0, -0.4 * (double)st.v);
+                    if (sep <= rIn) in += fl, ++nIn;
+                    else if (sep >= rA && sep <= rB) field += fl;
+                }
+                rec.membersFieldFlux = field * (rIn * rIn) / (rB * rB - rA * rA);
+                rec.membersFlux = std::max(0.0, in - rec.membersFieldFlux);
+                rec.membersArcsec = rIn * 3600.0;
+                rec.membersStars = nIn;
+                const double owed = std::max(0.0, list.totalFlux - rec.membersFlux);
+                if (gc)
+                {
+                    list.remainderFlux = std::max(0.0, owed - list.drawnFlux);
+                    rec.smoothScale = list.remainderFlux / list.totalFlux;
+                }
+                // No remainder left to take it (an open cluster, or a globular resolved to its last star: M13 on
+                // `research1m` draws 95.8 % of V as stars against 94.8 % owed): the generated stars are dimmed.
+                if (list.drawnFlux > owed && list.drawnFlux > 0.0)
+                    rec.starScale = std::clamp(owed / list.drawnFlux, 0.0, 1.0);
+            }
             if (haveList)
             {
                 rec.skipped = list.skippedCount;
                 rec.skippedFlux = list.skippedFlux;
                 rec.remainderFlux = list.remainderFlux;
-                for (const photo::DsoStar &st : list.stars)
+                const double dimMag = rec.starScale < 1.0 ? (rec.starScale > 0.0 ? -2.5 * std::log10(rec.starScale) : 99.0) : 0.0;
+                for (photo::DsoStar st : list.stars)
                 {
                     if (st.v > vLim) continue; // an open cluster's list is not cut by the library
+                    st.v += dimMag;
                     Sky::Src s;
                     if (!ratesOf(st.v, bvO, s.rate)) continue;
                     double ra, dec;
@@ -846,8 +846,22 @@ void SatelliteSim::PhotoState::skyBegin(SatelliteSim &sim)
                 }
                 S.nDsoStars += rec.stars;
             }
+            // The limit for smooth light is the stars' rule over the object's own footprint: its electrons over the
+            // exposure against limitFraction x the 1-sigma noise of the pixels it covers (never fewer than a
+            // star's footprint). Under it in every band, no filter matched to the object would find it.
+            if (rec.smoothScale > 0.0 && o.hasSmoothModel())
+            {
+                float rate[3];
+                ratesOf(o.v - 2.5 * std::log10(rec.smoothScale), bvO, rate);
+                const double rPx = o.radiusArcsec / I.plateScaleArcsec(bin);
+                const double grow = std::sqrt(std::max(1.0, kPiP * rPx * rPx / S.lim.nEffPx));
+                rec.faint = true;
+                for (int b = 0; b < nb; ++b)
+                    if ((double)rate[b] * tr >= S.lim.limitRate[b] * grow) rec.faint = false;
+                if (rec.faint) ++S.nSmoothFaint;
+            }
             // A smooth object far smaller than the PSF is a point: the raster has no PSF.
-            if (rec.smoothScale > 0.0 && o.radiusArcsec / I.plateScaleArcsec(bin) < 1.5 * sigmaPx)
+            if (!rec.faint && rec.smoothScale > 0.0 && o.radiusArcsec / I.plateScaleArcsec(bin) < 1.5 * sigmaPx)
             {
                 Sky::Src s;
                 const double vObj = o.v - 2.5 * std::log10(rec.smoothScale);
@@ -884,22 +898,10 @@ void SatelliteSim::PhotoState::Sky::rasterSmooth(SatelliteSim &sim, PhotoState &
     const photo::Instrument &I = P.cur();
     const int nb = P.bands();
     const int W = (int)P.tw, H = (int)P.th;
-    // photo::dsoRasterizeSmooth's raster has its boresight at (W / 2, H / 2). A centred target is that raster. A
-    // window off the axis is approximated by a raster about its own centre's direction (smoothRecentred): the
-    // gnomonic grids differ by the field angle squared.
-    const bool centred = std::abs(P.centreX() - 0.5 * W) < 1e-6 && std::abs(P.centreY() - 0.5 * H) < 1e-6;
-    Basis b = B;
-    double scale = I.plateScaleArcsec(P.bin);
-    if (!centred)
-    {
-        const double f = P.focalPx();
-        const double xi = (0.5 * W - P.centreX()) / f, eta = -(0.5 * H - P.centreY()) / f;
-        const glm::dvec3 z = glm::normalize(B.z + B.x * xi + B.y * eta);
-        const glm::dvec3 y = glm::normalize(B.y - z * glm::dot(B.y, z));
-        b = Basis{glm::cross(z, y), y, z};
-        scale *= std::pow(1.0 + xi * xi + eta * eta, -0.75); // cos^1.5: between the radial and the tangential scale
-        smoothRecentred = true;
-    }
+    // The raster is the target's own gnomonic grid: tangent at the boresight, whose pixel (centreX, centreY) lies
+    // outside the target for a window off the optical axis (DsoRaster::boresightX / Y).
+    const Basis &b = B;
+    const double scale = kArcsecPerRadP / P.focalPx();
     photo::DsoRaster R;
     double pa;
     pointingOf(b, R.raDeg, R.decDeg, pa);
@@ -907,6 +909,8 @@ void SatelliteSim::PhotoState::Sky::rasterSmooth(SatelliteSim &sim, PhotoState &
     R.arcsecPerPixel = scale;
     R.width = W;
     R.height = H;
+    R.boresightX = P.centreX();
+    R.boresightY = P.centreY();
     struct Hit
     {
         size_t obj;
@@ -920,14 +924,14 @@ void SatelliteSim::PhotoState::Sky::rasterSmooth(SatelliteSim &sim, PhotoState &
         Obj &rec = objs[k];
         const photo::DsoObject &o = dso.objects()[(size_t)rec.index];
         for (double &e : rec.smoothE) e = 0.0;
-        if (rec.smoothScale <= 0.0 || rec.asPoint || !o.hasSmoothModel()) continue;
+        if (rec.smoothScale <= 0.0 || rec.asPoint || rec.faint || !o.hasSmoothModel()) continue;
         const glm::dvec3 od(o.unit[0], o.unit[1], o.unit[2]);
         if (glm::dot(od, obs.ez) < sinLimb) continue;
         // The box the object can touch, from its radius (galaxies are drawn to 1.5 radii).
         const double cz = glm::dot(od, b.z);
         if (cz < 0.2) continue;
         const double fpx = kArcsecPerRadP / scale;
-        const double px = 0.5 * W + fpx * glm::dot(od, b.x) / cz, py = 0.5 * H - fpx * glm::dot(od, b.y) / cz;
+        const double px = P.centreX() + fpx * glm::dot(od, b.x) / cz, py = P.centreY() - fpx * glm::dot(od, b.y) / cz;
         const double rpx = 1.6 * o.radiusArcsec / scale / (cz * cz) + 3.0;
         Hit hbox{k, std::max(0, (int)std::floor(px - rpx)), std::max(0, (int)std::floor(py - rpx)), std::min(W, (int)std::ceil(px + rpx)),
                  std::min(H, (int)std::ceil(py + rpx))};
@@ -979,6 +983,7 @@ void SatelliteSim::PhotoState::Sky::rasterSmooth(SatelliteSim &sim, PhotoState &
             Obj &rec = objs[hb.obj];
             const photo::DsoObject &o = dso.objects()[(size_t)rec.index];
             const photo::DsoRasterResult res = photo::dsoRasterizeSmooth(o, R, scratch.data(), photo::DsoBand::V, rec.smoothScale);
+            if (res.stamp) ++nStamp;
             const glm::dvec3 od(o.unit[0], o.unit[1], o.unit[2]);
             const double tr = std::pow(10.0, -0.4 * atmExtinctionMag(obs.obsEci, od, 0.0, kExt)) *
                               P.sceneTransmit(od, 0.5 * (P.t0 + P.tEnd)); // the rendered scene at the object's centre, mid-exposure
@@ -1264,7 +1269,7 @@ nlohmann::json SatelliteSim::PhotoState::skyJson() const
         if (!S.note.empty()) j["note"] = S.note;
         // Memory held between exposures: the tiles' two tables, the fill's counts and colours, the catalogue.
         j["memory_mb"] = {{"tile_tables", S.tiles.isOpen() ? (S.tiles.header().npix + 1.0 + (double)S.tiles.header().npix * S.tiles.header().indexBins) * 4.0 / 1048576.0 : 0.0},
-                          {"fill_tables", S.fill.isOpen() ? (double)S.tiles.header().npix * S.fill.bins() * 6.0 / 1048576.0 : 0.0},
+                          {"fill_tables", S.fill.isOpen() ? (double)S.tiles.header().npix * (S.fill.bins() * 6.0 + 48.0) / 1048576.0 : 0.0},
                           {"exposure_list", (double)S.srcs.capacity() * sizeof(Sky::Src) / 1048576.0},
                           {"raster_scratch", (double)(S.scratch.capacity() + S.planes.capacity()) * 4.0 / 1048576.0},
                           {"layers_gpu", layers ? (double)layers->bytesLive / 1048576.0 : 0.0}};
@@ -1290,6 +1295,7 @@ nlohmann::json SatelliteSim::PhotoState::skyJson() const
                          {"moving", S.moving.size()}, {"under_limit", S.nSkippedFaint}, {"fill_thinned", S.nThinned},
                          {"fill_thinned_tiles", S.thinnedTiles}, {"instances", S.instances},
                          {"field_static", S.fieldStatic}, {"objects", S.objs.size()}, {"smooth_recentred", S.smoothRecentred},
+                         {"smooth_faint", S.nSmoothFaint}, {"smooth_stamps", S.nStamp},
                          {"smooth_e_per_s", arr(S.layerSum)}, {"query_ms", S.queryMs}, {"dso_ms", S.dsoMs},
                          {"raster_ms", S.rasterMs}, {"rasters", S.rasters}, {"stamps", S.stamps}, {"layers_failed", S.layersFailed}, {"emit_ms", S.emitMs},
                          {"field", {{"ra", S.field.raDeg}, {"dec", S.field.decDeg}, {"roll", S.field.rollDeg},
@@ -1374,6 +1380,9 @@ harness::Status SatelliteSim::PhotoState::harnessSky(SatelliteSim &sim, harness:
                                {"stars", o.stars}, {"skipped_stars", o.skipped}, {"smooth_fraction", o.smoothScale},
                                {"total_flux", o.totalFlux}, {"drawn_flux", o.drawnFlux}, {"skipped_flux", o.skippedFlux},
                                {"remainder_flux", o.remainderFlux}, {"as_point", o.asPoint}, {"below_horizon", o.below},
+                               {"faint", o.faint}, {"members_flux", o.membersFlux}, {"members_stars", o.membersStars},
+                               {"members_radius_arcsec", o.membersArcsec}, {"members_field_flux", o.membersFieldFlux},
+                               {"star_scale", o.starScale},
                                {"smooth_e_per_s", {o.smoothE[0], o.smoothE[1], o.smoothE[2]}}});
             }
         r["objects"] = arr;

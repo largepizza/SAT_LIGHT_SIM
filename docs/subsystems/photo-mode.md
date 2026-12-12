@@ -294,7 +294,7 @@ Part of the subsystem notes (`docs/subsystems/`, map in `AGENTS.md` §4). Do not
   built-in four). `sensor set stars=0` (`wantStars`) turns all of it off; `wantDeepStars` / `wantFill` / `wantDso`
   (`sensor sky deep= fill= dso=`) one by one.
 - **Loaded by the first exposure that wants stars** (`Sky::load`), never at start-up: the tiles' two tables (1.3 MB),
-  the fill's counts and colours (7.3 MB), the object catalogue (95 to 104 ms in all, about 74 of them the JSON). Tile
+  the fill's counts and colours (7.3 MB) and its corner table (2.25 MB), the object catalogue (95 to 104 ms in all, about 74 of them the JSON). Tile
   records are read from the file per query. A missing file is named in `sensor state` -> `sky.note` and that part is
   skipped: without the tiles the stars are the HYG catalogue of the eye view (the built-in provider, `stars_from`
   says so), without the counts they stop at G 12. `sensor sky reload [dir=]` opens the files again (another folder,
@@ -305,17 +305,19 @@ Part of the subsystem notes (`docs/subsystems/`, map in `AGENTS.md` §4). Do not
   generated stars brighter than the tier's limit are not drawn (`notBrighterThanV` = 12: the catalogue has them).
   The gate proves it three ways: the drawn list equals `SkyTool field` star for star, it holds no more pairs within
   2 arcsec than the files do, and an isolated star's aperture holds one star's electrons.
-- **The fill is thinned where a globular is drawn.** Gaia's counts for a tile holding a globular cluster include the
-  cluster's own stars, and the fill would scatter them over the whole tile (level 6, 0.84 square degrees) while the
-  object model draws the cluster again: on M13 with the 1 m, 11,783 fill stars carrying 19 % of the cluster's
-  light. So for each tile a drawn globular touches, a (tile, half-magnitude bin) holding more than 1.3 x the
-  median of the ring of tiles 1 to 3 degrees outside the cluster + 3 keeps only its first `median` fill stars (a
-  fill star is a pure function of its index, so the kept ones are the same every time): `sky.exposure.fill_thinned`
-  / `fill_thinned_tiles`; M13's field keeps 1,250 of them. The real tier (G < 12) is left alone: those are real
-  stars at their real places, and the model skips its own stars above that limit. Open clusters are not thinned:
-  their members are a small part of a tile's count, and on the Milky Way's ridge the ring's median is below the
-  tile's own field count (the test thinned 651 tiles of a `landscape` frame when it included them). A globular
-  against the bulge has the same bias, smaller than the double count it removes.
+- **The fill has no tile borders.** Gaia's counts differ from one level-6 tile to the next by far more than
+  Poisson where dust is patchy at a degree (G 12 to 17.5, neighbouring tiles within 4.6 degrees: rms 31 sigma in
+  Carina, 27 at the North America nebula, 10 in the Veil and the Rosette, 1.06 at the galactic pole; a factor 6
+  between two tiles on the dark cloud L935, in every bin from G 12 down, so it is dust and not incompleteness). A fill
+  uniform inside each tile drew those steps as diamonds and zigzags a degree across in every `widefield` frame of the
+  Milky Way. `StarFill` draws from a density that is continuous across every border and still integrates to each
+  tile's count ("Deep star tiles" below has the construction and the border statistic). The provider's limit, count
+  cap and draw-once were not part of it: all three act on the whole field, never per tile.
+- **Globular clusters' own stars are not in the count table.** The builder takes them out (`remove_globulars`,
+  "Deep star tiles"), so the fill of a tile that holds a globular is the field's and the provider thins nothing
+  (`sky.exposure.fill_thinned` / `fill_thinned_tiles` stay in the JSON and read 0). Until 2026-12-12 the provider
+  cut such a tile's bins to the median of a ring of tiles at exposure time, which over-thinned against a density
+  gradient and, with the catalogue's 335 arcmin tidal radius for Terzan 1, reached tiles 5 degrees from the cluster.
 - **Epoch.** Positions are asked for at `2000 + t0 / (365.25 x 86400)` (the sim's date as a Julian epoch): the tile
   reader moves each star by its proper motion in double. Fill stars and deep-sky objects do not move.
 - **The limit** (`PhotoState::skyBegin`, per exposure). A source is skipped when its electrons over the exposure are
@@ -346,10 +348,41 @@ Part of the subsystem notes (`docs/subsystems/`, map in `AGENTS.md` §4). Do not
   another pass. An object smaller than 1.5 sigma of the PSF is a point source (the raster has no PSF). Each object's
   colour turns V flux into the bands (`bandMagFromV` at its B-V, 0.7 when the catalogue has none); extinction is taken
   at the object's centre.
-- **The smooth raster** is in the target's own gnomonic grid (`DsoRaster`: boresight at the centre, roll = the
-  position angle of image-up) when the window is centred. A window off the axis is rastered about its own centre's
-  direction (`smooth_recentred`): the two grids differ by the field angle squared (4 px at the corner of a 4096 px
-  window 1.75 deg off Rubin's axis).
+- **A cluster's light budget is the catalogue's V less its members in the real tier.** The tier draws a cluster's
+  bright stars at their real places, so the model owes the rest: `members` = the V flux of the tier's stars within
+  min(r_t, 5 r_h) of a globular (0.9 x the diameter of an open cluster) that are no brighter than a member can be
+  (V >= the distance modulus - 3; an open cluster: its brightest star's V - 0.5), less the field's share measured in
+  an annulus of 4.5 square degrees outside the cluster (never negative). A globular's smooth remainder is total -
+  drawn stars - members. Where no remainder is left to take the difference (an open cluster has no smooth part; a
+  globular resolved to its last star: M13 on `research1m` 60 s draws 95.8 % of V as stars against 94.8 % owed), the
+  generated stars are dimmed by (total - members) / drawn, never brightened (`sensor sky objects` ->
+  `members_flux`, `members_stars`, `members_radius_arcsec`, `members_field_flux`, `star_scale`). M13: 22 tier
+  stars inside 8.4 arcmin carry 5.77 % of V, the field's share is 0.57 %, and the cluster as drawn (object light +
+  those stars - the field's share) is the catalogue's V to -0.0007 %. Until 2026-12-12 the budget took off the
+  stars the model itself generated above the tier instead (2.83 % of V): the cluster read +2.3 % once the tier's
+  stars were counted.
+- **Smooth light under the limit is not rastered** (`faint` per object, `sky.exposure.smooth_faint`): the stars' rule
+  over the object's own footprint. An object is skipped when, in every band, its smooth electrons over the exposure
+  are under `limitFraction` x the 1-sigma noise of the pixels it covers (pi r^2 at its catalogue radius, never fewer
+  than a star's footprint): no filter matched to the object would find it at 0.1 sigma.
+- **The smooth raster** is the target's own gnomonic grid (`DsoRaster`: tangent at the boresight, roll = the
+  position angle of image-up, `boresightX` / `boresightY` = the boresight's pixel, which lies outside the target for
+  a window off the optical axis). Until 2026-12-12 an off-axis window was rastered about its own centre's direction
+  (4 px wrong at the corner of a 4096 px window 1.75 deg off Rubin's axis); `smooth_recentred` stays in the JSON and
+  reads false. SkyTool's selftest draws M51 1.17 deg off a boresight into a window and gets the pixels of the whole
+  picture's crop exactly.
+- **Small objects are stamped, not subdivided** (`kDsoStampSupportPx` = 8 px of support; `sky.exposure.smooth_stamps`):
+  rings about the object's own centre in its own tangent plane, from a millionth of the support out (5 % apart, at
+  most a quarter pixel or 1/128 of the support), samples a quarter pixel apart along a ring, each shared by area
+  among the pixels its own small square covers. Against the pixel subdivision (5 objects at radius 4, 1.5 and 0.4
+  px): totals within 0.11 %, worst pixel 2.1 % of the peak (a cusp's central pixel, where the subdivision is the
+  one that is off: M87 at 6 px of support sums to V 9.0010 stamped, 9.0017 subdivided, 9.0009 analytic), 0.43 ms
+  against 7.3 ms an object.
+- **A large object's pixel box is rasterised on the machine's cores** (`kDsoRasterThreadPixels` = 65,536 pixels and
+  up; rows handed out eight at a time, at most 16 threads; `DsoRaster::threads` = 1 turns it off). Pixels are
+  independent and each row keeps its own sum, added in row order, so the picture and the reported flux are the
+  one-thread ones bit for bit (SkyTool selftest "raster: rows in parallel": M31 at 5.76 arcsec / px in 2048 px,
+  258 ms on one thread, 29 ms on the cores).
 - **A field static on the sky** (the target's corners within 0.05 px over the exposure: equatorial tracking) gets one
   raster over the objects' union box, one layer, added once x T.
 - **A moving field** (alt-az rotation, a fixed mount): the objects' rasters are made once, through the first batch's
@@ -371,25 +404,31 @@ Measured 2026-12-12 (RTX 3070 Ti, Release, `sensor_sky_gate.py`; epoch 2036.25 t
 
 | Check | Measured | Expected | Error | Limit |
 |---|---|---|---|---|
-| Stars drawn, pole field (`sct8`, G <= 21) | 471 (11 real + 460 fill) | 471 (`SkyTool field`) | 0 in one list only, 4.8e-11 px | equal |
-| Stars drawn, galactic plane | 3354 (31 + 3323) | 3354 | 0, 9.7e-11 px | equal |
-| Stars drawn, mid latitude | 1138 (14 + 1124) | 1138 | 0, 1.2e-11 px | equal |
-| Pairs within 2 arcsec, pole / plane / mid | 0 / 34 / 1 | 0 / 34 / 1 (the files' own) | 0 | no more |
+| Stars drawn, pole field (`sct8`, G <= 21) | 470 (11 real + 459 fill) | 470 (`SkyTool field`) | 0 in one list only, 4.8e-11 px | equal |
+| Stars drawn, galactic plane | 3603 (31 + 3572) | 3603 | 0, 9.7e-11 px | equal |
+| Stars drawn, mid latitude | 1160 (14 + 1146) | 1160 | 0, 1.2e-11 px | equal |
+| Pairs within 2 arcsec, pole / plane / mid | 0 / 44 / 1 | 0 / 44 / 1 (the files' own) | 0 | no more |
 | 5 isolated stars V 10.4 to 11.2, `sct8` 60 s | aperture electrons | rate x T | -0.0008 to +0.0060 % | 2 % |
 | Barnard's Star, 2036: centroid | 0.061 px from the hand position | (J2000 place: 993 px away) | 0.061 px | 1 px |
 | Barnard's Star: electrons (r = 10 px) | 241322 | 241344 | -0.0090 % | 2 % |
-| M13 `research1m` 60 s: object stars + smooth | 9.81264e8 e- | 9.81271e8 | -0.0007 % | 5 % |
-| M13: with the real tier's stars inside 2 r_h | 1.03282e9 e- | 1.0098e9 (catalogue V 5.78) | +2.28 % | 5 % |
-| M13 profile, six annuli 0 to 10 arcmin | | `dso_render.py` | -6.8 to +3.1 % | 10 % |
+| M13: the real tier's members the provider found (22 stars inside 8.4 arcmin) | 5.76849 % of V | 5.76849 (`star_tiles.py`) | 0.0000 | 0.01 % of V |
+| M13 `research1m` 60 s: object stars + smooth | 9.51544e8 e- | 9.51551e8 (V 5.78 less those members) | -0.0007 % | 0.5 % |
+| M13: + the real-tier stars drawn inside 8.4 arcmin, less the field's share | 1.00979e9 e- | 1.0098e9 (catalogue V 5.78) | -0.0007 % | 0.5 % |
+| M13 profile, six annuli 0 to 10 arcmin, those stars included | | `dso_render.py` | -4.7 to +4.8 % | 10 % |
 | M31 `widefield` 300 s, G band | 2.69716e8 e- | 2.70101e8 | -0.14 % | 3 % |
 | M57 `sct8` 60 s | 2.98944e6 e- | 2.98942e6 | +0.0008 % | 3 % |
-| Image add, compute path: M57 frame total | 7.35137e7 e- | the blend path's | +0.0000 % | 0.001 % |
+| Image add, compute path: M57 frame total | 7.33493e7 e- | the blend path's | +0.0000 % | 0.001 % |
 | Moving field: M57 6 s, fixed mount | 298941 e- | 298944 (equatorial) | -0.0010 % | 0.1 % |
-| Fill in M13's field, cluster drawn | 1250 stars | 11783 - 10533 thinned | 0 | equal |
-| Viewfinder over M57 against the CPU dump | 81.72 levels | 80.86 | +0.86 | 3 levels |
+| Fill in M13's field, cluster drawn | 1255 stars | 1255 without the cluster | 0 | equal |
+| Fill in M13's field against the tiles 2 to 4.5 deg around it | 1255 stars | 1333 (6800 / deg^2 to G 21, 55 tiles) | -5.9 % | 25 % |
+| Viewfinder over M57 against the CPU dump | 82.11 levels | 81.19 | +0.92 | 3 levels |
 
-- The M13 frames are taken without the fill: with the cluster drawn its tiles are thinned, so a with / without
-  pair would differ by more than the cluster (the gate's first version read -11.8 % that way).
+- The fill does not know a globular is there: the count table has the clusters' own stars taken out ("Deep star
+  tiles"), the provider thins nothing (`fill_thinned` reads 0), and M13's field holds the same 1255 fill stars with
+  the cluster drawn or not, 5.9 % under the density of the tiles around it (Gaia's own count of M13's tile is 9 x
+  that). Until 2026-12-12 the provider thinned the fill inside a globular's footprint (10,533 of 11,783 at M13).
+- The M13 total and profile rows count the cluster as drawn: the object's light plus the real-tier stars the app
+  drew inside the members' cone, less the field's share. The object's light alone is 94.8 % of V by design.
 - The first Barnard run failed at a 40 px aperture (+8.7 %, centroid 1.5 px): in 2036 a real G 11.86 star sits
   7.4 arcsec (19 px) from Barnard's Star with 8.6 % of its light. The gate measures inside 10 px.
 - `sensor_gate.py` passes to the digits of the table below ("Measurements") with the sky provider registered.
@@ -416,11 +455,21 @@ Scutum, RA 282 Dec -6, unless noted; stepped, 0.5 s sub-steps; wall = the whole 
   draining at 262,144 instances a frame (47 frames). `landscape`, 3,215 ms in `dsoRasterizeSmooth` for 596 objects
   (5 ms each: the library subdivides a pixel 5 x 5 up to nine levels where an object's core is far smaller than
   a 30 arcsec pixel), once per exposure; query 424 ms, emit 414 ms.
+- **After the continuous fill, the small-object stamp and the parallel raster** (same gate run, same machine; the
+  table above and the two bullets before this one are the measurements before them): `widefield` 300 s on Carina
+  1,858 ms (tile query 648 ms for 2,262,187 fill + 17,323 real stars, emit 224 ms) and on the North America nebula
+  1,956 ms (query 590 ms, 2,153,528 + 7,947): the fill costs 0.27 to 0.29 us a star in the query against 0.24
+  (candidates thinned against the density, 1.13 x the count at the median). M31 on `widefield` 300 s 1,680 ms
+  (raster 433 ms; 2,754 to 2,982 ms and 1,539 to 1,710 ms on one thread). `landscape` 30 s fixed, az 180 alt 45,
+  2036-10-03 07:00 UTC: 1,473 ms, raster 512 ms for 758 objects (396 stamped, 1 under the limit), query 385 ms,
+  emit 358 ms; the 512 ms is not the cores' to take (494 to 540 ms before the parallel raster) and is not
+  attributed further.
 - Objects, same machine: M13 on `research1m` 60 s 672 ms (84,834 object stars; raster 384 ms); M31 on `widefield`
   300 s 3,255 ms (raster 1,494 ms, one 4096 x 4096 three-band layer); NGC 6946 on a `rubin` window 30 s alt-az
   4,569 ms, of which four rasters 4,496 ms (the field turns 3 px at the galaxy's radius every batch and a half);
   M57 trailed 6 s on `sct8` 24 ms (one raster, 196 stamps).
-- Memory held between exposures: tile tables 1.31 MB, fill tables 7.31 MB, the exposure's list 64 bytes a source
+- Memory held between exposures: tile tables 1.31 MB, fill tables 9.56 MB (counts and colours 7.31, the tiles at
+  each tile's corners 2.25), the exposure's list 64 bytes a source
   (10 MB for the `sct8` frame, 136 MB at the 2,000,000 cap; freed when the next exposure starts) and the layers
   (M13: 64 MB; M31 on `widefield`: 256 MB, until the next exposure or `clear`). The raster's CPU buffers (a
   target-sized scratch and the planes, up to 256 MB) are freed after each raster.
@@ -723,30 +772,66 @@ into `PhotoTool` (`tools/photo_tool/main.cpp`, EXCLUDE_FROM_ALL, explicit source
   `assets/stars/star_catalog.bin` agree: in the shipped catalogue 350 of 61,816 stars move by more than 1 arcsec
   (largest 16.5, Alpha Cen B); against Gaia DR3 at J2000 Epsilon Indi is 0.03 arcsec off (15.67 uncorrected) and
   61 Cyg A 0.04 (7.93). Count, order and record format are those of the uncorrected file.
-- **The fill** draws exactly Gaia's measured count per tile per half magnitude (G 8 to 21, from one GROUP BY over all
-  1,811,709,771 sources). Each star is a pure function of (seed, tile, bin, i) through a splitmix64 hash, so any two
-  fields agree star for star. Density is constant inside a tile: real + fill agrees with direct Gaia cone counts
-  within 10% per half magnitude in three test fields, up to 7% high in total in a patchy galactic-plane field.
+- **The fill** draws from Gaia's measured count per tile per half magnitude (G 8 to 21, from one GROUP BY over all
+  1,811,709,771 sources). A star is a pure function of (seed, tile, bin, i) through a splitmix64 hash, so any two
+  fields agree star for star.
+- **The fill's density is continuous across tile borders and integrates to each tile's count.** Per bin: a node at
+  every tile corner = min(mean count of the 3 or 4 tiles that meet there, 1.8 x the smallest); inside a tile the
+  bilinear interpolation of its four nodes, plus a bump (count above the nodes' mean) or times a dip (below) that
+  vanishes on the edges and makes the integral the count exactly. On an edge the density is the line between two
+  nodes that both tiles compute from the same integers, so there is no step, inside a face or across faces
+  (`healpix::neighbour`, HEALPix's own tables; three tiles at the 8 three-face vertices). The 1.8 keeps the dip from
+  going negative. Stars: M = ceil(the density's largest value) candidates per (tile, bin), uniform in the tile;
+  candidate i is a star when a sixth hash x M is under the density at its place. The EXPECTED number of stars of a
+  tile is its count (the number drawn scatters by less than Poisson: chi^2 per tile 0.19 over 35 tiles); 13 %
+  more candidates are hashed than stars drawn in the median tile, 55 % at the 95th percentile, 2x at most.
+  `tools/photo/STAR_TILES_FORMAT.md` section 4 is the specification.
+- **The border statistic** (`check_sky_libs.py --only borders`): for every pair of edge-sharing tiles inside a 4.6
+  degree cone, the fill stars with 12 <= G < 17.5 in the strip of width w (tile widths) either side of the shared
+  edge, z = (N_a - N_b) / sqrt(N_a + N_b); 1 in the rms for two draws of one density. Measured 2026-12-12 at w = 1/32
+  (1.7 arcmin), continuous fill against a fill uniform per tile from the same table: Carina 1.06 against 5.79; North
+  America 0.96 against 4.91; Veil 1.04 against 2.08; Rosette 0.94 against 2.39; galactic pole 1.08 against 1.01. At
+  w = 1/8 the continuous fill reads 3.1 / 2.6 / 1.6 / 1.5 / 1.0 (11.1 / 9.6 / 3.7 / 4.2 / 1.0 uniform): that is the
+  ramp the density has near an edge, not a step (the same strips on a tile's own centre line read 1.0 to 1.35).
+- **What is inside a tile is invented.** The table knows nothing below 0.9 degrees: a dark lane narrower than a tile
+  is a smooth dip of the right depth, and a tile much richer than its neighbours is a round bump. Real + fill
+  agreed with direct Gaia cone counts within 10 % per half magnitude in three test fields (up to 7 % high in a
+  patchy galactic-plane field) with the uniform fill; not re-measured with the continuous one.
+- **The globular clusters' own stars are taken out of the counts** by the builder (`remove_globulars`;
+  `--keep-globulars` writes Gaia's counts as they are, byte for byte the table shipped until 2026-12-12). Per
+  catalogue globular and bin a plane is fitted to log(count + 1) of the tiles no globular touches, from the tidal
+  radius to 3 degrees outside it (three rounds clipped at 2.5 robust sigma: a plane follows the Milky Way's
+  gradient, a ring's median does not); a tile the tidal radius touches is set to the plane where it stands above
+  it by 3 x the ring's scatter and 3 x Poisson, and by no more than 2 x the stars the object model itself has in
+  that tile at those magnitudes (its luminosity function x the share of its King profile in the tile). Without
+  that cap 47 Tuc and NGC 362 lost 2.3 million stars of the Small Magellanic Cloud behind them. Result: 1,181,738
+  sources out of 85 tiles for 58 of 155 clusters (omega Cen 230,135; 47 Tuc 188,242; NGC 6752 54,701; M13 45,638);
+  M13's tile reads 1,086 at G 20.5 where Gaia has 7,445. 97 clusters show no excess that passes the test (most of
+  the bulge's: M22 loses three bins) and their tiles are Gaia's. The file is the same format and size (7.67 MB).
 - **Licences**: Gaia DR3 is CC BY-SA 3.0 IGO with the DPAC acknowledgement; HYG is CC BY-SA 4.0. Both are share-alike
   and apply to a shipped tile file.
 - **C++ side** (`src/photo/StarTiles.h/.cpp`, no Vulkan; called by `SatelliteSimPhotoSky.cpp`): `StarTiles` holds the two
   tables and reads a tile's prefix on demand (`preload` reads all records); `cone()` selects on the J2000 position as
   the reference does and returns positions at an epoch; `field()` takes a `SkyField` (tangent-plane rectangle in the
   `photo::Wcs` orientation: roll 0 = north up, west right) and selects on the position at the epoch, padding the tile
-  search by 10.5 arcsec/yr. `StarFill` is the fill; `starsInField()` returns the real tier to its `limitG` and the
+  search by 10.5 arcsec/yr. `StarFill` is the fill (`density(tile, bin)`, `star(tile, bin, i, &exists)`); `starsInField()` returns the real tier to its `limitG` and the
   fill from `limitG` down.
 - **Invariant: the C++ follows the Python references operation for operation** (same order of the HEALPix
   arithmetic, G compared as the stored integer for real stars and as the float32 for fill stars), so the two give
   the same stars to the last bit on MSVC: `tools/photo/check_sky_libs.py` finds 0 difference in position and
-  magnitude over 24 cones (3 fields x 4 limits x 2 epochs) and 4 fill fields (pole, plane, a 4-tile corner, limits
-  inside bins). Reordering that arithmetic breaks the star-for-star agreement.
+  magnitude over 24 cones (3 fields x 4 limits x 2 epochs) and 7 fill fields (pole, plane, a 4-tile corner, limits
+  inside bins, a border between three faces, a three-face vertex, the north pole). Reordering that arithmetic, or
+  the density's (`+ - * /` on doubles only, in the reference's order), breaks the star-for-star agreement.
 - The fill drops a star after two hashes when its 1/8-tile sub-cell (a level-9 pixel) cannot touch the query's
   bounding cone, before any trigonometry; a rim star of a cone is decided from its rounded RA / Dec, as the reference
   does.
 - Measured (Release, one thread, `SkyTool time`): a 0.66 x 0.44 deg field to G 12 takes 0.05 ms at the galactic
   pole (12 stars) and 0.23 ms in the plane at l = 80 (46); to G 20.5, 0.25 ms (12 real + 573 fill) and 1.5 ms
   (46 + 3937, 59,229 stars hashed in 4 tiles); a 3.5 deg Rubin field to G 12, 0.21 ms (260 stars) and 0.69 ms (1801).
-- Gates: `SkyTool selftest <deep-dir> data/dso_catalog.json` (29 checks) and `tools/photo/check_sky_libs.py`.
+- With the continuous fill (2026-12-12) the same two fill fields take 0.18 ms (12 + 569, 7,144 candidates hashed)
+  and 1.26 ms (46 + 4204, 80,731).
+- Gates: `SkyTool selftest <deep-dir> data/dso_catalog.json` (32 checks) and `tools/photo/check_sky_libs.py`
+  (32 checks: 6 cones, 8 fill, 5 borders, 13 objects).
 
 ## Subsystem: Deep-sky objects (`data/dso_catalog.json`, `tools/make_dso_catalog.py`, `tools/photo/dso_*.py`; 2026-12-11)
 
@@ -764,6 +849,11 @@ into `PhotoTool` (`tools/photo_tool/main.cpp`, EXCLUDE_FROM_ALL, explicit source
   analytic profile for 47 Tuc (kept as `rc_h`, `c_h`). A globular resolves into stars through the `gc_lf` table in the
   JSON header; the smooth remainder is total minus drawn stars, so stars + remainder conserve V exactly. M13 at V 16
   gives about 1650 stars carrying about 60% of the light.
+- **A globular's fitted tidal radius is bounded by 3 x Harris's own r_c 10^c.** Where V_t, r_h and the central
+  brightness disagree (reddened or core-collapsed clusters) the two-parameter fit paid with r_t, which is the
+  object's footprint everywhere (Terzan 1 335 arcmin, Pal 12 173, HP 1 153, NGC 6397 128). 19 clusters keep r_h,
+  take the capped r_t and give up the central brightness (`"fit": "rh+rt"`); the largest r_t is now 47 Tuc's 101
+  arcmin. `dso_check.py` fails on an extent out of bounds (3 x Harris, 120 arcmin, r_t / r_h in 2 to 45).
 - **Galaxies** are a Sersic bulge plus exponential disc: bulge fraction from Hubble stage, scale solved so the B
   surface brightness at the catalogue radius is 25 mag/arcsec^2; 456 of 2321 have no root and use h = R25/3.2.
 - **Open clusters** are N stars with fluxes f_1 x i^-p summing to V in a Plummer cloud. Their bright members are also
@@ -789,12 +879,14 @@ into `PhotoTool` (`tools/photo_tool/main.cpp`, EXCLUDE_FROM_ALL, explicit source
   stretches the stars along x while its profile is long along y, so the C++ list is the reference's with east = x q,
   north = y / q.
 - **Flux budget of a star list**: drawn + skipped + remainder = total. "Skipped" are the generated stars brighter
-  than the caller's cut (`notBrighterThanV`): the real star catalogue supplies them, and the remainder does not
-  change with the cut. A draw brighter than the catalogue magnitude is dimmed onto it (remainder 0).
+  than the caller's cut (`notBrighterThanV`), and the remainder does not change with the cut. A draw brighter than
+  the catalogue magnitude is dimmed onto it (remainder 0). That is the library's own budget; the photo-mode provider
+  replaces "skipped" by the real tier's members inside the cluster ("Sky content": the light budget).
 - **The rasteriser subdivides a pixel 5 x 5 towards the object's centre** until a cell is small against the profile
   there (0.15 of the minor-axis distance, bounded by the core radius, the Sersic scale or the disc scale length), so
   the same flux lands at any plate scale: within 0.002 mag of V from 30 px to 0.002 px per object radius (M13, M87,
-  M57, M51); under 0.01 px the object is a bilinear point. Pixels carry their true solid angle (cos^3 of the field
+  M57, M51); under 0.01 px the object is a bilinear point; at 8 px of support or less it is a ring stamp
+  ("Sky content"; `DsoRaster::exact` forces the subdivision). Pixels carry their true solid angle (cos^3 of the field
   angle); galaxies are cut at a circle of 1.5 x the 99.7 % radius.
 - Against `dso_render.py` at the gate's plate scale (700 px): integrated V within 0.003 mag of the catalogue for the
   8 smooth gate objects (M87 +0.0026, where the reference is +0.0015); image RMS difference 3e-8 to 4e-5 of the

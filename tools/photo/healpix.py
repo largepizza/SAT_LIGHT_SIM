@@ -123,6 +123,46 @@ def nest2fxy(level, pix, u=0.5, v=0.5):
     return face, (ix + u) / nside, (iy + v) / nside
 
 
+# Neighbours across face borders (the tables of HEALPix's neighbors(): Gorski et al. 2005, healpix_base). A step
+# off a face lands on the face NB_FACE[k][face] with k = 4 + (x off: -1 / +1) + 3 * (y off: -1 / +1), -1 where no
+# face is there (the eight vertices where three faces meet); NB_SWAP[k][face // 4] says how the coordinates turn:
+# bit 0 mirrors x, bit 1 mirrors y, bit 2 swaps them.
+NB_FACE = np.array([
+    [8, 9, 10, 11, -1, -1, -1, -1, 10, 11, 8, 9],
+    [5, 6, 7, 4, 8, 9, 10, 11, 9, 10, 11, 8],
+    [-1, -1, -1, -1, 5, 6, 7, 4, -1, -1, -1, -1],
+    [4, 5, 6, 7, 11, 8, 9, 10, 11, 8, 9, 10],
+    [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
+    [1, 2, 3, 0, 0, 1, 2, 3, 5, 6, 7, 4],
+    [-1, -1, -1, -1, 7, 4, 5, 6, -1, -1, -1, -1],
+    [3, 0, 1, 2, 3, 0, 1, 2, 4, 5, 6, 7],
+    [2, 3, 0, 1, -1, -1, -1, -1, 0, 1, 2, 3]], dtype=np.int64)
+NB_SWAP = np.array([[0, 0, 3], [0, 0, 6], [0, 0, 0], [0, 0, 5], [0, 0, 0], [5, 0, 0], [0, 0, 0], [6, 0, 0],
+                    [3, 0, 0]], dtype=np.int64)
+
+
+def neighbour(level, pix, dx, dy):
+    """The nested pixel one step (dx, dy) in {-1, 0, 1}^2 from `pix` in face coordinates (x = even bits, y = odd
+    bits), across face borders; -1 where there is none (a diagonal step at a three-face vertex)."""
+    nside = 1 << level
+    pix = np.atleast_1d(np.asarray(pix, np.int64))
+    face = pix // (nside * nside)
+    r = pix % (nside * nside)
+    x = _squeeze(r, level) + dx
+    y = _squeeze(r >> 1, level) + dy
+    k = np.full(pix.shape, 4, np.int64)
+    k = np.where(x < 0, k - 1, np.where(x >= nside, k + 1, k))
+    k = np.where(y < 0, k - 3, np.where(y >= nside, k + 3, k))
+    x = np.where(x < 0, x + nside, np.where(x >= nside, x - nside, x))
+    y = np.where(y < 0, y + nside, np.where(y >= nside, y - nside, y))
+    f = NB_FACE[k, face]
+    bits = NB_SWAP[k, face // 4]
+    x = np.where(bits & 1, nside - 1 - x, x)
+    y = np.where(bits & 2, nside - 1 - y, y)
+    x, y = np.where(bits & 4, y, x), np.where(bits & 4, x, y)
+    return np.where(f >= 0, f * (nside * nside) + _spread(x, level) + 2 * _spread(y, level), -1)
+
+
 def ang2pix(level, ra_deg, dec_deg):
     face, fx, fy = ang2fxy(ra_deg, dec_deg)
     return fxy2nest(level, face, fx, fy)[0]

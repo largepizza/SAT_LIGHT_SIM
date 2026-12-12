@@ -154,16 +154,43 @@ The counts are the archive's own (`GROUP BY source_id >> 47, FLOOR(2 G)` over al
 are per tile at Gaia's epoch-2016 positions and they stop where Gaia stops: about G 20.5 at high latitude,
 brighter in crowded fields. The last bin (20.5 to 21) is incomplete everywhere.
 
+One correction is made to them: the globular clusters' own stars are taken out (`remove_globulars` in the
+builder; 1,181,738 sources in 85 tiles for 58 of the 155 catalogue clusters, 0.07 % of the table), because the
+deep-sky object model draws those. Per cluster and bin a plane is fitted to `log(count + 1)` of the clean tiles
+around it; a tile the tidal radius touches is set to the plane where it stands above it by 3 sigma of the ring's
+scatter and of Poisson, and never by more than twice the stars the object model itself has in that tile.
+`--keep-globulars` writes Gaia's counts untouched.
+
 ## 4. The fill: stars fainter than the tier, from the counts
 
-A fill star is a pure function of `(seed, tile, bin, i)`, `i = 0 .. count[tile][bin] - 1`:
+The fill draws from a density that is continuous over the sky and integrates to `count[tile][bin]` over each
+tile. Per bin, in stars per tile, over the tile's own `(u, v)` in `[0, 1)^2`:
+
+```
+node at a tile corner   g = min(sum of the counts of the 3 or 4 tiles that meet there / their number,
+                                1.8 * the smallest of those counts)                  // integers in: the same from every tile
+g00, g10, g01, g11      the nodes at (u, v) = (0, 0), (1, 0), (0, 1), (1, 1);   gm = (g00 + g10 + g01 + g11) * 0.25
+bil(u, v) = (g00 (1-u) + g10 u) (1-v) + (g01 (1-u) + g11 u) v;        s = (u (1-u)) (v (1-v))
+n = count[tile][bin]
+n >= gm:   rho = bil + (n - gm) * (36 s)                      M = ceil(max(g) + 2.25 (n - gm))
+n <  gm:   rho = bil * (1 - k * (16 s)),  k = min(2.25 (gm - n) / gm, 1)       M = ceil(max(g))
+```
+
+Both forms integrate to `n` (the bilinear part to `gm`, `36 s` to 1, `bil * 16 s` to `gm * 4/9`), both are `>= 0`
+(the 1.8 keeps `k <= 1`), and on an edge both are the line between that edge's two nodes, which the tile on the
+other side computes from the same integers: the density has no step at any tile border, inside a face or
+between faces. The tiles around a corner come from HEALPix's neighbour tables (`healpix.neighbour`); at the 8
+vertices where three faces meet there are three.
+
+A fill star is a pure function of `(seed, tile, bin, i)`. Candidate `i = 0 .. M - 1`:
 
 ```
 mix(z):  z ^= z >> 30;  z *= 0xBF58476D1CE4E5B9;  z ^= z >> 27;  z *= 0x94D049BB133111EB;  z ^= z >> 31   (u64)
 cell = mix(seed + 0x9E3779B97F4A7C15 * (tile * 64 + bin + 1))
-u_c  = (mix(cell + 0x9E3779B97F4A7C15 * (i * 8 + c + 1)) >> 11) * 2^-53          // channel c = 0..4, in [0, 1)
+u_c  = (mix(cell + 0x9E3779B97F4A7C15 * (i * 8 + c + 1)) >> 11) * 2^-53          // channel c = 0..5, in [0, 1)
 
-fx = (ix + u_0) / nside,  fy = (iy + u_1) / nside                 // uniform in the tile = uniform on the sky
+u = u_0, v = u_1;   the candidate is a star when  u_5 * M < rho(u, v)
+fx = (ix + u) / nside,  fy = (iy + v) / nside                     // face coordinates are equal-area
 a  = clamp(log10((count[b+1] + 1) / (count[b-1] + 1)) / ((hi - lo) * dmag), -0.5, 1)   // b-1, b+1 clamped to the table
 t  = a * dmag * ln 10
 G  = mag0 + (bin + (t == 0 ? u_2 : ln(1 + u_2 * (e^t - 1)) / t)) * dmag             // counts ~ 10^(a G) inside the bin
@@ -171,11 +198,16 @@ BP-RP = clamp(colMean + colSigma * sqrt(-2 ln(1 - u_3)) * cos(2 pi u_4), -0.5, 4
 V, B-V from G and BP-RP by the relations below; no proper motion; flags = 32
 ```
 
-Default seed 20261211; `mix(1) = 0x5692161D100B05E5` is a quick check of a port. A field takes, from every tile
-it touches and every bin, the stars with `tierLimit <= G < faintLimit` inside it. Because a star depends on
-nothing but its own tile, bin and number, overlapping fields and fields that meet at a tile edge agree star for
-star. The real tier holds `G < limitG` and the fill `G >= limitG`: no star is drawn twice. The number of stars
-per tile and bin is exactly Gaia's, so only the positions inside a tile are invented.
+Default seed 20261211; `mix(1) = 0x5692161D100B05E5` is a quick check of a port. `rho` is evaluated in double
+with `+ - * /` only, in the order written, so two implementations accept the same candidates. A field takes,
+from every tile it touches and every bin, the stars with `tierLimit <= G < faintLimit` inside it. Because a star
+depends on nothing but its own tile, bin and number (and the counts of the tiles around its own), overlapping
+fields and fields that meet at a tile edge agree star for star. The real tier holds `G < limitG` and the fill
+`G >= limitG`: no star is drawn twice. The EXPECTED number of stars of a tile and bin is the table's count; the
+number drawn scatters about it by less than a Poisson draw (a tile whose neighbours hold the same count draws
+exactly its count). What is inside a tile is invented: the table knows nothing below 0.9 degrees. Until
+2026-12-12 the fill was uniform inside each tile and Gaia's own tile-to-tile differences (dust: a factor 6
+between neighbours in Cygnus) showed as tile-shaped patches in wide exposures.
 
 ## 5. Photometry
 

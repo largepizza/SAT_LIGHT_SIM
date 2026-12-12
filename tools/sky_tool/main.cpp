@@ -246,22 +246,93 @@ int selftest(const std::string &deep, const std::string &catPath)
         }
         check("fill: overlapping cones", common > 100 && missing == 0 && differ == 0,
               "%zu shared stars, %zu missing, %zu different (cones of %zu and %zu)", common, missing, differ, a.size(), b.size());
-        // exactly Gaia's count: a cone that swallows one tile returns count[tile][bin] stars of it
+        // Gaia's count is the EXPECTED number of a tile: a cone that swallows tiles returns about count[tile][bin]
+        // stars of each (the candidates are thinned to a density that integrates to the count), and exactly as
+        // many as the candidates that pass star()'s own test.
         const uint32_t tile = healpix::skyToTile(6, ra, dec);
         double tra, tdec;
         healpix::tileToSky(6, tile, 0.5, 0.5, tra, tdec);
         std::vector<SkyStar> whole;
-        fill.cone(tra, tdec, 1.0, 14.0, 15.0, whole);
-        size_t got = 0;
+        fill.cone(tra, tdec, 4.0, 14.0, 15.0, whole);
+        std::map<int32_t, size_t> perTile;
         for (const SkyStar &s : whole)
-            got += s.tile == static_cast<int32_t>(tile);
-        const size_t wantN = fill.count(tile, 12) + fill.count(tile, 13);
-        check("fill: count per tile", got == wantN, "tile %u, G 14-15: %zu stars, table %zu", tile, got, wantN);
-        const SkyStar one = fill.star(tile, 12, 7);
+            perTile[s.tile] += 1;
+        std::vector<uint32_t> inner;
+        healpix::queryDisc(6, tra, tdec, 2.0, inner); // these are whole inside the 4 deg cone
+        double chi2 = 0.0, sumGot = 0.0, sumWant = 0.0;
+        for (const uint32_t t : inner)
+        {
+            const double want = static_cast<double>(fill.count(t, 12)) + fill.count(t, 13), got = static_cast<double>(perTile[static_cast<int32_t>(t)]);
+            chi2 += (got - want) * (got - want) / std::max(want, 1.0);
+            sumGot += got, sumWant += want;
+        }
+        chi2 /= static_cast<double>(std::max<size_t>(inner.size(), 1));
+        check("fill: count per tile", inner.size() >= 9 && chi2 < 1.6 && std::fabs(sumGot - sumWant) < 4.0 * std::sqrt(sumWant),
+              "%zu tiles, G 14-15: %.0f stars, table %.0f (%+.2f %%), chi2 per tile %.2f (a Poisson draw: 1)", inner.size(), sumGot, sumWant,
+              100.0 * (sumGot - sumWant) / sumWant, chi2);
+        size_t passed = 0;
+        const StarFill::Density den = fill.density(tile, 12);
+        SkyStar one;
+        bool haveOne = false;
+        for (uint32_t i = 0; i < den.candidates; ++i)
+        {
+            bool is = false;
+            const SkyStar c = fill.star(tile, 12, i, &is);
+            passed += is;
+            if (is && !haveOne && i >= 7)
+                one = c, haveOne = true;
+        }
+        size_t inList = 0;
         bool found = false;
         for (const SkyStar &s : whole)
+        {
+            inList += s.tile == static_cast<int32_t>(tile) && (s.index >> 32) == 12;
             found = found || (s.tile == one.tile && s.index == one.index && s.raDeg == one.raDeg && s.g == one.g && s.v == one.v);
-        check("fill: star(tile, bin, i)", found, "star (%d, 12, 7) at %.6f %+.6f G %.3f", one.tile, one.raDeg, one.decDeg, one.g);
+        }
+        check("fill: star(tile, bin, i)", haveOne && found && passed == inList,
+              "tile %d bin 12: %zu of %u candidates are stars, %zu in the cone's list (table %u); star %lld found", one.tile, passed,
+              den.candidates, inList, fill.count(tile, 12), static_cast<long long>(one.index & 0xffffffffll));
+        // No step at a tile border: the density on a shared edge is the same from both sides (the two nodes of the
+        // edge are the same numbers in both tiles), for every tile, the four edges, two bins.
+        {
+            double worst = 0.0;
+            size_t edges = 0;
+            static const int kEdge[4][4] = {{-1, 0, 0, 2}, {1, 0, 1, 3}, {0, -1, 0, 1}, {0, 1, 2, 3}}; // step, the edge's corners
+            static const double kCu[4] = {0, 1, 0, 1}, kCv[4] = {0, 0, 1, 1};
+            const uint32_t npix = 12u << 12;
+            for (uint32_t t = 0; t < npix; ++t)
+                for (const int bin : {8, 18})
+                {
+                    const StarFill::Density a = fill.density(t, bin);
+                    for (const auto &e : kEdge)
+                    {
+                        const int64_t nb = healpix::neighbour(6, t, e[0], e[1]);
+                        if (nb < 0)
+                            continue;
+                        const StarFill::Density b2 = fill.density(static_cast<uint32_t>(nb), bin);
+                        for (int k = 2; k < 4; ++k)
+                        {
+                            // this corner in the neighbour: the corner of it at the same place on the sky
+                            double ra1, dec1, u1[3];
+                            healpix::tileToSky(6, t, kCu[e[k]], kCv[e[k]], ra1, dec1);
+                            healpix::unitVector(ra1, dec1, u1);
+                            double best = 1e9, val = -1.0;
+                            for (int c = 0; c < 4; ++c)
+                            {
+                                double ra2, dec2, u2[3];
+                                healpix::tileToSky(6, static_cast<uint32_t>(nb), kCu[c], kCv[c], ra2, dec2);
+                                healpix::unitVector(ra2, dec2, u2);
+                                const double d = healpix::separationDeg(u1, u2);
+                                if (d < best)
+                                    best = d, val = b2.at(kCu[c], kCv[c]);
+                            }
+                            worst = std::max(worst, best < 1e-7 ? std::fabs(val - a.at(kCu[e[k]], kCv[e[k]])) : 1e30);
+                        }
+                        ++edges;
+                    }
+                }
+            check("fill: continuous at tile borders", worst == 0.0, "%zu edges x 2 corners: largest difference of the density %g", edges, worst);
+        }
     }
     if (haveTiles && haveFill)
     {
@@ -334,6 +405,96 @@ int selftest(const std::string &deep, const std::string &catPath)
                 }
                 check((std::string("flux at any scale: ") + name).c_str(), std::fabs(w) < 0.01,
                       "radius 30 .. 0.002 px: worst %+.4f mag (at %s px)", w, at.c_str());
+            }
+            // a small object: the ring stamp against the pixel subdivision (DsoRaster::exact), total and pixels
+            {
+                double worstTot = 0.0, worstPix = 0.0, msStamp = 0.0, msExact = 0.0;
+                std::string at;
+                for (const char *name : {"M13", "M87", "M57", "M51", "M31"})
+                {
+                    const DsoObject *o = cat.find(name);
+                    if (!o)
+                        continue;
+                    for (const double pxPerRadius : {4.0, 1.5, 0.4})
+                    {
+                        DsoRaster r;
+                        r.arcsecPerPixel = o->radiusArcsec / pxPerRadius;
+                        r.raDeg = o->raDeg + 0.31 * r.arcsecPerPixel / 3600.0;
+                        r.decDeg = o->decDeg + 0.27 * r.arcsecPerPixel / 3600.0;
+                        r.width = r.height = 2 * static_cast<int>(std::ceil(1.6 * pxPerRadius)) + 9;
+                        std::vector<float> a(static_cast<size_t>(r.width) * r.height, 0.0f), b(a.size(), 0.0f);
+                        double t0 = nowMs();
+                        const DsoRasterResult ra = dsoRasterizeSmooth(*o, r, a.data());
+                        msStamp += nowMs() - t0;
+                        r.exact = true;
+                        t0 = nowMs();
+                        const DsoRasterResult rb = dsoRasterizeSmooth(*o, r, b.data());
+                        msExact += nowMs() - t0;
+                        if (!ra.stamp || rb.stamp)
+                        {
+                            worstTot = 1.0;
+                            at = std::string(name) + ": the stamp path was not taken";
+                            continue;
+                        }
+                        double peak = 0.0, dmax = 0.0;
+                        for (size_t i = 0; i < a.size(); ++i)
+                            peak = std::max(peak, static_cast<double>(b[i])), dmax = std::max(dmax, std::fabs(static_cast<double>(a[i]) - b[i]));
+                        const double dt = std::fabs(ra.fluxAdded / rb.fluxAdded - 1.0);
+                        if (dt > worstTot)
+                            worstTot = dt, at = std::string(name) + " at " + std::to_string(pxPerRadius) + " px";
+                        worstPix = std::max(worstPix, dmax / peak);
+                    }
+                }
+                check("small objects: stamp = subdivision", worstTot < 0.003 && worstPix < 0.03,
+                      "5 objects x radius 4 / 1.5 / 0.4 px: total within %.3f %% (%s), worst pixel %.2f %% of the peak; %.2f ms against %.1f ms",
+                      100.0 * worstTot, at.c_str(), 100.0 * worstPix, msStamp, msExact);
+            }
+            // a window off the axis: the same pixels as the crop of the whole picture (boresightX / Y)
+            if (const DsoObject *o = cat.find("M51"))
+            {
+                DsoRaster whole;
+                whole.raDeg = o->raDeg + 1.1;
+                whole.decDeg = o->decDeg - 0.9;
+                whole.rollDeg = 23.0;
+                whole.arcsecPerPixel = 6.0;
+                whole.width = whole.height = 2001;
+                std::vector<float> a(static_cast<size_t>(2001) * 2001, 0.0f);
+                const DsoRasterResult ra = dsoRasterizeSmooth(*o, whole, a.data());
+                const int n = 501, x0 = std::max(0, (ra.x0 + ra.x1) / 2 - n / 2), y0 = std::max(0, (ra.y0 + ra.y1) / 2 - n / 2);
+                DsoRaster win = whole;
+                win.width = win.height = n;
+                win.boresightX = 0.5 * whole.width - x0;
+                win.boresightY = 0.5 * whole.height - y0;
+                std::vector<float> b(static_cast<size_t>(n) * n, 0.0f);
+                const DsoRasterResult rb = dsoRasterizeSmooth(*o, win, b.data());
+                double dmax = 0.0, peak = 0.0;
+                for (int j = 0; j < n && y0 + j < 2001; ++j)
+                    for (int i = 0; i < n && x0 + i < 2001; ++i)
+                    {
+                        const double va = a[static_cast<size_t>(y0 + j) * 2001 + x0 + i], vb = b[static_cast<size_t>(j) * n + i];
+                        peak = std::max(peak, va);
+                        dmax = std::max(dmax, std::fabs(va - vb));
+                    }
+                check("raster: window off the axis", rb.fluxAdded > 0.0 && peak > 0.0 && dmax <= 1e-6 * peak && std::fabs(rb.fluxAdded / ra.fluxAdded - 1.0) < 1e-6,
+                      "M51 %.2f deg off the boresight, window at (%d, %d): worst pixel %.1e of the peak against the whole picture's crop, flux %.7f of it",
+                      std::hypot(1.1 * std::cos(o->decDeg * 0.0174533), 0.9), x0, y0, dmax / std::max(peak, 1e-300), rb.fluxAdded / std::max(ra.fluxAdded, 1e-300));
+            }
+            // a large object: rows on the machine's cores give the picture one thread gives, bit for bit
+            if (const DsoObject *o = cat.find("NGC0224"))
+            {
+                DsoRaster R;
+                R.raDeg = o->raDeg, R.decDeg = o->decDeg, R.arcsecPerPixel = 5.76, R.width = R.height = 2048;
+                std::vector<float> a(static_cast<size_t>(R.width) * R.height, 0.0f), b(a.size(), 0.0f);
+                R.threads = 1;
+                double t0 = nowMs();
+                const DsoRasterResult ra = dsoRasterizeSmooth(*o, R, a.data());
+                const double msOne = nowMs() - t0;
+                R.threads = 0;
+                t0 = nowMs();
+                const DsoRasterResult rb = dsoRasterizeSmooth(*o, R, b.data());
+                const double msAll = nowMs() - t0;
+                check("raster: rows in parallel", ra.fluxAdded > 0.0 && a == b && ra.fluxAdded == rb.fluxAdded,
+                      "M31 at 5.76 arcsec / px, 2048 px: identical picture and flux; %.0f ms on one thread, %.0f ms on the cores", msOne, msAll);
             }
             const DsoObject *m13 = cat.find("M13");
             if (m13)
@@ -562,10 +723,12 @@ int main(int argc, char **argv)
         r.decDeg = o->decDeg;
         r.arcsecPerPixel = num(4);
         r.width = r.height = n;
+        r.exact = argc > 8 && std::strcmp(argv[8], "exact") == 0; // the pixel subdivision for a small object too
         const double t0 = nowMs();
         const DsoRasterResult res = dsoRasterizeSmooth(*o, r, img.data(), band);
-        std::printf("%s: %d px at %.4f arcsec/px, mag %.4f (catalogue %.3f), %.1f ms\n", o->id.c_str(), n, r.arcsecPerPixel,
-                    res.fluxAdded > 0.0 ? -2.5 * std::log10(res.fluxAdded) : 99.0, dsoBandMag(*o, band), nowMs() - t0);
+        std::printf("%s: %d px at %.4f arcsec/px, mag %.5f (catalogue %.3f), %.2f ms%s\n", o->id.c_str(), n, r.arcsecPerPixel,
+                    res.fluxAdded > 0.0 ? -2.5 * std::log10(res.fluxAdded) : 99.0, dsoBandMag(*o, band), nowMs() - t0,
+                    res.stamp ? " (ring stamp)" : res.point ? " (point)" : "");
         FILE *f = std::fopen(argv[6], "wb");
         if (!f)
             return 1;

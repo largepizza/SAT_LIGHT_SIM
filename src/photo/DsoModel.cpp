@@ -3,10 +3,13 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cmath>
 #include <fstream>
 #include <sstream>
+#include <thread>
+#include <vector>
 
 // A port of tools/photo/dso_render.py. The star lists use numpy's own generator (SeedSequence -> PCG64, its
 // uniform and Poisson draws), so a cluster's stars are the reference's for the same seed.
@@ -914,8 +917,8 @@ DsoRasterResult dsoRasterizeSmooth(const DsoObject &obj, const DsoRaster &raster
     }
     map.scaleArcsec = raster.arcsecPerPixel;
     map.scaleRad = raster.arcsecPerPixel / kArcsecPerRad;
-    map.halfW = 0.5 * raster.width;
-    map.halfH = 0.5 * raster.height;
+    map.halfW = std::isnan(raster.boresightX) ? 0.5 * raster.width : raster.boresightX; // the boresight's pixel
+    map.halfH = std::isnan(raster.boresightY) ? 0.5 * raster.height : raster.boresightY;
 
     // The object's place in the picture.
     const double w = obj.unit[0] * frame.centre[0] + obj.unit[1] * frame.centre[1] + obj.unit[2] * frame.centre[2];
@@ -956,16 +959,129 @@ DsoRasterResult dsoRasterizeSmooth(const DsoObject &obj, const DsoRaster &raster
     res.x1 = static_cast<int>(std::clamp(std::ceil(pxc + reach), 0.0, static_cast<double>(raster.width)));
     res.y0 = static_cast<int>(std::clamp(std::floor(pyc - reach), 0.0, static_cast<double>(raster.height)));
     res.y1 = static_cast<int>(std::clamp(std::ceil(pyc + reach), 0.0, static_cast<double>(raster.height)));
-    for (int j = res.y0; j < res.y1; ++j)
-        for (int i = res.x0; i < res.x1; ++i)
+    if (!raster.exact && m.support <= kDsoStampSupportPx * raster.arcsecPerPixel)
+    {
+        // A small object: rings about its own centre in its own tangent plane (no area factor: the samples carry
+        // true solid angle), each sample into the pixel it lands in.
+        res.stamp = true;
+        const int bw = res.x1 - res.x0, bh = res.y1 - res.y0;
+        if (bw <= 0 || bh <= 0)
+            return res;
+        std::vector<double> acc(static_cast<size_t>(bw) * bh, 0.0);
+        // `side`: the sample's own size in pixels (at most a quarter): its light goes to the pixels a square of
+        // that side covers, by area, so a pixel's flux does not depend on which side of its edge a sample fell.
+        auto deposit = [&](double x, double y, double flux, double side) {
+            const double xr = x / kArcsecPerRad, yr = y / kArcsecPerRad;
+            const double d[3] = {map.oc[0] + xr * map.oe[0] + yr * map.on[0], map.oc[1] + xr * map.oe[1] + yr * map.on[1],
+                                 map.oc[2] + xr * map.oe[2] + yr * map.on[2]};
+            const double wz = d[0] * map.centre[0] + d[1] * map.centre[1] + d[2] * map.centre[2];
+            if (wz < 1e-6)
+                return;
+            const double px = map.halfW + (d[0] * map.right[0] + d[1] * map.right[1] + d[2] * map.right[2]) / wz / map.scaleRad;
+            const double py = map.halfH - (d[0] * map.up[0] + d[1] * map.up[1] + d[2] * map.up[2]) / wz / map.scaleRad;
+            const double h = 0.5 * side;
+            const double i0 = std::floor(px - h), i1 = std::floor(px + h), j0 = std::floor(py - h), j1 = std::floor(py + h);
+            const double wx0 = i1 > i0 ? (i0 + 1.0 - (px - h)) / side : 1.0, wy0 = j1 > j0 ? (j0 + 1.0 - (py - h)) / side : 1.0;
+            const double wx[2] = {wx0, 1.0 - wx0}, wy[2] = {wy0, 1.0 - wy0};
+            for (int b = 0; b < 2; ++b)
+                for (int a = 0; a < 2; ++a)
+                {
+                    const double fi = i0 + a - res.x0, fj = j0 + b - res.y0, wgt = wx[a] * wy[b];
+                    if (wgt <= 0.0 || fi < 0.0 || fj < 0.0 || fi >= bw || fj >= bh)
+                        continue;
+                    acc[static_cast<size_t>(fj) * bw + static_cast<size_t>(fi)] += flux * wgt;
+                }
+        };
+        const double step = 0.25 * raster.arcsecPerPixel;
+        const double radial = std::min(step, m.support / 128.0); // a shell's two edges are square-root kinks
+        // From a millionth of the support: a de Vaucouleurs cusp still falls by half between there and a
+        // ten-thousandth (M87 keeps 0.6 % of its light inside 1e-4 of its support). Far inside a pixel the rings
+        // only have to add up: 8 samples, 10 % apart.
+        const double fine = 0.02 * raster.arcsecPerPixel;
+        double r = std::min(1e-6 * m.support, 0.01 * raster.arcsecPerPixel);
+        deposit(0.0, 0.0, m.sb(0.5 * r, 0.0) * kPi * r * r, 2.0 * r / raster.arcsecPerPixel);
+        int ring = 0;
+        while (r < m.support)
         {
-            const double v = integrateCell(m, map, i + 0.5, j + 0.5, 1.0, 0) * fluxScale;
-            if (v == 0.0)
-                continue;
-            const float add = static_cast<float>(v);
-            image[static_cast<size_t>(j) * raster.width + static_cast<size_t>(i)] += add;
-            res.fluxAdded += static_cast<double>(add);
+            const double r1 = std::min(m.support, r + std::min((r < fine ? 0.10 : 0.05) * r, radial));
+            const double rm = 0.5 * (r + r1);
+            const int nTh = r < fine ? 8 : static_cast<int>(std::clamp(std::ceil(2.0 * kPi * rm / step), 16.0, 512.0));
+            const double area = kPi * (r1 * r1 - r * r) / nTh;
+            const double phase = std::fmod(0.61803398875 * ring, 1.0); // no two rings line up
+            for (int k = 0; k < nTh; ++k)
+            {
+                const double th = (k + phase) * (2.0 * kPi / nTh);
+                const double x = rm * std::cos(th), y = rm * std::sin(th);
+                const double v = m.sb(x, y) * area;
+                if (v > 0.0)
+                    deposit(x, y, v, std::max(r1 - r, 2.0 * kPi * rm / nTh) / raster.arcsecPerPixel);
+            }
+            r = r1;
+            ++ring;
         }
+        for (int j = 0; j < bh; ++j)
+            for (int i = 0; i < bw; ++i)
+            {
+                const double v = acc[static_cast<size_t>(j) * bw + i] * fluxScale;
+                if (v == 0.0)
+                    continue;
+                const float add = static_cast<float>(v);
+                image[static_cast<size_t>(j + res.y0) * raster.width + static_cast<size_t>(i + res.x0)] += add;
+                res.fluxAdded += static_cast<double>(add);
+            }
+        return res;
+    }
+    // Pixels are independent, so a large box (M31 on `widefield`: 12 M pixels, 1.5 s on one thread) is cut into
+    // rows for the machine's cores. Each row keeps its own sum and the sums are added in row order: the image and
+    // the reported flux do not depend on the number of threads.
+    const int rows = res.y1 - res.y0, cols = res.x1 - res.x0;
+    if (rows <= 0 || cols <= 0)
+        return res;
+    std::vector<double> rowFlux(static_cast<size_t>(rows), 0.0);
+    auto band0 = [&](int jBegin, int jEnd) {
+        for (int j = jBegin; j < jEnd; ++j)
+        {
+            double sum = 0.0;
+            for (int i = res.x0; i < res.x1; ++i)
+            {
+                const double v = integrateCell(m, map, i + 0.5, j + 0.5, 1.0, 0) * fluxScale;
+                if (v == 0.0)
+                    continue;
+                const float add = static_cast<float>(v);
+                image[static_cast<size_t>(j) * raster.width + static_cast<size_t>(i)] += add;
+                sum += static_cast<double>(add);
+            }
+            rowFlux[static_cast<size_t>(j - res.y0)] = sum;
+        }
+    };
+    const int workers = static_cast<size_t>(rows) * cols >= kDsoRasterThreadPixels
+                            ? std::min(rows, raster.threads > 0 ? raster.threads : static_cast<int>(std::clamp(std::thread::hardware_concurrency(), 1u, 16u)))
+                            : 1;
+    if (workers <= 1)
+        band0(res.y0, res.y1);
+    else
+    {
+        // Rows are handed out a few at a time: the cost is in the rows through the core, not spread evenly.
+        std::atomic<int> nextRow{res.y0};
+        auto work = [&]() {
+            constexpr int kChunk = 8;
+            for (;;)
+            {
+                const int j = nextRow.fetch_add(kChunk);
+                if (j >= res.y1)
+                    return;
+                band0(j, std::min(j + kChunk, res.y1));
+            }
+        };
+        std::vector<std::thread> pool;
+        for (int t = 1; t < workers; ++t)
+            pool.emplace_back(work);
+        work();
+        for (std::thread &th : pool)
+            th.join();
+    }
+    for (double v : rowFlux)
+        res.fluxAdded += v;
     return res;
 }
 
