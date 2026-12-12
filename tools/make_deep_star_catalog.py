@@ -33,8 +33,8 @@ What a star goes through
      bright stars: Gaia has no proper motion for 906 of its G < 8 sources and a wrong one for some G < 4 stars,
      so their J2000 positions are off by up to 36 arcsec. A match is the nearest Gaia star within 3 arcsec (at
      either epoch) whose derived V is within 1 mag of HYG's, or within 1 arcsec and 3 mag (variables). A HYG
-     star still unmatched takes the nearest unclaimed Gaia star within 10 arcsec (or 10 years of its own
-     motion, to 40 arcsec) and 0.5 mag: Hipparcos binaries and the few stars HYG has from other lists. Then
+     star still unmatched takes the nearest unclaimed Gaia star within 15 arcsec (or 10 years of its own
+     motion, to 40 arcsec) and 0.75 mag: Hipparcos binaries and the few stars HYG has from other lists. Then
         HYG star with V <= --handover (default 7.0)  -> kept from HYG; its Gaia match is dropped
         HYG star matched to a Gaia source that has
           no proper motion, at any magnitude         -> kept from HYG (it has the motion); the Gaia one dropped
@@ -42,6 +42,9 @@ What a star goes through
         HYG star fainter than that, NOT matched      -> kept from HYG if it is a Hipparcos star with derived
                                                         G < limit (a star Gaia does not have)
         every Gaia star not dropped above            -> kept
+     A HYG star whose Gaia G is just past the limit would look like "not in Gaia" and be kept beside the
+     fill's copy of it; a tier cut from a deeper download (--limit 11 from the G < 12 cache) is matched
+     against Gaia one magnitude past its limit, which removes those. The deepest tier has ~77 such candidates.
      so a matched pair is written once and an unmatched star from either side is never lost. A HYG star
      keeps the G of its Gaia match; one without a match gets a G from V and B-V (the inverse relation of
      Table 5.9), so that one magnitude orders the whole file and every stored G is below the limit.
@@ -101,9 +104,10 @@ MATCH_ARCSEC = 3.0       # HYG <-> Gaia: within this and MATCH_DV mag ...
 MATCH_DV = 1.0
 TIGHT_ARCSEC = 1.0       # ... or within this and TIGHT_DV mag (large-amplitude variables)
 TIGHT_DV = 3.0
-WIDE_ARCSEC = 10.0       # second pass, unmatched HYG stars only: this far (or 10 yr of motion, to WIDE_MAX) ...
+MATCH_MARGIN = 1.0       # a shallower tier cut from a deeper download matches HYG against this much more
+WIDE_ARCSEC = 15.0       # second pass, unmatched HYG stars only: this far (or 10 yr of motion, to WIDE_MAX) ...
 WIDE_MAX_ARCSEC = 40.0
-WIDE_DV = 0.5            # ... and this close in V, and not another HYG star's match
+WIDE_DV = 0.75           # ... and this close in V, and not another HYG star's match
 
 
 HIP_EPOCH = 1991.25
@@ -160,7 +164,7 @@ def gaia_at_j2000(limit, region=None):
                     continue
                 if have >= limit:
                     g = np.load(os.path.join(DEEP, name))
-                    g = g[g["g"] < limit]
+                    g = g[g["g"] < limit + MATCH_MARGIN]     # the extra magnitude serves the match only
                     break
     if g is None:
         if not gaia_tap.counts_cached():
@@ -243,8 +247,10 @@ def merge(gaia, hyg, limit, handover, region=None, log=print):
     bright = hyg["v"] <= handover
     nopm = np.zeros(len(hyg), bool)
     nopm[matched] = (gaia["flags"][match[matched]] & st.FLAG_NO_PM) != 0
-    keep_hyg = bright | (matched & nopm) | (~matched & (hyg["hip"] > 0) & (hg < limit))
-    drop_gaia = np.zeros(len(gaia), bool)
+    in_tier = gaia["g"] < limit                              # `gaia` may reach MATCH_MARGIN deeper
+    final_g = np.where(matched, gaia["g"][np.maximum(match, 0)], hg)
+    keep_hyg = (bright | (matched & nopm) | (~matched & (hyg["hip"] > 0))) & (final_g < limit)
+    drop_gaia = ~in_tier
     drop_gaia[match[matched & keep_hyg]] = True
 
     h = np.zeros(int(keep_hyg.sum()), SRC)
@@ -267,7 +273,7 @@ def merge(gaia, hyg, limit, handover, region=None, log=print):
         "hyg_faint_kept_gaia_has_no_pm": int((~bright & matched & nopm).sum()),
         "hyg_gap_fillers": int((keep_hyg & ~bright & ~matched).sum()),
         "hyg_faint_unmatched_dropped": int((~bright & ~matched & ~keep_hyg).sum()),
-        "gaia_total": len(gaia), "gaia_dropped": int(drop_gaia.sum()),
+        "gaia_total": int(in_tier.sum()), "gaia_dropped": int((drop_gaia & in_tier).sum()),
         "match_sep_median": float(np.median(dsep)) if len(dsep) else 0.0,
         "match_sep_p95": float(np.percentile(dsep, 95)) if len(dsep) else 0.0,
         "match_sep_max": float(dsep.max()) if len(dsep) else 0.0,
