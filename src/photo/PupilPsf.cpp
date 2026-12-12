@@ -10,11 +10,13 @@
 // How a build goes (buildPsf):
 //   1. Diffraction grid ("fine"): N x N, scale dFine <= lambda_min / (2 D) (Nyquist of the intensity). The scale
 //      is the same for every wavelength, so the pupil's size in samples differs per wavelength (D / dx with
-//      dx = lambda / (N dFine)); each wavelength's |FFT|^2 is divided by the energy through the pupil and added with its weight.
+//      dx = lambda / (N dFine)); each wavelength's |FFT|^2 is divided by the energy through the pupil and added
+//      with its weight. The result is divided by sinc^2(r / N), the envelope the antialiased pupil put on it.
 //   2. Seeing grid ("det"): N x N at dDet = plate scale / S = dFine * M, S and M odd, so a pixel is S x S
 //      samples centred on the source and a det sample is M x M fine samples centred on it. When seeing is far
 //      wider than the diffraction core (big telescopes) M > 1 and the det grid reaches further than the fine one:
-//      the part outside the fine field is filled from the wing model (r^-3 halo, u^-2 spikes).
+//      the part outside the fine field is filled from the wing model (r^-3 halo; spikes by the sinc^2 envelope
+//      of the vane that throws them, or u^-2).
 //   3. Moffat convolution on the det grid (FFT, circular), then S x S sums give sensor pixels.
 
 namespace photo
