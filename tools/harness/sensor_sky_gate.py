@@ -118,7 +118,15 @@ def build_script():
         s += ["sensor point ra=283.3962 dec=33.0286 roll=0", "sensor set track=" + track,
               "sensor sky dso=0", "sensor expose", "sensor stats", "sensor sky dso=1", "sensor expose", "sensor stats"]
     s += ["sensor set substep=0.5", "sensor off"]
-    return "\n".join(s) + "\n"
+    # The hand values are totals and small apertures of a Gaussian star (the 10 px aperture at Barnard's Star is 4.5
+    # sigma): this gate is about what is drawn and where, so it runs on the Gaussian PSF. The pupil PSF's own flux
+    # and encircled energy are sensor_psf_gate.py's.
+    out = []
+    for c in s:
+        out.append(c)
+        if c.startswith("sensor use "):
+            out.append("sensor psf model=gaussian")
+    return "\n".join(out) + "\n"
 
 
 # ── The hand values: the band zero points of photo-mode.md "Units" and the presets of data/instruments.json ──
