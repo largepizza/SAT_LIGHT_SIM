@@ -1026,6 +1026,14 @@ void SatelliteSim::PhotoState::Sky::rasterSmooth(SatelliteSim &sim, PhotoState &
                 std::fill(scratch.begin() + (ptrdiff_t)((size_t)yy * W + std::max(res.x0, 0)),
                           scratch.begin() + (ptrdiff_t)((size_t)yy * W + std::min(res.x1, W)), 0.0f);
         }
+        // The PSF on the objects' smooth light (PhotoState::psfConvolveImage): each object's box when they are packed.
+        if (P.psfSmoothLight && ph > 0)
+        {
+            if (!perObject) P.psfConvolveImage(planes.data(), pw, ph);
+            else
+                for (size_t i = firstHit; i < next; ++i)
+                    P.psfConvolveImage(planes.data(), pw, ph, place[i].ax, place[i].ay, hits[i].x1 - hits[i].x0, hits[i].y1 - hits[i].y0);
+        }
         if (perObject)
         {
             const int id = ph > 0 ? P.layerCreate(planes.data(), 0, 0, pw, ph) : -1;
@@ -1085,7 +1093,7 @@ struct SatelliteSim::PhotoState::SkySource final : SourceProvider
                     const double r[3] = {s.rate[0] * tr, s.rate[1] * tr, s.rate[2] * tr};
                     if (below(r)) continue;
                     const double el[3] = {r[0] * T, r[1] * T, r[2] * T};
-                    P.pushInst(xa, ya, xa, ya, el);
+                    P.pushInst(xa, ya, xa, ya, el, T); // the time it covers: the PSF tiers judge it once, not once per sub-step
                 }
                 else
                     S.moving.push_back((uint32_t)i);
@@ -1118,7 +1126,7 @@ struct SatelliteSim::PhotoState::SkySource final : SourceProvider
             if (one)
             {
                 const double el[3] = {r[0] * b.total, r[1] * b.total, r[2] * b.total};
-                P.pushInst(xa, ya, xb, yb, el);
+                P.pushInst(xa, ya, xb, yb, el, b.total);
                 continue;
             }
             double x0 = xa, y0 = ya;

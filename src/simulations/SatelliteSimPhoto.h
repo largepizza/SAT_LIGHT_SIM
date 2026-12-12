@@ -253,6 +253,19 @@ struct PsfModel
     // (PsfResult::wide, ::wings) for a source whose electrons over the exposure pass wideFluxThreshold().
     virtual const photo::PsfResult *kernels() const { return nullptr; }
     virtual double wideFluxThreshold() const { return std::numeric_limits<double>::infinity(); }
+    // The sensor's roll (PhotoState::roll, degrees): structures fixed to the tube (spider, struts, a mask) turn
+    // under the sensor with it. refreshPsf() passes it before configure().
+    virtual void setRoll(double deg) { (void)deg; }
+    // Encircled energy: the fraction of a point source's electrons in the pixels whose centre is within radiusPx of
+    // it, the same for every source of a frame whatever its brightness (an aperture correction is 1 / this).
+    // band: the instrument's band index (-1 = the primary one); (fracX, fracY): where the source sits in its pixel
+    // (0.5 = the centre). The default is the Gaussian's continuous integral.
+    virtual double encircledEnergy(double radiusPx, int band = -1, double fracX = 0.5, double fracY = 0.5) const
+    {
+        (void)band, (void)fracX, (void)fracY;
+        const double s = std::max(sigmaPx(), 1e-6);
+        return 1.0 - std::exp(-0.5 * radiusPx * radiusPx / (s * s));
+    }
 };
 // The phase-1 profile: Instrument::psfSigmaPx (seeing + diffraction + lens blur in quadrature).
 struct GaussianPsf final : PsfModel
@@ -588,6 +601,24 @@ struct SatelliteSim::PhotoState
     void endPsfBatch();                 // once per frame: the wide tier's threshold against its budget
     float instReach(const satphoto::GpuSensorInst &g) const; // sensor_psf.glsl psfReach, for binTiles
     bool pushPsfInst(double x0, double y0, double x1, double y1, const double e[3], double dt);
+    // Every source of the exposure is queued: the smooth wing the core tier's sources owe the frame, as one image
+    // layer (recordPhoto calls it before it ends the exposure). True: a layer was queued by this call.
+    bool psfWingFlush();
+    // The PSF on smooth light. A provider calls this on its raster before layerCreate / addImage (the deep-sky
+    // provider does, when psfSmoothLight): planar bands x h x w as layerCreate takes it, convolved in place per band
+    // with the PSF's core kernel (sum 1: the raster's electrons are unchanged). (rx, ry, rw, rh): only that part of the
+    // raster, with reflecting edges (boxes packed into one raster do not leak into each other). False: nothing done.
+    // Bounded: pixels x taps <= 4e8 with the full kernel, else its two marginals (psfSmooth.separableError).
+    bool psfConvolveImage(float *planes, int w, int h, int rx = 0, int ry = 0, int rw = -1, int rh = -1);
+    bool psfSmoothLight = true; // `sensor psf smooth=0|1`: providers convolve their smooth rasters with the PSF
+    struct PsfSmoothStats
+    {
+        int convolved = 0, skipped = 0, kernelPx = 0; // band rasters convolved / left alone (PSF under a pixel) this exposure
+        bool separable = false;
+        double centre = 0.0, separableError = 0.0, ms = 0.0;
+    } psfSmooth;
+    // PsfModel::encircledEnergy of the model in use (what `sensor psf ee=` and an aperture-correction read-out show).
+    double psfEncircled(double radiusPx, int band = -1, double fracX = 0.5, double fracY = 0.5) const;
     VkDescriptorSetLayout psfSetLayout() const;
     VkDescriptorSet psfSet() const;
     nlohmann::json psfJson() const;

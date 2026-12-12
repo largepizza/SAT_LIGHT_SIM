@@ -193,8 +193,13 @@ void SatelliteSim::recordPhoto(VkCommandBuffer cmd, VulkanContext &ctx, const Sa
             P.addBatch(*this, tb); // every provider's addBatch, then the sky
             for (const auto &p : providers) p->recordBatch(*this, tb, cmd, ctx, livePc);
         }
-        if (P.nextSub >= P.nSub && !P.sourcesPending(*this) && P.queue.size() == P.queueHead && !P.bgDirty && tb.empty() &&
-            !P.scenePending())
+        // Every source is in: the smooth wing of the pupil PSF's core tier is added (one image layer, drawn by this
+        // frame's draw), and the exposure ends on a later frame.
+        const bool allIn = P.nextSub >= P.nSub && !P.sourcesPending(*this) && tb.empty() && !P.scenePending();
+        if (allIn && P.psfWingFlush())
+        {
+        }
+        else if (allIn && P.queue.size() == P.queueHead && !P.bgDirty)
         {
             P.exposing = false;
             P.done = true;
@@ -306,6 +311,7 @@ std::shared_ptr<satphoto::PsfModel> &satphoto::psfModel()
 void SatelliteSim::PhotoState::refreshPsf()
 {
     PsfModel &m = *satphoto::psfModel();
+    m.setRoll(roll); // the tube's spider and masks turn under a rolled sensor
     m.configure(cur(), seeing, bands() == 3 ? 1 : 0, bin);
     syncPsf(false); // a finished kernel build -> textures, sigmaPx, psfReachPx (SatelliteSimPhotoPsf.cpp)
 }
