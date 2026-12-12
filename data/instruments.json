@@ -17,7 +17,8 @@
     "sensor: width_px, height_px (a mosaic gives the bounding box of its field), pixel_um, bands (1 = mono + filter,",
     "  3 = one-shot colour in the order R, G, B; qe is the electrons per photon reaching the sensor in that band,",
     "  the colour filter array included), read_noise_e, dark_e_per_s, full_well_e, gain_e_per_adu, bit_depth,",
-    "  bayer (true = a colour filter array), filter (a label).",
+    "  bayer (true = a colour filter array), filter (a label); optional hot_pixel_fraction (0.0002) and",
+    "  hot_pixel_e_per_s (20): the hot pixels the camera's switch turns on.",
     "mount: type fixed | altaz | equatorial, sub_exposure_s (the default exposure).",
     "verified: what was checked against the maker's or project's pages on 2026-12-11; anything else is a",
     "  representative value."

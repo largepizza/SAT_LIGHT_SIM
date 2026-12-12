@@ -72,6 +72,7 @@ void SatelliteSim::PhotoState::destroyAll(VkDevice device, VulkanContext *ctx)
     if (satDescLayout) vkDestroyDescriptorSetLayout(device, satDescLayout, nullptr);
     if (accDescLayout) vkDestroyDescriptorSetLayout(device, accDescLayout, nullptr);
     if (rp) vkDestroyRenderPass(device, rp, nullptr);
+    destroyEyeHold(device); // (its set's layout and sampler are the view's)
     if (sampler) vkDestroySampler(device, sampler, nullptr);
     destroyPsfGpu(device);
     descPool = VK_NULL_HANDLE;
@@ -707,12 +708,151 @@ void SatelliteSim::PhotoState::draw(VkCommandBuffer cmd, VulkanContext &ctx)
     ++drawSerial;
 }
 
-// The viewfinder: the stretched target, letterboxed over the frame (recordDraw's last draw, under the UI).
+// ── The eye's picture held over a scene render ────────────────────────────────────────────────────────────────────
+// scenePoll asks before a render takes the camera. True: this frame's picture is copied before the UI
+// (recordPhotoEyeHoldGrab) and the render begins on the next frame. False: nothing to wait for (not wanted, the
+// viewfinder covers the frame anyway, the copy is held already, or the swapchain cannot be read).
+bool SatelliteSim::PhotoState::eyeHoldRequest(VulkanContext &ctx)
+{
+    if (!sceneHoldEye || viewOn || !ctx.screenshotSupported || ctx.photoActive || !viewPipe || !viewDescLayout || !sampler)
+    {
+        if (holdState == 1) holdState = 0;
+        return false;
+    }
+    if (holdState == 2) return false;
+    if (holdState == 1)
+    {
+        holdState = 0; // no frame was drawn since the request: go on without the copy
+        return false;
+    }
+    const VkDevice dev = ctx.device;
+    if (holdImg && (holdW != ctx.swapExtent.width || holdH != ctx.swapExtent.height || holdFormat != ctx.swapFormat))
+    {
+        ctx.drainFrames();
+        vkDestroyImageView(dev, holdView, nullptr);
+        vkDestroyImage(dev, holdImg, nullptr);
+        vmaFreeMem(dev, holdMem, nullptr);
+        holdImg = VK_NULL_HANDLE, holdView = VK_NULL_HANDLE, holdMem = VK_NULL_HANDLE;
+    }
+    if (!holdImg)
+    {
+        holdW = ctx.swapExtent.width, holdH = ctx.swapExtent.height, holdFormat = ctx.swapFormat;
+        ctx.createImage(holdW, holdH, holdFormat, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, holdImg, holdMem);
+        VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        vci.image = holdImg;
+        vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        vci.format = holdFormat;
+        vci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        vkCreateImageView(dev, &vci, nullptr, &holdView);
+        // Into SHADER_READ_ONLY once, so every copy starts from a known layout.
+        VkCommandBuffer c = ctx.beginOneTimeCommands();
+        ctx.imageBarrier(c, holdImg, 0, VK_ACCESS_SHADER_READ_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                         VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+        ctx.endOneTimeCommands(c);
+        if (!holdPool)
+        {
+            VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1};
+            VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+            pi.poolSizeCount = 1;
+            pi.pPoolSizes = &ps;
+            pi.maxSets = 1;
+            vkCreateDescriptorPool(dev, &pi, nullptr, &holdPool);
+            VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+            ai.descriptorPool = holdPool;
+            ai.descriptorSetCount = 1;
+            ai.pSetLayouts = &viewDescLayout;
+            vkAllocateDescriptorSets(dev, &ai, &holdSet);
+        }
+        VkDescriptorImageInfo ii{sampler, holdView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, holdSet, 0, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &ii, nullptr, nullptr};
+        frameSafeUpdateDescriptorSets(dev, 1, &w, 0, nullptr);
+    }
+    if (!holdImg || !holdSet) return false;
+    holdState = 1;
+    return true;
+}
+
+// Once nothing waits for a render the copy is let go (after sceneHoldTail more frames).
+void SatelliteSim::PhotoState::eyeHoldTick(bool pending)
+{
+    if (pending)
+    {
+        holdTailLeft = sceneHoldTail;
+        return;
+    }
+    if (holdState == 0) return;
+    if (holdState == 2 && holdTailLeft > 0)
+    {
+        --holdTailLeft;
+        return;
+    }
+    holdState = 0;
+}
+
+void SatelliteSim::PhotoState::destroyEyeHold(VkDevice device)
+{
+    if (holdView) vkDestroyImageView(device, holdView, nullptr);
+    if (holdImg) vkDestroyImage(device, holdImg, nullptr);
+    if (holdMem) vmaFreeMem(device, holdMem, nullptr);
+    if (holdPool) vkDestroyDescriptorPool(device, holdPool, nullptr);
+    holdView = VK_NULL_HANDLE, holdImg = VK_NULL_HANDLE, holdMem = VK_NULL_HANDLE, holdPool = VK_NULL_HANDLE, holdSet = VK_NULL_HANDLE;
+    holdW = holdH = 0;
+    holdState = 0;
+}
+
+bool SatelliteSim::photoEyeHoldGrabWanted() const
+{
+    return photo_ && photo_->holdState == 1 && ctx_ && !ctx_->photoActive;
+}
+
+// From recordPreUiCopy, the frame's image in TRANSFER_SRC_OPTIMAL (the main pass is over, the UI is not drawn yet).
+void SatelliteSim::recordPhotoEyeHoldGrab(VkCommandBuffer cmd, VulkanContext &ctx, VkImage image)
+{
+    if (!photo_ || photo_->holdState != 1 || ctx.photoActive) return;
+    PhotoState &P = *photo_;
+    if (!P.holdImg || P.holdW != ctx.swapExtent.width || P.holdH != ctx.swapExtent.height || P.holdFormat != ctx.swapFormat)
+    {
+        P.holdState = 0; // the window was resized between the request and this frame
+        return;
+    }
+    ctx.imageBarrier(cmd, P.holdImg, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                     VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+    VkImageCopy rg{};
+    rg.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    rg.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    rg.extent = {P.holdW, P.holdH, 1};
+    vkCmdCopyImage(cmd, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, P.holdImg, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &rg);
+    ctx.imageBarrier(cmd, P.holdImg, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+    P.holdState = 2;
+}
+
+// The viewfinder: the stretched target, letterboxed over the frame (recordDraw's last draw, under the UI). With the
+// viewfinder off and a copy of the eye's picture held over a scene render: that copy, texel for texel.
 void SatelliteSim::recordPhotoView(VkCommandBuffer cmd, VulkanContext &ctx)
 {
-    if (!photo_ || !photo_->viewOn || !photo_->img || !photo_->viewPipe || ctx.photoActive ||
-        photo_->viewPipeRp != ctx.renderPass)
+    if (!photo_ || !photo_->viewPipe || ctx.photoActive || photo_->viewPipeRp != ctx.renderPass) return;
+    if (!photo_->viewOn && photo_->holdState == 2 && photo_->holdSet && photo_->holdW == ctx.swapExtent.width &&
+        photo_->holdH == ctx.swapExtent.height)
+    {
+        PhotoState &P = *photo_;
+        const float W = (float)ctx.swapExtent.width, H = (float)ctx.swapExtent.height;
+        SensorViewPC pc{};
+        pc.rect = glm::vec4(0.0f, 0.0f, W, H);
+        pc.black = glm::vec4(0.0f, 0.0f, 0.0f, 3.0f);
+        pc.scale = glm::vec4(1.0f, 1.0f, 1.0f, 0.0f);
+        pc.tex = glm::vec4(W, H, -1.0f, -1.0f); // (sensor_view.frag: z < 0 = the texel as it is, no stretch)
+        VkViewport vp{0, 0, W, H, 0, 1};
+        VkRect2D sc{{0, 0}, ctx.swapExtent};
+        vkCmdSetViewport(cmd, 0, 1, &vp);
+        vkCmdSetScissor(cmd, 0, 1, &sc);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, P.viewPipe);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, P.viewLayout, 0, 1, &P.holdSet, 0, nullptr);
+        vkCmdPushConstants(cmd, P.viewLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
+        vkCmdDraw(cmd, 3, 1, 0, 0);
         return;
+    }
+    if (!photo_->viewOn || !photo_->img) return;
     PhotoState &P = *photo_;
     // (here, after this frame's sub-steps were drawn: levels set before recordPhoto lag a stepped exposure by a
     // whole batch, a sky twice as bright as the levels say)

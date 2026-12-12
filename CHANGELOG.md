@@ -32,7 +32,14 @@
     background level and the limiting magnitude. They go to `exports/photo/` in the user data folder.
   - On a tracking mount the landscape smears across a long exposure while the sky stays sharp; on a tripod the
     landscape is sharp and the stars trail.
-  - Photo mode's choices are remembered between sessions, and it costs nothing until it is opened. The same
+  - **The window.** Every source in a frame has its own switch (deep stars, faint-star fill, galaxies and clusters,
+    nebulae, the diffuse H-alpha, the landscape and sky scene, the Milky Way's glow, the zodiacal light, hiding
+    sources behind terrain and cloud); a switch that needs another is greyed while that one is off. Monochrome
+    cameras pick their filter. "This frame" shows the faintest star the exposure reaches, where the star list stops
+    and why, the sky's brightness, the extinction, the star width and the nebulae in the field, with an estimate
+    before the first exposure. While the scene renders (about a second) your own view stays on screen.
+  - Photo mode's choices are remembered between sessions, including the satellite being tracked, and "Reset photo
+    mode" (two clicks) puts them back. It costs nothing until it is opened. The same
     controls are in the console as `sensor`.
 - **Record every frame (F5).** A second way to record video, for views your machine cannot draw at the video's frame
   rate (High settings at 30 fps into a 60-fps video). Every frame drawn goes into the file, however long it took, so

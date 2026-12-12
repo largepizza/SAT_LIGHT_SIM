@@ -726,8 +726,10 @@ void SatelliteSim::buildUI(float dt, UIRenderer &ui)
     harnessUi_ = &ui;
     harnessTick();
     if (ctx_) photoPoll(*ctx_); // photo mode: finish exposures, run sequences (SatelliteSimPhotoExport.cpp)
-    if (ctx_) photoScenePoll(*ctx_); // ... and the scene renders an exposure waits for (SatelliteSimPhotoSceneHook.cpp)
     photoWindowTick();          // ... and its window's share: the viewfinder, the export's result (SatelliteSimPhotoWindow.cpp)
+    // ... and the scene renders an exposure waits for (SatelliteSimPhotoSceneHook.cpp). After the window's tick: an
+    // exposure's start turns the viewfinder on, the window may turn it off again, and the render's hold reads it.
+    if (ctx_) photoScenePoll(*ctx_);
     // clouds_v2.storm_unified is a specialization constant of the cloud pipelines: rebuild them when it changes.
     if (ctx_ && cv2MarchPipeline && (cv2StormUnified > 0.5f ? 1u : 0u) != cv2StormSpecBuilt)
     {

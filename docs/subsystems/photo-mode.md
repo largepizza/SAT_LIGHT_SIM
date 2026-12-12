@@ -778,10 +778,55 @@ Sun -15 degrees, time paused. Measured 2026-12-12 (30 checks, all pass):
   those defaults. After a `sensor` command made the state: the state as it is.
 - **Groups, top to bottom**: Instrument (the chosen one's name and "Change", which unfolds the table's instruments;
   the sensor area when the sensor is larger than 4096 px a side; aperture, focal length, field, pixel scale, sensor,
-  image size), Pointing and tracking, Exposure, Sky content, Optics and seeing, Sensor, View, Export. Sky content
-  holds the sources an exposure collects (stars, planets, satellites, sky background, extinction): the switches of later
-  sources (deep stars, deep-sky objects, the extended scene) belong there. The PSF model (pupil / Gaussian) is not
-  offered: the Gaussian is the gate's A/B, not a choice an observer has.
+  image size; the filter), Pointing and tracking, Exposure, Sky content, This frame, Optics and seeing, Sensor, View,
+  Export, then "Reset photo mode". The PSF model (pupil / Gaussian) and the PSF on smooth light are not offered: they
+  are the gates' A/Bs, not choices an observer has.
+- **The filter** (Instrument group): the band in use and its wavelength ("V (550 nm)"). On a mono sensor "Filters"
+  unfolds two rows of buttons: "As built" (the table's own, `setFilter("")`) and `photo::filterNames()` without G (a
+  colour camera's green, taken as V: no filter a mono camera is sold with), U B V R I L g r Ha OIII SII; a pick calls
+  `PhotoState::setFilter` (the stars' rates and the PSF follow) and folds the list. A colour sensor shows its bands
+  greyed ("Colour sensor: R G B") with the button disabled and the reason as its tooltip. The list is hidden while a
+  run is going (`setFilter` refuses during an exposure).
+- **Sky content** holds every source an exposure collects, read at the next exposure's start: Stars (the catalogue's;
+  off removes the whole star provider: deep stars, fill and deep-sky objects too), under it Deep stars (Gaia, in place
+  of HYG), under that Faint-star fill, and Galaxies and clusters (`wantDso`); Nebulae, under it Diffuse H-alpha (the
+  all-sky underlay); Planets; Satellites; Sky background, under it the Landscape and sky scene (`wantScene`: the scene
+  is used only with the sky background on and no set sky magnitude, `sceneWanted()`), under that Milky Way glow,
+  Zodiacal light and Hide sources behind terrain and cloud (`sceneOcclude`); a "Background" line (none / the flat
+  sky model / "the scene, rendered at Start" / the scene render once `sceneOwnsSky()`: with the scene on the
+  background is the render's and the flat model only its fallback); Atmospheric extinction. Each switch has a
+  one-line tooltip. A switch whose parent is off is indented, greyed and keeps the kit row's ids (`<Key>:0` is the
+  pill) but ignores clicks; its tooltip says what it needs. The window draws that greyed row itself (the kit's
+  `uiToggleRow` has no disabled state).
+- **This frame** (open by default, `frame_readout` in the block) is right-aligned read-outs rebuilt four times a
+  second while it is open (`PhotoWin::refreshFrame`). "Numbers for" says whose they are: the last exposure's while one
+  runs or is done (`skyJson()` -> `limit`, `exposure`; `sceneJson()`; `nebulaJson()`), else an estimate for an
+  exposure started now, `PhotoState::limitPreview` (the provider's own `skyNoise`, which `skyBegin` also uses: the
+  footprint, the model sky at the boresight, dark and read noise, the extinction there; the target is not drawn and
+  nothing is loaded), with a line saying the cut and counts come with the first exposure. Rows: the 5-sigma
+  point-source limit per band; the star list's end in Gaia G and what set it (under the noise / the catalogue's end
+  / the star cap); stars drawn (catalogued + fill, or "the bright-star catalogue" when HYG drew them) and galaxies
+  and clusters drawn; the background's source; the sky at the centre in mag/arcsec^2 and per pixel (e-/s and e- per
+  sub; the scene's centre when it is the sky, a colour sensor's numbers in G); the extinction at the centre (mag
+  and the share that gets through); with the scene, the clear-sky haze and dust (`scene.extinction`) and the
+  sources behind terrain / cloud; the star's FWHM (arcsec, px) and the light within 1, 2 and 4 FWHM
+  (`psfEncircled`); then the nebulae in the field, each with a plain line ("brightest part saturated in the source
+  data: brighter than shown" when a line `clips`, else "see the note") and the manifest's caveat as its tooltip.
+- **"Rendering the scene..."** is the progress line while an exposure waits for its scene render(s)
+  (`scenePending()`). With the viewfinder on, the viewfinder (which `begin` turns on) covers the frames the render
+  takes. With it off the window sets `PhotoState::sceneHoldEye` (while it is open or a run it started goes on) and
+  the eye's own picture is held over the render (SatelliteSimPhotoDraw.cpp): before the render starts, `scenePoll`
+  waits one frame (`eyeHoldRequest`), that frame's picture is copied before the UI (`recordPhotoEyeHoldGrab` from
+  `recordPreUiCopy`, which `wantsPreUiCopy` asks for that frame only) into a swapchain-format image, and
+  `recordPhotoView` draws the copy texel for texel (`sensor_view.frag` with `tex.z < 0`) as the last draw under the
+  UI until nothing is awaited, plus `sceneHoldTail` = 8 frames while the eye's clouds rebuild their history. The
+  UI stays live over it. `photoScenePoll` runs after `photoWindowTick` so the hold reads the viewfinder the window
+  has just set. Without a readable swapchain (`screenshotSupported` false) or during an HQ photo nothing is held.
+- **Reset photo mode** (bottom of the window, `PhotoReset:0`, a danger pill: the first click arms it for 3 s and
+  reads "Click again to reset"; disabled while a run is going): the landscape lens, the whole sensor, Tripod, pointed
+  where the player looks, roll 0, every source on, every instrument's own filter, seeing 2", focus 0, no mask, auto
+  stretch with strength 50, the camera's defaults with nothing saved until Export, one exposure, the viewfinder and
+  field frame on, the instruments listed.
 - **Locked while it runs.** `busy` = an exposure is accumulating or the camera's sequence is active. What defines
   the frame (instrument, area, pointing, roll, tracking, exposure, the sequence's numbers, the alignment) is shown as
   plain text then; optics, noise switches, combine, view and stretch stay live (they apply to the next sub or to
@@ -822,25 +867,34 @@ Sun -15 degrees, time paused. Measured 2026-12-12 (30 checks, all pass):
   (`runExport` / `writeFile` make it otherwise). Export = `camera().exportAll()`: the stack, the rejected-light map,
   the truth sidecar and the last raw sub; the window then shows the count and `exports/photo/<folder>`. With the
   switch off the earlier raw subs of a sequence are not in the export (they were never encoded).
-- **Hot pixels** are a switch, not the instrument's: 0.02 % of the pixels at 20 e-/s (`kHotFraction`, `kHotEPerS`),
-  representative of an uncooled CMOS sensor.
+- **Hot pixels** are a switch; the numbers are the instrument's (`hot_pixel_fraction`, `hot_pixel_e_per_s` in
+  `data/instruments.json`), and no preset gives its own, so every instrument has the representative 0.02 % of the
+  pixels at 20 e-/s of an uncooled CMOS sensor. A change of instrument with the switch on takes the new one's.
 - **Settings: the `photo` block** (`photoPrefsJson` / `photoPrefsLoad`, called by `buildSettingsJson` /
   `applySettingsJson`): `instrument`, `mode` (`window` | `binned`), `tracking`, `pointing` (`frame` `azalt` |
   `radec`, `az`, `alt`, `ra`, `dec`, `roll`), `exposure_s`, `sequence`, `subs`, `gap_s`, `live`, `live_stack`,
   `seeing_arcsec`, `focus_offset_um`, `mask` (`none` | `bahtinov`), `shot_noise`, `read_noise`, `hot_pixels`,
   `combine`, `kappa`, `align`, `save_subs`, `view`, `viewfinder`, `field_frame`, `stretch_auto`, `black`, `white`,
-  `beta`, `stars`, `planets`, `satellites`, `sky`, `extinction`. Before the window is first opened the block is kept
-  as loaded and written back unchanged (no block loaded = none written, and `get photo` has nothing); after, it is
-  the live state. Only the keys present are applied, so a file without the block, or with part of it, loads. The
-  tracked satellite is not kept (a roster index means nothing next session): `tracking: sat` loads as equatorial.
-  What defines the frame is skipped while an exposure runs.
+  `beta`, `stars`, `planets`, `satellites`, `sky`, `extinction`, `deep_stars`, `faint_fill`, `deep_sky_objects`,
+  `nebulae`, `h_alpha_underlay`, `scene`, `scene_milky_way`, `scene_zodiacal`, `scene_occlude`, `frame_readout`,
+  `filter` (the current mono instrument's band when it is not the table's own, else ""; applied after the
+  instrument), `track_sat` (with satellite-rate tracking: `{constellation, member}`, the satellite's constellation
+  name and its place in it, `PhotoWin::satKey`). Before the window is first opened the block is kept as loaded and
+  written back unchanged (no block loaded = none written, and `get photo` has nothing); after, it is the live state.
+  Only the keys present are applied, so a file without the block, or with part of it, loads: a file from before the
+  sky content keys has all of it on (the `PhotoState` defaults). `tracking: sat` comes back on the same satellite
+  when `satFromKey` finds it in orbit now (not destroyed or re-entered: `rosterFateAt < 2`); else (no key, an
+  unknown constellation, a dead satellite) it loads as equatorial and the Exposure group's status line says the
+  satellite tracked last time is not in orbit. What defines the frame is skipped while an exposure runs.
 - **Ids for scripts** (`ui click <Id>:<index>`): `TimePhotoModeBtn`; `PhotoGrp:<g>` the group headers (0
-  instrument, 1 pointing, 2 exposure, 3 optics, 4 sensor, 5 view, 6 export, 7 sky content); `PhotoInstList:0` then
-  `PhotoInst:<i>`; `PhotoArea` / `PhotoTrack` / `PhotoShots` / `PhotoClock` / `PhotoMask` / `PhotoCombine` /
-  `PhotoAlign` / `PhotoView` `:<option>`; the switches `PhotoFrameOn`, `PhotoLiveStack`, `PhotoStars`,
-  `PhotoPlanets`, `PhotoSats`, `PhotoSkyOn`, `PhotoExt`, `PhotoShot`, `PhotoRead`, `PhotoHot`, `PhotoFinder`,
+  instrument, 1 pointing, 2 exposure, 3 optics, 4 sensor, 5 view, 6 export, 7 sky content, 8 this frame);
+  `PhotoInstList:0` then `PhotoInst:<i>`; `PhotoFilterPick:0` then `PhotoFilter:<i>` (0 as built, 1-11 = U B V R I
+  L g r Ha OIII SII); `PhotoArea` / `PhotoTrack` / `PhotoShots` / `PhotoClock` / `PhotoMask` / `PhotoCombine` /
+  `PhotoAlign` / `PhotoView` `:<option>`; the switches `PhotoFrameOn`, `PhotoLiveStack`, `PhotoStars`, `PhotoDeep`,
+  `PhotoFill`, `PhotoDso`, `PhotoNebulae`, `PhotoUnderlay`, `PhotoPlanets`, `PhotoSats`, `PhotoSkyOn`, `PhotoScene`,
+  `PhotoMilkyWay`, `PhotoZodiacal`, `PhotoOcclude`, `PhotoExt`, `PhotoShot`, `PhotoRead`, `PhotoHot`, `PhotoFinder`,
   `PhotoAuto`, `PhotoSaveSubs` `:0`; the buttons `PhotoPointHere`, `PhotoFollowSat`, `PhotoStart`, `PhotoStop`,
-  `PhotoRecombine`, `PhotoExport` `:0`; a number is `PhotoNumV:<n>` (click, `ui type`, `ui key enter`) with
+  `PhotoRecombine`, `PhotoExport`, `PhotoReset` (twice) `:0`; a number is `PhotoNumV:<n>` (click, `ui type`, `ui key enter`) with
   `PhotoMinus` / `PhotoPlus:<n>` (0 az, 1 alt, 2 RA, 3 Dec, 4 roll, 5 exposure, 6 subs, 7 gap, 8 seeing, 9 focus, 10
   kappa, 11 black, 12 white, 13 stretch). A row scrolled out of the window cannot be clicked: fold the groups above
   it first. `tools/harness/ui_lowres.py` has the window as its `photo` view.
@@ -853,6 +907,19 @@ Sun -15 degrees, time paused. Measured 2026-12-12 (30 checks, all pass):
   and Mean puts it back in the stack (mean 1995.9 to 1999.1 e-/px). A settings file with a `photo` block, the three
   old trail keys and a "Star Trails" binding on J loads: the block is applied at the first opening, the keys are
   ignored, J opens the window.
+- **Checked, second pass (2026-12-12, RTX 3070 Ti, Release, 1024 x 768 then 1920 x 1009).** The same script, now 383
+  commands in one launch (42 s): every Sky content switch off children first and on parents first, each round read
+  back through `sensor state` (`sky.want`, `nebulae.enabled` / `underlay`, `scene.want` / `milky_way` / `zodiacal` /
+  `occlude`, `sources`, `extinction`); a click on a greyed switch leaves it alone; `sct8` through Ha, OIII, as built,
+  Ha (`instrument.filter`); "This frame" before and after a 20 s exposure at the North America nebula (estimate:
+  Ha 15.7 at 5 sigma; exposure: Ha 15.3, the list cut at G 20.3 under the noise, 22 + 5425 stars, the scene's sky
+  17.02 mag/arcsec^2, haze 0.173 mag, the nebula with no caveat); the satellite key (Starlink Gen2 member 10 ->
+  roster index 4402 = first 4392 + 10; an unknown constellation -> equatorial, trackSat -1, the note); Reset (two
+  clicks -> landscape, fixed, every source on). The takeover: frames captured while the scene renders
+  (`scene.status` "rendering") differ from the frame before Start by 2.7 / 255 on average over 4.0 % of the pixels
+  (the window's own text and star twinkle); the same exposure started by `sensor cam seq` with the window closed and
+  `sensor view off` differs by 11.9 / 255 over 68.5 % (the sensor's camera). `ui_lowres.py check` passes on the
+  script's 18 dumps, and `ui_lowres.py run` on 310 views.
 
 ### The gate (`tools/harness/sensor_gate.py`)
 
@@ -1702,8 +1769,10 @@ command `sensorscene` (`hdoc.py sensorscene`).
   Mauna Kea, 0.92 to 0.95 over Phoenix; "The fog / dust layer is extinction" above), so every star is 1 to 8 % down
   with the scene on (the model background is not); `scene.extinction` reports it.
 - **The eye's view during a render** is drawn with the sensor's gains and camera for the 48 (or 96) frames, and its
-  clouds restart their history afterwards. `begin` turns the viewfinder on, which covers it; an exposure started
-  with the viewfinder turned off afterwards shows those frames.
+  clouds restart their history afterwards. `begin` turns the viewfinder on, which covers it. With the viewfinder
+  off, an exposure started from the photo mode window holds the last picture of the eye's own view over those
+  frames (`sceneHoldEye`, "The photo mode window": one frame's wait before the render, a copy taken before the UI,
+  8 frames past it); one started by the harness with `sensor view off` and the window closed shows them.
 - **Cost** (RTX 3070 Ti, Release, window 1280 x 720 / 1600 x 900): one render 0.78 to 0.84 s (1.06 s under a cloud deck),
   two 1.6 to 1.9 s; the rasters and their uploads 20 to 85 ms per exposure for one part (3124 x 2088 x 3 on 12
   threads), 365 ms with a tracked sky part (the mask at 32 instants per pixel). Whole exposures, wall time with /

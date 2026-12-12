@@ -525,6 +525,23 @@ struct SatelliteSim::PhotoState
     // sky (the skip rule must hold in the darkest part) and the median (the 5-sigma limit that is reported).
     bool skyBgValid = false;
     double skyBgLow[3] = {0, 0, 0}, skyBgMedian[3] = {0, 0, 0}, skyBgSkyFraction = 1.0;
+    // The noise of an exposure of T seconds inside a star's footprint and the limits it gives (photo-mode.md, "The
+    // limit"): one calculation, used by skyBegin for the exposure and by limitPreview for one that would start now.
+    struct SkyNoise
+    {
+        double nEffPx = 0.0;               // the footprint: 4 pi (sigma^2 + 1/12) pixels
+        double skyLum = 0.0;               // the sky at the boresight, 10^(-0.4 mag/arcsec^2); 0 = no sky
+        double skyRate[3] = {0, 0, 0};     // electrons / px / s at the boresight
+        double noiseE[3] = {0, 0, 0};      // 1 sigma inside the footprint over the exposure
+        double limitRate[3] = {0, 0, 0};   // limitFraction x that, electrons / s at the sensor
+        double magNoise[3] = {99, 99, 99}; // that as a magnitude in the band, above the atmosphere at the boresight
+        double mag5Sigma[3] = {99, 99, 99}; // the 5-sigma point-source limit by the same noise
+        double transmission = 1.0;         // the atmosphere at the boresight
+    };
+    SkyNoise skyNoise(SatelliteSim &sim, const satphoto::Basis &Bm, const satphoto::ObsFrame &fm, double T) const;
+    // The same for an exposure started now: the pointing and the observer as they are (basisNow), exposureS, the
+    // PSF in use, the model sky (a scene render is not made for it). Nothing is loaded or drawn.
+    SkyNoise limitPreview(SatelliteSim &sim) const;
     nlohmann::json skyJson() const;    // `sensor state` -> "sky"
     harness::Status harnessSky(SatelliteSim &sim, harness::Active &a); // `sensor sky ...`
     static void registerSkySources();  // the provider, after the built-in four
@@ -598,6 +615,25 @@ struct SatelliteSim::PhotoState
     // The FITS cards that record what light an exposure holds and its background and limit (SatelliteSimPhotoStarlight.cpp).
     std::vector<satphoto::HeaderCard> lightCards() const;
     double psfNoiseAreaPx() const; // the PSF core's noise-equivalent area (0: not built), for the reported limit
+    // ── The eye's picture held over a scene render (SatelliteSimPhotoDraw.cpp) ──
+    // A render takes the frame's camera and gains for its 48 frames. With sceneHoldEye (the photo mode window sets
+    // it) and the viewfinder off, the frame before the render begins is copied before the UI (one frame's wait,
+    // SatelliteSim::recordPhotoEyeHoldGrab) and recordPhotoView draws that copy, opaque, until the exposure no longer
+    // waits for a render: the player sees the last picture of their own view, then the view again.
+    bool sceneHoldEye = false;
+    int sceneHoldTail = 0;   // frames the copy stays after the last render (the eye's clouds restart their history)
+    int holdState = 0;       // 0 none, 1 this frame's picture is to be copied, 2 held
+    int holdTailLeft = 0;
+    VkImage holdImg = VK_NULL_HANDLE;
+    VmaAllocation holdMem = VK_NULL_HANDLE;
+    VkImageView holdView = VK_NULL_HANDLE;
+    VkDescriptorPool holdPool = VK_NULL_HANDLE;
+    VkDescriptorSet holdSet = VK_NULL_HANDLE;
+    uint32_t holdW = 0, holdH = 0;
+    VkFormat holdFormat = VK_FORMAT_UNDEFINED;
+    bool eyeHoldRequest(VulkanContext &ctx); // scenePoll, before a render: true = wait this frame, its picture is copied
+    void eyeHoldTick(bool pending);          // per frame after scenePoll: the copy is let go once nothing is awaited
+    void destroyEyeHold(VkDevice device);
 
     const photo::Instrument &cur() const { return instruments[(size_t)inst]; }
     int bands() const { return (int)cur().bands.size(); }

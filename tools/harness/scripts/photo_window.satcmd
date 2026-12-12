@@ -1,7 +1,9 @@
 # Photo mode's window, end to end (2026-12-12, docs/subsystems/photo-mode.md "The photo mode window"): opened by
 # its HUD button with nothing configured, two instruments picked, a short sequence, the stack, the export, the other
-# groups, a 60 s tripod exposure; then the window's default at 1920x1009 (a maximized window on a 1080p desktop: 1920x1080
-# cannot be reached there). Run with built-in settings:
+# groups, every sky content switch, the filter, "This frame", a scene render's takeover with the viewfinder off (and the
+# same without the window, the A/B), the tracked satellite's key, a 60 s tripod exposure; then the window's default at
+# 1920x1009 (a maximized window on a 1080p desktop: 1920x1080 cannot be reached there) and Reset. Run with built-in
+# settings:
 #   python tools/harness/run.py tools/harness/scripts/photo_window.satcmd --window 1024x768 --quiet
 # `python tools/harness/ui_lowres.py check <run>` checks its dumps (inside the screen, no clipped or overlapping text).
 # Read with res.py: `-c "sensor state" -g sensor.instrument.id -g sensor.tracking`, `-c "sensor cam state" -g camera.view`.
@@ -35,6 +37,9 @@ wait 4
 ui click PhotoGrp:0
 wait 2
 ui click PhotoGrp:1
+wait 2
+# ("This frame" starts open: folded here so the rows below it stay on screen at 1024 x 768)
+ui click PhotoGrp:8
 wait 2
 ui click PhotoNumV:5
 ui type 10
@@ -92,6 +97,212 @@ ui dump w10_sensor
 capture w10_sensor ui=on
 ui click PhotoGrp:4
 wait 2
+# ── second pass (2026-12-12): every sky content switch, the filter, "This frame", the scene render's takeover ──
+# Sky content: children first, then the parents (a child without its parent is greyed and ignores clicks)
+ui click PhotoGrp:7
+wait 3
+ui dump w20_sky_all_on
+capture w20_sky_all_on ui=on
+ui click PhotoFill:0
+wait 2
+ui click PhotoDeep:0
+wait 2
+ui click PhotoDso:0
+wait 2
+ui click PhotoUnderlay:0
+wait 2
+ui click PhotoNebulae:0
+wait 2
+ui click PhotoMilkyWay:0
+wait 2
+ui click PhotoZodiacal:0
+wait 2
+ui click PhotoOcclude:0
+wait 2
+ui click PhotoScene:0
+wait 2
+ui click PhotoStars:0
+wait 2
+ui click PhotoPlanets:0
+wait 2
+ui click PhotoSats:0
+wait 2
+ui click PhotoSkyOn:0
+wait 2
+ui click PhotoExt:0
+wait 2
+# all off: sky.want, nebulae.enabled / underlay, scene.want / milky_way / zodiacal / occlude, sources
+sensor state
+ui dump w21_sky_all_off
+capture w21_sky_all_off ui=on
+# a greyed switch ignores a click (Deep stars without Stars): sky.want.deep stays false
+ui click PhotoDeep:0
+wait 2
+sensor state
+# back on, parents first
+ui click PhotoStars:0
+wait 2
+ui click PhotoDeep:0
+wait 2
+ui click PhotoFill:0
+wait 2
+ui click PhotoDso:0
+wait 2
+ui click PhotoNebulae:0
+wait 2
+ui click PhotoUnderlay:0
+wait 2
+ui click PhotoSkyOn:0
+wait 2
+ui click PhotoScene:0
+wait 2
+ui click PhotoMilkyWay:0
+wait 2
+ui click PhotoZodiacal:0
+wait 2
+ui click PhotoOcclude:0
+wait 2
+ui click PhotoPlanets:0
+wait 2
+ui click PhotoSats:0
+wait 2
+ui click PhotoExt:0
+wait 2
+sensor state
+ui click PhotoGrp:7
+wait 2
+# the filter: the 8-inch SCT (mono), H-alpha, then OIII; the landscape lens (colour) shows why it has none
+ui click PhotoGrp:0
+wait 2
+ui click PhotoInstList:0
+wait 3
+ui click PhotoInst:3
+wait 4
+ui click PhotoFilterPick:0
+wait 3
+ui dump w22_filters
+capture w22_filters ui=on
+ui click PhotoFilter:9
+wait 3
+sensor state
+ui click PhotoFilterPick:0
+wait 3
+ui click PhotoFilter:10
+wait 3
+sensor state
+capture w23_filter_oiii ui=on
+ui click PhotoFilterPick:0
+wait 3
+ui click PhotoFilter:0
+wait 3
+sensor state
+ui click PhotoFilterPick:0
+wait 3
+ui click PhotoFilter:9
+wait 3
+sensor state
+ui click PhotoGrp:0
+wait 2
+# "This frame" before any exposure on this target: the estimate
+sensor point ra=313.9 dec=44.3
+ui click PhotoGrp:8
+wait 4
+ui dump w24_frame_preview
+capture w24_frame_preview ui=on
+# the scene's takeover: viewfinder off, one 20 s exposure with the scene on; frames captured while it renders
+ui click PhotoGrp:5
+wait 2
+ui click PhotoFinder:0
+wait 2
+ui click PhotoGrp:5
+wait 2
+ui click PhotoGrp:2
+wait 2
+ui click PhotoShots:0
+wait 2
+ui click PhotoNumV:5
+ui type 20
+ui key enter
+wait 2
+capture tk00_before ui=on
+ui click PhotoStart:0
+capture tk01 ui=on
+sensor state
+capture tk02 ui=on
+wait 4
+capture tk03 ui=on
+wait 4
+capture tk04 ui=on
+wait 4
+capture tk05 ui=on
+wait 4
+capture tk06 ui=on
+wait 4
+capture tk07 ui=on
+wait 4
+capture tk08 ui=on
+wait 4
+capture tk09 ui=on
+wait 4
+capture tk10 ui=on
+sensor cam wait
+wait 6
+capture tk11_after ui=on
+sensor state
+ui dump w25_frame_after
+capture w25_frame_after ui=on
+# the same exposure started by the harness with the window closed: the render's frames are not held (the A/B)
+ui key f
+wait 4
+sensor cam seq n=1 wait=0
+wait 1
+sensor view off
+capture tkB01
+wait 4
+capture tkB02
+wait 4
+capture tkB03
+wait 4
+capture tkB04
+sensor cam wait
+wait 6
+ui key f
+wait 4
+ui click PhotoGrp:8
+wait 2
+ui click PhotoGrp:2
+wait 2
+ui click PhotoGrp:5
+wait 2
+ui click PhotoFinder:0
+wait 2
+ui click PhotoGrp:5
+wait 2
+# satellite-rate tracking kept by its satellite's constellation and place: follow a Starlink, restore another by key
+# (Starlink Gen2 member 10 = roster index first + 10, `roster`),
+# then a key for a satellite that is not there (tracking falls back to the stars, with a note)
+roster
+select const "Starlink Gen1"
+ui click PhotoGrp:1
+wait 2
+ui click PhotoFollowSat:0
+wait 3
+get photo.track_sat
+sensor state
+set photo.track_sat "{\"constellation\":\"Starlink Gen2\",\"member\":10}"
+wait 2
+sensor state
+set photo.track_sat "{\"constellation\":\"No such constellation\",\"member\":0}" photo.tracking sat
+wait 2
+sensor state
+ui click PhotoGrp:2
+wait 3
+ui dump w26_sat_gone
+capture w26_sat_gone ui=on
+ui click PhotoGrp:2
+wait 2
+ui click PhotoGrp:1
+wait 2
 # a fixed tripod, 60 s, the landscape lens
 ui click PhotoGrp:0
 wait 2
@@ -132,6 +343,11 @@ wait 4
 ui dump w14_closed
 get photo.instrument
 get photo.tracking
+get photo.deep_stars
+get photo.scene_occlude
+get photo.h_alpha_underlay
+get photo.frame_readout
+get photo.filter
 # 1920 x 1009: the default place and size again, the groups in three states
 window 1920x1009
 ui reset photo
@@ -156,10 +372,14 @@ wait 2
 ui click PhotoGrp:3
 wait 2
 ui click PhotoGrp:4
+wait 2
+ui click PhotoGrp:8
 wait 3
 ui dump w16_1080p_middle
 capture w16_1080p_middle ui=on
 ui click PhotoGrp:7
+wait 2
+ui click PhotoGrp:8
 wait 2
 ui click PhotoGrp:3
 wait 2
@@ -171,4 +391,23 @@ ui click PhotoGrp:6
 wait 3
 ui dump w17_1080p_bottom
 capture w17_1080p_bottom ui=on
+# Reset photo mode: two clicks (the first arms it); then the defaults, read back
+ui click PhotoGrp:5
+wait 2
+ui click PhotoGrp:6
+wait 2
+sensor set stars=0 scene=0 nebulae=0
+ui dump w18_before_reset
+ui click PhotoReset:0
+wait 2
+capture w18_reset_armed ui=on
+ui click PhotoReset:0
+wait 4
+sensor state
+ui dump w19_after_reset
+capture w19_after_reset ui=on
+get photo.instrument
+get photo.tracking
+get photo.filter
+get photo.stars
 ui close photo

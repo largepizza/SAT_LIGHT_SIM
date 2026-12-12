@@ -10,12 +10,16 @@
 // `sensor` command did. No GPU object is made before the first Start (PhotoState::ensureGpu).
 //
 // Ids for the harness (`ui click <Id>:<index>`): PhotoGrp:<g> the group headers (0 instrument, 1 pointing, 2 exposure,
-// 3 optics, 4 sensor, 5 view, 6 export, 7 sky content); PhotoInstList:0 unfolds the instruments and PhotoInst:<i>
-// picks one (which folds them again; the first open with nothing configured starts unfolded); PhotoArea / PhotoTrack /
-// PhotoShots / PhotoClock / PhotoMask / PhotoCombine / PhotoAlign / PhotoView :<option>; the switches <Key>:0
-// (PhotoFrameOn, PhotoStars, PhotoPlanets, PhotoSats, PhotoSkyOn, PhotoExt, PhotoShot, PhotoRead, PhotoHot,
-// PhotoFinder, PhotoAuto, PhotoSaveSubs, PhotoLiveStack); the buttons PhotoPointHere / PhotoFollowSat / PhotoStart / PhotoStop /
-// PhotoRecombine / PhotoExport :0; a number is PhotoNumV:<n> with PhotoMinus / PhotoPlus:<n> (kNum below).
+// 3 optics, 4 sensor, 5 view, 6 export, 7 sky content, 8 this frame); PhotoInstList:0 unfolds the instruments and
+// PhotoInst:<i> picks one (which folds them again; the first open with nothing configured starts unfolded);
+// PhotoFilterPick:0 unfolds the filters of a mono instrument and PhotoFilter:<i> picks one (0 = as built, i = the
+// (i-1)th of photo::filterNames()); PhotoArea / PhotoTrack / PhotoShots / PhotoClock / PhotoMask / PhotoCombine /
+// PhotoAlign / PhotoView :<option>; the switches <Key>:0 (PhotoFrameOn, PhotoStars, PhotoDeep, PhotoFill, PhotoDso,
+// PhotoNebulae, PhotoUnderlay, PhotoPlanets, PhotoSats, PhotoSkyOn, PhotoScene, PhotoMilkyWay, PhotoZodiacal,
+// PhotoOcclude, PhotoExt, PhotoShot, PhotoRead, PhotoHot, PhotoFinder, PhotoAuto, PhotoSaveSubs, PhotoLiveStack; a
+// switch whose source needs another one is drawn greyed and ignores clicks); the buttons PhotoPointHere /
+// PhotoFollowSat / PhotoStart / PhotoStop / PhotoRecombine / PhotoExport :0, PhotoReset:0 (twice: the first click
+// arms it for 3 s); a number is PhotoNumV:<n> with PhotoMinus / PhotoPlus:<n> (kNum below).
 
 #include "SatelliteSimPhoto.h"
 #include "SatelliteSimPhotoExport.h"
@@ -33,10 +37,6 @@ namespace
 {
 Clay_String pcs(const char *s) { return Clay_String{false, (int32_t)std::strlen(s), s}; }
 glm::vec4 palV(const Clay_Color &c, float a) { return glm::vec4(c.r / 255.0f, c.g / 255.0f, c.b / 255.0f, a); }
-
-// The hot pixels the Sensor group's switch turns on: the instrument table carries none, so these are representative
-// of an uncooled CMOS sensor (0.02 % of the pixels, 20 e-/s mean extra dark current), not any one camera's.
-constexpr double kHotFraction = 2e-4, kHotEPerS = 20.0;
 
 const char *const kTrackKey[4] = {"fixed", "altaz", "equatorial", "sat"}; // PhotoState::stateJson's names
 const char *const kCombineKey[3] = {"mean", "sigclip", "live"};           // `sensor cam state`'s names
@@ -71,8 +71,17 @@ enum
     kGrpView = 5,
     kGrpExport = 6,
     kGrpSky = 7,
-    kGrpCount = 8,
+    kGrpFrame = 8,
+    kGrpCount = 9,
 };
+
+// The hot pixels the Sensor group's switch turns on: the instrument's (hot_pixel_fraction, hot_pixel_e_per_s in
+// data/instruments.json; representative values when the table gives none).
+void setHotPixels(CameraSettings &S, const photo::Instrument &I, bool on)
+{
+    S.hotFraction = on ? I.hotPixelFraction : 0.0;
+    S.hotEPerS = on ? I.hotPixelEPerS : 0.0;
+}
 
 int indexOf(const char *const *keys, int n, const std::string &v)
 {
@@ -86,8 +95,10 @@ struct SatelliteSim::PhotoWin
 {
     bool adopted = false;  // the state below has been made (from the settings' block, or from a `sensor` session)
     bool wasOpen = false;
-    bool open[kGrpCount] = {true, true, true, false, false, true, true, false};
-    bool instList = false; // the instruments are listed (else only the chosen one's name, with "Change")
+    bool open[kGrpCount] = {true, true, true, false, false, true, true, false, true};
+    bool instList = false;   // the instruments are listed (else only the chosen one's name, with "Change")
+    bool filterList = false; // a mono instrument's filters are listed
+    double resetArmT = -1e300; // "Reset photo mode" was clicked once at this time (a second click within 3 s resets)
     // The window's own choices (everything else is PhotoState's and the camera's).
     bool sequence = false;
     int subs = 10;
@@ -108,6 +119,11 @@ struct SatelliteSim::PhotoWin
     // The star image's readout (PhotoState::psfJson, a few times a second while its group is open).
     double psfWall = -1e300;
     std::string psfText;
+    // "This frame": the read-outs as text, rebuilt a few times a second while the group is open (refreshFrame).
+    double frameWall = -1e300;
+    bool framePreview = true;
+    std::vector<std::pair<std::string, std::string>> frameRows; // label, value
+    std::vector<std::pair<std::string, std::string>> nebRows;   // the line shown, the manifest's caveat (its tooltip)
     // The field frame: segments in screen pixels, rebuilt every frame it is drawn.
     std::vector<UILineSeg> segs;
     UILines lines;
@@ -122,7 +138,39 @@ struct SatelliteSim::PhotoWin
     void lookHere(SatelliteSim &sim);
     bool followSelected(SatelliteSim &sim);
     void setView(int v);
+    void reset(SatelliteSim &sim);
+    void refreshFrame(SatelliteSim &sim);
+    // The tracked satellite across sessions: its constellation's name and its place in it (a roster index alone
+    // means nothing once the roster changes). satFromKey: -1 when no such satellite is in orbit now.
+    static nlohmann::json satKey(const SatelliteSim &sim, int idx);
+    static int satFromKey(const SatelliteSim &sim, const nlohmann::json &k);
 };
+
+nlohmann::json SatelliteSim::PhotoWin::satKey(const SatelliteSim &sim, int idx)
+{
+    if (idx < 0 || (uint32_t)idx >= sim.activeSatCount || (size_t)idx >= sim.satOrbits.size()) return nullptr;
+    const uint32_t ci = sim.satOrbits[(size_t)idx].constIdx;
+    if (ci >= sim.constellations.size()) return nullptr;
+    const auto &c = sim.constellations[ci];
+    return {{"constellation", c.name}, {"member", idx - (int)c.orbitStart}};
+}
+
+int SatelliteSim::PhotoWin::satFromKey(const SatelliteSim &sim, const nlohmann::json &k)
+{
+    if (!k.is_object() || !k.contains("constellation") || !k["constellation"].is_string()) return -1;
+    const std::string name = k["constellation"].get<std::string>();
+    const int m = k.contains("member") && k["member"].is_number_integer() ? k["member"].get<int>() : -1;
+    const double t = (double)sim.simDayJ2000 * 86400.0 + sim.simSecInDay;
+    for (const auto &c : sim.constellations)
+    {
+        if (c.name != name) continue;
+        if (m < 0 || (uint32_t)m >= c.orbitCount) return -1;
+        const uint32_t i = c.orbitStart + (uint32_t)m;
+        if (i >= sim.activeSatCount || sim.rosterFateAt(i, t) >= 2) return -1; // (2+: destroyed or re-entered)
+        return (int)i;
+    }
+    return -1;
+}
 
 // An exposure or a sequence is running: what defines the frame (instrument, pointing, tracking, exposure) is locked.
 bool SatelliteSim::PhotoWin::busy(const SatelliteSim &sim) const
@@ -159,6 +207,8 @@ void SatelliteSim::PhotoWin::setInstrument(SatelliteSim &sim, int idx)
     const int mode = P.mode;
     P.useInstrument(idx); // its sub-exposure and its mount's tracking
     P.setMode(mode);
+    CameraSettings &S = satphoto::camera().settings;
+    if (S.hotFraction > 0.0) setHotPixels(S, P.cur(), true); // the new camera's hot pixels
     // The boresight stays where it was, held in the new mount's frame.
     if (P.tracking == 0) P.pointAtAzAlt(now.az, now.alt);
     else P.pointAtRaDec(now.ra, now.dec);
@@ -221,6 +271,160 @@ void SatelliteSim::PhotoWin::setView(int v)
 {
     view = std::clamp(v, 0, 4);
     if ((int)satphoto::camera().view() != view) satphoto::camera().setView((CameraView)view);
+}
+
+// "Reset photo mode": what the window and the settings' `photo` block hold, back to a first opening's defaults (the
+// landscape lens, the whole sensor, a tripod pointed where the player looks, every source on, the instruments' own
+// filters, the camera's defaults with nothing saved until Export). Not while a run is going.
+void SatelliteSim::PhotoWin::reset(SatelliteSim &sim)
+{
+    if (busy(sim)) return;
+    PhotoState &P = *sim.photo_;
+    Camera &C = satphoto::camera();
+    for (photo::Instrument &I : P.instruments)
+        if (!I.baseBands.empty()) I.setFilter("");
+    P.starRateInst = -1;
+    P.wantStars = P.wantPlanets = P.wantSats = P.wantSky = P.extinction = true;
+    P.wantDeepStars = P.wantFill = P.wantDso = true;
+    P.wantNebulae = P.nebulaUnderlay = true;
+    P.wantScene = P.sceneMilkyWay = P.sceneZodiacal = P.sceneOcclude = true;
+    P.setSeeing(2.0);
+    P.setPsfFocusOffset(0.0);
+    P.setPsfMask(-1);
+    P.setRoll(0.0);
+    P.autoStretch = true;
+    P.setBeta(50.0);
+    C.settings = CameraSettings{};
+    C.settings.saveSubs = false;
+    sequence = false, subs = 10, gapS = 0.0, live = false, liveStack = false;
+    focusUm = 0.0, mask = 0;
+    viewfinder = true, fieldFrame = true;
+    filterList = false;
+    note.clear();
+    exportMsg.clear();
+    viewAfter = -1;
+    setView(0);
+    const int li = P.findInstrument("landscape");
+    if (li >= 0) P.useInstrument(li);
+    P.setMode(1);
+    P.setTrackSat(-1);
+    P.setTracking(0);
+    lookHere(sim);
+    retarget(sim);
+    P.refreshPsf();
+    instList = true;
+    frameWall = -1e300;
+}
+
+// "This frame": the read-outs of the last exposure, or before one (or after the target changed) what an exposure
+// started now would have (PhotoState::limitPreview: the provider's own noise calculation on the flat sky model at the
+// boresight; the star list's cut and counts, the scene's and the nebulae's numbers come with an exposure).
+void SatelliteSim::PhotoWin::refreshFrame(SatelliteSim &sim)
+{
+    PhotoState &P = *sim.photo_;
+    const photo::Instrument &I = P.cur();
+    const int nb = std::min(P.bands(), 3);
+    const int bs = nb >= 3 ? 1 : 0; // the band single numbers are given in (G of a colour sensor)
+    frameRows.clear();
+    nebRows.clear();
+    auto add = [&](Txt l, const std::string &v) { frameRows.push_back({tx(l), v}); };
+    auto fmt = [](const char *f, auto... a) {
+        char b[256];
+        std::snprintf(b, sizeof(b), f, a...);
+        return std::string(b);
+    };
+    const nlohmann::json sky = P.skyJson();
+    const bool have = (P.exposing || P.done) && sky.contains("limit") && sky["limit"].is_object();
+    framePreview = !have;
+    double mag5[3] = {99, 99, 99}, skyRate = 0.0, skyMag = 99.0, trans = 1.0;
+    if (have)
+    {
+        const nlohmann::json &L = sky["limit"];
+        for (int b = 0; b < nb; ++b)
+            if (L["mag_5sigma"].is_array() && b < (int)L["mag_5sigma"].size()) mag5[b] = L["mag_5sigma"][(size_t)b].get<double>();
+        trans = L.value("transmission", 1.0);
+        if (L["sky_e_px_s"].is_array() && bs < (int)L["sky_e_px_s"].size()) skyRate = L["sky_e_px_s"][(size_t)bs].get<double>();
+        skyMag = P.wantSky ? P.skyMagCenter : 99.0;
+    }
+    else
+    {
+        const PhotoState::SkyNoise N = P.limitPreview(sim);
+        for (int b = 0; b < nb; ++b) mag5[b] = N.mag5Sigma[b];
+        trans = N.transmission;
+        skyRate = N.skyRate[bs];
+        skyMag = N.skyLum > 0.0 ? -2.5 * std::log10(N.skyLum) : 99.0;
+    }
+    add(Txt::LblPhotoFrom, tx(have ? Txt::ValPhotoFromLast : Txt::ValPhotoFromPreview));
+    {
+        std::string v;
+        for (int b = 0; b < nb; ++b)
+            v += fmt(b ? "  %s %.1f" : "%s %.1f", I.bands[(size_t)b].name.c_str(), mag5[b]);
+        add(Txt::LblPhotoLimit, v);
+    }
+    if (have)
+    {
+        const nlohmann::json &L = sky["limit"];
+        const std::string by = L.value("cut_by", std::string("off"));
+        if (by != "off")
+            add(Txt::LblPhotoCut, fmt(tx(Txt::FmtPhotoCut), L.value("g_cut", 0.0),
+                                      tx(by == "catalogue" ? Txt::ValPhotoCutCatalogue : by == "count" ? Txt::ValPhotoCutCount : Txt::ValPhotoCutNoise)));
+        if (sky.contains("exposure") && sky["exposure"].is_object())
+        {
+            const nlohmann::json &E = sky["exposure"];
+            if (P.wantStars)
+                add(Txt::LblPhotoStarsDrawn, P.deepOwnsStars ? fmt(tx(Txt::FmtPhotoStarsDrawn), E.value("real", 0.0), E.value("fill", 0.0))
+                                                             : std::string(tx(Txt::ValPhotoStarsHyg)));
+            if (P.wantStars && P.wantDso) add(Txt::LblPhotoObjectsDrawn, fmt(tx(Txt::FmtPhotoCount), E.value("objects", 0.0)));
+        }
+    }
+    // The sky: the scene's when it is this exposure's background, else the flat model's at the boresight.
+    const nlohmann::json scene = have && P.sceneOwnsSky() ? P.sceneJson() : nlohmann::json();
+    if (scene.is_object() && scene.contains("centre_mag_arcsec2"))
+    {
+        skyMag = scene.value("centre_mag_arcsec2", 99.0);
+        if (scene["centre_e_per_px_s"].is_array()) skyRate = scene["centre_e_per_px_s"][(size_t)bs].get<double>();
+    }
+    add(Txt::LblPhotoBgFrom, tx(!P.wantSky ? Txt::ValPhotoBgNone
+                               : P.exposing && P.scenePending() ? Txt::NotePhotoRenderingScene
+                               : scene.is_object() ? Txt::ValPhotoBgScene
+                               : (!have && P.sceneWanted()) ? Txt::ValPhotoBgSceneNext
+                                                             : Txt::ValPhotoBgModel));
+    add(Txt::LblPhotoSkyMag, skyMag < 90.0 ? fmt(tx(Txt::FmtPhotoSkyMag), skyMag) : std::string(tx(Txt::ValPhotoNone)));
+    add(Txt::LblPhotoSkyRate, fmt(tx(Txt::FmtPhotoSkyRate), skyRate, skyRate * P.exposureS));
+    add(Txt::LblPhotoAirExt, fmt(tx(Txt::FmtPhotoAirExt), trans > 0.0 ? -2.5 * std::log10(trans) : 99.0, 100.0 * trans));
+    if (scene.is_object() && scene.contains("extinction"))
+    {
+        add(Txt::LblPhotoHaze, fmt(tx(Txt::FmtPhotoHaze), scene["extinction"].value("clear_sky_mag", 0.0)));
+        add(Txt::LblPhotoHidden, fmt(tx(Txt::FmtPhotoHidden), scene.value("sources_behind_terrain", 0.0), scene.value("sources_behind_cloud", 0.0)));
+    }
+    // The star image: the width at half maximum and the light inside 1, 2 and 4 of it (the pupil PSF's own curve).
+    {
+        const nlohmann::json psf = P.psfJson();
+        if (psf.value("ready", true) && psf.contains("bands") && psf["bands"].is_array() && bs < (int)psf["bands"].size())
+        {
+            const nlohmann::json &B = psf["bands"][(size_t)bs];
+            const double fa = B.value("fwhm_arcsec", 0.0), fp = B.value("fwhm_px", 0.0);
+            if (fa > 0.0 && fp > 0.0)
+            {
+                add(Txt::LblPhotoFwhm, fmt(tx(Txt::FmtPhotoFwhm), fa, fp));
+                add(Txt::LblPhotoEe, fmt(tx(Txt::FmtPhotoEe), 100.0 * P.psfEncircled(fp, bs), 100.0 * P.psfEncircled(2.0 * fp, bs),
+                                         100.0 * P.psfEncircled(4.0 * fp, bs)));
+            }
+        }
+    }
+    // The nebulae in the field, with what their data cannot claim.
+    if (have && P.wantNebulae)
+    {
+        const nlohmann::json neb = P.nebulaJson();
+        if (neb.contains("exposure") && neb["exposure"].value("current", false) && neb["exposure"].contains("in_field"))
+            for (const nlohmann::json &o : neb["exposure"]["in_field"])
+            {
+                const std::string caveat = o.value("caveat", std::string());
+                const bool clips = o.contains("clips") && o["clips"].is_array() && !o["clips"].empty();
+                const char *plain = clips ? tx(Txt::ValPhotoNebulaClips) : !caveat.empty() ? tx(Txt::ValPhotoNebulaNote) : tx(Txt::ValPhotoNebulaOk);
+                nebRows.push_back({o.value("name", o.value("id", std::string("?"))) + ": " + plain, caveat});
+            }
+    }
 }
 
 // The window's state, once. With nothing configured (no `sensor` command this session, no "photo" block in the
@@ -286,9 +490,19 @@ void SatelliteSim::PhotoWin::applyPrefs(SatelliteSim &sim, const nlohmann::json 
                 P.setMode(mm);
                 target = true;
             }
+        // The filter of a mono instrument ("" = as built; refused on a colour sensor, which keeps its own).
+        if (p.contains("filter") && p["filter"].is_string() && P.cur().bands.size() == 1 && !P.cur().bayer)
+            P.setFilter(p["filter"].get<std::string>());
         if (target) retarget(sim);
+        // Satellite-rate tracking comes back on the same satellite when it is in orbit now; else on the stars, said
+        // in the status line.
+        if (p.contains("track_sat")) P.setTrackSat(satFromKey(sim, p["track_sat"])); // (-1: not in orbit now)
         if (const int t = indexOf(kTrackKey, 4, str("tracking")); t >= 0)
-            P.setTracking(t == 3 && !(P.trackSat >= 0 && (uint32_t)P.trackSat < sim.activeSatCount) ? 2 : t);
+        {
+            const bool satOk = P.trackSat >= 0 && (uint32_t)P.trackSat < sim.activeSatCount;
+            P.setTracking(t == 3 && !satOk ? 2 : t);
+            if (t == 3 && !satOk) note = tx(Txt::NotePhotoSatGone);
+        }
         if (p.contains("pointing") && p["pointing"].is_object())
         {
             const nlohmann::json &q = p["pointing"];
@@ -321,12 +535,7 @@ void SatelliteSim::PhotoWin::applyPrefs(SatelliteSim &sim, const nlohmann::json 
     }
     flag("shot_noise", C.settings.shotNoise);
     flag("read_noise", C.settings.readNoise);
-    if (p.contains("hot_pixels") && p["hot_pixels"].is_boolean())
-    {
-        const bool on = p["hot_pixels"].get<bool>();
-        C.settings.hotFraction = on ? kHotFraction : 0.0;
-        C.settings.hotEPerS = on ? kHotEPerS : 0.0;
-    }
+    if (p.contains("hot_pixels") && p["hot_pixels"].is_boolean()) setHotPixels(C.settings, P.cur(), p["hot_pixels"].get<bool>());
     if (const int c = indexOf(kCombineKey, 3, str("combine")); c >= 0) C.settings.combine = (CameraCombine)c;
     if (has("kappa")) C.settings.kappa = std::clamp(p["kappa"].get<double>(), 0.5, 20.0);
     if (const std::string a = str("align"); a == "sky" || a == "sensor") C.settings.align = a == "sensor" ? CameraAlign::Sensor : CameraAlign::Sky;
@@ -346,9 +555,21 @@ void SatelliteSim::PhotoWin::applyPrefs(SatelliteSim &sim, const nlohmann::json 
     flag("satellites", P.wantSats);
     flag("sky", P.wantSky);
     flag("extinction", P.extinction);
+    // Sky content (photo-mode.md "Sky content", "Nebula layers in exposures", "The scene in an exposure"): a file
+    // from before these keys loads with all of it on, the PhotoState defaults.
+    flag("deep_stars", P.wantDeepStars);
+    flag("faint_fill", P.wantFill);
+    flag("deep_sky_objects", P.wantDso);
+    flag("nebulae", P.wantNebulae);
+    flag("h_alpha_underlay", P.nebulaUnderlay);
+    flag("scene", P.wantScene);
+    flag("scene_milky_way", P.sceneMilkyWay);
+    flag("scene_zodiacal", P.sceneZodiacal);
+    flag("scene_occlude", P.sceneOcclude);
+    flag("frame_readout", open[kGrpFrame]);
 }
 
-// The block as settings.json keeps it (the tracked satellite is not kept: a roster index means nothing next session).
+// The block as settings.json keeps it (the tracked satellite as its constellation and place in it: satKey).
 nlohmann::json SatelliteSim::PhotoWin::prefs(const SatelliteSim &sim) const
 {
     const PhotoState &P = *sim.photo_;
@@ -386,6 +607,24 @@ nlohmann::json SatelliteSim::PhotoWin::prefs(const SatelliteSim &sim) const
     j["satellites"] = P.wantSats;
     j["sky"] = P.wantSky;
     j["extinction"] = P.extinction;
+    j["deep_stars"] = P.wantDeepStars;
+    j["faint_fill"] = P.wantFill;
+    j["deep_sky_objects"] = P.wantDso;
+    j["nebulae"] = P.wantNebulae;
+    j["h_alpha_underlay"] = P.nebulaUnderlay;
+    j["scene"] = P.wantScene;
+    j["scene_milky_way"] = P.sceneMilkyWay;
+    j["scene_zodiacal"] = P.sceneZodiacal;
+    j["scene_occlude"] = P.sceneOcclude;
+    j["frame_readout"] = open[kGrpFrame];
+    {
+        // A mono instrument's filter when it is not the table's own ("" = as built).
+        const photo::Instrument &I = P.cur();
+        const bool asBuilt = I.baseBands.empty() || I.bands.empty() || I.bands[0].name == I.baseBands[0].name;
+        j["filter"] = asBuilt ? std::string() : I.bands[0].name;
+    }
+    if (P.tracking == 3)
+        if (nlohmann::json k = satKey(sim, P.trackSat); !k.is_null()) j["track_sat"] = k;
     return j;
 }
 
@@ -433,6 +672,11 @@ void SatelliteSim::photoWindowTick()
     else if (W.wasOpen || W.runOwned)
         P.viewOn = false; // closing the window gives the view back; a run started here goes on unseen
     P.liveLevelsWanted = open; // an exposure still building is shown against the sky it has collected so far
+    // A scene render takes the eye's camera for ~0.9 s: with the viewfinder off the player sees the last picture of
+    // their own view instead (PhotoState::sceneHoldEye; photo-mode.md "The scene in an exposure"), held a few frames
+    // past the render while the eye's clouds rebuild their history.
+    P.sceneHoldEye = open || W.runOwned;
+    P.sceneHoldTail = 8;
     if (W.wasOpen && !open) saveSettings();
     W.wasOpen = open;
     if (W.runOwned && !P.exposing && C.idle())
@@ -476,6 +720,9 @@ void SatelliteSim::buildPhotoFieldFrame(const UIInput &inp)
     PhotoWin &W = *photoWin_;
     PhotoState &P = *photo_;
     if (!W.fieldFrame || P.viewOn || P.tw == 0 || P.th == 0) return;
+    // (not while a scene render has the camera, nor while the eye's picture is held over it: the frame would be
+    // drawn through the render's camera)
+    if ((P.exposing && P.scenePending()) || P.holdState != 0) return;
     W.segs.clear();
     const Basis B = P.basisNow(*this);
     const double f = P.focalPx(), cx = P.centreX(), cy = P.centreY();
@@ -632,6 +879,39 @@ void SatelliteSim::buildPhotoWindow(const UIInput &inp, UIRenderer &ui)
         bool b = v;
         return uiToggleRow(inp, ui, key, 0, lbl, b, tip) ? 1 : 0;
     };
+    // A switch under another one (indented by `level`). Without what it needs (`enabled` false) it is drawn greyed,
+    // with the kit row's ids (key:0 is the pill) so a click lands and does nothing, and `why` as its tooltip.
+    auto toggleIf = [&](const char *key, const char *lbl, bool v, const char *tip, int level, bool enabled, const char *why) {
+        int r = 0;
+        CLAY(CLAY_SIDI(pcs(key), 950u), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)},
+                                                     .padding = {(uint16_t)(14 * level), 0, 0, 0}}})
+        {
+            if (enabled)
+                r = toggle(key, lbl, v, tip);
+            else
+            {
+                CLAY(CLAY_SIDI(pcs(key), 0x30000u), {.layout = rowCfg(8.0f)})
+                {
+                    CLAY(CLAY_SIDI(pcs(key), 0x40000u), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)}}})
+                    {
+                        ui.tooltip(inp, Clay_Hovered(), why, fs(11));
+                        text(lbl, Pal::textHint, 12, true);
+                    }
+                    Clay_Color bg = Pal::btnIdle;
+                    bg.a *= 0.5f;
+                    CLAY(CLAY_SIDI(pcs(key), 0u), {.layout = {.sizing = {CLAY_SIZING_FIXED((float)fs(40)), CLAY_SIZING_FIXED((float)fs(20))},
+                                                              .childAlignment = {.x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER}},
+                                                   .backgroundColor = bg,
+                                                   .cornerRadius = CLAY_CORNER_RADIUS(3)})
+                    {
+                        ui.tooltip(inp, Clay_Hovered(), why, fs(11));
+                        text(v ? tx(Txt::LblOn) : tx(Txt::LblOff), Pal::textHint, 11);
+                    }
+                }
+            }
+        }
+        return r;
+    };
 
     // ── 1. Instrument ──
     auto grpInstrument = [&]() {
@@ -680,6 +960,57 @@ void SatelliteSim::buildPhotoWindow(const UIInput &inp, UIRenderer &ui)
             {tx(Txt::LblPhotoImage), image},
         };
         uiDataList("PhotoInstFacts", 0, rows, (int)(sizeof(rows) / sizeof(rows[0])));
+        // The filter: a mono sensor takes another one (PhotoState::setFilter); a colour sensor's are in its pixels.
+        const bool mono = !I.bayer && I.bands.size() == 1;
+        CLAY(CLAY_ID("PhotoFilterRow"), {.layout = rowCfg(6.0f)})
+        {
+            label("PhotoFilterL", 0, tx(Txt::LblPhotoFilter), mono ? nullptr : tx(Txt::TipPhotoFilterColour));
+            if (mono)
+                text(uiKitStr(tx(Txt::FmtPhotoFilterMono), I.bands[0].name.c_str(), I.bands[0].lambdaNm), Pal::volValue, 12);
+            else
+            {
+                std::string names;
+                for (const photo::InstrumentBand &b : I.bands) names += (names.empty() ? "" : " ") + b.name;
+                text(uiKitStr(tx(Txt::FmtPhotoFilterColour), names.c_str()), Pal::textHint, 12);
+            }
+            if (uiButton(inp, ui, "PhotoFilterPick", 0, tx(Txt::BtnPhotoFilterPick), mono ? tx(Txt::TipPhotoFilterPick) : tx(Txt::TipPhotoFilterColour),
+                         W.filterList && mono, mono && !busy) &&
+                mono && !busy)
+                W.filterList = !W.filterList;
+        }
+        if (mono && W.filterList && !busy)
+        {
+            // (photo::filterNames() without G, a colour camera's green: no filter a mono camera is sold with)
+            static const std::vector<std::string> kFilters = [] {
+                std::vector<std::string> v;
+                for (const std::string &s : photo::filterNames())
+                    if (s != "G") v.push_back(s);
+                return v;
+            }();
+            const bool asBuilt = I.baseBands.empty() || I.bands[0].name == I.baseBands[0].name;
+            const int n = (int)kFilters.size() + 1, perRow = (n + 1) / 2;
+            for (int row = 0; row < 2; ++row)
+                CLAY(CLAY_IDI("PhotoFilterBtns", (uint32_t)row), {.layout = rowCfg(4.0f)})
+                {
+                    for (int i = row * perRow; i < std::min(n, (row + 1) * perRow); ++i)
+                    {
+                        const bool narrow = i > 0 && (kFilters[(size_t)i - 1] == "Ha" || kFilters[(size_t)i - 1] == "OIII" || kFilters[(size_t)i - 1] == "SII");
+                        const char *lbl = i == 0 ? tx(Txt::OptPhotoFilterAsBuilt) : kFilters[(size_t)i - 1].c_str();
+                        const char *tip = i == 0 ? tx(Txt::TipPhotoFilterAsBuilt) : (narrow ? tx(Txt::TipPhotoFilterNarrow) : tx(Txt::TipPhotoFilterBand));
+                        const bool on = i == 0 ? asBuilt : (!asBuilt && I.bands[0].name == kFilters[(size_t)i - 1]);
+                        if (uiButton(inp, ui, "PhotoFilter", i, lbl, tip, on, true, true))
+                        {
+                            const std::string name = i == 0 ? std::string() : kFilters[(size_t)i - 1];
+                            acts.push_back([&W, &P, name]() {
+                                std::string err;
+                                if (!P.setFilter(name, &err)) W.note = err;
+                                W.filterList = false;
+                                W.frameWall = -1e300;
+                            });
+                        }
+                    }
+                }
+        }
     };
 
     // ── 2. Pointing and tracking ──
@@ -801,6 +1132,8 @@ void SatelliteSim::buildPhotoWindow(const UIInput &inp, UIRenderer &ui)
                 const double total = st.subExposureS > 0.0 ? st.subExposureS : P.exposureS;
                 prog = n > 1 ? uiKitStr(tx(Txt::FmtPhotoProgressSeq), k, n, P.exposing ? P.accS : total, total)
                              : uiKitStr(tx(Txt::FmtPhotoProgressOne), P.accS, total);
+                // (the exposure waits for its scene render(s), ~0.9 s each, before its first light)
+                if (P.exposing && P.scenePending()) prog = tx(Txt::NotePhotoRenderingScene);
             }
             else if (st.jobsQueued > 0)
                 prog = tx(Txt::NotePhotoProcessing);
@@ -823,14 +1156,78 @@ void SatelliteSim::buildPhotoWindow(const UIInput &inp, UIRenderer &ui)
         if (warn) text(warn, Pal::textWarn, 11, true);
     };
 
-    // ── Sky content: what the exposure collects. Later sources (deep stars, galaxies, nebulae, the extended scene)
-    // get their switches here. ──
+    // ── Sky content: what the exposure collects (read at the next exposure's start). A source that needs another is
+    // indented under it and greyed without it: the deep stars, the fill and the deep-sky objects are the star
+    // provider's (photo-mode.md "Sky content"), the H-alpha underlay the nebulae's, the scene needs the sky background
+    // (with the scene the background is the render's, the flat model its fallback: PhotoState::sceneWanted / sceneOwnsSky),
+    // and the Milky Way, the zodiacal light and the occlusion are the scene's. ──
     auto grpSky = [&]() {
-        if (toggle("PhotoStars", tx(Txt::LblPhotoStars), P.wantStars, nullptr)) P.wantStars = !P.wantStars;
-        if (toggle("PhotoPlanets", tx(Txt::LblPhotoPlanets), P.wantPlanets, nullptr)) P.wantPlanets = !P.wantPlanets;
-        if (toggle("PhotoSats", tx(Txt::LblPhotoSatellites), P.wantSats, nullptr)) P.wantSats = !P.wantSats;
-        if (toggle("PhotoSkyOn", tx(Txt::LblPhotoSkyGlow), P.wantSky, nullptr)) P.wantSky = !P.wantSky;
-        if (toggle("PhotoExt", tx(Txt::LblPhotoExtinction), P.extinction, tx(Txt::TipPhotoExtinction))) P.extinction = !P.extinction;
+        auto flip = [](bool &v) { v = !v; };
+        if (toggle("PhotoStars", tx(Txt::LblPhotoStars), P.wantStars, tx(Txt::TipPhotoStars))) flip(P.wantStars);
+        if (toggleIf("PhotoDeep", tx(Txt::LblPhotoDeepStars), P.wantDeepStars, tx(Txt::TipPhotoDeepStars), 1, P.wantStars, tx(Txt::TipPhotoNeedsStars)))
+            flip(P.wantDeepStars);
+        if (toggleIf("PhotoFill", tx(Txt::LblPhotoFill), P.wantFill, tx(Txt::TipPhotoFill), 2, P.wantStars && P.wantDeepStars,
+                     tx(P.wantStars ? Txt::TipPhotoNeedsDeep : Txt::TipPhotoNeedsStars)))
+            flip(P.wantFill);
+        if (toggleIf("PhotoDso", tx(Txt::LblPhotoDso), P.wantDso, tx(Txt::TipPhotoDso), 1, P.wantStars, tx(Txt::TipPhotoNeedsStars)))
+            flip(P.wantDso);
+        if (toggle("PhotoNebulae", tx(Txt::LblPhotoNebulae), P.wantNebulae, tx(Txt::TipPhotoNebulae))) flip(P.wantNebulae);
+        if (toggleIf("PhotoUnderlay", tx(Txt::LblPhotoUnderlay), P.nebulaUnderlay, tx(Txt::TipPhotoUnderlay), 1, P.wantNebulae,
+                     tx(Txt::TipPhotoNeedsNebulae)))
+            flip(P.nebulaUnderlay);
+        if (toggle("PhotoPlanets", tx(Txt::LblPhotoPlanets), P.wantPlanets, tx(Txt::TipPhotoPlanets))) flip(P.wantPlanets);
+        if (toggle("PhotoSats", tx(Txt::LblPhotoSatellites), P.wantSats, tx(Txt::TipPhotoSatellites))) flip(P.wantSats);
+        if (toggle("PhotoSkyOn", tx(Txt::LblPhotoSkyGlow), P.wantSky, tx(Txt::TipPhotoSkyGlow))) flip(P.wantSky);
+        if (toggleIf("PhotoScene", tx(Txt::LblPhotoScene), P.wantScene, tx(Txt::TipPhotoScene), 1, P.wantSky, tx(Txt::TipPhotoNeedsSky)))
+            flip(P.wantScene);
+        const bool scene = P.sceneWanted();
+        const char *needScene = tx(P.wantSky ? Txt::TipPhotoNeedsScene : Txt::TipPhotoNeedsSky);
+        if (toggleIf("PhotoMilkyWay", tx(Txt::LblPhotoMilkyWay), P.sceneMilkyWay, tx(Txt::TipPhotoMilkyWay), 2, scene, needScene))
+            flip(P.sceneMilkyWay);
+        if (toggleIf("PhotoZodiacal", tx(Txt::LblPhotoZodiacal), P.sceneZodiacal, tx(Txt::TipPhotoZodiacal), 2, scene, needScene))
+            flip(P.sceneZodiacal);
+        if (toggleIf("PhotoOcclude", tx(Txt::LblPhotoOcclude), P.sceneOcclude, tx(Txt::TipPhotoOcclude), 2, scene, needScene))
+            flip(P.sceneOcclude);
+        {
+            // Where the exposure's background comes from: the running (or last) exposure's render, the render an
+            // exposure started now would make, or the flat model.
+            const char *bg = !P.wantSky                                      ? tx(Txt::ValPhotoBgNone)
+                             : P.exposing && P.scenePending()                ? tx(Txt::NotePhotoRenderingScene)
+                             : (P.exposing || P.done) && P.sceneOwnsSky()    ? tx(Txt::ValPhotoBgScene)
+                             : scene                                         ? tx(Txt::ValPhotoBgSceneNext)
+                                                                             : tx(Txt::ValPhotoBgModel);
+            const UIDataRow rows[1] = {{tx(Txt::LblPhotoBgFrom), bg}};
+            uiDataList("PhotoBgFrom", 0, rows, 1);
+        }
+        if (toggle("PhotoExt", tx(Txt::LblPhotoExtinction), P.extinction, tx(Txt::TipPhotoExtinction))) flip(P.extinction);
+    };
+
+    // ── This frame: the read-outs (PhotoWin::refreshFrame, four times a second while the group is open) ──
+    auto grpFrame = [&]() {
+        if (const double now = glfwGetTime(); now - W.frameWall > 0.25)
+        {
+            W.frameWall = now;
+            W.refreshFrame(*this);
+        }
+        std::vector<UIDataRow> rows;
+        rows.reserve(W.frameRows.size());
+        for (const auto &r : W.frameRows)
+        {
+            rows.push_back(UIDataRow{r.first.c_str(), r.second.c_str()});
+        }
+        uiDataList("PhotoFrameFacts", 0, rows.data(), (int)rows.size());
+        if (W.framePreview) text(tx(Txt::TipPhotoFromPreview), Pal::textHint, 11, true);
+        if (!W.framePreview && P.wantNebulae)
+        {
+            const UIDataRow hdr[1] = {{tx(Txt::LblPhotoNebulaeIn), W.nebRows.empty() ? tx(Txt::ValPhotoNebulaNone) : ""}};
+            uiDataList("PhotoNebHdr", 0, hdr, 1);
+            for (size_t i = 0; i < W.nebRows.size(); ++i)
+                CLAY(CLAY_IDI("PhotoNebRow", (uint32_t)i), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)}, .padding = {10, 2, 1, 1}}})
+                {
+                    if (!W.nebRows[i].second.empty()) ui.tooltip(inp, Clay_Hovered(), W.nebRows[i].second.c_str(), fs(11));
+                    text(W.nebRows[i].first.c_str(), Pal::textDim, 11, true);
+                }
+        }
     };
 
     // ── 4. Optics and seeing ──
@@ -876,11 +1273,7 @@ void SatelliteSim::buildPhotoWindow(const UIInput &inp, UIRenderer &ui)
         if (toggle("PhotoShot", tx(Txt::LblPhotoShotNoise), S.shotNoise, tx(Txt::TipPhotoShotNoise))) S.shotNoise = !S.shotNoise;
         if (toggle("PhotoRead", tx(Txt::LblPhotoReadNoise), S.readNoise, tx(Txt::TipPhotoReadNoise))) S.readNoise = !S.readNoise;
         if (toggle("PhotoHot", tx(Txt::LblPhotoHotPixels), S.hotFraction > 0.0, tx(Txt::TipPhotoHotPixels)))
-        {
-            const bool on = !(S.hotFraction > 0.0);
-            S.hotFraction = on ? kHotFraction : 0.0;
-            S.hotEPerS = on ? kHotEPerS : 0.0;
-        }
+            setHotPixels(S, P.cur(), !(S.hotFraction > 0.0));
         const char *const comb[3] = {tx(Txt::OptPhotoCombineMean), tx(Txt::OptPhotoCombineClip), tx(Txt::OptLive)};
         const char *const combTips[3] = {tx(Txt::TipPhotoCombineMean), tx(Txt::TipPhotoCombineClip), tx(Txt::TipPhotoCombineLive)};
         if (const int m = choice("PhotoCombine", tx(Txt::LblPhotoCombine), comb, combTips, 3, std::clamp((int)S.combine, 0, 2), nullptr); m >= 0)
@@ -972,10 +1365,29 @@ void SatelliteSim::buildPhotoWindow(const UIInput &inp, UIRenderer &ui)
                     uiGroup(inp, "PhotoGrp", kGrpPointing, tx(Txt::SecPhotoPointing), W.open[kGrpPointing], grpPointing);
                     uiGroup(inp, "PhotoGrp", kGrpExposure, tx(Txt::SecPhotoExposure), W.open[kGrpExposure], grpExposure);
                     uiGroup(inp, "PhotoGrp", kGrpSky, tx(Txt::SecPhotoSky), W.open[kGrpSky], grpSky);
+                    uiGroup(inp, "PhotoGrp", kGrpFrame, tx(Txt::SecPhotoFrame), W.open[kGrpFrame], grpFrame);
                     uiGroup(inp, "PhotoGrp", kGrpOptics, tx(Txt::SecPhotoOptics), W.open[kGrpOptics], grpOptics);
                     uiGroup(inp, "PhotoGrp", kGrpSensor, tx(Txt::SecPhotoSensor), W.open[kGrpSensor], grpSensor);
                     uiGroup(inp, "PhotoGrp", kGrpView, tx(Txt::SecPhotoView), W.open[kGrpView], grpView);
                     uiGroup(inp, "PhotoGrp", kGrpExport, tx(Txt::SecPhotoExport), W.open[kGrpExport], grpExport);
+                    // Reset: two clicks within 3 s (the first arms it); not while a run is going.
+                    CLAY(CLAY_ID("PhotoResetRow"), {.layout = rowCfg(6.0f)})
+                    {
+                        const double now = glfwGetTime();
+                        const bool armed = now - W.resetArmT < 3.0;
+                        if (uiDangerButton(inp, ui, "PhotoReset", 0, armed ? tx(Txt::BtnPhotoResetConfirm) : tx(Txt::BtnPhotoReset),
+                                           tx(Txt::TipPhotoReset), armed, !busy, true) &&
+                            !busy)
+                        {
+                            if (armed)
+                            {
+                                W.resetArmT = -1e300;
+                                acts.push_back([this, &W]() { W.reset(*this); });
+                            }
+                            else
+                                W.resetArmT = now;
+                        }
+                    }
                 }
                 ui.scrollbar(CLAY_ID("PhotoScroll"));
             }

@@ -161,12 +161,13 @@ void SatelliteSim::PhotoState::sceneBegin(SatelliteSim &sim)
 
 void SatelliteSim::photoScenePoll(VulkanContext &ctx)
 {
-    if (photo_) photo_->scenePoll(*this, ctx);
+    if (!photo_) return;
+    photo_->scenePoll(*this, ctx);
+    photo_->eyeHoldTick(photo_->scenePending()); // the held copy of the eye's picture goes when nothing is awaited
 }
 
 void SatelliteSim::PhotoState::scenePoll(SatelliteSim &sim, VulkanContext &ctx)
 {
-    (void)ctx;
     if (!scene) return;
     SceneHook &S = *scene;
     using Phase = SceneHook::Phase;
@@ -356,6 +357,8 @@ void SatelliteSim::PhotoState::scenePoll(SatelliteSim &sim, VulkanContext &ctx)
 
     if (S.phase == Phase::Want)
     {
+        // With the viewfinder off the eye's picture is held over the render: this frame's is copied first (one frame).
+        if (eyeHoldRequest(ctx)) return;
         S.tWant = hookNowMs();
         const bool reuse = sceneReuseNext;
         sceneReuseNext = false;
