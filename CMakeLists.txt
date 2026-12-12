@@ -307,6 +307,16 @@ target_include_directories(PsfTool PRIVATE "${stb_SOURCE_DIR}")
 target_link_libraries(PsfTool PRIVATE Threads::Threads)
 sat_strict_warnings(PsfTool)
 
+# SkyTool (telescope / photo mode sky): the deep star tiles + faint-star fill (src/photo/StarTiles.cpp) and the
+# deep-sky object models (src/photo/DsoModel.cpp) without the app: `selftest <deep-dir> [data/dso_catalog.json]`,
+# `time`, and dumps of a cone / a field / an object render that tools/photo/check_sky_libs.py compares with the
+# Python references:
+#   cmake --build build --config Release --target SkyTool
+#   build/Release/SkyTool.exe selftest build/star_cache/deep data/dso_catalog.json
+add_executable(SkyTool EXCLUDE_FROM_ALL tools/sky_tool/main.cpp src/photo/StarTiles.cpp src/photo/DsoModel.cpp)
+target_link_libraries(SkyTool PRIVATE nlohmann_json::nlohmann_json Threads::Threads)
+sat_strict_warnings(SkyTool)
+
 # Photometric accuracy gate (benchmarking milestone M11):
 #   cmake --build <build-dir> [--config Release] --target accuracy-gate
 # Builds SatModelTool and runs cmake/AccuracyGate.cmake — the one list of model selftests and

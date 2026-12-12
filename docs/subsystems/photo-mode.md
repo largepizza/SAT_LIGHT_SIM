@@ -333,13 +333,34 @@ into `PhotoTool` (`tools/photo_tool/main.cpp`, EXCLUDE_FROM_ALL, explicit source
   Against HYG: V median +0.006, robust sigma 0.019.
 - **Hand-over**: HYG supplies the star to V 7.0 and wherever Gaia has no proper motion; Gaia supplies the rest.
 - **HYG's right ascensions are short by pmra x 8.75 yr x (1/cos dec - 1)** (15.7 arcsec for Epsilon Indi).
-  `load_hyg()` corrects it; `tools/make_star_catalog.py` does not, so `assets/stars/star_catalog.bin` carries it.
+  `load_hyg()` and `tools/make_star_catalog.py` (`hyg_ra_j2000`) both correct it, so the tiles and
+  `assets/stars/star_catalog.bin` agree: in the shipped catalogue 350 of 61,816 stars move by more than 1 arcsec
+  (largest 16.5, Alpha Cen B); against Gaia DR3 at J2000 Epsilon Indi is 0.03 arcsec off (15.67 uncorrected) and
+  61 Cyg A 0.04 (7.93). Count, order and record format are those of the uncorrected file.
 - **The fill** draws exactly Gaia's measured count per tile per half magnitude (G 8 to 21, from one GROUP BY over all
   1,811,709,771 sources). Each star is a pure function of (seed, tile, bin, i) through a splitmix64 hash, so any two
   fields agree star for star. Density is constant inside a tile: real + fill agrees with direct Gaia cone counts
   within 10% per half magnitude in three test fields, up to 7% high in total in a patchy galactic-plane field.
 - **Licences**: Gaia DR3 is CC BY-SA 3.0 IGO with the DPAC acknowledgement; HYG is CC BY-SA 4.0. Both are share-alike
   and apply to a shipped tile file.
+- **C++ side** (`src/photo/StarTiles.h/.cpp`, no Vulkan; the app does not call it yet): `StarTiles` holds the two
+  tables and reads a tile's prefix on demand (`preload` reads all records); `cone()` selects on the J2000 position as
+  the reference does and returns positions at an epoch; `field()` takes a `SkyField` (tangent-plane rectangle in the
+  `photo::Wcs` orientation: roll 0 = north up, west right) and selects on the position at the epoch, padding the tile
+  search by 10.5 arcsec/yr. `StarFill` is the fill; `starsInField()` returns the real tier to its `limitG` and the
+  fill from `limitG` down.
+- **Invariant: the C++ follows the Python references operation for operation** (same order of the HEALPix
+  arithmetic, G compared as the stored integer for real stars and as the float32 for fill stars), so the two give
+  the same stars to the last bit on MSVC: `tools/photo/check_sky_libs.py` finds 0 difference in position and
+  magnitude over 24 cones (3 fields x 4 limits x 2 epochs) and 4 fill fields (pole, plane, a 4-tile corner, limits
+  inside bins). Reordering that arithmetic breaks the star-for-star agreement.
+- The fill drops a star after two hashes when its 1/8-tile sub-cell (a level-9 pixel) cannot touch the query's
+  bounding cone, before any trigonometry; a rim star of a cone is decided from its rounded RA / Dec, as the reference
+  does.
+- Measured (Release, one thread, `SkyTool time`): a 0.66 x 0.44 deg field to G 12 takes 0.05 ms at the galactic
+  pole (12 stars) and 0.23 ms in the plane at l = 80 (46); to G 20.5, 0.25 ms (12 real + 573 fill) and 1.5 ms
+  (46 + 3937, 59,229 stars hashed in 4 tiles); a 3.5 deg Rubin field to G 12, 0.21 ms (260 stars) and 0.69 ms (1801).
+- Gates: `SkyTool selftest <deep-dir> data/dso_catalog.json` (29 checks) and `tools/photo/check_sky_libs.py`.
 
 ## Subsystem: Deep-sky objects (`data/dso_catalog.json`, `tools/make_dso_catalog.py`, `tools/photo/dso_*.py`; 2026-12-11)
 
@@ -373,3 +394,27 @@ into `PhotoTool` (`tools/photo_tool/main.cpp`, EXCLUDE_FROM_ALL, explicit source
 - The M42 H-alpha prototype (NSNS DR0.2 morphology, 2 deg at 6 arcsec/px) holds 0.935 R sr inside 30 arcmin, 0.66 of
   the extinction-free value implied by 374 Jy at 1.42 GHz; the source clips in the core, so that is a lower limit.
   NSNS is CC BY-NC-SA 4.0: no layer built from it ships until that licence question is decided.
+- **C++ side** (`src/photo/DsoModel.h/.cpp`; the app does not call it yet): `DsoCatalog` loads the JSON and finds the
+  objects touching a cone or a `SkyField`; `dsoSurfaceBrightness` is the smooth model in flux / arcsec^2 (mag-0
+  units) at an (east, north) offset; `resolveGlobular` and `dsoOpenClusterStars` return star lists;
+  `dsoRasterizeSmooth` adds an object's smooth component to a float image (top-down, `photo::Wcs` orientation).
+- **The star lists are the reference's own**: numpy's `default_rng` (SeedSequence, PCG64, its uniform and Poisson
+  draws) is reproduced in `DsoModel.cpp`, so M13 at V 16 is the same 1682 stars (offsets within 1e-13 arcsec, V
+  equal) and M45 / M44 the same 1000.
+- **A globular's stars are flattened along the same axis as its smooth profile** (major axis north): the reference
+  stretches the stars along x while its profile is long along y, so the C++ list is the reference's with east = x q,
+  north = y / q.
+- **Flux budget of a star list**: drawn + skipped + remainder = total. "Skipped" are the generated stars brighter
+  than the caller's cut (`notBrighterThanV`): the real star catalogue supplies them, and the remainder does not
+  change with the cut. A draw brighter than the catalogue magnitude is dimmed onto it (remainder 0).
+- **The rasteriser subdivides a pixel 5 x 5 towards the object's centre** until a cell is small against the profile
+  there (0.15 of the minor-axis distance, bounded by the core radius, the Sersic scale or the disc scale length), so
+  the same flux lands at any plate scale: within 0.002 mag of V from 30 px to 0.002 px per object radius (M13, M87,
+  M57, M51); under 0.01 px the object is a bilinear point. Pixels carry their true solid angle (cos^3 of the field
+  angle); galaxies are cut at a circle of 1.5 x the 99.7 % radius.
+- Against `dso_render.py` at the gate's plate scale (700 px): integrated V within 0.003 mag of the catalogue for the
+  8 smooth gate objects (M87 +0.0026, where the reference is +0.0015); image RMS difference 3e-8 to 4e-5 of the
+  peak, worst single pixel 2.6 % (the central pixel of M87's cusp, which the reference's fixed 25 x 25 sampling
+  under-resolves).
+- Measured (Release, one thread): catalogue load 74 ms; lookup of a 3.5 deg field 0.05 ms; M13 resolved to V 16
+  0.28 ms (1682 stars), to V 22 17 ms (126,712); M13's smooth raster at 1024 x 1024, 2 arcsec/px, 14 ms.
