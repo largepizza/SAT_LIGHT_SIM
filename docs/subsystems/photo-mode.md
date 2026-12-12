@@ -6,20 +6,67 @@ on a chosen instrument. Phase 1 (the spine) is in the tree; the plan is `.plans/
 Part of the subsystem notes (`docs/subsystems/`, map in `AGENTS.md` §4). Do not read this file whole:
 `python tools/outline.py docs/subsystems/photo-mode.md` lists its sections with line numbers.
 
-## Subsystem: Photo mode (2026-12-11, `SatelliteSimPhoto.cpp`, `src/photo/Instrument.*`)
+## Subsystem: Photo mode (2026-12-11, `SatelliteSimPhoto.h` + `SatelliteSimPhoto*.cpp`, `src/photo/Instrument.*`)
 
 ### What it is
 
 - **Nothing in it passes through the eye's path**: no `pointPsf`, no `daySuppression` / `moonSuppression`, no
   `satGainMag`, no exposure mix, no tonemap. The target holds **electrons per pixel per band**; only the
   viewfinder (`sensor_view.frag`) and `sensor png` are display-referred.
-- **It costs nothing until used.** `SatelliteSim::photo_` (`PhotoState`, defined in `SatelliteSimPhoto.cpp`) is
-  made by the first `sensor` harness command; its GPU objects by the first `sensor use` / `expose`. The three
+- **It costs nothing until used.** `SatelliteSim::photo_` (`PhotoState`, defined in `SatelliteSimPhoto.h`) is
+  made by the first `sensor` harness command (`PhotoState::ensure`); its GPU objects by the first `sensor use` / `expose`. The three
   hooks are `recordPhoto` (in `recordCompute`, after `recordSatStats`), `recordPhotoView` (the last draw of
   `recordDraw`, under the UI) and `destroyPhoto`.
 - **There is no Settings UI yet**: the harness command `sensor` (also typed in the console) is the whole
   interface. `python tools/harness/hdoc.py sensor`.
 - The old star trails (`trail_fade.comp`, `trailAccumImg`) are untouched and independent.
+
+### Files and the four seams (`SatelliteSimPhoto.h`)
+
+- **Layout.** `SatelliteSimPhoto.h` is internal: `PhotoState`, the GPU structs and constants (namespace
+  `satphoto`) and the seams; only the photo .cpp files and code that drives photo mode include it
+  (`SatelliteSim.h` forward-declares `PhotoState`, a private name). `SatelliteSimPhoto.cpp`: instrument table,
+  target size, tracking (`basisAt` / `pixelOf`), the drivers (`begin`, `recordPhoto`), levels, state, PSF refresh,
+  frame delivery, the control methods. `SatelliteSimPhotoSources.cpp`: `addBatch`, the providers, `emit` /
+  `pushInst`, the satellite dispatch and collect, the sky grid. `SatelliteSimPhotoDraw.cpp`: GPU objects, the
+  splat / background / compute-accumulate passes, the viewfinder, `readTarget`. `SatelliteSimPhotoHarness.cpp`:
+  the `sensor` command.
+- **The registries are free functions in `satphoto`** (process-wide, one `PhotoState` per app) because code
+  outside `SatelliteSim` cannot name `PhotoState`. Each seam's default is the phase-1 behaviour.
+- **Pixel convention** (instances, truth lists, `sensor stats`): continuous target pixels, (0, 0) = the top-left
+  corner of the top-left pixel, +x right, +y down, pixel centres at +0.5; rasters are row 0 at the top. FITS
+  pixel = (x + 0.5, height - y + 0.5). At roll 0 with equatorial tracking north is up and RA increases to the
+  left (image right = west: `basisAt` takes x = z cross north); roll is the position angle of image-up, north
+  through east (the same as `photo::WcsParams::rollDeg`).
+- **Source providers** (`satphoto::SourceProvider`, `registerSourceProvider`): per batch of sub-step boundaries
+  `addBatch(sim, SourceBatch &)` adds light on the CPU: `addPoint(dirEci, rate[3])` (field + horizon cull,
+  extinction, one splat or one swept segment per sub-step), `addSegment` (pixels, electrons), `addImage` (a
+  planar float32 raster in electrons per second over a rectangle of the target). The batch carries the boundary
+  times and axes, the instrument and `rate(vmag, bv, band)`, the field's radius, and `limitRate` (0 today).
+  `recordBatch` / `collect` / `pending` are the GPU route (the satellites). The built-in four are stars, planets,
+  test sources, satellites, always first and in that order: the instance queue's order is unchanged, which is
+  what keeps the float32 sums identical. `truthSources` lists a provider's fixed sources for the frame's truth.
+- **A smooth image lives on the CPU** (`PhotoState::smooth`, electrons): `readTarget` adds it to the copy of the
+  target, so stats, dump, png and the frame hook have it and the viewfinder does not. Nothing allocates it until
+  a provider calls `addImage`.
+- **PSF** (`satphoto::PsfModel`, `psfModel()`): `PhotoState::refreshPsf()` (target resize, `sensor set`, `begin`)
+  configures the model in use and caches `sigmaPx` and `psfReachPx` (the cull margin of `pushInst`, 4 sigma + 2
+  for `GaussianPsf`). `kernels()` (a `photo::PsfResult`) and `wideFluxThreshold()` are the later tiers, null /
+  infinite today. Providers never see the model.
+- **Frame complete** (`satphoto::frameHooks()`, `ExposureFrame`): `recordPhoto` sets `framePending` when an
+  exposure finishes; `PhotoState::deliverFrame` (from `finishExposure`: the harness `sensor expose` on done, a UI
+  from its update code, never inside command recording) reads the target back and calls each hook once with the
+  planar electrons, the instrument, plate scale, the boresight's pixel, the pointing at start / mid / end (RA,
+  Dec, position angle), exposure, start time, tracking as run, the satellite streaks (brightest first) and the
+  fixed sources inside the target to `truthStarLimitMagV`. With no hook nothing is read back.
+- **Control**: every setting and action of `sensor` is a `PhotoState` method (`ensure`, `useInstrument`,
+  `setMode` / `setBin` / `setWindow` + `applyTarget`, `pointAtRaDec` / `pointAtAzAlt` / `pointAtSat`, `setRoll`,
+  `setTracking` / `setTrackSat`, `setExposure` / `setSubStep` / `setSeeing`, `setAccumCompute`, `addTestStar`,
+  `startExposure`, `finishExposure`, `setView` / `viewOff`, `clearExposure`, `stretchAuto` / `setStretch` /
+  `setBeta`); the plain toggles are fields (`wantStars`, `wantSky`, `extinction`, ...). `harnessSensor` parses
+  and calls them; the read-outs (`state`, `sats`, `stats`, `dump`, `png`) stay in the command.
+- Refactor proof (2026-12-12): `sensor_gate.py` and `--accum compute` print the same digits in every row as
+  before the split, and every `.spv` is byte-identical.
 
 ### Units (`src/photo/Instrument.h`)
 
