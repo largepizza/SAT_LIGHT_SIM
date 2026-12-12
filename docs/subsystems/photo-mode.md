@@ -804,7 +804,8 @@ into `PhotoTool` (`tools/photo_tool/main.cpp`, EXCLUDE_FROM_ALL, explicit source
 - 28 nebulae ship as calibrated layers, 47.8 MB: 22 from NSNS DR0.2 in H-alpha, [OIII] 5007 and [SII] 6716+6731
   (6 arcsec pixels, 8 for fields over 2.5 deg; about 10 arcsec usable), and the six south of NSNS's -16 deg limit
   (M8, M20, Helix, Carina, Tarantula, Cat's Paw) in H-alpha only from SHASSA at 48 arcsec. The list, with each
-  field and its `dso_catalog.json` ids, is `data/dso_nebula_layers.json`. The app does not load them yet.
+  field and its `dso_catalog.json` ids, is `data/dso_nebula_layers.json`. Exposures draw them: "Nebula layers in
+  exposures" below.
 - **Format.** `manifest.json` + per object per line `<id>_<line>.png` and `<id>_<line>_q.png` (the 4 x 4 mean of the
   decoded layer): 16-bit greyscale PNG, value 0 = no data, else **R = c + a (exp(b (v - 1)) - 1)** with the line's
   a, b, c from the manifest (b = 0.002, a = 250 x the noise floor, c = the floor). The quantisation error is at most
@@ -898,6 +899,128 @@ into `PhotoTool` (`tools/photo_tool/main.cpp`, EXCLUDE_FROM_ALL, explicit source
   `THIRD_PARTY_NOTICES.txt`). The app is free, so they ship; a commercial build must leave that folder out.
 - Gate: `tools/photo/check_nebula_layers.py` in `build/dso_venv` (round trip, WCS, size, reader decide the exit code;
   flux and ratios are reported). `tools/photo/nebula_contact_sheet.py` writes the sheets to `build/dso_evidence/`.
+
+### Nebula layers in exposures (`src/photo/NebulaLayers.*`, `SatelliteSimPhotoNebula.cpp`, `tools/nebula_tool`, `tools/harness/sensor_nebula_gate.py`; 2026-12-12)
+
+- The 28 layers are in every exposure (`PhotoState::wantNebulae`, on by default; `sensor set nebulae=0|1`, `sensor
+  nebula`): subs, stacks and FITS exports read the same target. Nothing is opened at start-up: the manifest is read
+  by the first exposure with nebulae on (1.9 ms), a PNG by the first exposure whose field holds its layer.
+- **The loader** (`photo::NebulaLayers`, no Vulkan; `NebulaTool` drives it without the app). `renderLayer` is the
+  reference reader's `render_one`, operation for operation: the integer part of the scale ratio as a box pre-binning
+  of the decoded image (the shipped `_q` overview from 4 up), then k x k bilinear samples per output pixel
+  (k = 2 x the remaining ratio, rounded up, at most 8), one sample when magnifying; a sample counts inside the
+  layer's footprint and on data. The field's trigonometry is replaced by dot products: a direction is linear in the
+  output pixel, and so are its components along a layer's east / north / centre axes (both grids are central
+  projections of one sphere, so a layer's footprint is a quadrilateral and its four corners bound its box).
+  `tools/photo/check_nebula_loader.py` holds the two together: 9 single-layer cases (own scale, overview, bins 2 / 3 /
+  16, magnified, SHASSA, edges) and 4 composites agree to 1e-7 of the value (float32 against float64), coverage
+  exactly.
+- **The composite** (`NebulaLayers::composite`, mirrored by `Layers.composite` in `nebula_layers.py`). Per line, the
+  layers coarsest first: `out = out (1 - alpha) + (R - background_R) x gain x alpha`, `alpha` = coverage x feather.
+  The finer layer lies over the coarser (M42 over the Horsehead field's edge): the same sky, never a sum. Each
+  line's `background_R` comes off, because a layer holds its field's diffuse sky and the app has no other diffuse
+  H-alpha: without it a layer's rectangle shows. The feather is a smoothstep of the distance to the layer's edge
+  over 5 % of its shorter side, clamped to 4 to 64 layer pixels (`PhotoState::nebulaFeather`, `sensor nebula
+  feather=`). Negative values (noise about the background) are kept: clamping would bias the mean up. `gain` is the
+  extinction at the layer's centre, frozen per raster; a layer whose centre is under the horizon is left out.
+- **Line light to electrons** (`Instrument::lineElectronsPerPxSec`): `R x 0.018704 photons s^-1 m^-2 arcsec^-2 x
+  (arcsec/px)^2 x A_eff x tau x QE_b x T_b(lambda)`, then x cos^3 of the field angle (a pixel off the axis sees less
+  sky; the sky background has the same term). No magnitude and no zero point: a line is not a continuum.
+  `T_b(lambda)` (`photo::bandResponse`) is the band's response at the line relative to its peak. The band table has
+  only an effective wavelength and a width, so the curves are ASSUMED, tabulated in `Instrument.cpp`, linear between
+  knots: Bessell (1990) B, V, R, I as remembered for a mono camera's filters (their integrals: 96, 89, 159, 130 nm
+  against the zero points' 97, 88, 147, 150 nm; I's is rough at 130 nm and holds none of the three lines); for a colour sensor (`bayer`) the R / G / B of a Sony filter array
+  under an IR-cut filter closing at 700 nm (representative shapes as remembered from the maker's relative-QE plot, not a table; integrals 100, 98, 94 nm); L = 1 from 400 to 700 nm;
+  Sloan g, r as trapezoids. `QE_b` is the band's one number from the table, taken as the QE at the line.
+
+  | band | H-alpha 656.28 | [OIII] 500.68 | [SII] 672.4 | presets |
+  |---|---|---|---|---|
+  | colour R | 0.815 | 0 | 0.738 | landscape, widefield, smartscope |
+  | colour G | 0.050 | 0.808 | 0.050 | |
+  | colour B | 0 | 0.505 | 0 | |
+  | V | 0.032 | 0.480 | 0.016 | sct8, newt8, research1m |
+  | r | 0.964 | 0 | 0.878 | decam, rubin |
+  | R / B / L / g (filters) | 0.829 / 0 / 1 / 0 | 0 / 0.319 / 1 / 0.974 | 0.766 / 0 / 1 / 0 | `filter=` |
+  | Ha / OIII / SII (7 nm) | 1 / 0 / 0 | 0 / 1 / 0 | 0 / 0 / 1 | `filter=` |
+
+  So a colour camera shows H-alpha red and [OIII] teal (G + 0.6 B), a V-filtered mono telescope sees a nebula
+  almost only by its [OIII] (M27 well, the Rosette hardly), and DECam / Rubin's r sees H-alpha and [SII].
+  The inconsistency this leaves: a colour sensor's R is given Cousins R's zero point (147 nm) while its curve
+  integrates to about 100 nm, so its continuum (stars, sky) is about 1.4 x generous against its lines. The line side
+  is the one that matches the sensor (QE 0.55 x 0.815 = 0.45 at H-alpha; the maker's plot gives about 0.48).
+- **Filters on a mono instrument** (`Instrument::setFilter`, `PhotoState::setFilter`; `sensor use <id> filter=` or
+  `sensor set filter=`): `B V R I L g r`, or 7 nm narrowbands `ha` / `oiii` / `sii`; `none` gives the table's own
+  back. The filter replaces the instrument's one band (its QE kept, the FITS `FILTER` and `sensor state` follow) and
+  stays with that instrument. The narrowband bands are in the band table: zero point = 7 nm of the continuum's
+  photon flux per nm at the line (R's 7.27e7 for H-alpha and [SII]; 1.21e8 for [OIII], 45 % of the way from V's to
+  B's, which is Vega at 500 nm), the star's magnitude there by the same relations (as R; V + 0.45 (B-V)). So stars
+  and the sky drop by the bandwidth ratio (7 / 147 against R) and the line passes whole. Not modelled: [NII] in an
+  H-alpha filter, the filter's own peak transmission, the mono sensor's QE falling to the red (0.8 is kept), the
+  PSF's band (a narrowband PSF is built as a 20 % band about the line).
+- **The provider** (`PhotoState::NebulaSource`, registered after the sky's). `nebulaBegin` (in `begin`, before
+  `skyBegin`) finds the layers whose bounding cone meets the field at the exposure's start, middle or end; nothing
+  is decoded there. A field static on the sensor (the sky provider's 0.05 px test): one raster through the first
+  boundary's axes over the layers' union box, one image layer, added once x the exposure (a live exposure: x each
+  batch's time). A moving field (a fixed mount, alt-az rotation): a raster through the batch's middle axes over the
+  target PLUS a margin (the batch's own drift + 16 px, 64 to 768), cut into image layers no larger than the target
+  (an image layer is cut to the target when it is made), added per batch as stamps along the path of the sky under
+  the target's centre, each with its share of the batch's time; the stamps are a pixel apart, or half a layer pixel
+  apart where the layers are coarser than the target (a 6 arcsec layer on 0.38 arcsec pixels is smooth over 8 px),
+  at most 256. The margin is why the entering edge is not dark: a raster cut to the target would leave the strip
+  that drifts in empty until the next raster. Remade when the path leaves the margin or the field has turned 3 px
+  at the target's corner.
+- **Planetaries with a layer.** `PhotoState::nebulaOwns(catalogue id)` is true when this exposure draws a layer that
+  lists the object (M27, M97, the Helix): `skyBegin` then leaves its parametric model out, so the two are never
+  summed. With nebulae off, or the folder missing, the model is back. M57 has no layer and keeps its model.
+  The Helix's layer is H-alpha only (SHASSA): through V it is nearly dark where the model, by its V magnitude, was
+  bright.
+- **What the data cannot claim is carried, not fixed**: `sensor state` -> `nebulae.exposure.in_field[]` lists each
+  layer in the field with the manifest's `caveat` (M42's inner 3 arcmin, ...) and `clips` (the lines whose core is
+  flat-topped: a lower limit). A window should show both next to the frame.
+- **Cost and memory.** Decoded images (full layers, overviews, pre-binned copies) are kept as float32 up to 256 MB
+  (`NebulaLayers::setCacheLimit`, `sensor nebula cache=`), least recently used first out; an 1800 x 1800 line is
+  13 MB; M42 + the Horsehead in three lines hold 37 MB, the whole gate plus eleven evidence frames 145 MB.
+  A layer's lines are decoded in parallel (`std::async`), the resampling runs on up to 16 threads.
+- **Measured** (RTX 3070 Ti, Release, 2026-12-12; `sensor state` -> `nebulae.exposure`): reading the manifest
+  1.9 ms. Decoding costs 25 ms a file for a 1200 x 1200 line and 51 ms for a 1712 x 1712 one (summed over the
+  threads; six files at once take 29 ms of wall time). First exposure with a layer, `widefield` binned 4 on M42 +
+  the Horsehead (2 layers x 3 lines, minified 3.8 x: box 548 x 780): raster 78 ms = decode 29 + resample 45 + the
+  upload, of a 232 ms exposure; again at another roll 59 ms with nothing decoded. The Veil on `smartscope` (1920 x
+  1080, magnified 3.3 x, 3 lines): 192 ms first (decode 53), 139 ms after. `widefield` native 4096 x 4096 on M42
+  (box 2189 x 2525, 6 line images): 200 ms of a 1.06 s exposure. M27 on `sct8` 4096 x 4096 (box 3776 x 3776, 3
+  lines, magnified 15.7 x): 779 ms of 1.49 s; one line under a narrowband filter is a third of that. A moving
+  field pays the raster again whenever its drift leaves the margin.
+- **Gate**: `build/dso_venv/Scripts/python tools/harness/sensor_nebula_gate.py` (one launch; numpy, scipy, Pillow).
+  44 rows, all pass. What it holds and what it measured:
+  - electrons: the frame total, a 4 x 3 grid of boxes (or annuli to 10 arcmin) and every pixel against the reference
+    reader's Rayleighs x the conversion written out in the gate (curve values interpolated by hand): M42 + the
+    Horsehead on `widefield` binned 4 at roll 0 and 35 (R 8.369e7, G 4.652e7, B 1.977e7 e- in 60 s), the eastern
+    Veil on `smartscope` at roll 0 and -50, M27 on `sct8` binned 4: every row within 0.0011 % (limits 1 % / 3 % /
+    0.5 % of the peak per pixel). That common -0.0011 % was the first value of `kRayleighPhotons` (0.018704029
+    against 0.0187042315); the constant is corrected.
+  - position: the least-squares offset of the app's frame against the reference at the same centre / roll / scale
+    is under 1e-6 px in all five frames (limit 0.5 px); the frame at roll 35 against the reference at roll 0
+    correlates at r = -0.001, so a wrong roll would not pass.
+  - with and without: (stars + nebulae) - (stars alone) on M27 = the layer by hand (3.080e6 e- in 30 s through V),
+    so the planetary's model (5.43e6 e- when the layers are off) is not under it; `sensor sky objects` drops
+    NGC 6853 when its layer is drawn.
+  - a moving field: M27 alone, 6 s under a fixed mount (1 raster with a 64 px margin in 2 tiles, 24 stamps) holds
+    615,865 e- against 615,912 tracked (-0.008 %).
+  - narrowband: M27 through `filter=ha` 3.039e6 e- in 30 s = its H-alpha alone by hand; a V = 10, B-V = 0.65 star
+    13,505 e- in 10 s = 7 nm of R's continuum (0.0000 %); a 21.8 mag/arcsec^2 sky 0.4238 e-/px (-0.002 %).
+  - The reference reader and the loader share the resampling rule by construction (`check_nebula_loader.py`), so
+    these rows test everything between the loader and the target: pointing, roll, the pixel grid, the line
+    conversion, the layers' time, the stamps. They do not test the layers' own calibration.
+- Packaging: `assets/` reaches the exe whole (POST_BUILD copy + `sat_sync_runtime_sources`) and
+  `cmake/PackageRelease.cmake` ships `assets/` whole, so `assets/dso/nebulae/` with its `LICENSE.txt` and
+  `manifest.json` (146 files) is in `build/Release` and in the package with no CMake change. The NSNS layers are
+  CC BY-NC-SA: a commercial build leaves the folder out and the provider reports `note` (no nebulae, the
+  planetaries' models back).
+- Open: no PSF on this light (the layers are 10 arcsec sharp at best: on `sct8` they are already 26 px soft, on
+  `landscape` they are sub-pixel and would need the star PSF); a layer magnified more than about 4 x shows its
+  bilinear facets (SHASSA's 48 arcsec on anything but `landscape`); the nebulae are not in the exposure's noise
+  limit (`skyBegin` counts the sky model only); extinction is one value per layer; the stamps of a moving field
+  translate only (rotation inside a batch is not drawn).
 
 
 ## Subsystem: The extended scene (`SatelliteSimPhotoScene.cpp`, `sat_sky.frag -DSKY_SENSOR`, `tools/harness/sensor_scene_gate.py`; 2026-12-12)

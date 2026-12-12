@@ -786,6 +786,7 @@ void SatelliteSim::PhotoState::skyBegin(SatelliteSim &sim)
         {
             const photo::DsoObject &o = S.dso.objects()[(size_t)idx];
             if (!o.parametric()) continue; // nebulae are emission layers: another pass
+            if (nebulaOwns(o.id)) continue; // ... and so is a planetary with a layer (M27, M97, the Helix): not both
             Sky::Obj rec;
             rec.index = idx;
             const glm::dvec3 od(o.unit[0], o.unit[1], o.unit[2]);
