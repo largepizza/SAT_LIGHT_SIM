@@ -109,7 +109,7 @@ Part of the subsystem notes (`docs/subsystems/`, map in `AGENTS.md` §4). Do not
 - The cull cone is the field plus what 2 deg/s crosses in a sub-step, so a streak entering mid-step has both ends.
   A satellite lit at one boundary only (entering the shadow) loses that half step.
 - Past 65536 satellites in the cone at one boundary the rest are dropped, uncounted in the image and counted in
-  `sensor sats` -> `overflow`. The 24 mm landscape preset in twilight over Tucson has ~37k lit satellites in its
+  `sensor sats` -> `overflow`. The 14 mm `landscape` preset in twilight over Tucson has ~37k lit satellites in its
   57-degree cone per boundary (a cap of 32768 dropped 326k records over a 30 s exposure; 65536 drops none).
 - The direction is float32 in the shader (the orbit pipeline's own precision). Against the CPU's double orbit
   (`satOrbitStateAt`, which steers `track=sat`) the tracked satellite sits ~2 px off the centre on the 8-inch SCT
