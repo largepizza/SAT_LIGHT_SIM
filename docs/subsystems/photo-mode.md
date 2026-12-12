@@ -1089,6 +1089,12 @@ command `sensorscene` (`hdoc.py sensorscene`).
   `landscape` frame over the Sierra against the alpha of a separate `sensorscene render`: median 0.39 px, 90 %
   within 1.2 px over 40 columns (limit 4.1 px = 1.5 render pixels + 2). A V = 2 star behind terrain: -0.2 e- with
   occlusion, 9404 e- without.
+- **Paths checked by hand, not by the gate** (`landscape` bin 4 at 36.23, -116.77, az 215 alt 22, the electrons in
+  a 20 px aperture on the Milky Way; 2026-12-12): two parts forced on a fixed 120 s exposure against one part
+  +0.38 %; the compute accumulation against the blend path 0.02 %; alt-az 60 s (one part, 4 stamps, 2.9 px left
+  over), a live 3 s exposure with the clock running (180 frames' stamps) and the fixed 10 s and 120 s frames all at
+  41.75 to 41.96 thousand e-/s in that aperture; the second and third subs of a 3 x 5 s sequence with a 10 s gap take
+  the first sub's render (`reused`, 0 renders). Satellite-rate tracking has not been run with the scene.
 - **Control** (seam 4, plain fields of `PhotoState`): `wantScene`, `sceneMilkyWay`, `sceneZodiacal`, `sceneOcclude`,
   `sceneSplit` (-1 auto, 0, 1), `sceneSettleFrames`, `sceneMaxAgeS`; read-outs `sceneJson()` (`sensor state` ->
   `scene`), `scenePending()` (a render is running: show "rendering the scene"), `sceneOwnsSky()`.
