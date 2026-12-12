@@ -1063,8 +1063,11 @@ command `sensorscene` (`hdoc.py sensorscene`).
   tap sits right after the half-res cloud composite, before the eye's Milky Way / zodiacal
   blocks, exposure and tonemap, and returns early. `pc.sunDirENU.w` carries `flags + log10(G) / 16` (the variant
   re-derives sin(Sun el) from `.z`, as SKY_ENV). Every other variant is byte-identical with and without it (checked by
-  SHA-1 over all `.spv`); the two shared edits are macros that expand to the old constants (`SKY_CITY_GROUND_K`,
-  `SKY_NIGHT_GLOW_K`).
+  SHA-1 over all `.spv`: 145 of 147 files unchanged by the 2026-12-12 defect pass, the two sensor variants 624,020 and
+  633,436 bytes); the shared edits are macros and constants that expand to the old values (`SKY_CITY_GROUND_K`,
+  `SKY_NIGHT_GLOW_K`, `kCityHeadM`, `kGlitSrc2`) and `#ifdef SKY_SENSOR` blocks. **A sensor-only change goes in the
+  variant or in the gain set, never in `cloud_v2_march.comp`**: the march has no sensor variant (six pipelines per
+  SPV), so anything it draws for the sensor is reached through its uniforms alone.
 - **The pre-gain G.** The cloud targets are half-float (smallest step 6e-8, ceiling 65,504): a 4e-9 u night would be
   zero. The physical gain set is uploaded x G and the tap divides by G. Auto: G = 1e6 with the Sun below -18 degrees,
   else 1. The Sun's terms in the cloud march, on terrain and on the sea carry no G (the air's in-scatter is x G in the
@@ -1073,8 +1076,9 @@ command `sensorscene` (`hdoc.py sensorscene`).
   brightest pre-gained value is 627 (a city light, 6.3e-4 u).
 - **The physical gain set** (`photoSceneApplyGains`, called just before the `CloudParams` upload): Moon light
   2.5e-6 x G of the Sun's; night-sky light on surfaces 0.003 of the full Moon's; aurora x 4.27e-8 / 0.02 x G with the
-  eye's Moon dim divided out; city light on the ground 1.25e-5 u x G per unit of the night map (1.0 = 0.5 cd/m^2) and
-  the clouds' city upwell by the same ratio; airglow off (it is in the background), or with flag 16 at half the
+  eye's Moon dim divided out; city light on the ground 1.25e-5 u x G per unit of the night map (1.0 = 0.5 cd/m^2);
+  the march's city light on clouds, fog, dust and rain OFF (`cloud.ambientGain = 0`: the variant adds its own, below);
+  airglow off (it is in the background), or with flag 16 at half the
   natural zenith sky with the background giving that half up; the twilight ramp's uniforms disabled (twilight is the
   rendered scatter); white balance, TAA jitter and the orbit grade zero.
 - **The background is the model the stars are gated by**, in the tap, for sky rays, x the cloud transmittance:
@@ -1083,6 +1087,63 @@ command `sensorscene` (`hdoc.py sensorscene`).
   elongation)^2.23 in the ecliptic inside 90 degrees, 147 at 135, 180 at the antisolar point, x exp(-1.5 (sin b / sin
   elongation)^2), **minus the pole's 77** (the natural sky already holds the all-sky part). The Moon's scatter in the
   air is this model, not the render: surfaces and the sea do not reflect a Moon-lit sky.
+- **City light on the clouds is the variant's own term** (the tap, `kSensorCloudRefl` 0.6, `kSensorCloudThru` 0.25,
+  `kSensorCityFloor`, `kSensorLampColor`). The march's term (`cloud_v2_march.comp` "CITY LIGHT FROM BELOW") reads the
+  night map with its blue base ((0.006, 0.006, 0.0132) on all land; the march's floor is a luminance of 0.002, the
+  base's is 0.0065) through the eye's compressive curve and takes the map's hue: at the eye's gains it is lost under
+  the sky light, at the physical ones (city x 1.0e-4, sky light x 2.9e-6: 36 x heavier against it) it lit every
+  cloud over land navy blue at 2 to 4 x the dark sky ((6.7, 6.7, 11.1) e-9 u for the thick clouds over Death Valley,
+  0.87 / 0.87 / 1.42 of the clear sky in the frame; (0.81, 0.75, 0.62) e-9 with `clouds.ambient_gain 0`). The variant's: the map at
+  the cloud's own ground point (the ray at the cloud's front distance, mip 3 = 39 km), base removed, brightness
+  only, the lamps' mean colour, linear: `map x 1.25e-5 u x 0.6` for a base seen from below (the return of a thick
+  water cloud over an extended city), `x 0.25` for a top seen from above, x the opacity along the ray, x
+  `smoothstep(0.15, 0.6, opacity past the haze allowance)`. That last gate keeps the fog / dust layer out (it is in
+  the same transmittance, 0.92 at Phoenix's zenith with no cloud, and city-lit haze is the skyglow the background's
+  model already holds: lit as cloud the zenith read 16.96 mag/arcsec^2 against the model's 17.88; with the gate
+  17.97). The allowance is `exp(kSensorHazeTau / slant)` on the transmittance (`kSensorHazeTau` 0.10 of vertical
+  optical depth: Phoenix's dust is 0.080; slant = |ray . up| at the cloud's front, floored at 0.05): gated on the
+  ray's own opacity the dust 2 degrees up (transmittance 0.2) drew a lamp-coloured band of 3.5e-6 u, 14.7
+  mag/arcsec^2, along Phoenix's horizon; gated on the transmittance to the power of the slant the opaque clouds
+  low over a distant town went dark. It is a flat share of the opacity: no lit base against a dark top inside one
+  cloud, and thin cloud (opacity under 0.15 past the allowance) takes none.
+- **City ground in the variant.** A sensor resolves a lamp where the eye's pattern draws a glow: the street lamps'
+  heads are 0.25 m (`kCityHeadM`, the eye's 1.2), the glitter's sources 0.1 m with no halo (`kGlitSrc2`, the eye's
+  0.3 m + a halo twice as wide, which made a 2.5-m soft disc on the ground from 30 m), and a neon sign's post lights
+  its pool in the lamp's colour (the sign's blue on the pool flooded 40 m of ground: 57 % of the lit ground within
+  60 m of a Phoenix street was B > 1.6 R, 0.4 % now). Every one is normalised, so the footprint's light does not
+  move: Phoenix from 3 km (6 x 3.5 km) 0.1123 cd/m^2 against 0.1159 before (-3 %; median 0.0069, 99th
+  percentile 1.43, brightest pixel 25.4); the street frame's ground mean 0.0594 against 0.0580 cd/m^2, its brightest
+  pixel 163 against 27 cd/m^2. What is left in a street-level frame is the layout itself: the pools light the
+  procedural city's flat albedo, so a white roof is a lit quadrilateral with straight edges (it is in the day view
+  at the same place), and every lamp lies on the ground plane. The raw night map close up is no alternative
+  (`clouds.city_lights_strength 0`): bilinear 5-km texels in the residue's colours (red, green, yellow).
+- **The Moon's disc is radiance** (`kSensorMoonFlux` / (`kSensorMoonEyeMean` x `kMoonAngR`^2) x G on the eye's disc):
+  its mean is the gain set's moonlight over its solid angle, 2.5e-6 x the phase law x pi / (pi r^2) = 0.122 u (4900
+  cd/m^2) at full at the mean distance. Measured at Mauna Kea, Moon 82 degrees up, phase angle 6.5 degrees (phase law
+  0.858), radius 0.284 degrees: mean 0.0816 u = 3270 cd/m^2, brightest 0.165 u; mean x solid angle / pi = 2.006e-6 u
+  = 0.935 x the 2.145e-6 the ground is lit with (the air's 6.5 %, the same as the eye's disc at 4.2 km against 30
+  km); the Moon-lit snow beside it 1.70e-6 u (albedo 0.86). The eye's disc mean is 0.195 x the phase law (0.1671
+  measured from 30 km). Earthshine and the eclipse's red ride on the same factor (the eye's 0.0008 of the lit disc:
+  about 8 x the real earthshine).
+- **The fog / dust layer is extinction, not cloud.** With `clouds_v2.coverage 0` the render's transmittance is still
+  0.990 at Mauna Kea's zenith and 0.923 to 0.947 over Phoenix: the clouds-v2 fog / dust / ice-fog layer
+  (`cv2FogDust`, `clouds_v2.dust_amount` 0.5, `fog_amount`, `ice_fog_amount`), marched with the clouds whatever the
+  cover (Phoenix: 1.000 with `knockout +fog_layer` and with `dust_amount 0`; Mauna Kea: 1.000 with `dust_amount 0`,
+  unchanged with `ice_fog_amount 0` or `fog_amount 0`: it is the dust). It is an aerosol the sim models, so the
+  1 to 8 % it takes from what comes from one direction stays (stars, the Milky Way, the zodiacal light);
+  `sensor state` -> `scene.extinction` reports it (`clear_sky_transmittance` = the clearest sky pixel of the render,
+  `clear_sky_mag`), `sources_behind_cloud` counts only lookups under 0.9 x that, `sources_through_haze` the rest. It
+  comes on top of the stars' own extinction (`extinction=1`, which already has a standard aerosol). In a field near
+  the horizon the layer itself passes that 0.9 (Phoenix, 15 degrees up: clearest 0.907, 0.2 at the horizon), so
+  `sources_behind_cloud` there counts stars behind deep haze too.
+  **The model background is not dimmed by it**: the tap multiplies it by `min(transmittance x exp(kSensorHazeTau /
+  slant), 1)` (slant on the observer's vertical, floored at 0.05). Haze of albedo ~1 under a near-uniform night sky
+  scatters back in what it takes out. The march's city term used to do that by accident (the night map's blue base
+  lit the dust 2 to 4e-9 u along a dark site's horizon); with that term off and the background x the full
+  transmittance the sky fell to 0.35 x within a degree of Owens Valley's skyline (transmittance 0.28) and the
+  gate's terrain row lost the edge (90th percentile 10.9 px against 1.2). The cost: within 3 degrees of the horizon
+  a cloud of transmittance over 0.14 does not dim the background either (0.56 at 10 degrees, 0.77 at 22). Under a
+  Moon the lit dust still adds to the model's own Moon scatter (2.2e-8 u at Mauna Kea's zenith: the gate's Moon row).
 - **It takes the frame.** `photoSceneBegin` aims the camera (boresight, roll, a field of view that covers the field at
   the window's aspect, below the camera's own 0.5 degree limit), pauses time, turns sky TAA and render scale off,
   marches the clouds at full rate and restarts their history; `recordPhotoScene` (top of `recordPrePass`) draws the
@@ -1100,10 +1161,19 @@ command `sensorscene` (`hdoc.py sensorscene`).
   breaks first is the cloud march's per-pixel dither: 20 / 16 / 10.5 % rms grain on a Moon-lit cumulus at 8 / 48 / 160
   frames at 0.79 degrees, and no cloud structure below about half a degree (a 0.1 degree field of cloud is grain).
   Terrain 150 m away is smooth below 0.1 degrees. The mean is settled by 8 frames.
-- **Gate** (`python tools/harness/sensor_scene_gate.py`, one launch, 30 s): the rendered zenith against `stars
-  skymag`, limit 0.2 mag. Measured: moonless dark site 21.951 against 21.972 (-0.021); full Moon 82 degrees up 17.984
-  against 18.134 (-0.150, all of it a cloud of transmittance 0.991 left at coverage 0: 2.4e-8 u with `bg=0`); Phoenix 17.239
-  against 17.233 (+0.005). The Sun -12 row is information only: the render reads 16.2 where the model's twilight ramp
+- **Gate** (`python tools/harness/sensor_scene_gate.py`, one launch, 60 to 80 s): the rendered zenith against `stars
+  skymag`, limit 0.2 mag. Measured: moonless dark site 21.989 against 21.984 (+0.004); full Moon 82 degrees up 17.976
+  against 18.134 (-0.159, all of it the Moon-lit dust layer, transmittance 0.991 at coverage 0: 2.4e-8 u with `bg=0`);
+  Phoenix 17.233 against 17.234 (-0.000; +0.058 while the background was x the dust's 0.947).
+  **Defect rows** (the last five renders; hand values, the reason beside each in the script): thick cloud (sky rays
+  of transmittance under 0.05) at a moonless dark site against the model's clear zenith 0.181 / 0.170 / 0.145 per
+  band (band 0.1 to 0.5: darker than the sky, not black, never the 0.87 to 1.42 of the blue clouds), its B/R against
+  the clear sky's 0.80 (0.7 to 1.4; the blue clouds' was 1.64); thick cloud over Phoenix (5.05, 3.83, 1.86) e-6 u =
+  0.158 cd/m^2 = a night-map value of 0.526 through `1.25e-5 x 0.6` (0.05 to 1: it is the city's light, linear in
+  the map); Phoenix from 3 km straight down 0.1123 cd/m^2 against the 0.116 measured before the sensor's lamp sizes
+  (within 10 %: the upward light did not move); a street frame's lit ground with B > 1.6 R 0.45 % (limit 5 %; 57 %
+  with the sign-coloured pools); the Moon disc's mean x solid angle / pi against the gain set's moonlight x the
+  phase law 0.934 (0.80 to 1.0: the air's 6.5 % at 82 degrees from 4.2 km). The Sun -12 row is information only: the render reads 16.2 where the model's twilight ramp
   says about 21.1 (4.85 mag apart). A fit of the ramp to the render closed it to -0.004 but made the eye view lose its
   stars at dusk (zenith limit at Sun -12: 7.0 to 2.4), so it is not applied; see "Open".
 - **Per source, measured** (clear sky unless said; reference values from the literature as remembered, not looked up):
@@ -1121,15 +1191,30 @@ command `sensorscene` (`hdoc.py sensorscene`).
   - Zodiacal light on the Sun's vertical, Sun -20: 19.54 / 21.04 / 22.23 mag/arcsec^2 at 30 / 60 / 90 degrees
     (the table less the pole: 19.1 / 20.8 / 22.1 above the air; the 30 degree point is 10 degrees up); gegenschein
     2.0e-9 u (103 S10: 2.1e-9). The eye block's shape through a magnitude anchor read 22.0 / 21.8 / none.
-  - Clouds on a moonless night over open ocean: 1.1e-9 u against 6.8e-9 for the clear sky beside them (dark clouds,
-    as it should be). Over Hawaii's island they read 2.1e-8 u, three times the sky: not traced (the towns' upwell?).
+  - Clouds on a moonless night at a dark site (Death Valley, cover 0.6, transmittance under 0.05): (0.82, 0.76,
+    0.63) e-9 u = 0.19 / 0.17 / 0.14 of the model's clear zenith (4.5e-9 u), B/R 0.78 of the clear sky's: darker
+    than the sky and slightly warm (the moonless sky light through the cloud, reddened by the air in front). Over
+    open ocean 1.1e-9 u against 6.8e-9 beside them. Over land they were blue and 2 to 4 x the sky until the
+    march's city light went off (above; Hawaii's 2.1e-8 u was the same term).
+  - Clouds over a city (Phoenix, the same cover): thick bases (5.0, 3.8, 1.9) e-6 u = 0.157 cd/m^2 = 14.6
+    mag/arcsec^2, a night-map value of 0.53 at mip 3; the clear gaps between them 2.0e-7 u, grey (an overcast over a
+    large city is commonly put at about ten times its clear sky; as remembered, not looked up).
 - **Open**: the rendered twilight scatter is 10 to 30 x the real one (twilight illuminance tables, as remembered),
   disagrees with the sky-brightness model's twilight ramp by about 5 mag at Sun -12, still doubles the natural sky at Sun -18
   (4.4e-9 u at 55 degrees from the Sun at -20), and shows contour bands in a stretched frame; the clouds' own twilight
   light is quantised by the half-float below about 1e-6 u (Sun -13 to -18, G = 1); the aurora's skyglow gate in
-  `cloud_march.comp` is still the eye's; the Moon's and Sun's discs, the Moon glitter on the sea and lightning are
-  the eye's values / G (not physical); the render is at window resolution, so a sensor wider than the window is
-  upsampled; nothing dims the eye's view while a render runs.
+  `cloud_march.comp` is still the eye's; the Sun's disc (drawn after the tap: absent), the Moon glitter on the sea,
+  the Moon's corona / halo and lightning are the eye's values / G or absent (not physical); the Moon's disc rides
+  with the ground in a two-part exposure, has no alpha of its own (a star behind it is drawn) and takes no
+  background in front of it; city light on clouds is a flat share of their opacity (no 3D shading, none on thin
+  cloud, none on fog and dust); a moonless cloud top seen from above takes 0.2 of the terrain's night-sky light (the
+  march's constant: about a third of a white cloud's return); the haze allowance is one constant (`kSensorHazeTau`
+  0.10: the variant does not see `cv2FogDust`), so a `dust_amount` well over the default brings the horizon band and
+  the dimmed background back, and thin cloud low in the sky does not dim the background; the Moon-lit dust adds to
+  the model's Moon scatter; the city's lamps lie on the ground plane and their pools light
+  flat roofs; the city sprites are a pass the render does not have, and the ground keeps the eye's 2 % cut where
+  they would draw (`cityParams.y` 0.98); the render is at window resolution, so a sensor wider than the window is upsampled ("Limits" below
+  has what a tiled render needs); nothing dims the eye's view while a render runs.
 
 ### The scene in an exposure (`SatelliteSimPhotoSceneHook.cpp`; 2026-12-12)
 
@@ -1201,8 +1286,9 @@ command `sensorscene` (`hdoc.py sensorscene`).
   truth list's electrons include it). Not handled: the edge is one render pixel wide (1.4 to 5.4 target pixels in
   the cases below); a source's PSF wings are not cut by the edge; the cloud mask is the render instant's;
   a galaxy is dimmed whole by its centre's value; `scene.sources_behind_terrain` / `_cloud` count lookups, not sources.
-  A clear sky is not quite clear: the cloud march reports a transmittance of 0.990 at coverage 0 (0.94 to 0.96
-  between clouds at coverage 0.6), so every star is 1 % down with the scene on.
+  A clear sky is not quite clear: the clouds-v2 fog / dust layer is in the transmittance at any cover (0.990 from
+  Mauna Kea, 0.92 to 0.95 over Phoenix; "The fog / dust layer is extinction" above), so every star is 1 to 8 % down
+  with the scene on (the model background is not); `scene.extinction` reports it.
 - **The eye's view during a render** is drawn with the sensor's gains and camera for the 48 (or 96) frames, and its
   clouds restart their history afterwards. `begin` turns the viewfinder on, which covers it; an exposure started
   with the viewfinder turned off afterwards shows those frames.
@@ -1217,18 +1303,31 @@ command `sensorscene` (`hdoc.py sensorscene`).
 - **Limits that show in a frame.** The render is at the window's resolution: `landscape` binned is 2.9 target
   pixels per render pixel at 1280 x 720 (2.3 at 1600 x 900), `widefield` binned at the zenith 5.4, and a ridge line
   is the render's aliased edge, bilinearly enlarged (steps a pixel or two high). Smooth light has no PSF. Below
-  about half a degree of field a cloud is the march's dither grain. On a moonless night a thick cloud renders at
-  (7.7, 8.5, 18) e-9 u: as bright as the sky and blue (the render's night ambient on clouds; real clouds at a dark
-  site are darker than the sky). City lights within a few hundred metres are metre-wide sprites and lit ground
-  patches with straight edges. The Sun's and Moon's discs are the eye's values / G. Twilight frames are 10 to 30 x
-  too bright (the rendered scatter).
+  about half a degree of field a cloud is the march's dither grain. A street-level city frame shows the layout's
+  flat roofs as lit quadrilaterals. The Moon's disc saturates a long exposure (0.08 to 0.12 u); the Sun's is not
+  drawn. Twilight frames are 10 to 30 x too bright (the rendered scatter).
+- **What a higher-resolution render needs** (not built). Every screen-space input of the sky pass is the swap
+  extent's: the scene depth and terrain clipmap lookups, the half-res cloud targets and their history, the far
+  cloud layer, the froxel and Sun volumes' screen maps. A target of its own extent would need all of them at that
+  extent for the render's frames (the window's swapchain is what sizes them: `createCloudsV2Targets`, the sky
+  descriptor set), so the way in is tiles: n x n sub-fields rendered in turn through the same path (each a
+  `photoSceneBegin` at its own boresight with 1 / n of the field, 48 frames, 0.8 s), each resampled by direction
+  (its `skyView`) into one gnomonic canvas n x the window's size that the hook then uses as `ground` unchanged
+  (`W`, `H`, `V`, `tanX`, `tanY` are the canvas's). Needed: the tile's roll so its rows follow the canvas's
+  (`rollDeg` is against the zenith: undefined at the zenith itself), a margin and a coverage check per tile, the
+  second render of a two-part exposure tiled the same way, alpha resampled by nearest texel, and the cloud
+  march's dither accepted as different from tile to tile (the means agree; a seam shows only in the grain). Cost
+  3.3 s for 2 x 2, 7.5 s for 3 x 3; `landscape` binned needs 2.3 to 2.9 x, `widefield` at the zenith 5.4 x.
 - **Gate** (`sensor_scene_gate.py`, the exposure rows, through `sensor expose` + `sensor stats` / `sensor dump`;
   2026-12-12): dark-site zenith (`widefield` binned, 10 s, Milky Way and zodiacal light off) 46.84 e-/px against the
-  model's 45.60 = 21.951 against 21.980 mag/arcsec^2 (-0.029, limit 0.2; the scene off: +0.000); with the Milky Way
+  model's 45.60 = 21.951 against 21.980 mag/arcsec^2 (-0.029, limit 0.2; the scene off: +0.000; 45.39 e-/px =
+  21.985, +0.005, since the background is no longer x the dust layer's transmittance); with the Milky Way
   and the zodiacal light 103.4 e-/px (21.09: the gate's zenith is at the gegenschein and near the winter Milky Way;
   information). A V = 8 star: scene on / off 0.990 (limit 2 %; the cloud march's 0.990). The terrain's edge in a
-  `landscape` frame over the Sierra against the alpha of a separate `sensorscene render`: median 0.39 px, 90 %
-  within 1.2 px over 40 columns (limit 4.1 px = 1.5 render pixels + 2). A V = 2 star behind terrain: -0.2 e- with
+  `landscape` frame over the Sierra against the alpha of a separate `sensorscene render`: median 0.50 px, 90 %
+  within 1.1 px over 59 columns (limit 4.1 px = 1.5 render pixels + 2; 0.39 / 1.2 px over 40 columns when the
+  town's lamps had halos: 19 more columns have dark ground at their foot now). The row needs the sky bright down
+  to the skyline: with the background x the dust's transmittance it read 10.9 px at the 90th percentile. A V = 2 star behind terrain: -0.2 e- with
   occlusion, 9404 e- without.
 - **Paths checked by hand, not by the gate** (`landscape` bin 4 at 36.23, -116.77, az 215 alt 22, the electrons in
   a 20 px aperture on the Milky Way; 2026-12-12): two parts forced on a fixed 120 s exposure against one part

@@ -340,6 +340,23 @@ float gSensorCityK = 0.12;          // city light on the ground per unit of the 
 float gSensorGlowK = 0.0;           // the city in-scatter dome (the eye's kNightGlowScale, or 0: the model's skyglow has it)
 const float kSensorUMag  = 1.075;   // 1 u in mag/arcsec^2 (V): -26.74 + 2.5 log10(pi x 206264.8^2)
 const float kSensorCityU = 1.25e-5; // night map 1.0 = 0.5 cd/m^2 seen from above (a bright urban core), in u (4.0e4 cd/m^2)
+// City light on the clouds (the tap): a thick water cloud's base returns ~0.6 of the light that falls on it from an
+// extended city below (two-stream, tau 15 to 30), and ~0.25 diffuses through to its top; the map's residue after its
+// base is removed (the base is not uniform) is cut below kSensorCityFloor (0.0005 = 0.25 mcd/m^2); the lamps' mean
+// colour (sodium + LED, luminance 1) for its hue, as the ground's procedural lights take theirs.
+// The Moon's disc as radiance: the eye's disc value x kSensorMoonFlux / (kSensorMoonEyeMean x kMoonAngR^2) = u. The
+// disc's mean radiance is the Moon's illuminance over its solid angle: 2.5e-6 of the Sun's at full (kMoonOverSun,
+// SatelliteSimPhotoScene.cpp: the light the sensor's gain set puts on the ground) x pi / (pi x kMoonAngR^2) = 0.122 u
+// = 4900 cd/m^2 above the air at the mean distance. The eye's disc has a mean of 0.195 x the phase law (measured:
+// 0.1671 at a phase angle of 6.5 degrees, phase law 0.858, `sensorscene render gains=eye` from 30 km); the disc's
+// total follows Allen's law in both, as the Moon's light on the ground does.
+const float kSensorMoonFlux    = 2.5e-6;
+const float kSensorMoonEyeMean = 0.195;
+const float kSensorCloudRefl = 0.6;
+const float kSensorCloudThru = 0.25;
+const float kSensorCityFloor = 0.0005;
+const float kSensorHazeTau   = 0.10;   // the fog / dust layer at its default amount: 0.080 at Phoenix, 0.023 at Death Valley
+const vec3  kSensorLampColor = vec3(1.28, 0.97, 0.47);
 #define SKY_CITY_GROUND_K gSensorCityK
 #define SKY_NIGHT_GLOW_K  gSensorGlowK
 #else
@@ -639,7 +656,13 @@ const float kCityDistrictM = 2048.0;   // the anchor cell (world-fixed, exact); 
 // kCityPostM along a street (kCityPostArtM on arterials). Lamps stay separate until the pixel cannot
 // resolve them, and only then merge into lines, then into a uniform glow.
 const float kCityPoolM     = 6.0;
+#ifdef SKY_SENSOR
+// A sensor resolves a luminaire, not the eye's 1.2-m glow disc (a 3-m soft blob on the ground from 30 m): its own
+// size. The head's light is the same (the Gaussian is normalised); past a ~0.5-m footprint nothing changes.
+const float kCityHeadM     = 0.25;
+#else
 const float kCityHeadM     = 1.2;
+#endif
 const float kCityHeadShare = 0.3;
 const float kCityPostM     = 35.0;
 const float kCityPostArtM  = 30.0;
@@ -786,7 +809,13 @@ vec3 cityStreetDir(float x, float y, float sgPoolU, float sgHeadU, float sgPoolV
                 vec3  c  = cityLampColor(ph2.x, lp);
                 if (art && ph2.y < signP)
                     c = (ph2.z < 0.33) ? vec3(2.2, 0.35, 0.45) : (ph2.z < 0.66 ? vec3(0.35, 0.8, 2.1) : vec3(0.6, 1.8, 0.8));
+#ifdef SKY_SENSOR
+                // A neon sign is a head, not a street lamp: its post's pool is the lamp's (the sign's colour on the
+                // pool flooded 40 m of ground saturated blue in a sensor frame from 5 m above a Phoenix street).
+                pool += pw * cityLampColor(ph2.x, lp) * exp(-0.5 * (dx * dx / (sgPoolU * sgPoolU) + dy * dy / (sgPoolV * sgPoolV)));
+#else
                 pool += pw * c * exp(-0.5 * (dx * dx / (sgPoolU * sgPoolU) + dy * dy / (sgPoolV * sgPoolV)));
+#endif
                 head += pw * c * exp(-0.5 * (dx * dx / (sgHeadU * sgHeadU) + dy * dy / (sgHeadV * sgHeadV)));
             }
             // The heads are the lights seen; the pools are light ON the ground (the caller lights the
@@ -1155,6 +1184,13 @@ vec2 cityViewA2(int f) {
     float lv2 = length(v2);
     return lv2 > 1e-3 ? v2 / lv2 : vec2(1.0, 0.0);
 }
+// The glitter's source size squared (m^2): the eye's 0.3 m (with its halo, a 2.5-m soft blob from 30 m); a sensor
+// resolves the lamp itself, 0.1 m. The point's light is the same (normalised); past a ~1-m footprint nothing changes.
+#ifdef SKY_SENSOR
+const float kGlitSrc2 = 0.01;
+#else
+const float kGlitSrc2 = 0.09;
+#endif
 // footA: the footprint along the view (>= foot); footL: the one the level was chosen by (foot <= footL <= footA).
 vec3 cityGlitterLevel(vec2 p2, ivec2 dAnc, int f, int k, float foot, float footA, float footL, float ledP, float twinkle,
                       float pres) {
@@ -1174,10 +1210,10 @@ vec3 cityGlitterLevel(vec2 p2, ivec2 dAnc, int f, int k, float foot, float footA
     // so a point at a grazing view is about an input pixel tall on screen, not stretched vertically
     // near cube-face corners (issue_20261203_193906).
     float fA2  = max(foot, footA * clamp(lv2, 0.5, 1.0));
-    float sgA  = sqrt(0.09 + 0.36 * fA2 * fA2) / C;
-    float sgA0 = sqrt(0.09 + 0.36 * footL * footL) / C;
+    float sgA  = sqrt(kGlitSrc2 + 0.36 * fA2 * fA2) / C;
+    float sgA0 = sqrt(kGlitSrc2 + 0.36 * footL * footL) / C;
     float fX  = min(gCityFootX, foot);
-    float sgX = sqrt(0.09 + 0.36 * fX * fX) / C;
+    float sgX = sqrt(kGlitSrc2 + 0.36 * fX * fX) / C;
     vec3  e   = vec3(0.0);
     // The cells whose point (at 0.05..0.95 of its cell) can fall inside the window Q(d) < 0.55^2,
     // Q(d) = (d.vA)^2 / a^2 + (d.vX)^2: column by column, the window's span over the column's d.x range.
@@ -1224,7 +1260,11 @@ vec3 cityGlitterLevel(vec2 p2, ivec2 dAnc, int f, int k, float foot, float footA
         // A point-spread like the stars' and satellites': a tight core plus a halo (twice as wide) whose
         // share grows with the point's brightness, so the brightest pop instead of every point being the
         // same flat disc (the user: "look good, but are flat").
+#ifdef SKY_SENSOR
+        const float hs = 0.0;                                        // no halo: the eye's point-spread, not the lamp
+#else
         float hs  = 0.08 + 0.3 * smoothstep(0.8, 3.0, w);
+#endif
         vec2  dv  = vec2(dot(d, vA), dot(d, vec2(-vA.y, vA.x)));
         float r2d = dv.x * dv.x * ia2 + dv.y * dv.y;
         float q2  = dv.x * dv.x / (sgA * sgA) + dv.y * dv.y / (sgX * sgX);
@@ -5887,6 +5927,10 @@ void main() {
 #ifdef SKY_SUN_SHADOW
             moonAttn *= hitC;
 #endif
+#ifdef SKY_SENSOR
+            // The disc as radiance (kSensorMoonDiscK, header): the eye's disc is a display value, and / G it was nothing.
+            if ((gSensorFlags & 1) == 0) moonColor *= kSensorMoonFlux / (kSensorMoonEyeMean * kMoonAngR * kMoonAngR) * gSensorG;
+#endif
             color += discFade * moonColor * moonAttn;
         }
     }
@@ -8337,6 +8381,33 @@ void main() {
         // render takes G = 1 while any sunlight reaches the scene (the Sun's terms carry no gain).
         vec3  sU     = color / gSensorG;
         float cloudT = clamp(cloudBlock, 0.0, 1.0);
+        // CITY LIGHT ON THE CLOUDS, the sensor's own term (2026-12-12). The march's (cloud_v2_march.comp "CITY LIGHT
+        // FROM BELOW") is off in the sensor's gain set (cloud.ambientGain = 0): it reads the night map WITH its blue
+        // base ((0.006, 0.006, 0.0132) on all land, past the march's 0.002 floor) through a compressive curve made for
+        // the eye, and at the physical gains that base lit every cloud over land navy blue at 2 to 4 x the dark sky.
+        // Here: the map at the cloud's own ground point (mip 3, ~39 km: the reach of a base 1 to 5 km up), base
+        // removed, brightness only (the lamps' colour, as the ground's lights), linear in kSensorCityU; a thick
+        // base seen from below returns kSensorCloudRefl of the upwelling radiance, a top seen from above what
+        // diffuses through (kSensorCloudThru); x the cloud's opacity along the ray. No 3D shading: a flat share.
+        // Only past an opacity of 0.15 (full by 0.6): the fog / dust layer is in the same transmittance (0.92 at
+        // Phoenix's zenith with no cloud at all), and haze lit by the city is the skyglow the background's model
+        // already holds: lit here as cloud it read 16.96 mag/arcsec^2 at that zenith against the model's 17.9.
+        // The opacity that decides it is what is left past an allowance for that layer along the ray (a vertical
+        // optical depth of kSensorHazeTau over the ray's slant at the front, floored at 0.05): along a ray 2 degrees
+        // up the same dust has a transmittance of 0.2, and gated on the ray's own opacity it drew a lamp-coloured
+        // band of 3.5e-6 u (14.7 mag/arcsec^2) along a city's horizon. (The transmittance to the power of the
+        // slant, the other way to take the path out, also put out the opaque clouds low over a distant town.)
+        if ((gSensorFlags & 1) == 0 && cloudT < 0.85 && tCloudFrontM < 4.0e7) {
+            vec3  pCl  = obsPos + dir * tCloudFrontM;
+            vec3  uCl  = normalize(pCl);
+            float opV  = 1.0 - min(cloudT * exp(kSensorHazeTau / max(abs(dot(dir, uCl)), 0.05)), 1.0);
+            vec3  dClE = normalize(uCl.x * enuX + uCl.y * enuY + uCl.z * enuZ);
+            vec2  uvCl = vec2((atan(dClE.y, dClE.x) + PI) / (2.0 * PI), (0.5 * PI - asin(clamp(dClE.z, -1.0, 1.0))) / PI);
+            vec3  cmCl = max(textureLod(earthNightTex, uvCl, 3.0).rgb - vec3(0.006, 0.006, 0.0132), vec3(0.0));
+            float clL  = max(dot(cmCl, vec3(0.2126, 0.7152, 0.0722)) - kSensorCityFloor, 0.0);
+            float shK  = mix(kSensorCloudThru, kSensorCloudRefl, smoothstep(-0.15, 0.15, dot(dir, uCl)));
+            sU += kSensorLampColor * (clL * kSensorCityU * shK * (1.0 - cloudT) * smoothstep(0.15, 0.6, opV) * nightFactor);
+        }
         if (tSurface <= 0.0 && !moonDiscHit && cloudT > 0.0 && (gSensorFlags & 1) == 0) {
             float atmFracS = 1.0 - clamp((obsEffH - 40000.0) / 60000.0, 0.0, 1.0);
             float extS     = pow(10.0, -0.4 * atmExtinctionMag(obsPos, dir, 0.0, cloud.extinctionCoeff));
@@ -8352,7 +8423,14 @@ void main() {
                 // Flag 16: the airglow is rendered (its gain calibrated to half the natural zenith sky): the model's
                 // natural sky gives that half up.
                 if ((gSensorFlags & 16) != 0) bgU -= 0.5 * atmFracS * pow(10.0, -0.4 * (kSkyMagPristine - kSensorUMag));
-                sU += vec3(bgU) * cloudB.rgb;
+                // Behind the clouds, but NOT dimmed by the fog / dust layer (the same allowance as the city light's,
+                // on the observer's vertical): haze of albedo ~1 under a near-uniform night sky scatters back in what
+                // it takes out of the background; only what comes from one direction (stars, the Milky Way, the
+                // zodiacal light) loses to it. The march's city term used to light that layer from the night map's
+                // blue base (2 to 4e-9 u along a dark site's horizon); with it off and the background x the full
+                // transmittance, the sky fell to 0.35 x within a degree of the terrain (T 0.28 at Owens Valley).
+                float hzB = exp(kSensorHazeTau / max(abs(dot(dir, normalize(obsPos))), 0.05));
+                sU += vec3(bgU) * min(cloudB.rgb * hzB, vec3(1.0));
             }
             if ((gSensorFlags & 4) == 0) {
                 // The Milky Way: the panorama's luminance through its anchor (kMwRefLum = kMwRefMag mag/arcsec^2, the

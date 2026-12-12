@@ -50,9 +50,10 @@ constexpr float kNightSkyOfFullMoon = 0.003f; // moonless sky light on the groun
 // (cloud_march.comp kAuroraRefLum / kAuroraRefMag) = 4.27e-8 u.
 constexpr float kAuroraEyeGain = 0.1f;
 constexpr float kAuroraPhysPerEye = 4.27e-8f / 0.02f;
-// City light: sat_sky.frag kSensorCityU (night map 1.0 = 0.5 cd/m^2) against the eye's 0.12; the same ratio for the
-// city light under the clouds (kCityUpwellStrength x cloud.ambientGain, used by nothing else).
-constexpr float kCityPhysPerEye = 1.25e-5f / 0.12f;
+// City light on the ground: sat_sky.frag kSensorCityU (night map 1.0 = 0.5 cd/m^2) against the eye's 0.12, set in the
+// variant. City light under the clouds (kCityUpwellStrength x cloud.ambientGain, used by nothing else) is OFF in the
+// gain set: the march's term reads the night map with its blue base through the eye's compressive curve, and the
+// sensor variant adds its own (sat_sky.frag "CITY LIGHT ON THE CLOUDS").
 // Airglow: the eye's gain 0.77 renders this luminance (u) at the zenith of a moonless dark site (measured with
 // `sensorscene render gains=eye`, 2026-12-12; photo-mode.md). The sensor renders it at half the natural zenith sky on request.
 constexpr float kAirglowEyeGain = 0.77f;
@@ -387,7 +388,7 @@ void SatelliteSim::photoSceneApplyGains(GpuCloudParams &cp)
         const float moonDim = 1.0f - tm * tm * moonDirENU.w * 0.85f;
         cp.auroraGain = kAuroraEyeGain * kAuroraPhysPerEye * G / std::max(moonDim, 0.15f);
     }
-    cp.ambientGain *= kCityPhysPerEye * G;
+    cp.ambientGain = 0.0f; // the march's city light on clouds, fog, dust and rain: the variant's own term instead
     // The twilight ramp of the sky model off (darkSkyTwilightMag -> 1000 mag): twilight is the rendered scatter, and
     // the background the sensor variant adds is the natural sky, the skyglow, the Moon and the beams.
     cp.darkSkyTwilightMag0 = 1000.0f;
