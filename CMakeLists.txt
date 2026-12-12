@@ -286,6 +286,15 @@ target_include_directories(TexBakeTool PRIVATE src "${stb_SOURCE_DIR}" "${bc7enc
 target_link_libraries(TexBakeTool PRIVATE bc7enc_lib Threads::Threads)
 sat_strict_warnings(TexBakeTool)
 
+# PsfTool (telescope / photo mode optics): the pupil PSF (src/photo/PupilPsf.cpp) without the app: its selftest
+# (Airy null, encircled energy, spikes, Strehl, seeing) and `render` (a PSF as PNG + raw float + JSON):
+#   cmake --build build --config Release --target PsfTool
+#   build/Release/PsfTool.exe selftest
+add_executable(PsfTool EXCLUDE_FROM_ALL tools/psf_tool/main.cpp src/photo/PupilPsf.cpp src/photo/PsfFft.cpp)
+target_include_directories(PsfTool PRIVATE "${stb_SOURCE_DIR}")
+target_link_libraries(PsfTool PRIVATE Threads::Threads)
+sat_strict_warnings(PsfTool)
+
 # Photometric accuracy gate (benchmarking milestone M11):
 #   cmake --build <build-dir> [--config Release] --target accuracy-gate
 # Builds SatModelTool and runs cmake/AccuracyGate.cmake — the one list of model selftests and
