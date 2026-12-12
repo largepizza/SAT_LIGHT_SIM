@@ -1728,8 +1728,8 @@ command `sensorscene` (`hdoc.py sensorscene`).
   2026-12-12): dark-site zenith (`widefield` binned, 10 s, Milky Way and zodiacal light off) 46.84 e-/px against the
   model's 45.60 = 21.951 against 21.980 mag/arcsec^2 (-0.029, limit 0.2; the scene off: +0.000; 45.39 e-/px =
   21.985, +0.005, since the background is no longer x the dust layer's transmittance); with the Milky Way
-  and the zodiacal light 103.4 e-/px (21.09: the gate's zenith is at the gegenschein and near the winter Milky Way;
-  information). A V = 8 star: scene on / off 0.990 (limit 2 %; the cloud march's 0.990). The terrain's edge in a
+  and the zodiacal light 103.4 e-/px (21.09 with the eye's panorama; 21.40 since the Milky Way is Gaia's counts less
+  the drawn stars, 2026-12-12: the gate's zenith is at the gegenschein and near the winter Milky Way; information). A V = 8 star: scene on / off 0.990 (limit 2 %; the cloud march's 0.990). The terrain's edge in a
   `landscape` frame over the Sierra against the alpha of a separate `sensorscene render`: median 0.50 px, 90 %
   within 1.1 px over 59 columns (limit 4.1 px = 1.5 render pixels + 2; 0.39 / 1.2 px over 40 columns when the
   town's lamps had halos: 19 more columns have dark ground at their foot now). The row needs the sky bright down
