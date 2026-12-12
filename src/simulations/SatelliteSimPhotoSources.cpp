@@ -28,7 +28,7 @@ void SatelliteSim::PhotoState::starRates(SatelliteSim &sim)
 
 void SatelliteSim::PhotoState::pushInst(double x0, double y0, double x1, double y1, const double e[3])
 {
-    const double R = 4.0 * sigmaPx + 2.0;
+    const double R = psfReachPx; // PsfModel::reachPx: 4 sigma + 2 for the Gaussian
     if (std::max(x0, x1) < -R || std::min(x0, x1) > tw + R || std::max(y0, y1) < -R || std::min(y0, y1) > th + R) return;
     GpuSensorInst g;
     g.seg = glm::vec4((float)x0, (float)y0, (float)x1, (float)y1);
@@ -240,4 +240,244 @@ void SatelliteSim::PhotoState::collectSats(SatelliteSim &sim, VulkanContext &ctx
         }
         prev.swap(curv);
     }
+}
+
+// ── Seam 1: the batch a provider sees, and the built-in providers ─────────────────────────────────────────────────
+struct SatelliteSim::PhotoState::BatchImpl final : SourceBatch
+{
+    PhotoState &P;
+    double sinLimb = 0.0; // sine of the horizon's dip at the observer's height
+    BatchImpl(PhotoState &p, const std::vector<double> &t, const std::vector<Basis> &b) : SourceBatch(t, b, p.cur()), P(p) {}
+    bool pixelOf(const Basis &b, const glm::dvec3 &e, double &x, double &y) const override { return P.pixelOf(b, e, x, y); }
+    void addPoint(const glm::dvec3 &e, const double rate0[3]) override
+    {
+        const size_t n = tb.size() - 1;
+        if (glm::dot(e, B[0].z) < cosField && glm::dot(e, B[n].z) < cosField) return;
+        if (glm::dot(e, obsMid.ez) < sinLimb) return; // under the horizon (no terrain in phase 1)
+        const double tr = std::pow(10.0, -0.4 * atmExtinctionMag(obsMid.obsEci, e, 0.0, extinctionCoeff));
+        const double rate[3] = {rate0[0] * tr, rate0[1] * tr, rate0[2] * tr};
+        P.emit(B, tb, e, rate);
+    }
+    void addSegment(double x0, double y0, double x1, double y1, const double electrons[3]) override { P.pushInst(x0, y0, x1, y1, electrons); }
+    void addImage(const float *ePerSec, int x, int y, int w, int h) override { P.addImage(ePerSec, x, y, w, h, total); }
+};
+
+struct SatelliteSim::PhotoState::StarSource final : SourceProvider
+{
+    const char *name() const override { return "stars"; }
+    void addBatch(SatelliteSim &sim, SourceBatch &b) override
+    {
+        PhotoState &P = *sim.photo_;
+        if (P.wantStars)
+            for (size_t i = 0; i < P.starEci.size(); ++i)
+            {
+                const double r[3] = {P.starRate[i][0], P.starRate[i][1], P.starRate[i][2]};
+                b.addPoint(P.starEci[i], r);
+            }
+    }
+    void truthSources(SatelliteSim &sim, double limitMagV, const TruthAdd &add) override
+    {
+        const PhotoState &P = *sim.photo_;
+        if (!P.wantStars) return;
+        for (size_t i = 0; i < P.starEci.size() && i < sim.starInfo_.size(); ++i)
+            if ((double)sim.starInfo_[i].vmag <= limitMagV) add(0, (int)i, P.starEci[i], sim.starInfo_[i].vmag, sim.starInfo_[i].bv);
+    }
+};
+
+struct SatelliteSim::PhotoState::PlanetSource final : SourceProvider
+{
+    const char *name() const override { return "planets"; }
+    static glm::dvec3 dirOf(const PlanetState &ps)
+    {
+        const double len = glm::length(ps.geoEci);
+        return len > 0.0 ? ps.geoEci / len : glm::dvec3(ps.eciDir);
+    }
+    static double magOf(SatelliteSim &sim, int p)
+    {
+        const PlanetState &ps = sim.planetStates[p];
+        return planetApparentMagnitude((PlanetId)p, ps.sunDistAU, ps.distanceAU, ps.phaseAngleDeg, sim.planetView[p].sinRingB);
+    }
+    void addBatch(SatelliteSim &sim, SourceBatch &b) override
+    {
+        const PhotoState &P = *sim.photo_;
+        const photo::Instrument &I = b.inst;
+        if (P.wantPlanets && sim.showPlanets)
+            for (int p = 0; p < kPlanetCount; ++p)
+            {
+                const glm::dvec3 e = dirOf(sim.planetStates[p]);
+                const double v = magOf(sim, p);
+                double r[3] = {0, 0, 0};
+                for (int k = 0; k < b.bands; ++k)
+                    r[k] = I.pointElectronsPerSec(photo::bandMagFromV(I.bands[(size_t)k].name, v, 0.85), k);
+                b.addPoint(e, r);
+            }
+    }
+    void truthSources(SatelliteSim &sim, double limitMagV, const TruthAdd &add) override
+    {
+        const PhotoState &P = *sim.photo_;
+        if (!(P.wantPlanets && sim.showPlanets)) return;
+        for (int p = 0; p < kPlanetCount; ++p)
+            if (magOf(sim, p) <= limitMagV) add(1, p, dirOf(sim.planetStates[p]), magOf(sim, p), 0.85);
+    }
+};
+
+struct SatelliteSim::PhotoState::TestSource final : SourceProvider
+{
+    const char *name() const override { return "test"; }
+    void addBatch(SatelliteSim &sim, SourceBatch &b) override
+    {
+        const PhotoState &P = *sim.photo_;
+        const photo::Instrument &I = b.inst;
+        for (const TestSrc &ts : P.tests)
+        {
+            double r[3] = {0, 0, 0};
+            for (int k = 0; k < b.bands; ++k)
+                r[k] = I.pointElectronsPerSec(photo::bandMagFromV(I.bands[(size_t)k].name, ts.mag, ts.bv), k);
+            b.addPoint(raDecDir(ts.ra, ts.dec), r);
+        }
+    }
+    void truthSources(SatelliteSim &sim, double limitMagV, const TruthAdd &add) override
+    {
+        const PhotoState &P = *sim.photo_;
+        for (size_t i = 0; i < P.tests.size(); ++i)
+            if (P.tests[i].mag <= limitMagV) add(2, (int)i, raDecDir(P.tests[i].ra, P.tests[i].dec), P.tests[i].mag, P.tests[i].bv);
+    }
+};
+
+// The satellites: GPU work per batch (dispatchSats), collected two frames later (collectSats) into swept segments
+// and the truth list.
+struct SatelliteSim::PhotoState::SatSource final : SourceProvider
+{
+    const char *name() const override { return "satellites"; }
+    void recordBatch(SatelliteSim &sim, const std::vector<double> &tb, VkCommandBuffer cmd, VulkanContext &ctx,
+                     const SatOrbitPC &livePc) override
+    {
+        PhotoState &P = *sim.photo_;
+        if (P.wantSats && sim.activeSatCount > 0) P.dispatchSats(sim, cmd, ctx, livePc, tb);
+    }
+    void collect(SatelliteSim &sim, VulkanContext &ctx) override { sim.photo_->collectSats(sim, ctx); }
+    bool pending(SatelliteSim &sim) const override { return sim.photo_->batchesInFlight != 0; }
+};
+
+std::vector<std::shared_ptr<SourceProvider>> &satphoto::sourceProviders()
+{
+    static std::vector<std::shared_ptr<SourceProvider>> providers;
+    return providers;
+}
+
+void satphoto::registerSourceProvider(std::shared_ptr<SourceProvider> p)
+{
+    if (p) sourceProviders().push_back(std::move(p));
+}
+
+// The built-in four, first in the list and in the order their instances have always been queued.
+void SatelliteSim::PhotoState::registerBuiltinSources()
+{
+    static bool registered = false;
+    if (registered) return;
+    registered = true;
+    auto &v = satphoto::sourceProviders();
+    const std::shared_ptr<SourceProvider> builtin[4] = {std::make_shared<StarSource>(), std::make_shared<PlanetSource>(),
+                                                        std::make_shared<TestSource>(), std::make_shared<SatSource>()};
+    v.insert(v.begin(), std::begin(builtin), std::end(builtin));
+}
+
+bool SatelliteSim::PhotoState::sourcesPending(SatelliteSim &sim) const
+{
+    for (const auto &p : satphoto::sourceProviders())
+        if (p->pending(sim)) return true;
+    return false;
+}
+
+// A smooth image (SourceBatch::addImage): rate x seconds into the CPU-side raster that readTarget adds to the copy
+// of the target.
+void SatelliteSim::PhotoState::addImage(const float *ePerSec, int x, int y, int w, int h, double seconds)
+{
+    if (!ePerSec || w <= 0 || h <= 0 || tw == 0 || th == 0) return;
+    const int nb = bands();
+    const size_t plane = (size_t)tw * th;
+    if (smooth.size() != plane * (size_t)nb) smooth.assign(plane * (size_t)nb, 0.0f);
+    const int xa = std::max(x, 0), xb = std::min(x + w, (int)tw), ya = std::max(y, 0), yb = std::min(y + h, (int)th);
+    const float k = (float)seconds;
+    for (int b = 0; b < nb; ++b)
+        for (int yy = ya; yy < yb; ++yy)
+        {
+            const float *src = ePerSec + ((size_t)b * h + (size_t)(yy - y)) * w;
+            float *dst = smooth.data() + (size_t)b * plane + (size_t)yy * tw;
+            for (int xx = xa; xx < xb; ++xx) dst[xx] += src[xx - x] * k;
+        }
+    ++drawSerial; // the CPU copy is stale
+}
+
+// One batch of sub-steps (boundaries tb[0..n]): every provider's CPU sources (stars, planets, test sources, ...)
+// into the instance queue, the sky into the background grid. The caller then lets the providers record GPU work
+// for the same boundaries (the satellites).
+void SatelliteSim::PhotoState::addBatch(SatelliteSim &sim, const std::vector<double> &tb)
+{
+    const size_t n = tb.size() - 1;
+    const photo::Instrument &I = cur();
+    std::vector<Basis> B(n + 1);
+    for (size_t j = 0; j <= n; ++j) B[j] = basisAt(tb[j]);
+    const double tMid = 0.5 * (tb[0] + tb[n]), total = tb[n] - tb[0];
+    const ObsFrame fm = obsFrameAt(obsU, obsR, tMid);
+    const Basis Bm = basisAt(tMid);
+    const double f = focalPx();
+    const double halfDiag = std::hypot(0.5 * tw + std::abs(winDx) / bin, 0.5 * th + std::abs(winDy) / bin);
+    const double cosCull = std::cos(std::min(std::atan(halfDiag / f) + 0.5 * kRadP, 87.0 * kRadP));
+    const double sinLimb = -std::sqrt(std::max(0.0, 1.0 - std::pow(satphot::kEarthRadiusM / std::max(obsR, satphot::kEarthRadiusM), 2.0)));
+    const double kExt = extinction ? (double)sim.extinctionCoeff : 0.0;
+    const int nb = bands();
+    BatchImpl batch(*this, tb, B);
+    batch.bands = nb;
+    batch.bin = bin;
+    batch.tMid = tMid;
+    batch.total = total;
+    batch.obsMid = fm;
+    batch.basisMid = Bm;
+    batch.width = tw;
+    batch.height = th;
+    batch.focalPx = f;
+    batch.centreX = centreX();
+    batch.centreY = centreY();
+    batch.fieldRadiusRad = std::min(std::atan(halfDiag / f) + 0.5 * kRadP, 87.0 * kRadP);
+    batch.cosField = cosCull;
+    batch.extinctionCoeff = kExt;
+    batch.limitRate = sourceLimitRate;
+    batch.sinLimb = sinLimb;
+    for (const auto &p : satphoto::sourceProviders()) p->addBatch(sim, batch);
+
+    // The sky: starSkyLum per grid direction (10^(-0.4 B), B in mag/arcsec^2) -> electrons per pixel. A pixel's solid
+    // angle on a flat sensor falls as cos^3 of the field angle.
+    if (wantSky)
+    {
+        double sky0[3] = {0, 0, 0};
+        for (int b = 0; b < nb; ++b) sky0[b] = I.skyElectronsPerPxSec(0.0, b, bin);
+        const bool over = !std::isnan(skyMagOverride);
+        const double lumOver = over ? std::pow(10.0, -0.4 * skyMagOverride) : 0.0;
+        for (int gy = 0; gy <= kBgGy; ++gy)
+            for (int gx = 0; gx <= kBgGx; ++gx)
+            {
+                const double xi = ((double)gx / kBgGx * tw - centreX()) / f;
+                const double eta = -((double)gy / kBgGy * th - centreY()) / f;
+                const double cos3 = std::pow(1.0 + xi * xi + eta * eta, -1.5);
+                double lum = lumOver;
+                if (!over)
+                {
+                    const glm::dvec3 d = glm::normalize(Bm.z + Bm.x * xi + Bm.y * eta);
+                    const glm::dvec3 enu(glm::dot(d, fm.ex), glm::dot(d, fm.ey), glm::dot(d, fm.ez));
+                    double bearing = std::atan2(enu.x, enu.y);
+                    if (bearing < 0.0) bearing += 2.0 * kPiP;
+                    lum = (double)sim.starSkyLum((float)bearing, (float)std::max(enu.z, 0.0));
+                }
+                float *dst = &bgPending[((size_t)gy * (kBgGx + 1) + gx) * 3];
+                for (int b = 0; b < nb; ++b) dst[b] += (float)(sky0[b] * lum * cos3 * total);
+                if (gx == kBgGx / 2 && gy == kBgGy / 2)
+                {
+                    for (int b = 0; b < nb; ++b) bgCenter[b] += sky0[b] * lum * cos3 * total;
+                    skyMagCenter = lum > 0.0 ? -2.5 * std::log10(lum) : 99.0;
+                }
+            }
+        bgDirty = true;
+    }
+    accS += total;
 }

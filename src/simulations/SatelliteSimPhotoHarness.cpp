@@ -1,4 +1,5 @@
-// Photo mode, the harness command `sensor` (docs/HARNESS.md; kHelp in SatelliteSimHarness.cpp).
+// Photo mode, the harness command `sensor` (docs/HARNESS.md; kHelp in SatelliteSimHarness.cpp): a parser over
+// PhotoState's control methods (SatelliteSimPhoto.h, "Seam 4"), plus the read-outs (state, sats, stats, dump, png).
 
 #include "SatelliteSimPhoto.h"
 
@@ -16,16 +17,10 @@ harness::Status SatelliteSim::harnessSensor(harness::Active &a)
         a.error = m;
         return Status::Error;
     };
-    if (!photo_) photo_ = std::make_shared<PhotoState>();
-    PhotoState &P = *photo_;
-    P.load(*this);
+    PhotoState &P = PhotoState::ensure(*this);
     if (!ctx_) return fail("sensor: no Vulkan context");
     VulkanContext &ctx = *ctx_;
     const std::string sub = c.pos.empty() ? std::string("state") : lowerP(c.pos[0]);
-    auto needTarget = [&]() -> bool {
-        P.ensureGpu(*this, ctx);
-        return P.img != VK_NULL_HANDLE;
-    };
     const char *kNoBlend = "sensor: this device has neither additive blending nor storage-image support on R32G32B32A32_SFLOAT";
 
     if (sub == "state")
@@ -53,96 +48,52 @@ harness::Status SatelliteSim::harnessSensor(harness::Active &a)
         if (c.pos.size() >= 2)
         {
             const std::string id = lowerP(c.pos[1]);
-            int found = -1;
-            for (size_t i = 0; i < P.instruments.size(); ++i)
-                if (lowerP(P.instruments[i].id) == id) found = (int)i;
+            const int found = P.findInstrument(id);
             if (found < 0) return fail("sensor use: no instrument \"" + id + "\" (sensor list)");
-            if (found != P.inst)
-            {
-                P.inst = found;
-                P.bin = 1;
-                P.winDx = P.winDy = 0.0;
-                P.exposureS = P.cur().subExposureS;
-                P.tracking = P.cur().mount == photo::Mount::Fixed ? 0 : (P.cur().mount == photo::Mount::AltAz ? 1 : 2);
-            }
+            P.useInstrument(found);
         }
         if (c.has("mode"))
         {
             const std::string m = lowerP(c.str("mode"));
             if (m != "window" && m != "binned") return fail("sensor use: mode=window|binned");
-            P.mode = m == "binned" ? 1 : 0;
-            P.bin = 1;
+            P.setMode(m == "binned" ? 1 : 0);
         }
-        if (c.has("bin")) P.bin = std::clamp((int)c.num("bin", 1), 1, 64), P.mode = 1;
-        if (c.has("dx")) P.winDx = c.num("dx", 0.0);
-        if (c.has("dy")) P.winDy = c.num("dy", 0.0);
-        P.sizeTarget();
-        if (!needTarget()) return fail(kNoBlend);
-        P.clearPending = true;
-        P.viewOn = true;
+        if (c.has("bin")) P.setBin((int)c.num("bin", 1));
+        if (c.has("dx")) P.setWindow(c.num("dx", 0.0), P.winDy);
+        if (c.has("dy")) P.setWindow(P.winDx, c.num("dy", 0.0));
+        if (!P.applyTarget(*this, ctx)) return fail(kNoBlend);
         r["sensor"] = P.stateJson(*this);
         return Status::Done;
     }
     if (sub == "point")
     {
-        const double tNow = (double)simDayJ2000 * 86400.0 + simSecInDay;
         if (c.has("sat"))
         {
             // Where satellite <sat> will be `lead` seconds from now: a streak through the centre mid-exposure.
             int idx = -1;
             if (lowerP(c.str("sat")) == "best")
             {
-                // The brightest roster satellite above 30 deg in the last exposure's truth list.
-                double best = 0.0;
-                for (const auto &kv : P.truth)
-                {
-                    const PhotoState::SatTruth &t = kv.second;
-                    const double fl = t.dtIn > 0.0 ? t.flareDt / t.dtIn : 0.0;
-                    if (t.idx < activeSatCount && t.sinEl > 0.5f && fl > best) best = fl, idx = (int)t.idx;
-                }
+                idx = P.brightestSat(*this);
                 if (idx < 0) return fail("sensor point: sat=best found no satellite above 30 deg in the last exposure");
             }
             else
                 idx = (int)c.num("sat", -1);
             if (idx < 0 || (uint32_t)idx >= activeSatCount) return fail("sensor point: sat out of range");
             r["sat"] = idx;
-            const double t = tNow + c.num("lead", 0.0);
-            const glm::dvec3 u = glm::normalize(glm::dvec3(obsDir));
-            const ObsFrame f = obsFrameAt(u, followActive ? followRadiusM : (double)obsEyeRadiusM(), t);
-            const glm::dvec3 d = glm::normalize(satOrbitStateAt(orbitElemsOf(satOrbits[(size_t)idx]), t).posEci - f.obsEci);
-            P.pointRaDec = true;
-            P.dec = std::asin(std::clamp(d.z, -1.0, 1.0)) / kRadP;
-            P.ra = std::fmod(std::atan2(d.y, d.x) / kRadP + 360.0, 360.0);
-            r["alt"] = std::asin(std::clamp(glm::dot(d, f.ez), -1.0, 1.0)) / kRadP;
+            r["alt"] = P.pointAtSat(*this, idx, c.num("lead", 0.0));
         }
         else if (c.has("ra") || c.has("dec"))
-        {
-            P.pointRaDec = true;
-            P.ra = c.num("ra", P.ra);
-            P.dec = std::clamp(c.num("dec", P.dec), -90.0, 90.0);
-        }
+            P.pointAtRaDec(c.num("ra", P.ra), c.num("dec", P.dec));
         else if (c.has("az") || c.has("alt"))
-        {
-            P.pointRaDec = false;
-            P.az = c.num("az", P.az);
-            P.alt = std::clamp(c.num("alt", P.alt), -90.0, 90.0);
-        }
-        if (c.has("roll")) P.roll = c.num("roll", 0.0);
+            P.pointAtAzAlt(c.num("az", P.az), c.num("alt", P.alt));
+        if (c.has("roll")) P.setRoll(c.num("roll", 0.0));
         // The pointing both ways, now.
         {
-            const glm::dvec3 u = glm::normalize(glm::dvec3(obsDir));
-            const ObsFrame f = obsFrameAt(u, followActive ? followRadiusM : (double)obsEyeRadiusM(), tNow);
-            glm::dvec3 d;
-            if (P.pointRaDec) d = raDecDir(P.ra, P.dec);
-            else
-            {
-                const double az = P.az * kRadP, h = P.alt * kRadP;
-                d = f.ex * (std::sin(az) * std::cos(h)) + f.ey * (std::cos(az) * std::cos(h)) + f.ez * std::sin(h);
-            }
-            r["ra"] = std::fmod(std::atan2(d.y, d.x) / kRadP + 360.0, 360.0);
-            r["dec"] = std::asin(std::clamp(d.z, -1.0, 1.0)) / kRadP;
-            r["az"] = std::fmod(std::atan2(glm::dot(d, f.ex), glm::dot(d, f.ey)) / kRadP + 360.0, 360.0);
-            if (!r.contains("alt") || !c.has("lead")) r["alt_now"] = std::asin(std::clamp(glm::dot(d, f.ez), -1.0, 1.0)) / kRadP;
+            const PhotoState::PointingNow now = P.pointingNow(*this);
+            r["ra"] = now.ra;
+            r["dec"] = now.dec;
+            r["az"] = now.az;
+            if (!r.contains("alt") || !c.has("lead")) r["alt_now"] = now.alt;
         }
         r["roll"] = P.roll;
         return Status::Done;
@@ -152,37 +103,22 @@ harness::Status SatelliteSim::harnessSensor(harness::Active &a)
         if (c.has("track"))
         {
             const std::string t = lowerP(c.str("track"));
-            if (t == "fixed") P.tracking = 0;
-            else if (t == "altaz" || t == "alt-az") P.tracking = 1;
-            else if (t == "equatorial" || t == "eq" || t == "sidereal") P.tracking = 2;
-            else if (t == "sat" || t == "satellite") P.tracking = 3;
+            if (t == "fixed") P.setTracking(0);
+            else if (t == "altaz" || t == "alt-az") P.setTracking(1);
+            else if (t == "equatorial" || t == "eq" || t == "sidereal") P.setTracking(2);
+            else if (t == "sat" || t == "satellite") P.setTracking(3);
             else return fail("sensor set: track=fixed|altaz|equatorial|sat");
         }
-        if (c.has("sat")) P.trackSat = (int)c.num("sat", -1);
-        if (P.tracking == 3 && (P.trackSat < 0 || (uint32_t)P.trackSat >= activeSatCount))
-            return fail("sensor set: track=sat needs sat=<index> in the roster");
-        if (c.has("t")) P.exposureS = std::clamp(c.num("t", 30.0), 1e-3, 86400.0);
-        if (c.has("substep")) P.subStepS = std::clamp(c.num("substep", 0.5), 1e-3, 3600.0);
-        if (c.has("seeing")) P.seeing = std::clamp(c.num("seeing", 2.0), 0.0, 60.0);
+        if (c.has("sat")) P.setTrackSat((int)c.num("sat", -1));
+        if (!P.trackingValid(*this)) return fail("sensor set: track=sat needs sat=<index> in the roster");
+        if (c.has("t")) P.setExposure(c.num("t", 30.0));
+        if (c.has("substep")) P.setSubStep(c.num("substep", 0.5));
+        if (c.has("seeing")) P.setSeeing(c.num("seeing", 2.0));
         if (c.has("accum"))
         {
-            // auto = additive blending where the device has it, else compute; compute = the fallback path on any
-            // device (its test). Everything on the GPU is rebuilt for the other path; the exposure is dropped.
             const std::string m = lowerP(c.str("accum"));
             if (m != "auto" && m != "compute") return fail("sensor set: accum=auto|compute");
-            if (P.exposing) return fail("sensor set: accum cannot change during an exposure");
-            const bool want = m == "compute";
-            if (want != P.forceCompute)
-            {
-                P.forceCompute = want;
-                if (P.gpuInit && P.gpuCompute != P.useCompute())
-                {
-                    ctx.drainFrames();
-                    P.destroyAll(ctx.device, &ctx);
-                    P.viewOn = false;
-                    P.done = false;
-                }
-            }
+            if (!P.setAccumCompute(ctx, m == "compute")) return fail("sensor set: accum cannot change during an exposure");
         }
         if (c.has("extinction")) P.extinction = c.flag("extinction", true);
         if (c.has("sky"))
@@ -195,13 +131,13 @@ harness::Status SatelliteSim::harnessSensor(harness::Active &a)
         if (c.has("sats")) P.wantSats = c.flag("sats", true);
         if (c.has("bg")) P.wantSky = c.flag("bg", true);
         if (c.has("satlimit")) P.satMagLimit = c.num("satlimit", 20.0);
-        P.sigmaPx = P.cur().psfSigmaPx(P.seeing, P.bands() == 3 ? 1 : 0, P.bin);
+        P.refreshPsf();
         r["sensor"] = P.stateJson(*this);
         return Status::Done;
     }
     if (sub == "star")
     {
-        if (c.pos.size() >= 2 && lowerP(c.pos[1]) == "clear") P.tests.clear();
+        if (c.pos.size() >= 2 && lowerP(c.pos[1]) == "clear") P.clearTestStars();
         else
         {
             const bool here = c.pos.size() >= 2 && lowerP(c.pos[1]) == "here";
@@ -211,19 +147,11 @@ harness::Status SatelliteSim::harnessSensor(harness::Active &a)
             if (here)
             {
                 // At the boresight, as it points now.
-                glm::dvec3 d;
-                if (P.pointRaDec) d = raDecDir(P.ra, P.dec);
-                else
-                {
-                    const double tNow = (double)simDayJ2000 * 86400.0 + simSecInDay;
-                    const ObsFrame f = obsFrameAt(glm::normalize(glm::dvec3(obsDir)), followActive ? followRadiusM : (double)obsEyeRadiusM(), tNow);
-                    const double az = P.az * kRadP, h = P.alt * kRadP;
-                    d = f.ex * (std::sin(az) * std::cos(h)) + f.ey * (std::cos(az) * std::cos(h)) + f.ez * std::sin(h);
-                }
-                sra = std::fmod(std::atan2(d.y, d.x) / kRadP + 360.0, 360.0);
-                sdec = std::asin(std::clamp(d.z, -1.0, 1.0)) / kRadP;
+                const PhotoState::PointingNow now = P.pointingNow(*this);
+                sra = now.ra;
+                sdec = now.dec;
             }
-            P.tests.push_back({sra, sdec, c.num("mag", 10.0), c.num("bv", 0.0)});
+            P.addTestStar(sra, sdec, c.num("mag", 10.0), c.num("bv", 0.0));
             r["ra"] = sra;
             r["dec"] = sdec;
         }
@@ -237,9 +165,8 @@ harness::Status SatelliteSim::harnessSensor(harness::Active &a)
             const bool waitOnly = P.exposing;
             if (!waitOnly)
             {
-                if (c.has("t")) P.exposureS = std::clamp(c.num("t", 30.0), 1e-3, 86400.0);
-                if (!needTarget()) return fail(kNoBlend);
-                P.begin(*this, c.flag("live", false));
+                if (c.has("t")) P.setExposure(c.num("t", 30.0));
+                if (!P.startExposure(*this, ctx, c.flag("live", false))) return fail(kNoBlend);
             }
             if (P.live && !c.flag("wait", false))
             {
@@ -254,49 +181,34 @@ harness::Status SatelliteSim::harnessSensor(harness::Active &a)
                                     std::to_string(P.queue.size() - P.queueHead) + " instances queued";
             return Status::Pending;
         }
-        if (P.autoStretch && P.readTarget(ctx)) P.autoLevels();
+        P.finishExposure(*this, ctx); // the frame-complete hooks, then the auto levels
         r["sensor"] = P.stateJson(*this);
         return Status::Done;
     }
     if (sub == "view")
     {
         const std::string v = c.pos.size() >= 2 ? lowerP(c.pos[1]) : std::string("on");
-        P.viewOn = !(v == "off" || v == "0");
-        if (P.viewOn && !needTarget()) return fail(kNoBlend);
+        if (!P.setView(*this, ctx, !(v == "off" || v == "0"))) return fail(kNoBlend);
         r["view"] = P.viewOn;
         return Status::Done;
     }
     if (sub == "off")
     {
-        P.viewOn = false;
-        P.freeCpu(ctx.device);
+        P.viewOff(ctx);
         r["view"] = false;
         return Status::Done;
     }
     if (sub == "clear")
     {
-        if (!needTarget()) return fail(kNoBlend);
-        P.clearPending = true;
-        P.done = false;
-        P.truth.clear();
-        P.accS = 0.0;
-        P.bgCenter[0] = P.bgCenter[1] = P.bgCenter[2] = 0.0;
+        if (!P.clearExposure(*this, ctx)) return fail(kNoBlend);
         return Status::Done;
     }
     if (sub == "stretch")
     {
         if (c.pos.size() >= 2 && lowerP(c.pos[1]) == "auto")
-        {
-            P.autoStretch = true;
-            if (!P.exposing && P.readTarget(ctx)) P.autoLevels();
-        }
-        if (c.has("black") || c.has("white"))
-        {
-            P.autoStretch = false;
-            const float b = (float)c.num("black", P.black[0]), w = (float)c.num("white", P.white[0]);
-            for (int i = 0; i < 3; ++i) P.black[i] = b, P.white[i] = w;
-        }
-        if (c.has("beta")) P.beta = (float)std::clamp(c.num("beta", 50.0), 0.0, 1e6);
+            P.stretchAuto(ctx);
+        if (c.has("black") || c.has("white")) P.setStretch((float)c.num("black", P.black[0]), (float)c.num("white", P.white[0]));
+        if (c.has("beta")) P.setBeta(c.num("beta", 50.0));
         r["stretch"] = {{"black", {P.black[0], P.black[1], P.black[2]}}, {"white", {P.white[0], P.white[1], P.white[2]}}, {"beta", P.beta}};
         return Status::Done;
     }

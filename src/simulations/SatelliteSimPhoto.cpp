@@ -26,6 +26,7 @@ void SatelliteSim::PhotoState::load(SatelliteSim &sim)
 {
     if (loaded) return;
     loaded = true;
+    registerBuiltinSources();
     std::string err;
     const std::string path = (std::filesystem::path(sim.exeDir_) / "instruments.json").string();
     if (!photo::loadInstruments(path, instruments, err))
@@ -62,7 +63,7 @@ void SatelliteSim::PhotoState::sizeTarget()
         winDx = std::clamp(winDx, -mx, mx);
         winDy = std::clamp(winDy, -my, my);
     }
-    sigmaPx = I.psfSigmaPx(seeing, bands() == 3 ? 1 : 0, bin);
+    refreshPsf();
     starRateInst = -1;
 }
 
@@ -124,7 +125,7 @@ void SatelliteSim::PhotoState::begin(SatelliteSim &sim, bool liveRun)
         else
             trackingRun = 2;
     }
-    sigmaPx = cur().psfSigmaPx(seeing, bands() == 3 ? 1 : 0, bin);
+    refreshPsf();
     starRates(sim);
     nSub = std::max(1, (int)std::ceil(exposureS / std::max(subStepS, 1e-4) - 1e-9));
     nextSub = 0;
@@ -140,6 +141,8 @@ void SatelliteSim::PhotoState::begin(SatelliteSim &sim, bool liveRun)
     bgDirty = false;
     bgCenter[0] = bgCenter[1] = bgCenter[2] = 0.0;
     truth.clear();
+    smooth.clear();
+    framePending = false;
     for (Batch &b : dispatched) b.valid = false;
     batchesInFlight = 0;
     starInstances = satSegments = satRecords = satOverflow = framesUsed = 0;
@@ -147,98 +150,13 @@ void SatelliteSim::PhotoState::begin(SatelliteSim &sim, bool liveRun)
     wallStart = std::chrono::steady_clock::now();
 }
 
-// One batch of sub-steps (boundaries tb[0..n]): stars, planets and test sources into the instance queue, the sky
-// into the background grid. The satellites of the same boundaries are dispatched by the caller.
-void SatelliteSim::PhotoState::addBatch(SatelliteSim &sim, const std::vector<double> &tb)
-{
-    const size_t n = tb.size() - 1;
-    const photo::Instrument &I = cur();
-    std::vector<Basis> B(n + 1);
-    for (size_t j = 0; j <= n; ++j) B[j] = basisAt(tb[j]);
-    const double tMid = 0.5 * (tb[0] + tb[n]), total = tb[n] - tb[0];
-    const ObsFrame fm = obsFrameAt(obsU, obsR, tMid);
-    const Basis Bm = basisAt(tMid);
-    const double f = focalPx();
-    const double halfDiag = std::hypot(0.5 * tw + std::abs(winDx) / bin, 0.5 * th + std::abs(winDy) / bin);
-    const double cosCull = std::cos(std::min(std::atan(halfDiag / f) + 0.5 * kRadP, 87.0 * kRadP));
-    const double sinLimb = -std::sqrt(std::max(0.0, 1.0 - std::pow(satphot::kEarthRadiusM / std::max(obsR, satphot::kEarthRadiusM), 2.0)));
-    const double kExt = extinction ? (double)sim.extinctionCoeff : 0.0;
-    const int nb = bands();
-    auto source = [&](const glm::dvec3 &e, const double rate0[3]) {
-        if (glm::dot(e, B[0].z) < cosCull && glm::dot(e, B[n].z) < cosCull) return;
-        if (glm::dot(e, fm.ez) < sinLimb) return; // under the horizon (no terrain in phase 1)
-        const double tr = std::pow(10.0, -0.4 * atmExtinctionMag(fm.obsEci, e, 0.0, kExt));
-        const double rate[3] = {rate0[0] * tr, rate0[1] * tr, rate0[2] * tr};
-        emit(B, tb, e, rate);
-    };
-    if (wantStars)
-        for (size_t i = 0; i < starEci.size(); ++i)
-        {
-            const double r[3] = {starRate[i][0], starRate[i][1], starRate[i][2]};
-            source(starEci[i], r);
-        }
-    if (wantPlanets && sim.showPlanets)
-        for (int p = 0; p < kPlanetCount; ++p)
-        {
-            const PlanetState &ps = sim.planetStates[p];
-            const double len = glm::length(ps.geoEci);
-            const glm::dvec3 e = len > 0.0 ? ps.geoEci / len : glm::dvec3(ps.eciDir);
-            const double v = planetApparentMagnitude((PlanetId)p, ps.sunDistAU, ps.distanceAU, ps.phaseAngleDeg, sim.planetView[p].sinRingB);
-            double r[3] = {0, 0, 0};
-            for (int b = 0; b < nb; ++b)
-                r[b] = I.pointElectronsPerSec(photo::bandMagFromV(I.bands[(size_t)b].name, v, 0.85), b);
-            source(e, r);
-        }
-    for (const TestSrc &ts : tests)
-    {
-        double r[3] = {0, 0, 0};
-        for (int b = 0; b < nb; ++b)
-            r[b] = I.pointElectronsPerSec(photo::bandMagFromV(I.bands[(size_t)b].name, ts.mag, ts.bv), b);
-        source(raDecDir(ts.ra, ts.dec), r);
-    }
-
-    // The sky: starSkyLum per grid direction (10^(-0.4 B), B in mag/arcsec^2) -> electrons per pixel. A pixel's solid
-    // angle on a flat sensor falls as cos^3 of the field angle.
-    if (wantSky)
-    {
-        double sky0[3] = {0, 0, 0};
-        for (int b = 0; b < nb; ++b) sky0[b] = I.skyElectronsPerPxSec(0.0, b, bin);
-        const bool over = !std::isnan(skyMagOverride);
-        const double lumOver = over ? std::pow(10.0, -0.4 * skyMagOverride) : 0.0;
-        for (int gy = 0; gy <= kBgGy; ++gy)
-            for (int gx = 0; gx <= kBgGx; ++gx)
-            {
-                const double xi = ((double)gx / kBgGx * tw - centreX()) / f;
-                const double eta = -((double)gy / kBgGy * th - centreY()) / f;
-                const double cos3 = std::pow(1.0 + xi * xi + eta * eta, -1.5);
-                double lum = lumOver;
-                if (!over)
-                {
-                    const glm::dvec3 d = glm::normalize(Bm.z + Bm.x * xi + Bm.y * eta);
-                    const glm::dvec3 enu(glm::dot(d, fm.ex), glm::dot(d, fm.ey), glm::dot(d, fm.ez));
-                    double bearing = std::atan2(enu.x, enu.y);
-                    if (bearing < 0.0) bearing += 2.0 * kPiP;
-                    lum = (double)sim.starSkyLum((float)bearing, (float)std::max(enu.z, 0.0));
-                }
-                float *dst = &bgPending[((size_t)gy * (kBgGx + 1) + gx) * 3];
-                for (int b = 0; b < nb; ++b) dst[b] += (float)(sky0[b] * lum * cos3 * total);
-                if (gx == kBgGx / 2 && gy == kBgGy / 2)
-                {
-                    for (int b = 0; b < nb; ++b) bgCenter[b] += sky0[b] * lum * cos3 * total;
-                    skyMagCenter = lum > 0.0 ? -2.5 * std::log10(lum) : 99.0;
-                }
-            }
-        bgDirty = true;
-    }
-    accS += total;
-}
-
 // ── Per frame (recordCompute, outside any render pass) ────────────────────────────────────────────────────────────
 void SatelliteSim::recordPhoto(VkCommandBuffer cmd, VulkanContext &ctx, const SatOrbitPC &livePc)
 {
     if (!photo_ || !photo_->img) return;
     PhotoState &P = *photo_;
-    P.collectSats(*this, ctx);
+    const auto &providers = satphoto::sourceProviders();
+    for (const auto &p : providers) p->collect(*this, ctx);
     if (P.exposing)
     {
         ++P.framesUsed;
@@ -264,13 +182,14 @@ void SatelliteSim::recordPhoto(VkCommandBuffer cmd, VulkanContext &ctx, const Sa
         }
         if (tb.size() >= 2)
         {
-            P.addBatch(*this, tb);
-            if (P.wantSats && activeSatCount > 0) P.dispatchSats(*this, cmd, ctx, livePc, tb);
+            P.addBatch(*this, tb); // every provider's addBatch, then the sky
+            for (const auto &p : providers) p->recordBatch(*this, tb, cmd, ctx, livePc);
         }
-        if (P.nextSub >= P.nSub && P.batchesInFlight == 0 && P.queue.size() == P.queueHead && !P.bgDirty && tb.empty())
+        if (P.nextSub >= P.nSub && !P.sourcesPending(*this) && P.queue.size() == P.queueHead && !P.bgDirty && tb.empty())
         {
             P.exposing = false;
             P.done = true;
+            P.framePending = true;
             P.wallMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - P.wallStart).count();
         }
     }
@@ -362,3 +281,330 @@ nlohmann::json SatelliteSim::PhotoState::stateJson(SatelliteSim &sim) const
     if (!loadNote.empty()) j["note"] = loadNote;
     return j;
 }
+
+// ── Seam 2: the PSF in use ────────────────────────────────────────────────────────────────────────────────────────
+std::shared_ptr<satphoto::PsfModel> &satphoto::psfModel()
+{
+    static std::shared_ptr<PsfModel> model = std::make_shared<GaussianPsf>();
+    return model;
+}
+
+void SatelliteSim::PhotoState::refreshPsf()
+{
+    PsfModel &m = *satphoto::psfModel();
+    m.configure(cur(), seeing, bands() == 3 ? 1 : 0, bin);
+    sigmaPx = m.sigmaPx();
+    psfReachPx = m.reachPx();
+}
+
+// ── Seam 3: frame complete ────────────────────────────────────────────────────────────────────────────────────────
+std::vector<satphoto::FrameHook> &satphoto::frameHooks()
+{
+    static std::vector<FrameHook> hooks;
+    return hooks;
+}
+
+bool SatelliteSim::PhotoState::deliverFrame(SatelliteSim &sim, VulkanContext &ctx)
+{
+    const std::vector<FrameHook> &hooks = satphoto::frameHooks();
+    if (!framePending || hooks.empty()) return false;
+    if (!readTarget(ctx)) return false;
+    framePending = false;
+    const photo::Instrument &I = cur();
+    const int nb = bands();
+    const size_t n = (size_t)imgW * imgH;
+    std::vector<float> planar(n * (size_t)nb);
+    for (int b = 0; b < nb; ++b)
+        for (size_t i = 0; i < n; ++i) planar[(size_t)b * n + i] = cpuPx[i * 4 + (size_t)b];
+
+    ExposureFrame F;
+    F.serial = serial;
+    F.width = (int)imgW;
+    F.height = (int)imgH;
+    F.bands = nb;
+    F.electrons = planar.data();
+    F.instrument = I;
+    F.bin = bin;
+    F.plateScaleArcsec = I.plateScaleArcsec(bin);
+    F.focalPx = focalPx();
+    F.boresightX = centreX();
+    F.boresightY = centreY();
+    const double tStop = t0 + accS;
+    const Basis b0 = basisAt(t0), b1 = basisAt(tStop);
+    auto pointing = [&](const Basis &b) {
+        FramePointing p;
+        p.raDeg = std::fmod(std::atan2(b.z.y, b.z.x) / kRadP + 360.0, 360.0);
+        p.decDeg = std::asin(std::clamp(b.z.z, -1.0, 1.0)) / kRadP;
+        glm::dvec3 east = glm::cross(glm::dvec3(0.0, 0.0, 1.0), b.z);
+        east = glm::length(east) > 1e-12 ? glm::normalize(east) : glm::dvec3(0.0, 1.0, 0.0);
+        const glm::dvec3 north = glm::cross(b.z, east);
+        p.paDeg = std::atan2(glm::dot(b.y, east), glm::dot(b.y, north)) / kRadP;
+        return p;
+    };
+    F.start = pointing(b0);
+    F.mid = pointing(basisAt(0.5 * (t0 + tStop)));
+    F.end = pointing(b1);
+    F.rollDeg = roll;
+    F.tracking = trackingRun;
+    F.trackSat = trackSat;
+    F.exposureS = accS;
+    F.t0J2000S = t0;
+    F.live = live;
+    F.seeingArcsec = seeing;
+    F.sigmaPx = sigmaPx;
+    F.extinction = extinction;
+    F.skyMagCentre = skyMagCenter;
+    for (int b = 0; b < 3; ++b) F.skyElectronsCentre[b] = bgCenter[b];
+    F.observerDirEcef = obsU;
+    F.observerRadiusM = obsR;
+
+    for (const auto &kv : truth)
+    {
+        const SatTruth &t = kv.second;
+        const double flare = t.dtIn > 0.0 ? t.flareDt / t.dtIn : 0.0;
+        TruthStreak s;
+        s.satIdx = t.idx;
+        s.constIdx = t.constIdx;
+        s.constellation = t.constIdx < sim.constellations.size() ? sim.constellations[t.constIdx].name : std::string();
+        s.x0 = t.x0, s.y0 = t.y0, s.x1 = t.x1, s.y1 = t.y1;
+        s.tIn = t.tIn, s.tOut = t.tOut;
+        for (int b = 0; b < 3; ++b) s.electrons[b] = t.e[b];
+        s.magV = 6.0 - 2.5 * std::log10(std::max(flare, 1e-30) / 0.008);
+        s.rateArcsecS = t.dtIn > 0.0 ? t.omegaDt / t.dtIn * kArcsecPerRadP : 0.0;
+        s.rangeKm = t.dtIn > 0.0 ? t.rangeDt / t.dtIn * 1e-3 : 0.0;
+        s.altDeg = std::asin(std::clamp((double)t.sinEl, -1.0, 1.0)) / kRadP;
+        s.segments = t.segs;
+        F.streaks.push_back(std::move(s));
+    }
+    std::sort(F.streaks.begin(), F.streaks.end(), [](const TruthStreak &x, const TruthStreak &y) { return x.electrons[0] > y.electrons[0]; });
+
+    // The fixed sources inside the target at either end of the exposure, as the providers list them.
+    F.starLimitMagV = truthStarLimitMagV;
+    const ObsFrame fm = obsFrameAt(obsU, obsR, 0.5 * (t0 + tStop));
+    const double sinLimb = -std::sqrt(std::max(0.0, 1.0 - std::pow(satphot::kEarthRadiusM / std::max(obsR, satphot::kEarthRadiusM), 2.0)));
+    const double kExt = extinction ? (double)sim.extinctionCoeff : 0.0;
+    const SourceProvider::TruthAdd add = [&](int kind, int index, const glm::dvec3 &e, double vmag, double bv) {
+        TruthStar s;
+        if (glm::dot(e, fm.ez) < sinLimb || !pixelOf(b0, e, s.x0, s.y0) || !pixelOf(b1, e, s.x1, s.y1)) return;
+        const auto inside = [&](double x, double y) { return x >= 0.0 && y >= 0.0 && x <= (double)tw && y <= (double)th; };
+        if (!inside(s.x0, s.y0) && !inside(s.x1, s.y1)) return;
+        s.kind = kind;
+        s.index = index;
+        s.raDeg = std::fmod(std::atan2(e.y, e.x) / kRadP + 360.0, 360.0);
+        s.decDeg = std::asin(std::clamp(e.z, -1.0, 1.0)) / kRadP;
+        s.magV = vmag;
+        s.bv = bv;
+        const double tr = std::pow(10.0, -0.4 * atmExtinctionMag(fm.obsEci, e, 0.0, kExt));
+        for (int b = 0; b < nb; ++b) s.rate[b] = I.pointElectronsPerSec(photo::bandMagFromV(I.bands[(size_t)b].name, vmag, bv), b) * tr;
+        F.stars.push_back(s);
+    };
+    for (const auto &p : satphoto::sourceProviders()) p->truthSources(sim, truthStarLimitMagV, add);
+
+    for (const FrameHook &h : hooks) h(F);
+    return true;
+}
+
+// ── Seam 4: control (what the harness command `sensor` and a UI window call) ──────────────────────────────────────
+SatelliteSim::PhotoState &SatelliteSim::PhotoState::ensure(SatelliteSim &sim)
+{
+    if (!sim.photo_) sim.photo_ = std::make_shared<PhotoState>();
+    sim.photo_->load(sim);
+    return *sim.photo_;
+}
+
+int SatelliteSim::PhotoState::findInstrument(const std::string &idLower) const
+{
+    int found = -1;
+    for (size_t i = 0; i < instruments.size(); ++i)
+        if (lowerP(instruments[i].id) == idLower) found = (int)i;
+    return found;
+}
+
+void SatelliteSim::PhotoState::useInstrument(int index)
+{
+    if (index == inst) return;
+    inst = index;
+    bin = 1;
+    winDx = winDy = 0.0;
+    exposureS = cur().subExposureS;
+    tracking = cur().mount == photo::Mount::Fixed ? 0 : (cur().mount == photo::Mount::AltAz ? 1 : 2);
+}
+
+void SatelliteSim::PhotoState::setMode(int m)
+{
+    mode = m == 1 ? 1 : 0;
+    bin = 1;
+}
+
+void SatelliteSim::PhotoState::setBin(int b)
+{
+    bin = std::clamp(b, 1, 64);
+    mode = 1;
+}
+
+void SatelliteSim::PhotoState::setWindow(double dx, double dy)
+{
+    winDx = dx;
+    winDy = dy;
+}
+
+bool SatelliteSim::PhotoState::applyTarget(SatelliteSim &sim, VulkanContext &ctx)
+{
+    sizeTarget();
+    ensureGpu(sim, ctx);
+    if (img == VK_NULL_HANDLE) return false;
+    clearPending = true;
+    smooth.clear();
+    viewOn = true;
+    return true;
+}
+
+void SatelliteSim::PhotoState::pointAtRaDec(double raDeg, double decDeg)
+{
+    pointRaDec = true;
+    ra = raDeg;
+    dec = std::clamp(decDeg, -90.0, 90.0);
+}
+
+void SatelliteSim::PhotoState::pointAtAzAlt(double azDeg, double altDeg)
+{
+    pointRaDec = false;
+    az = azDeg;
+    alt = std::clamp(altDeg, -90.0, 90.0);
+}
+
+double SatelliteSim::PhotoState::pointAtSat(SatelliteSim &sim, int idx, double leadS)
+{
+    const double tNow = (double)sim.simDayJ2000 * 86400.0 + sim.simSecInDay;
+    const double t = tNow + leadS;
+    const glm::dvec3 u = glm::normalize(glm::dvec3(sim.obsDir));
+    const ObsFrame f = obsFrameAt(u, sim.followActive ? sim.followRadiusM : (double)sim.obsEyeRadiusM(), t);
+    const glm::dvec3 d = glm::normalize(satOrbitStateAt(sim.orbitElemsOf(sim.satOrbits[(size_t)idx]), t).posEci - f.obsEci);
+    pointRaDec = true;
+    dec = std::asin(std::clamp(d.z, -1.0, 1.0)) / kRadP;
+    ra = std::fmod(std::atan2(d.y, d.x) / kRadP + 360.0, 360.0);
+    return std::asin(std::clamp(glm::dot(d, f.ez), -1.0, 1.0)) / kRadP;
+}
+
+// The brightest roster satellite above 30 deg in the last exposure's truth list.
+int SatelliteSim::PhotoState::brightestSat(const SatelliteSim &sim) const
+{
+    int idx = -1;
+    double best = 0.0;
+    for (const auto &kv : truth)
+    {
+        const SatTruth &t = kv.second;
+        const double fl = t.dtIn > 0.0 ? t.flareDt / t.dtIn : 0.0;
+        if (t.idx < sim.activeSatCount && t.sinEl > 0.5f && fl > best) best = fl, idx = (int)t.idx;
+    }
+    return idx;
+}
+
+void SatelliteSim::PhotoState::setRoll(double deg) { roll = deg; }
+
+SatelliteSim::PhotoState::PointingNow SatelliteSim::PhotoState::pointingNow(SatelliteSim &sim) const
+{
+    const double tNow = (double)sim.simDayJ2000 * 86400.0 + sim.simSecInDay;
+    const glm::dvec3 u = glm::normalize(glm::dvec3(sim.obsDir));
+    const ObsFrame f = obsFrameAt(u, sim.followActive ? sim.followRadiusM : (double)sim.obsEyeRadiusM(), tNow);
+    glm::dvec3 d;
+    if (pointRaDec) d = raDecDir(ra, dec);
+    else
+    {
+        const double a = az * kRadP, h = alt * kRadP;
+        d = f.ex * (std::sin(a) * std::cos(h)) + f.ey * (std::cos(a) * std::cos(h)) + f.ez * std::sin(h);
+    }
+    PointingNow p;
+    p.ra = std::fmod(std::atan2(d.y, d.x) / kRadP + 360.0, 360.0);
+    p.dec = std::asin(std::clamp(d.z, -1.0, 1.0)) / kRadP;
+    p.az = std::fmod(std::atan2(glm::dot(d, f.ex), glm::dot(d, f.ey)) / kRadP + 360.0, 360.0);
+    p.alt = std::asin(std::clamp(glm::dot(d, f.ez), -1.0, 1.0)) / kRadP;
+    return p;
+}
+
+void SatelliteSim::PhotoState::setTracking(int m) { tracking = std::clamp(m, 0, 3); }
+void SatelliteSim::PhotoState::setTrackSat(int idx) { trackSat = idx; }
+bool SatelliteSim::PhotoState::trackingValid(const SatelliteSim &sim) const
+{
+    return !(tracking == 3 && (trackSat < 0 || (uint32_t)trackSat >= sim.activeSatCount));
+}
+void SatelliteSim::PhotoState::setExposure(double seconds) { exposureS = std::clamp(seconds, 1e-3, 86400.0); }
+void SatelliteSim::PhotoState::setSubStep(double seconds) { subStepS = std::clamp(seconds, 1e-3, 3600.0); }
+void SatelliteSim::PhotoState::setSeeing(double fwhmArcsec) { seeing = std::clamp(fwhmArcsec, 0.0, 60.0); }
+
+// auto = additive blending where the device has it, else compute; compute = the fallback path on any device (its
+// test). Everything on the GPU is rebuilt for the other path; the exposure is dropped.
+bool SatelliteSim::PhotoState::setAccumCompute(VulkanContext &ctx, bool compute)
+{
+    if (exposing) return false;
+    if (compute != forceCompute)
+    {
+        forceCompute = compute;
+        if (gpuInit && gpuCompute != useCompute())
+        {
+            ctx.drainFrames();
+            destroyAll(ctx.device, &ctx);
+            viewOn = false;
+            done = false;
+        }
+    }
+    return true;
+}
+
+void SatelliteSim::PhotoState::addTestStar(double raDeg, double decDeg, double mag, double bv) { tests.push_back({raDeg, decDeg, mag, bv}); }
+void SatelliteSim::PhotoState::clearTestStars() { tests.clear(); }
+
+bool SatelliteSim::PhotoState::startExposure(SatelliteSim &sim, VulkanContext &ctx, bool liveRun)
+{
+    ensureGpu(sim, ctx);
+    if (img == VK_NULL_HANDLE) return false;
+    begin(sim, liveRun);
+    return true;
+}
+
+void SatelliteSim::PhotoState::finishExposure(SatelliteSim &sim, VulkanContext &ctx)
+{
+    deliverFrame(sim, ctx);
+    if (autoStretch && readTarget(ctx)) autoLevels();
+}
+
+bool SatelliteSim::PhotoState::setView(SatelliteSim &sim, VulkanContext &ctx, bool on)
+{
+    viewOn = on;
+    if (!viewOn) return true;
+    ensureGpu(sim, ctx);
+    return img != VK_NULL_HANDLE;
+}
+
+void SatelliteSim::PhotoState::viewOff(VulkanContext &ctx)
+{
+    viewOn = false;
+    freeCpu(ctx.device);
+}
+
+bool SatelliteSim::PhotoState::clearExposure(SatelliteSim &sim, VulkanContext &ctx)
+{
+    ensureGpu(sim, ctx);
+    if (img == VK_NULL_HANDLE) return false;
+    clearPending = true;
+    done = false;
+    truth.clear();
+    smooth.clear();
+    accS = 0.0;
+    bgCenter[0] = bgCenter[1] = bgCenter[2] = 0.0;
+    return true;
+}
+
+void SatelliteSim::PhotoState::stretchAuto(VulkanContext &ctx)
+{
+    autoStretch = true;
+    if (!exposing && readTarget(ctx)) autoLevels();
+}
+
+void SatelliteSim::PhotoState::setStretch(float blackE, float whiteE)
+{
+    autoStretch = false;
+    for (int i = 0; i < 3; ++i) black[i] = blackE, white[i] = whiteE;
+}
+
+void SatelliteSim::PhotoState::setBeta(double b) { beta = (float)std::clamp(b, 0.0, 1e6); }

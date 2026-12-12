@@ -462,6 +462,14 @@ bool SatelliteSim::PhotoState::readTarget(VulkanContext &ctx)
     vkCmdCopyImageToBuffer(cmd, img, VK_IMAGE_LAYOUT_GENERAL, cpuBuf, 1, &region);
     ctx.endOneTimeCommands(cmd);
     vmaInvalidateMem(ctx.device, cpuMem);
+    if (!smooth.empty() && smooth.size() == (size_t)imgW * imgH * (size_t)bands())
+    {
+        // The providers' smooth images (SourceBatch::addImage) live on the CPU: into the copy.
+        float *px = const_cast<float *>(cpuPx);
+        const size_t n = (size_t)imgW * imgH;
+        for (int b = 0; b < bands(); ++b)
+            for (size_t i = 0; i < n; ++i) px[i * 4 + (size_t)b] += smooth[(size_t)b * n + i];
+    }
     cpuSerial = drawSerial;
     return true;
 }

@@ -25,10 +25,17 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <limits>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
+
+namespace photo
+{
+struct PsfResult; // photo/PupilPsf.h
+}
 
 namespace satphoto
 {
@@ -146,6 +153,171 @@ inline bool clipSeg(double ax, double ay, double bx, double by, double w, double
     }
     return u0 <= u1;
 }
+// ════ The four seams ══════════════════════════════════════════════════════════════════════════════════════════════
+// Each one's default is what photo mode did before it existed. The registries are process-wide (one PhotoState per
+// app) and are free functions because SatelliteSim::PhotoState is a private name: code outside SatelliteSim reaches
+// photo mode through these and never names PhotoState.
+//
+// PIXEL CONVENTION (every x / y below, the splat instances, the truth lists, `sensor stats`): target pixels,
+// continuous, (0, 0) = the top-left CORNER of the top-left pixel, +x right, +y DOWN; pixel (i, j) covers
+// [i, i + 1) x [j, j + 1), its centre is (i + 0.5, j + 0.5). Rasters are row-major with row 0 at the TOP.
+// A FITS pixel (1-based, bottom-up) is (x + 0.5, height - y + 0.5).
+// The sky is seen from inside: at roll 0 with equatorial tracking, celestial north is up and RA increases to the
+// LEFT (image right = west). Roll is the position angle of image-up, north through east (photo::WcsParams::rollDeg).
+// RA / Dec are in the sim's inertial frame, which is the star catalogue's (raDecDir: J2000).
+
+// ── Seam 1: source providers ──────────────────────────────────────────────────────────────────────────────────────
+// One batch of sub-steps: boundaries tb[0..n] (n <= 15) and what a provider needs to turn sources into light.
+struct SourceBatch
+{
+    const std::vector<double> &tb; // the boundary times, sim time (J2000 s)
+    const std::vector<Basis> &B;   // the sensor's axes at each boundary
+    const photo::Instrument &inst;
+    int bands = 1, bin = 1;
+    double tMid = 0.0, total = 0.0;            // the batch's middle and its length (s)
+    ObsFrame obsMid;                           // the observer at tMid
+    Basis basisMid;
+    uint32_t width = 0, height = 0;            // the target
+    double focalPx = 1.0, centreX = 0.0, centreY = 0.0; // pixels per radian of tangent plane; the boresight's pixel
+    // The field: a direction e can reach the target when it is within fieldRadiusRad (the half diagonal + 0.5 deg)
+    // of the boresight at the first or the last boundary: dot(e, B.front().z) or dot(e, B.back().z) >= cosField.
+    double fieldRadiusRad = 0.0, cosField = 1.0;
+    double extinctionCoeff = 0.0;              // mag per air mass (0 = extinction off)
+    // Electrons per second (band 0, above the atmosphere) below which a source is not worth drawing. 0 today
+    // (PhotoState::sourceLimitRate): the built-in providers draw everything they have. A deep catalogue skips below it.
+    double limitRate = 0.0;
+
+    // Band conversion: electrons per second above the atmosphere of a point source of magnitude V and colour B-V.
+    double rate(double vmag, double bv, int band) const
+    {
+        return inst.pointElectronsPerSec(photo::bandMagFromV(inst.bands[(size_t)band].name, vmag, bv), band);
+    }
+    bool inField(const glm::dvec3 &e) const { return glm::dot(e, B.front().z) >= cosField || glm::dot(e, B.back().z) >= cosField; }
+    // A unit ECI direction -> target pixels through one boundary's axes. False behind the sensor.
+    virtual bool pixelOf(const Basis &b, const glm::dvec3 &e, double &x, double &y) const = 0;
+    // A point source fixed on the sky (unit ECI direction, electrons per second per band above the atmosphere): field
+    // and horizon cull, extinction, then one splat or one swept segment per sub-step with the PSF in use.
+    virtual void addPoint(const glm::dvec3 &dirEci, const double rate[3]) = 0;
+    // One swept segment in target pixels carrying `electrons` per band (already at the sensor; a moving source).
+    virtual void addSegment(double x0, double y0, double x1, double y1, const double electrons[3]) = 0;
+    // A smooth image: a planar float32 raster (bands x h x w, row 0 at the top) in electrons per second per pixel,
+    // covering the target's rectangle [x, x + w) x [y, y + h) (clipped to the target). The batch's time x the raster
+    // is added to the exposure as it is: no PSF. It lands in the CPU copy of the target (stats, dump, png, the
+    // frame-complete hook); the viewfinder does not show it until a GPU pass replaces PhotoState::addImage.
+    virtual void addImage(const float *ePerSec, int x, int y, int w, int h) = 0;
+
+    SourceBatch(const std::vector<double> &t, const std::vector<Basis> &b, const photo::Instrument &i) : tb(t), B(b), inst(i) {}
+    virtual ~SourceBatch() = default;
+};
+
+// Something that adds light to an exposure. Register one object; every hook has an empty default.
+struct SourceProvider
+{
+    virtual ~SourceProvider() = default;
+    virtual const char *name() const = 0;
+    // Once per batch, on the CPU: call b.addPoint / addSegment / addImage.
+    virtual void addBatch(SatelliteSim &sim, SourceBatch &b) { (void)sim, (void)b; }
+    // Once per batch, after every addBatch: record GPU work for the boundaries (compute, outside any render pass).
+    virtual void recordBatch(SatelliteSim &sim, const std::vector<double> &tb, VkCommandBuffer cmd, VulkanContext &ctx,
+                             const SatOrbitPC &livePc) { (void)sim, (void)tb, (void)cmd, (void)ctx, (void)livePc; }
+    // Every frame before new batches: take the results of the GPU work of earlier frames.
+    virtual void collect(SatelliteSim &sim, VulkanContext &ctx) { (void)sim, (void)ctx; }
+    // True while results are still in flight: the exposure does not finish.
+    virtual bool pending(SatelliteSim &sim) const { (void)sim; return false; }
+    // For the truth list of a finished frame: call add for every fixed source brighter than limitMagV (kind: 0 star,
+    // 1 planet, 2 test source, 3+ a provider's own; index within the kind). Photo mode projects and clips them.
+    using TruthAdd = std::function<void(int kind, int index, const glm::dvec3 &dirEci, double vmag, double bv)>;
+    virtual void truthSources(SatelliteSim &sim, double limitMagV, const TruthAdd &add) { (void)sim, (void)limitMagV, (void)add; }
+};
+// The providers, called in this order each batch. The first four are built in (stars, planets, test sources,
+// satellites: PhotoState::load puts them first); registerSourceProvider appends.
+std::vector<std::shared_ptr<SourceProvider>> &sourceProviders();
+void registerSourceProvider(std::shared_ptr<SourceProvider> p);
+
+// ── Seam 2: the PSF ───────────────────────────────────────────────────────────────────────────────────────────────
+// What a point source's light looks like on the sensor. PhotoState::refreshPsf() configures the model in use whenever
+// the instrument, the binning or the seeing changes and caches sigmaPx() / reachPx(); pushInst writes the sigma into
+// each instance (GpuSensorInst::flux.a), which is all sensor_splat reads today. Providers never see the model.
+struct PsfModel
+{
+    virtual ~PsfModel() = default;
+    virtual const char *name() const = 0;
+    virtual void configure(const photo::Instrument &inst, double seeingFwhmArcsec, int band, int bin) = 0;
+    virtual double sigmaPx() const = 0;                              // the Gaussian the splat pass draws
+    virtual double reachPx() const { return 4.0 * sigmaPx() + 2.0; } // how far from its segment an instance puts light
+    // Later tiers (none today). The pupil PSF: a core kernel for every source, a wide kernel + halo + spikes
+    // (PsfResult::wide, ::wings) for a source whose electrons over the exposure pass wideFluxThreshold().
+    virtual const photo::PsfResult *kernels() const { return nullptr; }
+    virtual double wideFluxThreshold() const { return std::numeric_limits<double>::infinity(); }
+};
+// The phase-1 profile: Instrument::psfSigmaPx (seeing + diffraction + lens blur in quadrature).
+struct GaussianPsf final : PsfModel
+{
+    double sigma = 1.0;
+    const char *name() const override { return "gaussian"; }
+    void configure(const photo::Instrument &inst, double seeingFwhmArcsec, int band, int bin) override
+    {
+        sigma = inst.psfSigmaPx(seeingFwhmArcsec, band, bin);
+    }
+    double sigmaPx() const override { return sigma; }
+};
+// The model in use (a GaussianPsf until assigned). Assign another, then PhotoState::refreshPsf() (begin calls it).
+std::shared_ptr<PsfModel> &psfModel();
+
+// ── Seam 3: frame complete ────────────────────────────────────────────────────────────────────────────────────────
+struct TruthStreak // one satellite's path across the target
+{
+    uint32_t satIdx = 0, constIdx = 0;      // the roster index (the sim's id) and its constellation's
+    std::string constellation;
+    double x0 = 0, y0 = 0, x1 = 0, y1 = 0;  // where it enters and leaves the target (pixels)
+    double tIn = 0, tOut = 0;               // ... and when (s from the exposure's start)
+    double electrons[3] = {0, 0, 0};        // expected inside the target, per band
+    double magV = 99.0;                     // time-mean apparent V while inside
+    double rateArcsecS = 0.0, rangeKm = 0.0, altDeg = 0.0;
+    int segments = 0;
+};
+struct TruthStar // a fixed source inside the target
+{
+    int kind = 0, index = 0;                // SourceProvider::truthSources
+    double raDeg = 0, decDeg = 0, magV = 0, bv = 0;
+    double x0 = 0, y0 = 0, x1 = 0, y1 = 0;  // pixels at the exposure's start and end (equal when tracked)
+    double rate[3] = {0, 0, 0};             // electrons per second per band at the sensor (extinction at mid-exposure)
+};
+struct FramePointing
+{
+    double raDeg = 0, decDeg = 0; // the boresight
+    double paDeg = 0;             // position angle of image-up, north through east (= roll when equatorial)
+};
+// A finished exposure. The pointers and vectors are valid during the hook's call only.
+struct ExposureFrame
+{
+    uint64_t serial = 0;                    // counts exposures
+    int width = 0, height = 0, bands = 1;
+    const float *electrons = nullptr;       // planar: plane b at b x width x height, row-major, row 0 at the top
+    photo::Instrument instrument;
+    int bin = 1;
+    double plateScaleArcsec = 0.0, focalPx = 0.0;
+    double boresightX = 0.0, boresightY = 0.0; // the boresight's pixel (CRPIX = (boresightX + 0.5, height - boresightY + 0.5))
+    FramePointing start, mid, end;          // the tracking mode moves the boresight / rotates the field between them
+    double rollDeg = 0.0;                   // as set (`sensor point roll=`)
+    int tracking = 2, trackSat = -1;        // as run: 0 fixed, 1 alt-az, 2 equatorial, 3 satellite-rate
+    double exposureS = 0.0;                 // accumulated
+    double t0J2000S = 0.0;                  // sim time of the start, seconds from J2000 (UTC)
+    bool live = false;
+    double seeingArcsec = 0.0, sigmaPx = 0.0;
+    bool extinction = true;
+    double skyMagCentre = 99.0, skyElectronsCentre[3] = {0, 0, 0};
+    glm::dvec3 observerDirEcef{0.0, 0.0, 1.0};
+    double observerRadiusM = 0.0;
+    std::vector<TruthStreak> streaks;       // every satellite that crossed the target, brightest first
+    std::vector<TruthStar> stars;           // fixed sources inside the target brighter than starLimitMagV
+    double starLimitMagV = 99.0;
+};
+// Called once per finished exposure, from PhotoState::deliverFrame (never inside command recording): the harness
+// `sensor expose` calls it when the exposure is done; a UI calls PhotoState::finishExposure. With no hook registered
+// nothing is read back or built.
+using FrameHook = std::function<void(const ExposureFrame &)>;
+std::vector<FrameHook> &frameHooks();
 } // namespace satphoto
 
 struct SatelliteSim::PhotoState
@@ -181,7 +353,9 @@ struct SatelliteSim::PhotoState
     std::vector<std::array<float, 3>> starRate; // electrons / s per band above the atmosphere
     int starRateInst = -1;
     size_t starRateCount = 0;
-    double sigmaPx = 1.0;
+    double sigmaPx = 1.0, psfReachPx = 6.0; // from satphoto::psfModel() (refreshPsf)
+    double sourceLimitRate = 0.0;           // SourceBatch::limitRate
+    double truthStarLimitMagV = 99.0;       // ExposureFrame::stars
 
     // ── The exposure ──
     bool viewOn = false;
@@ -273,6 +447,10 @@ struct SatelliteSim::PhotoState
     VmaAllocation cpuMem = VK_NULL_HANDLE;
     const float *cpuPx = nullptr;
     uint64_t drawSerial = 1, cpuSerial = 0;
+    // Smooth images added by providers (SourceBatch::addImage): planar bands x th x tw electrons, empty until one
+    // is added; readTarget adds it to the CPU copy.
+    std::vector<float> smooth;
+    bool framePending = false; // an exposure finished and its frame has not been handed to the hooks
 
     const photo::Instrument &cur() const { return instruments[(size_t)inst]; }
     int bands() const { return (int)cur().bands.size(); }
@@ -295,10 +473,61 @@ struct SatelliteSim::PhotoState
     void addBatch(SatelliteSim &sim, const std::vector<double> &tb);
     void emit(const std::vector<satphoto::Basis> &B, const std::vector<double> &tb, const glm::dvec3 &e, const double rate[3]);
     void pushInst(double x0, double y0, double x1, double y1, const double e[3]);
+    void addImage(const float *ePerSec, int x, int y, int w, int h, double seconds);
+    bool sourcesPending(SatelliteSim &sim) const;
+    struct BatchImpl;   // SourceBatch over this state (SatelliteSimPhotoSources.cpp)
+    struct StarSource;  // the built-in providers
+    struct PlanetSource;
+    struct TestSource;
+    struct SatSource;
+    static void registerBuiltinSources();
+    void refreshPsf();  // seam 2: the model in use -> sigmaPx, psfReachPx
+    bool deliverFrame(SatelliteSim &sim, VulkanContext &ctx); // seam 3: the finished frame to frameHooks(), once
     void collectSats(SatelliteSim &sim, VulkanContext &ctx);
     void dispatchSats(SatelliteSim &sim, VkCommandBuffer cmd, VulkanContext &ctx, const SatOrbitPC &livePc,
                       const std::vector<double> &tb);
     void draw(VkCommandBuffer cmd, VulkanContext &ctx);
     void autoLevels();
     nlohmann::json stateJson(SatelliteSim &sim) const;
+
+    // ── Seam 4: control ──────────────────────────────────────────────────────────────────────────────────────────
+    // Everything the harness command `sensor` sets or starts, as plain calls (a UI window uses the same ones; the
+    // command is a parser over them). None may be called inside command recording: several wait for the GPU. The
+    // plain toggles are the fields themselves: wantStars / wantPlanets / wantSats / wantSky, extinction,
+    // satMagLimit, skyMagOverride (NaN = the sky model), autoStretch. Read-outs: stateJson, truth, readTarget + cpuPx.
+    static PhotoState &ensure(SatelliteSim &sim);  // sim.photo_, made and its instrument table loaded on first use
+    int findInstrument(const std::string &idLower) const; // -1 = none
+    void useInstrument(int index);                 // another instrument: bin 1, the window centred, its sub-exposure and mount
+    void setMode(int m);                           // 0 window, 1 binned (the binning back to 1 = the smallest that fits)
+    void setBin(int b);                            // 1-64; implies binned
+    void setWindow(double dx, double dy);          // the window's centre from the sensor's, native pixels
+    bool applyTarget(SatelliteSim &sim, VulkanContext &ctx); // after the four above: size + make the target, clear, view on
+    void pointAtRaDec(double raDeg, double decDeg);
+    void pointAtAzAlt(double azDeg, double altDeg);
+    // Where satellite idx will be leadS from now (RA/Dec pointing); returns its altitude then (deg).
+    double pointAtSat(SatelliteSim &sim, int idx, double leadS);
+    int brightestSat(const SatelliteSim &sim) const; // of the last exposure's truth list, above 30 deg; -1 = none
+    void setRoll(double deg);
+    struct PointingNow
+    {
+        double ra, dec, az, alt; // deg
+    };
+    PointingNow pointingNow(SatelliteSim &sim) const; // the boresight both ways at the sim's time
+    void setTracking(int mode);                    // 0 fixed, 1 alt-az, 2 equatorial, 3 satellite-rate (needs setTrackSat)
+    void setTrackSat(int idx);
+    bool trackingValid(const SatelliteSim &sim) const; // false: satellite-rate without a roster satellite
+    void setExposure(double seconds);              // clamped 1e-3 .. 86400
+    void setSubStep(double seconds);               // clamped 1e-3 .. 3600
+    void setSeeing(double fwhmArcsec);             // clamped 0 .. 60; in sigmaPx at the next refreshPsf() (startExposure calls it)
+    bool setAccumCompute(VulkanContext &ctx, bool compute); // force the compute path; false during an exposure
+    void addTestStar(double raDeg, double decDeg, double mag, double bv);
+    void clearTestStars();
+    bool startExposure(SatelliteSim &sim, VulkanContext &ctx, bool liveRun); // stepped or live; false: no float32 target
+    void finishExposure(SatelliteSim &sim, VulkanContext &ctx); // once `done`: the frame hooks, then the auto levels
+    bool setView(SatelliteSim &sim, VulkanContext &ctx, bool on); // the viewfinder
+    void viewOff(VulkanContext &ctx);              // view off and the CPU copy freed
+    bool clearExposure(SatelliteSim &sim, VulkanContext &ctx);
+    void stretchAuto(VulkanContext &ctx);
+    void setStretch(float blackE, float whiteE);   // all bands; auto off
+    void setBeta(double b);                        // the asinh stretch, clamped 0 .. 1e6
 };
