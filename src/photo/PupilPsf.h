@@ -132,7 +132,7 @@ struct PsfKernel
 struct PsfSpike
 {
     double angleDeg = 0.0;
-    // Energy per arcsec of length along the spike, in excess of the azimuthal average, at PsfWings::radiusArcsec.
+    // Energy per arcsec of length along the spike, above the halo (PsfWings::radial), at PsfWings::radiusArcsec.
     // A star of flux F adds F * lineDensity(r) * dr to the pixels a length dr of the spike crosses.
     std::vector<float> lineDensity;
 };
@@ -141,10 +141,14 @@ struct PsfSpike
 struct PsfWings
 {
     std::vector<float> radiusArcsec; // log-spaced, out to wingMaxRadiusArcsec
-    std::vector<float> radial;       // azimuthal average, energy per arcsec^2 (spikes included in the average)
+    std::vector<float> radial;       // the halo: azimuthal average between the spikes, energy per arcsec^2
     double measuredRadiusArcsec = 0.0; // samples beyond this are extrapolated (see the exponents)
     double radialExponent = -3.0;    // the asymptote of a hard-edged aperture
-    double spikeExponent = -2.0;     // line density along a spike beyond lambda / vane width
+    // Line density along a spike beyond the measured radius: from a vane or strut of width w it follows the
+    // band-averaged sinc^2(w r / lambda) (flat inside lambda / w, then this exponent on average); a mask's spike
+    // (no single width) is extrapolated with the exponent alone.
+    double spikeExponent = -2.0;
+    std::vector<double> spikeSourceWidthMm; // per spike: the vane / strut width, 0 if it has none
     double spikeWidthArcsec = 0.0;   // transverse width of a spike (about 2 lambda / D)
     std::vector<PsfSpike> spikes;
     double energyBeyondGrid = 0.0;   // fraction of the PSF's energy outside the internal grid (extrapolated)
@@ -155,7 +159,8 @@ struct PsfResult
     bool ok = false;
     const char *error = "";
     PsfKernel core;    // for every star
-    PsfKernel wide;    // wings only (zero where the core kernel is); for stars above a flux threshold
+    PsfKernel wide;    // wings only (zero where the core kernel is; its energyFraction is wingFraction); for
+                       // stars above a flux threshold. Empty (size 0) when the grid has no room beyond the core
     double coreFraction = 0.0; // true energy fractions of the whole PSF
     double wingFraction = 0.0;
     double coreWeight = 1.0;   // renormalised so coreWeight + wingWeight = 1: draw F * coreWeight * core +

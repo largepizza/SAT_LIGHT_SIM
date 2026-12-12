@@ -162,11 +162,16 @@ inline double bilinear(const std::vector<double> &g, int n, double x, double y)
 }
 
 // Mean energy per sample at radius k samples (each sample split linearly between the two nearest radii), k < n / 2.
-std::vector<double> radialMean(const std::vector<double> &g, int n)
+// With spikes given, samples within `window` of a spike ray (and at least kMin out) are left out, so the result is
+// the smooth halo between the spikes; a ring with under 30% of its samples left keeps the plain mean.
+std::vector<double> radialMean(const std::vector<double> &g, int n, const std::vector<double> &spikeCos = {},
+                               const std::vector<double> &spikeSin = {}, double window = 0.0, double kMin = 0.0)
 {
     const int c = n / 2;
     const int nr = n / 2;
-    std::vector<double> sum(static_cast<size_t>(nr), 0.0), cnt(static_cast<size_t>(nr), 0.0);
+    const size_t nrs = static_cast<size_t>(nr);
+    std::vector<double> sum(nrs, 0.0), cnt(nrs, 0.0), sumM(nrs, 0.0), cntM(nrs, 0.0);
+    const bool masking = !spikeCos.empty();
     for (int j = 0; j < n; ++j)
     {
         const double dy = j - c;
@@ -175,23 +180,43 @@ std::vector<double> radialMean(const std::vector<double> &g, int n)
             const double dx = i - c;
             const double r = std::sqrt(dx * dx + dy * dy);
             const int k = static_cast<int>(r);
+            if (k >= nr)
+                continue;
             const double f = r - k;
             const double v = g[static_cast<size_t>(j) * n + i];
-            if (k < nr)
+            bool open = true;
+            if (masking && r >= kMin)
             {
-                sum[static_cast<size_t>(k)] += v * (1.0 - f);
-                cnt[static_cast<size_t>(k)] += 1.0 - f;
+                for (size_t s = 0; s < spikeCos.size() && open; ++s)
+                    if (dx * spikeCos[s] + dy * spikeSin[s] > 0.0 && std::fabs(-dx * spikeSin[s] + dy * spikeCos[s]) <= window)
+                        open = false;
+            }
+            sum[static_cast<size_t>(k)] += v * (1.0 - f);
+            cnt[static_cast<size_t>(k)] += 1.0 - f;
+            if (open)
+            {
+                sumM[static_cast<size_t>(k)] += v * (1.0 - f);
+                cntM[static_cast<size_t>(k)] += 1.0 - f;
             }
             if (k + 1 < nr)
             {
                 sum[static_cast<size_t>(k + 1)] += v * f;
                 cnt[static_cast<size_t>(k + 1)] += f;
+                if (open)
+                {
+                    sumM[static_cast<size_t>(k + 1)] += v * f;
+                    cntM[static_cast<size_t>(k + 1)] += f;
+                }
             }
         }
     }
-    for (int k = 0; k < nr; ++k)
-        if (cnt[static_cast<size_t>(k)] > 0.0)
-            sum[static_cast<size_t>(k)] /= cnt[static_cast<size_t>(k)];
+    for (size_t k = 0; k < nrs; ++k)
+    {
+        if (masking && cntM[k] > 0.3 * cnt[k] && cntM[k] > 0.0)
+            sum[k] = sumM[k] / cntM[k];
+        else if (cnt[k] > 0.0)
+            sum[k] /= cnt[k];
+    }
     return sum;
 }
 
@@ -263,6 +288,80 @@ double axisFwhmSamples(const std::vector<double> &g, int n)
         sum += cross;
     }
     return 2.0 * sum / 4.0;
+}
+
+// Band-mean of sinc^2(width * u / lambda), smoothed over u * [1/1.1, 1.1]: the envelope of the spike a straight
+// obstruction of that width throws (flat inside lambda / width, 1 / (2 pi^2 x^2) on average beyond).
+double slitEnvelope(double widthMm, double uArcsec, const std::vector<double> &lamNm)
+{
+    double sum = 0.0;
+    int count = 0;
+    for (double lam : lamNm)
+    {
+        const double xs = widthMm * (uArcsec / kArcsecPerRad) / (lam * 1e-6);
+        for (int i = 0; i < 8; ++i)
+        {
+            const double x = xs * (1.0 / 1.1 + (1.1 - 1.0 / 1.1) * (i + 0.5) / 8.0);
+            const double v = x < 1e-6 ? 1.0 : std::sin(kPi * x) / (kPi * x);
+            sum += v * v;
+            ++count;
+        }
+    }
+    return count > 0 ? sum / count : 0.0;
+}
+
+// A spike beyond the measured radius. From a vane or strut of known width: amp * slitEnvelope. Otherwise (a mask's
+// spike): b / u^2.
+struct SpikeModel
+{
+    double widthMm = 0.0;
+    double amp = 0.0;
+    double b = 0.0;
+    double eval(double uArcsec, const std::vector<double> &lamNm) const
+    {
+        return widthMm > 0.0 ? amp * slitEnvelope(widthMm, uArcsec, lamNm) : b / (uArcsec * uArcsec);
+    }
+    // Energy along the spike beyond rArcsec.
+    double tail(double rArcsec, const std::vector<double> &lamNm) const
+    {
+        if (widthMm <= 0.0)
+            return b / rArcsec;
+        double lamMean = 0.0;
+        for (double l : lamNm)
+            lamMean += l / static_cast<double>(lamNm.size());
+        const double knee = lamMean * 1e-6 / widthMm * kArcsecPerRad; // lambda / width
+        if (rArcsec > 3.0 * knee)
+            return eval(rArcsec, lamNm) * rArcsec; // the u^-2 regime
+        // integral of sinc^2 over [0, inf) is knee / 2; take off the part inside r.
+        double inside = 0.0;
+        const int steps = 64;
+        for (int i = 0; i < steps; ++i)
+            inside += slitEnvelope(widthMm, rArcsec * (i + 0.5) / steps, lamNm) * rArcsec / steps;
+        return amp * std::max(0.0, 0.5 * knee - inside);
+    }
+};
+
+inline double angleDiffDeg(double a, double b)
+{
+    const double d = std::fabs(std::fmod(a - b, 360.0));
+    return d > 180.0 ? 360.0 - d : d;
+}
+
+// The width of the vane or strut whose spike points along angleDeg; 0 if none does.
+double spikeSourceWidth(const PsfOptics &o, double angleDeg)
+{
+    const double kTol = 1.5;
+    if (o.vanes.count > 0 && o.vanes.widthMm > 0.0)
+        for (int k = 0; k < o.vanes.count; ++k)
+        {
+            const double a = o.vanes.rotationDeg + 360.0 * k / o.vanes.count + 90.0;
+            if (angleDiffDeg(a, angleDeg) < kTol || angleDiffDeg(a + 180.0, angleDeg) < kTol)
+                return o.vanes.widthMm;
+        }
+    for (const PsfStrut &st : o.struts)
+        if (st.widthMm > 0.0 && (angleDiffDeg(st.normalDeg, angleDeg) < kTol || angleDiffDeg(st.normalDeg + 180.0, angleDeg) < kTol))
+            return st.widthMm;
+    return 0.0;
 }
 
 PsfResult fail(const char *why)
@@ -610,7 +709,9 @@ PsfResult buildPsf(const PsfBuildParams &p)
     const double tDiff = 0.5 * lamMin * 1e-6 / D * kArcsecPerRad;
     const double seeing = std::max(0.0, p.seeing.fwhmArcsec);
     const double target = seeing > 0.0 ? std::max(tDiff, seeing / 6.0) : tDiff;
-    const int S = oddCeil(p.plateScaleArcsec / target);
+    // S is capped so the grid always spans at least +-8 pixels: past the cap (a core thousands of times under a
+    // pixel) M takes up the rest, and all but the middle of the seeing grid comes from the wing model.
+    const int S = std::min(oddCeil(p.plateScaleArcsec / target), (n / 16) | 1);
     const double dDet = p.plateScaleArcsec / S;
     const int M = oddCeil(dDet / tDiff);
     const double dFine = dDet / M;
@@ -632,15 +733,25 @@ PsfResult buildPsf(const PsfBuildParams &p)
     const int rfi = n / 2 - 1;
     std::vector<double> fineRad = radialMean(fine.data, n);
     const int aLo = static_cast<int>(kAnchorLo * rfi), aHi = static_cast<int>(kMeasuredFrac * rfi);
-    double pA = anchorMean(fineRad, aLo, aHi, 3.0) * dFine; // p(r) = pA / r^3 per arcsec^2, r in arcsec
+    const double rSpikeMin = 8.0 * lamOverD; // arcsec: inside this a spike is not told from the rings
+    std::vector<double> sCos, sSin;
 
     std::vector<double> spikeAngles;
     std::vector<std::vector<double>> spikeLine; // per spike, energy per arcsec at u = k fine samples
-    std::vector<double> spikeB;                 // line(u) = B / u^2, u in arcsec
-    if (p.describeWings)
+    std::vector<SpikeModel> spikeModel;         // the spike beyond the fine grid, u in arcsec
+    const std::vector<double> &lams = p.band.wavelengthNm;
+    if (p.describeWings || M > 1)
     {
         spikeAngles = psfFindSpikes(fine);
-        const int W = std::max(2, static_cast<int>(std::ceil(3.0 * lamOverD / dFine)));
+        // Half-width of the strip a spike is summed over: 5 lambda / D holds 97% of the spike of a vane D / 3 long.
+        const int W = std::max(2, static_cast<int>(std::ceil(5.0 * lamOverD / dFine)));
+        for (double a : spikeAngles)
+        {
+            sCos.push_back(std::cos(a * kDeg));
+            sSin.push_back(std::sin(a * kDeg));
+        }
+        if (!spikeAngles.empty())
+            fineRad = radialMean(fine.data, n, sCos, sSin, W, rSpikeMin / dFine); // the halo between the spikes
         for (double angDeg : spikeAngles)
         {
             const double ca = std::cos(angDeg * kDeg), sa = std::sin(angDeg * kDeg);
@@ -655,10 +766,31 @@ PsfResult buildPsf(const PsfBuildParams &p)
                 }
                 line[static_cast<size_t>(k)] = std::max(0.0, acc) / dFine;
             }
-            spikeB.push_back(anchorMean(line, aLo, aHi, 2.0) * dFine * dFine);
+            SpikeModel model;
+            model.b = anchorMean(line, aLo, aHi, 2.0) * dFine * dFine;
+            model.widthMm = spikeSourceWidth(p.optics, angDeg);
+            if (model.widthMm > 0.0)
+            {
+                // Fitted over the whole measured spike, not the outer anchor ring alone: the ring can sit on a null
+                // of the envelope, where what is left in the strip is not the vane's light.
+                double num = 0.0, den = 0.0;
+                const int kLo = std::min(std::max(1, static_cast<int>(2.0 * rSpikeMin / dFine)), aLo);
+                for (int k = kLo; k <= std::min(aHi, rfi); ++k)
+                {
+                    num += line[static_cast<size_t>(k)];
+                    den += slitEnvelope(model.widthMm, k * dFine, lams);
+                }
+                if (den > 0.0)
+                    model.amp = num / den;
+                else
+                    model.widthMm = 0.0;
+            }
+            spikeModel.push_back(model);
             spikeLine.push_back(std::move(line));
         }
     }
+
+    double pA = anchorMean(fineRad, aLo, aHi, 3.0) * dFine; // halo p(r) = pA / r^3 per arcsec^2, r in arcsec
 
     // ---- Seeing grid ----
     std::vector<double> det;
@@ -671,12 +803,6 @@ PsfResult buildPsf(const PsfBuildParams &p)
         det.assign(static_cast<size_t>(n) * n, 0.0);
         const int hm = (M - 1) / 2;
         const int J = (n / 2 - 1 - hm) / M;
-        std::vector<double> sCos, sSin;
-        for (double a : spikeAngles)
-        {
-            sCos.push_back(std::cos(a * kDeg));
-            sSin.push_back(std::sin(a * kDeg));
-        }
         psfParallelFor(n, [&](int j) {
             const int dy = j - c;
             for (int i = 0; i < n; ++i)
@@ -706,7 +832,7 @@ PsfResult buildPsf(const PsfBuildParams &p)
                         const double t = -x * sSin[s] + y * sCos[s];
                         const double wt = 1.0 - std::fabs(t) / dDet;
                         if (wt > 0.0)
-                            v += spikeB[s] / (u * u) * dDet * wt;
+                            v += spikeModel[s].eval(u, lams) * dDet * wt;
                     }
                 }
                 det[static_cast<size_t>(j) * n + i] = v;
@@ -719,8 +845,8 @@ PsfResult buildPsf(const PsfBuildParams &p)
     // the energy through the pupil, so every number downstream is a fraction of the whole PSF.
     const double rDet = (n / 2 - 1) * dDet;
     double tail = 2.0 * kPi * pA / rDet;
-    for (double b : spikeB)
-        tail += b / rDet;
+    for (const SpikeModel &m : spikeModel)
+        tail += m.tail(rDet, lams);
     res.wings.energyBeyondGrid = tail;
 
     // ---- Moffat seeing ----
@@ -879,12 +1005,17 @@ PsfResult buildPsf(const PsfBuildParams &p)
     if (p.describeWings)
     {
         PsfWings &w = res.wings;
-        const std::vector<double> detRad = radialMean(det, n);
+        w.spikeSourceWidthMm.resize(spikeAngles.size());
+        for (size_t s = 0; s < spikeAngles.size(); ++s)
+            w.spikeSourceWidthMm[s] = spikeModel[s].widthMm;
+        // The published halo leaves the spikes out as well (they are drawn from their line densities); after
+        // seeing a spike is wider by about the seeing FWHM.
+        const double stripArcsec = 5.0 * lamOverD + 1.5 * seeing;
+        const std::vector<double> detRad = radialMean(det, n, sCos, sSin, stripArcsec / dDet, (rSpikeMin + 1.5 * seeing) / dDet);
         const int dLo = static_cast<int>(kAnchorLo * rfi), dHi = static_cast<int>(kMeasuredFrac * rfi);
         const double pDet = anchorMean(detRad, dLo, dHi, 3.0) * dDet;
         const double rMeasured = kMeasuredFrac * rfi * dDet;
         const double rSpikeMeasured = kMeasuredFrac * rfi * dFine;
-        const double rSpikeMin = 4.0 * lamOverD;
         const double rMax = std::max(p.wingMaxRadiusArcsec > 0.0 ? p.wingMaxRadiusArcsec : 4096.0 * p.plateScaleArcsec,
                                      2.0 * rMeasured);
         const double r0 = 0.5 * dDet;
@@ -915,7 +1046,7 @@ PsfResult buildPsf(const PsfBuildParams &p)
             {
                 double l = 0.0;
                 if (r > rSpikeMeasured)
-                    l = spikeB[s] / (r * r);
+                    l = spikeModel[s].eval(r, lams);
                 else if (r >= rSpikeMin)
                     l = meanOver(spikeLine[s], r / 1.1 / dFine, r * 1.1 / dFine);
                 w.spikes[s].lineDensity[static_cast<size_t>(i)] = static_cast<float>(l);

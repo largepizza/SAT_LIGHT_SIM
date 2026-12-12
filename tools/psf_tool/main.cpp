@@ -173,6 +173,116 @@ void testStrehl()
     }
 }
 
+// A spike's line density against Babinet: a vane of width w and length L scatters w^2 L / (lambda A) sinc^2(w t /
+// lambda) per radian along each of its two spikes (A: open pupil area); opposite vanes share a spike pair.
+void testSpikeLine()
+{
+    PsfBuildParams p;
+    p.optics.apertureMm = 200.0;
+    p.optics.obstruction = 0.25;
+    p.optics.vanes.count = 4;
+    p.optics.vanes.widthMm = 2.0;
+    p.band = PsfBand::flat(500.0, 600.0, 5);
+    p.plateScaleArcsec = 0.25;
+    p.wingMaxRadiusArcsec = 3600.0;
+    const PsfResult r = buildPsf(p);
+    const double R = 100.0, L = R * (1.0 - 0.25), w = 2.0;
+    const double area = kPi * R * R * (1.0 - 0.25 * 0.25) - 4.0 * w * L;
+    const double lamOverD = 550e-6 / 200.0 * kArcsecPerRad;
+    const double knee = 550e-6 / w * kArcsecPerRad; // lambda / w: the first null of the envelope
+    const double rMeasured = 0.65 * (r.gridSize / 2 - 1) * r.fineScaleArcsec;
+    std::vector<double> in, out;
+    for (size_t i = 0; r.ok && !r.wings.spikes.empty() && i < r.wings.radiusArcsec.size(); ++i)
+    {
+        const double rr = r.wings.radiusArcsec[i];
+        if (rr < 16.0 * lamOverD)
+            continue;
+        double expect = 0.0;
+        for (int k = 0; k < 5; ++k)
+        {
+            const double lam = (500.0 + 100.0 * (k + 0.5) / 5.0) * 1e-6;
+            double env = 0.0;
+            for (int j = 0; j < 16; ++j)
+            {
+                const double x = w * (rr / kArcsecPerRad) / lam * (1.0 / 1.1 + (1.1 - 1.0 / 1.1) * (j + 0.5) / 16.0);
+                env += std::pow(std::sin(kPi * x) / (kPi * x), 2.0) / 16.0;
+            }
+            expect += 2.0 * w * w * L / (lam * area) * env / kArcsecPerRad / 5.0;
+        }
+        for (const PsfSpike &sp : r.wings.spikes)
+        {
+            if (rr <= 0.7 * knee)
+                in.push_back(sp.lineDensity[i] / expect);
+            else if (rr > rMeasured)
+                out.push_back(sp.lineDensity[i] / expect);
+        }
+    }
+    auto stats = [](std::vector<double> &v, double &lo, double &med, double &hi) {
+        std::sort(v.begin(), v.end());
+        lo = v.empty() ? 0.0 : v.front();
+        hi = v.empty() ? 0.0 : v.back();
+        med = v.empty() ? 0.0 : v[v.size() / 2];
+    };
+    double inLo, inMed, inHi, outLo, outMed, outHi;
+    stats(in, inLo, inMed, inHi);
+    stats(out, outLo, outMed, outHi);
+    check("spike line density", r.ok && r.wings.spikes.size() == 4 && in.size() > 8 && out.size() > 8 && inLo > 0.8 && inHi < 1.2 && outLo > 0.75 && outHi < 1.25 &&
+                                    std::fabs(outMed - 1.0) < 0.15,
+          "4 vanes of 2 mm, ratio to Babinet: measured part (16 lambda/D to 0.7 lambda/w) %.2f..%.2f median %.2f; extrapolated (%.0f\" to %.0f\") %.2f..%.2f median %.2f",
+          inLo, inHi, inMed, rMeasured, r.ok ? r.wings.radiusArcsec.back() : 0.0, outLo, outHi, outMed);
+}
+
+void testMasks()
+{
+    // Hexagonal segments (flat-top): spikes across the segment edges, at 30 + 60 k degrees.
+    PsfOptics o;
+    o.apertureMm = 6600.0;
+    o.mask.kind = PsfMaskKind::HexSegments;
+    o.mask.hexFlatMm = 1320.0;
+    o.mask.hexGapMm = 7.0;
+    o.mask.hexRings = 2;
+    o.mask.hexOmitCentre = true;
+    const double lamOverD = 2000.0 * 1e-6 / o.apertureMm * kArcsecPerRad;
+    const std::vector<double> spikes = psfFindSpikes(psfDiffractionGrid(o, PsfBand::mono(2000.0), lamOverD / 2.0, 1024));
+    double worst = 0.0;
+    for (double a : spikes)
+    {
+        double best = 1e9;
+        for (int k = 0; k < 6; ++k)
+            best = std::min(best, angDiff(a, 30.0 + 60.0 * k));
+        worst = std::max(worst, best);
+    }
+    check("hex segments -> 6 spikes", spikes.size() == 6 && worst < 1.0, "found %d, worst angle error %.2f deg", static_cast<int>(spikes.size()), worst);
+
+    // Transmission image: uniform grey changes nothing but the throughput; a disc of half the diameter doubles the FWHM.
+    PsfBuildParams p;
+    p.optics.apertureMm = 100.0;
+    p.plateScaleArcsec = 0.1;
+    p.wideSize = 0;
+    p.describeWings = false;
+    p.coreSize = 31;
+    const PsfResult clear = buildPsf(p);
+    PsfBuildParams g = p;
+    g.optics.transmission.width = g.optics.transmission.height = 8;
+    g.optics.transmission.data.assign(64, 0.5f);
+    const PsfResult grey = buildPsf(g);
+    double diff = 0.0;
+    for (size_t i = 0; clear.ok && grey.ok && i < clear.core.data.size(); ++i)
+        diff = std::max(diff, static_cast<double>(std::fabs(clear.core.data[i] - grey.core.data[i])));
+    PsfBuildParams d = p;
+    const int n = 400;
+    d.optics.transmission.width = d.optics.transmission.height = n;
+    d.optics.transmission.data.assign(static_cast<size_t>(n) * n, 0.0f);
+    for (int j = 0; j < n; ++j)
+        for (int i = 0; i < n; ++i)
+            if (std::hypot(i - (n - 1) * 0.5, j - (n - 1) * 0.5) < 0.25 * n)
+                d.optics.transmission.data[static_cast<size_t>(j) * n + i] = 1.0f;
+    const PsfResult half = buildPsf(d);
+    check("transmission image", clear.ok && grey.ok && half.ok && diff < 1e-6 && std::fabs(half.fwhmArcsec / (2.0 * clear.fwhmArcsec) - 1.0) < 0.03,
+          "uniform 0.5 grey: max kernel diff %.1e; half-diameter disc: FWHM %.4f\" vs 2 x %.4f\" (err %+.2f%%)", diff, half.fwhmArcsec,
+          clear.fwhmArcsec, (half.fwhmArcsec / (2.0 * clear.fwhmArcsec) - 1.0) * 100.0);
+}
+
 PsfBuildParams sct(double seeing)
 {
     PsfBuildParams p;
@@ -308,6 +418,13 @@ void testRegimes()
           "%s core %d (centre pixel %.4f), S=%d M=%d, wide %d px, spikes %d, profile to %.0f\" (measured to %.0f\"), %.0f ms", b.error, b.core.size,
           centre, b.subSamples, b.fineFactor, b.wide.size, static_cast<int>(b.wings.spikes.size()), nr ? b.wings.radiusArcsec[nr - 1] : 0.0f,
           b.wings.measuredRadiusArcsec, b.buildMs);
+    // Past any real instrument: an 8 m aperture at 88"/px. The core is 1e4 times under a pixel; the build still answers.
+    PsfBuildParams absurd = rubin;
+    absurd.plateScaleArcsec = 88.0;
+    const PsfResult z = buildPsf(absurd);
+    const float zc = z.ok ? z.core.data[static_cast<size_t>(z.core.size / 2) * z.core.size + z.core.size / 2] : 0.0f;
+    check("degenerate scale", z.ok && zc > 0.99f, "%s 8.36 m at 88\"/px: core %d, centre pixel %.5f, S=%d M=%d, %.0f ms", z.error, z.core.size, zc,
+          z.subSamples, z.fineFactor, z.buildMs);
     if (b.ok && nr > 0)
     {
         // The radial profile integrates to ~1 and falls monotonically in the extrapolated part.
@@ -318,7 +435,11 @@ void testRegimes()
             e += 0.5 * (b.wings.radial[i - 1] * r0 + b.wings.radial[i] * r1) * 2.0 * kPi * (r1 - r0);
         }
         e += b.wings.radial[0] * kPi * b.wings.radiusArcsec[0] * b.wings.radiusArcsec[0];
-        check("wing profile integral", std::fabs(e - 1.0) < 0.1, "integral of the radial profile %.4f (trapezoid on 96 log radii)", e);
+        double sp = 0.0;
+        for (const PsfSpike &s : b.wings.spikes)
+            for (size_t i = 1; i < nr; ++i)
+                sp += 0.5 * (s.lineDensity[i - 1] + s.lineDensity[i]) * (b.wings.radiusArcsec[i] - b.wings.radiusArcsec[i - 1]);
+        check("wing description integral", std::fabs(e + sp - 1.0) < 0.02, "halo %.4f + spikes %.4f = %.4f of the energy (trapezoid on 96 log radii)", e, sp, e + sp);
     }
 }
 
@@ -370,6 +491,8 @@ int selftest()
     testKernels();
     testSeeing();
     testWingAsymptote();
+    testSpikeLine();
+    testMasks();
     testRegimes();
     testFieldSet();
     testTiming();
