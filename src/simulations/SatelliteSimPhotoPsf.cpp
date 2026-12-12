@@ -9,6 +9,7 @@
 
 #include <complex>
 #include <future>
+#include <atomic>
 #include <sstream>
 
 using namespace satphoto;
@@ -507,6 +508,9 @@ struct SatelliteSim::PhotoState::PsfGpu
     std::unordered_map<uint64_t, size_t> farResAt;
     double farResE = 0.0;
     double wingDepositedE[2] = {0.0, 0.0}, wingLostE = 0.0, wingLayerE = 0.0, wingMs = 0.0, beyondReachE = 0.0, allE = 0.0;
+    // Non-finite values the wing flush met and dropped (halo table entries, far-remainder cells, layer pixels). Never
+    // expected: each is a bug upstream. The first of an exposure is logged with its inputs; the sky gate wants 0.
+    int wingNonFinite = 0;
     void wingDeposit(int grid, double x0, double y0, double x1, double y1, const double e[3], int bands)
     {
         const double L = std::hypot(x1 - x0, y1 - y0);
@@ -858,6 +862,7 @@ void SatelliteSim::PhotoState::beginPsf(SatelliteSim &sim)
     G.wingFlushed = false;
     G.wingAny[0] = G.wingAny[1] = false;
     G.wingDepositedE[0] = G.wingDepositedE[1] = G.wingLostE = G.wingLayerE = G.wingMs = G.beyondReachE = G.allE = G.farResE = 0.0;
+    G.wingNonFinite = 0;
     G.farRes.clear();
     G.farResAt.clear();
     G.wingW = (int)std::ceil((tw + 2.0 * kWingReachPx) / kWingQ);
@@ -983,12 +988,32 @@ bool SatelliteSim::PhotoState::psfWingFlush()
             const int nr = (int)kFarMaxPx + 2;
             haloPx.resize((size_t)nr);
             for (int r = 0; r < nr; ++r)
-                haloPx[(size_t)r] = r < 1 ? 0.0f : (float)(k.plate * k.plate * lnInterp(k.wings->radiusArcsec, k.wings->radial, r * k.plate));
+            {
+                const double h = r < 1 ? 0.0 : k.plate * k.plate * lnInterp(k.wings->radiusArcsec, k.wings->radial, r * k.plate);
+                if (!std::isfinite(h) && G.wingNonFinite++ == 0)
+                {
+                    const std::vector<float> &xs = k.wings->radiusArcsec, &ys = k.wings->radial;
+                    const size_t i = std::min((size_t)(std::upper_bound(xs.begin(), xs.end(), (float)(r * k.plate)) - xs.begin()), xs.size() - 1);
+                    std::ostringstream m;
+                    m << "photo: PSF wing flush: non-finite halo at r " << r << " px (band " << b << ", plate " << k.plate << ", table " << xs.size()
+                      << " entries; at " << i << ": x " << (i ? xs[i - 1] : 0.0f) << ".." << xs[i] << ", y " << (i ? ys[i - 1] : 0.0f) << ".." << ys[i] << ")";
+                    Log::line(m.str());
+                }
+                haloPx[(size_t)r] = std::isfinite(h) ? (float)h : 0.0f;
+            }
             farLow.assign((size_t)fw * fh, 0.0);
             const double box = k.boxHalf + 0.5;
+            std::atomic<int> badCells{0};
             for (const PsfGpu::FarRes &f : G.farRes)
             {
                 if (!(f.e[b] > 0.0)) continue;
+                if (!std::isfinite(f.x) || !std::isfinite(f.y) || !std::isfinite(f.reach) || !std::isfinite(f.e[b]))
+                {
+                    if (G.wingNonFinite++ == 0)
+                        Log::line("photo: PSF wing flush: non-finite far remainder (x " + std::to_string(f.x) + ", y " + std::to_string(f.y) +
+                                  ", reach " + std::to_string(f.reach) + ", e " + std::to_string(f.e[b]) + ")");
+                    continue;
+                }
                 const double rIn = 0.8 * f.reach, amp = f.e[b] * kFarQ * kFarQ;
                 photo::psfParallelFor(fh, [&](int cy) {
                     const double dy = (cy - 0.5) * kFarQ - f.y;
@@ -998,13 +1023,21 @@ bool SatelliteSim::PhotoState::psfWingFlush()
                         if (r <= rIn || r >= kFarMaxPx || std::max(std::abs(dx), std::abs(dy)) < box) continue;
                         const double t = std::min((r - rIn) / (f.reach - rIn), 1.0), w = t * t * (3.0 - 2.0 * t);
                         const int ir = (int)r;
-                        farLow[(size_t)cy * fw + cx] += amp * w * (haloPx[(size_t)ir] + (haloPx[(size_t)ir + 1] - haloPx[(size_t)ir]) * (r - ir));
+                        const double c = amp * w * (haloPx[(size_t)ir] + (haloPx[(size_t)ir + 1] - haloPx[(size_t)ir]) * (r - ir));
+                        if (std::isfinite(c)) farLow[(size_t)cy * fw + cx] += c;
+                        else badCells.fetch_add(1, std::memory_order_relaxed);
                     }
                 });
+            }
+            if (const int nbad = badCells.load())
+            {
+                if (G.wingNonFinite == 0) Log::line("photo: PSF wing flush: " + std::to_string(nbad) + " non-finite far-remainder cells (band " + std::to_string(b) + ")");
+                G.wingNonFinite += nbad;
             }
         }
         float *out = img.data() + plane * (size_t)b;
         std::vector<double> rowSum((size_t)th, 0.0);
+        std::atomic<int> badPx{0};
         photo::psfParallelFor((int)th, [&](int y) {
             const double v = (y + 0.5 + kWingReachPx) / kWingQ - 0.5;
             const int iy = std::clamp((int)std::floor(v), 0, gh - 2);
@@ -1025,11 +1058,21 @@ bool SatelliteSim::PhotoState::psfWingFlush()
                     const double *q0 = &farLow[(size_t)jy * fw + jx], *q1 = q0 + fw;
                     val += ((q0[0] * (1.0 - gx) + q0[1] * gx) * (1.0 - gy) + (q1[0] * (1.0 - gx) + q1[1] * gx) * gy) / (kFarQ * kFarQ);
                 }
+                if (!std::isfinite(val))
+                {
+                    badPx.fetch_add(1, std::memory_order_relaxed);
+                    val = 0.0;
+                }
                 out[(size_t)y * tw + x] = (float)val;
                 acc += val;
             }
             rowSum[(size_t)y] = acc;
         });
+        if (const int nbad = badPx.load())
+        {
+            if (G.wingNonFinite == 0) Log::line("photo: PSF wing flush: " + std::to_string(nbad) + " non-finite layer pixels (band " + std::to_string(b) + ")");
+            G.wingNonFinite += nbad;
+        }
         if (b == 0)
             for (double v : rowSum) total += v;
     }
@@ -1479,7 +1522,7 @@ nlohmann::json SatelliteSim::PhotoState::psfJson() const
                       {"has_wide", G.hasWide}, {"has_far", G.hasFar}};
         j["wing"] = {{"on", G.hasWing && s.wing}, {"cell_px", kWingQ}, {"reach_px", kWingReachPx}, {"grid", {G.wingW, G.wingH}},
                      {"core_tier_e", G.wingDepositedE[0]}, {"wide_tier_e", G.wingDepositedE[1]}, {"outside_grid_e", G.wingLostE},
-                     {"layer_e", G.wingLayerE}, {"fft_n", G.wingFftN}, {"far_remainder_sources", G.farRes.size()}, {"beyond_far_reach_e", G.beyondReachE}, {"sources_e", G.allE}, {"ms", G.wingMs}};
+                     {"layer_e", G.wingLayerE}, {"fft_n", G.wingFftN}, {"far_remainder_sources", G.farRes.size()}, {"nonfinite", G.wingNonFinite}, {"beyond_far_reach_e", G.beyondReachE}, {"sources_e", G.allE}, {"ms", G.wingMs}};
     }
     return j;
 }

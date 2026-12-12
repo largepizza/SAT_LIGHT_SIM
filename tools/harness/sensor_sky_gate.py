@@ -546,6 +546,20 @@ def measure(run, skytool):
     else:
         rows.append({"check": "PSF tiers: threshold scale", "pass": False, "note": "no tracked exposure with the pupil PSF"})
 
+    # ── finite frames: the PSF wing flush drops (and logs) any non-finite halo value it meets, and every dump is free
+    #    of NaN / inf. An M13 frame once carried 52 NaN far-remainder cells, intermittently ──
+    wings = [r["sensor"]["psf"]["wing"] for c, r, ok, _ in res
+             if c.startswith("sensor expose") and ok and "wing" in r.get("sensor", {}).get("psf", {})]
+    nf = sum(int(w.get("nonfinite", 0)) for w in wings)
+    row("PSF wing flush: non-finite values met over %d exposures (the app log names the first)" % len(wings),
+        nf, 0, 0, "values", rel=False)
+    bad_px, dumps = 0, 0
+    for fn in sorted(os.listdir(os.path.join(run, "captures"))):
+        if fn.endswith(".f32"):
+            bad_px += int((~np.isfinite(np.fromfile(os.path.join(run, "captures", fn), dtype="<f4"))).sum())
+            dumps += 1
+    row("non-finite pixels over %d dumps" % dumps, bad_px, 0, 0, "px", rel=False)
+
     blend = before(lambda c: "file=m57_on" in c, "sensor stats")
     comp = before(lambda c: "file=m57_compute" in c, "sensor stats")
     if blend and comp:
