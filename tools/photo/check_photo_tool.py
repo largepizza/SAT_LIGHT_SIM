@@ -121,6 +121,15 @@ def check_structure(d, man):
           f"plane 1 (x 1, top row) {data[1, h - 1, 1]}, plane 2 bottom-right {data[2, 0, w - 1]:.3e}")
 
 
+    m = man["rgb_u16"]
+    data = fits.getdata(d / m["file"])
+    means = [float(((data[k].astype(np.float64) - m["bias"]) * m["gain"]).mean()) for k in range(3)]
+    check(data.shape == (3, m["height"], m["width"]) and data.dtype == np.uint16
+          and all(abs(a - b) < 3.0 for a, b in zip(means, m["plane_means_e"])),
+          f"sub_rgb_u16: shape {data.shape}, dtype {data.dtype}, plane means "
+          f"{means[0]:.1f} / {means[1]:.1f} / {means[2]:.1f} e- (R / G / B = 1000 / 2000 / 3000)")
+
+
 def check_wcs(d, man):
     print("WCS against astropy.wcs (tolerance 1e-3 px)")
     for case in man["wcs"]:

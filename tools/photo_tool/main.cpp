@@ -2,12 +2,14 @@
 //   cmake --build build --config Release --target PhotoTool
 //   build/Release/PhotoTool.exe selftest            the library's own checks, with numbers; exit code = failures
 //   build/Release/PhotoTool.exe demo <folder>       example FITS files + manifest.json (what each file must hold)
+//   build/Release/PhotoTool.exe bench               timings at real frame sizes
 // tools/photo/check_photo_tool.py runs both and checks the demo files in astropy.
 #include "photo/FitsWriter.h"
 #include "photo/SensorModel.h"
 #include "photo/Stack.h"
 #include "photo/Wcs.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdarg>
@@ -16,6 +18,7 @@
 #include <cstring>
 #include <filesystem>
 #include <string>
+#include <thread>
 #include <vector>
 
 using namespace photo;
@@ -538,6 +541,11 @@ void testWcs()
     Wcs::rasterToFits(0.5, 0.5, 801, fx, fy);
     Wcs::fitsToRaster(fx, fy, 801, rx, ry);
     check(fx == 1.0 && fy == 801.0 && rx == 0.5 && ry == 0.5, "raster top-left pixel centre (0.5, 0.5) is FITS (1, %g)", fy);
+    w.rasterToSky(500.5, 400.5, ra, dec);
+    const bool back = w.skyToRaster(ra, dec, rx, ry);
+    check(back && std::fabs(ra - 100.0) < 1e-12 && std::fabs(dec - 30.0) < 1e-12 && std::fabs(rx - 500.5) < 1e-9 &&
+              std::fabs(ry - 400.5) < 1e-9,
+          "rasterToSky / skyToRaster: the raster centre (500.5, 400.5) of 1001 x 801 is the boresight and comes back");
 }
 
 struct Moments
@@ -804,6 +812,21 @@ void testSensor()
                   std::fabs(hotExcess / hot - 40.0 * 30.0) < 4.0 * 1200.0 / std::sqrt(static_cast<double>(hot)),
               "hot pixels: %zu of %zu (%.3e, asked 1e-3), mean excess %.0f e- (model %.0f = 40 e-/s x 30 s, clipped at the well)",
               hot, plane, hotShare, hotExcess / hot, 1200.0);
+        // Three full planes (no mosaic): each plane carries its own band.
+        p.bayerRggb = false;
+        p.hotPixelFraction = 0.0;
+        RawFrame full;
+        simulateFrame(p, rgb.data(), 5, full);
+        double pm[3] = {0, 0, 0};
+        for (int b = 0; b < 3; ++b)
+        {
+            for (size_t i = 0; i < plane; ++i)
+                pm[b] += aduToElectrons(p, full.adu[b * plane + i]);
+            pm[b] /= static_cast<double>(plane);
+        }
+        check(full.planes == 3 && full.adu.size() == 3 * plane && std::fabs(pm[0] - 1000.0 - dark) < 0.5 &&
+                  std::fabs(pm[1] - 2000.0 - dark) < 0.5 && std::fabs(pm[2] - 3000.0 - dark) < 0.5,
+              "3 bands without a mosaic: 3 planes out, means %.2f / %.2f / %.2f e-", pm[0], pm[1], pm[2]);
         check(std::strcmp(bayerPatternBottomUp(480), "GBRG") == 0 && std::strcmp(bayerPatternBottomUp(481), "RGGB") == 0,
               "BAYERPAT as stored bottom-up: GBRG for an even height, RGGB for an odd one");
     }
@@ -1158,6 +1181,33 @@ int demo(const std::filesystem::path &dir)
                      p.width, p.height, bayerPatternBottomUp(p.height));
     }
 
+    // ---- A colour sub as three 16-bit planes ----
+    {
+        SensorParams p;
+        p.width = 96;
+        p.height = 64;
+        p.bands = 3;
+        p.exposureS = 5.0;
+        p.readNoiseE = 2.0;
+        p.gainEPerAdu = 0.5;
+        p.biasAdu = 200.0;
+        p.seed = 7;
+        const size_t plane = static_cast<size_t>(p.width) * p.height;
+        std::vector<float> rgb(plane * 3);
+        for (int b = 0; b < 3; ++b)
+            for (size_t i = 0; i < plane; ++i)
+                rgb[b * plane + i] = 1000.0f * (b + 1);
+        RawFrame f;
+        simulateFrame(p, rgb.data(), 0, f);
+        FitsHeader hd;
+        sensorCards(hd, p);
+        writeU16(dir / "sub_rgb_u16.fits", f.adu, p.width, p.height, f.planes, hd);
+        std::fprintf(mf,
+                     "  \"rgb_u16\": {\"file\": \"sub_rgb_u16.fits\", \"width\": %d, \"height\": %d, \"gain\": %.2f, "
+                     "\"bias\": %.1f, \"plane_means_e\": [1000.0, 2000.0, 3000.0]},\n",
+                     p.width, p.height, p.gainEPerAdu, p.biasAdu);
+    }
+
     // ---- The stack scene: 20 subs with WCS, the stacks, the rejected light, the truth sidecar ----
     {
         StackScene s;
@@ -1283,14 +1333,87 @@ int demo(const std::filesystem::path &dir)
     return g_demoOk ? 0 : 1;
 }
 
+// Timings at real frame sizes, for sizing the app side.
+int bench()
+{
+    using clock = std::chrono::steady_clock;
+    auto ms = [](clock::time_point t0) { return std::chrono::duration<double, std::milli>(clock::now() - t0).count(); };
+    const unsigned hw = std::max(std::thread::hardware_concurrency(), 1u);
+    SensorParams p;
+    p.width = 6248;
+    p.height = 4176;
+    p.exposureS = 10.0;
+    p.darkEPerS = 0.05;
+    p.readNoiseE = 1.5;
+    p.gainEPerAdu = 0.25;
+    p.biasAdu = 500.0;
+    const size_t count = static_cast<size_t>(p.width) * p.height;
+    const double levels[3] = {5.0, 300.0, 5000.0};
+    for (double level : levels)
+        for (int threads : {1, static_cast<int>(hw)})
+        {
+            std::vector<float> flat(count, static_cast<float>(level));
+            RawFrame f;
+            p.threads = threads;
+            const auto t0 = clock::now();
+            simulateFrame(p, flat.data(), 0, f);
+            const double t = ms(t0);
+            std::printf("simulateFrame 6248 x 4176 (26.1 Mpx), %6.0f e-, %2d thread(s): %7.1f ms  (%.0f Mpx/s)\n", level,
+                        threads, t, count / 1e6 / (t / 1e3));
+        }
+    {
+        const int w = 2048, h = 2048, n = 20;
+        const size_t c = static_cast<size_t>(w) * h;
+        std::vector<std::vector<float>> frames(n, std::vector<float>(c));
+        Rng rng(5);
+        for (std::vector<float> &fr : frames)
+            for (float &v : fr)
+                v = static_cast<float>(400.0 + 20.0 * rng.normal());
+        std::vector<const float *> ptrs;
+        for (const std::vector<float> &fr : frames)
+            ptrs.push_back(fr.data());
+        std::vector<float> out(c), rej(c);
+        for (int threads : {1, static_cast<int>(hw)})
+        {
+            auto t0 = clock::now();
+            stackMean(ptrs.data(), n, c, out.data(), threads);
+            const double tMean = ms(t0);
+            SigmaClipParams cp;
+            cp.threads = threads;
+            t0 = clock::now();
+            stackSigmaClip(ptrs.data(), n, c, cp, out.data(), rej.data());
+            std::printf("20 x 2048 x 2048 (4.2 Mpx), %2d thread(s): stackMean %6.1f ms, stackSigmaClip %7.1f ms\n", threads,
+                        tMean, ms(t0));
+        }
+        LiveStack live;
+        live.reset(c, LiveStackParams());
+        const auto t0 = clock::now();
+        for (int f = 0; f < n; ++f)
+            live.add(ptrs[f]);
+        std::printf("LiveStack::add 2048 x 2048, 1 thread: %.1f ms a frame\n", ms(t0) / n);
+        std::vector<uint16_t> raw(c, 1234);
+        std::vector<uint8_t> bytes;
+        FitsImageView v;
+        v.data = raw.data();
+        v.width = w;
+        v.height = h;
+        const auto t1 = clock::now();
+        fitsEncode(v, FitsHeader(), bytes);
+        std::printf("fitsEncode u16 2048 x 2048: %.1f ms, %.1f MB\n", ms(t1), bytes.size() / 1e6);
+    }
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char **argv)
 {
+    if (argc >= 2 && !std::strcmp(argv[1], "bench"))
+        return bench();
     if (argc >= 2 && !std::strcmp(argv[1], "selftest"))
         return selftest();
     if (argc >= 3 && !std::strcmp(argv[1], "demo"))
         return demo(std::filesystem::path(argv[2]));
-    std::fprintf(stderr, "usage: PhotoTool selftest\n       PhotoTool demo <folder>\n");
+    std::fprintf(stderr, "usage: PhotoTool selftest\n       PhotoTool demo <folder>\n       PhotoTool bench\n");
     return 2;
 }

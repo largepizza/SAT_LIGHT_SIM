@@ -67,6 +67,22 @@ struct Wcs
     bool skyToPixel(double raDeg, double decDeg, double &x, double &y) const;
     void pixelToSky(double x, double y, double &raDeg, double &decDeg) const; // RA in [0, 360)
 
+    // The same two in the app's top-down raster coordinates (pixel centres at +0.5); needs `height` set.
+    bool skyToRaster(double raDeg, double decDeg, double &rx, double &ry) const
+    {
+        double fx, fy;
+        if (!skyToPixel(raDeg, decDeg, fx, fy))
+            return false;
+        fitsToRaster(fx, fy, height, rx, ry);
+        return true;
+    }
+    void rasterToSky(double rx, double ry, double &raDeg, double &decDeg) const
+    {
+        double fx, fy;
+        rasterToFits(rx, ry, height, fx, fy);
+        pixelToSky(fx, fy, raDeg, decDeg);
+    }
+
     double arcsecPerPixel() const; // sqrt(|det CD|) * 3600
     // CTYPE, CUNIT, CRVAL, CRPIX, CD, LONPOLE, RADESYS, and the SIP cards when enabled.
     void writeCards(FitsHeader &header) const;
