@@ -7,7 +7,7 @@ never through the app's:
 
   electrons   the light the nebulae add = sum over lines of R x 0.018704 x arcsec^2/px x A x tau x QE x T(line)
               x cos^3(field angle): the frame total (1 %), a 4 x 3 grid of boxes or annuli (3 %), every pixel
-              M42 + the Horsehead field on widefield (three bands, two layers overlapping, minified 3.8 x),
+              the Orion field on widefield (three bands, the 3120 px layer over the underlay, minified 3.8 x),
               the eastern Veil on smartscope (three bands, magnified 3.3 x), M27 on sct8 (V, magnified 3.9 x)
   position    the app's image cross-correlated with the reference at the same centre / roll / scale: the offset
               (0.5 px), at roll 0 and at a second roll, for the M42 field and the Veil
@@ -16,6 +16,9 @@ never through the app's:
   moving      M27 under a fixed mount (stamps of a raster with a margin) adds what it adds tracked (0.2 %)
   filter      sct8 + filter=ha: the layer's H-alpha alone, a V = 10 star through 7 nm of continuum (2 %),
               the sky down by the bandwidth (1 %)
+  underlay    every frame above holds the all-sky H-alpha underlay under its layers (the reader's composite with
+              underlay=True); the Orion field again with underlay=0 (each layer minus background_R, nothing
+              between them), and a field east of Orion that holds no layer at all: the underlay alone
 
     build/dso_venv/Scripts/python tools/harness/sensor_nebula_gate.py                 # launch, measure, print
     build/dso_venv/Scripts/python tools/harness/sensor_nebula_gate.py --run <run dir> # measure a run again
@@ -40,6 +43,7 @@ sys.path.insert(0, os.path.join(REPO, "tools", "photo"))
 OBS = "observer lat=32.2 lon=-110.9 alt=800"
 T_WINTER, T_SUMMER = "2036-12-20T07:00:00Z", "2036-07-05T07:00:00Z"   # Orion / Cygnus near the meridian at local midnight
 M42_FIELD = (84.3, -4.0)          # M42, M43, the Running Man, the Horsehead and the Flame in one widefield frame
+UNDER_FIELD = (83.8, 9.9)         # the lambda Orionis ring (Sh2-264): 8 degrees of H-alpha and no layer within the frame
 VEIL_EAST = (314.0, 31.7)         # NGC 6992 / 6995
 M27 = (299.902, 22.721)
 STAR_FIELD = (301.5, 22.721)      # 1.5 deg east of M27: outside its layer
@@ -85,10 +89,10 @@ def line_rate(inst, b, line):
     return R2P * inst["scale"] ** 2 * inst["area"] * inst["tau"] * qe * T[(inst["kind"], name)][line]
 
 
-def expected(L, inst, ra, dec, roll, w, h, seconds):
+def expected(L, inst, ra, dec, roll, w, h, seconds, underlay=True):
     """The nebulae on the field in electrons: bands x h x w."""
     import numpy as np
-    comp = {ln: L.composite(ra, dec, roll, inst["scale"], w, h, ln, feather=FEATHER) for ln in LINES}
+    comp = {ln: L.composite(ra, dec, roll, inst["scale"], w, h, ln, feather=FEATHER, underlay=underlay) for ln in LINES}
     f = 206264.80624709636 / inst["scale"]
     ys, xs = np.mgrid[0:h, 0:w].astype(float)
     cos3 = (1.0 + ((xs + 0.5 - 0.5 * w) / f) ** 2 + ((ys + 0.5 - 0.5 * h) / f) ** 2) ** -1.5
@@ -137,7 +141,11 @@ def build_script():
     s += ["sensor use widefield mode=binned bin=4", base + "stars=0 bg=0 nebulae=1 t=60", "time set " + T_WINTER, "wait settle",
           "sensor point ra=%.4f dec=%.4f roll=0" % M42_FIELD, "sensor expose", "sensor dump file=m42_r0",
           "sensor point ra=%.4f dec=%.4f roll=35" % M42_FIELD, "sensor expose", "sensor dump file=m42_r35",
-          "sensor set nebulae=0", "sensor expose", "sensor stats", "sensor set nebulae=1"]
+          "sensor set nebulae=0", "sensor expose", "sensor stats", "sensor set nebulae=1",
+          # the underlay off (the layers fade to zero), and a field with no layer: the underlay alone
+          "sensor set underlay=0", "sensor point ra=%.4f dec=%.4f roll=0" % M42_FIELD, "sensor expose", "sensor dump file=m42_nounder",
+          "sensor set underlay=1", "sensor point ra=%.4f dec=%.4f roll=20" % UNDER_FIELD, "sensor expose",
+          "sensor nebula", "sensor dump file=underlay_only"]
     # the eastern Veil on smartscope (its whole sensor, native), at two rolls
     s += ["sensor use smartscope mode=window", base + "stars=0 bg=0 nebulae=1 t=10", "time set " + T_SUMMER, "wait settle",
           "sensor point ra=%.4f dec=%.4f roll=0" % VEIL_EAST, "sensor expose", "sensor dump file=veil_r0",
@@ -204,10 +212,10 @@ def measure(run):
     def flag(check, ok, note):
         rows.append({"check": check, "pass": bool(ok), "note": note})
 
-    def frame(tag, name, inst, ra, dec, roll, annuli_at=None):
+    def frame(tag, name, inst, ra, dec, roll, annuli_at=None, underlay=True):
         img, side = load_dump(run, name)
         nb, h, w = img.shape
-        exp = expected(L, inst, ra, dec, roll, w, h, side["exposure_s"])
+        exp = expected(L, inst, ra, dec, roll, w, h, side["exposure_s"], underlay)
         for b in range(nb):
             bn = inst["bands"][b][0]
             if abs(exp[b]).sum() <= 0.0:
@@ -247,10 +255,13 @@ def measure(run):
     wide = instrument("widefield", 4)
     _, _, side = frame("M42 field, widefield bin 4, roll 0", "m42_r0", wide, M42_FIELD[0], M42_FIELD[1], 0.0)
     ids = [o["id"] for o in side["nebulae"]["exposure"]["in_field"]]
-    flag("M42 field: the layers in it", "m42" in ids and "horsehead" in ids, ", ".join(ids))
+    flag("M42 field: the layers in it", "orion" in ids, ", ".join(ids))
+    ue = side["nebulae"]["exposure"].get("underlay", {})
+    flag("M42 field: the underlay is under it", side["nebulae"].get("underlay") is True and ue.get("faces", 0) >= 1 and ue.get("e_per_s", [0])[0] > 0,
+         "%s face(s), %.4g e-/s in R on its own" % (ue.get("faces"), ue.get("e_per_s", [0])[0]))
     cav = [o["id"] for o in side["nebulae"]["exposure"]["in_field"] if o.get("caveat")]
     clips = ["%s %s" % (o["id"], "+".join(o["clips"])) for o in side["nebulae"]["exposure"]["in_field"] if o.get("clips")]
-    flag("M42 field: the state carries the caveat and the clipped lines", "m42" in cav and any(c.startswith("m42 ") for c in clips),
+    flag("M42 field: the state carries the caveat and the clipped lines", "orion" in cav and any(c.startswith("orion ") for c in clips),
          "caveat: %s; clips: %s" % (", ".join(cav), "; ".join(clips)))
     frame("M42 field, widefield bin 4, roll 35", "m42_r35", wide, M42_FIELD[0], M42_FIELD[1], 35.0)
     # A roll the app got wrong would show here: the reference at roll 0 against the frame at roll 35.
@@ -262,6 +273,13 @@ def measure(run):
     if off:
         tot = sum(abs(v) for v in off[0]["total_e"])
         flag("M42 field: nebulae=0 leaves the frame empty", tot == 0.0, "total %.3g e-" % tot)
+    _, exp_off, side_off = frame("M42 field, underlay off", "m42_nounder", wide, M42_FIELD[0], M42_FIELD[1], 0.0, underlay=False)
+    flag("M42 field, underlay off: the state says so", side_off["nebulae"].get("underlay") is False and
+         side_off["nebulae"]["exposure"].get("underlay", {}).get("faces", 1) == 0, "underlay %s" % side_off["nebulae"].get("underlay"))
+    _, exp_u, side_u = frame("Underlay alone (lambda Ori ring), roll 20", "underlay_only", wide, UNDER_FIELD[0], UNDER_FIELD[1], 20.0)
+    inside = [o["id"] for o in side_u["nebulae"]["exposure"]["in_field"] if o.get("in_target")]
+    flag("Underlay alone: no layer in the frame", not inside and exp_u[0].sum() > 0 and len(exp_u) > 2 and abs(exp_u[2]).sum() == 0.0,
+         "layers in the target: %s; R %.4g e- in 60 s, B (only [OIII] reaches it) %.3g" % (", ".join(inside) or "none", exp_u[0].sum(), abs(exp_u[2]).sum()))
     smart = instrument("smartscope", 1)
     frame("Veil east, smartscope, roll 0", "veil_r0", smart, VEIL_EAST[0], VEIL_EAST[1], 0.0)
     frame("Veil east, smartscope, roll -50", "veil_r50", smart, VEIL_EAST[0], VEIL_EAST[1], -50.0)
@@ -320,7 +338,10 @@ def measure(run):
         rate = Z_HA * 10.0 ** (-0.4 * (10.0 - 0.58 * 0.65)) * ha["area"] * ha["tau"] * ha["bands"][0][1]
         row("V = 10, B-V = 0.65 star through the Ha filter, 10 s, r = 12 px", ap[0]["aperture"]["electrons"][0], rate * 10.0, 2.0)
         sky = Z_HA * 10.0 ** (-0.4 * 21.8) * ha["area"] * ha["tau"] * ha["bands"][0][1] * ha["scale"] ** 2 * 10.0
-        row("21.8 mag/arcsec^2 sky through the Ha filter, 10 s", ap[0]["background_median_e"][0], sky, 1.0)
+        # The sky is not black in H-alpha: the underlay's light in this field (no layer in it) is under the model sky.
+        under = float(np.median(expected(L, ha, STAR_FIELD[0], STAR_FIELD[1], 0.0, w, h, 10.0)[0]))
+        row("21.8 mag/arcsec^2 sky + the H-alpha underlay through the Ha filter, 10 s", ap[0]["background_median_e"][0], sky + under, 1.0,
+            note="sky %.4f + underlay %.4f e-/px" % (sky, under))
     else:
         flag("narrowband star", False, "sensor stats r=12 is missing from the run")
     return rows, bad

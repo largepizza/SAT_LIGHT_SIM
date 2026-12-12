@@ -507,6 +507,13 @@ Source:  Finkbeiner, D.P. 2003, ApJS 146, 407, "A Full-Sky H-alpha
            supported by the National Science Foundation.
          Layers whose manifest entry says "source": "shassa" take their
          morphology from the SHASSA continuum-subtracted images as well.
+         The all-sky H-alpha underlay (underlay_halpha_*.png, "underlay"
+         in manifest.json) IS this composite, resampled onto six cube
+         faces from the CDS HiPS "CDS/P/Finkbeiner" (hips_doi
+         10.26093/cds/aladin/3a4t-avb; HiPS copyright CNRS/Unistra), whose
+         record declares the licence ODbL-1.0 (Open Database License,
+         https://opendatacommons.org/licenses/odbl/1-0/). Those twelve
+         files are distributed under the ODbL-1.0 with this attribution.
 Source:  Gaia DR3 (positions and magnitudes of the stars removed from
          the layers; no Gaia data is in the files). This work has made
          use of data from the European Space Agency (ESA) mission Gaia

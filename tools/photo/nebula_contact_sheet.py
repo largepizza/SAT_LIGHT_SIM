@@ -82,7 +82,7 @@ def composite(L, obj_id, path, size=1200):
 
 def main(argv):
     ap = argparse.ArgumentParser()
-    ap.add_argument("--composites", nargs="*", default=["veil", "m42"])
+    ap.add_argument("--composites", nargs="*", default=["veil", "orion"])
     a = ap.parse_args(argv)
     out = os.path.join(ROOT, "build", "dso_evidence")
     os.makedirs(out, exist_ok=True)
