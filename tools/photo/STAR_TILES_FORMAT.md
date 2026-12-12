@@ -121,8 +121,9 @@ does not have is kept from HYG. A matched pair is therefore written once, and no
 
 Precision. One step of `x` or `y` is `tile edge / 65536`: about 0.05 arcsec at level 6. Measured over the
 3.09 million stars of the G < 12 file, a decoded position is within 0.052 arcsec of the source position at worst
-and 0.021 arcsec rms (a quarter and a tenth of a 0.2 arcsec pixel), against 0.08 arcsec for a float32 in radians
-near RA 180 deg. A coarser level doubles the error per level; do not go below level 6 for 0.2 arcsec / px work
+and 0.021 arcsec rms (a quarter and a tenth of a 0.2 arcsec pixel). A float32 right ascension in radians has
+steps of 0.05 arcsec below 229 deg and 0.10 arcsec above, and that error grows again in every later float
+operation; the integers here are exact until the reader converts them, in double. A coarser level doubles the error per level; do not go below level 6 for 0.2 arcsec / px work
 (level 7 halves it and quadruples the two tables).
 Magnitudes are exact to 0.001 mag; proper motions to 0.25 mas / yr (10 mas after 40 years), range
 +-16.4 arcsec / yr.
