@@ -330,7 +330,7 @@ layout(location = 0) out vec4 outColor;
 // beams: SatelliteSim::starSkyLum's twin), the Milky Way and the zodiacal light from their magnitude anchors with
 // every eye gate off. No exposure, white balance, tonemap, grade, night floor, Sun disc, glare or lens flare.
 // pc.sunDirENU.w = flags + log10(G) / 16 (G = 10^(k/4)): 1 the eye's gains (the eye's own HDR at the tap, for the
-// radiance probe), 2 no background, 4 no Milky Way, 8 no zodiacal light. Alpha: the surface's distance (m) where the
+// radiance probe), 2 no background, 4 no Milky Way, 8 no zodiacal light, 16 the airglow is rendered (half the natural sky). Alpha: the surface's distance (m) where the
 // ray ends on terrain or sea, else minus the clouds' transmittance (-1 = clear sky, 0 = opaque cloud).
 // The two macros below are the eye's compiled constants in every other variant (same tokens, same SPIR-V).
 #ifdef SKY_SENSOR
@@ -5568,6 +5568,12 @@ void main() {
 #endif
     // The air in front of the clouds, at every distance (the march has none of its own since review 8b).
     vec3 airFront = SUN_INTENSITY * (pR * BETA_R * accumRF + vec3(pM * BETA_M * accumMF)) + skyShadowF;
+#ifdef SKY_SENSOR
+    // The Sun's in-scatter carries no gain: x G here, so the tap's / G leaves it whole (the air's last twilight under
+    // G = 1e6: 7.9e-9 u at the zenith with the Sun 18 degrees down, twice the natural sky).
+    color    *= gSensorG;
+    airFront *= gSensorG;
+#endif
 
     // City light-pollution glow dome, composited once here (see accumCity comment in the loop
     // above). nightFactor fades it out through the day — cheap local gate rather than reusing
@@ -8342,7 +8348,11 @@ void main() {
                 float bgMag = mix(kSkyMagPristine, darkSkySkyMag(dir, sunDirENU), atmFracS);
                 bgMag = moonSkyBgMag(bgMag, tmS * tmS * NK(nkSen).w * atmFracS);
                 bgMag = skyBgMagAdd(bgMag, beamSkyRatio(dir, obsEffH));
-                sU += vec3(pow(10.0, -0.4 * (bgMag - kSensorUMag))) * cloudB.rgb;
+                float bgU = pow(10.0, -0.4 * (bgMag - kSensorUMag));
+                // Flag 16: the airglow is rendered (its gain calibrated to half the natural zenith sky): the model's
+                // natural sky gives that half up.
+                if ((gSensorFlags & 16) != 0) bgU -= 0.5 * atmFracS * pow(10.0, -0.4 * (kSkyMagPristine - kSensorUMag));
+                sU += vec3(bgU) * cloudB.rgb;
             }
             if ((gSensorFlags & 4) == 0) {
                 // The Milky Way: the panorama's luminance through its anchor (kMwRefLum = kMwRefMag mag/arcsec^2, the
@@ -8358,21 +8368,21 @@ void main() {
                 sU += mwColS / max(mwLumS, 1e-8) * (pow(10.0, -0.4 * (mwMagS - kSensorUMag)) * extS) * cloudB.rgb;
             }
             if ((gSensorFlags & 8) == 0 && cloud.eclipticPoleENU.w > 0.0) {
-                // The zodiacal light and the gegenschein: the eye block's shape through its anchor (0.01 = 21.6).
-                float thetaS  = acos(clamp(dot(dir, sunDir), -1.0, 1.0));
-                float betaS   = asin(clamp(dot(dir, cloud.eclipticPoleENU.xyz), -1.0, 1.0));
-                float outerS  = radians(cloud.zodiacalOuterFadeDeg);
-                float sigNear = radians(cloud.zodiacalWidthDeg);
-                float sigLat  = mix(sigNear, sigNear * 0.45, smoothstep(0.0, 1.2, thetaS));
-                float zodMainS = smoothstep(0.09, 0.17, thetaS) * (1.0 - smoothstep(outerS * 0.75, outerS, thetaS))
-                               * exp(-(betaS * betaS) / (2.0 * sigLat * sigLat));
-                float thetaA  = acos(clamp(dot(dir, -sunDir), -1.0, 1.0));
-                float sigAnti = sigNear * 0.6;
-                float gegS    = (1.0 - smoothstep(radians(15.0), radians(25.0), thetaA))
-                               * exp(-(betaS * betaS) / (2.0 * sigAnti * sigAnti)) * 0.07;
-                float zodLumS = (zodMainS + gegS) * cloud.eclipticPoleENU.w * 0.98;
-                float zodMagS = darkSkySurfMag(zodLumS, 0.01, 21.6, 0.85);
-                sU += vec3(1.0, 0.98, 0.92) * (pow(10.0, -0.4 * (zodMagS - kSensorUMag)) * extS) * cloudB.rgb;
+                // The zodiacal light and the gegenschein, in S10 (one 10th-magnitude solar star per square degree =
+                // 27.78 mag/arcsec^2 = 2.08e-11 u), after Leinert et al. 1998's table: in the ecliptic 259 S10 at 90
+                // degrees from the Sun rising as elongation^-2.23 (3000 at 30), 147 at 135, 180 at the antisolar point;
+                // across the ecliptic x exp(-1.5 (sin b / sin elongation)^2) (0.22 over the Sun, 77 at the pole). Only
+                // the EXCESS over the pole's 77 is added: the natural sky's 22.0 already holds that all-sky part. (The
+                // eye block's shape is a flat window made for the look: through its magnitude anchor it measured 22.0
+                // at 30 degrees and 21.8 at 60, where the table has 19.1 and 20.7.)
+                float epsS   = degrees(acos(clamp(dot(dir, sunDir), -1.0, 1.0)));
+                float sinB   = abs(dot(dir, cloud.eclipticPoleENU.xyz));
+                float sLat   = min(sinB / max(sin(radians(min(epsS, 90.0))), 0.05), 1.0); // past 90 degrees: sin b alone
+                float eclS10 = (epsS <= 90.0) ? 259.0 * pow(90.0 / max(epsS, 5.0), 2.23)
+                                              : mix(259.0, 147.0, smoothstep(90.0, 135.0, epsS))
+                                                + 33.0 * smoothstep(155.0, 180.0, epsS);
+                float zodS10 = max(eclS10 * exp(-1.5 * sLat * sLat) - 77.0, 0.0);
+                sU += vec3(1.0, 0.98, 0.92) * (zodS10 * 2.08e-11 * extS) * cloudB.rgb;
             }
         }
         outColor = vec4(sU, (tSurface > 0.0) ? tSurface : -cloudT);

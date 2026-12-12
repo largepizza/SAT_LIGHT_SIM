@@ -54,9 +54,9 @@ constexpr float kAuroraPhysPerEye = 4.27e-8f / 0.02f;
 // city light under the clouds (kCityUpwellStrength x cloud.ambientGain, used by nothing else).
 constexpr float kCityPhysPerEye = 1.25e-5f / 0.12f;
 // Airglow: the eye's gain 0.77 renders this luminance (u) at the zenith of a moonless dark site (measured with
-// `sensorscene render gains=eye`, 2026-12-12; photo-mode.md). The sensor's gain is airglowShare x natural / this.
+// `sensorscene render gains=eye`, 2026-12-12; photo-mode.md). The sensor renders it at half the natural zenith sky on request.
 constexpr float kAirglowEyeGain = 0.77f;
-constexpr float kAirglowEyeZenithU = 0.0f; // 0 = not measured: the share is ignored and the airglow is off
+constexpr float kAirglowEyeZenithU = 1.81e-4f; // Mauna Kea, 2026-12-09 10:30 UTC: 2.65e-4 u with the airglow, 0.84e-4 without
 constexpr float kNaturalSkyU = 4.2658e-9f; // 22.0 mag/arcsec^2 in u
 
 double lumOf(const float *p) { return 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2]; }
@@ -373,9 +373,9 @@ void SatelliteSim::photoSceneApplyGains(GpuCloudParams &cp)
     const float G = S.G;
     cp.moonGain = kMoonOverSun * G;
     cp.terrainErosion.z = kNightSkyOfFullMoon;
-    cp.airglowGain = (kAirglowEyeZenithU > 0.0f)
-                         ? kAirglowEyeGain * (std::clamp(S.rq.airglowShare, 0.0f, 1.0f) * kNaturalSkyU / kAirglowEyeZenithU) * G
-                         : 0.0f;
+    // Off unless asked for (kPhotoSceneAirglow): then at HALF the natural zenith sky, and the variant's background
+    // gives that half up. One site's calibration: the airglow's own patchiness and latitude terms move it.
+    cp.airglowGain = (S.rq.flags & kPhotoSceneAirglow) ? kAirglowEyeGain * (0.5f * kNaturalSkyU / kAirglowEyeZenithU) * G : 0.0f;
     // The aurora's eye dims (cloud_march.comp auroraMarchCS): the Moon's (1 - 0.85 moonBright) is a frame constant,
     // divided out here; darkSkyVis is 1 under a natural sky and its twilight share is off below, so only the skyglow's
     // part of it is left (a faint arc over a city is still dimmed: open).
@@ -399,7 +399,7 @@ void SatelliteSim::recordPhotoScene(VkCommandBuffer cmd, VulkanContext &ctx)
     if (!S.pipe || S.extent.width != ctx.swapExtent.width || S.extent.height != ctx.swapExtent.height) return;
     if (skyTaaUsedThisFrame || renderScaleNow < 0.999f || S.builtClip != terrainClipActive()) return; // not this frame's inputs yet
     SatDrawPC pc = buildSkyDrawPC(ctx);
-    pc.sunDirENU.w = (float)(S.rq.flags & 15u) + (float)S.gK / 64.0f; // sat_sky.frag SKY_SENSOR: flags + log10(G) / 16
+    pc.sunDirENU.w = (float)(S.rq.flags & 31u) + (float)S.gK / 64.0f; // sat_sky.frag SKY_SENSOR: flags + log10(G) / 16
     VkClearValue clear{};
     VkRenderPassBeginInfo rbi{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
     rbi.renderPass = S.rp;
@@ -637,7 +637,7 @@ harness::Status SatelliteSim::harnessSensorScene(harness::Active &a)
             if (!c.flag("bg", true)) rq.flags |= kPhotoSceneNoBackground;
             if (!c.flag("mw", true)) rq.flags |= kPhotoSceneNoMilkyWay;
             if (!c.flag("zod", true)) rq.flags |= kPhotoSceneNoZodiacal;
-            rq.airglowShare = (float)c.num("airglow", 0.0);
+            if (c.flag("airglow", false)) rq.flags |= kPhotoSceneAirglow;
             rq.settleFrames = (int)c.num("frames", 48);
             std::string e;
             if (!photoSceneBegin(rq, &e)) return fail("sensorscene render: " + e);

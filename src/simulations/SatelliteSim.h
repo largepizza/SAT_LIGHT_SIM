@@ -10052,12 +10052,12 @@ private:
         float preGain = 0.0f;                             // G for the half-float cloud targets; 0 = automatic
         uint32_t flags = 0;                               // kPhotoScene* below
         int settleFrames = 48;                            // frames rendered before the read (the clouds' history)
-        float airglowShare = 0.0f;                        // the rendered airglow's share of the natural zenith sky
     };
     static constexpr uint32_t kPhotoSceneEyeGains = 1u;   // the eye's gains and constants: the eye's own HDR at the tap
     static constexpr uint32_t kPhotoSceneNoBackground = 2u;
     static constexpr uint32_t kPhotoSceneNoMilkyWay = 4u;
     static constexpr uint32_t kPhotoSceneNoZodiacal = 8u;
+    static constexpr uint32_t kPhotoSceneAirglow = 16u;   // render the airglow at half the natural zenith sky (the background gives it up)
     static constexpr double kPhotoSceneUnitMag = 1.075;   // 1 u in mag/arcsec^2 (V): e-/px/s = u x skyElectronsPerPxSec(1.075)
     struct PhotoSceneState;
     std::shared_ptr<PhotoSceneState> photoScene_;
