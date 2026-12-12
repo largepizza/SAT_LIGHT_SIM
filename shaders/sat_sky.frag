@@ -44,8 +44,8 @@ layout(push_constant) uniform PC {
 } pc;
 
 layout(location = 0) in  vec3 enuDir;           // interpolated ENU view ray (not normalised)
-#ifdef SKY_ENV
-layout(location = 1) in flat vec4 sunDirENUIn;  // w: the viewer's exposure and glare (header note)
+#if defined(SKY_ENV) || defined(SKY_SENSOR)
+layout(location = 1) in flat vec4 sunDirENUIn;  // w: the viewer's exposure and glare (header note); SKY_SENSOR: flags + G
 vec4 sunDirENU;                                  // xyz, w = sin(elevation) = z — set first in main()
 #else
 layout(location = 1) in flat vec4 sunDirENU;    // passed through from vertex (same as pc.sunDirENU)
@@ -321,6 +321,31 @@ layout(set = 0, binding = 34, rgba32ui) uniform readonly uimage2D reflCloudImg; 
 #endif
 
 layout(location = 0) out vec4 outColor;
+// SKY_SENSOR (-DSKY_SENSOR -> sat_sky_sensor.frag.spv, + -DTD_CLIPMAP -> sat_sky_sensor_clip.frag.spv; 2026-12-12,
+// SatelliteSimPhotoScene.cpp, docs/subsystems/photo-mode.md "The extended scene"): photo mode's scene, as LINEAR
+// RADIANCE in u (1 u = a white diffuser under the Sun above the air = E_sun / pi = 1.075 mag/arcsec^2 in V) into a
+// float32 target. It taps `color` right after the half-res cloud composite, divides the pre-gain G out (the night
+// gains arrive as physical ratios x G through CloudParams, so the half-float cloud targets hold them), and adds the
+// sky's background as radiance from the same model the faint stars' limit uses (darkSkySkyMag + the Moon + the
+// beams: SatelliteSim::starSkyLum's twin), the Milky Way and the zodiacal light from their magnitude anchors with
+// every eye gate off. No exposure, white balance, tonemap, grade, night floor, Sun disc, glare or lens flare.
+// pc.sunDirENU.w = flags + log10(G) / 16 (G = 10^(k/4)): 1 the eye's gains (the eye's own HDR at the tap, for the
+// radiance probe), 2 no background, 4 no Milky Way, 8 no zodiacal light. Alpha: the surface's distance (m) where the
+// ray ends on terrain or sea, else minus the clouds' transmittance (-1 = clear sky, 0 = opaque cloud).
+// The two macros below are the eye's compiled constants in every other variant (same tokens, same SPIR-V).
+#ifdef SKY_SENSOR
+int   gSensorFlags = 0;
+float gSensorG     = 1.0;
+float gSensorCityK = 0.12;          // city light on the ground per unit of the night map (the eye's 0.12, or physical x G)
+float gSensorGlowK = 0.0;           // the city in-scatter dome (the eye's kNightGlowScale, or 0: the model's skyglow has it)
+const float kSensorUMag  = 1.075;   // 1 u in mag/arcsec^2 (V): -26.74 + 2.5 log10(pi x 206264.8^2)
+const float kSensorCityU = 1.25e-5; // night map 1.0 = 0.5 cd/m^2 seen from above (a bright urban core), in u (4.0e4 cd/m^2)
+#define SKY_CITY_GROUND_K gSensorCityK
+#define SKY_NIGHT_GLOW_K  gSensorGlowK
+#else
+#define SKY_CITY_GROUND_K 0.12
+#define SKY_NIGHT_GLOW_K  kNightGlowScale
+#endif
 // The debug views (harness `debugview`, cloud.terrainDebugView) are compiled out of the sky TAA variant, the one players
 // run: kept live by the final `if (terrainDebugActive)`, their code held the shader at 168 registers and ~0.4 ms of a
 // 1920x1009 frame (2026-10-26, perf-storm). With a debug view on, SatelliteSim::skyTaaWanted() is false and the inline /
@@ -4038,6 +4063,13 @@ void main() {
     float envViewExposure = max(floor(sunDirENUIn.w) * 0.01, 0.01); // the viewer's (header note)
     float envGlareVis     = fract(sunDirENUIn.w);                   // its sun-glare gate
 #endif
+#ifdef SKY_SENSOR
+    sunDirENU    = vec4(sunDirENUIn.xyz, sunDirENUIn.z);
+    gSensorFlags = int(floor(sunDirENUIn.w));
+    gSensorG     = pow(10.0, round(fract(sunDirENUIn.w) * 64.0) * 0.25);
+    gSensorCityK = ((gSensorFlags & 1) != 0) ? 0.12 : kSensorCityU * gSensorG;
+    gSensorGlowK = ((gSensorFlags & 1) != 0) ? kNightGlowScale : 0.0;
+#endif
 #ifdef SKY_REFL
     // This instance's mirror-smooth pixels only (the G-buffer's w = slot + 1, pc.aspect = ours).
     uvec4 reflG = imageLoad(reflGbuf, ivec2(gl_FragCoord.xy));
@@ -5541,10 +5573,10 @@ void main() {
     // above). nightFactor fades it out through the day — cheap local gate rather than reusing
     // any later-computed day/night variable, since none exists yet at this point in main().
     float nightFactor = 1.0 - smoothstep(-0.05, 0.1, sunDirENU.w);
-    color += accumCity * vec3(1.0, 0.72, 0.42) * nightFactor * kNightGlowScale;
+    color += accumCity * vec3(1.0, 0.72, 0.42) * nightFactor * SKY_NIGHT_GLOW_K;
     // Only for DISTANT clouds (the horizon band it is for): a near cloud seen from above has most of
     // the glow below it, and its noisy distance moved the split through the dense low air every frame.
-    vec3 cityGlowFront = accumCityFront * vec3(1.0, 0.72, 0.42) * nightFactor * kNightGlowScale
+    vec3 cityGlowFront = accumCityFront * vec3(1.0, 0.72, 0.42) * nightFactor * SKY_NIGHT_GLOW_K
                        * smoothstep(40000.0, 150000.0, tCloudFrontM);
 
     // C12 follow-up #41: replaced the directional (azimuth-sector-dome-based) wash from #39/#40
@@ -6952,11 +6984,11 @@ void main() {
         // the lamps', and the map's green made whole suburbs glow green at night (user snapshot 10).
         vec3  poolAlb  = vec3(clamp(dot(dayColor, vec3(0.2126, 0.7152, 0.0722)) / 0.12, 0.0, 4.0));
         float poolLamb = pow(clamp(dot(shadingN, normalize(hitPt)), 0.0, 1.0), 1.5);
-        vec3 tNight     = (cityLights + cityPool * poolAlb * poolLamb * terrainAO) * (0.12 * (1.0 - twilightFrac));
+        vec3 tNight     = (cityLights + cityPool * poolAlb * poolLamb * terrainAO) * (SKY_CITY_GROUND_K * (1.0 - twilightFrac));
 #if !defined(SKY_ENV) && !defined(SKY_LITE)
         // + a launch pad's lamps and its floodlit concrete (padGroundAt; white-ish halide floods on the apron).
         // (0.2 of the albedo, was 0.35: the apron read as a blank white slab at night, issue 20261019_222938 shot 1.)
-        tNight += (padG.glow + 0.2 * padG.pool * poolAlb * vec3(0.95, 0.96, 1.0)) * (0.12 * (1.0 - twilightFrac));
+        tNight += (padG.glow + 0.2 * padG.pool * poolAlb * vec3(0.95, 0.96, 1.0)) * (SKY_CITY_GROUND_K * (1.0 - twilightFrac));
 #endif
         // Night light ON the albedo (terrain v2 P1): the moonlit sky (moonlight scattered by the air —
         // ~0.15 of the direct Moon on a flat face, like the Sun's diffuse share) and the moonless
@@ -8292,6 +8324,60 @@ void main() {
 #ifdef SKY_ENV
     // From orbit the curtains are in front of every cloud deck: added on top.
     color += envAurora(obsPos, dir, tSurface, enuX, enuY, enuZ, sunDirECEF);
+#endif
+#ifdef SKY_SENSOR
+    {
+        // The tap (header note). Everything in `color` is x G here: the night terms through their gains, and the sensor
+        // render takes G = 1 while any sunlight reaches the scene (the Sun's terms carry no gain).
+        vec3  sU     = color / gSensorG;
+        float cloudT = clamp(cloudBlock, 0.0, 1.0);
+        if (tSurface <= 0.0 && !moonDiscHit && cloudT > 0.0 && (gSensorFlags & 1) == 0) {
+            float atmFracS = 1.0 - clamp((obsEffH - 40000.0) / 60000.0, 0.0, 1.0);
+            float extS     = pow(10.0, -0.4 * atmExtinctionMag(obsPos, dir, 0.0, cloud.extinctionCoeff));
+            if ((gSensorFlags & 2) == 0) {
+                // The background: starSkyLum term for term (natural x (1 + skyglow), the Moon, the beams). The twilight
+                // ramp is switched off through its uniforms by the sensor's gain set: twilight is the rendered scatter.
+                NK_DECL(nkSen)
+                float tmS   = clamp(NK(nkSen).z / 0.5, 0.0, 1.0);
+                float bgMag = mix(kSkyMagPristine, darkSkySkyMag(dir, sunDirENU), atmFracS);
+                bgMag = moonSkyBgMag(bgMag, tmS * tmS * NK(nkSen).w * atmFracS);
+                bgMag = skyBgMagAdd(bgMag, beamSkyRatio(dir, obsEffH));
+                sU += vec3(pow(10.0, -0.4 * (bgMag - kSensorUMag))) * cloudB.rgb;
+            }
+            if ((gSensorFlags & 4) == 0) {
+                // The Milky Way: the panorama's luminance through its anchor (kMwRefLum = kMwRefMag mag/arcsec^2, the
+                // eye model's slope), as emission behind the air and the clouds. No visibility gate, no look.
+                vec3  dirGalS = vec3(dot(dir, cloud.mwBasisRow0.xyz), dot(dir, cloud.mwBasisRow1.xyz), dot(dir, cloud.mwBasisRow2.xyz));
+                vec2  mwUVS   = vec2(0.5 + atan(dirGalS.y, dirGalS.x) / (2.0 * PI), 0.5 + asin(clamp(dirGalS.z, -1.0, 1.0)) / PI);
+                vec2  mwDxS   = dFdx(mwUVS), mwDyS = dFdy(mwUVS);
+                mwDxS.x -= round(mwDxS.x);
+                mwDyS.x -= round(mwDyS.x);
+                vec3  mwColS  = textureGrad(milkyWayTex, mwUVS, mwDxS, mwDyS).rgb * cloud.mwBasisRow0.w;
+                float mwLumS  = dot(mwColS, vec3(0.2126, 0.7152, 0.0722));
+                float mwMagS  = darkSkySurfMag(mwLumS, kMwRefLum, kMwRefMag, kMwMagSpread);
+                sU += mwColS / max(mwLumS, 1e-8) * (pow(10.0, -0.4 * (mwMagS - kSensorUMag)) * extS) * cloudB.rgb;
+            }
+            if ((gSensorFlags & 8) == 0 && cloud.eclipticPoleENU.w > 0.0) {
+                // The zodiacal light and the gegenschein: the eye block's shape through its anchor (0.01 = 21.6).
+                float thetaS  = acos(clamp(dot(dir, sunDir), -1.0, 1.0));
+                float betaS   = asin(clamp(dot(dir, cloud.eclipticPoleENU.xyz), -1.0, 1.0));
+                float outerS  = radians(cloud.zodiacalOuterFadeDeg);
+                float sigNear = radians(cloud.zodiacalWidthDeg);
+                float sigLat  = mix(sigNear, sigNear * 0.45, smoothstep(0.0, 1.2, thetaS));
+                float zodMainS = smoothstep(0.09, 0.17, thetaS) * (1.0 - smoothstep(outerS * 0.75, outerS, thetaS))
+                               * exp(-(betaS * betaS) / (2.0 * sigLat * sigLat));
+                float thetaA  = acos(clamp(dot(dir, -sunDir), -1.0, 1.0));
+                float sigAnti = sigNear * 0.6;
+                float gegS    = (1.0 - smoothstep(radians(15.0), radians(25.0), thetaA))
+                               * exp(-(betaS * betaS) / (2.0 * sigAnti * sigAnti)) * 0.07;
+                float zodLumS = (zodMainS + gegS) * cloud.eclipticPoleENU.w * 0.98;
+                float zodMagS = darkSkySurfMag(zodLumS, 0.01, 21.6, 0.85);
+                sU += vec3(1.0, 0.98, 0.92) * (pow(10.0, -0.4 * (zodMagS - kSensorUMag)) * extS) * cloudB.rgb;
+            }
+        }
+        outColor = vec4(sU, (tSurface > 0.0) ? tSurface : -cloudT);
+        return;
+    }
 #endif
 
     // ── Auto-exposure tone mapping ─────────────────────────────────────────────

@@ -3402,6 +3402,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         // Layers 2-3: unused
         cp.layers[2] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
         cp.layers[3] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+        photoSceneApplyGains(cp); // photo mode's scene render: its physical gain set x G (SatelliteSimPhotoScene.cpp; idle otherwise)
         memcpy(cloudParamsMapped, &cp, sizeof(cp));
     }
 
@@ -9118,6 +9119,7 @@ void SatelliteSim::recordPrePass(VkCommandBuffer cmd, VulkanContext &ctx, float 
     // The TAA path renders the background here at any render scale (below 100% it upscales); when it
     // does not run, full res draws inline in recordDraw's Pass 1 and a reduced scale takes the
     // low-res blit below.
+    recordPhotoScene(cmd, ctx); // photo mode's scene: sat_sky.frag -DSKY_SENSOR into its float32 target (idle until `sensorscene`)
     skyTilesClassified = false;
     const bool taa = recordSkyTaa(cmd, ctx, imgIdx);
     if (taa)
@@ -9596,6 +9598,7 @@ void SatelliteSim::cleanup(VkDevice device)
     // ── Orbit & part-occlusion pipelines ───────────────────────────────────────
     destroySatStats(device);        // (its pipeline layout holds orbitDescLayout)
     destroyPhoto(device);           // (likewise)
+    destroyPhotoScene(device);      // (likewise)
     destroyReflectorCensus(device); // (its pipeline layout holds orbitDescLayout)
     vkDestroyPipeline(device, orbitPipeline, nullptr);
     vkDestroyPipelineLayout(device, orbitPipeLayout, nullptr);
