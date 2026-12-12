@@ -814,20 +814,50 @@ double SatelliteSim::PhotoState::sceneTransmit(const glm::dvec3 &dirEci, double 
         S.maskM = S.V * enuRows(obsFrameAt(obsU, obsR, t));
         S.maskT = t;
     }
+    int cls = 0;
+    const double tr = sceneTransmitM(S.maskM, dirEci, &cls);
+    if (cls == 1) ++S.occluded;
+    else if (cls == 2) ++S.dimmed;
+    else if (cls == 3) ++S.hazed;
+    return tr;
+}
+
+// The rotation sceneTransmitM takes for time t (a caller that looks up many directions at a few times keeps one per
+// time instead of letting sceneTransmit's one-entry cache thrash).
+glm::dmat3 SatelliteSim::PhotoState::sceneMaskAt(double t) const
+{
+    if (!sceneOcclude || !sceneOwnsSky()) return glm::dmat3(1.0);
+    return scene->V * enuRows(obsFrameAt(obsU, obsR, t));
+}
+
+// sceneTransmit through a given mask rotation; touches nothing (safe on several threads). cls: 0 clear, 1 behind
+// terrain, 2 behind cloud, 3 through haze (what sceneTransmit counts).
+double SatelliteSim::PhotoState::sceneTransmitM(const glm::dmat3 &M, const glm::dvec3 &dirEci, int *cls) const
+{
+    if (cls) *cls = 0;
+    if (!sceneOcclude || !sceneOwnsSky()) return 1.0;
+    const SceneHook &S = *scene;
     double x, y;
-    if (!S.pixel(S.maskM * dirEci, x, y) || !S.inside(x, y)) return 1.0;
+    if (!S.pixel(M * dirEci, x, y) || !S.inside(x, y)) return 1.0;
     const int xi = std::clamp((int)std::floor(x), 0, (int)S.W - 1), yi = std::clamp((int)std::floor(y), 0, (int)S.H - 1);
     const float a = S.ground[((size_t)yi * S.W + xi) * 4 + 3];
     if (a > 0.0f)
     {
-        ++S.occluded;
+        if (cls) *cls = 1;
         return 0.0;
     }
     const double tr = std::clamp(-(double)a, 0.0, 1.0);
     // Cloud = clearly below the field's clearest sky; the rest of the dimming is the fog / dust layer's extinction.
-    if (tr < 0.9 * S.clearT) ++S.dimmed;
-    else if (tr < 0.999) ++S.hazed;
+    if (cls) *cls = tr < 0.9 * S.clearT ? 2 : (tr < 0.999 ? 3 : 0);
     return tr;
+}
+
+void SatelliteSim::PhotoState::sceneCount(uint64_t occluded, uint64_t dimmed, uint64_t hazed) const
+{
+    if (!scene) return;
+    scene->occluded += occluded;
+    scene->dimmed += dimmed;
+    scene->hazed += hazed;
 }
 
 nlohmann::json SatelliteSim::PhotoState::sceneJson() const

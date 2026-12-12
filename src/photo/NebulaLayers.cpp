@@ -100,6 +100,26 @@ void layerBox(const NebulaLayerInfo &L, const NebulaView &view, int &x0, int &y0
 {
     const double s = L.scaleArcsec * kArcsec;
     double bx0 = 1e30, by0 = 1e30, bx1 = -1e30, by1 = -1e30;
+    // A layer whose four corners all lie behind the view (87 degrees off its axis or more) has nothing in it: its
+    // tangent plane is linear in the corners, so no point of it comes forward of that either. (Until 2026-12-12 such a
+    // layer kept the whole rectangle: a 147-degree `landscape` frame rendered every layer near its horizon over all
+    // 6.6 M pixels, three lines each, to put nothing in: 1.5 s of a 1.9 s composite.) Some corners behind: the whole
+    // rectangle, as before (an underlay face straddling the view's edge).
+    int behind = 0;
+    for (int c = 0; c < 4; ++c)
+    {
+        const double col = (c & 1) ? L.width - 0.5 : -0.5, row = (c & 2) ? L.height - 0.5 : -0.5;
+        const double xi = -(col - (L.width / 2.0 - 1.0)) * s, eta = -(row - L.height / 2.0) * s;
+        double d[3];
+        for (int i = 0; i < 3; ++i) d[i] = L.centre[i] + L.east[i] * xi + L.north[i] * eta;
+        behind += dot3(d, view.fwd) < 0.05 * std::sqrt(dot3(d, d)) ? 1 : 0;
+    }
+    if (behind == 4)
+    {
+        x1 = x0, y1 = y0;
+        return;
+    }
+    if (behind > 0) return;
     for (int c = 0; c < 4; ++c)
     {
         const double col = (c & 1) ? L.width - 0.5 : -0.5, row = (c & 2) ? L.height - 0.5 : -0.5;
@@ -107,7 +127,6 @@ void layerBox(const NebulaLayerInfo &L, const NebulaView &view, int &x0, int &y0
         double d[3];
         for (int i = 0; i < 3; ++i) d[i] = L.centre[i] + L.east[i] * xi + L.north[i] * eta;
         const double cz = dot3(d, view.fwd);
-        if (cz < 0.05 * std::sqrt(dot3(d, d))) return;
         const double px = view.centreX + view.focalPx * dot3(d, view.right) / cz, py = view.centreY - view.focalPx * dot3(d, view.up) / cz;
         bx0 = std::min(bx0, px), bx1 = std::max(bx1, px), by0 = std::min(by0, py), by1 = std::max(by1, py);
     }
@@ -537,6 +556,16 @@ bool NebulaLayers::renderLayer(int layer, int line, const NebulaView &view, int 
     return true;
 }
 
+void NebulaLayers::box(int layer, const NebulaView &view, int &x0, int &y0, int &x1, int &y1) const
+{
+    if (layer < 0 || layer >= (int)layers_.size())
+    {
+        x1 = x0, y1 = y0;
+        return;
+    }
+    layerBox(layers_[(size_t)layer], view, x0, y0, x1, y1);
+}
+
 // ── Every layer, as electrons ─────────────────────────────────────────────────────────────────────────────────────
 bool NebulaLayers::composite(const NebulaView &view, const CompositeParams &p, Composite &out, std::string *err)
 {
@@ -622,6 +651,13 @@ bool NebulaLayers::composite(const NebulaView &view, const CompositeParams &p, C
             const CompositeLayer &cl = out.layers[i];
             if (!L.line[l].present || cl.x1 <= cl.x0) continue;
             std::string e;
+            const double tr0 = nowMs();
+            out.layers[i].px = (cl.x1 - cl.x0) * (cl.y1 - cl.y0);
+            struct AddMs
+            {
+                double &ms, t0;
+                ~AddMs() { ms += nowMs() - t0; }
+            } addMs{out.layers[i].ms, tr0};
             if (!renderLayer(items[i].layer, l, view, cl.x0, cl.y0, cl.x1, cl.y1, rs[i], p.featherFraction, &e,
                              under && p.subtractBackground && !L.underlay))
             {

@@ -495,6 +495,16 @@ struct SatelliteSim::PhotoState
     // ePerSec: planar bands x h x w, row 0 at the top (SourceBatch::addImage's raster). The rectangle is clipped
     // to the target. Returns the layer's id, or -1 (nothing inside the target, or no GPU target yet).
     int layerCreate(const float *ePerSec, int x, int y, int w, int h);
+    // A smooth raster held at nodes s target pixels apart and blended bilinearly by the add (SatelliteSimPhotoSky.cpp):
+    // nodes = planar bands x ny x nx in electrons per target pixel per second, node (i, j) at target pixel
+    // (x + i s, y + j s); it covers [x, x + w) x [y, y + h). layerScaledSum = what it adds per second to its pixels [ox, ox + w) x [oy, oy + h).
+    // phx, phy: node 0's place, in pixels from the layer's origin to its centre (0.5 = on the first pixel's centre;
+    // the smooth wing's cells sit between pixels).
+    int layerCreateScaled(const float *nodes, int nx, int ny, int x, int y, int w, int h, int s, double phx = 0.5, double phy = 0.5);
+    static void layerScaledSum(const float *nodes, int nx, int ny, int ox, int oy, int w, int h, int s, int bands, double out[3],
+                               double phx = 0.5, double phy = 0.5);
+    int layerMake(const float *srcPlanes, int sw, int sh, int cx, int cy, int lw, int lh, int x, int y, int w, int h, int scale,
+                  double phx = 0.5, double phy = 0.5);
     void layerAdd(int id, double seconds, int dx = 0, int dy = 0); // dx, dy: the rectangle shifted by whole pixels
     // The layer's sub-rectangle (sx, sy, w, h in its texels) added with its first texel at target pixel (dstX, dstY).
     void layerAddRect(int id, double seconds, int sx, int sy, int w, int h, int dstX, int dstY);
@@ -514,6 +524,11 @@ struct SatelliteSim::PhotoState
     double limitFraction = 0.1;
     uint32_t skyStarCap = 2000000u;
     bool skyDrawOnce = true;    // a source static on the sensor is one splat per stepped exposure (off: per batch, the A/B)
+    bool skyWholePath = true;   // a moving source of a stepped exposure: its whole path in as few segments as are straight
+                                // to skyPathTolPx (off: one segment per batch or per sub-step, the A/B)
+    double skyPathTolPx = 0.05; // straight and uniform to this, the sky provider's test
+    double skyPathTrTol = 0.002; // ... and the transmission (extinction x the scene) at its ends within this fraction
+    double skyPathSigFrac = 0.2; // ... or within this fraction of a pixel's 1-sigma noise over the trail's electrons per pixel
     bool deepOwnsStars = false; // this exposure's stars come from the tiles: the built-in HYG provider draws none
     // begin(): the limit (sourceLimitRate), then the exposure's star list and objects. With the scene wanted the
     // list waits (finish = false stops after the limit, the cut and the starlight table): the limit is then taken
@@ -558,6 +573,8 @@ struct SatelliteSim::PhotoState
     // layers, in absolute Rayleighs: the sky is not black between the showpieces, and a layer's edge fades into it
     // (its border-match surface comes off instead of background_R). `sensor nebula underlay=0|1`, `sensor set underlay=`.
     bool nebulaUnderlay = true;
+    bool nebulaUnderlayNodes = true;
+    double skyPixelSigma() const; // a pixel's 1-sigma noise over this exposure (sky + dark + read), the faintest band; 0 unknown // the underlay at nodes a quarter face pixel apart, blended by the add (off: full resolution)
     void nebulaBegin(SatelliteSim &sim); // begin(), before skyBegin: the layers this exposure's field touches
     // True when this exposure draws a layer for a dso_catalog.json object: the sky provider leaves its parametric
     // model out (M27, M97, the Helix).
@@ -594,6 +611,9 @@ struct SatelliteSim::PhotoState
     // What the scene lets through toward a unit ECI direction at sim time t: 0 behind terrain or sea, the clouds'
     // transmittance elsewhere, 1 with no scene (or outside the render).
     double sceneTransmit(const glm::dvec3 &dirEci, double t) const;
+    glm::dmat3 sceneMaskAt(double t) const;                                   // for sceneTransmitM: one per time
+    double sceneTransmitM(const glm::dmat3 &mask, const glm::dvec3 &dirEci, int *cls = nullptr) const; // thread-safe
+    void sceneCount(uint64_t occluded, uint64_t dimmed, uint64_t hazed) const; // add to sceneTransmit's counts
     nlohmann::json sceneJson() const;                        // `sensor state` -> "scene"
     // ── The starlight this exposure does not draw as stars (SatelliteSimPhotoStarlight.cpp; photo-mode.md "What an
     // exposure's light adds up to") ── The Milky Way's diffuse light = Gaia's counts (star_counts.bin) less the stars

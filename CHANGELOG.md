@@ -31,7 +31,8 @@
     the frame (which satellite, where, how many electrons). The header records which light sources were on, the
     background level and the limiting magnitude. They go to `exports/photo/` in the user data folder.
   - On a tracking mount the landscape smears across a long exposure while the sky stays sharp; on a tripod the
-    landscape is sharp and the stars trail.
+    landscape is sharp and the stars trail. A star's trail is drawn from its whole path, so a 30 s landscape frame
+    takes about 3 s and a 600 s one about 15 s; nebulae behind a wide-angle camera cost nothing.
   - **The window.** Every source in a frame has its own switch (deep stars, faint-star fill, galaxies and clusters,
     nebulae, the diffuse H-alpha, the landscape and sky scene, the Milky Way's glow, the zodiacal light, hiding
     sources behind terrain and cloud); a switch that needs another is greyed while that one is off. Monochrome

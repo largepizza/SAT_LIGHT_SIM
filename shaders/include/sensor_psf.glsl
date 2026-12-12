@@ -46,14 +46,27 @@ float psfReach(float a, vec2 u)
     return -a - 16.0;
 }
 
-float psfStamps(float a, float L)
+// The stamps of a segment L px long along u. For the Gaussian and the core / wide kernels the step along the
+// segment's major axis is a whole fraction of a pixel (1 / m, m an integer, no longer than the kernel's spacing):
+// a kernel is the PSF integrated over a whole pixel, and stamps a whole fraction of a pixel apart along x (or y)
+// sum to the same light at every sub-pixel phase of the trail. At any other step a trail of an undersampled PSF
+// ripples along its length: a 147-degree `landscape` frame's 600-s trails, drawn as a few long segments, carried a
+// 3 % ripple (1.3 sigma) at a step of 0.36 px across x and y, where the same trail drawn per 0.5-s sub-step had none.
+float psfStamps(float a, float L, vec2 u)
 {
+    if (a <= -15.0) return clamp(ceil(L / psf.wide.w), 1.0, 48.0);
+    float sp;
     if (a > 0.0)
     {
         float s = max(a, 0.05);
-        return max(1.0, ceil(L / (1.25 * sqrt(s * s + 1.0 / 12.0))));
+        sp = 1.25 * sqrt(s * s + 1.0 / 12.0);
     }
-    return a > -15.0 ? max(1.0, ceil(L / psf.core.w)) : clamp(ceil(L / psf.wide.w), 1.0, 48.0);
+    else
+        sp = psf.core.w;
+    if (L <= sp) return 1.0;
+    float ud = max(abs(u.x), abs(u.y));
+    float m = ceil(1.0 / (sp * ud) - 1e-4);
+    return max(1.0, floor(L * ud * m + 0.5));
 }
 
 vec3 psfTap(sampler2D tex, vec4 k, vec2 d)
@@ -108,7 +121,7 @@ vec3 psfSplat(vec2 px0, vec4 seg, vec4 flux)
     float L = length(d);
     vec2 u = L > 1e-6 ? d / L : vec2(1.0, 0.0);
     float R = psfReach(a, u);
-    float n = psfStamps(a, L);
+    float n = psfStamps(a, L, u);
     int i0 = 0, i1 = 0;
     if (n > 1.5)
     {

@@ -7,15 +7,16 @@ layout(set = 0, binding = 1, rgba32f) uniform image2D target;
 layout(push_constant) uniform PC
 {
     vec4 rect; // x, y, w, h in target pixels (inside the target)
-    vec4 misc; // target w, target h, seconds, 0
-    vec4 src;  // the layer texel under the rectangle's first pixel (x, y), 0, 0
+    vec4 misc; // target w, target h, seconds, the layer's scale (target pixels per texel)
+    vec4 src;  // the layer pixel under the rectangle's first pixel (x, y), node 0's place (scaled layers)
 } pc;
+#include "sensor_image_sample.glsl"
 void main()
 {
     ivec2 t = ivec2(gl_GlobalInvocationID.xy);
     if (t.x >= int(pc.rect.z) || t.y >= int(pc.rect.w)) return;
     ivec2 p = ivec2(pc.rect.xy) + t;
     vec4 v = imageLoad(target, p);
-    v.rgb += texelFetch(src, t + ivec2(pc.src.xy), 0).rgb * pc.misc.z;
+    v.rgb += sensorImageSample(src, t + ivec2(pc.src.xy), int(pc.misc.w + 0.5), pc.src.zw) * pc.misc.z;
     imageStore(target, p, v);
 }
