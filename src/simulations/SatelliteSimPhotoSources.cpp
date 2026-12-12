@@ -62,7 +62,7 @@ void SatelliteSim::PhotoState::emit(const std::vector<Basis> &B, const std::vect
         const double dt = tb[j + 1] - tb[j];
         const double el[3] = {rate[0] * dt, rate[1] * dt, rate[2] * dt};
         const size_t before = queue.size();
-        pushInst(x0, y0, x1, y1, el);
+        pushInst(x0, y0, x1, y1, el, dt); // the sub-step it covers (pushInst: dt = the time an instance covers)
         starInstances += queue.size() - before;
         x0 = x1;
         y0 = y1;
@@ -211,7 +211,7 @@ void SatelliteSim::PhotoState::collectSats(SatelliteSim &sim, VulkanContext &ctx
             const double sceneTr = sceneTransmit(glm::normalize(Bseg.z + Bseg.x * xim + Bseg.y * etam), tSeg);
             for (int b = 0; b < nb; ++b) e[b] = I.pointElectronsPerSec(vmag + magOff[b], b) * dt * sceneTr;
             const size_t before = queue.size();
-            if (sceneTr > 0.0) pushInst(x0, y0, x1, y1, e);
+            if (sceneTr > 0.0) pushInst(x0, y0, x1, y1, e, dt); // one segment = this sub-step's time
             satSegments += queue.size() - before;
             double u0, u1;
             if (clipSeg(x0, y0, x1, y1, (double)tw, (double)th, u0, u1) && u1 > u0)
@@ -434,6 +434,8 @@ void SatelliteSim::PhotoState::addBatch(SatelliteSim &sim, const std::vector<dou
     batch.extinctionCoeff = kExt;
     batch.limitRate = sourceLimitRate;
     batch.sinLimb = sinLimb;
+    skyFinish(sim); // the star list, when it waited for a scene render that did not come (failed, or went away)
+    batch.limitRate = sourceLimitRate;
     for (const auto &p : satphoto::sourceProviders()) p->addBatch(sim, batch);
     sceneAddBatch(sim, tb); // the rendered scene's layers (when this exposure has them)
     const bool sceneSky = sceneOwnsSky();

@@ -141,7 +141,14 @@ harness::Status SatelliteSim::harnessSensor(harness::Active &a)
         if (c.has("bg")) P.wantSky = c.flag("bg", true);
         // The rendered scene in the exposure (SatelliteSimPhotoSceneHook.cpp).
         if (c.has("scene")) P.wantScene = c.flag("scene", true);
-        if (c.has("scenemw")) P.sceneMilkyWay = c.flag("scenemw", true);
+        if (c.has("scenemw"))
+        {
+            // counts = Gaia's counts less the stars drawn (the default source); panorama = the eye's skybox (an A/B:
+            // it double counts the stars); 0 | 1 = off / on with the source as it stands.
+            const std::string s = lowerP(c.str("scenemw"));
+            if (s == "counts" || s == "panorama") P.sceneMilkyWay = true, P.sceneStarlightCounts = s == "counts";
+            else P.sceneMilkyWay = c.flag("scenemw", true);
+        }
         if (c.has("scenezod")) P.sceneZodiacal = c.flag("scenezod", true);
         if (c.has("occlude")) P.sceneOcclude = c.flag("occlude", true);
         if (c.has("scenesplit"))
@@ -169,8 +176,18 @@ harness::Status SatelliteSim::harnessSensor(harness::Active &a)
         else
         {
             const bool here = c.pos.size() >= 2 && lowerP(c.pos[1]) == "here";
-            if (!c.has("mag") || (!here && (!c.has("ra") || !c.has("dec"))))
-                return fail("sensor star: ra=<deg> dec=<deg> mag=<V> [bv=] | here mag=<V> [bv=] | clear");
+            if (!(c.has("mag") || c.has("maglim")) || (!here && (!c.has("ra") || !c.has("dec"))))
+                return fail("sensor star: ra=<deg> dec=<deg> mag=<V>|maglim=<offset> [bv=] | here mag=<V>|maglim= [bv=] | clear");
+            // maglim = an offset from the last exposure's reported 5-sigma limit (sky.limit.mag_5sigma, band 0).
+            double mag = c.num("mag", 10.0);
+            if (c.has("maglim"))
+            {
+                const nlohmann::json sj = P.skyJson();
+                if (!sj.contains("limit") || !sj["limit"].contains("mag_5sigma"))
+                    return fail("sensor star maglim=: no exposure has reported a limit yet (sensor expose first)");
+                mag = sj["limit"]["mag_5sigma"][0].get<double>() + c.num("maglim", 0.0);
+                r["mag"] = mag;
+            }
             double sra = c.num("ra", 0.0), sdec = c.num("dec", 0.0);
             if (here)
             {
@@ -179,7 +196,7 @@ harness::Status SatelliteSim::harnessSensor(harness::Active &a)
                 sra = now.ra;
                 sdec = now.dec;
             }
-            P.addTestStar(sra, sdec, c.num("mag", 10.0), c.num("bv", 0.0));
+            P.addTestStar(sra, sdec, mag, c.num("bv", 0.0));
             r["ra"] = sra;
             r["dec"] = sdec;
         }
@@ -391,6 +408,6 @@ harness::Status SatelliteSim::harnessSensor(harness::Active &a)
         return Status::Done;
     }
     return fail("sensor: state | list | use <id> [mode= bin= dx= dy= filter=] | nebula [on|off|list] [underlay=0|1] | point [az= alt=|ra= dec=|sat= lead=] [roll=] | set ... | "
-                "star ra= dec= mag= | expose [t=] [live=1] [wait=1] | stats [x= y=|ra= dec=] [r=] | sats [n=] | dump [file=] | "
+                "star ra= dec= mag=|maglim= | expose [t=] [live=1] [wait=1] | stats [x= y=|ra= dec=] [r=] | sats [n=] | dump [file=] | "
                 "png [file=] | stretch [auto] [black= white= beta=] | view on|off | clear | off");
 }

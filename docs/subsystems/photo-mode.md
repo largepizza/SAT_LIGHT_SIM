@@ -1631,13 +1631,14 @@ command `sensorscene` (`hdoc.py sensorscene`).
   | The air's glow (natural 22.0 mag/arcsec^2), the city dome, the Moon's scatter, the beams' sky glow | the scene render: the sky model `sat_sky.frag SKY_SENSOR` adds for sky rays, behind the clouds' transmittance. The flat `sensor_bg` grid is **not** drawn (`sceneOwnsSky`) |
   | Twilight | the scene render's own scatter (10 to 30 x too bright, "Open" above); the model's twilight ramp is off in the render |
   | Clouds, terrain, sea, city lights on the ground, aurora, Moon-lit and sky-lit surfaces | the scene render |
-  | The Milky Way's diffuse light, the zodiacal light, the gegenschein | the scene render (`scenemw`, `scenezod`) |
+  | The Milky Way's diffuse light | Gaia's counts less the stars the exposure draws (`scenemw=counts`, `SatelliteSimPhotoStarlight.cpp`), added to the render's sky directions x extinction, behind terrain and clouds; the render leaves the eye's panorama out ("What an exposure's light adds up to" below) |
+  | The zodiacal light, the gegenschein | the scene render (`scenezod`) |
   | Stars to the exposure's limit, the fill, globulars' stars | the star providers (`SatelliteSimPhotoSky.cpp`), x extinction x `sceneTransmit` |
   | Galaxies, planetaries, globulars' smooth remainder | the deep-sky rasters, x `sceneTransmit` at the object's centre at mid-exposure |
   | Planets, test sources, satellites | their providers, x `sceneTransmit` (a satellite per segment, at its middle) |
 
-  Unresolved starlight is counted once: the Milky Way's light is the render's, the catalogue and fill stars are drawn
-  to the limit on top (the fill's stars below the limit are skipped, not smeared into a glow).
+  Starlight is counted once: what the star providers draw is left out of the diffuse light, and what they skip
+  (fainter than the list's cut or under the limit) is in it ("What an exposure's light adds up to" below).
   `scene=0`, `bg=0` or a set `sky=<mag>` leave the scene out (the phase-1 exposure: `sensor_bg` with the model or the set
   value, nothing in front of the sources). A render that cannot start (an HQ photo or cinematic owns the frame, the
   Potato / Planetarium sky tiers, the full sky pipelines not built yet) falls back to the flat model for that

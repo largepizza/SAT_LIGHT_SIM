@@ -390,6 +390,7 @@ bool SatelliteSim::PhotoState::deliverFrame(SatelliteSim &sim, VulkanContext &ct
     for (int b = 0; b < 3; ++b) F.skyElectronsCentre[b] = bgCenter[b];
     F.observerDirEcef = obsU;
     F.observerRadiusM = obsR;
+    F.lightCards = lightCards(); // what light the frame holds (SatelliteSimPhotoStarlight.cpp)
 
     for (const auto &kv : truth)
     {

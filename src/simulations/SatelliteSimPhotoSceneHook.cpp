@@ -47,6 +47,8 @@ struct SatelliteSim::PhotoState::SceneHook
 
     // The plan and the renders
     bool split = false, reused = false;
+    bool mwCounts = false;     // the Milky Way is the counts' unresolved starlight (added below), not the render's panorama
+    double starlightMs = 0.0;
     SatelliteSim::PhotoSceneRequest rq;
     uint32_t baseFlags = 0;
     int pass = 0, waited = 0, renders = 0;
@@ -289,6 +291,69 @@ void SatelliteSim::PhotoState::scenePoll(SatelliteSim &sim, VulkanContext &ctx)
         S.renderMs = hookNowMs() - S.tWant;
     };
 
+    // The background the exposure will have, over the target's field at mid-exposure (9 x 7 points): the render's
+    // light (+ the starlight not yet added to it), in electrons per pixel per second. Its sky points' lowest tenth
+    // and median go to the star provider's limit (skyBg*), and the deferred star list is built (skyFinish): the
+    // limit, the cut and the starlight table are then the frame's own, before the starlight is added below.
+    auto refineLimit = [&](bool starlightInImage) {
+        const photo::Instrument &I = cur();
+        const int nb = bands();
+        const Basis Bm = basisAt(tm);
+        const ObsFrame Fm = obsFrameAt(obsU, obsR, tm);
+        const double kExt = extinction ? (double)sim.extinctionCoeff : 0.0;
+        std::vector<double> skyV[3], allV[3];
+        size_t nIn = 0, nSky = 0;
+        for (int gy = 0; gy < 7; ++gy)
+            for (int gx = 0; gx < 9; ++gx)
+            {
+                const glm::dvec3 d = dirOf(Bm, tw * (gx + 0.5) / 9.0, th * (gy + 0.5) / 7.0);
+                double x, y;
+                if (!S.pixel(S.V * toEnu(Fm, d), x, y) || !S.inside(x, y)) continue;
+                ++nIn;
+                const int xi = std::clamp((int)std::floor(x), 0, (int)S.W - 1), yi = std::clamp((int)std::floor(y), 0, (int)S.H - 1);
+                const float a = S.ground[((size_t)yi * S.W + xi) * 4 + 3];
+                const double Tm = a > 0.0f ? 0.0 : std::clamp(-(double)a, 0.0, 1.0);
+                float v[3];
+                S.sampleRgb(S.ground.data(), x, y, v);
+                double rgb[3] = {v[0], v[1], v[2]};
+                if (S.split && !S.skyPx.empty())
+                {
+                    double xs, ys;
+                    if (S.pixel(S.V * toEnu(S.fRender, d), xs, ys))
+                    {
+                        S.sampleRgb(S.skyPx.data(), xs, ys, v);
+                        for (int k = 0; k < 3; ++k) rgb[k] += v[k] * Tm;
+                    }
+                }
+                if (S.mwCounts && !starlightInImage && Tm > 0.0)
+                {
+                    double u[3];
+                    starlightAt(d, u);
+                    const double ext = std::pow(10.0, -0.4 * atmExtinctionMag(Fm.obsEci, d, 0.0, kExt));
+                    for (int k = 0; k < 3; ++k) rgb[k] += u[k] * ext * Tm;
+                }
+                const double lumU = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
+                for (int b = 0; b < nb && b < 3; ++b)
+                {
+                    const double r = std::max(nb >= 3 ? rgb[b] : lumU, 0.0) * I.skyElectronsPerPxSec(SatelliteSim::kPhotoSceneUnitMag, b, bin);
+                    allV[b].push_back(r);
+                    if (a <= 0.0f) skyV[b].push_back(r);
+                }
+                if (a <= 0.0f) ++nSky;
+            }
+        if (nIn < 8) return; // (the render does not hold the field: the model stays)
+        for (int b = 0; b < nb && b < 3; ++b)
+        {
+            std::vector<double> &w = nSky >= 5 ? skyV[b] : allV[b];
+            std::sort(w.begin(), w.end());
+            skyBgLow[b] = w[(size_t)(0.1 * (w.size() - 1))];
+            skyBgMedian[b] = w[w.size() / 2];
+        }
+        skyBgSkyFraction = (double)nSky / (double)nIn;
+        skyBgValid = true;
+        skyBegin(sim, true);
+    };
+
     if (S.phase == Phase::Want)
     {
         S.tWant = hookNowMs();
@@ -305,26 +370,31 @@ void SatelliteSim::PhotoState::scenePoll(SatelliteSim &sim, VulkanContext &ctx)
                          pixelOf(B0, fromEnu(obsFrameAt(obsU, obsR, t0), gC), gx0, gy0) &&
                          pixelOf(B1, fromEnu(obsFrameAt(obsU, obsR, tEnd), gC), gx1, gy1);
         S.relDriftPx = okD ? std::hypot((gx1 - gx0) - (sx1 - sx0), (gy1 - gy0) - (sy1 - sy0)) : 1e9;
-        S.baseFlags = (sceneMilkyWay ? 0u : SatelliteSim::kPhotoSceneNoMilkyWay) | (sceneZodiacal ? 0u : SatelliteSim::kPhotoSceneNoZodiacal);
-        const bool skyLight = (S.baseFlags & kSceneSkyFlags) != kSceneSkyFlags;
+        // The Milky Way: the starlight the exposure does not draw as stars (starlightAt, added to the render below),
+        // and then the render leaves the eye's panorama out; without the count table, the panorama.
+        const bool mwCounts = sceneMilkyWay && starlightReady();
+        S.baseFlags = ((sceneMilkyWay && !mwCounts) ? 0u : SatelliteSim::kPhotoSceneNoMilkyWay) | (sceneZodiacal ? 0u : SatelliteSim::kPhotoSceneNoZodiacal);
+        const bool skyLight = mwCounts || (S.baseFlags & kSceneSkyFlags) != kSceneSkyFlags;
         const bool wantSplit = skyLight && (sceneSplit == 1 || (sceneSplit < 0 && S.relDriftPx > kSceneSplitPx));
 
         // A sequence's later sub: the last render again, when it is young, was made for the same switches and
         // still covers what this sub sees.
         if (reuse && S.W > 0 && !S.ground.empty() && glm::length(S.obsU - obsU) < 1e-9 && std::abs(S.obsR - obsR) < 1.0 &&
             tNow - S.tRender >= -1e-6 && tNow - S.tRender <= sceneMaxAgeS && S.rq.flags == (S.baseFlags | (S.split ? kSceneSkyFlags : 0u)) &&
-            (S.split || !wantSplit))
+            S.mwCounts == mwCounts && (S.split || !wantSplit))
         {
             std::vector<glm::dvec3> pts;
             samples(S.split, S.fRender, pts);
             if (coverageOf(pts) >= 0.999)
             {
                 S.reused = true;
+                refineLimit(true); // (the kept render already holds its starlight)
                 makeReady();
                 return;
             }
         }
         S.split = wantSplit;
+        S.mwCounts = mwCounts;
         S.tRender = tNow;
         S.fRender = fNow;
         S.obsU = obsU;
@@ -522,6 +592,55 @@ void SatelliteSim::PhotoState::scenePoll(SatelliteSim &sim, VulkanContext &ctx)
         S.split = false;
         S.note = "the second render came back at another size";
     }
+    // The unresolved starlight (SatelliteSimPhotoStarlight.cpp) at the render's sky directions, x the atmosphere's
+    // extinction: into the sky's part as it is (before terrain and clouds), or into the one part behind the mask.
+    // On a 4-pixel grid of the render (the field is smooth at a HEALPix tile, 0.9 degrees), bilinear between.
+    S.starlightMs = 0.0;
+    refineLimit(false);
+    if (S.mwCounts && starlightReady() && S.W > 1 && S.H > 1)
+    {
+        const double w0 = hookNowMs();
+        const double kExt = extinction ? (double)sim.extinctionCoeff : 0.0;
+        const glm::dmat3 Vt = glm::transpose(S.V);
+        const int step = 4, gw = ((int)S.W + step - 1) / step + 1, gh = ((int)S.H + step - 1) / step + 1;
+        std::vector<float> grid((size_t)gw * gh * 3);
+        for (int gy = 0; gy < gh; ++gy)
+            for (int gx = 0; gx < gw; ++gx)
+            {
+                const double px = gx * step, py = gy * step; // pixel-edge coordinates, as SceneHook::pixel
+                const glm::dvec3 c((px / S.W * 2.0 - 1.0) * S.tanX, -(py / S.H * 2.0 - 1.0) * S.tanY, -1.0);
+                const glm::dvec3 d = fromEnu(S.fRender, glm::normalize(Vt * c));
+                double u[3];
+                starlightAt(d, u);
+                const double ext = std::pow(10.0, -0.4 * atmExtinctionMag(S.fRender.obsEci, d, 0.0, kExt));
+                for (int k = 0; k < 3; ++k) grid[((size_t)gy * gw + gx) * 3 + k] = std::isfinite(ext) ? (float)(u[k] * ext) : 0.0f;
+            }
+        std::vector<float> &dst = S.split ? S.skyPx : S.ground;
+        for (uint32_t y = 0; y < S.H; ++y)
+        {
+            const double fy = (y + 0.5) / step;
+            const int y0 = std::min((int)fy, gh - 2);
+            const float ty = (float)(fy - y0);
+            for (uint32_t x = 0; x < S.W; ++x)
+            {
+                const size_t i = (size_t)y * S.W + x;
+                float T = 1.0f;
+                if (!S.split)
+                {
+                    const float a = S.ground[i * 4 + 3];
+                    if (a > 0.0f) continue; // terrain, sea
+                    T = std::clamp(-a, 0.0f, 1.0f);
+                }
+                const double fx = (x + 0.5) / step;
+                const int x0 = std::min((int)fx, gw - 2);
+                const float tx = (float)(fx - x0);
+                const float *g00 = &grid[((size_t)y0 * gw + x0) * 3], *g10 = g00 + 3, *g01 = g00 + (size_t)gw * 3, *g11 = g01 + 3;
+                for (int k = 0; k < 3; ++k)
+                    dst[i * 4 + k] += ((g00[k] * (1 - tx) + g10[k] * tx) * (1 - ty) + (g01[k] * (1 - tx) + g11[k] * tx) * ty) * T;
+            }
+        }
+        S.starlightMs = hookNowMs() - w0;
+    }
     makeReady();
 }
 
@@ -713,6 +832,7 @@ nlohmann::json SatelliteSim::PhotoState::sceneJson() const
     nlohmann::json j;
     j["want"] = wantScene;
     j["milky_way"] = sceneMilkyWay;
+    j["starlight"] = starlightJson();
     j["zodiacal"] = sceneZodiacal;
     j["occlude"] = sceneOcclude;
     j["split"] = sceneSplit < 0 ? nlohmann::json("auto") : nlohmann::json(sceneSplit);
@@ -730,6 +850,8 @@ nlohmann::json SatelliteSim::PhotoState::sceneJson() const
     j["drift_ground_vs_sky_px"] = S.relDriftPx;
     j["render_ms"] = S.renderMs;
     j["raster_ms"] = S.rasterMs;
+    j["starlight_in_render"] = S.mwCounts;
+    j["starlight_ms"] = S.starlightMs;
     j["frames"] = S.frames;
     j["ms_per_frame"] = S.msPerFrame;
     j["pre_gain"] = S.preGain;
