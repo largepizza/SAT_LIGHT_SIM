@@ -156,7 +156,11 @@ def rebin(a, k):
 def scale_transfer(cal, morph_wide, k, beam_fwhm_px, lo, hi):
     """Fit cal = g * smooth(morph) + o over lo <= cal < hi (3 passes of 3-sigma clipping). morph_wide is k times
     finer than cal. Returns g, o, rms, n, and the per-brightness-bin ratio table that exposes saturation."""
-    sm = rebin(ndimage.gaussian_filter(morph_wide, beam_fwhm_px * k / 2.3548), k)
+    good = np.isfinite(morph_wide).astype(float)                  # gaps (masked, saturated) stay out of the beam
+    sig = beam_fwhm_px * k / 2.3548
+    wsum = ndimage.gaussian_filter(good, sig)
+    sm = ndimage.gaussian_filter(np.where(good > 0, morph_wide, 0.0), sig) / np.maximum(wsum, 1e-6)
+    sm = rebin(np.where(wsum > 0.9, sm, np.nan), k)
     ok = (cal >= lo) & (cal < hi) & np.isfinite(sm)
     # keep clear of the bright core: the survey clips it, so its beam wings are wrong too (2.5 beams of margin)
     core = sm > 3.0 * hi
@@ -164,6 +168,8 @@ def scale_transfer(cal, morph_wide, k, beam_fwhm_px, lo, hi):
         ok &= ndimage.distance_transform_edt(~core) > 2.5 * beam_fwhm_px
     g, o = 1.0, 0.0
     for _ in range(4):
+        if ok.sum() < 200:
+            return 0.0, 0.0, float("nan"), int(ok.sum()), [], sm
         x, y = sm[ok], cal[ok]
         A = np.vstack([x, np.ones_like(x)]).T
         (g, o), *_ = np.linalg.lstsq(A, y, rcond=None)
@@ -314,9 +320,9 @@ def main(argv):
     morph, scale_deg = cutout(cache, "morph", a.morph_hips, a.ra, a.dec, a.fov, n)
     scale_am = scale_deg * 60.0
     print("  calibration %s: %d px at %.2f', median %.0f, max %.0f" % (
-        a.cal_hips, n_cal, cal_scale * 60.0, np.median(cal), cal.max()))
+        a.cal_hips, n_cal, cal_scale * 60.0, np.nanmedian(cal), np.nanmax(cal)))
     print("  morphology %s: %d px at %.2f\", median %.0f, max %.0f" % (
-        a.morph_hips, n, scale_deg * 3600.0, np.median(morph), morph.max()))
+        a.morph_hips, n, scale_deg * 3600.0, np.nanmedian(morph), np.nanmax(morph)))
 
     if a.compare:
         print("[1b] calibrated surveys on the %g deg field (integrals in R arcmin^2)" % a.wide_fov)
@@ -327,6 +333,17 @@ def main(argv):
     g, o, rms, nfit, table, sm = scale_transfer(cal, morph_wide, k, a.cal_beam / (cal_scale * 60.0),
                                                 a.cal_range[0], a.cal_range[1])
     print("  calibrated = %.4f * morphology %+.2f R   (rms %.1f R over %d px)" % (g, o, rms, nfit))
+    holes = 1.0 - float(np.isfinite(morph).mean())
+    if nfit < 200 or g <= 0.0 or rms > 0.05 * (a.cal_range[1] - a.cal_range[0]) or holes > 0.002:
+        # Seen with sky-subtracted broadband stacks (SkyMapper r, ZTF r: the surveys' own background removal takes
+        # the diffuse emission out, and bright cores are masked) and with photographic plates (DSS2: density, not
+        # flux). Such an image cannot carry a physical scale.
+        print("  REJECTED as a morphology source: %s" % ("; ".join(w for w in (
+            "too few usable pixels" if nfit < 200 else "",
+            "no positive linear relation to the calibrated survey" if g <= 0.0 else "",
+            "fit rms %.0f R is over 5%% of the calibration range" % rms if rms > 0.05 * (a.cal_range[1] - a.cal_range[0]) else "",
+            "%.1f%% of the layer field has no data" % (100.0 * holes) if holes > 0.002 else "") if w)))
+        return 2
     print("  calibration survey / smoothed morphology by brightness (a falling ratio = the survey saturates):")
     for b0, b1, cnt, ratio in table:
         print("    %6g - %-6g R: %6d px  ratio %.3f" % (b0, b1, cnt, ratio))

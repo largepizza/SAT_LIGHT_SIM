@@ -410,10 +410,18 @@ Source:  Harris, W.E. 1996, AJ 112, 1487 (2010 edition), "Catalog of
 Terms:   Supplied free of charge to all users; anyone who supplies the
          catalog to others must refer to the original source (the web
          site above) and must do so without charge of any fee.
+Source:  Dias, W.S., Alessi, B.S., Moitinho, A., Lepine, J.R.D. 2002,
+         A&A 389, 871, "New catalogue of optically visible open clusters
+         and candidates" (catalogue B/ocl, version 3.5), obtained through
+         the VizieR catalogue access tool, CDS, Strasbourg, France
+         (Ochsenbein et al. 2000, A&AS 143, 23).
+         https://cdsarc.cds.unistra.fr/viz-bin/cat/B/ocl
+Terms:   https://cds.unistra.fr/vizier-org/licences_vizier.html
 Used as: positions, integrated V magnitudes, colours and sizes of
          galaxies, open clusters, planetary nebulae and nebulae (OpenNGC);
          King-profile parameters, distances and metallicities of the
-         globular clusters (Harris). The profile models and their sources
+         globular clusters (Harris); distances, ages, reddenings and
+         member counts of open clusters (Dias). The profile models and their sources
          (King 1962; Simien & de Vaucouleurs 1986; Graham & Worley 2008;
          Renzini & Buzzoni 1986) are described in the tool.
 

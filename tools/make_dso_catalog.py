@@ -13,6 +13,8 @@ Sources (see THIRD_PARTY_NOTICES.txt, "Deep-sky object catalogue"):
     from HyperLEDA), Hubble types, Messier / common names.
   Harris, W.E. 1996, AJ 112, 1487 (2010 edition), https://physics.mcmaster.ca/~harris/mwgc.dat: the Milky Way
     globular clusters. Supplied free of charge; a redistributor must name the original source and charge no fee.
+  Dias, W.S. et al. 2002, A&A 389, 871 (catalogue B/ocl, version 3.5, through VizieR): open-cluster distances,
+    ages, reddenings and member counts. VizieR's licence page: https://cds.unistra.fr/vizier-org/licences_vizier.html
 
 SELECTION (what is kept, and why):
   gc    every Harris cluster that has V_t, a core radius and a concentration (the King model needs all three).
@@ -46,8 +48,15 @@ MODELS (all sizes in arcmin unless a key says arcsec; every profile integrates t
         Missing V: V = B - <B-V>(T), the stage means of Roberts & Haynes (1994, ARA&A 32, 115).
   oc    N stars with fluxes f_i = f_1 i^-p (i = 1..N) in a Plummer cloud whose half-number radius is 0.3 x the
         catalogue diameter; p is solved so the fluxes sum to the catalogue V. OpenNGC carries neither a member count
-        nor a brightest star: "v1" / "n" come from a short hand table of well-known clusters ("src": "lit", values
-        approximate) and are otherwise estimates ("src": "est": v1 = V + 2.0, n = 100).
+        nor a brightest star, so "v1" (brightest member's V) and "n" come from, in this order ("src"):
+          "lit"   a short hand table of well-known clusters (values approximate);
+          "dias"  the Dias catalogue, matched by name or position: n = its member count Nc when Nc >= 30 (Nc is
+                  heterogeneous - it follows each source study's depth - so smaller values fall back to 100), and
+                  v1 = M_V,brightest(age) + 5 log10(d / 10 pc) + 3.1 E(B-V), with M_V,brightest by log age:
+                  6.6 -6.0, 7.0 -5.0, 7.5 -3.6, 8.0 -2.4, 8.5 -1.2, 8.9 -0.1, 9.5 -0.2, 10 -0.5 (the turn-off, then
+                  the red giants; good to about 1 mag), kept inside V + 0.4 .. V + 2.5 log10(n) - 0.3;
+          "est"   v1 = V + 2.0, n = 100.
+        Distance (pc), log age and E(B-V) are carried when Dias has them.
   pn    "shell": an optically thin spherical shell seen in projection (inner radius 0.6 R), or "disc" (uniform)
         when the nebula is under 10 arcsec. The central star's V is carried separately and is NOT in the V magnitude.
 
@@ -83,7 +92,15 @@ SOURCES = {
     os.path.join("openngc", "addendum.csv"):
         "https://raw.githubusercontent.com/mattiaverga/OpenNGC/master/database_files/addendum.csv",
     os.path.join("harris", "mwgc.dat"): "https://physics.mcmaster.ca/~harris/mwgc.dat",
+    # VizieR: the CDS host first, then the CfA mirror (the CDS host answered "page unavailable" on 2026-12-11)
+    os.path.join("dias", "clusters.tsv"): [
+        "https://vizier.cds.unistra.fr/viz-bin/asu-tsv?-source=B/ocl/clusters&-out.max=unlimited"
+        "&-out=Cluster,_RAJ2000,_DEJ2000,Diam,Dist,E(B-V),Age,Nc,TrType",
+        "https://vizier.cfa.harvard.edu/viz-bin/asu-tsv?-source=B/ocl/clusters&-out.max=unlimited"
+        "&-out=Cluster,_RAJ2000,_DEJ2000,Diam,Dist,E(B-V),Age,Nc,TrType"],
 }
+OC_MV1_BY_AGE = [(6.6, -6.0), (7.0, -5.0), (7.5, -3.6), (8.0, -2.4), (8.5, -1.2), (8.9, -0.1), (9.5, -0.2),
+                 (10.0, -0.5)]
 
 GAL_B_LIMIT = 13.5
 MV_SUN = 4.83
@@ -99,7 +116,7 @@ BV_BY_T = [(-5, 0.90), (-2, 0.86), (0, 0.80), (1, 0.75), (3, 0.66), (5, 0.52), (
 OC_HAND = {
     "Mel022": (2.87, 1000),    # Pleiades: Alcyone
     "NGC2632": (6.30, 1000),   # Praesepe: eps Cnc
-    "Mel025": (3.40, 700),     # Hyades: theta2 Tau
+    "C041": (3.40, 700),       # Hyades (Mel 25): theta2 Tau
     "NGC6475": (5.60, 700),    # M7
     "NGC6405": (6.00, 300),    # M6: BM Sco (variable)
     "IC2602": (2.74, 150),     # theta Car
@@ -112,18 +129,75 @@ OC_HAND = {
 }
 
 
-# Integrated V for Messier clusters that OpenNGC lists without a magnitude (SEDS Messier database values).
-V_OVERRIDE = {"NGC2168": 5.1}   # M35
+# Integrated V for showpiece clusters that OpenNGC lists without a magnitude (standard observing-handbook
+# values: M35, the Hyades, IC 2602, the Jewel Box).
+V_OVERRIDE = {"NGC2168": 5.1, "C041": 0.5, "IC2602": 1.9, "NGC4755": 4.2}
 
 
 def fetch():
-    for rel, url in SOURCES.items():
+    for rel, urls in SOURCES.items():
         p = os.path.join(CACHE, rel)
-        if not os.path.isfile(p):
-            os.makedirs(os.path.dirname(p), exist_ok=True)
-            print("downloading " + url)
-            with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=120) as r, open(p, "wb") as f:
-                f.write(r.read())
+        if os.path.isfile(p):
+            continue
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        err = None
+        for url in ([urls] if isinstance(urls, str) else urls):
+            print("downloading " + url.split("?")[0])
+            try:
+                with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=120) as r:
+                    body = r.read()
+                if rel.endswith(".tsv") and b"Berkeley" not in body:
+                    raise IOError("not the catalogue")
+                with open(p, "wb") as f:
+                    f.write(body)
+                err = None
+                break
+            except Exception as e:              # try the next mirror
+                err = e
+        if err:
+            raise SystemExit("could not download %s: %s" % (rel, err))
+
+
+def read_dias(path):
+    """B/ocl -> list of dicts (name, ra, dec, diam, dist, ebv, age, nc)."""
+    out = []
+    with open(path, encoding="latin-1") as f:
+        for line in f:
+            t = line.rstrip("\n").split("\t")
+            if line.startswith("#") or len(t) < 8 or fnum(t[1]) is None:
+                continue
+            out.append({"name": " ".join(t[0].split()), "ra": float(t[1]), "dec": float(t[2]), "diam": fnum(t[3]),
+                        "dist": fnum(t[4]), "ebv": fnum(t[5]), "age": fnum(t[6]), "nc": fnum(t[7])})
+    assert len(out) > 2000, "Dias catalogue: only %d rows" % len(out)
+    return out
+
+
+def dias_match(dias, by_dias_name, name, ra, dec, diam):
+    for pre, full in (("NGC", "NGC"), ("IC", "IC"), ("Mel", "Melotte"), ("Cr", "Collinder")):
+        if name.startswith(pre) and name[len(pre):].strip().isdigit():
+            hit = by_dias_name.get("%s %d" % (full, int(name[len(pre):])))
+            if hit:
+                return hit
+    best, best_d = None, max(6.0, 0.3 * diam) / 60.0
+    for d in dias:
+        dd = abs(d["dec"] - dec)
+        if dd > best_d:
+            continue
+        sep = math.hypot((d["ra"] - ra) * math.cos(math.radians(dec)), dd)
+        if sep < best_d:
+            best, best_d = d, sep
+    return best
+
+
+def oc_v1_from_age(age, dist_pc, ebv):
+    tab = OC_MV1_BY_AGE
+    mv = tab[-1][1]
+    for i in range(len(tab) - 1):
+        (a0, m0), (a1, m1) = tab[i], tab[i + 1]
+        if age <= a1:
+            mv = m0 + (m1 - m0) * max(0.0, min(1.0, (age - a0) / (a1 - a0)))
+            break
+    return mv + 5.0 * math.log10(dist_pc / 10.0) + 3.1 * (ebv or 0.0)
 
 
 def sex2deg(s, hours):
@@ -407,6 +481,8 @@ def main():
     by_name = {r["Name"]: r for r in rows}
     harris = read_harris(os.path.join(CACHE, "harris", "mwgc.dat"))
     lf, raw_light = gc_lf_table()
+    dias = read_dias(os.path.join(CACHE, "dias", "clusters.tsv"))
+    by_dias_name = {d["name"]: d for d in dias}
 
     objs, counts, dropped = [], {}, {}
 
@@ -535,12 +611,22 @@ def main():
             o["v"] = round(v, 2)
             if b is not None and fnum(row["V-Mag"]) is not None and -0.3 <= b - v <= 1.6:
                 o["bv"] = round(b - v, 2)
+            dm = dias_match(dias, by_dias_name, name, o["ra"], o["dec"], maj)
+            v1, n, src = round(v + 2.0, 2), 100, "est"
+            if dm and dm["dist"] and dm["age"]:
+                n = int(dm["nc"]) if (dm["nc"] and dm["nc"] >= 30) else 100
+                n = min(n, 5000)
+                v1 = oc_v1_from_age(dm["age"], dm["dist"], dm["ebv"])
+                v1 = round(min(max(v1, v + 0.4), v + 2.5 * math.log10(n) - 0.3), 2)
+                src = "dias"
             if name in OC_HAND:
                 v1, n = OC_HAND[name]
                 src = "lit"
-            else:
-                v1, n, src = round(v + 2.0, 2), 100, "est"
             o["oc"] = {"diam": maj, "v1": v1, "n": n, "src": src}
+            if dm:
+                for key, dk, nd in (("d_pc", "dist", 0), ("age", "age", 2), ("ebv", "ebv", 2)):
+                    if dm[dk] is not None:
+                        o["oc"][key] = round(dm[dk], nd) if nd else int(dm[dk])
             objs.append(o)
             continue
         if typ == "PN":
@@ -586,6 +672,7 @@ def main():
         "sources": [
             "OpenNGC, Mattia Verga, https://github.com/mattiaverga/OpenNGC (CC BY-SA 4.0)",
             "Harris, W.E. 1996, AJ 112, 1487 (2010 edition), https://physics.mcmaster.ca/~harris/mwgc.dat",
+            "Dias, W.S. et al. 2002, A&A 389, 871 (B/ocl v3.5, via VizieR)",
         ],
         "units": "ra/dec deg J2000; v = integrated V mag (Vega); sizes arcmin (maj/min = full axes, diam); "
                  "re_b/h_d arcsec; pa deg east of north; gc rc/rh/rt arcmin, mu0 V mag/arcsec^2, dm = apparent "
@@ -616,6 +703,11 @@ def main():
         if o["kind"] == "gc":
             gfit[o["gc"]["fit"]] = gfit.get(o["gc"]["fit"], 0) + 1
     print("globular King fits: " + ", ".join("%s %d" % kv for kv in sorted(gfit.items())))
+    osrc = {}
+    for o in objs:
+        if o["kind"] == "oc":
+            osrc[o["oc"]["src"]] = osrc.get(o["oc"]["src"], 0) + 1
+    print("open-cluster v1 / n sources: " + ", ".join("%s %d" % kv for kv in sorted(osrc.items())))
     print("dropped:")
     for k, v in sorted(dropped.items(), key=lambda kv: -kv[1]):
         print("  %6d  %s" % (v, k))
