@@ -274,6 +274,18 @@ target_include_directories(BoltTool PRIVATE src/simulations)
 target_link_libraries(BoltTool PRIVATE glm::glm)
 sat_strict_warnings(BoltTool)
 
+# PhotoTool (telescope / photo mode, .plans/PHOTO_MODE_PLAN.md 3.7): the sensor library (src/photo: FITS writer, TAN
+# WCS, sensor noise model, stacking) without the app or Vulkan. `selftest` prints the library's checks with numbers;
+# `demo` writes example FITS files that tools/photo/check_photo_tool.py opens in astropy. Not part of ALL:
+#   cmake --build build --config Release --target PhotoTool
+#   build/Release/PhotoTool.exe selftest
+#   build/Release/PhotoTool.exe demo <folder>
+add_executable(PhotoTool EXCLUDE_FROM_ALL tools/photo_tool/main.cpp src/photo/FitsWriter.cpp src/photo/Wcs.cpp
+               src/photo/SensorModel.cpp src/photo/Stack.cpp)
+target_include_directories(PhotoTool PRIVATE src)
+target_link_libraries(PhotoTool PRIVATE Threads::Threads)
+sat_strict_warnings(PhotoTool)
+
 # TexBakeTool (rendering backend Phase 1B): offline multithreaded BC7 / BC4 texture baker.
 # Converts static uncompressed textures in assets/textures/ to pre-mipped .bc7 / .bc4 (.slbc)
 # files with optional embedded CPU previews. Not part of ALL:

@@ -22,7 +22,8 @@ struct SigmaClipParams
 {
     double kappaLow = 3.0;       // reject below centre - kappaLow * sigma
     double kappaHigh = 3.0;      // reject above centre + kappaHigh * sigma
-    int iterations = 3;          // passes; each recomputes centre and sigma from the survivors
+    int iterations = 3;          // passes; each recomputes centre and sigma from the survivors and re-tests EVERY
+                                 // sample, so a sample a noisy first pass threw out can come back
     bool robustFirstPass = true; // pass 1 uses median and 1.4826 * MAD, so two streaks in twenty frames cannot hide
                                  // behind the sigma they inflate; later passes use the survivors' mean and std dev
     int minKeep = 3;             // a pass that would leave fewer samples than this is not applied
@@ -38,6 +39,10 @@ struct LiveStackParams
     double kappaLow = 3.0;
     double kappaHigh = 3.0;
     int warmupFrames = 5; // a pixel's running variance is trusted once it holds this many samples
+    // The running variance of n samples is itself uncertain: scale kappa to the Student-t quantile with n - 1
+    // degrees of freedom (kappa 3 acts as 6.0 at n = 5, 3.4 at n = 20, 3.0 in the limit). Without it a 3 sigma live
+    // clip throws out about 4% of clean samples at n = 5.
+    bool smallSampleCorrection = true;
     // Optional noise model, variance = (max(level, 0) * electronsPerUnit + readNoiseE^2) / electronsPerUnit^2 in
     // frame units. With it the clip also works during the warm-up, and afterwards the model is a floor under the
     // running variance (the running estimate from a few frames is noisy and would over-reject).
@@ -74,6 +79,7 @@ private:
     uint64_t m_rejectedSamples = 0;
     std::vector<float> m_mean, m_m2, m_rejected;
     std::vector<uint16_t> m_n;
+    std::vector<float> m_kappaScale; // by accepted count
 };
 
 } // namespace photo

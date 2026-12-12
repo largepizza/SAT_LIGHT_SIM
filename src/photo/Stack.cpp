@@ -76,7 +76,7 @@ void stackSigmaClip(const float *const *frames, int n, size_t count, const Sigma
             }
             int kept = n;
             double keptSum = total;
-            for (int it = 0; it < params.iterations && kept > minKeep && kept >= 2; ++it)
+            for (int it = 0; it < params.iterations && kept >= 2; ++it)
             {
                 double centre = 0.0, sigma = 0.0;
                 bool robust = it == 0 && params.robustFirstPass;
@@ -104,22 +104,28 @@ void stackSigmaClip(const float *const *frames, int n, size_t count, const Sigma
                 }
                 if (!(sigma > 0.0))
                     break;
+                // Every sample is tested again, the rejected ones too: the MAD of twenty samples is a noisy sigma and
+                // over-rejects, and the survivors' standard deviation lets those samples back in. A streak stays out.
                 const double lo = centre - params.kappaLow * sigma, hi = centre + params.kappaHigh * sigma;
-                int drop = 0;
+                int inside = 0;
+                bool changed = false;
                 for (int f = 0; f < n; ++f)
-                    if (keep[f] && (vals[f] < lo || vals[f] > hi))
-                        ++drop;
-                if (drop == 0 || kept - drop < minKeep)
+                {
+                    const bool in = vals[f] >= lo && vals[f] <= hi;
+                    inside += in;
+                    changed = changed || in != (keep[f] != 0);
+                }
+                if (!changed || inside < minKeep)
                     break;
-                for (int f = 0; f < n; ++f)
-                    if (keep[f] && (vals[f] < lo || vals[f] > hi))
-                        keep[f] = 0;
-                kept -= drop;
                 // Re-sum the survivors (subtracting a bright streak from the running sum would lose low bits).
+                kept = inside;
                 keptSum = 0.0;
                 for (int f = 0; f < n; ++f)
+                {
+                    keep[f] = (vals[f] >= lo && vals[f] <= hi) ? 1 : 0;
                     if (keep[f])
                         keptSum += vals[f];
+                }
             }
             const double mean = keptSum / kept;
             outMean[i] = static_cast<float>(mean);
@@ -142,6 +148,17 @@ void LiveStack::reset(size_t count, const LiveStackParams &params)
     m_m2.assign(count, 0.0f);
     m_rejected.assign(count, 0.0f);
     m_n.assign(count, 0);
+    // kappa(n) / kappa: the Cornish-Fisher expansion of the t quantile around the normal one, for the mean kappa.
+    m_kappaScale.assign(1024, 1.0f);
+    const double z = 0.5 * (params.kappaLow + params.kappaHigh);
+    if (params.smallSampleCorrection && z > 0.0)
+        for (size_t n = 2; n < m_kappaScale.size(); ++n)
+        {
+            const double nu = static_cast<double>(n - 1);
+            const double t = z + (z * z * z + z) / (4.0 * nu) +
+                             (5.0 * z * z * z * z * z + 16.0 * z * z * z + 3.0 * z) / (96.0 * nu * nu);
+            m_kappaScale[n] = static_cast<float>(t / z);
+        }
 }
 
 void LiveStack::add(const float *frame)
@@ -153,7 +170,6 @@ void LiveStack::add(const float *frame)
     const double read2 = m_params.readNoiseE * m_params.readNoiseE;
     const bool model = m_params.useNoiseModel;
     const int warmup = std::max(m_params.warmupFrames, 2);
-    const double kLo = m_params.kappaLow, kHi = m_params.kappaHigh;
     uint64_t rejectedNow = 0;
 
     for (size_t i = 0; i < count; ++i)
@@ -172,8 +188,20 @@ void LiveStack::add(const float *frame)
                 const double level = std::max(std::min(mean, x), 0.0);
                 var = (level * g + read2) / (g * g);
             }
+            double kLo = m_params.kappaLow, kHi = m_params.kappaHigh;
             if (warm)
-                var = std::max(var, static_cast<double>(m_m2[i]) / (n - 1));
+            {
+                const double runVar = static_cast<double>(m_m2[i]) / (n - 1);
+                if (runVar >= var)
+                {
+                    // The running variance decides: widen kappa to the Student-t quantile of its n - 1 degrees of
+                    // freedom, so few frames do not mean many false rejections.
+                    var = runVar;
+                    const size_t slot = std::min<size_t>(static_cast<size_t>(n), m_kappaScale.size() - 1);
+                    kLo *= m_kappaScale[slot];
+                    kHi *= m_kappaScale[slot];
+                }
+            }
             if (var > 0.0)
             {
                 const double sigma = std::sqrt(var * (1.0 + 1.0 / n));
