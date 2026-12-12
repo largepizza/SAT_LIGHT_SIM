@@ -1,0 +1,242 @@
+#!/usr/bin/env python3
+"""
+nebula_layers.py - the reference reader of assets/dso/nebulae/ (photo mode, workstream N, 2026-12-12).
+
+The C++ loader is checked against this file. Given a field (centre, roll, plate scale, size) and a line, it returns
+the surface brightness in Rayleighs on the field's pixel grid, resampled from the shipped layers, flux-conserving
+when the field's pixels are larger than the layer's.
+
+    from nebula_layers import Layers
+    L = Layers()                                        # reads assets/dso/nebulae/manifest.json
+    img, cover = L.render(ra=83.82, dec=-5.39, roll=0.0, scale=10.0, width=600, height=400, line="halpha")
+    photons = img * L.R_TO_PHOTONS                      # photons s^-1 m^-2 arcsec^-2
+
+    python tools/photo/nebula_layers.py --ra 83.82 --dec -5.39 --scale 10 --size 600 400 --line halpha --out m42.png
+
+CONVENTIONS
+  Stored value -> Rayleighs (manifest "decode"): v == 0 is no data, else R = c + a (exp(b (v - 1)) - 1).
+  Layer WCS (manifest "wcs"): TAN about (ra, dec), north up; file pixel (col 0, row 0) is the NORTH-EAST corner;
+      xi = -(col - (width/2 - 1)) s,  eta = -(row - height/2) s   (standard coordinates east / north, radians).
+  Field: row 0 is the top, col 0 the left. `roll` is the position angle of the picture's "up", in degrees east of
+      north (0: north up, east left, like the layers). The field centre is the centre of the pixel grid,
+      ((width - 1)/2, (height - 1)/2). `scale` is arcsec per pixel on the tangent plane at the centre.
+  Units: 1 R = 1e6/(4 pi) photons cm^-2 s^-1 sr^-1 = 1e10/(4 pi) photons m^-2 s^-1 sr^-1
+             = 0.0187040 photons s^-1 m^-2 arcsec^-2, whatever the wavelength; in energy, x h c / lambda.
+  Minifying: the layer is decoded to linear Rayleighs first, box-averaged by the integer part of the scale ratio
+      (the shipped 4 x 4 overview is used when that is >= 4), then each field pixel is the mean of k x k bilinear
+      samples spread over its area (k = 2 x the remaining ratio, rounded up). Equal scale or magnifying: one
+      bilinear sample at the pixel centre. A sample counts while it lies inside the layer's footprint (to the
+      pixel edges); `coverage` is the fraction of a pixel's samples that did.
+  Overlap: where two layers cover the same sky, the one with the finer pixel wins (it is the same sky, never a sum).
+  Negative values are noise about the background and are kept: clamp after resampling, if at all.
+"""
+import argparse
+import json
+import math
+import os
+import sys
+
+import numpy as np
+from scipy import ndimage
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(HERE))
+ARCSEC = math.pi / 648000.0
+R_TO_PHOTONS = 1.0e10 / (4.0 * math.pi) * ARCSEC ** 2          # photons s^-1 m^-2 arcsec^-2 per Rayleigh
+H_C = 6.62607015e-34 * 2.99792458e8                             # J m
+
+
+def decode(code, a, b, c):
+    """Stored uint16 -> float64 Rayleighs (NaN where no data)."""
+    r = c + a * np.expm1(b * (code.astype(np.float64) - 1.0))
+    return np.where(code == 0, np.nan, r)
+
+
+def read_png16(path):
+    from PIL import Image
+    im = Image.open(path)
+    if im.mode not in ("I;16", "I;16B", "I"):
+        raise ValueError("%s is not a 16-bit greyscale PNG (mode %s)" % (path, im.mode))
+    return np.asarray(im).astype(np.uint16)
+
+
+def layer_pixel_to_sky(entry, col, row):
+    """Layer pixel centres (0-based; row 0 = north) -> (ra, dec) degrees."""
+    s = entry["scale_arcsec"] * ARCSEC
+    xi = -(np.asarray(col, float) - (entry["width"] / 2.0 - 1.0)) * s
+    eta = -(np.asarray(row, float) - entry["height"] / 2.0) * s
+    return _tan_to_sky(xi, eta, entry["ra"], entry["dec"])
+
+
+def sky_to_layer_pixel(entry, ra, dec):
+    """(ra, dec) degrees -> layer pixel (col, row), 0-based, row 0 = north. NaN behind the tangent plane."""
+    xi, eta = _sky_to_tan(ra, dec, entry["ra"], entry["dec"])
+    s = entry["scale_arcsec"] * ARCSEC
+    return (entry["width"] / 2.0 - 1.0) - xi / s, entry["height"] / 2.0 - eta / s
+
+
+def _sky_to_tan(ra, dec, ra0, dec0):
+    a, d, a0, d0 = np.radians(ra), np.radians(dec), math.radians(ra0), math.radians(dec0)
+    den = math.sin(d0) * np.sin(d) + math.cos(d0) * np.cos(d) * np.cos(a - a0)
+    den = np.where(den > 1e-6, den, np.nan)
+    xi = np.cos(d) * np.sin(a - a0) / den
+    eta = (math.cos(d0) * np.sin(d) - math.sin(d0) * np.cos(d) * np.cos(a - a0)) / den
+    return xi, eta
+
+
+def _tan_to_sky(xi, eta, ra0, dec0):
+    d0 = math.radians(dec0)
+    den = math.cos(d0) - eta * math.sin(d0)
+    ra = ra0 + np.degrees(np.arctan2(xi, den))
+    dec = np.degrees(np.arctan2(math.sin(d0) + eta * math.cos(d0), np.hypot(xi, den)))
+    return np.mod(ra, 360.0), dec
+
+
+def field_to_sky(ra0, dec0, roll, scale, width, height, x, y):
+    """Field pixel coordinates (x right, y down, 0-based, may be fractional) -> (ra, dec) degrees."""
+    s = scale * ARCSEC
+    u = (np.asarray(x, float) - (width - 1) / 2.0) * s            # right
+    v = -(np.asarray(y, float) - (height - 1) / 2.0) * s          # up
+    t = math.radians(roll)
+    xi = -u * math.cos(t) + v * math.sin(t)                       # east
+    eta = u * math.sin(t) + v * math.cos(t)                       # north
+    return _tan_to_sky(xi, eta, ra0, dec0)
+
+
+def _bin_nanmean(a, m):
+    h, w = a.shape
+    hp, wp = -(-h // m) * m, -(-w // m) * m
+    p = np.full((hp, wp), np.nan)
+    p[:h, :w] = a
+    blk = p.reshape(hp // m, m, wp // m, m)
+    cnt = np.isfinite(blk).sum(axis=(1, 3))
+    return np.where(cnt > 0, np.nansum(blk, axis=(1, 3)) / np.maximum(cnt, 1), np.nan)
+
+
+class Layers:
+    R_TO_PHOTONS = R_TO_PHOTONS
+
+    def __init__(self, folder=None):
+        self.folder = folder or os.path.join(ROOT, "assets", "dso", "nebulae")
+        with open(os.path.join(self.folder, "manifest.json"), encoding="utf-8") as f:
+            self.manifest = json.load(f)
+        self.entries = {e["id"]: e for e in self.manifest["layers"]}
+        self._cache = {}
+
+    def wavelength_nm(self, line):
+        return self.manifest["lines"][line]["wavelength_nm"]
+
+    def rayleigh_to_photons(self):
+        """photons s^-1 m^-2 arcsec^-2 per Rayleigh (the same for every line)."""
+        return R_TO_PHOTONS
+
+    def rayleigh_to_watts(self, line):
+        """W m^-2 arcsec^-2 per Rayleigh at the line's wavelength."""
+        return R_TO_PHOTONS * H_C / (self.wavelength_nm(line) * 1e-9)
+
+    def image(self, obj_id, line, overview=False):
+        """The decoded layer (float64 Rayleighs, NaN = no data; row 0 = north, col 0 = east)."""
+        key = (obj_id, line, overview)
+        if key not in self._cache:
+            ln = self.entries[obj_id]["lines"][line]
+            code = read_png16(os.path.join(self.folder, ln["overview" if overview else "file"]))
+            self._cache[key] = decode(code, ln["a"], ln["b"], ln["c"])
+        return self._cache[key]
+
+    def covering(self, ra, dec, radius_deg, line):
+        """Ids of the layers within radius of a point that carry the line, finest pixel first."""
+        out = []
+        for e in self.entries.values():
+            if line not in e["lines"]:
+                continue
+            c = (math.sin(math.radians(dec)) * math.sin(math.radians(e["dec"])) + math.cos(math.radians(dec)) *
+                 math.cos(math.radians(e["dec"])) * math.cos(math.radians(ra - e["ra"])))
+            sep = math.degrees(math.acos(max(-1.0, min(1.0, c))))
+            half_diag = 0.7072 * max(e["width"], e["height"]) * e["scale_arcsec"] / 3600.0
+            if sep <= radius_deg + half_diag:
+                out.append(e)
+        return [e["id"] for e in sorted(out, key=lambda e: e["scale_arcsec"])]
+
+    def render_one(self, obj_id, line, ra, dec, roll, scale, width, height):
+        """One layer onto the field. Returns (Rayleighs with NaN outside the layer, coverage 0..1)."""
+        e = self.entries[obj_id]
+        ratio = scale / e["scale_arcsec"]
+        m = max(1, int(math.floor(ratio)))
+        if m >= 4:                                               # the shipped overview, then the rest
+            src = self.image(obj_id, line, overview=True)
+            m2 = max(1, m // 4)
+            src = _bin_nanmean(src, m2) if m2 > 1 else src
+            m = 4 * m2
+        else:
+            src = self.image(obj_id, line)
+            src = _bin_nanmean(src, m) if m > 1 else src
+        k = max(1, min(8, int(math.ceil(2.0 * ratio / m)))) if ratio > 1.0 + 1e-9 else 1
+        good = np.isfinite(src)
+        filled = np.where(good, src, 0.0)
+        whole = bool(good.all())
+        sh, sw = src.shape
+        acc = np.zeros((height, width))
+        cnt = np.zeros((height, width))
+        ys, xs = np.mgrid[0:height, 0:width].astype(float)
+        for sy in range(k):
+            for sx in range(k):
+                fx = xs + (sx + 0.5) / k - 0.5
+                fy = ys + (sy + 0.5) / k - 0.5
+                r_, d_ = field_to_sky(ra, dec, roll, scale, width, height, fx, fy)
+                col, row = sky_to_layer_pixel(e, r_, d_)
+                cb, rb = (col - (m - 1) / 2.0) / m, (row - (m - 1) / 2.0) / m    # binned pixel centres
+                # bilinear, normalised by the valid weight; a sample counts while it is inside the layer's
+                # footprint (pixel edges, not pixel centres) and on data
+                val = ndimage.map_coordinates(filled, [rb, cb], order=1, mode="nearest")
+                ok = (rb >= -0.5) & (rb <= sh - 0.5) & (cb >= -0.5) & (cb <= sw - 0.5)
+                if not whole:
+                    wgt = ndimage.map_coordinates(good.astype(float), [rb, cb], order=1, mode="nearest")
+                    ok &= wgt > 0.5
+                    val = val / np.maximum(wgt, 0.5)
+                acc[ok] += val[ok]
+                cnt += ok
+        return np.where(cnt > 0, acc / np.maximum(cnt, 1), np.nan), cnt / float(k * k)
+
+    def render(self, ra, dec, roll, scale, width, height, line, ids=None):
+        """Every layer that covers the field, finest pixel first. Returns (Rayleighs, coverage); NaN and 0 where
+        no layer has data."""
+        radius = 0.7072 * max(width, height) * scale / 3600.0
+        ids = ids if ids is not None else self.covering(ra, dec, radius, line)
+        img = np.full((height, width), np.nan)
+        cover = np.zeros((height, width))
+        for i in ids:
+            one, c = self.render_one(i, line, ra, dec, roll, scale, width, height)
+            take = np.isfinite(one) & (c > cover)
+            img[take] = one[take]
+            cover[take] = c[take]
+        return img, cover
+
+
+def main(argv):
+    ap = argparse.ArgumentParser(description="Render a field from the shipped nebula layers (Rayleighs).")
+    ap.add_argument("--ra", type=float, required=True)
+    ap.add_argument("--dec", type=float, required=True)
+    ap.add_argument("--roll", type=float, default=0.0, help="position angle of the picture's up, deg east of north")
+    ap.add_argument("--scale", type=float, required=True, help="arcsec per pixel")
+    ap.add_argument("--size", type=int, nargs=2, default=(512, 512), metavar=("W", "H"))
+    ap.add_argument("--line", default="halpha")
+    ap.add_argument("--out", help="write a log-stretched 8-bit PNG preview here")
+    a = ap.parse_args(argv)
+    L = Layers()
+    img, cover = L.render(a.ra, a.dec, a.roll, a.scale, a.size[0], a.size[1], a.line)
+    fin = np.isfinite(img)
+    print("layers: %s" % ", ".join(L.covering(a.ra, a.dec, 0.7072 * max(a.size) * a.scale / 3600.0, a.line)))
+    if fin.any():
+        print("covered %.1f%% of the field; %s min %.1f R, median %.1f R, max %.0f R = %.3g photons s^-1 m^-2 arcsec^-2"
+              % (100.0 * fin.mean(), a.line, np.nanmin(img), np.nanmedian(img), np.nanmax(img),
+                 np.nanmax(img) * R_TO_PHOTONS))
+    if a.out and fin.any():
+        from PIL import Image
+        lo, hi = max(1.0, float(np.nanpercentile(img, 5))), float(np.nanmax(img))
+        t = np.clip(np.log(np.maximum(np.nan_to_num(img, nan=lo), lo) / lo) / math.log(max(hi / lo, 1.001)), 0, 1)
+        Image.fromarray((255 * t).astype(np.uint8)).save(a.out)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

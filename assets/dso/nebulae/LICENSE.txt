@@ -1,0 +1,74 @@
+Nebula emission layers of Sat Light Sim (photo mode)
+====================================================
+
+The files in this folder (manifest.json and the PNG images it lists) are
+calibrated emission-line maps of nebulae, in Rayleighs, built by
+tools/photo/make_nebula_layer.py. Each object's entry in manifest.json
+names its source in the field "source".
+
+1. Layers with "source": "nsns"
+-------------------------------
+m42, horsehead, rosette, north_america, veil, heart, soul, california,
+crescent, ic1396, m16, m17, m27, m1, m97, pacman, cone, jellyfish, bubble,
+cave, wizard, flaming_star (H-alpha, [OIII] and [SII] images and their
+"_q" overviews).
+
+These files are DERIVED FROM the Northern Sky Narrowband Survey (NSNS)
+DR0.2 by Stefan Ziegenbalg, http://www.simg.de/nebulae3/dr0_2
+(DOI 10.3847/2515-5172/adfec7; snapshot DOI 10.5281/zenodo.16780037):
+
+    "Northern Sky Narrowband Survey by Stefan Ziegenbalg. The material
+    can be freely used and distributed under Creative Commons
+    Attribution-Noncommercial-Share Alike 4.0 license (CC-BY-NC-SA)."
+
+Changes made: cut out and resampled onto tangent-plane grids of 6 or 8
+arcsec pixels; rescaled (slope and offset) onto the Finkbeiner (2003)
+all-sky H-alpha composite; residuals of Gaia stars removed; encoded as
+16-bit logarithmic PNG.
+
+They are distributed under the same licence, the Creative Commons
+Attribution-NonCommercial-ShareAlike 4.0 International License
+(CC BY-NC-SA 4.0), https://creativecommons.org/licenses/by-nc-sa/4.0/ :
+you may copy and adapt them for NON-COMMERCIAL purposes, with attribution
+to the Northern Sky Narrowband Survey by Stefan Ziegenbalg and to this
+project, and adaptations must carry the same licence. This licence applies
+to the files in this folder only, not to the rest of the application.
+
+The survey's acknowledgement, passed on:
+
+    "I acknowledge the use of WHAM data for background correction and
+    photometric calibration of the H-alpha data. The Wisconsin H-alpha
+    Mapper (WHAM) and its H-alpha Sky Survey have been funded primarily by
+    the National Science Foundation. The facility was designed and built
+    with the help of the University of Wisconsin Graduate School, Physical
+    Sciences Lab, and Space Astronomy Lab. NOAO staff at Kitt Peak and
+    Cerro Tololo provided on-site support for its remote operation. This
+    work made use of PPMXL data for alignment and calibration."
+
+2. Layers with "source": "shassa"
+---------------------------------
+m8, m20, helix, carina, tarantula, cats_paw (H-alpha only, 48 arcsec
+pixels): the six objects south of the NSNS limit.
+
+Derived from the Southern H-Alpha Sky Survey Atlas (SHASSA), which is
+supported by the National Science Foundation (Gaustad, McCullough, Rosing
+& Van Buren 2001, PASP 113, 1326), continuum-subtracted images, rescaled
+onto the Finkbeiner (2003) composite, with subtraction holes at Gaia
+stars refilled. SHASSA asks for the acknowledgement above; the
+non-commercial and share-alike conditions of section 1 do not come from
+this source, and these six files follow the application's own terms.
+
+3. The absolute scale of every layer
+------------------------------------
+Finkbeiner, D.P. 2003, ApJS 146, 407, "A Full-Sky H-alpha Template for
+Microwave Foreground Prediction": a composite of the Virginia Tech
+Spectral-Line Survey (VTSS), which is supported by the National Science
+Foundation; the Southern H-Alpha Sky Survey Atlas (SHASSA), which is
+supported by the National Science Foundation; and the Wisconsin H-Alpha
+Mapper (WHAM), which is funded by the National Science Foundation.
+
+4. Stars and access
+-------------------
+Star residuals were located with Gaia DR3 (ESA/Gaia/DPAC); no Gaia data is
+in the files. Cutouts came through the CDS hips2fits service (Strasbourg).
+Full texts: THIRD_PARTY_NOTICES.txt, "Nebula emission layers".

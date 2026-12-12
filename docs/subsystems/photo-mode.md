@@ -605,11 +605,8 @@ into `PhotoTool` (`tools/photo_tool/main.cpp`, EXCLUDE_FROM_ALL, explicit source
   **Totals are never matched**: the Finkbeiner composite reads 5.1 kR at the Trapezium where about 74 kR is expected
   at its beam, and SHASSA clips at 9.5 kR. A morphology source with no linear relation to the calibrated survey is
   rejected (SkyMapper r, ZTF r, DSS2 red all fail in M42).
-- **A layer in Rayleighs overflows a half-float** in bright cores (M42 exceeds 65,504 R): layers are stored
-  log-encoded or in kR.
-- The M42 H-alpha prototype (NSNS DR0.2 morphology, 2 deg at 6 arcsec/px) holds 0.935 R sr inside 30 arcmin, 0.66 of
-  the extinction-free value implied by 374 Jy at 1.42 GHz; the source clips in the core, so that is a lower limit.
-  NSNS is CC BY-NC-SA 4.0: no layer built from it ships until that licence question is decided.
+- **A layer in Rayleighs overflows a half-float** in bright cores (M42's [OIII] reaches 399 kR, its clipped
+  H-alpha 128 kR; the limit is 65,504): on disk a layer is a 16-bit logarithmic code, in memory R32F, or R16F in kR.
 - **C++ side** (`src/photo/DsoModel.h/.cpp`; the app does not call it yet): `DsoCatalog` loads the JSON and finds the
   objects touching a cone or a `SkyField`; `dsoSurfaceBrightness` is the smooth model in flux / arcsec^2 (mag-0
   units) at an (east, north) offset; `resolveGlobular` and `dsoOpenClusterStars` return star lists;
@@ -634,6 +631,106 @@ into `PhotoTool` (`tools/photo_tool/main.cpp`, EXCLUDE_FROM_ALL, explicit source
   under-resolves).
 - Measured (Release, one thread): catalogue load 74 ms; lookup of a 3.5 deg field 0.05 ms; M13 resolved to V 16
   0.28 ms (1682 stars), to V 22 17 ms (126,712); M13's smooth raster at 1024 x 1024, 2 arcsec/px, 14 ms.
+
+### Nebula emission layers (`assets/dso/nebulae/`, `data/dso_nebula_layers.json`, `tools/photo/make_nebula_layer.py`, `nebula_layers.py`, `check_nebula_layers.py`; 2026-12-12)
+
+- 28 nebulae ship as calibrated layers, 47.8 MB: 22 from NSNS DR0.2 in H-alpha, [OIII] 5007 and [SII] 6716+6731
+  (6 arcsec pixels, 8 for fields over 2.5 deg; about 10 arcsec usable), and the six south of NSNS's -16 deg limit
+  (M8, M20, Helix, Carina, Tarantula, Cat's Paw) in H-alpha only from SHASSA at 48 arcsec. The list, with each
+  field and its `dso_catalog.json` ids, is `data/dso_nebula_layers.json`. The app does not load them yet.
+- **Format.** `manifest.json` + per object per line `<id>_<line>.png` and `<id>_<line>_q.png` (the 4 x 4 mean of the
+  decoded layer): 16-bit greyscale PNG, value 0 = no data, else **R = c + a (exp(b (v - 1)) - 1)** with the line's
+  a, b, c from the manifest (b = 0.002, a = 250 x the noise floor, c = the floor). The quantisation error is at most
+  (exp(b/2) - 1)(R - c + a): half the noise floor at the faint end, 0.1% of the value at the bright end.
+- **WCS.** TAN about the entry's (ra, dec) J2000, north up. The file's first pixel is the NORTH-EAST corner, +col west,
+  +row south; for a pixel centre, xi = -(col - (width/2 - 1)) s and eta = -(row - height/2) s, s = `scale_arcsec` in
+  radians. That half-pixel asymmetry is hips2fits's CRPIX = n/2, kept so the grid is the one that was measured:
+  Gaia stars against a DSS2 red cutout on the same grid sit within 0.15 px (median) for every 6 - 8 arcsec layer and
+  0.48 px for the 48 arcsec ones; the nebulosity itself registers on the red plate within 0.5 px where it correlates.
+- **PNG, not raw.** A raw 16-bit copy is 161 MB, the PNGs 47.7 MB (0.63 bytes a pixel: the code's step follows the
+  noise, so the noise costs about 3 bits). A layer is at most 1800 x 1800, decoded on demand off the launch path with
+  `stbi_load_16`; the raw-file rule of `docs/FREEZES.md` is about launch-time decodes of far larger maps. If on-demand
+  decoding ever has to go, the codes pre-decode to raw uint16 unchanged.
+- **Minifying** happens after decoding to linear Rayleighs: 2 x 2 box mips of the decoded image (or the `_q` overview
+  for a wide field, so a 20-degree frame never opens the full layers). Stored codes are logarithmic and must never be
+  averaged. Negative values are noise about the background: clamp after resampling, if at all. Where layers overlap
+  (M42 and the Horsehead field) the finer one wins; they are the same sky, never a sum.
+- 1 R = 1e10/(4 pi) photons m^-2 s^-1 sr^-1 = 0.018704 photons s^-1 m^-2 arcsec^-2 at any wavelength (656.28, 500.68,
+  672.4 nm for the energy). `nebula_layers.py` (field centre, roll, plate scale, size, line -> Rayleighs + coverage)
+  is the reference the C++ loader is checked against: identity on a layer's own grid to 1e-11, the integral within
+  0.03% when minified 7.3 x under a 30 degree roll.
+- **A layer includes the diffuse sky around its object** (`background_R`, the median of the field edge: 10 R at the
+  Veil, 157 R at the Cone). The app has no other diffuse H-alpha, so a layer's edge is a step unless it is feathered
+  or the background is subtracted.
+- **The H-alpha scale is the linear-range fit only where the Finkbeiner composite resolves the field.** The composite
+  is SHASSA or VTSS at 6 arcmin where those exist and WHAM's 1 degree beam elsewhere (most of the northern sky); a
+  6 arcmin fit against a 1 degree map is biased low (slopes 0.28 - 0.85) and means nothing. A fit is kept when the
+  20-arcmin high-pass of both maps correlates above 0.9 over the fitted pixels (0.97 - 0.99 where resolved) and the
+  slopes over 30 - 300 R and 10 - 300 R agree within 5%. Six NSNS fields pass: M42 0.903, Horsehead 0.908, Rosette
+  0.969, Cone 1.015, M17 1.196, M16 1.332. Every other NSNS object takes NSNS's own scale (it is calibrated on WHAM)
+  times their median, 0.992. SHASSA fields fit at 0.97 - 1.05, as they must.
+- **Accuracy that can be claimed.** H-alpha: +-20% on the scale (the spread of those six slopes, on top of WHAM's
+  own calibration), not counting clipped cores, and "H-alpha" includes part of [NII] (the 3.5 nm filter passes 6548
+  and some of 6584: [NII]-strong objects read high). [OIII] and [SII]: NSNS states +-30% (reference-star photometry
+  relative to its H-alpha, no calibrated all-sky survey exists), carried through the H-alpha slope with no offset;
+  the line-ratio checks below agree with it for M27's [OIII] and for [SII] in the Veil and IC 443, and contradict
+  it in M42's inner 3 arcmin and for M27's [SII]: three loose agreements are not a verification.
+- Flux checks (layer / extinction-free H-alpha from the 5 or 2.7 GHz free-free flux density, Dickinson et al. 2003,
+  T_e 8000 K, 8500 K for M42): M42 0.58 (A 0.59 mag; clipped, so a lower limit), NGC 281 0.40 (1.0 mag), W80 0.29
+  (1.3 mag), M16 0.11 (2.4 mag), M17 0.03 (3.9 mag: most of the radio source is behind the dark cloud). Against
+  Celnik's (1983) integrated H-alpha the Rosette reads 1.21; the Helix through the SHASSA route reads 0.94 of Frew et
+  al.'s (2013) SHASSA-band flux.
+- Line-ratio checks against published spectra (check [4]; every reference was read on its page). A layer ratio is
+  in Rayleighs, a photon ratio: **times lambda(H-alpha) / lambda(line) (1.311 for [OIII], 0.976 for [SII]) before
+  comparing with a spectrum**, and the expected range allows for [NII] in the H-alpha band (1 + 0.375 [NII]/H-alpha).
+  In energy: M27 [OIII]/H-alpha 2.69 (2.4 - 4.2 from one slit, Acker et al. 1992): ok. Veil [SII]/H-alpha 0.75
+  (0.76 - 0.84 in radiative filaments, Sankrit et al. 2014, Raymond et al. 2020), IC 443 0.99, Rosette 0.13, North
+  America 0.08: shocks and photoionised gas separate as they should. Veil [OIII]/H-alpha 0.91 as a region mean
+  (1.54 at the 84th-percentile pixel) against 1.65 - 2.13 at single bright filaments: low or a different region,
+  not decided. M27 [SII]/H-alpha 0.032 against 0.17 (that one slit, both lines flagged uncertain): 4 - 5 times low.
+- **M42's inner 3 arcmin is not photometric in any line.** In the 97 arcsec box on theta1 Ori C where MUSE measured
+  H-alpha 96 kR, [OIII] 62 kR and [SII] 3.8 kR (Weilbacher et al. 2015, Table 4, observed), the layers hold 124 kR
+  (81% of the box on the plateau), 180 kR and 33 kR: 1.29, 2.9 and 8.9 times the measurement. So the H-alpha
+  plateau is either scaled high or the published figure is being misread (a clip of a rightly scaled image reads
+  low). **Star light is part of it**: the survey leaves the Trapezium and theta2 Ori A / B in [OIII] and [SII]. Its
+  [OIII] has a 400 kR plateau within 1 px of theta1 Ori C (296 kR over the box before the star pass); pass 1
+  replaces it by a 54 arcsec disc filled from its rim (a flat disc with a bright crescent, the layer's 399 kR
+  `peak_R`), and leaves theta2 Ori A / B in [SII] (its 53 kR `peak_R`): on the Bright Bar they fail the local-sigma
+  test. Look at `build/dso_evidence/m42_core_lines.png` (rows H-alpha, [OIII], [SII]; source, after pass 1, final).
+  **The rest is open.** The four Trapezium stars through a 4 nm filter come to about 34 kR ([OIII]) and 23 kR
+  ([SII]) averaged over the box (from their V magnitudes): most of the [SII] excess, a seventh of the [OIII] excess.
+  What is left is 4.3 times MUSE in BOTH lines, and both ratios would equal MUSE's exactly if the true H-alpha there
+  were 410 kR, with the plateau a real clip; the radio flux density's concentration argues the same way, the
+  prototype's 74 kR expectation and the integrated extinction (0.6 mag) the other. Settle it with a second
+  measured H-alpha surface brightness of the Huygens region before trusting or patching the core.
+  The manifest carries the defect as the object's `caveat` (also on the Horsehead, IC 443 and M27, from the list).
+  From 3 arcmin outwards M42 falls to [OIII]/H-alpha 0.42 - 0.29 and [SII]/H-alpha 0.18 - 0.12 in energy (no
+  published value found for those radii). The integrated H-alpha check (0.58 of the radio value) is dominated by
+  this core. `build/dso_cache/m42/hst_ha_core.fits` from the prototype is the obvious patch for the core.
+- **The sources clip, at a level that changes from field to field**: M42's H-alpha is flat at 128 kR over 11.5
+  arcmin^2 holding 12.6% of the field's flux (its [OIII] "peak" of 399 kR is the Trapezium, see above), M27 is flat at 6.6 kR and 14 kR,
+  M17 and M97 have flat tops too; SHASSA stops at 9.5 kR (M8, Carina, Tarantula). `clips` in the manifest marks them
+  (the 20 brightest pixels agree to 0.2%); such a layer is a lower limit in its core.
+- **NSNS removes compact objects with its stars.** M57 is a hole in H-alpha and a 43 R smudge in [OIII]: it is listed
+  and not built. NSNS's continuum HiPS is star-subtracted too and contains the nebula, so it cannot confirm a star.
+- **Stars are removed twice.** Pass 1: a compact residual at a Gaia G < 12 star is refilled from its surroundings
+  (disc sized on the sky; holes only at 48 arcsec, where both signs replaced the Trifid's core). Pass 2 detects
+  compact roundish outliers with no catalogue, and refills one only where a Gaia G 12 - 15 star lies within 2 px and
+  the outlier is no larger than half that star's unsubtracted peak (900 R at G 13 in a 3.5 nm filter at 9 arcsec).
+  **On shape alone the blind detector eats real knots**: 14% of M27's [SII] and 1.4% of its H-alpha; with the
+  position test alone still 1.2% (a tenth of that field lies within 2 px of a G < 15 star). A compact HOLE in
+  [OIII] or [SII] is also refilled where H-alpha has no hole at the same place (dust dims every line, so a globule
+  shows in H-alpha too; a hole in one line is a subtraction artifact). As built the pass changes the brightest
+  5 arcmin of every H-alpha layer by under 0.13% (M42 0, M27 0.0005%) and of any [OIII] / [SII] layer by under 1.7%;
+  60,466 of 332,249 compact detections are refilled, 11,255 of them such lone holes. Holes at stars too red for
+  Gaia G < 15 that NSNS subtracted in all three lines stay ([SII] of M16, M17, the Soul, NGC 281). In the Veil the refill rate (11%) equals the chance rate (12% of the field is near a star): there the
+  pass removes nothing that can be told from noise.
+- Gaia G < 15 over a field comes from one source_id range per HEALPix level-6 pixel; a cone or a box with a magnitude
+  cut runs into the archive's 60 s limit in the Milky Way.
+- Licence: every NSNS-derived file is CC BY-NC-SA 4.0 (non-commercial, share-alike; `assets/dso/nebulae/LICENSE.txt`,
+  `THIRD_PARTY_NOTICES.txt`). The app is free, so they ship; a commercial build must leave that folder out.
+- Gate: `tools/photo/check_nebula_layers.py` in `build/dso_venv` (round trip, WCS, size, reader decide the exit code;
+  flux and ratios are reported). `tools/photo/nebula_contact_sheet.py` writes the sheets to `build/dso_evidence/`.
 
 
 ## Subsystem: The extended scene (`SatelliteSimPhotoScene.cpp`, `sat_sky.frag -DSKY_SENSOR`, `tools/harness/sensor_scene_gate.py`; 2026-12-12)
