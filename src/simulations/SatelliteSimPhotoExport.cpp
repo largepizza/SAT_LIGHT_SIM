@@ -832,6 +832,9 @@ void Cam::buildDisplay()
         for (size_t i = 0; i < plane.size(); ++i) plane[i] = out[i * 4 + (size_t)b];
         levelsOf(plane.data(), plane.size(), bl[b], wh[b]);
     }
+    // One span for the three bands (each keeps its own black): per-band spans would tint the noise.
+    const float span = std::max({wh[0] - bl[0], planes == 3 ? wh[1] - bl[1] : 0.0f, planes == 3 ? wh[2] - bl[2] : 0.0f});
+    for (int b = 0; b < planes; ++b) wh[b] = bl[b] + span;
     std::lock_guard<std::mutex> lk(mu);
     disp = std::move(out);
     dispW = dw, dispH = dh, dispBands = planes, dispSrc = what;

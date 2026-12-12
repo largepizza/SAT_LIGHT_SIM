@@ -199,6 +199,114 @@ Part of the subsystem notes (`docs/subsystems/`, map in `AGENTS.md` §4). Do not
   band's median, white = black + the larger of 4 x (99.9th percentile - black) and 200 x sqrt(black) (a photon-noise scale, so
   one saturated glint does not set the white point and an empty frame is not stretched into its rounding).
 
+### The camera: frames, stacks, export (`SatelliteSimPhotoExport.h/.cpp`, 2026-12-12)
+
+What turns a finished exposure (noise-free electrons) into what a camera records. The control surface is
+`satphoto::camera()` (`SatelliteSimPhotoExport.h`: `setEnabled`, `startSequence`, `stopSequence`, `recombine`,
+`setView`, `exportAll`, `requestStats` / `requestPng` / `requestBench`, `status`); the harness command is `sensor cam`.
+
+- **An exposure finishes by itself.** `SatelliteSim::photoPoll` runs every frame after `harnessTick` (buildUI, outside
+  command recording): an exposure that is `done` with `framePending` gets `finishExposure` once per serial (the frame
+  hooks, then the auto levels), so a stepped or live exposure started from anywhere delivers its frame. A harness
+  `sensor expose` that already finished it the same frame is not repeated.
+- **Two threads.** The frame thread only copies: the frame-complete hook (registered by the first `camera().setEnabled(true)`;
+  from then on every finished exposure is read back) copies the electrons and the frame's facts into a job. One worker
+  thread does the rest in order: `photo::simulateFrame`, the 16-bit FITS sub, calibration, registration, the running
+  stack, the batch combine, the float FITS files, statistics, PNGs. Results the frame thread needs come back as a
+  status snapshot and a display image under one mutex; requests with an answer are jobs with an id (`jobDone`,
+  `jobResult`).
+- **The sensor** (`photo::SensorParams` from the instrument): dark, read noise, full well, gain, bit depth from
+  `data/instruments.json`; `skyEPerS` stays 0 because the sky and every source are already in the frame's electrons.
+  The pedestal is max(2^bits / 128, 10 x read noise in ADU) unless set. A colour instrument at bin 1 is an RGGB mosaic
+  (one plane); binned, it is three planes. A binned pixel is bin x bin native ones summed off the chip: dark and full
+  well x bin^2, read noise x bin, gain x bin^2. Hot pixels are a setting (off: the table has no datum). Noise stream =
+  (`seed`, the sub's index in its sequence): the same sequence twice is bit-identical within one build.
+- **A sequence** is N subs of the sensor's exposure time, `gap` seconds apart. Stepped: sim time does not move and sub
+  k runs at t0 + k (t + gap) (`photoPoll` overwrites `PhotoState::t0 / tEnd / tLast` after `startExposure`, before the
+  first batch). Live: sub k starts when sim time reaches that moment. The pointing (`zEci`, `zEnu`) is the first
+  sub's for every sub: the mount does not re-point between subs. A single exposure with the camera on is a sequence
+  of one.
+- **Registration is computed, not measured.** Each sub's mid-exposure pointing (RA, Dec, position angle) gives its
+  axes; sub k is resampled onto sub 0's grid through the homography of the rotation between the two sets of axes
+  (both frames are gnomonic about their own boresight), bilinear, times the Jacobian 1 / v.z^3 so flux per unit sky
+  is kept. That covers alt-az derotation and a fixed mount's sidereal shift with one formula; when the corners move
+  less than 0.01 px (equatorial) the sub is not resampled at all. A pixel with no source in sub k takes the running
+  mean's value. `align=sensor` skips registration (star trails, a satellite-rate stack). Bilinear resampling smooths
+  the noise of a resampled sub (its variance falls by up to 4/9), so a resampled stack's noise is below sigma / sqrt(N).
+- **Calibration** before stacking: (ADU - pedestal) x gain - dark x t, a mosaic demosaiced bilinearly to three planes.
+- **Combining.** Every sub goes into a `photo::LiveStack` (with the noise model: read noise + the pixel's level), which
+  is what the viewfinder's stack shows while the sequence runs. At the end the subs kept in memory (float32, up to
+  `batchBudgetMB`, 4096) are combined by `stackSigmaClip` (kappa 3, its rejected-light map) or `stackMean` (no map); `combine=live` keeps no subs; past the
+  budget the stack stays the running one (`stack_live.fits`). `recombine` re-runs the combine on the kept subs.
+- **The viewfinder** (`camera().setView`): electrons (the target, as before), raw (the last sub, calibrated), stack,
+  rejected. The worker box-averages the chosen image to at most 2048 on the long side with its own auto levels (black = the
+  median, white = the larger of 4 x (99.9th percentile - black) and 20 robust sigma, one span for the three bands: a raw
+  sub shows its grain unless bright streaks cover more than 0.1% of it, and the rejected map is not stretched into its
+  rounding); the frame thread uploads it to an RGBA32F image (frames drained once per sub) and `recordPhotoView` binds it instead of the
+  target through `satphoto::cameraViewOverride`, with the same shader and stretch. With `sensor stretch black= white=`
+  the manual levels apply to every view.
+- **Files**: `<user data>/exports/photo/<sim UTC stamp of the first sub>[_n]/` holds `sub_NNNN.fits` (BITPIX 16,
+  BZERO 32768, ADU; `BAYERPAT` as stored bottom-up, GBRG for an even height), `stack_sigclip.fits` / `stack_mean.fits`
+  / `stack_live.fits` and `rejected.fits` (BITPIX -32, electrons; three planes for colour) and `truth.json`
+  (`photo::TruthSidecar`: per sub every streak's endpoints in FITS pixels and RA/Dec at its own entry and exit times,
+  V, rate, electrons collected, roster index, constellation; every drawn star and planet).
+- **The header.** `DATE-OBS` is the UTC START of the exposure on the sim's clock, `DATE-AVG` the middle; **the WCS
+  (TAN, CD matrix, LONPOLE 180) is the pointing at mid-exposure**, CRPIX = (boresightX + 0.5, height - boresightY +
+  0.5). `EXPTIME`, `GAIN` and `EGAIN` (e-/ADU), `RDNOISE`, `DARKCUR`, `FULLWELL`, `PEDESTAL`, `BITDEPTH`, `INSTRUME`
+  (the preset id), `TELESCOP` (its name), `FOCALLEN`, `APTDIA`, `XPIXSZ` / `YPIXSZ` (after binning), `XBINNING`,
+  `FILTER`, `SITELAT` / `SITELONG` (east positive) / `SITEELEV` (geocentric, on the 6371 km sphere), `OBJCTRA` /
+  `OBJCTDEC` (sexagesimal) and `RA` / `DEC` (degrees), `POSANGLE`, `TRACKING`, `SEEING`, `SKYMAG`, `SWCREATE` /
+  `SIMVER`, `SEED`, `FRAMEIDX`; a stack adds `NCOMBINE`, `COMBINE`, `KAPPA`, `ALIGN`, `SUBEXP` and its `EXPTIME` is
+  the sum.
+- **Cost** (RTX 3070 Ti, 15 worker threads, Release, 2026-12-12). Worker, per 4096 x 4096 sub: simulate 49-63 ms, 16-bit FITS
+  43-69 ms, calibrate 15 ms, registration test 13-17 ms (equatorial: nothing to resample), running stack 200-220 ms;
+  the batch kappa-sigma clip of 20 such subs 740-910 ms; stack + map + sidecar to disk 80-185 ms. A 6248 x 4176
+  (26.1 Mpx) frame: simulate 152-170 ms on 15 threads, write 54-74 ms. Frame thread: the hook (readback of the 268 MB
+  target, planar copy, job copy) 98-132 ms per 4096 x 4096 sub, which is the worst gap between two frames while a
+  sequence runs (120-138 ms over three runs); a display upload 24-63 ms; 44-50 ms worst gap during the 26-Mpx benchmark, which never
+  touches the frame thread. At 1920 x 1080 the hook is 52 ms. Memory: 20 kept 4096 x 4096 subs are 1.34 GB.
+- **Invariant: nothing here feeds back.** The target, the truth and `sensor_gate.py` are untouched: with the poll and
+  the hook compiled in, `sensor_gate.py` prints the same digits in every row as before.
+
+#### The camera's gate (`tools/harness/sensor_export_gate.py`, astropy in `build/photo_venv`)
+
+One launch (about a minute), then astropy on the exported files; no code shared with the app. Tucson, 2036-03-20,
+Sun -15 degrees, time paused. Measured 2026-12-12 (30 checks, all pass):
+
+| Check | Measured | Limit |
+|---|---|---|
+| WCS, sct8 equatorial, 5 s: centroids against astropy's WCS of the truth RA/Dec (7 test stars, asymmetric) | 0.0125 px RMS, mean (+0.002, -0.003) | 0.5 px, no offset |
+| WCS, sct8 alt-az with roll 37 (position angle 79.15) | 0.0120 px RMS, mean (+0.005, +0.003) | 0.5 px |
+| WCS, landscape fixed 2 s, raw Bayer mosaic, green sites (155 catalogue stars to V 4.5) | 0.184 px RMS, mean (+0.004, -0.016) | 0.5 px |
+| Registered stack, landscape fixed, 4 subs over 126 s (158 stars) | 0.172 px RMS | 0.5 px |
+| Registered stack, smartscope alt-az, 20 subs over 10 min, field rotating (12 stars) | 0.045 px RMS | 0.5 px |
+| Sidecar star pixels against astropy's WCS of their RA/Dec | <= 0.0009 px | 0.01 px |
+| Noise, 512 x 512 star-free patch of a raw sct8 sub: mean | 512.3179 ADU (model 512.3158 +- 0.0041) | 4 standard errors |
+| ... variance | 4.3975 ADU^2 (model 4.3942 +- 0.0121) = 2.4918 e-^2 against signal + dark t + read^2 = 2.490 | 4 standard errors |
+| Saturation, a V = 2 star: 144 px at | 65535 ADU | = min(2^bits - 1, pedestal + full well / gain) |
+| Stack of 20 sct8 subs, a V 1.1 satellite across sub 5 (5.5e7 e-, ridge 1534 sigma_frame): sigma-clip leaves | 1.23 sigma_frame max on the footprint (mean 0.013) | < 3 |
+| ... the plain mean keeps | 79.0 sigma_frame (predicted truth / 20: 76.7) | >= 3 |
+| Rejected-light map over the streak's footprint, flank level (0.116 e-) subtracted, against the truth's electrons | 0.9984 | 1 +- 0.10 |
+| The streak's electrons in its own raw sub against the truth | 0.9999 | 1 +- 0.05 |
+| Truth: the streak's ridge from the sidecar's line, 9 stations along a full crossing (sub-step 0.1 s) | mean -0.19 px, worst 0.26 px | 2 px |
+| Truth: endpoint RA/Dec against astropy's WCS of the endpoint pixels | < 0.0001 arcsec | 0.2 arcsec |
+| Every exported FITS: `verify('exception')`, required keys | ok (7 folders) | |
+
+- The orientation statement of "Files and the four seams" (north up, east left at roll 0; roll = position angle of
+  image-up through east; FITS pixel = (x + 0.5, height - y + 0.5)) is thereby checked numerically, with and without
+  roll and on a 100-degree field: no flip, no offset.
+- Not tested in the app: the full-well branch. On `sct8`, `smartscope` and `landscape` the ADC ceiling is below
+  pedestal + full well / gain (sct8: 65535 against 66301), so a saturated pixel reads 2^bits - 1. `PhotoTool selftest`
+  covers the full-well clip.
+- The same sky had 11 more streaks in those 20 subs (a train of 8 in sub 6); where they cross the measured one the
+  footprint is left out (72% of it is clear).
+- Seen, not gated: the running stack of a colour sequence shows faint streak residue after 5 subs (a streak in the
+  first subs is accepted or half rejected during `LiveStack`'s warm-up) and none visible after 20; the G-plane noise
+  falls 2.15 -> 0.83 -> 0.40 e- for 1, 5, 20 subs (below 1 / sqrt(N): resampling and demosaicing smooth it).
+- Open: no dark / flat / bias calibration frames (the calibration uses the known pedestal and mean dark); no hot-pixel
+  rejection; the registered stack has no coverage map (uncovered pixels take the running mean); no "star-aligned"
+  measurement (registration is from the pointing only); amp glow, banding, non-linearity, cosmic rays; no UI window.
+
 ### The gate (`tools/harness/sensor_gate.py`)
 
 One launch, a fixed script, then measurements of the raw dumps against hand formulas in the tool (no shared code
@@ -248,7 +356,8 @@ re-measure a finished run; `--json` writes the rows. The script pins Tucson (lat
 ## Subsystem: Photo mode sensor library (`src/photo/` FitsWriter, Wcs, SensorModel, Stack; 2026-12-11)
 
 The CPU half of photo mode. No Vulkan, no external library; compiled into SatLightSim by the `src/*.cpp` glob and
-into `PhotoTool` (`tools/photo_tool/main.cpp`, EXCLUDE_FROM_ALL, explicit source list). Nothing in the app calls it yet.
+into `PhotoTool` (`tools/photo_tool/main.cpp`, EXCLUDE_FROM_ALL, explicit source list). The app calls it from the camera
+(`SatelliteSimPhotoExport.cpp`, "The camera: frames, stacks, export").
 
 - **Buffers are planar, row-major, TOP-DOWN** (row 0 is the top of the picture); plane p starts at p x width x height.
 - **FitsWriter** writes one primary HDU: BITPIX 16 with BZERO 32768 for unsigned data, signed 16, or BITPIX -32;
