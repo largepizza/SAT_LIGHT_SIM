@@ -18,6 +18,7 @@
 // in SatelliteSimPhoto.h; sources, GPU passes and the harness command are in SatelliteSimPhoto{Sources,Draw,Harness}.cpp.
 
 #include "SatelliteSimPhoto.h"
+#include "SatelliteSimPhotoExport.h"
 
 using namespace satphoto;
 
@@ -199,6 +200,7 @@ void SatelliteSim::recordPhoto(VkCommandBuffer cmd, VulkanContext &ctx, const Sa
 
 void SatelliteSim::destroyPhoto(VkDevice device)
 {
+    satphoto::cameraDestroy(device); // SatelliteSimPhotoExport.cpp: its worker and display image
     if (!photo_) return;
     photo_->destroyAll(device, ctx_);
     photo_.reset();

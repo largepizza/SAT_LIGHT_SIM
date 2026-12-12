@@ -727,6 +727,7 @@ void SatelliteSim::buildUI(float dt, UIRenderer &ui)
     // camera/observer/settings they change. A no-op outside a harness run.
     harnessUi_ = &ui;
     harnessTick();
+    if (ctx_) photoPoll(*ctx_); // photo mode: finish exposures, run sequences (SatelliteSimPhotoExport.cpp)
     // clouds_v2.storm_unified is a specialization constant of the cloud pipelines: rebuild them when it changes.
     if (ctx_ && cv2MarchPipeline && (cv2StormUnified > 0.5f ? 1u : 0u) != cv2StormSpecBuilt)
     {

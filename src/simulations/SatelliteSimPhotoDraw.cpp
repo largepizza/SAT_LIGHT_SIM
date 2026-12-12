@@ -2,6 +2,7 @@
 // viewfinder and the readback. docs/subsystems/photo-mode.md.
 
 #include "SatelliteSimPhoto.h"
+#include "SatelliteSimPhotoExport.h"
 
 using namespace satphoto;
 
@@ -730,7 +731,9 @@ void SatelliteSim::recordPhotoView(VkCommandBuffer cmd, VulkanContext &ctx)
     vkCmdSetViewport(cmd, 0, 1, &vp);
     vkCmdSetScissor(cmd, 0, 1, &sc);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, P.viewPipe);
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, P.viewLayout, 0, 1, &P.viewDescSet, 0, nullptr);
+    VkDescriptorSet viewSet = P.viewDescSet;
+    satphoto::cameraViewOverride(pc, viewSet, P.autoStretch); // the camera's raw frame / stack / rejected light instead
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, P.viewLayout, 0, 1, &viewSet, 0, nullptr);
     vkCmdPushConstants(cmd, P.viewLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
     vkCmdDraw(cmd, 3, 1, 0, 0);
 }

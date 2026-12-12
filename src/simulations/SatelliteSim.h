@@ -10072,6 +10072,10 @@ private:
     void destroyPhotoScene(VkDevice device);
     harness::Status harnessSensorScene(harness::Active &a);
     // ── END photo mode, the extended scene ───────────────────────────────────────────────────────────────────────────
+    // ── Photo mode camera (SatelliteSimPhotoExport.cpp): frames, sequences, stacks, FITS ──
+    void photoPoll(VulkanContext &ctx);                    // every frame after harnessTick: finish exposures, run sequences
+    harness::Status harnessSensorCam(harness::Active &a);  // `sensor cam ...`
+    // ── end photo mode camera ──
     void           createSatStats(VulkanContext &ctx);
     void           destroySatStats(VkDevice device);
     void           recordSatStats(VkCommandBuffer cmd, VulkanContext &ctx, const SatOrbitPC &pc);
