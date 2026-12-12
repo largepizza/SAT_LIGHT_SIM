@@ -5635,10 +5635,15 @@ void main() {
     // above). nightFactor fades it out through the day — cheap local gate rather than reusing
     // any later-computed day/night variable, since none exists yet at this point in main().
     float nightFactor = 1.0 - smoothstep(-0.05, 0.1, sunDirENU.w);
-    color += accumCity * vec3(1.0, 0.72, 0.42) * nightFactor * SKY_NIGHT_GLOW_K;
+    // Its colour is the place's lamp mix scattered by the air (2026-12-12, the user: "make the city glow follow the lamp
+    // mix"): cloud.cityGlowTint (luminance 1) = photo::cityGlowRgb(lampMixAt(the observer)), the hue a colour frame of photo
+    // mode shows for the same sky, x 0.758, the luminance of the fixed sodium orange (1.0, 0.72, 0.42) it replaces, so the
+    // glow's brightness is unchanged.
+    vec3 cityGlowCol = cloud.cityGlowTint.rgb * (0.758 * nightFactor * SKY_NIGHT_GLOW_K);
+    color += accumCity * cityGlowCol;
     // Only for DISTANT clouds (the horizon band it is for): a near cloud seen from above has most of
     // the glow below it, and its noisy distance moved the split through the dense low air every frame.
-    vec3 cityGlowFront = accumCityFront * vec3(1.0, 0.72, 0.42) * nightFactor * SKY_NIGHT_GLOW_K
+    vec3 cityGlowFront = accumCityFront * cityGlowCol
                        * smoothstep(40000.0, 150000.0, tCloudFrontM);
 
     // C12 follow-up #41: replaced the directional (azimuth-sector-dome-based) wash from #39/#40

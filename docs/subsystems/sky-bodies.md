@@ -90,6 +90,13 @@ convention; natural = `kSkyMagPristine` 22.0 mag/arcsec^2), so the sky is 22 - 2
 - **In a direction** (darkSkyArtRatio, its CPU mirror skyglowRatioAt): ratio = Z x iso + D(az) x dome, iso =
   (0.4 + 0.6 ef) / 0.5556 (1 at the zenith, 1.8 at the horizon: the air path), dome = (ef - 0.259) / 0.741 (0 at the
   zenith, so the zenith has no azimuth seam; 1 at the horizon), ef = 0.35 / (z + 0.35).
+- **The visible dome's colour** (sat_sky.frag `accumCity` x `cloud.cityGlowTint` x 0.758, 2026-12-12): the observer's
+  street-lamp mix (`photo::lampMixAt`: the regional city styles' `kCsLamp` at the regional mean) as a spectrum (sodium,
+  4000 / 5000 K LEDs, metal halide) x the air's scattering (0.5 lambda^-4 + 0.5 lambda^-1.3), seen through a colour
+  sensor's R / G / B over the Sun's, luminance 1 (`photo::cityGlowRgb`). Phoenix (LED 0.78) 0.97 : 1 : 1.05, Sao Paulo
+  (0.48) 1.07 : 1 : 0.77, post-Soviet / sub-Saharan (0.53) 1.06 : 1 : 0.82, East Asia (0.93, cool 0.75) 0.88 : 1 : 1.29.
+  It was one sodium orange (1.0, 0.72, 0.42) everywhere; 0.758 is that colour's luminance, so the brightness is the
+  same. Photo mode's colour frames show the same hue (photo-mode.md "The sky's colour").
 - **Recomputed** when the eye moves 200 m or 20 m in height (5-30k sources, 0.01-0.2 ms; nothing in a still view),
   eased (`mwFadeInTimeS` toward a darker sky, `mwFadeOutTimeS` toward a brighter one), x "Skyglow (Light Pollution), x calibrated"
   (`photometry.skyglow_gain`, 1 = calibrated; Photometry slot 6, where "Pollution gain" was).

@@ -450,11 +450,31 @@ Part of the subsystem notes (`docs/subsystems/`, map in `AGENTS.md` §4). Do not
 - **Daylight-balanced colours** (colour lens R : G : B over the Sun's, G = 1): natural 1.35 : 1 : 0.80 (warm, red
   airglow and OH); Phoenix's skyglow (LED share 0.78) 0.97 : 1 : 1.05, its zenith (17.23 mag/arcsec^2) the same;
   Sao Paulo's (LED 0.48) 1.07 : 1 : 0.77; all sodium 1.28 : 1 : 0.20; Moon 0.81 : 1 : 1.31; twilight 0.46 : 1 : 2.3.
-- **The eye view does not agree everywhere.** Its city dome (`accumCity` x (1.0, 0.72, 0.42) in sat_sky.frag) is one
-  sodium orange (1.39 : 1 : 0.58) at every place, while its own ground lamps at Phoenix mean (1.10 : 1 : 0.88)
-  before any scattering: the sensor follows the lamps, so an LED city's skyglow is near-neutral in the sensor and
-  orange in the eye. The eye's airglow bands (green 557.7, sodium, red 630) have the right hues; their sum
-  is not the sensor's natural sky, which also holds the zodiacal light and the OH bands (red / near-infrared).
+- **The eye's city dome has the sensor's skyglow colour** (2026-12-12, branch photo/domecolour, the user: "make the
+  city glow follow the lamp mix"). sat_sky.frag's dome (`accumCity`, `cityGlowFront`) is `cloud.cityGlowTint` x 0.758:
+  `photo::cityGlowRgb(photo::lampMixAt(observer))` = the city term's colour-lens R / G / B factors over the Sun's
+  (exactly the daylight-balanced hue a colour frame shows), at luminance 1; 0.758 is the luminance of the fixed sodium
+  orange (1.0, 0.72, 0.42) it replaced, so the dome's brightness is unchanged. One source: the same `lampMixAt` and
+  0.25-degree cell as `skyColourRefresh` (`SatelliteSim::cityGlowTint`, cached per cell; `sensor state` ->
+  `sky_colour.eye_city_rgb`; `photo::cityGlowRgb` sums four per-lamp colours worked out once, so a new cell costs a
+  few multiplies). Cost: none measurable (a UBO read for a constant; Phoenix at night, RTX 3070 Ti, 1600 x 900, sky pass
+  13.71 ms with the tint vs 13.64 ms with the constant, GPU 21.81 +- 0.07 vs 21.88 +- 0.32 ms over 3-4 interleaved
+  reps). Gate: `sensor_gate.py` row 7f, the eye's dome R, G, B in Phoenix against sky_spectra.py
+  (0.5 %). Measured (harness_runs/domecolour_evidence, eye `sensorscene render gains=eye` vs the landscape lens's
+  scene render, az 0 alt 60, R : G : B with G = 1): Phoenix eye 1.37 : 1 : 0.50 -> 1.05 : 1 : 0.86, sensor 1.00 : 1 :
+  1.00; Sao Paulo 1.40 : 1 : 0.52 -> 1.15 : 1 : 0.67, sensor 1.08 : 1 : 0.77; Novosibirsk 1.34 : 1 : 0.48 -> 1.10 : 1 :
+  0.66, sensor 1.06 : 1 : 0.82; Mauna Kea 1.30 : 1 : 0.35 -> 1.16 : 1 : 0.51, sensor 1.19 : 1 : 0.85. The dome itself
+  matches (Phoenix 0.97 : 1 : 1.05); it is 72-79 % of the eye's sky over the cities and 32 % on Mauna Kea. The rest of
+  the eye's night sky (its airglow bands green 557.7, sodium, red 630 and the night air) is 1.2-1.5 : 1 : 0.25, where
+  the sensor's natural sky is 1.35 : 1 : 0.80 (it also holds the zodiacal light, starlight and the OH bands): that
+  is the remaining difference, largest at a dark site.
+- **Per place, not per city.** The tint is the mix at the observer, not at each city the glow comes from: the styles
+  are continental (borders softened over ~3 degrees), the glow a ground observer sees comes from within a few hundred
+  km, and the sky-AP volume's twelve channels are full (a per-sample colour would need a second scalar beside
+  `accumCity` there). Seen from orbit, every city's glow takes the sub-observer point's mix.
+  City light on the clouds (cloud_v2_march.comp / cv2_far_lit.glsl / cloud_refl.comp / cloud_v2_searefl.comp
+  `nightS`, kCityUpwellStrength) never used the dome's constant: it takes the night map's own colour (cr / lum), as
+  before; the ground lamps take `cityLampColor` / `cityLampMean` (the same styles, unscattered).
 - **The scene render** carries the same colours: `cloud.sensorSkyTint[4]` (natural, city, Moon, beams; GpuCloudParams
   12384 -> 12448, `photoSceneSkyTint`) = f_term / f_sun per band (a mono sensor's one band in all three), and the
   hook turns u into electrons x the Sun's factor (`sunFac`): 1 u is a white diffuser under the Sun, so everything the

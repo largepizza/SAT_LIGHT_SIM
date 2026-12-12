@@ -558,4 +558,7 @@ layout(set = 0, binding = CLOUD_PARAMS_BINDING) uniform CloudParams {
     // -- sensorSkyTint (12384 -> 12448, 2026-12-12; SatelliteSim.h GpuCloudParams::sensorSkyTint): photo mode's sky colour
     // per starSkyLum term (natural, city, Moon, beams), xyz in the instrument's bands against the Sun's. SKY_SENSOR only.
     vec4  sensorSkyTint[4];
+    // -- cityGlowTint (12448 -> 12464, 2026-12-12; SatelliteSim.h GpuCloudParams::cityGlowTint): xyz the eye's city skyglow
+    // colour at luminance 1 (the observer's lamp mix x the air's scattering, as photo mode's sensor sees it). w unused.
+    vec4  cityGlowTint;
 } cloud;

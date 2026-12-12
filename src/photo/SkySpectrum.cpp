@@ -244,6 +244,36 @@ double solarBandFactor(const std::string &band, bool bayer)
     return factorOf(s, band, bayer);
 }
 
+void cityGlowRgb(const LampMix &mix, double rgb[3])
+{
+    // The skyglow is linear in the lamps' shares (city(): each lamp at unit V, x scatter()), so its colour is the shares
+    // times each lamp's own, worked out once: a call is a few multiplies (the eye asks on every 0.25-degree cell it
+    // enters, which in orbit under time warp is every frame). Same numbers as factorOf(city(mix), band) / the Sun's.
+    static const char *kRgb[3] = {"R", "G", "B"};
+    struct Basis
+    {
+        double c[4][3];
+        Basis()
+        {
+            double (*const lamps[4])(double) = {lampHps, lampLedWarm, lampLedCool, planck4200};
+            for (int j = 0; j < 4; ++j)
+            {
+                const Spec one = onGrid(lamps[j]);
+                const double v = signal(one, "V", false);
+                const Spec sc = onGrid([&](double l) { return scatter(l) * lamps[j](l) / v; });
+                for (int b = 0; b < 3; ++b)
+                    c[j][b] = signal(sc, kRgb[b], true) / reference(kRgb[b], true) / std::max(solarBandFactor(kRgb[b], true), 1e-12);
+            }
+        }
+    };
+    static const Basis B;
+    const double wS = 0.85 * (1.0 - mix.cool);
+    const double w[4] = {1.0 - mix.led, mix.led * wS, mix.led * (0.85 - wS), mix.led * 0.15};
+    for (int b = 0; b < 3; ++b) rgb[b] = w[0] * B.c[0][b] + w[1] * B.c[1][b] + w[2] * B.c[2][b] + w[3] * B.c[3][b];
+    const double y = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
+    for (int b = 0; b < 3; ++b) rgb[b] = y > 0.0 ? rgb[b] / y : 1.0;
+}
+
 void daylightBalance(const Instrument &inst, double wb[3])
 {
     const bool bayer = inst.bayer && inst.bands.size() == 3;

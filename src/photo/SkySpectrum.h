@@ -41,6 +41,10 @@ LampMix lampMixAt(double latDeg, double lonDeg);
 double skyBandFactor(int term, const std::string &band, bool bayer, const LampMix &mix);
 // The same for sunlight above the air (the scene render's white: 1 u is a white diffuser under the Sun).
 double solarBandFactor(const std::string &band, bool bayer);
+// The eye view's colour of the skyglow of `mix` (sat_sky.frag's city dome, cloud.cityGlowTint): the colour sensor's
+// R / G / B (bayer) factors of the city term over the Sun's, i.e. the daylight-balanced colour a colour frame shows,
+// scaled to luminance 1 (Rec. 709 weights). The eye's night white is the Sun above the air, as the sensor's balance.
+void cityGlowRgb(const LampMix &mix, double rgb[3]);
 
 // A colour sensor's daylight white balance: per band 1 / the electrons a Sun-coloured source of V = 0 gives there (the
 // band's zero-colour rate x solarBandFactor), so the Sun's colour displays white, as a camera set to daylight.

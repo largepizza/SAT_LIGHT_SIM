@@ -16,7 +16,8 @@ them with values worked out here, by hand formulas that share no code with the a
               `stars skymag` (0.05 %); the dark zenith's B-V, R-V, I-V and the colour lens's R, G, B there and in
               Phoenix = sky_spectra.py's integration of the same spectra (0.01 mag, 0.5 %); the natural sky's
               colours inside Patat 2003 / Benn & Ellison 1998 (+-0.1 mag); the scene render's zenith R/G, B/G in
-              Phoenix = the model's (10 %)
+              Phoenix = the model's (10 %); the eye's city dome colour in Phoenix (cloud.cityGlowTint) = sky_spectra.py's
+              skyglow through the colour lens over the Sun's, at luminance 1 (0.5 %)
 
     python tools/harness/sensor_gate.py                    # launch, measure, print; exit 1 on a failure
     python tools/harness/sensor_gate.py --run <run dir>    # measure an existing run again (no launch)
@@ -363,6 +364,18 @@ def sky_colour_rows(nth, row, rows):
         rows[-1]["daylight_balanced_rgb_g1"] = [bal[0] / bal[1], 1.0, bal[2] / bal[1]]
         rows[-1]["lamp_mix_app"] = [sta["sensor"]["sky_colour"]["lamp_led"], sta["sensor"]["sky_colour"]["lamp_cool"]]
         rows[-1]["lamp_mix_ref"] = list(ss.city_style_led(*place))
+    # 7f: the eye's city dome colour in Phoenix (cloud.cityGlowTint, `sensor state` -> sky_colour.eye_city_rgb) against
+    # sky_spectra.py's skyglow through the colour lens over the Sun's, at luminance 1: the eye and a colour frame agree
+    eye = nth("sensor state", 5)["sensor"]["sky_colour"].get("eye_city_rgb")
+    led, cool = ss.city_style_led(*CITY)
+    f = [ss.band_factor(ss.term_spec("city", led, cool), b, True) / ss.band_factor((ss.sun, []), b, True) for b in "RGB"]
+    y = 0.2126 * f[0] + 0.7152 * f[1] + 0.0722 * f[2]
+    if not eye:
+        rows.append({"check": "sky colour: the eye's city dome colour in Phoenix", "pass": False, "note": "no eye_city_rgb"})
+    else:
+        for b, band in enumerate("RGB"):
+            row("sky colour: eye's city dome %s in Phoenix (luminance 1)" % band, eye[b], f[b] / y,
+                (eye[b] / (f[b] / y) - 1.0) * 100.0, BAND_TOL, "%")
     # 7e: the scene render in Phoenix: its zenith's band ratios against the model's
     scn = nth("sensor state", 6)["sensor"].get("scene", {})
     rate = scn.get("centre_e_per_px_s")
