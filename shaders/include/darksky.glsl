@@ -143,31 +143,17 @@ float darkSkyArtContrast(vec3 dir, float share) {
 //
 // Nothing here is gated on the sun being below the horizon: in daylight it simply returns a very
 // bright sky, which is the correct answer, and nightFactorEff* already zeroes these features then.
-// 2026-12-12 (photo mode, the scene's radiance probe): the ramp follows the RENDERED scatter. Measured at the zenith
-// of a clear moonless ocean site (`sensorscene render bg=0`, mag/arcsec^2): 5.4 with the Sun on the horizon, 7.3 at
-// -3 deg, 10.8 at -6, 14.6 at -9, 16.2 at -12, 18.7 at -15, 21.3 at -18, ~24.4 at -21, nothing by -25. The old ramp
-// (12 on the horizon, linear to 26 at 18 deg) gave 14.4 / 16.8 / 19.2 / 21.6 / 23.7 at -3 .. -15: 5 to 7 magnitudes
-// darker than the sky drawn behind the stars it was gating. No straight line follows the render within 0.2 mag (the
-// single scattering dies at the zenith by -9 deg, the multiple scattering carries on at a shallower slope), so the
-// shape is a table: kTwilightShape[k] = the share of the way from Mag0 to the floor at a depression of k/8 x EndDeg.
-// With the defaults (Mag0 5.4, EndDeg 24) the nodes are the measurements above. The anisotropy is now measured from
-// the ZENITH (the base is the zenith's brightness exactly), 1 magnitude from the antisolar point to the Sun's, and
-// the low sky is brighter all round by kTwilightHorizonMag x (1 - sin el)^2 (rendered at 20 deg: 1.0 to 2.4 mag
-// brighter than the zenith on the Sun's side, 0.0 to 0.7 on the other). SatelliteSim::starSkyLum / updateStars carry
-// the same table and terms: change both.
-const float kTwilightShape[9] = float[9](0.0, 0.092, 0.262, 0.444, 0.525, 0.645, 0.773, 0.922, 1.0);
-const float kTwilightHorizonMag = 1.8;
 float darkSkyTwilightMag(vec3 dir, vec3 sunDirENU, float sunSinEl) {
     float sunElDeg = degrees(asin(clamp(sunSinEl, -1.0, 1.0)));
-    float t  = clamp(-sunElDeg / max(cloud.darkSkyTwilightEndDeg, 0.1), 0.0, 1.0) * 8.0;
-    int   ti = min(int(t), 7);
-    float base = mix(cloud.darkSkyTwilightMag0, kTwilightFloorMag, mix(kTwilightShape[ti], kTwilightShape[ti + 1], t - float(ti)));
-    float hz = 1.0 - clamp(dir.z, 0.0, 1.0);
-    // The anisotropy and the low sky's brightening die with the twilight, over the last quarter of EndDeg (Sun -18 to
-    // -24 with the defaults: every measured angle keeps them whole). At full night the term is the flat 26.0 floor,
-    // 2.5 % of the natural sky; left whole, the low-sky term made the horizon's model sky 13 % brighter all night.
-    float live = 1.0 - smoothstep(6.0, 8.0, t);
-    return base + live * (cloud.darkSkyTwilightAniso * 0.5 * (sunDirENU.z - dot(dir, sunDirENU)) - kTwilightHorizonMag * hz * hz);
+    float t = clamp(-sunElDeg / max(cloud.darkSkyTwilightEndDeg, 0.1), 0.0, 1.0);
+    float base = mix(cloud.darkSkyTwilightMag0, kTwilightFloorMag, t);
+    // CENTERED on prox = 0.5 (perpendicular to the sun, i.e. roughly the zenith while the sun is
+    // near the horizon), so `base` is a zenith brightness and the anisotropy brightens the solar
+    // side and darkens the antisolar side by half its value each. Anchoring at prox = 1 instead
+    // made `base` the brightest point in the sky and pushed the ZENITH a magnitude and a half
+    // darker than the curve was calibrated for, which delayed the whole effect.
+    float prox = 0.5 + 0.5 * dot(dir, sunDirENU);
+    return base + cloud.darkSkyTwilightAniso * (0.5 - prox);
 }
 
 // ── Combined sky background ──────────────────────────────────────────────────

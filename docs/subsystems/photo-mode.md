@@ -583,9 +583,10 @@ the interface is the five functions below and the harness command `sensorscene` 
   Terrain 150 m away is smooth below 0.1 degrees. The mean is settled by 8 frames.
 - **Gate** (`python tools/harness/sensor_scene_gate.py`, one launch, 30 s): the rendered zenith against `stars
   skymag`, limit 0.2 mag. Measured: moonless dark site 21.951 against 21.972 (-0.021); full Moon 82 degrees up 17.984
-  against 18.134 (-0.150, all of it a cloud of transmittance 0.991 left at coverage 0: 2.4e-8 u with `bg=0`); Sun -12
-  16.206 against 16.210 (-0.004; 4.85 before the twilight ramp followed the render, sky-bodies.md); Phoenix 17.239
-  against 17.233 (+0.005).
+  against 18.134 (-0.150, all of it a cloud of transmittance 0.991 left at coverage 0: 2.4e-8 u with `bg=0`); Phoenix 17.239
+  against 17.233 (+0.005). The Sun -12 row is information only: the render reads 16.2 where the model's twilight ramp
+  says about 21.1 (4.85 mag apart). A fit of the ramp to the render closed it to -0.004 but made the eye view lose its
+  stars at dusk (zenith limit at Sun -12: 7.0 to 2.4), so it is not applied; see "Open".
 - **Per source, measured** (clear sky unless said; reference values from the literature as remembered, not looked up):
   - Moon-lit snow, Moon 42.8 degrees up: 1.41e-6 u = an albedo of 0.83 under 2.5e-6 x sin(el). Moon-lit desert, Moon
     77 degrees up: 3.8e-7 u (albedo 0.16). Moon-lit cumulus tops, Moon 56 degrees up: 0.8 to 2.2e-6 u, patch mean
@@ -603,7 +604,8 @@ the interface is the five functions below and the harness command `sensorscene` 
     2.0e-9 u (103 S10: 2.1e-9). The eye block's shape through a magnitude anchor read 22.0 / 21.8 / none.
   - Clouds on a moonless night over open ocean: 1.1e-9 u against 6.8e-9 for the clear sky beside them (dark clouds,
     as it should be). Over Hawaii's island they read 2.1e-8 u, three times the sky: not traced (the towns' upwell?).
-- **Open**: the rendered twilight scatter is 10 to 30 x the real one (twilight illuminance tables, as remembered) and still doubles the natural sky at Sun -18
+- **Open**: the rendered twilight scatter is 10 to 30 x the real one (twilight illuminance tables, as remembered),
+  disagrees with the sky-brightness model's twilight ramp by about 5 mag at Sun -12, still doubles the natural sky at Sun -18
   (4.4e-9 u at 55 degrees from the Sun at -20), and shows contour bands in a stretched frame; the clouds' own twilight
   light is quantised by the half-float below about 1e-6 u (Sun -13 to -18, G = 1); the aurora's skyglow gate in
   `cloud_march.comp` is still the eye's; the Moon's and Sun's discs, the Moon glitter on the sea and lightning are

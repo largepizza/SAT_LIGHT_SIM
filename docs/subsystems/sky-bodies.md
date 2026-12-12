@@ -168,23 +168,6 @@ convention; natural = `kSkyMagPristine` 22.0 mag/arcsec^2), so the sky is 22 - 2
   now 0 within the same-frame floor. Read-outs: `stars skymag [az= el=]` (the stars' sky in a direction) and
   `debugview mwskymag` (52: the band's background; decode the capture with the sRGB curve) agree within 0.02 mag at
   five directions of that view.
-- **The twilight term follows the RENDERED scatter** (2026-12-12, photo mode's radiance probe; `darkSkyTwilightMag`,
-  darksky.glsl, and `updateStars` / `starSkyLum` term for term). The zenith's twilight brightness is
-  `mix(Mag0, 26, shape(depression / EndDeg))`, `shape` = `kTwilightShape[9]` (0, 0.092, 0.262, 0.444, 0.525, 0.645,
-  0.773, 0.922, 1), plus `Aniso x 0.5 x (sin(Sun el) - dot(dir, sun))` (1 magnitude from the antisolar point to the
-  Sun's, zero at the zenith) minus `kTwilightHorizonMag` (1.8) x (1 - sin el)^2; the last two carry a weight that goes
-  1 -> 0 over the last quarter of EndDeg, so at full night the term is the flat 26.0 floor. Defaults (settings keys
-  `photometry.dark_sky_twilight_mag0` / `_end_deg` / `_aniso`): 5.4, 24, 1.0. Measured (`sensorscene render bg=0`
-  against `stars skymag`, clear sky, lat 20, sea level, zenith, mag/arcsec^2, Sun -3 / -6 / -9 / -12 / -15 / -18): the
-  render 7.29 / 10.79 / 14.55 / 16.21 / 18.69 / 21.32 (scatter alone), the model within 0.01 of the render's total at
-  each; 20 degrees up the model is within 0.25 from -12 down and up to 1.06 too dark on the Sun's side at -9. No
-  straight line follows the render within 0.2 mag (it falls 2.2 mag between -8 and -9, where the single scattering
-  leaves the zenith). **The rendered twilight is itself brighter than the real one** (about 0.4 cd/m^2 at the zenith
-  at -6 and 1e-3 at -12 from the twilight illuminance tables, against the render's 5.2 and 0.036): the term gates the
-  stars against the sky that is drawn, not against the real sky. Naked-eye limit at the zenith with it: -6.4 / -2.9 /
-  0.8 / 2.4 / 4.7 / 6.9. It replaced a straight ramp (12 on the horizon to pristine at 18 degrees, 3 magnitudes of
-  anisotropy about the mid-sky) that read 7.1 / 6.0 / 4.6 / 4.8 / 3.2 / 1.1 magnitudes darker than the render, with
-  limits 0.7 / 3.0 / 5.2 / 7.0 / 7.7 / 7.8.
 - **Known residuals**: the map does not know lighting codes or shielding (Flagstaff 1.1 too bright; La Palma's ORM is
   right only through the altitude term), clips everything brighter than a suburb, and smears every light over ~5 km;
   the sky pass's own rendered city glow (the orange in-scatter, `accumCity`) is a separate model and is not calibrated

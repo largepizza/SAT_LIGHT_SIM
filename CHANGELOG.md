@@ -43,12 +43,6 @@
 
 ### Changed
 
-- **Stars, the Milky Way and satellites now come out later at dusk, and fade earlier at dawn.** The sky-brightness
-  model that decides which stars show (and how washed out the Milky Way and the zodiacal light are) used to treat
-  twilight as 5 to 7 magnitudes darker than the sky the app actually draws. It now follows the drawn sky: with the
-  Sun 9 degrees down the faintest star at the zenith is magnitude 0.8 (it was 5.2), at 12 degrees 2.4 (was 7.0), at
-  18 degrees 6.9 (was 7.8). The three Twilight sliders under Settings keep their names; their defaults moved
-  (zenith brightness at sunset 12 to 5.4, end of twilight 18 to 24 degrees, Sun-side contrast 3 to 1.0).
 - **Starlink V3 and the mitigated Starmind now follow the first measurements of a V3.** Mallama, Cole, McNaught and
   Harrington (9 December 2026) published 118 brightness measurements of the first Starlink V3 satellites, the first
   Starship-class SpaceX satellite to be measured. The sim's V3 was 1.7 magnitudes too faint against them. It now
