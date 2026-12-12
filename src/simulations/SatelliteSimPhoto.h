@@ -492,6 +492,26 @@ struct SatelliteSim::PhotoState
     nlohmann::json skyJson() const;    // `sensor state` -> "sky"
     harness::Status harnessSky(SatelliteSim &sim, harness::Active &a); // `sensor sky ...`
     static void registerSkySources();  // the provider, after the built-in four
+    // ── Nebula emission layers (SatelliteSimPhotoNebula.cpp; photo-mode.md "Nebula layers in exposures") ──
+    // The 28 calibrated layers of assets/dso/nebulae as smooth light: resampled onto the target per exposure
+    // (photo::NebulaLayers), each line's Rayleighs to electrons through Instrument::lineElectronsPerPxSec, added
+    // through the image layers. Nothing is opened until an exposure whose field holds a layer. `sensor set
+    // nebulae=0|1` (wantNebulae); `sensor nebula` for the read-out and the cache.
+    struct Nebula;
+    std::shared_ptr<Nebula> nebula;
+    bool wantNebulae = true;
+    double nebulaFeather = 0.05;        // a layer's edge fades over this fraction of its shorter side (4 to 64 layer pixels)
+    void nebulaBegin(SatelliteSim &sim); // begin(), before skyBegin: the layers this exposure's field touches
+    // True when this exposure draws a layer for a dso_catalog.json object: the sky provider leaves its parametric
+    // model out (M27, M97, the Helix).
+    bool nebulaOwns(const std::string &catalogId) const;
+    nlohmann::json nebulaJson() const;  // `sensor state` -> "nebulae"
+    harness::Status harnessNebula(SatelliteSim &sim, harness::Active &a); // `sensor nebula ...`
+    static void registerNebulaSources(); // the provider, after the sky's
+    struct NebulaSource;
+    // Another filter on a mono instrument (photo::Instrument::setFilter: B V R I L g r Ha OIII SII, "" = the
+    // table's own). False + err: a colour sensor or an unknown name. Not during an exposure.
+    bool setFilter(const std::string &name, std::string *err = nullptr);
     bool framePending = false; // an exposure finished and its frame has not been handed to the hooks
 
     const photo::Instrument &cur() const { return instruments[(size_t)inst]; }

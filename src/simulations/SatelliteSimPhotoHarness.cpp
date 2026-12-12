@@ -46,6 +46,7 @@ harness::Status SatelliteSim::harnessSensor(harness::Active &a)
 
     if (sub == "psf") return P.harnessPsf(*this, a); // the pupil PSF: model, focus, mask, spider (SatelliteSimPhotoPsf.cpp)
     if (sub == "sky") return P.harnessSky(*this, a); // SatelliteSimPhotoSky.cpp
+    if (sub == "nebula") return P.harnessNebula(*this, a); // the emission layers (SatelliteSimPhotoNebula.cpp)
     if (sub == "use")
     {
         if (c.pos.size() >= 2)
@@ -64,6 +65,11 @@ harness::Status SatelliteSim::harnessSensor(harness::Active &a)
         if (c.has("bin")) P.setBin((int)c.num("bin", 1));
         if (c.has("dx")) P.setWindow(c.num("dx", 0.0), P.winDy);
         if (c.has("dy")) P.setWindow(P.winDx, c.num("dy", 0.0));
+        if (c.has("filter"))
+        {
+            std::string ferr;
+            if (!P.setFilter(c.str("filter"), &ferr)) return fail("sensor use: filter: " + ferr);
+        }
         if (!P.applyTarget(*this, ctx)) return fail(kNoBlend);
         r["sensor"] = P.stateJson(*this);
         return Status::Done;
@@ -134,6 +140,12 @@ harness::Status SatelliteSim::harnessSensor(harness::Active &a)
         if (c.has("sats")) P.wantSats = c.flag("sats", true);
         if (c.has("bg")) P.wantSky = c.flag("bg", true);
         if (c.has("satlimit")) P.satMagLimit = c.num("satlimit", 20.0);
+        if (c.has("nebulae")) P.wantNebulae = c.flag("nebulae", true);
+        if (c.has("filter"))
+        {
+            std::string ferr;
+            if (!P.setFilter(c.str("filter"), &ferr)) return fail("sensor set: filter: " + ferr);
+        }
         P.refreshPsf();
         r["sensor"] = P.stateJson(*this);
         return Status::Done;
@@ -365,7 +377,7 @@ harness::Status SatelliteSim::harnessSensor(harness::Active &a)
         r["stretch"] = {{"black", {bl[0], bl[1], bl[2]}}, {"white", {wh[0], wh[1], wh[2]}}, {"beta", beta}};
         return Status::Done;
     }
-    return fail("sensor: state | list | use <id> [mode= bin= dx= dy=] | point [az= alt=|ra= dec=|sat= lead=] [roll=] | set ... | "
+    return fail("sensor: state | list | use <id> [mode= bin= dx= dy= filter=] | nebula [on|off|list] | point [az= alt=|ra= dec=|sat= lead=] [roll=] | set ... | "
                 "star ra= dec= mag= | expose [t=] [live=1] [wait=1] | stats [x= y=|ra= dec=] [r=] | sats [n=] | dump [file=] | "
                 "png [file=] | stretch [auto] [black= white= beta=] | view on|off | clear | off");
 }

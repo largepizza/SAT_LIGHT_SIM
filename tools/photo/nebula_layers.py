@@ -211,6 +211,38 @@ class Layers:
             cover[take] = c[take]
         return img, cover
 
+    def feather(self, obj_id, ra, dec, roll, scale, width, height, fraction=0.05):
+        """The app's edge weight of one layer on the field (src/photo/NebulaLayers.cpp): a smoothstep of the
+        distance from the layer's edge, in layer pixels, over clamp(fraction x the shorter side, 4, 64) pixels,
+        taken at each field pixel's centre."""
+        e = self.entries[obj_id]
+        if fraction <= 0.0:
+            return np.ones((height, width))
+        ys, xs = np.mgrid[0:height, 0:width].astype(float)
+        r_, d_ = field_to_sky(ra, dec, roll, scale, width, height, xs, ys)
+        col, row = sky_to_layer_pixel(e, r_, d_)
+        edge = np.minimum(np.minimum(col + 0.5, e["width"] - 0.5 - col), np.minimum(row + 0.5, e["height"] - 0.5 - row))
+        t = np.clip(np.nan_to_num(edge, nan=0.0) / min(max(fraction * min(e["width"], e["height"]), 4.0), 64.0), 0.0, 1.0)
+        return t * t * (3.0 - 2.0 * t)
+
+    def composite(self, ra, dec, roll, scale, width, height, line, feather=0.05, subtract_background=True, ids=None,
+                  gains=None):
+        """What the app's exposure holds of a line, in Rayleighs (0 where no layer reaches): the layers coarsest
+        first, out = out (1 - alpha) + (R - background_R) gain alpha, alpha = coverage x feather. The finer layer
+        lies over the coarser; a layer's own diffuse sky (background_R) is taken off; its edge fades out."""
+        radius = 0.7072 * max(width, height) * scale / 3600.0
+        ids = ids if ids is not None else self.covering(ra, dec, radius, line)
+        ids = sorted([i for i in ids if line in self.entries[i]["lines"]],
+                     key=lambda i: (-self.entries[i]["scale_arcsec"], list(self.entries).index(i)))
+        out = np.zeros((height, width))
+        for i in ids:
+            one, c = self.render_one(i, line, ra, dec, roll, scale, width, height)
+            alpha = c * self.feather(i, ra, dec, roll, scale, width, height, feather)
+            bg = self.entries[i]["lines"][line]["background_R"] if subtract_background else 0.0
+            val = (np.nan_to_num(one, nan=0.0) - bg) * (1.0 if gains is None else gains.get(i, 1.0))
+            out = np.where(alpha > 0, out * (1.0 - alpha) + val * alpha, out)
+        return out
+
 
 def main(argv):
     ap = argparse.ArgumentParser(description="Render a field from the shipped nebula layers (Rayleighs).")

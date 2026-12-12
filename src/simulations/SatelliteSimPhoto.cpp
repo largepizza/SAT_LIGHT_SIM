@@ -29,6 +29,7 @@ void SatelliteSim::PhotoState::load(SatelliteSim &sim)
     loaded = true;
     registerBuiltinSources();
     registerSkySources();
+    registerNebulaSources(); // SatelliteSimPhotoNebula.cpp
     std::string err;
     const std::string path = (std::filesystem::path(sim.exeDir_) / "instruments.json").string();
     if (!photo::loadInstruments(path, instruments, err))
@@ -151,6 +152,7 @@ void SatelliteSim::PhotoState::begin(SatelliteSim &sim, bool liveRun)
     starInstances = satSegments = satRecords = satOverflow = framesUsed = 0;
     ++serial;
     wallStart = std::chrono::steady_clock::now();
+    nebulaBegin(sim); // the emission layers in the field (before the sky: it leaves their objects' models out)
     skyBegin(sim); // the limiting magnitude, the deep stars and the deep-sky objects of this exposure
 }
 
@@ -253,7 +255,7 @@ nlohmann::json SatelliteSim::PhotoState::stateJson(SatelliteSim &sim) const
     j["instrument"] = {{"id", I.id}, {"name", I.name}, {"aperture_mm", I.apertureMm}, {"obstruction", I.obstruction},
                        {"focal_mm", I.focalMm}, {"throughput", I.throughput}, {"area_m2", I.effectiveAreaM2()},
                        {"sensor_px", {I.widthPx, I.heightPx}}, {"pixel_um", I.pixelUm}, {"bands", bn},
-                       {"mount", photo::mountName(I.mount)}, {"sub_exposure_s", I.subExposureS}};
+                       {"mount", photo::mountName(I.mount)}, {"sub_exposure_s", I.subExposureS}, {"filter", I.filter}};
     j["target"] = {{"width", tw}, {"height", th}, {"mode", mode == 1 ? "binned" : "window"}, {"bin", bin},
                    {"window_dx", winDx}, {"window_dy", winDy}, {"scale_arcsec_px", I.plateScaleArcsec(bin)},
                    {"field_deg", {I.fieldDeg(tw, bin), I.fieldDeg(th, bin)}}, {"focal_px", focalPx()},
@@ -269,7 +271,7 @@ nlohmann::json SatelliteSim::PhotoState::stateJson(SatelliteSim &sim) const
     j["seeing_arcsec"] = seeing;
     j["extinction"] = extinction;
     j["sky_override_mag"] = std::isnan(skyMagOverride) ? nlohmann::json(nullptr) : nlohmann::json(skyMagOverride);
-    j["sources"] = {{"stars", wantStars}, {"planets", wantPlanets}, {"sats", wantSats}, {"sky", wantSky}, {"test", tests.size()}};
+    j["sources"] = {{"stars", wantStars}, {"planets", wantPlanets}, {"sats", wantSats}, {"sky", wantSky}, {"nebulae", wantNebulae}, {"test", tests.size()}};
     j["view"] = viewOn;
     j["stretch"] = {{"black", {black[0], black[1], black[2]}}, {"white", {white[0], white[1], white[2]}}, {"beta", beta}, {"auto", autoStretch}};
     j["exposing"] = exposing;
@@ -285,6 +287,7 @@ nlohmann::json SatelliteSim::PhotoState::stateJson(SatelliteSim &sim) const
     j["sky_mag_centre"] = skyMagCenter;
     j["psf"] = psfJson();
     j["sky"] = skyJson();
+    j["nebulae"] = nebulaJson();
     if (!loadNote.empty()) j["note"] = loadNote;
     return j;
 }

@@ -3,6 +3,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <cctype>
 #include <cmath>
 #include <fstream>
 #include <sstream>
@@ -28,8 +29,100 @@ const BandDef kBands[] = {
     {"L", 3.15e10, 550.0, false},
     {"g", kJyPhotons * 3631.0 * 0.29, 477.0, true},
     {"r", kJyPhotons * 3631.0 * 0.22, 623.0, true},
+    // Narrowband filters, 7 nm wide: 7 nm of the continuum at the line. H-alpha and [SII] take R's photon flux per
+    // nm (7.27e7 at magnitude 0), [OIII] 5007 the value 45 % of the way from V's to B's (1.21e8: Vega at 500 nm).
+    {"Ha", kJyPhotons * 3080.0 * 0.23 * 7.0 / (640.0 * 0.23), 656.28, false},
+    {"OIII", (kJyPhotons * 3640.0 * 0.16 / (550.0 * 0.16) * 0.55 + kJyPhotons * 4260.0 * 0.22 / (440.0 * 0.22) * 0.45) * 7.0, 500.68, false},
+    {"SII", kJyPhotons * 3080.0 * 0.23 * 7.0 / (640.0 * 0.23), 672.4, false},
 };
+
+// Response curves, peak 1, linear between knots (bandResponse). ASSUMED shapes: the band table has no curves.
+// B, V, R, I: Bessell (1990) Table 2 as remembered, not looked up (their integrals are 96, 89, 159 and 130 nm against
+// the zero points' 97, 88, 147 and 150 nm; I's shape is rough and holds none of the three nebular lines). The colour
+// sensor's R / G / B: the shape of a Sony colour filter array (IMX571 colour) as remembered from the maker's
+// relative-QE plot, representative only, under an IR-cut filter closing at 700 nm (integrals 100, 98, 94 nm).
+struct Knot
+{
+    double nm, t;
+};
+const Knot kCurveB[] = {{360, 0.0}, {370, 0.030}, {380, 0.134}, {390, 0.567}, {400, 0.920}, {410, 0.978}, {420, 1.000}, {430, 0.978},
+                        {440, 0.935}, {450, 0.853}, {460, 0.740}, {470, 0.640}, {480, 0.536}, {490, 0.424}, {500, 0.325}, {510, 0.235},
+                        {520, 0.150}, {530, 0.095}, {540, 0.043}, {550, 0.009}, {560, 0.0}};
+const Knot kCurveV[] = {{470, 0.0}, {480, 0.030}, {490, 0.163}, {500, 0.458}, {510, 0.780}, {520, 0.967}, {530, 1.000}, {540, 0.973},
+                        {550, 0.898}, {560, 0.792}, {570, 0.684}, {580, 0.574}, {590, 0.461}, {600, 0.359}, {610, 0.270}, {620, 0.197},
+                        {630, 0.135}, {640, 0.081}, {650, 0.045}, {660, 0.025}, {670, 0.017}, {680, 0.013}, {690, 0.009}, {700, 0.0}};
+const Knot kCurveR[] = {{550, 0.0}, {560, 0.23}, {570, 0.74}, {580, 0.91}, {590, 0.98}, {600, 1.00}, {610, 0.98}, {620, 0.96},
+                        {630, 0.93}, {640, 0.90}, {650, 0.86}, {660, 0.81}, {670, 0.78}, {680, 0.72}, {690, 0.67}, {700, 0.61},
+                        {710, 0.56}, {720, 0.51}, {730, 0.46}, {740, 0.40}, {750, 0.35}, {800, 0.14}, {850, 0.03}, {900, 0.0}};
+const Knot kCurveI[] = {{700, 0.0}, {710, 0.024}, {720, 0.232}, {730, 0.555}, {740, 0.785}, {750, 0.910}, {760, 0.965}, {770, 0.985},
+                        {780, 0.990}, {790, 1.000}, {800, 0.990}, {810, 0.980}, {820, 0.950}, {830, 0.910}, {840, 0.860}, {850, 0.750},
+                        {860, 0.560}, {870, 0.330}, {880, 0.150}, {890, 0.030}, {900, 0.0}};
+const Knot kCurveU[] = {{300, 0.0}, {320, 0.25}, {340, 0.80}, {360, 1.00}, {380, 0.70}, {400, 0.10}, {420, 0.0}};
+const Knot kCurveL[] = {{399.999, 0.0}, {400, 1.0}, {700, 1.0}, {700.001, 0.0}};
+const Knot kCurveg[] = {{385, 0.0}, {405, 0.75}, {470, 1.00}, {530, 0.95}, {545, 0.50}, {560, 0.0}};
+const Knot kCurver[] = {{540, 0.0}, {555, 0.50}, {570, 0.95}, {620, 1.00}, {670, 0.95}, {685, 0.50}, {700, 0.0}};
+const Knot kCurveHa[] = {{652.779, 0.0}, {652.78, 1.0}, {659.78, 1.0}, {659.781, 0.0}};
+const Knot kCurveOiii[] = {{497.179, 0.0}, {497.18, 1.0}, {504.18, 1.0}, {504.181, 0.0}};
+const Knot kCurveSii[] = {{668.899, 0.0}, {668.9, 1.0}, {675.9, 1.0}, {675.901, 0.0}};
+const Knot kCurveBayerR[] = {{560, 0.0}, {570, 0.05}, {580, 0.40}, {590, 0.85}, {600, 1.00}, {610, 0.98}, {620, 0.95}, {630, 0.92},
+                             {640, 0.88}, {650, 0.84}, {660, 0.80}, {670, 0.75}, {680, 0.70}, {690, 0.60}, {700, 0.30}, {710, 0.0}};
+const Knot kCurveBayerG[] = {{460, 0.0}, {470, 0.08}, {480, 0.25}, {490, 0.55}, {500, 0.80}, {510, 0.92}, {520, 0.98}, {530, 1.00},
+                             {540, 0.98}, {550, 0.93}, {560, 0.85}, {570, 0.72}, {580, 0.55}, {590, 0.35}, {600, 0.20}, {610, 0.12},
+                             {620, 0.08}, {650, 0.05}, {690, 0.05}, {700, 0.02}, {710, 0.0}};
+const Knot kCurveBayerB[] = {{390, 0.0}, {400, 0.45}, {420, 0.80}, {440, 0.95}, {460, 1.00}, {480, 0.90}, {490, 0.75}, {500, 0.52},
+                             {510, 0.30}, {520, 0.15}, {540, 0.05}, {560, 0.0}};
+struct Curve
+{
+    const char *name;
+    bool bayer;
+    const Knot *k;
+    int n;
+};
+#define PHOTO_CURVE(name, bayer, arr) {name, bayer, arr, (int)(sizeof(arr) / sizeof(arr[0]))}
+const Curve kCurves[] = {
+    PHOTO_CURVE("R", true, kCurveBayerR), PHOTO_CURVE("G", true, kCurveBayerG), PHOTO_CURVE("B", true, kCurveBayerB),
+    PHOTO_CURVE("U", false, kCurveU),     PHOTO_CURVE("B", false, kCurveB),     PHOTO_CURVE("V", false, kCurveV),
+    PHOTO_CURVE("G", false, kCurveV),     PHOTO_CURVE("R", false, kCurveR),     PHOTO_CURVE("I", false, kCurveI),
+    PHOTO_CURVE("L", false, kCurveL),     PHOTO_CURVE("g", false, kCurveg),     PHOTO_CURVE("r", false, kCurver),
+    PHOTO_CURVE("Ha", false, kCurveHa),   PHOTO_CURVE("OIII", false, kCurveOiii), PHOTO_CURVE("SII", false, kCurveSii),
+};
+#undef PHOTO_CURVE
+const Curve *findCurve(const std::string &band, bool bayer)
+{
+    for (int pass = bayer ? 0 : 1; pass < 2; ++pass)
+        for (const Curve &c : kCurves)
+            if (c.bayer == (pass == 0) && band == c.name) return &c;
+    return nullptr;
+}
 } // namespace
+
+double bandResponse(const std::string &band, double lambdaNm, bool bayer)
+{
+    const Curve *c = findCurve(band, bayer);
+    if (!c || lambdaNm <= c->k[0].nm || lambdaNm >= c->k[c->n - 1].nm) return 0.0;
+    for (int i = 1; i < c->n; ++i)
+        if (lambdaNm <= c->k[i].nm)
+        {
+            const double u = (lambdaNm - c->k[i - 1].nm) / (c->k[i].nm - c->k[i - 1].nm);
+            return c->k[i - 1].t + (c->k[i].t - c->k[i - 1].t) * u;
+        }
+    return 0.0;
+}
+
+double bandResponseWidthNm(const std::string &band, bool bayer)
+{
+    const Curve *c = findCurve(band, bayer);
+    double w = 0.0;
+    for (int i = 1; c && i < c->n; ++i) w += 0.5 * (c->k[i].t + c->k[i - 1].t) * (c->k[i].nm - c->k[i - 1].nm);
+    return w;
+}
+
+std::vector<std::string> filterNames()
+{
+    std::vector<std::string> out;
+    for (const BandDef &b : kBands) out.push_back(b.name);
+    return out;
+}
 
 const BandDef *findBand(const std::string &name)
 {
@@ -47,6 +140,8 @@ double bandMagFromV(const std::string &band, double v, double bv)
     if (band == "I") return v - 1.08 * bv;  // V - Ic (the Sun: 0.70 against 0.701)
     if (band == "g") return v + 0.60 * bv - 0.12; // Jester et al. 2005
     if (band == "r") return v - 0.42 * bv + 0.11; // Jester et al. 2005
+    if (band == "Ha" || band == "SII") return v - 0.58 * bv; // the continuum at the line: as R
+    if (band == "OIII") return v + 0.45 * bv;                // 500.7 nm: 45 % of the way from V to B
     return v; // V, G, L
 }
 
@@ -88,6 +183,60 @@ double Instrument::skyElectronsPerPxSec(double magPerArcsec2, int b, int bin) co
 {
     const double s = plateScaleArcsec(bin);
     return pointElectronsPerSec(magPerArcsec2, b) * s * s;
+}
+
+double Instrument::lineResponse(double lambdaNm, int b) const
+{
+    if (b < 0 || b >= (int)bands.size()) return 0.0;
+    return bandResponse(bands[(size_t)b].name, lambdaNm, bayer && bands.size() == 3);
+}
+
+double Instrument::lineElectronsPerPxSec(double rayleighs, double lambdaNm, int b, int bin) const
+{
+    if (b < 0 || b >= (int)bands.size()) return 0.0;
+    const double s = plateScaleArcsec(bin);
+    return rayleighs * kRayleighPhotons * s * s * effectiveAreaM2() * throughput * bands[(size_t)b].qe * lineResponse(lambdaNm, b);
+}
+
+bool Instrument::setFilter(const std::string &nameIn, std::string *err)
+{
+    if (bands.size() != 1)
+    {
+        if (err) *err = id + " is a colour sensor: its filter array stays";
+        return false;
+    }
+    if (baseBands.empty())
+    {
+        baseBands = bands;
+        baseFilter = filter;
+    }
+    std::string low;
+    for (const char c : nameIn) low += (char)std::tolower((unsigned char)c);
+    if (low.empty() || low == "none" || low == "default" || low == "auto")
+    {
+        bands = baseBands;
+        filter = baseFilter;
+        return true;
+    }
+    std::string name = nameIn;
+    if (low == "ha" || low == "halpha" || low == "h-alpha") name = "Ha";
+    else if (low == "oiii" || low == "o3") name = "OIII";
+    else if (low == "sii" || low == "s2") name = "SII";
+    else if (low == "l" || low == "lum" || low == "clear") name = "L";
+    else if (low == "v" || low == "b" || low == "i" || low == "u") name = std::string(1, (char)std::toupper((unsigned char)low[0]));
+    const BandDef *bd = findBand(name);
+    if (!bd || name == "G")
+    {
+        if (err) *err = "no filter \"" + nameIn + "\" (B V R I L g r Ha OIII SII | none)";
+        return false;
+    }
+    InstrumentBand ib = baseBands[0];
+    ib.name = bd->name;
+    ib.zeroPhotons = bd->zeroPhotons;
+    ib.lambdaNm = bd->lambdaNm;
+    bands.assign(1, ib);
+    filter = bd->name;
+    return true;
 }
 
 double Instrument::psfSigmaPx(double seeingFwhmArcsec, int b, int bin) const

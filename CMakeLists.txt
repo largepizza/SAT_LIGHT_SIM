@@ -317,6 +317,16 @@ add_executable(SkyTool EXCLUDE_FROM_ALL tools/sky_tool/main.cpp src/photo/StarTi
 target_link_libraries(SkyTool PRIVATE nlohmann_json::nlohmann_json Threads::Threads)
 sat_strict_warnings(SkyTool)
 
+# NebulaTool (telescope / photo mode nebulae): the emission-layer loader (src/photo/NebulaLayers.cpp) without the
+# app: one layer or the whole composite on a field as raw float32, and timings. tools/photo/check_nebula_loader.py
+# compares its dumps with the Python reference reader (tools/photo/nebula_layers.py):
+#   cmake --build build --config Release --target NebulaTool
+#   build/dso_venv/Scripts/python tools/photo/check_nebula_loader.py
+add_executable(NebulaTool EXCLUDE_FROM_ALL tools/nebula_tool/main.cpp src/photo/NebulaLayers.cpp)
+target_include_directories(NebulaTool PRIVATE src "${stb_SOURCE_DIR}")
+target_link_libraries(NebulaTool PRIVATE nlohmann_json::nlohmann_json Threads::Threads)
+sat_strict_warnings(NebulaTool)
+
 # Photometric accuracy gate (benchmarking milestone M11):
 #   cmake --build <build-dir> [--config Release] --target accuracy-gate
 # Builds SatModelTool and runs cmake/AccuracyGate.cmake — the one list of model selftests and

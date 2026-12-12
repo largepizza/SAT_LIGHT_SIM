@@ -29,6 +29,20 @@ const BandDef *findBand(const std::string &name); // case-sensitive ("R" is Cous
 double bandMagFromV(const std::string &band, double v, double bv);
 constexpr double kSolarBV = 0.65; // the Sun's B-V: a satellite reflects a solar spectrum
 
+// ── Emission lines (photo-mode.md, "Nebula layers in exposures") ──
+// One Rayleigh, in photons s^-1 m^-2 arcsec^-2, at any wavelength: 1e10 / (4 pi) per steradian.
+constexpr double kRayleighPhotons = 0.018704231524287653; // 1e10 / (4 pi) x (pi / 648000)^2
+// A band's response at one wavelength, relative to its peak (0..1): what a line's photons are multiplied by where a
+// continuum goes through the band's zero point. ASSUMED curves (the band table has none), linear between knots:
+// Bessell (1990) B, V, R, I as remembered for a mono camera's filters; a Sony colour filter array's R / G / B when
+// `bayer` is true (representative shapes, the IR-cut filter at 700 nm included); L is 1 from 400 to 700 nm; g, r are
+// trapezoids; the narrowband filters Ha / OIII / SII are top-hats 7 nm wide. An unknown band: 0.
+double bandResponse(const std::string &band, double lambdaNm, bool bayer);
+// The integral of that curve, nm: what the band's zero point would use as its width were the two consistent.
+double bandResponseWidthNm(const std::string &band, bool bayer);
+// The filters a mono instrument takes (Instrument::setFilter): the BandDef names.
+std::vector<std::string> filterNames();
+
 enum class Mount
 {
     Fixed,
@@ -75,6 +89,9 @@ struct Instrument
     int bitDepth = 16;
     bool bayer = false;
     std::string filter;
+    // The bands and the label as the table gave them, kept by the first setFilter (empty until then).
+    std::vector<InstrumentBand> baseBands;
+    std::string baseFilter;
     // Mount
     Mount mount = Mount::Equatorial;
     double subExposureS = 30.0;
@@ -94,6 +111,17 @@ struct Instrument
     // Electrons per pixel per second from a surface brightness of `magPerArcsec2`: the same times the pixel's solid
     // angle in arcsec^2 (bin^2 pixels).
     double skyElectronsPerPxSec(double magPerArcsec2, int b, int bin = 1) const;
+    // Band b's response at a wavelength, 0..1 (bandResponse with this sensor's kind of filter).
+    double lineResponse(double lambdaNm, int b) const;
+    // Electrons per pixel per second from an emission line of surface brightness `rayleighs` at `lambdaNm`:
+    // R x kRayleighPhotons x the pixel's arcsec^2 x A_eff x tau x QE_b x lineResponse. A line is not a continuum: no
+    // magnitude, no zero point. QE_b is the band's one number, taken as the QE at the line.
+    double lineElectronsPerPxSec(double rayleighs, double lambdaNm, int b, int bin = 1) const;
+    // Another filter in front of a mono sensor: a BandDef name (B V R I L g r Ha OIII SII; "ha", "oiii", "sii", "lum"
+    // in any case), or "" / "none" / "default" for the table's own. The band keeps the table's QE. False + err: a
+    // colour sensor, or an unknown name. Stars and the sky follow through the new band's zero point (a 7 nm filter
+    // passes 7 nm of the continuum); lines follow through lineResponse.
+    bool setFilter(const std::string &name, std::string *err = nullptr);
     // The Gaussian the phase-1 PSF uses, sigma in pixels: seeing (FWHM, arcsec) + diffraction (the Airy core's
     // Gaussian fit, sigma = 0.42 lambda / D; its first null is 1.22 lambda / D) + the lens blur, in quadrature.
     // The pixel itself is NOT in it: the splat integrates the Gaussian over each pixel's square exactly.
