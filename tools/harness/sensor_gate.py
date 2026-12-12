@@ -38,7 +38,7 @@ wait settle
 # 1, 2: the star and the sky against the hand values (no extinction, a set sky)
 sensor use sct8 mode=window
 sensor point az=180 alt=60
-sensor set track=equatorial extinction=0 sky=21.8 stars=0 planets=0 sats=0 bg=1 seeing=2 substep=0.5 t=1 scene=0
+sensor set track=equatorial extinction=0 sky=21.8 stars=0 planets=0 sats=0 bg=1 seeing=2 substep=0.5 t=1 scene=0 nebulae=0 underlay=0
 sensor star clear
 sensor star here mag=10
 sensor expose t=1

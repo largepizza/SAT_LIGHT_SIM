@@ -80,7 +80,7 @@ def build_script():
     s = [OBS, "time pause"]
     # counts + photometry: sct8, a set sky, no extinction (the hand values have none)
     s += ["sensor use sct8 mode=window",
-          "sensor set track=equatorial extinction=0 sky=21.8 stars=1 planets=0 sats=0 bg=1 seeing=2 substep=0.5 t=60",
+          "sensor set track=equatorial extinction=0 sky=21.8 stars=1 planets=0 sats=0 bg=1 seeing=2 substep=0.5 t=60 nebulae=0 underlay=0",
           "sensor sky deep=1 fill=1 dso=1 frac=0.1 cap=2000000"]
     for name, iso, ra, dec in FIELDS:
         s += ["time set " + iso, "wait settle", "sensor point ra=%.4f dec=%.4f roll=0" % (ra, dec), "sensor expose",

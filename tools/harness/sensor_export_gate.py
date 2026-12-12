@@ -62,7 +62,7 @@ sensor cam set seed=7 combine=sigclip kappa=3 align=sky save=1
 # A. WCS + noise + saturation: the 8-inch SCT, equatorial
 sensor use sct8 mode=window
 sensor point ra=%(ra)s dec=%(dec)s roll=0
-sensor set track=equatorial extinction=1 sky=21.8 stars=1 planets=1 sats=0 bg=1 seeing=2 substep=0.5 t=5 scene=0
+sensor set track=equatorial extinction=1 sky=21.8 stars=1 planets=1 sats=0 bg=1 seeing=2 substep=0.5 t=5 scene=0 nebulae=0 underlay=0
 %(stars)s
 sensor expose
 sensor dump file=wcs_eq

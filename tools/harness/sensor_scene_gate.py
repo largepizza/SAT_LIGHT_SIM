@@ -69,7 +69,7 @@ TAG_BG = "x=%d y=%d r=%d" % (EXP_CX + EXP_OFF, EXP_CY, EXP_R)
 def exposure_script():
     out = ["# exposure rows"] + CASES[0][2] + ["wait settle", "sensor use " + EXP_INST, "sensor point az=0 alt=90 roll=0",
            "sensor set track=equatorial extinction=1 sky=model stars=0 planets=0 sats=0 bg=1 seeing=2 substep=0.5 t=10 "
-           "scene=1 scenemw=0 scenezod=0 occlude=1 scenesplit=auto",
+           "scene=1 scenemw=0 scenezod=0 occlude=1 scenesplit=auto nebulae=0 underlay=0",
            "sensor star clear", "sensor star here mag=8"]
     for setting in ["scene=1 scenemw=0 scenezod=0", "scene=0", "scene=1 scenemw=1 scenezod=1"]:
         out += ["sensor set " + setting, "sensor expose", "sensor stats r=%d" % EXP_R, "sensor stats " + TAG_BG]
