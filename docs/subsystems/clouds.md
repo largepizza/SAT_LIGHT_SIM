@@ -593,7 +593,11 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
   to 255 with `textureSize(earthNightTex)` in the mip, and with the gain as a literal 3.0 in the shader (2.0 and 4.0:
   128); it lives on the host. Measured (3 interleaved reps): the report's view GPU 22.60 -> 22.84 / 22.18 ms (A-vs-A);
   London at night from the ground 19.81 -> 19.66 / 19.40, from 400 km 18.28 -> 18.29 / 18.18. Mean levels at the
-  report's place: ground 12.1 -> 13.9, 6 km 18.2 -> 19.3, 400 km 6.4 -> 6.9 (p90 6.7 -> 8.7, tops over the cities).
+  report's place: ground 12.1 -> 13.9, 6 km 18.2 -> 19.3, 400 km 6.4 -> 6.9 (p90 6.7 -> 8.7, tops over the cities). The term
+  reads the night map WITH its blue base ((0.006, 0.006, 0.0132) on all land, a luminance of 0.0065 against the
+  term's floor of 0.002) and takes the map's hue: over unlit land a cloud takes a navy share, lost under the sky
+  light at the eye's gains. Photo mode's sensor render turns the term off (`cloud.ambientGain = 0`) and adds its own
+  in `sat_sky.frag -DSKY_SENSOR` (photo-mode.md "City light on the clouds is the variant's own term").
   Not done: the fog / dust, far layer and sky-dome copies of the city light keep their own models.
   **The droplet phase on beams (2026-11-23, step 3 of the lighting audit):** `beamFinish` scatters the beams' light as the
   key light's `cv2.micro` path does: the Mie table at the sample's droplet size (`cv2MicroReff` / `cv2MicroIce`), the

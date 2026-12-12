@@ -81,7 +81,10 @@ struct SatelliteSim::PhotoState::SceneHook
         uint32_t rasters = 0, stamps = 0;
     };
     std::vector<Part> parts;
-    mutable uint64_t occluded = 0, dimmed = 0;
+    mutable uint64_t occluded = 0, dimmed = 0, hazed = 0;
+    // The clearest sky pixel's transmittance: the clouds-v2 fog / dust layer alone where any of the field is clear of
+    // cloud (it is in the march's transmittance at coverage 0: 0.990 from Mauna Kea, 0.947 over Phoenix). 1 = no sky.
+    double clearT = 1.0;
     mutable double maskT = std::numeric_limits<double>::quiet_NaN();
     mutable glm::dmat3 maskM{1.0};
 
@@ -136,7 +139,7 @@ void SatelliteSim::PhotoState::sceneBegin(SatelliteSim &sim)
     S.reused = false;
     S.renders = 0;
     S.renderMs = S.rasterMs = 0.0;
-    S.occluded = S.dimmed = 0;
+    S.occluded = S.dimmed = S.hazed = 0;
     S.maskT = std::numeric_limits<double>::quiet_NaN();
     S.coverage = 1.0;
     S.centreRate[0] = S.centreRate[1] = S.centreRate[2] = 0.0;
@@ -421,6 +424,12 @@ void SatelliteSim::PhotoState::scenePoll(SatelliteSim &sim, VulkanContext &ctx)
         S.msPerFrame = im.msPerFrame;
         S.ground.swap(im.rgba);
         S.skyPx.clear();
+        {
+            float mx = -1.0f;
+            for (size_t i = 3, n = S.ground.size(); i < n; i += 4)
+                if (S.ground[i] <= 0.0f) mx = std::max(mx, -S.ground[i]);
+            S.clearT = mx >= 0.0f ? std::min((double)mx, 1.0) : 1.0;
+        }
         if (S.split)
         {
             S.rq.flags = S.baseFlags | kSceneSkyFlags;
@@ -693,7 +702,9 @@ double SatelliteSim::PhotoState::sceneTransmit(const glm::dvec3 &dirEci, double 
         return 0.0;
     }
     const double tr = std::clamp(-(double)a, 0.0, 1.0);
-    if (tr < 0.999) ++S.dimmed;
+    // Cloud = clearly below the field's clearest sky; the rest of the dimming is the fog / dust layer's extinction.
+    if (tr < 0.9 * S.clearT) ++S.dimmed;
+    else if (tr < 0.999) ++S.hazed;
     return tr;
 }
 
@@ -740,6 +751,12 @@ nlohmann::json SatelliteSim::PhotoState::sceneJson() const
                          {"path_px", p.pathPx}, {"pad_px", p.pad}, {"residual_px", p.residualPx}, {"clipped_px", p.clipPx}});
     j["parts"] = parts;
     j["sources_behind_terrain"] = S.occluded; // lookups, per batch: a moving star counts once per batch
-    j["sources_behind_cloud"] = S.dimmed;
+    j["sources_behind_cloud"] = S.dimmed;     // transmittance under 0.9 x the field's clearest sky
+    j["sources_through_haze"] = S.hazed;      // dimmed by less than that: the fog / dust layer, not cloud
+    // Extinction, not cloud: the clouds-v2 fog / dust / ice-fog layer (cv2FogDust; clouds_v2.fog_amount, dust_amount,
+    // ice_fog_amount) is part of the march's transmittance whatever the cloud cover.
+    j["extinction"] = {{"clear_sky_transmittance", S.clearT},
+                       {"clear_sky_mag", S.clearT > 0.0 ? -2.5 * std::log10(S.clearT) : 99.0},
+                       {"layer", "fog / dust (clouds v2), in the scene's transmittance at any cloud cover"}};
     return j;
 }

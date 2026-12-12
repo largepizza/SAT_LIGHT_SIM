@@ -27,6 +27,20 @@ The same launch then checks the scene INSIDE an exposure (`sensor expose` with `
                             against the terrain mask (alpha) of a separate `sensorscene render` of the same field
   exposure, occlusion       a test star behind the terrain lands no light (and does with `occlude=0`)
 
+Last, the render's own light on clouds and city ground (2026-12-12, "scene render defects"), from `sensorscene dump`s:
+
+  cloud, dark site          a moonless night over Death Valley, cover 0.6: the thick clouds' (transmittance < 0.05)
+                            median radiance per band is 0.1 to 0.5 x the model's clear zenith sky, and their B/R is
+                            within 0.7 to 1.4 of the clear sky's in the same frame (they were 2 to 4 x the sky and blue)
+  cloud, city               the same cover over Phoenix: the thick clouds' luminance over the full return of a map
+                            value of 1 (0.6 x 1.25e-5 u) is a night-map value between 0.05 and 1, and they are warm
+  city, nadir               the mean upward luminance of Phoenix from 3 km (a 6 x 3.5 km footprint) within 10 % of
+                            0.116 cd/m^2
+  city, foreground          from 5 m over a Phoenix street: of the lit ground within 60 m (> 0.02 cd/m^2) under 5 %
+                            is saturated blue (B > 1.6 R; it was 57 %: a sign's colour on its post's pool)
+  Moon, disc                the full Moon's disc: its mean radiance x its solid angle / pi against the light the
+                            gain set puts on the ground (2.5e-6 x the phase law), less the air: 0.80 to 1.0
+
     python tools/harness/sensor_scene_gate.py                  # launch, measure, print; exit 1 on a failure
     python tools/harness/sensor_scene_gate.py --run <run dir>  # measure an existing run again (no launch)
     python tools/harness/sensor_scene_gate.py --also x.satcmd  # the same launch then runs more commands
@@ -85,6 +99,37 @@ def exposure_script():
     return out
 
 
+# ── The render's own light: clouds at night, city ground, the Moon's disc (2026-12-12) ──
+DV_SITE = ["observer lat=36.23 lon=-116.77 agl=2", "time set 2026-06-15T08:00:00Z"]       # Death Valley, new Moon
+PHX_STREET = ["observer lat=33.335 lon=-112.06 agl=5", "time set 2026-06-15T08:00:00Z"]   # a street in south Phoenix
+PHX_NADIR = ["observer lat=33.45 lon=-112.07 agl=3000", "time set 2026-12-09T08:00:00Z"]
+MOON_SITE = ["observer lat=19.82 lon=-155.47 alt=4200", "time set 2026-12-24T10:30:00Z"]  # the Moon 82 degrees up
+CLOUD_SKY = (0.1, 0.5)        # thick cloud / the model's clear zenith, per band
+CLOUD_HUE = (0.7, 1.4)        # (B/R of the cloud) / (B/R of the clear sky)
+CITY_U, CLOUD_REFL = 1.25e-5, 0.6     # sat_sky.frag kSensorCityU, kSensorCloudRefl
+# The mean of the nadir frame BEFORE the sensor's lamp sizes and pool colours (photo/scenefix, 2026-12-12: 0.1159;
+# photo-mode.md has 0.11 for the same view): the footprint's upward light must not move with how a lamp is drawn.
+NADIR_CD, NADIR_TOL = 0.116, 0.10
+BLUE_LIMIT = 0.05
+MOON_FLUX, MOON_RANGE = 2.5e-6, (0.80, 1.0)   # SatelliteSimPhotoScene.cpp kMoonOverSun; the air takes 6.5 % at 82 degrees from 4.2 km
+CD_PER_U = 4.01e4
+
+
+DEFECT_FIRST = "stars skymag az=10 el=90"      # the first command only the defect rows send (comments are not in the results)
+
+
+def defect_script():
+    settle = ["wait settle", "wait 120", "wait 120"]
+    out = ["# scene defect rows", "set clouds_v2.coverage 0.6"] + DV_SITE + settle + [
+        "stars skymag az=10 el=90", "sensorscene render id=landscape az=215 alt=22 mw=0 zod=0", "sensorscene dump file=gate_cloud_dark"]
+    out += PHX_STREET + settle + ["sensorscene render id=landscape az=0 alt=40 mw=0 zod=0", "sensorscene dump file=gate_cloud_city"]
+    out += ["set clouds_v2.coverage 0"] + settle + ["sensorscene render id=landscape az=0 alt=15", "sensorscene dump file=gate_city_street"]
+    out += PHX_NADIR + settle + ["sensorscene render az=0 alt=-90 fw=90 fh=60", "sensorscene dump file=gate_city_nadir"]
+    out += MOON_SITE + settle + ["camera look moon", "wait 20", "state", "sensorscene render fw=1.2 fh=0.7 frames=8",
+                                 "sensorscene dump file=gate_moon_disc"]
+    return out
+
+
 def script():
     out = ["ui hide", "set clouds_v2.coverage 0", "time pause"]
     for key, _, setup in CASES:
@@ -95,6 +140,7 @@ def script():
                     "stars skymag az=250 el=20", "sensorscene render az=70 alt=45 fw=110 fh=60 mw=0 zod=0",
                     "sensorscene probe az=70 alt=20 r=6", "stars skymag az=70 el=20"]
     out += exposure_script()
+    out += defect_script()
     return "\n".join(out) + "\n"
 
 
@@ -235,6 +281,108 @@ def measure_exposures(run, res, rows):
     rows.append(row)
 
 
+def read_scene(run, name):
+    cap = os.path.join(run, "captures")
+    with open(os.path.join(cap, name + ".scene.json")) as f:
+        j = json.load(f)
+    return read_f32(os.path.join(cap, name + ".f32")), j["width"], j["height"], j
+
+
+def median3(px):
+    px = list(px)
+    return [sorted(p[k] for p in px)[len(px) // 2] for k in range(3)] if px else None
+
+
+def measure_defects(run, res, rows):
+    start = [i for i, (c, _, _, _) in enumerate(res) if c == "# scene defect rows" or c == DEFECT_FIRST]
+    if not start:
+        return
+    tail = res[start[0]:]
+
+    def fail(label, note):
+        rows.append({"check": label, "case": "defect", "limit": 0.0, "pass": False, "note": note})
+
+    lum = lambda p: 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2]
+    # Clouds: the thick ones (sky rays, transmittance < 0.05) and the clear sky (> 0.93) of the same frame.
+    def cloud_px(name):
+        a, W, H, _ = read_scene(run, name)
+        thick, clear = [], []
+        for i in range(0, W * H * 4, 4):
+            al = a[i + 3]
+            if al <= 0.0:
+                if al > -0.05:
+                    thick.append((a[i], a[i + 1], a[i + 2]))
+                elif al < -0.93 and i % 16 == 0:
+                    clear.append((a[i], a[i + 1], a[i + 2]))
+        return thick, clear
+
+    zen = [r for c, r, ok, _ in tail if ok and c.startswith("stars skymag az=10 el=90")]
+    try:
+        thick, clear = cloud_px("gate_cloud_dark")
+        if len(thick) < 500 or len(clear) < 500 or not zen:
+            fail("cloud, dark site", "thick cloud in %d px, clear sky in %d" % (len(thick), len(clear)))
+        else:
+            model_u = 10.0 ** (-0.4 * (zen[0]["sky_mag"] - U_MAG))
+            mt, mc = median3(thick), median3(clear)
+            ratio = [v / model_u for v in mt]
+            worst = min(ratio, key=lambda v: min(v - CLOUD_SKY[0], CLOUD_SKY[1] - v))
+            rows.append({"check": "cloud, dark site: thick cloud / clear zenith (ratio)", "case": "cloud_dark", "limit": CLOUD_SKY[1],
+                         "measured": worst, "expected": 0.3, "error": worst - 0.3, "per_band": ratio, "cloud_u": mt,
+                         "zenith_model_u": model_u, "px": len(thick), "pass": all(CLOUD_SKY[0] <= v <= CLOUD_SKY[1] for v in ratio)})
+            hue = (mt[2] / mt[0]) / (mc[2] / mc[0])
+            rows.append({"check": "cloud, dark site: B/R against the clear sky's (ratio)", "case": "cloud_dark_hue", "limit": CLOUD_HUE[1],
+                         "measured": hue, "expected": 1.0, "error": hue - 1.0, "pass": CLOUD_HUE[0] <= hue <= CLOUD_HUE[1]})
+        thick, _ = cloud_px("gate_cloud_city")
+        if len(thick) < 500:
+            fail("cloud, city", "thick cloud in %d px" % len(thick))
+        else:
+            mt = median3(thick)
+            implied = lum(mt) / (CLOUD_REFL * CITY_U)
+            rows.append({"check": "cloud, city: implied night-map value (0.05 to 1)", "case": "cloud_city", "limit": 1.0,
+                         "measured": implied, "expected": 0.5, "error": implied - 0.5, "cloud_u": mt, "cd_m2": lum(mt) * CD_PER_U,
+                         "r_over_b": mt[0] / mt[2], "pass": 0.05 <= implied <= 1.0 and mt[0] > 1.5 * mt[2]})
+        # City ground: the nadir mean, and the blue share of the lit foreground.
+        a, W, H, _ = read_scene(run, "gate_city_nadir")
+        tot, n = 0.0, 0
+        for i in range(0, W * H * 4, 4):
+            if a[i + 3] > 0.0:
+                tot += lum((a[i], a[i + 1], a[i + 2]))
+                n += 1
+        mean = tot / max(n, 1) * CD_PER_U
+        rows.append({"check": "city, nadir from 3 km: mean luminance (cd/m^2)", "case": "city_nadir", "limit": NADIR_TOL * NADIR_CD,
+                     "measured": mean, "expected": NADIR_CD, "error": mean - NADIR_CD, "ground_px": n,
+                     "pass": n > 0.9 * W * H and abs(mean - NADIR_CD) <= NADIR_TOL * NADIR_CD})
+        a, W, H, _ = read_scene(run, "gate_city_street")
+        lit = blue = 0
+        for i in range(0, W * H * 4, 4):
+            if 0.0 < a[i + 3] < 60.0 and lum((a[i], a[i + 1], a[i + 2])) * CD_PER_U > 0.02:
+                lit += 1
+                blue += a[i + 2] > 1.6 * a[i]
+        share = blue / max(lit, 1)
+        rows.append({"check": "city, street: blue share of the lit ground (ratio)", "case": "city_street", "limit": BLUE_LIMIT,
+                     "measured": share, "expected": 0.0, "error": share, "lit_px": lit, "pass": lit > 5000 and share <= BLUE_LIMIT})
+        # The Moon's disc: its flux against the gain set's moonlight.
+        st = [r for c, r, ok, _ in tail if ok and c == "state"]
+        a, W, H, j = read_scene(run, "gate_moon_disc")
+        vals = [lum((a[i], a[i + 1], a[i + 2])) for i in range(0, W * H * 4, 4)]
+        peak = max(vals)
+        disc = [v for v in vals if v > 0.02 * peak]
+        moon = (st[0].get("moon") or {}) if st else {}
+        w, rad = moon.get("brightness_vs_full"), moon.get("drawn_radius_deg")
+        if not (w and rad and disc):
+            fail("Moon, disc", "no Moon state or no disc")
+        else:
+            omega = math.pi * math.radians(rad) ** 2
+            ratio = (sum(disc) / len(disc)) * omega / math.pi / (MOON_FLUX * w)
+            px_r = math.sqrt(len(disc) / math.pi) * j["arcsec_per_px"] / 3600.0
+            rows.append({"check": "Moon, disc: flux / the gain set's moonlight (ratio)", "case": "moon_disc", "limit": MOON_RANGE[1],
+                         "measured": ratio, "expected": 0.93, "error": ratio - 0.93, "mean_u": sum(disc) / len(disc),
+                         "mean_cd_m2": sum(disc) / len(disc) * CD_PER_U, "phase_law": w, "radius_deg": rad, "radius_measured_deg": px_r,
+                         "pass": MOON_RANGE[0] <= ratio <= MOON_RANGE[1] and abs(px_r - rad) < 0.05 * rad})
+    except (OSError, KeyError, ValueError, ZeroDivisionError) as ex:
+        fail("scene defect rows", "could not measure: %s" % ex)
+
+
 def measure(run):
     res = load_results(run)
     bad = [(c, e) for c, _, ok, e in res if not ok]
@@ -275,6 +423,7 @@ def measure(run):
                      "measured": pr["mag_arcsec2"], "expected": lr["sky_mag"], "error": pr["mag_arcsec2"] - lr["sky_mag"],
                      "pass": True})
     measure_exposures(run, res, rows)
+    measure_defects(run, res, rows)
     return rows, bad
 
 
