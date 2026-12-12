@@ -510,6 +510,25 @@ also now owns the attitude types (`AttTarget`/`AttLaw`/`JointMode`/`AttitudeGrou
   why low, faint satellites (shown as the wider out-of-view chip) could not be traced at first.
   **`APP_GIT_COMMIT` is stamped at CMake configure time** — reconfigure before a hand-off build, or
   traces and settings titles carry an old commit.
+  - **A ground-site mirror's turn is refined (2026-12-11, issue_20261211_182627).** A Reflect mirror turning
+    between targets (or to / from its stow) sweeps its reflected Sun across the ground; an observer it crosses
+    sees a flash of a fraction of a second (the reported one: Cestas -> Francisco Pizarro, over Cantabria,
+    mag -13.99, 0.58 s brighter than -5, 0.27 s brighter than -13; the Sun's 0.53 deg image, ~11 km across at
+    1226 km, moving ~0.9 deg/s). The 400-row grid (one row per ~1.8 s) stepped over it: PASS peak 2.44, the row
+    0.39 s before the flash 2.47, while NOW (per frame) said -13.99. `refineSatTraceTurns()` (SatTrace.cpp)
+    walks every lock window of the pass, scans its turn (`slewS` from `satGroundSiteIdeal`, which now also
+    returns the window's start, turn length, previous target and start aim; `satGroundSiteIdealInWindow` re-aims
+    inside a window without the two target searches) at 0.25 deg of reflected ray per step, golden-sections
+    each close approach of the ray to the observer and, within 4 deg, adds 39 rows about it (offsets 0-4 deg
+    of ray, dense across the Sun's image). Rows are then sorted by time and the plot's x is by time. Cost: the
+    Reflect retrace 3.6-4.0 -> 4.5-5.9 ms; any other type adds nothing (its CSV is byte-identical). The CSV's
+    `# ground_target:` lines carry the target's demand weight as an optional 5th number (format still
+    `sat-light-sim-trace/1`; without it the weight is 1, as before). `SatModelTool --sweep-trace <csv>
+    [--sweep-step 0.01] [--sweep-above -5]` re-evaluates a trace every step over its span and FAILs when the
+    trace's peak is > 0.3 mag fainter than the sweep's. Not refined: a narrow lobe crossed by the ordinary
+    orbital motion (Starmind's nadir film, alpha 0.03, whose flare lasts seconds, so the grid mostly catches it).
+    The Lobe explorer's Pass trail (15-s points of the observer's body-frame direction) cannot show such a flash:
+    each point is in its own moment's body frame, and the turn is a jump of the frame between two points.
 - **Bulk export (milestone M10, 2026-09-23).** Settings → Photometry → "BULK EXPORT": source (the
   selected satellite or a whole constellation), window (next 24 h / 7 days from the sim time),
   cadence (10/30/60 s). A worker thread (`startBulkExport()`, over snapshots of the type's lobes /

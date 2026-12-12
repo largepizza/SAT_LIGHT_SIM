@@ -574,7 +574,28 @@ SatGroundSiteResult satGroundSiteIdeal(const SatGroundSiteAim &aim, const SatOrb
     const double len = glm::length(mixed);
     r.ideal = len > 1e-5 ? mixed / len : live;
     r.target = best;
+    r.prevTarget = bestPrev;
+    r.windowStartT = tJ2000 + toStart;
+    r.slewS = slew;
+    r.startAim = startAim;
     return r;
+}
+
+glm::dvec3 satGroundSiteIdealInWindow(const SatGroundSiteAim &aim, const SatOrbitElems &orbit,
+                                      const SatGroundSiteResult &w, double tJ2000, const glm::dvec3 &sunDirEci)
+{
+    const glm::dvec3 satNow = satOrbitStateAt(orbit, tJ2000).posEci;
+    const double gmstNow = earthRotationAngle(tJ2000);
+    const glm::dvec3 live =
+        w.target >= 0 && w.target < (int)aim.targetsEcef.size()
+            ? idealTowards(satNow, aim.targetsEcef[w.target].w * ecefToEci(glm::dvec3(aim.targetsEcef[w.target]), gmstNow),
+                           sunDirEci, -glm::normalize(satNow))
+            : idleStowIdeal(satNow, sunDirEci);
+    const double tIn = std::clamp((tJ2000 - w.windowStartT) / std::max(w.slewS, 1e-9), 0.0, 1.0);
+    const double blend = tIn * tIn * (3.0 - 2.0 * tIn);
+    const glm::dvec3 mixed = w.startAim + (live - w.startAim) * blend;
+    const double len = glm::length(mixed);
+    return len > 1e-5 ? mixed / len : live;
 }
 
 double satMagnitudeTo1000km(double mag, double rangeM)

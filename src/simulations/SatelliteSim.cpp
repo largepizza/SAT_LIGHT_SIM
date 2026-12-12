@@ -8530,6 +8530,13 @@ void SatelliteSim::computeSelectedTrace()
         const double t = traceT0 + (traceT1 - traceT0) * i / (kTraceSamples - 1);
         traceRows.push_back(evalSatTraceRow(s, type.groups, type.lobes, &type.occlusion, t));
     }
+    // A mirror's turn between targets can sweep its Sun image over the observer between two rows (~0.3 s at
+    // 0.75 deg/s against a row every ~1.5 s): add rows about each close approach (issue_20261211_182627).
+    traceRefinedRows =
+        traceRefine ? refineSatTraceTurns(s, type.groups, type.lobes, &type.occlusion, traceT0, traceT1, traceRows) : 0;
+    if (traceRefinedRows > 0)
+        std::sort(traceRows.begin(), traceRows.end(),
+                  [](const SatTraceRow &a, const SatTraceRow &b) { return a.tJ2000 < b.tJ2000; });
 
     // ── Plot arrays: magnitude axis bright-up, phase 0-180 deg on the second axis ─────────────
     // Axis range over both curves; the peak is the apparent (after extinction) magnitude.
@@ -8581,7 +8588,7 @@ void SatelliteSim::computeSelectedTrace()
     tracePlotPhase.resize(traceRows.size());
     for (size_t i = 0; i < traceRows.size(); ++i)
     {
-        tracePlotX[i] = (float)i / (float)(traceRows.size() - 1);
+        tracePlotX[i] = (float)((traceRows[i].tJ2000 - traceT0) / std::max(traceT1 - traceT0, 1e-9)); // by time: rows are uneven
         tracePlotMag[i] = magY(traceRows[i].magApparent);
         tracePlotMagAbove[i] = magY(traceRows[i].mag);
         tracePlotPhase[i] = (float)(traceRows[i].phaseDeg / 180.0);

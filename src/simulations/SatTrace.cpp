@@ -1,5 +1,6 @@
 #include "SatTrace.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -101,6 +102,103 @@ SatTraceRow evalSatTraceRow(const SatTraceSetup &setup, const std::vector<Attitu
     row.magApparent = row.mag + row.extinctionMag;
     row.dominantLobe = r.dominantLobe;
     return row;
+}
+
+int refineSatTraceTurns(const SatTraceSetup &setup, const std::vector<AttitudeGroup> &groups,
+                        const std::vector<GpuSatLobe> &lobes, const SatOcclusion *occ, double t0, double t1,
+                        std::vector<SatTraceRow> &rows)
+{
+    const SatGroundSiteAim &aim = setup.groundAim;
+    if (!setup.groundSite || aim.lockWindowS <= 0.0 || !(t1 > t0))
+        return 0;
+    constexpr double kScanDeg = 0.25; // reflected ray per scan step, at the turn's fastest
+    constexpr double kNearDeg = 4.0;  // a close approach within this gets rows
+    // Along-track offsets (deg of reflected ray) of the rows about the closest approach: dense across the Sun's
+    // image (0.27 deg radius), sparse in the lobe's wings.
+    static constexpr double kOffsetsDeg[] = {0.0,  0.03, 0.06, 0.09, 0.12, 0.16, 0.2, 0.24, 0.28, 0.32, 0.38,
+                                             0.45, 0.55, 0.7,  0.9,  1.2,  1.6,  2.2, 3.0,  4.0};
+    const uint32_t idx = (uint32_t)std::max(0, setup.satelliteIndex);
+    const double rate = std::max(0.01, aim.maxRateDegPerSec);
+    const double dt = std::clamp(kScanDeg / (3.0 * rate), 0.01, 1.0);
+    auto angleDeg = [](const glm::dvec3 &a, const glm::dvec3 &b)
+    { return glm::degrees(std::atan2(glm::length(glm::cross(a, b)), glm::dot(a, b))); };
+    // The mirror's reflected Sun ray and the direction to the observer, at t within window w.
+    auto rays = [&](const SatGroundSiteResult &w, double t, glm::dvec3 &ray, glm::dvec3 &toObs)
+    {
+        const glm::dvec3 sun = sunDirEciAt(t);
+        ray = glm::reflect(-sun, satGroundSiteIdealInWindow(aim, setup.orbit, w, t, sun));
+        toObs = observerEciAt(setup.obsDirEcef, setup.obsRadiusM, t) - satOrbitStateAt(setup.orbit, t).posEci;
+    };
+    auto offSpec = [&](const SatGroundSiteResult &w, double t)
+    {
+        glm::dvec3 ray, toObs;
+        rays(w, t, ray, toObs);
+        return angleDeg(ray, toObs);
+    };
+    const size_t before = rows.size();
+    std::vector<double> ts, gs;
+    auto scanTurn = [&](const SatGroundSiteResult &w, double a, double b)
+    {
+        const int n = std::max(2, (int)std::ceil((b - a) / dt));
+        ts.resize(n + 1);
+        gs.resize(n + 1);
+        for (int i = 0; i <= n; ++i)
+        {
+            ts[i] = a + (b - a) * i / n;
+            gs[i] = offSpec(w, ts[i]);
+        }
+        for (int i = 0; i <= n; ++i)
+        {
+            if ((i > 0 && gs[i] > gs[i - 1]) || (i < n && gs[i] >= gs[i + 1]) || gs[i] > kNearDeg + 3.0 * kScanDeg)
+                continue;
+            double lo = ts[std::max(0, i - 1)], hi = ts[std::min(n, i + 1)];
+            constexpr double kG = 0.6180339887498949;
+            double x1 = hi - kG * (hi - lo), x2 = lo + kG * (hi - lo);
+            double f1 = offSpec(w, x1), f2 = offSpec(w, x2);
+            for (int it = 0; it < 40 && hi - lo > 1e-4; ++it)
+                if (f1 < f2)
+                {
+                    hi = x2, x2 = x1, f2 = f1;
+                    x1 = hi - kG * (hi - lo);
+                    f1 = offSpec(w, x1);
+                }
+                else
+                {
+                    lo = x1, x1 = x2, f1 = f2;
+                    x2 = lo + kG * (hi - lo);
+                    f2 = offSpec(w, x2);
+                }
+            const double tm = 0.5 * (lo + hi);
+            if (offSpec(w, tm) > kNearDeg)
+                continue;
+            // The ray's angular speed there (deg/s): time per degree of offset.
+            constexpr double e = 0.01;
+            glm::dvec3 rA, rB, o;
+            rays(w, tm - e, rA, o);
+            rays(w, tm + e, rB, o);
+            const double v = std::max(angleDeg(rA, rB) / (2.0 * e), 1e-3);
+            for (double off : kOffsetsDeg)
+                for (double sgn : {-1.0, 1.0})
+                {
+                    if (off == 0.0 && sgn > 0.0)
+                        continue;
+                    const double t = tm + sgn * off / v;
+                    if (t > t0 && t < t1)
+                        rows.push_back(evalSatTraceRow(setup, groups, lobes, occ, t));
+                }
+        }
+    };
+    double t = t0;
+    for (int guard = 0; t <= t1 && guard < 100000; ++guard)
+    {
+        const SatGroundSiteResult w = satGroundSiteIdeal(aim, setup.orbit, idx, t, sunDirEciAt(t));
+        const double a = std::max(t0, w.windowStartT), b = std::min(t1, w.windowStartT + w.slewS);
+        if (b > a + 1e-6)
+            scanTurn(w, a, b);
+        const double next = w.windowStartT + aim.lockWindowS;
+        t = next > t ? next + 1e-3 : t + 1.0;
+    }
+    return (int)(rows.size() - before);
 }
 
 bool satTracePassWindow(const SatTraceSetup &s, double t0, double &tStart, double &tEnd)
@@ -210,8 +308,16 @@ bool writeSatTraceCsv(const std::string &path, const SatTraceSetup &s, const std
         f << "# ground_lock_window_s: " << fmtG(s.groundAim.lockWindowS) << "\n"
           << "# ground_max_rate_deg_s: " << fmtG(s.groundAim.maxRateDegPerSec) << "\n"
           << "# ground_min_elev_sin: " << fmtG(s.groundAim.minElevSin) << "\n";
-        for (const glm::dvec4 &tg : s.groundAim.targetsEcef)
-            f << "# ground_target: " << fmtG(tg.x) << " " << fmtG(tg.y) << " " << fmtG(tg.z) << " " << fmtG(tg.w) << "\n";
+        // x y z radius [demand weight]: the weight (findWinner's demandW) is optional, 1 when absent (files before
+        // 2026-12-11 lack it; a /1 reader that stops after four numbers still reads these).
+        for (size_t k = 0; k < s.groundAim.targetsEcef.size(); ++k)
+        {
+            const glm::dvec4 &tg = s.groundAim.targetsEcef[k];
+            f << "# ground_target: " << fmtG(tg.x) << " " << fmtG(tg.y) << " " << fmtG(tg.z) << " " << fmtG(tg.w);
+            if (k < s.groundAim.targetWeight.size())
+                f << " " << fmtG(s.groundAim.targetWeight[k]);
+            f << "\n";
+        }
     }
     f << "# note: t_j2000 is sim time (s since J2000, UTC; the Earth rotation angle is GMST). Empty magnitude fields = dark (Earth's shadow) or below the horizon.\n"
       << kTraceColumns << "\n";
@@ -293,8 +399,14 @@ bool readSatTraceCsv(const std::string &path, SatTraceSetup &s, std::vector<SatT
                 std::istringstream is(v);
                 glm::dvec4 tg;
                 ok = (bool)(is >> tg.x >> tg.y >> tg.z >> tg.w);
+                double wt = 1.0;
+                if (!(is >> wt))
+                    wt = 1.0; // no weight written (before 2026-12-11): findWinner's default
                 if (ok)
+                {
                     s.groundAim.targetsEcef.push_back(tg);
+                    s.groundAim.targetWeight.push_back(wt);
+                }
             }
             if (!ok)
             {

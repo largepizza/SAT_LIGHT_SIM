@@ -207,7 +207,7 @@ const char *kHelp =
     "wait <frames> [maxs=2] | wait seconds <s> | wait settle [frames] [maxs=2] | wait settle auto [max=160] [min=40] [thr=0.1] [hold=4] [noise=1.5] [maxs=2]; "
     "time [set <iso>|add <s>|sun <el deg|noon|midnight> [rising|setting]|pause|play|scale <label>|reverse on/off]; "
     "observer lat= lon= [agl=|alt=]; beams [list|vol] | beams go [rank=] [dist_km=] [bearing=] [agl=|alt=] [look=site|up|none]; snapshot <profile_log.jsonl> [index=-1] [settings=on|off] [clamp=on] [drift=intro|default]; report list [dir] | report info <issue dir> | report load <issue dir> [shot=1] [settings=on|off] [clamp=on] [trail=on|off] | report shot [note] [new=1] [title=] [bar=1] | report mark [issue] shot= [pin=x,y|off] [rect=x,y,w,h|off] | report export [issue]; drift [default] [phase=] [rate=]; intro [state|play [at=<s>] [bench=1] [first=1]|skip|notice off]; camera [az= el= fov= roll=] | camera look|track <sun|moon|sel|planet name|off>; "
-    "select sat <i> | select const <name> [n=<k>] | select planet <name> | select star <name> | select none; follow [off] [offset=x,y,z]; track [on|off]; viewer [aim=free|observer|toward|sun] [light=live|studio] [glare=on|off] [shadows=on|off] [dist=<radii>]; "
+    "select sat <i> | select const <name> [n=<k>] | select planet <name> | select star <name> | select none; trace [refine=0|1] [at=<t>] [sweep=<s>] [step=0.02] [above=-5] [export=1]; follow [off] [offset=x,y,z]; track [on|off]; viewer [aim=free|observer|toward|sun] [light=live|studio] [glare=on|off] [shadows=on|off] [dist=<radii>]; "
     "lobex [open|close] [sat=<i>|selected] [colour=lobe|mag|shadow] [sun=|earth=|occ=|auto=on|off] [range=<b>,<f>] [lobe=<n>|none] [pointer=<lon>,<lat>|off] [grid|sunmark|you|earthmark|glints|trail=on|off] [tint=on|off] [look=you|sun|<lon>,<lat>]; "
     "satstats [state|open|close|sweep <night|24h|solstice|live>|pin [clear]|export <csv|json>] [mag=<v>] [elev=0|10|20|30] [mode=phys|sky] [group=const|cat] [inst=rubin|wide|deep|allsky] [tab=counts|time|dist] [metric=counts|trails|nsb] [xaxis=time|sun]; "
     "const <name|all> on|off [highlight=on|off] | const list; roster list | sets | set <id>|main | remove <name> | add <name>; orbits [state] | <name>|all on|off | terminator|equator on|off | alt <km> | width <px> | opacity <a> | next <name> align|extreme; set <section.key> <value>; get [section[.key]]; expect <key|cine.path> <value> [tol=]; "
@@ -2930,6 +2930,111 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         r["centroid_m"] = {cen.x, cen.y, cen.z};
         r["first"] = first;
         r["message"] = "cluster of " + std::to_string(cnt) + " from sat " + std::to_string(first);
+        return Status::Done;
+    }
+    // `trace [refine=0|1] [at=<t_j2000>] [sweep=<s>] [step=0.02] [above=-5] [export=1]` (2026-12-11,
+    // issue_20261211_182627): retraces the selection's pass as the Trace window does (computeSelectedTrace, opens it)
+    // and returns its numbers: rows (grid + refined), grid spacing, the PASS peak, the retrace's cost; at `at`
+    // (default now) the nearest row, the curve interpolated there, the NOW value (evalSatTraceRow at `at`) and, for a
+    // ground-site mirror, its lock window (target, previous target, start, turn length); `sweep` > 0 = a fine sweep
+    // of evalSatTraceRow over at +- sweep s every `step` s (peak, seconds brighter than `above`); `export=1` writes
+    // the CSV. `refine=` sets traceRefine for this and later traces (0 = the 400-row grid alone).
+    if (n == "trace")
+    {
+        if (selectedSatIndex < 0 || selectedSatIndex >= (int)satOrbits.size())
+            fail("trace: select a satellite first");
+        if (c.has("refine"))
+            traceRefine = c.num("refine", 1.0) != 0.0;
+        computeSelectedTrace();
+        if (!traceValid)
+            fail(std::string("trace: ") + traceStatus);
+        const SatelliteType &type = satTypes[satOrbits[selectedSatIndex].typeIdx];
+        auto magJ = [](double m) { return std::isfinite(m) ? json(m) : json(nullptr); };
+        r["rows"] = (int)traceRows.size();
+        r["refined_rows"] = traceRefinedRows;
+        r["refine"] = traceRefine;
+        r["t0"] = traceT0;
+        r["t1"] = traceT1;
+        r["grid_spacing_s"] = (traceT1 - traceT0) / (kTraceSamples - 1);
+        r["peak_mag"] = magJ(tracePeakMag);
+        r["peak_t"] = tracePeakT;
+        r["retrace_ms"] = traceRetraceMs;
+        const double at = c.num("at", (double)simDayJ2000 * 86400.0 + simSecInDay);
+        r["at"] = at;
+        size_t near = 0;
+        for (size_t i = 1; i < traceRows.size(); ++i)
+            if (std::abs(traceRows[i].tJ2000 - at) < std::abs(traceRows[near].tJ2000 - at))
+                near = i;
+        r["row_nearest"] = {{"t", traceRows[near].tJ2000}, {"dt_s", traceRows[near].tJ2000 - at},
+                            {"mag", magJ(traceRows[near].magApparent)}};
+        json curve = nullptr;
+        for (size_t i = 0; i + 1 < traceRows.size(); ++i)
+            if (traceRows[i].tJ2000 <= at && at <= traceRows[i + 1].tJ2000)
+            {
+                const SatTraceRow &a = traceRows[i], &b = traceRows[i + 1];
+                if (std::isfinite(a.magApparent) && std::isfinite(b.magApparent))
+                {
+                    const double f = (at - a.tJ2000) / std::max(b.tJ2000 - a.tJ2000, 1e-12);
+                    curve = a.magApparent + (b.magApparent - a.magApparent) * f;
+                }
+                break;
+            }
+        r["curve_at"] = curve;
+        const SatTraceRow now = evalSatTraceRow(traceSetup, type.groups, type.lobes, &type.occlusion, at);
+        r["now"] = {{"mag", magJ(now.magApparent)}, {"mag_above", magJ(now.mag)}, {"el", now.elevationDeg},
+                    {"az", now.azimuthDeg}, {"range_m", now.rangeM}, {"phase", now.phaseDeg}, {"lobe", now.dominantLobe}};
+        if (traceSetup.groundSite)
+        {
+            const SatGroundSiteResult w = satGroundSiteIdeal(traceSetup.groundAim, traceSetup.orbit,
+                                                             (uint32_t)traceSetup.satelliteIndex, at, sunDirEciAt(at));
+            auto name = [&](int k) { return k >= 0 && k < kNumReflectorTargets ? json(reflectorName[k]) : json("stow"); };
+            r["aim"] = {{"target", w.target}, {"target_name", name(w.target)}, {"prev_target", w.prevTarget},
+                        {"prev_name", name(w.prevTarget)}, {"window_start_t", w.windowStartT},
+                        {"turn_s", w.slewS}, {"t_in_window", at - w.windowStartT}};
+        }
+        const double sweep = c.num("sweep", 0.0);
+        if (sweep > 0.0)
+        {
+            const double step = std::max(0.001, c.num("step", 0.02)), above = c.num("above", -5.0);
+            double pk = INFINITY, pkT = at, first = NAN, last = NAN, aboveS = 0.0;
+            int samples = 0;
+            for (double t = at - sweep; t <= at + sweep + 1e-9; t += step, ++samples)
+            {
+                const double m = evalSatTraceRow(traceSetup, type.groups, type.lobes, &type.occlusion, t).magApparent;
+                if (m < pk)
+                    pk = m, pkT = t;
+                if (m < above)
+                {
+                    aboveS += step;
+                    if (std::isnan(first))
+                        first = t;
+                    last = t;
+                }
+            }
+            r["sweep"] = {{"peak_mag", magJ(pk)}, {"peak_t", pkT}, {"step_s", step}, {"samples", samples},
+                          {"above", above}, {"above_s", aboveS}, {"first_t", magJ(first)}, {"last_t", magJ(last)}};
+        }
+        if (c.num("export", 0.0) != 0.0)
+        {
+            exportTrace();
+            // `tag=x`: the file renamed to ..._x.csv, so two exports of one pass (refine=0 / 1) both stay.
+            const std::string tag = c.str("tag", "");
+            const std::string wrote = traceExportStatus;
+            if (!tag.empty() && wrote.rfind("Wrote traces/", 0) == 0)
+            {
+                const std::filesystem::path p = std::filesystem::path(userDataDir_) / "traces" / wrote.substr(13);
+                std::filesystem::path q = p;
+                q.replace_filename(p.stem().string() + "_" + tag + ".csv");
+                std::error_code ec;
+                std::filesystem::rename(p, q, ec);
+                r["export_path"] = (ec ? p : q).string();
+            }
+            r["export"] = wrote;
+        }
+        char buf[160];
+        snprintf(buf, sizeof(buf), "%d rows (%d refined), peak %.2f, %.1f ms", (int)traceRows.size(), traceRefinedRows,
+                 tracePeakMag, traceRetraceMs);
+        r["message"] = buf;
         return Status::Done;
     }
     if (n == "flares")

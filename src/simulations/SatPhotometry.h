@@ -234,9 +234,18 @@ struct SatGroundSiteResult
 {
     glm::dvec3 ideal{0.0, 0.0, -1.0}; // mirror normal, ECI (unit)
     int target = -1;                  // this window's site, -1 = none beam-worthy (fallback aim)
+    // The lock window holding tJ2000 (the trace refines a turn from these, satGroundSiteIdealInWindow):
+    int prevTarget = -1;              // the previous window's site (-1: it was stowed)
+    double windowStartT = 0.0;        // sim time the window began
+    double slewS = 0.0;               // the turn from prevTarget's aim to target's, at maxRateDegPerSec
+    glm::dvec3 startAim{0.0, 0.0, -1.0}; // the aim the turn starts from (at windowStartT)
 };
 SatGroundSiteResult satGroundSiteIdeal(const SatGroundSiteAim &aim, const SatOrbitElems &orbit, uint32_t satIndex,
                                        double tJ2000, const glm::dvec3 &sunDirEci);
+// The same aim at another time t inside the window `w` describes (w from satGroundSiteIdeal), without the
+// two target searches: cheap enough to scan a turn finely. Equal to satGroundSiteIdeal(t).ideal to rounding.
+glm::dvec3 satGroundSiteIdealInWindow(const SatGroundSiteAim &aim, const SatOrbitElems &orbit,
+                                      const SatGroundSiteResult &w, double tJ2000, const glm::dvec3 &sunDirEci);
 
 // ── Photometry ────────────────────────────────────────────────────────────────────────────────
 struct SatPhotInputs
