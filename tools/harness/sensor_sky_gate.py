@@ -17,7 +17,8 @@ worked out here or by the stand-alone libraries (SkyTool, tools/photo/dso_render
   viewfinder  a capture of the viewfinder = the stretched CPU dump, on a frame holding a smooth image
   compute     the image add on the path without float32 blending = the blend path's frame total      (0.001 %)
   moving      M57 under a fixed mount (layers shifted per batch) adds what it adds under equatorial      (0.1 %)
-  thinning    the fill in M13's tiles is cut to the surrounding tiles' counts (the model draws the cluster)
+  fill at M13 the count table has the cluster's own stars taken out: the fill of M13's field is the same with
+              and without the cluster drawn, and at the density of the tiles around it
 
     python tools/harness/sensor_sky_gate.py                  # launch, measure, print; exit 1 on a failure
     python tools/harness/sensor_sky_gate.py --run <run dir>  # measure an existing run again (no launch)
@@ -37,6 +38,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, os.path.join(REPO, "tools", "photo"))
+import healpix as hp  # noqa: E402
 
 RAD = math.pi / 180.0
 OBS = "observer lat=32.2 lon=-110.9 alt=800"
@@ -94,8 +96,8 @@ def build_script():
           "sensor sky dso=0", "sensor expose", "sensor stats", "sensor dump file=m57_off",
           "sensor sky dso=1", "sensor expose", "sensor stats", "sensor sky objects", "sensor dump file=m57_on",
           "sensor png file=m57_cpu", "wait 3", "capture m57_view wait=1"]
-    # M13 on research1m. Without the fill: with the cluster drawn the fill of its tiles is thinned, so the two frames
-    # would differ by more than the cluster. Then once with the fill, for the thinning row.
+    # M13 on research1m, without the fill (the cluster alone is the difference of the two frames). Then once with
+    # the fill, objects off and on, for the fill row.
     s += ["sensor use research1m mode=window", "sensor set t=60", "time set " + T_M13, "wait settle",
           "sensor point ra=250.4235 dec=36.4613 roll=0",
           "sensor sky fill=0 dso=0", "sensor expose", "sensor stats", "sensor dump file=m13_off",
@@ -392,14 +394,34 @@ def measure(run, skytool):
         real = stars[(stars["kind"] == 3) & (sep < g["rh"] * 60.0 * 2.0)]
         e_real = float(sum(point_rate(inst, 0, float(v)) for v in real["v"]) * T)
         e_cat = point_rate(inst, 0, obj["v"]) * T
+        # The cluster's members in the real tier, by the reference reader: the tier's stars within min(r_t, 5 r_h)
+        # no brighter than a member can be (V >= the distance modulus - 3), less the field's share from an annulus
+        # of 4.5 deg^2 outside the cluster. The model owes the catalogue's light less these.
+        import star_tiles
+        tiles = star_tiles.StarTiles(os.path.join(REPO, "assets", "stars", "deep", "star_tiles_g12.bin"))
+        r_in = min(g["rt"], 5.0 * g["rh"]) / 60.0
+        r_a = max(1.5 * r_in, g["rt"] / 60.0)
+        r_b = math.sqrt(r_a * r_a + 1.44)
+        near = tiles.cone(obj["ra"], obj["dec"], r_b, 12.0, epoch=epoch_of(T_M13))
+        sep_n = hp.sep_deg(hp.unit(near["ra"], near["dec"]), hp.unit(obj["ra"], obj["dec"]))
+        ok_v = near["v"] >= g["dm"] - 3.0
+        f_n = 10.0 ** (-0.4 * near["v"].astype("float64"))
+        f_in = float(f_n[ok_v & (sep_n <= r_in)].sum())
+        f_field = float(f_n[ok_v & (sep_n >= r_a) & (sep_n <= r_b)].sum()) * r_in * r_in / (r_b * r_b - r_a * r_a)
+        members = max(0.0, f_in - f_field)
+        total_flux = 10.0 ** (-0.4 * obj["v"])
+        row("M13: the real tier's members the provider found (%d stars inside %.1f arcmin)" % (me.get("members_stars", -1), r_in * 60.0),
+            me.get("members_flux", 0.0) / total_flux * 100.0, members / total_flux * 100.0, 0.01, "% of V", rel=False,
+            note="field share %.3f %% of the cluster's light; the generated stars above the tier were %.2f %%" % (
+                100.0 * f_field / total_flux, 100.0 * me["skipped_flux"] / me["total_flux"]))
         # the part of the King profile inside the target (the tidal radius is wider than the sensor)
         fr = float((dso_render.king_enclosed(np.array([min(rt, 0.5 * c["side"]["width"] * inst["scale"])]), g["rc"] * 60.0, rt))[0])
         row("M13 research1m 60 s: deep-sky stars + smooth light (%d stars, %.0f %% smooth)" % (me["stars"], 100.0 * me["smooth_fraction"]),
-            e_dso, e_cat * (1.0 - me["skipped_flux"] / me["total_flux"]), c["limit"], "%",
-            note="expected = V %.2f less the %d generated stars above the tier; %.4f of the King light is inside the inscribed circle" % (
-                obj["v"], me["skipped_stars"], fr))
-        row("M13: + the %d real-tier stars within 2 r_h (%.0f e-) against the whole catalogue V" % (len(real), e_real),
-            e_dso + e_real, e_cat, c["limit"], "%")
+            e_dso, e_cat * (1.0 - members / total_flux), 0.5, "%",
+            note="expected = V %.2f less its members in the real tier (reference reader); %.4f of the King light is inside the inscribed circle" % (
+                obj["v"], fr))
+        row("M13: + its real-tier members against the whole catalogue V", e_dso + e_cat * members / total_flux, e_cat, 0.5, "%",
+            note="%d real-tier stars within 2 r_h in the frame carry %.0f e- (%.2f %% of V)" % (len(real), e_real, 100.0 * e_real / e_cat))
         edges = np.array([0.0, 0.5, 1.0, 2.0, 3.5, 6.0, 10.0]) * 60.0
         enc = dso_render.king_enclosed(edges, g["rc"] * 60.0, rt)
         for i in range(len(edges) - 1):
@@ -450,20 +472,33 @@ def measure(run, skytool):
     except Exception as ex:  # noqa: BLE001
         rows.append({"check": "moving field: shifted layers", "pass": False, "note": repr(ex)})
 
-    # ── the fill where a cluster is drawn: thinned to the surrounding tiles' counts ──
-    # (with the objects off nothing is thinned: that exposure's fill is what Gaia counted, the cluster's stars included)
+    # ── the fill where a cluster is drawn: the count table has the cluster's own stars taken out (the builder), so
+    # the provider thins nothing: the same fill with and without the cluster, at the density of the tiles around it ──
     at = [i for i, (c, r, ok, _) in enumerate(res) if "file=m13_fill" in c]
     if at:
-        two = [r["sensor"]["sky"]["exposure"] for c, r, ok, _ in res[:at[0]] if c.startswith("sensor expose") and ok][-2:]
-        e_off, e_on = two[0], two[1]
-        row("fill stars in M13's field with the cluster drawn = those without it less the thinned", e_on.get("fill", 0),
-            e_off.get("fill", 0) - e_on.get("fill_thinned", 0), 0.0, "stars", rel=False,
-            note="%d without the cluster drawn (Gaia's counts there hold its stars), %d dropped in %d tiles"
-                 % (e_off.get("fill", 0), e_on.get("fill_thinned", 0), e_on.get("fill_thinned_tiles", 0)))
-        rows.append({"check": "fill thinned in M13's tiles: more than half dropped", "pass": bool(e_on.get("fill_thinned", 0) > e_on.get("fill", 0)),
-                     "note": "%d kept, %d dropped" % (e_on.get("fill", 0), e_on.get("fill_thinned", 0))})
+        two = [r["sensor"]["sky"] for c, r, ok, _ in res[:at[0]] if c.startswith("sensor expose") and ok][-2:]
+        e_off, e_on = two[0]["exposure"], two[1]["exposure"]
+        row("fill stars in M13's field: with the cluster drawn = without it", e_on.get("fill", 0), e_off.get("fill", 0), 0.0, "stars",
+            rel=False, note="%d dropped by the provider (it thins nothing)" % e_on.get("fill_thinned", 0))
+        try:
+            import star_fill
+            fill = star_fill.StarFill(os.path.join(REPO, "assets", "stars", "deep", "star_counts.bin"))
+            c0 = hp.unit(250.4235, 36.4613)
+            cen = hp.unit(*hp.pix2ang(fill.level, np.arange(fill.npix)))
+            d = hp.sep_deg(cen, c0)
+            ring = (d > 2.0) & (d < 4.5)
+            b1 = int(round((two[1]["limit"]["g_cut"] - fill.mag0) / fill.dmag))
+            b0 = int(round((12.0 - fill.mag0) / fill.dmag))
+            tile_deg2 = 4.0 * math.pi * (180.0 / math.pi) ** 2 / fill.npix
+            dens = float(fill.count[ring, b0:b1].sum()) / (int(ring.sum()) * tile_deg2)
+            area = two[1]["limit"]["field_deg2"]
+            row("fill stars in M13's field against the density of the tiles 2 to 4.5 deg around it", e_on.get("fill", 0), dens * area,
+                25.0, "%", note="%.0f stars / deg^2 to G %.1f over %d tiles x %.3f deg^2 of field; Gaia's own count of M13's tile is 9x that" % (
+                    dens, two[1]["limit"]["g_cut"], int(ring.sum()), area))
+        except Exception as ex:  # noqa: BLE001
+            rows.append({"check": "fill in M13's field against its surroundings", "pass": False, "note": repr(ex)})
     else:
-        rows.append({"check": "fill thinned in M13's tiles", "pass": False, "note": "no exposure"})
+        rows.append({"check": "fill in M13's field", "pass": False, "note": "no exposure"})
 
     # ── the viewfinder against the CPU dump, on the M57 frame ──
     try:

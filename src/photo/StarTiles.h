@@ -88,6 +88,9 @@ double separationDeg(const double a[3], const double b[3]); // chord form, exact
 void tileToSky(int level, uint32_t tile, double u, double v, double &raDeg, double &decDeg);
 uint32_t skyToTile(int level, double raDeg, double decDeg);
 double tileRadiusDeg(int level); // bounding radius of any tile about its centre
+// The tile one step (dx, dy in -1, 0, 1) away in face coordinates (x = the even bits of the nested index, y = the
+// odd bits), across face borders; -1 where there is none (the diagonal at one of the 8 three-face vertices).
+int64_t neighbour(int level, uint32_t tile, int dx, int dy);
 // Every tile whose bounding circle meets the cone (a superset of the tiles that hold a point of it), ascending.
 void queryDisc(int level, double raDeg, double decDeg, double radiusDeg, std::vector<uint32_t> &tiles);
 } // namespace healpix
@@ -177,12 +180,31 @@ class StarFill
     // Fill stars with brightLimit <= G < faintLimit within radiusDeg of (raDeg, decDeg). A star is a pure function
     // of (seed, tile, bin, i): any two queries agree star for star. Pass the real tier's limitG as brightLimit.
     // Appends, tiles ascending, then bins, then i; returns the number appended.
+    // The stars follow a density that is continuous across tile borders and integrates to count(tile, bin) over
+    // each tile (density()): the expected number of stars of a tile is its count, the number drawn scatters
+    // about it like a Poisson draw, and no tile border shows as a step.
     size_t cone(double raDeg, double decDeg, double radiusDeg, double brightLimit, double faintLimit,
                 std::vector<SkyStar> &out, StarQueryStats *stats = nullptr) const;
     size_t field(const SkyField &f, double brightLimit, double faintLimit, std::vector<SkyStar> &out,
                  StarQueryStats *stats = nullptr) const;
-    // Star i of (tile, bin), whatever its magnitude: the definition the queries filter.
-    SkyStar star(uint32_t tile, int bin, uint32_t i) const;
+    // Candidate i of (tile, bin), whatever its magnitude: the definition the queries filter. `exists` says
+    // whether the candidate is a star (i < density().candidates and it passes the density's thinning).
+    SkyStar star(uint32_t tile, int bin, uint32_t i, bool *exists = nullptr) const;
+    // The density of one (tile, bin) in stars per tile, over the tile's own (u, v) in [0, 1)^2.
+    struct Density
+    {
+        double g[4] = {0, 0, 0, 0}; // nodes at (u, v) = (0, 0), (1, 0), (0, 1), (1, 1), shared with the neighbours
+        double amp = 0.0;           // count >= the nodes' mean: + amp x 36 u (1-u) v (1-v)
+        double dip = 0.0;           // count <  the nodes' mean: x (1 - dip x 16 u (1-u) v (1-v))
+        uint32_t candidates = 0;    // ceil(the largest the density can be): candidates hashed per (tile, bin)
+        double at(double u, double v) const
+        {
+            const double bil = (g[0] * (1.0 - u) + g[1] * u) * (1.0 - v) + (g[2] * (1.0 - u) + g[3] * u) * v;
+            const double s = (u * (1.0 - u)) * (v * (1.0 - v));
+            return dip == 0.0 ? bil + amp * (36.0 * s) : bil * (1.0 - dip * (16.0 * s));
+        }
+    };
+    Density density(uint32_t tile, int bin) const;
     // Gaia's count of sources with brightLimit <= G < faintLimit over the whole tiles a cone touches, per square
     // degree: the density a renderer can use to decide between drawing stars and a smooth glow.
     double densityPerSqDeg(double raDeg, double decDeg, double radiusDeg, double brightLimit,
@@ -201,6 +223,8 @@ class StarFill
     uint64_t seed_ = kDefaultSeed;
     std::vector<uint32_t> count_;
     std::vector<uint8_t> colMean_, colSigma_;
+    static constexpr uint32_t kNoTile = 0xFFFFFFFFu;
+    std::vector<uint32_t> corner_; // npix x 4 corners x 3: the other tiles at each corner (kNoTile: none)
 };
 
 struct StarFieldCounts

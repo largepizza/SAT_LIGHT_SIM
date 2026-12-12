@@ -266,6 +266,47 @@ uint32_t skyToTile(int level, double raDeg, double decDeg)
     return static_cast<uint32_t>(face) * nside * nside + spreadBits(ix, level) + 2u * spreadBits(iy, level);
 }
 
+// The tables of HEALPix's neighbors() (tools/photo/healpix.py, NB_FACE / NB_SWAP).
+int64_t neighbour(int level, uint32_t tile, int dx, int dy)
+{
+    static const int8_t kFace[9][12] = {{8, 9, 10, 11, -1, -1, -1, -1, 10, 11, 8, 9},
+                                        {5, 6, 7, 4, 8, 9, 10, 11, 9, 10, 11, 8},
+                                        {-1, -1, -1, -1, 5, 6, 7, 4, -1, -1, -1, -1},
+                                        {4, 5, 6, 7, 11, 8, 9, 10, 11, 8, 9, 10},
+                                        {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11},
+                                        {1, 2, 3, 0, 0, 1, 2, 3, 5, 6, 7, 4},
+                                        {-1, -1, -1, -1, 7, 4, 5, 6, -1, -1, -1, -1},
+                                        {3, 0, 1, 2, 3, 0, 1, 2, 4, 5, 6, 7},
+                                        {2, 3, 0, 1, -1, -1, -1, -1, 0, 1, 2, 3}};
+    static const int8_t kSwap[9][3] = {{0, 0, 3}, {0, 0, 6}, {0, 0, 0}, {0, 0, 5}, {0, 0, 0}, {5, 0, 0}, {0, 0, 0}, {6, 0, 0}, {3, 0, 0}};
+    const int nside = 1 << level;
+    const uint32_t perFace = 1u << (2 * level);
+    const int face = static_cast<int>(tile / perFace);
+    const uint32_t r = tile % perFace;
+    int x = static_cast<int>(squeezeBits(r, level)) + dx, y = static_cast<int>(squeezeBits(r >> 1, level)) + dy;
+    int k = 4;
+    if (x < 0)
+        x += nside, k -= 1;
+    else if (x >= nside)
+        x -= nside, k += 1;
+    if (y < 0)
+        y += nside, k -= 3;
+    else if (y >= nside)
+        y -= nside, k += 3;
+    const int f = kFace[k][face];
+    if (f < 0)
+        return -1;
+    const int bits = kSwap[k][face >> 2];
+    if (bits & 1)
+        x = nside - 1 - x;
+    if (bits & 2)
+        y = nside - 1 - y;
+    if (bits & 4)
+        std::swap(x, y);
+    return static_cast<int64_t>(f) * perFace + spreadBits(static_cast<uint32_t>(x), level) +
+           2 * static_cast<int64_t>(spreadBits(static_cast<uint32_t>(y), level));
+}
+
 double tileRadiusDeg(int level)
 {
     if (level <= 8)
@@ -598,6 +639,19 @@ bool StarFill::open(const std::string &path, std::string *error, uint64_t seed)
     mag0_ = static_cast<double>(m[0]);
     dmag_ = static_cast<double>(m[1]);
     seed_ = seed;
+    // The 3 or 4 tiles that meet at each corner of each tile, corners in the order (u, v) = (0, 0), (1, 0), (0, 1),
+    // (1, 1): the tile itself is the fourth; a missing diagonal (a three-face vertex) is kNoTile.
+    corner_.resize(static_cast<size_t>(npix_) * 12);
+    static const int kStep[4][2] = {{-1, -1}, {1, -1}, {-1, 1}, {1, 1}};
+    for (uint32_t t = 0; t < npix_; ++t)
+        for (int c = 0; c < 4; ++c)
+        {
+            uint32_t *o = &corner_[(static_cast<size_t>(t) * 4 + c) * 3];
+            const int64_t d = healpix::neighbour(level_, t, kStep[c][0], kStep[c][1]);
+            o[0] = static_cast<uint32_t>(healpix::neighbour(level_, t, kStep[c][0], 0));
+            o[1] = static_cast<uint32_t>(healpix::neighbour(level_, t, 0, kStep[c][1]));
+            o[2] = d < 0 ? kNoTile : static_cast<uint32_t>(d);
+        }
     open_ = true;
     return true;
 }
@@ -607,6 +661,7 @@ void StarFill::close()
     count_.clear();
     colMean_.clear();
     colSigma_.clear();
+    corner_.clear();
     open_ = false;
 }
 
@@ -617,6 +672,49 @@ double StarFill::slope(uint32_t tile, int bin) const
         return 0.0;
     const double a = std::log10((count(tile, hi) + 1.0) / (count(tile, lo) + 1.0)) / ((hi - lo) * dmag_);
     return std::clamp(a, -0.5, 1.0);
+}
+
+// The density of one (tile, bin) in stars per tile over the tile's (u, v): continuous across every tile border and
+// integrating to the tile's count (the top of tools/photo/star_fill.py has the construction). The arithmetic is
+// the reference's, operation for operation: +, -, *, / on doubles only.
+StarFill::Density StarFill::density(uint32_t tile, int bin) const
+{
+    Density m;
+    const uint32_t n = count(tile, bin);
+    for (int c = 0; c < 4; ++c)
+    {
+        const uint32_t *o = &corner_[(static_cast<size_t>(tile) * 4 + c) * 3];
+        const uint32_t a = count(o[0], bin), b = count(o[1], bin);
+        uint64_t total = static_cast<uint64_t>(n) + a + b;
+        uint32_t least = std::min(n, std::min(a, b));
+        double tiles = 3.0;
+        if (o[2] != kNoTile)
+        {
+            const uint32_t d = count(o[2], bin);
+            total += d;
+            least = std::min(least, d);
+            tiles = 4.0;
+        }
+        m.g[c] = std::min(static_cast<double>(total) / tiles, 1.8 * static_cast<double>(least));
+    }
+    const double gm = (m.g[0] + m.g[1] + m.g[2] + m.g[3]) * 0.25;
+    const double gmax = std::max(std::max(m.g[0], m.g[1]), std::max(m.g[2], m.g[3]));
+    const double nd = static_cast<double>(n);
+    double top;
+    if (nd >= gm)
+    {
+        m.amp = nd - gm;
+        m.dip = 0.0;
+        top = gmax + m.amp * 2.25;
+    }
+    else
+    {
+        m.amp = 0.0;
+        m.dip = std::min(2.25 * (gm - nd) / gm, 1.0);
+        top = gmax;
+    }
+    m.candidates = static_cast<uint32_t>(std::ceil(top));
+    return m;
 }
 
 namespace
@@ -651,18 +749,26 @@ struct BinModel
 };
 } // namespace
 
-SkyStar StarFill::star(uint32_t tile, int bin, uint32_t i) const
+SkyStar StarFill::star(uint32_t tile, int bin, uint32_t i, bool *exists) const
 {
     SkyStar s;
+    if (exists)
+        *exists = false;
     if (!open_ || tile >= npix_ || bin < 0 || bin >= bins_)
         return s;
     const uint64_t cell = mix(seed_ + kGold * (static_cast<uint64_t>(tile) * 64ull + static_cast<uint64_t>(bin) + 1ull));
     const double t = slope(tile, bin) * dmag_ * std::log(10.0);
     const size_t k = static_cast<size_t>(tile) * bins_ + bin;
     const BinModel m{cell, t, std::expm1(t), colMean_[k] * 0.02 - 0.5, colSigma_[k] * 0.01, mag0_, dmag_, bin};
-    healpix::tileToSky(level_, tile, uniform01(cell, i, 0), uniform01(cell, i, 1), s.raDeg, s.decDeg);
+    const double u = uniform01(cell, i, 0), v = uniform01(cell, i, 1);
+    healpix::tileToSky(level_, tile, u, v, s.raDeg, s.decDeg);
     m.photometry(i, m.g(i), s);
     s.tile = static_cast<int32_t>(tile);
+    if (exists)
+    {
+        const Density d = density(tile, bin);
+        *exists = i < d.candidates && uniform01(cell, i, 5) * static_cast<double>(d.candidates) < d.at(u, v);
+    }
     return s;
 }
 
@@ -735,9 +841,11 @@ size_t StarFill::query(const Region &region, double brightLimit, double faintLim
         for (int b = b0; b < b1; ++b)
         {
             const size_t k = static_cast<size_t>(tile) * bins_ + b;
-            const uint64_t n = count_[k];
+            const Density den = density(tile, b);
+            const uint64_t n = den.candidates;
             if (n == 0)
                 continue;
+            const double nCand = static_cast<double>(den.candidates);
             if (stats)
                 stats->records += n;
             const uint64_t cell = mix(seed_ + kGold * (static_cast<uint64_t>(tile) * 64ull + static_cast<uint64_t>(b) + 1ull));
@@ -749,6 +857,8 @@ size_t StarFill::query(const Region &region, double brightLimit, double faintLim
                 const double v = uniform01(cell, i, 1);
                 if (!((mask >> (static_cast<int>(v * kSub) * kSub + static_cast<int>(u * kSub))) & 1ull))
                     continue;
+                if (!(uniform01(cell, i, 5) * nCand < den.at(u, v)))
+                    continue; // not a star: the candidates are thinned to the tile's density
                 const Loc loc = fxyToLoc(o.face, (o.ix + u) / o.nside, (o.iy + v) / o.nside);
                 double dir[3];
                 locToUnit(loc, dir);

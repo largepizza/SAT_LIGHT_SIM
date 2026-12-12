@@ -69,7 +69,8 @@ Format 'SLST' v1 (little-endian; the full text is tools/photo/STAR_TILES_FORMAT.
 
 Format 'SLSN' v1, the count table
   header, 32 bytes: 'SLSN'; u32 version (1); u32 level; u32 npix; u32 bins; f32 mag0; f32 dmag (0.5); u32 reserved
-  u32 count[npix][bins]    Gaia DR3 sources of the tile with mag0 + b * dmag <= G < mag0 + (b + 1) * dmag
+  u32 count[npix][bins]    Gaia DR3 sources of the tile with mag0 + b * dmag <= G < mag0 + (b + 1) * dmag, less
+                           the globular clusters' own (remove_globulars: the object model draws those)
   u8 colMean[npix][bins]   mean BP-RP of those = value * 0.02 - 0.5
   u8 colSigma[npix][bins]  rms scatter of BP-RP = value * 0.01
 """
@@ -333,17 +334,133 @@ def write_tiles(src, path, level, limit, handover, log=print):
     return src
 
 
-def write_counts(path, log=print):
+GC_RING_DEG = 3.0        # field tiles for a globular's background: to this far outside its tidal radius ...
+GC_RING_MIN = 8          # ... widened by 1.5 deg at a time until this many clean tiles are found
+GC_SIGMA = 3.0           # a tile's bin is the cluster's when it is this far above the field, in both measures
+GC_MODEL_CAP = 2.0       # ... and no more is taken out than this x the stars the object model has there
+
+
+def remove_globulars(n, mean, sig, level, log=print):
+    """Takes the globular clusters' own stars out of the count table (in place: n, mean, sig are [npix, bins]).
+
+    Gaia's count of a tile that holds a globular includes the cluster, and the fill would spread it over the tile
+    (M13's tile: 9x the field at G 17 to 21) while the deep-sky object model (data/dso_catalog.json) draws the
+    cluster again. For every catalogue globular, per magnitude bin: a plane a + b x + c y is fitted to
+    log(count + 1) of the tiles from its tidal radius to GC_RING_DEG outside it that no globular touches (three
+    rounds, clipping at 2.5 robust sigma: a plane follows the Milky Way's gradient, which a ring's median does
+    not), and a tile the tidal radius touches is set to the plane's value where its count is above it by more
+    than GC_SIGMA x the ring's own scatter AND GC_SIGMA x the Poisson error. No more is taken out of a tile's
+    bin than GC_MODEL_CAP x the stars the object model itself has in that tile at those magnitudes (its
+    luminosity function between the bin's G and half a magnitude fainter in V, times the share of its King
+    profile that falls in the tile): an excess the cluster cannot explain is somebody else's (47 Tuc and
+    NGC 362 stand in front of the Small Magellanic Cloud, whose stars the plane does not follow). The colour of
+    a corrected bin becomes the ring's. Tiles that show no excess are left as Gaia has them. Returns the tiles
+    changed."""
+    import json
+    import dso_render
+    with open(os.path.join(ROOT, "data", "dso_catalog.json"), encoding="utf-8") as f:
+        cat = json.load(f)
+    gcs = [o for o in cat["objects"] if o["kind"] == "gc"]
+    mag0, dmag = COUNTS_MAG0, 0.5
+    npix = n.shape[0]
+    cen = hp.unit(*hp.pix2ang(level, np.arange(npix, dtype=np.int64)))
+    foot = [hp.query_disc(level, o["ra"], o["dec"], o["gc"]["rt"] / 60.0) for o in gcs]
+    dirty = np.zeros(npix, bool)
+    for t in foot:
+        dirty[t] = True
+    raw = n.copy()
+    changed = np.zeros(npix, bool)
+    removed_by = []
+    for o, tiles in zip(gcs, foot):
+        c0 = hp.unit(o["ra"], o["dec"])
+        reach = o["gc"]["rt"] / 60.0 + GC_RING_DEG
+        ring = np.zeros(0, np.int64)
+        while reach < o["gc"]["rt"] / 60.0 + GC_RING_DEG + 6.1:
+            ring = hp.query_disc(level, o["ra"], o["dec"], reach)
+            ring = ring[~dirty[ring]]
+            if len(ring) >= GC_RING_MIN:
+                break
+            reach += 1.5
+        if len(ring) < GC_RING_MIN:
+            log(f"  {o['id']}: only {len(ring)} clean tiles around it, left alone")
+            continue
+        # tangent-plane offsets (deg) about the cluster: east, north
+        east = np.cross([0.0, 0.0, 1.0], c0)
+        east /= np.linalg.norm(east)
+        north = np.cross(c0, east)
+
+        def offsets(t):
+            d = cen[t] / (cen[t] @ c0)[:, None]
+            return np.degrees(d @ east), np.degrees(d @ north)
+        xr, yr = offsets(ring)
+        xt, yt = offsets(tiles)
+        # the model's stars: per bin (V from the bin's bright edge to half a magnitude past its faint edge: G
+        # runs 0.2 to 0.5 mag brighter than V for a cluster's stars) and per tile (the King profile's share)
+        lf_lo, lf_hi, lf_n, dm = dso_render.gc_lf(cat, o)
+        rc_as, rt_as = o["gc"]["rc"] * 60.0, o["gc"]["rt"] * 60.0
+        rr = np.concatenate(([0.0], np.geomspace(rc_as * 1e-3, rt_as, 2000)))
+        rad = np.radians(np.interp((np.arange(400) + 0.5) / 400.0, dso_render.king_enclosed(rr, rc_as, rt_as), rr) / 3600.0)
+        th = (np.arange(64) + 0.5) * (2.0 * np.pi / 64.0)
+        d = c0[None, None, :] + np.tan(rad)[:, None, None] * (np.cos(th)[None, :, None] * east[None, None, :] +
+                                                             np.sin(th)[None, :, None] * north[None, None, :])
+        d = d.reshape(-1, 3)
+        d /= np.linalg.norm(d, axis=1)[:, None]
+        hit = hp.ang2pix(level, np.degrees(np.arctan2(d[:, 1], d[:, 0])) % 360.0, np.degrees(np.arcsin(d[:, 2])))
+        share = np.array([np.count_nonzero(hit == t) for t in tiles], np.float64) / len(hit)
+        a_ring = np.stack([np.ones(len(ring)), xr, yr], axis=1)
+        a_tile = np.stack([np.ones(len(tiles)), xt, yt], axis=1)
+        removed = 0
+        for b in range(n.shape[1]):
+            y = np.log(raw[ring, b] + 1.0)
+            keep = np.ones(len(ring), bool)
+            for _ in range(3):
+                coef = np.linalg.lstsq(a_ring[keep], y[keep], rcond=None)[0]
+                res = y - a_ring @ coef
+                scat = 1.4826 * np.median(np.abs(res[keep] - np.median(res[keep])))
+                keep = np.abs(res) <= 2.5 * max(scat, 1e-3)
+                if keep.sum() < 4:
+                    keep[:] = True
+                    break
+            pred = np.maximum(np.exp(a_tile @ coef) - 1.0, 0.0)
+            have = n[tiles, b].astype(np.float64)
+            excess = (have - pred > GC_SIGMA * np.sqrt(pred + 1.0)) & (np.log(have + 1.0) - np.log(pred + 1.0) > GC_SIGMA * scat)
+            if not excess.any():
+                continue
+            v0, v1 = mag0 + b * dmag - dm, mag0 + (b + 1) * dmag + 0.5 - dm
+            model = float(np.sum(lf_n * np.clip((np.minimum(lf_hi, v1) - np.maximum(lf_lo, v0)) / (lf_hi - lf_lo), 0.0, 1.0)))
+            new_all = np.rint(np.maximum(pred, have - GC_MODEL_CAP * model * share)).astype(n.dtype)
+            excess &= new_all < n[tiles, b]
+            if not excess.any():
+                continue
+            new = new_all[excess]
+            removed += int((n[tiles[excess], b] - new).sum())
+            n[tiles[excess], b] = new
+            w = raw[ring[keep], b].astype(np.float64)
+            if w.sum() > 0:
+                mean[tiles[excess], b] = float((mean[ring[keep], b] * w).sum() / w.sum())
+                sig[tiles[excess], b] = float((sig[ring[keep], b] * w).sum() / w.sum())
+            changed[tiles[excess]] = True
+        if removed:
+            removed_by.append((removed, o["id"]))
+    removed_by.sort(reverse=True)
+    log(f"globulars: {sum(r for r, _ in removed_by)} sources taken out of {int(changed.sum())} tiles for "
+        f"{len(removed_by)} of {len(gcs)} clusters; most: " + ", ".join(f"{i} {r}" for r, i in removed_by[:8]))
+    return np.nonzero(changed)[0]
+
+
+def write_counts(path, log=print, keep_globulars=False):
     raw = gaia_tap.fetch_counts(log=log)
     b0 = int(round((COUNTS_MAG0 - gaia_tap.COUNT_MAG0) * 2))
     sl = slice(b0, b0 + COUNTS_BINS)
-    n, nc = raw["n"][:, sl], raw["nc"][:, sl]
+    n, nc = raw["n"][:, sl].copy(), raw["nc"][:, sl]
     with np.errstate(invalid="ignore", divide="ignore"):
         mean = raw["c1"][:, sl] / nc
         sig = np.sqrt(np.maximum(raw["c2"][:, sl] / nc - mean * mean, 0.0))
     mean = np.where(nc > 0, mean, st.DEFAULT_BP_RP)
     sig = np.where(nc > 1, sig, 0.3)
     level = gaia_tap.COUNT_LEVEL
+    if not keep_globulars:
+        remove_globulars(n, mean, sig, level, log=log)
     with open(path, "wb") as f:
         f.write(struct.pack("<4s4I2fI", COUNTS_MAGIC, 1, level, n.shape[0], COUNTS_BINS, COUNTS_MAG0, 0.5, 0))
         f.write(n.astype("<u4").tobytes())
@@ -367,11 +484,13 @@ def main():
     ap.add_argument("--handover", type=float, default=7.0, help="HYG stars to this V replace Gaia's (default 7)")
     ap.add_argument("--region", default="", help='"ra,dec,radiusDeg;..." cones instead of the whole sky')
     ap.add_argument("--counts", action="store_true", help="build the faint-star count table instead")
+    ap.add_argument("--keep-globulars", action="store_true",
+                    help="with --counts: Gaia's counts as they are, the globular clusters' own stars included")
     ap.add_argument("--out", default="", help="output file (default build/star_cache/deep/star_tiles_g<limit>.bin)")
     a = ap.parse_args()
     os.makedirs(DEEP, exist_ok=True)
     if a.counts:
-        write_counts(a.out or os.path.join(DEEP, "star_counts.bin"))
+        write_counts(a.out or os.path.join(DEEP, "star_counts.bin"), keep_globulars=a.keep_globulars)
         return 0
     t0 = time.time()
     region = parse_region(a.region)
