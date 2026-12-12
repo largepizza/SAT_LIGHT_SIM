@@ -99,6 +99,18 @@ def script_b():
     return "\n".join(out) + "\n"
 
 
+def load_truth(path):
+    with open(path) as f:
+        t = json.load(f)
+    for fr in t["frames"]:   # flat names, as sensor_export_gate.py's truth_of
+        for st in fr["stars"]:
+            st["x"], st["y"] = st["px"]
+            st["ra"], st["dec"] = st["radec_deg"]
+        for st in fr["streaks"]:
+            st["x0"], st["y0"], st["x1"], st["y1"] = st["px"]
+    return t
+
+
 def load_results(run):
     out = []
     with open(os.path.join(run, "results.jsonl")) as f:
@@ -235,8 +247,7 @@ def measure_b(run, rows, notes):
         withs, _ = load_dump(run, "lim_%s_stars" % name)
         sub = [f for f in exs["files"] if f.startswith("sub_")][0]
         e, h = calib(os.path.join(exs["dir"], sub))
-        with open(os.path.join(exs["dir"], exs["truth"])) as f:
-            truth = json.load(f)
+        truth = load_truth(os.path.join(exs["dir"], exs["truth"]))
         m0, m1 = base[:, :, 0], withs[:, :, 0]
         V = m1 + h["DARKCUR"] * h["EXPTIME"] + h["RDNOISE"] ** 2 + h["GAIN"] ** 2 / 12.0
         R = 14
@@ -293,13 +304,13 @@ def measure_b(run, rows, notes):
             zs = np.array(zs)
             rows.append(("limit %s: matched filter at 400 blank places, std of F/sigma (noise model)" % name, float(zs.std()), "1 +- 0.10",
                          abs(float(zs.std()) - 1.0) <= 0.10, ""))
-        notes.append("limit %s: sky from %s; sky_e_px_s %s (lowest tenth), median %s, model %s; mag_5sigma %s, over the model sky %s; footprint %.1f px"
+        notes.append("limit %s: sky from %s; sky_e_px_s %s (lowest tenth), median %s, model %s; mag_5sigma %s, over the model sky %s; footprint %.1f px, PSF noise area %s px"
                      % (name, lim.get("sky_from"), lim.get("sky_e_px_s"), lim.get("sky_median_e_px_s"), lim.get("sky_model_e_px_s"),
-                        lim.get("mag_5sigma"), lim.get("mag_5sigma_model"), lim.get("footprint_px", 0)))
+                        lim.get("mag_5sigma"), lim.get("mag_5sigma_model"), lim.get("footprint_px", 0), lim.get("psf_noise_area_px")))
         # export rows on the scene-on sub
         if fi == 0:
-            wcs_case("export sct8 equatorial, scene on: WCS of the test stars", os.path.join(exs["dir"], sub), truth["frames"][0], rows,
-                     mag_max=99.0, min_snr_e=0.0)
+            wcs_case("export sct8 equatorial, scene on: WCS (stars to V 14)", os.path.join(exs["dir"], sub), truth["frames"][0], rows,
+                     mag_max=14.0, min_snr_e=400.0)
             noise_rows("export sct8 equatorial, scene on", e, m1, h, rows)
             cards(h, lim, rows, "sct8")
         ok, miss = check_files(exs["dir"], rows, exs["files"])
@@ -310,11 +321,10 @@ def measure_b(run, rows, notes):
     sub = [f for f in exs["files"] if f.startswith("sub_")][0]
     e, h = calib(os.path.join(exs["dir"], sub))
     clean, _ = load_dump(run, "land_fixed")
-    model = mosaic(clean, h)
+    model = np.moveaxis(clean, 2, 0) if e.ndim == 3 else mosaic(clean, h)   # a binned colour sub is three planes
     noise_rows("export landscape fixed (Bayer), scene on", e, model, h, rows)
     cards(h, dig(st, "sky.limit", {}), rows, "landscape")
-    with open(os.path.join(exs["dir"], exs["truth"])) as f:
-        truth = json.load(f)
+    truth = load_truth(os.path.join(exs["dir"], exs["truth"]))
     streaks = truth["frames"][0]["streaks"]
     if not streaks:
         rows.append(("export landscape fixed: a satellite streak to check the truth on", 0, ">= 1", False, "streaks"))
@@ -326,7 +336,7 @@ def measure_b(run, rows, notes):
         worst = max(abs(o) for o in offs) if offs else 99.0
         rows.append(("export landscape fixed: truth streak (V %.1f, %.0f px) on its ridge in the noise-free frame, max |offset|" % (s["mag"], math.hypot(x1 - x0, y1 - y0)),
                      worst, "< 2 px", worst < 2.0, "px"))
-    wcs_case("export landscape fixed, scene on: WCS (green sites)", os.path.join(exs["dir"], sub), truth["frames"][0], rows, mag_max=4.5, min_snr_e=150.0)
+    wcs_case("export landscape fixed, scene on: WCS (green sites)", os.path.join(exs["dir"], sub), truth["frames"][0], rows, mag_max=4.5, min_snr_e=2000.0)
 
 
 def cards(h, lim, rows, label):

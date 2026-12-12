@@ -597,6 +597,7 @@ struct SatelliteSim::PhotoState
     nlohmann::json starlightJson() const;                          // `sensor state` -> scene.starlight
     // The FITS cards that record what light an exposure holds and its background and limit (SatelliteSimPhotoStarlight.cpp).
     std::vector<satphoto::HeaderCard> lightCards() const;
+    double psfNoiseAreaPx() const; // the PSF core's noise-equivalent area (0: not built), for the reported limit
 
     const photo::Instrument &cur() const { return instruments[(size_t)inst]; }
     int bands() const { return (int)cur().bands.size(); }

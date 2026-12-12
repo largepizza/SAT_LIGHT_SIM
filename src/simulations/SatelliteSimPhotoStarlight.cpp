@@ -438,3 +438,26 @@ std::vector<satphoto::HeaderCard> SatelliteSim::PhotoState::lightCards() const
     }
     return c;
 }
+
+// The point source's noise-equivalent area in pixels, 1 / sum(p^2) over the pixels of a source centred in its pixel,
+// from the pupil PSF's core kernel (its samples are whole-pixel integrals; scaled so the kernel holds coreFraction of
+// the light). 0 while the kernels are not built (the Gaussian's 4 pi (sigma^2 + 1/12) is used then). The matched
+// filter's S/N of a sky-limited source is F / (sigma_px sqrt(this)): the reported 5-sigma limit uses it.
+double SatelliteSim::PhotoState::psfNoiseAreaPx() const
+{
+    const auto &m = satphoto::psfModel();
+    const photo::PsfResult *r = m ? m->kernels() : nullptr;
+    if (!r || r->core.size <= 0 || r->core.data.empty() || r->coreFraction <= 0.0) return 0.0;
+    const photo::PsfKernel &k = r->core;
+    const int os = std::max(k.oversample, 1), c = k.size / 2;
+    double s1 = 0.0, s2 = 0.0;
+    for (int y = c % os; y < k.size; y += os)
+        for (int x = c % os; x < k.size; x += os)
+        {
+            const double v = k.data[(size_t)y * k.size + x];
+            s1 += v, s2 += v * v;
+        }
+    if (s1 <= 0.0 || s2 <= 0.0) return 0.0;
+    const double scale = r->coreFraction / s1;
+    return 1.0 / (s2 * scale * scale);
+}

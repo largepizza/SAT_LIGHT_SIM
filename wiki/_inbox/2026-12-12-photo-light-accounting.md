@@ -20,6 +20,9 @@ render holds over the field, and the reported 5-sigma limit its median (`sensor 
 `LIGHTVER`, `LSKYSRC`, `LSCENE`, `LMILKYWY`, `LDGLFRAC`, `LZODI`, `LOCCLUDE`, `LSTARS`, `LSTARCUT`, `LDSO`, `LNEBULA`,
 `LHAUNDER`, `LPLANETS`, `LSATS`, `LTESTSRC`, `SKYFROM`, `SKYLEVn` (e-/px/s), `SKYFRAC`, `MAGLIMn`, `MAGLIMMn`.
 `sensor star ... maglim=<offset>` puts a test star at the last exposure's reported limit + offset.
+The reported 5-sigma limit uses the pupil PSF core's noise-equivalent area (`sky.limit.psf_noise_area_px`, 116.5 px on
+`sct8` at 2 arcsec against the Gaussian's 78): test stars at the reported limit read a matched-filter S/N of 4.2 in the
+exported FITS (3.5 before: the limit was 0.38 mag too faint; 0.18 mag remains, the dust layer and the sub-pixel phase).
 
 Measured (2026-12-12, gate `tools/harness/sensor_light_gate.py`): total starlight G 8 up per field = 42.5 S10(V)/deg^2
 (23.7 mag/arcsec^2) at the north galactic pole on `sct8`, 52 over the `landscape` field centred there, 506 S10 (21.0)

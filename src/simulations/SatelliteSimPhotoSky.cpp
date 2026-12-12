@@ -439,6 +439,7 @@ struct SatelliteSim::PhotoState::Sky
     struct Limit
     {
         double nEffPx = 0.0;                    // the footprint: 4 pi (sigma^2 + 1/12) pixels
+        double nEffPsfPx = 0.0;                 // the PSF's noise-equivalent area (psfNoiseAreaPx; nEffPx before it is built)
         double skyRate[3] = {0, 0, 0};          // electrons / px / s at the boresight
         double noiseE[3] = {0, 0, 0};           // 1 sigma inside the footprint over the exposure
         double limitRate[3] = {0, 0, 0};        // electrons / s at the sensor below which a source is skipped
@@ -582,6 +583,10 @@ void SatelliteSim::PhotoState::skyBegin(SatelliteSim &sim, bool finish)
     Sky::Limit L;
     L.transmission = std::pow(10.0, -0.4 * atmExtinctionMag(fm.obsEci, Bm.z, 0.0, kExt));
     L.nEffPx = 4.0 * kPiP * (sigmaPx * sigmaPx + 1.0 / 12.0);
+    // The reported 5-sigma limit uses the PSF's own noise-equivalent area (the pupil PSF is wider than the Gaussian:
+    // sct8 158 px against 78); the skip rule keeps the Gaussian footprint (it draws a little more, never less).
+    const double nPsf = psfNoiseAreaPx();
+    L.nEffPsfPx = nPsf > 0.0 ? nPsf : L.nEffPx;
     double lum = 0.0;
     if (wantSky)
     {
@@ -604,15 +609,15 @@ void SatelliteSim::PhotoState::skyBegin(SatelliteSim &sim, bool finish)
         L.skyModel[b] = I.skyElectronsPerPxSec(0.0, b, bin) * lum;
         L.skyRate[b] = skyBgValid ? skyBgLow[b] : L.skyModel[b];
         L.skyMedian[b] = skyBgValid ? skyBgMedian[b] : L.skyModel[b];
-        auto noiseOf = [&](double sky) {
-            return std::sqrt(L.nEffPx * ((std::max(sky, 0.0) + I.darkEPerS * bin * bin) * T + I.readNoiseE * I.readNoiseE * bin * bin));
+        auto noiseOf = [&](double sky, double area) {
+            return std::sqrt(area * ((std::max(sky, 0.0) + I.darkEPerS * bin * bin) * T + I.readNoiseE * I.readNoiseE * bin * bin));
         };
-        L.noiseE[b] = noiseOf(L.skyRate[b]);
+        L.noiseE[b] = noiseOf(L.skyRate[b], L.nEffPx);
         L.limitRate[b] = limitFraction * L.noiseE[b] / T;
         const double r0 = I.pointElectronsPerSec(0.0, b) * L.transmission;
         L.magNoise[b] = -2.5 * std::log10(L.limitRate[b] / r0);
-        L.mag5Sigma[b] = -2.5 * std::log10(5.0 * noiseOf(L.skyMedian[b]) / T / r0);
-        L.mag5Model[b] = -2.5 * std::log10(5.0 * noiseOf(L.skyModel[b]) / T / r0);
+        L.mag5Sigma[b] = -2.5 * std::log10(5.0 * noiseOf(L.skyMedian[b], L.nEffPsfPx) / T / r0);
+        L.mag5Model[b] = -2.5 * std::log10(5.0 * noiseOf(L.skyModel[b], L.nEffPsfPx) / T / r0);
     }
     sourceLimitRate = L.limitRate[0];
     // The Gaia G that holds every star above the limit in some band, whatever its colour, with no extinction.
@@ -1342,7 +1347,7 @@ nlohmann::json SatelliteSim::PhotoState::skyJson() const
             for (int b = 0; b < nb; ++b) a.push_back(v[b]);
             return a;
         };
-        j["limit"] = {{"footprint_px", L.nEffPx}, {"sky_e_px_s", arr(L.skyRate)}, {"noise_e", arr(L.noiseE)},
+        j["limit"] = {{"footprint_px", L.nEffPx}, {"psf_noise_area_px", L.nEffPsfPx}, {"sky_e_px_s", arr(L.skyRate)}, {"noise_e", arr(L.noiseE)},
                       {"limit_rate_e_s", arr(L.limitRate)}, {"mag_noise_limit", arr(L.magNoise)}, {"mag_5sigma", arr(L.mag5Sigma)},
                       {"sky_from", L.measured ? "scene render (lowest tenth of the field's sky; mag_5sigma at its median)" : "model sky at the boresight"},
                       {"sky_model_e_px_s", arr(L.skyModel)}, {"sky_median_e_px_s", arr(L.skyMedian)},
