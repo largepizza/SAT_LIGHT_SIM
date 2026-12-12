@@ -281,13 +281,30 @@ other agents). After the change the fingerprint above is also what Potato shows 
   sv, light 0.45 / 0.20 of the cloud (jetK 0.65), g = the specific energy's place from 1/100 to 100x the catastrophic
   40 J/g. The cone's half-angle narrows with g: 40 -> 15 deg for ejecta, 30 -> 10 deg for a parent's own stream. Each stream is 7 Gaussians along its speed
   distribution (centres at mean +- 0.8 sd steps, own spread 0.6 sd), each placed by the Clohessy-Wiltshire map of its
-  mean kick and kick covariance (exact for Gaussian kicks: CW is linear) and bent onto the arc as the tube's pieces are;
+  mean kick and kick covariance (exact for Gaussian kicks: CW is linear) and bent onto the sphere (below);
   the streams hand their light back to the tube as they outgrow CW (far end 1500 -> 3000 km, or age 20 -> 30 min). A
   young collision's cloud reserves 14 list slots for them in the tube's budget. An explosion stays round (no
   direction). The engine's records, small population and cache are untouched (no kCacheVersion bump, the shipped
   prebake still matches). Harness `kessler state` -> `dust.clouds[]` `jet_share`, `axis_ratio_major_mid`,
   `axis_ratio_major_minor` (the principal axes of the cloud's light, from its Gaussians' second moments without the
   pixel floor) and `major_vs_vrel_deg`.
+  **The frames (2026-12-11, issue_20261211_185501 "Collision momentum": the dust's lobes square to the debris):** vrel
+  is `KCollVis::vrelEci`, vrelL carried by the TARGET's frame to the impact (the direction the engine moves the pieces
+  along and the stand-in flies in on; the raw ECI difference of the parents' velocities is not it: the engine samples
+  a pair whose projectile is elsewhere, 4486 km away 8339 s earlier for ev 29594, and that difference is 27 deg off).
+  The streams take its components in the CLOUD's frame at the breakup (the centre of mass's radial, along-track,
+  normal from the event's pos / vel: the frame the CW map works in), and their horizontal offset (along- and
+  cross-track) is bent onto the sphere with the local axes turned with it. Until then the target's components were
+  read as the cloud's: one frame for a slow same-way pair, but a head-on pair's centre of mass moves mostly ACROSS the
+  target's track (ev 29594, 15 km/s Starmind on Starmind: (-4, +207, -1276) m/s in the target's frame), so its
+  along-track axis lay near the target's normal and the streams were drawn 82 deg off vrel. `major_vs_vrel_deg` is
+  measured on the Gaussians as uploaded (centres, covariances from their inverses, light; ECI) against vrelEci; it
+  compared the moments with vrel rebuilt in the same wrong basis and read 0.05 deg (it reads 63 deg on that build:
+  the tube's share pulls the major axis). Harness `kessler poscheck ev=` -> `axes` (vrel, the drawn pieces' principal
+  axis, the drawn dust's major axis, angles and screen projections). Measured, ev 29594 at +0.87 / +5 / +30 s: dust
+  0.02 / 0.0002 / 0.001 deg from vrel (was 82 / 80 / 80), pieces 4.8 deg (their own kick scatter: each side's mean
+  velocity is 0.6 deg from vrel), dust vs pieces on the reporter's screen 4.4 / 8.7 deg (was 59 / 62); the slow pair
+  ev 29589 (1.11 km/s): dust 4.3 -> 0.004 deg from vrel, pieces 2.6 deg. World hash unchanged.
   Measured on the report's collision (ev 367420: a catastrophic pair at 0.879 km/s, 302 km off, 2037-10-05 16:11:48 UTC):
   ratio major / mid 1.02 at the shot (+25.7 s) and 1.016 at +60 s without the streams (major axis 86 deg from vrel); with
   them 2.16 / 2.12 / 2.12 at +5 / +30 / +60 s, major axis 0.03-0.23 deg from vrel, bit-identical on a second pass (the

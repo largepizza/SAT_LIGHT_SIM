@@ -3288,8 +3288,49 @@ void SatelliteSim::kesslerDustRings(GpuDustCloud *out, uint32_t &n, uint32_t nMa
     kShellPieces = n - n0;
 }
 
+void SatelliteSim::sym3Principal(const glm::dmat3 &M, double lam[3], glm::dvec3 vec[3])
+{
+    double A[3][3], V[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j)
+            A[i][j] = 0.5 * (M[j][i] + M[i][j]);
+    for (int sweep = 0; sweep < 12; ++sweep)
+        for (int pq = 0; pq < 3; ++pq)
+        {
+            const int pI = pq == 2 ? 1 : 0, qI = pq == 0 ? 1 : 2;
+            if (std::abs(A[pI][qI]) <= 1e-12 * (std::abs(A[pI][pI]) + std::abs(A[qI][qI])))
+                continue;
+            const double th = 0.5 * std::atan2(2.0 * A[pI][qI], A[qI][qI] - A[pI][pI]);
+            const double cth = std::cos(th), sth = std::sin(th);
+            for (int k = 0; k < 3; ++k)
+            {
+                const double akp = A[k][pI], akq = A[k][qI];
+                A[k][pI] = cth * akp - sth * akq;
+                A[k][qI] = sth * akp + cth * akq;
+            }
+            for (int k = 0; k < 3; ++k)
+            {
+                const double apk = A[pI][k], aqk = A[qI][k];
+                A[pI][k] = cth * apk - sth * aqk;
+                A[qI][k] = sth * apk + cth * aqk;
+            }
+            for (int k = 0; k < 3; ++k)
+            {
+                const double vkp = V[k][pI], vkq = V[k][qI];
+                V[k][pI] = cth * vkp - sth * vkq;
+                V[k][qI] = sth * vkp + cth * vkq;
+            }
+        }
+    int o[3] = {0, 1, 2};
+    std::sort(o, o + 3, [&](int x, int y) { return A[x][x] > A[y][y]; });
+    for (int i = 0; i < 3; ++i)
+    {
+        lam[i] = A[o[i]][o[i]];
+        vec[i] = glm::normalize(glm::dvec3(V[0][o[i]], V[1][o[i]], V[2][o[i]]));
+    }
+}
 
-// ── The dust clouds (round 2) ───────────────────────────────────────────────────────────────────
+// ── The dust clouds (round 2)───────────────────────────────────────────────────────────────────
 // Each breakup of the last few hours leaves a cloud of fine dust and small fragments that follows its parent's
 // orbit, expands at the fragments' spread speed and shears along-track (a fragment thrown forward climbs and falls
 // behind, 3 x its kick per unit time). Drawn as a tube of Gaussian ellipsoids along the parent's orbit (the
@@ -3303,6 +3344,7 @@ void SatelliteSim::kesslerFillDust(float pixelAngle)
     FPROF_SCOPE("kesslerFillDust");
     kDustCount = 0;
     kDustDbg.clear();
+    kDustAxisDbg.clear();
     kRingPieces = 0;
     kRingArcDegMax = kRingArcDegSum = kRingWidthKm = 0.0;
     kRingDbg.clear();
@@ -3521,7 +3563,7 @@ void SatelliteSim::kesslerFillDust(float pixelAngle)
         Stream st[2];
         int n = 0;
         double k = 0.0;     // the light in the streams (0 .. 0.75)
-        glm::dvec3 u{0.0};  // vrel's direction (radial, along-track, normal)
+        glm::dvec3 u{0.0};  // vrel's direction (the cloud's radial, along-track, normal at the breakup)
         double sv = 0.0;    // the tube's kick speed (the core's)
     };
     auto dustJet = [&](const Cand &c) {
@@ -3534,7 +3576,18 @@ void SatelliteSim::kesslerFillDust(float pixelAngle)
         if (!kesslerCollPair(c.ev, e, cv) || !(cv.vrel > 1.0) || glm::length(cv.vrelL) < 1e-6)
             return J;
         const double tA = std::max(c.age, 0.2);
-        J.u = cv.vrelL / glm::length(cv.vrelL);
+        // (2026-12-11, issue_20261211_185501) vrel's direction in the CLOUD's own frame at the breakup (the centre of
+        // mass's radial, along-track, normal: the frame the CW map below works in), from ECI. It took the TARGET's
+        // components (vrelL) as the cloud's: the same frame for a slow pair, but a head-on pair's centre of mass moves
+        // mostly across the target's track, so its along-track axis lies near the target's normal and the streams came
+        // out 80 deg off the pieces (ev 29594: 15 km/s Starmind on Starmind).
+        {
+            const glm::dvec3 r0(e.pos[0], e.pos[1], e.pos[2]), v0(e.vel[0], e.vel[1], e.vel[2]);
+            const glm::dvec3 R0 = glm::normalize(r0);
+            const glm::dvec3 W0 = glm::normalize(glm::cross(r0, v0));
+            const glm::dvec3 uE = glm::normalize(cv.vrelEci);
+            J.u = glm::dvec3(glm::dot(uE, R0), glm::dot(uE, glm::cross(W0, R0)), glm::dot(uE, W0));
+        }
         const double Mt = cv.mT + cv.mP;
         // J/kg (breakupCollision's: the smaller body's kinetic energy over the larger's mass)
         const double emr = 0.5 * std::min(cv.mT, cv.mP) * cv.vrel * cv.vrel / std::max(std::max(cv.mT, cv.mP), 1e-3);
@@ -3626,6 +3679,7 @@ void SatelliteSim::kesslerFillDust(float pixelAngle)
             break;
         kDustDbg.push_back({(double)c.ev, (double)e.kind, (double)e.dustKg, (double)e.nSmall, c.age,
                             std::sqrt(c.amp / std::max(c.pri, 1e-300)) / 1000.0, c.amp, cutK});
+        const uint32_t nCloud0 = n; // (this cloud's Gaussians: out[nCloud0, n) once drawn, for the diagnostic below)
         const double rm = glm::length(c.r);
         const double nM = std::sqrt(kessler::kGM / (rm * rm * rm));
         const DustJet J = dustJet(c);
@@ -3786,13 +3840,25 @@ void SatelliteSim::kesslerFillDust(float pixelAngle)
                     const glm::dmat3 Sig = sa * sa * uu + sPerp * sPerp * (I3 - uu);
                     const glm::dvec3 m = Phi * (sj * uL);
                     glm::dmat3 Cc = Phi * Sig * glm::transpose(Phi) + floorW * floorW * I3;
-                    // Bent onto the arc as the tube's pieces are (y is arc length on the cloud's orbit).
-                    const glm::dvec3 Rk = std::cos(m.y / rm) * R + std::sin(m.y / rm) * S0;
-                    const glm::dvec3 Sk = glm::cross(W, Rk);
-                    const glm::dvec3 ctr = (rm + m.x) * Rk + m.z * W;
+                    // Bent onto the arc as the tube's pieces are: the horizontal offset (along-track y and cross-track z)
+                    // is arc length on the sphere of radius rm, the local axes turned with it. (2026-12-11: z was laid
+                    // straight, off the sphere; a head-on pair's streams run mostly across the cloud's own track.)
+                    const glm::dvec3 h = m.y * S0 + m.z * W;
+                    const double hl = glm::length(h);
+                    glm::dvec3 Rk = R, Sk = S0, Wk = W;
+                    if (hl > 1e-6)
+                    {
+                        const glm::dvec3 k = glm::cross(R, h / hl); // the turn's axis (unit: R is normal to h)
+                        const double cA = std::cos(hl / rm), sA = std::sin(hl / rm);
+                        auto turn = [&](const glm::dvec3 &v) {
+                            return v * cA + glm::cross(k, v) * sA + k * glm::dot(k, v) * (1.0 - cA);
+                        };
+                        Rk = turn(R), Sk = turn(S0), Wk = turn(W);
+                    }
+                    const glm::dvec3 ctr = (rm + m.x) * Rk;
                     const double aw = c.amp * cutK * jetK * st.w * wz[j] / wzs;
                     {
-                        const glm::dmat3 B(Rk, Sk, W); // columns: the local axes (ECI)
+                        const glm::dmat3 B(Rk, Sk, Wk); // columns: the local axes (ECI)
                         const glm::dvec3 d0 = ctr - c.r;
                         momW += aw;
                         mom1 += aw * d0;
@@ -3804,7 +3870,7 @@ void SatelliteSim::kesslerFillDust(float pixelAngle)
                     if (!(det > 0.0))
                         continue;
                     const glm::dmat3 Ci = glm::inverse(Cc);
-                    const glm::dvec3 bE[3] = {toEnu(Rk), toEnu(Sk), toEnu(W)};
+                    const glm::dvec3 bE[3] = {toEnu(Rk), toEnu(Sk), toEnu(Wk)};
                     auto M = [&](int i, int jj) {
                         double v = 0.0;
                         for (int k = 0; k < 3; ++k)
@@ -3819,63 +3885,56 @@ void SatelliteSim::kesslerFillDust(float pixelAngle)
                 }
             }
         }
-        // The cloud's shape: the principal axes of its light's second moments (Jacobi), the major one against vrel.
+        // The cloud's shape: the principal axes of its light's second moments (Jacobi): the axis ratios from the
+        // physical sigmas above (no pixel floor).
         double ax12 = 1.0, ax13 = 1.0, axDeg = -1.0;
         if (momW > 0.0)
         {
             const glm::dvec3 mu = mom1 / momW;
-            double A[3][3], V[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
-            for (int i = 0; i < 3; ++i)
-                for (int jj = 0; jj < 3; ++jj)
-                    A[i][jj] = mom2[jj][i] / momW - mu[i] * mu[jj];
-            for (int sweep = 0; sweep < 12; ++sweep)
-                for (int pq = 0; pq < 3; ++pq)
-                {
-                    const int pI = pq == 2 ? 1 : 0, qI = pq == 0 ? 1 : 2;
-                    if (std::abs(A[pI][qI]) <= 1e-12 * (std::abs(A[pI][pI]) + std::abs(A[qI][qI])))
-                        continue;
-                    const double th = 0.5 * std::atan2(2.0 * A[pI][qI], A[qI][qI] - A[pI][pI]);
-                    const double cth = std::cos(th), sth = std::sin(th);
-                    for (int k = 0; k < 3; ++k)
-                    {
-                        const double akp = A[k][pI], akq = A[k][qI];
-                        A[k][pI] = cth * akp - sth * akq;
-                        A[k][qI] = sth * akp + cth * akq;
-                    }
-                    for (int k = 0; k < 3; ++k)
-                    {
-                        const double apk = A[pI][k], aqk = A[qI][k];
-                        A[pI][k] = cth * apk - sth * aqk;
-                        A[qI][k] = sth * apk + cth * aqk;
-                    }
-                    for (int k = 0; k < 3; ++k)
-                    {
-                        const double vkp = V[k][pI], vkq = V[k][qI];
-                        V[k][pI] = cth * vkp - sth * vkq;
-                        V[k][qI] = sth * vkp + cth * vkq;
-                    }
-                }
-            int o[3] = {0, 1, 2};
-            std::sort(o, o + 3, [&](int x, int y) { return A[x][x] > A[y][y]; });
-            const double l1 = std::max(A[o[0]][o[0]], 1e-30), l2 = std::max(A[o[1]][o[1]], 1e-30),
-                         l3 = std::max(A[o[2]][o[2]], 1e-30);
-            ax12 = std::sqrt(l1 / l2);
-            ax13 = std::sqrt(l1 / l3);
-            // The direction to compare with: the relative velocity (a collision's), whether or not streams are drawn
-            glm::dvec3 uRef = uL;
-            if (glm::length(uRef) < 0.5 && e.kind == kessler::EV_COLLISION)
+            double lam[3];
+            glm::dvec3 vec[3];
+            sym3Principal(mom2 / momW - glm::outerProduct(mu, mu), lam, vec);
+            ax12 = std::sqrt(std::max(lam[0], 1e-30) / std::max(lam[1], 1e-30));
+            ax13 = std::sqrt(std::max(lam[0], 1e-30) / std::max(lam[2], 1e-30));
+        }
+        // (2026-12-11, issue_20261211_185501) The major axis against vrel is measured on what is UPLOADED (this cloud's
+        // Gaussians as the GPU gets them: centres, covariances from their inverse, light), in ECI, against the relative
+        // velocity from the parents' own state vectors (KCollVis::vrelEci). It compared the moments with vrel rebuilt in
+        // the same (wrong) basis the streams were placed in, so a basis mix-up read 0.05 deg.
+        if (n > nCloud0)
+        {
+            const glm::dmat3 Q(ex, ey, ez); // columns: ENU -> ECI
+            double wS = 0.0;
+            glm::dvec3 m1(0.0);
+            glm::dmat3 m2(0.0);
+            for (uint32_t q = nCloud0; q < n; ++q)
             {
-                KCollVis cv;
-                if (kesslerCollPair(c.ev, e, cv) && glm::length(cv.vrelL) > 1e-6)
-                    uRef = cv.vrelL / glm::length(cv.vrelL);
+                const GpuDustCloud &d = out[q];
+                const double w = std::max((double)d.c.w, 0.0);
+                glm::dmat3 Ci(0.0);
+                Ci[0][0] = d.ia.x, Ci[1][1] = d.ia.y, Ci[2][2] = d.ia.z;
+                Ci[1][0] = Ci[0][1] = d.ib.x, Ci[2][0] = Ci[0][2] = d.ib.y, Ci[2][1] = Ci[1][2] = d.ib.z;
+                if (!(w > 0.0) || !(glm::determinant(Ci) > 0.0))
+                    continue;
+                const glm::dvec3 x = eye + Q * glm::dvec3(d.c);
+                wS += w;
+                m1 += w * x;
+                m2 += w * (glm::outerProduct(x - c.r, x - c.r) + Q * glm::inverse(Ci) * glm::transpose(Q));
             }
-            if (glm::length(uRef) > 0.5)
+            if (wS > 0.0)
             {
-                const glm::dvec3 major(V[0][o[0]], V[1][o[0]], V[2][o[0]]);
-                const glm::dvec3 uE = uRef.x * R + uRef.y * S0 + uRef.z * W;
-                axDeg = glm::degrees(std::acos(std::min(std::abs(glm::dot(glm::normalize(major), uE)), 1.0)));
+                const glm::dvec3 mu = m1 / wS;
+                double lam[3];
+                glm::dvec3 vec[3];
+                sym3Principal(m2 / wS - glm::outerProduct(mu - c.r, mu - c.r), lam, vec);
+                KCollVis cv;
+                if (e.kind == kessler::EV_COLLISION && kesslerCollPair(c.ev, e, cv) && glm::length(cv.vrelEci) > 1e-6)
+                    axDeg = glm::degrees(std::acos(std::min(std::abs(glm::dot(vec[0], glm::normalize(cv.vrelEci))), 1.0)));
+                kDustAxisDbg.push_back({mu, vec[0], std::sqrt(std::max(lam[0], 0.0))});
             }
         }
+        if (kDustAxisDbg.size() < kDustDbg.size())
+            kDustAxisDbg.push_back({});
         {
             auto &dbg = kDustDbg.back();
             dbg[8] = jetK;
@@ -5889,6 +5948,13 @@ bool SatelliteSim::kesslerCollPair(size_t evIdx, const kessler::Event &e, KCollV
         const double ang = (double)((e.seed * 2654435761u) >> 8) / 16777216.0 * 2.0 * glm::pi<double>();
         c.vrel = (double)e.vRel;
         c.vrelL = glm::dvec3(0.0, std::cos(ang), std::sin(ang)) * c.vrel;
+        {
+            const SatOrbitState at = satOrbitStateAt(orbitElemsOf(satOrbits[sa]), e.t);
+            const glm::dvec3 R = glm::normalize(at.posEci);
+            glm::dvec3 Nn = glm::cross(at.posEci, at.velEci);
+            Nn = glm::length(Nn) > 1e-9 ? glm::normalize(Nn) : glm::dvec3(0, 0, 1);
+            c.vrelEci = R * c.vrelL.x + glm::cross(Nn, R) * c.vrelL.y + Nn * c.vrelL.z;
+        }
         c.mT = massOfSat(sa);
         c.mP = std::max((double)e.mProj, 1e-3);
         if (c.mP > c.mT)
@@ -5920,6 +5986,17 @@ bool SatelliteSim::kesslerCollPair(size_t evIdx, const kessler::Event &e, KCollV
     const glm::dvec3 Al = glm::cross(Nn, R);
     const glm::dvec3 vr = pt.velEci - at.velEci;
     c.vrelL = glm::dvec3(glm::dot(vr, R), glm::dot(vr, Al), glm::dot(vr, Nn));
+    {
+        // (2026-12-11, issue_20261211_185501) In ECI at the impact: vrelL carried by the target's own frame to e.t, as the
+        // engine moves the pieces (Kessler.cpp prepInputs) and the stand-in flies in (kesslerCollStandIn). Not vr itself:
+        // the engine samples a pair whose projectile is elsewhere (4486 km and ts = te - sampleDt for ev 29594), and vr's
+        // ECI direction is 30 deg off the pieces' axis there.
+        const SatOrbitState &a1 = aIsT ? A0 : B0;
+        const glm::dvec3 R1 = glm::normalize(a1.posEci);
+        glm::dvec3 N1 = glm::cross(a1.posEci, a1.velEci);
+        N1 = glm::length(N1) > 1e-9 ? glm::normalize(N1) : glm::dvec3(0, 0, 1);
+        c.vrelEci = R1 * c.vrelL.x + glm::cross(N1, R1) * c.vrelL.y + N1 * c.vrelL.z;
+    }
     c.vrel = glm::length(vr);
     // The world's masses (a pool piece its record's; a roster satellite its type's, defaultMassKg when the type has
     // none: a Starmind is 3000 kg (the filing, 2026-11-30; 2500 before), which the first cut read as 500).

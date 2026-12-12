@@ -213,11 +213,11 @@ const char *kHelp =
     "const <name|all> on|off [highlight=on|off] | const list; roster list | sets | set <id>|main | remove <name> | add <name>; orbits [state] | <name>|all on|off | terminator|equator on|off | alt <km> | width <px> | opacity <a> | next <name> align|extreme; set <section.key> <value>; get [section[.key]]; expect <key|cine.path> <value> [tol=]; "
     "exposure [auto|hold|fast]; "
     "preset <name>; knockout <none|mask|+key|-key ...> | knockout list; capture <name> [ui=on] [crop=x,y,w,h] [scale=s] [wait=1]; photo <name> [scale=1-4] [frames=N]; "
-    "state [name]; probe <x> <y>; perf [frames=N] [name=]; hitches [clear|threshold <ms>] [top=] [list=]; sweep; shaders reload [march=<spv>] [composite=<spv>] [cdc=<spv>] [far=<spv>] [brick=<spv>] [nlc=<spv>] [smoke_layer=<spv>] [bolt=<spv>] [sky=<spv>] [sky_taa=<spv>] [sky_lite=<spv>] [wg=<X>x<Y>]; lightning [spawn kind= dist_km= az= ...|check [off]|rebuild|hold [s=]|ground [level=] [line=] [point=] [rain=]|light [side=] [single=] [src_m=] [level=] [ncap=] [e_side=] [e_single=] [e_skin_m=] [e_level=] [e_od=] [e_od_light=] [e_view=]|color [gain=] [core=r,g,b] [sheath=r,g,b] [sheath_share=] [sheath_order=] [sheath_leader=] [sheath_m=] [sheath_taper=] [glow=r,g,b] [glow_share=] [wet=r,g,b] [wet_share=] [wet_wide=] [wet_floor=] [wet_gain=] [rain_floor=] [rain_above_m=] [air=r,g,b] [cloud=r,g,b] [reset=1] [knock=<bits>]|stats on|off|reset|[name]|goto id=|t= [at=] [sync=1]|map [minutes=5] [range=] [rows=] [open=1] [strikes=0|1] [clear=1]] | lightning thunder log on|off|clear | state [name] | save <name> | load <file> | sim [name] [dt_ms=] [seconds=] [speed=] [hold_at=] [hold_s=] [jitter=]; eclipse solar|lunar; skyevents [state]|events|list <kind>|watch <solar|lunar|conjunction|occultation|moonglint|meteors|comet|supernova|cme|cometstorm|row|special <0-3>|aurora [t=]> [n=]|spaceweather; stars [state]|find <name>|select <name>|skymag [az= el=]; moonbase [state]|windows [days=] [limit=] [jitter=]|base <i> [lean=] [jitter=]; meteors [state]|count [minutes=] [lm=] [shower=]|force [kind=meteor|fireball|bolide] [shower=] [mag=] [az=] [el=] [v=] [delay=]|go [shower=]; comets [state]|list [days=]|watch [k|great] [days=] [sun_max=] [orbit=1]; aurora [next <kp>|substorm|kp <v>|auto]; missions [state]|go <i|twilight|crew|fury|fury_night> [watch=1]|reflectors [row=<i>]|tab <name>; weather [state]|radar [range=50|150|400] [clouds=] [labels=] [loop=]|go <k> [list=near|world]|watch <k>|cyclones [basin=]|cyclone <name> [go=near|orbit|eye|landfall] [watch=1] [milestone=]|tab <name>; launch [state]|list [hours=]|next [when=any|twilight|day|night]|look [stage=]|select [kind=] [member=] [easing=1]|reentry|vent|ship|check|padstats [hours=]; deploy [state]|stats [from=] [to=] [step=]; bookmark add [name] [id=] [scale=] [paused=]|go <n>|update <n>|rename <n> <name>|delete <n>|restore|list; pad <a|b|x|y|start|view|up|down|left|right|...> [x= y=]; fps on|off|state; mouse move dx= dy= [frames=] | mouse click left|right [x= y=] | mouse scroll dy= | mouse aim <Id>[:i] [tol=] [frames=]; hints on|off|reset|state|set <gate> [0|1]|force <n>|gap [s=] [pad=0|1]; events list|state|on|off|fire <id> [total=0|1]|ack [choice=1|2|3] [soft=1]; debugview <off|normals|detail|steps|albedo|shadow|rough|elevzebra|distzebra|oceanrefl..|cloudairsplit..|mwskymag>; ui show|hide|scale <x> [auto=0|1] [dpi=<x>]|open <win> [tab=]|close <win|all>|click <Id>[:i]|hover <Id>[:i]|off|type <text>|key <name>; cine new|name|shot|key|play|export|preview <file> [shot=] [scale=] [fps=]|save|load|state|stop; "
+    "state [name]; probe <x> <y>; perf [frames=N] [name=]; hitches [clear|threshold <ms>] [top=] [list=]; sweep; shaders reload [march=<spv>] [composite=<spv>] [cdc=<spv>] [far=<spv>] [brick=<spv>] [nlc=<spv>] [smoke_layer=<spv>] [bolt=<spv>] [sky=<spv>] [sky_taa=<spv>] [sky_lite=<spv>] [wg=<X>x<Y>]; lightning [spawn kind= dist_km= az= ...|check [off]|rebuild|hold [s=]|ground [level=] [line=] [point=] [rain=]|light [side=] [single=] [src_m=] [level=] [ncap=] [e_side=] [e_single=] [e_skin_m=] [e_level=] [e_od=] [e_od_light=] [e_view=]|color [gain=] [core=r,g,b] [sheath=r,g,b] [sheath_share=] [sheath_order=] [sheath_leader=] [sheath_m=] [sheath_taper=] [glow=r,g,b] [glow_share=] [wet=r,g,b] [wet_share=] [wet_wide=] [wet_floor=] [wet_gain=] [rain_floor=] [rain_above_m=] [air=r,g,b] [cloud=r,g,b] [reset=1] [knock=<bits>]|stats on|off|reset|[name]|goto id=|t= [at=] [sync=1]|map [minutes=5] [range=] [rows=] [open=1] [strikes=0|1] [clear=1]] | lightning thunder log on|off|clear | state [name] | save <name> | load <file> | sim [name] [dt_ms=] [seconds=] [speed=] [hold_at=] [hold_s=] [jitter=]; eclipse solar|lunar; skyevents [state]|events|list <kind>|watch <solar|lunar|conjunction|occultation|moonglint|meteors|comet|supernova|cme|cometstorm|row|special <0-3>|aurora [t=]> [n=]|spaceweather; stars [state]|find <name>|select <name>|skymag [az= el=]; moonbase [state]|windows [days=] [limit=] [jitter=]|base <i> [lean=] [jitter=]; meteors [state]|count [minutes=] [lm=] [shower=]|force [kind=meteor|fireball|bolide] [shower=] [mag=] [az=] [el=] [v=] [delay=]|go [shower=]; comets [state]|list [days=]|watch [k|great] [days=] [sun_max=] [orbit=1]; aurora [next <kp>|substorm|kp <v>|auto]; missions [state]|go <i|twilight|crew|fury|fury_night> [watch=1]|reflectors [row=<i>]|watch <k>|watch ev=<i>|tab <name>; weather [state]|radar [range=50|150|400] [clouds=] [labels=] [loop=]|go <k> [list=near|world]|watch <k>|cyclones [basin=]|cyclone <name> [go=near|orbit|eye|landfall] [watch=1] [milestone=]|tab <name>; launch [state]|list [hours=]|next [when=any|twilight|day|night]|look [stage=]|select [kind=] [member=] [easing=1]|reentry|vent|ship|check|padstats [hours=]; deploy [state]|stats [from=] [to=] [step=]; bookmark add [name] [id=] [scale=] [paused=]|go <n>|update <n>|rename <n> <name>|delete <n>|restore|list; pad <a|b|x|y|start|view|up|down|left|right|...> [x= y=]; fps on|off|state; mouse move dx= dy= [frames=] | mouse click left|right [x= y=] | mouse scroll dy= | mouse aim <Id>[:i] [tol=] [frames=]; hints on|off|reset|state|set <gate> [0|1]|force <n>|gap [s=] [pad=0|1]; events list|state|on|off|fire <id> [total=0|1]|ack [choice=1|2|3] [soft=1]; debugview <off|normals|detail|steps|albedo|shadow|rough|elevzebra|distzebra|oceanrefl..|cloudairsplit..|mwskymag>; ui show|hide|scale <x> [auto=0|1] [dpi=<x>]|open <win> [tab=]|close <win|all>|click <Id>[:i]|hover <Id>[:i]|off|type <text>|key <name>; cine new|name|shot|key|play|export|preview <file> [shot=] [scale=] [fps=]|save|load|state|stop; "
     "window <W>x<H>; path clear|key <t> ...|goto <t>|play [fps=] [record=] [frames=] [video=]; video start [name] [fps=] [scale=] [ui=on] [forced=on] [sound=all|ambience|off]|stop|state; overlay text|label|clear ...; "
     "audio [state [name]] | audio record <name> [seconds=] [bus=] [solo=<layer>[+<layer>]] | audio expect <layers> [absent=] | "
     "audio force <layer> <gain|off> | audio music [next|prev|pause|play|end] | audio tonality [wait]; "
-    "kessler [state] | wait days=<d> [done] [maxs=] (fails at once when live computation cannot finish in budget; prebake_hit, world_hash, eta_s) | breakup | collide | savecache [out=] ...; "
+    "kessler [state] | wait days=<d> [done] [maxs=] (fails at once when live computation cannot finish in budget; prebake_hit, world_hash, eta_s) | breakup | collide | poscheck [n=] [ev=] [pair=1 vmax=] [kind=explosion] (axes: vrel, pieces, dust) | savecache [out=] ...; "
     "limit [cmd=<s>] (the stall guard: a command still pending past its budget fails; maxs=<s> on any command = its budget, 0 = none; "
     "default 120 s, own defaults: photo/video stop 600, path play/bulkexport/sweep 1800, cine play/export 3600, perf 30+0.5/frame); log <text>; quit";
 } // namespace
@@ -3502,6 +3502,12 @@ Status SatelliteSim::harnessExec(harness::Active &a)
                     const kessler::Event &e = kEvents[i];
                     if (e.t > tNow || e.nRec == 0) continue;
                     if (e.kind != kessler::EV_COLLISION && e.kind != kessler::EV_EXPLOSION && e.kind != kessler::EV_ASAT) continue;
+                    // (2026-12-11) pair=1: catastrophic pair collisions only (vmax= m/s: no faster); kind=explosion: explosions only
+                    if (c.num("pair", 0.0) > 0.0 &&
+                        (e.kind != kessler::EV_COLLISION || !e.catastrophic || e.b == kessler::kSmallRef || e.b == kessler::kNoRef ||
+                         (c.has("vmax") && (double)e.vRel > c.num("vmax", 0.0))))
+                        continue;
+                    if (lower(c.str("kind", "")) == "explosion" && e.kind != kessler::EV_EXPLOSION) continue;
                     evs.push_back((uint32_t)i);
                 }
             auto two = [](const kessler::Event &e, double t) {
@@ -3624,6 +3630,98 @@ Status SatelliteSim::harnessExec(harness::Active &a)
                                 mo[s == 0 ? "side_target_dv_rtn" : "side_projectile_dv_rtn"] = v3(sumMVs[s] / sumMs[s]);
                     }
                     o["momentum"] = mo;
+                    // (2026-12-11, issue_20261211_185501 "the dust leaves in a different direction than the debris") The
+                    // three axes, ECI: the pair's relative velocity from the parents' own state vectors; the principal
+                    // axis of the pieces DRAWN now (born, not held) about their centroid; the major axis of the dust as
+                    // uploaded this frame (kDustAxisDbg; absent when the cloud is not drawn). Each one's angle to vrel,
+                    // and each projected to the screen (deg, 0 = right, 90 = down; mod 180) through its own centre and,
+                    // for vrel, through each of the two centres.
+                    nlohmann::json ax;
+                    const glm::dvec3 uV = glm::length(cv.vrelEci) > 1e-6 ? glm::normalize(cv.vrelEci) : glm::dvec3(0.0);
+                    ax["vrel_eci_unit"] = v3(uV);
+                    ax["sample_dt_s"] = (double)e.sampleDt;
+                    if (!cv.grid && cv.prj < satOrbits.size() && cv.tgt < satOrbits.size())
+                    {
+                        // the raw ECI difference of the parents' velocities at the engine's sample time (the projectile
+                        // is elsewhere: informative only; vrel above is vrelL carried by the target's frame to the impact)
+                        const double ts = e.t - (double)e.sampleDt;
+                        const glm::dvec3 vr = satOrbitStateAt(orbitElemsOf(satOrbits[cv.prj]), ts).velEci -
+                                              satOrbitStateAt(orbitElemsOf(satOrbits[cv.tgt]), ts).velEci;
+                        if (glm::length(vr) > 1e-6)
+                            ax["vrel_raw_vs_vrel_deg"] = glm::degrees(std::acos(std::min(std::abs(glm::dot(glm::normalize(vr), uV)), 1.0)));
+                    }
+                    const glm::dvec3 eye(obsECI), exE(eci2enuX), eyE(eci2enuY), ezE(eci2enuZ);
+                    auto scr = [&](const glm::dvec3 &P, float &sx, float &sy) {
+                        const glm::dvec3 rel = P - eye;
+                        const glm::vec3 dE = glm::normalize(glm::vec3(glm::dot(rel, exE), glm::dot(rel, eyE), glm::dot(rel, ezE)));
+                        return ctx_ && projectSkyDirToScreen(dE, (float)ctx_->swapExtent.width, (float)ctx_->swapExtent.height, sx, sy);
+                    };
+                    auto scrDeg = [&](const glm::dvec3 &C, const glm::dvec3 &u, double L) -> nlohmann::json {
+                        L = std::min(L, 0.3 * glm::length(C - eye));
+                        float x0, y0, x1, y1;
+                        if (!scr(C - L * u, x0, y0) || !scr(C + L * u, x1, y1))
+                            return nullptr;
+                        double d = glm::degrees(std::atan2((double)(y1 - y0), (double)(x1 - x0)));
+                        d = std::fmod(d + 360.0, 180.0);
+                        return nlohmann::json{{"deg", d}, {"len_px", std::hypot(x1 - x0, y1 - y0)}, {"from_px", {x0, y0}}, {"to_px", {x1, y1}}};
+                    };
+                    auto angTo = [&](const glm::dvec3 &a) {
+                        return glm::degrees(std::acos(std::min(std::abs(glm::dot(a, uV)), 1.0)));
+                    };
+                    {
+                        const int32_t nowS = (int32_t)std::floor(tNow - kesslerEpoch());
+                        std::vector<glm::dvec3> P;
+                        for (size_t j = 0; j < kPool.size(); ++j)
+                            if (kPool[j].event == ev && kPoolGen[j] != UINT32_MAX &&
+                                !(j < kPoolHidden.size() && kPoolHidden[j]) && kPool[j].bornSec <= nowS)
+                                P.push_back(satOrbitStateAt(kessler::poolOrbitElems(kPool[j], (uint32_t)j), tNow).posEci);
+                        ax["pieces_drawn"] = P.size();
+                        if (P.size() >= 3)
+                        {
+                            glm::dvec3 mu(0.0);
+                            for (const glm::dvec3 &p : P)
+                                mu += p;
+                            mu /= (double)P.size();
+                            glm::dmat3 Cv(0.0);
+                            for (const glm::dvec3 &p : P)
+                                Cv += glm::outerProduct(p - mu, p - mu);
+                            Cv /= (double)P.size();
+                            double lam[3];
+                            glm::dvec3 vec[3];
+                            sym3Principal(Cv, lam, vec);
+                            const double L = std::sqrt(std::max(lam[0], 0.0));
+                            ax["pieces_axis_eci"] = v3(vec[0]);
+                            ax["pieces_sigma_km"] = {L / 1000.0, std::sqrt(std::max(lam[1], 0.0)) / 1000.0, std::sqrt(std::max(lam[2], 0.0)) / 1000.0};
+                            ax["pieces_vs_vrel_deg"] = angTo(vec[0]);
+                            ax["pieces_screen"] = scrDeg(mu, vec[0], L);
+                            ax["vrel_screen_at_pieces"] = scrDeg(mu, uV, L);
+                            ax["pieces_centroid_range_km"] = glm::length(mu - eye) / 1000.0;
+                        }
+                    }
+                    for (size_t q = 0; q < kDustDbg.size() && q < kDustAxisDbg.size(); ++q)
+                        if ((uint32_t)kDustDbg[q][0] == ev && kDustAxisDbg[q].sigma > 0.0)
+                        {
+                            const KDustAxis &d = kDustAxisDbg[q];
+                            ax["dust_axis_eci"] = v3(d.major);
+                            ax["dust_sigma_km"] = d.sigma / 1000.0;
+                            ax["dust_vs_vrel_deg"] = angTo(d.major);
+                            ax["dust_screen"] = scrDeg(d.ctr, d.major, d.sigma);
+                            ax["vrel_screen_at_dust"] = scrDeg(d.ctr, uV, d.sigma);
+                            ax["dust_centroid_range_km"] = glm::length(d.ctr - eye) / 1000.0;
+                            break;
+                        }
+                    if (ax.contains("pieces_axis_eci") && ax.contains("dust_axis_eci"))
+                    {
+                        const glm::dvec3 a(ax["pieces_axis_eci"][0].get<double>(), ax["pieces_axis_eci"][1].get<double>(), ax["pieces_axis_eci"][2].get<double>());
+                        const glm::dvec3 b(ax["dust_axis_eci"][0].get<double>(), ax["dust_axis_eci"][1].get<double>(), ax["dust_axis_eci"][2].get<double>());
+                        ax["dust_vs_pieces_deg"] = glm::degrees(std::acos(std::min(std::abs(glm::dot(a, b)), 1.0)));
+                        if (ax["pieces_screen"].is_object() && ax["dust_screen"].is_object())
+                        {
+                            const double dd = std::abs(ax["pieces_screen"]["deg"].get<double>() - ax["dust_screen"]["deg"].get<double>());
+                            ax["dust_vs_pieces_screen_deg"] = std::min(dd, 180.0 - dd);
+                        }
+                    }
+                    o["axes"] = ax;
                 }
                 arr.push_back(o);
             }
@@ -3993,13 +4091,14 @@ Status SatelliteSim::harnessExec(harness::Active &a)
             // The Kessler tracker's k-th latest breakup (0 = the newest): its Watch button.
             kesslerStateCached();
             const int k = std::atoi(pos(1).c_str());
-            if (k < 0 || k >= kCountsLive.nRecent)
+            // (2026-12-11) ev=<i>: the Watch of event i of the log (kessler poscheck's `ev`), listed or not
+            if (!c.has("ev") && (k < 0 || k >= kCountsLive.nRecent))
             {
                 fail("missions watch: no such breakup (the tracker lists " + std::to_string(kCountsLive.nRecent) +
                      "; open it and wait for the counts)");
             }
             std::string msg;
-            if (!kesslerWatchEvent(kCountsLive.recent[k], msg))
+            if (!kesslerWatchEvent(c.has("ev") ? (uint32_t)c.num("ev", 0.0) : kCountsLive.recent[k], msg))
                 fail("missions watch: " + msg);
             r["message"] = msg;
             return Status::Done;
