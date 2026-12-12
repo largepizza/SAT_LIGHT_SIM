@@ -716,6 +716,9 @@ void SatelliteSim::recordPhotoView(VkCommandBuffer cmd, VulkanContext &ctx)
         photo_->viewPipeRp != ctx.renderPass)
         return;
     PhotoState &P = *photo_;
+    // (here, after this frame's sub-steps were drawn: levels set before recordPhoto lag a stepped exposure by a
+    // whole batch, a sky twice as bright as the levels say)
+    if (P.liveLevelsWanted) P.liveLevels();
     const float W = (float)ctx.swapExtent.width, H = (float)ctx.swapExtent.height;
     const float k = std::min(W / (float)P.imgW, H / (float)P.imgH);
     const float w = std::floor(P.imgW * k), h = std::floor(P.imgH * k);

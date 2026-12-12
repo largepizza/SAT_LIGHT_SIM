@@ -236,7 +236,7 @@ workgroup through shared memory (one global `atomicAdd` per 64 satellites — no
 nothing to check on MoltenVK). It also maintains the indirect args in `satListBuf`
 (`GpuSatListHeader`) by `atomicMax` on each workgroup's append end — slots are contiguous from 0,
 so the largest end *is* the count, no separate args pass. `sat_flare.comp` is
-`vkCmdDispatchIndirect`, and the satellite point, flare-source and trail draws are
+`vkCmdDispatchIndirect`, and the satellite point and flare-source draws are
 `vkCmdDrawIndirect`, all scaling with the visible count.
 Invariants:
 - **Slot order is nondeterministic** (atomic append). Fine only because every satellite point
@@ -266,7 +266,7 @@ barrier glowBuf           → TRANSFER_WRITE → SHADER_READ|SHADER_WRITE, trans
 sat_flare.comp INDIRECT   → finishes the compact list IN PLACE; glowBuf (atomicMax) + ocean glints;
                             selected satellite's record → satListBuf.selected
 barrier satVisibleBuf/satListBuf → SHADER_WRITE → SHADER_READ (vertex) / TRANSFER_READ
-point / flare-source / trail draws → vkCmdDrawIndirect(satListBuf.draw*)
+point / flare-source draws → vkCmdDrawIndirect(satListBuf.draw*)
 end of recordCompute      → copy satListBuf header → pickedVisibleBuf (host, read next frame)
 ```
 
@@ -359,7 +359,7 @@ sampleCount, occluderMask, distribution, transmission, occluderMaskHi, pad), pac
 
 ### GpuSatVisible layout (32 bytes, std430)
 A **compact list** entry: appended by `sat_orbit.comp`, finished in place by `sat_flare.comp`, read
-by `sat_point.vert`, `flare_source.vert` and the trail splat pass via indirect draws.
+by `sat_point.vert` and `flare_source.vert` via indirect draws.
 ```
 [ 0] skyDir (vec3) + flareIntensity (float)  — ENU unit vector + intensity [0,1+]
 [16] color (uint, packUnorm4x8), angularSize (float, sprite px), rangeM (float), pad
@@ -499,7 +499,7 @@ used to trail past offset 128 — `debugDisableMask`, `screenSizePx`, `skyGlareV
 `cloud.beam*` / `cloud.mwSuppressEased`. `buildSkyDrawPC()` fills it.
 
 **PointDrawPC** (128 bytes) — `sat_point.vert`/`.frag` (`drawPipeLayout`) + `star_point.vert`/`.frag`
-(`starPipeLayout`, also planets/trail):
+(`starPipeLayout`, also planets):
 ```
 skyView (mat4)                          — offset 0
 fovYRad, aspect, waveTime, noTwinkle    — offsets 64/68/72/76
@@ -507,11 +507,12 @@ moonDirENU (vec4)                       — offset 80
 obsECEFDir (vec4) — w=obsHeightOffset   — offset 96
 screenSizePx (vec2)                     — offset 112   (always ctx.swapExtent — point draws never scale)
 debugDisableMask (uint)                 — offset 120   (only sat_point.frag's knockout bit 4096)
-manualTerrainTest (float)               — offset 124   (1 on the trail draws only)
+manualTerrainTest (float)               — offset 124   (1 at renderScale < 1)
 ```
 Split from `SatDrawPC` so both point pipeline layouts fit 128 bytes while still carrying the two
 per-draw flags that genuinely can't be frame-UBO'd: `noTwinkle`=1 on the planet draw, and
-`manualTerrainTest`=1 on the trail draws — both differ between draws within one frame.
+`manualTerrainTest`=1 when the frame's depth attachment holds no terrain (`renderScale < 1` without sky TAA; the
+comets' tail pass reads it from the same struct).
 `buildPointDrawPC()` fills it; callers set the two flags. Each point shader declares only the
 prefix it reads.
 

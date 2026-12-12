@@ -33,7 +33,7 @@ DEFAULT_SIZES = ["1024x768", "1280x720", "1366x768", "1600x900", "1920x1009"]
 MAX_COVER = 0.62      # a window at its default may cover at most this share of the screen
 MAX_COVER_BIG = 0.80  # the Settings window (a centred, modal-ish panel)
 WIN_NAMES = {0: "settings", 1: "controls", 2: "trace", 3: "viewer", 4: "info", 5: "cine", 6: "bookmarks", 7: "reports",
-             8: "missions", 12: "weather", 13: "skyevents"}
+             8: "missions", 12: "weather", 13: "skyevents", 16: "photo"}
 
 # HUD elements that must not overlap each other (the bottom panels, the out-of-view selection chip, follow mode's bar,
 # the "Go to ... again" chip, the cinematic bar)
@@ -73,6 +73,9 @@ def views():
         ("cine", ["ui open cine", "wait 4"], ["ui close cine"]),
         ("reports", ["ui open reports", "wait 4"], ["ui close reports"]),
         ("viewcontrols", ["ui open viewcontrols", "wait 4"], ["ui close viewcontrols"]),
+        # Photo mode's window (2026-12-12), opened by its HUD button as a person does: the first open picks the
+        # landscape instrument on a fixed tripod, and the sensor's field frame is drawn over the eye view.
+        ("photo", ["ui click TimePhotoModeBtn", "wait 6"], ["ui close photo"]),
         ("follow", [ISS, "follow", "wait 20"], ["follow off", "wait 5"]),
         # The opening's longest caption (beat 2, 15.2-22.8 s of caption time): the caption band (CineCaption) wraps
         # inside the window. Seeked to 17 s (full alpha from 16.0 s); `wait 30` is capped at 2 s. The opening moves

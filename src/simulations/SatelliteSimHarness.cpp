@@ -1229,7 +1229,6 @@ std::string SatelliteSim::harnessApplyViewRecord(const json &rec, bool applySett
     simDayJ2000 = st.at("day_j2000").get<int64_t>();
     simSecInDay = st.at("sec_in_day").get<double>();
     timePaused = true;
-    trailClearPending = true;
 
     const bool hasView = rec.contains("view");
     const json &ob = rec.at("observer");
@@ -1473,7 +1472,6 @@ Status SatelliteSim::harnessExec(harness::Active &a)
             const double days = std::floor(t / 86400.0);
             simDayJ2000 = (int64_t)days;
             simSecInDay = t - days * 86400.0;
-            trailClearPending = true;
         };
         const double now = (double)simDayJ2000 * 86400.0 + simSecInDay;
         if (sub == "set")
@@ -1607,7 +1605,6 @@ Status SatelliteSim::harnessExec(harness::Active &a)
             const float az0 = camera.azDeg, el0 = camera.elDeg; // (before the move republishes them)
             camSetEyeDir(glm::dvec3(cosf(la) * cosf(lo), cosf(la) * sinf(lo), sinf(la)));
             aimCameraAzEl(az0, el0); // keep the view direction in the new local frame
-            trailClearPending = true;
         }
         // obsHeightOffset is read by the sky shaders as an altitude ABOVE SEA LEVEL floored at the
         // ground (eye = max(ground, offset) + 2 m; terrain.glsl observerEffHeight). `alt` sets it
@@ -2244,7 +2241,6 @@ Status SatelliteSim::harnessExec(harness::Active &a)
             obsHeightOffset = std::max(0.0f, (float)c.num("alt", 0.0));
         else
             obsHeightOffset = obsTerrainH + (float)c.num("agl", 2.0); // the CPU's ground: approximate
-        trailClearPending = true;
         // Aim, in the new observer's ENU frame.
         const glm::dvec3 up = glm::normalize(glm::dvec3(obsDir));
         const glm::dvec3 east = glm::normalize(glm::cross(glm::dvec3(0, 0, 1), up));
@@ -2328,7 +2324,6 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         const double days = std::floor(t / 86400.0);
         simDayJ2000 = (int64_t)days;
         simSecInDay = t - days * 86400.0;
-        trailClearPending = true;
         // Lunar: the sub-lunar point. Solar: where the Sun -> Moon axis meets the Earth (the centre of the
         // shadow), else under the axis' nearest point. ECI -> ECEF by the Earth rotation angle (GMST).
         glm::dvec3 m = glm::normalize(moonGeoEciM(t));
@@ -2399,7 +2394,6 @@ Status SatelliteSim::harnessExec(harness::Active &a)
             const double dd = std::floor(found / 86400.0);
             simDayJ2000 = (int64_t)dd;
             simSecInDay = found - dd * 86400.0;
-            trailClearPending = true;
             updatePositions(found, 0.0f);
             fillCorona(found);
         }
@@ -2418,7 +2412,6 @@ Status SatelliteSim::harnessExec(harness::Active &a)
             const double days = std::floor(t / 86400.0);
             simDayJ2000 = (int64_t)days;
             simSecInDay = t - days * 86400.0;
-            trailClearPending = true;
             updatePositions(t, 0.0f);
         };
         if (sub == "kp")
@@ -4592,7 +4585,6 @@ Status SatelliteSim::harnessExec(harness::Active &a)
             const double days = std::floor(t / 86400.0);
             simDayJ2000 = (int64_t)days;
             simSecInDay = t - days * 86400.0;
-            trailClearPending = true;
             r["utc"] = isoFromJ2000(t);
             r["off_terminator_deg"] = ang;
         }
@@ -4848,6 +4840,8 @@ Status SatelliteSim::harnessExec(harness::Active &a)
                 return &lexChrome;
             if (l == "satstats" || l == "stats")
                 return &satStatsChrome;
+            if (l == "photo" || l == "photomode")
+                return &photoChrome;
             return nullptr;
         };
         if (sub == "dump")
@@ -5124,7 +5118,7 @@ Status SatelliteSim::harnessExec(harness::Active &a)
             {
                 WindowChrome *ch = chromeOf(w);
                 if (!ch)
-                    fail("ui open: settings, viewcontrols, trace, info, viewer, cine, bookmarks, reports, missions, console");
+                    fail("ui open: settings, viewcontrols, trace, info, viewer, cine, bookmarks, reports, missions, weather, skyevents, satstats, photo, console");
                 ch->open = true;
                 if (ch == &msChrome)
                 {
@@ -5186,25 +5180,25 @@ Status SatelliteSim::harnessExec(harness::Active &a)
             if (lower(pos(1)) == "all" || pos(1).empty())
                 for (WindowChrome *ch : {&settingsChrome, &viewControlsChrome, &traceChrome, &infoChrome, &viewerChrome,
                                          &cineChrome, &bmChrome, &msChrome, &rpChrome, &wxChrome, &skChrome,
-                                         &satStatsChrome})
+                                         &satStatsChrome, &photoChrome})
                     reset(*ch);
             else if (WindowChrome *ch = chromeOf(pos(1)))
                 reset(*ch);
             else
-                fail("ui reset: settings, viewcontrols, trace, info, viewer, cine, bookmarks, reports, missions, satstats, all");
+                fail("ui reset: settings, viewcontrols, trace, info, viewer, cine, bookmarks, reports, missions, satstats, photo, all");
         }
         else if (sub == "close")
         {
             if (lower(pos(1)) == "all")
                 consoleOpen_ = settingsChrome.open = viewControlsChrome.open = traceChrome.open = infoChrome.open =
                     viewerChrome.open = cineChrome.open = bmChrome.open = msChrome.open = rpChrome.open = wxChrome.open =
-                        skChrome.open = lexChrome.open = satStatsChrome.open = false;
+                        skChrome.open = lexChrome.open = satStatsChrome.open = photoChrome.open = false;
             else if (lower(pos(1)) == "console")
                 consoleOpen_ = false;
             else if (WindowChrome *ch = chromeOf(pos(1)))
                 ch->open = false;
             else
-                fail("ui close: settings, viewcontrols, trace, info, viewer, cine, bookmarks, reports, missions, console, all");
+                fail("ui close: settings, viewcontrols, trace, info, viewer, cine, bookmarks, reports, missions, weather, skyevents, satstats, photo, console, all");
         }
         else
             fail("ui: show | hide | scale <x> | open <window> [tab=<name>] | close <window|all> | hint | dump [name] | "
@@ -5837,7 +5831,6 @@ Status SatelliteSim::harnessExec(harness::Active &a)
                 el = view == "orbit" ? -glm::degrees(std::atan2(altM, dist)) : glm::degrees(std::atan2(0.4 * fs.plumeTopM - altM, dist));
             }
             aimCameraAzEl((float)az, (float)c.num("el", el));
-            trailClearPending = true;
             cv2HistoryValid = false;
             skyTaaHistValid = false;
             fireCacheRate = -1.0f;   // rescan
@@ -5981,7 +5974,6 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         const glm::dvec3 to3 = ce - oe * glm::dot(ce, oe);
         const double az = glm::degrees(std::atan2(glm::dot(to3, oEast), glm::dot(to3, oNorth)));
         aimCameraAzEl((float)az, (float)c.num("el", 4.0));
-        trailClearPending = true;
         cv2HistoryValid = false;
         skyTaaHistValid = false;
         for (double &bb : cv2WxBakedT) bb = -1e30;
@@ -6309,7 +6301,6 @@ Status SatelliteSim::harnessExec(harness::Active &a)
             const glm::dvec3 to3 = te - oe * glm::dot(te, oe);
             const double az = glm::degrees(std::atan2(glm::dot(to3, oEast), glm::dot(to3, oNorth)));
             aimCameraAzEl((float)az, (float)c.num("el", 8.0));
-            trailClearPending = true;
             cv2HistoryValid = false;
             for (double &bb : cv2WxBakedT) bb = -1e30;
             r["tornado"] = {{"storm_id", std::to_string(best.stormId)}, {"spout", best.spout}, {"radius_m", best.r0},
@@ -6469,7 +6460,6 @@ Status SatelliteSim::harnessExec(harness::Active &a)
             const glm::dvec3 to3 = te - oe * glm::dot(te, oe);
             const double az = glm::degrees(std::atan2(glm::dot(to3, oEast), glm::dot(to3, oNorth)));
             aimCameraAzEl((float)az, (float)c.num("el", 6.0));
-            trailClearPending = true;
             cv2HistoryValid = false;
             r["tower"] = t;
             r["observer"] = {{"lat_deg", obsLatDeg}, {"lon_deg", obsLonDeg}, {"alt_m", obsHeightOffset}, {"az_deg", az}};

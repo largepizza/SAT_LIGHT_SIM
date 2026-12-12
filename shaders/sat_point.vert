@@ -30,13 +30,13 @@ layout(push_constant) uniform PC {
     vec4  moonDirENU, obsECEFDir;    // (unread) 80, 96
     vec2  screenSizePx;              // (unread) 112
     uint  debugDisableMask;          // (unread) 120
-    float manualTerrainTest;         // 124: 2 on the trail draws, 1 on the live draw at renderScale < 1
+    float manualTerrainTest;         // (unread) 124: the fragment shader's
 } pc;
 
 layout(location = 0) out vec3  fragColor;
 layout(location = 1) out float fragIntensity;
 layout(location = 2) out float fragAngSize;  // sprite size in pixels, for abs-pixel glow
-layout(location = 3) out float fragRangeM;   // for the manual scene-depth test (trails, renderScale<1)
+layout(location = 3) out float fragRangeM;   // for the manual scene-depth test (renderScale<1, city lights)
 layout(location = 4) flat out float fragManualDepth; // 1: a city light, tested in the fragment shader only
 
 void main() {
@@ -47,9 +47,8 @@ void main() {
     // In camera space: +X=right, +Y=up, -Z=forward (satellite in front → cam.z < 0).
     vec3 cam = (pc.skyView * vec4(sat.skyDir, 0.0)).xyz;
 
-    // Invisible (below horizon / shadow / below threshold): clip before rasterization. City lights
-    // (city_sprites.comp, meshPx = -1) stay out of the trails: they would streak with the camera.
-    if (sat.flareIntensity <= 0.0 || (pc.manualTerrainTest > 1.5 && sat.meshPx < -0.5)) {
+    // Invisible (below horizon / shadow / below threshold): clip before rasterization.
+    if (sat.flareIntensity <= 0.0) {
         gl_Position  = vec4(0.0, 0.0, 2.0, 1.0);
         gl_PointSize = 0.001;
         fragColor     = vec3(0.0);

@@ -555,8 +555,7 @@
      "render_scale": 1.0,
      "sky_taa": true,
      "sky_taa_weight": 0.10000000149011612,
-     "sky_taa_weight_moving": 0.3499999940395355,
-     "trail_enabled": false
+     "sky_taa_weight_moving": 0.3499999940395355
     },
     "photometry": {
      "brightness_scale": 1.0099999904632568,
@@ -612,8 +611,6 @@
      "skyglow_gain": 1.0,
      "star_twinkle_rate": 0.30000001192092896,
      "sunlit_bg_visibility": 0.15000000596046448,
-     "trail_composite_gain": 1.0,
-     "trail_decay_seconds": 4.0,
      "turbulence_warp": 1.0,
      "vis_thresh": 9.999999747378752e-05,
      "zoom_aperture_max_mm": 200.0
@@ -1205,8 +1202,7 @@
      "render_scale": 1.0,
      "sky_taa": true,
      "sky_taa_weight": 0.10000000149011612,
-     "sky_taa_weight_moving": 0.3499999940395355,
-     "trail_enabled": false
+     "sky_taa_weight_moving": 0.3499999940395355
     },
     "photometry": {
      "brightness_scale": 1.0099999904632568,
@@ -1262,8 +1258,6 @@
      "skyglow_gain": 1.0,
      "star_twinkle_rate": 0.30000001192092896,
      "sunlit_bg_visibility": 0.15000000596046448,
-     "trail_composite_gain": 1.0,
-     "trail_decay_seconds": 4.0,
      "turbulence_warp": 1.0,
      "vis_thresh": 9.999999747378752e-05,
      "zoom_aperture_max_mm": 200.0
@@ -1855,8 +1849,7 @@
      "render_scale": 1.0,
      "sky_taa": true,
      "sky_taa_weight": 0.10000000149011612,
-     "sky_taa_weight_moving": 0.3499999940395355,
-     "trail_enabled": false
+     "sky_taa_weight_moving": 0.3499999940395355
     },
     "photometry": {
      "brightness_scale": 1.0099999904632568,
@@ -1912,8 +1905,6 @@
      "skyglow_gain": 1.0,
      "star_twinkle_rate": 0.30000001192092896,
      "sunlit_bg_visibility": 0.15000000596046448,
-     "trail_composite_gain": 1.0,
-     "trail_decay_seconds": 4.0,
      "turbulence_warp": 1.0,
      "vis_thresh": 9.999999747378752e-05,
      "zoom_aperture_max_mm": 200.0
@@ -2505,8 +2496,7 @@
      "render_scale": 1.0,
      "sky_taa": true,
      "sky_taa_weight": 0.10000000149011612,
-     "sky_taa_weight_moving": 0.3499999940395355,
-     "trail_enabled": false
+     "sky_taa_weight_moving": 0.3499999940395355
     },
     "photometry": {
      "brightness_scale": 1.0099999904632568,
@@ -2562,8 +2552,6 @@
      "skyglow_gain": 1.0,
      "star_twinkle_rate": 0.30000001192092896,
      "sunlit_bg_visibility": 0.15000000596046448,
-     "trail_composite_gain": 1.0,
-     "trail_decay_seconds": 4.0,
      "turbulence_warp": 1.0,
      "vis_thresh": 9.999999747378752e-05,
      "zoom_aperture_max_mm": 200.0
@@ -3155,8 +3143,7 @@
      "render_scale": 1.0,
      "sky_taa": true,
      "sky_taa_weight": 0.10000000149011612,
-     "sky_taa_weight_moving": 0.3499999940395355,
-     "trail_enabled": false
+     "sky_taa_weight_moving": 0.3499999940395355
     },
     "photometry": {
      "brightness_scale": 1.0099999904632568,
@@ -3212,8 +3199,6 @@
      "skyglow_gain": 1.0,
      "star_twinkle_rate": 0.30000001192092896,
      "sunlit_bg_visibility": 0.15000000596046448,
-     "trail_composite_gain": 1.0,
-     "trail_decay_seconds": 4.0,
      "turbulence_warp": 1.0,
      "vis_thresh": 9.999999747378752e-05,
      "zoom_aperture_max_mm": 200.0
@@ -3805,8 +3790,7 @@
      "render_scale": 1.0,
      "sky_taa": true,
      "sky_taa_weight": 0.10000000149011612,
-     "sky_taa_weight_moving": 0.3499999940395355,
-     "trail_enabled": false
+     "sky_taa_weight_moving": 0.3499999940395355
     },
     "photometry": {
      "brightness_scale": 1.0099999904632568,
@@ -3862,8 +3846,6 @@
      "skyglow_gain": 1.0,
      "star_twinkle_rate": 0.30000001192092896,
      "sunlit_bg_visibility": 0.15000000596046448,
-     "trail_composite_gain": 1.0,
-     "trail_decay_seconds": 4.0,
      "turbulence_warp": 1.0,
      "vis_thresh": 9.999999747378752e-05,
      "zoom_aperture_max_mm": 200.0
@@ -4455,8 +4437,7 @@
      "render_scale": 1.0,
      "sky_taa": true,
      "sky_taa_weight": 0.10000000149011612,
-     "sky_taa_weight_moving": 0.3499999940395355,
-     "trail_enabled": false
+     "sky_taa_weight_moving": 0.3499999940395355
     },
     "photometry": {
      "brightness_scale": 1.0099999904632568,
@@ -4512,8 +4493,6 @@
      "skyglow_gain": 1.0,
      "star_twinkle_rate": 0.30000001192092896,
      "sunlit_bg_visibility": 0.15000000596046448,
-     "trail_composite_gain": 1.0,
-     "trail_decay_seconds": 4.0,
      "turbulence_warp": 1.0,
      "vis_thresh": 9.999999747378752e-05,
      "zoom_aperture_max_mm": 200.0
@@ -5105,8 +5084,7 @@
      "render_scale": 1.0,
      "sky_taa": true,
      "sky_taa_weight": 0.10000000149011612,
-     "sky_taa_weight_moving": 0.3499999940395355,
-     "trail_enabled": false
+     "sky_taa_weight_moving": 0.3499999940395355
     },
     "photometry": {
      "brightness_scale": 1.0099999904632568,
@@ -5162,8 +5140,6 @@
      "skyglow_gain": 1.0,
      "star_twinkle_rate": 0.30000001192092896,
      "sunlit_bg_visibility": 0.15000000596046448,
-     "trail_composite_gain": 1.0,
-     "trail_decay_seconds": 4.0,
      "turbulence_warp": 1.0,
      "vis_thresh": 9.999999747378752e-05,
      "zoom_aperture_max_mm": 200.0
@@ -5755,8 +5731,7 @@
      "render_scale": 1.0,
      "sky_taa": true,
      "sky_taa_weight": 0.10000000149011612,
-     "sky_taa_weight_moving": 0.3499999940395355,
-     "trail_enabled": false
+     "sky_taa_weight_moving": 0.3499999940395355
     },
     "photometry": {
      "brightness_scale": 1.0099999904632568,
@@ -5812,8 +5787,6 @@
      "skyglow_gain": 1.0,
      "star_twinkle_rate": 0.30000001192092896,
      "sunlit_bg_visibility": 0.15000000596046448,
-     "trail_composite_gain": 1.0,
-     "trail_decay_seconds": 4.0,
      "turbulence_warp": 1.0,
      "vis_thresh": 9.999999747378752e-05,
      "zoom_aperture_max_mm": 200.0
@@ -6405,8 +6378,7 @@
      "render_scale": 1.0,
      "sky_taa": true,
      "sky_taa_weight": 0.10000000149011612,
-     "sky_taa_weight_moving": 0.3499999940395355,
-     "trail_enabled": false
+     "sky_taa_weight_moving": 0.3499999940395355
     },
     "photometry": {
      "brightness_scale": 1.0099999904632568,
@@ -6462,8 +6434,6 @@
      "skyglow_gain": 1.0,
      "star_twinkle_rate": 0.30000001192092896,
      "sunlit_bg_visibility": 0.15000000596046448,
-     "trail_composite_gain": 1.0,
-     "trail_decay_seconds": 4.0,
      "turbulence_warp": 1.0,
      "vis_thresh": 9.999999747378752e-05,
      "zoom_aperture_max_mm": 200.0
@@ -7127,8 +7097,7 @@
      "render_scale": 1.0,
      "sky_taa": true,
      "sky_taa_weight": 0.10000000149011612,
-     "sky_taa_weight_moving": 0.3499999940395355,
-     "trail_enabled": false
+     "sky_taa_weight_moving": 0.3499999940395355
     },
     "photometry": {
      "brightness_scale": 1.0099999904632568,
@@ -7184,8 +7153,6 @@
      "skyglow_gain": 1.0,
      "star_twinkle_rate": 0.30000001192092896,
      "sunlit_bg_visibility": 0.15000000596046448,
-     "trail_composite_gain": 1.0,
-     "trail_decay_seconds": 4.0,
      "turbulence_warp": 1.0,
      "vis_thresh": 9.999999747378752e-05,
      "zoom_aperture_max_mm": 200.0
@@ -7777,8 +7744,7 @@
      "render_scale": 1.0,
      "sky_taa": true,
      "sky_taa_weight": 0.10000000149011612,
-     "sky_taa_weight_moving": 0.3499999940395355,
-     "trail_enabled": false
+     "sky_taa_weight_moving": 0.3499999940395355
     },
     "photometry": {
      "brightness_scale": 1.0099999904632568,
@@ -7834,8 +7800,6 @@
      "skyglow_gain": 1.0,
      "star_twinkle_rate": 0.30000001192092896,
      "sunlit_bg_visibility": 0.15000000596046448,
-     "trail_composite_gain": 1.0,
-     "trail_decay_seconds": 4.0,
      "turbulence_warp": 1.0,
      "vis_thresh": 9.999999747378752e-05,
      "zoom_aperture_max_mm": 200.0
@@ -8490,8 +8454,7 @@
      "render_scale": 1.0,
      "sky_taa": true,
      "sky_taa_weight": 0.10000000149011612,
-     "sky_taa_weight_moving": 0.3499999940395355,
-     "trail_enabled": false
+     "sky_taa_weight_moving": 0.3499999940395355
     },
     "photometry": {
      "brightness_scale": 1.0099999904632568,
@@ -8547,8 +8510,6 @@
      "skyglow_gain": 1.0,
      "star_twinkle_rate": 0.30000001192092896,
      "sunlit_bg_visibility": 0.15000000596046448,
-     "trail_composite_gain": 1.0,
-     "trail_decay_seconds": 4.0,
      "turbulence_warp": 1.0,
      "vis_thresh": 9.999999747378752e-05,
      "zoom_aperture_max_mm": 200.0
@@ -9203,8 +9164,7 @@
      "render_scale": 1.0,
      "sky_taa": true,
      "sky_taa_weight": 0.10000000149011612,
-     "sky_taa_weight_moving": 0.3499999940395355,
-     "trail_enabled": false
+     "sky_taa_weight_moving": 0.3499999940395355
     },
     "photometry": {
      "brightness_scale": 1.0099999904632568,
@@ -9260,8 +9220,6 @@
      "skyglow_gain": 1.0,
      "star_twinkle_rate": 0.30000001192092896,
      "sunlit_bg_visibility": 0.15000000596046448,
-     "trail_composite_gain": 1.0,
-     "trail_decay_seconds": 4.0,
      "turbulence_warp": 1.0,
      "vis_thresh": 9.999999747378752e-05,
      "zoom_aperture_max_mm": 200.0
@@ -9874,8 +9832,7 @@
      "render_scale": 1.0,
      "sky_taa": true,
      "sky_taa_weight": 0.10000000149011612,
-     "sky_taa_weight_moving": 0.3499999940395355,
-     "trail_enabled": false
+     "sky_taa_weight_moving": 0.3499999940395355
     },
     "photometry": {
      "brightness_scale": 1.0099999904632568,
@@ -9931,8 +9888,6 @@
      "skyglow_gain": 1.0,
      "star_twinkle_rate": 0.30000001192092896,
      "sunlit_bg_visibility": 0.15000000596046448,
-     "trail_composite_gain": 1.0,
-     "trail_decay_seconds": 4.0,
      "turbulence_warp": 1.0,
      "vis_thresh": 9.999999747378752e-05,
      "zoom_aperture_max_mm": 200.0
@@ -10545,8 +10500,7 @@
      "render_scale": 1.0,
      "sky_taa": true,
      "sky_taa_weight": 0.10000000149011612,
-     "sky_taa_weight_moving": 0.3499999940395355,
-     "trail_enabled": false
+     "sky_taa_weight_moving": 0.3499999940395355
     },
     "photometry": {
      "brightness_scale": 1.0099999904632568,
@@ -10602,8 +10556,6 @@
      "skyglow_gain": 1.0,
      "star_twinkle_rate": 0.30000001192092896,
      "sunlit_bg_visibility": 0.15000000596046448,
-     "trail_composite_gain": 1.0,
-     "trail_decay_seconds": 4.0,
      "turbulence_warp": 1.0,
      "vis_thresh": 9.999999747378752e-05,
      "zoom_aperture_max_mm": 200.0
@@ -11195,8 +11147,7 @@
      "render_scale": 1.0,
      "sky_taa": true,
      "sky_taa_weight": 0.10000000149011612,
-     "sky_taa_weight_moving": 0.3499999940395355,
-     "trail_enabled": false
+     "sky_taa_weight_moving": 0.3499999940395355
     },
     "photometry": {
      "brightness_scale": 1.0099999904632568,
@@ -11252,8 +11203,6 @@
      "skyglow_gain": 1.0,
      "star_twinkle_rate": 0.30000001192092896,
      "sunlit_bg_visibility": 0.15000000596046448,
-     "trail_composite_gain": 1.0,
-     "trail_decay_seconds": 4.0,
      "turbulence_warp": 1.0,
      "vis_thresh": 9.999999747378752e-05,
      "zoom_aperture_max_mm": 200.0
@@ -11845,8 +11794,7 @@
      "render_scale": 1.0,
      "sky_taa": true,
      "sky_taa_weight": 0.10000000149011612,
-     "sky_taa_weight_moving": 0.3499999940395355,
-     "trail_enabled": false
+     "sky_taa_weight_moving": 0.3499999940395355
     },
     "photometry": {
      "brightness_scale": 1.0099999904632568,
@@ -11902,8 +11850,6 @@
      "skyglow_gain": 1.0,
      "star_twinkle_rate": 0.30000001192092896,
      "sunlit_bg_visibility": 0.15000000596046448,
-     "trail_composite_gain": 1.0,
-     "trail_decay_seconds": 4.0,
      "turbulence_warp": 1.0,
      "vis_thresh": 9.999999747378752e-05,
      "zoom_aperture_max_mm": 200.0
@@ -12495,8 +12441,7 @@
      "render_scale": 1.0,
      "sky_taa": true,
      "sky_taa_weight": 0.10000000149011612,
-     "sky_taa_weight_moving": 0.3499999940395355,
-     "trail_enabled": false
+     "sky_taa_weight_moving": 0.3499999940395355
     },
     "photometry": {
      "brightness_scale": 1.0099999904632568,
@@ -12552,8 +12497,6 @@
      "skyglow_gain": 1.0,
      "star_twinkle_rate": 0.30000001192092896,
      "sunlit_bg_visibility": 0.15000000596046448,
-     "trail_composite_gain": 1.0,
-     "trail_decay_seconds": 4.0,
      "turbulence_warp": 1.0,
      "vis_thresh": 9.999999747378752e-05,
      "zoom_aperture_max_mm": 200.0
@@ -13145,8 +13088,7 @@
      "render_scale": 1.0,
      "sky_taa": true,
      "sky_taa_weight": 0.10000000149011612,
-     "sky_taa_weight_moving": 0.3499999940395355,
-     "trail_enabled": false
+     "sky_taa_weight_moving": 0.3499999940395355
     },
     "photometry": {
      "brightness_scale": 1.0099999904632568,
@@ -13202,8 +13144,6 @@
      "skyglow_gain": 1.0,
      "star_twinkle_rate": 0.30000001192092896,
      "sunlit_bg_visibility": 0.15000000596046448,
-     "trail_composite_gain": 1.0,
-     "trail_decay_seconds": 4.0,
      "turbulence_warp": 1.0,
      "vis_thresh": 9.999999747378752e-05,
      "zoom_aperture_max_mm": 200.0
@@ -13795,8 +13735,7 @@
      "render_scale": 1.0,
      "sky_taa": true,
      "sky_taa_weight": 0.10000000149011612,
-     "sky_taa_weight_moving": 0.3499999940395355,
-     "trail_enabled": false
+     "sky_taa_weight_moving": 0.3499999940395355
     },
     "photometry": {
      "brightness_scale": 1.0099999904632568,
@@ -13852,8 +13791,6 @@
      "skyglow_gain": 1.0,
      "star_twinkle_rate": 0.30000001192092896,
      "sunlit_bg_visibility": 0.15000000596046448,
-     "trail_composite_gain": 1.0,
-     "trail_decay_seconds": 4.0,
      "turbulence_warp": 1.0,
      "vis_thresh": 9.999999747378752e-05,
      "zoom_aperture_max_mm": 200.0
@@ -14466,8 +14403,7 @@
      "render_scale": 1.0,
      "sky_taa": true,
      "sky_taa_weight": 0.10000000149011612,
-     "sky_taa_weight_moving": 0.3499999940395355,
-     "trail_enabled": false
+     "sky_taa_weight_moving": 0.3499999940395355
     },
     "photometry": {
      "brightness_scale": 1.0099999904632568,
@@ -14523,8 +14459,6 @@
      "skyglow_gain": 1.0,
      "star_twinkle_rate": 0.30000001192092896,
      "sunlit_bg_visibility": 0.15000000596046448,
-     "trail_composite_gain": 1.0,
-     "trail_decay_seconds": 4.0,
      "turbulence_warp": 1.0,
      "vis_thresh": 9.999999747378752e-05,
      "zoom_aperture_max_mm": 200.0

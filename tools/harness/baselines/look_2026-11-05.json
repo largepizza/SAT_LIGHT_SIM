@@ -722,7 +722,7 @@
                 "key": 67
             },
             {
-                "action": "Star Trails",
+                "action": "Photo Mode",
                 "gp_button": -1,
                 "key": 70
             },
@@ -823,7 +823,6 @@
         "sky_taa_parallax_floor_m": 0.0,
         "sky_taa_weight": 0.4190950393676758,
         "sky_taa_weight_moving": 0.4944796562194824,
-        "trail_enabled": false,
         "tutorial_done": true,
         "ui_auto_scale": true,
         "ui_scale": 1.125,
@@ -966,8 +965,6 @@
         "sharp_mirror_reflections": true,
         "skyglow_gain": 1.0,
         "sunlit_bg_visibility": 0.15000000596046448,
-        "trail_composite_gain": 1.0,
-        "trail_decay_seconds": 4.0,
         "vis_thresh": 9.999999747378752e-05,
         "zoom_aperture_max_mm": 200.0
     },
