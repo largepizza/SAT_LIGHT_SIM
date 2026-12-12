@@ -112,8 +112,8 @@ buffer CV2FlashBuf {
     float    cv2Stv[kCv2StvL * kCv2StvN * kCv2StvN * kCv2StvK];
     float    cv2TerrSun[4 * kCv2TshN * kCv2TshN];
     // The atmosphere's multiple-scattering function Psi (2026-10-26; cloud_v2_sunlut.comp pass 1 writes it with the
-    // table's layer 4): [y * N + x], x the Sun's zenith cosine -1..1, y sqrt(height / the atmosphere's top). Here for
-    // the sky pass, which has no sampled image left (cv2SkyPsiAt).
+    // table's layer 4): [y * N + x], x the Sun's zenith cosine through cv2PsiX, y sqrt(height / the atmosphere's top),
+    // rgb = ln Psi (floored at ln 1e-30; 2026-12-12). Here for the sky pass, which has no sampled image left (cv2SkyPsiAt).
     vec4     cv2SkyPsi[kCv2SkyPsiN * kCv2SkyPsiN];
     // The sky's light on a horizontal face (2026-10-26, cloud_v2_sunlut.comp pass 2): the COSINE-weighted mean radiance
     // of the upper hemisphere (single + multiple scattering, the sky's units), i.e. the irradiance / pi. [y * W + x]:
@@ -150,18 +150,33 @@ buffer CV2FlashBuf {
     uint     cv2RainZoneReg[6 * 64 * 64];
 #endif
 };
-// Psi at a point (bilinear): the radiance of the light the air scattered twice or more reaching it, as if isotropic,
-// in the sky's units; the in-scatter it gives is (sigma_R + sigma_M) x Psi (the phase's mean, 1).
+// The Psi table's column of a Sun zenith cosine (2026-12-12, twilight): texel units 0 .. 32, piecewise linear, 24 of the
+// 32 columns on -0.4 .. 0.2 (the Sun 23.6 deg down to 11.5 up: 1.4 deg a column), 2 below, 6 above. Psi falls ~10x per
+// 2 deg of Sun in twilight; a linear column every 3.6 deg (mu -1..1 in 32) took a straight line between two decades
+// at every texel: 1.5-4x too bright between texel centres and kinked at them (contours across the twilight sky).
+// cv2PsiMuOfX is its inverse (the bake's texel centres). sat_sky.frag's SKY_LITE / SKY_REFL copies inline the same map.
+float cv2PsiX(float mu)
+{
+    return mu < -0.4 ? (mu + 1.0) * (2.0 / 0.6) : (mu < 0.2 ? 2.0 + (mu + 0.4) * 40.0 : 26.0 + (mu - 0.2) * 7.5);
+}
+float cv2PsiMuOfX(float x)
+{
+    return x < 2.0 ? x * 0.3 - 1.0 : (x < 26.0 ? (x - 2.0) / 40.0 - 0.4 : (x - 26.0) / 7.5 + 0.2);
+}
+// Psi at a point (bilinear in the LOG: the table holds ln Psi, 2026-12-12): the radiance of the light the air scattered
+// twice or more reaching it, as if isotropic, in the sky's units; the in-scatter it gives is (sigma_R + sigma_M) x Psi
+// (the phase's mean, 1). Twilight Psi is an exponential of the Sun's depression and of height: interpolated linearly it
+// was over-bright between texels by up to the ratio of neighbours (a convex curve's chord).
 vec3 cv2SkyPsiAt(float mu, float h)
 {
-    float x = clamp((mu * 0.5 + 0.5) * float(kCv2SkyPsiN) - 0.5, 0.0, float(kCv2SkyPsiN - 1));
+    float x = clamp(cv2PsiX(mu) - 0.5, 0.0, float(kCv2SkyPsiN - 1));
     float y = clamp(sqrt(clamp(h / (R_ATMOS - R_EARTH), 0.0, 1.0)) * float(kCv2SkyPsiN) - 0.5, 0.0, float(kCv2SkyPsiN - 1));
     ivec2 i0 = ivec2(floor(vec2(x, y)));
     ivec2 i1 = min(i0 + 1, ivec2(kCv2SkyPsiN - 1));
     vec2  f  = vec2(x, y) - vec2(i0);
     vec3 a = mix(cv2SkyPsi[i0.y * kCv2SkyPsiN + i0.x].rgb, cv2SkyPsi[i0.y * kCv2SkyPsiN + i1.x].rgb, f.x);
     vec3 b = mix(cv2SkyPsi[i1.y * kCv2SkyPsiN + i0.x].rgb, cv2SkyPsi[i1.y * kCv2SkyPsiN + i1.x].rgb, f.x);
-    return mix(a, b, f.y);
+    return exp(mix(a, b, f.y));
 }
 // The sky's light on a horizontal face at height h with the Sun's zenith cosine mu (bilinear): the cosine-weighted mean
 // radiance of the sky above it (irradiance / pi), in the sky's units. Needs cv2_sunlut.glsl.

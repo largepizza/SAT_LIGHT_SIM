@@ -362,9 +362,9 @@ layout(set = 0, binding = CLOUD_PARAMS_BINDING) uniform CloudParams {
     // std140 rounds the block up to a 16-byte multiple while C++ would pack it at 572, so the pad
     // is LOAD-BEARING exactly like pad21 above. Do not reuse it.
     float darkSkyTwilightMag0;   // sky surface brightness with the sun ON the horizon (mag/arcsec^2)
-    float darkSkyTwilightEndDeg; // solar depression at which the sky reaches pristine (18 = the real
-                                 // end of astronomical twilight); the single best "how long after
-                                 // sunset does the Milky Way come out" knob
+    float darkSkyTwilightEndDeg; // the span of darksky.glsl's 9-knot twilight table (24: a knot every
+                                 // 3 deg; the zenith reaches the floor at 18, the end of astronomical
+                                 // twilight)
     float darkSkyTwilightAniso;  // magnitudes the ANTISOLAR sky is darker than the solar side
     float oceanMwReflGain;       // gain on the Milky Way's reflection in the ocean surface
                                  // (sat_sky.frag). Claimed the alignment pad this block was

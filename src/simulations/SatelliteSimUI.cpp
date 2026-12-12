@@ -5778,7 +5778,7 @@ void SatelliteSim::buildSettingsPhotometryRows(const UIInput &inp, UIRenderer &u
         // Twilight half of the same gate. "Twilight end" is the one to reach for first: it is the
         // solar depression at which the sky is considered fully dark, so it directly sets how long
         // after sunset dark-sky features come out (18 deg = real astronomical twilight).
-        {tx(Txt::SldTwilightSkyMag), &darkSkyTwilightMag0, 8.0f, 20.0f, 0.25f, "%.1f", 14},
+        {tx(Txt::SldTwilightSkyMag), &darkSkyTwilightMag0, 4.0f, 16.0f, 0.25f, "%.1f", 14},
         {tx(Txt::SldTwilightEndDeg), &darkSkyTwilightEndDeg, 0.0f, 30.0f, 0.5f, "%.1f", 15},
         {tx(Txt::SldTwilightAniso), &darkSkyTwilightAniso, 0.0f, 8.0f, 0.25f, "%.2f", 16},
         {tx(Txt::SldMwFadeInS), &mwFadeInTimeS, 0.0f, 120.0f, 1.0f, "%.1f", 17},
@@ -10086,9 +10086,11 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         mwStarFaintLo = p.value("milky_way_star_faint_from", mwStarFaintLo);
         mwStarFaintHi = p.value("milky_way_star_faint_full", mwStarFaintHi);
         mwStarNebula = p.value("milky_way_star_nebula_exclusion", mwStarNebula);
-        darkSkyTwilightMag0 = p.value("dark_sky_twilight_mag0", darkSkyTwilightMag0);
-        darkSkyTwilightEndDeg = p.value("dark_sky_twilight_end_deg", darkSkyTwilightEndDeg);
-        darkSkyTwilightAniso = p.value("dark_sky_twilight_aniso", darkSkyTwilightAniso);
+        // (keys renamed 2026-12-12 with the ramp's new shape: an old mag0 / end / aniso set the straight ramp, and
+        //  carried over would put the zenith 3-5 mag off the measured twilight; deliberately not migrated)
+        darkSkyTwilightMag0 = p.value("dark_sky_twilight_zenith_mag0", darkSkyTwilightMag0);
+        darkSkyTwilightEndDeg = p.value("dark_sky_twilight_table_deg", darkSkyTwilightEndDeg);
+        darkSkyTwilightAniso = p.value("dark_sky_twilight_aniso_zenith", darkSkyTwilightAniso);
         mwFadeInTimeS = p.value("mw_fade_in_time_s", mwFadeInTimeS);
         mwFadeOutTimeS = p.value("mw_fade_out_time_s", mwFadeOutTimeS);
         flareMitigationTiltDeg = p.value("flare_mitigation_tilt_deg", flareMitigationTiltDeg);
@@ -11226,9 +11228,9 @@ nlohmann::json SatelliteSim::buildSettingsJson()
         {"milky_way_star_faint_from", mwStarFaintLo},
         {"milky_way_star_faint_full", mwStarFaintHi},
         {"milky_way_star_nebula_exclusion", mwStarNebula},
-        {"dark_sky_twilight_mag0", darkSkyTwilightMag0},
-        {"dark_sky_twilight_end_deg", darkSkyTwilightEndDeg},
-        {"dark_sky_twilight_aniso", darkSkyTwilightAniso},
+        {"dark_sky_twilight_zenith_mag0", darkSkyTwilightMag0},
+        {"dark_sky_twilight_table_deg", darkSkyTwilightEndDeg},
+        {"dark_sky_twilight_aniso_zenith", darkSkyTwilightAniso},
         {"mw_fade_in_time_s", mwFadeInTimeS},
         {"mw_fade_out_time_s", mwFadeOutTimeS},
         {"flare_mitigation_tilt_deg", flareMitigationTiltDeg},

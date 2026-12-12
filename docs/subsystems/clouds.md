@@ -2021,7 +2021,9 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
   user's settings) x the twilight boost ("Twilight sky light") and the dusk fade: the zenith is the darkest part of the
   dome, by a different share at every Sun elevation. The Sun / sky table (now 5 layers) bakes in three passes (one
   dispatch each, the dispatch's z count = the pass): Hillaire's multiple-scattering function Psi = L2 / (1 - f) (EGSR
-  2020; layer 4's 32 x 32 corner, mu_s x sqrt(height); 64 directions, the ground at "Ground albedo (sky light)"), then the
+  2020; layer 4's 32 x 32 corner, mu_s (piecewise: 24 columns on -0.4 .. 0.2, `cv2PsiX`) x sqrt(height), stored as ln Psi;
+  a workgroup a texel, 32 azimuths x 64 elevations x 40 steps with exact Earth-shadow shares since 2026-12-12, sky-bodies.md
+  "Twilight"; the ground at "Ground albedo (sky light)"), then the
   upper hemisphere's mean radiance (8 equal-solid-angle rings x 12 azimuths, 20 quadratic steps each, single + Psi
   multiple scattering), then the lower one (the air below + the sky-lit ground: albedo x the upper hemisphere at the
   ground; the SUN-lit ground stays the march's ground bounce). Baked when a gain or the albedo changes. The march: each
@@ -2228,7 +2230,7 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
   per unit of scattering, by height and Sun cosine) x (beta_R rho_R + beta_M rho_M) x the camera transmittance x the
   eclipse factor, and the review-7 term is skipped. cloud_v2_sunlut.comp's pass 1 also writes Psi into the flash buffer
   (`cv2SkyPsi`, 32 x 32 vec4 after the terrain sun horizon, `kCv2SkyPsiOffset`; cloud_lightning.glsl `cv2SkyPsiAt`, a
-  manual bilinear: the sky set's sampled images are at the 16 floor). The Sun's path to each sample is exact
+  manual bilinear in the log: the sky set's sampled images are at the 16 floor). The Sun's path to each sample is exact
   (`sunPathTauExact`, sky_atmos.glsl: the Chapman R / M columns + ozone) instead of optDepth's midpoints. **Ozone**
   (atmosphere.glsl `atmOzoneTau`, every copy: sunlut, far layer, lightning, sky) is a uniform layer from 15 to 35 km
   crossed for the ray's exact chord: it was a thin shell at 25 km x the clamped secant, infinite at the tangent, so for

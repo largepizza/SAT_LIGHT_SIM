@@ -2145,9 +2145,9 @@ struct GpuCloudParams
     // std140 rounds the block up to a 16-byte multiple while C++ would pack it at 572, so the pad
     // is LOAD-BEARING exactly like pad21 above. Do not reuse it.
     float darkSkyTwilightMag0;   // sky surface brightness with the sun ON the horizon (mag/arcsec^2)
-    float darkSkyTwilightEndDeg; // solar depression at which the sky reaches pristine (18 = the real
-                                 // end of astronomical twilight); the single best "how long after
-                                 // sunset does the Milky Way come out" knob
+    float darkSkyTwilightEndDeg; // the span of darksky.glsl's 9-knot twilight table (24: a knot every
+                                 // 3 deg; the zenith reaches the floor at 18, the end of astronomical
+                                 // twilight)
     float darkSkyTwilightAniso;  // magnitudes the ANTISOLAR sky is darker than the solar side
     float oceanMwReflGain;       // gain on the Milky Way's reflection in the ocean surface
                                  // (sat_sky.frag). Claimed the alignment pad this block was
@@ -8391,11 +8391,11 @@ private:
     // darkSkyTwilightMag() in shaders/include/darksky.glsl for the model and why the old
     // nightFactorEff ramp alone was not enough (it stops suppressing anything with the sun only
     // 11.5 deg down, and is the same in every direction).
-    float darkSkyTwilightMag0 = 12.0f;   // sky brightness with the sun ON the horizon (mag/arcsec^2)
-    float darkSkyTwilightEndDeg = 18.0f; // solar depression at which the sky reaches pristine — the
-                                         // real end of astronomical twilight, and the main knob for
-                                         // "how long after sunset does the Milky Way appear"
-    float darkSkyTwilightAniso = 3.0f;   // magnitudes the antisolar sky is darker than the solar side
+    // 2026-12-12: fitted to the rendered twilight, itself checked against measured twilight (sky-bodies.md "Twilight").
+    float darkSkyTwilightMag0 = 7.1f;    // the zenith's brightness with the sun ON the horizon (mag/arcsec^2)
+    float darkSkyTwilightEndDeg = 24.0f; // the span of darksky.glsl's 9-knot table (a knot every 3 deg); the zenith
+                                         // reaches the 26.0 floor at 18 deg, the directional terms fade over 18..24
+    float darkSkyTwilightAniso = 1.1f;   // magnitudes the antisolar sky is darker than the solar side
     // Temporal easing, now applied to the DOME (the gate's input) rather than to a final
     // visibility scalar — so the hysteresis still smooths a flight over a city boundary without
     // flattening the per-direction/per-sample structure the gate exists to produce.
