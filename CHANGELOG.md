@@ -19,6 +19,11 @@
 - **Halos at night form around the Moon or Betelgeuse, not between them** (`issue_20261211_122049`). With both in
   the sky at similar brightness, the cirrus halo and corona were drawn around a point of empty sky halfway between
   the two. They now form around the brighter of the two.
+- **The Trace window shows a Reflect mirror's brief flare** (`issue_20261211_182627`). When a mirror turns from one
+  target to the next, its reflected Sun sweeps across the ground, and a place it crosses sees a flash of about half
+  a second (the reported one reached magnitude -14 for 0.6 s). The trace sampled the pass every 1.8 s and stepped
+  over it: its curve and PASS peak said 2.4 while the NOW tile said -14. The trace now adds rows around every such
+  crossing, so the spike is on the curve and in the exported CSV.
 - **Qianfan satellites now turn their solar array face-on to the Sun in every orbit.** The bus yaws about the vertical so the array's hinge stays square to the Sun (yaw steering); before, it stayed lined up with the direction of flight and the array could only follow the Sun within the orbit's plane, so in the near-polar shells it was often far off the Sun (43% of full power in the reported frame, under 2% in dawn-dusk planes). Seen from the ground the typical Qianfan is unchanged (under 0.1 mag in the median), but in twilight more of them pass brighter than magnitude 6 (at Rubin on June 21, 34 -> 55 above 10 deg at Sun -12; 73 -> 69 at Sun -25).
 - Playing a cinematic no longer replaces your own look: stopping it, letting it finish, starting another, an export,
   or quitting while one plays puts back the clouds, photometry, rosters and render settings you had before it

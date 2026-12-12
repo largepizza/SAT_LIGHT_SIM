@@ -2785,6 +2785,10 @@ private:
     // SatModelTool --replay-trace re-runs row for row (SatTrace.h). Computed once per click, not per
     // frame; only the "now" marker moves.
     static constexpr int kTraceSamples = 400;
+    // Ground-site mirrors: plus rows about each turn's close approach to the observer (refineSatTraceTurns), so
+    // a sub-second flare between targets is on the curve. Off only for the harness's before/after (`trace refine=0`).
+    bool traceRefine = true;
+    int traceRefinedRows = 0; // rows the last trace added beyond the kTraceSamples grid
     WindowChrome traceChrome;
     bool hovTraceClose = false, hovTraceExport = false, hovTraceRetrace = false, hovSelTraceBtn = false;
     SatTraceSetup traceSetup;
