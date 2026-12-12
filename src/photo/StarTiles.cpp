@@ -219,6 +219,12 @@ void tileToSky(int level, uint32_t tile, double u, double v, double &raDeg, doub
 
 uint32_t skyToTile(int level, double raDeg, double decDeg)
 {
+    double u, v;
+    return skyToTileUv(level, raDeg, decDeg, u, v);
+}
+
+uint32_t skyToTileUv(int level, double raDeg, double decDeg, double &u, double &v)
+{
     const double z = std::sin(decDeg * kRadPerDeg);
     double tt = std::fmod(raDeg * kRadPerDeg, 2.0 * kPi);
     if (tt < 0.0)
@@ -263,6 +269,8 @@ uint32_t skyToTile(int level, double raDeg, double decDeg)
     const uint32_t nside = 1u << level;
     const uint32_t ix = std::min(static_cast<uint32_t>(fx * nside), nside - 1);
     const uint32_t iy = std::min(static_cast<uint32_t>(fy * nside), nside - 1);
+    u = std::clamp(fx * nside - ix, 0.0, 1.0);
+    v = std::clamp(fy * nside - iy, 0.0, 1.0);
     return static_cast<uint32_t>(face) * nside * nside + spreadBits(ix, level) + 2u * spreadBits(iy, level);
 }
 
@@ -672,6 +680,43 @@ double StarFill::slope(uint32_t tile, int bin) const
         return 0.0;
     const double a = std::log10((count(tile, hi) + 1.0) / (count(tile, lo) + 1.0)) / ((hi - lo) * dmag_);
     return std::clamp(a, -0.5, 1.0);
+}
+
+double StarFill::colMean(uint32_t tile, int bin) const
+{
+    return colMean_[static_cast<size_t>(tile) * bins_ + bin] * 0.02 - 0.5;
+}
+
+// A per-tile quantity as a field over the sky: density()'s construction on floats (nodes = the mean of the 3 or 4
+// tiles at a corner, never over 1.8 x the least of them; a bump or a dip that vanishes on the border makes the
+// tile's integral its own value). Continuous across every border, >= 0 for values >= 0.
+void StarFill::smoothAt(const float *perTile, int stride, int comps, uint32_t tile, double u, double v, double *out) const
+{
+    const double s = (u * (1.0 - u)) * (v * (1.0 - v));
+    const double w[4] = {(1.0 - u) * (1.0 - v), u * (1.0 - v), (1.0 - u) * v, u * v};
+    for (int k = 0; k < comps; ++k)
+    {
+        const double n = perTile[static_cast<size_t>(tile) * stride + k];
+        double g[4];
+        for (int c = 0; c < 4; ++c)
+        {
+            const uint32_t *o = &corner_[(static_cast<size_t>(tile) * 4 + c) * 3];
+            const double a = perTile[static_cast<size_t>(o[0]) * stride + k], b = perTile[static_cast<size_t>(o[1]) * stride + k];
+            double total = n + a + b, least = std::min(n, std::min(a, b)), tiles = 3.0;
+            if (o[2] != kNoTile)
+            {
+                const double d = perTile[static_cast<size_t>(o[2]) * stride + k];
+                total += d;
+                least = std::min(least, d);
+                tiles = 4.0;
+            }
+            g[c] = std::min(total / tiles, 1.8 * least);
+        }
+        const double gm = (g[0] + g[1] + g[2] + g[3]) * 0.25;
+        const double bil = g[0] * w[0] + g[1] * w[1] + g[2] * w[2] + g[3] * w[3];
+        if (n >= gm) out[k] = bil + (n - gm) * (36.0 * s);
+        else out[k] = bil * (1.0 - std::min(2.25 * (gm - n) / gm, 1.0) * (16.0 * s));
+    }
 }
 
 // The density of one (tile, bin) in stars per tile over the tile's (u, v): continuous across every tile border and

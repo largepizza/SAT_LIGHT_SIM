@@ -138,6 +138,7 @@ struct FrameMeta
     std::vector<photo::TruthStreak> streaks;
     std::vector<photo::TruthStar> stars;
     double starLimit = 99.0;
+    std::vector<satphoto::HeaderCard> lightCards; // ExposureFrame::lightCards
     photo::SensorParams sp;
     std::string file; // the sub's FITS name in the folder; empty = not written as it is made
 };
@@ -246,6 +247,9 @@ photo::FitsHeader headerOf(const FrameMeta &m, int kind, const CameraSettings &s
         h.setInt("YBAYROFF", 0);
         h.setString("ROWORDER", "BOTTOM-UP");
     }
+    for (const satphoto::HeaderCard &c : m.lightCards) // what light the frame holds, its background and limit
+        c.kind == 0 ? h.setString(c.key, c.s, c.comment)
+                    : c.kind == 1 ? h.setReal(c.key, c.v, c.comment) : c.kind == 2 ? h.setBool(c.key, c.v != 0.0, c.comment) : h.setInt(c.key, (long long)c.v, c.comment);
     wcsOf(m).writeCards(h);
     return h;
 }
@@ -1302,6 +1306,7 @@ void SatelliteSim::photoPoll(VulkanContext &ctx)
             m.lonDeg = std::atan2(u.y, u.x) / kRadP;
             m.heightM = F.observerRadiusM - satphot::kEarthRadiusM;
             m.starLimit = F.starLimitMagV;
+            m.lightCards = F.lightCards;
             // The sensor (photo::SensorParams). The sky and the sources are already in the electrons: skyEPerS = 0.
             // A binned pixel is bin x bin native ones summed off the chip: dark and full well x bin^2, read noise x bin,
             // and the gain x bin^2 so the sum keeps the ADC's range.

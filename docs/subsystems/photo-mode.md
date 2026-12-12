@@ -1637,13 +1637,14 @@ command `sensorscene` (`hdoc.py sensorscene`).
   | The air's glow (natural 22.0 mag/arcsec^2), the city dome, the Moon's scatter, the beams' sky glow | the scene render: the sky model `sat_sky.frag SKY_SENSOR` adds for sky rays, behind the clouds' transmittance. The flat `sensor_bg` grid is **not** drawn (`sceneOwnsSky`) |
   | Twilight | the scene render's own scatter (10 to 30 x too bright, "Open" above); the model's twilight ramp is off in the render |
   | Clouds, terrain, sea, city lights on the ground, aurora, Moon-lit and sky-lit surfaces | the scene render |
-  | The Milky Way's diffuse light, the zodiacal light, the gegenschein | the scene render (`scenemw`, `scenezod`) |
+  | The Milky Way's diffuse light | Gaia's counts less the stars the exposure draws (`scenemw=counts`, `SatelliteSimPhotoStarlight.cpp`), added to the render's sky directions x extinction, behind terrain and clouds; the render leaves the eye's panorama out ("What an exposure's light adds up to" below) |
+  | The zodiacal light, the gegenschein | the scene render (`scenezod`) |
   | Stars to the exposure's limit, the fill, globulars' stars | the star providers (`SatelliteSimPhotoSky.cpp`), x extinction x `sceneTransmit` |
   | Galaxies, planetaries, globulars' smooth remainder | the deep-sky rasters, x `sceneTransmit` at the object's centre at mid-exposure |
   | Planets, test sources, satellites | their providers, x `sceneTransmit` (a satellite per segment, at its middle) |
 
-  Unresolved starlight is counted once: the Milky Way's light is the render's, the catalogue and fill stars are drawn
-  to the limit on top (the fill's stars below the limit are skipped, not smeared into a glow).
+  Starlight is counted once: what the star providers draw is left out of the diffuse light, and what they skip
+  (fainter than the list's cut or under the limit) is in it ("What an exposure's light adds up to" below).
   `scene=0`, `bg=0` or a set `sky=<mag>` leave the scene out (the phase-1 exposure: `sensor_bg` with the model or the set
   value, nothing in front of the sources). A render that cannot start (an HQ photo or cinematic owns the frame, the
   Potato / Planetarium sky tiers, the full sky pipelines not built yet) falls back to the flat model for that
@@ -1733,8 +1734,8 @@ command `sensorscene` (`hdoc.py sensorscene`).
   2026-12-12): dark-site zenith (`widefield` binned, 10 s, Milky Way and zodiacal light off) 46.84 e-/px against the
   model's 45.60 = 21.951 against 21.980 mag/arcsec^2 (-0.029, limit 0.2; the scene off: +0.000; 45.39 e-/px =
   21.985, +0.005, since the background is no longer x the dust layer's transmittance); with the Milky Way
-  and the zodiacal light 103.4 e-/px (21.09: the gate's zenith is at the gegenschein and near the winter Milky Way;
-  information). A V = 8 star: scene on / off 0.990 (limit 2 %; the cloud march's 0.990). The terrain's edge in a
+  and the zodiacal light 103.4 e-/px (21.09 with the eye's panorama; 21.40 since the Milky Way is Gaia's counts less
+  the drawn stars, 2026-12-12: the gate's zenith is at the gegenschein and near the winter Milky Way; information). A V = 8 star: scene on / off 0.990 (limit 2 %; the cloud march's 0.990). The terrain's edge in a
   `landscape` frame over the Sierra against the alpha of a separate `sensorscene render`: median 0.50 px, 90 %
   within 1.1 px over 59 columns (limit 4.1 px = 1.5 render pixels + 2; 0.39 / 1.2 px over 40 columns when the
   town's lamps had halos: 19 more columns have dark ground at their foot now). The row needs the sky bright down
@@ -1749,3 +1750,91 @@ command `sensorscene` (`hdoc.py sensorscene`).
 - **Control** (seam 4, plain fields of `PhotoState`): `wantScene`, `sceneMilkyWay`, `sceneZodiacal`, `sceneOcclude`,
   `sceneSplit` (-1 auto, 0, 1), `sceneSettleFrames`, `sceneMaxAgeS`; read-outs `sceneJson()` (`sensor state` ->
   `scene`), `scenePending()` (a render is running: show "rendering the scene"), `sceneOwnsSky()`.
+
+### What an exposure's light adds up to (`SatelliteSimPhotoStarlight.cpp`, `tools/harness/sensor_light_gate.py`; 2026-12-12)
+
+- **The sum, with everything on** (the defaults; each source's own gate holds its part):
+
+  | Light | Source | Counted once because |
+  |---|---|---|
+  | Stars brighter than the list's cut and over the limit | the tiles (real to G 12, the fill to G 21) or HYG | drawn as points; left out of the diffuse light |
+  | Stars fainter than the cut or under the limit, Gaia G 8 to 21 | `star_counts.bin` x the share of each half-magnitude bin under the limit (the fill's slope inside it) | the same limit and cut as the list, per bin at the bin's mean colour |
+  | Starlight past G 21 (the tail) | a geometric series from the G 18 bin at the counts' own ratio (at most 0.8 per half magnitude), less what the table holds past G 18.5 | not in any catalogue |
+  | Diffuse galactic light | 0.20 x the direction's starlight (G 8 up + tail; Leinert et al. 1998, 20 to 30 % at low latitudes, as remembered) | not in any catalogue |
+  | The galactic poles' tail + DGL (3.7 S10 = 26.4 mag/arcsec^2) | taken OFF the diffuse light everywhere (never below zero) | the natural sky (22.0) is a sky measured between the stars of deep images at high latitude: it holds them, as it holds the zodiacal light's pole (77 S10) |
+  | Air glow, city dome, Moon scatter, zodiacal light, terrain, clouds | the scene render | the eye's Milky Way panorama is left out of the render (`kPhotoSceneNoMilkyWay`) |
+  | Emission nebulae, H-alpha underlay | `SatelliteSimPhotoNebula.cpp` | not in the star counts; the panorama's nebulae are no longer in the frame |
+  | Galaxies, globulars' smooth light | the deep-sky rasters | globulars' own stars are out of the counts (remove_globulars) |
+
+- **Why not the panorama.** The eye's Milky Way (`8k_stars_milky_way.jpg` through `darkSkySurfMag`, 0.05 -> 21.0
+  mag/arcsec^2 at 0.85 mag per decade) is a stretched photograph of ALL the Galaxy's light: drawn stars on top of it
+  counted every star twice, and its floor reads 22.5 mag/arcsec^2 at the galactic poles where Gaia's stars to G 21 give
+  24.6 and all of the starlight from G 8 down about 23.7. The counts carry no nebulae, the Magellanic Clouds only as
+  Gaia resolves them (the tail adds a little), no Andromeda (the deep-sky catalogue has it). `scenemw=panorama` is
+  the old way, for an A/B; without `star_counts.bin` the panorama is used and `scene.starlight.note` says so.
+- **How it reaches the frame.** The per-tile values (`kComps` floats a tile, built in 70 to 95 ms when the
+  instrument, the limit or the cut changes: twice per exposure with the scene, for the model's limit and then the
+  render's; a sequence's later sub with the same limit reuses them; adding them to a render takes 28 to 34 ms) are made smooth across tile borders by
+  the fill's own construction (`StarFill::smoothAt`: nodes = the corner means capped at 1.8 x the least, a bump or a
+  dip that keeps each tile's integral), sampled on a 4-px grid of the render, x the air's extinction, and added to the
+  render's sky part as it is (behind the clouds' transmittance, nothing on terrain), before it is rastered. Nothing
+  below a tile (0.9 degrees) is known: a dark lane narrower than that is not in it, as in the fill.
+- **The limit uses the exposure's own background.** With the scene wanted, `skyBegin` stops after the limit, the cut
+  and the starlight table (`sky.limit.list_waits_for_scene`); the scene hook samples its render over the field (9 x 7
+  points at mid-exposure, + the starlight not yet added), and the skip rule takes the lowest tenth of the field's sky
+  (no star the darkest part shows is dropped), the reported `mag_5sigma` its median; `sky_model_e_px_s` /
+  `mag_5sigma_model` are the flat model's beside them, `sky_fraction` the share of the points that are sky (behind
+  terrain is no background at all). A render that fails builds the list at the first batch with the model. The
+  nebula layers and the underlay are not in that background yet (a narrowband exposure on an H-alpha region reads
+  its limit over the continuum sky only).
+- **The account** (`sensor state` -> `scene.starlight.field`, a centred field static on the sky): stars drawn +
+  diffuse + the poles' offset against the real tier's own stars in the field (drawn or not) + the table's light from
+  the tier's end down + tail + DGL; `ratio_sigma_one_draw` = the fill's Poisson scatter (a small field's fill stars are
+  one draw of the counts). Measured (2026-05-16 08:30 UTC from 32.2 N, new Moon; `sct8` 30 s window 0.19 deg^2,
+  `landscape` binned 10 s 7126 deg^2, equatorial):
+
+  | Field (l, b) | sct8: total S10(V)/deg^2, diffuse share, ratio | landscape: total, cut, diffuse share, ratio |
+  |---|---|---|
+  | pole (108, 90) | 42.5 (23.71 mag/arcsec^2), 2.1 %, 1.010 | 52.0 (23.49), G 14.9 noise, 7.9 %, 1.003 |
+  | mid (96, 30) | 51.7 (23.50), 7.5 %, 1.098 (one draw) | 114.5 (22.63), G 13.5 count, 28.9 %, 1.010 |
+  | plane (67, 0) | 505.8 (21.02), 13.7 %, 0.987 | 137.0 (22.44), G 13.0 count, 38.5 %, 1.011 |
+
+  Integrated starlight in the literature (as remembered, not looked up: Roach & Gordon 1973, Leinert et al. 1998):
+  about 40 to 60 S10(V) at the galactic poles, about 100 averaged over the sky, several hundred to over 1000 in the
+  bright plane. The table's all-sky mean from G 8 down is 66 S10 + tail 0.8 + DGL 13; the stars brighter than G 8
+  add the rest. In a frame: the sct8 plane field's background median with the diffuse light on less off reads
+  0.0104 e-/px/s against the starlight's 0.0108 (x the air 0.809 and the dust layer) (-4 %).
+- **`pushInst`'s `dt`, every caller** (audited 2026-12-12): the sky provider's static stars pass the exposure and its
+  per-batch segments the batch's time; `emit` (the HYG fallback, planets, test sources through `addPoint`) passes the
+  batch's time for a source that stays put and the sub-step's own `dt` per segment; satellites pass each segment's
+  sub-step `dt` (both were the default, `min(subStepS, exposureS)`, which a live exposure's shorter sub-steps do not
+  match); globulars' and open clusters' stars are the sky provider's. Left on the default: the sky provider's
+  per-sub-step segments of a moving star (`SatelliteSimPhotoSky.cpp`, where `photo/perf` is changing how trailed stars
+  are drawn) and `SourceBatch::addSegment` (no caller). Gate rows: a tracked 60 s `sct8` frame with each provider alone
+  (the sky provider, HYG with `deep=0`, two test stars at V 3 and 6) and `landscape` satellites alone, 20 s: the PSF
+  budget's `threshold_scale` stays 1 in all four (wide 105 / 0 / 16 / 90, demoted 0). Not checked: that the rows would
+  have failed on the old code (the bug's frame was 300 s on M27).
+- **The reported limit is the PSF's, measured in exported FITS** (gate rows `limit`, `sct8` 30 s window, scene on,
+  Milky Way from the counts; 8 test stars per magnitude at `maglim=-0.5 / 0 / +0.5`, the matched filter's template the
+  star's own noise-free profile, the noisy sub from `sensor cam export`): with the Gaussian footprint (4 pi (sigma^2 +
+  1/12) = 78 px) a star at the reported `mag_5sigma` read S/N 3.51 (pole) / 3.52 (plane): the limit was 0.38 mag too
+  faint. `mag_5sigma` now uses the pupil PSF core's noise-equivalent area (`psfNoiseAreaPx`, `sky.limit.
+  psf_noise_area_px`: 116.5 px on `sct8` at 2 arcsec seeing): 4.23 / 4.24 at the limit (6.42 / 3.15 at -0.5 / +0.5 against
+  7.92 / 3.15 expected for 5), i.e. still 0.18 mag optimistic: the clouds-v2 dust layer's 0.927 (not in the limit's
+  transmission) and the source's sub-pixel phase (the area is for a centred source). The S/N measured in the FITS agrees
+  with the noise-free prediction in every row (within 3 standard errors), the filter's scatter at 400 blank places is
+  0.93 / 0.99 of the noise model, and the pixel noise z = (raw - noise-free) / sqrt(signal + dark t + read^2) has
+  std 0.9998 (`sct8`, median signal 11.2 e-) / 0.9967 (`landscape` fixed, Bayer, 827 e-). The skip rule keeps the
+  Gaussian footprint (it draws stars down to slightly fainter than the PSF would justify, never fewer). On a dark
+  field the scene's sky is the model's to 2 % (0.372 against 0.366 e-/px/s at the pole, 0.350 against 0.336 on the
+  plane at 0.19 deg^2 with the stars drawn to G 21), so the limit moves 0.01 to 0.02 mag on `sct8`; on `landscape`
+  (cut at G 13 to 15) 0.05 mag.
+- **Exports with the scene on** (gate rows `export`): the WCS of an equatorial `sct8` frame (17 stars to V 14) 0.027 px
+  RMS, a fixed `landscape` Bayer frame 0.28 px (79 stars); the truth streak of a V 0.4 satellite on its ridge within
+  0.25 px; every file verifies; the light cards carry `LMILKYWY = 'counts'`, `SKYFROM`, `SKYLEV0` and `MAGLIM0` equal
+  to `sensor state`'s.
+- **Open**: the nebula layers and the H-alpha underlay are not in the limit's background (a narrowband frame on an
+  H II region overstates its depth); the dust layer's transmittance is not in the limit; satellite-rate tracking with
+  the scene (`track=sat`), a star's dimming by a cloud of known transmittance, and the colour of the scene's grey sky
+  against the providers' B-V 0.65 sources were not run; the starlight table is built twice per scene exposure (once for
+  the model's limit so the render can be planned).

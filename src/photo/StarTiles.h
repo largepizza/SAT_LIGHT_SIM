@@ -87,6 +87,8 @@ double separationDeg(const double a[3], const double b[3]); // chord form, exact
 // A tile and a position inside it (u, v in [0, 1); 0.5, 0.5 is the centre) -> the sky.
 void tileToSky(int level, uint32_t tile, double u, double v, double &raDeg, double &decDeg);
 uint32_t skyToTile(int level, double raDeg, double decDeg);
+// The same, with the position inside the tile (u, v in [0, 1], tileToSky's).
+uint32_t skyToTileUv(int level, double raDeg, double decDeg, double &u, double &v);
 double tileRadiusDeg(int level); // bounding radius of any tile about its centre
 // The tile one step (dx, dy in -1, 0, 1) away in face coordinates (x = the even bits of the nested index, y = the
 // odd bits), across face borders; -1 where there is none (the diagonal at one of the 8 three-face vertices).
@@ -205,6 +207,13 @@ class StarFill
         }
     };
     Density density(uint32_t tile, int bin) const;
+    uint32_t npix() const { return npix_; }
+    double colMean(uint32_t tile, int bin) const; // the bin's mean BP - RP
+    double binSlope(uint32_t tile, int bin) const { return slope(tile, bin); } // the stars' slope inside the bin (counts ~ 10^(a G))
+    // A per-tile quantity (the first `comps` of `stride` floats per tile, >= 0) at a place inside a tile, as a field that is continuous
+    // across every tile border and integrates to each tile's own value: density()'s construction. The unresolved
+    // starlight of an exposure is drawn through it (SatelliteSimPhotoStarlight.cpp).
+    void smoothAt(const float *perTile, int stride, int comps, uint32_t tile, double u, double v, double *out) const;
     // Gaia's count of sources with brightLimit <= G < faintLimit over the whole tiles a cone touches, per square
     // degree: the density a renderer can use to decide between drawing stars and a smooth glow.
     double densityPerSqDeg(double raDeg, double decDeg, double radiusDeg, double brightLimit,

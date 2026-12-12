@@ -16,6 +16,11 @@
 #include "SatelliteSim.h"
 #include "photo/Instrument.h"
 
+namespace photo
+{
+class StarFill;
+}
+
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
@@ -309,6 +314,14 @@ struct FramePointing
     double paDeg = 0;             // position angle of image-up, north through east (= roll when equatorial)
 };
 // A finished exposure. The pointers and vectors are valid during the hook's call only.
+struct HeaderCard // one FITS card the exposure hands the camera: kind 0 string, 1 real, 2 bool, 3 integer
+{
+    std::string key;
+    int kind = 0;
+    std::string s;
+    double v = 0.0;
+    std::string comment;
+};
 struct ExposureFrame
 {
     uint64_t serial = 0;                    // counts exposures
@@ -332,6 +345,7 @@ struct ExposureFrame
     std::vector<TruthStreak> streaks;       // every satellite that crossed the target, brightest first
     std::vector<TruthStar> stars;           // fixed sources inside the target brighter than starLimitMagV
     double starLimitMagV = 99.0;
+    std::vector<HeaderCard> lightCards;     // the light sources on, the background, the limit (PhotoState::lightCards)
 };
 // Called once per finished exposure, from PhotoState::deliverFrame (never inside command recording): the harness
 // `sensor expose` calls it when the exposure is done; a UI calls PhotoState::finishExposure. With no hook registered
@@ -501,7 +515,16 @@ struct SatelliteSim::PhotoState
     uint32_t skyStarCap = 2000000u;
     bool skyDrawOnce = true;    // a source static on the sensor is one splat per stepped exposure (off: per batch, the A/B)
     bool deepOwnsStars = false; // this exposure's stars come from the tiles: the built-in HYG provider draws none
-    void skyBegin(SatelliteSim &sim);  // begin(): the limit (sourceLimitRate), then the exposure's star list and objects
+    // begin(): the limit (sourceLimitRate), then the exposure's star list and objects. With the scene wanted the
+    // list waits (finish = false stops after the limit, the cut and the starlight table): the limit is then taken
+    // again from the background the exposure really has (skyBg*, set by the scene hook when its render is in) and
+    // the list is built by skyFinish, before the first batch at the latest.
+    void skyBegin(SatelliteSim &sim, bool finish = false);
+    void skyFinish(SatelliteSim &sim); // the deferred list, once (the scene hook when ready; addBatch otherwise)
+    // The background over the field as the exposure has it, electrons / px / s per band: the lowest tenth of its
+    // sky (the skip rule must hold in the darkest part) and the median (the 5-sigma limit that is reported).
+    bool skyBgValid = false;
+    double skyBgLow[3] = {0, 0, 0}, skyBgMedian[3] = {0, 0, 0}, skyBgSkyFraction = 1.0;
     nlohmann::json skyJson() const;    // `sensor state` -> "sky"
     harness::Status harnessSky(SatelliteSim &sim, harness::Active &a); // `sensor sky ...`
     static void registerSkySources();  // the provider, after the built-in four
@@ -555,6 +578,26 @@ struct SatelliteSim::PhotoState
     // transmittance elsewhere, 1 with no scene (or outside the render).
     double sceneTransmit(const glm::dvec3 &dirEci, double t) const;
     nlohmann::json sceneJson() const;                        // `sensor state` -> "scene"
+    // ── The starlight this exposure does not draw as stars (SatelliteSimPhotoStarlight.cpp; photo-mode.md "What an
+    // exposure's light adds up to") ── The Milky Way's diffuse light = Gaia's counts (star_counts.bin) less the stars
+    // the exposure draws, + the counts' tail + the dust-scattered light; the scene render then leaves the eye's
+    // panorama out. sceneStarlightCounts = false (or no count table) is the panorama under the drawn stars, as before.
+    struct Starlight;
+    std::shared_ptr<Starlight> starlight;
+    bool sceneStarlightCounts = true;
+    // skyBegin: the table (null: none), whether stars are drawn at all, the list's cut in G, the per-band rate limit
+    // and where the real tier ends (the fill begins).
+    void starlightBuild(const photo::StarFill *fill, bool starsDrawn, double gCut, const double limitRate[3], double tierG);
+    bool starlightReady() const;
+    void starlightAt(const glm::dvec3 &dirEci, double u[3]) const; // u per band, above the atmosphere
+    void starlightComps(const glm::dvec3 &dirEci, double diffuse[3], double *all = nullptr) const;
+    // skyBegin, once the list is built: the drawn stars' electrons / s per band, every real-tier star's (drawn or not),
+    // the real tier's V light in 10th-magnitude stars, over the list's field -> scene.starlight.field.
+    void starlightAccount(double fieldDeg2, const double resolved[3], const double realAll[3], double realV10, size_t stars);
+    nlohmann::json starlightJson() const;                          // `sensor state` -> scene.starlight
+    // The FITS cards that record what light an exposure holds and its background and limit (SatelliteSimPhotoStarlight.cpp).
+    std::vector<satphoto::HeaderCard> lightCards() const;
+    double psfNoiseAreaPx() const; // the PSF core's noise-equivalent area (0: not built), for the reported limit
 
     const photo::Instrument &cur() const { return instruments[(size_t)inst]; }
     int bands() const { return (int)cur().bands.size(); }

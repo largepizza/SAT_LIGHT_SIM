@@ -439,11 +439,17 @@ struct SatelliteSim::PhotoState::Sky
     struct Limit
     {
         double nEffPx = 0.0;                    // the footprint: 4 pi (sigma^2 + 1/12) pixels
+        double nEffPsfPx = 0.0;                 // the PSF's noise-equivalent area (psfNoiseAreaPx; nEffPx before it is built)
         double skyRate[3] = {0, 0, 0};          // electrons / px / s at the boresight
         double noiseE[3] = {0, 0, 0};           // 1 sigma inside the footprint over the exposure
         double limitRate[3] = {0, 0, 0};        // electrons / s at the sensor below which a source is skipped
         double magNoise[3] = {99, 99, 99};      // that as a magnitude in the band, above the atmosphere at the boresight
-        double mag5Sigma[3] = {99, 99, 99};     // the 5-sigma point-source limit by the same noise (for comparison)
+        double mag5Sigma[3] = {99, 99, 99};     // the 5-sigma point-source limit over the field's median background
+        double skyModel[3] = {0, 0, 0};         // the flat model sky at the boresight, electrons / px / s
+        double skyMedian[3] = {0, 0, 0};        // the field's median background (the model without a render)
+        double mag5Model[3] = {99, 99, 99};     // the 5-sigma limit the model sky alone would give
+        bool measured = false;                  // skyRate / skyMedian are the scene render's level over the field
+        double skyFraction = 1.0;               // of the field's sample points, the share that is sky
         double transmission = 1.0;              // the atmosphere at the boresight
         double gNoise = 99.0;                   // the Gaia G that holds every star above the noise limit
         double gLimit = 99.0;                   // what the star list was cut at (min of noise, catalogue, count)
@@ -469,6 +475,7 @@ struct SatelliteSim::PhotoState::Sky
     uint64_t serial = 0;
     int batches = 0;
     bool built = false;
+    bool deferred = false; // the list waits for the scene render's background (skyFinish)
     photo::SkyField field;
     double epochYear = 2000.0;
     size_t nReal = 0, nFill = 0, nDsoStars = 0, nStatic = 0, nSkippedFaint = 0, nThinned = 0, thinnedTiles = 0;
@@ -534,10 +541,17 @@ void SatelliteSim::PhotoState::Sky::load(SatelliteSim &sim)
 }
 
 // The limit, then the sources of this exposure. Called at the end of begin(): t0, the tracking and the PSF are set.
-void SatelliteSim::PhotoState::skyBegin(SatelliteSim &sim)
+void SatelliteSim::PhotoState::skyFinish(SatelliteSim &sim)
+{
+    if (sky && sky->deferred && sky->serial == serial) skyBegin(sim, true);
+}
+
+void SatelliteSim::PhotoState::skyBegin(SatelliteSim &sim, bool finish)
 {
     if (!sky) sky = std::make_shared<Sky>();
     Sky &S = *sky;
+    if (!finish) skyBgValid = false;
+    S.deferred = false;
     const photo::Instrument &I = cur();
     const int nb = bands();
     S.serial = serial;
@@ -569,6 +583,10 @@ void SatelliteSim::PhotoState::skyBegin(SatelliteSim &sim)
     Sky::Limit L;
     L.transmission = std::pow(10.0, -0.4 * atmExtinctionMag(fm.obsEci, Bm.z, 0.0, kExt));
     L.nEffPx = 4.0 * kPiP * (sigmaPx * sigmaPx + 1.0 / 12.0);
+    // The reported 5-sigma limit uses the PSF's own noise-equivalent area (the pupil PSF is wider than the Gaussian:
+    // sct8 158 px against 78); the skip rule keeps the Gaussian footprint (it draws a little more, never less).
+    const double nPsf = psfNoiseAreaPx();
+    L.nEffPsfPx = nPsf > 0.0 ? nPsf : L.nEffPx;
     double lum = 0.0;
     if (wantSky)
     {
@@ -581,15 +599,25 @@ void SatelliteSim::PhotoState::skyBegin(SatelliteSim &sim)
             lum = (double)sim.starSkyLum((float)bearing, (float)std::max(enu.z, 0.0));
         }
     }
+    // The background: the flat model at the boresight until the scene render is in, then what the render holds
+    // over the field (skyBg*, SatelliteSimPhotoSceneHook.cpp): the lowest tenth of its sky for the skip rule (no
+    // star is dropped that the darkest part of the frame would show), the median for the 5-sigma limit.
+    L.measured = skyBgValid;
+    L.skyFraction = skyBgValid ? skyBgSkyFraction : 1.0;
     for (int b = 0; b < nb; ++b)
     {
-        L.skyRate[b] = I.skyElectronsPerPxSec(0.0, b, bin) * lum;
-        const double perPx = (L.skyRate[b] + I.darkEPerS * bin * bin) * T + I.readNoiseE * I.readNoiseE * bin * bin;
-        L.noiseE[b] = std::sqrt(L.nEffPx * perPx);
+        L.skyModel[b] = I.skyElectronsPerPxSec(0.0, b, bin) * lum;
+        L.skyRate[b] = skyBgValid ? skyBgLow[b] : L.skyModel[b];
+        L.skyMedian[b] = skyBgValid ? skyBgMedian[b] : L.skyModel[b];
+        auto noiseOf = [&](double sky, double area) {
+            return std::sqrt(area * ((std::max(sky, 0.0) + I.darkEPerS * bin * bin) * T + I.readNoiseE * I.readNoiseE * bin * bin));
+        };
+        L.noiseE[b] = noiseOf(L.skyRate[b], L.nEffPx);
         L.limitRate[b] = limitFraction * L.noiseE[b] / T;
         const double r0 = I.pointElectronsPerSec(0.0, b) * L.transmission;
         L.magNoise[b] = -2.5 * std::log10(L.limitRate[b] / r0);
-        L.mag5Sigma[b] = -2.5 * std::log10(5.0 * L.noiseE[b] / T / r0);
+        L.mag5Sigma[b] = -2.5 * std::log10(5.0 * noiseOf(L.skyMedian[b], L.nEffPsfPx) / T / r0);
+        L.mag5Model[b] = -2.5 * std::log10(5.0 * noiseOf(L.skyModel[b], L.nEffPsfPx) / T / r0);
     }
     sourceLimitRate = L.limitRate[0];
     // The Gaia G that holds every star above the limit in some band, whatever its colour, with no extinction.
@@ -610,6 +638,9 @@ void SatelliteSim::PhotoState::skyBegin(SatelliteSim &sim)
     if (!wantStars || !(wantDeepStars || wantDso))
     {
         S.lim.reason = "off";
+        // No stars are drawn: all of the starlight is diffuse (the table is opened for that alone).
+        if (sceneWanted() && sceneMilkyWay && sceneStarlightCounts) S.load(sim);
+        starlightBuild(S.fill.isOpen() ? &S.fill : nullptr, false, -99.0, S.lim.limitRate, S.fill.isOpen() ? S.fill.mag0() : 8.0);
         return;
     }
     S.load(sim);
@@ -683,6 +714,20 @@ void SatelliteSim::PhotoState::skyBegin(SatelliteSim &sim)
     }
     S.lim.gLimit = gCut;
     S.lim.reason = reason;
+    // What these stars leave undrawn is the exposure's diffuse starlight (SatelliteSimPhotoStarlight.cpp). Without
+    // the tiles the built-in provider draws the HYG stars (V 8.5) whatever the limit.
+    {
+        const double none[3] = {0.0, 0.0, 0.0};
+        starlightBuild(S.fill.isOpen() ? &S.fill : nullptr, true, haveTiles ? gCut : 8.5, haveTiles ? S.lim.limitRate : none,
+                       haveTiles ? (double)S.tiles.limitG() : 8.5);
+    }
+
+    // The list waits for the scene render: its background sets the limit (skyFinish runs this again).
+    if (!finish && sceneWanted())
+    {
+        S.deferred = true;
+        return;
+    }
 
     // ── The stars ──
     const double q0 = nowMsSky();
@@ -707,10 +752,18 @@ void SatelliteSim::PhotoState::skyBegin(SatelliteSim &sim)
         S.nReal = n.real;
         S.nFill = n.fill;
         S.srcs.reserve(stars.size());
+        double drawnE[3] = {0, 0, 0}, realE[3] = {0, 0, 0}, realV10 = 0.0; // the light account (starlightAccount)
         for (const photo::SkyStar &s : stars)
         {
             Sky::Src o;
-            if (!ratesOf(s.v, s.bv, o.rate))
+            const bool keep = ratesOf(s.v, s.bv, o.rate);
+            for (int k = 0; k < 3; ++k)
+            {
+                if (keep) drawnE[k] += o.rate[k];
+                if (!(s.flags & photo::kSkyStarFill)) realE[k] += o.rate[k];
+            }
+            if (!(s.flags & photo::kSkyStarFill)) realV10 += std::pow(10.0, -0.4 * ((double)s.v - 10.0));
+            if (!keep)
             {
                 ++S.nSkippedFaint;
                 if (s.flags & photo::kSkyStarFill) --S.nFill;
@@ -726,6 +779,7 @@ void SatelliteSim::PhotoState::skyBegin(SatelliteSim &sim)
             o.isStatic = 0;
             S.srcs.push_back(o);
         }
+        if (S.fieldStatic && centred) starlightAccount(S.lim.fieldDeg2, drawnE, realE, realV10, stars.size());
     }
     S.queryMs = nowMsSky() - q0;
 
@@ -1293,8 +1347,11 @@ nlohmann::json SatelliteSim::PhotoState::skyJson() const
             for (int b = 0; b < nb; ++b) a.push_back(v[b]);
             return a;
         };
-        j["limit"] = {{"footprint_px", L.nEffPx}, {"sky_e_px_s", arr(L.skyRate)}, {"noise_e", arr(L.noiseE)},
+        j["limit"] = {{"footprint_px", L.nEffPx}, {"psf_noise_area_px", L.nEffPsfPx}, {"sky_e_px_s", arr(L.skyRate)}, {"noise_e", arr(L.noiseE)},
                       {"limit_rate_e_s", arr(L.limitRate)}, {"mag_noise_limit", arr(L.magNoise)}, {"mag_5sigma", arr(L.mag5Sigma)},
+                      {"sky_from", L.measured ? "scene render (lowest tenth of the field's sky; mag_5sigma at its median)" : "model sky at the boresight"},
+                      {"sky_model_e_px_s", arr(L.skyModel)}, {"sky_median_e_px_s", arr(L.skyMedian)},
+                      {"mag_5sigma_model", arr(L.mag5Model)}, {"sky_fraction", L.skyFraction}, {"list_waits_for_scene", S.deferred},
                       {"transmission", L.transmission}, {"g_noise_limit", L.gNoise}, {"g_cut", L.gLimit},
                       {"catalogue_end_g", L.catalogueEndG}, {"cut_by", L.reason}, {"field_deg2", L.fieldDeg2},
                       {"expected_stars", L.expectedStars}};
