@@ -5777,7 +5777,7 @@ void SatelliteSim::buildSettingsPhotometryRows(const UIInput &inp, UIRenderer &u
         // Twilight half of the same gate. "Twilight end" is the one to reach for first: it is the
         // solar depression at which the sky is considered fully dark, so it directly sets how long
         // after sunset dark-sky features come out (18 deg = real astronomical twilight).
-        {tx(Txt::SldTwilightSkyMag), &darkSkyTwilightMag0, 8.0f, 20.0f, 0.25f, "%.1f", 14},
+        {tx(Txt::SldTwilightSkyMag), &darkSkyTwilightMag0, 4.0f, 20.0f, 0.25f, "%.1f", 14},
         {tx(Txt::SldTwilightEndDeg), &darkSkyTwilightEndDeg, 0.0f, 30.0f, 0.5f, "%.1f", 15},
         {tx(Txt::SldTwilightAniso), &darkSkyTwilightAniso, 0.0f, 8.0f, 0.25f, "%.2f", 16},
         {tx(Txt::SldMwFadeInS), &mwFadeInTimeS, 0.0f, 120.0f, 1.0f, "%.1f", 17},

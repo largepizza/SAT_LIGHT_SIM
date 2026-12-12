@@ -8466,11 +8466,13 @@ private:
     // darkSkyTwilightMag() in shaders/include/darksky.glsl for the model and why the old
     // nightFactorEff ramp alone was not enough (it stops suppressing anything with the sun only
     // 11.5 deg down, and is the same in every direction).
-    float darkSkyTwilightMag0 = 12.0f;   // sky brightness with the sun ON the horizon (mag/arcsec^2)
-    float darkSkyTwilightEndDeg = 18.0f; // solar depression at which the sky reaches pristine — the
-                                         // real end of astronomical twilight, and the main knob for
+    // 2026-12-12: fitted to the rendered scatter with photo mode's radiance probe (darksky.glsl kTwilightShape; were
+    // 12 / 18 / 3 on a straight ramp, 5 to 7 magnitudes darker than the sky drawn through twilight).
+    float darkSkyTwilightMag0 = 5.4f;    // the zenith's brightness with the sun ON the horizon (mag/arcsec^2)
+    float darkSkyTwilightEndDeg = 24.0f; // solar depression at which the twilight is gone (the rendered scatter still
+                                         // doubles the natural sky at 18 deg) — the main knob for
                                          // "how long after sunset does the Milky Way appear"
-    float darkSkyTwilightAniso = 3.0f;   // magnitudes the antisolar sky is darker than the solar side
+    float darkSkyTwilightAniso = 1.0f;   // magnitudes the antisolar point is darker than the Sun's
     // Temporal easing, now applied to the DOME (the gate's input) rather than to a final
     // visibility scalar — so the hysteresis still smooths a flight over a city boundary without
     // flattening the per-direction/per-sample structure the gate exists to produce.

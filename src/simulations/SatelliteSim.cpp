@@ -18221,7 +18221,8 @@ float SatelliteSim::starSkyLum(float bearingRad, float mu) const
     const float bElF = 0.25f / (std::max(mu, 0.0f) + 0.25f);
     const float bRawDir = std::max(bRawAz * (bElF * bElF), k.beamIsoRaw);
     const float Lbeam = k.beamAtmFrac * bRawDir * 4.0f * exp2f(-kPsfK * 18.0f);
-    return k.Lp * (1.0f + skyglowRatioAt(bearingRad, mu)) + k.twL0 * exp2f(kPsfK * darkSkyTwilightAniso * prox) + k.Lmoon + Lbeam;
+    const float hz = 1.0f - glm::clamp(mu, 0.0f, 1.0f); // the low sky's twilight (darksky.glsl kTwilightHorizonMag = 1.8)
+    return k.Lp * (1.0f + skyglowRatioAt(bearingRad, mu)) + k.twL0 * exp2f(kPsfK * (darkSkyTwilightAniso * prox + 1.8f * hz * hz)) + k.Lmoon + Lbeam;
 }
 
 // ─── updateLightPollutionDome ────────────────────────────────────────────────
@@ -18429,11 +18430,15 @@ void SatelliteSim::updateStars()
     const float kPsfK = 1.3287712f;   // 0.4 * log2(10)
     const float Lp = exp2f(-kPsfK * 22.0f);
     const float sunElDeg = glm::degrees(std::asin(std::clamp(sunDirENU.w, -1.0f, 1.0f)));
-    const float twT = glm::clamp(-sunElDeg / std::max(darkSkyTwilightEndDeg, 0.1f), 0.0f, 1.0f);
-    const float twBase = glm::mix(darkSkyTwilightMag0, 26.0f, twT);
+    // (darksky.glsl darkSkyTwilightMag term for term: the table fitted to the rendered scatter, 2026-12-12)
+    static const float kTwilightShape[9] = {0.0f, 0.092f, 0.262f, 0.444f, 0.525f, 0.645f, 0.773f, 0.922f, 1.0f};
+    const float twT = glm::clamp(-sunElDeg / std::max(darkSkyTwilightEndDeg, 0.1f), 0.0f, 1.0f) * 8.0f;
+    const int twI = std::min((int)twT, 7);
+    const float twBase = glm::mix(darkSkyTwilightMag0, 26.0f, glm::mix(kTwilightShape[twI], kTwilightShape[twI + 1], twT - (float)twI));
     // (twilight and moonlight are the AIR's light: none above it. From orbit with the Sun up the twilight sky gated
     // every star out — 2026-10-28, the inertial comet views from 80,000 km showed no stars)
-    const float twL0 = atmFrac * exp2f(-kPsfK * (twBase + 0.5f * darkSkyTwilightAniso)); // at prox = 0 (antisolar)
+    // (the anisotropy is measured from the zenith, whose prox is 0.5 + 0.5 sin(Sun's elevation): twBase is the zenith's)
+    const float twL0 = atmFrac * exp2f(-kPsfK * (twBase + darkSkyTwilightAniso * (0.5f + 0.5f * glm::normalize(glm::vec3(sunDirENU)).z))); // at prox = 0 (antisolar), overhead
     const float Lmoon = atmFrac * (moonBrightStar + snSkyBright) * exp2f(-kPsfK * 18.0f);
     // Reflect-Orbital tropospheric beam skyglow (2026-12-06, issue_20261206_221629):
     // fades out above the troposphere (10..25 km) so stratospheric/orbital views never carve a dark vertical
