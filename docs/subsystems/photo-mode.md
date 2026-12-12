@@ -231,6 +231,23 @@ Part of the subsystem notes (`docs/subsystems/`, map in `AGENTS.md` §4). Do not
 | Trail 40 s, core tier | -0.0000 % | 0.5 % |
 | `newt8` spikes: 4 found, worst angle from 0 / 90 / 180 / 270 | 0.008 deg | 1 deg |
 | `rubin` spikes: 4 found, worst angle from 45 / 135 / 225 / 315 | 0.081 deg | 1 deg |
+| Faint (V = 18, core tier) star's electrons, corner / centre | -0.0000 % of 10.4096 | 0.5 % |
+
+- The centroid rows prove the kernel sits on the source at both phases; they do not test an asymmetric offset
+  (0.3, 0.7), where the bilinear step between the three phases per axis is what is being trusted.
+- **`sensor_gate.py` with the pupil PSF** (same day; every row passes): star V = 10 in r = 24 px -1.84 % (limit 2 %:
+  the aperture misses the real halo, 0.60 % of it beyond the wide box); equatorial 60 s star -0.53 %, fixed 10 s
+  trail -0.60 % and the satellite rows -0.34 % over the whole image (the energy beyond the wide box, less what the
+  far wings drew); sky, drift, smear and the two lengths unchanged (-0.0074 px, -0.32 px). With the Gaussian these
+  flux rows were -0.0004 % by construction.
+- **Cost**, `landscape` whole sensor (3000 x 2000 at bin 2), fixed, 30 s at 0.5 s, twilight (Sun -15 deg), az 250
+  alt 50: 19,788 satellite streaks, 1.08 M segments, 0.68 M star instances. Gaussian 394 ms; pupil 583 / 597 ms
+  (two runs, same launch): 1,681,764 core, 78,448 wide, 150 far-wing instances, 1,019,725 candidates demoted by
+  the budget (threshold x 64). The 4096 x 4000 window on the same sky (16,399 streaks): 408 ms against 460-478 ms.
+  This is not the 27,844-streak frame of the phase-1 table (its time and pointing are not recorded).
+- **Compute path** (`sensor set accum=compute`): the V = 2 `sct8` star with its wide kernel and far wings gives the
+  blend path's total (26,102,185.95 e-) and r = 64 aperture to every digit printed. The full gate has not been run
+  with `--accum compute`.
 
 ### Satellites (`sat_orbit.comp -DSAT_STATS -DSAT_SENSOR` -> `sat_orbit_sensor.comp.spv`)
 
