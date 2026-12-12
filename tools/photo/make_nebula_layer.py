@@ -1,48 +1,63 @@
 #!/usr/bin/env python3
 """
-make_nebula_layer.py - a calibrated emission layer for a showpiece nebula (photo mode, workstream F, 2026-12-11).
-Prototype: M42 in H-alpha.
+make_nebula_layer.py - the calibrated emission layers of the showpiece nebulae (photo mode, workstreams F and N,
+2026-12-11 / 12): data/dso_nebula_layers.json -> assets/dso/nebulae/ (manifest.json + one 16-bit PNG per object
+per line, plus a 4 x 4 binned overview of each).
 
-    python tools/photo/make_nebula_layer.py                 # M42; downloads into build/dso_cache/layers/m42_halpha/
-    python tools/photo/make_nebula_layer.py --name m8_halpha --ra 270.92 --dec -24.38 --fov 1.5
+    python tools/photo/make_nebula_layer.py                    # download what is missing, build everything
+    python tools/photo/make_nebula_layer.py --only veil m42    # rebuild two objects (the manifest keeps the rest)
+    python tools/photo/make_nebula_layer.py --download-only    # fill build/dso_cache/layers/ and stop
+    python tools/photo/make_nebula_layer.py --no-download      # build from the cache only
 
-The layer is LINEAR PHYSICAL SURFACE BRIGHTNESS in Rayleighs (1 R = 1e6 / (4 pi) photons cm^-2 s^-1 sr^-1; at
+Run it in a venv with numpy, scipy and Pillow (build/dso_venv). Resumable: every cutout and star list is a file in
+build/dso_cache/layers/<id>/ (not committed); a built object's float layers and manifest entry stay in
+build/dso_layers/<id>/, where tools/photo/check_nebula_layers.py finds them.
+
+A layer is LINEAR PHYSICAL SURFACE BRIGHTNESS in Rayleighs (1 R = 1e6 / (4 pi) photons cm^-2 s^-1 sr^-1; at
 H-alpha 2.409e-7 erg cm^-2 s^-1 sr^-1 = 5.661e-18 erg cm^-2 s^-1 arcsec^-2), not a picture: photo mode turns it into
-electrons with  e-/px/s = I[R] * (1e10 / 4 pi) * pixel_solid_angle[sr] * A_eff[m^2] * tau * QE * T_filter(656.3 nm).
+electrons with  e-/px/s = I[R] * (1e10 / 4 pi) * pixel_solid_angle[sr] * A_eff[m^2] * tau * QE * T_filter(line).
+The stored format, its decode formula and its WCS are written into the manifest (MANIFEST_HEAD below) and read
+back by tools/photo/nebula_layers.py, the reference reader.
 
 PIPELINE ("a calibrated survey sets the absolute scale, a higher-resolution image supplies the morphology"):
-  1. Cutouts on ONE tangent-plane grid from CDS hips2fits (no reprojection code here): the calibration survey over a
-     wide field, the morphology image over the same wide field (coarse) and over the layer field (fine).
-  2. Scale transfer. The morphology image is smoothed to the calibration survey's beam and fitted against it,
-     cal = gain * morph + offset, ONLY over pixels the calibration survey can be trusted in (--cal-range, default
-     30-300 R, and at least 2.5 beams away from anything brighter than 3x that): the camera-lens surveys SATURATE in bright cores (SHASSA clips near 9.5 kR, the Finkbeiner
-     composite reads 5 kR at the Trapezium where the truth at its 6' beam is ~80 kR), so totals must never be
-     matched - the faint, linear skirt carries the scale and the linear high-resolution image carries it inwards.
-  3. layer = gain * morph_fine + offset.
-  4. Catalogue stars are removed: the app draws stars itself, so a star left in the layer is counted twice. Every
-     Gaia DR3 star brighter than --star-limit (the photo mode's shipped star tier) is tested for a compact residual
-     against its surroundings and, where one stands out, the disc is replaced by a smooth fill from the pixels
-     around it. A continuum-subtracted narrowband image has few residuals; a broadband or unsubtracted one has all
-     of them, and the same step handles both.
-  5. Checks: the integrated flux in apertures, against the extinction-free H-alpha flux that the published radio
-     free-free flux density of the nebula implies (the observed value must sit below it by a plausible extinction);
-     a plateau test (many pixels within 3% of the peak = the morphology source itself clips); --compare prints
-     every reachable calibrated survey's integrals side by side.
+  1. Cutouts on ONE tangent-plane grid from CDS hips2fits (no reprojection code here): the calibration survey
+     (Finkbeiner composite) over a wide field at 1 arcmin, the morphology H-alpha over the same wide field at
+     30 arcsec, and every line of the morphology source over the layer field at the layer's pixel.
+  2. Scale transfer (H-alpha). The morphology image is smoothed to the calibration survey's 6 arcmin beam and
+     fitted against it, cal = slope * morph + offset, ONLY over pixels the calibration survey can be trusted in
+     (30 - 300 R, else 10 - 300 R, and at least 2.5 beams away from anything brighter than 3 x that): the
+     camera-lens surveys SATURATE in bright cores (SHASSA clips near 9.5 kR, the composite reads 5 kR at the
+     Trapezium where the truth at its beam is ~80 kR), so totals must never be matched. The fit needs a lever arm:
+     the fitted pixels must span 30 R and 6 x the scatter. A field too faint for that (a planetary nebula at high
+     latitude) takes the median slope of the fitted objects of the same source, and says so in its metadata.
+  3. layer = slope * morph + offset for H-alpha. [OIII] and [SII] have no calibrated all-sky survey: they take the
+     source's own line scale (NSNS: reference-star photometry relative to its WHAM-calibrated H-alpha, stated
+     +-30%) times the H-alpha slope, with no offset (NSNS takes their zero from the darkest sky within ~3 deg).
+  4. Stars, pass 1 (catalogue): every Gaia DR3 star brighter than G 12 (the shipped star tier) is tested for a
+     compact residual against its surroundings and, where one stands out, the disc is refilled from around it.
+  5. Stars, pass 2 (blind detection, confirmed): the app also draws faint stars statistically below G 12, so
+     residuals of fainter stars would be counted twice as well. Compact roundish outliers are detected with no
+     catalogue, and refilled only where a Gaia G 12 - 15 star can have left them (see blind_point_sources: on
+     shape alone the detector eats real knots).
+  6. Per line the manifest records the fit (slope, offset, RMS, pixels), clipping (plateau area and its flux
+     fraction), both star passes' counts, the noise floor and the background.
 
-WHAT THE M42 BUILD SHOWS (2026-12-11): Finkbeiner and NSNS agree to 1% at 30-100 R and the transfer gain is 0.90;
-above ~300 R the Finkbeiner / SHASSA / VTSS maps fall away (ratio 0.21 above 10 kR). The layer holds 0.94 R sr
-(2.25e-7 erg cm^-2 s^-1) inside 30', 0.66 of the 1.41 R sr that 374 Jy at 1.42 GHz implies without extinction:
-mean A(H-alpha) 0.45 mag. NSNS itself clips at ~1.4e5 R over the central 11 arcmin^2, so that total is a lower
-limit and the Trapezium core needs a deeper-well source (HST mosaics, matched patch by patch).
+WHAT THE BUILD SHOWS (2026-12-12; numbers in docs/subsystems/photo-mode.md, "Deep-sky objects"):
+  - NSNS / Finkbeiner slopes sit near 0.9 wherever there is 30 - 300 R emission to fit.
+  - NSNS clips, at a level that differs from field to field: 1.4e5 R in M42's H-alpha (but 4.4e5 R is recorded in
+    its [OIII]), 6.6e3 R and 1.4e4 R in M27's H-alpha and [OIII].
+  - NSNS's own point-source subtraction removes compact nebulae: M57 is a hole. Its continuum HiPS ("vc") is
+    star-subtracted too, so it can neither confirm stars nor serve as the star-bearing image of the WCS check.
 
-SOURCES AND LICENCES (the trail of the default M42 build; nothing downloaded is committed):
+SOURCES AND LICENCES (nothing downloaded is committed; the built layers are):
   calibration  Finkbeiner (2003, ApJS 146, 407) all-sky H-alpha composite of WHAM + VTSS + SHASSA, 6' FWHM, Rayleighs.
                CDS HiPS "CDS/P/Finkbeiner" (ODbL-1.0). SHASSA: Gaustad et al. 2001, PASP 113, 1326 (NSF-supported);
                VTSS: Dennison et al. 1998, PASA 15, 147; WHAM: Haffner et al. 2003, ApJS 149, 405 (NSF-funded).
-  morphology   Northern Sky Narrowband Survey DR0.2, H-alpha (continuum removed, linear, itself scaled to WHAM),
-               Stefan Ziegenbalg, http://www.simg.de/nebulae3/dr0_2 - CC BY-NC-SA 4.0. NON-COMMERCIAL and
-               SHARE-ALIKE: a layer built from it carries the same licence. That is acceptable for a prototype and
-               needs the user's decision before anything ships (see the workstream's findings).
+  morphology   Northern Sky Narrowband Survey DR0.2 (H-alpha 656.3 nm / 3.5 nm, [OIII] 500.7 / 4 nm, [SII] 671.7 +
+               673.0 / 4 nm; continuum and point sources removed, linear, Rayleighs), Stefan Ziegenbalg,
+               http://www.simg.de/nebulae3/dr0_2 - CC BY-NC-SA 4.0. NON-COMMERCIAL and SHARE-ALIKE: a layer built
+               from it carries the same licence (assets/dso/nebulae/LICENSE.txt). The app is free, so they ship.
+               The six objects south of its -16 deg limit use SHASSA's continuum-subtracted H-alpha (48" pixels).
   stars        Gaia DR3 (ESA/Gaia/DPAC; "This work has made use of data from the European Space Agency (ESA)
                mission Gaia, processed by the Gaia Data Processing and Analysis Consortium (DPAC)").
   cutouts      CDS hips2fits (Boch et al. 2020, ASPC 527, 121); HiPS: Fernique et al. 2015, A&A 578, A114.
@@ -53,6 +68,7 @@ import json
 import math
 import os
 import sys
+import time
 import urllib.parse
 import urllib.request
 
@@ -61,6 +77,7 @@ from scipy import ndimage
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
+sys.path.insert(0, HERE)
 UA = {"User-Agent": "dso-catalog-tool/1.0"}
 HIPS2FITS = "https://alasky.cds.unistra.fr/hips-image-services/hips2fits"
 GAIA_TAP = "https://gea.esac.esa.int/tap-server/tap/sync"
@@ -137,6 +154,37 @@ def gaia_stars(cache, ra, dec, radius, glim):
     return np.array(rows).reshape(-1, 3)
 
 
+def gaia_field(cache, ra, dec, fov, glim):
+    """Gaia DR3 stars brighter than glim over the square field. One query per HEALPix level-6 pixel, as a
+    source_id range: that is the archive table's primary key and scans at about 1 M rows/s, where a cone or a
+    box with a magnitude cut runs into the anonymous 60 s limit in the Milky Way (tools/photo/gaia_tap.py).
+    Cached. Returns rows of (ra, dec, G)."""
+    import gaia_tap
+    import healpix
+    path = os.path.join(cache, "gaia_dr3_field_g%g_%g.csv" % (glim, fov))
+    if not os.path.isfile(path):
+        rows = []
+        for pix in healpix.query_disc(6, ra, dec, fov * 0.7072 + 0.05):
+            lo, hi = gaia_tap.id_range(6, int(pix))
+            text = gaia_tap.tap_sync("SELECT ra,dec,phot_g_mean_mag FROM gaiadr3.gaia_source_lite WHERE "
+                                     "source_id>=%d AND source_id<%d AND phot_g_mean_mag<%g" % (lo, hi, glim))
+            got = [r for r in text.strip().split("\n")[1:] if r]
+            if len(got) >= gaia_tap.ROW_CAP - 1:
+                raise RuntimeError("Gaia query hit the row cap (%d rows)" % len(got))
+            rows += got
+        with open(path + ".part", "w", encoding="ascii", newline="\n") as f:
+            f.write("ra,dec,phot_g_mean_mag" + "\n" + "\n".join(rows) + "\n")
+        os.replace(path + ".part", path)
+    with open(path, encoding="ascii") as f:
+        rows = [(float(r["ra"]), float(r["dec"]), float(r["phot_g_mean_mag"])) for r in csv.DictReader(f)
+                if r["phot_g_mean_mag"]]
+    a = np.array(rows).reshape(-1, 3)
+    if len(a):                                                    # keep the square field plus a small margin
+        x, y = sky_to_pix(a[:, 0], a[:, 1], ra, dec, 1.0 / 3600.0, 2)
+        a = a[(np.abs(x) < (fov / 2.0 + 0.03) * 3600.0) & (np.abs(y) < (fov / 2.0 + 0.03) * 3600.0)]
+    return a
+
+
 def sky_to_pix(ra, dec, ra0, dec0, scale_deg, n):
     """Gnomonic (TAN) projection onto the hips2fits grid: 0-based (x, y), y up = north, x right = WEST."""
     a, d, a0, d0 = np.radians(ra), np.radians(dec), math.radians(ra0), math.radians(dec0)
@@ -169,7 +217,7 @@ def scale_transfer(cal, morph_wide, k, beam_fwhm_px, lo, hi):
     g, o = 1.0, 0.0
     for _ in range(4):
         if ok.sum() < 200:
-            return 0.0, 0.0, float("nan"), int(ok.sum()), [], sm
+            return 0.0, 0.0, float("nan"), int(ok.sum()), [], sm, ok
         x, y = sm[ok], cal[ok]
         A = np.vstack([x, np.ones_like(x)]).T
         (g, o), *_ = np.linalg.lstsq(A, y, rcond=None)
@@ -181,11 +229,15 @@ def scale_transfer(cal, morph_wide, k, beam_fwhm_px, lo, hi):
         m = (sm >= b0) & (sm < b1)
         if m.sum() >= 5:
             table.append((b0, b1, int(m.sum()), float(np.median(cal[m] / sm[m]))))
-    return float(g), float(o), rms, int(ok.sum()), table, sm
+    return float(g), float(o), rms, int(ok.sum()), table, sm, ok
 
 
-def remove_stars(img, xs, ys, mags, glim, sigma_cut=4.0):
-    """Replace compact residuals at catalogue star positions by a smooth fill. Returns (image, report)."""
+def remove_stars(img, xs, ys, mags, glim, sigma_cut=4.0, floor=0.0, px_arcsec=6.0, holes_only=False):
+    """Replace compact residuals at catalogue star positions by a smooth fill. Returns (image, report).
+    The disc is sized on the sky (15 - 54 arcsec radius, at least 1.5 px). holes_only: refill only residuals
+    BELOW their surroundings. That is for coarse pixels (SHASSA, 48 arcsec), where the exciting star sits on the
+    one pixel that is also the nebula's peak: with both signs the pass replaced the core of the Trifid and
+    punched discs into Carina and the Cat's Paw (2026-12-12). A subtraction hole is never the nebula."""
     out = img.copy()
     n = img.shape[0]
     mask = np.zeros(img.shape, bool)
@@ -197,15 +249,17 @@ def remove_stars(img, xs, ys, mags, glim, sigma_cut=4.0):
         if not (14 <= xi < n - 14 and 14 <= yi < n - 14):
             continue
         tested += 1
-        r_ap = float(np.clip(2.5 + 0.9 * (glim - g), 2.5, 9.0))             # px: brighter star, wider disc
+        r_ap = float(np.clip((2.5 + 0.9 * (glim - g)) * 6.0 / max(px_arcsec, 6.0), 1.5, 9.0))   # px
         cut = img[yi - 14:yi + 15, xi - 14:xi + 15]
         ann = cut[(rr > r_ap + 1.0) & (rr <= r_ap + 5.0)]
         bg = np.median(ann)
-        sig = 1.4826 * np.median(np.abs(ann - bg)) + 1e-9
+        sig = max(1.4826 * np.median(np.abs(ann - bg)), floor) + 1e-9
         core = cut[rr <= 1.5].mean()
         # a residual: stands out of the local structure, or is a hole / spike of over half the local level
         # (continuum subtraction leaves HOLES at bright stars)
-        if abs(core - bg) > sigma_cut * sig or abs(core - bg) > 0.5 * abs(bg):
+        if holes_only and core >= bg:
+            continue
+        if abs(core - bg) > sigma_cut * sig or (abs(core - bg) > 0.5 * abs(bg) and abs(core - bg) > 2.0 * sig):
             disc = rr <= r_ap
             mask[yi - 14:yi + 15, xi - 14:xi + 15] |= disc
             flagged.append((float(x), float(y), float(g), float((core - bg) / sig)))
@@ -234,37 +288,103 @@ def apertures(img, scale_arcmin, radii, bg):
     return [float((img[r <= R] - bg).sum() * scale_arcmin ** 2) for R in radii]
 
 
-# The calibrated H-alpha surveys reachable as CDS HiPS (label, id, factor to Rayleighs, pixels across --wide-fov).
-SURVEYS = [
-    ("Finkbeiner composite (6')", "CDS/P/Finkbeiner", 1.0, 1),
-    ("SHASSA continuum-subtracted (0.8', dR)", "CDS/P/SHASSA/FL", 0.1, 2),
-    ("SHASSA H-alpha raw (0.8', dR)", "CDS/P/SHASSA/H", 0.1, 2),
-    ("VTSS continuum-corrected (1.6')", "CDS/P/VTSS/HaCC", 1.0, 1),
-    ("WHAM (1 deg beam)", "ov-gso/P/WHAM", 1.0, 1),
-    ("NSNS DR0.2 H-alpha (5\")", "simg.de/P/NSNS/DR0_2/halpha", 1.0, 2),
-]
+def noise_floor(img):
+    """The fluctuation at 10 - 50 arcsec scales in the quietest tenth of the field (32 px blocks): a band-pass,
+    because the surveys' pixels are smoothed and the pixel-to-pixel difference understates the noise."""
+    d = ndimage.gaussian_filter(img, 1.5) - ndimage.gaussian_filter(img, 8.0)
+    h, w = img.shape
+    bs = 32
+    nby, nbx = max(1, h // bs), max(1, w // bs)
+    blk = np.abs(d[:nby * bs, :nbx * bs]).reshape(nby, bs, nbx, bs).transpose(0, 2, 1, 3).reshape(nby, nbx, -1)
+    return float(np.percentile(1.4826 * np.median(blk, axis=2), 10.0))
 
 
-def compare_surveys(cache, ra, dec, fov):
-    """Aperture integrals of every reachable calibrated survey on the wide field (R arcmin^2, background from the
-    annulus at 0.83-0.98 of the half-field removed): how far the surveys agree, and where each one saturates."""
-    half = fov * 30.0
-    radii = [r for r in (3.0, 6.0, 10.0, 20.0, 30.0, 60.0) if r < 0.8 * half]
-    print("  %-40s %6s %8s  %s" % ("survey", "bg R", "max R", "  ".join("r<%g'" % r for r in radii)))
-    for label, hips, k, mult in SURVEYS:
-        try:
-            img, sc = cutout(cache, "cmp_" + hips.replace("/", "_").replace(".", "_"), hips, ra, dec, fov,
-                             int(round(fov * 60.0)) * mult)
-        except Exception as e:                                  # outside the survey, or the service refused
-            print("  %-40s unavailable (%s)" % (label, str(e)[:60]))
-            continue
-        img = img * k
-        n = img.shape[0]
-        y, x = np.indices(img.shape)
-        r = np.hypot(x - (n / 2.0 - 1.0), y - (n / 2.0 - 1.0)) * sc * 60.0
-        bg = float(np.nanmedian(img[(r > 0.83 * half) & (r < 0.98 * half)]))
-        ints = [float(np.nansum(img[r <= R] - bg) * (sc * 60.0) ** 2) for R in radii]
-        print("  %-40s %6.0f %8.0f  %s" % (label, bg, np.nanmax(img), "  ".join("%.2e" % v for v in ints)))
+def compact_mask(img, floor, sigma_cut, max_area, max_extent, positive_only=False):
+    """Compact, roundish outliers of a 7x7 median (the shape of a star or its subtraction residual)."""
+    res = img - ndimage.median_filter(img, size=7, mode="nearest")
+    h, w = img.shape
+    bs = 32
+    nby, nbx = max(1, h // bs), max(1, w // bs)
+    blk = np.abs(res[:nby * bs, :nbx * bs]).reshape(nby, bs, nbx, bs).transpose(0, 2, 1, 3).reshape(nby, nbx, -1)
+    sig_b = np.maximum(1.4826 * np.median(blk, axis=2), floor) + 1e-9
+    sig = ndimage.zoom(sig_b, (h / nby, w / nbx), order=1, mode="nearest")[:h, :w]
+    if sig.shape != img.shape:
+        sig = np.pad(sig, ((0, h - sig.shape[0]), (0, w - sig.shape[1])), mode="edge")
+    det = (res if positive_only else np.abs(res)) > sigma_cut * sig
+    lab, nlab = ndimage.label(det)
+    keep = np.zeros(nlab + 1, bool)
+    if nlab:
+        area = ndimage.sum(det, lab, index=np.arange(1, nlab + 1))
+        for idx, sl in enumerate(ndimage.find_objects(lab)):
+            bh, bw = sl[0].stop - sl[0].start, sl[1].stop - sl[1].start
+            keep[idx + 1] = (area[idx] <= max_area and max(bh, bw) <= max_extent
+                             and min(bh, bw) * 2 >= max(bh, bw) and area[idx] >= 0.45 * bh * bw)
+    return lab, keep, res
+
+
+STAR_PEAK_R_G13 = 900.0     # an UNSUBTRACTED G = 13 star in a 3.5 - 4 nm filter at 9 arcsec FWHM: about 460 photons
+                            # s^-1 m^-2 nm^-1 x 3.5 nm over 92 arcsec^2, in Rayleighs. A residual is a fraction of it.
+
+
+def star_limit_map(shape, xs, ys, mags, radius=2):
+    """Per pixel, the largest residual a faint star there can have left: half its unsubtracted peak (0 = no star).
+    A compact feature brighter than that on a star's position is a knot of the nebula, not the star."""
+    lim = np.zeros(shape)
+    xi, yi = np.rint(xs).astype(int), np.rint(ys).astype(int)
+    val = 0.5 * STAR_PEAK_R_G13 * 10.0 ** (-0.4 * (np.asarray(mags) - 13.0))
+    for dy in range(-radius, radius + 1):
+        for dx in range(-radius, radius + 1):
+            if dx * dx + dy * dy > radius * radius:
+                continue
+            x, y = xi + dx, yi + dy
+            ok = (x >= 0) & (x < shape[1]) & (y >= 0) & (y < shape[0])
+            np.maximum.at(lim, (y[ok], x[ok]), val[ok])
+    return lim
+
+
+def blind_point_sources(img, floor, star_lim, sigma_cut=6.0, max_area=24, max_extent=7):
+    """Blind pass: the detection uses no catalogue (a compact, roundish residual of either sign that stands out
+    of a 7x7 median by sigma_cut local sigmas; 'local sigma' is the MAD of the residual in 32 px blocks, never
+    below `floor`), but a detection is refilled only where a faint star (Gaia G 12 - 15) can have left it: its
+    peak sits within 2 px of the star and is no larger than half the star's own unsubtracted peak (`star_lim`).
+    That confirmation is what keeps real knots: on shape alone the detector takes 14% of M27's [SII] and 1.4%
+    of its H-alpha (2026-12-12), because a planetary's knots look exactly like star residuals; position alone
+    still takes 1.2% (a tenth of that field lies within 2 px of a G < 15 star); and the survey's continuum
+    image cannot confirm either (it is star-subtracted and contains the nebula).
+    Returns (image, report)."""
+    lab, keep, res = compact_mask(img, floor, sigma_cut, max_area, max_extent)
+    nlab = int(keep.sum())
+    on_star = np.zeros(len(keep), bool)
+    if nlab:
+        idx = np.arange(1, len(keep))
+        pos = ndimage.maximum_position(np.abs(res), lab, idx)           # each detection's peak pixel
+        py, px = np.array(pos, int).T
+        amp = np.abs(res[py, px])
+        on_star[1:] = (star_lim[py, px] > 0.0) & (amp <= star_lim[py, px])
+    on_star &= keep
+    mask = on_star[lab]
+    kept = int(on_star.sum())
+    out = img
+    rep = {"compact_detections": nlab, "removed": kept, "kept_no_star": nlab - kept, "masked_px": 0, "flux_removed_fraction": 0.0,
+           "abs_flux_changed_fraction": 0.0}
+    if kept:
+        mask = ndimage.binary_dilation(mask, iterations=1)
+        valid = (~mask).astype(float)
+        fill = img.copy()
+        left = mask.copy()
+        for s in (2.0, 4.0, 8.0):
+            wgt = ndimage.gaussian_filter(valid, s)
+            f = ndimage.gaussian_filter(img * valid, s) / np.maximum(wgt, 1e-6)
+            todo = left & (wgt > 0.05)
+            fill[todo] = f[todo]
+            left &= ~todo
+            if not left.any():
+                break
+        out = np.where(mask, fill, img)
+        tot = float(np.abs(img).sum()) + 1e-9
+        rep.update(masked_px=int(mask.sum()), flux_removed_fraction=float((img - out).sum() / tot),
+                   abs_flux_changed_fraction=float(np.abs(img - out).sum() / tot))
+    return out, rep
 
 
 def radio_to_halpha(s_jy, nu_ghz, te=9000.0):
@@ -278,150 +398,399 @@ def radio_to_halpha(s_jy, nu_ghz, te=9000.0):
     return s_jy / jy_per_r_sr
 
 
-def log_png(img, lo, hi):
-    t = np.clip(np.log(np.maximum(img, lo) / lo) / math.log(hi / lo), 0.0, 1.0)
-    return (255.0 * t).astype(np.uint8)[::-1]                                # north up, east left
+# ------------------------------------------------------------------------------------------------ the batch
+LINES = {                                   # line -> (label, wavelength nm)
+    "halpha": ("H-alpha", 656.28),
+    "oiii": ("[OIII] 5007", 500.68),
+    "sii": ("[SII] 6716+6731", 672.4),
+}
+SOURCES = {
+    # morphology HiPS per line, factor to the source's own Rayleighs, usable resolution (arcsec), the Gaia G
+    # limit of the blind pass's confirmation (12 = none below the catalogue pass: at 48 arcsec pixels a G < 15
+    # mask would cover the field), licence tag
+    "nsns": {"hips": {"halpha": "simg.de/P/NSNS/DR0_2/halpha", "oiii": "simg.de/P/NSNS/DR0_2/oiii",
+                      "sii": "simg.de/P/NSNS/DR0_2/sii"},
+             "unit": 1.0, "resolution": 10.0, "blind_g": 15.0, "licence": "CC BY-NC-SA 4.0"},
+    "shassa": {"hips": {"halpha": "CDS/P/SHASSA/FL"},
+               "unit": 0.1, "resolution": 48.0, "blind_g": 12.0, "clip_raw": 9500.0, "holes_only": True, "licence": "SHASSA terms (see LICENSE.txt)"},
+}
+CAL_HIPS, CAL_BEAM = "CDS/P/Finkbeiner", 6.0
+ENC_B, ENC_Q = 0.002, 0.5                    # log step (fraction) and faint-end step in units of the noise floor
+OVERVIEW = 4                                 # the overview image is the layer binned by this factor
+
+
+def grid_n(fov, scale):
+    return int(round(fov * 3600.0 / scale / 4.0)) * 4
+
+
+def wide_fov(fov):
+    return max(4.0, fov + 2.0)
+
+
+def fetch(cache, tag, hips, ra, dec, fov, n, tries=3):
+    """One cached hips2fits cutout: (array [row 0 = south], CDELT deg, (CRPIX1, CRPIX2) 1-based)."""
+    path = os.path.join(cache, "%s_%.5fdeg_%d.fits" % (tag, fov, n))
+    if not os.path.isfile(path):
+        q = urllib.parse.urlencode({"hips": hips, "width": n, "height": n, "fov": "%.7f" % fov, "projection": "TAN",
+                                    "coordsys": "icrs", "ra": ra, "dec": dec, "format": "fits"})
+        for attempt in range(tries):
+            try:
+                with urllib.request.urlopen(urllib.request.Request(HIPS2FITS + "?" + q, headers=UA), timeout=600) as r:
+                    body = r.read()
+                if body[:6] != b"SIMPLE":
+                    raise RuntimeError("hips2fits did not return FITS for %s: %r" % (hips, body[:120]))
+                break
+            except Exception as e:                                  # noqa: BLE001 - retried, then reported
+                if attempt == tries - 1:
+                    raise
+                time.sleep(5.0 * (attempt + 1))
+        with open(path + ".part", "wb") as f:
+            f.write(body)
+        os.replace(path + ".part", path)
+    a, h = read_fits(path)
+    return a, abs(float(h["CDELT1"])), (float(h["CRPIX1"]), float(h["CRPIX2"]))
+
+
+def star_fov(fov, n, n_sub):
+    """The field of an n_sub-pixel cutout on the SAME pixel grid as the n-pixel layer (TAN: scale = 2 tan(fov/2)/n)."""
+    return 2.0 * math.degrees(math.atan(n_sub / n * math.tan(math.radians(fov / 2.0))))
+
+
+STAR_HIPS = "CDS/P/DSS2/red"                # a star-bearing image on the layer's grid, for the WCS check only
+
+
+def star_sub(n):
+    return min(n, 640)
+
+
+def jobs_for(obj):
+    """Every download an object needs: (tag, hips, fov, n)."""
+    src = SOURCES[obj["source"]]
+    n = grid_n(obj["fov"], obj["scale"])
+    wf = wide_fov(obj["fov"])
+    ncal = int(round(wf * 60.0))
+    jobs = [("cal", CAL_HIPS, wf, ncal), ("halpha_wide", src["hips"]["halpha"], wf, ncal * 2)]
+    for line, hips in src["hips"].items():
+        jobs.append((line, hips, obj["fov"], n))
+    ns = star_sub(n)
+    jobs.append(("dss", STAR_HIPS, star_fov(obj["fov"], n, ns), ns))
+    return jobs
+
+
+def download_all(objs, cache_root, workers=3):
+    from concurrent.futures import ThreadPoolExecutor
+    todo = []
+    for o in objs:
+        cache = os.path.join(cache_root, o["id"])
+        os.makedirs(cache, exist_ok=True)
+        for tag, hips, fov, n in jobs_for(o):
+            todo.append((o, cache, tag, hips, fov, n))
+
+    def one(t):
+        o, cache, tag, hips, fov, n = t
+        try:
+            fetch(cache, tag, hips, o["ra"], o["dec"], fov, n)
+            return "%s/%s ok" % (o["id"], tag)
+        except Exception as e:                                      # noqa: BLE001
+            return "%s/%s FAILED: %s" % (o["id"], tag, str(e)[:100])
+    with ThreadPoolExecutor(workers) as ex:
+        for msg in ex.map(one, todo):
+            print("  " + msg, flush=True)
+
+    def stars(o):
+        try:
+            gaia_field(os.path.join(cache_root, o["id"]), o["ra"], o["dec"], o["fov"], SOURCES[o["source"]]["blind_g"])
+            return "%s/gaia ok" % o["id"]
+        except Exception as e:                                      # noqa: BLE001
+            return "%s/gaia FAILED: %s" % (o["id"], str(e)[:100])
+    with ThreadPoolExecutor(workers) as ex:
+        for msg in ex.map(stars, objs):
+            print("  " + msg, flush=True)
+
+
+def encode(img, noise):
+    """Float Rayleighs -> uint16 codes. v = 0 is 'no data'; R = c + a (exp(b (v - 1)) - 1) for v >= 1."""
+    fin = np.isfinite(img)
+    c = float(np.floor(np.percentile(img[fin], 0.001) * 100.0) / 100.0)
+    a = float("%.6g" % (ENC_Q * max(noise, 1e-3) / ENC_B))
+    v = np.log1p(np.maximum(np.where(fin, img, c) - c, 0.0) / a) / ENC_B
+    code = np.clip(np.rint(v) + 1.0, 1.0, 65535.0)
+    code = np.where(fin, code, 0.0).astype(np.uint16)
+    return code, a, ENC_B, c, int((img[fin] < c).sum())
+
+
+def decode(code, a, b, c):
+    r = c + a * np.expm1(b * (code.astype(np.float64) - 1.0))
+    return np.where(code == 0, np.nan, r)
+
+
+def save_png16(path, code):
+    from PIL import Image
+    Image.fromarray(code[::-1].copy()).save(path, optimize=True)            # row 0 of the file = north
+
+
+def bin_mean(a, k):
+    h, w = a.shape
+    return a.reshape(h // k, k, w // k, k).mean(axis=(1, 3))
+
+
+def build_object(obj, cache_root, float_root, out_dir, median_gain=None):
+    """Build every line of one object. Returns its manifest entry, or raises."""
+    src = SOURCES[obj["source"]]
+    cache = os.path.join(cache_root, obj["id"])
+    n = grid_n(obj["fov"], obj["scale"])
+    wf = wide_fov(obj["fov"])
+    ncal = int(round(wf * 60.0))
+    ra, dec = obj["ra"], obj["dec"]
+    cal, cal_scale, _ = fetch(cache, "cal", CAL_HIPS, ra, dec, wf, ncal)
+    mw, _, _ = fetch(cache, "halpha_wide", src["hips"]["halpha"], ra, dec, wf, ncal * 2)
+    mw = mw * src["unit"]
+    # The fit, over 30 - 300 R. Three things must hold besides the scatter and the lever arm:
+    #  - the composite RESOLVES the field. It is SHASSA (or VTSS) at 6' where they exist and WHAM's 1 degree beam
+    #    elsewhere (most of the northern sky), and there a 6' fit is biased low (slopes 0.3 - 0.8) and means
+    #    nothing. Test: the 20' high-pass of both maps, taken over the fitted pixels only, must correlate
+    #    (0.97 - 0.99 where resolved, 0.1 - 0.8 where not; 2026-12-12).
+    #  - the slope is the same over 10 - 300 R, within 5%: a beam mismatch or partial coverage gives a slope
+    #    that depends on the range (Soul 0.69 / 0.82, Pacman 0.78 / 0.89, Wizard 0.77 / 0.93, IC 443 0.66 / 0.83).
+    fit, corr, fits = None, 0.0, []
+    beam_px = CAL_BEAM / (cal_scale * 60.0)
+    for lo, hi in ((30.0, 300.0), (10.0, 300.0)):
+        fits.append(scale_transfer(cal, mw, 2, beam_px, lo, hi))
+    g, o, rms, nfit, table, sm, used = fits[0]
+    if nfit >= 200 and g > 0.0 and rms <= 0.05 * 270.0:
+        s20 = 20.0 / (cal_scale * 60.0) / 2.3548
+        w = ndimage.gaussian_filter(used.astype(float), s20)
+        hc = cal - ndimage.gaussian_filter(np.where(used, cal, 0.0), s20) / np.maximum(w, 1e-3)
+        hs = sm - ndimage.gaussian_filter(np.where(used, sm, 0.0), s20) / np.maximum(w, 1e-3)
+        k = used & (w > 0.3)
+        corr = float(np.corrcoef(hc[k], hs[k])[0, 1]) if k.sum() > 100 else 0.0
+        span = float(np.percentile(sm[used], 98) - np.percentile(sm[used], 2)) * g
+        stable = fits[1][3] >= 200 and abs(fits[1][0] / g - 1.0) <= 0.05
+        if corr >= 0.9 and stable and span > max(6.0 * rms, 30.0):
+            fit = {"method": "linear fit to the Finkbeiner composite", "range_R": [30.0, 300.0], "slope": g,
+                   "offset_R": o, "rms_R": rms, "pixels": nfit, "span_R": span, "highpass_corr": corr,
+                   "slope_10_300": fits[1][0],
+                   "survey_over_morphology_by_bin": [[b0, b1, cnt, round(r, 4)] for b0, b1, cnt, r in table]}
+    if fit is None:
+        if median_gain is None:
+            raise RuntimeError("no usable scale fit in the %g deg field" % wf)
+        # No slope of its own: too little 10 - 300 R emission for a lever arm, or the composite is WHAM's 1 degree
+        # beam here. The source's own scale (NSNS is itself calibrated on WHAM) times the median slope of the
+        # fields the composite does resolve, with the offset that matches the composite's median.
+        g = median_gain
+        o = float(np.nanmedian(cal) - g * np.nanmedian(sm))
+        fit = {"method": "median slope of the fields the composite resolves (no fit here: too faint, or the "
+                         "composite does not resolve it)", "range_R": None, "highpass_corr": corr,
+               "rejected_slope_30_300": fits[0][0], "rejected_slope_10_300": fits[1][0],
+               "slope": g, "offset_R": o, "rms_R": float(np.nanstd(cal - (g * sm + o))), "pixels": 0}
+    g, o = fit["slope"], fit["offset_R"]
+
+    deep = gaia_field(cache, ra, dec, obj["fov"], src["blind_g"])
+    st = deep[deep[:, 2] < 12.0]
+    faint = deep[:, 2] >= 12.0
+    entry = {"id": obj["id"], "name": obj["name"], "catalog": obj["catalog"], "source": obj["source"],
+             "licence": src["licence"], "resolution_arcsec": max(src["resolution"], obj["scale"]),
+             "ra": ra, "dec": dec, "width": n, "height": n, "lines": {}}
+    os.makedirs(os.path.join(float_root, obj["id"]), exist_ok=True)
+    for line, hips in src["hips"].items():
+        morph, scale_deg, crpix = fetch(cache, line, hips, ra, dec, obj["fov"], n)
+        if abs(crpix[0] - n / 2.0) > 1e-6 or abs(crpix[1] - n / 2.0) > 1e-6:
+            raise RuntimeError("unexpected CRPIX %r from hips2fits" % (crpix,))
+        nodata = 1.0 - float(np.isfinite(morph).mean())
+        if nodata > 0.25:
+            raise RuntimeError("%s: %.0f%% of the field has no data" % (line, 100.0 * nodata))
+        hole = ~np.isfinite(morph)
+        raw = g * morph * src["unit"] + (o if line == "halpha" else 0.0)
+        work = np.where(hole, np.nanmedian(raw), raw)
+        xs, ys = sky_to_pix(st[:, 0], st[:, 1], ra, dec, scale_deg, n)
+        fx, fy = sky_to_pix(deep[faint, 0], deep[faint, 1], ra, dec, scale_deg, n)
+        star_lim = star_limit_map(morph.shape, fx, fy, deep[faint, 2]) * g
+        noise = noise_floor(work)
+        cat, rep_cat = remove_stars(work, xs, ys, st[:, 2], 12.0, floor=noise, px_arcsec=scale_deg * 3600.0,
+                                    holes_only=bool(src.get("holes_only")))
+        out, rep_blind = blind_point_sources(cat, noise, star_lim)
+        rep_blind["faint_stars"] = int(faint.sum())
+        rep_blind["star_mask_fraction"] = float((star_lim > 0).mean())
+        # what the blind pass did to the brightest compact structure (planetaries, M42's core)
+        smo = ndimage.gaussian_filter(cat, 3.0)
+        py, px = np.unravel_index(int(np.argmax(smo)), smo.shape)
+        yy, xx = np.ogrid[:n, :n]
+        r_core = min(5.0, 0.25 * obj["fov"] * 60.0) * 60.0 / (scale_deg * 3600.0)
+        core = (xx - px) ** 2 + (yy - py) ** 2 <= r_core ** 2
+        rep_blind["core_radius_arcmin"] = r_core * scale_deg * 60.0
+        rep_blind["core_flux_change_fraction"] = float((out[core].sum() - cat[core].sum()) / (abs(cat[core].sum()) + 1e-9))
+        rep_blind["core_masked_px"] = int((out[core] != cat[core]).sum())
+        layer = np.where(hole, np.nan, out)
+
+        fin = np.isfinite(layer)
+        peak = float(np.nanmax(layer))
+        plateau = fin & (layer >= 0.97 * peak)
+        edge = np.concatenate([layer[:20].ravel(), layer[-20:].ravel(), layer[:, :20].ravel(), layer[:, -20:].ravel()])
+        bg = float(np.nanmedian(edge))
+        total = float(np.nansum(layer - bg))
+        px_am2 = (scale_deg * 60.0) ** 2
+        top = np.sort(layer[fin], axis=None)[-20:]
+        clips = bool((top[-1] - top[0]) < 0.002 * top[-1] or plateau.sum() > 500)   # 20 brightest px within 0.2%
+        if src.get("clip_raw") and np.nanmax(morph) * src["unit"] >= 0.9 * src["clip_raw"]:
+            clips = True                                          # a known ceiling of the source (SHASSA: 9.5 kR)
+
+        code, a_, b_, c_, nlow = encode(layer, noise)
+        fname = "%s_%s.png" % (obj["id"], line)
+        save_png16(os.path.join(out_dir, fname), code)
+        dec_l0 = decode(code, a_, b_, c_)
+        ov = bin_mean(np.where(np.isfinite(dec_l0), dec_l0, c_), OVERVIEW)
+        ov_valid = bin_mean(np.isfinite(dec_l0).astype(float), OVERVIEW) > 0.5
+        v = np.log1p(np.maximum(ov - c_, 0.0) / a_) / b_
+        ov_code = np.where(ov_valid, np.clip(np.rint(v) + 1.0, 1.0, 65535.0), 0.0).astype(np.uint16)
+        oname = "%s_%s_q.png" % (obj["id"], line)
+        save_png16(os.path.join(out_dir, oname), ov_code)
+        np.save(os.path.join(float_root, obj["id"], line + ".npy"), layer.astype(np.float32))
+        np.save(os.path.join(float_root, obj["id"], line + "_before_blind.npy"), cat.astype(np.float32))
+        np.save(os.path.join(float_root, obj["id"], line + "_before_stars.npy"), work.astype(np.float32))
+
+        entry["scale_arcsec"] = scale_deg * 3600.0
+        entry["lines"][line] = {
+            "file": fname, "overview": oname, "a": a_, "b": b_, "c": c_,
+            "wavelength_nm": LINES[line][1], "peak_R": peak, "background_R": bg, "noise_R": noise,
+            "sum_R_arcmin2": total * px_am2,
+            "clips": clips, "plateau_arcmin2": float(plateau.sum() * px_am2) if clips else 0.0,
+            "plateau_flux_fraction": float(np.nansum(layer[plateau] - bg) / total) if clips and total > 0 else 0.0,
+            "nodata_fraction": nodata, "clipped_low_px": nlow,
+            "scale": fit if line == "halpha" else {"method": "the source's own line scale times the H-alpha slope, no offset",
+                                                    "slope": g, "offset_R": 0.0},
+            "stars_catalogue": {k_: (round(v_, 3) if isinstance(v_, float) else v_) for k_, v_ in rep_cat.items()
+                                if k_ != "stars"},
+            "stars_blind": rep_blind,
+            "bytes": os.path.getsize(os.path.join(out_dir, fname)) + os.path.getsize(os.path.join(out_dir, oname)),
+        }
+        entry["lines"][line]["stars_catalogue"]["flux_removed_fraction"] = \
+            float(rep_cat["removed_flux_R_px"] / (np.abs(work).sum() + 1e-9))
+        print("  %-13s %-6s peak %8.0f R  bg %6.1f  noise %5.2f  slope %.3f  cat %d/%d  blind %d (%.3f%% |flux|)%s  %d KB" % (
+            obj["id"], line, peak, bg, noise, g, rep_cat["flagged"], rep_cat["tested"], rep_blind["removed"],
+            100.0 * rep_blind["abs_flux_changed_fraction"], "  CLIPS" if clips else "",
+            entry["lines"][line]["bytes"] // 1024), flush=True)
+    return entry
+
+
+MANIFEST_HEAD = {
+    "format": "sat-light-sim nebula layers",
+    "version": 1,
+    "generated_by": "tools/photo/make_nebula_layer.py from data/dso_nebula_layers.json",
+    "licence": "CC BY-NC-SA 4.0 for every layer with source 'nsns' (derived from the Northern Sky Narrowband Survey "
+               "DR0.2, Stefan Ziegenbalg); see LICENSE.txt in this folder",
+    "unit": "Rayleigh: 1 R = 1e6 / (4 pi) photons cm^-2 s^-1 sr^-1 = 0.0187040 photons s^-1 m^-2 arcsec^-2 "
+            "(any wavelength); energy = photons x h c / wavelength",
+    "image": "16-bit greyscale PNG, one per object per line; '<file>' at the layer's scale and '<overview>' binned "
+             "4 x 4 (mean of the decoded values, same constants)",
+    "decode": "v = stored 16-bit value; v == 0: no data; else R = c + a * (exp(b * (v - 1)) - 1), with the "
+              "line's a, b, c from this manifest. Quantisation: |R_decoded - R_true| <= (exp(b / 2) - 1) * (R - c + a), i.e. "
+              "0.5 x the noise floor at the faint end and 0.1% of the value at the bright end",
+    "wcs": "gnomonic (TAN) about (ra, dec) J2000 / ICRS, north up, no rotation. The FIRST pixel of the file (col 0, "
+           "row 0) is the NORTH-EAST corner: +col is west, +row is south. For a pixel centre (col, row), 0-based: "
+           "xi = -(col - (width/2 - 1)) * s, eta = -(row - height/2) * s, with s = scale_arcsec in radians and "
+           "(xi, eta) the standard coordinates (east, north) on the tangent plane. The overview maps as "
+           "col = 4 * col_q + 1.5, row = 4 * row_q + 1.5",
+    "minification": "decode to linear Rayleighs FIRST, then average (2 x 2 box mips of the decoded image, or the "
+                    "overview for a field coarser than 4 layer pixels per output pixel); never average stored values. "
+                    "Do not clamp negative values before averaging: the noise is zero-mean about the background",
+    "lines": {k: {"label": v[0], "wavelength_nm": v[1]} for k, v in LINES.items()},
+    "fields": "per line: peak_R, background_R (median of the field edge: the layer includes the diffuse sky around "
+              "the object), noise_R (fluctuation at 10-50 arcsec scales in the quietest tenth of the field), clips (the "
+              "source saturates: its 20 brightest pixels agree to 0.2%; "
+              "plateau_arcmin2 within 3% of the peak carrying plateau_flux_fraction of the field's flux above "
+              "background; the true core is brighter), scale (how the Rayleigh scale was set), stars_catalogue / "
+              "stars_blind (what the two star-removal passes changed)",
+}
 
 
 def main(argv):
-    ap = argparse.ArgumentParser(description="Calibrated H-alpha emission layer (Rayleighs) for one nebula.")
-    ap.add_argument("--name", default="m42_halpha")
-    ap.add_argument("--ra", type=float, default=83.8186, help="field centre, deg J2000 (default: theta1 Ori C)")
-    ap.add_argument("--dec", type=float, default=-5.3897)
-    ap.add_argument("--fov", type=float, default=2.0, help="layer field, deg")
-    ap.add_argument("--scale", type=float, default=6.0, help="layer pixel, arcsec")
-    ap.add_argument("--cal-hips", default="CDS/P/Finkbeiner")
-    ap.add_argument("--cal-beam", type=float, default=6.0, help="calibration survey FWHM, arcmin")
-    ap.add_argument("--cal-range", type=float, nargs=2, default=(30.0, 300.0),
-                    help="Rayleighs: the range the calibration survey is trusted in")
-    ap.add_argument("--morph-hips", default="simg.de/P/NSNS/DR0_2/halpha")
-    ap.add_argument("--wide-fov", type=float, default=4.0, help="scale-transfer field, deg")
-    ap.add_argument("--star-limit", type=float, default=12.0, help="Gaia G limit of the removed stars")
-    ap.add_argument("--radio", type=float, nargs=2, default=(374.0, 1.42), metavar=("JY", "GHZ"),
-                    help="published free-free flux density for the flux check (default: M42, van der Werf & "
-                         "Goss 1989, 374 Jy at 1.42 GHz)")
-    ap.add_argument("--aperture", type=float, default=30.0, help="arcmin: the aperture of the flux check")
-    ap.add_argument("--compare", action="store_true",
-                    help="also print every reachable calibrated survey's aperture integrals on the wide field")
+    ap = argparse.ArgumentParser(description="Build the calibrated nebula emission layers (Rayleighs) of "
+                                             "data/dso_nebula_layers.json into assets/dso/nebulae/.")
+    ap.add_argument("--only", nargs="*", help="object ids (default: every object of the list)")
+    ap.add_argument("--download-only", action="store_true", help="fill build/dso_cache/layers/ and stop")
+    ap.add_argument("--no-download", action="store_true", help="build from the cache only")
+    ap.add_argument("--workers", type=int, default=3, help="simultaneous requests while downloading")
     a = ap.parse_args(argv)
 
-    cache = os.path.join(ROOT, "build", "dso_cache", "layers", a.name)
-    out = os.path.join(ROOT, "build", "dso_layers", a.name)
-    os.makedirs(cache, exist_ok=True)
-    os.makedirs(out, exist_ok=True)
+    with open(os.path.join(ROOT, "data", "dso_nebula_layers.json"), encoding="utf-8") as f:
+        objs = json.load(f)["objects"]
+    skipped = {o["id"]: o["skip"] for o in objs if o.get("skip")}
+    todo = [o for o in objs if (not a.only or o["id"] in a.only) and o["id"] not in skipped]
+    cache_root = os.path.join(ROOT, "build", "dso_cache", "layers")
+    float_root = os.path.join(ROOT, "build", "dso_layers")
+    out_dir = os.path.join(ROOT, "assets", "dso", "nebulae")
+    os.makedirs(out_dir, exist_ok=True)
 
-    # ---- 1. cutouts on one grid
-    print("[1] cutouts")
-    n_cal = int(round(a.wide_fov * 60.0))                 # 1 arcmin pixels
-    k = 2
-    cal, cal_scale = cutout(cache, "cal", a.cal_hips, a.ra, a.dec, a.wide_fov, n_cal)
-    morph_wide, _ = cutout(cache, "morph_wide", a.morph_hips, a.ra, a.dec, a.wide_fov, n_cal * k)
-    n = int(round(a.fov * 3600.0 / a.scale))
-    morph, scale_deg = cutout(cache, "morph", a.morph_hips, a.ra, a.dec, a.fov, n)
-    scale_am = scale_deg * 60.0
-    print("  calibration %s: %d px at %.2f', median %.0f, max %.0f" % (
-        a.cal_hips, n_cal, cal_scale * 60.0, np.nanmedian(cal), np.nanmax(cal)))
-    print("  morphology %s: %d px at %.2f\", median %.0f, max %.0f" % (
-        a.morph_hips, n, scale_deg * 3600.0, np.nanmedian(morph), np.nanmax(morph)))
+    if not a.no_download:
+        print("[1] downloads (cached in build/dso_cache/layers/)")
+        download_all(todo, cache_root, a.workers)
+    if a.download_only:
+        return 0
 
-    if a.compare:
-        print("[1b] calibrated surveys on the %g deg field (integrals in R arcmin^2)" % a.wide_fov)
-        compare_surveys(cache, a.ra, a.dec, a.wide_fov)
+    # resumable: a built object's entry is kept in build/dso_layers/<id>/entry.json
+    print("[2] layers")
+    entries, failed, faint = {}, {}, []
+    for o in todo:
+        stale = os.path.join(float_root, o["id"], "entry.json")     # a rebuilt object never keeps its old entry
+        if os.path.isfile(stale):
+            os.remove(stale)
+        try:
+            entries[o["id"]] = build_object(o, cache_root, float_root, out_dir)
+        except RuntimeError as e:
+            if "no usable scale fit" in str(e):
+                faint.append(o)
+            else:
+                failed[o["id"]] = str(e)
+                print("  %-13s NOT BUILT: %s" % (o["id"], e), flush=True)
+        except Exception as e:                                      # noqa: BLE001 - a missing download, mostly
+            failed[o["id"]] = "%s: %s" % (type(e).__name__, str(e)[:200])
+            print("  %-13s NOT BUILT: %s" % (o["id"], failed[o["id"]]), flush=True)
+    for o in todo:
+        if o["id"] in entries:
+            with open(os.path.join(float_root, o["id"], "entry.json"), "w", encoding="utf-8", newline="\n") as f:
+                json.dump(entries[o["id"]], f)
+    # every object ever built counts towards the median slope and the manifest
+    built = {}
+    for o in objs:
+        p = os.path.join(float_root, o["id"], "entry.json")
+        if os.path.isfile(p) and o["id"] not in skipped:
+            with open(p, encoding="utf-8") as f:
+                built[o["id"]] = json.load(f)
+    by_src = {}
+    for e in built.values():
+        sc = e["lines"]["halpha"]["scale"]
+        if sc.get("range_R"):
+            by_src.setdefault(e["source"], []).append(sc["slope"])
+    for o in faint:
+        gs = by_src.get(o["source"], [])
+        try:
+            if len(gs) < 3:
+                raise RuntimeError("no usable scale fit and fewer than 3 fitted objects of source '%s'" % o["source"])
+            built[o["id"]] = build_object(o, cache_root, float_root, out_dir, float(np.median(gs)))
+            with open(os.path.join(float_root, o["id"], "entry.json"), "w", encoding="utf-8", newline="\n") as f:
+                json.dump(built[o["id"]], f)
+        except Exception as e:                                      # noqa: BLE001
+            failed[o["id"]] = "%s: %s" % (type(e).__name__, str(e)[:200])
+            print("  %-13s NOT BUILT: %s" % (o["id"], failed[o["id"]]), flush=True)
 
-    # ---- 2. scale transfer
-    print("[2] scale transfer over %g - %g R of the calibration survey" % tuple(a.cal_range))
-    g, o, rms, nfit, table, sm = scale_transfer(cal, morph_wide, k, a.cal_beam / (cal_scale * 60.0),
-                                                a.cal_range[0], a.cal_range[1])
-    print("  calibrated = %.4f * morphology %+.2f R   (rms %.1f R over %d px)" % (g, o, rms, nfit))
-    holes = 1.0 - float(np.isfinite(morph).mean())
-    if nfit < 200 or g <= 0.0 or rms > 0.05 * (a.cal_range[1] - a.cal_range[0]) or holes > 0.002:
-        # Seen with sky-subtracted broadband stacks (SkyMapper r, ZTF r: the surveys' own background removal takes
-        # the diffuse emission out, and bright cores are masked) and with photographic plates (DSS2: density, not
-        # flux). Such an image cannot carry a physical scale.
-        print("  REJECTED as a morphology source: %s" % ("; ".join(w for w in (
-            "too few usable pixels" if nfit < 200 else "",
-            "no positive linear relation to the calibrated survey" if g <= 0.0 else "",
-            "fit rms %.0f R is over 5%% of the calibration range" % rms if rms > 0.05 * (a.cal_range[1] - a.cal_range[0]) else "",
-            "%.1f%% of the layer field has no data" % (100.0 * holes) if holes > 0.002 else "") if w)))
-        return 2
-    print("  calibration survey / smoothed morphology by brightness (a falling ratio = the survey saturates):")
-    for b0, b1, cnt, ratio in table:
-        print("    %6g - %-6g R: %6d px  ratio %.3f" % (b0, b1, cnt, ratio))
-    print("  peak at the calibration beam: survey %.0f R, morphology %.0f R" % (cal.max(), (g * sm + o).max()))
-
-    # ---- 3. the layer
-    layer = g * morph + o
-
-    # ---- 4. stars
-    print("[3] catalogue stars (Gaia DR3 G < %g)" % a.star_limit)
-    st = gaia_stars(cache, a.ra, a.dec, a.fov * 0.75, a.star_limit)
-    xs, ys = sky_to_pix(st[:, 0], st[:, 1], a.ra, a.dec, scale_deg, n)
-    before = layer
-    layer, rep = remove_stars(layer, xs, ys, st[:, 2], a.star_limit)
-    print("  %d stars in the field, %d with a compact residual above 4 sigma -> %d px refilled" % (
-        rep["tested"], rep["flagged"], rep["masked_px"]))
-    print("  flux removed: %.3g R arcmin^2 (%.4f%% of the field's)" % (
-        rep["removed_flux_R_px"] * scale_am ** 2, 100.0 * rep["removed_flux_R_px"] / before.sum()))
-
-    # ---- 5. checks
-    print("[4] integrated flux")
-    edge = np.concatenate([layer[:20].ravel(), layer[-20:].ravel(), layer[:, :20].ravel(), layer[:, -20:].ravel()])
-    bg = float(np.median(edge))
-    radii = [3.0, 6.0, 10.0, 20.0, 30.0, 45.0, a.fov * 30.0 - 1.0]
-    radii = sorted(set(r for r in radii + [a.aperture] if r <= a.fov * 30.0))
-    ints = apertures(layer, scale_am, radii, bg)
-    plateau = layer >= 0.97 * layer.max()
-    print("  plateau check: %d px (%.2f arcmin^2) within 3%% of the peak%s" % (
-        plateau.sum(), plateau.sum() * scale_am ** 2,
-        " - THE MORPHOLOGY SOURCE CLIPS THERE; the core needs a deeper-well source" if plateau.sum() > 50 else ""))
-    print("  background (field edge median) %.0f R; peak %.0f R (%.2e erg cm^-2 s^-1 arcsec^-2)" % (
-        bg, layer.max(), layer.max() * R_TO_ERG_SR * ARCMIN2_SR / 3600.0))
-    for r, v in zip(radii, ints):
-        print("    r <= %5.1f': %.3e R arcmin^2 = %.3f R sr = %.3e erg cm^-2 s^-1" % (
-            r, v, v * ARCMIN2_SR, v * ARCMIN2_SR * R_TO_ERG_SR))
-    obs = ints[radii.index(a.aperture)] * ARCMIN2_SR
-    pred = radio_to_halpha(a.radio[0], a.radio[1])
-    a_ha = -2.5 * math.log10(obs / pred)
-    print("  radio check: %.0f Jy at %.2f GHz (T_e 9000 K, optically thin) -> extinction-free H-alpha %.3f R sr "
-          "= %.2e erg cm^-2 s^-1" % (a.radio[0], a.radio[1], pred, pred * R_TO_ERG_SR))
-    print("  layer within %.0f': %.3f R sr = %.2f of it -> mean A(H-alpha) = %.2f mag" % (a.aperture, obs, obs / pred, a_ha))
-
-    # ---- outputs
-    from PIL import Image
-    np.save(os.path.join(out, "layer_R.npy"), layer.astype(np.float32))
-    write_fits(os.path.join(out, "layer_R.fits"), layer, a.ra, a.dec, scale_deg,
-               [("BUNIT", "'Rayleigh'"), ("LINE", "'H-alpha 656.28 nm'")])
-    lo, hi = max(5.0, bg * 0.5), max(layer.max(), 100.0)
-    prev = os.path.join(out, "preview_log.png")
-    Image.fromarray(log_png(layer, lo, hi)).save(prev)
-    Image.fromarray(log_png(before, lo, hi)).save(os.path.join(out, "preview_log_before_star_removal.png"))
-    # storage estimate: 16-bit log encoding (half-float in Rayleighs would overflow above 65504 R)
-    enc = np.clip(np.log2(np.maximum(layer, 1.0)) / 20.0, 0.0, 1.0)          # 1 R .. 2^20 R
-    p16 = os.path.join(out, "layer_log16.png")
-    Image.fromarray((enc * 65535.0).astype(np.uint16)).save(p16)
-    step = 2.0 ** (20.0 / 65535.0) - 1.0
-    meta = {
-        "name": a.name, "line": "H-alpha 656.28 nm", "unit": "Rayleigh",
-        "ra": a.ra, "dec": a.dec, "fov_deg": a.fov, "scale_arcsec": scale_deg * 3600.0, "size_px": n,
-        "calibration": {"hips": a.cal_hips, "beam_arcmin": a.cal_beam, "range_R": list(a.cal_range),
-                        "gain": g, "offset_R": o, "rms_R": rms, "pixels": nfit,
-                        "survey_over_morphology_by_bin": table},
-        "morphology": {"hips": a.morph_hips},
-        "stars": {k_: v for k_, v in rep.items() if k_ != "stars"},
-        "background_R": bg, "peak_R": float(layer.max()), "plateau_px": int(plateau.sum()),
-        "apertures_arcmin": radii, "integrals_R_arcmin2": ints,
-        "radio_check": {"jy": a.radio[0], "ghz": a.radio[1], "te_K": 9000.0, "intrinsic_R_sr": pred,
-                        "observed_R_sr": obs, "aperture_arcmin": a.aperture, "implied_A_halpha_mag": a_ha},
-        "encoding": {"file": "layer_log16.png", "formula": "R = 2^(20 * v / 65535)", "step_fraction": step,
-                     "bytes": os.path.getsize(p16)},
-    }
-    with open(os.path.join(out, "layer.json"), "w", encoding="utf-8", newline="\n") as f:
-        json.dump(meta, f, indent=1)
-    print("[5] wrote %s" % out)
-    print("  layer_R.npy / layer_R.fits (float32 Rayleighs, TAN WCS), layer.json")
-    print("  layer_log16.png: %d KB for %dx%d px (16-bit log2, step %.4f%%)" % (
-        os.path.getsize(p16) // 1024, n, n, 100.0 * step))
-    print("  preview: " + prev)
+    man = dict(MANIFEST_HEAD)
+    man["slope_summary"] = {s: {"n": len(g), "median": float(np.median(g)), "min": float(min(g)), "max": float(max(g))}
+                            for s, g in by_src.items()}
+    man["layers"] = [built[o["id"]] for o in objs if o["id"] in built]
+    man["not_built"] = [{"id": o["id"], "name": o["name"], "reason": skipped.get(o["id"]) or failed.get(o["id"], "not attempted")}
+                        for o in objs if o["id"] not in built]
+    with open(os.path.join(out_dir, "manifest.json"), "w", encoding="utf-8", newline="\n") as f:
+        f.write("{\n")
+        for k, v in man.items():
+            if k in ("layers", "not_built"):
+                f.write(' "%s": [\n%s\n ],\n' % (k, ",\n".join("  " + json.dumps(e) for e in v)))
+            else:
+                f.write(' "%s": %s,\n' % (k, json.dumps(v)))
+        f.write(' "bytes_total": %d\n}\n' % sum(l["bytes"] for e in man["layers"] for l in e["lines"].values()))
+    tot = sum(l["bytes"] for e in man["layers"] for l in e["lines"].values())
+    print("[3] manifest: %d objects, %d images, %.1f MB; not built: %s" % (
+        len(man["layers"]), 2 * sum(len(e["lines"]) for e in man["layers"]), tot / 1e6,
+        ", ".join(e["id"] for e in man["not_built"]) or "none"))
     return 0
 
 

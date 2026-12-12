@@ -426,6 +426,64 @@ Used as: positions, integrated V magnitudes, colours and sizes of
          Renzini & Buzzoni 1986) are described in the tool.
 
 --------------------------------------------------------------------
+Nebula emission layers (photo mode)
+--------------------------------------------------------------------
+Files:   assets/dso/nebulae/ (manifest.json and one 16-bit PNG per
+         nebula per emission line), built by
+         tools/photo/make_nebula_layer.py from data/dso_nebula_layers.json.
+         See assets/dso/nebulae/LICENSE.txt for the per-file sources.
+Source:  Northern Sky Narrowband Survey (NSNS) DR0.2, Stefan Ziegenbalg
+         http://www.simg.de/nebulae3/dr0_2
+         (announcement: DOI 10.3847/2515-5172/adfec7; snapshot:
+         DOI 10.5281/zenodo.16780037)
+         "Northern Sky Narrowband Survey by Stefan Ziegenbalg. The
+         material can be freely used and distributed under Creative
+         Commons Attribution-Noncommercial-Share Alike 4.0 license
+         (CC-BY-NC-SA)."
+License: Creative Commons Attribution-NonCommercial-ShareAlike 4.0
+         International (https://creativecommons.org/licenses/by-nc-sa/4.0/).
+         Every layer whose manifest entry says "source": "nsns" is
+         adapted from NSNS DR0.2 (resampled, rescaled to the Finkbeiner
+         H-alpha composite, stars removed, re-encoded) and is distributed
+         under the same CC BY-NC-SA 4.0 license: NON-COMMERCIAL use only,
+         and adaptations must carry the same license.
+Ack.:    The survey's own acknowledgement, passed on as it asks:
+         "I acknowledge the use of WHAM data for background correction
+         and photometric calibration of the H-alpha data. The Wisconsin
+         H-alpha Mapper (WHAM) and its H-alpha Sky Survey have been funded
+         primarily by the National Science Foundation. The facility was
+         designed and built with the help of the University of Wisconsin
+         Graduate School, Physical Sciences Lab, and Space Astronomy Lab.
+         NOAO staff at Kitt Peak and Cerro Tololo provided on-site support
+         for its remote operation. This work made use of PPMXL data for
+         alignment and calibration."
+Source:  Finkbeiner, D.P. 2003, ApJS 146, 407, "A Full-Sky H-alpha
+         Template for Microwave Foreground Prediction" (the absolute
+         Rayleigh scale of every layer), a composite of:
+         - the Wisconsin H-Alpha Mapper (WHAM; Haffner et al. 2003, ApJS
+           149, 405), funded by the National Science Foundation;
+         - the Virginia Tech Spectral-Line Survey (VTSS; Dennison,
+           Simonetti & Topasna 1998, PASA 15, 147), supported by the
+           National Science Foundation;
+         - the Southern H-Alpha Sky Survey Atlas (SHASSA; Gaustad,
+           McCullough, Rosing & Van Buren 2001, PASP 113, 1326),
+           supported by the National Science Foundation.
+         Layers whose manifest entry says "source": "shassa" take their
+         morphology from the SHASSA continuum-subtracted images as well.
+Source:  Gaia DR3 (positions and magnitudes of the stars removed from
+         the layers; no Gaia data is in the files). This work has made
+         use of data from the European Space Agency (ESA) mission Gaia
+         (https://www.cosmos.esa.int/gaia), processed by the Gaia Data
+         Processing and Analysis Consortium (DPAC,
+         https://www.cosmos.esa.int/web/gaia/dpac/consortium). Funding
+         for the DPAC has been provided by national institutions, in
+         particular the institutions participating in the Gaia
+         Multilateral Agreement.
+Access:  Image cutouts through the hips2fits service of the Centre de
+         Donnees astronomiques de Strasbourg (CDS; Boch et al. 2020,
+         ASPC 527, 121; HiPS: Fernique et al. 2015, A&A 578, A114).
+
+--------------------------------------------------------------------
 Geostationary belt and lunar base sites
 --------------------------------------------------------------------
 Files:   geo_satellites.json (tools/make_geo_belt.py), lunar_bases.json
