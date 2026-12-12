@@ -68,7 +68,11 @@ double lnInterp(const std::vector<float> &xs, const std::vector<float> &ys, doub
     if (xs.empty()) return 0.0;
     if (x <= xs.front()) return ys.front();
     if (x >= xs.back()) return ys.back();
-    const size_t i = (size_t)(std::upper_bound(xs.begin(), xs.end(), (float)x) - xs.begin());
+    // Compared in double and clamped: a (float)x that rounds up onto xs.back() while x < xs.back() put i at
+    // xs.size(), one past the table (the far remainder's ring at 4096 px went NaN, depending on the plate scale's
+    // last digits; photo-mode.md "The flush keeps the frame finite").
+    const size_t i = std::clamp((size_t)(std::upper_bound(xs.begin(), xs.end(), x, [](double v, float e) { return v < (double)e; }) - xs.begin()),
+                                (size_t)1, xs.size() - 1);
     const double a = std::max((double)ys[i - 1], 1e-30), b = std::max((double)ys[i], 1e-30);
     const double f = std::log(x / xs[i - 1]) / std::log((double)xs[i] / xs[i - 1]);
     return std::exp(std::log(a) + (std::log(b) - std::log(a)) * f);

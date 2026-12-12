@@ -251,9 +251,11 @@ Part of the subsystem notes (`docs/subsystems/`, map in `AGENTS.md` §4). Do not
 - **The flush keeps the frame finite**: a non-finite halo-table value, far-remainder entry or cell, or grid cell is
   dropped, counted in `psf.wing.nonfinite` and the first of the exposure logged with its inputs
   ("photo: PSF wing flush: non-finite ..."). None is expected; `sensor_sky_gate.py` wants 0 over every exposure and no
-  NaN / inf pixel in any dump. Why: two sky-gate runs on the merged build (2026-12-12) had 52 NaN 16-px far-remainder
-  cells in research1m's M13 frames (a ring-like pattern = a few non-finite halo radii); the next runs, the same PSF
-  rebuilt 40 times in PsfTool and the in-app tables were all finite. Cause not found; the log line is the next lead.
+  NaN / inf pixel in any dump. Why: `lnInterp` looked the halo table up with `(float)x`; at r = 4096 px the
+  radius is the table's last entry (`rMax` = 4096 x plate), and when the float rounded up onto it while the double
+  was below, the index ran one past the table. The far remainder then held a ring of NaN 16-px cells at 4096 px
+  around each far-wing star, in some runs only (the plate scale's last digits). The lookup now compares in double
+  and clamps; the guard stays for anything else.
 - **The floor is tied to the frame's noise**: `floor_sigma` (0.1, `setPsfFloor`) x sqrt((sky + dark) x exposure +
   read noise^2) per pixel, the sky at the boresight when the exposure starts (`beginPsf`). `PsfModel::
   wideFluxThreshold()` returns the point-source electrons at that floor.
