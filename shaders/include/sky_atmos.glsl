@@ -155,17 +155,19 @@ vec4 atmStepAttn(float oo, float b2, float tS, float hS, vec2 eS, vec2 odS, vec2
     // sees nothing of it (red transmittance from the eye under e^-8: the far side of the limb); or when not asked (nodes
     // 0). The eye's own column over a step changes near-linearly and the middle gets it right to ~1%. Toward a low Sun
     // near the ground or along the limb: 3 nodes; always for nodes 2 (a stretch hRef is not the middle of).
-    float r0 = 0.0, r1 = 0.0, spread = 0.0;
+    // (The two forms cross-fade over a spread of 0.3 .. 0.7, 2026-12-12: switched at 0.5 they differ by a few % in a twilight
+    //  sky, and the switch drew rings across it where a step's spread crossed 0.5; sky-bodies.md "Twilight".)
+    float r0 = 0.0, r1 = 0.0, wN = 1.0;
     if (nodes == 1) {
         r0 = sqrt(max(oo + t0 * (b2 + t0), 0.0));
         r1 = sqrt(max(oo + t1 * (b2 + t1), 0.0));
         vec2 gH = exp(min(abs(r1 - r0) * kAtmInvH.xy, vec2(30.0))) - 1.0;
-        spread = BR.z * cS.x * gH.x + BM * 1.1 * cS.y * gH.y;
+        float spread = BR.z * cS.x * gH.x + BM * 1.1 * cS.y * gH.y;
+        wN = (BR.x * odS.x + BM * 1.1 * odS.y > 8.0) ? 0.0 : smoothstep(0.3, 0.7, spread);
     }
-    if (nodes == 0 || (nodes == 1 && (spread < 0.5 || BR.x * odS.x + BM * 1.1 * odS.y > 8.0))) {
-        vec3 a = exp(-(BR * (odMid.x + cS.x) + BM * 1.1 * (odMid.y + cS.y) + oz));
-        return vec4(a, dot(a, vec3(1.0 / 3.0)));
-    }
+    vec3 a1 = exp(-(BR * (odMid.x + cS.x) + BM * 1.1 * (odMid.y + cS.y) + oz));
+    if (nodes == 0 || wN <= 0.0)
+        return vec4(a1, dot(a1, vec3(1.0 / 3.0)));
     float L  = t1 - t0;
     if (nodes == 2) {
         r0 = sqrt(max(oo + t0 * (b2 + t0), 0.0));
@@ -189,7 +191,7 @@ vec4 atmStepAttn(float oo, float b2, float tS, float hS, vec2 eS, vec2 odS, vec2
         if (j < 2) { sR += e.x * a; wR += e.x; }
         if (j == 2) aM = a;
     }
-    return vec4(sR / max(wR, 1e-30), dot(aM, vec3(1.0 / 3.0)));
+    return mix(vec4(a1, dot(a1, vec3(1.0 / 3.0))), vec4(sR / max(wR, 1e-30), dot(aM, vec3(1.0 / 3.0))), wN);
 }
 
 // The Earth's shadow along a ray, EXACTLY (2026-10-13): the shadow of a sphere lit from infinity is the cylinder

@@ -11,10 +11,17 @@ SatelliteSim::starSkyLum), at the zenith, in four cases:
   city       a moonless night in a city (Phoenix)
 
 The rendered zenith (the mean over a 16-px disc of a 21 x 12 degree frame, Milky Way and zodiacal light off, clouds
-off) must be within 0.2 mag/arcsec^2 of the model, except in the twilight case, which is printed as information: the
-rendered twilight scatter and the model's twilight ramp disagree by several magnitudes (photo-mode.md, "Open"), and
-which of the two moves is not decided. It also prints two low directions (20 degrees up on the Sun's side and
-opposite it).
+off) must be within 0.2 mag/arcsec^2 of the model in every case (the twilight one since 2026-12-12: the render was
+fixed against measured twilight and the model's ramp fitted to it; sky-bodies.md "Twilight"). Two low directions at
+Sun -12 (20 degrees up on the Sun's side and opposite it) must be within 0.75 mag of the model.
+
+Then the rendered twilight against MEASURED twilight (`twilight measured` rows): the zenith of a moonless dark site
+(Mauna Kea, 4.2 km) at Sun -6 / -9 / -12 / -15, the scatter alone (bg=0) on the model's natural 22.0 mag/arcsec^2
+sky, against Patat, Ugolnikov & Postylyakov (2006, A&A 455, 385; Paranal, 2.6 km) V = 11.84 + 1.518 (z - 95)
+- 0.057 (z - 95)^2 (z the Sun's zenith distance), less Paranal's own night (21.6 V) plus the same 22.0: within
+0.5 mag. At Sun -18 the scatter must be under 0.25 x the natural sky (astronomical night). At Sun -12 the naked-eye
+limit at the zenith (`stars state` nelm_zenith, a 100-deg field) within 0.6 of 4.94 (Belokrylov, Belokrylov &
+Nickiforov 2011, Bulg. Astron. J. 16, 50: m = 2.78 + 0.18 x depression; Schaefer's 1990 model gives 5.3).
 
 The same launch then checks the scene INSIDE an exposure (`sensor expose` with `scene=1`, the default; photo-mode.md
 "The scene in an exposure"), through `sensor stats` and `sensor dump`:
@@ -58,7 +65,27 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
 LIMIT = 0.2          # mag/arcsec^2
-INFO_CASES = {"twilight"}   # printed, not judged: the render and the model's ramp disagree there (see the docstring)
+INFO_CASES = set()          # cases printed, not judged (the twilight case was until 2026-12-12)
+LOW_LIMIT = 0.75             # the twilight's low sky (20 degrees up), model against render
+TW_LIMIT = 0.5               # the rendered twilight against the measured curve
+TW_RENDER = "sensorscene render az=0 alt=90 fw=20 fh=12 mw=0 zod=0 bg=0 r=16"
+TW_SITE = ["observer lat=19.82 lon=-155.47 alt=4200", "time set 2026-12-10T03:00:00Z"]   # Mauna Kea, moonless dusk
+TW_DEPS = [6, 9, 12, 15, 18]
+PARANAL_NIGHT_V = 21.6       # Patat (2003, A&A 400, 1183): Paranal's dark zenith in V
+NATURAL = 22.0               # the model's natural sky (darksky.glsl kSkyMagPristine)
+NELM_DEP, NELM_TARGET, NELM_LIMIT = 12, 4.94, 0.6   # the naked-eye limit at Sun -12 (docstring)
+
+
+def patat_v(dep):
+    """Patat et al. (2006) Table 1, V: the zenith at Paranal for a Sun `dep` degrees down (fit valid 5 to 15)."""
+    x = dep - 5.0
+    return 11.84 + 1.518 * x - 0.057 * x * x
+
+
+def twilight_target(dep):
+    """The measured twilight on this model's natural sky: Patat's V less Paranal's night, plus NATURAL."""
+    tw = 10 ** (-0.4 * patat_v(dep)) - 10 ** (-0.4 * PARANAL_NIGHT_V)
+    return -2.5 * math.log10(max(tw, 0.0) + 10 ** (-0.4 * NATURAL))
 U_MAG = 1.075        # 1 u = E_sun / pi, in mag/arcsec^2 (V)
 RENDER = "sensorscene render az=0 alt=90 fw=20 fh=12 mw=0 zod=0 r=16"
 
@@ -139,6 +166,11 @@ def script():
             out += ["sensorscene render az=250 alt=45 fw=110 fh=60 mw=0 zod=0", "sensorscene probe az=250 alt=20 r=6",
                     "stars skymag az=250 el=20", "sensorscene render az=70 alt=45 fw=110 fh=60 mw=0 zod=0",
                     "sensorscene probe az=70 alt=20 r=6", "stars skymag az=70 el=20"]
+    out += ["# twilight measured"] + TW_SITE
+    for dep in TW_DEPS:
+        out += ["time sun -%d setting" % dep, "wait settle", TW_RENDER]
+        if dep == NELM_DEP:   # the naked-eye limit at the zenith, at the eye's own field (no zoom gain)
+            out += ["camera az=70 el=45 fov=100", "wait 10", "stars state"]
     out += exposure_script()
     out += defect_script()
     return "\n".join(out) + "\n"
@@ -419,9 +451,37 @@ def measure(run):
     probes = [(c, r) for c, r, ok, _ in res if ok and c.startswith("sensorscene probe az=")]
     lows = [(c, r) for c, r, ok, _ in res if ok and c.startswith("stars skymag az=") and "el=20" in c]
     for (pc, pr), (lc, lr), name in zip(probes, lows, ["Sun's side, 20 deg up", "opposite the Sun, 20 deg up"]):
-        rows.append({"check": "twilight, " + name + " (information)", "case": "twilight_low", "limit": LIMIT, "info": True,
-                     "measured": pr["mag_arcsec2"], "expected": lr["sky_mag"], "error": pr["mag_arcsec2"] - lr["sky_mag"],
-                     "pass": True})
+        err = pr["mag_arcsec2"] - lr["sky_mag"]
+        rows.append({"check": "twilight, " + name, "case": "twilight_low", "limit": LOW_LIMIT,
+                     "measured": pr["mag_arcsec2"], "expected": lr["sky_mag"], "error": err, "pass": abs(err) <= LOW_LIMIT})
+    # The rendered twilight against the measured curve (Patat et al. 2006), the scatter alone on the natural sky.
+    tw = [r for c, r, ok, _ in res if ok and c.startswith(TW_RENDER)]
+    for i, dep in enumerate(TW_DEPS):
+        label = "twilight measured, Sun -%d, zenith" % dep
+        if i >= len(tw) or "centre" not in tw[i]:
+            rows.append({"check": label, "case": "twilight_measured", "pass": False, "note": "no measurement"})
+            continue
+        lum = max(tw[i]["centre"]["lum_u"], 0.0)
+        nat_u = 10 ** (-0.4 * (NATURAL - U_MAG))
+        if dep >= 18:   # astronomical night: the scatter under a quarter of the natural sky
+            ratio = lum / nat_u
+            rows.append({"check": label + " (scatter / natural)", "case": "twilight_measured", "limit": 0.25,
+                         "measured": ratio, "expected": 0.0, "error": ratio,
+                         "pass": ratio <= 0.25 and not tw[i].get("non_finite_px")})
+            continue
+        tot = -2.5 * math.log10(lum + nat_u) + U_MAG
+        want = twilight_target(dep)
+        rows.append({"check": label, "case": "twilight_measured", "limit": TW_LIMIT, "measured": tot, "expected": want,
+                     "error": tot - want, "pass": abs(tot - want) <= TW_LIMIT and not tw[i].get("non_finite_px")})
+    # The naked-eye limit at the end of nautical twilight against observers' (Belokrylov et al. 2011).
+    st = [r for c, r, ok, _ in res if ok and c.startswith("stars state") and "nelm_zenith" in r]
+    label = "twilight NELM, Sun -%d, zenith (fov 100)" % NELM_DEP
+    if not st:
+        rows.append({"check": label, "case": "twilight_measured", "pass": False, "note": "no stars state"})
+    else:
+        v = st[-1]["nelm_zenith"]
+        rows.append({"check": label, "case": "twilight_measured", "limit": NELM_LIMIT, "measured": v,
+                     "expected": NELM_TARGET, "error": v - NELM_TARGET, "pass": abs(v - NELM_TARGET) <= NELM_LIMIT})
     measure_exposures(run, res, rows)
     measure_defects(run, res, rows)
     return rows, bad

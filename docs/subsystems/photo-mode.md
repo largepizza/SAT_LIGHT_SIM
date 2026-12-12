@@ -1458,8 +1458,11 @@ exposure ("The scene in an exposure" below); the render's own interface is the f
 command `sensorscene` (`hdoc.py sensorscene`).
 
 - **Unit: u.** 1 u = the radiance of a white diffuser under the Sun above the air = E_sun / pi = -26.74 + 2.5
-  log10(pi x 206264.8^2) = **1.075 mag/arcsec^2 (V)** = 4.01e4 cd/m^2 (`kPhotoSceneUnitMag`). The sky pass's linear
-  `color` is already in u by day (zenith, Sun 45 deg up, 4.5 km: 0.105 u = 4200 cd/m^2). Electrons:
+  log10(pi x 206264.8^2) = **1.075 mag/arcsec^2 (V)** = 4.01e4 cd/m^2 (`kPhotoSceneUnitMag`). The sky pass's air is
+  4 pi L / E_sun (its phase functions have a mean of 1), so the sensor variant takes the air's `color` and `airFront`
+  x 1/4 into u (2026-12-12, sky-bodies.md "Twilight"; read as u it was 4 x, 1.5 mag, day and twilight: the zenith
+  with the Sun 45 deg up from 4.5 km read 0.105 u = 4200 cd/m^2); a white diffuser (the terrain's albedo x cos) is
+  in u as it stands, and the city dome, airglow and background added after the tap are in u. Electrons:
   `u x Instrument::skyElectronsPerPxSec(1.075, band)`. A 22.0 mag/arcsec^2 sky is 4.27e-9 u.
 - **The eye's night is not in u.** With the eye's gains a moonless dark zenith reads 2.65e-4 u (10.0 mag/arcsec^2;
   1.81e-4 of it airglow): 62,000 x the physical sky. Every night source carries its own look gain, so the sensor
@@ -1578,9 +1581,12 @@ command `sensorscene` (`hdoc.py sensorscene`).
   the map); Phoenix from 3 km straight down 0.1123 cd/m^2 against the 0.116 measured before the sensor's lamp sizes
   (within 10 %: the upward light did not move); a street frame's lit ground with B > 1.6 R 0.45 % (limit 5 %; 57 %
   with the sign-coloured pools); the Moon disc's mean x solid angle / pi against the gain set's moonlight x the
-  phase law 0.934 (0.80 to 1.0: the air's 6.5 % at 82 degrees from 4.2 km). The Sun -12 row is information only: the render reads 16.2 where the model's twilight ramp
-  says about 21.1 (4.85 mag apart). A fit of the ramp to the render closed it to -0.004 but made the eye view lose its
-  stars at dusk (zenith limit at Sun -12: 7.0 to 2.4), so it is not applied; see "Open".
+  phase law 0.934 (0.80 to 1.0: the air's 6.5 % at 82 degrees from 4.2 km). **Twilight** (2026-12-12, sky-bodies.md
+  "Twilight"): the Sun -12 row is PASS/FAIL (render 19.257 against the ramp's 19.309); the two low-sky rows within 0.75
+  (+0.44 on the Sun's side, +0.04 opposite); `twilight measured` rows: the zenith at Mauna Kea + 22.0 against Patat et
+  al. (2006) less Paranal's night, + 22.0, within 0.5: -6 13.18 / 13.30, -9 16.56 / 17.00, -12 19.60 / 19.73, -15
+  21.52 / 21.62; -18 scatter 0.022 x the natural sky (under 0.25); the naked-eye limit at -12 (fov 100) 5.33 against
+  4.94 (0.6).
 - **Per source, measured** (clear sky unless said; reference values from the literature as remembered, not looked up):
   - Moon-lit snow, Moon 42.8 degrees up: 1.41e-6 u = an albedo of 0.83 under 2.5e-6 x sin(el). Moon-lit desert, Moon
     77 degrees up: 3.8e-7 u (albedo 0.16). Moon-lit cumulus tops, Moon 56 degrees up: 0.8 to 2.2e-6 u, patch mean
@@ -1604,9 +1610,9 @@ command `sensorscene` (`hdoc.py sensorscene`).
   - Clouds over a city (Phoenix, the same cover): thick bases (5.0, 3.8, 1.9) e-6 u = 0.157 cd/m^2 = 14.6
     mag/arcsec^2, a night-map value of 0.53 at mip 3; the clear gaps between them 2.0e-7 u, grey (an overcast over a
     large city is commonly put at about ten times its clear sky; as remembered, not looked up).
-- **Open**: the rendered twilight scatter is 10 to 30 x the real one (twilight illuminance tables, as remembered),
-  disagrees with the sky-brightness model's twilight ramp by about 5 mag at Sun -12, still doubles the natural sky at Sun -18
-  (4.4e-9 u at 55 degrees from the Sun at -20), and shows contour bands in a stretched frame; the clouds' own twilight
+- **Open**: the twilight sky's colour is too red at sea level (Sun -12 zenith R/G 1.19, B/G 1.36 in solar units
+  against Patat's 0.93 / 1.75; Mauna Kea 0.88 / 1.91), and soft ridges of ~0.5 % remain at Sun -6 (the Psi table's
+  bilinear kinks; sky-bodies.md "Twilight"); the clouds' own twilight
   light is quantised by the half-float below about 1e-6 u (Sun -13 to -18, G = 1); the aurora's skyglow gate in
   `cloud_march.comp` is still the eye's; the Sun's disc (drawn after the tap: absent), the Moon glitter on the sea,
   the Moon's corona / halo and lightning are the eye's values / G or absent (not physical); the Moon's disc rides
@@ -1629,7 +1635,7 @@ command `sensorscene` (`hdoc.py sensorscene`).
   | Light | Comes from |
   |---|---|
   | The air's glow (natural 22.0 mag/arcsec^2), the city dome, the Moon's scatter, the beams' sky glow | the scene render: the sky model `sat_sky.frag SKY_SENSOR` adds for sky rays, behind the clouds' transmittance. The flat `sensor_bg` grid is **not** drawn (`sceneOwnsSky`) |
-  | Twilight | the scene render's own scatter (10 to 30 x too bright, "Open" above); the model's twilight ramp is off in the render |
+  | Twilight | the scene render's own scatter (within 0.5 mag of measured twilight, sky-bodies.md "Twilight"); the model's twilight ramp is off in the render |
   | Clouds, terrain, sea, city lights on the ground, aurora, Moon-lit and sky-lit surfaces | the scene render |
   | The Milky Way's diffuse light, the zodiacal light, the gegenschein | the scene render (`scenemw`, `scenezod`) |
   | Stars to the exposure's limit, the fill, globulars' stars | the star providers (`SatelliteSimPhotoSky.cpp`), x extinction x `sceneTransmit` |
@@ -1710,7 +1716,7 @@ command `sensorscene` (`hdoc.py sensorscene`).
   is the render's aliased edge, bilinearly enlarged (steps a pixel or two high). Smooth light has no PSF. Below
   about half a degree of field a cloud is the march's dither grain. A street-level city frame shows the layout's
   flat roofs as lit quadrilaterals. The Moon's disc saturates a long exposure (0.08 to 0.12 u); the Sun's is not
-  drawn. Twilight frames are 10 to 30 x too bright (the rendered scatter).
+  drawn. Twilight frames follow measured twilight within 0.5 mag at the zenith (sky-bodies.md "Twilight").
 - **What a higher-resolution render needs** (not built). Every screen-space input of the sky pass is the swap
   extent's: the scene depth and terrain clipmap lookups, the half-res cloud targets and their history, the far
   cloud layer, the froxel and Sun volumes' screen maps. A target of its own extent would need all of them at that

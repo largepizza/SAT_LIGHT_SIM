@@ -529,12 +529,14 @@ layout(std430, set = 0, binding = 30) readonly buffer CV2FlashLite {
 // (cloud_lightning.glsl cv2SkyPsiAt, kCv2SkyPsiN 32: the multiple-scattering function Psi at a point)
 vec3 cv2SkyPsiAt(float mu, float h)
 {
-    vec2  xy = clamp(vec2(mu * 0.5 + 0.5, sqrt(clamp(h / (R_ATMOS - R_EARTH), 0.0, 1.0))) * 32.0 - 0.5, 0.0, 31.0);
+    // (cloud_lightning.glsl cv2PsiX: 24 columns on mu -0.4 .. 0.2; the table holds ln Psi, 2026-12-12)
+    float cx = mu < -0.4 ? (mu + 1.0) * (2.0 / 0.6) : (mu < 0.2 ? 2.0 + (mu + 0.4) * 40.0 : 26.0 + (mu - 0.2) * 7.5);
+    vec2  xy = clamp(vec2(cx, sqrt(clamp(h / (R_ATMOS - R_EARTH), 0.0, 1.0)) * 32.0) - 0.5, 0.0, 31.0);
     ivec2 i0 = ivec2(floor(xy));
     ivec2 i1 = min(i0 + 1, ivec2(31));
     vec2  f  = xy - vec2(i0);
-    return mix(mix(cv2SkyPsi[i0.y * 32 + i0.x].rgb, cv2SkyPsi[i0.y * 32 + i1.x].rgb, f.x),
-               mix(cv2SkyPsi[i1.y * 32 + i0.x].rgb, cv2SkyPsi[i1.y * 32 + i1.x].rgb, f.x), f.y);
+    return exp(mix(mix(cv2SkyPsi[i0.y * 32 + i0.x].rgb, cv2SkyPsi[i0.y * 32 + i1.x].rgb, f.x),
+                   mix(cv2SkyPsi[i1.y * 32 + i0.x].rgb, cv2SkyPsi[i1.y * 32 + i1.x].rgb, f.x), f.y));
 }
 #include "sky_agx.glsl"
 #endif
@@ -554,12 +556,14 @@ layout(std430, set = 0, binding = 30) readonly buffer CV2FlashRefl {
 };
 vec3 cv2SkyPsiAt(float mu, float h)
 {
-    vec2  xy = clamp(vec2(mu * 0.5 + 0.5, sqrt(clamp(h / (R_ATMOS - R_EARTH), 0.0, 1.0))) * 32.0 - 0.5, 0.0, 31.0);
+    // (cloud_lightning.glsl cv2PsiX: 24 columns on mu -0.4 .. 0.2; the table holds ln Psi, 2026-12-12)
+    float cx = mu < -0.4 ? (mu + 1.0) * (2.0 / 0.6) : (mu < 0.2 ? 2.0 + (mu + 0.4) * 40.0 : 26.0 + (mu - 0.2) * 7.5);
+    vec2  xy = clamp(vec2(cx, sqrt(clamp(h / (R_ATMOS - R_EARTH), 0.0, 1.0)) * 32.0) - 0.5, 0.0, 31.0);
     ivec2 i0 = ivec2(floor(xy));
     ivec2 i1 = min(i0 + 1, ivec2(31));
     vec2  f  = xy - vec2(i0);
-    return mix(mix(cv2SkyPsi[i0.y * 32 + i0.x].rgb, cv2SkyPsi[i0.y * 32 + i1.x].rgb, f.x),
-               mix(cv2SkyPsi[i1.y * 32 + i0.x].rgb, cv2SkyPsi[i1.y * 32 + i1.x].rgb, f.x), f.y);
+    return exp(mix(mix(cv2SkyPsi[i0.y * 32 + i0.x].rgb, cv2SkyPsi[i0.y * 32 + i1.x].rgb, f.x),
+                   mix(cv2SkyPsi[i1.y * 32 + i0.x].rgb, cv2SkyPsi[i1.y * 32 + i1.x].rgb, f.x), f.y));
 }
 #include "beam_vol_warp.glsl"
 bool bvGroundLightRefl(vec3 relMain, out float E, out vec3 L)
@@ -4907,6 +4911,11 @@ void main() {
     int   N_VIEW = (dbgSkipAtmosphere() || useAp) ? 0
                  : int(clamp(ceil((tEnd - tStart) / targetStepLen), viewSamplesMin, viewSamplesMax));
     float segLen = (tEnd - tStart) / float(N_VIEW);
+    // (2026-12-12) While N_VIEW is not clamped the steps keep targetStepLen and the last one is the remainder (the loop's
+    // own segLen): N_VIEW is a whole number that grows with the path, and spreading the path evenly over it moved every
+    // sample each time it stepped, every few degrees of elevation: rings of constant elevation, 1-2 % in a twilight sky
+    // whose multiple scattering changes ~10x over a step's height (sky-bodies.md "Twilight").
+    if (N_VIEW > 0 && ceil((tEnd - tStart) / targetStepLen) == float(N_VIEW)) segLen = targetStepLen;
 #endif
     float cosA   = dot(dir, sunDir);
 #ifdef SKY_SUN_SHADOW
@@ -5105,8 +5114,10 @@ void main() {
     float atmOO    = dot(obsPos, obsPos), atmB2 = -2.0 * atmTCl;
     float atmHCl   = sqrt(max(atmOO - atmTCl * atmTCl, 0.0)) - R_EARTH;   // its height
     vec3  atmEPrev = exp(-atmHPrev * kAtmInvH);
+    float segStep = segLen;   // the steps' spacing; the loop's segLen is this step's own length (the last: the remainder)
     for (int i = 0; i < N_VIEW; ++i) {
-        vec3  sp  = obsPos + dir * (tStart + (float(i) + 0.5) * segLen);  // midpoint of this atmosphere step
+        float segLen = clamp(tEnd - (tStart + float(i) * segStep), 1e-3 * segStep, segStep);
+        vec3  sp  = obsPos + dir * (tStart + float(i) * segStep + 0.5 * segLen);  // midpoint of this atmosphere step
         float len = length(sp);
         if (len < R_EARTH) sp *= R_EARTH / len;  // clamp underground samples to Earth surface
         float h = max(0.0, len - R_EARTH);  // altitude above sea level (metres) (|sp| = max(len, R_EARTH))
@@ -5115,7 +5126,7 @@ void main() {
         // default ~15-km steps a midpoint sample of the Mie (1.2 km scale height) and the haze aloft (2.5 km) was off
         // by up to ~50x looking up, and N_VIEW is a whole number that grows with the path's length: each time it
         // stepped (every few degrees away from the zenith) the haze's share jumped — rings round the zenith.
-        float tSe0 = tStart + float(i) * segLen;
+        float tSe0 = tStart + float(i) * segStep;
         float hA   = atmHPrev;
         float tSe1 = tSe0 + segLen;
         float hB   = max(0.0, sqrt(max(atmOO + tSe1 * (atmB2 + tSe1), 0.0)) - R_EARTH);
@@ -5136,6 +5147,7 @@ void main() {
         // Running camera-side optical depth: accumulated from step 0 to this step.
         // densR/densM = density × step length = optical depth contribution of this step alone.
         float densR = stepAvg.x * segLen;   // Rayleigh: peaks at sea level, scale height H_R
+        float kRs   = atmRayScatK(h);       // its scattering's share above the troposphere (common.glsl, 2026-12-12)
         float densM = stepAvg.y * segLen;   // Mie: concentrated near surface, scale height H_M
         // Haze near clouds (2026-10-10, "Haze near clouds" = cv2.mid3.w): humid air under and around the weather
         // systems carries more aerosol (the weather cube over ~40 km: cover, + rain), 2.5-km scale height, added to
@@ -5189,7 +5201,7 @@ void main() {
             vec3  attnCam   = exp(-(BETA_R * odR_cam + BETA_M * 1.1 * odM_cam));
             accumCity += cityBrightness(spLum) * densR * dot(attnCam, vec3(1.0 / 3.0));
             accumCityFront += cityBrightness(spLum) * densR * dot(attnCam, vec3(1.0 / 3.0))
-                            * (1.0 - smoothstep(0.9 * tCloudFrontM, 1.1 * tCloudFrontM, tStart + (float(i) + 0.5) * segLen));
+                            * (1.0 - smoothstep(0.9 * tCloudFrontM, 1.1 * tCloudFrontM, tSe0 + 0.5 * segLen));
         }
 #else
         {
@@ -5210,7 +5222,7 @@ void main() {
                 vec3  attnCam   = exp(-(BETA_R * odR_cam + BETA_M * 1.1 * odM_cam));
                 accumCity += cityBrightness(spLum) * densR * dot(attnCam, vec3(1.0 / 3.0));
                 accumCityFront += cityBrightness(spLum) * densR * dot(attnCam, vec3(1.0 / 3.0))
-                                * (1.0 - smoothstep(0.9 * tCloudFrontM, 1.1 * tCloudFrontM, tStart + (float(i) + 0.5) * segLen));
+                                * (1.0 - smoothstep(0.9 * tCloudFrontM, 1.1 * tCloudFrontM, tSe0 + 0.5 * segLen));
             }
 
             // Airglow (C15): green (96km) + sodium (90km) bands both fall inside this loop's
@@ -5252,7 +5264,7 @@ void main() {
         // If the sun-ray from this point has TWO positive intersections with R_EARTH, the sun
         // is behind Earth from here → no direct sunlight → no in-scatter contribution.
         // The step's share in the Earth's shadow (tShA/tShB above; it was the midpoint's all-or-nothing test).
-        float tS0  = tStart + float(i) * segLen;
+        float tS0  = tSe0;
         float ovSh = max(0.0, min(tS0 + segLen, tShB) - max(tS0, tShA));
         float litF = clamp(1.0 - ovSh / segLen, 0.0, 1.0);
         // The air IN FRONT of the clouds (airFront: accumRF / MF, shRF / MF) takes the share fwC of the step the split
@@ -5296,11 +5308,11 @@ void main() {
         if (skyMsOn) {
             vec3 aM = exp(-(BETA_R * (odR_cam - 0.5 * densR0) + BETA_M * 1.1 * (odM_cam - 0.5 * densM0)));
             vec3 ps = cv2SkyPsiAt(dot(normalize(sp), sunDir), h) * eclK;
-            msS  += aM * (BETA_R * densR0 + BETA_M * densM0) * ps;
+            msS  += aM * (BETA_R * (densR0 * kRs) + BETA_M * densM0) * ps;
             // (the piece's own height for Psi: it took the step's middle, up to ~10 km above a near cloud's air at a
             //  steep view, where the multiple scattering of a low Sun is bluer and brighter: 2026-11-04)
             vec3 psF = fPart ? cv2SkyPsiAt(dot(normalize(sp), sunDir), hPF) * eclK : ps;
-            msSF += aM * aFK * (BETA_R * (densR0 * fRK) + BETA_M * (densM0 * fMK)) * (fwC * psF);
+            msSF += aM * aFK * (BETA_R * (densR0 * fRK * kRs) + BETA_M * (densM0 * fMK)) * (fwC * psF);
         }
 #elif defined(SKY_LITE)
         // Planetarium (2026-11-21): the same multiple scattering, Psi at the step's middle (the piece in front too), and
@@ -5313,8 +5325,8 @@ void main() {
         {
             vec3 ps = exp(-(BETA_R * (odR_cam - 0.5 * densR0) + BETA_M * 1.1 * (odM_cam - 0.5 * densM0)))
                     * cv2SkyPsiAt(dot(normalize(sp), sunDir), h) * eclK;
-            msS  += ps * (BETA_R * densR0 + BETA_M * densM0);
-            msSF += ps * aFK * (BETA_R * (densR0 * fRK) + BETA_M * (densM0 * fMK)) * fwC;
+            msS  += ps * (BETA_R * (densR0 * kRs) + BETA_M * densM0);
+            msSF += ps * aFK * (BETA_R * (densR0 * fRK * kRs) + BETA_M * (densM0 * fMK)) * fwC;
         }
 #elif defined(SKY_REFL)
         // Tier 1 sharp reflection multiple scattering (with piece-height hPF for airFront in front of reflected clouds).
@@ -5326,9 +5338,9 @@ void main() {
         if (skyMsOn) {
             vec3 aM  = exp(-(BETA_R * (odR_cam - 0.5 * densR0) + BETA_M * 1.1 * (odM_cam - 0.5 * densM0)));
             vec3 ps  = cv2SkyPsiAt(dot(normalize(sp), sunDir), h) * eclK;
-            msS  += aM * (BETA_R * densR0 + BETA_M * densM0) * ps;
+            msS  += aM * (BETA_R * (densR0 * kRs) + BETA_M * densM0) * ps;
             vec3 psF = fPart ? cv2SkyPsiAt(dot(normalize(sp), sunDir), hPF) * eclK : ps;
-            msSF += aM * aFK * (BETA_R * (densR0 * fRK) + BETA_M * (densM0 * fMK)) * (fwC * psF);
+            msSF += aM * aFK * (BETA_R * (densR0 * fRK * kRs) + BETA_M * (densM0 * fMK)) * (fwC * psF);
         }
 #endif
         if (litF < 1.0) {
@@ -5429,7 +5441,7 @@ void main() {
         // (A no-op while the god rays own the clouds' shade, sunShK 1, or the eye's Sun is clear, sunCloudT 1: both
         // uniform, so its exp and sqrt a step are skipped then, 2026-10-24.)
         if (sunShK < 1.0 && cloud.sunCloudT < 1.0) {
-            float tS = tStart + (float(i) + 0.5) * segLen;
+            float tS = tSe0 + 0.5 * segLen;
             float dPerp = cosA < 0.0 ? tS : tS * sqrt(max(1.0 - cosA * cosA, 0.0));   // review 25: continuous at 90 deg (it doubled there)
             atmTermW8 *= mix(1.0, cloud.sunCloudT, (1.0 - smoothstep(8000.0, 14000.0, h))
                                                   * exp(-tS / 50000.0 - dPerp / 3000.0) * (1.0 - sunShK));
@@ -5456,7 +5468,7 @@ void main() {
             // The Sun transmittance along the step: 8 reads within 30 km (single clouds' shafts), 4 beyond, weighted as
             // the haze thins with height along the ray; from the froxel volume ("godray_froxels", cloud_v2_froxel.comp:
             // the same transmittance filled once a frame on a screen-tile x log-depth grid) or the volume itself.
-            float tA  = tStart + float(i) * segLen;
+            float tA  = tSe0;
             float zK  = dir.z / 3000.0;
             int   nF  = (tA < 30000.0) ? gNear : gFar;
             bool  frx = cv2.frox.x > 0.5;
@@ -5499,7 +5511,7 @@ void main() {
             }
             if (shK > 0.001) {
                 shR += aC * densR * shK; shM += dot(aC, vec3(1.0 / 3.0)) * densM * shKMie;
-                shT += densR * shK * (tStart + (float(i) + 0.5) * segLen);
+                shT += densR * shK * (tSe0 + 0.5 * segLen);
                 shD += densR * shK;
                 attn *= 1.0 - shK;
             }
@@ -5525,12 +5537,12 @@ void main() {
         // accumCity and accumAirglow above are deliberately NOT gated — they are independent
         // emissive sources, not scattered sunlight, and suppressing them past the terminator is
         // the exact opposite of what they exist to do.
-        accumR += attn * densR * atmTermW8;                  // Rayleigh: wavelength-dependent (blue sky)
+        accumR += attn * densR * (atmTermW8 * kRs);          // Rayleigh: wavelength-dependent (blue sky)
         accumM += dot(attnPre, vec3(1.0 / 3.0)) * mieK * (1.0 - shKMie) * densM * atmTermW8; // Mie: wavelength-neutral (white haze/corona)
         // The piece in front (fwC, above): its own density, Earth shadow, transmittance (pieceK: its own stretch's, the
         // eye's column to it included) and clouds' shadow; the step's own when whole.
         vec3 attnF = attnPre * pieceK * (1.0 - shKF);
-        accumRF += attnF * densR0 * fRK * litFF * atmTermW8 * fwC;
+        accumRF += attnF * densR0 * fRK * litFF * atmTermW8 * fwC * kRs;
         accumMF += dot(attnF, vec3(1.0 / 3.0)) * mieKF * densM0 * fMK * litFF * atmTermW8 * fwC;
     }
 #endif // !SKY_AP_ONLY
@@ -5610,9 +5622,13 @@ void main() {
     vec3 airFront = SUN_INTENSITY * (pR * BETA_R * accumRF + vec3(pM * BETA_M * accumMF)) + skyShadowF;
 #ifdef SKY_SENSOR
     // The Sun's in-scatter carries no gain: x G here, so the tap's / G leaves it whole (the air's last twilight under
-    // G = 1e6: 7.9e-9 u at the zenith with the Sun 18 degrees down, twice the natural sky).
-    color    *= gSensorG;
-    airFront *= gSensorG;
+    // G = 1e6: 7.9e-9 u at the zenith with the Sun 18 degrees down, twice the natural sky, before 2026-12-12; now ~1e-10).
+    // x 1/4 into u (2026-12-12, twilight): the air's phase functions have a mean of 1 (phaseR = 3/4 (1 + cos^2)), so its
+    // in-scatter is 4 pi L / E_sun, and u is E_sun / pi: L in u = color / 4. Read as u it was 4 x the air's radiance (1.5
+    // mag) by day and in twilight alike, where a white diffuser (the terrain's albedo x cos) is in u as it stands. The
+    // eye's look keeps its balance of air to ground (every other variant is unchanged).
+    color    *= gSensorG * 0.25;
+    airFront *= gSensorG * 0.25;
 #endif
 
     // City light-pollution glow dome, composited once here (see accumCity comment in the loop

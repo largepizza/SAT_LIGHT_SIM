@@ -40,6 +40,7 @@
 
 ### Fixed
 
+- **Twilight looks like real twilight.** The sky after sunset now follows measured twilight brightness (Patat et al. 2006) within half a magnitude from the end of civil twilight to astronomical night: it was up to 3 magnitudes too bright in photo mode and banded in a stretched frame, while the stars' sky model was too dark at dusk. Stars now come out on time: about magnitude 3.5 at the end of civil twilight and 5.3 at the end of nautical twilight at a dark site, where the Milky Way showed fully before. A bright sky (twilight, a city) uses the eye's daylight threshold, so city skies show a little more (Phoenix 3.4 -> 4.2). Rings of constant height in the twilight sky are gone. The three twilight settings were redefined and their saved values reset.
 - **Fast-moving stars sit where they really are.** The star catalogue's right ascensions carried an error for stars with large proper motion (up to 16 arcseconds: Alpha Centauri, Epsilon Indi, 61 Cygni). 350 stars move by more than an arcsecond. Invisible to the eye, but it matters once you look through a telescope.
 - **A head-on collision's dust now streams the same way as its debris** (`issue_20261211_185501`). When two
   satellites met head-on, the two lobes of the glowing dust were drawn almost at right angles to the line the pieces
