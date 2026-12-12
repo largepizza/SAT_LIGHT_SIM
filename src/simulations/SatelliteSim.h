@@ -3740,6 +3740,16 @@ private:
     // The clouds drawn this frame (harness `kessler state` -> dust.clouds): event index, kind, dust kg, small
     // fragments, age (s), the rank's effective size sqrt(amp / priority) (km), its light (amp, before the sky units), cut fade.
     std::vector<std::array<double, 12>> kDustDbg; // (+ 8..11: the jet share, the axis ratios major/mid, major/minor, major vs vrel deg)
+    // (2026-12-11, issue_20261211_185501) each drawn cloud's shape AS UPLOADED (its Gaussians' centres, covariances and
+    // light, ECI): the light's centroid, the unit major axis, its sigma (m); parallel to kDustDbg (harness `kessler poscheck`)
+    struct KDustAxis
+    {
+        glm::dvec3 ctr{0.0}, major{0.0};
+        double sigma = 0.0;
+    };
+    std::vector<KDustAxis> kDustAxisDbg;
+    // The principal axes of a symmetric 3x3 (Jacobi): eigenvalues in descending order, the unit eigenvectors beside them.
+    static void sym3Principal(const glm::dmat3 &A, double lam[3], glm::dvec3 vec[3]);
     // The dispersed dust BANDS drawn this frame (2026-10-31, issue_20261030_175418): their clumps, the widest band's
     // arc (deg of its orbit: 360 = a full ring) and width (km, its radial 2 sigma), and every drawn band's arc summed.
     uint32_t kRingPieces = 0;
@@ -3803,6 +3813,7 @@ private:
         int prjType = -1;
         glm::dvec3 vrelL{0.0};    // the projectile's velocity relative to the target, in the target's (radial, along,
                                   // normal) frame at the impact
+        glm::dvec3 vrelEci{0.0};  // the same, in ECI (2026-12-11: the parents' own state vectors; a grid hit's hashed one)
         double vrel = 0.0, massKg = 0.0;
         double mT = 0.0, mP = 0.0; // the target's and the projectile's masses (kg, the world's: kesslerTypeMassKg)
         glm::dvec3 pos{0.0};       // the impact (ECI, the event's place)
