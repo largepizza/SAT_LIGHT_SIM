@@ -61,7 +61,14 @@ Part of the subsystem notes (`docs/subsystems/`, map in `AGENTS.md` §4). Do not
 - `VK_FORMAT_R32G32B32A32_SFLOAT`, one band in R (mono) or three in R, G, B. **Never a half-float**: a dark sky is
   ~5e-2 e-/px/s and an exposure sums thousands of sub-steps. Additive blending on that format is optional in
   Vulkan and checked at run time (`checkFormat`; the log line `photo: R32G32B32A32_SFLOAT additive blend ...`).
-  Without it `sensor` refuses with a message: the compute accumulation fallback is **not built**.
+- **Without blending the exposure accumulates in compute** (`sensor_accum.comp`, `PhotoState::gpuCompute`): the
+  target is a storage image (no render pass, no framebuffer, no splat / background pipelines), the CPU bins the
+  frame's instances into 32-px tiles (`binTiles`: a capsule test per tile, at most 2^21 references a frame, the
+  rest wait), and one dispatch gathers per pixel the same swept PSF and the same two-triangle background
+  interpolation, then `imageLoad` + `imageStore`. One invocation owns one pixel, so nothing races. Staging is
+  slotted host memory copied into device-local buffers by the frame's own commands.
+  `sensor set accum=compute` takes this path on a device that can blend (it rebuilds the GPU side): that is how
+  it is tested, `sensor_gate.py --accum compute`. With neither feature `sensor` refuses with a message.
 - At most 4096 on the long side. `mode=window` is a crop at native scale (offset `dx`, `dy` in native pixels);
   `mode=binned` is the whole sensor at the smallest binning that fits. A 4096 x 4096 target is 256 MB of GPU
   memory, and `sensor stats / dump / png` map a host copy of the same size until the next exposure or `sensor off`.
@@ -154,7 +161,8 @@ re-measure a finished run; `--json` writes the rows. The script pins Tucson (lat
 
 ### Open in phase 1
 
-- No compute fallback where float32 blending is missing.
+- The compute path has run only forced, on a device that can blend (the same objects a device without blending
+  gets, but not that device's driver), and without the validation layers.
 - No refraction, aberration or terrain for sensor sources; planets are points; the Sun and the Moon are not drawn.
 - Sky colour, clouds, terrain, the Milky Way: phase 2 (the extended scene).
 - No noise, full well, ADU, Bayer, FITS, WCS, stacking: phase 3. No pupil PSF, vignetting, distortion: phase 4.
@@ -183,5 +191,9 @@ re-measure a finished run; `--json` writes the rows. The script pins Tucson (lat
   satellites ~95 ms; `landscape` 30 s in twilight, 27,844 satellite streaks in frame (2.42 M records, 1.55 M
   segments, 0.66 M star instances) 419 ms (11 frames); `landscape` 1800 s at 10 s sub-steps (2.23 M star instances)
   156 ms (13 frames).
+- **Compute path** (`--accum compute`, same day and machine): every row of the table to the digits shown. Against
+  the blend path on the `landscape` 30 s twilight frame (1.55 M satellite segments, 0.66 M star instances): total
+  electrons +8e-8, largest per-pixel difference 2.4e-6 of the pixel (the order of float32 sums); 585 ms against
+  450 ms.
 - The `landscape` preset's sky falls to about half from the centre to the frame's median (cos^3 over a 104-degree
   field; 7744 e- median against 15801 at the centre in the 1800 s frame): there is no flat-field step in phase 1.

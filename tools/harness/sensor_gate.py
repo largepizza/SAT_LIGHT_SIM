@@ -230,6 +230,8 @@ def main():
     ap.add_argument("--out", default=os.path.join("harness_runs", "sensor_gate"))
     ap.add_argument("--exe")
     ap.add_argument("--json", help="also write the rows here")
+    ap.add_argument("--accum", choices=["auto", "compute"], default="auto",
+                    help="compute = run the gate on the path for a device without float32 blending (sensor_accum.comp)")
     ap.add_argument("--also", help="a .satcmd file run after the gate's script in the same launch (more exposures, captures)")
     args = ap.parse_args()
     run = args.run
@@ -238,7 +240,7 @@ def main():
         os.makedirs(run, exist_ok=True)
         script = os.path.join(run, "sensor_gate.satcmd")
         with open(script, "w") as f:
-            f.write(SCRIPT)
+            f.write(SCRIPT if args.accum == "auto" else SCRIPT.replace("wait settle\n", "wait settle\nsensor set accum=compute\n", 1))
             if args.also:
                 with open(args.also) as extra:
                     f.write("\n# --also " + os.path.basename(args.also) + "\n" + extra.read())

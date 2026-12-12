@@ -10,6 +10,9 @@
 // Satellites come from sat_orbit.comp compiled -DSAT_STATS -DSAT_SENSOR (sat_orbit_sensor.comp.spv): one dispatch
 // per sub-step boundary appends every lit satellite near the field with its tangent-plane position and its physical
 // flux; the CPU pairs two boundaries into a streak segment. Stars and planets are projected on the CPU in double.
+//
+// The target accumulates by additive blending where the device blends R32G32B32A32_SFLOAT, else by a compute gather
+// over CPU-binned tiles (sensor_accum.comp, PhotoState::gpuCompute; forced with `sensor set accum=compute`).
 
 #include "../Harness.h"
 #include "../Log.h"
@@ -79,6 +82,16 @@ struct SensorViewPC
     glm::vec4 rect, black, scale, tex;
 };
 static_assert(sizeof(SensorViewPC) == 64, "SensorViewPC layout (sensor_view.frag)");
+// The compute accumulation (sensor_accum.comp), for a device without float32 blending.
+constexpr uint32_t kTilePx = 32u;         // the instance bins (sensor_accum.comp: p >> 5)
+constexpr uint32_t kRefCap = 2u << 20;    // tile references per frame
+constexpr uint32_t kTileMax = (kMaxSide / kTilePx) * (kMaxSide / kTilePx);
+struct SensorAccumPC
+{
+    int32_t dims[4]; // target w, h, tiles across, refBase
+    int32_t grid[4]; // background cells x, y, add the background, there are instances
+};
+static_assert(sizeof(SensorAccumPC) == 32, "SensorAccumPC layout (sensor_accum.comp)");
 
 struct ObsFrame
 {
@@ -226,7 +239,23 @@ struct SatelliteSim::PhotoState
     bool autoStretch = true;
 
     // ── GPU ──
-    bool formatChecked = false, blendOk = false, linearOk = false;
+    bool formatChecked = false, blendOk = false, linearOk = false, storageOk = false;
+    // Additive blending when the device has it on the format, else the compute accumulation (sensor_accum.comp).
+    // forceCompute (harness `sensor set accum=compute`) takes the second path on any device: it is how the path is
+    // tested where blending exists. gpuCompute = what the GPU objects were built for.
+    bool forceCompute = false, gpuInit = false, gpuCompute = false;
+    bool useCompute() const { return forceCompute || !blendOk; }
+    VkDescriptorSetLayout accDescLayout = VK_NULL_HANDLE;
+    VkDescriptorSet accDescSet = VK_NULL_HANDLE;
+    VkPipelineLayout accLayout = VK_NULL_HANDLE;
+    VkPipeline accPipe = VK_NULL_HANDLE;
+    VkBuffer instDev = VK_NULL_HANDLE, refDev = VK_NULL_HANDLE, bgDev = VK_NULL_HANDLE, refBuf = VK_NULL_HANDLE;
+    VmaAllocation instDevMem = VK_NULL_HANDLE, refDevMem = VK_NULL_HANDLE, bgDevMem = VK_NULL_HANDLE, refMem = VK_NULL_HANDLE;
+    void *refMap = nullptr;
+    std::vector<uint32_t> tileCount;
+    std::vector<std::pair<uint32_t, uint32_t>> refTmp; // (tile, instance)
+    uint32_t refCount = 0;
+    uint32_t binTiles(const GpuSensorInst *src, uint32_t maxN);
     VkImage img = VK_NULL_HANDLE;
     VmaAllocation imgMem = VK_NULL_HANDLE;
     VkImageView view = VK_NULL_HANDLE;
@@ -337,10 +366,13 @@ bool SatelliteSim::PhotoState::checkFormat(VulkanContext &ctx)
         blendOk = (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT) != 0 &&
                   (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT) != 0;
         linearOk = (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) != 0;
+        storageOk = (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) != 0;
         Log::line(std::string("photo: R32G32B32A32_SFLOAT additive blend ") + (blendOk ? "supported" : "NOT supported") +
-                  ", linear filter " + (linearOk ? "supported" : "not supported"));
+                  ", linear filter " + (linearOk ? "supported" : "not supported") + ", storage image " +
+                  (storageOk ? "supported" : "NOT supported") +
+                  (blendOk ? "" : storageOk ? ": the exposure accumulates in compute (sensor_accum.comp)" : ": no photo mode"));
     }
-    return blendOk;
+    return useCompute() ? storageOk : blendOk;
 }
 
 void SatelliteSim::PhotoState::freeCpu(VkDevice device)
@@ -374,12 +406,12 @@ void SatelliteSim::PhotoState::destroyTarget(VulkanContext &ctx)
 void SatelliteSim::PhotoState::destroyAll(VkDevice device, VulkanContext *ctx)
 {
     if (ctx) destroyTarget(*ctx);
-    for (VkPipeline *p : {&splatPipe, &bgPipe, &viewPipe, &satPipe})
+    for (VkPipeline *p : {&splatPipe, &bgPipe, &viewPipe, &satPipe, &accPipe})
     {
         if (*p) vkDestroyPipeline(device, *p, nullptr);
         *p = VK_NULL_HANDLE;
     }
-    for (VkPipelineLayout *l : {&splatLayout, &bgLayout, &viewLayout, &satLayout})
+    for (VkPipelineLayout *l : {&splatLayout, &bgLayout, &viewLayout, &satLayout, &accLayout})
     {
         if (*l) vkDestroyPipelineLayout(device, *l, nullptr);
         *l = VK_NULL_HANDLE;
@@ -387,14 +419,21 @@ void SatelliteSim::PhotoState::destroyAll(VkDevice device, VulkanContext *ctx)
     if (descPool) vkDestroyDescriptorPool(device, descPool, nullptr);
     if (viewDescLayout) vkDestroyDescriptorSetLayout(device, viewDescLayout, nullptr);
     if (satDescLayout) vkDestroyDescriptorSetLayout(device, satDescLayout, nullptr);
+    if (accDescLayout) vkDestroyDescriptorSetLayout(device, accDescLayout, nullptr);
     if (rp) vkDestroyRenderPass(device, rp, nullptr);
     if (sampler) vkDestroySampler(device, sampler, nullptr);
     descPool = VK_NULL_HANDLE;
-    viewDescLayout = satDescLayout = VK_NULL_HANDLE;
+    viewDescLayout = satDescLayout = accDescLayout = VK_NULL_HANDLE;
+    viewDescSet = satDescSet = accDescSet = VK_NULL_HANDLE;
+    viewPipeRp = VK_NULL_HANDLE;
     rp = VK_NULL_HANDLE;
     sampler = VK_NULL_HANDLE;
+    gpuInit = false;
+    if (ctx && refBuf) ctx->slottedDestroy(&refBuf);
+    refBuf = VK_NULL_HANDLE;
+    refMap = nullptr;
     for (auto bm : {std::pair<VkBuffer *, VmaAllocation *>{&satParamsBuf, &satParamsMem}, {&satSensorBuf, &satSensorMem},
-                    {&satOutBuf, &satOutMem}})
+                    {&satOutBuf, &satOutMem}, {&instDev, &instDevMem}, {&refDev, &refDevMem}, {&bgDev, &bgDevMem}})
     {
         if (*bm.first) vkDestroyBuffer(device, *bm.first, nullptr);
         if (*bm.second) vmaFreeMem(device, *bm.second, nullptr);
@@ -481,7 +520,12 @@ void SatelliteSim::PhotoState::ensureGpu(SatelliteSim &sim, VulkanContext &ctx)
         return p;
     };
 
-    if (rp == VK_NULL_HANDLE)
+    if (!gpuInit)
+    {
+        gpuInit = true;
+        gpuCompute = useCompute();
+    }
+    if (!gpuCompute && rp == VK_NULL_HANDLE)
     {
         // ── The render pass: LOAD (the exposure accumulates), GENERAL throughout (the view samples it there) ──
         VkAttachmentDescription color{};
@@ -505,7 +549,9 @@ void SatelliteSim::PhotoState::ensureGpu(SatelliteSim &sim, VulkanContext &ctx)
         rpci.pSubpasses = &sub;
         if (vkCreateRenderPass(dev, &rpci, nullptr, &rp) != VK_SUCCESS)
             throw std::runtime_error("photo: failed to create the sensor render pass");
-
+    }
+    if (sampler == VK_NULL_HANDLE)
+    {
         VkSamplerCreateInfo sci{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
         sci.magFilter = sci.minFilter = linearOk ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
         sci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
@@ -515,9 +561,20 @@ void SatelliteSim::PhotoState::ensureGpu(SatelliteSim &sim, VulkanContext &ctx)
         // ── Buffers: the splat instances and the background grid (one copy per frame slot) ──
         const VkMemoryPropertyFlags host = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
         ctx.slotted(&instBuf, &instMem, &instMap, (VkDeviceSize)kInstCap * sizeof(GpuSensorInst),
-                    VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, host, "sensorInst");
+                    VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, host, "sensorInst");
         ctx.slotted(&bgBuf, &bgMem, &bgMap, (VkDeviceSize)kBgGx * kBgGy * 6 * sizeof(GpuSensorInst),
-                    VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, host, "sensorBg");
+                    VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, host, "sensorBg");
+        const VkDeviceSize refBytes = ((VkDeviceSize)kTileMax + 1 + kRefCap) * sizeof(uint32_t);
+        const VkDeviceSize bgGridBytes = (VkDeviceSize)(kBgGx + 1) * (kBgGy + 1) * sizeof(glm::vec4);
+        if (gpuCompute)
+        {
+            // The compute accumulation reads device-local copies: this frame's commands copy the slot's staging in.
+            const VkBufferUsageFlags dst = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+            ctx.slotted(&refBuf, &refMem, &refMap, refBytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, host, "sensorTiles");
+            ctx.createBuffer((VkDeviceSize)kInstCap * sizeof(GpuSensorInst), dst, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, instDev, instDevMem);
+            ctx.createBuffer(refBytes, dst, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, refDev, refDevMem);
+            ctx.createBuffer(bgGridBytes, dst, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, bgDev, bgDevMem);
+        }
 
         // ── The satellite pass: set 0 = the orbit set (read-only), set 1 = its own ──
         ctx.createBuffer(sizeof(GpuSatStatsParams) * kSensorSlots,
@@ -545,22 +602,54 @@ void SatelliteSim::PhotoState::ensureGpu(SatelliteSim &sim, VulkanContext &ctx)
         vli.pBindings = &vb;
         vkCreateDescriptorSetLayout(dev, &vli, nullptr, &viewDescLayout);
 
-        VkDescriptorPoolSize ps[3] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 2}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1},
-                                      {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1}};
+        VkDescriptorSetLayoutBinding ab[4] = {};
+        ab[0] = {0, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
+        for (uint32_t i = 1; i < 4; ++i) ab[i] = {i, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
+        VkDescriptorSetLayoutCreateInfo ali{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+        ali.bindingCount = 4;
+        ali.pBindings = ab;
+        vkCreateDescriptorSetLayout(dev, &ali, nullptr, &accDescLayout);
+
+        VkDescriptorPoolSize ps[4] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 2}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 4},
+                                      {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1}};
         VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-        pi.poolSizeCount = 3;
+        pi.poolSizeCount = 4;
         pi.pPoolSizes = ps;
-        pi.maxSets = 2;
+        pi.maxSets = 3;
         vkCreateDescriptorPool(dev, &pi, nullptr, &descPool);
-        const VkDescriptorSetLayout both[2] = {satDescLayout, viewDescLayout};
-        VkDescriptorSet sets[2] = {};
+        const VkDescriptorSetLayout all[3] = {satDescLayout, viewDescLayout, accDescLayout};
+        VkDescriptorSet sets[3] = {};
         VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
         ai.descriptorPool = descPool;
-        ai.descriptorSetCount = 2;
-        ai.pSetLayouts = both;
+        ai.descriptorSetCount = 3;
+        ai.pSetLayouts = all;
         vkAllocateDescriptorSets(dev, &ai, sets);
         satDescSet = sets[0];
         viewDescSet = sets[1];
+        accDescSet = sets[2];
+        if (gpuCompute)
+        {
+            VkDescriptorBufferInfo a1{instDev, 0, VK_WHOLE_SIZE}, a2{refDev, 0, VK_WHOLE_SIZE}, a3{bgDev, 0, VK_WHOLE_SIZE};
+            VkWriteDescriptorSet aw[3] = {};
+            aw[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, accDescSet, 1, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &a1, nullptr};
+            aw[1] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, accDescSet, 2, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &a2, nullptr};
+            aw[2] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, accDescSet, 3, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &a3, nullptr};
+            vkUpdateDescriptorSets(dev, 3, aw, 0, nullptr);
+            VkPushConstantRange pcr{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(SensorAccumPC)};
+            VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+            pli.setLayoutCount = 1;
+            pli.pSetLayouts = &accDescLayout;
+            pli.pushConstantRangeCount = 1;
+            pli.pPushConstantRanges = &pcr;
+            vkCreatePipelineLayout(dev, &pli, nullptr, &accLayout);
+            VkShaderModule mod = ctx.loadShader("shaders/sensor_accum.comp.spv");
+            VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+            ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, mod, "main", nullptr};
+            ci.layout = accLayout;
+            if (vkCreateComputePipelines(dev, ctx.pipelineCache, 1, &ci, nullptr, &accPipe) != VK_SUCCESS)
+                accPipe = VK_NULL_HANDLE;
+            vkDestroyShaderModule(dev, mod, nullptr);
+        }
         VkDescriptorBufferInfo b0{satParamsBuf, 0, VK_WHOLE_SIZE}, b2{satSensorBuf, 0, VK_WHOLE_SIZE}, b3{satOutBuf, 0, VK_WHOLE_SIZE};
         VkWriteDescriptorSet w[3] = {};
         w[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, satDescSet, 0, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &b0, nullptr};
@@ -587,6 +676,7 @@ void SatelliteSim::PhotoState::ensureGpu(SatelliteSim &sim, VulkanContext &ctx)
         }
 
         // ── The splat and background pipelines (additive into the target) ──
+        if (!gpuCompute)
         {
             VkPushConstantRange pcr{VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(SensorSplatPC)};
             VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
@@ -642,8 +732,8 @@ void SatelliteSim::PhotoState::ensureGpu(SatelliteSim &sim, VulkanContext &ctx)
         imgW = tw;
         imgH = th;
         ctx.createImage(imgW, imgH, kSensorFormat,
-                        VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
-                            VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+                        (gpuCompute ? VK_IMAGE_USAGE_STORAGE_BIT : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) | VK_IMAGE_USAGE_SAMPLED_BIT |
+                            VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
                         img, imgMem);
         VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
         vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
@@ -662,15 +752,25 @@ void SatelliteSim::PhotoState::ensureGpu(SatelliteSim &sim, VulkanContext &ctx)
                              VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
             ctx.endOneTimeCommands(cmd);
         }
-        VkFramebufferCreateInfo fci{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
-        fci.renderPass = rp;
-        fci.attachmentCount = 1;
-        fci.pAttachments = &view;
-        fci.width = imgW;
-        fci.height = imgH;
-        fci.layers = 1;
-        if (vkCreateFramebuffer(dev, &fci, nullptr, &fb) != VK_SUCCESS)
-            throw std::runtime_error("photo: failed to create the sensor framebuffer");
+        if (!gpuCompute)
+        {
+            VkFramebufferCreateInfo fci{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
+            fci.renderPass = rp;
+            fci.attachmentCount = 1;
+            fci.pAttachments = &view;
+            fci.width = imgW;
+            fci.height = imgH;
+            fci.layers = 1;
+            if (vkCreateFramebuffer(dev, &fci, nullptr, &fb) != VK_SUCCESS)
+                throw std::runtime_error("photo: failed to create the sensor framebuffer");
+        }
+        else
+        {
+            VkDescriptorImageInfo si{VK_NULL_HANDLE, view, VK_IMAGE_LAYOUT_GENERAL};
+            VkWriteDescriptorSet sw{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, accDescSet, 0, 0, 1,
+                                    VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &si, nullptr, nullptr};
+            frameSafeUpdateDescriptorSets(dev, 1, &sw, 0, nullptr);
+        }
         VkDescriptorImageInfo ii{sampler, view, VK_IMAGE_LAYOUT_GENERAL};
         VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, viewDescSet, 0, 0, 1,
                                VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &ii, nullptr, nullptr};
@@ -1121,10 +1221,144 @@ void SatelliteSim::PhotoState::collectSats(SatelliteSim &sim, VulkanContext &ctx
     }
 }
 
+// The compute path's bins: which of this frame's instances can touch each 32-px tile. Writes the slot's staging
+// (starts per tile, then the references) and returns how many instances were taken (fewer than asked when the
+// reference list is full: the rest wait a frame).
+uint32_t SatelliteSim::PhotoState::binTiles(const GpuSensorInst *src, uint32_t maxN)
+{
+    const int tx = (int)((imgW + kTilePx - 1) / kTilePx), ty = (int)((imgH + kTilePx - 1) / kTilePx);
+    const uint32_t nT = (uint32_t)(tx * ty);
+    const float T = (float)kTilePx, half = 0.5f * T * 1.41421357f;
+    tileCount.assign((size_t)nT + 1, 0u);
+    refTmp.clear();
+    uint32_t taken = 0;
+    for (; taken < maxN; ++taken)
+    {
+        const GpuSensorInst &g = src[taken];
+        const float sigma = std::max(g.flux.w, 0.05f), R = 4.0f * sigma + 1.5f;
+        const glm::vec2 p0(g.seg.x, g.seg.y), p1(g.seg.z, g.seg.w);
+        const float minx = std::min(p0.x, p1.x) - R, maxx = std::max(p0.x, p1.x) + R;
+        const float miny = std::min(p0.y, p1.y) - R, maxy = std::max(p0.y, p1.y) + R;
+        if (!(maxx >= 0.0f && maxy >= 0.0f && minx < (float)imgW && miny < (float)imgH)) continue; // off the target (or NaN)
+        const auto tileOf = [T](float v, int n) { return (int)std::floor(std::clamp(v / T, 0.0f, (float)(n - 1))); };
+        const int ax = tileOf(minx, tx), bx = tileOf(maxx, tx);
+        const int ay = tileOf(miny, ty), by = tileOf(maxy, ty);
+        const glm::vec2 d = p1 - p0;
+        const float L2 = glm::dot(d, d);
+        const bool sweep = L2 > 1e-6f && (bx > ax + 1 || by > ay + 1);
+        const size_t before = refTmp.size();
+        for (int y = ay; y <= by; ++y)
+            for (int x = ax; x <= bx; ++x)
+            {
+                if (sweep)
+                {
+                    // The quad's farthest corner is R sqrt(2) from the segment: a tile farther than that plus its
+                    // own half diagonal cannot hold a pixel of it.
+                    const glm::vec2 c((x + 0.5f) * T, (y + 0.5f) * T);
+                    const float t = std::clamp(glm::dot(c - p0, d) / L2, 0.0f, 1.0f);
+                    if (glm::length(c - (p0 + d * t)) > R * 1.41421357f + half) continue;
+                }
+                refTmp.emplace_back((uint32_t)(y * tx + x), taken);
+            }
+        if (refTmp.size() > kRefCap)
+        {
+            refTmp.resize(before);
+            break;
+        }
+    }
+    for (const auto &tr : refTmp) ++tileCount[tr.first + 1];
+    for (uint32_t i = 0; i < nT; ++i) tileCount[i + 1] += tileCount[i];
+    uint32_t *out = static_cast<uint32_t *>(refMap);
+    std::memcpy(out, tileCount.data(), ((size_t)nT + 1) * sizeof(uint32_t));
+    uint32_t *refs = out + nT + 1;
+    for (const auto &tr : refTmp) refs[tileCount[tr.first]++] = tr.second; // tileCount is spent as the cursors
+    refCount = (uint32_t)refTmp.size();
+    return taken;
+}
+
 void SatelliteSim::PhotoState::draw(VkCommandBuffer cmd, VulkanContext &ctx)
 {
     const size_t pending = queue.size() - queueHead;
     if (!clearPending && !bgDirty && pending == 0) return;
+    if (gpuCompute)
+    {
+        // ── Without float32 blending: one compute pass gathers this frame's instances and background per pixel ──
+        if (!accPipe || !refMap || !instMap || !bgMap) return;
+        VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        if (clearPending)
+        {
+            ctx.imageBarrier(cmd, img, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+                             VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
+                             VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+            VkClearColorValue zero{};
+            vkCmdClearColorImage(cmd, img, VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &range);
+            clearPending = false;
+        }
+        uint32_t nInst = 0;
+        if (pending > 0)
+        {
+            nInst = binTiles(queue.data() + queueHead, (uint32_t)std::min<size_t>(pending, kInstCap));
+            std::memcpy(instMap, queue.data() + queueHead, (size_t)nInst * sizeof(GpuSensorInst));
+            queueHead += nInst;
+            if (queueHead == queue.size())
+            {
+                queue.clear();
+                queueHead = 0;
+            }
+        }
+        const bool bgNow = bgDirty;
+        if (bgNow)
+        {
+            glm::vec4 *g = static_cast<glm::vec4 *>(bgMap);
+            for (size_t i = 0; i < (size_t)(kBgGx + 1) * (kBgGy + 1); ++i)
+                g[i] = glm::vec4(bgPending[i * 3], bgPending[i * 3 + 1], bgPending[i * 3 + 2], 0.0f);
+            std::fill(bgPending.begin(), bgPending.end(), 0.0f);
+            bgDirty = false;
+        }
+        if (nInst > 0 || bgNow)
+        {
+            const uint32_t tx = (imgW + kTilePx - 1) / kTilePx, ty = (imgH + kTilePx - 1) / kTilePx;
+            if (nInst > 0)
+            {
+                VkBufferCopy ci{0, 0, (VkDeviceSize)nInst * sizeof(GpuSensorInst)};
+                vkCmdCopyBuffer(cmd, instBuf, instDev, 1, &ci);
+                VkBufferCopy cr{0, 0, ((VkDeviceSize)tx * ty + 1 + refCount) * sizeof(uint32_t)};
+                vkCmdCopyBuffer(cmd, refBuf, refDev, 1, &cr);
+            }
+            if (bgNow)
+            {
+                VkBufferCopy cb{0, 0, (VkDeviceSize)(kBgGx + 1) * (kBgGy + 1) * sizeof(glm::vec4)};
+                vkCmdCopyBuffer(cmd, bgBuf, bgDev, 1, &cb);
+            }
+            VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+            mb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+            ctx.imageBarrier(cmd, img, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
+                             VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
+                             VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+            SensorAccumPC pc{};
+            pc.dims[0] = (int32_t)imgW;
+            pc.dims[1] = (int32_t)imgH;
+            pc.dims[2] = (int32_t)tx;
+            pc.dims[3] = (int32_t)(tx * ty + 1);
+            pc.grid[0] = kBgGx;
+            pc.grid[1] = kBgGy;
+            pc.grid[2] = bgNow ? 1 : 0;
+            pc.grid[3] = nInst > 0 ? 1 : 0;
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, accPipe);
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, accLayout, 0, 1, &accDescSet, 0, nullptr);
+            vkCmdPushConstants(cmd, accLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
+            vkCmdDispatch(cmd, (imgW + 7) / 8, (imgH + 7) / 8, 1);
+        }
+        // ... -> the view's sampled read in this frame's main pass.
+        ctx.imageBarrier(cmd, img, VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                         VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
+                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+        ++drawSerial;
+        return;
+    }
     if (clearPending)
     {
         ctx.imageBarrier(cmd, img, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
@@ -1338,7 +1572,8 @@ nlohmann::json SatelliteSim::PhotoState::stateJson(SatelliteSim &sim) const
     j["target"] = {{"width", tw}, {"height", th}, {"mode", mode == 1 ? "binned" : "window"}, {"bin", bin},
                    {"window_dx", winDx}, {"window_dy", winDy}, {"scale_arcsec_px", I.plateScaleArcsec(bin)},
                    {"field_deg", {I.fieldDeg(tw, bin), I.fieldDeg(th, bin)}}, {"focal_px", focalPx()},
-                   {"sigma_px", sigmaPx}, {"format", "R32G32B32A32_SFLOAT"}, {"blend_supported", blendOk},
+                   {"sigma_px", sigmaPx}, {"format", "R32G32B32A32_SFLOAT"}, {"blend_supported", blendOk}, {"storage_supported", storageOk},
+                   {"accum", (forceCompute || (formatChecked && !blendOk)) ? "compute" : "blend"},
                    {"centre_px", {centreX(), centreY()}}};
     if (pointRaDec) j["pointing"] = {{"ra", ra}, {"dec", dec}, {"roll", roll}};
     else j["pointing"] = {{"az", az}, {"alt", alt}, {"roll", roll}};
@@ -1387,7 +1622,7 @@ harness::Status SatelliteSim::harnessSensor(harness::Active &a)
         P.ensureGpu(*this, ctx);
         return P.img != VK_NULL_HANDLE;
     };
-    const char *kNoBlend = "sensor: this device has no additive blending on R32G32B32A32_SFLOAT (the compute accumulation path is not built)";
+    const char *kNoBlend = "sensor: this device has neither additive blending nor storage-image support on R32G32B32A32_SFLOAT";
 
     if (sub == "state")
     {
@@ -1525,6 +1760,26 @@ harness::Status SatelliteSim::harnessSensor(harness::Active &a)
         if (c.has("t")) P.exposureS = std::clamp(c.num("t", 30.0), 1e-3, 86400.0);
         if (c.has("substep")) P.subStepS = std::clamp(c.num("substep", 0.5), 1e-3, 3600.0);
         if (c.has("seeing")) P.seeing = std::clamp(c.num("seeing", 2.0), 0.0, 60.0);
+        if (c.has("accum"))
+        {
+            // auto = additive blending where the device has it, else compute; compute = the fallback path on any
+            // device (its test). Everything on the GPU is rebuilt for the other path; the exposure is dropped.
+            const std::string m = lowerP(c.str("accum"));
+            if (m != "auto" && m != "compute") return fail("sensor set: accum=auto|compute");
+            if (P.exposing) return fail("sensor set: accum cannot change during an exposure");
+            const bool want = m == "compute";
+            if (want != P.forceCompute)
+            {
+                P.forceCompute = want;
+                if (P.gpuInit && P.gpuCompute != P.useCompute())
+                {
+                    ctx.drainFrames();
+                    P.destroyAll(ctx.device, &ctx);
+                    P.viewOn = false;
+                    P.done = false;
+                }
+            }
+        }
         if (c.has("extinction")) P.extinction = c.flag("extinction", true);
         if (c.has("sky"))
         {

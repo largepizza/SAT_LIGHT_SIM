@@ -1,6 +1,6 @@
 ---
 pages: ["new: simulation/photo-mode.md", development/harness.md, simulation/photometry.md]
-code: [src/simulations/SatelliteSimPhoto.cpp, src/photo/Instrument.h, data/instruments.json, shaders/sensor_splat.frag, shaders/sat_orbit.comp, tools/harness/sensor_gate.py, docs/subsystems/photo-mode.md]
+code: [src/simulations/SatelliteSimPhoto.cpp, src/photo/Instrument.h, data/instruments.json, shaders/sensor_splat.frag, shaders/sensor_accum.comp, shaders/sat_orbit.comp, tools/harness/sensor_gate.py, docs/subsystems/photo-mode.md]
 ---
 ## Now
 Photo mode (phase 1) is a second, scene-referred output beside the eye view: a float32 target holding
@@ -21,5 +21,7 @@ Measured 2026-12-12 (RTX 3070 Ti): star and sky electrons within 0.002 % of the 
 within 0.008 px of 15.041 arcsec/s x cos(dec), a satellite streak's electrons within 0.0004 % of flux x time and
 its length within 0.32 px of rate x time. A 30 s exposure on the 8-inch SCT takes ~95 ms; a 24 mm frame in
 twilight with 27,844 satellite streaks 419 ms. The plan's from-memory instrument numbers were corrected against
-the makers' pages: DECam is f/3.0 at the focal plane (11.77 m), Rubin's effective aperture is 6.49 m. No noise,
+the makers' pages: DECam is f/3.0 at the focal plane (11.77 m), Rubin's effective aperture is 6.49 m. A device without
+float32 blending accumulates in a compute pass instead (`sensor_accum.comp`; forced with `sensor set accum=compute`,
+it matches the blend path to 2.4e-6 per pixel and passes the same gate). No noise,
 FITS, pupil PSF, terrain / clouds or Settings UI yet (later phases).
