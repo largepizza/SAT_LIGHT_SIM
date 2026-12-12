@@ -241,9 +241,7 @@ def main():
             f.write(SCRIPT)
             if args.also:
                 with open(args.also) as extra:
-                    f.write("
-# --also " + os.path.basename(args.also) + "
-" + extra.read())
+                    f.write("\n# --also " + os.path.basename(args.also) + "\n" + extra.read())
         cmd = [sys.executable, os.path.join(HERE, "run.py"), script, "--out", run, "--timeout", "300", "--quiet"]
         if args.exe:
             cmd += ["--exe", args.exe]
