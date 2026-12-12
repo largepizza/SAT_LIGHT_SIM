@@ -275,6 +275,16 @@ pass's multiple scattering + ozone"), checked against measured twilight; the sta
 - **Gate**: `sensor_scene_gate.py` checks the `twilight` case (render against the ramp, PASS/FAIL), two low-sky rows
   (0.75 mag), the `twilight measured` rows (Sun -6 / -9 / -12 / -15 within 0.5 mag of Patat, -18 scatter under 0.25
   x the natural sky) and the naked-eye limit at -12 (4.94 within 0.6).
+- **Cost** (2026-12-12, 1920x1080, one live app, `harness_runs/twilight_perf/gen*.py`, 3 interleaved reps, the
+  sky_background_draw bucket, base run twice for the floor). Ground views, new vs the 4d149178 sat_sky.frag: day
+  16.48 / 16.55 vs 16.45 ms, Sun -6 on Mauna Kea 23.17 / 23.36 vs 23.16: no cost above the floor. Night over Phoenix
+  15.10 vs 16.61-16.75: 1.6 ms *cheaper*, and reverting the cross-fade, kRs and the fixed steps together brings
+  that back (16.85), so it is the compiler's code for the loop rather than less work. Orbit (420 km, limb in view)
+  6.70-6.74 vs 6.47: +0.24 ms; the ln-Psi `exp` accounts for ~0.1 (without it 6.59-6.63), the cross-fade, kRs and
+  the fixed steps for nothing measurable. The old shader read the new ln table as linear, so its image (and CPU
+  work, 0.61 -> 0.95 ms) differs; that baseline is for timing only. The Psi bake (32x32 workgroups, once at start
+  and on a scattering-gain change) adds ~5 ms of GPU to one frame (the fence wait 26-27 ms against 21): no frame
+  over 50 ms, so it is not spread over frames.
 
 ## Subsystem: Atmospheric Extinction
 
