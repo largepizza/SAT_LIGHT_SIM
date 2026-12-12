@@ -45,6 +45,7 @@ harness::Status SatelliteSim::harnessSensor(harness::Active &a)
         return fail("sensor: an exposure is running (sensor expose wait=1 waits for it)");
 
     if (sub == "psf") return P.harnessPsf(*this, a); // the pupil PSF: model, focus, mask, spider (SatelliteSimPhotoPsf.cpp)
+    if (sub == "sky") return P.harnessSky(*this, a); // SatelliteSimPhotoSky.cpp
     if (sub == "use")
     {
         if (c.pos.size() >= 2)

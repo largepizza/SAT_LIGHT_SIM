@@ -206,8 +206,8 @@ struct SourceBatch
     virtual void addSegment(double x0, double y0, double x1, double y1, const double electrons[3]) = 0;
     // A smooth image: a planar float32 raster (bands x h x w, row 0 at the top) in electrons per second per pixel,
     // covering the target's rectangle [x, x + w) x [y, y + h) (clipped to the target). The batch's time x the raster
-    // is added to the exposure as it is: no PSF. It lands in the CPU copy of the target (stats, dump, png, the
-    // frame-complete hook); the viewfinder does not show it until a GPU pass replaces PhotoState::addImage.
+    // is added to the exposure as it is: no PSF. It is uploaded as an image layer and added on the GPU (the
+    // image-add pass, PhotoState::layerCreate / layerAdd), so the viewfinder, the read-outs and the frame hook agree.
     virtual void addImage(const float *ePerSec, int x, int y, int w, int h) = 0;
 
     SourceBatch(const std::vector<double> &t, const std::vector<Basis> &b, const photo::Instrument &i) : tb(t), B(b), inst(i) {}
@@ -454,9 +454,44 @@ struct SatelliteSim::PhotoState
     VmaAllocation cpuMem = VK_NULL_HANDLE;
     const float *cpuPx = nullptr;
     uint64_t drawSerial = 1, cpuSerial = 0;
-    // Smooth images added by providers (SourceBatch::addImage): planar bands x th x tw electrons, empty until one
-    // is added; readTarget adds it to the CPU copy.
-    std::vector<float> smooth;
+    // ── Image layers: the image-add pass (SatelliteSimPhotoSky.cpp; sensor_image.vert / .frag / .comp) ──
+    // "Add this float32 image, in electrons per second, times a time, into the target." A layer is a GPU texture
+    // (R32_SFLOAT with one band, else R32G32B32A32_SFLOAT) covering the target's rectangle [x, x + w) x [y, y + h);
+    // one texel is one target pixel, nothing is filtered and no PSF is applied. layerAdd queues layer x seconds
+    // for the next draw (additive blending, or sensor_image.comp on the compute path). Layers live until
+    // layerRelease (freed once no frame in flight can use it) or the next exposure / clear (layersReset).
+    // layerCreate / layerAdd / layerRelease may be called from SourceProvider::addBatch (inside command recording:
+    // nothing waits for the GPU); layersReset may not.
+    struct Layers;
+    std::shared_ptr<Layers> layers;
+    VulkanContext *vk = nullptr; // set by ensureGpu
+    // ePerSec: planar bands x h x w, row 0 at the top (SourceBatch::addImage's raster). The rectangle is clipped
+    // to the target. Returns the layer's id, or -1 (nothing inside the target, or no GPU target yet).
+    int layerCreate(const float *ePerSec, int x, int y, int w, int h);
+    void layerAdd(int id, double seconds, int dx = 0, int dy = 0); // dx, dy: the rectangle shifted by whole pixels
+    // The layer's sub-rectangle (sx, sy, w, h in its texels) added with its first texel at target pixel (dstX, dstY).
+    void layerAddRect(int id, double seconds, int sx, int sy, int w, int h, int dstX, int dstY);
+    void layerRelease(int id);
+    void layersReset();                                          // every layer dropped; waits for the frames in flight
+    bool layersPrepare(VkCommandBuffer cmd, VulkanContext &ctx); // draw(): uploads; true = adds are queued
+    void layersDraw(VkCommandBuffer cmd, VulkanContext &ctx);    // draw(): the queued adds (in the render pass when blending)
+    void layersDestroy(VkDevice device);                         // destroyAll()
+
+    // ── Sky content (SatelliteSimPhotoSky.cpp): the deep star tiles, the faint-star fill, the deep-sky objects ──
+    // and the exposure's limiting magnitude. `sensor set stars=0` (wantStars) turns all of it off.
+    struct Sky;
+    std::shared_ptr<Sky> sky;
+    bool wantDeepStars = true, wantFill = true, wantDso = true;
+    // A star is skipped when its electrons over the exposure are under limitFraction x the 1-sigma noise (sky +
+    // dark + read) inside its own footprint. skyStarCap bounds the list: past it the limit moves brighter.
+    double limitFraction = 0.1;
+    uint32_t skyStarCap = 2000000u;
+    bool skyDrawOnce = true;    // a source static on the sensor is one splat per stepped exposure (off: per batch, the A/B)
+    bool deepOwnsStars = false; // this exposure's stars come from the tiles: the built-in HYG provider draws none
+    void skyBegin(SatelliteSim &sim);  // begin(): the limit (sourceLimitRate), then the exposure's star list and objects
+    nlohmann::json skyJson() const;    // `sensor state` -> "sky"
+    harness::Status harnessSky(SatelliteSim &sim, harness::Active &a); // `sensor sky ...`
+    static void registerSkySources();  // the provider, after the built-in four
     bool framePending = false; // an exposure finished and its frame has not been handed to the hooks
 
     const photo::Instrument &cur() const { return instruments[(size_t)inst]; }
@@ -489,6 +524,7 @@ struct SatelliteSim::PhotoState
     struct PlanetSource;
     struct TestSource;
     struct SatSource;
+    struct SkySource;   // SatelliteSimPhotoSky.cpp
     static void registerBuiltinSources();
     void refreshPsf();  // seam 2: the model in use -> sigmaPx, psfReachPx
     // ── The pupil PSF on the sensor (SatelliteSimPhotoPsf.cpp) ──

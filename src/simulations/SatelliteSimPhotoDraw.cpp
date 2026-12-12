@@ -56,6 +56,7 @@ void SatelliteSim::PhotoState::destroyTarget(VulkanContext &ctx)
 void SatelliteSim::PhotoState::destroyAll(VkDevice device, VulkanContext *ctx)
 {
     if (ctx) destroyTarget(*ctx);
+    layersDestroy(device);
     for (VkPipeline *p : {&splatPipe, &bgPipe, &viewPipe, &satPipe, &accPipe})
     {
         if (*p) vkDestroyPipeline(device, *p, nullptr);
@@ -106,6 +107,7 @@ void SatelliteSim::PhotoState::destroyAll(VkDevice device, VulkanContext *ctx)
 void SatelliteSim::PhotoState::ensureGpu(SatelliteSim &sim, VulkanContext &ctx)
 {
     if (!checkFormat(ctx)) return;
+    vk = &ctx;
     const VkDevice dev = ctx.device;
     ensurePsfGpu(ctx); // the PSF's textures + set (set 0 of the splat pipeline, set 1 of the compute accumulation)
     auto blendAdd = [] {
@@ -384,6 +386,7 @@ void SatelliteSim::PhotoState::ensureGpu(SatelliteSim &sim, VulkanContext &ctx)
     if (img == VK_NULL_HANDLE || imgW != tw || imgH != th)
     {
         ctx.drainFrames();
+        layersReset(); // their rectangles are the old target's
         destroyTarget(ctx);
         imgW = tw;
         imgH = th;
@@ -469,14 +472,6 @@ bool SatelliteSim::PhotoState::readTarget(VulkanContext &ctx)
     vkCmdCopyImageToBuffer(cmd, img, VK_IMAGE_LAYOUT_GENERAL, cpuBuf, 1, &region);
     ctx.endOneTimeCommands(cmd);
     vmaInvalidateMem(ctx.device, cpuMem);
-    if (!smooth.empty() && smooth.size() == (size_t)imgW * imgH * (size_t)bands())
-    {
-        // The providers' smooth images (SourceBatch::addImage) live on the CPU: into the copy.
-        float *px = const_cast<float *>(cpuPx);
-        const size_t n = (size_t)imgW * imgH;
-        for (int b = 0; b < bands(); ++b)
-            for (size_t i = 0; i < n; ++i) px[i * 4 + (size_t)b] += smooth[(size_t)b * n + i];
-    }
     cpuSerial = drawSerial;
     return true;
 }
@@ -540,7 +535,8 @@ void SatelliteSim::PhotoState::draw(VkCommandBuffer cmd, VulkanContext &ctx)
 {
     const size_t pending = queue.size() - queueHead;
     endPsfBatch(); // the wide tier's threshold for the next batch, from what this one's candidates cost
-    if (!clearPending && !bgDirty && pending == 0) return;
+    const bool layerAdds = layersPrepare(cmd, ctx); // image layers: uploads now, the adds below
+    if (!clearPending && !bgDirty && pending == 0 && !layerAdds) return;
     if (gpuCompute)
     {
         // ── Without float32 blending: one compute pass gathers this frame's instances and background per pixel ──
@@ -614,6 +610,7 @@ void SatelliteSim::PhotoState::draw(VkCommandBuffer cmd, VulkanContext &ctx)
             vkCmdPushConstants(cmd, accLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
             vkCmdDispatch(cmd, (imgW + 7) / 8, (imgH + 7) / 8, 1);
         }
+        if (layerAdds) layersDraw(cmd, ctx);
         // ... -> the view's sampled read in this frame's main pass.
         ctx.imageBarrier(cmd, img, VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
                          VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
@@ -702,6 +699,7 @@ void SatelliteSim::PhotoState::draw(VkCommandBuffer cmd, VulkanContext &ctx)
         vkCmdBindVertexBuffers(cmd, 0, 1, &instBuf, &off);
         vkCmdDraw(cmd, 6, nInst, 0, 0);
     }
+    if (layerAdds) layersDraw(cmd, ctx);
     vkCmdEndRenderPass(cmd);
     // ... -> the view's sampled read in this frame's main pass.
     ctx.imageBarrier(cmd, img, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, VK_IMAGE_LAYOUT_GENERAL,
