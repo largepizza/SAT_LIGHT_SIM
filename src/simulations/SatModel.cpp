@@ -501,6 +501,16 @@ const std::vector<SatMaterial> &satMaterialPresetsBase()
         // vs 7.87; Beckmann gives 7.90 (chosen with that benchmark in view - KNOWN_RESIDUALS.md).
         {"dielectric_mirror_gen1", 0.030f, 0.90f, 0.03f, {0.70f, 0.72f, 0.78f}, true},
         {"dielectric_mirror_gen2", 0.003f, 0.90f, 0.03f, {0.70f, 0.72f, 0.78f}, true},
+        // The nadir face AS MEASURED on Starlink V3 (Mallama et al. 2026, arXiv:2612.15623: 118 magnitudes of the
+        // first Starship-launched batch at 345 km, in mitigation mode). Replayed at each observation's geometry
+        // (tools/benchmarks/v3_replay.py) the gen-2 preset reads 1.9 mag too faint: its Gaussian lobe sends nothing
+        // 30-70 deg off the mirror direction, where every observer stood. GGX alpha 0.10 FITTED to those rows: one
+        // parameter, residual rms 0.48 mag against a stated single-measurement accuracy of 0.4 (cross-validated
+        // 0.49); a diffuse floor, the bus paint and an array-leak term fitted alongside it return to their defaults.
+        // An EFFECTIVE value for the whole nadir face of a Starship-class bus (film, seams, apertures, uncovered
+        // hardware), not a film measurement: on the V2 Mini it reads 6.40 where 7.35 is measured, so the V2 family
+        // keeps gen 2 (docs/subsystems/satellites.md, "Starlink V3 calibration").
+        {"dielectric_mirror_v3", 0.003f, 0.90f, 0.10f, {0.70f, 0.72f, 0.78f}},
         // An opaque dark-pigmented array backsheet (V2 Mini: "an opaque pigment for the solar backsheet").
         {"array_backsheet_dark", 0.08f, 0.04f, 0.30f, {0.20f, 0.18f, 0.17f}},
         // Phase 4f — flexible arrays on a translucent Kapton blanket (ISS-style): the cell face and the

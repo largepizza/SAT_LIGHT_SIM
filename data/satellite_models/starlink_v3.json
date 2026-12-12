@@ -1,6 +1,6 @@
 {
     "name": "Starlink V3 (Gen3 broadband, mitigated)",
-    "note": "Parity model for the v1.1 'Starlink Gen3' type (broadband shell). The V2 Mini's mitigations at V3 scale: a 7.5 m flat bus under the gen-2 mirror film, black elsewhere, two arrays 60 m tip to tip held edge-on to the Earth's limb. Body frame: +Z nadir, +X velocity. Only the span, the base length and the mass are published.",
+    "note": "Parity model for the v1.1 'Starlink Gen3' type (broadband shell), calibrated 2026-12-11 against Mallama, Cole, McNaught & Harrington 2026 (arXiv:2612.15623): the first Starship-launched batch, 118 magnitudes in brightness-mitigation mode at 345 km. A 6.4 m flat bus (nadir face under the mirror film, black elsewhere) and two 20.2 x 6.36 m arrays held edge-on to the Earth's limb. Body frame: +Z nadir, +X velocity. Replayed at each observation (tools/benchmarks/v3_replay.py): mean residual -0.01 mag, rms 0.48 without one flaring pass.",
     "deployment": {
         "unfold_delay_s": 900,
         "unfold_s": 240
@@ -37,35 +37,35 @@
             "name": "bus",
             "type": "box",
             "group": "bus",
-            "size": [7.5, 3.0, 0.5],
+            "size": [6.4, 2.7, 0.5],
             "material": "black_paint"
         },
         {
             "name": "nadir_mirror_film",
             "type": "plane",
             "group": "bus",
-            "size": [7.5, 3.0],
+            "size": [6.4, 2.7],
             "position": [0, 0, 0.3],
             "single_sided": true,
-            "material": "dielectric_mirror_gen2"
+            "material": "dielectric_mirror_v3"
         },
         {
             "name": "array_left",
             "stow": {
                 "axis": [0, 1, 0],
-                "root": 2.0,
+                "root": 1.85,
                 "scale": 0.04,
                 "phase": [0.3, 1.0]
             },
             "type": "plane",
             "group": "wings",
-            "size": [4.2, 28.0],
-            "position": [0, 16.0, 0],
+            "size": [6.36, 20.2],
+            "position": [0, 11.95, 0],
             "rotation_deg": [180, 0, 0],
             "material": "solar_cell",
             "back_material": "array_backsheet_dark",
             "fold": {
-                "point": [0, 1.5, -0.27],
+                "point": [0, 1.35, -0.27],
                 "axis": [1, 0, 0],
                 "angle_deg": -180.0,
                 "phase": [0.0, 0.3]
@@ -75,19 +75,19 @@
             "name": "array_right",
             "stow": {
                 "axis": [0, -1, 0],
-                "root": 2.0,
+                "root": 1.85,
                 "scale": 0.04,
                 "phase": [0.3, 1.0]
             },
             "type": "plane",
             "group": "wings",
-            "size": [4.2, 28.0],
-            "position": [0, -16.0, 0],
+            "size": [6.36, 20.2],
+            "position": [0, -11.95, 0],
             "rotation_deg": [180, 0, 0],
             "material": "solar_cell",
             "back_material": "array_backsheet_dark",
             "fold": {
-                "point": [0, -1.5, -0.3],
+                "point": [0, -1.35, -0.3],
                 "axis": [1, 0, 0],
                 "angle_deg": 180.0,
                 "phase": [0.0, 0.3]
@@ -97,30 +97,30 @@
     "sources": [
         {
             "subject": "bus",
-            "status": "estimate",
-            "value": "7.5 x 3.0 x 0.5 m flat bus, nadir-pointing, +X along velocity; black paint",
-            "source": "SpaceX 'Starlink Version 3 Satellites' update (2025) and reporting (NextBigFuture 2025-02): ~1900 kg, 'a wingspan of about 60 meters, unfolded from a base of 7-8 meters', arrays of '19-meter-long segments', about twice the V2's power; no array area published. Base 7.5 m (sourced range 7-8); width 3.0 m and thickness 0.5 m are estimates (the V2 Mini's 2.7 x 0.4 scaled)."
+            "status": "sourced",
+            "value": "6.4 x 2.7 x 0.5 m flat bus, nadir-pointing, +X along velocity; black paint",
+            "source": "Mallama, Cole, McNaught & Harrington 2026 (arXiv:2612.15623) Figure 4 (credit SpaceX): chassis 6.4 x 2.7 m (17.28 m2); the 0.5 m thickness is an estimate (the V2 Mini's 0.4 scaled). ~1900 kg: SpaceX 'Starlink Version 3 Satellites' update (2025)."
         },
         {
             "subject": "nadir_mirror_film",
-            "status": "sourced",
-            "value": "gen-2 dielectric mirror film over the nadir face",
-            "source": "SpaceX, 'Brightness Mitigation Best Practices for Satellite Operators' (2022): gen-2 dielectric mirror film over the nadir face, black paint elsewhere, an opaque array backsheet, arrays pointed with their knife edge at the Earth's limb near the terminator. Film reflectance: the dielectric_mirror_gen2 preset (estimate)."
+            "status": "calibrated",
+            "value": "mirror film over the nadir face; reflectance: the dielectric_mirror_v3 preset (GGX alpha 0.10, fitted)",
+            "source": "SpaceX, 'Brightness Mitigation Best Practices for Satellite Operators' (2022): gen-2 dielectric mirror film over the nadir face, black paint elsewhere, an opaque array backsheet, arrays pointed with their knife edge at the Earth's limb near the terminator. Lobe width FITTED to Mallama, Cole, McNaught & Harrington 2026 (arXiv:2612.15623) at each observation's geometry: with the gen-2 preset (Beckmann alpha 0.03) the model reads 1.9 mag too faint; GGX alpha 0.10 gives mean -0.01, rms 0.48 mag (cross-validated 0.49; single-measurement accuracy 0.4). An effective value for the whole nadir face; SpaceX told the authors it is still improving coatings on V3."
         },
         {
             "subject": "wings",
             "status": "derived",
             "value": "both arrays on one cross-track hinge, within 22.5 deg of zenith",
-            "source": "SpaceX, 'Brightness Mitigation Best Practices for Satellite Operators' (2022): gen-2 dielectric mirror film over the nadir face, black paint elsewhere, an opaque array backsheet, arrays pointed with their knife edge at the Earth's limb near the terminator. Arrays track the Sun but never tilt their plane more than 90 - rho from zenith (rho = Earth's angular radius), which keeps the Earth behind it: the V2 Mini's derivation (starlink_v2_mini.json)."
+            "source": "SpaceX, 'Brightness Mitigation Best Practices for Satellite Operators' (2022): gen-2 dielectric mirror film over the nadir face, black paint elsewhere, an opaque array backsheet, arrays pointed with their knife edge at the Earth's limb near the terminator. Arrays track the Sun but never tilt their plane more than 90 - rho from zenith (rho = Earth's angular radius), which keeps the Earth behind it: the V2 Mini's derivation (starlink_v2_mini.json). Not constrained by the 2026 observations (the fit is insensitive to a limit between 18 and 23 deg; the limb dips 18.4 deg at 345 km, 22.5 at the roster's 525 km)."
         },
         {
             "subjects": [
                 "array_left",
                 "array_right"
             ],
-            "status": "estimate",
-            "value": "two 4.2 x 28.0 m arrays, opaque dark backsheet",
-            "source": "SpaceX 'Starlink Version 3 Satellites' update (2025) and reporting (NextBigFuture 2025-02): ~1900 kg, 'a wingspan of about 60 meters, unfolded from a base of 7-8 meters', arrays of '19-meter-long segments', about twice the V2's power; no array area published. Length DERIVED from the 60 m span; width 4.2 m is an estimate: about twice the V2 Mini's 105 m2 of array (2 x 4.2 x 28 = 235 m2)."
+            "status": "sourced",
+            "value": "two 20.2 x 6.36 m arrays (256.9 m2), opaque dark backsheet",
+            "source": "Mallama, Cole, McNaught & Harrington 2026 (arXiv:2612.15623) Figure 4 (credit SpaceX): two solar arrays 20.2 x 6.36 m, 274 m2 with the chassis. The 0.5 m gap to the bus and the backsheet (the V2 Mini's opaque pigment) are estimates."
         },
         {
             "subjects": [

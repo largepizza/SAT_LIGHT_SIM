@@ -331,8 +331,79 @@ also now owns the attitude types (`AttTarget`/`AttLaw`/`JointMode`/`AttitudeGrou
   (the open book below 500 km, retirees): dark mean of the three nights 195 -> 4.
   Not modelled: the limb air the Sun's ray crosses (tangent height 27 km here) would dim such a flash ~1 mag and
   redden it (ozone tau 0.7-1.2, Rayleigh 0.14, refraction flattening 0.8; disc-averaged transmission ~0.38); `litFactor`
-  is a hard-sphere penumbra for every satellite, so adding it is its own change. The film's 0.90 reflectance / alpha
-  0.03 is an estimate fitted to the V2 Mini (7.90 vs 7.87 observed), not a measurement of Starmind.
+  is a hard-sphere penumbra for every satellite, so adding it is its own change. Every number in this note is the
+  gen-2 film's (0.90 reflectance, Beckmann alpha 0.03, fitted to the V2 Mini's 2023 mean); the mitigated models carry
+  the V3-calibrated film since 2026-12-11, under which 4 deg no longer clears the lobe (next note).
+- **Starlink V3 calibration (2026-12-11).** `data/benchmarks/mallama2026_starlink_v3.json` carries the 118 appendix
+  rows of Mallama, Cole, McNaught & Harrington 2026 (arXiv:2612.15623: the first Starship-launched batch, 345 km,
+  30.5 deg, mitigation mode confirmed by SpaceX) WITH each row's geometry: UTC, the satellite's elevation / azimuth /
+  height, the Sun's elevation / azimuth. So the model is evaluated AT each observation, not over a simulated campaign:
+  `tools/benchmarks/v3_replay.py` (the file's site, the satellite on the line of sight at its height above WGS84, the
+  velocity of the 30.5 deg circular orbit that matches the motion to the next row of the same satellite, `SatModelTool
+  --pass`; the model's magnitude ABOVE the atmosphere, since the observers compared with nearby stars). The rows
+  reproduce the paper's 5.44 / 5.11 (n 69) / 6.42 and its Figure 5 phase polynomial to 0.016 mag; McNaught's site is
+  fitted to the printed Sun rows (rms 0.03 deg), Harrington's is his 2023 Table 1 one (0.33 deg, whole-degree rows).
+  `starlink_v3.json` has the paper's dimensions (credit SpaceX: chassis 6.4 x 2.7 m, arrays 2 x 20.2 x 6.36 m, 274 m2;
+  until then 7.5 x 3.0 and 2 x 28 x 4.2 from press reports) and the **`dielectric_mirror_v3` preset** on its nadir
+  face: GGX alpha 0.10, F0 0.90, diffuse 0.003. Residual, model - observed: mean +0.06 over the 118 rows (McNaught
+  -0.13, rms 0.41; Harrington +1.07); without Harrington's flaring pass of 2026-10-19 00:45 (sat 100876: 4.3-4.7 at
+  10-16 deg, 2.7-3.0 mag above the model) mean -0.01, rms 0.48, 4-fold cross-validated by pass 0.49, against a stated
+  single-measurement accuracy of 0.4 (video) / 0.2 (visual). With the gen-2 preset (Beckmann 0.03) and the same
+  dimensions: +1.92, rms 2.14 (the shipped model before: +1.68, 2.02). The Gaussian lobe sends nothing 30-70 deg off
+  the mirror direction, where every observer stood; the arrays (edge-on to the limb, their backs dark) add nothing;
+  what was left was the film's 0.3% diffuse floor and one painted bus side.
+  - **One parameter.** Coordinate search on the rms over the same rows: GGX alpha alone 0.100; alpha + film diffuse
+    (0.0996, 0.0025); alpha + bus-paint albedo (0.099, 0.051); alpha + array-back transmission (0.0985, 0): every
+    second term returns to its default. A GGX core of 0.03 with a haze lobe fits as well (fraction 0.28 at alpha
+    0.20, rms 0.489) and no better. Beckmann at any alpha <= 0.2, or a Beckmann haze, changes nothing (no tail).
+    Alternatives that close the mean with a worse rms: array-back diffuse transmission 0.0044 alone (0.63), film
+    diffuse 0.06 (0.71), the arrays as 8 strips with 6 deg of tilt scatter (sd 1.19: on / off with the Sun's
+    depression). Gimbal limit 18.4 (the limb dip at 345 km) vs 22.5 deg: 0.1 mag. Arrays flat (limit 0): 3.3 mag
+    too BRIGHT (their backs sunlit), so the measured satellites do keep the Sun off the array backs.
+  - **What it misses: the shape.** By phase the rows read 6.04 (0-20 deg), 6.91 (60-80), 6.09 (120-140) at 1000 km;
+    the model 6.62, 6.62, 6.52. Group residuals: +0.35 at phase < 40 (observer on the Sun's side), -0.36 at 40-100
+    (high elevation), +0.73 Harrington (evening, 8-22 deg up, looking along the arrays). A `--run-benchmark` campaign
+    over the shell (Sun -22..-8.9, every azimuth and heading) reads mean 6.756 vs 6.424 and a flat phase curve (rms
+    0.48): the file lists `mean_m1000` and `phase_curve_rms` under `ungated_metrics`; the median (6.691 vs 6.435)
+    stays gated. The replay is the calibration measure.
+  - **An effective nadir face, V3 only.** On the V2 family the same lobe reads V2 Mini 6.40 (measured 7.87 in 2023,
+    7.22 Jul-Dec 2024, 7.35 "current" in the V3 paper) and DTC 5.66 (6.47); the array-leak alternative 7.11 / 6.22;
+    GGX 0.03 with nothing else 7.49 / 6.21 (and the V3 +1.45). The paper: V3 is 0.93 mag brighter than V2,
+    "approximately the ratio of surface areas" (2.4; the nadir faces alone 1.56 = 0.48 mag), and SpaceX "is improving
+    surface coatings for several components". So the V2 family keeps `dielectric_mirror_gen2`, and WHICH surface
+    carries the V3's light is not settled by 118 rows: the film lobe is the description that fits them best.
+  - **Starmind** (`make_starmind_mitigated.py` `NADIR_FILM` = `dielectric_mirror_v3`; `ladder2.py`, 5000 sightings a
+    shell and step, 2036, Sun <= -6, el >= 20, SSO 575 / 725 / 985 km then 30 deg 559 / 702 / 962 km). Median V, share
+    brighter than the IAU limit (7.05 / 7.30 / 7.63 / 7.02 / 7.26 / 7.61):
+
+    | variant | median V | over the limit | in darkness |
+    |---|---|---|---|
+    | as filed | 3.42 3.88 4.61 3.34 3.33 3.69 | 100% | 100% |
+    | mitigated (shipped: V3 film, floor, pitch 4) | 5.80 6.17 6.64 6.19 6.25 6.71 | 82 82 81 77 82 80% | 78-89% |
+    | ... with the gen-2 film (shipped until 2026-12-11) | 8.54 8.63 8.66 8.88 9.00 9.42 | 26 29 32 21 21 13% | 1-4% |
+    | ... gen-2 film + array backs leaking 0.44% (the other attribution) | 4.05 4.46 5.04 4.73 5.13 5.82 | 97-99% | 99-100% |
+    | shipped + `osr_radiator` radiators | 5.85 6.36 6.94 6.27 6.32 6.77 | 70 68 66 72 77 77% | 78-89% |
+    | shipped, SSO floor 30 / 45 deg | 5.89 6.23 6.69 / 6.02 6.28 6.70 | 80-81% / 80% | 85-89% |
+    | shipped, pitch 8 / 12 / 20 deg | 6.3-7.0 / 6.9-7.4 / 7.7-8.1 | 66-72 / 54-63 / 32-45% | 71-85 / 55-69 / 19-40% |
+    | shipped, pitch 30 deg (>= the limb dip) | 8.83 8.86 8.93 8.65 8.99 9.33 | 26 27 28 28 28 26% | 4-10% |
+    | pitch 30 + OSR radiators | 10.94 10.46 10.10 9.69 9.83 9.83 | 17 16 15 24 25 22% | 4-10% |
+
+    The nadir film is the dominant surface in 66-86% of the shipped variant's sightings over the limit; the floors
+    and the radiators therefore move little. The film is sunlit only while the Sun is further below the satellite's
+    horizontal than the bus pitch, so a pitch of the limb dip (23.2-30.0 deg at 559-985 km) shades it: what is left
+    is the cell face, the black bus ends (30 deg shells) and the radiators, i.e. the old best case. Mean apparent V
+    above 30 deg (the Mallama test): shipped 5.14-6.32, pitch 30: 8.65-9.77.
+    In the app (Rubin, 2036 roster, deployment era off, Satellite Light Statistics night sweeps, V <= 6 above 10 deg,
+    other constellations subtracted), mean Starminds as filed -> mitigated: Jun 20-21 darkness 8,650 -> 4,510 (103
+    with the gen-2 film), twilight 50,244 -> 22,700 (14,920); Mar 20-21 4,191 -> 1,998 (2), 29,210 -> 8,222 (4,147);
+    Rubin trails per 30-s exposure in June darkness 17.0 -> 9.7 (0.5). Brighter than mag 0 at el >= 0 on the June
+    night: 18 Starmind-hours in darkness, peak -0.2 (529 before the bus pitch, 0 with the gen-2 film).
+    Model-free check, the paper's area scaling: the V3's 0.0545 m2/sr at 1000 km over 274 m2, applied to the AI1's
+    952 m2 of film, array and radiator, is mag 5.1 at 1000 km: 3.9 overhead at 575 km, 5.0 at 985.
+  - The Kessler world hash covers a type's mesh area: the V3's new dimensions moved it (860a1d0f -> 439c6f9a) and
+    the shipped prebake was rebaked in the same change (kessler.md, "Cache and the shipped prebake").
+  Scripts and run outputs: `benchmark_runs/starmind_v3cal_20261211/` (gitignored): `fitlib.py` / `fit5.py` (the fit and
+  its cross-validation), `explore*.py` (alternatives, V2-family cross-checks), `ladder2.py`, `app_*.satcmd`.
 - **Provenance** (`sources` block in a model file, milestone M4): entries `{subject | subjects[],
   status: sourced|derived|estimate|calibrated, value, source}` — `SatModel::sources`, checked by
   `unexplainedModelParts()`. Every group, component and model-local material must be covered;

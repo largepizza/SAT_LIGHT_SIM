@@ -27,6 +27,17 @@
 
 ### Changed
 
+- **Starlink V3 and the mitigated Starmind now follow the first measurements of a V3.** Mallama, Cole, McNaught and
+  Harrington (9 December 2026) published 118 brightness measurements of the first Starlink V3 satellites, the first
+  Starship-class SpaceX satellite to be measured. The sim's V3 was 1.7 magnitudes too faint against them. It now
+  carries the dimensions SpaceX gave the authors (a 6.4 x 2.7 m bus and two 20.2 x 6.36 m arrays, where it had a
+  7.5 m bus and 28 m arrays) and a nadir mirror film that scatters as those measurements say: the model matches
+  their mean to 0.1 magnitude. The brightness-mitigated Starmind uses the same film, so it is brighter too: a
+  typical sighting is magnitude 5.8 to 6.7 where it was 8.5 to 9.4, and "Brightness mitigation" now removes about
+  half of the Starminds brighter than magnitude 6 from a dark sky instead of nearly all of them (at Rubin on a June
+  night it leaves 4,500 in full darkness where the old film left 100; unmitigated, 8,650). The Starlink V2 family
+  is unchanged.
+
 - **The story now runs on the real Starmind schedule, and ends in 2041.** After the FCC's grant (first launch in
   2027, half the constellation by late 2038, all of it by 2040-11-25) the app starts on 2040-12-08 with the
   constellation complete, and the deployment era builds it from August 2027: a slow first year (about 300 Starmind
