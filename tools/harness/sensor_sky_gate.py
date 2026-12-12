@@ -496,6 +496,20 @@ def measure(run, skytool):
     except Exception as ex:  # noqa: BLE001
         rows.append({"check": "smooth light: M57", "pass": False, "note": repr(ex)})
 
+    # ── PSF tiers: a static star is judged once for the exposure. When the provider's instances did not say what time
+    #    they cover, every catalogue star of a tracked frame was a candidate for the wide kernel, the budget's
+    #    threshold scale went to 16,384 and half a million were drawn as bare core stamps ──
+    tiers = [r["sensor"]["psf"]["tiers"] for c, r, ok, _ in res
+             if c.startswith("sensor expose") and ok and r.get("sensor", {}).get("tracking") == "equatorial"
+             and "tiers" in r["sensor"].get("psf", {})]
+    if tiers:
+        worst = max(tiers, key=lambda t: t["threshold_scale"])
+        row("PSF tiers: the budget's threshold scale, worst of %d tracked frames (%d demoted there)" % (len(tiers), worst["demoted"]),
+            worst["threshold_scale"], 1.0, 7.0, "x", rel=False, note="%d wide, %d with far wings, %d far wings skipped" %
+            (worst["wide"], worst["far"], worst["far_skipped"]))
+    else:
+        rows.append({"check": "PSF tiers: threshold scale", "pass": False, "note": "no tracked exposure with the pupil PSF"})
+
     blend = before(lambda c: "file=m57_on" in c, "sensor stats")
     comp = before(lambda c: "file=m57_compute" in c, "sensor stats")
     if blend and comp:

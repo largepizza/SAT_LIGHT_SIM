@@ -1085,7 +1085,7 @@ struct SatelliteSim::PhotoState::SkySource final : SourceProvider
                     const double r[3] = {s.rate[0] * tr, s.rate[1] * tr, s.rate[2] * tr};
                     if (below(r)) continue;
                     const double el[3] = {r[0] * T, r[1] * T, r[2] * T};
-                    P.pushInst(xa, ya, xa, ya, el);
+                    P.pushInst(xa, ya, xa, ya, el, T); // the time it covers: the PSF tiers judge it once, not once per sub-step
                 }
                 else
                     S.moving.push_back((uint32_t)i);
@@ -1117,7 +1117,7 @@ struct SatelliteSim::PhotoState::SkySource final : SourceProvider
             if (one)
             {
                 const double el[3] = {r[0] * b.total, r[1] * b.total, r[2] * b.total};
-                P.pushInst(xa, ya, xb, yb, el);
+                P.pushInst(xa, ya, xb, yb, el, b.total);
                 continue;
             }
             double x0 = xa, y0 = ya;

@@ -164,14 +164,26 @@ Part of the subsystem notes (`docs/subsystems/`, map in `AGENTS.md` §4). Do not
 - **A kernel texel is a whole pixel's share**: sample (x, y) of a library kernel is the integral of the PSF over
   one sensor pixel whose centre is (x - centre) / 3 pixels from the star. A tap at (pixel centre - source) x 3 is
   therefore that pixel's value at the source's own sub-pixel phase; between the three phases per axis the tap is
-  bilinear. A kernel row maps to an image row: angles (vanes, spikes) are from image +x towards image +y, DOWN,
-  and do not turn with `roll`.
+  bilinear. A kernel row maps to an image row: angles (vanes, spikes) are from image +x towards image +y, DOWN.
+- **Roll: the spider belongs to the tube, the sensor turns under it.** `vane_rotation_deg`, the struts' normals, a
+  mask's rotation and the aberrations' axes are the tube's, given for roll 0. `sensor point roll=` (the position angle
+  of image-up) rotates the camera on the tube, so on the sensor they turn by +roll in kernel angles (clockwise on
+  screen), the way the sky itself turns: `PsfModel::setRoll` (called by `refreshPsf`) is part of the build key and
+  `buildAll` adds it to the vanes, struts, mask and Zernike terms (cos / sin pairs turned by m x roll); the far-wing
+  spikes come from the rebuilt library. A lens's iris turns with the camera body: its sunstar keeps its angle on the
+  sensor. On an alt-az mount the
+  tube and the camera turn together against the sky during an exposure: spikes stay fixed on the sensor while the
+  stars trail around the field centre, which is what the constant kernel already draws. A new roll is a new build
+  (0.2-0.6 s, off the frame thread).
 - **The tier is `GpuSensorInst::flux.a`** (32 bytes as before; `pushInst` hands the segment to `pushPsfInst`):
   > 0 a Gaussian of that sigma; -1 **core**; -2 **wide**; <= -16 **far wings** out to (-a - 16) px.
-  - Core: F x the core kernel, with every sub-pixel phase of the texture normalised to sum 1: the instance
-    deposits exactly its electrons wherever the star sits in its pixel (the library's off-centre phases sum to
-    within the edge loss of 1). The core box holds 90 % of the real PSF, so a core-tier star's pixels are
-    1 / coreFraction too bright: the light of its unseen wings is in its core (the library's contract).
+  - Core: F x the **core residual** inside a box of 1.75 FWHM (`BandKernels::cHalf`: `sct8` 23 px, `newt8` 13 px;
+    never under the library's core, at most 31 px; `core_box_px`), in TRUE fractions of the PSF, plus the source's
+    share of the exposure's **smooth wing** (next bullet). Residual = the true kernel - the smooth wing as a source at
+    a cell centre receives it; every sub-pixel phase is scaled to sum 1 - the wing's fraction (the scale is 1 to
+    ~1e-3: the residual is ~0 at the box's edge), so residual + wing is exactly the source's electrons wherever it
+    sits. A residual texel can be slightly negative at the box's rim (bilinear cells over a convex profile); the wing
+    brings it back above zero when the exposure ends.
   - Wide: F x the whole kernel out to the wide kernel's edge in TRUE fractions of the PSF
     (coreFraction x core + wingFraction x wide, one texture, not renormalised to 1): the image is the library's
     kernel to float32, and the star's electrons inside the wide box are F x (coreFraction + wingFraction)
@@ -181,11 +193,55 @@ Part of the subsystem notes (`docs/subsystems/`, map in `AGENTS.md` §4). Do not
     read from a 96-entry table of ln(value) over ln(r) (a power law interpolates exactly). Zero where the wide
     kernel already put the light, faded to zero over the last fifth of the reach. At most 12 spikes (the
     brightest of the library's).
-- **Which tier** (`pushPsfInst`): an instance is wide when its brightest wing pixel over the exposure passes the
-  floor: `e x wingFraction x wingPeak x pile >= floor` (`psfWingFluxThreshold`'s test, in true fractions), where
-  `pile` is how many like it land on one pixel: exposure / dt for a source that stays put (`pushInst`'s new `dt`
+- **The invariant: every source of a frame has the same encircled-energy curve and all of its electrons, whatever tier
+  drew it.** A tier only decides at what resolution the light beyond the core box is drawn. Gated
+  (`sensor_psf_gate.py`, part F): one star at a time over V 4-21 on `sct8` (obstructed) and `newt8` (vanes), the
+  fraction of the hand-count electrons inside r = 3, 5, 10, 24 px differs between tiers by at most 0.26 % on `sct8`
+  and 0.44 % on `newt8` (limit 0.5 %), and the frame total is within 0.006 % / 0.07 % of the hand count (limit 0.1 %).
+  Before (2026-12-12 morning) the core tier put all of a star's light inside the library's core box: a V 18 star on
+  `sct8` 10 s read +12 % in r = 3 px, +8.7 % in r = 5 px against a V 14 one, and a wide-tier star's frame total was
+  0.6 % short.
+- **The smooth wing** (`PsfGpu::wingDeposit`, `PhotoState::psfWingFlush`): a core-tier source's light outside its
+  residual, and a wide-tier source's light beyond the wide box when it draws no far wings, are not drawn per source.
+  Each is summed into a grid of 4-px cells (`kWingQ`; bilinear for a point, a sample every 2 px along a streak)
+  covering the target + 256 px on every side, one grid per kind and band, on the CPU as instances are queued. When
+  every source of the exposure is in (`recordPhoto`, before it ends the exposure) each grid is convolved with its
+  kernel and the sum goes into the target as ONE image layer at the target's resolution (bilinear from the cells):
+  the viewfinder, the read-outs, the frame hook and both accumulation paths get it. Kernels (per band, 129 x 129
+  cells = 256 px reach): `k1` = the true kernel outside the core box and a plateau under it (min(kernel, the
+  brightest pixel just outside the box)); `k2` = the part beyond the wide box only. Beyond the wide box both take
+  the library's halo table scaled so the kernel sums to exactly what the box does not hold (the spikes' and the
+  field beyond 256 px folded in: 0.60 % of the light on `sct8`). Up to 1024 non-empty cells are stamped directly
+  (a handful of stars); more go through one radix-2 FFT per grid and band (`PsfFft2D`, the kernels' spectra
+  kept per build as complex float32): 1024^2 for a target up to ~3600 px, 2048^2 above.
+  Measured: one to five stars (stamped) 35-63 ms on a 4096^2 target, nearly all of it the bilinear upsample and the
+  layer's upload; a star field through the 2048^2 FFT 0.25-0.55 s on one band (`sct8`: 0.51 s on a 47,000-star M27
+  field at 300 s, whose exposure takes 1.6 s against 0.7 s with `wing=0`), 1.9-3.1 s on M13 with `research1m`
+  (28,492 wide-tier stars), 1.2-1.3 s on `landscape`'s three bands at 4096 px and 0.31-0.46 s on its 3000 x 2000
+  frame (1024^2).
+  In a live exposure the wing arrives when the exposure ends. Why 4 px and 1.75 FWHM: with a 15-px box the wing just
+  outside it falls 12 x per cell and the cells move 0.8 % of the light across r = 10 px; from 1.75 FWHM the worst
+  encircled-energy error over sub-cell positions is 0.17 % (`sct8`) / 0.09 % (`newt8`) in a model of the split.
+  `sensor psf wing=0` leaves the layer out (an A/B: the wing's light is then missing).
+- **Encircled energy is exposed**: `PsfModel::encircledEnergy(radiusPx, band, fracX, fracY)` (`PhotoState::
+  psfEncircled`) = the fraction of a source's electrons in the pixels whose centre is within r px of it, for a source
+  at (fracX, fracY) of its pixel: the number an aperture reads, so 1 / it is the aperture correction. `sensor psf
+  ee=3,5,10,24 [phase=fx,fy] [band=i]` returns it; `psf.bands[].ee` in `sensor state` and every dump's sidecar holds
+  the curve at a pixel centre (r = 1 ... 256 px). `sct8` at 2 arcsec: 0.416 / 0.722 / 0.939 / 0.982 at 3 / 5 / 10 / 24
+  px, 0.9933 at 64; `newt8`: 0.795 / 0.926 / 0.964 / 0.983. The Gaussian's is its continuous integral.
+- **Which tier** (`pushPsfInst`): an instance is wide when the brightest pixel a core-tier draw would leave to the
+  smooth wing (the plateau, `wing_plateau`: `sct8` 8.1e-5 of the light, `newt8` 1.8e-4) passes the floor over the
+  exposure: `e x plateau x pile >= floor`, where `pile` is how many like it land on one pixel: exposure / dt for a source that stays put (`pushInst`'s new `dt`
   argument: a batch for a tracked star, else one sub-step), at most wingLine / L for one that moves L px per
   instance. The far wings reach the last table radius where halo + the brightest spike's ridge is above the floor.
+  With the larger core box the threshold is ~7 x higher than when the test used the library's wing peak (`sct8`
+  60 s at 21.5 mag/arcsec^2: 2,090 e- against 286 e-), so fewer instances pay for the 129-px kernel.
+- **What a far-wing star leaves undrawn** is the halo past its reach (it fades over the last fifth; below the floor by
+  the reach's definition): 0.38 % of a V 4 star on `sct8` and 0.22 % on `newt8` (10 s) before it was added. It is
+  added with the smooth wing: per place and reach (`PsfGpu::farRes`, at most 512 entries) the halo x (1 - the fade)
+  outside the wide box at the centres of 16-px cells, bilinear to the target. Past 512 entries (or with `wing=0`) the
+  light is only reported, as an estimate from the halo table: `psf.wing.beyond_far_reach_e`. The spikes' own remainder
+  past the reach is not added.
 - **The floor is tied to the frame's noise**: `floor_sigma` (0.1, `setPsfFloor`) x sqrt((sky + dark) x exposure +
   read noise^2) per pixel, the sky at the boresight when the exposure starts (`beginPsf`). `PsfModel::
   wideFluxThreshold()` returns the point-source electrons at that floor.
@@ -193,8 +249,29 @@ Part of the subsystem notes (`docs/subsystems/`, map in `AGENTS.md` §4). Do not
   and as much for the far wings), shared out per batch. Each batch's wide candidates are binned by brightness over
   the floor; `endPsfBatch` (once per frame) raises the threshold to the smallest power of two at which a batch
   fits its share, and a batch never spends more than twice its share. A candidate over the threshold is drawn as
-  core (its electrons all arrive: flux is conserved either way) and counted in `tiers.demoted`; far wings over
-  their share are skipped (`far_skipped`).
+  core (residual + smooth wing: the same encircled energy and total, only its wing's fine structure is at 4 px) and
+  counted in `tiers.demoted`; far wings over their share are skipped (`far_skipped`: the smooth wing's outer part
+  then carries that light). An instance that covers more than one batch (`dt` > the batch's time: a static source
+  the sky provider draws once for the whole exposure) is charged `batch time / dt` of its cost, so the exposure's
+  budget bounds such sources and not the share of the batch they arrive in.
+- **`pushInst`'s `dt` is the time the instance covers** and the tier test piles `exposure / dt` instances on a pixel:
+  a caller that draws a source once for the whole exposure passes the exposure (`SkySource`,
+  `SatelliteSimPhotoSky.cpp`: `T` for a static source, the batch's time for one segment per batch). Until 2026-12-12
+  the provider passed nothing (one sub-step): a tracked 300 s frame judged every catalogue star 600 times too bright.
+  On an M27 field on `sct8` every star was a candidate for the wide kernel, the threshold scale went to 32,768 and
+  45,363 of the 47,172 were drawn as bare core stamps, all but those that arrived first (white squares at a deep
+  stretch; 536,429 demoted on the sky gate's M13 frame). The same M27 frame now draws 2,771 wide, 19 with far wings,
+  none demoted.
+- **No stamp edge.** A core-tier source's box does not show at any stretch: its residual falls to ~0 at the box's edge
+  and the wing runs through it. Gated (`sensor_psf_gate.py` part H, `sct8` 10 s): a V 15 star just under the wide
+  threshold (1,650 e- against 1,859) differs from the whole kernel by at most 0.023 sigma of the frame's pixel noise
+  at the rim of its 23-px box and out to 64 px (limit 0.1 sigma, the floor); a V 11 star that `budget=0` forces
+  into the core tier (35 x the threshold) has a mean jump of -0.09 sigma across the box's edge, and the wing's
+  4-px cells differ from the kernel by at most 10.5 % of the kernel's value at the rim (0.9 sigma; limits 0.25
+  sigma and 20 %). A wide-tier star without far wings has its light beyond the 129-px box on the 4-px cells: the
+  join is a ramp +-4 px wide, under the floor by the tier test (0.03-0.04 e- = 0.01 sigma on the M27 frame; it shows
+  only in a noise-free dump stretched from the sky level). A far wing the budget skipped leaves the same ramp
+  above the floor.
 - **The sweep is the midpoint rule**: n stamps along the segment, each depositing 1 / n. Flux is exact at any
   speed (every stamp deposits its whole share). The spacing is 1.25 x sqrt(sigma^2 + 1/12) px with sigma the
   Gaussian estimate (`Instrument::psfSigmaPx`, the smallest over the bands), the same rule as phase 1. The error
@@ -212,9 +289,11 @@ Part of the subsystem notes (`docs/subsystems/`, map in `AGENTS.md` §4). Do not
   `setPsfIris`): defocus in waves RMS at 550 nm, or a focuser offset d converted as d / (16 sqrt(3) N^2 lambda);
   a Bahtinov mask of period focal length / 150 (between D / 40 and D / 8) at 20 degrees.
 - **Known limits.** Beyond the wide kernel the library describes only a halo and straight spikes: a Bahtinov
-  mask's outer diffraction orders stop at the wide box (64 px on `sct8`) and continue as plain spikes. The tier
-  step is a photometric step: a star just under the threshold has its wing light in its core (+11 % in a small
-  aperture at coreFraction 0.90), one just over has the true profile. Far wings of a moving source are point
+  mask's outer diffraction orders stop at the wide box (64 px on `sct8`) and continue as plain spikes. A core-tier
+  source's wing is at 4-px resolution: its spikes are soft, and beyond the wide box it is the halo's shape with the
+  spikes' energy in it (below the floor by the tier test, exact in total). The smooth wing lands at the end of the
+  exposure, so a live viewfinder shows core-tier sources without it until then. An instrument one of whose bands
+  has no wide kernel draws no smooth wing at all (none of the presets). Far wings of a moving source are point
   stamps, not an integral: a spike swept sideways is as smooth as its stamp spacing. The PSF is the on-axis one
   everywhere (`buildPsfFieldSet` is not used). The lens blur is a Moffat of the seeing's shape.
 - **The gate** (`tools/harness/sensor_psf_gate.py`; `--accum compute`, `--evidence`), measured 2026-12-12, RTX 3070
@@ -228,27 +307,60 @@ Part of the subsystem notes (`docs/subsystems/`, map in `AGENTS.md` §4). Do not
 | ... electrons in the wide box + the stated 0.599 % beyond it | -0.0000 % of 2.61478e7 | 0.5 % |
 | Centroid, bright star at a pixel centre / at a pixel corner | 2e-12 / 3e-12 px | 0.05 px |
 | Centroid, faint (core tier) star at a corner / at a centre | 3e-12 / 4e-12 px | 0.05 px |
-| Trail 40 s, 157 px per sub-step, wide tier (far wings off), image + stated beyond | -0.0018 % | 0.5 % |
-| Trail 40 s, core tier | -0.0000 % | 0.5 % |
+| Trail 40 s, 157 px per sub-step, wide tier (far wings off), the whole frame | -0.0018 % | 0.1 % |
+| Trail 40 s, core tier, the whole frame | -0.0000 % | 0.1 % |
 | `newt8` spikes: 4 found, worst angle from 0 / 90 / 180 / 270 | 0.008 deg | 1 deg |
 | `rubin` spikes: 4 found, worst angle from 45 / 135 / 225 / 315 | 0.081 deg | 1 deg |
-| Faint (V = 18, core tier) star's electrons, corner / centre | -0.0000 % of 10.4096 | 0.5 % |
+| Faint (V = 18, core tier) star's electrons over the whole frame, corner / centre | -0.0000 % of 10.4096 | 0.1 % |
+| Tier invariant, `sct8` V 4-21 one star at a time (far, far, wide, wide, core, core, core): fraction inside r = 3 / 5 / 10 / 24 px, largest difference between stars | 0.093 / 0.162 / 0.261 / 0.050 % | 0.5 % |
+| The same on `newt8` (far, far, far, wide, core, core, core) | 0.281 / 0.413 / 0.439 / 0.033 % | 0.5 % |
+| Frame total / hand count, worst star, `sct8` / `newt8` | -0.0064 % / -0.0684 % | 0.1 % |
+| Spikes at roll 30 / 90 against vane angle + roll, `newt8` | 0.036 / 0.008 deg | 1 deg |
+| Spikes at roll 30 / 90, `rubin` | 0.068 / 0.081 deg | 1 deg |
+| A star 0.09 deg north found at kernel angle roll - 90 (four frames) | 0.0000 deg | 0.3 deg |
+| Stamp edge, core-tier star at the wide threshold (V 15, 1,650 e-): image - whole kernel at the 23-px box's rim and out to 64 px, worst pixel | 0.023 sigma | 0.1 sigma |
+| Stamp edge, V 11 star demoted by `budget=0`: mean jump across the box's edge; worst pixel outside it | -0.093 sigma; 10.5 % of the kernel at the rim | 0.25 sigma; 20 % |
 
 - The centroid rows prove the kernel sits on the source at both phases; they do not test an asymmetric offset
   (0.3, 0.7), where the bilinear step between the three phases per axis is what is being trusted.
-- **`sensor_gate.py` with the pupil PSF** (same day; every row passes): star V = 10 in r = 24 px -1.84 % (limit 2 %:
-  the aperture misses the real halo, 0.60 % of it beyond the wide box); equatorial 60 s star -0.53 %, fixed 10 s
-  trail -0.60 % and the satellite rows -0.34 % over the whole image (the energy beyond the wide box, less what the
-  far wings drew); sky, drift, smear and the two lengths unchanged (-0.0074 px, -0.32 px). With the Gaussian these
-  flux rows were -0.0004 % by construction.
+- **`sensor_gate.py` with the pupil PSF** (same day; every row passes): star V = 10: r = 24 px holds
+  0.9816 of its light, +0.0000 % against the hand count x the model's encircled energy (limit 0.2 %; the script asks
+  `sensor psf ee=24 phase=0,0`); equatorial 60 s star -0.0072 %, fixed 10 s trail -0.0040 % and the satellite streak
+  -0.0079 % over the whole image (-0.53 %, -0.60 % and -0.34 % when the light beyond the wide box was not drawn);
+  sky -0.0014 %; the two lengths -0.0091 px and -0.62 px (limit 1 px).
+- **`sensor_sky_gate.py` runs on the pupil PSF**: its aperture rows expect the hand value x the model's encircled
+  energy (`ee_of`: `psf.bands[].ee` of the dump's sidecar). Photometry rows +0.025 to
+  +0.034 % (limit 0.5 %; -1.93 % against the bare hand value), Barnard's star in r = 10 px +0.047 % of 0.9388 of its
+  light, M13 -0.009 %. A row holds the budget's threshold scale at 1 over its 16 tracked frames (limit 8).
+- **The PSF on smooth light** (`PhotoState::psfConvolveImage(planes, w, h, rx, ry, rw, rh)`): a provider's raster,
+  in `layerCreate`'s layout, is convolved in place per band with the PSF's core kernel before it becomes a layer: the
+  whole-pixel kernel at the centred phase inside the core box (seeing + diffraction + lens blur; `sct8` 23 x 23 px
+  holding 95 % of the PSF), scaled to sum 1. The wide wings and spikes are left out (on smooth light they move ~5 %
+  of it by tens of pixels: that is the stated error against the full kernel). The rectangle's edges reflect and its
+  sum is restored to float precision, so boxes packed into one raster do not leak and the electrons a provider
+  reports are unchanged. A band whose kernel has over 90 % in its central pixel is left alone (the PSF is under a
+  pixel). Bounded: the full 2-D kernel while pixels x taps <= 4e8 (8 threads), else the kernel's two marginals in two
+  passes (exact for a Gaussian; `psf.smooth.separable_error_of_peak` is the largest difference between the kernel and
+  the product of its marginals over its peak). The deep-sky provider calls it in `Sky::rasterSmooth` (the union box
+  of a static field, each object's box of a moving one) when `PhotoState::psfSmoothLight` (`sensor psf smooth=0|1`,
+  default on). Gated in `sensor_sky_gate.py` on M57 (`sct8`, 60 s, 2 arcsec): the frame's deep-sky electrons with
+  the PSF against without +0.0000 % (limit 0.01 %); the frame against the unconvolved one convolved in Python with
+  PsfTool's kernel (23 px, symmetric edges): worst pixel 1.9e-5 % of the peak, where the PSF itself moves a pixel
+  by up to 12 % of the peak. Cost: 11 ms for M57's raster, 0.16-0.24 s for a field of larger objects, 0.68 s on the
+  `landscape` twilight frame, where a fixed mount redraws 654 rasters (one per object and batch).
 - **Cost**, `landscape` whole sensor (3000 x 2000 at bin 2), fixed, 30 s at 0.5 s, twilight (Sun -15 deg), az 250
   alt 50: 19,788 satellite streaks, 1.08 M segments, 0.68 M star instances. Gaussian 394 ms; pupil 583 / 597 ms
   (two runs, same launch): 1,681,764 core, 78,448 wide, 150 far-wing instances, 1,019,725 candidates demoted by
   the budget (threshold x 64). The 4096 x 4000 window on the same sky (16,399 streaks): 408 ms against 460-478 ms.
   This is not the 27,844-streak frame of the phase-1 table (its time and pointing are not recorded).
-- **Compute path** (`sensor set accum=compute`): the V = 2 `sct8` star with its wide kernel and far wings gives the
-  blend path's total (26,102,185.95 e-) and r = 64 aperture to every digit printed. The full gate has not been run
-  with `--accum compute`.
+  2026-12-12, after the sky provider's catalogue stars and objects joined this frame (4.72 M core instances, 654
+  object rasters; the Gaussian frame itself now takes 17.7 s at 4096 x 4000 and 23.6 s on the whole sensor): pupil
+  18.6 / 19.0 s (+5 to +7 %) and 24.2 s (+2.6 %); of that the smooth wing is 1.2-1.3 s / 0.31-0.46 s and the
+  smooth-light convolution 0.68 s. 1,727 wide, 139 far-wing instances, 19,249 demoted (threshold x 8).
+
+- **Compute path** (`sensor set accum=compute`): `sensor_psf_gate.py --accum compute` passes every row with the
+  blend path's numbers (2026-12-12). The smooth wing and the convolved rasters are image layers: the image-add pass
+  puts them in on this path.
 
 ### Satellites (`sat_orbit.comp -DSAT_STATS -DSAT_SENSOR` -> `sat_orbit_sensor.comp.spv`)
 
@@ -360,7 +472,8 @@ Part of the subsystem notes (`docs/subsystems/`, map in `AGENTS.md` §4). Do not
   point at an object's radius is 3 px off (`sky.exposure.rasters`, `stamps`). Extinction is frozen at each raster.
   Until 2026-12-12 a moving field rastered the union box every batch and stamped it once at the batch's middle:
   12.9 s of a 14.1 s `landscape` 30 s exposure, and a nebula trailed as a row of discs.
-- **Smooth light has no PSF**: a galaxy's core is as sharp as the model. The pupil PSF's work, not done here.
+- **Smooth light gets the PSF's core kernel** (`PhotoState::psfConvolveImage`, "The pupil PSF on the sensor"): the
+  objects' rasters are convolved before they become layers; `sensor psf smooth=0` is the model's own sharpness.
 - **Gate**: `python tools/harness/sensor_sky_gate.py` (one launch, ~60 s; needs numpy, Pillow and
   `build/Release/SkyTool.exe`; `--run <folder>` measures an existing run, `--also x.satcmd` appends commands).
 

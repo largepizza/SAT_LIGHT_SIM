@@ -481,6 +481,7 @@ struct SatelliteSim::PhotoState::PsfGpu
     std::vector<double> lutFar[3];   // per px at that radius: the halo + the brightest spike's ridge, per band
     // The exposure's bookkeeping.
     double floorE = 1.0, noiseE = 1.0, tierScale = 1.0;
+    double batchS = 0.0; // the exposure time one batch covers (an instance covering more is charged its share per batch)
     double batchCap = 1e30, batchSpentWide = 0.0, batchSpentFar = 0.0, spentWide = 0.0, spentFar = 0.0;
     double hist[32] = {};
     uint64_t nCore = 0, nWide = 0, nFar = 0, nDemoted = 0, nFarSkipped = 0, nFarCandidates = 0;
@@ -847,6 +848,7 @@ void SatelliteSim::PhotoState::beginPsf(SatelliteSim &sim)
     G.tierScale = 1.0;
     const double batches = std::max(1.0, std::ceil(std::ceil(exposureS / std::max(subStepS, 1e-4) - 1e-9) / (double)(kSensorSlots - 1)));
     G.batchCap = pm.set.budget / batches;
+    G.batchS = exposureS / batches;
     G.batchSpentWide = G.batchSpentFar = G.spentWide = G.spentFar = 0.0;
     std::fill(std::begin(G.hist), std::end(G.hist), 0.0);
     G.nCore = G.nWide = G.nFar = G.nDemoted = G.nFarSkipped = G.nFarCandidates = 0;
@@ -1094,6 +1096,10 @@ bool SatelliteSim::PhotoState::pushPsfInst(double x0, double y0, double x1, doub
     // How many instances like this one the exposure piles onto one pixel: all of them for a source that stays put,
     // only those within the wing's width for one that moves.
     const double pile = std::max(1.0, exposureS / std::max(dt, 1e-9));
+    // An instance that covers several batches (a static source drawn once for the whole exposure) is drawn once: it
+    // is charged the part of its cost that falls to one batch, so the exposure's budget is what bounds such sources,
+    // not the share of the one batch they arrive in.
+    const double share = std::min(1.0, G.batchS / std::max(dt, 1e-9));
     GpuSensorInst g;
     g.seg = glm::vec4((float)x0, (float)y0, (float)x1, (float)y1);
     g.flux = glm::vec4((float)e[0], (float)e[1], (float)e[2], kTierCore);
@@ -1105,7 +1111,7 @@ bool SatelliteSim::PhotoState::pushPsfInst(double x0, double y0, double x1, doub
         if (rho >= 1.0)
         {
             const double R = G.wideHalfPx;
-            const double cost = (L + 2.0 * R) * 2.0 * R * (L > G.coreStampPx ? 2.0 * R / G.coreStampPx : 1.0);
+            const double cost = share * (L + 2.0 * R) * 2.0 * R * (L > G.coreStampPx ? 2.0 * R / G.coreStampPx : 1.0);
             G.hist[std::min(31, (int)std::log2(rho))] += cost;
             if (rho >= G.tierScale && G.batchSpentWide + cost <= 2.0 * G.batchCap)
             {
@@ -1168,7 +1174,7 @@ bool SatelliteSim::PhotoState::pushPsfInst(double x0, double y0, double x1, doub
     reach = std::min(reach / 0.8, kFarMaxPx); // sensor_psf.glsl fades the wings over the last fifth of the reach
     if (!inReach(reach)) return true;
     const double stamps = std::max(1.0, std::ceil(L / G.farStampPx));
-    const double cost = (L + 2.0 * reach) * 2.0 * reach * std::min(stamps, 2.0 * reach / G.farStampPx) * (1.0 + 0.5 * G.nSpikes);
+    const double cost = share * (L + 2.0 * reach) * 2.0 * reach * std::min(stamps, 2.0 * reach / G.farStampPx) * (1.0 + 0.5 * G.nSpikes);
     if (G.batchSpentFar + cost > 2.0 * G.batchCap)
     {
         ++G.nFarSkipped;

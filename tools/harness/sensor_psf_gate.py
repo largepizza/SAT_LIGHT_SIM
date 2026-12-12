@@ -11,6 +11,11 @@ the sensor"):
             trailed star (wide tier, far wings off) and a faint one (core tier) the same way
   sub-pixel a star at a pixel centre and at a pixel corner: the centroid within 0.05 px of where it was put
   spikes    newt8 (4 vanes) shows 4 spikes at 0 / 90 / 180 / 270 deg within 1 deg; rubin shows its X (45 / 135 / ...)
+  tiers     one star at a time over V 4-21 on sct8 and newt8: the fraction of its electrons inside r = 3, 5, 10, 24 px
+            is the same whatever tier drew it (0.5 %), and the frame holds all of them (0.1 %)
+  roll      the spikes at sensor roll 30 and 90 are at vane angle + roll (1 deg); a star to the north says which way
+  edge      a core-tier star just under the wide threshold against the whole kernel at the rim of its box (0.1 sigma
+            of the frame's pixel noise); one 40 times brighter that a zero budget demotes: no jump across the edge
 
     python tools/harness/sensor_psf_gate.py [--out dir] [--accum compute] [--evidence]
     python tools/harness/sensor_psf_gate.py --run <dir>          # re-measure a finished run
@@ -220,6 +225,21 @@ sensor point ra=150 dec=80 roll=90
 sensor expose t=15
 sensor dump file=psf_rubin_roll90
 sensor point az=180 alt=60 roll=0
+# H: no stamp edge. A core-tier star just under the wide threshold, then a star 40 times brighter that a zero budget
+# demotes to the core tier: each image against the whole kernel, at the core box's rim and over the wide box
+sensor star clear
+sensor use sct8 mode=window dx=0.5 dy=0.5
+sensor point az=180 alt=60
+sensor set track=equatorial extinction=0 stars=0 planets=0 sats=0 bg=0 seeing=2 substep=0.5 t=10
+sensor star here mag=15
+sensor expose t=10
+sensor dump file=psf_edge_threshold
+sensor star clear
+sensor star here mag=11
+sensor psf budget=0
+sensor expose t=10
+sensor dump file=psf_edge_demoted
+sensor psf budget=6e8
 """
 LADDER = [4, 7, 10, 13, 16, 19, 21]
 
@@ -541,6 +561,49 @@ def measure(run):
             err = (north - (roll - 90.0) + 180.0) % 360.0 - 180.0
             row("sky under roll %d on %s: north found at %.2f deg, expected roll - 90 (deg)" % (roll, name[4:], north), north, (roll - 90.0) % 360.0,
                 err, 0.3, "deg")
+    # H: no stamp edge. What the core tier and the smooth wing put down against the whole kernel, in units of the
+    # frame's pixel noise: at the rim of the core box (2 px either side of its edge) and over the wide box. The
+    # threshold star is the brightest the core tier draws by choice (limit: the floor, 0.1 sigma); the demoted one
+    # is 40 times brighter (limit: 0.5 sigma, under the noise). `step` is the mean jump across the box's edge.
+    for name, mag, label, limit in (("psf_edge_threshold", 15, "core tier at the wide threshold", 0.1),
+                                    ("psf_edge_demoted", 11, "demoted to the core tier (budget 0)", 0.5)):
+        try:
+            img, side = load_dump(run, name)
+        except OSError:
+            rows.append({"check": "stamp edge: " + label, "pass": False, "note": "no dump"})
+            continue
+        psf_h = side["psf"]
+        t = psf_h["tiers"]
+        if ref is None or t["wide"] or t["far"] or not t["core"]:
+            rows.append({"check": "stamp edge: " + label, "pass": False, "tiers": t,
+                         "note": "PsfTool is not built" if ref is None else "the star is not in the core tier"})
+            continue
+        k = ref[0]
+        cx, cy = side["target"]["centre_px"]
+        ix, iy = int(cx), int(cy)
+        Fm = point_rate_sct8(mag) * 10.0
+        d = np.asarray(img[iy - hw:iy + hw + 1, ix - hw:ix + hw + 1], dtype="float64") - Fm * k
+        ch = psf_h["bands"][0]["core_box_px"] // 2
+        yy, xx = np.mgrid[-hw:hw + 1, -hw:hw + 1]
+        cheb = np.maximum(np.abs(xx), np.abs(yy))
+        rim = (cheb >= ch - 1) & (cheb <= ch + 2)
+        sig = t["noise_e"]
+        step = (d[(cheb >= ch - 1) & (cheb <= ch)].mean() - d[(cheb >= ch + 1) & (cheb <= ch + 2)].mean()) / sig
+        worst_rim, worst_box = np.abs(d[rim]).max() / sig, np.abs(d[cheb > ch]).max() / sig
+        at_rim = float(Fm * k[rim].max() / sig)
+        info = dict(step_sigma=step, worst_rim_sigma=worst_rim, worst_outside_box_sigma=worst_box, kernel_at_rim_sigma=at_rim,
+                    inside_box_sigma=float(np.abs(d[cheb <= ch]).max() / sig), noise_e=sig, floor_e=t["floor_e"],
+                    wide_threshold_e=t["wide_threshold_e"], tiers=t)
+        head = "stamp edge: %s, V %d = %.0f e-, %d px box: " % (label, mag, Fm, 2 * ch + 1)
+        if mag == 15:
+            row(head + "image - kernel at the rim, worst pixel (sigma)", worst_rim, 0.0, worst_rim, limit, "sig", **info)
+            row(head + "the same from the box to the wide kernel's edge (sigma)", worst_box, 0.0, worst_box, limit, "sig")
+        else:
+            # 40 times over the threshold the wing's 4-px cells show against the kernel (a few % of the wing there):
+            # what must not be there is an edge, so the row is the mean jump across the box's side
+            row(head + "mean jump across the box's edge (sigma)", step, 0.0, step, 0.25, "sig", **info)
+            row(head + "image - kernel outside the box, worst pixel (% of the kernel at the rim)", 100.0 * worst_box / at_rim, 0.0,
+                100.0 * worst_box / at_rim, 20.0, "%")
     return rows, bad
 
 
