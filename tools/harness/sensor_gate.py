@@ -43,6 +43,7 @@ sensor star clear
 sensor star here mag=10
 sensor expose t=1
 sensor stats r=24
+sensor psf ee=24 phase=0,0
 # 2b: the model sky against `stars skymag`
 sensor star clear
 sensor set sky=model
@@ -154,8 +155,14 @@ def measure(run):
     # 1: the star
     st = nth("sensor stats", 0)
     star = st["aperture"]["electrons"][0]
-    exp = point_rate(10.0) * 1.0
-    row("star V=10, 1 s (e-)", star, exp, (star / exp - 1.0) * 100.0, 2.0, "%")
+    # The aperture holds the PSF's encircled energy at 24 px (the star sits on a pixel corner): the model states it.
+    ee = 1.0
+    for c, r, ok_, _ in res:
+        if c.startswith("sensor psf ee") and r.get("ee"):
+            ee = r["ee"]["fraction"][0]
+            break
+    exp = point_rate(10.0) * 1.0 * ee
+    row("star V=10, 1 s, r = 24 px = %.4f of its light (e-)" % ee, star, exp, (star / exp - 1.0) * 100.0, 0.2, "%")
     # 2: the set sky
     bg = st["background_median_e"][0]
     exp = sky_rate(21.8) * 1.0

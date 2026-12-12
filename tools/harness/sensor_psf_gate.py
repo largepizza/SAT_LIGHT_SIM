@@ -85,7 +85,143 @@ sensor point az=180 alt=60
 sensor star here mag=7
 sensor expose t=15
 sensor dump file=psf_rubin
+# F: the tier invariant. One star at a time over 17 magnitudes on an obstructed tube (sct8) and on one with spider
+# vanes (newt8): the electrons inside r = 3, 5, 10, 24 px and in the whole frame, whatever tier drew it
+sensor star clear
+sensor use sct8 mode=window dx=0.5 dy=0.5
+sensor point az=180 alt=60
+sensor set track=equatorial extinction=0 stars=0 planets=0 sats=0 bg=0 seeing=2 substep=0.5 t=10
+sensor psf ee=3,5,10,24
+sensor star clear
+sensor star here mag=4
+sensor expose t=10
+sensor stats r=3
+sensor stats r=5
+sensor stats r=10
+sensor stats r=24
+sensor star clear
+sensor star here mag=7
+sensor expose t=10
+sensor stats r=3
+sensor stats r=5
+sensor stats r=10
+sensor stats r=24
+sensor star clear
+sensor star here mag=10
+sensor expose t=10
+sensor stats r=3
+sensor stats r=5
+sensor stats r=10
+sensor stats r=24
+sensor star clear
+sensor star here mag=13
+sensor expose t=10
+sensor stats r=3
+sensor stats r=5
+sensor stats r=10
+sensor stats r=24
+sensor star clear
+sensor star here mag=16
+sensor expose t=10
+sensor stats r=3
+sensor stats r=5
+sensor stats r=10
+sensor stats r=24
+sensor star clear
+sensor star here mag=19
+sensor expose t=10
+sensor stats r=3
+sensor stats r=5
+sensor stats r=10
+sensor stats r=24
+sensor star clear
+sensor star here mag=21
+sensor expose t=10
+sensor stats r=3
+sensor stats r=5
+sensor stats r=10
+sensor stats r=24
+sensor star clear
+sensor use newt8 mode=window dx=0.5 dy=0.5
+sensor point az=180 alt=60
+sensor set track=equatorial extinction=0 stars=0 planets=0 sats=0 bg=0 seeing=2 substep=0.5 t=10
+sensor psf ee=3,5,10,24
+sensor star clear
+sensor star here mag=4
+sensor expose t=10
+sensor stats r=3
+sensor stats r=5
+sensor stats r=10
+sensor stats r=24
+sensor star clear
+sensor star here mag=7
+sensor expose t=10
+sensor stats r=3
+sensor stats r=5
+sensor stats r=10
+sensor stats r=24
+sensor star clear
+sensor star here mag=10
+sensor expose t=10
+sensor stats r=3
+sensor stats r=5
+sensor stats r=10
+sensor stats r=24
+sensor star clear
+sensor star here mag=13
+sensor expose t=10
+sensor stats r=3
+sensor stats r=5
+sensor stats r=10
+sensor stats r=24
+sensor star clear
+sensor star here mag=16
+sensor expose t=10
+sensor stats r=3
+sensor stats r=5
+sensor stats r=10
+sensor stats r=24
+sensor star clear
+sensor star here mag=19
+sensor expose t=10
+sensor stats r=3
+sensor stats r=5
+sensor stats r=10
+sensor stats r=24
+sensor star clear
+sensor star here mag=21
+sensor expose t=10
+sensor stats r=3
+sensor stats r=5
+sensor stats r=10
+sensor stats r=24
+# G: the spider belongs to the tube: the sensor's roll turns the sensor under the spikes. A second star 0.09 deg north
+# shows which way the sky turned
+sensor star clear
+sensor use newt8 mode=window dx=0.5 dy=0.5
+sensor set track=equatorial t=1 substep=0.5 seeing=2
+sensor star ra=150 dec=80 mag=2
+sensor star ra=150 dec=80.09 mag=5
+sensor point ra=150 dec=80 roll=30
+sensor expose t=1
+sensor dump file=psf_newt8_roll30
+sensor point ra=150 dec=80 roll=90
+sensor expose t=1
+sensor dump file=psf_newt8_roll90
+sensor star clear
+sensor use rubin mode=window dx=0.5 dy=0.5
+sensor set track=equatorial t=15 substep=0.5 seeing=0.7
+sensor star ra=150 dec=80 mag=7
+sensor star ra=150 dec=80.09 mag=10
+sensor point ra=150 dec=80 roll=30
+sensor expose t=15
+sensor dump file=psf_rubin_roll30
+sensor point ra=150 dec=80 roll=90
+sensor expose t=15
+sensor dump file=psf_rubin_roll90
+sensor point az=180 alt=60 roll=0
 """
+LADDER = [4, 7, 10, 13, 16, 19, 21]
 
 EVIDENCE = """
 # evidence
@@ -319,18 +455,16 @@ def measure(run):
         row("centroid: %s (px)" % label, off, 0.0, off, 0.05, "px", put=c0, found=c, tiers=ex["psf"]["tiers"])
         if mag == 18:
             Fm = point_rate_sct8(18.0)
-            e = st["aperture"]["electrons"][0]
-            row("flux: %s (e-)" % label, e, Fm, (e / Fm - 1.0) * 100.0, 0.5, "%")
+            e = st["total_e"][0]
+            row("flux: %s, the whole frame (e-)" % label, e, Fm, (e / Fm - 1.0) * 100.0, 0.1, "%")
     # D: the trails
     for n, (label, mag) in enumerate((("trail 40 s, 157 px per sub-step, wide tier, far wings off", 2), ("trail 40 s, core tier", 14))):
         st = nth("sensor stats", 4 + n)
         ex = nth("sensor expose", 4 + n)["sensor"]
         t = ex["psf"]["tiers"]
         Fm = point_rate_sct8(mag) * 40.0
-        drawn = 1.0 if t["wide"] == 0 else (1.0 - ex["psf"]["bands"][0]["energy_beyond_wide"] if t["core"] == 0 else float("nan"))
         e = st["total_e"][0]
-        row("flux: %s (e-)" % label, e + Fm * (1.0 - drawn), Fm, ((e + Fm * (1.0 - drawn)) / Fm - 1.0) * 100.0, 0.5, "%",
-            image_e=e, stated_beyond=1.0 - drawn, tiers=t)
+        row("flux: %s, the whole frame (e-)" % label, e, Fm, (e / Fm - 1.0) * 100.0, 0.1, "%", tiers=t, wing=ex["psf"].get("wing"))
     # E: spikes
     for name, want in (("psf_newt8", [0.0, 90.0, 180.0, 270.0]), ("psf_rubin", [45.0, 135.0, 225.0, 315.0])):
         img, side = load_dump(run, name)
@@ -343,6 +477,70 @@ def measure(run):
         if len(found) != len(want):
             rows[-1]["pass"] = False
             rows[-1]["note"] = "%d spikes, expected %d" % (len(found), len(want))
+    # F: the tier invariant
+    radii = (3, 5, 10, 24)
+    n_exp, n_st, n_ee = 8, 6, 0
+    for inst_id, area in (("sct8", 1.0), ("newt8", (1.0 - 0.30 ** 2) / (1.0 - 0.31 ** 2))):
+        ees = [r for c, r, ok_, _ in res if c.startswith("sensor psf ee")]
+        if len(ees) <= n_ee:
+            rows.append({"check": "tier invariant: " + inst_id, "pass": False, "note": "no `sensor psf ee` result"})
+            break
+        model = ees[n_ee]["ee"]["fraction"]
+        n_ee += 1
+        frac, tot, tier, stated = {r: [] for r in radii}, [], [], []
+        for mag in LADDER:
+            F = point_rate_sct8(mag) * area * 10.0
+            ex = nth("sensor expose", n_exp)["sensor"]
+            n_exp += 1
+            t = ex["psf"]["tiers"]
+            tier.append("far" if t["far"] else ("wide" if t["wide"] else "core"))
+            for r in radii:
+                st = nth("sensor stats", n_st)
+                n_st += 1
+                frac[r].append(st["aperture"]["electrons"][0] / F)
+            tot.append(st["total_e"][0] / F)
+            stated.append(ex["psf"].get("wing", {}).get("beyond_far_reach_e", 0.0) / F)
+        for k, r in enumerate(radii):
+            worst = max(abs(f - model[k]) for f in frac[r]) * 100.0
+            spread = (max(frac[r]) - min(frac[r])) * 100.0
+            row("tiers, %s V %d-%d: fraction inside r = %d px, largest tier-to-tier difference" % (inst_id, LADDER[0], LADDER[-1], r),
+                spread, 0.0, spread, 0.5, "%", fractions=frac[r], tiers=tier, model=model[k], worst_from_model_pct=worst)
+        worst = max(tot, key=lambda v: abs(v - 1.0))
+        row("tiers, %s: frame total / catalogue electrons, worst star" % inst_id, worst, 1.0, (worst - 1.0) * 100.0, 0.1, "%",
+            totals=tot, tiers=tier, stated_beyond_far_reach=stated)
+        if len(set(tier)) < 2:
+            rows[-1]["pass"] = False
+            rows[-1]["note"] = "the ladder has one tier only (%s)" % tier[0]
+    # G: spikes under a rolled sensor. Kernel angles run from image +x towards +y (down): +roll.
+    for name, want0, rin in (("psf_newt8", [0.0, 90.0, 180.0, 270.0], 350), ("psf_rubin", [45.0, 135.0, 225.0, 315.0], 1400)):
+        for roll in (30, 90):
+            try:
+                img, side = load_dump(run, "%s_roll%d" % (name, roll))
+            except OSError:
+                rows.append({"check": "spikes: %s at roll %d" % (name[4:], roll), "pass": False, "note": "no dump"})
+                continue
+            cx, cy = side["target"]["centre_px"]
+            hwk = side["psf"]["bands"][0]["wide_px"] // 2
+            found = spike_angles(img, cx, cy, hwk + 16, hwk + 240)
+            want = [(w + roll) % 360.0 for w in want0]
+            worst = max((min(abs((a - w + 180.0) % 360.0 - 180.0) for a in found) if found else 999.0) for w in want)
+            row("spikes: %s at roll %d, %d found, worst angle from %s (deg)" % (name[4:], roll, len(found), "/".join("%g" % w for w in want)),
+                worst, 0.0, worst, 1.0, "deg", found=found, library=side["psf"]["bands"][0]["spikes_deg"])
+            if len(found) != len(want):
+                rows[-1]["pass"] = False
+                rows[-1]["note"] = "%d spikes, expected %d" % (len(found), len(want))
+            # the star 0.09 deg north: north is at kernel angle roll - 90
+            a = np.array(img, dtype="float64")
+            ys, xs = np.mgrid[0:a.shape[0], 0:a.shape[1]]
+            a[np.hypot(xs + 0.5 - cx, ys + 0.5 - cy) < rin] = 0.0
+            py, px = np.unravel_index(int(np.argmax(a)), a.shape)
+            sub = a[py - 6:py + 7, px - 6:px + 7]
+            sy, sx = np.mgrid[py - 6:py + 7, px - 6:px + 7]
+            nx, ny = (sub * (sx + 0.5)).sum() / sub.sum(), (sub * (sy + 0.5)).sum() / sub.sum()
+            north = math.degrees(math.atan2(ny - cy, nx - cx)) % 360.0
+            err = (north - (roll - 90.0) + 180.0) % 360.0 - 180.0
+            row("sky under roll %d on %s: north found at %.2f deg, expected roll - 90 (deg)" % (roll, name[4:], north), north, (roll - 90.0) % 360.0,
+                err, 0.3, "deg")
     return rows, bad
 
 

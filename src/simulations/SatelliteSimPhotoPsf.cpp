@@ -4,8 +4,10 @@
 // The drawing itself is shaders/include/sensor_psf.glsl, shared by the blend path and sensor_accum.comp.
 
 #include "SatelliteSimPhoto.h"
+#include "photo/PsfFft.h"
 #include "photo/PupilPsf.h"
 
+#include <complex>
 #include <future>
 #include <sstream>
 
@@ -18,6 +20,9 @@ constexpr int kMaxSpikes = 12;  // sensor_psf.glsl spikeDir[]
 constexpr float kTierCore = -1.0f, kTierWide = -2.0f, kTierFarBase = -16.0f; // GpuSensorInst::flux.a (sensor_psf.glsl)
 constexpr double kFarStampsMax = 48.0; // sensor_psf.glsl psfStamps
 constexpr double kFarMaxPx = 4096.0;   // the wing table's reach (PsfBuildParams::wingMaxRadiusArcsec = 0)
+constexpr int kWingQ = 4;              // target pixels per cell of the low-resolution wing image
+constexpr int kWingM = 64;             // the wing kernel's half size in cells: it reaches kWingQ x kWingM = 256 px
+constexpr double kWingReachPx = (double)(kWingQ * kWingM);
 
 struct GpuPsfParams
 {
@@ -48,16 +53,216 @@ struct Settings
     int blades = -1; // -1 the instrument's
     double bladeRotDeg = 0.0;
     int grid = 1024;
+    double rollDeg = 0.0;    // the sensor's roll: the tube's spider, struts, mask and aberrations turn under it
     bool farWings = true;    // draw the halo and spikes beyond the wide kernel
+    bool wing = true;        // add the smooth wing of every source that is not drawn with its own (off: an A/B, light is lost)
     double floorSigma = 0.1; // wings are drawn down to this many sigma of the frame's pixel noise
     double budget = 6e8;     // pixel x tap evaluations the wide tier and the far wings may spend per exposure, each
 };
+
+
+// y at x on a table given over ln(x), linear in ln-ln (a power law is exact); clamped at both ends.
+double lnInterp(const std::vector<float> &xs, const std::vector<float> &ys, double x)
+{
+    if (xs.empty()) return 0.0;
+    if (x <= xs.front()) return ys.front();
+    if (x >= xs.back()) return ys.back();
+    const size_t i = (size_t)(std::upper_bound(xs.begin(), xs.end(), (float)x) - xs.begin());
+    const double a = std::max((double)ys[i - 1], 1e-30), b = std::max((double)ys[i], 1e-30);
+    const double f = std::log(x / xs[i - 1]) / std::log((double)xs[i] / xs[i - 1]);
+    return std::exp(std::log(a) + (std::log(b) - std::log(a)) * f);
+}
+
+// One band's kernels as the sensor draws them (photo-mode.md "The pupil PSF on the sensor", the split):
+//   PSF = core residual (drawn per source at full resolution inside a small box)
+//       + smooth wing  (every core-tier source's, added once per exposure through a kWingQ-px grid)
+// so a faint source has the encircled-energy curve of a bright one and all of its electrons arrive.
+struct BandKernels
+{
+    // The whole kernel in true fractions of the PSF: coreFraction x core + wingFraction x wide on one array of
+    // whole-pixel integrals every 1 / kOs px, (2 hk + 3)^2 with the source at texel hk + 1 (the wide texture).
+    int hk = 0, w = 0, boxHalf = 0; // boxHalf: its footprint's half in px
+    std::vector<double> full;
+    double plate = 1.0;
+    const photo::PsfWings *wings = nullptr;
+    double inBox = 0.0;       // the kernel's sum at the centred phase (coreFraction + wingFraction)
+    double beyondScale = 0.0; // x the halo table beyond the box: the spikes' and the far field's energy folded in
+    int cHalf = 0;            // the core residual's footprint half, px
+    double cap = 0.0;         // the wing's plateau under the core box = the brightest pixel just outside it
+    std::vector<double> k1, k2; // (2 kWingM + 1)^2 cells, per unit of flux: the smooth wing; the part beyond the box
+    double sumK1 = 0.0, sumK2 = 0.0;
+    std::vector<float> core;  // the residual, (2 cHalf kOs + 1)^2, every phase summing to 1 - sumK1
+    double wingLinePx = 1.0;  // a streak of F / L per px peaks outside the core box at F / L x wingLinePx x cap
+    std::vector<double> haloBeyond; // per wings.radiusArcsec: the halo's energy beyond that radius
+
+    double tap(double dx, double dy) const // sensor_psf.glsl psfTap on `full`
+    {
+        const double tx = dx * kOs + hk + 1, ty = dy * kOs + hk + 1;
+        if (tx < 0.0 || ty < 0.0 || tx >= w - 1 || ty >= w - 1) return 0.0;
+        const int ix = (int)tx, iy = (int)ty;
+        const double fx = tx - ix, fy = ty - iy;
+        const double *r0 = &full[(size_t)iy * w + ix], *r1 = r0 + w;
+        return (r0[0] * (1.0 - fx) + r0[1] * fx) * (1.0 - fy) + (r1[0] * (1.0 - fx) + r1[1] * fx) * fy;
+    }
+    bool beyondBox(double dx, double dy) const { return std::max(std::abs(dx), std::abs(dy)) >= boxHalf + 0.5 - 1e-9; }
+    // The share of a star's light in the whole pixel centred (dx, dy) px from it, out to the wing's reach.
+    double pixel(double dx, double dy) const
+    {
+        if (!beyondBox(dx, dy)) return tap(dx, dy);
+        if (!wings || beyondScale <= 0.0 || std::max(std::abs(dx), std::abs(dy)) > kWingReachPx + 0.5 * kWingQ) return 0.0;
+        return beyondScale * plate * plate * lnInterp(wings->radiusArcsec, wings->radial, std::hypot(dx, dy) * plate);
+    }
+    double smooth(double dx, double dy) const // the wing with its plateau
+    {
+        const double v = pixel(dx, dy);
+        return std::max(std::abs(dx), std::abs(dy)) < cHalf + 0.5 ? std::min(v, cap) : v;
+    }
+    // The low-resolution wing of a source at a cell centre, per target pixel (dx, dy) from it: bilinear over the cells.
+    double wingAt(double dx, double dy) const
+    {
+        const double ux = dx / kWingQ + kWingM, uy = dy / kWingQ + kWingM;
+        const int n = 2 * kWingM + 1;
+        if (ux < 0.0 || uy < 0.0 || ux >= n - 1 || uy >= n - 1) return 0.0;
+        const int ix = (int)ux, iy = (int)uy;
+        const double fx = ux - ix, fy = uy - iy;
+        const double *r0 = &k1[(size_t)iy * n + ix], *r1 = r0 + n;
+        return ((r0[0] * (1.0 - fx) + r0[1] * fx) * (1.0 - fy) + (r1[0] * (1.0 - fx) + r1[1] * fx) * fy) / (kWingQ * kWingQ);
+    }
+    // The fraction of a star's light in the pixels whose centre is within r px of it; (fx, fy) = where the star sits
+    // in its pixel (0.5 = the centre). What an aperture of that radius reads on any tier.
+    double encircled(double r, double fx, double fy) const
+    {
+        const int R = (int)std::ceil(r) + 1;
+        double sum = 0.0;
+        for (int j = -R; j <= R; ++j)
+            for (int i = -R; i <= R; ++i)
+            {
+                const double dx = i + 0.5 - fx, dy = j + 0.5 - fy;
+                if (dx * dx + dy * dy <= r * r) sum += pixel(dx, dy);
+            }
+        return sum;
+    }
+};
+
+BandKernels assemble(const photo::PsfResult &r, double plate)
+{
+    BandKernels K;
+    K.plate = plate;
+    K.wings = &r.wings;
+    const int n = r.core.size, m = r.wide.size;
+    K.boxHalf = std::max(r.core.pixels, r.wide.pixels) / 2;
+    K.hk = K.boxHalf * kOs;
+    K.w = 2 * K.hk + 3;
+    K.full.assign((size_t)K.w * K.w, 0.0);
+    const int offC = K.hk - n / 2 + 1;
+    for (int y = 0; y < n; ++y)
+        for (int x = 0; x < n; ++x) K.full[(size_t)(y + offC) * K.w + (x + offC)] = r.coreFraction * r.core.data[(size_t)y * n + x];
+    if (m > 0)
+    {
+        const int offM = K.hk - m / 2 + 1;
+        for (int y = 0; y < m; ++y)
+            for (int x = 0; x < m; ++x) K.full[(size_t)(y + offM) * K.w + (x + offM)] += r.wingFraction * r.wide.data[(size_t)y * m + x];
+    }
+    for (int j = -K.boxHalf; j <= K.boxHalf; ++j)
+        for (int i = -K.boxHalf; i <= K.boxHalf; ++i) K.inBox += K.tap(i, j);
+    // The core residual's box: 1.75 FWHM, where the wing beyond it is smooth enough for kWingQ-px cells (measured:
+    // encircled energy within 0.2 % at any radius), never under the library's core, inside the wide kernel.
+    const int libHalf = r.core.pixels / 2;
+    K.cHalf = std::clamp((int)std::ceil(1.75 * r.fwhmArcsec / plate), libHalf, std::max(libHalf, std::min(15, K.boxHalf - 2)));
+    const bool wing = m > 0 && K.boxHalf >= K.cHalf + 2;
+    const int nk = 2 * kWingM + 1, nc = 2 * K.cHalf * kOs + 1;
+    K.k1.assign((size_t)nk * nk, 0.0);
+    K.k2.assign((size_t)nk * nk, 0.0);
+    K.core.assign((size_t)nc * nc, 0.0f);
+    if (wing)
+    {
+        // Beyond the box the library gives a halo and spikes; the smooth wing takes the halo's shape and all of the
+        // energy (the spikes' and what lies beyond the reach folded in), so a source's light sums to 1.
+        double halo = 0.0;
+        K.beyondScale = 1.0;
+        const int R = (int)kWingReachPx;
+        for (int j = -R; j <= R; ++j)
+            for (int i = -R; i <= R; ++i)
+                if (K.beyondBox(i, j)) halo += K.pixel(i, j);
+        K.beyondScale = halo > 0.0 ? std::max(1.0 - K.inBox, 0.0) / halo : 0.0;
+        const int e = K.cHalf + 1;
+        for (int k = -e; k <= e; ++k) K.cap = std::max({K.cap, K.tap(k, -e), K.tap(k, e), K.tap(-e, k), K.tap(e, k)});
+        for (int j = -kWingM; j <= kWingM; ++j)
+            for (int i = -kWingM; i <= kWingM; ++i)
+            {
+                double a = 0.0, b = 0.0;
+                for (int v = 0; v < kWingQ; ++v)
+                    for (int u = 0; u < kWingQ; ++u)
+                    {
+                        const double dx = kWingQ * i - 0.5 * kWingQ + 0.5 + u, dy = kWingQ * j - 0.5 * kWingQ + 0.5 + v;
+                        a += K.smooth(dx, dy);
+                        if (K.beyondBox(dx, dy)) b += K.pixel(dx, dy);
+                    }
+                K.k1[(size_t)(j + kWingM) * nk + (i + kWingM)] = a;
+                K.k2[(size_t)(j + kWingM) * nk + (i + kWingM)] = b;
+                K.sumK1 += a;
+                K.sumK2 += b;
+            }
+        // The part beyond the box carries exactly what the box does not hold.
+        if (K.sumK2 > 0.0)
+        {
+            const double f = std::max(1.0 - K.inBox, 0.0) / K.sumK2;
+            for (double &v : K.k2) v *= f;
+            K.sumK2 *= f;
+        }
+        // A streak's ridge outside the core box: the largest whole-pixel row sum there over the plateau.
+        double best = 0.0;
+        for (int j = -K.boxHalf; j <= K.boxHalf; ++j)
+        {
+            double row = 0.0;
+            for (int i = -K.boxHalf; i <= K.boxHalf; ++i)
+                if (std::max(std::abs(i), std::abs(j)) > K.cHalf) row += K.tap(i, j);
+            best = std::max(best, row);
+        }
+        K.wingLinePx = K.cap > 0.0 ? std::max(1.0, best / K.cap) : 1.0;
+    }
+    // The residual: the true kernel less the low-resolution wing as a source at a cell centre gets it. Each phase is
+    // scaled to sum 1 - sumK1 (the scale is 1 to ~1e-3: the residual is ~0 at the box's edge), so a core-tier
+    // source's residual + wing is exactly its electrons wherever it sits in its pixel.
+    const int c0 = K.hk + 1 - K.cHalf * kOs;
+    std::vector<double> res((size_t)nc * nc), phase((size_t)kOs * kOs, 0.0);
+    for (int y = 0; y < nc; ++y)
+        for (int x = 0; x < nc; ++x)
+        {
+            const double dx = (double)(x - K.cHalf * kOs) / kOs, dy = (double)(y - K.cHalf * kOs) / kOs;
+            const double v = K.full[(size_t)(y + c0) * K.w + (x + c0)] - (wing ? K.wingAt(dx, dy) : 0.0);
+            res[(size_t)y * nc + x] = v;
+            phase[(size_t)(y % kOs) * kOs + (x % kOs)] += v;
+        }
+    for (int y = 0; y < nc; ++y)
+        for (int x = 0; x < nc; ++x)
+        {
+            const double s = phase[(size_t)(y % kOs) * kOs + (x % kOs)];
+            K.core[(size_t)y * nc + x] = s > 0.0 ? (float)(res[(size_t)y * nc + x] * (1.0 - K.sumK1) / s) : 0.0f;
+        }
+    // The halo's energy beyond each table radius (a r^-3 tail past the last one): what a far-wing instance that
+    // stops at a radius leaves undrawn.
+    const std::vector<float> &rr = r.wings.radiusArcsec, &hh = r.wings.radial;
+    K.haloBeyond.assign(rr.size(), 0.0);
+    if (rr.size() >= 2)
+    {
+        double acc = 2.0 * kPiP * hh.back() * rr.back() * rr.back();
+        K.haloBeyond.back() = acc;
+        for (size_t i = rr.size() - 1; i-- > 0;)
+        {
+            acc += kPiP * (hh[i] * rr[i] + hh[i + 1] * rr[i + 1]) * (rr[i + 1] - rr[i]);
+            K.haloBeyond[i] = acc;
+        }
+    }
+    return K;
+}
 
 struct Built
 {
     std::string key, error;
     bool ok = false;
     std::vector<photo::PsfResult> band; // one per instrument band
+    std::vector<BandKernels> kern;      // ... as the sensor draws them (their `wings` point into `band`)
     std::vector<std::string> bandName;
     std::vector<std::array<double, 2>> bandNm; // the band's edges as built
     double seeingArcsec = 0.0;                 // seeing and lens blur in quadrature
@@ -96,6 +301,24 @@ std::shared_ptr<Built> buildAll(photo::Instrument inst, double seeing, int bin, 
         p.optics.mask.bahtinovAngleDeg = 20.0;
         p.optics.mask.rotationDeg = s.maskRotDeg;
     }
+    // The spider, the struts, a mask and the wavefront belong to the tube; the sensor's roll turns the sensor under
+    // them, so on the sensor they turn by +roll (kernel angles run from image +x towards +y, clockwise on screen, the
+    // way the sky turns when roll grows). A lens's iris turns with the camera body: it stays.
+    if (s.rollDeg != 0.0)
+    {
+        p.optics.vanes.rotationDeg += s.rollDeg;
+        for (photo::PsfStrut &st : p.optics.struts) st.normalDeg += s.rollDeg;
+        p.optics.mask.rotationDeg += s.rollDeg;
+        auto turn = [&](double &cosTerm, double &sinTerm, int mAz) {
+            const double a = mAz * s.rollDeg * kRadP, c = std::cos(a), sn = std::sin(a);
+            const double ct = cosTerm * c - sinTerm * sn, stn = cosTerm * sn + sinTerm * c;
+            cosTerm = ct;
+            sinTerm = stn;
+        };
+        turn(p.optics.zernike.astigVertical, p.optics.zernike.astigOblique, 2);
+        turn(p.optics.zernike.comaX, p.optics.zernike.comaY, 1);
+        turn(p.optics.zernike.trefoilX, p.optics.zernike.trefoilY, 3);
+    }
     // A focuser offset d at focal ratio N is d / (8 N^2) of wavefront peak to valley = that / (2 sqrt 3) RMS (Z4).
     const double N = inst.focalRatio();
     out->defocusWaves = p.optics.zernike.defocus + s.defocusWaves + s.focusOffsetUm / (16.0 * std::sqrt(3.0) * N * N * 0.55);
@@ -130,6 +353,8 @@ std::shared_ptr<Built> buildAll(photo::Instrument inst, double seeing, int bin, 
         out->bandNm.push_back({lam * (1.0 - 0.5 * w), lam * (1.0 + 0.5 * w)});
         out->stampSigmaPx = std::min(out->stampSigmaPx, inst.psfSigmaPx(seeing, (int)b, bin));
     }
+    out->band.shrink_to_fit(); // the kernels keep pointers into it
+    for (const photo::PsfResult &r : out->band) out->kern.push_back(assemble(r, out->plate));
     out->ok = true;
     out->wallMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     return out;
@@ -163,7 +388,7 @@ struct PupilPsfModel final : PsfModel
           << '|' << (int)inst.mask.kind << '|' << inst.aberrations.defocus << '|' << inst.irisBlades << '|' << inst.irisRotationDeg << '|'
           << seeingFwhmArcsec << '|' << set.defocusWaves << '|' << set.focusOffsetUm << '|' << set.mask << '|' << set.maskRotDeg << '|'
           << set.maskPeriodMm << '|' << set.vanes << '|' << set.vaneWidthMm << '|' << set.vaneRotDeg << '|' << set.blades << '|'
-          << set.bladeRotDeg << '|' << set.grid;
+          << set.bladeRotDeg << '|' << set.grid << '|' << set.rollDeg;
         for (const auto &b : inst.bands) k << '|' << b.name;
         wantKey = k.str();
         launch();
@@ -200,7 +425,14 @@ struct PupilPsfModel final : PsfModel
     {
         return usable() ? cur->band[(size_t)cur->primary].fwhmArcsec / cur->plate / 2.3548200450309493 : fallbackSigma;
     }
-    double reachPx() const override { return usable() ? 0.5 * cur->band[(size_t)cur->primary].core.pixels + 2.0 : 4.0 * fallbackSigma + 2.0; }
+    double reachPx() const override { return usable() ? cur->kern[(size_t)cur->primary].cHalf + 2.5 : 4.0 * fallbackSigma + 2.0; }
+    void setRoll(double deg) override { set.rollDeg = std::remainder(deg, 360.0); }
+    double encircledEnergy(double radiusPx, int band, double fracX, double fracY) const override
+    {
+        if (!usable()) return PsfModel::encircledEnergy(radiusPx, band, fracX, fracY);
+        const size_t b = band >= 0 && (size_t)band < cur->kern.size() ? (size_t)band : (size_t)cur->primary;
+        return cur->kern[b].encircled(radiusPx, fracX, fracY);
+    }
     const photo::PsfResult *kernels() const override { return usable() ? &cur->band[(size_t)cur->primary] : nullptr; }
     double wideFluxThreshold() const override { return wideThresholdE; }
 };
@@ -216,17 +448,6 @@ std::shared_ptr<GaussianPsf> &gaussianModel()
     return m;
 }
 
-// y at x on a table given over ln(x), linear in ln-ln (a power law is exact); clamped at both ends.
-double lnInterp(const std::vector<float> &xs, const std::vector<float> &ys, double x)
-{
-    if (xs.empty()) return 0.0;
-    if (x <= xs.front()) return ys.front();
-    if (x >= xs.back()) return ys.back();
-    const size_t i = (size_t)(std::upper_bound(xs.begin(), xs.end(), (float)x) - xs.begin());
-    const double a = std::max((double)ys[i - 1], 1e-30), b = std::max((double)ys[i], 1e-30);
-    const double f = std::log(x / xs[i - 1]) / std::log((double)xs[i] / xs[i - 1]);
-    return std::exp(std::log(a) + (std::log(b) - std::log(a)) * f);
-}
 } // namespace
 
 std::shared_ptr<PsfModel> satphoto::defaultPsfModel() { return pupilModel(); }
@@ -264,6 +485,75 @@ struct SatelliteSim::PhotoState::PsfGpu
     double hist[32] = {};
     uint64_t nCore = 0, nWide = 0, nFar = 0, nDemoted = 0, nFarSkipped = 0, nFarCandidates = 0;
     double maxFarReachPx = 0.0;
+    // The smooth wing of the exposure: what the core tier's sources (grid 0, kernel k1) and the wide tier's without
+    // far wings (grid 1, kernel k2: the light beyond the wide box) owe the frame, summed per kWingQ-px cell as they
+    // are queued and convolved once when every source is in (wingFlush). The grid covers the target + the wing's
+    // reach on every side; its cell (0, 0) starts at target pixel (-kWingReachPx, -kWingReachPx).
+    bool hasWing = false, wingFlushed = false, wingAny[2] = {false, false};
+    int wingW = 0, wingH = 0, wingFftN = 0; // wingFftN: the last flush's FFT size (0: stamped directly)
+    std::vector<double> wingSrc[2][3];
+    std::vector<std::complex<float>> wingSpec[2][3]; // the kernels' spectra at wingN, of `wingSpecOf`
+    const Built *wingSpecOf = nullptr;
+    int wingSpecN = 0;
+    // What far-wing instances leave undrawn (the halo past their reach, below the floor): added with the smooth wing
+    // through 16-px cells. One entry per place and reach; past kFarResMax the light is only reported (beyondReachE).
+    struct FarRes
+    {
+        double x, y, reach, e[3];
+    };
+    static constexpr size_t kFarResMax = 512;
+    std::vector<FarRes> farRes;
+    std::unordered_map<uint64_t, size_t> farResAt;
+    double farResE = 0.0;
+    double wingDepositedE[2] = {0.0, 0.0}, wingLostE = 0.0, wingLayerE = 0.0, wingMs = 0.0, beyondReachE = 0.0, allE = 0.0;
+    void wingDeposit(int grid, double x0, double y0, double x1, double y1, const double e[3], int bands)
+    {
+        const double L = std::hypot(x1 - x0, y1 - y0);
+        auto cell = [&](double x, double y, double &u, double &v) {
+            u = (x + kWingReachPx) / kWingQ - 0.5;
+            v = (y + kWingReachPx) / kWingQ - 0.5;
+        };
+        double u, v;
+        if (L < 0.5 * kWingQ)
+        {
+            cell(0.5 * (x0 + x1), 0.5 * (y0 + y1), u, v);
+            const int ix = (int)std::floor(u), iy = (int)std::floor(v);
+            if (ix < 0 || iy < 0 || ix + 1 >= wingW || iy + 1 >= wingH)
+            {
+                wingLostE += e[0];
+                return;
+            }
+            const double fx = u - ix, fy = v - iy;
+            const size_t at = (size_t)iy * wingW + ix;
+            for (int b = 0; b < bands; ++b)
+            {
+                double *g = &wingSrc[grid][b][at];
+                g[0] += e[b] * (1.0 - fx) * (1.0 - fy);
+                g[1] += e[b] * fx * (1.0 - fy);
+                g[wingW] += e[b] * (1.0 - fx) * fy;
+                g[wingW + 1] += e[b] * fx * fy;
+            }
+        }
+        else
+        {
+            // A moving source: its light along the segment, a sample every half cell into the nearest cell.
+            const int n = (int)std::ceil(L / (0.5 * kWingQ));
+            for (int k = 0; k < n; ++k)
+            {
+                const double t = (k + 0.5) / n;
+                cell(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, u, v);
+                const int ix = (int)std::floor(u + 0.5), iy = (int)std::floor(v + 0.5);
+                if (ix < 0 || iy < 0 || ix >= wingW || iy >= wingH)
+                {
+                    wingLostE += e[0] / n;
+                    continue;
+                }
+                for (int b = 0; b < bands; ++b) wingSrc[grid][b][(size_t)iy * wingW + ix] += e[b] / n;
+            }
+        }
+        wingAny[grid] = true;
+        wingDepositedE[grid] += e[0];
+    }
 };
 
 VkDescriptorSetLayout SatelliteSim::PhotoState::psfSetLayout() const { return psfGpu ? psfGpu->layout : VK_NULL_HANDLE; }
@@ -343,7 +633,7 @@ void SatelliteSim::PhotoState::uploadPsf(VulkanContext &ctx)
     std::shared_ptr<const Built> b = pm && pm->usable() ? pm->cur : nullptr;
     ctx.drainFrames();
     GpuPsfParams P{};
-    G.hasWide = G.hasFar = false;
+    G.hasWide = G.hasFar = G.hasWing = false;
     G.nSpikes = 0;
     G.lutRpx.clear();
     if (!b)
@@ -357,64 +647,40 @@ void SatelliteSim::PhotoState::uploadPsf(VulkanContext &ctx)
     {
         const size_t nb = b->band.size();
         const photo::PsfResult &pr = b->band[(size_t)b->primary];
-        // ── Core: every sub-pixel phase normalised to sum 1, so a core-tier source deposits exactly its electrons ──
+        // ── Core: the residual of the true kernel over the smooth wing (BandKernels::core), every sub-pixel phase
+        //    summing to 1 - the wing, so a core-tier source's residual + wing is exactly its electrons ──
         int hC = 1, hW = 1;
-        for (const photo::PsfResult &r : b->band)
+        for (const BandKernels &k : b->kern)
         {
-            hC = std::max(hC, r.core.pixels / 2);
-            hW = std::max(hW, std::max(r.core.pixels, r.wide.pixels) / 2);
+            hC = std::max(hC, k.cHalf);
+            hW = std::max(hW, k.boxHalf);
         }
         const int hkC = hC * kOs, wC = 2 * hkC + 3;
         std::vector<float> core((size_t)wC * wC * 4, 0.0f);
         const int hkW = hW * kOs, wW = 2 * hkW + 3;
         std::vector<float> wide((size_t)wW * wW * 4, 0.0f);
+        G.hasWing = true;
         for (size_t ib = 0; ib < nb; ++ib)
         {
-            const photo::PsfResult &r = b->band[ib];
-            const int n = r.core.size, off = hkC - n / 2 + 1;
-            std::vector<double> phase((size_t)kOs * kOs, 0.0);
+            const BandKernels &k = b->kern[ib];
+            const int n = 2 * k.cHalf * kOs + 1, off = hkC - n / 2 + 1;
             for (int y = 0; y < n; ++y)
-                for (int x = 0; x < n; ++x) phase[(size_t)(y % kOs) * kOs + (x % kOs)] += r.core.data[(size_t)y * n + x];
-            for (int y = 0; y < n; ++y)
-                for (int x = 0; x < n; ++x)
-                {
-                    const double s = phase[(size_t)(y % kOs) * kOs + (x % kOs)];
-                    core[((size_t)(y + off) * wC + (x + off)) * 4 + ib] = s > 0.0 ? (float)(r.core.data[(size_t)y * n + x] / s) : 0.0f;
-                }
+                for (int x = 0; x < n; ++x) core[((size_t)(y + off) * wC + (x + off)) * 4 + ib] = k.core[(size_t)y * n + x];
             // ── Wide: the whole kernel in true fractions of the PSF (core box + wings), no normalisation ──
-            const int offW = hkW - n / 2 + 1;
-            for (int y = 0; y < n; ++y)
-                for (int x = 0; x < n; ++x)
-                    wide[((size_t)(y + offW) * wW + (x + offW)) * 4 + ib] = (float)(r.coreFraction * r.core.data[(size_t)y * n + x]);
-            if (r.wide.size > 0)
-            {
-                const int m = r.wide.size, offM = hkW - m / 2 + 1;
-                for (int y = 0; y < m; ++y)
-                    for (int x = 0; x < m; ++x)
-                        wide[((size_t)(y + offM) * wW + (x + offM)) * 4 + ib] += (float)(r.wingFraction * r.wide.data[(size_t)y * m + x]);
-            }
-            G.wingPeak[ib] = r.wingFraction * r.wingPeak;
+            const int offW = hkW - k.hk;
+            for (int y = 0; y < k.w; ++y)
+                for (int x = 0; x < k.w; ++x) wide[((size_t)(y + offW) * wW + (x + offW)) * 4 + ib] = (float)k.full[(size_t)y * k.w + x];
+            G.wingPeak[ib] = k.cap; // the brightest pixel a core-tier source does not draw at full resolution
+            if (!(k.sumK1 > 0.0)) G.hasWing = false;
         }
         makeTexture(ctx, G.tex[0], (uint32_t)wC, (uint32_t)wC, core);
         makeTexture(ctx, G.tex[1], (uint32_t)wW, (uint32_t)wW, wide);
-        G.hasWide = pr.wide.size > 0 && pr.wingPeak > 0.0;
+        const BandKernels &pk = b->kern[(size_t)b->primary];
+        G.hasWide = pr.wide.size > 0 && pk.cap > 0.0;
         G.coreHalfPx = hC + 1.0 / kOs + 0.01;
         G.wideHalfPx = hW + 1.0 / kOs + 0.01;
         G.coreStampPx = 1.25 * std::sqrt(b->stampSigmaPx * b->stampSigmaPx + 1.0 / 12.0);
-        // A streak's wing ridge: the largest whole-pixel row sum of the wing kernel over its largest pixel.
-        G.wingLinePx = 1.0;
-        if (G.hasWide)
-        {
-            const int m = pr.wide.size;
-            double best = 0.0;
-            for (int y = 0; y < m; y += kOs)
-            {
-                double row = 0.0;
-                for (int x = 0; x < m; x += kOs) row += pr.wide.data[(size_t)y * m + x];
-                best = std::max(best, row);
-            }
-            G.wingLinePx = std::max(1.0, best / pr.wingPeak);
-        }
+        G.wingLinePx = pk.wingLinePx; // a streak's ridge outside the core box over the plateau
         // ── Wings beyond the wide kernel: ln of the halo (per arcsec^2) and of each spike's line density (per arcsec)
         //    on the primary band's radii ──
         const photo::PsfWings &pw = pr.wings;
@@ -585,6 +851,198 @@ void SatelliteSim::PhotoState::beginPsf(SatelliteSim &sim)
     std::fill(std::begin(G.hist), std::end(G.hist), 0.0);
     G.nCore = G.nWide = G.nFar = G.nDemoted = G.nFarSkipped = G.nFarCandidates = 0;
     G.maxFarReachPx = 0.0;
+    psfSmooth = PsfSmoothStats{};
+    // The smooth wing's source grids, empty.
+    G.wingFlushed = false;
+    G.wingAny[0] = G.wingAny[1] = false;
+    G.wingDepositedE[0] = G.wingDepositedE[1] = G.wingLostE = G.wingLayerE = G.wingMs = G.beyondReachE = G.allE = G.farResE = 0.0;
+    G.farRes.clear();
+    G.farResAt.clear();
+    G.wingW = (int)std::ceil((tw + 2.0 * kWingReachPx) / kWingQ);
+    G.wingH = (int)std::ceil((th + 2.0 * kWingReachPx) / kWingQ);
+    const bool on = G.active && G.hasWing && pm.set.wing;
+    for (int g = 0; g < 2; ++g)
+        for (int b = 0; b < 3; ++b)
+        {
+            if (on && b < bands()) G.wingSrc[g][b].assign((size_t)G.wingW * G.wingH, 0.0);
+            else std::vector<double>().swap(G.wingSrc[g][b]);
+        }
+}
+
+// Every source of the exposure is queued: the smooth wing they owe the frame, as one image layer. Each band's source
+// grids are convolved with their kernels (one FFT each, the spectra kept per build), brought to the target's
+// resolution bilinearly and added like any smooth image. True: a layer was queued now (the exposure ends after it is
+// drawn); false: nothing to add, or already done.
+bool SatelliteSim::PhotoState::psfWingFlush()
+{
+    if (!psfGpu || psfGpu->wingFlushed) return false;
+    PsfGpu &G = *psfGpu;
+    G.wingFlushed = true;
+    if (!G.active || !G.built || G.wingSrc[0][0].empty() || (!G.wingAny[0] && !G.wingAny[1] && G.farRes.empty())) return false;
+    const auto t0w = std::chrono::steady_clock::now();
+    const Built &B = *G.built;
+    const int nb = bands(), gw = G.wingW, gh = G.wingH, nk = 2 * kWingM + 1;
+    // Few sources: their kernels are stamped directly (a field of five stars costs nothing); else one FFT per grid.
+    std::vector<uint32_t> cells[2];
+    bool sparse = true;
+    for (int g = 0; g < 2 && sparse; ++g)
+        if (G.wingAny[g])
+            for (size_t i = 0; i < G.wingSrc[g][0].size() && sparse; ++i)
+            {
+                bool any = false;
+                for (int b = 0; b < nb; ++b) any = any || G.wingSrc[g][b][i] != 0.0;
+                if (any) cells[g].push_back((uint32_t)i);
+                sparse = cells[0].size() + cells[1].size() <= 1024;
+            }
+    int n = 256;
+    while (n < std::max(gw, gh)) n <<= 1;
+    if (sparse) n = 2;
+    const photo::PsfFft2D fft(n);
+    if (!sparse && (G.wingSpecOf != &B || G.wingSpecN != n))
+    {
+        for (auto &g : G.wingSpec)
+            for (auto &v : g) std::vector<std::complex<float>>().swap(v);
+        G.wingSpecOf = &B;
+        G.wingSpecN = n;
+    }
+    std::vector<std::complex<double>> A(sparse ? 0 : (size_t)n * n), T;
+    std::vector<double> low((size_t)gw * gh);
+    auto load = [&](std::vector<std::complex<double>> &dst, int g, int b) {
+        std::fill(dst.begin(), dst.end(), std::complex<double>(0.0, 0.0));
+        const std::vector<double> &src = G.wingSrc[g][b];
+        for (int y = 0; y < gh; ++y)
+            for (int x = 0; x < gw; ++x) dst[(size_t)y * n + x] = src[(size_t)y * gw + x];
+        fft.forward(dst.data());
+        std::vector<std::complex<float>> &spec = G.wingSpec[g][b];
+        if (spec.empty())
+        {
+            std::vector<std::complex<double>> K((size_t)n * n, std::complex<double>(0.0, 0.0));
+            const std::vector<double> &k = g == 0 ? B.kern[(size_t)b].k1 : B.kern[(size_t)b].k2;
+            for (int j = -kWingM; j <= kWingM; ++j)
+                for (int i = -kWingM; i <= kWingM; ++i)
+                    K[(size_t)((j + n) % n) * n + (size_t)((i + n) % n)] = k[(size_t)(j + kWingM) * nk + (i + kWingM)];
+            fft.forward(K.data());
+            spec.resize((size_t)n * n);
+            for (size_t i = 0; i < spec.size(); ++i) spec[i] = std::complex<float>((float)K[i].real(), (float)K[i].imag());
+        }
+        for (size_t i = 0; i < dst.size(); ++i) dst[i] *= std::complex<double>(spec[i].real(), spec[i].imag());
+    };
+    // The far wings' remainder: per entry the halo x (1 - the far tier's fade) beyond 0.8 x its reach, outside the
+    // wide box, at the centres of 16-px cells (cell (0, 0) starts at target pixel (-16, -16)).
+    constexpr int kFarQ = 16;
+    const int fw = (int)tw / kFarQ + 3, fh = (int)th / kFarQ + 3;
+    std::vector<double> farLow;
+    const bool anyFar = !G.farRes.empty();
+    std::vector<float> haloPx; // per band: the halo per pixel at r px from the source, r = 0 .. kFarMaxPx
+    const size_t plane = (size_t)tw * th;
+    std::vector<float> img(plane * (size_t)nb);
+    const double inv = 1.0 / (kWingQ * kWingQ);
+    double total = 0.0;
+    for (int b = 0; b < nb; ++b)
+    {
+        if (sparse)
+        {
+            std::fill(low.begin(), low.end(), 0.0);
+            for (int g = 0; g < 2; ++g)
+            {
+                const std::vector<double> &k = g == 0 ? B.kern[(size_t)b].k1 : B.kern[(size_t)b].k2;
+                for (uint32_t c : cells[g])
+                {
+                    const double f = G.wingSrc[g][b][c];
+                    const int cx = (int)(c % (uint32_t)gw), cy = (int)(c / (uint32_t)gw);
+                    const int j0 = std::max(-kWingM, -cy), j1 = std::min(kWingM, gh - 1 - cy), i0 = std::max(-kWingM, -cx), i1 = std::min(kWingM, gw - 1 - cx);
+                    for (int j = j0; j <= j1; ++j)
+                    {
+                        const double *kr = &k[(size_t)(j + kWingM) * nk + kWingM];
+                        double *lr = &low[(size_t)(cy + j) * gw + cx];
+                        for (int i = i0; i <= i1; ++i) lr[i] += f * kr[i];
+                    }
+                }
+            }
+        }
+        else
+        {
+            if (G.wingAny[0]) load(A, 0, b);
+            else std::fill(A.begin(), A.end(), std::complex<double>(0.0, 0.0));
+            if (G.wingAny[1])
+            {
+                T.resize(A.size());
+                load(T, 1, b);
+                for (size_t i = 0; i < A.size(); ++i) A[i] += T[i];
+            }
+            fft.inverse(A.data());
+            const double s = 1.0 / ((double)n * n);
+            for (int y = 0; y < gh; ++y)
+                for (int x = 0; x < gw; ++x) low[(size_t)y * gw + x] = A[(size_t)y * n + x].real() * s;
+        }
+        if (anyFar)
+        {
+            const BandKernels &k = B.kern[(size_t)b];
+            const int nr = (int)kFarMaxPx + 2;
+            haloPx.resize((size_t)nr);
+            for (int r = 0; r < nr; ++r)
+                haloPx[(size_t)r] = r < 1 ? 0.0f : (float)(k.plate * k.plate * lnInterp(k.wings->radiusArcsec, k.wings->radial, r * k.plate));
+            farLow.assign((size_t)fw * fh, 0.0);
+            const double box = k.boxHalf + 0.5;
+            for (const PsfGpu::FarRes &f : G.farRes)
+            {
+                if (!(f.e[b] > 0.0)) continue;
+                const double rIn = 0.8 * f.reach, amp = f.e[b] * kFarQ * kFarQ;
+                photo::psfParallelFor(fh, [&](int cy) {
+                    const double dy = (cy - 0.5) * kFarQ - f.y;
+                    for (int cx = 0; cx < fw; ++cx)
+                    {
+                        const double dx = (cx - 0.5) * kFarQ - f.x, r = std::hypot(dx, dy);
+                        if (r <= rIn || r >= kFarMaxPx || std::max(std::abs(dx), std::abs(dy)) < box) continue;
+                        const double t = std::min((r - rIn) / (f.reach - rIn), 1.0), w = t * t * (3.0 - 2.0 * t);
+                        const int ir = (int)r;
+                        farLow[(size_t)cy * fw + cx] += amp * w * (haloPx[(size_t)ir] + (haloPx[(size_t)ir + 1] - haloPx[(size_t)ir]) * (r - ir));
+                    }
+                });
+            }
+        }
+        float *out = img.data() + plane * (size_t)b;
+        std::vector<double> rowSum((size_t)th, 0.0);
+        photo::psfParallelFor((int)th, [&](int y) {
+            const double v = (y + 0.5 + kWingReachPx) / kWingQ - 0.5;
+            const int iy = std::clamp((int)std::floor(v), 0, gh - 2);
+            const double fy = v - iy;
+            double acc = 0.0;
+            for (uint32_t x = 0; x < tw; ++x)
+            {
+                const double u = (x + 0.5 + kWingReachPx) / kWingQ - 0.5;
+                const int ix = std::clamp((int)std::floor(u), 0, gw - 2);
+                const double fx = u - ix;
+                const double *r0 = &low[(size_t)iy * gw + ix], *r1 = r0 + gw;
+                double val = ((r0[0] * (1.0 - fx) + r0[1] * fx) * (1.0 - fy) + (r1[0] * (1.0 - fx) + r1[1] * fx) * fy) * inv;
+                if (anyFar)
+                {
+                    const double fu = (x + 0.5) / kFarQ + 0.5, fv = (y + 0.5) / kFarQ + 0.5;
+                    const int jx = std::clamp((int)fu, 0, fw - 2), jy = std::clamp((int)fv, 0, fh - 2);
+                    const double gx = fu - jx, gy = fv - jy;
+                    const double *q0 = &farLow[(size_t)jy * fw + jx], *q1 = q0 + fw;
+                    val += ((q0[0] * (1.0 - gx) + q0[1] * gx) * (1.0 - gy) + (q1[0] * (1.0 - gx) + q1[1] * gx) * gy) / (kFarQ * kFarQ);
+                }
+                out[(size_t)y * tw + x] = (float)val;
+                acc += val;
+            }
+            rowSum[(size_t)y] = acc;
+        });
+        if (b == 0)
+            for (double v : rowSum) total += v;
+    }
+    G.wingLayerE = total;
+    const int id = layerCreate(img.data(), 0, 0, (int)tw, (int)th);
+    if (id >= 0)
+    {
+        layerAdd(id, 1.0); // the image is electrons: x 1 s
+        layerRelease(id);
+    }
+    for (auto &g : G.wingSrc)
+        for (auto &v : g) std::vector<double>().swap(v);
+    G.wingFftN = sparse ? 0 : n;
+    G.wingMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0w).count();
+    return id >= 0;
 }
 
 // Once per frame (draw): the wide tier's threshold for the batches to come, from what this batch's candidates would
@@ -659,6 +1117,9 @@ bool SatelliteSim::PhotoState::pushPsfInst(double x0, double y0, double x1, doub
                 ++G.nDemoted;
         }
     }
+    const bool wingOn = !G.wingSrc[0][0].empty() && !G.wingFlushed;
+    const int nb = bands();
+    G.allE += e[0];
     if (!wideTier)
     {
         if (inReach(G.coreHalfPx * 1.4143 + 1.0))
@@ -666,6 +1127,7 @@ bool SatelliteSim::PhotoState::pushPsfInst(double x0, double y0, double x1, doub
             queue.push_back(g);
             ++G.nCore;
         }
+        if (wingOn) G.wingDeposit(0, x0, y0, x1, y1, e, nb); // its smooth wing, with the exposure's others
         return true;
     }
     if (inReach(G.wideHalfPx * 1.4143 + 1.0))
@@ -674,7 +1136,15 @@ bool SatelliteSim::PhotoState::pushPsfInst(double x0, double y0, double x1, doub
         queue.push_back(g);
         ++G.nWide;
     }
-    if (!G.hasFar || !pupilModel()->set.farWings) return true;
+    // Beyond the wide box: far wings at full resolution where they show, else the smooth wing's outer part.
+    auto beyond = [&]() {
+        if (wingOn) G.wingDeposit(1, x0, y0, x1, y1, e, nb);
+    };
+    if (!G.hasFar || !pupilModel()->set.farWings)
+    {
+        beyond();
+        return true;
+    }
     // The far wings: out to the last radius where the halo or a spike's ridge is above the floor. A moving source's
     // light at distance r comes from about 2 r of its path.
     const int nR = (int)G.lutRpx.size();
@@ -689,7 +1159,11 @@ bool SatelliteSim::PhotoState::pushPsfInst(double x0, double y0, double x1, doub
             break;
         }
     }
-    if (reach <= G.wideHalfPx) return true;
+    if (reach <= G.wideHalfPx)
+    {
+        beyond();
+        return true;
+    }
     ++G.nFarCandidates;
     reach = std::min(reach / 0.8, kFarMaxPx); // sensor_psf.glsl fades the wings over the last fifth of the reach
     if (!inReach(reach)) return true;
@@ -698,7 +1172,40 @@ bool SatelliteSim::PhotoState::pushPsfInst(double x0, double y0, double x1, doub
     if (G.batchSpentFar + cost > 2.0 * G.batchCap)
     {
         ++G.nFarSkipped;
+        beyond();
         return true;
+    }
+    // What the far wings leave undrawn (the halo past their fade) goes in with the smooth wing; when that is off or
+    // its list is full, the light is only reported (an estimate from the halo table).
+    bool overflow = false;
+    if (wingOn)
+    {
+        const double mx = 0.5 * (x0 + x1), my = 0.5 * (y0 + y1);
+        const uint64_t key = ((uint64_t)(uint32_t)(int32_t)std::floor(mx / 4.0) << 40) ^ ((uint64_t)(uint32_t)(int32_t)std::floor(my / 4.0) << 16) ^
+                             (uint64_t)(uint32_t)std::lround(reach);
+        auto it = G.farResAt.find(key);
+        if (it != G.farResAt.end())
+            for (int b = 0; b < 3; ++b) G.farRes[it->second].e[b] += e[b];
+        else if (G.farRes.size() < PsfGpu::kFarResMax)
+        {
+            G.farResAt[key] = G.farRes.size();
+            G.farRes.push_back({mx, my, reach, {e[0], e[1], e[2]}});
+        }
+        else
+            overflow = true;
+    }
+    if ((!wingOn || overflow) && G.built)
+    {
+        const BandKernels &k = G.built->kern[(size_t)G.built->primary];
+        const double rr = 0.9 * reach * k.plate;
+        const std::vector<float> &ra = k.wings->radiusArcsec;
+        if (!k.haloBeyond.empty() && rr < ra.back())
+        {
+            const size_t i = std::min((size_t)(std::upper_bound(ra.begin(), ra.end(), (float)rr) - ra.begin()), ra.size() - 1);
+            G.beyondReachE += e[G.built->primary] * k.haloBeyond[i];
+        }
+        else if (!k.haloBeyond.empty())
+            G.beyondReachE += e[G.built->primary] * k.haloBeyond.back() * ra.back() / rr;
     }
     G.batchSpentFar += cost;
     G.spentFar += cost;
@@ -750,6 +1257,144 @@ void SatelliteSim::PhotoState::setPsfIris(int blades, double rotationDeg)
 }
 void SatelliteSim::PhotoState::setPsfFloor(double sigmas) { pupilModel()->set.floorSigma = std::clamp(sigmas, 1e-4, 100.0); }
 void SatelliteSim::PhotoState::setPsfBudget(double pixelTaps) { pupilModel()->set.budget = std::clamp(pixelTaps, 0.0, 1e12); }
+// The PSF on smooth light: a provider's raster (planar bands x h x w, row 0 at the top; SourceBatch::addImage's and
+// layerCreate's layout) convolved in place, per band, with the PSF's core kernel: the whole-pixel kernel at the
+// centred phase inside the core box (seeing + diffraction + the lens blur; 1.75 FWHM, ~95 % of the light), scaled to
+// sum 1. The wide wings and the spikes are left out: on smooth light they move a few per cent of it by tens of
+// pixels. (rx, ry, rw, rh) is the part of the raster to do (default all of it): its edges reflect and its sum is kept
+// to float precision, so nothing leaks between boxes packed into one raster. A band whose kernel has over 90 % in
+// its central pixel is left alone. Cost is bounded: the full 2-D kernel while pixels x taps <= 4e8, beyond that the
+// kernel's two marginals one after the other (exact for a Gaussian; the error against the full kernel is reported
+// in `psf.smooth`). False: nothing was done (no kernel, or every band skipped).
+bool SatelliteSim::PhotoState::psfConvolveImage(float *planes, int w, int h, int rx, int ry, int rw, int rh)
+{
+    if (rw < 0) rw = w - rx;
+    if (rh < 0) rh = h - ry;
+    if (!planes || w <= 0 || h <= 0 || rx < 0 || ry < 0 || rw <= 0 || rh <= 0 || rx + rw > w || ry + rh > h) return false;
+    const auto t0c = std::chrono::steady_clock::now();
+    const PupilPsfModel *pm = dynamic_cast<const PupilPsfModel *>(satphoto::psfModel().get());
+    const int nb = bands();
+    bool did = false;
+    std::vector<double> ker, kx, ky;
+    std::vector<float> src((size_t)rw * rh), mid;
+    for (int b = 0; b < nb; ++b)
+    {
+        int H = 0;
+        if (pm && pm->usable())
+        {
+            const BandKernels &k = pm->cur->kern[std::min((size_t)b, pm->cur->kern.size() - 1)];
+            H = k.cHalf;
+            ker.assign((size_t)(2 * H + 1) * (2 * H + 1), 0.0);
+            for (int j = -H; j <= H; ++j)
+                for (int i = -H; i <= H; ++i) ker[(size_t)(j + H) * (2 * H + 1) + (i + H)] = k.tap(i, j);
+        }
+        else
+        {
+            const double s = std::max(satphoto::psfModel()->sigmaPx(), 0.05), q = 1.0 / (s * 1.4142135623730951);
+            H = std::min((int)std::ceil(4.0 * s) + 1, 40);
+            ker.assign((size_t)(2 * H + 1) * (2 * H + 1), 0.0);
+            for (int j = -H; j <= H; ++j)
+                for (int i = -H; i <= H; ++i)
+                    ker[(size_t)(j + H) * (2 * H + 1) + (i + H)] =
+                        0.25 * (std::erf((i + 0.5) * q) - std::erf((i - 0.5) * q)) * (std::erf((j + 0.5) * q) - std::erf((j - 0.5) * q));
+        }
+        const int n = 2 * H + 1;
+        double sum = 0.0;
+        for (double v : ker) sum += v;
+        if (!(sum > 0.0)) continue;
+        for (double &v : ker) v /= sum;
+        psfSmooth.centre = ker[(size_t)H * n + H];
+        if (psfSmooth.centre > 0.9) // the PSF is under a pixel: nothing to blur at this sampling
+        {
+            ++psfSmooth.skipped;
+            continue;
+        }
+        kx.assign((size_t)n, 0.0);
+        ky.assign((size_t)n, 0.0);
+        for (int j = 0; j < n; ++j)
+            for (int i = 0; i < n; ++i) kx[(size_t)i] += ker[(size_t)j * n + i], ky[(size_t)j] += ker[(size_t)j * n + i];
+        double sepErr = 0.0;
+        for (int j = 0; j < n; ++j)
+            for (int i = 0; i < n; ++i) sepErr = std::max(sepErr, std::abs(ker[(size_t)j * n + i] - kx[(size_t)i] * ky[(size_t)j]));
+        psfSmooth.separableError = sepErr / psfSmooth.centre;
+        const bool full = (double)rw * rh * n * n <= 4e8;
+        float *plane = planes + (size_t)b * w * h;
+        double before = 0.0;
+        for (int y = 0; y < rh; ++y)
+            for (int x = 0; x < rw; ++x) before += (src[(size_t)y * rw + x] = plane[(size_t)(ry + y) * w + rx + x]);
+        auto refl = [](int i, int m) { return i < 0 ? std::min(-i - 1, m - 1) : (i >= m ? std::max(2 * m - i - 1, 0) : i); };
+        std::vector<double> rowSum((size_t)rh, 0.0);
+        if (full)
+            photo::psfParallelFor(rh, [&](int y) {
+                double acc = 0.0;
+                for (int x = 0; x < rw; ++x)
+                {
+                    double v = 0.0;
+                    const bool inner = x >= H && x < rw - H && y >= H && y < rh - H;
+                    for (int j = -H; j <= H; ++j)
+                    {
+                        const double *kr = &ker[(size_t)(j + H) * n + H];
+                        if (inner)
+                        {
+                            const float *sr = &src[(size_t)(y - j) * rw + x];
+                            for (int i = -H; i <= H; ++i) v += kr[i] * sr[-i];
+                        }
+                        else
+                        {
+                            const float *sr = &src[(size_t)refl(y - j, rh) * rw];
+                            for (int i = -H; i <= H; ++i) v += kr[i] * sr[refl(x - i, rw)];
+                        }
+                    }
+                    plane[(size_t)(ry + y) * w + rx + x] = (float)v;
+                    acc += v;
+                }
+                rowSum[(size_t)y] = acc;
+            });
+        else
+        {
+            mid.resize(src.size());
+            photo::psfParallelFor(rh, [&](int y) {
+                for (int x = 0; x < rw; ++x)
+                {
+                    double v = 0.0;
+                    for (int i = -H; i <= H; ++i) v += kx[(size_t)(i + H)] * src[(size_t)y * rw + refl(x - i, rw)];
+                    mid[(size_t)y * rw + x] = (float)v;
+                }
+            });
+            photo::psfParallelFor(rh, [&](int y) {
+                double acc = 0.0;
+                for (int x = 0; x < rw; ++x)
+                {
+                    double v = 0.0;
+                    for (int j = -H; j <= H; ++j) v += ky[(size_t)(j + H)] * mid[(size_t)refl(y - j, rh) * rw + x];
+                    plane[(size_t)(ry + y) * w + rx + x] = (float)v;
+                    acc += v;
+                }
+                rowSum[(size_t)y] = acc;
+            });
+        }
+        double after = 0.0;
+        for (double v : rowSum) after += v;
+        if (after > 0.0 && before > 0.0)
+        {
+            const float f = (float)(before / after); // 1 to ~1e-6: the reflecting edge and float32
+            if (f != 1.0f)
+                for (int y = 0; y < rh; ++y)
+                    for (int x = 0; x < rw; ++x) plane[(size_t)(ry + y) * w + rx + x] *= f;
+        }
+        psfSmooth.kernelPx = n;
+        psfSmooth.separable = !full;
+        ++psfSmooth.convolved;
+        did = true;
+    }
+    psfSmooth.ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0c).count();
+    return did;
+}
+
+double SatelliteSim::PhotoState::psfEncircled(double radiusPx, int band, double fracX, double fracY) const
+{
+    return satphoto::psfModel()->encircledEnergy(radiusPx, band, fracX, fracY);
+}
 bool SatelliteSim::PhotoState::psfReady()
 {
     refreshPsf();
@@ -774,7 +1419,7 @@ nlohmann::json SatelliteSim::PhotoState::psfJson() const
     j["settings"] = {{"defocus_waves", s.defocusWaves}, {"focus_um", s.focusOffsetUm}, {"mask", s.mask == 1 ? "bahtinov" : (s.mask == 0 ? "none" : "instrument")},
                      {"mask_rotation_deg", s.maskRotDeg}, {"mask_period_mm", s.maskPeriodMm}, {"vanes", s.vanes}, {"vane_width_mm", s.vaneWidthMm},
                      {"vane_rotation_deg", s.vaneRotDeg}, {"blades", s.blades}, {"blade_rotation_deg", s.bladeRotDeg}, {"grid", s.grid},
-                     {"far", s.farWings}, {"floor_sigma", s.floorSigma}, {"budget", s.budget}};
+                     {"far", s.farWings}, {"wing", s.wing}, {"floor_sigma", s.floorSigma}, {"budget", s.budget}, {"roll_deg", s.rollDeg}};
     if (!pupil) return j;
     j["ready"] = pm.ready();
     j["builds"] = pm.builds;
@@ -794,7 +1439,18 @@ nlohmann::json SatelliteSim::PhotoState::psfJson() const
             const photo::PsfResult &r = b.band[i];
             nlohmann::json sp = nlohmann::json::array();
             for (const photo::PsfSpike &k : r.wings.spikes) sp.push_back(k.angleDeg);
-            bands.push_back({{"name", b.bandName[i]}, {"band_nm", {b.bandNm[i][0], b.bandNm[i][1]}}, {"fwhm_arcsec", r.fwhmArcsec}, {"fwhm_px", r.fwhmArcsec / b.plate}, {"strehl", r.strehl},
+            // Encircled energy: the fraction of a source's electrons in the pixels whose centre is within r px of
+            // it (the source at a pixel centre), the same for every tier.
+            const BandKernels &k = b.kern[i];
+            nlohmann::json eeR = nlohmann::json::array(), eeF = nlohmann::json::array();
+            for (double rpx : {1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0, 12.0, 16.0, 20.0, 24.0, 32.0, 48.0, 64.0, 96.0, 128.0, 192.0, 256.0})
+            {
+                eeR.push_back(rpx);
+                eeF.push_back(k.encircled(rpx, 0.5, 0.5));
+            }
+            bands.push_back({{"ee", {{"r_px", eeR}, {"fraction", eeF}}}, {"core_box_px", 2 * k.cHalf + 1}, {"wing_plateau", k.cap},
+                             {"wing_smooth_fraction", k.sumK1}, {"wing_beyond_wide_fraction", k.sumK2}, {"halo_scale_beyond_wide", k.beyondScale},
+                             {"name", b.bandName[i]}, {"band_nm", {b.bandNm[i][0], b.bandNm[i][1]}}, {"fwhm_arcsec", r.fwhmArcsec}, {"fwhm_px", r.fwhmArcsec / b.plate}, {"strehl", r.strehl},
                              {"core_px", r.core.pixels}, {"wide_px", r.wide.pixels}, {"core_fraction", r.coreFraction},
                              {"wing_fraction", r.wingFraction}, {"energy_beyond_wide", 1.0 - r.coreFraction - r.wingFraction},
                              {"energy_beyond_grid", r.wings.energyBeyondGrid}, {"wing_peak", r.wingFraction * r.wingPeak},
@@ -802,6 +1458,9 @@ nlohmann::json SatelliteSim::PhotoState::psfJson() const
         }
         j["bands"] = bands;
     }
+    j["smooth"] = {{"on", psfSmoothLight}, {"rasters_convolved", psfSmooth.convolved}, {"skipped_sub_pixel", psfSmooth.skipped}, {"kernel_px", psfSmooth.kernelPx},
+                   {"centre_fraction", psfSmooth.centre}, {"separable", psfSmooth.separable}, {"separable_error_of_peak", psfSmooth.separableError},
+                   {"ms", psfSmooth.ms}};
     if (psfGpu)
     {
         const PsfGpu &G = *psfGpu;
@@ -812,11 +1471,14 @@ nlohmann::json SatelliteSim::PhotoState::psfJson() const
                       {"cost_wide", G.spentWide}, {"cost_far", G.spentFar}, {"core_half_px", G.coreHalfPx}, {"wide_half_px", G.wideHalfPx},
                       {"stamp_px", G.coreStampPx}, {"far_stamp_px", G.farStampPx}, {"wing_line_px", G.wingLinePx}, {"spikes_drawn", G.nSpikes},
                       {"has_wide", G.hasWide}, {"has_far", G.hasFar}};
+        j["wing"] = {{"on", G.hasWing && s.wing}, {"cell_px", kWingQ}, {"reach_px", kWingReachPx}, {"grid", {G.wingW, G.wingH}},
+                     {"core_tier_e", G.wingDepositedE[0]}, {"wide_tier_e", G.wingDepositedE[1]}, {"outside_grid_e", G.wingLostE},
+                     {"layer_e", G.wingLayerE}, {"fft_n", G.wingFftN}, {"far_remainder_sources", G.farRes.size()}, {"beyond_far_reach_e", G.beyondReachE}, {"sources_e", G.allE}, {"ms", G.wingMs}};
     }
     return j;
 }
 
-// ── Harness: sensor psf [state] [model=pupil|gaussian] [defocus=<waves>] [focus_um=<um>] [mask=none|bahtinov|instrument]
+// ── Harness: sensor psf [ee=<r,..> [phase=<fx>,<fy>] [band=<i>]] [wing=0|1] [state] [model=pupil|gaussian] [defocus=<waves>] [focus_um=<um>] [mask=none|bahtinov|instrument]
 //    [maskrot=<deg>] [period=<mm>] [vanes=<n>|instrument] [vanewidth=<mm>] [vanerot=<deg>] [blades=<n>|instrument]
 //    [bladerot=<deg>] [floor=<sigma>] [budget=<px taps>] [far=0|1] [grid=<N>] [reset=1] ──
 harness::Status SatelliteSim::PhotoState::harnessPsf(SatelliteSim &sim, harness::Active &a)
@@ -858,7 +1520,27 @@ harness::Status SatelliteSim::PhotoState::harnessPsf(SatelliteSim &sim, harness:
     if (c.has("budget")) setPsfBudget(c.num("budget", 6e8));
     if (c.has("grid")) s.grid = (int)c.num("grid", 1024);
     if (c.has("far")) s.farWings = c.flag("far", true);
+    if (c.has("wing")) s.wing = c.flag("wing", true);
+    if (c.has("smooth")) psfSmoothLight = c.flag("smooth", true);
     psfWait();
     a.result["psf"] = psfJson();
+    if (c.has("ee"))
+    {
+        // ee=<r,r,...> [phase=<fx>,<fy>] [band=<i>]: the model's encircled energy for a source at that place in its pixel.
+        std::vector<double> rs, ph;
+        auto list = [](const std::string &v, std::vector<double> &out) {
+            std::stringstream ss(v);
+            std::string t;
+            while (std::getline(ss, t, ','))
+                if (!t.empty()) out.push_back(std::atof(t.c_str()));
+        };
+        list(c.str("ee"), rs);
+        list(c.str("phase"), ph);
+        const double fx = ph.size() >= 2 ? ph[0] - std::floor(ph[0]) : 0.5, fy = ph.size() >= 2 ? ph[1] - std::floor(ph[1]) : 0.5;
+        const int band = (int)c.num("band", -1);
+        nlohmann::json fr = nlohmann::json::array();
+        for (double r : rs) fr.push_back(psfEncircled(r, band, fx, fy));
+        a.result["ee"] = {{"r_px", rs}, {"fraction", fr}, {"phase", {fx, fy}}, {"band", band}};
+    }
     return harness::Status::Done;
 }

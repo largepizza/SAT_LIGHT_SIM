@@ -93,7 +93,9 @@ def build_script():
     s += ["time set " + T_M57, "wait settle", "sensor point ra=283.3962 dec=33.0286 roll=0", "sensor set t=60",
           "sensor sky dso=0", "sensor expose", "sensor stats", "sensor dump file=m57_off",
           "sensor sky dso=1", "sensor expose", "sensor stats", "sensor sky objects", "sensor dump file=m57_on",
-          "sensor png file=m57_cpu", "wait 3", "capture m57_view wait=1"]
+          "sensor png file=m57_cpu", "wait 3", "capture m57_view wait=1",
+          # ... and once more with the PSF left off its smooth light (the convolution's own rows)
+          "sensor psf smooth=0", "sensor expose", "sensor dump file=m57_nopsf", "sensor psf smooth=1"]
     # M13 on research1m. Without the fill: with the cluster drawn the fill of its tiles is thinned, so the two frames
     # would differ by more than the cluster. Then once with the fill, for the thinning row.
     s += ["sensor use research1m mode=window", "sensor set t=60", "time set " + T_M13, "wait settle",
@@ -118,15 +120,24 @@ def build_script():
         s += ["sensor point ra=283.3962 dec=33.0286 roll=0", "sensor set track=" + track,
               "sensor sky dso=0", "sensor expose", "sensor stats", "sensor sky dso=1", "sensor expose", "sensor stats"]
     s += ["sensor set substep=0.5", "sensor off"]
-    # The hand values are totals and small apertures of a Gaussian star (the 10 px aperture at Barnard's Star is 4.5
-    # sigma): this gate is about what is drawn and where, so it runs on the Gaussian PSF. The pupil PSF's own flux
-    # and encircled energy are sensor_psf_gate.py's.
-    out = []
-    for c in s:
-        out.append(c)
-        if c.startswith("sensor use "):
-            out.append("sensor psf model=gaussian")
-    return "\n".join(out) + "\n"
+    # The gate runs on the PSF in use (the pupil PSF): an aperture's hand value is the star's electrons x the
+    # model's encircled energy at that radius (`psf.bands[].ee` of the exposure's state, ee_of below).
+    return "\n".join(s) + "\n"
+
+
+def ee_of(psf, r_px, band=0):
+    """The PSF model's encircled energy at r_px (a source at a pixel centre; 1 when the model states none)."""
+    try:
+        t = psf["bands"][band]["ee"]
+    except (KeyError, IndexError, TypeError):
+        return 1.0
+    rs, fs = t["r_px"], t["fraction"]
+    if r_px <= rs[0]:
+        return fs[0]
+    for i in range(1, len(rs)):
+        if r_px <= rs[i]:
+            return fs[i - 1] + (fs[i] - fs[i - 1]) * (r_px - rs[i - 1]) / (rs[i] - rs[i - 1])
+    return fs[-1]
 
 
 # ── The hand values: the band zero points of photo-mode.md "Units" and the presets of data/instruments.json ──
@@ -329,8 +340,12 @@ def measure(run, skytool):
             r = np.hypot(xx[y0:y1, x0:x1] + 0.5 - s["x"], yy[y0:y1, x0:x1] + 0.5 - s["y"])
             bg = np.median(sub[(r > 40) & (r < 58)])
             e = (sub[r <= 24] - bg).sum()
-            row("photometry: V %.3f, B-V %+.2f star at (%.0f, %.0f), 60 s aperture" % (s["v"], s["bv"], s["x"], s["y"]),
-                float(e), point_rate(inst, 0, float(s["v"]), float(s["bv"])) * T, 2.0, "%")
+            # r = 24 px holds ee(24) of the star; the ring the background is taken from (40-58 px) holds some of its
+            # halo too, which the subtraction removes from every aperture pixel
+            ee24 = ee_of(side.get("psf"), 24.0)
+            ring = (ee_of(side.get("psf"), 58.0) - ee_of(side.get("psf"), 40.0)) / (58.0 ** 2 - 40.0 ** 2) * 24.0 ** 2
+            row("photometry: V %.3f, B-V %+.2f star at (%.0f, %.0f), 60 s, r = 24 px = %.4f of it" % (s["v"], s["bv"], s["x"], s["y"], ee24 - ring),
+                float(e), point_rate(inst, 0, float(s["v"]), float(s["bv"])) * T * (ee24 - ring), 0.5, "%")
         if len(picked) < 5:
             rows.append({"check": "photometry: five isolated stars", "pass": False, "note": "only %d found" % len(picked)})
     except Exception as ex:  # noqa: BLE001
@@ -350,8 +365,9 @@ def measure(run, skytool):
         row("epoch: Barnard's Star, centroid from the hand position (2036.47)", float(math.hypot(mx - cx, my - cy)), 0.0, 1.0, "px",
             rel=False, note="list: V %.2f at %.2f px from the centre; J2000 place is %.0f px away" % (
                 app["v"][k], d[k], 3600.0 * math.hypot(bdec - 4.693391, (bra - 269.452077) * math.cos(bdec * RAD)) / st["target"]["scale_arcsec_px"]))
-        row("epoch: Barnard's Star, electrons in a 10 px aperture (V from the list)", float(stt["aperture"]["electrons"][0]),
-            point_rate(instrument("sct8"), 0, float(app["v"][k])) * st["accumulated_s"], 2.0, "%")
+        ee10 = ee_of(st.get("psf"), 10.0)
+        row("epoch: Barnard's Star, electrons in a 10 px aperture = %.4f of it (V from the list)" % ee10, float(stt["aperture"]["electrons"][0]),
+            point_rate(instrument("sct8"), 0, float(app["v"][k])) * st["accumulated_s"] * ee10, 2.0, "%")
     else:
         rows.append({"check": "epoch: Barnard's Star", "pass": False, "note": "no exposure"})
 
@@ -432,6 +448,54 @@ def measure(run, skytool):
             note="the difference (%.3g e-) is the provider's stars" % stars_e)
 
     # ── the compute path's image add against the blend path's, M57 ──
+    # ── the PSF on smooth light: M57's raster as the app convolved it against the unconvolved one convolved here ──
+    try:
+        import sensor_psf_gate
+        on, side = load_dump(run, "m57_on")
+        off, _ = load_dump(run, "m57_off")
+        raw, _ = load_dump(run, "m57_nopsf")
+        objs = before(lambda c: "file=m57_on" in c, "sensor sky objects")["objects"]
+        me = [o for o in objs if "6720" in o["id"]][0]
+        scale = side["target"]["scale_arcsec_px"]
+        half = int(1.6 * me["radius_arcsec"] / scale) + 48
+        x0, y0 = int(me["x"]) - half, int(me["y"]) - half
+        a = np.asarray(on[y0:y0 + 2 * half, x0:x0 + 2 * half, 0], dtype="float64") - off[y0:y0 + 2 * half, x0:x0 + 2 * half, 0]
+        b = np.asarray(raw[y0:y0 + 2 * half, x0:x0 + 2 * half, 0], dtype="float64") - off[y0:y0 + 2 * half, x0:x0 + 2 * half, 0]
+        ta = float((on[:, :, 0].astype("float64") - off[:, :, 0]).sum())
+        tb = float((raw[:, :, 0].astype("float64") - off[:, :, 0]).sum())
+        row("smooth light: M57 frame's deep-sky electrons with the PSF against without", ta, tb, 0.01, "%")
+        ref = sensor_psf_gate.reference_kernel(run, side["psf"], side["instrument"])
+        if ref is None:
+            rows.append({"check": "smooth light: M57 against the model convolved here", "pass": False, "note": "PsfTool is not built"})
+        else:
+            k, _meta = ref
+            H = (side["psf"]["bands"][0]["core_box_px"] - 1) // 2
+            c0 = k.shape[0] // 2
+            ker = k[c0 - H:c0 + H + 1, c0 - H:c0 + H + 1].copy()
+            ker /= ker.sum()
+            pad = np.pad(b, H, mode="symmetric")
+            model = np.zeros_like(b)
+            n = b.shape[0]
+            for j in range(-H, H + 1):
+                for i in range(-H, H + 1):
+                    model += ker[j + H, i + H] * pad[H - j:H - j + n, H - i:H - i + n]
+            yy, xx = np.mgrid[0:n, 0:n]
+            rr = np.hypot(xx + 0.5 - (me["x"] - x0), yy + 0.5 - (me["y"] - y0)) * scale
+            inside = rr <= 1.3 * me["radius_arcsec"]
+            worst = float(np.abs(a - model)[inside].max() / model.max() * 100.0)
+            unconv = float(np.abs(a - b)[inside].max() / b.max() * 100.0)
+            # the steepest part of the edge, per pixel, as a fraction of the peak
+            ga, gb = np.hypot(*np.gradient(a)), np.hypot(*np.gradient(b))
+            row("smooth light: M57 against the unconvolved raster convolved here with PsfTool's kernel (%d px), worst pixel" % (2 * H + 1),
+                worst, 0.0, 0.5, "% of peak", rel=False,
+                note="the PSF changes it by up to %.1f %% of the peak; steepest edge %.2f -> %.2f %% of the peak per px; peak %.4g -> %.4g e-" % (
+                    unconv, 100.0 * gb[inside].max() / b.max(), 100.0 * ga[inside].max() / a.max(), b.max(), a.max()))
+            if unconv < 1.0:
+                rows[-1]["pass"] = False
+                rows[-1]["note"] = "the PSF did not change the raster"
+    except Exception as ex:  # noqa: BLE001
+        rows.append({"check": "smooth light: M57", "pass": False, "note": repr(ex)})
+
     blend = before(lambda c: "file=m57_on" in c, "sensor stats")
     comp = before(lambda c: "file=m57_compute" in c, "sensor stats")
     if blend and comp:

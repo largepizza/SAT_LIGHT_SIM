@@ -1019,6 +1019,14 @@ void SatelliteSim::PhotoState::Sky::rasterSmooth(SatelliteSim &sim, PhotoState &
                 std::fill(scratch.begin() + (ptrdiff_t)((size_t)yy * W + std::max(res.x0, 0)),
                           scratch.begin() + (ptrdiff_t)((size_t)yy * W + std::min(res.x1, W)), 0.0f);
         }
+        // The PSF on the objects' smooth light (PhotoState::psfConvolveImage): each object's box when they are packed.
+        if (P.psfSmoothLight && ph > 0)
+        {
+            if (!perObject) P.psfConvolveImage(planes.data(), pw, ph);
+            else
+                for (size_t i = firstHit; i < next; ++i)
+                    P.psfConvolveImage(planes.data(), pw, ph, place[i].ax, place[i].ay, hits[i].x1 - hits[i].x0, hits[i].y1 - hits[i].y0);
+        }
         if (perObject)
         {
             const int id = ph > 0 ? P.layerCreate(planes.data(), 0, 0, pw, ph) : -1;
