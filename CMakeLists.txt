@@ -419,6 +419,13 @@ sat_add_shader(${SAT_STATS_SPV} "${SHADER_SRC_DIR}/sat_orbit.comp" "Compiling sh
                DEFINES -DSAT_STATS)
 list(APPEND SPV_FILES ${SAT_STATS_SPV})
 
+# Fourth compile, -DSAT_STATS -DSAT_SENSOR: photo mode's satellites (sensor position + physical flux per sub-step
+# boundary; SatelliteSimPhoto.cpp).
+set(SAT_SENSOR_SPV "${SHADER_OUT_DIR}/sat_orbit_sensor.comp.spv")
+sat_add_shader(${SAT_SENSOR_SPV} "${SHADER_SRC_DIR}/sat_orbit.comp" "Compiling shader: sat_orbit.comp (SAT_SENSOR variant)"
+               DEFINES -DSAT_STATS -DSAT_SENSOR)
+list(APPEND SPV_FILES ${SAT_SENSOR_SPV})
+
 # And -DSKY_ENV -DSKY_REFL: the env renderer along reflected rays of mirror-smooth mesh pixels.
 set(SKY_REFL_SPV "${SHADER_OUT_DIR}/sat_sky_refl.frag.spv")
 sat_add_shader(${SKY_REFL_SPV} "${SHADER_SRC_DIR}/sat_sky.frag" "Compiling shader: sat_sky.frag (SKY_REFL variant)"
@@ -545,6 +552,9 @@ function(sat_copy_runtime_files tgt)
                 "${CMAKE_CURRENT_SOURCE_DIR}/data/lunar_bases.json"
                 "$<TARGET_FILE_DIR:${tgt}>/lunar_bases.json"
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${CMAKE_CURRENT_SOURCE_DIR}/data/instruments.json"
+                "$<TARGET_FILE_DIR:${tgt}>/instruments.json"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
                 "${CMAKE_CURRENT_SOURCE_DIR}/data/cities.tsv"
                 "$<TARGET_FILE_DIR:${tgt}>/cities.tsv"
             COMMENT "Copying data files next to ${tgt}"
@@ -664,6 +674,7 @@ function(sat_sync_runtime_sources tgt)
     endif()
     foreach(f data/constellations.json data/constellations.schema.json data/reflector_targets.json data/launches.json
               data/launch_coasts.json data/geo_satellites.json data/lunar_bases.json data/cities.tsv
+              data/instruments.json
               THIRD_PARTY_NOTICES.txt)
         if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${f}")
             list(APPEND sync_files "${CMAKE_CURRENT_SOURCE_DIR}/${f}")

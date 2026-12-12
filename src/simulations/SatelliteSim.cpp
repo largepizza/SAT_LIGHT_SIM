@@ -4237,6 +4237,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         ctx.writeTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 2);
     }
     recordSatStats(cmd, ctx, orbitPc); // satellite light statistics & sweeps (runs even when paused)
+    recordPhoto(cmd, ctx, orbitPc);    // photo mode: the sensor's exposure (SatelliteSimPhoto.cpp; idle until `sensor`)
     ctx.writeTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 3);
 
     // ── Dispatch: cloud_march.comp — half-resolution cloud/cirrus march (C15-perf) ──────────
@@ -9382,6 +9383,8 @@ void SatelliteSim::recordDraw(VkCommandBuffer cmd, VulkanContext &ctx, float dt)
     recordLightning(cmd, ctx);
     // ── Pass 7: rain, snow and diamond dust at the eye (particles, over everything; SatelliteSimRain.cpp) ──
     recordRainParticles(cmd, ctx, dt);
+    // ── Pass 8: photo mode's viewfinder (the stretched sensor, letterboxed, opaque; SatelliteSimPhoto.cpp) ──
+    recordPhotoView(cmd, ctx);
 }
 
 // ─── setAudio ─────────────────────────────────────────────────────────────────
@@ -9592,6 +9595,7 @@ void SatelliteSim::cleanup(VkDevice device)
 
     // ── Orbit & part-occlusion pipelines ───────────────────────────────────────
     destroySatStats(device);        // (its pipeline layout holds orbitDescLayout)
+    destroyPhoto(device);           // (likewise)
     destroyReflectorCensus(device); // (its pipeline layout holds orbitDescLayout)
     vkDestroyPipeline(device, orbitPipeline, nullptr);
     vkDestroyPipelineLayout(device, orbitPipeLayout, nullptr);

@@ -213,7 +213,11 @@ shared uint sWgBase;
 const uint STATS_MAX_CONST = 64u;
 const uint STATS_EL_BANDS  = 5u;   // 0: 0-10, 1: 10-20, 2: 20-30, 3: 30-45, 4: 45-90 deg
 const uint STATS_MAG_BINS  = 32u;  // bin 0: <= -3.5, bin b (1..30): (-3.5+0.5*(b-1), -3.5+0.5*b], bin 31: > 11.5
+#ifdef SAT_SENSOR
+const uint STATS_SLOTS     = 16u;  // photo mode: one slot per sub-step boundary dispatched this frame
+#else
 const uint STATS_SLOTS     = 5u;
+#endif
 
 struct SatStatsParams {
     vec4  moonDirECI_light; // xyz = moonDirECI, w = moonLight (phase law)
@@ -225,6 +229,37 @@ layout(set = 1, binding = 0) uniform SatStatsParamsUBO {
     SatStatsParams statsParams[STATS_SLOTS];
 };
 
+#ifdef SAT_SENSOR
+// ── Photo-mode sensor pass (-DSAT_STATS -DSAT_SENSOR -> sat_orbit_sensor.comp.spv, SatelliteSimPhoto.cpp) ──
+// One dispatch per sub-step boundary (slot = pc.padMask0, its time in that slot's push constants / statsParams).
+// Every lit satellite inside the cull cone around the boresight appends its tangent-plane position on the sensor
+// and its PHYSICAL flux (the reflectance model x atmospheric extinction: no eye term, no gain), as the stats pass
+// bins it. The CPU pairs a satellite's records at two boundaries into one streak segment.
+const uint SENSOR_CAP = 65536u;
+struct SensorParams {
+    vec4 axX;   // xyz = the sensor's +x (image right) in ECI
+    vec4 axY;   // xyz = the sensor's +y (image up) in ECI
+    vec4 axZ;   // xyz = the boresight in ECI
+    vec4 misc;  // x = cos(cull angle), y = the smallest physical flare kept
+};
+layout(set = 1, binding = 2) uniform SensorParamsUBO {
+    SensorParams sensorParams[STATS_SLOTS];
+};
+struct SensorRec {
+    uint  satIdx;
+    float xi;       // tangent-plane coordinates (dimensionless: x focal length = distance on the sensor)
+    float eta;
+    float flare;    // physical flare (magnitude = 6 - 2.5 log10(flare / 0.008))
+    float omega;    // transverse angular speed against the stars, rad/s
+    float rangeM;
+    uint  constIdx;
+    float sinEl;
+};
+layout(set = 1, binding = 3) buffer SensorOutBuf {
+    uint      sensorCount[STATS_SLOTS];
+    SensorRec sensorRecs[];
+};
+#else
 struct SatStatsSlot {
     uint totalAboveHoriz[STATS_MAX_CONST];
     uint totalSunlit[STATS_MAX_CONST];
@@ -242,6 +277,7 @@ struct SatStatsSlot {
 layout(set = 1, binding = 1) buffer SatStatsBuf {
     SatStatsSlot statsSlots[];
 };
+#endif
 
 uint  gStatsConstIdx  = 0u;
 float gStatsLitFactor = 0.0;
@@ -1561,6 +1597,41 @@ void main()
     atomicAdd(cDir[3 * bestIdx + 0], d.x);
     atomicAdd(cDir[3 * bestIdx + 1], d.y);
     atomicAdd(cDir[3 * bestIdx + 2], d.z);
+}
+#elif defined(SAT_SENSOR)
+void main()
+{
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= pc.satCount) return;
+
+    SatVisible rec;
+    uint occJobIdx = 0xFFFFFFFFu;
+    if (!processSatellite(i, rec, occJobIdx))
+        return;
+    float rawFlare = rec.flareIntensity;
+    if (rawFlare <= 1e-20)
+        return;
+
+    uint sIdx = min(pc.padMask0, STATS_SLOTS - 1u);
+    float cz = dot(gStatsLosECI, sensorParams[sIdx].axZ.xyz);
+    if (cz < sensorParams[sIdx].misc.x)
+        return;
+
+    // Atmospheric extinction (the stats pass's, which is sat_flare.comp's).
+    float extCoeff = statsParams[sIdx].skyTerms.x;
+    float colRay   = atmColumn(pc.obsECI, gStatsLosECI, rec.rangeM, ATM_H_RAY);
+    float colAer   = atmColumn(pc.obsECI, gStatsLosECI, rec.rangeM, ATM_H_AER);
+    float extMag   = extCoeff * (ATM_F_RAY * colRay + (1.0 - ATM_F_RAY) * colAer);
+    float physFlare = rawFlare * pow(10.0, -0.4 * extMag);
+    if (physFlare < sensorParams[sIdx].misc.y)
+        return;
+
+    uint n = atomicAdd(sensorCount[sIdx], 1u);
+    if (n >= SENSOR_CAP)
+        return;
+    sensorRecs[sIdx * SENSOR_CAP + n] =
+        SensorRec(i, dot(gStatsLosECI, sensorParams[sIdx].axX.xyz) / cz, dot(gStatsLosECI, sensorParams[sIdx].axY.xyz) / cz,
+                  physFlare, gStatsOmegaRadS, rec.rangeM, gStatsConstIdx, rec.skyDir.z);
 }
 #elif defined(SAT_STATS)
 void main()

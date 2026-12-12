@@ -1,0 +1,274 @@
+#!/usr/bin/env python3
+"""Photo mode's phase-1 gate (docs/subsystems/photo-mode.md, "The gate").
+
+One app launch runs a fixed script of `sensor` commands; this tool then measures the raw float dumps and compares
+them with values worked out here, by hand formulas that share no code with the app:
+
+  star        a V = 10 star on the 8-inch SCT gives 1.51e7 x 3640 x 0.16 x 1e-4 x A x 0.8 x 0.8 e-/s   (2 %)
+  sky         a 21.8 mag/arcsec^2 sky gives the same x 10^(-0.4 x 21.8) x scale^2 e-/px/s             (2 %)
+  sky model   the model background's median = the hand value of `stars skymag` in that direction      (2 %)
+  equatorial  a star stays within 0.5 px over 60 s, and is not smeared                                (0.5 px)
+  fixed       a star trails 15.041 arcsec/s x cos(dec)                                                (1 px in the trail)
+  satellite   a streak's summed electrons = the hand value of its mean magnitude x T                  (3 %)
+              and its length = its angular rate x T                                                   (1 px)
+  crossing    a 30 s frame a satellite crosses: the image's electrons = the truth list's             (3 %)
+
+    python tools/harness/sensor_gate.py                    # launch, measure, print; exit 1 on a failure
+    python tools/harness/sensor_gate.py --run <run dir>    # measure an existing run again (no launch)
+    python tools/harness/sensor_gate.py --also more.satcmd # the same launch then runs more commands
+
+Needs numpy. The launch goes through run.py (the launch gate spaces it).
+"""
+import argparse
+import json
+import math
+import os
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.dirname(os.path.dirname(HERE))
+
+SCRIPT = """
+observer lat=32.2 lon=-110.9 alt=800
+time set 2036-03-20T02:00:00Z
+time sun -15 setting
+time pause
+wait settle
+# 1, 2: the star and the sky against the hand values (no extinction, a set sky)
+sensor use sct8 mode=window
+sensor point az=180 alt=60
+sensor set track=equatorial extinction=0 sky=21.8 stars=0 planets=0 sats=0 bg=1 seeing=2 substep=0.5 t=1
+sensor star clear
+sensor star here mag=10
+sensor expose t=1
+sensor stats r=24
+# 2b: the model sky against `stars skymag`
+sensor star clear
+sensor set sky=model
+sensor expose t=10
+sensor stats
+stars skymag az=180 el=60
+# 3: equatorial, 60 s
+sensor set bg=0 t=60
+sensor star here mag=10
+sensor expose
+sensor stats r=24
+sensor dump file=gate_eq60
+# 4: fixed, 10 s
+sensor set track=fixed t=10 substep=0.25
+sensor expose
+sensor dump file=gate_fixed10
+# 5: a satellite. A wide frame finds a bright one; the telescope then points where it will be.
+sensor star clear
+sensor use landscape
+sensor set track=equatorial sats=1 stars=0 bg=0 t=1 substep=0.5 extinction=1
+sensor point az=250 alt=50
+sensor expose
+sensor sats n=5
+sensor use sct8 mode=window
+sensor set track=equatorial t=0.4 substep=0.05
+sensor point sat=best lead=0.2
+sensor expose
+sensor sats n=5
+sensor dump file=gate_sat
+# 6: the same satellite crossing a 30 s frame
+sensor set t=30 substep=0.5
+sensor point sat=best lead=15
+sensor expose
+sensor sats n=200
+sensor stats
+sensor png file=gate_crossing
+"""
+
+# The hand values (plan 3.1): Bessell (1979) V zero point and the 8-inch SCT of the worked check.
+JY_PHOTONS = 1.51e7
+Z_V = JY_PHOTONS * 3640.0 * 0.16                       # photons / s / m^2 at V = 0
+AREA = math.pi / 4.0 * 0.2032 ** 2 * (1.0 - 0.31 ** 2)  # m^2
+TAU, QE = 0.8, 0.8
+SCALE = 206264.80624709636 * 3.76e-3 / 2032.0           # arcsec / px
+SIDEREAL = 15.041067                                     # arcsec / s
+
+
+def point_rate(mag):
+    return Z_V * 10.0 ** (-0.4 * mag) * AREA * TAU * QE
+
+
+def sky_rate(mag):
+    return point_rate(mag) * SCALE * SCALE
+
+
+def load_results(run):
+    out = []
+    with open(os.path.join(run, "results.jsonl")) as f:
+        for line in f:
+            j = json.loads(line)
+            out.append((j.get("cmd", "").strip(), j.get("result") or {}, j.get("ok", True), j.get("error")))
+    return out
+
+
+def load_dump(run, name):
+    import numpy as np
+    with open(os.path.join(run, "captures", name + ".sensor.json")) as f:
+        side = json.load(f)
+    a = np.fromfile(os.path.join(run, "captures", name + ".f32"), dtype="<f4")
+    return a.reshape(side["height"], side["width"], side["bands"])[:, :, 0].astype("float64"), side
+
+
+def moments(img):
+    """Total, centroid (x, y in pixel coordinates, a pixel's centre at +0.5) and the covariance's eigenvalues."""
+    import numpy as np
+    ys, xs = np.nonzero(img > 0.0)
+    v = img[ys, xs]
+    tot = v.sum()
+    x = xs + 0.5
+    y = ys + 0.5
+    cx, cy = (v * x).sum() / tot, (v * y).sum() / tot
+    sxx = (v * (x - cx) ** 2).sum() / tot
+    syy = (v * (y - cy) ** 2).sum() / tot
+    sxy = (v * (x - cx) * (y - cy)).sum() / tot
+    tr, det = sxx + syy, sxx * syy - sxy * sxy
+    d = math.sqrt(max(tr * tr / 4.0 - det, 0.0))
+    return tot, cx, cy, tr / 2.0 + d, tr / 2.0 - d
+
+
+def measure(run):
+    res = load_results(run)
+    bad = [(c, e) for c, _, ok, e in res if not ok]
+
+    def nth(prefix, n):
+        k = 0
+        for c, r, ok, _ in res:
+            if c.startswith(prefix):
+                if k == n:
+                    return r
+                k += 1
+        raise SystemExit("sensor_gate: the run has no result %d for '%s'" % (n, prefix))
+
+    rows = []
+
+    def row(name, measured, expected, err, limit, unit):
+        rows.append({"check": name, "measured": measured, "expected": expected, "error": err, "limit": limit,
+                     "unit": unit, "pass": bool(abs(err) <= limit)})
+
+    # 1: the star
+    st = nth("sensor stats", 0)
+    star = st["aperture"]["electrons"][0]
+    exp = point_rate(10.0) * 1.0
+    row("star V=10, 1 s (e-)", star, exp, (star / exp - 1.0) * 100.0, 2.0, "%")
+    # 2: the set sky
+    bg = st["background_median_e"][0]
+    exp = sky_rate(21.8) * 1.0
+    row("sky 21.8 mag/arcsec2, 1 s (e-/px)", bg, exp, (bg / exp - 1.0) * 100.0, 2.0, "%")
+    # 2b: the model sky
+    st2 = nth("sensor stats", 1)
+    skymag = nth("stars skymag", 0)["sky_mag"]
+    bg = st2["background_median_e"][0]
+    exp = sky_rate(skymag) * 10.0
+    row("model sky %.2f mag/arcsec2, 10 s (e-/px)" % skymag, bg, exp, (bg / exp - 1.0) * 100.0, 2.0, "%")
+    # 3: equatorial
+    img, side = load_dump(run, "gate_eq60")
+    tot, cx, cy, l1, l2 = moments(img)
+    c0 = side["target"]["centre_px"]
+    off = math.hypot(cx - c0[0], cy - c0[1])
+    row("equatorial 60 s: star's centroid from where it started (px)", off, 0.0, off, 0.5, "px")
+    smear = math.sqrt(max(12.0 * (l1 - l2), 0.0))
+    row("equatorial 60 s: smear, as a trail length (px)", smear, 0.0, smear, 0.5, "px")
+    exp = point_rate(10.0) * 60.0
+    row("equatorial 60 s: star's electrons", tot, exp, (tot / exp - 1.0) * 100.0, 2.0, "%")
+    # 4: fixed
+    img, side = load_dump(run, "gate_fixed10")
+    tot, cx, cy, l1, l2 = moments(img)
+    dec = nth("sensor point", 0)["dec"]
+    trail = math.sqrt(max(12.0 * (l1 - l2), 0.0))
+    exp = SIDEREAL * math.cos(math.radians(dec)) * 10.0 / SCALE
+    row("fixed 10 s: trail at dec %.2f (px)" % dec, trail, exp, trail - exp, 1.0, "px")
+    rows[-1]["rate_arcsec_s"] = trail * SCALE / 10.0
+    rows[-1]["rate_expected_arcsec_s"] = SIDEREAL * math.cos(math.radians(dec))
+    exp = point_rate(10.0) * 10.0
+    row("fixed 10 s: trail's electrons", tot, exp, (tot / exp - 1.0) * 100.0, 2.0, "%")
+    # 5: the satellite
+    sats = nth("sensor sats", 1)
+    if not sats.get("sats"):
+        rows.append({"check": "satellite streak", "pass": False, "note": "no satellite crossed the telescope's frame"})
+    else:
+        s = sats["sats"][0]
+        img, side = load_dump(run, "gate_sat")
+        tot, cx, cy, l1, l2 = moments(img)
+        T = side["accumulated_s"]
+        whole = s["t_in"] < 1e-6 and s["t_out"] > T - 1e-6
+        exp = point_rate(s["mag_v"]) * T
+        row("satellite #%d V %.2f, %.2f s: streak's electrons" % (s["sat"], s["mag_v"], T), tot, exp,
+            (tot / exp - 1.0) * 100.0, 3.0, "%")
+        rows[-1]["whole_streak_in_frame"] = whole
+        rows[-1]["others_in_frame"] = sats["count"] - 1
+        length = math.sqrt(max(12.0 * (l1 - l2), 0.0))
+        exp = s["omega_arcsec_s"] * T / SCALE
+        row("satellite streak length at %.1f arcsec/s (px)" % s["omega_arcsec_s"], length, exp, length - exp, 1.0, "px")
+        rows[-1]["whole_streak_in_frame"] = whole
+        c0 = side["target"]["centre_px"]
+        rows[-1]["streak_middle_from_centre_px"] = math.hypot(cx - c0[0], cy - c0[1])
+        if not whole or sats["count"] != 1:
+            rows[-1]["pass"] = rows[-2]["pass"] = False
+            rows[-1]["note"] = rows[-2]["note"] = "the streak is not wholly in the frame, or not alone"
+    # 6: the crossing
+    sats = nth("sensor sats", 2)
+    st3 = nth("sensor stats", 3)
+    truth = sum(x["electrons"][0] for x in sats.get("sats", []))
+    if truth > 0.0:
+        tot = st3["total_e"][0]
+        row("crossing 30 s: image electrons vs the truth list (%d streaks)" % sats["count"], tot, truth,
+            (tot / truth - 1.0) * 100.0, 3.0, "%")
+    else:
+        rows.append({"check": "crossing 30 s", "pass": False, "note": "no satellite crossed the frame"})
+    return rows, bad
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--run", help="measure this run folder instead of launching")
+    ap.add_argument("--out", default=os.path.join("harness_runs", "sensor_gate"))
+    ap.add_argument("--exe")
+    ap.add_argument("--json", help="also write the rows here")
+    ap.add_argument("--also", help="a .satcmd file run after the gate's script in the same launch (more exposures, captures)")
+    args = ap.parse_args()
+    run = args.run
+    if not run:
+        run = args.out
+        os.makedirs(run, exist_ok=True)
+        script = os.path.join(run, "sensor_gate.satcmd")
+        with open(script, "w") as f:
+            f.write(SCRIPT)
+            if args.also:
+                with open(args.also) as extra:
+                    f.write("
+# --also " + os.path.basename(args.also) + "
+" + extra.read())
+        cmd = [sys.executable, os.path.join(HERE, "run.py"), script, "--out", run, "--timeout", "300", "--quiet"]
+        if args.exe:
+            cmd += ["--exe", args.exe]
+        rc = subprocess.run(cmd, cwd=REPO).returncode
+        if rc != 0:
+            print("sensor_gate: the run failed (run.py exit %d); measuring what it wrote" % rc)
+    rows, bad = measure(run)
+    ok = not bad
+    print("%-66s %14s %14s %10s %8s  %s" % ("check", "measured", "expected", "error", "limit", ""))
+    for r in rows:
+        ok = ok and r["pass"]
+        if "measured" in r:
+            print("%-66s %14.6g %14.6g %+9.4f%s %7g%s  %s%s" % (r["check"], r["measured"], r["expected"], r["error"],
+                  r["unit"] if r["unit"] == "%" else " " + r["unit"], r["limit"], r["unit"] if r["unit"] == "%" else " " + r["unit"],
+                  "PASS" if r["pass"] else "FAIL", ("  (" + r["note"] + ")") if "note" in r else ""))
+        else:
+            print("%-66s %s  (%s)" % (r["check"], "FAIL", r.get("note", "")))
+    for c, e in bad:
+        print("command failed: %s -> %s" % (c, e))
+    path = args.json or os.path.join(run, "sensor_gate.json")
+    with open(path, "w") as f:
+        json.dump({"run": run, "pass": ok, "rows": rows}, f, indent=1)
+    print("%s  (%s)" % ("GATE PASS" if ok else "GATE FAIL", path))
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

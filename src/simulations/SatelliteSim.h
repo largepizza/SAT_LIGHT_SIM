@@ -10030,6 +10030,15 @@ private:
     bool                  hovSatStatsClose   = false;
     struct SatStatsState;
     std::shared_ptr<SatStatsState> satStats_;
+    // ── Photo mode: a telescope / camera sensor in photoelectrons beside the eye view (SatelliteSimPhoto.cpp,
+    // docs/subsystems/photo-mode.md). Everything lives in PhotoState, made by the first `sensor` command; nothing is
+    // allocated and nothing runs until then.
+    struct PhotoState;
+    std::shared_ptr<PhotoState> photo_;
+    void recordPhoto(VkCommandBuffer cmd, VulkanContext &ctx, const SatOrbitPC &livePc); // recordCompute: accumulate
+    void recordPhotoView(VkCommandBuffer cmd, VulkanContext &ctx);                       // recordDraw: the viewfinder
+    void destroyPhoto(VkDevice device);
+    harness::Status harnessSensor(harness::Active &a);
     void           createSatStats(VulkanContext &ctx);
     void           destroySatStats(VkDevice device);
     void           recordSatStats(VkCommandBuffer cmd, VulkanContext &ctx, const SatOrbitPC &pc);
