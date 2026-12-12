@@ -1073,7 +1073,8 @@ struct SatelliteSim::PhotoState::SkySource final : SourceProvider
                     s.isStatic = 1;
                     ++S.nStatic;
                     if (glm::dot(s.dir, B0.z) < cosF || glm::dot(s.dir, fm.ez) < sinLimb) continue;
-                    const double tr = std::pow(10.0, -0.4 * atmExtinctionMag(fm.obsEci, s.dir, 0.0, b.extinctionCoeff));
+                    const double tr = std::pow(10.0, -0.4 * atmExtinctionMag(fm.obsEci, s.dir, 0.0, b.extinctionCoeff)) *
+                                      P.sceneTransmit(s.dir, tMid); // the rendered scene's terrain and clouds
                     const double r[3] = {s.rate[0] * tr, s.rate[1] * tr, s.rate[2] * tr};
                     if (below(r)) continue;
                     const double el[3] = {r[0] * T, r[1] * T, r[2] * T};
@@ -1094,7 +1095,8 @@ struct SatelliteSim::PhotoState::SkySource final : SourceProvider
         {
             const Sky::Src &s = S.srcs[i];
             if (!b.inField(s.dir) || glm::dot(s.dir, b.obsMid.ez) < sinLimb) continue;
-            const double tr = std::pow(10.0, -0.4 * atmExtinctionMag(b.obsMid.obsEci, s.dir, 0.0, b.extinctionCoeff));
+            const double tr = std::pow(10.0, -0.4 * atmExtinctionMag(b.obsMid.obsEci, s.dir, 0.0, b.extinctionCoeff)) *
+                              P.sceneTransmit(s.dir, b.tMid);
             const double r[3] = {s.rate[0] * tr, s.rate[1] * tr, s.rate[2] * tr};
             if (below(r)) continue;
             double xa, ya, xb, yb;

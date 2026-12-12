@@ -133,6 +133,18 @@ harness::Status SatelliteSim::harnessSensor(harness::Active &a)
         if (c.has("planets")) P.wantPlanets = c.flag("planets", true);
         if (c.has("sats")) P.wantSats = c.flag("sats", true);
         if (c.has("bg")) P.wantSky = c.flag("bg", true);
+        // The rendered scene in the exposure (SatelliteSimPhotoSceneHook.cpp).
+        if (c.has("scene")) P.wantScene = c.flag("scene", true);
+        if (c.has("scenemw")) P.sceneMilkyWay = c.flag("scenemw", true);
+        if (c.has("scenezod")) P.sceneZodiacal = c.flag("scenezod", true);
+        if (c.has("occlude")) P.sceneOcclude = c.flag("occlude", true);
+        if (c.has("scenesplit"))
+        {
+            const std::string s = lowerP(c.str("scenesplit"));
+            P.sceneSplit = s == "auto" ? -1 : (c.flag("scenesplit", true) ? 1 : 0);
+        }
+        if (c.has("sceneframes")) P.sceneSettleFrames = std::clamp((int)c.num("sceneframes", 48), 1, 600);
+        if (c.has("sceneage")) P.sceneMaxAgeS = std::max(c.num("sceneage", 120.0), 0.0);
         if (c.has("satlimit")) P.satMagLimit = c.num("satlimit", 20.0);
         P.refreshPsf();
         r["sensor"] = P.stateJson(*this);

@@ -192,6 +192,8 @@ void SatelliteSim::PhotoState::collectSats(SatelliteSim &sim, VulkanContext &ctx
     {
         loadSlot((uint32_t)(j + 1), curv);
         const double dt = d.tb[j + 1] - d.tb[j];
+        const double tSeg = 0.5 * (d.tb[j] + d.tb[j + 1]);
+        const Basis Bseg = basisAt(tSeg);
         size_t a = 0;
         for (const GpuSensorRec &r1 : curv)
         {
@@ -204,9 +206,12 @@ void SatelliteSim::PhotoState::collectSats(SatelliteSim &sim, VulkanContext &ctx
             const double flare = 0.5 * ((double)r0.flare + (double)r1.flare);
             const double vmag = 6.0 - 2.5 * std::log10(std::max(flare, 1e-30) / 0.008);
             double e[3] = {0, 0, 0};
-            for (int b = 0; b < nb; ++b) e[b] = I.pointElectronsPerSec(vmag + magOff[b], b) * dt;
+            // What the rendered scene lets through at the segment's middle (terrain, clouds): 1 without a scene.
+            const double xim = 0.5 * ((double)r0.xi + (double)r1.xi), etam = 0.5 * ((double)r0.eta + (double)r1.eta);
+            const double sceneTr = sceneTransmit(glm::normalize(Bseg.z + Bseg.x * xim + Bseg.y * etam), tSeg);
+            for (int b = 0; b < nb; ++b) e[b] = I.pointElectronsPerSec(vmag + magOff[b], b) * dt * sceneTr;
             const size_t before = queue.size();
-            pushInst(x0, y0, x1, y1, e);
+            if (sceneTr > 0.0) pushInst(x0, y0, x1, y1, e);
             satSegments += queue.size() - before;
             double u0, u1;
             if (clipSeg(x0, y0, x1, y1, (double)tw, (double)th, u0, u1) && u1 > u0)
@@ -255,7 +260,9 @@ struct SatelliteSim::PhotoState::BatchImpl final : SourceBatch
         const size_t n = tb.size() - 1;
         if (glm::dot(e, B[0].z) < cosField && glm::dot(e, B[n].z) < cosField) return;
         if (glm::dot(e, obsMid.ez) < sinLimb) return; // under the horizon (no terrain in phase 1)
-        const double tr = std::pow(10.0, -0.4 * atmExtinctionMag(obsMid.obsEci, e, 0.0, extinctionCoeff));
+        // ... x what the rendered scene lets through there: nothing behind terrain, the clouds' transmittance.
+        const double tr = std::pow(10.0, -0.4 * atmExtinctionMag(obsMid.obsEci, e, 0.0, extinctionCoeff)) * P.sceneTransmit(e, tMid);
+        if (tr <= 0.0) return;
         const double rate[3] = {rate0[0] * tr, rate0[1] * tr, rate0[2] * tr};
         P.emit(B, tb, e, rate);
     }
@@ -428,6 +435,8 @@ void SatelliteSim::PhotoState::addBatch(SatelliteSim &sim, const std::vector<dou
     batch.limitRate = sourceLimitRate;
     batch.sinLimb = sinLimb;
     for (const auto &p : satphoto::sourceProviders()) p->addBatch(sim, batch);
+    sceneAddBatch(sim, tb); // the rendered scene's layers (when this exposure has them)
+    const bool sceneSky = sceneOwnsSky();
 
     // The sky: starSkyLum per grid direction (10^(-0.4 B), B in mag/arcsec^2) -> electrons per pixel. A pixel's solid
     // angle on a flat sensor falls as cos^3 of the field angle.
@@ -452,15 +461,17 @@ void SatelliteSim::PhotoState::addBatch(SatelliteSim &sim, const std::vector<dou
                     if (bearing < 0.0) bearing += 2.0 * kPiP;
                     lum = (double)sim.starSkyLum((float)bearing, (float)std::max(enu.z, 0.0));
                 }
+                // With the scene in the exposure the model's sky is in the render (sat_sky.frag SKY_SENSOR adds it for
+                // sky rays, x the clouds' transmittance): the flat grid is not drawn, only kept as the expected value.
                 float *dst = &bgPending[((size_t)gy * (kBgGx + 1) + gx) * 3];
-                for (int b = 0; b < nb; ++b) dst[b] += (float)(sky0[b] * lum * cos3 * total);
+                for (int b = 0; b < nb && !sceneSky; ++b) dst[b] += (float)(sky0[b] * lum * cos3 * total);
                 if (gx == kBgGx / 2 && gy == kBgGy / 2)
                 {
                     for (int b = 0; b < nb; ++b) bgCenter[b] += sky0[b] * lum * cos3 * total;
                     skyMagCenter = lum > 0.0 ? -2.5 * std::log10(lum) : 99.0;
                 }
             }
-        bgDirty = true;
+        bgDirty = !sceneSky;
     }
     accS += total;
 }

@@ -1423,6 +1423,7 @@ void SatelliteSim::photoPoll(VulkanContext &ctx)
         else if (!C.seq.live || C.seq.started == 0 || simT >= tStart - 1e-6)
         {
             P.setExposure(C.seq.sub);
+            P.sceneReuseNext = C.seq.started > 0; // later subs take the first sub's scene render while it is young and covers them
             if (!P.startExposure(*this, ctx, C.seq.live))
             {
                 C.seq.active = false;

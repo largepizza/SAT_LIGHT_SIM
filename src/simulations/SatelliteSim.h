@@ -10067,6 +10067,22 @@ private:
     // The last render resampled onto a sensor grid of outW x outH covering fieldW x fieldH degrees about the same
     // boresight: RGBA float32, row 0 at the top; rgb in u, a = the surface's distance in m, else -(cloud transmittance).
     bool photoSceneResample(int outW, int outH, double fieldWDeg, double fieldHDeg, std::vector<float> &rgba) const;
+    // The last render itself, for a caller that resamples by direction (the exposure hook-up,
+    // SatelliteSimPhotoSceneHook.cpp): a pixel of an ENU direction d is c = mat3(skyView) x d, x = (c.x / -c.z /
+    // (tan(fovY / 2) aspect) x 0.5 + 0.5) width, y = (-c.y / -c.z / tan(fovY / 2) x 0.5 + 0.5) height (row 0 at the top).
+    struct PhotoSceneImage
+    {
+        uint32_t width = 0, height = 0;
+        std::vector<float> rgba; // rgb in u, a = the surface's distance in m, else -(cloud transmittance)
+        glm::mat4 skyView{1.0f};
+        float fovYRad = 1.0f, aspect = 1.0f, preGain = 1.0f;
+        uint32_t flags = 0;
+        int frames = 0;
+        double msPerFrame = 0.0, readMs = 0.0;
+    };
+    bool photoSceneImage(PhotoSceneImage &out) const;     // a copy of the last render; false = none
+    int photoSceneFramesDone() const;                     // frames the running render has drawn
+    void photoScenePoll(VulkanContext &ctx);              // every frame after photoPoll: the renders an exposure waits for
     void photoSceneApplyGains(GpuCloudParams &cp);                    // recordCompute: the CloudParams fill's last word
     void recordPhotoScene(VkCommandBuffer cmd, VulkanContext &ctx);   // recordPrePass: the SKY_SENSOR draw
     void destroyPhotoScene(VkDevice device);
