@@ -467,7 +467,9 @@ Part of the subsystem notes (`docs/subsystems/`, map in `AGENTS.md` §4). Do not
   matches (Phoenix 0.97 : 1 : 1.05); it is 72-79 % of the eye's sky over the cities and 32 % on Mauna Kea. The rest of
   the eye's night sky (its airglow bands green 557.7, sodium, red 630 and the night air) is 1.2-1.5 : 1 : 0.25, where
   the sensor's natural sky is 1.35 : 1 : 0.80 (it also holds the zodiacal light, starlight and the OH bands): that
-  is the remaining difference, largest at a dark site.
+  was the remaining difference, largest at a dark site. Those numbers predate the eye's photo colours: since
+  2026-12-12 the eye's whole night and twilight sky takes these same tints (`skyTermRgb`, `starlightBalance`) and
+  agrees with this lens within 2 % per ratio, linear (sky-bodies.md, "The eye's night colours").
 - **Per place, not per city.** The tint is the mix at the observer, not at each city the glow comes from: the styles
   are continental (borders softened over ~3 degrees), the glow a ground observer sees comes from within a few hundred
   km, and the sky-AP volume's twelve channels are full (a per-sample colour would need a second scalar beside

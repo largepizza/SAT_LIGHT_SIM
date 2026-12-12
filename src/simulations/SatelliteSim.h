@@ -2276,8 +2276,23 @@ struct GpuCloudParams
     // observer's lamp mix scattered by the air (photo::cityGlowRgb(photo::lampMixAt(obs))): the colour a colour sensor's
     // daylight-balanced frame shows for the same place. sat_sky.frag's dome (accumCity, cityGlowFront). w unused.
     glm::vec4 cityGlowTint;
+    // -- nightSkyTint / moonSkyTint / mwStarlightTint (12464 -> 12512, 2026-12-12, photo/eyelook; sky-bodies.md "The eye's
+    // night colours"): the eye's night sky in photo mode's colours. nightSkyTint xyz = the natural sky's colour
+    // (photo::skyTermRgb(kSkyNatural): zodiacal light + starlight + airglow through the colour lens, daylight balanced,
+    // luminance 1), w = "eye_photo_colours" (photometry, 1 = on, 0 = the old hand colours: the A/B); moonSkyTint xyz =
+    // the moonlit sky's (kSkyMoon), w unused; mwStarlightTint xyz = the colour lens's balance for a star's band
+    // magnitudes (photo::starlightBalance: 1 / the Sun's R, G, B factors; sat_sky.frag's Milky Way colours its
+    // starlight's B-V with it), w unused.
+    glm::vec4 nightSkyTint;
+    glm::vec4 moonSkyTint;
+    glm::vec4 mwStarlightTint;
+    // -- zenithSkyTint (12512 -> 12528, 2026-12-12, photo/eyelook): xyz the colour photo mode gives the zenith now
+    // (starSkySplit's terms, each in its colour lens colour, luminance 1), w = the share of it the eye takes (the
+    // eye_photo_colours switch x the observer inside the air: 1 below 40 km, 0 above 100). cloud_march.comp's 630-nm
+    // airglow band (the one night-sky part the sky pass cannot recolour: it rides in the clouds' composite).
+    glm::vec4 zenithSkyTint;
 };
-static_assert(sizeof(GpuCloudParams) == 12464, "GpuCloudParams layout mismatch");
+static_assert(sizeof(GpuCloudParams) == 12528, "GpuCloudParams layout mismatch");
 // sat_sky_minimal.frag declares only these two at their offsets (its SPIR-V budget): keep its CloudParamsSun in step.
 static_assert(offsetof(GpuCloudParams, skyScreenH) == 528, "sat_sky_minimal.frag CloudParamsSun.skyScreenH offset");
 static_assert(offsetof(GpuCloudParams, surgeInfo) == 11168, "sat_sky_minimal.frag CloudParamsSun.surgeInfo offset");
@@ -7912,6 +7927,10 @@ private:
     float mwGainSpace = 0.7963801f;
     float mwContrastSpace = 1.25f;
     float mwNightVision = 0.33f; // (2026-11-12 bake from settings.json; was 0.57)
+    // The eye's night sky in photo mode's colours (2026-12-12, photo/eyelook; sky-bodies.md "The eye's night colours";
+    // settings photometry.eye_photo_colours, no slider): 1 = on, 0 = the old hand-picked colours (an A/B). While on, the
+    // Milky Way's night-vision pull (mwNightVision) is not applied under the air.
+    float eyePhotoColours = 1.0f;
     float mwStarClouds = 1.0f;
     float mwZoomDetail = 0.91f; // (was 0.98642534, 2026-11-10 bake)
     bool mwZoomOn = true;   // photometry.milky_way_zoom (no UI): false = the old single fetch at every field of view (A/B)

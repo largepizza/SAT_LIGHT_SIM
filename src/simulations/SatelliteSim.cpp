@@ -5,6 +5,7 @@
 #include "../Harness.h"
 #include "SatPhotometry.h"
 #include "SatTrace.h"
+#include "photo/SkySpectrum.h"
 #include "../UIRenderer.h"
 #include "../AudioSystem.h"
 #include "../Paths.h"
@@ -22,6 +23,7 @@
 #include <cstring>
 #include <ctime>
 #include <algorithm>
+#include <array>
 #include <stdexcept>
 #include <fstream>
 #include <set>
@@ -3332,6 +3334,49 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         }
         cp.auroraLight = glm::vec4(auroraLight, cloudFarKeep());   // w: the far share the march keeps the storms through
         cp.cityGlowTint = glm::vec4(cityGlowTint(), 0.0f);          // the city dome's colour: the place's lamp mix, scattered
+        {
+            // The eye's night sky in photo mode's colours (sky-bodies.md "The eye's night colours"): one source, the
+            // sensor's spectra through the colour lens, daylight balanced (the Sun = white), luminance 1.
+            static const std::array<glm::vec4, 3> kTint = [] {
+                double n[3], m[3], w[3];
+                photo::skyTermRgb(photo::kSkyNatural, n);
+                photo::skyTermRgb(photo::kSkyMoon, m);
+                photo::starlightBalance(w);
+                return std::array<glm::vec4, 3>{glm::vec4((float)n[0], (float)n[1], (float)n[2], 0.0f),
+                                                glm::vec4((float)m[0], (float)m[1], (float)m[2], 0.0f),
+                                                glm::vec4((float)w[0], (float)w[1], (float)w[2], 0.0f)};
+            }();
+            cp.nightSkyTint = glm::vec4(glm::vec3(kTint[0]), std::clamp(eyePhotoColours, 0.0f, 1.0f));
+            cp.moonSkyTint = kTint[1];
+            cp.mwStarlightTint = kTint[2];
+            // The zenith's colour in photo mode now: starSkySplit's terms (V luminance) x each term's colour.
+            float tot = 0.0f, terms[5] = {};
+            starSkySplit(0.0f, 1.0f, tot, terms);
+            // Twilight in the colour the sky pass renders it (what photo mode's frames show, not the twilight
+            // spectrum's 0.46 : 1 : 2.3): the zenith's R/G, B/G of `sensorscene render bg=0 mw=0 zod=0` at Mauna Kea
+            // every 2 deg of the Sun's depression (2026-12-12, harness_runs/eyelook_evidence/twi_sweep.satcmd; it
+            // follows the render as the V ramp's table does: re-measure when the air changes).
+            static const float kTwRG[10] = {0.768f, 1.109f, 1.363f, 1.000f, 0.960f, 0.894f, 0.886f, 0.913f, 1.024f, 1.209f};
+            static const float kTwBG[10] = {1.717f, 1.504f, 1.849f, 2.177f, 2.245f, 2.109f, 1.901f, 1.674f, 1.471f, 1.336f};
+            const float twD = std::clamp(-std::asin(std::clamp(sunDirENU.w, -1.0f, 1.0f)) * 57.29578f / 2.0f, 0.0f, 8.999f);
+            const int twI = (int)twD;
+            const float twF = twD - (float)twI;
+            const glm::vec3 twC(kTwRG[twI] + (kTwRG[twI + 1] - kTwRG[twI]) * twF, 1.0f, kTwBG[twI] + (kTwBG[twI + 1] - kTwBG[twI]) * twF);
+            const float twY = glm::dot(twC, glm::vec3(0.2126f, 0.7152f, 0.0722f));
+            const double tw[3] = {twC.x / twY, twC.y / twY, twC.z / twY};
+            double bm[3];
+            photo::skyTermRgb(photo::kSkyBeam, bm);
+            const glm::vec3 cg = cityGlowTint();
+            glm::vec3 z = glm::vec3(kTint[0]) * terms[photo::kSkyNatural] + cg * terms[photo::kSkyCity] +
+                          glm::vec3(kTint[1]) * terms[photo::kSkyMoon] +
+                          glm::vec3((float)tw[0], (float)tw[1], (float)tw[2]) * terms[photo::kSkyTwilight] +
+                          glm::vec3((float)bm[0], (float)bm[1], (float)bm[2]) * terms[photo::kSkyBeam];
+            const float zy = glm::dot(z, glm::vec3(0.2126f, 0.7152f, 0.0722f));
+            z = zy > 0.0f ? z / zy : glm::vec3(kTint[0]);
+            const float hObs = std::max(obsTerrainH, obsHeightOffset);   // obsEffH, as the passes take it
+            const float inAir = 1.0f - std::clamp((hObs - 40000.0f) / 60000.0f, 0.0f, 1.0f);
+            cp.zenithSkyTint = glm::vec4(z, std::clamp(eyePhotoColours, 0.0f, 1.0f) * inAir);
+        }
         cp.stormStrength = stormStrength;
         cp.auroraGain = auroraGain;
         cp.auroraCloudGain = auroraCloudGain;

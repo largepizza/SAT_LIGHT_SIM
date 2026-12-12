@@ -10073,6 +10073,7 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         mwGainSpace = p.value("milky_way_gain_space", mwGainSpace);
         mwContrastSpace = p.value("milky_way_contrast_space", mwContrastSpace);
         mwNightVision = p.value("milky_way_night_vision", mwNightVision);
+        eyePhotoColours = p.value("eye_photo_colours", eyePhotoColours);
         mwStarClouds = p.value("milky_way_star_clouds", mwStarClouds);
         mwZoomDetail = p.value("milky_way_zoom_detail", mwZoomDetail);
         mwZoomOn = p.value("milky_way_zoom", mwZoomOn);
@@ -11215,6 +11216,7 @@ nlohmann::json SatelliteSim::buildSettingsJson()
         {"milky_way_gain_space", mwGainSpace},
         {"milky_way_contrast_space", mwContrastSpace},
         {"milky_way_night_vision", mwNightVision},
+        {"eye_photo_colours", eyePhotoColours},
         {"milky_way_star_clouds", mwStarClouds},
         {"milky_way_zoom_detail", mwZoomDetail},
         {"milky_way_zoom", mwZoomOn},

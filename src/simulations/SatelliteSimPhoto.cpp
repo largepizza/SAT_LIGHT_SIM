@@ -305,6 +305,12 @@ nlohmann::json SatelliteSim::PhotoState::stateJson(SatelliteSim &sim) const
         // The eye's city dome colour at the observer (cloud.cityGlowTint: luminance 1, daylight balanced like a colour frame).
         const glm::vec3 eg = sim.cityGlowTint();
         j["sky_colour"]["eye_city_rgb"] = {eg.x, eg.y, eg.z};
+        // The eye's natural and moonlit night sky colours (cloud.nightSkyTint / moonSkyTint, the same lens and balance).
+        double en[3], em[3];
+        photo::skyTermRgb(photo::kSkyNatural, en);
+        photo::skyTermRgb(photo::kSkyMoon, em);
+        j["sky_colour"]["eye_natural_rgb"] = {en[0], en[1], en[2]};
+        j["sky_colour"]["eye_moon_rgb"] = {em[0], em[1], em[2]};
     }
     j["instrument"] = {{"id", I.id}, {"name", I.name}, {"aperture_mm", I.apertureMm}, {"obstruction", I.obstruction},
                        {"focal_mm", I.focalMm}, {"throughput", I.throughput}, {"area_m2", I.effectiveAreaM2()},

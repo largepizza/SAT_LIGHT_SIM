@@ -293,6 +293,72 @@ pass's multiple scattering + ozone"), checked against measured twilight; the sta
   and on a scattering-gain change) adds ~5 ms of GPU to one frame (the fence wait 26-27 ms against 21): no frame
   over 50 ms, so it is not spread over frames.
 
+## Subsystem: The eye's night colours (2026-12-12, branch photo/eyelook)
+
+The eye view's night and twilight sky has the hues of photo mode's colour frames of the same place and time (the
+user: "Normal mode should look like photo mode"); its brightness, the stars it shows and the naked-eye limit are the
+eye's own. One source for the colours: the sensor's per-term spectra through the colour lens, daylight balanced
+(`photo::skyTermRgb`, `cityGlowRgb`, `starlightBalance`; photo-mode.md "The sky's colour"). Switch:
+`photometry.eye_photo_colours` (settings only, no slider; 1 = on, 0 = the old colours: the A/B), x the observer
+inside the air (off above 100 km: from orbit the limb keeps its airglow lines). Not in SKY_LITE (SPIR-V budget) nor
+in probes / mirrors (SKY_ENV).
+
+- **Why the eye differed.** (1) Its night sky is drawn with gains made for one night exposure, each part in a hand
+  colour: the green / sodium airglow bands (~70 % of a dark site's pre-tonemap sky), the 630-nm band (1.0, 0.12,
+  0.05), a blue post-tonemap floor (0.0008, 0.001, 0.002). The bands are ~5e4 x the air's twilight scatter against the
+  real sky, so the twilight sky was airglow-coloured too (Mauna Kea, Sun -6, 60 deg up: 1.66 : 1 : 0.53, the render
+  1.10 : 1 : 2.32). (2) AgX's look (saturation 1.4, a power 1.5 on the encoded curve) multiplies a colour's log
+  ratios several fold in its toe, where the night sky sits: the natural sky's 1.35 : 1 : 0.80 came out 2.7 : 1 : 0.41
+  (offline replica of `skyAgX`), twilight's blue 0.01 : 1 : 11; then the blue floor was added on top. (3) The Milky
+  Way's "night vision" pull toward a cool grey (0.90, 1.00, 1.24) over a near-neutral panorama (band 1.10 : 1 : 1.00).
+- **What it does now** (sat_sky.frag `SKY_EYE_PHOTO_COLOURS`):
+  - after the airglow, the pre-tonemap sky (air + city dome + airglow + beam glow) keeps its luminance and takes the
+    hue of the sum photo mode's scene render draws there, in u: natural (22.0 mag/arcsec^2, `cloud.nightSkyTint`) +
+    skyglow (`darkSkyArtRatio`, `cloud.cityGlowTint`) + moonlit sky (18 mag/arcsec^2 x the Moon's share,
+    `cloud.moonSkyTint` x the eclipse tint) + the air's own rendered light (twilight, day) x 1/4. By day the air is the
+    whole sum: no change (skipped above Sun +6 deg). The airglow bands keep their pattern (their luminance).
+  - the 630-nm band (cloud_march.comp, inside the clouds' composite) takes `cloud.zenithSkyTint`: the zenith's colour
+    from `starSkySplit`'s terms, its twilight term in the render's measured zenith colour every 2 deg of the Sun's
+    depression (SatelliteSim.cpp kTwRG / kTwBG, from `sensorscene render bg=0 mw=0 zod=0` at Mauna Kea:
+    re-measure when the air changes, as the V ramp's table).
+  - the tonemap keeps the sky's hue at night: AgX's luminance, the scene's chromaticity (photo mode's stretch is one
+    curve for all bands); sky pixels only (the ground and its city lights keep AgX's look), highlights past half of
+    white back to AgX's roll-off, full from Sun -2 deg, off from Sun 0.
+  - the night floor takes the pixel's hue above (its luminance 0.00103 kept), the moonlit sky's post-tonemap term
+    `cloud.moonSkyTint` (luminance 0.002966 kept; it was within 2 % already).
+  - the Milky Way (under the air) takes the colour of the Gaia starlight photo mode draws in that direction: one star's
+    B-V of its light in 12 longitudes x 4 latitude bands (`kMwBV`, `tools/photo/mw_colour.py --table`: bulge 1.40,
+    anticentre 0.76, poles 0.72-0.78), through bandMagFromV over the Sun's colour lens factors
+    (`cloud.mwStarlightTint`), over the panorama's own band colour, so its structure stays; no rod pull while on
+    (the "Milky Way night vision" slider does nothing then).
+- **Measured** (harness_runs/eyelook_evidence: A = on, B = off, one exe; north, 60 deg up; R : G : B, G = 1; eye
+  linear = `sensorscene render gains=eye`, photo linear = the landscape lens's scene render with the same terms,
+  `mw=0 zod=0`):
+
+  | place | eye linear before | eye linear now | photo linear | eye on screen before | now | photo frame |
+  |---|---|---|---|---|---|---|
+  | Mauna Kea, moonless | 1.19 : 1 : 0.49 | 1.36 : 1 : 0.80 | 1.36 : 1 : 0.79 | 1.05 : 1 : 1.27 | 1.21 : 1 : 0.80 | 1.35 : 1 : 0.77 |
+  | Mauna Kea, Sun -6 | 1.66 : 1 : 0.53 | 1.08 : 1 : 2.29 | 1.10 : 1 : 2.32 | 1.80 : 1 : 1.38 | 1.00 : 1 : 2.12 | (stretched) |
+  | Mauna Kea, Sun -12 | 1.62 : 1 : 0.46 | 0.91 : 1 : 1.76 | 0.90 : 1 : 1.75 | 1.95 : 1 : 1.32 | 0.91 : 1 : 1.66 | (stretched) |
+  | Mauna Kea, Moon up | 1.36 : 1 : 0.42 | 0.84 : 1 : 1.28 | 0.84 : 1 : 1.27 | 1.05 : 1 : 1.27 | 0.92 : 1 : 1.18 | 0.86 : 1 : 1.24 |
+  | Phoenix | 1.07 : 1 : 0.85 | 0.98 : 1 : 1.05 | 0.98 : 1 : 1.05 | 1.07 : 1 : 1.31 | 0.92 : 1 : 1.03 | 0.97 : 1 : 1.06 |
+  | Sao Paulo | 1.17 : 1 : 0.66 | 1.08 : 1 : 0.77 | 1.08 : 1 : 0.77 | 1.13 : 1 : 1.27 | 1.08 : 1 : 0.77 | 1.11 : 1 : 0.71 |
+
+  Linear: every ratio within 2 % of photo mode's. On screen ("bg" = the faintest 30 % of the upper sky, blurred):
+  the eye adds its own Milky Way and stars in its own amounts (the dark site's 1.21 is 1.35 : 1 : 0.80 with the
+  zodiacal light and the Milky Way at zero), and a stretched twilight frame is not a hue reference (black = a share of
+  each band's median, asinh per band). Milky Way band (brightest 10 % less the sky): galactic centre, Mauna Kea June
+  1.05 : 1 : 1.04 -> 1.43 : 1 : 0.47; photo 1.65 : 1 : 0.55 (1.88 : 1 : 0.59 without its drawn stars, redder in R
+  than its own Gaia table gives, 1.43 : 1 : 0.43: open, photo-mode side). On-screen brightness: night within 3 %,
+  twilight 5-7 % darker (AgX's luminance of a bluer input). Naked-eye limit unchanged (7.80 / 3.48 / 5.33 / 4.97 /
+  4.21 at the places above: it is the CPU's `ilimOf` on `starSkyLum`, no colour). Day: unchanged (Mauna Kea noon and
+  Phoenix Sun +8, mean colour and luminance of the sky equal to 0.05 %).
+- **Cost** (RTX 3070 Ti, 1600x900, one live app, the sky SPVs with `SKY_EYE_PHOTO_COLOURS` removed vs the new ones,
+  3 interleaved reps plus a second base run, `harness_runs/eyelook_perf/gen.py`): GPU frame / sky pass, base -> new
+  (base again): Mauna Kea night 20.09 / 13.06 -> 20.28 / 13.14 (20.19 / 13.05); Sun -6 21.35 / 13.91 -> 21.39 / 13.94
+  (21.19 / 13.75); Phoenix night 18.90 / 10.51 -> 19.01 / 10.69 (18.77 / 10.43). The sky pass grows by 0.03-0.18 ms,
+  about the A-vs-A spread. A day frame against the base: mean 0.021 levels, where base against base is 0.016.
+
 ## Subsystem: Atmospheric Extinction
 
 Session 26 follow-up: the light-pollution dome's `elevFalloff` was, until this was added, the

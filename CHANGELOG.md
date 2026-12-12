@@ -88,6 +88,11 @@
 
 ### Changed
 
+- **The night and twilight sky now has Photo mode's colours.** The natural sky glow, airglow, the Milky Way, the
+  moonlit sky, the city glow and twilight take the same colours Photo mode's camera records, so a dark site's sky is
+  a warm grey, the Milky Way is gold toward the galactic centre, and the twilight sky is a deep blue. Brightness, the
+  stars you can see and the daytime sky are unchanged. `photometry.eye_photo_colours` (default 1) sets how much of
+  it applies; 0 gives the old colours back.
 - **The city light-pollution glow takes the colour of the local street lamps.** It was one sodium orange everywhere;
   now an LED city such as Phoenix glows near-white and a sodium-heavy one warm, with the same hue Photo mode's
   colour cameras show for that place. Its brightness is unchanged.
