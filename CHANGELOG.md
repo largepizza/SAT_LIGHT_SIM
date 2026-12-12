@@ -15,6 +15,7 @@
 
 ### Fixed
 
+- **Fast-moving stars sit where they really are.** The star catalogue's right ascensions carried an error for stars with large proper motion (up to 16 arcseconds: Alpha Centauri, Epsilon Indi, 61 Cygni). 350 stars move by more than an arcsecond. Invisible to the eye, but it matters once you look through a telescope.
 - **A head-on collision's dust now streams the same way as its debris** (`issue_20261211_185501`). When two
   satellites met head-on, the two lobes of the glowing dust were drawn almost at right angles to the line the pieces
   fly along. Both now run along the direction of the collision; slower collisions were off by a few degrees and are
