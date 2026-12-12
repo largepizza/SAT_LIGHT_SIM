@@ -363,17 +363,33 @@ into `PhotoTool` (`tools/photo_tool/main.cpp`, EXCLUDE_FROM_ALL, explicit source
   times their median, 0.992. SHASSA fields fit at 0.97 - 1.05, as they must.
 - **Accuracy that can be claimed.** H-alpha: +-20% on the scale (the spread of those six slopes, on top of WHAM's
   own calibration), not counting clipped cores, and "H-alpha" includes part of [NII] (the 3.5 nm filter passes 6548
-  and some of 6584: [NII]-strong objects read high). [OIII] and [SII]: NSNS's own +-30% (reference-star photometry
-  relative to its H-alpha, no calibrated all-sky survey exists), carried through the H-alpha slope with no offset.
+  and some of 6584: [NII]-strong objects read high). [OIII] and [SII]: NSNS states +-30% (reference-star photometry
+  relative to its H-alpha, no calibrated all-sky survey exists), carried through the H-alpha slope with no offset;
+  the line-ratio checks below agree with it for M27's [OIII] and for [SII] in the Veil and IC 443, and contradict
+  it in M42's inner 3 arcmin and for M27's [SII]: three loose agreements are not a verification.
 - Flux checks (layer / extinction-free H-alpha from the 5 or 2.7 GHz free-free flux density, Dickinson et al. 2003,
   T_e 8000 K, 8500 K for M42): M42 0.58 (A 0.59 mag; clipped, so a lower limit), NGC 281 0.40 (1.0 mag), W80 0.29
   (1.3 mag), M16 0.11 (2.4 mag), M17 0.03 (3.9 mag: most of the radio source is behind the dark cloud). Against
   Celnik's (1983) integrated H-alpha the Rosette reads 1.21; the Helix through the SHASSA route reads 0.94 of Frew et
   al.'s (2013) SHASSA-band flux.
-- Line-ratio checks: [SII]/H-alpha separates shocks from photoionised gas as it should (Veil 0.76, IC 443 1.01; M42
-  0.13, Rosette 0.14, North America 0.09). [OIII]/H-alpha is 2.0 for M27 integrated and 0.38 / 0.26 in M42 at 2 - 4 /
-  4 - 10 arcmin: both sit about 30% under the values recalled from the literature (not re-verified), the low side of
-  the survey's +-30%.
+- Line-ratio checks against published spectra (check [4]; every reference was read on its page). A layer ratio is
+  in Rayleighs, a photon ratio: **times lambda(H-alpha) / lambda(line) (1.311 for [OIII], 0.976 for [SII]) before
+  comparing with a spectrum**, and the expected range allows for [NII] in the H-alpha band (1 + 0.375 [NII]/H-alpha).
+  In energy: M27 [OIII]/H-alpha 2.69 (2.4 - 4.2 from one slit, Acker et al. 1992): ok. Veil [SII]/H-alpha 0.75
+  (0.76 - 0.84 in radiative filaments, Sankrit et al. 2014, Raymond et al. 2020), IC 443 0.99, Rosette 0.13, North
+  America 0.08: shocks and photoionised gas separate as they should. Veil [OIII]/H-alpha 0.91 as a region mean
+  (1.54 at the 84th-percentile pixel) against 1.65 - 2.13 at single bright filaments: low or a different region,
+  not decided. M27 [SII]/H-alpha 0.032 against 0.17 (that one slit, both lines flagged uncertain): 4 - 5 times low.
+- **M42's inner 3 arcmin is not photometric in any line.** In the 97 arcsec box on theta1 Ori C where MUSE measured
+  H-alpha 96 kR, [OIII] 62 kR and [SII] 3.8 kR (Weilbacher et al. 2015, Table 4, observed), the layers hold 124 kR
+  (81% of the box on the plateau), 180 kR and 33 kR: 1.29, 2.9 and 8.9 times the measurement. So the H-alpha
+  plateau is not a clip of a correctly scaled image (a clip would read low), and [SII]/H-alpha is a uniform 0.27
+  out to 2 arcmin, which a real nebula is not. Cause not established. A continuum would do it for [SII]: the four
+  Trapezium stars through a 4 nm filter carry several times the nebula's [SII] in that box, if the survey's star
+  subtraction leaves their light spread over the saturated core; it explains about a third of the [OIII] excess.
+  From 3 arcmin outwards M42 falls to [OIII]/H-alpha 0.42 - 0.29 and [SII]/H-alpha 0.18 - 0.12 in energy (no
+  published value found for those radii). The integrated H-alpha check (0.58 of the radio value) is dominated by
+  this core. `build/dso_cache/m42/hst_ha_core.fits` from the prototype is the obvious patch for the core.
 - **The sources clip, at a level that changes from field to field**: M42's H-alpha is flat at 128 kR over 11.5
   arcmin^2 holding 12.6% of the field's flux (its [OIII] is recorded to 399 kR), M27 is flat at 6.6 kR and 14 kR,
   M17 and M97 have flat tops too; SHASSA stops at 9.5 kR (M8, Carina, Tarantula). `clips` in the manifest marks them
@@ -385,9 +401,12 @@ into `PhotoTool` (`tools/photo_tool/main.cpp`, EXCLUDE_FROM_ALL, explicit source
   compact roundish outliers with no catalogue, and refills one only where a Gaia G 12 - 15 star lies within 2 px and
   the outlier is no larger than half that star's unsubtracted peak (900 R at G 13 in a 3.5 nm filter at 9 arcsec).
   **On shape alone the blind detector eats real knots**: 14% of M27's [SII] and 1.4% of its H-alpha; with the
-  position test alone still 1.2% (a tenth of that field lies within 2 px of a G < 15 star). As built it changes the
-  brightest 5 arcmin of every H-alpha layer by under 0.12% (M42 0, M27 0.0005%); 49,211 of 332,437 compact detections
-  are refilled. In the Veil the refill rate (11%) equals the chance rate (12% of the field is near a star): there the
+  position test alone still 1.2% (a tenth of that field lies within 2 px of a G < 15 star). A compact HOLE in
+  [OIII] or [SII] is also refilled where H-alpha has no hole at the same place (dust dims every line, so a globule
+  shows in H-alpha too; a hole in one line is a subtraction artifact). As built the pass changes the brightest
+  5 arcmin of every H-alpha layer by under 0.13% (M42 0, M27 0.0005%) and of any [OIII] / [SII] layer by under 1.7%;
+  60,466 of 332,249 compact detections are refilled, 11,255 of them such lone holes. Holes at stars too red for
+  Gaia G < 15 that NSNS subtracted in all three lines stay ([SII] of M16, M17, the Soul, NGC 281). In the Veil the refill rate (11%) equals the chance rate (12% of the field is near a star): there the
   pass removes nothing that can be told from noise.
 - Gaia G < 15 over a field comes from one source_id range per HEALPix level-6 pixel; a cone or a box with a magnitude
   cut runs into the archive's 60 s limit in the Milky Way.

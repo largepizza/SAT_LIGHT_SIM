@@ -16,10 +16,13 @@ flux-conserving when minifying) and `tools/photo/check_nebula_layers.py` the gat
 The H-alpha scale comes from the Finkbeiner (2003) all-sky composite by a fit over its linear range (30 - 300 R),
 kept only where that composite resolves the field (six fields, slopes 0.90 - 1.33, median 0.99); the other NSNS
 objects use NSNS's own WHAM-based scale times that median. Claimed accuracy: H-alpha +-20% outside clipped cores,
-[OIII] and [SII] the survey's own +-30%. Clipped or flat-topped sources are flagged per line (`clips`): M42's
+[OIII] and [SII] carry the survey's stated +-30%; against published spectra (in energy: a Rayleigh ratio times
+1.311 for [OIII]/H-alpha, 0.976 for [SII]/H-alpha) M27's [OIII] and the Veil's and IC 443's [SII] agree, M27's
+[SII] reads 4 - 5 times low against one uncertain slit, and M42's inner 3 arcmin is not photometric in any line
+(1.29, 2.9 and 8.9 times MUSE's H-alpha, [OIII] and [SII] in a 97 arcsec box on the Trapezium). Clipped or flat-topped sources are flagged per line (`clips`): M42's
 H-alpha core (128 kR over 11.5 arcmin^2), M27, M17, M97, and SHASSA's 9.5 kR ceiling in M8, Carina and the Tarantula.
 Stars are removed in two passes (Gaia G < 12 by catalogue; G 12 - 15 by a blind detection that a star position and
-the star's own flux must confirm).
+the star's own flux must confirm, plus compact holes in [OIII] / [SII] that H-alpha does not share).
 
 Licence: the NSNS-derived files are CC BY-NC-SA 4.0 (non-commercial, share-alike), stated in
 `assets/dso/nebulae/LICENSE.txt` and `THIRD_PARTY_NOTICES.txt`.

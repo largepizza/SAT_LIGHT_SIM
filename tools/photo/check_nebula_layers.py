@@ -16,7 +16,8 @@ reader (tools/photo/nebula_layers.py) and compares them with what the builder le
   3. H-alpha flux against an independent value: the extinction-free H-alpha that a published free-free radio
                   flux density implies (Dickinson, Davies & Davis 2003, eq. 11), or a published integrated
                   H-alpha flux. Ratios outside 0.3 - 1.2 are flagged, not failed: extinction is real.
-  4. Line ratios  [OIII]/H-alpha and [SII]/H-alpha of the layers against published ranges.
+  4. Line ratios  [OIII]/H-alpha and [SII]/H-alpha of the layers against published values (M42, M27, the Veil,
+                  IC 443), allowing for [NII] in the survey's H-alpha band.
   5. Size on disk per object and overall.
 
   6. The reader   identity on a layer's own grid, a 180 degree roll, and flux conservation when minifying.
@@ -73,26 +74,32 @@ HALPHA = [
      "H-alpha alone -8.86). Measured on SHASSA too: tests this pipeline's SHASSA route, not the survey"),
 ]
 # line ratios: (id, line, region, expected range, source of the range)
+# NII_LEAK: the 3.5 nm H-alpha filter has no measured curve; 6548 lies inside its half-power band and 6584 just
+# outside. If it passes [NII] the way SHASSA's 3.2 nm filter does (0.375 of [NII]/H-alpha, Frew et al. 2013), the
+# layer's "H-alpha" reads high by 1 + 0.375 [NII]/H-alpha and every ratio to it low by the same factor. Each
+# expected range below therefore runs from the published value divided by that factor up to the published value.
 RATIOS = [
-    ("m42", "oiii", ("annulus", 83.82, -5.39, 4.0, 10.0), (0.4, 1.3),
-     "observed [OIII]5007/H-alpha outside the Huygens region; 5007/H-beta 2 - 3.5 with H-alpha/H-beta 3.0 - 3.7 "
-     "(Baldwin+ 1991; O'Dell & Harris 2010: falling outwards) - range from memory of those papers"),
-    ("m27", "oiii", ("disc", 299.9016, 22.721, 4.5), (2.3, 4.2),
-     "integrated 5007/H-beta 11 - 12, H-alpha/H-beta 3.0 (c about 0.05 - 0.1) = 3.6 - 4.0; down to 2.3 because the "
-     "3.5 nm H-alpha filter passes part of M27's strong [NII] - range from memory"),
-    ("veil", "oiii", ("bright", 0.25), (0.5, 6.0),
-     "radiative filaments of the Cygnus Loop: 5007/H-alpha from below 1 to about 6 where the recombination zone "
-     "is incomplete (Fesen, Blair & Kirshner 1982; Raymond+ 1988) - range from memory"),
-    ("veil", "sii", ("bright", 0.25), (0.4, 1.5),
-     "shock-heated gas: [SII]6716+6731/H-alpha above 0.4 (the supernova-remnant criterion, Mathewson & Clarke 1973)"),
-    ("jellyfish", "sii", ("bright", 0.25), (0.4, 1.5),
-     "IC 443 filaments: 0.5 - 1.4 (Fesen 1984, as quoted in arXiv:2406.05507)"),
-    ("m42", "oiii", ("annulus", 83.82, -5.39, 2.0, 4.0), (0.4, 1.3),
-     "the same, closer in (the Huygens region itself clips in H-alpha: about 0.85 is expected there)"),
-    ("m42", "sii", ("annulus", 83.82, -5.39, 4.0, 10.0), (0.02, 0.4),
-     "photoionised gas: [SII]/H-alpha below 0.4, a few percent in the bright Orion nebula"),
-    ("rosette", "sii", ("bright", 0.25), (0.02, 0.4), "photoionised gas: below 0.4"),
-    ("north_america", "sii", ("bright", 0.25), (0.02, 0.4), "photoionised gas: below 0.4"),
+    ("m42", "oiii", ("box", 83.82, -5.39, 2.5, 3.0), (0.833 / (1 + 0.375 * 0.252), 0.833),
+     "0.833 observed, integrated over a 5' x 6' mosaic on the Trapezium, [NII]/H-alpha 0.252 (Sanchez et al. 2007, "
+     "A&A 465, 207, Tables 1 and 3); 0.84 in a 97\" box (Weilbacher et al. 2015, Table 4)"),
+    ("m42", "sii", ("box", 83.82, -5.39, 2.5, 3.0), (0.034 / (1 + 0.375 * 0.252), 0.034),
+     "0.034 observed in the same mosaic (Sanchez et al. 2007, Table 3)"),
+    ("m42", "oiii", ("annulus", 83.82, -5.39, 4.0, 10.0), (0.0, 0.833),
+     "no number found for 4 - 10': the ratio falls outwards (O'Dell & Harris 2010), so below the inner 0.83"),
+    ("m27", "oiii", ("disc", 299.9016, 22.721, 4.5), (11.06 / 3.07 / (1 + 0.375 * 1.29), 11.06 / 2.62),
+     "one slit: 5007/H-beta 11.06, H-alpha/H-beta 2.62, [NII]6584/H-alpha 0.97 (Acker et al. 1992, VizieR V/84); "
+     "mean H-alpha/H-beta 3.07 over seven positions (Barker 1984). Not an integrated value"),
+    ("m27", "sii", ("disc", 299.9016, 22.721, 4.5), (0.17 / (1 + 0.375 * 1.29), 0.17),
+     "the same slit: ([SII]6717 + 6731)/H-alpha 0.17, both lines flagged uncertain (Acker et al. 1992)"),
+    ("veil", "oiii", ("bright", 0.5), (1.65 / (1 + 0.375 * 1.18), 2.13),
+     "radiative filaments, observed: 1.65 (23 spectra, Raymond et al. 2020, Table 1) and 2.13 (XA 'cusp', Sankrit "
+     "et al. 2014, Table 2); [NII]/H-alpha 1.1 - 1.2. Single bright positions, the layer value is a region mean"),
+    ("veil", "sii", ("bright", 0.5), (0.76 / (1 + 0.375 * 1.18), 0.835),
+     "the same spectra: 0.835 (Raymond et al. 2020) and 0.76 (Sankrit et al. 2014)"),
+    ("jellyfish", "sii", ("bright", 0.25), (0.4, 1.4),
+     "IC 443 filaments: 0.5 - 1.4 (Fesen 1984, as quoted in arXiv:2406.05507); above 0.4 marks shocked gas"),
+    ("rosette", "sii", ("bright", 0.25), (0.02, 0.4), "photoionised gas: below 0.4 (no published value looked up)"),
+    ("north_america", "sii", ("bright", 0.25), (0.02, 0.4), "photoionised gas: below 0.4 (no published value looked up)"),
 ]
 
 
@@ -275,34 +282,76 @@ def region_mask(L, e, region):
     r = np.hypot(xx - col, yy - row) * e["scale_arcsec"] / 60.0
     if region[0] == "disc":
         return r <= region[3]
+    if region[0] == "box":                            # half-widths in arcmin along RA and Dec
+        return (np.abs(xx - col) * e["scale_arcsec"] / 60.0 <= region[3]) & \
+               (np.abs(yy - row) * e["scale_arcsec"] / 60.0 <= region[4])
     return (r >= region[3]) & (r <= region[4])
 
 
 def check_ratios(L):
-    print("[4] line ratios of the layers (sum of line / sum of H-alpha above each line's background; 16-50-84% of "
-          "the per-pixel ratio after 3 px smoothing)")
+    print("[4] line ratios of the layers, in ENERGY as the spectra are published (the Rayleigh ratio times "
+          "lambda(H-alpha) / lambda(line): x %.3f for [OIII], x %.3f for [SII]); sum of line / sum of H-alpha above "
+          "each line's background; 16-50-84%% of the per-pixel ratio after 3 px smoothing" % (
+              L.rayleigh_to_watts("oiii") / L.rayleigh_to_watts("halpha"),
+              L.rayleigh_to_watts("sii") / L.rayleigh_to_watts("halpha")))
     for oid, line, region, (lo, hi), note in RATIOS:
         if oid not in L.entries or line not in L.entries[oid]["lines"]:
             print("    %-14s %s not built" % (oid, line))
             continue
         e = L.entries[oid]
         m = region_mask(L, e, region)
+        k = L.rayleigh_to_watts(line) / L.rayleigh_to_watts("halpha")
         ha = L.image(oid, "halpha") - e["lines"]["halpha"]["background_R"]
-        ln = L.image(oid, line) - e["lines"][line]["background_R"]
+        ln = (L.image(oid, line) - e["lines"][line]["background_R"]) * k
         clip = ""
+        with_clip = float(np.nansum(ln[m]) / np.nansum(ha[m]))
         if e["lines"]["halpha"]["clips"] or e["lines"][line]["clips"]:
             pk = max(np.nanmax(L.image(oid, "halpha")) * 0.97 if e["lines"]["halpha"]["clips"] else np.inf, 0)
             pl = np.nanmax(L.image(oid, line)) * 0.97 if e["lines"][line]["clips"] else np.inf
             sat = (L.image(oid, "halpha") >= pk) | (L.image(oid, line) >= pl)
             m &= ~ndimage.binary_dilation(sat, iterations=2)
-            clip = " (clipped pixels left out)"
+            clip = " (clipped pixels left out; %.2f with them)" % with_clip
         ratio = float(np.nansum(ln[m]) / np.nansum(ha[m]))
         pr = ndimage.gaussian_filter(np.nan_to_num(ln), 3.0)[m] / np.maximum(ndimage.gaussian_filter(np.nan_to_num(ha), 3.0)[m], 1e-6)
         p16, p50, p84 = np.percentile(pr, [16, 50, 84])
         label = {"oiii": "[OIII]/Ha", "sii": "[SII]/Ha"}[line]
-        print("    %-14s %-9s %-8s %.2f  (pixels %.2f / %.2f / %.2f; %d px)  expected %.2f - %.2f  %s%s" % (
+        print("    %-14s %-9s %-8s %.3f  (pixels %.2f / %.2f / %.2f; %d px)  expected %.3f - %.3f  %s%s" % (
             oid, label, region[0], ratio, p16, p50, p84, int(m.sum()), lo, hi,
             "ok" if lo <= ratio <= hi else "OUTSIDE", clip))
+        print("        %s" % note)
+    check_apertures(L)
+
+
+# Surface brightness in a published aperture, erg s^-1 cm^-2 arcsec^-2: (object, RA, Dec, half-width arcsec,
+# {line: value}, citation). Weilbacher et al. (2015, A&A 582, A114) Table 4, MUSE: H-beta 1.623e-13 in a 96.8"
+# box 4" south of theta1 Ori C, H-alpha 3.358, [OIII] 5007 2.813, [SII] 6716 0.057 and 6731 0.071 of H-beta
+# (observed, not dereddened). Baldwin et al. 1991 and O'Dell & Harris 2010 give 1.73e-13 and 1.90e-13 for H-beta.
+APERTURES = [
+    ("m42", 83.8186, -5.3897 - 4.0 / 3600.0, 48.4,
+     {"halpha": 1.623e-13 * 3.358, "oiii": 1.623e-13 * 2.813, "sii": 1.623e-13 * (0.057 + 0.071)},
+     "Weilbacher et al. 2015, Table 4 (MUSE, 96.8\" box 4\" south of theta1 Ori C, observed)"),
+]
+
+
+def check_apertures(L):
+    print("    surface brightness in a published aperture (layer / published; the layer's H-alpha includes part of [NII])")
+    for oid, ra, dec, half, ref, note in APERTURES:
+        if oid not in L.entries:
+            continue
+        e = L.entries[oid]
+        col, row = nl.sky_to_layer_pixel(e, ra, dec)
+        h = int(round(half / e["scale_arcsec"]))
+        r, c = int(round(float(row))), int(round(float(col)))
+        for line, sb in ref.items():
+            if line not in e["lines"]:
+                continue
+            img = L.image(oid, line)
+            box = img[r - h:r + h + 1, c - h:c + h + 1]
+            pub = sb * 1e-3 / L.rayleigh_to_watts(line)                    # erg s^-1 cm^-2 -> W m^-2 -> Rayleighs
+            flat = float((box >= 0.97 * np.nanmax(img)).mean()) if e["lines"][line]["clips"] else 0.0
+            print("    %-14s %-7s layer %7.1f kR  published %6.1f kR  ratio %5.2f%s" % (
+                oid, line, np.nanmean(box) / 1e3, pub / 1e3, np.nanmean(box) / pub,
+                "  (%.0f%% of the box on the layer's plateau)" % (100 * flat) if flat else ""))
         print("        %s" % note)
 
 
@@ -366,7 +415,13 @@ def main():
         objs = {o["id"]: o for o in json.load(f)["objects"]}
     print("%d objects built, %d not built (%s)" % (len(L.manifest["layers"]), len(L.manifest["not_built"]),
                                                     ", ".join(e["id"] for e in L.manifest["not_built"]) or "-"))
-    ok = check_roundtrip(L)
+    import re
+    with open(os.path.join(ROOT, "data", "dso_catalog.json"), encoding="utf-8") as f:
+        cat_ids = set(re.findall(r'\{"id":"([^"]+)"', f.read()))
+    missing = [(o["id"], c) for o in objs.values() for c in o["catalog"] if c not in cat_ids]
+    print("[0] the list: %d objects, catalogue ids missing from data/dso_catalog.json: %s" % (len(objs), missing or "none"))
+    ok = not missing
+    ok &= check_roundtrip(L)
     ok &= check_wcs(L, objs)
     check_flux(L)
     check_ratios(L)

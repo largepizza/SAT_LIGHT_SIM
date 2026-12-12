@@ -38,7 +38,7 @@ PIPELINE ("a calibrated survey sets the absolute scale, a higher-resolution imag
   5. Stars, pass 2 (blind detection, confirmed): the app also draws faint stars statistically below G 12, so
      residuals of fainter stars would be counted twice as well. Compact roundish outliers are detected with no
      catalogue, and refilled only where a Gaia G 12 - 15 star can have left them (see blind_point_sources: on
-     shape alone the detector eats real knots).
+     shape alone the detector eats real knots), or, for a hole in [OIII] / [SII], where H-alpha has no hole.
   6. Per line the manifest records the fit (slope, offset, RMS, pixels), clipping (plateau area and its flux
      fraction), both star passes' counts, the noise floor and the background.
 
@@ -342,7 +342,7 @@ def star_limit_map(shape, xs, ys, mags, radius=2):
     return lim
 
 
-def blind_point_sources(img, floor, star_lim, sigma_cut=6.0, max_area=24, max_extent=7):
+def blind_point_sources(img, floor, star_lim, sigma_cut=6.0, max_area=24, max_extent=7, halpha_holes=None):
     """Blind pass: the detection uses no catalogue (a compact, roundish residual of either sign that stands out
     of a 7x7 median by sigma_cut local sigmas; 'local sigma' is the MAD of the residual in 32 px blocks, never
     below `floor`), but a detection is refilled only where a faint star (Gaia G 12 - 15) can have left it: its
@@ -351,21 +351,39 @@ def blind_point_sources(img, floor, star_lim, sigma_cut=6.0, max_area=24, max_ex
     of its H-alpha (2026-12-12), because a planetary's knots look exactly like star residuals; position alone
     still takes 1.2% (a tenth of that field lies within 2 px of a G < 15 star); and the survey's continuum
     image cannot confirm either (it is star-subtracted and contains the nebula).
-    Returns (image, report)."""
+    Holes in [OIII] and [SII] have a second way in (`halpha_holes`, the mask of H-alpha's own compact holes):
+    a compact HOLE with no hole in H-alpha at the same place is refilled without a star. Dust dims every line, so
+    a real globule shows in H-alpha too, at the best signal; a hole in one line only is a subtraction artifact
+    of a star too red for Gaia G < 15 (three quarters of the holes of M16's [SII]).
+    Returns (image, report, mask of this image's compact holes)."""
     lab, keep, res = compact_mask(img, floor, sigma_cut, max_area, max_extent)
     nlab = int(keep.sum())
     on_star = np.zeros(len(keep), bool)
+    n_lone = 0
     if nlab:
         idx = np.arange(1, len(keep))
         pos = ndimage.maximum_position(np.abs(res), lab, idx)           # each detection's peak pixel
         py, px = np.array(pos, int).T
         amp = np.abs(res[py, px])
         on_star[1:] = (star_lim[py, px] > 0.0) & (amp <= star_lim[py, px])
+        hole = np.zeros(len(keep), bool)
+        hole[1:] = res[py, px] < 0.0
+        hole &= keep
+        hole_mask = ndimage.binary_dilation(hole[lab], iterations=2)
+        if halpha_holes is not None:
+            lone = np.zeros(len(keep), bool)
+            lone[1:] = ~halpha_holes[py, px]
+            lone &= hole & ~on_star
+            n_lone = int(lone.sum())
+            on_star |= lone
+    else:
+        hole_mask = np.zeros(img.shape, bool)
     on_star &= keep
     mask = on_star[lab]
     kept = int(on_star.sum())
     out = img
-    rep = {"compact_detections": nlab, "removed": kept, "kept_no_star": nlab - kept, "masked_px": 0, "flux_removed_fraction": 0.0,
+    rep = {"compact_detections": nlab, "removed": kept, "kept_no_star": nlab - kept,
+           "holes_without_halpha_hole": n_lone, "masked_px": 0, "flux_removed_fraction": 0.0,
            "abs_flux_changed_fraction": 0.0}
     if kept:
         mask = ndimage.binary_dilation(mask, iterations=1)
@@ -384,7 +402,7 @@ def blind_point_sources(img, floor, star_lim, sigma_cut=6.0, max_area=24, max_ex
         tot = float(np.abs(img).sum()) + 1e-9
         rep.update(masked_px=int(mask.sum()), flux_removed_fraction=float((img - out).sum() / tot),
                    abs_flux_changed_fraction=float(np.abs(img - out).sum() / tot))
-    return out, rep
+    return out, rep, hole_mask
 
 
 def radio_to_halpha(s_jy, nu_ghz, te=9000.0):
@@ -592,6 +610,7 @@ def build_object(obj, cache_root, float_root, out_dir, median_gain=None):
              "licence": src["licence"], "resolution_arcsec": max(src["resolution"], obj["scale"]),
              "ra": ra, "dec": dec, "width": n, "height": n, "lines": {}}
     os.makedirs(os.path.join(float_root, obj["id"]), exist_ok=True)
+    ha_holes = None
     for line, hips in src["hips"].items():
         morph, scale_deg, crpix = fetch(cache, line, hips, ra, dec, obj["fov"], n)
         if abs(crpix[0] - n / 2.0) > 1e-6 or abs(crpix[1] - n / 2.0) > 1e-6:
@@ -608,7 +627,10 @@ def build_object(obj, cache_root, float_root, out_dir, median_gain=None):
         noise = noise_floor(work)
         cat, rep_cat = remove_stars(work, xs, ys, st[:, 2], 12.0, floor=noise, px_arcsec=scale_deg * 3600.0,
                                     holes_only=bool(src.get("holes_only")))
-        out, rep_blind = blind_point_sources(cat, noise, star_lim)
+        out, rep_blind, holes = blind_point_sources(cat, noise, star_lim,
+                                                    halpha_holes=None if line == "halpha" else ha_holes)
+        if line == "halpha":
+            ha_holes = holes
         rep_blind["faint_stars"] = int(faint.sum())
         rep_blind["star_mask_fraction"] = float((star_lim > 0).mean())
         # what the blind pass did to the brightest compact structure (planetaries, M42's core)
