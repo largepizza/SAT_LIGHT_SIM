@@ -27,9 +27,14 @@ SELECTION (what is kept, and why):
   Dropped: stars, doubles, asterisms, duplicates, non-existent entries, novae, "Other".
 
 MODELS (all sizes in arcmin unless a key says arcsec; every profile integrates to the entry's V magnitude):
-  gc    King (1962, AJ 67, 471) surface density  S(r) = k [ (1+(r/rc)^2)^-1/2 - (1+(rt/rc)^2)^-1/2 ]^2,  rt = rc 10^c,
-        with Harris' rc, c; rh (Harris' half-light radius) and mu0 (Harris' central V surface brightness) are carried
-        for checks. The cluster resolves into stars through "gc_lf" (below) and the apparent V distance modulus.
+  gc    King (1962, AJ 67, 471) surface density  S(r) = k [ (1+(r/rc)^2)^-1/2 - (1+(rt/rc)^2)^-1/2 ]^2,  rt = rc 10^c.
+        Harris' rc and c belong to King (1966) dynamical models, whose profile is not this analytic one: fed straight
+        in they miss Harris' own half-light radius and central surface brightness (47 Tuc: r_h 1.97' against 3.17',
+        mu_V(0) 0.45 mag too bright). So "rc" / "c" / "rt" are the ANALYTIC profile's parameters, solved per cluster
+        to reproduce Harris' r_h and mu_V(0) at the catalogue V_t ("fit": "rh+mu0"); Harris' own values are kept as
+        "rc_h" / "c_h". Without r_h or mu_V(0), or without a root, Harris' rc and c are used as they are
+        ("fit": "harris"). The cluster resolves into stars through "gc_lf" (below) and the apparent V distance
+        modulus "dm".
   gal   Sersic bulge + exponential disc. Bulge-to-total from the Hubble stage T by Simien & de Vaucouleurs (1986,
         ApJ 302, 564, eq. 4):  dm = 0.324 x - 0.054 x^2 + 0.0047 x^3, x = T + 5, B/T = 10^(-0.4 dm). Bulge Sersic
         index by stage after Graham & Worley (2008, MNRAS 388, 1708) medians: E 4, S0 3, Sa-Sab 2.5, Sb-Sbc 2,
@@ -225,6 +230,55 @@ def solve_scale(bmag, bt, n, q_b, q_d, r25):
     return (r25 / 3.0 if bt >= 1.0 else r25 / 3.2), "fallback"
 
 
+# ------------------------------------------------------------------------------------------------ King (1962)
+def king_norm(rc, rt):
+    x = (rt / rc) ** 2
+    return math.pi * rc * rc * (math.log(1.0 + x) - 4.0 * (math.sqrt(1.0 + x) - 1.0) / math.sqrt(1.0 + x)
+                                + x / (1.0 + x))
+
+
+def king_enclosed(r, rc, rt):
+    x, xt = (min(r, rt) / rc) ** 2, (rt / rc) ** 2
+    return math.pi * rc * rc * (math.log(1.0 + x) - 4.0 * (math.sqrt(1.0 + x) - 1.0) / math.sqrt(1.0 + xt)
+                                + x / (1.0 + xt)) / king_norm(rc, rt)
+
+
+def king_rh_over_rc(c):
+    rt = 10.0 ** c
+    lo, hi = 0.0, rt
+    for _ in range(60):
+        m = 0.5 * (lo + hi)
+        if king_enclosed(m, 1.0, rt) < 0.5:
+            lo = m
+        else:
+            hi = m
+    return 0.5 * (lo + hi)
+
+
+def king_mu0(vt, rc_arcmin, c):
+    """Central surface brightness (mag/arcsec^2) of the analytic King profile of total magnitude vt."""
+    rc = rc_arcmin * 60.0
+    rt = rc * 10.0 ** c
+    return vt + 2.5 * math.log10(king_norm(rc, rt) / (1.0 - 1.0 / math.sqrt(1.0 + (rt / rc) ** 2)) ** 2)
+
+
+def king_fit(vt, rh, mu0):
+    """(rc arcmin, c) of the analytic profile with half-light radius rh (arcmin) and central brightness mu0."""
+    def f(c):
+        return king_mu0(vt, rh / king_rh_over_rc(c), c) - mu0      # falls as c grows (smaller core, brighter)
+    lo, hi = 0.3, 3.5
+    if not (f(lo) > 0.0 > f(hi)):
+        return None
+    for _ in range(50):
+        m = 0.5 * (lo + hi)
+        if f(m) > 0.0:
+            lo = m
+        else:
+            hi = m
+    c = 0.5 * (lo + hi)
+    return rh / king_rh_over_rc(c), c
+
+
 # ------------------------------------------------------------------------------------------------ globular LF
 def gc_lf_table():
     """Stars per bin per L_V,sun (RGB + subgiants + main sequence), HB and AGB counts, and the raw light sum."""
@@ -392,8 +446,14 @@ def main():
         o["v"] = g["vt"]
         if g.get("bv") is not None:
             o["bv"] = g["bv"]
+        rc_m, c_m, fit = g["rc"], g["c"], "harris"
+        if g.get("rh") and g.get("mu0") is not None:
+            kf = king_fit(g["vt"], g["rh"], g["mu0"])
+            if kf:
+                rc_m, c_m, fit = round(kf[0], 4), round(kf[1], 3), "rh+mu0"
         o["gc"] = {k: v for k, v in (
-            ("rc", g["rc"]), ("c", g["c"]), ("rt", round(g["rc"] * 10.0 ** g["c"], 3)), ("rh", g.get("rh")),
+            ("rc", rc_m), ("c", c_m), ("rt", round(rc_m * 10.0 ** c_m, 3)), ("fit", fit),
+            ("rc_h", g["rc"]), ("c_h", g["c"]), ("rh", g.get("rh")),
             ("mu0", g.get("mu0")), ("d_kpc", g.get("d_kpc")), ("feh", g.get("feh")), ("ebv", g.get("ebv")),
             ("dm", g.get("dm")), ("vhb", g.get("vhb")), ("ell", g.get("ell")), ("cc", 1 if g.get("cc") else None))
             if v is not None}
@@ -551,6 +611,11 @@ def main():
         if o["kind"] == "gal":
             fits[o["gal"]["fit"]] = fits.get(o["gal"]["fit"], 0) + 1
     print("galaxy scale fits: " + ", ".join("%s %d" % kv for kv in sorted(fits.items())))
+    gfit = {}
+    for o in objs:
+        if o["kind"] == "gc":
+            gfit[o["gc"]["fit"]] = gfit.get(o["gc"]["fit"], 0) + 1
+    print("globular King fits: " + ", ".join("%s %d" % kv for kv in sorted(gfit.items())))
     print("dropped:")
     for k, v in sorted(dropped.items(), key=lambda kv: -kv[1]):
         print("  %6d  %s" % (v, k))
