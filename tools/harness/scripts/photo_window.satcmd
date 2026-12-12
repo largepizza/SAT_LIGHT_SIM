@@ -1,0 +1,174 @@
+# Photo mode's window, end to end (2026-12-12, docs/subsystems/photo-mode.md "The photo mode window"): opened by
+# its HUD button with nothing configured, two instruments picked, a short sequence, the stack, the export, the other
+# groups, a 60 s tripod exposure; then the window's default at 1920x1009 (a maximized window on a 1080p desktop: 1920x1080
+# cannot be reached there). Run with built-in settings:
+#   python tools/harness/run.py tools/harness/scripts/photo_window.satcmd --window 1024x768 --quiet
+# `python tools/harness/ui_lowres.py check <run>` checks its dumps (inside the screen, no clipped or overlapping text).
+# Read with res.py: `-c "sensor state" -g sensor.instrument.id -g sensor.tracking`, `-c "sensor cam state" -g camera.view`.
+time set 2036-11-22T03:30:00Z
+time pause
+observer lat=34.05 lon=-118.25 agl=10
+camera az=200 el=35 fov=70
+wait settle
+ui click TimePhotoModeBtn
+wait 6
+sensor state
+ui dump w01_first_open
+capture w01_first_open ui=on
+# two instruments: the wide field, then the 8-inch SCT (the list folds after a pick)
+ui click PhotoInst:1
+wait 4
+sensor state
+ui dump w02_widefield
+capture w02_widefield ui=on
+ui click PhotoInstList:0
+wait 3
+ui click PhotoInst:3
+wait 4
+sensor state
+capture w03_sct8 ui=on
+ui click PhotoInstList:0
+wait 3
+ui click PhotoInst:1
+wait 4
+# a sequence of 4 x 10 s
+ui click PhotoGrp:0
+wait 2
+ui click PhotoGrp:1
+wait 2
+ui click PhotoNumV:5
+ui type 10
+ui key enter
+wait 2
+ui click PhotoShots:1
+wait 2
+ui click PhotoNumV:6
+ui type 4
+ui key enter
+wait 2
+sensor state
+ui dump w04_sequence
+capture w04_sequence ui=on
+ui click PhotoStart:0
+wait 1
+sensor cam state
+capture w05_running ui=on
+sensor cam wait
+wait 6
+sensor cam state
+capture w06_done ui=on
+ui click PhotoView:2
+wait 4
+sensor cam state
+capture w07_stack ui=on
+# export
+ui click PhotoGrp:2
+wait 3
+ui click PhotoExport:0
+wait 30
+wait 30
+wait 30
+sensor cam state
+ui dump w08_export
+capture w08_export ui=on
+# the groups that start folded
+ui click PhotoGrp:5
+wait 2
+ui click PhotoGrp:6
+wait 2
+ui click PhotoGrp:7
+wait 2
+ui click PhotoGrp:3
+wait 2
+ui dump w09_sky_optics
+capture w09_sky_optics ui=on
+ui click PhotoGrp:7
+wait 2
+ui click PhotoGrp:3
+wait 2
+ui click PhotoGrp:4
+wait 3
+ui dump w10_sensor
+capture w10_sensor ui=on
+ui click PhotoGrp:4
+wait 2
+# a fixed tripod, 60 s, the landscape lens
+ui click PhotoGrp:0
+wait 2
+ui click PhotoInstList:0
+wait 3
+ui click PhotoInst:0
+wait 4
+ui click PhotoGrp:0
+wait 2
+ui click PhotoGrp:2
+wait 2
+ui click PhotoShots:0
+wait 2
+ui click PhotoNumV:5
+ui type 60
+ui key enter
+wait 2
+sensor state
+ui click PhotoStart:0
+wait 2
+sensor cam wait
+wait 6
+sensor state
+sensor cam state
+capture w11_landscape60_window ui=on
+capture w12_landscape60 ui=off
+ui click PhotoGrp:5
+wait 2
+ui click PhotoFinder:0
+wait 3
+sensor state
+capture w13_field_frame ui=on
+ui click PhotoFinder:0
+wait 2
+# the F key closes it; the settings then carry the photo block
+ui key f
+wait 4
+ui dump w14_closed
+get photo.instrument
+get photo.tracking
+# 1920 x 1009: the default place and size again, the groups in three states
+window 1920x1009
+ui reset photo
+ui key f
+wait 6
+ui click PhotoGrp:5
+wait 2
+ui click PhotoGrp:0
+wait 2
+ui click PhotoGrp:1
+wait 3
+ui dump w15_1080p_top
+capture w15_1080p_top ui=on
+ui click PhotoGrp:0
+wait 2
+ui click PhotoGrp:1
+wait 2
+ui click PhotoGrp:2
+wait 2
+ui click PhotoGrp:7
+wait 2
+ui click PhotoGrp:3
+wait 2
+ui click PhotoGrp:4
+wait 3
+ui dump w16_1080p_middle
+capture w16_1080p_middle ui=on
+ui click PhotoGrp:7
+wait 2
+ui click PhotoGrp:3
+wait 2
+ui click PhotoGrp:4
+wait 2
+ui click PhotoGrp:5
+wait 2
+ui click PhotoGrp:6
+wait 3
+ui dump w17_1080p_bottom
+capture w17_1080p_bottom ui=on
+ui close photo

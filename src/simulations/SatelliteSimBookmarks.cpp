@@ -318,7 +318,6 @@ void SatelliteSim::bookmarkGo(int i)
         timePaused = b.lookPaused == 1;
     obsTerrainH = cpuTerrainHeightM(obsLatDeg, obsLonDeg);
     updatePositions(b.simT, 0.0f);
-    trailClearPending = true;
     skyTaaHistValid = false; // a cut: nothing temporal may carry the last view into this one
     cv2HistoryValid = false;
     // A bookmark whose thumbnail is missing (deleted, never captured) gets one once the view has settled.

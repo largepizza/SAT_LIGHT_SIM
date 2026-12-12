@@ -317,7 +317,6 @@ bool SatelliteSim::weatherGoToCyclone(uint64_t id, int mode, std::string &msg)
                                                                           : bearingTo(standAt, lookAt)),
                       el);
     updatePositions(t);
-    trailClearPending = true;
     skyTaaHistValid = false;
     cv2HistoryValid = false;
     wxSelCyclone = c.id;
@@ -425,7 +424,6 @@ bool SatelliteSim::weatherCycloneMilestone(uint64_t id, int index, std::string &
                 landNight = true;
         }
         updatePositions(t);
-        trailClearPending = true;
         skyTaaHistValid = false;
         cv2HistoryValid = false;
         wxSelCyclone = c.id;

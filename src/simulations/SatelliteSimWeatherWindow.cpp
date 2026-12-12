@@ -576,7 +576,6 @@ bool SatelliteSim::weatherWatchTornadoOf(const wx::Storm &stIn, int mode, std::s
     aimCameraAzEl((float)az, elInit);
     for (double &bb : cv2WxBakedT) bb = -1e30;   // (the weather cube re-bakes with the storm stamped)
     updatePositions(t);
-    trailClearPending = true;
     skyTaaHistValid = false;
     cv2HistoryValid = false;
     wxRowsWall = -1e300;
@@ -727,7 +726,6 @@ void SatelliteSim::weatherTornadoFixTick()
     const glm::dvec3 to3 = te - best * glm::dot(te, best);
     aimCameraAzEl((float)glm::degrees(std::atan2(glm::dot(to3, oEast), glm::dot(to3, oNorth))), F.elDeg);
     updatePositions((double)simDayJ2000 * 86400.0 + simSecInDay);
-    trailClearPending = true;
     skyTaaHistValid = false;
     cv2HistoryValid = false;
     char b[160];
@@ -764,7 +762,6 @@ bool SatelliteSim::weatherWatchPassage(uint64_t id, std::string &msg)
     camera.fovYDeg = std::max(camera.fovYDeg, 60.0f);
     aimCameraAzEl((float)az, 6.0f);
     updatePositions(t);
-    trailClearPending = true;
     skyTaaHistValid = false;
     cv2HistoryValid = false;
     wxRowsWall = -1e300;
@@ -823,7 +820,6 @@ bool SatelliteSim::weatherGoToStorm(uint64_t id, std::string &msg, double distM,
     wxStormLastTE = te;
     wxStormLastUp = glm::normalize(oe - te * glm::dot(oe, te));
     updatePositions(t);
-    trailClearPending = true;
     skyTaaHistValid = false;
     cv2HistoryValid = false;
     wxRowsWall = -1e300;

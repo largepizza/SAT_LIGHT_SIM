@@ -296,7 +296,6 @@ bool SatelliteSim::kesslerWatchEvent(uint32_t ev, std::string &msg)
     const double days = std::floor(t0 / 86400.0);
     simDayJ2000 = (int64_t)days;
     simSecInDay = t0 - days * 86400.0;
-    trailClearPending = true;
     timePaused = false;
     timeScaleIdx = 0;
     timeDir = 1.0f;

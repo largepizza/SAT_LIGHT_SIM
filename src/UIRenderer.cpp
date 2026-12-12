@@ -2277,6 +2277,12 @@ void UIRenderer::record(VkCommandBuffer cmd, VulkanContext& ctx) {
                                *static_cast<const UIPlotCanvas*>(data));
             } else if (magic == UIPlot::kMagic) {
                 pushPlot(bb.x, bb.y, bb.width, bb.height, *static_cast<const UIPlot*>(data));
+            } else if (magic == UILines::kMagic) {
+                const UILines* ln = static_cast<const UILines*>(data);
+                for (int q = 0; q < ln->count; ++q) {
+                    const UILineSeg& sg = ln->segs[q];
+                    pushLineSegment(bb.x + sg.x0, bb.y + sg.y0, bb.x + sg.x1, bb.y + sg.y1, ln->thickness, ln->color);
+                }
             } else if (magic == UITextBlock::kMagic) {
                 const UITextBlock* tb = static_cast<const UITextBlock*>(data);
                 for (int q = 0; q < tb->quadCount; ++q) {

@@ -943,7 +943,6 @@ bool SatelliteSim::cometWatchAt(int idx, double t, double sunMaxDeg, bool fromOr
     timePaused = false;
     timeScaleIdx = 0;
     timeDir = 1.0f;
-    trailClearPending = true;
     skyTaaHistValid = false;
     cv2HistoryValid = false;
     for (double &bb : cv2WxBakedT) bb = -1e30;

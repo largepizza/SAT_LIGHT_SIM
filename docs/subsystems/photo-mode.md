@@ -14,12 +14,16 @@ Part of the subsystem notes (`docs/subsystems/`, map in `AGENTS.md` §4). Do not
   `satGainMag`, no exposure mix, no tonemap. The target holds **electrons per pixel per band**; only the
   viewfinder (`sensor_view.frag`) and `sensor png` are display-referred.
 - **It costs nothing until used.** `SatelliteSim::photo_` (`PhotoState`, defined in `SatelliteSimPhoto.h`) is
-  made by the first `sensor` harness command (`PhotoState::ensure`); its GPU objects by the first `sensor use` / `expose`. The three
+  made by the first `sensor` harness command or the first opening of the photo mode window (`PhotoState::ensure`); its
+  GPU objects by the first `sensor use` / `expose` or the window's first Start. The three
   hooks are `recordPhoto` (in `recordCompute`, after `recordSatStats`), `recordPhotoView` (the last draw of
   `recordDraw`, under the UI) and `destroyPhoto`.
-- **There is no Settings UI yet**: the harness command `sensor` (also typed in the console) is the whole
-  interface. `python tools/harness/hdoc.py sensor`.
-- The old star trails (`trail_fade.comp`, `trailAccumImg`) are untouched and independent.
+- **Two interfaces onto one state**: the photo mode window ("The photo mode window" below; the left HUD's telescope
+  button, or F) and the harness command `sensor` (also typed in the console; `python tools/harness/hdoc.py sensor`).
+  Nothing of it is in the Settings window.
+- It replaces the eye view's star trails (a decaying accumulation of the point draws: `trail_fade.comp`,
+  `trail_composite.*`, `trailAccumImg`, the Photometry tab's two sliders, removed 2026-12-12). A trail is now a fixed
+  tripod's exposure: the `landscape` instrument on Tripod tracking, which is what the window opens with.
 
 ### Files and the four seams (`SatelliteSimPhoto.h`)
 
@@ -743,6 +747,106 @@ Sun -15 degrees, time paused. Measured 2026-12-12 (30 checks, all pass):
 - Open: no dark / flat / bias calibration frames (the calibration uses the known pedestal and mean dark); no hot-pixel
   rejection; the registered stack has no coverage map (uncovered pixels take the running mean); no "star-aligned"
   measurement (registration is from the pointing only); amp glow, banding, non-linearity, cosmic rays; no UI window.
+
+### The photo mode window (`SatelliteSimPhotoWindow.cpp`, 2026-12-12)
+
+- **Opening.** The left HUD's picture group ends in the photo mode button (`TimePhotoModeBtn`, the telescope, lit
+  while the window is open) and the Photo Mode key is F (`KB_PHOTO_MODE`, slot 17, the one Star Trails had: a
+  settings file's "Star Trails" binding loads as "Photo Mode" with its key). Both call `photoWindowToggle()`;
+  `ui open photo` is the harness's way in. `photoChrome`, `winId = 16`; by default 400 px wide at the right edge and
+  min(860, H - 130, 0.8 H) tall (400 x 614 = 31 % of 1024 x 768 at UI scale 1.15; 400 x 807 = 17 % of 1920 x 1009
+  at UI scale 1.5, where the widest rows, Tracking and the View's image choice, still fit), at least 360 x 300.
+- **The window owns no simulation state.** Every control calls a `PhotoState` control method or the camera
+  (`satphoto::camera()`), and what the window shows is read back from them every frame: a `sensor set t=30` typed in
+  the console shows in the window on the next frame, and `sensor state` / `sensor cam state` are how a script checks
+  a click. `PhotoWin` (private to the .cpp, `photoWin_`) holds only what those two do not: one exposure or a
+  sequence, its subs and gap, the shutter's clock, the focuser offset and mask as last set, the viewfinder and field
+  frame switches, which groups are folded, the export's message.
+- **It still costs nothing until used.** `photoWin_` is null until the window is first built; `photoWindowTick`
+  returns at once and `photoPrefsLoad` only stores the settings' JSON. The first opening makes `PhotoState` (the
+  instrument table, no GPU object) and works the target's size out with `sizeTarget()`; the GPU side appears at the
+  first Start.
+- **The first opening** (`PhotoWin::adopt`), with nothing configured (no `sensor` command this session, no `photo`
+  block in the settings): the `landscape` instrument, the whole sensor binned (3000 x 2000 at bin 2), Tripod
+  tracking, pointed at the centre of the eye view, the instruments listed. With a `photo` block: that block over
+  those defaults. After a `sensor` command made the state: the state as it is.
+- **Groups, top to bottom**: Instrument (the chosen one's name and "Change", which unfolds the table's instruments;
+  the sensor area when the sensor is larger than 4096 px a side; aperture, focal length, field, pixel scale, sensor,
+  image size), Pointing and tracking, Exposure, Sky content, Optics and seeing, Sensor, View, Export. Sky content
+  holds the sources an exposure collects (stars, planets, satellites, sky background, extinction): the switches of later
+  sources (deep stars, deep-sky objects, the extended scene) belong there. The PSF model (pupil / Gaussian) is not
+  offered: the Gaussian is the gate's A/B, not a choice an observer has.
+- **Locked while it runs.** `busy` = an exposure is accumulating or the camera's sequence is active. What defines
+  the frame (instrument, area, pointing, roll, tracking, exposure, the sequence's numbers, the alignment) is shown as
+  plain text then; optics, noise switches, combine, view and stretch stay live (they apply to the next sub or to
+  the display).
+- **A change of instrument or tracking keeps the boresight.** `pointingNow` is read first and the pointing is set
+  again in the new mount's frame (azimuth / altitude on a tripod, RA / Dec on a tracking mount); typing one coordinate
+  of a pair keeps the stored value of the other. "Point where I am looking" takes the eye view's centre through the
+  view matrix; "Follow selected satellite" = `setTrackSat` + satellite-rate + `pointAtSat(sel, 0)`, and Satellite
+  tracking without a valid satellite refuses with a line of text.
+- **Start and Stop.** Start is always `camera().startSequence(n, gap, live)` (one exposure = one sub), so every
+  picture taken from the window passes through the camera: there is a raw frame and a stack to look at and to export.
+  "Shutter: At once" is the stepped driver (sim time does not move), "With the clock" the live one; while time is
+  paused a run on the clock says that it waits. Stop = `stopSequence()` + `PhotoState::stopExposure()`: the running
+  exposure ends with what it has (stepped: the sub-steps drawn; live: the time accumulated, `tEnd` pulled back to
+  `tLast`) and is delivered as a shorter sub. Progress reads "Sub k of n: s of t s".
+- **The viewfinder is the window's while it is open.** `photoWindowTick` sets `viewOn = switch && (exposing || done)
+  && img` every frame (an exposure's start turns `viewOn` on by itself: the switch has to hold against that), and
+  closing the window turns the viewfinder off; a run started from the window goes on unseen. Closing also saves the
+  settings.
+- **An exposure still building is shown against its own sky** (`PhotoState::liveLevels`, auto stretch only): black
+  = the analytic sky accumulated at the centre so far (`bgCenter`), white = black + 200 sqrt(black), set in
+  `recordPhotoView` (after the frame's sub-steps: set earlier in the frame they lag a stepped exposure by a batch
+  of 15 sub-steps, a sky twice the black level) while `liveLevelsWanted`, which the open window sets.
+  The target is not read back while it builds (up to 268 MB); `finishExposure`'s `autoLevels` replaces the levels
+  with the image's own. Without it the first exposure of a session showed white (levels 0 .. 1 e-).
+- **After the target changes** (instrument, sensor area) the camera's raw frame and stacks are another field's: the
+  view goes to the sensor's own image and returns to the chosen one when a run started from the window has finished
+  (`viewAfter`). "Show the stack as it builds" (a sequence only) sets the view to the live stack at Start.
+- **The field frame** (`buildPhotoFieldFrame`): while the window is open and the viewfinder is not shown, the
+  sensor's rectangle, a cross at the boresight and a tick towards image-up are drawn on the eye view through
+  `PhotoState::basisNow` (the running exposure's basis, else the one an exposure started now would begin with) and
+  `projectSkyDirToScreen`. Each edge is 24 pieces so that a part behind the eye can be dropped, clipped to the
+  screen: at most 100 segments in one `UILines` element (ui.md) under the windows, nothing built when not drawn. A
+  field wider than the eye's view shows only the cross. Geometric directions, as the sensor's own: the eye view's
+  refraction is not applied (under 0.1 degrees above 10 degrees of altitude).
+- **Nothing is written until Export.** The window makes the session with `saveSubs` off ("Save each sub as it is
+  taken" in the Export group turns it on), and the frame hook makes the sequence's folder only when it saves subs
+  (`runExport` / `writeFile` make it otherwise). Export = `camera().exportAll()`: the stack, the rejected-light map,
+  the truth sidecar and the last raw sub; the window then shows the count and `exports/photo/<folder>`. With the
+  switch off the earlier raw subs of a sequence are not in the export (they were never encoded).
+- **Hot pixels** are a switch, not the instrument's: 0.02 % of the pixels at 20 e-/s (`kHotFraction`, `kHotEPerS`),
+  representative of an uncooled CMOS sensor.
+- **Settings: the `photo` block** (`photoPrefsJson` / `photoPrefsLoad`, called by `buildSettingsJson` /
+  `applySettingsJson`): `instrument`, `mode` (`window` | `binned`), `tracking`, `pointing` (`frame` `azalt` |
+  `radec`, `az`, `alt`, `ra`, `dec`, `roll`), `exposure_s`, `sequence`, `subs`, `gap_s`, `live`, `live_stack`,
+  `seeing_arcsec`, `focus_offset_um`, `mask` (`none` | `bahtinov`), `shot_noise`, `read_noise`, `hot_pixels`,
+  `combine`, `kappa`, `align`, `save_subs`, `view`, `viewfinder`, `field_frame`, `stretch_auto`, `black`, `white`,
+  `beta`, `stars`, `planets`, `satellites`, `sky`, `extinction`. Before the window is first opened the block is kept
+  as loaded and written back unchanged (no block loaded = none written, and `get photo` has nothing); after, it is
+  the live state. Only the keys present are applied, so a file without the block, or with part of it, loads. The
+  tracked satellite is not kept (a roster index means nothing next session): `tracking: sat` loads as equatorial.
+  What defines the frame is skipped while an exposure runs.
+- **Ids for scripts** (`ui click <Id>:<index>`): `TimePhotoModeBtn`; `PhotoGrp:<g>` the group headers (0
+  instrument, 1 pointing, 2 exposure, 3 optics, 4 sensor, 5 view, 6 export, 7 sky content); `PhotoInstList:0` then
+  `PhotoInst:<i>`; `PhotoArea` / `PhotoTrack` / `PhotoShots` / `PhotoClock` / `PhotoMask` / `PhotoCombine` /
+  `PhotoAlign` / `PhotoView` `:<option>`; the switches `PhotoFrameOn`, `PhotoLiveStack`, `PhotoStars`,
+  `PhotoPlanets`, `PhotoSats`, `PhotoSkyOn`, `PhotoExt`, `PhotoShot`, `PhotoRead`, `PhotoHot`, `PhotoFinder`,
+  `PhotoAuto`, `PhotoSaveSubs` `:0`; the buttons `PhotoPointHere`, `PhotoFollowSat`, `PhotoStart`, `PhotoStop`,
+  `PhotoRecombine`, `PhotoExport` `:0`; a number is `PhotoNumV:<n>` (click, `ui type`, `ui key enter`) with
+  `PhotoMinus` / `PhotoPlus:<n>` (0 az, 1 alt, 2 RA, 3 Dec, 4 roll, 5 exposure, 6 subs, 7 gap, 8 seeing, 9 focus, 10
+  kappa, 11 black, 12 white, 13 stretch). A row scrolled out of the window cannot be clicked: fold the groups above
+  it first. `tools/harness/ui_lowres.py` has the window as its `photo` view.
+- **Checked (2026-12-12, RTX 3070 Ti, Release).** `tools/harness/scripts/photo_window.satcmd` drives the window end
+  to end in one launch (160 commands, 21 s): the HUD button's first opening (landscape, fixed, binned), two
+  instruments, a 4 x 10 s sequence, the stack, the export (4 files), every group, a 60 s tripod exposure, F, then
+  1920 x 1009; each click is followed by `sensor state` / `sensor cam state`. `ui_lowres.py check` passes on its
+  dumps and on the `photo` view at the five sizes (310 views, no failure). "Combine again" on 6 x 5 s wide-field
+  subs with satellites crossing: clip threshold 3 to 1.5 moves the rejected light from 1.2297e8 to 1.2353e8 e-,
+  and Mean puts it back in the stack (mean 1995.9 to 1999.1 e-/px). A settings file with a `photo` block, the three
+  old trail keys and a "Star Trails" binding on J loads: the block is applied at the first opening, the keys are
+  ignored, J opens the window.
 
 ### The gate (`tools/harness/sensor_gate.py`)
 

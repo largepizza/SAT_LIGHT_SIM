@@ -248,6 +248,20 @@ void SatelliteSim::PhotoState::autoLevels()
     }
 }
 
+// The levels of an exposure still building (the window's viewfinder, per frame, from recordPhotoView): the target
+// cannot be read back every frame, so black is the analytic sky accumulated at the centre so far and white the same
+// photon-noise span autoLevels uses. finishExposure's autoLevels replaces them with the image's own.
+void SatelliteSim::PhotoState::liveLevels()
+{
+    if (!autoStretch || !exposing) return;
+    for (int b = 0; b < 3; ++b)
+    {
+        const float sky = (float)std::max(bgCenter[bands() == 1 ? 0 : b], 0.0);
+        black[b] = sky;
+        white[b] = sky + 200.0f * std::sqrt(std::max(sky, 1.0f));
+    }
+}
+
 nlohmann::json SatelliteSim::PhotoState::stateJson(SatelliteSim &sim) const
 {
     (void)sim;
@@ -541,6 +555,33 @@ SatelliteSim::PhotoState::PointingNow SatelliteSim::PhotoState::pointingNow(Sate
     return p;
 }
 
+// basisAt for an exposure that has not begun: begin()'s boresight and basisAt()'s up, at the sim's time.
+Basis SatelliteSim::PhotoState::basisNow(SatelliteSim &sim) const
+{
+    const double tNow = (double)sim.simDayJ2000 * 86400.0 + sim.simSecInDay;
+    if (exposing) return basisAt(live ? std::clamp(tNow, t0, tEnd) : t0);
+    const glm::dvec3 u = glm::normalize(glm::dvec3(sim.obsDir));
+    const ObsFrame f = obsFrameAt(u, sim.followActive ? sim.followRadiusM : (double)sim.obsEyeRadiusM(), tNow);
+    glm::dvec3 z;
+    const bool onSat = tracking == 3 && trackingValid(sim);
+    if (onSat) z = glm::normalize(satOrbitStateAt(sim.orbitElemsOf(sim.satOrbits[(size_t)trackSat]), tNow).posEci - f.obsEci);
+    else if (pointRaDec) z = raDecDir(ra, dec);
+    else
+    {
+        const double a = az * kRadP, h = alt * kRadP;
+        z = f.ex * (std::sin(a) * std::cos(h)) + f.ey * (std::cos(a) * std::cos(h)) + f.ez * std::sin(h);
+    }
+    // (satellite-rate without a satellite runs as equatorial: begin)
+    const glm::dvec3 upRef = (tracking == 2 || (tracking == 3 && !onSat)) ? glm::dvec3(0.0, 0.0, 1.0) : f.ez;
+    glm::dvec3 x = glm::cross(z, upRef);
+    if (glm::length(x) < 1e-9) x = glm::cross(z, f.ey);
+    if (glm::length(x) < 1e-9) x = glm::dvec3(1.0, 0.0, 0.0);
+    x = glm::normalize(x);
+    const glm::dvec3 y = glm::cross(x, z);
+    const double c = std::cos(roll * kRadP), s = std::sin(roll * kRadP);
+    return Basis{x * c + y * s, y * c - x * s, z};
+}
+
 void SatelliteSim::PhotoState::setTracking(int m) { tracking = std::clamp(m, 0, 3); }
 void SatelliteSim::PhotoState::setTrackSat(int idx) { trackSat = idx; }
 bool SatelliteSim::PhotoState::trackingValid(const SatelliteSim &sim) const
@@ -579,6 +620,20 @@ bool SatelliteSim::PhotoState::startExposure(SatelliteSim &sim, VulkanContext &c
     if (img == VK_NULL_HANDLE) return false;
     begin(sim, liveRun);
     return true;
+}
+
+// recordPhoto starts no further sub-step: a live run's end is now (what it has integrated), a stepped run's last
+// sub-step is the last one handed out. The frame then completes as any other (its exposure time is accS).
+void SatelliteSim::PhotoState::stopExposure()
+{
+    if (!exposing) return;
+    if (live) tEnd = std::max(t0, std::min(tEnd, tLast));
+    else
+    {
+        nSub = nextSub;
+        tEnd = std::min(tEnd, t0 + (double)nextSub * subStepS);
+    }
+    nextSub = nSub;
 }
 
 void SatelliteSim::PhotoState::finishExposure(SatelliteSim &sim, VulkanContext &ctx)

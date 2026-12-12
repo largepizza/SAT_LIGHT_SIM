@@ -40,7 +40,7 @@ static constexpr int kIconPause = 3;      // pixel--pause.png
 static constexpr int kIconPlay = 4;       // pixel--play.png
 static constexpr int kIconSettings = 5;   // pixel--settings.png
 static constexpr int kIconCamera = 6;     // pixel--camera.png — UC6 screenshot button
-static constexpr int kIconStarTrails = 7; // pixel--star-trails.png — long-exposure trail toggle
+static constexpr int kIconPhotoMode = 7;  // pixel--telescope.png — photo mode (the slot the star trails icon had)
 static constexpr int kIconEye = 8;        // pixel--eye.png — follow mode (fly to the satellite)
 static constexpr int kIconSelect = 9;     // pixel--crosshair.png — view/select the satellite's model
 static constexpr int kIconTrace = 10;     // pixel--trace.png — "Trace pass" (magnitude over the pass)
@@ -492,7 +492,6 @@ void SatelliteSim::setObserverLatLon(double latDeg, double lonDeg)
     lonDeg = std::remainder(lonDeg, 360.0);
     adjustLon((float)std::remainder(lonDeg - (double)obsLonDeg, 360.0));
     obsTerrainH = cpuTerrainHeightM(obsLatDeg, obsLonDeg);
-    trailClearPending = true;
 }
 
 bool SatelliteSim::setLatLonFromText(const std::string &text, bool isLat)
@@ -600,7 +599,6 @@ bool SatelliteSim::setSimTimeFromText(const std::string &text)
     const double whole = std::floor(t / 86400.0);
     simDayJ2000 = (int64_t)whole;
     simSecInDay = t - whole * 86400.0;
-    trailClearPending = true;
     skyTaaHistValid = false; // a jump: nothing temporal may carry the old moment over
     cv2HistoryValid = false;
     return true;
@@ -641,7 +639,7 @@ void SatelliteSim::loadUiIcons(UIRenderer &ui)
             "assets/icons/ui/pixel--play.png",
             "assets/icons/ui/pixel--settings.png",
             "assets/icons/ui/pixel--camera.png",
-            "assets/icons/ui/pixel--star-trails.png",
+            "assets/icons/ui/pixel--telescope.png",
             "assets/icons/ui/pixel--eye.png",
             "assets/icons/ui/pixel--crosshair.png",
             "assets/icons/ui/pixel--trace.png",
@@ -729,6 +727,7 @@ void SatelliteSim::buildUI(float dt, UIRenderer &ui)
     harnessTick();
     if (ctx_) photoPoll(*ctx_); // photo mode: finish exposures, run sequences (SatelliteSimPhotoExport.cpp)
     if (ctx_) photoScenePoll(*ctx_); // ... and the scene renders an exposure waits for (SatelliteSimPhotoSceneHook.cpp)
+    photoWindowTick();          // ... and its window's share: the viewfinder, the export's result (SatelliteSimPhotoWindow.cpp)
     // clouds_v2.storm_unified is a specialization constant of the cloud pipelines: rebuild them when it changes.
     if (ctx_ && cv2MarchPipeline && (cv2StormUnified > 0.5f ? 1u : 0u) != cv2StormSpecBuilt)
     {
@@ -1087,6 +1086,8 @@ void SatelliteSim::buildUI(float dt, UIRenderer &ui)
     buildWeatherWindow(inp, ui);
     buildSkyEventsWindow(inp, ui);
     buildSatStatsWindow(inp, ui); // SatelliteSimSatStats.cpp
+    buildPhotoWindow(inp, ui);    // photo mode (SatelliteSimPhotoWindow.cpp)
+    buildPhotoFieldFrame(inp);    // ... and the sensor's field on the eye view while its window is open
     updateViewerView(inp, ui); // the satellite windows' shared prologue (target, drag, readouts)
     fprof::mark("ui.seg5_missions_weather");
     buildInfoWindow(inp, ui);
@@ -1132,6 +1133,8 @@ void SatelliteSim::buildUI(float dt, UIRenderer &ui)
         ui.addMouseCaptureRect(skChrome.x, skChrome.y, skChrome.w, skChrome.h);
     if (satStatsChrome.open)
         ui.addMouseCaptureRect(satStatsChrome.x, satStatsChrome.y, satStatsChrome.w, satStatsChrome.h);
+    if (photoChrome.open)
+        ui.addMouseCaptureRect(photoChrome.x, photoChrome.y, photoChrome.w, photoChrome.h);
     if (lexChrome.open)
         ui.addMouseCaptureRect(lexChrome.x, lexChrome.y, lexChrome.w, lexChrome.h);
     if (cineChrome.open)
@@ -1180,7 +1183,7 @@ void SatelliteSim::buildUI(float dt, UIRenderer &ui)
 
 // ─── buildLeftHudPanel ──────────────────────────────────────────────────────
 // Time controls: UTC clock, speed label, slower/pause|play/faster/reverse buttons, then the picture buttons
-// (screenshot, HQ photo, star trails). The windows' buttons are on the right panel (2026-10-03).
+// (screenshot, HQ photo, photo mode). The windows' buttons are on the right panel (2026-10-03).
 // Anchored to the bottom-left corner via Clay attachPoints — recomputed against
 // the actual window size every frame, so it stays stuck to the corner across
 // resizes instead of a persisted free position (dragging/pinning was tried and
@@ -1384,33 +1387,27 @@ void SatelliteSim::buildLeftHudPanel(const UIInput &inp, UIRenderer &ui)
                                                 .image = {.imageData = (void *)(intptr_t)(kIconPhoto + 1)}}) {}
             }
 
-            // ── Star Trails ───────────────────────────────────────────────────────
-            // Single consolidated control: OFF hides the trail immediately (recordDraw()'s
-            // composite draw is itself gated on trailEnabled) and ON always starts from a blank
-            // buffer (trailClearPending) — there is no separate "clear" affordance anywhere else.
-            Clay_Color trailsBg = trailEnabled ? Pal::pauseActive : (hovTrailsBtn ? Pal::btnHover : Pal::panelBgFade);
-            CLAY(CLAY_ID("TrailsBtn"), {.layout = {
-                                            .sizing = {CLAY_SIZING_FIXED(kBtnSize), CLAY_SIZING_FIXED(kBtnSize)},
-                                            .childAlignment = {.x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER}},
-                                        .backgroundColor = trailsBg,
-                                        .cornerRadius = CLAY_CORNER_RADIUS(4)})
+            // ── Photo mode (SatelliteSimPhotoWindow.cpp; where the old Star Trails toggle sat) ──
+            // Opens / closes the photo mode window, lit while it is open. The same action as KB_PHOTO_MODE.
+            Clay_Color pmBg = photoChrome.open ? Pal::pauseActive : (hovPhotoModeBtn ? Pal::btnHover : Pal::panelBgFade);
+            CLAY(CLAY_ID("TimePhotoModeBtn"), {.layout = {
+                                                   .sizing = {CLAY_SIZING_FIXED(kBtnSize), CLAY_SIZING_FIXED(kBtnSize)},
+                                                   .childAlignment = {.x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER}},
+                                               .backgroundColor = pmBg,
+                                               .cornerRadius = CLAY_CORNER_RADIUS(4)})
             {
                 bool n = Clay_Hovered();
-                sndRollover(n, hovTrailsBtn);
+                sndRollover(n, hovPhotoModeBtn);
                 sndClick(n, inp.lmbPressed);
                 if (n && inp.lmbPressed)
-                {
-                    trailEnabled = !trailEnabled;
-                    if (trailEnabled)
-                        trailClearPending = true; // always start a fresh exposure on enable
-                }
-                hovTrailsBtn = n;
-                static char tip[40];
-                snprintf(tip, sizeof(tip), tx(Txt::FmtStarTrails), keyDisplayName(keybindings[KB_TOGGLE_TRAILS].key));
+                    photoWindowToggle();
+                hovPhotoModeBtn = n;
+                static char tip[48];
+                snprintf(tip, sizeof(tip), tx(Txt::FmtPhotoMode), keyDisplayName(keybindings[KB_PHOTO_MODE].key));
                 ui.tooltip(inp, n, tip, fs(11));
-                CLAY(CLAY_ID("TrailsIcon"), {.layout = {
-                                                 .sizing = {CLAY_SIZING_FIXED(kIconSize), CLAY_SIZING_FIXED(kIconSize)}},
-                                             .image = {.imageData = (void *)(intptr_t)(kIconStarTrails + 1)}}) {}
+                CLAY(CLAY_ID("TimePhotoModeIcon"), {.layout = {
+                                                        .sizing = {CLAY_SIZING_FIXED(kIconSize), CLAY_SIZING_FIXED(kIconSize)}},
+                                                    .image = {.imageData = (void *)(intptr_t)(kIconPhotoMode + 1)}}) {}
             }
 
             // ── Record video (SatelliteSimVideo.cpp) ───────────────────────────────────────────────────
@@ -5740,7 +5737,7 @@ void SatelliteSim::buildSettingsPhotometryTab(const UIInput &inp, UIRenderer &ui
 }
 
 // 2026-10-30 (issue 20261029_205641): the photometry slider table serves two tabs. Part 0 is the Photometry tab (how
-// satellites and point sources are drawn: exposure, brightness, sky dimming, points, bloom and glare, trails, models,
+// satellites and point sources are drawn: exposure, brightness, sky dimming, points, bloom and glare, models,
 // the Reflect beams, the bulk export); part 1 is the natural sky the Sky tab shows (the dark-sky gate, the Milky Way
 // and its zoomed star clouds, seeing). Slot ids, fold ids and settings keys are unchanged.
 void SatelliteSim::buildSettingsPhotometryRows(const UIInput &inp, UIRenderer &ui, int part)
@@ -5784,11 +5781,7 @@ void SatelliteSim::buildSettingsPhotometryRows(const UIInput &inp, UIRenderer &u
         {tx(Txt::SldTwilightAniso), &darkSkyTwilightAniso, 0.0f, 8.0f, 0.25f, "%.2f", 16},
         {tx(Txt::SldMwFadeInS), &mwFadeInTimeS, 0.0f, 120.0f, 1.0f, "%.1f", 17},
         {tx(Txt::SldMwFadeOutS), &mwFadeOutTimeS, 0.0f, 60.0f, 0.5f, "%.1f", 18},
-        // Long-exposure trail pipeline — "Long exposure trails" ON/OFF + "Clear Trail" live in the
-        // Display tab (near "Render scale"); these two gains are siblings of flareGlowGain/
-        // flareStreakGain just above, so they live in this same tab.
-        {tx(Txt::SldTrailDecayS), &trailDecaySeconds, 0.2f, 30.0f, 0.2f, "%.1f", 19},
-        {tx(Txt::SldTrailGain), &trailCompositeGain, 0.0f, 5.0f, 0.05f, "%.2f", 20},
+        // (19 / 20 were the old star trails' decay and gain, removed 2026-12-12: free slots.)
         // Datacenter flare mitigation tilt — see AttitudeMode::SunTrackingTilted (SatelliteSim.h)
         // and formatSelectedSatInfo's "Power output" readout. 0-45 deg: past ~45 deg the specular
         // lobe is pitched further from nadir than from zenith, so mitigation gains diminish while
@@ -5981,30 +5974,18 @@ void SatelliteSim::buildSettingsPhotometryRows(const UIInput &inp, UIRenderer &u
         // and its zoomed star clouds (issue 20261028_191142).
         {tx(Txt::LblMilkyWay), {39, 40, 41, 42, 44}, 5},
         {tx(Txt::LblMilkyWayStarCloudsZoomedIn), {43, 45, 46, 47, 48, 49, 50, 51, 52, 53}, 10},
-        {tx(Txt::LblStarTrails2), {19, 20}, 2},
         // Seeing: no photometry rows since 2026-11-03 (54 / 55 retired); its three sliders are drawn below.
         {tx(Txt::LblSeeingTwinkleTurbulence), {}, 0},
     };
     for (int g = 0; g < (int)(sizeof(kGroups) / sizeof(kGroups[0])); ++g)
     {
-        // Groups 4, 5, 6 and 8 (dark sky, Milky Way, its star clouds, seeing) are the Sky tab's.
-        const bool skyGroup = g == 4 || g == 5 || g == 6 || g == 8;
+        // Groups 4, 5, 6 and 7 (dark sky, Milky Way, its star clouds, seeing) are the Sky tab's.
+        const bool skyGroup = g == 4 || g == 5 || g == 6 || g == 7;
         if (skyGroup != (part == 1))
             continue;
         if (!uiFold(inp, "PhotoSec", g, kGroups[g].title))
             continue;
-        // 2026-10-28 (the settings round-up): the switches beside their sliders (the HUD's star trails button; the zoomed
-        // Milky Way had no UI).
-        if (strcmp(kGroups[g].title, tx(Txt::LblStarTrails2)) == 0)
-        {
-            bool tr = trailEnabled;
-            if (uiToggleRow(inp, ui, "PhotoTrailsOn", 0, tx(Txt::LblStarTrails), tr, tx(Txt::TipLongExposureTrailsTheHudsTrails)))
-            {
-                trailEnabled = tr;
-                if (trailEnabled)
-                    trailClearPending = true; // a fresh exposure, as the HUD button
-            }
-        }
+        // 2026-10-28 (the settings round-up): the switch beside its sliders (the zoomed Milky Way had no UI).
         if (strncmp(kGroups[g].title, "MILKY WAY STAR CLOUDS", 21) == 0)
             uiToggleRow(inp, ui, "PhotoMwZoom", 0, tx(Txt::LblMilkyWayZoomedDetail), mwZoomOn,
                         tx(Txt::TipZoomedInTheDenoisedGlowDust));
@@ -10108,8 +10089,6 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         darkSkyTwilightAniso = p.value("dark_sky_twilight_aniso", darkSkyTwilightAniso);
         mwFadeInTimeS = p.value("mw_fade_in_time_s", mwFadeInTimeS);
         mwFadeOutTimeS = p.value("mw_fade_out_time_s", mwFadeOutTimeS);
-        trailDecaySeconds = p.value("trail_decay_seconds", trailDecaySeconds);
-        trailCompositeGain = p.value("trail_composite_gain", trailCompositeGain);
         flareMitigationTiltDeg = p.value("flare_mitigation_tilt_deg", flareMitigationTiltDeg);
         constMitigation = p.value("brightness_mitigation", constMitigation); // applied by recordCompute
         if (p.contains("sat_part_occlusion"))
@@ -10182,10 +10161,8 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         windowOpacity = std::clamp(d.value("window_opacity", windowOpacity), 0.6f, 1.0f);
         int unitVal = d.value("unit_system", unitSystem == UnitSystem::Imperial ? 1 : 0);
         unitSystem = unitVal == 1 ? UnitSystem::Imperial : UnitSystem::Metric;
-        // Feature preference, not a graphics-tuning value — unconditional, not gated behind
-        // schemaMatches. trailClearPending stays true regardless (its own compiled-in default),
-        // so a trail-enabled load always starts from a blank buffer.
-        trailEnabled = d.value("trail_enabled", trailEnabled);
+        // (display.trail_enabled and photometry.trail_decay_seconds / trail_composite_gain, the old star
+        // trails' keys, are no longer read or written: a file that still carries them loads as before.)
         photoScaleSetting = std::clamp(d.value("photo_scale", photoScaleSetting), 1.0f, 4.0f);
         screenshotUiSetting = d.value("screenshot_ui", screenshotUiSetting);
         reportShotUiSetting = d.value("report_shot_ui", reportShotUiSetting);
@@ -10338,6 +10315,8 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
                 std::string act = kb["action"].get<std::string>();
                 if (act == "Leave Go To Here")
                     act = "Go To / Leave Here"; // renamed in key layout 2
+                if (act == "Star Trails")
+                    act = "Photo Mode"; // the old star trails' slot opens photo mode (2026-12-12): the saved key carries over
                 int k = kb["key"].get<int>();
                 if (keyLayoutSaved < 2 && act == "Select Satellite" && k == GLFW_KEY_T)
                     k = -1; // T is Track since key layout 2
@@ -10389,6 +10368,11 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
                     if (o != ni && keybindings[o].key >= 0 && keybindings[o].key == keybindings[ni].key)
                         keybindings[ni].key = -1;
     }
+
+    // Photo mode's window (SatelliteSimPhotoWindow.cpp): kept as loaded until the window is first opened (a file
+    // without the block leaves it "nothing configured"), applied to the live state once it has been.
+    if (j.contains("photo"))
+        photoPrefsLoad(j["photo"], isPatch);
 
     if (j.contains("constellations"))
     {
@@ -11245,8 +11229,6 @@ nlohmann::json SatelliteSim::buildSettingsJson()
         {"dark_sky_twilight_aniso", darkSkyTwilightAniso},
         {"mw_fade_in_time_s", mwFadeInTimeS},
         {"mw_fade_out_time_s", mwFadeOutTimeS},
-        {"trail_decay_seconds", trailDecaySeconds},
-        {"trail_composite_gain", trailCompositeGain},
         {"flare_mitigation_tilt_deg", flareMitigationTiltDeg},
         {"brightness_mitigation", constMitigation},
         {"sat_part_occlusion", satPartOcclusion},
@@ -11292,8 +11274,7 @@ nlohmann::json SatelliteSim::buildSettingsJson()
         {"video_fps", videoFpsSetting},
         {"video_scale", videoScaleSetting},
         {"video_sound", videoSoundSetting},
-        {"photo_frames", photoSettleFrames},
-        {"trail_enabled", trailEnabled}};
+        {"photo_frames", photoSettleFrames}};
     if (settingsChrome.x >= 0.0f)
     {
         j["display"]["win_x"] = settingsChrome.x;
@@ -11850,6 +11831,10 @@ nlohmann::json SatelliteSim::buildSettingsJson()
     j["controls"]["invert_pad_x"] = invertPadX;
     j["controls"]["invert_pad_y"] = invertPadY;
     j["controls"]["mouse_sensitivity"] = mouseSensMul;
+
+    // Photo mode's window: written once it has been opened (or was configured by an earlier session).
+    if (nlohmann::json pj = photoPrefsJson(); !pj.is_null())
+        j["photo"] = std::move(pj);
 
     // Every roster set's entries (the roster holds one set's; the others keep their state in the definitions).
     nlohmann::json constArr = nlohmann::json::array();

@@ -654,6 +654,9 @@ struct SatelliteSim::PhotoState
         double ra, dec, az, alt; // deg
     };
     PointingNow pointingNow(SatelliteSim &sim) const; // the boresight both ways at the sim's time
+    // The sensor's axes at the sim's time: the running exposure's while one runs, else what an exposure started now
+    // would begin with (the pointing, the tracking mode's up, the roll; satellite-rate: towards its satellite).
+    satphoto::Basis basisNow(SatelliteSim &sim) const;
     void setTracking(int mode);                    // 0 fixed, 1 alt-az, 2 equatorial, 3 satellite-rate (needs setTrackSat)
     void setTrackSat(int idx);
     bool trackingValid(const SatelliteSim &sim) const; // false: satellite-rate without a roster satellite
@@ -664,11 +667,16 @@ struct SatelliteSim::PhotoState
     void addTestStar(double raDeg, double decDeg, double mag, double bv);
     void clearTestStars();
     bool startExposure(SatelliteSim &sim, VulkanContext &ctx, bool liveRun); // stepped or live; false: no float32 target
+    // Ends the exposure in progress with what it has accumulated: no further sub-step starts, the frame completes
+    // (done, then the hooks) once the queued light has landed. Nothing happens when no exposure runs.
+    void stopExposure();
     void finishExposure(SatelliteSim &sim, VulkanContext &ctx); // once `done`: the frame hooks, then the auto levels
     bool setView(SatelliteSim &sim, VulkanContext &ctx, bool on); // the viewfinder
     void viewOff(VulkanContext &ctx);              // view off and the CPU copy freed
     bool clearExposure(SatelliteSim &sim, VulkanContext &ctx);
     void stretchAuto(VulkanContext &ctx);
+    void liveLevels();                             // auto stretch while exposing: levels from the analytic sky so far (no read-back)
+    bool liveLevelsWanted = false;                 // recordPhotoView calls liveLevels (the window's viewfinder, set per frame)
     void setStretch(float blackE, float whiteE);   // all bands; auto off
     void setBeta(double b);                        // the asinh stretch, clamped 0 .. 1e6
     // The PSF (SatelliteSimPhotoPsf.cpp). Each call records a setting; the kernels follow on another thread:

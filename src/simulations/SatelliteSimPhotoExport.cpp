@@ -1267,7 +1267,10 @@ void SatelliteSim::photoPoll(VulkanContext &ctx)
                 std::error_code ec;
                 for (int k = 2; std::filesystem::exists(dir, ec) && k < 10000; ++k)
                     dir = base / (utcStamp(F.t0J2000S, true) + "_" + std::to_string(k));
-                std::filesystem::create_directories(dir, ec);
+                // Made now only when subs are written as they come (the name is then taken for the next session);
+                // otherwise the first file written makes it (writeFile, runExport), so an exposure that is never
+                // exported leaves no empty folder behind (the photo mode window's default: nothing until Export).
+                if (s.saveSubs) std::filesystem::create_directories(dir, ec);
                 C.folder = dir.generic_string();
                 C.deliverMaxMs = C.uploadMaxMs = 0.0;
                 Job r;

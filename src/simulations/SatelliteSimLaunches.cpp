@@ -10143,7 +10143,6 @@ bool SatelliteSim::launchGoToNextWhen(std::string &msg, int when, const std::str
     const double days = std::floor(tStart / 86400.0);
     simDayJ2000 = (int64_t)days;
     simSecInDay = tStart - days * 86400.0;
-    trailClearPending = true;
     timePaused = false;
     timeScaleIdx = 0;
     timeDir = 1.0f;
@@ -11131,7 +11130,6 @@ bool SatelliteSim::launchGoToNextReentry(std::string &msg, bool watch)
     const double days = std::floor(t0 / 86400.0);
     simDayJ2000 = (int64_t)days;
     simSecInDay = t0 - days * 86400.0;
-    trailClearPending = true;
     timePaused = false;
     timeScaleIdx = 0;
     timeDir = 1.0f;
@@ -11740,7 +11738,6 @@ bool SatelliteSim::launchGoToCrew(const std::string &station, const std::string 
     const double days = std::floor(tS / 86400.0);
     simDayJ2000 = (int64_t)days;
     simSecInDay = tS - days * 86400.0;
-    trailClearPending = true;
     timePaused = false;
     timeScaleIdx = 0;
     timeDir = 1.0f;
@@ -11844,7 +11841,6 @@ bool SatelliteSim::launchGoToStageEvent(std::string &msg, int ev, const std::str
         const double days = std::floor(tS / 86400.0);
         simDayJ2000 = (int64_t)days;
         simSecInDay = tS - days * 86400.0;
-        trailClearPending = true;
         timePaused = false;
         timeScaleIdx = 0;
         timeDir = 1.0f;
@@ -13479,7 +13475,6 @@ bool SatelliteSim::launchGoToKey(uint64_t key, bool moveObserver, double leadS, 
     const double days = std::floor(tStart / 86400.0);
     simDayJ2000 = (int64_t)days;
     simSecInDay = tStart - days * 86400.0;
-    trailClearPending = true;
     timePaused = false;
     timeScaleIdx = 0;
     timeDir = 1.0f;
@@ -14625,7 +14620,6 @@ bool SatelliteSim::launchGoToLanding(int which, double leadS, double distM, std:
         const double days = std::floor(tS / 86400.0);
         simDayJ2000 = (int64_t)days;
         simSecInDay = tS - days * 86400.0;
-        trailClearPending = true;
         timePaused = false;
         timeScaleIdx = 0;
         timeDir = 1.0f;
@@ -14663,7 +14657,6 @@ bool SatelliteSim::launchGoToLanding(int which, double leadS, double distM, std:
     const double days = std::floor(tS / 86400.0);
     simDayJ2000 = (int64_t)days;
     simSecInDay = tS - days * 86400.0;
-    trailClearPending = true;
     timePaused = false;
     timeScaleIdx = 0;
     timeDir = 1.0f;
@@ -15237,7 +15230,6 @@ bool SatelliteSim::launchGoToShipLanding(double leadS, double distM, double azDe
     const double days = std::floor(tS / 86400.0);
     simDayJ2000 = (int64_t)days;
     simSecInDay = tS - days * 86400.0;
-    trailClearPending = true;
     timePaused = false;
     timeScaleIdx = 0;
     timeDir = 1.0f;
@@ -16187,7 +16179,6 @@ bool SatelliteSim::missionJump(const MissionSubject &s, int dir, int index, std:
     simSecInDay = tNew - days * 86400.0;
     timeScaleIdx = 0; // at 1x: the milestone happens in front of you
     timeDir = 1.0f;
-    trailClearPending = true;
     skyTaaHistValid = false;
     cv2HistoryValid = false;
     missionAttachAt(s, tNew, sel, fol);

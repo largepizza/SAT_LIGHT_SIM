@@ -31,9 +31,9 @@ layout(set = 0, binding = 5) uniform sampler2D cloudTargetA; // a = tCloudOcclud
 layout(set = 0, binding = 6) uniform sampler2D cloudTargetB; // rgb = A_total (cloud transmittance)
 // Shared terrain/ocean depth (flare architecture overhaul added this binding for
 // flare_source.frag's own terrain test — already valid here, no descriptor changes needed).
-// Long-exposure trail follow-up: this pipeline's LIVE draw gets terrain occlusion for free from
-// the main render pass's hardware depth test, so this binding is normally unused here — only the
-// trail draw (no depth attachment of its own) sets pc.manualTerrainTest and pays for the fetch.
+// At renderScale 1.0 this pipeline gets terrain occlusion for free from the main render pass's
+// hardware depth test, so the binding is normally unused here — only a draw with
+// pc.manualTerrainTest set (renderScale < 1, see buildPointDrawPC) and the city lights pay for the fetch.
 layout(set = 0, binding = 7) uniform sampler2D sceneDepthTex;
 
 // Declares a prefix of PointDrawPC (128 bytes — see SatelliteSim.h), through the last field this
@@ -94,8 +94,7 @@ void main() {
     }
 
     // ── Terrain occlusion ─────────────────────────────────────────────────────
-    // Set by (a) the long-exposure trail draw, whose offscreen render pass has no depth attachment,
-    // and (b) the live draw at renderScale < 1.0, where the sky pass is a low-res prepass that never
+    // Set by the draw at renderScale < 1.0, where the sky pass is a low-res prepass that never
     // writes the frame's depth buffer (see buildPointDrawPC). At renderScale 1.0 the live draw
     // instead gets this for free from the hardware depth test against sat_sky.frag's gl_FragDepth.
     //
