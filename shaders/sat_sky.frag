@@ -363,6 +363,29 @@ const vec3  kSensorLampColor = vec3(1.28, 0.97, 0.47);
 #define SKY_CITY_GROUND_K 0.12
 #define SKY_NIGHT_GLOW_K  kNightGlowScale
 #endif
+// The eye's night sky in photo mode's colours (2026-12-12, photo/eyelook; sky-bodies.md "The eye's night colours"): the
+// eye's own variants (not SKY_LITE, whose SPIR-V budget is spent; not a probe / mirror) and the sensor's tap with the
+// eye's gains (`sensorscene render gains=eye`, gSensorFlags & 1: the eye's linear value; never the physical render).
+#if !defined(SKY_LITE) && !defined(SKY_ENV)
+#define SKY_EYE_PHOTO_COLOURS 1
+#endif
+#ifdef SKY_EYE_PHOTO_COLOURS
+// tools/photo/mw_colour.py --table: B-V of the Gaia starlight photo mode draws as the Milky Way (star_counts.bin, the
+// colour lens's balance), l = 15 + 30 i deg (rows), |b| 0-5 / 5-15 / 15-30 / 30-90 deg (the eye's Milky Way colour).
+const float kMwBV[48] = float[48](
+    1.40, 1.18, 0.96, 0.78,
+    1.26, 1.05, 0.87, 0.77,
+    1.04, 0.91, 0.80, 0.75,
+    1.01, 0.90, 0.80, 0.74,
+    1.00, 0.91, 0.77, 0.73,
+    0.94, 0.94, 0.82, 0.74,
+    0.82, 0.80, 0.74, 0.72,
+    0.76, 0.76, 0.72, 0.72,
+    0.83, 0.83, 0.76, 0.72,
+    0.95, 0.91, 0.82, 0.74,
+    1.19, 1.00, 0.86, 0.77,
+    1.30, 1.08, 0.90, 0.78);
+#endif
 // The debug views (harness `debugview`, cloud.terrainDebugView) are compiled out of the sky TAA variant, the one players
 // run: kept live by the final `if (terrainDebugActive)`, their code held the shader at 168 registers and ~0.4 ms of a
 // 1920x1009 frame (2026-10-26, perf-storm). With a debug view on, SatelliteSim::skyTaaWanted() is false and the inline /
@@ -5618,6 +5641,10 @@ void main() {
         skyShadowF += (1.0 - atmTermSpace) * 0.5 * sky * (BETA_R * shRF + vec3(BETA_M * shMF));
     }
 #endif
+#ifdef SKY_EYE_PHOTO_COLOURS
+    // The air's own light so far (the Sun's in-scatter: twilight, day) in u: x 1/4 (the SKY_SENSOR note below).
+    vec3 eyeAirU = color * 0.25;
+#endif
     // The air in front of the clouds, at every distance (the march has none of its own since review 8b).
     vec3 airFront = SUN_INTENSITY * (pR * BETA_R * accumRF + vec3(pM * BETA_M * accumMF)) + skyShadowF;
 #ifdef SKY_SENSOR
@@ -5721,6 +5748,35 @@ void main() {
         float agGate = mix(cloud.skyGlareVisibility, 1.0, agAtm);
 #endif
         color += accumAirglow * (kAirglowScale * cloud.airglowGain * agGate);
+    }
+#endif
+#ifdef SKY_EYE_PHOTO_COLOURS
+    // THE EYE'S NIGHT SKY IN PHOTO MODE'S COLOURS (2026-12-12, the user: "Normal mode should look like photo mode").
+    // The eye draws its night sky with gains made for its one night exposure (the airglow bands ~5e4 x the air's
+    // twilight scatter against the real sky), each part in a hand colour: green / sodium airglow, a sodium-era dome,
+    // a blue floor. Its brightness stays; its colour is the one photo mode's colour frame gives the same sky: the
+    // sum, in physical units (u), of the terms the sensor's scene render draws (sat_sky.frag's SKY_SENSOR block) -
+    // the natural sky (22.0 mag/arcsec^2, cloud.nightSkyTint), the city's skyglow (darkSkyArtRatio, cloud.cityGlowTint),
+    // the moonlit sky (cloud.moonSkyTint) and the air's own rendered light (twilight) - each in its colour lens colour,
+    // daylight balanced. So at full night the hue is the natural sky's (1.35 : 1 : 0.80), under a city the dome's, in
+    // twilight the twilight's, under the Moon the moonlit sky's, in the shares photo mode shows them. The airglow
+    // bands keep their pattern (it is their luminance). Inside the air only (from orbit the limb keeps its lines); by
+    // day the air's light is the whole sum, so nothing changes (and it is skipped above Sun +6 deg).
+    float eyePhotoK = cloud.nightSkyTint.w * (1.0 - clamp((obsEffH - 40000.0) / 60000.0, 0.0, 1.0));
+#ifdef SKY_SENSOR
+    if ((gSensorFlags & 1) == 0) eyePhotoK = 0.0;
+#endif
+    vec3  eyeNightHue = cloud.nightSkyTint.rgb;   // the colour of the night floor (after the tonemap), lum 1
+    if (eyePhotoK > 0.0 && sunDirENU.w < 0.1) {
+        const float kNatU  = 4.266e-9;            // 22.0 mag/arcsec^2 in u (kSkyMagPristine - kSensorUMag)
+        const float kMoonU = 1.792e-7;            // the moonlit sky's 18 mag/arcsec^2 at full share, in u
+        NK_DECL(nkE)
+        float tmE  = clamp(NK(nkE).z / 0.5, 0.0, 1.0);
+        vec3  phys = cloud.nightSkyTint.rgb * kNatU + cloud.cityGlowTint.rgb * (kNatU * darkSkyArtRatio(dir))
+                   + cloud.moonSkyTint.rgb * NK_TINT * (kMoonU * tmE * tmE * NK(nkE).w) + max(eyeAirU, vec3(0.0));
+        eyeNightHue = phys / max(dot(phys, vec3(0.2126, 0.7152, 0.0722)), 1e-30);
+        float kE = eyePhotoK * (1.0 - smoothstep(0.05, 0.1, sunDirENU.w));
+        color = mix(color, eyeNightHue * dot(color, vec3(0.2126, 0.7152, 0.0722)), kE);
     }
 #endif
 
@@ -8561,7 +8617,24 @@ void main() {
 #endif
     {
         vec3 xe = exposure * color;
-        if (cv2.tone.x > 0.5) color = skyAgX(xe);   // (SKY_LITE too since 2026-11-21: Planetarium's light is the full sky's)
+        if (cv2.tone.x > 0.5) {
+            color = skyAgX(xe);   // (SKY_LITE too since 2026-11-21: Planetarium's light is the full sky's)
+#ifdef SKY_EYE_PHOTO_COLOURS
+            // At night and in twilight the sky keeps its hue through the tonemap (photo mode's stretch is one curve
+            // for all three bands): AgX's luminance, the scene's chromaticity. AgX's look (saturation 1.4 and a power
+            // of 1.5 on the encoded curve) multiplies a colour's log ratios several fold in its toe: the natural
+            // sky's 1.35 : 1 : 0.80 left it 2.7 : 1 : 0.41 at a night exposure, twilight's 0.46 : 1 : 2.3 came out
+            // 0.01 : 1 : 11. Sky only (the ground, its city lights, keep AgX's look); highlights past half of white
+            // go back to AgX's roll-off; off above Sun 0, full from Sun -2 deg.
+            float hk = eyePhotoK * (1.0 - smoothstep(-0.035, 0.0, sunDirENU.w)) * ((tSurface > 0.0) ? 0.0 : 1.0);
+            if (hk > 0.0) {
+                const vec3 kY = vec3(0.2126, 0.7152, 0.0722);
+                vec3 hp = xe * (dot(color, kY) / max(dot(xe, kY), 1e-20));
+                hp = mix(hp, color, smoothstep(0.5, 1.0, max(hp.r, max(hp.g, hp.b))));
+                color = mix(color, hp, hk);
+            }
+#endif
+        }
         else
         color = mix(vec3(1.0) - exp(-xe), vec3(1.0) - 1.0 / (vec3(1.0) + xe + 0.5 * xe * xe),
                     cloud.highlightRolloff);
@@ -8587,7 +8660,12 @@ void main() {
 
     // ── Night ambient floor ────────────────────────────────────────────────────
     float nightAmt = 1.0 - clamp(dayness * 5.0, 0.0, 1.0);
+#ifdef SKY_EYE_PHOTO_COLOURS
+    // In the night sky's colour (eyeNightHue above), its luminance (0.00103) kept; it was a blue (0.0008, 0.001, 0.002).
+    color += mix(vec3(0.0008, 0.001, 0.002), eyeNightHue * 0.00103, eyePhotoK) * nightAmt;
+#else
     color += vec3(0.0008, 0.001, 0.002) * nightAmt;
+#endif
 #endif
 
     // ── Milky Way skybox ───────────────────────────────────────────────────────
@@ -8829,6 +8907,30 @@ void main() {
             float mwL     = max(dot(mwColor, vec3(0.2126, 0.7152, 0.0722)), 1e-8);
             float cK      = pow(max(mwLum, 1e-8) / 0.01, mwC - 1.0);
             float rod     = cloud.mwLook2.y * atmFracSky;
+#ifdef SKY_EYE_PHOTO_COLOURS
+            // Photo mode's Milky Way (2026-12-12): under the air the band takes the colour of the Gaia starlight photo
+            // mode draws in that direction (kMwBV, file scope: the B-V of one star of its light, 30 deg of longitude x
+            // four latitude bands, bilinear), through the colour lens as photo mode shows a star (bandMagFromV's R / G
+            // / B over the Sun's factors, cloud.mwStarlightTint), over the panorama's own band colour (1.10 : 1 : 1.00
+            // measured in the texture: its structure and local colour stay); no rod pull. The bulge 1.4 : 1 : 0.45,
+            // the anticentre 1.1 : 1 : 0.73, the poles 1.05 : 1 : 0.77.
+            float mwPk = eyePhotoK * atmFracSky;
+            if (mwPk > 0.0) {
+                float lG = mod(-degrees(lonGal), 360.0) / 30.0 - 0.5;   // the panorama's longitude is -l
+                float bA = degrees(abs(latGal));
+                float bI = (bA < 10.0) ? clamp((bA - 2.5) / 7.5, 0.0, 1.0)
+                         : (bA < 22.5) ? 1.0 + (bA - 10.0) / 12.5 : 2.0 + min((bA - 22.5) / 37.5, 1.0);
+                int   l0 = int(floor(lG)), b0 = min(int(bI), 2);
+                float lf = lG - float(l0), bf = bI - float(b0);
+                int   la = (l0 + 12) % 12, lb = (l0 + 13) % 12;
+                float bvMw = mix(mix(kMwBV[la * 4 + b0], kMwBV[lb * 4 + b0], lf),
+                                 mix(kMwBV[la * 4 + b0 + 1], kMwBV[lb * 4 + b0 + 1], lf), bf);
+                vec3 stC = vec3(pow(10.0, 0.232 * bvMw), 1.0, pow(10.0, -0.4 * bvMw)) * cloud.mwStarlightTint.rgb;
+                stC /= dot(stC, vec3(0.2126, 0.7152, 0.0722));
+                mwColor *= mix(vec3(1.0), stC / vec3(1.077, 0.979, 0.979), mwPk);
+                rod     *= 1.0 - mwPk;
+            }
+#endif
             mwColor       = mix(mwColor, vec3(0.90, 1.00, 1.24) * mwL, rod) * cK;
             mwColor      *= mix(cloud.mwLook.x, cloud.mwLook.y, mwAbove);
         }
@@ -9045,7 +9147,13 @@ void main() {
     {   // the moonlit sky: from the night key (the supernova's light scatters too); the Moon's glow below stays its own
         NK_DECL(nkA)
 #ifdef SKY_SUN_SHADOW
+#ifdef SKY_EYE_PHOTO_COLOURS
+        // (the moonlit sky's colour lens colour, cloud.moonSkyTint, its luminance 0.002966 kept)
+        color += mix(vec3(0.0025, 0.003, 0.004), cloud.moonSkyTint.rgb * 0.002966, eyePhotoK)
+               * NK_TINT * NK(nkA).w * clamp(NK(nkA).z, 0.0, 1.0) * nightAmt * atmosWeight * (moonSkyT + moonFrontK);
+#else
         color += vec3(0.0025, 0.003, 0.004) * NK_TINT * NK(nkA).w * clamp(NK(nkA).z, 0.0, 1.0) * nightAmt * atmosWeight * (moonSkyT + moonFrontK);
+#endif
 #else
         color += vec3(0.0025, 0.003, 0.004) * NK_TINT * NK(nkA).w * clamp(NK(nkA).z, 0.0, 1.0) * nightAmt * atmosWeight;
 #endif

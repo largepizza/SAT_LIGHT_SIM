@@ -561,4 +561,13 @@ layout(set = 0, binding = CLOUD_PARAMS_BINDING) uniform CloudParams {
     // -- cityGlowTint (12448 -> 12464, 2026-12-12; SatelliteSim.h GpuCloudParams::cityGlowTint): xyz the eye's city skyglow
     // colour at luminance 1 (the observer's lamp mix x the air's scattering, as photo mode's sensor sees it). w unused.
     vec4  cityGlowTint;
+    // -- nightSkyTint / moonSkyTint / mwStarlightTint (12464 -> 12512, 2026-12-12; SatelliteSim.h GpuCloudParams): the eye's
+    // night sky in photo mode's colours (luminance 1 each): the natural sky (w = the eye_photo_colours switch), the
+    // moonlit sky, the Milky Way's starlight.
+    vec4  nightSkyTint;
+    vec4  moonSkyTint;
+    vec4  mwStarlightTint;
+    // -- zenithSkyTint (12512 -> 12528, 2026-12-12; SatelliteSim.h GpuCloudParams): xyz photo mode's colour of the zenith
+    // now (luminance 1), w the eye's share (eye_photo_colours x inside the air): the 630-nm airglow band's colour.
+    vec4  zenithSkyTint;
 } cloud;

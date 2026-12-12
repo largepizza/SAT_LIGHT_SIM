@@ -45,6 +45,20 @@ double solarBandFactor(const std::string &band, bool bayer);
 // R / G / B (bayer) factors of the city term over the Sun's, i.e. the daylight-balanced colour a colour frame shows,
 // scaled to luminance 1 (Rec. 709 weights). The eye's night white is the Sun above the air, as the sensor's balance.
 void cityGlowRgb(const LampMix &mix, double rgb[3]);
+// The same daylight-balanced colour lens colour (luminance 1) for the other terms: natural, twilight, Moon, beam (the
+// city term's mix-free default: lampMixAt's 0.7 / 0.3). Worked out once per term. The eye's night sky takes them
+// (cloud.nightSkyTint / moonSkyTint, sky-bodies.md "The eye's night colours").
+void skyTermRgb(int term, double rgb[3]);
+// A star of colour `bv` as a daylight-balanced colour frame shows it (the stars' and the Milky Way's starlight in photo
+// mode): bandMagFromV's R / G / B (R = V - 0.58 (B-V), G = V, B = V + (B-V)), each over the Sun's colour lens factor
+// (solarBandFactor), luminance 1.
+void starlightRgb(double bv, double rgb[3]);
+// The colour lens's daylight balance for a star's band magnitudes: 1 / solarBandFactor per R / G / B (the eye's Milky
+// Way, sat_sky.frag kMwBV x cloud.mwStarlightTint).
+void starlightBalance(double inv[3]);
+// The Gaia starlight photo mode draws as the Milky Way, within 20 deg of the galactic plane (tools/photo/mw_colour.py
+// over star_counts.bin: R : G : B 1.21 : 1 : 0.62, as one star B-V 0.97).
+constexpr double kMilkyWayStarlightBV = 0.97;
 
 // A colour sensor's daylight white balance: per band 1 / the electrons a Sun-coloured source of V = 0 gives there (the
 // band's zero-colour rate x solarBandFactor), so the Sun's colour displays white, as a camera set to daylight.

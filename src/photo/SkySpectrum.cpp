@@ -274,6 +274,42 @@ void cityGlowRgb(const LampMix &mix, double rgb[3])
     for (int b = 0; b < 3; ++b) rgb[b] = y > 0.0 ? rgb[b] / y : 1.0;
 }
 
+void skyTermRgb(int term, double rgb[3])
+{
+    if (term == kSkyCity) { cityGlowRgb(LampMix{}, rgb); return; }
+    static double cache[kSkyTermCount][3];
+    static bool done[kSkyTermCount] = {};
+    if (term < 0 || term >= kSkyTermCount) { rgb[0] = rgb[1] = rgb[2] = 1.0; return; }
+    if (!done[term])
+    {
+        static const char *kRgb[3] = {"R", "G", "B"};
+        double c[3];
+        for (int b = 0; b < 3; ++b)
+            c[b] = skyBandFactor(term, kRgb[b], true, LampMix{}) / std::max(solarBandFactor(kRgb[b], true), 1e-12);
+        const double y = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+        for (int b = 0; b < 3; ++b) cache[term][b] = y > 0.0 ? c[b] / y : 1.0;
+        done[term] = true;
+    }
+    for (int b = 0; b < 3; ++b) rgb[b] = cache[term][b];
+}
+
+void starlightBalance(double inv[3])
+{
+    static const char *kRgb[3] = {"R", "G", "B"};
+    for (int b = 0; b < 3; ++b) inv[b] = 1.0 / std::max(solarBandFactor(kRgb[b], true), 1e-12);
+}
+
+void starlightRgb(double bv, double rgb[3])
+{
+    double inv[3];
+    starlightBalance(inv);
+    static const char *kRgb[3] = {"R", "G", "B"};
+    double c[3];
+    for (int b = 0; b < 3; ++b) c[b] = std::pow(10.0, -0.4 * bandMagFromV(kRgb[b], 0.0, bv)) * inv[b];
+    const double y = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+    for (int b = 0; b < 3; ++b) rgb[b] = c[b] / y;
+}
+
 void daylightBalance(const Instrument &inst, double wb[3])
 {
     const bool bayer = inst.bayer && inst.bands.size() == 3;
