@@ -43,6 +43,7 @@ harness::Status SatelliteSim::harnessSensor(harness::Active &a)
     if (P.exposing && a.frame == 0 && sub != "expose" && sub != "view" && sub != "stretch")
         return fail("sensor: an exposure is running (sensor expose wait=1 waits for it)");
 
+    if (sub == "sky") return P.harnessSky(*this, a); // SatelliteSimPhotoSky.cpp
     if (sub == "use")
     {
         if (c.pos.size() >= 2)

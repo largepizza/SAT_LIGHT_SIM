@@ -27,6 +27,7 @@ void SatelliteSim::PhotoState::load(SatelliteSim &sim)
     if (loaded) return;
     loaded = true;
     registerBuiltinSources();
+    registerSkySources();
     std::string err;
     const std::string path = (std::filesystem::path(sim.exeDir_) / "instruments.json").string();
     if (!photo::loadInstruments(path, instruments, err))
@@ -141,13 +142,14 @@ void SatelliteSim::PhotoState::begin(SatelliteSim &sim, bool liveRun)
     bgDirty = false;
     bgCenter[0] = bgCenter[1] = bgCenter[2] = 0.0;
     truth.clear();
-    smooth.clear();
+    layersReset();
     framePending = false;
     for (Batch &b : dispatched) b.valid = false;
     batchesInFlight = 0;
     starInstances = satSegments = satRecords = satOverflow = framesUsed = 0;
     ++serial;
     wallStart = std::chrono::steady_clock::now();
+    skyBegin(sim); // the limiting magnitude, the deep stars and the deep-sky objects of this exposure
 }
 
 // ── Per frame (recordCompute, outside any render pass) ────────────────────────────────────────────────────────────
@@ -278,6 +280,7 @@ nlohmann::json SatelliteSim::PhotoState::stateJson(SatelliteSim &sim) const
                    {"sat_overflow", satOverflow}, {"sats_in_frame", truth.size()}};
     j["background_expected_e"] = {bgCenter[0], bgCenter[1], bgCenter[2]};
     j["sky_mag_centre"] = skyMagCenter;
+    j["sky"] = skyJson();
     if (!loadNote.empty()) j["note"] = loadNote;
     return j;
 }
@@ -454,7 +457,7 @@ bool SatelliteSim::PhotoState::applyTarget(SatelliteSim &sim, VulkanContext &ctx
     ensureGpu(sim, ctx);
     if (img == VK_NULL_HANDLE) return false;
     clearPending = true;
-    smooth.clear();
+    layersReset();
     viewOn = true;
     return true;
 }
@@ -589,7 +592,7 @@ bool SatelliteSim::PhotoState::clearExposure(SatelliteSim &sim, VulkanContext &c
     clearPending = true;
     done = false;
     truth.clear();
-    smooth.clear();
+    layersReset();
     accS = 0.0;
     bgCenter[0] = bgCenter[1] = bgCenter[2] = 0.0;
     return true;

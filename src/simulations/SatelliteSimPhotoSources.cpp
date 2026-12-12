@@ -268,7 +268,7 @@ struct SatelliteSim::PhotoState::StarSource final : SourceProvider
     void addBatch(SatelliteSim &sim, SourceBatch &b) override
     {
         PhotoState &P = *sim.photo_;
-        if (P.wantStars)
+        if (P.wantStars && !P.deepOwnsStars) // the deep star tiles hold these stars too (SatelliteSimPhotoSky.cpp)
             for (size_t i = 0; i < P.starEci.size(); ++i)
             {
                 const double r[3] = {P.starRate[i][0], P.starRate[i][1], P.starRate[i][2]};
@@ -278,7 +278,7 @@ struct SatelliteSim::PhotoState::StarSource final : SourceProvider
     void truthSources(SatelliteSim &sim, double limitMagV, const TruthAdd &add) override
     {
         const PhotoState &P = *sim.photo_;
-        if (!P.wantStars) return;
+        if (!P.wantStars || P.deepOwnsStars) return;
         for (size_t i = 0; i < P.starEci.size() && i < sim.starInfo_.size(); ++i)
             if ((double)sim.starInfo_[i].vmag <= limitMagV) add(0, (int)i, P.starEci[i], sim.starInfo_[i].vmag, sim.starInfo_[i].bv);
     }
@@ -389,25 +389,7 @@ bool SatelliteSim::PhotoState::sourcesPending(SatelliteSim &sim) const
     return false;
 }
 
-// A smooth image (SourceBatch::addImage): rate x seconds into the CPU-side raster that readTarget adds to the copy
-// of the target.
-void SatelliteSim::PhotoState::addImage(const float *ePerSec, int x, int y, int w, int h, double seconds)
-{
-    if (!ePerSec || w <= 0 || h <= 0 || tw == 0 || th == 0) return;
-    const int nb = bands();
-    const size_t plane = (size_t)tw * th;
-    if (smooth.size() != plane * (size_t)nb) smooth.assign(plane * (size_t)nb, 0.0f);
-    const int xa = std::max(x, 0), xb = std::min(x + w, (int)tw), ya = std::max(y, 0), yb = std::min(y + h, (int)th);
-    const float k = (float)seconds;
-    for (int b = 0; b < nb; ++b)
-        for (int yy = ya; yy < yb; ++yy)
-        {
-            const float *src = ePerSec + ((size_t)b * h + (size_t)(yy - y)) * w;
-            float *dst = smooth.data() + (size_t)b * plane + (size_t)yy * tw;
-            for (int xx = xa; xx < xb; ++xx) dst[xx] += src[xx - x] * k;
-        }
-    ++drawSerial; // the CPU copy is stale
-}
+// PhotoState::addImage (SourceBatch::addImage) is in SatelliteSimPhotoSky.cpp: an image layer added on the GPU.
 
 // One batch of sub-steps (boundaries tb[0..n]): every provider's CPU sources (stars, planets, test sources, ...)
 // into the instance queue, the sky into the background grid. The caller then lets the providers record GPU work
