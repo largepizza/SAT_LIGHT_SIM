@@ -13,6 +13,10 @@
 
 ### Fixed
 
+- **A head-on collision's dust now streams the same way as its debris** (`issue_20261211_185501`). When two
+  satellites met head-on, the two lobes of the glowing dust were drawn almost at right angles to the line the pieces
+  fly along. Both now run along the direction of the collision; slower collisions were off by a few degrees and are
+  now exact too.
 - **The Sun's Fury no longer computes from scratch when brightness mitigation is on** (`issue_20261211_121804`). The
   shipped cascade is now used with either setting: a jump to Betelgeuse's explosion replays it in about 25 seconds
   where it used to compute for minutes.

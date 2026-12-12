@@ -3563,7 +3563,7 @@ void SatelliteSim::kesslerFillDust(float pixelAngle)
         Stream st[2];
         int n = 0;
         double k = 0.0;     // the light in the streams (0 .. 0.75)
-        glm::dvec3 u{0.0};  // vrel's direction (radial, along-track, normal)
+        glm::dvec3 u{0.0};  // vrel's direction (the cloud's radial, along-track, normal at the breakup)
         double sv = 0.0;    // the tube's kick speed (the core's)
     };
     auto dustJet = [&](const Cand &c) {
@@ -3576,7 +3576,18 @@ void SatelliteSim::kesslerFillDust(float pixelAngle)
         if (!kesslerCollPair(c.ev, e, cv) || !(cv.vrel > 1.0) || glm::length(cv.vrelL) < 1e-6)
             return J;
         const double tA = std::max(c.age, 0.2);
-        J.u = cv.vrelL / glm::length(cv.vrelL);
+        // (2026-12-11, issue_20261211_185501) vrel's direction in the CLOUD's own frame at the breakup (the centre of
+        // mass's radial, along-track, normal: the frame the CW map below works in), from ECI. It took the TARGET's
+        // components (vrelL) as the cloud's: the same frame for a slow pair, but a head-on pair's centre of mass moves
+        // mostly across the target's track, so its along-track axis lies near the target's normal and the streams came
+        // out 80 deg off the pieces (ev 29594: 15 km/s Starmind on Starmind).
+        {
+            const glm::dvec3 r0(e.pos[0], e.pos[1], e.pos[2]), v0(e.vel[0], e.vel[1], e.vel[2]);
+            const glm::dvec3 R0 = glm::normalize(r0);
+            const glm::dvec3 W0 = glm::normalize(glm::cross(r0, v0));
+            const glm::dvec3 uE = glm::normalize(cv.vrelEci);
+            J.u = glm::dvec3(glm::dot(uE, R0), glm::dot(uE, glm::cross(W0, R0)), glm::dot(uE, W0));
+        }
         const double Mt = cv.mT + cv.mP;
         // J/kg (breakupCollision's: the smaller body's kinetic energy over the larger's mass)
         const double emr = 0.5 * std::min(cv.mT, cv.mP) * cv.vrel * cv.vrel / std::max(std::max(cv.mT, cv.mP), 1e-3);
@@ -3829,13 +3840,25 @@ void SatelliteSim::kesslerFillDust(float pixelAngle)
                     const glm::dmat3 Sig = sa * sa * uu + sPerp * sPerp * (I3 - uu);
                     const glm::dvec3 m = Phi * (sj * uL);
                     glm::dmat3 Cc = Phi * Sig * glm::transpose(Phi) + floorW * floorW * I3;
-                    // Bent onto the arc as the tube's pieces are (y is arc length on the cloud's orbit).
-                    const glm::dvec3 Rk = std::cos(m.y / rm) * R + std::sin(m.y / rm) * S0;
-                    const glm::dvec3 Sk = glm::cross(W, Rk);
-                    const glm::dvec3 ctr = (rm + m.x) * Rk + m.z * W;
+                    // Bent onto the arc as the tube's pieces are: the horizontal offset (along-track y and cross-track z)
+                    // is arc length on the sphere of radius rm, the local axes turned with it. (2026-12-11: z was laid
+                    // straight, off the sphere; a head-on pair's streams run mostly across the cloud's own track.)
+                    const glm::dvec3 h = m.y * S0 + m.z * W;
+                    const double hl = glm::length(h);
+                    glm::dvec3 Rk = R, Sk = S0, Wk = W;
+                    if (hl > 1e-6)
+                    {
+                        const glm::dvec3 k = glm::cross(R, h / hl); // the turn's axis (unit: R is normal to h)
+                        const double cA = std::cos(hl / rm), sA = std::sin(hl / rm);
+                        auto turn = [&](const glm::dvec3 &v) {
+                            return v * cA + glm::cross(k, v) * sA + k * glm::dot(k, v) * (1.0 - cA);
+                        };
+                        Rk = turn(R), Sk = turn(S0), Wk = turn(W);
+                    }
+                    const glm::dvec3 ctr = (rm + m.x) * Rk;
                     const double aw = c.amp * cutK * jetK * st.w * wz[j] / wzs;
                     {
-                        const glm::dmat3 B(Rk, Sk, W); // columns: the local axes (ECI)
+                        const glm::dmat3 B(Rk, Sk, Wk); // columns: the local axes (ECI)
                         const glm::dvec3 d0 = ctr - c.r;
                         momW += aw;
                         mom1 += aw * d0;
@@ -3847,7 +3870,7 @@ void SatelliteSim::kesslerFillDust(float pixelAngle)
                     if (!(det > 0.0))
                         continue;
                     const glm::dmat3 Ci = glm::inverse(Cc);
-                    const glm::dvec3 bE[3] = {toEnu(Rk), toEnu(Sk), toEnu(W)};
+                    const glm::dvec3 bE[3] = {toEnu(Rk), toEnu(Sk), toEnu(Wk)};
                     auto M = [&](int i, int jj) {
                         double v = 0.0;
                         for (int k = 0; k < 3; ++k)
@@ -5963,7 +5986,17 @@ bool SatelliteSim::kesslerCollPair(size_t evIdx, const kessler::Event &e, KCollV
     const glm::dvec3 Al = glm::cross(Nn, R);
     const glm::dvec3 vr = pt.velEci - at.velEci;
     c.vrelL = glm::dvec3(glm::dot(vr, R), glm::dot(vr, Al), glm::dot(vr, Nn));
-    c.vrelEci = vr;
+    {
+        // (2026-12-11, issue_20261211_185501) In ECI at the impact: vrelL carried by the target's own frame to e.t, as the
+        // engine moves the pieces (Kessler.cpp prepInputs) and the stand-in flies in (kesslerCollStandIn). Not vr itself:
+        // the engine samples a pair whose projectile is elsewhere (4486 km and ts = te - sampleDt for ev 29594), and vr's
+        // ECI direction is 30 deg off the pieces' axis there.
+        const SatOrbitState &a1 = aIsT ? A0 : B0;
+        const glm::dvec3 R1 = glm::normalize(a1.posEci);
+        glm::dvec3 N1 = glm::cross(a1.posEci, a1.velEci);
+        N1 = glm::length(N1) > 1e-9 ? glm::normalize(N1) : glm::dvec3(0, 0, 1);
+        c.vrelEci = R1 * c.vrelL.x + glm::cross(N1, R1) * c.vrelL.y + N1 * c.vrelL.z;
+    }
     c.vrel = glm::length(vr);
     // The world's masses (a pool piece its record's; a roster satellite its type's, defaultMassKg when the type has
     // none: a Starmind is 3000 kg (the filing, 2026-11-30; 2500 before), which the first cut read as 500).
