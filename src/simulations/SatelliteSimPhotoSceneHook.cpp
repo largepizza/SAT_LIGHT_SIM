@@ -55,7 +55,7 @@ struct SatelliteSim::PhotoState::SceneHook
     float preGain = 1.0f;
     uint32_t W = 0, H = 0;
     std::vector<float> ground; // W x H x 4: rgb in u (all the light, or the ground's part when split), a = the mask
-    std::vector<float> skyPx;  // split: W x H x 4, rgb = the light fixed to the sky (a unused)
+    std::vector<float> skyPx;  // split: W x H x 4, rgb = the light fixed to the sky BEFORE terrain and clouds (a unused)
     glm::dmat3 V{1.0};         // ENU -> the render camera's axes
     double tanX = 1.0, tanY = 1.0;
     double tRender = 0.0;      // sim time of the render: its sky directions are ENU at this instant
@@ -271,7 +271,7 @@ void SatelliteSim::PhotoState::scenePoll(SatelliteSim &sim, VulkanContext &ctx)
                 {
                     float v[3];
                     S.sampleRgb(S.srcOf(p), x + dx, y + dy, v);
-                    for (int k = 0; k < 3; ++k) rgb[k] += v[k] / 25.0;
+                    for (int k = 0; k < 3; ++k) rgb[k] += v[k] / 25.0; // (the sky's part before terrain and clouds)
                 }
         }
         S.centreU = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
@@ -434,28 +434,37 @@ void SatelliteSim::PhotoState::scenePoll(SatelliteSim &sim, VulkanContext &ctx)
     }
     else if (im.width == S.W && im.height == S.H)
     {
-        // Pass 1 has no Milky Way and no zodiacal light: the difference is the light fixed to the sky, behind
-        // the terrain and the clouds as they stood. The clouds' dither differs between the two renders, so the
-        // difference carries their grain: where a cloud is in the way it is the 7 x 7 mean (that light is smooth),
-        // and the ground's part is the first render less it, so the two still sum to the first render.
+        // Pass 1 has no Milky Way and no zodiacal light: the difference is the light fixed to the sky, behind the
+        // terrain and the clouds as they stood. What is kept is that light BEFORE the terrain and the clouds (the
+        // difference / the clouds' transmittance; behind terrain or thick cloud, the nearest value up or down the
+        // column: it is smooth), because the mask is fixed to the ground and moves across it during the exposure
+        // (sceneAddBatch multiplies by the mask's time average). The clouds' dither differs between the two renders,
+        // so where a cloud is in the way the value is the 7 x 7 mean. The ground's part is the first render less
+        // sky x mask, so the two sum to the first render at the render's instant.
         const size_t n = (size_t)S.W * S.H;
         std::vector<float> diff(n * 4, 0.0f);
+        std::vector<uint8_t> known(n, 0);
+        auto maskOf = [&](size_t i) {
+            const float a = S.ground[i * 4 + 3];
+            return a > 0.0f ? 0.0f : std::clamp(-a, 0.0f, 1.0f);
+        };
         for (size_t i = 0; i < n; ++i)
         {
-            if (S.ground[i * 4 + 3] > 0.0f) continue; // terrain or sea: no sky light
+            const float T = maskOf(i);
+            if (T < 0.25f) continue;
             for (int k = 0; k < 3; ++k)
             {
-                const float v = S.ground[i * 4 + k] - im.rgba[i * 4 + k];
+                const float v = (S.ground[i * 4 + k] - im.rgba[i * 4 + k]) / T;
                 diff[i * 4 + k] = std::isfinite(v) ? std::max(v, 0.0f) : 0.0f;
             }
+            known[i] = 1;
         }
         S.skyPx = diff;
         for (uint32_t y = 0; y < S.H; ++y)
             for (uint32_t x = 0; x < S.W; ++x)
             {
                 const size_t i = (size_t)y * S.W + x;
-                const float a = S.ground[i * 4 + 3];
-                if (a > 0.0f || a < -0.999f) continue; // terrain, or a clear line of sight
+                if (!known[i] || maskOf(i) >= 0.999f) continue; // (a clear line of sight keeps its own value)
                 double sum[3] = {0, 0, 0};
                 int cnt = 0;
                 for (int dy = -3; dy <= 3; ++dy)
@@ -464,14 +473,39 @@ void SatelliteSim::PhotoState::scenePoll(SatelliteSim &sim, VulkanContext &ctx)
                         const int xx = (int)x + dx, yy = (int)y + dy;
                         if (xx < 0 || yy < 0 || xx >= (int)S.W || yy >= (int)S.H) continue;
                         const size_t j = (size_t)yy * S.W + xx;
-                        if (S.ground[j * 4 + 3] > 0.0f) continue;
+                        if (!known[j]) continue;
                         for (int k = 0; k < 3; ++k) sum[k] += diff[j * 4 + k];
                         ++cnt;
                     }
                 for (int k = 0; k < 3; ++k) S.skyPx[i * 4 + k] = cnt ? (float)(sum[k] / cnt) : 0.0f;
             }
+        for (uint32_t x = 0; x < S.W; ++x)
+        {
+            long last = -1;
+            for (uint32_t y = 0; y < S.H; ++y) // down the column: the sky's value continues behind the terrain below it
+            {
+                const size_t i = (size_t)y * S.W + x;
+                if (known[i]) last = (long)i;
+                else if (last >= 0)
+                {
+                    for (int k = 0; k < 3; ++k) S.skyPx[i * 4 + k] = S.skyPx[(size_t)last * 4 + k];
+                    known[i] = 2;
+                }
+            }
+            last = -1;
+            for (int y = (int)S.H - 1; y >= 0; --y)
+            {
+                const size_t i = (size_t)y * S.W + x;
+                if (known[i]) last = (long)i;
+                else if (last >= 0)
+                    for (int k = 0; k < 3; ++k) S.skyPx[i * 4 + k] = S.skyPx[(size_t)last * 4 + k];
+            }
+        }
         for (size_t i = 0; i < n; ++i)
-            for (int k = 0; k < 3; ++k) S.ground[i * 4 + k] -= S.skyPx[i * 4 + k];
+        {
+            const float T = maskOf(i);
+            for (int k = 0; k < 3; ++k) S.ground[i * 4 + k] -= S.skyPx[i * 4 + k] * T;
+        }
         S.frames += im.frames;
     }
     else
@@ -526,7 +560,21 @@ void SatelliteSim::PhotoState::sceneAddBatch(SatelliteSim &sim, const std::vecto
                     else dev = 1e9;
                 }
             p.pad = p.isStatic ? 0 : (int)std::min((double)padMax, std::ceil(dev) + 2.0);
-            p.clipPx = std::max(p.clipPx, dev > 1e8 ? (double)padMax : std::max(0.0, std::ceil(dev) + 2.0 - p.pad));
+            if (!p.isStatic) p.clipPx = std::max(p.clipPx, dev > 1e8 ? (double)padMax : std::max(0.0, std::ceil(dev) + 2.0 - p.pad));
+            // The sky's part is kept without the ground's mask (terrain, clouds): here it gets the mask's average over
+            // the time this raster stands for, at each pixel's own sky direction: the whole exposure when the part is
+            // still on the sensor (the landscape drifting across a tracked sky), the key's instant when it is stamped.
+            std::vector<glm::dmat3> maskM;
+            if (p.sky)
+            {
+                const double perRender = std::max(2.0 * S.tanY / std::max(S.H, 1u) * f, 1.0); // target px per render px
+                const int nm = p.isStatic ? std::clamp((int)std::ceil(S.relDriftPx / perRender) + 1, 1, 32) : 1;
+                for (int i = 0; i < nm; ++i)
+                {
+                    const double t = nm == 1 ? tk : t0 + T * (i + 0.5) / nm;
+                    maskM.push_back(S.V * enuRows(obsFrameAt(obsU, obsR, t)) * glm::dmat3(Bk.x, Bk.y, Bk.z));
+                }
+            }
             const glm::dmat3 M = S.V * enuRows(p.sky ? S.fRender : obsFrameAt(obsU, obsR, tk)) * glm::dmat3(Bk.x, Bk.y, Bk.z);
             const float *src = S.srcOf(p);
             const int Wp = (int)tw + 2 * p.pad, Hp = (int)th + 2 * p.pad;
@@ -555,7 +603,23 @@ void SatelliteSim::PhotoState::sceneAddBatch(SatelliteSim &sim, const std::vecto
                                 float v[3];
                                 S.sampleRgb(src, x, y, v);
                                 const double q = 1.0 + xi * xi + eta * eta;
-                                const double cos3 = 1.0 / (q * std::sqrt(q)); // a flat sensor's pixel off the axis
+                                double cos3 = 1.0 / (q * std::sqrt(q)); // a flat sensor's pixel off the axis
+                                if (!maskM.empty())
+                                {
+                                    double m = 0.0;
+                                    for (const glm::dmat3 &Mi : maskM)
+                                    {
+                                        double mx, my;
+                                        if (!S.pixel(Mi[0] * xi + Mi[1] * eta + Mi[2], mx, my) || !S.inside(mx, my))
+                                        {
+                                            m += 1.0;
+                                            continue;
+                                        }
+                                        const float a = S.ground[((size_t)std::min((int)my, (int)S.H - 1) * S.W + std::min((int)mx, (int)S.W - 1)) * 4 + 3];
+                                        m += a > 0.0f ? 0.0 : std::clamp(-(double)a, 0.0, 1.0);
+                                    }
+                                    cos3 *= m / (double)maskM.size();
+                                }
                                 const size_t o = (size_t)j * tile.w + i;
                                 if (nb >= 3)
                                     for (int b = 0; b < 3; ++b) planes[(size_t)b * area + o] = (float)(v[b] * rate[b] * cos3);

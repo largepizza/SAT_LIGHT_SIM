@@ -979,7 +979,8 @@ void SatelliteSim::PhotoState::Sky::rasterSmooth(SatelliteSim &sim, PhotoState &
             const photo::DsoObject &o = dso.objects()[(size_t)rec.index];
             const photo::DsoRasterResult res = photo::dsoRasterizeSmooth(o, R, scratch.data(), photo::DsoBand::V, rec.smoothScale);
             const glm::dvec3 od(o.unit[0], o.unit[1], o.unit[2]);
-            const double tr = std::pow(10.0, -0.4 * atmExtinctionMag(obs.obsEci, od, 0.0, kExt));
+            const double tr = std::pow(10.0, -0.4 * atmExtinctionMag(obs.obsEci, od, 0.0, kExt)) *
+                              P.sceneTransmit(od, 0.5 * (P.t0 + P.tEnd)); // the rendered scene at the object's centre, mid-exposure
             const double bvO = o.hasBv ? o.bv : 0.7;
             double k[3] = {0, 0, 0};
             for (int bnd = 0; bnd < nb; ++bnd)
