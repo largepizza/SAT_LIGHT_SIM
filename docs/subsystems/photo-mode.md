@@ -1420,11 +1420,13 @@ into `PhotoTool` (`tools/photo_tool/main.cpp`, EXCLUDE_FROM_ALL, explicit source
   pixels to put nothing in: 1.5 s of a 1.9 s composite, about 20 composites in a 600-s fixed exposure. A layer with
   only some corners behind still takes the whole target. `in_field[].render_ms` / `box_px` time each layer's renders.
 - **The underlay at nodes** (`Nebula::rasterSplit`, `sensor nebula nodes=0|1`, default 1; 2026-12-12). Where a face
-  pixel (4.6 arcmin) spans 8 or more target pixels, the faces are composited at nodes s = floor(face pixel / 4 /
+  pixel (4.6 arcmin) spans 24 or more target pixels, the faces are composited at nodes s = floor(face pixel / 12 /
   target pixel) apart (at most 64; a coarse NebulaView whose pixel centres land on the nodes) and added as ONE
   scaled image layer over the whole box; the layers are composited at full resolution over their own union box only,
   as the full composite there LESS the nodes' blend (the GPU's weights, computed on the CPU), so the sum is the full
-  composite exactly inside the layers' boxes and the bilinear blend of quarter-face-pixel nodes outside them.
+  composite exactly inside the layers' boxes and the bilinear blend of the nodes outside them (a twelfth of a face pixel apart: at a quarter, the blend rounding
+  off the faces' own bilinear kinks left the lambda Orionis ring's worst pixel 1.07 % of the brightest off in `sensor_nebula_gate`; at a twelfth
+  that frame is composited at full resolution and passes).
   Where the face pixel is coarser than that (`landscape`: 177 arcsec a pixel, a face pixel 1.6 px) the nodes go 4 px
   apart when the underlay is faint against the frame's noise: a probe composite at nodes 8 px apart, its brightest
   node x 2 x the exposure, under 0.2 x a pixel's 1-sigma noise (`skyPixelSigma`; `nebulae.exposure.

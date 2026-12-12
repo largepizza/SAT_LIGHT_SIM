@@ -14,7 +14,7 @@ setting behind a ridge is cut at the sub-step where it meets it (it was cut at a
 
 Image layers can be held at a coarser grid ("scaled layers"): nodes s target pixels apart, blended bilinearly by the
 GPU add, with the same weights summed on the CPU for the reported electrons. The all-sky H-alpha underlay uses it: its
-faces (4.6 arcmin a pixel) are composited at nodes a quarter face pixel apart on fine-scaled frames, or 4 px apart
+faces (4.6 arcmin a pixel) are composited at nodes a twelfth of a face pixel apart on fine-scaled frames, or 4 px apart
 where the underlay is under 0.2 sigma of a pixel's noise (the `landscape` camera), and the nebula layers are composited
 at full resolution only over their own boxes, exactly. `sensor nebula nodes=0` is the full-resolution composite.
 The pupil PSF's smooth wing is a scaled layer holding its 4-px cells (and its far remainder's 16-px cells), so no

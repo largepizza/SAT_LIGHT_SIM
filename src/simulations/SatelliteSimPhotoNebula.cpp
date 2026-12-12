@@ -92,8 +92,11 @@ struct SatelliteSim::PhotoState::Nebula
     double looseProbe = -1.0; // the underlay's brightest node x 2 x the exposure over a pixel's noise (-1: not probed)
 };
 
-// A face pixel of the underlay is cut into at least 4 node spacings (s <= a quarter of its 4.6 arcmin).
-constexpr double kUnderlayNodeFrac = 0.25;
+// A face pixel of the underlay is cut into at least 12 node spacings (s <= a twelfth of its 4.6 arcmin). The faces
+// are bilinear between face pixels, with a kink at each face pixel's centre that the nodes' own blend rounds off by
+// up to a quarter of the slope's jump x s: at a quarter of a face pixel the lambda Orionis ring's worst pixel was off
+// by 1.07 % of the brightest (sensor_nebula_gate, limit 0.5 %).
+constexpr double kUnderlayNodeFrac = 1.0 / 12.0;
 // ... or, where the underlay is under kUnderlayLooseSigma of a pixel's noise everywhere, nodes 4 px apart whatever
 // the scale.
 constexpr int kUnderlayLooseNodePx = 4;
@@ -283,7 +286,7 @@ bool SatelliteSim::PhotoState::Nebula::raster(SatelliteSim &sim, PhotoState &P, 
         if (L.underlay && rasters == 0) underlayGain = g;
     }
     // The underlay at nodes: its faces are 4.6 arcmin a pixel, so where a target pixel is far finer the faces are
-    // sampled at nodes `s` target pixels apart (a quarter of a face pixel at most) and the image-add pass blends them
+    // sampled at nodes `s` target pixels apart (a twelfth of a face pixel at most) and the image-add pass blends them
     // bilinearly (layerCreateScaled); the layers are composited at full resolution over their own boxes only, as the
     // full composite there less the nodes' blend, so the sum is the full composite exactly inside them.
     int s = 1;
