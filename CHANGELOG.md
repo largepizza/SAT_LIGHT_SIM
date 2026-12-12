@@ -17,7 +17,9 @@
     the Rosette, the Veil, North America, Carina, M27 and more) at their measured brightness in H-alpha, [OIII] and
     [SII], over an all-sky H-alpha map; and the scene you see: terrain, sea, city lights, clouds, aurora, air glow,
     the Milky Way's glow and the zodiacal light. Stars and satellites are hidden behind terrain and dimmed by
-    clouds. Each exposure reports its limiting magnitude.
+    clouds. The Milky Way's glow in a frame is the light of the stars it does not draw (Gaia's counts less the
+    drawn stars, plus the faint tail and dust-scattered light), so no star is counted twice. Each exposure reports
+    its limiting magnitude, worked out from the frame's actual background and the telescope's real star image.
   - **Optics.** Each instrument's star image comes from its aperture: central obstruction, spider vanes and their
     diffraction spikes (which turn with the camera's roll), seeing, focus, and a Bahtinov mask. Faint and bright
     stars share one profile, so aperture photometry reads the same fraction of every star. Monochrome instruments
@@ -26,7 +28,8 @@
     stacks as a mean, a sigma-clipped stack or a live stack, and the light the clip rejected (the satellite
     streaks) is kept as its own image.
   - **Export.** FITS files with a WCS a plate solver agrees with, plus a truth list of every satellite streak in
-    the frame (which satellite, where, how many electrons). They go to `exports/photo/` in the user data folder.
+    the frame (which satellite, where, how many electrons). The header records which light sources were on, the
+    background level and the limiting magnitude. They go to `exports/photo/` in the user data folder.
   - On a tracking mount the landscape smears across a long exposure while the sky stays sharp; on a tripod the
     landscape is sharp and the stars trail.
   - Photo mode's choices are remembered between sessions, and it costs nothing until it is opened. The same
