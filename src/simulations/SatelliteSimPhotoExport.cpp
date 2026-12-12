@@ -836,9 +836,22 @@ void Cam::buildDisplay()
         for (size_t i = 0; i < plane.size(); ++i) plane[i] = out[i * 4 + (size_t)b];
         levelsOf(plane.data(), plane.size(), bl[b], wh[b]);
     }
-    // One span for the three bands (each keeps its own black): per-band spans would tint the noise.
-    const float span = std::max({wh[0] - bl[0], planes == 3 ? wh[1] - bl[1] : 0.0f, planes == 3 ? wh[2] - bl[2] : 0.0f});
-    for (int b = 0; b < planes; ++b) wh[b] = bl[b] + span;
+    if (planes == 3 && S.haveRef && what != (int)CameraView::Rejected)
+    {
+        // A colour image keeps its sky's colour (photo::colourLevels, photo-mode.md "The sky's colour"): one span in
+        // daylight-balanced units, black a common fraction of each band's median.
+        const float med[3] = {bl[0], bl[1], bl[2]};
+        const float sp[3] = {wh[0] - bl[0], wh[1] - bl[1], wh[2] - bl[2]};
+        double wb[3];
+        photo::daylightBalance(S.ref.inst, wb);
+        photo::colourLevels(med, sp, wb, bl, wh);
+    }
+    else
+    {
+        // One span for the three bands (each keeps its own black): per-band spans would tint the noise.
+        const float span = std::max({wh[0] - bl[0], planes == 3 ? wh[1] - bl[1] : 0.0f, planes == 3 ? wh[2] - bl[2] : 0.0f});
+        for (int b = 0; b < planes; ++b) wh[b] = bl[b] + span;
+    }
     std::lock_guard<std::mutex> lk(mu);
     disp = std::move(out);
     dispW = dw, dispH = dh, dispBands = planes, dispSrc = what;
@@ -917,9 +930,18 @@ void Cam::run(Job &j, nlohmann::json &res)
         }
         const size_t n = (size_t)S.w * S.h;
         float bl[3], wh[3];
+        for (int b = 0; b < planes; ++b) levelsOf(p + (size_t)b * n, n, bl[b], wh[b]);
+        if (planes == 3 && S.haveRef && j.what != (int)CameraView::Rejected)
+        {
+            // Auto levels of a colour image keep its sky's colour (as the display, buildDisplay).
+            const float med[3] = {bl[0], bl[1], bl[2]};
+            const float sp[3] = {wh[0] - bl[0], wh[1] - bl[1], wh[2] - bl[2]};
+            double wb[3];
+            photo::daylightBalance(S.ref.inst, wb);
+            photo::colourLevels(med, sp, wb, bl, wh);
+        }
         for (int b = 0; b < planes; ++b)
         {
-            levelsOf(p + (size_t)b * n, n, bl[b], wh[b]);
             if (std::isfinite(j.black)) bl[b] = (float)j.black;
             if (std::isfinite(j.white)) wh[b] = (float)j.white;
         }

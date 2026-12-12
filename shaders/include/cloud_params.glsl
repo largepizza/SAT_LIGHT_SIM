@@ -555,4 +555,7 @@ layout(set = 0, binding = CLOUD_PARAMS_BINDING) uniform CloudParams {
     // night sky light wherever that lights clouds, ground and sea. w (2026-11-30): the far share the v2 march thins every cloud
     // but the storms by (SatelliteSim::cloudFarKeep, clouds_v2_layers.glsl CV2_FAR_KEEP; 0 = off: its output fades instead).
     vec4  auroraLight;
+    // -- sensorSkyTint (12384 -> 12448, 2026-12-12; SatelliteSim.h GpuCloudParams::sensorSkyTint): photo mode's sky colour
+    // per starSkyLum term (natural, city, Moon, beams), xyz in the instrument's bands against the Sun's. SKY_SENSOR only.
+    vec4  sensorSkyTint[4];
 } cloud;

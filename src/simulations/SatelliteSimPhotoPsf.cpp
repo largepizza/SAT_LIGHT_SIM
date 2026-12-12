@@ -840,15 +840,11 @@ void SatelliteSim::PhotoState::beginPsf(SatelliteSim &sim)
     double sky = 0.0;
     if (wantSky)
     {
-        double lum = 0.0;
-        if (!std::isnan(skyMagOverride)) lum = std::pow(10.0, -0.4 * skyMagOverride);
-        else
-        {
-            double bearing = std::atan2(zEnu.x, zEnu.y);
-            if (bearing < 0.0) bearing += 2.0 * kPiP;
-            lum = (double)sim.starSkyLum((float)bearing, (float)std::max(zEnu.z, 0.0));
-        }
-        sky = I.skyElectronsPerPxSec(0.0, pb, bin) * lum;
+        double bearing = std::atan2(zEnu.x, zEnu.y);
+        if (bearing < 0.0) bearing += 2.0 * kPiP;
+        double lumB[3];
+        skyLumBands(sim, bearing, std::max(zEnu.z, 0.0), lumB); // band pb's own colour of the sky
+        sky = I.skyElectronsPerPxSec(0.0, pb, bin) * lumB[pb];
     }
     G.noiseE = std::sqrt((sky + I.darkEPerS * bin * bin) * exposureS + I.readNoiseE * I.readNoiseE);
     G.floorE = std::max(pm.set.floorSigma * G.noiseE, 1e-6);

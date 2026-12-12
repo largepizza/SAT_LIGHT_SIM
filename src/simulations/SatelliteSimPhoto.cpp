@@ -221,8 +221,8 @@ void SatelliteSim::destroyPhoto(VkDevice device)
 
 // ── Levels and state ──────────────────────────────────────────────────────────────────────────────────────────────
 // Black = each band's median (the sky sits at black), white = black + 4 x (the 99.9th percentile - black), at least
-// 200 x sqrt(black) (200 sigma of the sky's shot noise): one saturated glint does not set the range. From the CPU
-// copy (readTarget first).
+// 200 x sqrt(black) (200 sigma of the sky's shot noise): one saturated glint does not set the range. A colour frame then
+// keeps its sky's colour (photo::colourLevels). From the CPU copy (readTarget first).
 void SatelliteSim::PhotoState::autoLevels()
 {
     if (!cpuPx) return;
@@ -241,6 +241,16 @@ void SatelliteSim::PhotoState::autoLevels()
         const float p = s[hi];
         black[b] = med;
         white[b] = med + std::max({4.0f * (p - med), 200.0f * std::sqrt(std::max(med, 1.0f)), 1e-6f});
+    }
+    if (bands() == 3)
+    {
+        // A colour frame keeps its sky's colour (photo-mode.md "The sky's colour"): black a common fraction of each
+        // band's median, one span in daylight-balanced units, not each band's sky subtracted to black.
+        const float med[3] = {black[0], black[1], black[2]};
+        const float span[3] = {white[0] - black[0], white[1] - black[1], white[2] - black[2]};
+        double wb[3];
+        photo::daylightBalance(cur(), wb);
+        photo::colourLevels(med, span, wb, black, white);
     }
     if (bands() == 1)
     {
@@ -261,6 +271,14 @@ void SatelliteSim::PhotoState::liveLevels()
         black[b] = sky;
         white[b] = sky + 200.0f * std::sqrt(std::max(sky, 1.0f));
     }
+    if (bands() == 3) // the sky's colour kept, as autoLevels
+    {
+        const float med[3] = {black[0], black[1], black[2]};
+        const float span[3] = {white[0] - black[0], white[1] - black[1], white[2] - black[2]};
+        double wb[3];
+        photo::daylightBalance(cur(), wb);
+        photo::colourLevels(med, span, wb, black, white);
+    }
 }
 
 nlohmann::json SatelliteSim::PhotoState::stateJson(SatelliteSim &sim) const
@@ -275,6 +293,16 @@ nlohmann::json SatelliteSim::PhotoState::stateJson(SatelliteSim &sim) const
                       {"zero_photons_m2_s", I.bands[(size_t)b].zeroPhotons},
                       {"e_per_s_mag0", I.pointElectronsPerSec(0.0, b)},
                       {"sky_e_per_px_s_mag0", I.skyElectronsPerPxSec(0.0, b, bin)}});
+    {
+        // The sky's colour per band (photo-mode.md "The sky's colour"): each term's factor against the band's zero-colour
+        // reference, the Sun's, and the place's lamp mix.
+        skyColourRefresh(sim);
+        nlohmann::json tf = nlohmann::json::object();
+        for (int t = 0; t < photo::kSkyTermCount; ++t)
+            tf[photo::skyTermName(t)] = std::vector<double>(skyFac[t], skyFac[t] + bands());
+        j["sky_colour"] = {{"terms", tf}, {"sun", std::vector<double>(sunFac, sunFac + bands())},
+                           {"lamp_led", skyLampLed}, {"lamp_cool", skyLampCool}};
+    }
     j["instrument"] = {{"id", I.id}, {"name", I.name}, {"aperture_mm", I.apertureMm}, {"obstruction", I.obstruction},
                        {"focal_mm", I.focalMm}, {"throughput", I.throughput}, {"area_m2", I.effectiveAreaM2()},
                        {"sensor_px", {I.widthPx, I.heightPx}}, {"pixel_um", I.pixelUm}, {"bands", bn},

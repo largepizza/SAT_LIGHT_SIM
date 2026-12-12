@@ -159,6 +159,26 @@ void SatelliteSim::PhotoState::sceneBegin(SatelliteSim &sim)
     }
 }
 
+// The render's u is in the Sun's colour (1 u = a white diffuser under the Sun above the air) and the hook turns a band's
+// u into electrons with the Sun's factor in that band (sceneAddBatch, the centre's rate). The background's terms get
+// their own colour over the Sun's here, so each lands its band's level: (f_term / f_sun) per band; a mono sensor's one
+// band in all three channels (the hook takes the luminance, which is then that ratio).
+void SatelliteSim::photoSceneSkyTint(glm::vec4 out[4]) const
+{
+    for (int i = 0; i < 4; ++i) out[i] = glm::vec4(1.0f);
+    if (!photo_) return;
+    const PhotoState &P = *photo_;
+    P.skyColourRefresh(*this);
+    static const int kTerm[4] = {photo::kSkyNatural, photo::kSkyCity, photo::kSkyMoon, photo::kSkyBeam};
+    const int nb = P.bands();
+    for (int i = 0; i < 4; ++i)
+        for (int c = 0; c < 3; ++c)
+        {
+            const int b = nb >= 3 ? c : 0;
+            out[i][c] = (float)(P.skyFac[kTerm[i]][b] / std::max(P.sunFac[b], 1e-9));
+        }
+}
+
 void SatelliteSim::photoScenePoll(VulkanContext &ctx)
 {
     if (!photo_) return;
@@ -282,8 +302,9 @@ void SatelliteSim::PhotoState::scenePoll(SatelliteSim &sim, VulkanContext &ctx)
         }
         S.centreU = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
         S.centreMag = S.centreU > 0.0 ? SatelliteSim::kPhotoSceneUnitMag - 2.5 * std::log10(S.centreU) : 99.0;
-        for (int b = 0; b < nb; ++b)
-            S.centreRate[b] = (nb >= 3 ? rgb[b] : S.centreU) * I.skyElectronsPerPxSec(SatelliteSim::kPhotoSceneUnitMag, b, bin);
+        skyColourRefresh(sim);
+        for (int b = 0; b < nb; ++b) // u is the Sun's colour: x the Sun's factor in the band (photoSceneSkyTint)
+            S.centreRate[b] = (nb >= 3 ? rgb[b] : S.centreU) * I.skyElectronsPerPxSec(SatelliteSim::kPhotoSceneUnitMag, b, bin) * sunFac[b];
         std::vector<glm::dvec3> pts;
         samples(S.split, S.fRender, pts);
         S.coverage = coverageOf(pts);
@@ -650,7 +671,6 @@ void SatelliteSim::PhotoState::scenePoll(SatelliteSim &sim, VulkanContext &ctx)
 // One batch: each part's layers, rastered at its key instant, added as whole-pixel stamps along its drift.
 void SatelliteSim::PhotoState::sceneAddBatch(SatelliteSim &sim, const std::vector<double> &tb)
 {
-    (void)sim;
     if (!sceneOwnsSky() || tb.size() < 2) return;
     SceneHook &S = *scene;
     const double w0 = hookNowMs();
@@ -661,7 +681,9 @@ void SatelliteSim::PhotoState::sceneAddBatch(SatelliteSim &sim, const std::vecto
     const int nb = bands();
     const double f = focalPx(), cx = centreX(), cy = centreY();
     double rate[3] = {0, 0, 0};
-    for (int b = 0; b < nb; ++b) rate[b] = I.skyElectronsPerPxSec(SatelliteSim::kPhotoSceneUnitMag, b, bin);
+    skyColourRefresh(sim);
+    // u -> electrons: the render's white is the Sun's spectrum, so a band's zero-colour rate x the Sun's factor there.
+    for (int b = 0; b < nb; ++b) rate[b] = I.skyElectronsPerPxSec(SatelliteSim::kPhotoSceneUnitMag, b, bin) * sunFac[b];
     const int padMax = (int)std::floor(0.25 * std::min(tw, th));
     const double stampBudget = std::clamp(kSceneStampPixels / ((double)tw * th), 16.0, 256.0);
 

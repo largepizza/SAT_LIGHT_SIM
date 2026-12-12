@@ -15,6 +15,7 @@
 #include "SatPhotometry.h"
 #include "SatelliteSim.h"
 #include "photo/Instrument.h"
+#include "photo/SkySpectrum.h"
 
 namespace photo
 {
@@ -390,6 +391,18 @@ struct SatelliteSim::PhotoState
     double sigmaPx = 1.0, psfReachPx = 6.0; // from satphoto::psfModel() (refreshPsf)
     double sourceLimitRate = 0.0;           // SourceBatch::limitRate
     double truthStarLimitMagV = 99.0;       // ExposureFrame::stars
+    // The sky's colour (photo/SkySpectrum.h; photo-mode.md "The sky's colour"): per starSkyLum term and band, the band's
+    // factor against its zero-colour reference (V: 1); the Sun's per band (the scene render's white). Kept for the
+    // instrument's bands and the observer's place (the city lamp mix); skyColourRefresh recomputes on a change.
+    mutable double skyFac[5][3] = {{1, 1, 1}, {1, 1, 1}, {1, 1, 1}, {1, 1, 1}, {1, 1, 1}};
+    mutable double sunFac[3] = {1, 1, 1};
+    mutable double skyLampLed = 0.0, skyLampCool = 0.0;
+    mutable std::string skyFacKey;
+    void skyColourRefresh(const SatelliteSim &sim) const;
+    // The sky model in one direction per band: starSkyLum's V level with each term's colour, 10^(-0.4 m) against band
+    // b's zero-colour reference (x skyElectronsPerPxSec(0, b) = electrons). A set sky (`sky=<mag>`) is that level in
+    // every band (a zero-colour sky). Returns the V level (starSkyLum).
+    double skyLumBands(const SatelliteSim &sim, double bearing, double mu, double out[3]) const;
 
     // ── The exposure ──
     bool viewOn = false;

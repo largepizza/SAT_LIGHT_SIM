@@ -440,40 +440,103 @@ void SatelliteSim::PhotoState::addBatch(SatelliteSim &sim, const std::vector<dou
     sceneAddBatch(sim, tb); // the rendered scene's layers (when this exposure has them)
     const bool sceneSky = sceneOwnsSky();
 
-    // The sky: starSkyLum per grid direction (10^(-0.4 B), B in mag/arcsec^2) -> electrons per pixel. A pixel's solid
-    // angle on a flat sensor falls as cos^3 of the field angle.
+    // The sky: starSkyLum per grid direction (10^(-0.4 B), B in mag/arcsec^2) in each band's colour (skyLumBands: every
+    // term its own spectrum) -> electrons per pixel. A pixel's solid angle on a flat sensor falls as cos^3 of the field
+    // angle.
     if (wantSky)
     {
         double sky0[3] = {0, 0, 0};
         for (int b = 0; b < nb; ++b) sky0[b] = I.skyElectronsPerPxSec(0.0, b, bin);
-        const bool over = !std::isnan(skyMagOverride);
-        const double lumOver = over ? std::pow(10.0, -0.4 * skyMagOverride) : 0.0;
         for (int gy = 0; gy <= kBgGy; ++gy)
             for (int gx = 0; gx <= kBgGx; ++gx)
             {
                 const double xi = ((double)gx / kBgGx * tw - centreX()) / f;
                 const double eta = -((double)gy / kBgGy * th - centreY()) / f;
                 const double cos3 = std::pow(1.0 + xi * xi + eta * eta, -1.5);
-                double lum = lumOver;
-                if (!over)
-                {
-                    const glm::dvec3 d = glm::normalize(Bm.z + Bm.x * xi + Bm.y * eta);
-                    const glm::dvec3 enu(glm::dot(d, fm.ex), glm::dot(d, fm.ey), glm::dot(d, fm.ez));
-                    double bearing = std::atan2(enu.x, enu.y);
-                    if (bearing < 0.0) bearing += 2.0 * kPiP;
-                    lum = (double)sim.starSkyLum((float)bearing, (float)std::max(enu.z, 0.0));
-                }
+                const glm::dvec3 d = glm::normalize(Bm.z + Bm.x * xi + Bm.y * eta);
+                const glm::dvec3 enu(glm::dot(d, fm.ex), glm::dot(d, fm.ey), glm::dot(d, fm.ez));
+                double bearing = std::atan2(enu.x, enu.y);
+                if (bearing < 0.0) bearing += 2.0 * kPiP;
+                double lumB[3];
+                const double lum = skyLumBands(sim, bearing, std::max(enu.z, 0.0), lumB);
                 // With the scene in the exposure the model's sky is in the render (sat_sky.frag SKY_SENSOR adds it for
                 // sky rays, x the clouds' transmittance): the flat grid is not drawn, only kept as the expected value.
                 float *dst = &bgPending[((size_t)gy * (kBgGx + 1) + gx) * 3];
-                for (int b = 0; b < nb && !sceneSky; ++b) dst[b] += (float)(sky0[b] * lum * cos3 * total);
+                for (int b = 0; b < nb && !sceneSky; ++b) dst[b] += (float)(sky0[b] * lumB[b] * cos3 * total);
                 if (gx == kBgGx / 2 && gy == kBgGy / 2)
                 {
-                    for (int b = 0; b < nb; ++b) bgCenter[b] += sky0[b] * lum * cos3 * total;
+                    for (int b = 0; b < nb; ++b) bgCenter[b] += sky0[b] * lumB[b] * cos3 * total;
                     skyMagCenter = lum > 0.0 ? -2.5 * std::log10(lum) : 99.0;
                 }
             }
         bgDirty = !sceneSky;
     }
     accS += total;
+}
+
+// ── The sky's colour (photo-mode.md "The sky's colour") ──────────────────────────────────────────────────────────────
+// starSkyLum term by term. natural, city and the Moon are starSky_'s own; the beams are starSkyLum's beam lines again
+// (sat_sky.frag beamSkyRatio is their GPU twin: change one, change all three); twilight is what the sum leaves.
+void SatelliteSim::starSkySplit(float bearingRad, float mu, float &total, float terms[5]) const
+{
+    const StarSkyTerms &k = starSky_;
+    total = starSkyLum(bearingRad, mu);
+    const float kPsfK = 1.3287712f; // 0.4 * log2(10)
+    const float secF = bearingRad * ((float)kNumLightSectors / (2.0f * glm::pi<float>())) - 0.5f;
+    const int sec0 = (int)floorf(secF);
+    const float secFrac = secF - float(sec0);
+    const int s0 = ((sec0 % kNumLightSectors) + kNumLightSectors) % kNumLightSectors, s1 = (s0 + 1) % kNumLightSectors;
+    const float bRawAz = beamGlowDomeRaw[s0] + (beamGlowDomeRaw[s1] - beamGlowDomeRaw[s0]) * secFrac;
+    const float bElF = 0.25f / (std::max(mu, 0.0f) + 0.25f);
+    const float bRawDir = std::max(bRawAz * (bElF * bElF), k.beamIsoRaw);
+    terms[photo::kSkyNatural] = k.Lp;
+    terms[photo::kSkyCity] = k.Lp * skyglowRatioAt(bearingRad, mu);
+    terms[photo::kSkyMoon] = k.Lmoon;
+    terms[photo::kSkyBeam] = k.beamAtmFrac * bRawDir * 4.0f * exp2f(-kPsfK * 18.0f);
+    terms[photo::kSkyTwilight] = std::max(total - terms[photo::kSkyNatural] - terms[photo::kSkyCity] - terms[photo::kSkyMoon] -
+                                              terms[photo::kSkyBeam], 0.0f);
+}
+
+void SatelliteSim::PhotoState::skyColourRefresh(const SatelliteSim &sim) const
+{
+    const photo::Instrument &I = cur();
+    const bool bayer = I.bayer && I.bands.size() == 3;
+    // The lamp mix changes over degrees (the styles' soft borders): keyed on a 0.25-degree cell.
+    const double lat = std::round((double)sim.obsLatDeg * 4.0) / 4.0, lon = std::round((double)sim.obsLonDeg * 4.0) / 4.0;
+    char buf[64];
+    std::snprintf(buf, sizeof buf, "|%d|%.2f|%.2f", bayer ? 1 : 0, lat, lon);
+    std::string key = buf;
+    for (const photo::InstrumentBand &b : I.bands) key += "|" + b.name;
+    if (key == skyFacKey) return;
+    skyFacKey = key;
+    const photo::LampMix mix = photo::lampMixAt(lat, lon);
+    skyLampLed = mix.led, skyLampCool = mix.cool;
+    for (int b = 0; b < 3; ++b)
+    {
+        const bool has = b < (int)I.bands.size();
+        sunFac[b] = has ? photo::solarBandFactor(I.bands[(size_t)b].name, bayer) : 1.0;
+        for (int t = 0; t < photo::kSkyTermCount; ++t)
+            skyFac[t][b] = has ? photo::skyBandFactor(t, I.bands[(size_t)b].name, bayer, mix) : 1.0;
+    }
+}
+
+double SatelliteSim::PhotoState::skyLumBands(const SatelliteSim &sim, double bearing, double mu, double out[3]) const
+{
+    if (!std::isnan(skyMagOverride))
+    {
+        const double l = std::pow(10.0, -0.4 * skyMagOverride);
+        out[0] = out[1] = out[2] = l;
+        return l;
+    }
+    skyColourRefresh(sim);
+    float total = 0.0f, terms[5];
+    sim.starSkySplit((float)bearing, (float)mu, total, terms);
+    // total + sum (f - 1) x term: a band whose factors are all 1 (V) gets starSkyLum exactly.
+    for (int b = 0; b < 3; ++b)
+    {
+        double l = (double)total;
+        for (int t = 0; t < photo::kSkyTermCount; ++t) l += (skyFac[t][b] - 1.0) * (double)terms[t];
+        out[b] = std::max(l, 0.0);
+    }
+    return (double)total;
 }
