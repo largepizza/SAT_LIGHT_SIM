@@ -145,6 +145,8 @@ class NebulaLayers
         int x0 = 0, y0 = 0, x1 = 0, y1 = 0;      // its box in the rectangle (empty: it touched nothing)
         double electrons[3] = {0, 0, 0};         // what it put in per second per band, before any finer layer covered it
         int bin = 1, samples = 1;
+        double ms = 0.0;                         // its renders and blends, wall time
+        int px = 0;                              // the pixels of its box (per line)
     };
     struct Composite
     {
@@ -159,6 +161,9 @@ class NebulaLayers
     // (R - background) gain alpha with alpha = coverage x feather; then planes[b] += k[line][b] x that. Lines with
     // no response in any band are not opened.
     bool composite(const NebulaView &view, const CompositeParams &p, Composite &out, std::string *err = nullptr);
+    // The rectangle [x0, x1) x [y0, y1) (given: the bounds to cut to) cut to a layer's footprint in a view (what
+    // composite gives that layer); x1 <= x0 when it misses.
+    void box(int layer, const NebulaView &view, int &x0, int &y0, int &x1, int &y1) const;
 
     // Decoded images are kept (full layers, overviews, pre-binned copies) up to this many bytes, least recently
     // used first out; an image in use by a render is never dropped. Default 256 MB: an 1800 x 1800 line is 13 MB.

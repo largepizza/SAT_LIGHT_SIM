@@ -77,6 +77,8 @@ struct SatelliteSim::PhotoState::Nebula
         double transmission = 1.0;
         int bin = 1, samples = 1;
         bool inTarget = false;
+        double ms = 0.0; // the first raster's renders of it
+        int px = 0;      // ... over this many pixels per line
     };
     std::vector<Used> used;
     std::string error;
@@ -84,7 +86,18 @@ struct SatelliteSim::PhotoState::Nebula
     void load(SatelliteSim &sim);
     void releaseTiles(PhotoState &P);
     bool raster(SatelliteSim &sim, PhotoState &P, const Basis &B, const ObsFrame &obs, double kExt, int marginPx);
+    bool rasterSplit(PhotoState &P, const Basis &B, const photo::NebulaLayers::CompositeParams &cp, int s, double r0);
+    int nodeScale = 1;     // the last raster's node spacing for the underlay (1 = at full resolution)
+    double nodeMs = 0.0;   // ... the time its nodes took
+    double looseProbe = -1.0; // the underlay's brightest node x 2 x the exposure over a pixel's noise (-1: not probed)
 };
+
+// A face pixel of the underlay is cut into at least 4 node spacings (s <= a quarter of its 4.6 arcmin).
+constexpr double kUnderlayNodeFrac = 0.25;
+// ... or, where the underlay is under kUnderlayLooseSigma of a pixel's noise everywhere, nodes 4 px apart whatever
+// the scale.
+constexpr int kUnderlayLooseNodePx = 4;
+constexpr double kUnderlayLooseSigma = 0.2;
 
 void SatelliteSim::PhotoState::Nebula::load(SatelliteSim &sim)
 {
@@ -98,6 +111,139 @@ void SatelliteSim::PhotoState::Nebula::load(SatelliteSim &sim)
     loadMs = nowMsNeb() - t0;
     Log::line("photo: nebula manifest read in " + std::to_string(loadMs) + " ms, " + std::to_string(lib.layers().size()) + " layers" +
               (note.empty() ? "" : " (" + note + ")"));
+}
+
+// raster(), the underlay at nodes s target pixels apart (see there). The box is cp's rectangle; tiles hold one scaled
+// layer (the nodes, the whole box) and the layers' residual at full resolution, cut no larger than the target.
+bool SatelliteSim::PhotoState::Nebula::rasterSplit(PhotoState &P, const Basis &B, const photo::NebulaLayers::CompositeParams &cp, int s, double r0)
+{
+    const int nb = P.bands();
+    const int W = (int)P.tw, H = (int)P.th;
+    const int bw0 = cp.x1 - cp.x0, bh0 = cp.y1 - cp.y0;
+    const int nx = (bw0 - 1) / s + 2, ny = (bh0 - 1) / s + 2;
+    const double f = P.focalPx(), cx = P.centreX(), cy = P.centreY();
+    const photo::NebulaView full = viewOf(B, f, cx, cy);
+    // The nodes: node (i, j) is target pixel (x0 + i s, y0 + j s), a coarse view whose pixel centres land there.
+    const photo::NebulaView coarse = viewOf(B, f / s, 0.5 + (cx - cp.x0 - 0.5) / s, 0.5 + (cy - cp.y0 - 0.5) / s);
+    photo::NebulaLayers::CompositeParams cu = cp;
+    cu.use.clear();
+    cu.gain.clear();
+    for (size_t i = 0; i < cp.use.size(); ++i)
+        if (lib.layers()[(size_t)cp.use[i]].underlay) cu.use.push_back(cp.use[i]), cu.gain.push_back(cp.gain[i]);
+    cu.x0 = 0, cu.y0 = 0, cu.x1 = nx, cu.y1 = ny;
+    photo::NebulaLayers::Composite cn;
+    std::string err;
+    const double n0 = nowMsNeb();
+    if (!lib.composite(coarse, cu, cn, &err)) error = err;
+    std::vector<float> nodes((size_t)nb * nx * ny, 0.0f);
+    for (int b = 0; b < nb && cn.w > 0; ++b)
+        for (int y = 0; y < cn.h; ++y)
+            std::memcpy(nodes.data() + ((size_t)b * ny + (size_t)(cn.y0 + y)) * nx + cn.x0, cn.planes.data() + ((size_t)b * cn.h + y) * cn.w,
+                        (size_t)cn.w * sizeof(float));
+    nodeMs = nowMsNeb() - n0;
+    nodeScale = s;
+    // The layers' own boxes (each cut to the rectangle).
+    int fx0 = cp.x1, fy0 = cp.y1, fx1 = cp.x0, fy1 = cp.y0;
+    for (size_t i = 0; i < cp.use.size(); ++i)
+    {
+        if (lib.layers()[(size_t)cp.use[i]].underlay || !(cp.gain[i] > 0.0)) continue;
+        int a0 = cp.x0, b0 = cp.y0, a1 = cp.x1, b1 = cp.y1;
+        lib.box(cp.use[i], full, a0, b0, a1, b1);
+        if (a1 <= a0 || b1 <= b0) continue;
+        fx0 = std::min(fx0, a0), fy0 = std::min(fy0, b0), fx1 = std::max(fx1, a1), fy1 = std::max(fy1, b1);
+    }
+    photo::NebulaLayers::Composite cf;
+    if (fx1 > fx0 && fy1 > fy0)
+    {
+        photo::NebulaLayers::CompositeParams cl = cp;
+        cl.x0 = fx0, cl.y0 = fy0, cl.x1 = fx1, cl.y1 = fy1;
+        if (!lib.composite(full, cl, cf, &err) && error.empty()) error = err;
+        // Less the nodes' blend there (the GPU's weights), so nodes + residual = the full composite.
+        for (int b = 0; b < nb && cf.w > 0; ++b)
+            for (int y = 0; y < cf.h; ++y)
+            {
+                const int ty = cf.y0 + y - cp.y0, j = ty / s;
+                const float fy = (float)(ty - j * s) / (float)s;
+                const float *r0n = nodes.data() + ((size_t)b * ny + (size_t)std::min(j, ny - 1)) * nx;
+                const float *r1n = nodes.data() + ((size_t)b * ny + (size_t)std::min(j + 1, ny - 1)) * nx;
+                float *dst = cf.planes.data() + ((size_t)b * cf.h + y) * cf.w;
+                for (int x = 0; x < cf.w; ++x)
+                {
+                    const int tx = cf.x0 + x - cp.x0, i = tx / s, i0 = std::min(i, nx - 1), i1 = std::min(i + 1, nx - 1);
+                    const float fx = (float)(tx - i * s) / (float)s;
+                    const float a = r0n[i0] + (r0n[i1] - r0n[i0]) * fx, c = r1n[i0] + (r1n[i1] - r1n[i0]) * fx;
+                    dst[x] -= a + (c - a) * fy;
+                }
+            }
+    }
+    decodeMs += cn.decodeMs + cf.decodeMs;
+    resampleMs += cn.resampleMs + cf.resampleMs;
+    decodes += cn.decodes + cf.decodes;
+    if (rasters++ == 0)
+    {
+        used.clear();
+        auto addUsed = [&](const photo::NebulaLayers::Composite &c, const photo::NebulaLayers::CompositeParams &q, bool faces, double scale) {
+            for (const auto &l : c.layers)
+            {
+                if (lib.layers()[(size_t)l.layer].underlay != faces) continue;
+                Used u;
+                u.layer = l.layer;
+                for (int b = 0; b < 3; ++b) u.electrons[b] = l.electrons[b] * scale;
+                for (size_t i = 0; i < q.use.size(); ++i)
+                    if (q.use[i] == l.layer) u.transmission = q.gain[i];
+                u.bin = l.bin, u.samples = l.samples;
+                u.ms = l.ms, u.px = l.px;
+                // The box in target pixels (the nodes' box scaled back).
+                const int x0 = faces ? cp.x0 + l.x0 * s : l.x0, y0 = faces ? cp.y0 + l.y0 * s : l.y0;
+                const int x1 = faces ? cp.x0 + l.x1 * s : l.x1, y1 = faces ? cp.y0 + l.y1 * s : l.y1;
+                u.inTarget = x1 > std::max(x0, 0) && y1 > std::max(y0, 0) && x0 < W && y0 < H;
+                used.push_back(u);
+            }
+        };
+        addUsed(cn, cu, true, (double)s * s); // a node stands for s x s target pixels
+        addUsed(cf, cp, false, 1.0);
+        // What the raster holds inside the target itself: the nodes' blend there plus the residual there.
+        double in[3] = {0, 0, 0};
+        layerScaledSum(nodes.data(), nx, ny, -cp.x0, -cp.y0, W, H, s, nb, in);
+        for (int b = 0; b < nb; ++b)
+        {
+            double sum = in[b];
+            for (int y = std::max(cf.y0, 0); y < std::min(cf.y0 + cf.h, H) && cf.w > 0; ++y)
+            {
+                const float *row = cf.planes.data() + ((size_t)b * cf.h + (size_t)(y - cf.y0)) * cf.w;
+                for (int x = std::max(cf.x0, 0); x < std::min(cf.x0 + cf.w, W); ++x) sum += row[x - cf.x0];
+            }
+            rateTotal[b] = sum;
+        }
+    }
+    bx = cp.x0, by = cp.y0, bw = bw0, bh = bh0;
+    // The nodes: one scaled layer over the whole box.
+    {
+        Tile t;
+        t.ox = 0, t.oy = 0, t.w = bw0, t.h = bh0;
+        t.id = P.layerCreateScaled(nodes.data(), nx, ny, 0, 0, bw0, bh0, s);
+        if (t.id < 0) ++layersFailed;
+        else tiles.push_back(t);
+    }
+    // The residual: tiles no larger than the target, placed relative to the box.
+    std::vector<float> tile;
+    for (int oy = 0; oy < cf.h; oy += H)
+        for (int ox = 0; ox < cf.w; ox += W)
+        {
+            Tile t;
+            t.ox = cf.x0 - cp.x0 + ox, t.oy = cf.y0 - cp.y0 + oy, t.w = std::min(W, cf.w - ox), t.h = std::min(H, cf.h - oy);
+            tile.resize((size_t)nb * t.w * t.h);
+            for (int b = 0; b < nb; ++b)
+                for (int y = 0; y < t.h; ++y)
+                    std::memcpy(tile.data() + ((size_t)b * t.h + y) * t.w, cf.planes.data() + ((size_t)b * cf.h + (size_t)(oy + y)) * cf.w + ox,
+                                (size_t)t.w * sizeof(float));
+            t.id = P.layerCreate(tile.data(), 0, 0, t.w, t.h);
+            if (t.id < 0) ++layersFailed;
+            else tiles.push_back(t);
+        }
+    haveRaster = !tiles.empty();
+    rasterMs += nowMsNeb() - r0;
+    return haveRaster;
 }
 
 void SatelliteSim::PhotoState::Nebula::releaseTiles(PhotoState &P)
@@ -136,6 +282,44 @@ bool SatelliteSim::PhotoState::Nebula::raster(SatelliteSim &sim, PhotoState &P, 
         cp.gain.push_back(g);
         if (L.underlay && rasters == 0) underlayGain = g;
     }
+    // The underlay at nodes: its faces are 4.6 arcmin a pixel, so where a target pixel is far finer the faces are
+    // sampled at nodes `s` target pixels apart (a quarter of a face pixel at most) and the image-add pass blends them
+    // bilinearly (layerCreateScaled); the layers are composited at full resolution over their own boxes only, as the
+    // full composite there less the nodes' blend, so the sum is the full composite exactly inside them.
+    int s = 1;
+    if (P.nebulaUnderlayNodes)
+    {
+        double under = 1e30;
+        bool any = false;
+        for (size_t i = 0; i < cp.use.size(); ++i)
+        {
+            const photo::NebulaLayerInfo &L = lib.layers()[(size_t)cp.use[i]];
+            if (L.underlay && cp.gain[i] > 0.0) under = std::min(under, L.scaleArcsec), any = true;
+        }
+        if (any) s = std::clamp((int)std::floor(kUnderlayNodeFrac * under / P.cur().plateScaleArcsec(P.bin)), 1, 64);
+        // Where the underlay is faint against the frame's noise (a wide field: `landscape` puts 177 arcsec in a pixel,
+        // so a face pixel is only 1.6 target pixels), nodes kUnderlayLooseNodePx apart: its brightest node x 2 x the
+        // exposure is under kUnderlayLooseSigma of a pixel's noise, so all of its structure between nodes is less.
+        const double sig = P.skyPixelSigma();
+        if (any && s < kUnderlayLooseNodePx && sig > 0.0)
+        {
+            const int sp = 8, bw0 = cp.x1 - cp.x0, bh0 = cp.y1 - cp.y0;
+            photo::NebulaLayers::CompositeParams cq = cp;
+            cq.use.clear();
+            cq.gain.clear();
+            for (size_t i = 0; i < cp.use.size(); ++i)
+                if (lib.layers()[(size_t)cp.use[i]].underlay) cq.use.push_back(cp.use[i]), cq.gain.push_back(cp.gain[i]);
+            cq.x0 = 0, cq.y0 = 0, cq.x1 = (bw0 - 1) / sp + 2, cq.y1 = (bh0 - 1) / sp + 2;
+            const double f = P.focalPx();
+            photo::NebulaLayers::Composite cn;
+            lib.composite(viewOf(B, f / sp, 0.5 + (P.centreX() - cp.x0 - 0.5) / sp, 0.5 + (P.centreY() - cp.y0 - 0.5) / sp), cq, cn, nullptr);
+            float peak = 0.0f;
+            for (const float v : cn.planes) peak = std::max(peak, v);
+            looseProbe = (double)peak * 2.0 * (P.tEnd - P.t0) / sig;
+            if (looseProbe < kUnderlayLooseSigma) s = kUnderlayLooseNodePx;
+        }
+    }
+    if (s >= 2) return rasterSplit(P, B, cp, s, r0);
     photo::NebulaLayers::Composite c;
     std::string err;
     if (!lib.composite(viewOf(B, P.focalPx(), P.centreX(), P.centreY()), cp, c, &err)) error = err;
@@ -153,6 +337,7 @@ bool SatelliteSim::PhotoState::Nebula::raster(SatelliteSim &sim, PhotoState &P, 
             for (size_t i = 0; i < cp.use.size(); ++i)
                 if (cp.use[i] == cl.layer) u.transmission = cp.gain[i];
             u.bin = cl.bin, u.samples = cl.samples;
+            u.ms = cl.ms, u.px = cl.px;
             u.inTarget = cl.x1 > std::max(cl.x0, 0) && cl.y1 > std::max(cl.y0, 0) && cl.x0 < W && cl.y0 < H;
             used.push_back(u);
         }
@@ -216,6 +401,9 @@ void SatelliteSim::PhotoState::nebulaBegin(SatelliteSim &sim)
     N.haveRaster = false;
     N.rasters = N.stamps = N.layersFailed = 0;
     N.rasterMs = N.decodeMs = N.resampleMs = N.firstRasterMs = 0.0;
+    N.nodeScale = 1;
+    N.nodeMs = 0.0;
+    N.looseProbe = -1.0;
     N.decodes = 0;
     N.margin = 0;
     N.used.clear();
@@ -435,6 +623,9 @@ nlohmann::json SatelliteSim::PhotoState::nebulaJson() const
     e["first_raster_ms"] = N.firstRasterMs;
     e["decode_ms"] = N.decodeMs;
     e["resample_ms"] = N.resampleMs;
+    e["underlay_node_px"] = N.nodeScale; // the underlay at nodes this many target pixels apart (1: full resolution)
+    e["underlay_node_ms"] = N.nodeMs;
+    e["underlay_peak_sigma"] = N.looseProbe; // < 0.2: nodes 4 px apart (see raster)
     e["decodes"] = N.decodes;
     e["box"] = {N.bx, N.by, N.bw, N.bh};
     e["e_per_s"] = {N.rateTotal[0], N.rateTotal[1], N.rateTotal[2]};
@@ -474,6 +665,8 @@ nlohmann::json SatelliteSim::PhotoState::nebulaJson() const
                 o["bin"] = u.bin;
                 o["samples"] = u.samples;
                 o["in_target"] = u.inTarget;
+                o["render_ms"] = u.ms;
+                o["box_px"] = u.px;
             }
         arr.push_back(o);
     }
@@ -482,7 +675,7 @@ nlohmann::json SatelliteSim::PhotoState::nebulaJson() const
     return j;
 }
 
-// ── Harness: sensor nebula [on|off|list] [underlay=0|1] [feather=] [cache=<MB>] [flush=1] ────────────────────────────────────────
+// ── Harness: sensor nebula [on|off|list] [underlay=0|1] [nodes=0|1] [feather=] [cache=<MB>] [flush=1] ────────────────────────────────────────
 harness::Status SatelliteSim::PhotoState::harnessNebula(SatelliteSim &sim, harness::Active &a)
 {
     using harness::Status;
@@ -494,11 +687,12 @@ harness::Status SatelliteSim::PhotoState::harnessNebula(SatelliteSim &sim, harne
     else if (what == "off" || what == "0") wantNebulae = false;
     else if (!what.empty() && what != "list" && what != "state")
     {
-        a.error = "sensor nebula: [on|off|list] [underlay=0|1] [feather=<0..0.5>] [cache=<MB>] [flush=1]";
+        a.error = "sensor nebula: [on|off|list] [underlay=0|1] [nodes=0|1] [feather=<0..0.5>] [cache=<MB>] [flush=1]";
         return Status::Error;
     }
     if (c.has("feather")) nebulaFeather = std::clamp(c.num("feather", 0.05), 0.0, 0.5);
     if (c.has("underlay")) nebulaUnderlay = c.flag("underlay", true);
+    if (c.has("nodes")) nebulaUnderlayNodes = c.flag("nodes", true);
     if (c.has("cache")) N.lib.setCacheLimit((size_t)(std::clamp(c.num("cache", 256.0), 0.0, 8192.0) * 1048576.0));
     if (c.flag("flush", false)) N.lib.clearCache();
     if (what == "list")

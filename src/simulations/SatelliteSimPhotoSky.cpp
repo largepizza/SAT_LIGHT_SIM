@@ -18,6 +18,8 @@
 #include "photo/StarTiles.h"
 
 #include <iterator>
+#include <atomic>
+#include <thread>
 
 using namespace satphoto;
 
@@ -56,7 +58,10 @@ struct SatelliteSim::PhotoState::Layers
         VmaAllocation stageMem = VK_NULL_HANDLE;
         VkDescriptorSet set = VK_NULL_HANDLE;
         VkFormat format = VK_FORMAT_R32_SFLOAT;
-        int x = 0, y = 0, w = 0, h = 0;
+        int x = 0, y = 0, w = 0, h = 0; // the target pixels it covers (its origin may lie outside the target when scale > 1)
+        int texW = 0, texH = 0;          // the texture: w x h, or the nodes of a scaled layer
+        int scale = 1;                   // target pixels per texel: > 1 = nodes s px apart, bilinear between them
+        float phx = 0.5f, phy = 0.5f;    // ... node 0's place from the origin (pixel centres are at k + 0.5)
         bool upload = false, releaseWhenDrawn = false;
         int retire = -1, stageRetire = -1; // draws left before the layer / its staging is destroyed (-1 = kept)
     };
@@ -86,7 +91,7 @@ struct SatelliteSim::PhotoState::Layers
         if (L.img)
         {
             vkDestroyImage(dev, L.img, nullptr);
-            bytesLive -= std::min<uint64_t>(bytesLive, (uint64_t)L.w * L.h * (L.format == VK_FORMAT_R32_SFLOAT ? 4u : 16u));
+            bytesLive -= std::min<uint64_t>(bytesLive, (uint64_t)L.texW * L.texH * (L.format == VK_FORMAT_R32_SFLOAT ? 4u : 16u));
         }
         if (L.mem) vmaFreeMem(dev, L.mem, nullptr);
         destroyStage(dev, L);
@@ -105,8 +110,8 @@ struct SatelliteSim::PhotoState::Layers
 struct SensorImagePC
 {
     float rect[4]; // x, y, w, h (target pixels)
-    float misc[4]; // target w, h, seconds, 0
-    float src[4];  // the layer texel under the rectangle's first pixel (x, y), 0, 0
+    float misc[4]; // target w, h, seconds, the layer's scale (target pixels per texel; 1 = texelFetch)
+    float src[4];  // the layer pixel under the rectangle's first pixel (x, y), node 0's place (scaled layers)
 };
 static_assert(sizeof(SensorImagePC) == 48, "SensorImagePC layout (sensor_image.vert / .frag / .comp)");
 
@@ -115,6 +120,57 @@ int SatelliteSim::PhotoState::layerCreate(const float *ePerSec, int x, int y, in
     if (!ePerSec || w <= 0 || h <= 0 || !vk || !img || tw == 0 || th == 0) return -1;
     const int xa = std::max(x, 0), xb = std::min(x + w, (int)tw), ya = std::max(y, 0), yb = std::min(y + h, (int)th);
     if (xb <= xa || yb <= ya) return -1;
+    return layerMake(ePerSec, w, h, xa - x, ya - y, xb - xa, yb - ya, xa, ya, xb - xa, yb - ya, 1);
+}
+
+// A layer held at a coarser grid: nodes (planar bands x ny x nx, electrons per TARGET pixel per second) sampled at the
+// target pixels (x + i s, y + j s); a target pixel between them gets the bilinear blend of its four nodes, in
+// sensor_image.frag / .comp (integer weights (t mod s) / s: exact on the GPU and in layerScaledSum). It covers the
+// target pixels [x, x + w) x [y, y + h), which may reach outside the target (a moving field's margin): nothing is cut.
+// nx >= (w - 1) / s + 2 and ny likewise, so the last pixel has both of its nodes.
+int SatelliteSim::PhotoState::layerCreateScaled(const float *nodes, int nx, int ny, int x, int y, int w, int h, int s, double phx, double phy)
+{
+    if (!nodes || nx <= 0 || ny <= 0 || w <= 0 || h <= 0 || s < 1 || !vk || !img || tw == 0 || th == 0) return -1;
+    if (x + w <= 0 || y + h <= 0 || x >= (int)tw || y >= (int)th) return -1;
+    return layerMake(nodes, nx, ny, 0, 0, nx, ny, x, y, w, h, s, phx, phy);
+}
+
+// What a scaled layer puts into its own pixels [ox, ox + w) x [oy, oy + h) (from its origin), per band, per second:
+// the bilinear weights summed per node (separable), so a provider can report its total without the GPU.
+void SatelliteSim::PhotoState::layerScaledSum(const float *nodes, int nx, int ny, int ox, int oy, int w, int h, int s, int bandsN, double out[3],
+                                               double phx, double phy)
+{
+    // The shader's rule: u = (t + 0.5 - phase) / s, node i = floor(u) kept to [0, n - 2], weight u - i to node i + 1.
+    auto weights = [s](std::vector<double> &wv, int n, int t0, int t1, double ph) {
+        for (int t = t0; t < t1; ++t)
+        {
+            const double u = (t + 0.5 - ph) / s;
+            const int i = std::clamp((int)std::floor(u), 0, std::max(n - 2, 0));
+            const double f = u - i;
+            wv[(size_t)i] += 1.0 - f;
+            wv[(size_t)std::min(i + 1, n - 1)] += f;
+        }
+    };
+    std::vector<double> wx((size_t)nx, 0.0), wy((size_t)ny, 0.0);
+    weights(wx, nx, std::max(ox, 0), ox + w, phx);
+    weights(wy, ny, std::max(oy, 0), oy + h, phy);
+    for (int b = 0; b < 3; ++b) out[b] = 0.0;
+    for (int b = 0; b < std::min(bandsN, 3); ++b)
+        for (int j = 0; j < ny; ++j)
+        {
+            if (wy[(size_t)j] == 0.0) continue;
+            double row = 0.0;
+            const float *v = nodes + ((size_t)b * ny + j) * nx;
+            for (int i = 0; i < nx; ++i) row += wx[(size_t)i] * v[i];
+            out[b] += wy[(size_t)j] * row;
+        }
+}
+
+// The upload: a texture of the source's [cx, cx + lw) x [cy, cy + lh) (the source is planar bands x sh x sw), placed at
+// target pixels (x, y) covering w x h of them at `scale` target pixels per texel.
+int SatelliteSim::PhotoState::layerMake(const float *srcPlanes, int sw, int sh, int cx, int cy, int lw, int lh, int x, int y, int w, int h, int scale,
+                                        double phx, double phy)
+{
     VulkanContext &ctx = *vk;
     const VkDevice dev = ctx.device;
     if (!layers) layers = std::make_shared<Layers>();
@@ -225,10 +281,13 @@ int SatelliteSim::PhotoState::layerCreate(const float *ePerSec, int x, int y, in
         G.list.emplace_back();
     }
     Layers::Layer L;
-    const int nb = bands(), lw = xb - xa, lh = yb - ya;
+    const int nb = bands();
     const int ch = nb == 1 ? 1 : 4;
     L.format = nb == 1 ? VK_FORMAT_R32_SFLOAT : kSensorFormat;
-    L.x = xa, L.y = ya, L.w = lw, L.h = lh;
+    L.x = x, L.y = y, L.w = w, L.h = h;
+    L.texW = lw, L.texH = lh;
+    L.scale = std::max(scale, 1);
+    L.phx = (float)phx, L.phy = (float)phy;
     VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
     ai.descriptorPool = G.pool;
     ai.descriptorSetCount = 1;
@@ -260,7 +319,7 @@ int SatelliteSim::PhotoState::layerCreate(const float *ePerSec, int x, int y, in
                 for (int xx = 0; xx < lw; ++xx) row[(size_t)xx * ch] = 0.0f;
                 continue;
             }
-            const float *src = ePerSec + ((size_t)b * h + (size_t)(yy + ya - y)) * w + (xa - x);
+            const float *src = srcPlanes + ((size_t)b * sh + (size_t)(yy + cy)) * sw + cx;
             for (int xx = 0; xx < lw; ++xx) row[(size_t)xx * ch] = src[xx];
         }
     vmaUnmapMem(dev, L.stageMem);
@@ -354,7 +413,7 @@ bool SatelliteSim::PhotoState::layersPrepare(VkCommandBuffer cmd, VulkanContext 
                              VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
             VkBufferImageCopy region{};
             region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-            region.imageExtent = {(uint32_t)L.w, (uint32_t)L.h, 1};
+            region.imageExtent = {(uint32_t)L.texW, (uint32_t)L.texH, 1};
             vkCmdCopyBufferToImage(cmd, L.stage, L.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
             ctx.imageBarrier(cmd, L.img, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                              VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_TRANSFER_BIT,
@@ -395,8 +454,8 @@ void SatelliteSim::PhotoState::layersDraw(VkCommandBuffer cmd, VulkanContext &ct
             continue;
         }
         SensorImagePC pc{{(float)xa, (float)ya, (float)(xb - xa), (float)(yb - ya)},
-                         {(float)imgW, (float)imgH, a.seconds, 0.0f},
-                         {(float)(a.sx + xa - X), (float)(a.sy + ya - Y), 0.0f, 0.0f}};
+                         {(float)imgW, (float)imgH, a.seconds, (float)L.scale},
+                         {(float)(a.sx + xa - X), (float)(a.sy + ya - Y), L.phx, L.phy}};
         if (G.compute) // one add's writes before the next one's reads (and the accumulation's before the first)
             ctx.imageBarrier(cmd, img, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
                              VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
@@ -466,6 +525,26 @@ struct SatelliteSim::PhotoState::Sky
     };
     std::vector<Src> srcs;
     std::vector<uint32_t> moving;
+    // A stepped exposure's moving sources by their whole path (PhotoState::skyWholePath): the sensor's axes, the
+    // observer and the scene's mask at every sub-step boundary, and how far through `moving` the batches are.
+    std::vector<double> pathT;
+    std::vector<Basis> pathB;
+    std::vector<ObsFrame> pathObs;
+    std::vector<glm::dmat3> pathMask;
+    bool wholePath = false;
+    size_t movingCursor = 0;
+    // The atmosphere's transmission (atmExtinctionMag, a function of the cosine of the zenith angle alone at the
+    // observer's radius) tabulated for the paths: 16,384 steps over cos z in [-0.35, 1], linear between them
+    // (1e-5 of the value at the horizon, less above it).
+    std::vector<double> extTab;
+    double extC0 = -0.35, extStep = 1.35 / 16383.0;
+    double extTransmission(double c) const
+    {
+        const double u = std::clamp((c - extC0) / extStep, 0.0, (double)extTab.size() - 1.0001);
+        const size_t i = (size_t)u;
+        return extTab[i] + (extTab[i + 1] - extTab[i]) * (u - (double)i);
+    }
+    uint64_t pathSegments = 0, pathSources = 0;
     uint64_t serial = 0;
     int batches = 0;
     bool built = false;
@@ -545,6 +624,9 @@ void SatelliteSim::PhotoState::skyBegin(SatelliteSim &sim)
     S.built = false;
     std::vector<Sky::Src>().swap(S.srcs); // not clear(): a 2,000,000-star list is 128 MB, the next may be 3 MB
     S.moving.clear();
+    S.wholePath = false;
+    S.movingCursor = 0;
+    S.pathSegments = S.pathSources = 0;
     S.objs.clear();
     S.layer = -1;
     S.objLayers = false;
@@ -854,7 +936,17 @@ void SatelliteSim::PhotoState::skyBegin(SatelliteSim &sim)
                 float rate[3];
                 ratesOf(o.v - 2.5 * std::log10(rec.smoothScale), bvO, rate);
                 const double rPx = o.radiusArcsec / I.plateScaleArcsec(bin);
-                const double grow = std::sqrt(std::max(1.0, kPiP * rPx * rPx / S.lim.nEffPx));
+                // On a moving field the light is spread along the object's trail: the pixels it covers are its disc
+                // swept over the exposure's path (a fixed mount trails a 30 arcmin galaxy 2.5 px in 30 s on
+                // `landscape`, 50 px in 600 s), so the noise it is judged against grows with that area.
+                double trailPx = 0.0;
+                {
+                    double xa, ya, xb, yb;
+                    if (pixelOf(basisAt(t0), od, xa, ya) && pixelOf(basisAt(tEnd), od, xb, yb)) trailPx = std::hypot(xb - xa, yb - ya);
+                }
+                const double rEff = std::max(rPx, std::sqrt(S.lim.nEffPx / kPiP));
+                const double area = kPiP * rEff * rEff + 2.0 * rEff * trailPx;
+                const double grow = std::sqrt(std::max(1.0, area / S.lim.nEffPx));
                 rec.faint = true;
                 for (int b = 0; b < nb; ++b)
                     if ((double)rate[b] * tr >= S.lim.limitRate[b] * grow) rec.faint = false;
@@ -1055,6 +1147,154 @@ void SatelliteSim::PhotoState::Sky::rasterSmooth(SatelliteSim &sim, PhotoState &
 struct SatelliteSim::PhotoState::SkySource final : SourceProvider
 {
     const char *name() const override { return "sky"; }
+
+    // The whole path of the moving sources S.moving[i0, i1) over a stepped exposure. Each path is halved at sub-step
+    // boundaries until every piece is straight and uniform within skyPathTolPx at its middle (and its quarters when
+    // it spans four sub-steps or more) and its transmission (extinction x the scene's mask) at both ends and the middle
+    // agrees within skyPathTrTol; a piece one sub-step long is always taken. A piece is one swept segment carrying
+    // rate x its mean transmission x its time: a star trail on a fixed mount is one segment for 30 s, a few for 600 s,
+    // where the per-batch drawing made one per 7.5 s batch.
+    static void emitPaths(PhotoState &P, Sky &S, const SourceBatch &b, size_t i0, size_t i1, double sinLimb)
+    {
+        const int nAll = (int)S.pathT.size() - 1;
+        if (nAll < 1 || i1 <= i0) return;
+        const int nb = b.bands;
+        const Basis &Bm = S.pathB[(size_t)nAll / 2];
+        const double sweep = std::max(std::acos(std::clamp(glm::dot(S.pathB.front().z, Bm.z), -1.0, 1.0)),
+                                      std::acos(std::clamp(glm::dot(S.pathB.back().z, Bm.z), -1.0, 1.0)));
+        const double cosReach = std::cos(std::min(b.fieldRadiusRad + sweep, 89.0 * kRadP));
+        const double tol = P.skyPathTolPx, trTol = P.skyPathTrTol, sigFrac = P.skyPathSigFrac;
+        const double W = (double)P.tw, H = (double)P.th, pad = 320.0; // the smooth wing's grid reaches 256 px out
+        // A pixel's 1-sigma noise over the exposure, per band: the error a piece's flat transmission leaves along its
+        // trail is held under a tenth of it (below), so a faint star's piece may be long where a bright one's is not.
+        double sigPx[3] = {1e30, 1e30, 1e30};
+        for (int k = 0; k < nb; ++k) sigPx[k] = S.lim.noiseE[k] / std::sqrt(std::max(S.lim.nEffPx, 1.0));
+        struct Node
+        {
+            double x = 0, y = 0, tr = 0;
+            bool ok = false;
+            int cls = 0;
+        };
+        struct Seg
+        {
+            double x0, y0, x1, y1, el[3], dt;
+        };
+        struct Out
+        {
+            std::vector<Seg> segs;
+            uint64_t sources = 0, counts[4] = {0, 0, 0, 0};
+        };
+        auto work = [&](size_t m0, size_t m1, Out &out) {
+            auto node = [&](const glm::dvec3 &d, int k) {
+                Node v;
+                v.ok = P.pixelOf(S.pathB[(size_t)k], d, v.x, v.y);
+                const ObsFrame &o = S.pathObs[(size_t)k];
+                const double c = glm::dot(d, o.ez);
+                if (c < sinLimb) return v; // tr 0: under the horizon
+                v.tr = S.extTransmission(glm::dot(d, o.obsEci) / glm::length(o.obsEci)) * P.sceneTransmitM(S.pathMask[(size_t)k], d, &v.cls);
+                return v;
+            };
+            // How far node v at boundary k is from the uniform chord a (ka) -> c (kb).
+            auto off = [&](const Node &a, const Node &c, const Node &v, int ka, int kb, int k) {
+                const double u = (S.pathT[(size_t)k] - S.pathT[(size_t)ka]) / std::max(S.pathT[(size_t)kb] - S.pathT[(size_t)ka], 1e-12);
+                return std::abs(v.x - (a.x + (c.x - a.x) * u)) + std::abs(v.y - (a.y + (c.y - a.y) * u));
+            };
+            struct Piece
+            {
+                int ka, kb;
+                Node a, c;
+            };
+            std::vector<Piece> stack;
+            for (size_t m = m0; m < m1; ++m)
+            {
+                const Sky::Src &s = S.srcs[S.moving[m]];
+                if (glm::dot(s.dir, Bm.z) < cosReach) continue;
+                ++out.sources;
+                stack.clear();
+                stack.push_back({0, nAll, node(s.dir, 0), node(s.dir, nAll)});
+                while (!stack.empty())
+                {
+                    const Piece p = stack.back();
+                    stack.pop_back();
+                    const int span = p.kb - p.ka, km = p.ka + span / 2;
+                    const double dt = S.pathT[(size_t)p.kb] - S.pathT[(size_t)p.ka];
+                    Node mid;
+                    bool take = span == 1;
+                    if (!take)
+                    {
+                        mid = node(s.dir, km);
+                        if (p.a.ok && p.c.ok && mid.ok)
+                        {
+                            const double dev = off(p.a, p.c, mid, p.ka, p.kb, km);
+                            // Off the target and the wing's grid all along (the chord, its middle, its bulge): nothing.
+                            const double e = pad + 2.0 * dev;
+                            if (std::max({p.a.x, mid.x, p.c.x}) < -e || std::min({p.a.x, mid.x, p.c.x}) > W + e ||
+                                std::max({p.a.y, mid.y, p.c.y}) < -e || std::min({p.a.y, mid.y, p.c.y}) > H + e)
+                                continue;
+                            // The transmission's change across the piece: its trail is drawn flat at the mean, so an end
+                            // is off by half the change x the electrons a pixel of the trail gets (at most rate x
+                            // time / length, all of a cross-section in one pixel); held under 0.1 sigma of a pixel.
+                            const double trMax = std::max({p.a.tr, mid.tr, p.c.tr});
+                            const double len = std::max(std::hypot(p.c.x - p.a.x, p.c.y - p.a.y), 1.0);
+                            double allow = 0.05;
+                            for (int k = 0; k < nb; ++k)
+                            {
+                                const double epp = (double)s.rate[k] * trMax * dt / len;
+                                if (epp > 0.0) allow = std::min(allow, sigFrac * sigPx[k] / epp);
+                            }
+                            allow = std::max(allow, trTol) * trMax;
+                            take = dev < tol && std::abs(p.a.tr - p.c.tr) <= allow && std::abs(mid.tr - 0.5 * (p.a.tr + p.c.tr)) <= allow &&
+                                   (p.a.cls == 1) == (p.c.cls == 1) && (mid.cls == 1) == (p.a.cls == 1);
+                            if (take && span >= 4)
+                            {
+                                const int k1 = p.ka + span / 4, k3 = p.ka + (3 * span) / 4;
+                                const Node q1 = node(s.dir, k1), q3 = node(s.dir, k3);
+                                take = q1.ok && q3.ok && off(p.a, p.c, q1, p.ka, p.kb, k1) < tol && off(p.a, p.c, q3, p.ka, p.kb, k3) < tol &&
+                                       std::abs(q1.tr - 0.75 * p.a.tr - 0.25 * p.c.tr) <= allow && std::abs(q3.tr - 0.25 * p.a.tr - 0.75 * p.c.tr) <= allow;
+                            }
+                        }
+                    }
+                    if (!take)
+                    {
+                        stack.push_back({km, p.kb, mid, p.c});
+                        stack.push_back({p.ka, km, p.a, mid});
+                        continue;
+                    }
+                    if (!p.a.ok || !p.c.ok) continue;
+                    ++out.counts[span >= 2 ? mid.cls : p.a.cls];
+                    const double tr = span >= 2 ? 0.25 * (p.a.tr + 2.0 * mid.tr + p.c.tr) : 0.5 * (p.a.tr + p.c.tr);
+                    const double r[3] = {s.rate[0] * tr, s.rate[1] * tr, s.rate[2] * tr};
+                    bool keep = false;
+                    for (int k = 0; k < nb; ++k) keep = keep || r[k] >= S.lim.limitRate[k];
+                    if (!keep) continue;
+                    out.segs.push_back({p.a.x, p.a.y, p.c.x, p.c.y, {r[0] * dt, r[1] * dt, r[2] * dt}, dt});
+                }
+            }
+        };
+        // On the cores in chunks, then queued in the sources' order (the frame does not depend on the threads).
+        const size_t n = i1 - i0, chunk = 8192;
+        const size_t nChunks = (n + chunk - 1) / chunk;
+        std::vector<Out> outs(nChunks);
+        std::atomic<size_t> next{0};
+        auto run = [&]() {
+            for (size_t c; (c = next.fetch_add(1)) < nChunks;) work(i0 + c * chunk, std::min(i1, i0 + (c + 1) * chunk), outs[c]);
+        };
+        const int nt = (int)std::min<size_t>(nChunks, (size_t)std::clamp((int)std::thread::hardware_concurrency() - 1, 1, 15));
+        std::vector<std::thread> th;
+        for (int t = 1; t < nt; ++t) th.emplace_back(run);
+        run();
+        for (std::thread &t : th) t.join();
+        uint64_t cnt[4] = {0, 0, 0, 0};
+        for (const Out &o : outs)
+        {
+            S.pathSources += o.sources;
+            for (int k = 0; k < 4; ++k) cnt[k] += o.counts[k];
+            for (const Seg &g : o.segs) P.pushInst(g.x0, g.y0, g.x1, g.y1, g.el, g.dt);
+            S.pathSegments += o.segs.size();
+        }
+        P.sceneCount(cnt[1], cnt[2], cnt[3]);
+    }
+
     void addBatch(SatelliteSim &sim, SourceBatch &b) override
     {
         PhotoState &P = *sim.photo_;
@@ -1098,16 +1338,53 @@ struct SatelliteSim::PhotoState::SkySource final : SourceProvider
                 else
                     S.moving.push_back((uint32_t)i);
             }
+            if (P.skyWholePath && !S.moving.empty())
+            {
+                // Every sub-step boundary of the exposure: the paths are cut at them, as the per-batch drawing was.
+                S.wholePath = true;
+                const int nAll = P.nSub;
+                S.pathT.resize((size_t)nAll + 1);
+                S.pathB.resize((size_t)nAll + 1);
+                S.pathObs.resize((size_t)nAll + 1);
+                S.pathMask.resize((size_t)nAll + 1);
+                for (int k = 0; k <= nAll; ++k)
+                {
+                    const double t = std::min(P.t0 + (double)k * P.subStepS, P.tEnd);
+                    S.pathT[(size_t)k] = t;
+                    S.pathB[(size_t)k] = P.basisAt(t);
+                    S.pathObs[(size_t)k] = obsFrameAt(P.obsU, P.obsR, t);
+                    S.pathMask[(size_t)k] = P.sceneMaskAt(t);
+                }
+                const double rObs = glm::length(S.pathObs[0].obsEci);
+                S.extTab.resize(16384);
+                for (size_t k = 0; k < S.extTab.size(); ++k)
+                {
+                    const double c = std::min(S.extC0 + S.extStep * (double)k, 1.0);
+                    S.extTab[k] = std::pow(10.0, -0.4 * atmExtinctionMag(glm::dvec3(0.0, 0.0, rObs), glm::dvec3(std::sqrt(std::max(0.0, 1.0 - c * c)), 0.0, c),
+                                                                         0.0, b.extinctionCoeff));
+                }
+            }
         }
         else if (first)
         {
             S.moving.resize(S.srcs.size());
             for (size_t i = 0; i < S.srcs.size(); ++i) S.moving[i] = (uint32_t)i;
         }
+        if (S.wholePath)
+        {
+            // This batch's share of the moving sources, each with its whole path (the last batch takes the rest).
+            const int k0 = (int)std::lround((b.tb[0] - P.t0) / std::max(P.subStepS, 1e-9));
+            const int left = std::max(1, (int)std::ceil((double)(P.nSub - k0) / (double)(kSensorSlots - 1) - 1e-9));
+            const size_t rest = S.moving.size() - S.movingCursor;
+            const size_t take = b.tb.back() >= P.tEnd - 1e-9 ? rest : std::min(rest, (rest + (size_t)left - 1) / (size_t)left);
+            emitPaths(P, S, b, S.movingCursor, S.movingCursor + take, sinLimb);
+            S.movingCursor += take;
+        }
         const size_t mid = n / 2;
         const double uMid = b.total > 0.0 ? (b.tb[mid] - b.tb[0]) / b.total : 0.5;
         for (const uint32_t i : S.moving)
         {
+            if (S.wholePath) break;
             const Sky::Src &s = S.srcs[i];
             if (!b.inField(s.dir) || glm::dot(s.dir, b.obsMid.ez) < sinLimb) continue;
             const double tr = std::pow(10.0, -0.4 * atmExtinctionMag(b.obsMid.obsEci, s.dir, 0.0, b.extinctionCoeff)) *
@@ -1253,6 +1530,14 @@ void SatelliteSim::PhotoState::registerSkySources()
     satphoto::registerSourceProvider(std::make_shared<SkySource>());
 }
 
+double SatelliteSim::PhotoState::skyPixelSigma() const
+{
+    if (!sky || sky->serial != serial || !(sky->lim.nEffPx > 0.0)) return 0.0;
+    double m = 1e300;
+    for (int b = 0; b < bands(); ++b) m = std::min(m, sky->lim.noiseE[b] / std::sqrt(sky->lim.nEffPx));
+    return m < 1e300 && m > 0.0 ? m : 0.0;
+}
+
 nlohmann::json SatelliteSim::PhotoState::skyJson() const
 {
     nlohmann::json j;
@@ -1260,6 +1545,9 @@ nlohmann::json SatelliteSim::PhotoState::skyJson() const
     j["limit_fraction"] = limitFraction;
     j["star_cap"] = skyStarCap;
     j["draw_once"] = skyDrawOnce;
+    j["whole_path"] = skyWholePath;
+    j["path_tol_px"] = skyPathTolPx;
+    j["path_sig_frac"] = skyPathSigFrac;
     if (!sky || !sky->tried)
     {
         j["loaded"] = false;
@@ -1306,6 +1594,7 @@ nlohmann::json SatelliteSim::PhotoState::skyJson() const
                          {"smooth_faint", S.nSmoothFaint}, {"smooth_stamps", S.nStamp},
                          {"smooth_e_per_s", arr(S.layerSum)}, {"query_ms", S.queryMs}, {"dso_ms", S.dsoMs},
                          {"raster_ms", S.rasterMs}, {"rasters", S.rasters}, {"stamps", S.stamps}, {"layers_failed", S.layersFailed}, {"emit_ms", S.emitMs},
+                         {"path_segments", S.pathSegments}, {"path_sources", S.pathSources},
                          {"field", {{"ra", S.field.raDeg}, {"dec", S.field.decDeg}, {"roll", S.field.rollDeg},
                                     {"width_deg", S.field.widthDeg}, {"height_deg", S.field.heightDeg}}}};
     }
@@ -1313,7 +1602,7 @@ nlohmann::json SatelliteSim::PhotoState::skyJson() const
     return j;
 }
 
-// ── Harness: sensor sky [deep=0|1] [fill=0|1] [dso=0|1] [frac=<f>] [cap=<n>] [once=0|1] | stars [file=] | objects ────────────
+// ── Harness: sensor sky [deep=0|1] [fill=0|1] [dso=0|1] [frac=<f>] [cap=<n>] [once=0|1] [path=0|1] | stars [file=] | objects ────────────
 harness::Status SatelliteSim::PhotoState::harnessSky(SatelliteSim &sim, harness::Active &a)
 {
     using harness::Status;
@@ -1407,13 +1696,16 @@ harness::Status SatelliteSim::PhotoState::harnessSky(SatelliteSim &sim, harness:
         r["sky"] = skyJson();
         return Status::Done;
     }
-    if (what != "state") return fail("sensor sky: [state] [deep=0|1] [fill=0|1] [dso=0|1] [frac=<f>] [cap=<n>] [once=0|1] | stars [file=] | objects | reload [dir=]");
+    if (what != "state") return fail("sensor sky: [state] [deep=0|1] [fill=0|1] [dso=0|1] [frac=<f>] [cap=<n>] [once=0|1] [path=0|1] [pathtol=<px>] [pathsig=<f>] | stars [file=] | objects | reload [dir=]");
     if (c.has("deep")) wantDeepStars = c.flag("deep", true);
     if (c.has("fill")) wantFill = c.flag("fill", true);
     if (c.has("dso")) wantDso = c.flag("dso", true);
     if (c.has("frac")) limitFraction = std::clamp(c.num("frac", 0.1), 1e-4, 100.0);
     if (c.has("cap")) skyStarCap = (uint32_t)std::clamp(c.num("cap", 2e6), 1e3, 2e7);
     if (c.has("once")) skyDrawOnce = c.flag("once", true);
+    if (c.has("path")) skyWholePath = c.flag("path", true);
+    if (c.has("pathtol")) skyPathTolPx = std::clamp(c.num("pathtol", 0.05), 1e-4, 10.0);
+    if (c.has("pathsig")) skyPathSigFrac = std::clamp(c.num("pathsig", 0.2), 0.0, 10.0);
     r["sky"] = skyJson();
     return Status::Done;
 }

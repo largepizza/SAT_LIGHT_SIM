@@ -210,7 +210,10 @@ Part of the subsystem notes (`docs/subsystems/`, map in `AGENTS.md` §4). Do not
   Each is summed into a grid of 4-px cells (`kWingQ`; bilinear for a point, a sample every 2 px along a streak)
   covering the target + 256 px on every side, one grid per kind and band, on the CPU as instances are queued. When
   every source of the exposure is in (`recordPhoto`, before it ends the exposure) each grid is convolved with its
-  kernel and the sum goes into the target as ONE image layer at the target's resolution (bilinear from the cells):
+  kernel and the sum goes into the target as ONE scaled image layer holding the cells themselves (`layerCreateScaled`,
+  s = 4, the cells' phase; since 2026-12-12 the add blends them bilinearly on the GPU, where the CPU used to build and
+  upload a target-sized image; the far remainder's 16-px cells are a second scaled layer). A cell that is not finite
+  is counted in `psf.wing.non_finite_cells` and left in the layer (not hidden):
   the viewfinder, the read-outs, the frame hook and both accumulation paths get it. Kernels (per band, 129 x 129
   cells = 256 px reach): `k1` = the true kernel outside the core box and a plateau under it (min(kernel, the
   brightest pixel just outside the box)); `k2` = the part beyond the wide box only. Beyond the wide box both take
@@ -281,8 +284,15 @@ Part of the subsystem notes (`docs/subsystems/`, map in `AGENTS.md` §4). Do not
   Gaussian estimate (`Instrument::psfSigmaPx`, the smallest over the bands), the same rule as phase 1. The error
   is only ripple along the streak at the stamp frequency: the PSF's MTF there. Diffraction is band-limited at
   D / lambda and the spacing is 0.53 lambda / D or finer, so an optics-limited core has none; Moffat seeing leaves
-  about 3e-4 of the level; an instrument whose blur and seeing are both far under a pixel (none of the presets)
-  would show the pixel box's own side lobes, a few per cent. The far wings use stamps 0.6 spike widths apart
+  about 3e-4 of the level; an instrument whose blur and seeing are both far under a pixel shows the pixel box's own
+  side lobes, a few per cent: `landscape` is one (sigma 0.29 px binned 2: its 600-s fixed trails, drawn as a few
+  long segments, rippled 1.3 sigma along their length against the same trails drawn per 0.5-s sub-step). So since
+  2026-12-12 an undersampled PSF's spacing is held to max(0.25, 1.25 sigma) px (`coreStampPx`; 0.36 px for
+  `landscape`, was 0.51), and `psfStamps` makes the step along the segment's major axis a whole fraction of a pixel
+  (1 / m, never longer than the spacing): stamps 1 / m px apart along x sum to the same light at every sub-pixel
+  phase of a pixel-integrated kernel, which takes the ripple of a near-horizontal or near-vertical trail to zero and
+  cuts a diagonal one's 3 to 10 x (a numeric check with a Gaussian of 0.12 px: 3.8 % -> 0.1 to 0.4 % at 0.36 px).
+  The far wings use stamps 0.6 spike widths apart
   (4 px without spikes), at most 48 per instance (`pushPsfInst` splits a longer segment).
 - **The instrument table's pupil** (`data/instruments.json`, `Instrument.h`): `spider_vanes` + `vane_width_mm` +
   `vane_rotation_deg`, `struts`, `mask`, `aberrations`, `iris_blades` + `iris_rotation_deg`. Rubin: obstruction
@@ -455,9 +465,34 @@ Part of the subsystem notes (`docs/subsystems/`, map in `AGENTS.md` §4). Do not
   `emit` uses within a batch) is static on the sensor: in a stepped exposure it is ONE splat carrying rate x T, queued
   with the first batch (extinction at mid-exposure). Under equatorial tracking that is every star; under alt-az the
   stars near the boresight (the field rotates about it); under fixed tracking the stars at the celestial pole; under
-  satellite tracking none. A moving source is drawn per batch: one swept segment when its path over the batch is
-  straight and uniform within 0.05 px (checked at the middle boundary), else one per sub-step. A live exposure
-  accumulates per batch (the viewfinder shows it building). `sensor sky once=0` is the per-batch behaviour for an A/B.
+  satellite tracking none. A live exposure accumulates per batch (the viewfinder shows it building). `sensor sky
+  once=0` is the per-batch behaviour for an A/B.
+- **A moving source of a stepped exposure is drawn by its whole path** (`emitPaths`, `PhotoState::skyWholePath`,
+  `sensor sky path=0|1`, default 1; 2026-12-12). The first batch tabulates the sensor's axes, the observer and the
+  scene's mask (`sceneMaskAt`) at every sub-step boundary of the exposure; each batch then takes its share of the
+  moving list, and each source's path over the WHOLE exposure is halved at those boundaries until every piece is
+  straight and uniform within `skyPathTolPx` (0.05 px, the old per-batch test) at its middle and, from four sub-steps
+  up, its quarters, and its transmission (extinction x the scene's terrain / cloud mask) at its ends, middle and
+  quarters agrees within what keeps the trail's flat brightness under 0.1 sigma of a pixel (half the change x rate x
+  time / length against `noise_e / sqrt(footprint)`, `skyPathSigFrac` = `sensor sky pathsig=` 0.2 / 2; 0.2 % to 5 %) and it does not cross the terrain's edge; a piece of
+  one sub-step is always taken. A piece is one swept segment carrying rate x (ends + 2 x middle) / 4 x its time,
+  `pushInst` told its duration. A path wholly 320 px off the target (the smooth wing's grid reaches 256) is dropped.
+  The extinction is a 16,384-step table over cos z (`Sky::extTransmission`, 1e-5 of the value at the horizon), and the
+  pieces are cut on the cores in chunks of 8,192 sources and queued in the list's order (the frame does not depend on
+  the thread count). Before it, a moving source was one segment per 7.5-s batch, or one per sub-step where the
+  batch's path was not straight: `landscape` 30 s fixed drew 4.35 M instances, 600 s 87.4 M; now 1.10 M and 4.75 M
+  (`sky.exposure.path_segments`, `path_sources`). A star setting behind terrain is cut at the sub-step where it
+  meets the ridge (per batch it was cut at the batch's middle, up to 2 px off at `landscape` scale).
+  Measured 2026-12-12 (`landscape` binned 2, 3000 x 2000, fixed, az 180 alt 45, Death Valley 2026-06-15 08:00 UTC,
+  clear, scene on, sats on), with the nebula box fix below and the stamp spacing above: 30 s took 5.4 s and takes
+  2.7 - 3.3 s (scene render 0.8, sky raster 0.56, query 0.47, nebula 0.25 - 0.35, emit 0.19 - 0.22, wing 0.13 - 0.24);
+  600 s took 58 - 69 s and takes 14 - 16 s (nebula 20 composites 5 - 5.8, sky raster 5 rasters 2.8 - 3.2, emit 2.3 -
+  2.5, scene 1.7 + 0.6). Against `path=0` in the same build: 30 s totals +0.003 %, mean -0.0001 sigma, 17 of 2.85 M
+  pixels outside star cores and the ground's edge over 0.5 sigma (worst 2.0, a ground pixel; the sky alone 0.6);
+  600 s totals +0.003 %, mean +0.002 sigma, 1,141 of 1.9 M over 0.5 sigma (worst 1.18; two `path=0` runs differ by
+  up to 1.88 there, 157 pixels over 0.5), mostly at the frame's top (near the pole's curved trails) and bottom
+  (the horizon's haze, sampled per sub-step now, per batch before). `pathsig=0.05` (a 4x tighter transmission
+  test) changes neither the count nor the worst.
 - **Deep-sky objects.** Globulars: `resolveGlobular` to the exposure's limit (never past the star list's cut), their
   smooth remainder scaled by `remainderFlux / totalFlux`. Galaxies and planetary nebulae: `dsoRasterizeSmooth`.
   Open clusters: their star list with the same two cuts. Nebulae (`"layer": true`) are skipped: emission layers are
@@ -480,7 +515,9 @@ Part of the subsystem notes (`docs/subsystems/`, map in `AGENTS.md` §4). Do not
 - **Smooth light under the limit is not rastered** (`faint` per object, `sky.exposure.smooth_faint`): the stars' rule
   over the object's own footprint. An object is skipped when, in every band, its smooth electrons over the exposure
   are under `limitFraction` x the 1-sigma noise of the pixels it covers (pi r^2 at its catalogue radius, never fewer
-  than a star's footprint): no filter matched to the object would find it at 0.1 sigma.
+  than a star's footprint, PLUS 2 r x its trail over the exposure on a moving field: a fixed mount spreads a galaxy
+  along its path, 2.5 px in 30 s and 50 px in 600 s on `landscape`): no filter matched to the object would find it at
+  0.1 sigma. The stars' own rule still uses the static footprint (a trailed star is judged as if it stayed put).
 - **The smooth raster** is the target's own gnomonic grid (`DsoRaster`: tangent at the boresight, roll = the
   position angle of image-up, `boresightX` / `boresightY` = the boresight's pixel, which lies outside the target for
   a window off the optical axis). Until 2026-12-12 an off-axis window was rastered about its own centre's direction
@@ -604,6 +641,14 @@ Scutum, RA 282 Dec -6, unless noted; stepped, 0.5 s sub-steps; wall = the whole 
   the layer anywhere (an atlas); both are clipped to the target; `layerRelease(id)` frees it once no frame in flight
   can use it; `layersReset()` drops all (every new exposure, `clear`, a target resize). One texel is one target
   pixel (`texelFetch`): nothing is filtered or convolved.
+- **Scaled layers** (`layerCreateScaled(nodes, nx, ny, x, y, w, h, s, phx, phy)`, 2026-12-12): a smooth raster held
+  at nodes s target pixels apart, in electrons per TARGET pixel per second, covering [x, x + w) x [y, y + h) (its
+  origin may lie off the target: nothing is cut). The add blends the four nodes around a pixel
+  (`shaders/include/sensor_image_sample.glsl`): u = (t + 0.5 - ph) / s, node i = floor(u) kept to [0, n - 2],
+  weight u - i; ph = node 0's place (0.5 = on the first pixel's centre; the smooth wing's cells sit between pixels).
+  `layerScaledSum` sums the same weights on the CPU, so a provider's reported electrons are what the add puts in.
+  Users: the H-alpha underlay ("Nebula layers in exposures") and the smooth wing ("The pupil PSF on the sensor"). The
+  layer's scale and phase ride in `SensorImagePC.misc.w` / `src.zw`.
 - The add runs in `PhotoState::draw` with the splats: a quad over the rectangle in the target's render pass
   (additive), or `sensor_image.comp` (`imageLoad` + `imageStore`) where the target accumulates in compute. So the
   viewfinder, `stats` / `dump` / `png` and the frame hook all read the same target; `PhotoState::smooth` and the
@@ -1368,6 +1413,23 @@ into `PhotoTool` (`tools/photo_tool/main.cpp`, EXCLUDE_FROM_ALL, explicit source
   field pays the raster again whenever its drift leaves the margin. The underlay's share is the resampling of
   one or two faces over every output pixel (about 17 ns a pixel of wall time): it is the first thing to cut (a face magnified
   20 - 100 x is smooth enough to be rastered at a quarter of the frame and upscaled).
+- **A layer behind the view has no box** (`layerBox`, 2026-12-12). The covering cone takes layers up to 1024 / f
+  radians past the field's edge (about 50 degrees for `landscape`), so a wide frame's list holds layers whose four
+  corners all lie behind the view (87 degrees or more off its axis). Their box is empty; before, any corner behind
+  gave the whole target, and a 147-degree `landscape` frame rendered every layer near its horizon over all 6.6 M
+  pixels to put nothing in: 1.5 s of a 1.9 s composite, about 20 composites in a 600-s fixed exposure. A layer with
+  only some corners behind still takes the whole target. `in_field[].render_ms` / `box_px` time each layer's renders.
+- **The underlay at nodes** (`Nebula::rasterSplit`, `sensor nebula nodes=0|1`, default 1; 2026-12-12). Where a face
+  pixel (4.6 arcmin) spans 8 or more target pixels, the faces are composited at nodes s = floor(face pixel / 4 /
+  target pixel) apart (at most 64; a coarse NebulaView whose pixel centres land on the nodes) and added as ONE
+  scaled image layer over the whole box; the layers are composited at full resolution over their own union box only,
+  as the full composite there LESS the nodes' blend (the GPU's weights, computed on the CPU), so the sum is the full
+  composite exactly inside the layers' boxes and the bilinear blend of quarter-face-pixel nodes outside them.
+  Where the face pixel is coarser than that (`landscape`: 177 arcsec a pixel, a face pixel 1.6 px) the nodes go 4 px
+  apart when the underlay is faint against the frame's noise: a probe composite at nodes 8 px apart, its brightest
+  node x 2 x the exposure, under 0.2 x a pixel's 1-sigma noise (`skyPixelSigma`; `nebulae.exposure.
+  underlay_peak_sigma`, `underlay_node_px`, `underlay_node_ms`). The electrons per layer in `in_field` / `underlay`
+  are the nodes' x s^2 for the faces (a node stands for s x s pixels).
 - **Gate**: `build/dso_venv/Scripts/python tools/harness/sensor_nebula_gate.py` (one launch; numpy, scipy, Pillow).
   77 rows, all pass. What it holds and what it measured:
   - electrons: the frame total, a 4 x 3 grid of boxes (or annuli to 10 arcmin) and every pixel against the reference

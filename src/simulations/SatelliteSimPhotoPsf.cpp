@@ -507,6 +507,7 @@ struct SatelliteSim::PhotoState::PsfGpu
     std::unordered_map<uint64_t, size_t> farResAt;
     double farResE = 0.0;
     double wingDepositedE[2] = {0.0, 0.0}, wingLostE = 0.0, wingLayerE = 0.0, wingMs = 0.0, beyondReachE = 0.0, allE = 0.0;
+    uint64_t wingNonFinite = 0; // cells of the last flush that were not finite (the layer is then left out)
     void wingDeposit(int grid, double x0, double y0, double x1, double y1, const double e[3], int bands)
     {
         const double L = std::hypot(x1 - x0, y1 - y0);
@@ -680,7 +681,10 @@ void SatelliteSim::PhotoState::uploadPsf(VulkanContext &ctx)
         G.hasWide = pr.wide.size > 0 && pk.cap > 0.0;
         G.coreHalfPx = hC + 1.0 / kOs + 0.01;
         G.wideHalfPx = hW + 1.0 / kOs + 0.01;
-        G.coreStampPx = 1.25 * std::sqrt(b->stampSigmaPx * b->stampSigmaPx + 1.0 / 12.0);
+        // The sweep's stamp spacing. An undersampled PSF (sigma under ~0.4 px) is held to 1.25 sigma, at least 0.25 px:
+        // its kernel is the pupil PSF integrated over a pixel, sharper than the Gaussian of that sigma, and at the
+        // Gaussian's spacing a long trail rippled by a few per cent (sensor_psf.glsl psfStamps).
+        G.coreStampPx = std::min(1.25 * std::sqrt(b->stampSigmaPx * b->stampSigmaPx + 1.0 / 12.0), std::max(0.25, 1.25 * b->stampSigmaPx));
         G.wingLinePx = pk.wingLinePx; // a streak's ridge outside the core box over the plateau
         // ── Wings beyond the wide kernel: ln of the halo (per arcsec^2) and of each spike's line density (per arcsec)
         //    on the primary band's radii ──
@@ -936,10 +940,11 @@ bool SatelliteSim::PhotoState::psfWingFlush()
     std::vector<double> farLow;
     const bool anyFar = !G.farRes.empty();
     std::vector<float> haloPx; // per band: the halo per pixel at r px from the source, r = 0 .. kFarMaxPx
-    const size_t plane = (size_t)tw * th;
-    std::vector<float> img(plane * (size_t)nb);
+    // The layers hold the cells themselves (per pixel) and the image-add pass blends them bilinearly at the target's
+    // pixels (layerCreateScaled with the cells' phase): the same values the CPU upsample to a target-sized image gave,
+    // without a 64 - 256 MB image built and uploaded per exposure.
+    std::vector<float> wingNodes((size_t)gw * gh * (size_t)nb), farNodes(anyFar ? (size_t)fw * fh * (size_t)nb : 0);
     const double inv = 1.0 / (kWingQ * kWingQ);
-    double total = 0.0;
     for (int b = 0; b < nb; ++b)
     {
         if (sparse)
@@ -977,6 +982,7 @@ bool SatelliteSim::PhotoState::psfWingFlush()
             for (int y = 0; y < gh; ++y)
                 for (int x = 0; x < gw; ++x) low[(size_t)y * gw + x] = A[(size_t)y * n + x].real() * s;
         }
+        for (size_t i = 0; i < low.size(); ++i) wingNodes[(size_t)b * gw * gh + i] = (float)(low[i] * inv);
         if (anyFar)
         {
             const BandKernels &k = B.kern[(size_t)b];
@@ -1002,43 +1008,39 @@ bool SatelliteSim::PhotoState::psfWingFlush()
                     }
                 });
             }
+            for (size_t i = 0; i < farLow.size(); ++i) farNodes[(size_t)b * fw * fh + i] = (float)(farLow[i] / (kFarQ * kFarQ));
         }
-        float *out = img.data() + plane * (size_t)b;
-        std::vector<double> rowSum((size_t)th, 0.0);
-        photo::psfParallelFor((int)th, [&](int y) {
-            const double v = (y + 0.5 + kWingReachPx) / kWingQ - 0.5;
-            const int iy = std::clamp((int)std::floor(v), 0, gh - 2);
-            const double fy = v - iy;
-            double acc = 0.0;
-            for (uint32_t x = 0; x < tw; ++x)
-            {
-                const double u = (x + 0.5 + kWingReachPx) / kWingQ - 0.5;
-                const int ix = std::clamp((int)std::floor(u), 0, gw - 2);
-                const double fx = u - ix;
-                const double *r0 = &low[(size_t)iy * gw + ix], *r1 = r0 + gw;
-                double val = ((r0[0] * (1.0 - fx) + r0[1] * fx) * (1.0 - fy) + (r1[0] * (1.0 - fx) + r1[1] * fx) * fy) * inv;
-                if (anyFar)
-                {
-                    const double fu = (x + 0.5) / kFarQ + 0.5, fv = (y + 0.5) / kFarQ + 0.5;
-                    const int jx = std::clamp((int)fu, 0, fw - 2), jy = std::clamp((int)fv, 0, fh - 2);
-                    const double gx = fu - jx, gy = fv - jy;
-                    const double *q0 = &farLow[(size_t)jy * fw + jx], *q1 = q0 + fw;
-                    val += ((q0[0] * (1.0 - gx) + q0[1] * gx) * (1.0 - gy) + (q1[0] * (1.0 - gx) + q1[1] * gx) * gy) / (kFarQ * kFarQ);
-                }
-                out[(size_t)y * tw + x] = (float)val;
-                acc += val;
-            }
-            rowSum[(size_t)y] = acc;
-        });
-        if (b == 0)
-            for (double v : rowSum) total += v;
     }
-    G.wingLayerE = total;
-    const int id = layerCreate(img.data(), 0, 0, (int)tw, (int)th);
-    if (id >= 0)
+    // Cell (i, j) of the wing's grid is centred on target coordinate ((i + 0.5) kWingQ - kWingReachPx, ...); the far
+    // remainder's cell (i, j) on ((i - 0.5) kFarQ, ...).
+    const double wph = 0.5 * kWingQ - kWingReachPx, fph = -0.5 * kFarQ;
+    double tot[3] = {0, 0, 0}, ftot[3] = {0, 0, 0};
+    layerScaledSum(wingNodes.data(), gw, gh, 0, 0, (int)tw, (int)th, kWingQ, nb, tot, wph, wph);
+    if (anyFar) layerScaledSum(farNodes.data(), fw, fh, 0, 0, (int)tw, (int)th, kFarQ, nb, ftot, fph, fph);
+    G.wingLayerE = tot[0] + ftot[0];
+    // A non-finite cell (a NaN in the grid, the transform or the far remainder) spreads over a 4-8 px (wing) or
+    // 16-32 px (far remainder) block of the target. Counted in psf.wing.non_finite_cells, NOT hidden: the layer is
+    // added as it is.
+    G.wingNonFinite = 0;
+    for (const float v : wingNodes) G.wingNonFinite += std::isfinite(v) ? 0 : 1;
+    for (const float v : farNodes) G.wingNonFinite += std::isfinite(v) ? 0 : 1;
+    int id = -1;
     {
-        layerAdd(id, 1.0); // the image is electrons: x 1 s
-        layerRelease(id);
+        id = layerCreateScaled(wingNodes.data(), gw, gh, 0, 0, (int)tw, (int)th, kWingQ, wph, wph);
+        if (id >= 0)
+        {
+            layerAdd(id, 1.0); // the cells are electrons: x 1 s
+            layerRelease(id);
+        }
+        if (anyFar)
+        {
+            const int fid = layerCreateScaled(farNodes.data(), fw, fh, 0, 0, (int)tw, (int)th, kFarQ, fph, fph);
+            if (fid >= 0)
+            {
+                layerAdd(fid, 1.0);
+                layerRelease(fid);
+            }
+        }
     }
     for (auto &g : G.wingSrc)
         for (auto &v : g) std::vector<double>().swap(v);
@@ -1479,7 +1481,7 @@ nlohmann::json SatelliteSim::PhotoState::psfJson() const
                       {"has_wide", G.hasWide}, {"has_far", G.hasFar}};
         j["wing"] = {{"on", G.hasWing && s.wing}, {"cell_px", kWingQ}, {"reach_px", kWingReachPx}, {"grid", {G.wingW, G.wingH}},
                      {"core_tier_e", G.wingDepositedE[0]}, {"wide_tier_e", G.wingDepositedE[1]}, {"outside_grid_e", G.wingLostE},
-                     {"layer_e", G.wingLayerE}, {"fft_n", G.wingFftN}, {"far_remainder_sources", G.farRes.size()}, {"beyond_far_reach_e", G.beyondReachE}, {"sources_e", G.allE}, {"ms", G.wingMs}};
+                     {"layer_e", G.wingLayerE}, {"non_finite_cells", G.wingNonFinite}, {"fft_n", G.wingFftN}, {"far_remainder_sources", G.farRes.size()}, {"beyond_far_reach_e", G.beyondReachE}, {"sources_e", G.allE}, {"ms", G.wingMs}};
     }
     return j;
 }

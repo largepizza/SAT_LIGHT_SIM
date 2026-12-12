@@ -19,6 +19,7 @@
 
 #include "SatelliteSimPhoto.h"
 #include "SatelliteSimPhotoExport.h"
+#include <thread>
 
 using namespace satphoto;
 
@@ -346,9 +347,23 @@ bool SatelliteSim::PhotoState::deliverFrame(SatelliteSim &sim, VulkanContext &ct
     const photo::Instrument &I = cur();
     const int nb = bands();
     const size_t n = (size_t)imgW * imgH;
+    // Interleaved RGBA -> planar on the cores (a 4096 x 4096 three-band frame is 200 MB: one thread took tens of ms of
+    // the frame it lands in).
     std::vector<float> planar(n * (size_t)nb);
-    for (int b = 0; b < nb; ++b)
-        for (size_t i = 0; i < n; ++i) planar[(size_t)b * n + i] = cpuPx[i * 4 + (size_t)b];
+    {
+        const size_t nt = std::clamp<size_t>(std::thread::hardware_concurrency(), 1, 8), chunk = (n + nt - 1) / nt;
+        auto part = [&](size_t i0, size_t i1) {
+            for (int b = 0; b < nb; ++b)
+            {
+                float *dst = planar.data() + (size_t)b * n;
+                for (size_t i = i0; i < i1; ++i) dst[i] = cpuPx[i * 4 + (size_t)b];
+            }
+        };
+        std::vector<std::thread> th;
+        for (size_t t = 1; t < nt; ++t) th.emplace_back(part, std::min(n, t * chunk), std::min(n, (t + 1) * chunk));
+        part(0, std::min(n, chunk));
+        for (std::thread &t : th) t.join();
+    }
 
     ExposureFrame F;
     F.serial = serial;
