@@ -383,13 +383,19 @@ into `PhotoTool` (`tools/photo_tool/main.cpp`, EXCLUDE_FROM_ALL, explicit source
 - **M42's inner 3 arcmin is not photometric in any line.** In the 97 arcsec box on theta1 Ori C where MUSE measured
   H-alpha 96 kR, [OIII] 62 kR and [SII] 3.8 kR (Weilbacher et al. 2015, Table 4, observed), the layers hold 124 kR
   (81% of the box on the plateau), 180 kR and 33 kR: 1.29, 2.9 and 8.9 times the measurement. So the H-alpha
-  plateau is not a clip of a correctly scaled image (a clip would read low). **The cause in [OIII] and [SII] is
-  star light**: the survey does not subtract the Trapezium or theta2 Ori A / B there. Its [OIII] has a 400 kR
-  plateau within 1 px of theta1 Ori C (296 kR over the box before the star pass); pass 1 replaces it by a 54 arcsec
-  disc filled from a rim that is still the stars' halo (a flat disc with a bright crescent, the layer's 399 kR
+  plateau is either scaled high or the published figure is being misread (a clip of a rightly scaled image reads
+  low). **Star light is part of it**: the survey leaves the Trapezium and theta2 Ori A / B in [OIII] and [SII]. Its
+  [OIII] has a 400 kR plateau within 1 px of theta1 Ori C (296 kR over the box before the star pass); pass 1
+  replaces it by a 54 arcsec disc filled from its rim (a flat disc with a bright crescent, the layer's 399 kR
   `peak_R`), and leaves theta2 Ori A / B in [SII] (its 53 kR `peak_R`): on the Bright Bar they fail the local-sigma
   test. Look at `build/dso_evidence/m42_core_lines.png` (rows H-alpha, [OIII], [SII]; source, after pass 1, final).
-  The manifest carries this as the object's `caveat` (also on the Horsehead, IC 443 and M27, from the list file).
+  **The rest is open.** The four Trapezium stars through a 4 nm filter come to about 34 kR ([OIII]) and 23 kR
+  ([SII]) averaged over the box (from their V magnitudes): most of the [SII] excess, a seventh of the [OIII] excess.
+  What is left is 4.3 times MUSE in BOTH lines, and both ratios would equal MUSE's exactly if the true H-alpha there
+  were 410 kR, with the plateau a real clip; the radio flux density's concentration argues the same way, the
+  prototype's 74 kR expectation and the integrated extinction (0.6 mag) the other. Settle it with a second
+  measured H-alpha surface brightness of the Huygens region before trusting or patching the core.
+  The manifest carries the defect as the object's `caveat` (also on the Horsehead, IC 443 and M27, from the list).
   From 3 arcmin outwards M42 falls to [OIII]/H-alpha 0.42 - 0.29 and [SII]/H-alpha 0.18 - 0.12 in energy (no
   published value found for those radii). The integrated H-alpha check (0.58 of the radio value) is dominated by
   this core. `build/dso_cache/m42/hst_ha_core.fits` from the prototype is the obvious patch for the core.
