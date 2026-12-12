@@ -95,7 +95,7 @@ struct SatelliteSim::PhotoSceneState
     // What the run took from the eye
     float savAz = 0, savEl = 0, savFov = 0, savScale = 1, savFullRate = 0, savSparse = 0;
     double savRoll = 0;
-    bool savPaused = false, savTaa = false;
+    bool savPaused = false, savTaa = false, savLevel = false;
     int savExpMode = 0, savTrack = 0;
 
     // The last render (CPU copy)
@@ -344,6 +344,9 @@ bool SatelliteSim::photoSceneBegin(const PhotoSceneRequest &rq, std::string *err
     harnessExposureMode = 1;     // the auto exposure meters the displayed frame: held
     harnessTrack_ = 0;
     stopTrack();
+    // The ground camera levels itself (camLevelTick): left on, a rolled render loses its roll over the settle frames.
+    S.savLevel = camLevelEnabled;
+    camLevelEnabled = false;
     aimCameraAzEl((float)rq.azDeg, (float)std::clamp(rq.altDeg, -90.0, 90.0));
     camSetRoll(-rq.rollDeg);     // the image's up anticlockwise = the camera banked left
     {
@@ -483,6 +486,7 @@ bool SatelliteSim::photoSceneFinish(std::string *err)
     harnessTrack_ = S.savTrack;
     aimCameraAzEl(S.savAz, S.savEl);
     camSetRoll(S.savRoll);
+    camLevelEnabled = S.savLevel;
     camera.fovYDeg = S.savFov;
     cv2HistoryValid = false; // (the eye's clouds restart from its own gains)
     S.active = false;
@@ -505,6 +509,30 @@ bool SatelliteSim::photoSceneResample(int outW, int outH, double fieldWDeg, doub
         }
     return true;
 }
+
+bool SatelliteSim::photoSceneImage(PhotoSceneImage &out) const
+{
+    if (!photoScene_ || !photoScene_->have) return false;
+    const PhotoSceneState &S = *photoScene_;
+    out.width = S.W;
+    out.height = S.H;
+    out.rgba = S.px;
+    out.skyView = S.skyView;
+    out.fovYRad = S.fovYRad;
+    out.aspect = S.aspect;
+    out.preGain = S.lastG;
+    out.flags = S.lastFlags;
+    out.frames = S.lastFrames;
+    out.msPerFrame = S.msPerFrame;
+    out.readMs = S.readMs;
+    return true;
+}
+
+int SatelliteSim::photoSceneFramesDone() const
+{
+    return photoScene_ && photoScene_->active ? photoScene_->framesDone : 0;
+}
+
 
 void SatelliteSim::destroyPhotoScene(VkDevice device)
 {

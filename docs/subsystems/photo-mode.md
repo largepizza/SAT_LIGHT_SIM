@@ -282,6 +282,9 @@ Part of the subsystem notes (`docs/subsystems/`, map in `AGENTS.md` §4). Do not
   value is used. `sensor set sky=<mag>` replaces the model with a set brightness.
 - `starSkyLum` reads this frame's `starSky_` terms: a stepped exposure's sky is the sky at its start.
 - The analytic sum at the target's centre is kept (`background_expected_e`).
+- The grid is drawn only when the rendered scene is not in the exposure (`scene=0`, `bg=1` with a set `sky=<mag>`,
+  or a render that could not start): with the scene in, the same model is inside the render and the grid's sum is
+  kept as the expected value only ("The scene in an exposure").
 
 ### Sky content (`SatelliteSimPhotoSky.cpp`: deep stars, fill, deep-sky objects, the limit; 2026-12-12)
 
@@ -590,8 +593,9 @@ re-measure a finished run; `--json` writes the rows. The script pins Tucson (lat
 
 - The compute path has run only forced, on a device that can blend (the same objects a device without blending
   gets, but not that device's driver), and without the validation layers.
-- No refraction, aberration or terrain for sensor sources; planets are points; the Sun and the Moon are not drawn.
-- Sky colour, clouds, terrain, the Milky Way: phase 2 (the extended scene).
+- No refraction or aberration for sensor sources; planets are points; the Sun and the Moon are not drawn as sources.
+- Sky colour, clouds, terrain, the Milky Way, terrain and cloud in front of point sources: the rendered scene
+  ("The scene in an exposure").
 - No noise, full well, ADU, Bayer, FITS, WCS, stacking: phase 3. No pupil PSF, vignetting, distortion: phase 4.
 
 ### Measurements (2026-12-12, RTX 3070 Ti, Release, `sensor_gate.py`, the `sct8` preset, V band)
@@ -1044,8 +1048,9 @@ into `PhotoTool` (`tools/photo_tool/main.cpp`, EXCLUDE_FROM_ALL, explicit source
 ## Subsystem: The extended scene (`SatelliteSimPhotoScene.cpp`, `sat_sky.frag -DSKY_SENSOR`, `tools/harness/sensor_scene_gate.py`; 2026-12-12)
 
 The air, twilight, clouds, terrain, sea, city lights, aurora, airglow, Moon-lit surfaces, Milky Way, zodiacal light
-and skyglow as **linear radiance in a float32 image at the sensor's projection**. Not yet added to `sensor expose`:
-the interface is the five functions below and the harness command `sensorscene` (`hdoc.py sensorscene`).
+and skyglow as **linear radiance in a float32 image at the sensor's projection**. `sensor expose` adds it to every
+exposure ("The scene in an exposure" below); the render's own interface is the functions below and the harness
+command `sensorscene` (`hdoc.py sensorscene`).
 
 - **Unit: u.** 1 u = the radiance of a white diffuser under the Sun above the air = E_sun / pi = -26.74 + 2.5
   log10(pi x 206264.8^2) = **1.075 mag/arcsec^2 (V)** = 4.01e4 cd/m^2 (`kPhotoSceneUnitMag`). The sky pass's linear
@@ -1125,3 +1130,112 @@ the interface is the five functions below and the harness command `sensorscene` 
   `cloud_march.comp` is still the eye's; the Moon's and Sun's discs, the Moon glitter on the sea and lightning are
   the eye's values / G (not physical); the render is at window resolution, so a sensor wider than the window is
   upsampled; nothing dims the eye's view while a render runs.
+
+### The scene in an exposure (`SatelliteSimPhotoSceneHook.cpp`; 2026-12-12)
+
+- **What an exposure's light is made of**, with `scene=1` (`PhotoState::wantScene`, the default), `bg=1` and
+  `sky=model`:
+
+  | Light | Comes from |
+  |---|---|
+  | The air's glow (natural 22.0 mag/arcsec^2), the city dome, the Moon's scatter, the beams' sky glow | the scene render: the sky model `sat_sky.frag SKY_SENSOR` adds for sky rays, behind the clouds' transmittance. The flat `sensor_bg` grid is **not** drawn (`sceneOwnsSky`) |
+  | Twilight | the scene render's own scatter (10 to 30 x too bright, "Open" above); the model's twilight ramp is off in the render |
+  | Clouds, terrain, sea, city lights on the ground, aurora, Moon-lit and sky-lit surfaces | the scene render |
+  | The Milky Way's diffuse light, the zodiacal light, the gegenschein | the scene render (`scenemw`, `scenezod`) |
+  | Stars to the exposure's limit, the fill, globulars' stars | the star providers (`SatelliteSimPhotoSky.cpp`), x extinction x `sceneTransmit` |
+  | Galaxies, planetaries, globulars' smooth remainder | the deep-sky rasters, x `sceneTransmit` at the object's centre at mid-exposure |
+  | Planets, test sources, satellites | their providers, x `sceneTransmit` (a satellite per segment, at its middle) |
+
+  Unresolved starlight is counted once: the Milky Way's light is the render's, the catalogue and fill stars are drawn
+  to the limit on top (the fill's stars below the limit are skipped, not smeared into a glow).
+  `scene=0`, `bg=0` or a set `sky=<mag>` leave the scene out (the phase-1 exposure: `sensor_bg` with the model or the set
+  value, nothing in front of the sources). A render that cannot start (an HQ photo or cinematic owns the frame, the
+  Potato / Planetarium sky tiers, the full sky pipelines not built yet) falls back to the flat model for that
+  exposure (`scene.status` = `failed ...`, `scene.note`).
+- **The order of an exposure.** `begin` -> `sceneBegin` marks the exposure as waiting; `SatelliteSim::photoScenePoll`
+  (every frame after `photoPoll`, outside command recording) plans the render from the exposure's times (so a
+  sequence's sub, whose `t0` is patched after `begin`, is planned right), calls `photoSceneBegin`, waits
+  `sceneSettleFrames` (48) drawn frames, `photoSceneFinish`, copies the image (`photoSceneImage`), and on a second
+  pass does it again; `recordPhoto` holds every batch back while `scenePending()` (a live exposure starts after
+  the render: time is paused for it). Then each batch calls `sceneAddBatch` after the providers.
+- **The aim.** The render is aimed at the mean of what the target sees over the exposure (a 7 x 5 grid of target
+  points at five instants, as ENU directions), rolled to the sensor's up at mid-exposure, with the field that
+  holds every one of those points + 3 %. So an off-axis window, a tracked exposure's drift over the ground and a
+  rolled field are covered; `scene.coverage` is the share of the points inside the render (1.0 in every case run).
+  The target is filled by direction, not by `photoSceneResample`: a target pixel's ECI direction through the
+  sensor's axes -> ENU -> `mat3(skyView)` -> the render's pixel (one 3 x 3 matrix per raster), bilinear, x
+  `skyElectronsPerPxSec(1.075, band)` x cos^3 of the field angle; three bands read R, G, B, one reads the luminance.
+  Outside the render the light is zero.
+- **`photoSceneBegin` holds the camera's auto-level off** (`camLevelEnabled`): left on, a rolled render lost its
+  roll over the settle frames (a 52-degree roll at the western horizon under equatorial tracking: coverage 0.68).
+- **The tracking rule.** The ground's part (air, clouds, terrain, sea, city lights, aurora, the model background)
+  is fixed to the observer's ENU frame; the sky's part (Milky Way, zodiacal light) to the inertial frame. One render
+  holds both, riding with the ground, while the two drift apart by less than 24 target pixels at the target's centre
+  over the exposure (`scene.drift_ground_vs_sky_px`; `landscape` binned, 30 s fixed: 2.4 px; 600 s at bin 4: 23.5). Past that (`scenesplit=auto`)
+  a second render without the Milky Way and the zodiacal light is made: sky = (first - second) / the clouds'
+  transmittance, continued down each column behind terrain and thick cloud (it is smooth) and averaged 7 x 7 where a
+  cloud is in the way (the clouds' dither differs between two renders); ground = first - sky x mask.
+  - A part that does not move on the sensor (under 0.5 px anywhere) is one raster added once x the exposure
+    (the ground under a fixed mount; the sky under equatorial tracking).
+  - A moving part is rastered at up to 8 key instants (`kSceneMaxKeys`; a new key when a pure shift leaves the
+    corners more than 3 px off, or the drift passes a quarter of the target's short side) with a margin, in up to
+    four image layers, and added per batch as whole-pixel stamps along the path of the target's centre, straight
+    between the batch's ends. The stamps of one part over an exposure are bounded (1.2e9 target pixels written, 16 to
+    256 stamps): a 750 px smear is stepped every few pixels.
+  - The sky's part under tracking gets the ground's mask (terrain 0, cloud transmittance) averaged over the
+    exposure at each pixel's own sky direction (up to 32 instants), so a mountain drifting across the Milky Way
+    dims it in proportion to the time it covers it. Where the sky's part is the moving one (a fixed mount, long
+    exposure) its mask is the key's instant and moves with the stamps: sky light leaks across a terrain edge by
+    up to half a key's drift.
+  - `widefield` 60 s equatorial at 4 degrees altitude (11.5 arcsec/px binned): ground 77 px of path, 1 key, 80
+    stamps, 0.77 px left at the corners; sky static.
+- **Renders per exposure: 1 or 2, at the sim's clock.** A stepped exposure does not move the clock, so the scene is
+  the scene at its start; a long exposure across twilight or a moonrise holds one instant's light (and one instant's
+  clouds). A sequence's later subs take the first sub's render again while it is under `sceneMaxAgeS` (120 s of
+  sim time) old and still covers them (`sceneReuseNext`, set by the camera's sequence; `scene.reused`).
+- **Occlusion** (`PhotoState::sceneTransmit(dirEci, t)`, `occlude=1`): the render's alpha at the source's ENU
+  direction at time t, nearest texel: 0 where the ray ends on terrain or sea, the clouds' transmittance elsewhere, 1
+  outside the render. Asked per batch for moving sources (so a star setting behind a ridge under a fixed mount
+  goes out when it gets there), once at mid-exposure for sources drawn once and for deep-sky rasters (a tracked
+  star that the ridge crosses during the exposure is all there or all gone), per segment for satellites (the
+  truth list's electrons include it). Not handled: the edge is one render pixel wide (1.4 to 5.4 target pixels in
+  the cases below); a source's PSF wings are not cut by the edge; the cloud mask is the render instant's;
+  a galaxy is dimmed whole by its centre's value; `scene.sources_behind_terrain` / `_cloud` count lookups, not sources.
+  A clear sky is not quite clear: the cloud march reports a transmittance of 0.990 at coverage 0 (0.94 to 0.96
+  between clouds at coverage 0.6), so every star is 1 % down with the scene on.
+- **The eye's view during a render** is drawn with the sensor's gains and camera for the 48 (or 96) frames, and its
+  clouds restart their history afterwards. `begin` turns the viewfinder on, which covers it; an exposure started
+  with the viewfinder turned off afterwards shows those frames.
+- **Cost** (RTX 3070 Ti, Release, window 1280 x 720 / 1600 x 900): one render 0.78 to 0.84 s (1.06 s under a cloud deck),
+  two 1.6 to 1.9 s; the rasters and their uploads 20 to 85 ms per exposure for one part (3124 x 2088 x 3 on 12
+  threads), 365 ms with a tracked sky part (the mask at 32 instants per pixel). Whole exposures, wall time with /
+  without the scene: `widefield` binned 10 s at the zenith 0.90 / 0.012 s; `landscape` 30 s fixed, stars and
+  satellites on, dark site 23.7 / 23.6 s, with clouds 25.3 / 22.9 s, city 27.8 / 26.6 s (the stars' and satellites'
+  splats are the cost); `widefield` 60 s equatorial over a horizon 3.6 / 1.3 s; `landscape` bin 4, 600 s fixed
+  45.0 / 43.0 s. A full-target layer is 96 MB
+  (three bands, 3000 x 2000) on the GPU and the same in staging for three frames, twice when there are two parts.
+- **Limits that show in a frame.** The render is at the window's resolution: `landscape` binned is 2.9 target
+  pixels per render pixel at 1280 x 720 (2.3 at 1600 x 900), `widefield` binned at the zenith 5.4, and a ridge line
+  is the render's aliased edge, bilinearly enlarged (steps a pixel or two high). Smooth light has no PSF. Below
+  about half a degree of field a cloud is the march's dither grain. On a moonless night a thick cloud renders at
+  (7.7, 8.5, 18) e-9 u: as bright as the sky and blue (the render's night ambient on clouds; real clouds at a dark
+  site are darker than the sky). City lights within a few hundred metres are metre-wide sprites and lit ground
+  patches with straight edges. The Sun's and Moon's discs are the eye's values / G. Twilight frames are 10 to 30 x
+  too bright (the rendered scatter).
+- **Gate** (`sensor_scene_gate.py`, the exposure rows, through `sensor expose` + `sensor stats` / `sensor dump`;
+  2026-12-12): dark-site zenith (`widefield` binned, 10 s, Milky Way and zodiacal light off) 46.84 e-/px against the
+  model's 45.60 = 21.951 against 21.980 mag/arcsec^2 (-0.029, limit 0.2; the scene off: +0.000); with the Milky Way
+  and the zodiacal light 103.4 e-/px (21.09: the gate's zenith is at the gegenschein and near the winter Milky Way;
+  information). A V = 8 star: scene on / off 0.990 (limit 2 %; the cloud march's 0.990). The terrain's edge in a
+  `landscape` frame over the Sierra against the alpha of a separate `sensorscene render`: median 0.39 px, 90 %
+  within 1.2 px over 40 columns (limit 4.1 px = 1.5 render pixels + 2). A V = 2 star behind terrain: -0.2 e- with
+  occlusion, 9404 e- without.
+- **Paths checked by hand, not by the gate** (`landscape` bin 4 at 36.23, -116.77, az 215 alt 22, the electrons in
+  a 20 px aperture on the Milky Way; 2026-12-12): two parts forced on a fixed 120 s exposure against one part
+  +0.38 %; the compute accumulation against the blend path 0.02 %; alt-az 60 s (one part, 4 stamps, 2.9 px left
+  over), a live 3 s exposure with the clock running (180 frames' stamps) and the fixed 10 s and 120 s frames all at
+  41.75 to 41.96 thousand e-/s in that aperture; the second and third subs of a 3 x 5 s sequence with a 10 s gap take
+  the first sub's render (`reused`, 0 renders). Satellite-rate tracking has not been run with the scene.
+- **Control** (seam 4, plain fields of `PhotoState`): `wantScene`, `sceneMilkyWay`, `sceneZodiacal`, `sceneOcclude`,
+  `sceneSplit` (-1 auto, 0, 1), `sceneSettleFrames`, `sceneMaxAgeS`; read-outs `sceneJson()` (`sensor state` ->
+  `scene`), `scenePending()` (a render is running: show "rendering the scene"), `sceneOwnsSky()`.

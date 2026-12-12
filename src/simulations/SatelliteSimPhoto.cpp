@@ -154,6 +154,7 @@ void SatelliteSim::PhotoState::begin(SatelliteSim &sim, bool liveRun)
     wallStart = std::chrono::steady_clock::now();
     nebulaBegin(sim); // the emission layers in the field (before the sky: it leaves their objects' models out)
     skyBegin(sim); // the limiting magnitude, the deep stars and the deep-sky objects of this exposure
+    sceneBegin(sim); // the rendered scene: the exposure's first batch waits for it (SatelliteSimPhotoSceneHook.cpp)
 }
 
 // ── Per frame (recordCompute, outside any render pass) ────────────────────────────────────────────────────────────
@@ -166,8 +167,9 @@ void SatelliteSim::recordPhoto(VkCommandBuffer cmd, VulkanContext &ctx, const Sa
     if (P.exposing)
     {
         ++P.framesUsed;
-        // Hold new sub-steps back while the instance queue is deep (it drains kInstCap per frame).
-        const bool room = (P.queue.size() - P.queueHead) < kInstCap / 2;
+        // Hold new sub-steps back while the instance queue is deep (it drains kInstCap per frame), and while the
+        // scene render this exposure's sky comes from is still running (live: time is paused for it).
+        const bool room = (P.queue.size() - P.queueHead) < kInstCap / 2 && !P.scenePending();
         std::vector<double> tb;
         if (P.live)
         {
@@ -191,7 +193,8 @@ void SatelliteSim::recordPhoto(VkCommandBuffer cmd, VulkanContext &ctx, const Sa
             P.addBatch(*this, tb); // every provider's addBatch, then the sky
             for (const auto &p : providers) p->recordBatch(*this, tb, cmd, ctx, livePc);
         }
-        if (P.nextSub >= P.nSub && !P.sourcesPending(*this) && P.queue.size() == P.queueHead && !P.bgDirty && tb.empty())
+        if (P.nextSub >= P.nSub && !P.sourcesPending(*this) && P.queue.size() == P.queueHead && !P.bgDirty && tb.empty() &&
+            !P.scenePending())
         {
             P.exposing = false;
             P.done = true;
@@ -288,6 +291,7 @@ nlohmann::json SatelliteSim::PhotoState::stateJson(SatelliteSim &sim) const
     j["psf"] = psfJson();
     j["sky"] = skyJson();
     j["nebulae"] = nebulaJson();
+    j["scene"] = sceneJson();
     if (!loadNote.empty()) j["note"] = loadNote;
     return j;
 }

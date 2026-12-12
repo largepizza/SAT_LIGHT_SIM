@@ -41,6 +41,7 @@ sensor psf reset=1 model=pupil
 sensor use sct8 mode=window dx=0.5 dy=0.5
 sensor point az=180 alt=60
 sensor set track=equatorial extinction=0 stars=0 planets=0 sats=0 bg=0 seeing=2 substep=0.5 t=1
+sensor set scene=0
 sensor star clear
 sensor star here mag=2
 sensor expose t=1

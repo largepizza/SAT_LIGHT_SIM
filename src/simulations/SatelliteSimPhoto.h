@@ -514,6 +514,31 @@ struct SatelliteSim::PhotoState
     bool setFilter(const std::string &name, std::string *err = nullptr);
     bool framePending = false; // an exposure finished and its frame has not been handed to the hooks
 
+    // ── The rendered scene in the exposure (SatelliteSimPhotoSceneHook.cpp; photo-mode.md "The scene in an exposure") ──
+    // With wantScene (and wantSky, and no sky override) an exposure's smooth light is the scene render
+    // (SatelliteSim::photoSceneBegin ...): the air, clouds, terrain, sea, city lights, aurora, the model background, the
+    // Milky Way and the zodiacal light, added through image layers; the flat sensor_bg background is then not drawn.
+    // The exposure waits for the render(s) before its first batch (scenePending). Plain toggles: wantScene,
+    // sceneMilkyWay, sceneZodiacal, sceneOcclude (terrain blocks and clouds dim the point sources), sceneSplit (-1 auto,
+    // 0 one render, 1 two: the ground's light and the sky's as separate layers), sceneSettleFrames, sceneMaxAgeS.
+    bool wantScene = true, sceneMilkyWay = true, sceneZodiacal = true, sceneOcclude = true;
+    int sceneSplit = -1;
+    int sceneSettleFrames = 48;
+    double sceneMaxAgeS = 120.0;     // a sequence's later subs take the last render again while it is this young (sim time)
+    bool sceneReuseNext = false;     // set before startExposure by a sequence's later subs; taken by the next scenePoll
+    struct SceneHook;
+    std::shared_ptr<SceneHook> scene;
+    bool sceneWanted() const { return wantScene && wantSky && std::isnan(skyMagOverride); }
+    void sceneBegin(SatelliteSim &sim);                      // begin(): this exposure wants a render (or not)
+    bool scenePending() const;                               // a render is awaited: no batch yet
+    bool sceneOwnsSky() const;                               // the scene layers are this exposure's sky: no sensor_bg
+    void scenePoll(SatelliteSim &sim, VulkanContext &ctx);   // per frame, outside command recording
+    void sceneAddBatch(SatelliteSim &sim, const std::vector<double> &tb); // addBatch: the layers' adds
+    // What the scene lets through toward a unit ECI direction at sim time t: 0 behind terrain or sea, the clouds'
+    // transmittance elsewhere, 1 with no scene (or outside the render).
+    double sceneTransmit(const glm::dvec3 &dirEci, double t) const;
+    nlohmann::json sceneJson() const;                        // `sensor state` -> "scene"
+
     const photo::Instrument &cur() const { return instruments[(size_t)inst]; }
     int bands() const { return (int)cur().bands.size(); }
     double focalPx() const { return cur().focalPx(bin); }
