@@ -93,11 +93,14 @@ void UIRenderer::init(VulkanContext& ctx, GLFWwindow* window, VkRenderPass pass)
             float renderScale = (float)cfg->fontSize / self->font.bakedSize;
 
             stbtt_bakedchar* bc = reinterpret_cast<stbtt_bakedchar*>(self->font.charData.data());
+            const bool tabular = (cfg->fontId == 1);
+            const float tabAdv = self->font.tabularDigitAdv;
             float totalW = 0.0f;
             for (int i = 0; i < text.length; ++i) {
                 unsigned char c = (unsigned char)text.chars[i];
                 if (c < 32 || c > 126) continue;
-                totalW += bc[c - 32].xadvance * renderScale;
+                const bool isTab = tabular && ((c >= '0' && c <= '9') || c == '+' || c == '-');
+                totalW += (isTab ? tabAdv : bc[c - 32].xadvance) * renderScale;
             }
 
             // Height uses the font's design-unit metrics (correct — these are not in baked pixels)
@@ -264,6 +267,11 @@ void UIRenderer::loadFont(VulkanContext& ctx) {
                                                     32, 96, reinterpret_cast<stbtt_bakedchar*>(font.charData.data()));
         if (bakeResult <= 0)
             fprintf(stderr, "[UIRenderer] stbtt_BakeFontBitmap (metrics): only %d of 96 glyphs fit.\n", -bakeResult);
+        const stbtt_bakedchar* bc = reinterpret_cast<const stbtt_bakedchar*>(font.charData.data());
+        float maxDigit = 0.0f;
+        for (int d = '0'; d <= '9'; ++d)
+            maxDigit = std::max(maxDigit, bc[d - 32].xadvance);
+        font.tabularDigitAdv = maxDigit;
     }
 
     // The atlas is a SIGNED DISTANCE FIELD (2026-10-21): each glyph baked once by stbtt_GetCodepointSDF at
@@ -813,9 +821,11 @@ int UIRenderer::loadIcons(VulkanContext& ctx, const char* const* paths, int coun
 void UIRenderer::beginFrame(float width, float height,
                              float mouseX, float mouseY, bool lmbDown, bool rmbDown,
                              float scrollDeltaX, float scrollDeltaY,
-                             float dt) {
+                             float dt,
+                             bool shiftDown, bool ctrlDown) {
     frameW = width;
     frameH = height;
+    elapsedSec_ += (double)std::max(0.0f, dt);
 
     // Compute per-frame input state; simulations read this in buildUI().
     frameInput.screenW     = width;
@@ -830,7 +840,23 @@ void UIRenderer::beginFrame(float width, float height,
     frameInput.rmbDown     = rmbDown;
     frameInput.rmbPressed  = rmbDown && !prevRmb;
     frameInput.rmbReleased = !rmbDown && prevRmb;
+    frameInput.scrollX     = scrollDeltaX;
     frameInput.scrollY     = scrollDeltaY;
+    frameInput.shiftDown   = shiftDown;
+    frameInput.ctrlDown    = ctrlDown;
+    frameInput.lmbDoubleClicked = false;
+    if (frameInput.lmbPressed) {
+        const float dx = mouseX - lastClickX_;
+        const float dy = mouseY - lastClickY_;
+        if ((elapsedSec_ - lastClickSec_) <= 0.32 && (dx * dx + dy * dy) <= 36.0f) {
+            frameInput.lmbDoubleClicked = true;
+            lastClickSec_ = -10.0;
+        } else {
+            lastClickSec_ = elapsedSec_;
+            lastClickX_ = mouseX;
+            lastClickY_ = mouseY;
+        }
+    }
     frameInput.dt          = dt;
 
     prevMx  = mouseX;
@@ -847,9 +873,11 @@ void UIRenderer::beginFrame(float width, float height,
     Clay_SetLayoutDimensions(Clay_Dimensions{ width, height });
     Clay_SetPointerState(Clay_Vector2{ mouseX, mouseY }, lmbDown);
     const bool dragScroll = !holdDragScroll_;
+    const bool wheelScroll = !holdWheelScroll_;
     holdDragScroll_ = false;
+    holdWheelScroll_ = false;
     Clay_UpdateScrollContainers(dragScroll,
-                                Clay_Vector2{ scrollDeltaX, scrollDeltaY },
+                                wheelScroll ? Clay_Vector2{ scrollDeltaX, scrollDeltaY } : Clay_Vector2{ 0.0f, 0.0f },
                                 dt);
     Clay_BeginLayout();
 }
@@ -1065,6 +1093,89 @@ void UIRenderer::tooltip(const UIInput& inp, bool show, const char* text, uint16
     }
 }
 
+void UIRenderer::tooltipKV(const UIInput& inp, bool show, const char* title,
+                           const UITooltipRow* rows, int rowCount, uint16_t fontSize) {
+    if (!show || ((!title || !*title) && rowCount <= 0)) return;
+
+    float estW = 0.0f;
+    if (title && *title)
+        estW = std::max(estW, textAdvance(title, (int)strlen(title), (float)fontSize));
+    for (int i = 0; i < rowCount; ++i) {
+        const float lw = rows[i].label ? textAdvance(rows[i].label, (int)strlen(rows[i].label), (float)fontSize) : 0.0f;
+        const float vw = rows[i].value ? textAdvance(rows[i].value, (int)strlen(rows[i].value), (float)fontSize, true) : 0.0f;
+        estW = std::max(estW, lw + vw + 18.0f);
+    }
+    estW += 18.0f;
+    const float estH = (float)((title && *title ? 1 : 0) + rowCount) * ((float)fontSize * 1.45f) + 14.0f;
+
+    bool flipX = inp.mouseX < estW + 12.0f;
+    bool flipY = inp.mouseY < estH + 12.0f;
+    Clay_FloatingAttachPointType elemAnchor =
+        (!flipX && !flipY) ? CLAY_ATTACH_POINT_RIGHT_BOTTOM :
+        (flipX && !flipY)  ? CLAY_ATTACH_POINT_LEFT_BOTTOM :
+        (!flipX && flipY)  ? CLAY_ATTACH_POINT_RIGHT_TOP : CLAY_ATTACH_POINT_LEFT_TOP;
+
+    float tx = inp.mouseX;
+    float ty = inp.mouseY;
+    if (flipX && tx + estW > inp.screenW)
+        tx = std::max(0.0f, inp.screenW - estW);
+    if (!flipX && tx - estW < 0.0f) {
+        elemAnchor = flipY ? CLAY_ATTACH_POINT_LEFT_TOP : CLAY_ATTACH_POINT_LEFT_BOTTOM;
+        tx = std::max(0.0f, std::min(inp.mouseX, inp.screenW - estW));
+    }
+
+    const int tipBase = tooltipSeq++;
+    CLAY(CLAY_IDI("UITooltipKV", tipBase), {
+        .layout = {
+            .sizing = { CLAY_SIZING_FIT(0), CLAY_SIZING_FIT(0) },
+            .padding = { 9, 9, 6, 7 },
+            .childGap = 3,
+            .layoutDirection = CLAY_TOP_TO_BOTTOM },
+        .backgroundColor = { 12, 13, 16, 242 },
+        .cornerRadius = CLAY_CORNER_RADIUS(5),
+        .floating = {
+            .offset = { tx, ty },
+            .zIndex = 100,
+            .attachPoints = { .element = elemAnchor, .parent = CLAY_ATTACH_POINT_LEFT_TOP },
+            .pointerCaptureMode = CLAY_POINTER_CAPTURE_MODE_PASSTHROUGH,
+            .attachTo = CLAY_ATTACH_TO_ROOT },
+        .border = { .color = {255, 255, 255, 38}, .width = CLAY_BORDER_ALL(1) } })
+    {
+        if (title && *title) {
+            Clay_String ts{ false, (int32_t)strlen(title), title };
+            CLAY(CLAY_IDI("UITipKVT", tipBase), {
+                .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0) }, .padding = { 0, 0, 0, 3 } },
+                .border = { .color = {255, 255, 255, 22}, .width = { .bottom = 1 } } })
+            {
+                CLAY_TEXT(ts, CLAY_TEXT_CONFIG({ .textColor = {240, 242, 248, 255}, .fontSize = fontSize, .wrapMode = CLAY_TEXT_WRAP_NONE }));
+            }
+        }
+        for (int i = 0; i < rowCount; ++i) {
+            CLAY(CLAY_IDI("UITipKVR", tipBase * 32 + i), {
+                .layout = {
+                    .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0) },
+                    .childGap = 14,
+                    .childAlignment = { .y = CLAY_ALIGN_Y_CENTER },
+                    .layoutDirection = CLAY_LEFT_TO_RIGHT } })
+            {
+                if (rows[i].label && *rows[i].label) {
+                    Clay_String ls{ false, (int32_t)strlen(rows[i].label), rows[i].label };
+                    CLAY_TEXT(ls, CLAY_TEXT_CONFIG({ .textColor = {145, 148, 158, 230}, .fontSize = fontSize, .wrapMode = CLAY_TEXT_WRAP_NONE }));
+                }
+                CLAY(CLAY_IDI("UITipKVS", tipBase * 32 + i), { .layout = { .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(1) } } }) {}
+                if (rows[i].value && *rows[i].value) {
+                    Clay_String vs{ false, (int32_t)strlen(rows[i].value), rows[i].value };
+                    Clay_Color vc = rows[i].useCustomColor
+                        ? Clay_Color{ rows[i].valueColor.r * 255.0f, rows[i].valueColor.g * 255.0f,
+                                      rows[i].valueColor.b * 255.0f, rows[i].valueColor.a * 255.0f }
+                        : Clay_Color{ 225, 228, 236, 255 };
+                    CLAY_TEXT(vs, CLAY_TEXT_CONFIG({ .textColor = vc, .fontId = tabularFontId(), .fontSize = fontSize, .wrapMode = CLAY_TEXT_WRAP_NONE }));
+                }
+            }
+        }
+    }
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // scrollbar — thin vertical thumb along the right edge of a scroll container,
 // sized/positioned from Clay_GetScrollContainerData (viewport vs content height,
@@ -1132,6 +1243,653 @@ void UIRenderer::pushPlot(float bx, float by, float bw, float bh, const UIPlot& 
     }
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// pushQuadGradV — trapezoid/quad from (x0,y0Top)..(x1,y1Top) down to yBase with
+// vertical color interpolation (used for subtle gradient fills under plot curves).
+// ─────────────────────────────────────────────────────────────────────────────
+void UIRenderer::pushQuadGradV(float x0, float y0Top, float x1, float y1Top, float yBase,
+                               glm::vec4 topColor, glm::vec4 botColor) {
+    if (batchVertOffset + vertices.size() + 4 > MAX_VERTS)   return;
+    if (batchIdxOffset  + indices.size()  + 6 > MAX_INDICES) return;
+
+    if (s_nightFilter) {
+        topColor = glm::vec4(std::max(topColor.r, std::max(topColor.g, topColor.b)), 0.0f, 0.0f, topColor.a);
+        botColor = glm::vec4(std::max(botColor.r, std::max(botColor.g, botColor.b)), 0.0f, 0.0f, botColor.a);
+    }
+
+    uint32_t base = (uint32_t)vertices.size();
+    // Mode 0 with zero cornerRadius and localPos=(0,0), halfSize=(1e4,1e4) -> always full coverage inside quad.
+    const glm::vec2 inside{0.0f, 0.0f};
+    const glm::vec2 bigHalf{10000.0f, 10000.0f};
+    const glm::vec4 zeroR{0.0f};
+    vertices.push_back({ {x0, y0Top}, {0.0f, 0.0f}, topColor, 0.0f, inside, bigHalf, zeroR });
+    vertices.push_back({ {x1, y1Top}, {1.0f, 0.0f}, topColor, 0.0f, inside, bigHalf, zeroR });
+    vertices.push_back({ {x1, yBase}, {1.0f, 1.0f}, botColor, 0.0f, inside, bigHalf, zeroR });
+    vertices.push_back({ {x0, yBase}, {0.0f, 1.0f}, botColor, 0.0f, inside, bigHalf, zeroR });
+
+    indices.push_back(base + 0);
+    indices.push_back(base + 1);
+    indices.push_back(base + 2);
+    indices.push_back(base + 0);
+    indices.push_back(base + 2);
+    indices.push_back(base + 3);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// pushLineSegment — subpixel anti-aliased oriented capsule segment (ui.frag mode 4)
+// with optional periodic dash pattern.
+// ─────────────────────────────────────────────────────────────────────────────
+void UIRenderer::pushLineSegment(float x0, float y0, float x1, float y1,
+                                 float thickness, glm::vec4 color,
+                                 float arcStartPx, float dashPeriodPx, float dashDuty) {
+    if (batchVertOffset + vertices.size() + 4 > MAX_VERTS)   return;
+    if (batchIdxOffset  + indices.size()  + 6 > MAX_INDICES) return;
+
+    const float dx = x1 - x0;
+    const float dy = y1 - y0;
+    const float len = std::hypot(dx, dy);
+    if (len < 1e-4f) return;
+
+    if (s_nightFilter)
+        color = glm::vec4(std::max(color.r, std::max(color.g, color.b)), 0.0f, 0.0f, color.a);
+
+    const float hw = std::max(0.45f, thickness * 0.5f);
+    const float pad = 1.25f;
+    const float ext = hw + pad;
+    const float halfLen = len * 0.5f;
+    const glm::vec2 dir{ dx / len, dy / len };
+    const glm::vec2 nrm{ -dir.y, dir.x };
+    const glm::vec2 mid{ (x0 + x1) * 0.5f, (y0 + y1) * 0.5f };
+
+    const float alongExt = halfLen + ext;
+    const glm::vec2 p00 = mid - dir * alongExt - nrm * ext;
+    const glm::vec2 p10 = mid + dir * alongExt - nrm * ext;
+    const glm::vec2 p11 = mid + dir * alongExt + nrm * ext;
+    const glm::vec2 p01 = mid - dir * alongExt + nrm * ext;
+
+    const glm::vec2 hs{ halfLen, hw };
+    const glm::vec4 dashCfg{ dashDuty, 0.0f, 0.0f, 0.0f };
+    const float arc0 = arcStartPx - ext;
+    const float arc1 = arcStartPx + len + ext;
+
+    uint32_t base = (uint32_t)vertices.size();
+    vertices.push_back({ p00, {arc0, dashPeriodPx}, color, 4.0f, {-alongExt, -ext}, hs, dashCfg });
+    vertices.push_back({ p10, {arc1, dashPeriodPx}, color, 4.0f, { alongExt, -ext}, hs, dashCfg });
+    vertices.push_back({ p11, {arc1, dashPeriodPx}, color, 4.0f, { alongExt,  ext}, hs, dashCfg });
+    vertices.push_back({ p01, {arc0, dashPeriodPx}, color, 4.0f, {-alongExt,  ext}, hs, dashCfg });
+
+    indices.push_back(base + 0);
+    indices.push_back(base + 1);
+    indices.push_back(base + 2);
+    indices.push_back(base + 0);
+    indices.push_back(base + 2);
+    indices.push_back(base + 3);
+}
+
+void UIRenderer::pushCircle(float cx, float cy, float radius, glm::vec4 color) {
+    const float d = radius * 2.0f;
+    pushQuad(cx - radius, cy - radius, d, d, 0.0f, 0.0f, 1.0f, 1.0f, color, 0.0f, glm::vec4(radius));
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// pushPlotCanvas — generalized hardware-scissored plot renderer ('PLT2')
+// ─────────────────────────────────────────────────────────────────────────────
+namespace {
+void fmtPlotTick(double v, double step, UIPlotTickFmt fmt, char* buf, size_t n) {
+    switch (fmt) {
+    case UIPlotTickFmt::Integer:
+        std::snprintf(buf, n, "%.0f", std::round(v));
+        return;
+    case UIPlotTickFmt::Mag: {
+        const double av = std::abs(v);
+        if (std::abs(v - std::round(v)) < 1e-3 && step >= 0.99)
+            std::snprintf(buf, n, av < 1e-3 ? "0" : "%.0f", v);
+        else
+            std::snprintf(buf, n, "%.1f", v);
+        return;
+    }
+    case UIPlotTickFmt::Deg:
+        if (step < 0.99) std::snprintf(buf, n, "%.1fd", v);
+        else             std::snprintf(buf, n, "%.0fd", v);
+        return;
+    case UIPlotTickFmt::Percent:
+        if (step < 0.1)      std::snprintf(buf, n, "%.2f%%", v);
+        else if (step < 1.0) std::snprintf(buf, n, "%.1f%%", v);
+        else                 std::snprintf(buf, n, "%.0f%%", v);
+        return;
+    case UIPlotTickFmt::UtcTime: {
+        // J2000 epoch is 2000-01-01 12:00:00 UTC (+43200 s offset from midnight).
+        double sod = std::fmod(v + 43200.0, 86400.0);
+        if (sod < 0.0) sod += 86400.0;
+        const int tot = (int)std::llround(sod) % 86400;
+        const int hh = tot / 3600;
+        const int mm = (tot % 3600) / 60;
+        const int ss = tot % 60;
+        if (step < 59.0)
+            std::snprintf(buf, n, "%02d:%02d:%02d", hh, mm, ss);
+        else
+            std::snprintf(buf, n, "%02d:%02d", hh, mm);
+        return;
+    }
+    case UIPlotTickFmt::LocalSolar: {
+        // Seconds relative to local midnight (-43200..+43200) -> HH:MM
+        double s = std::fmod(v + 86400.0 * 4.0, 86400.0);
+        const int tot = (int)std::llround(s) % 86400;
+        std::snprintf(buf, n, "%02d:%02d", tot / 3600, (tot % 3600) / 60);
+        return;
+    }
+    case UIPlotTickFmt::Days:
+        if (step < 0.99) std::snprintf(buf, n, "d+%.1f", v);
+        else             std::snprintf(buf, n, "d+%.0f", v);
+        return;
+    case UIPlotTickFmt::AutoNumber:
+    default:
+        if (std::abs(v) < 1e-9) {
+            std::snprintf(buf, n, "0");
+            return;
+        }
+        if (step >= 1.0 && std::abs(v - std::round(v)) < 1e-4)
+            std::snprintf(buf, n, "%.0f", v);
+        else if (step >= 0.1)
+            std::snprintf(buf, n, "%.1f", v);
+        else if (step >= 0.01)
+            std::snprintf(buf, n, "%.2f", v);
+        else
+            std::snprintf(buf, n, "%.3f", v);
+        return;
+    }
+}
+
+double computeNiceStep(double span, int maxTicks, UIPlotTickFmt fmt) {
+    if (span <= 0.0 || maxTicks < 2) return 1.0;
+    const double raw = span / (double)std::max(1, maxTicks - 1);
+
+    if (fmt == UIPlotTickFmt::UtcTime || fmt == UIPlotTickFmt::LocalSolar) {
+        static constexpr double kSteps[] = {
+            5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 14400, 21600, 43200, 86400
+        };
+        for (double s : kSteps)
+            if (s >= raw * 0.85) return s;
+        return std::ceil(raw / 86400.0) * 86400.0;
+    }
+    if (fmt == UIPlotTickFmt::Deg) {
+        static constexpr double kSteps[] = { 0.5, 1, 2, 5, 10, 15, 30, 45, 90 };
+        for (double s : kSteps)
+            if (s >= raw * 0.85) return s;
+        return 90.0;
+    }
+    if (fmt == UIPlotTickFmt::Mag) {
+        static constexpr double kSteps[] = { 0.1, 0.25, 0.5, 1.0, 2.0, 3.0, 5.0 };
+        for (double s : kSteps)
+            if (s >= raw * 0.85) return s;
+        return 5.0;
+    }
+    if (fmt == UIPlotTickFmt::Days) {
+        static constexpr double kSteps[] = { 0.25, 0.5, 1, 2, 5, 7, 14, 30, 60, 90, 180, 365 };
+        for (double s : kSteps)
+            if (s >= raw * 0.85) return s;
+        return std::ceil(raw / 30.0) * 30.0;
+    }
+
+    const double mag = std::pow(10.0, std::floor(std::log10(std::max(raw, 1e-12))));
+    const double norm = raw / mag;
+    double mult = 1.0;
+    if (norm <= 1.15)      mult = 1.0;
+    else if (norm <= 2.3)  mult = 2.0;
+    else if (norm <= 5.5)  mult = 5.0;
+    else                   mult = 10.0;
+    double step = mult * mag;
+    if (fmt == UIPlotTickFmt::Integer && step < 1.0)
+        step = 1.0;
+    return step;
+}
+
+bool evalSeriesAtX(const UIPlotSeriesV2& ser, double qx, float& outY) {
+    if (!ser.x || !ser.y || ser.count <= 0) return false;
+    if (ser.count == 1) {
+        if (std::isnan(ser.y[0])) return false;
+        outY = ser.y[0];
+        return true;
+    }
+    // Works for both ascending and non-monotonic X (e.g. Sun elevation): find nearest segment or sample.
+    if (ser.x[0] <= ser.x[ser.count - 1]) {
+        // Fast path: check monotonic ascending via binary search.
+        int lo = 0, hi = ser.count - 1;
+        if (qx <= ser.x[0]) {
+            if (std::isnan(ser.y[0])) return false;
+            outY = ser.y[0];
+            return true;
+        }
+        if (qx >= ser.x[hi]) {
+            if (std::isnan(ser.y[hi])) return false;
+            outY = ser.y[hi];
+            return true;
+        }
+        while (lo + 1 < hi) {
+            int mid = (lo + hi) / 2;
+            if (ser.x[mid] <= qx) lo = mid;
+            else hi = mid;
+        }
+        if (ser.style == UIPlotSeriesStyle::Bars || ser.style == UIPlotSeriesStyle::Step) {
+            const int pick = (std::abs(qx - ser.x[lo]) <= std::abs(ser.x[hi] - qx)) ? lo : hi;
+            if (std::isnan(ser.y[pick])) return false;
+            outY = ser.y[pick];
+            return true;
+        }
+        const float y0 = ser.y[lo], y1 = ser.y[hi];
+        if (std::isnan(y0) || std::isnan(y1)) return false;
+        const double dx = ser.x[hi] - ser.x[lo];
+        const float t = (dx > 1e-12) ? (float)std::clamp((qx - ser.x[lo]) / dx, 0.0, 1.0) : 0.0f;
+        outY = y0 + (y1 - y0) * t;
+        return true;
+    }
+    // Fallback: closest point in X.
+    int best = -1;
+    double bestD = 1e300;
+    for (int i = 0; i < ser.count; ++i) {
+        if (std::isnan(ser.y[i])) continue;
+        const double d = std::abs(ser.x[i] - qx);
+        if (d < bestD) { bestD = d; best = i; }
+    }
+    if (best < 0) return false;
+    outY = ser.y[best];
+    return true;
+}
+} // namespace
+
+void UIRenderer::pushPlotCanvas(VkCommandBuffer cmd, std::vector<VkRect2D>& scissorStack,
+                                const VkRect2D& fullScissor,
+                                float bx, float by, float bw, float bh, const UIPlotCanvas& pc) {
+    const float ix = bx + pc.padL;
+    const float iy = by + pc.padT;
+    const float iw = std::max(8.0f, bw - pc.padL - pc.padR);
+    const float ih = std::max(8.0f, bh - pc.padT - pc.padB);
+    const float fsPx = std::max(9.0f, pc.fontSize);
+
+    const double xMin = pc.xAxis.viewMin;
+    const double xMax = (pc.xAxis.viewMax > pc.xAxis.viewMin + 1e-12) ? pc.xAxis.viewMax : pc.xAxis.viewMin + 1.0;
+    const double y0Min = pc.yLeft.viewMin;
+    const double y0Max = (pc.yLeft.viewMax > pc.yLeft.viewMin + 1e-12) ? pc.yLeft.viewMax : pc.yLeft.viewMin + 1.0;
+    const double y1Min = pc.yRight.viewMin;
+    const double y1Max = (pc.yRight.viewMax > pc.yRight.viewMin + 1e-12) ? pc.yRight.viewMax : pc.yRight.viewMin + 1.0;
+
+    auto mapX = [&](double x) -> float {
+        return ix + (float)((x - xMin) / (xMax - xMin)) * iw;
+    };
+    auto mapY = [&](double y, uint8_t axis) -> float {
+        const double lo = (axis == 1 && pc.yRight.enabled) ? y1Min : y0Min;
+        const double hi = (axis == 1 && pc.yRight.enabled) ? y1Max : y0Max;
+        const bool inv  = (axis == 1 && pc.yRight.enabled) ? pc.yRight.inverted : pc.yLeft.inverted;
+        const double f = (y - lo) / (hi - lo);
+        return iy + (float)(inv ? f : (1.0 - f)) * ih;
+    };
+
+    // Compute nice ticks for X, Y0, and optional Y1.
+    const int maxXTicks = std::clamp((int)(iw / std::max(54.0f, fsPx * 5.8f)) + 1, 2, 10);
+    const int maxYTicks = std::clamp((int)(ih / std::max(24.0f, fsPx * 2.4f)) + 1, 2, 8);
+    const double xStep  = computeNiceStep(xMax - xMin, maxXTicks, pc.xAxis.fmt);
+    const double y0Step = computeNiceStep(y0Max - y0Min, maxYTicks, pc.yLeft.fmt);
+    const double y1Step = pc.yRight.enabled ? computeNiceStep(y1Max - y1Min, maxYTicks, pc.yRight.fmt) : 1.0;
+
+    auto collectTicks = [](double lo, double hi, double step) {
+        std::vector<double> out;
+        if (step <= 0.0) return out;
+        const double eps = step * 1e-4;
+        double t = std::ceil((lo - eps) / step) * step;
+        for (int guard = 0; guard < 32 && t <= hi + eps; ++guard, t += step) {
+            if (std::abs(t) < step * 1e-6) t = 0.0;
+            out.push_back(t);
+        }
+        return out;
+    };
+    const std::vector<double> xTicks  = collectTicks(xMin, xMax, xStep);
+    const std::vector<double> y0Ticks = collectTicks(y0Min, y0Max, y0Step);
+    const std::vector<double> y1Ticks = pc.yRight.enabled ? collectTicks(y1Min, y1Max, y1Step) : std::vector<double>{};
+
+    // 1. Canvas frame background & crisp 1 px rounded border.
+    pushQuad(ix, iy, iw, ih, 0.0f, 0.0f, 1.0f, 1.0f, pc.bgColor, 0.0f, glm::vec4(4.0f));
+    pushQuad(ix, iy, iw, ih, 1.0f, 1.0f, 1.0f, 1.0f, pc.borderColor, 3.0f, glm::vec4(4.0f));
+
+    // 2. Push hardware scissor clipped to inner canvas rect [ix+1 .. ix+iw-1, iy+1 .. iy+ih-1].
+    flushBatch(cmd);
+    const VkRect2D parent = scissorStack.empty() ? fullScissor : scissorStack.back();
+    const int32_t sx0 = std::max(parent.offset.x, std::max(0, (int32_t)std::floor(ix + 1.0f)));
+    const int32_t sy0 = std::max(parent.offset.y, std::max(0, (int32_t)std::floor(iy + 1.0f)));
+    const int32_t sx1 = std::min(parent.offset.x + (int32_t)parent.extent.width, (int32_t)std::ceil(ix + iw - 1.0f));
+    const int32_t sy1 = std::min(parent.offset.y + (int32_t)parent.extent.height, (int32_t)std::ceil(iy + ih - 1.0f));
+    VkRect2D innerScissor{};
+    innerScissor.offset = { sx0, sy0 };
+    innerScissor.extent = { (uint32_t)std::max(0, sx1 - sx0), (uint32_t)std::max(0, sy1 - sy0) };
+    scissorStack.push_back(innerScissor);
+    vkCmdSetScissor(cmd, 0, 1, &innerScissor);
+
+    // 3. Shaded bands (e.g. twilight regimes).
+    for (int i = 0; i < pc.bandCount; ++i) {
+        const UIPlotBand& b = pc.bands[i];
+        if (!b.horizontal) {
+            const float x0 = mapX(std::min(b.a, b.b));
+            const float x1 = mapX(std::max(b.a, b.b));
+            if (x1 <= ix || x0 >= ix + iw) continue;
+            const float cx0 = std::max(x0, ix);
+            const float cx1 = std::min(x1, ix + iw);
+            pushQuad(cx0, iy, cx1 - cx0, ih, 0, 0, 1, 1, b.color, 0.0f);
+            if (b.label && *b.label) {
+                const float tw = textAdvance(b.label, (int)std::strlen(b.label), fsPx * 0.9f);
+                if (cx1 - cx0 >= tw + 10.0f) {
+                    pushText(cx0 + 5.0f, iy + 4.0f, b.label, (int)std::strlen(b.label), fsPx * 0.9f, b.labelColor, false);
+                }
+            }
+        } else {
+            const float y0 = mapY(b.a, 0);
+            const float y1 = mapY(b.b, 0);
+            const float cy0 = std::max(std::min(y0, y1), iy);
+            const float cy1 = std::min(std::max(y0, y1), iy + ih);
+            if (cy1 > cy0)
+                pushQuad(ix, cy0, iw, cy1 - cy0, 0, 0, 1, 1, b.color, 0.0f);
+        }
+    }
+
+    // 4. Subtle gridlines at nice ticks.
+    for (double yv : y0Ticks) {
+        const float py = std::round(mapY(yv, 0));
+        if (py <= iy + 1.0f || py >= iy + ih - 1.0f) continue;
+        const glm::vec4 gc = (std::abs(yv) < y0Step * 1e-4) ? pc.gridMajorColor : pc.gridColor;
+        pushQuad(ix, py, iw, 1.0f, 0, 0, 1, 1, gc, 0.0f);
+    }
+    for (double xv : xTicks) {
+        const float px = std::round(mapX(xv));
+        if (px <= ix + 1.0f || px >= ix + iw - 1.0f) continue;
+        const glm::vec4 gc = (std::abs(xv) < xStep * 1e-4) ? pc.gridMajorColor : pc.gridColor;
+        pushQuad(px, iy, 1.0f, ih, 0, 0, 1, 1, gc, 0.0f);
+    }
+
+    // 5. Reference lines (drawn under curves, labels drawn on top later).
+    for (int i = 0; i < pc.refLineCount; ++i) {
+        const UIPlotRefLine& rl = pc.refLines[i];
+        const float thick = rl.hovered ? (rl.thickness + 1.0f) : rl.thickness;
+        if (!rl.horizontal) {
+            const float px = mapX(rl.pos);
+            if (px < ix - 4.0f || px > ix + iw + 4.0f) continue;
+            pushLineSegment(px, iy, px, iy + ih, thick, rl.color, 0.0f, rl.dashPeriodPx, 0.55f);
+        } else {
+            const float py = mapY(rl.pos, rl.yAxis);
+            if (py < iy - 4.0f || py > iy + ih + 4.0f) continue;
+            pushLineSegment(ix, py, ix + iw, py, thick, rl.color, 0.0f, rl.dashPeriodPx, 0.55f);
+        }
+    }
+
+    // 6. Area fills under curves (back-to-front before strokes).
+    const float yBasePx = iy + ih;
+    for (int si = 0; si < pc.seriesCount; ++si) {
+        const UIPlotSeriesV2& ser = pc.series[si];
+        if (!ser.visible || ser.fillAlpha <= 0.001f || !ser.x || !ser.y || ser.count < 2) continue;
+        if (ser.style != UIPlotSeriesStyle::Line && ser.style != UIPlotSeriesStyle::Step) continue;
+        const float dimScale = ser.dimmed ? 0.25f : 1.0f;
+        const glm::vec4 topCol{ ser.color.r, ser.color.g, ser.color.b, ser.fillAlpha * dimScale };
+        const glm::vec4 botCol{ ser.color.r, ser.color.g, ser.color.b, 0.0f };
+        for (int i = 0; i + 1 < ser.count; ++i) {
+            const float y0 = ser.y[i], y1 = ser.y[i + 1];
+            if (std::isnan(y0) || std::isnan(y1)) continue;
+            const double dx0 = ser.x[i], dx1 = ser.x[i + 1];
+            if ((dx0 < xMin && dx1 < xMin) || (dx0 > xMax && dx1 > xMax)) continue;
+            const float px0 = mapX(dx0), px1 = mapX(dx1);
+            const float py0 = mapY(y0, ser.yAxis);
+            const float py1 = (ser.style == UIPlotSeriesStyle::Step) ? py0 : mapY(y1, ser.yAxis);
+            pushQuadGradV(px0, py0, px1, py1, yBasePx, topCol, botCol);
+        }
+    }
+
+    // 7. Histogram bars & AA polylines & scatter points.
+    for (int si = 0; si < pc.seriesCount; ++si) {
+        const UIPlotSeriesV2& ser = pc.series[si];
+        if (!ser.visible || !ser.x || !ser.y || ser.count <= 0) continue;
+        const float alphaScale = ser.dimmed ? 0.22f : 1.0f;
+        const glm::vec4 col{ ser.color.r, ser.color.g, ser.color.b, ser.color.a * alphaScale };
+
+        if (ser.style == UIPlotSeriesStyle::Bars) {
+            double bwData = (double)ser.barWidthData;
+            if (bwData <= 0.0 && ser.count >= 2)
+                bwData = std::abs(ser.x[1] - ser.x[0]);
+            if (bwData <= 0.0) bwData = (xMax - xMin) / std::max(1, ser.count);
+            const float bwPx = std::max(2.0f, (float)(bwData / (xMax - xMin)) * iw);
+            const float gapPx = (bwPx > 5.0f) ? 2.0f : (bwPx > 3.0f ? 1.0f : 0.0f);
+            const float drawW = std::max(1.5f, bwPx - gapPx);
+            const float yZero = std::clamp(mapY(0.0, ser.yAxis), iy, iy + ih);
+            for (int i = 0; i < ser.count; ++i) {
+                if (std::isnan(ser.y[i])) continue;
+                const float cx = mapX(ser.x[i]);
+                if (cx + bwPx < ix || cx - bwPx > ix + iw) continue;
+                const float py = mapY(ser.y[i], ser.yAxis);
+                const float top = std::min(py, yZero);
+                const float h = std::abs(yZero - py);
+                if (h < 0.5f) continue;
+                glm::vec4 bcol = (ser.x[i] <= ser.barSplitX) ? col
+                                 : glm::vec4(ser.barDimColor.r, ser.barDimColor.g, ser.barDimColor.b, ser.barDimColor.a * alphaScale);
+                const float cr = std::min(2.0f, std::min(drawW * 0.35f, h * 0.4f));
+                pushQuad(cx - drawW * 0.5f, top, drawW, h, 0, 0, 1, 1, bcol, 0.0f, glm::vec4(cr, cr, 0.0f, 0.0f));
+            }
+        } else if (ser.style == UIPlotSeriesStyle::Scatter) {
+            const float r = std::max(2.0f, ser.thickness * 1.3f);
+            for (int i = 0; i < ser.count; ++i) {
+                if (std::isnan(ser.y[i])) continue;
+                const float px = mapX(ser.x[i]);
+                const float py = mapY(ser.y[i], ser.yAxis);
+                if (px < ix - r || px > ix + iw + r || py < iy - r || py > iy + ih + r) continue;
+                pushCircle(px, py, r, col);
+            }
+        } else {
+            // Line or Step — anti-aliased capsule segments with continuous dash arc length.
+            float arcPx = 0.0f;
+            for (int i = 0; i + 1 < ser.count; ++i) {
+                const float y0 = ser.y[i], y1 = ser.y[i + 1];
+                if (std::isnan(y0) || std::isnan(y1)) { arcPx = 0.0f; continue; }
+                const double dx0 = ser.x[i], dx1 = ser.x[i + 1];
+                if ((dx0 < xMin && dx1 < xMin) || (dx0 > xMax && dx1 > xMax)) continue;
+                const float px0 = mapX(dx0), px1 = mapX(dx1);
+                const float py0 = mapY(y0, ser.yAxis), py1 = mapY(y1, ser.yAxis);
+                if (ser.style == UIPlotSeriesStyle::Step) {
+                    pushLineSegment(px0, py0, px1, py0, ser.thickness, col, arcPx, ser.dashPeriodPx, ser.dashDuty);
+                    arcPx += std::abs(px1 - px0);
+                    pushLineSegment(px1, py0, px1, py1, ser.thickness, col, arcPx, ser.dashPeriodPx, ser.dashDuty);
+                    arcPx += std::abs(py1 - py0);
+                } else {
+                    pushLineSegment(px0, py0, px1, py1, ser.thickness, col, arcPx, ser.dashPeriodPx, ser.dashDuty);
+                    arcPx += std::hypot(px1 - px0, py1 - py0);
+                }
+            }
+        }
+    }
+
+    // 8. Inline pill tags on reference lines (drawn inside canvas, on top of curves).
+    for (int i = 0; i < pc.refLineCount; ++i) {
+        const UIPlotRefLine& rl = pc.refLines[i];
+        if (!rl.label || !*rl.label) continue;
+        const int len = (int)std::strlen(rl.label);
+        const float lfs = fsPx * 0.92f;
+        const float tw = textAdvance(rl.label, len, lfs, true);
+        const float pw = tw + 8.0f;
+        const float ph = lfs + 5.0f;
+        if (!rl.horizontal) {
+            const float px = mapX(rl.pos);
+            if (px < ix - 2.0f || px > ix + iw + 2.0f) continue;
+            const float pillX = std::clamp(px - pw * 0.5f, ix + 3.0f, ix + iw - pw - 3.0f);
+            // Keep top-right ref pills clear of the translucent corner control bar.
+            const bool nearCornerBar = (pillX + pw > ix + iw - 175.0f) && (ih > (ph * 2.0f + 38.0f));
+            const float pillY = nearCornerBar
+                ? (iy + ih - ph - 4.0f - (float)(i % 2) * (ph + 2.0f))
+                : (iy + 4.0f + (float)(i % 2) * (ph + 2.0f));
+            pushQuad(pillX, pillY, pw, ph, 0, 0, 1, 1,
+                     glm::vec4(pc.cardBgColor.r, pc.cardBgColor.g, pc.cardBgColor.b, 0.88f), 0.0f, glm::vec4(3.0f));
+            pushQuad(pillX, pillY, pw, ph, 1.0f, 1.0f, 1.0f, 1.0f,
+                     glm::vec4(rl.color.r, rl.color.g, rl.color.b, rl.hovered ? 0.95f : 0.60f), 3.0f, glm::vec4(3.0f));
+            pushText(pillX + 4.0f, pillY + 2.0f, rl.label, len, lfs, rl.color, true);
+        } else {
+            const float py = mapY(rl.pos, rl.yAxis);
+            if (py < iy || py > iy + ih) continue;
+            const float pillX = ix + iw - pw - 4.0f;
+            const float pillY = std::clamp(py - ph * 0.5f, iy + 3.0f, iy + ih - ph - 3.0f);
+            pushQuad(pillX, pillY, pw, ph, 0, 0, 1, 1,
+                     glm::vec4(pc.cardBgColor.r, pc.cardBgColor.g, pc.cardBgColor.b, 0.86f), 0.0f, glm::vec4(3.0f));
+            pushText(pillX + 4.0f, pillY + 2.0f, rl.label, len, lfs, rl.color, true);
+        }
+    }
+
+    // 9. Hover crosshair hairline + AA curve highlight circles.
+    if (pc.hasHover) {
+        const float hx = mapX(pc.hoverX);
+        if (hx >= ix && hx <= ix + iw) {
+            pushLineSegment(hx, iy, hx, iy + ih, 1.0f, pc.crosshairColor, 0.0f, 4.0f, 0.55f);
+            for (int si = 0; si < pc.seriesCount; ++si) {
+                const UIPlotSeriesV2& ser = pc.series[si];
+                if (!ser.visible || !ser.inReadout) continue;
+                float vy = 0.0f;
+                if (!evalSeriesAtX(ser, pc.hoverX, vy)) continue;
+                const float hy = mapY(vy, ser.yAxis);
+                if (hy < iy - 6.0f || hy > iy + ih + 6.0f) continue;
+                pushCircle(hx, hy, 4.8f, pc.bgColor);
+                pushCircle(hx, hy, 3.2f, ser.color);
+            }
+        }
+    }
+
+    // 10. Box-zoom selection marquee.
+    if (pc.hasBoxZoom) {
+        const float rx0 = ix + std::min(pc.boxX0, pc.boxX1);
+        const float ry0 = iy + std::min(pc.boxY0, pc.boxY1);
+        const float rw  = std::abs(pc.boxX1 - pc.boxX0);
+        const float rh  = std::abs(pc.boxY1 - pc.boxY0);
+        if (rw > 2.0f && rh > 2.0f) {
+            pushQuad(rx0, ry0, rw, rh, 0, 0, 1, 1, glm::vec4(0.45f, 0.72f, 1.0f, 0.14f), 0.0f, glm::vec4(2.0f));
+            pushQuad(rx0, ry0, rw, rh, 1.0f, 1.0f, 1.0f, 1.0f, glm::vec4(0.55f, 0.80f, 1.0f, 0.65f), 3.0f, glm::vec4(2.0f));
+        }
+    }
+
+    // 11. Empty-state message.
+    if (pc.emptyMessage && *pc.emptyMessage && pc.seriesCount == 0) {
+        const int len = (int)std::strlen(pc.emptyMessage);
+        const float tw = textAdvance(pc.emptyMessage, len, fsPx * 1.05f);
+        pushText(ix + std::max(4.0f, (iw - tw) * 0.5f), iy + (ih - fsPx) * 0.5f,
+                 pc.emptyMessage, len, fsPx * 1.05f, pc.cardDimColor, false);
+    }
+
+    // 12. Restore parent scissor before drawing margin tick labels, titles, and hover readout card.
+    flushBatch(cmd);
+    if (!scissorStack.empty()) scissorStack.pop_back();
+    const VkRect2D restore = scissorStack.empty() ? fullScissor : scissorStack.back();
+    vkCmdSetScissor(cmd, 0, 1, &restore);
+
+    // 13. Left Y-axis ticks & labels (right-aligned in left margin).
+    char tbuf[48];
+    const float halfTextH = fsPx * 0.58f;
+    for (double yv : y0Ticks) {
+        const float py = mapY(yv, 0);
+        if (py < iy - 1.0f || py > iy + ih + 1.0f) continue;
+        pushQuad(ix - 3.0f, std::round(py), 3.0f, 1.0f, 0, 0, 1, 1, pc.axisColor, 0.0f);
+        fmtPlotTick(yv, y0Step, pc.yLeft.fmt, tbuf, sizeof(tbuf));
+        const int len = (int)std::strlen(tbuf);
+        const float tw = textAdvance(tbuf, len, fsPx, true);
+        const float ty = std::clamp(py - halfTextH, by, by + bh - fsPx - 1.0f);
+        pushText(ix - 6.0f - tw, ty, tbuf, len, fsPx, pc.yLeft.tickColor, true);
+    }
+
+    // 14. Optional Right Y-axis ticks & labels (left-aligned in right margin).
+    if (pc.yRight.enabled) {
+        for (double yv : y1Ticks) {
+            const float py = mapY(yv, 1);
+            if (py < iy - 1.0f || py > iy + ih + 1.0f) continue;
+            pushQuad(ix + iw, std::round(py), 3.0f, 1.0f, 0, 0, 1, 1, pc.axisColor, 0.0f);
+            fmtPlotTick(yv, y1Step, pc.yRight.fmt, tbuf, sizeof(tbuf));
+            const int len = (int)std::strlen(tbuf);
+            const float ty = std::clamp(py - halfTextH, by, by + bh - fsPx - 1.0f);
+            pushText(ix + iw + 6.0f, ty, tbuf, len, fsPx, pc.yRight.tickColor, true);
+        }
+    }
+
+    // 15. Bottom X-axis ticks & labels (centered on tick, clamped to stay within [bx, bx+bw]).
+    float lastXLabelRight = -1e9f;
+    for (double xv : xTicks) {
+        const float px = mapX(xv);
+        if (px < ix - 1.0f || px > ix + iw + 1.0f) continue;
+        pushQuad(std::round(px), iy + ih, 1.0f, 3.0f, 0, 0, 1, 1, pc.axisColor, 0.0f);
+        fmtPlotTick(xv, xStep, pc.xAxis.fmt, tbuf, sizeof(tbuf));
+        const int len = (int)std::strlen(tbuf);
+        const float tw = textAdvance(tbuf, len, fsPx, true);
+        const float lx = std::clamp(px - tw * 0.5f, bx + 2.0f, bx + bw - tw - 2.0f);
+        if (lx < lastXLabelRight + 8.0f) continue; // skip colliding label
+        pushText(lx, iy + ih + 5.0f, tbuf, len, fsPx, pc.xAxis.tickColor, true);
+        lastXLabelRight = lx + tw;
+    }
+
+    // 16. Quiet axis titles (top of left/right margins if set).
+    if (pc.yLeft.title && *pc.yLeft.title && pc.padT >= fsPx + 2.0f) {
+        const int len = (int)std::strlen(pc.yLeft.title);
+        const float tw = textAdvance(pc.yLeft.title, len, fsPx * 0.95f);
+        pushText(std::max(bx + 2.0f, ix - 6.0f - tw), by, pc.yLeft.title, len, fsPx * 0.95f, pc.yLeft.titleColor, false);
+    }
+    if (pc.yRight.enabled && pc.yRight.title && *pc.yRight.title && pc.padT >= fsPx + 2.0f) {
+        const int len = (int)std::strlen(pc.yRight.title);
+        pushText(ix + iw + 6.0f, by, pc.yRight.title, len, fsPx * 0.95f, pc.yRight.titleColor, false);
+    }
+
+    // 17. Zero-lag floating hover readout card (flips left/right of crosshair, stays inside canvas).
+    if (pc.hasHover && pc.readoutCount > 0 && iw > 80.0f && ih > 50.0f) {
+        const float cfs = fsPx;
+        const float rowH = cfs * 1.42f;
+        float maxLblW = 0.0f, maxValW = 0.0f;
+        float hdrW = 0.0f;
+        if (pc.hoverHeader && *pc.hoverHeader)
+            hdrW = textAdvance(pc.hoverHeader, (int)std::strlen(pc.hoverHeader), cfs, true);
+        for (int i = 0; i < pc.readoutCount; ++i) {
+            const UIPlotReadoutItem& ri = pc.readoutItems[i];
+            if (ri.label && *ri.label)
+                maxLblW = std::max(maxLblW, textAdvance(ri.label, (int)std::strlen(ri.label), cfs, false));
+            if (ri.value && *ri.value)
+                maxValW = std::max(maxValW, textAdvance(ri.value, (int)std::strlen(ri.value), cfs, true));
+        }
+        const float padX = 8.0f, padY = 6.0f;
+        const float swatchW = 10.0f;
+        const float contentW = std::max(hdrW, swatchW + maxLblW + 12.0f + maxValW);
+        const float cardW = std::min(iw - 12.0f, contentW + padX * 2.0f);
+        const bool hasHdr = (pc.hoverHeader && *pc.hoverHeader);
+        const float cardH = padY * 2.0f + (hasHdr ? (rowH + 3.0f) : 0.0f) + (float)pc.readoutCount * rowH;
+
+        const float hx = mapX(pc.hoverX);
+        const bool placeLeft = (hx + 12.0f + cardW > ix + iw - 4.0f);
+        float cardX = placeLeft ? (hx - 12.0f - cardW) : (hx + 12.0f);
+        cardX = std::clamp(cardX, ix + 6.0f, ix + iw - cardW - 6.0f);
+        float cardY = iy + std::clamp(pc.hoverScreenY * ih - cardH * 0.5f, 6.0f, std::max(6.0f, ih - cardH - 6.0f));
+        // Avoid overlapping top-right corner overlay when hovering near top-right.
+        if (cardX + cardW > ix + iw - 120.0f && cardY < iy + 30.0f && ih > cardH + 36.0f)
+            cardY = iy + 32.0f;
+
+        pushQuad(cardX, cardY, cardW, cardH, 0, 0, 1, 1, pc.cardBgColor, 0.0f, glm::vec4(5.0f));
+        pushQuad(cardX, cardY, cardW, cardH, 1.0f, 1.0f, 1.0f, 1.0f, pc.cardBorderColor, 3.0f, glm::vec4(5.0f));
+
+        float cy = cardY + padY;
+        if (hasHdr) {
+            pushText(cardX + padX, cy, pc.hoverHeader, (int)std::strlen(pc.hoverHeader), cfs, pc.cardTextColor, true);
+            cy += rowH;
+            pushQuad(cardX + padX, cy, cardW - padX * 2.0f, 1.0f, 0, 0, 1, 1, pc.gridMajorColor, 0.0f);
+            cy += 3.0f;
+        }
+        for (int i = 0; i < pc.readoutCount; ++i) {
+            const UIPlotReadoutItem& ri = pc.readoutItems[i];
+            if (ri.hasSwatch)
+                pushCircle(cardX + padX + 3.0f, cy + cfs * 0.55f, 2.8f, ri.color);
+            if (ri.label && *ri.label)
+                pushText(cardX + padX + (ri.hasSwatch ? swatchW : 0.0f), cy, ri.label, (int)std::strlen(ri.label),
+                         cfs, pc.cardDimColor, false);
+            if (ri.value && *ri.value) {
+                const int vlen = (int)std::strlen(ri.value);
+                const float vw = textAdvance(ri.value, vlen, cfs, true);
+                pushText(cardX + cardW - padX - vw, cy, ri.value, vlen, cfs, pc.cardTextColor, true);
+            }
+            cy += rowH;
+        }
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // pushQuad — add two triangles for a rectangle
 // ─────────────────────────────────────────────────────────────────────────────
 void UIRenderer::pushQuad(float x, float y, float w, float h,
@@ -1172,7 +1930,7 @@ void UIRenderer::pushQuad(float x, float y, float w, float h,
 // pushText — lay out a string using baked stbtt_bakedchar data
 // ─────────────────────────────────────────────────────────────────────────────
 void UIRenderer::pushText(float x, float y, const char* text, int len,
-                           float fontSize, glm::vec4 color) {
+                           float fontSize, glm::vec4 color, bool tabular) {
     stbtt_fontinfo* fi = reinterpret_cast<stbtt_fontinfo*>(font.fontInfo);
 
     // renderScale converts baked-pixel coordinates to requested-fontSize pixels.
@@ -1191,6 +1949,7 @@ void UIRenderer::pushText(float x, float y, const char* text, int len,
     stbtt_bakedchar* bc = reinterpret_cast<stbtt_bakedchar*>(font.charData.data());
     float atlasW = (float)font.atlasW;
     float atlasH = (float)font.atlasH;
+    const float tabAdv = font.tabularDigitAdv;
 
     for (int i = 0; i < len; ++i) {
         unsigned char c = (unsigned char)text[i];
@@ -1198,11 +1957,14 @@ void UIRenderer::pushText(float x, float y, const char* text, int len,
 
         const stbtt_bakedchar& ch = bc[c - 32];
         const FontAtlas::SdfGlyph& g = font.sdf[c - 32];
+        const bool isTab = tabular && ((c >= '0' && c <= '9') || c == '+' || c == '-');
+        const float adv = isTab ? tabAdv : ch.xadvance;
+        const float tabOffset = isTab ? (0.5f * (adv - ch.xadvance) * renderScale) : 0.0f;
         if (g.x1 > g.x0)
         {
             // The SDF glyph's box (padding included) at its own offset from the pen: the same origin the
             // bitmap glyph had (both from stbtt's glyph box at bakedSize), so the ink lands where it did.
-            const float gx = penX + g.xoff * renderScale;
+            const float gx = penX + tabOffset + g.xoff * renderScale;
             const float gy = baselineY + g.yoff * renderScale;
             const float gw = (float)(g.x1 - g.x0) * renderScale;
             const float gh = (float)(g.y1 - g.y0) * renderScale;
@@ -1210,19 +1972,21 @@ void UIRenderer::pushText(float x, float y, const char* text, int len,
                      (float)g.y1 / atlasH, color, 1.0f);
         }
 
-        penX += ch.xadvance * renderScale;
+        penX += adv * renderScale;
     }
 }
 
-float UIRenderer::textAdvance(const char* text, int len, float fontSize) const {
+float UIRenderer::textAdvance(const char* text, int len, float fontSize, bool tabular) const {
     if (!text || len <= 0 || font.charData.empty()) return 0.0f;
     const stbtt_bakedchar* bc = reinterpret_cast<const stbtt_bakedchar*>(font.charData.data());
     const float renderScale = fontSize / font.bakedSize;
+    const float tabAdv = font.tabularDigitAdv;
     float w = 0.0f;
     for (int i = 0; i < len; ++i) {
         const unsigned char c = (unsigned char)text[i];
         if (c < 32 || c > 126) continue;
-        w += bc[c - 32].xadvance * renderScale;
+        const bool isTab = tabular && ((c >= '0' && c <= '9') || c == '+' || c == '-');
+        w += (isTab ? tabAdv : bc[c - 32].xadvance) * renderScale;
     }
     return w;
 }
@@ -1412,7 +2176,7 @@ void UIRenderer::record(VkCommandBuffer cmd, VulkanContext& ctx) {
             };
             pushText(bb.x, bb.y,
                      td.stringContents.chars, td.stringContents.length,
-                     (float)td.fontSize, col);
+                     (float)td.fontSize, col, td.fontId == 1);
             break;
         }
 
@@ -1508,7 +2272,10 @@ void UIRenderer::record(VkCommandBuffer cmd, VulkanContext& ctx) {
         case CLAY_RENDER_COMMAND_TYPE_CUSTOM: {
             const void* data = rc->renderData.custom.customData;
             const uint32_t magic = data ? *static_cast<const uint32_t*>(data) : 0u;
-            if (magic == UIPlot::kMagic) {
+            if (magic == UIPlotCanvas::kMagic) {
+                pushPlotCanvas(cmd, scissorStack, fullScissor, bb.x, bb.y, bb.width, bb.height,
+                               *static_cast<const UIPlotCanvas*>(data));
+            } else if (magic == UIPlot::kMagic) {
                 pushPlot(bb.x, bb.y, bb.width, bb.height, *static_cast<const UIPlot*>(data));
             } else if (magic == UITextBlock::kMagic) {
                 const UITextBlock* tb = static_cast<const UITextBlock*>(data);

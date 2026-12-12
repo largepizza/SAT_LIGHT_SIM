@@ -553,7 +553,86 @@ def build_satstats():
     return [cut(body, body_cut), strut, cut(wing_l, wing_cut), cut(wing_r, wing_cut)]
 
 
+def build_zoom_in():
+    """Bold plus sign for plot zoom-in."""
+    return [
+        rect(20.0, 9.0, 28.0, 39.0),
+        rect(9.0, 20.0, 39.0, 28.0),
+    ]
+
+
+def build_zoom_out():
+    """Bold minus bar for plot zoom-out."""
+    return [
+        rect(9.0, 20.0, 39.0, 28.0),
+    ]
+
+
+def build_reset_view():
+    """Four inward corner brackets (fit / reset zoom)."""
+    t = 5.5
+    return [
+        # Top-left
+        rect(8.0, 8.0, 20.0, 8.0 + t),
+        rect(8.0, 8.0, 8.0 + t, 20.0),
+        # Top-right
+        rect(28.0, 8.0, 40.0, 8.0 + t),
+        rect(40.0 - t, 8.0, 40.0, 20.0),
+        # Bottom-left
+        rect(8.0, 40.0 - t, 20.0, 40.0),
+        rect(8.0, 28.0, 8.0 + t, 40.0),
+        # Bottom-right
+        rect(28.0, 40.0 - t, 40.0, 40.0),
+        rect(40.0 - t, 28.0, 40.0, 40.0),
+        # Center dot
+        disc(24.0, 24.0, 3.8),
+    ]
+
+
+def build_export():
+    """Downward arrow into an open tray (export CSV / JSON)."""
+    return [
+        rect(20.5, 7.0, 27.5, 22.0),
+        tri((24.0, 31.0), (13.0, 19.5), (35.0, 19.5)),
+        # Tray bottom + walls
+        rect(8.0, 35.0, 40.0, 41.0),
+        rect(8.0, 28.0, 13.5, 41.0),
+        rect(34.5, 28.0, 40.0, 41.0),
+    ]
+
+
+def build_retrace():
+    """Circular refresh arrow (retrace / re-run)."""
+    return [
+        arc(24.0, 24.0, 14.0, 3.6, 35.0, 315.0),
+        tri((39.5, 20.5), (27.5, 19.0), (36.5, 8.5)),
+    ]
+
+
+def build_chevron_right():
+    """Solid right-pointing chevron for collapsed groups."""
+    return [
+        seg(17.0, 11.0, 31.0, 24.0, 4.2),
+        seg(31.0, 24.0, 17.0, 37.0, 4.2),
+    ]
+
+
+def build_chevron_down():
+    """Solid down-pointing chevron for expanded groups & dropdown indicators."""
+    return [
+        seg(11.0, 17.0, 24.0, 31.0, 4.2),
+        seg(24.0, 31.0, 37.0, 17.0, 4.2),
+    ]
+
+
 ICONS = {
+    "zoom-in": build_zoom_in,
+    "zoom-out": build_zoom_out,
+    "reset-view": build_reset_view,
+    "export": build_export,
+    "retrace": build_retrace,
+    "chevron-right": build_chevron_right,
+    "chevron-down": build_chevron_down,
     "satstats": build_satstats,
     "sky-cometstorm": build_sky_cometstorm,
     "sky-cme": build_sky_cme,
@@ -596,7 +675,8 @@ ICONS = {
 # Drawn in the HUD's "pixel" style: solid silhouettes with hard edges on a 24-px grid, doubled to 48 —
 # the look of the gear, the camera, play / pause, the crosshair and the eye. Soft-edged thin strokes
 # beside them read as another icon family (the user, 2026-10-03).
-PIXEL_STYLE = {"satstats", "storm-tornado", "storm-hurricane", "storm-haboob", "storm-supercell", "storm-squall",
+PIXEL_STYLE = {"zoom-in", "zoom-out", "reset-view", "export", "retrace", "chevron-right", "chevron-down",
+               "satstats", "storm-tornado", "storm-hurricane", "storm-haboob", "storm-supercell", "storm-squall",
                "storm-waterspout", "storm-fire", "storm-cell", "weather", "movement", "view", "pin", "search", "missions", "report", "bookmark", "film", "photo", "camera", "record", "maximize", "observer", "spin", "studio",
                "sky-events", "sky-solar", "sky-lunar", "sky-conjunction", "sky-occultation", "sky-moonglint", "sky-meteors", "sky-comet", "sky-supernova", "sky-cometstorm", "sky-cme"}
 

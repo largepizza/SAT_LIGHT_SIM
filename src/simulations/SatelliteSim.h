@@ -13,6 +13,7 @@
 
 #include "../Simulation.h"
 #include "../UIRenderer.h" // WindowChrome — used by member state below (needs complete type)
+#include "UIPlotWidget.h"  // PlotViewState — used by Trace & Kessler Tracker
 #include "../UiText.h"   // tx(Txt::...): the UI text table (src/text/ui_text_en.inc)
 #include "SatModel.h"      // attitude groups, satellite models, baked lobes (lighting overhaul)
 #include "SatPhotometry.h" // earthshine table axes (satTypeBuf layout)
@@ -88,6 +89,11 @@ bool settingsTabIsAdvanced(int i);   // behind Display > "Show advanced settings
 #include <chrono>
 
 // The UI kit's Clay types (clay.h itself is included by the .cpp files that build UI).
+struct UIMetricItem;
+struct UITableColumn;
+struct UITableCell;
+struct UITableRowOpts;
+struct UIDataRow;
 struct Clay_ElementDeclaration;
 struct Clay_FloatingElementConfig;
 struct Clay_CornerRadius;
@@ -2797,6 +2803,10 @@ private:
     double traceT0 = 0.0, traceT1 = 0.0;
     float traceMagBright = 0.0f, traceMagFaint = 0.0f; // plot y range (top / bottom), magnitudes
     std::vector<float> tracePlotX, tracePlotMag, tracePlotMagAbove, tracePlotPhase;
+    std::vector<double> traceRawT_;
+    std::vector<float> traceRawMag_, traceRawMagAbove_, traceRawPhase_, traceRawElev_;
+    PlotViewState tracePlotState_;
+    uint64_t tracePlotSig_ = 0;
     float traceNowX[2] = {}, traceNowY[2] = {0.0f, 1.0f};
     static constexpr int kTraceGridLines = 12; // whole-magnitude grid lines
     float traceGridX[2] = {0.0f, 1.0f};
@@ -5131,6 +5141,9 @@ private:
     };
     std::vector<TrMarker> trMarkers;
     std::vector<float> trPlotX, trPlotY, trPlotY2;
+    std::vector<double> trRawDay_;
+    std::vector<float> trRawAll_, trRawCat_;
+    PlotViewState trPlotState_;
     UIPlotSeries trSeries[2];
     UIPlot trPlot;
     uint32_t trPlotPeak = 0;
@@ -9439,6 +9452,39 @@ private:
     void uiKV(const char *key, int idx, const char *label, const char *value, float labelW = 0.0f,
               const Clay_Color *valueColor = nullptr); // nullptr = Pal::volValue
     void uiStatTile(const char *key, int idx, const char *label, const char *value, Clay_Color valueColor);
+
+    // ── Standardized Data Readout Kit (2026-12-11, SatelliteSimUIKit.cpp) ─────────────────────────────────
+    // Shared icon indices for plot overlays & collapsible chevrons (loaded in SatelliteSimUI.cpp).
+    static constexpr int kUiIconZoomIn       = 48;
+    static constexpr int kUiIconZoomOut      = 49;
+    static constexpr int kUiIconResetView    = 50;
+    static constexpr int kUiIconExport       = 51;
+    static constexpr int kUiIconRetrace      = 52;
+    static constexpr int kUiIconChevronRight = 53;
+    static constexpr int kUiIconChevronDown  = 54;
+    static PlotWidgetIcons plotWidgetIcons() { return {kUiIconZoomIn, kUiIconZoomOut, kUiIconResetView}; }
+
+    // Borderless typographic metric strip (replaces boxed uiStatTile readouts). Returns clicked interactive index or -1.
+    int uiMetricStrip(const UIInput &inp, UIRenderer &ui, const char *key, const UIMetricItem *items, int count);
+    // Clean underline tab bar with optional right-aligned trailing content. Returns newly clicked tab index or -1.
+    int uiTabs(const UIInput &inp, UIRenderer &ui, const char *key, const char *const *labels, int count, int activeIdx,
+               const std::function<void()> &trailing = nullptr);
+    // Single-track segmented control for mutually exclusive choices. Returns newly clicked index or -1.
+    int uiSegmented(const UIInput &inp, UIRenderer &ui, const char *key, const char *const *labels,
+                    const char *const *tips, int count, int activeIdx);
+    // Standardized table header (bottom hairline, quiet labels, optional sort indicator). Returns clicked sortable col or -1.
+    int uiTableHeader(const UIInput &inp, UIRenderer &ui, const char *key, const UITableColumn *cols, int colCount,
+                      int sortCol = -1, bool sortAsc = false, bool leadSwatchSpace = false);
+    // Standardized table row (aligned columns, tabular digits, optional swatch, inline bar, structured tooltip, trailing action).
+    bool uiTableRow(const UIInput &inp, UIRenderer &ui, const char *key, int rowIdx, const UITableColumn *cols,
+                    const UITableCell *cells, int colCount, const UITableRowOpts *opts = nullptr,
+                    const std::function<void()> &trailing = nullptr);
+    // Standardized key-value readout sheet (tabular right-aligned values, optional 2-column compact pairing).
+    void uiDataList(const char *key, int baseIdx, const UIDataRow *rows, int rowCount, bool twoCol = false);
+    // Lightweight chevron-collapsible group (subtle hairline + chevron icon, no loud box).
+    // `hdrKey` overrides the header Clay ID prefix (e.g. "InfoSectHdr" to preserve harness script IDs).
+    void uiGroup(const UIInput &inp, const char *hdrKey, int idx, const char *title, bool &open,
+                 const std::function<void()> &body);
     bool uiButton(const UIInput &inp, UIRenderer &ui, const char *key, int idx, const char *label, const char *tip,
                   bool on = false, bool enabled = true, bool grow = false);
     // A destructive action's pill (Pal::btnDanger*): `armed` = the first click of two has been made.

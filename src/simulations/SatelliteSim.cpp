@@ -8586,13 +8586,25 @@ void SatelliteSim::computeSelectedTrace()
     tracePlotMag.resize(traceRows.size());
     tracePlotMagAbove.resize(traceRows.size());
     tracePlotPhase.resize(traceRows.size());
+    traceRawT_.resize(traceRows.size());
+    traceRawMag_.resize(traceRows.size());
+    traceRawMagAbove_.resize(traceRows.size());
+    traceRawPhase_.resize(traceRows.size());
+    traceRawElev_.resize(traceRows.size());
     for (size_t i = 0; i < traceRows.size(); ++i)
     {
         tracePlotX[i] = (float)((traceRows[i].tJ2000 - traceT0) / std::max(traceT1 - traceT0, 1e-9)); // by time: rows are uneven
         tracePlotMag[i] = magY(traceRows[i].magApparent);
         tracePlotMagAbove[i] = magY(traceRows[i].mag);
         tracePlotPhase[i] = (float)(traceRows[i].phaseDeg / 180.0);
+        traceRawT_[i] = traceRows[i].tJ2000;
+        traceRawMag_[i] = std::isfinite(traceRows[i].magApparent) ? (float)traceRows[i].magApparent : NAN;
+        traceRawMagAbove_[i] = std::isfinite(traceRows[i].mag) ? (float)traceRows[i].mag : NAN;
+        traceRawPhase_[i] = (float)traceRows[i].phaseDeg;
+        traceRawElev_[i] = (float)traceRows[i].elevationDeg;
     }
+    // Signature changes when switching to a different satellite or pass window (auto-resets zoom).
+    tracePlotSig_ = ((uint64_t)(uint32_t)selectedSatIndex << 32) ^ (uint64_t)std::llround(traceT0 / 60.0);
     // Whole-magnitude ticks (every other one past 12), each with a grid line.
     const int step = span > (float)(kTraceMagTicks - 2) ? 2 : 1;
     int n = 0;

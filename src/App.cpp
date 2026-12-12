@@ -952,9 +952,13 @@ void App::drawFrame()
     // Prepare Clay layout for this frame — simulation may call CLAY() in buildUI()
     {
         FPROF_SCOPE("app.ui_begin");
+        const bool shiftDown = glfwGetKey(window, GLFW_KEY_LEFT_SHIFT) == GLFW_PRESS ||
+                               glfwGetKey(window, GLFW_KEY_RIGHT_SHIFT) == GLFW_PRESS;
+        const bool ctrlDown  = glfwGetKey(window, GLFW_KEY_LEFT_CONTROL) == GLFW_PRESS ||
+                               glfwGetKey(window, GLFW_KEY_RIGHT_CONTROL) == GLFW_PRESS;
         ui.beginFrame((float)ww, (float)wh,
                       (float)mx, (float)my, lmb, rmb,
-                      scrollX, scrollY, dt);
+                      scrollX, scrollY, dt, shiftDown, ctrlDown);
     }
     scrollX = scrollY = 0.0f; // consumed
 

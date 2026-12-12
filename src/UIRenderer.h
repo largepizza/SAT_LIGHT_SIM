@@ -12,6 +12,7 @@
 #include <glm/glm.hpp>
 #include <vector>
 #include <string>
+#include "UIPlot.h"
 
 struct VulkanContext;   // forward declare
 struct Clay_Color;      // forward declare (SatelliteSim.h text fields)
@@ -50,7 +51,11 @@ struct UIInput {
     bool  rmbDown     = false; // right mouse button held
     bool  rmbPressed  = false;
     bool  rmbReleased = false;
-    float scrollY  = 0.0f;    // vertical scroll delta this frame (positive = scroll up)
+    float scrollX     = 0.0f;  // horizontal scroll delta this frame
+    float scrollY     = 0.0f;  // vertical scroll delta this frame (positive = scroll up)
+    bool  shiftDown   = false;
+    bool  ctrlDown    = false;
+    bool  lmbDoubleClicked = false;
     float dt = 0;
 };
 
@@ -156,11 +161,14 @@ public:
     // layout (Clay keeps an element's entry, and its stale box, for frames after it stops being declared).
     static bool declaredThisFrame(Clay_ElementId id, Clay_BoundingBox *lastBox = nullptr);
     // The width pushText gives `len` characters at `fontSize`, and the height of a line (for callers that lay
-    // text out themselves: UITextBlock).
-    float textAdvance(const char* text, int len, float fontSize) const;
-    // Call every frame a widget owns a mouse drag (a text selection, a rubber band): the scroll view under the
-    // pointer is not dragged along with it on the next frame.
+    // text out themselves: UITextBlock). Pass tabular = true for fixed-width digits (fontId 1).
+    float textAdvance(const char* text, int len, float fontSize, bool tabular = false) const;
+    // Call every frame a widget owns a mouse drag (a text selection, a rubber band, a plot pan): the scroll view under
+    // the pointer is not dragged along with it on the next frame.
     void holdDragScroll() { holdDragScroll_ = true; }
+    // Call every frame the pointer is over a wheel-zoomable widget (e.g. a plot) so Clay's scroll containers do not
+    // consume the mouse wheel at the same time; UIInput::scrollY still delivers the raw wheel delta to the widget.
+    void holdWheelScroll() { holdWheelScroll_ = true; }
     // Call after VulkanContext is initialized. `window` is used only to set OS resize
     // cursors while hovering/dragging a window edge (see updateWindowChrome). `pass` is the render
     // pass the UI pipeline is built against; VK_NULL_HANDLE (the default, so every pre-existing
@@ -185,7 +193,8 @@ public:
     void beginFrame(float width, float height,
                     float mouseX, float mouseY, bool lmbDown, bool rmbDown,
                     float scrollDeltaX, float scrollDeltaY,
-                    float dt);
+                    float dt,
+                    bool shiftDown = false, bool ctrlDown = false);
 
     // Call inside the render pass, after sim->recordDraw() and before vkCmdEndRenderPass.
     void record(VkCommandBuffer cmd, VulkanContext& ctx);
@@ -199,8 +208,9 @@ public:
     // True if mouse is currently over any registered capture rect (one-frame lag).
     bool mouseOverUI() const { return prevMouseOverUI; }
 
-    // Font IDs for CLAY_TEXT_CONFIG.
+    // Font IDs for CLAY_TEXT_CONFIG: 0 = proportional UI font, 1 = same SDF atlas with tabular digits.
     uint16_t defaultFontId() const { return 0; }
+    uint16_t tabularFontId() const { return 1; }
 
     // ── Icon atlas ────────────────────────────────────────────────────────────
     // Load PNG icons from disk and pack into a horizontal GPU atlas.
@@ -246,6 +256,9 @@ public:
     // Call right after computing an element's current-frame hover bool, e.g.:
     //   bool n = Clay_Hovered(); ... ui.tooltip(inp, n, "Speed up time (.)");
     void tooltip(const UIInput& inp, bool show, const char* text, uint16_t fontSize = 12);
+    // Structured multi-line tooltip: optional title line + aligned label / right-aligned tabular value rows.
+    void tooltipKV(const UIInput& inp, bool show, const char* title,
+                   const UITooltipRow* rows, int rowCount, uint16_t fontSize = 11);
 
     // ── Scroll indicator ─────────────────────────────────────────────────────
     // Draws a thin vertical scrollbar thumb along the right edge of the scroll
@@ -314,6 +327,7 @@ private:
         int            atlasW  = 1024;
         int            atlasH  = 1024;
         float          bakedSize = 48.0f;
+        float          tabularDigitAdv = 0.0f; // baked-size max xadvance across '0'..'9'
         std::vector<SdfGlyph> sdf;
         std::vector<uint8_t> charData;
         std::vector<uint8_t> fileData;
@@ -345,8 +359,9 @@ private:
     void applyCursor(); // called once at the end of record()
 
     // ── GPU geometry buffers (persistently mapped host-visible) ───────────
-    bool holdDragScroll_ = false;
-    static constexpr uint32_t MAX_VERTS   = 65536;
+    bool holdDragScroll_  = false;
+    bool holdWheelScroll_ = false;
+    static constexpr uint32_t MAX_VERTS   = 131072;
     static constexpr uint32_t MAX_INDICES = MAX_VERTS * 3;
 
     VkBuffer       vertBuf = VK_NULL_HANDLE;
@@ -383,6 +398,9 @@ private:
     UIInput frameInput;
     bool    prevLmb = false, prevRmb = false;
     float   prevMx  = 0,     prevMy  = 0;
+    double  elapsedSec_   = 0.0;
+    double  lastClickSec_ = -10.0;
+    float   lastClickX_   = -1e5f, lastClickY_ = -1e5f;
     bool    mouseIsOverUI = false;
     bool    prevMouseOverUI = false;
     int     tooltipSeq = 0; // unique CLAY id suffix per tooltip() call this frame; reset in beginFrame
@@ -401,7 +419,15 @@ private:
                   float u0, float v0, float u1, float v1,
                   glm::vec4 color, float mode,
                   glm::vec4 cornerRadius = glm::vec4(0.0f));
+    void pushQuadGradV(float x0, float y0Top, float x1, float y1Top, float yBase,
+                       glm::vec4 topColor, glm::vec4 botColor);
+    void pushLineSegment(float x0, float y0, float x1, float y1,
+                         float thickness, glm::vec4 color,
+                         float arcStartPx = 0.0f, float dashPeriodPx = 0.0f, float dashDuty = 0.58f);
+    void pushCircle(float cx, float cy, float radius, glm::vec4 color);
     void pushText(float x, float y, const char* text, int len,
-                  float fontSize, glm::vec4 color);
+                  float fontSize, glm::vec4 color, bool tabular = false);
     void pushPlot(float bx, float by, float bw, float bh, const UIPlot& plot);
+    void pushPlotCanvas(VkCommandBuffer cmd, std::vector<VkRect2D>& scissorStack, const VkRect2D& fullScissor,
+                        float bx, float by, float bw, float bh, const UIPlotCanvas& pc);
 };

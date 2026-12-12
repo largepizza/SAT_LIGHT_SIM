@@ -15,6 +15,7 @@
 #include "clay.h"
 #include "../UiTextClay.h"
 #include "UIPalette.h"
+#include "UIKitTypes.h"
 
 #include <chrono>
 #include <cstdarg>
@@ -683,6 +684,14 @@ void SatelliteSim::loadUiIcons(UIRenderer &ui)
             "assets/icons/ui/pixel--sky-cme.png",       // 45: a CME / geomagnetic storm (SatelliteSimSkyEvents.cpp)
             "assets/icons/ui/pixel--search.png",        // 46: kIconSearch, the bottom bar's Look up
             "assets/icons/ui/pixel--satstats.png",      // 47: kIconSatStats, Satellite light statistics window
+            // 48-54: plot corner controls & collapsible chevrons (SatelliteSim::kUiIcon*, tools/make_icons.py)
+            "assets/icons/ui/pixel--zoom-in.png",       // 48: kUiIconZoomIn
+            "assets/icons/ui/pixel--zoom-out.png",      // 49: kUiIconZoomOut
+            "assets/icons/ui/pixel--reset-view.png",    // 50: kUiIconResetView
+            "assets/icons/ui/pixel--export.png",        // 51: kUiIconExport
+            "assets/icons/ui/pixel--retrace.png",       // 52: kUiIconRetrace
+            "assets/icons/ui/pixel--chevron-right.png", // 53: kUiIconChevronRight
+            "assets/icons/ui/pixel--chevron-down.png",  // 54: kUiIconChevronDown
         };
         // The count comes from the list itself — the hand-maintained "bump this when you add an icon"
         // number used to be a silent way to drop the last icon of the array.
@@ -2159,27 +2168,19 @@ void SatelliteSim::buildTraceWindow(const UIInput &inp, UIRenderer &ui)
         return;
     if (traceChrome.w <= 0.0f)
     {
-        // 520 x 460, shrunk on a small window (never wider than ~34% of it, never taller than ~55%) so the
-        // default leaves the middle of the sky alone. Two tile rows, the legend, the axis gutters and the
-        // toolbar come to ~250 px with the title bar, so 460 leaves a ~200 px plot.
-        traceChrome.w = std::min(520.0f, std::max(420.0f, inp.screenW * 0.34f));
-        traceChrome.h = std::min(460.0f, std::max(340.0f, inp.screenH * 0.55f));
+        // 540 x 400, shrunk on a small window so the default leaves the middle of the sky alone.
+        traceChrome.w = std::min(540.0f, std::max(420.0f, inp.screenW * 0.35f));
+        traceChrome.h = std::min(400.0f, std::max(320.0f, inp.screenH * 0.50f));
     }
     // Live mode: retrace at up to kTraceLiveHz, only when the result would change.
     if (traceLive && std::chrono::steady_clock::now() - traceLastRetrace >= std::chrono::duration<double>(1.0 / kTraceLiveHz) &&
         traceStale())
         computeSelectedTrace();
-    // ── Per frame: the "now" marker, and the traced satellite's magnitude at the current time,
-    // evaluated with the trace's own inputs so it sits exactly on the curve.
+
     const double tNow = (double)simDayJ2000 * 86400.0 + simSecInDay;
     const bool nowIn = traceValid && tNow >= traceT0 && tNow <= traceT1 && traceT1 > traceT0;
-    const float nowX = nowIn ? (float)((tNow - traceT0) / (traceT1 - traceT0)) : 0.0f;
-    traceNowX[0] = traceNowX[1] = nowX;
-    traceNowY[0] = nowIn ? 0.0f : NAN;
-    traceNowY[1] = nowIn ? 1.0f : NAN;
-    traceNowTickY[0] = traceNowTickY[1] = NAN;
     bool observerMoved = false;
-    // Tiles: 0 peak mag, 1 peak at, 2 length, 3 max elevation | 4 now (clock), 5 magnitude, 6 elevation, 7 phase.
+
     for (auto &b : traceTileBuf)
         snprintf(b, sizeof(b), "-");
     if (traceValid)
@@ -2207,16 +2208,7 @@ void SatelliteSim::buildTraceWindow(const UIInput &inp, UIRenderer &ui)
         else if (!std::isfinite(r.magApparent))
             snprintf(traceTileBuf[5], sizeof(traceTileBuf[5]), "Dark");
         else
-        {
             snprintf(traceTileBuf[5], sizeof(traceTileBuf[5]), "%.2f", r.magApparent);
-            if (nowIn)
-            {
-                const float y = (traceMagFaint - (float)r.magApparent) / (traceMagFaint - traceMagBright);
-                traceNowTickX[0] = nowX - 0.012f;
-                traceNowTickX[1] = nowX + 0.012f;
-                traceNowTickY[0] = traceNowTickY[1] = y;
-            }
-        }
         const float obsRadius = obsEyeRadiusM();
         observerMoved = glm::length(glm::dvec3(obsDir) - traceSetup.obsDirEcef) > 1e-7 ||
                         std::abs((double)obsRadius - traceSetup.obsRadiusM) > 1.0;
@@ -2229,172 +2221,191 @@ void SatelliteSim::buildTraceWindow(const UIInput &inp, UIRenderer &ui)
         Clay_String str{false, (int32_t)strlen(s), s};
         CLAY_TEXT(str, CLAY_TEXT_CONFIG({.textColor = c, .fontSize = fs(size), .wrapMode = CLAY_TEXT_WRAP_NONE}));
     };
-    auto legend = [&](int id, Clay_Color c, const char *label)
-    {
-        CLAY(CLAY_IDI("TraceLegendSwatch", id), {.layout = {.sizing = {CLAY_SIZING_FIXED(14), CLAY_SIZING_FIXED(3)}},
-                                                 .backgroundColor = c}) {}
-        text(label, Pal::textDim, 11);
-        CLAY(CLAY_IDI("TraceLegendGap", id), {.layout = {.sizing = {CLAY_SIZING_FIXED(6), CLAY_SIZING_FIXED(1)}}}) {}
-    };
-    auto tileRow = [&](int id, const std::function<void()> &f)
-    {
-        CLAY(CLAY_IDI("TraceTiles", id), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)},
-                                                     .childGap = 4,
-                                                     .layoutDirection = CLAY_LEFT_TO_RIGHT}})
-        {
-            f();
-        }
-    };
-    // Tick labels float over the plot's edges, placed from its size in the last layout (one frame
-    // behind while the window is resized, which is invisible).
-    const Clay_ElementId plotId = CLAY_ID("TracePlot");
-    const Clay_ElementData plotData = Clay_GetElementData(plotId);
-    const float plotW = plotData.found ? plotData.boundingBox.width : 0.0f;
-    const float plotH = plotData.found ? plotData.boundingBox.height : 0.0f;
-    const Clay_Color kPhaseCol = {255, 173, 77, 220};
-    auto tick = [&](Clay_String prefix, int i, const char *label, Clay_Color c, Clay_FloatingAttachPointType elemPt,
-                    Clay_FloatingAttachPointType parentPt, float ox, float oy)
-    {
-        Clay_String str{false, (int32_t)strlen(label), label};
-        CLAY(CLAY_SIDI(prefix, (uint32_t)i),
-             {.layout = {.sizing = {CLAY_SIZING_FIT(0), CLAY_SIZING_FIT(0)}},
-              .floating = {.offset = {ox, oy},
-                           .parentId = plotId.id,
-                           .zIndex = 10, // = its window: drawn right after it, under any later window (stable z sort)
-                           .attachPoints = {.element = elemPt, .parent = parentPt},
-                           .pointerCaptureMode = CLAY_POINTER_CAPTURE_MODE_PASSTHROUGH,
-                           .attachTo = CLAY_ATTACH_TO_ELEMENT_WITH_ID}})
-        {
-            CLAY_TEXT(str, CLAY_TEXT_CONFIG({.textColor = c, .fontSize = fs(11)}));
-        }
-    };
-    static const char *kPhaseTicks[kTracePhaseTicks] = {"180", "135", "90", "45", "0"};
+
+    const Clay_Color kMagCol   = {140, 204, 255, 255};
+    const Clay_Color kPhaseCol = {255, 173, 77, 230};
     static char retraceTip[96];
     snprintf(retraceTip, sizeof(retraceTip), tx(Txt::FmtTraceTheSelectionsPassFromNow), traceRetraceMs);
     const char *status = traceStatus[0] ? traceStatus : (observerMoved && !traceLive ? "Observer moved: Retrace to update" : nullptr);
 
+    // Prepare plot series, ref lines, and translucent corner actions before layout.
+    bool doRetrace = false, doToggleLive = false, doExport = false;
+    PlotCornerAction actions[3] = {
+        {"Live",    tx(Txt::TipRetraceUpTo10TimesA),      tx(Txt::OptLive), -1,            traceLive, true,       false},
+        {"Retrace", retraceTip,                           nullptr,          kUiIconRetrace, false,    true,       false},
+        {"Export",  tx(Txt::TipWriteThisTraceAsCsvReplay), nullptr,         kUiIconExport,  false,    traceValid, false},
+    };
+
+    tracePlotState_.series.clear();
+    tracePlotState_.bands.clear();
+    tracePlotState_.refLines.clear();
+    if (traceValid && traceRawT_.size() >= 2)
+    {
+        UIPlotSeriesV2 sApp{};
+        sApp.x = traceRawT_.data();
+        sApp.y = traceRawMag_.data();
+        sApp.count = (int)traceRawT_.size();
+        sApp.name = "Apparent";
+        sApp.color = {0.55f, 0.80f, 1.00f, 1.00f};
+        sApp.thickness = 2.0f;
+        sApp.fillAlpha = 0.16f;
+        sApp.yAxis = 0;
+
+        UIPlotSeriesV2 sAbove{};
+        sAbove.x = traceRawT_.data();
+        sAbove.y = traceRawMagAbove_.data();
+        sAbove.count = (int)traceRawT_.size();
+        sAbove.name = "Above air";
+        sAbove.color = {0.55f, 0.80f, 1.00f, 0.55f};
+        sAbove.thickness = 1.4f;
+        sAbove.dashPeriodPx = 7.0f;
+        sAbove.dashDuty = 0.55f;
+        sAbove.yAxis = 0;
+
+        UIPlotSeriesV2 sPhase{};
+        sPhase.x = traceRawT_.data();
+        sPhase.y = traceRawPhase_.data();
+        sPhase.count = (int)traceRawT_.size();
+        sPhase.name = "Phase";
+        sPhase.unit = "d";
+        sPhase.color = {1.00f, 0.68f, 0.30f, 0.85f};
+        sPhase.thickness = 1.55f;
+        sPhase.yAxis = 1;
+
+        tracePlotState_.series.push_back(sApp);
+        tracePlotState_.series.push_back(sAbove);
+        tracePlotState_.series.push_back(sPhase);
+
+        if (nowIn)
+        {
+            UIPlotRefLine nowRl{};
+            nowRl.pos = tNow;
+            nowRl.color = {0.95f, 0.96f, 1.00f, 0.60f};
+            nowRl.thickness = 1.25f;
+            nowRl.dashPeriodPx = 5.0f;
+            nowRl.label = "Now";
+            tracePlotState_.refLines.push_back(nowRl);
+        }
+    }
+
+    PlotWidgetConfig pcfg{};
+    pcfg.idKey = "TracePlotV2";
+    pcfg.zIndex = 10;
+    pcfg.fontSize = (float)fs(10);
+    pcfg.padL = std::max(34.0f, (float)fs(10) * 3.4f);
+    pcfg.padR = std::max(34.0f, (float)fs(10) * 3.4f);
+    pcfg.padT = std::max(14.0f, (float)fs(10) * 1.45f);
+    pcfg.padB = std::max(20.0f, (float)fs(10) * 2.1f);
+    pcfg.fitXMin = traceValid ? traceT0 : 0.0;
+    pcfg.fitXMax = traceValid ? traceT1 : 1.0;
+    pcfg.fitY0Min = (double)traceMagBright;
+    pcfg.fitY0Max = (double)traceMagFaint;
+    pcfg.fitY1Min = 0.0;
+    pcfg.fitY1Max = 180.0;
+    pcfg.domainSignature = tracePlotSig_;
+    pcfg.xFmt = UIPlotTickFmt::UtcTime;
+    pcfg.y0Fmt = UIPlotTickFmt::Mag;
+    pcfg.y0Inverted = true; // brighter magnitude at top
+    pcfg.y0Title = "mag";
+    pcfg.y0TitleColor = {0.55f, 0.80f, 1.00f, 0.85f};
+    pcfg.y1Enabled = true;
+    pcfg.y1Fmt = UIPlotTickFmt::Deg;
+    pcfg.y1Title = "phase";
+    pcfg.y1TitleColor = {1.00f, 0.68f, 0.30f, 0.88f};
+    pcfg.allowZoomX = traceValid;
+    pcfg.allowZoomY = traceValid;
+    pcfg.showZoomControls = traceValid;
+    pcfg.showLegend = traceValid;
+    pcfg.emptyMessage = traceValid ? nullptr : "Select a satellite and click Retrace";
+    pcfg.icons = plotWidgetIcons();
+    pcfg.cornerActions = actions;
+    pcfg.cornerActionCount = 3;
+    pcfg.onButtonInteract = [this](bool h, bool pressed) { sndClick(h, pressed); };
+    pcfg.customReadout = [this](double hx, PlotViewState &st) {
+        char clk[32];
+        formatSimClock(hx, clk, sizeof(clk), false);
+        std::snprintf(st.hoverHeaderBuf, sizeof(st.hoverHeaderBuf), "%s UTC", clk);
+        if (traceRows.empty()) return;
+        // Binary search nearest row for exact apparent mag, above air, elevation & phase.
+        auto it = std::lower_bound(traceRows.begin(), traceRows.end(), hx,
+                                   [](const SatTraceRow &a, double t) { return a.tJ2000 < t; });
+        size_t idx = (it == traceRows.end()) ? (traceRows.size() - 1)
+                                             : (size_t)(it - traceRows.begin());
+        if (idx > 0 && std::abs(traceRows[idx - 1].tJ2000 - hx) < std::abs(traceRows[idx].tJ2000 - hx))
+            --idx;
+        const SatTraceRow &r = traceRows[idx];
+        int k = 0;
+        if (std::isfinite(r.magApparent))
+            std::snprintf(st.readoutValBuf[k], sizeof(st.readoutValBuf[0]), "%.2f", r.magApparent);
+        else
+            std::snprintf(st.readoutValBuf[k], sizeof(st.readoutValBuf[0]), r.elevationDeg <= 0.0 ? "Below" : "Dark");
+        st.readouts.push_back({"Apparent", st.readoutValBuf[k], {0.55f, 0.80f, 1.00f, 1.00f}, true});
+        ++k;
+
+        if (std::isfinite(r.mag))
+            std::snprintf(st.readoutValBuf[k], sizeof(st.readoutValBuf[0]), "%.2f", r.mag);
+        else
+            std::snprintf(st.readoutValBuf[k], sizeof(st.readoutValBuf[0]), "Dark");
+        st.readouts.push_back({"Above air", st.readoutValBuf[k], {0.55f, 0.80f, 1.00f, 0.55f}, true});
+        ++k;
+
+        std::snprintf(st.readoutValBuf[k], sizeof(st.readoutValBuf[0]), "%.1fd", r.phaseDeg);
+        st.readouts.push_back({"Phase", st.readoutValBuf[k], {1.00f, 0.68f, 0.30f, 0.90f}, true});
+        ++k;
+
+        std::snprintf(st.readoutValBuf[k], sizeof(st.readoutValBuf[0]), "%.1fd", r.elevationDeg);
+        st.readouts.push_back({"Elev", st.readoutValBuf[k], {0.75f, 0.78f, 0.85f, 0.85f}, false});
+    };
+
     buildResizableWindow(
         inp, ui, traceChrome, 2, titleBuf, true, hovTraceClose, 12.0f,
-        inp.screenH - traceChrome.h - 88.0f, 420.0f, 340.0f, 1600.0f, 1000.0f,
+        inp.screenH - traceChrome.h - 88.0f, 420.0f, 320.0f, 1600.0f, 1000.0f,
         [&]()
         {
             CLAY(CLAY_ID("TraceBody"), {.layout = {
                                             .sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_GROW(0)},
-                                            .padding = {12, 12, 8, 10},
+                                            .padding = {10, 10, 6, 8},
                                             .childGap = 6,
                                             .layoutDirection = CLAY_TOP_TO_BOTTOM}})
             {
                 if (status)
                     text(status, traceValid ? Pal::textWarn : Pal::listenKey, 11);
-                tileRow(0, [&]()
-                        {
-                            uiStatTile("TraceTile", 0, tx(Txt::LblPeakMag), traceTileBuf[0], Pal::textPrimary);
-                            uiStatTile("TraceTile", 1, tx(Txt::LblPeakAt), traceTileBuf[1], Pal::textPrimary);
-                            uiStatTile("TraceTile", 2, tx(Txt::LblPass), traceTileBuf[2], Pal::textPrimary);
-                            uiStatTile("TraceTile", 3, tx(Txt::LblMaxElev), traceTileBuf[3], Pal::textPrimary); });
-                tileRow(1, [&]()
-                        {
-                            uiStatTile("TraceTile", 4, tx(Txt::LblNow), traceTileBuf[4], {255, 255, 255, 235});
-                            uiStatTile("TraceTile", 5, tx(Txt::LblMagnitude), traceTileBuf[5], {140, 204, 255, 255});
-                            uiStatTile("TraceTile", 6, tx(Txt::LblElevation), traceTileBuf[6], Pal::textPrimary);
-                            uiStatTile("TraceTile", 7, tx(Txt::LblPhase), traceTileBuf[7], kPhaseCol); });
-                if (traceValid)
+
+                // Single sleek borderless metric strip (replaces the 2x4 grid of 8 boxed tiles).
+                UIMetricItem metrics[4] = {
+                    {tx(Txt::LblPeakMag), traceTileBuf[0], std::isfinite(tracePeakMag) ? traceTileBuf[1] : nullptr,
+                     nullptr, Pal::textBright, Pal::textDim, kMagCol, false, true},
+                    {tx(Txt::LblPass), traceTileBuf[2], nullptr, nullptr, Pal::textPrimary, Pal::textDim, {0, 0, 0, 0}, false, true},
+                    {tx(Txt::LblMaxElev), traceTileBuf[3], nullptr, nullptr, Pal::textPrimary, Pal::textDim, {0, 0, 0, 0}, false, true},
+                    {tx(Txt::LblNow), traceTileBuf[5], traceValid ? uiKitStr("El %s", traceTileBuf[6]) : nullptr,
+                     traceValid ? uiKitStr("Phase %s at %s", traceTileBuf[7], traceTileBuf[4]) : nullptr,
+                     kMagCol, kPhaseCol, {0, 0, 0, 0}, false, true},
+                };
+                uiMetricStrip(inp, ui, "TraceMetrics", metrics, 4);
+
+                // Generalized interactive dual-axis plot with translucent corner controls.
+                buildPlotWidget(inp, ui, tracePlotState_, pcfg);
+                doToggleLive = actions[0].clicked;
+                doRetrace    = actions[1].clicked;
+                doExport     = actions[2].clicked;
+
+                if (traceExportStatus[0])
                 {
-                    // Legend and axis titles on one line: mag on the left gutter, phase on the right.
-                    // (bottom padding 2026-10-21: the top tick labels are centred on the plot's top edge, and half of
-                    // each sat on the axis titles — "mag" over "0", "phase" over "180")
-                    CLAY(CLAY_ID("TraceLegend"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)},
-                                                             .padding = {0, 0, 4, (uint16_t)(fs(11) * 0.6f)},
-                                                             .childGap = 4,
-                                                             .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
-                                                             .layoutDirection = CLAY_LEFT_TO_RIGHT}})
+                    CLAY(CLAY_ID("TraceExportStatus"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)}},
+                                                        .clip = {.horizontal = true}})
                     {
-                        text("mag", Pal::textDim, 11);
-                        CLAY(CLAY_ID("TraceLegendGapL"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(1)}}}) {}
-                        legend(0, {140, 204, 255, 255}, "apparent");
-                        legend(1, {140, 204, 255, 90}, "above air");
-                        legend(2, {255, 173, 77, 190}, "phase");
-                        legend(3, {255, 255, 255, 128}, "now");
-                        CLAY(CLAY_ID("TraceLegendGapR"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(1)}}}) {}
-                        text("phase", kPhaseCol, 11);
-                    }
-                    // Plot between two label gutters; the labels themselves float (tick() below).
-                    CLAY(CLAY_ID("TracePlotRow"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_GROW(0)},
-                                                              .childGap = 0,
-                                                              .layoutDirection = CLAY_LEFT_TO_RIGHT}})
-                    {
-                        CLAY(CLAY_ID("TraceGutterL"), {.layout = {.sizing = {CLAY_SIZING_FIXED(34), CLAY_SIZING_GROW(0)}}}) {}
-                        CLAY(CLAY_ID("TracePlotFrame"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_GROW(0)},
-                                                                    .padding = {1, 1, 1, 1}},
-                                                         .backgroundColor = Pal::plotBg,
-                                                         .border = {.color = Style::borderColor, .width = CLAY_BORDER_ALL(1)}})
-                        {
-                            CLAY(plotId, {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_GROW(0)}},
-                                          .custom = {.customData = &tracePlot}}) {}
-                        }
-                        CLAY(CLAY_ID("TraceGutterR"), {.layout = {.sizing = {CLAY_SIZING_FIXED(34), CLAY_SIZING_GROW(0)}}}) {}
-                    }
-                    CLAY(CLAY_ID("TraceGutterB"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(16)}}}) {}
-                    if (plotData.found)
-                    {
-                        // Label only as many ticks as fit: at least ~1.4 text heights apart
-                        // vertically, and a clock label's width plus a gap horizontally. Grid
-                        // lines stay at every whole magnitude.
-                        const float minGapY = fs(11) * 1.4f, clockW = fs(11) * 5.5f;
-                        const float magPitch = traceMagTickCount > 1
-                                                   ? plotH * (traceMagTickFrac[0] - traceMagTickFrac[1])
-                                                   : plotH;
-                        const int magEvery = std::max(1, (int)std::ceil(minGapY / std::max(magPitch, 1.0f)));
-                        const int phaseEvery = plotH / (kTracePhaseTicks - 1) >= minGapY ? 1 : 2;
-                        const int timeEvery = plotW / (kTraceTimeTicks - 1) >= clockW * 1.3f
-                                                  ? 1
-                                                  : (plotW / 2.0f >= clockW * 1.3f ? 2 : kTraceTimeTicks - 1);
-                        for (int i = 0; i < traceMagTickCount; ++i)
-                            if (i % magEvery == 0)
-                                tick(CLAY_STRING("TraceMagTick"), i, traceMagTickBuf[i], Pal::textDim, CLAY_ATTACH_POINT_RIGHT_CENTER,
-                                     CLAY_ATTACH_POINT_LEFT_TOP, -6.0f, (1.0f - traceMagTickFrac[i]) * plotH);
-                        for (int i = 0; i < kTracePhaseTicks; ++i)
-                            if (i % phaseEvery == 0)
-                                tick(CLAY_STRING("TracePhaseTick"), i, kPhaseTicks[i], kPhaseCol, CLAY_ATTACH_POINT_LEFT_CENTER,
-                                     CLAY_ATTACH_POINT_RIGHT_TOP, 6.0f, plotH * i / (kTracePhaseTicks - 1));
-                        for (int i = 0; i < kTraceTimeTicks; ++i)
-                            if (i % timeEvery == 0)
-                                tick(CLAY_STRING("TraceTimeTick"), i, traceTimeTickBuf[i], Pal::textDim,
-                                     i == 0 ? CLAY_ATTACH_POINT_LEFT_TOP
-                                            : (i == kTraceTimeTicks - 1 ? CLAY_ATTACH_POINT_RIGHT_TOP : CLAY_ATTACH_POINT_CENTER_TOP),
-                                     CLAY_ATTACH_POINT_LEFT_BOTTOM, plotW * i / (kTraceTimeTicks - 1), 4.0f);
-                    }
-                }
-                else
-                {
-                    CLAY(CLAY_ID("TraceEmpty"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_GROW(0)}},
-                                                 .backgroundColor = Pal::plotBg,
-                                                 .border = {.color = Style::borderColor, .width = CLAY_BORDER_ALL(1)}}) {}
-                }
-                CLAY(CLAY_ID("TraceButtons"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)},
-                                                          .childGap = 6,
-                                                          .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
-                                                          .layoutDirection = CLAY_LEFT_TO_RIGHT}})
-                {
-                    if (uiButton(inp, ui, "TraceBtn", 0, tx(Txt::BtnRetrace), retraceTip))
-                        computeSelectedTrace();
-                    if (uiButton(inp, ui, "TraceBtn", 2, tx(Txt::OptLive), tx(Txt::TipRetraceUpTo10TimesA),
-                                 traceLive))
-                        traceLive = !traceLive;
-                    if (uiButton(inp, ui, "TraceBtn", 1, tx(Txt::BtnExportCsv), tx(Txt::TipWriteThisTraceAsCsvReplay),
-                                 false, traceValid))
-                        exportTrace();
-                    if (traceExportStatus[0])
-                    {
-                        CLAY(CLAY_ID("TraceExportStatus"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)}},
-                                                            .clip = {.horizontal = true}})
-                        {
-                            text(traceExportStatus, Pal::textDim, 11);
-                        }
+                        text(traceExportStatus, Pal::textOk, 10);
                     }
                 }
             }
         });
+
+    if (doToggleLive)
+        traceLive = !traceLive;
+    if (doRetrace)
+        computeSelectedTrace();
+    if (doExport)
+        exportTrace();
 }
 
 // ─── Info window + the popped-out 3D view (Phase 4b; split 2026-09-24) ───────
@@ -2923,48 +2934,10 @@ void SatelliteSim::buildInfoWindow(const UIInput &inp, UIRenderer &ui)
     static const char *kCheckLabels[3] = {tx(Txt::OptRender), tx(Txt::OptModel), tx(Txt::OptDifference)};
     const float lw = (float)fs(11) * 8.5f;
 
-    // A collapsible section: header + an indented body, the Clouds tab's form (buildCloudSliderSections). "+"/"-"
-    // rather than a chevron glyph — the font atlas bakes ASCII 32-126 only — and the open state is session-only.
+    // Lightweight chevron-collapsible group preserving InfoSectHdr:N IDs for harness scripts.
     auto infoSection = [&](int si, const std::function<void()> &body)
     {
-        bool open = infoSectionOpen[si];
-        CLAY(CLAY_IDI("InfoSectHdr", si), {.layout = {
-                                               .sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED((float)fs(12) + 10.0f)},
-                                               .padding = {8, 10, 0, 0},
-                                               .childGap = 8,
-                                               .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
-                                               .layoutDirection = CLAY_LEFT_TO_RIGHT},
-                                           .backgroundColor = hovInfoSection[si] ? Pal::btnHover : Pal::sectionHdr,
-                                           .cornerRadius = CLAY_CORNER_RADIUS(3)})
-        {
-            bool n = Clay_Hovered();
-            sndRollover(n, hovInfoSection[si]);
-            sndClick(n, inp.lmbPressed);
-            hovInfoSection[si] = n;
-            if (n && inp.lmbPressed)
-                infoSectionOpen[si] = !open;
-            CLAY(CLAY_IDI("InfoSectMark", si), {.layout = {
-                                                    .sizing = {CLAY_SIZING_FIXED(10), CLAY_SIZING_FIT(0)},
-                                                    .childAlignment = {.x = CLAY_ALIGN_X_CENTER}}})
-            {
-                CLAY_TEXT(open ? CLAY_STRING("-") : CLAY_STRING("+"),
-                          CLAY_TEXT_CONFIG({.textColor = Pal::textSection, .fontSize = fs(12)}));
-            }
-            CLAY(CLAY_IDI("InfoSectTitle", si), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)}}})
-            {
-                Clay_String ts{false, (int32_t)strlen(kInfoSectionNames[si]), kInfoSectionNames[si]};
-                CLAY_TEXT(ts, CLAY_TEXT_CONFIG({.textColor = Pal::textSection, .fontSize = fs(11)}));
-            }
-        }
-        if (!open)
-            return;
-        CLAY(CLAY_IDI("InfoSectBody", si), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)},
-                                                       .padding = {8, 4, 4, 8},
-                                                       .childGap = 2,
-                                                       .layoutDirection = CLAY_TOP_TO_BOTTOM}})
-        {
-            body();
-        }
+        uiGroup(inp, "InfoSectHdr", si, kInfoSectionNames[si], infoSectionOpen[si], body);
     };
     auto buttonRow = [&](int id, const std::function<void()> &f)
     {
@@ -3031,15 +3004,21 @@ void SatelliteSim::buildInfoWindow(const UIInput &inp, UIRenderer &ui)
                     buildViewerGoneLabel(0);
                     buildViewerMarkerLabels(0);
                 }
-                // ── The four numbers a player looks for first ─────────────────────────────────────
-                CLAY(CLAY_ID("InfoTiles"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)},
-                                                       .childGap = 4,
-                                                       .layoutDirection = CLAY_LEFT_TO_RIGHT}})
+                // ── The four numbers a player looks for first (borderless typographic metric strip) ──
                 {
-                    uiStatTile("InfoTile", 0, tx(Txt::LblMagnitude), tileVal(viewerPhotValue[0]), Pal::textPrimary);
-                    uiStatTile("InfoTile", 1, tx(Txt::LblElevation), tileVal(viewerObsValue[1]), Pal::textPrimary);
-                    uiStatTile("InfoTile", 2, tx(Txt::LblRange), tileVal(viewerObsValue[3]), Pal::textPrimary);
-                    uiStatTile("InfoTile", 3, tx(Txt::LblPhase), tileVal(viewerPhotValue[4]), Pal::textPrimary);
+                    const char *magV = tileVal(viewerPhotValue[0]);
+                    const bool isDarkOrBelow = (strcmp(magV, tx(Txt::ValDark)) == 0 || strcmp(magV, tx(Txt::ValBelow)) == 0);
+                    UIMetricItem infoMetrics[4] = {
+                        {tx(Txt::LblMagnitude), magV, nullptr, nullptr,
+                         isDarkOrBelow ? Pal::textDim : Pal::textBright, Pal::textDim, {0, 0, 0, 0}, false, true},
+                        {tx(Txt::LblElevation), tileVal(viewerObsValue[1]), nullptr, nullptr,
+                         Pal::textPrimary, Pal::textDim, {0, 0, 0, 0}, false, true},
+                        {tx(Txt::LblRange), tileVal(viewerObsValue[3]), nullptr, nullptr,
+                         Pal::textPrimary, Pal::textDim, {0, 0, 0, 0}, false, true},
+                        {tx(Txt::LblPhase), tileVal(viewerPhotValue[4]), nullptr, nullptr,
+                         Pal::textPrimary, Pal::textDim, {0, 0, 0, 0}, false, true},
+                    };
+                    uiMetricStrip(inp, ui, "InfoTile", infoMetrics, 4);
                 }
                 // ── ACTIONS: never collapsed, never scrolled away (2026-10-19) ─────────────────────
                 // One row of equal buttons (2026-10-20, the user: "line up the Explode button"): Trace pass, Go to,
@@ -3116,38 +3095,87 @@ void SatelliteSim::buildInfoWindow(const UIInput &inp, UIRenderer &ui)
                                                    .layoutDirection = CLAY_TOP_TO_BOTTOM},
                                                .clip = {.vertical = true, .childOffset = Clay_GetScrollOffset()}})
                 {
-                    // ── STATUS: what it is and what it is doing (a rocket's stage, T+, height, speed) ──
+                    // ── STATUS: standardized readout sheet with semantic status dot ──
                     infoSection(kInfoStatus, [&]()
                                 {
+                                    UIDataRow rows[kInfoStatusRows]{};
                                     for (int i = 0; i < infoStatusCount; ++i)
-                                        uiKV("InfoStatusKV", i, infoStatusLabel[i], infoStatusValue[i], lw,
-                                             i == 0 ? &Pal::textPrimary : &Pal::volValue); });
+                                    {
+                                        rows[i].label = infoStatusLabel[i];
+                                        rows[i].value = infoStatusValue[i];
+                                        rows[i].valueColor = (i == 0) ? Pal::textPrimary : Pal::volValue;
+                                        rows[i].tabular = true;
+                                        rows[i].wrapValue = (strlen(infoStatusValue[i]) > 28);
+                                        if (infoStatusLabel[i] && strcmp(infoStatusLabel[i], "Status") == 0)
+                                        {
+                                            if (strncmp(infoStatusValue[i], "Operational", 11) == 0)
+                                                rows[i].dotColor = Pal::textOk;
+                                            else if (strncmp(infoStatusValue[i], "Dead", 4) == 0)
+                                                rows[i].dotColor = Pal::textWarn;
+                                            else if (strncmp(infoStatusValue[i], "Destroyed", 9) == 0 ||
+                                                     strncmp(infoStatusValue[i], "Re-entered", 10) == 0)
+                                                rows[i].dotColor = Pal::furyText;
+                                        }
+                                    }
+                                    uiDataList("InfoStatusKV", 0, rows, infoStatusCount); });
                     // ── MISSION: the launch timeline (rockets, boosters, trains, retirees, satellites in operations) ──
                     if (infoMission_.ok)
                         infoSection(kInfoMission, [&]()
                                     { buildMissionTimeline(inp, ui, infoMission_, lw, msJumpIdx, msJumpDir); });
                     infoSection(kInfoBright, [&]()
                                 {
+                                    UIDataRow rows[kViewerPhotRows]{};
                                     for (int i = 0; i < kViewerPhotRows; ++i)
-                                        uiKV("InfoPhotKV", i, kViewerPhotLabels[i], tracked ? viewerPhotValue[i] : "-", lw,
-                                             i == 0 ? &Pal::textPrimary : &Pal::volValue); });
+                                    {
+                                        rows[i].label = kViewerPhotLabels[i];
+                                        rows[i].value = tracked ? viewerPhotValue[i] : "-";
+                                        rows[i].valueColor = (i == 0) ? Pal::textBright : Pal::volValue;
+                                        rows[i].tabular = true;
+                                    }
+                                    uiDataList("InfoPhotKV", 0, rows, kViewerPhotRows); });
                     infoSection(kInfoSky, [&]()
                                 {
+                                    UIDataRow rows[kViewerObsRows]{};
                                     for (int i = 0; i < kViewerObsRows; ++i)
-                                        uiKV("InfoObsKV", i, kObsLabels[i], viewerObsValue[i][0] ? viewerObsValue[i] : "-", lw); });
+                                    {
+                                        rows[i].label = kObsLabels[i];
+                                        rows[i].value = viewerObsValue[i][0] ? viewerObsValue[i] : "-";
+                                        rows[i].tabular = true;
+                                    }
+                                    uiDataList("InfoObsKV", 0, rows, kViewerObsRows); });
                     // A rocket or a re-entry is not on an orbit: its height and speed are in STATUS.
                     if (!viewTransient)
                         infoSection(kInfoOrbit, [&]()
                                     {
                                         if (viewerOrbitCount == 0)
-                                            uiKV("InfoOrbitKV", 9, tx(Txt::LblOrbit), "-", lw);
-                                        for (int i = 0; i < viewerOrbitCount && i < kViewerOrbitRows; ++i)
-                                            uiKV("InfoOrbitKV", i, kOrbitLabels[i], viewerOrbitValue[i], lw); });
+                                        {
+                                            UIDataRow r{tx(Txt::LblOrbit), "-", {}, {}, true, false};
+                                            uiDataList("InfoOrbitKV", 9, &r, 1);
+                                        }
+                                        else
+                                        {
+                                            UIDataRow rows[kViewerOrbitRows]{};
+                                            const int n = std::min(viewerOrbitCount, kViewerOrbitRows);
+                                            for (int i = 0; i < n; ++i)
+                                            {
+                                                rows[i].label = kOrbitLabels[i];
+                                                rows[i].value = viewerOrbitValue[i];
+                                                rows[i].tabular = true;
+                                            }
+                                            uiDataList("InfoOrbitKV", 0, rows, n);
+                                        } });
                     // ── MODEL: the technical description (type, model id, size, mesh) ──────────────────
                     infoSection(kInfoModel, [&]()
                                 {
+                                    UIDataRow rows[kViewerSatRows]{};
                                     for (int i = 0; i < kViewerSatRows; ++i)
-                                        uiKV("InfoSatKV", i, kSatLabels[i], viewerSatValue[i], lw); });
+                                    {
+                                        rows[i].label = kSatLabels[i];
+                                        rows[i].value = viewerSatValue[i];
+                                        rows[i].tabular = true;
+                                        rows[i].wrapValue = (strlen(viewerSatValue[i]) > 26);
+                                    }
+                                    uiDataList("InfoSatKV", 0, rows, kViewerSatRows); });
                     // ── VIEW: the 3D view's camera and rendering (the chips over the render carry the quick ones) ──
                     infoSection(kInfoView, [&]()
                                 {
@@ -3184,8 +3212,14 @@ void SatelliteSim::buildInfoWindow(const UIInput &inp, UIRenderer &ui)
                     // ── CHECK: the render-vs-lobes cross-check ───────────────────────────────────────
                     infoSection(kInfoCheck, [&]()
                                 {
+                                    UIDataRow rows[3]{};
                                     for (int i = 0; i < 3; ++i)
-                                        uiKV("InfoCheckKV", i, kCheckLabels[i], viewerCheckValue[i][0] ? viewerCheckValue[i] : "-", lw);
+                                    {
+                                        rows[i].label = kCheckLabels[i];
+                                        rows[i].value = viewerCheckValue[i][0] ? viewerCheckValue[i] : "-";
+                                        rows[i].tabular = true;
+                                    }
+                                    uiDataList("InfoCheckKV", 0, rows, 3);
                                     if (viewerCheckNote[0])
                                         uiKV("InfoCheckKV", 3, "", viewerCheckNote, lw, &Pal::textDim);
                                     buttonRow(2, [&]()
@@ -3298,46 +3332,43 @@ void SatelliteSim::buildMissionTimeline(const UIInput &inp, UIRenderer &ui, cons
             jumpDir = 1;
     }
     const double tRef = s.roster ? 0.0 : s.ms.front().t; // T+ from the mission's first milestone (lift-off)
+    const UITableColumn msCols[2] = {
+        {"Milestone", 0.0f, false, false, false},
+        {"Time",      (float)fs(10) * 8.2f, true, true, false},
+    };
+    uiTableHeader(inp, ui, "InfoMsHdr", msCols, 2);
     for (size_t i = 0; i < s.ms.size(); ++i)
     {
         const MissionMilestone &m = s.ms[i];
         const bool isCur = (int)i == cur, past = m.t <= now;
-        CLAY(CLAY_SIDI(CLAY_STRING("InfoMsRow"), (uint32_t)i), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)},
-                                                              .padding = {4, 2, 2, 2},
-                                                              .childGap = 6,
-                                                              .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
-                                                              .layoutDirection = CLAY_LEFT_TO_RIGHT},
-                                                   .backgroundColor = isCur ? Pal::rowHighlight : Clay_Color{0, 0, 0, 0},
-                                                   .cornerRadius = CLAY_CORNER_RADIUS(3)})
-        {
-            CLAY(CLAY_SIDI(CLAY_STRING("InfoMsRow"), (uint32_t)i + 0x1000u), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)},
-                                                                            .childGap = 1,
-                                                                            .layoutDirection = CLAY_TOP_TO_BOTTOM}})
-            {
-                CLAY_TEXT(clayStr(str("%s%s", isCur ? "> " : "", m.label.c_str())),
-                          CLAY_TEXT_CONFIG({.textColor = isCur ? Pal::textPrimary : past ? Pal::textDim : Pal::volValue,
-                                            .fontSize = fs(11), .wrapMode = CLAY_TEXT_WRAP_WORDS}));
-                char rel[48], utc[48];
-                const double d = s.roster ? m.t - now : m.t - tRef;
-                const long long a = (long long)std::floor(std::abs(d));
-                const char *pre = s.roster ? (d >= 0.0 ? "in " : "") : (d >= 0.0 ? "T+" : "T-");
-                const char *post = s.roster && d < 0.0 ? tx(Txt::ValAgo) : "";
-                if (a >= 86400)
-                    snprintf(rel, sizeof(rel), "%s%lldd %02lldh%s", pre, a / 86400, (a % 86400) / 3600, post);
-                else if (a >= 3600)
-                    snprintf(rel, sizeof(rel), "%s%lldh %02lldm%s", pre, a / 3600, (a % 3600) / 60, post);
-                else if (a >= 60)
-                    snprintf(rel, sizeof(rel), "%s%lldm %02llds%s", pre, a / 60, a % 60, post);
-                else
-                    snprintf(rel, sizeof(rel), "%s%llds%s", pre, a, post);
-                snprintf(utc, sizeof(utc), "%s", fmtUtcReadable(m.t).c_str());
-                CLAY_TEXT(clayStr(str("%s   %s", rel, utc)),
-                          CLAY_TEXT_CONFIG({.textColor = Pal::textHint, .fontSize = fs(10), .wrapMode = CLAY_TEXT_WRAP_NONE}));
-            }
+        char rel[48], utc[48];
+        const double d = s.roster ? m.t - now : m.t - tRef;
+        const long long a = (long long)std::floor(std::abs(d));
+        const char *pre = s.roster ? (d >= 0.0 ? "in " : "") : (d >= 0.0 ? "T+" : "T-");
+        const char *post = s.roster && d < 0.0 ? tx(Txt::ValAgo) : "";
+        if (a >= 86400)
+            snprintf(rel, sizeof(rel), "%s%lldd %02lldh%s", pre, a / 86400, (a % 86400) / 3600, post);
+        else if (a >= 3600)
+            snprintf(rel, sizeof(rel), "%s%lldh %02lldm%s", pre, a / 3600, (a % 3600) / 60, post);
+        else if (a >= 60)
+            snprintf(rel, sizeof(rel), "%s%lldm %02llds%s", pre, a / 60, a % 60, post);
+        else
+            snprintf(rel, sizeof(rel), "%s%llds%s", pre, a, post);
+        snprintf(utc, sizeof(utc), "%s", fmtUtcReadable(m.t).c_str());
+
+        UITableCell msCells[2] = {
+            {str("%s%s", isCur ? "> " : "", m.label.c_str()),
+             isCur ? Pal::textBright : (past ? Pal::textDim : Pal::volValue), -1.0f, {}, past},
+            {str("%s", rel), isCur ? Pal::textPrimary : Pal::textHint, -1.0f, {}, !isCur},
+        };
+        UITableRowOpts msOpts{};
+        msOpts.highlighted = isCur;
+        msOpts.tip = str("%s  (%s)", utc, rel);
+        uiTableRow(inp, ui, "InfoMsRow", (int)i, msCols, msCells, 2, &msOpts, [&]() {
             if (uiButton(inp, ui, "InfoMsGo", (int)i, past ? tx(Txt::BtnBack) : tx(Txt::LblSkip),
                          str("%.0f s before \"%s\", at 1x", m.lead, m.label.c_str())))
                 jumpIdx = (int)i;
-        }
+        });
     }
 }
 
@@ -4781,6 +4812,20 @@ void SatelliteSim::buildSettingsConstellationsTab(const UIInput &inp, UIRenderer
                 constexpr int kPage = 25;
                 const int pages = std::max(1, ((int)rows.size() + kPage - 1) / kPage);
                 constListPage_ = std::clamp(constListPage_, 0, pages - 1);
+                if (!rows.empty())
+                {
+                    const UITableColumn memHdrCols[4] = {
+                        {"",         74.0f, false, false, false},
+                        {"Slot",     48.0f, true,  true,  false},
+                        {"Name",     0.0f,  false, false, false},
+                        {"Operator", (float)fs(11) * 11.0f, false, false, false},
+                    };
+                    CLAY(CLAY_IDI("ConstMemHdrPad", ci),
+                         {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)}, .padding = {18, 0, 0, 0}}})
+                    {
+                        uiTableHeader(inp, ui, "ConstMemHdr", memHdrCols, 4);
+                    }
+                }
                 for (int r = constListPage_ * kPage; r < std::min((int)rows.size(), (constListPage_ + 1) * kPage); ++r)
                 {
                     const int k = rows[r];
@@ -5532,23 +5577,62 @@ void SatelliteSim::buildSettingsDisplayTab(const UIInput &inp, UIRenderer &ui)
 void SatelliteSim::buildSettingsPerformanceTab(const UIInput &inp, UIRenderer &ui)
 {
     const float lw = (float)fs(11) * 14.0f;
-    // ── GPU frame breakdown: gpuMsSmoothed[] are EMA-smoothed timestamp results, one frame stale ──────────
-    // Order must match gpuMsSmoothed[]'s slot semantics (VulkanContext::kTimestampCount; savePerfSnapshot's keys).
-    // "Beam cloud block (retired)" always reads ~0: beam_self_march.comp's cost folds into "Orbit compute".
+    // ── GPU frame breakdown: standardized table with inline proportional timing bars ──────────────────────
     uiSection("PerfSec", 0, tx(Txt::SecGpuFrameMs));
+    const float gpuDenom = std::max(gpuMsTotalSmoothed, 0.1f);
+    const UITableColumn perfCols[2] = {
+        {"Pass", 0.0f, false, false, false},
+        {"ms",   (float)fs(11) * 5.2f, true, true, false},
+    };
+    const Clay_Color kGpuBarCol{110, 185, 255, 130};
+    const Clay_Color kCpuBarCol{235, 165, 85, 130};
+    if (!searchActive())
+        uiTableHeader(inp, ui, "PerfGpuHdr", perfCols, 2);
     static const char *kPerfLabels[8] = {
         tx(Txt::OptSceneDepth), "", tx(Txt::OptOrbitCompute), tx(Txt::OptCloudMarch), tx(Txt::OptFlareCompute), tx(Txt::OptSkyBackgroundDraw), tx(Txt::OptSatelliteStarDraw), tx(Txt::OptUiOverlay)};
     for (int pi = 0; pi < 8; ++pi)
         if (pi != 1) // slot 1 (the retired beam cloud block) always reads 0: no row
-        uiKV("PerfGpuKV", pi, kPerfLabels[pi], uiKitStr("%.2f", gpuMsSmoothed[pi]), lw);
+        {
+            if (searchActive())
+                uiKV("PerfGpuKV", pi, kPerfLabels[pi], uiKitStr("%.2f", gpuMsSmoothed[pi]), lw);
+            else
+            {
+                UITableCell c[2] = {
+                    {kPerfLabels[pi], Pal::textPrimary, std::clamp(gpuMsSmoothed[pi] / gpuDenom, 0.0f, 1.0f), kGpuBarCol, false},
+                    {uiKitStr("%.2f", gpuMsSmoothed[pi]), Pal::volValue, -1.0f, {}, false},
+                };
+                uiTableRow(inp, ui, "PerfGpuKV", pi, perfCols, c, 2);
+            }
+        }
     // The 3D models' own buckets (kGpuBucketKeys 8-10): environment probes, the mesh pass, sharp reflections.
     static const char *kPerfLabelsMesh[3] = {tx(Txt::OptEnvProbes), tx(Txt::OptMeshScene), tx(Txt::OptSharpRefl)};
     for (int pi = 0; pi < 3; ++pi)
-        uiKV("PerfGpuKV", 9 + pi, kPerfLabelsMesh[pi], uiKitStr("%.2f", gpuMsSmoothed[8 + pi]), lw);
-    uiKV("PerfGpuKV", 8, tx(Txt::LblTotal), uiKitStr("%.2f", gpuMsTotalSmoothed), lw, &Pal::textPrimary);
+    {
+        if (searchActive())
+            uiKV("PerfGpuKV", 9 + pi, kPerfLabelsMesh[pi], uiKitStr("%.2f", gpuMsSmoothed[8 + pi]), lw);
+        else
+        {
+            UITableCell c[2] = {
+                {kPerfLabelsMesh[pi], Pal::textPrimary, std::clamp(gpuMsSmoothed[8 + pi] / gpuDenom, 0.0f, 1.0f), kGpuBarCol, false},
+                {uiKitStr("%.2f", gpuMsSmoothed[8 + pi]), Pal::volValue, -1.0f, {}, false},
+            };
+            uiTableRow(inp, ui, "PerfGpuKV", 9 + pi, perfCols, c, 2);
+        }
+    }
+    if (searchActive())
+        uiKV("PerfGpuKV", 8, tx(Txt::LblTotal), uiKitStr("%.2f", gpuMsTotalSmoothed), lw, &Pal::textPrimary);
+    else
+    {
+        UITableCell totC[2] = {
+            {tx(Txt::LblTotal), Pal::textBright, -1.0f, {}, false},
+            {uiKitStr("%.2f", gpuMsTotalSmoothed), Pal::textBright, -1.0f, {}, false},
+        };
+        UITableRowOpts totO{};
+        totO.selected = true;
+        uiTableRow(inp, ui, "PerfGpuKV", 8, perfCols, totC, 2, &totO);
+    }
 
-    // ── CPU frame breakdown: "Other" is the wall clock minus everything measured — present/vsync wait, driver
-    // submit, App-side work, and any CPU block without a bucket (a large "Other" is itself the finding).
+    // ── CPU frame breakdown: standardized table with inline timing bars ──────────────────────────────────
     uiSection("PerfSec", 1, tx(Txt::SecCpuFrameMs));
     {
         static const char *kCpuLabels[CPU_COUNT] = {
@@ -5556,13 +5640,34 @@ void SatelliteSim::buildSettingsPerformanceTab(const UIInput &inp, UIRenderer &u
             tx(Txt::OptUpdateStars), tx(Txt::OptLightPollutionDome), tx(Txt::OptUpdatePlanets), tx(Txt::OptOrbitRebake), tx(Txt::OptDebrisCascade), tx(Txt::OptLaunches)};
         float measured = 0.0f;
         for (int ci = 0; ci < CPU_COUNT; ++ci)
-        {
             measured += cpuMsSmoothed[ci];
-            uiKV("PerfCpuKV", ci, kCpuLabels[ci], uiKitStr("%.2f", cpuMsSmoothed[ci]), lw);
-        }
-        // inp.dt is this frame's wall clock; the buckets are last frame's (the same at steady state).
         const float other = std::max(0.0f, inp.dt * 1000.0f - gpuMsTotalSmoothed - measured);
-        uiKV("PerfCpuKV", CPU_COUNT, tx(Txt::LblOtherPresentSubmitApp), uiKitStr("%.2f", other), lw, &Pal::textPrimary);
+        const float cpuDenom = std::max(measured + other, 0.1f);
+        if (!searchActive())
+            uiTableHeader(inp, ui, "PerfCpuHdr", perfCols, 2);
+        for (int ci = 0; ci < CPU_COUNT; ++ci)
+        {
+            if (searchActive())
+                uiKV("PerfCpuKV", ci, kCpuLabels[ci], uiKitStr("%.2f", cpuMsSmoothed[ci]), lw);
+            else
+            {
+                UITableCell c[2] = {
+                    {kCpuLabels[ci], Pal::textPrimary, std::clamp(cpuMsSmoothed[ci] / cpuDenom, 0.0f, 1.0f), kCpuBarCol, false},
+                    {uiKitStr("%.2f", cpuMsSmoothed[ci]), Pal::volValue, -1.0f, {}, false},
+                };
+                uiTableRow(inp, ui, "PerfCpuKV", ci, perfCols, c, 2);
+            }
+        }
+        if (searchActive())
+            uiKV("PerfCpuKV", CPU_COUNT, tx(Txt::LblOtherPresentSubmitApp), uiKitStr("%.2f", other), lw, &Pal::textPrimary);
+        else
+        {
+            UITableCell c[2] = {
+                {tx(Txt::LblOtherPresentSubmitApp), Pal::textBright, std::clamp(other / cpuDenom, 0.0f, 1.0f), kCpuBarCol, false},
+                {uiKitStr("%.2f", other), Pal::textBright, -1.0f, {}, false},
+            };
+            uiTableRow(inp, ui, "PerfCpuKV", CPU_COUNT, perfCols, c, 2);
+        }
     }
 
     // ── Records: Save snapshot (perf_profiles/profile_log.jsonl) and the automated knockout sweep ──────────
@@ -6048,11 +6153,12 @@ namespace
 
 const char *SatelliteSim::uiKitStr(const char *fmt, ...)
 {
-    char *b = uiKitBufs_[uiKitBufN_ % 160];
+    static char ring[1024][160];
+    char *b = ring[uiKitBufN_ % 1024];
     ++uiKitBufN_;
     va_list ap;
     va_start(ap, fmt);
-    vsnprintf(b, sizeof(uiKitBufs_[0]), fmt, ap);
+    vsnprintf(b, sizeof(ring[0]), fmt, ap);
     va_end(ap);
     return b;
 }

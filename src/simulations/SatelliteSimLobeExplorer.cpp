@@ -14,6 +14,7 @@
 #include "../UIRenderer.h"
 #include "../VulkanContext.h"
 #include "UIPalette.h"
+#include "UIKitTypes.h"
 #include "clay.h"
 
 #include <algorithm>
@@ -837,10 +838,12 @@ void SatelliteSim::buildLobeExplorerWindow(const UIInput &inp, UIRenderer &ui)
                             return std::isfinite(m) ? uiKitStr("%.2f", m) : uiKitStr("%s", "dark");
                         };
                         std::string ys = magStr(youMag), ss = magStr(seen);
-                        uiKV("LexKV", 0, tx(Txt::LblLexYou),
-                             L.keep(uiKitStr(tx(Txt::FmtLexYou), ys.c_str(), ss.c_str(), phase,
-                                             L.youI > 0.0 ? 100.0 * L.youSun / L.youI : 0.0,
-                                             L.youI > 0.0 ? 100.0 * L.youEarth / L.youI : 0.0)));
+                        UIDataRow lexRows[3]{};
+                        lexRows[0] = {tx(Txt::LblLexYou),
+                                      L.keep(uiKitStr(tx(Txt::FmtLexYou), ys.c_str(), ss.c_str(), phase,
+                                                      L.youI > 0.0 ? 100.0 * L.youSun / L.youI : 0.0,
+                                                      L.youI > 0.0 ? 100.0 * L.youEarth / L.youI : 0.0)),
+                                      {}, {}, true, true};
                         if (L.mapHover)
                         {
                             const glm::dvec3 d = satLobeMapDir(L.mapUV.x, L.mapUV.y);
@@ -855,17 +858,20 @@ void SatelliteSim::buildLobeExplorerWindow(const UIInput &inp, UIRenderer &ui)
                             for (int k = 0; k < std::min(3, nLobes); ++k)
                                 if (L.ptrShare[(size_t)idx[(size_t)k]] > 0.005)
                                     top += uiKitStr("%sL%d %.0f%%", top.empty() ? "" : ", ", idx[(size_t)k] + 1, 100.0 * L.ptrShare[(size_t)idx[(size_t)k]]);
-                            uiKV("LexKV", 1, tx(Txt::LblLexPointer),
-                                 L.keep(uiKitStr(tx(Txt::FmtLexPointer), lon, lat, ps.c_str(), top.empty() ? "-" : top.c_str())));
+                            lexRows[1] = {tx(Txt::LblLexPointer),
+                                          L.keep(uiKitStr(tx(Txt::FmtLexPointer), lon, lat, ps.c_str(), top.empty() ? "-" : top.c_str())),
+                                          {}, {}, true, true};
                         }
                         else
-                            uiKV("LexKV", 1, tx(Txt::LblLexPointer), tx(Txt::ValLexPointAtMap));
+                            lexRows[1] = {tx(Txt::LblLexPointer), tx(Txt::ValLexPointAtMap), Pal::textDim, {}, false, false};
                         const int occStep = L.shown ? L.shown->grid.occStepDeg : 0;
                         std::string occNote = occStep > 0 ? std::string(uiKitStr(tx(Txt::FmtLexOccStep), occStep)) : std::string();
-                        uiKV("LexKV", 2, tx(Txt::LblLexMap),
-                             L.keep(L.busy ? std::string(tx(Txt::ValLexComputing))
-                                           : uiKitStr(tx(Txt::FmtLexMapInfo), kLexLon, kLexLat, nLobes,
-                                                      L.shown ? L.shown->grid.computeMs : 0.0, occNote.c_str())));
+                        lexRows[2] = {tx(Txt::LblLexMap),
+                                      L.keep(L.busy ? std::string(tx(Txt::ValLexComputing))
+                                                    : uiKitStr(tx(Txt::FmtLexMapInfo), kLexLon, kLexLat, nLobes,
+                                                               L.shown ? L.shown->grid.computeMs : 0.0, occNote.c_str())),
+                                      Pal::textDim, {}, true, true};
+                        uiDataList("LexKV", 0, lexRows, 3);
                     }
                 }
             }

@@ -4,6 +4,7 @@
 
 ### Added
 
+- **Interactive plotting and cleaner data readouts across analysis windows.** The Trace, Satellite Light Statistics, and Kessler Tracker plots now draw anti-aliased curves, dashed overlays, subtle area fills, and rounded histogram bars with live crosshair inspection, scroll-wheel zoom, drag-pan, box-zoom, double-click reset, clickable legends, and translucent corner controls (`+`/`-`, Reset, Export, Live/Retrace). In Satellite Light Statistics, the magnitude cutoff line can be dragged directly on the distribution chart, and readouts across Trace, Satellite Light Statistics, Satellite Info, Kessler Tracker, Space Weather, and the Performance tab now use borderless metric strips, underline tabs, segmented filters, tabular-aligned numeric tables, and multi-line hover tooltips.
 - **Record every frame (F5).** A second way to record video, for views your machine cannot draw at the video's frame
   rate (High settings at 30 fps into a 60-fps video). Every frame drawn goes into the file, however long it took, so
   the video is perfectly steady and shows the sky's own motion: no repeated frames. While you record, the app runs

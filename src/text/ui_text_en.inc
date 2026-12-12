@@ -979,7 +979,7 @@ UI_TEXT(NoteIntroOrbitalNetwork, "They power an orbital network of communication
 UI_TEXT(NoteIntroPromiseToMarkets, "A promise to the markets above all else")
 UI_TEXT(NoteIntroQuietSky, "We will come to miss the quiet sky")
 UI_TEXT(FmtCinematics, "Cinematics: %s")
-UI_TEXT(FmtShotS, "%s   |   %d shot%s, %.1f s")
+UI_TEXT(FmtShotS, "%s  -  %d shot%s, %.1f s")
 UI_TEXT(FmtFollows, "Follows %s #%d%s")
 UI_TEXT(FmtPlayheadSOfSKeys, "playhead %.2f s  of  %.2f s   (%d keys)")
 UI_TEXT(FmtHqFramesAtXAboutEstimated, "HQ: %.0f frames at %.0fx%.0f, about %.0f %s")

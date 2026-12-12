@@ -24,6 +24,7 @@
 #include "../Log.h"
 #include "clay.h"
 #include "UIPalette.h"
+#include "UIKitTypes.h"
 
 #include <nlohmann/json.hpp>
 #include <algorithm>
@@ -221,12 +222,18 @@ void SatelliteSim::kesslerTrackerTables()
     trPlotX.resize(nb);
     trPlotY.resize(nb);
     trPlotY2.resize(nb);
+    trRawDay_.resize(nb);
+    trRawAll_.resize(nb);
+    trRawCat_.resize(nb);
     const float pk = std::max(1.0f, (float)trPlotPeak);
     for (size_t b = 0; b < nb; ++b)
     {
         trPlotX[b] = nb > 1 ? (float)b / (float)(nb - 1) : 0.5f;
         trPlotY[b] = 0.04f + 0.9f * (float)a[b] / pk;
         trPlotY2[b] = 0.04f + 0.9f * (float)c[b] / pk;
+        trRawDay_[b] = (double)(b * (size_t)trPlotBin);
+        trRawAll_[b] = (float)a[b];
+        trRawCat_[b] = (float)c[b];
     }
 }
 
@@ -711,24 +718,17 @@ void SatelliteSim::buildKesslerTrackerTab(const UIInput &inp, UIRenderer &ui, fl
 
     // ── The counts ───────────────────────────────────────────────────────────────────────────────
     char b0[32], b1[32], b2[32], b3[32];
-    auto row = [&](uint32_t id, const std::function<void()> &f) {
-        CLAY(CLAY_IDI("TrTiles", id), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)},
-                                                  .childGap = 5,
-                                                  .layoutDirection = CLAY_LEFT_TO_RIGHT}})
-        {
-            f();
-        }
-    };
     if (days < 0.0)
     {
         fmtCount((double)c.working, b0, sizeof(b0));
         char ua[48];
         fmtUtc(kesslerEpoch(), ua, sizeof(ua));
-        row(0, [&]() {
-            uiStatTile("TrTile", 0, tx(Txt::LblWorkingSatellites), msStr("%s", b0), Pal::volValue);
-            uiStatTile("TrTile", 1, tx(Txt::LblCmeArrives), msStr("%.10s", ua), Pal::furyText);
-            uiStatTile("TrTile", 2, tx(Txt::LblKpNow), msStr("%.1f", spaceWeather_.kp), Pal::volValue);
-        });
+        UIMetricItem pre[3] = {
+            {tx(Txt::LblWorkingSatellites), msStr("%s", b0), nullptr, nullptr, Pal::volValue, Pal::textDim, {0, 0, 0, 0}, false, true},
+            {tx(Txt::LblCmeArrives),        msStr("%.10s", ua), nullptr, nullptr, Pal::furyText, Pal::textDim, {0, 0, 0, 0}, false, true},
+            {tx(Txt::LblKpNow),             msStr("%.1f", spaceWeather_.kp), nullptr, nullptr, Pal::volValue, Pal::textDim, {0, 0, 0, 0}, false, true},
+        };
+        uiMetricStrip(inp, ui, "TrTilePre", pre, 3);
         text(tx(Txt::NoteWhenTheStormArrivesAShare),
              Pal::textPrimary, 11, true);
     }
@@ -738,22 +738,25 @@ void SatelliteSim::buildKesslerTrackerTab(const UIInput &inp, UIRenderer &ui, fl
         fmtCount((double)c.cat, b1, sizeof(b1));
         fmtCount((double)c.fragReal, b2, sizeof(b2));
         fmtCount(c.smallMade, b3, sizeof(b3));
-        row(0, [&]() {
-            uiStatTile("TrTile", 0, tx(Txt::LblCollisions), msStr("%s", b0), Pal::trkLine);
-            uiStatTile("TrTile", 1, tx(Txt::LblCatastrophic), msStr("%s", b1), Pal::trkLineCat);
-            uiStatTile("TrTile", 2, tx(Txt::LblPieces1M), msStr("%s", b2), Pal::volValue);
-            uiStatTile("TrTile", 3, tx(Txt::LblFragments10Cm), msStr("%s", b3), Pal::volValue);
-        });
+        UIMetricItem m0[4] = {
+            {tx(Txt::LblCollisions),     msStr("%s", b0), nullptr, nullptr, Pal::trkLine,    Pal::textDim, Pal::trkLine,    false, true},
+            {tx(Txt::LblCatastrophic),   msStr("%s", b1), nullptr, nullptr, Pal::trkLineCat, Pal::textDim, Pal::trkLineCat, false, true},
+            {tx(Txt::LblPieces1M),       msStr("%s", b2), nullptr, nullptr, Pal::volValue,   Pal::textDim, {0, 0, 0, 0},    false, true},
+            {tx(Txt::LblFragments10Cm),  msStr("%s", b3), nullptr, nullptr, Pal::volValue,   Pal::textDim, {0, 0, 0, 0},    false, true},
+        };
+        uiMetricStrip(inp, ui, "TrTileA", m0, 4);
+
         fmtCount((double)c.dead, b0, sizeof(b0));
         fmtCount((double)(c.rosterGone - std::min(c.rosterGone, c.reentered)), b1, sizeof(b1));
         fmtCount((double)c.reentered, b2, sizeof(b2));
         fmtCount((double)c.working, b3, sizeof(b3));
-        row(1, [&]() {
-            uiStatTile("TrTile", 4, tx(Txt::LblDeadTumbling), msStr("%s", b0), Pal::textWarn);
-            uiStatTile("TrTile", 5, tx(Txt::LblDestroyed), msStr("%s", b1), Pal::furyText);
-            uiStatTile("TrTile", 6, tx(Txt::LblReEntered), msStr("%s", b2), Pal::volValue);
-            uiStatTile("TrTile", 7, tx(Txt::LblStillWorking), msStr("%s", b3), Pal::trkWork);
-        });
+        UIMetricItem m1[4] = {
+            {tx(Txt::LblDeadTumbling),  msStr("%s", b0), nullptr, nullptr, Pal::textWarn, Pal::textDim, {0, 0, 0, 0}, false, true},
+            {tx(Txt::LblDestroyed),     msStr("%s", b1), nullptr, nullptr, Pal::furyText, Pal::textDim, {0, 0, 0, 0}, false, true},
+            {tx(Txt::LblReEntered),     msStr("%s", b2), nullptr, nullptr, Pal::volValue, Pal::textDim, {0, 0, 0, 0}, false, true},
+            {tx(Txt::LblStillWorking),  msStr("%s", b3), nullptr, nullptr, Pal::trkWork,  Pal::textDim, {0, 0, 0, 0}, false, true},
+        };
+        uiMetricStrip(inp, ui, "TrTileB", m1, 4);
         if (!kCountsLiveValid)
             text(tx(Txt::NoteCounting), Pal::textHint, 10);
     }
@@ -951,26 +954,63 @@ void SatelliteSim::buildKesslerTrackerTab(const UIInput &inp, UIRenderer &ui, fl
     if (days < 0.0)
         return;
 
-    // ── Collisions per day ───────────────────────────────────────────────────────────────────────
-    uiSection("TrSec", 2, trPlotBin > 1 ? tx(Txt::SecCollisionsPerWeekOrSoSince) : tx(Txt::SecCollisionsPerDaySinceTheCme));
-    if (trPlotX.size() >= 2)
+    // ── Collisions per day (generalized interactive plot) ───────────────────────────────────────
+    if (trRawDay_.size() >= 2)
     {
-        trSeries[0] = {trPlotX.data(), trPlotY.data(), (int)trPlotX.size(), palV(Pal::trkLine), 1.75f};
-        trSeries[1] = {trPlotX.data(), trPlotY2.data(), (int)trPlotX.size(), palV(Pal::trkLineCat), 1.25f};
-        trPlot.series = trSeries;
-        trPlot.seriesCount = 2;
-        CLAY(CLAY_ID("TrPlotBack"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED((float)fs(64))},
-                                                .padding = {4, 4, 4, 4}},
-                                     .backgroundColor = Pal::insetBg,
-                                     .cornerRadius = CLAY_CORNER_RADIUS(4)})
+        trPlotState_.series.clear();
+        trPlotState_.bands.clear();
+        trPlotState_.refLines.clear();
+
+        UIPlotSeriesV2 sAll{};
+        sAll.x = trRawDay_.data();
+        sAll.y = trRawAll_.data();
+        sAll.count = (int)trRawDay_.size();
+        sAll.name = "All";
+        sAll.color = palV(Pal::trkLine);
+        sAll.thickness = 1.9f;
+        sAll.fillAlpha = 0.16f;
+
+        UIPlotSeriesV2 sCat{};
+        sCat.x = trRawDay_.data();
+        sCat.y = trRawCat_.data();
+        sCat.count = (int)trRawDay_.size();
+        sCat.name = "Catastrophic";
+        sCat.color = palV(Pal::trkLineCat);
+        sCat.thickness = 1.5f;
+        sCat.fillAlpha = 0.10f;
+
+        trPlotState_.series.push_back(sAll);
+        trPlotState_.series.push_back(sCat);
+
+        if (trPlotPeak > 0u)
         {
-            CLAY(CLAY_ID("TrPlot"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_GROW(0)}},
-                                     .custom = {.customData = &trPlot}}) {}
+            static char pkTag[32];
+            snprintf(pkTag, sizeof(pkTag), "Peak %u (d+%d)", trPlotPeak, trPlotPeakDay);
+            trPlotState_.refLines.push_back({(double)trPlotPeakDay, palV(Pal::trkLine), 1.15f, 5.0f, pkTag, 0, false, false, false});
         }
-        text(msStr(tx(Txt::FmtPeakDayOrangeAllCollisionsRed), trPlotPeak,
-                   trPlotBin > 1 ? msStr(tx(Txt::FmtInDays2), trPlotBin) : tx(Txt::TxtInADay), trPlotPeakDay,
-                   trPlotBin > 1 ? msStr(tx(Txt::FmtDayBins), trPlotBin) : ""),
-             Pal::textDim, 10, true);
+
+        PlotWidgetConfig kcfg{};
+        kcfg.idKey = "TrPlotV2";
+        kcfg.zIndex = 10;
+        kcfg.fontSize = (float)fs(9.5f);
+        kcfg.fixedHeight = std::max(118.0f, (float)fs(112));
+        kcfg.padL = std::max(34.0f, (float)fs(10) * 3.4f);
+        kcfg.padR = 8.0f;
+        kcfg.padT = 6.0f;
+        kcfg.padB = std::max(18.0f, (float)fs(10) * 2.0f);
+        kcfg.fitXMin = trRawDay_.front();
+        kcfg.fitXMax = std::max(trRawDay_.back(), trRawDay_.front() + 1.0);
+        kcfg.fitY0Min = 0.0;
+        kcfg.fitY0Max = std::max(4.0, (double)trPlotPeak * 1.15);
+        kcfg.xFmt = UIPlotTickFmt::Days;
+        kcfg.y0Fmt = UIPlotTickFmt::Integer;
+        kcfg.allowZoomX = true;
+        kcfg.allowZoomY = true;
+        kcfg.showZoomControls = true;
+        kcfg.showLegend = true;
+        kcfg.icons = plotWidgetIcons();
+        kcfg.onButtonInteract = [this](bool h, bool pressed) { sndClick(h, pressed); };
+        buildPlotWidget(inp, ui, trPlotState_, kcfg);
     }
     else
         text(c.col ? tx(Txt::NoteTheFirstDayAFewCollisions) : tx(Txt::NoteNoCollisionsYetTheDeadHave),

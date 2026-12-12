@@ -26,6 +26,7 @@
 #include "SatPhotometry.h"
 #include "SatelliteSim.h"
 #include "UIPalette.h"
+#include "UIKitTypes.h"
 #include "clay.h"
 #include "version.h"
 
@@ -574,30 +575,23 @@ struct SatelliteSim::SatStatsState
     std::string exportMsg;
     bool        exportOk = true;
 
-    // Persistent UI plot & overlay storage (Clay keeps pointers until record())
+    // Persistent UI plot & table interaction state (Clay keeps pointers until record())
     static constexpr int kMaxPlotSeries = 12;
-    std::vector<float>        plotX[kMaxPlotSeries];
+    std::vector<double>       plotX[kMaxPlotSeries];
     std::vector<float>        plotY[kMaxPlotSeries];
-    UIPlotSeries              plotSeries[kMaxPlotSeries]{};
-    UIPlot                    plot{};
-    std::vector<UITextQuad>   plotBgQuads;
-    UITextBlock               plotBgBlock{};
-    std::string               legendNames[kMaxPlotSeries];
-    glm::vec3                 legendColors[kMaxPlotSeries]{};
-    int                       legendCount = 0;
+    std::string               plotNames[kMaxPlotSeries];
+    PlotViewState             curvePlotState;
 
-    std::vector<float>        distX[4];
+    std::vector<double>       distX[4];
     std::vector<float>        distY[4];
-    UIPlotSeries              distSeries[4]{};
-    UIPlot                    distPlot{};
-    std::vector<UITextQuad>   distQuads;
-    UITextBlock               distBlock{};
+    PlotViewState             distPlotState;
 
-    // Persistent string storage for floating plot ticks (Clay keeps pointers until record())
-    char yTickBuf[5][24]{};
-    char xTickBuf[6][24]{};
-    char distYTickBuf[5][24]{};
-    char distXTickBuf[6][24]{};
+    int   countsSortCol = 1; // 0=Name, 1=Vis, 2=Delta, 3=Lit, 4=Peak, 5=Med
+    bool  countsSortAsc = false;
+    bool  magScrubbing = false;
+    float magScrubStartX = 0.0f;
+    float magScrubStartVal = 6.0f;
+    char  threshTagBuf[24]{};
 };
 
 // ── GPU pipeline creation / teardown ─────────────────────────────────────────────────────────
@@ -1449,7 +1443,7 @@ void SatelliteSim::buildSatStatsWindow(const UIInput &inp, UIRenderer &ui)
 
     if (satStatsChrome.w <= 0.0f)
     {
-        satStatsChrome.w = winDefault(520.0f, 0.38f, inp.screenW, 430.0f);
+        satStatsChrome.w = winDefault(560.0f, 0.40f, inp.screenW, 440.0f);
         satStatsChrome.h = winDefault(std::min(580.0f, inp.screenH - 130.0f), 0.66f, inp.screenH, 400.0f);
     }
 
@@ -1463,420 +1457,395 @@ void SatelliteSim::buildSatStatsWindow(const UIInput &inp, UIRenderer &ui)
     auto text = [&](const char *s, Clay_Color c, float size) {
         CLAY_TEXT(csS(s), CLAY_TEXT_CONFIG({.textColor = c, .fontSize = fs(size), .wrapMode = CLAY_TEXT_WRAP_NONE}));
     };
+    auto triggerExportCsv = [&]() {
+        std::string p, e;
+        st.exportOk = satStatsExportCsv(p, e);
+        st.exportMsg = st.exportOk ? ("Saved exports/" + std::filesystem::path(p).filename().string()) : e;
+    };
+    auto triggerExportJson = [&]() {
+        std::string p, e;
+        st.exportOk = satStatsExportJson(p, e);
+        st.exportMsg = st.exportOk ? ("Saved exports/" + std::filesystem::path(p).filename().string()) : e;
+    };
 
     const char *title = st.sweepRunning
                             ? uiKitStr("Satellite Light Statistics (Sweeping %d/%d)", st.sweepCompleted, st.sweepTotal)
                             : "Satellite Light Statistics";
 
+    bool doCsv = false, doJson = false;
+
     buildResizableWindow(
-        inp, ui, satStatsChrome, 15, title, true, hovSatStatsClose, defaultX, defaultY, 430.0f, 380.0f, 960.0f, 920.0f,
+        inp, ui, satStatsChrome, 15, title, true, hovSatStatsClose, defaultX, defaultY, 440.0f, 380.0f, 1020.0f, 920.0f,
         [&]()
         {
             CLAY(CLAY_ID("SatStatsBody"),
                  {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_GROW(0)},
-                             .padding = {8, 8, 6, 8},
+                             .padding = {10, 10, 6, 8},
                              .childGap = 6,
                              .layoutDirection = CLAY_TOP_TO_BOTTOM}})
             {
-            // ── Persistent Filter Strip (Mag Mode + Elev Cutoff + Mag Threshold) ──────────
+            // ── 1. Underline Tab Strip + Pin Baseline (and Export on Counts tab) ─────────
+            constexpr const char *kTabs[3] = {"Counts", "Over Time", "Distribution"};
+            if (int t = uiTabs(inp, ui, "SSTab", kTabs, 3, st.tab, [&]() {
+                    if (st.tab == 0)
+                    {
+                        if (uiButton(inp, ui, "SSExpCsv", 0, "CSV",
+                                     "Export snapshot CSV to user_data/exports/", false, st.hasLive))
+                            doCsv = true;
+                        if (uiButton(inp, ui, "SSExpJson", 0, "JSON",
+                                     "Export full snapshot JSON to user_data/exports/", false, st.hasLive))
+                            doJson = true;
+                    }
+                    if (uiButton(inp, ui, "SSPinBtn", 0, st.hasBaseline ? "Unpin" : "Pin Base",
+                                 "Pin current snapshot & curve for A/B comparison deltas", st.hasBaseline, st.hasLive))
+                        satStatsPinBaseline(st.hasBaseline);
+                }); t >= 0)
+            {
+                st.tab = t;
+            }
+
+            // ── 2. Calm Inline Filter Strip (Segmented Phys/Sky, El, Scrubbable Mag) ────
             CLAY(CLAY_ID("SatStatsFilters"),
                  {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)},
-                             .padding = {6, 6, 5, 5},
-                             .childGap = 4,
-                             .layoutDirection = CLAY_TOP_TO_BOTTOM},
-                  .backgroundColor = Pal::cardBg,
-                  .cornerRadius = CLAY_CORNER_RADIUS(4)})
+                             .childGap = 6,
+                             .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
+                             .layoutDirection = CLAY_LEFT_TO_RIGHT}})
             {
-                // Row 1: Mag mode + Elevation cutoff
-                CLAY(CLAY_ID("SatStatsFilterRow1"),
-                     {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)},
-                                 .childGap = 4,
-                                 .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
-                                 .layoutDirection = CLAY_LEFT_TO_RIGHT}})
-                {
-                    if (uiButton(inp, ui, "SSModePhys", 0, "Phys V",
-                                 "Apparent V magnitude after atmospheric extinction (IAU/observatory standard)",
-                                 st.magMode == 0))
-                        st.magMode = 0;
-                    if (uiButton(inp, ui, "SSModeSky", 0, "Sky-Gated",
-                                 "Perceived brightness under current twilight, Moon, and city light pollution",
-                                 st.magMode == 1))
-                        st.magMode = 1;
+                constexpr const char *kModes[2] = {"Phys V", "Sky"};
+                constexpr const char *kModeTips[2] = {
+                    "Apparent V magnitude after atmospheric extinction (IAU/observatory standard)",
+                    "Sky-gated perceived brightness under current twilight, Moon, and light pollution"
+                };
+                if (int m = uiSegmented(inp, ui, "SSModeSeg", kModes, kModeTips, 2, st.magMode); m >= 0)
+                    st.magMode = m;
 
-                    CLAY(CLAY_ID("SSFiltSp1"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(1)}}}) {}
-                    text("El:", Pal::textDim, 11);
-                    for (int e = 0; e < 4; ++e)
+                constexpr const char *kElevTips[4] = {
+                    "All satellites above horizon (>= 0 deg)",
+                    "Satellites above 10 deg elevation",
+                    "Satellites above 20 deg elevation",
+                    "Satellites above 30 deg elevation"
+                };
+                if (int e = uiSegmented(inp, ui, "SSElevSeg", kElevCutoffLabels, kElevTips, 4, st.elevIdx); e >= 0)
+                    st.elevIdx = e;
+
+                CLAY(CLAY_ID("SSFiltSp"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(1)}}}) {}
+
+                // Compact scrubbable Mag <= threshold pill (drag horizontally, wheel, or click -/+).
+                const Clay_ElementId magId = CLAY_ID("SSMagScrub");
+                const Clay_ElementData md = Clay_GetElementData(magId);
+                if (md.found && md.boundingBox.width > 10.0f)
+                {
+                    const bool over = inp.mouseX >= md.boundingBox.x && inp.mouseX <= md.boundingBox.x + md.boundingBox.width &&
+                                      inp.mouseY >= md.boundingBox.y && inp.mouseY <= md.boundingBox.y + md.boundingBox.height;
+                    if (over)
                     {
-                        if (uiButton(inp, ui, "SSElev", e, kElevCutoffLabels[e],
-                                     "Minimum elevation cutoff above local horizon", st.elevIdx == e))
-                            st.elevIdx = e;
+                        ui.holdWheelScroll();
+                        if (std::abs(inp.scrollY) > 1e-4f)
+                            st.magThresh = std::clamp(std::round((st.magThresh + (inp.scrollY > 0.0f ? 0.5f : -0.5f)) * 2.0f) * 0.5f, -3.5f, 11.5f);
+                        if (inp.lmbPressed)
+                        {
+                            st.magScrubbing = true;
+                            st.magScrubStartX = inp.mouseX;
+                            st.magScrubStartVal = st.magThresh;
+                        }
+                        if (inp.lmbDoubleClicked)
+                            st.magThresh = 6.0f;
+                    }
+                    if (st.magScrubbing)
+                    {
+                        if (inp.lmbDown)
+                        {
+                            ui.holdDragScroll();
+                            const float dx = inp.mouseX - st.magScrubStartX;
+                            const float nv = st.magScrubStartVal + std::round((dx / 12.0f)) * 0.5f;
+                            st.magThresh = std::clamp(nv, -3.5f, 11.5f);
+                        }
+                        else
+                            st.magScrubbing = false;
                     }
                 }
-
-                // Row 2: Mag threshold presets + +/- 0.5 mag steppers
-                CLAY(CLAY_ID("SatStatsFilterRow2"),
-                     {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)},
-                                 .childGap = 4,
+                const float magFrac = std::clamp((st.magThresh + 3.5f) / 15.0f, 0.0f, 1.0f);
+                const float barH = std::max(20.0f, (float)fs(20));
+                CLAY(CLAY_ID("SSMagWrap"),
+                     {.layout = {.sizing = {CLAY_SIZING_FIT(0), CLAY_SIZING_FIXED(barH)},
+                                 .childGap = 2,
                                  .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
                                  .layoutDirection = CLAY_LEFT_TO_RIGHT}})
                 {
-                    text(uiKitStr("Mag <= %.1f", st.magThresh), Pal::volValue, 11);
-                    constexpr float kPresets[5] = {0.0f, 3.0f, 6.0f, 7.0f, 10.0f};
-                    constexpr const char *kPresetLbl[5] = {"<=0", "<=3", "<=6", "<=7", "<=10"};
-                    constexpr const char *kPresetTip[5] = {
-                        "Bright flares / glints (mag <= 0)",
-                        "Bright urban / casual naked-eye (mag <= 3)",
-                        "Dark-sky naked-eye limit (mag <= 6)",
-                        "IAU CPS / Rubin Observatory limit (mag <= 7)",
-                        "Deep binoculars / small telescope (mag <= 10)",
-                    };
-                    for (int p = 0; p < 5; ++p)
-                    {
-                        const bool on = std::abs(st.magThresh - kPresets[p]) < 0.05f;
-                        if (uiButton(inp, ui, "SSMagPre", p, kPresetLbl[p], kPresetTip[p], on))
-                            st.magThresh = kPresets[p];
-                    }
-                    CLAY(CLAY_ID("SSFiltSp2"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(1)}}}) {}
-                    if (uiButton(inp, ui, "SSMagStep", 0, "-0.5", "Brighter threshold (-0.5 mag)", false,
-                                 st.magThresh > -3.4f))
+                    if (uiButton(inp, ui, "SSMagStep", 0, "-", "Brighter threshold (-0.5 mag)", false, st.magThresh > -3.4f))
                         st.magThresh = std::max(-3.5f, st.magThresh - 0.5f);
-                    if (uiButton(inp, ui, "SSMagStep", 1, "+0.5", "Fainter threshold (+0.5 mag)", false,
-                                 st.magThresh < 11.4f))
+                    CLAY(magId,
+                         {.layout = {.sizing = {CLAY_SIZING_FIXED((float)fs(10) * 7.6f), CLAY_SIZING_FIXED(barH)},
+                                     .padding = {6, 6, 0, 0},
+                                     .childAlignment = {.x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER},
+                                     .layoutDirection = CLAY_TOP_TO_BOTTOM},
+                          .backgroundColor = st.magScrubbing ? Pal::segActive : Pal::segTrack,
+                          .cornerRadius = CLAY_CORNER_RADIUS(4),
+                          .border = {.color = st.magScrubbing ? Pal::textWarn : Pal::tableDivider, .width = CLAY_BORDER_ALL(1)}})
+                    {
+                        const bool h = Clay_Hovered();
+                        ui.tooltip(inp, h, "Magnitude cutoff: drag or scroll to adjust (double-click = 6.0; IAU = 7.0)", fs(11));
+                        CLAY_TEXT(csS(uiKitStr("Mag <= %.1f", st.magThresh)),
+                                  CLAY_TEXT_CONFIG({.textColor = Pal::volValue, .fontId = ui.tabularFontId(),
+                                                    .fontSize = fs(10), .wrapMode = CLAY_TEXT_WRAP_NONE}));
+                        CLAY(CLAY_ID("SSMagTrack"),
+                             {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(2)},
+                                         .layoutDirection = CLAY_LEFT_TO_RIGHT},
+                              .backgroundColor = Pal::trackBg})
+                        {
+                            if (magFrac > 0.01f)
+                            {
+                                CLAY(CLAY_ID("SSMagFill"),
+                                     {.layout = {.sizing = {CLAY_SIZING_PERCENT(magFrac), CLAY_SIZING_FIXED(2)}},
+                                      .backgroundColor = Pal::textWarn}) {}
+                            }
+                        }
+                    }
+                    if (uiButton(inp, ui, "SSMagStep", 1, "+", "Fainter threshold (+0.5 mag)", false, st.magThresh < 11.4f))
                         st.magThresh = std::min(11.5f, st.magThresh + 0.5f);
                 }
             }
 
-            // ── 4 Compact KPI Tiles ──────────────────────────────────────────────────────
-            CLAY(CLAY_ID("SatStatsKpis"),
-                 {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)},
-                             .childGap = 4,
-                             .layoutDirection = CLAY_LEFT_TO_RIGHT}})
+            // ── 3. Borderless Metric Strip (explicit chevron on clickable Instrument metric) ─
             {
-                const char *visStr = !st.hasLive
-                                         ? "-"
-                                         : (st.hasBaseline
-                                                ? uiKitStr("%u (%+d)", liveM.visibleCount,
-                                                           (int)liveM.visibleCount - (int)baseM.visibleCount)
-                                                : uiKitStr("%u", liveM.visibleCount));
-                uiStatTile("SSKpi", 0,
-                           st.hasLive ? uiKitStr("VIS (%u LIT)", liveM.sunlitCount) : "VISIBLE",
-                           visStr, Pal::textBright);
+                const char *visStr = !st.hasLive ? "-" : uiKitStr("%u", liveM.visibleCount);
+                const char *visSub = nullptr;
+                Clay_Color visSubCol = Pal::textDim;
+                if (st.hasLive && st.hasBaseline)
+                {
+                    const int dv = (int)liveM.visibleCount - (int)baseM.visibleCount;
+                    visSub = uiKitStr("%+d", dv);
+                    visSubCol = dv > 0 ? Pal::textWarn : (dv < 0 ? Pal::textOk : Pal::textDim);
+                }
+                else if (st.hasLive)
+                {
+                    visSub = uiKitStr("%u lit", liveM.sunlitCount);
+                }
 
-                const char *peakStr = (!st.hasLive || !std::isfinite(liveM.peakMag))
-                                          ? "Dark"
-                                          : uiKitStr("%.2f", liveM.peakMag);
-                uiStatTile("SSKpi", 1,
-                           st.hasLive ? uiKitStr("PEAK (%u <=0)", liveM.glintCount) : "PEAK MAG",
-                           peakStr,
-                           (st.hasLive && liveM.glintCount > 0u) ? Pal::textWarn : Pal::volValue);
+                const char *peakStr = (!st.hasLive || !std::isfinite(liveM.peakMag)) ? "Dark" : uiKitStr("%.2f", liveM.peakMag);
+                const char *peakSub = (st.hasLive && liveM.glintCount > 0u) ? uiKitStr("%u <=0", liveM.glintCount) : nullptr;
 
-                const char *nsbStr = !st.hasLive
-                                         ? "-"
-                                         : (liveM.nsbPct < 0.01 ? "<0.01%" : uiKitStr("+%.1f%%", liveM.nsbPct));
-                uiStatTile("SSKpi", 2,
-                           st.hasLive ? uiKitStr("NSB (%+.2fm)", liveM.nsbDeltaMag) : "SKY NSB",
-                           nsbStr,
-                           (st.hasLive && liveM.nsbPct >= 10.0) ? Pal::textWarn : Pal::textOk);
+                const char *nsbStr = !st.hasLive ? "-" : (liveM.nsbPct < 0.01 ? "<0.01%" : uiKitStr("+%.1f%%", liveM.nsbPct));
+                const char *nsbSub = st.hasLive ? uiKitStr("%+.2fm", liveM.nsbDeltaMag) : nullptr;
 
-                // Clickable Trail Rate tile (cycles instrument preset).
                 const char *trStr = !st.hasLive ? "-" : uiKitStr("%.2f/exp", liveM.trailsPerExp[st.instIdx]);
-                CLAY(CLAY_ID("SSKpiTrailWrap"),
-                     {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)},
-                                 .layoutDirection = CLAY_TOP_TO_BOTTOM}})
-                {
-                    const bool h = Clay_Hovered();
-                    uiHovRoll(0x55746174u, h);
-                    sndClick(h, inp.lmbPressed);
-                    if (h && inp.lmbPressed)
-                        st.instIdx = (st.instIdx + 1) % 4;
-                    ui.tooltip(inp, h, "Click to cycle instrument preset (Rubin / Wide / Deep / All-sky)", fs(11));
-                    uiStatTile("SSKpi", 3, kInstruments[st.instIdx].shortName, trStr,
-                               (st.hasLive && liveM.trailsPerExp[st.instIdx] >= 1.0) ? Pal::textWarn : Pal::volValue);
-                }
+
+                UIMetricItem metrics[4] = {
+                    {"Visible", visStr, visSub, "Satellites brighter than cutoff and above minimum elevation",
+                     Pal::textBright, visSubCol, {0, 0, 0, 0}, false, true},
+                    {"Peak mag", peakStr, peakSub, "Brightest satellite above cutoff (amber count = glints <= mag 0)",
+                     (st.hasLive && liveM.glintCount > 0u) ? Pal::textWarn : Pal::volValue, Pal::textWarn, {0, 0, 0, 0}, false, true},
+                    {"Sky NSB", nsbStr, nsbSub, "Diffuse sky brightening over 22.0 mag/arcsec2 natural dark sky",
+                     (st.hasLive && liveM.nsbPct >= 10.0) ? Pal::textWarn : Pal::textOk, Pal::textDim, {0, 0, 0, 0}, false, true},
+                    {kInstruments[st.instIdx].shortName, trStr, nullptr,
+                     "Click to cycle instrument preset (Rubin / Wide / Deep / All-sky)",
+                     (st.hasLive && liveM.trailsPerExp[st.instIdx] >= 1.0) ? Pal::textWarn : Pal::volValue,
+                     Pal::textDim, {0, 0, 0, 0}, true, true},
+                };
+                if (uiMetricStrip(inp, ui, "SSKpi", metrics, 4) == 3)
+                    st.instIdx = (st.instIdx + 1) % 4;
             }
 
-            // ── Tab Strip + Baseline Pin ─────────────────────────────────────────────────
-            CLAY(CLAY_ID("SatStatsTabRow"),
-                 {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)},
-                             .childGap = 4,
-                             .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
-                             .layoutDirection = CLAY_LEFT_TO_RIGHT}})
-            {
-                constexpr const char *kTabs[3] = {"Counts", "Over Time", "Distribution"};
-                for (int t = 0; t < 3; ++t)
-                {
-                    if (uiButton(inp, ui, "SSTab", t, kTabs[t], nullptr, st.tab == t))
-                        st.tab = t;
-                }
-                CLAY(CLAY_ID("SSTabSp"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(1)}}}) {}
-                if (uiButton(inp, ui, "SSPinBtn", 0, st.hasBaseline ? "Unpin Base" : "Pin Baseline",
-                             "Pin current snapshot & curve for A/B comparison deltas", st.hasBaseline, st.hasLive))
-                    satStatsPinBaseline(st.hasBaseline);
-            }
-
-            // ── Tab 0: Per-Constellation / Category Counts Table ─────────────────────────
+            // ── Tab 0: Standardized Per-Constellation / Category Table ───────────────────
             if (st.tab == 0)
             {
                 CLAY(CLAY_ID("SSCountsBar"),
                      {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)},
-                                 .childGap = 4,
+                                 .childGap = 8,
                                  .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
                                  .layoutDirection = CLAY_LEFT_TO_RIGHT}})
                 {
-                    text("Group:", Pal::textDim, 11);
-                    if (uiButton(inp, ui, "SSGrp", 0, "Constellation", nullptr, st.groupMode == 0))
-                        st.groupMode = 0;
-                    if (uiButton(inp, ui, "SSGrp", 1, "Category", nullptr, st.groupMode == 1))
-                        st.groupMode = 1;
+                    constexpr const char *kGrpLbl[2] = {"Constellation", "Category"};
+                    if (int g = uiSegmented(inp, ui, "SSGrpSeg", kGrpLbl, nullptr, 2, st.groupMode); g >= 0)
+                        st.groupMode = g;
                     CLAY(CLAY_ID("SSGrpSp"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(1)}}}) {}
                     if (st.hasLive)
-                        text(uiKitStr("Sun %+.1fd | %u horiz", st.liveSunElevDeg, liveM.aboveHorizon), Pal::textDim, 10);
-                }
-
-                // Column header
-                CLAY(CLAY_ID("SSCountsHdr"),
-                     {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)},
-                                 .padding = {6, 6, 2, 2},
-                                 .childGap = 6,
-                                 .layoutDirection = CLAY_LEFT_TO_RIGHT},
-                      .backgroundColor = Pal::sectionHdr})
-                {
-                    CLAY(CLAY_ID("SSHdrName"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)}}})
-                    { text(st.groupMode == 0 ? "CONSTELLATION (CLICK = HLT)" : "CATEGORY", Pal::textSection, 10); }
-                    CLAY(CLAY_ID("SSHdrVis"), {.layout = {.sizing = {CLAY_SIZING_FIXED(48), CLAY_SIZING_FIT(0)}, .childAlignment = {.x = CLAY_ALIGN_X_RIGHT}}})
-                    { text("VIS", Pal::textSection, 10); }
-                    if (st.hasBaseline)
                     {
-                        CLAY(CLAY_ID("SSHdrDel"), {.layout = {.sizing = {CLAY_SIZING_FIXED(42), CLAY_SIZING_FIT(0)}, .childAlignment = {.x = CLAY_ALIGN_X_RIGHT}}})
-                        { text("DELTA", Pal::textSection, 10); }
+                        CLAY_TEXT(csS(uiKitStr("Sun %+.1fd", st.liveSunElevDeg)),
+                                  CLAY_TEXT_CONFIG({.textColor = Pal::textDim, .fontId = ui.tabularFontId(),
+                                                    .fontSize = fs(10), .wrapMode = CLAY_TEXT_WRAP_NONE}));
+                        CLAY_TEXT(csS(uiKitStr("%u above horizon", liveM.aboveHorizon)),
+                                  CLAY_TEXT_CONFIG({.textColor = Pal::textHint, .fontId = ui.tabularFontId(),
+                                                    .fontSize = fs(10), .wrapMode = CLAY_TEXT_WRAP_NONE}));
                     }
-                    CLAY(CLAY_ID("SSHdrLit"), {.layout = {.sizing = {CLAY_SIZING_FIXED(42), CLAY_SIZING_FIT(0)}, .childAlignment = {.x = CLAY_ALIGN_X_RIGHT}}})
-                    { text("LIT", Pal::textSection, 10); }
-                    CLAY(CLAY_ID("SSHdrPeak"), {.layout = {.sizing = {CLAY_SIZING_FIXED(42), CLAY_SIZING_FIT(0)}, .childAlignment = {.x = CLAY_ALIGN_X_RIGHT}}})
-                    { text("PEAK", Pal::textSection, 10); }
-                    CLAY(CLAY_ID("SSHdrMed"), {.layout = {.sizing = {CLAY_SIZING_FIXED(42), CLAY_SIZING_FIT(0)}, .childAlignment = {.x = CLAY_ALIGN_X_RIGHT}}})
-                    { text("MED", Pal::textSection, 10); }
                 }
 
-                const auto rows = st.hasLive
-                                      ? SatStatsState::buildBreakdownRows(*this, st.liveSlot, st.hasBaseline ? &st.baselineSlot : nullptr,
-                                                                          st.magThresh, st.elevIdx, skyGated, st.groupMode == 1)
-                                      : std::vector<TableRow>{};
+                // Standardized sortable column schema
+                const float colW = (float)fs(10) * 4.4f;
+                UITableColumn cols[6]{};
+                int colCount = 0;
+                cols[colCount++] = {st.groupMode == 0 ? "Constellation" : "Category", 0.0f, false, false, true};
+                cols[colCount++] = {"Vis", colW, true, true, true};
+                const int deltaColIdx = st.hasBaseline ? colCount : -1;
+                if (st.hasBaseline)
+                    cols[colCount++] = {"Delta", colW, true, true, true};
+                const int litColIdx = colCount;
+                cols[colCount++] = {"Lit", colW, true, true, true};
+                const int peakColIdx = colCount;
+                cols[colCount++] = {"Peak", colW, true, true, true};
+                const int medColIdx = colCount;
+                cols[colCount++] = {"Med", colW, true, true, true};
+
+                CLAY(CLAY_ID("SSCountsHdrWrap"),
+                     {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)}, .padding = {0, 8, 0, 0}}})
+                {
+                    if (int sc = uiTableHeader(inp, ui, "SSCountsHdr", cols, colCount, st.countsSortCol, st.countsSortAsc, true); sc >= 0)
+                    {
+                        if (st.countsSortCol == sc) st.countsSortAsc = !st.countsSortAsc;
+                        else { st.countsSortCol = sc; st.countsSortAsc = (sc == 0 || sc == peakColIdx || sc == medColIdx); }
+                    }
+                }
+
+                auto rows = st.hasLive
+                                ? SatStatsState::buildBreakdownRows(*this, st.liveSlot, st.hasBaseline ? &st.baselineSlot : nullptr,
+                                                                    st.magThresh, st.elevIdx, skyGated, st.groupMode == 1)
+                                : std::vector<TableRow>{};
+                // Apply active column sort.
+                std::stable_sort(rows.begin(), rows.end(), [&](const TableRow &a, const TableRow &b) {
+                    const int s = st.countsSortCol;
+                    auto cmp = [&]() -> int {
+                        if (s == 0) return a.name < b.name ? -1 : (a.name > b.name ? 1 : 0);
+                        if (s == 1) return a.visible < b.visible ? -1 : (a.visible > b.visible ? 1 : 0);
+                        if (s == deltaColIdx) return a.deltaVisible < b.deltaVisible ? -1 : (a.deltaVisible > b.deltaVisible ? 1 : 0);
+                        if (s == litColIdx) return a.sunlit < b.sunlit ? -1 : (a.sunlit > b.sunlit ? 1 : 0);
+                        if (s == peakColIdx) {
+                            const float ap = std::isfinite(a.peakMag) ? a.peakMag : 99.0f;
+                            const float bp = std::isfinite(b.peakMag) ? b.peakMag : 99.0f;
+                            return ap < bp ? -1 : (ap > bp ? 1 : 0);
+                        }
+                        if (s == medColIdx) {
+                            const float am = std::isfinite(a.medianMag) ? a.medianMag : 99.0f;
+                            const float bm = std::isfinite(b.medianMag) ? b.medianMag : 99.0f;
+                            return am < bm ? -1 : (am > bm ? 1 : 0);
+                        }
+                        return 0;
+                    }();
+                    return st.countsSortAsc ? (cmp < 0) : (cmp > 0);
+                });
+
                 uint32_t maxVis = 1u;
                 for (const auto &r : rows)
                     maxVis = std::max(maxVis, r.visible);
 
                 CLAY(CLAY_ID("SSCountsScroll"),
                      {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_GROW(0)},
-                                 .childGap = 2,
+                                 .padding = {0, 8, 0, 0},
+                                 .childGap = 1,
                                  .layoutDirection = CLAY_TOP_TO_BOTTOM},
                       .clip = {.vertical = true, .childOffset = Clay_GetScrollOffset()}})
                 {
                     if (!st.hasLive)
-                    {
                         text("Collecting GPU satellite statistics...", Pal::textDim, 11);
-                    }
                     else if (rows.empty())
-                    {
                         text("No enabled satellites above horizon.", Pal::textDim, 11);
-                    }
                     else
                     {
+                        const int maxNameChars = std::max(14, (int)((satStatsChrome.w - (st.hasBaseline ? 290.0f : 245.0f)) / std::max(5.5f, (float)fs(11) * 0.56f)));
                         for (int idx = 0; idx < (int)rows.size(); ++idx)
                         {
                             const TableRow &r = rows[(size_t)idx];
                             const Clay_Color swCol{r.color.r * 255.0f, r.color.g * 255.0f, r.color.b * 255.0f, 255.0f};
-                            const Clay_Color barCol{r.color.r * 255.0f, r.color.g * 255.0f, r.color.b * 255.0f, 85.0f};
+                            const Clay_Color barCol{r.color.r * 255.0f, r.color.g * 255.0f, r.color.b * 255.0f, 110.0f};
                             const float barFrac = std::clamp((float)r.visible / (float)maxVis, 0.0f, 1.0f);
 
-                            CLAY(CLAY_IDI("SSRow", idx),
-                                 {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)},
-                                             .padding = {6, 6, 3, 3},
-                                             .childGap = 6,
-                                             .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
-                                             .layoutDirection = CLAY_LEFT_TO_RIGHT},
-                                  .backgroundColor = r.highlighted ? Pal::rowHighlight
-                                                                   : ((idx & 1) ? Pal::rowStripe : Clay_Color{0, 0, 0, 0}),
-                                  .cornerRadius = CLAY_CORNER_RADIUS(3)})
+                            std::string dispName = r.name;
+                            if ((int)dispName.size() > maxNameChars)
+                                dispName = dispName.substr(0, (size_t)std::max(4, maxNameChars - 3)) + "...";
+
+                            UITableCell cells[6]{};
+                            int ci = 0;
+                            cells[ci++] = {uiKitStr("%s", dispName.c_str()), r.visible > 0u ? Pal::textPrimary : Pal::textDim, barFrac, barCol, false};
+                            cells[ci++] = {uiKitStr("%u", r.visible), r.visible > 0u ? Pal::textBright : Pal::textHint, -1.0f, {}, false};
+                            if (st.hasBaseline)
                             {
-                                const bool h = Clay_Hovered();
-                                uiHovRoll(0x55100000u + (uint32_t)idx, h);
-                                if (r.constIdx >= 0 && r.constIdx < (int)constellations.size())
-                                {
-                                    sndClick(h, inp.lmbPressed);
-                                    if (h && inp.lmbPressed)
-                                        constellations[(size_t)r.constIdx].highlight =
-                                            !constellations[(size_t)r.constIdx].highlight;
-                                }
-                                if (h)
-                                {
-                                    const char *p90s = std::isfinite(r.p90Mag) ? uiKitStr("%.1f", r.p90Mag) : "-";
-                                    ui.tooltip(inp, true,
-                                               uiKitStr("%s | Above horiz: %u | Sunlit: %u | P90 brightest: %s | Flux share: %.1f%%",
-                                                        r.name.c_str(), r.aboveHoriz, r.sunlit, p90s, r.fluxSharePct),
-                                               fs(11));
-                                }
+                                Clay_Color dc = (r.deltaVisible > 0) ? Pal::textWarn : (r.deltaVisible < 0 ? Pal::textOk : Pal::textHint);
+                                cells[ci++] = {uiKitStr("%+d", r.deltaVisible), dc, -1.0f, {}, false};
+                            }
+                            cells[ci++] = {uiKitStr("%u", r.sunlit), Pal::textDim, -1.0f, {}, true};
+                            cells[ci++] = {std::isfinite(r.peakMag) ? uiKitStr("%.1f", r.peakMag) : "-",
+                                           (std::isfinite(r.peakMag) && r.peakMag <= 0.0f) ? Pal::textWarn : Pal::volValue, -1.0f, {}, false};
+                            cells[ci++] = {std::isfinite(r.medianMag) ? uiKitStr("%.1f", r.medianMag) : "-", Pal::textDim, -1.0f, {}, true};
 
-                                CLAY(CLAY_IDI("SSSw", idx),
-                                     {.layout = {.sizing = {CLAY_SIZING_FIXED(8), CLAY_SIZING_FIXED(8)}},
-                                      .backgroundColor = swCol,
-                                      .cornerRadius = CLAY_CORNER_RADIUS(2)}) {}
+                            // Structured multi-line tooltip (zero pipe strings).
+                            const char *p90s = std::isfinite(r.p90Mag) ? uiKitStr("%.1f", r.p90Mag) : "-";
+                            UITooltipRow tipRows[4] = {
+                                {"Above horizon", uiKitStr("%u", r.aboveHoriz), {}, false},
+                                {"Sunlit",        uiKitStr("%u", r.sunlit), {}, false},
+                                {"P90 brightest", p90s, {}, false},
+                                {"Flux share",    uiKitStr("%.1f%%", r.fluxSharePct), {}, false},
+                            };
+                            UITableRowOpts ro{};
+                            ro.highlighted = r.highlighted;
+                            ro.clickable = (r.constIdx >= 0 && r.constIdx < (int)constellations.size());
+                            ro.hasSwatch = true;
+                            ro.swatchColor = swCol;
+                            ro.tipTitle = uiKitStr("%s", r.name.c_str());
+                            ro.tipRows = tipRows;
+                            ro.tipRowCount = 4;
 
-                                // Name + inline proportional bar underneath (truncate long names to avoid overlap/clip)
-                                const int maxNameChars = std::max(14, (int)((satStatsChrome.w - (st.hasBaseline ? 290.0f : 245.0f)) / 6.2f));
-                                std::string dispName = r.name;
-                                if ((int)dispName.size() > maxNameChars)
-                                    dispName = dispName.substr(0, (size_t)std::max(4, maxNameChars - 3)) + "...";
-                                CLAY(CLAY_IDI("SSNameCol", idx),
-                                     {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)},
-                                                 .childGap = 2,
-                                                 .layoutDirection = CLAY_TOP_TO_BOTTOM}})
-                                {
-                                    text(uiKitStr("%s", dispName.c_str()),
-                                         r.visible > 0u ? Pal::textPrimary : Pal::textDim, 11);
-                                    CLAY(CLAY_IDI("SSBarBg", idx),
-                                         {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(3)},
-                                                     .layoutDirection = CLAY_LEFT_TO_RIGHT},
-                                          .backgroundColor = Pal::trackBg})
-                                    {
-                                        if (barFrac > 0.001f)
-                                        {
-                                            CLAY(CLAY_IDI("SSBarFg", idx),
-                                                 {.layout = {.sizing = {CLAY_SIZING_PERCENT(barFrac), CLAY_SIZING_FIXED(3)}},
-                                                  .backgroundColor = barCol}) {}
-                                        }
-                                    }
-                                }
-
-                                CLAY(CLAY_IDI("SSVis", idx),
-                                     {.layout = {.sizing = {CLAY_SIZING_FIXED(48), CLAY_SIZING_FIT(0)},
-                                                 .childAlignment = {.x = CLAY_ALIGN_X_RIGHT}}})
-                                { text(uiKitStr("%u", r.visible), r.visible > 0u ? Pal::textBright : Pal::textHint, 11); }
-
-                                if (st.hasBaseline)
-                                {
-                                    CLAY(CLAY_IDI("SSDel", idx),
-                                         {.layout = {.sizing = {CLAY_SIZING_FIXED(42), CLAY_SIZING_FIT(0)},
-                                                     .childAlignment = {.x = CLAY_ALIGN_X_RIGHT}}})
-                                    {
-                                        Clay_Color dc = (r.deltaVisible > 0) ? Pal::textWarn
-                                                                             : (r.deltaVisible < 0 ? Pal::textOk : Pal::textHint);
-                                        text(uiKitStr("%+d", r.deltaVisible), dc, 10);
-                                    }
-                                }
-
-                                CLAY(CLAY_IDI("SSLit", idx),
-                                     {.layout = {.sizing = {CLAY_SIZING_FIXED(42), CLAY_SIZING_FIT(0)},
-                                                 .childAlignment = {.x = CLAY_ALIGN_X_RIGHT}}})
-                                { text(uiKitStr("%u", r.sunlit), Pal::textDim, 10); }
-
-                                CLAY(CLAY_IDI("SSPeak", idx),
-                                     {.layout = {.sizing = {CLAY_SIZING_FIXED(42), CLAY_SIZING_FIT(0)},
-                                                 .childAlignment = {.x = CLAY_ALIGN_X_RIGHT}}})
-                                {
-                                    text(std::isfinite(r.peakMag) ? uiKitStr("%.1f", r.peakMag) : "-",
-                                         (std::isfinite(r.peakMag) && r.peakMag <= 0.0f) ? Pal::textWarn : Pal::volValue, 10);
-                                }
-
-                                CLAY(CLAY_IDI("SSMed", idx),
-                                     {.layout = {.sizing = {CLAY_SIZING_FIXED(42), CLAY_SIZING_FIT(0)},
-                                                 .childAlignment = {.x = CLAY_ALIGN_X_RIGHT}}})
-                                { text(std::isfinite(r.medianMag) ? uiKitStr("%.1f", r.medianMag) : "-", Pal::textDim, 10); }
+                            if (uiTableRow(inp, ui, "SSRow", idx, cols, cells, colCount, &ro) &&
+                                r.constIdx >= 0 && r.constIdx < (int)constellations.size())
+                            {
+                                constellations[(size_t)r.constIdx].highlight = !constellations[(size_t)r.constIdx].highlight;
                             }
                         }
                     }
                 }
+                ui.scrollbar(CLAY_ID("SSCountsScroll"));
             }
 
-            // ── Tab 1: Over Time Curve (Live Tape / Night / 24h / Solstice Compare) ──────
+            // ── Tab 1: Over Time Curve (Generalized Interactive Plot) ───────────────────
             else if (st.tab == 1)
             {
-                // Row 1: Window mode buttons
-                CLAY(CLAY_ID("SSCurveModeRow"),
-                     {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)},
-                                 .childGap = 4,
-                                 .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
-                                 .layoutDirection = CLAY_LEFT_TO_RIGHT}})
-                {
-                    if (uiButton(inp, ui, "SSCM", 0, "Live", "Passively record counts as sim time advances",
-                                 st.curveMode == 0))
-                        satStatsStartSweep(0);
-                    if (uiButton(inp, ui, "SSCM", 1, "Night", "Fast GPU sweep from sunset to sunrise (5-min cadence)",
-                                 st.curveMode == 1))
-                        satStatsStartSweep(1);
-                    if (uiButton(inp, ui, "SSCM", 2, "24h", "Fast GPU sweep over the next 24 hours (5-min cadence)",
-                                 st.curveMode == 2))
-                        satStatsStartSweep(2);
-                    if (uiButton(inp, ui, "SSCM", 3, "Solstices",
-                                 "Compare June 21 vs December 21 over local solar time at current latitude",
-                                 st.curveMode == 3))
-                        satStatsStartSweep(3);
-                    CLAY(CLAY_ID("SSCMSp"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(1)}}}) {}
-                    if (st.curveMode == 0)
-                    {
-                        if (uiButton(inp, ui, "SSRecBtn", 0, st.liveRecording ? "Rec On" : "Paused",
-                                     "Pause or resume live tape recording", st.liveRecording))
-                            st.liveRecording = !st.liveRecording;
-                        if (uiButton(inp, ui, "SSClrBtn", 0, "Clear", "Clear live tape"))
-                        {
-                            st.liveTape.clear();
-                            st.lastTapeSimT = -1e300;
-                        }
-                    }
-                    else
-                    {
-                        if (uiButton(inp, ui, "SSRunSwp", 0, st.sweepRunning ? "..." : "Re-run",
-                                     "Re-run GPU time-window sweep at current observer & roster", false, !st.sweepRunning))
-                            satStatsStartSweep(st.curveMode);
-                    }
-                }
-
-                // Row 2: Metric + X-axis toggles
+                // Single compact segmented control bar
                 CLAY(CLAY_ID("SSCurveOptRow"),
                      {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)},
-                                 .childGap = 4,
+                                 .childGap = 6,
                                  .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
                                  .layoutDirection = CLAY_LEFT_TO_RIGHT}})
                 {
-                    constexpr const char *kMetrics[3] = {"Counts", "Trails/Exp", "NSB %"};
-                    for (int m = 0; m < 3; ++m)
-                    {
-                        if (uiButton(inp, ui, "SSMet", m, kMetrics[m], nullptr, st.curveMetric == m))
-                            st.curveMetric = m;
-                    }
+                    constexpr const char *kWinLbl[4] = {"Live", "Night", "24h", "Solstices"};
+                    constexpr const char *kWinTip[4] = {
+                        "Passively record counts as sim time advances",
+                        "Fast GPU sweep from sunset to sunrise (5-min cadence)",
+                        "Fast GPU sweep over the next 24 hours (5-min cadence)",
+                        "Compare June 21 vs December 21 over local solar time at current latitude"
+                    };
+                    if (int cm = uiSegmented(inp, ui, "SSCMSeg", kWinLbl, kWinTip, 4, st.curveMode); cm >= 0)
+                        satStatsStartSweep(cm);
+
+                    constexpr const char *kMetrics[3] = {"Counts", "Trails", "NSB"};
+                    if (int m = uiSegmented(inp, ui, "SSMetSeg", kMetrics, nullptr, 3, st.curveMetric); m >= 0)
+                        st.curveMetric = m;
+
                     CLAY(CLAY_ID("SSMetSp"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(1)}}}) {}
                     if (st.curveMode != 3)
                     {
-                        if (uiButton(inp, ui, "SSXAx", 0, "Time", "Plot vs UTC time", st.xAxisMode == 0))
-                            st.xAxisMode = 0;
-                        if (uiButton(inp, ui, "SSXAx", 1, "Sun El", "Plot vs Solar Elevation (SATCON twilight curve)",
-                                     st.xAxisMode == 1))
-                            st.xAxisMode = 1;
-                    }
-                    else
-                    {
-                        text("Local Solar Time", Pal::textDim, 10);
+                        constexpr const char *kXAx[2] = {"Time", "Sun El"};
+                        constexpr const char *kXTip[2] = {"Plot vs UTC time", "Plot vs Solar Elevation (SATCON twilight curve)"};
+                        if (int xa = uiSegmented(inp, ui, "SSXAxSeg", kXAx, kXTip, 2, st.xAxisMode); xa >= 0)
+                            st.xAxisMode = xa;
                     }
                 }
 
-                // Progress bar while sweeping
+                // Thin sweep progress bar while running
                 if (st.sweepRunning && st.sweepTotal > 0)
                 {
                     const float pFrac = std::clamp((float)st.sweepCompleted / (float)st.sweepTotal, 0.0f, 1.0f);
                     CLAY(CLAY_ID("SSSwpProg"),
-                         {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(6)},
+                         {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(4)},
                                      .layoutDirection = CLAY_LEFT_TO_RIGHT},
                           .backgroundColor = Pal::trackBg,
                           .cornerRadius = CLAY_CORNER_RADIUS(2)})
                     {
                         CLAY(CLAY_ID("SSSwpProgFill"),
-                             {.layout = {.sizing = {CLAY_SIZING_PERCENT(pFrac), CLAY_SIZING_FIXED(6)}},
+                             {.layout = {.sizing = {CLAY_SIZING_PERCENT(pFrac), CLAY_SIZING_FIXED(4)}},
                               .backgroundColor = Pal::progressFill,
                               .cornerRadius = CLAY_CORNER_RADIUS(2)}) {}
                     }
                 }
 
-                // Collect active series points
+                // Collect active series samples
                 std::vector<const SatStatsState::StoredSample *> prim;
                 std::vector<const SatStatsState::StoredSample *> sec;
                 if (st.curveMode == 0)
@@ -1894,12 +1863,6 @@ void SatelliteSim::buildSatStatsWindow(const UIInput &inp, UIRenderer &ui)
                                 sec.push_back(&st.sweepSecondary[i]);
                 }
 
-                const Clay_ElementId plotId = CLAY_ID("SSCurvePlot");
-                const Clay_ElementData pd = Clay_GetElementData(plotId);
-                const float plotW = pd.found ? pd.boundingBox.width : 360.0f;
-                const float plotH = pd.found ? pd.boundingBox.height : 180.0f;
-
-                // Evaluate all points to determine Y range and top constellations/categories
                 std::vector<SliceMetrics> primM;
                 primM.reserve(prim.size());
                 for (const auto *s : prim)
@@ -1919,7 +1882,6 @@ void SatelliteSim::buildSatStatsWindow(const UIInput &inp, UIRenderer &ui)
                 for (const auto &m : primM) yMax = std::max(yMax, metricOf(m));
                 for (const auto &m : secM)  yMax = std::max(yMax, metricOf(m));
 
-                // Optional baseline curve Y range
                 std::vector<SliceMetrics> baseCurveM;
                 if (st.hasBaseline && !st.baselineCurve.empty())
                 {
@@ -1931,10 +1893,8 @@ void SatelliteSim::buildSatStatsWindow(const UIInput &inp, UIRenderer &ui)
                         baseCurveM.push_back(bm);
                     }
                 }
-                // Nice headroom
                 yMax *= 1.12f;
 
-                // X range
                 const bool useSunX = (st.curveMode != 3 && st.xAxisMode == 1);
                 double xMin = 0.0, xMax = 1.0;
                 if (useSunX)
@@ -1960,111 +1920,110 @@ void SatelliteSim::buildSatStatsWindow(const UIInput &inp, UIRenderer &ui)
                     if (xMax - xMin < 1.0) xMax = xMin + 60.0;
                 }
 
-                // Build twilight shading quads & grid lines
-                st.plotBgQuads.clear();
-                if (!useSunX && prim.size() >= 2 && plotW > 10.0f && plotH > 10.0f)
+                // Populate generalized UIPlotCanvas bands (twilight regimes labeled directly on canvas).
+                st.curvePlotState.bands.clear();
+                st.curvePlotState.refLines.clear();
+                st.curvePlotState.series.clear();
+
+                auto twRegime = [](float se) -> int {
+                    if (se > 0.0f) return 0;        // Day
+                    if (se > -6.0f) return 1;       // Civil
+                    if (se > -12.0f) return 2;      // Nautical
+                    if (se > -18.0f) return 3;      // Astronomical
+                    return 4;                       // Dark night
+                };
+                static constexpr glm::vec4 kTwCols[4] = {
+                    {0.28f, 0.36f, 0.52f, 0.22f},
+                    {0.34f, 0.26f, 0.52f, 0.22f},
+                    {0.16f, 0.22f, 0.44f, 0.20f},
+                    {0.10f, 0.14f, 0.30f, 0.16f},
+                };
+                static constexpr const char *kTwLbl[4] = {"Day", "Civil", "Naut", "Astro"};
+                if (!useSunX && prim.size() >= 2)
                 {
-                    for (size_t i = 0; i + 1 < prim.size(); ++i)
+                    // Merge adjacent samples of the same twilight regime into clean labeled bands.
+                    auto xOf = [&](size_t idx) { return (st.curveMode == 3) ? prim[idx]->xLocalSolarS : prim[idx]->simT; };
+                    int curReg = twRegime(prim[0]->sunElevDeg);
+                    double segStart = xOf(0);
+                    for (size_t i = 1; i < prim.size(); ++i)
                     {
-                        const double xa = (st.curveMode == 3) ? prim[i]->xLocalSolarS : prim[i]->simT;
-                        const double xb = (st.curveMode == 3) ? prim[i + 1]->xLocalSolarS : prim[i + 1]->simT;
-                        const float x0 = (float)((xa - xMin) / (xMax - xMin)) * plotW;
-                        const float x1 = (float)((xb - xMin) / (xMax - xMin)) * plotW;
-                        const float se = 0.5f * (prim[i]->sunElevDeg + prim[i + 1]->sunElevDeg);
-                        glm::vec4 col(0.0f);
-                        if (se > 0.0f)        col = {0.28f, 0.36f, 0.52f, 0.24f}; // Daylight
-                        else if (se > -6.0f)  col = {0.34f, 0.26f, 0.52f, 0.24f}; // Civil twilight
-                        else if (se > -12.0f) col = {0.16f, 0.22f, 0.44f, 0.22f}; // Nautical twilight
-                        else if (se > -18.0f) col = {0.10f, 0.14f, 0.30f, 0.18f}; // Astronomical twilight
-                        if (col.a > 0.0f && x1 > x0)
-                            st.plotBgQuads.push_back({x0, 0.0f, x1 - x0 + 0.5f, plotH, col});
+                        const int r = twRegime(prim[i]->sunElevDeg);
+                        if (r != curReg || i + 1 == prim.size())
+                        {
+                            const double segEnd = xOf(i);
+                            if (curReg < 4 && segEnd > segStart)
+                                st.curvePlotState.bands.push_back({segStart, segEnd, kTwCols[curReg], kTwLbl[curReg],
+                                                                   {0.72f, 0.78f, 0.90f, 0.55f}, false});
+                            curReg = r;
+                            segStart = segEnd;
+                        }
                     }
                 }
-                else if (useSunX && plotW > 10.0f && plotH > 10.0f)
+                else if (useSunX)
                 {
-                    auto band = [&](double a, double b, glm::vec4 col) {
+                    auto addBand = [&](double a, double b, int r) {
                         const double ca = std::clamp(a, xMin, xMax), cb = std::clamp(b, xMin, xMax);
-                        if (cb <= ca) return;
-                        const float x0 = (float)((ca - xMin) / (xMax - xMin)) * plotW;
-                        const float x1 = (float)((cb - xMin) / (xMax - xMin)) * plotW;
-                        st.plotBgQuads.push_back({x0, 0.0f, x1 - x0, plotH, col});
+                        if (cb > ca)
+                            st.curvePlotState.bands.push_back({ca, cb, kTwCols[r], kTwLbl[r],
+                                                               {0.72f, 0.78f, 0.90f, 0.55f}, false});
                     };
-                    band(-18.0, -12.0, {0.10f, 0.14f, 0.30f, 0.18f});
-                    band(-12.0, -6.0,  {0.16f, 0.22f, 0.44f, 0.22f});
-                    band(-6.0, 0.0,    {0.34f, 0.26f, 0.52f, 0.24f});
-                    band(0.0, xMax,    {0.28f, 0.36f, 0.52f, 0.24f});
+                    addBand(-18.0, -12.0, 3);
+                    addBand(-12.0, -6.0, 2);
+                    addBand(-6.0, 0.0, 1);
+                    addBand(0.0, xMax, 0);
                 }
-                // Horizontal gridlines (4 divisions)
-                for (int g = 1; g <= 3; ++g)
-                {
-                    const float gy = plotH * (float)g / 4.0f;
-                    st.plotBgQuads.push_back({0.0f, gy, plotW, 1.0f, {1.0f, 1.0f, 1.0f, 0.08f}});
-                }
-                st.plotBgBlock.quads = st.plotBgQuads.data();
-                st.plotBgBlock.quadCount = (int)st.plotBgQuads.size();
-                st.plotBgBlock.runs = nullptr;
-                st.plotBgBlock.runCount = 0;
 
-                // Populate UIPlot series
+                // Populate raw data-space series
                 int sCount = 0;
-                st.legendCount = 0;
                 auto addSeries = [&](const std::string &name, glm::vec3 rgb, float alpha, float thick,
-                                     std::vector<float> &&xs, std::vector<float> &&ys) {
+                                     float fillA, float dashPx, std::vector<double> &&xs, std::vector<float> &&ys) {
                     if (sCount >= SatStatsState::kMaxPlotSeries || xs.size() < 2)
                         return;
                     st.plotX[sCount] = std::move(xs);
                     st.plotY[sCount] = std::move(ys);
-                    st.plotSeries[sCount] = {st.plotX[sCount].data(), st.plotY[sCount].data(), (int)st.plotX[sCount].size(),
-                                             glm::vec4(rgb, alpha), thick};
-                    st.legendNames[st.legendCount] = name;
-                    st.legendColors[st.legendCount] = rgb;
-                    ++st.legendCount;
+                    st.plotNames[sCount] = shortLegendName(name);
+                    UIPlotSeriesV2 ser{};
+                    ser.x = st.plotX[sCount].data();
+                    ser.y = st.plotY[sCount].data();
+                    ser.count = (int)st.plotX[sCount].size();
+                    ser.name = st.plotNames[sCount].c_str();
+                    ser.color = glm::vec4(rgb, alpha);
+                    ser.thickness = thick;
+                    ser.dashPeriodPx = dashPx;
+                    ser.fillAlpha = fillA;
+                    st.curvePlotState.series.push_back(ser);
                     ++sCount;
                 };
 
-                auto makeX = [&](const SatStatsState::StoredSample *s) -> float {
-                    const double xv = useSunX ? (double)s->sunElevDeg : (st.curveMode == 3 ? s->xLocalSolarS : s->simT);
-                    return (float)std::clamp((xv - xMin) / std::max(xMax - xMin, 1e-6), 0.0, 1.0);
+                auto xValOf = [&](const SatStatsState::StoredSample *s) -> double {
+                    return useSunX ? (double)s->sunElevDeg : (st.curveMode == 3 ? s->xLocalSolarS : s->simT);
                 };
 
                 if (prim.size() >= 2)
                 {
                     if (st.curveMode == 3)
                     {
-                        // Solstice comparison: June 21 total vs December 21 total.
-                        std::vector<float> jx, jy, dx, dy;
-                        for (size_t i = 0; i < prim.size(); ++i)
-                        {
-                            jx.push_back(makeX(prim[i]));
-                            jy.push_back(std::clamp(metricOf(primM[i]) / yMax, 0.0f, 1.0f));
-                        }
-                        addSeries("Jun 21 (Summer)", {1.00f, 0.72f, 0.25f}, 0.96f, 2.2f, std::move(jx), std::move(jy));
+                        std::vector<double> jx, dx;
+                        std::vector<float> jy, dy;
+                        for (size_t i = 0; i < prim.size(); ++i) { jx.push_back(xValOf(prim[i])); jy.push_back(metricOf(primM[i])); }
+                        addSeries("Jun 21", {1.00f, 0.72f, 0.25f}, 0.96f, 2.0f, 0.14f, 0.0f, std::move(jx), std::move(jy));
                         if (sec.size() >= 2)
                         {
-                            for (size_t i = 0; i < sec.size(); ++i)
-                            {
-                                dx.push_back(makeX(sec[i]));
-                                dy.push_back(std::clamp(metricOf(secM[i]) / yMax, 0.0f, 1.0f));
-                            }
-                            addSeries("Dec 21 (Winter)", {0.38f, 0.80f, 1.00f}, 0.96f, 2.2f, std::move(dx), std::move(dy));
+                            for (size_t i = 0; i < sec.size(); ++i) { dx.push_back(xValOf(sec[i])); dy.push_back(metricOf(secM[i])); }
+                            addSeries("Dec 21", {0.38f, 0.80f, 1.00f}, 0.96f, 2.0f, 0.14f, 0.0f, std::move(dx), std::move(dy));
                         }
                     }
                     else
                     {
-                        // Total curve (white) + top 5 constellations/categories (in Counts mode).
-                        std::vector<float> tx, ty;
-                        for (size_t i = 0; i < prim.size(); ++i)
-                        {
-                            tx.push_back(makeX(prim[i]));
-                            ty.push_back(std::clamp(metricOf(primM[i]) / yMax, 0.0f, 1.0f));
-                        }
-                        addSeries("Total", {0.95f, 0.96f, 1.00f}, 0.95f, 2.2f, std::move(tx), std::move(ty));
+                        std::vector<double> tx;
+                        std::vector<float> ty;
+                        for (size_t i = 0; i < prim.size(); ++i) { tx.push_back(xValOf(prim[i])); ty.push_back(metricOf(primM[i])); }
+                        addSeries("Total", {0.95f, 0.96f, 1.00f}, 0.96f, 2.1f, 0.12f, 0.0f, std::move(tx), std::move(ty));
 
                         if (st.curveMetric == 0)
                         {
                             if (st.groupMode == 0)
                             {
-                                // Rank constellations by peak visible count across the time window.
                                 std::vector<std::pair<uint32_t, uint32_t>> peakByC;
                                 for (uint32_t c = 0; c < std::min<uint32_t>((uint32_t)constellations.size(), kSatStatsMaxConst); ++c)
                                 {
@@ -2077,19 +2036,19 @@ void SatelliteSim::buildSatStatsWindow(const UIInput &inp, UIRenderer &ui)
                                 for (int k = 0; k < topN; ++k)
                                 {
                                     const uint32_t c = peakByC[(size_t)k].second;
-                                    std::vector<float> cx, cy;
+                                    std::vector<double> cx;
+                                    std::vector<float> cy;
                                     for (size_t i = 0; i < prim.size(); ++i)
                                     {
-                                        cx.push_back(makeX(prim[i]));
-                                        cy.push_back(std::clamp((float)primM[i].perConstVisible[c] / yMax, 0.0f, 1.0f));
+                                        cx.push_back(xValOf(prim[i]));
+                                        cy.push_back((float)primM[i].perConstVisible[c]);
                                     }
-                                    addSeries(constellations[c].name, orbitLineColor(constellations[c]), 0.85f, 1.5f,
-                                              std::move(cx), std::move(cy));
+                                    addSeries(constellations[c].name, orbitLineColor(constellations[c]), 0.88f, 1.55f,
+                                              0.0f, 0.0f, std::move(cx), std::move(cy));
                                 }
                             }
                             else
                             {
-                                // Group by category over the window.
                                 std::vector<std::string> catNames;
                                 for (const auto &c : constellations)
                                 {
@@ -2115,204 +2074,130 @@ void SatelliteSim::buildSatStatsWindow(const UIInput &inp, UIRenderer &ui)
                                 for (int k = 0; k < topN; ++k)
                                 {
                                     const std::string &cn = peakByCat[(size_t)k].second;
-                                    std::vector<float> cx, cy;
+                                    std::vector<double> cx;
+                                    std::vector<float> cy;
                                     for (size_t i = 0; i < prim.size(); ++i)
                                     {
                                         uint32_t sum = 0;
                                         for (uint32_t c = 0; c < std::min<uint32_t>((uint32_t)constellations.size(), kSatStatsMaxConst); ++c)
                                             if (constCategoryOf(constellations[c]) == cn) sum += primM[i].perConstVisible[c];
-                                        cx.push_back(makeX(prim[i]));
-                                        cy.push_back(std::clamp((float)sum / yMax, 0.0f, 1.0f));
+                                        cx.push_back(xValOf(prim[i]));
+                                        cy.push_back((float)sum);
                                     }
-                                    addSeries(cn, categoryColor(cn), 0.88f, 1.6f, std::move(cx), std::move(cy));
+                                    addSeries(cn, categoryColor(cn), 0.90f, 1.6f, 0.0f, 0.0f, std::move(cx), std::move(cy));
                                 }
                             }
                         }
                     }
 
-                    // Pinned baseline curve overlay
+                    // Pinned baseline dashed overlay
                     if (st.hasBaseline && baseCurveM.size() >= 2)
                     {
-                        std::vector<float> bx, by;
+                        std::vector<double> bx;
+                        std::vector<float> by;
                         const size_t nb = baseCurveM.size();
                         for (size_t i = 0; i < nb; ++i)
                         {
-                            const float xf = (nb > 1) ? (float)i / (float)(nb - 1) : 0.0f;
+                            const double xf = (nb > 1) ? (xMin + (xMax - xMin) * (double)i / (double)(nb - 1)) : xMin;
                             bx.push_back(xf);
-                            by.push_back(std::clamp(metricOf(baseCurveM[i]) / yMax, 0.0f, 1.0f));
+                            by.push_back(metricOf(baseCurveM[i]));
                         }
-                        addSeries("Baseline", {0.72f, 0.72f, 0.78f}, 0.55f, 1.3f, std::move(bx), std::move(by));
+                        addSeries("Baseline", {0.74f, 0.76f, 0.84f}, 0.65f, 1.4f, 0.0f, 7.0f, std::move(bx), std::move(by));
                     }
                 }
-                st.plot.series = st.plotSeries;
-                st.plot.seriesCount = sCount;
 
-                // Plot container with left Y-axis gutter and bottom X-axis gutter
-                CLAY(CLAY_ID("SSCurveWrap"),
-                     {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_GROW(0)},
-                                 .childGap = 2,
-                                 .layoutDirection = CLAY_TOP_TO_BOTTOM}})
+                // Translucent corner controls: Live Rec/Clear or Re-run + CSV / JSON export.
+                PlotCornerAction curveActs[4]{};
+                int nCurveActs = 0;
+                if (st.curveMode == 0)
                 {
-                    CLAY(CLAY_ID("SSCurveMid"),
-                         {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_GROW(0)},
-                                     .childGap = 4,
-                                     .layoutDirection = CLAY_LEFT_TO_RIGHT}})
-                    {
-                        // Y-axis tick column
-                        CLAY(CLAY_ID("SSCurveYCol"),
-                             {.layout = {.sizing = {CLAY_SIZING_FIXED(38), CLAY_SIZING_GROW(0)},
-                                         .childAlignment = {.x = CLAY_ALIGN_X_RIGHT},
-                                         .layoutDirection = CLAY_TOP_TO_BOTTOM}})
-                        {
-                            for (int k = 0; k < 5; ++k)
-                            {
-                                const float val = yMax * (float)(4 - k) / 4.0f;
-                                if (st.curveMetric == 0)
-                                    std::snprintf(st.yTickBuf[k], sizeof(st.yTickBuf[k]), "%.0f", val);
-                                else if (st.curveMetric == 1)
-                                    std::snprintf(st.yTickBuf[k], sizeof(st.yTickBuf[k]), "%.2f", val);
-                                else
-                                    std::snprintf(st.yTickBuf[k], sizeof(st.yTickBuf[k]), "%.1f%%", val);
-                                text(st.yTickBuf[k], Pal::textDim, 10);
-                                if (k < 4)
-                                    CLAY(CLAY_IDI("SSYSp", k), {.layout = {.sizing = {CLAY_SIZING_FIXED(1), CLAY_SIZING_GROW(0)}}}) {}
-                            }
-                        }
-
-                        // Plot canvas: frame bg -> twilight shading & grid (non-floating) -> UIPlot curves (child)
-                        CLAY(CLAY_ID("SSCurveFrame"),
-                             {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_GROW(0)},
-                                         .padding = {1, 1, 1, 1}},
-                              .backgroundColor = Pal::plotBg,
-                              .cornerRadius = CLAY_CORNER_RADIUS(4),
-                              .border = {.color = Pal::cardBorder, .width = CLAY_BORDER_ALL(1)}})
-                        {
-                            CLAY(plotId,
-                                 {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_GROW(0)}},
-                                  .custom = {.customData = &st.plotBgBlock}})
-                            {
-                                if (st.plot.seriesCount > 0)
-                                {
-                                    CLAY(CLAY_ID("SSCurveLinesOverlay"),
-                                         {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_GROW(0)}},
-                                          .custom = {.customData = &st.plot}}) {}
-                                }
-                                else
-                                {
-                                    CLAY(CLAY_ID("SSCurveEmpty"),
-                                         {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_GROW(0)},
-                                                     .childAlignment = {.x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER}}})
-                                    {
-                                        text(st.curveMode == 0
-                                                 ? "Advance time or click Night / 24h / Solstices"
-                                                 : "Sweeping GPU orbits...",
-                                             Pal::textDim, 10);
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // X-axis ticks
-                    CLAY(CLAY_ID("SSCurveXRow"),
-                         {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)},
-                                     .padding = {42, 0, 0, 0},
-                                     .layoutDirection = CLAY_LEFT_TO_RIGHT}})
-                    {
-                        for (int k = 0; k < 5; ++k)
-                        {
-                            const double xv = xMin + (xMax - xMin) * (double)k / 4.0;
-                            if (useSunX)
-                                std::snprintf(st.xTickBuf[k], sizeof(st.xTickBuf[k]), "%+.0fd", xv);
-                            else if (st.curveMode == 3)
-                                formatLocalSolarOffset(xv, st.xTickBuf[k], sizeof(st.xTickBuf[k]));
-                            else if (prim.size() >= 2)
-                                formatUtcStamp(xv, st.xTickBuf[k], sizeof(st.xTickBuf[k]), false);
-                            else
-                                std::snprintf(st.xTickBuf[k], sizeof(st.xTickBuf[k]), "-");
-                            text(st.xTickBuf[k], Pal::textDim, 10);
-                            if (k < 4)
-                                CLAY(CLAY_IDI("SSXSp", k), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(1)}}}) {}
-                        }
-                    }
+                    curveActs[nCurveActs++] = {"Rec", "Pause or resume live tape recording",
+                                               st.liveRecording ? "Rec" : "Paused", -1, st.liveRecording, true, false};
+                    curveActs[nCurveActs++] = {"Clr", "Clear live tape", "Clear", -1, false, !st.liveTape.empty(), false};
                 }
-
-                // Legend + Twilight key
-                CLAY(CLAY_ID("SSCurveLegend"),
-                     {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)},
-                                 .childGap = 8,
-                                 .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
-                                 .layoutDirection = CLAY_LEFT_TO_RIGHT}})
+                else
                 {
-                    for (int k = 0; k < std::min(st.legendCount, 4); ++k)
-                    {
-                        const Clay_Color lc{st.legendColors[k].r * 255.0f, st.legendColors[k].g * 255.0f,
-                                            st.legendColors[k].b * 255.0f, 255.0f};
-                        CLAY(CLAY_IDI("SSLegSw", k),
-                             {.layout = {.sizing = {CLAY_SIZING_FIXED(10), CLAY_SIZING_FIXED(3)}},
-                              .backgroundColor = lc}) {}
-                        const std::string shortN = shortLegendName(st.legendNames[k]);
-                        text(uiKitStr("%s", shortN.c_str()), Pal::textDim, 10);
-                    }
+                    curveActs[nCurveActs++] = {"Rerun", "Re-run GPU time-window sweep at current observer & roster",
+                                               nullptr, kUiIconRetrace, false, !st.sweepRunning, false};
                 }
-                if (st.legendCount > 4)
+                const int csvActIdx = nCurveActs;
+                curveActs[nCurveActs++] = {"Csv", "Export time-series CSV to user_data/exports/", "CSV", kUiIconExport, false, st.hasLive, false};
+                const int jsonActIdx = nCurveActs;
+                curveActs[nCurveActs++] = {"Json", "Export full snapshot & sweep JSON", "JSON", -1, false, st.hasLive, false};
+
+                PlotWidgetConfig pcfg{};
+                pcfg.idKey = "SSCurvePlotV2";
+                pcfg.zIndex = 10;
+                pcfg.fontSize = (float)fs(10);
+                pcfg.padL = std::max(38.0f, (float)fs(10) * 3.8f);
+                pcfg.padR = 10.0f;
+                pcfg.padT = 8.0f;
+                pcfg.padB = std::max(20.0f, (float)fs(10) * 2.1f);
+                pcfg.fitXMin = xMin;
+                pcfg.fitXMax = xMax;
+                pcfg.fitY0Min = 0.0;
+                pcfg.fitY0Max = (double)yMax;
+                pcfg.domainSignature = (uint64_t)(st.curveMode * 16 + st.xAxisMode * 4 + st.curveMetric + 1);
+                pcfg.xFmt = useSunX ? UIPlotTickFmt::Deg : (st.curveMode == 3 ? UIPlotTickFmt::LocalSolar : UIPlotTickFmt::UtcTime);
+                pcfg.y0Fmt = (st.curveMetric == 0) ? UIPlotTickFmt::Integer
+                                                   : (st.curveMetric == 1 ? UIPlotTickFmt::AutoNumber : UIPlotTickFmt::Percent);
+                pcfg.allowZoomX = !st.curvePlotState.series.empty();
+                pcfg.allowZoomY = !st.curvePlotState.series.empty();
+                pcfg.showZoomControls = !st.curvePlotState.series.empty();
+                pcfg.showLegend = !st.curvePlotState.series.empty();
+                pcfg.emptyMessage = (st.curveMode == 0)
+                                        ? "Advance time or switch to Night / 24h / Solstices"
+                                        : "Sweeping GPU orbits...";
+                pcfg.icons = plotWidgetIcons();
+                pcfg.cornerActions = curveActs;
+                pcfg.cornerActionCount = nCurveActs;
+                pcfg.onButtonInteract = [this](bool h, bool pressed) { sndClick(h, pressed); };
+
+                buildPlotWidget(inp, ui, st.curvePlotState, pcfg);
+
+                if (st.curveMode == 0)
                 {
-                    CLAY(CLAY_ID("SSCurveLegend2"),
-                         {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)},
-                                     .childGap = 8,
-                                     .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
-                                     .layoutDirection = CLAY_LEFT_TO_RIGHT}})
-                    {
-                        for (int k = 4; k < st.legendCount; ++k)
-                        {
-                            const Clay_Color lc{st.legendColors[k].r * 255.0f, st.legendColors[k].g * 255.0f,
-                                                st.legendColors[k].b * 255.0f, 255.0f};
-                            CLAY(CLAY_IDI("SSLegSw", k),
-                                 {.layout = {.sizing = {CLAY_SIZING_FIXED(10), CLAY_SIZING_FIXED(3)}},
-                                  .backgroundColor = lc}) {}
-                            const std::string shortN = shortLegendName(st.legendNames[k]);
-                            text(uiKitStr("%s", shortN.c_str()), Pal::textDim, 10);
-                        }
-                    }
+                    if (curveActs[0].clicked) st.liveRecording = !st.liveRecording;
+                    if (curveActs[1].clicked) { st.liveTape.clear(); st.lastTapeSimT = -1e300; }
                 }
-                text(st.curveMode == 0
-                         ? uiKitStr("Live tape: %d pts | Shading: Day / Civil(-6d) / Naut(-12d) / Astro(-18d)",
-                                    (int)st.liveTape.size())
-                         : uiKitStr("%s | Shading: Day / Civil / Naut / Astro", st.sweepLabel.c_str()),
-                     Pal::textHint, 10);
+                else if (curveActs[0].clicked)
+                {
+                    satStatsStartSweep(st.curveMode);
+                }
+                if (curveActs[csvActIdx].clicked)  doCsv = true;
+                if (curveActs[jsonActIdx].clicked) doJson = true;
             }
 
-            // ── Tab 2: Magnitude Distribution, Sky Zones & Instrument Contamination ──────
+            // ── Tab 2: Magnitude Distribution, Sky Zones & Instruments ───────────────────
             else
             {
                 CLAY(CLAY_ID("SSDistScroll"),
                      {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_GROW(0)},
-                                 .childGap = 5,
+                                 .padding = {0, 8, 0, 0},
+                                 .childGap = 8,
                                  .layoutDirection = CLAY_TOP_TO_BOTTOM},
                       .clip = {.vertical = true, .childOffset = Clay_GetScrollOffset()}})
                 {
                 CLAY(CLAY_ID("SSDistBar"),
                      {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)},
-                                 .childGap = 4,
+                                 .childGap = 8,
                                  .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
                                  .layoutDirection = CLAY_LEFT_TO_RIGHT}})
                 {
-                    text("Mag Curve:", Pal::textDim, 11);
-                    if (uiButton(inp, ui, "SSDM", 0, "Cumulative (CDF)", "Total satellites brighter than or equal to mag M",
-                                 st.distMode == 0))
-                        st.distMode = 0;
-                    if (uiButton(inp, ui, "SSDM", 1, "Histogram", "Satellites per 0.5-mag bin", st.distMode == 1))
-                        st.distMode = 1;
+                    constexpr const char *kDistLbl[2] = {"Cumulative", "Histogram"};
+                    constexpr const char *kDistTip[2] = {
+                        "Total satellites brighter than or equal to mag M",
+                        "Satellites per 0.5-mag bin"
+                    };
+                    if (int dm = uiSegmented(inp, ui, "SSDMSeg", kDistLbl, kDistTip, 2, st.distMode); dm >= 0)
+                        st.distMode = dm;
                     CLAY(CLAY_ID("SSDMSp"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(1)}}}) {}
-                    text("Amber: thresh | Red: IAU 7.0", Pal::textHint, 10);
+                    CLAY_TEXT(csS(uiKitStr("Diffuse +%.1f%% (%.0f ucd/m2)", liveM.nsbPct, liveM.nsbUcdM2)),
+                              CLAY_TEXT_CONFIG({.textColor = Pal::textDim, .fontId = ui.tabularFontId(),
+                                                .fontSize = fs(10), .wrapMode = CLAY_TEXT_WRAP_NONE}));
                 }
 
-                // Mag distribution plot (bins 0..30: -3.5 to +11.5)
-                const Clay_ElementId dPlotId = CLAY_ID("SSDistPlot");
-                const Clay_ElementData dpd = Clay_GetElementData(dPlotId);
-                const float dpW = dpd.found ? dpd.boundingBox.width : 360.0f;
-                const float dpH = dpd.found ? dpd.boundingBox.height : 108.0f;
-
+                // Build generalized distribution plot with draggable threshold line & IAU 7.0 line.
                 constexpr int kShowBins = 31; // -3.5 .. +11.5
                 float dMax = 5.0f;
                 for (int b = 0; b < kShowBins; ++b)
@@ -2320,246 +2205,170 @@ void SatelliteSim::buildSatStatsWindow(const UIInput &inp, UIRenderer &ui)
                     const float v = (st.distMode == 0) ? (float)liveM.magCdf[b] : (float)liveM.magHist[b];
                     dMax = std::max(dMax, v);
                     if (st.hasBaseline)
-                    {
-                        const float bv = (st.distMode == 0) ? (float)baseM.magCdf[b] : (float)baseM.magHist[b];
-                        dMax = std::max(dMax, bv);
-                    }
+                        dMax = std::max(dMax, (st.distMode == 0) ? (float)baseM.magCdf[b] : (float)baseM.magHist[b]);
                 }
                 dMax *= 1.12f;
 
-                st.distQuads.clear();
-                for (int g = 1; g <= 3; ++g)
-                    st.distQuads.push_back({0.0f, dpH * (float)g / 4.0f, dpW, 1.0f, {1.0f, 1.0f, 1.0f, 0.08f}});
+                st.distPlotState.bands.clear();
+                st.distPlotState.refLines.clear();
+                st.distPlotState.series.clear();
 
-                // Histogram bars when in histogram mode
-                if (st.distMode == 1 && st.hasLive && dpW > 10.0f)
-                {
-                    const float bw = dpW / (float)kShowBins;
-                    const int maxBin = magThresholdMaxBin(st.magThresh);
-                    for (int b = 0; b < kShowBins; ++b)
-                    {
-                        const float frac = std::clamp((float)liveM.magHist[b] / dMax, 0.0f, 1.0f);
-                        const float bh = frac * dpH;
-                        if (bh >= 0.5f)
-                        {
-                            glm::vec4 col = (b <= maxBin) ? glm::vec4(0.35f, 0.80f, 1.00f, 0.72f)
-                                                          : glm::vec4(0.45f, 0.48f, 0.56f, 0.42f);
-                            st.distQuads.push_back({(float)b * bw + 1.0f, dpH - bh, std::max(1.0f, bw - 2.0f), bh, col});
-                        }
-                    }
-                }
-
-                // Vertical markers: active threshold (amber) and IAU mag 7.0 (red)
-                auto vMark = [&](float magVal, glm::vec4 col) {
-                    const float nx = std::clamp((magVal - kMagBinMin) / (float)(kShowBins - 1) / kMagBinStep, 0.0f, 1.0f);
-                    st.distQuads.push_back({nx * dpW, 0.0f, 1.5f, dpH, col});
-                };
-                vMark(7.0f, {0.95f, 0.28f, 0.25f, 0.75f});
-                vMark(st.magThresh, {1.00f, 0.78f, 0.25f, 0.90f});
-
-                st.distBlock.quads = st.distQuads.data();
-                st.distBlock.quadCount = (int)st.distQuads.size();
-                st.distBlock.runs = nullptr;
-                st.distBlock.runCount = 0;
-
-                int dsCount = 0;
-                if (st.distMode == 0 && st.hasLive)
+                if (st.hasLive)
                 {
                     st.distX[0].clear();
                     st.distY[0].clear();
                     for (int b = 0; b < kShowBins; ++b)
                     {
-                        st.distX[0].push_back((float)b / (float)(kShowBins - 1));
-                        st.distY[0].push_back(std::clamp((float)liveM.magCdf[b] / dMax, 0.0f, 1.0f));
+                        st.distX[0].push_back((double)kMagBinMin + (double)b * (double)kMagBinStep);
+                        st.distY[0].push_back((st.distMode == 0) ? (float)liveM.magCdf[b] : (float)liveM.magHist[b]);
                     }
-                    st.distSeries[0] = {st.distX[0].data(), st.distY[0].data(), (int)st.distX[0].size(),
-                                        {0.38f, 0.84f, 1.00f, 0.95f}, 2.2f};
-                    dsCount = 1;
-                    if (st.hasBaseline)
+                    UIPlotSeriesV2 s0{};
+                    s0.x = st.distX[0].data();
+                    s0.y = st.distY[0].data();
+                    s0.count = kShowBins;
+                    s0.name = (st.distMode == 0) ? "Cumulative" : "Per 0.5 mag";
+                    s0.color = {0.38f, 0.84f, 1.00f, st.distMode == 0 ? 0.96f : 0.78f};
+                    s0.barDimColor = {0.45f, 0.48f, 0.56f, 0.38f};
+                    s0.barSplitX = (double)st.magThresh + 0.01;
+                    s0.barWidthData = kMagBinStep;
+                    s0.thickness = 2.0f;
+                    s0.fillAlpha = (st.distMode == 0) ? 0.16f : 0.0f;
+                    s0.style = (st.distMode == 0) ? UIPlotSeriesStyle::Line : UIPlotSeriesStyle::Bars;
+                    st.distPlotState.series.push_back(s0);
+
+                    if (st.hasBaseline && st.distMode == 0)
                     {
-                        st.distX[1].clear();
+                        st.distX[1] = st.distX[0];
                         st.distY[1].clear();
                         for (int b = 0; b < kShowBins; ++b)
-                        {
-                            st.distX[1].push_back((float)b / (float)(kShowBins - 1));
-                            st.distY[1].push_back(std::clamp((float)baseM.magCdf[b] / dMax, 0.0f, 1.0f));
-                        }
-                        st.distSeries[1] = {st.distX[1].data(), st.distY[1].data(), (int)st.distX[1].size(),
-                                            {0.72f, 0.72f, 0.78f, 0.55f}, 1.4f};
-                        dsCount = 2;
-                    }
-                }
-                st.distPlot.series = st.distSeries;
-                st.distPlot.seriesCount = dsCount;
-
-                // Plot row
-                CLAY(CLAY_ID("SSDistPlotRow"),
-                     {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(112)},
-                                 .childGap = 4,
-                                 .layoutDirection = CLAY_LEFT_TO_RIGHT}})
-                {
-                    CLAY(CLAY_ID("SSDistYCol"),
-                         {.layout = {.sizing = {CLAY_SIZING_FIXED(38), CLAY_SIZING_GROW(0)},
-                                     .childAlignment = {.x = CLAY_ALIGN_X_RIGHT},
-                                     .layoutDirection = CLAY_TOP_TO_BOTTOM}})
-                    {
-                        for (int k = 0; k < 5; ++k)
-                        {
-                            std::snprintf(st.distYTickBuf[k], sizeof(st.distYTickBuf[k]), "%.0f",
-                                          dMax * (float)(4 - k) / 4.0f);
-                            text(st.distYTickBuf[k], Pal::textDim, 10);
-                            if (k < 4)
-                                CLAY(CLAY_IDI("SSDYSp", k), {.layout = {.sizing = {CLAY_SIZING_FIXED(1), CLAY_SIZING_GROW(0)}}}) {}
-                        }
-                    }
-                    CLAY(CLAY_ID("SSDistFrame"),
-                         {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_GROW(0)},
-                                     .padding = {1, 1, 1, 1}},
-                          .backgroundColor = Pal::plotBg,
-                          .cornerRadius = CLAY_CORNER_RADIUS(4),
-                          .border = {.color = Pal::cardBorder, .width = CLAY_BORDER_ALL(1)}})
-                    {
-                        CLAY(dPlotId,
-                             {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_GROW(0)}},
-                              .custom = {.customData = &st.distBlock}})
-                        {
-                            if (st.distPlot.seriesCount > 0)
-                            {
-                                CLAY(CLAY_ID("SSDistLine"),
-                                     {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_GROW(0)}},
-                                      .custom = {.customData = &st.distPlot}}) {}
-                            }
-                        }
-                    }
-                }
-                CLAY(CLAY_ID("SSDistXRow"),
-                     {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)},
-                                 .padding = {42, 0, 0, 0},
-                                 .layoutDirection = CLAY_LEFT_TO_RIGHT}})
-                {
-                    constexpr const char *kMagX[6] = {"-3.5", "-0.5", "2.5", "5.5", "8.5", "11.5"};
-                    for (int k = 0; k < 6; ++k)
-                    {
-                        text(kMagX[k], Pal::textDim, 10);
-                        if (k < 5)
-                            CLAY(CLAY_IDI("SSDXSp", k), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(1)}}}) {}
+                            st.distY[1].push_back((float)baseM.magCdf[b]);
+                        UIPlotSeriesV2 sb{};
+                        sb.x = st.distX[1].data();
+                        sb.y = st.distY[1].data();
+                        sb.count = kShowBins;
+                        sb.name = "Baseline";
+                        sb.color = {0.72f, 0.74f, 0.82f, 0.65f};
+                        sb.thickness = 1.4f;
+                        sb.dashPeriodPx = 7.0f;
+                        st.distPlotState.series.push_back(sb);
                     }
                 }
 
-                // Sky-Zone Elevation Breakdown (0-20 / 20-45 / 45-90 deg)
-                uiSection("SSSecZones", 0, "SKY-ZONE ELEVATION BREAKDOWN");
+                // Inline-labeled reference lines (amber threshold line is directly draggable!).
+                std::snprintf(st.threshTagBuf, sizeof(st.threshTagBuf), "Thresh %.1f", st.magThresh);
+                st.distPlotState.refLines.push_back({7.0, {0.95f, 0.30f, 0.28f, 0.80f}, 1.3f, 6.0f, "IAU 7.0", 0, false, false, false});
+                st.distPlotState.refLines.push_back({(double)st.magThresh, {1.00f, 0.78f, 0.28f, 0.92f}, 1.6f, 0.0f, st.threshTagBuf, 0, false, true, false});
+
+                PlotCornerAction distActs[2] = {
+                    {"Csv",  "Export snapshot CSV",  "CSV",  kUiIconExport, false, st.hasLive, false},
+                    {"Json", "Export snapshot JSON", "JSON", -1,            false, st.hasLive, false},
+                };
+                PlotWidgetConfig dcfg{};
+                dcfg.idKey = "SSDistPlotV2";
+                dcfg.zIndex = 10;
+                dcfg.fontSize = (float)fs(10);
+                dcfg.fixedHeight = std::max(140.0f, (float)fs(136));
+                dcfg.padL = std::max(38.0f, (float)fs(10) * 3.8f);
+                dcfg.padR = 10.0f;
+                dcfg.padT = 8.0f;
+                dcfg.padB = std::max(20.0f, (float)fs(10) * 2.1f);
+                dcfg.fitXMin = (double)kMagBinMin;
+                dcfg.fitXMax = (double)(kMagBinMin + (kShowBins - 1) * kMagBinStep);
+                dcfg.fitY0Min = 0.0;
+                dcfg.fitY0Max = (double)dMax;
+                dcfg.domainSignature = (uint64_t)(100 + st.distMode);
+                dcfg.xFmt = UIPlotTickFmt::Mag;
+                dcfg.y0Fmt = UIPlotTickFmt::Integer;
+                dcfg.allowZoomX = st.hasLive;
+                dcfg.allowZoomY = st.hasLive;
+                dcfg.showZoomControls = st.hasLive;
+                dcfg.showLegend = false;
+                dcfg.icons = plotWidgetIcons();
+                dcfg.cornerActions = distActs;
+                dcfg.cornerActionCount = 2;
+                dcfg.onRefDrag = [&st](int refIdx, double newPos) {
+                    if (refIdx == 1)
+                        st.magThresh = std::clamp((float)std::round(newPos * 2.0) * 0.5f, -3.5f, 11.5f);
+                };
+                dcfg.onButtonInteract = [this](bool h, bool pressed) { sndClick(h, pressed); };
+
+                buildPlotWidget(inp, ui, st.distPlotState, dcfg);
+                if (distActs[0].clicked) doCsv = true;
+                if (distActs[1].clicked) doJson = true;
+
+                // Standardized Sky-Zone Elevation Table (replaces loud ALL-CAPS section + hand-built rows)
                 const uint32_t zTot = std::max(1u, liveM.zoneCounts[0] + liveM.zoneCounts[1] + liveM.zoneCounts[2]);
+                const UITableColumn zCols[3] = {
+                    {"Sky Zone", 0.0f, false, false, false},
+                    {"Count", (float)fs(10) * 4.8f, true, true, false},
+                    {"Share", (float)fs(10) * 4.4f, true, true, false},
+                };
+                uiTableHeader(inp, ui, "SSZoneHdr", zCols, 3);
                 constexpr const char *kZoneNames[3] = {"Horizon (0-20d)", "Mid-sky (20-45d)", "Zenith (45-90d)"};
                 constexpr Clay_Color kZoneCols[3] = {
-                    {235, 145, 70, 220}, {95, 195, 255, 220}, {120, 230, 150, 220}};
+                    {235, 145, 70, 175}, {95, 195, 255, 175}, {120, 230, 150, 175}};
                 for (int z = 0; z < 3; ++z)
                 {
                     const float frac = (float)liveM.zoneCounts[z] / (float)zTot;
-                    CLAY(CLAY_IDI("SSZoneRow", z),
-                         {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)},
-                                     .childGap = 6,
-                                     .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
-                                     .layoutDirection = CLAY_LEFT_TO_RIGHT}})
-                    {
-                        CLAY(CLAY_IDI("SSZoneLbl", z), {.layout = {.sizing = {CLAY_SIZING_FIXED(112), CLAY_SIZING_FIT(0)}}})
-                        { text(kZoneNames[z], Pal::textDim, 10); }
-                        CLAY(CLAY_IDI("SSZoneTrack", z),
-                             {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(8)},
-                                         .layoutDirection = CLAY_LEFT_TO_RIGHT},
-                              .backgroundColor = Pal::trackBg,
-                              .cornerRadius = CLAY_CORNER_RADIUS(2)})
-                        {
-                            if (frac > 0.002f)
-                            {
-                                CLAY(CLAY_IDI("SSZoneFill", z),
-                                     {.layout = {.sizing = {CLAY_SIZING_PERCENT(frac), CLAY_SIZING_FIXED(8)}},
-                                      .backgroundColor = kZoneCols[z],
-                                      .cornerRadius = CLAY_CORNER_RADIUS(2)}) {}
-                            }
-                        }
-                        CLAY(CLAY_IDI("SSZoneVal", z),
-                             {.layout = {.sizing = {CLAY_SIZING_FIXED(76), CLAY_SIZING_FIT(0)},
-                                         .childAlignment = {.x = CLAY_ALIGN_X_RIGHT}}})
-                        { text(uiKitStr("%u (%.0f%%)", liveM.zoneCounts[z], frac * 100.0f), Pal::volValue, 10); }
-                    }
+                    UITableCell zCells[3] = {
+                        {kZoneNames[z], Pal::textPrimary, frac, kZoneCols[z], false},
+                        {uiKitStr("%u", liveM.zoneCounts[z]), Pal::volValue, -1.0f, {}, false},
+                        {uiKitStr("%.0f%%", frac * 100.0f), Pal::textDim, -1.0f, {}, true},
+                    };
+                    uiTableRow(inp, ui, "SSZoneRow", z, zCols, zCells, 3);
                 }
 
-                // Diffuse NSB & Instrument Contamination Summary
-                uiSection("SSSecInst", 0, "OBSERVATORY & IMAGING IMPACT");
-                text(uiKitStr("Diffuse: +%.1f%% NSB (%.0f ucd/m2) | Fog >=6: +%.2f%%",
-                              liveM.nsbPct, liveM.nsbUcdM2, liveM.nsbFaintPct),
-                     Pal::textDim, 10);
-
+                // Standardized Observatory & Imaging Impact Table (clickable rows select active instrument)
+                const UITableColumn iCols[4] = {
+                    {"Instrument", 0.0f, false, false, false},
+                    {"FOV / Exp", (float)fs(10) * 7.6f, true, true, false},
+                    {"Trails",    (float)fs(10) * 5.2f, true, true, false},
+                    {"Hit %",     (float)fs(10) * 4.8f, true, true, false},
+                };
+                uiTableHeader(inp, ui, "SSInstHdr", iCols, 4);
                 for (int k = 0; k < 4; ++k)
                 {
-                    CLAY(CLAY_IDI("SSInstRow", k),
-                         {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)},
-                                     .padding = {4, 4, 2, 2},
-                                     .childGap = 6,
-                                     .layoutDirection = CLAY_LEFT_TO_RIGHT},
-                          .backgroundColor = (st.instIdx == k) ? Pal::cardBgSel : ((k & 1) ? Pal::rowStripe : Clay_Color{0, 0, 0, 0}),
-                          .cornerRadius = CLAY_CORNER_RADIUS(3)})
-                    {
-                        const bool h = Clay_Hovered();
-                        uiHovRoll(0x55300000u + (uint32_t)k, h);
-                        sndClick(h, inp.lmbPressed);
-                        if (h && inp.lmbPressed)
-                            st.instIdx = k;
-                        CLAY(CLAY_IDI("SSInstN", k), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)}}})
-                        { text(kInstruments[k].name, Pal::textPrimary, 10); }
-                        CLAY(CLAY_IDI("SSInstSpec", k), {.layout = {.sizing = {CLAY_SIZING_FIXED(84), CLAY_SIZING_FIT(0)}}})
-                        { text(uiKitStr("%.1fd / %.0fs", kInstruments[k].fovDeg, kInstruments[k].exposureS), Pal::textDim, 10); }
-                        CLAY(CLAY_IDI("SSInstTr", k), {.layout = {.sizing = {CLAY_SIZING_FIXED(62), CLAY_SIZING_FIT(0)}, .childAlignment = {.x = CLAY_ALIGN_X_RIGHT}}})
-                        { text(uiKitStr("%.2f tr", liveM.trailsPerExp[k]), Pal::volValue, 10); }
-                        CLAY(CLAY_IDI("SSInstPr", k), {.layout = {.sizing = {CLAY_SIZING_FIXED(54), CLAY_SIZING_FIT(0)}, .childAlignment = {.x = CLAY_ALIGN_X_RIGHT}}})
-                        {
-                            const double pct = liveM.contamProb[k] * 100.0;
-                            text(uiKitStr("%.0f%% hit", pct), pct >= 50.0 ? Pal::textWarn : Pal::textOk, 10);
-                        }
-                    }
+                    const double pct = liveM.contamProb[k] * 100.0;
+                    UITableCell iCells[4] = {
+                        {kInstruments[k].name, Pal::textPrimary, -1.0f, {}, false},
+                        {uiKitStr("%.1fd / %.0fs", kInstruments[k].fovDeg, kInstruments[k].exposureS), Pal::textDim, -1.0f, {}, true},
+                        {uiKitStr("%.2f", liveM.trailsPerExp[k]), Pal::volValue, -1.0f, {}, false},
+                        {uiKitStr("%.0f%%", pct), pct >= 50.0 ? Pal::textWarn : Pal::textOk, -1.0f, {}, false},
+                    };
+                    UITableRowOpts iro{};
+                    iro.selected = (st.instIdx == k);
+                    iro.clickable = true;
+                    iro.tip = "Click to make this the active instrument in the summary strip & curves";
+                    if (uiTableRow(inp, ui, "SSInstRow", k, iCols, iCells, 4, &iro))
+                        st.instIdx = k;
                 }
                 } // SSDistScroll
+                ui.scrollbar(CLAY_ID("SSDistScroll"));
             }
 
-            // ── Footer: CSV / JSON Export Bar ────────────────────────────────────────────
-            CLAY(CLAY_ID("SatStatsFooter"),
-                 {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)},
-                             .padding = {0, 0, 4, 0},
-                             .childGap = 6,
-                             .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
-                             .layoutDirection = CLAY_LEFT_TO_RIGHT},
-                  .border = {.color = Pal::divider, .width = {.top = 1}}})
+            // Quiet status line only when an export message or pinned baseline note is present.
+            if (!st.exportMsg.empty() || st.hasBaseline)
             {
-                if (uiButton(inp, ui, "SSExpCsv", 0, "Export CSV",
-                             "Write time-series / snapshot CSV to user_data/exports/", false, st.hasLive))
+                CLAY(CLAY_ID("SatStatsNote"),
+                     {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)},
+                                 .childGap = 8,
+                                 .layoutDirection = CLAY_LEFT_TO_RIGHT}})
                 {
-                    std::string p, e;
-                    st.exportOk = satStatsExportCsv(p, e);
-                    st.exportMsg = st.exportOk
-                                       ? ("Saved exports/" + std::filesystem::path(p).filename().string())
-                                       : e;
-                }
-                if (uiButton(inp, ui, "SSExpJson", 0, "Export JSON",
-                             "Write full provenance snapshot, histograms, and curve JSON to user_data/exports/", false,
-                             st.hasLive))
-                {
-                    std::string p, e;
-                    st.exportOk = satStatsExportJson(p, e);
-                    st.exportMsg = st.exportOk
-                                       ? ("Saved exports/" + std::filesystem::path(p).filename().string())
-                                       : e;
-                }
-                if (!st.exportMsg.empty())
-                {
-                    std::string em = st.exportMsg;
-                    if (em.size() > 32) em = em.substr(0, 29) + "...";
-                    text(uiKitStr("%s", em.c_str()), st.exportOk ? Pal::textOk : Pal::textWarn, 10);
-                }
-                else if (st.hasBaseline)
-                {
-                    text(uiKitStr("%s", st.baselineLabel.c_str()), Pal::textDim, 10);
+                    if (!st.exportMsg.empty())
+                    {
+                        std::string em = st.exportMsg;
+                        if (em.size() > 54) em = em.substr(0, 51) + "...";
+                        text(uiKitStr("%s", em.c_str()), st.exportOk ? Pal::textOk : Pal::textWarn, 10);
+                    }
+                    else if (st.hasBaseline)
+                    {
+                        text(uiKitStr("%s", st.baselineLabel.c_str()), Pal::textDim, 10);
+                    }
                 }
             }
             } // SatStatsBody
         });
+
+    if (doCsv)  triggerExportCsv();
+    if (doJson) triggerExportJson();
 }
