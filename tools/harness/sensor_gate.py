@@ -12,6 +12,11 @@ them with values worked out here, by hand formulas that share no code with the a
   satellite   a streak's summed electrons = the hand value of its mean magnitude x T                  (3 %)
               and its length = its angular rate x T                                                   (1 px)
   crossing    a 30 s frame a satellite crosses: the image's electrons = the truth list's             (3 %)
+  sky colour  (photo-mode.md "The sky's colour") the V level at a dark site and in Phoenix = the hand value of
+              `stars skymag` (0.05 %); the dark zenith's B-V, R-V, I-V and the colour lens's R, G, B there and in
+              Phoenix = sky_spectra.py's integration of the same spectra (0.01 mag, 0.5 %); the natural sky's
+              colours inside Patat 2003 / Benn & Ellison 1998 (+-0.1 mag); the scene render's zenith R/G, B/G in
+              Phoenix = the model's (10 %)
 
     python tools/harness/sensor_gate.py                    # launch, measure, print; exit 1 on a failure
     python tools/harness/sensor_gate.py --run <run dir>    # measure an existing run again (no launch)
@@ -80,6 +85,60 @@ sensor expose
 sensor sats n=200
 sensor stats
 sensor png file=gate_crossing
+# 7: the sky's colour (photo-mode.md "The sky's colour"), the flat model sky at the zenith: a dark site through V, B, R,
+# I on the SCT and through the colour lens; then a city (Phoenix) through both, then the scene render there
+sensor star clear
+observer lat=19.82 lon=-155.47 alt=4200
+time set 2026-12-09T10:30:00Z
+time pause
+wait settle
+wait 120
+sensor use sct8 mode=window filter=V
+sensor point az=0 alt=90
+sensor set track=equatorial extinction=0 sky=model stars=0 planets=0 sats=0 bg=1 seeing=2 t=10 substep=0.5 scene=0 nebulae=0 underlay=0
+stars skymag az=0 el=90
+sensor expose
+sensor stats
+sensor state
+sensor set filter=B
+sensor expose
+sensor stats
+sensor state
+sensor set filter=R
+sensor expose
+sensor stats
+sensor state
+sensor set filter=I
+sensor expose
+sensor stats
+sensor state
+sensor set filter=none
+sensor use landscape mode=binned bin=4
+sensor point az=0 alt=90
+sensor set track=equatorial extinction=0 sky=model stars=0 planets=0 sats=0 bg=1 t=10 substep=0.5 scene=0 nebulae=0 underlay=0
+sensor expose
+sensor stats
+sensor state
+observer lat=33.45 lon=-112.07 agl=10
+time set 2026-12-09T08:00:00Z
+wait settle
+wait 120
+wait 120
+stars skymag az=0 el=90
+sensor expose
+sensor stats
+sensor state
+sensor use sct8 mode=window
+sensor point az=0 alt=90
+sensor set track=equatorial extinction=0 sky=model stars=0 planets=0 sats=0 bg=1 t=10 substep=0.5 scene=0 nebulae=0 underlay=0
+sensor expose
+sensor stats
+sensor use landscape mode=binned bin=4
+sensor point az=0 alt=90
+sensor set scene=1 scenemw=0 scenezod=0 sky=model bg=1
+sensor expose
+sensor state
+sensor set scene=0
 """
 
 # The hand values (plan 3.1): Bessell (1979) V zero point and the 8-inch SCT of the worked check.
@@ -228,7 +287,95 @@ def measure(run):
             (tot / truth - 1.0) * 100.0, 3.0, "%")
     else:
         rows.append({"check": "crossing 30 s", "pass": False, "note": "no satellite crossed the frame"})
+    sky_colour_rows(nth, row, rows)
     return rows, bad
+
+
+# The natural sky's broadband colours at two dark sites (zenith, dark time): Patat 2003, A&A 400, 1183, Table 4
+# (Paranal: U 22.28, B 22.64, V 21.61, R 20.87, I 19.71) and Benn & Ellison 1998, La Palma Tech. Note 115 (U 22.0,
+# B 22.7, V 21.9, R 21.0, I 20.0). The model's natural term must fall inside their range, widened by 0.1 mag.
+NATURAL_COLOURS = {"B": (0.80, 1.03), "R": (-0.90, -0.74), "I": (-1.90, -1.90)}   # m_band - m_V
+COLOUR_TOL = 0.01        # mag: the app's band colour against sky_spectra.py's
+BAND_TOL = 0.5           # %: a colour sensor's band level against sky_spectra.py's
+SCENE_HUE_TOL = 10.0     # %: the scene render's band ratios at the zenith against the model's
+
+
+def sky_terms(sk):
+    """starSkyLum's terms (natural, city, twilight, moon, beam) from a `stars skymag` result, linear 10^(-0.4 B)."""
+    L = 10.0 ** (-0.4 * sk["sky_mag"])
+    Lp = 10.0 ** (-0.4 * 22.0)
+    moon = 10.0 ** (-0.4 * sk["moon_mag"]) if sk["moon_mag"] < 90.0 else 0.0
+    beam = L - 10.0 ** (-0.4 * sk["sky_mag_no_beams"])
+    city = Lp * sk["city_ratio"]
+    tw = max(L - Lp - city - moon - beam, 0.0)
+    return L, {"natural": Lp, "city": city, "twilight": tw, "moon": moon, "beam": beam}
+
+
+def sky_colour_rows(nth, row, rows):
+    sys.path.insert(0, HERE)
+    import sky_spectra as ss
+
+    def expected_lum(terms, band, bayer, lat, lon):
+        led, cool = ss.city_style_led(lat, lon)
+        return sum(v * ss.band_factor(ss.term_spec(t, led, cool), band, bayer) for t, v in terms.items())
+
+    def lum_of(stats, state, b=0, T=10.0):
+        return stats["background_expected_e"][b] / (state["sensor"]["instrument"]["bands"][b]["sky_e_per_px_s_mag0"] * T)
+
+    DARK, CITY = (19.82, -155.47), (33.45, -112.07)
+    sk_d, sk_c = nth("stars skymag", 1), nth("stars skymag", 2)
+    Ld, terms_d = sky_terms(sk_d)
+    Lc, terms_c = sky_terms(sk_c)
+    # 7a: V levels unchanged (the hand value of `stars skymag`, the colour is not in V)
+    for name, st, sk in (("dark site", nth("sensor stats", 4), sk_d), ("Phoenix", nth("sensor stats", 10), sk_c)):
+        bg = st["background_expected_e"][0]
+        exp = sky_rate(sk["sky_mag"]) * 10.0
+        row("sky colour: V level at the %s zenith, %.3f mag/arcsec2 (e-/px)" % (name, sk["sky_mag"]), bg, exp,
+            (bg / exp - 1.0) * 100.0, 0.05, "%")
+    # 7b: the dark site through B, R, I: the band's colour against V, app vs sky_spectra.py
+    lv = lum_of(nth("sensor stats", 4), nth("sensor state", 0))
+    for k, band in enumerate(["B", "R", "I"]):
+        lb = lum_of(nth("sensor stats", 5 + k), nth("sensor state", 1 + k))
+        app = -2.5 * math.log10(lb / lv)
+        exp = -2.5 * math.log10(expected_lum(terms_d, band, False, *DARK) / Ld)
+        row("sky colour: dark zenith %s - V (mag)" % band, app, exp, app - exp, COLOUR_TOL, "mag")
+    # 7c: the natural term's colours against the two sites' measured dark skies
+    for k, band in enumerate(["B", "R", "I"]):
+        f = nth("sensor state", 1 + k)["sensor"]["sky_colour"]["terms"]["natural"][0]
+        c = -2.5 * math.log10(f)
+        lo, hi = NATURAL_COLOURS[band]
+        mid = 0.5 * (lo + hi)
+        err = 0.0 if lo - 0.1 <= c <= hi + 0.1 else (c - mid)
+        row("sky colour: natural sky %s - V vs Patat 2003 / Benn & Ellison 1998 [%.2f, %.2f] (mag)" % (band, lo, hi),
+            c, mid, err, 1e-9, "mag")
+    # 7d: the colour lens, per band, at the dark site and in Phoenix
+    for name, st, sta, terms, place in (("dark site", nth("sensor stats", 8), nth("sensor state", 4), terms_d, DARK),
+                                        ("Phoenix", nth("sensor stats", 9), nth("sensor state", 5), terms_c, CITY)):
+        got = []
+        for b, band in enumerate(["R", "G", "B"]):
+            lb = lum_of(st, sta, b)
+            exp = expected_lum(terms, band, True, *place)
+            got.append(lb)
+            row("sky colour: %s zenith, colour lens %s (x zero-colour rate)" % (name, band), lb, exp,
+                (lb / exp - 1.0) * 100.0, BAND_TOL, "%")
+        sun = [ss.band_factor((ss.sun, []), band, True) for band in ["R", "G", "B"]]
+        bal = [got[i] / sun[i] for i in range(3)]
+        rows[-1]["daylight_balanced_rgb_g1"] = [bal[0] / bal[1], 1.0, bal[2] / bal[1]]
+        rows[-1]["lamp_mix_app"] = [sta["sensor"]["sky_colour"]["lamp_led"], sta["sensor"]["sky_colour"]["lamp_cool"]]
+        rows[-1]["lamp_mix_ref"] = list(ss.city_style_led(*place))
+    # 7e: the scene render in Phoenix: its zenith's band ratios against the model's
+    scn = nth("sensor state", 6)["sensor"].get("scene", {})
+    rate = scn.get("centre_e_per_px_s")
+    st, sta = nth("sensor stats", 9), nth("sensor state", 5)
+    model = [st["background_expected_e"][b] / 10.0 for b in range(3)]
+    if not rate or min(rate) <= 0.0:
+        rows.append({"check": "sky colour: scene render's zenith colour in Phoenix", "pass": False,
+                     "note": "no scene centre rate (status %s)" % scn.get("status")})
+    else:
+        for b, pair in ((0, "R/G"), (2, "B/G")):
+            got, exp = rate[b] / rate[1], model[b] / model[1]
+            row("sky colour: scene render, Phoenix zenith %s (electrons)" % pair, got, exp, (got / exp - 1.0) * 100.0,
+                SCENE_HUE_TOL, "%")
 
 
 def main():

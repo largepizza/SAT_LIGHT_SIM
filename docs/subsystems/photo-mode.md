@@ -392,8 +392,8 @@ Part of the subsystem notes (`docs/subsystems/`, map in `AGENTS.md` §4). Do not
 
 ### Sky background (`sensor_bg.vert` / `.frag`)
 
-- `starSkyLum(bearing, mu)` (linear `10^(-0.4 B)`) on a 33 x 21 grid over the target, at the batch's mid-time,
-  times `skyElectronsPerPxSec(0)` x the batch's seconds x cos^3 of the field angle (a flat sensor's pixel
+- `starSkyLum(bearing, mu)` (linear `10^(-0.4 B)`) in each band's colour ("The sky's colour" below) on a 33 x 21
+  grid over the target, at the batch's mid-time, times `skyElectronsPerPxSec(0)` x the batch's seconds x cos^3 of the field angle (a flat sensor's pixel
   subtends less sky off-axis), drawn additively as interpolated triangles. Below the horizon the horizon's
   value is used. `sensor set sky=<mag>` replaces the model with a set brightness.
 - `starSkyLum` reads this frame's `starSky_` terms: a stepped exposure's sky is the sky at its start.
@@ -401,6 +401,59 @@ Part of the subsystem notes (`docs/subsystems/`, map in `AGENTS.md` §4). Do not
 - The grid is drawn only when the rendered scene is not in the exposure (`scene=0`, `bg=1` with a set `sky=<mag>`,
   or a render that could not start): with the scene in, the same model is inside the render and the grid's sum is
   kept as the expected value only ("The scene in an exposure").
+
+### The sky's colour (`src/photo/SkySpectrum.*`, `tools/harness/sky_spectra.py`; 2026-12-12)
+
+- **Every `starSkyLum` term has its own spectrum** and reaches each band through it; the V levels are untouched.
+  `SatelliteSim::starSkySplit` returns the terms (natural, city, Moon, beams from `starSky_` and the beam lines of
+  `starSkyLum`; twilight = the sum less the others, so a change to the twilight term follows by itself).
+  `PhotoState::skyLumBands` = total + sum over terms of (f_term,band - 1) x term: a band whose factors are 1 (V)
+  gets `starSkyLum` exactly. Used by the flat grid, `background_expected_e`, the limit (`Sky::Limit::skyRate`, so the
+  limiting magnitudes) and the PSF noise floor (band `pb`'s own rate). A set `sky=<mag>` stays a zero-colour sky.
+- **A band factor** is 10^(-0.4 (m_band - m_V)) of the term's spectrum, each magnitude against the band's own
+  zero-colour reference (Vega's photon spectrum through the Bessell zero points for the Vega bands, a flat f_nu for
+  g, r), integrated on a 1-nm grid (300-1100 nm) through `bandResponse` (the colour sensor's R / G / B curves when
+  `bayer`). Mono V (and a mono "G") is exactly 1. `PhotoState::skyColourRefresh` keeps the factors per instrument
+  bands and per 0.25-degree place; `sensor state` -> `sky_colour` (`terms`, `sun`, `lamp_led`, `lamp_cool`).
+- **The spectra** (photons per nm; sources as cited in `SkySpectrum.cpp`):
+  - natural: zodiacal light + starlight as a solar spectrum, 0.10 photons s^-1 m^-2 nm^-1 arcsec^-2 at 550 nm (about
+    half of B and V, Noll et al. 2012 A&A 543 A92 Sect. 3.3); the airglow continuum (their Table 2: 0.080 at 543 nm;
+    the shape elsewhere assumed); the airglow lines at their Table 2 means (solar cycles 19-23): [OI] 557.7 190 R,
+    Na D 43 R, [OI] 630.0 + 636.4 190 R (3:1), O2 864.5 320 R, OH (6-1)..(6-2) 3200 R (split by band as assumed) +
+    (7-3) 882 nm 1100 R. Its colours B-V 0.79, V-R 0.80, V-I 1.83 against Patat 2003 (Paranal: 1.03, 0.74, 1.90) and
+    Benn & Ellison 1998 (La Palma: 0.80, 0.90, 1.90); its own V (21.64) is not used.
+  - city: the eye view's lamp mix at the observer (`lampMixAt`: `cityStyleWeights` + `kCsLamp` at the regional mean,
+    density 0.5: LED share 0.725 + the style's offset, clamped) as luminance shares of high-pressure sodium (the
+    self-reversed D band + 568.8 / 615.4 / 498.3 / 466.7 / 819.5 nm lines), 4000 K and 5000 K phosphor LEDs (pump +
+    phosphor, fitted to the Planckian locus in the colour bands) and a 4200 K metal halide; x the air's scattering,
+    0.5 lambda^-4 + 0.5 lambda^-1.3 at 550 nm (assumed: Rayleigh and aerosol about equal for a city's zenith).
+  - twilight: the Sun x lambda^-4 x the Chappuis band (5.2e-21 cm^2 at 602 nm, sigma 55 nm) through 300 DU at an
+    ozone air mass of 10 (assumed): B-V -0.61. Its V level is starSkyLum's (refit elsewhere).
+  - Moon: the Sun reddened by the lunar albedo (B-V 0.92) x the same scattering: B-V 0.17. Beams: the Sun x it.
+- **Daylight-balanced colours** (colour lens R : G : B over the Sun's, G = 1): natural 1.35 : 1 : 0.80 (warm, red
+  airglow and OH); Phoenix's skyglow (LED share 0.78) 0.97 : 1 : 1.05, its zenith (17.23 mag/arcsec^2) the same;
+  Sao Paulo's (LED 0.48) 1.07 : 1 : 0.77; all sodium 1.28 : 1 : 0.20; Moon 0.81 : 1 : 1.31; twilight 0.46 : 1 : 2.3.
+- **The eye view does not agree everywhere.** Its city dome (`accumCity` x (1.0, 0.72, 0.42) in sat_sky.frag) is one
+  sodium orange (1.39 : 1 : 0.58) at every place, while its own ground lamps at Phoenix mean (1.10 : 1 : 0.88)
+  before any scattering: the sensor follows the lamps, so an LED city's skyglow is near-neutral in the sensor and
+  orange in the eye. The eye's airglow bands (green 557.7, sodium, red 630) have the right hues; their sum
+  is not the sensor's natural sky, which also holds the zodiacal light and the OH bands (red / near-infrared).
+- **The scene render** carries the same colours: `cloud.sensorSkyTint[4]` (natural, city, Moon, beams; GpuCloudParams
+  12384 -> 12448, `photoSceneSkyTint`) = f_term / f_sun per band (a mono sensor's one band in all three), and the
+  hook turns u into electrons x the Sun's factor (`sunFac`): 1 u is a white diffuser under the Sun, so everything the
+  render lights (twilight scatter, moonlit ground, the zodiacal light) now reaches a band in the Sun's colour, where
+  it was a zero-colour (Vega) source before (0.65 mag too blue in B-V for a colour sensor). Mono V: unchanged
+  (factors 1). A standalone `sensorscene render` uses the current instrument's tint (1 with no photo state).
+- **Display.** A colour frame's auto levels keep the sky's colour (`photo::colourLevels`; `autoLevels`, `liveLevels`,
+  the camera view and auto PNGs): white balance = daylight (`daylightBalance`: 1 / a Sun-coloured source's electrons
+  per band), black = one fraction k of every band's median (the sky at `kColourSkyShow` = 0.015 of the span in its
+  brightest balanced band), one span in balanced units. Black = each band's median, as before, subtracted the sky's
+  colour band by band and showed every sky grey. Mono and the rejected-light map: unchanged.
+- **Gate** (`sensor_gate.py` rows 7, 2026-12-12, all pass): V levels at a dark site (21.984) and Phoenix (17.234)
+  against the hand value of `stars skymag` within 0.0002 %; the dark zenith's B-V, R-V, I-V through the SCT's filters
+  against `sky_spectra.py` (an independent integration of the same spectra) within 0.0001 mag; the natural term's
+  colours inside the two sites' range widened by 0.1 mag; the colour lens per band at both sites within 0.002 %; the
+  scene render's zenith R/G and B/G in Phoenix against the model's within 0.02 %.
 
 ### Sky content (`SatelliteSimPhotoSky.cpp`: deep stars, fill, deep-sky objects, the limit; 2026-12-12)
 

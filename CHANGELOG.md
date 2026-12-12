@@ -40,6 +40,14 @@
 
 ### Fixed
 
+- **Photo mode: the night sky has its real colours.** The sensor drew every part of the sky background (the natural
+  sky, a city's skyglow, twilight, moonlight) in one white. Each now has its own spectrum: the natural sky's green,
+  sodium and red airglow lines and its zodiacal light make it warm; a city's skyglow takes the place's mix of sodium
+  and LED street lights (orange where sodium still dominates, near-neutral in LED-lit cities); moonlight and
+  twilight are blue. Colour frames are shown with a daylight white balance that keeps the sky's colour instead of
+  greying it out, filtered telescopes see the sky at the right brightness in each filter, and each exposure's
+  limiting magnitude uses it. The rendered scene's colours (twilight, moonlit ground) are now taken in the Sun's
+  colour rather than a white star's.
 - **Fast-moving stars sit where they really are.** The star catalogue's right ascensions carried an error for stars with large proper motion (up to 16 arcseconds: Alpha Centauri, Epsilon Indi, 61 Cygni). 350 stars move by more than an arcsecond. Invisible to the eye, but it matters once you look through a telescope.
 - **A head-on collision's dust now streams the same way as its debris** (`issue_20261211_185501`). When two
   satellites met head-on, the two lobes of the glowing dust were drawn almost at right angles to the line the pieces

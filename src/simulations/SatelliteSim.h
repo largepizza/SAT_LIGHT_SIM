@@ -2267,8 +2267,13 @@ struct GpuCloudParams
     // a few tenths on the Sun's Fury night): added to the night sky light on the clouds, ground and sea. w (2026-11-30): the
     // far share the v2 march thins every cloud but the storms by (cloudFarKeep, clouds_v2_layers.glsl CV2_FAR_KEEP; 0 = off).
     glm::vec4 auroraLight;
+    // -- sensorSkyTint (12384 -> 12448, 2026-12-12, photo mode's sky colour): read only by sat_sky.frag -DSKY_SENSOR. Per
+    // starSkyLum term (natural, city, Moon, beams) xyz the term's colour in the current instrument's bands against the
+    // Sun's (the render's white), so the hook's u -> electrons (x the Sun's band factor) lands each band's own level;
+    // a mono instrument gets its one band's ratio in all three. 1 with no photo state (photoSceneApplyGains).
+    glm::vec4 sensorSkyTint[4];
 };
-static_assert(sizeof(GpuCloudParams) == 12384, "GpuCloudParams layout mismatch");
+static_assert(sizeof(GpuCloudParams) == 12448, "GpuCloudParams layout mismatch");
 // sat_sky_minimal.frag declares only these two at their offsets (its SPIR-V budget): keep its CloudParamsSun in step.
 static_assert(offsetof(GpuCloudParams, skyScreenH) == 528, "sat_sky_minimal.frag CloudParamsSun.skyScreenH offset");
 static_assert(offsetof(GpuCloudParams, surgeInfo) == 11168, "sat_sky_minimal.frag CloudParamsSun.surgeInfo offset");
@@ -5450,6 +5455,10 @@ private:
         glm::vec3 sunEnu{0.0f, 0.0f, 1.0f};
     } starSky_;
     float starSkyLum(float bearingRad, float mu) const;
+    // starSkyLum split into its terms (photo mode's sky colour, SatelliteSimPhotoSources.cpp; photo::SkyTerm order:
+    // natural, city, twilight, Moon, beams), same units. Twilight is what the sum leaves (starSkyLum - the others,
+    // >= 0), so the split follows any change to starSkyLum's twilight term; total = starSkyLum itself.
+    void starSkySplit(float bearingRad, float mu, float &total, float terms[5]) const;
     // The Reflect-Orbital beams' isotropic sky glow near a lit site, raw dome units: the brightest sector x 0.25 x
     // exp(-d / 12 km), d the nearest beam volume site. The stars' sky and the Milky Way's (sat_sky.frag beamSkyRatio, via
     // cloud.mwStar2.w) both take it.
@@ -10000,6 +10009,9 @@ private:
     int photoSceneFramesDone() const;                     // frames the running render has drawn
     void photoScenePoll(VulkanContext &ctx);              // every frame after photoPoll: the renders an exposure waits for
     void photoSceneApplyGains(GpuCloudParams &cp);                    // recordCompute: the CloudParams fill's last word
+    // The sky background's colour per starSkyLum term (natural, city, Moon, beams) for the sensor render: the photo state's
+    // band factors over the Sun's (SatelliteSimPhotoSceneHook.cpp); (1, 1, 1) with no photo state.
+    void photoSceneSkyTint(glm::vec4 out[4]) const;
     void recordPhotoScene(VkCommandBuffer cmd, VulkanContext &ctx);   // recordPrePass: the SKY_SENSOR draw
     void destroyPhotoScene(VkDevice device);
     harness::Status harnessSensorScene(harness::Active &a);

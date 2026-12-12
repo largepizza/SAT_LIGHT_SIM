@@ -373,6 +373,7 @@ void SatelliteSim::photoSceneApplyGains(GpuCloudParams &cp)
     const PhotoSceneState &S = *photoScene_;
     cp.whiteBalance = 0.0f;
     cp.taaJitter.x = cp.taaJitter.y = cp.taaJitter.z = 0.0f; // no jitter, no orbit grade (w: the Sun's radius, kept)
+    photoSceneSkyTint(cp.sensorSkyTint); // the background's colour per term in the instrument's bands
     if (S.rq.flags & kPhotoSceneEyeGains) return;
     const float G = S.G;
     cp.moonGain = kMoonOverSun * G;

@@ -1,0 +1,56 @@
+#pragma once
+// The night sky's spectra, term by term, for photo mode's sensor (docs/subsystems/photo-mode.md, "The sky's colour").
+// No Vulkan, no app state. tools/harness/sky_spectra.py is its independent twin (the sensor gate's reference).
+//
+// SatelliteSim::starSkyLum gives the sky's brightness in V only (10^(-0.4 B), B in V mag/arcsec^2). Each of its terms
+// has its own spectrum here; a band's factor is 10^(-0.4 (m_band - m_V)) of that spectrum, each magnitude against the
+// band's zero-colour reference (Vega for the Vega bands, a flat f_nu for the AB bands g, r), so that
+//     electrons in band b = (the term's V level) x Instrument::skyElectronsPerPxSec(0, b) x factor.
+// V's factor is exactly 1: the V levels are starSkyLum's, untouched.
+
+#include "photo/Instrument.h"
+
+#include <string>
+
+namespace photo
+{
+
+enum SkyTerm : int
+{
+    kSkyNatural = 0, // zodiacal light + starlight + airglow (continuum, [OI] 557.7 / 630.0 / 636.4, Na D, OH, O2)
+    kSkyCity,        // artificial skyglow: the place's lamp mix (sodium, LEDs, metal halide), scattered by the air
+    kSkyTwilight,    // sunlight Rayleigh-scattered high up after a grazing path through the ozone (Chappuis) layer
+    kSkyMoon,        // moonlight (the Sun's spectrum reddened by the lunar albedo), scattered by the air
+    kSkyBeam,        // the Reflect-Orbital beams: sunlight, scattered by the air
+    kSkyTermCount
+};
+const char *skyTermName(int term);
+
+// A place's street-lamp mix, as the eye view's city lights draw it (sat_sky.frag cityLampColor / cityLampMean): led =
+// the LED share of the lamps (the rest high-pressure sodium), cool = the cool-white share of the LEDs (of 0.85 of
+// them; 0.15 are metal halide). Shares of the light (luminance), not of the lamp count.
+struct LampMix
+{
+    double led = 0.7, cool = 0.3;
+};
+// The mix at a place: sat_sky.frag cityStyleWeights' nine regional styles (kCsLamp x: the LED offset, y: the cool
+// share) at the regional mean (density 0.5, the per-district noise at its mean 0.5): led = 0.725 + offset.
+LampMix lampMixAt(double latDeg, double lonDeg);
+
+// The term's factor in `band` (a BandDef name; bayer = a colour sensor's filter array). Unknown band / no curve: 1.
+double skyBandFactor(int term, const std::string &band, bool bayer, const LampMix &mix);
+// The same for sunlight above the air (the scene render's white: 1 u is a white diffuser under the Sun).
+double solarBandFactor(const std::string &band, bool bayer);
+
+// A colour sensor's daylight white balance: per band 1 / the electrons a Sun-coloured source of V = 0 gives there (the
+// band's zero-colour rate x solarBandFactor), so the Sun's colour displays white, as a camera set to daylight.
+void daylightBalance(const Instrument &inst, double wb[3]);
+// Hue-keeping auto levels of a colour frame (photo-mode.md "The sky's colour"). med = each band's median (the sky), span
+// = the white - black the frame's own statistic asks for in each band, wb = daylightBalance. Black is the same fraction
+// k of every band's median and the span one span in balanced units (the largest band's), so the sky keeps its colour
+// (its brightest balanced band at kColourSkyShow of the span; k >= 0) instead of going to black band by band. Writes
+// black, white. A frame with no sky (every median <= 0) keeps black = median, white = black + span.
+constexpr double kColourSkyShow = 0.015;
+void colourLevels(const float med[3], const float span[3], const double wb[3], float black[3], float white[3]);
+
+} // namespace photo

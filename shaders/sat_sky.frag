@@ -8416,13 +8416,19 @@ void main() {
                 // ramp is switched off through its uniforms by the sensor's gain set: twilight is the rendered scatter.
                 NK_DECL(nkSen)
                 float tmS   = clamp(NK(nkSen).z / 0.5, 0.0, 1.0);
-                float bgMag = mix(kSkyMagPristine, darkSkySkyMag(dir, sunDirENU), atmFracS);
-                bgMag = moonSkyBgMag(bgMag, tmS * tmS * NK(nkSen).w * atmFracS);
-                bgMag = skyBgMagAdd(bgMag, beamSkyRatio(dir, obsEffH));
-                float bgU = pow(10.0, -0.4 * (bgMag - kSensorUMag));
+                // Term by term in u, each in its own colour (cloud.sensorSkyTint: the term's band factors over the
+                // Sun's, photo-mode.md "The sky's colour"): the natural sky, the city's part of darkSkySkyMag (its
+                // twilight ramp is off in the sensor's gain set), the Moon's 18 mag/arcsec^2 x its share, the beams'
+                // ratio to the natural sky. Their sum is the old single-magnitude chain's.
+                float natU   = pow(10.0, -0.4 * (kSkyMagPristine - kSensorUMag));
+                float ncU    = pow(10.0, -0.4 * (mix(kSkyMagPristine, darkSkySkyMag(dir, sunDirENU), atmFracS) - kSensorUMag));
+                float moonU  = tmS * tmS * NK(nkSen).w * atmFracS * pow(10.0, -0.4 * (18.0 - kSensorUMag));
+                float beamU  = beamSkyRatio(dir, obsEffH) * natU;
                 // Flag 16: the airglow is rendered (its gain calibrated to half the natural zenith sky): the model's
                 // natural sky gives that half up.
-                if ((gSensorFlags & 16) != 0) bgU -= 0.5 * atmFracS * pow(10.0, -0.4 * (kSkyMagPristine - kSensorUMag));
+                float natOwn = natU * (((gSensorFlags & 16) != 0) ? 1.0 - 0.5 * atmFracS : 1.0);
+                vec3  bgU    = cloud.sensorSkyTint[0].rgb * natOwn + cloud.sensorSkyTint[1].rgb * max(ncU - natU, 0.0)
+                             + cloud.sensorSkyTint[2].rgb * moonU + cloud.sensorSkyTint[3].rgb * beamU;
                 // Behind the clouds, but NOT dimmed by the fog / dust layer (the same allowance as the city light's,
                 // on the observer's vertical): haze of albedo ~1 under a near-uniform night sky scatters back in what
                 // it takes out of the background; only what comes from one direction (stars, the Milky Way, the
@@ -8430,7 +8436,7 @@ void main() {
                 // blue base (2 to 4e-9 u along a dark site's horizon); with it off and the background x the full
                 // transmittance, the sky fell to 0.35 x within a degree of the terrain (T 0.28 at Owens Valley).
                 float hzB = exp(kSensorHazeTau / max(abs(dot(dir, normalize(obsPos))), 0.05));
-                sU += vec3(bgU) * min(cloudB.rgb * hzB, vec3(1.0));
+                sU += bgU * min(cloudB.rgb * hzB, vec3(1.0));
             }
             if ((gSensorFlags & 4) == 0) {
                 // The Milky Way: the panorama's luminance through its anchor (kMwRefLum = kMwRefMag mag/arcsec^2, the

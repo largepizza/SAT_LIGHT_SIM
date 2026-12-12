@@ -569,21 +569,17 @@ void SatelliteSim::PhotoState::skyBegin(SatelliteSim &sim)
     Sky::Limit L;
     L.transmission = std::pow(10.0, -0.4 * atmExtinctionMag(fm.obsEci, Bm.z, 0.0, kExt));
     L.nEffPx = 4.0 * kPiP * (sigmaPx * sigmaPx + 1.0 / 12.0);
-    double lum = 0.0;
+    double lumB[3] = {0, 0, 0}; // the sky in each band's colour (skyLumBands)
     if (wantSky)
     {
-        if (!std::isnan(skyMagOverride)) lum = std::pow(10.0, -0.4 * skyMagOverride);
-        else
-        {
-            const glm::dvec3 enu(glm::dot(Bm.z, fm.ex), glm::dot(Bm.z, fm.ey), glm::dot(Bm.z, fm.ez));
-            double bearing = std::atan2(enu.x, enu.y);
-            if (bearing < 0.0) bearing += 2.0 * kPiP;
-            lum = (double)sim.starSkyLum((float)bearing, (float)std::max(enu.z, 0.0));
-        }
+        const glm::dvec3 enu(glm::dot(Bm.z, fm.ex), glm::dot(Bm.z, fm.ey), glm::dot(Bm.z, fm.ez));
+        double bearing = std::atan2(enu.x, enu.y);
+        if (bearing < 0.0) bearing += 2.0 * kPiP;
+        skyLumBands(sim, bearing, std::max(enu.z, 0.0), lumB);
     }
     for (int b = 0; b < nb; ++b)
     {
-        L.skyRate[b] = I.skyElectronsPerPxSec(0.0, b, bin) * lum;
+        L.skyRate[b] = I.skyElectronsPerPxSec(0.0, b, bin) * lumB[b];
         const double perPx = (L.skyRate[b] + I.darkEPerS * bin * bin) * T + I.readNoiseE * I.readNoiseE * bin * bin;
         L.noiseE[b] = std::sqrt(L.nEffPx * perPx);
         L.limitRate[b] = limitFraction * L.noiseE[b] / T;
