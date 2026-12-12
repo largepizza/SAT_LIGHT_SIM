@@ -142,6 +142,96 @@ Part of the subsystem notes (`docs/subsystems/`, map in `AGENTS.md` §4). Do not
 - A source that moves under 0.05 px over a batch of sub-steps is one splat carrying the whole batch's time.
 - Planets are point sources at `planetApparentMagnitude` (B-V 0.85 for all): a disc is phase 2's job.
 
+### The pupil PSF on the sensor (`SatelliteSimPhotoPsf.cpp`, `shaders/include/sensor_psf.glsl`; 2026-12-12)
+
+- **The default `PsfModel` is the pupil PSF** (`satphoto::defaultPsfModel()`): per instrument band it calls
+  `photo::buildPsf` with the instrument's pupil (`Instrument::psfOptics()`: aperture, obstruction, vanes, struts,
+  mask, aberrations, the iris as a transmission image), the band as 5 wavelengths across its width, the seeing
+  joined in quadrature with the lens blur (`blur_fwhm_um`), the binned plate scale, grid 1024 (2048 if that fails),
+  `oversample` 3, a 129-px wide kernel. A colour sensor gets three builds, one per band. `GaussianPsf` stays
+  selectable (`sensor psf model=gaussian`, `PhotoState::setPsfModel`) for an A/B.
+- **The build runs on another thread** (`std::async`), keyed on everything it depends on (instrument, binning,
+  seeing, focus, mask, spider, iris): `configure()` starts it, `refreshPsf()` takes a finished one
+  (`syncPsf(false)`), the start of an exposure and `sensor psf` wait for it (`beginPsf`, `psfWait`). Until it is in,
+  and when it fails (the log says why), instances are Gaussians. The kernels never change during an exposure.
+  Measured: `sct8` 160-170 ms, `rubin` 166 ms, `landscape` (three bands + the iris) 620 ms.
+- **Three textures and one uniform block** (`PsfGpu`, RGBA32F, rgb = the bands), one descriptor set bound as set 0
+  of the splat pipeline and set 1 of `sensor_accum.comp`. `sensor_psf.glsl` holds the whole per-pixel body
+  (`psfSplat`), so the blend path and the compute path draw every tier with the same code; `binTiles` takes each
+  instance's reach from `instReach` (the CPU mirror of `psfReach`). Texels are read with `texelFetch` and
+  interpolated in the shader: no dependence on linear filtering of float32, identical on both paths.
+- **A kernel texel is a whole pixel's share**: sample (x, y) of a library kernel is the integral of the PSF over
+  one sensor pixel whose centre is (x - centre) / 3 pixels from the star. A tap at (pixel centre - source) x 3 is
+  therefore that pixel's value at the source's own sub-pixel phase; between the three phases per axis the tap is
+  bilinear. A kernel row maps to an image row: angles (vanes, spikes) are from image +x towards image +y, DOWN,
+  and do not turn with `roll`.
+- **The tier is `GpuSensorInst::flux.a`** (32 bytes as before; `pushInst` hands the segment to `pushPsfInst`):
+  > 0 a Gaussian of that sigma; -1 **core**; -2 **wide**; <= -16 **far wings** out to (-a - 16) px.
+  - Core: F x the core kernel, with every sub-pixel phase of the texture normalised to sum 1: the instance
+    deposits exactly its electrons wherever the star sits in its pixel (the library's off-centre phases sum to
+    within the edge loss of 1). The core box holds 90 % of the real PSF, so a core-tier star's pixels are
+    1 / coreFraction too bright: the light of its unseen wings is in its core (the library's contract).
+  - Wide: F x the whole kernel out to the wide kernel's edge in TRUE fractions of the PSF
+    (coreFraction x core + wingFraction x wide, one texture, not renormalised to 1): the image is the library's
+    kernel to float32, and the star's electrons inside the wide box are F x (coreFraction + wingFraction)
+    (`sct8` at 2 arcsec: 0.9940; the other 0.60 % is beyond the box and is what the far wings draw part of).
+  - Far wings: beyond the wide box, F x halo(r) per arcsec^2 x the pixel's area + per spike F x lineDensity(u)
+    per arcsec x a Gaussian across the spike (FWHM `spikeWidthArcsec`) integrated over the pixel's width, both
+    read from a 96-entry table of ln(value) over ln(r) (a power law interpolates exactly). Zero where the wide
+    kernel already put the light, faded to zero over the last fifth of the reach. At most 12 spikes (the
+    brightest of the library's).
+- **Which tier** (`pushPsfInst`): an instance is wide when its brightest wing pixel over the exposure passes the
+  floor: `e x wingFraction x wingPeak x pile >= floor` (`psfWingFluxThreshold`'s test, in true fractions), where
+  `pile` is how many like it land on one pixel: exposure / dt for a source that stays put (`pushInst`'s new `dt`
+  argument: a batch for a tracked star, else one sub-step), at most wingLine / L for one that moves L px per
+  instance. The far wings reach the last table radius where halo + the brightest spike's ridge is above the floor.
+- **The floor is tied to the frame's noise**: `floor_sigma` (0.1, `setPsfFloor`) x sqrt((sky + dark) x exposure +
+  read noise^2) per pixel, the sky at the boresight when the exposure starts (`beginPsf`). `PsfModel::
+  wideFluxThreshold()` returns the point-source electrons at that floor.
+- **The cost is bounded by a budget** (`setPsfBudget`, 6e8 pixel x tap evaluations per exposure for the wide tier
+  and as much for the far wings), shared out per batch. Each batch's wide candidates are binned by brightness over
+  the floor; `endPsfBatch` (once per frame) raises the threshold to the smallest power of two at which a batch
+  fits its share, and a batch never spends more than twice its share. A candidate over the threshold is drawn as
+  core (its electrons all arrive: flux is conserved either way) and counted in `tiers.demoted`; far wings over
+  their share are skipped (`far_skipped`).
+- **The sweep is the midpoint rule**: n stamps along the segment, each depositing 1 / n. Flux is exact at any
+  speed (every stamp deposits its whole share). The spacing is 1.25 x sqrt(sigma^2 + 1/12) px with sigma the
+  Gaussian estimate (`Instrument::psfSigmaPx`, the smallest over the bands), the same rule as phase 1. The error
+  is only ripple along the streak at the stamp frequency: the PSF's MTF there. Diffraction is band-limited at
+  D / lambda and the spacing is 0.53 lambda / D or finer, so an optics-limited core has none; Moffat seeing leaves
+  about 3e-4 of the level; an instrument whose blur and seeing are both far under a pixel (none of the presets)
+  would show the pixel box's own side lobes, a few per cent. The far wings use stamps 0.6 spike widths apart
+  (4 px without spikes), at most 48 per instance (`pushPsfInst` splits a longer segment).
+- **The instrument table's pupil** (`data/instruments.json`, `Instrument.h`): `spider_vanes` + `vane_width_mm` +
+  `vane_rotation_deg`, `struts`, `mask`, `aberrations`, `iris_blades` + `iris_rotation_deg`. Rubin: obstruction
+  0.612 and four 50 mm struts in two parallel pairs (normals 45 / 135 deg, offsets +-400 mm, from batoid / imSim;
+  the width is inferred, the file says so). `newt8` is an 8-inch f/5 Newtonian with a 4-vane spider. `landscape`
+  and `widefield` carry 9 and 8 straight iris blades (representative: 18 and 8 sunstar spikes).
+- **Focus and masks** (`sensor psf`, `setPsfFocus` / `setPsfFocusOffset` / `setPsfMask` / `setPsfSpider` /
+  `setPsfIris`): defocus in waves RMS at 550 nm, or a focuser offset d converted as d / (16 sqrt(3) N^2 lambda);
+  a Bahtinov mask of period focal length / 150 (between D / 40 and D / 8) at 20 degrees.
+- **Known limits.** Beyond the wide kernel the library describes only a halo and straight spikes: a Bahtinov
+  mask's outer diffraction orders stop at the wide box (64 px on `sct8`) and continue as plain spikes. The tier
+  step is a photometric step: a star just under the threshold has its wing light in its core (+11 % in a small
+  aperture at coreFraction 0.90), one just over has the true profile. Far wings of a moving source are point
+  stamps, not an integral: a spike swept sideways is as smooth as its stamp spacing. The PSF is the on-axis one
+  everywhere (`buildPsfFieldSet` is not used). The lens blur is a Moffat of the seeing's shape.
+- **The gate** (`tools/harness/sensor_psf_gate.py`; `--accum compute`, `--evidence`), measured 2026-12-12, RTX 3070
+  Ti, Release:
+
+| Check | Measured | Limit |
+|---|---|---|
+| `sct8` V = 2 star at a pixel centre: core against `PsfTool render`, largest pixel difference | 6.7e-6 % of peak | 2 % |
+| ... wings: radial profile to the wide kernel's edge, worst ring | 5.2e-6 % | 20 % |
+| ... FWHM against `PsfResult::fwhmArcsec` (2.225 arcsec) | 2.245 arcsec, +0.90 % (the pixel's own width) | 3 % |
+| ... electrons in the wide box + the stated 0.599 % beyond it | -0.0000 % of 2.61478e7 | 0.5 % |
+| Centroid, bright star at a pixel centre / at a pixel corner | 2e-12 / 3e-12 px | 0.05 px |
+| Centroid, faint (core tier) star at a corner / at a centre | 3e-12 / 4e-12 px | 0.05 px |
+| Trail 40 s, 157 px per sub-step, wide tier (far wings off), image + stated beyond | -0.0018 % | 0.5 % |
+| Trail 40 s, core tier | -0.0000 % | 0.5 % |
+| `newt8` spikes: 4 found, worst angle from 0 / 90 / 180 / 270 | 0.008 deg | 1 deg |
+| `rubin` spikes: 4 found, worst angle from 45 / 135 / 225 / 315 | 0.081 deg | 1 deg |
+
 ### Satellites (`sat_orbit.comp -DSAT_STATS -DSAT_SENSOR` -> `sat_orbit_sensor.comp.spv`)
 
 - A fourth compile of `sat_orbit.comp`. It reuses the orbit set (set 0) read-only, as the stats pass does, and

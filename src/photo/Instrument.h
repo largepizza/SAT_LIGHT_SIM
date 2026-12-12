@@ -6,6 +6,8 @@
 // Units: lengths in the JSON's own (mm, um), angles in arcsec / degrees as named, areas m^2, flux in photons or
 // electrons per second. A magnitude is Vega (B, V, R, I, L) or AB (g, r), as the band table says.
 
+#include "PupilPsf.h"
+
 #include <string>
 #include <vector>
 
@@ -54,6 +56,17 @@ struct Instrument
     int spiderVanes = 0;
     double blurFwhmUm = 0.0;          // the lens's own blur at the focal plane
     double effectiveApertureMm = 0.0; // > 0: the collecting area as an unobstructed diameter
+    // The pupil, for the PSF (PupilPsf.h; photo-mode.md "The pupil PSF on the sensor"): spiderVanes radial vanes of
+    // vaneWidthMm (0: aperture / 100), the first at vaneRotationDeg; struts that need not pass through the centre
+    // (Rubin); an optional mask; aberrations (Zernike, waves RMS). irisBlades > 2 is the polygonal stop of a camera
+    // lens: a regular polygon inscribed in the aperture circle, a vertex at irisRotationDeg (its edges throw the
+    // "sunstar": 2 spikes per edge, which coincide in pairs for an even blade count).
+    double vaneWidthMm = 0.0, vaneRotationDeg = 0.0;
+    std::vector<PsfStrut> struts;
+    PsfMask mask;
+    PsfZernike aberrations;
+    int irisBlades = 0;
+    double irisRotationDeg = 0.0;
     // Sensor
     int widthPx = 1024, heightPx = 1024;
     double pixelUm = 5.0;
@@ -85,6 +98,10 @@ struct Instrument
     // Gaussian fit, sigma = 0.42 lambda / D; its first null is 1.22 lambda / D) + the lens blur, in quadrature.
     // The pixel itself is NOT in it: the splat integrates the Gaussian over each pixel's square exactly.
     double psfSigmaPx(double seeingFwhmArcsec, int b, int bin = 1) const;
+    // The pupil as photo::buildPsf takes it (the iris, if any, as a transmission image).
+    PsfOptics psfOptics() const;
+    // The lens blur as an angle on the sky, arcsec FWHM (in the pupil PSF it joins the seeing in quadrature).
+    double blurFwhmArcsec() const;
 };
 
 // Parses the table. False + err on a malformed file; an instrument with an unknown band is an error.

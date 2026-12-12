@@ -6,6 +6,7 @@
 //   SatelliteSimPhotoSources.cpp  what produces splat instances: stars, planets, test sources, satellites
 //   SatelliteSimPhotoDraw.cpp     the GPU objects, the splat / accumulate / view passes, the readback
 //   SatelliteSimPhotoHarness.cpp  the harness command `sensor`
+//   SatelliteSimPhotoPsf.cpp      the pupil PSF: its model, kernel textures, the tiers of an instance, `sensor psf`
 #pragma once
 
 #include "../Harness.h"
@@ -52,7 +53,10 @@ constexpr VkFormat kSensorFormat = VK_FORMAT_R32G32B32A32_SFLOAT; // never a hal
 struct GpuSensorInst
 {
     glm::vec4 seg;  // p0.xy, p1.xy (target pixels)
-    glm::vec4 flux; // rgb = electrons per band over the segment, a = sigma (px)
+    // rgb = electrons per band over the segment. a = how it is drawn (shaders/include/sensor_psf.glsl): > 0 a Gaussian
+    // of that sigma (px); -1 the pupil PSF's core kernel; -2 its whole kernel to the wide edge; <= -16 its far wings
+    // out to (-a - 16) px.
+    glm::vec4 flux;
 };
 static_assert(sizeof(GpuSensorInst) == 32, "GpuSensorInst layout");
 struct GpuSensorParams
@@ -261,8 +265,11 @@ struct GaussianPsf final : PsfModel
     }
     double sigmaPx() const override { return sigma; }
 };
-// The model in use (a GaussianPsf until assigned). Assign another, then PhotoState::refreshPsf() (begin calls it).
+// The model in use (defaultPsfModel() until assigned). Assign another, then PhotoState::refreshPsf() (begin calls it).
 std::shared_ptr<PsfModel> &psfModel();
+// The pupil PSF (SatelliteSimPhotoPsf.cpp): kernels from photo::buildPsf, built on another thread per instrument,
+// seeing, binning, mask and focus. PhotoState::setPsfModel("gaussian") puts the GaussianPsf back for an A/B.
+std::shared_ptr<PsfModel> defaultPsfModel();
 
 // ── Seam 3: frame complete ────────────────────────────────────────────────────────────────────────────────────────
 struct TruthStreak // one satellite's path across the target
@@ -472,7 +479,9 @@ struct SatelliteSim::PhotoState
     void begin(SatelliteSim &sim, bool liveRun);
     void addBatch(SatelliteSim &sim, const std::vector<double> &tb);
     void emit(const std::vector<satphoto::Basis> &B, const std::vector<double> &tb, const glm::dvec3 &e, const double rate[3]);
-    void pushInst(double x0, double y0, double x1, double y1, const double e[3]);
+    // dt: the time the segment covers (0 = one sub-step); the pupil PSF's tier test piles a fixed source's
+    // instances over the exposure with it.
+    void pushInst(double x0, double y0, double x1, double y1, const double e[3], double dt = 0.0);
     void addImage(const float *ePerSec, int x, int y, int w, int h, double seconds);
     bool sourcesPending(SatelliteSim &sim) const;
     struct BatchImpl;   // SourceBatch over this state (SatelliteSimPhotoSources.cpp)
@@ -482,6 +491,22 @@ struct SatelliteSim::PhotoState
     struct SatSource;
     static void registerBuiltinSources();
     void refreshPsf();  // seam 2: the model in use -> sigmaPx, psfReachPx
+    // ── The pupil PSF on the sensor (SatelliteSimPhotoPsf.cpp) ──
+    struct PsfGpu;                      // the kernel textures, their descriptor set, the tier bookkeeping
+    std::shared_ptr<PsfGpu> psfGpu;
+    VulkanContext *psfCtx = nullptr;
+    void ensurePsfGpu(VulkanContext &ctx);  // ensureGpu calls it first: the pipelines bind its set
+    void destroyPsfGpu(VkDevice device);
+    void uploadPsf(VulkanContext &ctx);
+    void syncPsf(bool wait);            // a finished build -> textures, sigmaPx, psfReachPx (wait: block for it)
+    void beginPsf(SatelliteSim &sim);   // an exposure starts: wait for the kernels, set the wings' floor, zero the counts
+    void endPsfBatch();                 // once per frame: the wide tier's threshold against its budget
+    float instReach(const satphoto::GpuSensorInst &g) const; // sensor_psf.glsl psfReach, for binTiles
+    bool pushPsfInst(double x0, double y0, double x1, double y1, const double e[3], double dt);
+    VkDescriptorSetLayout psfSetLayout() const;
+    VkDescriptorSet psfSet() const;
+    nlohmann::json psfJson() const;
+    harness::Status harnessPsf(SatelliteSim &sim, harness::Active &a); // `sensor psf ...`
     bool deliverFrame(SatelliteSim &sim, VulkanContext &ctx); // seam 3: the finished frame to frameHooks(), once
     void collectSats(SatelliteSim &sim, VulkanContext &ctx);
     void dispatchSats(SatelliteSim &sim, VkCommandBuffer cmd, VulkanContext &ctx, const SatOrbitPC &livePc,
@@ -530,4 +555,16 @@ struct SatelliteSim::PhotoState
     void stretchAuto(VulkanContext &ctx);
     void setStretch(float blackE, float whiteE);   // all bands; auto off
     void setBeta(double b);                        // the asinh stretch, clamped 0 .. 1e6
+    // The PSF (SatelliteSimPhotoPsf.cpp). Each call records a setting; the kernels follow on another thread:
+    // psfReady() polls (call it per UI frame), psfWait() and the start of an exposure block until they are in.
+    bool setPsfModel(const std::string &name);     // "pupil" (the default) | "gaussian"; false: unknown
+    void setPsfFocus(double defocusWavesRms);      // Zernike defocus, waves RMS at 550 nm, on top of the instrument's
+    void setPsfFocusOffset(double micrometres);    // a focuser offset: adds um / (16 sqrt(3) N^2 x 0.55) waves RMS
+    void setPsfMask(int kind, double rotationDeg = 0.0, double periodMm = 0.0); // -1 the instrument's, 0 none, 1 Bahtinov (period 0: focal / 150)
+    void setPsfSpider(int vanes, double widthMm = 0.0, double rotationDeg = 0.0); // -1 the instrument's; width 0: its own, or aperture / 100
+    void setPsfIris(int blades, double rotationDeg = 0.0); // -1 the instrument's, 0 a round stop
+    void setPsfFloor(double sigmas);               // wings are drawn down to this many sigma of the frame's pixel noise (0.1)
+    void setPsfBudget(double pixelTaps);           // what the wide tier and the far wings may each spend per exposure (6e8)
+    bool psfReady();                               // configure + poll: true when the kernels match the settings
+    void psfWait();                                // ... and block until they do
 };

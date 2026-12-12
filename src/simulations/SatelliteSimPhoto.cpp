@@ -126,6 +126,7 @@ void SatelliteSim::PhotoState::begin(SatelliteSim &sim, bool liveRun)
             trackingRun = 2;
     }
     refreshPsf();
+    beginPsf(sim); // waits for the pupil PSF's kernels; the wings' floor from this frame's noise
     starRates(sim);
     nSub = std::max(1, (int)std::ceil(exposureS / std::max(subStepS, 1e-4) - 1e-9));
     nextSub = 0;
@@ -278,6 +279,7 @@ nlohmann::json SatelliteSim::PhotoState::stateJson(SatelliteSim &sim) const
                    {"sat_overflow", satOverflow}, {"sats_in_frame", truth.size()}};
     j["background_expected_e"] = {bgCenter[0], bgCenter[1], bgCenter[2]};
     j["sky_mag_centre"] = skyMagCenter;
+    j["psf"] = psfJson();
     if (!loadNote.empty()) j["note"] = loadNote;
     return j;
 }
@@ -285,7 +287,7 @@ nlohmann::json SatelliteSim::PhotoState::stateJson(SatelliteSim &sim) const
 // ── Seam 2: the PSF in use ────────────────────────────────────────────────────────────────────────────────────────
 std::shared_ptr<satphoto::PsfModel> &satphoto::psfModel()
 {
-    static std::shared_ptr<PsfModel> model = std::make_shared<GaussianPsf>();
+    static std::shared_ptr<PsfModel> model = satphoto::defaultPsfModel(); // the pupil PSF (SatelliteSimPhotoPsf.cpp)
     return model;
 }
 
@@ -293,8 +295,7 @@ void SatelliteSim::PhotoState::refreshPsf()
 {
     PsfModel &m = *satphoto::psfModel();
     m.configure(cur(), seeing, bands() == 3 ? 1 : 0, bin);
-    sigmaPx = m.sigmaPx();
-    psfReachPx = m.reachPx();
+    syncPsf(false); // a finished kernel build -> textures, sigmaPx, psfReachPx (SatelliteSimPhotoPsf.cpp)
 }
 
 // ── Seam 3: frame complete ────────────────────────────────────────────────────────────────────────────────────────

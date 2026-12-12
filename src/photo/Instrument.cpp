@@ -100,6 +100,52 @@ double Instrument::psfSigmaPx(double seeingFwhmArcsec, int b, int bin) const
     return std::sqrt(sSee * sSee + sDiff * sDiff + sBlur * sBlur) / scale;
 }
 
+double Instrument::blurFwhmArcsec() const { return blurFwhmUm / pixelUm * plateScaleArcsec(1); }
+
+PsfOptics Instrument::psfOptics() const
+{
+    PsfOptics o;
+    o.apertureMm = apertureMm;
+    o.obstruction = obstruction;
+    o.vanes.count = spiderVanes;
+    o.vanes.widthMm = spiderVanes > 0 ? (vaneWidthMm > 0.0 ? vaneWidthMm : apertureMm / 100.0) : 0.0;
+    o.vanes.rotationDeg = vaneRotationDeg;
+    o.struts = struts;
+    o.mask = mask;
+    o.zernike = aberrations;
+    if (irisBlades > 2)
+    {
+        // The stop as a transmission image over the aperture's bounding square: a regular polygon inscribed in the
+        // aperture circle, 4 x 4 samples per texel on its edges.
+        const int n = 384, ss = 4;
+        o.transmission.width = o.transmission.height = n;
+        o.transmission.data.assign((size_t)n * n, 0.0f);
+        const double apothem = std::cos(kPi / irisBlades);
+        std::vector<double> nx((size_t)irisBlades), ny((size_t)irisBlades);
+        for (int k = 0; k < irisBlades; ++k)
+        {
+            const double a = (irisRotationDeg + (k + 0.5) * 360.0 / irisBlades) * kPi / 180.0;
+            nx[(size_t)k] = std::cos(a);
+            ny[(size_t)k] = std::sin(a);
+        }
+        for (int j = 0; j < n; ++j)
+            for (int i = 0; i < n; ++i)
+            {
+                int in = 0;
+                for (int sy = 0; sy < ss; ++sy)
+                    for (int sx = 0; sx < ss; ++sx)
+                    {
+                        const double x = ((i + (sx + 0.5) / ss) / n) * 2.0 - 1.0, y = ((j + (sy + 0.5) / ss) / n) * 2.0 - 1.0;
+                        bool ok = true;
+                        for (int k = 0; k < irisBlades && ok; ++k) ok = x * nx[(size_t)k] + y * ny[(size_t)k] <= apothem;
+                        in += ok ? 1 : 0;
+                    }
+                o.transmission.data[(size_t)j * n + i] = (float)in / (float)(ss * ss);
+            }
+    }
+    return o;
+}
+
 bool parseInstruments(const std::string &jsonText, std::vector<Instrument> &out, std::string &err)
 {
     out.clear();
@@ -131,6 +177,40 @@ bool parseInstruments(const std::string &jsonText, std::vector<Instrument> &out,
         in.spiderVanes = o.value("spider_vanes", 0);
         in.blurFwhmUm = o.value("blur_fwhm_um", 0.0);
         in.effectiveApertureMm = o.value("effective_aperture_mm", 0.0);
+        in.vaneWidthMm = o.value("vane_width_mm", 0.0);
+        in.vaneRotationDeg = o.value("vane_rotation_deg", 0.0);
+        if (o.contains("struts") && o["struts"].is_array())
+            for (const auto &st : o["struts"])
+                in.struts.push_back({st.value("normal_deg", 0.0), st.value("offset_mm", 0.0), st.value("width_mm", 0.0)});
+        if (o.contains("mask") && o["mask"].is_object())
+        {
+            const auto &mk = o["mask"];
+            const std::string kind = mk.value("kind", std::string("none"));
+            in.mask.kind = kind == "bahtinov" ? PsfMaskKind::Bahtinov : (kind == "hex" ? PsfMaskKind::HexSegments : PsfMaskKind::None);
+            in.mask.rotationDeg = mk.value("rotation_deg", 0.0);
+            in.mask.bahtinovPeriodMm = mk.value("period_mm", 0.0);
+            in.mask.bahtinovAngleDeg = mk.value("angle_deg", 20.0);
+            in.mask.hexFlatMm = mk.value("hex_flat_mm", 0.0);
+            in.mask.hexGapMm = mk.value("hex_gap_mm", 0.0);
+            in.mask.hexRings = mk.value("hex_rings", 0);
+            in.mask.hexOmitCentre = mk.value("hex_omit_centre", false);
+        }
+        if (o.contains("aberrations") && o["aberrations"].is_object())
+        {
+            const auto &ab = o["aberrations"];
+            PsfZernike &z = in.aberrations;
+            z.defocus = ab.value("defocus", 0.0);
+            z.astigOblique = ab.value("astig_oblique", 0.0);
+            z.astigVertical = ab.value("astig_vertical", 0.0);
+            z.comaY = ab.value("coma_y", 0.0);
+            z.comaX = ab.value("coma_x", 0.0);
+            z.trefoilY = ab.value("trefoil_y", 0.0);
+            z.trefoilX = ab.value("trefoil_x", 0.0);
+            z.spherical = ab.value("spherical", 0.0);
+            z.referenceNm = ab.value("reference_nm", 550.0);
+        }
+        in.irisBlades = o.value("iris_blades", 0);
+        in.irisRotationDeg = o.value("iris_rotation_deg", 0.0);
         in.widthPx = s.value("width_px", in.widthPx);
         in.heightPx = s.value("height_px", in.heightPx);
         in.pixelUm = s.value("pixel_um", in.pixelUm);

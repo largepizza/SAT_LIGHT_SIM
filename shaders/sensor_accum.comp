@@ -9,7 +9,7 @@ layout(local_size_x = 8, local_size_y = 8) in;
 struct Inst
 {
     vec4 seg;  // p0.xy, p1.xy in target pixels (pixel i spans [i, i + 1))
-    vec4 flux; // rgb = electrons per band over the whole segment, a = sigma (px)
+    vec4 flux; // rgb = electrons per band over the whole segment, a = the tier (sensor_psf.glsl)
 };
 
 layout(set = 0, binding = 0, rgba32f) uniform image2D target;
@@ -23,14 +23,8 @@ layout(push_constant) uniform PC
     ivec4 grid; // background cells x, y, 1 = add the background, 1 = there are instances
 } pc;
 
-// Abramowitz & Stegun 7.1.26, as sensor_splat.frag.
-float erfA(float x)
-{
-    float ax = abs(x);
-    float t = 1.0 / (1.0 + 0.3275911 * ax);
-    float y = 1.0 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * exp(-ax * ax);
-    return x < 0.0 ? -y : y;
-}
+#define PSF_SET 1
+#include "sensor_psf.glsl"
 
 void main()
 {
@@ -49,31 +43,13 @@ void main()
             vec2 p0 = I.seg.xy;
             vec2 d = I.seg.zw - p0;
             float L = length(d);
-            float sigma = max(I.flux.a, 0.05);
-            float R = 4.0 * sigma + 1.5;
             // The quad sensor_splat.vert draws: the pixel's centre inside [-R, L + R] x [-R, R] about the segment.
             vec2 u = L > 1e-6 ? d / L : vec2(1.0, 0.0);
+            float R = psfReach(I.flux.a, u);
             vec2 q = px0 + 0.5 - p0;
             float t = dot(q, u);
             if (t < -R || t > L + R || abs(dot(q, vec2(-u.y, u.x))) > R) continue;
-            float sEff = sqrt(sigma * sigma + 1.0 / 12.0);
-            float n = max(1.0, ceil(L / (1.25 * sEff)));
-            float inv = 1.0 / (sigma * 1.41421356);
-            int i0 = 0, i1 = 0;
-            if (n > 1.5)
-            {
-                float stepL = L / n;
-                i0 = int(clamp(floor((t - R) / stepL - 0.5), 0.0, n - 1.0));
-                i1 = int(clamp(ceil((t + R) / stepL - 0.5), 0.0, n - 1.0));
-            }
-            float acc = 0.0;
-            for (int i = i0; i <= i1; ++i)
-            {
-                vec2 s = p0 + d * ((float(i) + 0.5) / n);
-                vec2 a = (px0 - s) * inv, b = (px0 + 1.0 - s) * inv;
-                acc += (erfA(b.x) - erfA(a.x)) * (erfA(b.y) - erfA(a.y));
-            }
-            sum += I.flux.rgb * (0.25 * acc / n);
+            sum += psfSplat(px0, I.seg, I.flux);
             any = true;
         }
     }

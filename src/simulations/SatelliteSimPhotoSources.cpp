@@ -26,8 +26,9 @@ void SatelliteSim::PhotoState::starRates(SatelliteSim &sim)
     starRateCount = n;
 }
 
-void SatelliteSim::PhotoState::pushInst(double x0, double y0, double x1, double y1, const double e[3])
+void SatelliteSim::PhotoState::pushInst(double x0, double y0, double x1, double y1, const double e[3], double dt)
 {
+    if (pushPsfInst(x0, y0, x1, y1, e, dt)) return; // the pupil PSF: core / wide / far-wing tiers (SatelliteSimPhotoPsf.cpp)
     const double R = psfReachPx; // PsfModel::reachPx: 4 sigma + 2 for the Gaussian
     if (std::max(x0, x1) < -R || std::min(x0, x1) > tw + R || std::max(y0, y1) < -R || std::min(y0, y1) > th + R) return;
     GpuSensorInst g;
@@ -49,7 +50,7 @@ void SatelliteSim::PhotoState::emit(const std::vector<Basis> &B, const std::vect
     {
         const double el[3] = {rate[0] * total, rate[1] * total, rate[2] * total};
         const size_t before = queue.size();
-        pushInst(xa, ya, xb, yb, el);
+        pushInst(xa, ya, xb, yb, el, total);
         starInstances += queue.size() - before;
         return;
     }

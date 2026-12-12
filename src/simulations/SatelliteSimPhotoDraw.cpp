@@ -71,6 +71,7 @@ void SatelliteSim::PhotoState::destroyAll(VkDevice device, VulkanContext *ctx)
     if (accDescLayout) vkDestroyDescriptorSetLayout(device, accDescLayout, nullptr);
     if (rp) vkDestroyRenderPass(device, rp, nullptr);
     if (sampler) vkDestroySampler(device, sampler, nullptr);
+    destroyPsfGpu(device);
     descPool = VK_NULL_HANDLE;
     viewDescLayout = satDescLayout = accDescLayout = VK_NULL_HANDLE;
     viewDescSet = satDescSet = accDescSet = VK_NULL_HANDLE;
@@ -105,6 +106,7 @@ void SatelliteSim::PhotoState::ensureGpu(SatelliteSim &sim, VulkanContext &ctx)
 {
     if (!checkFormat(ctx)) return;
     const VkDevice dev = ctx.device;
+    ensurePsfGpu(ctx); // the PSF's textures + set (set 0 of the splat pipeline, set 1 of the compute accumulation)
     auto blendAdd = [] {
         VkPipelineColorBlendAttachmentState cba{};
         cba.blendEnable = VK_TRUE;
@@ -286,8 +288,9 @@ void SatelliteSim::PhotoState::ensureGpu(SatelliteSim &sim, VulkanContext &ctx)
             vkUpdateDescriptorSets(dev, 3, aw, 0, nullptr);
             VkPushConstantRange pcr{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(SensorAccumPC)};
             VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-            pli.setLayoutCount = 1;
-            pli.pSetLayouts = &accDescLayout;
+            const VkDescriptorSetLayout accSets[2] = {accDescLayout, psfSetLayout()};
+            pli.setLayoutCount = 2;
+            pli.pSetLayouts = accSets;
             pli.pushConstantRangeCount = 1;
             pli.pPushConstantRanges = &pcr;
             vkCreatePipelineLayout(dev, &pli, nullptr, &accLayout);
@@ -329,6 +332,9 @@ void SatelliteSim::PhotoState::ensureGpu(SatelliteSim &sim, VulkanContext &ctx)
         {
             VkPushConstantRange pcr{VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(SensorSplatPC)};
             VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+            const VkDescriptorSetLayout psfLayout = psfSetLayout();
+            pli.setLayoutCount = 1;
+            pli.pSetLayouts = &psfLayout;
             pli.pushConstantRangeCount = 1;
             pli.pPushConstantRanges = &pcr;
             vkCreatePipelineLayout(dev, &pli, nullptr, &splatLayout);
@@ -488,7 +494,7 @@ uint32_t SatelliteSim::PhotoState::binTiles(const GpuSensorInst *src, uint32_t m
     for (; taken < maxN; ++taken)
     {
         const GpuSensorInst &g = src[taken];
-        const float sigma = std::max(g.flux.w, 0.05f), R = 4.0f * sigma + 1.5f;
+        const float R = instReach(g); // sensor_psf.glsl psfReach: by the instance's tier
         const glm::vec2 p0(g.seg.x, g.seg.y), p1(g.seg.z, g.seg.w);
         const float minx = std::min(p0.x, p1.x) - R, maxx = std::max(p0.x, p1.x) + R;
         const float miny = std::min(p0.y, p1.y) - R, maxy = std::max(p0.y, p1.y) + R;
@@ -532,6 +538,7 @@ uint32_t SatelliteSim::PhotoState::binTiles(const GpuSensorInst *src, uint32_t m
 void SatelliteSim::PhotoState::draw(VkCommandBuffer cmd, VulkanContext &ctx)
 {
     const size_t pending = queue.size() - queueHead;
+    endPsfBatch(); // the wide tier's threshold for the next batch, from what this one's candidates cost
     if (!clearPending && !bgDirty && pending == 0) return;
     if (gpuCompute)
     {
@@ -601,7 +608,8 @@ void SatelliteSim::PhotoState::draw(VkCommandBuffer cmd, VulkanContext &ctx)
             pc.grid[2] = bgNow ? 1 : 0;
             pc.grid[3] = nInst > 0 ? 1 : 0;
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, accPipe);
-            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, accLayout, 0, 1, &accDescSet, 0, nullptr);
+            const VkDescriptorSet accSets[2] = {accDescSet, psfSet()};
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, accLayout, 0, 2, accSets, 0, nullptr);
             vkCmdPushConstants(cmd, accLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
             vkCmdDispatch(cmd, (imgW + 7) / 8, (imgH + 7) / 8, 1);
         }
@@ -686,7 +694,9 @@ void SatelliteSim::PhotoState::draw(VkCommandBuffer cmd, VulkanContext &ctx)
     if (nInst > 0 && splatPipe)
     {
         SensorSplatPC pc{glm::vec4((float)imgW, (float)imgH, 0.0f, 0.0f)};
+        const VkDescriptorSet psfDesc = psfSet();
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, splatPipe);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, splatLayout, 0, 1, &psfDesc, 0, nullptr);
         vkCmdPushConstants(cmd, splatLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(pc), &pc);
         vkCmdBindVertexBuffers(cmd, 0, 1, &instBuf, &off);
         vkCmdDraw(cmd, 6, nInst, 0, 0);
