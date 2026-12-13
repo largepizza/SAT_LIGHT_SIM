@@ -89,7 +89,13 @@ void main() {
         // A light on the ground (a city light, a wildfire's front: fragManualDepth) is dimmed by the transmittance of
         // what stands in front of it, T, not T^2 (2026-10-24): the dust haze over a dry-season savanna (T ~0.3 along a
         // grazing path 100 km long) squared hid every fire front past ~50 km.
-        cloudVis = cloudPointVisibilityAt(cloudTargetA, cloudTargetB, cloudUV, fragRangeM,
+        // A city light's fragRangeM is 0.95 of its range (sat_point.vert: the margin of the TERRAIN test below). Against
+        // the cloud it takes the true range (issue_20261212_225127 "allegedly clear sky over this city"): 5% of the
+        // range is more than a 1-2 km deck's height over the ground from ~20-40 km up: from 52.7 km over Toulouse the
+        // lights (0.95 x 52.4 km) read in front of the overcast's opaque distance (51.5 km) and drew whole through a deck
+        // of transmittance ~0.01, which hid them from 20 km down. The flare and glare sprites already test the true range.
+        cloudVis = cloudPointVisibilityAt(cloudTargetA, cloudTargetB, cloudUV,
+                                          fragManualDepth > 0.5 ? fragRangeM * (1.0 / 0.95) : fragRangeM,
                                           fragManualDepth > 0.5 ? 1.0 : kSatCloudSuppressPower);
     }
 

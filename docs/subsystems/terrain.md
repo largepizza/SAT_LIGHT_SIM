@@ -686,7 +686,11 @@ terrain_detail.glsl first; invariants and the reasons behind them:
   first. A city record: slot index 0xFFFFFFFF (picking skips it), `meshPx = -1` (the trail pass skips
   it: `sat_point.vert` skips it when `manualTerrainTest` is 2, the trail pass's value — 1 is the LIVE
   draw at renderScale < 1, and keying on > 0.5 hid every sprite at the Medium preset (0.85); that path's
-  manual depth test takes a city light at 0.95 of its range, or the half-res ground hid most of them). That test
+  manual depth test takes a city light at 0.95 of its range, or the half-res ground hid most of them; the CLOUD test
+  takes its true range, 2026-12-12, issue_20261212_225127: 5% of the range is more than a deck's height over the ground
+  from ~21 km up, and from 52.7 km over Toulouse the lamps at 0.95 x 52.4 km read in front of an overcast whose opaque
+  distance was 51.5 km (transmittance ~0.01), so the city drew whole through the deck that hid it from 20 km down: "clear
+  from 52 km, the cloud materializes at 14"; the flare and glare draws already used the true range). That test
   takes the FARTHEST of the 3x3 half-res depth texels round the light, soft over 0.92..1 (2026-12-01,
   issue_20261201_195336): under the true-surface terrain raster (terrain_raster 4/5) the scene depth is the raster's,
   drawn with the sky TAA jitter, and a single sample made far horizon lights blink with time paused (std 0.82 -> 0.19,

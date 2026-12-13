@@ -211,6 +211,28 @@ float remap(float v, float lo, float hi, float newLo, float newHi) {
     return newLo + clamp((v - lo) / (hi - lo), 0.0, 1.0) * (newHi - newLo);
 }
 
+#ifndef SKY_LITE
+// One mip of a 2D texture through a cubic B-spline: 4 bilinear taps (2026-12-12, issue_20261212_225127). C2 across the
+// texel lines, weights summing to 1 (the mean is the bilinear read's). For a coarse map that a NONLINEAR curve follows:
+// the clouds' city light (the night map at mip 3, 39 km texels, then cityBrightness's saturating raw / (raw + 0.08))
+// turned each texel's bilinear tent into a flat-topped square, and from orbit the city-lit cloud was a grid of them.
+vec3 textureBspline(sampler2D tex, vec2 uv, float lod)
+{
+    vec2 sz = vec2(textureSize(tex, int(lod)));
+    vec2 st = uv * sz - 0.5;
+    vec2 i  = floor(st), f = st - i;
+    vec2 f2 = f * f, f3 = f2 * f;
+    vec2 w0 = (1.0 / 6.0) * (1.0 - 3.0 * f + 3.0 * f2 - f3);
+    vec2 w1 = (1.0 / 6.0) * (4.0 - 6.0 * f2 + 3.0 * f3);
+    vec2 w3 = (1.0 / 6.0) * f3;
+    vec2 g0 = w0 + w1, g1 = 1.0 - g0;                    // g0, g1 >= 1/6
+    vec2 h0 = (i - 0.5 + w1 / g0) / sz;
+    vec2 h1 = (i + 1.5 + w3 / g1) / sz;
+    return g0.y * (g0.x * textureLod(tex, h0, lod).rgb + g1.x * textureLod(tex, vec2(h1.x, h0.y), lod).rgb)
+         + g1.y * (g0.x * textureLod(tex, vec2(h0.x, h1.y), lod).rgb + g1.x * textureLod(tex, h1, lod).rgb);
+}
+#endif
+
 // ── Scattering phase functions ────────────────────────────────────────────────
 float phaseR(float cosA) {
     return 0.75 * (1.0 + cosA * cosA);

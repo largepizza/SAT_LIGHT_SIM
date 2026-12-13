@@ -3521,6 +3521,24 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
     0.019, far 0.024 before / 0.023 after at 5 levels; 0.111 / 0.103 / 0.102 at 10). Far pass at shot 1, interleaved
     in one app: 0.836 -> 0.839 ms. Limb from 400 km within 1.5 levels per row of before, the sky above it 0.0; the
     sea's cloud reflection (searefl, unchanged shader) and a Reflect mirror's face (cloud_refl.comp) unbroken.
+  - **The city light under the cloud reads the night map through a cubic B-spline** (2026-12-12,
+    issue_20261212_225127 "a very pixelated cloud grid"; `common.glsl textureBspline`, used by `cfSlabLit` (far layer,
+    cloud_refl.comp Part B) and the march's city term). The map at mip 3 (39 x 29 km texels at 42 N) stays the light's
+    spread; read bilinearly, `cityBrightness`'s saturating raw / (raw + 0.08) turned each texel's tent into a flat-topped
+    square, and from 728 km at night (41.6 N 1.6 E, the far layer at full share) the lit deck over Spain / France was a
+    grid of soft squares one to two texels wide (24 x 30 px at the frame's centre, 1.16 / 1.29 km per px). Knockouts at
+    that shot: the far layer's transmittance has no grid, its radiance does, "City light on clouds" 0 removes it, the
+    read at mip 1 shrinks the squares 4x. The march showed the same squares, softer, from 120 km. The B-spline is C2
+    across the texel lines and keeps the mean (weights sum to 1; the spread grows by 1/3 texel^2 of variance). Measured
+    (city term = frame - the same frame with the term off, 600 x 500 crop, band 1.5-6 px): band RMS / mean 0.197 ->
+    0.135, gradient-orientation peak / mean 1.57 -> 1.31 (the two lattice directions gone); the term's mean +6%. Over a city
+    core the term moves little (a CPU model of the map over France: Toulouse 0.693 -> 0.676, rural -14%, regional mean
+    +3..9%); at the issue's 14-km overcast over Toulouse the frame is unchanged (diff 1.06-1.10 levels vs 1.03 between
+    two captures of the old shader). Cost (RTX 3070 Ti, 1920x1009, render scale 0.67, 3 interleaved reps): far pass
+    2.106 -> 2.106 ms at 728 km; march 1.10 -> 1.15 (728 km), 5.13 -> 4.98 (120 km), 4.11 -> 4.16 ms (14 km), GPU total
+    within the reps' spread at all three; registers 255 -> 255. Still bilinear at mip 3: the sea's
+    cloud reflection (cloud_v2_searefl.comp), the lightning pass's ambient and the march's fog / dust city term (mip 3-4,
+    linear in the map: no plateaus).
   - **Horizon banding, sparse-block depth, per-ray grazing handoff, and limb feathering** (2026-12-01,
     `issue_20261201_202332`, plus `issue_20261201_201332` shot 2). Three cloud-side causes combined on the orbital limb:
     (1) `cloud_v2_resolve.comp`'s sparse-orbit resolve (`sparse_block_orbit` 3/4) took a single block-constant
