@@ -5791,6 +5791,8 @@ void SatelliteSim::buildSettingsPhotometryRows(const UIInput &inp, UIRenderer &u
         // the cos(tilt) power cost keeps climbing — not a hard physical limit, just past the
         // useful range for a gimbal-limited real panel.
         {tx(Txt::SldFlareMitigateTiltDeg), &flareMitigationTiltDeg, 0.0f, 45.0f, 1.0f, "%.0f", 21},
+        // The mitigated Starmind's bus pitch, live (applyStarmindBusPitch; slot 19 was a removed star-trail slider).
+        {tx(Txt::SldStarmindBusPitchDeg), &starmindBusPitchDeg, 0.0f, 40.0f, 1.0f, "%.0f", 19},
         // Shared point-source model (point_style.glsl): satellites, stars and planets are all drawn
         // from their apparent magnitude through these, so equal magnitudes look equal.
         {tx(Txt::SldPointPeakMag), &pointRefMag, -4.0f, 6.0f, 0.1f, "%.1f", 22},
@@ -5967,7 +5969,7 @@ void SatelliteSim::buildSettingsPhotometryRows(const UIInput &inp, UIRenderer &u
         int n;
     };
     static const PhotoGroup kGroups[] = {
-        {tx(Txt::SecBrightness), {0, 2, 3, 4, 21}, 5},
+        {tx(Txt::SecBrightness), {0, 2, 3, 4, 21, 19}, 6}, // 19 (2026-12-13): the mitigated Starmind's bus pitch
         {tx(Txt::LblSkyDimming), {1, 5, 6, 7, 8}, 5},
         // 35-38 (2026-10-21): in the table since 2026-10-07 / 10-20 but in no group, so never drawn (settings.json only).
         {tx(Txt::LblPointSources), {22, 23, 24, 25, 26, 27, 35, 36, 37}, 9},
@@ -10096,6 +10098,7 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         mwFadeInTimeS = p.value("mw_fade_in_time_s", mwFadeInTimeS);
         mwFadeOutTimeS = p.value("mw_fade_out_time_s", mwFadeOutTimeS);
         flareMitigationTiltDeg = p.value("flare_mitigation_tilt_deg", flareMitigationTiltDeg);
+        starmindBusPitchDeg = p.value("starmind_bus_pitch_deg", starmindBusPitchDeg); // applied by recordCompute
         constMitigation = p.value("brightness_mitigation", constMitigation); // applied by recordCompute
         if (p.contains("sat_part_occlusion"))
         {
@@ -11237,6 +11240,7 @@ nlohmann::json SatelliteSim::buildSettingsJson()
         {"mw_fade_in_time_s", mwFadeInTimeS},
         {"mw_fade_out_time_s", mwFadeOutTimeS},
         {"flare_mitigation_tilt_deg", flareMitigationTiltDeg},
+        {"starmind_bus_pitch_deg", starmindBusPitchDeg},
         {"brightness_mitigation", constMitigation},
         {"sat_part_occlusion", satPartOcclusion},
         {"full_renderer_reflections", envReflections},

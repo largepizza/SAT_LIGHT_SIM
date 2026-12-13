@@ -45,8 +45,11 @@ follow the limb exactly - "limit_ref": "limb" - which fixes the backs at 67.5% p
                 sunlit only while the Sun is further below the satellite's horizontal than the pitch, so a pitch of
                 the limb dip (23-30 deg at 559-1002 km) takes it out of sunlight altogether. Share of sightings over
                 the limit, pitch 4 / 12 / 20 / 30: 77-82% / 54-63% / 32-45% / 26-28% (the gen-2 film: 13-32%).
-                BUS_PITCH_DEG stays 4 until that is decided (docs/subsystems/satellites.md, "Starlink V3
-                calibration").
+                BUS_PITCH_DEG is 12 since 2026-12-13 (the user's interim choice; it was 4): the baked pitch, and
+                the default of the live setting photometry.starmind_bus_pitch_deg, which turns the root by the
+                difference at run time (SatelliteSim::applyStarmindBusPitch; docs/subsystems/satellites.md,
+                "Starlink V3 calibration" and "Live bus pitch"). Keep the two in step: a model baked at another
+                pitch still flies the setting's value, but SatModelTool's ladders read the files.
   raising       open book (every joint at rest: the arrays flat with the bus, the low-drag pose of a fresh train) only
                 below OPEN_BOOK_BELOW_KM; above it the attitude above, its mitigation included, eased in over 3 h
                 ("deployment": "open_book_below_km"). A train parks at 350 km and climbs to 550-1002 km over 14-36 days
@@ -73,10 +76,13 @@ SPACEX_2022 = ("SpaceX, 'Brightness Mitigation Best Practices for Satellite Oper
 MALLAMA_2023 = "Mallama, Cole, Harrington & Maley 2023 (arXiv:2306.06657) section 5"
 # Lowest elevation of the cell face above the satellite's local horizontal (see the docstring).
 FLOOR_DEG = {"sso": 20.0, "30": 45.0}
+# The most the flare-mitigation tilt may add on top of the floor (see build()): 90 - floor - limb dip, the dip of the
+# highest shell (SSO 985 km: 30.0 deg; 30 deg shells 962 km: 29.7 deg).
+TILT_LIMIT_DEG = {"sso": 40.0, "30": 15.0}
 # Raising: the open book (every joint at rest, the low-drag pose) only below this height (see the docstring).
 OPEN_BOOK_BELOW_KM = 500.0
 # The bus pitched this far about its Y axis, the nadir film turned away from the Sun's azimuth (see the docstring).
-BUS_PITCH_DEG = 4.0
+BUS_PITCH_DEG = 12.0
 # The nadir film's material preset (see the docstring): the V3-calibrated nadir face.
 NADIR_FILM = "dielectric_mirror_v3"
 
@@ -146,6 +152,14 @@ def variant(base, orbit):
     # The bus's zenith leans BUS_PITCH_DEG toward the Sun, so the gimbal's limit is that much smaller for the same floor
     # above the satellite's horizontal (90 - floor from the local zenith): the arrays' pose, and power, are unchanged.
     g["joint"]["limit_deg"] = 90.0 - FLOOR_DEG[orbit] - BUS_PITCH_DEG
+    # The global flare-mitigation tilt (Settings > Photometry) turns the cells further from the Sun ON TOP of the floor.
+    # While the Sun is below the satellite's horizontal the floor holds the cells at floor + tilt above it, and once
+    # floor + tilt + the Sun's depression passes 90 deg the array BACK faces the Sun. The Sun can sit a limb dip below
+    # the horizontal with the satellite still lit, so the tilt is clamped to 90 - floor - (the highest shell's dip):
+    # unclamped, a tilt of 30 on the 30 deg shells read medians 3.7-3.8, as bright as the design as filed
+    # (qa/waves/20261213 c07's tilt ladder).
+    ga = next(g for g in m["attitude_groups"] if g["name"] == "array")
+    ga["joint"]["limit_deg"] = TILT_LIMIT_DEG[orbit]
 
     # Raising: open book only below OPEN_BOOK_BELOW_KM, the attitude above (see the docstring).
     m["deployment"]["open_book_below_km"] = OPEN_BOOK_BELOW_KM

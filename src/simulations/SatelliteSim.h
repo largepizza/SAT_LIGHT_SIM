@@ -8438,6 +8438,11 @@ private:
     // design as published, which states no mitigation.
     bool constMitigation = false;
     bool constMitigationApplied = false;
+    // photometry.starmind_bus_pitch_deg (2026-12-13, Settings > Photometry): the mitigated Starmind's bus pitch, live.
+    // The models are baked at tools/make_starmind_mitigated.py's BUS_PITCH_DEG; applyStarmindBusPitch turns the root
+    // by the difference (AttitudeGroup::rootTurnDeg) and takes the same difference off the array gimbal's limit, so
+    // the arrays' floor above the horizontal holds. No re-bake, no roster rebuild, the Kessler world is untouched.
+    float starmindBusPitchDeg = 12.0f;
     // ── Dark-sky exposure gate (Milky Way / zodiacal / aurora) ────────────────
     // The city half of the sky background is the skyglow model since 2026-10-28 (skyglowGain, updateLightPollutionDome,
     // shaders/include/darksky.glsl): mwPollutionThresholdLo/Hi and darkSkyCityMag (a log ramp of the night map from
@@ -10881,6 +10886,7 @@ private:
     VkDescriptorPool rosterSetPool = VK_NULL_HANDLE;   // the pool the current swapped sets came from
     std::vector<std::pair<VkDescriptorPool, uint64_t>> rosterSetPoolsOld;   // (pool, retire frame)
     void rebuildRoster(VulkanContext &ctx);             // after `constellations` changed (drops index-keyed state)
+    void applyStarmindBusPitch(VulkanContext &ctx);                    // starmindBusPitchDeg -> the mitigated Starmind types' groups (CPU + GPU)
     void applyConstMitigation(VulkanContext &ctx);      // constMitigation -> the entries' types (a rebuild on change)
     bool rosterRemove(VulkanContext &ctx, const std::string &name);
     bool rosterAdd(VulkanContext &ctx, const std::string &name, std::string *why = nullptr);
