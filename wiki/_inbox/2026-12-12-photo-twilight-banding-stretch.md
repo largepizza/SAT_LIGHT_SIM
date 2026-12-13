@@ -16,5 +16,7 @@ oval with black corners. The bands were the air loop's 17-km steps (rings of con
 and G, lifted into bands by the stretch); not the half-float targets, the pre-gain, the fog or the AP volume. Fine
 steps: 0.03-0.06 %. The oval was the stretch (black 0.93 x the median, 1st percentile at 0.32 x the median), not the
 lens or the render's coverage (1.0). The fine integral moves the zenith twilight 0.1-0.75 mag darker (closer to Patat
-et al. at -9 / -12, further at -6); the sky model's twilight ramp, fitted to the coarse render, is 0.37 mag brighter
-at Sun -12 until its knots are refitted.
+et al. at -9 / -12, further at -6). The sky model's twilight ramp (darksky.glsl / SatelliteSim.cpp kTwilightShape)
+was refitted to it: knots 0, 0.128, 0.334, 0.524, 0.673, 0.834, 1, 1, 1 (were 0.121, 0.325, 0.504, 0.651, 0.812);
+the model zenith at Mauna Kea -6 / -9 / -12: 13.24 / 16.62 / 19.31 -> 13.41 / 16.99 / 19.68; the naked-eye limit
+there 3.48 / 4.14 / 5.33 -> 3.53 / 4.18 / 5.69 (Belokrylov et al. 2.85 / 4.40 / 4.94).

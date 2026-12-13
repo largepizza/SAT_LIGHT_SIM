@@ -55,7 +55,8 @@
   showed contour bands: the scene render now traces the air in fine steps for the frame it hands to the sensor. The
   auto stretch put a gradient sky's darker half under black, so a 14 mm twilight frame showed as a bright oval with
   black corners; a frame whose lower half is a gradient now sets black at its darkest percent instead of its median
-  (star fields keep the sky at black as before).
+  (star fields keep the sky at black as before). The twilight sky the naked-eye star limit, the Milky Way and the
+  zodiacal light are judged against follows the finer render: up to 0.4 mag darker in nautical twilight, as measured.
 - **Photo mode: distant city lights show as points of light.** A night landscape from Huntsville showed the towns
   on the horizon as a faint stepped band where the eye sees a field of lamps. Past a few hundred metres the
   exposure now takes the same lights the eye's sprites draw (from the night-lights map, behind the terrain where

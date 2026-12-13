@@ -1777,10 +1777,10 @@ command `sensorscene` (`hdoc.py sensorscene`).
   satellite glow bins nor G (1000 for 31.6) changed the contours; `clouds.view_samples_min 32` alone took them to
   0.06-0.10 %. Cost: the two frames 66 ms against 40 (1920 x 1009), ~0.05 s a render. The fine integral is the
   more accurate one: the zenith twilight against Patat et al. (gate `twilight measured` rows) -6 13.57 / 13.30, -9
-  17.28 / 17.00, -12 19.80 / 19.73, -15 21.60 / 21.62 (the coarse loop 13.18, 16.53, 19.32, 21.48), but the sky
-  model's twilight ramp (sky-bodies.md "Twilight", its knots fitted to the coarse render at the ocean site) is now
-  0.37 mag brighter than the render at Sun -12 (19.68 against 19.31: the gate's PASS/FAIL row fails its 0.2): the
-  ramp's knots want refitting to the fine render.
+  17.28 / 17.00, -12 19.80 / 19.73, -15 21.60 / 21.62 (the coarse loop 13.18, 16.53, 19.32, 21.48). The sky model's
+  twilight ramp (sky-bodies.md "Twilight") is fitted to the fine render: the gate's Sun -12 row reads 19.681
+  against 19.683 (19.309 with the knots of the coarse render). The gate's naked-eye-limit row at -12 now reads 5.69
+  against Belokrylov's 4.94 (limit 0.6; 5.33 with the too-bright ramp): the threshold model's, not the sky's.
 - **The physical gain set** (`photoSceneApplyGains`, called just before the `CloudParams` upload): Moon light
   2.5e-6 x G of the Sun's; night-sky light on surfaces 0.003 of the full Moon's; aurora x 4.27e-8 / 0.02 x G with the
   eye's Moon dim divided out; city light on the ground 1.25e-5 u x G per unit of the night map (1.0 = 0.5 cd/m^2);

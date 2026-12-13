@@ -265,9 +265,14 @@ pass's multiple scattering + ozone"), checked against measured twilight; the sta
   1.36: too red low down (photo/skycolour's per-band spectra).
 - **The ramp** (darksky.glsl `darkSkyTwilightMag`, SatelliteSim.cpp `twilightRamp` / `starSkyLum` / updateStars,
   term for term): the zenith is a 9-knot table between Mag0 (7.1, the Sun on the horizon) and the 26.0 floor over
-  EndDeg (24: a knot every 3 deg), `kTwilightShape` = 0, 0.121, 0.325, 0.504, 0.651, 0.812, 1, 1, 1, each knot the
-  render at the zenith of the ocean site (fit within 0.02 mag; the model reads the render + 22.0 within 0.06 from -6
-  to -15). Directional terms, measured from the zenith: the anisotropy (Aniso 1.1, `dark_sky_twilight_aniso_zenith`)
+  EndDeg (24: a knot every 3 deg), `kTwilightShape` = 0, 0.128, 0.334, 0.524, 0.673, 0.834, 1, 1, 1, each knot the
+  render at the zenith of the ocean site (`sensorscene render bg=0`, the sensor variant's fine air steps, photo-mode.md
+  "The air is marched fine"): Sun 0 / -3 / -6 / -9 / -12 / -15 / -18 = 7.10 / 9.52 / 13.41 / 17.01 / 19.82 / 22.86 /
+  26.46 (the last under the 26.0 floor). Refitted 2026-12-12 (issue_20261212_193019) from 0, 0.121, 0.325, 0.504,
+  0.651, 0.812, fitted to the coarse loop's render, which was 0.1 to 0.75 mag brighter; the model at Mauna Kea's
+  zenith -6 / -9 / -12 went 13.24 / 16.62 / 19.31 -> 13.41 / 16.99 / 19.68 (Patat less Paranal's night + 22.0:
+  13.30 / 17.00 / 19.73), the naked-eye limit there (fov 100) 3.48 / 4.14 / 5.33 -> 3.53 / 4.18 / 5.69 (Belokrylov
+  2.85 / 4.40 / 4.94: the gate's -12 row, limit 0.6, fails by 0.15 since the sky stopped being too bright there). Directional terms, measured from the zenith: the anisotropy (Aniso 1.1, `dark_sky_twilight_aniso_zenith`)
   x 0.5 (sin el_Sun - cos angle-to-Sun) and the low sky brighter all round by kTwilightHorizonMag 1.7 x (1 - sin
   el)^2, both fading over the last quarter of EndDeg. Low-sky probes (20 and 45 deg up toward and away from the Sun,
   -6 to -15) fit within -0.45 .. +0.87 (the 20-deg sunward point at -6, where the arch is). The settings keys were
