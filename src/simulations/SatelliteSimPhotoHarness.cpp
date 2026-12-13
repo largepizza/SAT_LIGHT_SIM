@@ -160,6 +160,7 @@ harness::Status SatelliteSim::harnessSensor(harness::Active &a)
         if (c.has("sceneage")) P.sceneMaxAgeS = std::max(c.num("sceneage", 120.0), 0.0);
         if (c.has("satlimit")) P.satMagLimit = c.num("satlimit", 20.0);
         if (c.has("nebulae")) P.wantNebulae = c.flag("nebulae", true);
+        if (c.has("city")) P.wantCity = c.flag("city", true);
         if (c.has("underlay")) P.nebulaUnderlay = c.flag("underlay", true);
         if (c.has("filter"))
         {

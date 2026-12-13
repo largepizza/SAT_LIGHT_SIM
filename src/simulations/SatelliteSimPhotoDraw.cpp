@@ -75,6 +75,7 @@ void SatelliteSim::PhotoState::destroyAll(VkDevice device, VulkanContext *ctx)
     destroyEyeHold(device); // (its set's layout and sampler are the view's)
     if (sampler) vkDestroySampler(device, sampler, nullptr);
     destroyPsfGpu(device);
+    cityDestroy(device, ctx);
     descPool = VK_NULL_HANDLE;
     viewDescLayout = satDescLayout = accDescLayout = VK_NULL_HANDLE;
     viewDescSet = satDescSet = accDescSet = VK_NULL_HANDLE;

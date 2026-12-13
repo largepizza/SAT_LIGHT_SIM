@@ -10041,6 +10041,9 @@ private:
     int photoSceneFramesDone() const;                     // frames the running render has drawn
     void photoScenePoll(VulkanContext &ctx);              // every frame after photoPoll: the renders an exposure waits for
     void photoSceneApplyGains(GpuCloudParams &cp);                    // recordCompute: the CloudParams fill's last word
+    // True while the scene render draws for an exposure that draws the city lights as points (SatelliteSimPhotoCity.cpp):
+    // the render's ground then hands its glitter to them; altShare = the eye's sprite fade with its height (1 .. 0).
+    bool photoCityHandOff(float &altShare) const;
     float photoSceneLutGain() const;                                  // the Sun table's pre-gain (G while a render runs, else 1)
     // The sky background's colour per starSkyLum term (natural, city, Moon, beams) for the sensor render: the photo state's
     // band factors over the Sun's (SatelliteSimPhotoSceneHook.cpp); (1, 1, 1) with no photo state.

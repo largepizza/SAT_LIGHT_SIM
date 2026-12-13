@@ -51,6 +51,13 @@
 
 ### Fixed
 
+- **Photo mode: distant city lights show as points of light.** A night landscape from Huntsville showed the towns
+  on the horizon as a faint stepped band where the eye sees a field of lamps. Past a few hundred metres the
+  exposure now takes the same lights the eye's sprites draw (from the night-lights map, behind the terrain where
+  the terrain hides them, coloured by each place's mix of lamps, dimmed by the air) as point sources on the
+  sensor, and the scene's render gives up the ground glitter they replace, so nothing is counted twice. Wide,
+  bright "striped" streaks are not a drawing fault: they are Starmind's formations of ten satellites a few
+  kilometres apart, each drawn as its own streak.
 - **Photo mode: no red / teal split and no grain in night frames.** A deep-sky frame under a thin cloud (M31 from
   Huntsville in evening twilight) was split by a sharp edge into a dark-red and a teal half, with a coarse grain
   that a stack smeared into streaks along the rows. The haze layer in the scene's render was lit a second time by

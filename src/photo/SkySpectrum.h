@@ -45,6 +45,12 @@ double solarBandFactor(const std::string &band, bool bayer);
 // R / G / B (bayer) factors of the city term over the Sun's, i.e. the daylight-balanced colour a colour frame shows,
 // scaled to luminance 1 (Rec. 709 weights). The eye's night white is the Sun above the air, as the sensor's balance.
 void cityGlowRgb(const LampMix &mix, double rgb[3]);
+// One lamp seen DIRECTLY (photo mode's city lights as points, SatelliteSimPhotoCity.cpp): 0 high-pressure sodium, 1 warm
+// LED, 2 cool LED, 3 metal halide, in the same daylight-balanced R / G / B as cityGlowRgb (luminance 1) but without the
+// air's scatter(): the skyglow is the lamps' light scattered toward the eye, a lamp on the horizon is the lamp.
+void cityLampRgb(int lamp, double rgb[3]);
+// The four lamps' shares of a mix's light (luminance), in cityLampRgb's order: the weights cityGlowRgb sums.
+void cityLampShares(const LampMix &mix, double w[4]);
 // The same daylight-balanced colour lens colour (luminance 1) for the other terms: natural, twilight, Moon, beam (the
 // city term's mix-free default: lampMixAt's 0.7 / 0.3). Worked out once per term. The eye's night sky takes them
 // (cloud.nightSkyTint / moonSkyTint, sky-bodies.md "The eye's night colours").

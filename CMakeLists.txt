@@ -478,6 +478,13 @@ sat_add_shader(${SAT_SENSOR_SPV} "${SHADER_SRC_DIR}/sat_orbit.comp" "Compiling s
                DEFINES -DSAT_STATS -DSAT_SENSOR)
 list(APPEND SPV_FILES ${SAT_SENSOR_SPV})
 
+# -DCITY_SENSOR: photo mode's far city lights as records of the physical light each point stands for
+# (SatelliteSimPhotoCity.cpp), the same lattice as the eye's city sprites.
+set(CITY_SENSOR_SPV "${SHADER_OUT_DIR}/city_sprites_sensor.comp.spv")
+sat_add_shader(${CITY_SENSOR_SPV} "${SHADER_SRC_DIR}/city_sprites.comp" "Compiling shader: city_sprites.comp (CITY_SENSOR variant)"
+               DEFINES -DCITY_SENSOR)
+list(APPEND SPV_FILES ${CITY_SENSOR_SPV})
+
 # And -DSKY_ENV -DSKY_REFL: the env renderer along reflected rays of mirror-smooth mesh pixels.
 set(SKY_REFL_SPV "${SHADER_OUT_DIR}/sat_sky_refl.frag.spv")
 sat_add_shader(${SKY_REFL_SPV} "${SHADER_SRC_DIR}/sat_sky.frag" "Compiling shader: sat_sky.frag (SKY_REFL variant)"

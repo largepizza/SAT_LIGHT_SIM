@@ -887,6 +887,40 @@ double SatelliteSim::PhotoState::sceneTransmitM(const glm::dmat3 &M, const glm::
     return tr;
 }
 
+bool SatelliteSim::PhotoState::sceneRenderingForExposure() const
+{
+    return scene && scene->phase == SceneHook::Phase::Render;
+}
+
+double SatelliteSim::PhotoState::sceneGroundPixAng() const
+{
+    if (!sceneOwnsSky() || scene->H == 0) return 0.0;
+    return 2.0 * std::atan(scene->tanY) / (double)scene->H; // sat_sky.frag pixelAngle = fovY / the render's height
+}
+
+// A ground-fixed light (city lights: ENU from the eye, the render's own frame): the farthest surface of the 3 x 3 render
+// pixels round it against its range, soft over 0.92..1 (the eye's sprite depth test, sat_point.vert). A sky pixel among
+// them (the render does not resolve the horizon there) or a light outside the render lets it through.
+double SatelliteSim::PhotoState::sceneGroundVisible(const glm::dvec3 &enuDir, double rangeM) const
+{
+    if (!sceneOcclude || !sceneOwnsSky() || rangeM <= 0.0) return 1.0;
+    const SceneHook &S = *scene;
+    double x, y;
+    if (!S.pixel(S.V * enuDir, x, y) || !S.inside(x, y)) return 1.0;
+    const int xi = std::clamp((int)std::floor(x), 0, (int)S.W - 1), yi = std::clamp((int)std::floor(y), 0, (int)S.H - 1);
+    double farM = 0.0;
+    for (int dy = -1; dy <= 1; ++dy)
+        for (int dx = -1; dx <= 1; ++dx)
+        {
+            const int px = std::clamp(xi + dx, 0, (int)S.W - 1), py = std::clamp(yi + dy, 0, (int)S.H - 1);
+            const float a = S.ground[((size_t)py * S.W + px) * 4 + 3];
+            if (!(a > 0.0f)) return 1.0; // sky (or cloud) beside it
+            farM = std::max(farM, (double)a);
+        }
+    const double t = std::clamp((farM / rangeM - 0.92) / 0.08, 0.0, 1.0);
+    return t * t * (3.0 - 2.0 * t);
+}
+
 void SatelliteSim::PhotoState::sceneCount(uint64_t occluded, uint64_t dimmed, uint64_t hazed) const
 {
     if (!scene) return;
