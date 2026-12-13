@@ -1227,6 +1227,32 @@ void satphoto::cameraDestroy(VkDevice device)
     C.descSet = VK_NULL_HANDLE, C.sampler = VK_NULL_HANDLE, C.gpuW = C.gpuH = 0;
 }
 
+void satphoto::cameraReleaseGpu(VkDevice device)
+{
+    Cam &C = cam();
+    if (C.imgView) vkDestroyImageView(device, C.imgView, nullptr);
+    if (C.img)
+    {
+        vkDestroyImage(device, C.img, nullptr);
+        vmaFreeMem(device, C.imgMem, nullptr);
+    }
+    if (C.staging)
+    {
+        vmaUnmapMem(device, C.stagingMem);
+        vkDestroyBuffer(device, C.staging, nullptr);
+        vmaFreeMem(device, C.stagingMem, nullptr);
+    }
+    C.imgView = VK_NULL_HANDLE, C.img = VK_NULL_HANDLE, C.imgMem = VK_NULL_HANDLE, C.staging = VK_NULL_HANDLE;
+    C.stagingMem = VK_NULL_HANDLE, C.stagingMap = nullptr, C.gpuW = C.gpuH = 0;
+}
+
+void satphoto::cameraRefreshDisplay()
+{
+    Cam &C = cam();
+    const int v = C.viewSrc.load();
+    if (v != 0) camera().setView((CameraView)v);
+}
+
 namespace
 {
 // The worker's display image -> the GPU image the viewfinder samples. Waits for the frames in flight (once a sub).
@@ -1496,6 +1522,13 @@ void SatelliteSim::photoPoll(VulkanContext &ctx)
             C.fail("a sub could not be read back");
         }
     }
+    // 1b. A finished exposure's image layers (the scene render's tiles, the nebulae, the PSF wing: ~790 MB of RGBA32F for
+    //     the 135 mm 4096^2 window) are added into the target by then and nothing reads them again: dropped now, not
+    //     when the next exposure begins. Held, they kept the process at its video-memory budget after a sequence, and
+    //     the eye's frame-size targets rebuilt then (photo mode's scene render rebuilds them twice a render) stayed in
+    //     system memory: GPU 13 -> 50-60 ms, issue_20261212_204114 (SatelliteSim.h vramScaledPressured_).
+    if (P.done && !P.exposing)
+        P.layersReset();
 
     // 2. The sequence: sub k starts at t0 + k x (t + gap), with the pointing of the sequence's start.
     if (C.seq.request && !P.exposing)

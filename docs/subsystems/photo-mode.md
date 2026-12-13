@@ -756,6 +756,25 @@ Scutum, RA 282 Dec -6, unless noted; stepped, 0.5 s sub-steps; wall = the whole 
   seconds, `src` = the layer texel under the rectangle's first pixel.
 - At most 1024 layers at once (one descriptor set each); a full-target layer is 64 MB (one band) or 256 MB (three)
   beside the target's 256 MB, plus the same again in staging for three frames.
+- **A finished exposure drops its layers** (`photoPoll`, step 1b: `done && !exposing` -> `layersReset`). Everything
+  they hold is in the target by then. The 135 mm IMX571 4096^2 window with the scene on holds ~790 MB of them
+  (`sensor state` -> `sky.layers.live_mb`); until 2026-12-12 they stayed until the next exposure began (and through
+  `sensor off`), and after a sequence the process sat at its video-memory budget. That alone costs nothing, but the
+  scene render rebuilds the eye's frame-size targets twice a render (render scale 1, then back), and a target rebuilt
+  at the budget lands in system memory and stays there: the eye ran GPU 13 -> 50-60 ms (cloud march 7 -> 34, the
+  composite 1.1 -> 13, orbit compute 3.8 -> 12.7) after a 10 x 20 s sequence, open or closed, on a 3070 Ti whose
+  other apps held 4.5 GB (issue_20261212_204114). Freeing the layers does not move those targets back; the
+  re-placement rebuild does (perf.md "VRAM pressure: frame-size targets re-placed"). With the layers dropped, the same
+  sequences (budget 3.7-3.9 GB) never came within 512 MB of the budget: the eye after them 12.7-14.9 ms (6 of 8 reps;
+  2 had transient spikes, min 13, in both A/B arms), closed 11.6-13.1, against 13.0-13.9 before photo mode.
+- **Closing photo mode gives its video memory back** (photoWindowTick, the window closed with no exposure, sequence or
+  scene render running): `PhotoState::parkGpu` reads the finished frame back (its CPU copy is host memory), drops the
+  layers, the eye-hold image and the 256 MB target; `satphoto::cameraReleaseGpu` frees the camera's display image and
+  staging (the worker's stack stays in CPU memory); `photoSceneReleaseImage` frees the scene render's target and keeps
+  its pipeline (whose first build takes seconds). The next open (or a `sensor` command needing the target) makes them
+  again: `ensureGpu` copies the parked electrons into the new target (`done` kept), `cameraRefreshDisplay` asks the
+  worker for the display again. Measured (135 mm window, 10 x 20 s, view stack): VRAM usage 2340 MB before opening,
+  2717 after the sequence, 2372 after closing (VMA 1840 / 2232 / 1881); reopened 2692, closed again 2372.
 
 ### Tracking and the two drivers
 

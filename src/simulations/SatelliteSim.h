@@ -5365,7 +5365,23 @@ private:
     bool cv2FullResActive() const { return cv2FullRes > 0.5f && (debugDisableMask & 32768u) == 0u; }
     VkExtent2D computeCloudExtent(const VulkanContext &ctx) const;
     VkExtent2D computeCloudExtentBuilt{0, 0};
-    VkImage cmHalfImg[4] = {};                 // cloud_march.comp's half-res outputs in full-res mode: A, B, dB, dA
+    // RE-PLACEMENT AFTER VRAM PRESSURE (2026-12-12, issue_20261212_204114): on Windows a device-local image created while
+    // the process is over its video-memory budget is placed in system memory and stays there after the pressure goes.
+    // The frame-size targets above (cloud march / v2 images, scene depth, combine) are rebuilt on every render-scale
+    // change -- photo mode's scene render makes two per render, with its 4096^2 float targets allocated -- and rebuilt
+    // under pressure they made every pass that reads them 2-12x slower for good (GPU 13 -> 50 ms on a 3070 Ti with 4.5 GB
+    // held by other apps). vramScaledPressured_: the last build happened with usage within the margin of the budget;
+    // checked every kVramCheckFrames frames, the targets are rebuilt once usage is clear of it (SatelliteSim.cpp,
+    // "rc.scaledTargets"). Harness: `vram` (replace=0 switches the rebuild off for an A/B).
+    bool vramScaledPressured_ = false;
+    bool vramReplace_ = true;
+    int  vramCheckFrames_ = 0;
+    int  vramScaledRebuilds_ = 0;            // rebuilds made for re-placement (harness readout)
+    int  vramPressuredBuilds_ = 0;           // builds that found the budget within the margin
+    static constexpr int kVramCheckFrames = 30;
+    float vramMarginMb_ = 512.0f;            // pressured: usage + this > budget; re-placed when usage + 1.5 x this < budget
+    void recreateComputeScaledTargetsTracked(VulkanContext &ctx);   // the rebuild + the pressure flag
+    VkImage cmHalfImg[4] = {};                // cloud_march.comp's half-res outputs in full-res mode: A, B, dB, dA
     VmaAllocation cmHalfMem[4] = {};
     VkImageView cmHalfView[4] = {};
     VkDescriptorSetLayout cv2CombineDescLayout = VK_NULL_HANDLE;
@@ -10045,6 +10061,7 @@ private:
     // the render's ground then hands its glitter to them; altShare = the eye's sprite fade with its height (1 .. 0).
     bool photoCityHandOff(float &altShare) const;
     float photoSceneLutGain() const;                                  // the Sun table's pre-gain (G while a render runs, else 1)
+    void photoSceneReleaseImage();                                    // photo mode closed: its target freed (pipeline kept)
     // The sky background's colour per starSkyLum term (natural, city, Moon, beams) for the sensor render: the photo state's
     // band factors over the Sun's (SatelliteSimPhotoSceneHook.cpp); (1, 1, 1) with no photo state.
     void photoSceneSkyTint(glm::vec4 out[4]) const;

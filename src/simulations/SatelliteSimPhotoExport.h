@@ -120,4 +120,8 @@ Camera &camera();
 void cameraViewOverride(SensorViewPC &pc, VkDescriptorSet &set, bool autoLevels);
 // destroyPhoto: stops the worker and frees the display image.
 void cameraDestroy(VkDevice device);
+// Photo mode closed (photoWindowTick): the display image and its staging freed (the worker's stack stays in CPU memory);
+// cameraRefreshDisplay asks the worker for the display again, uploaded on the next poll into a new image.
+void cameraReleaseGpu(VkDevice device);
+void cameraRefreshDisplay();
 } // namespace satphoto

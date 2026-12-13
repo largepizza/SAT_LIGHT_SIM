@@ -312,6 +312,10 @@ struct VulkanContext {
     };
     bool loadSlbcTexture(const char* path, SlbcLoaded& out);
     void logVmaStats(const char* tag) const;
+    // The device-local heaps, summed: the OS's usage and budget for this process (VK_EXT_memory_budget; both 0
+    // without it) and the bytes VMA has allocated from them. Cheap (no statistics walk).
+    struct DeviceLocalBudget { uint64_t usage = 0, budget = 0, vmaBytes = 0, vmaBlockBytes = 0; };
+    DeviceLocalBudget deviceLocalBudget() const;
     // Generates mip levels 1..mipLevels-1 from mip 0 via linear blit.
     // Mip 0 must be in TRANSFER_DST_OPTIMAL on entry; all mips will be
     // in SHADER_READ_ONLY_OPTIMAL on return.

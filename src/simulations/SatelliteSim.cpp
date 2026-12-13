@@ -832,6 +832,19 @@ VkExtent2D SatelliteSim::computeCloudExtent(const VulkanContext &ctx) const
     return cv2FullResActive() ? VkExtent2D{h.width * 2, h.height * 2} : h;
 }
 
+// The rebuild, and whether it ran close to the video-memory budget (SatelliteSim.h vramScaledPressured_): the frame
+// before and after, since an image the driver puts in system memory may not count in the device-local usage at all.
+void SatelliteSim::recreateComputeScaledTargetsTracked(VulkanContext &ctx)
+{
+    const VulkanContext::DeviceLocalBudget b0 = ctx.deviceLocalBudget();
+    recreateComputeScaledTargets(ctx);
+    const VulkanContext::DeviceLocalBudget b1 = ctx.deviceLocalBudget();
+    const double margin = (double)vramMarginMb_ * 1048576.0;
+    vramScaledPressured_ = b1.budget > 0 && ((double)b0.usage + margin > (double)b0.budget || (double)b1.usage + margin > (double)b1.budget);
+    if (vramScaledPressured_) ++vramPressuredBuilds_;
+    vramCheckFrames_ = 0;
+}
+
 void SatelliteSim::recreateComputeScaledTargets(VulkanContext &ctx)
 {
     // ── Half-res cloud march targets (C15-perf) — the only swapchain-size-dependent images this
@@ -1591,7 +1604,26 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         const VkExtent2D e = computeHalfExtent(ctx), ec = computeCloudExtent(ctx);
         if (e.width != computeHalfExtentBuilt.width || e.height != computeHalfExtentBuilt.height ||
             ec.width != computeCloudExtentBuilt.width || ec.height != computeCloudExtentBuilt.height)
-            recreateComputeScaledTargets(ctx);
+            recreateComputeScaledTargetsTracked(ctx);
+        else if (vramScaledPressured_ && vramReplace_ && ++vramCheckFrames_ >= kVramCheckFrames)
+        {
+            // Built under VRAM pressure (SatelliteSim.h vramScaledPressured_): rebuilt in place once the budget has room,
+            // so they leave the system memory the driver put them in.
+            vramCheckFrames_ = 0;
+            const VulkanContext::DeviceLocalBudget b = ctx.deviceLocalBudget();
+            const double margin = 1.5 * (double)vramMarginMb_ * 1048576.0;
+            if (b.budget == 0)
+                vramScaledPressured_ = false;   // (no VK_EXT_memory_budget: nothing to go by)
+            else if ((double)b.usage + margin < (double)b.budget)
+            {
+                ++vramScaledRebuilds_;
+                char msg[160];
+                snprintf(msg, sizeof(msg), "VRAM: frame-size targets rebuilt after pressure (usage %.0f / budget %.0f MB)",
+                         b.usage / 1048576.0, b.budget / 1048576.0);
+                Log::line(msg);
+                recreateComputeScaledTargetsTracked(ctx);
+            }
+        }
         const VkExtent2D lo{std::max(1u, (uint32_t)(ctx.swapExtent.width * renderScaleNow)),
                             std::max(1u, (uint32_t)(ctx.swapExtent.height * renderScaleNow))};
         if (renderScaleNow < 0.999f && !skyTaaWanted() &&
