@@ -9,8 +9,9 @@
 // Nothing here runs until the window is first opened (photoWin_ is null): opening it is what makes PhotoState when no
 // `sensor` command did. No GPU object is made before the first Start (PhotoState::ensureGpu).
 //
-// Ids for the harness (`ui click <Id>:<index>`): PhotoGrp:<g> the group headers (0 instrument, 1 pointing, 2 exposure,
-// 3 optics, 4 sensor, 5 view, 6 export, 7 sky content, 8 this frame); PhotoInstList:0 unfolds the instruments and
+// Ids for the harness (`ui click <Id>:<index>`): PhotoGrp:<g> the group headers (0 instrument, 1 pointing, 3 optics,
+// 4 sensor, 5 view, 6 export, 7 sky content, 8 this frame; 2 was the exposure, now pinned at the top); PhotoInstList:0
+// unfolds the instruments and
 // PhotoInst:<i> picks one (which folds them again; the first open with nothing configured starts unfolded);
 // PhotoFilterPick:0 unfolds the filters of a mono instrument and PhotoFilter:<i> picks one (0 = as built, i = the
 // (i-1)th of photo::filterNames()); PhotoArea / PhotoTrack / PhotoShots / PhotoClock / PhotoMask / PhotoCombine /
@@ -19,8 +20,10 @@
 // PhotoOcclude, PhotoExt, PhotoShot, PhotoRead, PhotoHot, PhotoFinder, PhotoAuto, PhotoSaveSubs, PhotoLiveStack; a
 // switch whose source needs another one is drawn greyed and ignores clicks); the buttons PhotoPointHere /
 // PhotoFollowSat / PhotoStart / PhotoStop / PhotoRecombine / PhotoExport :0, PhotoReset:0 (twice: the first click
-// arms it for 3 s); a number is PhotoNumV:<n> with PhotoMinus / PhotoPlus:<n> (kNum below). Pinned at the top: Start,
-// Stop, the sub-exposure (5), ISO (14), PhotoBackSky / PhotoShowFrame / PhotoFrameMode :0. The frame's panel: PhotoPipFull,
+// arms it for 3 s); a number is PhotoNumV:<n> with PhotoMinus / PhotoPlus:<n> (kNum below). Pinned at the top: the
+// shutter PhotoStart:0, PhotoStop:0, PhotoShots:<0 one, 1 sequence>, the frame lock PhotoLock:0, the grid's
+// sub-exposure (5), ISO (14), subs (6), gap (7), PhotoClock, PhotoLiveStack, PhotoBackSky / PhotoShowFrame /
+// PhotoFrameMode :0. The frame's panel: PhotoPipFull,
 // PhotoPipClose :0; full screen: PhotoFullBack, PhotoFullPanel :0; the View group's PhotoFramePanel:0.
 
 #include "SatelliteSimPhoto.h"
@@ -43,6 +46,7 @@ glm::vec4 palV(const Clay_Color &c, float a) { return glm::vec4(c.r / 255.0f, c.
 const char *const kTrackKey[4] = {"fixed", "altaz", "equatorial", "sat"}; // PhotoState::stateJson's names
 const char *const kCombineKey[3] = {"mean", "sigclip", "live"};           // `sensor cam state`'s names
 const char *const kViewKey[5] = {"electrons", "raw", "stack", "rejected", "live"};
+constexpr int kIconCamera = 17; // the UI icon atlas' camera (SatelliteSimUI.cpp kIconPhoto), on the shutter button
 
 // The numbers' ids (PhotoNumV:<n>, PhotoMinus:<n>, PhotoPlus:<n>).
 enum
@@ -68,7 +72,7 @@ enum
 {
     kGrpInstrument = 0,
     kGrpPointing = 1,
-    kGrpExposure = 2,
+    kGrpExposure = 2, // (no longer drawn: its controls are pinned at the top, issue_20261212_223639)
     kGrpOptics = 3,
     kGrpSensor = 4,
     kGrpView = 5,
@@ -120,6 +124,14 @@ struct SatelliteSim::PhotoWin
     float pipBox[4] = {0.0f, 0.0f, 0.0f, 0.0f}; // its image area last frame (PhotoState::viewBox)
     float pipScreen[2] = {0.0f, 0.0f};
     bool fieldFrame = true;
+    // The frame lock (issue_20261212_223639): unlocked, the camera points where the eye looks, every frame, while the
+    // window is open and nothing runs (a run holds the frame, and following resumes when it ends); locked, the
+    // pointing holds as set (tripod / tracking). Satellite-rate tracking and a coordinate typed or set from elsewhere
+    // lock it. `mark*`: what following last wrote, so a pointing set by anything else (`sensor point`) is seen.
+    bool locked = false;
+    bool marked = false, markRaDec = false;
+    double markA = 0.0, markB = 0.0;
+    int markTracking = 0;
     // The run and the export.
     bool runOwned = false; // a run started here is still going: the viewfinder stays this window's while it is closed
     uint64_t exportJob = 0;
@@ -138,13 +150,17 @@ struct SatelliteSim::PhotoWin
     UILines lines;
 
     void adopt(SatelliteSim &sim);
-    void applyPrefs(SatelliteSim &sim, const nlohmann::json &p);
+    void applyPrefs(SatelliteSim &sim, const nlohmann::json &p, bool patch = false);
     nlohmann::json prefs(const SatelliteSim &sim) const;
     bool busy(const SatelliteSim &sim) const;
     void retarget(SatelliteSim &sim);
     void setInstrument(SatelliteSim &sim, int idx);
     void setTracking(SatelliteSim &sim, int mode);
     void lookHere(SatelliteSim &sim);
+    void pointAtView(SatelliteSim &sim);
+    void mark(const PhotoState &P);
+    bool movedElsewhere(const PhotoState &P) const;
+    void followTick(SatelliteSim &sim);
     bool followSelected(SatelliteSim &sim);
     void setView(int v);
     void reset(SatelliteSim &sim);
@@ -228,6 +244,7 @@ void SatelliteSim::PhotoWin::setInstrument(SatelliteSim &sim, int idx)
     if (P.tracking == 0) P.pointAtAzAlt(now.az, now.alt);
     else P.pointAtRaDec(now.ra, now.dec);
     retarget(sim);
+    mark(P); // (the same direction in the new mount's frame: not a pointing from elsewhere)
 }
 
 // Another tracking mode keeps the boresight where it is now: a tripod holds an azimuth and an altitude, a tracking
@@ -248,15 +265,67 @@ void SatelliteSim::PhotoWin::setTracking(SatelliteSim &sim, int mode)
     P.setTracking(mode);
     if (mode == 0) P.pointAtAzAlt(now.az, now.alt);
     else P.pointAtRaDec(now.ra, now.dec);
+    mark(P); // (the same direction in the new mode's frame)
 }
 
 // "Point where I am looking": the centre of the eye view, through the view matrix (ENU -> camera, -Z forward).
 void SatelliteSim::PhotoWin::lookHere(SatelliteSim &sim)
 {
     PhotoState &P = *sim.photo_;
+    if (P.tracking == 3) P.setTracking(P.cur().mount == photo::Mount::Fixed ? 0 : (P.cur().mount == photo::Mount::AltAz ? 1 : 2));
+    pointAtView(sim);
+    mark(P);
+    note.clear();
+}
+
+// The frame lock's bookkeeping: what following (or a window control that re-expresses the same direction) last wrote.
+void SatelliteSim::PhotoWin::mark(const PhotoState &P)
+{
+    marked = true;
+    markRaDec = P.pointRaDec;
+    markA = P.pointRaDec ? P.ra : P.az;
+    markB = P.pointRaDec ? P.dec : P.alt;
+    markTracking = P.tracking;
+}
+
+bool SatelliteSim::PhotoWin::movedElsewhere(const PhotoState &P) const
+{
+    if (!marked) return false;
+    return P.pointRaDec != markRaDec || P.tracking != markTracking || (P.pointRaDec ? P.ra : P.az) != markA ||
+           (P.pointRaDec ? P.dec : P.alt) != markB;
+}
+
+// Every frame (photoWindowTick): unlocked, the open window's camera points where the eye looks, in its tracking's own
+// frame (a tripod an azimuth and an altitude, a tracking mount a place on the sky, as lookHere). Costs a matrix and two
+// angles: the pointing is plain numbers (PhotoState::pointAtAzAlt / pointAtRaDec), no target, PSF or star list follows
+// it. Not while a run goes (its pointing is what the subs are registered on) nor while a scene render holds the eye's
+// camera; a pointing written by anything else since (`sensor point`, `set photo.pointing`) locks the frame.
+void SatelliteSim::PhotoWin::followTick(SatelliteSim &sim)
+{
+    PhotoState &P = *sim.photo_;
+    if (P.tracking == 3) locked = true; // (satellite-rate tracking is its own pointing)
+    const bool idle = !busy(sim) && P.holdState == 0 && !(P.exposing && P.scenePending());
+    if (locked || !idle)
+    {
+        marked = false; // (on resuming, the first frame follows without comparing)
+        return;
+    }
+    if (movedElsewhere(P))
+    {
+        locked = true;
+        marked = false;
+        return;
+    }
+    pointAtView(sim);
+    mark(P);
+}
+
+// The centre of the eye view, in the frame the tracking holds.
+void SatelliteSim::PhotoWin::pointAtView(SatelliteSim &sim)
+{
+    PhotoState &P = *sim.photo_;
     const glm::mat3 v(sim.camera.viewMatrix());
     const glm::vec3 f = glm::normalize(glm::transpose(v) * glm::vec3(0.0f, 0.0f, -1.0f));
-    if (P.tracking == 3) P.setTracking(P.cur().mount == photo::Mount::Fixed ? 0 : (P.cur().mount == photo::Mount::AltAz ? 1 : 2));
     if (P.tracking == 0)
         P.pointAtAzAlt(std::fmod(std::atan2((double)f.x, (double)f.y) / kRadP + 360.0, 360.0),
                        std::asin(std::clamp((double)f.z, -1.0, 1.0)) / kRadP);
@@ -266,7 +335,6 @@ void SatelliteSim::PhotoWin::lookHere(SatelliteSim &sim)
                                             glm::dvec3(sim.eci2enuZ) * (double)f.z);
         P.pointAtRaDec(std::fmod(std::atan2(e.y, e.x) / kRadP + 360.0, 360.0), std::asin(std::clamp(e.z, -1.0, 1.0)) / kRadP);
     }
-    note.clear();
 }
 
 // "Follow the selected satellite": satellite-rate tracking on it, the pointing where it is now (what the tracking
@@ -278,6 +346,7 @@ bool SatelliteSim::PhotoWin::followSelected(SatelliteSim &sim)
     P.setTrackSat(sim.selectedSatIndex);
     P.setTracking(3);
     P.pointAtSat(sim, sim.selectedSatIndex, 0.0);
+    locked = true; // (the satellite is the pointing now)
     note.clear();
     return true;
 }
@@ -328,6 +397,7 @@ void SatelliteSim::PhotoWin::reset(SatelliteSim &sim)
     P.setMode(1);
     P.setTrackSat(-1);
     P.setTracking(0);
+    locked = false; // (the camera follows the view again)
     lookHere(sim);
     retarget(sim);
     P.refreshPsf();
@@ -483,7 +553,7 @@ void SatelliteSim::PhotoWin::adopt(SatelliteSim &sim)
 
 // settings.json's "photo" block (or a harness `set photo.<key>` patch) onto the live state. Only the keys present
 // are applied; what defines the frame waits when an exposure runs.
-void SatelliteSim::PhotoWin::applyPrefs(SatelliteSim &sim, const nlohmann::json &p)
+void SatelliteSim::PhotoWin::applyPrefs(SatelliteSim &sim, const nlohmann::json &p, bool patch)
 {
     if (!p.is_object() || !sim.photo_) return;
     PhotoState &P = *sim.photo_;
@@ -529,6 +599,7 @@ void SatelliteSim::PhotoWin::applyPrefs(SatelliteSim &sim, const nlohmann::json 
             if (frame == "radec") P.pointAtRaDec(q.value("ra", P.ra), q.value("dec", P.dec));
             else P.pointAtAzAlt(q.value("az", P.az), q.value("alt", P.alt));
             P.setRoll(q.value("roll", P.roll));
+            if (patch) locked = true; // (a pointing set by a patch, `set photo.pointing`, holds the frame)
         }
         if (has("exposure_s")) P.setExposure(p["exposure_s"].get<double>());
     }
@@ -590,6 +661,10 @@ void SatelliteSim::PhotoWin::applyPrefs(SatelliteSim &sim, const nlohmann::json 
     flag("scene_zodiacal", P.sceneZodiacal);
     flag("scene_occlude", P.sceneOcclude);
     flag("frame_readout", open[kGrpFrame]);
+    // The frame lock (a file from before the key follows the view, the default). A whole block (the settings file, a
+    // report) re-marks the pointing it set: unlocked, following takes over from it on the next frame.
+    flag("frame_locked", locked);
+    if (!patch || !p.contains("pointing")) mark(P);
 }
 
 // The block as settings.json keeps it (the tracked satellite as its constellation and place in it: satKey).
@@ -644,6 +719,7 @@ nlohmann::json SatelliteSim::PhotoWin::prefs(const SatelliteSim &sim) const
     j["scene_zodiacal"] = P.sceneZodiacal;
     j["scene_occlude"] = P.sceneOcclude;
     j["frame_readout"] = open[kGrpFrame];
+    j["frame_locked"] = locked;
     {
         // A mono instrument's filter when it is not the table's own ("" = as built).
         const photo::Instrument &I = P.cur();
@@ -661,7 +737,7 @@ void SatelliteSim::photoPrefsLoad(const nlohmann::json &p, bool isPatch)
     if (!p.is_object()) return;
     if (photoWin_ && photoWin_->adopted && photo_)
     {
-        photoWin_->applyPrefs(*this, p); // the window is live: the keys go straight to the state it shows
+        photoWin_->applyPrefs(*this, p, isPatch); // the window is live: the keys go straight to the state it shows
         return;
     }
     // Not opened yet: kept for the first open (loading settings never makes PhotoState).
@@ -715,6 +791,7 @@ void SatelliteSim::photoWindowTick()
     if (open)
     {
         P.psfReady(); // the kernels follow the optics' settings on another thread: poll them in
+        W.followTick(*this); // unlocked: the camera points where the eye looks
         // The viewfinder is this window's while it is open: shown once there is an image to show, unless the player
         // went back to the sky. (An exposure's start turns PhotoState::viewOn on by itself: the switch has to hold
         // against that.) In its panel the frame needs the UI (Tab hides both) and the panel's first layout.
@@ -1129,7 +1206,8 @@ void SatelliteSim::buildPhotoWindow(const UIInput &inp, UIRenderer &ui)
         if (const int ch = pair(kNumAz, kNumAlt, tx(Txt::LblPhotoSetAzAlt), az, 0.0, 360.0, alt, -90.0, 90.0, "%.2f",
                                 tx(Txt::TipPhotoSetAzAlt), edit);
             ch != 0)
-            acts.push_back([&P, az, alt, ch]() {
+            acts.push_back([&W, &P, az, alt, ch]() {
+                W.locked = true; // (a typed pointing holds the frame)
                 // (the coordinate that was not typed keeps its stored value when the pointing is held in this frame)
                 const bool own = !P.pointRaDec;
                 P.pointAtAzAlt(ch == 1 || !own ? az : P.az, ch == 2 || !own ? alt : P.alt);
@@ -1137,7 +1215,8 @@ void SatelliteSim::buildPhotoWindow(const UIInput &inp, UIRenderer &ui)
         if (const int ch = pair(kNumRa, kNumDec, tx(Txt::LblPhotoSetRaDec), ra, 0.0, 360.0, dec, -90.0, 90.0, "%.3f",
                                 tx(Txt::TipPhotoSetRaDec), edit);
             ch != 0)
-            acts.push_back([&P, ra, dec, ch]() {
+            acts.push_back([&W, &P, ra, dec, ch]() {
+                W.locked = true;
                 const bool own = P.pointRaDec;
                 P.pointAtRaDec(ch == 1 || !own ? ra : P.ra, ch == 2 || !own ? dec : P.dec);
             });
@@ -1146,7 +1225,9 @@ void SatelliteSim::buildPhotoWindow(const UIInput &inp, UIRenderer &ui)
             acts.push_back([&P, roll]() { P.setRoll(roll); });
         CLAY(CLAY_ID("PhotoPointBtns"), {.layout = rowCfg(6.0f)})
         {
-            if (uiButton(inp, ui, "PhotoPointHere", 0, tx(Txt::BtnPhotoPointHere), tx(Txt::TipPhotoPointHere), false, !busy, true) && !busy)
+            // (unlocked, the camera already points where the eye looks: the button is for a locked frame)
+            const bool can = !busy && W.locked;
+            if (uiButton(inp, ui, "PhotoPointHere", 0, tx(Txt::BtnPhotoPointHere), tx(Txt::TipPhotoPointHere), false, can, true) && can)
                 acts.push_back([this, &W]() { W.lookHere(*this); });
         }
         CLAY(CLAY_ID("PhotoPointBtns2"), {.layout = rowCfg(6.0f)})
@@ -1184,13 +1265,74 @@ void SatelliteSim::buildPhotoWindow(const UIInput &inp, UIRenderer &ui)
     else if (st.stackFrames == 1)
         prog = tx(Txt::NotePhotoDoneOne);
 
-    // ── Pinned at the top, above the groups' scroll: Start / Stop, the progress, the sub-exposure (and a camera's
-    // ISO), what keeps Start from running, and the frame's way back to the sky. ──
+    // ── Pinned at the top, above the groups' scroll (issue_20261212_223639: the Exposure group merged into it): the
+    // shutter and Stop with the progress; one exposure or a sequence, and the frame lock; the settings as a grid of
+    // cells (the exposure, a camera's ISO or the sensor's gain, a sequence's count and gap); the shutter's clock; a
+    // sequence's total and running stack; what keeps the shutter from opening; the frame's way back to the sky. ──
+    // One cell of the grid: a small label over the value and its - / + (the ids of `num`: PhotoNumV / PhotoMinus /
+    // PhotoPlus :<id>); `down` / `up` are what - and + give. True when v changed.
+    auto cell = [&](int id, const char *lbl, const char *tip, double &v, double vmin, double vmax, double down, double up,
+                    const char *fmt, bool enabled) {
+        const double old = v;
+        CLAY(CLAY_IDI("PhotoNum", (uint32_t)id), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)},
+                                                              .childGap = 1,
+                                                              .layoutDirection = CLAY_TOP_TO_BOTTOM}})
+        {
+            CLAY(CLAY_IDI("PhotoNumL", (uint32_t)id), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)}, .padding = {2, 0, 0, 0}}})
+            {
+                if (tip) ui.tooltip(inp, Clay_Hovered(), tip, fs(11));
+                text(lbl, Pal::volLabel, 11);
+            }
+            CLAY(CLAY_IDI("PhotoNumR", (uint32_t)id), {.layout = rowCfg(4.0f)})
+            {
+                field(id, v, vmin, vmax, fmt, enabled);
+                if (uiButton(inp, ui, "PhotoMinus", id, "-", nullptr, false, enabled)) v = std::clamp(down, vmin, vmax);
+                if (uiButton(inp, ui, "PhotoPlus", id, "+", nullptr, false, enabled)) v = std::clamp(up, vmin, vmax);
+            }
+        }
+        return v != old;
+    };
+    auto gridRow = [&](uint32_t r, const std::function<void()> &cells) {
+        CLAY(CLAY_IDI("PhotoGrid", r), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)},
+                                                   .childGap = 12,
+                                                   .layoutDirection = CLAY_LEFT_TO_RIGHT}})
+        {
+            cells();
+        }
+    };
     auto pinned = [&]() {
         const bool canStart = !busy && P.trackingValid(*this);
         CLAY(CLAY_ID("PhotoRun"), {.layout = rowCfg(6.0f)})
         {
-            if (uiButton(inp, ui, "PhotoStart", 0, tx(Txt::BtnStart), tx(Txt::TipPhotoStart), canStart, canStart) && canStart)
+            // The shutter: the primary action (PhotoStart:0), a camera icon and what it takes.
+            const Clay_ElementId sid = CLAY_IDI("PhotoStart", 0);
+            const bool hov = canStart && uiHov_[sid.id];
+            Clay_Color bg = canStart ? (hov ? Pal::btnAccentHv : Pal::btnAccent) : Pal::btnIdle;
+            if (!canStart) bg.a *= 0.5f;
+            bool shoot = false;
+            CLAY(sid, {.layout = {.sizing = {CLAY_SIZING_FIT(0), CLAY_SIZING_FIXED((float)fs(26))},
+                                  .padding = {8, 12, 0, 0},
+                                  .childGap = 6,
+                                  .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
+                                  .layoutDirection = CLAY_LEFT_TO_RIGHT},
+                       .backgroundColor = bg,
+                       .cornerRadius = CLAY_CORNER_RADIUS(4)})
+            {
+                const bool n = Clay_Hovered();
+                if (canStart)
+                {
+                    uiHovRoll(sid.id, n);
+                    sndClick(n, inp.lmbPressed);
+                    shoot = n && inp.lmbPressed;
+                }
+                ui.tooltip(inp, n, tx(Txt::TipPhotoStart), fs(11));
+                CLAY(CLAY_ID("PhotoStartIcon"), {.layout = {.sizing = {CLAY_SIZING_FIXED((float)fs(16)), CLAY_SIZING_FIXED((float)fs(16))}},
+                                                 .image = {.imageData = (void *)(intptr_t)(kIconCamera + 1)}})
+                {
+                }
+                text(tx(W.sequence ? Txt::BtnPhotoShutterSeq : Txt::BtnPhotoShutter), canStart ? Pal::btnLabel : Pal::textHint, 12);
+            }
+            if (shoot)
                 acts.push_back([this, &W, &C]() {
                     if (!C.startSequence(W.sequence ? W.subs : 1, W.sequence ? W.gapS : 0.0, W.live)) return;
                     W.runOwned = true;
@@ -1213,26 +1355,74 @@ void SatelliteSim::buildPhotoWindow(const UIInput &inp, UIRenderer &ui)
                 text(prog, busy ? Pal::textBright : Pal::textDim, 11, true);
             }
         }
-        double e = P.exposureS;
-        const double step = e < 1.0 ? 0.1 : (e < 10.0 ? 1.0 : (e < 60.0 ? 5.0 : 30.0));
-        if (num(kNumExposure, tx(Txt::LblPhotoExposureS), e, 0.001, 3600.0, step, "%.4g", tx(Txt::TipPhotoExposureS), !busy))
-            acts.push_back([&P, e]() { P.setExposure(e); });
-        // A camera body's ISO (base_iso in data/instruments.json): whole stops with - / +, any value typed.
-        if (const int base = P.cur().baseIso; base > 0)
+        // One exposure or a sequence, and the frame lock (unlocked: the camera points where the eye looks; a run holds it).
+        CLAY(CLAY_ID("PhotoModeRow"), {.layout = rowCfg(6.0f)})
         {
-            const double lo = base / 2.0, hi = base * 256.0;
-            double iso = std::clamp(W.iso, lo, hi);
-            const double stop = std::round(std::log2(iso / base));
-            CLAY(CLAY_IDI("PhotoNum", (uint32_t)kNumIso), {.layout = rowCfg(6.0f)})
+            const char *const shots[2] = {tx(Txt::OptPhotoSingle), tx(Txt::OptPhotoSequence)};
+            const char *const shotTips[2] = {tx(Txt::TipPhotoShots), tx(Txt::TipPhotoShots)};
+            if (!busy)
             {
-                label("PhotoNumL", (uint32_t)kNumIso, tx(Txt::LblPhotoIso), tx(Txt::TipPhotoIso));
-                field(kNumIso, iso, lo, hi, "%.0f", !busy);
-                if (uiButton(inp, ui, "PhotoMinus", kNumIso, "-", nullptr, false, !busy))
-                    iso = std::clamp(base * std::exp2(stop - 1.0), lo, hi);
-                if (uiButton(inp, ui, "PhotoPlus", kNumIso, "+", nullptr, false, !busy))
-                    iso = std::clamp(base * std::exp2(stop + 1.0), lo, hi);
+                if (const int m = uiSegmented(inp, ui, "PhotoShots", shots, shotTips, 2, W.sequence ? 1 : 0); m >= 0) W.sequence = m == 1;
             }
-            if (!busy) W.iso = iso;
+            else
+                text(shots[W.sequence ? 1 : 0], Pal::textHint, 12);
+            CLAY(CLAY_ID("PhotoModeGap"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)}}})
+            {
+            }
+            const bool held = busy && !W.locked;
+            if (uiButton(inp, ui, "PhotoLock", 0, tx(held ? Txt::BtnPhotoHeld : W.locked ? Txt::BtnPhotoLocked : Txt::BtnPhotoLock),
+                         tx(held ? Txt::TipPhotoHeld : W.locked ? Txt::TipPhotoLocked : Txt::TipPhotoLock), W.locked, !busy) &&
+                !busy)
+                acts.push_back([this, &W]() {
+                    W.locked = !W.locked;
+                    if (!W.locked) W.lookHere(*this); // (off a satellite too: following starts where the eye looks)
+                });
+        }
+        // The settings' grid.
+        gridRow(0, [&]() {
+            double e = P.exposureS;
+            const double step = e < 1.0 ? 0.1 : (e < 10.0 ? 1.0 : (e < 60.0 ? 5.0 : 30.0));
+            if (cell(kNumExposure, tx(W.sequence ? Txt::LblPhotoExposureS : Txt::LblPhotoExposureOne), tx(Txt::TipPhotoExposureS), e, 0.001,
+                     3600.0, e - step, e + step, "%.4g", !busy))
+                acts.push_back([&P, e]() { P.setExposure(e); });
+            // A camera body's ISO (base_iso in data/instruments.json): whole stops with - / +, any value typed. An
+            // astronomy camera has none: its gain, as a read-out.
+            if (const int base = P.cur().baseIso; base > 0)
+            {
+                const double lo = base / 2.0, hi = base * 256.0;
+                double iso = std::clamp(W.iso, lo, hi);
+                const double stop = std::round(std::log2(iso / base));
+                cell(kNumIso, tx(Txt::LblPhotoIso), tx(Txt::TipPhotoIso), iso, lo, hi, base * std::exp2(stop - 1.0), base * std::exp2(stop + 1.0),
+                     "%.0f", !busy);
+                if (!busy) W.iso = iso;
+            }
+            else
+                CLAY(CLAY_ID("PhotoGainCell"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)},
+                                                           .padding = {2, 0, 0, 0},
+                                                           .childGap = 4,
+                                                           .layoutDirection = CLAY_TOP_TO_BOTTOM}})
+                {
+                    text(tx(Txt::LblPhotoGain), Pal::volLabel, 11);
+                    text(uiKitStr(tx(Txt::FmtPhotoGainShort), P.cur().gainEPerAdu), Pal::textHint, 12);
+                }
+        });
+        if (W.sequence)
+            gridRow(1, [&]() {
+                double n = (double)W.subs;
+                if (cell(kNumSubs, tx(Txt::LblPhotoSubs), tx(Txt::TipPhotoSubs), n, 1.0, 1000.0, n - 1.0, n + 1.0, "%.0f", !busy))
+                    W.subs = std::clamp((int)std::lround(n), 1, 1000);
+                cell(kNumGap, tx(Txt::LblPhotoGapShort), tx(Txt::TipPhotoGapS), W.gapS, 0.0, 3600.0, W.gapS - 1.0, W.gapS + 1.0, "%.4g", !busy);
+            });
+        const char *const clk[2] = {tx(Txt::OptPhotoClockInstant), tx(Txt::OptPhotoClockLive)};
+        const char *const clkTips[2] = {tx(Txt::TipPhotoClockInstant), tx(Txt::TipPhotoClockLive)};
+        if (const int m = choice("PhotoClock", tx(Txt::LblPhotoClock), clk, clkTips, 2, W.live ? 1 : 0, nullptr, !busy); m >= 0)
+            W.live = m == 1;
+        if (W.sequence)
+        {
+            const UIDataRow total[1] = {{tx(Txt::LblPhotoTotal), uiKitStr(tx(Txt::FmtPhotoTotal), W.subs, P.exposureS, W.subs * P.exposureS)}};
+            uiDataList("PhotoTotal", 0, total, 1);
+            if (toggle("PhotoLiveStack", tx(Txt::LblPhotoLiveStack), W.liveStack, tx(Txt::TipPhotoLiveStack)))
+                W.liveStack = !W.liveStack;
         }
         // (a run on the clock waits while time is paused: said for as long as that is so)
         const bool waiting = busy && timePaused && (P.exposing ? P.live : st.live);
@@ -1260,29 +1450,6 @@ void SatelliteSim::buildPhotoWindow(const UIInput &inp, UIRenderer &ui)
                     W.frameHidden = false;
                 }
             }
-    };
-
-    // ── 3. Exposure ──
-    auto grpExposure = [&]() {
-        const char *const shots[2] = {tx(Txt::OptPhotoSingle), tx(Txt::OptPhotoSequence)};
-        if (const int m = choice("PhotoShots", tx(Txt::LblPhotoShots), shots, nullptr, 2, W.sequence ? 1 : 0, tx(Txt::TipPhotoShots), !busy); m >= 0)
-            W.sequence = m == 1;
-        if (W.sequence)
-        {
-            double n = (double)W.subs;
-            if (num(kNumSubs, tx(Txt::LblPhotoSubs), n, 1.0, 1000.0, 1.0, "%.0f", tx(Txt::TipPhotoSubs), !busy))
-                W.subs = std::clamp((int)std::lround(n), 1, 1000);
-            num(kNumGap, tx(Txt::LblPhotoGapS), W.gapS, 0.0, 3600.0, 1.0, "%.4g", tx(Txt::TipPhotoGapS), !busy);
-            const UIDataRow total[1] = {{tx(Txt::LblPhotoTotal), uiKitStr(tx(Txt::FmtPhotoTotal), W.subs, P.exposureS, W.subs * P.exposureS)}};
-            uiDataList("PhotoTotal", 0, total, 1);
-            if (toggle("PhotoLiveStack", tx(Txt::LblPhotoLiveStack), W.liveStack, tx(Txt::TipPhotoLiveStack)))
-                W.liveStack = !W.liveStack;
-        }
-        const char *const clk[2] = {tx(Txt::OptPhotoClockInstant), tx(Txt::OptPhotoClockLive)};
-        const char *const clkTips[2] = {tx(Txt::TipPhotoClockInstant), tx(Txt::TipPhotoClockLive)};
-        if (const int m = choice("PhotoClock", tx(Txt::LblPhotoClock), clk, clkTips, 2, W.live ? 1 : 0, nullptr, !busy); m >= 0)
-            W.live = m == 1;
-        // (Start / Stop, the progress and the sub-exposure are pinned at the top of the window)
     };
 
     // ── Sky content: what the exposure collects (read at the next exposure's start). A source that needs another is
@@ -1503,7 +1670,6 @@ void SatelliteSim::buildPhotoWindow(const UIInput &inp, UIRenderer &ui)
                 {
                     uiGroup(inp, "PhotoGrp", kGrpInstrument, tx(Txt::SecPhotoInstrument), W.open[kGrpInstrument], grpInstrument);
                     uiGroup(inp, "PhotoGrp", kGrpPointing, tx(Txt::SecPhotoPointing), W.open[kGrpPointing], grpPointing);
-                    uiGroup(inp, "PhotoGrp", kGrpExposure, tx(Txt::SecPhotoExposure), W.open[kGrpExposure], grpExposure);
                     uiGroup(inp, "PhotoGrp", kGrpSky, tx(Txt::SecPhotoSky), W.open[kGrpSky], grpSky);
                     uiGroup(inp, "PhotoGrp", kGrpFrame, tx(Txt::SecPhotoFrame), W.open[kGrpFrame], grpFrame);
                     uiGroup(inp, "PhotoGrp", kGrpOptics, tx(Txt::SecPhotoOptics), W.open[kGrpOptics], grpOptics);

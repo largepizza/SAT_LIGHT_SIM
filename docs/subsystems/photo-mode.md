@@ -968,10 +968,28 @@ Sun -15 degrees, time paused. Measured 2026-12-12 (30 checks, all pass):
   tracking, pointed at the centre of the eye view, the instruments listed. With a `photo` block: that block over
   those defaults. After a `sensor` command made the state: the state as it is.
 - **Pinned at the top** (`PhotoPinned`, above the groups' scroll, always in view; the user's QA 2026-12-12: "the
-  exposure start button is basically hidden"): Start (lit while it can run) and Stop with the progress line, the
-  sub-exposure, a camera body's ISO, the warning that keeps Start from running, and while there is a frame "Back to the
-  sky" / "Show the frame" and "Full screen" / "In a panel". The Exposure group keeps single / sequence, subs, gap and
-  the shutter's clock.
+  exposure start button is basically hidden", then issue_20261212_223639: the Exposure group merged into it). Top to
+  bottom: the shutter (`PhotoStart:0`, a camera icon and "Take photo" / "Take sequence", lit while it can run), Stop
+  and the progress line; One exposure / A sequence (`PhotoShots`) and the frame lock (`PhotoLock:0`); a grid of cells,
+  each a small label over the value and its - / + (exposure, a camera body's ISO or an astronomy camera's gain as a
+  read-out; for a sequence, subs and gap); the shutter's clock (At once / With the clock); for a sequence its total
+  and "Show the stack as it builds"; the warning that keeps the shutter from opening; and while there is a frame "Back
+  to the sky" / "Show the frame" and "Full screen" / "In a panel". There is no Exposure group (`kGrpExposure`, id 2,
+  is not drawn).
+- **The frame lock** (`PhotoWin::locked`, settings `photo.frame_locked`, default false = following;
+  issue_20261212_223639). Unlocked, `photoWindowTick` -> `followTick` points the camera at the centre of the eye view
+  every frame while the window is open (`pointAtView`, lookHere's direction, in the tracking's own frame: azimuth /
+  altitude on a tripod, RA / Dec on a tracking mount), so the field frame stays centred on the view. It costs a
+  matrix and two angles: the pointing is plain numbers, nothing (target, PSF, star list) is rebuilt from it. It does
+  not follow while a run is going (`busy`: the subs are registered on the pointing they started with) or while a
+  scene render holds the eye's camera; the button reads "Held for the run" then, and following resumes when the run
+  ends. Locked ("Frame locked", lit), the pointing holds as set, the tripod or tracking as before, and the field frame
+  moves on screen as the eye turns. A typed Set Az / Alt or Set RA / Dec, "Follow selected satellite", Satellite
+  tracking, a `set photo.pointing` patch, or a pointing written by anything else (`sensor point`: `followTick` keeps
+  what it last wrote, `mark`, and a difference locks) lock the frame; unlocking starts from where the eye looks
+  (`lookHere`, which also leaves satellite-rate tracking). "Point where I am looking" is greyed while following (it
+  would do nothing). Reset unlocks. A whole `photo` block (the settings file, a report) applies `frame_locked` and the
+  pointing it carries, which following then replaces if unlocked.
 - **The frame's panel** (picture-in-picture, the default; `viewfinder_panel`): the finished frame or stack, or the
   exposure building, is drawn by `recordPhotoView` into `PhotoState::viewBox` (UI pixels of a `viewBoxScreen` UI, scaled
   to the framebuffer, letterboxed, scissored) instead of over the whole frame, and the eye view stays live around it
@@ -1152,6 +1170,16 @@ Sun -15 degrees, time paused. Measured 2026-12-12 (30 checks, all pass):
   (the window's own text and star twinkle); the same exposure started by `sensor cam seq` with the window closed and
   `sensor view off` differs by 11.9 / 255 over 68.5 % (the sensor's camera). `ui_lowres.py check` passes on the
   script's 18 dumps, and `ui_lowres.py run` on 310 views.
+- **Checked, the frame lock and the merged top (2026-12-12, issue_20261212_223639, RTX 3070 Ti, Release).** At the
+  report's view (1920 x 1009): unlocked, `camera az=150 el=30` and `az=80 el=15` read back as the pointing within
+  1e-6 deg; locked, turns to (120, 25) and (135, 28) leave (80, 15); unlocked at (135, 28), a 3 x 60 s stepped
+  sequence holds (135, 28) while the view turns to (60, 20) and (70, 22), and following picks up (70, 22) when it
+  ends; closing and reopening keeps the lock; a launch from the settings that run ended with opens locked at
+  (70, 22), and unlocking follows the view. `ui_lowres.py check` passes on the window's dumps at the five sizes, one
+  exposure and a sequence. `photo_window.satcmd` runs at 1600 x 900 (run.py's default: at 1024 x 768 the open Sky
+  content group runs below the window). The harness has no wheel for a window's scroll view and a `ui click` on a
+  row clipped by it lands on nothing (no error): the script's Sky content section runs at UI scale 0.85 (before, the
+  Atmospheric extinction switch had been missed that way), and it switches the viewfinder with `set photo.viewfinder`.
 
 ### The gate (`tools/harness/sensor_gate.py`)
 
