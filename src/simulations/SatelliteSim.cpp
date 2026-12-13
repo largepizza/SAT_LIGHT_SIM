@@ -17927,20 +17927,30 @@ void SatelliteSim::updateStars()
     // 10^-8.35, K 10^-5.9, B in nL = 3.41e10 L): the cones' takes over in a sky brighter than ~18.3 mag/arcsec^2. With the
     // rods' alone a measured twilight sky gave a limit of -0.5 at Sun -6 and 2.7 at -9, where observers see ~3 and ~4.4
     // (Belokrylov et al. 2011) and Schaefer's model gives 3.5 / 4.1 (2026-12-12, sky-bodies.md "Twilight").
+    // Twilight's own light (Lt, part of L) counts for more on the rods' side (2026-12-12, issue_20261212_193019: the -12
+    // limit was 5.69 against observers' 4.94): (1) the rods see scotopic light, and the twilight sky (blue, Chappuis
+    // ozone) gives kNelmTwScot = 1.45 x the scotopic light per V of the moonlit sky (sky_spectra.py's spectra x CIE
+    // V'(lambda); 1.95 x the natural sky's), the bluest sky the night calibrations were set on; the cones see V. (2) The
+    // boost is a keen eye's full dark adaptation, whose last stage trails a sky dimming ~0.2 mag a minute: its fade
+    // counts twilight kNelmTwAdapt = 6 x (the sky ~2 deg of Sun earlier; fitted to the -12 point). Lt is the twilight above
+    // the ramp's 26.0 floor (a constant of the night sky): at night nothing changes.
     const float kNelmC = 20701.0f, kNelmCPhot = 207.01f, kNelmPhot = 28.18f;
+    const float kNelmTwScot = 1.45f, kNelmTwAdapt = 6.0f;
     const float I0 = exp2f(-kPsfK * (7.93f + opticsGainMag()));
-    auto ilimOf = [&](float L) {
-        const float w = 1.0f / (1.0f + std::max(L / Lp - 1.0f, 0.0f) * 0.25f);
-        const float sL = std::sqrt(L);
-        const float q = 1.0f + kNelmC * sL, qp = 1.0f + kNelmCPhot * sL;
+    const float LtwFloor = atmFrac * exp2f(-kPsfK * 26.0f);
+    auto ilimOf = [&](float L, float LtwTerm) {
+        const float Lt = std::max(LtwTerm - LtwFloor, 0.0f);
+        const float La = L + (kNelmTwAdapt - 1.0f) * Lt;
+        const float w = 1.0f / (1.0f + std::max(La / Lp - 1.0f, 0.0f) * 0.25f);
+        const float q = 1.0f + kNelmC * std::sqrt(L + (kNelmTwScot - 1.0f) * Lt), qp = 1.0f + kNelmCPhot * std::sqrt(L);
         return I0 * std::min(q * q, kNelmPhot * qp * qp) * exp2f(-kPsfK * starLimitBoost * w);
     };
-    const float IlimPristine = ilimOf(Lp);
+    const float IlimPristine = ilimOf(Lp, 0.0f);
     // The darkest direction this frame: the zenith's city glow (the skyglow only brightens toward the horizon).
     const float Lmin = Lp * (1.0f + skyglowRatioAt(0.0f, 1.0f)) + twL0 + Lmoon + LbeamZen;
-    const float IlimMin = ilimOf(Lmin);
-    starNelmZenith = -2.5f * log10f(ilimOf(Lp * (1.0f + skyglowRatioAt(0.0f, 1.0f)) +
-                                           twL0 * exp2f(kPsfK * twLive * darkSkyTwilightAniso * (0.5f + 0.5f * sunEnu.z)) + Lmoon + LbeamZen));
+    const float IlimMin = ilimOf(Lmin, twL0);
+    const float twZenL = twL0 * exp2f(kPsfK * twLive * darkSkyTwilightAniso * (0.5f + 0.5f * sunEnu.z));
+    starNelmZenith = -2.5f * log10f(ilimOf(Lp * (1.0f + skyglowRatioAt(0.0f, 1.0f)) + twZenL + Lmoon + LbeamZen, twZenL));
     // Under a dark sky the faint stars are drawn as if the point style's limit were starDarkExtraMag fainter
     // (stars.dark_sky_extra, 1 mag): the point model subtracts its value at the limit, so at limit 8 a mag-7.5 star is
     // ~0.004 of white — a naked-eye dark sky's peppering of faint stars read as nearly empty. Per star the intensity is
@@ -18042,7 +18052,9 @@ void SatelliteSim::updateStars()
             {
                 const float uu = (float)g / kGu;
                 const float mu = std::min(mu0 + elSpan * uu * uu, 1.0f);
-                gridLim[g][a] = ilimOf(starSkyLum(bear, mu)) / IlimPristine;
+                float Ls = 0.0f, terms[photo::kSkyTermCount];
+                starSkySplit(bear, mu, Ls, terms);
+                gridLim[g][a] = ilimOf(Ls, terms[photo::kSkyTwilight]) / IlimPristine;
             }
         }
         // The satellites take the same gate (sat_flare.comp via uploadPointStyle; issue_20261130_173631: a Starmind
