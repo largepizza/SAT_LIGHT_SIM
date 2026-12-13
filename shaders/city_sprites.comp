@@ -86,11 +86,15 @@ layout(push_constant) uniform PC {
 // luminance once main() takes a band above 1 into the light.
 vec3 lampColor(float h, float ledP, float cool) {
     if (h < 0.86) {
-        float t = h / 0.86;
-        if (t < 1.0 - ledP) return kLampSodium * (1.0 / 1.28);
-        float u  = (t - (1.0 - ledP)) / max(ledP, 1e-3);
+        // ledP is the style's LED share; the light's is kCityLedShare x it (city_lamps.glsl), at the mean luminance
+        // the style's share gave these lamps (each over its old largest band, as drawn).
+        float t  = h / 0.86;
         float wS = 0.85 * (1.0 - cool);
-        return u < wS ? kLampLedW * (1.0 / 1.04) : (u < 0.85 ? kLampLedC * (1.0 / 1.14) : kLampHalide * (1.0 / 1.02));
+        float k  = cityLedHold(ledP, wS, kLampLum / vec4(1.28, 1.04, 1.14, 1.02));
+        float l  = ledP * kCityLedShare;
+        if (t < 1.0 - l) return kLampSodium * (k / 1.28);
+        float u  = (t - (1.0 - l)) / max(l, 1e-3);
+        return k * (u < wS ? kLampLedW * (1.0 / 1.04) : (u < 0.85 ? kLampLedC * (1.0 / 1.14) : kLampHalide * (1.0 / 1.02)));
     }
     float c = (h - 0.86) / 0.14;
     if (c < 0.25) return vec3(0.45, 1.75, 0.95);

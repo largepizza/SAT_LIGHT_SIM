@@ -400,9 +400,7 @@ def sky_colour_rows(nth, row, rows):
     src = open(os.path.join(REPO, "shaders", "include", "city_lamps.glsl"), encoding="utf-8").read()
     lamps = [[float(x) for x in re.search(r"%s\s*=\s*vec3\(([^)]*)\)" % n, src).group(1).split(",")]
              for n in ("kLampSodium", "kLampLedW", "kLampLedC", "kLampHalide")]
-    led, cool = ss.city_style_led(*CITY)
-    wS = 0.85 * (1.0 - cool)
-    w = [1.0 - led, led * wS, led * (0.85 - wS), led * 0.15]
+    w = ss.lamp_shares(*ss.city_style_led(*CITY))   # x kCityLedShare (the luminance hold scales all four alike)
     m = [sum(w[j] * lamps[j][b] for j in range(4)) for b in range(3)]
     if eye:
         for b, pair in ((0, "R/G"), (2, "B/G")):

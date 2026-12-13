@@ -12,6 +12,8 @@ Vega bands, a flat f_nu for the AB bands g, r): the term's electrons in a band =
 electrons for a zero-colour source x the factor. V's factor is 1 by construction.
 """
 import math
+import os
+import re
 import sys
 
 # ── Band response curves (src/photo/Instrument.cpp kCurve*: peak 1, linear between knots) ──
@@ -190,12 +192,27 @@ def city_style_led(lat, lon):
     return led, ly
 
 
-def city(led, cool):
-    """The skyglow: the place's lamp mix (sat_sky.frag cityLampMean's luminance shares: sodium 1 - led; of the LEDs
-    0.85 (1 - cool) warm, the rest of 0.85 cool, 0.15 metal halide ~ a 4200 K continuum) x scatter()."""
+def city_led_share():
+    """kCityLedShare (shaders/include/city_lamps.glsl; photo::kCityLedShare holds the same number): the light's LED
+    share is this x the place's style share."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "shaders", "include", "city_lamps.glsl")
+    src = open(path, encoding="utf-8").read()
+    return float(re.search(r"const float kCityLedShare\s*=\s*([0-9.]+)", src).group(1))
+
+
+def lamp_shares(led, cool):
+    """The four lamps' shares of a place's light (photo::cityLampShares, city_lamps.glsl cityLampShares): sodium,
+    warm LED, cool LED, metal halide, at the style's LED share `led` x kCityLedShare."""
+    led *= city_led_share()
     wS = 0.85 * (1.0 - cool)
-    parts = [(1.0 - led, lamp_hps()), (led * wS, lamp_led("warm")), (led * (0.85 - wS), lamp_led("cool")),
-             (led * 0.15, planck_photons(4200.0))]
+    return [1.0 - led, led * wS, led * (0.85 - wS), led * 0.15]
+
+
+def city(led, cool):
+    """The skyglow: the place's lamp mix (lamp_shares: the luminance shares of sodium, warm LED, cool LED and metal
+    halide ~ a 4200 K continuum, at the style's LED share x kCityLedShare) x scatter()."""
+    w = lamp_shares(led, cool)
+    parts = [(w[0], lamp_hps()), (w[1], lamp_led("warm")), (w[2], lamp_led("cool")), (w[3], planck_photons(4200.0))]
     norm = []
     for w, f in parts:
         v = sum(f(l) * response("V", False, l) for l in GRID)
