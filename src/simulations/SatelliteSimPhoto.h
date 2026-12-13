@@ -142,6 +142,16 @@ inline double asinhStretch(double v, double beta)
     if (beta > 0.0) v = std::asinh(beta * v) / std::asinh(beta);
     return std::clamp(v, 0.0, 1.0);
 }
+// The auto stretch's floor (photo-mode.md "Display"): the sky sits at black, so the floor is the frame's median when the
+// light under the median is the sky's noise or faint structure (a star field, the Milky Way's lanes); a frame whose
+// lower half is a gradient (a twilight or city sky, a wide lens's vignetting) has its floor at the 1st percentile p1, or
+// the darker half of the frame went black (issue 20261212_193019: a 14 mm twilight frame, 1st percentile 0.32 x the
+// median, showed as an oval with black corners). Gradient = more than 5 sigma of the median's shot noise and 20 % of it.
+inline double stretchFloor(double med, double p1)
+{
+    const double tail = med - p1;
+    return (tail > 5.0 * std::sqrt(std::max(med, 1.0)) && tail > 0.2 * med) ? p1 : med;
+}
 // The part [u0, u1] of the segment a -> b inside the rectangle [0, w] x [0, h] (Liang-Barsky). False = none.
 inline bool clipSeg(double ax, double ay, double bx, double by, double w, double h, double &u0, double &u1)
 {

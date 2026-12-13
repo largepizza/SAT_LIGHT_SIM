@@ -223,7 +223,8 @@ void SatelliteSim::destroyPhoto(VkDevice device)
 }
 
 // ── Levels and state ──────────────────────────────────────────────────────────────────────────────────────────────
-// Black = each band's median (the sky sits at black), white = black + 4 x (the 99.9th percentile - black), at least
+// Black = each band's median (the sky sits at black; a gradient frame's 1st percentile, stretchFloor), white = black + 4 x
+// (the 99.9th percentile - the median), at least
 // 200 x sqrt(black) (200 sigma of the sky's shot noise): one saturated glint does not set the range. A colour frame then
 // keeps its sky's colour (photo::colourLevels). From the CPU copy (readTarget first).
 void SatelliteSim::PhotoState::autoLevels()
@@ -242,8 +243,11 @@ void SatelliteSim::PhotoState::autoLevels()
         const size_t hi = std::min(s.size() - 1, (size_t)((double)s.size() * 0.999));
         std::nth_element(s.begin(), s.begin() + hi, s.end());
         const float p = s[hi];
-        black[b] = med;
-        white[b] = med + std::max({4.0f * (p - med), 200.0f * std::sqrt(std::max(med, 1.0f)), 1e-6f});
+        const size_t lo = (size_t)((double)s.size() * 0.01);
+        std::nth_element(s.begin(), s.begin() + lo, s.begin() + hi);
+        const float fl = (float)stretchFloor(med, s[lo]); // the median, or a gradient frame's 1st percentile
+        black[b] = fl;
+        white[b] = fl + std::max({4.0f * (p - med), 200.0f * std::sqrt(std::max(med, 1.0f)), 1e-6f});
     }
     if (bands() == 3)
     {

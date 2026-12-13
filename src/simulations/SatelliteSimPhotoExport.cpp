@@ -364,11 +364,14 @@ void levelsOf(const float *p, size_t n, float &black, float &white)
     const size_t hi = std::min(s.size() - 1, (size_t)(0.999 * (double)s.size()));
     std::nth_element(s.begin(), s.begin() + hi, s.end());
     const double p999 = s[hi];
+    const size_t lo = (size_t)(0.01 * (double)s.size());
+    std::nth_element(s.begin(), s.begin() + lo, s.begin() + hi);
+    const double fl = stretchFloor(med, s[lo]); // the median, or a gradient frame's 1st percentile
     for (float &v : s) v = (float)std::abs((double)v - med);
     std::nth_element(s.begin(), s.begin() + s.size() / 2, s.end());
     const double sigma = 1.4826 * s[s.size() / 2];
-    black = (float)med;
-    white = (float)(med + std::max({4.0 * (p999 - med), 20.0 * sigma, 1e-6}));
+    black = (float)fl;
+    white = (float)(fl +std::max({4.0 * (p999 - med), 20.0 * sigma, 1e-6}));
 }
 
 nlohmann::json rectStats(const float *p, int W, int H, int x, int y, int w, int h)

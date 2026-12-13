@@ -59,6 +59,9 @@ constexpr float kAuroraPhysPerEye = 4.27e-8f / 0.02f;
 constexpr float kAirglowEyeGain = 0.77f;
 constexpr float kAirglowEyeZenithU = 1.81e-4f; // Mauna Kea, 2026-12-09 10:30 UTC: 2.65e-4 u with the airglow, 0.84e-4 without
 constexpr float kNaturalSkyU = 4.2658e-9f; // 22.0 mag/arcsec^2 in u
+// The last frames of a render march the air in fine steps (flag 32, sat_sky.frag SKY_SENSOR; ~2.5 x the frame's cost):
+// the read-back takes the last frame drawn, so two cover it with a frame of slack.
+constexpr int kPhotoSceneFineFrames = 2;
 
 double lumOf(const float *p) { return 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2]; }
 double magOfU(double u) { return u > 0.0 ? 1.075 - 2.5 * std::log10(u) : 99.0; }
@@ -431,7 +434,11 @@ void SatelliteSim::recordPhotoScene(VkCommandBuffer cmd, VulkanContext &ctx)
     if (!S.pipe || S.extent.width != ctx.swapExtent.width || S.extent.height != ctx.swapExtent.height) return;
     if (skyTaaUsedThisFrame || renderScaleNow < 0.999f || S.builtClip != terrainClipActive()) return; // not this frame's inputs yet
     SatDrawPC pc = buildSkyDrawPC(ctx);
-    pc.sunDirENU.w = (float)(S.rq.flags & 31u) + (float)S.gK / 64.0f; // sat_sky.frag SKY_SENSOR: flags + log10(G) / 16
+    // Flag 32 (the shader's own): the frames that can be read back march the air in fine steps (sat_sky.frag SKY_SENSOR:
+    // at the eye's step a twilight sky has contours of constant elevation); the settle frames before them are for the
+    // clouds' history and keep the eye's cost.
+    const uint32_t fine = (S.framesDone + kPhotoSceneFineFrames >= S.rq.settleFrames) ? 32u : 0u;
+    pc.sunDirENU.w = (float)((S.rq.flags & 31u) | fine) + (float)S.gK / 64.0f; // sat_sky.frag SKY_SENSOR: flags + log10(G) / 16
     VkClearValue clear{};
     VkRenderPassBeginInfo rbi{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
     rbi.renderPass = S.rp;
