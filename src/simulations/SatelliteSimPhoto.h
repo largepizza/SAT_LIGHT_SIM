@@ -95,8 +95,11 @@ struct SensorViewPC
 {
     glm::vec4 rect, black, scale, tex;
     glm::vec4 clip; // x = a clipped sample's electrons, y = 1: the texture's alpha is the clipped weight; z = 1: linked stretch
+    // x = 1: the as-shot curve (sRGB display transfer, no asinh), 0: the asinh stretch; y = 1 / the levels' midtone gamma
+    // (applied to the encoded value). satphoto::displayResolve (SatelliteSimPhotoExport.cpp) writes it.
+    glm::vec4 curve{0.0f, 1.0f, 0.0f, 0.0f};
 };
-static_assert(sizeof(SensorViewPC) == 80, "SensorViewPC layout (sensor_view.frag)");
+static_assert(sizeof(SensorViewPC) == 96, "SensorViewPC layout (sensor_view.frag)");
 // The compute accumulation (sensor_accum.comp), for a device without float32 blending.
 constexpr uint32_t kTilePx = 32u;         // the instance bins (sensor_accum.comp: p >> 5)
 constexpr uint32_t kRefCap = 2u << 20;    // tile references per frame

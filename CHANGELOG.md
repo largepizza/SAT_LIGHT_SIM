@@ -4,6 +4,13 @@
 
 ### Changed
 
+- **Photo mode shows a camera body's frame as the camera would ("As shot"), with a histogram, levels and picture
+  saving.** The frame's panel has three renderings: As shot (black = no light, white = the sensor's clip at the ISO in
+  use: a short night exposure is dark, twice the exposure is twice as bright; the default for the camera bodies), Auto
+  (the auto stretch; the default for the astronomy cameras) and Manual (drag the black, mid and white handles on the
+  histogram under the image). Clipped highlights are always white (a clipped twilight horizon showed grey). Save PNG /
+  Save JPG in the panel's title bar write the frame as shown, at full resolution, to exports/photo, and the title bar
+  says whether the frame shown has been saved (issue_20261213_014255, issue_20261213_004124).
 - **The naked eye now sees a satellite formation as one point only when it is small enough to blur together.** A
   tight group of satellites (a Starmind ring) was judged against the naked-eye limit as one point whenever it fit in a
   few screen pixels, so how many rings showed depended on the window size and the field of view. It is now judged by

@@ -878,6 +878,51 @@ What turns a finished exposure (noise-free electrons) into what a camera records
   1 s ISO 100): per-band 37.9, linked 79.3, neutral + linked 90.5, neutral per-band 47.2; dark sky (Sun -27, 10 s ISO
   800): 1.98 / 2.03 / 2.85. The twilight colour is in the daylight-balanced linear data: each band's own curve
   compresses it, linking keeps it, so linking is not the default.
+- **Display: as shot, auto, manual** (issue_20261213_014255, issue_20261213_004124; `satphoto::displayResolve`,
+  `Camera::setDisplay / setLevels / histogram / savePicture`, `sensor_view.frag` push constant `curve`; `SensorViewPC`
+  is 96 bytes). One setting, `photo.display`: `camera` ("As shot"), `auto`, `manual`; absent = the instrument's
+  default (camera for a body with `base_iso`, auto for the astronomy cameras). The auto stretch's brightness does not
+  depend on the exposure or the ISO, so a camera body used as a DSLR showed a 0.1 s ISO 50 night frame mid-grey
+  (shot 1: panel mean luminance 118.6 / 255) and read as a washed-out renderer.
+  - **Camera** = the body's own JPEG: black 0 e- above the pedestal, white = the raw clip level at the ISO in use
+    (`Camera::clipLevelFor` for the Ideal target, `Cam::clipLevel` for a camera image, mono included; each band's
+    white is the clip over its daylight balance relative to the smallest, so the Sun's colour clips white together),
+    then the screen's sRGB transfer, no asinh and no shoulder. Linear: 0.25 s -> 0.5 s gives 2.00 x (per band
+    1.999 / 2.003 / 2.003) in decoded panel pixels, ISO 100 -> 200 2.003 / 2.009 / 2.006 (shot 3, 125k unclipped px).
+  - **Auto** = the auto stretch as before, with one rule: its white never lies above the clip level of the image
+    shown (every band's span x one factor, so the colour holds). Before, `levelsOf` put white at 4 x the 99.9th
+    percentile, which on a frame 26 % clipped is ~4 x the clip: the clipped area (drawn neutral at the clip level)
+    sat at clip / white, grey 177 / 255 on shot 3. Now >= 250 in every channel (99.9 % of that area; the rest is its
+    smoothstep edge). A deep-sky frame (sct8, 30 s) is unchanged: mean |diff| 0.005 / 255.
+  - **Manual** = levels on ONE axis for every rendering: x = an image's daylight-balanced electrons / the clip level
+    (0 = no light, 1 = the sensor clips). A band b runs from black + off[b] to white + off[b] (off keeps auto's sky
+    colour when manual starts from auto), through the curve it started from (asinh or sRGB), then the midtone: a power
+    1 / gamma on the encoded value (Photoshop's levels gamma: black and white stay put, closed form for the handle).
+    Moving a handle starts manual from what was shown (the screen does not jump).
+  - **The screen value.** auto writes its stretch d as d^2.2 (the old approximate sRGB undo, kept: an exact decode
+    lifts the near-black noise of every auto frame, which this change was not to touch); camera writes the linear value and the swapchain encodes it exactly.
+    A saved picture writes what the screen shows (`displayPixel`, the shader's steps on the CPU).
+  - **Histogram** (`DisplayHistogram`, worker, every pixel of a camera image at full resolution, ~20 ms for 6 M px;
+    the Ideal target sampled to <= 250k px on the frame thread once per exposure): 256 bins on h = asinh(1000 x) /
+    asinh(1000) (linear below x ~ 1e-3, logarithmic above, 1 = the clip), per band, plus each pixel's brightest band
+    (for "at or below black") and the clipped count. Shot 3: 26.45 % of pixels have a band clipped; clipped band
+    samples 3,217,751 vs `sensor cam stats` saturated 3,217,547 (0.001 % of samples).
+  - **Saving a picture** (`savePicture`, worker): 8-bit sRGB PNG or JPG (stb, quality 92) of the image shown at its own
+    resolution, under `<user data>/exports/photo/<sim UTC>_<instrument>_<image>.png|jpg` (the FITS sequence folders
+    sit beside them). The Ideal view's CPU copy is memcpy'd in row blocks on the worker threads into unfilled memory
+    (frame gap 35.7 ms for 3000 x 2000; zero-filling it first made 52 ms). Worker time 0.15-0.3 s (PNG), JPG 0.16 s.
+    Downscaled to the panel the file differs from it by 0.04-0.6 / 255 (camera, Ideal, shot 3 auto); a noise-dominated
+    auto frame (shot 1, beta 500) differs by 3.75 / 255 because the panel averages electrons before the curve and the
+    file is curved per pixel. `CameraStatus` says whether the exposure shown was saved (`pictureSaved`,
+    `picturePath`) or exported as FITS (`fitsExported`, `fitsFolder`); the panel's title bar reads "Not saved" /
+    "Saved: <file>" (+ FITS) / "Exported as FITS", and goes back to "Not saved" on the next exposure.
+  - **The panel** (`PhotoPip`): title bar = progress, save state, Save PNG / Save JPG (`PhotoPipSave:0|1`, icon
+    `pixel--save.png`, atlas 55), Full screen (the maximize icon), X; under the image a strip (`PhotoPipStrip`) with
+    the histogram (`PhotoHist`, curves as UILines at the panel's zIndex 9: a lower one draws under the panel) and its
+    three handles (a press on the plot takes the nearest handle and drags it), the As shot / Auto / Manual buttons
+    (`PhotoDisp:0..2`) and the shares at black / clipped. The panel grows by the strip; the image keeps its shape.
+    The full-screen bar has the buttons and the save state but no histogram. The View group's auto stretch, levels
+    (electrons) and strength rows stay: with auto stretch off the fixed levels are what Auto shows.
 - **Why a twilight frame shows few satellites** (the same report, landscape 14 mm, 1 s, Sun -5): the truth list holds
   33,939 streaks, the brightest V 0.2-0.6 (Reflect Orbital, 187k e- in R over 24 px). Per pixel such a streak is ~5 %
   of the sky's light (sky ~20k e- per px); the Starmind swarm the eye shows (V 3-6) is 0.1-0.5 %. In the window's

@@ -611,6 +611,20 @@ def build_export():
     ]
 
 
+def build_save():
+    """A floppy disk (save the picture shown, photo mode's frame panel): a solid body with the shutter and the label
+    punched out, one corner cut."""
+    body = lambda px, py: rect(7.0, 7.0, 41.0, 41.0)(px, py) and not tri((33.0, 6.0), (42.0, 6.0), (42.0, 15.0))(px, py)
+    return [
+        cut(body,
+            rect(14.0, 7.0, 31.0, 18.0),   # the shutter's window
+            rect(13.0, 25.0, 35.0, 41.5)), # the label
+        rect(25.0, 9.5, 29.0, 15.5),        # the shutter's slot (solid again inside its window)
+        rect(17.0, 29.0, 31.0, 31.5),       # two lines on the label
+        rect(17.0, 34.0, 31.0, 36.5),
+    ]
+
+
 def build_retrace():
     """Circular refresh arrow (retrace / re-run)."""
     return [
@@ -641,6 +655,7 @@ ICONS = {
     "reset-view": build_reset_view,
     "export": build_export,
     "retrace": build_retrace,
+    "save": build_save,
     "chevron-right": build_chevron_right,
     "chevron-down": build_chevron_down,
     "satstats": build_satstats,
@@ -686,7 +701,7 @@ ICONS = {
 # Drawn in the HUD's "pixel" style: solid silhouettes with hard edges on a 24-px grid, doubled to 48 —
 # the look of the gear, the camera, play / pause, the crosshair and the eye. Soft-edged thin strokes
 # beside them read as another icon family (the user, 2026-10-03).
-PIXEL_STYLE = {"zoom-in", "zoom-out", "reset-view", "export", "retrace", "chevron-right", "chevron-down",
+PIXEL_STYLE = {"zoom-in", "zoom-out", "reset-view", "export", "save", "retrace", "chevron-right", "chevron-down",
                "satstats", "storm-tornado", "storm-hurricane", "storm-haboob", "storm-supercell", "storm-squall",
                "storm-waterspout", "storm-fire", "storm-cell", "weather", "movement", "view", "pin", "search", "missions", "report", "bookmark", "film", "photo", "telescope", "camera", "record", "maximize", "observer", "spin", "studio",
                "sky-events", "sky-solar", "sky-lunar", "sky-conjunction", "sky-occultation", "sky-moonglint", "sky-meteors", "sky-comet", "sky-supernova", "sky-cometstorm", "sky-cme"}
