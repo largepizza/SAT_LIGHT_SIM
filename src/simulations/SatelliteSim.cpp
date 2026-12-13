@@ -17657,7 +17657,7 @@ float SatelliteSim::beamSkyIsoRaw() const
 // The twilight term's zenith magnitude and its directional terms' weight (darksky.glsl darkSkyTwilightMag, term for term:
 // change both). The zenith follows a 9-knot table between mag0 (the Sun on the horizon) and the 26.0 floor over endDeg,
 // fitted to the rendered twilight, itself checked against measured twilight (2026-12-12, sky-bodies.md "Twilight").
-static const float kTwilightShape[9] = {0.0f, 0.121f, 0.325f, 0.504f, 0.651f, 0.812f, 1.0f, 1.0f, 1.0f};
+static const float kTwilightShape[9] = {0.0f, 0.128f, 0.334f, 0.524f, 0.673f, 0.834f, 1.0f, 1.0f, 1.0f};
 static constexpr float kTwilightHorizonMag = 1.7f;
 static void twilightRamp(float sunElDeg, float mag0, float endDeg, float &zenMag, float &live)
 {

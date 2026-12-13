@@ -494,6 +494,14 @@ Part of the subsystem notes (`docs/subsystems/`, map in `AGENTS.md` §4). Do not
   per band), black = one fraction k of every band's median (the sky at `kColourSkyShow` = 0.015 of the span in its
   brightest balanced band), one span in balanced units. Black = each band's median, as before, subtracted the sky's
   colour band by band and showed every sky grey. Mono and the rejected-light map: unchanged.
+- **The auto stretch's floor** (`autoLevels` and the camera's `levelsOf`; see "Auto black in a gradient frame"): the
+  "median" above becomes the darkest percent when the median - 1st percentile exceeds 10 x sqrt(median): a twilight
+  or city sky, a wide lens's falloff. The span runs from that black. With the median as
+  black a 14 mm twilight frame (issue_20261212_193019, Greenville, Sun -5, az 25 alt 21: p1 0.32 x the median, the
+  corners 0.27 to 0.29 x the centre, the left edge 0.70, the right 0.32) put its darker half under black and showed
+  as a bright oval with black corners and edges. The lens is not the cause: the field falls off as cos^3 (2.0 stops
+  at the 50.8 degree corner, a fast 14 mm's ~2) and the render covers the field (`scene.coverage` 1). A star field's
+  floor stays the median (a flat sky's p1 is 2.3 sigma under it).
 - **Gate** (`sensor_gate.py` rows 7, 2026-12-12, all pass): V levels at a dark site (21.984) and Phoenix (17.234)
   against the hand value of `stars skymag` within 0.0002 %; the dark zenith's B-V, R-V, I-V through the SCT's filters
   against `sky_spectra.py` (an independent integration of the same spectra) within 0.0001 mag; the natural term's
@@ -1781,6 +1789,21 @@ command `sensorscene` (`hdoc.py sensorscene`).
   computes itself (terrain, the sea's glint) is still x 1: it is zero once G passes 1 except on peaks above ~4 km.
   Across 95 renders (night, Moon, twilight, city from 3 km, aurora) no pixel is non-finite or at the ceiling; the
   brightest pre-gained value is 627 (a city light, 6.3e-4 u).
+- **The air is marched fine in the frames that are read** (flag 32 of `pc.sunDirENU.w`, set by `recordPhotoScene` for
+  the last `kPhotoSceneFineFrames` = 2 frames of a render): `viewSamplesMin` / `Max` at least 64 / 512 (1.6-km steps
+  over the 100-km reference path; the eye's settings are 6 / 96, 17 km) and the aerial-perspective volume bypassed
+  (`apW` 0), so every pixel runs the loop. At the eye's step a twilight sky's in-scatter, which changes ~10 x over a
+  step's height, drew contours of constant elevation in R and G (the eye's TAA hides them; a frame's stretch lifts a
+  1 % ripple into a band): issue_20261212_193019 (Greenville 33.56 N 91.29 W, 350 m, Sun -5, `landscape` az 25 alt
+  21), the rms of each sky column's residual from a 61-px quadratic 0.28-0.45 % in R / G -> 0.03-0.06 %; Sun -2
+  0.13 / 0.05 %, Sun -8 0.02-0.04 %. Neither the AP volume (`clouds_v2.sky_ap 0`), the fog / dust, the clouds, the
+  satellite glow bins nor G (1000 for 31.6) changed the contours; `clouds.view_samples_min 32` alone took them to
+  0.06-0.10 %. Cost: the two frames 66 ms against 40 (1920 x 1009), ~0.05 s a render. The fine integral is the
+  more accurate one: the zenith twilight against Patat et al. (gate `twilight measured` rows) -6 13.57 / 13.30, -9
+  17.28 / 17.00, -12 19.80 / 19.73, -15 21.60 / 21.62 (the coarse loop 13.18, 16.53, 19.32, 21.48). The sky model's
+  twilight ramp (sky-bodies.md "Twilight") is fitted to the fine render: the gate's Sun -12 row reads 19.681
+  against 19.683 (19.309 with the knots of the coarse render). The gate's naked-eye-limit row at -12 now reads 5.69
+  against Belokrylov's 4.94 (limit 0.6; 5.33 with the too-bright ramp): the threshold model's, not the sky's.
 - **The physical gain set** (`photoSceneApplyGains`, called just before the `CloudParams` upload): Moon light
   2.5e-6 x G of the Sun's; night-sky light on surfaces 0.003 of the full Moon's; aurora x 4.27e-8 / 0.02 x G with the
   eye's Moon dim divided out; city light on the ground 1.25e-5 u x G per unit of the night map (1.0 = 0.5 cd/m^2);

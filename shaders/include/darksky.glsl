@@ -145,11 +145,11 @@ float darkSkyArtContrast(vec3 dir, float share) {
 // see ~5 (Belokrylov et al. 2011, Bulg. Astron. J. 16, 50: m = 2.78 + 0.18 x depression). The zenith is now a
 // 9-knot table: kTwilightShape[k] = the share of the way from Mag0 to the floor at a depression of k/8 x EndDeg (with
 // the defaults Mag0 7.1, EndDeg 24: a knot every 3 deg, each the measured render: `sensorscene render bg=0` at
-// the zenith of a clear moonless ocean site). The anisotropy is measured from the ZENITH (base is the zenith's
+// the zenith of a clear moonless ocean site; refitted to the sensor render's fine air steps, issue 20261212_193019). The anisotropy is measured from the ZENITH (base is the zenith's
 // brightness exactly), and the low sky brightens all round by kTwilightHorizonMag x (1 - sin el)^2. Both directional
 // terms die over the last quarter of EndDeg (`live`): at full night the term is the flat 26.0 floor, 2.5% of the
 // natural sky. SatelliteSim::updateStars / starSkyLum carry the same table and terms: change both.
-const float kTwilightShape[9] = float[9](0.0, 0.121, 0.325, 0.504, 0.651, 0.812, 1.0, 1.0, 1.0);
+const float kTwilightShape[9] = float[9](0.0, 0.128, 0.334, 0.524, 0.673, 0.834, 1.0, 1.0, 1.0);
 const float kTwilightHorizonMag = 1.7;
 float darkSkyTwilightMag(vec3 dir, vec3 sunDirENU, float sunSinEl) {
     float sunElDeg = degrees(asin(clamp(sunSinEl, -1.0, 1.0)));

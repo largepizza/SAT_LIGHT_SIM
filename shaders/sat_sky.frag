@@ -4888,6 +4888,16 @@ void main() {
     const float kAtmosRefTEnd = 100000.0; // R_ATMOS - R_EARTH: ground-level straight-up reference path
     float viewSamplesMin = max(2.0, cloud.viewSamplesMin);
     float viewSamplesMax = max(viewSamplesMin, cloud.viewSamplesMax);
+#ifdef SKY_SENSOR
+    // The render's last frames (flag 32, SatelliteSim::recordPhotoScene: the frame that is read back) march the air in
+    // ~1.6-km steps. At the eye's 6 per 100 km a twilight sky's in-scatter, which changes ~10x over a step's height, drew
+    // contours of constant elevation (rings round the zenith, ~5 % in R and G) that the eye's TAA does not have to hide
+    // here: there is no TAA and the stretch of a frame lifts a 1 % step into a band (issue 20261212_193019, Sun -5).
+    if ((gSensorFlags & 32) != 0) {
+        viewSamplesMin = max(viewSamplesMin, 64.0);
+        viewSamplesMax = max(viewSamplesMax, 512.0);
+    }
+#endif
     float targetStepLen  = kAtmosRefTEnd / viewSamplesMin;
     // The aerial-perspective volume (2026-10-25, include/sky_ap.glsl): this loop's sums, computed once per screen tile by
     // sky_ap.comp and read at the pixel's distance (after the loop) — everywhere but a band round the horizon / the Earth's
@@ -4917,6 +4927,10 @@ void main() {
         if (apW < 1.0 && cv2.skyAp.x > 1.5)
             apLimb = skyApLimbCoord(dir, skyApLimbFrame(mat3(transpose(pc.skyView)), pc.fovYRad, pc.aspect, obsR), skyApLimbZ(obsR, R_EARTH),
                                     tBase.x > 0.0, apLimbFc, apLimbWrap);
+#ifdef SKY_SENSOR
+        // (The fine frames march every pixel: the volume's 32 slices are the eye's resolution.)
+        if ((gSensorFlags & 32) != 0) { apW = 0.0; apLimb = false; }
+#endif
 #ifndef SKY_AP_ONLY
         if (apW < 1.0 && !apLimb) {
             targetStepLen  /= cv2.skyAp.w;
