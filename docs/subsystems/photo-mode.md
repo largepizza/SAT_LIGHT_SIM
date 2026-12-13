@@ -1337,6 +1337,77 @@ Sun -15 degrees, time paused. Measured 2026-12-12 (30 checks, all pass):
   content group runs below the window). The harness has no wheel for a window's scroll view and a `ui click` on a
   row clipped by it lands on nothing (no error): the script's Sky content section runs at UI scale 0.85 (before, the
   Atmospheric extinction switch had been missed that way), and it switches the viewfinder with `set photo.viewfinder`.
+- **The camera bar and the setup window (2026-12-13, issue_20261213_014255; replaces "Pinned at the top" above and its
+  ids).** Three places, one job each. The **camera bar** (`PhotoBar`, the HUD's black rounded panel, `uiHudPanel`,
+  zIndex 8: over the HUD, under the windows and the frame's panel) holds what is touched for every shot, left to right:
+  the shutter (`PhotoStart:0`, the camera icon in a round accent button; `PhotoStop:0` "Stop" in its place while a run
+  goes, with the progress beside it), the exposure (`PhotoNumV / PhotoMinus / PhotoPlus:5`, "s"), the ISO of a camera
+  body (`:14`) or an astronomy camera's gain as a read-out, One / Sequence (`PhotoShots`), a sequence's subs (`:6`), the
+  frame lock (`PhotoLock:0`, the pin icon, lit when locked; its tooltip says unlocked / locked / held for the run),
+  the meter (`PhotoBarMeter`), "A" (`PhotoAutoExp:0`, auto exposure) and "Show the last frame" (`PhotoShowFrame:0`, the
+  eye icon) while a frame is put away. The exposure cell steps through `satphoto::shutterSpeeds()` (one entry per - / +,
+  past 30 s on in thirds of a stop to 3600 s) and shows `shutterLabel`; typed text is read by `parseValue` (spaces, a
+  leading "f/" and a trailing "s" dropped, "a/b" = a / b: "1/4000" and "0.00025" both give 0.00025 s). A camera lens
+  (`Instrument::hasStop`) adds the stop cell (`:15`, `fStops()`, `fStopLabel`, applied through `PhotoState::setFNumber`;
+  no cell for a telescope). The meter is an EV scale -3 ... +3 (a tick per stop, 140 UI px) with a marker at
+  `meter().reading().evOffset`, which `meterPoll`'s `evaluate` keeps in step with the exposure, ISO and stop as they
+  change (no new reading); past the scale an arrow at that end and no marker; "no reading" (dimmed) before the first
+  reading; "stale" when the boresight has turned more than max(2 deg, a quarter of the smaller field) from where it was
+  when the reading arrived (the window records `basisNow().z` on each new `reading().serial`), the sim clock is more than
+  120 s from `simTimeJ2000S`, or the instrument changed. A click is `meter().request()`; nothing else meters except the
+  auto shutter. The tooltip (held in `PhotoWin::meterTip`: longer than `uiKitStr`'s 160 characters) gives the offset, the
+  recommended shutter / stop / ISO, `recLimit`, the metering mode and compensation, and that a click meters. With "A"
+  on the shutter calls `meter().shootAuto(subs, gap, live)`: the run starts after the reading, the progress says
+  "Metering the light..." while `shotPending()`, and `photoWindowTick` waits for it before it ends the window's run. "A"
+  is on for a window with no `photo.auto_exposure` in settings (`adopt` sets it before the prefs are applied) and after
+  Reset (with average metering and no compensation). Metering mode (`PhotoMeterMode:<0 average, 1 centre, 2 highlight>`)
+  and compensation (`PhotoNum:16`, thirds of a stop, -3 ... +3) are rows in the Capture group. Two rows (the break after
+  the ISO, `PhotoBarRow:<0, 1>`) when the one-row width does not fit the screen, or the room beside the window when the
+  window reaches down to the bar's strip (1024 x 768: 448 x 81 beside the window; 1280 x 720 and up: one row). The bar is
+  built inside `buildPhotoWindow` only while the
+  window is open and the UI shown (Tab hides it), after `PhotoWin::fieldGeometry` has made the field frame's segments
+  and box for this frame (`buildPhotoFieldFrame` only draws them). Placement: centred 8 UI px under the rectangle when
+  every sample point of its edges is in front of the eye and on screen and the bar fits there above the HUD's bottom
+  bars (`uiBottomClearance`) and off the window and the frame's panel; otherwise (rectangle off screen or partly off,
+  a field wider than the view where only the cross shows, the field frame off, the frame full screen) docked at the
+  bottom centre above the HUD's bottom bars, moved beside the window or the panel when it would cover them. Whole
+  pixels; its size is last frame's layout. While following the view the rectangle is centred, so the bar is still.
+  The **window** is the setup, ordered as a session goes. Its top is two rows: the instrument's name with Change
+  (`PhotoInstList:0`, which opens the Instrument group with the list and is lit while it shows), and one status line
+  (the warning that keeps the shutter shut, else the progress). Groups: Instrument (while choosing only the list;
+  else a one-line summary, field / pixel scale / image size, the sensor area, the filter, and "Details",
+  `PhotoInstDetails:0`, folding the six read-outs), Target and pointing (`PhotoGrp:1`), Capture (`PhotoGrp:2`: the
+  shutter's clock `PhotoClock`, a sequence's gap `:7`, total and `PhotoLiveStack`), Sky content, This frame (the
+  nebulae in the field brightest first by e-/s, five shown, `PhotoNebMore:0` "+ N more" / "Show fewer"), Optics and
+  seeing, Sensor, View, Export ("Nothing is saved until you export or save the picture", Export FITS, the last
+  export's folder), Reset. A new window opens Instrument and Capture only. "Back to the sky" and "Full screen" left
+  the window (`PhotoBackSky` and `PhotoFrameMode` are gone: the panel's X / Esc and `PhotoPipFull`, the full-screen
+  bar's `PhotoFullBack` / `PhotoFullPanel`, and the View group's `PhotoFramePanel` do the same). Settings: the block
+  adds `groups_open` (nine booleans in `PhotoGrp` order) and `instrument_details`; `frame_readout` is still written
+  but no longer read (true in every older file, the old default, it would open This frame).
+- **Checked, the camera bar (2026-12-13, RTX 3070 Ti, Release, 1920 x 1009).** At issue_20261213_014255 shot 1
+  (landscape 14 mm, frame locked, eye field 120 deg) the bar (481 x 46 px at the report's UI scale 1.125) sits 8 px
+  under the rectangle at (719, 763), clear of the window (x 1496) and the HUD (y 925); `ui click PhotoStart:0` takes a
+  photo (`camera.stack.frames` 0 -> 1), `PhotoPlus:5` 0.1 -> 0.2 s, `PhotoPlus:14` ISO 50 -> 100 (`gain_scale` 0.5 ->
+  1); turned to az 280 (locked) and at a 50 deg eye field (the 104 deg field wider than the view) it docks at
+  (702, 871). A new window at UI scale 1.5 shows every group header with the instrument list unfolded (Reset ends at
+  y 790 of 855). `groups_open`, `instrument_details`, the lock, the exposure and the ISO survive close / reopen and a
+  launch from the run's settings. Perf at the shot with the window open (600 frames, separate launches): GPU 21.20 ->
+  21.35 ms, `build_ui` 0.51 -> 0.17 ms. `photo_window.satcmd` (412 commands, 42 s): 0 errors, every outcome read back.
+  `ui_lowres.py --only photo` (views `photo`, docked, and `photo_frame`, the 135 mm field: under the frame at 1366 x 768
+  and up, docked beside the window at 1024 x 768 and 1280 x 720 where the window covers the place under the frame):
+  10 views, 0 failures.
+- **Checked, the meter, stop and auto on the bar (2026-12-13, pass 2, 1920 x 1009, UI 1.125).** At shot 1 (pre-dawn
+  Tucson) the lookup's "m13" + Enter points the locked frame at az 68.25 (alt 44.1). The marker matches `sensor meter
+  read=0` `now.ev_offset` to the pixel's 0.047 EV: -0.117 vs -0.127, -0.352 vs -0.390. A shutter step moves it by the
+  table's step without a new reading: 1/10 -> 1/8 +0.32 EV, 60 -> 76 s +0.34 EV, 30 -> 25 s -0.26 EV (the nominal 25 s
+  is a quarter stop under 30 s). Turned 30 deg it reads "-0.4 EV, stale", turned back it is fresh again. Auto on, centre
+  metering, the night shot became 30 s f/1.8 ISO 4000 from 1/10 (`check=1` on the same path: +0.41 EV against the
+  target, 4.98 % clipped in the panel, the dawn sky). Daylight (19:00 UTC, az 20 alt 12, locked): auto gave 1/500 f/7.1
+  ISO 100, 0.01 % clipped (meter 0.07 %). Auto off, the typed 1/4000 and f/8 are shot as set (`sub_exposure_s`
+  0.00025, `f_number` 8); the SCT has no stop cell. `photo.auto_exposure`, `metering`, `ev_comp` and `f_number` survive a
+  launch from the run's settings. `photo_window.satcmd` (489 commands): 0 errors. `ui_lowres.py --only photo` (photo,
+  photo_frame, photo_target): 15 views, 0 failures.
 
 ### Target lookup (`SatelliteSimPhotoTargets.cpp`, 2026-12-13, issue_20261213_014255)
 

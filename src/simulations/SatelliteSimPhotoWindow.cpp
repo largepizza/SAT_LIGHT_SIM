@@ -9,8 +9,9 @@
 // Nothing here runs until the window is first opened (photoWin_ is null): opening it is what makes PhotoState when no
 // `sensor` command did. No GPU object is made before the first Start (PhotoState::ensureGpu).
 //
-// Ids for the harness (`ui click <Id>:<index>`): PhotoGrp:<g> the group headers (0 instrument, 1 pointing, 3 optics,
-// 4 sensor, 5 view, 6 export, 7 sky content, 8 this frame; 2 was the exposure, now pinned at the top); PhotoInstList:0
+// Ids for the harness (`ui click <Id>:<index>`): PhotoGrp:<g> the group headers (0 instrument, 1 target and pointing,
+// 2 capture, 3 optics, 4 sensor, 5 view, 6 export, 7 sky content, 8 this frame), PhotoInstDetails:0 the Instrument
+// group's read-outs, PhotoNebMore:0 the rest of This frame's nebulae; PhotoInstList:0 (the window's top line)
 // unfolds the instruments and
 // PhotoInst:<i> picks one (which folds them again; the first open with nothing configured starts unfolded);
 // PhotoFilterPick:0 unfolds the filters of a mono instrument and PhotoFilter:<i> picks one (0 = as built, i = the
@@ -20,11 +21,15 @@
 // PhotoOcclude, PhotoExt, PhotoShot, PhotoRead, PhotoHot, PhotoFinder, PhotoAuto, PhotoSaveSubs, PhotoLiveStack; a
 // switch whose source needs another one is drawn greyed and ignores clicks); the buttons PhotoPointHere /
 // PhotoFollowSat / PhotoStart / PhotoStop / PhotoRecombine / PhotoExport :0, PhotoReset:0 (twice: the first click
-// arms it for 3 s); a number is PhotoNumV:<n> with PhotoMinus / PhotoPlus:<n> (kNum below). Pinned at the top: the
-// shutter PhotoStart:0, PhotoStop:0, PhotoShots:<0 one, 1 sequence>, the frame lock PhotoLock:0, the grid's
-// sub-exposure (5), ISO (14), subs (6), gap (7), PhotoClock, PhotoLiveStack, PhotoBackSky / PhotoShowFrame /
-// PhotoFrameMode :0. The frame's panel: PhotoPipFull,
-// PhotoPipClose :0; full screen: PhotoFullBack, PhotoFullPanel :0; the View group's PhotoFramePanel:0. The panel's
+// arms it for 3 s); a number is PhotoNumV:<n> with PhotoMinus / PhotoPlus:<n> (kNum below). The camera bar (PhotoBar,
+// under the field frame while the window is open, 2026-12-13): the shutter PhotoStart:0 (PhotoStop:0 in its place
+// while a run goes), the exposure (5, shutter speeds), a lens's stop (15), ISO (14), PhotoShots:<0 one, 1 sequence>,
+// subs (6), the frame lock PhotoLock:0, the meter PhotoBarMeter (a click meters), auto exposure PhotoAutoExp:0,
+// PhotoShowFrame:0 while a frame is put away; in two rows PhotoBarRow:<0, 1>. The Capture group: PhotoClock,
+// PhotoMeterMode:<0 average, 1 centre, 2 highlight>, compensation (16), gap (7), PhotoLiveStack. (PhotoBackSky
+// and PhotoFrameMode are gone: the panel's X / Esc and its Full screen do the same.) The frame's panel: PhotoPipFull,
+// PhotoPipClose :0; full screen: PhotoFullBack, PhotoFullPanel :0; the View group's PhotoFramePanel:0.
+// The panel's
 // save buttons PhotoPipSave:<0 PNG, 1 JPG> and its strip's renderings PhotoDisp:<0 as shot, 1 auto, 2 manual> (the
 // histogram PhotoHist takes a press as a handle drag); full screen: PhotoFullSave / PhotoFullDisp the same.
 
@@ -50,6 +55,8 @@ const char *const kTrackKey[4] = {"fixed", "altaz", "equatorial", "sat"}; // Pho
 const char *const kCombineKey[3] = {"mean", "sigclip", "live"};           // `sensor cam state`'s names
 const char *const kViewKey[5] = {"electrons", "raw", "stack", "rejected", "live"};
 constexpr int kIconCamera = 17; // the UI icon atlas' camera (SatelliteSimUI.cpp kIconPhoto), on the shutter button
+constexpr int kIconPin = 43;    // ... its pin (kIconPin): the camera bar's frame lock
+constexpr int kIconEye = 8;     // ... its eye (kIconEye): the camera bar's "Show the last frame"
 constexpr int kIconMaximize = 15; // (SatelliteSimUI.cpp kIconMaximize) the frame panel's Full screen
 const double kNaNw = std::numeric_limits<double>::quiet_NaN(); // (Camera::setLevels: keep)
 constexpr int kIconSave = 55;     // pixel--save.png (tools/make_icons.py "save"): the frame panel's Save PNG / JPG
@@ -71,14 +78,16 @@ enum
     kNumBlack = 11,
     kNumWhite = 12,
     kNumBeta = 13,
-    kNumIso = 14, // (a camera body's ISO, pinned at the top with the sub-exposure)
+    kNumIso = 14, // (a camera body's ISO, on the camera bar with the exposure and the subs)
+    kNumFStop = 15,  // a camera lens's stop (the camera bar; Instrument::hasStop)
+    kNumEvComp = 16, // the meter's exposure compensation (the Capture group)
 };
 // The groups' ids (PhotoGrp:<g>), in the order the body draws them.
 enum
 {
     kGrpInstrument = 0,
     kGrpPointing = 1,
-    kGrpExposure = 2, // (no longer drawn: its controls are pinned at the top, issue_20261212_223639)
+    kGrpCapture = 2, // what of the capture is not on the camera bar: the shutter's clock, a sequence's gap (2026-12-13)
     kGrpOptics = 3,
     kGrpSensor = 4,
     kGrpView = 5,
@@ -108,7 +117,18 @@ struct SatelliteSim::PhotoWin
 {
     bool adopted = false;  // the state below has been made (from the settings' block, or from a `sensor` session)
     bool wasOpen = false;
-    bool open[kGrpCount] = {true, true, true, false, false, true, true, false, true};
+    // Which groups are open (`groups_open` in the block). A new window: Instrument and Capture only, so every header
+    // shows without scrolling at 1920 x 1009, UI scale 1.5 (issue_20261213_014255).
+    bool open[kGrpCount] = {true, false, true, false, false, false, false, false, false};
+    bool instDetails = false; // the Instrument group's read-outs (aperture ... image size) unfolded under its summary
+    bool nebAll = false;      // "This frame" lists every nebula in the field (else the 5 brightest and "+ N more")
+    // The camera bar: the meter reading's boresight (stale when the camera has turned from it), and two rows when one
+    // does not fit beside the window (barWideW: the one-row width last measured).
+    uint64_t meterSerial = 0;
+    glm::dvec3 meterDir{0.0, 0.0, 1.0};
+    bool barTwoRows = false;
+    float barWideW = 0.0f;
+    std::string meterTip, startTip; // (tooltips longer than uiKitStr's 160 characters: held here for the frame)
     bool instList = false;   // the instruments are listed (else only the chosen one's name, with "Change")
     bool filterList = false; // a mono instrument's filters are listed
     double resetArmT = -1e300; // "Reset photo mode" was clicked once at this time (a second click within 3 s resets)
@@ -151,9 +171,14 @@ struct SatelliteSim::PhotoWin
     bool framePreview = true;
     std::vector<std::pair<std::string, std::string>> frameRows; // label, value
     std::vector<std::pair<std::string, std::string>> nebRows;   // the line shown, the manifest's caveat (its tooltip)
-    // The field frame: segments in screen pixels, rebuilt every frame it is drawn.
+    // The field frame: segments in screen pixels, rebuilt every frame it is drawn (fieldGeometry, from the window's
+    // build: the camera bar is placed under it the same frame). frameFits: the whole rectangle is on screen, its box
+    // (x0, y0, x1, y1) in frameBox.
     std::vector<UILineSeg> segs;
     UILines lines;
+    bool frameFits = false;
+    float frameBox[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    void fieldGeometry(SatelliteSim &sim, const UIInput &inp);
     // The frame panel's strip (photo-mode.md "Display"): the histogram's curves (R G B or mono, the handles), the handle
     // being dragged (-1 none, 0 black, 1 mid, 2 white), a picture asked for (retried until the Ideal copy is read back).
     std::vector<UILineSeg> histSegs[4];
@@ -422,6 +447,10 @@ void SatelliteSim::PhotoWin::reset(SatelliteSim &sim)
     retarget(sim);
     P.refreshPsf();
     instList = true;
+    open[kGrpInstrument] = true; // (the list is in the Instrument group)
+    satphoto::meter().setAuto(true); // (auto exposure, average metering, no compensation: a new window's)
+    satphoto::meter().setMode(satphoto::MeterMode::Average);
+    satphoto::meter().setCompensation(0.0);
     frameWall = -1e300;
 }
 
@@ -521,18 +550,28 @@ void SatelliteSim::PhotoWin::refreshFrame(SatelliteSim &sim)
             }
         }
     }
-    // The nebulae in the field, with what their data cannot claim.
+    // The nebulae in the field, with what their data cannot claim; the brightest first (electrons per second over the
+    // bands: the window shows the first five).
     if (have && P.wantNebulae)
     {
         const nlohmann::json neb = P.nebulaJson();
         if (neb.contains("exposure") && neb["exposure"].value("current", false) && neb["exposure"].contains("in_field"))
+        {
+            std::vector<std::pair<double, std::pair<std::string, std::string>>> rows;
             for (const nlohmann::json &o : neb["exposure"]["in_field"])
             {
                 const std::string caveat = o.value("caveat", std::string());
                 const bool clips = o.contains("clips") && o["clips"].is_array() && !o["clips"].empty();
                 const char *plain = clips ? tx(Txt::ValPhotoNebulaClips) : !caveat.empty() ? tx(Txt::ValPhotoNebulaNote) : tx(Txt::ValPhotoNebulaOk);
-                nebRows.push_back({o.value("name", o.value("id", std::string("?"))) + ": " + plain, caveat});
+                double e = 0.0;
+                if (o.contains("e_per_s") && o["e_per_s"].is_array())
+                    for (const nlohmann::json &v : o["e_per_s"])
+                        if (v.is_number()) e += v.get<double>();
+                rows.push_back({e, {o.value("name", o.value("id", std::string("?"))) + ": " + plain, caveat}});
             }
+            std::stable_sort(rows.begin(), rows.end(), [](const auto &a, const auto &b) { return a.first > b.first; });
+            for (auto &r : rows) nebRows.push_back(std::move(r.second));
+        }
     }
 }
 
@@ -554,6 +593,9 @@ void SatelliteSim::PhotoWin::adopt(SatelliteSim &sim)
         P.setTracking(0); // a tripod
         lookHere(sim);
         C.settings.saveSubs = false; // nothing is written until Export
+        // Auto exposure on unless the block says otherwise: the shutter's first press meters, so a camera body's frame
+        // "as shot" is usable (issue_20261213_014255: "an auto exposure mode ... should select ISO and exposure").
+        satphoto::meter().setAuto(true);
         if (sim.photoPrefs_.is_object()) applyPrefs(sim, sim.photoPrefs_);
         else instList = true; // nothing chosen yet: the instruments are shown
         P.sizeTarget();
@@ -680,7 +722,8 @@ void SatelliteSim::PhotoWin::applyPrefs(SatelliteSim &sim, const nlohmann::json 
     flag("scene_milky_way", P.sceneMilkyWay);
     flag("scene_zodiacal", P.sceneZodiacal);
     flag("scene_occlude", P.sceneOcclude);
-    flag("frame_readout", open[kGrpFrame]);
+    // ("frame_readout", This frame's fold, is still written but no longer read: true in every file from before
+    // `groups_open`, the old default, it would open the group a new window keeps folded.)
     // The frame lock (a file from before the key follows the view, the default). A whole block (the settings file, a
     // report) re-marks the pointing it set: unlocked, following takes over from it on the next frame.
     flag("frame_locked", locked);
@@ -691,6 +734,11 @@ void SatelliteSim::PhotoWin::applyPrefs(SatelliteSim &sim, const nlohmann::json 
     if (p.contains("auto_exposure") && p["auto_exposure"].is_boolean()) satphoto::meter().setAuto(p["auto_exposure"].get<bool>());
     if (has("f_number") && !busy(sim)) P.setFNumber(p["f_number"].get<double>()); // the current lens's stop (a telescope keeps its own)
     if (!patch || !p.contains("pointing")) mark(P);
+    // Which groups are open (PhotoGrp:<g> order), and the Instrument group's read-outs (issue_20261213_014255).
+    if (p.contains("groups_open") && p["groups_open"].is_array())
+        for (size_t g = 0; g < p["groups_open"].size() && g < (size_t)kGrpCount; ++g)
+            if (p["groups_open"][g].is_boolean()) open[g] = p["groups_open"][g].get<bool>();
+    flag("instrument_details", instDetails);
     if (p.contains("target") && p["target"].is_string()) sim.photoTargetName_ = p["target"].get<std::string>(); // (the lookup's last target)
     // The display (photo-mode.md "Display: as shot, auto, manual"): "display" = camera | auto | manual ("" or absent =
     // the instrument's default), the manual levels on the levels' axis.
@@ -780,6 +828,8 @@ nlohmann::json SatelliteSim::PhotoWin::prefs(const SatelliteSim &sim) const
     }
     if (P.tracking == 3)
         if (nlohmann::json k = satKey(sim, P.trackSat); !k.is_null()) j["track_sat"] = k;
+    j["groups_open"] = std::vector<bool>(open, open + kGrpCount);
+    j["instrument_details"] = instDetails;
     j["target"] = sim.photoTargetName_; // the target lookup's last go-to ("" = none)
     {
         const Camera &K = satphoto::camera();
@@ -881,7 +931,7 @@ void SatelliteSim::photoWindowTick()
     P.sceneHoldTail = 8;
     if (W.wasOpen && !open) saveSettings();
     W.wasOpen = open;
-    if (W.runOwned && !P.exposing && C.idle())
+    if (W.runOwned && !P.exposing && C.idle() && !satphoto::meter().shotPending()) // (auto: metering before the start)
     {
         W.runOwned = false;
         if (W.viewAfter >= 0) W.setView(W.viewAfter);
@@ -932,42 +982,46 @@ bool SatelliteSim::photoBackToSky()
 // is cut into pieces only so that a part behind the eye can be dropped, then clipped to the screen. At most ~100
 // segments, drawn anti-aliased by one UILines element under the windows; nothing is built when it is not drawn.
 // Geometric directions, as the sensor's own: the eye view's refraction is not applied (under 0.1 deg above 10 deg).
-void SatelliteSim::buildPhotoFieldFrame(const UIInput &inp)
+// The segments are made by the window's build (fieldGeometry: the camera bar goes under the rectangle the same frame)
+// and drawn by buildPhotoFieldFrame right after it.
+void SatelliteSim::PhotoWin::fieldGeometry(SatelliteSim &sim, const UIInput &inp)
 {
-    if (!photoChrome.open || !uiVisible || !photoWin_ || !photoWin_->adopted || !photo_) return;
-    PhotoWin &W = *photoWin_;
-    PhotoState &P = *photo_;
-    if (!W.fieldFrame || (P.viewOn && !P.viewBoxed()) || P.tw == 0 || P.th == 0) return; // (the panel leaves the sky live)
+    segs.clear();
+    frameFits = false;
+    PhotoState &P = *sim.photo_;
+    if (!fieldFrame || (P.viewOn && !P.viewBoxed()) || P.tw == 0 || P.th == 0) return; // (the panel leaves the sky live)
     // (not while a scene render has the camera, nor while the eye's picture is held over it: the frame would be
     // drawn through the render's camera)
     if ((P.exposing && P.scenePending()) || P.holdState != 0) return;
-    W.segs.clear();
-    const Basis B = P.basisNow(*this);
+    const Basis B = P.basisNow(sim);
     const double f = P.focalPx(), cx = P.centreX(), cy = P.centreY();
-    const glm::dvec3 ex(eci2enuX), ey(eci2enuY), ez(eci2enuZ);
+    const glm::dvec3 ex(sim.eci2enuX), ey(sim.eci2enuY), ez(sim.eci2enuZ);
     const float sw = inp.screenW, sh = inp.screenH;
     auto project = [&](double px, double py, float &sx, float &sy) {
         const glm::dvec3 e = glm::normalize(B.z + B.x * ((px - cx) / f) - B.y * ((py - cy) / f));
-        return projectSkyDirToScreen(glm::vec3((float)glm::dot(e, ex), (float)glm::dot(e, ey), (float)glm::dot(e, ez)), sw, sh, sx, sy);
+        return sim.projectSkyDirToScreen(glm::vec3((float)glm::dot(e, ex), (float)glm::dot(e, ey), (float)glm::dot(e, ez)), sw, sh, sx, sy);
     };
     // The frame's panel has no background (the image under it is drawn before the UI): the lines stay out of it.
     const bool hole = P.viewOn && P.viewBoxed();
-    const float hx = W.pip.x, hy = W.pip.y;
+    const float hx = pip.x, hy = pip.y;
     auto add = [&](float ax, float ay, float bx, float by) {
         double u0, u1;
         if (!clipSeg(ax, ay, bx, by, sw, sh, u0, u1)) return;
         const float px0 = ax + (bx - ax) * (float)u0, py0 = ay + (by - ay) * (float)u0;
         const float px1 = ax + (bx - ax) * (float)u1, py1 = ay + (by - ay) * (float)u1;
         double h0, h1;
-        if (!hole || !clipSeg(px0 - hx, py0 - hy, px1 - hx, py1 - hy, W.pip.w, W.pip.h, h0, h1))
+        if (!hole || !clipSeg(px0 - hx, py0 - hy, px1 - hx, py1 - hy, pip.w, pip.h, h0, h1))
         {
-            W.segs.push_back({px0, py0, px1, py1});
+            segs.push_back({px0, py0, px1, py1});
             return;
         }
         // (the parts before and after the panel)
-        if (h0 > 1e-4) W.segs.push_back({px0, py0, px0 + (px1 - px0) * (float)h0, py0 + (py1 - py0) * (float)h0});
-        if (h1 < 1.0 - 1e-4) W.segs.push_back({px0 + (px1 - px0) * (float)h1, py0 + (py1 - py0) * (float)h1, px1, py1});
+        if (h0 > 1e-4) segs.push_back({px0, py0, px0 + (px1 - px0) * (float)h0, py0 + (py1 - py0) * (float)h0});
+        if (h1 < 1.0 - 1e-4) segs.push_back({px0 + (px1 - px0) * (float)h1, py0 + (py1 - py0) * (float)h1, px1, py1});
     };
+    // (every point of the edges in front of the eye and on screen: the rectangle fits, the bar can go under it)
+    bool fits = true;
+    float x0 = 1e30f, y0 = 1e30f, x1 = -1e30f, y1 = -1e30f;
     auto edge = [&](double ax, double ay, double bx, double by) {
         constexpr int kPieces = 24;
         float px = 0.0f, py = 0.0f;
@@ -978,6 +1032,8 @@ void SatelliteSim::buildPhotoFieldFrame(const UIInput &inp)
             float sx = 0.0f, sy = 0.0f;
             const bool ok = project(ax + (bx - ax) * u, ay + (by - ay) * u, sx, sy);
             if (ok && pok) add(px, py, sx, sy);
+            if (!ok || sx < 0.0f || sy < 0.0f || sx > sw || sy > sh) fits = false;
+            if (ok) x0 = std::min(x0, sx), y0 = std::min(y0, sy), x1 = std::max(x1, sx), y1 = std::max(y1, sy);
             px = sx, py = sy, pok = ok;
         }
     };
@@ -986,18 +1042,27 @@ void SatelliteSim::buildPhotoFieldFrame(const UIInput &inp)
     edge(w, 0.0, w, h);
     edge(w, h, 0.0, h);
     edge(0.0, h, 0.0, 0.0);
+    frameFits = fits;
+    frameBox[0] = x0, frameBox[1] = y0, frameBox[2] = x1, frameBox[3] = y1;
     {
         // The boresight: a small cross, and a tick towards image-up so the roll can be read.
         float sx = 0.0f, sy = 0.0f, ux = 0.0f, uy = 0.0f;
         if (project(cx, cy, sx, sy) && project(cx, cy - 0.04 * h, ux, uy))
         {
-            const float r = (float)fs(6);
+            const float r = (float)sim.fs(6);
             add(sx - r, sy, sx + r, sy);
             add(sx, sy - r, sx, sy + r);
             add(sx, sy, ux, uy);
         }
     }
-    if (W.segs.empty()) return;
+}
+
+void SatelliteSim::buildPhotoFieldFrame(const UIInput &inp)
+{
+    if (!photoChrome.open || !uiVisible || !photoWin_ || !photoWin_->adopted || !photo_) return;
+    PhotoWin &W = *photoWin_;
+    if (W.segs.empty()) return; // (fieldGeometry, in the window's build this frame)
+    const float sw = inp.screenW, sh = inp.screenH;
     W.lines.segs = W.segs.data();
     W.lines.count = (int)W.segs.size();
     W.lines.color = palV(Pal::textBright, 0.85f);
@@ -1144,30 +1209,24 @@ void SatelliteSim::buildPhotoWindow(const UIInput &inp, UIRenderer &ui)
         return r;
     };
 
-    // ── 1. Instrument ──
+    // ── 1. Instrument (its name and "Change" are the window's top line) ──
     auto grpInstrument = [&]() {
         const photo::Instrument &I = P.cur();
         if (W.instList)
         {
+            // Choosing: only the list (a pick folds it back to the summary below).
             for (int i = 0; i < (int)P.instruments.size(); ++i)
                 if (uiButton(inp, ui, "PhotoInst", i, P.instruments[(size_t)i].name.c_str(), nullptr, i == P.inst, !busy || i == P.inst, true))
                 {
                     if (!busy && i != P.inst) acts.push_back([this, &W, i]() { W.setInstrument(*this, i); });
                     W.instList = false; // picked (or the chosen one confirmed): the list folds to its name
                 }
+            return;
         }
-        else
-        {
-            CLAY(CLAY_ID("PhotoInstRow"), {.layout = rowCfg(6.0f)})
-            {
-                CLAY(CLAY_ID("PhotoInstName"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)}}})
-                {
-                    text(I.name.c_str(), Pal::textPrimary, 12, true);
-                }
-                if (uiButton(inp, ui, "PhotoInstList", 0, tx(Txt::BtnPhotoChange), tx(Txt::TipPhotoChange), false, !busy) && !busy)
-                    W.instList = true;
-            }
-        }
+        // The summary: what the frame covers and its image, in one line (the read-outs are under Details).
+        text(uiKitStr(tx(Txt::FmtPhotoInstSummary), I.fieldDeg((double)P.tw, P.bin), I.fieldDeg((double)P.th, P.bin),
+                      I.plateScaleArcsec(P.bin), P.tw, P.th),
+             Pal::textDim, 11, true);
         const bool big = I.widthPx > (int)kMaxSide || I.heightPx > (int)kMaxSide;
         if (big)
         {
@@ -1179,18 +1238,6 @@ void SatelliteSim::buildPhotoWindow(const UIInput &inp, UIRenderer &ui)
                     W.retarget(*this);
                 });
         }
-        const char *image = big ? (P.mode == 1 ? uiKitStr(tx(Txt::FmtPhotoImageBinned), P.tw, P.th, P.bin)
-                                               : uiKitStr(tx(Txt::FmtPhotoImageCrop), P.tw, P.th))
-                                : uiKitStr(tx(Txt::FmtPhotoImageWhole), P.tw, P.th);
-        const UIDataRow rows[] = {
-            {tx(Txt::LblPhotoAperture), uiKitStr(tx(Txt::FmtPhotoAperture), I.apertureMm, I.focalRatio())},
-            {tx(Txt::LblPhotoFocal), uiKitStr(tx(Txt::FmtPhotoFocal), I.focalMm)},
-            {tx(Txt::LblPhotoField), uiKitStr(tx(Txt::FmtPhotoField), I.fieldDeg((double)P.tw, P.bin), I.fieldDeg((double)P.th, P.bin))},
-            {tx(Txt::LblPhotoScale), uiKitStr(tx(Txt::FmtPhotoScale), I.plateScaleArcsec(P.bin))},
-            {tx(Txt::LblPhotoSensorSize), uiKitStr(tx(Txt::FmtPhotoSensorSize), I.widthPx, I.heightPx, I.pixelUm)},
-            {tx(Txt::LblPhotoImage), image},
-        };
-        uiDataList("PhotoInstFacts", 0, rows, (int)(sizeof(rows) / sizeof(rows[0])));
         // The filter: a mono sensor takes another one (PhotoState::setFilter); a colour sensor's are in its pixels.
         const bool mono = !I.bayer && I.bands.size() == 1;
         CLAY(CLAY_ID("PhotoFilterRow"), {.layout = rowCfg(6.0f)})
@@ -1242,6 +1289,21 @@ void SatelliteSim::buildPhotoWindow(const UIInput &inp, UIRenderer &ui)
                     }
                 }
         }
+        // The read-outs: reference, not controls (folded by default; `instrument_details` in the block).
+        uiGroup(inp, "PhotoInstDetails", 0, tx(Txt::SecPhotoInstDetails), W.instDetails, [&]() {
+            const char *image = big ? (P.mode == 1 ? uiKitStr(tx(Txt::FmtPhotoImageBinned), P.tw, P.th, P.bin)
+                                                   : uiKitStr(tx(Txt::FmtPhotoImageCrop), P.tw, P.th))
+                                    : uiKitStr(tx(Txt::FmtPhotoImageWhole), P.tw, P.th);
+            const UIDataRow rows[] = {
+                {tx(Txt::LblPhotoAperture), uiKitStr(tx(Txt::FmtPhotoAperture), I.apertureMm, I.focalRatio())},
+                {tx(Txt::LblPhotoFocal), uiKitStr(tx(Txt::FmtPhotoFocal), I.focalMm)},
+                {tx(Txt::LblPhotoField), uiKitStr(tx(Txt::FmtPhotoField), I.fieldDeg((double)P.tw, P.bin), I.fieldDeg((double)P.th, P.bin))},
+                {tx(Txt::LblPhotoScale), uiKitStr(tx(Txt::FmtPhotoScale), I.plateScaleArcsec(P.bin))},
+                {tx(Txt::LblPhotoSensorSize), uiKitStr(tx(Txt::FmtPhotoSensorSize), I.widthPx, I.heightPx, I.pixelUm)},
+                {tx(Txt::LblPhotoImage), image},
+            };
+            uiDataList("PhotoInstFacts", 0, rows, (int)(sizeof(rows) / sizeof(rows[0])));
+        });
     };
 
     // ── 2. Pointing and tracking ──
@@ -1316,7 +1378,7 @@ void SatelliteSim::buildPhotoWindow(const UIInput &inp, UIRenderer &ui)
             W.fieldFrame = !W.fieldFrame;
     };
 
-    // The progress: "sub k of n, seconds" (the pinned top and the frame's panel).
+    // The progress: "sub k of n, seconds" (the window's status line, the camera bar, the frame's panel).
     const char *prog = tx(Txt::NotePhotoReady);
     if (busy)
     {
@@ -1327,133 +1389,428 @@ void SatelliteSim::buildPhotoWindow(const UIInput &inp, UIRenderer &ui)
         // (the exposure waits for its scene render(s), ~0.9 s each, before its first light)
         if (P.exposing && P.scenePending()) prog = tx(Txt::NotePhotoRenderingScene);
     }
+    else if (satphoto::meter().shotPending())
+        prog = tx(Txt::NotePhotoMetering); // (auto exposure: the reading before the shutter opens)
     else if (st.jobsQueued > 0)
         prog = tx(Txt::NotePhotoProcessing);
     else if (st.stackFrames > 1)
         prog = uiKitStr(tx(Txt::FmtPhotoDone), st.stackFrames);
     else if (st.stackFrames == 1)
         prog = tx(Txt::NotePhotoDoneOne);
+    // What keeps the shutter from opening, or a note: the status line shows it in place of the progress (a run on the
+    // clock waits while time is paused: said for as long as that is so).
+    const bool waiting = busy && timePaused && (P.exposing ? P.live : st.live);
+    const char *warn = !st.lastError.empty() ? uiKitStr("%s", st.lastError.c_str())
+                       : waiting             ? tx(Txt::NotePhotoPaused)
+                       : !W.note.empty()     ? uiKitStr("%s", W.note.c_str())
+                       : !P.trackingValid(*this) ? tx(Txt::NotePhotoNoSat)
+                                                 : nullptr;
 
-    // ── Pinned at the top, above the groups' scroll (issue_20261212_223639: the Exposure group merged into it): the
-    // shutter and Stop with the progress; one exposure or a sequence, and the frame lock; the settings as a grid of
-    // cells (the exposure, a camera's ISO or the sensor's gain, a sequence's count and gap); the shutter's clock; a
-    // sequence's total and running stack; what keeps the shutter from opening; the frame's way back to the sky. ──
-    // One cell of the grid: a small label over the value and its - / + (the ids of `num`: PhotoNumV / PhotoMinus /
-    // PhotoPlus :<id>); `down` / `up` are what - and + give. True when v changed.
-    auto cell = [&](int id, const char *lbl, const char *tip, double &v, double vmin, double vmax, double down, double up,
-                    const char *fmt, bool enabled) {
-        const double old = v;
-        CLAY(CLAY_IDI("PhotoNum", (uint32_t)id), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)},
-                                                              .childGap = 1,
-                                                              .layoutDirection = CLAY_TOP_TO_BOTTOM}})
+    // ── The window's top (issue_20261213_014255, "the top is a mess"): the instrument's name with Change, and one
+    // status line; nothing else is pinned. What is touched for every shot is on the camera bar under the field frame
+    // (below); the rest of the capture is the Capture group. ──
+    auto top = [&]() {
+        CLAY(CLAY_ID("PhotoInstRow"), {.layout = rowCfg(6.0f)})
         {
-            CLAY(CLAY_IDI("PhotoNumL", (uint32_t)id), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)}, .padding = {2, 0, 0, 0}}})
+            CLAY(CLAY_ID("PhotoInstName"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)}}})
             {
-                if (tip) ui.tooltip(inp, Clay_Hovered(), tip, fs(11));
-                text(lbl, Pal::volLabel, 11);
+                text(P.cur().name.c_str(), Pal::textPrimary, 12, true);
             }
-            CLAY(CLAY_IDI("PhotoNumR", (uint32_t)id), {.layout = rowCfg(4.0f)})
+            if (uiButton(inp, ui, "PhotoInstList", 0, tx(Txt::BtnPhotoChange), tx(Txt::TipPhotoChange), W.instList, !busy) && !busy)
             {
-                field(id, v, vmin, vmax, fmt, enabled);
-                if (uiButton(inp, ui, "PhotoMinus", id, "-", nullptr, false, enabled)) v = std::clamp(down, vmin, vmax);
-                if (uiButton(inp, ui, "PhotoPlus", id, "+", nullptr, false, enabled)) v = std::clamp(up, vmin, vmax);
+                W.instList = !W.instList;
+                if (W.instList) W.open[kGrpInstrument] = true; // (the list is in the Instrument group)
             }
+        }
+        CLAY(CLAY_ID("PhotoStatus"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)}, .padding = {2, 2, 0, 2}}})
+        {
+            if (warn) text(warn, Pal::textWarn, 11, true);
+            else text(prog, busy ? Pal::textBright : Pal::textDim, 11, true);
+        }
+    };
+
+    // ── 3. Capture: what of the capture is not on the camera bar (the shutter's clock; a sequence's gap, total and
+    // running stack). ──
+    auto grpCapture = [&]() {
+        const char *const clk[2] = {tx(Txt::OptPhotoClockInstant), tx(Txt::OptPhotoClockLive)};
+        const char *const clkTips[2] = {tx(Txt::TipPhotoClockInstant), tx(Txt::TipPhotoClockLive)};
+        if (const int m = choice("PhotoClock", tx(Txt::LblPhotoClock), clk, clkTips, 2, W.live ? 1 : 0, nullptr, !busy); m >= 0)
+            W.live = m == 1;
+        // The light meter: how it reads the frame, and the compensation (thirds of a stop) its target moves by.
+        {
+            satphoto::Meter &M = satphoto::meter();
+            const char *const mm[3] = {tx(Txt::OptPhotoMeterAverage), tx(Txt::OptPhotoMeterCentre), tx(Txt::OptPhotoMeterHighlight)};
+            const char *const mmTips[3] = {tx(Txt::TipPhotoMeterAverage), tx(Txt::TipPhotoMeterCentre), tx(Txt::TipPhotoMeterHighlight)};
+            if (const int m = choice("PhotoMeterMode", tx(Txt::LblPhotoMeterMode), mm, mmTips, 3, std::clamp((int)M.mode, 0, 2), nullptr); m >= 0)
+                M.setMode((satphoto::MeterMode)m);
+            double ev = M.evComp;
+            if (num(kNumEvComp, tx(Txt::LblPhotoEvComp), ev, -3.0, 3.0, 1.0 / 3.0, "%+.1f", tx(Txt::TipPhotoEvComp)))
+                M.setCompensation(ev);
+        }
+        if (W.sequence)
+        {
+            num(kNumGap, tx(Txt::LblPhotoGapShort), W.gapS, 0.0, 3600.0, 1.0, "%.4g", tx(Txt::TipPhotoGapS), !busy);
+            const UIDataRow total[1] = {{tx(Txt::LblPhotoTotal), uiKitStr(tx(Txt::FmtPhotoTotal), W.subs, P.exposureS, W.subs * P.exposureS)}};
+            uiDataList("PhotoTotal", 0, total, 1);
+            if (toggle("PhotoLiveStack", tx(Txt::LblPhotoLiveStack), W.liveStack, tx(Txt::TipPhotoLiveStack)))
+                W.liveStack = !W.liveStack;
+        }
+        else
+            text(tx(Txt::NotePhotoCaptureOne), Pal::textHint, 11, true);
+    };
+
+    // ── The camera bar's pieces (placed under the field frame after the window, below). ──
+    // One cell: [label] value [unit] - +, with the ids of `num` (PhotoNum / PhotoNumV / PhotoMinus / PhotoPlus :<id>);
+    // `down` / `up` are what - and + give. True when v changed.
+    auto cell = [&](int id, const char *lbl, const char *unit, const char *tip, double &v, double vmin, double vmax, double down,
+                    double up, const char *fmt, bool enabled) {
+        const double old = v;
+        CLAY(CLAY_IDI("PhotoNum", (uint32_t)id), {.layout = {.sizing = {CLAY_SIZING_FIT(0), CLAY_SIZING_FIT(0)},
+                                                              .childGap = 4,
+                                                              .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
+                                                              .layoutDirection = CLAY_LEFT_TO_RIGHT}})
+        {
+            if (lbl)
+                CLAY(CLAY_IDI("PhotoNumL", (uint32_t)id), {.layout = {.sizing = {CLAY_SIZING_FIT(0), CLAY_SIZING_FIT(0)}}})
+                {
+                    if (tip) ui.tooltip(inp, Clay_Hovered(), tip, fs(11));
+                    text(lbl, Pal::volLabel, 11);
+                }
+            field(id, v, vmin, vmax, fmt, enabled);
+            if (unit)
+                CLAY(CLAY_IDI("PhotoNumU", (uint32_t)id), {.layout = {.sizing = {CLAY_SIZING_FIT(0), CLAY_SIZING_FIT(0)}}})
+                {
+                    if (tip) ui.tooltip(inp, Clay_Hovered(), tip, fs(11));
+                    text(unit, Pal::volLabel, 11);
+                }
+            if (uiButton(inp, ui, "PhotoMinus", id, "-", nullptr, false, enabled)) v = std::clamp(down, vmin, vmax);
+            if (uiButton(inp, ui, "PhotoPlus", id, "+", nullptr, false, enabled)) v = std::clamp(up, vmin, vmax);
         }
         return v != old;
     };
-    auto gridRow = [&](uint32_t r, const std::function<void()> &cells) {
-        CLAY(CLAY_IDI("PhotoGrid", r), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)},
-                                                   .childGap = 12,
-                                                   .layoutDirection = CLAY_LEFT_TO_RIGHT}})
+    // An icon button (<key>:0, a square with the icon atlas' `icon` and a tooltip; lit when `on`; `primary`: the
+    // shutter, larger, round, in the accent colour).
+    auto barIcon = [&](const char *key, int icon, const char *tip, bool on, bool enabled, bool primary) {
+        const Clay_ElementId id = CLAY_SIDI(pcs(key), 0u);
+        const bool hov = enabled && uiHov_[id.id];
+        Clay_Color bg = primary || on ? (hov ? Pal::btnAccentHv : Pal::btnAccent) : (hov ? Pal::btnHover : Pal::btnIdle);
+        if (!enabled) bg.a *= 0.5f;
+        const float sz = (float)fs(primary ? 30 : 24), isz = (float)fs(primary ? 18 : 15);
+        bool click = false;
+        CLAY(id, {.layout = {.sizing = {CLAY_SIZING_FIXED(sz), CLAY_SIZING_FIXED(sz)},
+                             .childAlignment = {.x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER}},
+                  .backgroundColor = bg,
+                  .cornerRadius = CLAY_CORNER_RADIUS(primary ? sz * 0.5f : 4.0f)})
         {
-            cells();
+            const bool n = Clay_Hovered();
+            if (enabled)
+            {
+                uiHovRoll(id.id, n);
+                sndClick(n, inp.lmbPressed);
+                click = n && inp.lmbPressed;
+            }
+            if (tip) ui.tooltip(inp, n, tip, fs(11));
+            CLAY(CLAY_SIDI(pcs(key), 1u), {.layout = {.sizing = {CLAY_SIZING_FIXED(isz), CLAY_SIZING_FIXED(isz)}},
+                                           .image = {.imageData = (void *)(intptr_t)(icon + 1)}})
+            {
+            }
+        }
+        return click;
+    };
+    auto barDivider = [&](uint32_t i) {
+        CLAY(CLAY_IDI("PhotoBarDiv", i), {.layout = {.sizing = {CLAY_SIZING_FIXED(1), CLAY_SIZING_FIXED((float)fs(20))}},
+                                          .backgroundColor = Pal::divider})
+        {
         }
     };
-    auto pinned = [&]() {
-        const bool canStart = !busy && P.trackingValid(*this);
-        CLAY(CLAY_ID("PhotoRun"), {.layout = rowCfg(6.0f)})
+    // A value shown as a label ("1/4000", "f/5.6") on a stepped scale: - / + step to the neighbouring step, a click
+    // types (`parse` reads the text; false: ignored). Ids as `cell` (PhotoNum / PhotoNumV / PhotoMinus / PhotoPlus :<id>).
+    // Returns the new value, or 0 when nothing changed.
+    auto stepCell = [&](int id, const char *lbl, const char *tip, const std::vector<double> &steps, double v, double vmin, double vmax,
+                        const std::string &shown, auto parse, bool enabled) {
+        double nv = 0.0;
+        double down = vmin, up = vmax;
+        bool haveDown = false, haveUp = false;
+        for (const double s : steps)
         {
-            // The shutter: the primary action (PhotoStart:0), a camera icon and what it takes.
-            const Clay_ElementId sid = CLAY_IDI("PhotoStart", 0);
-            const bool hov = canStart && uiHov_[sid.id];
-            Clay_Color bg = canStart ? (hov ? Pal::btnAccentHv : Pal::btnAccent) : Pal::btnIdle;
-            if (!canStart) bg.a *= 0.5f;
-            bool shoot = false;
-            CLAY(sid, {.layout = {.sizing = {CLAY_SIZING_FIT(0), CLAY_SIZING_FIXED((float)fs(26))},
-                                  .padding = {8, 12, 0, 0},
-                                  .childGap = 6,
-                                  .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
-                                  .layoutDirection = CLAY_LEFT_TO_RIGHT},
-                       .backgroundColor = bg,
-                       .cornerRadius = CLAY_CORNER_RADIUS(4)})
+            if (s < v * (1.0 - 1e-6)) down = s, haveDown = true;
+            if (s > v * (1.0 + 1e-6) && !haveUp) up = s, haveUp = true;
+        }
+        if (!haveDown) down = vmin;
+        if (!haveUp) up = std::min(vmax, v * std::exp2(1.0 / 3.0)); // (past the last step: thirds of a stop)
+        const Clay_ElementId fid = CLAY_IDI("PhotoNumV", (uint32_t)id);
+        CLAY(CLAY_IDI("PhotoNum", (uint32_t)id), {.layout = {.sizing = {CLAY_SIZING_FIT(0), CLAY_SIZING_FIT(0)},
+                                                              .childGap = 4,
+                                                              .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
+                                                              .layoutDirection = CLAY_LEFT_TO_RIGHT}})
+        {
+            if (lbl)
+                CLAY(CLAY_IDI("PhotoNumL", (uint32_t)id), {.layout = {.sizing = {CLAY_SIZING_FIT(0), CLAY_SIZING_FIT(0)}}})
+                {
+                    if (tip) ui.tooltip(inp, Clay_Hovered(), tip, fs(11));
+                    text(lbl, Pal::volLabel, 11);
+                }
+            if (textEdit_.doneId == fid.id)
             {
-                const bool n = Clay_Hovered();
-                if (canStart)
-                {
-                    uiHovRoll(sid.id, n);
-                    sndClick(n, inp.lmbPressed);
-                    shoot = n && inp.lmbPressed;
-                }
-                ui.tooltip(inp, n, tx(Txt::TipPhotoStart), fs(11));
-                CLAY(CLAY_ID("PhotoStartIcon"), {.layout = {.sizing = {CLAY_SIZING_FIXED((float)fs(16)), CLAY_SIZING_FIXED((float)fs(16))}},
-                                                 .image = {.imageData = (void *)(intptr_t)(kIconCamera + 1)}})
-                {
-                }
-                text(tx(W.sequence ? Txt::BtnPhotoShutterSeq : Txt::BtnPhotoShutter), canStart ? Pal::btnLabel : Pal::textHint, 12);
+                const std::string typed = textEdit_.doneBuf;
+                textEdit_.doneId = 0;
+                double t = 0.0;
+                if (parse(typed, t) && std::isfinite(t) && t > 0.0) nv = std::clamp(t, vmin, vmax);
             }
-            if (shoot)
-                acts.push_back([this, &W, &C]() {
-                    if (!C.startSequence(W.sequence ? W.subs : 1, W.sequence ? W.gapS : 0.0, W.live)) return;
-                    W.runOwned = true;
-                    W.frameHidden = false; // a new exposure is shown (in its panel or over the view)
-                    W.exportMsg.clear();
-                    W.note.clear();
-                    if (W.sequence && W.liveStack)
+            const float w = (float)fs(12) * 4.4f;
+            if (!enabled)
+                text(uiKitStr("%s", shown.c_str()), Pal::textHint, 12);
+            else if (textEdit_.id == fid.id)
+            {
+                std::string val = shown;
+                textField(inp, ui, fid, val, w, 12.0f);
+            }
+            else
+            {
+                const uint16_t f = fs(12);
+                const bool hovPrev = Clay_PointerOver(fid);
+                CLAY(fid, {.layout = {.sizing = {CLAY_SIZING_FIXED(w), CLAY_SIZING_FIXED((float)f + 8.0f)},
+                                      .childAlignment = {.x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER}},
+                           .backgroundColor = hovPrev ? Pal::ghostHover : Clay_Color{0, 0, 0, 0},
+                           .cornerRadius = CLAY_CORNER_RADIUS(3),
+                           .border = {.color = hovPrev ? Pal::fieldBorderHv : Clay_Color{0, 0, 0, 0}, .width = CLAY_BORDER_ALL(1)}})
+                {
+                    const bool hov = Clay_Hovered();
+                    ui.tooltip(inp, hov, tip ? tip : tx(Txt::TipClickToTypeAValue), fs(11));
+                    const char *s = textFieldStr(shown);
+                    CLAY_TEXT((Clay_String{false, (int32_t)strlen(s), s}),
+                              CLAY_TEXT_CONFIG({.textColor = Pal::volValue, .fontSize = f, .wrapMode = CLAY_TEXT_WRAP_NONE}));
+                    if (hov && inp.lmbPressed)
                     {
-                        W.viewAfter = -1;
-                        W.setView(4);
+                        textEditFocus(fid.id, shown);
+                        textEdit_.drawn = textEdit_.hovered = true;
                     }
-                });
-            if (uiButton(inp, ui, "PhotoStop", 0, tx(Txt::BtnPhotoStop), tx(Txt::TipPhotoStop), false, busy) && busy)
+                }
+            }
+            if (uiButton(inp, ui, "PhotoMinus", id, "-", nullptr, false, enabled && down < v)) nv = down;
+            if (uiButton(inp, ui, "PhotoPlus", id, "+", nullptr, false, enabled && up > v)) nv = up;
+        }
+        return nv != v ? nv : 0.0;
+    };
+    // Typed text to a number: spaces, a leading "f/" or "f" and a trailing "s" / '"' dropped; "a/b" is a / b ("1/4000").
+    auto parseValue = [](const std::string &in, double &out) {
+        std::string s;
+        for (const char ch : in)
+            if (ch != ' ') s += (char)std::tolower((unsigned char)ch);
+        if (s.rfind("f/", 0) == 0) s.erase(0, 2);
+        else if (!s.empty() && s[0] == 'f') s.erase(0, 1);
+        while (!s.empty() && (s.back() == 's' || s.back() == '"')) s.pop_back();
+        const char *c = s.c_str();
+        char *end = nullptr;
+        const double a = std::strtod(c, &end);
+        if (end == c) return false;
+        if (*end == '/')
+        {
+            const char *c2 = end + 1;
+            char *end2 = nullptr;
+            const double b = std::strtod(c2, &end2);
+            if (end2 == c2 || !(b > 0.0)) return false;
+            out = a / b;
+        }
+        else
+            out = a;
+        return std::isfinite(out);
+    };
+
+    // The meter on the bar: an EV scale (-3 .. +3, a tick per stop) with a marker at the reading's offset as the
+    // settings are now (the reading's rates follow the exposure, the ISO and the stop: no new reading for that), an arrow
+    // at the end past the scale; dimmed "no reading" before the first reading; "stale" once the camera has turned from
+    // the reading (more than 2 deg or a quarter of the field) or the sim clock has moved 2 min from it. A click meters
+    // (the only way it meters, apart from the auto shutter).
+    satphoto::Meter &M = satphoto::meter();
+    const satphoto::MeterReading &R = M.reading();
+    const Basis Bnow = P.basisNow(*this);
+    if (R.valid && R.serial != W.meterSerial)
+    {
+        W.meterSerial = R.serial;
+        W.meterDir = Bnow.z;
+    }
+    const double simT = (double)simDayJ2000 * 86400.0 + simSecInDay;
+    const double fieldMin = std::min(P.cur().fieldDeg((double)P.tw, P.bin), P.cur().fieldDeg((double)P.th, P.bin));
+    const double turnDeg = glm::degrees(std::acos(std::clamp(glm::dot(glm::normalize(W.meterDir), glm::normalize(Bnow.z)), -1.0, 1.0)));
+    const bool meterValid = R.valid && W.meterSerial != 0;
+    const bool meterStale = meterValid && (turnDeg > std::max(2.0, 0.25 * fieldMin) || std::abs(simT - R.simTimeJ2000S) > 120.0 ||
+                                           R.instrument != P.cur().id);
+    auto meterCell = [&]() {
+        const Clay_ElementId mid = CLAY_ID("PhotoBarMeter");
+        const float mw = (float)fs(140), slot = (float)fs(8), sh = (float)fs(8);
+        const float scaleW = std::floor(mw - 8.0f - 2.0f * slot - 4.0f);
+        const bool hovPrev = Clay_PointerOver(mid);
+        const bool pending = M.busy() || M.shotPending();
+        Clay_Color bg = hovPrev ? Pal::btnHover : Pal::btnIdle;
+        if (!meterValid) bg.a *= 0.6f;
+        CLAY(mid, {.layout = {.sizing = {CLAY_SIZING_FIXED(mw), CLAY_SIZING_FIT(0)},
+                              .padding = {4, 4, 3, 2},
+                              .childGap = 1,
+                              .childAlignment = {.x = CLAY_ALIGN_X_CENTER},
+                              .layoutDirection = CLAY_TOP_TO_BOTTOM},
+                   .backgroundColor = bg,
+                   .cornerRadius = CLAY_CORNER_RADIUS(4)})
+        {
+            const bool hov = Clay_Hovered();
+            uiHovRoll(mid.id, hov);
+            sndClick(hov, inp.lmbPressed);
+            if (hov && inp.lmbPressed && !pending) M.request();
+            // The tooltip: the reading, what it recommends and why it stops there, how it meters, and that a click meters.
+            {
+                std::string t = tx(Txt::NotePhotoMeterHead);
+                if (!meterValid)
+                    t += std::string("\n") + tx(Txt::NotePhotoMeterNone);
+                else
+                {
+                    t += std::string("\n") + uiKitStr(tx(Txt::FmtPhotoMeterNow), R.evOffset);
+                    std::string rec = satphoto::shutterLabel(R.recExposureS);
+                    if (P.cur().hasStop() && R.recFNumber > 0.0) rec += ", " + satphoto::fStopLabel(R.recFNumber);
+                    if (R.recIso > 0.0) rec += uiKitStr(", ISO %.0f", R.recIso);
+                    t += std::string("\n") + uiKitStr(tx(Txt::FmtPhotoMeterRec), rec.c_str());
+                    if (!R.recLimit.empty()) t += std::string("\n") + uiKitStr(tx(Txt::FmtPhotoMeterLimit), R.recLimit.c_str());
+                    if (meterStale) t += std::string("\n") + tx(Txt::NotePhotoMeterStaleWhy);
+                }
+                const char *const modes[3] = {tx(Txt::OptPhotoMeterAverage), tx(Txt::OptPhotoMeterCentre), tx(Txt::OptPhotoMeterHighlight)};
+                t += std::string("\n") + uiKitStr(tx(Txt::FmtPhotoMeterMode), modes[std::clamp((int)M.mode, 0, 2)], M.evComp);
+                t += std::string("\n") + tx(Txt::NotePhotoMeterClick);
+                W.meterTip = std::move(t);
+                ui.tooltip(inp, hov, W.meterTip.c_str(), fs(11));
+            }
+            const double ev = R.evOffset;
+            const bool lo = meterValid && ev < -3.0, hi = meterValid && ev > 3.0;
+            const Clay_Color arrowCol = meterStale ? Pal::textHint : Pal::textWarn;
+            CLAY(CLAY_ID("PhotoBarMeterRow"), {.layout = {.sizing = {CLAY_SIZING_FIT(0), CLAY_SIZING_FIXED(sh)},
+                                                          .childGap = 2,
+                                                          .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
+                                                          .layoutDirection = CLAY_LEFT_TO_RIGHT}})
+            {
+                CLAY(CLAY_ID("PhotoBarMeterLo"), {.layout = {.sizing = {CLAY_SIZING_FIXED(slot), CLAY_SIZING_FIXED(sh)},
+                                                             .childAlignment = {.x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER}}})
+                {
+                    if (lo) text("<", arrowCol, 10);
+                }
+                CLAY(CLAY_ID("PhotoBarMeterScale"), {.layout = {.sizing = {CLAY_SIZING_FIXED(scaleW), CLAY_SIZING_FIXED(sh)}}})
+                {
+                    auto mark = [&](const char *key, uint32_t i, float x, float y, float w, float h, Clay_Color c) {
+                        CLAY(CLAY_SIDI(pcs(key), i), {.layout = {.sizing = {CLAY_SIZING_FIXED(w), CLAY_SIZING_FIXED(h)}},
+                                                .backgroundColor = c,
+                                                .floating = {.offset = {x, y},
+                                                             .zIndex = 8, // (the bar's)
+                                                             .attachPoints = {.element = CLAY_ATTACH_POINT_LEFT_TOP,
+                                                                              .parent = CLAY_ATTACH_POINT_LEFT_TOP},
+                                                             .pointerCaptureMode = CLAY_POINTER_CAPTURE_MODE_PASSTHROUGH,
+                                                             .attachTo = CLAY_ATTACH_TO_PARENT}})
+                        {
+                        }
+                    };
+                    const Clay_Color tick = meterValid ? Pal::volLabel : Pal::textHint;
+                    mark("PhotoBarMeterTick", 7u, 0.0f, sh - 1.0f, scaleW, 1.0f, tick);
+                    for (int k = -3; k <= 3; ++k)
+                    {
+                        const float x = std::min(std::round(scaleW * (float)(k + 3) / 6.0f), scaleW - 1.0f);
+                        const float h = k == 0 ? sh : std::round(sh * 0.5f);
+                        mark("PhotoBarMeterTick", (uint32_t)(k + 3), x, sh - h, 1.0f, h, tick);
+                    }
+                    if (meterValid && !lo && !hi)
+                    {
+                        const float x = std::round(scaleW * (float)((ev + 3.0) / 6.0)) - 1.0f;
+                        mark("PhotoBarMeterMark", 0u, std::clamp(x, -1.0f, scaleW - 2.0f), 0.0f, 3.0f, sh,
+                             meterStale ? Pal::textHint : Pal::textBright);
+                    }
+                }
+                CLAY(CLAY_ID("PhotoBarMeterHi"), {.layout = {.sizing = {CLAY_SIZING_FIXED(slot), CLAY_SIZING_FIXED(sh)},
+                                                             .childAlignment = {.x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER}}})
+                {
+                    if (hi) text(">", arrowCol, 10);
+                }
+            }
+            CLAY(CLAY_ID("PhotoBarMeterText"), {.layout = {.sizing = {CLAY_SIZING_FIT(0), CLAY_SIZING_FIT(0)}}})
+            {
+                if (M.busy())
+                    text(tx(Txt::LblPhotoMeterBusy), Pal::textBright, 10);
+                else if (!meterValid)
+                    text(tx(Txt::LblPhotoMeterNone), Pal::textHint, 10);
+                else if (meterStale)
+                    text(uiKitStr(tx(Txt::FmtPhotoMeterStale), ev), Pal::textWarn, 10);
+                else
+                    text(uiKitStr(tx(Txt::FmtPhotoMeterEv), ev), lo || hi ? Pal::textWarn : Pal::textPrimary, 10);
+            }
+        }
+    };
+
+    // What the bar holds, left to right: the shutter (Stop while a run goes) and the progress while it goes; the
+    // exposure time, the lens's stop (a camera lens only) and the ISO (a camera body) or the gain (an astronomy camera);
+    // one exposure or a sequence, and the subs; the frame lock; the meter and "A" (auto exposure); "Show the last frame"
+    // while a frame is put away. `part`: 0 all on one row, 1 / 2 the first / the second of two rows (the break after the
+    // ISO).
+    auto barBody = [&](int part) {
+        const bool pending = M.shotPending();
+        if (part != 2)
+        {
+            const bool canStart = !busy && !pending && P.trackingValid(*this);
+            if (!busy)
+            {
+                const char *tip = tx(W.sequence ? Txt::TipPhotoStartSeq : Txt::TipPhotoStart);
+                if (M.autoExposure)
+                {
+                    W.startTip = std::string(tip) + "\n" + tx(Txt::NotePhotoStartAuto);
+                    tip = W.startTip.c_str();
+                }
+                if (barIcon("PhotoStart", kIconCamera, tip, false, canStart, true) && canStart)
+                    acts.push_back([this, &W, &C]() {
+                        const int n = W.sequence ? W.subs : 1;
+                        const double gap = W.sequence ? W.gapS : 0.0;
+                        satphoto::Meter &Mt = satphoto::meter();
+                        if (Mt.autoExposure)
+                            Mt.shootAuto(n, gap, W.live); // (meters, applies the recommendation, then opens the shutter)
+                        else if (!C.startSequence(n, gap, W.live))
+                            return;
+                        W.runOwned = true;
+                        W.frameHidden = false; // a new exposure is shown (in its panel or over the view)
+                        W.exportMsg.clear();
+                        W.note.clear();
+                        if (W.sequence && W.liveStack)
+                        {
+                            W.viewAfter = -1;
+                            W.setView(4);
+                        }
+                    });
+            }
+            else if (uiButton(inp, ui, "PhotoStop", 0, tx(Txt::BtnPhotoStop), tx(Txt::TipPhotoStop)))
                 acts.push_back([&P, &C]() {
                     C.stopSequence();
                     P.stopExposure();
                 });
-            CLAY(CLAY_ID("PhotoProgress"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)}, .padding = {4, 0, 0, 0}}})
+            if (busy || pending || st.jobsQueued > 0)
+                CLAY(CLAY_ID("PhotoBarProgress"), {.layout = {.sizing = {CLAY_SIZING_FIXED((float)fs(11) * 9.0f), CLAY_SIZING_FIT(0)}}})
+                {
+                    text(prog, busy || pending ? Pal::textBright : Pal::textDim, 11, true);
+                }
+            barDivider(0);
+            const bool canSet = !busy && !pending;
+            // The exposure time: the shutter speeds in thirds of a stop (1/32000 s up), typed as "1/4000" or seconds.
             {
-                text(prog, busy ? Pal::textBright : Pal::textDim, 11, true);
+                const double e = P.exposureS;
+                if (const double ne = stepCell(kNumExposure, nullptr, tx(Txt::TipPhotoShutterSpeed), satphoto::shutterSpeeds(), e,
+                                               satphoto::kShutterMinS, 3600.0, satphoto::shutterLabel(e), parseValue, canSet);
+                    ne > 0.0)
+                    acts.push_back([&P, ne]() { P.setExposure(ne); });
             }
-        }
-        // One exposure or a sequence, and the frame lock (unlocked: the camera points where the eye looks; a run holds it).
-        CLAY(CLAY_ID("PhotoModeRow"), {.layout = rowCfg(6.0f)})
-        {
-            const char *const shots[2] = {tx(Txt::OptPhotoSingle), tx(Txt::OptPhotoSequence)};
-            const char *const shotTips[2] = {tx(Txt::TipPhotoShots), tx(Txt::TipPhotoShots)};
-            if (!busy)
+            // A camera lens's stop (Instrument::hasStop; a telescope has none): its third stops, typed as "8" or "f/8".
+            if (P.cur().hasStop())
             {
-                if (const int m = uiSegmented(inp, ui, "PhotoShots", shots, shotTips, 2, W.sequence ? 1 : 0); m >= 0) W.sequence = m == 1;
+                const photo::Instrument &I = P.cur();
+                const double n = I.focalRatio();
+                const std::vector<double> stops = I.fStops();
+                if (const double nn = stepCell(kNumFStop, nullptr, tx(Txt::TipPhotoFStop), stops, n, I.fNumberWide(), I.fNumberMax,
+                                               satphoto::fStopLabel(n), parseValue, canSet);
+                    nn > 0.0)
+                    acts.push_back([&P, &W, nn]() {
+                        std::string err;
+                        if (!P.setFNumber(nn, &err)) W.note = err;
+                    });
             }
-            else
-                text(shots[W.sequence ? 1 : 0], Pal::textHint, 12);
-            CLAY(CLAY_ID("PhotoModeGap"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)}}})
-            {
-            }
-            const bool held = busy && !W.locked;
-            if (uiButton(inp, ui, "PhotoLock", 0, tx(held ? Txt::BtnPhotoHeld : W.locked ? Txt::BtnPhotoLocked : Txt::BtnPhotoLock),
-                         tx(held ? Txt::TipPhotoHeld : W.locked ? Txt::TipPhotoLocked : Txt::TipPhotoLock), W.locked, !busy) &&
-                !busy)
-                acts.push_back([this, &W]() {
-                    W.locked = !W.locked;
-                    if (!W.locked) W.lookHere(*this); // (off a satellite too: following starts where the eye looks)
-                });
-        }
-        // The settings' grid.
-        gridRow(0, [&]() {
-            double e = P.exposureS;
-            const double step = e < 1.0 ? 0.1 : (e < 10.0 ? 1.0 : (e < 60.0 ? 5.0 : 30.0));
-            if (cell(kNumExposure, tx(W.sequence ? Txt::LblPhotoExposureS : Txt::LblPhotoExposureOne), tx(Txt::TipPhotoExposureS), e, 0.001,
-                     3600.0, e - step, e + step, "%.4g", !busy))
-                acts.push_back([&P, e]() { P.setExposure(e); });
             // A camera body's ISO (base_iso in data/instruments.json): whole stops with - / +, any value typed. An
             // astronomy camera has none: its gain, as a read-out.
             if (const int base = P.cur().baseIso; base > 0)
@@ -1461,64 +1818,62 @@ void SatelliteSim::buildPhotoWindow(const UIInput &inp, UIRenderer &ui)
                 const double lo = base / 2.0, hi = base * 256.0;
                 double iso = std::clamp(W.iso, lo, hi);
                 const double stop = std::round(std::log2(iso / base));
-                cell(kNumIso, tx(Txt::LblPhotoIso), tx(Txt::TipPhotoIso), iso, lo, hi, base * std::exp2(stop - 1.0), base * std::exp2(stop + 1.0),
-                     "%.0f", !busy);
-                if (!busy) W.iso = iso;
+                cell(kNumIso, tx(Txt::LblPhotoIso), nullptr, tx(Txt::TipPhotoIso), iso, lo, hi, base * std::exp2(stop - 1.0),
+                     base * std::exp2(stop + 1.0), "%.0f", canSet);
+                if (canSet) W.iso = iso;
             }
             else
-                CLAY(CLAY_ID("PhotoGainCell"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)},
-                                                           .padding = {2, 0, 0, 0},
+                CLAY(CLAY_ID("PhotoGainCell"), {.layout = {.sizing = {CLAY_SIZING_FIT(0), CLAY_SIZING_FIT(0)},
                                                            .childGap = 4,
-                                                           .layoutDirection = CLAY_TOP_TO_BOTTOM}})
+                                                           .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
+                                                           .layoutDirection = CLAY_LEFT_TO_RIGHT}})
                 {
                     text(tx(Txt::LblPhotoGain), Pal::volLabel, 11);
                     text(uiKitStr(tx(Txt::FmtPhotoGainShort), P.cur().gainEPerAdu), Pal::textHint, 12);
                 }
-        });
-        if (W.sequence)
-            gridRow(1, [&]() {
-                double n = (double)W.subs;
-                if (cell(kNumSubs, tx(Txt::LblPhotoSubs), tx(Txt::TipPhotoSubs), n, 1.0, 1000.0, n - 1.0, n + 1.0, "%.0f", !busy))
-                    W.subs = std::clamp((int)std::lround(n), 1, 1000);
-                cell(kNumGap, tx(Txt::LblPhotoGapShort), tx(Txt::TipPhotoGapS), W.gapS, 0.0, 3600.0, W.gapS - 1.0, W.gapS + 1.0, "%.4g", !busy);
-            });
-        const char *const clk[2] = {tx(Txt::OptPhotoClockInstant), tx(Txt::OptPhotoClockLive)};
-        const char *const clkTips[2] = {tx(Txt::TipPhotoClockInstant), tx(Txt::TipPhotoClockLive)};
-        if (const int m = choice("PhotoClock", tx(Txt::LblPhotoClock), clk, clkTips, 2, W.live ? 1 : 0, nullptr, !busy); m >= 0)
-            W.live = m == 1;
-        if (W.sequence)
-        {
-            const UIDataRow total[1] = {{tx(Txt::LblPhotoTotal), uiKitStr(tx(Txt::FmtPhotoTotal), W.subs, P.exposureS, W.subs * P.exposureS)}};
-            uiDataList("PhotoTotal", 0, total, 1);
-            if (toggle("PhotoLiveStack", tx(Txt::LblPhotoLiveStack), W.liveStack, tx(Txt::TipPhotoLiveStack)))
-                W.liveStack = !W.liveStack;
         }
-        // (a run on the clock waits while time is paused: said for as long as that is so)
-        const bool waiting = busy && timePaused && (P.exposing ? P.live : st.live);
-        const char *warn = !st.lastError.empty() ? uiKitStr("%s", st.lastError.c_str())
-                           : waiting             ? tx(Txt::NotePhotoPaused)
-                           : !W.note.empty()     ? uiKitStr("%s", W.note.c_str())
-                           : !P.trackingValid(*this) ? tx(Txt::NotePhotoNoSat)
-                                                     : nullptr;
-        if (warn) text(warn, Pal::textWarn, 11, true);
-        // The frame: back to the sky (Esc) or shown again; in its panel or over the whole view.
-        if (W.viewfinder && (P.exposing || P.done) && P.img != VK_NULL_HANDLE)
-            CLAY(CLAY_ID("PhotoFrameBtns"), {.layout = rowCfg(6.0f)})
+        if (part == 0) barDivider(1);
+        if (part != 1)
+        {
+            const bool canSet = !busy && !pending;
             {
-                if (P.viewOn)
+                const char *const shots[2] = {tx(Txt::OptPhotoShotOne), tx(Txt::OptPhotoShotSeq)};
+                const char *const shotTips[2] = {tx(Txt::TipPhotoShots), tx(Txt::TipPhotoShots)};
+                if (canSet)
                 {
-                    if (uiButton(inp, ui, "PhotoBackSky", 0, tx(Txt::BtnPhotoBackToSky), tx(Txt::TipPhotoBackToSky), false, true, true))
-                        acts.push_back([this]() { photoBackToSky(); });
+                    if (const int m = uiSegmented(inp, ui, "PhotoShots", shots, shotTips, 2, W.sequence ? 1 : 0); m >= 0) W.sequence = m == 1;
                 }
-                else if (uiButton(inp, ui, "PhotoShowFrame", 0, tx(Txt::BtnPhotoShowFrame), tx(Txt::TipPhotoShowFrame), false, true, true))
-                    W.frameHidden = false;
-                if (uiButton(inp, ui, "PhotoFrameMode", 0, W.viewPanel ? tx(Txt::BtnPhotoFullScreen) : tx(Txt::BtnPhotoInPanel),
-                             W.viewPanel ? tx(Txt::TipPhotoFullScreen) : tx(Txt::TipPhotoInPanel), false, true, true))
-                {
-                    W.viewPanel = !W.viewPanel;
-                    W.frameHidden = false;
-                }
+                else
+                    text(shots[W.sequence ? 1 : 0], Pal::textHint, 12);
             }
+            if (W.sequence)
+            {
+                double n = (double)W.subs;
+                if (cell(kNumSubs, tx(Txt::LblPhotoSubs), nullptr, tx(Txt::TipPhotoSubs), n, 1.0, 1000.0, n - 1.0, n + 1.0, "%.0f", canSet))
+                    W.subs = std::clamp((int)std::lround(n), 1, 1000);
+            }
+            barDivider(2);
+            // The frame lock (unlocked: the camera points where the eye looks; a run holds it): the pin, lit when locked.
+            {
+                const bool held = busy && !W.locked;
+                if (barIcon("PhotoLock", kIconPin, tx(held ? Txt::TipPhotoHeld : W.locked ? Txt::TipPhotoLocked : Txt::TipPhotoLock), W.locked,
+                            canSet, false) &&
+                    canSet)
+                    acts.push_back([this, &W]() {
+                        W.locked = !W.locked;
+                        if (!W.locked) W.lookHere(*this); // (off a satellite too: following starts where the eye looks)
+                    });
+            }
+            barDivider(3);
+            meterCell();
+            // "A": auto exposure (the shutter meters first and takes the recommendation; off: the bar's values as set).
+            if (uiButton(inp, ui, "PhotoAutoExp", 0, tx(Txt::BtnPhotoAutoExp),
+                         tx(M.autoExposure ? Txt::TipPhotoAutoExpOn : Txt::TipPhotoAutoExpOff), M.autoExposure, canSet) &&
+                canSet)
+                M.setAuto(!M.autoExposure);
+            if (W.viewfinder && (P.exposing || P.done) && P.img != VK_NULL_HANDLE && !P.viewOn)
+                if (barIcon("PhotoShowFrame", kIconEye, tx(Txt::TipPhotoShowFrame), false, true, false)) W.frameHidden = false;
+        }
     };
 
     // ── Sky content: what the exposure collects (read at the next exposure's start). A source that needs another is
@@ -1586,12 +1941,19 @@ void SatelliteSim::buildPhotoWindow(const UIInput &inp, UIRenderer &ui)
         {
             const UIDataRow hdr[1] = {{tx(Txt::LblPhotoNebulaeIn), W.nebRows.empty() ? tx(Txt::ValPhotoNebulaNone) : ""}};
             uiDataList("PhotoNebHdr", 0, hdr, 1);
-            for (size_t i = 0; i < W.nebRows.size(); ++i)
+            // The 5 brightest (refreshFrame sorts them); "+ N more" lists the rest (PhotoNebMore:0, again to fold).
+            constexpr size_t kNebShown = 5;
+            const size_t shown = W.nebAll ? W.nebRows.size() : std::min(W.nebRows.size(), kNebShown);
+            for (size_t i = 0; i < shown; ++i)
                 CLAY(CLAY_IDI("PhotoNebRow", (uint32_t)i), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)}, .padding = {10, 2, 1, 1}}})
                 {
                     if (!W.nebRows[i].second.empty()) ui.tooltip(inp, Clay_Hovered(), W.nebRows[i].second.c_str(), fs(11));
                     text(W.nebRows[i].first.c_str(), Pal::textDim, 11, true);
                 }
+            if (W.nebRows.size() > kNebShown &&
+                uiButton(inp, ui, "PhotoNebMore", 0,
+                         W.nebAll ? tx(Txt::BtnPhotoNebFewer) : uiKitStr(tx(Txt::FmtPhotoNebMore), (int)(W.nebRows.size() - kNebShown)), nullptr))
+                W.nebAll = !W.nebAll;
         }
     };
 
@@ -1699,6 +2061,8 @@ void SatelliteSim::buildPhotoWindow(const UIInput &inp, UIRenderer &ui)
 
     // ── 7. Export ──
     auto grpExport = [&]() {
+        // What is and is not on disk (the picture's PNG / JPG save is on the frame's panel).
+        text(tx(Txt::NotePhotoNothingSaved), Pal::textHint, 11, true);
         if (toggle("PhotoSaveSubs", tx(Txt::LblPhotoSaveSubs), C.settings.saveSubs, tx(Txt::TipPhotoSaveSubs)))
             C.settings.saveSubs = !C.settings.saveSubs;
         CLAY(CLAY_ID("PhotoExportRow"), {.layout = rowCfg(6.0f)})
@@ -1722,14 +2086,14 @@ void SatelliteSim::buildPhotoWindow(const UIInput &inp, UIRenderer &ui)
                                                    .padding = {10, 4, 6, 8},
                                                    .layoutDirection = CLAY_TOP_TO_BOTTOM}})
             {
-                // Pinned: always in view, whatever the groups below are scrolled to.
-                CLAY(CLAY_ID("PhotoPinned"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)},
-                                                         .padding = {0, 12, 2, 6},
-                                                         .childGap = 2,
-                                                         .layoutDirection = CLAY_TOP_TO_BOTTOM},
-                                              .border = {.color = Style::borderColor, .width = {.bottom = 1}}})
+                // The top: always in view, whatever the groups below are scrolled to (two rows).
+                CLAY(CLAY_ID("PhotoTop"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)},
+                                                      .padding = {0, 12, 2, 6},
+                                                      .childGap = 2,
+                                                      .layoutDirection = CLAY_TOP_TO_BOTTOM},
+                                           .border = {.color = Style::borderColor, .width = {.bottom = 1}}})
                 {
-                    pinned();
+                    top();
                 }
                 CLAY(CLAY_ID("PhotoScroll"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_GROW(0)},
                                                          .padding = {0, 12, 0, 6},
@@ -1738,7 +2102,8 @@ void SatelliteSim::buildPhotoWindow(const UIInput &inp, UIRenderer &ui)
                                               .clip = {.vertical = true, .childOffset = Clay_GetScrollOffset()}})
                 {
                     uiGroup(inp, "PhotoGrp", kGrpInstrument, tx(Txt::SecPhotoInstrument), W.open[kGrpInstrument], grpInstrument);
-                    uiGroup(inp, "PhotoGrp", kGrpPointing, tx(Txt::SecPhotoPointing), W.open[kGrpPointing], grpPointing);
+                    uiGroup(inp, "PhotoGrp", kGrpPointing, tx(Txt::SecPhotoTargetPointing), W.open[kGrpPointing], grpPointing);
+                    uiGroup(inp, "PhotoGrp", kGrpCapture, tx(Txt::SecPhotoCapture), W.open[kGrpCapture], grpCapture);
                     uiGroup(inp, "PhotoGrp", kGrpSky, tx(Txt::SecPhotoSky), W.open[kGrpSky], grpSky);
                     uiGroup(inp, "PhotoGrp", kGrpFrame, tx(Txt::SecPhotoFrame), W.open[kGrpFrame], grpFrame);
                     uiGroup(inp, "PhotoGrp", kGrpOptics, tx(Txt::SecPhotoOptics), W.open[kGrpOptics], grpOptics);
@@ -2067,6 +2432,95 @@ void SatelliteSim::buildPhotoWindow(const UIInput &inp, UIRenderer &ui)
         }
         if (const Clay_ElementData ed = Clay_GetElementData(CLAY_ID("PhotoFullBar")); ed.found)
             ui.addMouseCaptureRect(ed.boundingBox.x, ed.boundingBox.y, ed.boundingBox.width, ed.boundingBox.height);
+    }
+
+    // ── The camera bar (issue_20261213_014255): the HUD's black rounded panel, centred under the field frame while the
+    // whole rectangle is on screen and the bar fits under it; else (off screen, partly off the bottom, wider than the
+    // view, no frame drawn, the frame full screen) docked at the bottom centre above the HUD's bottom bars. Never over
+    // the window or the frame's panel: a following bar that would be docks, a docked one moves beside them. Whole
+    // pixels; its size is last frame's layout (it changes only with what it holds). ──
+    W.fieldGeometry(*this, inp); // (the frame's segments for buildPhotoFieldFrame, and its box)
+    {
+        const Clay_ElementData bd = Clay_GetElementData(CLAY_ID("PhotoBar"));
+        const float bw = bd.found && bd.boundingBox.width > 0.0f ? bd.boundingBox.width : (float)fs(12) * 34.0f;
+        const float bh = bd.found && bd.boundingBox.height > 0.0f ? bd.boundingBox.height : (float)fs(30) + 12.0f;
+        const float sw = inp.screenW, sh = inp.screenH, m = 8.0f;
+        const float yMax = sh - uiBottomClearance(sh, 12.0f, 8.0f);
+        // One row or two: two when the one-row width (measured while it was one row, else the two rows' sum) does not
+        // fit the width it has: the screen, or beside the window when the window reaches down to the bar's strip.
+        {
+            const Clay_ElementData r0 = Clay_GetElementData(CLAY_IDI("PhotoBarRow", 0)), r1 = Clay_GetElementData(CLAY_IDI("PhotoBarRow", 1));
+            if (!W.barTwoRows && bd.found) W.barWideW = bw;
+            else if (W.barTwoRows && r0.found && r1.found) W.barWideW = r0.boundingBox.width + r1.boundingBox.width + 8.0f + 20.0f;
+            const float oneRowH = (float)fs(30) + 12.0f;
+            const bool winLow = photoChrome.w > 0.0f && photoChrome.y + photoChrome.h + m > yMax - oneRowH - m;
+            const float avail = winLow ? std::max(photoChrome.x, sw - photoChrome.x - photoChrome.w) - 2.0f * m : sw - 2.0f * m;
+            if (!W.barTwoRows && W.barWideW > avail) W.barTwoRows = true;
+            else if (W.barTwoRows && W.barWideW + 24.0f < avail) W.barTwoRows = false;
+        }
+        struct Box
+        {
+            float x, y, w, h;
+        };
+        Box obs[2] = {{photoChrome.x, photoChrome.y, photoChrome.w, photoChrome.h}, {W.pip.x, W.pip.y, W.pip.w, W.pip.h}};
+        const int nObs = P.viewOn && W.viewPanel ? 2 : 1;
+        auto over = [&](const Box &o, float x, float y) { return x < o.x + o.w + m && x + bw + m > o.x && y < o.y + o.h + m && y + bh + m > o.y; };
+        auto overAny = [&](float x, float y) {
+            for (int i = 0; i < nObs; ++i)
+                if (over(obs[i], x, y)) return true;
+            return false;
+        };
+        float x = 0.0f, y = 0.0f;
+        bool follow = W.frameFits && !W.segs.empty();
+        if (follow)
+        {
+            x = std::round(0.5f * (W.frameBox[0] + W.frameBox[2] - bw));
+            y = std::round(W.frameBox[3] + (float)fs(8));
+            follow = x >= m && x + bw <= sw - m && y + bh <= yMax && !overAny(x, y);
+        }
+        if (!follow)
+        {
+            x = std::round(0.5f * (sw - bw));
+            y = std::round(yMax - bh);
+            for (int i = 0; i < nObs; ++i)
+                if (over(obs[i], x, y))
+                {
+                    if (obs[i].x - m - bw >= m) x = std::min(x, std::round(obs[i].x - m - bw)); // beside it: left first
+                    else if (obs[i].x + obs[i].w + m + bw <= sw - m) x = std::max(x, std::round(obs[i].x + obs[i].w + m));
+                }
+            x = std::clamp(x, m, std::max(m, std::round(sw - bw - m)));
+        }
+        Clay_FloatingElementConfig fl{};
+        fl.offset = {x, y};
+        fl.zIndex = 8; // (over the HUD, under the windows and the frame's panel)
+        fl.attachPoints = {.element = CLAY_ATTACH_POINT_LEFT_TOP, .parent = CLAY_ATTACH_POINT_LEFT_TOP};
+        fl.attachTo = CLAY_ATTACH_TO_ROOT;
+        Clay_ElementDeclaration d = uiHudPanel(fl, 8);
+        d.layout.layoutDirection = CLAY_LEFT_TO_RIGHT;
+        d.layout.childAlignment = {.y = CLAY_ALIGN_Y_CENTER};
+        d.layout.padding = {10, 10, 6, 6};
+        const uint16_t rowGap = d.layout.childGap;
+        if (W.barTwoRows)
+        {
+            d.layout.layoutDirection = CLAY_TOP_TO_BOTTOM;
+            d.layout.childAlignment = {.x = CLAY_ALIGN_X_CENTER};
+            d.layout.childGap = 4;
+        }
+        CLAY(CLAY_ID("PhotoBar"), d)
+        {
+            if (!W.barTwoRows)
+                barBody(0);
+            else
+                for (int r = 0; r < 2; ++r)
+                    CLAY(CLAY_IDI("PhotoBarRow", (uint32_t)r), {.layout = {.sizing = {CLAY_SIZING_FIT(0), CLAY_SIZING_FIT(0)},
+                                                                           .childGap = rowGap,
+                                                                           .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
+                                                                           .layoutDirection = CLAY_LEFT_TO_RIGHT}})
+                    {
+                        barBody(r + 1);
+                    }
+        }
+        ui.addMouseCaptureRect(x, y, bw, bh);
     }
 
     for (const auto &act : acts) act();
