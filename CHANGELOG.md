@@ -90,6 +90,11 @@
   scene (ground, horizon, limb, clouds, cities) was never rendered, so the frame fell back to a plain sky model in
   every direction. The scene now renders at any height.
 
+- **Night cloud tops near a city are lit by the city's skyglow above them.** Over a lit city at night the tops of
+  thick clouds were near-black silhouettes against the glowing sky behind them: they took the city's light only from
+  below, through the cloud. They now also take the glowing sky over them, the same glow the sky draws (tops over
+  Tucson about 1.7-2x brighter, still darker than the bright horizon sky beside them). Dark sites, day and the photo
+  mode's physical render are unchanged.
 - **City-lit clouds seen from orbit are no longer a grid of squares, and cities no longer shine through overcast.**
   From orbit at night the cloud layer over lit land was a blocky grid of soft squares tens of km wide (the city-light
   map's texels); the light under the cloud is now read through a smooth filter, with the same brightness. And from
