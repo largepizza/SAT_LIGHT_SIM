@@ -1590,6 +1590,29 @@ void VulkanContext::logVmaStats(const char *tag) const
     Log::line(oss.str());
 }
 
+VulkanContext::DeviceLocalBudget VulkanContext::deviceLocalBudget() const
+{
+    DeviceLocalBudget out;
+    if (!allocator)
+        return out;
+    VmaBudget budgets[VK_MAX_MEMORY_HEAPS]{};
+    vmaGetHeapBudgets(allocator, budgets);
+    VkPhysicalDeviceMemoryProperties mp{};
+    vkGetPhysicalDeviceMemoryProperties(physicalDevice, &mp);
+    for (uint32_t i = 0; i < mp.memoryHeapCount; ++i)
+        if (mp.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)
+        {
+            out.vmaBytes += budgets[i].statistics.allocationBytes;
+            out.vmaBlockBytes += budgets[i].statistics.blockBytes;
+            if (memoryBudgetSupported)
+            {
+                out.usage += budgets[i].usage;
+                out.budget += budgets[i].budget;
+            }
+        }
+    return out;
+}
+
 // Linear-filtered vkCmdBlitImage is NOT guaranteed for every format: it requires the source
 // format to advertise VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT for its tiling. Desktop
 // drivers support it for every format this project blits, but the spec allows otherwise and the

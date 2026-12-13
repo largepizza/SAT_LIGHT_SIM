@@ -839,4 +839,23 @@ Tried and dropped: the fill / mass loops out of the light march's cv2Field copy 
   - 10M stress twilight (Sun -3°): `orbit` **75.95 -> 127.59 ms (+51.64 ms)** before →
     **46.38 -> 47.64 ms (+1.26 ms)** after (**41× smaller occlusion cost**).
 
+### VRAM pressure: frame-size targets re-placed (2026-12-12, issue_20261212_204114)
+
+- What happens. On Windows a device-local image created while the process is at its video-memory budget (VK_EXT_memory_budget;
+  the OS moves the budget with other apps: 7.4 GB idle, 3.7-3.9 GB with Resolve / Chrome / Steam up on the 3070 Ti) is
+  placed in system memory and stays there when the pressure goes. Freeing memory does not move it back; rebuilding it does.
+- The frame-size targets (`recreateComputeScaledTargets`: cloud march / v2 / combine images, scene depth, plume bricks)
+  are rebuilt on every render-scale change. Rebuilt at the budget, every pass that reads them slowed for good: cloud
+  march 7 -> 34 ms (composite 1.1 -> 13, sun_horizon 0.95 -> 4.5, plume_shell 0.04 -> 0.51), orbit compute 3.8 -> 12.7
+  (the scene depth), GPU 13 -> 50-60 ms, with `state` and settings identical. Photo mode's scene render rebuilds them
+  twice a render while its exposure layers were held (photo-mode.md "Image layers": a finished exposure now drops them).
+- The guard (`recreateComputeScaledTargetsTracked`, SatelliteSim.h `vramScaledPressured_`): a build with the device-local
+  usage within 512 MB of the budget (before or after) is flagged; every 30 frames a flagged build is redone once usage is
+  768 MB clear of the budget (log line "VRAM: frame-size targets rebuilt after pressure"). Measured: after a sequence
+  with the layers held, `sensor clear` alone left GPU 58.8 ms; the re-placement rebuild brought it to 15.2 (the first 90
+  frames, with the rebuild's hitch), the steady 13.2. Harness: `vram` (readout, `replace=0` for an A/B, `rebuild=1`),
+  `state` -> `vram`.
+- Not covered: images other than these targets (the TAA history, the sky low-res target, textures) rebuilt at the budget,
+  and a budget that stays short (the targets then stay where the driver put them).
+
 ---

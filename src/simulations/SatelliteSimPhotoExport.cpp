@@ -1496,6 +1496,13 @@ void SatelliteSim::photoPoll(VulkanContext &ctx)
             C.fail("a sub could not be read back");
         }
     }
+    // 1b. A finished exposure's image layers (the scene render's tiles, the nebulae, the PSF wing: ~790 MB of RGBA32F for
+    //     the 135 mm 4096^2 window) are added into the target by then and nothing reads them again: dropped now, not
+    //     when the next exposure begins. Held, they kept the process at its video-memory budget after a sequence, and
+    //     the eye's frame-size targets rebuilt then (photo mode's scene render rebuilds them twice a render) stayed in
+    //     system memory: GPU 13 -> 50-60 ms, issue_20261212_204114 (SatelliteSim.h vramScaledPressured_).
+    if (P.done && !P.exposing)
+        P.layersReset();
 
     // 2. The sequence: sub k starts at t0 + k x (t + gap), with the pointing of the sequence's start.
     if (C.seq.request && !P.exposing)
