@@ -714,7 +714,7 @@ void SatelliteSim::PhotoState::draw(VkCommandBuffer cmd, VulkanContext &ctx)
 // viewfinder covers the frame anyway, the copy is held already, or the swapchain cannot be read).
 bool SatelliteSim::PhotoState::eyeHoldRequest(VulkanContext &ctx)
 {
-    if (!sceneHoldEye || viewOn || !ctx.screenshotSupported || ctx.photoActive || !viewPipe || !viewDescLayout || !sampler)
+    if (!sceneHoldEye || (viewOn && !viewBoxed()) || !ctx.screenshotSupported || ctx.photoActive || !viewPipe || !viewDescLayout || !sampler)
     {
         if (holdState == 1) holdState = 0;
         return false;
@@ -827,12 +827,14 @@ void SatelliteSim::recordPhotoEyeHoldGrab(VkCommandBuffer cmd, VulkanContext &ct
     P.holdState = 2;
 }
 
-// The viewfinder: the stretched target, letterboxed over the frame (recordDraw's last draw, under the UI). With the
-// viewfinder off and a copy of the eye's picture held over a scene render: that copy, texel for texel.
+// The viewfinder: the stretched target, letterboxed over the frame or into the photo window's frame panel
+// (PhotoState::viewBox; recordDraw's last draw, under the UI). With the viewfinder off or in its panel, and a copy of
+// the eye's picture held over a scene render: that copy, texel for texel (the panel then drawn over it).
 void SatelliteSim::recordPhotoView(VkCommandBuffer cmd, VulkanContext &ctx)
 {
     if (!photo_ || !photo_->viewPipe || ctx.photoActive || photo_->viewPipeRp != ctx.renderPass) return;
-    if (!photo_->viewOn && photo_->holdState == 2 && photo_->holdSet && photo_->holdW == ctx.swapExtent.width &&
+    const bool boxed = photo_->viewBoxed();
+    if ((!photo_->viewOn || boxed) && photo_->holdState == 2 && photo_->holdSet && photo_->holdW == ctx.swapExtent.width &&
         photo_->holdH == ctx.swapExtent.height)
     {
         PhotoState &P = *photo_;
@@ -850,25 +852,38 @@ void SatelliteSim::recordPhotoView(VkCommandBuffer cmd, VulkanContext &ctx)
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, P.viewLayout, 0, 1, &P.holdSet, 0, nullptr);
         vkCmdPushConstants(cmd, P.viewLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
         vkCmdDraw(cmd, 3, 1, 0, 0);
-        return;
+        if (!photo_->viewOn || !boxed) return;
     }
     if (!photo_->viewOn || !photo_->img) return;
     PhotoState &P = *photo_;
     // (here, after this frame's sub-steps were drawn: levels set before recordPhoto lag a stepped exposure by a
     // whole batch, a sky twice as bright as the levels say)
     if (P.liveLevelsWanted) P.liveLevels();
-    const float W = (float)ctx.swapExtent.width, H = (float)ctx.swapExtent.height;
+    const float FW = (float)ctx.swapExtent.width, FH = (float)ctx.swapExtent.height;
+    // The box the image is letterboxed into, framebuffer pixels: the whole frame, or the window's panel (UI pixels
+    // scaled to the framebuffer, clipped to it).
+    float bx = 0.0f, by = 0.0f, W = FW, H = FH;
+    if (boxed)
+    {
+        const float sx = FW / P.viewBoxScreen[0], sy = FH / P.viewBoxScreen[1];
+        const float x1 = std::clamp(std::floor((P.viewBox[0] + P.viewBox[2]) * sx), 0.0f, FW);
+        const float y1 = std::clamp(std::floor((P.viewBox[1] + P.viewBox[3]) * sy), 0.0f, FH);
+        bx = std::clamp(std::ceil(P.viewBox[0] * sx), 0.0f, FW);
+        by = std::clamp(std::ceil(P.viewBox[1] * sy), 0.0f, FH);
+        W = x1 - bx, H = y1 - by;
+        if (W < 2.0f || H < 2.0f) return;
+    }
     const float k = std::min(W / (float)P.imgW, H / (float)P.imgH);
-    const float w = std::floor(P.imgW * k), h = std::floor(P.imgH * k);
-    const float x0 = std::floor(0.5f * (W - w)), y0 = std::floor(0.5f * (H - h));
+    const float w = std::max(1.0f, std::floor(P.imgW * k)), h = std::max(1.0f, std::floor(P.imgH * k));
+    const float x0 = bx + std::floor(0.5f * (W - w)), y0 = by + std::floor(0.5f * (H - h));
     SensorViewPC pc{};
     pc.rect = glm::vec4(x0, y0, x0 + w, y0 + h);
     pc.black = glm::vec4(P.black[0], P.black[1], P.black[2], (float)P.bands());
     for (int b = 0; b < 3; ++b) pc.scale[b] = 1.0f / std::max(P.white[b] - P.black[b], 1e-12f);
     pc.scale.a = P.beta;
     pc.tex = glm::vec4((float)P.imgW, (float)P.imgH, (float)P.imgW / w, (float)P.imgH / h);
-    VkViewport vp{0, 0, W, H, 0, 1};
-    VkRect2D sc{{0, 0}, ctx.swapExtent};
+    VkViewport vp{0, 0, FW, FH, 0, 1};
+    VkRect2D sc{{(int32_t)bx, (int32_t)by}, {(uint32_t)W, (uint32_t)H}}; // (the shader is black outside the rect)
     vkCmdSetViewport(cmd, 0, 1, &vp);
     vkCmdSetScissor(cmd, 0, 1, &sc);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, P.viewPipe);

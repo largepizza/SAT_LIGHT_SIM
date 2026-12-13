@@ -343,6 +343,7 @@ nlohmann::json SatelliteSim::PhotoState::stateJson(SatelliteSim &sim) const
     j["sky_override_mag"] = std::isnan(skyMagOverride) ? nlohmann::json(nullptr) : nlohmann::json(skyMagOverride);
     j["sources"] = {{"stars", wantStars}, {"planets", wantPlanets}, {"sats", wantSats}, {"sky", wantSky}, {"nebulae", wantNebulae}, {"test", tests.size()}};
     j["view"] = viewOn;
+    j["view_panel"] = viewOn && viewBoxed();
     j["stretch"] = {{"black", {black[0], black[1], black[2]}}, {"white", {white[0], white[1], white[2]}}, {"beta", beta}, {"auto", autoStretch}, {"levels_for", levelsSetup}};
     j["exposing"] = exposing;
     j["done"] = done;

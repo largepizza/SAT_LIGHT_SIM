@@ -406,6 +406,11 @@ struct SatelliteSim::PhotoState
 
     // ── The exposure ──
     bool viewOn = false;
+    // The viewfinder's box: the photo window's frame panel (x, y, w, h in UI pixels of a viewBoxScreen-sized UI),
+    // set every frame by buildPhotoWindow; w <= 0 = the whole frame. Boxed, the eye view stays live around it.
+    float viewBox[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float viewBoxScreen[2] = {0.0f, 0.0f};
+    bool viewBoxed() const { return viewBox[2] > 0.0f && viewBox[3] > 0.0f && viewBoxScreen[0] > 0.0f && viewBoxScreen[1] > 0.0f; }
     bool exposing = false, live = false, done = false;
     uint64_t serial = 0;
     double t0 = 0.0, tEnd = 0.0, tLast = 0.0; // sim time, J2000 s

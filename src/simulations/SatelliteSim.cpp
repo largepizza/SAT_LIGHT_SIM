@@ -11065,6 +11065,9 @@ void SatelliteSim::onKey(GLFWwindow *w, int key, int action)
         cineStop("Stopped (Esc)");
         return;
     }
+    // Esc puts photo mode's frame away and shows the sky (capturesKeyboard keeps it from quitting the app meanwhile).
+    if (key == GLFW_KEY_ESCAPE && action == GLFW_PRESS && photoBackToSky())
+        return;
     if (action != GLFW_PRESS)
         return;
 

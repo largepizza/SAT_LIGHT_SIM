@@ -31,7 +31,7 @@
       "sensor": {
         "width_px": 6000, "height_px": 4000, "pixel_um": 6.0,
         "bands": [ { "name": "R", "qe": 0.40 }, { "name": "G", "qe": 0.55 }, { "name": "B", "qe": 0.45 } ],
-        "read_noise_e": 3.0, "dark_e_per_s": 0.1, "full_well_e": 95000, "gain_e_per_adu": 5.8, "bit_depth": 14,
+        "read_noise_e": 3.0, "dark_e_per_s": 0.1, "full_well_e": 95000, "gain_e_per_adu": 5.8, "bit_depth": 14, "base_iso": 100,
         "bayer": true, "filter": "RGGB"
       },
       "mount": { "type": "fixed", "sub_exposure_s": 20.0 },
