@@ -777,6 +777,10 @@ Scutum, RA 282 Dec -6, unless noted; stepped, 0.5 s sub-steps; wall = the whole 
   again: `ensureGpu` copies the parked electrons into the new target (`done` kept), `cameraRefreshDisplay` asks the
   worker for the display again. Measured (135 mm window, 10 x 20 s, view stack): VRAM usage 2340 MB before opening,
   2717 after the sequence, 2372 after closing (VMA 1840 / 2232 / 1881); reopened 2692, closed again 2372.
+- **Photo images have a low residency priority** (`kPhotoVramPriority` 0.25: the target, the layers, the camera view,
+  the scene render; set through `VulkanContext::setAllocationPriority`, with pageable video memory). Over the budget during a
+  sequence the driver pages them out before the eye view's memory, and moves the eye's memory back once there is room.
+  Without it, the eye stayed 2x slower with the window open after a sequence (perf.md "VRAM pressure").
 
 ### Tracking and the two drivers
 

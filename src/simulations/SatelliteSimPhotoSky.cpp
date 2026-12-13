@@ -294,6 +294,7 @@ int SatelliteSim::PhotoState::layerMake(const float *srcPlanes, int sw, int sh, 
     ai.pSetLayouts = &G.dsl;
     if (vkAllocateDescriptorSets(dev, &ai, &L.set) != VK_SUCCESS) return -1;
     ctx.createImage((uint32_t)lw, (uint32_t)lh, L.format, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, L.img, L.mem);
+    ctx.setAllocationPriority(L.mem, kPhotoVramPriority);
     VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
     vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
     vci.format = L.format;

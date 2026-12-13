@@ -424,6 +424,7 @@ void SatelliteSim::PhotoState::ensureGpu(SatelliteSim &sim, VulkanContext &ctx)
                         (gpuCompute ? VK_IMAGE_USAGE_STORAGE_BIT : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) | VK_IMAGE_USAGE_SAMPLED_BIT |
                             VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
                         img, imgMem);
+        ctx.setAllocationPriority(imgMem, kPhotoVramPriority); // (paged out before the eye view's memory)
         VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
         vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
         vci.format = kSensorFormat;
