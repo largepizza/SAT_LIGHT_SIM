@@ -26,6 +26,16 @@
   and comets in view, each with its kind, magnitude, size and altitude now. Enter or a click on a match points the
   camera at it, locks the frame and turns your view to it; a target below the horizon is listed but not pointed at.
 
+- **Photo mode: a light meter and auto exposure.** Photo mode can now meter the scene before you shoot: it renders what
+  the frame would collect and reads it three ways (average, centre-weighted, highlights), says how many stops over
+  or under mid-grey the current shutter and ISO land, and recommends a shutter and ISO (a camera body) or a sub
+  length (an astronomy camera). With auto exposure on, the shutter meters, sets them, then shoots. Exposure
+  compensation in thirds of a stop. (The bar that shows it comes with the window's redesign.)
+- **Photo mode: daylight shots no longer blow out.** Exposures now go down to 1/32000 s (from 1/1000 s), and the camera
+  lenses (the 14 mm landscape lens and the 135 mm wide-field lens) can be stopped down, to f/16 and f/22. Stopping down
+  dims the picture by the square of the f-number and softens stars a little through diffraction, as a real lens does.
+  Auto exposure uses both by day: wide open to 1/500 s, then down to f/8, then a faster shutter. In average mode it also
+  keeps no more than 1 % of the frame clipped.
 - **Photo mode: the camera follows your view until you lock the frame.** With the photo window open the camera points
   where you look; "Lock frame" holds it (tripod or tracking as set), and an exposure holds it while it runs. The top
   of the window now has everything to take a picture: a shutter button, Stop, one exposure or a sequence, the frame

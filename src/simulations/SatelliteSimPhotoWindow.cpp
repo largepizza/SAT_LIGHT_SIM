@@ -30,6 +30,7 @@
 
 #include "SatelliteSimPhoto.h"
 #include "SatelliteSimPhotoExport.h"
+#include "SatelliteSimPhotoMeter.h"
 
 #include "../UIRenderer.h"
 #include "UIKitTypes.h"
@@ -380,7 +381,10 @@ void SatelliteSim::PhotoWin::reset(SatelliteSim &sim)
     PhotoState &P = *sim.photo_;
     Camera &C = satphoto::camera();
     for (photo::Instrument &I : P.instruments)
+    {
         if (!I.baseBands.empty()) I.setFilter("");
+        I.setFNumber(0.0); // wide open
+    }
     P.starRateInst = -1;
     P.wantStars = P.wantPlanets = P.wantSats = P.wantSky = P.extinction = true;
     P.wantDeepStars = P.wantFill = P.wantDso = true;
@@ -680,6 +684,12 @@ void SatelliteSim::PhotoWin::applyPrefs(SatelliteSim &sim, const nlohmann::json 
     // The frame lock (a file from before the key follows the view, the default). A whole block (the settings file, a
     // report) re-marks the pointing it set: unlocked, following takes over from it on the next frame.
     flag("frame_locked", locked);
+    // The light meter (SatelliteSimPhotoMeter.h): metering mode, compensation in EV (thirds), auto exposure on the shutter.
+    if (satphoto::MeterMode mm; p.contains("metering") && p["metering"].is_string() && satphoto::meterModeFrom(p["metering"].get<std::string>(), mm))
+        satphoto::meter().setMode(mm);
+    if (has("ev_comp")) satphoto::meter().setCompensation(p["ev_comp"].get<double>());
+    if (p.contains("auto_exposure") && p["auto_exposure"].is_boolean()) satphoto::meter().setAuto(p["auto_exposure"].get<bool>());
+    if (has("f_number") && !busy(sim)) P.setFNumber(p["f_number"].get<double>()); // the current lens's stop (a telescope keeps its own)
     if (!patch || !p.contains("pointing")) mark(P);
     if (p.contains("target") && p["target"].is_string()) sim.photoTargetName_ = p["target"].get<std::string>(); // (the lookup's last target)
     // The display (photo-mode.md "Display: as shot, auto, manual"): "display" = camera | auto | manual ("" or absent =
@@ -782,6 +792,10 @@ nlohmann::json SatelliteSim::PhotoWin::prefs(const SatelliteSim &sim) const
         j["levels_curve"] = L.asShotCurve ? "srgb" : "asinh";
         j["levels_off"] = {L.off[0], L.off[1], L.off[2]};
     }
+    j["metering"] = satphoto::meterModeName(satphoto::meter().mode);
+    j["ev_comp"] = satphoto::meter().evComp;
+    j["auto_exposure"] = satphoto::meter().autoExposure;
+    j["f_number"] = P.cur().focalRatio();
     return j;
 }
 
