@@ -3202,6 +3202,26 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
   of cloud distance (a near cloud's resolved distance is noisy and moved the split through the dense low
   air; from above most of the glow is below it anyway). Still-frame flicker 1.2% -> 0.27% of pixels
   (0.19% without the term).
+- **The city's skyglow lights a cloud from above** (2026-12-13, issue_20261213_013725 "Does cloud skylight term include
+  skyglow"; `cloud_v2_march.comp` `kCityDomeUp`, in the "CITY LIGHT FROM BELOW" block). The night sky drawn round a
+  cloud near a city is mostly the dome's in-scatter (`accumCity`): at the report's view (6.1 km over Tucson, Sun -17,
+  no Moon) knocking it out of the sky took the sky beside the horizon cloud tops from linear 0.109 / 0.088 / 0.138 to
+  0.006 / 0.015 / 0.010 (83-95%); airglow was 14-20%. The march's light from above held only the natural night sky
+  (`terrainErosion.z`) and the Moon, and the city light came only from below, through the column (`lC`), so a thick top
+  was a dark olive silhouette on its own glowing sky: top / adjacent sky 0.08 / 0.10 / 0.37 (the light from below is
+  60-75% of what a top had). The term: the upper hemisphere's mean radiance of the same dome over the sample, `cb x
+  H_R e^(-h / H_R) x 2.2 x 0.758 x kNightGlowScale` (cb the march's own mip-3 `cityBrightness` read; 2.2 = the
+  hemisphere's mean air path in scale heights with the sky's extinction and a ~60 km glow, 2.1-2.3 from 2 to 6 km),
+  taken as the sky light is (0.5 x `cv2.amb.y`, x `ambVis`, x `f.ambient`), x `cloud.ambientGain` (photo mode's
+  physical render sets it 0: its background model holds the skyglow). Over dark land `cb` is the map's blue base
+  (~0.05), as in the sky's own dome. Measured (RTX 3070 Ti, 1920x1009, the reporter's settings): top / sky 0.082 /
+  0.104 / 0.372 -> 0.142 / 0.210 / 0.457, inside albedo 0.6-0.9 x the eye's hemispheric mean (~0.022, from captures at
+  el 3 / 30 / 89) / the adjacent sky: 0.12-0.25 and 0.15-0.31 at the first two (the third patch holds thin cloud);
+  Puerto Penasco (zenith ratio 0.005, same Sun) image diff 0.276 levels against 0.282 between two captures of the old
+  shader; Sun +25 0.098 against 0.135; Sun -6 over the city 1.11 levels (12% of the frame, +8 levels on ~59: the
+  sky draws the dome at full from Sun -2.9 deg, `nightFactor`). March 12.62 / 12.71 (A-A) -> 12.57 ms, 255 registers
+  both. Not carried: the fog / dust city term, the lightning pass's rain ambient, the sea reflection, the far layer
+  and `cloud_refl.comp` (none is the night horizon from inside the air).
 - **Review 7:** **Shadowed air is sky-lit.** Air in the Earth's shadow gets isotropic in-scatter of
   half the zenith sky's radiance (faded as the clouds' sky ambient, `skyDusk`), in the march's airlight
   (shadowed steps, `sR`/`sM`) and in sat_sky.frag's loop (`shR`/`shM`, `skyZenithSky` at the shadowed
