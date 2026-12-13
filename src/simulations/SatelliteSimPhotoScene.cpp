@@ -415,7 +415,10 @@ void SatelliteSim::photoSceneApplyGains(GpuCloudParams &cp)
     // the sensor's background holds it). 0 in the eye's frames (the CloudParams fill starts from zero).
     cp.sensorSkyTint[0].w = 2.0f;
     const float G = S.G;
-    cp.cityGlowTint.w = G; // the Sun's light x G too (the Sun / sky table, photoSceneLutGain)
+    cp.cityGlowTint.w = photoSceneLutGain(); // the Sun's light x G too, and into u (the Sun / sky table, photoSceneLutGain)
+    // The terrain's sky light at its physical level (sat_sky.frag: 0.4 x this x the table's cosine mean / 3.2 = the
+    // hemisphere's irradiance at 8, the default of "Terrain sky light", a look slider for the eye).
+    cp.terrainErosion.w = 8.0f;
     cp.moonGain = kMoonOverSun * G;
     cp.terrainErosion.z = kNightSkyOfFullMoon;
     // Off unless asked for (kPhotoSceneAirglow): then at HALF the natural zenith sky, and the variant's background
@@ -447,12 +450,16 @@ void SatelliteSim::photoSceneApplyGains(GpuCloudParams &cp)
     }
 }
 
-// The Sun / sky table's pre-gain (cloud_v2_sunlut.comp, cloud.cityGlowTint.w): G while a physical render runs, else 1. The
-// table is baked again when it changes (cv2SunLutKey[4]): once as a render starts, once as it ends.
+// The Sun / sky table's pre-gain (cloud_v2_sunlut.comp, cloud.cityGlowTint.w): G / 4 while a physical render runs, else 1.
+// The table is baked again when it changes (cv2SunLutKey[4]): once as a render starts, once as it ends.
+// x 1/4 into u (2026-12-13, issue_20261213_014255), as the air's in-scatter (sat_sky.frag SKY_SENSOR): the table's sky
+// radiances (layers 1-3, the ground's sky light) are 4 pi L / E_sun, and what the march makes of its Sun's colour (layer
+// 0) with the droplets' phase (mean 1) is too, where u is E_sun / pi. Read as u, the clouds, the fog and dust and the
+// ground's sky light were 4 x by day: opaque cloud 60-90 deg from a 35-degree Sun 1.9 u, twice a white sheet facing it.
 float SatelliteSim::photoSceneLutGain() const
 {
     if (!photoScene_ || !photoScene_->active || (photoScene_->rq.flags & kPhotoSceneEyeGains)) return 1.0f;
-    return photoScene_->G;
+    return photoScene_->G * 0.25f;
 }
 
 void SatelliteSim::photoSceneReleaseImage()

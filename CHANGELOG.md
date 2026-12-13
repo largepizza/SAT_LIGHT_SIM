@@ -95,6 +95,11 @@
 
 ### Fixed
 
+- **Photo mode by day: clouds and sunlit ground no longer outshine the sky.** In a daylight photo the clouds were four
+  times too bright and the sunlit ground about twice, so the blue sky came out a dark navy between blown-out clouds
+  over a bright ground. Clouds, haze and the ground's skylight now share the sky's units, and the ground is lit as a
+  matte surface is. A clear day's photo now shows a blue sky with clouds that keep their shading. The eye view is
+  unchanged.
 - **Photo mode high up: a photo once you have been above 30 km shows the Earth again.** After a climb past 30 km,
   photos taken between 25 and 30 km showed only a blue gradient, or a blue frame with a flat grey half-disc. The
   scene (ground, horizon, limb, clouds, cities) was never rendered, so the frame fell back to a plain sky model in

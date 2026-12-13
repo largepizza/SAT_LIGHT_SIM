@@ -6853,8 +6853,13 @@ void main() {
             // (The map holds the means over each cell's columns: under scattered cumulus most columns are clear.)
             if (cv2.gnd.x > 0.5) {
                 vec3 vt = cv2VtAt(enuX * hitPt.x + enuY * hitPt.y + enuZ * hitPt.z);
+#ifdef SKY_SENSOR
+                const float kGndSunK = 1.0;   // Lambert, as the sensor's direct term (below)
+#else
+                const float kGndSunK = 1.5;
+#endif
                 skyAmbientTerrain = skyAmbientTerrain * vt.x
-                                  + sunSpecTint * (1.5 * max(geoSunDot, 0.0) * vt.y * sunDiscVis / 3.2);
+                                  + sunSpecTint * (kGndSunK * max(geoSunDot, 0.0) * vt.y * sunDiscVis / 3.2);
             }
             if (cloud.moonMisc.y > 0.5) skyAmbientTerrain *= eclipseSkyLight(hitPt * 1e-3, sunDir, length(hitPt) - R_EARTH);
             skyAmbGate = 1.0;
@@ -6993,7 +6998,14 @@ void main() {
         // Direct sun: 1.5x Lambert with a 0.05 floor. The floor used to be a hard clamp; with the
         // detail normals turning many small facets away from a low Sun its kink drew hard contour
         // rims around every one, so it is now reached smoothly (unchanged above sunDot*1.5 = 0.2).
+#ifdef SKY_SENSOR
+        // The sensor's ground is Lambert's (2026-12-13, issue_20261213_014255): a white diffuser is cos(Sun) in u, and the
+        // eye's 1.5 x (a look, capped at 1) made the sunlit ground 1.5 x too bright at a 35-degree Sun (the floor keeps its
+        // shape, / 1.5).
+        float sunLit = clamp(sunDot, 0.0, 1.0) + (0.05 / 1.5) * (1.0 - smoothstep(0.0, 0.2, sunDot * 1.5));
+#else
         float sunLit = clamp(sunDot * 1.5, 0.0, 1.0) + 0.05 * (1.0 - smoothstep(0.0, 0.2, sunDot * 1.5));
+#endif
         // Ground bounce (procedural material only, terrainMaterialStrength): light reflected off the
         // sunlit ground around a face, proportional to that ground's own albedo — the day map's
         // luminance here — and the Sun's height over the local horizon. Snow reflects ~0.8 and lit
@@ -7006,6 +7018,11 @@ void main() {
         if ((tHit > 0.0 || (cityLand && tdEnabled())) && cloud.terrainMaterialStrength > 0.0)
             bounceK = 0.3 * cloud.terrainMaterialStrength * dot(dayColor, vec3(0.2126, 0.7152, 0.0722))
                     * max(dot(normalize(hitPt), sunDir), 0.0);
+#ifdef SKY_SENSOR
+        // The sensor's bounce: the share of the face's view that is ground (1 - its sky view), x that ground's albedo x
+        // the Sun on it (in the direct term's units). Flat ground sees none; the eye's 0.3 lit every face.
+        bounceK *= (0.5 - 0.5 * dot(shadingN, normalize(hitPt))) / 0.3;
+#endif
         // The terrain's own albedo IS the surface all through twilight — dimmed and reddened by
         // the sky, never swapped out for another map — and the city-lights texture is only an
         // emissive ADD on top of it, faded in as the twilight closes (and back out above, the

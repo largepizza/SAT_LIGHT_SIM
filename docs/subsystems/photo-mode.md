@@ -932,7 +932,8 @@ What turns a finished exposure (noise-free electrons) into what a camera records
   alt 23, `sensorscene render` both gain sets, the physical render's alpha as the mask): sky / cloud / terrain medians,
   physical 4.06e-5 / 2.37e-4 / 2.53e-5 u (cloud : sky 5.8), eye gains 5.06e-4 / 8.53e-4 / 2.49e-4 (1.7). The eye's air is
   4 x the u scale (its variants keep the old balance, sky-bodies.md "Twilight" item 1): x 4 its ratio is 6.7, the
-  physical one within 15 %. Clouds below the shadow (no cloud under 15 km is Sun-lit past -4 deg) facing the observer
+  physical one within 15 %. (Since 2026-12-13 the physical render's cloud light is in u too, x 1/4 through the Sun /
+  sky table, "The extended scene": that frame's cloud : sky is ~1.5, as the eye's; not re-measured.) Clouds below the shadow (no cloud under 15 km is Sun-lit past -4 deg) facing the observer
   are lit by the bright western twilight. In a 1 s ISO 100 f/1.8 frame they reach 1.3e5 to 2.7e5 e- in R against the
   landscape sensor's 95,000 e- full well (the R p90 1.26e5 e-): the flat, posterised grey is the camera's clipping,
   drawn neutral; the noise-free electrons are smooth. The physical sky there, 11.46 mag/arcsec^2 at 23 deg up, matches
@@ -2023,6 +2024,28 @@ command `sensorscene` (`hdoc.py sensorscene`).
   with the Sun 45 deg up from 4.5 km read 0.105 u = 4200 cd/m^2); a white diffuser (the terrain's albedo x cos) is
   in u as it stands, and the city dome, airglow and background added after the tap are in u. Electrons:
   `u x Instrument::skyElectronsPerPxSec(1.075, band)`. A 22.0 mag/arcsec^2 sky is 4.27e-9 u.
+- **Clouds and the ground's sky light in u** (2026-12-13, issue_20261213_014255). The Sun / sky table's sky radiances
+  (layers 1-3, `cv2GroundSky`) are in the air's units, 4 pi L / E_sun, and what the march makes of its Sun's colour
+  (layer 0) with the droplets' phase (mean 1) is too: so the physical render bakes the table x G / 4
+  (`photoSceneLutGain`), which takes the clouds, the march's fog and dust, the far layer, the sea's cloud reflections
+  and the terrain's sky light into u with the air (night terms, the Moon's light and the city's are not in the
+  table). The ground is Lambert's in the variant (the eye's direct term is 1.5 x cos capped at 1, a look; its bounce,
+  0.3 x the albedo x sin(Sun) on every face, is the face's ground view x the albedo x sin(Sun), 0 on flat ground; the
+  under-cloud Sun term 1.0 x, not 1.5 x), and "Terrain sky light" is held at its physical 8. The eye's variants are
+  byte-identical. Measured (report shot 1's place, 32.0 N 111.4 W 1448 m, 2041-01-08 19:00 UTC, Sun 35.4 deg,
+  `sensorscene render` probes, u): zenith 0.0435 -> 0.0416 (1670 cd/m^2), the ground 222 / 385 / 2023 m off 0.356 /
+  0.294 / 0.291 -> 0.199 / 0.168 / 0.170, opaque cloud (transmittance < 0.05, its median) 60-90 deg from the Sun 1.97 ->
+  0.51 (twice a white sheet facing the Sun before), 10-20 deg 4.25 -> 1.10; clear sky 30 deg from the Sun 0.071 ->
+  0.065, 10-20 deg 0.138 -> 0.117 (the march's dust). The
+  zenith against models: Kittler's clear sky (Linke turbidity 2.5 / 3) 0.038 / 0.050 u; a plane-parallel Monte Carlo
+  of the place (Rayleigh tau 0.081 at 1448 m, aerosol 0.06, g 0.7, ground albedo 0.25) 0.038, and with the sim's own
+  air (aerosol 2.1e-5 / m x 1200 m = 0.0075 at the site) 0.028: the render is 1.4 x that. The auto-metered frame (az
+  20 alt 12) went from 1/500 f/7.1 to 1/500 f/5.6; clear sky 84 deg from the Sun / near ground in its as-shot pixels
+  0.105 -> 0.167 (the Monte Carlo for the real place: 0.23 to 0.28 for albedo 0.3 to 0.25). What is left is shared
+  with the eye: the day map as albedo (0.36 here, `sensorscene` ground / (mu0 T + diffuse); a desert's visible
+  albedo is ~0.2-0.25) and the aerosol (an eighth of a clear desert day's). Twilight: the clear zenith rows are not in
+  the table (`sensor_scene_gate.py` unchanged); a sunlit cirrus over the zenith at Sun -6 lost its share (13.23 ->
+  13.37 mag/arcsec^2 with 1 % of it in the disc).
 - **The eye's night is not in u.** With the eye's gains a moonless dark zenith reads 2.65e-4 u (10.0 mag/arcsec^2;
   1.81e-4 of it airglow): 62,000 x the physical sky. Every night source carries its own look gain, so the sensor
   render swaps the gains, it does not scale the frame.
