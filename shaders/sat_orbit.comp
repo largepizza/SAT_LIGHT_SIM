@@ -518,6 +518,12 @@ mat3 groupFrame(AttGroup g, mat3 parentF, SatOrbit orb, vec3 nadir, vec3 vel, ve
         vec3 t2 = c / len;
         F = mat3(t1, t2, cross(t1, t2));
     }
+    if (g.parent == ATT_NO_PARENT && g.rootTurnRad != 0.0) {
+        // The whole craft turned about its triad's second axis (the live Starmind bus pitch; CPU: evalGroupPoses).
+        // Before any joint and in the open book too: it is part of the root's attitude, as a baked pitch is.
+        float tc = cos(g.rootTurnRad), ts = sin(g.rootTurnRad);
+        F = mat3(tc * F[0] + ts * F[2], F[1], -ts * F[0] + tc * F[2]);
+    }
     if (g.jointMode == JOINT_NONE || orb.alignTerminator < -0.5) return F;
 
     // ── 1-DOF joint: rotate the whole frame about the joint/hinge axis k ────
@@ -529,7 +535,8 @@ mat3 groupFrame(AttGroup g, mat3 parentF, SatOrbit orb, vec3 nadir, vec3 vel, ve
         // Legacy SunTrackingTilted: joint axis −Y on a sun/nadir group, so this pitches the sun-
         // facing normal toward zenith and dot(result, sun) == cos(tilt) exactly — the power-loss
         // readout in formatSelectedSatInfo() relies on that.
-        theta = pc.flareMitigationTiltRad;
+        // (clamped by the joint's limit: a model whose floor leaves no room for the tilt says so, 2026-12-13)
+        theta = min(pc.flareMitigationTiltRad, g.jointLimitRad);
     } else {
         // Rotating body vector jv (⊥ k) by θ: jv(θ)·tgt = a·cosθ + b·sinθ.
         vec3  jv  = F * g.jointVectorT;

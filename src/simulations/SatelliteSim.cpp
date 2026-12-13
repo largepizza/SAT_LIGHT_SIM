@@ -1560,6 +1560,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
     fprof::markReset();
     applyPendingRosterSet(ctx); // (a roster rebuild: before anything records a roster buffer)
     applyConstMitigation(ctx); // a roster rebuild when the setting changed: before anything records a roster buffer
+    applyStarmindBusPitch(ctx); // the live bus pitch: a few floats of the type table
     cv2SyncShapeVolume(ctx);   // before anything below binds a set that reads the shape volume
     cv2EnsureCdcBuffer(ctx);   // ... or the clipmap
     skyTaaFrameDt = dt;
@@ -3929,6 +3930,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         slowH = hashBytes(slowH, &beamGain, sizeof(beamGain));
         slowH = hashBytes(slowH, &reflectorTargetCount, sizeof(reflectorTargetCount));
         slowH = hashBytes(slowH, &flareMitigationTiltDeg, sizeof(flareMitigationTiltDeg));
+        slowH = hashBytes(slowH, &starmindBusPitchDeg, sizeof(starmindBusPitchDeg));
         slowH = hashBytes(slowH, &kFireCount, sizeof(kFireCount));
         slowH = hashBytes(slowH, &kPoolGpu, sizeof(kPoolGpu));
 
@@ -12333,6 +12335,50 @@ void SatelliteSim::applyConstMitigation(VulkanContext &ctx)
     {
         rebuildRoster(ctx);
         Log::line(constMitigation ? "brightness mitigation on: mitigated variants fly" : "brightness mitigation off");
+    }
+}
+
+// photometry.starmind_bus_pitch_deg: the mitigated Starmind variants (model ids spacex_ai_sat_mitigated_*) fly with
+// their bus pitched this far. The model files carry a baked pitch p0 (the root's primary axis (sin p0, 0, cos p0),
+// secondary +X); the difference is a turn of the root about its triad's second axis (AttitudeGroup::rootTurnDeg:
+// exactly the craft built at the new pitch, see SatModel.h), and the array gimbal's limit, which the script writes as
+// 90 - floor - pitch, gives the same difference back so the cells' floor above the satellite's horizontal is unchanged.
+// Compared against the groups every frame (cheap), so a reloaded type table is patched again without bookkeeping.
+void SatelliteSim::applyStarmindBusPitch(VulkanContext &ctx)
+{
+    if (!satTypeMapped)
+        return;
+    GpuSatType *gpuTypes = reinterpret_cast<GpuSatType *>(static_cast<char *>(satTypeMapped) + kSatTypeArrayOffset);
+    const float want = glm::clamp(starmindBusPitchDeg, 0.0f, 40.0f);
+    for (size_t ti = 0; ti < satTypes.size(); ++ti)
+    {
+        SatelliteType &t = satTypes[ti];
+        if (!t.model || t.modelId.rfind("spacex_ai_sat_mitigated", 0) != 0 || t.groups.empty() ||
+            t.groups.size() != t.model->groups.size() || t.groups.size() > (size_t)kMaxAttitudeGroups)
+            continue;
+        const AttitudeGroup &root0 = t.model->groups[0];
+        if (root0.parent >= 0 || root0.law == AttLaw::Tumble || std::abs(root0.primaryAxis.y) > 1e-4f ||
+            glm::length(root0.secondaryAxis - glm::vec3(1.0f, 0.0f, 0.0f)) > 1e-4f)
+            continue; // not the pitched-about-Y root this lever understands
+        const float p0 = glm::degrees(std::atan2(root0.primaryAxis.x, root0.primaryAxis.z));
+        const float d = std::abs(want - p0) < 1e-3f ? 0.0f : want - p0;
+        if (t.groups[0].rootTurnDeg == d)
+            continue;
+        t.groups[0].rootTurnDeg = d;
+        for (size_t gi = 1; gi < t.groups.size(); ++gi)
+        {
+            const AttitudeGroup &g0 = t.model->groups[gi];
+            if (g0.parent == 0 && g0.jointMode == JointMode::Track && !g0.jointLimitFromLimb && g0.jointLimitDeg < 179.0f)
+                t.groups[gi].jointLimitDeg = std::max(0.0f, g0.jointLimitDeg - d);
+        }
+        for (size_t gi = 0; gi < t.groups.size(); ++gi)
+            gpuTypes[ti].groups[gi] = toGpuAttGroup(t.groups, (int)gi);
+        ctx.mirrorDirty(satTypeMapped, kSatTypeArrayOffset + sizeof(GpuSatType) * ti, sizeof(GpuSatType)); // (a mirrored buffer)
+        traceSetup.obsRadiusM = -1.0; // the flare trace of a selected one is stale (traceSetupStale compares it)
+        char msg[160];
+        snprintf(msg, sizeof(msg), "Starmind bus pitch %.1f deg on '%s' (baked %.1f, root turn %+.1f)", want,
+                 t.modelId.c_str(), p0, d);
+        Log::line(msg);
     }
 }
 

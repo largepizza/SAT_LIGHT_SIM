@@ -334,6 +334,35 @@ also now owns the attitude types (`AttTarget`/`AttLaw`/`JointMode`/`AttitudeGrou
   is a hard-sphere penumbra for every satellite, so adding it is its own change. Every number in this note is the
   gen-2 film's (0.90 reflectance, Beckmann alpha 0.03, fitted to the V2 Mini's 2023 mean); the mitigated models carry
   the V3-calibrated film since 2026-12-11, under which 4 deg no longer clears the lobe (next note).
+- **Live bus pitch, baked 12 deg (2026-12-13, issue_20261213_013924).** `photometry.starmind_bus_pitch_deg`
+  (Settings > Photometry, 0-40, default 12) is the mitigated Starmind's bus pitch while the app runs. The model files
+  are baked at `BUS_PITCH_DEG` (12 since this date, the user's interim choice; 4 before) and
+  `SatelliteSim::applyStarmindBusPitch` (top of recordCompute) turns the two `spacex_ai_sat_mitigated_*` types' roots by
+  the difference: `AttitudeGroup::rootTurnDeg` -> `GpuAttGroup::rootTurnRad` (the struct's old pad), applied in
+  `groupFrame` (sat_orbit.comp) and `evalGroupPoses` right after the attitude law, before any joint and in the open
+  book too. The root's primary axis is (sin p, 0, cos p) with the secondary on +X, so B(p + d)^T B(p) is a turn of d
+  about the triad's second axis: the turned craft IS the craft baked at p + d, and the baked lobes and occlusion
+  (triad coordinates) stay valid. No re-bake, no roster rebuild, the Kessler world hash is unchanged
+  (suns_fury_439c6f9a1f13a280 before and after). The array gimbal's limit (90 - floor - pitch) gives the same
+  difference back, so the cells' floor above the horizontal, and the power, do not move. satTypeBuf is a mirrored
+  buffer: the patched records are marked with `ctx.mirrorDirty` (without it the GPU keeps the old pitch while the CPU
+  moves: parity dmag up to 1.3). Measured (issue shot, Tucson, Sun -15.7 deg, tilt 14.66): GPU - CPU dmag of a
+  selected Starmind at pitch 4 / 12 / 20 / 30 / 40 = -0.005 / 0.0003 / 0.0005 / 2e-5 / -4e-5 (30 deg shell) and
+  0.07 / 0.06 / 0.0008 / 1e-5 / -3e-6 (SSO; 0.06 is that satellite's gap with no turn). Satellites above 20 deg
+  brighter than mag 6 at that instant, SSO + 30 deg shells: 11,368 + 3,467 (pitch 4), 4,095 + 217 (12), 3,002 + 2
+  (20), 2,986 + 26 (30), 3,271 + 63 (40). SatModelTool's ladders read the model files, so they describe the baked
+  pitch; a trace CSV exported at another pitch replays at the baked one.
+- **The flare-mitigation tilt is clamped per model (2026-12-13).** A `flare_mitigation_tilt` joint honours
+  `limit_deg` (shader `min(tilt, jointLimitRad)`, CPU the same; 180 = no clamp, every other model). The mitigated
+  Starminds carry 40 (SSO) and 15 (30 deg shells) = 90 - floor - the highest shell's limb dip: past that the array
+  BACK faces the Sun while the satellite is lit over a dark observer (unclamped, tilt 30 on the 30 deg shells read
+  medians 3.7-3.8, the design as filed). Ladder at pitch 12 (5,000 sightings per shell, `qa/waves/20261213/
+  evidence/c09`): median V at tilt 0 / 10 / 15 / 20 / 30 / 40 = 6.85 / 6.94 / 6.97 / 6.99 / 7.00 / 6.93 (SSO 575),
+  7.07 / 7.12 / 7.16 / 7.16 / 7.15 / 7.07 (SSO 725), 7.42 / 7.46 / 7.47 / 7.47 / 7.43 / 7.31 (SSO 985); 30 deg shells
+  tilt 0 / 10 / 15 = 6.85 / 6.88 / 6.88, 6.85 / 6.94 / 6.93, 7.24 / 7.31 / 7.28. Share over the IAU limit 51-63% at
+  every tilt. The tilt removes the cell face as the brightest surface (22% of the over-limit sightings at SSO 575 with
+  no tilt, 13% at 15, none from 20) and nothing else; the film is still 48-74% of them. Power while the Sun is above
+  the floor: cos(tilt). Every earlier benchmark in this file ran at tilt 0 and pitch 4.
 - **Starlink V3 calibration (2026-12-11).** `data/benchmarks/mallama2026_starlink_v3.json` carries the 118 appendix
   rows of Mallama, Cole, McNaught & Harrington 2026 (arXiv:2612.15623: the first Starship-launched batch, 345 km,
   30.5 deg, mitigation mode confirmed by SpaceX) WITH each row's geometry: UTC, the satellite's elevation / azimuth /

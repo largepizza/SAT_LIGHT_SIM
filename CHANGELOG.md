@@ -4,6 +4,14 @@
 
 ### Changed
 
+- **The mitigated Starmind's bus pitch is a live setting, and it is now 12 degrees.** Settings > Photometry has
+  "Starmind bus pitch, mitigated (deg)" (0-40). The bus leans its mirror-film underside away from the Sun, which
+  shades the film: at 4 degrees (the old value) a pre-dawn sky over Tucson held about 14,800 Starminds brighter than
+  magnitude 6 above 20 degrees, at 12 degrees about 4,300, at 20 degrees about 3,000. The change is immediate: no
+  rebuild of the sky, and the Kessler world is untouched. The "Flare mitigation tilt" can no longer undo the
+  mitigation: on the 30 degree shells it stops at 15 degrees and on the sun-synchronous planes at 40, past which the
+  dark array backs would catch the Sun (issue_20261213_013924).
+
 - **Photo mode: a camera bar under the frame, and a tidier photo window.** The shutter, the exposure time, the lens's
   stop (the camera lenses), the ISO (or an astronomy camera's gain), one exposure or a sequence with its subs, the
   frame lock, the light meter, auto exposure ("A") and "Show the last frame" are now on a dark rounded bar centred

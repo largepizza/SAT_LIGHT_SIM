@@ -242,6 +242,8 @@ nlohmann::json attitudeGroupToJson(const AttitudeGroup &g, const std::vector<Att
             if (g.jointLimitFromLimb)
                 jj["limit_ref"] = "limb";
         }
+        if (g.jointMode == JointMode::FlareMitigationTilt && g.jointLimitDeg < 180.0f)
+            jj["limit_deg"] = g.jointLimitDeg;
         if (g.jointMode == JointMode::FixedAngle)
             jj["angle_deg"] = g.jointAngleDeg;
         jg["joint"] = jj;
@@ -293,6 +295,7 @@ GpuAttGroup toGpuAttGroup(const std::vector<AttitudeGroup> &groups, int gi)
     o.jointLimitLimb = g.jointLimitFromLimb ? 1.0f : 0.0f;
     o.jointAngleRad = glm::radians(g.jointAngleDeg);
     o.parent = g.parent >= 0 ? (uint32_t)g.parent : 0xFFFFFFFFu;
+    o.rootTurnRad = g.parent < 0 ? glm::radians(g.rootTurnDeg) : 0.0f;
     return o;
 }
 
@@ -350,6 +353,12 @@ std::vector<GroupPose> evalGroupPoses(const std::vector<AttitudeGroup> &groups, 
                 glm::dvec3 t2 = glm::normalize(c);
                 W = glm::dmat3(t1, t2, glm::cross(t1, t2));
             }
+            if (g.rootTurnDeg != 0.0f)
+            {
+                // AttitudeGroup::rootTurnDeg: W's columns 0 and 2 turned about column 1 (sat_orbit.comp groupFrame).
+                const double c = std::cos(glm::radians((double)g.rootTurnDeg)), s = std::sin(glm::radians((double)g.rootTurnDeg));
+                W = glm::dmat3(c * W[0] + s * W[2], W[1], -s * W[0] + c * W[2]);
+            }
             pre.R = W * glm::transpose(bodyTriad(g)); // body → world
             if (geo.fixW > 0.0)
             {
@@ -372,7 +381,7 @@ std::vector<GroupPose> evalGroupPoses(const std::vector<AttitudeGroup> &groups, 
             if (g.jointMode == JointMode::FixedAngle)
                 theta = glm::radians((double)g.jointAngleDeg);
             else if (g.jointMode == JointMode::FlareMitigationTilt)
-                theta = geo.flareTiltRad;
+                theta = std::min(geo.flareTiltRad, glm::radians((double)g.jointLimitDeg)); // "limit_deg" on this joint
             else
             {
                 glm::dvec3 axisB = glm::normalize(glm::dvec3(g.jointAxis));

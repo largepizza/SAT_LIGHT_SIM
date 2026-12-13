@@ -97,6 +97,11 @@ struct AttitudeGroup
     // limit_deg -1 keeps that face 1 deg inside the cone no line of sight from the ground reaches, at every altitude.
     bool jointLimitFromLimb = false;
     float jointAngleDeg = 0.0f;   // FixedAngle rotation
+    // Root only, set at run time (never read from a model file): the whole craft turned this far about the body
+    // triad's SECOND axis, after the attitude law. For a root whose primary axis is (sin p, 0, cos p) with the
+    // secondary on +X, a turn of d is the same craft built with p + d (B(p + d)^T B(p) is this rotation), so the
+    // baked lobes and occlusion (triad coordinates) stay valid: the live Starmind bus pitch (applyStarmindBusPitch).
+    float rootTurnDeg = 0.0f;
 
     bool operator==(const AttitudeGroup &o) const
     {
@@ -106,7 +111,7 @@ struct AttitudeGroup
                jointMode == o.jointMode && jointAxis == o.jointAxis && jointVector == o.jointVector &&
                jointTarget == o.jointTarget && jointLimitDeg == o.jointLimitDeg &&
                jointLimitFromLimb == o.jointLimitFromLimb &&
-               jointAngleDeg == o.jointAngleDeg;
+               jointAngleDeg == o.jointAngleDeg && rootTurnDeg == o.rootTurnDeg;
     }
 };
 
@@ -132,7 +137,7 @@ struct GpuAttGroup
     float jointAngleRad;
     uint32_t parent; // parent group index, 0xFFFFFFFF = root
     float jointLimitLimb; // 1 = jointLimitRad is added to the limb dip acos(R_EARTH / R_sat) (AttitudeGroup::jointLimitFromLimb)
-    float pad1;
+    float rootTurnRad; // roots: the frame turned about its second axis after the law (AttitudeGroup::rootTurnDeg); was pad1
 };
 static_assert(sizeof(GpuAttGroup) == 64, "GpuAttGroup layout mismatch");
 
