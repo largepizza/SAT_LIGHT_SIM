@@ -315,10 +315,15 @@ bool SatelliteSim::photoSceneBegin(const PhotoSceneRequest &rq, std::string *err
 
     S.rq = rq;
     S.rq.settleFrames = std::clamp(rq.settleFrames, 1, 600);
-    // G: 1 while any sunlight reaches the scene (the Sun's terms carry no gain, and 1e6 x daylight would overflow the
-    // half-float cloud targets); 1e6 in full night (moonless ground 4e-3, moonlit cloud ~1, limit 6.5e-2 u).
+    // G: the pre-gain every term of the render carries into the half-float cloud targets (the night gain set x G; the
+    // Sun's light x G through the Sun / sky table, photoSceneLutGain, and the air's in-scatter in the variant). Auto: a
+    // decade per 2 degrees of Sun depression past 2 degrees, 1e6 from Sun -14 down (moonless ground 4e-3, moonlit cloud
+    // ~1, limit 6.5e-2 u). The twilight it lifts is 1e-6 to 1e-8 u (Sun -10 to -16 at the zenith), subnormal in a half
+    // float at G = 1 (steps of 6e-8: green / magenta contours across the sky, issue 20261212_174412); the Sun lights no
+    // cloud below 15 km past -4 degrees, so the brightest Sun-lit value stays far under the half float's 65,504.
     const float sunEl = glm::degrees(std::asin(std::clamp(sunDirENU.w, -1.0f, 1.0f)));
-    float G = rq.preGain > 0.0f ? rq.preGain : (sunEl < -18.0f ? 1.0e6f : 1.0f);
+    float G = rq.preGain > 0.0f ? rq.preGain
+                                : (float)std::pow(10.0, std::clamp(0.5 * (-(double)sunEl - 2.0), 0.0, 6.0));
     if (rq.flags & kPhotoSceneEyeGains) G = 1.0f;
     S.gK = std::clamp((int)std::lround(4.0 * std::log10((double)std::max(G, 1.0f))), 0, 63); // (the shader's packing)
     S.G = (float)std::pow(10.0, 0.25 * S.gK);
@@ -379,6 +384,7 @@ void SatelliteSim::photoSceneApplyGains(GpuCloudParams &cp)
     // the sensor's background holds it). 0 in the eye's frames (the CloudParams fill starts from zero).
     cp.sensorSkyTint[0].w = 2.0f;
     const float G = S.G;
+    cp.cityGlowTint.w = G; // the Sun's light x G too (the Sun / sky table, photoSceneLutGain)
     cp.moonGain = kMoonOverSun * G;
     cp.terrainErosion.z = kNightSkyOfFullMoon;
     // Off unless asked for (kPhotoSceneAirglow): then at HALF the natural zenith sky, and the variant's background
@@ -398,6 +404,14 @@ void SatelliteSim::photoSceneApplyGains(GpuCloudParams &cp)
     cp.darkSkyTwilightMag0 = 1000.0f;
     cp.darkSkyTwilightEndDeg = 1.0e9f;
     cp.darkSkyTwilightAniso = 0.0f;
+}
+
+// The Sun / sky table's pre-gain (cloud_v2_sunlut.comp, cloud.cityGlowTint.w): G while a physical render runs, else 1. The
+// table is baked again when it changes (cv2SunLutKey[4]): once as a render starts, once as it ends.
+float SatelliteSim::photoSceneLutGain() const
+{
+    if (!photoScene_ || !photoScene_->active || (photoScene_->rq.flags & kPhotoSceneEyeGains)) return 1.0f;
+    return photoScene_->G;
 }
 
 void SatelliteSim::recordPhotoScene(VkCommandBuffer cmd, VulkanContext &ctx)

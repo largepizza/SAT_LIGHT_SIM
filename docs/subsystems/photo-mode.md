@@ -766,6 +766,13 @@ Scutum, RA 282 Dec -6, unless noted; stepped, 0.5 s sub-steps; wall = the whole 
   of 4 x 4 bilinear taps over its footprint. `sensor stretch auto` (the default after an exposure): black = the
   band's median, white = black + the larger of 4 x (99.9th percentile - black) and 200 x sqrt(black) (a photon-noise scale, so
   one saturated glint does not set the white point and an empty frame is not stretched into its rounding).
+- The fixed stretch (auto off) belongs to a setup: `PhotoState::levelsSetup` = `levelsKey()` (instrument index,
+  window / binned, binning, exposure time) when black / white were last set (by hand, `setStretch`, or by
+  `autoLevels` / `liveLevels`). A finished exposure on another setup seeds them from its own sky (`autoLevels`) and
+  leaves auto off, so a manual user starts from the frame's levels; levels set by hand stay while the setup does.
+  Electrons scale with the exposure and the instrument: a 60 s widefield frame's black 32,480 / white 171,279 on a
+  1 s landscape frame (sky ~160 e-) showed nothing (issue 20261212_174412 shot 5); seeded, 164 / 9,372 (R).
+  `sensor state` -> `stretch.levels_for`.
 
 ### The camera: frames, stacks, export (`SatelliteSimPhotoExport.h/.cpp`, 2026-12-12)
 
@@ -1690,9 +1697,17 @@ command `sensorscene` (`hdoc.py sensorscene`).
   variant or in the gain set, never in `cloud_v2_march.comp`**: the march has no sensor variant (six pipelines per
   SPV), so anything it draws for the sensor is reached through its uniforms alone.
 - **The pre-gain G.** The cloud targets are half-float (smallest step 6e-8, ceiling 65,504): a 4e-9 u night would be
-  zero. The physical gain set is uploaded x G and the tap divides by G. Auto: G = 1e6 with the Sun below -18 degrees,
-  else 1. The Sun's terms in the cloud march, on terrain and on the sea carry no G (the air's in-scatter is x G in the
-  variant), so **G must be 1 while the Sun lights anything**: with G = 1e3 at Sun -15 the terrain renders black.
+  zero. The physical gain set is uploaded x G and the tap divides by G. **The Sun's light carries G too**: the Sun /
+  sky table (`cloud_v2_sunlut.comp`, layers 0 to 3 and the ground's sky light `cv2GroundSky`) is stored x G
+  (`cloud.cityGlowTint.w`, `SatelliteSim::photoSceneLutGain`; 0 / 1 = none, the eye), so every Sun-lit term the
+  march, the far layer, the reflections and the terrain's sky light take from it is x G, and the air's in-scatter
+  is x G in the variant. The table is baked again when G changes (`cv2SunLutKey[4]`): as a render starts and as it
+  ends. Auto: G = 10^(0.5 (-Sun el - 2)), clamped to 1 .. 1e6: 1 down to Sun -2, 1e4 at -10, 1e6 from -14 down. Twilight
+  at the zenith is 1e-6 to 1e-8 u from Sun -10 to -16: at G = 1 (the old rule above -18) the march's Sun-lit dust
+  and cloud light sat in the half float's subnormals, and its 6e-8 steps drew green / magenta contours across a
+  twilight frame's sky (issue 20261212_174412, Huntsville at Sun -10: render centre 1.9e-7 u). No cloud below 15 km is
+  Sun-lit past -4 degrees, so the brightest Sun-lit value stays far under the ceiling. Direct sunlight the variant
+  computes itself (terrain, the sea's glint) is still x 1: it is zero once G passes 1 except on peaks above ~4 km.
   Across 95 renders (night, Moon, twilight, city from 3 km, aurora) no pixel is non-finite or at the ceiling; the
   brightest pre-gained value is 627 (a city light, 6.3e-4 u).
 - **The physical gain set** (`photoSceneApplyGains`, called just before the `CloudParams` upload): Moon light
@@ -1797,9 +1812,10 @@ command `sensorscene` (`hdoc.py sensorscene`).
   phase law 0.934 (0.80 to 1.0: the air's 6.5 % at 82 degrees from 4.2 km). **Twilight** (2026-12-12, sky-bodies.md
   "Twilight"): the Sun -12 row is PASS/FAIL (render 19.257 against the ramp's 19.309); the two low-sky rows within 0.75
   (+0.44 on the Sun's side, +0.04 opposite); `twilight measured` rows: the zenith at Mauna Kea + 22.0 against Patat et
-  al. (2006) less Paranal's night, + 22.0, within 0.5: -6 13.18 / 13.30, -9 16.56 / 17.00, -12 19.60 / 19.73, -15
-  21.52 / 21.62; -18 scatter 0.022 x the natural sky (under 0.25); the naked-eye limit at -12 (fov 100) 5.33 against
-  4.94 (0.6).
+  al. (2006) less Paranal's night, + 22.0, within 0.5: -6 13.18 / 13.30, -9 16.53 / 17.00, -12 19.32 / 19.73, -15
+  21.48 / 21.62; -18 scatter 0.025 x the natural sky (under 0.25); the naked-eye limit at -12 (fov 100) 5.33 against
+  4.94 (0.6). The -12 row read 19.60 at G = 1 (before the twilight pre-gain, 2026-12-12): the march's haze and cloud
+  light lost in the half float's subnormals was 0.28 mag of the zenith.
 - **Per source, measured** (clear sky unless said; reference values from the literature as remembered, not looked up):
   - Moon-lit snow, Moon 42.8 degrees up: 1.41e-6 u = an albedo of 0.83 under 2.5e-6 x sin(el). Moon-lit desert, Moon
     77 degrees up: 3.8e-7 u (albedo 0.16). Moon-lit cumulus tops, Moon 56 degrees up: 0.8 to 2.2e-6 u, patch mean
@@ -1825,8 +1841,7 @@ command `sensorscene` (`hdoc.py sensorscene`).
     large city is commonly put at about ten times its clear sky; as remembered, not looked up).
 - **Open**: the twilight sky's colour is too red at sea level (Sun -12 zenith R/G 1.19, B/G 1.36 in solar units
   against Patat's 0.93 / 1.75; Mauna Kea 0.88 / 1.91), and soft ridges of ~0.5 % remain at Sun -6 (the Psi table's
-  bilinear kinks; sky-bodies.md "Twilight"); the clouds' own twilight
-  light is quantised by the half-float below about 1e-6 u (Sun -13 to -18, G = 1); the aurora's skyglow gate in
+  bilinear kinks; sky-bodies.md "Twilight"); the aurora's skyglow gate in
   `cloud_march.comp` is still the eye's; the Sun's disc (drawn after the tap: absent), the Moon glitter on the sea,
   the Moon's corona / halo and lightning are the eye's values / G or absent (not physical); the Moon's disc rides
   with the ground in a two-part exposure, has no alpha of its own (a star behind it is drawn) and takes no

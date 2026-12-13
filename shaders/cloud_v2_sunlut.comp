@@ -258,12 +258,19 @@ void main()
     vec3  sd = vec3(sqrt(max(1.0 - mu * mu, 0.0)), 0.0, mu);
     // The hemispheres: 8 rings of equal solid angle x 12 azimuths (offset per ring): the mean radiance.
     const int NR = 8, NA = 12;
+    // Photo mode's pre-gain on the Sun's light (cloud.cityGlowTint.w, SatelliteSim::photoSceneLutGain; 0 = none, the eye):
+    // layers 0 to 3 and the ground's sky light are stored x G, so every Sun-lit term the march, the far layer, the
+    // reflections and the sky pass's terrain take from them carries the same G as the night gain set, and the sensor
+    // render's tap divides it out. Without it twilight (G = 1) left the march's Sun-lit dust and cloud light at 1e-7 u,
+    // subnormal in these half-float layers and in the half-float cloud targets: steps of 6e-8 drew it as green / magenta
+    // contours (issue 20261212_174412). Psi (layer 4, a log) is not scaled: the sky pass's air is x G on its own.
+    const float lutK = (cloud.cityGlowTint.w > 0.0) ? cloud.cityGlowTint.w : 1.0;
     if (pass == 2u) {
         // The key light's own Rayleigh (cv2.atmo.x x physical), the sky's with the sky's gain: as the march had them.
         vec3 sun = sunColorAt(p, sd, BETA_R_BASE * cv2.atmo.x, BETA_M);
         vec3 sky = skyZenithAt(p, sd, BETA_R, BETA_M);
-        imageStore(sunLutOut, ivec3(px, 0), vec4(sun, 1.0));
-        imageStore(sunLutOut, ivec3(px, 1), vec4(sky, 1.0));
+        imageStore(sunLutOut, ivec3(px, 0), vec4(sun * lutK, 1.0));
+        imageStore(sunLutOut, ivec3(px, 1), vec4(sky * lutK, 1.0));
         vec3 up = vec3(0.0), upC = vec3(0.0);
         [[dont_unroll]] for (int i = 0; i < NR; ++i) {
             float cz = (float(i) + 0.5) / float(NR), sz = sqrt(max(1.0 - cz * cz, 0.0));
@@ -274,10 +281,10 @@ void main()
                 up += Ld; upC += Ld * cz;
             }
         }
-        imageStore(sunLutOut, ivec3(px, 2), vec4(up / float(NR * NA), 1.0));
+        imageStore(sunLutOut, ivec3(px, 2), vec4(up * (lutK / float(NR * NA)), 1.0));
         // The ground's sky light (the sky pass's copy): the cosine-weighted mean, sum(L cz) / sum(cz), sum(cz) = NR NA / 2.
         if ((px.x & 3) == 0 && px.y < kCv2GroundSkyH)
-            cv2GroundSky[px.y * kCv2GroundSkyW + (px.x >> 2)] = vec4(upC * (2.0 / float(NR * NA)), 1.0);
+            cv2GroundSky[px.y * kCv2GroundSkyW + (px.x >> 2)] = vec4(upC * (2.0 * lutK / float(NR * NA)), 1.0);
         return;
     }
     // Pass 3: the lower hemisphere: the air below, and the ground lit by the sky (the upper hemisphere's mean radiance at
@@ -290,8 +297,8 @@ void main()
             float gT; vec3 gP;
             dn += skyRadiance(p, vec3(sz * cos(ph), sz * sin(ph), cz), sd, BETA_R, BETA_M, gT, gP);
             if (gT > 0.0)
-                dn += gT * albedo * textureLod(cv2SunLutTex, vec3(cv2SunLutUV(dot(normalize(gP), sd), 0.0), 2.0), 0.0).rgb;
+                dn += gT * albedo * textureLod(cv2SunLutTex, vec3(cv2SunLutUV(dot(normalize(gP), sd), 0.0), 2.0), 0.0).rgb / lutK;
         }
     }
-    imageStore(sunLutOut, ivec3(px, 3), vec4(dn / float(NR * NA), 1.0));
+    imageStore(sunLutOut, ivec3(px, 3), vec4(dn * (lutK / float(NR * NA)), 1.0));
 }

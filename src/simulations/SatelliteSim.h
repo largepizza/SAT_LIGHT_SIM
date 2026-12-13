@@ -2274,7 +2274,9 @@ struct GpuCloudParams
     glm::vec4 sensorSkyTint[4];
     // -- cityGlowTint (12448 -> 12464, 2026-12-12, photo/domecolour): xyz the eye's city skyglow colour at luminance 1, the
     // observer's lamp mix scattered by the air (photo::cityGlowRgb(photo::lampMixAt(obs))): the colour a colour sensor's
-    // daylight-balanced frame shows for the same place. sat_sky.frag's dome (accumCity, cityGlowFront). w unused.
+    // daylight-balanced frame shows for the same place. sat_sky.frag's dome (accumCity, cityGlowFront). w: photo mode's
+    // pre-gain G on the Sun's light while its scene render runs (photoSceneLutGain; 0 = none): cloud_v2_sunlut.comp
+    // stores the Sun / sky table x it.
     glm::vec4 cityGlowTint;
     // -- nightSkyTint / moonSkyTint / mwStarlightTint (12464 -> 12512, 2026-12-12, photo/eyelook; sky-bodies.md "The eye's
     // night colours"): the eye's night sky in photo mode's colours. nightSkyTint xyz = the natural sky's colour
@@ -7589,7 +7591,7 @@ private:
     VmaAllocation cv2SunLutMem = VK_NULL_HANDLE;
     VkImageView cv2SunLutView = VK_NULL_HANDLE;
     static constexpr uint32_t kCv2SunLutW = 256, kCv2SunLutH = 76;   // == cv2_sunlut.glsl
-    float cv2SunLutKey[4] = {-1.0f, -1.0f, -1.0f, -1.0f};                    // the gains it was baked with
+    float cv2SunLutKey[5] = {-1.0f, -1.0f, -1.0f, -1.0f, -1.0f};             // the gains it was baked with (+ photo's G)
     VkBuffer cv2FlashBuf = VK_NULL_HANDLE;
     // The cloud density clipmap (2026-10-21, EXPERIMENT, include/cv2_cdc.glsl): device-local, march set binding 23,
     // baked by cloud_v2_cdc.comp. 8 levels x 128 x 128 x 64 uints.
@@ -10037,6 +10039,7 @@ private:
     int photoSceneFramesDone() const;                     // frames the running render has drawn
     void photoScenePoll(VulkanContext &ctx);              // every frame after photoPoll: the renders an exposure waits for
     void photoSceneApplyGains(GpuCloudParams &cp);                    // recordCompute: the CloudParams fill's last word
+    float photoSceneLutGain() const;                                  // the Sun table's pre-gain (G while a render runs, else 1)
     // The sky background's colour per starSkyLum term (natural, city, Moon, beams) for the sensor render: the photo state's
     // band factors over the Sun's (SatelliteSimPhotoSceneHook.cpp); (1, 1, 1) with no photo state.
     void photoSceneSkyTint(glm::vec4 out[4]) const;
