@@ -2667,6 +2667,8 @@ public:
     {
         if (consoleOpen_ || textEdit_.id != 0 || cineActive() || reportBarOpen_)
             return true;
+        if (photoFrameShown()) // (Esc goes back from photo mode's frame to the sky: SatelliteSimPhotoWindow.cpp)
+            return true;
         for (const auto &kb : keybindings)
             if (kb.listening || kb.listeningPad)
                 return true;
@@ -10071,6 +10073,8 @@ private:
     void buildPhotoFieldFrame(const UIInput &inp);         // the sensor's field as a thin frame on the eye view
     void photoPrefsLoad(const nlohmann::json &p, bool isPatch); // applySettingsJson: the "photo" block
     nlohmann::json photoPrefsJson() const;                 // buildSettingsJson: null = write no block
+    bool photoFrameShown() const;                          // the window shows a frame (panel or full screen): Esc is ours
+    bool photoBackToSky();                                 // onKey's Esc: the frame put away (reopened from the window)
     // ── end photo mode's window ──
     void           createSatStats(VulkanContext &ctx);
     void           destroySatStats(VkDevice device);

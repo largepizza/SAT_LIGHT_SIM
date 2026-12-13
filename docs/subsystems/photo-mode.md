@@ -897,6 +897,44 @@ Sun -15 degrees, time paused. Measured 2026-12-12 (30 checks, all pass):
   block in the settings): the `landscape` instrument, the whole sensor binned (3000 x 2000 at bin 2), Tripod
   tracking, pointed at the centre of the eye view, the instruments listed. With a `photo` block: that block over
   those defaults. After a `sensor` command made the state: the state as it is.
+- **Pinned at the top** (`PhotoPinned`, above the groups' scroll, always in view; the user's QA 2026-12-12: "the
+  exposure start button is basically hidden"): Start (lit while it can run) and Stop with the progress line, the
+  sub-exposure, a camera body's ISO, the warning that keeps Start from running, and while there is a frame "Back to the
+  sky" / "Show the frame" and "Full screen" / "In a panel". The Exposure group keeps single / sequence, subs, gap and
+  the shutter's clock.
+- **The frame's panel** (picture-in-picture, the default; `viewfinder_panel`): the finished frame or stack, or the
+  exposure building, is drawn by `recordPhotoView` into `PhotoState::viewBox` (UI pixels of a `viewBoxScreen` UI, scaled
+  to the framebuffer, letterboxed, scissored) instead of over the whole frame, and the eye view stays live around it
+  (the field frame too: its lines are cut where they cross the panel, which has no background). The panel
+  (`PhotoPip`, zIndex 9) is a title bar (the progress; drag to move; "Full screen",
+  `PhotoPipFull`; "X", `PhotoPipClose`) over a body with no background: the UI is drawn after the frame, so the image
+  shows through. It is resized at its edges like a window (`updateWindowChrome` on `PhotoWin::pip`), first sized to the
+  image's shape left of the window. `photoWindowTick` clears the box each frame and copies last frame's; the window's
+  build sets this frame's. Without the UI (Tab) the panel's frame is not shown (the sky only); a `capture` without UI
+  shows the box with no chrome. Full screen (`viewfinder_panel` false) is the old view with a bar at the top centre
+  (`PhotoFullBar`: "Back to the sky (Esc)", `PhotoFullBack`; "In a panel", `PhotoFullPanel`). A scene render's eye hold
+  works under the panel (`eyeHoldRequest` / `recordPhotoView` treat a boxed view as off for the hold, then draw the
+  panel over the held picture).
+- **Back to the sky** (`photoBackToSky`): "Back to the sky", the panel's X, the full-screen bar's button and Esc set
+  `PhotoWin::frameHidden`: the frame is put away, not lost ("Show the frame", `PhotoShowFrame`, or the next Start shows
+  it again). While a frame is shown `capturesKeyboard` is true, so Esc does not quit the app; with the frame put away
+  Esc is the app's again.
+- **ISO** (`PhotoNumV` / `PhotoMinus` / `PhotoPlus:14`, whole stops with - / +, any value typed, `iso` in the block):
+  only for an instrument with `base_iso` in data/instruments.json (the landscape body, 100; the astronomy cameras have
+  none). `CameraSettings::gainScale` = ISO / base, set by `photoWindowTick` while nothing runs: the camera's gain in
+  e-/ADU is divided by it (a native pixel's 14-bit ADC clips at about 94000 e- above the pedestal at ISO 100, 5900 e- at
+  1600), and of the read noise a representative 0.4 (upstream of the amplifier) stays in electrons while the rest falls
+  with the gain (3.0 e- at ISO 100, 1.21 e- at 1600). It acts on the raw frame and the stack (the electrons are calibrated back with the same gain),
+  not on the Ideal image; with auto stretch the brightness does not change, the clipping and the grain do. The Sensor
+  group's gain row shows the gain at the ISO chosen; `sensor cam state` has `settings.gain_scale`. Not modelled: a
+  dual-gain sensor's step, ISO's effect on the "This frame" estimate.
+- **Checked (2026-12-12, RTX 3070 Ti, Release, 1600 x 900).** The report's shot 4 replayed (landscape, tripod, 1 s,
+  Huntsville at night): Start -> the frame in its panel, auto stretched (not black); ISO 100 -> 1600 (four clicks):
+  `sensor cam stats what=raw` gain 23.2 -> 1.45 e-/ADU and read noise 6.0 -> 2.42 e- (bin 2), saturated pixels 0 -> 1;
+  Esc -> `view` false and the app still running; Show the frame -> panel; Full screen -> `view_panel` false; Esc ->
+  `view` false. `photo_window.satcmd` (now 413 commands, 44 s at 1024 x 768) adds the panel, Esc, Show the frame, full
+  screen and back, and ISO (two clicks -> `iso` 400, `gain_scale` 4): 0 errors. With the pinned top the groups' clicks
+  in the script open the lower groups first (an opened group pushes the headers below it out of view).
 - **Groups, top to bottom**: Instrument (the chosen one's name and "Change", which unfolds the table's instruments;
   the sensor area when the sensor is larger than 4096 px a side; aperture, focal length, field, pixel scale, sensor,
   image size; the filter), Pointing and tracking, Exposure, Sky content, This frame, Optics and seeing, Sensor, View,
@@ -957,14 +995,14 @@ Sun -15 degrees, time paused. Measured 2026-12-12 (30 checks, all pass):
   of a pair keeps the stored value of the other. "Point where I am looking" takes the eye view's centre through the
   view matrix; "Follow selected satellite" = `setTrackSat` + satellite-rate + `pointAtSat(sel, 0)`, and Satellite
   tracking without a valid satellite refuses with a line of text.
-- **Start and Stop.** Start is always `camera().startSequence(n, gap, live)` (one exposure = one sub), so every
+- **Start and Stop** (pinned at the top). Start is always `camera().startSequence(n, gap, live)` (one exposure = one sub), so every
   picture taken from the window passes through the camera: there is a raw frame and a stack to look at and to export.
   "Shutter: At once" is the stepped driver (sim time does not move), "With the clock" the live one; while time is
   paused a run on the clock says that it waits. Stop = `stopSequence()` + `PhotoState::stopExposure()`: the running
   exposure ends with what it has (stepped: the sub-steps drawn; live: the time accumulated, `tEnd` pulled back to
   `tLast`) and is delivered as a shorter sub. Progress reads "Sub k of n: s of t s".
-- **The viewfinder is the window's while it is open.** `photoWindowTick` sets `viewOn = switch && (exposing || done)
-  && img` every frame (an exposure's start turns `viewOn` on by itself: the switch has to hold against that), and
+- **The viewfinder is the window's while it is open.** `photoWindowTick` sets `viewOn = switch && !frameHidden &&
+  (full screen || (UI shown && the panel sized)) && (exposing || done) && img` every frame (an exposure's start turns `viewOn` on by itself: the switch has to hold against that), and
   closing the window turns the viewfinder off; a run started from the window goes on unseen. Closing also saves the
   settings.
 - **An exposure still building is shown against its own sky** (`PhotoState::liveLevels`, auto stretch only): black
@@ -995,7 +1033,9 @@ Sun -15 degrees, time paused. Measured 2026-12-12 (30 checks, all pass):
   `applySettingsJson`): `instrument`, `mode` (`window` | `binned`), `tracking`, `pointing` (`frame` `azalt` |
   `radec`, `az`, `alt`, `ra`, `dec`, `roll`), `exposure_s`, `sequence`, `subs`, `gap_s`, `live`, `live_stack`,
   `seeing_arcsec`, `focus_offset_um`, `mask` (`none` | `bahtinov`), `shot_noise`, `read_noise`, `hot_pixels`,
-  `combine`, `kappa`, `align`, `save_subs`, `view`, `viewfinder`, `field_frame`, `stretch_auto`, `black`, `white`,
+  `combine`, `kappa`, `align`, `save_subs`, `view`, `viewfinder`, `viewfinder_panel` (true: the frame in its panel),
+  `iso` (a camera body's; 100 = the landscape's base), `field_frame`, `stretch_auto` (true by default: a fixed
+  black / white in electrons from one frame turns the next instrument's or exposure's frame black), `black`, `white`,
   `beta`, `stars`, `planets`, `satellites`, `sky`, `extinction`, `deep_stars`, `faint_fill`, `deep_sky_objects`,
   `nebulae`, `h_alpha_underlay`, `scene`, `scene_milky_way`, `scene_zodiacal`, `scene_occlude`, `frame_readout`,
   `filter` (the current mono instrument's band when it is not the table's own, else ""; applied after the
@@ -1014,10 +1054,11 @@ Sun -15 degrees, time paused. Measured 2026-12-12 (30 checks, all pass):
   `PhotoAlign` / `PhotoView` `:<option>`; the switches `PhotoFrameOn`, `PhotoLiveStack`, `PhotoStars`, `PhotoDeep`,
   `PhotoFill`, `PhotoDso`, `PhotoNebulae`, `PhotoUnderlay`, `PhotoPlanets`, `PhotoSats`, `PhotoSkyOn`, `PhotoScene`,
   `PhotoMilkyWay`, `PhotoZodiacal`, `PhotoOcclude`, `PhotoExt`, `PhotoShot`, `PhotoRead`, `PhotoHot`, `PhotoFinder`,
-  `PhotoAuto`, `PhotoSaveSubs` `:0`; the buttons `PhotoPointHere`, `PhotoFollowSat`, `PhotoStart`, `PhotoStop`,
-  `PhotoRecombine`, `PhotoExport`, `PhotoReset` (twice) `:0`; a number is `PhotoNumV:<n>` (click, `ui type`, `ui key enter`) with
+  `PhotoAuto`, `PhotoFramePanel`, `PhotoSaveSubs` `:0`; the buttons `PhotoPointHere`, `PhotoFollowSat`, `PhotoStart`,
+  `PhotoStop`, `PhotoBackSky`, `PhotoShowFrame`, `PhotoFrameMode`, `PhotoPipFull`, `PhotoPipClose`, `PhotoFullBack`,
+  `PhotoFullPanel`, `PhotoRecombine`, `PhotoExport`, `PhotoReset` (twice) `:0`; a number is `PhotoNumV:<n>` (click, `ui type`, `ui key enter`) with
   `PhotoMinus` / `PhotoPlus:<n>` (0 az, 1 alt, 2 RA, 3 Dec, 4 roll, 5 exposure, 6 subs, 7 gap, 8 seeing, 9 focus, 10
-  kappa, 11 black, 12 white, 13 stretch). A row scrolled out of the window cannot be clicked: fold the groups above
+  kappa, 11 black, 12 white, 13 stretch, 14 ISO). A row scrolled out of the window cannot be clicked: fold the groups above
   it first. `tools/harness/ui_lowres.py` has the window as its `photo` view.
 - **Checked (2026-12-12, RTX 3070 Ti, Release).** `tools/harness/scripts/photo_window.satcmd` drives the window end
   to end in one launch (160 commands, 21 s): the HUD button's first opening (landscape, fixed, binned), two

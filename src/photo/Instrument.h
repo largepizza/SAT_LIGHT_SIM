@@ -90,6 +90,8 @@ struct Instrument
     // own): representative of an uncooled CMOS sensor, 0.02 % of the pixels at 20 e-/s mean extra dark current.
     double hotPixelFraction = 2e-4, hotPixelEPerS = 20.0;
     int bitDepth = 16;
+    // A camera body's base ISO (base_iso; 0 = no ISO control, an astronomy camera): gainEPerAdu is the gain there.
+    int baseIso = 0;
     bool bayer = false;
     std::string filter;
     // The bands and the label as the table gave them, kept by the first setFilter (empty until then).

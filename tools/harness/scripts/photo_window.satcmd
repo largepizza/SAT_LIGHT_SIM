@@ -1,7 +1,8 @@
 # Photo mode's window, end to end (2026-12-12, docs/subsystems/photo-mode.md "The photo mode window"): opened by
-# its HUD button with nothing configured, two instruments picked, a short sequence, the stack, the export, the other
+# its HUD button with nothing configured, two instruments picked, a short sequence, the frame's panel (Esc back to the
+# sky, Show the frame, full screen and back), the stack, the export, the other
 # groups, every sky content switch, the filter, "This frame", a scene render's takeover with the viewfinder off (and the
-# same without the window, the A/B), the tracked satellite's key, a 60 s tripod exposure; then the window's default at
+# same without the window, the A/B), the tracked satellite's key, the landscape camera's ISO, a 60 s tripod exposure; then the window's default at
 # 1920x1009 (a maximized window on a 1080p desktop: 1920x1080 cannot be reached there) and Reset. Run with built-in
 # settings:
 #   python tools/harness/run.py tools/harness/scripts/photo_window.satcmd --window 1024x768 --quiet
@@ -61,7 +62,24 @@ capture w05_running ui=on
 sensor cam wait
 wait 6
 sensor cam state
+sensor state
 capture w06_done ui=on
+# the frame in its own panel (the default): Esc puts it away (the sky, live), Show the frame brings it back, then full
+# screen and back to the panel (sensor state: view, view_panel)
+ui key esc
+wait 2
+sensor state
+capture w06b_back_to_sky ui=on
+ui click PhotoShowFrame:0
+wait 2
+sensor state
+ui click PhotoFrameMode:0
+wait 2
+sensor state
+capture w06c_full_screen ui=on
+ui click PhotoFullPanel:0
+wait 2
+sensor state
 ui click PhotoView:2
 wait 4
 sensor cam state
@@ -81,9 +99,10 @@ ui click PhotoGrp:5
 wait 2
 ui click PhotoGrp:6
 wait 2
-ui click PhotoGrp:7
-wait 2
+# (Optics before Sky content: the pinned top leaves less room, and Sky content pushes Optics' header out of view)
 ui click PhotoGrp:3
+wait 2
+ui click PhotoGrp:7
 wait 2
 ui dump w09_sky_optics
 capture w09_sky_optics ui=on
@@ -320,6 +339,18 @@ ui click PhotoNumV:5
 ui type 60
 ui key enter
 wait 2
+# the camera's ISO (landscape: base ISO 100): two stops up -> gain / 4, then back to 400 typed
+ui click PhotoPlus:14
+wait 1
+ui click PhotoPlus:14
+wait 2
+get photo.iso
+sensor cam state
+ui click PhotoNumV:14
+ui type 400
+ui key enter
+wait 2
+get photo.iso
 sensor state
 ui click PhotoStart:0
 wait 2
@@ -328,7 +359,11 @@ wait 6
 sensor state
 sensor cam state
 capture w11_landscape60_window ui=on
+ui click PhotoFrameMode:0
+wait 2
 capture w12_landscape60 ui=off
+ui click PhotoFrameMode:0
+wait 2
 ui click PhotoGrp:5
 wait 2
 ui click PhotoFinder:0
@@ -367,13 +402,14 @@ ui click PhotoGrp:1
 wait 2
 ui click PhotoGrp:2
 wait 2
-ui click PhotoGrp:7
-wait 2
+# (lowest first: an opened group above pushes the headers below it out of view)
 ui click PhotoGrp:3
 wait 2
 ui click PhotoGrp:4
 wait 2
 ui click PhotoGrp:8
+wait 2
+ui click PhotoGrp:7
 wait 3
 ui dump w16_1080p_middle
 capture w16_1080p_middle ui=on

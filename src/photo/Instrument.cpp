@@ -3,6 +3,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <fstream>
@@ -370,6 +371,7 @@ bool parseInstruments(const std::string &jsonText, std::vector<Instrument> &out,
         in.hotPixelEPerS = s.value("hot_pixel_e_per_s", in.hotPixelEPerS);
         in.gainEPerAdu = s.value("gain_e_per_adu", in.gainEPerAdu);
         in.bitDepth = s.value("bit_depth", in.bitDepth);
+        in.baseIso = std::max(0, s.value("base_iso", 0));
         in.bayer = s.value("bayer", false);
         in.filter = s.value("filter", std::string());
         if (s.contains("bands") && s["bands"].is_array())

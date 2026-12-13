@@ -43,6 +43,10 @@ struct CameraSettings
     double hotFraction = 0.0;   // share of hot pixels (the instrument table has none: off by default)
     double hotEPerS = 0.0;      // their mean extra dark rate
     bool shotNoise = true, readNoise = true;
+    // A camera's ISO over its base ISO (the window's ISO control; 1 = the instrument as the table gives it). The gain
+    // in e-/ADU is divided by it (the ADC clips at fewer electrons); of the read noise, the share before the
+    // amplifier (a representative 0.4 of it at base ISO) stays in electrons and the rest, after it, shrinks with the gain.
+    double gainScale = 1.0;
     CameraCombine combine = CameraCombine::SigmaClip;
     double kappa = 3.0;
     CameraAlign align = CameraAlign::Sky;

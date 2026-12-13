@@ -1003,7 +1003,7 @@ nlohmann::json statusJson(const CameraStatus &s, const Cam &C)
                           {"hotrate", C.api.settings.hotEPerS}, {"shot", C.api.settings.shotNoise}, {"read", C.api.settings.readNoise},
                           {"combine", C.api.settings.combine == CameraCombine::Mean ? "mean" : (C.api.settings.combine == CameraCombine::Live ? "live" : "sigclip")}, {"kappa", C.api.settings.kappa},
                           {"align", C.api.settings.align == CameraAlign::Sky ? "sky" : "sensor"}, {"save", C.api.settings.saveSubs},
-                          {"budget_mb", C.api.settings.batchBudgetMB}}},
+                          {"budget_mb", C.api.settings.batchBudgetMB}, {"gain_scale", C.api.settings.gainScale}}},
             {"folder", s.folder},
             {"files", s.files},
             {"error", s.lastError},
@@ -1337,9 +1337,13 @@ void SatelliteSim::photoPoll(VulkanContext &ctx)
             sp.width = F.width, sp.height = F.height, sp.bands = F.bands;
             sp.exposureS = F.exposureS;
             sp.darkEPerS = I.darkEPerS * b2;
-            sp.readNoiseE = I.readNoiseE * F.bin;
+            // ISO (CameraSettings::gainScale): the gain over it; the read noise's upstream share (a representative
+            // 0.4 of it at base ISO) stays in electrons, the downstream share falls with the gain. g = 1: as the table.
+            const double g = std::clamp(s.gainScale, 1.0 / 64.0, 1024.0);
+            const double rnUp = 0.4 * I.readNoiseE, rnDown = std::sqrt(std::max(I.readNoiseE * I.readNoiseE - rnUp * rnUp, 0.0)) / g;
+            sp.readNoiseE = (g == 1.0 ? I.readNoiseE : std::sqrt(rnUp * rnUp + rnDown * rnDown)) * F.bin;
             sp.fullWellE = I.fullWellE * b2;
-            sp.gainEPerAdu = I.gainEPerAdu * b2;
+            sp.gainEPerAdu = I.gainEPerAdu * b2 / g;
             sp.bitDepth = std::clamp(I.bitDepth, 1, 16);
             sp.biasAdu = s.biasAdu >= 0.0 ? s.biasAdu
                                           : std::max(std::ldexp(1.0, sp.bitDepth) / 128.0, std::ceil(10.0 * sp.readNoiseE / sp.gainEPerAdu));

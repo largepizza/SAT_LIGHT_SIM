@@ -88,6 +88,13 @@
 
 ### Changed
 
+- **Photo mode is easier to drive.** Start, Stop, the progress, the sub-exposure and (on the landscape camera) ISO now
+  sit at the top of the Photo mode window, always in view above the scrolling sections. A finished frame or stack
+  now opens in its own panel that you can move and resize, with the live sky around it; "Full screen" shows it over
+  the whole view as before. "Back to the sky", the panel's X, or Esc put the frame away (Esc no longer quits the app
+  while a frame is shown), and "Show the frame" brings it back. Auto stretch is on by default.
+- **ISO for the landscape camera.** ISO 50 to 25600 in whole stops (or typed): higher ISO lowers the camera's gain, so
+  bright parts clip sooner and the read noise falls, as on a real body.
 - **The night and twilight sky now has Photo mode's colours.** The natural sky glow, airglow, the Milky Way, the
   moonlit sky, the city glow and twilight take the same colours Photo mode's camera records, so a dark site's sky is
   a warm grey, the Milky Way is gold toward the galactic centre, and the twilight sky is a deep blue. Brightness, the
