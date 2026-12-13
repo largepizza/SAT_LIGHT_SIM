@@ -240,6 +240,39 @@ bool Instrument::setFilter(const std::string &nameIn, std::string *err)
     return true;
 }
 
+bool Instrument::setFNumber(double n, std::string *err)
+{
+    if (wideApertureMm <= 0.0) wideApertureMm = apertureMm, wideEffectiveApertureMm = effectiveApertureMm;
+    const double wide = focalMm / wideApertureMm;
+    if (!(n > wide * (1.0 + 1e-6)))
+    {
+        apertureMm = wideApertureMm;
+        effectiveApertureMm = wideEffectiveApertureMm;
+        return true;
+    }
+    if (!hasStop())
+    {
+        if (err) *err = id + " has no iris: a telescope's aperture is fixed";
+        return false;
+    }
+    const double nn = std::min(n, std::max(fNumberMax, wide));
+    apertureMm = focalMm / nn;
+    effectiveApertureMm = wideEffectiveApertureMm > 0.0 ? wideEffectiveApertureMm * apertureMm / wideApertureMm : 0.0;
+    return true;
+}
+
+std::vector<double> Instrument::fStops() const
+{
+    static const double kNominal[] = {1.0, 1.1, 1.2, 1.4, 1.6, 1.8, 2.0, 2.2, 2.5, 2.8, 3.2, 3.5, 4.0, 4.5, 5.0, 5.6,
+                                      6.3, 7.1, 8.0, 9.0, 10.0, 11.0, 13.0, 14.0, 16.0, 18.0, 20.0, 22.0, 25.0, 29.0, 32.0};
+    const double wide = fNumberWide();
+    std::vector<double> v{wide};
+    if (!hasStop()) return v;
+    for (const double s : kNominal)
+        if (s > wide * 1.03 && s <= fNumberMax * 1.0001) v.push_back(s);
+    return v;
+}
+
 double Instrument::psfSigmaPx(double seeingFwhmArcsec, int b, int bin) const
 {
     const double scale = plateScaleArcsec(bin);
@@ -361,6 +394,7 @@ bool parseInstruments(const std::string &jsonText, std::vector<Instrument> &out,
         }
         in.irisBlades = o.value("iris_blades", 0);
         in.irisRotationDeg = o.value("iris_rotation_deg", 0.0);
+        in.fNumberMax = std::max(0.0, o.value("f_number_max", 0.0));
         in.widthPx = s.value("width_px", in.widthPx);
         in.heightPx = s.value("height_px", in.heightPx);
         in.pixelUm = s.value("pixel_um", in.pixelUm);
@@ -404,6 +438,8 @@ bool parseInstruments(const std::string &jsonText, std::vector<Instrument> &out,
         const std::string mt = m.value("type", std::string("equatorial"));
         in.mount = mt == "fixed" ? Mount::Fixed : (mt == "altaz" || mt == "alt-az" ? Mount::AltAz : Mount::Equatorial);
         in.subExposureS = m.value("sub_exposure_s", in.subExposureS);
+        in.wideApertureMm = in.apertureMm;
+        in.wideEffectiveApertureMm = in.effectiveApertureMm;
         out.push_back(std::move(in));
     }
     if (out.empty())

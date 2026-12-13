@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
@@ -14,7 +15,7 @@ namespace satphoto
 {
 enum class MeterMode
 {
-    Average = 0,   // the frame's mean
+    Average = 0,   // the frame's mean; a camera body keeps at most 1 % of the frame clipped (recLimit "highlights")
     Centre = 1,    // centre-weighted: 0.75 x the middle (half the width x half the height) + 0.25 x the whole frame
     Highlight = 2, // the 99th percentile of each pixel's brightest band, put at kMeterHighlightTarget of the clip
 };
@@ -29,6 +30,23 @@ bool meterModeFrom(const std::string &name, MeterMode &out);
 constexpr double kMeterMidGrey = 10.0 / 78.0;
 constexpr double kMeterHighlightTarget = 0.8;
 constexpr double kMeterSkyReadNoiseSq = 10.0;
+
+// ── Shutter speeds and stops (what a UI steps through; the program line uses the same) ──
+// The shortest exposure: an electronic shutter's 1/32000 s (= SatelliteSim::PhotoState::kMinExposureS). 1/8000 s is a
+// mechanical shutter's: the program line goes there before it closes the lens past f/8 (kMeterSweetStop).
+constexpr double kShutterMinS = 1.0 / 32000.0;
+constexpr double kShutterMechanicalS = 1.0 / 8000.0;
+constexpr double kMeterStopDownS = 1.0 / 500.0; // the program line stops down rather than go shorter than this
+constexpr double kMeterSweetStop = 8.0;         // ... to here, then the shutter to kShutterMechanicalS, then the stop to its smallest
+// The third-stop series: 1/32000 1/25000 1/20000 1/16000 1/12800 1/10000 1/8000 1/6400 1/5000 1/4000 1/3200 1/2500
+// 1/2000 1/1600 1/1250 1/1000 1/800 1/640 1/500 1/400 1/320 1/250 1/200 1/160 1/125 1/100 1/80 1/60 1/50 1/40 1/30
+// 1/25 1/20 1/15 1/13 1/10 1/8 1/6 1/5 1/4, 0.3 0.4 0.5 0.6 0.8 1 1.3 1.6 2 2.5 3.2 4 5 6 8 10 13 15 20 25 30 s, then
+// thirds of a stop to two figures up to 3600 s.
+const std::vector<double> &shutterSpeeds();
+// A camera's label: "1/4000" below 0.3 s (1 / t rounded), "0.3 s" .. "8 s" to two figures, "30 s", "1200 s" from 10 s.
+std::string shutterLabel(double seconds);
+// "f/1.8", "f/5.6", "f/11", "f/22" (two figures below 10, whole numbers above). The stops are Instrument::fStops().
+std::string fStopLabel(double n);
 
 // One reading and the meter's verdict on the settings as they are now. The rates are fixed at the reading; everything
 // below "verdict" is recomputed every frame from them (the exposure time, the ISO, the mode and the compensation can
@@ -63,6 +81,8 @@ struct MeterReading
     double exposureS = 0.0;
     double iso = 0.0;          // 0: an astronomy camera (no ISO)
     double gainScale = 1.0;    // CameraSettings::gainScale (iso / base_iso)
+    double fNumber = 0.0;      // the lens's stop now (a telescope: its focal ratio); the rates scale with the area
+    double readFNumber = 0.0, readAreaM2 = 0.0; // the stop and the collecting area the rates were metered at
     double clipE = 0.0;        // the raw clip level at these settings, electrons per pixel
     double targetFraction = 0.0; // where the metered rate should land, a fraction of clipE (the compensation in)
     double level = 0.0;        // the metered rate x exposureS / clipE
@@ -75,6 +95,7 @@ struct MeterReading
     double recExposureS = 0.0;
     double recIso = 0.0;       // 0: an astronomy camera
     double recGainScale = 1.0;
+    double recFNumber = 0.0;   // the stop (a lens without an iris, or an astronomy camera: the stop as it is)
     double recLevel = 0.0, recEvOffset = 0.0, recClippedShare = 0.0, recHighlightLevel = 0.0;
     std::string recLimit;      // "" | "shortest shutter" | "longest shutter" | "iso ceiling" | "highlights" | "no light"
 };
@@ -97,7 +118,7 @@ struct Meter
     bool ready() const;         // the last request has its reading (valid or not: reading().note says)
     const MeterReading &reading() const;
     double ageS() const;        // wall seconds since the reading; 1e30 with none
-    // The reading's recommendation into the exposure time and the ISO, on the next frame (photoScenePoll). False: no
+    // The reading's recommendation into the exposure time, the stop and the ISO, on the next frame (photoScenePoll). False: no
     // valid reading, or a run is going.
     bool apply();
     // The shutter: auto on = meter, apply, then camera().startSequence(subs, gapS, live); auto off = start at once.

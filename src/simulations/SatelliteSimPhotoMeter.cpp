@@ -25,8 +25,9 @@ constexpr int kMeterGrid = 96;           // points along the target's longer sid
 constexpr double kMeterCentreWeight = 0.75; // centre-weighted: this share from the middle (half x half), the rest the frame
 constexpr double kMeterHighlightPct = 0.99;
 constexpr int kMeterRefuseFrames = 60;
-constexpr double kMeterDglFraction = 0.20; // SatelliteSimPhotoStarlight.cpp kStarlightDglFraction (the count table's DGL share)     // a render that has drawn nothing this many frames past its settle is given up
-constexpr double kMeterMinShutterS = 1e-3; // the exposure control's floor (PhotoState::setExposure, the window's cell)
+constexpr double kMeterDglFraction = 0.20; // SatelliteSimPhotoStarlight.cpp kStarlightDglFraction (the count table's DGL share)
+constexpr double kMeterClipGuard = 0.01; // average mode: at most this share of the frame clipped (camera bodies)
+constexpr double kMeterMinShutterS = kShutterMinS; // the exposure control's floor (PhotoState::setExposure)
 constexpr double kMeterMaxShutterS = 3600.0; // the window's exposure cell's ceiling
 constexpr double kMeterIsoCeiling = 6400.0;
 constexpr double kMeterTripodRule = 500.0; // the star-trailing limit on a fixed tripod: 500 / focal length (mm) seconds
@@ -39,11 +40,13 @@ double meterNowMs()
 glm::dvec3 toEnuM(const ObsFrame &f, const glm::dvec3 &d) { return glm::dvec3(glm::dot(d, f.ex), glm::dot(d, f.ey), glm::dot(d, f.ez)); }
 glm::dvec3 fromEnuM(const ObsFrame &f, const glm::dvec3 &e) { return f.ex * e.x + f.ey * e.y + f.ez * e.z; }
 
-// A camera's third-stop shutter times from 1/1000 s (the control's floor) to 30 s, then 2^(1/3) steps to 2 figures.
+// A camera's third-stop shutter times from 1/32000 s (the control's floor) to 30 s, then 2^(1/3) steps to 2 figures.
 const std::vector<double> &shutterSteps()
 {
     static const std::vector<double> v = [] {
-        std::vector<double> s = {1.0 / 1000, 1.0 / 800, 1.0 / 640, 1.0 / 500, 1.0 / 400, 1.0 / 320, 1.0 / 250, 1.0 / 200, 1.0 / 160,
+        std::vector<double> s = {1.0 / 32000, 1.0 / 25000, 1.0 / 20000, 1.0 / 16000, 1.0 / 12800, 1.0 / 10000, 1.0 / 8000,
+                                 1.0 / 6400, 1.0 / 5000, 1.0 / 4000, 1.0 / 3200, 1.0 / 2500, 1.0 / 2000, 1.0 / 1600, 1.0 / 1250,
+                                 1.0 / 1000, 1.0 / 800, 1.0 / 640, 1.0 / 500, 1.0 / 400, 1.0 / 320, 1.0 / 250, 1.0 / 200, 1.0 / 160,
                                  1.0 / 125,  1.0 / 100, 1.0 / 80,  1.0 / 60,  1.0 / 50,  1.0 / 40,  1.0 / 30,  1.0 / 25,  1.0 / 20,
                                  1.0 / 15,   1.0 / 13,  1.0 / 10,  1.0 / 8,   1.0 / 6,   1.0 / 5,   1.0 / 4,   0.3,       0.4,
                                  0.5,        0.6,       0.8,       1.0,       1.3,       1.6,       2.0,       2.5,       3.2,
@@ -145,16 +148,25 @@ void evaluate(const auto &P, MeterImpl &m) // (P: the PhotoState, private to Sat
     r.exposureS = P.exposureS;
     r.gainScale = cs.gainScale;
     r.iso = r.cameraBody ? base * cs.gainScale : 0.0;
+    // The rates were metered at readAreaM2: at another stop they scale with the collecting area (a lens: 1 / N^2).
+    const double nNow = I.focalRatio();
+    r.fNumber = nNow;
+    const double kNow = r.readAreaM2 > 0.0 && r.instrument == I.id ? I.effectiveAreaM2() / r.readAreaM2 : 1.0;
+    auto kAt = [&](double n) { return kNow * (nNow / n) * (nNow / n); };
     const double bias = cs.biasAdu, comp = std::exp2(api.evComp);
     const int bin = r.bin;
     const bool hiMode = api.mode == MeterMode::Highlight;
-    const double R = hiMode ? r.rateHighlight : api.mode == MeterMode::Centre ? r.rateCentre : r.rateAverage;
+    const double R0 = hiMode ? r.rateHighlight : api.mode == MeterMode::Centre ? r.rateCentre : r.rateAverage; // at the reading's stop
+    const double R = R0 * kNow, RHi = r.rateHighlight * kNow; // at the stop now
+    // Average mode on a camera body guards the highlights (an evaluative meter's habit): when mid-grey would clip more
+    // than kMeterClipGuard of the frame, the target comes down until it does not (recLimit "highlights").
+    double guard = 1.0;
     auto targetAt = [&](const SensorAt &s) {
         if (hiMode) return kMeterHighlightTarget * comp;
-        if (r.cameraBody) return kMeterMidGrey * comp;
+        if (r.cameraBody) return kMeterMidGrey * comp * guard;
         return s.clipE > 0.0 ? kMeterSkyReadNoiseSq * s.readNoiseE * s.readNoiseE * comp / s.clipE : 0.0;
     };
-    auto clippedAt = [&](double t, double clip) {
+    auto clippedAt = [&](double t, double clip) { // t: seconds x the area factor against the reading's
         if (m.maxBand.empty() || clip <= 0.0) return 0.0;
         size_t n = 0;
         for (float v : m.maxBand) n += (double)v * t >= clip;
@@ -167,10 +179,10 @@ void evaluate(const auto &P, MeterImpl &m) // (P: the PhotoState, private to Sat
         r.readNoiseE = s.readNoiseE;
         r.targetFraction = targetAt(s);
         r.level = s.clipE > 0.0 ? R * r.exposureS / s.clipE : 0.0;
-        r.highlightLevel = s.clipE > 0.0 ? r.rateHighlight * r.exposureS / s.clipE : 0.0;
+        r.highlightLevel = s.clipE > 0.0 ? RHi * r.exposureS / s.clipE : 0.0;
         r.evOffset = ev(r.level, r.targetFraction);
-        r.clippedShare = clippedAt(r.exposureS, s.clipE);
-        r.skyE = r.rateAverage * r.exposureS;
+        r.clippedShare = clippedAt(r.exposureS * kNow, s.clipE);
+        r.skyE = r.rateAverage * kNow * r.exposureS;
     }
     // ── The program line ──
     const std::vector<double> &steps = shutterSteps();
@@ -180,29 +192,65 @@ void evaluate(const auto &P, MeterImpl &m) // (P: the PhotoState, private to Sat
             if (s >= lo * 0.9999 && s <= hi * 1.0001 && std::abs(std::log(s / t)) < d) d = std::abs(std::log(s / t)), best = s;
         return best;
     };
-    double t = r.exposureS, g = cs.gainScale;
+    double t = r.exposureS, g = cs.gainScale, nRec = nNow;
     r.recLimit.clear();
     if (r.cameraBody)
+        for (int pass = 0; pass < 8; ++pass)
     {
         const bool fixed = P.tracking == 0;
         const double tLimit = fixed ? std::clamp(kMeterTripodRule / std::max(I.focalMm, 1.0), kMeterMinShutterS, kMeterFixedCapS) : kMeterTrackedLimitS;
         const double cap = fixed ? kMeterFixedCapS : kMeterTrackedCapS;
         const double isoHi = std::min(kMeterIsoCeiling, base * 256.0);
-        auto tFor = [&](double gs) { // the time that puts R on the target at gain gs (the dark's share of the clip iterated)
+        // The lens's stops: wide open for everything darker than kMeterStopDownS at base ISO (a night sky wants all
+        // the light), then the program line below.
+        const std::vector<double> stops = I.fStops();
+        const double nWide = I.fNumberWide(), nMax = stops.back();
+        const double nSweet = std::clamp(kMeterSweetStop, nWide, nMax);
+        auto tFor = [&](double gs, double n) { // the time that puts R on the target at gain gs and stop n (the dark's share iterated)
+            const double Rn = R0 * kAt(n);
             double tt = 1.0;
             for (int it = 0; it < 3; ++it)
             {
                 const SensorAt s = sensorAt(I, bin, gs, bias, tt);
-                tt = R > 0.0 ? targetAt(s) * s.clipE / R : 1e30;
+                tt = Rn > 0.0 ? targetAt(s) * s.clipE / Rn : 1e30;
             }
             return tt;
         };
+        auto snapStop = [&](double n, double lo, double hi) { // the nearest of the lens's stops within [lo, hi] (in log)
+            double best = std::clamp(n, lo, hi), d = 1e9;
+            for (double s : stops)
+                if (s >= lo * 0.9999 && s <= hi * 1.0001 && std::abs(std::log(s / n)) < d) d = std::abs(std::log(s / n)), best = s;
+            return best;
+        };
         g = 1.0;
-        const double t0 = tFor(1.0);
-        if (R <= 0.0)
+        nRec = nWide;
+        const double t0 = tFor(1.0, nWide);
+        if (R0 <= 0.0)
         {
             t = cap, g = isoHi / base;
             r.recLimit = "no light";
+        }
+        else if (t0 < kMeterStopDownS && nMax > nWide * 1.0001)
+        {
+            // Bright: (1) wide open down to 1/500 s, (2) stop down to f/8, where the lens's diffraction (FWHM ~1.03 lambda N
+            // = 4.5 um) is still under its own blur (8 um landscape, 6 um wide field): the stop costs no sharpness, (3) the
+            // shutter to 1/8000 s, (4) the stop to its smallest (diffraction now shows: 9 um at f/16), (5) the shutter to
+            // the electronic 1/32000 s. A shorter shutter costs a still scene nothing; it only shortens a satellite's streak.
+            const double nNeed1 = nWide * std::sqrt(kMeterStopDownS / t0); // t ~ N^2
+            if (nNeed1 <= nSweet * 1.0001) nRec = snapStop(nNeed1, nWide, nSweet);
+            else
+            {
+                const double t1 = tFor(1.0, nSweet);
+                if (t1 >= kShutterMechanicalS) nRec = nSweet;
+                else
+                {
+                    const double nNeed2 = nSweet * std::sqrt(kShutterMechanicalS / t1);
+                    nRec = nNeed2 <= nMax * 1.0001 ? snapStop(nNeed2, nSweet, nMax) : nMax;
+                }
+            }
+            const double tn = tFor(1.0, nRec);
+            t = snapIn(tn, kMeterMinShutterS, tLimit);
+            if (tn < kMeterMinShutterS * 0.9999) r.recLimit = "shortest shutter";
         }
         else if (t0 <= tLimit)
         {
@@ -219,19 +267,26 @@ void evaluate(const auto &P, MeterImpl &m) // (P: the PhotoState, private to Sat
             {
                 const double iso = k == 0 ? base : nominalIso(base * std::exp2(k / 3.0)), gs = iso / base;
                 const SensorAt s = sensorAt(I, bin, gs, bias, t);
-                const double d = std::abs(ev(R * t / std::max(s.clipE, 1e-30), targetAt(s)));
+                const double d = std::abs(ev(R0 * kAt(nWide) * t / std::max(s.clipE, 1e-30), targetAt(s)));
                 if (d < bestD) bestD = d, bestG = gs;
             }
             g = bestG;
             const SensorAt s = sensorAt(I, bin, g, bias, t);
-            if (ev(R * t / std::max(s.clipE, 1e-30), targetAt(s)) < -1.0 / 6.0)
+            if (ev(R0 * kAt(nWide) * t / std::max(s.clipE, 1e-30), targetAt(s)) < -1.0 / 6.0)
             {
                 // At the ceiling and still under: a longer shutter, to the hard cap.
-                const double t1 = tFor(g);
+                const double t1 = tFor(g, nWide);
                 t = snapIn(t1, t, cap);
                 r.recLimit = t1 > cap * 1.0001 ? "longest shutter" : "iso ceiling";
             }
         }
+        if (api.mode != MeterMode::Average || R0 <= 0.0) break;
+        const SensorAt sg = sensorAt(I, bin, g, bias, t);
+        if (clippedAt(t * kAt(nRec), sg.clipE) <= kMeterClipGuard) break;
+        // The brightest 1 % to 98 % of the clip (at least a third of a stop per pass: the shutter and the stops snap).
+        const double h = sg.clipE > 0.0 ? r.rateHighlight * kAt(nRec) * t / sg.clipE : 0.0;
+        guard *= std::min(h > 0.0 ? 0.98 / h : 1.0, std::exp2(-1.0 / 3.0));
+        r.recLimit.clear();
     }
     else
     {
@@ -239,7 +294,7 @@ void evaluate(const auto &P, MeterImpl &m) // (P: the PhotoState, private to Sat
         // the highlights would pass 80 % of the clip first; highlight mode puts the highlights there.
         const SensorAt s1 = sensorAt(I, bin, g, bias, 1.0);
         const double clip = s1.clipE;
-        const double tHi = r.rateHighlight > 0.0 ? kMeterHighlightTarget * (hiMode ? comp : 1.0) * clip / r.rateHighlight : 1e30;
+        const double tHi = RHi > 0.0 ? kMeterHighlightTarget * (hiMode ? comp : 1.0) * clip / RHi : 1e30;
         double tt = tHi;
         if (!hiMode)
         {
@@ -247,7 +302,7 @@ void evaluate(const auto &P, MeterImpl &m) // (P: the PhotoState, private to Sat
             tt = std::min(tSky, tHi);
             if (tHi < tSky) r.recLimit = "highlights";
         }
-        if (R <= 0.0 && r.rateHighlight <= 0.0) r.recLimit = "no light";
+        if (R <= 0.0 && RHi <= 0.0) r.recLimit = "no light";
         if (tt < kMeterMinShutterS) r.recLimit = "shortest shutter";
         if (tt > kMeterMaxShutterS) r.recLimit = "longest shutter";
         t = std::clamp(tt, kMeterMinShutterS, kMeterMaxShutterS);
@@ -256,12 +311,21 @@ void evaluate(const auto &P, MeterImpl &m) // (P: the PhotoState, private to Sat
     }
     r.recExposureS = t;
     r.recGainScale = g;
+    r.recFNumber = nRec;
     r.recIso = r.cameraBody ? base * g : 0.0;
     const SensorAt s = sensorAt(I, bin, g, bias, t);
-    r.recLevel = s.clipE > 0.0 ? R * t / s.clipE : 0.0;
-    r.recHighlightLevel = s.clipE > 0.0 ? r.rateHighlight * t / s.clipE : 0.0;
+    const double kRec = kAt(nRec);
+    r.recLevel = s.clipE > 0.0 ? R0 * kRec * t / s.clipE : 0.0;
+    r.recHighlightLevel = s.clipE > 0.0 ? r.rateHighlight * kRec * t / s.clipE : 0.0;
     r.recEvOffset = ev(r.recLevel, targetAt(s));
-    r.recClippedShare = clippedAt(t, s.clipE);
+    if (guard < 1.0)
+    {
+        // The needle reads against the guarded target (0 = the recommendation's level), the limit says why.
+        r.targetFraction = targetAt(sensorAt(I, bin, cs.gainScale, bias, r.exposureS));
+        r.evOffset = ev(r.level, r.targetFraction);
+        if (r.recLimit.empty()) r.recLimit = "highlights";
+    }
+    r.recClippedShare = clippedAt(t * kRec, s.clipE);
 }
 } // namespace
 
@@ -341,7 +405,7 @@ nlohmann::json Meter::json() const
                  {"target", {r.width, r.height}}, {"grid", {r.gridW, r.gridH}}, {"sky_share", r.skyShare}, {"starlight", r.starlight},
                  {"sun_in_field", r.sunInField}, {"moon_in_field", r.moonInField}, {"wall_ms", r.wallMs},
                  {"render_frames", r.renderFrames}, {"render_ms_per_frame", r.renderMsPerFrame}, {"sim_t", r.simTimeJ2000S},
-                 {"finish_ms", r.finishMs}, {"copy_ms", r.copyMs}, {"reduce_ms", r.reduceMs}};
+                 {"finish_ms", r.finishMs}, {"copy_ms", r.copyMs}, {"reduce_ms", r.reduceMs}, {"f_number", r.readFNumber}};
     if (!r.note.empty()) j["from"]["note"] = r.note;
     j["rates_e_px_s"] = {{"average", r.rateAverage}, {"centre", r.rateCentre}, {"highlight", r.rateHighlight},
                          {"bands_average", {r.rateBandsAverage[0], r.rateBandsAverage[1], r.rateBandsAverage[2]}}};
@@ -350,6 +414,8 @@ nlohmann::json Meter::json() const
                 {"exposure_s", r.exposureS},
                 {"iso", r.iso},
                 {"gain_scale", r.gainScale},
+                {"f_number", r.fNumber},
+                {"shutter", shutterLabel(r.exposureS)},
                 {"clip_e", r.clipE},
                 {"target_fraction", r.targetFraction},
                 {"level", r.level},
@@ -358,7 +424,8 @@ nlohmann::json Meter::json() const
                 {"clipped_share", r.clippedShare},
                 {"sky_e", r.skyE},
                 {"read_noise_e", r.readNoiseE}};
-    j["recommended"] = {{"exposure_s", r.recExposureS}, {"iso", r.recIso},       {"gain_scale", r.recGainScale},
+    j["recommended"] = {{"exposure_s", r.recExposureS}, {"shutter", shutterLabel(r.recExposureS)}, {"f_number", r.recFNumber},
+                        {"f_stop", fStopLabel(r.recFNumber)}, {"iso", r.recIso}, {"gain_scale", r.recGainScale},
                         {"level", r.recLevel},          {"ev_offset", r.recEvOffset}, {"highlight_level", r.recHighlightLevel},
                         {"clipped_share", r.recClippedShare}, {"limit", r.recLimit}};
     return j;
@@ -367,6 +434,23 @@ Meter &meter()
 {
     static Meter m;
     return m;
+}
+const std::vector<double> &shutterSpeeds() { return shutterSteps(); }
+std::string shutterLabel(double t)
+{
+    char b[32];
+    if (!(t > 0.0)) return "-";
+    if (t < 0.3 - 1e-9) std::snprintf(b, sizeof(b), "1/%.0f", 1.0 / t);
+    else if (t < 10.0 - 1e-9) std::snprintf(b, sizeof(b), "%.2g s", t);
+    else std::snprintf(b, sizeof(b), "%.0f s", t);
+    return b;
+}
+std::string fStopLabel(double n)
+{
+    char b[32];
+    if (!(n > 0.0)) return "-";
+    std::snprintf(b, sizeof(b), n < 9.95 ? "f/%.2g" : "f/%.0f", n);
+    return b;
 }
 } // namespace satphoto
 
@@ -383,8 +467,10 @@ void SatelliteSim::PhotoState::meterApply(SatelliteSim &sim)
     MeterImpl &m = impl();
     m.wantApply = false;
     if (!m.r.valid || exposing || satphoto::camera().status().sequenceActive) return;
+    static_assert(PhotoState::kMinExposureS == satphoto::kShutterMinS, "the meter's shutter floor is the control's");
     evaluate(*this, m);
     setExposure(m.r.recExposureS);
+    if (cur().hasStop() && m.r.recFNumber > 0.0) setFNumber(m.r.recFNumber);
     if (m.r.cameraBody)
     {
         satphoto::camera().settings.gainScale = m.r.recGainScale;
@@ -490,6 +576,8 @@ void SatelliteSim::PhotoState::meterPoll(SatelliteSim &sim, VulkanContext &ctx)
             m.settle = std::clamp(api.settleFrames, 2, 600);
             MeterReading r;
             r.instrument = cur().id;
+            r.readFNumber = cur().focalRatio();
+            r.readAreaM2 = cur().effectiveAreaM2();
             r.bin = bin;
             r.width = (int)tw;
             r.height = (int)th;
@@ -880,6 +968,6 @@ harness::Status SatelliteSim::PhotoState::harnessMeter(SatelliteSim &sim, harnes
     evaluate(*this, m);
     a.result["meter"] = api.json();
     a.result["wall_ms"] = meterNowMs() - a.scratch.value("t0", meterNowMs());
-    if (shoot) a.result["shot"] = {{"exposure_s", exposureS}, {"gain_scale", satphoto::camera().settings.gainScale}, {"error", api.lastError()}};
+    if (shoot) a.result["shot"] = {{"exposure_s", exposureS}, {"f_number", cur().focalRatio()}, {"gain_scale", satphoto::camera().settings.gainScale}, {"error", api.lastError()}};
     return Status::Done;
 }

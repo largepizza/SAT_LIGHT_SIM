@@ -367,7 +367,10 @@ void SatelliteSim::PhotoWin::reset(SatelliteSim &sim)
     PhotoState &P = *sim.photo_;
     Camera &C = satphoto::camera();
     for (photo::Instrument &I : P.instruments)
+    {
         if (!I.baseBands.empty()) I.setFilter("");
+        I.setFNumber(0.0); // wide open
+    }
     P.starRateInst = -1;
     P.wantStars = P.wantPlanets = P.wantSats = P.wantSky = P.extinction = true;
     P.wantDeepStars = P.wantFill = P.wantDso = true;
@@ -670,6 +673,7 @@ void SatelliteSim::PhotoWin::applyPrefs(SatelliteSim &sim, const nlohmann::json 
         satphoto::meter().setMode(mm);
     if (has("ev_comp")) satphoto::meter().setCompensation(p["ev_comp"].get<double>());
     if (p.contains("auto_exposure") && p["auto_exposure"].is_boolean()) satphoto::meter().setAuto(p["auto_exposure"].get<bool>());
+    if (has("f_number") && !busy(sim)) P.setFNumber(p["f_number"].get<double>()); // the current lens's stop (a telescope keeps its own)
     if (!patch || !p.contains("pointing")) mark(P);
 }
 
@@ -737,6 +741,7 @@ nlohmann::json SatelliteSim::PhotoWin::prefs(const SatelliteSim &sim) const
     j["metering"] = satphoto::meterModeName(satphoto::meter().mode);
     j["ev_comp"] = satphoto::meter().evComp;
     j["auto_exposure"] = satphoto::meter().autoExposure;
+    j["f_number"] = P.cur().focalRatio();
     return j;
 }
 

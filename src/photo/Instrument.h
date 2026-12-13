@@ -81,6 +81,11 @@ struct Instrument
     PsfZernike aberrations;
     int irisBlades = 0;
     double irisRotationDeg = 0.0;
+    // A camera lens's stop (f_number_max: the smallest stop it closes to; 0 = a telescope, no control). setFNumber moves
+    // apertureMm (= focal / N), so the collecting area, the diffraction, the pupil PSF and the FITS APTDIA follow;
+    // wideApertureMm is the table's aperture (wide open: the default, so nothing changes until a stop is set).
+    double fNumberMax = 0.0;
+    double wideApertureMm = 0.0, wideEffectiveApertureMm = 0.0;
     // Sensor
     int widthPx = 1024, heightPx = 1024;
     double pixelUm = 5.0;
@@ -110,6 +115,14 @@ struct Instrument
     // The gnomonic field of `px` pixels, degrees: 2 atan(px x pixel / (2 f)).
     double fieldDeg(double px, int bin = 1) const;
     double focalRatio() const { return focalMm / apertureMm; }
+    // The stop: wide open (the table's aperture) to fNumberMax. N <= wide open (or 0) = wide open, exactly the table's
+    // aperture; above fNumberMax = fNumberMax. False + err: no iris (a telescope) when N is not wide open.
+    bool hasStop() const { return fNumberMax > 0.0; }
+    double fNumberWide() const { return focalMm / (wideApertureMm > 0.0 ? wideApertureMm : apertureMm); }
+    bool setFNumber(double n, std::string *err = nullptr);
+    // The stops a UI steps through: wide open (its exact value), then the nominal third stops above it (1.8 2 2.2 2.5
+    // 2.8 3.2 3.5 4 4.5 5 5.6 6.3 7.1 8 9 10 11 13 14 16 18 20 22 ...) to fNumberMax. A telescope: its one ratio.
+    std::vector<double> fStops() const;
     // Electrons per second from a point source of magnitude `mag` in band index b (above the atmosphere: the caller
     // adds the extinction to the magnitude): Z_b 10^(-0.4 m) A_eff tau QE_b.
     double pointElectronsPerSec(double mag, int b) const;

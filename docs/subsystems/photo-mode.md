@@ -954,6 +954,25 @@ Sun -15 degrees, time paused. Measured 2026-12-12 (30 checks, all pass):
   rejection; the registered stack has no coverage map (uncovered pixels take the running mean); no "star-aligned"
   measurement (registration is from the pointing only); amp glow, banding, non-linearity, cosmic rays; no UI window.
 
+### A camera lens's stop (`photo::Instrument::setFNumber`; 2026-12-13, issue_20261213_014255)
+
+- An instrument with `f_number_max` in `data/instruments.json` is a camera lens with an iris: `landscape` (14 mm,
+  f/1.8 to f/16, as a 14 mm f/1.8 full-frame lens closes) and `widefield` (135 mm, f/2 to f/22). Telescopes have none
+  and refuse a stop. The table's `aperture_mm` is wide open, the default: nothing changes until a stop is set.
+- `setFNumber(N)` sets `apertureMm = focal / N` (N <= wide open restores the table's aperture exactly; above the
+  smallest stop clamps). Everything reads the aperture through that one field, so the collecting area (stars, sky,
+  scene, lines), `psfSigmaPx`'s diffraction, the pupil PSF (its cache key holds the aperture; the iris polygon is
+  inscribed in the stopped circle), `limitPreview`, the FITS `APTDIA`, the window's aperture row and the meter all
+  follow. `PhotoState::setFNumber` also drops the stars' rate cache and rebuilds the PSF; the levels key holds the
+  aperture. The lens's own blur (`blur_fwhm_um`) stays as it is wide open (a real lens sharpens a little stopped down).
+- Measured (run c02f_gate): the same unclipped sky patch at f/1.8 and f/5.6 differs by 9.62 to 9.72 against
+  (5.6 / 1.7995)^2 = 9.68 (-0.6 .. +0.4 %; patches with streaks and cloud edges, where the PSF differs, to +1.3 %). The
+  pupil PSF's FWHM with the seeing at 0: `landscape` G 121.7" -> 185.5" (f/1.8 -> f/16), `widefield` G 9.66" ->
+  17.44" (f/2 -> f/16) and 22.17" (f/22); the diffraction term (FWHM^2 difference) is 1.04 to 1.08 x the Airy core's
+  1.029 lambda / D growth over the band's middle wavelength (the polychromatic core is a little wider than its
+  middle wavelength's, and Airy (x) Gaussian is not exactly quadrature). On `landscape`'s native 88"/px pixels the
+  star grows from 1.4 to 2.1 px FWHM at f/16; binned x4 (353"/px) it stays under a pixel, and only the sunstar shows it.
+
 ### The light meter and auto exposure (`SatelliteSimPhotoMeter.cpp` / `.h`; 2026-12-13, issue_20261213_014255)
 
 - **What a reading is.** The light an exposure started now would collect, before noise, in electrons per pixel per
@@ -983,15 +1002,35 @@ Sun -15 degrees, time paused. Measured 2026-12-12 (30 checks, all pass):
   (sky-limited subs) unless the highlights pass 80 % first. The clip is `Cam::clipE`'s rule at the settings judged
   ((ADU ceiling - pedestal) x gain - mean dark; `landscape` binned x2 at ISO 100: 377,100 e-). EV offset =
   log2(level / target), + over; the compensation (thirds, -3 .. +3) moves the target.
-- **The program line** (camera body, `base_iso`): base ISO and a longer shutter first, on the third-stop shutter series
-  from 1/1000 s (the exposure control's floor) up to the limit (fixed tripod: 500 / focal length mm, at most 30 s;
-  tracked: 30 s), then the ISO in thirds to 6400, then a longer shutter to the hard cap (30 s fixed, 300 s tracked).
-  The recommendation's `limit` says which bound held (shortest shutter, iso ceiling, longest shutter, no light).
-  Astronomy camera: the exposure time only, 2 significant figures, 1 ms .. 3600 s.
-- **Daylight does not fit the shutter.** The `landscape` lens (14 mm f/1.8, no aperture control) at base ISO in a sunlit
-  cloud view (issue_20261213_014255's place, 19:00 UTC, az 200 alt 12) needs 1 / 17,500 s for mid-grey (+4.1 EV over
-  at the 1 ms floor): the frame then has 41 % of its samples clipped. Shorter exposures (a 1/8000 s floor and an
-  aperture or ND control) are the camera's, not the meter's (c01 / c05).
+- **The program line** (camera body, `base_iso`). Dark side, wide open: base ISO and a longer shutter, on the third-stop
+  series (`shutterSpeeds()`), up to the limit (fixed tripod: 500 / focal length mm, at most 30 s; tracked: 30 s), then
+  the ISO in thirds to 6400, then a longer shutter to the hard cap (30 s fixed, 300 s tracked). Bright side, a lens with
+  an iris: (1) wide open down to 1/500 s (`kMeterStopDownS`); (2) stop down to f/8 (`kMeterSweetStop`): its diffraction
+  core (FWHM ~1.03 lambda N = 4.5 um) stays under the lens's own blur (8 um `landscape`, 6 um `widefield`), so the
+  stop costs no sharpness; (3) the shutter to 1/8000 s (`kShutterMechanicalS`); (4) the stop to its smallest
+  (diffraction now shows: 9 um at f/16); (5) the shutter to the electronic 1/32000 s. A shorter shutter costs a still
+  scene nothing (it only shortens a satellite's streak), which is why the shutter goes before the stop past f/8. The
+  stop is snapped to the lens's stops, then the shutter re-solved and snapped (the result is within 1/6 stop of the
+  target). **Average mode guards the highlights**: when mid-grey would clip more than 1 % of the frame
+  (`kMeterClipGuard`), the target comes down until the brightest 1 % sits at 98 % of the clip (`limit` "highlights";
+  the needle then reads against that target). The recommendation's `limit` says which bound held (shortest shutter,
+  iso ceiling, longest shutter, highlights, no light). Astronomy camera: the sub length only, at the stop as it is,
+  2 significant figures, 1/32000 s .. 3600 s.
+- **The stop and the rates.** A reading's rates are metered at the stop of the moment (`from.f_number`,
+  `readAreaM2`); the verdict and the program line scale them by the collecting area at any other stop (1 / N^2), so a
+  stop changed after a reading moves the needle without a new reading.
+- **The shutter.** Exposures run from 1/32000 s (`PhotoState::kMinExposureS`, every instrument; was 1 ms). Nothing in
+  the exposure path has a floor (one sub-step, the scene's still render, streaks a few pixels long); what limits it is
+  the sim clock: J2000 seconds in a double are 2.4e-7 s apart in 2041, so the exposure the frame gets is the nominal
+  to +-2.4e-7 s (0.8 % at 1/32000 s, 0.1 % at 1/4000 s), and that real duration is what `accumulated_s` and the FITS
+  `EXPTIME` report (1/4000 s: 0.000250101 s).
+- **Daylight.** `landscape` at base ISO in a sunlit cloud view with the Sun in the field (issue_20261213_014255's place,
+  19:00 UTC, az 200 alt 12) needed 1/17,500 s for mid-grey at f/1.8 (at the old 1 ms floor 41 % of the frame clipped).
+  With the stop: 1/1600 s at f/8, ISO 100 in both modes; average mode's guard holds (mid-grey alone clipped 2.0 %): 0.13 %
+  clipped, the mean 0.87 EV under mid-grey; centre-weighted +0.05 EV of mid-grey. The frame against the meter: -0.04 to
+  -0.05 EV. Away from the Sun (az 20): 1/500 s at f/6.3 (average, -0.18 EV, 0.07 % clipped) and f/7.1 (centre, +0.06 EV).
+- **Harness note.** `sensor point` in the same frame as `ui open photo` is followed over by the unlocked frame (its first
+  frame follows without comparing): `wait` a few frames or `set photo.frame_locked true` first.
 - **Cost** (RTX 3070 Ti, 1600 x 900, the photo window open): a reading takes 0.35 to 0.7 s of wall time (8 + 1 frames).
   The meter's own CPU is 3 to 6 ms (the render's copy) + 1 to 2 ms (the grid); `photoSceneFinish` is 68 to 164 ms in the
   reading's last frame (its drain waits on the two fine-air frames, then the float32 read-back). Frames: the idle
@@ -1007,9 +1046,11 @@ Sun -15 degrees, time paused. Measured 2026-12-12 (30 checks, all pass):
   settings as they are now, recomputed every frame, and the recommendation), `ageS()`, `apply()`, `shootAuto(subs,
   gap, live)` (auto on: meter, apply, `camera().startSequence`; off: start at once), `json()`. Polled by
   `PhotoState::meterPoll` at the top of `photoScenePoll` (it gives the frame back at once when an exposure starts, so
-  the exposure's own render begins that frame). `apply` sets `exposureS` and the ISO (the window's `iso` through its
-  prefs patch, and `CameraSettings::gainScale`). Settings: `photo.metering` (average | centre | highlight),
-  `photo.ev_comp`, `photo.auto_exposure`. Harness: `sensor meter` (`hdoc.py "sensor meter"`; `check=1` reads the raw
+  the exposure's own render begins that frame). `apply` sets `exposureS`, the stop (`PhotoState::setFNumber`) and the
+  ISO (the window's `iso` through its prefs patch, and `CameraSettings::gainScale`). For a UI: `shutterSpeeds()`,
+  `shutterLabel(t)` ("1/4000" below 0.3 s, "0.3 s" .. "8 s", "30 s"), `Instrument::fStops()`, `fStopLabel(N)`
+  ("f/1.8", "f/5.6", "f/11"). Settings: `photo.metering` (average | centre | highlight), `photo.ev_comp`,
+  `photo.auto_exposure`, `photo.f_number` (the current lens's stop). Harness: `sensor meter` (`hdoc.py "sensor meter"`; `check=1` reads the raw
   frame back by the meter's weighting).
 - **Open.** At issue_20261213_014255 shot 1 (pre-dawn, low clouds lit by Tucson) the frame reads 0.36 to 0.49 EV under
   the meter with the Milky Way off: 0.14 EV of it is the 8 settle frames against the exposure's 48 (`frames=48`), the
