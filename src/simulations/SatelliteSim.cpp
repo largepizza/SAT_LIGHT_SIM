@@ -731,7 +731,8 @@ void SatelliteSim::init(VulkanContext &ctx)
 void SatelliteSim::updateDynamicResolution()
 {
     FPROF_SCOPE("updateDynamicResolution");
-    if (!dynResEnabled || photoScaleActive || gpuMsRawTotal <= 0.0f)
+    // (Nor while photo mode's scene render holds the full scale: below it the render draws nothing, refreshRenderScaleNow.)
+    if (!dynResEnabled || photoScaleActive || photoSceneBusy() || gpuMsRawTotal <= 0.0f)
         return;
     const float ms = gpuMsRawTotal;
     dynResGpuMs = dynResGpuMs > 0.0f ? glm::mix(dynResGpuMs, ms, 0.1f) : ms;
@@ -809,7 +810,10 @@ void SatelliteSim::refreshRenderScaleNow()
 {
     renderScaleNow = renderScale;
     computeFollowsNow = computeFollowsRenderScale;
-    if (orbitScaleLatched)
+    // Not while photo mode's scene render runs (photoSceneBegin: renderScale 1): recordPhotoScene draws only at the full
+    // scale, and under the cap it never drew, so an exposure from 25-30 km after a climb past 30 km fell back to the flat
+    // sky model (issue_20261213_014255). The latch itself is kept: the eye is back at the cap after the render.
+    if (orbitScaleLatched && !photoSceneBusy())
     {
         renderScaleNow = std::min(renderScale, std::round(std::clamp(orbitRenderScale, 0.5f, 1.0f) * 100.0f) / 100.0f);
         computeFollowsNow = true;

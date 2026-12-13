@@ -72,6 +72,11 @@
 
 ### Fixed
 
+- **Photo mode high up: a photo once you have been above 30 km shows the Earth again.** After a climb past 30 km,
+  photos taken between 25 and 30 km showed only a blue gradient, or a blue frame with a flat grey half-disc. The
+  scene (ground, horizon, limb, clouds, cities) was never rendered, so the frame fell back to a plain sky model in
+  every direction. The scene now renders at any height.
+
 - **City-lit clouds seen from orbit are no longer a grid of squares, and cities no longer shine through overcast.**
   From orbit at night the cloud layer over lit land was a blocky grid of soft squares tens of km wide (the city-light
   map's texels); the light under the cloud is now read through a smooth filter, with the same brightness. And from
