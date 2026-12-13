@@ -10112,6 +10112,14 @@ private:
     void buildPhotoFieldFrame(const UIInput &inp);         // the sensor's field as a thin frame on the eye view
     void photoPrefsLoad(const nlohmann::json &p, bool isPatch); // applySettingsJson: the "photo" block
     nlohmann::json photoPrefsJson() const;                 // buildSettingsJson: null = write no block
+    // ── Photo mode's target lookup (SatelliteSimPhotoTargets.cpp; photo-mode.md "Target lookup") ──
+    // The index (deep-sky objects, nebula fields, named stars) is built by the first search; photoTargets_ holds it
+    // and the popup's state. photoTargetName_ = the last go-to ("" = none): the settings' photo.target.
+    struct PhotoTargets;
+    std::shared_ptr<PhotoTargets> photoTargets_;
+    std::string photoTargetName_;
+    void buildPhotoTargetLookup(const UIInput &inp, UIRenderer &ui); // the Pointing group's Target row and its popup
+    harness::Status harnessPhotoTarget(harness::Active &a);         // `sensor target find|goto <text>`
     bool photoFrameShown() const;                          // the window shows a frame (panel or full screen): Esc is ours
     bool photoBackToSky();                                 // onKey's Esc: the frame put away (reopened from the window)
     // ── end photo mode's window ──

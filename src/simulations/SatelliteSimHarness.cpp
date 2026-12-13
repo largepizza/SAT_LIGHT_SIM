@@ -218,6 +218,7 @@ const char *kHelp =
     "audio [state [name]] | audio record <name> [seconds=] [bus=] [solo=<layer>[+<layer>]] | audio expect <layers> [absent=] | "
     "audio force <layer> <gain|off> | audio music [next|prev|pause|play|end] | audio tonality [wait]; "
     "kessler [state] | wait days=<d> [done] [maxs=] (fails at once when live computation cannot finish in budget; prebake_hit, world_hash, eta_s) | breakup | collide | poscheck [n=] [ev=] [pair=1 vmax=] [kind=explosion] (axes: vrel, pieces, dust) | savecache [out=] ...; "
+    "sensor target find <text>|goto <text> [force=1]|state (photo mode's target lookup: deep-sky objects, nebula fields, named stars, planets, Moon, Sun, comets); "
     "limit [cmd=<s>] (the stall guard: a command still pending past its budget fails; maxs=<s> on any command = its budget, 0 = none; "
     "default 120 s, own defaults: photo/video stop 600, path play/bulkexport/sweep 1800, cine play/export 3600, perf 30+0.5/frame); log <text>; quit";
 } // namespace

@@ -1190,6 +1190,57 @@ Sun -15 degrees, time paused. Measured 2026-12-12 (30 checks, all pass):
   row clipped by it lands on nothing (no error): the script's Sky content section runs at UI scale 0.85 (before, the
   Atmospheric extinction switch had been missed that way), and it switches the viewfinder with `set photo.viewfinder`.
 
+### Target lookup (`SatelliteSimPhotoTargets.cpp`, 2026-12-13, issue_20261213_014255)
+
+- **What it is.** The first row of the Pointing group: "Target <name or none>" and the magnifier
+  (PhotoTargetBtn:0). The magnifier opens the bottom bar's Look up panel. That is the user's design of 2026-12-02: an
+  entry box (PhotoTargetField) and a rightward arrow (PhotoTargetGo:0), where Enter or the arrow commits and a click
+  outside the panel drops the text and closes it (textEdit_.blurCancels). The window has the hits under the box,
+  live as the text changes (PhotoTargetHit:<i>, at most 8). Each hit shows its name, kind, magnitude and catalogue
+  size, and "alt N deg" or "below the horizon". The panel floats at zIndex 20, opaque (panelSolid at alpha 255; the
+  HUD panel's translucent black let the window's rows read through), under the magnifier and kept on screen. Its
+  footprint in the window is one call at the top of `grpPointing`, plus the `target` key at the ends of
+  applyPrefs / prefs.
+- **The index** (PhotoTargets::build) is made by the first search, never at start-up. It holds:
+  - the 3358 objects of dso_catalog.json (a nebula without V takes its `v_visual`, so M 42 has 4.0);
+  - the nebula fields of assets/dso/nebulae/manifest.json whose name no catalogue object carries (12 of 26). The
+    layer ids are not keys: "orion", "m16", "m8" would be exact names that outrank the objects;
+  - the 417 stars of the star catalogue with an IAU proper name.
+
+  Measured (RTX 3070 Ti machine, Release): 42-59 ms to build, 0.90 MB. Each search adds the bodies that move, as
+  the photo path sees them at the sim's time: the 6 planets (PlanetState::geoEci, as PlanetSource), the Moon
+  (topocentric: moonGeoEciAt minus the observer, as the satellites' light uses it), the Sun (sunDirEciAt), and the
+  comets in cometNow_ (headEnu through eci2enu).
+- **Search.** Keys are lower case, letters and digits only. "messier" / "caldwell" + digits read as m / c, and the
+  leading zeros of a number after a letter are dropped: "M 31" = "m31" = "M031", "ngc224" = "NGC 0224". Ranking: an
+  exact id or name, then the beginning of a name, then inside a name; brighter first within a rank (no magnitude
+  sorts last). Display names are the first proper name with the first designation, "Omega Centauri (NGC 5139)".
+- **Go-to** (PhotoTargets::gotoHit). A planet, the Moon and the Sun are resolved again at the moment of the go-to.
+  - The camera points in its tracking's own frame: a tripod gets az / alt, a tracking mount RA / Dec. Satellite-rate
+    tracking goes back to the mount's own, as lookHere.
+  - The frame locks through a `frame_locked` patch, photoPrefsLoad: applyPrefs re-marks the pointing, so followTick
+    holds it.
+  - The eye turns to the target (aimCameraAzEl), and the Target row shows its name until the pointing changes
+    (compared with what the go-to wrote).
+  - Refusals: a target at or below 0 deg altitude is not pointed at, and the panel says so in one line ("... is below
+    the horizon (alt -73 deg): the camera was not moved"); `force=1` points anyway, for the harness. A run that is
+    going holds the pointing, and the go-to says so.
+- **Harness.** `sensor target find|goto <text> [force=1]|state`. Note that `sensor` itself makes PhotoState: the
+  instrument table, nothing on the GPU.
+- **Checked (2026-12-13, RTX 3070 Ti, Release, user settings, Texas 30.83 N, 2040-12-08 03:00 UTC):**
+  - First hits, each at the catalogue's RA / Dec to 1e-5 deg: m31 / "M 31" / ngc224 / andromeda -> M 31; "omega cen"
+    -> NGC 5139; orion -> M 42, then Orion B, then the Orion field; jupiter -> Jupiter; moon -> Moon; m45 -> M 45.
+    A nonsense string, an empty one and spaces give 0 hits.
+  - `goto jupiter force=1`: RA / Dec equal the planet state's to 1e-6 deg, and the eye's `camera look sel` on
+    Jupiter agrees with the pointing's az / alt to 1e-5 deg. A tripod holds az / alt (M 45: 94.613 / 59.834 = RA / Dec
+    56.869 / 24.105), the sct8 RA / Dec, and the frame is locked after each go-to.
+  - The UI: Enter on m45 points; "jupiter" then a click outside leaves the pointing as it was, with the popup closed;
+    a click on Omega Cen (alt -73) leaves the pointing and keeps the popup open with the note.
+  - A 30 s sct8 exposure after `goto m31` has the brightest extended blob (8 x 8 block medians, half-maximum region)
+    at -0.01 % / +0.02 % of the frame's width / height from the centre.
+  - `ui_lowres.py` (view photo_target, "orion" typed) passes at the five sizes, after the hit names were made to wrap
+    (the 70-character Orion field name was cut by its clip), and photo_window.satcmd passes.
+
 ### The gate (`tools/harness/sensor_gate.py`)
 
 One launch, a fixed script, then measurements of the raw dumps against hand formulas in the tool (no shared code
