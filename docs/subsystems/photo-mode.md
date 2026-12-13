@@ -2038,6 +2038,20 @@ command `sensorscene` (`hdoc.py sensorscene`).
   variant into an R32G32B32A32_SFLOAT image at the swapchain extent each frame; `photoSceneFinish` reads it back and
   restores everything. **The eye's picture is wrong for those frames** (physical gains, the sensor's camera).
   Alpha = the surface's distance in metres where the ray ends on terrain or sea, else -(cloud transmittance).
+- **Neither render-scale controller may lower the scale while a render runs** (issue_20261213_014255 shots 2-3).
+  `recordPhotoScene` draws only at `renderScaleNow` 1, and two controllers set the scale every frame:
+  - The orbit render scale latches on above 30 km of eye height and off below 25 km (`updateOrbitRenderScale`). While
+    latched it capped `renderScaleNow` at 0.8 whatever `photoSceneBegin` set `renderScale` to.
+  - The dynamic resolution can step `renderScale` down mid-render.
+
+  A render under either never drew a frame. After 48 + 240 frames the exposure gave up ("failed (the model background
+  instead)") and the frame was the flat `sensor_bg` model: sky in every direction, no horizon, ground or limb. That
+  model below the horizon passes the raw clip in B and was drawn as a neutral grey half-disc.
+
+  Now `refreshRenderScaleNow` ignores the latch while `photoSceneBusy()` (the latch itself is kept, so the eye returns
+  to 0.8 after the render), and `updateDynamicResolution` stands still while a render runs. Reproduced: climbing to
+  31 km and back to 29.2 / 27.6 km, then exposing at the reporter's pose, gave the reporter's own levels (white 286,677
+  / 2,618,304 e- against their 286,672 / 2,642,454).
 - **Interface** (`SatelliteSim.h`, one block): `PhotoSceneRequest {azDeg, altDeg, rollDeg, fieldWDeg, fieldHDeg,
   preGain (0 = auto), flags, settleFrames = 48}`; `bool photoSceneBegin(rq, err)`; `bool photoSceneBusy()`;
   `bool photoSceneFinish(err)`; `bool photoSceneResample(outW, outH, fieldWDeg, fieldHDeg, std::vector<float>& rgba)`
@@ -2207,7 +2221,32 @@ command `sensorscene` (`hdoc.py sensorscene`).
   (three bands, 3000 x 2000) on the GPU and the same in staging for three frames, twice when there are two parts.
 - **Limits that show in a frame.** The render is at the window's resolution: `landscape` binned is 2.9 target
   pixels per render pixel at 1280 x 720 (2.3 at 1600 x 900), `widefield` binned at the zenith 5.4, and a ridge line
-  is the render's aliased edge, bilinearly enlarged (steps a pixel or two high). Smooth light has no PSF. Below
+  is the render's aliased edge, bilinearly enlarged (steps a pixel or two high). Smooth light has no PSF.
+  **A Reflect site's column is the background model's term, not the beams' light** (issue_20261213_005916, 43.49 N
+  92.67 E, 4.3 km, Sun -11.8, `landscape` az 138 alt 7):
+  - The tap adds `beamSkyRatio` (the stars' limit model: 16 azimuth sectors x (0.25 / (sin el + 0.25))^2) as image
+    light. It makes a band about 36 degrees wide from the horizon to the top of the frame: 14.5 x the sky beside it at
+    25 degrees up (2.36e-6 against 1.6e-7 u), peak 1.85e-5 u at the base.
+  - The beams' own light (the light volume's air, ground and clouds: `cv2.beam.z`, display Suns with the per-site
+    compression) is not in the physical gain set, so the tap's / G leaves it at the eye's look value / G (G = 1e5 at
+    Sun -12).
+  - The eye's column at the same pose is a compact glow at its base (20 x its sky) with no excess 25 degrees up.
+  - Measured by attribution (`sensorscene render` at that pose):
+    - With `bg=0` the band is gone: 0.48 x the sky beside it at 25 degrees, base peak 2.7e-7 u.
+    - With `bg=0 g=1` the light volume shows its own structure: a fan of shafts converging on the site, base peak
+      1.85e-2 (the eye's linear 1.9e-2), 39 x the sky at 25 degrees.
+    - At the auto G of 1e5 that light is 1e-5 of its display value.
+  - Open: a physical beam light (uncompressed irradiance x G in the sensor's set, the march's air term included)
+    would replace the model term in the image.
+
+  **Nothing in the sensor path moves light sideways but these** (measured 2026-12-13, issue_20261213_014255):
+  - the pupil PSF on points: an isolated 246,000 e- star has 2.4 % of its light past 2 px, 1.5 % past 5 px and
+    1.35 % past 20 px (its halo);
+  - the bilinear enlargement of the render;
+  - the display's box average.
+
+  There is no blooming, charge spill, veiling glare or ghosting: `photo::simulateFrame` clamps each pixel at its full
+  well. Below
   about half a degree of field a cloud is the march's dither grain. A street-level city frame shows the layout's
   flat roofs as lit quadrilaterals. The Moon's disc saturates a long exposure (0.08 to 0.12 u); the Sun's is not
   drawn. Twilight frames follow measured twilight within 0.5 mag at the zenith (sky-bodies.md "Twilight").
