@@ -308,6 +308,8 @@ void SatelliteSim::PhotoWin::reset(SatelliteSim &sim)
     P.setPsfMask(-1);
     P.setRoll(0.0);
     P.autoStretch = true;
+    P.stretchLinked = false;
+    neutralSkyLevels() = false;
     P.setBeta(50.0);
     C.settings = CameraSettings{};
     C.settings.saveSubs = false;
@@ -568,6 +570,8 @@ void SatelliteSim::PhotoWin::applyPrefs(SatelliteSim &sim, const nlohmann::json 
     flag("field_frame", fieldFrame);
     if (has("black") && has("white")) P.setStretch(p["black"].get<float>(), p["white"].get<float>());
     flag("stretch_auto", P.autoStretch);
+    flag("stretch_linked", P.stretchLinked);
+    if (p.contains("stretch_neutral") && p["stretch_neutral"].is_boolean()) neutralSkyLevels() = p["stretch_neutral"].get<bool>();
     if (has("beta")) P.setBeta(p["beta"].get<double>());
     flag("stars", P.wantStars);
     flag("planets", P.wantPlanets);
@@ -620,6 +624,8 @@ nlohmann::json SatelliteSim::PhotoWin::prefs(const SatelliteSim &sim) const
     j["iso"] = iso;
     j["field_frame"] = fieldFrame;
     j["stretch_auto"] = P.autoStretch;
+    j["stretch_linked"] = P.stretchLinked;
+    j["stretch_neutral"] = neutralSkyLevels().load();
     j["black"] = P.black[0];
     j["white"] = P.white[0];
     j["beta"] = P.beta;

@@ -359,7 +359,7 @@ void daylightBalance(const Instrument &inst, double wb[3])
     }
 }
 
-void colourLevels(const float med[3], const float span[3], const double wb[3], float black[3], float white[3])
+void colourLevels(const float med[3], const float span[3], const double wb[3], float black[3], float white[3], bool neutral)
 {
     double mMax = 0.0, sB = 0.0;
     for (int b = 0; b < 3; ++b)
@@ -372,7 +372,7 @@ void colourLevels(const float med[3], const float span[3], const double wb[3], f
         for (int b = 0; b < 3; ++b) black[b] = med[b], white[b] = med[b] + span[b];
         return;
     }
-    const double k = std::clamp(1.0 - kColourSkyShow * sB / mMax, 0.0, 1.0);
+    const double k = neutral ? 1.0 : std::clamp(1.0 - kColourSkyShow * sB / mMax, 0.0, 1.0);
     for (int b = 0; b < 3; ++b)
     {
         black[b] = (float)(k * med[b]);

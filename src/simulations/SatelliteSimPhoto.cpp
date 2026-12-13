@@ -223,7 +223,8 @@ void SatelliteSim::destroyPhoto(VkDevice device)
 }
 
 // ── Levels and state ──────────────────────────────────────────────────────────────────────────────────────────────
-// Black = each band's median (the sky sits at black), white = black + 4 x (the 99.9th percentile - black), at least
+// Black = each band's median (the sky sits at black; its darkest percent when the background varies by more than 10 x
+// its shot noise), white = black + 4 x (the 99.9th percentile - black), at least
 // 200 x sqrt(black) (200 sigma of the sky's shot noise): one saturated glint does not set the range. A colour frame then
 // keeps its sky's colour (photo::colourLevels). From the CPU copy (readTarget first).
 void SatelliteSim::PhotoState::autoLevels()
@@ -239,11 +240,16 @@ void SatelliteSim::PhotoState::autoLevels()
         if (s.empty()) continue;
         std::nth_element(s.begin(), s.begin() + s.size() / 2, s.end());
         const float med = s[s.size() / 2];
+        std::nth_element(s.begin(), s.begin() + s.size() / 100, s.end());
+        const float p01 = s[s.size() / 100];
         const size_t hi = std::min(s.size() - 1, (size_t)((double)s.size() * 0.999));
         std::nth_element(s.begin(), s.begin() + hi, s.end());
         const float p = s[hi];
-        black[b] = med;
-        white[b] = med + std::max({4.0f * (p - med), 200.0f * std::sqrt(std::max(med, 1.0f)), 1e-6f});
+        // A background that varies far beyond its shot noise (twilight, a lit horizon, the ground): black at the darkest
+        // percent, so the darker sky and what is on it are not below black (the camera's levelsOf does the same).
+        const float base = (med - p01) > 10.0f * std::sqrt(std::max(med, 1.0f)) ? p01 : med;
+        black[b] = base;
+        white[b] = base + std::max({4.0f * (p - base), 200.0f * std::sqrt(std::max(med, 1.0f)), 1e-6f});
     }
     if (bands() == 3)
     {
@@ -253,7 +259,7 @@ void SatelliteSim::PhotoState::autoLevels()
         const float span[3] = {white[0] - black[0], white[1] - black[1], white[2] - black[2]};
         double wb[3];
         photo::daylightBalance(cur(), wb);
-        photo::colourLevels(med, span, wb, black, white);
+        photo::colourLevels(med, span, wb, black, white, neutralSkyLevels().load());
     }
     if (bands() == 1)
     {
@@ -288,7 +294,7 @@ void SatelliteSim::PhotoState::liveLevels()
         const float span[3] = {white[0] - black[0], white[1] - black[1], white[2] - black[2]};
         double wb[3];
         photo::daylightBalance(cur(), wb);
-        photo::colourLevels(med, span, wb, black, white);
+        photo::colourLevels(med, span, wb, black, white, neutralSkyLevels().load());
     }
     levelsSetup = levelsKey();
 }

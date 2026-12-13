@@ -8,6 +8,8 @@ layout(push_constant) uniform PC
     vec4 black; // rgb = black point (electrons) per band, a = bands (1 or 3)
     vec4 scale; // rgb = 1 / (white - black) per band, a = asinh softening beta (0 = linear)
     vec4 tex;   // xy = the target's size (texels), zw = texels per framebuffer pixel (z < 0: a held frame, shown 1:1)
+    vec4 clip;  // x = a clipped raw sample's electrons; y = 1: alpha = the clipped weight (rgb premultiplied by 1 - it);
+                // z = 1: linked stretch (one asinh factor from the bands' mean), 0: each band its own curve
 } pc;
 layout(location = 0) out vec4 outColor;
 
@@ -26,23 +28,43 @@ void main()
         return;
     }
     vec2 uv = (f - pc.rect.xy) / (pc.rect.zw - pc.rect.xy);
-    vec3 e = vec3(0.0);
+    vec4 e = vec4(0.0);
     if (max(pc.tex.z, pc.tex.w) <= 1.0)
-        e = texelFetch(uSensor, ivec2(clamp(uv * pc.tex.xy, vec2(0.0), pc.tex.xy - 1.0)), 0).rgb;
+        e = texelFetch(uSensor, ivec2(clamp(uv * pc.tex.xy, vec2(0.0), pc.tex.xy - 1.0)), 0);
     else
     {
         // The mean over this pixel's footprint (a star one texel wide must not fall between taps).
         for (int j = 0; j < 4; ++j)
             for (int i = 0; i < 4; ++i)
-                e += textureLod(uSensor, uv + ((vec2(i, j) + 0.5) * 0.25 - 0.5) * pc.tex.zw / pc.tex.xy, 0.0).rgb;
+                e += textureLod(uSensor, uv + ((vec2(i, j) + 0.5) * 0.25 - 0.5) * pc.tex.zw / pc.tex.xy, 0.0);
         e *= 1.0 / 16.0;
     }
-    vec3 v = (e - pc.black.rgb) * pc.scale.rgb;
+    float a = pc.clip.y > 0.5 ? clamp(e.a, 0.0, 1.0) : 0.0;
+    vec3 v = (e.rgb - (1.0 - a) * pc.black.rgb) * pc.scale.rgb;
+    // A clipped raw sample is neutral at the brightest band's white-balanced clip level (a raw converter's highlight
+    // clip), not the hue of the bands that did not clip.
+    if (a > 0.0)
+    {
+        vec3 c = (vec3(pc.clip.x) - pc.black.rgb) * pc.scale.rgb;
+        v += a * vec3(max(c.r, max(c.g, c.b)));
+    }
     if (pc.black.a < 1.5)
         v = v.rrr;
     v = max(v, vec3(0.0));
-    if (pc.scale.a > 0.0)
-        v = log(pc.scale.a * v + sqrt(pc.scale.a * pc.scale.a * v * v + 1.0)) / log(pc.scale.a + sqrt(pc.scale.a * pc.scale.a + 1.0));
+    float beta = pc.scale.a, nb = log(beta + sqrt(beta * beta + 1.0));
+    if (pc.clip.z > 0.5)
+    {
+        // Linked (Lupton et al. 2004): one factor for the three bands from their mean, so hue and saturation follow
+        // the linear data; past white the pixel is scaled down by its largest band, keeping its hue.
+        float I = (v.r + v.g + v.b) / 3.0;
+        if (beta > 0.0)
+            v *= I > 1e-9 ? log(beta * I + sqrt(beta * beta * I * I + 1.0)) / (nb * I) : beta / nb;
+        float m = max(v.r, max(v.g, v.b));
+        if (m > 1.0)
+            v /= m;
+    }
+    else if (beta > 0.0)
+        v = log(beta * v + sqrt(beta * beta * v * v + 1.0)) / nb;
     v = clamp(v, 0.0, 1.0);
     // The stretch is the display value: undo the swapchain's sRGB encode so it lands as written.
     outColor = vec4(pow(v, vec3(2.2)), 1.0);

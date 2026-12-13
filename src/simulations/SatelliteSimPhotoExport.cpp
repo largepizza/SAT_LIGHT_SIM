@@ -344,8 +344,8 @@ bool registerOnto(const FrameMeta &ref, const FrameMeta &k, const float *in, flo
     return true;
 }
 
-// Auto levels of a camera image: black = the median, white = black + the larger of 4 x (99.9th percentile - black) and
-// 20 robust sigma. The noise is the floor (not 200 sqrt(black) as for the noise-free target), so a raw sub shows its
+// Auto levels of a camera image: black = the median (the darkest percent when the background varies by more than 10 x
+// its shot noise), white = black + the larger of 4 x (99.9th percentile - black) and 20 robust sigma. The noise is the floor (not 200 sqrt(black) as for the noise-free target), so a raw sub shows its
 // grain and a map that is zero almost everywhere (the rejected light) is not stretched into its rounding.
 void levelsOf(const float *p, size_t n, float &black, float &white)
 {
@@ -361,14 +361,20 @@ void levelsOf(const float *p, size_t n, float &black, float &white)
     }
     std::nth_element(s.begin(), s.begin() + s.size() / 2, s.end());
     const double med = s[s.size() / 2];
+    std::nth_element(s.begin(), s.begin() + s.size() / 100, s.end());
+    const double p01 = s[s.size() / 100];
     const size_t hi = std::min(s.size() - 1, (size_t)(0.999 * (double)s.size()));
     std::nth_element(s.begin(), s.begin() + hi, s.end());
     const double p999 = s[hi];
     for (float &v : s) v = (float)std::abs((double)v - med);
     std::nth_element(s.begin(), s.begin() + s.size() / 2, s.end());
     const double sigma = 1.4826 * s[s.size() / 2];
-    black = (float)med;
-    white = (float)(med + std::max({4.0 * (p999 - med), 20.0 * sigma, 1e-6}));
+    // A frame whose background varies far beyond its noise (twilight's gradient, a lit horizon, the ground) is black at
+    // its darkest percent, not its median: the median put the darker half of the sky, and every streak on it, below
+    // black (issue_20261212_193019), and a frame mostly at the clip level had black = white.
+    const double base = (med - p01) > 10.0 * std::sqrt(std::max(med, 1.0)) ? p01 : med;
+    black = (float)base;
+    white = (float)(base + std::max({4.0 * (p999 - base), 20.0 * sigma, 1e-6}));
 }
 
 nlohmann::json rectStats(const float *p, int W, int H, int x, int y, int w, int h)
@@ -410,6 +416,7 @@ struct Job
     int subsWanted = 1;
     int what = 0, x = 0, y = 0, w = 0, h = 0;
     double black = kNaN, white = kNaN, beta = 50.0;
+    bool linked = false;
 };
 
 struct Cam
@@ -447,6 +454,7 @@ struct Cam
     VkDescriptorSet descSet = VK_NULL_HANDLE;
     int gpuW = 0, gpuH = 0, gpuBands = 1, gpuSrc = 0;
     float gpuBlack[3] = {0, 0, 0}, gpuWhite[3] = {1, 1, 1};
+    float gpuClipE = 0.0f; // > 0: the image's alpha is the clipped weight (buildDisplay)
     uint64_t uploadedSerial = 0;
 
     // ── Shared (mu) ──
@@ -461,6 +469,7 @@ struct Cam
     std::vector<float> disp; // RGBA
     int dispW = 0, dispH = 0, dispBands = 1, dispSrc = 0;
     float dispBlack[3] = {0, 0, 0}, dispWhite[3] = {1, 1, 1};
+    float dispClipE = 0.0f;
     uint64_t dispSerial = 0;
     std::thread th;
 
@@ -515,6 +524,7 @@ struct Cam
     void runExport(nlohmann::json &res);
     void buildDisplay();
     bool source(int what, const float *&p, int &planes) const;
+    double clipE(int what) const;
     bool writeFile(const std::string &name, const photo::FitsImageView &v, const photo::FitsHeader &h);
     void fail(const std::string &m)
     {
@@ -573,6 +583,19 @@ bool Cam::source(int what, const float *&p, int &planes) const
     case 5: p = S.live.rejected().data(); return S.live.frames() > 0;
     default: return false;
     }
+}
+
+// The calibrated electrons a clipped raw sample reads in view `what`: (the ADU ceiling - pedestal) x gain - the mean
+// dark, the ceiling being the full well's code or the ADC's last, whichever is lower (photo::simulateFrame). 0 = none
+// (a mono image, the rejected-light maps). A colour pixel at it in any band is shown neutral (photo-mode.md
+// "Highlights": a raw converter's clip, not the hue of the bands that did not clip).
+double Cam::clipE(int what) const
+{
+    if (S.planes != 3 || S.metas.empty() || what == 3 || what == 5) return 0.0;
+    const FrameMeta &m = S.metas.back();
+    const photo::SensorParams &sp = m.sp;
+    const double ceil = std::min((double)((1u << sp.bitDepth) - 1u), std::floor(sp.biasAdu + sp.fullWellE / sp.gainEPerAdu + 0.5));
+    return std::max(0.0, (ceil - sp.biasAdu) * sp.gainEPerAdu - sp.darkEPerS * m.exposureS);
 }
 
 bool Cam::writeFile(const std::string &name, const photo::FitsImageView &v, const photo::FitsHeader &h)
@@ -818,16 +841,41 @@ void Cam::buildDisplay()
     const int dw = std::max(1, S.w / k), dh = std::max(1, S.h / k);
     std::vector<float> out((size_t)dw * dh * 4, 0.0f);
     const size_t n = (size_t)S.w * S.h;
+    // With a clip level, a second image: each band x (1 - its clipped weight), the weight's mean in alpha (sensor_view.frag
+    // puts the clipped share at the neutral clip level, under whatever levels it is given).
+    const double cE = clipE(what);
+    std::vector<float> clipOut(cE > 0.0 ? out.size() : 0, 0.0f);
     parallelRows(dh, workerThreads(), [&](int y0, int y1) {
         for (int y = y0; y < y1; ++y)
             for (int x = 0; x < dw; ++x)
-                for (int b = 0; b < planes; ++b)
+            {
+                double sum[3] = {0, 0, 0}, kept[3] = {0, 0, 0}, wSum = 0.0;
+                for (int j = 0; j < k; ++j)
+                    for (int i = 0; i < k; ++i)
+                    {
+                        const size_t o = (size_t)(y * k + j) * S.w + (size_t)(x * k + i);
+                        double mx = -1e300;
+                        for (int b = 0; b < planes; ++b)
+                        {
+                            sum[b] += p[(size_t)b * n + o];
+                            mx = std::max(mx, (double)p[(size_t)b * n + o]);
+                        }
+                        if (cE > 0.0)
+                        {
+                            const double wc = clipWeight(mx, cE);
+                            wSum += wc;
+                            for (int b = 0; b < planes; ++b) kept[b] += (1.0 - wc) * p[(size_t)b * n + o];
+                        }
+                    }
+                const size_t d = ((size_t)y * dw + x) * 4;
+                const double inv = 1.0 / (double)(k * k);
+                for (int b = 0; b < planes; ++b) out[d + (size_t)b] = (float)(sum[b] * inv);
+                if (cE > 0.0)
                 {
-                    double sum = 0.0;
-                    for (int j = 0; j < k; ++j)
-                        for (int i = 0; i < k; ++i) sum += p[(size_t)b * n + (size_t)(y * k + j) * S.w + (size_t)(x * k + i)];
-                    out[((size_t)y * dw + x) * 4 + (size_t)b] = (float)(sum / (double)(k * k));
+                    for (int b = 0; b < planes; ++b) clipOut[d + (size_t)b] = (float)(kept[b] * inv);
+                    clipOut[d + 3] = (float)(wSum * inv);
                 }
+            }
     });
     float bl[3] = {0, 0, 0}, wh[3] = {1, 1, 1};
     std::vector<float> plane((size_t)dw * dh);
@@ -844,7 +892,7 @@ void Cam::buildDisplay()
         const float sp[3] = {wh[0] - bl[0], wh[1] - bl[1], wh[2] - bl[2]};
         double wb[3];
         photo::daylightBalance(S.ref.inst, wb);
-        photo::colourLevels(med, sp, wb, bl, wh);
+        photo::colourLevels(med, sp, wb, bl, wh, neutralSkyLevels().load());
     }
     else
     {
@@ -853,8 +901,9 @@ void Cam::buildDisplay()
         for (int b = 0; b < planes; ++b) wh[b] = bl[b] + span;
     }
     std::lock_guard<std::mutex> lk(mu);
-    disp = std::move(out);
+    disp = cE > 0.0 ? std::move(clipOut) : std::move(out); // (the levels are the plain image's)
     dispW = dw, dispH = dh, dispBands = planes, dispSrc = what;
+    dispClipE = (float)cE;
     for (int b = 0; b < 3; ++b) dispBlack[b] = bl[b], dispWhite[b] = wh[b];
     ++dispSerial;
 }
@@ -938,7 +987,7 @@ void Cam::run(Job &j, nlohmann::json &res)
             const float sp[3] = {wh[0] - bl[0], wh[1] - bl[1], wh[2] - bl[2]};
             double wb[3];
             photo::daylightBalance(S.ref.inst, wb);
-            photo::colourLevels(med, sp, wb, bl, wh);
+            photo::colourLevels(med, sp, wb, bl, wh, neutralSkyLevels().load());
         }
         for (int b = 0; b < planes; ++b)
         {
@@ -946,21 +995,32 @@ void Cam::run(Job &j, nlohmann::json &res)
             if (std::isfinite(j.white)) wh[b] = (float)j.white;
         }
         std::vector<uint8_t> out(n * 3);
+        const double cE = clipE(j.what);
+        double cL = 0.0; // the neutral level a clipped pixel takes: the brightest band's clip level, in display units
+        for (int b = 0; b < planes && cE > 0.0; ++b) cL = std::max(cL, (cE - bl[b]) / std::max((double)wh[b] - bl[b], 1e-12));
         parallelRows(S.h, workerThreads(), [&](int y0, int y1) {
             for (size_t i = (size_t)y0 * S.w; i < (size_t)y1 * S.w; ++i)
+            {
+                double v[3], mx = -1e300;
                 for (int ch = 0; ch < 3; ++ch)
                 {
                     const int b = planes == 3 ? ch : 0;
-                    const double v = ((double)p[(size_t)b * n + i] - bl[b]) / std::max((double)wh[b] - bl[b], 1e-12);
-                    out[i * 3 + (size_t)ch] = (uint8_t)std::lround(255.0 * asinhStretch(v, j.beta));
+                    v[ch] = ((double)p[(size_t)b * n + i] - bl[b]) / std::max((double)wh[b] - bl[b], 1e-12);
+                    mx = std::max(mx, (double)p[(size_t)b * n + i]);
                 }
+                const double wc = clipWeight(mx, cE);
+                for (int ch = 0; ch < 3; ++ch) v[ch] = (1.0 - wc) * v[ch] + wc * cL;
+                displayStretch(v, j.beta, j.linked);
+                for (int ch = 0; ch < 3; ++ch) out[i * 3 + (size_t)ch] = (uint8_t)std::lround(255.0 * v[ch]);
+            }
         });
         stbi_write_png_compression_level = 4;
         if (!stbi_write_png(j.path.c_str(), S.w, S.h, 3, out.data(), S.w * 3)) res["error"] = "cannot write " + j.path;
         res["what"] = viewName(j.what);
         res["width"] = S.w, res["height"] = S.h;
         res["stretch"] = {{"black", {bl[0], planes == 3 ? bl[1] : bl[0], planes == 3 ? bl[2] : bl[0]}},
-                          {"white", {wh[0], planes == 3 ? wh[1] : wh[0], planes == 3 ? wh[2] : wh[0]}}, {"beta", j.beta}};
+                          {"white", {wh[0], planes == 3 ? wh[1] : wh[0], planes == 3 ? wh[2] : wh[0]}}, {"beta", j.beta},
+                          {"linked", j.linked}, {"clip_e", cE}};
         break;
     }
     case Job::Bench: {
@@ -1067,11 +1127,11 @@ uint64_t Camera::requestStats(CameraView what, int x, int y, int w, int h)
     j.what = (int)what, j.x = x, j.y = y, j.w = w, j.h = h;
     return cam().post(std::move(j), true);
 }
-uint64_t Camera::requestPng(CameraView what, const std::string &path, double black, double white, double beta)
+uint64_t Camera::requestPng(CameraView what, const std::string &path, double black, double white, double beta, bool linked)
 {
     Job j;
     j.kind = Job::Png;
-    j.what = (int)what, j.path = path, j.black = black, j.white = white, j.beta = beta;
+    j.what = (int)what, j.path = path, j.black = black, j.white = white, j.beta = beta, j.linked = linked;
     return cam().post(std::move(j), true);
 }
 uint64_t Camera::requestBench(int w, int h, const std::string &path)
@@ -1133,6 +1193,8 @@ void satphoto::cameraViewOverride(SensorViewPC &pc, VkDescriptorSet &set, bool a
     const float rw = std::max(pc.rect.z - pc.rect.x, 1.0f), rh = std::max(pc.rect.w - pc.rect.y, 1.0f);
     pc.tex = glm::vec4((float)C.gpuW, (float)C.gpuH, (float)C.gpuW / rw, (float)C.gpuH / rh);
     pc.black.a = (float)C.gpuBands;
+    pc.clip.x = C.gpuClipE;
+    pc.clip.y = C.gpuClipE > 0.0f ? 1.0f : 0.0f;
     if (autoLevels)
         for (int b = 0; b < 3; ++b)
         {
@@ -1178,7 +1240,7 @@ void uploadDisplay(Cam &C, VulkanContext &ctx)
         if (C.dispSerial == C.uploadedSerial || C.disp.empty()) return;
         px.swap(C.disp);
         w = C.dispW, h = C.dispH;
-        C.gpuBands = C.dispBands, C.gpuSrc = C.dispSrc;
+        C.gpuBands = C.dispBands, C.gpuSrc = C.dispSrc, C.gpuClipE = C.dispClipE;
         for (int b = 0; b < 3; ++b) C.gpuBlack[b] = C.dispBlack[b], C.gpuWhite[b] = C.dispWhite[b];
         C.uploadedSerial = C.dispSerial;
     }
@@ -1656,7 +1718,7 @@ harness::Status SatelliteSim::harnessSensorCam(harness::Active &a)
         const std::string name = safe(c.str("file", std::string("camera_") + viewName(v)));
         std::error_code ec;
         std::filesystem::create_directories(capDir, ec);
-        const Status st = job([&] { return K.requestPng((CameraView)v, capDir + name + ".png", c.num("black", kNaN), c.num("white", kNaN), c.num("beta", P.beta)); });
+        const Status st = job([&] { return K.requestPng((CameraView)v, capDir + name + ".png", c.num("black", kNaN), c.num("white", kNaN), c.num("beta", P.beta), c.has("linked") ? c.flag("linked", true) : P.stretchLinked); });
         if (st == Status::Done) r["file"] = "captures/" + name + ".png";
         return st;
     }
