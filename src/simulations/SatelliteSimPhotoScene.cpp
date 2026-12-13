@@ -404,6 +404,16 @@ void SatelliteSim::photoSceneApplyGains(GpuCloudParams &cp)
     cp.darkSkyTwilightMag0 = 1000.0f;
     cp.darkSkyTwilightEndDeg = 1.0e9f;
     cp.darkSkyTwilightAniso = 0.0f;
+    // The far city lights (SatelliteSimPhotoCity.cpp): when the exposure this render is for draws them as points, the
+    // ground hands ALL of its glitter to them past the sprites' start footprint (the eye keeps a share, a display choice:
+    // a point's display saturates), out to their reach, with the eye's fade over its height. Else the eye's values stand.
+    float a = 0.0f;
+    if (photoCityHandOff(a))
+    {
+        cp.cityParams.y = 1.0f - a;
+        cp.cityParams.z = a > 0.0f ? 64.0f * float(1 << (kCitySpriteLevels - 1)) * 250.0f : 0.0f;
+        cp.cityParams.w = citySpriteStartFootM;
+    }
 }
 
 // The Sun / sky table's pre-gain (cloud_v2_sunlut.comp, cloud.cityGlowTint.w): G while a physical render runs, else 1. The

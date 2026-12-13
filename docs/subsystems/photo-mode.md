@@ -406,6 +406,12 @@ Part of the subsystem notes (`docs/subsystems/`, map in `AGENTS.md` §4). Do not
   **equatorial** tracking (under fixed tracking the sidereal rate adds vectorially).
 - The **truth list** (`sensor sats`): per satellite the entry / exit pixel and time (clipped to the target),
   the expected electrons inside it, the mean magnitude, rate and range.
+- **A "striped" wide streak is a formation, not the sweep** (checked 2026-12-12, issue_20261212_174412 shot 6, landscape
+  bin 2, 1 s fixed): the 30 x 14 px object with 4-5 stripes along it is ten SpaceX Starmind X-ring satellites
+  (`cluster_size` 10 on a 1.5 km ring, data/constellations.json; consecutive ids 1403937-1403946, V 1.22-1.24 each),
+  2-5 px apart at 380-750 km, each its own 1-px streak (`sensor sats n=400`, x 728-740). A single bright streak of the
+  same frame (Reflect Orbital, 148k e- in R, 14 px long) sums to 9,700 e- per column within 0.6 % along its length:
+  the swept stamps are smooth.
 
 ### Sky background (`sensor_bg.vert` / `.frag`)
 
@@ -2032,6 +2038,53 @@ command `sensorscene` (`hdoc.py sensorscene`).
 - **Control** (seam 4, plain fields of `PhotoState`): `wantScene`, `sceneMilkyWay`, `sceneZodiacal`, `sceneOcclude`,
   `sceneSplit` (-1 auto, 0, 1), `sceneSettleFrames`, `sceneMaxAgeS`; read-outs `sceneJson()` (`sensor state` ->
   `scene`), `scenePending()` (a render is running: show "rendering the scene"), `sceneOwnsSky()`.
+
+### City lights as points (`SatelliteSimPhotoCity.cpp`, `city_sprites.comp -DCITY_SENSOR`; 2026-12-12)
+
+- **Why.** The eye draws far city lights as point sprites (`city_sprites.comp`, terrain.md "City light sprites"); the
+  scene render holds only the ground's glitter, which at the horizon is far under a render pixel. A town on the
+  horizon (issue_20261212_174412 shot 4: Huntsville from 24 km, landscape, tripod, 1 s) was a faint stepped line in
+  the frame. And the render's ground kept the eye's 0.6 share of the glitter where the eye's sprites draw
+  (`city_sprite_ground`), so 40 % of that light was nowhere in a frame.
+- **The same lattice.** `city_sprites_sensor.comp.spv` is `city_sprites.comp` with `-DCITY_SENSOR`: the same levels,
+  cells, occupancy (0.6 x dens01), terrain limit, water and pad tests, and the same hand-off footprint
+  (`city_sprite_start_footprint_m` at the RENDER's pixel, `sceneGroundPixAng` = fovY / its height; levels inside
+  1.5 x the start range skipped, as the eye). It binds the eye's own sprite set as set 0 and writes one 32-byte record
+  per light into its own buffer (set 1, at most 262,144): ENU direction, range, `lum x cellM^2 x w / (0.6 dens01) x
+  fade` (w = the light's lognormal weight over its mean sinh(1.3) / 1.3, so the points carry the map's light per
+  area; fade = the level cross-fade x the footprint hand-off), the slant air path, a lamp draw, the lamp's height.
+  One dispatch per exposure at its first batch (`CitySource::recordBatch`), read back a frame cycle later
+  (`collect`, `pending` until then); batches that came first wait in a backlog and are drawn then.
+- **The light.** flux (u sr) = record x `kCityU` (1.25e-5 u per night-map unit: sat_sky.frag `kSensorCityU`) / range^2
+  x exp(-air / 40 km) x the night (1 - smoothstep(-0.105, 0.02, sin Sun elevation): the ground's 1 - twilightFrac) x
+  the eye's fade with height (gone by 150 km) x what the render's terrain lets through (`sceneGroundVisible`: the
+  farthest surface of the 3 x 3 render pixels round the light against its range, soft over 0.92..1, as
+  sat_point.vert's sprite test; a sky pixel among them lets it through). Band b: `pointElectronsPerSec(1.075 -
+  2.5 log10(flux x arcsec^2/sr), b)` x the Sun's band factor x the lamp's daylight-balanced colour. The lamp is drawn
+  per light from the place's mix (`lampMixAt` at the observer, as the skyglow) by its share of the light
+  (`photo::cityLampShares`), its colour seen directly (`photo::cityLampRgb`: cityGlowRgb's lamps without the air's
+  scatter). Each light is a ground-fixed point source through `pushInst` (one splat per batch when it stays put,
+  else one segment per sub-step), so it takes the PSF's tiers like a star.
+- **No double count.** While the render runs for an exposure that draws them (`photoCityHandOff`,
+  `photoSceneApplyGains`) its `cityParams` are y = 1 - the height fade (the ground keeps NONE of its glitter where
+  the points take over), z = the sprites' reach, w = the start footprint, whatever the eye's sprite gain: the
+  points and the ground split the same `smoothstep` of the same footprint. The pools of lamp light on the ground
+  stay in the render. A standalone `sensorscene render` keeps the eye's values.
+- **Isotropic lamps.** A light keeps its intensity seen from the side (the eye's sprites, 1/r^2 with no cosine); the
+  render's glitter is a Lambertian surface (its radiance is the map's, so its light falls with the view's cosine).
+  Seen from above the two carry the same light; toward the horizon the points carry more, which is what a lamp
+  does. Not modelled: cloud and fog in front of a light (the render's alpha holds the surface's distance, not the
+  cloud in front), lamp shielding, twinkle.
+- Only with the scene in the exposure (`scene=1`, `bg=1`, `sky=model`), at night, with "City street lights" on,
+  not under Potato. `sensor set city=0` is the A/B (the render then keeps the eye's share). `sensor state` -> `city`:
+  `status`, `records`, `overflow`, `lights`, `behind_terrain`, `partly_hidden`, `levels`, `render_rad_per_px`,
+  `start_range_m`, `nearest_m`, `night`, `altitude_share`, `brightest_mag`, `e_per_s_all`, `instances`.
+- Measured (shot 4's scene, 14 mm landscape, binned 3000 x 2000, 1 s, tripod): 15,758 records over 7 levels (no
+  overflow), start range 823 m at the render's 2.0 mrad pixel, 13,795 lights after the terrain (1,963 behind it),
+  31 of them in the field, the nearest 6.1 km, the brightest V -5.4 (a whole level-3+ cell at its range, as the eye's
+  sprite). The town is a row of PSF-stamped points (rows 1672-1676, x 2329-2437, up to 6.4e6 e- in a pixel) where
+  `city=0` has one dim smear; the frame gains 3.8e7 e- in band 0 (2.3 %), the 300 rows round the horizon 31 %. An
+  equatorial 10 s frame draws them as 1,600 trail segments. The scene gate passes unchanged.
 
 ### What an exposure's light adds up to (`SatelliteSimPhotoStarlight.cpp`, `tools/harness/sensor_light_gate.py`; 2026-12-12)
 

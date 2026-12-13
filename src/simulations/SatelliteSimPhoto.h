@@ -637,6 +637,26 @@ struct SatelliteSim::PhotoState
     glm::dmat3 sceneMaskAt(double t) const;                                   // for sceneTransmitM: one per time
     double sceneTransmitM(const glm::dmat3 &mask, const glm::dvec3 &dirEci, int *cls = nullptr) const; // thread-safe
     void sceneCount(uint64_t occluded, uint64_t dimmed, uint64_t hazed) const; // add to sceneTransmit's counts
+    // For the city lights (SatelliteSimPhotoCity.cpp): the render this exposure uses is being drawn now (its cityParams
+    // hand the ground's glitter to the points); its radians per pixel (sat_sky.frag pixAngle; 0 = no render in the
+    // exposure); and what its terrain lets through toward a light at an ENU direction and range: 1 when the farthest
+    // surface of the 3 x 3 render pixels round it is past 0.92..1 of the range (soft), as the eye's sprite depth test.
+    bool sceneRenderingForExposure() const;
+    double sceneGroundPixAng() const;
+    double sceneGroundVisible(const glm::dvec3 &enuDir, double rangeM) const;
+    // ── City lights as points (SatelliteSimPhotoCity.cpp; photo-mode.md "City lights as points") ──
+    // The eye's far city lights are point sprites (city_sprites.comp); an exposure draws the same lattice
+    // (city_sprites_sensor.comp.spv) as point sources with the PSF, in electrons, where the scene render's ground glitter
+    // hands them its light. Only with the scene in the exposure. `sensor set city=0|1` (wantCity).
+    struct City;
+    std::shared_ptr<City> city;
+    bool wantCity = true;
+    void cityBegin(SatelliteSim &sim);                    // begin(): this exposure wants the lights (or not)
+    bool cityWanted(const SatelliteSim &sim) const;       // wantCity, the scene wanted, the city lights on, night
+    void cityDestroy(VkDevice device, VulkanContext *ctx);
+    nlohmann::json cityJson() const;                      // `sensor state` -> "city"
+    static void registerCitySources();                    // the provider, after the nebulae's
+    struct CitySource;
     nlohmann::json sceneJson() const;                        // `sensor state` -> "scene"
     // ── The starlight this exposure does not draw as stars (SatelliteSimPhotoStarlight.cpp; photo-mode.md "What an
     // exposure's light adds up to") ── The Milky Way's diffuse light = Gaia's counts (star_counts.bin) less the stars

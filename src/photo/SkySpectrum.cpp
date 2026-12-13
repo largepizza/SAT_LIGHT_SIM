@@ -274,6 +274,44 @@ void cityGlowRgb(const LampMix &mix, double rgb[3])
     for (int b = 0; b < 3; ++b) rgb[b] = y > 0.0 ? rgb[b] / y : 1.0;
 }
 
+void cityLampRgb(int lamp, double rgb[3])
+{
+    // A lamp seen directly (no scatter()): the same basis as cityGlowRgb's, worked out once.
+    static const char *kRgb[3] = {"R", "G", "B"};
+    struct Basis
+    {
+        double c[4][3];
+        Basis()
+        {
+            double (*const lamps[4])(double) = {lampHps, lampLedWarm, lampLedCool, planck4200};
+            for (int j = 0; j < 4; ++j)
+            {
+                const Spec one = onGrid(lamps[j]);
+                const double v = signal(one, "V", false);
+                double y = 0.0;
+                for (int b = 0; b < 3; ++b)
+                {
+                    c[j][b] = signal(one, kRgb[b], true) / v / reference(kRgb[b], true) / std::max(solarBandFactor(kRgb[b], true), 1e-12);
+                    y += (b == 0 ? 0.2126 : b == 1 ? 0.7152 : 0.0722) * c[j][b];
+                }
+                for (int b = 0; b < 3; ++b) c[j][b] = y > 0.0 ? c[j][b] / y : 1.0;
+            }
+        }
+    };
+    static const Basis B;
+    const int j = std::clamp(lamp, 0, 3);
+    for (int b = 0; b < 3; ++b) rgb[b] = B.c[j][b];
+}
+
+void cityLampShares(const LampMix &mix, double w[4])
+{
+    const double wS = 0.85 * (1.0 - mix.cool);
+    w[0] = 1.0 - mix.led;
+    w[1] = mix.led * wS;
+    w[2] = mix.led * (0.85 - wS);
+    w[3] = mix.led * 0.15;
+}
+
 void skyTermRgb(int term, double rgb[3])
 {
     if (term == kSkyCity) { cityGlowRgb(LampMix{}, rgb); return; }
