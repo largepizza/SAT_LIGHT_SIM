@@ -2315,7 +2315,8 @@ struct SatOrbitPC
     glm::vec3 obsECI;             // observer ECI position (meters) — offset 64
     uint32_t satCount;            // total satellite count — offset 76
     uint32_t padMask0;            // offset 80 (was highlightMask: GpuSatTypeHeader::constHighlight since 2026-10-20)
-    uint32_t padMask1;            // offset 84 (was enabledMask: GpuSatTypeHeader::constEnabled)
+    float gateClusterRad;         // offset 84: formationGateRad() - the sky angle (rad) a formation must span to read as
+                                  // separate points to the eye (sat_orbit.comp gateF). Was padMask1 (enabledMask).
     float simDt;                  // simulated seconds this frame — offset 88
     float elevCutoff;             // sin(Earth-limb angle) — horizon cull threshold (≤ -0.01) — offset 92
     float beamGain;               // Reflect-Orbital ground-beam intensity multiplier — offset 96
@@ -8392,6 +8393,14 @@ private:
     float satAdaptFrameLum = 0.0f;   // the same light / the whole frame (harness: the rule before 2026-12-10)
     float satAdaptFrameMag = 0.0f;   // above the air: the frame's own displayed luminance's share (harness)
     float formationMergeStrength = 1.0f; // "Merge unresolved formations" (photometry.formation_merge)
+    // The naked-eye gate's cluster rule (sat_orbit.comp gateF, 2026-12-12, issue_20261212_223232): a formation reads as
+    // ONE point to the eye while it spans its summation diameter (Ricco's area), as separate points past 3x that. The
+    // diameter follows the adaptation: 3' where the cones set the limit (the darkest direction brighter than 17.3
+    // mag/arcsec^2: twilight, a city, the Moon; the fovea's few arcmin), 8' under a dark sky (the rods pool wider;
+    // 8' = 2 px at the reference view, fov 70 at 1080 px, where the screen rule it replaces had it), linear in the
+    // sky's magnitude between 17.3 and 19.3. updateStars sets it; through a zoom the cluster is M x wider.
+    float formationGateArcmin = 8.0f;
+    float formationGateRad() const { return glm::radians(formationGateArcmin / 60.0f) / zoomMagnification(); }
     float satDisplayGainMag() const { return exposureGainMag() - satAdaptMag; }
     // sat_orbit.comp's formation merge for one member (the GPU-parity check): flux factor.
     double formationMergeFactor(const SatOrbit &o, int satIdx, double rangeM) const;

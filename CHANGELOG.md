@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Changed
+
+- **The naked eye now sees a satellite formation as one point only when it is small enough to blur together.** A
+  tight group of satellites (a Starmind ring) was judged against the naked-eye limit as one point whenever it fit in a
+  few screen pixels, so how many rings showed depended on the window size and the field of view. It is now judged by
+  the eye's own resolution: in twilight a ring more than a few arcminutes wide is seen as its separate satellites, each
+  measured against the limit. Zoomed views show fewer faint rings in twilight; the night is unchanged at the default
+  field of view.
+
 ### Added
 
 - **Photo mode: the camera follows your view until you lock the frame.** With the photo window open the camera points

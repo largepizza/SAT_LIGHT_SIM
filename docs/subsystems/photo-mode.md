@@ -883,6 +883,15 @@ What turns a finished exposure (noise-free electrons) into what a camera records
   of the sky's light (sky ~20k e- per px); the Starmind swarm the eye shows (V 3-6) is 0.1-0.5 %. In the window's
   panel the 4096-px frame is averaged ~7x per screen pixel, which takes a 1-px streak's contrast down as much; the
   full-resolution frame (`sensor cam png`) shows the bright ones as faint lines.
+- **Twilight clouds against the eye's** (issue_20261212_222835, 40.23 N 94.03 W, Sun -5.25, `landscape` az 116.5
+  alt 23, `sensorscene render` both gain sets, the physical render's alpha as the mask): sky / cloud / terrain medians,
+  physical 4.06e-5 / 2.37e-4 / 2.53e-5 u (cloud : sky 5.8), eye gains 5.06e-4 / 8.53e-4 / 2.49e-4 (1.7). The eye's air is
+  4 x the u scale (its variants keep the old balance, sky-bodies.md "Twilight" item 1): x 4 its ratio is 6.7, the
+  physical one within 15 %. Clouds below the shadow (no cloud under 15 km is Sun-lit past -4 deg) facing the observer
+  are lit by the bright western twilight. In a 1 s ISO 100 f/1.8 frame they reach 1.3e5 to 2.7e5 e- in R against the
+  landscape sensor's 95,000 e- full well (the R p90 1.26e5 e-): the flat, posterised grey is the camera's clipping,
+  drawn neutral; the noise-free electrons are smooth. The physical sky there, 11.46 mag/arcsec^2 at 23 deg up, matches
+  `stars skymag` (11.49).
 - **Files**: `<user data>/exports/photo/<sim UTC stamp of the first sub>[_n]/` holds `sub_NNNN.fits` (BITPIX 16,
   BZERO 32768, ADU; `BAYERPAT` as stored bottom-up, GBRG for an even height), `stack_sigclip.fits` / `stack_mean.fits`
   / `stack_live.fits` and `rejected.fits` (BITPIX -32, electrons; three planes for colour) and `truth.json`

@@ -3477,6 +3477,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
     orbitPc.obsECI = obsECI;
     orbitPc.satCount = poolIdx0() + kPoolGpu; // the roster, the launch records, then the Kessler pool
     orbitPc.simDt = simDt;
+    orbitPc.gateClusterRad = formationGateRad(); // the naked-eye gate's cluster rule (sat_orbit.comp gateF)
     // Horizon cull threshold: open up to Earth limb for elevated observers.
     // limbSin = -sqrt(1 - (R_EARTH/obsR)²); always clamped to at most -0.01.
     {
@@ -17987,6 +17988,8 @@ void SatelliteSim::updateStars()
     // The darkest direction this frame: the zenith's city glow (the skyglow only brightens toward the horizon).
     const float Lmin = Lp * (1.0f + skyglowRatioAt(0.0f, 1.0f)) + twL0 + Lmoon + LbeamZen;
     const float IlimMin = ilimOf(Lmin, twL0);
+    // The eye's summation diameter for a formation's gate (formationGateArcmin): the cones' few arcmin in a bright sky.
+    formationGateArcmin = 3.0f + 5.0f * glm::clamp((-2.5f * log10f(std::max(Lmin, 1e-30f)) - 17.3f) / 2.0f, 0.0f, 1.0f);
     const float twZenL = twL0 * exp2f(kPsfK * twLive * darkSkyTwilightAniso * (0.5f + 0.5f * sunEnu.z));
     starNelmZenith = -2.5f * log10f(ilimOf(Lp * (1.0f + skyglowRatioAt(0.0f, 1.0f)) + twZenL + Lmoon + LbeamZen, twZenL));
     // Under a dark sky the faint stars are drawn as if the point style's limit were starDarkExtraMag fainter
