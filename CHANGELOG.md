@@ -51,6 +51,12 @@
 
 ### Fixed
 
+- **Photo mode: no red / teal split and no grain in night frames.** A deep-sky frame under a thin cloud (M31 from
+  Huntsville in evening twilight) was split by a sharp edge into a dark-red and a teal half, with a coarse grain
+  that a stack smeared into streaks along the rows. The haze layer in the scene's render was lit a second time by
+  the sky's light, the reddened light of a Sun 12 degrees down, noisy pixel to pixel. By night the haze now takes no
+  sky light in an exposure (the sensor's own sky background already holds it): the render's grain fell from 30 % to
+  0.4 % of the sky's level, and the frame and its stack are clean.
 - **Photo mode: the night sky has its real colours.** The sensor drew every part of the sky background (the natural
   sky, a city's skyglow, twilight, moonlight) in one white. Each now has its own spectrum: the natural sky's green,
   sodium and red airglow lines and its zodiacal light make it warm; a city's skyglow takes the place's mix of sodium

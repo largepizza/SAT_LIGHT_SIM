@@ -375,6 +375,9 @@ void SatelliteSim::photoSceneApplyGains(GpuCloudParams &cp)
     cp.taaJitter.x = cp.taaJitter.y = cp.taaJitter.z = 0.0f; // no jitter, no orbit grade (w: the Sun's radius, kept)
     photoSceneSkyTint(cp.sensorSkyTint); // the background's colour per term in the instrument's bands
     if (S.rq.flags & kPhotoSceneEyeGains) return;
+    // The march's marker for the physical gain set (cloud_v2_march.comp: the fog and dust take no sky light by night,
+    // the sensor's background holds it). 0 in the eye's frames (the CloudParams fill starts from zero).
+    cp.sensorSkyTint[0].w = 2.0f;
     const float G = S.G;
     cp.moonGain = kMoonOverSun * G;
     cp.terrainErosion.z = kNightSkyOfFullMoon;
