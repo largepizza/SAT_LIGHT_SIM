@@ -710,10 +710,41 @@ void VulkanContext::createDevice()
                 }
                 break;
             }
+        // Optional: pageable device-local memory (VulkanContext.h pageableMemoryEnabled). Needs both extensions and
+        // both features.
+        bool hasPrio = false, hasPageable = false;
+        for (auto &e : exts)
+        {
+            hasPrio |= strcmp(e.extensionName, VK_EXT_MEMORY_PRIORITY_EXTENSION_NAME) == 0;
+            hasPageable |= strcmp(e.extensionName, VK_EXT_PAGEABLE_DEVICE_LOCAL_MEMORY_EXTENSION_NAME) == 0;
+        }
+        const char *noPageable = std::getenv("SATLIGHT_NO_PAGEABLE_VRAM");
+        if (hasPrio && hasPageable && !(noPageable && noPageable[0] == '1'))
+        {
+            VkPhysicalDevicePageableDeviceLocalMemoryFeaturesEXT pg{
+                VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PAGEABLE_DEVICE_LOCAL_MEMORY_FEATURES_EXT};
+            VkPhysicalDeviceMemoryPriorityFeaturesEXT mp{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PRIORITY_FEATURES_EXT};
+            mp.pNext = &pg;
+            VkPhysicalDeviceFeatures2 f2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+            f2.pNext = &mp;
+            vkGetPhysicalDeviceFeatures2(physicalDevice, &f2);
+            if (mp.memoryPriority && pg.pageableDeviceLocalMemory)
+            {
+                deviceExts.push_back(VK_EXT_MEMORY_PRIORITY_EXTENSION_NAME);
+                deviceExts.push_back(VK_EXT_PAGEABLE_DEVICE_LOCAL_MEMORY_EXTENSION_NAME);
+                pageableMemoryEnabled = true;
+            }
+        }
     }
     VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR pipeExecFeat{
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_EXECUTABLE_PROPERTIES_FEATURES_KHR};
     pipeExecFeat.pipelineExecutableInfo = VK_TRUE;
+    VkPhysicalDevicePageableDeviceLocalMemoryFeaturesEXT pageableFeat{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PAGEABLE_DEVICE_LOCAL_MEMORY_FEATURES_EXT};
+    pageableFeat.pageableDeviceLocalMemory = VK_TRUE;
+    VkPhysicalDeviceMemoryPriorityFeaturesEXT memPrioFeat{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PRIORITY_FEATURES_EXT};
+    memPrioFeat.memoryPriority = VK_TRUE;
+    memPrioFeat.pNext = &pageableFeat;
 
     VkDeviceCreateInfo ci{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
     ci.queueCreateInfoCount = (uint32_t)qCIs.size();
@@ -723,6 +754,11 @@ void VulkanContext::createDevice()
     ci.pEnabledFeatures = &features;
     if (pipelineStatsSupported)
         ci.pNext = &pipeExecFeat;
+    if (pageableMemoryEnabled)
+    {
+        pageableFeat.pNext = const_cast<void *>(ci.pNext);
+        ci.pNext = &memPrioFeat;
+    }
     if (VALIDATION)
     {
         ci.enabledLayerCount = (uint32_t)VALIDATION_LAYERS.size();
@@ -733,7 +769,11 @@ void VulkanContext::createDevice()
         throw std::runtime_error("vkCreateDevice failed.");
     Log::line(std::string("Logical device created (BC compression: ") +
               (bcCompressionSupported ? "yes" : "no") +
-              ", memory budget ext: " + (memoryBudgetSupported ? "yes" : "no") + ").");
+              ", memory budget ext: " + (memoryBudgetSupported ? "yes" : "no") +
+              ", pageable video memory: " + (pageableMemoryEnabled ? "yes" : "no") + ").");
+    if (pageableMemoryEnabled)
+        pfnSetDeviceMemoryPriority =
+            (PFN_vkSetDeviceMemoryPriorityEXT)vkGetDeviceProcAddr(device, "vkSetDeviceMemoryPriorityEXT");
 
     {
         VmaAllocatorCreateInfo vci{};
@@ -1403,6 +1443,16 @@ void VulkanContext::createImageEx(const VkImageCreateInfo &ci, VkImage &img, Vma
     aci.requiredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
     if (vmaCreateImage(allocator, &ci, &aci, &img, &mem, nullptr) != VK_SUCCESS)
         throw std::runtime_error("vmaCreateImage failed.");
+}
+
+void VulkanContext::setAllocationPriority(VmaAllocation a, float priority) const
+{
+    if (!pfnSetDeviceMemoryPriority || !a)
+        return;
+    VmaAllocationInfo2 info{};
+    vmaGetAllocationInfo2(allocator, a, &info);
+    if (info.dedicatedMemory && info.allocationInfo.deviceMemory)
+        pfnSetDeviceMemoryPriority(device, info.allocationInfo.deviceMemory, std::clamp(priority, 0.0f, 1.0f));
 }
 
 void VulkanContext::createImage(uint32_t w, uint32_t h, VkFormat fmt, VkImageUsageFlags usage,

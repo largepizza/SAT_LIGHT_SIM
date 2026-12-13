@@ -1,6 +1,6 @@
 ---
 pages: [development/gpu-conventions.md, development/harness.md, rendering/hardware-tiers.md, "new: using/photo-mode.md (if the photo-mode page is written in this pass)"]
-code: [src/simulations/SatelliteSim.cpp, src/simulations/SatelliteSimPhotoExport.cpp, src/simulations/SatelliteSimPhotoWindow.cpp, src/simulations/SatelliteSimPhotoDraw.cpp, src/simulations/SatelliteSimPhotoScene.cpp, src/VulkanContext.cpp, src/simulations/SatelliteSimHarness.cpp]
+code: [src/simulations/SatelliteSim.cpp, src/simulations/SatelliteSimPhoto.h, src/simulations/SatelliteSimPhotoSky.cpp, src/simulations/SatelliteSimPhotoExport.cpp, src/simulations/SatelliteSimPhotoWindow.cpp, src/simulations/SatelliteSimPhotoDraw.cpp, src/simulations/SatelliteSimPhotoScene.cpp, src/VulkanContext.cpp, src/simulations/SatelliteSimHarness.cpp]
 ---
 ## Now
 On Windows a device-local image created while the process is at its video-memory budget is placed in system memory
@@ -16,6 +16,10 @@ waits in host memory and is put back on the next open (the scene render's pipeli
 seconds).
 Harness: `vram [replace=0|1] [margin_mb=] [rebuild=1]` reports `usage_mb` / `budget_mb` / `vma_alloc_mb` /
 `pressured` / `scaled_targets_rebuilt`; `state` -> `vram` carries the usage, budget and rebuild count.
+Where the device offers VK_EXT_pageable_device_local_memory and VK_EXT_memory_priority (the 3070 Ti does), both are
+enabled at device creation (log: "pageable video memory: yes"). The driver then moves device-local memory between
+video and system memory by priority, both ways. Photo mode's big images (target, layers, camera view, scene render)
+have priority 0.25, below the default 0.5, so they leave video memory first. `SATLIGHT_NO_PAGEABLE_VRAM=1` turns it off.
 
 ## History
 issue_20261212_204114 (2026-12-12): after a 10 x 20 s photo-mode sequence the eye ran at 10-15 fps, open or closed.
@@ -24,3 +28,7 @@ The exposure layers were held until the next exposure, the process sat at its bu
 7 -> 34, composite 1.1 -> 13, orbit compute 3.8 -> 12.7). Freeing the layers alone left 58.8 ms; the re-placement
 rebuild brought it to 15.2. With both fixes the eye after a sequence is 12.7-14.9 ms against 13.0-13.9 before photo
 mode.
+Even then, with the photo window open after the sequence (the user's case: the frame stays on screen) the eye
+stayed slow (GPU 23.9 / 33 ms against 13.3 / 14.3; sun_horizon 1.0 -> 10.8, or orbit / points): allocations moved to
+system memory while over budget never came back. With pageable memory the first ~4 s after the sequence are slow
+while memory comes back (23.2 ms over the first 120 frames), then 13.5 ms against 13.3 before opening.

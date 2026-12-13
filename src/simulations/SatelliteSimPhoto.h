@@ -56,6 +56,10 @@ constexpr uint32_t kInstCap = 262144u;    // splat instances drawn per frame
 constexpr uint32_t kMaxSide = 4096u;      // the target's long side
 constexpr int kBgGx = 32, kBgGy = 20;     // the background grid's cells
 constexpr VkFormat kSensorFormat = VK_FORMAT_R32G32B32A32_SFLOAT; // never a half-float: a dark sky is ~1e-2 e-/px/s
+// Photo mode's big images (the target, the image layers, the camera view, the scene render) at a lower residency priority
+// than the 0.5 every other allocation has: over the video-memory budget the driver pages them out before the eye view's
+// memory (VulkanContext.h pageableMemoryEnabled; issue_20261212_204114).
+constexpr float kPhotoVramPriority = 0.25f;
 
 struct GpuSensorInst
 {

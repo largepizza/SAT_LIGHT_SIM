@@ -204,6 +204,7 @@ bool SatelliteSim::PhotoSceneState::ensureGpu(VulkanContext &ctx, bool clip, VkP
     {
         ctx.createImage(e.width, e.height, kSceneFormat, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
                         S.img, S.mem);
+        ctx.setAllocationPriority(S.mem, 0.25f); // (SatelliteSimPhoto.h kPhotoVramPriority)
         VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
         vci.image = S.img;
         vci.viewType = VK_IMAGE_VIEW_TYPE_2D;

@@ -855,7 +855,18 @@ Tried and dropped: the fill / mass loops out of the light march's cv2Field copy 
   with the layers held, `sensor clear` alone left GPU 58.8 ms; the re-placement rebuild brought it to 15.2 (the first 90
   frames, with the rebuild's hitch), the steady 13.2. Harness: `vram` (readout, `replace=0` for an A/B, `rebuild=1`),
   `state` -> `vram`.
-- Not covered: images other than these targets (the TAA history, the sky low-res target, textures) rebuilt at the budget,
-  and a budget that stays short (the targets then stay where the driver put them).
+- Not covered by the guard: images other than these targets (the TAA history, the sky low-res target, textures) rebuilt
+  at the budget, and a budget that stays short (the targets then stay where the driver put them).
+- Pageable video memory (VulkanContext.h `pageableMemoryEnabled`): where the device offers VK_EXT_pageable_device_local_memory
+  + VK_EXT_memory_priority (the 3070 Ti does), both are enabled. The driver then moves device-local allocations between video
+  and system memory by priority, both ways, so what went to system memory during a sequence comes back once the budget has
+  room. Before it, with the photo window open after a 10 x 20 s sequence the eye view stayed slow (budget 3.6 GB, usage
+  2.7 GB): GPU 23.9 ms against 13.3 before opening, sun_horizon 1.0 -> 10.8 ms (the beam light volume and the terrain
+  Sun-horizon map; in another run orbit 3.7 -> 9.6, points 0.6 -> 4.8), and neither `vram rebuild=1` nor time healed it,
+  only a later render-scale change. With it (budget 3.9 GB): 23.2 ms in the first 120 frames after the 150-frame settle
+  (points 10 ms while memory comes back), then 13.5 / 13.5 against 13.3 before opening, 13.2 after closing. Photo mode's big
+  images (target, layers, camera view, scene render) are set to priority 0.25 (`kPhotoVramPriority`; the default is 0.5) so
+  they leave video memory first. `setAllocationPriority` applies only to a dedicated VMA allocation (a shared block's
+  priority would move its neighbours too). `SATLIGHT_NO_PAGEABLE_VRAM=1` leaves both extensions off (an A/B needs two launches).
 
 ---

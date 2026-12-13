@@ -1318,6 +1318,7 @@ void uploadDisplay(Cam &C, VulkanContext &ctx)
         }
         C.img = VK_NULL_HANDLE, C.imgView = VK_NULL_HANDLE, C.staging = VK_NULL_HANDLE, C.stagingMap = nullptr;
         ctx.createImage((uint32_t)w, (uint32_t)h, kSensorFormat, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, C.img, C.imgMem);
+        ctx.setAllocationPriority(C.imgMem, kPhotoVramPriority);
         VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
         vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
         vci.format = kSensorFormat;

@@ -57,6 +57,16 @@ struct VulkanContext {
     bool                     wideLinesSupported = false;   // lines wider than 1 px (the orbit lines); enabled when present
     float                    lineWidthRange[2] = {1.0f, 1.0f};
     bool                     memoryBudgetSupported  = false;
+    // VK_EXT_pageable_device_local_memory (+ VK_EXT_memory_priority), when the device offers it (2026-12-12,
+    // issue_20261212_204114): device-local memory the driver may move between video and system memory by priority,
+    // both ways. Without it, a device-local allocation the driver put in system memory while the process was over its
+    // video-memory budget stayed there after the budget had room again (a photo-mode sequence left the eye view's
+    // passes 2-7x slower with the window open). SATLIGHT_NO_PAGEABLE_VRAM=1 leaves it off (A/B).
+    bool                     pageableMemoryEnabled  = false;
+    PFN_vkSetDeviceMemoryPriorityEXT pfnSetDeviceMemoryPriority = nullptr;
+    // A dedicated allocation's residency priority (0 = paged out first, 0.5 = the default every allocation has, 1 =
+    // kept in video memory longest). No-op without the pageable extension, or for an allocation that shares a block.
+    void setAllocationPriority(VmaAllocation a, float priority) const;
 
     // ── Swapchain ──────────────────────────────────────────────────────────
     VkSwapchainKHR           swapchain    = VK_NULL_HANDLE;
