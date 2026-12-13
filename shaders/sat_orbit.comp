@@ -535,8 +535,9 @@ mat3 groupFrame(AttGroup g, mat3 parentF, SatOrbit orb, vec3 nadir, vec3 vel, ve
         // Legacy SunTrackingTilted: joint axis −Y on a sun/nadir group, so this pitches the sun-
         // facing normal toward zenith and dot(result, sun) == cos(tilt) exactly — the power-loss
         // readout in formatSelectedSatInfo() relies on that.
-        // (clamped by the joint's limit: a model whose floor leaves no room for the tilt says so, 2026-12-13)
-        theta = min(pc.flareMitigationTiltRad, g.jointLimitRad);
+        // (clamped by the joint's limit: a model whose floor leaves no room for the tilt says so, 2026-12-13;
+        // never less than the model's own tilt, its angle_deg: attFlareTiltRad in SatModel.h)
+        theta = min(max(pc.flareMitigationTiltRad, g.jointAngleRad), g.jointLimitRad);
     } else {
         // Rotating body vector jv (⊥ k) by θ: jv(θ)·tgt = a·cosθ + b·sinθ.
         vec3  jv  = F * g.jointVectorT;

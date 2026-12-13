@@ -32,7 +32,7 @@ struct BenchRunConfig
     double sunAltMaxDeg = -6.0;
     std::string periodStartFallback = "2020-01-01"; // used when the benchmark's period has no start
     bool censor = true;            // apply the paper's "not seen" rule at visual sites
-    double flareTiltRad = 0.0;     // global flare-mitigation tilt (FlareMitigationTilt joints); 0 in every benchmark
+    double flareTiltRad = 0.0;     // global flare-mitigation tilt (FlareMitigationTilt joints); 0 in every benchmark, so a model flies its own angle_deg
     std::string label = "base";
 };
 
