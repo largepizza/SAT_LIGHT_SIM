@@ -2494,7 +2494,14 @@ command `sensorscene` (`hdoc.py sensorscene`).
   are drawn) and `SourceBatch::addSegment` (no caller). Gate rows: a tracked 60 s `sct8` frame with each provider alone
   (the sky provider, HYG with `deep=0`, two test stars at V 3 and 6) and `landscape` satellites alone, 20 s: the PSF
   budget's `threshold_scale` stays 1 in all four (wide 105 / 0 / 16 / 90, demoted 0). Not checked: that the rows would
-  have failed on the old code (the bug's frame was 300 s on M27).
+  have failed on the old code (the bug's frame was 300 s on M27). The city provider (`CitySource::emit`) passes the
+  batch's time for a light that stays put and the sub-step's `dt` per segment. The satellites' frame looks 35° up, but
+  its foot is 5.6° under the horizon over Tucson, so with `city=1` (the default since the far city lights) its row was
+  theirs: wide 37,910, scale 16, demoted 64. The row runs with `city=0` (wide 94, scale 1, 2026-12-13); the city alone
+  on that frame (scale 16, wide 37,880, demoted 0: 28,909 lights, 39,327 instances) is a note, not a row: thousands of
+  lamps 1-30 km off keep their wings above the floor for the whole exposure, so the scale there is the budget doing its
+  job. Drawn as one chord per batch instead of per sub-step, the
+  longer segments cost the extra stamps and the scale rose to 16384 (wide 450, demoted 2,431), so that stays undone.
 - **The reported limit is the PSF's, measured in exported FITS** (gate rows `limit`, `sct8` 30 s window, scene on,
   Milky Way from the counts; 8 test stars per magnitude at `maglim=-0.5 / 0 / +0.5`, the matched filter's template the
   star's own noise-free profile, the noisy sub from `sensor cam export`): with the Gaussian footprint (4 pi (sigma^2 +
