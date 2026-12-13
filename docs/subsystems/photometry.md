@@ -101,6 +101,22 @@ to the magnitude (the UBO's reference magnitude already carries the shift for st
   frame caught its twinkle low (turbulence 0: peak 80). Twilight frames lose many faint satellites (the report's view,
   local maxima 923 -> 388). Residual: under a crescent the satellites' 1/(1 + 16 m) still dims ~0.3 mag more than the
   stars' 1 - 0.9 m. Harness: `state` -> `selection.gpu_record.drawn_mag`, `selection.star_record` {intensity, drawn_mag}.
+- **A formation is one point to the eye only within the eye's summation diameter (2026-12-12, issue_20261212_223232).**
+  The gate's cluster factor (sat_orbit.comp `gateF`) is gateF = mix(C^(1/3), C, 1 - smoothstep(1, 3, d / theta)), d the
+  cluster's sky angle, theta = `SatelliteSim::formationGateRad()` (SatOrbitPC `gateClusterRad`, offset 84, the old
+  padMask1) = `formationGateArcmin` / the zoom's magnification: 3' where the darkest direction's sky is brighter than
+  17.3 mag/arcsec^2 (the cones set the limit: twilight, a city, the Moon), 8' under a dark sky, linear in the sky's
+  magnitude to 19.3 (updateStars). Resolved, the C members are each gated on their own light x C^(1/3): the gate's
+  response goes as (I / Ilim)^3 under the limit, so C chances at seeing one point add as C x I^3. It was the screen's
+  2-6 px whatever the field and window (8' to 23' at fov 70 on 1080 px, 26' to 79' at fov 120 on 900 px). Why the
+  eye still shows hundreds of Starmind points at Sun -4.75 (the report's view, 14 mm field az 116.5 alt 23, limit 2.75
+  there, `stars skymag` 11.49 mag/arcsec^2): the photo truth list holds 45,230 streaks, 4,352 Starmind rings (median 6.2'
+  across, p10/p90 4.3' / 12.2'), members V 1.6 to 7; 1,034 rings have a combined V brighter than the limit, 138 members
+  alone are (203 rings with the brightest member x C^(1/3)). Eye points (5x5 maxima 15 levels over the sky, the field's
+  box, 1600 x 900): 917 -> 844 at fov 120, 1598 -> 1212 at fov 40. Rings 6' wide sit at 2 theta in twilight, half
+  summed. A point at the limit is drawn at ~20 % of white (the gate takes 0.75 mag there, the display's limit is
+  `point_limit_mag` 8 + the exposure): the eye view shows points down to ~1 mag under the limit, stars and satellites
+  alike (open: a display choice for the user).
 - The mesh candidates carry the displayed flux and log2 of the share the resolved factor kept; the mesh's bloom
   follows the displayed sprite, its glints' glare (glareNorm) the unresolved one (a sun glint is not the mean
   surface brightness), normalised so bloomScale x glareNorm is unchanged.

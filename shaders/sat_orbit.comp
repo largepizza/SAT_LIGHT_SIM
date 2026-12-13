@@ -356,7 +356,8 @@ layout(push_constant) uniform PC {
     vec3  obsECI;        // observer ECI position (meters) — offset 64
     uint  satCount;      // total satellite count — offset 76
     uint  padMask0;      // offset 80 (was highlightMask: constHighlight[] in SatTypeBuf since 2026-10-20)
-    uint  padMask1;      // offset 84 (was enabledMask: constEnabled[])
+    float gateClusterRad; // offset 84: the sky angle a formation must span to read as separate points to the eye
+                         // (its summation diameter / the zoom's magnification; 0 = the screen's 2-6 px). Was padMask1.
     float simDt;         // simulated seconds this frame — offset 88
     float elevCutoff;    // sin(Earth-limb angle); horizon cull threshold (≤ -0.01) — offset 92
     float beamGain;          // Reflect-Orbital ground-beam intensity multiplier — offset 96
@@ -1453,7 +1454,16 @@ bool processSatellite(uint i, out SatVisible rec, out uint outOccJobIdx)
             float u    = (1.0 - smoothstep(1.0, 3.0, dPx)) * formationMerge;
             if (formationMerge > 0.0)
                 mergeF = (((orb.constIdx >> 16) & 255u) == 0u) ? 1.0 + float(C - 1u) * u : 1.0 - u;
-            gateF = 1.0 + float(C - 1u) * (1.0 - smoothstep(2.0, 6.0, dPx));
+            // What the EYE sums, not the screen (2026-12-12, issue_20261212_223232): a cluster within the eye's
+            // summation diameter (pc.gateClusterRad x the zoom, SatelliteSim::formationGateRad) is one point to it,
+            // gated on all C members' light; one 3x wider is C points, each gated on its own light x C^(1/3) (the
+            // gate's own slope, 3: C chances at a point of response ~(I / Ilim)^3). On the screen's 2-6 px, a
+            // twilight Starmind ring 5-10' wide that the eye resolves into ten points under its limit drew as one
+            // point of their summed light at a 120-deg field (~900 rings in a 14 mm frame's field).
+            float sumF = pc.gateClusterRad > 0.0
+                       ? 1.0 - smoothstep(1.0, 3.0, diam / (range * pc.gateClusterRad))
+                       : 1.0 - smoothstep(2.0, 6.0, dPx);
+            gateF = mix(pc.gateClusterRad > 0.0 ? pow(float(C), 1.0 / 3.0) : 1.0, float(C), sumF);
         }
     }
     // The colour's alpha carries the type's area fill (sat_flare.comp, the resolved-object size).
