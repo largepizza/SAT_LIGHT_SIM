@@ -362,9 +362,9 @@ layout(set = 0, binding = CLOUD_PARAMS_BINDING) uniform CloudParams {
     // std140 rounds the block up to a 16-byte multiple while C++ would pack it at 572, so the pad
     // is LOAD-BEARING exactly like pad21 above. Do not reuse it.
     float darkSkyTwilightMag0;   // sky surface brightness with the sun ON the horizon (mag/arcsec^2)
-    float darkSkyTwilightEndDeg; // solar depression at which the sky reaches pristine (18 = the real
-                                 // end of astronomical twilight); the single best "how long after
-                                 // sunset does the Milky Way come out" knob
+    float darkSkyTwilightEndDeg; // the span of darksky.glsl's 9-knot twilight table (24: a knot every
+                                 // 3 deg; the zenith reaches the floor at 18, the end of astronomical
+                                 // twilight)
     float darkSkyTwilightAniso;  // magnitudes the ANTISOLAR sky is darker than the solar side
     float oceanMwReflGain;       // gain on the Milky Way's reflection in the ocean surface
                                  // (sat_sky.frag). Claimed the alignment pad this block was
@@ -555,4 +555,19 @@ layout(set = 0, binding = CLOUD_PARAMS_BINDING) uniform CloudParams {
     // night sky light wherever that lights clouds, ground and sea. w (2026-11-30): the far share the v2 march thins every cloud
     // but the storms by (SatelliteSim::cloudFarKeep, clouds_v2_layers.glsl CV2_FAR_KEEP; 0 = off: its output fades instead).
     vec4  auroraLight;
+    // -- sensorSkyTint (12384 -> 12448, 2026-12-12; SatelliteSim.h GpuCloudParams::sensorSkyTint): photo mode's sky colour
+    // per starSkyLum term (natural, city, Moon, beams), xyz in the instrument's bands against the Sun's. SKY_SENSOR only.
+    vec4  sensorSkyTint[4];
+    // -- cityGlowTint (12448 -> 12464, 2026-12-12; SatelliteSim.h GpuCloudParams::cityGlowTint): xyz the eye's city skyglow
+    // colour at luminance 1 (the observer's lamp mix x the air's scattering, as photo mode's sensor sees it). w unused.
+    vec4  cityGlowTint;
+    // -- nightSkyTint / moonSkyTint / mwStarlightTint (12464 -> 12512, 2026-12-12; SatelliteSim.h GpuCloudParams): the eye's
+    // night sky in photo mode's colours (luminance 1 each): the natural sky (w = the eye_photo_colours switch), the
+    // moonlit sky, the Milky Way's starlight.
+    vec4  nightSkyTint;
+    vec4  moonSkyTint;
+    vec4  mwStarlightTint;
+    // -- zenithSkyTint (12512 -> 12528, 2026-12-12; SatelliteSim.h GpuCloudParams): xyz photo mode's colour of the zenith
+    // now (luminance 1), w the eye's share (eye_photo_colours x inside the air): the 630-nm airglow band's colour.
+    vec4  zenithSkyTint;
 } cloud;

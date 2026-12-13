@@ -3903,7 +3903,7 @@ void SatelliteSim::recordCloudsV2(VkCommandBuffer cmd, VulkanContext &ctx, const
         // Three passes (the dispatch's z count is the pass, cloud_v2_sunlut.comp): the multiple-scattering function, then
         // the Sun, the zenith and the upper hemisphere (which read it), then the lower hemisphere (which reads the upper).
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cv2SunLutPipeline);
-        vkCmdDispatch(cmd, 32 / 8, 32 / 4, 1);
+        vkCmdDispatch(cmd, 32, 32, 1);   // pass 1: a workgroup a Psi texel (its 32 threads the azimuths, 2026-12-12)
         memoryBarrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
                       VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
         vkCmdDispatch(cmd, (kCv2SunLutW + 7) / 8, (kCv2SunLutH + 3) / 4, 2);

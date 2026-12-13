@@ -821,7 +821,10 @@ terrain_detail.glsl first; invariants and the reasons behind them:
   share (`gCityCool`), coloured-sign multiplier (`gCitySign`). **The day ratio is taken against the pattern
   mean's LUMINANCE where the base is greyed** (`cityDayAlbedo(..., grey)`, `cityDayFar(..., grey)`): per
   channel, the lawn-green mean turned neutral asphalt magenta on the grey base (purple streets at ground level).
-  `scripts/city_styles.satcmd`.
+  `scripts/city_styles.satcmd`. The styles' lamp columns (`kCsLamp` x, y) also colour the sky: `photo::lampMixAt`
+  (src/photo/SkySpectrum.cpp) mirrors `cityStyleWeights` + `kCsLamp` on the CPU, and its mix at the observer sets the
+  eye's skyglow dome colour (`cloud.cityGlowTint`, sky-bodies.md "The visible dome's colour") and photo mode's skyglow
+  spectrum. Change the table or the boxes here and there together.
 - **Terrain-following city limits (2026-09-30, terrain.glsl `cityTerrainLimit`).** Lights and built-up land end
   at a CONTOUR 150-480 m (brighter cores higher, wobbled +-90 m) above the ~40 km mean ground (DEM mip 4.5), and
   none above ~4.5 km, besides the old slope cut; shared by sat_sky.frag (surface: `cityLights` and `cityLum`

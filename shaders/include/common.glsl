@@ -49,6 +49,19 @@ const float BETA_M_BASE = 2.1e-5;   // 1/m, sea level
 const float H_M    = 1200.0;   // Mie scale height (m)
 const float G_MIE  = 0.26;     // forward-scatter asymmetry (higher = sharper corona)
 
+// The air's Rayleigh SCATTERING above the troposphere, as a share of the single 8-km exponential (2026-12-12, twilight;
+// docs/subsystems/sky-bodies.md "Twilight"). The stratosphere and mesosphere are colder than the exponential assumes:
+// the US Standard Atmosphere 1976 holds 0.89 of it at 20 km, 0.64 at 30, 0.47 at 40, 0.44 at 50-70, 0.33 at 80 and 0.2
+// at 90 km (this fit: 0.90 / 0.64 / 0.45 / 0.44 / 0.37 / 0.24). Only twilight sees that air (by day it is ~4% of the
+// zenith's light): with the exponential's 2-3x too much of it the zenith at Sun -9 .. -15 was 0.5-1.1 mag too bright
+// against Patat et al. (2006). In-scatter only (the sky loops, the aerial-perspective volume, the multiple-scattering
+// bake); the extinction columns keep the exponential (its excess is under 0.1 optical depth on any Sun path that lights
+// twilight air).
+float atmRayScatK(float h)
+{
+    return (1.0 - 0.56 * smoothstep(12000.0, 42000.0, h)) * (1.0 - 0.6 * smoothstep(70000.0, 100000.0, h));
+}
+
 const float SUN_INTENSITY = 1.0;
 
 // ── Cloud noise domain frequencies ────────────────────────────────────────────

@@ -185,7 +185,6 @@ void SatelliteSim::cineApplyAt(double t, bool force)
         }
         cineShotSim_ = shot.simStartValid ? shot.simStart : (double)simDayJ2000 * 86400.0 + simSecInDay;
         cineLastShot_ = si;
-        trailClearPending = true;
         // A cut: nothing temporal may carry the last shot into this one (sky TAA, the clouds' history).
         skyTaaHistValid = false;
         cv2HistoryValid = false;
@@ -546,7 +545,7 @@ nlohmann::json SatelliteSim::cineLookSettings()
             out[k] = all[k];
     if (all.contains("display"))
         for (const char *k : {"render_scale", "sky_taa", "sky_taa_weight", "sky_taa_weight_moving", "graphics_preset",
-                              "debug_disable_mask", "trail_enabled"})
+                              "debug_disable_mask"})
             if (all["display"].contains(k))
                 out["display"][k] = all["display"][k];
     return out;

@@ -114,6 +114,22 @@ struct UIPlot {
     int                 seriesCount = 0;
 };
 
+// ── Line segments (Clay custom element) ──────────────────────────────────────
+// Point a CLAY element's `.custom.customData` at a UILines to draw anti-aliased segments (pushLineSegment) placed
+// by the CALLER in pixels relative to the element's box: an overlay on the view (photo mode's field frame). The
+// struct and its array must stay alive until record().
+struct UILineSeg {
+    float x0 = 0.0f, y0 = 0.0f, x1 = 0.0f, y1 = 0.0f;
+};
+struct UILines {
+    static constexpr uint32_t kMagic = 0x4C494E45u; // 'LINE'
+    uint32_t         magic = kMagic;
+    const UILineSeg* segs = nullptr;
+    int              count = 0;
+    glm::vec4        color{1.0f};
+    float            thickness = 1.0f; // pixels
+};
+
 // ── External image (Clay custom element) ─────────────────────────────────────
 // Point a CLAY element's `.custom.customData` at a UIImage to draw a texture the caller owns (an
 // offscreen render — Phase 4's model viewer) stretched over the element's box. `imageId` comes from

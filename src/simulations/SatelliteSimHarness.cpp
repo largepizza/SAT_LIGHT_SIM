@@ -213,7 +213,7 @@ const char *kHelp =
     "const <name|all> on|off [highlight=on|off] | const list; roster list | sets | set <id>|main | remove <name> | add <name>; orbits [state] | <name>|all on|off | terminator|equator on|off | alt <km> | width <px> | opacity <a> | next <name> align|extreme; set <section.key> <value>; get [section[.key]]; expect <key|cine.path> <value> [tol=]; "
     "exposure [auto|hold|fast]; "
     "preset <name>; knockout <none|mask|+key|-key ...> | knockout list; capture <name> [ui=on] [crop=x,y,w,h] [scale=s] [wait=1]; photo <name> [scale=1-4] [frames=N]; "
-    "state [name]; probe <x> <y>; perf [frames=N] [name=]; hitches [clear|threshold <ms>] [top=] [list=]; sweep; shaders reload [march=<spv>] [composite=<spv>] [cdc=<spv>] [far=<spv>] [brick=<spv>] [nlc=<spv>] [smoke_layer=<spv>] [bolt=<spv>] [sky=<spv>] [sky_taa=<spv>] [sky_lite=<spv>] [wg=<X>x<Y>]; lightning [spawn kind= dist_km= az= ...|check [off]|rebuild|hold [s=]|ground [level=] [line=] [point=] [rain=]|light [side=] [single=] [src_m=] [level=] [ncap=] [e_side=] [e_single=] [e_skin_m=] [e_level=] [e_od=] [e_od_light=] [e_view=]|color [gain=] [core=r,g,b] [sheath=r,g,b] [sheath_share=] [sheath_order=] [sheath_leader=] [sheath_m=] [sheath_taper=] [glow=r,g,b] [glow_share=] [wet=r,g,b] [wet_share=] [wet_wide=] [wet_floor=] [wet_gain=] [rain_floor=] [rain_above_m=] [air=r,g,b] [cloud=r,g,b] [reset=1] [knock=<bits>]|stats on|off|reset|[name]|goto id=|t= [at=] [sync=1]|map [minutes=5] [range=] [rows=] [open=1] [strikes=0|1] [clear=1]] | lightning thunder log on|off|clear | state [name] | save <name> | load <file> | sim [name] [dt_ms=] [seconds=] [speed=] [hold_at=] [hold_s=] [jitter=]; eclipse solar|lunar; skyevents [state]|events|list <kind>|watch <solar|lunar|conjunction|occultation|moonglint|meteors|comet|supernova|cme|cometstorm|row|special <0-3>|aurora [t=]> [n=]|spaceweather; stars [state]|find <name>|select <name>|skymag [az= el=]; moonbase [state]|windows [days=] [limit=] [jitter=]|base <i> [lean=] [jitter=]; meteors [state]|count [minutes=] [lm=] [shower=]|force [kind=meteor|fireball|bolide] [shower=] [mag=] [az=] [el=] [v=] [delay=]|go [shower=]; comets [state]|list [days=]|watch [k|great] [days=] [sun_max=] [orbit=1]; aurora [next <kp>|substorm|kp <v>|auto]; missions [state]|go <i|twilight|crew|fury|fury_night> [watch=1]|reflectors [row=<i>]|watch <k>|watch ev=<i>|tab <name>; weather [state]|radar [range=50|150|400] [clouds=] [labels=] [loop=]|go <k> [list=near|world]|watch <k>|cyclones [basin=]|cyclone <name> [go=near|orbit|eye|landfall] [watch=1] [milestone=]|tab <name>; launch [state]|list [hours=]|next [when=any|twilight|day|night]|look [stage=]|select [kind=] [member=] [easing=1]|reentry|vent|ship|check|padstats [hours=]; deploy [state]|stats [from=] [to=] [step=]; bookmark add [name] [id=] [scale=] [paused=]|go <n>|update <n>|rename <n> <name>|delete <n>|restore|list; pad <a|b|x|y|start|view|up|down|left|right|...> [x= y=]; fps on|off|state; mouse move dx= dy= [frames=] | mouse click left|right [x= y=] | mouse scroll dy= | mouse aim <Id>[:i] [tol=] [frames=]; hints on|off|reset|state|set <gate> [0|1]|force <n>|gap [s=] [pad=0|1]; events list|state|on|off|fire <id> [total=0|1]|ack [choice=1|2|3] [soft=1]; debugview <off|normals|detail|steps|albedo|shadow|rough|elevzebra|distzebra|oceanrefl..|cloudairsplit..|mwskymag>; ui show|hide|scale <x> [auto=0|1] [dpi=<x>]|open <win> [tab=]|close <win|all>|click <Id>[:i]|hover <Id>[:i]|off|type <text>|key <name>; cine new|name|shot|key|play|export|preview <file> [shot=] [scale=] [fps=]|save|load|state|stop; "
+    "state [name]; probe <x> <y>; perf [frames=N] [name=]; hitches [clear|threshold <ms>] [top=] [list=]; sweep; shaders reload [march=<spv>] [composite=<spv>] [cdc=<spv>] [far=<spv>] [brick=<spv>] [nlc=<spv>] [smoke_layer=<spv>] [bolt=<spv>] [sky=<spv>] [sky_taa=<spv>] [sky_lite=<spv>] [wg=<X>x<Y>]; lightning [spawn kind= dist_km= az= ...|check [off]|rebuild|hold [s=]|ground [level=] [line=] [point=] [rain=]|light [side=] [single=] [src_m=] [level=] [ncap=] [e_side=] [e_single=] [e_skin_m=] [e_level=] [e_od=] [e_od_light=] [e_view=]|color [gain=] [core=r,g,b] [sheath=r,g,b] [sheath_share=] [sheath_order=] [sheath_leader=] [sheath_m=] [sheath_taper=] [glow=r,g,b] [glow_share=] [wet=r,g,b] [wet_share=] [wet_wide=] [wet_floor=] [wet_gain=] [rain_floor=] [rain_above_m=] [air=r,g,b] [cloud=r,g,b] [reset=1] [knock=<bits>]|stats on|off|reset|[name]|goto id=|t= [at=] [sync=1]|map [minutes=5] [range=] [rows=] [open=1] [strikes=0|1] [clear=1]] | lightning thunder log on|off|clear | state [name] | save <name> | load <file> | sim [name] [dt_ms=] [seconds=] [speed=] [hold_at=] [hold_s=] [jitter=]; eclipse solar|lunar; skyevents [state]|events|list <kind>|watch <solar|lunar|conjunction|occultation|moonglint|meteors|comet|supernova|cme|cometstorm|row|special <0-3>|aurora [t=]> [n=]|spaceweather; stars [state]|find <name>|select <name>|skymag [az= el=]; sensor [state]|list|use <id> [mode=window|binned] [bin=] [dx= dy=] [filter=<B|V|R|I|L|g|r|ha|oiii|sii|none>]|point [az= alt=|ra= dec=|sat=<i>|best lead=<s>] [roll=]|set [track=fixed|altaz|equatorial|sat] [sat=] [t=] [substep=] [seeing=] [extinction=] [sky=<mag>|model] [stars= planets= sats= bg= nebulae=] [underlay=] [satlimit=] [accum=auto|compute] [filter=] [scene= scenemw=counts|panorama|0|1 scenezod= occlude=0|1] [scenesplit=auto|0|1] [sceneframes=] [sceneage=<s>]|star ra= dec= mag=|maglim=<offset> [bv=]|star here mag=|maglim=|star clear|expose [t=] [live=1] [wait=1]|stats [x= y=|ra= dec=] [r=]|sats [n=]|dump [file=]|png [file=] [black= white= beta=]|stretch [auto] [black= white= beta=]|view on|off|clear|off|psf [model=pupil|gaussian] [defocus=<waves>] [focus_um=] [mask=none|bahtinov|instrument] [maskrot=] [period=] [vanes=<n>|instrument] [vanewidth=] [vanerot=] [blades=<n>|instrument] [bladerot=] [floor=<sigma>] [budget=] [far=0|1] [wing=0|1] [smooth=0|1] [grid=] [reset=1] [ee=<r_px,..> [phase=<fx>,<fy>] [band=<i>]]; sensorscene [state]|render [id=<instrument>|fw= fh=] [az= alt= roll=] [g=<pre-gain>|auto] [gains=physical|eye] [bg= mw= zod=0|1] [airglow=0|1] [frames=]|probe [x= y=|az= alt=] [r=] [id=]|dump [file=]|png [file=] [black= white= beta=]|off; sensor cam [state]|on|off|set [seed= bias= hot= hotrate= shot= read= combine=mean|sigclip|live kappa= align=sky|sensor save= budget= starlimit=]|seq n= [t=] [gap=] [live=1] [wait=0] [save=]|stop|wait|recombine [combine=] [kappa=]|view electrons|raw|stack|rejected|live|live_rejected|export|stats [what=] [x= y= w= h=]|png [what=] [file=] [black= white= beta=]|bench [w= h=]; sensor sky [deep= fill= dso=0|1] [frac=<f>] [cap=<n>] [once=0|1] [path=0|1] [pathtol=<px>] [pathsig=<f>]|sky stars [file=]|sky objects|sky reload [dir=]; sensor nebula [on|off|list] [underlay=0|1] [nodes=0|1] [feather=<f>] [cache=<MB>] [flush=1]; moonbase [state]|windows [days=] [limit=] [jitter=]|base <i> [lean=] [jitter=]; meteors [state]|count [minutes=] [lm=] [shower=]|force [kind=meteor|fireball|bolide] [shower=] [mag=] [az=] [el=] [v=] [delay=]|go [shower=]; comets [state]|list [days=]|watch [k|great] [days=] [sun_max=] [orbit=1]; aurora [next <kp>|substorm|kp <v>|auto]; missions [state]|go <i|twilight|crew|fury|fury_night> [watch=1]|reflectors [row=<i>]|watch <k>|watch ev=<i>|tab <name>; weather [state]|radar [range=50|150|400] [clouds=] [labels=] [loop=]|go <k> [list=near|world]|watch <k>|cyclones [basin=]|cyclone <name> [go=near|orbit|eye|landfall] [watch=1] [milestone=]|tab <name>; launch [state]|list [hours=]|next [when=any|twilight|day|night]|look [stage=]|select [kind=] [member=] [easing=1]|reentry|vent|ship|check|padstats [hours=]; deploy [state]|stats [from=] [to=] [step=]; bookmark add [name] [id=] [scale=] [paused=]|go <n>|update <n>|rename <n> <name>|delete <n>|restore|list; pad <a|b|x|y|start|view|up|down|left|right|...> [x= y=]; fps on|off|state; mouse move dx= dy= [frames=] | mouse click left|right [x= y=] | mouse scroll dy= | mouse aim <Id>[:i] [tol=] [frames=]; hints on|off|reset|state|set <gate> [0|1]|force <n>|gap [s=] [pad=0|1]; events list|state|on|off|fire <id> [total=0|1]|ack [choice=1|2|3] [soft=1]; debugview <off|normals|detail|steps|albedo|shadow|rough|elevzebra|distzebra|oceanrefl..|cloudairsplit..|mwskymag>; ui show|hide|scale <x> [auto=0|1] [dpi=<x>]|open <win> [tab=]|close <win|all>|click <Id>[:i]|hover <Id>[:i]|off|type <text>|key <name>; cine new|name|shot|key|play|export|preview <file> [shot=] [scale=] [fps=]|save|load|state|stop; "
     "window <W>x<H>; path clear|key <t> ...|goto <t>|play [fps=] [record=] [frames=] [video=]; video start [name] [fps=] [scale=] [ui=on] [forced=on] [sound=all|ambience|off]|stop|state; overlay text|label|clear ...; "
     "audio [state [name]] | audio record <name> [seconds=] [bus=] [solo=<layer>[+<layer>]] | audio expect <layers> [absent=] | "
     "audio force <layer> <gain|off> | audio music [next|prev|pause|play|end] | audio tonality [wait]; "
@@ -346,6 +346,8 @@ void SatelliteSim::harnessAbortCmd(harness::Active &a)
     }
     if (n == "cine" && cineActive())
         cineStop("harness budget");
+    if ((n == "sensorscene" || n == "sensor") && photoSceneBusy())
+        photoSceneFinish(); // (gives the camera and the eye's gains back)
 }
 
 float SatelliteSim::frameDt(float realDt)
@@ -1227,7 +1229,6 @@ std::string SatelliteSim::harnessApplyViewRecord(const json &rec, bool applySett
     simDayJ2000 = st.at("day_j2000").get<int64_t>();
     simSecInDay = st.at("sec_in_day").get<double>();
     timePaused = true;
-    trailClearPending = true;
 
     const bool hasView = rec.contains("view");
     const json &ob = rec.at("observer");
@@ -1471,7 +1472,6 @@ Status SatelliteSim::harnessExec(harness::Active &a)
             const double days = std::floor(t / 86400.0);
             simDayJ2000 = (int64_t)days;
             simSecInDay = t - days * 86400.0;
-            trailClearPending = true;
         };
         const double now = (double)simDayJ2000 * 86400.0 + simSecInDay;
         if (sub == "set")
@@ -1605,7 +1605,6 @@ Status SatelliteSim::harnessExec(harness::Active &a)
             const float az0 = camera.azDeg, el0 = camera.elDeg; // (before the move republishes them)
             camSetEyeDir(glm::dvec3(cosf(la) * cosf(lo), cosf(la) * sinf(lo), sinf(la)));
             aimCameraAzEl(az0, el0); // keep the view direction in the new local frame
-            trailClearPending = true;
         }
         // obsHeightOffset is read by the sky shaders as an altitude ABOVE SEA LEVEL floored at the
         // ground (eye = max(ground, offset) + 2 m; terrain.glsl observerEffHeight). `alt` sets it
@@ -2242,7 +2241,6 @@ Status SatelliteSim::harnessExec(harness::Active &a)
             obsHeightOffset = std::max(0.0f, (float)c.num("alt", 0.0));
         else
             obsHeightOffset = obsTerrainH + (float)c.num("agl", 2.0); // the CPU's ground: approximate
-        trailClearPending = true;
         // Aim, in the new observer's ENU frame.
         const glm::dvec3 up = glm::normalize(glm::dvec3(obsDir));
         const glm::dvec3 east = glm::normalize(glm::cross(glm::dvec3(0, 0, 1), up));
@@ -2309,6 +2307,10 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         return harnessEvents(a); // the event windows and the explode warning (SatelliteSimEventWindows.cpp)
     if (n == "stars")
         return harnessStars(a); // the star catalogue, the faint-star limit, the supernova (SatelliteSimStars.cpp)
+    if (n == "sensor")
+        return harnessSensor(a); // photo mode: instrument, pointing, exposure, electrons (SatelliteSimPhoto.cpp)
+    if (n == "sensorscene")
+        return harnessSensorScene(a); // photo mode's extended scene as radiance (SatelliteSimPhotoScene.cpp)
     if (n == "eclipse")
     {
         const std::string kind = lower(pos(0));
@@ -2322,7 +2324,6 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         const double days = std::floor(t / 86400.0);
         simDayJ2000 = (int64_t)days;
         simSecInDay = t - days * 86400.0;
-        trailClearPending = true;
         // Lunar: the sub-lunar point. Solar: where the Sun -> Moon axis meets the Earth (the centre of the
         // shadow), else under the axis' nearest point. ECI -> ECEF by the Earth rotation angle (GMST).
         glm::dvec3 m = glm::normalize(moonGeoEciM(t));
@@ -2393,7 +2394,6 @@ Status SatelliteSim::harnessExec(harness::Active &a)
             const double dd = std::floor(found / 86400.0);
             simDayJ2000 = (int64_t)dd;
             simSecInDay = found - dd * 86400.0;
-            trailClearPending = true;
             updatePositions(found, 0.0f);
             fillCorona(found);
         }
@@ -2412,7 +2412,6 @@ Status SatelliteSim::harnessExec(harness::Active &a)
             const double days = std::floor(t / 86400.0);
             simDayJ2000 = (int64_t)days;
             simSecInDay = t - days * 86400.0;
-            trailClearPending = true;
             updatePositions(t, 0.0f);
         };
         if (sub == "kp")
@@ -4586,7 +4585,6 @@ Status SatelliteSim::harnessExec(harness::Active &a)
             const double days = std::floor(t / 86400.0);
             simDayJ2000 = (int64_t)days;
             simSecInDay = t - days * 86400.0;
-            trailClearPending = true;
             r["utc"] = isoFromJ2000(t);
             r["off_terminator_deg"] = ang;
         }
@@ -4842,6 +4840,8 @@ Status SatelliteSim::harnessExec(harness::Active &a)
                 return &lexChrome;
             if (l == "satstats" || l == "stats")
                 return &satStatsChrome;
+            if (l == "photo" || l == "photomode")
+                return &photoChrome;
             return nullptr;
         };
         if (sub == "dump")
@@ -5118,7 +5118,7 @@ Status SatelliteSim::harnessExec(harness::Active &a)
             {
                 WindowChrome *ch = chromeOf(w);
                 if (!ch)
-                    fail("ui open: settings, viewcontrols, trace, info, viewer, cine, bookmarks, reports, missions, console");
+                    fail("ui open: settings, viewcontrols, trace, info, viewer, cine, bookmarks, reports, missions, weather, skyevents, satstats, photo, console");
                 ch->open = true;
                 if (ch == &msChrome)
                 {
@@ -5180,25 +5180,25 @@ Status SatelliteSim::harnessExec(harness::Active &a)
             if (lower(pos(1)) == "all" || pos(1).empty())
                 for (WindowChrome *ch : {&settingsChrome, &viewControlsChrome, &traceChrome, &infoChrome, &viewerChrome,
                                          &cineChrome, &bmChrome, &msChrome, &rpChrome, &wxChrome, &skChrome,
-                                         &satStatsChrome})
+                                         &satStatsChrome, &photoChrome})
                     reset(*ch);
             else if (WindowChrome *ch = chromeOf(pos(1)))
                 reset(*ch);
             else
-                fail("ui reset: settings, viewcontrols, trace, info, viewer, cine, bookmarks, reports, missions, satstats, all");
+                fail("ui reset: settings, viewcontrols, trace, info, viewer, cine, bookmarks, reports, missions, satstats, photo, all");
         }
         else if (sub == "close")
         {
             if (lower(pos(1)) == "all")
                 consoleOpen_ = settingsChrome.open = viewControlsChrome.open = traceChrome.open = infoChrome.open =
                     viewerChrome.open = cineChrome.open = bmChrome.open = msChrome.open = rpChrome.open = wxChrome.open =
-                        skChrome.open = lexChrome.open = satStatsChrome.open = false;
+                        skChrome.open = lexChrome.open = satStatsChrome.open = photoChrome.open = false;
             else if (lower(pos(1)) == "console")
                 consoleOpen_ = false;
             else if (WindowChrome *ch = chromeOf(pos(1)))
                 ch->open = false;
             else
-                fail("ui close: settings, viewcontrols, trace, info, viewer, cine, bookmarks, reports, missions, console, all");
+                fail("ui close: settings, viewcontrols, trace, info, viewer, cine, bookmarks, reports, missions, weather, skyevents, satstats, photo, console, all");
         }
         else
             fail("ui: show | hide | scale <x> | open <window> [tab=<name>] | close <window|all> | hint | dump [name] | "
@@ -5831,7 +5831,6 @@ Status SatelliteSim::harnessExec(harness::Active &a)
                 el = view == "orbit" ? -glm::degrees(std::atan2(altM, dist)) : glm::degrees(std::atan2(0.4 * fs.plumeTopM - altM, dist));
             }
             aimCameraAzEl((float)az, (float)c.num("el", el));
-            trailClearPending = true;
             cv2HistoryValid = false;
             skyTaaHistValid = false;
             fireCacheRate = -1.0f;   // rescan
@@ -5975,7 +5974,6 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         const glm::dvec3 to3 = ce - oe * glm::dot(ce, oe);
         const double az = glm::degrees(std::atan2(glm::dot(to3, oEast), glm::dot(to3, oNorth)));
         aimCameraAzEl((float)az, (float)c.num("el", 4.0));
-        trailClearPending = true;
         cv2HistoryValid = false;
         skyTaaHistValid = false;
         for (double &bb : cv2WxBakedT) bb = -1e30;
@@ -6303,7 +6301,6 @@ Status SatelliteSim::harnessExec(harness::Active &a)
             const glm::dvec3 to3 = te - oe * glm::dot(te, oe);
             const double az = glm::degrees(std::atan2(glm::dot(to3, oEast), glm::dot(to3, oNorth)));
             aimCameraAzEl((float)az, (float)c.num("el", 8.0));
-            trailClearPending = true;
             cv2HistoryValid = false;
             for (double &bb : cv2WxBakedT) bb = -1e30;
             r["tornado"] = {{"storm_id", std::to_string(best.stormId)}, {"spout", best.spout}, {"radius_m", best.r0},
@@ -6463,7 +6460,6 @@ Status SatelliteSim::harnessExec(harness::Active &a)
             const glm::dvec3 to3 = te - oe * glm::dot(te, oe);
             const double az = glm::degrees(std::atan2(glm::dot(to3, oEast), glm::dot(to3, oNorth)));
             aimCameraAzEl((float)az, (float)c.num("el", 6.0));
-            trailClearPending = true;
             cv2HistoryValid = false;
             r["tower"] = t;
             r["observer"] = {{"lat_deg", obsLatDeg}, {"lon_deg", obsLonDeg}, {"alt_m", obsHeightOffset}, {"az_deg", az}};

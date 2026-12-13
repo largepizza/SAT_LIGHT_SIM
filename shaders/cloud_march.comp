@@ -1852,7 +1852,11 @@ vec3 airglowRedMarchCS(vec3 obsPos, vec3 dir, vec3 enuX, vec3 enuY, vec3 enuZ,
     }
     // The Sun's glare gate above the air, as the green / sodium bands in sat_sky.frag (2026-11-12).
     float agGate = mix(cloud.skyGlareVisibility, 1.0, 1.0 - clamp((obsEffH - 40000.0) / 60000.0, 0.0, 1.0));
-    return accumAirglowRed * (kAirglowScale * cloud.airglowGain * agGate);
+    vec3  agRed  = accumAirglowRed * (kAirglowScale * cloud.airglowGain * agGate);
+    // The eye's night sky in photo mode's colours (sat_sky.frag "THE EYE'S NIGHT SKY IN PHOTO MODE'S COLOURS", which
+    // recolours the green / sodium bands per pixel): this band rides in the clouds' composite, so it takes the zenith's
+    // colour photo mode gives now (cloud.zenithSkyTint), its luminance kept; w = 0 from orbit and with the switch off.
+    return mix(agRed, cloud.zenithSkyTint.rgb * dot(agRed, vec3(0.2126, 0.7152, 0.0722)), cloud.zenithSkyTint.w);
 }
 
 // Perf (this session): was 3 live warpPerlin3 evaluations (24 gradient-hash lookups) per call —

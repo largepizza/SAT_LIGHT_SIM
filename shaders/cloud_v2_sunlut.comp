@@ -93,14 +93,15 @@ vec3 skyZenithAt(vec3 p, vec3 sunDir, vec3 BETA_R, float BETA_M) {
 // zenith and the upper hemisphere, 3 the lower hemisphere, which reads the upper one at the ground).
 const int   kMsN    = 32;
 const float kMsHTop = R_ATMOS - R_EARTH;
+shared vec3 sMsL2[32], sMsF[32];   // pass 1: the 32 azimuths' sums
 
 vec2 msUV(float mu, float h)   // a point of the Psi block, in the table's normalised coordinates
 {
-    float x = clamp((mu * 0.5 + 0.5) * float(kMsN), 0.5, float(kMsN) - 0.5);
+    float x = clamp(cv2PsiX(mu), 0.5, float(kMsN) - 0.5);   // (cloud_lightning.glsl: 24 columns on mu -0.4 .. 0.2)
     float y = clamp(sqrt(clamp(h / kMsHTop, 0.0, 1.0)) * float(kMsN), 0.5, float(kMsN) - 0.5);
     return vec2(x / kCv2SunLutW, y / kCv2SunLutH);
 }
-vec3 skyPsi(float mu, float h) { return textureLod(cv2SunLutTex, vec3(msUV(mu, h), 4.0), 0.0).rgb; }
+vec3 skyPsi(float mu, float h) { return exp(textureLod(cv2SunLutTex, vec3(msUV(mu, h), 4.0), 0.0).rgb); }   // (ln Psi)
 
 // The Sun's light at a point (0 in the Earth's shadow).
 vec3 sunAt(vec3 sp, vec3 sd, vec3 BR, float BM)
@@ -135,8 +136,9 @@ vec3 skyRadiance(vec3 p, vec3 d, vec3 sd, vec3 BR, float BM, out float gndT, out
         float dR = exp(-h / H_R) * ds, dM = exp(-h / H_M) * ds;
         vec3  Tv = exp(-(BR * (odR + 0.5 * dR) + BM * 1.1 * (odM + 0.5 * dM)));
         odR += dR; odM += dM;
-        L += Tv * ((BR * dR * pR + BM * dM * pM) * sunAt(sp, sd, BR, BM)
-                   + (BR * dR + BM * dM) * skyPsi(dot(normalize(sp), sd), h));
+        float dRs = dR * atmRayScatK(h);   // (the scattering's share of the exponential's air, common.glsl)
+        L += Tv * ((BR * dRs * pR + BM * dM * pM) * sunAt(sp, sd, BR, BM)
+                   + (BR * dRs + BM * dM) * skyPsi(dot(normalize(sp), sd), h));
     }
     if (hitG) {
         gndP = p + d * tEnd;
@@ -154,48 +156,100 @@ void main()
     float BETA_M = BETA_M_BASE * cloud.atmosMieGain;
     float albedo = cv2.amb.z;
     if (pass == 1u) {
-        // Psi: the second order's light and the share passed on, over 64 directions round the point.
-        if (px.x >= kMsN || px.y >= kMsN) return;
-        float mu = -1.0 + 2.0 * (float(px.x) + 0.5) / float(kMsN);
-        float hy = (float(px.y) + 0.5) / float(kMsN);
+        // Psi (2026-12-12, twilight): one workgroup a texel (the dispatch is 32 x 32 groups), its 32 threads the azimuths
+        // from the Sun's vertical over a half turn (the field is mirror-symmetric about it), each crossing 64 elevations
+        // dense at the horizon (z = u |u|: the sunlit air a point in the Earth's shadow sees lies within a few degrees
+        // of it), 40 steps a ray, each step's sunlit share exact (the shadow cylinder, as the sky loop) and its Sun path
+        // from the lit part's middle. It was 64 directions on a Fibonacci sphere x 20 steps lit all-or-nothing at their
+        // midpoints: right by day, but in twilight 0 to 7x off by height and Sun angle (against 36,864 directions x 200
+        // steps; 0.5-4x after the table's interpolation), the zenith at Sun -12 ~1.5 mag too bright and banded. Now
+        // within ~5% of that reference from the Sun 2 deg up to 18 down. One-off cost (a scattering gain changes).
+        uint  ia = gl_LocalInvocationIndex;
+        ivec2 tx = ivec2(gl_WorkGroupID.xy);
+        float mu = cv2PsiMuOfX(float(tx.x) + 0.5);
+        float hy = (float(tx.y) + 0.5) / float(kMsN);
         vec3  p  = vec3(0.0, 0.0, R_EARTH + kMsHTop * hy * hy);
         vec3  sd = vec3(sqrt(max(1.0 - mu * mu, 0.0)), 0.0, mu);
+        float ph = (float(ia) + 0.5) * (3.14159265 / 32.0);
         vec3  L2 = vec3(0.0), fms = vec3(0.0);
-        const int ND = 64;
-        [[dont_unroll]] for (int k = 0; k < ND; ++k) {
-            float z = 1.0 - 2.0 * (float(k) + 0.5) / float(ND), r = sqrt(max(1.0 - z * z, 0.0));
-            float a = 2.39996323 * float(k);
-            vec3  d = vec3(r * cos(a), r * sin(a), z);
+        const int NZ = 64, N = 40;
+        // The shadow cylinder's in-plane terms for this point (sky_atmos.glsl earthShadowSpan, per ray below).
+        vec3  op = p - dot(p, sd) * sd;
+        float lo = length(op), qc = (lo - R_EARTH) * (lo + R_EARTH), os = dot(p, sd);
+        [[dont_unroll]] for (int k = 0; k < NZ; ++k) {
+            float u  = -1.0 + (float(k) + 0.5) * (2.0 / float(NZ));
+            float z  = u * abs(u), wz = abs(u) * (4.0 / float(NZ));   // dz = 2|u| du
+            float rz = sqrt(max(1.0 - z * z, 0.0));
+            vec3  d  = vec3(rz * cos(ph), rz * sin(ph), z);
             vec2 tA = raySphere(p, d, R_ATMOS);
             float tEnd = tA.y;
             vec2 tG = raySphere(p, d, R_EARTH);
             bool hitG = tG.x > 0.0;
             if (hitG) tEnd = tG.x;
-            const int N = 20;
+            // The ray's stretch in the Earth's shadow [tShA, tShB] (empty when tShA > tShB).
+            float tShA = 1e30, tShB = -1e30;
+            {
+                vec3  dp = d - dot(d, sd) * sd;
+                float qa = dot(dp, dp), qb = dot(op, dp), qd = qb * qb - qa * qc;
+                if (qa > 1e-12 && qd > 0.0) {
+                    float q = sqrt(qd);
+                    tShA = (-qb - q) / qa; tShB = (-qb + q) / qa;
+                    float ds = dot(d, sd);
+                    if (abs(ds) > 1e-9) {
+                        float tc = -os / ds;
+                        if (ds > 0.0) tShB = min(tShB, tc); else tShA = max(tShA, tc);
+                    } else if (os >= 0.0) { tShA = 1e30; tShB = -1e30; }
+                }
+            }
+            vec3  sumL = vec3(0.0), sumF = vec3(0.0);
             float odR = 0.0, odM = 0.0, sPrev = 0.0;
+            float hPrev = p.z - R_EARTH;
+            vec2  ePrev = exp(-vec2(hPrev / H_R, hPrev / H_M));
             [[dont_unroll]] for (int i = 0; i < N; ++i) {
                 float u1 = float(i + 1) / float(N), sNext = tEnd * u1 * u1;
                 float ds = sNext - sPrev, sm = 0.5 * (sPrev + sNext);
+                float hm = max(length(p + d * sm) - R_EARTH, 0.0);
+                float he = max(length(p + d * sNext) - R_EARTH, 0.0);
+                vec2  eM = exp(-vec2(hm / H_R, hm / H_M)), eE = exp(-vec2(he / H_R, he / H_M));
+                vec2  dRM = (ePrev + 4.0 * eM + eE) * (ds / 6.0);   // Simpson over the step
+                ePrev = eE;
+                vec3  Tv = exp(-(BETA_R * (odR + 0.5 * dRM.x) + BETA_M * 1.1 * (odM + 0.5 * dRM.y)));
+                odR += dRM.x; odM += dRM.y;
+                vec3  sc = BETA_R * (dRM.x * atmRayScatK(hm)) + BETA_M * dRM.y;
+                sumF += Tv * sc;
+                // The step's sunlit share and the middle of its lit part (the shadow covers one end at most).
+                float ov = max(0.0, min(sNext, tShB) - max(sPrev, tShA));
+                float litF = clamp(1.0 - ov / max(ds, 1e-6), 0.0, 1.0);
+                // (The lit part clamped into the step, slivers dropped: with the shadow over the whole step, fused arithmetic
+                //  left litF ~1e-7 and the lit part's middle at (tShB + sNext) / 2, past the ground on a ray that meets it,
+                //  where the Sun's path is infinite: inf x 1e-7, the table NaN through all of twilight, on the GPU only.)
+                if (litF > 1e-4) {
+                    float la = sPrev, lb = sNext;
+                    if (litF < 1.0) { if (tShA <= sPrev) la = clamp(tShB, sPrev, sNext); else lb = clamp(tShA, sPrev, sNext); }
+                    vec3 sp = p + d * (0.5 * (la + lb));
+                    sumL += Tv * sc * (litF * SUN_INTENSITY) * sunTransmit(sp, sd, BETA_R, BETA_M);   // isotropic: the phase's mean, 1
+                }
                 sPrev = sNext;
-                vec3  sp = p + d * sm;
-                float hh = max(length(sp) - R_EARTH, 0.0);
-                float dR = exp(-hh / H_R) * ds, dM = exp(-hh / H_M) * ds;
-                vec3  Tv = exp(-(BETA_R * (odR + 0.5 * dR) + BETA_M * 1.1 * (odM + 0.5 * dM)));
-                odR += dR; odM += dM;
-                vec3 sc = BETA_R * dR + BETA_M * dM;
-                L2  += Tv * sc * sunAt(sp, sd, BETA_R, BETA_M);   // isotropic: the phase's mean, 1
-                fms += Tv * sc;
             }
             if (hitG) {   // the ground: Lambertian, lit by the Sun (radiance x 4 pi = 4 albedo E)
                 vec3 gp = p + d * tEnd;
                 vec3 Tg = exp(-(BETA_R * odR + BETA_M * 1.1 * odM));
-                L2 += Tg * 4.0 * albedo * max(dot(normalize(gp), sd), 0.0) * sunAt(gp + normalize(gp), sd, BETA_R, BETA_M);
+                sumL += Tg * 4.0 * albedo * max(dot(normalize(gp), sd), 0.0) * sunAt(gp + normalize(gp), sd, BETA_R, BETA_M);
             }
+            L2 += wz * sumL; fms += wz * sumF;
         }
-        L2 /= float(ND); fms /= float(ND);
-        vec3 psi = L2 / max(vec3(1.0) - fms, vec3(0.05));
-        imageStore(sunLutOut, ivec3(px, 4), vec4(psi, 1.0));
-        cv2SkyPsi[px.y * kCv2SkyPsiN + px.x] = vec4(psi, 1.0);   // (the sky pass's copy)
+        sMsL2[ia] = L2; sMsF[ia] = fms;
+        barrier();
+        if (ia == 0u) {
+            L2 = vec3(0.0); fms = vec3(0.0);
+            for (int j = 0; j < 32; ++j) { L2 += sMsL2[j]; fms += sMsF[j]; }
+            L2 *= 1.0 / 64.0; fms *= 1.0 / 64.0;   // the sphere's mean: sum over (phi, z) of dz / (2 x 32)
+            vec3 psi = L2 / max(vec3(1.0) - fms, vec3(0.05));
+            // ln Psi (floored at 1e-30): the lookups interpolate in the log (cloud_lightning.glsl cv2SkyPsiAt).
+            vec3 lpsi = log(max(psi, vec3(1e-30)));
+            imageStore(sunLutOut, ivec3(tx, 4), vec4(lpsi, 1.0));
+            cv2SkyPsi[tx.y * kCv2SkyPsiN + tx.x] = vec4(lpsi, 1.0);   // (the sky pass's copy)
+        }
         return;
     }
     if (px.x >= int(kCv2SunLutW) || px.y >= int(kCv2SunLutH)) return;

@@ -259,7 +259,8 @@ bool SatelliteSim::wantsPreUiCopy() const
     const bool photo = ctx_ && ctx_->photoActive;
     // (And every frame the exposure meter runs: it meters the frame without the UI, issue_20261105_181849.)
     const bool meter = ctx_ && ctx_->screenshotSupported && cv2AutoExposure > 0.0f;
-    return turbWarpActive_ || (!photo && ((video_.wantsCapture() && !video_.options().ui) || settleProbeWanted_ || meter));
+    return turbWarpActive_ || photoEyeHoldGrabWanted() ||
+           (!photo && ((video_.wantsCapture() && !video_.options().ui) || settleProbeWanted_ || meter));
 }
 
 void SatelliteSim::recordPreUiCopy(VkCommandBuffer cmd, VulkanContext &ctx, VkImage image)
@@ -269,6 +270,9 @@ void SatelliteSim::recordPreUiCopy(VkCommandBuffer cmd, VulkanContext &ctx, VkIm
     ctx.imageBarrier(cmd, image, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
                      VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                      VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+    // Photo mode keeps this frame's picture over a scene render (before the warp: the warp then runs on the held
+    // picture as on any frame).
+    recordPhotoEyeHoldGrab(cmd, ctx, image);
     if (turbWarpActive_)
     {
         recordTurbWarp(cmd, ctx, image);   // leaves the image in PRESENT_SRC_KHR (the load pass's final layout)

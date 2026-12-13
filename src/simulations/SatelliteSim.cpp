@@ -5,6 +5,7 @@
 #include "../Harness.h"
 #include "SatPhotometry.h"
 #include "SatTrace.h"
+#include "photo/SkySpectrum.h"
 #include "../UIRenderer.h"
 #include "../AudioSystem.h"
 #include "../Paths.h"
@@ -22,6 +23,7 @@
 #include <cstring>
 #include <ctime>
 #include <algorithm>
+#include <array>
 #include <stdexcept>
 #include <fstream>
 #include <set>
@@ -480,7 +482,7 @@ void SatelliteSim::init(VulkanContext &ctx)
         {"Select Satellite", -1, GLFW_GAMEPAD_BUTTON_A, false, false},                       // KB_SELECT_SAT (event) — center-of-screen pick; no key since key layout 2 (T is Track; a click selects)
         {"Screenshot", GLFW_KEY_F12, -1, false, false},                                      // KB_SCREENSHOT (event) — no standard gamepad "capture" button to default to
         {"Toggle Cursor", GLFW_KEY_TAB, GLFW_GAMEPAD_BUTTON_START, false, false},            // KB_TOGGLE_CURSOR (event) — keyboard: the FPS mode (cursor hidden, mouse looks) on / off, Tab since key layout 4; pad: UC5's virtual cursor
-        {"Star Trails", GLFW_KEY_F, -1, false, false},                                       // KB_TOGGLE_TRAILS (event) — long-exposure trail on/off (X went to Pause, pad layout 2)
+        {"Photo Mode", GLFW_KEY_F, -1, false, false},                                        // KB_PHOTO_MODE (event) — the photo mode window open / closed (SatelliteSimPhotoWindow.cpp); the slot the old Star Trails toggle had
         {"Save Snapshot", GLFW_KEY_F9, -1, false, false},                                    // KB_SAVE_SNAPSHOT (event) — how the user hands over a location
         {"HQ Photo", GLFW_KEY_F8, -1, false, false},                                         // KB_PHOTO (event) — supersampled screenshot (requestPhoto)
         {"New Issue Snapshot", GLFW_KEY_F7, -1, false, false},                               // KB_REPORT_NEW (event) — a snapshot that starts a new issue report
@@ -669,13 +671,6 @@ void SatelliteSim::init(VulkanContext &ctx)
     cometsInit(ctx);  // the comets' tail pass (SatelliteSimComets.cpp)
     createPlanetDiscs(ctx); // the resolved discs' maps, set and pipeline (SatelliteSimPlanets.cpp)
     createTurbWarp(ctx);    // the turbulence warp (SatelliteSimTurbulence.cpp)
-    // Long-exposure trail pipeline — needs drawPipeLayout/descSet (createDrawPipeline/
-    // createDescriptors above) AND starPipeLayout/starDescSet/planetDescSet (initStars/initPlanets
-    // just above) for its splat-stage pipelines, plus flareSampler (createFlareResources above)
-    // for its composite stage.
-    createTrailResources(ctx);
-    createTrailDescriptors(ctx);
-    createTrailPipelines(ctx);
 
     // Default window chrome sizes — must be set before the first updateWindowChrome()
     // call (buildUI); loadSettings() below may override x/y/w/h with persisted values.
@@ -1106,37 +1101,6 @@ void SatelliteSim::onResize(VulkanContext &ctx)
          VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &glareAccumInfo, nullptr, nullptr},
     };
     frameSafeUpdateDescriptorSets(ctx.device, 2, flareCompWrites, 0, nullptr);
-
-    // ── Long-exposure trail pipeline — trailAccumExtent derives from ctx.swapExtent, same
-    // destroy/recreate/patch dance as the flare block above. trailSatPipeline/trailStarPipeline/
-    // trailCompositePipeline bake their viewport size at creation so all three need destroying
-    // first; trailFadePipeline is swapchain-size-independent (compute, no viewport) and
-    // createTrailPipelines() guards its own recreation, so it's left alone here.
-    vkDestroyPipeline(ctx.device, trailSatPipeline, nullptr);
-    trailSatPipeline = VK_NULL_HANDLE;
-    vkDestroyPipeline(ctx.device, trailStarPipeline, nullptr);
-    trailStarPipeline = VK_NULL_HANDLE;
-    vkDestroyPipeline(ctx.device, trailCompositePipeline, nullptr);
-    trailCompositePipeline = VK_NULL_HANDLE;
-    destroyTrailResources(ctx.device);
-    createTrailResources(ctx);
-    createTrailPipelines(ctx);
-    // Resize policy: clear trail contents — createTrailResources() already zeroed the freshly
-    // recreated image, this just documents that intent defensively (see the trailClearPending
-    // member comment).
-    trailClearPending = true;
-
-    VkDescriptorImageInfo trailFadeImgInfo{VK_NULL_HANDLE, trailAccumView, VK_IMAGE_LAYOUT_GENERAL};
-    VkWriteDescriptorSet trailFadeWrite{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr,
-                                        trailFadeDescSet, 0, 0, 1,
-                                        VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &trailFadeImgInfo, nullptr, nullptr};
-    frameSafeUpdateDescriptorSets(ctx.device, 1, &trailFadeWrite, 0, nullptr);
-
-    VkDescriptorImageInfo trailCompImgInfo{flareSampler, trailAccumView, VK_IMAGE_LAYOUT_GENERAL};
-    VkWriteDescriptorSet trailCompWrite{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr,
-                                        trailCompositeDescSet, 0, 0, 1,
-                                        VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &trailCompImgInfo, nullptr, nullptr};
-    frameSafeUpdateDescriptorSets(ctx.device, 1, &trailCompWrite, 0, nullptr);
 
     // Phase 4c: release full-res mesh targets back to 1x1 on resize; re-hydrated on demand when meshes appear.
     if (meshRendererInit)
@@ -3369,6 +3333,50 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             }
         }
         cp.auroraLight = glm::vec4(auroraLight, cloudFarKeep());   // w: the far share the march keeps the storms through
+        cp.cityGlowTint = glm::vec4(cityGlowTint(), 0.0f);          // the city dome's colour: the place's lamp mix, scattered
+        {
+            // The eye's night sky in photo mode's colours (sky-bodies.md "The eye's night colours"): one source, the
+            // sensor's spectra through the colour lens, daylight balanced (the Sun = white), luminance 1.
+            static const std::array<glm::vec4, 3> kTint = [] {
+                double n[3], m[3], w[3];
+                photo::skyTermRgb(photo::kSkyNatural, n);
+                photo::skyTermRgb(photo::kSkyMoon, m);
+                photo::starlightBalance(w);
+                return std::array<glm::vec4, 3>{glm::vec4((float)n[0], (float)n[1], (float)n[2], 0.0f),
+                                                glm::vec4((float)m[0], (float)m[1], (float)m[2], 0.0f),
+                                                glm::vec4((float)w[0], (float)w[1], (float)w[2], 0.0f)};
+            }();
+            cp.nightSkyTint = glm::vec4(glm::vec3(kTint[0]), std::clamp(eyePhotoColours, 0.0f, 1.0f));
+            cp.moonSkyTint = kTint[1];
+            cp.mwStarlightTint = kTint[2];
+            // The zenith's colour in photo mode now: starSkySplit's terms (V luminance) x each term's colour.
+            float tot = 0.0f, terms[5] = {};
+            starSkySplit(0.0f, 1.0f, tot, terms);
+            // Twilight in the colour the sky pass renders it (what photo mode's frames show, not the twilight
+            // spectrum's 0.46 : 1 : 2.3): the zenith's R/G, B/G of `sensorscene render bg=0 mw=0 zod=0` at Mauna Kea
+            // every 2 deg of the Sun's depression (2026-12-12, harness_runs/eyelook_evidence/twi_sweep.satcmd; it
+            // follows the render as the V ramp's table does: re-measure when the air changes).
+            static const float kTwRG[10] = {0.768f, 1.109f, 1.363f, 1.000f, 0.960f, 0.894f, 0.886f, 0.913f, 1.024f, 1.209f};
+            static const float kTwBG[10] = {1.717f, 1.504f, 1.849f, 2.177f, 2.245f, 2.109f, 1.901f, 1.674f, 1.471f, 1.336f};
+            const float twD = std::clamp(-std::asin(std::clamp(sunDirENU.w, -1.0f, 1.0f)) * 57.29578f / 2.0f, 0.0f, 8.999f);
+            const int twI = (int)twD;
+            const float twF = twD - (float)twI;
+            const glm::vec3 twC(kTwRG[twI] + (kTwRG[twI + 1] - kTwRG[twI]) * twF, 1.0f, kTwBG[twI] + (kTwBG[twI + 1] - kTwBG[twI]) * twF);
+            const float twY = glm::dot(twC, glm::vec3(0.2126f, 0.7152f, 0.0722f));
+            const double tw[3] = {twC.x / twY, twC.y / twY, twC.z / twY};
+            double bm[3];
+            photo::skyTermRgb(photo::kSkyBeam, bm);
+            const glm::vec3 cg = cityGlowTint();
+            glm::vec3 z = glm::vec3(kTint[0]) * terms[photo::kSkyNatural] + cg * terms[photo::kSkyCity] +
+                          glm::vec3(kTint[1]) * terms[photo::kSkyMoon] +
+                          glm::vec3((float)tw[0], (float)tw[1], (float)tw[2]) * terms[photo::kSkyTwilight] +
+                          glm::vec3((float)bm[0], (float)bm[1], (float)bm[2]) * terms[photo::kSkyBeam];
+            const float zy = glm::dot(z, glm::vec3(0.2126f, 0.7152f, 0.0722f));
+            z = zy > 0.0f ? z / zy : glm::vec3(kTint[0]);
+            const float hObs = std::max(obsTerrainH, obsHeightOffset);   // obsEffH, as the passes take it
+            const float inAir = 1.0f - std::clamp((hObs - 40000.0f) / 60000.0f, 0.0f, 1.0f);
+            cp.zenithSkyTint = glm::vec4(z, std::clamp(eyePhotoColours, 0.0f, 1.0f) * inAir);
+        }
         cp.stormStrength = stormStrength;
         cp.auroraGain = auroraGain;
         cp.auroraCloudGain = auroraCloudGain;
@@ -3402,6 +3410,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         // Layers 2-3: unused
         cp.layers[2] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
         cp.layers[3] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+        photoSceneApplyGains(cp); // photo mode's scene render: its physical gain set x G (SatelliteSimPhotoScene.cpp; idle otherwise)
         memcpy(cloudParamsMapped, &cp, sizeof(cp));
     }
 
@@ -4237,6 +4246,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         ctx.writeTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 2);
     }
     recordSatStats(cmd, ctx, orbitPc); // satellite light statistics & sweeps (runs even when paused)
+    recordPhoto(cmd, ctx, orbitPc);    // photo mode: the sensor's exposure (SatelliteSimPhoto.cpp; idle until `sensor`)
     ctx.writeTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 3);
 
     // ── Dispatch: cloud_march.comp — half-resolution cloud/cirrus march (C15-perf) ──────────
@@ -4826,127 +4836,6 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         flareBarrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
         vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
                              0, 0, nullptr, 0, nullptr, 1, &flareBarrier);
-    }
-
-    // ── Long-exposure trail pipeline (fun side feature) ───────────────────────────────────────
-    // See the trailAccumImg/trailEnabled member block comment in SatelliteSim.h for the full
-    // design. Splats are drawn from THIS frame's live satVisibleBuf/starBuf/planetBuf (already
-    // fully computed above by sat_flare.comp/updateStars()/updatePlanets()) — one sample per real
-    // display frame, no separate orbital/rotational recompute (see that comment for the accepted
-    // limitation this implies at very high timeScaleIdx). Real-time decay (dt, never simDt) runs
-    // every frame trails are enabled, even while timePaused — matches a real camera shutter aging
-    // even when nothing new is landing on it.
-    if (trailEnabled)
-    {
-        if (trailAccumExtent.width != ctx.swapExtent.width || trailAccumExtent.height != ctx.swapExtent.height)
-        {
-            ctx.drainFrames();
-            destroyTrailResources(ctx.device);
-            createTrailResources(ctx);
-            trailClearPending = true;
-            VkDescriptorImageInfo trailFadeImgInfo{VK_NULL_HANDLE, trailAccumView, VK_IMAGE_LAYOUT_GENERAL};
-            VkWriteDescriptorSet trailFadeWrite{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr,
-                                                trailFadeDescSet, 0, 0, 1,
-                                                VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &trailFadeImgInfo, nullptr, nullptr};
-            frameSafeUpdateDescriptorSets(ctx.device, 1, &trailFadeWrite, 0, nullptr);
-            VkDescriptorImageInfo trailCompImgInfo{flareSampler, trailAccumView, VK_IMAGE_LAYOUT_GENERAL};
-            VkWriteDescriptorSet trailCompWrite{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr,
-                                                trailCompositeDescSet, 0, 0, 1,
-                                                VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &trailCompImgInfo, nullptr, nullptr};
-            frameSafeUpdateDescriptorSets(ctx.device, 1, &trailCompWrite, 0, nullptr);
-        }
-        if (trailClearPending)
-        {
-            VkClearColorValue zero{};
-            VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-            vkCmdClearColorImage(cmd, trailAccumImg, VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &range);
-            trailClearPending = false;
-
-            ctx.imageBarrier(cmd, trailAccumImg,
-                             VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
-                             VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
-                             VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
-        }
-
-        // Barrier: previous frame's splat draws (COLOR_ATTACHMENT_OUTPUT/WRITE) -> this frame's
-        // fade compute READ|WRITE. Needed because trailAccumRenderPass uses LOAD_OP_LOAD (unlike
-        // flareSourceImg above, which is CLEARed every frame and has no such prior-content
-        // dependency to protect).
-        ctx.imageBarrier(cmd, trailAccumImg,
-                         VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
-                         VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
-                         VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
-
-        TrailFadePC tfpc{};
-        tfpc.decayFactor = expf(-dt / std::max(trailDecaySeconds, 0.05f));
-        // Deliberately far above anything normal accumulation reaches (worst case: a near-static
-        // bright point at the slowest decay the slider allows, trailDecaySeconds=30s at 60fps, has
-        // decayFactor~0.9994 -> steady-state amplification ~1800x a single splat's peak per-frame
-        // contribution, itself bounded well under 4.0 by sat_point.frag's/star_point.frag's own
-        // coreScale caps — comfortably under this ceiling, and this ceiling itself stays comfortably
-        // under RGBA16F's ~65504 max). Only meant to bound truly unbounded drift over an extremely
-        // long unattended/paused session — see trail_fade.comp's own comment for why raising this
-        // from its previous 4.0f (which routinely saturated and flattened real brightness
-        // differences, defeating trail_composite.frag's tonemap below it) was necessary, not optional.
-        tfpc.ceiling = 50000.0f;
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, trailFadePipeline);
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
-                                trailFadePipeLayout, 0, 1, &trailFadeDescSet, 0, nullptr);
-        vkCmdPushConstants(cmd, trailFadePipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(tfpc), &tfpc);
-        vkCmdDispatch(cmd, (trailAccumExtent.width + 15) / 16, (trailAccumExtent.height + 15) / 16, 1);
-
-        // Barrier: fade compute WRITE -> the splat render pass's implicit GENERAL->COLOR_ATTACHMENT
-        // transition + LOAD.
-        ctx.imageBarrier(cmd, trailAccumImg,
-                         VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-                         VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
-                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
-
-        PointDrawPC tpc = buildPointDrawPC(ctx); // screenSizePx == ctx.swapExtent == trailAccumExtent
-        // This offscreen render pass has no depth attachment — see sat_point.frag/star_point.frag's
-        // own terrain-occlusion comment. ppc below inherits this via its `= tpc` copy.
-        tpc.manualTerrainTest = 2.0f;   // 2 = the trail pass (the vertex shader skips city lights)
-
-        VkRenderPassBeginInfo trbi{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
-        trbi.renderPass = trailAccumRenderPass;
-        trbi.framebuffer = trailAccumFramebuffer;
-        trbi.renderArea = {{0, 0}, trailAccumExtent};
-        trbi.clearValueCount = 0; // LOAD_OP_LOAD — nothing to clear
-        vkCmdBeginRenderPass(cmd, &trbi, VK_SUBPASS_CONTENTS_INLINE);
-
-        if (activeSatCount > 0)
-        {
-            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, trailSatPipeline);
-            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                                    drawPipeLayout, 0, 1, &descSet, 0, nullptr);
-            vkCmdPushConstants(cmd, drawPipeLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-                               0, sizeof(tpc), &tpc);
-            vkCmdDrawIndirect(cmd, satListBuf, offsetof(GpuSatListHeader, drawVertexCount), 1, 0);
-        }
-        if (starCount > 0 && trailStarPipeline != VK_NULL_HANDLE)
-        {
-            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, trailStarPipeline);
-            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                                    starPipeLayout, 0, 1, &starDescSet, 0, nullptr);
-            vkCmdPushConstants(cmd, starPipeLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-                               0, sizeof(tpc), &tpc);
-            if (starDrawCount > 0)
-                vkCmdDraw(cmd, starDrawCount, 1, 0, 0);
-        }
-        if (showPlanets && planetDescSet != VK_NULL_HANDLE && trailStarPipeline != VK_NULL_HANDLE)
-        {
-            PointDrawPC ppc = tpc;
-            ppc.noTwinkle = 1.0f;
-            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, trailStarPipeline);
-            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                                    starPipeLayout, 0, 1, &planetDescSet, 0, nullptr);
-            vkCmdPushConstants(cmd, starPipeLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-                               0, sizeof(ppc), &ppc);
-            vkCmdDraw(cmd, kPlanetBodyCount, 1, 0, 0);
-        }
-
-        vkCmdEndRenderPass(cmd); // finalLayout=GENERAL — ready for next frame's fade compute /
-                                 // this frame's composite sample (recordDraw), no extra barrier
     }
 
     recordFrameReadbacks(cmd, ctx);
@@ -9071,11 +8960,11 @@ SatDrawPC SatelliteSim::buildSkyDrawPC(VulkanContext &ctx)
     return pc;
 }
 
-// Point-sprite push constants (128 bytes) for the satellite / star / planet / trail draws. Only
+// Point-sprite push constants (128 bytes) for the satellite / star / planet draws. Only
 // the two per-draw flags (noTwinkle, manualTerrainTest) genuinely need to be here rather than in
-// the frame UBO — callers set them: noTwinkle=1 on the planet draw, manualTerrainTest=1 on the
-// trail draws. screenSizePx is always the true swap extent (point draws never render at
-// renderScale<1). debugDisableMask carries only for sat_point.frag's knockout bit 4096.
+// the frame UBO: noTwinkle=1 on the planet draw, manualTerrainTest=1 when the frame's depth
+// attachment holds no terrain (below). screenSizePx is always the true swap extent (point draws
+// never render at renderScale<1). debugDisableMask carries only for sat_point.frag's knockout bit 4096.
 PointDrawPC SatelliteSim::buildPointDrawPC(VulkanContext &ctx)
 {
     PointDrawPC pc{};
@@ -9102,7 +8991,7 @@ PointDrawPC SatelliteSim::buildPointDrawPC(VulkanContext &ctx)
     // frame's depth attachment (depth is deliberately not blitted — see the resolution-scaling
     // member comment in SatelliteSim.h), so that hardware test has nothing to test against and
     // satellites/stars show through terrain — visible on Medium (0.85) but not High (1.0). Fall
-    // back to the same explicit sceneDepthTex hit-test the trail draws already use in that case.
+    // back to an explicit sceneDepthTex hit-test in the fragment shaders in that case.
     // scene_depth.comp runs regardless of renderScale, so the buffer is always valid; if its
     // knockout (bit 1024) is set the buffer is all kNoSurfaceT and the test is a safe no-op anyway,
     // but skip the fetch entirely then.
@@ -9117,6 +9006,7 @@ void SatelliteSim::recordPrePass(VkCommandBuffer cmd, VulkanContext &ctx, float 
     // The TAA path renders the background here at any render scale (below 100% it upscales); when it
     // does not run, full res draws inline in recordDraw's Pass 1 and a reduced scale takes the
     // low-res blit below.
+    recordPhotoScene(cmd, ctx); // photo mode's scene: sat_sky.frag -DSKY_SENSOR into its float32 target (idle until `sensorscene`)
     skyTilesClassified = false;
     const bool taa = recordSkyTaa(cmd, ctx, imgIdx);
     if (taa)
@@ -9362,26 +9252,12 @@ void SatelliteSim::recordDraw(VkCommandBuffer cmd, VulkanContext &ctx, float dt)
         // resolution) are summed in recordCompute into glareAccumImg, which this composite adds.
     }
 
-    // ── Pass 5: long-exposure trail composite ──────────────────────────────────
-    // Additive fullscreen triangle sampling trailAccumImg (decayed + splatted this frame in
-    // recordCompute()). Order relative to the flare composite above doesn't matter — both are
-    // ONE/ONE additive blending, which is commutative.
-    if (trailEnabled)
-    {
-        TrailCompositePC tcpc{};
-        tcpc.gain = trailCompositeGain;
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, trailCompositePipeline);
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                                trailCompositePipeLayout, 0, 1, &trailCompositeDescSet, 0, nullptr);
-        vkCmdPushConstants(cmd, trailCompositePipeLayout, VK_SHADER_STAGE_FRAGMENT_BIT,
-                           0, sizeof(tcpc), &tcpc);
-        vkCmdDraw(cmd, 3, 1, 0, 0);
-    }
-
-    // ── Pass 6: lightning channels and the cloud lit around them (SatelliteSimLightning.cpp) ──
+    // ── Pass 5: lightning channels and the cloud lit around them (SatelliteSimLightning.cpp) ──
     recordLightning(cmd, ctx);
-    // ── Pass 7: rain, snow and diamond dust at the eye (particles, over everything; SatelliteSimRain.cpp) ──
+    // ── Pass 6: rain, snow and diamond dust at the eye (particles, over everything; SatelliteSimRain.cpp) ──
     recordRainParticles(cmd, ctx, dt);
+    // ── Pass 7: photo mode's viewfinder (the stretched sensor, letterboxed, opaque; SatelliteSimPhoto.cpp) ──
+    recordPhotoView(cmd, ctx);
 }
 
 // ─── setAudio ─────────────────────────────────────────────────────────────────
@@ -9592,6 +9468,8 @@ void SatelliteSim::cleanup(VkDevice device)
 
     // ── Orbit & part-occlusion pipelines ───────────────────────────────────────
     destroySatStats(device);        // (its pipeline layout holds orbitDescLayout)
+    destroyPhoto(device);           // (likewise)
+    destroyPhotoScene(device);      // (likewise)
     destroyReflectorCensus(device); // (its pipeline layout holds orbitDescLayout)
     vkDestroyPipeline(device, orbitPipeline, nullptr);
     vkDestroyPipelineLayout(device, orbitPipeLayout, nullptr);
@@ -9717,18 +9595,6 @@ void SatelliteSim::cleanup(VkDevice device)
         vkDestroySampler(device, flareSampler, nullptr);
         flareSampler = VK_NULL_HANDLE;
     }
-    // ── Long-exposure trail pipeline ──
-    vkDestroyPipeline(device, trailSatPipeline, nullptr);
-    vkDestroyPipeline(device, trailStarPipeline, nullptr);
-    vkDestroyPipeline(device, trailFadePipeline, nullptr);
-    vkDestroyPipelineLayout(device, trailFadePipeLayout, nullptr);
-    vkDestroyDescriptorPool(device, trailFadeDescPool, nullptr);
-    vkDestroyDescriptorSetLayout(device, trailFadeDescLayout, nullptr);
-    vkDestroyPipeline(device, trailCompositePipeline, nullptr);
-    vkDestroyPipelineLayout(device, trailCompositePipeLayout, nullptr);
-    vkDestroyDescriptorPool(device, trailCompositeDescPool, nullptr);
-    vkDestroyDescriptorSetLayout(device, trailCompositeDescLayout, nullptr);
-    destroyTrailResources(device);
     if (noiseSampler)
     {
         vkDestroySampler(device, noiseSampler, nullptr);
@@ -10207,7 +10073,6 @@ void SatelliteSim::updateIntro(float dt)
             simDayJ2000 = (int64_t)days;
             simSecInDay = kIntroSimStartJ2000S - days * 86400.0;
         }
-        trailClearPending = true; // the boot / last time is days away: no trails across the jump
 
         // The cloud map's phase at the opening's start (kIntroCloudPhase: clear over the vantage). Only this
         // session's phase offset is set; the map keeps drifting at the player's rate from there. Until
@@ -11175,13 +11040,10 @@ void SatelliteSim::dispatchKeyAction(int bindIdx, bool fromPad)
         else
             fpsSet(!fpsMode, FpsWhy::Tab);
         break;
-    case KB_TOGGLE_TRAILS:
-        // Single consolidated control (session follow-up) — same action the HUD "TrailsBtn" icon
-        // button performs. OFF hides the trail immediately (recordDraw()'s composite draw is
-        // itself gated on trailEnabled); ON always starts from a blank buffer.
-        trailEnabled = !trailEnabled;
-        if (trailEnabled)
-            trailClearPending = true;
+    case KB_PHOTO_MODE:
+        // The same action as the HUD's photo mode button: the window open / closed (a first open with
+        // nothing configured picks the landscape instrument on a fixed tripod).
+        photoWindowToggle();
         break;
     default:
         break; // KB_MOVE_BOOST, KB_RAISE_ELEV/LOWER_ELEV, KB_ZOOM_IN/OUT are held keys — polled directly.
@@ -12243,7 +12105,7 @@ void SatelliteSim::destroySatRosterBuffers(VkDevice device)
 }
 
 // Points every descriptor set that binds a per-satellite buffer at the current ones: descSet 1 / 9
-// (sat_flare, the point / flare-source / trail / glare draws), the orbit set 0 / 1 / 6, the rebake
+// (sat_flare, the point / flare-source / glare draws), the orbit set 0 / 1 / 6, the rebake
 // set 0 / 1, the city-sprite set 0 / 1 (created lazily on the first frame).
 void SatelliteSim::writeSatRosterDescriptors(VulkanContext &ctx, bool noDrain)
 {
@@ -17217,416 +17079,6 @@ GlarePC SatelliteSim::buildGlarePC(const VulkanContext &ctx, float eyeAdapt) con
     return gpc;
 }
 
-// ─── createTrailResources ──────────────────────────────────────────────────────
-// Long-exposure trail pipeline (see the trailAccumImg member block comment in SatelliteSim.h).
-// trailAccumExtent is the FULL ctx.swapExtent (unlike flareExtent's quarter-res) — satellites and
-// stars always render at native resolution in this app, and a downscaled trail buffer would blur
-// thin streaks.
-void SatelliteSim::createTrailResources(VulkanContext &ctx)
-{
-    // Lazy: allocate a 1x1 cleared placeholder while star trails are off (saves 16.6 MB at 1080p);
-    // recordCompute() hydrates to ctx.swapExtent on the first frame trailEnabled is true.
-    trailAccumExtent = trailEnabled ? ctx.swapExtent : VkExtent2D{1u, 1u};
-
-    // ── Render pass: single color attachment, LOAD -> GENERAL throughout ─────────────────────
-    // LOAD_OP_LOAD (not CLEAR) because persistence across frames is the whole point. initialLayout/
-    // finalLayout are both GENERAL — the image never leaves GENERAL between frames (fade compute
-    // read/write, splat render pass, composite sampled read all use it), same "stay in GENERAL"
-    // convention flareScratchImg already uses for the same reason (skip pointless transitions on a
-    // small/short-lived-per-frame image).
-    VkAttachmentDescription color{};
-    color.format = VK_FORMAT_R16G16B16A16_SFLOAT;
-    color.samples = VK_SAMPLE_COUNT_1_BIT;
-    color.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
-    color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-    color.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-    color.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-    color.initialLayout = VK_IMAGE_LAYOUT_GENERAL;
-    color.finalLayout = VK_IMAGE_LAYOUT_GENERAL;
-    VkAttachmentReference colorRef{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
-    VkSubpassDescription sub{};
-    sub.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
-    sub.colorAttachmentCount = 1;
-    sub.pColorAttachments = &colorRef;
-    VkRenderPassCreateInfo rpci{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
-    rpci.attachmentCount = 1;
-    rpci.pAttachments = &color;
-    rpci.subpassCount = 1;
-    rpci.pSubpasses = &sub;
-    if (vkCreateRenderPass(ctx.device, &rpci, nullptr, &trailAccumRenderPass) != VK_SUCCESS)
-        throw std::runtime_error("SatelliteSim: failed to create trail accum render pass");
-
-    // ── Image + view ──────────────────────────────────────────────────────────────────────────
-    ctx.createImage(trailAccumExtent.width, trailAccumExtent.height, VK_FORMAT_R16G16B16A16_SFLOAT,
-                    VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
-                        VK_IMAGE_USAGE_TRANSFER_DST_BIT, // vkCmdClearColorImage (trailClearPending)
-                    trailAccumImg, trailAccumMem);
-
-    VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
-    vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
-    vci.format = VK_FORMAT_R16G16B16A16_SFLOAT;
-    vci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-    vci.image = trailAccumImg;
-    vkCreateImageView(ctx.device, &vci, nullptr, &trailAccumView);
-
-    // First use each frame is either vkCmdClearColorImage (trailClearPending, recordCompute()) or
-    // the fade compute's imageLoad/imageStore — both need GENERAL, so transition it here (same
-    // one-time UNDEFINED->GENERAL idiom flareScratchImg's own setup uses) and zero it so a
-    // fresh/resized buffer starts blank regardless of trailClearPending's own state.
-    {
-        auto cmd = ctx.beginOneTimeCommands();
-        ctx.imageBarrier(cmd, trailAccumImg, 0, VK_ACCESS_TRANSFER_WRITE_BIT,
-                         VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
-                         VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
-        VkClearColorValue zero{};
-        VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-        vkCmdClearColorImage(cmd, trailAccumImg, VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &range);
-        ctx.imageBarrier(cmd, trailAccumImg, VK_ACCESS_TRANSFER_WRITE_BIT,
-                         VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
-                         VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
-                         VK_PIPELINE_STAGE_TRANSFER_BIT,
-                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
-        ctx.endOneTimeCommands(cmd);
-    }
-
-    // ── Framebuffer ───────────────────────────────────────────────────────────────────────────
-    VkFramebufferCreateInfo fci{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
-    fci.renderPass = trailAccumRenderPass;
-    fci.attachmentCount = 1;
-    fci.pAttachments = &trailAccumView;
-    fci.width = trailAccumExtent.width;
-    fci.height = trailAccumExtent.height;
-    fci.layers = 1;
-    if (vkCreateFramebuffer(ctx.device, &fci, nullptr, &trailAccumFramebuffer) != VK_SUCCESS)
-        throw std::runtime_error("SatelliteSim: failed to create trail accum framebuffer");
-}
-
-void SatelliteSim::destroyTrailResources(VkDevice device)
-{
-    if (trailAccumFramebuffer)
-        vkDestroyFramebuffer(device, trailAccumFramebuffer, nullptr);
-    if (trailAccumRenderPass)
-        vkDestroyRenderPass(device, trailAccumRenderPass, nullptr);
-    if (trailAccumView)
-        vkDestroyImageView(device, trailAccumView, nullptr);
-    if (trailAccumImg)
-        vkDestroyImage(device, trailAccumImg, nullptr);
-    if (trailAccumMem)
-        vmaFreeMem(device, trailAccumMem, nullptr);
-    trailAccumFramebuffer = VK_NULL_HANDLE;
-    trailAccumRenderPass = VK_NULL_HANDLE;
-    trailAccumView = VK_NULL_HANDLE;
-    trailAccumImg = VK_NULL_HANDLE;
-    trailAccumMem = VK_NULL_HANDLE;
-}
-
-// ─── createTrailDescriptors ─────────────────────────────────────────────────────
-// Two small, NEW descriptor sets (trailSatPipeline/trailStarPipeline reuse the existing
-// descSet/starDescSet/planetDescSet directly — see createTrailPipelines()).
-void SatelliteSim::createTrailDescriptors(VulkanContext &ctx)
-{
-    // ── Stage A (fade compute): 1 STORAGE_IMAGE binding ───────────────────────────────────────
-    VkDescriptorSetLayoutBinding fadeBinding{0, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
-    VkDescriptorSetLayoutCreateInfo fadeLi{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    fadeLi.bindingCount = 1;
-    fadeLi.pBindings = &fadeBinding;
-    vkCreateDescriptorSetLayout(ctx.device, &fadeLi, nullptr, &trailFadeDescLayout);
-
-    VkDescriptorPoolSize fadePs{VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1};
-    VkDescriptorPoolCreateInfo fadePi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-    fadePi.poolSizeCount = 1;
-    fadePi.pPoolSizes = &fadePs;
-    fadePi.maxSets = 1;
-    vkCreateDescriptorPool(ctx.device, &fadePi, nullptr, &trailFadeDescPool);
-
-    VkDescriptorSetAllocateInfo fadeAi{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-    fadeAi.descriptorPool = trailFadeDescPool;
-    fadeAi.descriptorSetCount = 1;
-    fadeAi.pSetLayouts = &trailFadeDescLayout;
-    vkAllocateDescriptorSets(ctx.device, &fadeAi, &trailFadeDescSet);
-
-    VkDescriptorImageInfo fadeImgInfo{VK_NULL_HANDLE, trailAccumView, VK_IMAGE_LAYOUT_GENERAL};
-    VkWriteDescriptorSet fadeWrite{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr,
-                                   trailFadeDescSet, 0, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &fadeImgInfo, nullptr, nullptr};
-    frameSafeUpdateDescriptorSets(ctx.device, 1, &fadeWrite, 0, nullptr);
-
-    // ── Stage C (composite draw): 1 COMBINED_IMAGE_SAMPLER binding ────────────────────────────
-    // Sampled directly in VK_IMAGE_LAYOUT_GENERAL — same convention flareCompositeDescSet already
-    // uses for flareScratchImg. Reuses flareSampler (LINEAR/CLAMP_TO_EDGE, resolution-independent).
-    VkDescriptorSetLayoutBinding compBinding{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1,
-                                             VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
-    VkDescriptorSetLayoutCreateInfo compLi{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    compLi.bindingCount = 1;
-    compLi.pBindings = &compBinding;
-    vkCreateDescriptorSetLayout(ctx.device, &compLi, nullptr, &trailCompositeDescLayout);
-
-    VkDescriptorPoolSize compPs{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1};
-    VkDescriptorPoolCreateInfo compPi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-    compPi.poolSizeCount = 1;
-    compPi.pPoolSizes = &compPs;
-    compPi.maxSets = 1;
-    vkCreateDescriptorPool(ctx.device, &compPi, nullptr, &trailCompositeDescPool);
-
-    VkDescriptorSetAllocateInfo compAi{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-    compAi.descriptorPool = trailCompositeDescPool;
-    compAi.descriptorSetCount = 1;
-    compAi.pSetLayouts = &trailCompositeDescLayout;
-    vkAllocateDescriptorSets(ctx.device, &compAi, &trailCompositeDescSet);
-
-    VkDescriptorImageInfo compImgInfo{flareSampler, trailAccumView, VK_IMAGE_LAYOUT_GENERAL};
-    VkWriteDescriptorSet compWrite{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr,
-                                   trailCompositeDescSet, 0, 0, 1,
-                                   VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &compImgInfo, nullptr, nullptr};
-    frameSafeUpdateDescriptorSets(ctx.device, 1, &compWrite, 0, nullptr);
-}
-
-// ─── createTrailPipelines ───────────────────────────────────────────────────────
-void SatelliteSim::createTrailPipelines(VulkanContext &ctx)
-{
-    // ── Stage A: trailFadePipeline (compute) — swapchain-size independent, NOT recreated on
-    // resize, so guard both the layout and the pipeline itself (same convention as flareBlurPipeline).
-    if (trailFadePipeline == VK_NULL_HANDLE)
-    {
-        VkShaderModule mod = ctx.loadShader("shaders/trail_fade.comp.spv");
-        VkPipelineShaderStageCreateInfo stage{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
-        stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
-        stage.module = mod;
-        stage.pName = "main";
-
-        VkPushConstantRange pcr{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(TrailFadePC)};
-        VkPipelineLayoutCreateInfo li{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-        li.setLayoutCount = 1;
-        li.pSetLayouts = &trailFadeDescLayout;
-        li.pushConstantRangeCount = 1;
-        li.pPushConstantRanges = &pcr;
-        vkCreatePipelineLayout(ctx.device, &li, nullptr, &trailFadePipeLayout);
-
-        VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
-        ci.stage = stage;
-        ci.layout = trailFadePipeLayout;
-        if (vkCreateComputePipelines(ctx.device, ctx.pipelineCache, 1, &ci, nullptr, &trailFadePipeline) != VK_SUCCESS)
-            throw std::runtime_error("SatelliteSim: failed to create trail fade pipeline");
-
-        vkDestroyShaderModule(ctx.device, mod, nullptr);
-    }
-
-    // ── Stage B: trailSatPipeline / trailStarPipeline (graphics, point list, additive blend, no
-    // depth — this offscreen target has no depth attachment). Reuse the EXISTING drawPipeLayout/
-    // starPipeLayout + sat_point/star_point shaders UNCHANGED — only new VkPipeline objects,
-    // targeting trailAccumRenderPass instead of ctx.renderPass.
-    {
-        VkShaderModule vert = ctx.loadShader("shaders/sat_point.vert.spv");
-        VkShaderModule frag = ctx.loadShader("shaders/sat_point.frag.spv");
-        VkPipelineShaderStageCreateInfo stages[2] = {};
-        stages[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
-                     VK_SHADER_STAGE_VERTEX_BIT, vert, "main", nullptr};
-        stages[1] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
-                     VK_SHADER_STAGE_FRAGMENT_BIT, frag, "main", nullptr};
-
-        VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
-        VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
-        ia.topology = VK_PRIMITIVE_TOPOLOGY_POINT_LIST;
-
-        VkViewport vp{0, 0, (float)trailAccumExtent.width, (float)trailAccumExtent.height, 0, 1};
-        VkRect2D sc{{0, 0}, trailAccumExtent};
-        VkPipelineViewportStateCreateInfo vps{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
-        vps.viewportCount = 1;
-        vps.pViewports = &vp;
-        vps.scissorCount = 1;
-        vps.pScissors = &sc;
-
-        VkPipelineRasterizationStateCreateInfo rast{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
-        rast.polygonMode = VK_POLYGON_MODE_FILL;
-        rast.cullMode = VK_CULL_MODE_NONE;
-        rast.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
-        rast.lineWidth = 1.0f;
-
-        VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
-        ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
-
-        VkPipelineDepthStencilStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
-        ds.depthTestEnable = VK_FALSE;
-        ds.depthWriteEnable = VK_FALSE;
-
-        VkPipelineColorBlendAttachmentState cba{};
-        cba.blendEnable = VK_TRUE;
-        cba.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
-        cba.dstColorBlendFactor = VK_BLEND_FACTOR_ONE;
-        cba.colorBlendOp = VK_BLEND_OP_ADD;
-        cba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
-        cba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
-        cba.alphaBlendOp = VK_BLEND_OP_ADD;
-        cba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
-        VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
-        cb.attachmentCount = 1;
-        cb.pAttachments = &cba;
-
-        VkGraphicsPipelineCreateInfo ci{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
-        ci.stageCount = 2;
-        ci.pStages = stages;
-        ci.pVertexInputState = &vi;
-        ci.pInputAssemblyState = &ia;
-        ci.pViewportState = &vps;
-        ci.pRasterizationState = &rast;
-        ci.pMultisampleState = &ms;
-        ci.pDepthStencilState = &ds;
-        ci.pColorBlendState = &cb;
-        ci.layout = drawPipeLayout; // reused unchanged — same PointDrawPC push-constant range
-        ci.renderPass = trailAccumRenderPass;
-        ci.subpass = 0;
-        if (vkCreateGraphicsPipelines(ctx.device, ctx.pipelineCache, 1, &ci, nullptr, &trailSatPipeline) != VK_SUCCESS)
-            throw std::runtime_error("SatelliteSim: failed to create trail satellite pipeline");
-
-        vkDestroyShaderModule(ctx.device, vert, nullptr);
-        vkDestroyShaderModule(ctx.device, frag, nullptr);
-    }
-    {
-        VkShaderModule vert = ctx.loadShader("shaders/star_point.vert.spv");
-        VkShaderModule frag = ctx.loadShader("shaders/star_point.frag.spv");
-        VkPipelineShaderStageCreateInfo stages[2] = {};
-        stages[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
-                     VK_SHADER_STAGE_VERTEX_BIT, vert, "main", nullptr};
-        stages[1] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
-                     VK_SHADER_STAGE_FRAGMENT_BIT, frag, "main", nullptr};
-
-        VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
-        VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
-        ia.topology = VK_PRIMITIVE_TOPOLOGY_POINT_LIST;
-
-        VkViewport vp{0, 0, (float)trailAccumExtent.width, (float)trailAccumExtent.height, 0, 1};
-        VkRect2D sc{{0, 0}, trailAccumExtent};
-        VkPipelineViewportStateCreateInfo vps{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
-        vps.viewportCount = 1;
-        vps.pViewports = &vp;
-        vps.scissorCount = 1;
-        vps.pScissors = &sc;
-
-        VkPipelineRasterizationStateCreateInfo rast{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
-        rast.polygonMode = VK_POLYGON_MODE_FILL;
-        rast.cullMode = VK_CULL_MODE_NONE;
-        rast.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
-        rast.lineWidth = 1.0f;
-
-        VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
-        ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
-
-        VkPipelineDepthStencilStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
-        ds.depthTestEnable = VK_FALSE;
-        ds.depthWriteEnable = VK_FALSE;
-
-        VkPipelineColorBlendAttachmentState cba{};
-        cba.blendEnable = VK_TRUE;
-        cba.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
-        cba.dstColorBlendFactor = VK_BLEND_FACTOR_ONE;
-        cba.colorBlendOp = VK_BLEND_OP_ADD;
-        cba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
-        cba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
-        cba.alphaBlendOp = VK_BLEND_OP_ADD;
-        cba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
-        VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
-        cb.attachmentCount = 1;
-        cb.pAttachments = &cba;
-
-        VkGraphicsPipelineCreateInfo ci{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
-        ci.stageCount = 2;
-        ci.pStages = stages;
-        ci.pVertexInputState = &vi;
-        ci.pInputAssemblyState = &ia;
-        ci.pViewportState = &vps;
-        ci.pRasterizationState = &rast;
-        ci.pMultisampleState = &ms;
-        ci.pDepthStencilState = &ds;
-        ci.pColorBlendState = &cb;
-        ci.layout = starPipeLayout; // reused unchanged — also used for the planet trail draw
-        ci.renderPass = trailAccumRenderPass;
-        ci.subpass = 0;
-        if (vkCreateGraphicsPipelines(ctx.device, ctx.pipelineCache, 1, &ci, nullptr, &trailStarPipeline) != VK_SUCCESS)
-            throw std::runtime_error("SatelliteSim: failed to create trail star pipeline");
-
-        vkDestroyShaderModule(ctx.device, vert, nullptr);
-        vkDestroyShaderModule(ctx.device, frag, nullptr);
-    }
-
-    // ── Stage C: trailCompositePipeline (graphics, fullscreen tri, additive blend into ctx.renderPass)
-    {
-        VkShaderModule vert = ctx.loadShader("shaders/trail_composite.vert.spv");
-        VkShaderModule frag = ctx.loadShader("shaders/trail_composite.frag.spv");
-        VkPipelineShaderStageCreateInfo stages[2] = {};
-        stages[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
-                     VK_SHADER_STAGE_VERTEX_BIT, vert, "main", nullptr};
-        stages[1] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
-                     VK_SHADER_STAGE_FRAGMENT_BIT, frag, "main", nullptr};
-
-        VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
-        VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
-        ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
-
-        VkViewport vp{0, 0, (float)ctx.swapExtent.width, (float)ctx.swapExtent.height, 0, 1};
-        VkRect2D sc{{0, 0}, ctx.swapExtent};
-        VkPipelineViewportStateCreateInfo vps{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
-        vps.viewportCount = 1;
-        vps.pViewports = &vp;
-        vps.scissorCount = 1;
-        vps.pScissors = &sc;
-
-        VkPipelineRasterizationStateCreateInfo rast{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
-        rast.polygonMode = VK_POLYGON_MODE_FILL;
-        rast.cullMode = VK_CULL_MODE_NONE;
-        rast.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
-        rast.lineWidth = 1.0f;
-
-        VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
-        ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
-
-        VkPipelineDepthStencilStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
-        ds.depthTestEnable = VK_FALSE;
-        ds.depthWriteEnable = VK_FALSE;
-
-        VkPipelineColorBlendAttachmentState cba{};
-        cba.blendEnable = VK_TRUE;
-        cba.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
-        cba.dstColorBlendFactor = VK_BLEND_FACTOR_ONE;
-        cba.colorBlendOp = VK_BLEND_OP_ADD;
-        cba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
-        cba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
-        cba.alphaBlendOp = VK_BLEND_OP_ADD;
-        cba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
-        VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
-        cb.attachmentCount = 1;
-        cb.pAttachments = &cba;
-
-        if (trailCompositePipeLayout == VK_NULL_HANDLE)
-        {
-            VkPushConstantRange pcr{VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(TrailCompositePC)};
-            VkPipelineLayoutCreateInfo li{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-            li.setLayoutCount = 1;
-            li.pSetLayouts = &trailCompositeDescLayout;
-            li.pushConstantRangeCount = 1;
-            li.pPushConstantRanges = &pcr;
-            vkCreatePipelineLayout(ctx.device, &li, nullptr, &trailCompositePipeLayout);
-        }
-
-        VkGraphicsPipelineCreateInfo ci{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
-        ci.stageCount = 2;
-        ci.pStages = stages;
-        ci.pVertexInputState = &vi;
-        ci.pInputAssemblyState = &ia;
-        ci.pViewportState = &vps;
-        ci.pRasterizationState = &rast;
-        ci.pMultisampleState = &ms;
-        ci.pDepthStencilState = &ds;
-        ci.pColorBlendState = &cb;
-        ci.layout = trailCompositePipeLayout;
-        ci.renderPass = ctx.renderPass;
-        ci.subpass = 0;
-        if (vkCreateGraphicsPipelines(ctx.device, ctx.pipelineCache, 1, &ci, nullptr, &trailCompositePipeline) != VK_SUCCESS)
-            throw std::runtime_error("SatelliteSim: failed to create trail composite pipeline");
-
-        vkDestroyShaderModule(ctx.device, vert, nullptr);
-        vkDestroyShaderModule(ctx.device, frag, nullptr);
-    }
-}
-
 // ─── initStars ────────────────────────────────────────────────────────────────
 // Parses the embedded Yale BSC catalog, builds star records with ECI vectors,
 // creates a host-visible GPU buffer, and sets up the star descriptor set + pipeline.
@@ -17817,8 +17269,8 @@ void SatelliteSim::initStars(VulkanContext &ctx)
 
     // Descriptor layout: binding=1 (vertex shader reads GpuSatVisible) + bindings=2/3 (cloud
     // occlusion, session 30 bug fix — see star_point.frag's own comment) + binding=4 (shared
-    // terrain/ocean depth, added for the long-exposure trail's manual terrain-occlusion test — see
-    // star_point.frag's own comment and SatDrawPC::manualTerrainTest). cloudMarchSampler/
+    // terrain/ocean depth, for the manual terrain-occlusion test at renderScale < 1 — see
+    // star_point.frag's own comment and PointDrawPC::manualTerrainTest). cloudMarchSampler/
     // cloudMarchTargetAView/BView/sceneDepthSampler/sceneDepthView already exist by this point in
     // init() (createCloudMarchResources/createSceneDepthResources run well before initStars — see
     // init()'s call order), so it's safe to bind them here.
@@ -18199,6 +17651,19 @@ float SatelliteSim::beamSkyIsoRaw() const
 // (0.25 / (mu + 0.25))^2, or the isotropic glow near a lit site, as 4 x raw x an 18 mag/arcsec^2 sky, faded out above
 // the troposphere. sat_sky.frag's beamSkyRatio is its GPU twin for the Milky Way, zodiacal light and the sea's reflection
 // (issue_20261208_232622): change one, change both.
+// The twilight term's zenith magnitude and its directional terms' weight (darksky.glsl darkSkyTwilightMag, term for term:
+// change both). The zenith follows a 9-knot table between mag0 (the Sun on the horizon) and the 26.0 floor over endDeg,
+// fitted to the rendered twilight, itself checked against measured twilight (2026-12-12, sky-bodies.md "Twilight").
+static const float kTwilightShape[9] = {0.0f, 0.121f, 0.325f, 0.504f, 0.651f, 0.812f, 1.0f, 1.0f, 1.0f};
+static constexpr float kTwilightHorizonMag = 1.7f;
+static void twilightRamp(float sunElDeg, float mag0, float endDeg, float &zenMag, float &live)
+{
+    const float t = glm::clamp(-sunElDeg / std::max(endDeg, 0.1f), 0.0f, 1.0f) * 8.0f;
+    const int i = std::min((int)t, 7);
+    zenMag = glm::mix(mag0, 26.0f, glm::mix(kTwilightShape[i], kTwilightShape[i + 1], t - (float)i));
+    live = 1.0f - glm::smoothstep(6.0f, 8.0f, t);
+}
+
 float SatelliteSim::starSkyLum(float bearingRad, float mu) const
 {
     const StarSkyTerms &k = starSky_;
@@ -18214,7 +17679,13 @@ float SatelliteSim::starSkyLum(float bearingRad, float mu) const
     const float bElF = 0.25f / (std::max(mu, 0.0f) + 0.25f);
     const float bRawDir = std::max(bRawAz * (bElF * bElF), k.beamIsoRaw);
     const float Lbeam = k.beamAtmFrac * bRawDir * 4.0f * exp2f(-kPsfK * 18.0f);
-    return k.Lp * (1.0f + skyglowRatioAt(bearingRad, mu)) + k.twL0 * exp2f(kPsfK * darkSkyTwilightAniso * prox) + k.Lmoon + Lbeam;
+    // Twilight: twL0 is the antisolar point's at the zenith's height; the anisotropy and the low sky's brightening carry
+    // the ramp's `live` weight (recomputed from the Sun's elevation: StarSkyTerms keeps its fields).
+    float twZen = 0.0f, twLive = 1.0f;
+    twilightRamp(glm::degrees(std::asin(std::clamp(k.sunEnu.z, -1.0f, 1.0f))), darkSkyTwilightMag0, darkSkyTwilightEndDeg, twZen, twLive);
+    const float hz = 1.0f - glm::clamp(mu, 0.0f, 1.0f);
+    return k.Lp * (1.0f + skyglowRatioAt(bearingRad, mu))
+         + k.twL0 * exp2f(kPsfK * twLive * (darkSkyTwilightAniso * prox + kTwilightHorizonMag * hz * hz)) + k.Lmoon + Lbeam;
 }
 
 // ─── updateLightPollutionDome ────────────────────────────────────────────────
@@ -18422,11 +17893,14 @@ void SatelliteSim::updateStars()
     const float kPsfK = 1.3287712f;   // 0.4 * log2(10)
     const float Lp = exp2f(-kPsfK * 22.0f);
     const float sunElDeg = glm::degrees(std::asin(std::clamp(sunDirENU.w, -1.0f, 1.0f)));
-    const float twT = glm::clamp(-sunElDeg / std::max(darkSkyTwilightEndDeg, 0.1f), 0.0f, 1.0f);
-    const float twBase = glm::mix(darkSkyTwilightMag0, 26.0f, twT);
+    float twBase = 0.0f, twLive = 1.0f;   // the zenith's twilight and its directional terms' weight (twilightRamp)
+    twilightRamp(sunElDeg, darkSkyTwilightMag0, darkSkyTwilightEndDeg, twBase, twLive);
+    const float twSunZ = glm::normalize(glm::vec3(sunDirENU)).z;
     // (twilight and moonlight are the AIR's light: none above it. From orbit with the Sun up the twilight sky gated
     // every star out — 2026-10-28, the inertial comet views from 80,000 km showed no stars)
-    const float twL0 = atmFrac * exp2f(-kPsfK * (twBase + 0.5f * darkSkyTwilightAniso)); // at prox = 0 (antisolar)
+    // At prox = 0 (antisolar) with the zenith's height: the anisotropy is measured from the zenith (prox there 0.5 + 0.5
+    // sin(Sun's elevation)), so twBase is the zenith's brightness exactly.
+    const float twL0 = atmFrac * exp2f(-kPsfK * (twBase + twLive * darkSkyTwilightAniso * (0.5f + 0.5f * twSunZ)));
     const float Lmoon = atmFrac * (moonBrightStar + snSkyBright) * exp2f(-kPsfK * 18.0f);
     // Reflect-Orbital tropospheric beam skyglow (2026-12-06, issue_20261206_221629):
     // fades out above the troposphere (10..25 km) so stratospheric/orbital views never carve a dark vertical
@@ -18446,19 +17920,24 @@ void SatelliteSim::updateStars()
     // - B/5)), i.e. the limiting intensity 10^(-0.4 x 7.93) x (1 + c sqrt(L))^2 with c = 10^4.316. starLimitBoost (mag)
     // reaches a keen dark-adapted eye's ~7.8 under a pristine sky, fading out as the sky brightens; the zoom's optics
     // gain is an aperture.
-    const float kNelmC = 20701.0f;
+    // Two branches, the lower threshold winning (Schaefer 1990, PASP 102, 212: rods C 10^-9.8, K 10^-1.9; cones C
+    // 10^-8.35, K 10^-5.9, B in nL = 3.41e10 L): the cones' takes over in a sky brighter than ~18.3 mag/arcsec^2. With the
+    // rods' alone a measured twilight sky gave a limit of -0.5 at Sun -6 and 2.7 at -9, where observers see ~3 and ~4.4
+    // (Belokrylov et al. 2011) and Schaefer's model gives 3.5 / 4.1 (2026-12-12, sky-bodies.md "Twilight").
+    const float kNelmC = 20701.0f, kNelmCPhot = 207.01f, kNelmPhot = 28.18f;
     const float I0 = exp2f(-kPsfK * (7.93f + opticsGainMag()));
     auto ilimOf = [&](float L) {
         const float w = 1.0f / (1.0f + std::max(L / Lp - 1.0f, 0.0f) * 0.25f);
-        const float q = 1.0f + kNelmC * std::sqrt(L);
-        return I0 * q * q * exp2f(-kPsfK * starLimitBoost * w);
+        const float sL = std::sqrt(L);
+        const float q = 1.0f + kNelmC * sL, qp = 1.0f + kNelmCPhot * sL;
+        return I0 * std::min(q * q, kNelmPhot * qp * qp) * exp2f(-kPsfK * starLimitBoost * w);
     };
     const float IlimPristine = ilimOf(Lp);
     // The darkest direction this frame: the zenith's city glow (the skyglow only brightens toward the horizon).
     const float Lmin = Lp * (1.0f + skyglowRatioAt(0.0f, 1.0f)) + twL0 + Lmoon + LbeamZen;
     const float IlimMin = ilimOf(Lmin);
     starNelmZenith = -2.5f * log10f(ilimOf(Lp * (1.0f + skyglowRatioAt(0.0f, 1.0f)) +
-                                           twL0 * exp2f(kPsfK * darkSkyTwilightAniso * (0.5f + 0.5f * sunEnu.z)) + Lmoon + LbeamZen));
+                                           twL0 * exp2f(kPsfK * twLive * darkSkyTwilightAniso * (0.5f + 0.5f * sunEnu.z)) + Lmoon + LbeamZen));
     // Under a dark sky the faint stars are drawn as if the point style's limit were starDarkExtraMag fainter
     // (stars.dark_sky_extra, 1 mag): the point model subtracts its value at the limit, so at limit 8 a mag-7.5 star is
     // ~0.004 of white — a naked-eye dark sky's peppering of faint stars read as nearly empty. Per star the intensity is

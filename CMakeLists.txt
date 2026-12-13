@@ -274,6 +274,18 @@ target_include_directories(BoltTool PRIVATE src/simulations)
 target_link_libraries(BoltTool PRIVATE glm::glm)
 sat_strict_warnings(BoltTool)
 
+# PhotoTool (telescope / photo mode, .plans/PHOTO_MODE_PLAN.md 3.7): the sensor library (src/photo: FITS writer, TAN
+# WCS, sensor noise model, stacking) without the app or Vulkan. `selftest` prints the library's checks with numbers;
+# `demo` writes example FITS files that tools/photo/check_photo_tool.py opens in astropy. Not part of ALL:
+#   cmake --build build --config Release --target PhotoTool
+#   build/Release/PhotoTool.exe selftest
+#   build/Release/PhotoTool.exe demo <folder>
+add_executable(PhotoTool EXCLUDE_FROM_ALL tools/photo_tool/main.cpp src/photo/FitsWriter.cpp src/photo/Wcs.cpp
+               src/photo/SensorModel.cpp src/photo/Stack.cpp)
+target_include_directories(PhotoTool PRIVATE src)
+target_link_libraries(PhotoTool PRIVATE Threads::Threads)
+sat_strict_warnings(PhotoTool)
+
 # TexBakeTool (rendering backend Phase 1B): offline multithreaded BC7 / BC4 texture baker.
 # Converts static uncompressed textures in assets/textures/ to pre-mipped .bc7 / .bc4 (.slbc)
 # files with optional embedded CPU previews. Not part of ALL:
@@ -285,6 +297,35 @@ add_executable(TexBakeTool EXCLUDE_FROM_ALL tools/tex_bake_tool/main.cpp)
 target_include_directories(TexBakeTool PRIVATE src "${stb_SOURCE_DIR}" "${bc7enc_rdo_SOURCE_DIR}")
 target_link_libraries(TexBakeTool PRIVATE bc7enc_lib Threads::Threads)
 sat_strict_warnings(TexBakeTool)
+
+# PsfTool (telescope / photo mode optics): the pupil PSF (src/photo/PupilPsf.cpp) without the app: its selftest
+# (Airy null, encircled energy, spikes, Strehl, seeing) and `render` (a PSF as PNG + raw float + JSON):
+#   cmake --build build --config Release --target PsfTool
+#   build/Release/PsfTool.exe selftest
+add_executable(PsfTool EXCLUDE_FROM_ALL tools/psf_tool/main.cpp src/photo/PupilPsf.cpp src/photo/PsfFft.cpp)
+target_include_directories(PsfTool PRIVATE "${stb_SOURCE_DIR}")
+target_link_libraries(PsfTool PRIVATE Threads::Threads)
+sat_strict_warnings(PsfTool)
+
+# SkyTool (telescope / photo mode sky): the deep star tiles + faint-star fill (src/photo/StarTiles.cpp) and the
+# deep-sky object models (src/photo/DsoModel.cpp) without the app: `selftest <deep-dir> [data/dso_catalog.json]`,
+# `time`, and dumps of a cone / a field / an object render that tools/photo/check_sky_libs.py compares with the
+# Python references:
+#   cmake --build build --config Release --target SkyTool
+#   build/Release/SkyTool.exe selftest build/star_cache/deep data/dso_catalog.json
+add_executable(SkyTool EXCLUDE_FROM_ALL tools/sky_tool/main.cpp src/photo/StarTiles.cpp src/photo/DsoModel.cpp)
+target_link_libraries(SkyTool PRIVATE nlohmann_json::nlohmann_json Threads::Threads)
+sat_strict_warnings(SkyTool)
+
+# NebulaTool (telescope / photo mode nebulae): the emission-layer loader (src/photo/NebulaLayers.cpp) without the
+# app: one layer or the whole composite on a field as raw float32, and timings. tools/photo/check_nebula_loader.py
+# compares its dumps with the Python reference reader (tools/photo/nebula_layers.py):
+#   cmake --build build --config Release --target NebulaTool
+#   build/dso_venv/Scripts/python tools/photo/check_nebula_loader.py
+add_executable(NebulaTool EXCLUDE_FROM_ALL tools/nebula_tool/main.cpp src/photo/NebulaLayers.cpp)
+target_include_directories(NebulaTool PRIVATE src "${stb_SOURCE_DIR}")
+target_link_libraries(NebulaTool PRIVATE nlohmann_json::nlohmann_json Threads::Threads)
+sat_strict_warnings(NebulaTool)
 
 # Photometric accuracy gate (benchmarking milestone M11):
 #   cmake --build <build-dir> [--config Release] --target accuracy-gate
@@ -407,6 +448,17 @@ sat_add_shader(${SKY_ENV_SPV} "${SHADER_SRC_DIR}/sat_sky.frag" "Compiling shader
                DEFINES -DSKY_ENV)
 list(APPEND SPV_FILES ${SKY_ENV_SPV})
 
+# -DSKY_SENSOR: photo mode's scene as linear radiance into a float32 target (SatelliteSimPhotoScene.cpp), tapped
+# after the cloud composite, before the exposure and the tonemap. Two builds, as the eye's inline sky: the procedural
+# terrain and the clipmap's (-DTD_CLIPMAP). Neither takes -DSKY_AP_TEX: the half-float AP volume cannot hold a night sky.
+set(SKY_SENSOR_SPV "${SHADER_OUT_DIR}/sat_sky_sensor.frag.spv")
+sat_add_shader(${SKY_SENSOR_SPV} "${SHADER_SRC_DIR}/sat_sky.frag" "Compiling shader: sat_sky.frag (SKY_SENSOR variant)"
+               DEFINES -DSKY_SENSOR)
+set(SKY_SENSOR_CLIP_SPV "${SHADER_OUT_DIR}/sat_sky_sensor_clip.frag.spv")
+sat_add_shader(${SKY_SENSOR_CLIP_SPV} "${SHADER_SRC_DIR}/sat_sky.frag" "Compiling shader: sat_sky.frag (SKY_SENSOR + TD_CLIPMAP variant)"
+               DEFINES -DSKY_SENSOR -DTD_CLIPMAP)
+list(APPEND SPV_FILES ${SKY_SENSOR_SPV} ${SKY_SENSOR_CLIP_SPV})
+
 # Second compile of sat_orbit.comp with -DSAT_CENSUS: the reflector-site census.
 set(SAT_CENSUS_SPV "${SHADER_OUT_DIR}/sat_orbit_census.comp.spv")
 sat_add_shader(${SAT_CENSUS_SPV} "${SHADER_SRC_DIR}/sat_orbit.comp" "Compiling shader: sat_orbit.comp (SAT_CENSUS variant)"
@@ -418,6 +470,13 @@ set(SAT_STATS_SPV "${SHADER_OUT_DIR}/sat_orbit_stats.comp.spv")
 sat_add_shader(${SAT_STATS_SPV} "${SHADER_SRC_DIR}/sat_orbit.comp" "Compiling shader: sat_orbit.comp (SAT_STATS variant)"
                DEFINES -DSAT_STATS)
 list(APPEND SPV_FILES ${SAT_STATS_SPV})
+
+# Fourth compile, -DSAT_STATS -DSAT_SENSOR: photo mode's satellites (sensor position + physical flux per sub-step
+# boundary; SatelliteSimPhoto.cpp).
+set(SAT_SENSOR_SPV "${SHADER_OUT_DIR}/sat_orbit_sensor.comp.spv")
+sat_add_shader(${SAT_SENSOR_SPV} "${SHADER_SRC_DIR}/sat_orbit.comp" "Compiling shader: sat_orbit.comp (SAT_SENSOR variant)"
+               DEFINES -DSAT_STATS -DSAT_SENSOR)
+list(APPEND SPV_FILES ${SAT_SENSOR_SPV})
 
 # And -DSKY_ENV -DSKY_REFL: the env renderer along reflected rays of mirror-smooth mesh pixels.
 set(SKY_REFL_SPV "${SHADER_OUT_DIR}/sat_sky_refl.frag.spv")
@@ -545,6 +604,12 @@ function(sat_copy_runtime_files tgt)
                 "${CMAKE_CURRENT_SOURCE_DIR}/data/lunar_bases.json"
                 "$<TARGET_FILE_DIR:${tgt}>/lunar_bases.json"
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${CMAKE_CURRENT_SOURCE_DIR}/data/instruments.json"
+                "$<TARGET_FILE_DIR:${tgt}>/instruments.json"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${CMAKE_CURRENT_SOURCE_DIR}/data/dso_catalog.json"
+                "$<TARGET_FILE_DIR:${tgt}>/dso_catalog.json"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
                 "${CMAKE_CURRENT_SOURCE_DIR}/data/cities.tsv"
                 "$<TARGET_FILE_DIR:${tgt}>/cities.tsv"
             COMMENT "Copying data files next to ${tgt}"
@@ -664,6 +729,7 @@ function(sat_sync_runtime_sources tgt)
     endif()
     foreach(f data/constellations.json data/constellations.schema.json data/reflector_targets.json data/launches.json
               data/launch_coasts.json data/geo_satellites.json data/lunar_bases.json data/cities.tsv
+              data/instruments.json data/dso_catalog.json
               THIRD_PARTY_NOTICES.txt)
         if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${f}")
             list(APPEND sync_files "${CMAKE_CURRENT_SOURCE_DIR}/${f}")

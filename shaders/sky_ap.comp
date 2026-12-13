@@ -239,7 +239,7 @@ void main()
                 vec3 aM = exp(-(BETA_R * (odR_cam - 0.5 * densR0) + BETA_M * 1.1 * (odM_cam - 0.5 * densM0)));
                 vec3 ps = cv2SkyPsiAt(sampleSunDotGeo, h);
                 ps *= eclK;
-                msS += aM * (BETA_R * densR0 + BETA_M * densM0) * ps;
+                msS += aM * (BETA_R * (densR0 * atmRayScatK(h)) + BETA_M * densM0) * ps;   // (common.glsl, 2026-12-12)
             }
             if (litF < 1.0) {
                 float shF = 1.0 - litF;
@@ -314,7 +314,7 @@ void main()
                 }
             }
             attn *= eclK; attnPre *= eclK;
-            accumR += attn * densR * atmTermW8;
+            accumR += attn * densR * (atmTermW8 * atmRayScatK(h));
             accumM += dot(attnPre, vec3(1.0 / 3.0)) * mieK * (1.0 - shKMie) * densM * atmTermW8;
         }
         tPrev = tSl;

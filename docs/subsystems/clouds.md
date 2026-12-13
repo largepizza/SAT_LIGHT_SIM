@@ -593,7 +593,11 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
   to 255 with `textureSize(earthNightTex)` in the mip, and with the gain as a literal 3.0 in the shader (2.0 and 4.0:
   128); it lives on the host. Measured (3 interleaved reps): the report's view GPU 22.60 -> 22.84 / 22.18 ms (A-vs-A);
   London at night from the ground 19.81 -> 19.66 / 19.40, from 400 km 18.28 -> 18.29 / 18.18. Mean levels at the
-  report's place: ground 12.1 -> 13.9, 6 km 18.2 -> 19.3, 400 km 6.4 -> 6.9 (p90 6.7 -> 8.7, tops over the cities).
+  report's place: ground 12.1 -> 13.9, 6 km 18.2 -> 19.3, 400 km 6.4 -> 6.9 (p90 6.7 -> 8.7, tops over the cities). The term
+  reads the night map WITH its blue base ((0.006, 0.006, 0.0132) on all land, a luminance of 0.0065 against the
+  term's floor of 0.002) and takes the map's hue: over unlit land a cloud takes a navy share, lost under the sky
+  light at the eye's gains. Photo mode's sensor render turns the term off (`cloud.ambientGain = 0`) and adds its own
+  in `sat_sky.frag -DSKY_SENSOR` (photo-mode.md "City light on the clouds is the variant's own term").
   Not done: the fog / dust, far layer and sky-dome copies of the city light keep their own models.
   **The droplet phase on beams (2026-11-23, step 3 of the lighting audit):** `beamFinish` scatters the beams' light as the
   key light's `cv2.micro` path does: the Mie table at the sample's droplet size (`cv2MicroReff` / `cv2MicroIce`), the
@@ -2017,7 +2021,9 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
   user's settings) x the twilight boost ("Twilight sky light") and the dusk fade: the zenith is the darkest part of the
   dome, by a different share at every Sun elevation. The Sun / sky table (now 5 layers) bakes in three passes (one
   dispatch each, the dispatch's z count = the pass): Hillaire's multiple-scattering function Psi = L2 / (1 - f) (EGSR
-  2020; layer 4's 32 x 32 corner, mu_s x sqrt(height); 64 directions, the ground at "Ground albedo (sky light)"), then the
+  2020; layer 4's 32 x 32 corner, mu_s (piecewise: 24 columns on -0.4 .. 0.2, `cv2PsiX`) x sqrt(height), stored as ln Psi;
+  a workgroup a texel, 32 azimuths x 64 elevations x 40 steps with exact Earth-shadow shares since 2026-12-12, sky-bodies.md
+  "Twilight"; the ground at "Ground albedo (sky light)"), then the
   upper hemisphere's mean radiance (8 equal-solid-angle rings x 12 azimuths, 20 quadratic steps each, single + Psi
   multiple scattering), then the lower one (the air below + the sky-lit ground: albedo x the upper hemisphere at the
   ground; the SUN-lit ground stays the march's ground bounce). Baked when a gain or the albedo changes. The march: each
@@ -2224,7 +2230,7 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
   per unit of scattering, by height and Sun cosine) x (beta_R rho_R + beta_M rho_M) x the camera transmittance x the
   eclipse factor, and the review-7 term is skipped. cloud_v2_sunlut.comp's pass 1 also writes Psi into the flash buffer
   (`cv2SkyPsi`, 32 x 32 vec4 after the terrain sun horizon, `kCv2SkyPsiOffset`; cloud_lightning.glsl `cv2SkyPsiAt`, a
-  manual bilinear: the sky set's sampled images are at the 16 floor). The Sun's path to each sample is exact
+  manual bilinear in the log: the sky set's sampled images are at the 16 floor). The Sun's path to each sample is exact
   (`sunPathTauExact`, sky_atmos.glsl: the Chapman R / M columns + ozone) instead of optDepth's midpoints. **Ozone**
   (atmosphere.glsl `atmOzoneTau`, every copy: sunlut, far layer, lightning, sky) is a uniform layer from 15 to 35 km
   crossed for the ray's exact chord: it was a thin shell at 25 km x the clamped secant, infinite at the tangent, so for

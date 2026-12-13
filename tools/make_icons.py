@@ -238,6 +238,16 @@ def build_photo():
     return _camera_shapes() + [star5(40.0, 9.0, 9.0, 4.0)]
 
 
+def build_telescope():
+    """Photo mode (2026-12-12; the left HUD's capture group, where the star-trails icon sat): a refractor on a
+    tripod, the tube rising to the right with a wider objective end and a short eyepiece at the low end."""
+    tube = seg(13.0, 25.0, 36.0, 12.0, 4.5)
+    objective = seg(33.0, 13.7, 40.0, 9.7, 6.5)
+    eyepiece = seg(5.0, 29.5, 12.0, 25.6, 2.2)
+    legs = [seg(24.0, 24.0, 13.0, 44.0, 2.0), seg(24.0, 24.0, 35.0, 44.0, 2.0), seg(24.0, 26.0, 24.0, 44.0, 1.6)]
+    return [tube, objective, eyepiece] + legs
+
+
 def build_film():
     """Cinematics: a clapperboard — a solid slate with a play triangle punched out, under a striped
     clapper arm — the camera-path editor's button (review 17; filled since 2026-10-03)."""
@@ -654,6 +664,7 @@ ICONS = {
     "bookmark": build_bookmark,
     "film": build_film,
     "photo": build_photo,
+    "telescope": build_telescope,
     "camera": build_camera,
     "record": build_record,
     "maximize": build_maximize,
@@ -677,7 +688,7 @@ ICONS = {
 # beside them read as another icon family (the user, 2026-10-03).
 PIXEL_STYLE = {"zoom-in", "zoom-out", "reset-view", "export", "retrace", "chevron-right", "chevron-down",
                "satstats", "storm-tornado", "storm-hurricane", "storm-haboob", "storm-supercell", "storm-squall",
-               "storm-waterspout", "storm-fire", "storm-cell", "weather", "movement", "view", "pin", "search", "missions", "report", "bookmark", "film", "photo", "camera", "record", "maximize", "observer", "spin", "studio",
+               "storm-waterspout", "storm-fire", "storm-cell", "weather", "movement", "view", "pin", "search", "missions", "report", "bookmark", "film", "photo", "telescope", "camera", "record", "maximize", "observer", "spin", "studio",
                "sky-events", "sky-solar", "sky-lunar", "sky-conjunction", "sky-occultation", "sky-moonglint", "sky-meteors", "sky-comet", "sky-supernova", "sky-cometstorm", "sky-cme"}
 
 

@@ -899,8 +899,8 @@ static_assert(sizeof(SatDrawPC) == 128, "SatDrawPC layout mismatch");
 // stars/planets (star_point.vert/.frag via starPipeLayout). A separate, smaller struct from
 // SatDrawPC so both point pipeline layouts declare a push-constant range that fits the 128-byte
 // floor while still carrying the two per-draw flags (noTwinkle, manualTerrainTest) that genuinely
-// cannot go in the frame UBO — they differ between the star draw and the planet draw, and between
-// the live draw and the long-exposure trail draw, all within one frame. Each point shader declares
+// cannot go in the frame UBO — noTwinkle differs between the star draw and the planet draw within
+// one frame, and the comets' tail pass reads manualTerrainTest from the same struct. Each point shader declares
 // only the prefix it reads (a push_constant block only has to be a contiguous PREFIX of the pushed
 // bytes). GLSL std430 layout:
 //   skyView    (mat4):  offset 0    — both verts
@@ -913,7 +913,8 @@ static_assert(sizeof(SatDrawPC) == 128, "SatDrawPC layout mismatch");
 //   screenSizePx (vec2): offset 112 — sat_point.frag / star_point.frag (cloud/depth UV; always
 //                                     ctx.swapExtent — point draws never render at renderScale<1)
 //   debugDisableMask (uint): offset 120 — sat_point.frag (knockout bit 4096 only)
-//   manualTerrainTest (float): offset 124 — both frags; 1 on the trail draw only
+//   manualTerrainTest (float): offset 124 — both frags; 1 when the frame's depth attachment holds no
+//                                     terrain (renderScale < 1 without the sky TAA path: buildPointDrawPC)
 //   total: 128 bytes
 struct PointDrawPC
 {
@@ -1582,23 +1583,6 @@ struct FlareCompositePC
 }; // total: 4 bytes
 static_assert(sizeof(FlareCompositePC) == 4, "FlareCompositePC layout mismatch");
 
-// Push constants for trail_fade.comp — see the long-exposure trail member block below.
-struct TrailFadePC
-{
-    float decayFactor; // exp(-dt / trailDecaySeconds); dt = real wall-clock frame delta, never simDt
-    float ceiling;     // per-channel soft cap on the decayed value (defense-in-depth; the primary
-                       // ceiling is trail_composite.frag's own hard clamp)
-    float pad0, pad1;
-}; // total: 16 bytes
-static_assert(sizeof(TrailFadePC) == 16, "TrailFadePC layout mismatch");
-
-// Push constants for trail_composite.frag — the final additive draw into the main frame.
-struct TrailCompositePC
-{
-    float gain; // user-tunable overall trail gain (Settings > Photometry, "Trail gain")
-}; // total: 4 bytes
-static_assert(sizeof(TrailCompositePC) == 4, "TrailCompositePC layout mismatch");
-
 // ── GPU orbital parameters (uploaded once per buildOrbits, device-local) ─────
 // 16 × 4-byte fields = 64 bytes (was 112 — the per-type reflectance fields moved to GpuSatType,
 // looked up via typeIdx). All plain floats/uints — no vec3 — so C++ struct packing matches GLSL
@@ -2161,9 +2145,9 @@ struct GpuCloudParams
     // std140 rounds the block up to a 16-byte multiple while C++ would pack it at 572, so the pad
     // is LOAD-BEARING exactly like pad21 above. Do not reuse it.
     float darkSkyTwilightMag0;   // sky surface brightness with the sun ON the horizon (mag/arcsec^2)
-    float darkSkyTwilightEndDeg; // solar depression at which the sky reaches pristine (18 = the real
-                                 // end of astronomical twilight); the single best "how long after
-                                 // sunset does the Milky Way come out" knob
+    float darkSkyTwilightEndDeg; // the span of darksky.glsl's 9-knot twilight table (24: a knot every
+                                 // 3 deg; the zenith reaches the floor at 18, the end of astronomical
+                                 // twilight)
     float darkSkyTwilightAniso;  // magnitudes the ANTISOLAR sky is darker than the solar side
     float oceanMwReflGain;       // gain on the Milky Way's reflection in the ocean surface
                                  // (sat_sky.frag). Claimed the alignment pad this block was
@@ -2283,8 +2267,32 @@ struct GpuCloudParams
     // a few tenths on the Sun's Fury night): added to the night sky light on the clouds, ground and sea. w (2026-11-30): the
     // far share the v2 march thins every cloud but the storms by (cloudFarKeep, clouds_v2_layers.glsl CV2_FAR_KEEP; 0 = off).
     glm::vec4 auroraLight;
+    // -- sensorSkyTint (12384 -> 12448, 2026-12-12, photo mode's sky colour): read only by sat_sky.frag -DSKY_SENSOR. Per
+    // starSkyLum term (natural, city, Moon, beams) xyz the term's colour in the current instrument's bands against the
+    // Sun's (the render's white), so the hook's u -> electrons (x the Sun's band factor) lands each band's own level;
+    // a mono instrument gets its one band's ratio in all three. 1 with no photo state (photoSceneApplyGains).
+    glm::vec4 sensorSkyTint[4];
+    // -- cityGlowTint (12448 -> 12464, 2026-12-12, photo/domecolour): xyz the eye's city skyglow colour at luminance 1, the
+    // observer's lamp mix scattered by the air (photo::cityGlowRgb(photo::lampMixAt(obs))): the colour a colour sensor's
+    // daylight-balanced frame shows for the same place. sat_sky.frag's dome (accumCity, cityGlowFront). w unused.
+    glm::vec4 cityGlowTint;
+    // -- nightSkyTint / moonSkyTint / mwStarlightTint (12464 -> 12512, 2026-12-12, photo/eyelook; sky-bodies.md "The eye's
+    // night colours"): the eye's night sky in photo mode's colours. nightSkyTint xyz = the natural sky's colour
+    // (photo::skyTermRgb(kSkyNatural): zodiacal light + starlight + airglow through the colour lens, daylight balanced,
+    // luminance 1), w = "eye_photo_colours" (photometry, 1 = on, 0 = the old hand colours: the A/B); moonSkyTint xyz =
+    // the moonlit sky's (kSkyMoon), w unused; mwStarlightTint xyz = the colour lens's balance for a star's band
+    // magnitudes (photo::starlightBalance: 1 / the Sun's R, G, B factors; sat_sky.frag's Milky Way colours its
+    // starlight's B-V with it), w unused.
+    glm::vec4 nightSkyTint;
+    glm::vec4 moonSkyTint;
+    glm::vec4 mwStarlightTint;
+    // -- zenithSkyTint (12512 -> 12528, 2026-12-12, photo/eyelook): xyz the colour photo mode gives the zenith now
+    // (starSkySplit's terms, each in its colour lens colour, luminance 1), w = the share of it the eye takes (the
+    // eye_photo_colours switch x the observer inside the air: 1 below 40 km, 0 above 100). cloud_march.comp's 630-nm
+    // airglow band (the one night-sky part the sky pass cannot recolour: it rides in the clouds' composite).
+    glm::vec4 zenithSkyTint;
 };
-static_assert(sizeof(GpuCloudParams) == 12384, "GpuCloudParams layout mismatch");
+static_assert(sizeof(GpuCloudParams) == 12528, "GpuCloudParams layout mismatch");
 // sat_sky_minimal.frag declares only these two at their offsets (its SPIR-V budget): keep its CloudParamsSun in step.
 static_assert(offsetof(GpuCloudParams, skyScreenH) == 528, "sat_sky_minimal.frag CloudParamsSun.skyScreenH offset");
 static_assert(offsetof(GpuCloudParams, surgeInfo) == 11168, "sat_sky_minimal.frag CloudParamsSun.surgeInfo offset");
@@ -2569,7 +2577,7 @@ public:
     void setBootChoice(int option, bool askAgain) override;
     void recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float dt) override;
     SatDrawPC buildSkyDrawPC(VulkanContext &ctx);     // sky background (recordPrePass + recordDraw Pass 1)
-    PointDrawPC buildPointDrawPC(VulkanContext &ctx); // satellite / star / planet / trail point draws
+    PointDrawPC buildPointDrawPC(VulkanContext &ctx); // satellite / star / planet point draws
     void recordPrePass(VkCommandBuffer cmd, VulkanContext &ctx, float dt, uint32_t imgIdx) override;
     // renderPassLoad when the background was drawn before the pass (renderScale < 1, or the sky TAA path).
     VkRenderPass activeRenderPass(VulkanContext &ctx) override
@@ -5466,6 +5474,10 @@ private:
         glm::vec3 sunEnu{0.0f, 0.0f, 1.0f};
     } starSky_;
     float starSkyLum(float bearingRad, float mu) const;
+    // starSkyLum split into its terms (photo mode's sky colour, SatelliteSimPhotoSources.cpp; photo::SkyTerm order:
+    // natural, city, twilight, Moon, beams), same units. Twilight is what the sum leaves (starSkyLum - the others,
+    // >= 0), so the split follows any change to starSkyLum's twilight term; total = starSkyLum itself.
+    void starSkySplit(float bearingRad, float mu, float &total, float terms[5]) const;
     // The Reflect-Orbital beams' isotropic sky glow near a lit site, raw dome units: the brightest sector x 0.25 x
     // exp(-d / 12 km), d the nearest beam volume site. The stars' sky and the Milky Way's (sat_sky.frag beamSkyRatio, via
     // cloud.mwStar2.w) both take it.
@@ -7915,6 +7927,10 @@ private:
     float mwGainSpace = 0.7963801f;
     float mwContrastSpace = 1.25f;
     float mwNightVision = 0.33f; // (2026-11-12 bake from settings.json; was 0.57)
+    // The eye's night sky in photo mode's colours (2026-12-12, photo/eyelook; sky-bodies.md "The eye's night colours";
+    // settings photometry.eye_photo_colours, no slider): 1 = on, 0 = the old hand-picked colours (an A/B). While on, the
+    // Milky Way's night-vision pull (mwNightVision) is not applied under the air.
+    float eyePhotoColours = 1.0f;
     float mwStarClouds = 1.0f;
     float mwZoomDetail = 0.91f; // (was 0.98642534, 2026-11-10 bake)
     bool mwZoomOn = true;   // photometry.milky_way_zoom (no UI): false = the old single fetch at every field of view (A/B)
@@ -7957,74 +7973,6 @@ private:
                                         // scope this round); tune in code if the sun's godray/glow
                                         // contribution looks under- or over-powered relative to
                                         // satellites once seen in-app.
-
-    // ── Long-exposure trail pipeline (fun side feature) ──────────────────────────────────────
-    // Persistent, real-time-decayed accumulator for satellite/star/planet point splats — leaves
-    // fading trails behind them, most dramatic at high timeScaleIdx. Same three-stage shape as the
-    // flare pipeline above (fade/splat entirely inside recordCompute(), composite draw appended in
-    // recordDraw()), reusing sat_point.vert/frag and star_point.vert/frag UNCHANGED against a new
-    // render pass — no new pipeline LAYOUTS needed for the splat stage, only new VkPipeline objects
-    // targeting trailAccumRenderPass instead of ctx.renderPass.
-    //
-    // Decay is REAL-TIME (wall-clock), not sim-time: a fixed real-world persistence window, so
-    // cranking timeScaleIdx up automatically makes trails longer/showier (more simulated motion
-    // fits inside the same real-world window) with no retuning. Runs every frame trails are
-    // enabled, even while timePaused — matches a real camera shutter aging even when nothing new
-    // is landing on it.
-    //
-    // Splats are drawn from the LIVE satVisibleBuf/starBuf/planetBuf this same frame's sat_flare.comp/
-    // updateStars()/updatePlanets() already computed — one sample per real display frame. At very
-    // high timeScaleIdx (where a satellite/star can move a large angle between two real frames)
-    // this reads as short dashes rather than one continuous streak rather than smoothly interpolated
-    // motion — accepted for this pass (temporal supersampling to resample positions several times
-    // per real frame, reusing the fact that this sim's orbital/rotational math is a pure function of
-    // absolute time, is a natural follow-up but not implemented here).
-    VkExtent2D trailAccumExtent{};
-    VkImage trailAccumImg = VK_NULL_HANDLE; // RGBA16F, COLOR_ATTACHMENT|STORAGE|SAMPLED, full ctx.swapExtent
-                                            // (NOT quarter-res like flareExtent — downscaling would
-                                            // blur thin satellite/star streaks; matches the
-                                            // "satellites/stars/UI always render at native
-                                            // resolution" Resolution Scaling design goal)
-    VmaAllocation trailAccumMem = VK_NULL_HANDLE;
-    VkImageView trailAccumView = VK_NULL_HANDLE;
-    // trailSampler intentionally absent — reuses flareSampler (LINEAR/CLAMP_TO_EDGE, resolution-
-    // independent) for the composite's sampled read.
-    VkRenderPass trailAccumRenderPass = VK_NULL_HANDLE; // 1 color attachment, LOAD_OP_LOAD (never
-                                                        // cleared by the render pass itself —
-                                                        // persistence is the whole point),
-                                                        // VK_IMAGE_LAYOUT_GENERAL throughout (same
-                                                        // "sample directly in GENERAL" trick
-                                                        // flareScratchImg already uses)
-    VkFramebuffer trailAccumFramebuffer = VK_NULL_HANDLE;
-    // Stage A (fade, compute): multiplies trailAccumImg in place by a real-time exponential decay.
-    VkDescriptorSetLayout trailFadeDescLayout = VK_NULL_HANDLE;
-    VkDescriptorPool trailFadeDescPool = VK_NULL_HANDLE;
-    VkDescriptorSet trailFadeDescSet = VK_NULL_HANDLE;
-    VkPipelineLayout trailFadePipeLayout = VK_NULL_HANDLE;
-    VkPipeline trailFadePipeline = VK_NULL_HANDLE;
-    // Stage B (splat, graphics): reuses drawPipeLayout/descSet and starPipeLayout/starDescSet/
-    // planetDescSet completely unchanged (same SatDrawPC push-constant range, same bound buffers) —
-    // only new VkPipeline objects, targeting trailAccumRenderPass with depthTestEnable=false (this
-    // offscreen target has no depth attachment) instead of ctx.renderPass.
-    VkPipeline trailSatPipeline = VK_NULL_HANDLE;
-    VkPipeline trailStarPipeline = VK_NULL_HANDLE; // also used for the planet trail draw, exactly
-                                                   // like the live starPipeline is
-    // Stage C (composite, graphics): additive fullscreen-triangle draw into ctx.renderPass, appended
-    // after the flare composite draw in recordDraw() (order between the two doesn't matter — both
-    // are ONE/ONE additive blending, which is commutative).
-    VkDescriptorSetLayout trailCompositeDescLayout = VK_NULL_HANDLE;
-    VkDescriptorPool trailCompositeDescPool = VK_NULL_HANDLE;
-    VkDescriptorSet trailCompositeDescSet = VK_NULL_HANDLE;
-    VkPipelineLayout trailCompositePipeLayout = VK_NULL_HANDLE;
-    VkPipeline trailCompositePipeline = VK_NULL_HANDLE;
-    // User tunables (Settings > Display / Photometry), persisted in settings.json.
-    bool trailEnabled = false;
-    float trailDecaySeconds = 4.0f; // real-world exponential decay time constant
-    float trailCompositeGain = 1.0f;
-    // One-shot flag consumed at the top of the trail block in recordCompute(): set on toggle-on,
-    // resize, and the manual "Clear Trail" button. NOT set on timescale/observer/pause changes —
-    // trails are meant to persist through those.
-    bool trailClearPending = true;
 
     // ── Per-beam cloud occlusion march (2026-08-09) ────────────────────────────
     // Replaces the per-target beam_cloud_block.comp pass (retired) — own small descriptor set/
@@ -8466,11 +8414,11 @@ private:
     // darkSkyTwilightMag() in shaders/include/darksky.glsl for the model and why the old
     // nightFactorEff ramp alone was not enough (it stops suppressing anything with the sun only
     // 11.5 deg down, and is the same in every direction).
-    float darkSkyTwilightMag0 = 12.0f;   // sky brightness with the sun ON the horizon (mag/arcsec^2)
-    float darkSkyTwilightEndDeg = 18.0f; // solar depression at which the sky reaches pristine — the
-                                         // real end of astronomical twilight, and the main knob for
-                                         // "how long after sunset does the Milky Way appear"
-    float darkSkyTwilightAniso = 3.0f;   // magnitudes the antisolar sky is darker than the solar side
+    // 2026-12-12: fitted to the rendered twilight, itself checked against measured twilight (sky-bodies.md "Twilight").
+    float darkSkyTwilightMag0 = 7.1f;    // the zenith's brightness with the sun ON the horizon (mag/arcsec^2)
+    float darkSkyTwilightEndDeg = 24.0f; // the span of darksky.glsl's 9-knot table (a knot every 3 deg); the zenith
+                                         // reaches the 26.0 floor at 18 deg, the directional terms fade over 18..24
+    float darkSkyTwilightAniso = 1.1f;   // magnitudes the antisolar sky is darker than the solar side
     // Temporal easing, now applied to the DOME (the gate's input) rather than to a final
     // visibility scalar — so the hysteresis still smooths a flight over a city boundary without
     // flattening the per-direction/per-sample structure the gate exists to produce.
@@ -9305,8 +9253,8 @@ private:
         KB_SELECT_SAT = 14,    // event — select the satellite nearest the center of the screen
         KB_SCREENSHOT = 15,    // event — UC6: capture screenshots/satlight_<timestamp>.png (clean, no UI)
         KB_TOGGLE_CURSOR = 16, // event — UC5: gamepad virtual-cursor mode toggle (default: Menu/Start)
-        KB_TOGGLE_TRAILS = 17, // event — long-exposure trail on/off (default: F; Select Satellite
-                               // moved off F to T to free this up — see keybindings init)
+        KB_PHOTO_MODE = 17,    // event — the photo mode window open / closed (default: F; the slot the old
+                               // Star Trails toggle had, removed 2026-12-12: a saved "Star Trails" key carries over)
         KB_SAVE_SNAPSHOT = 18, // event — a shot into the active issue report (+ a line in perf_profiles/profile_log.jsonl)
         KB_PHOTO = 19,         // event — HQ photo: a supersampled, settled screenshot (requestPhoto)
         KB_REPORT_NEW = 20,    // event — a snapshot that starts a NEW issue report (KB_SAVE_SNAPSHOT adds to the active one)
@@ -10030,6 +9978,100 @@ private:
     bool                  hovSatStatsClose   = false;
     struct SatStatsState;
     std::shared_ptr<SatStatsState> satStats_;
+    // ── Photo mode: a telescope / camera sensor in photoelectrons beside the eye view (SatelliteSimPhoto.cpp,
+    // docs/subsystems/photo-mode.md). Everything lives in PhotoState, made by the first `sensor` command; nothing is
+    // allocated and nothing runs until then.
+    struct PhotoState;
+    std::shared_ptr<PhotoState> photo_;
+    void recordPhoto(VkCommandBuffer cmd, VulkanContext &ctx, const SatOrbitPC &livePc); // recordCompute: accumulate
+    void recordPhotoView(VkCommandBuffer cmd, VulkanContext &ctx);                       // recordDraw: the viewfinder
+    // The eye's picture held over a scene render (photo-mode.md, "The scene in an exposure"): the frame before the
+    // render takes the camera is copied before the UI (wantsPreUiCopy / recordPreUiCopy, the image in TRANSFER_SRC) and
+    // recordPhotoView draws it while the render runs with the viewfinder off.
+    bool photoEyeHoldGrabWanted() const;
+    void recordPhotoEyeHoldGrab(VkCommandBuffer cmd, VulkanContext &ctx, VkImage image);
+    void destroyPhoto(VkDevice device);
+    harness::Status harnessSensor(harness::Active &a);
+    // ── BEGIN photo mode, the extended scene (SatelliteSimPhotoScene.cpp; photo-mode.md "The extended scene") ──────
+    // The scene (air, clouds, terrain, sea, city lights, aurora, the sky's background, the Milky Way, the zodiacal light)
+    // as LINEAR RADIANCE in u (1 u = E_sun / pi = 1.075 mag/arcsec^2 in V) in a float32 image, gnomonic about a boresight
+    // of its own. For its frames it takes the frame's camera, a physical gain set (photoSceneApplyGains) and draws
+    // sat_sky.frag -DSKY_SENSOR into its target; photoSceneFinish gives everything back. Nothing exists until the first use.
+    struct PhotoSceneRequest
+    {
+        double azDeg = 0.0, altDeg = 90.0;                // the boresight in the observer's ENU frame, degrees
+        double rollDeg = 0.0;                             // the image's up turned anticlockwise from the zenith's side
+        double fieldWDeg = 60.0, fieldHDeg = 40.0;        // the field the render must cover (the sensor's)
+        float preGain = 0.0f;                             // G for the half-float cloud targets; 0 = automatic
+        uint32_t flags = 0;                               // kPhotoScene* below
+        int settleFrames = 48;                            // frames rendered before the read (the clouds' history)
+    };
+    static constexpr uint32_t kPhotoSceneEyeGains = 1u;   // the eye's gains and constants: the eye's own HDR at the tap
+    static constexpr uint32_t kPhotoSceneNoBackground = 2u;
+    static constexpr uint32_t kPhotoSceneNoMilkyWay = 4u;
+    static constexpr uint32_t kPhotoSceneNoZodiacal = 8u;
+    static constexpr uint32_t kPhotoSceneAirglow = 16u;   // render the airglow at half the natural zenith sky (the background gives it up)
+    static constexpr double kPhotoSceneUnitMag = 1.075;   // 1 u in mag/arcsec^2 (V): e-/px/s = u x skyElectronsPerPxSec(1.075)
+    struct PhotoSceneState;
+    std::shared_ptr<PhotoSceneState> photoScene_;
+    bool photoSceneBegin(const PhotoSceneRequest &rq, std::string *err = nullptr); // takes the view; false = busy / unsupported
+    bool photoSceneBusy() const;                          // settle frames still to render
+    bool photoSceneFinish(std::string *err = nullptr);    // reads the target back, restores the eye's view
+    // The last render resampled onto a sensor grid of outW x outH covering fieldW x fieldH degrees about the same
+    // boresight: RGBA float32, row 0 at the top; rgb in u, a = the surface's distance in m, else -(cloud transmittance).
+    bool photoSceneResample(int outW, int outH, double fieldWDeg, double fieldHDeg, std::vector<float> &rgba) const;
+    // The last render itself, for a caller that resamples by direction (the exposure hook-up,
+    // SatelliteSimPhotoSceneHook.cpp): a pixel of an ENU direction d is c = mat3(skyView) x d, x = (c.x / -c.z /
+    // (tan(fovY / 2) aspect) x 0.5 + 0.5) width, y = (-c.y / -c.z / tan(fovY / 2) x 0.5 + 0.5) height (row 0 at the top).
+    struct PhotoSceneImage
+    {
+        uint32_t width = 0, height = 0;
+        std::vector<float> rgba; // rgb in u, a = the surface's distance in m, else -(cloud transmittance)
+        glm::mat4 skyView{1.0f};
+        float fovYRad = 1.0f, aspect = 1.0f, preGain = 1.0f;
+        uint32_t flags = 0;
+        int frames = 0;
+        double msPerFrame = 0.0, readMs = 0.0;
+    };
+    bool photoSceneImage(PhotoSceneImage &out) const;     // a copy of the last render; false = none
+    int photoSceneFramesDone() const;                     // frames the running render has drawn
+    void photoScenePoll(VulkanContext &ctx);              // every frame after photoPoll: the renders an exposure waits for
+    void photoSceneApplyGains(GpuCloudParams &cp);                    // recordCompute: the CloudParams fill's last word
+    // The sky background's colour per starSkyLum term (natural, city, Moon, beams) for the sensor render: the photo state's
+    // band factors over the Sun's (SatelliteSimPhotoSceneHook.cpp); (1, 1, 1) with no photo state.
+    void photoSceneSkyTint(glm::vec4 out[4]) const;
+    // The eye's city skyglow colour at luminance 1 (GpuCloudParams::cityGlowTint): photo::cityGlowRgb of the observer's
+    // lamp mix (photo::lampMixAt), the same data and 0.25-degree cell as PhotoState::skyColourRefresh, so the eye's dome
+    // and a colour frame's skyglow agree in hue. Cached per cell (SatelliteSimPhotoSceneHook.cpp).
+    glm::vec3 cityGlowTint() const;
+    mutable glm::vec2 cityGlowCell_ = glm::vec2(1e9f);
+    mutable glm::vec3 cityGlowTint_ = glm::vec3(1.0f);
+    void recordPhotoScene(VkCommandBuffer cmd, VulkanContext &ctx);   // recordPrePass: the SKY_SENSOR draw
+    void destroyPhotoScene(VkDevice device);
+    harness::Status harnessSensorScene(harness::Active &a);
+    // ── END photo mode, the extended scene ───────────────────────────────────────────────────────────────────────────
+    // ── Photo mode camera (SatelliteSimPhotoExport.cpp): frames, sequences, stacks, FITS ──
+    void photoPoll(VulkanContext &ctx);                    // every frame after harnessTick: finish exposures, run sequences
+    harness::Status harnessSensorCam(harness::Active &a);  // `sensor cam ...`
+    // ── end photo mode camera ──
+    // ── Photo mode's window (SatelliteSimPhotoWindow.cpp; photo-mode.md "The photo mode window") ──
+    // The HUD's photo mode button, KB_PHOTO_MODE (F) and harness `ui open photo` open it. Its state (PhotoWin) is made
+    // by the first open, which is also what makes PhotoState when no `sensor` command did: until then photo mode
+    // still costs nothing. photoPrefs_ is settings.json's "photo" block as loaded (null = nothing configured: the
+    // first open then picks the landscape instrument on a fixed tripod); once the window has been opened the block
+    // is written from the live state.
+    WindowChrome photoChrome;
+    bool hovPhotoClose = false;
+    struct PhotoWin;
+    std::shared_ptr<PhotoWin> photoWin_;
+    nlohmann::json photoPrefs_;
+    void photoWindowToggle();                              // the HUD button and the key
+    void photoWindowTick();                                // buildUI, after photoPoll: the viewfinder's owner, the export job
+    void buildPhotoWindow(const UIInput &inp, UIRenderer &ui);
+    void buildPhotoFieldFrame(const UIInput &inp);         // the sensor's field as a thin frame on the eye view
+    void photoPrefsLoad(const nlohmann::json &p, bool isPatch); // applySettingsJson: the "photo" block
+    nlohmann::json photoPrefsJson() const;                 // buildSettingsJson: null = write no block
+    // ── end photo mode's window ──
     void           createSatStats(VulkanContext &ctx);
     void           destroySatStats(VkDevice device);
     void           recordSatStats(VkCommandBuffer cmd, VulkanContext &ctx, const SatOrbitPC &pc);
@@ -10510,7 +10552,7 @@ private:
     bool hovScalePlus = false;
     bool hovRenderScaleMinus = false;
     bool hovRenderScalePlus = false;
-    bool hovTrailsBtn = false; // "Star Trails" HUD icon-button hover state (buildLeftHudPanel)
+    bool hovPhotoModeBtn = false; // the HUD's photo mode icon-button hover state (buildLeftHudPanel)
     bool hovMasterVolMinus = false;
     bool hovMasterVolPlus = false;
     bool hovMusicVolMinus = false;
@@ -10543,8 +10585,8 @@ private:
     // near-glare rows' hover flags fought the first rows' and their drag lock could grab the wrong
     // slider — same class of silent OOB as [[feedback_cloud_slider_arrays]], found and corrected
     // 2026-09-26. Per that memory, all three arrays grow together with any new slider id.
-    // idx map: 0-10 the original photometry params + Trail decay/gain, 11-18 dark-sky mags + MW
-    // fades, 19/20 trail sliders, 21 flare-mitigation tilt, 22-26 the point model, 27 zoom
+    // idx map: 0-10 the original photometry params, 11-18 dark-sky mags + MW
+    // fades, 19/20 free (the old star trails' decay / gain, removed 2026-12-12), 21 flare-mitigation tilt, 22-26 the point model, 27 zoom
     // aperture, 28-32 glare, 33/34 glare near.
     // [38] since 2026-10-07 (35-37: resolved satellites, satellite adaptation, formation merge; photoBufs too).
     // [39] since 2026-10-20 (38: glare cluster merge).
@@ -10863,16 +10905,6 @@ private:
                                                      // be "extended" afterward from here).
     void createFlarePipelines(VulkanContext &ctx);   // flareSource (graphics), flareBlur (compute),
                                                      // flareComposite (graphics) pipelines
-    // ── Long-exposure trail pipeline ───────────────────────────────────────────────────────────
-    // Must run after createFlarePipelines (needs drawPipeLayout/descSet) AND after initPlanets
-    // (needs starPipeLayout/starDescSet/planetDescSet) — see init()'s call order.
-    void createTrailResources(VulkanContext &ctx);   // image/view/mem, render pass, framebuffer
-    void destroyTrailResources(VkDevice device);     // called from onResize (before recreate) and cleanup
-    void createTrailDescriptors(VulkanContext &ctx); // trailFade (1 storage image) and
-                                                     // trailComposite (1 sampler) descriptor sets
-    void createTrailPipelines(VulkanContext &ctx);   // trailFade (compute), trailSat/trailStar
-                                                     // (graphics, reuse existing pipeline layouts),
-                                                     // trailComposite (graphics) pipelines
     void initStars(VulkanContext &ctx);
     void createStarPipeline(VulkanContext &ctx);
     // Lightning channels, glow and thunder (SatelliteSimLightning.cpp, 2026-10-05).

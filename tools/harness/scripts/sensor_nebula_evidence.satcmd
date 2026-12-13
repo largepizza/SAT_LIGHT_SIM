@@ -1,0 +1,78 @@
+# Evidence frames for the nebula layers (photo-mode.md, "Nebula layers in exposures"): real exposures with stars,
+# sky and extinction, the pupil PSF, dumped as float electrons; tools/photo/nebula_evidence_sheets.py stretches them
+# into contact sheets and native-scale crops.
+#   build/dso_venv/Scripts/python tools/harness/sensor_nebula_gate.py --also tools/harness/scripts/sensor_nebula_evidence.satcmd
+#   build/dso_venv/Scripts/python tools/photo/nebula_evidence_sheets.py harness_runs/sensor_nebula_gate
+# The northern frames set the sky to 21.8 mag/arcsec^2: the gate's site (Tucson) reads 18.5 to 19.6 in the sky
+# model, which buries everything but M42 and M27. The Carina frames use the model's sky at a dark southern site.
+sensor psf model=pupil
+observer lat=32.2 lon=-110.9 alt=800
+time set 2036-12-20T07:00:00Z
+wait settle
+sensor use widefield mode=binned bin=2
+sensor psf model=pupil
+sensor set track=equatorial extinction=1 sky=21.8 stars=1 planets=0 sats=0 bg=1 seeing=2 substep=0.5 t=300 nebulae=1
+sensor sky deep=1 fill=1 dso=1
+sensor point ra=84.3 dec=-4.0 roll=0
+sensor expose
+sensor nebula
+sensor dump file=ev_orion_wide_bin2
+sensor point ra=97.98 dec=4.95 roll=0
+sensor expose
+sensor dump file=ev_rosette_bin2
+# a fixed mount, 60 s: the field drifts 78 binned pixels and the layers go in as stamps
+sensor point ra=84.3 dec=-4.0 roll=0
+sensor set track=fixed t=60
+sensor expose
+sensor nebula
+sensor dump file=ev_orion_fixed60_bin2
+sensor set track=equatorial t=300
+sensor use widefield mode=window
+sensor point ra=83.82 dec=-5.39 roll=0
+sensor expose
+sensor nebula
+sensor dump file=ev_m42_native
+sensor expose
+sensor nebula
+sensor point ra=85.3 dec=-2.2 roll=0
+sensor expose
+sensor dump file=ev_horsehead_native
+time set 2036-07-05T07:00:00Z
+wait settle
+sensor point ra=312.75 dec=30.9 roll=0
+sensor expose
+sensor dump file=ev_veil_native
+sensor use widefield mode=binned bin=2
+sensor point ra=313.9 dec=44.3 roll=0
+sensor expose
+sensor dump file=ev_north_america_bin2
+sensor use sct8 mode=window
+sensor psf model=pupil
+sensor set t=300
+sensor point ra=299.902 dec=22.721 roll=0
+sensor expose
+sensor nebula
+sensor dump file=ev_m27_sct8
+sensor set filter=ha
+sensor expose
+sensor dump file=ev_m27_sct8_ha
+sensor set filter=oiii
+sensor expose
+sensor dump file=ev_m27_sct8_oiii
+sensor set filter=none
+observer lat=-30.2 lon=-70.7 alt=2200
+time set 2036-03-20T04:00:00Z
+wait settle
+sensor use widefield mode=window
+sensor set t=300 sky=model
+sensor point ra=161.26 dec=-59.87 roll=0
+sensor expose
+sensor nebula
+sensor dump file=ev_carina_widefield
+sensor use smartscope mode=window
+sensor psf model=pupil
+sensor set track=equatorial t=300
+sensor point ra=161.26 dec=-59.87 roll=0
+sensor expose
+sensor dump file=ev_carina_smartscope
+sensor off

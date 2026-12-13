@@ -6,7 +6,7 @@
 // point pipeline as the satellites — their point-spread (point_style.glsl), their bloom (flare source)
 // — and twinkling. Runs right after sat_flare.comp and APPENDS finished records to its compact visible
 // list (satVisibleBuf), so sat_point.vert / flare_source.vert / glare.vert draw them with no new
-// pipeline. Each record is tagged (meshPx = -1: the trail pass skips it) and its slot's satellite index
+// pipeline. Each record is tagged (meshPx = -1: sat_point tests it against the scene depth itself) and its slot's satellite index
 // is 0xFFFFFFFF (picking and selection skip it).
 //
 // Levels of a lattice whose cell grows with distance (level k: 64 x 2^k m cells out to 8 x 2^k km, each
@@ -27,7 +27,7 @@ struct SatVisible {
     uint  color;          // packUnorm4x8
     float angularSize;    // sprite size (px)
     float rangeM;         // metres (the unified depth)
-    float meshPx;         // -1 = a city light (the trail pass skips it)
+    float meshPx;         // -1 = a city light (sat_point's manual depth test)
 };
 layout(set = 0, binding = 0) buffer SatVisibleBuf { SatVisible satellites[]; };
 layout(set = 0, binding = 1) buffer SatVisibleIdxBuf { uint visibleSatIdx[]; };

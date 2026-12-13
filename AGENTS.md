@@ -77,6 +77,7 @@ One file per area in `docs/subsystems/` (sizes as of 2026-11-03). Outline it, th
 | Kessler: the Sun's Fury, debris, engine, rollback, prebake, memory | `kessler.md` (53) |
 | UI / Clay / UI kit, HUD popups, controls + keybindings, Settings window + search, intro, first-run hints, light-preset notice | `ui.md` (48) |
 | Video export, HQ photo, cinematics, issue reports, bookmarks | `capture.md` (29) |
+| Photo mode: sensor target in electrons, instruments, exposures, tracking, `sensor`, its gate | `photo-mode.md` (16) |
 | Ambient sound, music, tonality | `sound.md` (23) |
 | GPU / CPU profiling, knockouts, hitches, every perf pass | `perf.md` (56) |
 | How the harness is wired into the app | `harness-internals.md` (4) + `docs/HARNESS.md` |

@@ -392,6 +392,142 @@ Fallback: Yale Bright Star Catalogue, 5th Revised Edition
          positions/magnitudes only).
 
 --------------------------------------------------------------------
+Deep star catalogue (photo mode)
+--------------------------------------------------------------------
+Files:   assets/stars/deep/star_tiles_g12.bin (3,088,011 stars brighter
+         than Gaia G 12: positions at epoch J2000.0, G, V, B-V, proper
+         motions) and assets/stars/deep/star_counts.bin (star counts per
+         HEALPix tile per half magnitude, G 8 to 21), both derived by
+         tools/make_deep_star_catalog.py.
+Source:  Gaia Data Release 3 (Gaia Collaboration, Vallenari et al. 2023,
+         A&A 674, A1), table gaia_source_lite, from the ESA Gaia Archive
+         (https://gea.esac.esa.int/archive/).
+         This work has made use of data from the European Space Agency
+         (ESA) mission Gaia (https://www.cosmos.esa.int/gaia), processed
+         by the Gaia Data Processing and Analysis Consortium (DPAC,
+         https://www.cosmos.esa.int/web/gaia/dpac/consortium). Funding
+         for the DPAC has been provided by national institutions, in
+         particular the institutions participating in the Gaia
+         Multilateral Agreement.
+License: Creative Commons Attribution-ShareAlike 3.0 IGO (CC BY-SA 3.0
+         IGO, https://creativecommons.org/licenses/by-sa/3.0/igo/).
+         (c) ESA/Gaia/DPAC.
+Source:  HYG database v4.1, Astronomy Nexus (David Nash), as credited
+         under "Star catalogue" above: the stars to V 7.0, and the stars
+         for which Gaia gives no proper motion.
+License: Creative Commons Attribution-ShareAlike 4.0 International
+         (https://creativecommons.org/licenses/by-sa/4.0/).
+Changes: Gaia's epoch 2016.0 positions were moved to J2000.0 with Gaia's
+         proper motions; V and B-V were computed from G and BP-RP with
+         the Gaia DR3 photometric relations; values were quantised into
+         16-byte records and sorted into HEALPix tiles; the counts file
+         is an aggregate of the whole Gaia DR3 source table.
+         Both files are derived databases (adaptations) of share-alike
+         material and are distributed under the same terms: the Gaia DR3
+         content under CC BY-SA 3.0 IGO, the HYG content under CC BY-SA
+         4.0. Anyone may copy and redistribute them, and build on them,
+         under those licences with these credits.
+
+--------------------------------------------------------------------
+Deep-sky object catalogue
+--------------------------------------------------------------------
+Files:   data/dso_catalog.json, derived by tools/make_dso_catalog.py
+Source:  OpenNGC, Mattia Verga
+         https://github.com/mattiaverga/OpenNGC
+         A database of NGC / IC objects (positions, types, sizes,
+         magnitudes, Hubble types, names), with data from NED, HyperLEDA,
+         SIMBAD and HEASARC.
+License: Creative Commons Attribution-ShareAlike 4.0 International
+         (https://creativecommons.org/licenses/by-sa/4.0/). The derived
+         file is distributed under the same CC BY-SA 4.0 license.
+Source:  Harris, W.E. 1996, AJ 112, 1487 (2010 edition), "Catalog of
+         Parameters for Milky Way Globular Clusters"
+         https://physics.mcmaster.ca/~harris/mwgc.dat
+         (https://www.physics.mcmaster.ca/resources/globular.html)
+Terms:   Supplied free of charge to all users; anyone who supplies the
+         catalog to others must refer to the original source (the web
+         site above) and must do so without charge of any fee.
+Source:  Dias, W.S., Alessi, B.S., Moitinho, A., Lepine, J.R.D. 2002,
+         A&A 389, 871, "New catalogue of optically visible open clusters
+         and candidates" (catalogue B/ocl, version 3.5), obtained through
+         the VizieR catalogue access tool, CDS, Strasbourg, France
+         (Ochsenbein et al. 2000, A&AS 143, 23).
+         https://cdsarc.cds.unistra.fr/viz-bin/cat/B/ocl
+Terms:   https://cds.unistra.fr/vizier-org/licences_vizier.html
+Used as: positions, integrated V magnitudes, colours and sizes of
+         galaxies, open clusters, planetary nebulae and nebulae (OpenNGC);
+         King-profile parameters, distances and metallicities of the
+         globular clusters (Harris); distances, ages, reddenings and
+         member counts of open clusters (Dias). The profile models and their sources
+         (King 1962; Simien & de Vaucouleurs 1986; Graham & Worley 2008;
+         Renzini & Buzzoni 1986) are described in the tool.
+
+--------------------------------------------------------------------
+Nebula emission layers (photo mode)
+--------------------------------------------------------------------
+Files:   assets/dso/nebulae/ (manifest.json and one 16-bit PNG per
+         nebula per emission line), built by
+         tools/photo/make_nebula_layer.py from data/dso_nebula_layers.json.
+         See assets/dso/nebulae/LICENSE.txt for the per-file sources.
+Source:  Northern Sky Narrowband Survey (NSNS) DR0.2, Stefan Ziegenbalg
+         http://www.simg.de/nebulae3/dr0_2
+         (announcement: DOI 10.3847/2515-5172/adfec7; snapshot:
+         DOI 10.5281/zenodo.16780037)
+         "Northern Sky Narrowband Survey by Stefan Ziegenbalg. The
+         material can be freely used and distributed under Creative
+         Commons Attribution-Noncommercial-Share Alike 4.0 license
+         (CC-BY-NC-SA)."
+License: Creative Commons Attribution-NonCommercial-ShareAlike 4.0
+         International (https://creativecommons.org/licenses/by-nc-sa/4.0/).
+         Every layer whose manifest entry says "source": "nsns" is
+         adapted from NSNS DR0.2 (resampled, rescaled to the Finkbeiner
+         H-alpha composite, stars removed, re-encoded) and is distributed
+         under the same CC BY-NC-SA 4.0 license: NON-COMMERCIAL use only,
+         and adaptations must carry the same license.
+Ack.:    The survey's own acknowledgement, passed on as it asks:
+         "I acknowledge the use of WHAM data for background correction
+         and photometric calibration of the H-alpha data. The Wisconsin
+         H-alpha Mapper (WHAM) and its H-alpha Sky Survey have been funded
+         primarily by the National Science Foundation. The facility was
+         designed and built with the help of the University of Wisconsin
+         Graduate School, Physical Sciences Lab, and Space Astronomy Lab.
+         NOAO staff at Kitt Peak and Cerro Tololo provided on-site support
+         for its remote operation. This work made use of PPMXL data for
+         alignment and calibration."
+Source:  Finkbeiner, D.P. 2003, ApJS 146, 407, "A Full-Sky H-alpha
+         Template for Microwave Foreground Prediction" (the absolute
+         Rayleigh scale of every layer), a composite of:
+         - the Wisconsin H-Alpha Mapper (WHAM; Haffner et al. 2003, ApJS
+           149, 405), funded by the National Science Foundation;
+         - the Virginia Tech Spectral-Line Survey (VTSS; Dennison,
+           Simonetti & Topasna 1998, PASA 15, 147), supported by the
+           National Science Foundation;
+         - the Southern H-Alpha Sky Survey Atlas (SHASSA; Gaustad,
+           McCullough, Rosing & Van Buren 2001, PASP 113, 1326),
+           supported by the National Science Foundation.
+         Layers whose manifest entry says "source": "shassa" take their
+         morphology from the SHASSA continuum-subtracted images as well.
+         The all-sky H-alpha underlay (underlay_halpha_*.png, "underlay"
+         in manifest.json) IS this composite, resampled onto six cube
+         faces from the CDS HiPS "CDS/P/Finkbeiner" (hips_doi
+         10.26093/cds/aladin/3a4t-avb; HiPS copyright CNRS/Unistra), whose
+         record declares the licence ODbL-1.0 (Open Database License,
+         https://opendatacommons.org/licenses/odbl/1-0/). Those twelve
+         files are distributed under the ODbL-1.0 with this attribution.
+Source:  Gaia DR3 (positions and magnitudes of the stars removed from
+         the layers; no Gaia data is in the files). This work has made
+         use of data from the European Space Agency (ESA) mission Gaia
+         (https://www.cosmos.esa.int/gaia), processed by the Gaia Data
+         Processing and Analysis Consortium (DPAC,
+         https://www.cosmos.esa.int/web/gaia/dpac/consortium). Funding
+         for the DPAC has been provided by national institutions, in
+         particular the institutions participating in the Gaia
+         Multilateral Agreement.
+Access:  Image cutouts through the hips2fits service of the Centre de
+         Donnees astronomiques de Strasbourg (CDS; Boch et al. 2020,
+         ASPC 527, 121; HiPS: Fernique et al. 2015, A&A 578, A114).
+
+--------------------------------------------------------------------
 Geostationary belt and lunar base sites
 --------------------------------------------------------------------
 Files:   geo_satellites.json (tools/make_geo_belt.py), lunar_bases.json

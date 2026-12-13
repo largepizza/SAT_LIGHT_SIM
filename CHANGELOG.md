@@ -5,6 +5,43 @@
 ### Added
 
 - **Interactive plotting and cleaner data readouts across analysis windows.** The Trace, Satellite Light Statistics, and Kessler Tracker plots now draw anti-aliased curves, dashed overlays, subtle area fills, and rounded histogram bars with live crosshair inspection, scroll-wheel zoom, drag-pan, box-zoom, double-click reset, clickable legends, and translucent corner controls (`+`/`-`, Reset, Export, Live/Retrace). In Satellite Light Statistics, the magnitude cutoff line can be dragged directly on the distribution chart, and readouts across Trace, Satellite Light Statistics, Satellite Info, Kessler Tracker, Space Weather, and the Performance tab now use borderless metric strips, underline tabs, segmented filters, tabular-aligned numeric tables, and multi-line hover tooltips.
+- **Photo mode: a telescope and camera simulator.** The telescope button in the bottom-left panel, or F, opens it.
+  Pick an instrument (a 14 mm landscape lens, a 135 mm wide field, a smart telescope, an 8-inch SCT or Newtonian, a
+  1 m research telescope, DECam, the Rubin Observatory), point it where you are looking, by coordinates or at the
+  selected satellite, choose a fixed tripod, alt-az, equatorial or satellite-rate tracking, and take one exposure
+  or a sequence. The camera's field is drawn on the sky as a thin frame. Everything lands on the sensor in
+  photoelectrons per pixel, so a satellite's streak carries its real flux and a star trails at the real rate.
+  - **What is in a frame.** 3.1 million Gaia stars to magnitude 12 at their positions for the sim's date, and
+    statistical faint stars to magnitude 21 that match Gaia's counts; planets; every satellite; globular and open
+    clusters as stars, galaxies and planetary nebulae as smooth images; 26 fields of real emission nebulae (Orion,
+    the Rosette, the Veil, North America, Carina, M27 and more) at their measured brightness in H-alpha, [OIII] and
+    [SII], over an all-sky H-alpha map; and the scene you see: terrain, sea, city lights, clouds, aurora, air glow,
+    the Milky Way's glow and the zodiacal light. Stars and satellites are hidden behind terrain and dimmed by
+    clouds. The Milky Way's glow in a frame is the light of the stars it does not draw (Gaia's counts less the
+    drawn stars, plus the faint tail and dust-scattered light), so no star is counted twice. Each exposure reports
+    its limiting magnitude, worked out from the frame's actual background and the telescope's real star image.
+  - **Optics.** Each instrument's star image comes from its aperture: central obstruction, spider vanes and their
+    diffraction spikes (which turn with the camera's roll), seeing, focus, and a Bahtinov mask. Faint and bright
+    stars share one profile, so aperture photometry reads the same fraction of every star. Monochrome instruments
+    take a filter: B, V, R, I, L, g, r, or 7 nm H-alpha, [OIII] and [SII].
+  - **Sensor and stacking.** Shot noise, read noise, dark current, hot pixels, full well and the ADC; a sequence
+    stacks as a mean, a sigma-clipped stack or a live stack, and the light the clip rejected (the satellite
+    streaks) is kept as its own image.
+  - **Export.** FITS files with a WCS a plate solver agrees with, plus a truth list of every satellite streak in
+    the frame (which satellite, where, how many electrons). The header records which light sources were on, the
+    background level and the limiting magnitude. They go to `exports/photo/` in the user data folder.
+  - On a tracking mount the landscape smears across a long exposure while the sky stays sharp; on a tripod the
+    landscape is sharp and the stars trail. A star's trail is drawn from its whole path, so a 30 s landscape frame
+    takes about 3 s and a 600 s one about 15 s; nebulae behind a wide-angle camera cost nothing.
+  - **The window.** Every source in a frame has its own switch (deep stars, faint-star fill, galaxies and clusters,
+    nebulae, the diffuse H-alpha, the landscape and sky scene, the Milky Way's glow, the zodiacal light, hiding
+    sources behind terrain and cloud); a switch that needs another is greyed while that one is off. Monochrome
+    cameras pick their filter. "This frame" shows the faintest star the exposure reaches, where the star list stops
+    and why, the sky's brightness, the extinction, the star width and the nebulae in the field, with an estimate
+    before the first exposure. While the scene renders (about a second) your own view stays on screen.
+  - Photo mode's choices are remembered between sessions, including the satellite being tracked, and "Reset photo
+    mode" (two clicks) puts them back. It costs nothing until it is opened. The same
+    controls are in the console as `sensor`.
 - **Record every frame (F5).** A second way to record video, for views your machine cannot draw at the video's frame
   rate (High settings at 30 fps into a 60-fps video). Every frame drawn goes into the file, however long it took, so
   the video is perfectly steady and shows the sky's own motion: no repeated frames. While you record, the app runs
@@ -14,6 +51,16 @@
 
 ### Fixed
 
+- **Photo mode: the night sky has its real colours.** The sensor drew every part of the sky background (the natural
+  sky, a city's skyglow, twilight, moonlight) in one white. Each now has its own spectrum: the natural sky's green,
+  sodium and red airglow lines and its zodiacal light make it warm; a city's skyglow takes the place's mix of sodium
+  and LED street lights (orange where sodium still dominates, near-neutral in LED-lit cities); moonlight and
+  twilight are blue. Colour frames are shown with a daylight white balance that keeps the sky's colour instead of
+  greying it out, filtered telescopes see the sky at the right brightness in each filter, and each exposure's
+  limiting magnitude uses it. The rendered scene's colours (twilight, moonlit ground) are now taken in the Sun's
+  colour rather than a white star's.
+- **Twilight looks like real twilight.** The sky after sunset now follows measured twilight brightness (Patat et al. 2006) within half a magnitude from the end of civil twilight to astronomical night: it was up to 3 magnitudes too bright in photo mode and banded in a stretched frame, while the stars' sky model was too dark at dusk. Stars now come out on time: about magnitude 3.5 at the end of civil twilight and 5.3 at the end of nautical twilight at a dark site, where the Milky Way showed fully before. A bright sky (twilight, a city) uses the eye's daylight threshold, so city skies show a little more (Phoenix 3.4 -> 4.2). Rings of constant height in the twilight sky are gone. The three twilight settings were redefined and their saved values reset.
+- **Fast-moving stars sit where they really are.** The star catalogue's right ascensions carried an error for stars with large proper motion (up to 16 arcseconds: Alpha Centauri, Epsilon Indi, 61 Cygni). 350 stars move by more than an arcsecond. Invisible to the eye, but it matters once you look through a telescope.
 - **A head-on collision's dust now streams the same way as its debris** (`issue_20261211_185501`). When two
   satellites met head-on, the two lobes of the glowing dust were drawn almost at right angles to the line the pieces
   fly along. Both now run along the direction of the collision; slower collisions were off by a few degrees and are
@@ -41,6 +88,18 @@
 
 ### Changed
 
+- **The night and twilight sky now has Photo mode's colours.** The natural sky glow, airglow, the Milky Way, the
+  moonlit sky, the city glow and twilight take the same colours Photo mode's camera records, so a dark site's sky is
+  a warm grey, the Milky Way is gold toward the galactic centre, and the twilight sky is a deep blue. Brightness, the
+  stars you can see and the daytime sky are unchanged. `photometry.eye_photo_colours` (default 1) sets how much of
+  it applies; 0 gives the old colours back.
+- **The city light-pollution glow takes the colour of the local street lamps.** It was one sodium orange everywhere;
+  now an LED city such as Phoenix glows near-white and a sodium-heavy one warm, with the same hue Photo mode's
+  colour cameras show for that place. Its brightness is unchanged.
+- **Star trails are now taken with Photo mode.** The Star Trails overlay and its two settings under Settings >
+  Photometry are gone: it never built up real trails. For star trails, open Photo mode (F, or the telescope
+  button) with the Landscape instrument on a fixed tripod and take a long exposure. A custom key that was bound to
+  Star Trails now opens Photo mode.
 - **Starlink V3 and the mitigated Starmind now follow the first measurements of a V3.** Mallama, Cole, McNaught and
   Harrington (9 December 2026) published 118 brightness measurements of the first Starlink V3 satellites, the first
   Starship-class SpaceX satellite to be measured. The sim's V3 was 1.7 magnitudes too faint against them. It now

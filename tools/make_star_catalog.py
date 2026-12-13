@@ -22,12 +22,14 @@ Format (little-endian):
   stringBytes of NUL-terminated ASCII strings (offset 0 is the empty string)
 """
 import csv
+import math
 import os
 import struct
 import sys
 import urllib.request
 
 VMAG_LIMIT = 8.5
+HIP_EPOCH = 1991.25          # the epoch of the Hipparcos positions HYG started from
 URL = "https://raw.githubusercontent.com/astronexus/HYG-Database/main/hyg/CURRENT/hygdata_v41.csv"
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -102,6 +104,23 @@ def designation(row):
     return ""
 
 
+def hyg_ra_j2000(r, dec):
+    """A HYG row's right ascension at J2000.0, degrees, with HYG's epoch error taken out.
+
+    HYG moved the Hipparcos positions from 1991.25 to 2000.0 by adding pmra x 8.75 yr to RA as if pmra were a
+    coordinate rate, but Hipparcos' pmra is mu_alpha x cos(dec): the RA is short by pmra x 8.75 x (1 / cos(dec) - 1),
+    which is pmra x 8.75 x (1 - cos(dec)) on the sky (Dec is right). Epsilon Indi: 15.7 arcsec; 61 Cyg A: 8.0.
+    The same correction as tools/make_deep_star_catalog.py load_hyg(); only Hipparcos stars carry the error."""
+    ra = float(r["ra"]) * 15.0
+    if not r["hip"]:
+        return ra
+    try:
+        pmra = float(r["pmra"])
+    except (ValueError, KeyError):
+        return ra
+    return (ra + pmra / 3.6e6 * (2000.0 - HIP_EPOCH) * (1.0 / math.cos(math.radians(dec)) - 1.0)) % 360.0
+
+
 def main():
     if not os.path.exists(CACHE):
         os.makedirs(os.path.dirname(CACHE), exist_ok=True)
@@ -134,8 +153,8 @@ def main():
     recs = bytearray()
     named = 0
     for m, r in rows:
-        ra = float(r["ra"]) * 15.0
         dec = float(r["dec"])
+        ra = hyg_ra_j2000(r, dec)
         try:
             bv = float(r["ci"])
         except ValueError:

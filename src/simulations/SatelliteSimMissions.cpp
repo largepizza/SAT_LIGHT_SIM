@@ -201,7 +201,6 @@ bool SatelliteSim::missionsGoToFury(int which, std::string &msg)
     timePaused = false;
     timeScaleIdx = 0;
     timeDir = 1.0f;
-    trailClearPending = true;
     // Monument Valley (the default bookmark's spot), on the ground, looking north at the auroral sky: at the arrival
     // it is dusk there (the Sun ~5 deg down) and the storm's sky darkens with it; the bookmark's moment is 3.5 h on.
     const glm::dvec3 d(kFuryObs[0], kFuryObs[1], kFuryObs[2]);

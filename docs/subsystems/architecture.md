@@ -63,8 +63,6 @@ sim->recordCompute(cmd)  → WASD movement; simTime advance;
                                                            local maxima past the threshold into
                                                            glintBuf, drawn as glare_mesh.* later)
                            dispatch 7: flare_blur.comp     (ping-pong gaussian/streak: source ↔ scratch)
-                           trail pass (when enabled): trail_fade.comp, then the satellite/star/planet
-                           splat draws into trailAccumImg
                            recordModelViewer() — Phase 4b model-viewer window (offscreen, own pass)
                            barriers between each (see recordCompute for exact stage/access pairs)
 sim->recordPrePass(cmd)  → the sky TAA (jittered sky pass → sky_taa.comp resolve, also the temporal
@@ -73,7 +71,7 @@ sim->recordPrePass(cmd)  → the sky TAA (jittered sky pass → sky_taa.comp res
 vkCmdBeginRenderPass     → owned by App
 sim->recordDraw(cmd)     → sky/ground background → mesh_composite.frag (the resolved meshes) →
                            satellite points → stars → planets → flare composite → glare
-                           (satellite sprites + mesh glints) → trail composite
+                           (satellite sprites + mesh glints) → photo mode's viewfinder (when shown)
 ui.record(cmd)           → Clay → Vulkan quads/text/icons on top
 vkCmdEndRenderPass       → owned by App
   (while auto exposure is on, App ends the pass after recordDraw: recordPreUiCopy takes the meter's 64x36 blit of the
@@ -90,7 +88,7 @@ The main render pass's depth attachment holds ONE encoding, written by everyone:
 passes (`sat_sky.frag`, `_lite`, `_minimal`) write it for the first opaque surface — terrain, else
 ocean, else ≥90%-opaque cloud — at any range, 1.0 for sky; satellite points write their own range
 (`GpuSatVisible::rangeM`); stars and planets draw at `kDepthFar` (infinity, behind every surface).
-Phase 4's meshes join the same encoding. The manual tests (trails, `renderScale < 1`) and
+Phase 4's meshes join the same encoding. The manual tests (`renderScale < 1`) and
 `flare_source.frag` apply the same rule against `sceneDepthImg`: a surface occludes only if nearer
 than the object.
 

@@ -1,0 +1,39 @@
+{
+ "format": "sat-light-sim nebula layer list",
+ "version": 1,
+ "used_by": "tools/photo/make_nebula_layer.py (builds assets/dso/nebulae/ from this list)",
+ "units": "ra/dec deg J2000 (ICRS) of the field centre; fov deg (square field, TAN); scale arcsec per pixel; catalog = ids in data/dso_catalog.json",
+ "sources": {
+  "nsns": "Northern Sky Narrowband Survey DR0.2 (H-alpha, [OIII], [SII]; 6.4 arcsec pixels, about 10 arcsec usable; Dec > -16)",
+  "shassa": "SHASSA continuum-subtracted H-alpha (48 arcsec pixels, clips near 9.5 kR): the six objects NSNS does not cover"
+ },
+ "objects": [
+  {"id":"orion","name":"Orion: M42, M43, the Running Man, the Flame, the Horsehead and IC 434","catalog":["NGC1976","NGC1982","NGC1977","IC0434","NGC2024"],"ra":84.56,"dec":-3.7,"fov":5.2,"scale":6.0,"source":"nsns","caveat":"Within 3 arcmin of theta1 Ori C no line is verified. H-alpha is flat-topped at 128 kR. Star light of the Trapezium and of theta2 Ori A / B remains in the source's [OIII] and [SII]: the Trapezium is a refilled 54 arcsec disc with a bright rim in [OIII], theta2 Ori A / B remain in [SII], and peak_R of both lines is star light. Against a published MUSE aperture (97 arcsec box) the layers read 1.29 x (H-alpha), 2.9 x ([OIII]) and 8.9 x ([SII]); the stars explain most of the [SII] excess and little of the [OIII] excess, the rest is open. [OIII] near Alnitak and sigma Ori is the halo of those stars, not nebula."},
+  {"id":"rosette","name":"Rosette Nebula","catalog":["NGC2238","NGC2237","NGC2239","NGC2246"],"ra":97.98,"dec":4.95,"fov":2.2,"scale":6.0,"source":"nsns"},
+  {"id":"north_america","name":"North America and Pelican","catalog":["NGC7000","IC5070"],"ra":313.9,"dec":44.3,"fov":4.0,"scale":8.0,"source":"nsns"},
+  {"id":"veil","name":"Veil Nebula (Cygnus Loop)","catalog":["NGC6960","NGC6992","NGC6995","NGC6979"],"ra":312.75,"dec":30.9,"fov":3.8,"scale":8.0,"source":"nsns"},
+  {"id":"heart","name":"Heart Nebula","catalog":["IC1805"],"ra":38.2,"dec":61.45,"fov":2.5,"scale":6.0,"source":"nsns"},
+  {"id":"soul","name":"Soul Nebula","catalog":["IC1848"],"ra":43.3,"dec":60.45,"fov":2.5,"scale":6.0,"source":"nsns"},
+  {"id":"california","name":"California Nebula","catalog":["NGC1499"],"ra":60.4,"dec":36.4,"fov":3.4,"scale":8.0,"source":"nsns"},
+  {"id":"crescent","name":"Crescent Nebula","catalog":["NGC6888"],"ra":303.03,"dec":38.35,"fov":0.8,"scale":6.0,"source":"nsns"},
+  {"id":"ic1396","name":"IC 1396 (Elephant's Trunk)","catalog":["IC1396"],"ra":324.74,"dec":57.49,"fov":3.2,"scale":8.0,"source":"nsns"},
+  {"id":"m16","name":"Eagle Nebula","catalog":["NGC6611"],"ra":274.7,"dec":-13.81,"fov":1.2,"scale":6.0,"source":"nsns"},
+  {"id":"m17","name":"Omega Nebula","catalog":["NGC6618"],"ra":275.2,"dec":-16.17,"fov":1.0,"scale":6.0,"source":"nsns"},
+  {"id":"m27","name":"Dumbbell Nebula","catalog":["NGC6853"],"ra":299.9016,"dec":22.721,"fov":0.4,"scale":6.0,"source":"nsns","caveat":"H-alpha and [OIII] cores are flat-topped; [OIII] has a wedge-shaped dark notch south-west of the centre (in the source)."},
+  {"id":"m57","name":"Ring Nebula","catalog":["NGC6720"],"ra":283.3959,"dec":33.0286,"fov":0.2,"scale":6.0,"source":"nsns","skip":"the survey's own point-source subtraction removed the Ring: a hole in H-alpha and a 43 R peak in [OIII] where about 1e4 R is expected"},
+  {"id":"m1","name":"Crab Nebula","catalog":["NGC1952"],"ra":83.6332,"dec":22.0145,"fov":0.3,"scale":6.0,"source":"nsns"},
+  {"id":"m97","name":"Owl Nebula","catalog":["NGC3587"],"ra":168.6988,"dec":55.019,"fov":0.2,"scale":6.0,"source":"nsns"},
+  {"id":"pacman","name":"Pacman Nebula","catalog":["NGC0281"],"ra":13.2,"dec":56.62,"fov":1.0,"scale":6.0,"source":"nsns"},
+  {"id":"cone","name":"Cone Nebula and Christmas Tree","catalog":["NGC2264"],"ra":100.25,"dec":9.75,"fov":1.6,"scale":6.0,"source":"nsns"},
+  {"id":"jellyfish","name":"Jellyfish Nebula","catalog":["IC0443"],"ra":94.25,"dec":22.55,"fov":1.5,"scale":6.0,"source":"nsns","caveat":"[OIII] carries bright-star halos."},
+  {"id":"bubble","name":"Bubble Nebula","catalog":["NGC7635"],"ra":350.2,"dec":61.2,"fov":1.0,"scale":6.0,"source":"nsns"},
+  {"id":"cave","name":"Cave Nebula","catalog":["C009"],"ra":344.2,"dec":62.6,"fov":1.2,"scale":6.0,"source":"nsns"},
+  {"id":"wizard","name":"Wizard Nebula","catalog":["NGC7380"],"ra":341.84,"dec":58.13,"fov":1.0,"scale":6.0,"source":"nsns"},
+  {"id":"flaming_star","name":"Flaming Star Nebula","catalog":["IC0405"],"ra":79.2,"dec":34.3,"fov":1.6,"scale":6.0,"source":"nsns"},
+  {"id":"m8","name":"Lagoon and Trifid Nebulae","catalog":["NGC6523","NGC6514"],"ra":271.0,"dec":-23.8,"fov":4.0,"scale":48.0,"source":"shassa","nsns_covered":false},
+  {"id":"helix","name":"Helix Nebula","catalog":["NGC7293"],"ra":337.4107,"dec":-20.8373,"fov":1.0,"scale":48.0,"source":"shassa","nsns_covered":false},
+  {"id":"carina","name":"Carina Nebula","catalog":["NGC3372"],"ra":161.0,"dec":-59.7,"fov":5.2,"scale":48.0,"source":"shassa","nsns_covered":false},
+  {"id":"tarantula","name":"Tarantula Nebula","catalog":["NGC2070"],"ra":84.68,"dec":-69.1,"fov":1.6,"scale":48.0,"source":"shassa","nsns_covered":false},
+  {"id":"cats_paw","name":"Cat's Paw Nebula","catalog":["NGC6334"],"ra":260.2,"dec":-35.95,"fov":1.6,"scale":48.0,"source":"shassa","nsns_covered":false}
+ ]
+}

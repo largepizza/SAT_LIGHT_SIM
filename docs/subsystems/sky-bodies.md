@@ -90,6 +90,13 @@ convention; natural = `kSkyMagPristine` 22.0 mag/arcsec^2), so the sky is 22 - 2
 - **In a direction** (darkSkyArtRatio, its CPU mirror skyglowRatioAt): ratio = Z x iso + D(az) x dome, iso =
   (0.4 + 0.6 ef) / 0.5556 (1 at the zenith, 1.8 at the horizon: the air path), dome = (ef - 0.259) / 0.741 (0 at the
   zenith, so the zenith has no azimuth seam; 1 at the horizon), ef = 0.35 / (z + 0.35).
+- **The visible dome's colour** (sat_sky.frag `accumCity` x `cloud.cityGlowTint` x 0.758, 2026-12-12): the observer's
+  street-lamp mix (`photo::lampMixAt`: the regional city styles' `kCsLamp` at the regional mean) as a spectrum (sodium,
+  4000 / 5000 K LEDs, metal halide) x the air's scattering (0.5 lambda^-4 + 0.5 lambda^-1.3), seen through a colour
+  sensor's R / G / B over the Sun's, luminance 1 (`photo::cityGlowRgb`). Phoenix (LED 0.78) 0.97 : 1 : 1.05, Sao Paulo
+  (0.48) 1.07 : 1 : 0.77, post-Soviet / sub-Saharan (0.53) 1.06 : 1 : 0.82, East Asia (0.93, cool 0.75) 0.88 : 1 : 1.29.
+  It was one sodium orange (1.0, 0.72, 0.42) everywhere; 0.758 is that colour's luminance, so the brightness is the
+  same. Photo mode's colour frames show the same hue (photo-mode.md "The sky's colour").
 - **Recomputed** when the eye moves 200 m or 20 m in height (5-30k sources, 0.01-0.2 ms; nothing in a still view),
   eased (`mwFadeInTimeS` toward a darker sky, `mwFadeOutTimeS` toward a brighter one), x "Skyglow (Light Pollution), x calibrated"
   (`photometry.skyglow_gain`, 1 = calibrated; Photometry slot 6, where "Pollution gain" was).
@@ -178,6 +185,179 @@ convention; natural = `kSkyMagPristine` 22.0 mag/arcsec^2), so the sky is 22 - 2
   (`darkSkyCityMag`): a raw 1e-3 was already 61% of the way to "city", so Paranal read 19.5 mag/arcsec^2 and La
   Palma's observatory 13.8. Those three settings and `light_pollution_gain` are gone (not read). Before that the
   dome was a single scalar at the observer's position (session 26 made it 16 sectors).
+
+## Subsystem: Twilight (2026-12-12, branch photo/twilight)
+
+The twilight sky is the sky pass's air (single scattering + the multiple-scattering function Psi, clouds.md "The sky
+pass's multiple scattering + ozone"), checked against measured twilight; the stars' sky-brightness model
+(`darkSkyTwilightMag` / `starSkyLum`) is a ramp fitted to that render.
+
+- **Measured twilight used** (zenith, moonless, dark site): Patat, Ugolnikov & Postylyakov (2006, A&A 455, 385; ESO
+  Paranal, 2.6 km), Table 1: m = a0 + a1 (z - 95) + a2 (z - 95)^2, z the Sun's zenith distance, valid z 95-105
+  (Sun -5 to -15); V: 11.84 / 1.518 / -0.057 (sigma 0.18), B 11.84 / 1.411 / -0.041, R 11.40 / 1.567 / -0.064. V at
+  Sun -6 / -9 / -12 / -15: 13.30 / 17.00 / 19.67 / 21.32; Paranal's dark zenith V 21.6 (Patat 2003, A&A 400, 1183),
+  reached at z ~105-106. Paranal is 0.27 +- 0.03 mag darker than Crimea (600 m) over Sun -5.5 to -11 (the same
+  paper). Yoachim et al. (2016, SPIE 9910, 99101A; Cerro Pachon, Sun -11 to -20): the Sun's side is brighter than
+  the opposite side at the same height by 2.5 c (X - 1) cos(azimuth from the Sun), c = 0.32 (G): 0.8 mag at 30 deg
+  up, 0.33 at 45; the darkest twilight sky is near the zenith. Naked-eye limit (Belokrylov, Belokrylov & Nickiforov
+  2011, Bulg. Astron. J. 16, 50; > 600 sightings, stars above 40 deg): m = 2.78 + 0.18 d for a Sun d >= 7.7 deg down
+  (4.9 at the end of nautical twilight), m = -2.01 + 0.81 d above it (2.9 at -6).
+- **What was wrong with the render** (measured with photo mode's sensor, `sensorscene render bg=0`, zenith of a clear
+  ocean site; reproduced to 0.2-0.3 mag by an offline replica of the loop and the bake):
+  1. **Units (1.5 mag, the sensor only).** The air's phase functions have a mean of 1, so its in-scatter is 4 pi L /
+     E_sun; u is E_sun / pi. The sensor read the sky pass's `color` as u: every air radiance 4 x, day and twilight.
+     The sensor variant now takes the air x 1/4 (sat_sky.frag, the SKY_SENSOR block after the loop). The eye's
+     variants keep the old balance of air to ground (their look is tuned on it).
+  2. **The Psi bake (0.5 to several x, banded).** 64 Fibonacci directions x 20 steps lit all-or-nothing at their
+     midpoints: right by day, but a point in the Earth's shadow sees sunlit air only within a few degrees of its
+     horizon toward the Sun, so in twilight Psi was 0 to 7 x off by height and Sun angle (against 36,864 directions x
+     200 steps). And the table's 32 columns were linear in the Sun's cosine (3.6 deg each) and interpolated
+     linearly: Psi falls ~10 x per 2 deg there, so between texel centres it took the chord of a decade (1.5-4 x too
+     bright) and kinked at them (contours in a stretched twilight frame). Now (cloud_v2_sunlut.comp pass 1): a
+     workgroup a texel, 32 azimuths over the half turn x 64 elevations dense at the horizon (z = u|u|) x 40 steps
+     with each step's exact sunlit share (the shadow cylinder) and its Sun path from the lit part's middle, Simpson
+     densities: within 5 % of the reference from Sun +2 to -15 deg, 9 % at -18 (offline). The lit part is clamped into
+     the step and slivers under 1e-4 dropped: with the shadow over a whole step the GPU's fused arithmetic left litF
+     ~1e-7 and the lit part's middle at (tShB + sNext) / 2, past the ground on a ray that meets it, where the Sun's
+     column is infinite: inf x 1e-7 made every twilight texel NaN and the whole sky NaN from Sun +2 down (a float32
+     and a float64 port on the CPU never hit it). The table's columns are
+     piecewise linear in the cosine (cloud_lightning.glsl `cv2PsiX`: 24 of 32 on mu -0.4 .. 0.2, 1.4 deg each) and
+     it holds ln Psi (floored at ln 1e-30), interpolated in the log; the SKY_LITE / SKY_REFL copies in sat_sky.frag
+     and the bake's own `skyPsi` read it the same way.
+  3. **Too much air up high (0.4-1.1 mag in nautical twilight).** One 8-km exponential holds 2-3 x the real air
+     above 30 km (US Standard Atmosphere 1976: 0.64 of it at 30 km, 0.44 at 50-70, 0.2 at 90), and only twilight
+     sees that air. The Rayleigh SCATTERING takes `atmRayScatK(h)` (common.glsl: 1 - 0.56 smoothstep(12, 42 km), x
+     1 - 0.6 smoothstep(70, 100 km)) in the sky loop (sun-lit and multiple-scattered, the air in front of clouds
+     too, every variant), the aerial-perspective volume (sky_ap.comp) and the Psi bake; the extinction columns keep
+     the exponential (its excess is under 0.1 optical depth on any Sun path that lights twilight air). By day it is
+     ~4 % of the zenith's light (Sun +10: 0.04 mag, Sun 0: 0.12, Sun -3: 0.39, offline).
+  Offline (the loop + the new bake + the share, sea level, x 1/4) the zenith reads 13.47 / 17.11 / 19.88 / 22.87 for
+  the twilight alone at Sun -6 / -9 / -12 / -15, against Patat's 13.30 / 17.00 / 19.89 / 22.97 (his V less his
+  night); with the exponential air it was 12.64 / 16.20 / 18.79 / 21.58, with the old bake and table also, and read
+  as u, 10.97 / 14.84 / 16.47 / 18.72.
+  4. **Rings of constant elevation (the sky loop).** N_VIEW, the loop's step count, is a whole number that grows with
+     the path; spreading the path evenly over it moved every sample when it stepped (every few degrees of elevation),
+     and the loop's choice between atmStepAttn's one-point and three-node forms switched at a spread of 0.5. Both
+     drew U-shaped rings across a stretched twilight frame, up to 1-2 % where the multiple scattering changes ~10 x
+     over a step's height. The steps now keep targetStepLen while N_VIEW is not clamped, the last one the remainder
+     (sat_sky.frag: the loop's own `segLen`, `segStep` the spacing), and the two forms cross-fade over a spread of
+     0.3-0.7 (sky_atmos.glsl). Residual (log10 L less its 12-px blur, upper sky, Sun's side, 120 x 70 deg): rms /
+     99th percentile 0.0032 / 0.0117 -> 0.0021 / 0.0075 at Sun -6, 0.0019 / 0.0061 -> 0.0006 / 0.0028 at -9,
+     0.0018 / 0.0065 -> 0.0002 / 0.0005 at -12, 0.0020 / 0.0072 -> 0.0002 / 0.0006 at -15. What is left at -6 is
+     soft ridges (no steps), the Psi table's bilinear kinks: a smoother lookup (bicubic in the log) is the next step
+     if they show.
+- **Measured in the app** (`sensorscene render bg=0` zenith, Mauna Kea 4.2 km, + the natural 22.0; the target is
+  Patat's V less Paranal's night 21.6, + 22.0; harness_runs/twilight_evidence on the branch):
+
+  | Sun | measured | render before | render after | after - measured | model ramp before | ramp after |
+  |---|---|---|---|---|---|---|
+  | -6 | 13.30 | 11.01 | 13.19 | -0.11 | 16.81 | 13.24 |
+  | -9 | 17.00 | 14.70 | 16.60 | -0.40 | 19.15 | 16.62 |
+  | -12 | 19.73 | 16.47 | 19.60 | -0.13 | 21.05 | 19.31 |
+  | -15 | 21.62 | 18.54 | 21.52 | -0.10 | 21.85 | 21.45 |
+  | -18 | (scatter / natural) | 2.3 | 0.022 | under 0.25 | 21.98 | 21.97 |
+
+  By day the sensor's zenith changes by the units (x 1/4, 1.5 mag) and the share: ocean site Sun +10 3.59 -> 5.13,
+  +2 4.68 -> 6.26, 0 5.41 -> 7.08, -3 7.29 -> 9.40 (the share's own part 0.04 / 0.08 / 0.17 / 0.60 mag). The eye's
+  day is unchanged to the eye (harness_runs/twilight_evidence/sheet_dark_before_after.png); at Sun -3 its zenith is
+  darker and warmer. Colour (the render's R/G, B/G in solar units, against Patat's B, V, R): Mauna Kea -6 1.10 /
+  1.95 (Patat 0.89 / 2.0), -9 1.04 / 1.68 (0.86 / 2.13), -12 0.88 / 1.91 (0.93 / 1.75); at sea level -12 1.19 /
+  1.36: too red low down (photo/skycolour's per-band spectra).
+- **The ramp** (darksky.glsl `darkSkyTwilightMag`, SatelliteSim.cpp `twilightRamp` / `starSkyLum` / updateStars,
+  term for term): the zenith is a 9-knot table between Mag0 (7.1, the Sun on the horizon) and the 26.0 floor over
+  EndDeg (24: a knot every 3 deg), `kTwilightShape` = 0, 0.121, 0.325, 0.504, 0.651, 0.812, 1, 1, 1, each knot the
+  render at the zenith of the ocean site (fit within 0.02 mag; the model reads the render + 22.0 within 0.06 from -6
+  to -15). Directional terms, measured from the zenith: the anisotropy (Aniso 1.1, `dark_sky_twilight_aniso_zenith`)
+  x 0.5 (sin el_Sun - cos angle-to-Sun) and the low sky brighter all round by kTwilightHorizonMag 1.7 x (1 - sin
+  el)^2, both fading over the last quarter of EndDeg. Low-sky probes (20 and 45 deg up toward and away from the Sun,
+  -6 to -15) fit within -0.45 .. +0.87 (the 20-deg sunward point at -6, where the arch is). The settings keys were
+  renamed (`dark_sky_twilight_zenith_mag0`, `_table_deg`, `_aniso_zenith`): the old ones set the straight ramp.
+- **The naked-eye limit** (updateStars `ilimOf`) takes the lower of Schaefer's (1990) two thresholds, rods (C
+  10^-9.8, K 10^-1.9) and cones (C 10^-8.35, K 10^-5.9; in the app's units 28.18 x (1 + 207.0 sqrt L)^2 against
+  (1 + 20701 sqrt L)^2): the cones' wins in skies brighter than ~18.3 mag/arcsec^2. With the rods' alone the
+  measured twilight sky gave -0.5 at Sun -6. Zenith limit at a dark site (Mauna Kea, a 100-deg field), before ->
+  after: Sun -6 2.97 -> 3.48, -9 5.17 -> 4.13, -12 7.03 -> 5.33, -15 7.71 -> 7.38, -18 7.81 -> 7.80 (Belokrylov
+  et al. 2.85 / 4.40 / 4.94 / 5.48; Schaefer's model 3.5 / 4.1 / 5.3 / 6.3). Phoenix at night 3.37 -> 4.21 (its
+  sky, ~17.6, is on the cones' side now).
+- **Gate**: `sensor_scene_gate.py` checks the `twilight` case (render against the ramp, PASS/FAIL), two low-sky rows
+  (0.75 mag), the `twilight measured` rows (Sun -6 / -9 / -12 / -15 within 0.5 mag of Patat, -18 scatter under 0.25
+  x the natural sky) and the naked-eye limit at -12 (4.94 within 0.6).
+- **Cost** (2026-12-12, 1920x1080, one live app, `harness_runs/twilight_perf/gen*.py`, 3 interleaved reps, the
+  sky_background_draw bucket, base run twice for the floor). Ground views, new vs the 4d149178 sat_sky.frag: day
+  16.48 / 16.55 vs 16.45 ms, Sun -6 on Mauna Kea 23.17 / 23.36 vs 23.16: no cost above the floor. Night over Phoenix
+  15.10 vs 16.61-16.75: 1.6 ms *cheaper*, and reverting the cross-fade, kRs and the fixed steps together brings
+  that back (16.85), so it is the compiler's code for the loop rather than less work. Orbit (420 km, limb in view)
+  6.70-6.74 vs 6.47: +0.24 ms; the ln-Psi `exp` accounts for ~0.1 (without it 6.59-6.63), the cross-fade, kRs and
+  the fixed steps for nothing measurable. The old shader read the new ln table as linear, so its image (and CPU
+  work, 0.61 -> 0.95 ms) differs; that baseline is for timing only. The Psi bake (32x32 workgroups, once at start
+  and on a scattering-gain change) adds ~5 ms of GPU to one frame (the fence wait 26-27 ms against 21): no frame
+  over 50 ms, so it is not spread over frames.
+
+## Subsystem: The eye's night colours (2026-12-12, branch photo/eyelook)
+
+The eye view's night and twilight sky has the hues of photo mode's colour frames of the same place and time (the
+user: "Normal mode should look like photo mode"); its brightness, the stars it shows and the naked-eye limit are the
+eye's own. One source for the colours: the sensor's per-term spectra through the colour lens, daylight balanced
+(`photo::skyTermRgb`, `cityGlowRgb`, `starlightBalance`; photo-mode.md "The sky's colour"). Switch:
+`photometry.eye_photo_colours` (settings only, no slider; 1 = on, 0 = the old colours: the A/B), x the observer
+inside the air (off above 100 km: from orbit the limb keeps its airglow lines). Not in SKY_LITE (SPIR-V budget) nor
+in probes / mirrors (SKY_ENV).
+
+- **Why the eye differed.** (1) Its night sky is drawn with gains made for one night exposure, each part in a hand
+  colour: the green / sodium airglow bands (~70 % of a dark site's pre-tonemap sky), the 630-nm band (1.0, 0.12,
+  0.05), a blue post-tonemap floor (0.0008, 0.001, 0.002). The bands are ~5e4 x the air's twilight scatter against the
+  real sky, so the twilight sky was airglow-coloured too (Mauna Kea, Sun -6, 60 deg up: 1.66 : 1 : 0.53, the render
+  1.10 : 1 : 2.32). (2) AgX's look (saturation 1.4, a power 1.5 on the encoded curve) multiplies a colour's log
+  ratios several fold in its toe, where the night sky sits: the natural sky's 1.35 : 1 : 0.80 came out 2.7 : 1 : 0.41
+  (offline replica of `skyAgX`), twilight's blue 0.01 : 1 : 11; then the blue floor was added on top. (3) The Milky
+  Way's "night vision" pull toward a cool grey (0.90, 1.00, 1.24) over a near-neutral panorama (band 1.10 : 1 : 1.00).
+- **What it does now** (sat_sky.frag `SKY_EYE_PHOTO_COLOURS`):
+  - after the airglow, the pre-tonemap sky (air + city dome + airglow + beam glow) keeps its luminance and takes the
+    hue of the sum photo mode's scene render draws there, in u: natural (22.0 mag/arcsec^2, `cloud.nightSkyTint`) +
+    skyglow (`darkSkyArtRatio`, `cloud.cityGlowTint`) + moonlit sky (18 mag/arcsec^2 x the Moon's share,
+    `cloud.moonSkyTint` x the eclipse tint) + the air's own rendered light (twilight, day) x 1/4. By day the air is the
+    whole sum: no change (skipped above Sun +6 deg). The airglow bands keep their pattern (their luminance).
+  - the 630-nm band (cloud_march.comp, inside the clouds' composite) takes `cloud.zenithSkyTint`: the zenith's colour
+    from `starSkySplit`'s terms, its twilight term in the render's measured zenith colour every 2 deg of the Sun's
+    depression (SatelliteSim.cpp kTwRG / kTwBG, from `sensorscene render bg=0 mw=0 zod=0` at Mauna Kea:
+    re-measure when the air changes, as the V ramp's table).
+  - the tonemap keeps the sky's hue at night: AgX's luminance, the scene's chromaticity (photo mode's stretch is one
+    curve for all bands); sky pixels only (the ground and its city lights keep AgX's look), highlights past half of
+    white back to AgX's roll-off, full from Sun -2 deg, off from Sun 0.
+  - the night floor takes the pixel's hue above (its luminance 0.00103 kept), the moonlit sky's post-tonemap term
+    `cloud.moonSkyTint` (luminance 0.002966 kept; it was within 2 % already).
+  - the Milky Way (under the air) takes the colour of the Gaia starlight photo mode draws in that direction: one star's
+    B-V of its light in 12 longitudes x 4 latitude bands (`kMwBV`, `tools/photo/mw_colour.py --table`: bulge 1.40,
+    anticentre 0.76, poles 0.72-0.78), through bandMagFromV over the Sun's colour lens factors
+    (`cloud.mwStarlightTint`), over the panorama's own band colour, so its structure stays; no rod pull while on
+    (the "Milky Way night vision" slider does nothing then).
+- **Measured** (harness_runs/eyelook_evidence: A = on, B = off, one exe; north, 60 deg up; R : G : B, G = 1; eye
+  linear = `sensorscene render gains=eye`, photo linear = the landscape lens's scene render with the same terms,
+  `mw=0 zod=0`):
+
+  | place | eye linear before | eye linear now | photo linear | eye on screen before | now | photo frame |
+  |---|---|---|---|---|---|---|
+  | Mauna Kea, moonless | 1.19 : 1 : 0.49 | 1.36 : 1 : 0.80 | 1.36 : 1 : 0.79 | 1.05 : 1 : 1.27 | 1.21 : 1 : 0.80 | 1.35 : 1 : 0.77 |
+  | Mauna Kea, Sun -6 | 1.66 : 1 : 0.53 | 1.08 : 1 : 2.29 | 1.10 : 1 : 2.32 | 1.80 : 1 : 1.38 | 1.00 : 1 : 2.12 | (stretched) |
+  | Mauna Kea, Sun -12 | 1.62 : 1 : 0.46 | 0.91 : 1 : 1.76 | 0.90 : 1 : 1.75 | 1.95 : 1 : 1.32 | 0.91 : 1 : 1.66 | (stretched) |
+  | Mauna Kea, Moon up | 1.36 : 1 : 0.42 | 0.84 : 1 : 1.28 | 0.84 : 1 : 1.27 | 1.05 : 1 : 1.27 | 0.92 : 1 : 1.18 | 0.86 : 1 : 1.24 |
+  | Phoenix | 1.07 : 1 : 0.85 | 0.98 : 1 : 1.05 | 0.98 : 1 : 1.05 | 1.07 : 1 : 1.31 | 0.92 : 1 : 1.03 | 0.97 : 1 : 1.06 |
+  | Sao Paulo | 1.17 : 1 : 0.66 | 1.08 : 1 : 0.77 | 1.08 : 1 : 0.77 | 1.13 : 1 : 1.27 | 1.08 : 1 : 0.77 | 1.11 : 1 : 0.71 |
+
+  Linear: every ratio within 2 % of photo mode's. On screen ("bg" = the faintest 30 % of the upper sky, blurred):
+  the eye adds its own Milky Way and stars in its own amounts (the dark site's 1.21 is 1.35 : 1 : 0.80 with the
+  zodiacal light and the Milky Way at zero), and a stretched twilight frame is not a hue reference (black = a share of
+  each band's median, asinh per band). Milky Way band (brightest 10 % less the sky): galactic centre, Mauna Kea June
+  1.05 : 1 : 1.04 -> 1.43 : 1 : 0.47; photo 1.65 : 1 : 0.55 (1.88 : 1 : 0.59 without its drawn stars, redder in R
+  than its own Gaia table gives, 1.43 : 1 : 0.43: open, photo-mode side). On-screen brightness: night within 3 %,
+  twilight 5-7 % darker (AgX's luminance of a bluer input). Naked-eye limit unchanged (7.80 / 3.48 / 5.33 / 4.97 /
+  4.21 at the places above: it is the CPU's `ilimOf` on `starSkyLum`, no colour). Day: unchanged (Mauna Kea noon and
+  Phoenix Sun +8, mean colour and luminance of the sky equal to 0.05 %).
+- **Cost** (RTX 3070 Ti, 1600x900, one live app, the sky SPVs with `SKY_EYE_PHOTO_COLOURS` removed vs the new ones,
+  3 interleaved reps plus a second base run, `harness_runs/eyelook_perf/gen.py`): GPU frame / sky pass, base -> new
+  (base again): Mauna Kea night 20.09 / 13.06 -> 20.28 / 13.14 (20.19 / 13.05); Sun -6 21.35 / 13.91 -> 21.39 / 13.94
+  (21.19 / 13.75); Phoenix night 18.90 / 10.51 -> 19.01 / 10.69 (18.77 / 10.43). The sky pass grows by 0.03-0.18 ms,
+  about the A-vs-A spread. A day frame against the base: mean 0.021 levels, where base against base is 0.016.
 
 ## Subsystem: Atmospheric Extinction
 
