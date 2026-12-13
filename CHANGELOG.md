@@ -63,6 +63,12 @@
 
 ### Fixed
 
+- **City-lit clouds seen from orbit are no longer a grid of squares, and cities no longer shine through overcast.**
+  From orbit at night the cloud layer over lit land was a blocky grid of soft squares tens of km wide (the city-light
+  map's texels); the light under the cloud is now read through a smooth filter, with the same brightness. And from
+  ~40 km up, the far city lights were drawn on top of an overcast that hid them from lower down, so a city under
+  cloud looked clear from 50 km and the cloud "appeared" on the way down.
+
 - **The sky no longer slows to 15 fps after a photo-mode sequence.** A finished exposure now frees the ~800 MB of
   working images it held until the next one, and when video memory runs short (other apps on the GPU) the sky's
   own render targets are rebuilt in video memory once room returns. Before, the eye view could stay 4x slower after
