@@ -665,6 +665,7 @@ void SatelliteSim::PhotoWin::applyPrefs(SatelliteSim &sim, const nlohmann::json 
     // report) re-marks the pointing it set: unlocked, following takes over from it on the next frame.
     flag("frame_locked", locked);
     if (!patch || !p.contains("pointing")) mark(P);
+    if (p.contains("target") && p["target"].is_string()) sim.photoTargetName_ = p["target"].get<std::string>(); // (the lookup's last target)
 }
 
 // The block as settings.json keeps it (the tracked satellite as its constellation and place in it: satKey).
@@ -728,6 +729,7 @@ nlohmann::json SatelliteSim::PhotoWin::prefs(const SatelliteSim &sim) const
     }
     if (P.tracking == 3)
         if (nlohmann::json k = satKey(sim, P.trackSat); !k.is_null()) j["track_sat"] = k;
+    j["target"] = sim.photoTargetName_; // the target lookup's last go-to ("" = none)
     return j;
 }
 
@@ -1178,6 +1180,7 @@ void SatelliteSim::buildPhotoWindow(const UIInput &inp, UIRenderer &ui)
 
     // ── 2. Pointing and tracking ──
     auto grpPointing = [&]() {
+        buildPhotoTargetLookup(inp, ui); // "Target" and its look-up popup (SatelliteSimPhotoTargets.cpp)
         // Where the boresight is now, both ways (satellite-rate: where its satellite is).
         const Basis B = P.basisNow(*this);
         double ra = std::fmod(std::atan2(B.z.y, B.z.x) / kRadP + 360.0, 360.0);

@@ -76,6 +76,11 @@ def views():
         # Photo mode's window (2026-12-12), opened by its HUD button as a person does: the first open picks the
         # landscape instrument on a fixed tripod, and the sensor's field frame is drawn over the eye view.
         ("photo", ["ui click TimePhotoModeBtn", "wait 6"], ["ui close photo"]),
+        # Its target lookup (2026-12-13, issue_20261213_014255): the popup open under the magnifier with a full list of
+        # hits ("orion": 8). The Instrument group is folded first, so the Pointing group's row is on screen at 1024x768.
+        ("photo_target", ["ui click TimePhotoModeBtn", "wait 6", "ui click PhotoGrp:0", "wait 2", "ui click PhotoTargetBtn:0",
+                          "ui type orion", "wait 4"],
+         ["ui click PhotoTargetBtn:0", "wait 2", "ui click PhotoGrp:0", "ui close photo"]),
         ("follow", [ISS, "follow", "wait 20"], ["follow off", "wait 5"]),
         # The opening's longest caption (beat 2, 15.2-22.8 s of caption time): the caption band (CineCaption) wraps
         # inside the window. Seeked to 17 s (full alpha from 16.0 s); `wait 30` is capped at 2 s. The opening moves

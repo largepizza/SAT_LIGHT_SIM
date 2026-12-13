@@ -13,6 +13,12 @@
 
 ### Added
 
+- **Photo mode: look up a target by name and point at it.** The Pointing section of the photo window starts with a
+  "Target" row and a magnifier. It opens a search box (like the bottom bar's Look up) that lists the matches as you
+  type: deep-sky objects ("M 31", "NGC 224", "Andromeda"), nebula fields, named stars, the planets, the Moon, the Sun
+  and comets in view, each with its kind, magnitude, size and altitude now. Enter or a click on a match points the
+  camera at it, locks the frame and turns your view to it; a target below the horizon is listed but not pointed at.
+
 - **Photo mode: the camera follows your view until you lock the frame.** With the photo window open the camera points
   where you look; "Lock frame" holds it (tripod or tracking as set), and an exposure holds it while it runs. The top
   of the window now has everything to take a picture: a shutter button, Stop, one exposure or a sequence, the frame
