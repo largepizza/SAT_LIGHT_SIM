@@ -23,8 +23,10 @@
 // PhotoFollowSat / PhotoStart / PhotoStop / PhotoRecombine / PhotoExport :0, PhotoReset:0 (twice: the first click
 // arms it for 3 s); a number is PhotoNumV:<n> with PhotoMinus / PhotoPlus:<n> (kNum below). The camera bar (PhotoBar,
 // under the field frame while the window is open, 2026-12-13): the shutter PhotoStart:0 (PhotoStop:0 in its place
-// while a run goes), the exposure (5), ISO (14), PhotoShots:<0 one, 1 sequence>, subs (6), the frame lock PhotoLock:0,
-// PhotoShowFrame:0 while a frame is put away. The Capture group: PhotoClock, gap (7), PhotoLiveStack. (PhotoBackSky
+// while a run goes), the exposure (5, shutter speeds), a lens's stop (15), ISO (14), PhotoShots:<0 one, 1 sequence>,
+// subs (6), the frame lock PhotoLock:0, the meter PhotoBarMeter (a click meters), auto exposure PhotoAutoExp:0,
+// PhotoShowFrame:0 while a frame is put away; in two rows PhotoBarRow:<0, 1>. The Capture group: PhotoClock,
+// PhotoMeterMode:<0 average, 1 centre, 2 highlight>, compensation (16), gap (7), PhotoLiveStack. (PhotoBackSky
 // and PhotoFrameMode are gone: the panel's X / Esc and its Full screen do the same.) The frame's panel: PhotoPipFull,
 // PhotoPipClose :0; full screen: PhotoFullBack, PhotoFullPanel :0; the View group's PhotoFramePanel:0.
 // The panel's

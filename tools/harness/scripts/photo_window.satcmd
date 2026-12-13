@@ -457,11 +457,16 @@ get photo.filter
 get photo.stars
 ui close photo
 # ---- the target lookup and the camera bar's meter, stop and auto exposure (issue_20261213_014255, pass 2) ----
-# After Reset: auto exposure on, average metering, no compensation; the landscape lens wide open (f/1.8).
+# After Reset: auto exposure on, average metering, no compensation; the landscape lens wide open (f/1.8). Reset
+# shows the instrument list and keeps the open groups (Capture was folded above): the list folded, Capture opened.
 ui open photo
 wait 3
 sensor meter read=0
 get photo.auto_exposure
+ui click PhotoInstList:0
+wait 2
+ui click PhotoGrp:2
+wait 2
 # the lookup in Target and pointing (folded in a new window): m45, Enter, the frame turned to it
 ui click PhotoGrp:1
 wait 2
@@ -508,11 +513,11 @@ wait 1
 sensor meter read=0
 get photo.metering
 get photo.ev_comp
-# the shutter with auto on: metered, then shot
+# the shutter with auto on: metered, then shot (the run starts after the reading: `sensor cam wait` after it)
 ui click PhotoStart:0
-wait 2
-wait 2
+wait seconds 4
 sensor cam wait
+wait 2
 sensor meter read=0
 sensor state
 ui dump m04_auto_shot
@@ -526,8 +531,10 @@ ui type 1/250
 ui key enter
 wait 2
 ui click PhotoStart:0
-wait 2
+wait seconds 2
 sensor cam wait
+wait 2
+sensor cam state
 sensor state
 # the 8-inch SCT: no stop cell (Change opens the Instrument group)
 ui click PhotoInstList:0

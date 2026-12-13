@@ -1343,8 +1343,27 @@ Sun -15 degrees, time paused. Measured 2026-12-12 (30 checks, all pass):
   goes, with the progress beside it), the exposure (`PhotoNumV / PhotoMinus / PhotoPlus:5`, "s"), the ISO of a camera
   body (`:14`) or an astronomy camera's gain as a read-out, One / Sequence (`PhotoShots`), a sequence's subs (`:6`), the
   frame lock (`PhotoLock:0`, the pin icon, lit when locked; its tooltip says unlocked / locked / held for the run),
-  and "Show the last frame" (`PhotoShowFrame:0`, the eye icon) while a frame is put away. The meter's EV scale (pass
-  2, `PhotoBarMeter`, about 140 px) goes after the lock. The bar is built inside `buildPhotoWindow` only while the
+  the meter (`PhotoBarMeter`), "A" (`PhotoAutoExp:0`, auto exposure) and "Show the last frame" (`PhotoShowFrame:0`, the
+  eye icon) while a frame is put away. The exposure cell steps through `satphoto::shutterSpeeds()` (one entry per - / +,
+  past 30 s on in thirds of a stop to 3600 s) and shows `shutterLabel`; typed text is read by `parseValue` (spaces, a
+  leading "f/" and a trailing "s" dropped, "a/b" = a / b: "1/4000" and "0.00025" both give 0.00025 s). A camera lens
+  (`Instrument::hasStop`) adds the stop cell (`:15`, `fStops()`, `fStopLabel`, applied through `PhotoState::setFNumber`;
+  no cell for a telescope). The meter is an EV scale -3 ... +3 (a tick per stop, 140 UI px) with a marker at
+  `meter().reading().evOffset`, which `meterPoll`'s `evaluate` keeps in step with the exposure, ISO and stop as they
+  change (no new reading); past the scale an arrow at that end and no marker; "no reading" (dimmed) before the first
+  reading; "stale" when the boresight has turned more than max(2 deg, a quarter of the smaller field) from where it was
+  when the reading arrived (the window records `basisNow().z` on each new `reading().serial`), the sim clock is more than
+  120 s from `simTimeJ2000S`, or the instrument changed. A click is `meter().request()`; nothing else meters except the
+  auto shutter. The tooltip (held in `PhotoWin::meterTip`: longer than `uiKitStr`'s 160 characters) gives the offset, the
+  recommended shutter / stop / ISO, `recLimit`, the metering mode and compensation, and that a click meters. With "A"
+  on the shutter calls `meter().shootAuto(subs, gap, live)`: the run starts after the reading, the progress says
+  "Metering the light..." while `shotPending()`, and `photoWindowTick` waits for it before it ends the window's run. "A"
+  is on for a window with no `photo.auto_exposure` in settings (`adopt` sets it before the prefs are applied) and after
+  Reset (with average metering and no compensation). Metering mode (`PhotoMeterMode:<0 average, 1 centre, 2 highlight>`)
+  and compensation (`PhotoNum:16`, thirds of a stop, -3 ... +3) are rows in the Capture group. Two rows (the break after
+  the ISO, `PhotoBarRow:<0, 1>`) when the one-row width does not fit the screen, or the room beside the window when the
+  window reaches down to the bar's strip (1024 x 768: 448 x 81 beside the window; 1280 x 720 and up: one row). The bar is
+  built inside `buildPhotoWindow` only while the
   window is open and the UI shown (Tab hides it), after `PhotoWin::fieldGeometry` has made the field frame's segments
   and box for this frame (`buildPhotoFieldFrame` only draws them). Placement: centred 8 UI px under the rectangle when
   every sample point of its edges is in front of the eye and on screen and the bar fits there above the HUD's bottom
@@ -1377,6 +1396,17 @@ Sun -15 degrees, time paused. Measured 2026-12-12 (30 checks, all pass):
   `ui_lowres.py --only photo` (views `photo`, docked, and `photo_frame`, the 135 mm field: under the frame at 1366 x 768
   and up, docked beside the window at 1024 x 768 and 1280 x 720 where the window covers the place under the frame):
   10 views, 0 failures.
+- **Checked, the meter, stop and auto on the bar (2026-12-13, pass 2, 1920 x 1009, UI 1.125).** At shot 1 (pre-dawn
+  Tucson) the lookup's "m13" + Enter points the locked frame at az 68.25 (alt 44.1). The marker matches `sensor meter
+  read=0` `now.ev_offset` to the pixel's 0.047 EV: -0.117 vs -0.127, -0.352 vs -0.390. A shutter step moves it by the
+  table's step without a new reading: 1/10 -> 1/8 +0.32 EV, 60 -> 76 s +0.34 EV, 30 -> 25 s -0.26 EV (the nominal 25 s
+  is a quarter stop under 30 s). Turned 30 deg it reads "-0.4 EV, stale", turned back it is fresh again. Auto on, centre
+  metering, the night shot became 30 s f/1.8 ISO 4000 from 1/10 (`check=1` on the same path: +0.41 EV against the
+  target, 4.98 % clipped in the panel, the dawn sky). Daylight (19:00 UTC, az 20 alt 12, locked): auto gave 1/500 f/7.1
+  ISO 100, 0.01 % clipped (meter 0.07 %). Auto off, the typed 1/4000 and f/8 are shot as set (`sub_exposure_s`
+  0.00025, `f_number` 8); the SCT has no stop cell. `photo.auto_exposure`, `metering`, `ev_comp` and `f_number` survive a
+  launch from the run's settings. `photo_window.satcmd` (489 commands): 0 errors. `ui_lowres.py --only photo` (photo,
+  photo_frame, photo_target): 15 views, 0 failures.
 
 ### Target lookup (`SatelliteSimPhotoTargets.cpp`, 2026-12-13, issue_20261213_014255)
 
