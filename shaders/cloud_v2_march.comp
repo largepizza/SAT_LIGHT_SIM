@@ -1883,6 +1883,13 @@ void main()
                 skyF *= eclipseSkyLight(pm * 1e-3, sunDir, rPm - R_EARTH);
             }
             float nightF = 1.0 - smoothstep(-0.1, 0.05, sUpF);
+            // Photo mode's scene render (physical gains: cloud.sensorSkyTint[0].w = 2, SatelliteSim::photoSceneApplyGains):
+            // no sky light on the fog and dust by night. The sensor's background (the natural sky, the skyglow, the Moon's
+            // sky) is added behind them undimmed, because haze under a near-uniform sky scatters back what it takes out:
+            // this term lit them a second time, and with the Sun 12 degrees down it was the LUT's grazing twilight light,
+            // red, and per-pixel noisy (30 % of the night sky's level at Huntsville; the frame's red / teal split under a
+            // thin cloud, issue_20261212_174412 shot 7). By day and in twilight it stays (the haze's glow is real there).
+            if (cloud.sensorSkyTint[0].w > 1.5) skyF *= 1.0 - nightF;
             vec3  moonF  = moonKey * nightF * smoothstep(-0.05, 0.1, dot(normalize(pm), moonDir));
             float phD  = 0.85 * cv2HG(cosSun, 0.65) + 0.15 * cv2HG(cosSun, -0.2);
             // Diamond dust: the ice's broad lobe plus its optics with a halo-rich habit (low plate and

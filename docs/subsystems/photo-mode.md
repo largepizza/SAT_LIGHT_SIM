@@ -1899,6 +1899,17 @@ command `sensorscene` (`hdoc.py sensorscene`).
     up to half a key's drift.
   - `widefield` 60 s equatorial at 4 degrees altitude (11.5 arcsec/px binned): ground 77 px of path, 1 key, 80
     stamps, 0.77 px left at the corners; sky static.
+- **The fog and dust take no sky light by night in the render** (cloud_v2_march.comp, the fog / dust march: `skyF x
+  (1 - nightF)` when `cloud.sensorSkyTint[0].w` = 2, which `photoSceneApplyGains` sets for the physical gain set only;
+  0 in the eye's frames, whose CloudParams fill starts from zero). The sensor variant adds its background behind the
+  haze undimmed (haze under a near-uniform sky scatters back what it takes out), so the march's sky light on the haze
+  counted that light twice; with the Sun 12 degrees down it was the Sun LUT's grazing twilight light, red, and noisy
+  pixel to pixel. Measured (issue_20261212_174412 shot 7: Huntsville, 2040-11-09 23:40 UTC, Sun -11.9, Moon +26,
+  `widefield` window on M31, a thin cloud over two thirds of the field): the render's per-pixel scatter 3.0e-8 u (30 %
+  of the sky) -> 3e-10 u, and the cloud's side had +5.8e-8 u in R alone (R / G 1.66 against 1.07 beside it), gone. The
+  ground part's stamps smeared that grain along the rows (equatorial, field frame on the sky: the ground drifts
+  along rows) and a stack registered on the sky smeared it further (the shot 8 streaks): both go with it. By day and
+  in twilight (`nightF` < 1, the Sun above -5.7 degrees at the haze) the term stays.
 - **Renders per exposure: 1 or 2, at the sim's clock.** A stepped exposure does not move the clock, so the scene is
   the scene at its start; a long exposure across twilight or a moonrise holds one instant's light (and one instant's
   clouds). A sequence's later subs take the first sub's render again while it is under `sceneMaxAgeS` (120 s of
