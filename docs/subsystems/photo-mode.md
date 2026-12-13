@@ -1189,6 +1189,47 @@ Sun -15 degrees, time paused. Measured 2026-12-12 (30 checks, all pass):
   content group runs below the window). The harness has no wheel for a window's scroll view and a `ui click` on a
   row clipped by it lands on nothing (no error): the script's Sky content section runs at UI scale 0.85 (before, the
   Atmospheric extinction switch had been missed that way), and it switches the viewfinder with `set photo.viewfinder`.
+- **The camera bar and the setup window (2026-12-13, issue_20261213_014255; replaces "Pinned at the top" above and its
+  ids).** Three places, one job each. The **camera bar** (`PhotoBar`, the HUD's black rounded panel, `uiHudPanel`,
+  zIndex 8: over the HUD, under the windows and the frame's panel) holds what is touched for every shot, left to right:
+  the shutter (`PhotoStart:0`, the camera icon in a round accent button; `PhotoStop:0` "Stop" in its place while a run
+  goes, with the progress beside it), the exposure (`PhotoNumV / PhotoMinus / PhotoPlus:5`, "s"), the ISO of a camera
+  body (`:14`) or an astronomy camera's gain as a read-out, One / Sequence (`PhotoShots`), a sequence's subs (`:6`), the
+  frame lock (`PhotoLock:0`, the pin icon, lit when locked; its tooltip says unlocked / locked / held for the run),
+  and "Show the last frame" (`PhotoShowFrame:0`, the eye icon) while a frame is put away. The meter's EV scale (pass
+  2, `PhotoBarMeter`, about 140 px) goes after the lock. The bar is built inside `buildPhotoWindow` only while the
+  window is open and the UI shown (Tab hides it), after `PhotoWin::fieldGeometry` has made the field frame's segments
+  and box for this frame (`buildPhotoFieldFrame` only draws them). Placement: centred 8 UI px under the rectangle when
+  every sample point of its edges is in front of the eye and on screen and the bar fits there above the HUD's bottom
+  bars (`uiBottomClearance`) and off the window and the frame's panel; otherwise (rectangle off screen or partly off,
+  a field wider than the view where only the cross shows, the field frame off, the frame full screen) docked at the
+  bottom centre above the HUD's bottom bars, moved beside the window or the panel when it would cover them. Whole
+  pixels; its size is last frame's layout. While following the view the rectangle is centred, so the bar is still.
+  The **window** is the setup, ordered as a session goes. Its top is two rows: the instrument's name with Change
+  (`PhotoInstList:0`, which opens the Instrument group with the list and is lit while it shows), and one status line
+  (the warning that keeps the shutter shut, else the progress). Groups: Instrument (while choosing only the list;
+  else a one-line summary, field / pixel scale / image size, the sensor area, the filter, and "Details",
+  `PhotoInstDetails:0`, folding the six read-outs), Target and pointing (`PhotoGrp:1`), Capture (`PhotoGrp:2`: the
+  shutter's clock `PhotoClock`, a sequence's gap `:7`, total and `PhotoLiveStack`), Sky content, This frame (the
+  nebulae in the field brightest first by e-/s, five shown, `PhotoNebMore:0` "+ N more" / "Show fewer"), Optics and
+  seeing, Sensor, View, Export ("Nothing is saved until you export or save the picture", Export FITS, the last
+  export's folder), Reset. A new window opens Instrument and Capture only. "Back to the sky" and "Full screen" left
+  the window (`PhotoBackSky` and `PhotoFrameMode` are gone: the panel's X / Esc and `PhotoPipFull`, the full-screen
+  bar's `PhotoFullBack` / `PhotoFullPanel`, and the View group's `PhotoFramePanel` do the same). Settings: the block
+  adds `groups_open` (nine booleans in `PhotoGrp` order) and `instrument_details`; `frame_readout` is still written
+  but no longer read (true in every older file, the old default, it would open This frame).
+- **Checked, the camera bar (2026-12-13, RTX 3070 Ti, Release, 1920 x 1009).** At issue_20261213_014255 shot 1
+  (landscape 14 mm, frame locked, eye field 120 deg) the bar (481 x 46 px at the report's UI scale 1.125) sits 8 px
+  under the rectangle at (719, 763), clear of the window (x 1496) and the HUD (y 925); `ui click PhotoStart:0` takes a
+  photo (`camera.stack.frames` 0 -> 1), `PhotoPlus:5` 0.1 -> 0.2 s, `PhotoPlus:14` ISO 50 -> 100 (`gain_scale` 0.5 ->
+  1); turned to az 280 (locked) and at a 50 deg eye field (the 104 deg field wider than the view) it docks at
+  (702, 871). A new window at UI scale 1.5 shows every group header with the instrument list unfolded (Reset ends at
+  y 790 of 855). `groups_open`, `instrument_details`, the lock, the exposure and the ISO survive close / reopen and a
+  launch from the run's settings. Perf at the shot with the window open (600 frames, separate launches): GPU 21.20 ->
+  21.35 ms, `build_ui` 0.51 -> 0.17 ms. `photo_window.satcmd` (412 commands, 42 s): 0 errors, every outcome read back.
+  `ui_lowres.py --only photo` (views `photo`, docked, and `photo_frame`, the 135 mm field: under the frame at 1366 x 768
+  and up, docked beside the window at 1024 x 768 and 1280 x 720 where the window covers the place under the frame):
+  10 views, 0 failures.
 
 ### The gate (`tools/harness/sensor_gate.py`)
 

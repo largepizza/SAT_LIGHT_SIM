@@ -4,6 +4,14 @@
 
 ### Changed
 
+- **Photo mode: a camera bar under the frame, and a tidier photo window.** The shutter, the exposure time, the ISO
+  (or an astronomy camera's gain), one exposure or a sequence with its subs, the frame lock and "Show the last frame"
+  are now on a dark rounded bar centred under the field frame on the sky (at the bottom of the screen when the frame
+  is off screen or wider than the view). The photo window is the setup: its top is just the instrument with Change
+  and one status line, the instrument's details fold under a one-line summary, a new Capture section holds the
+  shutter's clock and a sequence's gap, "This frame" lists the five brightest nebulae with "+ N more", the Export
+  section says that nothing is saved until you export, and the window remembers which sections are open.
+
 - **The naked eye now sees a satellite formation as one point only when it is small enough to blur together.** A
   tight group of satellites (a Starmind ring) was judged against the naked-eye limit as one point whenever it fit in a
   few screen pixels, so how many rings showed depended on the window size and the field of view. It is now judged by

@@ -16,7 +16,9 @@ Checks, per dump:
   * no drawn text is cut sideways by its scissor (a cut at a scroll view's top / bottom edge is allowed), lies off
     the screen, or overlaps other text under the same scissor (`ui dump`'s own checks);
   * the HUD elements in HUD_IDS (bottom panels, selection chip, follow bar, "Go to again" chip, the intro's caption
-    band, the first run's hint popup, the graphics / light-preset notice) do not overlap each other and stay on screen.
+    band, the first run's hint popup, the graphics / light-preset notice, photo mode's camera bar) do not overlap each
+    other and stay on screen;
+  * photo mode's camera bar (PhotoBar) overlaps neither the photo window nor the frame's panel (PhotoPip).
 Standard library only, except `sheets`.
 """
 import argparse
@@ -38,7 +40,7 @@ WIN_NAMES = {0: "settings", 1: "controls", 2: "trace", 3: "viewer", 4: "info", 5
 # HUD elements that must not overlap each other (the bottom panels, the out-of-view selection chip, follow mode's bar,
 # the "Go to ... again" chip, the cinematic bar)
 HUD_IDS = ("LeftPanel", "RightPanel", "HudPopupPanel", "SelSatChip", "FollowAgainBtn", "FollowHud", "CineHud",
-           "CineCaption", "HintPopup", "GraphicsAutoNotice")
+           "CineCaption", "HintPopup", "GraphicsAutoNotice", "PhotoBar")
 # The view's starting moment (gen_script's header), restored after a view that moves the observer (the intro).
 SCENE = ["observer lat=34.05 lon=-118.25 agl=10", "time set 2036-11-22T02:30:00Z", "time pause",
          "camera az=270 el=15 fov=70"]
@@ -76,6 +78,10 @@ def views():
         # Photo mode's window (2026-12-12), opened by its HUD button as a person does: the first open picks the
         # landscape instrument on a fixed tripod, and the sensor's field frame is drawn over the eye view.
         ("photo", ["ui click TimePhotoModeBtn", "wait 6"], ["ui close photo"]),
+        # ... with the wide-field camera (2026-12-13): its field fits the view, so the camera bar sits under the field
+        # frame (the landscape lens' 104 deg field is wider than the 70 deg view: the bar is docked above the HUD).
+        ("photo_frame", ["ui click TimePhotoModeBtn", "wait 6", "set photo.instrument widefield", "wait 4"],
+         ["set photo.instrument landscape", "wait 2", "ui close photo"]),
         ("follow", [ISS, "follow", "wait 20"], ["follow off", "wait 5"]),
         # The opening's longest caption (beat 2, 15.2-22.8 s of caption time): the caption band (CineCaption) wraps
         # inside the window. Seeked to 17 s (full alpha from 16.0 s); `wait 30` is capped at 2 s. The opening moves
@@ -230,6 +236,15 @@ def check_dump(path):
     for k in ks:
         if k in boxes and not rect_in(boxes[k], [0, 0, W, H]):
             out["fail"].append(f"HUD {k} {[round(x) for x in boxes[k]]} is off screen")
+    # Photo mode's camera bar: never over the photo window (16) or the frame's panel.
+    for b in [it["box"] for it in d["items"] if it.get("id") == "PhotoBar" and it["kind"] == "rect"][:1]:
+        for w in wl:
+            if w["win"] == 16 and overlap(b, w["box"]):
+                out["fail"].append(f"PhotoBar {[round(x) for x in b]} overlaps the photo window {[round(x) for x in w['box']]}")
+        for it in d["items"]:
+            if it.get("id") == "PhotoPip" and it["kind"] in ("rect", "box") and overlap(b, it["box"]):
+                out["fail"].append(f"PhotoBar {[round(x) for x in b]} overlaps the frame's panel")
+                break
     # A hint's outline (round the toolbar or button it points at): on screen, and the popup never covers it.
     outl = [it["box"] for it in d["items"] if it.get("id") == "HintOutline" and it["kind"] == "rect"]
     for b in outl[:1]:

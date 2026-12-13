@@ -51,13 +51,10 @@ ui click PhotoInstList:0
 wait 3
 ui click PhotoInst:1
 wait 4
-# a sequence of 4 x 10 s
+# a sequence of 4 x 10 s from the camera bar (Instrument and Capture, the groups a new window opens, folded)
 ui click PhotoGrp:0
 wait 2
-ui click PhotoGrp:1
-wait 2
-# ("This frame" starts open: folded here so the rows below it stay on screen at 1024 x 768)
-ui click PhotoGrp:8
+ui click PhotoGrp:2
 wait 2
 ui click PhotoNumV:5
 ui type 10
@@ -90,19 +87,23 @@ capture w06b_back_to_sky ui=on
 ui click PhotoShowFrame:0
 wait 2
 sensor state
-ui click PhotoFrameMode:0
+ui click PhotoPipFull:0
 wait 2
 sensor state
 capture w06c_full_screen ui=on
 ui click PhotoFullPanel:0
 wait 2
 sensor state
+ui click PhotoGrp:5
+wait 2
 ui click PhotoView:2
 wait 4
 sensor cam state
 capture w07_stack ui=on
-# export (View folded meanwhile: the pinned top, with a sequence's rows, leaves less room below it)
+# export (View folded, Export opened: a new window has both folded)
 ui click PhotoGrp:5
+wait 2
+ui click PhotoGrp:6
 wait 2
 ui click PhotoExport:0
 wait 30
@@ -111,17 +112,13 @@ wait 30
 sensor cam state
 ui dump w08_export
 capture w08_export ui=on
-ui click PhotoGrp:5
+ui click PhotoGrp:6
 wait 2
-# back to one exposure (a sequence's rows in the pinned top would push Sky content's last switches out of view)
+# back to one exposure (on the camera bar); Export folded again
 ui click PhotoShots:0
 wait 2
 # the groups that start folded
-ui click PhotoGrp:5
-wait 2
-ui click PhotoGrp:6
-wait 2
-# (Optics before Sky content: the pinned top leaves less room, and Sky content pushes Optics' header out of view)
+# (Optics before Sky content: Sky content pushes Optics' header out of view)
 ui click PhotoGrp:3
 wait 2
 ui click PhotoGrp:7
@@ -140,7 +137,7 @@ ui click PhotoGrp:4
 wait 2
 # ── second pass (2026-12-12): every sky content switch, the filter, "This frame", the scene render's takeover ──
 # Sky content: children first, then the parents (a child without its parent is greyed and ignores clicks)
-# (the UI smaller for this part: the whole Sky content group fits the window under the pinned top; the harness
+# (the UI smaller for this part: the whole Sky content group fits the window under its top; the harness
 # has no wheel for a window's scroll view, and a click on a row clipped by it lands on nothing)
 ui scale 0.85
 wait 2
@@ -257,7 +254,7 @@ wait 4
 ui dump w24_frame_preview
 capture w24_frame_preview ui=on
 # the scene's takeover: viewfinder off, one 20 s exposure with the scene on; frames captured while it renders
-# (the switch through the settings here and below: under the pinned top the View group's rows can sit below the
+# (the switch through the settings here and below: the View group's rows can sit below the
 # window's scroll view at 1600 x 900, where a click lands on nothing)
 set photo.viewfinder false
 wait 2
@@ -371,10 +368,10 @@ wait 6
 sensor state
 sensor cam state
 capture w11_landscape60_window ui=on
-ui click PhotoFrameMode:0
+ui click PhotoPipFull:0
 wait 2
 capture w12_landscape60 ui=off
-ui click PhotoFrameMode:0
+ui click PhotoFullPanel:0
 wait 2
 ui click PhotoGrp:5
 wait 2
