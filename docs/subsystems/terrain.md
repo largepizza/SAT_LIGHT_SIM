@@ -825,6 +825,42 @@ terrain_detail.glsl first; invariants and the reasons behind them:
   (src/photo/SkySpectrum.cpp) mirrors `cityStyleWeights` + `kCsLamp` on the CPU, and its mix at the observer sets the
   eye's skyglow dome colour (`cloud.cityGlowTint`, sky-bodies.md "The visible dome's colour") and photo mode's skyglow
   spectrum. Change the table or the boxes here and there together.
+- **City lamp colours (2026-12-12, branch photo/qa3-colour, the user: "the city light colors ... I do not see it in the
+  city lights themselves nor in the cloud lighting. These all must be consistent").** One lamp-mix model colours all
+  of the eye's city light: the dome (`cloud.cityGlowTint` = `photo::cityGlowRgb(lampMixAt(observer))`), the ground's
+  lamps and the far sprites (`shaders/include/city_lamps.glsl`), and the light on the clouds, fog and dust (clouds.md
+  "City light from below"). The four lamps (`kLampSodium`, `kLampLedW`, `kLampLedC`, `kLampHalide`) are
+  `cityGlowRgb`'s basis lamp by lamp: the lamp's spectrum x the night air's scatter, through the colour lens over the
+  Sun's (daylight balanced), each at the luminance of the hand colour it replaced (luminance held per lamp; generated
+  by `python tools/harness/sky_spectra.py --lamps`). Sodium 1.28 : 1 : 0.20 (was 1.42 : 1 : 0.47), warm LED 0.95 :
+  1 : 1.16 (1.05 : 1 : 0.91), cool LED 0.82 : 1 : 1.46 (0.92 : 1 : 1.16), halide 0.87 : 1 : 1.19 (1.02 : 1 : 0.96).
+  The shares are `photo::cityLampShares`' (`cityLampColor` / `cityLampMean`: sodium 1 - led; of the LEDs 0.85 (1 -
+  cool) warm, the rest of 0.85 cool, 0.15 halide), so at the regional mean (density 0.5, noise 0.5) the ground's mean
+  is the dome's within a few % per ratio: Phoenix (LED 0.78) 0.99 : 1 : 1.02 against the dome's 0.97 : 1 : 1.06,
+  Sao Paulo (LED 0.48) 1.10 : 1 : 0.71 against 1.07 : 1 : 0.77 (the dome weights each lamp by its scattered
+  luminance, a lamp seen directly by its own; `sensor_gate.py` row 7h holds Phoenix's ratios within 6 %). Each lamp
+  still has its own type: individual lights vary, the mean follows the place. The major roads (`cityRoadLight`) take
+  the arterials' mean (LED share + 0.25) at the warm LED's luminance 0.994, where they were all warm LED.
+  The sprites (city_sprites.comp) draw their lamp from the ground's ramp (LED 0.25 suburbs .. 0.85 cores) plus the
+  place's offset (`CitySpritePC::lampMix` = `SatelliteSim::cityLampMix()`: the observer's cell's led - 0.55, cool;
+  the struct is 80 bytes), where they were a fixed warmer ramp (0.15 .. 0.55, cool share 0.35, no region); a colour
+  band past 1 after the old per-lamp normalisation (1 / the old colour's largest band) goes into the light, so a
+  point keeps its old luminance. Not changed: the coloured signs, photo mode's own lamps (`photo::cityLampRgb`, a lamp
+  seen directly, no air: warmer than the eye's, Phoenix mean 1.31 : 1 : 0.61; photo-mode.md "City lights as
+  points") and the night map's own colour where no procedural pattern draws (SKY_LITE, SKY_ENV probes,
+  sat_sky_minimal, earth_env.glsl).
+  On screen the ground keeps AgX's look (the sky's hue-preserving night tonemap is sky pixels only, sky-bodies.md
+  "The eye's night colours"), so a sodium city's lamps read more saturated than its dome at the same linear hue,
+  and a lone sodium lamp (B/G 0.20) reads yellow rather than orange.
+  Measured (harness_runs/col3_evidence, 2040-11-09, `sensorscene render gains=eye` probes, R : G : B with G = 1, before
+  -> after; luminance after / before 0.992-1.001 everywhere): Phoenix from 1.2 km, the lit ground 1.14 : 1 : 0.73 ->
+  1.07 : 1 : 0.87, the horizon 1.18 : 1 : 0.69 -> 1.06 : 1 : 0.87, the sky 1.05 : 1 : 0.95 -> 1.03 : 1 : 0.99; Sao
+  Paulo ground 1.24 : 1 : 0.68 -> 1.13 : 1 : 0.69, horizon 1.34 : 1 : 0.55 -> 1.22 : 1 : 0.57; overcast (`cover_full`
+  0.03) cloud bases 30 deg up, Phoenix 1.08 : 1 : 0.54 -> 0.99 : 1 : 1.01, Sao Paulo 1.13 : 1 : 0.52 -> 1.08 : 1 : 0.77
+  (the dome: 0.97 : 1 : 1.06 / 1.07 : 1 : 0.77). Cost (RTX 3070 Ti, 1600 x 900, one live app, the sky / march / far /
+  lightning SPVs of 2acc415b against these, 3 interleaved reps + an A-vs-A rep, GPU ms base -> new (base again)):
+  Phoenix 1.2 km 17.71 -> 17.62 (17.35), Phoenix overcast 23.34 -> 23.04 (23.70), Sao Paulo 17.99 -> 18.37 (17.68);
+  registers 255 in both sky and march; binary size sky +256 B, march -256 B.
 - **Terrain-following city limits (2026-09-30, terrain.glsl `cityTerrainLimit`).** Lights and built-up land end
   at a CONTOUR 150-480 m (brighter cores higher, wobbled +-90 m) above the ~40 km mean ground (DEM mip 4.5), and
   none above ~4.5 km, besides the old slope cut; shared by sat_sky.frag (surface: `cityLights` and `cityLum`

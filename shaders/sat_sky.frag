@@ -776,11 +776,9 @@ float cityRoadLight(vec2 uv, vec3 pC, float foot) {
 }
 
 // Lamp colours (luminance ~1): high-pressure sodium, warm-white LED (4000 K), cool LED (5000 K) and
-// metal halide; neon for the rare commercial signs.
-const vec3 kLampSodium = vec3(1.28, 0.90, 0.42);
-const vec3 kLampLedW   = vec3(1.04, 0.99, 0.90);
-const vec3 kLampLedC   = vec3(0.90, 0.98, 1.14);
-const vec3 kLampHalide = vec3(1.02, 1.00, 0.96);
+// metal halide, in the sky's city-dome colours (city_lamps.glsl: one lamp-mix model with the dome and the clouds);
+// neon for the rare commercial signs.
+#include "city_lamps.glsl"
 // gCityCool: the cool-white share of the LEDs, gCitySign: the coloured-sign multiplier — the pixel's city
 // style (set by cityLightPattern / cityLightFar before any lamp is drawn; 2026-09-30 regional styles).
 float gCityCool = 0.3;
@@ -1417,8 +1415,13 @@ vec3 cityLightPattern(CityLayout L, vec2 uv, float foot, float nUp, out vec3 poo
     float eArt = mix(1860.0 * cityG1(L.dSeam, sgA), 1.0, smoothstep(300.0, 700.0, sgA));
     vec3  eC   = mix(eCityC, vec3(eArt) * meanC, 0.015);
     float roadsEnd = min(cloud.cityLod.z, cloud.cityLod.w);   // the layout ends them in any case
-    if (cloud.cityRoadsStrength > 0.0 && foot < roadsEnd)
-        eC += cloud.cityRoadsStrength * cityRoadLight(uv, L.rel, foot) * (1.0 - smoothstep(0.43 * roadsEnd, roadsEnd, foot)) * kLampLedW;
+    if (cloud.cityRoadsStrength > 0.0 && foot < roadsEnd) {
+        // The major roads' lamps: the arterials' mix (LED share + 0.25) at the warm LED's luminance (0.994) they had
+        // when they were all warm LED, so a sodium region's highways are not the one white-blue line in it.
+        vec3 roadC = cityLampMean(min(1.0, ledP + 0.25));
+        roadC *= 0.994 / max(dot(roadC, vec3(0.2126, 0.7152, 0.0722)), 1e-3);
+        eC += cloud.cityRoadsStrength * cityRoadLight(uv, L.rel, foot) * (1.0 - smoothstep(0.43 * roadsEnd, roadsEnd, foot)) * roadC;
+    }
     // Steep ground carries almost no lights: the night map's 5-km blur spreads a city's light over the
     // mountains beside it (the Sandias glowed like a suburb).
     // It gives way as the pixel passes the DEM's ~2.7-km texel (as in cityLightFar): the normal there is read

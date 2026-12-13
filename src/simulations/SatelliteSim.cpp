@@ -4566,6 +4566,12 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         cpc.twinkleRate = cityTwinkleRate;
         cpc.pixAng = cityPixAng(ctx);
         cpc.startFootM = citySpriteStartFootM;
+        {
+            // The lamps' mix: the dome's (the observer's 0.25-degree cell, photo::lampMixAt), as the LED offset the
+            // ground's density ramp takes (0.55 = its value at the regional mean) and the LEDs' cool-white share.
+            const glm::vec2 lm = cityLampMix();
+            cpc.lampMix = glm::vec4(lm.x - 0.55f, lm.y, 0.0f, 0.0f);
+        }
         const float startM = citySpriteMinRangeM(ctx);
         float prevR = 0.0f;
         bool prevOn = false;

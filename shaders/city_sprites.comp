@@ -77,15 +77,20 @@ layout(push_constant) uniform PC {
     float twinkleRate;  // "City light twinkle rate" (1 = 0.6-1.2 rad/s)
     float pixAng;       // the view's radians per pixel
     float startFootM;   // "City sprites from (m/px)": lights only where a pixel spans more ground than this
+    vec4  lampMix;      // x = the place's LED share - 0.55, y = its cool-white share (SatelliteSim::cityLampMix: the dome's)
 } pc;
 
-// Lamp colours (as sat_sky.frag's cityLampColor / cityGlitterColor).
-vec3 lampColor(float h, float ledP) {
+#include "city_lamps.glsl"
+// Lamp colours: sat_sky.frag's cityLampColor (city_lamps.glsl, the dome's lamp model; wS the warm share of the LEDs),
+// each over the largest band of the hand colour it replaced (1.28, 1.04, 1.14, 1.02), so a point keeps that colour's
+// luminance once main() takes a band above 1 into the light.
+vec3 lampColor(float h, float ledP, float cool) {
     if (h < 0.86) {
         float t = h / 0.86;
-        if (t < 1.0 - ledP) return vec3(1.28, 0.90, 0.42);                  // sodium
-        float u = (t - (1.0 - ledP)) / max(ledP, 1e-3);
-        return u < 0.55 ? vec3(1.04, 0.99, 0.90) : (u < 0.85 ? vec3(0.90, 0.98, 1.14) : vec3(1.02, 1.0, 0.96));
+        if (t < 1.0 - ledP) return kLampSodium * (1.0 / 1.28);
+        float u  = (t - (1.0 - ledP)) / max(ledP, 1e-3);
+        float wS = 0.85 * (1.0 - cool);
+        return u < wS ? kLampLedW * (1.0 / 1.04) : (u < 0.85 ? kLampLedC * (1.0 / 1.14) : kLampHalide * (1.0 / 1.02));
     }
     float c = (h - 0.86) / 0.14;
     if (c < 0.25) return vec3(0.45, 1.75, 0.95);
@@ -205,16 +210,19 @@ void main() {
     float cellA  = (pc.cellM / 64.0) * (pc.cellM / 64.0);
     float flare  = pc.weight * cellA * w * tw * fade * (1.0e6 / (range * range)) * exp(-airM / 40000.0)
                  * pc.gain * pc.nightF;
+    // The lamp: the ground's mix at the light's density (sat_sky.frag cityLightFar: LED share 0.25 suburbs .. 0.85 cores)
+    // plus the place's offset, the observer's cell's (the dome's mix, so the points' mean is the dome's colour, the
+    // user: "these all must be consistent"). They were warmer than the ground (0.15 .. 0.55, no regional mix). Lamp
+    // colours only: a sprite stands for many lights, and a coloured one read as a beacon.
+    float ledP = clamp(mix(0.25, 0.85, smoothstep(0.004, 0.12, lum)) + pc.lampMix.x, 0.05, 0.95);
+    vec3  c    = lampColor(0.86 * fract(r2.y * 7.31 + r2.z * 3.17), ledP, pc.lampMix.y);
+    // A band past 1 (the bluer LEDs) goes into the light, so the colour packs into unorm and keeps its luminance.
+    float cMax = max(c.r, max(c.g, c.b));
+    c     /= max(cMax, 1.0);
+    flare *= max(cMax, 1.0);
     flare = min(flare, 8.0);
     vec2  psf = pointPsf(satFlareToMag(flare));
     if (psf.x <= 0.0) return;
-
-    // Warmer than the ground's mix: at a distance sodium and warm LED carry (the cool LEDs of a dense
-    // core read as a blue-white field of points otherwise).
-    float ledP = clamp(mix(0.15, 0.55, smoothstep(0.004, 0.12, lum)), 0.05, 0.95);
-    // Lamp colours only: a sprite stands for many lights, and a coloured one read as a beacon.
-    vec3  c    = lampColor(0.86 * fract(r2.y * 7.31 + r2.z * 3.17), ledP);
-    c /= max(c.r, max(c.g, c.b));
 
     uint slot = atomicAdd(listCount, 1u);
     if (slot >= pc.capacity) return;

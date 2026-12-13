@@ -599,6 +599,14 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
   light at the eye's gains. Photo mode's sensor render turns the term off (`cloud.ambientGain = 0`) and adds its own
   in `sat_sky.frag -DSKY_SENSOR` (photo-mode.md "City light on the clouds is the variant's own term").
   Not done: the fog / dust, far layer and sky-dome copies of the city light keep their own models.
+  **Its colour is the city dome's (2026-12-12, photo/qa3-colour):** every copy of the city light on cloud (the march's
+  base light and its fog / dust glow, the far layer `cv2_far_lit.glsl`, the reflections `cloud_refl.comp` /
+  `cloud_v2_searefl.comp`, the rain particles `cloud_v2_lightning.comp`) is `cloud.cityGlowTint.rgb` (luminance 1: the
+  observer's lamp mix, `photo::cityGlowRgb(lampMixAt)`) x the same strength, where it was the night map's hue
+  (cr / lum at luminance 1, so the brightness is unchanged). The map only sets how much. The lamps, their dome and
+  the bases they light share one hue per place (terrain.md "City lamp colours"); per place, not per city, as the dome
+  (from orbit every lit deck takes the sub-observer mix). Over unlit land the term's small share from the map's blue
+  base is now lamp-coloured, not navy. Cost: a UBO read for a divide.
   **The droplet phase on beams (2026-11-23, step 3 of the lighting audit):** `beamFinish` scatters the beams' light as the
   key light's `cv2.micro` path does: the Mie table at the sample's droplet size (`cv2MicroReff` / `cv2MicroIce`), the
   low orders (`cv2MicroOrders`), the diffuse field at the droplets' mean cosine with the chord factor and `cv2.micro.w`,

@@ -480,9 +480,11 @@ Part of the subsystem notes (`docs/subsystems/`, map in `AGENTS.md` §4). Do not
   are continental (borders softened over ~3 degrees), the glow a ground observer sees comes from within a few hundred
   km, and the sky-AP volume's twelve channels are full (a per-sample colour would need a second scalar beside
   `accumCity` there). Seen from orbit, every city's glow takes the sub-observer point's mix.
-  City light on the clouds (cloud_v2_march.comp / cv2_far_lit.glsl / cloud_refl.comp / cloud_v2_searefl.comp
-  `nightS`, kCityUpwellStrength) never used the dome's constant: it takes the night map's own colour (cr / lum), as
-  before; the ground lamps take `cityLampColor` / `cityLampMean` (the same styles, unscattered).
+  City light on the clouds, fog and dust (cloud_v2_march.comp / cv2_far_lit.glsl / cloud_refl.comp /
+  cloud_v2_searefl.comp / cloud_v2_lightning.comp, kCityUpwellStrength) takes `cloud.cityGlowTint` too (2026-12-12,
+  photo/qa3-colour; it was the night map's own hue, cr / lum), and the eye's ground lamps and far sprites take the
+  dome's lamp model lamp by lamp (`city_lamps.glsl`, terrain.md "City lamp colours"): one hue for the lamps, the dome
+  and the lit cloud bases of a place. Photo mode's own points keep the lamps seen directly (`cityLampRgb`).
 - **The scene render** carries the same colours: `cloud.sensorSkyTint[4]` (natural, city, Moon, beams; GpuCloudParams
   12384 -> 12448, `photoSceneSkyTint`) = f_term / f_sun per band (a mono sensor's one band in all three), and the
   hook turns u into electrons x the Sun's factor (`sunFac`): 1 u is a white diffuser under the Sun, so everything the

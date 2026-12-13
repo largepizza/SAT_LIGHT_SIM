@@ -96,7 +96,9 @@ convention; natural = `kSkyMagPristine` 22.0 mag/arcsec^2), so the sky is 22 - 2
   sensor's R / G / B over the Sun's, luminance 1 (`photo::cityGlowRgb`). Phoenix (LED 0.78) 0.97 : 1 : 1.05, Sao Paulo
   (0.48) 1.07 : 1 : 0.77, post-Soviet / sub-Saharan (0.53) 1.06 : 1 : 0.82, East Asia (0.93, cool 0.75) 0.88 : 1 : 1.29.
   It was one sodium orange (1.0, 0.72, 0.42) everywhere; 0.758 is that colour's luminance, so the brightness is the
-  same. Photo mode's colour frames show the same hue (photo-mode.md "The sky's colour").
+  same. Photo mode's colour frames show the same hue (photo-mode.md "The sky's colour"). The eye's lamps (ground and
+  far sprites) and the city light on its clouds, fog and dust take the same lamp model (terrain.md "City lamp
+  colours", clouds.md "City light from below"), so the three agree in hue at a place.
 - **Recomputed** when the eye moves 200 m or 20 m in height (5-30k sources, 0.01-0.2 ms; nothing in a still view),
   eased (`mwFadeInTimeS` toward a darker sky, `mwFadeOutTimeS` toward a brighter one), x "Skyglow (Light Pollution), x calibrated"
   (`photometry.skyglow_gain`, 1 = calibrated; Photometry slot 6, where "Pollution gain" was).

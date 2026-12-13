@@ -559,7 +559,9 @@ layout(set = 0, binding = CLOUD_PARAMS_BINDING) uniform CloudParams {
     // per starSkyLum term (natural, city, Moon, beams), xyz in the instrument's bands against the Sun's. SKY_SENSOR only.
     vec4  sensorSkyTint[4];
     // -- cityGlowTint (12448 -> 12464, 2026-12-12; SatelliteSim.h GpuCloudParams::cityGlowTint): xyz the eye's city skyglow
-    // colour at luminance 1 (the observer's lamp mix x the air's scattering, as photo mode's sensor sees it). w: photo
+    // colour at luminance 1 (the observer's lamp mix x the air's scattering, as photo mode's sensor sees it); since
+    // photo/qa3-colour also the colour of the city light on the clouds, the fog and the dust (cloud_v2_march, cv2_far_lit,
+    // cloud_refl, cloud_v2_searefl, cloud_v2_lightning: it was the night map's hue). w: photo
     // mode's pre-gain G on the Sun's light during its scene render (0 = none): cloud_v2_sunlut.comp stores its table x G.
     vec4  cityGlowTint;
     // -- nightSkyTint / moonSkyTint / mwStarlightTint (12464 -> 12512, 2026-12-12; SatelliteSim.h GpuCloudParams): the eye's
