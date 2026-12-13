@@ -5,7 +5,7 @@
 ### Changed
 
 - **The mitigated Starmind's bus pitch is a live setting, and it is now 12 degrees.** Settings > Photometry has
-  "Starmind bus pitch, mitigated (deg)" (0-40). The bus leans its mirror-film underside away from the Sun, which
+  "Starmind bus pitch (deg)" (0-40; it acts on the mitigated design). The bus leans its mirror-film underside away from the Sun, which
   shades the film: at 4 degrees (the old value) a pre-dawn sky over Tucson held about 14,800 Starminds brighter than
   magnitude 6 above 20 degrees, at 12 degrees about 4,300, at 20 degrees about 3,000. The change is immediate: no
   rebuild of the sky, and the Kessler world is untouched. The "Flare mitigation tilt" can no longer undo the

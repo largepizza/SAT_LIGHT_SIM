@@ -5969,7 +5969,7 @@ void SatelliteSim::buildSettingsPhotometryRows(const UIInput &inp, UIRenderer &u
         int n;
     };
     static const PhotoGroup kGroups[] = {
-        {tx(Txt::SecBrightness), {0, 2, 3, 4, 21}, 5},
+        {tx(Txt::SecBrightness), {0, 2, 3, 4, 21, 19}, 6}, // 19 (2026-12-13): the mitigated Starmind's bus pitch
         {tx(Txt::LblSkyDimming), {1, 5, 6, 7, 8}, 5},
         // 35-38 (2026-10-21): in the table since 2026-10-07 / 10-20 but in no group, so never drawn (settings.json only).
         {tx(Txt::LblPointSources), {22, 23, 24, 25, 26, 27, 35, 36, 37}, 9},
