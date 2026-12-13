@@ -272,7 +272,7 @@ pass's multiple scattering + ozone"), checked against measured twilight; the sta
   0.651, 0.812, fitted to the coarse loop's render, which was 0.1 to 0.75 mag brighter; the model at Mauna Kea's
   zenith -6 / -9 / -12 went 13.24 / 16.62 / 19.31 -> 13.41 / 16.99 / 19.68 (Patat less Paranal's night + 22.0:
   13.30 / 17.00 / 19.73), the naked-eye limit there (fov 100) 3.48 / 4.14 / 5.33 -> 3.53 / 4.18 / 5.69 (Belokrylov
-  2.85 / 4.40 / 4.94: the gate's -12 row, limit 0.6, fails by 0.15 since the sky stopped being too bright there). Directional terms, measured from the zenith: the anisotropy (Aniso 1.1, `dark_sky_twilight_aniso_zenith`)
+  2.85 / 4.40 / 4.94; the -12 row then failed the gate, and the threshold below was refitted). Directional terms, measured from the zenith: the anisotropy (Aniso 1.1, `dark_sky_twilight_aniso_zenith`)
   x 0.5 (sin el_Sun - cos angle-to-Sun) and the low sky brighter all round by kTwilightHorizonMag 1.7 x (1 - sin
   el)^2, both fading over the last quarter of EndDeg. Low-sky probes (20 and 45 deg up toward and away from the Sun,
   -6 to -15) fit within -0.45 .. +0.87 (the 20-deg sunward point at -6, where the arch is). The settings keys were
@@ -284,9 +284,43 @@ pass's multiple scattering + ozone"), checked against measured twilight; the sta
   after: Sun -6 2.97 -> 3.48, -9 5.17 -> 4.13, -12 7.03 -> 5.33, -15 7.71 -> 7.38, -18 7.81 -> 7.80 (Belokrylov
   et al. 2.85 / 4.40 / 4.94 / 5.48; Schaefer's model 3.5 / 4.1 / 5.3 / 6.3). Phoenix at night 3.37 -> 4.21 (its
   sky, ~17.6, is on the cones' side now).
+- **Twilight on the rods' side** (2026-12-12, issue_20261212_193019; `ilimOf(L, Lt)`, Lt = the twilight term above
+  the ramp's 26.0 floor, so a night sky is untouched). Two terms, both acting only where twilight's light is:
+  1. The rods see scotopic light, the cones photopic (V). The twilight sky (Rayleigh x the Chappuis band) gives
+     1.84 x the scotopic light (CIE V'(lambda)) per unit of V, the moonlit sky 1.27, the natural sky 0.94, the city
+     0.96, sunlight 1.10 (sky_spectra.py's term spectra, energy-weighted). The rods' background takes Lt x
+     `kNelmTwScot` = 1.45, twilight against the moonlit sky (the bluest sky the night limits were set on; 1.95
+     against the natural sky would be the upper bound). The cones' branch keeps V.
+  2. `starLimitBoost` (1.2 mag) is a keen eye's full dark adaptation, whose last, slow stage cannot keep up with a
+     sky that dims ~0.2 mag a minute in nautical twilight (~1 mag per degree of Sun, ~4-5 min per degree at Mauna
+     Kea). Its fade `w = 1 / (1 + 0.25 (La / Lp - 1))` takes La = L + (6 - 1) Lt (`kNelmTwAdapt` = 6: the eye
+     adapted to the sky of ~2 degrees of Sun earlier). 6 is fitted to the -12 point; 4 / 10 give 5.16 / 5.07 there.
+  Why no function of the sky's V alone fits the observers: a moonlit Mauna Kea sky of 18.94 mag/arcsec^2 (limit
+  4.97, kept) is brighter than the -12 twilight (19.56 with the natural sky) yet shows more
+  stars, and Phoenix (17.23, 4.21) is darker than -9 (16.99) where observers reach 4.40, above the cones' ceiling
+  (4.30 at zero background). Both night limits are kept, so twilight has to differ by more than its V.
+  Zenith limit at Mauna Kea (4.2 km, `stars state` nelm_zenith, fov 100; the sky `stars skymag` at the zenith),
+  before -> after, against Belokrylov et al. (2.78 + 0.18 d past 7.7 deg, -2.01 + 0.81 d before):
+
+  | Sun | sky (mag/arcsec^2) | before | after | Belokrylov | after - observed |
+  |---|---|---|---|---|---|
+  | -3 | 9.52 | 1.53 | 1.53 | 0.42 | +1.11 |
+  | -6 | 13.41 | 3.53 | 3.53 | 2.85 | +0.68 |
+  | -9 | 16.99 | 4.18 | 4.14 | 4.40 | -0.26 |
+  | -12 | 19.68 | 5.69 | 5.11 | 4.94 | +0.17 |
+  | -15 | 21.59 | 7.51 | 7.09 | 5.48 | +1.61 |
+  | -18 | 21.96 | 7.80 | 7.80 | 6.02 | (their observers' night) |
+
+  Night, unchanged: Mauna Kea moonless 7.80 (sky 21.96), under the full Moon 82 deg up 4.33 (18.13), Phoenix 4.21
+  (17.23), Sao Paulo 4.21 (17.27); the pristine 22.0 sky 7.82. -3 / -6 are the cones' branch near its absolute
+  threshold (the background term 1.4-2 x), which neither change touches: Schaefer's cones are ~0.7-1.1 mag more
+  sensitive than these observers in civil twilight. -9 is the cones' (4.14, the rods' 3.1). From -15 on the gap is
+  the observers' own night limit (~6.0) against the app's keen eye (7.8). An offline replica of `ilimOf` on the
+  measured skies matches the app to 0.001 mag (harness_runs/nelm_scene_gate, nelm_sensor_gate on photo/qa2-nelm).
 - **Gate**: `sensor_scene_gate.py` checks the `twilight` case (render against the ramp, PASS/FAIL), two low-sky rows
   (0.75 mag), the `twilight measured` rows (Sun -6 / -9 / -12 / -15 within 0.5 mag of Patat, -18 scatter under 0.25
-  x the natural sky) and the naked-eye limit at -12 (4.94 within 0.6).
+  x the natural sky) and the naked-eye limit at -12 (4.94 within 0.6; 5.11). The row reads the LAST `stars state`
+  of the run, so a `--also` script with its own `stars state` replaces it.
 - **Cost** (2026-12-12, 1920x1080, one live app, `harness_runs/twilight_perf/gen*.py`, 3 interleaved reps, the
   sky_background_draw bucket, base run twice for the floor). Ground views, new vs the 4d149178 sat_sky.frag: day
   16.48 / 16.55 vs 16.45 ms, Sun -6 on Mauna Kea 23.17 / 23.36 vs 23.16: no cost above the floor. Night over Phoenix

@@ -58,6 +58,11 @@
 
 ### Fixed
 
+- **Fewer stars at the end of nautical twilight, as observers see.** With the Sun 12 degrees down the naked eye now
+  reaches about magnitude 5.1 at the zenith of a dark site instead of 5.7 (observers report 4.9): the eye's rods see
+  the blue twilight sky as brighter than its V brightness says, and a keen eye's full dark adaptation lags the
+  darkening sky. Night skies (dark sites, cities, moonlight) are unchanged.
+
 - **Photo mode: smooth twilight skies, and no black corners on a wide twilight frame.** A twilight sky in a frame
   showed contour bands: the scene render now traces the air in fine steps for the frame it hands to the sensor. The
   auto stretch put a gradient sky's darker half under black, so a 14 mm twilight frame showed as a bright oval with
