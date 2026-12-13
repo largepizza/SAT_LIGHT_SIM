@@ -255,7 +255,14 @@ harness::Status SatelliteSim::harnessSensor(harness::Active &a)
             P.stretchAuto(ctx);
         if (c.has("black") || c.has("white")) P.setStretch((float)c.num("black", P.black[0]), (float)c.num("white", P.white[0]));
         if (c.has("beta")) P.setBeta(c.num("beta", 50.0));
-        r["stretch"] = {{"black", {P.black[0], P.black[1], P.black[2]}}, {"white", {P.white[0], P.white[1], P.white[2]}}, {"beta", P.beta}};
+        if (c.has("linked")) P.stretchLinked = c.flag("linked", true);
+        if (c.has("neutral"))
+        {
+            neutralSkyLevels() = c.flag("neutral", false);
+            if (P.autoStretch) P.stretchAuto(ctx);
+        }
+        r["stretch"] = {{"black", {P.black[0], P.black[1], P.black[2]}}, {"white", {P.white[0], P.white[1], P.white[2]}}, {"beta", P.beta},
+                        {"linked", P.stretchLinked}, {"neutral", neutralSkyLevels().load()}};
         return Status::Done;
     }
     if (sub == "sats")
@@ -391,24 +398,29 @@ harness::Status SatelliteSim::harnessSensor(harness::Active &a)
         float bl[3], wh[3];
         for (int b = 0; b < 3; ++b) bl[b] = (float)c.num("black", P.black[b]), wh[b] = (float)c.num("white", P.white[b]);
         const double beta = c.num("beta", P.beta);
+        const bool linked = c.has("linked") ? c.flag("linked", true) : P.stretchLinked;
         std::vector<uint8_t> out((size_t)W * H * 3);
         for (size_t i = 0; i < (size_t)W * H; ++i)
+        {
+            double v[3];
             for (int ch = 0; ch < 3; ++ch)
             {
                 const int b = nb == 3 ? ch : 0;
-                const double v = ((double)px[i * 4 + (size_t)b] - bl[b]) / std::max((double)wh[b] - bl[b], 1e-12);
-                out[i * 3 + (size_t)ch] = (uint8_t)std::lround(255.0 * asinhStretch(v, beta));
+                v[ch] = ((double)px[i * 4 + (size_t)b] - bl[b]) / std::max((double)wh[b] - bl[b], 1e-12);
             }
+            displayStretch(v, beta, linked);
+            for (int ch = 0; ch < 3; ++ch) out[i * 3 + (size_t)ch] = (uint8_t)std::lround(255.0 * v[ch]);
+        }
         const std::string path = dir + name + ".png";
         stbi_write_png_compression_level = 4;
         if (!stbi_write_png(path.c_str(), (int)W, (int)H, 3, out.data(), (int)W * 3)) return fail("sensor png: cannot write " + path);
         r["file"] = "captures/" + name + ".png";
         r["width"] = W;
         r["height"] = H;
-        r["stretch"] = {{"black", {bl[0], bl[1], bl[2]}}, {"white", {wh[0], wh[1], wh[2]}}, {"beta", beta}};
+        r["stretch"] = {{"black", {bl[0], bl[1], bl[2]}}, {"white", {wh[0], wh[1], wh[2]}}, {"beta", beta}, {"linked", linked}};
         return Status::Done;
     }
     return fail("sensor: state | list | use <id> [mode= bin= dx= dy= filter=] | nebula [on|off|list] [underlay=0|1] | point [az= alt=|ra= dec=|sat= lead=] [roll=] | set ... | "
                 "star ra= dec= mag=|maglim= | expose [t=] [live=1] [wait=1] | stats [x= y=|ra= dec=] [r=] | sats [n=] | dump [file=] | "
-                "png [file=] | stretch [auto] [black= white= beta=] | view on|off | clear | off");
+                "png [file=] | stretch [auto] [black= white= beta=] [linked=0|1] [neutral=0|1] | view on|off | clear | off");
 }

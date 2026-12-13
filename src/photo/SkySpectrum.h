@@ -74,7 +74,9 @@ void daylightBalance(const Instrument &inst, double wb[3]);
 // k of every band's median and the span one span in balanced units (the largest band's), so the sky keeps its colour
 // (its brightest balanced band at kColourSkyShow of the span; k >= 0) instead of going to black band by band. Writes
 // black, white. A frame with no sky (every median <= 0) keeps black = median, white = black + span.
+// neutral = each band's black at its own median (k = 1): the sky goes neutral grey-black, only what differs from it
+// keeps a colour (the "neutral sky" display option).
 constexpr double kColourSkyShow = 0.015;
-void colourLevels(const float med[3], const float span[3], const double wb[3], float black[3], float white[3]);
+void colourLevels(const float med[3], const float span[3], const double wb[3], float black[3], float white[3], bool neutral = false);
 
 } // namespace photo

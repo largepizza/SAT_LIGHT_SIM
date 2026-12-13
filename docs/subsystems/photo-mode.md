@@ -826,6 +826,30 @@ What turns a finished exposure (noise-free electrons) into what a camera records
   rounding); the frame thread uploads it to an RGBA32F image (frames drained once per sub) and `recordPhotoView` binds it instead of the
   target through `satphoto::cameraViewOverride`, with the same shader and stretch. With `sensor stretch black= white=`
   the manual levels apply to every view.
+- **Highlights** (issue_20261212_193019). A colour pixel whose largest band reaches the raw clip level
+  (`Cam::clipE`: (min(2^bits - 1, pedestal + full well / gain) - pedestal) x gain - mean dark, in calibrated
+  electrons) is shown neutral at the brightest band's white-balanced clip level, as a raw converter clips, not in the
+  hue of the bands that did not clip (ISO 800 at Sun -5 had 12.0 M of 16.4 M samples clipped and showed green). The
+  weight ramps (smoothstep) from 90 % to 100 % of the clip level, so a clipped area's edge does not ring with colour.
+  The display image carries each band x (1 - weight) with the weight's mean in alpha; `sensor_view.frag` (push
+  constant `clip`) adds the neutral share under whatever levels it is given, so the box average stays exact.
+  `sensor cam png` does the same per pixel (`clip_e` in its result). The linear electrons and the FITS are untouched.
+- **Auto black in a gradient frame.** `levelsOf` (camera) and `autoLevels` (target) put black at the darkest percent
+  instead of the median when the median - 1st percentile exceeds 10 x sqrt(median) (twilight, a lit horizon, the
+  ground): at the median the darker half of a twilight sky, and every streak on it, sat below black, and a frame
+  mostly at the clip level had black = white (all black). A flat deep-sky frame keeps the median.
+- **Linked and neutral options** (`sensor stretch linked=1` / `neutral=1`, `stretch_linked` / `stretch_neutral` in the
+  window's block; both off by default). Linked = one asinh factor from the three bands' mean, the same for each band,
+  scaled down by the largest past white (Lupton et al. 2004). Neutral = each band's black at its own background
+  (`colourLevels` k = 1). Measured on the report's frames (mean chroma max - min RGB of the top 45 %, 0-255; Sun -5,
+  1 s ISO 100): per-band 37.9, linked 79.3, neutral + linked 90.5, neutral per-band 47.2; dark sky (Sun -27, 10 s ISO
+  800): 1.98 / 2.03 / 2.85. The twilight colour is in the daylight-balanced linear data: each band's own curve
+  compresses it, linking keeps it, so linking is not the default.
+- **Why a twilight frame shows few satellites** (the same report, landscape 14 mm, 1 s, Sun -5): the truth list holds
+  33,939 streaks, the brightest V 0.2-0.6 (Reflect Orbital, 187k e- in R over 24 px). Per pixel such a streak is ~5 %
+  of the sky's light (sky ~20k e- per px); the Starmind swarm the eye shows (V 3-6) is 0.1-0.5 %. In the window's
+  panel the 4096-px frame is averaged ~7x per screen pixel, which takes a 1-px streak's contrast down as much; the
+  full-resolution frame (`sensor cam png`) shows the bright ones as faint lines.
 - **Files**: `<user data>/exports/photo/<sim UTC stamp of the first sub>[_n]/` holds `sub_NNNN.fits` (BITPIX 16,
   BZERO 32768, ADU; `BAYERPAT` as stored bottom-up, GBRG for an even height), `stack_sigclip.fits` / `stack_mean.fits`
   / `stack_live.fits` and `rejected.fits` (BITPIX -32, electrons; three planes for colour) and `truth.json`

@@ -103,8 +103,9 @@ struct Camera
     uint64_t exportAll();
     // Statistics of a rectangle (raster pixels, w or h <= 0 = the whole image) of raw | stack | rejected, band by band.
     uint64_t requestStats(CameraView what, int x, int y, int w, int h);
-    // A stretched PNG at full resolution (black / white in electrons; NaN = the image's own auto levels).
-    uint64_t requestPng(CameraView what, const std::string &path, double black, double white, double beta);
+    // A stretched PNG at full resolution (black / white in electrons; NaN = the image's own auto levels; linked = one
+    // asinh factor for the three bands, else each band its own curve).
+    uint64_t requestPng(CameraView what, const std::string &path, double black, double white, double beta, bool linked = false);
     // Timing: a synthetic w x h mono frame simulated and written as a 16-bit FITS.
     uint64_t requestBench(int w, int h, const std::string &path);
     bool jobDone(uint64_t id) const;

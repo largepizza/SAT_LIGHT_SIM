@@ -4,6 +4,13 @@
 
 ### Added
 
+- **Photo mode: clipped highlights go white, twilight frames keep their darker sky.** A pixel the camera clipped now
+  shows neutral (as a raw converter does) instead of the colour of the channels that did not clip, so raising the
+  ISO in twilight no longer turns the sky green. In a frame whose sky brightens towards the horizon, the auto stretch
+  now starts at the darkest part of the sky rather than its middle, so the upper sky and the satellite streaks on it
+  are no longer cut to black. New display options (`sensor stretch linked=1` / `neutral=1`) give a colour-linked
+  stretch and a neutral sky background.
+
 - **Interactive plotting and cleaner data readouts across analysis windows.** The Trace, Satellite Light Statistics, and Kessler Tracker plots now draw anti-aliased curves, dashed overlays, subtle area fills, and rounded histogram bars with live crosshair inspection, scroll-wheel zoom, drag-pan, box-zoom, double-click reset, clickable legends, and translucent corner controls (`+`/`-`, Reset, Export, Live/Retrace). In Satellite Light Statistics, the magnitude cutoff line can be dragged directly on the distribution chart, and readouts across Trace, Satellite Light Statistics, Satellite Info, Kessler Tracker, Space Weather, and the Performance tab now use borderless metric strips, underline tabs, segmented filters, tabular-aligned numeric tables, and multi-line hover tooltips.
 - **Photo mode: a telescope and camera simulator.** The telescope button in the bottom-left panel, or F, opens it.
   Pick an instrument (a 14 mm landscape lens, a 135 mm wide field, a smart telescope, an 8-inch SCT or Newtonian, a

@@ -9,6 +9,7 @@
 //   SatelliteSimPhotoPsf.cpp      the pupil PSF: its model, kernel textures, the tiers of an instance, `sensor psf`
 #pragma once
 
+#include <atomic>
 #include "../Harness.h"
 #include "../Log.h"
 #include "../VulkanContext.h"
@@ -89,8 +90,9 @@ static_assert(sizeof(SensorSplatPC) == 16, "SensorSplatPC layout (sensor_splat.v
 struct SensorViewPC
 {
     glm::vec4 rect, black, scale, tex;
+    glm::vec4 clip; // x = a clipped sample's electrons, y = 1: the texture's alpha is the clipped weight; z = 1: linked stretch
 };
-static_assert(sizeof(SensorViewPC) == 64, "SensorViewPC layout (sensor_view.frag)");
+static_assert(sizeof(SensorViewPC) == 80, "SensorViewPC layout (sensor_view.frag)");
 // The compute accumulation (sensor_accum.comp), for a device without float32 blending.
 constexpr uint32_t kTilePx = 32u;         // the instance bins (sensor_accum.comp: p >> 5)
 constexpr uint32_t kRefCap = 2u << 20;    // tile references per frame
@@ -136,11 +138,46 @@ inline std::string lowerP(std::string s)
     for (char &c : s) c = (char)std::tolower((unsigned char)c);
     return s;
 }
+// The display's "neutral sky" option (PhotoState::stretchNeutral, read by the camera's worker): each band's black at
+// its own background instead of the sky keeping its colour (photo::colourLevels).
+inline std::atomic<bool> &neutralSkyLevels()
+{
+    static std::atomic<bool> v{false};
+    return v;
+}
 inline double asinhStretch(double v, double beta)
 {
     v = std::max(v, 0.0);
     if (beta > 0.0) v = std::asinh(beta * v) / std::asinh(beta);
     return std::clamp(v, 0.0, 1.0);
+}
+// The display stretch of one pixel (sensor_view.frag's, for the PNGs): v = (e - black) / (white - black) per band, in
+// place -> 0..1. Linked (an option, Lupton et al. 2004): one asinh factor from the mean of the three, the same for
+// every band, and a pixel past white scaled down by its largest band, so hue and saturation are the linear data's.
+// Unlinked (the default): each band its own curve, which compresses a bright pixel's colour.
+inline void displayStretch(double v[3], double beta, bool linked)
+{
+    if (!linked)
+    {
+        for (int b = 0; b < 3; ++b) v[b] = asinhStretch(v[b], beta);
+        return;
+    }
+    for (int b = 0; b < 3; ++b) v[b] = std::max(v[b], 0.0);
+    const double I = (v[0] + v[1] + v[2]) / 3.0;
+    double f = 1.0;
+    if (beta > 0.0) f = I > 1e-9 ? std::asinh(beta * I) / (std::asinh(beta) * I) : beta / std::asinh(beta);
+    double m = 0.0;
+    for (int b = 0; b < 3; ++b) m = std::max(m, v[b] *= f);
+    for (int b = 0; b < 3; ++b) v[b] = m > 1.0 ? v[b] / m : v[b];
+}
+// A clipped raw sample goes neutral (the photo-mode.md "Highlights"): the weight of "clipped" from the largest band's
+// electrons against the clip level, 0 below 90 % of it, 1 at it (a converter's highlight desaturation, so the edge of
+// a clipped area does not ring with colour).
+inline double clipWeight(double maxE, double clipE)
+{
+    if (!(clipE > 0.0)) return 0.0;
+    const double t = std::clamp((maxE / clipE - 0.9) / 0.1, 0.0, 1.0);
+    return t * t * (3.0 - 2.0 * t);
 }
 // The part [u0, u1] of the segment a -> b inside the rectangle [0, w] x [0, h] (Liang-Barsky). False = none.
 inline bool clipSeg(double ax, double ay, double bx, double by, double w, double h, double &u0, double &u1)
@@ -455,6 +492,9 @@ struct SatelliteSim::PhotoState
     float black[3] = {0, 0, 0}, white[3] = {1, 1, 1};
     float beta = 50.0f;
     bool autoStretch = true;
+    // One asinh factor for the three bands (displayStretch, Lupton): off by default, because on the twilight frame of
+    // issue_20261212_193019 it doubled the sky's chroma (38 -> 79) against each band's own curve.
+    bool stretchLinked = false;
     // The setup black / white were made for (levelsKey: instrument, mode, binning, exposure time). A finished exposure
     // with the fixed stretch on another setup seeds them from its own sky (autoLevels; auto stays off): a deep-sky
     // frame's levels (black 32,480 e- after 60 s) left a 1 s frame black (issue 20261212_174412).

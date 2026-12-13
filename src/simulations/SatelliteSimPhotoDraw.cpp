@@ -883,6 +883,7 @@ void SatelliteSim::recordPhotoView(VkCommandBuffer cmd, VulkanContext &ctx)
     for (int b = 0; b < 3; ++b) pc.scale[b] = 1.0f / std::max(P.white[b] - P.black[b], 1e-12f);
     pc.scale.a = P.beta;
     pc.tex = glm::vec4((float)P.imgW, (float)P.imgH, (float)P.imgW / w, (float)P.imgH / h);
+    pc.clip = glm::vec4(0.0f, 0.0f, P.stretchLinked ? 1.0f : 0.0f, 0.0f); // (the camera's views set the clip)
     VkViewport vp{0, 0, FW, FH, 0, 1};
     VkRect2D sc{{(int32_t)bx, (int32_t)by}, {(uint32_t)W, (uint32_t)H}}; // (the shader is black outside the rect)
     vkCmdSetViewport(cmd, 0, 1, &vp);
