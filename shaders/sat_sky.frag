@@ -783,15 +783,19 @@ float cityRoadLight(vec2 uv, vec3 pC, float foot) {
 // style (set by cityLightPattern / cityLightFar before any lamp is drawn; 2026-09-30 regional styles).
 float gCityCool = 0.3;
 float gCitySign = 1.0;
+// ledP is the style's LED share; the light's is kCityLedShare x it (city_lamps.glsl), at the style's mean luminance.
 vec3 cityLampColor(float h, float ledP) {
-    if (h < 1.0 - ledP) return kLampSodium;
-    float t = (h - (1.0 - ledP)) / max(ledP, 1e-3);
     float wS = 0.85 * (1.0 - gCityCool);
-    return t < wS ? kLampLedW : (t < 0.85 ? kLampLedC : kLampHalide);
+    float k  = cityLedHold(ledP, wS, kLampLum);
+    float l  = ledP * kCityLedShare;
+    if (h < 1.0 - l) return kLampSodium * k;
+    float t = (h - (1.0 - l)) / max(l, 1e-3);
+    return (t < wS ? kLampLedW : (t < 0.85 ? kLampLedC : kLampHalide)) * k;
 }
 vec3 cityLampMean(float ledP) {
     float wS = 0.85 * (1.0 - gCityCool);
-    return (1.0 - ledP) * kLampSodium + ledP * (wS * kLampLedW + (0.85 - wS) * kLampLedC + 0.15 * kLampHalide);
+    vec4  w  = cityLampShares(ledP, wS) * cityLedHold(ledP, wS, kLampLum);
+    return w.x * kLampSodium + w.y * kLampLedW + w.z * kLampLedC + w.w * kLampHalide;
 }
 
 // One street direction at coordinate x (base spacing 1; an even line exists with probability keepE, an

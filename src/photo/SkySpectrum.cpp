@@ -126,9 +126,9 @@ double signal(const Spec &s, const std::string &band, bool bayer)
 // The skyglow: the lamp mix (each lamp at unit V, weighted by its share of the light) x scatter().
 Spec city(const LampMix &m)
 {
-    const double wS = 0.85 * (1.0 - m.cool);
     double (*const lamps[4])(double) = {lampHps, lampLedWarm, lampLedCool, planck4200};
-    const double w[4] = {1.0 - m.led, m.led * wS, m.led * (0.85 - wS), m.led * 0.15};
+    double w[4];
+    cityLampShares(m, w);
     double k[4];
     for (int j = 0; j < 4; ++j)
     {
@@ -267,8 +267,8 @@ void cityGlowRgb(const LampMix &mix, double rgb[3])
         }
     };
     static const Basis B;
-    const double wS = 0.85 * (1.0 - mix.cool);
-    const double w[4] = {1.0 - mix.led, mix.led * wS, mix.led * (0.85 - wS), mix.led * 0.15};
+    double w[4];
+    cityLampShares(mix, w);
     for (int b = 0; b < 3; ++b) rgb[b] = w[0] * B.c[0][b] + w[1] * B.c[1][b] + w[2] * B.c[2][b] + w[3] * B.c[3][b];
     const double y = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
     for (int b = 0; b < 3; ++b) rgb[b] = y > 0.0 ? rgb[b] / y : 1.0;
@@ -305,11 +305,13 @@ void cityLampRgb(int lamp, double rgb[3])
 
 void cityLampShares(const LampMix &mix, double w[4])
 {
+    // The light's LED share is kCityLedShare x the place's (city_lamps.glsl's, the one blend every city light takes).
+    const double led = mix.led * kCityLedShare;
     const double wS = 0.85 * (1.0 - mix.cool);
-    w[0] = 1.0 - mix.led;
-    w[1] = mix.led * wS;
-    w[2] = mix.led * (0.85 - wS);
-    w[3] = mix.led * 0.15;
+    w[0] = 1.0 - led;
+    w[1] = led * wS;
+    w[2] = led * (0.85 - wS);
+    w[3] = led * 0.15;
 }
 
 void skyTermRgb(int term, double rgb[3])

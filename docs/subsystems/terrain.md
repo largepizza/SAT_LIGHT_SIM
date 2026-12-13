@@ -861,6 +861,29 @@ terrain_detail.glsl first; invariants and the reasons behind them:
   lightning SPVs of 2acc415b against these, 3 interleaved reps + an A-vs-A rep, GPU ms base -> new (base again)):
   Phoenix 1.2 km 17.71 -> 17.62 (17.35), Phoenix overcast 23.34 -> 23.04 (23.70), Sao Paulo 17.99 -> 18.37 (17.68);
   registers 255 in both sky and march; binary size sky +256 B, march -256 B.
+- **The 2040 LED share, `kCityLedShare` = 0.8 (2026-12-12, issue_20261212_224459, the user: "leans too heavily on
+  white leds ... More yellow needs to come back (a value between our old and new)").** Every city light's LED share
+  of the light is 0.8 x the place's style share, the rest sodium: one number in `shaders/include/city_lamps.glsl`
+  (`cityLampShares`, used by sat_sky.frag `cityLampColor` / `cityLampMean` and city_sprites.comp `lampColor`) and
+  `photo::kCityLedShare` (SkySpectrum.h, `photo::cityLampShares`, which `city()` and `cityGlowRgb` now call: the
+  dome, `cloud.cityGlowTint` on the clouds / fog / dust, photo mode's skyglow and its city points). The styles'
+  shares (`kCsLamp`, `lampMixAt`, `CitySpritePC::lampMix`, `sensor state` -> `lamp_led`) are unchanged.
+  sky_spectra.py (`lamp_shares`) reads the GLSL constant, so a C++ / GLSL mismatch fails sensor_gate.py row 7f.
+  A place keeps its mean lamp luminance (`cityLedHold`: the shares at the style's share over those at 0.8 x it,
+  weighted by each lamp's luminance; the sprites by their drawn luminance, lamp / old largest band), so the blend
+  moves colour, not brightness (sodium is the dimmest lamp). Why 0.8: 20078bc2 moved the sprites further than the
+  ground (new ramp 0.25..0.85 + the place's offset where it was 0.15..0.55, and bluer LEDs) while the ground only
+  changed colour, and the new sodium (B/G 0.20) is yellower than the hand one (0.47), so one factor cannot put both
+  views at half: measured (city pixels = linear luminance > 0.2 of the 99ed4197 capture, sRGB-linear means of the
+  AgX frames, 1600 x 900; old = the pre-0e98dfb2 lamp / sprite / dome shaders on the same exe) R/B old -> 99ed4197
+  -> 0.8: shot 1 (SE US from 260 km) 1.227 -> 1.069 -> 1.203, CIE x 0.3264 -> 0.3171 -> 0.3248 (85 % / 83 % back,
+  the old frame's own run-to-run floor 0.03 in R/B); shot 2 (Tehran from 28 km, sprite dominated) 1.560 -> 0.977 ->
+  1.204, x 0.3425 -> 0.3112 -> 0.3249 (39 % / 44 % back); Tehran from 2 m (the ground's lamps) R/B 0.950 -> 1.096.
+  City-pixel luminance after / before 1.016 (shot 1), 1.004 (shot 2), 1.005 (Tehran ground). Phoenix: the dome
+  0.97 : 1 : 1.06 -> 1.02 : 1 : 0.91, the ground's mean 0.99 : 1 : 1.02 -> 1.04 : 1 : 0.86, a colour-lens frame of
+  its zenith R/G 1.40 -> 1.47, B/G 0.70 -> 0.60 electrons. Row 7h (ground vs dome B/G) is -3.7 % at 1, -5.9 % at
+  0.8 and -6.4 % at 0.75 (fails 6 %): the dome weights a lamp by its scattered luminance, which favours the LEDs, so
+  the gap grows with the sodium share. Cost: a few ALU per lamp lookup (constants fold); not timed.
 - **Terrain-following city limits (2026-09-30, terrain.glsl `cityTerrainLimit`).** Lights and built-up land end
   at a CONTOUR 150-480 m (brighter cores higher, wobbled +-90 m) above the ~40 km mean ground (DEM mip 4.5), and
   none above ~4.5 km, besides the old slope cut; shared by sat_sky.frag (surface: `cityLights` and `cityLum`

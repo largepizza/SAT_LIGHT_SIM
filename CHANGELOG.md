@@ -160,6 +160,10 @@
   mix as the glow over the city: a sodium-heavy city such as Sao Paulo is orange in its lamps, its glow and its lit
   clouds alike, and an LED city such as Phoenix white-blue in all three. Lamps still vary one to the next; their
   brightness is unchanged.
+- **City lights are warmer again: more sodium-yellow lamps among the white LEDs.** Every city now has a fifth fewer
+  LED lamps than its regional style gave it, the rest yellow sodium, about halfway back toward the warmer look the
+  lights had before the change above. The lamps, the far lights seen from orbit, the glow over the city, the clouds
+  it lights and Photo mode's colours all move together; brightness is unchanged.
 - **Star trails are now taken with Photo mode.** The Star Trails overlay and its two settings under Settings >
   Photometry are gone: it never built up real trails. For star trails, open Photo mode (F, or the telescope
   button) with the Landscape instrument on a fixed tripod and take a long exposure. A custom key that was bound to
