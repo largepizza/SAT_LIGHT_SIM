@@ -24,7 +24,9 @@
 // shutter PhotoStart:0, PhotoStop:0, PhotoShots:<0 one, 1 sequence>, the frame lock PhotoLock:0, the grid's
 // sub-exposure (5), ISO (14), subs (6), gap (7), PhotoClock, PhotoLiveStack, PhotoBackSky / PhotoShowFrame /
 // PhotoFrameMode :0. The frame's panel: PhotoPipFull,
-// PhotoPipClose :0; full screen: PhotoFullBack, PhotoFullPanel :0; the View group's PhotoFramePanel:0.
+// PhotoPipClose :0; full screen: PhotoFullBack, PhotoFullPanel :0; the View group's PhotoFramePanel:0. The panel's
+// save buttons PhotoPipSave:<0 PNG, 1 JPG> and its strip's renderings PhotoDisp:<0 as shot, 1 auto, 2 manual> (the
+// histogram PhotoHist takes a press as a handle drag); full screen: PhotoFullSave / PhotoFullDisp the same.
 
 #include "SatelliteSimPhoto.h"
 #include "SatelliteSimPhotoExport.h"
@@ -47,6 +49,9 @@ const char *const kTrackKey[4] = {"fixed", "altaz", "equatorial", "sat"}; // Pho
 const char *const kCombineKey[3] = {"mean", "sigclip", "live"};           // `sensor cam state`'s names
 const char *const kViewKey[5] = {"electrons", "raw", "stack", "rejected", "live"};
 constexpr int kIconCamera = 17; // the UI icon atlas' camera (SatelliteSimUI.cpp kIconPhoto), on the shutter button
+constexpr int kIconMaximize = 15; // (SatelliteSimUI.cpp kIconMaximize) the frame panel's Full screen
+const double kNaNw = std::numeric_limits<double>::quiet_NaN(); // (Camera::setLevels: keep)
+constexpr int kIconSave = 55;     // pixel--save.png (tools/make_icons.py "save"): the frame panel's Save PNG / JPG
 
 // The numbers' ids (PhotoNumV:<n>, PhotoMinus:<n>, PhotoPlus:<n>).
 enum
@@ -148,6 +153,15 @@ struct SatelliteSim::PhotoWin
     // The field frame: segments in screen pixels, rebuilt every frame it is drawn.
     std::vector<UILineSeg> segs;
     UILines lines;
+    // The frame panel's strip (photo-mode.md "Display"): the histogram's curves (R G B or mono, the handles), the handle
+    // being dragged (-1 none, 0 black, 1 mid, 2 white), a picture asked for (retried until the Ideal copy is read back).
+    std::vector<UILineSeg> histSegs[4];
+    UILines histLines[4];
+    int histDrag = -1;
+    std::string savePending;
+    int saveTries = 0;
+    uint64_t saveJob = 0;
+    std::string saveMsg;
 
     void adopt(SatelliteSim &sim);
     void applyPrefs(SatelliteSim &sim, const nlohmann::json &p, bool patch = false);
@@ -380,6 +394,8 @@ void SatelliteSim::PhotoWin::reset(SatelliteSim &sim)
     P.stretchLinked = false;
     neutralSkyLevels() = false;
     P.setBeta(50.0);
+    C.displayDefault(); // (the instrument's own rendering: as shot for a camera body, auto for an astronomy camera)
+    C.setManualLevels(DisplayLevels{});
     C.settings = CameraSettings{};
     C.settings.saveSubs = false;
     sequence = false, subs = 10, gapS = 0.0, live = false, liveStack = false;
@@ -666,6 +682,31 @@ void SatelliteSim::PhotoWin::applyPrefs(SatelliteSim &sim, const nlohmann::json 
     flag("frame_locked", locked);
     if (!patch || !p.contains("pointing")) mark(P);
     if (p.contains("target") && p["target"].is_string()) sim.photoTargetName_ = p["target"].get<std::string>(); // (the lookup's last target)
+    // The display (photo-mode.md "Display: as shot, auto, manual"): "display" = camera | auto | manual ("" or absent =
+    // the instrument's default), the manual levels on the levels' axis.
+    {
+        DisplayLevels L = C.manualLevels();
+        bool lv = false;
+        if (has("levels_black")) L.black = p["levels_black"].get<float>(), lv = true;
+        if (has("levels_white")) L.white = p["levels_white"].get<float>(), lv = true;
+        if (has("levels_mid")) L.gamma = std::clamp(p["levels_mid"].get<float>(), 0.1f, 10.0f), lv = true;
+        if (const std::string cv = str("levels_curve"); cv == "srgb" || cv == "asinh") L.asShotCurve = cv == "srgb", lv = true;
+        if (p.contains("levels_off") && p["levels_off"].is_array() && p["levels_off"].size() == 3)
+            for (int b = 0; b < 3; ++b) L.off[b] = p["levels_off"][b].is_number() ? p["levels_off"][b].get<float>() : 0.0f, lv = true;
+        if (lv) C.setManualLevels(L);
+        if (p.contains("display") && p["display"].is_string())
+        {
+            const std::string d = str("display");
+            if (d == "camera") C.setDisplay(DisplayMode::Camera);
+            else if (d == "auto") C.setDisplay(DisplayMode::Auto);
+            else if (d == "manual")
+            {
+                C.setDisplay(DisplayMode::Manual);
+                C.setManualLevels(L); // (setDisplay took the levels shown: the file's replace them)
+            }
+            else C.displayDefault();
+        }
+    }
 }
 
 // The block as settings.json keeps it (the tracked satellite as its constellation and place in it: satKey).
@@ -730,6 +771,17 @@ nlohmann::json SatelliteSim::PhotoWin::prefs(const SatelliteSim &sim) const
     if (P.tracking == 3)
         if (nlohmann::json k = satKey(sim, P.trackSat); !k.is_null()) j["track_sat"] = k;
     j["target"] = sim.photoTargetName_; // the target lookup's last go-to ("" = none)
+    {
+        const Camera &K = satphoto::camera();
+        const DisplayLevels L = K.manualLevels();
+        const DisplayMode m = K.display();
+        j["display"] = !K.displayChosen() ? "" : (m == DisplayMode::Camera ? "camera" : (m == DisplayMode::Manual ? "manual" : "auto"));
+        j["levels_black"] = L.black;
+        j["levels_white"] = L.white;
+        j["levels_mid"] = L.gamma;
+        j["levels_curve"] = L.asShotCurve ? "srgb" : "asinh";
+        j["levels_off"] = {L.off[0], L.off[1], L.off[2]};
+    }
     return j;
 }
 
@@ -1707,21 +1759,221 @@ void SatelliteSim::buildPhotoWindow(const UIInput &inp, UIRenderer &ui)
     // the image's shape, left of the window; moved and resized like a window. ──
     const float pipBarH = std::max(28.0f, (float)fs(13) + 12.0f);
     const float bw = (float)Style::borderWidthPx;
+    // Beneath the image: the histogram with its handles and the rendering's buttons (photo-mode.md "Display").
+    const float histH = (float)fs(64);
+    const float stripH = histH + (float)fs(20) + 16.0f;
     if (W.pip.w <= 0.0f || W.pip.h <= 0.0f)
     {
         const float aspect = P.tw > 0 && P.th > 0 ? (float)P.th / (float)P.tw : 2.0f / 3.0f;
         W.pip.w = winDefault(560.0f, 0.42f, inp.screenW, 240.0f);
-        W.pip.h = std::min(pipBarH + bw + (W.pip.w - 2.0f * bw) * aspect, inp.screenH - 96.0f);
+        W.pip.h = std::min(pipBarH + bw + (W.pip.w - 2.0f * bw) * aspect + stripH, inp.screenH - 96.0f);
         W.pip.x = std::max(16.0f, photoChrome.x - W.pip.w - 12.0f);
         W.pip.y = 48.0f;
     }
+
+    // ── The display strip and the picture (photo-mode.md "Display: as shot, auto, manual") ──
+    const DisplayShown shownD = C.shown();
+    auto iconBtn = [&](const char *key, uint32_t idx, int icon, const char *lbl, const char *tip, bool enabled) {
+        const Clay_ElementId id = CLAY_SIDI(pcs(key), idx);
+        const bool hov = enabled && uiHov_[id.id];
+        Clay_Color bg = enabled ? (hov ? Pal::btnHover : Pal::btnIdle) : Pal::btnDisabled;
+        bool hit = false;
+        CLAY(id, {.layout = {.sizing = {CLAY_SIZING_FIT(0), CLAY_SIZING_FIXED((float)fs(20))},
+                             .padding = {6, 6, 0, 0},
+                             .childGap = 4,
+                             .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
+                             .layoutDirection = CLAY_LEFT_TO_RIGHT},
+                  .backgroundColor = bg,
+                  .cornerRadius = CLAY_CORNER_RADIUS(4)})
+        {
+            const bool n = Clay_Hovered();
+            if (enabled)
+            {
+                uiHovRoll(id.id, n);
+                sndClick(n, inp.lmbPressed);
+                hit = n && inp.lmbPressed;
+            }
+            ui.tooltip(inp, n, tip, fs(11));
+            CLAY_AUTO_ID({.layout = {.sizing = {CLAY_SIZING_FIXED((float)fs(14)), CLAY_SIZING_FIXED((float)fs(14))}},
+                          .image = {.imageData = (void *)(intptr_t)(icon + 1)}})
+            {
+            }
+            if (lbl) text(lbl, enabled ? Pal::btnLabel : Pal::textHint, 11);
+        }
+        return hit;
+    };
+    // The save state of the frame shown: "Not saved" / "Saved: <file>" (+ FITS) / "Exported as FITS".
+    const char *saveText = tx(Txt::ValPhotoNotSaved);
+    Clay_Color saveColor = Pal::textDim;
+    if (st.pictureBusy || !W.savePending.empty())
+        saveText = tx(Txt::ValPhotoSaving);
+    else if (st.pictureSaved)
+    {
+        const std::string fn = std::filesystem::path(st.picturePath).filename().string();
+        saveText = uiKitStr(tx(st.fitsExported ? Txt::FmtPhotoSavedPicFits : Txt::FmtPhotoSavedPic), fn.c_str());
+        saveColor = Pal::textOk;
+    }
+    else if (st.fitsExported)
+        saveText = tx(Txt::ValPhotoSavedFits), saveColor = Pal::textOk;
+    else if (!W.saveMsg.empty())
+        saveText = uiKitStr(tx(Txt::FmtPhotoSaveFailed), W.saveMsg.c_str()), saveColor = Pal::textWarn;
+    const bool canSave = P.done && !P.exposing && W.saveJob == 0 && W.savePending.empty() && !st.pictureBusy;
+    auto askSave = [&](const char *fmt) {
+        W.savePending = fmt, W.saveTries = 0, W.saveMsg.clear();
+        // The Ideal view saves the target's CPU copy: read back now when it is not this exposure's.
+        if (C.view() == CameraView::Electrons && !(P.cpuPx && P.cpuSerial == P.drawSerial))
+            acts.push_back([this, &P]() {
+                if (ctx_) P.readTarget(*ctx_);
+            });
+    };
+    if (!W.savePending.empty() && ++W.saveTries > 1) // (a frame after the ask: recordPhotoView has seen the copy)
+    {
+        const double simT = (double)simDayJ2000 * 86400.0 + simSecInDay;
+        const uint64_t id = C.savePicture(W.savePending, std::string(), userDataDir_ + "/exports", simT, P.cur().id);
+        if (id != 0) W.saveJob = id, W.savePending.clear();
+        else if (W.saveTries > 8) W.saveMsg = "no image", W.savePending.clear();
+    }
+    if (W.saveJob != 0 && C.jobDone(W.saveJob))
+    {
+        const nlohmann::json r = C.jobResult(W.saveJob);
+        W.saveJob = 0;
+        if (r.contains("error")) W.saveMsg = r["error"].get<std::string>();
+    }
+    auto dispButtons = [&](const char *key) {
+        const DisplayMode m = C.display();
+        if (uiButton(inp, ui, key, 0, tx(Txt::BtnPhotoDispCamera), tx(Txt::TipPhotoDispCamera), m == DisplayMode::Camera))
+            C.setDisplay(DisplayMode::Camera);
+        if (uiButton(inp, ui, key, 1, tx(Txt::BtnPhotoDispAuto), tx(Txt::TipPhotoDispAuto), m == DisplayMode::Auto))
+        {
+            C.setDisplay(DisplayMode::Auto);
+            if (!P.autoStretch)
+                acts.push_back([this, &P]() {
+                    if (ctx_) P.stretchAuto(*ctx_);
+                });
+        }
+        if (uiButton(inp, ui, key, 2, tx(Txt::BtnPhotoDispManual), tx(Txt::TipPhotoDispManual), m == DisplayMode::Manual))
+            C.setDisplay(DisplayMode::Manual);
+    };
+    // The mid handle sits where the output is half way: the curve inverted at 0.5^gamma (on the encoded value).
+    auto srgbEncF = [](double l) { l = std::clamp(l, 0.0, 1.0); return l < 0.0031308 ? 12.92 * l : 1.055 * std::pow(l, 1.0 / 2.4) - 0.055; };
+    auto srgbDecF = [](double e) { e = std::clamp(e, 0.0, 1.0); return e < 0.04045 ? e / 12.92 : std::pow((e + 0.055) / 1.055, 2.4); };
+    const double betaD = std::max(shownD.beta, 1e-6);
+    auto curveOf = [&](double t, bool asShot) { // t (0..1 between black and white) -> the encoded value before the mid
+        t = std::clamp(t, 0.0, 1.0);
+        return srgbEncF(asShot ? t : std::pow(std::asinh(betaD * t) / std::asinh(betaD), 2.2));
+    };
+    auto curveInv = [&](double enc, bool asShot) {
+        const double lin = srgbDecF(enc);
+        return asShot ? lin : std::sinh(std::pow(lin, 1.0 / 2.2) * std::asinh(betaD)) / betaD;
+    };
+    auto histStrip = [&]() {
+        const DisplayHistogram H = C.histogram();
+        const DisplayLevels &L = shownD.levels;
+        const double xMid = L.black + (L.white - L.black) * curveInv(std::pow(0.5, (double)L.gamma), L.asShotCurve);
+        const double hB = histAxis(L.black), hM = histAxis(xMid), hW = histAxis(L.white);
+        // The plot's box last frame: the handles are dragged in it.
+        const Clay_ElementData hd = Clay_GetElementData(CLAY_ID("PhotoHist"));
+        const float bx0 = hd.found ? hd.boundingBox.x : 0.0f, bwid = hd.found ? std::max(hd.boundingBox.width, 1.0f) : 1.0f;
+        if (hd.found && inp.lmbPressed && inp.mouseY >= hd.boundingBox.y && inp.mouseY <= hd.boundingBox.y + hd.boundingBox.height &&
+            inp.mouseX >= bx0 - 6.0f && inp.mouseX <= bx0 + bwid + 6.0f)
+        {
+            // The nearest handle within 10 px; none = the nearest anyway when the press is on the plot.
+            const double hx[3] = {hB, hM, hW};
+            int best = 0;
+            double bd = 1e9;
+            for (int k = 0; k < 3; ++k)
+                if (const double dd = std::abs(bx0 + hx[k] * bwid - inp.mouseX); dd < bd) bd = dd, best = k;
+            W.histDrag = best;
+        }
+        if (!inp.lmbDown) W.histDrag = -1;
+        if (W.histDrag >= 0 && hd.found && (inp.dMouseX != 0.0f || inp.lmbPressed))
+        {
+            const double x = histAxisInv(std::clamp((inp.mouseX - bx0) / bwid, 0.0f, 1.0f));
+            if (W.histDrag == 0) C.setLevels(std::min(x, (double)L.white - 1e-4), kNaNw, kNaNw);
+            else if (W.histDrag == 2) C.setLevels(kNaNw, std::max(x, (double)L.black + 1e-4), kNaNw);
+            else
+            {
+                const double t = std::clamp((x - L.black) / std::max((double)L.white - L.black, 1e-9), 1e-4, 1.0 - 1e-4);
+                const double enc = std::clamp(curveOf(t, L.asShotCurve), 1e-4, 1.0 - 1e-4);
+                C.setLevels(kNaNw, kNaNw, std::log(enc) / std::log(0.5));
+            }
+        }
+        CLAY(CLAY_ID("PhotoHist"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(histH)}},
+                                    .backgroundColor = Pal::plotBg,
+                                    .cornerRadius = CLAY_CORNER_RADIUS(3)})
+        {
+            ui.tooltip(inp, Clay_Hovered() && W.histDrag < 0, tx(Txt::TipPhotoHist), fs(11));
+            const float w = bwid, h = histH;
+            for (int k = 0; k < 4; ++k) W.histSegs[k].clear();
+            if (H.valid && !H.counts.empty())
+            {
+                uint32_t mx = 1;
+                for (uint32_t v : H.counts) mx = std::max(mx, v);
+                const double lm = std::log1p((double)mx);
+                for (int b = 0; b < H.bands; ++b)
+                {
+                    float px = 0.0f, py = h;
+                    for (int i = 0; i < kHistBins; ++i)
+                    {
+                        const float x = w * ((float)i + 0.5f) / kHistBins;
+                        const float y = h - 2.0f - (h - 4.0f) * (float)(std::log1p((double)H.counts[(size_t)b * kHistBins + i]) / lm);
+                        if (i > 0) W.histSegs[b].push_back({px, py, x, y});
+                        px = x, py = y;
+                    }
+                }
+            }
+            // The handles: black, mid, white.
+            for (const double hx : {hB, hM, hW})
+                W.histSegs[3].push_back({(float)(hx * w), 0.0f, (float)(hx * w), h});
+            const Clay_Color cols[4] = {H.bands == 1 ? Pal::textPrimary : Pal::trkLineCat, Pal::textOk, Pal::trkWork, Pal::textBright};
+            for (int k = 0; k < 4; ++k)
+            {
+                W.histLines[k].segs = W.histSegs[k].data();
+                W.histLines[k].count = (int)W.histSegs[k].size();
+                W.histLines[k].color = palV(cols[k], k == 3 ? 0.9f : 0.85f);
+                W.histLines[k].thickness = k == 3 ? 1.5f : 1.25f;
+                if (W.histLines[k].count == 0) continue;
+                CLAY(CLAY_IDI("PhotoHistLine", (uint32_t)k), {.layout = {.sizing = {CLAY_SIZING_FIXED(w), CLAY_SIZING_FIXED(h)}},
+                                                             .floating = {.zIndex = 9, // (the panel's: a lower one draws under it)
+                                                                          .attachPoints = {.element = CLAY_ATTACH_POINT_LEFT_TOP,
+                                                                                           .parent = CLAY_ATTACH_POINT_LEFT_TOP},
+                                                                          .pointerCaptureMode = CLAY_POINTER_CAPTURE_MODE_PASSTHROUGH,
+                                                                          .attachTo = CLAY_ATTACH_TO_PARENT},
+                                                             .custom = {.customData = &W.histLines[k]}})
+                {
+                }
+            }
+        }
+        CLAY(CLAY_ID("PhotoHistRow"), {.layout = rowCfg(6.0f)})
+        {
+            dispButtons("PhotoDisp");
+            CLAY_AUTO_ID({.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(1.0f)}}}) {}
+            if (H.valid && H.pixels > 0)
+            {
+                uint64_t below = 0;
+                const int bb = L.black <= 0.0f ? 0 : std::clamp((int)(hB * kHistBins), 0, kHistBins - 1);
+                for (int i = 0; i <= bb; ++i) below += H.maxBand[(size_t)i];
+                CLAY(CLAY_ID("PhotoClipLo"), {})
+                {
+                    ui.tooltip(inp, Clay_Hovered(), tx(Txt::TipPhotoClipLo), fs(11));
+                    text(uiKitStr(tx(Txt::FmtPhotoClipLo), 100.0 * (double)below / (double)H.pixels), Pal::textDim, 11);
+                }
+                CLAY(CLAY_ID("PhotoClipHi"), {})
+                {
+                    ui.tooltip(inp, Clay_Hovered(), tx(Txt::TipPhotoClipHi), fs(11));
+                    text(uiKitStr(tx(Txt::FmtPhotoClipHi), 100.0 * (double)H.clipped / (double)H.pixels),
+                         H.clipped > 0 ? Pal::textWarn : Pal::textDim, 11);
+                }
+            }
+        }
+    };
     W.pipBox[2] = W.pipBox[3] = 0.0f;
     if (P.viewOn && W.viewPanel)
     {
-        const float maxW = std::max(240.0f, inp.screenW - 16.0f), maxH = std::max(pipBarH + 120.0f, inp.screenH - 16.0f);
-        ui.updateWindowChrome(W.pip, inp, 240.0f, pipBarH + 120.0f, maxW, maxH);
+        const float maxW = std::max(240.0f, inp.screenW - 16.0f), maxH = std::max(pipBarH + 120.0f + stripH, inp.screenH - 16.0f);
+        ui.updateWindowChrome(W.pip, inp, 240.0f, pipBarH + 120.0f + stripH, maxW, maxH);
         W.pip.w = std::clamp(W.pip.w, std::min(240.0f, maxW), maxW);
-        W.pip.h = std::clamp(W.pip.h, std::min(pipBarH + 120.0f, maxH), maxH);
+        W.pip.h = std::clamp(W.pip.h, std::min(pipBarH + 120.0f + stripH, maxH), maxH);
         W.pip.x = std::clamp(W.pip.x, 0.0f, std::max(0.0f, inp.screenW - W.pip.w));
         W.pip.y = std::clamp(W.pip.y, 0.0f, std::max(0.0f, inp.screenH - W.pip.h));
         CLAY(CLAY_ID("PhotoPip"), {.layout = {.sizing = {CLAY_SIZING_FIXED(W.pip.w), CLAY_SIZING_FIXED(W.pip.h)},
@@ -1744,7 +1996,10 @@ void SatelliteSim::buildPhotoWindow(const UIInput &inp, UIRenderer &ui)
                     if (Clay_Hovered() && inp.lmbPressed) W.pip.dragging = true; // (the buttons are beside it, not in it)
                     text(uiKitStr(tx(Txt::FmtPhotoPipTitle), prog), Pal::textPrimary, 12);
                 }
-                if (uiButton(inp, ui, "PhotoPipFull", 0, tx(Txt::BtnPhotoFullScreen), tx(Txt::TipPhotoFullScreen)))
+                text(saveText, saveColor, 11);
+                if (iconBtn("PhotoPipSave", 0, kIconSave, tx(Txt::BtnPhotoSavePng), tx(Txt::TipPhotoSavePng), canSave)) askSave("png");
+                if (iconBtn("PhotoPipSave", 1, kIconSave, tx(Txt::BtnPhotoSaveJpg), tx(Txt::TipPhotoSaveJpg), canSave)) askSave("jpg");
+                if (iconBtn("PhotoPipFull", 0, kIconMaximize, nullptr, tx(Txt::TipPhotoFullScreen), true))
                     W.viewPanel = false;
                 if (uiButton(inp, ui, "PhotoPipClose", 0, "X", tx(Txt::TipPhotoPipClose)))
                     acts.push_back([this]() { photoBackToSky(); });
@@ -1752,11 +2007,19 @@ void SatelliteSim::buildPhotoWindow(const UIInput &inp, UIRenderer &ui)
             CLAY(CLAY_ID("PhotoPipImage"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_GROW(0)}}})
             {
             }
+            CLAY(CLAY_ID("PhotoPipStrip"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(stripH)},
+                                                       .padding = {8, 8, 6, 6},
+                                                       .childGap = 4,
+                                                       .layoutDirection = CLAY_TOP_TO_BOTTOM},
+                                            .backgroundColor = Pal::panelSolid})
+            {
+                histStrip();
+            }
         }
         ui.addMouseCaptureRect(W.pip.x, W.pip.y, W.pip.w, W.pip.h);
         // The image's box this frame (inside the border, under the bar), for recordPhotoView and the next tick.
         W.pipBox[0] = W.pip.x + bw, W.pipBox[1] = W.pip.y + pipBarH;
-        W.pipBox[2] = W.pip.w - 2.0f * bw, W.pipBox[3] = W.pip.h - pipBarH - bw;
+        W.pipBox[2] = W.pip.w - 2.0f * bw, W.pipBox[3] = W.pip.h - pipBarH - bw - stripH;
         W.pipScreen[0] = inp.screenW, W.pipScreen[1] = inp.screenH;
         std::copy(W.pipBox, W.pipBox + 4, P.viewBox);
         std::copy(W.pipScreen, W.pipScreen + 2, P.viewBoxScreen);
@@ -1778,6 +2041,11 @@ void SatelliteSim::buildPhotoWindow(const UIInput &inp, UIRenderer &ui)
                                        .border = {.color = Style::borderColor, .width = CLAY_BORDER_ALL(Style::borderWidthPx)}})
         {
             text(prog, Pal::textDim, 11);
+            // (the histogram is the panel's only: here the rendering and the save buttons)
+            dispButtons("PhotoFullDisp");
+            text(saveText, saveColor, 11);
+            if (iconBtn("PhotoFullSave", 0, kIconSave, tx(Txt::BtnPhotoSavePng), tx(Txt::TipPhotoSavePng), canSave)) askSave("png");
+            if (iconBtn("PhotoFullSave", 1, kIconSave, tx(Txt::BtnPhotoSaveJpg), tx(Txt::TipPhotoSaveJpg), canSave)) askSave("jpg");
             if (uiButton(inp, ui, "PhotoFullBack", 0, tx(Txt::BtnPhotoBackToSkyEsc), tx(Txt::TipPhotoBackToSky), true))
                 acts.push_back([this]() { photoBackToSky(); });
             if (uiButton(inp, ui, "PhotoFullPanel", 0, tx(Txt::BtnPhotoInPanel), tx(Txt::TipPhotoInPanel)))

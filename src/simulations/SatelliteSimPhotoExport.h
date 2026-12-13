@@ -13,6 +13,10 @@
 #include <nlohmann/json.hpp>
 #include <vulkan/vulkan.h>
 
+namespace photo
+{
+struct Instrument;
+}
 namespace satphoto
 {
 struct SensorViewPC;
@@ -54,6 +58,79 @@ struct CameraSettings
     double batchBudgetMB = 4096.0; // the subs kept for the batch combine; past it only the running stack is made
 };
 
+// ── How the frame is shown (photo-mode.md "Display: as shot, auto, manual") ──────────────────────────────────────
+// Camera ("as shot"): the body's own JPEG: black = 0 e- above the pedestal, white = the raw clip level at the ISO in use
+// (white-balanced for daylight), the sRGB display transfer, no asinh: twice the light is twice the linear signal.
+// Auto: the auto stretch (asinh), its white never above the clip level. Manual: the levels below.
+enum class DisplayMode
+{
+    Camera = 0,
+    Auto = 1,
+    Manual = 2,
+};
+// The levels, on ONE axis for every rendering: x = an image's daylight-balanced electrons / the clip level (0 = no
+// signal, 1 = the sensor clips; a band's balanced value = its electrons x its daylight balance over the smallest band's).
+// A band b is shown from black + off[b] to white + off[b] (auto keeps its sky's colour by a black per band: off), then
+// through the curve, then the midtone: out = encoded^(1/gamma) (Photoshop's levels gamma, on the encoded value).
+struct DisplayLevels
+{
+    float black = 0.0f, white = 1.0f, gamma = 1.0f;
+    float off[3] = {0.0f, 0.0f, 0.0f};
+    bool asShotCurve = true; // the curve: true = sRGB display transfer (as shot), false = the asinh stretch
+};
+// The histogram's horizontal axis: h = asinh(kHistK x) / asinh(kHistK) of the levels' axis x (linear below x ~ 1e-3,
+// logarithmic above; h = 1 is the clip level). kHistBins bins over h in [0, 1]; x <= 0 counts in bin 0, x >= 1 in the last.
+constexpr int kHistBins = 256;
+constexpr double kHistK = 1000.0;
+double histAxis(double x);    // x -> h
+double histAxisInv(double h); // h -> x
+struct DisplayHistogram
+{
+    bool valid = false;
+    int bands = 0;                 // 1 (mono: counts[0]) or 3 (R, G, B)
+    uint64_t pixels = 0;           // the pixels counted (every pixel of a camera image; the Ideal view samples its target)
+    bool sampled = false;          // true: `pixels` is a sample of the image (the Ideal view's target)
+    std::vector<uint32_t> counts;  // bands x kHistBins
+    std::vector<uint32_t> maxBand; // kHistBins: each pixel's brightest band (what "at or below black" is counted on)
+    uint64_t clipped = 0;          // pixels with a band at or above the clip level
+    uint64_t clippedSamples = 0;   // band samples at or above it (= `sensor cam stats` saturated for a demosaiced-free image)
+    double clipE = 0.0;            // the clip level the axis is normalised to (electrons)
+    double wb[3] = {1.0, 1.0, 1.0}; // the bands' daylight balance over the smallest (x = e x wb / clipE)
+    int view = 0;                  // CameraView of the image
+    uint64_t serial = 0;           // the exposure it belongs to
+};
+// What the screen shows this frame (displayResolve), for the UI, the harness and a saved picture.
+struct DisplayShown
+{
+    DisplayMode mode = DisplayMode::Auto;
+    DisplayLevels levels;           // on the levels' axis (also for Camera / Auto: what they resolve to)
+    float blackE[3] = {0, 0, 0}, whiteE[3] = {1, 1, 1}; // per band, electrons
+    double clipE = 0.0;             // the clip level of the image shown (electrons; 0 = unknown)
+    bool camImage = false;          // the camera's image (raw / stack / ...), else the Ideal target
+    int view = 0;
+    int bands = 1;
+    double beta = 50.0;
+    bool linked = false;
+    double neutralClipE = 0.0;      // > 0: a clipped colour sample shows neutral (sensor_view.frag pc.clip)
+    uint64_t serial = 0;            // the exposure shown
+};
+// recordPhotoView's facts about the Ideal target and the instrument (the frame thread's view of PhotoState).
+struct DisplayInputs
+{
+    int bands = 1;
+    double wb[3] = {1.0, 1.0, 1.0}; // photo::daylightBalance of the instrument (any scale)
+    double idealClipE = 0.0;        // the clip level of the current setup (Camera::clipLevelFor), for the Ideal view
+    bool defaultCamera = false;     // the instrument has a base ISO (a camera body): its default rendering is Camera
+    double beta = 50.0;
+    bool linked = false;
+    uint64_t serial = 0;            // PhotoState::serial (the exposure shown)
+    const float *idealRgba = nullptr; // the target's CPU copy (RGBA float) when it is this exposure's, else null
+    int idealW = 0, idealH = 0;
+};
+// Writes the push constants' levels and curve for the rendering in use (after cameraViewOverride), and remembers what
+// is shown (Camera::shown). Frame thread, inside recordPhotoView.
+void displayResolve(SensorViewPC &pc, const DisplayInputs &in);
+
 struct CameraStatus
 {
     bool enabled = false;
@@ -80,6 +157,14 @@ struct CameraStatus
     uint64_t saturated = 0;
     double biasAdu = 0.0, gainEPerAdu = 1.0, readNoiseE = 0.0, darkEPerS = 0.0, fullWellE = 0.0;
     int streaksLast = 0, starsLast = 0;
+    // The clip level (electrons, calibrated: a raw sample at the ADU ceiling) of the last sub, mono included.
+    double clipE = 0.0;
+    // What has been saved of the frame shown (the exposure PhotoState::serial). A picture: savePicture; FITS: exportAll.
+    bool pictureSaved = false, fitsExported = false; // ... of the exposure shown now
+    std::string picturePath;                         // the last picture written (absolute), any exposure
+    std::string fitsFolder;                          // the last export's folder (absolute), any exposure
+    uint64_t pictureSerial = 0, fitsSerial = 0;      // the exposures they belong to
+    bool pictureBusy = false;                        // a savePicture job is queued or running
 };
 
 struct Camera
@@ -112,6 +197,28 @@ struct Camera
     nlohmann::json jobResult(uint64_t id); // once: the entry is dropped
     bool idle() const;                     // no sequence running and the worker has nothing queued
     CameraStatus status() const;
+
+    // ── The display (photo-mode.md "Display: as shot, auto, manual") ──
+    // Camera / Auto: that rendering. Manual: the levels as shown now become the manual levels (what was on screen stays).
+    void setDisplay(DisplayMode m);
+    DisplayMode display() const;    // the rendering in use (the instrument's default until one is chosen)
+    bool displayChosen() const;     // false: the instrument's default (Camera for a body with a base ISO, else Auto)
+    void displayDefault();          // back to the instrument's default
+    // Manual levels on the levels' axis (DisplayLevels); NaN = keep. Switches to Manual from what is shown.
+    void setLevels(double black, double white, double gamma);
+    DisplayLevels manualLevels() const;
+    void setManualLevels(const DisplayLevels &l); // (the settings file: as stored, the mode unchanged)
+    DisplayShown shown() const;     // what the screen showed last frame
+    DisplayHistogram histogram() const; // of the image shown (its exposure); valid = false until there is one
+    // The clip level (calibrated electrons of a raw sample at the ADU ceiling) for a setup: what Cam::clipE gives for
+    // its frames, mono included. bin = the binning, gainScale = CameraSettings::gainScale (ISO / base ISO).
+    static double clipLevelFor(const photo::Instrument &inst, int bin, double exposureS, double gainScale, double biasAdu = -1.0);
+    // Saves the image shown as the screen shows it (rendering + levels; full resolution, 8-bit sRGB) on the worker:
+    // fmt "png" | "jpg" (quality 92). path empty = <exportsDir>/<sim UTC stamp>_<instrument>_<view>.<fmt>. The Ideal view's
+    // pixels come from DisplayInputs::idealRgba (copied here). Returns a job id (0 = nothing shown); jobResult has
+    // `path`, `width`, `height`, `ms`.
+    uint64_t savePicture(const std::string &fmt, const std::string &path, const std::string &exportsDir, double simT,
+                         const std::string &instrumentId);
 };
 Camera &camera();
 

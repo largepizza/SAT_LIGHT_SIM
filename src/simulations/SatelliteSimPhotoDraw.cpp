@@ -943,6 +943,20 @@ void SatelliteSim::recordPhotoView(VkCommandBuffer cmd, VulkanContext &ctx)
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, P.viewPipe);
     VkDescriptorSet viewSet = P.viewDescSet;
     satphoto::cameraViewOverride(pc, viewSet, P.autoStretch); // the camera's raw frame / stack / rejected light instead
+    {
+        // The rendering (as shot / auto / manual) and the levels over what the two above wrote (photo-mode.md "Display").
+        satphoto::DisplayInputs di;
+        di.bands = P.bands();
+        if (di.bands == 3) photo::daylightBalance(P.cur(), di.wb);
+        di.idealClipE = satphoto::Camera::clipLevelFor(P.cur(), P.bin, P.exposureS, satphoto::camera().settings.gainScale,
+                                                       satphoto::camera().settings.biasAdu);
+        di.defaultCamera = P.cur().baseIso > 0;
+        di.beta = P.beta, di.linked = P.stretchLinked;
+        di.serial = P.serial;
+        if (P.cpuPx && P.cpuSerial == P.drawSerial && !P.exposing)
+            di.idealRgba = P.cpuPx, di.idealW = P.imgW, di.idealH = P.imgH;
+        satphoto::displayResolve(pc, di);
+    }
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, P.viewLayout, 0, 1, &viewSet, 0, nullptr);
     vkCmdPushConstants(cmd, P.viewLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
     vkCmdDraw(cmd, 3, 1, 0, 0);
