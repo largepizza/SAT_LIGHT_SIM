@@ -82,6 +82,13 @@ def views():
         # frame (the landscape lens' 104 deg field is wider than the 70 deg view: the bar is docked above the HUD).
         ("photo_frame", ["ui click TimePhotoModeBtn", "wait 6", "set photo.instrument widefield", "wait 4"],
          ["set photo.instrument landscape", "wait 2", "ui close photo"]),
+        # Its target lookup (2026-12-13, issue_20261213_014255): the popup open under the magnifier with a full list of
+        # hits ("orion": 8). The Instrument group is folded and the Target and pointing group opened first (a new window has it folded).
+        ("photo_target", ["ui click TimePhotoModeBtn", "wait 6", "ui click PhotoGrp:0", "wait 2", "ui click PhotoGrp:1", "wait 2",
+                          "ui click PhotoTargetBtn:0",
+                          "ui type orion", "wait 4"],
+         ["ui click PhotoTargetBtn:0", "wait 2", "ui click PhotoGrp:1", "wait 2", "ui click PhotoGrp:0",
+          "ui close photo"]),
         ("follow", [ISS, "follow", "wait 20"], ["follow off", "wait 5"]),
         # The opening's longest caption (beat 2, 15.2-22.8 s of caption time): the caption band (CineCaption) wraps
         # inside the window. Seeked to 17 s (full alpha from 16.0 s); `wait 30` is capped at 2 s. The opening moves

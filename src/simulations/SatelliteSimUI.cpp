@@ -690,6 +690,7 @@ void SatelliteSim::loadUiIcons(UIRenderer &ui)
             "assets/icons/ui/pixel--retrace.png",       // 52: kUiIconRetrace
             "assets/icons/ui/pixel--chevron-right.png", // 53: kUiIconChevronRight
             "assets/icons/ui/pixel--chevron-down.png",  // 54: kUiIconChevronDown
+            "assets/icons/ui/pixel--save.png",          // 55: save a picture (photo mode's frame panel, kIconSave there)
         };
         // The count comes from the list itself — the hand-maintained "bump this when you add an icon"
         // number used to be a silent way to drop the last icon of the array.

@@ -35,7 +35,7 @@ harness::Status SatelliteSim::harnessSensor(harness::Active &a)
         for (const photo::Instrument &I : P.instruments)
             arr.push_back({{"id", I.id}, {"name", I.name}, {"scale_arcsec_px", I.plateScaleArcsec()},
                            {"field_deg", {I.fieldDeg(I.widthPx), I.fieldDeg(I.heightPx)}}, {"area_m2", I.effectiveAreaM2()},
-                           {"f_ratio", I.focalRatio()}, {"sensor_px", {I.widthPx, I.heightPx}}, {"bands", I.bands.size()},
+                           {"f_ratio", I.focalRatio()}, {"f_stops", I.fStops()}, {"sensor_px", {I.widthPx, I.heightPx}}, {"bands", I.bands.size()},
                            {"mount", photo::mountName(I.mount)}, {"sub_exposure_s", I.subExposureS}});
         r["instruments"] = arr;
         if (!P.loadNote.empty()) r["note"] = P.loadNote;
@@ -47,6 +47,8 @@ harness::Status SatelliteSim::harnessSensor(harness::Active &a)
     if (sub == "psf") return P.harnessPsf(*this, a); // the pupil PSF: model, focus, mask, spider (SatelliteSimPhotoPsf.cpp)
     if (sub == "sky") return P.harnessSky(*this, a); // SatelliteSimPhotoSky.cpp
     if (sub == "nebula") return P.harnessNebula(*this, a); // the emission layers (SatelliteSimPhotoNebula.cpp)
+    if (sub == "target") return harnessPhotoTarget(a); // find / goto a deep-sky object or a body (SatelliteSimPhotoTargets.cpp)
+    if (sub == "meter") return P.harnessMeter(*this, a);   // the light meter and auto exposure (SatelliteSimPhotoMeter.cpp)
     if (sub == "use")
     {
         if (c.pos.size() >= 2)
@@ -121,6 +123,13 @@ harness::Status SatelliteSim::harnessSensor(harness::Active &a)
         if (c.has("sat")) P.setTrackSat((int)c.num("sat", -1));
         if (!P.trackingValid(*this)) return fail("sensor set: track=sat needs sat=<index> in the roster");
         if (c.has("t")) P.setExposure(c.num("t", 30.0));
+        if (c.has("fnum"))
+        {
+            // The lens's stop: f/N, or wide = wide open (camera lenses only: f_number_max in instruments.json).
+            std::string ferr;
+            const std::string fs = lowerP(c.str("fnum"));
+            if (!P.setFNumber(fs == "wide" || fs == "open" ? 0.0 : c.num("fnum", 0.0), &ferr)) return fail("sensor set: fnum: " + ferr);
+        }
         if (c.has("substep")) P.setSubStep(c.num("substep", 0.5));
         if (c.has("seeing")) P.setSeeing(c.num("seeing", 2.0));
         if (c.has("accum"))

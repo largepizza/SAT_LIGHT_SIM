@@ -878,6 +878,51 @@ What turns a finished exposure (noise-free electrons) into what a camera records
   1 s ISO 100): per-band 37.9, linked 79.3, neutral + linked 90.5, neutral per-band 47.2; dark sky (Sun -27, 10 s ISO
   800): 1.98 / 2.03 / 2.85. The twilight colour is in the daylight-balanced linear data: each band's own curve
   compresses it, linking keeps it, so linking is not the default.
+- **Display: as shot, auto, manual** (issue_20261213_014255, issue_20261213_004124; `satphoto::displayResolve`,
+  `Camera::setDisplay / setLevels / histogram / savePicture`, `sensor_view.frag` push constant `curve`; `SensorViewPC`
+  is 96 bytes). One setting, `photo.display`: `camera` ("As shot"), `auto`, `manual`; absent = the instrument's
+  default (camera for a body with `base_iso`, auto for the astronomy cameras). The auto stretch's brightness does not
+  depend on the exposure or the ISO, so a camera body used as a DSLR showed a 0.1 s ISO 50 night frame mid-grey
+  (shot 1: panel mean luminance 118.6 / 255) and read as a washed-out renderer.
+  - **Camera** = the body's own JPEG: black 0 e- above the pedestal, white = the raw clip level at the ISO in use
+    (`Camera::clipLevelFor` for the Ideal target, `Cam::clipLevel` for a camera image, mono included; each band's
+    white is the clip over its daylight balance relative to the smallest, so the Sun's colour clips white together),
+    then the screen's sRGB transfer, no asinh and no shoulder. Linear: 0.25 s -> 0.5 s gives 2.00 x (per band
+    1.999 / 2.003 / 2.003) in decoded panel pixels, ISO 100 -> 200 2.003 / 2.009 / 2.006 (shot 3, 125k unclipped px).
+  - **Auto** = the auto stretch as before, with one rule: its white never lies above the clip level of the image
+    shown (every band's span x one factor, so the colour holds). Before, `levelsOf` put white at 4 x the 99.9th
+    percentile, which on a frame 26 % clipped is ~4 x the clip: the clipped area (drawn neutral at the clip level)
+    sat at clip / white, grey 177 / 255 on shot 3. Now >= 250 in every channel (99.9 % of that area; the rest is its
+    smoothstep edge). A deep-sky frame (sct8, 30 s) is unchanged: mean |diff| 0.005 / 255.
+  - **Manual** = levels on ONE axis for every rendering: x = an image's daylight-balanced electrons / the clip level
+    (0 = no light, 1 = the sensor clips). A band b runs from black + off[b] to white + off[b] (off keeps auto's sky
+    colour when manual starts from auto), through the curve it started from (asinh or sRGB), then the midtone: a power
+    1 / gamma on the encoded value (Photoshop's levels gamma: black and white stay put, closed form for the handle).
+    Moving a handle starts manual from what was shown (the screen does not jump).
+  - **The screen value.** auto writes its stretch d as d^2.2 (the old approximate sRGB undo, kept: an exact decode
+    lifts the near-black noise of every auto frame, which this change was not to touch); camera writes the linear value and the swapchain encodes it exactly.
+    A saved picture writes what the screen shows (`displayPixel`, the shader's steps on the CPU).
+  - **Histogram** (`DisplayHistogram`, worker, every pixel of a camera image at full resolution, ~20 ms for 6 M px;
+    the Ideal target sampled to <= 250k px on the frame thread once per exposure): 256 bins on h = asinh(1000 x) /
+    asinh(1000) (linear below x ~ 1e-3, logarithmic above, 1 = the clip), per band, plus each pixel's brightest band
+    (for "at or below black") and the clipped count. Shot 3: 26.45 % of pixels have a band clipped; clipped band
+    samples 3,217,751 vs `sensor cam stats` saturated 3,217,547 (0.001 % of samples).
+  - **Saving a picture** (`savePicture`, worker): 8-bit sRGB PNG or JPG (stb, quality 92) of the image shown at its own
+    resolution, under `<user data>/exports/photo/<sim UTC>_<instrument>_<image>.png|jpg` (the FITS sequence folders
+    sit beside them). The Ideal view's CPU copy is memcpy'd in row blocks on the worker threads into unfilled memory
+    (frame gap 35.7 ms for 3000 x 2000; zero-filling it first made 52 ms). Worker time 0.15-0.3 s (PNG), JPG 0.16 s.
+    Downscaled to the panel the file differs from it by 0.04-0.6 / 255 (camera, Ideal, shot 3 auto); a noise-dominated
+    auto frame (shot 1, beta 500) differs by 3.75 / 255 because the panel averages electrons before the curve and the
+    file is curved per pixel. `CameraStatus` says whether the exposure shown was saved (`pictureSaved`,
+    `picturePath`) or exported as FITS (`fitsExported`, `fitsFolder`); the panel's title bar reads "Not saved" /
+    "Saved: <file>" (+ FITS) / "Exported as FITS", and goes back to "Not saved" on the next exposure.
+  - **The panel** (`PhotoPip`): title bar = progress, save state, Save PNG / Save JPG (`PhotoPipSave:0|1`, icon
+    `pixel--save.png`, atlas 55), Full screen (the maximize icon), X; under the image a strip (`PhotoPipStrip`) with
+    the histogram (`PhotoHist`, curves as UILines at the panel's zIndex 9: a lower one draws under the panel) and its
+    three handles (a press on the plot takes the nearest handle and drags it), the As shot / Auto / Manual buttons
+    (`PhotoDisp:0..2`) and the shares at black / clipped. The panel grows by the strip; the image keeps its shape.
+    The full-screen bar has the buttons and the save state but no histogram. The View group's auto stretch, levels
+    (electrons) and strength rows stay: with auto stretch off the fixed levels are what Auto shows.
 - **Why a twilight frame shows few satellites** (the same report, landscape 14 mm, 1 s, Sun -5): the truth list holds
   33,939 streaks, the brightest V 0.2-0.6 (Reflect Orbital, 187k e- in R over 24 px). Per pixel such a streak is ~5 %
   of the sky's light (sky ~20k e- per px); the Starmind swarm the eye shows (V 3-6) is 0.1-0.5 %. In the window's
@@ -953,6 +998,108 @@ Sun -15 degrees, time paused. Measured 2026-12-12 (30 checks, all pass):
 - Open: no dark / flat / bias calibration frames (the calibration uses the known pedestal and mean dark); no hot-pixel
   rejection; the registered stack has no coverage map (uncovered pixels take the running mean); no "star-aligned"
   measurement (registration is from the pointing only); amp glow, banding, non-linearity, cosmic rays; no UI window.
+
+### A camera lens's stop (`photo::Instrument::setFNumber`; 2026-12-13, issue_20261213_014255)
+
+- An instrument with `f_number_max` in `data/instruments.json` is a camera lens with an iris: `landscape` (14 mm,
+  f/1.8 to f/16, as a 14 mm f/1.8 full-frame lens closes) and `widefield` (135 mm, f/2 to f/22). Telescopes have none
+  and refuse a stop. The table's `aperture_mm` is wide open, the default: nothing changes until a stop is set.
+- `setFNumber(N)` sets `apertureMm = focal / N` (N <= wide open restores the table's aperture exactly; above the
+  smallest stop clamps). Everything reads the aperture through that one field, so the collecting area (stars, sky,
+  scene, lines), `psfSigmaPx`'s diffraction, the pupil PSF (its cache key holds the aperture; the iris polygon is
+  inscribed in the stopped circle), `limitPreview`, the FITS `APTDIA`, the window's aperture row and the meter all
+  follow. `PhotoState::setFNumber` also drops the stars' rate cache and rebuilds the PSF; the levels key holds the
+  aperture. The lens's own blur (`blur_fwhm_um`) stays as it is wide open (a real lens sharpens a little stopped down).
+- Measured (run c02f_gate): the same unclipped sky patch at f/1.8 and f/5.6 differs by 9.62 to 9.72 against
+  (5.6 / 1.7995)^2 = 9.68 (-0.6 .. +0.4 %; patches with streaks and cloud edges, where the PSF differs, to +1.3 %). The
+  pupil PSF's FWHM with the seeing at 0: `landscape` G 121.7" -> 185.5" (f/1.8 -> f/16), `widefield` G 9.66" ->
+  17.44" (f/2 -> f/16) and 22.17" (f/22); the diffraction term (FWHM^2 difference) is 1.04 to 1.08 x the Airy core's
+  1.029 lambda / D growth over the band's middle wavelength (the polychromatic core is a little wider than its
+  middle wavelength's, and Airy (x) Gaussian is not exactly quadrature). On `landscape`'s native 88"/px pixels the
+  star grows from 1.4 to 2.1 px FWHM at f/16; binned x4 (353"/px) it stays under a pixel, and only the sunstar shows it.
+
+### The light meter and auto exposure (`SatelliteSimPhotoMeter.cpp` / `.h`; 2026-12-13, issue_20261213_014255)
+
+- **What a reading is.** The light an exposure started now would collect, before noise, in electrons per pixel per
+  second: a scene render (`photoSceneBegin`, `PhotoMeter::settleFrames` = 8 frames + the read; the mean is settled by 8)
+  aimed at the target's field as the scene hook aims it (the middle of the target's 7 x 5 points, rolled to the
+  sensor's up, + 3 %), then sampled by direction at a grid of target pixels (96 along the long side) with the hook's
+  own conversion: rgb (u) x `skyElectronsPerPxSec(1.075, band)` x `sunFac[band]` x cos^3 of the field angle. So the
+  meter and the frame cannot disagree about the scene: at the twilight city of issue_20261213_004124 the raw frame
+  the meter's recommendation took read +0.009 EV against the meter's prediction (centre-weighted), at a dark site
+  (Mauna Kea, 10 UTC, `landscape` tracked) +0.005 EV, in daylight (noise-free electrons; the raw clips) -0.018 EV.
+- **In it**: the air, twilight, clouds, terrain, sea, the ground's city light (the render's glitter: the meter's render
+  hands none to the city points), aurora, the Moon's disc, the zodiacal light, and the Milky Way as ALL of its
+  starlight smoothed over the count table's 0.9-degree tiles (from the table's V components: all / diffuse =
+  1.2 (o3 + o5) / ((o4 + o5) + 0.2 (o3 + o5)), less the poles' share). The table's own diffuse share (the counts less
+  the stars the last exposure drew) left a Milky Way field +0.5 EV brighter in its frame than metered. Before any
+  exposure has built the table the render's panorama stands in (`from.starlight` = counts | panorama | off).
+  **Out**: stars, planets, satellites and the far city lights as points (a star does not move a camera's meter; the
+  integrated starlight does), the nebula layers and the H-alpha underlay (faint), the Sun's disc (no frame draws it:
+  the reading says `sun_in_field`). With no scene in the exposure (`scene=0`, `bg=0`, a set sky) or a render that
+  cannot start or draws nothing for 60 frames past its settle (the orbit render-scale latch, sky TAA held on), the
+  reading is the sky model at the boresight (`limitPreview`), `from.source` = model with the reason in `from.note`.
+- **The three reductions**: average (the frame's mean of the bands' mean per pixel), centre-weighted (0.75 x the middle
+  half x half + 0.25 x the frame), highlight (the 99th percentile of each pixel's brightest band).
+- **The target.** A camera body: mid-grey at 10 / 78 = 12.8 % of the raw clip level (`kMeterMidGrey`, the
+  saturation-based ISO speed of ISO 12232 with a reflected-light meter's K = 12.5: 2.96 EV of highlight headroom);
+  highlight mode: the 99th percentile at 80 % of the clip. An astronomy camera: the sky at 10 x the read noise squared
+  (sky-limited subs) unless the highlights pass 80 % first. The clip is `Cam::clipE`'s rule at the settings judged
+  ((ADU ceiling - pedestal) x gain - mean dark; `landscape` binned x2 at ISO 100: 377,100 e-). EV offset =
+  log2(level / target), + over; the compensation (thirds, -3 .. +3) moves the target.
+- **The program line** (camera body, `base_iso`). Dark side, wide open: base ISO and a longer shutter, on the third-stop
+  series (`shutterSpeeds()`), up to the limit (fixed tripod: 500 / focal length mm, at most 30 s; tracked: 30 s), then
+  the ISO in thirds to 6400, then a longer shutter to the hard cap (30 s fixed, 300 s tracked). Bright side, a lens with
+  an iris: (1) wide open down to 1/500 s (`kMeterStopDownS`); (2) stop down to f/8 (`kMeterSweetStop`): its diffraction
+  core (FWHM ~1.03 lambda N = 4.5 um) stays under the lens's own blur (8 um `landscape`, 6 um `widefield`), so the
+  stop costs no sharpness; (3) the shutter to 1/8000 s (`kShutterMechanicalS`); (4) the stop to its smallest
+  (diffraction now shows: 9 um at f/16); (5) the shutter to the electronic 1/32000 s. A shorter shutter costs a still
+  scene nothing (it only shortens a satellite's streak), which is why the shutter goes before the stop past f/8. The
+  stop is snapped to the lens's stops, then the shutter re-solved and snapped (the result is within 1/6 stop of the
+  target). **Average mode guards the highlights**: when mid-grey would clip more than 1 % of the frame
+  (`kMeterClipGuard`), the target comes down until the brightest 1 % sits at 98 % of the clip (`limit` "highlights";
+  the needle then reads against that target). The recommendation's `limit` says which bound held (shortest shutter,
+  iso ceiling, longest shutter, highlights, no light). Astronomy camera: the sub length only, at the stop as it is,
+  2 significant figures, 1/32000 s .. 3600 s.
+- **The stop and the rates.** A reading's rates are metered at the stop of the moment (`from.f_number`,
+  `readAreaM2`); the verdict and the program line scale them by the collecting area at any other stop (1 / N^2), so a
+  stop changed after a reading moves the needle without a new reading.
+- **The shutter.** Exposures run from 1/32000 s (`PhotoState::kMinExposureS`, every instrument; was 1 ms). Nothing in
+  the exposure path has a floor (one sub-step, the scene's still render, streaks a few pixels long); what limits it is
+  the sim clock: J2000 seconds in a double are 2.4e-7 s apart in 2041, so the exposure the frame gets is the nominal
+  to +-2.4e-7 s (0.8 % at 1/32000 s, 0.1 % at 1/4000 s), and that real duration is what `accumulated_s` and the FITS
+  `EXPTIME` report (1/4000 s: 0.000250101 s).
+- **Daylight.** `landscape` at base ISO in a sunlit cloud view with the Sun in the field (issue_20261213_014255's place,
+  19:00 UTC, az 200 alt 12) needed 1/17,500 s for mid-grey at f/1.8 (at the old 1 ms floor 41 % of the frame clipped).
+  With the stop: 1/1600 s at f/8, ISO 100 in both modes; average mode's guard holds (mid-grey alone clipped 2.0 %): 0.13 %
+  clipped, the mean 0.87 EV under mid-grey; centre-weighted +0.05 EV of mid-grey. The frame against the meter: -0.04 to
+  -0.05 EV. Away from the Sun (az 20): 1/500 s at f/6.3 (average, -0.18 EV, 0.07 % clipped) and f/7.1 (centre, +0.06 EV).
+- **Harness note.** `sensor point` in the same frame as `ui open photo` is followed over by the unlocked frame (its first
+  frame follows without comparing): `wait` a few frames or `set photo.frame_locked true` first.
+- **Cost** (RTX 3070 Ti, 1600 x 900, the photo window open): a reading takes 0.35 to 0.7 s of wall time (8 + 1 frames).
+  The meter's own CPU is 3 to 6 ms (the render's copy) + 1 to 2 ms (the grid); `photoSceneFinish` is 68 to 164 ms in the
+  reading's last frame (its drain waits on the two fine-air frames, then the float32 read-back). Frames: the idle
+  window's worst 44 / 49 ms against 130 ms with a reading every 4 s (day) and 107 ms every 0.5 s (twilight city). So a
+  reading is on request (a button, the shutter with auto on), not continuous: twice a second costs a 100+ ms frame
+  each time and pauses the clock for 8 frames of every 30. The eye's picture is held over the render (`eyeHoldRequest`,
+  as an exposure's). No GPU memory is the meter's: the render's target is the one exposures use (VMA 1731 MB before
+  and after a reading), the read-back's staging buffer is freed by `photoSceneFinish`. A cheaper reading needs the
+  scene render to read back without a drain (a copy in the frame's own commands, mapped frames later) and an option
+  to skip the fine-air frames.
+- **Interface.** `satphoto::meter()` (`SatelliteSimPhotoMeter.h`): `mode`, `evComp`, `autoExposure`, `continuousS`,
+  `settleFrames`; `request()`, `busy()`, `ready()`, `reading()` (a `MeterReading`: the rates, the verdict on the
+  settings as they are now, recomputed every frame, and the recommendation), `ageS()`, `apply()`, `shootAuto(subs,
+  gap, live)` (auto on: meter, apply, `camera().startSequence`; off: start at once), `json()`. Polled by
+  `PhotoState::meterPoll` at the top of `photoScenePoll` (it gives the frame back at once when an exposure starts, so
+  the exposure's own render begins that frame). `apply` sets `exposureS`, the stop (`PhotoState::setFNumber`) and the
+  ISO (the window's `iso` through its prefs patch, and `CameraSettings::gainScale`). For a UI: `shutterSpeeds()`,
+  `shutterLabel(t)` ("1/4000" below 0.3 s, "0.3 s" .. "8 s", "30 s"), `Instrument::fStops()`, `fStopLabel(N)`
+  ("f/1.8", "f/5.6", "f/11"). Settings: `photo.metering` (average | centre | highlight), `photo.ev_comp`,
+  `photo.auto_exposure`, `photo.f_number` (the current lens's stop). Harness: `sensor meter` (`hdoc.py "sensor meter"`; `check=1` reads the raw
+  frame back by the meter's weighting).
+- **Open.** At issue_20261213_014255 shot 1 (pre-dawn, low clouds lit by Tucson) the frame reads 0.36 to 0.49 EV under
+  the meter with the Milky Way off: 0.14 EV of it is the 8 settle frames against the exposure's 48 (`frames=48`), the
+  rest not found (the city points' hand-off is not it: `city=0` moved the frame 0.17 EV and the meter not at all).
 
 ### The photo mode window (`SatelliteSimPhotoWindow.cpp`, 2026-12-12)
 
@@ -1230,6 +1377,57 @@ Sun -15 degrees, time paused. Measured 2026-12-12 (30 checks, all pass):
   `ui_lowres.py --only photo` (views `photo`, docked, and `photo_frame`, the 135 mm field: under the frame at 1366 x 768
   and up, docked beside the window at 1024 x 768 and 1280 x 720 where the window covers the place under the frame):
   10 views, 0 failures.
+
+### Target lookup (`SatelliteSimPhotoTargets.cpp`, 2026-12-13, issue_20261213_014255)
+
+- **What it is.** The first row of the Pointing group: "Target <name or none>" and the magnifier
+  (PhotoTargetBtn:0). The magnifier opens the bottom bar's Look up panel. That is the user's design of 2026-12-02: an
+  entry box (PhotoTargetField) and a rightward arrow (PhotoTargetGo:0), where Enter or the arrow commits and a click
+  outside the panel drops the text and closes it (textEdit_.blurCancels). The window has the hits under the box,
+  live as the text changes (PhotoTargetHit:<i>, at most 8). Each hit shows its name, kind, magnitude and catalogue
+  size, and "alt N deg" or "below the horizon". The panel floats at zIndex 20, opaque (panelSolid at alpha 255; the
+  HUD panel's translucent black let the window's rows read through), under the magnifier and kept on screen. Its
+  footprint in the window is one call at the top of `grpPointing`, plus the `target` key at the ends of
+  applyPrefs / prefs.
+- **The index** (PhotoTargets::build) is made by the first search, never at start-up. It holds:
+  - the 3358 objects of dso_catalog.json (a nebula without V takes its `v_visual`, so M 42 has 4.0);
+  - the nebula fields of assets/dso/nebulae/manifest.json whose name no catalogue object carries (12 of 26). The
+    layer ids are not keys: "orion", "m16", "m8" would be exact names that outrank the objects;
+  - the 417 stars of the star catalogue with an IAU proper name.
+
+  Measured (RTX 3070 Ti machine, Release): 42-59 ms to build, 0.90 MB. Each search adds the bodies that move, as
+  the photo path sees them at the sim's time: the 6 planets (PlanetState::geoEci, as PlanetSource), the Moon
+  (topocentric: moonGeoEciAt minus the observer, as the satellites' light uses it), the Sun (sunDirEciAt), and the
+  comets in cometNow_ (headEnu through eci2enu).
+- **Search.** Keys are lower case, letters and digits only. "messier" / "caldwell" + digits read as m / c, and the
+  leading zeros of a number after a letter are dropped: "M 31" = "m31" = "M031", "ngc224" = "NGC 0224". Ranking: an
+  exact id or name, then the beginning of a name, then inside a name; brighter first within a rank (no magnitude
+  sorts last). Display names are the first proper name with the first designation, "Omega Centauri (NGC 5139)".
+- **Go-to** (PhotoTargets::gotoHit). A planet, the Moon and the Sun are resolved again at the moment of the go-to.
+  - The camera points in its tracking's own frame: a tripod gets az / alt, a tracking mount RA / Dec. Satellite-rate
+    tracking goes back to the mount's own, as lookHere.
+  - The frame locks through a `frame_locked` patch, photoPrefsLoad: applyPrefs re-marks the pointing, so followTick
+    holds it.
+  - The eye turns to the target (aimCameraAzEl), and the Target row shows its name until the pointing changes
+    (compared with what the go-to wrote).
+  - Refusals: a target at or below 0 deg altitude is not pointed at, and the panel says so in one line ("... is below
+    the horizon (alt -73 deg): the camera was not moved"); `force=1` points anyway, for the harness. A run that is
+    going holds the pointing, and the go-to says so.
+- **Harness.** `sensor target find|goto <text> [force=1]|state`. Note that `sensor` itself makes PhotoState: the
+  instrument table, nothing on the GPU.
+- **Checked (2026-12-13, RTX 3070 Ti, Release, user settings, Texas 30.83 N, 2040-12-08 03:00 UTC):**
+  - First hits, each at the catalogue's RA / Dec to 1e-5 deg: m31 / "M 31" / ngc224 / andromeda -> M 31; "omega cen"
+    -> NGC 5139; orion -> M 42, then Orion B, then the Orion field; jupiter -> Jupiter; moon -> Moon; m45 -> M 45.
+    A nonsense string, an empty one and spaces give 0 hits.
+  - `goto jupiter force=1`: RA / Dec equal the planet state's to 1e-6 deg, and the eye's `camera look sel` on
+    Jupiter agrees with the pointing's az / alt to 1e-5 deg. A tripod holds az / alt (M 45: 94.613 / 59.834 = RA / Dec
+    56.869 / 24.105), the sct8 RA / Dec, and the frame is locked after each go-to.
+  - The UI: Enter on m45 points; "jupiter" then a click outside leaves the pointing as it was, with the popup closed;
+    a click on Omega Cen (alt -73) leaves the pointing and keeps the popup open with the note.
+  - A 30 s sct8 exposure after `goto m31` has the brightest extended blob (8 x 8 block medians, half-maximum region)
+    at -0.01 % / +0.02 % of the frame's width / height from the centre.
+  - `ui_lowres.py` (view photo_target, "orion" typed) passes at the five sizes, after the hit names were made to wrap
+    (the 70-character Orion field name was cut by its clip), and photo_window.satcmd passes.
 
 ### The gate (`tools/harness/sensor_gate.py`)
 
@@ -1983,6 +2181,20 @@ command `sensorscene` (`hdoc.py sensorscene`).
   variant into an R32G32B32A32_SFLOAT image at the swapchain extent each frame; `photoSceneFinish` reads it back and
   restores everything. **The eye's picture is wrong for those frames** (physical gains, the sensor's camera).
   Alpha = the surface's distance in metres where the ray ends on terrain or sea, else -(cloud transmittance).
+- **Neither render-scale controller may lower the scale while a render runs** (issue_20261213_014255 shots 2-3).
+  `recordPhotoScene` draws only at `renderScaleNow` 1, and two controllers set the scale every frame:
+  - The orbit render scale latches on above 30 km of eye height and off below 25 km (`updateOrbitRenderScale`). While
+    latched it capped `renderScaleNow` at 0.8 whatever `photoSceneBegin` set `renderScale` to.
+  - The dynamic resolution can step `renderScale` down mid-render.
+
+  A render under either never drew a frame. After 48 + 240 frames the exposure gave up ("failed (the model background
+  instead)") and the frame was the flat `sensor_bg` model: sky in every direction, no horizon, ground or limb. That
+  model below the horizon passes the raw clip in B and was drawn as a neutral grey half-disc.
+
+  Now `refreshRenderScaleNow` ignores the latch while `photoSceneBusy()` (the latch itself is kept, so the eye returns
+  to 0.8 after the render), and `updateDynamicResolution` stands still while a render runs. Reproduced: climbing to
+  31 km and back to 29.2 / 27.6 km, then exposing at the reporter's pose, gave the reporter's own levels (white 286,677
+  / 2,618,304 e- against their 286,672 / 2,642,454).
 - **Interface** (`SatelliteSim.h`, one block): `PhotoSceneRequest {azDeg, altDeg, rollDeg, fieldWDeg, fieldHDeg,
   preGain (0 = auto), flags, settleFrames = 48}`; `bool photoSceneBegin(rq, err)`; `bool photoSceneBusy()`;
   `bool photoSceneFinish(err)`; `bool photoSceneResample(outW, outH, fieldWDeg, fieldHDeg, std::vector<float>& rgba)`
@@ -2152,7 +2364,32 @@ command `sensorscene` (`hdoc.py sensorscene`).
   (three bands, 3000 x 2000) on the GPU and the same in staging for three frames, twice when there are two parts.
 - **Limits that show in a frame.** The render is at the window's resolution: `landscape` binned is 2.9 target
   pixels per render pixel at 1280 x 720 (2.3 at 1600 x 900), `widefield` binned at the zenith 5.4, and a ridge line
-  is the render's aliased edge, bilinearly enlarged (steps a pixel or two high). Smooth light has no PSF. Below
+  is the render's aliased edge, bilinearly enlarged (steps a pixel or two high). Smooth light has no PSF.
+  **A Reflect site's column is the background model's term, not the beams' light** (issue_20261213_005916, 43.49 N
+  92.67 E, 4.3 km, Sun -11.8, `landscape` az 138 alt 7):
+  - The tap adds `beamSkyRatio` (the stars' limit model: 16 azimuth sectors x (0.25 / (sin el + 0.25))^2) as image
+    light. It makes a band about 36 degrees wide from the horizon to the top of the frame: 14.5 x the sky beside it at
+    25 degrees up (2.36e-6 against 1.6e-7 u), peak 1.85e-5 u at the base.
+  - The beams' own light (the light volume's air, ground and clouds: `cv2.beam.z`, display Suns with the per-site
+    compression) is not in the physical gain set, so the tap's / G leaves it at the eye's look value / G (G = 1e5 at
+    Sun -12).
+  - The eye's column at the same pose is a compact glow at its base (20 x its sky) with no excess 25 degrees up.
+  - Measured by attribution (`sensorscene render` at that pose):
+    - With `bg=0` the band is gone: 0.48 x the sky beside it at 25 degrees, base peak 2.7e-7 u.
+    - With `bg=0 g=1` the light volume shows its own structure: a fan of shafts converging on the site, base peak
+      1.85e-2 (the eye's linear 1.9e-2), 39 x the sky at 25 degrees.
+    - At the auto G of 1e5 that light is 1e-5 of its display value.
+  - Open: a physical beam light (uncompressed irradiance x G in the sensor's set, the march's air term included)
+    would replace the model term in the image.
+
+  **Nothing in the sensor path moves light sideways but these** (measured 2026-12-13, issue_20261213_014255):
+  - the pupil PSF on points: an isolated 246,000 e- star has 2.4 % of its light past 2 px, 1.5 % past 5 px and
+    1.35 % past 20 px (its halo);
+  - the bilinear enlargement of the render;
+  - the display's box average.
+
+  There is no blooming, charge spill, veiling glare or ghosting: `photo::simulateFrame` clamps each pixel at its full
+  well. Below
   about half a degree of field a cloud is the march's dither grain. A street-level city frame shows the layout's
   flat roofs as lit quadrilaterals. The Moon's disc saturates a long exposure (0.08 to 0.12 u); the Sun's is not
   drawn. Twilight frames follow measured twilight within 0.5 mag at the zenith (sky-bodies.md "Twilight").
@@ -2298,7 +2535,14 @@ command `sensorscene` (`hdoc.py sensorscene`).
   are drawn) and `SourceBatch::addSegment` (no caller). Gate rows: a tracked 60 s `sct8` frame with each provider alone
   (the sky provider, HYG with `deep=0`, two test stars at V 3 and 6) and `landscape` satellites alone, 20 s: the PSF
   budget's `threshold_scale` stays 1 in all four (wide 105 / 0 / 16 / 90, demoted 0). Not checked: that the rows would
-  have failed on the old code (the bug's frame was 300 s on M27).
+  have failed on the old code (the bug's frame was 300 s on M27). The city provider (`CitySource::emit`) passes the
+  batch's time for a light that stays put and the sub-step's `dt` per segment. The satellites' frame looks 35° up, but
+  its foot is 5.6° under the horizon over Tucson, so with `city=1` (the default since the far city lights) its row was
+  theirs: wide 37,910, scale 16, demoted 64. The row runs with `city=0` (wide 94, scale 1, 2026-12-13); the city alone
+  on that frame (scale 16, wide 37,880, demoted 0: 28,909 lights, 39,327 instances) is a note, not a row: thousands of
+  lamps 1-30 km off keep their wings above the floor for the whole exposure, so the scale there is the budget doing its
+  job. Drawn as one chord per batch instead of per sub-step, the
+  longer segments cost the extra stamps and the scale rose to 16384 (wide 450, demoted 2,431), so that stays undone.
 - **The reported limit is the PSF's, measured in exported FITS** (gate rows `limit`, `sct8` 30 s window, scene on,
   Milky Way from the counts; 8 test stars per magnitude at `maglim=-0.5 / 0 / +0.5`, the matched filter's template the
   star's own noise-free profile, the noisy sub from `sensor cam export`): with the Gaussian footprint (4 pi (sigma^2 +

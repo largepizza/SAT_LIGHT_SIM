@@ -171,6 +171,11 @@ const float kCityUpwellStrength = 0.004;
 const float kNightFloor         = 0.002;
 const float kDustCityK          = 1.0;     // dust's share of the fog's city glow (review 20)
 const float kCityCompressK      = 0.08;
+// The city's skyglow ABOVE a cloud (issue_20261213_013725): the upper hemisphere's mean radiance of sat_sky.frag's dome
+// in-scatter (accumCity x cityGlowTint x 0.758 x kNightGlowScale 2e-7 per m) over a sample at height h, for a city of
+// brightness cb under it: cb x H_R e^(-h / H_R) x 2.2 (the hemisphere's mean air path in scale heights, the glow's extent
+// ~60 km, the sky's own extinction: 2.1-2.3 from 2 to 6 km). 0.758 x 2e-7 x 7994 x 2.2.
+const float kCityDomeUp         = 2.67e-3;
 float cityBrightness(float lum) { float raw = max(0.0, lum - kNightFloor); return raw / (raw + kCityCompressK); }
 
 vec3 rayDirAt(vec2 texel, ivec2 size, float tanHalfFov, mat3 camToENU) {
@@ -1786,8 +1791,15 @@ void main()
                         float lC  = exp(-tDn) + cv2.ms.z * cv2DiffuseField(tDn, tUp, bH[bj], -dot(dir, up), cv2.ms.y, 1.0);
                         // In the city dome's colour (cloud.cityGlowTint, luminance 1: the place's lamp mix), where it was the
                         // night map's own hue (cr / lum): the lamps, their dome and the cloud bases they light agree (2026-12-12).
-                        nightS += cloud.cityGlowTint.rgb * cityBrightness(lum) * lC * cv2.grain.y
-                                * (1.0 - dayness) * kCityUpwellStrength * cloud.ambientGain;
+                        // + the dome's light from ABOVE (2026-12-13, issue_20261213_013725 "Does cloud skylight term include
+                        // skyglow"): the sky drawn round a night cloud is mostly this glow, and the ambient from above held only
+                        // the natural night sky, so a thick top over a city (the light from below spent in the column) was a dark
+                        // silhouette on its own glowing sky. As the sky light: half the sphere (0.5 x cv2.amb.y), through the
+                        // cloud above (ambVis), x the sample's ambient. x cloud.ambientGain: photo mode's physical render
+                        // (ambientGain 0) has the skyglow in its background model.
+                        nightS += cloud.cityGlowTint.rgb * cityBrightness(lum) * (1.0 - dayness) * cloud.ambientGain
+                                * (lC * cv2.grain.y * kCityUpwellStrength
+                                   + kCityDomeUp * exp(-p.h / H_R) * (0.5 * cv2.amb.y) * ambVis * f.ambient);
                     }
                 }
                 if (wantB) nightS += beamFinish(pW, p.h, dir, f, dayness, og, habRay, bE, bEf, bDir, bPh, odB, bH[bj], skipL || deepL);

@@ -272,7 +272,7 @@ void SatelliteSim::PhotoState::autoLevels()
 std::string SatelliteSim::PhotoState::levelsKey() const
 {
     char k[96];
-    std::snprintf(k, sizeof(k), "%d/%d/%d/%.6g", inst, mode, bin, exposureS);
+    std::snprintf(k, sizeof(k), "%d/%d/%d/%.6g/%.5g", inst, mode, bin, exposureS, cur().apertureMm);
     return k;
 }
 
@@ -333,7 +333,8 @@ nlohmann::json SatelliteSim::PhotoState::stateJson(SatelliteSim &sim) const
     j["instrument"] = {{"id", I.id}, {"name", I.name}, {"aperture_mm", I.apertureMm}, {"obstruction", I.obstruction},
                        {"focal_mm", I.focalMm}, {"throughput", I.throughput}, {"area_m2", I.effectiveAreaM2()},
                        {"sensor_px", {I.widthPx, I.heightPx}}, {"pixel_um", I.pixelUm}, {"bands", bn},
-                       {"mount", photo::mountName(I.mount)}, {"sub_exposure_s", I.subExposureS}, {"filter", I.filter}};
+                       {"mount", photo::mountName(I.mount)}, {"sub_exposure_s", I.subExposureS}, {"filter", I.filter},
+                       {"f_number", I.focalRatio()}, {"f_number_wide", I.fNumberWide()}, {"f_number_max", I.hasStop() ? I.fNumberMax : I.fNumberWide()}};
     j["target"] = {{"width", tw}, {"height", th}, {"mode", mode == 1 ? "binned" : "window"}, {"bin", bin},
                    {"window_dx", winDx}, {"window_dy", winDy}, {"scale_arcsec_px", I.plateScaleArcsec(bin)},
                    {"field_deg", {I.fieldDeg(tw, bin), I.fieldDeg(th, bin)}}, {"focal_px", focalPx()},
@@ -661,7 +662,19 @@ bool SatelliteSim::PhotoState::trackingValid(const SatelliteSim &sim) const
 {
     return !(tracking == 3 && (trackSat < 0 || (uint32_t)trackSat >= sim.activeSatCount));
 }
-void SatelliteSim::PhotoState::setExposure(double seconds) { exposureS = std::clamp(seconds, 1e-3, 86400.0); }
+void SatelliteSim::PhotoState::setExposure(double seconds) { exposureS = std::clamp(seconds, kMinExposureS, 86400.0); }
+bool SatelliteSim::PhotoState::setFNumber(double n, std::string *err)
+{
+    if (exposing)
+    {
+        if (err) *err = "an exposure is running";
+        return false;
+    }
+    if (!instruments[(size_t)inst].setFNumber(n, err)) return false;
+    starRateInst = -1; // the stars' rates follow the area
+    refreshPsf();      // the diffraction and the pupil
+    return true;
+}
 void SatelliteSim::PhotoState::setSubStep(double seconds) { subStepS = std::clamp(seconds, 1e-3, 3600.0); }
 void SatelliteSim::PhotoState::setSeeing(double fwhmArcsec) { seeing = std::clamp(fwhmArcsec, 0.0, 60.0); }
 

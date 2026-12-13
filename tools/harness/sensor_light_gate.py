@@ -20,7 +20,8 @@ on (the defaults), in two launches through run.py:
                light as signal (z: mean, std), the light / background / limit cards in the header; a fixed
                landscape frame (Bayer) with its pixel noise and the truth streak on its streak
   pushInst dt  a tracked (equatorial) sct8 frame with each provider alone (deep stars, the HYG fallback, test
-               stars, satellites on the landscape lens): psf.tiers.threshold_scale stays 1
+               stars, satellites with city=0 on the landscape lens): psf.tiers.threshold_scale stays 1; the far
+               city lights alone on the same frame are a note (their scale is the wide tier's budget at work)
 
     build/photo_venv/Scripts/python tools/harness/sensor_light_gate.py               # two launches, measure, print
     build/photo_venv/Scripts/python tools/harness/sensor_light_gate.py --run A --run2 B   # measure finished runs
@@ -73,8 +74,11 @@ def script_a():
     out += ["# pushinst", "sensor set t=60 stars=1 planets=0 sats=0", "sensor point ra=%.5f dec=%.5f roll=0" % FIELDS[1][1:],
             "sensor expose", "sensor sky deep=0", "sensor expose", "sensor sky deep=1", "sensor set stars=0",
             "sensor star here mag=3", "sensor star here mag=6", "sensor expose", "sensor star clear",
-            "sensor use landscape mode=binned", "sensor set track=equatorial t=20 stars=0 planets=0 sats=1",
-            "sensor point az=0 alt=35 roll=0", "sensor expose", "sensor off"]
+            "sensor use landscape mode=binned", "sensor set track=equatorial t=20 stars=0 planets=0 sats=1 city=0",
+            "sensor point az=0 alt=35 roll=0", "sensor expose",
+            # the far city lights alone (photo-mode.md "City lights as points"): the frame's foot is 5.6 deg under the
+            # horizon over Tucson, so with city=1 (the default) the satellites' row was theirs too (2026-12-13)
+            "sensor set sats=0 city=1", "sensor expose", "sensor set city=1", "sensor off"]
     return "\n".join(out) + "\n"
 
 
@@ -190,6 +194,15 @@ def measure_a(run, rows, notes):
         sc = tiers.get("threshold_scale")
         rows.append(("pushInst dt, tracked 60 s, alone: %s; threshold scale (wide %s, demoted %s)" % (name, tiers.get("wide"), tiers.get("demoted")),
                      sc if sc is not None else -1, "1", sc == 1 or sc == 1.0, ""))
+    # The far city lights alone: a note, not a row. Thousands of lamps 1-30 km off at the frame's foot have wings above
+    # the floor for the whole exposure (rho = the exposure's light, dt right), so the wide tier's budget, not a wrong
+    # dt, is what raises the threshold here (2026-12-13: scale 16, wide 37,880, demoted 0, with the lights per sub-step;
+    # queued as one chord per batch instead, the longer segments cost more stamps and it rose to 16384).
+    s = ex[12] if len(ex) > 12 else {}
+    tiers = dig(s, "psf.tiers", {}) or {}
+    notes.append("pushInst, far city lights alone (landscape, equatorial): threshold scale %s, wide %s, core %s, demoted %s, far %s; city %s lights, "
+                 "%s instances, brightest V %s" % (tiers.get("threshold_scale"), tiers.get("wide"), tiers.get("core"), tiers.get("demoted"),
+                                                    tiers.get("far"), dig(s, "city.lights"), dig(s, "city.instances"), dig(s, "city.brightest_mag")))
 
 
 def calib(path):

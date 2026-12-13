@@ -28,6 +28,7 @@
 #include <condition_variable>
 #include <deque>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <thread>
 
@@ -395,6 +396,108 @@ nlohmann::json rectStats(const float *p, int W, int H, int x, int y, int w, int 
     return {{"n", n}, {"mean", mean}, {"var", var}, {"min", n ? mn : 0.0}, {"max", n ? mx : 0.0}, {"sum", sum}};
 }
 
+// ── The display's arithmetic on the CPU (sensor_view.frag's, for a saved picture) ─────────────────────────────────
+double srgbEnc(double l)
+{
+    l = std::clamp(l, 0.0, 1.0);
+    return l < 0.0031308 ? 12.92 * l : 1.055 * std::pow(l, 1.0 / 2.4) - 0.055;
+}
+double srgbDec(double e)
+{
+    e = std::clamp(e, 0.0, 1.0);
+    return e < 0.04045 ? e / 12.92 : std::pow((e + 0.055) / 1.055, 2.4);
+}
+// One pixel as the screen shows it, 8-bit sRGB: e = its electrons per band (bands 1: e[0]), wc = its clipped weight
+// (clipWeight; 0 without a neutral clip level). The same steps as sensor_view.frag, then the screen's sRGB encode.
+void displayPixel(const DisplayShown &d, const double e[3], double wc, uint8_t out[3])
+{
+    double v[3];
+    double cL = 0.0;
+    if (wc > 0.0)
+        for (int b = 0; b < 3; ++b) cL = std::max(cL, (d.neutralClipE - d.blackE[b]) / std::max((double)d.whiteE[b] - d.blackE[b], 1e-12));
+    for (int b = 0; b < 3; ++b)
+    {
+        const int s = d.bands == 3 ? b : 0;
+        v[b] = (1.0 - wc) * (e[s] - d.blackE[s]) / std::max((double)d.whiteE[s] - d.blackE[s], 1e-12) + wc * cL;
+        v[b] = std::max(v[b], 0.0);
+    }
+    double lin[3];
+    if (d.levels.asShotCurve)
+        for (int b = 0; b < 3; ++b) lin[b] = std::clamp(v[b], 0.0, 1.0);
+    else
+    {
+        displayStretch(v, d.beta, d.linked);
+        for (int b = 0; b < 3; ++b) lin[b] = std::pow(std::clamp(v[b], 0.0, 1.0), 2.2);
+    }
+    const double gi = 1.0 / std::max((double)d.levels.gamma, 1e-3);
+    for (int b = 0; b < 3; ++b)
+    {
+        double enc = srgbEnc(lin[b]);
+        if (std::abs(gi - 1.0) > 1e-4) enc = std::pow(enc, gi);
+        out[b] = (uint8_t)std::lround(255.0 * std::clamp(enc, 0.0, 1.0));
+    }
+}
+// The bands' daylight balance over the smallest (the levels' axis: x = e x wbN / clip). Mono: 1.
+void balanceNorm(const double wb[3], int bands, double out[3])
+{
+    double m = 1e300;
+    for (int b = 0; b < bands; ++b) m = std::min(m, wb[b] > 0.0 ? wb[b] : 1e300);
+    for (int b = 0; b < 3; ++b) out[b] = (bands == 3 && m < 1e300 && wb[b] > 0.0) ? wb[b] / m : 1.0;
+}
+int histBin(double x)
+{
+    if (!(x > 0.0)) return 0;
+    return std::clamp((int)(histAxis(x) * kHistBins), 0, kHistBins - 1);
+}
+// The histogram of planar electrons (w x h, every `step`-th pixel), on the levels' axis.
+void histogramOf(const float *p, size_t n, size_t stride, int planes, size_t step, double clipE, const double wbN[3], int threads,
+                 DisplayHistogram &H)
+{
+    H.bands = planes;
+    H.clipE = clipE;
+    for (int b = 0; b < 3; ++b) H.wb[b] = wbN[b];
+    H.counts.assign((size_t)planes * kHistBins, 0u);
+    H.maxBand.assign(kHistBins, 0u);
+    H.clipped = 0;
+    H.clippedSamples = 0;
+    H.pixels = 0;
+    const size_t m = (n + step - 1) / step;
+    const double inv = clipE > 0.0 ? 1.0 / clipE : 0.0;
+    const double clipAt = clipE * (1.0 - 1e-6);
+    std::mutex hm;
+    const int chunks = std::max(1, threads) * 8;
+    parallelRows(chunks, threads, [&](int r0, int r1) {
+        const size_t i0 = m * (size_t)r0 / (size_t)chunks, i1 = m * (size_t)r1 / (size_t)chunks;
+        std::vector<uint32_t> c((size_t)planes * kHistBins, 0u), mx(kHistBins, 0u);
+        uint64_t clipped = 0, px = 0, clippedS = 0;
+        for (size_t k = i0; k < i1; ++k)
+        {
+            const size_t i = k * step;
+            double xm = -1e300, em = -1e300;
+            bool ok = true;
+            for (int b = 0; b < planes; ++b) ok = ok && std::isfinite(p[(size_t)b * stride + i]);
+            if (!ok) continue;
+            for (int b = 0; b < planes; ++b)
+            {
+                const double e = p[(size_t)b * stride + i];
+                const double x = e * wbN[b] * inv;
+                ++c[(size_t)b * kHistBins + (size_t)histBin(x)];
+                xm = std::max(xm, x), em = std::max(em, e);
+                if (clipE > 0.0 && e >= clipAt) ++clippedS;
+            }
+            ++mx[(size_t)histBin(xm)];
+            ++px;
+            if (clipE > 0.0 && em >= clipAt) ++clipped;
+        }
+        std::lock_guard<std::mutex> lk(hm);
+        for (size_t q = 0; q < c.size(); ++q) H.counts[q] += c[q];
+        for (size_t q = 0; q < mx.size(); ++q) H.maxBand[q] += mx[q];
+        H.clipped += clipped, H.pixels += px, H.clippedSamples += clippedS;
+    });
+    H.sampled = step > 1;
+    H.valid = true;
+}
+
 struct Job
 {
     enum Kind
@@ -406,7 +509,8 @@ struct Job
         Display,
         Stats,
         Png,
-        Bench
+        Bench,
+        Picture
     } kind = Frame;
     uint64_t id = 0;
     std::vector<float> electrons;
@@ -417,6 +521,8 @@ struct Job
     int what = 0, x = 0, y = 0, w = 0, h = 0;
     double black = kNaN, white = kNaN, beta = 50.0;
     bool linked = false;
+    DisplayShown disp; // Picture: the rendering and levels as shown
+    std::unique_ptr<float[]> rgba; // Picture of the Ideal view: its target's CPU copy, RGBA, w x h (not zero-filled first)
 };
 
 struct Cam
@@ -456,6 +562,18 @@ struct Cam
     float gpuBlack[3] = {0, 0, 0}, gpuWhite[3] = {1, 1, 1};
     float gpuClipE = 0.0f; // > 0: the image's alpha is the clipped weight (buildDisplay)
     uint64_t uploadedSerial = 0;
+    // The display (photo-mode.md "Display: as shot, auto, manual"): the rendering, the manual levels, what was shown
+    // last frame, the uploaded image's clip level and histogram, the Ideal view's histogram (sampled on this thread).
+    DisplayMode dispMode = DisplayMode::Auto;
+    bool dispChosen = false;
+    DisplayLevels manual;
+    DisplayShown shownNow;
+    double gpuClipLevel = 0.0;
+    DisplayHistogram gpuHist, idealHist;
+    double idealHistClip = -1.0;
+    const float *idealPx = nullptr; // DisplayInputs::idealRgba of the last frame (its exposure: shownNow.serial)
+    int idealW = 0, idealH = 0, idealBands = 1;
+    std::atomic<int> picturesPending{0};
 
     // ── Shared (mu) ──
     mutable std::mutex mu;
@@ -470,6 +588,8 @@ struct Cam
     int dispW = 0, dispH = 0, dispBands = 1, dispSrc = 0;
     float dispBlack[3] = {0, 0, 0}, dispWhite[3] = {1, 1, 1};
     float dispClipE = 0.0f;
+    double dispClipLevel = 0.0;
+    DisplayHistogram dispHist;
     uint64_t dispSerial = 0;
     std::thread th;
 
@@ -525,6 +645,8 @@ struct Cam
     void buildDisplay();
     bool source(int what, const float *&p, int &planes) const;
     double clipE(int what) const;
+    double clipLevel() const;
+    void runPicture(const Job &j, nlohmann::json &res);
     bool writeFile(const std::string &name, const photo::FitsImageView &v, const photo::FitsHeader &h);
     void fail(const std::string &m)
     {
@@ -591,7 +713,13 @@ bool Cam::source(int what, const float *&p, int &planes) const
 // "Highlights": a raw converter's clip, not the hue of the bands that did not clip).
 double Cam::clipE(int what) const
 {
-    if (S.planes != 3 || S.metas.empty() || what == 3 || what == 5) return 0.0;
+    if (S.planes != 3 || what == 3 || what == 5) return 0.0;
+    return clipLevel();
+}
+// The same for any sensor (mono included): the levels' axis and the as-shot white (photo-mode.md "Display").
+double Cam::clipLevel() const
+{
+    if (S.metas.empty()) return 0.0;
     const FrameMeta &m = S.metas.back();
     const photo::SensorParams &sp = m.sp;
     const double ceil = std::min((double)((1u << sp.bitDepth) - 1u), std::floor(sp.biasAdu + sp.fullWellE / sp.gainEPerAdu + 0.5));
@@ -711,6 +839,7 @@ void Cam::runFrame(Job &j)
         st.biasAdu = m.sp.biasAdu, st.gainEPerAdu = m.sp.gainEPerAdu, st.readNoiseE = m.sp.readNoiseE;
         st.darkEPerS = m.sp.darkEPerS, st.fullWellE = m.sp.fullWellE;
         st.streaksLast = (int)m.streaks.size(), st.starsLast = (int)m.stars.size();
+        st.clipE = clipLevel();
     }
     buildDisplay();
 }
@@ -900,10 +1029,22 @@ void Cam::buildDisplay()
         const float span = std::max({wh[0] - bl[0], planes == 3 ? wh[1] - bl[1] : 0.0f, planes == 3 ? wh[2] - bl[2] : 0.0f});
         for (int b = 0; b < planes; ++b) wh[b] = bl[b] + span;
     }
+    // The histogram of the whole image (full resolution) on the levels' axis (photo-mode.md "Display").
+    DisplayHistogram H;
+    {
+        double wb[3] = {1.0, 1.0, 1.0}, wbN[3];
+        if (planes == 3 && S.haveRef) photo::daylightBalance(S.ref.inst, wb);
+        balanceNorm(wb, planes, wbN);
+        histogramOf(p, n, n, planes, 1, clipLevel(), wbN, workerThreads(), H);
+        H.view = what;
+        H.serial = S.metas.empty() ? 0 : S.metas.back().serial;
+    }
     std::lock_guard<std::mutex> lk(mu);
     disp = cE > 0.0 ? std::move(clipOut) : std::move(out); // (the levels are the plain image's)
     dispW = dw, dispH = dh, dispBands = planes, dispSrc = what;
     dispClipE = (float)cE;
+    dispClipLevel = clipLevel();
+    dispHist = std::move(H);
     for (int b = 0; b < 3; ++b) dispBlack[b] = bl[b], dispWhite[b] = wh[b];
     ++dispSerial;
 }
@@ -926,11 +1067,21 @@ void Cam::run(Job &j, nlohmann::json &res)
         st.folder = S.folder;
         st.batchKept = S.keepSubs;
         st.lastError = old.lastError;
+        st.picturePath = old.picturePath, st.pictureSerial = old.pictureSerial; // (a new session is not a new save state:
+        st.fitsFolder = old.fitsFolder, st.fitsSerial = old.fitsSerial;         //  the exposure serial says whose they are)
         break;
     }
     case Job::Frame: runFrame(j); break;
     case Job::Combine: runCombine(j); break;
-    case Job::Export: runExport(res); break;
+    case Job::Export:
+        runExport(res);
+        if (!res.contains("error"))
+        {
+            std::lock_guard<std::mutex> lk(mu);
+            st.fitsFolder = S.folder, st.fitsSerial = j.m.serial;
+        }
+        break;
+    case Job::Picture: runPicture(j, res); break;
     case Job::Display: buildDisplay(); break;
     case Job::Stats: {
         const float *p = nullptr;
@@ -1051,6 +1202,92 @@ void Cam::run(Job &j, nlohmann::json &res)
     }
 }
 
+// A picture of the image shown, as shown (savePicture): full resolution, 8-bit sRGB, PNG or JPG.
+void Cam::runPicture(const Job &j, nlohmann::json &res)
+{
+    struct Done
+    {
+        Cam &c;
+        ~Done() { --c.picturesPending; }
+    } done{*this};
+    const auto t = Clock::now();
+    const DisplayShown &d = j.disp;
+    const float *p = nullptr;
+    int planes = 1, W = 0, H = 0;
+    double cE = 0.0;
+    if (d.camImage)
+    {
+        if (!source(d.view, p, planes))
+        {
+            res["error"] = std::string("no ") + viewName(d.view) + " image yet";
+            return;
+        }
+        W = S.w, H = S.h;
+        cE = d.neutralClipE;
+    }
+    else
+    {
+        p = j.rgba.get();
+        planes = j.what, W = j.w, H = j.h;
+        if (!p || W <= 0 || H <= 0)
+        {
+            res["error"] = "no image to save";
+            return;
+        }
+    }
+    const size_t n = (size_t)W * H;
+    std::vector<uint8_t> out(n * 3);
+    // (Row 0 is the top of the screen for both images: sensor_view.frag samples texel row 0 at the rect's top.)
+    parallelRows(H, workerThreads(), [&](int y0, int y1) {
+        for (int y = y0; y < y1; ++y)
+        {
+            for (int x = 0; x < W; ++x)
+            {
+                const size_t i = (size_t)y * W + x;
+                double e[3] = {0, 0, 0}, mx = -1e300;
+                // (a camera image is planar; the Ideal target's copy is RGBA)
+                for (int b = 0; b < planes; ++b) e[b] = d.camImage ? p[(size_t)b * n + i] : p[i * 4 + (size_t)b], mx = std::max(mx, e[b]);
+                displayPixel(d, e, clipWeight(mx, cE), &out[((size_t)y * W + x) * 3]);
+            }
+        }
+    });
+    std::error_code ec;
+    std::filesystem::create_directories(std::filesystem::path(j.path).parent_path(), ec);
+    const bool jpg = j.path.size() > 4 && (lowerP(j.path.substr(j.path.size() - 4)) == ".jpg" || lowerP(j.path.substr(j.path.size() - 5)) == ".jpeg");
+    stbi_write_png_compression_level = 4;
+    const bool ok = jpg ? stbi_write_jpg(j.path.c_str(), W, H, 3, out.data(), 92) != 0
+                        : stbi_write_png(j.path.c_str(), W, H, 3, out.data(), W * 3) != 0;
+    if (!ok)
+    {
+        res["error"] = "cannot write " + j.path;
+        return;
+    }
+    res["path"] = j.path;
+    res["width"] = W, res["height"] = H;
+    res["format"] = jpg ? "jpg" : "png";
+    res["ms"] = msSince(t);
+    std::lock_guard<std::mutex> lk(mu);
+    st.picturePath = j.path;
+    st.pictureSerial = j.m.serial;
+}
+
+const char *displayName(DisplayMode m) { return m == DisplayMode::Camera ? "camera" : (m == DisplayMode::Manual ? "manual" : "auto"); }
+
+nlohmann::json shownJson(const DisplayShown &d, bool chosen)
+{
+    return {{"mode", displayName(d.mode)},
+            {"chosen", chosen},
+            {"levels", {{"black", d.levels.black}, {"white", d.levels.white}, {"mid", d.levels.gamma},
+                        {"off", {d.levels.off[0], d.levels.off[1], d.levels.off[2]}}, {"curve", d.levels.asShotCurve ? "srgb" : "asinh"}}},
+            {"black_e", {d.blackE[0], d.blackE[1], d.blackE[2]}},
+            {"white_e", {d.whiteE[0], d.whiteE[1], d.whiteE[2]}},
+            {"clip_e", d.clipE},
+            {"image", d.camImage ? viewName(d.view) : "electrons"},
+            {"bands", d.bands},
+            {"beta", d.levels.asShotCurve ? 0.0 : d.beta},
+            {"serial", d.serial}};
+}
+
 nlohmann::json statusJson(const CameraStatus &s, const Cam &C)
 {
     return {{"enabled", s.enabled},
@@ -1073,7 +1310,11 @@ nlohmann::json statusJson(const CameraStatus &s, const Cam &C)
                                  {"upload_max", s.uploadMaxMs}, {"frame_gap_max", C.frameGapMaxMs}}},
             {"raw", {{"width", s.width}, {"height", s.height}, {"planes", s.planes}, {"bit_depth", s.bitDepth}, {"bayer", s.bayer},
                      {"saturated", s.saturated}, {"bias_adu", s.biasAdu}, {"gain_e_per_adu", s.gainEPerAdu}, {"read_noise_e", s.readNoiseE},
-                     {"dark_e_per_s", s.darkEPerS}, {"full_well_e", s.fullWellE}, {"streaks", s.streaksLast}, {"stars", s.starsLast}}}};
+                     {"dark_e_per_s", s.darkEPerS}, {"full_well_e", s.fullWellE}, {"streaks", s.streaksLast}, {"stars", s.starsLast},
+                     {"clip_e", s.clipE}}},
+            {"display", shownJson(C.shownNow, C.dispChosen)},
+            {"saved", {{"picture", s.pictureSaved}, {"fits", s.fitsExported}, {"picture_path", s.picturePath},
+                       {"fits_folder", s.fitsFolder}, {"busy", s.pictureBusy}}}};
 }
 } // namespace
 
@@ -1118,6 +1359,7 @@ uint64_t Camera::exportAll()
 {
     Job j;
     j.kind = Job::Export;
+    j.m.serial = cam().shownNow.serial; // (the status says the frame shown was exported)
     return cam().post(std::move(j), true);
 }
 uint64_t Camera::requestStats(CameraView what, int x, int y, int w, int h)
@@ -1181,6 +1423,10 @@ CameraStatus Camera::status() const
     s.subExposureS = C.seq.sub, s.gapS = C.seq.gap, s.live = C.seq.live;
     s.deliverMs = C.deliverMs, s.deliverMaxMs = C.deliverMaxMs, s.uploadMs = C.uploadMs, s.uploadMaxMs = C.uploadMaxMs;
     if (s.folder.empty()) s.folder = C.folder;
+    const uint64_t shownSerial = C.shownNow.serial;
+    s.pictureSaved = !s.picturePath.empty() && shownSerial != 0 && s.pictureSerial == shownSerial;
+    s.fitsExported = !s.fitsFolder.empty() && shownSerial != 0 && s.fitsSerial == shownSerial;
+    s.pictureBusy = C.picturesPending.load() > 0;
     return s;
 }
 
@@ -1253,6 +1499,207 @@ void satphoto::cameraRefreshDisplay()
     if (v != 0) camera().setView((CameraView)v);
 }
 
+// ── The display: as shot, auto, manual (photo-mode.md "Display: as shot, auto, manual") ───────────────────────────
+double satphoto::histAxis(double x) { return x <= 0.0 ? 0.0 : std::asinh(kHistK * x) / std::asinh(kHistK); }
+double satphoto::histAxisInv(double h) { return h <= 0.0 ? 0.0 : std::sinh(h * std::asinh(kHistK)) / kHistK; }
+
+void satphoto::displayResolve(SensorViewPC &pc, const DisplayInputs &in)
+{
+    Cam &C = cam();
+    const int v = C.viewSrc.load();
+    // The camera's image is shown when cameraViewOverride swapped it in (the same test), else the Ideal target.
+    const bool camImg = v != 0 && C.descSet != VK_NULL_HANDLE && C.gpuSrc == v && C.gpuW > 0;
+    const int bands = camImg ? C.gpuBands : in.bands;
+    const double clip = camImg ? C.gpuClipLevel : in.idealClipE;
+    const DisplayMode mode = C.dispChosen ? C.dispMode : (in.defaultCamera ? DisplayMode::Camera : DisplayMode::Auto);
+    double wbN[3];
+    balanceNorm(in.wb, bands, wbN);
+    // The auto levels as recordPhotoView / cameraViewOverride wrote them.
+    double bl[3], wh[3];
+    for (int b = 0; b < 3; ++b) bl[b] = pc.black[b], wh[b] = pc.black[b] + 1.0 / std::max((double)pc.scale[b], 1e-30);
+    double unit = clip;
+    if (!(unit > 0.0))
+    {
+        unit = 0.0;
+        for (int b = 0; b < bands; ++b) unit = std::max(unit, wh[b] * wbN[b]);
+        if (!(unit > 0.0)) unit = 1.0;
+    }
+    DisplayShown d;
+    d.mode = mode;
+    d.camImage = camImg, d.view = v, d.bands = bands, d.clipE = clip, d.serial = in.serial;
+    d.beta = in.beta, d.linked = in.linked;
+    d.neutralClipE = pc.clip.y > 0.5f ? pc.clip.x : 0.0;
+    if (mode == DisplayMode::Camera)
+    {
+        // As shot: 0 e- black, the clip level white (each band's white-balanced share of it), no asinh.
+        for (int b = 0; b < 3; ++b) bl[b] = 0.0, wh[b] = unit / wbN[b];
+        d.levels.asShotCurve = true;
+    }
+    else if (mode == DisplayMode::Auto)
+    {
+        // Auto: an auto white never lies above the clip level (one factor on every band's span keeps the colour): a
+        // clipped highlight is white, not clip / white of the way up (issue_20261213_014255 shot 3).
+        if (clip > 0.0)
+        {
+            double k = 1.0;
+            for (int b = 0; b < bands; ++b) k = std::min(k, (clip - bl[b]) / std::max(wh[b] - bl[b], 1e-30));
+            if (k < 1.0)
+            {
+                k = std::max(k, 1e-4);
+                for (int b = 0; b < 3; ++b) wh[b] = bl[b] + k * (wh[b] - bl[b]);
+            }
+        }
+        d.levels.asShotCurve = false;
+    }
+    else
+    {
+        const DisplayLevels &L = C.manual;
+        for (int b = 0; b < 3; ++b)
+        {
+            const float o = L.off[bands == 3 ? b : 0];
+            bl[b] = (L.black + o) * unit / wbN[b];
+            wh[b] = (std::max(L.white, L.black + 1e-6f) + o) * unit / wbN[b];
+        }
+        d.levels.asShotCurve = L.asShotCurve;
+        d.levels.gamma = L.gamma;
+    }
+    // The levels shown, on the axis: black = the bands' mean black, off = each band's from it, white = the mean white.
+    {
+        double sb = 0.0, sw = 0.0, bx[3];
+        for (int b = 0; b < bands; ++b) bx[b] = bl[b] * wbN[b] / unit, sb += bx[b], sw += wh[b] * wbN[b] / unit;
+        d.levels.black = (float)(sb / bands);
+        d.levels.white = (float)(sw / bands);
+        for (int b = 0; b < 3; ++b) d.levels.off[b] = b < bands ? (float)(bx[b] - sb / bands) : 0.0f;
+        if (mode == DisplayMode::Manual) d.levels.black = C.manual.black, d.levels.white = C.manual.white;
+    }
+    for (int b = 0; b < 3; ++b)
+    {
+        d.blackE[b] = (float)bl[b], d.whiteE[b] = (float)wh[b];
+        pc.black[b] = (float)bl[b];
+        pc.scale[b] = (float)(1.0 / std::max(wh[b] - bl[b], 1e-12));
+    }
+    pc.scale.a = d.levels.asShotCurve ? 0.0f : (float)in.beta;
+    pc.curve = glm::vec4(d.levels.asShotCurve ? 1.0f : 0.0f, 1.0f / std::max(d.levels.gamma, 1e-3f), 0.0f, 0.0f);
+    C.shownNow = d;
+    // The Ideal view's histogram: its target sampled (<= 250k pixels) once per exposure, on this thread.
+    C.idealPx = in.idealRgba, C.idealW = in.idealW, C.idealH = in.idealH, C.idealBands = in.bands;
+    if (!camImg && in.idealRgba && in.idealW > 0 && (C.idealHist.serial != in.serial || !C.idealHist.valid || C.idealHistClip != clip))
+    {
+        const size_t n = (size_t)in.idealW * in.idealH;
+        const size_t step = std::max<size_t>(1, n / 250000);
+        // RGBA interleaved: the planes are 1 apart, the pixels 4 (histogramOf's planar indexing with stride 1, n x 4).
+        DisplayHistogram H;
+        std::vector<float> planar(((n + step - 1) / step) * (size_t)in.bands);
+        const size_t m = (n + step - 1) / step;
+        for (size_t k = 0; k < m; ++k)
+            for (int b = 0; b < in.bands; ++b) planar[(size_t)b * m + k] = in.idealRgba[k * step * 4 + (size_t)b];
+        histogramOf(planar.data(), m, m, in.bands, 1, clip, wbN, 1, H);
+        H.sampled = step > 1;
+        H.view = 0;
+        H.serial = in.serial;
+        C.idealHist = std::move(H);
+        C.idealHistClip = clip;
+    }
+}
+
+void Camera::setDisplay(DisplayMode m)
+{
+    Cam &C = cam();
+    const DisplayMode cur = display();
+    if (m == DisplayMode::Manual && cur != DisplayMode::Manual)
+    {
+        // From what was shown: the screen does not change until a handle moves.
+        C.manual = C.shownNow.levels;
+        if (C.shownNow.mode != DisplayMode::Manual) C.manual.gamma = 1.0f;
+    }
+    C.dispMode = m;
+    C.dispChosen = true;
+}
+DisplayMode Camera::display() const
+{
+    const Cam &C = cam();
+    return C.dispChosen ? C.dispMode : C.shownNow.mode;
+}
+bool Camera::displayChosen() const { return cam().dispChosen; }
+void Camera::displayDefault() { cam().dispChosen = false; }
+void Camera::setLevels(double black, double white, double gamma)
+{
+    Cam &C = cam();
+    if (display() != DisplayMode::Manual) setDisplay(DisplayMode::Manual);
+    DisplayLevels &L = C.manual;
+    if (std::isfinite(black)) L.black = (float)std::clamp(black, -0.01, 0.999);
+    if (std::isfinite(white)) L.white = (float)std::clamp(white, -0.01, 1.0);
+    if (std::isfinite(gamma)) L.gamma = (float)std::clamp(gamma, 0.1, 10.0);
+    if (L.white < L.black + 1e-5f)
+    {
+        if (std::isfinite(white) && !std::isfinite(black)) L.black = L.white - 1e-5f;
+        else L.white = std::min(1.0f, L.black + 1e-5f);
+    }
+}
+DisplayLevels Camera::manualLevels() const { return cam().manual; }
+void Camera::setManualLevels(const DisplayLevels &l) { cam().manual = l; }
+DisplayShown Camera::shown() const { return cam().shownNow; }
+DisplayHistogram Camera::histogram() const
+{
+    const Cam &C = cam();
+    return C.shownNow.camImage ? C.gpuHist : C.idealHist;
+}
+double Camera::clipLevelFor(const photo::Instrument &I, int bin, double exposureS, double gainScale, double biasAdu)
+{
+    // The frame hook's sensor (photoPoll): a binned pixel's full well and gain x bin^2, the ISO's gain, the pedestal.
+    const double b2 = (double)bin * bin;
+    const double g = std::clamp(gainScale, 1.0 / 64.0, 1024.0);
+    const double rnUp = 0.4 * I.readNoiseE, rnDown = std::sqrt(std::max(I.readNoiseE * I.readNoiseE - rnUp * rnUp, 0.0)) / g;
+    const double rn = (g == 1.0 ? I.readNoiseE : std::sqrt(rnUp * rnUp + rnDown * rnDown)) * bin;
+    const double full = I.fullWellE * b2, gain = I.gainEPerAdu * b2 / g;
+    const int bits = std::clamp(I.bitDepth, 1, 16);
+    if (!(gain > 0.0)) return 0.0;
+    const double bias = biasAdu >= 0.0 ? biasAdu : std::max(std::ldexp(1.0, bits) / 128.0, std::ceil(10.0 * rn / gain));
+    const double ceil = std::min((double)((1u << bits) - 1u), std::floor(bias + full / gain + 0.5));
+    return std::max(0.0, (ceil - bias) * gain - I.darkEPerS * b2 * exposureS);
+}
+uint64_t Camera::savePicture(const std::string &fmt, const std::string &path, const std::string &exportsDir, double simT,
+                             const std::string &instrumentId)
+{
+    Cam &C = cam();
+    const DisplayShown d = C.shownNow;
+    if (d.serial == 0) return 0;
+    C.frameGapMaxMs = 0.0; // (state frame_thread_ms.frame_gap_max: the frames while it is copied and written)
+    const std::string ext = lowerP(fmt) == "jpg" || lowerP(fmt) == "jpeg" ? "jpg" : "png";
+    Job j;
+    j.kind = Job::Picture;
+    j.disp = d;
+    j.m.serial = d.serial;
+    if (!path.empty())
+        j.path = path;
+    else
+    {
+        // <exports>/photo/<sim UTC stamp>_<instrument>_<image>.<ext> (the FITS sequences' folders are beside it).
+        const std::filesystem::path base = std::filesystem::path(exportsDir) / "photo";
+        const std::string stem = utcStamp(simT, true) + "_" + instrumentId + "_" + (d.camImage ? viewName(d.view) : "ideal");
+        std::filesystem::path f = base / (stem + "." + ext);
+        std::error_code ec;
+        for (int k = 2; std::filesystem::exists(f, ec) && k < 10000; ++k) f = base / (stem + "_" + std::to_string(k) + "." + ext);
+        j.path = f.generic_string();
+    }
+    if (!d.camImage)
+    {
+        // The Ideal target's CPU copy (RGBA, as it is: it is freed with the view), copied here in row blocks on the
+        // worker threads into memory that is not zero-filled first; the worker reads the bands out of it.
+        if (!C.idealPx || C.idealW <= 0) return 0;
+        const size_t n = (size_t)C.idealW * C.idealH;
+        j.rgba.reset(new float[n * 4]);
+        const float *src = C.idealPx;
+        float *dst = j.rgba.get();
+        parallelRows(C.idealH, workerThreads(), [&](int y0, int y1) {
+            std::memcpy(dst + (size_t)y0 * C.idealW * 4, src + (size_t)y0 * C.idealW * 4, (size_t)(y1 - y0) * C.idealW * 4 * sizeof(float));
+        });
+        j.w = C.idealW, j.h = C.idealH, j.what = std::clamp(C.idealBands, 1, 3);
+    }
+    ++C.picturesPending;
+    return C.post(std::move(j), true);
+}
+
 namespace
 {
 // The worker's display image -> the GPU image the viewfinder samples. Waits for the frames in flight (once a sub).
@@ -1267,6 +1714,7 @@ void uploadDisplay(Cam &C, VulkanContext &ctx)
         px.swap(C.disp);
         w = C.dispW, h = C.dispH;
         C.gpuBands = C.dispBands, C.gpuSrc = C.dispSrc, C.gpuClipE = C.dispClipE;
+        C.gpuClipLevel = C.dispClipLevel, C.gpuHist = C.dispHist;
         for (int b = 0; b < 3; ++b) C.gpuBlack[b] = C.dispBlack[b], C.gpuWhite[b] = C.dispWhite[b];
         C.uploadedSerial = C.dispSerial;
     }
@@ -1756,6 +2204,77 @@ harness::Status SatelliteSim::harnessSensorCam(harness::Active &a)
         if (st == Status::Done) r["file"] = "captures/" + name + ".png";
         return st;
     }
+    // The display (photo-mode.md "Display: as shot, auto, manual"): the rendering, the levels, the histogram, a picture.
+    if (sub == "display")
+    {
+        if (c.has("mode"))
+        {
+            const std::string m = lowerP(c.str("mode"));
+            if (m == "camera" || m == "asshot" || m == "as_shot") K.setDisplay(DisplayMode::Camera);
+            else if (m == "auto")
+            {
+                K.setDisplay(DisplayMode::Auto);
+                if (!P.autoStretch) P.stretchAuto(*ctx_);
+            }
+            else if (m == "manual") K.setDisplay(DisplayMode::Manual);
+            else if (m == "default") K.displayDefault();
+            else return fail("sensor cam display: mode=camera|auto|manual|default");
+        }
+        if (c.has("black") || c.has("white") || c.has("mid"))
+            K.setLevels(c.num("black", kNaN), c.num("white", kNaN), c.num("mid", kNaN));
+        if (a.frame < 2) return Status::Pending; // (shown next frame, after recordPhotoView resolved it)
+        r["display"] = shownJson(K.shown(), K.displayChosen());
+        return Status::Done;
+    }
+    if (sub == "hist")
+    {
+        const DisplayHistogram H = K.histogram();
+        const DisplayShown d = K.shown();
+        if (!H.valid) return fail("sensor cam hist: no image shown yet");
+        // At or below black: each pixel's brightest band at or under the shown black (bin resolution).
+        const int bb = d.levels.black <= 0.0f ? 0 : std::clamp((int)(histAxis(d.levels.black) * kHistBins), 0, kHistBins - 1);
+        uint64_t below = 0, sum = 0;
+        for (int i = 0; i < kHistBins; ++i)
+        {
+            if (i <= bb) below += H.maxBand[(size_t)i];
+        }
+        nlohmann::json bandSums = nlohmann::json::array(), counts = nlohmann::json::array();
+        for (int b = 0; b < H.bands; ++b)
+        {
+            uint64_t t = 0;
+            nlohmann::json row = nlohmann::json::array();
+            for (int i = 0; i < kHistBins; ++i) t += H.counts[(size_t)b * kHistBins + i], row.push_back(H.counts[(size_t)b * kHistBins + i]);
+            bandSums.push_back(t);
+            if (c.flag("bins", false)) counts.push_back(row);
+            sum = t;
+        }
+        r["pixels"] = H.pixels, r["sampled"] = H.sampled, r["bands"] = H.bands, r["band_sums"] = bandSums;
+        r["clip_e"] = H.clipE, r["clipped"] = H.clipped, r["clipped_samples"] = H.clippedSamples;
+        r["clipped_frac"] = H.pixels ? (double)H.clipped / (double)H.pixels : 0.0;
+        r["below_black_frac"] = H.pixels ? (double)below / (double)H.pixels : 0.0;
+        r["image"] = H.view == 0 ? "electrons" : viewName(H.view);
+        r["serial"] = H.serial, r["bins"] = kHistBins, r["axis"] = "asinh(1000 x)/asinh(1000), x = balanced e- / clip";
+        if (c.flag("bins", false)) r["counts"] = counts;
+        (void)sum;
+        return Status::Done;
+    }
+    if (sub == "save")
+    {
+        const std::string fmt = lowerP(c.str("fmt", "png"));
+        if (fmt != "png" && fmt != "jpg") return fail("sensor cam save: fmt=png|jpg");
+        std::string path = c.str("path", std::string());
+        if (!path.empty() && std::filesystem::path(path).is_relative() && !capDir.empty()) path = capDir + path;
+        const double simT = (double)simDayJ2000 * 86400.0 + simSecInDay;
+        const std::string inst = P.cur().id;
+        const Status st = job([&] {
+            const uint64_t id = K.savePicture(fmt, path, userDataDir_ + "/exports", simT, inst);
+            if (id == 0) a.error = "sensor cam save: no frame shown (or its pixels are gone)";
+            return id;
+        });
+        if (a.frame == 0 && a.scratch.value("job", (uint64_t)0) == 0) return Status::Error;
+        if (st == Status::Done) r["saved"] = {{"picture", K.status().pictureSaved}, {"path", K.status().picturePath}};
+        return st;
+    }
     if (sub == "bench")
     {
         if (capDir.empty()) return fail("sensor cam bench: no run folder");
@@ -1768,5 +2287,6 @@ harness::Status SatelliteSim::harnessSensorCam(harness::Active &a)
     return fail("sensor cam: state | on | off | set [seed= bias= hot= hotrate= shot= read= combine=mean|sigclip|live kappa= align=sky|sensor "
                 "save= budget= starlimit=] | seq n= [t=] [gap=] [live=1] [wait=0] [save=] | stop | wait | recombine [combine=] [kappa=] | "
                 "view electrons|raw|stack|rejected|live|live_rejected | export | stats [what=] [x= y= w= h=] | png [what=] [file=] "
-                "[black= white= beta=] | bench [w= h=]");
+                "[black= white= beta=] | bench [w= h=] | display [mode=camera|auto|manual|default] [black= mid= white=] | hist [bins=1] | "
+                "save [fmt=png|jpg] [path=]");
 }

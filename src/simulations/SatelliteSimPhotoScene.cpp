@@ -546,7 +546,8 @@ bool SatelliteSim::photoSceneFinish(std::string *err)
         S.readMs = nowMs() - t0;
     }
     if (!ok && err) *err = S.framesDone > 0 ? "could not read the target back" : "no frame was rendered";
-    // Give the frame back.
+    // Give the frame back (not active first: refreshRenderScaleNow ignores the orbit cap while a render runs).
+    S.active = false;
     timePaused = S.savPaused;
     skyTaaEnabled = S.savTaa;
     renderScale = S.savScale;
@@ -560,7 +561,6 @@ bool SatelliteSim::photoSceneFinish(std::string *err)
     camLevelEnabled = S.savLevel;
     camera.fovYDeg = S.savFov;
     cv2HistoryValid = false; // (the eye's clouds restart from its own gains)
-    S.active = false;
     return ok;
 }
 

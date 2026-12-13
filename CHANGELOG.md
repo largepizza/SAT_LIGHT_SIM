@@ -4,13 +4,27 @@
 
 ### Changed
 
-- **Photo mode: a camera bar under the frame, and a tidier photo window.** The shutter, the exposure time, the ISO
-  (or an astronomy camera's gain), one exposure or a sequence with its subs, the frame lock and "Show the last frame"
-  are now on a dark rounded bar centred under the field frame on the sky (at the bottom of the screen when the frame
-  is off screen or wider than the view). The photo window is the setup: its top is just the instrument with Change
-  and one status line, the instrument's details fold under a one-line summary, a new Capture section holds the
-  shutter's clock and a sequence's gap, "This frame" lists the five brightest nebulae with "+ N more", the Export
-  section says that nothing is saved until you export, and the window remembers which sections are open.
+- **Photo mode: a camera bar under the frame, and a tidier photo window.** The shutter, the exposure time, the lens's
+  stop (the camera lenses), the ISO (or an astronomy camera's gain), one exposure or a sequence with its subs, the
+  frame lock, the light meter, auto exposure ("A") and "Show the last frame" are now on a dark rounded bar centred
+  under the field frame on the sky (at the bottom of the screen when the frame is off screen or wider than the view;
+  in two rows when one does not fit). The exposure time steps through the camera's shutter speeds in thirds of a stop
+  (type "1/4000" or seconds) and the stop through f/1.8 ... f/16. The meter shows where the current settings land on
+  a -3 ... +3 EV scale, says "no reading" until you click it and "stale" once the camera has turned or time has moved;
+  its tooltip gives the recommended shutter, stop and ISO. Auto exposure is on for a new settings file: the shutter
+  meters first, then shoots. The metering mode and the compensation are in the Capture section. The photo window is
+  the setup: its top is just the instrument with Change and one status line, the instrument's details fold under a
+  one-line summary, a new Capture section holds the shutter's clock and a sequence's gap, "This frame" lists the five
+  brightest nebulae with "+ N more", the Export section says that nothing is saved until you export, and the window
+  remembers which sections are open.
+
+- **Photo mode shows a camera body's frame as the camera would ("As shot"), with a histogram, levels and picture
+  saving.** The frame's panel has three renderings: As shot (black = no light, white = the sensor's clip at the ISO in
+  use: a short night exposure is dark, twice the exposure is twice as bright; the default for the camera bodies), Auto
+  (the auto stretch; the default for the astronomy cameras) and Manual (drag the black, mid and white handles on the
+  histogram under the image). Clipped highlights are always white (a clipped twilight horizon showed grey). Save PNG /
+  Save JPG in the panel's title bar write the frame as shown, at full resolution, to exports/photo, and the title bar
+  says whether the frame shown has been saved (issue_20261213_014255, issue_20261213_004124).
 
 - **The naked eye now sees a satellite formation as one point only when it is small enough to blur together.** A
   tight group of satellites (a Starmind ring) was judged against the naked-eye limit as one point whenever it fit in a
@@ -21,6 +35,22 @@
 
 ### Added
 
+- **Photo mode: look up a target by name and point at it.** The Pointing section of the photo window starts with a
+  "Target" row and a magnifier. It opens a search box (like the bottom bar's Look up) that lists the matches as you
+  type: deep-sky objects ("M 31", "NGC 224", "Andromeda"), nebula fields, named stars, the planets, the Moon, the Sun
+  and comets in view, each with its kind, magnitude, size and altitude now. Enter or a click on a match points the
+  camera at it, locks the frame and turns your view to it; a target below the horizon is listed but not pointed at.
+
+- **Photo mode: a light meter and auto exposure.** Photo mode can now meter the scene before you shoot: it renders what
+  the frame would collect and reads it three ways (average, centre-weighted, highlights), says how many stops over
+  or under mid-grey the current shutter and ISO land, and recommends a shutter and ISO (a camera body) or a sub
+  length (an astronomy camera). With auto exposure on, the shutter meters, sets them, then shoots. Exposure
+  compensation in thirds of a stop. (On the camera bar: see "a camera bar under the frame".)
+- **Photo mode: daylight shots no longer blow out.** Exposures now go down to 1/32000 s (from 1/1000 s), and the camera
+  lenses (the 14 mm landscape lens and the 135 mm wide-field lens) can be stopped down, to f/16 and f/22. Stopping down
+  dims the picture by the square of the f-number and softens stars a little through diffraction, as a real lens does.
+  Auto exposure uses both by day: wide open to 1/500 s, then down to f/8, then a faster shutter. In average mode it also
+  keeps no more than 1 % of the frame clipped.
 - **Photo mode: the camera follows your view until you lock the frame.** With the photo window open the camera points
   where you look; "Lock frame" holds it (tripod or tracking as set), and an exposure holds it while it runs. The top
   of the window now has everything to take a picture: a shutter button, Stop, one exposure or a sequence, the frame
@@ -80,6 +110,16 @@
 
 ### Fixed
 
+- **Photo mode high up: a photo once you have been above 30 km shows the Earth again.** After a climb past 30 km,
+  photos taken between 25 and 30 km showed only a blue gradient, or a blue frame with a flat grey half-disc. The
+  scene (ground, horizon, limb, clouds, cities) was never rendered, so the frame fell back to a plain sky model in
+  every direction. The scene now renders at any height.
+
+- **Night cloud tops near a city are lit by the city's skyglow above them.** Over a lit city at night the tops of
+  thick clouds were near-black silhouettes against the glowing sky behind them: they took the city's light only from
+  below, through the cloud. They now also take the glowing sky over them, the same glow the sky draws (tops over
+  Tucson about 1.7-2x brighter, still darker than the bright horizon sky beside them). Dark sites, day and the photo
+  mode's physical render are unchanged.
 - **City-lit clouds seen from orbit are no longer a grid of squares, and cities no longer shine through overcast.**
   From orbit at night the cloud layer over lit land was a blocky grid of soft squares tens of km wide (the city-light
   map's texels); the light under the cloud is now read through a smooth filter, with the same brightness. And from

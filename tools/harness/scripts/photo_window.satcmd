@@ -17,6 +17,8 @@ camera az=200 el=35 fov=70
 wait settle
 ui click TimePhotoModeBtn
 wait 6
+# auto exposure (on for a new settings file) off: the exposures typed below are shot as typed
+sensor meter auto=0 read=0
 sensor state
 ui dump w01_first_open
 capture w01_first_open ui=on
@@ -453,4 +455,84 @@ get photo.instrument
 get photo.tracking
 get photo.filter
 get photo.stars
+ui close photo
+# ---- the target lookup and the camera bar's meter, stop and auto exposure (issue_20261213_014255, pass 2) ----
+# After Reset: auto exposure on, average metering, no compensation; the landscape lens wide open (f/1.8).
+ui open photo
+wait 3
+sensor meter read=0
+get photo.auto_exposure
+# the lookup in Target and pointing (folded in a new window): m45, Enter, the frame turned to it
+ui click PhotoGrp:1
+wait 2
+ui click PhotoTargetBtn:0
+ui type m45
+wait 2
+ui key enter
+wait 2
+sensor point
+get photo.target
+ui click PhotoGrp:1
+wait 2
+# the meter: "no reading" until clicked
+ui dump m01_no_reading
+ui click PhotoBarMeter
+wait 2
+wait 2
+sensor meter read=0
+ui dump m02_reading
+# a third of a stop on the shutter cell: the marker moves without a new reading
+ui click PhotoPlus:5
+wait 2
+sensor meter read=0
+ui dump m03_third_stop
+# the stop: f/1.8 to f/8 typed, then a step; "1/4000" typed into the shutter cell
+ui click PhotoNumV:15
+ui type 8
+ui key enter
+wait 2
+sensor state
+ui click PhotoPlus:15
+wait 2
+sensor state
+ui click PhotoNumV:5
+ui type 1/4000
+ui key enter
+wait 2
+sensor state
+# metering mode and compensation (the Capture group)
+ui click PhotoMeterMode:1
+wait 1
+ui click PhotoPlus:16
+wait 1
+sensor meter read=0
+get photo.metering
+get photo.ev_comp
+# the shutter with auto on: metered, then shot
+ui click PhotoStart:0
+wait 2
+wait 2
+sensor cam wait
+sensor meter read=0
+sensor state
+ui dump m04_auto_shot
+capture m04_auto_shot ui=on
+# auto off: the cells' values as they are
+ui click PhotoAutoExp:0
+wait 1
+get photo.auto_exposure
+ui click PhotoNumV:5
+ui type 1/250
+ui key enter
+wait 2
+ui click PhotoStart:0
+wait 2
+sensor cam wait
+sensor state
+# the 8-inch SCT: no stop cell (Change opens the Instrument group)
+ui click PhotoInstList:0
+wait 3
+ui click PhotoInst:3
+wait 4
+ui dump m05_sct8
 ui close photo
