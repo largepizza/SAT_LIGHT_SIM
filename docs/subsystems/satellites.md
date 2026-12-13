@@ -363,6 +363,21 @@ also now owns the attitude types (`AttTarget`/`AttLaw`/`JointMode`/`AttitudeGrou
   every tilt. The tilt removes the cell face as the brightest surface (22% of the over-limit sightings at SSO 575 with
   no tilt, 13% at 15, none from 20) and nothing else; the film is still 48-74% of them. Power while the Sun is above
   the floor: cos(tilt). Every earlier benchmark in this file ran at tilt 0 and pitch 4.
+- **The mitigated Starminds fly a 15 deg flare-mitigation tilt of their own (2026-12-13, the user's choice).** A
+  `flare_mitigation_tilt` joint's `angle_deg` is the model's own tilt: the joint turns
+  min(max(setting, angle_deg), limit_deg) (`attFlareTiltRad` in SatModel.h; sat_orbit.comp `groupFrame` reads
+  `jointAngleRad`, which the record already carried). `tools/make_starmind_mitigated.py` writes `TILT_DEG` = 15 into
+  both variants, so the global setting (`photometry.flare_mitigation_tilt_deg`, default 0) describes the design as
+  filed and only acts on the mitigated one above 15 (SSO, up to 40; the 30 deg shells' limit is 15, so there it does
+  nothing). Why 15: the 30 deg shells' limit, where the yearly medians stop improving (the ladder above), power
+  cos 15 = 96.6% while the Sun is above the floor. SatBench runs with the setting at 0, so every benchmark of the
+  mitigated models now includes the tilt: the shipped models reproduce the ladder's tilt-15 rows to the digit
+  (medians 6.97 / 7.16 / 7.47 SSO 575 / 725 / 985, 6.88 / 6.93 / 7.28 30 deg 559 / 702 / 962; over the limit
+  52-62%; `qa/waves/20261213/evidence/c09/baked_tilt_check.py`). In the app (issue shot, Tucson, Sun -15.7 deg,
+  pitch 12): setting 0 / 14.66 / 15 give the same sky, 3,961 SSO + 217 30-deg-shell Starminds above 20 deg brighter
+  than mag 6 (7,036 + 339 with no tilt at all), setting 30: 1,121 + 217; GPU - CPU dmag 0.0003 (30 deg shell) and
+  0.064 (SSO, that satellite's gap at any tilt). The Kessler world hash does not move (suns_fury_439c6f9a1f13a280).
+  The power readout of a selected satellite (info panel, viewer) shows the tilt flown, not the setting.
 - **Starlink V3 calibration (2026-12-11).** `data/benchmarks/mallama2026_starlink_v3.json` carries the 118 appendix
   rows of Mallama, Cole, McNaught & Harrington 2026 (arXiv:2612.15623: the first Starship-launched batch, 345 km,
   30.5 deg, mitigation mode confirmed by SpaceX) WITH each row's geometry: UTC, the satellite's elevation / azimuth /

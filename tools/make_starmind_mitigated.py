@@ -50,6 +50,13 @@ follow the limb exactly - "limit_ref": "limb" - which fixes the backs at 67.5% p
                 difference at run time (SatelliteSim::applyStarmindBusPitch; docs/subsystems/satellites.md,
                 "Starlink V3 calibration" and "Live bus pitch"). Keep the two in step: a model baked at another
                 pitch still flies the setting's value, but SatModelTool's ladders read the files.
+  tilt          the cells turned TILT_DEG further from the Sun, on top of the floor ("angle_deg" on the array group's
+                flare_mitigation_tilt joint: the design's own tilt, flown with the global flare-mitigation tilt
+                setting at 0; the setting only acts above it, up to the joint's "limit_deg"). At 15 deg the cell
+                face stops being the brightest surface in most of the sightings it led (22% of the over-limit
+                sightings at SSO 575 km with no tilt, 13% at 15), the yearly medians gain 0.03-0.12 mag and nothing
+                after, and the power while the Sun is above the floor is cos 15 = 96.6%. 15 is also all the 30 deg
+                shells' floor leaves room for (TILT_LIMIT_DEG).
   raising       open book (every joint at rest: the arrays flat with the bus, the low-drag pose of a fresh train) only
                 below OPEN_BOOK_BELOW_KM; above it the attitude above, its mitigation included, eased in over 3 h
                 ("deployment": "open_book_below_km"). A train parks at 350 km and climbs to 550-1002 km over 14-36 days
@@ -79,6 +86,10 @@ FLOOR_DEG = {"sso": 20.0, "30": 45.0}
 # The most the flare-mitigation tilt may add on top of the floor (see build()): 90 - floor - limb dip, the dip of the
 # highest shell (SSO 985 km: 30.0 deg; 30 deg shells 962 km: 29.7 deg).
 TILT_LIMIT_DEG = {"sso": 40.0, "30": 15.0}
+# The tilt the design flies on its own ("angle_deg" on the same joint: the joint turns max(setting, this), capped at the
+# limit above). 15 since 2026-12-13 (the user's choice): the 30 deg shells' limit, and where the yearly medians stop
+# improving (docs/subsystems/satellites.md, "The mitigated Starminds fly a 15 deg flare-mitigation tilt").
+TILT_DEG = 15.0
 # Raising: the open book (every joint at rest, the low-drag pose) only below this height (see the docstring).
 OPEN_BOOK_BELOW_KM = 500.0
 # The bus pitched this far about its Y axis, the nadir film turned away from the Sun's azimuth (see the docstring).
@@ -160,6 +171,8 @@ def variant(base, orbit):
     # (qa/waves/20261213 c07's tilt ladder).
     ga = next(g for g in m["attitude_groups"] if g["name"] == "array")
     ga["joint"]["limit_deg"] = TILT_LIMIT_DEG[orbit]
+    # ... and the design's own tilt, flown with the global setting at 0 (TILT_DEG).
+    ga["joint"]["angle_deg"] = min(TILT_DEG, TILT_LIMIT_DEG[orbit])
 
     # Raising: open book only below OPEN_BOOK_BELOW_KM, the attitude above (see the docstring).
     m["deployment"]["open_book_below_km"] = OPEN_BOOK_BELOW_KM
@@ -176,6 +189,14 @@ def variant(base, orbit):
             s.update({"status": "estimate", "value": "opaque dark-pigmented backsheet (array_backsheet_dark preset)",
                       "source": SPECULATIVE + SPACEX_2022 + ": an opaque pigment for the solar backsheet, so the "
                       "array back does not glow like a lampshade (V2 Mini)."})
+        elif s.get("subject") == "array":
+            s.update({"status": "estimate",
+                      "value": "the wings tilted %.0f deg off the Sun, toward zenith, about the span (the flare-"
+                               "mitigation slider acts only above this, up to %.0f deg)" % (
+                                   min(TILT_DEG, TILT_LIMIT_DEG[orbit]), TILT_LIMIT_DEG[orbit]),
+                      "source": SPECULATIVE + "Chosen by the 2026-12-13 tilt ladder at a bus pitch of 12 deg (docs/"
+                      "subsystems/satellites.md): the cell face stops leading the bright sightings by 15-20 deg, the "
+                      "yearly medians gain nothing past 15, power cos(tilt) = 96.6%. Geometry: " + s["source"]})
         elif s.get("subject") == "array_track":
             s.update({"status": "estimate",
                       "value": "both wings on one gimbal about the span axis, tracking the Sun but never pointing the "

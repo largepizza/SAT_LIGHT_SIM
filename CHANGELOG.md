@@ -4,6 +4,12 @@
 
 ### Changed
 
+- **The mitigated Starmind tilts its arrays 15 degrees on its own.** The design now carries the flare-mitigation tilt
+  itself, so "Flare mitigation tilt" at 0 describes the design as filed and the mitigated Starmind still flies 15
+  degrees; the slider only acts on it above 15 (sun-synchronous planes, up to 40). At a pre-dawn sky over Tucson that
+  is about 4,200 Starminds brighter than magnitude 6 above 20 degrees instead of about 7,400 with no tilt, for 3.4 %
+  of array power. A selected satellite's power readout shows the tilt it actually flies.
+
 - **The mitigated Starmind's bus pitch is a live setting, and it is now 12 degrees.** Settings > Photometry has
   "Starmind bus pitch (deg)" (0-40; it acts on the mitigated design). The bus leans its mirror-film underside away from the Sun, which
   shades the film: at 4 degrees (the old value) a pre-dawn sky over Tucson held about 14,800 Starminds brighter than

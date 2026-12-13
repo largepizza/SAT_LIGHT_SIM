@@ -62,7 +62,8 @@ enum class JointMode : uint32_t
                          // as possible (a solar-array gimbal)
     EdgeOn,              // rotate so body `vector` is perpendicular to `target` (smaller solution)
     FixedAngle,          // constant rotation of `angleDeg`
-    FlareMitigationTilt, // rotation by the global flareMitigationTiltDeg slider
+    FlareMitigationTilt, // rotation by the global flareMitigationTiltDeg slider, within the joint's own
+                         // angle_deg (floor) and limit_deg (cap): attFlareTiltRad
     EdgeOnContinuous,    // EdgeOn, always the SAME branch (axis x vector turned toward the target): continuous in
                          // time, the joint turning once per orbit (the ISS TRRJ radiators, 2026-10-20: EdgeOn's
                          // "smaller rotation" swapped branches twice an orbit and the radiators flipped 180 deg)
@@ -96,7 +97,7 @@ struct AttitudeGroup
     // acos(R / r) (23.2 deg at 560 km, 29.6 at 960). On a nadir-locked parent whose tracked vector is zenith at rest,
     // limit_deg -1 keeps that face 1 deg inside the cone no line of sight from the ground reaches, at every altitude.
     bool jointLimitFromLimb = false;
-    float jointAngleDeg = 0.0f;   // FixedAngle rotation
+    float jointAngleDeg = 0.0f;   // FixedAngle rotation; FlareMitigationTilt: the model's own tilt (attFlareTiltRad)
     // Root only, set at run time (never read from a model file): the whole craft turned this far about the body
     // triad's SECOND axis, after the attitude law. For a root whose primary axis is (sin p, 0, cos p) with the
     // secondary on +X, a turn of d is the same craft built with p + d (B(p + d)^T B(p) is this rotation), so the
@@ -114,6 +115,14 @@ struct AttitudeGroup
                jointAngleDeg == o.jointAngleDeg && rootTurnDeg == o.rootTurnDeg;
     }
 };
+
+// The angle a FlareMitigationTilt joint turns: the global slider, never less than the model's own tilt ("angle_deg"
+// on the joint: a design that flies tilted, the mitigated Starminds' 15 deg) and never more than its "limit_deg".
+// sat_orbit.comp groupFrame is the same expression.
+inline double attFlareTiltRad(const AttitudeGroup &g, double globalTiltRad)
+{
+    return std::min(std::max(globalTiltRad, glm::radians((double)g.jointAngleDeg)), glm::radians((double)g.jointLimitDeg));
+}
 
 // One rigid attitude group, GPU form (64 bytes, std430). Every body-frame vector is stored in the
 // ROOT group's TRIAD coordinates — (t1b·v, t2b·v, t3b·v), with t1b = primaryAxis, t2b =

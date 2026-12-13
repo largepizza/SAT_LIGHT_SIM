@@ -5154,8 +5154,10 @@ void SatelliteSim::updateViewerObserverInfo()
     if (type.primary.group >= 0 && type.primary.group < (int)type.groups.size() &&
         type.groups[type.primary.group].jointMode == JointMode::FlareMitigationTilt)
     {
+        // The tilt this type flies: the slider within the joint's own angle_deg / limit_deg (attFlareTiltRad).
+        const float tiltRad = (float)attFlareTiltRad(type.groups[type.primary.group], glm::radians((double)flareMitigationTiltDeg));
         snprintf(viewerOrbitValue[4], sizeof(viewerOrbitValue[4]), tx(Txt::FmtTiltDeg),
-                 cosf(glm::radians(flareMitigationTiltDeg)) * 100.0f, flareMitigationTiltDeg);
+                 cosf(tiltRad) * 100.0f, glm::degrees(tiltRad));
         viewerOrbitCount = 5;
     }
 
@@ -8265,9 +8267,11 @@ void SatelliteSim::formatSelectedSatInfo()
     if (type && type->primary.group >= 0 && type->primary.group < (int)type->groups.size() &&
         type->groups[type->primary.group].jointMode == JointMode::FlareMitigationTilt)
     {
-        float powerPct = cosf(glm::radians(flareMitigationTiltDeg)) * 100.0f;
+        // The tilt this type flies: the slider within the joint's own angle_deg / limit_deg (attFlareTiltRad).
+        const float tiltRad = (float)attFlareTiltRad(type->groups[type->primary.group], glm::radians((double)flareMitigationTiltDeg));
+        float powerPct = cosf(tiltRad) * 100.0f;
         snprintf(selInfoLine[6], sizeof(selInfoLine[6]), tx(Txt::FmtPowerTiltDeg),
-                 powerPct, flareMitigationTiltDeg);
+                 powerPct, glm::degrees(tiltRad));
     }
     else
     {

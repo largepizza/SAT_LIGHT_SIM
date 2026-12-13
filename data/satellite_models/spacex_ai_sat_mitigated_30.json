@@ -98,7 +98,8 @@
             },
             "joint": {
                 "mode": "flare_mitigation_tilt",
-                "limit_deg": 15.0
+                "limit_deg": 15.0,
+                "angle_deg": 15.0
             }
         }
     ],
@@ -1857,9 +1858,9 @@
         },
         {
             "subject": "array",
-            "status": "sourced",
-            "value": "the wings tilted off the Sun, toward zenith, about the span by the flare-mitigation slider",
-            "source": "Starmind AI1 as specified by the project owner (2026-09-24, from the AI1 spec sheet image): 'two large sun pointing panels with a wingspan of 70m', 'edge on radiators on the top and bottom of the bus with a deployed height of 20m'; the bus 'flatter, proportions similar to a door ... as wide as the solar panels', 'the radiators need to be the same length as that body', panels and radiators extending 'horizontally (panels) and vertically (radiators)' with 'widths contained within the length of the bus', 'flat, so it can pancake on top of other datacenters' (PEZ-style stacking), and 'the larger gap between the panels and the satellite body ... with large trusses'. Second round (same day): 'One truss, per half, extending to the solar panel central pivot'; 'the radiators are pointed up and down (relative to the Earth) ... This will leave the smallest face (by area) facing the sun directly on the chassis. With the panels freed to that center pivot single truss, they can maintain alignment'. AI1 spec sheet: 150 kW solar array at 250 W/m2, 110 m2 deployable liquid radiator, 150 kW peak compute. REVISED 2026-11-30 to SpaceX's later AI1 figures (spacex.com/spacexai/starmind as summarized by en.wikipedia.org/wiki/Starmind_(satellite) and orbitalradar.com/starmind-tracker): 75 m wingspan, 30 m deployed height, 210 kW solar array, 160 m2 liquid radiator, 250 kW peak / 175 kW average compute; the July 2026 sheet's 70 m / 20 m / 150 kW / 110 m2 is superseded."
+            "status": "estimate",
+            "value": "the wings tilted 15 deg off the Sun, toward zenith, about the span (the flare-mitigation slider acts only above this, up to 15 deg)",
+            "source": "SPECULATIVE: SpaceX states no mitigation for Starmind (sdross0/orbital-datacenter-brightness ASSUMPTIONS.md rev. 5; FCC DA 26-1273 imposes none). Chosen by the 2026-12-13 tilt ladder at a bus pitch of 12 deg (docs/subsystems/satellites.md): the cell face stops leading the bright sightings by 15-20 deg, the yearly medians gain nothing past 15, power cos(tilt) = 96.6%. Geometry: Starmind AI1 as specified by the project owner (2026-09-24, from the AI1 spec sheet image): 'two large sun pointing panels with a wingspan of 70m', 'edge on radiators on the top and bottom of the bus with a deployed height of 20m'; the bus 'flatter, proportions similar to a door ... as wide as the solar panels', 'the radiators need to be the same length as that body', panels and radiators extending 'horizontally (panels) and vertically (radiators)' with 'widths contained within the length of the bus', 'flat, so it can pancake on top of other datacenters' (PEZ-style stacking), and 'the larger gap between the panels and the satellite body ... with large trusses'. Second round (same day): 'One truss, per half, extending to the solar panel central pivot'; 'the radiators are pointed up and down (relative to the Earth) ... This will leave the smallest face (by area) facing the sun directly on the chassis. With the panels freed to that center pivot single truss, they can maintain alignment'. AI1 spec sheet: 150 kW solar array at 250 W/m2, 110 m2 deployable liquid radiator, 150 kW peak compute. REVISED 2026-11-30 to SpaceX's later AI1 figures (spacex.com/spacexai/starmind as summarized by en.wikipedia.org/wiki/Starmind_(satellite) and orbitalradar.com/starmind-tracker): 75 m wingspan, 30 m deployed height, 210 kW solar array, 160 m2 liquid radiator, 250 kW peak / 175 kW average compute; the July 2026 sheet's 70 m / 20 m / 150 kW / 110 m2 is superseded."
         },
         {
             "subjects": [

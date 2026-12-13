@@ -244,7 +244,7 @@ nlohmann::json attitudeGroupToJson(const AttitudeGroup &g, const std::vector<Att
         }
         if (g.jointMode == JointMode::FlareMitigationTilt && g.jointLimitDeg < 180.0f)
             jj["limit_deg"] = g.jointLimitDeg;
-        if (g.jointMode == JointMode::FixedAngle)
+        if (g.jointMode == JointMode::FixedAngle || (g.jointMode == JointMode::FlareMitigationTilt && g.jointAngleDeg != 0.0f))
             jj["angle_deg"] = g.jointAngleDeg;
         jg["joint"] = jj;
     }
@@ -381,7 +381,7 @@ std::vector<GroupPose> evalGroupPoses(const std::vector<AttitudeGroup> &groups, 
             if (g.jointMode == JointMode::FixedAngle)
                 theta = glm::radians((double)g.jointAngleDeg);
             else if (g.jointMode == JointMode::FlareMitigationTilt)
-                theta = std::min(geo.flareTiltRad, glm::radians((double)g.jointLimitDeg)); // "limit_deg" on this joint
+                theta = attFlareTiltRad(g, geo.flareTiltRad); // within the joint's "angle_deg" and "limit_deg"
             else
             {
                 glm::dvec3 axisB = glm::normalize(glm::dvec3(g.jointAxis));
