@@ -4,6 +4,11 @@
 
 ### Added
 
+- **Photo mode: the camera follows your view until you lock the frame.** With the photo window open the camera points
+  where you look; "Lock frame" holds it (tripod or tracking as set), and an exposure holds it while it runs. The top
+  of the window now has everything to take a picture: a shutter button, Stop, one exposure or a sequence, the frame
+  lock and a grid of the exposure time, ISO, and a sequence's subs and gap; the separate Exposure section is gone.
+
 - **Photo mode: clipped highlights go white, twilight frames keep their darker sky.** A pixel the camera clipped now
   shows neutral (as a raw converter does) instead of the colour of the channels that did not clip, so raising the
   ISO in twilight no longer turns the sky green. In a frame whose sky brightens towards the horizon, the auto stretch
