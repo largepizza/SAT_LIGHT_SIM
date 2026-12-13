@@ -883,4 +883,10 @@ struct SatelliteSim::PhotoState
     void setPsfBudget(double pixelTaps);           // what the wide tier and the far wings may each spend per exposure (6e8)
     bool psfReady();                               // configure + poll: true when the kernels match the settings
     void psfWait();                                // ... and block until they do
+    // ── The light meter and auto exposure (SatelliteSimPhotoMeter.cpp; the interface is satphoto::meter() in
+    // SatelliteSimPhotoMeter.h; photo-mode.md "The light meter and auto exposure") ──
+    void meterPoll(SatelliteSim &sim, VulkanContext &ctx); // photoScenePoll, before scenePoll: readings, apply, the auto shutter
+    bool meterPending() const;                             // a meter reading is wanted or rendering (the eye's picture is held)
+    void meterApply(SatelliteSim &sim);                    // the reading's recommendation into exposureS and the ISO, now
+    harness::Status harnessMeter(SatelliteSim &sim, harness::Active &a); // `sensor meter ...`
 };

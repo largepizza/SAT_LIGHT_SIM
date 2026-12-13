@@ -954,6 +954,67 @@ Sun -15 degrees, time paused. Measured 2026-12-12 (30 checks, all pass):
   rejection; the registered stack has no coverage map (uncovered pixels take the running mean); no "star-aligned"
   measurement (registration is from the pointing only); amp glow, banding, non-linearity, cosmic rays; no UI window.
 
+### The light meter and auto exposure (`SatelliteSimPhotoMeter.cpp` / `.h`; 2026-12-13, issue_20261213_014255)
+
+- **What a reading is.** The light an exposure started now would collect, before noise, in electrons per pixel per
+  second: a scene render (`photoSceneBegin`, `PhotoMeter::settleFrames` = 8 frames + the read; the mean is settled by 8)
+  aimed at the target's field as the scene hook aims it (the middle of the target's 7 x 5 points, rolled to the
+  sensor's up, + 3 %), then sampled by direction at a grid of target pixels (96 along the long side) with the hook's
+  own conversion: rgb (u) x `skyElectronsPerPxSec(1.075, band)` x `sunFac[band]` x cos^3 of the field angle. So the
+  meter and the frame cannot disagree about the scene: at the twilight city of issue_20261213_004124 the raw frame
+  the meter's recommendation took read +0.009 EV against the meter's prediction (centre-weighted), at a dark site
+  (Mauna Kea, 10 UTC, `landscape` tracked) +0.005 EV, in daylight (noise-free electrons; the raw clips) -0.018 EV.
+- **In it**: the air, twilight, clouds, terrain, sea, the ground's city light (the render's glitter: the meter's render
+  hands none to the city points), aurora, the Moon's disc, the zodiacal light, and the Milky Way as ALL of its
+  starlight smoothed over the count table's 0.9-degree tiles (from the table's V components: all / diffuse =
+  1.2 (o3 + o5) / ((o4 + o5) + 0.2 (o3 + o5)), less the poles' share). The table's own diffuse share (the counts less
+  the stars the last exposure drew) left a Milky Way field +0.5 EV brighter in its frame than metered. Before any
+  exposure has built the table the render's panorama stands in (`from.starlight` = counts | panorama | off).
+  **Out**: stars, planets, satellites and the far city lights as points (a star does not move a camera's meter; the
+  integrated starlight does), the nebula layers and the H-alpha underlay (faint), the Sun's disc (no frame draws it:
+  the reading says `sun_in_field`). With no scene in the exposure (`scene=0`, `bg=0`, a set sky) or a render that
+  cannot start or draws nothing for 60 frames past its settle (the orbit render-scale latch, sky TAA held on), the
+  reading is the sky model at the boresight (`limitPreview`), `from.source` = model with the reason in `from.note`.
+- **The three reductions**: average (the frame's mean of the bands' mean per pixel), centre-weighted (0.75 x the middle
+  half x half + 0.25 x the frame), highlight (the 99th percentile of each pixel's brightest band).
+- **The target.** A camera body: mid-grey at 10 / 78 = 12.8 % of the raw clip level (`kMeterMidGrey`, the
+  saturation-based ISO speed of ISO 12232 with a reflected-light meter's K = 12.5: 2.96 EV of highlight headroom);
+  highlight mode: the 99th percentile at 80 % of the clip. An astronomy camera: the sky at 10 x the read noise squared
+  (sky-limited subs) unless the highlights pass 80 % first. The clip is `Cam::clipE`'s rule at the settings judged
+  ((ADU ceiling - pedestal) x gain - mean dark; `landscape` binned x2 at ISO 100: 377,100 e-). EV offset =
+  log2(level / target), + over; the compensation (thirds, -3 .. +3) moves the target.
+- **The program line** (camera body, `base_iso`): base ISO and a longer shutter first, on the third-stop shutter series
+  from 1/1000 s (the exposure control's floor) up to the limit (fixed tripod: 500 / focal length mm, at most 30 s;
+  tracked: 30 s), then the ISO in thirds to 6400, then a longer shutter to the hard cap (30 s fixed, 300 s tracked).
+  The recommendation's `limit` says which bound held (shortest shutter, iso ceiling, longest shutter, no light).
+  Astronomy camera: the exposure time only, 2 significant figures, 1 ms .. 3600 s.
+- **Daylight does not fit the shutter.** The `landscape` lens (14 mm f/1.8, no aperture control) at base ISO in a sunlit
+  cloud view (issue_20261213_014255's place, 19:00 UTC, az 200 alt 12) needs 1 / 17,500 s for mid-grey (+4.1 EV over
+  at the 1 ms floor): the frame then has 41 % of its samples clipped. Shorter exposures (a 1/8000 s floor and an
+  aperture or ND control) are the camera's, not the meter's (c01 / c05).
+- **Cost** (RTX 3070 Ti, 1600 x 900, the photo window open): a reading takes 0.35 to 0.7 s of wall time (8 + 1 frames).
+  The meter's own CPU is 3 to 6 ms (the render's copy) + 1 to 2 ms (the grid); `photoSceneFinish` is 68 to 164 ms in the
+  reading's last frame (its drain waits on the two fine-air frames, then the float32 read-back). Frames: the idle
+  window's worst 44 / 49 ms against 130 ms with a reading every 4 s (day) and 107 ms every 0.5 s (twilight city). So a
+  reading is on request (a button, the shutter with auto on), not continuous: twice a second costs a 100+ ms frame
+  each time and pauses the clock for 8 frames of every 30. The eye's picture is held over the render (`eyeHoldRequest`,
+  as an exposure's). No GPU memory is the meter's: the render's target is the one exposures use (VMA 1731 MB before
+  and after a reading), the read-back's staging buffer is freed by `photoSceneFinish`. A cheaper reading needs the
+  scene render to read back without a drain (a copy in the frame's own commands, mapped frames later) and an option
+  to skip the fine-air frames.
+- **Interface.** `satphoto::meter()` (`SatelliteSimPhotoMeter.h`): `mode`, `evComp`, `autoExposure`, `continuousS`,
+  `settleFrames`; `request()`, `busy()`, `ready()`, `reading()` (a `MeterReading`: the rates, the verdict on the
+  settings as they are now, recomputed every frame, and the recommendation), `ageS()`, `apply()`, `shootAuto(subs,
+  gap, live)` (auto on: meter, apply, `camera().startSequence`; off: start at once), `json()`. Polled by
+  `PhotoState::meterPoll` at the top of `photoScenePoll` (it gives the frame back at once when an exposure starts, so
+  the exposure's own render begins that frame). `apply` sets `exposureS` and the ISO (the window's `iso` through its
+  prefs patch, and `CameraSettings::gainScale`). Settings: `photo.metering` (average | centre | highlight),
+  `photo.ev_comp`, `photo.auto_exposure`. Harness: `sensor meter` (`hdoc.py "sensor meter"`; `check=1` reads the raw
+  frame back by the meter's weighting).
+- **Open.** At issue_20261213_014255 shot 1 (pre-dawn, low clouds lit by Tucson) the frame reads 0.36 to 0.49 EV under
+  the meter with the Milky Way off: 0.14 EV of it is the 8 settle frames against the exposure's 48 (`frames=48`), the
+  rest not found (the city points' hand-off is not it: `city=0` moved the frame 0.17 EV and the meter not at all).
+
 ### The photo mode window (`SatelliteSimPhotoWindow.cpp`, 2026-12-12)
 
 - **Opening.** The left HUD's picture group ends in the photo mode button (`TimePhotoModeBtn`, the telescope, lit

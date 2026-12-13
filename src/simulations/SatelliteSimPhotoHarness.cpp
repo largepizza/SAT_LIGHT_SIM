@@ -47,6 +47,7 @@ harness::Status SatelliteSim::harnessSensor(harness::Active &a)
     if (sub == "psf") return P.harnessPsf(*this, a); // the pupil PSF: model, focus, mask, spider (SatelliteSimPhotoPsf.cpp)
     if (sub == "sky") return P.harnessSky(*this, a); // SatelliteSimPhotoSky.cpp
     if (sub == "nebula") return P.harnessNebula(*this, a); // the emission layers (SatelliteSimPhotoNebula.cpp)
+    if (sub == "meter") return P.harnessMeter(*this, a);   // the light meter and auto exposure (SatelliteSimPhotoMeter.cpp)
     if (sub == "use")
     {
         if (c.pos.size() >= 2)

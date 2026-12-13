@@ -13,6 +13,11 @@
 
 ### Added
 
+- **Photo mode: a light meter and auto exposure.** Photo mode can now meter the scene before you shoot: it renders what
+  the frame would collect and reads it three ways (average, centre-weighted, highlights), says how many stops over
+  or under mid-grey the current shutter and ISO land, and recommends a shutter and ISO (a camera body) or a sub
+  length (an astronomy camera). With auto exposure on, the shutter meters, sets them, then shoots. Exposure
+  compensation in thirds of a stop. (The bar that shows it comes with the window's redesign.)
 - **Photo mode: the camera follows your view until you lock the frame.** With the photo window open the camera points
   where you look; "Lock frame" holds it (tripod or tracking as set), and an exposure holds it while it runs. The top
   of the window now has everything to take a picture: a shutter button, Stop, one exposure or a sequence, the frame

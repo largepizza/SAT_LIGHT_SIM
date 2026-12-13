@@ -28,6 +28,7 @@
 
 #include "SatelliteSimPhoto.h"
 #include "SatelliteSimPhotoExport.h"
+#include "SatelliteSimPhotoMeter.h"
 
 #include "../UIRenderer.h"
 #include "UIKitTypes.h"
@@ -664,6 +665,11 @@ void SatelliteSim::PhotoWin::applyPrefs(SatelliteSim &sim, const nlohmann::json 
     // The frame lock (a file from before the key follows the view, the default). A whole block (the settings file, a
     // report) re-marks the pointing it set: unlocked, following takes over from it on the next frame.
     flag("frame_locked", locked);
+    // The light meter (SatelliteSimPhotoMeter.h): metering mode, compensation in EV (thirds), auto exposure on the shutter.
+    if (satphoto::MeterMode mm; p.contains("metering") && p["metering"].is_string() && satphoto::meterModeFrom(p["metering"].get<std::string>(), mm))
+        satphoto::meter().setMode(mm);
+    if (has("ev_comp")) satphoto::meter().setCompensation(p["ev_comp"].get<double>());
+    if (p.contains("auto_exposure") && p["auto_exposure"].is_boolean()) satphoto::meter().setAuto(p["auto_exposure"].get<bool>());
     if (!patch || !p.contains("pointing")) mark(P);
 }
 
@@ -728,6 +734,9 @@ nlohmann::json SatelliteSim::PhotoWin::prefs(const SatelliteSim &sim) const
     }
     if (P.tracking == 3)
         if (nlohmann::json k = satKey(sim, P.trackSat); !k.is_null()) j["track_sat"] = k;
+    j["metering"] = satphoto::meterModeName(satphoto::meter().mode);
+    j["ev_comp"] = satphoto::meter().evComp;
+    j["auto_exposure"] = satphoto::meter().autoExposure;
     return j;
 }
 
