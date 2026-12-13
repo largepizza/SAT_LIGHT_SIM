@@ -119,6 +119,18 @@ struct SatelliteSim::PhotoSceneState
     bool instLoaded = false;
 
     bool ensureGpu(VulkanContext &ctx, bool clip, VkPipelineLayout layout, std::string &err);
+    // Photo mode closed (photoWindowTick): the target goes, the pipeline stays (its first build takes seconds).
+    void releaseImage(VkDevice device)
+    {
+        if (fb) vkDestroyFramebuffer(device, fb, nullptr);
+        if (view) vkDestroyImageView(device, view, nullptr);
+        if (img) vkDestroyImage(device, img, nullptr);
+        if (mem) vmaFreeMem(device, mem, nullptr);
+        fb = VK_NULL_HANDLE;
+        view = VK_NULL_HANDLE;
+        img = VK_NULL_HANDLE;
+        mem = VK_NULL_HANDLE;
+    }
     void destroyGpu(VkDevice device)
     {
         if (pipe) vkDestroyPipeline(device, pipe, nullptr);
@@ -187,7 +199,38 @@ bool SatelliteSim::PhotoSceneState::ensureGpu(VulkanContext &ctx, bool clip, VkP
         return false;
     }
     const VkExtent2D e = ctx.swapExtent;
-    if (S.pipe && S.extent.width == e.width && S.extent.height == e.height && S.builtClip == clip) return true;
+    // The target, its view and framebuffer (also alone: releaseImage keeps the pipeline and render pass).
+    auto makeImage = [&]() -> bool
+    {
+        ctx.createImage(e.width, e.height, kSceneFormat, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+                        S.img, S.mem);
+        VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        vci.image = S.img;
+        vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        vci.format = kSceneFormat;
+        vci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        vkCreateImageView(ctx.device, &vci, nullptr, &S.view);
+        VkFramebufferCreateInfo fci{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
+        fci.renderPass = S.rp;
+        fci.attachmentCount = 1;
+        fci.pAttachments = &S.view;
+        fci.width = e.width;
+        fci.height = e.height;
+        fci.layers = 1;
+        if (vkCreateFramebuffer(ctx.device, &fci, nullptr, &S.fb) != VK_SUCCESS)
+        {
+            err = "framebuffer creation failed";
+            return false;
+        }
+        return true;
+    };
+    if (S.pipe && S.extent.width == e.width && S.extent.height == e.height && S.builtClip == clip)
+    {
+        if (S.img) return true;
+        if (makeImage()) return true; // (after releaseImage)
+        S.destroyGpu(ctx.device);
+        return false;
+    }
     ctx.drainFrames();
     S.destroyGpu(ctx.device);
     S.extent = e;
@@ -217,24 +260,8 @@ bool SatelliteSim::PhotoSceneState::ensureGpu(VulkanContext &ctx, bool clip, VkP
         err = "render pass creation failed";
         return false;
     }
-    ctx.createImage(e.width, e.height, kSceneFormat, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
-                    S.img, S.mem);
-    VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
-    vci.image = S.img;
-    vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
-    vci.format = kSceneFormat;
-    vci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-    vkCreateImageView(ctx.device, &vci, nullptr, &S.view);
-    VkFramebufferCreateInfo fci{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
-    fci.renderPass = S.rp;
-    fci.attachmentCount = 1;
-    fci.pAttachments = &S.view;
-    fci.width = e.width;
-    fci.height = e.height;
-    fci.layers = 1;
-    if (vkCreateFramebuffer(ctx.device, &fci, nullptr, &S.fb) != VK_SUCCESS)
+    if (!makeImage())
     {
-        err = "framebuffer creation failed";
         S.destroyGpu(ctx.device);
         return false;
     }
@@ -427,11 +454,18 @@ float SatelliteSim::photoSceneLutGain() const
     return photoScene_->G;
 }
 
+void SatelliteSim::photoSceneReleaseImage()
+{
+    if (!photoScene_ || photoScene_->active || !ctx_) return;
+    ctx_->drainFrames();
+    photoScene_->releaseImage(ctx_->device);
+}
+
 void SatelliteSim::recordPhotoScene(VkCommandBuffer cmd, VulkanContext &ctx)
 {
     if (!photoScene_ || !photoScene_->active) return;
     PhotoSceneState &S = *photoScene_;
-    if (!S.pipe || S.extent.width != ctx.swapExtent.width || S.extent.height != ctx.swapExtent.height) return;
+    if (!S.pipe || !S.img || S.extent.width != ctx.swapExtent.width || S.extent.height != ctx.swapExtent.height) return;
     if (skyTaaUsedThisFrame || renderScaleNow < 0.999f || S.builtClip != terrainClipActive()) return; // not this frame's inputs yet
     SatDrawPC pc = buildSkyDrawPC(ctx);
     // Flag 32 (the shader's own): the frames that can be read back march the air in fine steps (sat_sky.frag SKY_SENSOR:

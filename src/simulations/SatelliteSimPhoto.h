@@ -544,6 +544,12 @@ struct SatelliteSim::PhotoState
     VmaAllocation cpuMem = VK_NULL_HANDLE;
     const float *cpuPx = nullptr;
     uint64_t drawSerial = 1, cpuSerial = 0;
+    // PARKED (2026-12-12, issue_20261212_204114 follow-up): photo mode closed with nothing running gives its video
+    // memory back (parkGpu: the target, the image layers, the eye-hold image). The last frame's electrons stay in the
+    // CPU copy above (host memory, not VRAM); ensureGpu makes the target again and copies them in (done kept).
+    bool parked = false, parkedDone = false;
+    uint32_t parkedW = 0, parkedH = 0;
+    void parkGpu(VulkanContext &ctx);
     // ── Image layers: the image-add pass (SatelliteSimPhotoSky.cpp; sensor_image.vert / .frag / .comp) ──
     // "Add this float32 image, in electrons per second, times a time, into the target." A layer is a GPU texture
     // (R32_SFLOAT with one band, else R32G32B32A32_SFLOAT) covering the target's rectangle [x, x + w) x [y, y + h);

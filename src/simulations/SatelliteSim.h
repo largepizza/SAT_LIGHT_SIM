@@ -10061,6 +10061,7 @@ private:
     // the render's ground then hands its glitter to them; altShare = the eye's sprite fade with its height (1 .. 0).
     bool photoCityHandOff(float &altShare) const;
     float photoSceneLutGain() const;                                  // the Sun table's pre-gain (G while a render runs, else 1)
+    void photoSceneReleaseImage();                                    // photo mode closed: its target freed (pipeline kept)
     // The sky background's colour per starSkyLum term (natural, city, Moon, beams) for the sensor render: the photo state's
     // band factors over the Sun's (SatelliteSimPhotoSceneHook.cpp); (1, 1, 1) with no photo state.
     void photoSceneSkyTint(glm::vec4 out[4]) const;

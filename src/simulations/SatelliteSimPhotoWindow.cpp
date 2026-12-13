@@ -692,6 +692,26 @@ void SatelliteSim::photoWindowTick()
     // The ISO's gain (an instrument without base_iso: 1). Not while a run goes: its subs keep the gain they began with.
     if (!W.busy(*this)) C.settings.gainScale = W.gainScale(P);
     P.viewBox[2] = P.viewBox[3] = 0.0f; // (buildPhotoWindow sets the panel's box again this frame)
+    // Closed with nothing running: photo mode's video memory goes back to the eye (the target, the camera's display image,
+    // the scene render's target, the layers; ~550 MB for the 135 mm 4096^2 window); the last frame waits in host memory
+    // and is put back on the next open (PhotoState::parkGpu / ensureGpu). Held, it kept the eye near its VRAM budget
+    // (issue_20261212_204114; perf.md "VRAM pressure: frame-size targets re-placed").
+    if (ctx_)
+    {
+        const bool sceneBusy = photoSceneBusy();
+        if (!open && !W.runOwned && !P.exposing && C.idle() && !sceneBusy && !P.parked && P.img != VK_NULL_HANDLE)
+        {
+            P.parkGpu(*ctx_);
+            satphoto::cameraReleaseGpu(ctx_->device);
+            photoSceneReleaseImage();
+            Log::line("photo: closed, video memory released (the frame kept in host memory)");
+        }
+        else if (open && P.parked)
+        {
+            P.ensureGpu(*this, *ctx_);
+            satphoto::cameraRefreshDisplay();
+        }
+    }
     if (open)
     {
         P.psfReady(); // the kernels follow the optics' settings on another thread: poll them in

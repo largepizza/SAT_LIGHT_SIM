@@ -61,7 +61,8 @@
 - **The sky no longer slows to 15 fps after a photo-mode sequence.** A finished exposure now frees the ~800 MB of
   working images it held until the next one, and when video memory runs short (other apps on the GPU) the sky's
   own render targets are rebuilt in video memory once room returns. Before, the eye view could stay 4x slower after
-  photo mode, whether it was open or closed.
+  photo mode, whether it was open or closed. Closing photo mode now also hands back its video memory (the last
+  frame is kept and shown again when it reopens).
 
 - **Fewer stars at the end of nautical twilight, as observers see.** With the Sun 12 degrees down the naked eye now
   reaches about magnitude 5.1 at the zenith of a dark site instead of 5.7 (observers report 4.9): the eye's rods see

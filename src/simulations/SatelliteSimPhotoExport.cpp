@@ -1227,6 +1227,32 @@ void satphoto::cameraDestroy(VkDevice device)
     C.descSet = VK_NULL_HANDLE, C.sampler = VK_NULL_HANDLE, C.gpuW = C.gpuH = 0;
 }
 
+void satphoto::cameraReleaseGpu(VkDevice device)
+{
+    Cam &C = cam();
+    if (C.imgView) vkDestroyImageView(device, C.imgView, nullptr);
+    if (C.img)
+    {
+        vkDestroyImage(device, C.img, nullptr);
+        vmaFreeMem(device, C.imgMem, nullptr);
+    }
+    if (C.staging)
+    {
+        vmaUnmapMem(device, C.stagingMem);
+        vkDestroyBuffer(device, C.staging, nullptr);
+        vmaFreeMem(device, C.stagingMem, nullptr);
+    }
+    C.imgView = VK_NULL_HANDLE, C.img = VK_NULL_HANDLE, C.imgMem = VK_NULL_HANDLE, C.staging = VK_NULL_HANDLE;
+    C.stagingMem = VK_NULL_HANDLE, C.stagingMap = nullptr, C.gpuW = C.gpuH = 0;
+}
+
+void satphoto::cameraRefreshDisplay()
+{
+    Cam &C = cam();
+    const int v = C.viewSrc.load();
+    if (v != 0) camera().setView((CameraView)v);
+}
+
 namespace
 {
 // The worker's display image -> the GPU image the viewfinder samples. Waits for the frames in flight (once a sub).

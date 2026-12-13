@@ -41,7 +41,7 @@ void SatelliteSim::PhotoState::freeCpu(VkDevice device)
 
 void SatelliteSim::PhotoState::destroyTarget(VulkanContext &ctx)
 {
-    freeCpu(ctx.device);
+    if (!parked) freeCpu(ctx.device); // (parked: the CPU copy is the frame ensureGpu restores)
     if (fb) vkDestroyFramebuffer(ctx.device, fb, nullptr);
     if (view) vkDestroyImageView(ctx.device, view, nullptr);
     if (img) vkDestroyImage(ctx.device, img, nullptr);
@@ -51,6 +51,34 @@ void SatelliteSim::PhotoState::destroyTarget(VulkanContext &ctx)
     img = VK_NULL_HANDLE;
     imgMem = VK_NULL_HANDLE;
     imgW = imgH = 0;
+}
+
+// Photo mode closed, nothing running (photoWindowTick): its VRAM back to the eye. The finished frame is read back first
+// (its CPU copy is host memory) and kept for ensureGpu to restore; an unfinished one is dropped.
+void SatelliteSim::PhotoState::parkGpu(VulkanContext &ctx)
+{
+    if (parked || exposing || img == VK_NULL_HANDLE) return;
+    const bool keep = done && readTarget(ctx);
+    ctx.drainFrames();
+    layersReset();
+    destroyEyeHold(ctx.device);
+    VkBuffer kb = cpuBuf;
+    VmaAllocation km = cpuMem;
+    const float *kp = cpuPx;
+    cpuBuf = VK_NULL_HANDLE, cpuMem = VK_NULL_HANDLE, cpuPx = nullptr; // (destroyTarget would free them)
+    parkedW = imgW, parkedH = imgH;
+    destroyTarget(ctx);
+    if (keep)
+        cpuBuf = kb, cpuMem = km, cpuPx = kp, cpuSerial = drawSerial;
+    else if (kb)
+    {
+        vmaUnmapMem(ctx.device, km);
+        vkDestroyBuffer(ctx.device, kb, nullptr);
+        vmaFreeMem(ctx.device, km, nullptr);
+    }
+    parkedDone = keep;
+    parked = true;
+    viewOn = false;
 }
 
 void SatelliteSim::PhotoState::destroyAll(VkDevice device, VulkanContext *ctx)
@@ -438,6 +466,28 @@ void SatelliteSim::PhotoState::ensureGpu(SatelliteSim &sim, VulkanContext &ctx)
         frameSafeUpdateDescriptorSets(dev, 1, &w, 0, nullptr);
         ++drawSerial;
         done = false;
+        // Back from parkGpu with the same size: the finished frame's electrons into the new target, its CPU copy kept.
+        if (parked)
+        {
+            parked = false;
+            if (parkedDone && cpuBuf && imgW == parkedW && imgH == parkedH)
+            {
+                auto cmd = ctx.beginOneTimeCommands();
+                ctx.imageBarrier(cmd, img, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_IMAGE_LAYOUT_GENERAL,
+                                 VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+                VkBufferImageCopy region{};
+                region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+                region.imageExtent = {imgW, imgH, 1};
+                vkCmdCopyBufferToImage(cmd, cpuBuf, img, VK_IMAGE_LAYOUT_GENERAL, 1, &region);
+                ctx.imageBarrier(cmd, img, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, VK_IMAGE_LAYOUT_GENERAL,
+                                 VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+                ctx.endOneTimeCommands(cmd);
+                done = true;
+                cpuSerial = drawSerial;
+            }
+            else
+                freeCpu(dev);
+        }
         Log::line("photo: sensor target " + std::to_string(imgW) + " x " + std::to_string(imgH) + " RGBA32F (" +
                   std::to_string((size_t)imgW * imgH * 16 / (1024 * 1024)) + " MB)");
     }
@@ -446,13 +496,14 @@ void SatelliteSim::PhotoState::ensureGpu(SatelliteSim &sim, VulkanContext &ctx)
 // The target copied to host memory (stats, dump, png). Waits for the frames in flight: a harness-time operation.
 bool SatelliteSim::PhotoState::readTarget(VulkanContext &ctx)
 {
-    if (!img) return false;
+    if (!img) return parked && parkedDone && cpuPx; // parked: the frame's CPU copy
     if (cpuPx && cpuSerial == drawSerial) return true;
     ctx.drainFrames();
     const VkDeviceSize bytes = (VkDeviceSize)imgW * imgH * 16;
     if (!cpuBuf)
     {
-        ctx.createBuffer(bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VulkanContext::kHostReadProps, cpuBuf, cpuMem);
+        ctx.createBuffer(bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VulkanContext::kHostReadProps, cpuBuf,
+                         cpuMem); // (SRC: parkGpu's frame goes back into the target from here)
         void *p = nullptr;
         if (vmaMapMem(ctx.device, cpuMem, 0, bytes, 0, &p) != VK_SUCCESS)
         {

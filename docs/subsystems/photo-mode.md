@@ -767,6 +767,14 @@ Scutum, RA 282 Dec -6, unless noted; stepped, 0.5 s sub-steps; wall = the whole 
   re-placement rebuild does (perf.md "VRAM pressure: frame-size targets re-placed"). With the layers dropped, the same
   sequences (budget 3.7-3.9 GB) never came within 512 MB of the budget: the eye after them 12.7-14.9 ms (6 of 8 reps;
   2 had transient spikes, min 13, in both A/B arms), closed 11.6-13.1, against 13.0-13.9 before photo mode.
+- **Closing photo mode gives its video memory back** (photoWindowTick, the window closed with no exposure, sequence or
+  scene render running): `PhotoState::parkGpu` reads the finished frame back (its CPU copy is host memory), drops the
+  layers, the eye-hold image and the 256 MB target; `satphoto::cameraReleaseGpu` frees the camera's display image and
+  staging (the worker's stack stays in CPU memory); `photoSceneReleaseImage` frees the scene render's target and keeps
+  its pipeline (whose first build takes seconds). The next open (or a `sensor` command needing the target) makes them
+  again: `ensureGpu` copies the parked electrons into the new target (`done` kept), `cameraRefreshDisplay` asks the
+  worker for the display again. Measured (135 mm window, 10 x 20 s, view stack): VRAM usage 2340 MB before opening,
+  2717 after the sequence, 2372 after closing (VMA 1840 / 2232 / 1881); reopened 2692, closed again 2372.
 
 ### Tracking and the two drivers
 

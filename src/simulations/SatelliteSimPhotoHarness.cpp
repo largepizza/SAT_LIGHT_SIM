@@ -291,6 +291,7 @@ harness::Status SatelliteSim::harnessSensor(harness::Active &a)
     }
     if (sub == "stats" || sub == "dump" || sub == "png")
     {
+        if (P.parked) P.ensureGpu(*this, ctx); // photo mode closed: the frame back from host memory (re-parked next tick)
         if (!P.img) return fail("sensor " + sub + ": no exposure yet (sensor expose)");
         if (!P.readTarget(ctx)) return fail("sensor " + sub + ": could not read the target back");
         const float *px = P.cpuPx;
