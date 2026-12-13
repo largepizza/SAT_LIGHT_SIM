@@ -8454,8 +8454,9 @@ void main() {
 #endif
 #ifdef SKY_SENSOR
     {
-        // The tap (header note). Everything in `color` is x G here: the night terms through their gains, and the sensor
-        // render takes G = 1 while any sunlight reaches the scene (the Sun's terms carry no gain).
+        // The tap (header note). Everything in `color` is x G here: the night terms through their gains, the Sun's
+        // through the Sun / sky table stored x G (cloud_v2_sunlut.comp: the march, the ground's sky light) and the
+        // air's in-scatter above; G ramps up through twilight (SatelliteSim::photoSceneBegin).
         vec3  sU     = color / gSensorG;
         float cloudT = clamp(cloudBlock, 0.0, 1.0);
         // CITY LIGHT ON THE CLOUDS, the sensor's own term (2026-12-12). The march's (cloud_v2_march.comp "CITY LIGHT

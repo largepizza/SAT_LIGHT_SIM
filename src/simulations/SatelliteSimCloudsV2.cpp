@@ -3897,7 +3897,7 @@ void SatelliteSim::recordCloudsV2(VkCommandBuffer cmd, VulkanContext &ctx, const
     // Evaluated BEFORE the cv2FullDeferred return so Planetarium booted directly on a light tier still bakes its LUT.
     const bool sunLutStale = cv2SunLutPipeline &&
         (cv2SunLutKey[0] != cv2CloudSunRayleigh || cv2SunLutKey[1] != atmosRayleighGain || cv2SunLutKey[2] != atmosMieGain
-         || cv2SunLutKey[3] != cv2SkyGroundAlbedo);
+         || cv2SunLutKey[3] != cv2SkyGroundAlbedo || cv2SunLutKey[4] != photoSceneLutGain());
     auto bakeSunLut = [&]()
     {
         // Three passes (the dispatch's z count is the pass, cloud_v2_sunlut.comp): the multiple-scattering function, then
@@ -3916,6 +3916,7 @@ void SatelliteSim::recordCloudsV2(VkCommandBuffer cmd, VulkanContext &ctx, const
         cv2SunLutKey[0] = cv2CloudSunRayleigh;
         cv2SunLutKey[1] = atmosRayleighGain;
         cv2SunLutKey[2] = atmosMieGain;
+        cv2SunLutKey[4] = photoSceneLutGain();   // photo mode's pre-gain on the Sun's light (cloud.cityGlowTint.w)
     };
     // Knockout 32768 (Planetarium, Potato): nothing else of clouds v2 is recorded — no march, resolve, far layer,
     // lightning (so no bolts, rain particles, thunder or rain sound: they key on cv2LightningRanThisFrame /

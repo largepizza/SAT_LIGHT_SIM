@@ -19,6 +19,7 @@
 
 #include "SatelliteSimPhoto.h"
 #include "SatelliteSimPhotoExport.h"
+#include <cstdio>
 #include <thread>
 
 using namespace satphoto;
@@ -257,6 +258,14 @@ void SatelliteSim::PhotoState::autoLevels()
         black[1] = black[2] = black[0];
         white[1] = white[2] = white[0];
     }
+    levelsSetup = levelsKey();
+}
+
+std::string SatelliteSim::PhotoState::levelsKey() const
+{
+    char k[96];
+    std::snprintf(k, sizeof(k), "%d/%d/%d/%.6g", inst, mode, bin, exposureS);
+    return k;
 }
 
 // The levels of an exposure still building (the window's viewfinder, per frame, from recordPhotoView): the target
@@ -279,6 +288,7 @@ void SatelliteSim::PhotoState::liveLevels()
         photo::daylightBalance(cur(), wb);
         photo::colourLevels(med, span, wb, black, white);
     }
+    levelsSetup = levelsKey();
 }
 
 nlohmann::json SatelliteSim::PhotoState::stateJson(SatelliteSim &sim) const
@@ -333,7 +343,7 @@ nlohmann::json SatelliteSim::PhotoState::stateJson(SatelliteSim &sim) const
     j["sky_override_mag"] = std::isnan(skyMagOverride) ? nlohmann::json(nullptr) : nlohmann::json(skyMagOverride);
     j["sources"] = {{"stars", wantStars}, {"planets", wantPlanets}, {"sats", wantSats}, {"sky", wantSky}, {"nebulae", wantNebulae}, {"test", tests.size()}};
     j["view"] = viewOn;
-    j["stretch"] = {{"black", {black[0], black[1], black[2]}}, {"white", {white[0], white[1], white[2]}}, {"beta", beta}, {"auto", autoStretch}};
+    j["stretch"] = {{"black", {black[0], black[1], black[2]}}, {"white", {white[0], white[1], white[2]}}, {"beta", beta}, {"auto", autoStretch}, {"levels_for", levelsSetup}};
     j["exposing"] = exposing;
     j["done"] = done;
     j["live"] = live;
@@ -692,7 +702,9 @@ void SatelliteSim::PhotoState::stopExposure()
 void SatelliteSim::PhotoState::finishExposure(SatelliteSim &sim, VulkanContext &ctx)
 {
     deliverFrame(sim, ctx);
-    if (autoStretch && readTarget(ctx)) autoLevels();
+    // The fixed stretch keeps levels made for this setup; on another (a new exposure time, instrument or binning) the
+    // frame's own sky seeds them, as the auto stretch would, and auto stays off.
+    if ((autoStretch || levelsSetup != levelsKey()) && readTarget(ctx)) autoLevels();
 }
 
 bool SatelliteSim::PhotoState::setView(SatelliteSim &sim, VulkanContext &ctx, bool on)
@@ -732,6 +744,7 @@ void SatelliteSim::PhotoState::setStretch(float blackE, float whiteE)
 {
     autoStretch = false;
     for (int i = 0; i < 3; ++i) black[i] = blackE, white[i] = whiteE;
+    levelsSetup = levelsKey();
 }
 
 void SatelliteSim::PhotoState::setBeta(double b) { beta = (float)std::clamp(b, 0.0, 1e6); }

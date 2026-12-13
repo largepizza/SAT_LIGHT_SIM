@@ -51,6 +51,14 @@
 
 ### Fixed
 
+- **Photo mode: twilight frames have a smooth sky.** A frame taken in twilight (the Sun 2 to 18 degrees down) showed
+  green and magenta blotches and a fine grid across the sky: the haze and cloud light the scene render carries was
+  too faint for the half-precision buffers it passes through. The render now lifts the Sun's light by the same gain
+  as the night's, rising through twilight, so the sky comes out smooth.
+- **Photo mode: a fixed stretch starts from levels that suit the frame.** The fixed black and white points stayed at
+  whatever an earlier frame needed (a 600 s deep-sky frame's 32,000 electrons on a 1 s landscape frame: all black).
+  When the exposure time, instrument or binning changes, the first frame sets them from its own sky; you adjust
+  from there, and levels you set stay while the setup does.
 - **Photo mode: the night sky has its real colours.** The sensor drew every part of the sky background (the natural
   sky, a city's skyglow, twilight, moonlight) in one white. Each now has its own spectrum: the natural sky's green,
   sodium and red airglow lines and its zodiacal light make it warm; a city's skyglow takes the place's mix of sodium

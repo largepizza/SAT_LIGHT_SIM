@@ -450,6 +450,11 @@ struct SatelliteSim::PhotoState
     float black[3] = {0, 0, 0}, white[3] = {1, 1, 1};
     float beta = 50.0f;
     bool autoStretch = true;
+    // The setup black / white were made for (levelsKey: instrument, mode, binning, exposure time). A finished exposure
+    // with the fixed stretch on another setup seeds them from its own sky (autoLevels; auto stays off): a deep-sky
+    // frame's levels (black 32,480 e- after 60 s) left a 1 s frame black (issue 20261212_174412).
+    std::string levelsSetup;
+    std::string levelsKey() const;
 
     // ── GPU ──
     bool formatChecked = false, blendOk = false, linearOk = false, storageOk = false;
