@@ -1886,7 +1886,7 @@ static constexpr int kNumCloudLayers = 4;
 // Matches the layout(binding=9) uniform CloudParams block in sat_sky.frag.
 // Global tunables + per-layer descriptors.  cloudPhase is CPU-computed each frame.
 // std140 layout: 96-byte global section (6×vec4) + 4 × 32-byte layer = 224 bytes.
-// city_sprites.comp push constants (48 bytes).
+// city_sprites.comp push constants (80 bytes).
 struct CitySpritePC {
     glm::vec4 obsECEFDir;
     float simTime, gain, nightF;
@@ -1894,8 +1894,9 @@ struct CitySpritePC {
     float radiusM, cellM;
     int32_t halfCells;
     float innerM, weight, twinkleRate, pixAng, startFootM;
+    glm::vec4 lampMix;   // x = the place's LED share - 0.55 (the ground's offset at the regional mean), y = its cool-white share
 };
-static_assert(sizeof(CitySpritePC) == 64, "CitySpritePC must match city_sprites.comp");
+static_assert(sizeof(CitySpritePC) == 80, "CitySpritePC must match city_sprites.comp");
 
 // Launch pads drawn on the ground (2026-10-19; cloud_params.glsl PAD_MAX must match).
 static constexpr int kMaxPadsGpu = 12;
@@ -2274,7 +2275,9 @@ struct GpuCloudParams
     glm::vec4 sensorSkyTint[4];
     // -- cityGlowTint (12448 -> 12464, 2026-12-12, photo/domecolour): xyz the eye's city skyglow colour at luminance 1, the
     // observer's lamp mix scattered by the air (photo::cityGlowRgb(photo::lampMixAt(obs))): the colour a colour sensor's
-    // daylight-balanced frame shows for the same place. sat_sky.frag's dome (accumCity, cityGlowFront). w: photo mode's
+    // daylight-balanced frame shows for the same place. sat_sky.frag's dome (accumCity, cityGlowFront), and (photo/qa3-colour)
+    // the city light on the clouds, fog and dust (cloud_v2_march, cv2_far_lit, cloud_refl, cloud_v2_searefl,
+    // cloud_v2_lightning; the ground's lamps take the same lamp model, city_lamps.glsl). w: photo mode's
     // pre-gain G on the Sun's light while its scene render runs (photoSceneLutGain; 0 = none): cloud_v2_sunlut.comp
     // stores the Sun / sky table x it.
     glm::vec4 cityGlowTint;
@@ -10052,8 +10055,12 @@ private:
     // lamp mix (photo::lampMixAt), the same data and 0.25-degree cell as PhotoState::skyColourRefresh, so the eye's dome
     // and a colour frame's skyglow agree in hue. Cached per cell (SatelliteSimPhotoSceneHook.cpp).
     glm::vec3 cityGlowTint() const;
+    // The same cell's lamp mix (photo::lampMixAt): x = the LED share, y = the cool-white share of the LEDs. The far city
+    // sprites draw their lamps from it (CitySpritePC::lampMix), so their mean is the dome's mix (city_lamps.glsl).
+    glm::vec2 cityLampMix() const;
     mutable glm::vec2 cityGlowCell_ = glm::vec2(1e9f);
     mutable glm::vec3 cityGlowTint_ = glm::vec3(1.0f);
+    mutable glm::vec2 cityLampMix_ = glm::vec2(0.7f, 0.3f);
     void recordPhotoScene(VkCommandBuffer cmd, VulkanContext &ctx);   // recordPrePass: the SKY_SENSOR draw
     void destroyPhotoScene(VkDevice device);
     harness::Status harnessSensorScene(harness::Active &a);

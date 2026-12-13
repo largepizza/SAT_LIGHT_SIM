@@ -253,8 +253,26 @@ def term_spec(name, led=0.7, cool=0.3):
     return {"natural": natural, "twilight": twilight, "moon": moon, "beam": beam}[name]() if name != "city" else city(led, cool)
 
 
+def lamp_glsl():
+    """shaders/include/city_lamps.glsl: each lamp's skyglow colour on its own (its spectrum x scatter(), through the
+    colour lens over the Sun's: cityGlowRgb's basis), at the luminance of the hand colour it replaced."""
+    old = [("kLampSodium", lamp_hps(), (1.28, 0.90, 0.42)), ("kLampLedW", lamp_led("warm"), (1.04, 0.99, 0.90)),
+           ("kLampLedC", lamp_led("cool"), (0.90, 0.98, 1.14)), ("kLampHalide", planck_photons(4200.0), (1.02, 1.00, 0.96))]
+    sunf = [band_factor((sun, []), b, True) for b in "RGB"]
+    lum = lambda c: 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+    for name, f, was in old:
+        v = sum(f(l) * response("V", False, l) for l in GRID)
+        c = [sum(f(l) / v * scatter(l) * response(b, True, l) for l in GRID) / ref_signal(b, True) / sunf[i]
+             for i, b in enumerate("RGB")]
+        k = lum(was) / lum(c)
+        print("const vec3 %-11s = vec3(%.3f, %.3f, %.3f);" % (name, c[0] * k, c[1] * k, c[2] * k))
+    return 0
+
+
 def main():
-    sites = [("Phoenix", 33.45, -112.07), ("Tokyo", 35.68, 139.69), ("Sao Paulo", -23.55, -46.63), ("London", 51.5, -0.12)]
+    if "--lamps" in sys.argv:
+        return lamp_glsl()
+    sites =[("Phoenix", 33.45, -112.07), ("Tokyo", 35.68, 139.69), ("Sao Paulo", -23.55, -46.63), ("London", 51.5, -0.12)]
     bands = [("U", False), ("B", False), ("V", False), ("R", False), ("I", False), ("g", False), ("r", False),
              ("R", True), ("G", True), ("B", True)]
     sunf = {b: band_factor((sun, []), *b) for b in bands}

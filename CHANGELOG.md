@@ -142,6 +142,11 @@
 - **The city light-pollution glow takes the colour of the local street lamps.** It was one sodium orange everywhere;
   now an LED city such as Phoenix glows near-white and a sodium-heavy one warm, with the same hue Photo mode's
   colour cameras show for that place. Its brightness is unchanged.
+- **City lights and the clouds they light now match the city glow's colour.** The street lights on the ground, the
+  far lights on the horizon, and the light cities throw onto cloud bases, fog and haze now take the same local lamp
+  mix as the glow over the city: a sodium-heavy city such as Sao Paulo is orange in its lamps, its glow and its lit
+  clouds alike, and an LED city such as Phoenix white-blue in all three. Lamps still vary one to the next; their
+  brightness is unchanged.
 - **Star trails are now taken with Photo mode.** The Star Trails overlay and its two settings under Settings >
   Photometry are gone: it never built up real trails. For star trails, open Photo mode (F, or the telescope
   button) with the Landscape instrument on a fixed tripod and take a long exposure. A custom key that was bound to

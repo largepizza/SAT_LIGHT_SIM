@@ -186,10 +186,18 @@ glm::vec3 SatelliteSim::cityGlowTint() const
     {
         cityGlowCell_ = cell;
         double rgb[3];
-        photo::cityGlowRgb(photo::lampMixAt((double)cell.x, (double)cell.y), rgb);
+        const photo::LampMix mix = photo::lampMixAt((double)cell.x, (double)cell.y);
+        photo::cityGlowRgb(mix, rgb);
         cityGlowTint_ = glm::vec3((float)rgb[0], (float)rgb[1], (float)rgb[2]);
+        cityLampMix_ = glm::vec2((float)mix.led, (float)mix.cool);
     }
     return cityGlowTint_;
+}
+
+glm::vec2 SatelliteSim::cityLampMix() const
+{
+    (void)cityGlowTint(); // the same cell and cache
+    return cityLampMix_;
 }
 
 void SatelliteSim::photoScenePoll(VulkanContext &ctx)

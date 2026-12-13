@@ -18,7 +18,8 @@ them with values worked out here, by hand formulas that share no code with the a
               colours inside Patat 2003 / Benn & Ellison 1998 (+-0.1 mag); the scene render's zenith R/G, B/G in
               Phoenix = the model's (10 %); the eye's city dome colour in Phoenix (cloud.cityGlowTint) = sky_spectra.py's
               skyglow through the colour lens over the Sun's, at luminance 1 (0.5 %); the eye's natural and moonlit
-              night sky colours (cloud.nightSkyTint / moonSkyTint) the same way (0.5 %)
+              night sky colours (cloud.nightSkyTint / moonSkyTint) the same way (0.5 %); the eye's ground lamps
+              (city_lamps.glsl) at Phoenix's mix: their mean R/G, B/G = the eye's city dome's (6 %)
 
     python tools/harness/sensor_gate.py                    # launch, measure, print; exit 1 on a failure
     python tools/harness/sensor_gate.py --run <run dir>    # measure an existing run again (no launch)
@@ -300,6 +301,7 @@ NATURAL_COLOURS = {"B": (0.80, 1.03), "R": (-0.90, -0.74), "I": (-1.90, -1.90)} 
 COLOUR_TOL = 0.01        # mag: the app's band colour against sky_spectra.py's
 BAND_TOL = 0.5           # %: a colour sensor's band level against sky_spectra.py's
 SCENE_HUE_TOL = 10.0     # %: the scene render's band ratios at the zenith against the model's
+LAMP_MEAN_TOL = 6.0      # %: the eye's ground lamps' mean colour against its city dome's (per ratio)
 
 
 def sky_terms(sk):
@@ -391,6 +393,22 @@ def sky_colour_rows(nth, row, rows):
         for b, band in enumerate("RGB"):
             row("sky colour: eye's %s sky %s (luminance 1)" % (term, band), e[b], f[b] / y,
                 (e[b] / (f[b] / y) - 1.0) * 100.0, BAND_TOL, "%")
+    # 7h: the eye's street lamps (shaders/include/city_lamps.glsl, terrain.md "City lamp colours") have the dome's lamp
+    # model: their mean at Phoenix's mix (photo::cityLampShares) is the dome's colour (the app's eye_city_rgb) within
+    # LAMP_MEAN_TOL per ratio (the dome weights each lamp by its scattered luminance, the ground by its own)
+    import re
+    src = open(os.path.join(REPO, "shaders", "include", "city_lamps.glsl"), encoding="utf-8").read()
+    lamps = [[float(x) for x in re.search(r"%s\s*=\s*vec3\(([^)]*)\)" % n, src).group(1).split(",")]
+             for n in ("kLampSodium", "kLampLedW", "kLampLedC", "kLampHalide")]
+    led, cool = ss.city_style_led(*CITY)
+    wS = 0.85 * (1.0 - cool)
+    w = [1.0 - led, led * wS, led * (0.85 - wS), led * 0.15]
+    m = [sum(w[j] * lamps[j][b] for j in range(4)) for b in range(3)]
+    if eye:
+        for b, pair in ((0, "R/G"), (2, "B/G")):
+            got, exp = m[b] / m[1], eye[b] / eye[1]
+            row("sky colour: eye's ground lamps' mean %s in Phoenix vs its dome" % pair, got, exp,
+                (got / exp - 1.0) * 100.0, LAMP_MEAN_TOL, "%")
     # 7e: the scene render in Phoenix: its zenith's band ratios against the model's
     scn = nth("sensor state", 6)["sensor"].get("scene", {})
     rate = scn.get("centre_e_per_px_s")
