@@ -3448,6 +3448,20 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         // Layers 2-3: unused
         cp.layers[2] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
         cp.layers[3] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+        // Eye camera ENU basis + tangent half-FOVs for SKY_SENSOR Live View (flag 64) cloud reprojection
+        {
+            const SatDrawPC eyePc = buildSkyDrawPC(ctx);
+            const float tanY = std::tan(eyePc.fovYRad * 0.5f);
+            const float tanX = tanY * eyePc.aspect;
+            const glm::vec3 ex(eyePc.skyView[0][0], eyePc.skyView[1][0], eyePc.skyView[2][0]);
+            const glm::vec3 ey(eyePc.skyView[0][1], eyePc.skyView[1][1], eyePc.skyView[2][1]);
+            const glm::vec3 ez(-eyePc.skyView[0][2], -eyePc.skyView[1][2], -eyePc.skyView[2][2]);
+            const bool liveOn = photoLiveActive();
+            cp.eyeCamX = glm::vec4(ex, tanX);
+            cp.eyeCamY = glm::vec4(ey, tanY);
+            cp.eyeCamZ = glm::vec4(ez, liveOn ? 1.0f : 0.0f);
+            if (liveOn && !photoSceneBusy()) photoSceneSkyTint(cp.sensorSkyTint);
+        }
         photoSceneApplyGains(cp); // photo mode's scene render: its physical gain set x G (SatelliteSimPhotoScene.cpp; idle otherwise)
         memcpy(cloudParamsMapped, &cp, sizeof(cp));
     }
@@ -3953,6 +3967,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         const bool canReuseBase = activeSatCount > 0 && !followActive && selectedSatIndex < 0 &&
                                   !meshesDrawnThisFrame && meshLaunchSlots.empty() && ctx.frameIndex > censusWantFrame &&
                                   (debugDisableMask & 262144u) == 0u;
+        if (photoLiveNeedsSatSnap()) satOrbitCacheFrames = 0; // Live View needs fresh pre-flare satVisibleBuf even if paused
         const bool pausedExact = canReuseBase && satOrbitCacheFrames >= 2 && std::abs(simDt) == 0.0f &&
                                  fullH == satOrbitLastFullHash;
         const bool lowStagger = canReuseBase && graphicsPreset == GraphicsPreset::Low && !satOrbitSkippedLast &&
@@ -4287,6 +4302,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
     }
     recordSatStats(cmd, ctx, orbitPc); // satellite light statistics & sweeps (runs even when paused)
     recordPhoto(cmd, ctx, orbitPc);    // photo mode: the sensor's exposure (SatelliteSimPhoto.cpp; idle until `sensor`)
+    recordPhotoLiveSatSnap(cmd, ctx, orbitPc, satOrbitReuse); // GPU-to-GPU pre-flare satellite snapshot for Live View
     ctx.writeTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 3);
 
     // ── Dispatch: cloud_march.comp — half-resolution cloud/cirrus march (C15-perf) ──────────
@@ -5369,9 +5385,10 @@ void SatelliteSim::recordModelViewer(VkCommandBuffer cmd, float dt)
 {
     FPROF_SCOPE("recordModelViewer");
     viewerMarkerLabels[0].on = viewerMarkerLabels[1].on = false;
-    if (meshRendererInit && (infoChrome.open || viewerChrome.open || lexChrome.open))
+    const bool labViewer = msChrome.open && msTab == 4;
+    if (meshRendererInit && (infoChrome.open || viewerChrome.open || lexChrome.open || labViewer))
         viewerSyncModel(); // the selection's slot may have staged since buildUI
-    if (!meshRendererInit || (!infoChrome.open && !viewerChrome.open && !lexChrome.open) || viewerType < 0 ||
+    if (!meshRendererInit || (!infoChrome.open && !viewerChrome.open && !lexChrome.open && !labViewer) || viewerType < 0 ||
         viewerType >= (int)satTypes.size() || !meshRenderer.viewerView())
         return;
     const SatMeshRenderer::TypeMesh *tm = meshRenderer.typeMesh(viewerType);
@@ -9057,6 +9074,7 @@ void SatelliteSim::recordPrePass(VkCommandBuffer cmd, VulkanContext &ctx, float 
     // does not run, full res draws inline in recordDraw's Pass 1 and a reduced scale takes the
     // low-res blit below.
     recordPhotoScene(cmd, ctx); // photo mode's scene: sat_sky.frag -DSKY_SENSOR into its float32 target (idle until `sensorscene`)
+    recordPhotoLive(cmd, ctx);  // photo mode's GPU-resident 30-60 fps Live Viewfinder (idle unless Live View is on)
     skyTilesClassified = false;
     const bool taa = recordSkyTaa(cmd, ctx, imgIdx);
     if (taa)

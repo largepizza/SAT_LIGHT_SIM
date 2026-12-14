@@ -732,6 +732,7 @@ void SatelliteSim::PhotoWin::applyPrefs(SatelliteSim &sim, const nlohmann::json 
         satphoto::meter().setMode(mm);
     if (has("ev_comp")) satphoto::meter().setCompensation(p["ev_comp"].get<double>());
     if (p.contains("auto_exposure") && p["auto_exposure"].is_boolean()) satphoto::meter().setAuto(p["auto_exposure"].get<bool>());
+    if (p.contains("live_view") && p["live_view"].is_boolean() && sim.ctx_) P.liveSet(sim, *sim.ctx_, p["live_view"].get<bool>());
     if (has("f_number") && !busy(sim)) P.setFNumber(p["f_number"].get<double>()); // the current lens's stop (a telescope keeps its own)
     if (!patch || !p.contains("pointing")) mark(P);
     // Which groups are open (PhotoGrp:<g> order), and the Instrument group's read-outs (issue_20261213_014255).
@@ -845,6 +846,7 @@ nlohmann::json SatelliteSim::PhotoWin::prefs(const SatelliteSim &sim) const
     j["metering"] = satphoto::meterModeName(satphoto::meter().mode);
     j["ev_comp"] = satphoto::meter().evComp;
     j["auto_exposure"] = satphoto::meter().autoExposure;
+    j["live_view"] = P.liveView;
     j["f_number"] = P.cur().focalRatio();
     return j;
 }
@@ -914,7 +916,8 @@ void SatelliteSim::photoWindowTick()
         // went back to the sky. (An exposure's start turns PhotoState::viewOn on by itself: the switch has to hold
         // against that.) In its panel the frame needs the UI (Tab hides both) and the panel's first layout.
         const bool panelOk = !W.viewPanel || (uiVisible && W.pip.w > 0.0f && W.pip.h > 0.0f);
-        P.viewOn = W.viewfinder && !W.frameHidden && panelOk && (P.exposing || P.done) && P.img != VK_NULL_HANDLE;
+        const bool haveFrame = ((P.exposing || P.done) && P.img != VK_NULL_HANDLE) || (P.liveView && P.liveReady());
+        P.viewOn = W.viewfinder && !W.frameHidden && panelOk && haveFrame;
         if (P.viewOn && W.viewPanel)
         {
             std::copy(W.pipBox, W.pipBox + 4, P.viewBox);
@@ -1871,7 +1874,22 @@ void SatelliteSim::buildPhotoWindow(const UIInput &inp, UIRenderer &ui)
                          tx(M.autoExposure ? Txt::TipPhotoAutoExpOn : Txt::TipPhotoAutoExpOff), M.autoExposure, canSet) &&
                 canSet)
                 M.setAuto(!M.autoExposure);
-            if (W.viewfinder && (P.exposing || P.done) && P.img != VK_NULL_HANDLE && !P.viewOn)
+            // "Live": GPU-resident 30-60 fps Live Viewfinder with continuous aperture/ISO metering.
+            if (uiButton(inp, ui, "PhotoLive", 0, tx(Txt::BtnPhotoLive),
+                         tx(P.liveView ? Txt::TipPhotoLiveOn : Txt::TipPhotoLiveOff), P.liveView, canSet) &&
+                canSet)
+                acts.push_back([this, &W]() {
+                    if (!ctx_) return;
+                    PhotoState &P2 = PhotoState::ensure(*this);
+                    const bool next = !P2.liveView;
+                    P2.liveSet(*this, *ctx_, next);
+                    if (next)
+                    {
+                        W.viewfinder = true;
+                        W.frameHidden = false;
+                    }
+                });
+            if (W.viewfinder && ((P.exposing || P.done) && P.img != VK_NULL_HANDLE || P.liveView) && !P.viewOn)
                 if (barIcon("PhotoShowFrame", kIconEye, tx(Txt::TipPhotoShowFrame), false, true, false)) W.frameHidden = false;
         }
     };

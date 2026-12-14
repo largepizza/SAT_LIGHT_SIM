@@ -61,6 +61,7 @@ void SatelliteSim::PhotoState::parkGpu(VulkanContext &ctx)
     const bool keep = done && readTarget(ctx);
     ctx.drainFrames();
     layersReset();
+    livePark(ctx.device, &ctx);
     destroyEyeHold(ctx.device);
     VkBuffer kb = cpuBuf;
     VmaAllocation km = cpuMem;
@@ -84,6 +85,7 @@ void SatelliteSim::PhotoState::parkGpu(VulkanContext &ctx)
 void SatelliteSim::PhotoState::destroyAll(VkDevice device, VulkanContext *ctx)
 {
     if (ctx) destroyTarget(*ctx);
+    liveDestroy(device, ctx);
     layersDestroy(device);
     for (VkPipeline *p : {&splatPipe, &bgPipe, &viewPipe, &satPipe, &accPipe})
     {
@@ -907,11 +909,11 @@ void SatelliteSim::recordPhotoView(VkCommandBuffer cmd, VulkanContext &ctx)
         vkCmdDraw(cmd, 3, 1, 0, 0);
         if (!photo_->viewOn || !boxed) return;
     }
-    if (!photo_->viewOn || !photo_->img) return;
+    if (!photo_->viewOn || (!photo_->img && !photo_->liveActive(*this))) return;
     PhotoState &P = *photo_;
     // (here, after this frame's sub-steps were drawn: levels set before recordPhoto lag a stepped exposure by a
     // whole batch, a sky twice as bright as the levels say)
-    if (P.liveLevelsWanted) P.liveLevels();
+    if (P.liveLevelsWanted && !P.liveActive(*this)) P.liveLevels();
     const float FW = (float)ctx.swapExtent.width, FH = (float)ctx.swapExtent.height;
     // The box the image is letterboxed into, framebuffer pixels: the whole frame, or the window's panel (UI pixels
     // scaled to the framebuffer, clipped to it).
@@ -926,6 +928,24 @@ void SatelliteSim::recordPhotoView(VkCommandBuffer cmd, VulkanContext &ctx)
         W = x1 - bx, H = y1 - by;
         if (W < 2.0f || H < 2.0f) return;
     }
+    {
+        SensorViewPC livePc{};
+        VkDescriptorSet liveSet = VK_NULL_HANDLE;
+        float liveClipE = 0.0f;
+        if (P.liveViewOverride(*this, livePc, liveSet, bx, by, W, H, liveClipE))
+        {
+            VkViewport vp{0, 0, FW, FH, 0, 1};
+            VkRect2D sc{{(int32_t)bx, (int32_t)by}, {(uint32_t)W, (uint32_t)H}};
+            vkCmdSetViewport(cmd, 0, 1, &vp);
+            vkCmdSetScissor(cmd, 0, 1, &sc);
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, P.viewPipe);
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, P.viewLayout, 0, 1, &liveSet, 0, nullptr);
+            vkCmdPushConstants(cmd, P.viewLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(livePc), &livePc);
+            vkCmdDraw(cmd, 3, 1, 0, 0);
+            return;
+        }
+    }
+    if (!P.img) return;
     const float k = std::min(W / (float)P.imgW, H / (float)P.imgH);
     const float w = std::max(1.0f, std::floor(P.imgW * k)), h = std::max(1.0f, std::floor(P.imgH * k));
     const float x0 = bx + std::floor(0.5f * (W - w)), y0 = by + std::floor(0.5f * (H - h));

@@ -277,13 +277,13 @@ bool SatelliteSim::PhotoSceneState::ensureGpu(VulkanContext &ctx, bool clip, VkP
     VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
     VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
     ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
-    VkViewport vp{0, 0, (float)e.width, (float)e.height, 0, 1};
-    VkRect2D sc{{0, 0}, e};
     VkPipelineViewportStateCreateInfo vps{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
     vps.viewportCount = 1;
-    vps.pViewports = &vp;
     vps.scissorCount = 1;
-    vps.pScissors = &sc;
+    VkDynamicState dynStates[2] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+    VkPipelineDynamicStateCreateInfo dynCi{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+    dynCi.dynamicStateCount = 2;
+    dynCi.pDynamicStates = dynStates;
     VkPipelineRasterizationStateCreateInfo rast{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
     rast.polygonMode = VK_POLYGON_MODE_FILL;
     rast.cullMode = VK_CULL_MODE_NONE;
@@ -304,6 +304,7 @@ bool SatelliteSim::PhotoSceneState::ensureGpu(VulkanContext &ctx, bool clip, VkP
     ci.pVertexInputState = &vi;
     ci.pInputAssemblyState = &ia;
     ci.pViewportState = &vps;
+    ci.pDynamicState = &dynCi;
     ci.pRasterizationState = &rast;
     ci.pMultisampleState = &ms;
     ci.pDepthStencilState = &ds;
@@ -462,6 +463,24 @@ float SatelliteSim::photoSceneLutGain() const
     return photoScene_->G * 0.25f;
 }
 
+float SatelliteSim::photoSceneBeamGain() const
+{
+    if (!photoScene_ || !photoScene_->active || (photoScene_->rq.flags & kPhotoSceneEyeGains)) return -1.0f;
+    return photoScene_->G * 0.25f;
+}
+
+bool SatelliteSim::photoSceneEnsurePipe(VkPipeline &outPipe)
+{
+    outPipe = VK_NULL_HANDLE;
+    if (!ctx_ || fullSkyDeferred || skyBgPipeLayout == VK_NULL_HANDLE) return false;
+    if (debugDisableMask & (262144u | 524288u)) return false;
+    if (!photoScene_) photoScene_ = std::make_shared<PhotoSceneState>();
+    std::string err;
+    if (!photoScene_->ensureGpu(*ctx_, terrainClipActive(), skyBgPipeLayout, err)) return false;
+    outPipe = photoScene_->pipe;
+    return outPipe != VK_NULL_HANDLE;
+}
+
 void SatelliteSim::photoSceneReleaseImage()
 {
     if (!photoScene_ || photoScene_->active || !ctx_) return;
@@ -489,6 +508,10 @@ void SatelliteSim::recordPhotoScene(VkCommandBuffer cmd, VulkanContext &ctx)
     rbi.clearValueCount = 1;
     rbi.pClearValues = &clear;
     vkCmdBeginRenderPass(cmd, &rbi, VK_SUBPASS_CONTENTS_INLINE);
+    VkViewport vp{0.0f, 0.0f, (float)S.extent.width, (float)S.extent.height, 0.0f, 1.0f};
+    VkRect2D sc{{0, 0}, S.extent};
+    vkCmdSetViewport(cmd, 0, 1, &vp);
+    vkCmdSetScissor(cmd, 0, 1, &sc);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, S.pipe);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, skyBgPipeLayout, 0, 1, &skyDescSet, 0, nullptr);
     if (tcSupported)

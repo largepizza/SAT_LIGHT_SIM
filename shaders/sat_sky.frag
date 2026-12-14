@@ -335,6 +335,7 @@ layout(location = 0) out vec4 outColor;
 // The two macros below are the eye's compiled constants in every other variant (same tokens, same SPIR-V).
 #ifdef SKY_SENSOR
 int   gSensorFlags = 0;
+bool  gSensorLive  = false;         // flag 64: live viewfinder running on eye-gain cloud/sunlut inputs (no camera hijack)
 float gSensorG     = 1.0;
 float gSensorCityK = 0.12;          // city light on the ground per unit of the night map (the eye's 0.12, or physical x G)
 float gSensorGlowK = 0.0;           // the city in-scatter dome (the eye's kNightGlowScale, or 0: the model's skyglow has it)
@@ -4140,6 +4141,7 @@ void main() {
 #ifdef SKY_SENSOR
     sunDirENU    = vec4(sunDirENUIn.xyz, sunDirENUIn.z);
     gSensorFlags = int(floor(sunDirENUIn.w));
+    gSensorLive  = (gSensorFlags & 64) != 0;
     gSensorG     = pow(10.0, round(fract(sunDirENUIn.w) * 64.0) * 0.25);
     gSensorCityK = ((gSensorFlags & 1) != 0) ? 0.12 : kSensorCityU * gSensorG;
     gSensorGlowK = ((gSensorFlags & 1) != 0) ? kNightGlowScale : 0.0;
@@ -4326,7 +4328,11 @@ void main() {
 #define tSeedHalf tSeed
 #endif
 #ifndef SKY_ENV
+#ifdef SKY_SENSOR
+        if ((cloud.dbgDisableMask & 1024u) == 0u && !gSensorLive) {
+#else
         if ((cloud.dbgDisableMask & 1024u) == 0u) {
+#endif
             // The four half-res texels around this pixel (the bilinear footprint): a full-res pixel
             // sits between their ray samples, so their nearest is a conservative start. A 3x3 min
             // pulled foreground distances far across silhouettes and cost long marches there.
@@ -4703,9 +4709,23 @@ void main() {
     vec4  cloudA         = cloudACenter;
     vec4  cloudB         = cloudBCenter;
 #else
+#ifdef SKY_SENSOR
+    vec2  cloudUV        = gl_FragCoord.xy / vec2(cloud.skyScreenW, cloud.skyScreenH);
+    bool  liveInEye      = true;
+    if (gSensorLive) {
+        float eyeVz = dot(dir, cloud.eyeCamZ.xyz);
+        vec2  eUV   = vec2(0.5 + 0.5 * dot(dir, cloud.eyeCamX.xyz) / max(eyeVz * cloud.eyeCamX.w, 1e-6),
+                           0.5 - 0.5 * dot(dir, cloud.eyeCamY.xyz) / max(eyeVz * cloud.eyeCamY.w, 1e-6));
+        liveInEye   = (eyeVz > 1e-5) && all(greaterThanEqual(eUV, vec2(0.0))) && all(lessThanEqual(eUV, vec2(1.0)));
+        cloudUV     = clamp(eUV, vec2(0.0), vec2(1.0));
+    }
+    vec4  cloudACenter   = liveInEye ? texture(cloudTargetA, cloudUV) : vec4(0.0, 0.0, 0.0, -1.0);
+    vec4  cloudBCenter   = liveInEye ? texture(cloudTargetB, cloudUV) : vec4(1.0);
+#else
     vec2  cloudUV        = gl_FragCoord.xy / vec2(cloud.skyScreenW, cloud.skyScreenH);
     vec4  cloudACenter   = texture(cloudTargetA, cloudUV);
     vec4  cloudBCenter   = texture(cloudTargetB, cloudUV);
+#endif
     // 3x3 box-blurred over cloudTargetA/B's own half-res texels — same idiom as the
     // cloudGroundShadow 5x5 blur further down. A cloud edge is a single evaluation per half-res
     // texel with no spatial supersampling, so its silhouette is genuinely stair-stepped at that
@@ -4749,6 +4769,9 @@ void main() {
     // the missing cloud — with full-res clouds (the weighting was skipped) and half-res alike. Now a 5x5 of depth
     // texels, each weighted by distance and by how well its depth matches this pixel's surface, and the cloud read at
     // that depth texel's centre (the full-res grid's 2x2 that shares it: cloud_v2_march.comp reads `pix >> grid.z`).
+#ifdef SKY_SENSOR
+    if (!gSensorLive)
+#endif
     {
         ivec2 ds = textureSize(sceneDepthTex, 0);
         vec2  hp = cloudUV * vec2(ds) - 0.5;
@@ -4798,7 +4821,11 @@ void main() {
     // (its clouds are faded out by the same share in cloud_march.comp; aurora, airglow and beam light stay
     // in front): color' = (color T_f + B_f) T + A.
     float farOpq = 0.0, tFarL = 1e12;
+#ifdef SKY_SENSOR
+    if (cloud.farBlend > 0.0 && (!gSensorLive || liveInEye)) {
+#else
     if (cloud.farBlend > 0.0) {
+#endif
         float tFarS = raySphere(obsPos, dir, R_EARTH + 1500.0).x;
 #ifdef SKY_LITE
         float farK  = cloud.farBlend;
@@ -4809,7 +4836,11 @@ void main() {
         float muFar = (tFarS > 0.0) ? max(-dot(dir, normalize(obsPos + dir * tFarS)), 0.0) : 0.0;
         float farK  = (cloud.auroraLight.w > 0.0) ? cv2FarShareAt(cloud.farBlend, muFar) : cloud.farBlend;
         ivec2 fsz = imageSize(cloudFarImg);
+#ifdef SKY_SENSOR
+        vec2  fpF = (gSensorLive ? cloudUV * vec2(fsz) : gl_FragCoord.xy * (vec2(fsz) / vec2(cloud.skyScreenW, cloud.skyScreenH))) - 0.5;
+#else
         vec2  fpF = gl_FragCoord.xy * (vec2(fsz) / vec2(cloud.skyScreenW, cloud.skyScreenH)) - 0.5;
+#endif
         ivec2 fp0 = ivec2(floor(fpF));
         vec2  fFr = fpF - vec2(fp0);
         ivec2 fHi = fsz - 1;
@@ -4824,6 +4855,15 @@ void main() {
         cloudB.rgb *= Tf;
         if (farOpq > 0.0 && tFarS > 0.0) tFarL = tFarS;
     }
+#ifdef SKY_SENSOR
+    // Live View (flag 64) reads the eye's cloud targets without resetting cloud history: convert eye-gain
+    // cloudA.rgb into physical u (daytime 4*pi*L/E_sun -> *0.25; nighttime Moon-lit -> 2.5e-6 / moonGain,
+    // floored so a low moonGain slider never amplifies eye airglow/city haze).
+    if (gSensorLive) {
+        float liveCloudScale = mix(kSensorMoonFlux / max(cloud.moonGain, 0.005), 0.25, smoothstep(-0.08, 0.02, sunDirENU.w));
+        cloudA.rgb *= liveCloudScale;
+    }
+#endif
 #endif
     // Target A's alpha is a signed distance in km (include/cloud_occlusion.glsl): >= 0 opaque.
     float tCloudOcclude  = (cloudA.a >= 0.0) ? cloudA.a * 1000.0 : -1.0;
@@ -4935,8 +4975,8 @@ void main() {
             apLimb = skyApLimbCoord(dir, skyApLimbFrame(mat3(transpose(pc.skyView)), pc.fovYRad, pc.aspect, obsR), skyApLimbZ(obsR, R_EARTH),
                                     tBase.x > 0.0, apLimbFc, apLimbWrap);
 #ifdef SKY_SENSOR
-        // (The fine frames march every pixel: the volume's 32 slices are the eye's resolution.)
-        if ((gSensorFlags & 32) != 0) { apW = 0.0; apLimb = false; }
+        // (The fine frames march every pixel: the volume's 32 slices are the eye's resolution; live view uses its own frustum.)
+        if ((gSensorFlags & (32 | 64)) != 0) { apW = 0.0; apLimb = false; }
 #endif
 #ifndef SKY_AP_ONLY
         if (apW < 1.0 && !apLimb) {
@@ -5515,7 +5555,11 @@ void main() {
             float tA  = tSe0;
             float zK  = dir.z / 3000.0;
             int   nF  = (tA < 30000.0) ? gNear : gFar;
+#ifdef SKY_SENSOR
+            bool  frx = (cv2.frox.x > 0.5) && !gSensorLive;
+#else
             bool  frx = cv2.frox.x > 0.5;
+#endif
             vec2  uvF = gl_FragCoord.xy / vec2(cloud.skyScreenW, cloud.skyScreenH);
             vec3  jitF = cv2FroxJitter();
             // Each sample weighted as the Rayleigh and as the Mie + haze column thin along the step (scale heights ~8 and
@@ -5713,6 +5757,9 @@ void main() {
     // simplification (an active beam's target is always night-side by construction, but this
     // doesn't separately check the OBSERVER's own day/night).
 #ifndef SKY_ENV
+#ifdef SKY_SENSOR
+    if ((gSensorFlags & 1) != 0)
+#endif
     color += vec3(1.0, 0.95, 0.9) * cloud.beamProximityGlow * cloud.beamGlowBleedGain * kBeamSkyGlowScale
            * nightFactor;
 #endif
@@ -5767,6 +5814,11 @@ void main() {
         float agGate = mix(envGlareVis, 1.0, agAtm);
 #else
         float agGate = mix(cloud.skyGlareVisibility, 1.0, agAtm);
+#endif
+#ifdef SKY_SENSOR
+        // Live View (flag 64) runs on eye-gain CloudParams where airglowGain (~0.77) is ~50,000x physical u;
+        // skip it here just as photoSceneApplyGains zeros cp.airglowGain for physical renders.
+        if (!gSensorLive)
 #endif
         color += accumAirglow * (kAirglowScale * cloud.airglowGain * agGate);
     }
@@ -6948,7 +7000,15 @@ void main() {
         float geoMoonDot       = dot(normalize(hitPt), moonDir3t);
         float moonHorizonGate  = smoothstep(-0.03, 0.02, geoMoonDot);
         float moonLitTerrain   = max(0.0, moonDot) * moonHorizonGate * NK(nkT).w;
-        vec3  moonContribTerrain = dayColor * vec3(0.92, 0.95, 1.0) * NK_TINT * moonLitTerrain * cloud.moonGain;
+#ifdef SKY_SENSOR
+        float terrMoonGain     = gSensorLive ? kSensorMoonFlux : cloud.moonGain;
+        float terrNightSkyF    = gSensorLive ? 0.003 : cloud.terrainErosion.z;
+        if (gSensorLive) skyAmbientTerrain *= 0.25;
+#else
+        float terrMoonGain     = cloud.moonGain;
+        float terrNightSkyF    = cloud.terrainErosion.z;
+#endif
+        vec3  moonContribTerrain = dayColor * vec3(0.92, 0.95, 1.0) * NK_TINT * moonLitTerrain * terrMoonGain;
 #if !defined(SKY_ENV) && !defined(SKY_LITE)
         // The clouds' shadow on moonlit ground (2026-11-23, nightvol): by night the transmittance volume holds the night key's
         // light and cloud_march.comp writes ITS shadow to the ground's channel (cloudShadowT), only where the Sun is down.
@@ -6977,7 +7037,11 @@ void main() {
             // The depth pass's shadow (scene_depth.comp .g, 2026-10-25): the half-res texels round this pixel whose surface
             // is this pixel's (within 2% + 5 m), bilinear. Where none is (a silhouette, a mesh, not computed), the march.
             float sh = -1.0;
+#ifdef SKY_SENSOR
+            if ((cloud.dbgDisableMask & 1024u) == 0u && !gSensorLive) {
+#else
             if ((cloud.dbgDisableMask & 1024u) == 0u) {
+#endif
                 ivec2 ds = textureSize(sceneDepthTex, 0);
                 vec2  hp = gl_FragCoord.xy / vec2(cloud.skyScreenW, cloud.skyScreenH) * vec2(ds) - 0.5;
                 ivec2 i0 = ivec2(floor(hp));
@@ -7163,7 +7227,7 @@ void main() {
         // night sky (starlight + airglow), "Night sky light" (cloud.terrainErosion.z) as a fraction of
         // the full Moon overhead. Slightly cool, never the old blue. Both are negligible by day.
         float moonSkyK  = 0.15 * NK(nkT).w * smoothstep(-0.05, 0.3, geoMoonDot);
-        vec3 tNightSky  = dayColor * vec3(0.88, 0.93, 1.0) * (cloud.moonGain * (moonSkyK * NK_TINT + cloud.terrainErosion.z + AURORA_LIGHT) * skyView);
+        vec3 tNightSky  = dayColor * vec3(0.88, 0.93, 1.0) * (terrMoonGain * (moonSkyK * NK_TINT + terrNightSkyF + AURORA_LIGHT) * skyView);
         vec3 surfColor  = (tDirectSun + tSkyAmb + tNightSky) * terrainAO  // terrainAO darkens only the map/sky-lit surface
                         + tNight
                         + moonContribTerrain
@@ -7179,7 +7243,13 @@ void main() {
             if ((cloud.dbgDisableMask & 128u) == 0u && bvGroundLight(hitPt - obsPos, bvE, bvL)) {
                 vec3 bvTint = vec3(1.0, 0.97, 0.92) * bvAirTint(dot(bvL, hitUp), max(length(hitPt) - R_EARTH, 0.0), cloud.atmosRayleighGain);
                 // bvE already carries per-site compression (bvSiteScale in kMode 2): multiply linearly by cv2.beam.z.
-                surfColor += dayColor * bvTint * (bvE * cv2.beam.z * (1.0 - dayFrac))
+                // In physical Photo Mode (non-live SKY_SENSOR), cv2.beam.z = 0.25 * G for 4*pi*L/E_sun clouds/shafts;
+                // Lambert ground irradiance is already in u = E_sun / pi, so scale by 4 to reach G * u.
+                float bvGroundK = cv2.beam.z;
+#ifdef SKY_SENSOR
+                if ((gSensorFlags & 1) == 0 && (gSensorFlags & 64) == 0) bvGroundK *= 4.0;
+#endif
+                surfColor += dayColor * bvTint * (bvE * bvGroundK * (1.0 - dayFrac))
                            * (max(dot(shadingN, bvL), 0.0) + 0.12 * skyView * terrainAO);
             }
 #ifndef SKY_NO_DEBUG_VIEWS
@@ -7894,7 +7964,11 @@ void main() {
                 float bvE; vec3 bvL;
                 if ((cloud.dbgDisableMask & 128u) == 0u && bvGroundLight(hitPt - obsPos, bvE, bvL)) {
                     bvSeaTint = vec3(1.0, 0.97, 0.92) * bvAirTint(dot(bvL, surfUp), 0.0, cloud.atmosRayleighGain);
-                    bvSeaE = bvE * cv2.beam.z * (1.0 - dayFrac);
+                    float bvSeaK = cv2.beam.z;
+#ifdef SKY_SENSOR
+                    if ((gSensorFlags & 1) == 0 && (gSensorFlags & 64) == 0) bvSeaK *= 4.0;
+#endif
+                    bvSeaE = bvE * bvSeaK * (1.0 - dayFrac);
                     bvSeaL = bvL;
                     bvSea = bvSeaTint * bvSeaE * (max(dot(surfUp, bvL), 0.0) + 0.12);
                 }
@@ -8540,9 +8614,12 @@ void main() {
                 // twilight ramp is off in the sensor's gain set), the Moon's 18 mag/arcsec^2 x its share, the beams'
                 // ratio to the natural sky. Their sum is the old single-magnitude chain's.
                 float natU   = pow(10.0, -0.4 * (kSkyMagPristine - kSensorUMag));
-                float ncU    = pow(10.0, -0.4 * (mix(kSkyMagPristine, darkSkySkyMag(dir, sunDirENU), atmFracS) - kSensorUMag));
+                float skyMagS = gSensorLive ? darkSkyPollutionMagPhys(dir) : darkSkySkyMag(dir, sunDirENU);
+                float ncU    = pow(10.0, -0.4 * (mix(kSkyMagPristine, skyMagS, atmFracS) - kSensorUMag));
                 float moonU  = tmS * tmS * NK(nkSen).w * atmFracS * pow(10.0, -0.4 * (18.0 - kSensorUMag));
-                float beamU  = beamSkyRatio(dir, obsEffH) * natU;
+                // When the physical beam volume is active (bvAnySite()), real per-beam shafts in cloudA.rgb carry the
+                // Reflect-Orbital sky scatter; skip the coarse 16-sector model band (issue_20261213_005916).
+                float beamU  = bvAnySite() ? 0.0 : beamSkyRatio(dir, obsEffH) * natU;
                 // Flag 16: the airglow is rendered (its gain calibrated to half the natural zenith sky): the model's
                 // natural sky gives that half up.
                 float natOwn = natU * (((gSensorFlags & 16) != 0) ? 1.0 - 0.5 * atmFracS : 1.0);

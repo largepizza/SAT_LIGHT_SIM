@@ -12,9 +12,27 @@ layout(push_constant) uniform PC
     vec4 tex;   // xy = the target's size (texels), zw = texels per framebuffer pixel (z < 0: a held frame, shown 1:1)
     vec4 clip;  // x = a clipped raw sample's electrons; y = 1: alpha = the clipped weight (rgb premultiplied by 1 - it);
                 // z = 1: linked stretch (one asinh factor from the bands' mean), 0: each band its own curve
-    vec4 curve; // x = 1: as shot (sRGB display transfer, no asinh), 0: asinh; y = 1 / gamma on the encoded value
+    vec4 curve; // x = 1: as shot (sRGB display transfer, no asinh), 0: asinh; y = 1 / gamma on the encoded value;
+                // z = live-view read noise (e- RMS per sensor pixel); w > 0: live-view frame seed (0 = noise off)
 } pc;
 layout(location = 0) out vec4 outColor;
+
+uint pcgHash(uint v)
+{
+    uint state = v * 747796405u + 2891336453u;
+    uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
+}
+
+float unitNoise(inout uint s)
+{
+    // Sum of 3 uniforms minus 1.5, x2 -> mean 0, variance 1 (exact unit-sigma Irwin-Hall, no trig/log).
+    float u = 0.0;
+    s = pcgHash(s); u += float(s) * (1.0 / 4294967296.0);
+    s = pcgHash(s); u += float(s) * (1.0 / 4294967296.0);
+    s = pcgHash(s); u += float(s) * (1.0 / 4294967296.0);
+    return (u - 1.5) * 2.0;
+}
 
 vec3 srgbEncode(vec3 l)
 {
@@ -47,11 +65,44 @@ void main()
         e = texelFetch(uSensor, ivec2(clamp(uv * pc.tex.xy, vec2(0.0), pc.tex.xy - 1.0)), 0);
     else
     {
-        // The mean over this pixel's footprint (a star one texel wide must not fall between taps).
+        // Mean + asymmetry-gated peak preservation over the pixel's footprint: a 1-px satellite streak or star
+        // crossing a downsampled PiP pixel creates a strong positive outlier ((peak - mean) / (mean - min) >= 3)
+        // while smooth gradients and symmetric sky noise sit near ~1.0, so streaks remain visible without lifting
+        // background noise or ringing cloud edges.
+        vec4 eSum = vec4(0.0), ePeak = vec4(0.0);
+        float sumLum = 0.0, peakLum = -1.0, minLum = 1e30;
         for (int j = 0; j < 4; ++j)
             for (int i = 0; i < 4; ++i)
-                e += textureLod(uSensor, uv + ((vec2(i, j) + 0.5) * 0.25 - 0.5) * pc.tex.zw / pc.tex.xy, 0.0);
-        e *= 1.0 / 16.0;
+            {
+                vec4 s = textureLod(uSensor, uv + ((vec2(i, j) + 0.5) * 0.25 - 0.5) * pc.tex.zw / pc.tex.xy, 0.0);
+                eSum += s;
+                float lum = dot(s.rgb, vec3(0.2126, 0.7152, 0.0722));
+                sumLum += lum;
+                minLum = min(minLum, lum);
+                if (lum > peakLum)
+                {
+                    peakLum = lum;
+                    ePeak = s;
+                }
+            }
+        e = eSum * (1.0 / 16.0);
+        float meanLum = sumLum * (1.0 / 16.0);
+        float hiDiff = peakLum - meanLum;
+        float loDiff = meanLum - minLum;
+        float asym = hiDiff / max(loDiff, 1e-12);
+        float down = clamp((max(pc.tex.z, pc.tex.w) - 1.0) * 0.5, 0.0, 1.0);
+        float spikeMask = smoothstep(2.0, 3.0, asym) * step(1e-9, hiDiff);
+        e.rgb = mix(e.rgb, ePeak.rgb, 0.45 * down * spikeMask);
+    }
+    if (pc.curve.w > 0.0)
+    {
+        // Live-view per-frame shot + read noise in electrons (scaled by 1/sqrt(binned area) when downsampled).
+        float areaScale = max(1.0, pc.tex.z * pc.tex.w);
+        float invSqrtArea = inversesqrt(areaScale);
+        float rn2 = pc.curve.z * pc.curve.z;
+        uint seed = pcgHash(uint(f.x) + uint(f.y) * 16384u + uint(pc.curve.w) * 104729u);
+        vec3 sig = sqrt(max(e.rgb, vec3(0.0)) + vec3(rn2)) * invSqrtArea;
+        e.rgb = max(e.rgb + sig * vec3(unitNoise(seed), unitNoise(seed), unitNoise(seed)), vec3(0.0));
     }
     float a = pc.clip.y > 0.5 ? clamp(e.a, 0.0, 1.0) : 0.0;
     vec3 v = (e.rgb - (1.0 - a) * pc.black.rgb) * pc.scale.rgb;

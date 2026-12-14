@@ -4,6 +4,25 @@
 
 ### Changed
 
+- **Mitigation Lab tab in Missions (`Missions → Mitigation Lab`) for SpaceX Starmind and Reflect Orbital.** Surfaced the
+  Starmind and Reflect Orbital operational/mitigation levers out of Settings into a dedicated interactive workbench with
+  explicit speculative-model notices, an embedded drag-to-orbit 3D spacecraft attitude preview (reusing the model viewer
+  with zero extra VRAM), one-click named presets (`Unmitigated`, `Balanced (Default)`, `Aggressive Dark`,
+  `Max Tilt (40 deg)` for Starmind; `Baseline (Default)`, `High-Yield Grazing`, `Low-Impact Cutoff`, `Slow Sail Slew`
+  for Reflect Orbital), live synced sliders/toggles, and real-time trade-off readouts: overhead naked-eye (`< 6`) and
+  IAU (`< 7`) visibility counts, Starmind fleet solar efficiency and GW tilt power loss, and Reflect global beaming
+  duty cycle, lit sites, and reflected optical MW.
+
+- **Photo Mode Live Viewfinder, peak-preserving PiP streaks, and physical Reflect-Orbital beams.** Added a real-time
+  GPU-resident **Live** viewfinder toggle on the Photo Mode camera bar (`sensor live on|off`), rendering the camera's
+  exact FOV, stars, clouds/terrain, and swept satellite streaks at 30–60 fps without hijacking the eye camera, pausing
+  time, or resetting cloud history. Live View feeds a continuous 32×24 GPU meter into the camera bar and, with Auto
+  Exposure (`A`) enabled, smoothly adjusts aperture (`f/1.8`–`f/16`), ISO (up to 25600 at night), and fast shutter
+  (`1/32000 s`–`1/4 s`) so satellites expose crisply at night and daylight stops down cleanly. Also upgraded the PiP
+  viewfinder's 4×4 downsampler (`sensor_view.frag`) with asymmetry-gated peak preservation so 1-px satellite streaks no
+  longer vanish in the preview panel, and switched Photo Mode Reflect-Orbital columns (`issue_20261213_005916`) from the
+  coarse 16-sector horizon model to the physical per-beam volumetric shafts.
+
 - **Fixed auto-exposure metering of the Photo Mode viewfinder and lifted default night exposure by +1.0 EV.**
   Photo Mode's viewfinder now draws after the pre-UI copy pass (`Simulation::recordPostPreUiDraw`), so opening the
   Photo Mode panel no longer gets metered by auto-exposure (or warped by atmospheric turbulence). The exposure meter

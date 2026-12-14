@@ -548,12 +548,13 @@ void SatelliteSim::buildMissionsWindow(const UIInput &inp, UIRenderer &ui)
                                                     .layoutDirection = CLAY_LEFT_TO_RIGHT}})
                 {
                     static const char *kTabs[] = {tx(Txt::OptUpcoming), tx(Txt::OptOngoing), tx(Txt::OptKessler),
-                                                  tx(Txt::OptMsTabReflectors)};
+                                                  tx(Txt::OptMsTabReflectors), tx(Txt::OptMsTabMitigation)};
                     static const char *kTips[] = {tx(Txt::OptTheNextLaunchesTheNextTwilight),
                                                   tx(Txt::TipMsTabOngoing),
                                                   tx(Txt::TipMsTabKessler),
-                                                  tx(Txt::TipMsTabReflectors)};
-                    for (int i = 0; i < 4; ++i)
+                                                  tx(Txt::TipMsTabReflectors),
+                                                  tx(Txt::TipMsTabMitigation)};
+                    for (int i = 0; i < 5; ++i)
                         if (uiButton(inp, ui, "MsTab", i, kTabs[i], kTips[i], msTab == i))
                             msTab = i;
                     CLAY(CLAY_ID("MsTabsGap"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)}}}) {}
@@ -774,6 +775,11 @@ void SatelliteSim::buildMissionsWindow(const UIInput &inp, UIRenderer &ui)
                     {
                         // ── Reflectors (2026-11-24, SatelliteSimReflectorSites.cpp): the sites lit now, worldwide ──
                         buildReflectorSitesTab(inp, ui);
+                    }
+                    else if (msTab == 4)
+                    {
+                        // ── Mitigation Lab (2026-12-13, SatelliteSimMitigationLab.cpp): Starmind & Reflect Orbital ──
+                        buildMitigationLabTab(inp, ui);
                     }
                     else
                     {

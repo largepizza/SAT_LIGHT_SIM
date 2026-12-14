@@ -1548,4 +1548,33 @@ Types and constellations are loaded from `constellations.json` next to the exe. 
 2. No GPU struct changes needed; all fields map to existing `GpuSatType` members
 3. Reference the new typeIdx in a constellation entry
 
+### Mitigation Lab (`Missions → Mitigation Lab`, 2026-12-13)
+
+`src/simulations/SatelliteSimMitigationLab.cpp` (`buildMitigationLabTab()`, `mitigationLabJson()`) adds a 5th tab
+(`msTab == 4`, `MsTab:4`) to the Missions window pairing **SpaceX Starmind** and **Reflect Orbital** in an interactive
+engineering workbench:
+
+- **Speculative framing:** Both tabs open with an explicit banner stating the hardware designs are speculative models
+  from filings/renderings rather than flown telemetry.
+- **Zero-VRAM embedded 3D attitude preview (`MitLabViewer`):** `SatelliteSim::recordModelViewer()` and
+  `SatelliteSim::updateViewerView()` also run when `msChrome.open && msTab == 4`, reusing `viewerImageMini` from
+  `SatMeshRenderer` with mouse-drag orbit, scroll zoom, shell/mirror pickers, `Lobe Map`, and `Go To` / `Watch Lit Site`
+  shortcuts.
+- **Live GPU visibility (`satStatsLiveConst`):** `SatelliteSimSatStats.cpp` exposes per-constellation sky counts
+  (`>= 20°` elevation: `< 6` naked-eye, `< 7` IAU limit, `< 0` glints, sunlit, peak V, median V) directly from
+  `satStats_->liveSlot` without running a separate GPU pass.
+- **SpaceX Starmind model & presets:** Scans every `attitude_groups` entry in `t.groups` for
+  `JointMode::FlareMitigationTilt` (which lives on nested group 2 `array_tilt`, not `primary.group`) to compute each
+  shell's true effective tilt and cosine power factor against the `630.5 m²` PV area (`257.4 kW` peak per satellite at
+  `1361 W/m² × 30%` PV → `~256.6 GW` across the ~997k fleet). Four named presets (`Unmitigated`, `Balanced (Default)`
+  at `12°` pitch / `15°` built-in tilt, `Aggressive Dark` at `22°` / `30°` SSO + `15°` 30°, and `Max Tilt (40 deg)` at
+  `30°` / `40°` SSO) and live sliders write directly to `constMitigation`, `starmindBusPitchDeg`,
+  `flareMitigationTiltDeg`, and the shell `enabled` toggles.
+- **Reflect Orbital model & presets:** Combines the global reflector census (`rsMirrors`, `rsLit`, `rsRows`) with local
+  beaming stats (`refBeamActive`, `refSpotActive`) and the `55 m` (`2,819.3 m²`) sail's `~2.54 MW` mean reflected
+  optical power per actively beaming mirror (`1361 × 2819.3 × 0.85 × 0.78`). Four physical presets
+  (`Baseline (Default)`, `High-Yield Grazing`, `Low-Impact Cutoff`, `Slow Sail Slew`) and live sliders control
+  `reflectorMinElevDeg`, `reflectorLockWindowS`, and `mirrorMaxRateDegPerSec` (never modifying the shader calibration
+  scalar `beamGain`, whose default is `0.009f`).
+
 ---

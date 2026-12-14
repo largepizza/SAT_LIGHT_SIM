@@ -576,4 +576,10 @@ layout(set = 0, binding = CLOUD_PARAMS_BINDING) uniform CloudParams {
     // -- cityLampTint (12528 -> 12544, 2026-12-13; SatelliteSim.h GpuCloudParams): xyz the direct unscattered lamp mix
     // colour at luminance 1 (photo::cityLampMixRgb): direct street-lamp lighting of cloud undersides and rain. w unused.
     vec4  cityLampTint;
+    // -- eyeCamX / eyeCamY / eyeCamZ (12544 -> 12592, 2026-12-13; SatelliteSim.h GpuCloudParams): the eye camera's
+    // ENU basis (right, up, forward) with tan(fovY/2)*aspect in eyeCamX.w, tan(fovY/2) in eyeCamY.w, and live-view
+    // marker in eyeCamZ.w. Lets SKY_SENSOR live view (flag 64) reproject rays into the eye's cloud targets.
+    vec4  eyeCamX;
+    vec4  eyeCamY;
+    vec4  eyeCamZ;
 } cloud;

@@ -372,6 +372,7 @@ nlohmann::json SatelliteSim::PhotoState::stateJson(SatelliteSim &sim) const
     j["nebulae"] = nebulaJson();
     j["scene"] = sceneJson();
     j["city"] = cityJson();
+    j["live_view"] = liveJson();
     if (!loadNote.empty()) j["note"] = loadNote;
     return j;
 }

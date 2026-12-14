@@ -2300,8 +2300,13 @@ struct GpuCloudParams
     // (photo::cityLampMixRgb(photo::lampMixAt(obs))): lights cloud bases directly from below (and rain/reflections),
     // whereas cityGlowTint holds the Rayleigh-scattered skyglow dome (sky dome, fog/dust, cloud-top skyglow). w unused.
     glm::vec4 cityLampTint;
+    // -- eyeCamX / eyeCamY / eyeCamZ (12544 -> 12592, 2026-12-13): the eye camera's ENU basis (right, up, forward)
+    // with tan(fovY/2)*aspect in eyeCamX.w, tan(fovY/2) in eyeCamY.w, and live-view marker in eyeCamZ.w.
+    glm::vec4 eyeCamX;
+    glm::vec4 eyeCamY;
+    glm::vec4 eyeCamZ;
 };
-static_assert(sizeof(GpuCloudParams) == 12544, "GpuCloudParams layout mismatch");
+static_assert(sizeof(GpuCloudParams) == 12592, "GpuCloudParams layout mismatch");
 // sat_sky_minimal.frag declares only these two at their offsets (its SPIR-V budget): keep its CloudParamsSun in step.
 static_assert(offsetof(GpuCloudParams, skyScreenH) == 528, "sat_sky_minimal.frag CloudParamsSun.skyScreenH offset");
 static_assert(offsetof(GpuCloudParams, surgeInfo) == 11168, "sat_sky_minimal.frag CloudParamsSun.surgeInfo offset");
@@ -4359,7 +4364,17 @@ private:
 
     WindowChrome msChrome;
     bool hovMsClose = false, hovTimeMissions = false;
-    int msTab = 0;                       // 0 upcoming, 1 ongoing, 2 the Kessler tracker (was Controls until 2026-10-21), 3 reflectors
+    int msTab = 0;                       // 0 upcoming, 1 ongoing, 2 the Kessler tracker, 3 reflectors, 4 mitigation lab
+    // Mitigation Lab tab state (SatelliteSimMitigationLab.cpp: Starmind + Reflect Orbital speculative levers & live telemetry)
+    int mitLabFocus = 0;                 // 0 = SpaceX Starmind, 1 = Reflect Orbital
+    int mitLabStarmindShell = 0;         // 0 = SSO X-ring, 1 = 30 deg shells (3D preview target)
+    int mitLabDragSlider = -1;           // active slider drag id inside the Mitigation Lab tab
+    int mitLabLastSat = -1;              // last auto-picked satellite index shown in the 3D preview
+    int mitLabLastFocus = -1;            // detects focus/shell/mitigation switches to refresh the 3D preview
+    int mitLabLastShell = -1;
+    bool mitLabLastMit = false;
+    void buildMitigationLabTab(const UIInput &inp, UIRenderer &ui);
+    nlohmann::json mitigationLabJson() const;
     int msBuildOutOpen = -1;             // Ongoing's BUILD-OUT list: -1 = auto (collapsed once every cohort is complete)
     double msNextWall = -1e300, msNextSim = -1e300; // when the next-launches rows were made (wall clock, sim time)
     double msPinWall = -1e300, msPinSim = -1e300;   // ... the pinned twilight / crewed rows
@@ -10084,6 +10099,8 @@ private:
     // the render's ground then hands its glitter to them; altShare = the eye's sprite fade with its height (1 .. 0).
     bool photoCityHandOff(float &altShare) const;
     float photoSceneLutGain() const;                                  // the Sun table's pre-gain (G while a render runs, else 1)
+    float photoSceneBeamGain() const;                                 // physical Reflect beam gain (0.25*G while physical render runs, else -1)
+    bool photoSceneEnsurePipe(VkPipeline &outPipe);                   // ensures SKY_SENSOR pipeline (dynamic viewport/scissor) for Live View
     void photoSceneReleaseImage();                                    // photo mode closed: its target freed (pipeline kept)
     // The sky background's colour per starSkyLum term (natural, city, Moon, beams) for the sensor render: the photo state's
     // band factors over the Sun's (SatelliteSimPhotoSceneHook.cpp); (1, 1, 1) with no photo state.
@@ -10105,6 +10122,12 @@ private:
     void recordPhotoScene(VkCommandBuffer cmd, VulkanContext &ctx);   // recordPrePass: the SKY_SENSOR draw
     void destroyPhotoScene(VkDevice device);
     harness::Status harnessSensorScene(harness::Active &a);
+    // ── Photo mode Live View (SatelliteSimPhotoLive.cpp): GPU-resident 30-60 fps viewfinder & aperture/ISO metering ──
+    bool photoLiveActive() const;                                     // live viewfinder rendering this frame (no camera hijack)
+    bool photoLiveNeedsSatSnap() const;                               // true when Live View needs sat_orbit.comp to refresh liveSatSnapBuf
+    void recordPhotoLiveSatSnap(VkCommandBuffer cmd, VulkanContext &ctx, const SatOrbitPC &orbitPc, bool satOrbitReuse);
+    void recordPhotoLive(VkCommandBuffer cmd, VulkanContext &ctx);    // recordPrePass: SKY_SENSOR (flag 64) + stars + sats + 32x24 meter
+    void photoLivePoll(VulkanContext &ctx);                           // per-frame host poll: 32x24 meter -> satphoto::meter() + live auto-exposure
     // ── END photo mode, the extended scene ───────────────────────────────────────────────────────────────────────────
     // ── Photo mode camera (SatelliteSimPhotoExport.cpp): frames, sequences, stacks, FITS ──
     void photoPoll(VulkanContext &ctx);                    // every frame after harnessTick: finish exposures, run sequences
@@ -10143,6 +10166,17 @@ private:
     void           recordSatStats(VkCommandBuffer cmd, VulkanContext &ctx, const SatOrbitPC &pc);
     void           satStatsCollect(VulkanContext &ctx);
     void           satStatsWant(int frames);
+    struct SatStatsConstLive
+    {
+        uint32_t aboveHoriz = 0;
+        uint32_t sunlit = 0;
+        uint32_t visMag6Above20 = 0;
+        uint32_t visMag7Above20 = 0;
+        uint32_t glintsAbove20 = 0;
+        float    peakMag = 99.0f;
+        float    medianMagAbove20 = 99.0f;
+    };
+    bool           satStatsLiveConst(int constIdx, SatStatsConstLive &out) const;
     void           buildSatStatsWindow(const UIInput &inp, UIRenderer &ui);
     void           satStatsStartSweep(int mode);
     void           satStatsPinBaseline(bool clear = false);

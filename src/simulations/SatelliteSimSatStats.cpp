@@ -1105,6 +1105,43 @@ void SatelliteSim::recordSatStats(VkCommandBuffer cmd, VulkanContext &ctx, const
     satStatsSlotMaskS[ctx.frameSlot] = activeMask;
 }
 
+// ── Per-constellation live sky readout (used by the Mitigation Lab tab) ──────────────────────
+bool SatelliteSim::satStatsLiveConst(int constIdx, SatStatsConstLive &out) const
+{
+    out = SatStatsConstLive{};
+    if (!satStats_ || !satStats_->hasLive || constIdx < 0 || constIdx >= (int)kSatStatsMaxConst)
+        return false;
+    const GpuSatStatsSlot &slot = satStats_->liveSlot;
+    const uint32_t c = (uint32_t)constIdx;
+    out.aboveHoriz = slot.totalAboveHoriz[c];
+    out.sunlit = slot.totalSunlit[c];
+    out.peakMag = flareToMagF(slot.physPeakFlare[c]);
+    const int maxBin6 = magThresholdMaxBin(6.0f);
+    const int maxBin7 = magThresholdMaxBin(7.0f);
+    const int maxBinGlint = magThresholdMaxBin(0.0f);
+    uint32_t hist20[kSatStatsMagBins] = {};
+    // Elevation bands: 0 = 0-10, 1 = 10-20, 2 = 20-30, 3 = 30-45, 4 = 45-90 -> eb >= 2 is >= 20 deg
+    for (int eb = 2; eb < (int)kSatStatsElBands; ++eb)
+    {
+        const uint32_t base = (c * kSatStatsElBands + (uint32_t)eb) * kSatStatsMagBins;
+        for (int b = 0; b < (int)kSatStatsMagBins; ++b)
+        {
+            const uint32_t cnt = slot.physHist[base + (uint32_t)b];
+            if (cnt == 0u)
+                continue;
+            hist20[b] += cnt;
+            if (b <= maxBin6)
+                out.visMag6Above20 += cnt;
+            if (b <= maxBin7)
+                out.visMag7Above20 += cnt;
+            if (b <= maxBinGlint)
+                out.glintsAbove20 += cnt;
+        }
+    }
+    out.medianMagAbove20 = histPercentileMag(hist20, (int)kSatStatsMagBins - 1, 0.5f);
+    return true;
+}
+
 // ── Pin A/B baseline ─────────────────────────────────────────────────────────────────────────
 void SatelliteSim::satStatsPinBaseline(bool clear)
 {

@@ -2425,8 +2425,9 @@ void SatelliteSim::buildTraceWindow(const UIInput &inp, UIRenderer &ui)
 void SatelliteSim::updateViewerView(const UIInput &inp, UIRenderer &ui)
 {
     FPROF_SCOPE("updateViewerView");
-    // (the lobe explorer shows the same render: 2026-12-01)
-    if (!meshRendererInit || (!infoChrome.open && !viewerChrome.open && !lexChrome.open))
+    // (the lobe explorer and the Mitigation Lab tab show the same render)
+    const bool labViewer = msChrome.open && msTab == 4;
+    if (!meshRendererInit || (!infoChrome.open && !viewerChrome.open && !lexChrome.open && !labViewer))
         return; // nothing visible: no target to size, no drag to read, no readouts to refresh
     // A viewer tracking a satellite follows the selection (as the magnitude trace does), when the
     // newly selected satellite has a model.
@@ -2553,7 +2554,8 @@ void SatelliteSim::updateViewerView(const UIInput &inp, UIRenderer &ui)
                inp.mouseY >= d.boundingBox.y && inp.mouseY < d.boundingBox.y + d.boundingBox.height;
     };
     const bool overImg = (infoChrome.open && overBox(Clay_GetElementData(CLAY_ID("ViewerImageMini")))) ||
-                         (viewerChrome.open && overBox(Clay_GetElementData(CLAY_ID("ViewerImagePop"))));
+                         (viewerChrome.open && overBox(Clay_GetElementData(CLAY_ID("ViewerImagePop")))) ||
+                         (msChrome.open && msTab == 4 && overBox(Clay_GetElementData(CLAY_ID("MitLabViewer"))));
     bool chipHover = false;
     for (int row = 0; row < kViewChipRows; ++row)
         for (int k = 0; k < kViewChipCount; ++k)

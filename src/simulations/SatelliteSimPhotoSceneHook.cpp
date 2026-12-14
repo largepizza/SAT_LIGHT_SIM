@@ -211,6 +211,7 @@ glm::vec2 SatelliteSim::cityLampMix() const
 void SatelliteSim::photoScenePoll(VulkanContext &ctx)
 {
     if (!photo_) return;
+    photo_->livePoll(*this, ctx);  // GPU Live View 32x24 meter -> satphoto::meter() + live aperture/ISO AE
     photo_->meterPoll(*this, ctx); // the light meter (SatelliteSimPhotoMeter.cpp): first, so it yields to an exposure's render
     photo_->scenePoll(*this, ctx);
     photo_->eyeHoldTick(photo_->scenePending() || photo_->meterPending()); // the held copy goes when nothing is awaited

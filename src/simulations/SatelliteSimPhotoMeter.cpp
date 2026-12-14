@@ -460,6 +460,35 @@ bool SatelliteSim::PhotoState::meterPending() const
     return m.want || m.phase == MeterImpl::Phase::Render;
 }
 
+void SatelliteSim::PhotoState::meterFeedLive(SatelliteSim &sim, const std::vector<float> &meanBand, const std::vector<float> &maxBand,
+                                             int gw, int gh, double rateAvg, double rateCentre, double rateHi, const double rateBands[3])
+{
+    MeterImpl &m = impl();
+    if (m.phase != MeterImpl::Phase::Idle || m.want) return; // do not clobber an explicit HQ meter render in progress
+    m.meanBand = meanBand;
+    m.maxBand = maxBand;
+    MeterReading &r = m.r;
+    r.valid = true;
+    ++r.serial;
+    r.source = "live";
+    r.note.clear();
+    r.instrument = cur().id;
+    r.bin = bin;
+    r.width = (int)tw;
+    r.height = (int)th;
+    r.gridW = gw;
+    r.gridH = gh;
+    r.simTimeJ2000S = (double)sim.simDayJ2000 * 86400.0 + sim.simSecInDay;
+    r.readFNumber = cur().focalRatio();
+    r.readAreaM2 = cur().effectiveAreaM2();
+    r.rateAverage = rateAvg;
+    r.rateCentre = rateCentre;
+    r.rateHighlight = rateHi;
+    for (int b = 0; b < 3; ++b) r.rateBandsAverage[b] = rateBands[b];
+    m.tReadingMs = meterNowMs();
+    evaluate(*this, m);
+}
+
 // The recommendation into the exposure time and the ISO (the window's ISO is its own state: set through its prefs
 // patch when the window exists, and the camera's gain directly, which the window keeps in step from then on).
 void SatelliteSim::PhotoState::meterApply(SatelliteSim &sim)

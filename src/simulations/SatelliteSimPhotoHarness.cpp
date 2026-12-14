@@ -49,6 +49,26 @@ harness::Status SatelliteSim::harnessSensor(harness::Active &a)
     if (sub == "nebula") return P.harnessNebula(*this, a); // the emission layers (SatelliteSimPhotoNebula.cpp)
     if (sub == "target") return harnessPhotoTarget(a); // find / goto a deep-sky object or a body (SatelliteSimPhotoTargets.cpp)
     if (sub == "meter") return P.harnessMeter(*this, a);   // the light meter and auto exposure (SatelliteSimPhotoMeter.cpp)
+    if (sub == "live")
+    {
+        if (c.pos.size() >= 2)
+        {
+            const std::string arg = lowerP(c.pos[1]);
+            if (arg == "on" || arg == "1" || arg == "true")
+                P.liveSet(*this, ctx, true);
+            else if (arg == "off" || arg == "0" || arg == "false")
+                P.liveSet(*this, ctx, false);
+            else
+                return fail("sensor live: expected on|off|1|0");
+        }
+        else if (c.has("on"))
+        {
+            P.liveSet(*this, ctx, c.flag("on", true));
+        }
+        r["live_view"] = P.liveJson();
+        r["sensor"] = P.stateJson(*this);
+        return Status::Done;
+    }
     if (sub == "use")
     {
         if (c.pos.size() >= 2)

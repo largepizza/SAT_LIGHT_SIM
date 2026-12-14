@@ -891,7 +891,28 @@ struct SatelliteSim::PhotoState
     void meterPoll(SatelliteSim &sim, VulkanContext &ctx); // photoScenePoll, before scenePoll: readings, apply, the auto shutter
     bool meterPending() const;                             // a meter reading is wanted or rendering (the eye's picture is held)
     void meterApply(SatelliteSim &sim);                    // the reading's recommendation into exposureS and the ISO, now
+    // Feed a 32x24 GPU Live View meter grid (electrons/targetPx/s, row-major) straight into satphoto::meter().
+    void meterFeedLive(SatelliteSim &sim, const std::vector<float> &meanBand, const std::vector<float> &maxBand, int gw, int gh,
+                       double rateAvg, double rateCentre, double rateHi, const double rateBands[3]);
     harness::Status harnessMeter(SatelliteSim &sim, harness::Active &a); // `sensor meter ...`
+
+    // ── Live Viewfinder (SatelliteSimPhotoLive.cpp): GPU-resident 30-60 fps preview & aperture/ISO metering ──
+    struct Live;
+    std::shared_ptr<Live> liveGpu;
+    bool liveView = false;                                 // user toggle (`Live` pill / `sensor live on|off`)
+    bool liveActive(const SatelliteSim &sim) const;        // true when live viewfinder should render this frame
+    bool liveReady() const;                                // true once at least one live frame has been rendered
+    bool liveNeedsSatSnap() const;                         // true when liveSatSnapBuf needs refresh by sat_orbit.comp
+    void liveSet(SatelliteSim &sim, VulkanContext &ctx, bool on);
+    void liveRecordSatSnap(SatelliteSim &sim, VkCommandBuffer cmd, VulkanContext &ctx, const SatOrbitPC &orbitPc, bool satOrbitReuse);
+    void liveRecord(SatelliteSim &sim, VkCommandBuffer cmd, VulkanContext &ctx);
+    void livePoll(SatelliteSim &sim, VulkanContext &ctx);
+    // Overrides SensorViewPC + descriptor set in recordPhotoView when displaying Live View. Returns true if Live View owns the display.
+    bool liveViewOverride(const SatelliteSim &sim, satphoto::SensorViewPC &pc, VkDescriptorSet &viewSet, float boxX, float boxY,
+                          float boxW, float boxH, float &outClipE) const;
+    void livePark(VkDevice device, VulkanContext *ctx);
+    void liveDestroy(VkDevice device, VulkanContext *ctx);
+    nlohmann::json liveJson() const;
     // The lens's stop (photo::Instrument::setFNumber on the current instrument; 0 = wide open). Not during an exposure;
     // false + err on a telescope. The stars' rates and the PSF follow.
     bool setFNumber(double n, std::string *err = nullptr);

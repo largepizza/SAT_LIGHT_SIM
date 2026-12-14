@@ -2620,3 +2620,46 @@ command `sensorscene` (`hdoc.py sensorscene`).
   the scene (`track=sat`), a star's dimming by a cloud of known transmittance, and the colour of the scene's grey sky
   against the providers' B-V 0.65 sources were not run; the starlight table is built twice per scene exposure (once for
   the model's limit so the render can be planned).
+
+### Live Viewfinder, peak-preserving PiP streaks, and physical Reflect beams (2026-12-13)
+
+- **Peak-preserving streak visibility & GPU live noise (`shaders/sensor_view.frag`)**:
+  - When downsampling (`max(pc.tex.z, pc.tex.w) > 1.0`, e.g., a 6000x4000 target into the PiP panel), the 4x4 footprint
+    computes `meanLum`, `minLum`, and `peakLum` and blends up to `0.45 * down` toward `ePeak.rgb` gated by the
+    outlier asymmetry `(peakLum - meanLum) / max(meanLum - minLum, 1e-12)` (`smoothstep(2.0, 3.0, asym)`). A 1-px
+    satellite streak (4/16 taps -> asymmetry 3.0) or star (1/16 -> 15.0) stays crisp in the PiP preview, while flat sky,
+    smooth cloud edges, and symmetric sky noise (asymmetry ~1.0) are untouched. Bypassed at 1:1 (`tex.z <= 1.0`).
+  - `pc.curve.zw` carries `(readNoiseE, frameSeed)` for GPU Live View shot + read noise (`pc.curve.w > 0.0`), scaled
+    by `inversesqrt(max(1.0, pc.tex.z * pc.tex.w))` using an Irwin-Hall 3-uniform PCG hash. Zero impact on HQ exposures.
+- **Physical Reflect-Orbital beams in Photo Mode (`cloud_v2_beamvol.comp`, `SatelliteSimCloudsV2.cpp`, `sat_sky.frag`; `issue_20261213_005916`)**:
+  - When `cloud.sensorSkyTint[0].w > 1.5` (physical `SKY_SENSOR` render), `cloud_v2_beamvol.comp` disables eye-display
+    compression (`bvSiteScale` / `bvDisplayScale` -> `1.0`), keeping linear physical irradiance in Suns.
+  - `SatelliteSim::photoSceneBeamGain()` drives `cv2.beam.x = 1.0` and `cv2.beam.z = 0.25 * G` during physical renders
+    (matching `photoSceneLutGain()` so 4*pi*L/E_sun shafts and beam-lit clouds divide by `G` into `u`); `sat_sky.frag`
+    scales `bvGroundLight` on terrain and sea by `4.0` to put Lambert ground irradiance into `G * u`.
+  - When `bvAnySite()` is true, `sat_sky.frag` `SKY_SENSOR` sets `beamU = 0.0` so real per-beam shafts in `cloudA.rgb`
+    replace the coarse 16-sector `beamSkyRatio` horizon band.
+- **GPU-resident Live Viewfinder & continuous aperture/ISO metering (`SatelliteSimPhotoLive.cpp`, `shaders/sensor_live_*.vert/.frag`)**:
+  - Toggled via the **Live** pill on the camera bar (`PhotoLive`, persisted as `photo.live_view`, default off) or
+    `sensor live on|off`. Runs inside the normal frame loop with no camera hijack, no time pause, no cloud-history reset,
+    and no CPU satellite readback (~25 MB VRAM at `kPhotoVramPriority = 0.25f`, freed on `parkGpu()` / `destroyAll()`).
+  - **Satellite snapshot (`recordPhotoLiveSatSnap`)**: in `recordCompute` (right after `recordPhoto` and before
+    `sat_flare.comp`), GPU-copies pre-flare `satVisibleBuf` -> `liveSatSnapBuf` and copies `satListBuf.count` (4 bytes)
+    into `liveSatIndirectBuf.instanceCount` (`vertexCount = 6`). Forces one `sat_orbit.comp` refresh if turned on while paused.
+  - **Scene + points (`recordPhotoLive`, in `recordPrePass`)**:
+    1. Reuses `PhotoSceneState::pipe` (now dynamic viewport/scissor) with `SKY_SENSOR` flag `64` (`gSensorLive`) into a
+       `<= 960 px` long-side `RGBA32F` `liveSceneImg`. `sat_sky.frag` reprojects ENU rays into the eye camera's cloud
+       targets via `GpuCloudParams::eyeCamX/Y/Z` (`12544 -> 12592`), converts eye-gain `cloudA.rgb` and terrain lighting
+       to physical `u`, suppresses eye-gain `airglowGain` / `beamProximityGlow` / `skyAp` / `godFrox` / `sceneDepthTex`,
+       and uses `darkSkyPollutionMagPhys(dir)` so twilight is not double-counted. Zero SPIR-V bytes added to `SKY_LITE`.
+    2. Renders `liveImg` (`RGBA32F`, electrons/targetPx): `sensor_live_bg.frag` (`u * ePerU * cos^3 + darkE`), additive
+       `sensor_live_star.vert` + `sensor_live_point.frag` (~62k HYG stars, area-scaled so aperture changes need no
+       re-upload), and additive indirect `sensor_live_sat.vert` + `sensor_live_point.frag` (exact swept orbital streaks
+       via `satEciAt(orb, deltaT + streakDt)`, extinction, and `liveSceneTex.a` terrain/cloud occlusion).
+    3. Blits `liveImg` -> `32x24` `liveMeterImg` -> per-slot host-mapped `liveMeterBuf` (12 KB, zero GPU stall).
+  - **Continuous Live Auto-Exposure (`photoLivePoll`)**: feeds the 32x24 rates straight into `satphoto::meter()`
+    (`meterFeedLive`, `source = "live"`). When Auto Exposure (`A`) is on, adjusts aperture (`f/wide -> f/8 -> f/max`),
+    ISO (`base -> 25600`), and fast live shutter (`1/32000 s .. 1/4 s`, nominal `1/30 s`) at ~8 Hz with a 0.22 EV
+    hysteresis deadband. Verified in Release (`sensor_gate.py --also p2_verify.satcmd`): 37/37 gate pass, +3.6–5.5 ms
+    GPU sky cost (0 CPU overhead), night Starminds exposed crisply at `f/1.8, ISO 25000, 1/4 s`, daylight stops down to
+    `f/8, ISO 100, 1/100 s` (`-0.05 EV`, 0% clipped).

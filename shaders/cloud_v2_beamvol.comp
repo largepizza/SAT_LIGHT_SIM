@@ -251,8 +251,10 @@ void main()
                     // Scale by the SITE's unshadowed total irradiance (bvSites[q].az.w), matching kMode 2 GATHER:
                     // scaling per individual beam (`bg.w`) applied the ~600x single-mirror boost to each of 100+
                     // beams and summed them (~12x brighter than inside the box, turning the night sky noon-blue).
+                    // In physical Photo Mode (sensorSkyTint[0].w > 1.5), keep linear physical irradiance (1.0).
+                    float physSiteK = (cloud.sensorSkyTint[0].w > 1.5) ? 1.0 : bvSiteScale(bvSites[q].az.w);
                     vec3  aS = bvColumnLight(eye, dir, sgT.x, sgT.y, b, bd.z, BETA_R, BETA_M, tqS)
-                             * (bg.w * bvSiteScale(bvSites[q].az.w) * (R * R) / (Ro * Ro) * kBvScale);
+                             * (bg.w * physSiteK * (R * R) / (Ro * Ro) * kBvScale);
                     float wS = dot(aS, vec3(0.33));
                     if (wS > 0.0) { tU0 = min(tU0, sgT.x); tU1 = max(tU1, sgT.y); }
                     tU += wS * tqS; wU += wS;
@@ -299,7 +301,8 @@ void main()
             vec3  inAir = bvAirTransmit(sinE, hM, cloud.atmosRayleighGain, cloud.atmosMieGain)
                         * bvAirTint(sinE, hM, cloud.atmosRayleighGain) * (1.0 / (fCone * fCone));
             float eCol  = beamLights[li].intensity * cv2.beam.w / (PI * R * R);
-            vec3  add = (eCol * bvDisplayScale(eCol)) * (R * R) / (Ro * Ro) * sc * inAir * (1.0 - dayP) * exp(-tau) * kBvScale;
+            float dispK = (cloud.sensorSkyTint[0].w > 1.5) ? 1.0 : bvDisplayScale(eCol);
+            vec3  add = (eCol * dispK) * (R * R) / (Ro * Ro) * sc * inAir * (1.0 - dayP) * exp(-tau) * kBvScale;
             U += add;
             float wl = dot(add, vec3(0.33));
             if (wl > 0.0) { tU0 = min(tU0, t0); tU1 = max(tU1, t1); }
@@ -486,7 +489,8 @@ void main()
     float E = 0.0, Ef = 0.0, PM = 0.0, PC = 0.0;
     vec3  D = vec3(0.0);
     // Compress once per SITE against its unshadowed total irradiance so cloud shadows and disk falloff stay linear.
-    float siteK = bvSiteScale(bvSites[s].az.w);
+    // In physical Photo Mode (sensorSkyTint[0].w > 1.5), keep uncompressed physical irradiance (1.0).
+    float siteK = (cloud.sensorSkyTint[0].w > 1.5) ? 1.0 : bvSiteScale(bvSites[s].az.w);
     uint  kw = uint(c.z) >> 1;
     bool  hi = (c.z & 1) == 1;
     for (uint i = 0u; i < n; ++i) {
