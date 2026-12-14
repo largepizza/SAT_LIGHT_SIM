@@ -303,6 +303,21 @@ void cityLampRgb(int lamp, double rgb[3])
     for (int b = 0; b < 3; ++b) rgb[b] = B.c[j][b];
 }
 
+void cityLampMixRgb(const LampMix &mix, double rgb[3])
+{
+    double w[4];
+    cityLampShares(mix, w);
+    rgb[0] = rgb[1] = rgb[2] = 0.0;
+    for (int j = 0; j < 4; ++j)
+    {
+        double c[3];
+        cityLampRgb(j, c);
+        for (int b = 0; b < 3; ++b) rgb[b] += w[j] * c[b];
+    }
+    const double y = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
+    for (int b = 0; b < 3; ++b) rgb[b] = y > 0.0 ? rgb[b] / y : 1.0;
+}
+
 void cityLampShares(const LampMix &mix, double w[4])
 {
     // The light's LED share is kCityLedShare x the place's (city_lamps.glsl's, the one blend every city light takes).

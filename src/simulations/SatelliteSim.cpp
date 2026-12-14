@@ -3371,6 +3371,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         }
         cp.auroraLight = glm::vec4(auroraLight, cloudFarKeep());   // w: the far share the march keeps the storms through
         cp.cityGlowTint = glm::vec4(cityGlowTint(), 0.0f);          // the city dome's colour: the place's lamp mix, scattered
+        cp.cityLampTint = glm::vec4(cityLampTint(), 0.0f);          // the direct unscattered lamp mix (cloud bases, rain)
         {
             // The eye's night sky in photo mode's colours (sky-bodies.md "The eye's night colours"): one source, the
             // sensor's spectra through the colour lens, daylight balanced (the Sun = white), luminance 1.
@@ -5815,7 +5816,7 @@ float SatelliteSim::skyExposure() const
     // The inertial lock's occulter from space: the Sun hidden, the camera adapts to the dark sky (the stars show).
     if (inertialOcculter && glm::length(obsECI) > kEarthRadius + 100000.0f)
         dayness = 0.0f;
-    return glm::mix(10.0f, 1.8f, powf(dayness, 0.4f)) * exp2f(globalExposureEV());
+    return glm::mix(20.0f, 1.8f, powf(dayness, 0.4f)) * exp2f(globalExposureEV());
 }
 
 glm::vec3 SatelliteSim::skyWhiteBalanceDiv() const
@@ -9305,7 +9306,13 @@ void SatelliteSim::recordDraw(VkCommandBuffer cmd, VulkanContext &ctx, float dt)
     recordLightning(cmd, ctx);
     // ── Pass 6: rain, snow and diamond dust at the eye (particles, over everything; SatelliteSimRain.cpp) ──
     recordRainParticles(cmd, ctx, dt);
-    // ── Pass 7: photo mode's viewfinder (the stretched sensor, letterboxed, opaque; SatelliteSimPhoto.cpp) ──
+}
+
+void SatelliteSim::recordPostPreUiDraw(VkCommandBuffer cmd, VulkanContext &ctx)
+{
+    // ── Pass 7: photo mode's viewfinder (the stretched sensor, letterboxed, opaque; SatelliteSimPhotoDraw.cpp) ──
+    // Drawn AFTER recordPreUiCopy() so the auto-exposure meter, turbulence warp, eye-hold grab, and clean video
+    // never see or meter the Photo Mode panel, while still sitting under Clay UI and appearing in clean captures.
     recordPhotoView(cmd, ctx);
 }
 
@@ -10305,9 +10312,15 @@ void SatelliteSim::recordExposureMeter(VkCommandBuffer cmd, VulkanContext &ctx, 
 {
     if (!meterImg)
     {
-        ctx.createImage(kMeterW, kMeterH, VK_FORMAT_R8G8B8A8_UNORM,
+        VkFormatProperties fp{};
+        vkGetPhysicalDeviceFormatProperties(ctx.physicalDevice, VK_FORMAT_R16G16B16A16_SFLOAT, &fp);
+        const VkFormatFeatureFlags need = VK_FORMAT_FEATURE_BLIT_DST_BIT | VK_FORMAT_FEATURE_TRANSFER_SRC_BIT;
+        meterFloat16_ = (fp.optimalTilingFeatures & need) == need;
+        const VkFormat fmt = meterFloat16_ ? VK_FORMAT_R16G16B16A16_SFLOAT : VK_FORMAT_R8G8B8A8_UNORM;
+        const VkDeviceSize stride = meterFloat16_ ? 8u : 4u;
+        ctx.createImage(kMeterW, kMeterH, fmt,
                         VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, meterImg, meterImgMem);
-        ctx.slotted(&meterBuf, &meterBufMem, &meterMapped, (VkDeviceSize)kMeterW * kMeterH * 4,
+        ctx.slotted(&meterBuf, &meterBufMem, &meterMapped, (VkDeviceSize)kMeterW * kMeterH * stride,
                     VK_BUFFER_USAGE_TRANSFER_DST_BIT, VulkanContext::kHostReadProps, "exposureMeter");
     }
     ctx.imageBarrier(cmd, meterImg, 0, VK_ACCESS_TRANSFER_WRITE_BIT,
@@ -10480,20 +10493,56 @@ void SatelliteSim::readExposureMeter()
     // One bulk copy out of the mapped memory first (2026-10-23): it is HOST_VISIBLE | HOST_COHERENT without
     // HOST_CACHED, i.e. uncached, and the loop's 9216 single-byte reads were one bus read each — 0.67 ms of every
     // frame's CPU time (FrameProfile `finalizeScreenshot`). The memcpy's wide loads take ~0.03 ms.
-    static thread_local uint8_t meterCopy[kMeterW * kMeterH * 4];
-    std::memcpy(meterCopy, mapped, sizeof(meterCopy));
-    const uint8_t *px = meterCopy;
+    static thread_local uint8_t meterCopy[kMeterW * kMeterH * 8];
+    const size_t copyBytes = (size_t)kMeterW * kMeterH * (meterFloat16_ ? 8u : 4u);
+    std::memcpy(meterCopy, mapped, copyBytes);
+    auto halfToFloat = [](uint16_t h) -> float {
+        const uint32_t s = (uint32_t)(h & 0x8000u) << 16;
+        const uint32_t e = (h >> 10) & 0x1Fu;
+        const uint32_t m = h & 0x03FFu;
+        uint32_t bits = 0;
+        if (e == 0u)
+        {
+            if (m == 0u) return 0.0f;
+            float v = std::ldexp((float)m, -24);
+            return s ? -v : v;
+        }
+        if (e == 31u) return 0.0f; // clamp NaN / Inf
+        bits = s | ((e + 112u) << 23) | (m << 13);
+        float out = 0.0f;
+        std::memcpy(&out, &bits, sizeof(out));
+        return out;
+    };
     double sum = 0.0, sumLit = 0.0;
     int clipped = 0, lit = 0;
     const int n = (int)(kMeterW * kMeterH);
-    for (int i = 0; i < n; ++i)
+    if (meterFloat16_)
     {
-        const float r = px[i * 4] / 255.0f, g = px[i * 4 + 1] / 255.0f, b = px[i * 4 + 2] / 255.0f;
-        const float l = 0.2126f * r + 0.7152f * g + 0.0722f * b;
-        sum += l;
-        if (l > 0.04f) { sumLit += l; ++lit; }   // review 24: 0.08 left the (darker) open sea out of the lit mean
-        if (std::max(r, std::max(g, b)) > 0.96f)
-            ++clipped;
+        const uint16_t *hpx = reinterpret_cast<const uint16_t *>(meterCopy);
+        for (int i = 0; i < n; ++i)
+        {
+            const float r = std::max(halfToFloat(hpx[i * 4]), 0.0f);
+            const float g = std::max(halfToFloat(hpx[i * 4 + 1]), 0.0f);
+            const float b = std::max(halfToFloat(hpx[i * 4 + 2]), 0.0f);
+            const float l = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+            sum += l;
+            if (l > 0.04f) { sumLit += l; ++lit; }
+            if (std::max(r, std::max(g, b)) > 0.96f)
+                ++clipped;
+        }
+    }
+    else
+    {
+        const uint8_t *px = meterCopy;
+        for (int i = 0; i < n; ++i)
+        {
+            const float r = px[i * 4] / 255.0f, g = px[i * 4 + 1] / 255.0f, b = px[i * 4 + 2] / 255.0f;
+            const float l = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+            sum += l;
+            if (l > 0.04f) { sumLit += l; ++lit; }   // review 24: 0.08 left the (darker) open sea out of the lit mean
+            if (std::max(r, std::max(g, b)) > 0.96f)
+                ++clipped;
+        }
     }
     meterMeanLum = (float)(sum / n);
     meterClipFrac = (float)clipped / (float)n;
@@ -10534,22 +10583,19 @@ void SatelliteSim::readExposureMeter()
         }
     }
     const float wantDown = std::clamp(autoExposureEV + err, lo, 0.0f) * day;
-    // Gentle upward dark adaptation inside the atmosphere (2026-12-06, issue_20261206_215137):
-    // when looking at a very dark twilight or night sky (e.g. antisolar twilight / pristine airglow / skyglow
-    // where meterMeanLum falls below kDarkTarget = 0.012 linear ~ 33/255 sRGB), lift autoExposureEV slightly
-    // (up to +1.5 EV scaled by cv2AutoExposure). Because autoExposureEV flows into globalExposureEV() ->
-    // cloud.exposureScale and exposureGainMag(), skyglow, twilight sky, airglow, Milky Way, and stars adapt
-    // together while manual Exposure (EV) stacks cleanly on top. Faded out above 40..100 km (keeps orbital/space
-    // photometry unchanged), under bright resolved satellites, or when highlights clip.
+    // Gentle upward dark adaptation inside the atmosphere (2026-12-06, refined 2026-12-13):
+    // With EXPOSURE_NIGHT lifted +1.0 EV (10 -> 20) to match AgX's toe, auto-exposure only needs up to +0.5 EV of
+    // additional lift on pristine dark skies (kDarkTarget = 0.015 linear, FP16 meter precision) and uses a broader
+    // clipGate (2..8%) so a handful of bright city lamps or stars don't abruptly yank night exposure down.
     float wantUp = 0.0f;
     {
         const float atmGate = 1.0f - glm::smoothstep(40000.0f, 100000.0f, (float)altM);
         const float satGate = 1.0f - glm::smoothstep(0.005f, 0.05f, satAdaptLum);
-        const float clipGate = 1.0f - glm::smoothstep(0.005f, 0.03f, meterClipFrac);
-        const float hi = 1.5f * aeStrength * atmGate * satGate * clipGate;
+        const float clipGate = 1.0f - glm::smoothstep(0.02f, 0.08f, meterClipFrac);
+        const float hi = 0.5f * aeStrength * atmGate * satGate * clipGate;
         if (hi > 0.0f)
         {
-            const float kDarkTarget = 0.012f;
+            const float kDarkTarget = 0.015f;
             const float errUp = log2f(kDarkTarget / std::max(meterMeanLum, 1e-4f));
             wantUp = std::clamp(autoExposureEV + errUp, 0.0f, hi);
         }

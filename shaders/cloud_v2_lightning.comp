@@ -997,7 +997,7 @@ void main()
                 vec3  cr  = textureLod(earthNightTex, uv, 3.0).rgb;
                 float lum = dot(cr, vec3(0.2126, 0.7152, 0.0722));
                 float raw = max(0.0, lum - 0.002);
-                amb += cloud.cityGlowTint.rgb * (raw / (raw + 0.08)) * (1.0 - dayness) * 0.004 * cloud.ambientGain;
+                amb += cloud.cityLampTint.rgb * (raw / (raw + 0.08)) * (1.0 - dayness) * 0.004 * cloud.ambientGain;
             }
             // The white balance sat_sky.frag divides the frame by (luminance-preserving, faded below ~11 deg of Sun):
             // the particles are drawn after the tonemap, so they take it here.

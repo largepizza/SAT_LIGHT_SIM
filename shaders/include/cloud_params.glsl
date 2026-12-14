@@ -573,4 +573,7 @@ layout(set = 0, binding = CLOUD_PARAMS_BINDING) uniform CloudParams {
     // -- zenithSkyTint (12512 -> 12528, 2026-12-12; SatelliteSim.h GpuCloudParams): xyz photo mode's colour of the zenith
     // now (luminance 1), w the eye's share (eye_photo_colours x inside the air): the 630-nm airglow band's colour.
     vec4  zenithSkyTint;
+    // -- cityLampTint (12528 -> 12544, 2026-12-13; SatelliteSim.h GpuCloudParams): xyz the direct unscattered lamp mix
+    // colour at luminance 1 (photo::cityLampMixRgb): direct street-lamp lighting of cloud undersides and rain. w unused.
+    vec4  cityLampTint;
 } cloud;

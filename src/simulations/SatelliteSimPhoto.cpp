@@ -320,9 +320,11 @@ nlohmann::json SatelliteSim::PhotoState::stateJson(SatelliteSim &sim) const
             tf[photo::skyTermName(t)] = std::vector<double>(skyFac[t], skyFac[t] + bands());
         j["sky_colour"] = {{"terms", tf}, {"sun", std::vector<double>(sunFac, sunFac + bands())},
                            {"lamp_led", skyLampLed}, {"lamp_cool", skyLampCool}};
-        // The eye's city dome colour at the observer (cloud.cityGlowTint: luminance 1, daylight balanced like a colour frame).
+        // The eye's city dome colour (scattered) and direct lamp mix (unscattered) at the observer, luminance 1.
         const glm::vec3 eg = sim.cityGlowTint();
+        const glm::vec3 el = sim.cityLampTint();
         j["sky_colour"]["eye_city_rgb"] = {eg.x, eg.y, eg.z};
+        j["sky_colour"]["eye_city_lamp_rgb"] = {el.x, el.y, el.z};
         // The eye's natural and moonlit night sky colours (cloud.nightSkyTint / moonSkyTint, the same lens and balance).
         double en[3], em[3];
         photo::skyTermRgb(photo::kSkyNatural, en);

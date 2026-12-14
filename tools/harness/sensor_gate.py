@@ -393,20 +393,23 @@ def sky_colour_rows(nth, row, rows):
         for b, band in enumerate("RGB"):
             row("sky colour: eye's %s sky %s (luminance 1)" % (term, band), e[b], f[b] / y,
                 (e[b] / (f[b] / y) - 1.0) * 100.0, BAND_TOL, "%")
-    # 7h: the eye's street lamps (shaders/include/city_lamps.glsl, terrain.md "City lamp colours") have the dome's lamp
-    # model: their mean at Phoenix's mix (photo::cityLampShares) is the dome's colour (the app's eye_city_rgb) within
-    # LAMP_MEAN_TOL per ratio (the dome weights each lamp by its scattered luminance, the ground by its own)
+    # 7h: the eye's direct street lamps (shaders/include/city_lamps.glsl, terrain.md "City lamp colours") use the
+    # unscattered lamp spectra (photo::cityLampRgb, no Rayleigh scatter() blue-shift): their mean at Phoenix's mix
+    # matches the app's eye_city_lamp_rgb (photo::cityLampMixRgb, cloud.cityLampTint) within LAMP_MEAN_TOL.
     import re
     src = open(os.path.join(REPO, "shaders", "include", "city_lamps.glsl"), encoding="utf-8").read()
     lamps = [[float(x) for x in re.search(r"%s\s*=\s*vec3\(([^)]*)\)" % n, src).group(1).split(",")]
              for n in ("kLampSodium", "kLampLedW", "kLampLedC", "kLampHalide")]
     w = ss.lamp_shares(*ss.city_style_led(*CITY))   # x kCityLedShare (the luminance hold scales all four alike)
     m = [sum(w[j] * lamps[j][b] for j in range(4)) for b in range(3)]
-    if eye:
+    eye_lamp = nth("sensor state", 5)["sensor"]["sky_colour"].get("eye_city_lamp_rgb")
+    if eye_lamp:
         for b, pair in ((0, "R/G"), (2, "B/G")):
-            got, exp = m[b] / m[1], eye[b] / eye[1]
-            row("sky colour: eye's ground lamps' mean %s in Phoenix vs its dome" % pair, got, exp,
+            got, exp = m[b] / m[1], eye_lamp[b] / eye_lamp[1]
+            row("sky colour: eye's ground lamps' mean %s in Phoenix vs direct mix" % pair, got, exp,
                 (got / exp - 1.0) * 100.0, LAMP_MEAN_TOL, "%")
+    else:
+        rows.append({"check": "sky colour: eye's ground lamps' mean in Phoenix vs direct mix", "pass": False, "note": "no eye_city_lamp_rgb"})
     # 7e: the scene render in Phoenix: its zenith's band ratios against the model's
     scn = nth("sensor state", 6)["sensor"].get("scene", {})
     rate = scn.get("centre_e_per_px_s")

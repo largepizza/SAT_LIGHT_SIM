@@ -4,6 +4,23 @@
 
 ### Changed
 
+- **Fixed auto-exposure metering of the Photo Mode viewfinder and lifted default night exposure by +1.0 EV.**
+  Photo Mode's viewfinder now draws after the pre-UI copy pass (`Simulation::recordPostPreUiDraw`), so opening the
+  Photo Mode panel no longer gets metered by auto-exposure (or warped by atmospheric turbulence). The exposure meter
+  image now uses 16-bit float (`R16G16B16A16_SFLOAT` when supported) instead of 8-bit linear UNORM, eliminating
+  3-level quantization at night. Night baseline exposure (`EXPOSURE_NIGHT`) is raised from 10.0 to 20.0 (+1.0 EV at
+  night, blending smoothly to unchanged 1.8 by day) with gentler dark-adaptation lift (up to +0.5 EV, 2–8% clip gate),
+  so default `0.0 EV` matches the brighter night and twilight look previously requiring manual `+1.0 EV`.
+
+- **Restored the eye view's night sky colours and fixed blue-shifted LED street lamps.** `photometry.eye_photo_colours`
+  now defaults to off (`0`), restoring the eye view's natural scotopic night sky, cloud contrast, and Milky Way night-vision
+  slider instead of painting daylight-balanced camera-sensor red airglow (`1.35 : 1 : 0.80`) onto the eye view. When
+  enabled, it now applies to clear sky rays only (fixing the magenta/purple Earth haze while descending in
+  `issue_20261213_172511`) and preserves AgX contrast on clouds. Direct street lamps, far city sprites, and direct
+  cloud-base lighting (`city_lamps.glsl`, `cloud.cityLampTint`) now use unscattered lamp spectra (`photo::cityLampRgb`)
+  instead of Rayleigh-scattered skyglow-dome colours, removing the blue tint from white LEDs while keeping Rayleigh
+  scattering on the skyglow dome and cloud-top dome light.
+
 - **The mitigated Starmind tilts its arrays 15 degrees on its own.** The design now carries the flare-mitigation tilt
   itself, so "Flare mitigation tilt" at 0 describes the design as filed and the mitigated Starmind still flies 15
   degrees; the slider only acts on it above 15 (sun-synchronous planes, up to 40). At a pre-dawn sky over Tucson that

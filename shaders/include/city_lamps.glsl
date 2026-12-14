@@ -1,23 +1,20 @@
-// The eye's street-lamp colours (2026-12-12, photo/qa3-colour; terrain.md "City lamp colours"). One lamp-mix model for
-// the eye's city light: the ground's lamps (sat_sky.frag cityLampColor / cityLampMean / cityGlitterColor), the far
-// city sprites (city_sprites.comp) and the light on the clouds (cloud.cityGlowTint) all take the colours of the sky's
-// city dome (photo::cityGlowRgb of the place's mix, photo-mode.md "The sky's colour"), so a sodium place is orange in
-// its lamps, its dome and its lit cloud bases alike and an LED place white-blue in all three.
+// The eye's street-lamp colours (2026-12-13; terrain.md "City lamp colours"). One lamp-mix model for the eye's direct
+// city light: the ground's lamps (sat_sky.frag cityLampColor / cityLampMean / cityGlitterColor), the far city sprites
+// (city_sprites.comp) and the direct upward lighting on cloud bases (cloud.cityLampTint) all take the unscattered
+// lamp spectra (photo::cityLampRgb, daylight balanced, no Rayleigh scatter() blue-shift), matching photo mode's own
+// direct lamps (SatelliteSimPhotoCity.cpp). The atmospheric skyglow dome (cloud.cityGlowTint) keeps Rayleigh scattering.
 //
-// Each lamp is cityGlowRgb's basis for that lamp alone (its spectrum x the night air's scatter, through the colour
-// lens over the Sun's: daylight balanced), at the luminance of the hand colour it replaced (luminance held per lamp:
+// Each lamp is photo::cityLampRgb's basis for that lamp alone (its spectrum directly through the colour lens over the
+// Sun's: daylight balanced, no scatter()), at the luminance of the hand colour it replaced (luminance held per lamp:
 // sodium 0.946, warm LED 0.994, cool LED 0.975, metal halide 1.001). The lamps' shares of a place's light are
-// photo::cityLampShares (sodium 1 - led; of the LEDs 0.85 (1 - cool) warm, the rest of 0.85 cool, 0.15 halide), so
-// at the regional mean the ground's mean colour is the dome's within 2-6 % per ratio (Phoenix 1.04 : 1 : 0.86
-// against 1.02 : 1 : 0.91 at kCityLedShare 0.8; the dome weights each lamp by its scattered luminance, the ground by
-// its own, a gap that grows with the sodium share: sensor_gate.py row 7h, 6 %).
+// photo::cityLampShares (sodium 1 - led; of the LEDs 0.85 (1 - cool) warm, the rest of 0.85 cool, 0.15 halide).
 // Regenerate: python tools/harness/sky_spectra.py --lamps (the same spectra as src/photo/SkySpectrum.cpp).
 #ifndef CITY_LAMPS_GLSL
 #define CITY_LAMPS_GLSL
-const vec3 kLampSodium = vec3(1.206, 0.945, 0.190);   // high-pressure sodium   (was 1.28, 0.90, 0.42)
-const vec3 kLampLedW   = vec3(0.942, 0.994, 1.154);   // warm-white LED, 4000 K (was 1.04, 0.99, 0.90)
-const vec3 kLampLedC   = vec3(0.806, 0.979, 1.430);   // cool-white LED, 5000 K (was 0.90, 0.98, 1.14)
-const vec3 kLampHalide = vec3(0.884, 1.015, 1.211);   // metal halide, ~4200 K  (was 1.02, 1.00, 0.96)
+const vec3 kLampSodium = vec3(1.307, 0.924, 0.102);   // high-pressure sodium   (direct, unscattered)
+const vec3 kLampLedW   = vec3(1.258, 0.948, 0.672);   // warm-white LED, 4000 K (direct, unscattered)
+const vec3 kLampLedC   = vec3(1.100, 0.950, 0.848);   // cool-white LED, 5000 K (direct, unscattered)
+const vec3 kLampHalide = vec3(1.241, 0.959, 0.712);   // metal halide, ~4200 K  (direct, unscattered)
 
 // The 2040 LED share (2026-12-12, issue_20261212_224459, the user: "our simulation leans too heavily on white leds ...
 // a value between our old and new"): every city light's LED share of the light is kCityLedShare x the place's style

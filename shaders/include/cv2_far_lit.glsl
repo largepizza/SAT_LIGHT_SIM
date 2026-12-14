@@ -207,7 +207,7 @@ vec3 cfSlabLit(vec3 up, vec3 dir, float hTop, float span, float tau, float mu, f
         vec3  cr  = textureBspline(earthNightTex, uv, 3.0);
         float lum = dot(cr, vec3(0.2126, 0.7152, 0.0722));
         float R   = 0.1125 * tau / (1.0 + 0.1125 * tau);
-        L += cloud.cityGlowTint.rgb * cityBrightness(lum) * (1.0 - dayness) * kCityUpwellStrength
+        L += cloud.cityLampTint.rgb * cityBrightness(lum) * (1.0 - dayness) * kCityUpwellStrength
            * cloud.ambientGain * (1.0 - R) * (1.0 - T);
     }
     return L;

@@ -2625,7 +2625,7 @@ const float kMarchStepsFloor    = 12.0;       // minimum steps once the shell is
 // ── Lighting / tone mapping ────────────────────────────────────────────────────
 // (SUN_INTENSITY is defined in common.glsl.)
 const float EXPOSURE_DAY   =  1.8;   // sun at zenith -- prevents white washout
-const float EXPOSURE_NIGHT = 10.0;   // below horizon -- amplifies dim twilight glow
+const float EXPOSURE_NIGHT = 20.0;   // below horizon -- +1.0 EV over pre-AgX baseline (matches AgX toe & twilight)
 
 // ── Ray march quality ──────────────────────────────────────────────────────────
 // Was fixed const (124/12) — perf follow-up (session 24): the main atmosphere loop runs
@@ -5788,7 +5788,10 @@ void main() {
     if ((gSensorFlags & 1) == 0) eyePhotoK = 0.0;
 #endif
     vec3  eyeNightHue = cloud.nightSkyTint.rgb;   // the colour of the night floor (after the tonemap), lum 1
-    if (eyePhotoK > 0.0 && sunDirENU.w < 0.1) {
+    // Sky rays only (tSurface <= 0.0): recolouring Earth-hitting rays amplified tiny ozone/twilight eyeAirU
+    // chromaticity onto large display-scale airglow/city luminance, turning lower-atmosphere Earth haze
+    // neon magenta/purple on descent (2026-12-13, issue_20261213_172511).
+    if (eyePhotoK > 0.0 && sunDirENU.w < 0.1 && tSurface <= 0.0) {
         const float kNatU  = 4.266e-9;            // 22.0 mag/arcsec^2 in u (kSkyMagPristine - kSensorUMag)
         const float kMoonU = 1.792e-7;            // the moonlit sky's 18 mag/arcsec^2 at full share, in u
         NK_DECL(nkE)
@@ -8663,9 +8666,10 @@ void main() {
             // for all three bands): AgX's luminance, the scene's chromaticity. AgX's look (saturation 1.4 and a power
             // of 1.5 on the encoded curve) multiplies a colour's log ratios several fold in its toe: the natural
             // sky's 1.35 : 1 : 0.80 left it 2.7 : 1 : 0.41 at a night exposure, twilight's 0.46 : 1 : 2.3 came out
-            // 0.01 : 1 : 11. Sky only (the ground, its city lights, keep AgX's look); highlights past half of white
-            // go back to AgX's roll-off; off above Sun 0, full from Sun -2 deg.
-            float hk = eyePhotoK * (1.0 - smoothstep(-0.035, 0.0, sunDirENU.w)) * ((tSurface > 0.0) ? 0.0 : 1.0);
+            // 0.01 : 1 : 11. Clear sky only (not terrain, and weighted by cloudBlock so clouds keep AgX's look);
+            // highlights past half of white go back to AgX's roll-off; off above Sun 0, full from Sun -2 deg.
+            float hk = eyePhotoK * (1.0 - smoothstep(-0.035, 0.0, sunDirENU.w)) * ((tSurface > 0.0) ? 0.0 : 1.0)
+                     * clamp(cloudBlock, 0.0, 1.0);
             if (hk > 0.0) {
                 const vec3 kY = vec3(0.2126, 0.7152, 0.0722);
                 vec3 hp = xe * (dot(color, kY) / max(dot(xe, kY), 1e-20));

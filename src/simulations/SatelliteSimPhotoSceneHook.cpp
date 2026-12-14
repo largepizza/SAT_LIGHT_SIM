@@ -185,13 +185,21 @@ glm::vec3 SatelliteSim::cityGlowTint() const
     if (cell != cityGlowCell_)
     {
         cityGlowCell_ = cell;
-        double rgb[3];
+        double rgb[3], lrgb[3];
         const photo::LampMix mix = photo::lampMixAt((double)cell.x, (double)cell.y);
         photo::cityGlowRgb(mix, rgb);
+        photo::cityLampMixRgb(mix, lrgb);
         cityGlowTint_ = glm::vec3((float)rgb[0], (float)rgb[1], (float)rgb[2]);
+        cityLampTint_ = glm::vec3((float)lrgb[0], (float)lrgb[1], (float)lrgb[2]);
         cityLampMix_ = glm::vec2((float)mix.led, (float)mix.cool);
     }
     return cityGlowTint_;
+}
+
+glm::vec3 SatelliteSim::cityLampTint() const
+{
+    (void)cityGlowTint(); // the same cell and cache
+    return cityLampTint_;
 }
 
 glm::vec2 SatelliteSim::cityLampMix() const

@@ -54,6 +54,9 @@ void cityGlowRgb(const LampMix &mix, double rgb[3]);
 // LED, 2 cool LED, 3 metal halide, in the same daylight-balanced R / G / B as cityGlowRgb (luminance 1) but without the
 // air's scatter(): the skyglow is the lamps' light scattered toward the eye, a lamp on the horizon is the lamp.
 void cityLampRgb(int lamp, double rgb[3]);
+// Mean colour of `mix` seen DIRECTLY (no scatter(), luminance 1): what lights ground streets, far city sprites, and
+// cloud bases directly from below (GpuCloudParams::cityLampTint), as opposed to the Rayleigh-scattered skyglow dome.
+void cityLampMixRgb(const LampMix &mix, double rgb[3]);
 // The four lamps' shares of a mix's light (luminance), in cityLampRgb's order: the weights cityGlowRgb sums.
 void cityLampShares(const LampMix &mix, double w[4]);
 // The same daylight-balanced colour lens colour (luminance 1) for the other terms: natural, twilight, Moon, beam (the

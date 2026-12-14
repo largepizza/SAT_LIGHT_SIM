@@ -336,13 +336,14 @@ pass's multiple scattering + ozone"), checked against measured twilight; the sta
 
 ## Subsystem: The eye's night colours (2026-12-12, branch photo/eyelook)
 
-The eye view's night and twilight sky has the hues of photo mode's colour frames of the same place and time (the
-user: "Normal mode should look like photo mode"); its brightness, the stars it shows and the naked-eye limit are the
-eye's own. One source for the colours: the sensor's per-term spectra through the colour lens, daylight balanced
-(`photo::skyTermRgb`, `cityGlowRgb`, `starlightBalance`; photo-mode.md "The sky's colour"). Switch:
-`photometry.eye_photo_colours` (settings only, no slider; 1 = on, 0 = the old colours: the A/B), x the observer
-inside the air (off above 100 km: from orbit the limb keeps its airglow lines). Not in SKY_LITE (SPIR-V budget) nor
-in probes / mirrors (SKY_ENV).
+The eye view's night and twilight sky can optionally take the hues of photo mode's colour frames of the same place and
+time (`photometry.eye_photo_colours`, settings only, no slider; **default `0` since 2026-12-13**, was `1`). At `0` the
+eye keeps its own scotopic night palette (cool blue-grey ambient floor, natural green/sodium airglow, active Milky Way
+"night vision" rod pull) rather than painting a daylight-balanced silicon sensor's 630–882 nm OH/OI red sensitivity
+(`1.35 : 1 : 0.80`) onto human night vision. When enabled (`1`), `SKY_EYE_PHOTO_COLOURS` runs on clear sky rays only
+(`tSurface <= 0.0`, fixing the altitude-dependent magenta/purple Earth haze in `issue_20261213_172511`), and the
+post-AgX hue guard is weighted by `clamp(cloudBlock, 0.0, 1.0)` so clouds against the sky keep AgX contrast and
+saturation instead of flattening to grey. Not in SKY_LITE (SPIR-V budget) nor in probes / mirrors (SKY_ENV).
 
 - **Why the eye differed.** (1) Its night sky is drawn with gains made for one night exposure, each part in a hand
   colour: the green / sodium airglow bands (~70 % of a dark site's pre-tonemap sky), the 630-nm band (1.0, 0.12,

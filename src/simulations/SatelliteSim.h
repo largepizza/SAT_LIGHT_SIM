@@ -2296,8 +2296,12 @@ struct GpuCloudParams
     // eye_photo_colours switch x the observer inside the air: 1 below 40 km, 0 above 100). cloud_march.comp's 630-nm
     // airglow band (the one night-sky part the sky pass cannot recolour: it rides in the clouds' composite).
     glm::vec4 zenithSkyTint;
+    // -- cityLampTint (12528 -> 12544, 2026-12-13): xyz the direct unscattered lamp mix colour at luminance 1
+    // (photo::cityLampMixRgb(photo::lampMixAt(obs))): lights cloud bases directly from below (and rain/reflections),
+    // whereas cityGlowTint holds the Rayleigh-scattered skyglow dome (sky dome, fog/dust, cloud-top skyglow). w unused.
+    glm::vec4 cityLampTint;
 };
-static_assert(sizeof(GpuCloudParams) == 12528, "GpuCloudParams layout mismatch");
+static_assert(sizeof(GpuCloudParams) == 12544, "GpuCloudParams layout mismatch");
 // sat_sky_minimal.frag declares only these two at their offsets (its SPIR-V budget): keep its CloudParamsSun in step.
 static_assert(offsetof(GpuCloudParams, skyScreenH) == 528, "sat_sky_minimal.frag CloudParamsSun.skyScreenH offset");
 static_assert(offsetof(GpuCloudParams, surgeInfo) == 11168, "sat_sky_minimal.frag CloudParamsSun.surgeInfo offset");
@@ -2630,6 +2634,7 @@ public:
     // Video export (SatelliteSimVideo.cpp): the clean frame is copied before the UI while recording without it.
     bool wantsPreUiCopy() const override;
     void recordPreUiCopy(VkCommandBuffer cmd, VulkanContext &ctx, VkImage image) override;
+    void recordPostPreUiDraw(VkCommandBuffer cmd, VulkanContext &ctx) override;
     // UC6: shared by KB_SCREENSHOT (dispatchKeyAction) and the left HUD panel's camera button —
     // builds screenshotPath and sets screenshotRequested, or no-ops if a capture is already in
     // flight (copy pending or still encoding). withUi: the shot keeps the interface (the screenshot's own
@@ -6587,11 +6592,12 @@ private:
     int harnessExposureMode = 0;
     float globalExposureEV() const { return cv2ExposureEV + autoExposureEV; }
     float exposureGainMag() const { return 2.5f * 0.30103f * globalExposureEV(); }
-    // The meter: the frame's central 60%, blitted to 64x36 (linear RGBA8), copied to the host and read
-    // after the next fence (finalizeScreenshot).
+    // The meter: the frame's central 60%, blitted to 64x36 (linear RGBA16F when supported, else RGBA8), copied to the
+    // host and read after the next fence (finalizeScreenshot).
     static constexpr uint32_t kMeterW = 64, kMeterH = 36;
     VkImage meterImg = VK_NULL_HANDLE;
     VmaAllocation meterImgMem = VK_NULL_HANDLE;
+    bool meterFloat16_ = false;
     VkBuffer meterBuf = VK_NULL_HANDLE;   // slotted (one per frame slot): the slot's copy is read after its fence
     VmaAllocation meterBufMem = VK_NULL_HANDLE;
     void *meterMapped = nullptr;
@@ -7952,9 +7958,9 @@ private:
     float mwContrastSpace = 1.25f;
     float mwNightVision = 0.33f; // (2026-11-12 bake from settings.json; was 0.57)
     // The eye's night sky in photo mode's colours (2026-12-12, photo/eyelook; sky-bodies.md "The eye's night colours";
-    // settings photometry.eye_photo_colours, no slider): 1 = on, 0 = the old hand-picked colours (an A/B). While on, the
-    // Milky Way's night-vision pull (mwNightVision) is not applied under the air.
-    float eyePhotoColours = 1.0f;
+    // settings photometry.eye_photo_colours, no slider): 0 = default (the eye's own scotopic night palette and Milky Way
+    // night-vision pull), 1 = recolour clear sky rays to photo mode's daylight-balanced colour-lens spectra.
+    float eyePhotoColours = 0.0f;
     float mwStarClouds = 1.0f;
     float mwZoomDetail = 0.91f; // (was 0.98642534, 2026-11-10 bake)
     bool mwZoomOn = true;   // photometry.milky_way_zoom (no UI): false = the old single fetch at every field of view (A/B)
@@ -10086,11 +10092,15 @@ private:
     // lamp mix (photo::lampMixAt), the same data and 0.25-degree cell as PhotoState::skyColourRefresh, so the eye's dome
     // and a colour frame's skyglow agree in hue. Cached per cell (SatelliteSimPhotoSceneHook.cpp).
     glm::vec3 cityGlowTint() const;
+    // Direct unscattered mean lamp colour at luminance 1 (GpuCloudParams::cityLampTint): photo::cityLampMixRgb of the
+    // same cell, for direct street-lamp lighting of cloud undersides and rain without Rayleigh blue-shift.
+    glm::vec3 cityLampTint() const;
     // The same cell's lamp mix (photo::lampMixAt): x = the LED share, y = the cool-white share of the LEDs. The far city
     // sprites draw their lamps from it (CitySpritePC::lampMix), so their mean is the dome's mix (city_lamps.glsl).
     glm::vec2 cityLampMix() const;
     mutable glm::vec2 cityGlowCell_ = glm::vec2(1e9f);
     mutable glm::vec3 cityGlowTint_ = glm::vec3(1.0f);
+    mutable glm::vec3 cityLampTint_ = glm::vec3(1.0f);
     mutable glm::vec2 cityLampMix_ = glm::vec2(0.7f, 0.3f);
     void recordPhotoScene(VkCommandBuffer cmd, VulkanContext &ctx);   // recordPrePass: the SKY_SENSOR draw
     void destroyPhotoScene(VkDevice device);

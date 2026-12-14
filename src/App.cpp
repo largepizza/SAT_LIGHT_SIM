@@ -1042,6 +1042,9 @@ void App::drawFrame()
         vkCmdBeginRenderPass(ctx.commandBuffer, &rbi, VK_SUBPASS_CONTENTS_INLINE);
     }
 
+    // 3c. Post-pre-UI overlays (e.g. Photo Mode viewfinder) sit under Clay UI and out of the exposure meter / warp.
+    sim->recordPostPreUiDraw(ctx.commandBuffer, ctx);
+
     // 4. UI draws on top of the simulation — UC6 clean-shot mode skips this for a captured frame
     // (nobody shares a screenshot with a settings panel in it).
     if (!sim->wantsCleanScreenshot() && !photo)

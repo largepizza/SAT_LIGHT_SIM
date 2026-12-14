@@ -16,8 +16,8 @@ Part of the subsystem notes (`docs/subsystems/`, map in `AGENTS.md` §4). Do not
 - **It costs nothing until used.** `SatelliteSim::photo_` (`PhotoState`, defined in `SatelliteSimPhoto.h`) is
   made by the first `sensor` harness command or the first opening of the photo mode window (`PhotoState::ensure`); its
   GPU objects by the first `sensor use` / `expose` or the window's first Start. The three
-  hooks are `recordPhoto` (in `recordCompute`, after `recordSatStats`), `recordPhotoView` (the last draw of
-  `recordDraw`, under the UI) and `destroyPhoto`.
+  hooks are `recordPhoto` (in `recordCompute`, after `recordSatStats`), `recordPhotoView` (in `recordPostPreUiDraw`,
+  after `recordPreUiCopy` and under the UI, so the exposure meter and turbulence warp never see it) and `destroyPhoto`.
 - **Two interfaces onto one state**: the photo mode window ("The photo mode window" below; the left HUD's telescope
   button, or F) and the harness command `sensor` (also typed in the console; `python tools/harness/hdoc.py sensor`).
   Nothing of it is in the Settings window.
