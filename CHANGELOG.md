@@ -14,6 +14,10 @@
   `issue_20261214_195320`): the dispersed plume shell now integrates each march step against the map where the ray
   actually crosses the sheet, instead of at the step's midpoint, so the regular stripes are gone; seen from 90-240 km
   the upper plume no longer shows dark straight-edged patches or vertical seams (the pass costs ~1 ms more).
+- **No flickering square blocks along a far night skyline in rain** (`issue_20261213_205219`): the clouds' resolve takes
+  the opaque-rain distance from a vote of the nearby samples (with hysteresis when still) instead of one sample that
+  moved every frame, so the city's top rows no longer flip between hazed and unhazed blocks.
+
 - **Fixed QA night cloud/rain horizon artifacts, orbital hurricane glow in Live View, and missing comets in Photo Mode.**
   - Fixed distant night cloud black caps and jagged horizon blotches (`issue_20261213_204920`) by switching
     `cityGlowFront` in `sat_sky.frag` from the 4-texel minimum distance (`tCloudFrontM`) to the smooth opacity-weighted

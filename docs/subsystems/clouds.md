@@ -3035,6 +3035,26 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
   engine-light and lightning passes in lightning.frag do).
 - `sat_sky.frag` upsamples the half-res clouds joint-bilaterally where a surface edge crosses the half-res
   grid (the ridge/cloud stair-steps).
+  **The resolved OPAQUE distance on the sparse grid is a vote of the own-class 3x3 new samples, with hysteresis in a
+  still view** (cloud_v2_resolve.comp, before the distance history; 2026-12-14, wave 20261214 c02,
+  issue_20261213_205219 "pixelation in rain near city lights"). A pixel's `outDepth.y` had been its block's one sample's
+  (the sample moves through the K x K block every frame, 3 x 3 in a still view) with a still history only while that
+  sample found opaque cloud. Where heavy rain turns opaque at about the distance of the ground behind it (a far, flat
+  city skyline from 1.2 km), the whole block flipped with the sample's phase between "the ground is behind opaque rain"
+  and "in front of it": square blocks of unhazed city came and went along the skyline, every 2-3 frames. Now y is the
+  mean opaque distance when at least half the own-class samples of the 3x3 are opaque (a still view keeps its state
+  until the share crosses 0.3 / 0.7). At the report's view, 12 captures 2 frames apart: pixels above the skyline
+  brighter than the sky by 10 levels 81-479 a frame shipped (temporal sd in the strip 4.0-4.5), 143-164 fixed (0.3);
+  a near ridge by day and a cumulus view within the A-vs-A floor; cloud_march +0.05 ms. Ruled out first (each 12
+  frames): the joint-bilateral upsample below (off, threshold fixed, smooth gate), the colour history (clamp, age,
+  spike release, `cls`), the sky TAA, the terrain raster; `full_rate_above_km 0` is not full rate (it is the orbit
+  block, 4 x 4). Single frames mislead here: compare a dozen.
+  **Dark caps on far night clouds (issue_20261213_204920) are not the upsample** (no variant of it changes them):
+  they are the city glow in front of the cloud (`cityGlowFront`) ramped in over 12-65 km of cloud distance at low
+  altitude, while the clear sky beside the cloud carries the whole path's glow. At the report's view the caps' clouds
+  sit at ~35 km (`debugview cloudairsplit`), where the ramp gives ~40% of the front glow: cap 38 / body 43-48 / sky 60+.
+  A ramp of 3-25 km lifts the cap to 52-54 (body 57) and roughly halves the moving-vs-settled distance, but makes
+  every night cloud near a city markedly hazier: left for the user's call, not shipped.
 - **Passes** (inside the `cloud_march` timestamp bucket, `recordCloudsV2`): `cloud_v2_march.comp`
   marches one pixel per 2x2 half-res block per frame; `cloud_v2_resolve.comp` reprojects history
   (exact: rotation about a known eye + the eye's ECEF delta), clamps, and blends at `look2.w` (0.1)
