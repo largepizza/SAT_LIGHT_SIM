@@ -4,6 +4,10 @@
 
 ### Changed
 
+- **No flickering square blocks along a far night skyline in rain** (`issue_20261213_205219`): the clouds' resolve takes
+  the opaque-rain distance from a vote of the nearby samples (with hysteresis when still) instead of one sample that
+  moved every frame, so the city's top rows no longer flip between hazed and unhazed blocks.
+
 - **Fixed QA night cloud/rain horizon artifacts, orbital hurricane glow in Live View, and missing comets in Photo Mode.**
   - Fixed distant night cloud black caps and jagged horizon blotches (`issue_20261213_204920`) by switching
     `cityGlowFront` in `sat_sky.frag` from the 4-texel minimum distance (`tCloudFrontM`) to the smooth opacity-weighted
