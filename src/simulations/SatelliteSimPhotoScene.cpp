@@ -518,6 +518,10 @@ void SatelliteSim::recordPhotoScene(VkCommandBuffer cmd, VulkanContext &ctx)
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, skyBgPipeLayout, 1, 1, &tcSet, 0, nullptr);
     vkCmdPushConstants(cmd, skyBgPipeLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
     vkCmdDraw(cmd, 3, 1, 0, 0);
+    // Physical comet comae & dust/ion tails (issue_20261213_231603): additive RGB in physical u (alpha untouched).
+    if ((S.rq.flags & kPhotoSceneEyeGains) == 0u && (S.rq.flags & kPhotoSceneNoBackground) == 0u)
+        cometsRecordPhotoDraw(cmd, ctx, S.rp, S.extent.width, S.extent.height, glm::vec3(1, 0, 0), glm::vec3(0, 1, 0),
+                              glm::vec3(0, 0, -1), 1.0f, 1.0f, false, true);
     vkCmdEndRenderPass(cmd);
     S.skyView = pc.skyView;
     S.fovYRad = pc.fovYRad;

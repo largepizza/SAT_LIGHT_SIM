@@ -1,14 +1,13 @@
 // SatelliteSimMitigationLab.cpp — Missions > Mitigation Lab tab (2026-12-13).
 //
 // Dedicated engineering & sky-impact laboratory for the two speculative mega-constellations:
-//   1. SpaceX Starmind (SSO X-ring + 30 deg shells): brightness mitigation toggle, live bus pitch (0-40 deg),
-//      flare mitigation array tilt (0-45 deg, clamped per shell), named presets with rationale, live GPU sky
-//      visibility counts (>20 deg alt, mag < 6 & IAU mag < 7), fleet GW power efficiency & power cost, and an
-//      embedded interactive 3D attitude preview reusing SatMeshRenderer.
+//   1. SpaceX Starmind (independent SSO X-ring & 30 deg shell profiles): brightness mitigation toggle, independent
+//      live bus pitch (0-40 deg) and array tilt (0-40 deg SSO, 0-15 deg 30 deg shells), named presets, live GPU sky
+//      visibility counts (>20 deg alt, mag < 6 & IAU mag < 7), fleet GW power efficiency & loss, and two fixed
+//      unstretched annotated views (live vector Side Profile + aspect-matched 3D SatMeshRenderer view).
 //   2. Reflect Orbital (55 m quad-sail mirrors): min beam elevation (0-60 deg), target lock window (10-300 s),
-//      max mirror slew rate (0.05-3.00 deg/s), beam intensity scale, named operational presets, live global
-//      mirror census (lit mirrors / duty cycle / lit sites / reflected optical MW), local sky glint/beam stats,
-//      and an embedded interactive 3D mirror preview.
+//      max mirror slew rate (0.05-3.00 deg/s), named presets, live global mirror census & optical MW, local sky
+//      glint/beam stats, and two fixed annotated views (live Orbital Profile + aspect-matched 3D mirror view).
 #include "SatelliteSim.h"
 #include "SatPhotometry.h"
 #include "UIKitTypes.h"
@@ -25,6 +24,9 @@
 
 namespace
 {
+constexpr float kPiF = 3.14159265358979323846f;
+constexpr float kRadF = kPiF / 180.0f;
+
 Clay_String csM(const char *s)
 {
     return {false, (int32_t)std::strlen(s), s};
@@ -48,22 +50,24 @@ struct StarmindPreset
     const char *label;
     const char *tip;
     bool mitigate;
-    float busPitchDeg;
-    float flareTiltDeg;
+    float pitchSsoDeg;
+    float pitch30Deg;
+    float tiltSsoDeg;
+    float tilt30Deg;
 };
 constexpr StarmindPreset kStarmindPresets[] = {
     {"unmitigated", "Unmitigated",
      "Filed base AI1 geometry: bright metal bus, sun-tracking arrays, 100% power, worst-case naked-eye sky.",
-     false, 0.0f, 0.0f},
+     false, 0.0f, 0.0f, 0.0f, 0.0f},
     {"balanced", "Balanced (Default)",
-     "Recommended default: V3 dielectric nadir film + dark backsheet + 12 deg bus pitch + 15 deg array tilt (~96.6% power, ~70% fewer mag<6 vs 4 deg).",
-     true, 12.0f, 0.0f},
+     "Recommended default: V3 dielectric nadir film + dark backsheet + 12 deg bus pitch + 15 deg array tilt on both shells (~96.6% power, -89% mag<6).",
+     true, 12.0f, 12.0f, 15.0f, 15.0f},
     {"aggressive", "Aggressive Dark",
-     "Steep 22 deg bus pitch + 30 deg SSO array tilt (30 deg shells capped at 15 deg): near-minimum brightness for ~91.6% fleet power.",
-     true, 22.0f, 30.0f},
+     "Steep 22 deg bus pitch + 30 deg SSO array tilt (30 deg shells at 15 deg cap): near-minimum brightness for ~91.6% fleet power.",
+     true, 22.0f, 22.0f, 30.0f, 15.0f},
     {"max_tilt", "Max Tilt (40 deg)",
      "Upper envelope: 30 deg bus pitch + 40 deg SSO array tilt (76.6% SSO power). Shows diminishing sky returns vs Aggressive Dark.",
-     true, 30.0f, 40.0f},
+     true, 30.0f, 30.0f, 40.0f, 15.0f},
 };
 
 struct ReflectPreset
@@ -89,6 +93,51 @@ constexpr ReflectPreset kReflectPresets[] = {
      "Conservative 0.25 deg/s structural slew cap for a 55 m tensioned sail: slower retargeting and lower duty cycle.",
      20.0f, 60.0f, 0.25f},
 };
+
+// Small 2D vector drawing helpers for the live schematic panel
+void pushSeg(std::vector<UILineSeg> &v, float x0, float y0, float x1, float y1)
+{
+    v.push_back({x0, y0, x1, y1});
+}
+
+void pushDashed(std::vector<UILineSeg> &v, float x0, float y0, float x1, float y1, float dash = 5.0f, float gap = 4.0f)
+{
+    const float dx = x1 - x0, dy = y1 - y0;
+    const float len = std::hypot(dx, dy);
+    if (len < 1e-3f) return;
+    const float ux = dx / len, uy = dy / len;
+    for (float s = 0.0f; s < len; s += dash + gap)
+    {
+        const float e = std::min(s + dash, len);
+        v.push_back({x0 + ux * s, y0 + uy * s, x0 + ux * e, y0 + uy * e});
+    }
+}
+
+void pushArrow(std::vector<UILineSeg> &v, float x0, float y0, float x1, float y1, float headLen = 6.0f)
+{
+    v.push_back({x0, y0, x1, y1});
+    const float dx = x1 - x0, dy = y1 - y0;
+    const float len = std::hypot(dx, dy);
+    if (len < 1e-3f) return;
+    const float ux = dx / len, uy = dy / len;
+    const float px = -uy, py = ux;
+    v.push_back({x1, y1, x1 - ux * headLen + px * (0.45f * headLen), y1 - uy * headLen + py * (0.45f * headLen)});
+    v.push_back({x1, y1, x1 - ux * headLen - px * (0.45f * headLen), y1 - uy * headLen - py * (0.45f * headLen)});
+}
+
+void pushArc(std::vector<UILineSeg> &v, float cx, float cy, float r, float a0Rad, float a1Rad, int segs = 12)
+{
+    if (std::abs(a1Rad - a0Rad) < 1e-3f) return;
+    float px = cx + r * std::cos(a0Rad), py = cy + r * std::sin(a0Rad);
+    for (int i = 1; i <= segs; ++i)
+    {
+        const float a = a0Rad + (a1Rad - a0Rad) * ((float)i / (float)segs);
+        const float nx = cx + r * std::cos(a), ny = cy + r * std::sin(a);
+        v.push_back({px, py, nx, ny});
+        px = nx;
+        py = ny;
+    }
+}
 } // namespace
 
 // ── Live JSON summary for harness (`missions mitigation`) ───────────────────────────────────────────────────────────
@@ -140,7 +189,12 @@ nlohmann::json SatelliteSim::mitigationLabJson() const
     j["focus"] = mitLabFocus == 0 ? "starmind" : "reflect";
     j["starmind"] = {
         {"mitigation_on", constMitigation},
+        {"editing_shell", mitLabStarmindShell == 0 ? "sso" : "30deg"},
         {"bus_pitch_deg", starmindBusPitchDeg},
+        {"bus_pitch_sso_deg", starmindBusPitchDeg},
+        {"bus_pitch_30_deg", starmindBusPitch30Deg},
+        {"array_tilt_sso_deg", starmindArrayTiltSsoDeg},
+        {"array_tilt_30_deg", starmindArrayTilt30Deg},
         {"flare_tilt_slider_deg", flareMitigationTiltDeg},
         {"sso_enabled", ciSso >= 0 && constellations[(size_t)ciSso].enabled},
         {"shells30_enabled", ci30 >= 0 && constellations[(size_t)ci30].enabled},
@@ -206,7 +260,7 @@ void SatelliteSim::buildMitigationLabTab(const UIInput &inp, UIRenderer &ui)
         {
             if (tip)
                 ui.tooltip(inp, Clay_Hovered(), tip, fs(11));
-            CLAY(CLAY_IDI("MitSldLbl", id), {.layout = {.sizing = {CLAY_SIZING_FIXED(138.0f), CLAY_SIZING_FIT(0)}}})
+            CLAY(CLAY_IDI("MitSldLbl", id), {.layout = {.sizing = {CLAY_SIZING_FIXED(144.0f), CLAY_SIZING_FIT(0)}}})
             {
                 text(label, enabled ? Pal::textPrimary : Pal::textDim, 11);
             }
@@ -215,7 +269,6 @@ void SatelliteSim::buildMitigationLabTab(const UIInput &inp, UIRenderer &ui)
                 val = std::clamp(std::round((val - step) / step) * step, lo, hi);
                 changed = true;
             }
-            // Interactive track
             const Clay_ElementId trkId = CLAY_IDI("MitSldTrk", id);
             const Clay_ElementData trkBox = Clay_GetElementData(trkId);
             const bool overTrk = enabled && trkBox.found && inp.mouseX >= trkBox.boundingBox.x &&
@@ -251,7 +304,7 @@ void SatelliteSim::buildMitigationLabTab(const UIInput &inp, UIRenderer &ui)
                 val = std::clamp(std::round((val + step) / step) * step, lo, hi);
                 changed = true;
             }
-            CLAY(CLAY_IDI("MitSldVal", id), {.layout = {.sizing = {CLAY_SIZING_FIXED(54.0f), CLAY_SIZING_FIT(0)},
+            CLAY(CLAY_IDI("MitSldVal", id), {.layout = {.sizing = {CLAY_SIZING_FIXED(58.0f), CLAY_SIZING_FIT(0)},
                                                         .childAlignment = {.x = CLAY_ALIGN_X_RIGHT}}})
             {
                 text(msStr(fmt, val), enabled ? Pal::volValue : Pal::textDim, 11);
@@ -280,14 +333,24 @@ void SatelliteSim::buildMitigationLabTab(const UIInput &inp, UIRenderer &ui)
     {
         static const char *kFocusLabels[] = {"SpaceX Starmind", "Reflect Orbital"};
         static const char *kFocusTips[] = {
-            "Orbital data center megaconstellation: speculative brightness mitigation, bus pitch, array tilt & fleet GW trade-offs",
-            "Space solar reflector constellation: elevation cutoffs, target lock window, sail slew rate & global power delivery"};
+            "Orbital data center megaconstellation: independent SSO & 30 deg shell pitch/tilt profiles, fleet GW cost & sky impact",
+            "Space solar reflector constellation: elevation cutoffs, target lock window, sail slew rate & global optical yield"};
         const int picked = uiSegmented(inp, ui, "MitFocus", kFocusLabels, kFocusTips, 2, mitLabFocus);
         if (picked >= 0)
             mitLabFocus = picked;
     }
 
-    // ── Keep the shared 3D model viewer pointed at the active lab spacecraft (unless Sat Info window owns it) ──
+    // Apply a clean fixed camera angle to the 3D showcase panel (no dizzying auto-spin)
+    auto applyFixed3dAngle = [&](int preset) {
+        if (infoChrome.open || viewerChrome.open) return;
+        viewerAim = 0;
+        viewerSpin = false;
+        if (preset == 1)      { viewerYawDeg = 90.0f; viewerPitchDeg = 4.0f; }   // Side profile
+        else if (preset == 2) { viewerYawDeg = 0.0f;  viewerPitchDeg = 82.0f; }  // Nadir / top-down
+        else                  { viewerYawDeg = 38.0f; viewerPitchDeg = 20.0f; }  // 3/4 Sun showcase
+    };
+
+    // ── Keep the shared 3D model viewer pointed at the active lab spacecraft ──
     auto pickLabSatellite = [&](bool force) {
         if (infoChrome.open && !force) return;
         const int targetConst = (mitLabFocus == 0) ? (mitLabStarmindShell == 0 ? ciSso : ci30) : ciRef;
@@ -306,10 +369,10 @@ void SatelliteSim::buildMitigationLabTab(const UIInput &inp, UIRenderer &ui)
         }
         else
         {
-            const float altM = 620000.0f;
-            openModelViewer(wantType, satTypes[(size_t)wantType].name.c_str(), altM, -1, false, false);
+            openModelViewer(wantType, satTypes[(size_t)wantType].name.c_str(), 620000.0f, -1, false, false);
             mitLabLastSat = -1;
         }
+        applyFixed3dAngle(mitLabViewPreset);
         mitLabLastFocus = mitLabFocus;
         mitLabLastShell = mitLabStarmindShell;
         mitLabLastMit = constMitigation;
@@ -325,40 +388,296 @@ void SatelliteSim::buildMitigationLabTab(const UIInput &inp, UIRenderer &ui)
                                     .border = {.color = Pal::cardBorder, .width = CLAY_BORDER_ALL(1)}})
     {
         if (mitLabFocus == 0)
-            text("SPECULATIVE MODEL: SpaceX has not committed to optical mitigations for Starmind. Defaults apply Starlink V3-class nadir film, 12 deg bus pitch, and 15 deg array tilt (-3.4% peak power) as a realistic engineering baseline.",
+            text("SPECULATIVE MODEL: SpaceX has not committed to optical mitigations for Starmind. SSO X-Ring and 30 deg shells have independent bus pitch & array tilt profiles below.",
                  Pal::textDim, 10, true);
         else
-            text("SPECULATIVE MODEL: Reflect Orbital's 55 m quad-sail mirror and 600-625 km SSO shells follow published plans; elevation cutoff, lock window, and sail slew rate explore operational trade-offs between ground yield and sky glare.",
+            text("SPECULATIVE MODEL: Reflect Orbital's 55 m quad-sail mirror and 600-625 km SSO shells follow published plans; elevation cutoff, lock window, and sail slew rate explore yield vs glare.",
                  Pal::textDim, 10, true);
     }
 
-    // ── Embedded live 3D attitude visualizer (reuses SatMeshRenderer / viewerImageMini) ──
+    // Precompute effective tilts so both the live schematic diagram and metrics share identical numbers
+    auto effTiltDegFor = [&](int ci) -> double {
+        if (ci < 0) return 0.0;
+        const ConstellationConfig &c = constellations[(size_t)ci];
+        const int ti = (constMitigation && c.typeIdxMitigated >= 0) ? c.typeIdxMitigated : c.typeIdx;
+        if (ti < 0 || ti >= (int)satTypes.size()) return 0.0;
+        const SatelliteType &t = satTypes[(size_t)ti];
+        for (const AttitudeGroup &g : t.groups)
+            if (g.jointMode == JointMode::FlareMitigationTilt)
+                return glm::degrees(attFlareTiltRad(g, glm::radians((double)flareMitigationTiltDeg)));
+        return 0.0;
+    };
+    const double tiltSso = effTiltDegFor(ciSso);
+    const double tilt30 = effTiltDegFor(ci30);
+
+    // ── Two fixed, unstretched, annotated views: Left = live vector Side Profile, Right = aspect-matched 3D view ──
     {
-        const float previewH = std::clamp((msChrome.w - 40.0f) * 0.31f, 135.0f, 178.0f);
-        CLAY(CLAY_ID("MitLabViewerBox"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(previewH)}},
-                                          .backgroundColor = {0, 0, 0, 255},
-                                          .cornerRadius = CLAY_CORNER_RADIUS(4),
-                                          .border = {.color = Pal::cardBorder, .width = CLAY_BORDER_ALL(1)}})
+        const float viewH = std::clamp((msChrome.w - 44.0f) * 0.32f, 152.0f, 186.0f);
+        const Clay_ElementData diagBox = Clay_GetElementData(CLAY_ID("MitLabDiagram"));
+        const float dw = (diagBox.found && diagBox.boundingBox.width > 40.0f) ? diagBox.boundingBox.width : std::max(210.0f, (msChrome.w - 48.0f) * 0.5f);
+        const float dh = (diagBox.found && diagBox.boundingBox.height > 40.0f) ? diagBox.boundingBox.height : viewH;
+
+        for (int i = 0; i < kMitLabLineLayers; ++i) mitLabSegs[i].clear();
+        mitLabDiagRuns.clear();
+        mitLabDiagQuads.clear();
+        mitLabViewRuns.clear();
+        mitLabViewQuads.clear();
+        mitLabLabelStrs.clear();
+        mitLabLabelStrs.reserve(24);
+
+        const float labelFs = (float)fs(10);
+        auto addLabel = [&](std::vector<UITextRun> &runs, std::vector<UITextQuad> &quads,
+                            float x, float y, const char *s, bool pill = false,
+                            glm::vec4 pillCol = glm::vec4(0.06f, 0.08f, 0.11f, 0.78f)) {
+            mitLabLabelStrs.emplace_back(s);
+            const std::string &stored = mitLabLabelStrs.back();
+            if (pill)
+            {
+                const float adv = ui.textAdvance(stored.c_str(), (int)stored.size(), labelFs, false);
+                quads.push_back({x - 3.0f, y - 1.0f, adv + 6.0f, labelFs + 3.0f, pillCol});
+            }
+            runs.push_back({stored.c_str(), (int)stored.size(), x, y});
+        };
+
+        // Layer palette: 0 = Earth/Nadir/Grid, 1 = Sun, 2 = Bus/Mirror, 3 = Solar Wing/Beam, 4 = Glint/Cutoff, 5 = Arcs
+        const glm::vec4 cEarth(0.36f, 0.56f, 0.78f, 0.85f);
+        const glm::vec4 cSun(0.98f, 0.80f, 0.30f, 0.95f);
+        const glm::vec4 cBus(0.90f, 0.93f, 0.97f, 0.95f);
+        const glm::vec4 cArray(0.38f, 0.76f, 0.98f, 0.95f);
+        const glm::vec4 cArc(0.68f, 0.74f, 0.82f, 0.72f);
+        glm::vec4 cGlint(0.32f, 0.90f, 0.58f, 0.95f);
+
+        const float cx = dw * 0.50f;
+        const float cy = dh * 0.44f;
+
+        // Curved Earth limb cleanly contained inside the bottom of the diagram
+        const float earthY = dh - 16.0f;
+        const float limbR = dw * 1.95f;
+        const float limbHalfAng = std::asin(std::clamp((dw * 0.46f) / std::max(limbR, 1.0f), 0.05f, 0.45f));
+        pushArc(mitLabSegs[0], cx, earthY + limbR, limbR, -0.5f * kPiF - limbHalfAng, -0.5f * kPiF + limbHalfAng, 22);
+
+        if (mitLabFocus == 0)
         {
-            CLAY(CLAY_ID("MitLabViewer"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_GROW(0)}},
-                                           .custom = {.customData = meshRenderer.viewerRendered() ? &viewerImageMini : nullptr}}) {}
+            const bool is30 = (mitLabStarmindShell == 1);
+            const float pitchDeg = constMitigation ? (is30 ? starmindBusPitch30Deg : starmindBusPitchDeg) : 0.0f;
+            const float tiltDeg = (float)(is30 ? tilt30 : tiltSso);
+            const float floorDeg = is30 ? 45.0f : 20.0f;
+            const bool glintClear = constMitigation && pitchDeg >= 10.0f;
+            cGlint = glintClear ? glm::vec4(0.32f, 0.90f, 0.58f, 0.95f) : glm::vec4(0.96f, 0.42f, 0.28f, 0.95f);
+
+            // Dashed Nadir vector (straight down from spacecraft to Earth) & horizontal reference
+            pushDashed(mitLabSegs[0], cx, cy, cx, earthY - 2.0f, 4.0f, 3.0f);
+            pushDashed(mitLabSegs[5], cx - 64.0f, cy, cx + 64.0f, cy, 3.0f, 4.0f);
+
+            // Incoming low twilight Sun ray from left-below limb (+12 deg above horizon)
+            const float sunInAng = 12.0f * kRadF;
+            const float sx0 = cx - 82.0f * std::cos(sunInAng), sy0 = cy + 82.0f * std::sin(sunInAng);
+            pushArrow(mitLabSegs[1], sx0, sy0, cx - 10.0f * std::cos(sunInAng), cy + 10.0f * std::sin(sunInAng), 6.0f);
+
+            // Bus body pitched by `pitchDeg` so its nadir mirror face tilts away from the Sun
+            const float pRad = pitchDeg * kRadF;
+            const float bx = std::cos(pRad), by = -std::sin(pRad); // bus long axis (tilted up on sunward left side)
+            const float nx = -by, ny = bx;                         // bus nadir normal (downward, rotated right away from Sun)
+            const float busHalf = 22.0f, busThick = 4.5f;
+            // Top & bottom faces of flat PEZ bus
+            pushSeg(mitLabSegs[2], cx - bx * busHalf - nx * busThick, cy - by * busHalf - ny * busThick,
+                    cx + bx * busHalf - nx * busThick, cy + by * busHalf - ny * busThick);
+            pushSeg(mitLabSegs[2], cx - bx * busHalf + nx * busThick, cy - by * busHalf + ny * busThick,
+                    cx + bx * busHalf + nx * busThick, cy + by * busHalf + ny * busThick);
+            pushSeg(mitLabSegs[2], cx - bx * busHalf - nx * busThick, cy - by * busHalf - ny * busThick,
+                    cx - bx * busHalf + nx * busThick, cy - by * busHalf + ny * busThick);
+            pushSeg(mitLabSegs[2], cx + bx * busHalf - nx * busThick, cy + by * busHalf - ny * busThick,
+                    cx + bx * busHalf + nx * busThick, cy + by * busHalf + ny * busThick);
+            // Bus pitch angle arc from nadir (+Y) to bus nadir normal
+            if (pitchDeg > 1.0f)
+                pushArc(mitLabSegs[5], cx, cy, 24.0f, 0.5f * kPiF - pRad, 0.5f * kPiF, 10);
+
+            // Specular mirror reflection of the twilight Sun off the nadir mirror film
+            // Incident unit vector toward bus: (cos(sunInAng), -sin(sunInAng))
+            const float ix = std::cos(sunInAng), iy = -std::sin(sunInAng);
+            const float dn = ix * nx + iy * ny;
+            const float rx = ix - 2.0f * dn * nx, ry = iy - 2.0f * dn * ny;
+            pushArrow(mitLabSegs[4], cx + nx * busThick, cy + ny * busThick,
+                      cx + nx * busThick + rx * 62.0f, cy + ny * busThick + ry * 62.0f, 6.0f);
+
+            // Solar array wing tilted upward from sun-tracking toward zenith by `tiltDeg`
+            // Drawn on the upper-left / zenith side so the angle vs horizon floor is unmistakable
+            const float arrElevRad = (floorDeg + tiltDeg * 0.7f) * kRadF;
+            const float wx = std::cos(arrElevRad), wy = -std::sin(arrElevRad);
+            // Wing mast & panel
+            pushSeg(mitLabSegs[3], cx - wx * 40.0f, cy - wy * 18.0f - 18.0f, cx + wx * 40.0f, cy + wy * 18.0f - 18.0f);
+            pushSeg(mitLabSegs[3], cx - wx * 40.0f, cy - wy * 18.0f - 16.0f, cx + wx * 40.0f, cy + wy * 18.0f - 16.0f);
+            // Array normal arrow showing tilt away from Earth
+            const float anx = -std::sin(tiltDeg * kRadF), any = -std::cos(tiltDeg * kRadF);
+            pushArrow(mitLabSegs[3], cx, cy - 17.0f, cx + anx * 26.0f, cy - 17.0f + any * 26.0f, 5.0f);
+            if (tiltDeg > 1.0f)
+                pushArc(mitLabSegs[5], cx, cy - 17.0f, 18.0f, -0.5f * kPiF - tiltDeg * kRadF, -0.5f * kPiF, 10);
+
+            // Annotations
+            addLabel(mitLabDiagRuns, mitLabDiagQuads, 6.0f, 5.0f,
+                     is30 ? "SIDE PROFILE | 30 DEG SHELL" : "SIDE PROFILE | SSO X-RING", true);
+            addLabel(mitLabDiagRuns, mitLabDiagQuads, 6.0f, cy + 16.0f, "SUN");
+            addLabel(mitLabDiagRuns, mitLabDiagQuads, cx + 4.0f, earthY - 14.0f, "NADIR");
+            addLabel(mitLabDiagRuns, mitLabDiagQuads, dw - 76.0f, 22.0f, msStr("Pitch %.0f deg", pitchDeg), true);
+            addLabel(mitLabDiagRuns, mitLabDiagQuads, dw - 76.0f, 37.0f, msStr("Tilt %.0f deg", tiltDeg), true);
+            addLabel(mitLabDiagRuns, mitLabDiagQuads, dw - 76.0f, 52.0f, msStr("Floor %.0f deg", floorDeg), true);
+            addLabel(mitLabDiagRuns, mitLabDiagQuads, dw - 96.0f, dh - 26.0f,
+                     glintClear ? "GLINT: LIMB CLEAR" : "GLINT -> EARTH", true,
+                     glintClear ? glm::vec4(0.06f, 0.22f, 0.14f, 0.85f) : glm::vec4(0.32f, 0.10f, 0.08f, 0.85f));
         }
-        // Quick 3D viewer action bar
+        else
+        {
+            // Reflect Orbital: grazing Sun -> tilted 55 m mirror -> ground target + Min Elev cutoff wedge
+            cGlint = glm::vec4(0.98f, 0.54f, 0.24f, 0.90f);
+            const float tgtX = cx + dw * 0.16f, tgtY = earthY - 2.0f;
+            const float satX = cx - dw * 0.04f, satY = dh * 0.34f;
+
+            // Ground target marker + local horizontal at target
+            pushSeg(mitLabSegs[0], tgtX - 5.0f, tgtY, tgtX + 5.0f, tgtY);
+            pushSeg(mitLabSegs[0], tgtX, tgtY - 5.0f, tgtX, tgtY + 5.0f);
+            pushDashed(mitLabSegs[5], tgtX - 88.0f, tgtY, tgtX + 26.0f, tgtY, 3.0f, 3.0f);
+
+            // Min Elevation cutoff ray from target site
+            const float minElRad = std::clamp(reflectorMinElevDeg, 1.0f, 65.0f) * kRadF;
+            const float cLen = 78.0f;
+            pushDashed(mitLabSegs[4], tgtX, tgtY, tgtX - cLen * std::cos(minElRad), tgtY - cLen * std::sin(minElRad), 4.0f, 3.0f);
+            pushArc(mitLabSegs[5], tgtX, tgtY, 30.0f, kPiF, kPiF + minElRad, 10);
+
+            // Incoming grazing Sun ray from left
+            pushArrow(mitLabSegs[1], 14.0f, satY + 12.0f, satX - 10.0f, satY + 1.0f, 6.0f);
+            // Reflected sunlight beam from mirror down to target site
+            pushArrow(mitLabSegs[3], satX, satY, tgtX - 3.0f, tgtY - 4.0f, 6.0f);
+
+            // Mirror sail aligned to exact half-angle bisector between Sun and target beam
+            const glm::vec2 toSun = glm::normalize(glm::vec2(14.0f - satX, 12.0f));
+            const glm::vec2 toTgt = glm::normalize(glm::vec2(tgtX - satX, tgtY - satY));
+            const glm::vec2 mNorm = glm::normalize(toSun + toTgt);
+            const glm::vec2 mTang(-mNorm.y, mNorm.x);
+            pushSeg(mitLabSegs[2], satX - mTang.x * 24.0f, satY - mTang.y * 24.0f,
+                    satX + mTang.x * 24.0f, satY + mTang.y * 24.0f);
+            pushSeg(mitLabSegs[2], satX - mTang.x * 24.0f - mNorm.x * 2.0f, satY - mTang.y * 24.0f - mNorm.y * 2.0f,
+                    satX + mTang.x * 24.0f - mNorm.x * 2.0f, satY + mTang.y * 24.0f - mNorm.y * 2.0f);
+            pushArrow(mitLabSegs[5], satX, satY, satX + mNorm.x * 20.0f, satY + mNorm.y * 20.0f, 4.5f);
+
+            addLabel(mitLabDiagRuns, mitLabDiagQuads, 6.0f, 5.0f, "ORBITAL BEAM PROFILE", true);
+            addLabel(mitLabDiagRuns, mitLabDiagQuads, 8.0f, satY + 18.0f, "SUN");
+            addLabel(mitLabDiagRuns, mitLabDiagQuads, satX + 12.0f, satY - 14.0f, "55m SAIL");
+            addLabel(mitLabDiagRuns, mitLabDiagQuads, dw - 86.0f, 22.0f, msStr("Min El %.0f deg", reflectorMinElevDeg), true);
+            addLabel(mitLabDiagRuns, mitLabDiagQuads, dw - 86.0f, 37.0f, msStr("Lock %.0f s", reflectorLockWindowS), true);
+            addLabel(mitLabDiagRuns, mitLabDiagQuads, dw - 86.0f, 52.0f, msStr("Slew %.2f d/s", mirrorMaxRateDegPerSec), true);
+            addLabel(mitLabDiagRuns, mitLabDiagQuads, tgtX - 18.0f, earthY - 14.0f, "TARGET");
+        }
+
+        const glm::vec4 layerCol[kMitLabLineLayers] = {cEarth, cSun, cBus, cArray, cGlint, cArc};
+        const float layerThick[kMitLabLineLayers] = {1.5f, 1.8f, 2.2f, 2.0f, 2.0f, 1.1f};
+        for (int i = 0; i < kMitLabLineLayers; ++i)
+        {
+            mitLabLines[i].segs = mitLabSegs[i].data();
+            mitLabLines[i].count = (int)mitLabSegs[i].size();
+            mitLabLines[i].color = layerCol[i];
+            mitLabLines[i].thickness = layerThick[i];
+        }
+        mitLabDiagText.runs = mitLabDiagRuns.data();
+        mitLabDiagText.runCount = (int)mitLabDiagRuns.size();
+        mitLabDiagText.quads = mitLabDiagQuads.data();
+        mitLabDiagText.quadCount = (int)mitLabDiagQuads.size();
+        mitLabDiagText.fontSize = labelFs;
+        mitLabDiagText.color = glm::vec4(0.92f, 0.94f, 0.97f, 0.96f);
+
+        // Right 3D view corner annotation badge
+        static const char *kViewNames[3] = {"3D | 3/4 VIEW", "3D | SIDE VIEW", "3D | NADIR VIEW"};
+        addLabel(mitLabViewRuns, mitLabViewQuads, 6.0f, 5.0f, kViewNames[std::clamp(mitLabViewPreset, 0, 2)], true);
+        if (mitLabFocus == 0)
+            addLabel(mitLabViewRuns, mitLabViewQuads, 6.0f, viewH - 18.0f,
+                     mitLabStarmindShell == 0 ? "SSO X-Ring (drag to orbit)" : "30 deg Shell (drag to orbit)", true);
+        else
+            addLabel(mitLabViewRuns, mitLabViewQuads, 6.0f, viewH - 18.0f, "55m Quad-Sail (drag to orbit)", true);
+        mitLabViewText.runs = mitLabViewRuns.data();
+        mitLabViewText.runCount = (int)mitLabViewRuns.size();
+        mitLabViewText.quads = mitLabViewQuads.data();
+        mitLabViewText.quadCount = (int)mitLabViewQuads.size();
+        mitLabViewText.fontSize = labelFs;
+        mitLabViewText.color = glm::vec4(0.90f, 0.93f, 0.97f, 0.92f);
+
+        // Two equal side-by-side panels
+        const Clay_ElementData viewBox = Clay_GetElementData(CLAY_ID("MitLabViewer"));
+        const float vw = (viewBox.found && viewBox.boundingBox.width > 40.0f) ? viewBox.boundingBox.width : dw;
+        const float vh = (viewBox.found && viewBox.boundingBox.height > 40.0f) ? viewBox.boundingBox.height : viewH;
+        CLAY(CLAY_ID("MitDualViews"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(viewH)},
+                                                  .childGap = 6,
+                                                  .layoutDirection = CLAY_LEFT_TO_RIGHT}})
+        {
+            // Left: live annotated engineering schematic (linear Clay_Color {2,3,5} = sleek dark slate on sRGB swapchain)
+            CLAY(CLAY_ID("MitLabDiagram"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_GROW(0)}},
+                                            .backgroundColor = {2, 3, 5, 255},
+                                            .cornerRadius = CLAY_CORNER_RADIUS(4),
+                                            .border = {.color = Pal::cardBorder, .width = CLAY_BORDER_ALL(1)}})
+            {
+                for (int i = 0; i < kMitLabLineLayers; ++i)
+                {
+                    if (mitLabLines[i].count <= 0) continue;
+                    CLAY(CLAY_IDI("MitDiagL", i),
+                         {.layout = {.sizing = {CLAY_SIZING_FIXED(dw), CLAY_SIZING_FIXED(dh)}},
+                          .floating = {.zIndex = 11,
+                                       .attachPoints = {.element = CLAY_ATTACH_POINT_LEFT_TOP,
+                                                        .parent = CLAY_ATTACH_POINT_LEFT_TOP},
+                                       .pointerCaptureMode = CLAY_POINTER_CAPTURE_MODE_PASSTHROUGH,
+                                       .attachTo = CLAY_ATTACH_TO_PARENT},
+                          .custom = {.customData = &mitLabLines[i]}}) {}
+                }
+                CLAY(CLAY_ID("MitDiagTxt"),
+                     {.layout = {.sizing = {CLAY_SIZING_FIXED(dw), CLAY_SIZING_FIXED(dh)}},
+                      .floating = {.zIndex = 12,
+                                   .attachPoints = {.element = CLAY_ATTACH_POINT_LEFT_TOP,
+                                                    .parent = CLAY_ATTACH_POINT_LEFT_TOP},
+                                   .pointerCaptureMode = CLAY_POINTER_CAPTURE_MODE_PASSTHROUGH,
+                                   .attachTo = CLAY_ATTACH_TO_PARENT},
+                      .custom = {.customData = &mitLabDiagText}}) {}
+            }
+
+            // Right: fixed, aspect-matched 3D model render (zero stretch!)
+            CLAY(CLAY_ID("MitLabViewerBox"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_GROW(0)}},
+                                              .backgroundColor = {0, 0, 0, 255},
+                                              .cornerRadius = CLAY_CORNER_RADIUS(4),
+                                              .border = {.color = Pal::cardBorder, .width = CLAY_BORDER_ALL(1)}})
+            {
+                UIImage *imgPtr = meshRenderer.viewerRendered()
+                                      ? (mitLabViewerImg.imageId ? &mitLabViewerImg : &viewerImageMini)
+                                      : nullptr;
+                CLAY(CLAY_ID("MitLabViewer"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_GROW(0)}},
+                                               .custom = {.customData = imgPtr}})
+                {
+                    CLAY(CLAY_ID("MitViewTxt"),
+                         {.layout = {.sizing = {CLAY_SIZING_FIXED(vw), CLAY_SIZING_FIXED(vh)}},
+                          .floating = {.zIndex = 12,
+                                       .attachPoints = {.element = CLAY_ATTACH_POINT_LEFT_TOP,
+                                                        .parent = CLAY_ATTACH_POINT_LEFT_TOP},
+                                       .pointerCaptureMode = CLAY_POINTER_CAPTURE_MODE_PASSTHROUGH,
+                                       .attachTo = CLAY_ATTACH_TO_PARENT},
+                          .custom = {.customData = &mitLabViewText}}) {}
+                }
+            }
+        }
+
+        // Fixed camera angle chips + actions bar
         CLAY(CLAY_ID("MitViewBar"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)},
                                                 .childGap = 4,
                                                 .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
                                                 .layoutDirection = CLAY_LEFT_TO_RIGHT}})
         {
-            if (mitLabFocus == 0)
+            static const char *kAngleBtn[3] = {"3/4", "Side", "Nadir"};
+            for (int v = 0; v < 3; ++v)
             {
-                if (uiButton(inp, ui, "MitShellBtn", 0, "SSO X-Ring", "Preview a sun-synchronous X-ring Starmind in 3D", mitLabStarmindShell == 0))
-                    mitLabStarmindShell = 0;
-                if (uiButton(inp, ui, "MitShellBtn", 1, "30 deg Shell", "Preview a 30 deg inclination Starmind in 3D", mitLabStarmindShell == 1))
-                    mitLabStarmindShell = 1;
+                if (uiButton(inp, ui, "MitViewAng", v, kAngleBtn[v], "Snap 3D preview to a fixed engineering angle (no auto-spin)",
+                             mitLabViewPreset == v))
+                {
+                    mitLabViewPreset = v;
+                    applyFixed3dAngle(v);
+                }
             }
-            else
+            if (mitLabFocus == 1)
             {
-                if (uiButton(inp, ui, "MitRefPick", 0, "Pick Overhead Mirror", "Refresh 3D view with the highest overhead Reflect Orbital mirror"))
+                if (uiButton(inp, ui, "MitRefPick", 0, "Refresh Mirror", "Pick the highest overhead Reflect Orbital mirror"))
                     pickLabSatellite(true);
             }
             CLAY(CLAY_ID("MitViewGap"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)}}}) {}
@@ -389,26 +708,12 @@ void SatelliteSim::buildMitigationLabTab(const UIInput &inp, UIRenderer &ui)
     }
 
     // ══════════════════════════════════════════════════════════════════════════════════════════════════════════════
-    // PANEL 0: SPACEX STARMIND
+    // PANEL 0: SPACEX STARMIND (Option B: independent SSO X-Ring & 30 deg shell profiles)
     // ══════════════════════════════════════════════════════════════════════════════════════════════════════════════
     if (mitLabFocus == 0)
     {
-        // Compute live sky & power numbers first so the metric strip sits right below the 3D preview (above the fold)
-        auto effTiltDegFor = [&](int ci) -> double {
-            if (ci < 0) return 0.0;
-            const ConstellationConfig &c = constellations[(size_t)ci];
-            const int ti = (constMitigation && c.typeIdxMitigated >= 0) ? c.typeIdxMitigated : c.typeIdx;
-            if (ti < 0 || ti >= (int)satTypes.size()) return 0.0;
-            const SatelliteType &t = satTypes[(size_t)ti];
-            for (const AttitudeGroup &g : t.groups)
-                if (g.jointMode == JointMode::FlareMitigationTilt)
-                    return glm::degrees(attFlareTiltRad(g, glm::radians((double)flareMitigationTiltDeg)));
-            return 0.0;
-        };
         const uint64_t nSso = (ciSso >= 0 && constellations[(size_t)ciSso].enabled) ? (uint64_t)constellations[(size_t)ciSso].orbitCount : 0ull;
         const uint64_t n30 = (ci30 >= 0 && constellations[(size_t)ci30].enabled) ? (uint64_t)constellations[(size_t)ci30].orbitCount : 0ull;
-        const double tiltSso = effTiltDegFor(ciSso);
-        const double tilt30 = effTiltDegFor(ci30);
         const double effSso = std::cos(glm::radians(tiltSso));
         const double eff30 = std::cos(glm::radians(tilt30));
         const double maxGw = (double)(nSso + n30) * kStarmindPeakKw * 1e-6;
@@ -423,7 +728,7 @@ void SatelliteSim::buildMitigationLabTab(const UIInput &inp, UIRenderer &ui)
         const uint32_t sunlit = sSso.sunlit + s30.sunlit;
         const float peakV = std::min(sSso.peakMag, s30.peakMag);
 
-        // Live sky & power strip (visible above the fold alongside the 3D preview and levers)
+        // Live sky & power strip
         {
             UIMetricItem skyItems[4] = {
                 {"Naked-Eye (<6)", hasSky ? msStr("%u", vis6) : "...",
@@ -446,8 +751,8 @@ void SatelliteSim::buildMitigationLabTab(const UIInput &inp, UIRenderer &ui)
             uiMetricStrip(inp, ui, "MitSmStrip", skyItems, 4);
         }
 
-        // Presets
-        uiSection("MitSec", 0, "SCENARIO PRESETS");
+        // Presets (sets both SSO & 30 deg shells together)
+        uiSection("MitSec", 0, "FLEET SCENARIO PRESETS");
         CLAY(CLAY_ID("MitPreRow"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)},
                                                .childGap = 4,
                                                .layoutDirection = CLAY_LEFT_TO_RIGHT}})
@@ -456,38 +761,84 @@ void SatelliteSim::buildMitigationLabTab(const UIInput &inp, UIRenderer &ui)
             {
                 const auto &pr = kStarmindPresets[i];
                 const bool match = (constMitigation == pr.mitigate) &&
-                                   (!pr.mitigate || (std::abs(starmindBusPitchDeg - pr.busPitchDeg) < 0.5f &&
-                                                     std::abs(flareMitigationTiltDeg - pr.flareTiltDeg) < 0.5f));
+                                   (!pr.mitigate || (std::abs(starmindBusPitchDeg - pr.pitchSsoDeg) < 0.5f &&
+                                                     std::abs(starmindBusPitch30Deg - pr.pitch30Deg) < 0.5f &&
+                                                     std::abs(starmindArrayTiltSsoDeg - pr.tiltSsoDeg) < 0.5f &&
+                                                     std::abs(starmindArrayTilt30Deg - pr.tilt30Deg) < 0.5f));
                 if (uiButton(inp, ui, "MitSmPre", i, pr.label, pr.tip, match, true, true))
                 {
                     constMitigation = pr.mitigate;
+                    flareMitigationTiltDeg = 0.0f; // let independent shell tilts drive each shell cleanly
                     if (pr.mitigate)
                     {
-                        starmindBusPitchDeg = pr.busPitchDeg;
-                        flareMitigationTiltDeg = pr.flareTiltDeg;
-                    }
-                    else
-                    {
-                        flareMitigationTiltDeg = 0.0f;
+                        starmindBusPitchDeg = pr.pitchSsoDeg;
+                        starmindBusPitch30Deg = pr.pitch30Deg;
+                        starmindArrayTiltSsoDeg = pr.tiltSsoDeg;
+                        starmindArrayTilt30Deg = pr.tilt30Deg;
                     }
                 }
             }
         }
 
-        // Controls
-        uiSection("MitSec", 1, "HARDWARE & ATTITUDE LEVERS");
+        // Global hardware coating toggle + explicit per-shell profile switcher
+        uiSection("MitSec", 1, "SHELL PROFILE & ATTITUDE LEVERS");
         {
             bool mit = constMitigation;
-            if (uiToggleRow(inp, ui, "MitSmOn", 0, "Brightness Mitigation (V3 film + dark backsheet)", mit,
+            if (uiToggleRow(inp, ui, "MitSmOn", 0, "Brightness Mitigation (V3 film + dark backsheet, both shells)", mit,
                             "Switch between the unmitigated AI1 baseline and the mitigated V3 dielectric nadir-film + tilted-array design"))
                 constMitigation = mit;
         }
-        labSlider(0, "Bus Pitch (deg)", starmindBusPitchDeg, 0.0f, 40.0f, 1.0f, "%.0f deg",
-                  "Pitches the mitigated bus underside away from the Sun so the dielectric mirror film is shaded (default 12 deg).",
-                  constMitigation);
-        labSlider(1, "Flare Mitigation Tilt", flareMitigationTiltDeg, 0.0f, 45.0f, 1.0f, "%.0f deg",
-                  "Tilts solar wings away from nadir toward zenith. Mitigated SSO flies max(15, slider) up to 40 deg; 30 deg shells cap at 15 deg so dark array backs never catch the Sun.",
-                  true);
+
+        // Explicit shell profile selector — controls BOTH the Profile/3D views AND the independent sliders below!
+        CLAY(CLAY_ID("MitShellEditRow"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)},
+                                                     .childGap = 4,
+                                                     .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
+                                                     .layoutDirection = CLAY_LEFT_TO_RIGHT}})
+        {
+            if (uiButton(inp, ui, "MitShellBtn", 0, "Editing: SSO X-Ring",
+                         "Adjust Bus Pitch & Array Tilt independently for the sun-synchronous X-Ring shells (20 deg array floor)",
+                         mitLabStarmindShell == 0, true, true))
+                mitLabStarmindShell = 0;
+            if (uiButton(inp, ui, "MitShellBtn", 1, "Editing: 30 deg Shells",
+                         "Adjust Bus Pitch & Array Tilt independently for the 30 deg inclination shells (45 deg array floor)",
+                         mitLabStarmindShell == 1, true, true))
+                mitLabStarmindShell = 1;
+            if (uiButton(inp, ui, "MitSyncShells", 0, "Sync Both",
+                         "Copy this shell's Bus Pitch and Array Tilt (clamped to each shell's geometric limit) to both shells",
+                         false, constMitigation))
+            {
+                if (mitLabStarmindShell == 0)
+                {
+                    starmindBusPitch30Deg = starmindBusPitchDeg;
+                    starmindArrayTilt30Deg = std::min(starmindArrayTiltSsoDeg, 15.0f);
+                }
+                else
+                {
+                    starmindBusPitchDeg = starmindBusPitch30Deg;
+                    starmindArrayTiltSsoDeg = starmindArrayTilt30Deg;
+                }
+            }
+        }
+
+        // Independent sliders for the currently selected shell
+        if (mitLabStarmindShell == 0)
+        {
+            labSlider(0, "SSO Bus Pitch", starmindBusPitchDeg, 0.0f, 40.0f, 1.0f, "%.0f deg",
+                      "Independent SSO X-Ring bus pitch (0-40 deg): leans the nadir mirror film away from the Sun to shade it.",
+                      constMitigation);
+            labSlider(1, "SSO Array Tilt", starmindArrayTiltSsoDeg, 0.0f, 40.0f, 1.0f, "%.0f deg",
+                      "Independent SSO X-Ring solar array tilt (0-40 deg above 20 deg floor): cuts array glints at cos(tilt) power cost.",
+                      constMitigation);
+        }
+        else
+        {
+            labSlider(2, "30d Bus Pitch", starmindBusPitch30Deg, 0.0f, 40.0f, 1.0f, "%.0f deg",
+                      "Independent 30 deg shell bus pitch (0-40 deg): leans the nadir mirror film away from the Sun.",
+                      constMitigation);
+            labSlider(3, "30d Array Tilt (max 15)", starmindArrayTilt30Deg, 0.0f, 15.0f, 1.0f, "%.0f deg",
+                      "Independent 30 deg shell array tilt (0-15 deg above 45 deg floor): capped at 15 deg so dark array backs never catch sunlight.",
+                      constMitigation);
+        }
 
         // Quick shell enable toggles
         CLAY(CLAY_ID("MitSmShells"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)},
@@ -510,17 +861,27 @@ void SatelliteSim::buildMitigationLabTab(const UIInput &inp, UIRenderer &ui)
             }
         }
 
-        // Power & attitude trade-off breakdown
+        // Full two-shell power & attitude breakdown
         uiSection("MitSec", 3, "FLEET POWER & ATTITUDE BREAKDOWN");
         {
             const UIDataRow rows[5] = {
                 {"Active Fleet", msStr("%llu sats (SSO %llu / 30d %llu)", (unsigned long long)(nSso + n30),
                                        (unsigned long long)nSso, (unsigned long long)n30),
                  Pal::textPrimary},
-                {"SSO Array Tilt / Eff", msStr("%.0f deg  (%.1f%%)", tiltSso, effSso * 100.0), Pal::volValue},
-                {"30 deg Array Tilt / Eff", msStr("%.0f deg  (%.1f%%)", tilt30, eff30 * 100.0), Pal::volValue},
-                {"Bus Pitch (Nadir Shade)", constMitigation ? msStr("%.0f deg  (V3 film)", starmindBusPitchDeg) : "Off (base AI1)",
+                {"SSO X-Ring Profile", constMitigation
+                                           ? msStr("Pitch %.0f deg | Tilt %.0f deg | Floor 20 deg (%.1f%%)",
+                                                   starmindBusPitchDeg, tiltSso, effSso * 100.0)
+                                           : "Unmitigated base AI1 (100%)",
                  constMitigation ? Pal::volValue : Pal::textDim},
+                {"30 deg Shell Profile", constMitigation
+                                             ? msStr("Pitch %.0f deg | Tilt %.0f deg | Floor 45 deg (%.1f%%)",
+                                                     starmindBusPitch30Deg, tilt30, eff30 * 100.0)
+                                             : "Unmitigated base AI1 (100%)",
+                 constMitigation ? Pal::volValue : Pal::textDim},
+                {"Global Floor Override", flareMitigationTiltDeg > 0.5f
+                                              ? msStr("%.0f deg (Settings > Photometry)", flareMitigationTiltDeg)
+                                              : "0 deg (per-shell tilts active)",
+                 Pal::textDim},
                 {"Tilt Power Cost", msStr("-%.1f GW  (%.1f of %.1f GW peak)", lostGw, netGw, maxGw),
                  lostGw > 15.0 ? Pal::textWarn : Pal::textDim},
             };
@@ -532,7 +893,6 @@ void SatelliteSim::buildMitigationLabTab(const UIInput &inp, UIRenderer &ui)
     // ══════════════════════════════════════════════════════════════════════════════════════════════════════════════
     else
     {
-        // Live global & local Reflect metrics above the fold
         SatStatsConstLive sRef{};
         const bool hasSky = satStatsLiveConst(ciRef, sRef);
         const double dutyPct = rsMirrors > 0 ? 100.0 * (double)rsLit / (double)rsMirrors : 0.0;

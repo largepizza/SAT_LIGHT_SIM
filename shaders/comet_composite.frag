@@ -34,7 +34,11 @@ layout(push_constant) uniform PC {
     vec4 sunDirENU;   // xyz, w = sin(elevation)
     vec4 obs;         // x observer radius (m), y extinction k, z atmFrac, w moonBright
     vec4 misc;        // x display gain, y manual terrain test, z the Sun above the apparent horizon, w glare gate
-    vec4 screen;      // xy full-res size, z the Sun's light on the sky in a solar eclipse (1 = none; SatelliteSimComets.cpp)
+    vec4 screen;      // xy target size, z eclipse sun share, w mode: 0 = eye, 1 = photo HQ (u), 2 = photo live (u + reproject)
+    vec4 camR;        // live mode: xyz photo camera right (ENU), w tanHalfFovX
+    vec4 camU;        // live mode: xyz photo camera up (ENU),    w tanHalfFovY
+    vec4 camF;        // live mode: xyz photo camera forward (ENU), w unused
+    vec4 pad1;        // 128 bytes
 } pc;
 
 layout(location = 0) in vec2 vUV;
@@ -114,24 +118,48 @@ float tailDetail(float te, float lb, float sd, float nT, float nB, float nS)
 void main()
 {
     vec2 uv = gl_FragCoord.xy / pc.screen.xy;
+    vec2 ndc = uv * 2.0 - 1.0;
+    const bool photoMode = pc.screen.w > 0.5;
+    const bool liveMode  = pc.screen.w > 1.5;
+
+    // This pixel's ENU direction `d` and the UV into the eye's splat/cloud/depth buffers (`sampleUv`).
+    vec3 d;
+    vec2 sampleUv = uv;
+    bool inEye = true;
+    if (liveMode) {
+        d = normalize(pc.camR.xyz * (ndc.x * pc.camR.w) + pc.camU.xyz * (-ndc.y * pc.camU.w) + pc.camF.xyz);
+        vec3 cEye = (F.skyView * vec4(d, 0.0)).xyz;
+        inEye = cEye.z < -1e-5;
+        vec2 eUv = vec2(0.5 + 0.5 * cEye.x / max(-cEye.z * F.proj.x * F.proj.y, 1e-6),
+                        0.5 - 0.5 * cEye.y / max(-cEye.z * F.proj.x, 1e-6));
+        inEye = inEye && all(greaterThanEqual(eUv, vec2(0.0))) && all(lessThanEqual(eUv, vec2(1.0)));
+        sampleUv = clamp(eUv, vec2(0.0), vec2(1.0));
+    } else {
+        float tanH = F.proj.x, aspect = F.proj.y;
+        vec3 cam = normalize(vec3(ndc.x * tanH * aspect, -ndc.y * tanH, -1.0));
+        d = transpose(mat3(F.skyView)) * cam;
+    }
+
     // the splat atlas's levels added back (bilinear: a coarse level holds only particles wider than its pixels); the
     // field atlas (a quarter of the splat's size) only where the tails hold light: plane 0 the light-weighted (te,
     // ln beta) moments and (a second image, same layout) the light-weighted magnitudes of their screen gradients
     vec3 rgb = vec3(0.0);
     vec4 fld = vec4(0.0), fg = vec4(0.0);
-    [[dont_unroll]] for (int pass = 0; pass < 3; ++pass) {
-        if (pass == 1 && dot(rgb, vec3(0.2126, 0.7152, 0.0722)) < 1e-9) break;
-        vec4 geo = pass == 0 ? F.pad[1] : F.pad[2]; // the colour atlas, the field atlas
-        vec2 W0 = geo.xy, AT = geo.zw;
-        vec2 org = vec2(0.0);
-        for (int k = 0; k < 6; ++k) {
-            vec2 wh = max(floor(W0 * exp2(-float(k))), vec2(1.0));
-            if (k == 1) org.x = W0.x;
-            vec2 auv = clamp(org + uv * wh, org + 0.5, org + wh - 0.5) / AT;
-            if (pass == 0) rgb += texture(splatTex, auv).rgb;
-            else if (pass == 1) fld += texture(fieldTex, auv);
-            else fg += texture(gradTex, auv);
-            if (k >= 1) org.y += wh.y;
+    if (inEye) {
+        [[dont_unroll]] for (int pass = 0; pass < 3; ++pass) {
+            if (pass == 1 && dot(rgb, vec3(0.2126, 0.7152, 0.0722)) < 1e-9) break;
+            vec4 geo = pass == 0 ? F.pad[1] : F.pad[2]; // the colour atlas, the field atlas
+            vec2 W0 = geo.xy, AT = geo.zw;
+            vec2 org = vec2(0.0);
+            for (int k = 0; k < 6; ++k) {
+                vec2 wh = max(floor(W0 * exp2(-float(k))), vec2(1.0));
+                if (k == 1) org.x = W0.x;
+                vec2 auv = clamp(org + sampleUv * wh, org + 0.5, org + wh - 0.5) / AT;
+                if (pass == 0) rgb += texture(splatTex, auv).rgb;
+                else if (pass == 1) fld += texture(fieldTex, auv);
+                else fg += texture(gradTex, auv);
+                if (k >= 1) org.y += wh.y;
+            }
         }
     }
     // the dust's zoom detail where the field holds light
@@ -149,18 +177,13 @@ void main()
         float lumC = dot(rgb, vec3(0.2126, 0.7152, 0.0722));
         rgb = max(rgb + (mDet - 1.0) * min(wF, lumC) * vec3(1.05, 0.98, 0.86), vec3(0.0));
     }
-    if (F.pad[0].w > 0.5) { // debug views (comets.tail_debug): 1 the emission time (fract per day), 2 the detail's share
+    if (!photoMode && F.pad[0].w > 0.5) { // debug views (comets.tail_debug): 1 the emission time (fract per day), 2 the detail's share
         float lumT = max(dot(rgb, vec3(0.2126, 0.7152, 0.0722)), 1e-30);
         outColor = F.pad[0].w < 1.5 ? vec4(fract(te), fract(te * 4.0), wF > 1e-9 ? 0.3 : 0.0, 0.0)
                                     : vec4(clamp(wF / lumT, 0.0, 1.0), clamp(sd, 0.0, 1.0), clamp(sd * 10.0, 0.0, 1.0), 0.0);
         return;
     }
-    // this pixel's direction (ENU)
-    vec2 ndc = uv * 2.0 - 1.0;
-    float tanH = F.proj.x, aspect = F.proj.y;
-    vec3 cam = normalize(vec3(ndc.x * tanH * aspect, -ndc.y * tanH, -1.0));
-    vec3 d = transpose(mat3(F.skyView)) * cam;
-    // the comae
+    // the comae (always evaluated directly at the exact pixel ray `d`, even outside the eye frustum in Live View)
     [[dont_unroll]] for (int s = 0; s < 3; ++s) {
         vec4 c1 = F.coma[3 * s + 1];
         if (c1.w < 0.5) continue;
@@ -180,10 +203,22 @@ void main()
     float ext = pow(10.0, -0.4 * atmExtinctionMag(vec3(0.0, 0.0, pc.obs.x), d, 0.0, pc.obs.y));
     float lumObs = lum * ext;
     if (lumObs <= 1e-9) { outColor = vec4(0.0); return; }
+    float cloudVis = inEye ? cloudPointVisibilityAt(cloudTargetA, cloudTargetB, sampleUv, 1.0e12, 3.0) : 1.0;
+    if (pc.misc.y >= 0.5 && inEye && texture(sceneDepthTex, sampleUv).r < 5.0e29) cloudVis = 0.0;
+
+    if (photoMode) {
+        // Physical linear radiance in u (1 u = 1.075 mag/arcsec^2; comet lum 0.05 = 21.0 mag/arcsec^2 -> 1.071519e-8 u).
+        // Added straight into the RGBA32F sensor scene target with alpha write untouched (ONE, ONE / ZERO, ONE).
+        const float kCometUPerLum = 2.1430386e-7;
+        float rObs = max(pc.obs.x, R_EARTH + 1.0);
+        float zLimb = -sqrt(max(0.0, 1.0 - (R_EARTH / rObs) * (R_EARTH / rObs)));
+        if (d.z < zLimb) cloudVis = 0.0;
+        outColor = vec4(rgb * (kCometUPerLum * ext * cloudVis), 0.0);
+        return;
+    }
+
     float objMag = 21.0 - 2.5 * log(lumObs / 0.05) / log(10.0);
     float vis = darkSkyVis(objMag, cometSkyMag(d)) * pc.misc.w;
-    float cloudVis = cloudPointVisibilityAt(cloudTargetA, cloudTargetB, uv, 1.0e12, 3.0);
-    if (pc.misc.y >= 0.5 && texture(sceneDepthTex, uv).r < 5.0e29) cloudVis = 0.0;
     float x = lumObs * vis * cloud.exposureScale * pc.misc.x;
     // A soft shoulder on the BRIGHTEST channel, the hue kept: the head end rolls off instead of saturating, and a bright
     // ion tail stays its deep CO+ blue. (On the luminance, a blue whose blue channel is 2.6x its luminance clipped at

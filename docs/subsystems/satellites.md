@@ -1556,20 +1556,23 @@ engineering workbench:
 
 - **Speculative framing:** Both tabs open with an explicit banner stating the hardware designs are speculative models
   from filings/renderings rather than flown telemetry.
-- **Zero-VRAM embedded 3D attitude preview (`MitLabViewer`):** `SatelliteSim::recordModelViewer()` and
-  `SatelliteSim::updateViewerView()` also run when `msChrome.open && msTab == 4`, reusing `viewerImageMini` from
-  `SatMeshRenderer` with mouse-drag orbit, scroll zoom, shell/mirror pickers, `Lobe Map`, and `Go To` / `Watch Lit Site`
-  shortcuts.
+- **Two fixed, unstretched, annotated views (`MitLabDiagram` + `MitLabViewer`):** Left card draws a live vector
+  profile diagram (`UILines` + `UITextBlock` at `zIndex 11/12` above Missions' `zIndex 10`) showing curved Earth limb,
+  Sun ray, tilted bus/mirror film, live specular glint clearance, solar wing tilt & horizon floor (`20°` SSO / `45°` 30°),
+  or Reflect Orbital's `Min Elev` cutoff cone and bisecting `55 m` mirror sail. Right card embeds `SatMeshRenderer`'s
+  3D render via an exact aspect-matched UV crop (`mitLabViewerImg`, zero stretch) locked to selectable fixed engineering
+  angles (`3/4`, `Side`, `Nadir` — no auto-spin, still drag-to-orbit), with `Lobe Map` and `Go To` / `Watch Lit Site`.
 - **Live GPU visibility (`satStatsLiveConst`):** `SatelliteSimSatStats.cpp` exposes per-constellation sky counts
   (`>= 20°` elevation: `< 6` naked-eye, `< 7` IAU limit, `< 0` glints, sunlit, peak V, median V) directly from
   `satStats_->liveSlot` without running a separate GPU pass.
-- **SpaceX Starmind model & presets:** Scans every `attitude_groups` entry in `t.groups` for
-  `JointMode::FlareMitigationTilt` (which lives on nested group 2 `array_tilt`, not `primary.group`) to compute each
-  shell's true effective tilt and cosine power factor against the `630.5 m²` PV area (`257.4 kW` peak per satellite at
-  `1361 W/m² × 30%` PV → `~256.6 GW` across the ~997k fleet). Four named presets (`Unmitigated`, `Balanced (Default)`
-  at `12°` pitch / `15°` built-in tilt, `Aggressive Dark` at `22°` / `30°` SSO + `15°` 30°, and `Max Tilt (40 deg)` at
-  `30°` / `40°` SSO) and live sliders write directly to `constMitigation`, `starmindBusPitchDeg`,
-  `flareMitigationTiltDeg`, and the shell `enabled` toggles.
+- **Independent SSO X-Ring & 30° Starmind profiles:** `applyStarmindBusPitch()` (`SatelliteSim.cpp`) drives
+  `spacex_ai_sat_mitigated_sso` and `spacex_ai_sat_mitigated_30` independently in `satTypeBuf` (zero roster rebuild,
+  Kessler untouched) from `starmindBusPitchDeg` / `starmindBusPitch30Deg` (`0–40°`) and
+  `starmindArrayTiltSsoDeg` (`0–40°`) / `starmindArrayTilt30Deg` (`0–15°`), persisted in `settings.json` (`photometry`).
+  Scans all `t.groups` for `JointMode::FlareMitigationTilt` to compute per-shell cosine power efficiency over `630.5 m²`
+  solar cells (`257.4 kW` peak/sat → `~256.6 GW` across the ~997k fleet). Four fleet presets (`Unmitigated`,
+  `Balanced (Default)`, `Aggressive Dark`, `Max Tilt (40 deg)`) plus an explicit `Editing: SSO X-Ring | Editing: 30 deg Shells`
+  profile switcher and `Sync Both` action.
 - **Reflect Orbital model & presets:** Combines the global reflector census (`rsMirrors`, `rsLit`, `rsRows`) with local
   beaming stats (`refBeamActive`, `refSpotActive`) and the `55 m` (`2,819.3 m²`) sail's `~2.54 MW` mean reflected
   optical power per actively beaming mirror (`1361 × 2819.3 × 0.85 × 0.78`). Four physical presets

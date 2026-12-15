@@ -28,11 +28,12 @@ namespace
 constexpr uint32_t kLiveMaxSide = 960u;
 constexpr uint32_t kLiveMeterW = 32u;
 constexpr uint32_t kLiveMeterH = 24u;
+constexpr uint32_t kLiveDynMax = 64u;             // dynamic point slots (planets + active comet heads) at tail of starBuf
 constexpr double kLiveIsoCeiling = 25600.0;       // night live view ISO ceiling (e.g. modern mirrorless EVF)
 constexpr double kLiveBaseShutterS = 1.0 / 30.0;  // nominal live viewfinder shutter (30 Hz)
 constexpr double kLiveMaxShutterS = 0.25;         // slow-shutter boost ceiling at dark sites (short, crisp sat dashes)
-constexpr double kLiveAutoIntervalMs = 120.0;     // smooth live AE update cadence (~8 Hz, avoids 1/3-stop flicker)
-constexpr double kLiveEvDeadband = 0.22;          // hysteresis band (EV) around target before stepping
+constexpr double kLiveAutoIntervalMs = 240.0;     // damped live AE update cadence (~4 Hz, avoids exposure pumping/jitter)
+constexpr double kLiveEvDeadband = 0.28;          // hysteresis band (EV) around target before stepping
 
 struct LiveBgPC
 {
@@ -198,10 +199,12 @@ struct SatelliteSim::PhotoState::Live
         std::string instId;
     } meterSlot[kSlots];
 
-    // Star catalog buffer (rebuilt only on instrument / filter change)
+    // Star catalog + trailing dynamic point slots (planets + comet heads, persistently mapped)
     VkBuffer starBuf = VK_NULL_HANDLE;
     VmaAllocation starMem = VK_NULL_HANDLE;
+    LiveStarGpu *starMap = nullptr;
     uint32_t starCount = 0;
+    uint32_t dynCount = 0;
     int starInst = -1;
     std::string starFilter;
     double starAreaM2 = 1.0;
@@ -223,10 +226,12 @@ struct SatelliteSim::PhotoState::Live
     SatOrbitPC lastOrbitPc{};
     bool haveOrbitPc = false;
 
-    // Live metering & smooth auto-exposure state
+    // Live metering & damped auto-exposure state
     double lastAeMs = -1e300;
     double lastRateBands[3] = {0.0, 0.0, 0.0};
     double lastRateHi = 0.0;
+    double emaRateRef = -1.0;
+    double emaRateHi = -1.0;
     bool haveMeter = false;
     double lastExposureS = kLiveBaseShutterS;
 
@@ -265,11 +270,14 @@ struct SatelliteSim::PhotoState::Live
 
     void destroyStarBuf(VkDevice dev)
     {
+        if (starMap && starMem) vmaUnmapMem(dev, starMem);
+        starMap = nullptr;
         if (starBuf) vkDestroyBuffer(dev, starBuf, nullptr);
         if (starMem) vmaFreeMem(dev, starMem);
         starBuf = VK_NULL_HANDLE;
         starMem = VK_NULL_HANDLE;
         starCount = 0;
+        dynCount = 0;
         starInst = -1;
         starFilter.clear();
     }
@@ -602,9 +610,9 @@ struct SatelliteSim::PhotoState::Live
 
         ctx.drainFrames();
         destroyStarBuf(ctx.device);
-        if (n == 0) return;
 
-        std::vector<LiveStarGpu> cpu(n);
+        const size_t totalSlots = n + kLiveDynMax;
+        std::vector<LiveStarGpu> cpu(totalSlots);
         const int nb = P.bands();
         for (size_t i = 0; i < n; ++i)
         {
@@ -617,16 +625,17 @@ struct SatelliteSim::PhotoState::Live
             if (nb == 1) r[1] = r[2] = r[0];
             cpu[i].rateRgb = glm::vec4(r[0], r[1], r[2], 0.0f);
         }
-        const VkDeviceSize bytes = (VkDeviceSize)n * sizeof(LiveStarGpu);
+        const VkDeviceSize bytes = (VkDeviceSize)totalSlots * sizeof(LiveStarGpu);
         ctx.createBuffer(bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                          VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, starBuf, starMem);
         ctx.setAllocationPriority(starMem, kPhotoVramPriority);
         void *mp = nullptr;
         vmaMapMem(ctx.device, starMem, 0, bytes, 0, &mp);
         std::memcpy(mp, cpu.data(), (size_t)bytes);
-        vmaUnmapMem(ctx.device, starMem);
+        starMap = static_cast<LiveStarGpu *>(mp);
 
         starCount = (uint32_t)n;
+        dynCount = 0;
         starInst = P.inst;
         starFilter = filt;
         starAreaM2 = std::max(I.effectiveAreaM2(), 1e-12);
@@ -636,6 +645,50 @@ struct SatelliteSim::PhotoState::Live
         for (uint32_t s = 0; s < kSlots; ++s)
             ws[s] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, starDescSet[s], 2, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &bi, nullptr};
         vkUpdateDescriptorSets(ctx.device, kSlots, ws, 0, nullptr);
+    }
+
+    void updateDynamicPoints(const SatelliteSim &sim, const PhotoState &P, double tNow)
+    {
+        dynCount = 0;
+        if (!starMap) return;
+        const photo::Instrument &I = P.cur();
+        const int nb = P.bands();
+        // Cancel out the aperture areaRatio applied in sensor_live_star.vert so planets/comets stay exact across f-stops.
+        const double invAreaRatio = starAreaM2 / std::max(I.effectiveAreaM2(), 1e-12);
+        auto pushPt = [&](const glm::dvec3 &dirEci, double vmag, double bv) {
+            if (dynCount >= kLiveDynMax) return;
+            LiveStarGpu &dst = starMap[starCount + dynCount++];
+            dst.dirEci = glm::vec4((float)dirEci.x, (float)dirEci.y, (float)dirEci.z, 0.0f);
+            float r[3] = {0.0f, 0.0f, 0.0f};
+            for (int b = 0; b < nb; ++b)
+                r[b] = (float)(I.pointElectronsPerSec(photo::bandMagFromV(I.bands[(size_t)b].name, vmag, bv), b) * invAreaRatio);
+            if (nb == 1) r[1] = r[2] = r[0];
+            dst.rateRgb = glm::vec4(r[0], r[1], r[2], 0.0f);
+        };
+        if (P.wantPlanets && sim.showPlanets)
+        {
+            for (int p = 0; p < kPlanetCount; ++p)
+            {
+                const PlanetState &ps = sim.planetStates[p];
+                const double len = glm::length(ps.geoEci);
+                const glm::dvec3 e = len > 0.0 ? ps.geoEci / len : glm::dvec3(ps.eciDir);
+                const double v = planetApparentMagnitude((PlanetId)p, ps.sunDistAU, ps.distanceAU, ps.phaseAngleDeg,
+                                                         sim.planetView[p].sinRingB);
+                pushPt(e, v, 0.85);
+            }
+        }
+        if (sim.cometsEnabled && (P.wantPlanets || P.wantSky))
+        {
+            const double eps = (23.439 - 0.0000004 * (tNow / 86400.0)) * kRadP;
+            const double ce = std::cos(eps), se = std::sin(eps);
+            for (const CometNow &cn : sim.cometNow_)
+            {
+                const glm::dvec3 e = glm::normalize(glm::dvec3(cn.g.toComet.x,
+                                                               cn.g.toComet.y * ce - cn.g.toComet.z * se,
+                                                               cn.g.toComet.y * se + cn.g.toComet.z * ce));
+                pushPt(e, cn.magPoint, 0.72);
+            }
+        }
     }
 
     void ensureSatSnap(SatelliteSim &sim, VulkanContext &ctx)
@@ -794,11 +847,12 @@ void SatelliteSim::PhotoState::liveRecord(SatelliteSim &sim, VkCommandBuffer cmd
     VkPipeline scenePipe = VK_NULL_HANDLE;
     if (!sim.photoSceneEnsurePipe(scenePipe)) return;
 
-    if (wantStars) L.ensureStarBuffer(sim, *this, ctx);
+    if (wantStars || wantPlanets || sim.cometsEnabled) L.ensureStarBuffer(sim, *this, ctx);
 
     const photo::Instrument &I = cur();
     const int nb = bands();
     const double tNow = (double)sim.simDayJ2000 * 86400.0 + sim.simSecInDay;
+    L.updateDynamicPoints(sim, *this, tNow);
     const double obsR = sim.followActive ? sim.followRadiusM : (double)sim.obsEyeRadiusM();
     const ObsFrame obs = obsFrameAt(glm::normalize(glm::dvec3(sim.obsDir)), obsR, tNow);
     const Basis B0 = basisNow(sim);
@@ -866,6 +920,10 @@ void SatelliteSim::PhotoState::liveRecord(SatelliteSim &sim, VkCommandBuffer cmd
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, sim.skyBgPipeLayout, 1, 1, &sim.tcSet, 0, nullptr);
         vkCmdPushConstants(cmd, sim.skyBgPipeLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(skyPc), &skyPc);
         vkCmdDraw(cmd, 3, 1, 0, 0);
+        // Physical comet comae & dust/ion tails (issue_20261213_231603): additive RGB in physical u (alpha untouched).
+        if (wantSky && sim.cometsEnabled)
+            sim.cometsRecordPhotoDraw(cmd, ctx, L.sceneRp, L.w, L.h, camRight, camUp, -camBack, (float)tanX, (float)tanY,
+                                      true, extinction);
         vkCmdEndRenderPass(cmd);
     }
 
@@ -947,12 +1005,15 @@ void SatelliteSim::PhotoState::liveRecord(SatelliteSim &sim, VkCommandBuffer cmd
         vkCmdPushConstants(cmd, L.bgLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(bgPc), &bgPc);
         vkCmdDraw(cmd, 3, 1, 0, 0);
 
-        // 2b. Bright catalog stars (GPU instanced swept Gaussian)
-        if (wantStars && L.starBuf && L.starCount > 0)
+        // 2b. Bright catalog stars + trailing dynamic planets & comet heads (GPU instanced swept Gaussian)
+        if (L.starBuf && ((wantStars && L.starCount > 0) || L.dynCount > 0))
         {
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, L.starPipe);
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, L.starLayout, 0, 1, &L.starDescSet[slot], 0, nullptr);
-            vkCmdDraw(cmd, 6, L.starCount, 0, 0);
+            if (wantStars && L.starCount > 0)
+                vkCmdDraw(cmd, 6, L.starCount + L.dynCount, 0, 0);
+            else if (L.dynCount > 0)
+                vkCmdDraw(cmd, 6, L.dynCount, 0, L.starCount);
         }
 
         // 2c. Visible satellites (GPU indirect swept Gaussian streaks)
@@ -1071,9 +1132,23 @@ void SatelliteSim::PhotoState::livePoll(SatelliteSim &sim, VulkanContext &ctx)
     const auto &cs = satphoto::camera().settings;
     const double comp = std::exp2(M.evComp);
     const double nNow = I.focalRatio();
-    const double rateRef = (M.mode == MeterMode::Highlight) ? rateHi
-                           : (M.mode == MeterMode::Centre)  ? rateCentre
-                                                            : rateAvg;
+    const double rawRateRef = (M.mode == MeterMode::Highlight) ? rateHi
+                              : (M.mode == MeterMode::Centre)  ? rateCentre
+                                                               : rateAvg;
+    // Exponential rate smoothing damps 1-frame 32x24 meter noise & cloud-edge jitter while still tracking real transitions.
+    if (L.emaRateRef < 0.0 || rawRateRef > 4.0 * std::max(L.emaRateRef, 1e-9) ||
+        rawRateRef < 0.25 * std::max(L.emaRateRef, 1e-9))
+    {
+        L.emaRateRef = rawRateRef;
+        L.emaRateHi = rateHi;
+    }
+    else
+    {
+        L.emaRateRef = 0.65 * L.emaRateRef + 0.35 * rawRateRef;
+        L.emaRateHi = 0.65 * L.emaRateHi + 0.35 * rateHi;
+    }
+    const double rateRef = L.emaRateRef;
+    const double rateHiSmooth = L.emaRateHi;
 
     if (I.baseIso > 0)
     {
@@ -1091,14 +1166,14 @@ void SatelliteSim::PhotoState::livePoll(SatelliteSim &sim, VulkanContext &ctx)
         const double evErr = (curLvl > 1e-12 && targetF > 0.0) ? std::log2(curLvl / targetF) : -10.0;
 
         // Also check highlight guard in Average mode
-        const double hiLvl = curClip > 0.0 ? rateHi * exposureS / curClip : 0.0;
+        const double hiLvl = curClip > 0.0 ? rateHiSmooth * exposureS / curClip : 0.0;
         const bool hiOver = (M.mode == MeterMode::Average && hiLvl > 1.05);
         if (std::abs(evErr) < kLiveEvDeadband && !hiOver) return;
 
         // Effective rate at wide-open aperture (fWide)
         const double kWide = (nNow / std::max(nWide, 0.1)) * (nNow / std::max(nWide, 0.1));
         const double Rwide = rateRef * kWide;
-        const double RhiWide = rateHi * kWide;
+        const double RhiWide = rateHiSmooth * kWide;
 
         // Highlight guard ceiling in Average mode: keep 99th percentile <= 0.98 * clip
         double guardR = Rwide;

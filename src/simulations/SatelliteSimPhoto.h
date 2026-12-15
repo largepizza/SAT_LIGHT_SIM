@@ -779,6 +779,7 @@ struct SatelliteSim::PhotoState
     struct BatchImpl;   // SourceBatch over this state (SatelliteSimPhotoSources.cpp)
     struct StarSource;  // the built-in providers
     struct PlanetSource;
+    struct CometSource;
     struct TestSource;
     struct SatSource;
     struct SkySource;   // SatelliteSimPhotoSky.cpp

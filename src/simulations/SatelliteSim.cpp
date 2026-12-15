@@ -3946,6 +3946,9 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         slowH = hashBytes(slowH, &reflectorTargetCount, sizeof(reflectorTargetCount));
         slowH = hashBytes(slowH, &flareMitigationTiltDeg, sizeof(flareMitigationTiltDeg));
         slowH = hashBytes(slowH, &starmindBusPitchDeg, sizeof(starmindBusPitchDeg));
+        slowH = hashBytes(slowH, &starmindBusPitch30Deg, sizeof(starmindBusPitch30Deg));
+        slowH = hashBytes(slowH, &starmindArrayTiltSsoDeg, sizeof(starmindArrayTiltSsoDeg));
+        slowH = hashBytes(slowH, &starmindArrayTilt30Deg, sizeof(starmindArrayTilt30Deg));
         slowH = hashBytes(slowH, &kFireCount, sizeof(kFireCount));
         slowH = hashBytes(slowH, &kPoolGpu, sizeof(kPoolGpu));
 
@@ -12417,7 +12420,10 @@ void SatelliteSim::applyStarmindBusPitch(VulkanContext &ctx)
     if (!satTypeMapped)
         return;
     GpuSatType *gpuTypes = reinterpret_cast<GpuSatType *>(static_cast<char *>(satTypeMapped) + kSatTypeArrayOffset);
-    const float want = glm::clamp(starmindBusPitchDeg, 0.0f, 40.0f);
+    const float wantPitchSso = glm::clamp(starmindBusPitchDeg, 0.0f, 40.0f);
+    const float wantPitch30 = glm::clamp(starmindBusPitch30Deg, 0.0f, 40.0f);
+    const float wantTiltSso = glm::clamp(starmindArrayTiltSsoDeg, 0.0f, 40.0f);
+    const float wantTilt30 = glm::clamp(starmindArrayTilt30Deg, 0.0f, 15.0f);
     for (size_t ti = 0; ti < satTypes.size(); ++ti)
     {
         SatelliteType &t = satTypes[ti];
@@ -12428,9 +12434,19 @@ void SatelliteSim::applyStarmindBusPitch(VulkanContext &ctx)
         if (root0.parent >= 0 || root0.law == AttLaw::Tumble || std::abs(root0.primaryAxis.y) > 1e-4f ||
             glm::length(root0.secondaryAxis - glm::vec3(1.0f, 0.0f, 0.0f)) > 1e-4f)
             continue; // not the pitched-about-Y root this lever understands
+        const bool is30 = t.modelId.find("_30") != std::string::npos;
+        const float want = is30 ? wantPitch30 : wantPitchSso;
+        const float wantTilt = is30 ? wantTilt30 : wantTiltSso;
         const float p0 = glm::degrees(std::atan2(root0.primaryAxis.x, root0.primaryAxis.z));
         const float d = std::abs(want - p0) < 1e-3f ? 0.0f : want - p0;
-        if (t.groups[0].rootTurnDeg == d)
+        bool dirty = (t.groups[0].rootTurnDeg != d);
+        for (size_t gi = 1; gi < t.groups.size(); ++gi)
+        {
+            if (t.model->groups[gi].jointMode == JointMode::FlareMitigationTilt &&
+                std::abs(t.groups[gi].jointAngleDeg - wantTilt) > 1e-3f)
+                dirty = true;
+        }
+        if (!dirty)
             continue;
         t.groups[0].rootTurnDeg = d;
         for (size_t gi = 1; gi < t.groups.size(); ++gi)
@@ -12438,14 +12454,16 @@ void SatelliteSim::applyStarmindBusPitch(VulkanContext &ctx)
             const AttitudeGroup &g0 = t.model->groups[gi];
             if (g0.parent == 0 && g0.jointMode == JointMode::Track && !g0.jointLimitFromLimb && g0.jointLimitDeg < 179.0f)
                 t.groups[gi].jointLimitDeg = std::max(0.0f, g0.jointLimitDeg - d);
+            else if (g0.jointMode == JointMode::FlareMitigationTilt)
+                t.groups[gi].jointAngleDeg = wantTilt;
         }
         for (size_t gi = 0; gi < t.groups.size(); ++gi)
             gpuTypes[ti].groups[gi] = toGpuAttGroup(t.groups, (int)gi);
         ctx.mirrorDirty(satTypeMapped, kSatTypeArrayOffset + sizeof(GpuSatType) * ti, sizeof(GpuSatType)); // (a mirrored buffer)
         traceSetup.obsRadiusM = -1.0; // the flare trace of a selected one is stale (traceSetupStale compares it)
-        char msg[160];
-        snprintf(msg, sizeof(msg), "Starmind bus pitch %.1f deg on '%s' (baked %.1f, root turn %+.1f)", want,
-                 t.modelId.c_str(), p0, d);
+        char msg[192];
+        snprintf(msg, sizeof(msg), "Starmind profile on '%s': pitch %.1f deg (baked %.1f, root %+.1f), array tilt %.1f deg",
+                 t.modelId.c_str(), want, p0, d, wantTilt);
         Log::line(msg);
     }
 }

@@ -4777,13 +4777,25 @@ void main() {
         vec2  hp = cloudUV * vec2(ds) - 0.5;
         ivec2 i0 = ivec2(floor(hp));
         vec2  fr = hp - vec2(i0);
-        float lF = log(max(tSurface > 0.0 ? tSurface : kNoSurfaceT, 1.0));
+        // Match cloud_v2_resolve.comp's cv2LogSurf: sky rays exit the cloud shell at tShellExit rather than
+        // 1e30 (log = 69.1). On a flat distant horizon (e.g. 50-150 km in rain/haze, issues 20261213_204920 and
+        // 20261213_205219), using kNoSurfaceT forced a 57-unit log jump and locked clouds to coarse sceneDepthTex
+        // blocks along the skyline, while a near mountain ridge (5 km vs 300 km) still keeps a sharp edge.
+        float tExitCl = raySphere(obsPos, dir, R_EARTH + 20000.0).y;
+        float skyLogT = (tExitCl > 1.0) ? log(tExitCl) : log(kNoSurfaceT);
+        float lF = (tSurface > 0.0 && tSurface < 0.5 * kNoSurfaceT) ? log(max(tSurface, 1.0)) : skyLogT;
         float dMin = 1e9, dMax = -1e9;
         for (int k = 0; k < 4; ++k) {
-            float lDk = log(max(texelFetch(sceneDepthTex, clamp(i0 + ivec2(k & 1, k >> 1), ivec2(0), ds - 1), 0).r, 1.0));
+            float dRaw = texelFetch(sceneDepthTex, clamp(i0 + ivec2(k & 1, k >> 1), ivec2(0), ds - 1), 0).r;
+            float lDk  = (dRaw > 0.0 && dRaw < 0.5 * kNoSurfaceT) ? log(max(dRaw, 1.0)) : skyLogT;
             dMin = min(dMin, lDk); dMax = max(dMax, lDk);
         }
-        if (dMax - dMin > 0.1 || lF - dMax > 0.1) {
+        // Only engage the depth-snapped 5x5 filter on genuine depth edges (e.g. near ridges), and relax its
+        // depth sharpness for distant flat horizons (>25 km) so city-lit rain/cloud haze stays smooth.
+        float farHoriz = smoothstep(log(25000.0), log(90000.0), dMin);
+        float edgeThr  = mix(0.15, 0.85, farHoriz);
+        float depthK   = mix(6.0, 2.2, farHoriz);
+        if (dMax - dMin > edgeThr || lF - dMax > edgeThr) {
             ivec2 cs = textureSize(cloudTargetA, 0);
             vec3  sa = vec3(0.0), sb = vec3(0.0);
             float sw = 0.0, so = 0.0, sd = 0.0;   // + the opaque share and its distance (tCloudOcclude, below)
@@ -4792,7 +4804,9 @@ void main() {
                 ivec2 tq = clamp(i0 + o, ivec2(0), ds - 1);
                 vec2  dd = vec2(o) - fr;
                 float w  = exp(-0.9 * dot(dd, dd));
-                w *= exp(-abs(log(max(texelFetch(sceneDepthTex, tq, 0).r, 1.0)) - lF) * 6.0) + 1e-5;
+                float dRaw = texelFetch(sceneDepthTex, tq, 0).r;
+                float lDk  = (dRaw > 0.0 && dRaw < 0.5 * kNoSurfaceT) ? log(max(dRaw, 1.0)) : skyLogT;
+                w *= exp(-abs(lDk - lF) * depthK) + 1e-5;
                 if (w < 1e-6) continue;
                 vec2  uq = (vec2(tq) + 0.5) / vec2(ds);
                 vec3  ak = textureLod(cloudTargetA, uq, 0.0).rgb;
@@ -4808,8 +4822,8 @@ void main() {
                 sd += w * 0.25 * dot(ok, gk);
             }
             if (sw > 0.0) {
-                cloudARgb = sa / sw;
-                cloudBRgb = sb / sw;
+                cloudARgb = mix(sa / sw, cloudACenter.rgb, 0.5 * farHoriz);
+                cloudBRgb = mix(sb / sw, cloudBCenter.rgb, 0.5 * farHoriz);
                 tCloudOccEdge = (so >= 0.5 * sw) ? sd / max(so, 1e-9) : -1.0;
             }
         }
@@ -4857,10 +4871,31 @@ void main() {
     }
 #ifdef SKY_SENSOR
     // Live View (flag 64) reads the eye's cloud targets without resetting cloud history: convert eye-gain
-    // cloudA.rgb into physical u (daytime 4*pi*L/E_sun -> *0.25; nighttime Moon-lit -> 2.5e-6 / moonGain,
-    // floored so a low moonGain slider never amplifies eye airglow/city haze).
+    // cloudA.rgb into physical u using the CLOUD POINT's local solar/lunar elevation (not observer sunDirENU.w,
+    // which is sunlit at 472 km orbit while a hurricane on Earth below is in deep night -> issue_20261213_230951).
+    // Also damp eye-only moonless cloud ambient (terrainErosion.z = 0.2 vs physical 0.003 = 66x).
     if (gSensorLive) {
-        float liveCloudScale = mix(kSensorMoonFlux / max(cloud.moonGain, 0.005), 0.25, smoothstep(-0.08, 0.02, sunDirENU.w));
+        // Use a smooth analytic distance to the cloud shell (NEVER bilinearly-filtered signed cloudA.a,
+        // whose +/- zero-crossings between opaque/clear texels snapped tCl to 0 and flipped liveDayK to 1
+        // along 1-px cloud contours!).
+        float tCl = 0.0;
+        if (tFarL < 1e11) {
+            tCl = tFarL;
+        } else {
+            vec2 tClSph = raySphere(obsPos, dir, R_EARTH + 6000.0);
+            if (tClSph.x > 0.0)      tCl = tClSph.x;
+            else if (tClSph.y > 0.0) tCl = min(tClSph.y, 150000.0);
+        }
+        vec3  pCl        = obsPos + dir * tCl;
+        vec3  upCl       = normalize(pCl);
+        float cloudSunUp = dot(upCl, sunDir);
+        float rCl        = max(length(pCl), R_EARTH);
+        float horizCl    = -sqrt(max(1.0 - (R_EARTH / rCl) * (R_EARTH / rCl), 0.0));
+        float liveDayK   = smoothstep(horizCl - 0.08, horizCl + 0.02, cloudSunUp);
+        float moonUpCl   = dot(upCl, normalize(moonDirENU.xyz));
+        float moonLitCl  = smoothstep(-0.05, 0.1, moonUpCl) * moonDirENU.w;
+        float eyeNightK  = mix(0.015, 1.0, clamp(moonLitCl * 4.0, 0.0, 1.0));
+        float liveCloudScale = mix((kSensorMoonFlux / max(cloud.moonGain, 0.005)) * eyeNightK, 0.25, liveDayK);
         cloudA.rgb *= liveCloudScale;
     }
 #endif
@@ -5305,8 +5340,9 @@ void main() {
                 float spLum     = dot(textureLod(earthNightTex, spUV, spLod).rgb, vec3(0.2126, 0.7152, 0.0722));
                 vec3  attnCam   = exp(-(BETA_R * odR_cam + BETA_M * 1.1 * odM_cam));
                 accumCity += cityBrightness(spLum) * densR * dot(attnCam, vec3(1.0 / 3.0));
+                float tCfLoop = (tAirFrontM < 1e11) ? tAirFrontM : tCloudFrontM;
                 accumCityFront += cityBrightness(spLum) * densR * dot(attnCam, vec3(1.0 / 3.0))
-                                * (1.0 - smoothstep(0.9 * tCloudFrontM, 1.1 * tCloudFrontM, tSe0 + 0.5 * segLen));
+                                * (1.0 - smoothstep(0.9 * tCfLoop, 1.1 * tCfLoop, tSe0 + 0.5 * segLen));
             }
 
             // Airglow (C15): green (96km) + sodium (90km) bands both fall inside this loop's
@@ -5672,9 +5708,13 @@ void main() {
         accumRF   = mix(accumRF, f.accR * nF.x, w);
         accumMF   = mix(accumMF, f.accM * nF.y, w);
         apShadowF = f.shadow * (nF.x * w);
-        // cityGlowFront is multiplied by nightFactor * smoothstep(40 km, 150 km, tCloudFrontM): skip in day / near clouds.
-        if (sunDirENU.w < 0.1 && tCloudFrontM > 40000.0) {
-            float tC = min(tCloudFrontM, tEnd);
+        // cityGlowFront uses the smooth opacity-weighted cloud distance tAirFrontM (not hard-min tCloudFrontM,
+        // which snapped to <40 km whenever 1 of 4 half-res texels held a faint near wisp, punching black blotches
+        // along distant night cloud horizons -> issue_20261213_204920).
+        float tCityFrontM = (tAirFrontM < 1e11) ? tAirFrontM : tCloudFrontM;
+        float cityFrontLo = mix(12000.0, 40000.0, smoothstep(5000.0, 20000.0, obsEffH));
+        if (sunDirENU.w < 0.1 && tCityFrontM > cityFrontLo) {
+            float tC = min(tCityFrontM, tEnd);
             float cityC;
             if (abs(tC - tF) < 1.0)        cityC = f.city * nF.x;
             else if (abs(tC - tEnd) < 1.0) cityC = e.city * nE.x;
@@ -5733,10 +5773,13 @@ void main() {
     // glow's brightness is unchanged.
     vec3 cityGlowCol = cloud.cityGlowTint.rgb * (0.758 * nightFactor * SKY_NIGHT_GLOW_K);
     color += accumCity * cityGlowCol;
-    // Only for DISTANT clouds (the horizon band it is for): a near cloud seen from above has most of
-    // the glow below it, and its noisy distance moved the split through the dense low air every frame.
-    vec3 cityGlowFront = accumCityFront * cityGlowCol
-                       * smoothstep(40000.0, 150000.0, tCloudFrontM);
+    // Only for DISTANT clouds (the horizon band it is for): at low altitude ramp in smoothly over 12-65 km
+    // using the opacity-weighted tAirFrontM so distant cloud tops don't cut black silhouettes out of the glowing
+    // horizon sky (issue_20261213_204920), while keeping 40-150 km from altitude/orbit.
+    float tCityFrontEff = (tAirFrontM < 1e11) ? tAirFrontM : tCloudFrontM;
+    float cityGlowAltK  = smoothstep(5000.0, 20000.0, obsEffH);
+    vec3 cityGlowFront  = accumCityFront * cityGlowCol
+                        * smoothstep(mix(12000.0, 40000.0, cityGlowAltK), mix(65000.0, 150000.0, cityGlowAltK), tCityFrontEff);
 
     // C12 follow-up #41: replaced the directional (azimuth-sector-dome-based) wash from #39/#40
     // with a simple non-directional "sky is brighter near an active beam" term. The directional
@@ -8267,7 +8310,12 @@ void main() {
                 vec3  foamL = 0.8 * (sunSpecTint * directSun * max(dot(waveN, sunDir), 0.0)
                                      + skyAmbientTerrain * (0.4 * cloud.terrainErosion.w) * skyAmbGate
                                      + vec3(0.92, 0.95, 1.0) * NK_TINT * max(dot(waveN, moonDirF), 0.0)
-                                       * smoothstep(-0.03, 0.02, dot(surfUp, moonDirF)) * NK(nkS).w * cloud.moonGain);
+                                       * smoothstep(-0.03, 0.02, dot(surfUp, moonDirF)) * NK(nkS).w
+#ifdef SKY_SENSOR
+                                       * (gSensorLive ? kSensorMoonFlux : cloud.moonGain));
+#else
+                                       * cloud.moonGain);
+#endif
                 surfColor = mix(surfColor, foamL, foam);
             }
 

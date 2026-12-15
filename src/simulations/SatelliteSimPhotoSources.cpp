@@ -329,6 +329,34 @@ struct SatelliteSim::PhotoState::PlanetSource final : SourceProvider
     }
 };
 
+struct SatelliteSim::PhotoState::CometSource final : SourceProvider
+{
+    const char *name() const override { return "comets"; }
+    static glm::dvec3 dirEciOf(const glm::dvec3 &toCometEcl, double t)
+    {
+        const double eps = (23.439 - 0.0000004 * (t / 86400.0)) * kRadP;
+        const double ce = std::cos(eps), se = std::sin(eps);
+        return glm::normalize(glm::dvec3(toCometEcl.x, toCometEcl.y * ce - toCometEcl.z * se,
+                                         toCometEcl.y * se + toCometEcl.z * ce));
+    }
+    void addBatch(SatelliteSim &sim, SourceBatch &b) override
+    {
+        const PhotoState &P = *sim.photo_;
+        const photo::Instrument &I = b.inst;
+        if (!sim.cometsEnabled || !(P.wantPlanets || P.wantSky)) return;
+        for (const CometNow &cn : sim.cometNow_)
+        {
+            const glm::dvec3 e = dirEciOf(cn.g.toComet, b.tMid);
+            // Inner-coma point head (tail + outer coma are added in physical u by cometsRecordPhotoDraw).
+            const double v = cn.magPoint;
+            double r[3] = {0, 0, 0};
+            for (int k = 0; k < b.bands; ++k)
+                r[k] = I.pointElectronsPerSec(photo::bandMagFromV(I.bands[(size_t)k].name, v, 0.72), k);
+            b.addPoint(e, r);
+        }
+    }
+};
+
 struct SatelliteSim::PhotoState::TestSource final : SourceProvider
 {
     const char *name() const override { return "test"; }
@@ -385,8 +413,9 @@ void SatelliteSim::PhotoState::registerBuiltinSources()
     if (registered) return;
     registered = true;
     auto &v = satphoto::sourceProviders();
-    const std::shared_ptr<SourceProvider> builtin[4] = {std::make_shared<StarSource>(), std::make_shared<PlanetSource>(),
-                                                        std::make_shared<TestSource>(), std::make_shared<SatSource>()};
+    const std::shared_ptr<SourceProvider> builtin[5] = {std::make_shared<StarSource>(), std::make_shared<PlanetSource>(),
+                                                        std::make_shared<CometSource>(), std::make_shared<TestSource>(),
+                                                        std::make_shared<SatSource>()};
     v.insert(v.begin(), std::begin(builtin), std::end(builtin));
 }
 

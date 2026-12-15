@@ -2542,6 +2542,30 @@ void SatelliteSim::updateViewerView(const UIInput &inp, UIRenderer &ui)
         viewerImagePop.v0 = viewerUvPop[1];
         viewerImagePop.u1 = viewerUvPop[2];
         viewerImagePop.v1 = viewerUvPop[3];
+
+        // Exact aspect-matched crop for Missions > Mitigation Lab's fixed 3D preview box (zero stretch at any width).
+        mitLabViewerImg.imageId = viewerImageId;
+        mitLabViewerImg.u0 = 0.0f;
+        mitLabViewerImg.v0 = 0.0f;
+        mitLabViewerImg.u1 = 1.0f;
+        mitLabViewerImg.v1 = 1.0f;
+        const Clay_ElementData labBox = Clay_GetElementData(CLAY_ID("MitLabViewer"));
+        if (labBox.found && labBox.boundingBox.width > 8.0f && labBox.boundingBox.height > 8.0f && srcAspect > 0.0f)
+        {
+            const float labAspect = labBox.boundingBox.width / labBox.boundingBox.height;
+            if (srcAspect > labAspect)
+            {
+                const float s = labAspect / srcAspect;
+                mitLabViewerImg.u0 = (1.0f - s) * 0.5f;
+                mitLabViewerImg.u1 = 1.0f - mitLabViewerImg.u0;
+            }
+            else if (srcAspect < labAspect)
+            {
+                const float s = srcAspect / labAspect;
+                mitLabViewerImg.v0 = (1.0f - s) * 0.5f;
+                mitLabViewerImg.v1 = 1.0f - mitLabViewerImg.v0;
+            }
+        }
     }
 
     // ── Drag to orbit / scroll to zoom, on either view ────────────────────────────────────
@@ -2573,7 +2597,7 @@ void SatelliteSim::updateViewerView(const UIInput &inp, UIRenderer &ui)
         viewerYawDeg -= inp.dMouseX * 0.4f;
         viewerPitchDeg = glm::clamp(viewerPitchDeg + inp.dMouseY * 0.3f, -85.0f, 85.0f);
     }
-    else if (viewerSpin && viewerAim == 0)
+    else if (viewerSpin && viewerAim == 0 && !(labViewer && !infoChrome.open && !viewerChrome.open))
         viewerYawDeg += 8.0f * inp.dt;
     if (overImg && inp.scrollY != 0.0f && viewerDist > 0.0f)
         viewerDist *= powf(0.88f, inp.scrollY);
@@ -10101,6 +10125,9 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         mwFadeOutTimeS = p.value("mw_fade_out_time_s", mwFadeOutTimeS);
         flareMitigationTiltDeg = p.value("flare_mitigation_tilt_deg", flareMitigationTiltDeg);
         starmindBusPitchDeg = p.value("starmind_bus_pitch_deg", starmindBusPitchDeg); // applied by recordCompute
+        starmindBusPitch30Deg = p.value("starmind_bus_pitch_30_deg", starmindBusPitchDeg);
+        starmindArrayTiltSsoDeg = p.value("starmind_array_tilt_sso_deg", starmindArrayTiltSsoDeg);
+        starmindArrayTilt30Deg = p.value("starmind_array_tilt_30_deg", starmindArrayTilt30Deg);
         constMitigation = p.value("brightness_mitigation", constMitigation); // applied by recordCompute
         if (p.contains("sat_part_occlusion"))
         {
@@ -11243,6 +11270,9 @@ nlohmann::json SatelliteSim::buildSettingsJson()
         {"mw_fade_out_time_s", mwFadeOutTimeS},
         {"flare_mitigation_tilt_deg", flareMitigationTiltDeg},
         {"starmind_bus_pitch_deg", starmindBusPitchDeg},
+        {"starmind_bus_pitch_30_deg", starmindBusPitch30Deg},
+        {"starmind_array_tilt_sso_deg", starmindArrayTiltSsoDeg},
+        {"starmind_array_tilt_30_deg", starmindArrayTilt30Deg},
         {"brightness_mitigation", constMitigation},
         {"sat_part_occlusion", satPartOcclusion},
         {"full_renderer_reflections", envReflections},

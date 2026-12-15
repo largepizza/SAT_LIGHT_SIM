@@ -2659,7 +2659,16 @@ command `sensorscene` (`hdoc.py sensorscene`).
     3. Blits `liveImg` -> `32x24` `liveMeterImg` -> per-slot host-mapped `liveMeterBuf` (12 KB, zero GPU stall).
   - **Continuous Live Auto-Exposure (`photoLivePoll`)**: feeds the 32x24 rates straight into `satphoto::meter()`
     (`meterFeedLive`, `source = "live"`). When Auto Exposure (`A`) is on, adjusts aperture (`f/wide -> f/8 -> f/max`),
-    ISO (`base -> 25600`), and fast live shutter (`1/32000 s .. 1/4 s`, nominal `1/30 s`) at ~8 Hz with a 0.22 EV
-    hysteresis deadband. Verified in Release (`sensor_gate.py --also p2_verify.satcmd`): 37/37 gate pass, +3.6–5.5 ms
-    GPU sky cost (0 CPU overhead), night Starminds exposed crisply at `f/1.8, ISO 25000, 1/4 s`, daylight stops down to
-    `f/8, ISO 100, 1/100 s` (`-0.05 EV`, 0% clipped).
+    ISO (`base -> 25600`), and fast live shutter (`1/32000 s .. 1/4 s`, nominal `1/30 s`) at ~4 Hz with EMA rate
+    smoothing (alpha 0.35) and a 0.28 EV hysteresis deadband.
+  - **Comets, planets, and orbital cloud conversion (2026-12-14, `issue_20261213_231603` & `issue_20261213_230951`)**:
+    - `comet_composite.frag` (`pc.screen.w > 0.5`) adds physical comet comae + dust/ion tails (`kCometUPerLum = 2.1430386e-7`,
+      matching `lum 0.05 = 21.0 mag/arcsec^2`) with RGB-only additive blend (`ONE, ONE / ZERO, ONE`, alpha untouched) directly
+      into both HQ `recordPhotoScene` (`S.fb`, `pc.screen.w = 1`) and Live View (`L.sceneFb`, `pc.screen.w = 2`, reprojected
+      splat + direct Photo-ray analytic comae).
+    - `SatelliteSimPhotoSources.cpp` registers `CometSource` for inner-coma point heads in HQ exposures, and
+      `SatelliteSimPhotoLive.cpp` appends `kLiveDynMax = 64` persistently mapped trailing slots to `liveStarBuf` for live
+      planets and comet heads (drawn through `sensor_live_star.vert` + `sensor_live_point.frag`).
+    - `sat_sky.frag` `gSensorLive` computes `liveCloudScale` from each cloud point's local solar/lunar elevation (not
+      observer `sunDirENU.w`) and damps eye-only moonless cloud ambient (`0.015x` when moonless) so night hurricanes seen
+      from sunlit orbit stay physically dark.

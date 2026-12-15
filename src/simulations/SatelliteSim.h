@@ -4367,12 +4367,24 @@ private:
     int msTab = 0;                       // 0 upcoming, 1 ongoing, 2 the Kessler tracker, 3 reflectors, 4 mitigation lab
     // Mitigation Lab tab state (SatelliteSimMitigationLab.cpp: Starmind + Reflect Orbital speculative levers & live telemetry)
     int mitLabFocus = 0;                 // 0 = SpaceX Starmind, 1 = Reflect Orbital
-    int mitLabStarmindShell = 0;         // 0 = SSO X-ring, 1 = 30 deg shells (3D preview target)
+    int mitLabStarmindShell = 0;         // 0 = SSO X-ring, 1 = 30 deg shells (active profile & preview target)
+    int mitLabViewPreset = 0;            // fixed 3D camera angle: 0 = 3/4 Sun, 1 = Side profile, 2 = Nadir
     int mitLabDragSlider = -1;           // active slider drag id inside the Mitigation Lab tab
     int mitLabLastSat = -1;              // last auto-picked satellite index shown in the 3D preview
     int mitLabLastFocus = -1;            // detects focus/shell/mitigation switches to refresh the 3D preview
     int mitLabLastShell = -1;
     bool mitLabLastMit = false;
+    UIImage mitLabViewerImg{};           // exact aspect-matched UV crop of viewerImageId (zero stretch)
+    static constexpr int kMitLabLineLayers = 6;
+    UILines mitLabLines[kMitLabLineLayers]{};
+    std::vector<UILineSeg> mitLabSegs[kMitLabLineLayers];
+    UITextBlock mitLabDiagText{};
+    std::vector<UITextRun> mitLabDiagRuns;
+    std::vector<UITextQuad> mitLabDiagQuads;
+    UITextBlock mitLabViewText{};
+    std::vector<UITextRun> mitLabViewRuns;
+    std::vector<UITextQuad> mitLabViewQuads;
+    std::vector<std::string> mitLabLabelStrs;
     void buildMitigationLabTab(const UIInput &inp, UIRenderer &ui);
     nlohmann::json mitigationLabJson() const;
     int msBuildOutOpen = -1;             // Ongoing's BUILD-OUT list: -1 = auto (collapsed once every cohort is complete)
@@ -4716,6 +4728,7 @@ private:
     VkDescriptorSet cometDescSet = VK_NULL_HANDLE;
     VkPipelineLayout cometPipeLayout = VK_NULL_HANDLE;
     VkPipeline cometPipeline = VK_NULL_HANDLE;
+    VkPipeline cometPhotoPipeline = VK_NULL_HANDLE; // additive physical-u comet composite into RGBA32F Photo Mode targets
     int selectedCometIndex = -1;
     char cometInfoLine[kSelInfoLines][kSelInfoLineLen] = {};
     void cometGeometry(const comet::Elements &el, double t, const glm::dvec3 &obsHelio, CometGeom &g) const;
@@ -4731,6 +4744,9 @@ private:
     void cometsInit(VulkanContext &ctx);
     void cometsWriteDescriptors(VulkanContext &ctx); // also after the cloud / depth targets are recreated
     void cometsRecordDraw(VkCommandBuffer cmd, VulkanContext &ctx, const PointDrawPC &pc);
+    void cometsRecordPhotoDraw(VkCommandBuffer cmd, VulkanContext &ctx, VkRenderPass rp, uint32_t w, uint32_t h,
+                               const glm::vec3 &camRight, const glm::vec3 &camUp, const glm::vec3 &camFwd,
+                               float tanX, float tanY, bool liveReproject, bool useExtinction);
     void cometsDestroy(VkDevice device);
     int pickCometAt(float x, float y, float w, float h);
     void formatSelectedCometInfo();
@@ -8459,11 +8475,13 @@ private:
     // design as published, which states no mitigation.
     bool constMitigation = false;
     bool constMitigationApplied = false;
-    // photometry.starmind_bus_pitch_deg (2026-12-13, Settings > Photometry): the mitigated Starmind's bus pitch, live.
-    // The models are baked at tools/make_starmind_mitigated.py's BUS_PITCH_DEG; applyStarmindBusPitch turns the root
-    // by the difference (AttitudeGroup::rootTurnDeg) and takes the same difference off the array gimbal's limit, so
-    // the arrays' floor above the horizontal holds. No re-bake, no roster rebuild, the Kessler world is untouched.
-    float starmindBusPitchDeg = 12.0f;
+    // photometry.starmind_bus_pitch_deg (2026-12-13, Settings > Photometry & Mitigation Lab):
+    // independent live attitude profiles for mitigated Starmind SSO X-ring vs 30 deg shells.
+    // Applied directly into satTypeBuf (applyStarmindBusPitch): zero roster rebuild, Kessler untouched.
+    float starmindBusPitchDeg = 12.0f;       // SSO X-ring bus pitch (0..40 deg)
+    float starmindBusPitch30Deg = 12.0f;     // 30 deg shells bus pitch (0..40 deg)
+    float starmindArrayTiltSsoDeg = 15.0f;   // SSO X-ring array tilt (0..40 deg; model default 15 deg)
+    float starmindArrayTilt30Deg = 15.0f;    // 30 deg shells array tilt (0..15 deg; capped at 15 deg)
     // ── Dark-sky exposure gate (Milky Way / zodiacal / aurora) ────────────────
     // The city half of the sky background is the skyglow model since 2026-10-28 (skyglowGain, updateLightPollutionDome,
     // shaders/include/darksky.glsl): mwPollutionThresholdLo/Hi and darkSkyCityMag (a log ramp of the night map from

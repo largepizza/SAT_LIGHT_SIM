@@ -4,14 +4,24 @@
 
 ### Changed
 
+- **Fixed QA night cloud/rain horizon artifacts, orbital hurricane glow in Live View, and missing comets in Photo Mode.**
+  - Fixed distant night cloud black caps and jagged horizon blotches (`issue_20261213_204920`) by switching
+    `cityGlowFront` in `sat_sky.frag` from the 4-texel minimum distance (`tCloudFrontM`) to the smooth opacity-weighted
+    cloud distance (`tAirFrontM`) with a low-altitude `12–65 km` ramp, and fixed pixelated rain/city skyline blocks
+    (`issue_20261213_205219`) by matching `sat_sky.frag`'s joint-bilateral sky depth to the cloud-shell exit distance
+    (`cv2LogSurf`).
+  - Added physical **comets** (heads, analytic comae, and 3D dust/ion tails with synchronic bands via `comet_composite.frag`
+    physical-`u` mode + `CometSource`) to both **HQ Photo Mode** and **Live View** (`issue_20261213_231603`), plus live
+    **planets** and EMA-damped Live View auto-exposure to eliminate exposure jitter.
+  - Fixed night hurricanes glowing white in Live View from orbit (`issue_20261213_230951`) by converting eye-gain clouds
+    in `gSensorLive` using each cloud point's local solar/lunar elevation rather than the sunlit spacecraft's `sunDirENU.w`.
+
 - **Mitigation Lab tab in Missions (`Missions → Mitigation Lab`) for SpaceX Starmind and Reflect Orbital.** Surfaced the
   Starmind and Reflect Orbital operational/mitigation levers out of Settings into a dedicated interactive workbench with
-  explicit speculative-model notices, an embedded drag-to-orbit 3D spacecraft attitude preview (reusing the model viewer
-  with zero extra VRAM), one-click named presets (`Unmitigated`, `Balanced (Default)`, `Aggressive Dark`,
-  `Max Tilt (40 deg)` for Starmind; `Baseline (Default)`, `High-Yield Grazing`, `Low-Impact Cutoff`, `Slow Sail Slew`
-  for Reflect Orbital), live synced sliders/toggles, and real-time trade-off readouts: overhead naked-eye (`< 6`) and
-  IAU (`< 7`) visibility counts, Starmind fleet solar efficiency and GW tilt power loss, and Reflect global beaming
-  duty cycle, lit sites, and reflected optical MW.
+  explicit speculative-model notices, **two fixed, unstretched, annotated views** (live side-profile angle/glint/beam
+  vector schematic beside an aspect-matched fixed-angle 3D spacecraft preview), **independent SSO X-Ring and 30° shell
+  bus pitch & array tilt profiles** (persisted live with zero roster rebuild), one-click presets, and real-time trade-off
+  readouts (overhead `< 6` and `< 7` visibility, Starmind GW power cost, and Reflect beaming duty cycle & reflected MW).
 
 - **Photo Mode Live Viewfinder, peak-preserving PiP streaks, and physical Reflect-Orbital beams.** Added a real-time
   GPU-resident **Live** viewfinder toggle on the Photo Mode camera bar (`sensor live on|off`), rendering the camera's
