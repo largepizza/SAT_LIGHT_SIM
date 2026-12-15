@@ -354,6 +354,7 @@ void SatelliteSim::PhotoState::scenePoll(SatelliteSim &sim, VulkanContext &ctx)
         const Basis Bm = basisAt(tm);
         const ObsFrame Fm = obsFrameAt(obsU, obsR, tm);
         const double kExt = extinction ? (double)sim.extinctionCoeff : 0.0;
+        skyColourRefresh(sim);
         std::vector<double> skyV[3], allV[3];
         size_t nIn = 0, nSky = 0;
         for (int gy = 0; gy < 7; ++gy)
@@ -388,7 +389,8 @@ void SatelliteSim::PhotoState::scenePoll(SatelliteSim &sim, VulkanContext &ctx)
                 const double lumU = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
                 for (int b = 0; b < nb && b < 3; ++b)
                 {
-                    const double r = std::max(nb >= 3 ? rgb[b] : lumU, 0.0) * I.skyElectronsPerPxSec(SatelliteSim::kPhotoSceneUnitMag, b, bin);
+                    // u is the Sun's colour: x the Sun's factor, as the exposure (sceneAddBatch) and centreRate take it.
+                    const double r = std::max(nb >= 3 ? rgb[b] : lumU, 0.0) * I.skyElectronsPerPxSec(SatelliteSim::kPhotoSceneUnitMag, b, bin) * sunFac[b];
                     allV[b].push_back(r);
                     if (a <= 0.0f) skyV[b].push_back(r);
                 }

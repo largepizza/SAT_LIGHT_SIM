@@ -6,7 +6,7 @@
 // magnitude (assets/stars/deep/star_counts.bin, G 8 to 21: what the fill's stars are drawn from), so the sum of
 // resolved and unresolved light does not depend on where an instrument's limit falls:
 //
-//   unresolved(tile, band) = sum over the bins of count x (electrons / s of a star of the bin's mean colour) x the
+//   unresolved(tile, band) = sum over the bins of count x (electrons / s of a star, over the bin's colours) x the
 //                            share of the bin's light that is fainter than the limit
 //                          + the tail: what the counts lack past G 18.5 against their own slope (crowding, the end
 //                            of the catalogue at G 21)
@@ -142,10 +142,16 @@ void SatelliteSim::PhotoState::starlightBuild(const photo::StarFill *fill, bool 
         key += "|" + I.bands[(size_t)b].name + ":" + std::to_string(I.pointElectronsPerSec(0.0, b)) + ":" + std::to_string(limitRate[b] * 1e6);
     L.fill = fill;
     L.nb = nb;
+    // u is the render's unit, whose white is the Sun's spectrum: a band's electrons = u x the band's zero-colour rate x
+    // the Sun's factor there (sceneAddBatch). So electrons -> u divides by both, and u -> electrons multiplies by both.
+    // (Without the Sun's factor the field was added at R / B 2.2x its own: an orange Milky Way,
+    // issue_20261214_200333.)
+    const bool bayer = I.bayer && I.bands.size() == 3;
     for (int b = 0; b < 3; ++b)
     {
-        L.uScale[b] = b < nb ? 1.0 / (3600.0 * 3600.0 * I.pointElectronsPerSec(SatelliteSim::kPhotoSceneUnitMag, b)) : 0.0;
-        L.ePxScale[b] = b < nb ? I.skyElectronsPerPxSec(SatelliteSim::kPhotoSceneUnitMag, b, bin) : 0.0;
+        const double sf = b < nb ? std::max(photo::solarBandFactor(I.bands[(size_t)b].name, bayer), 1e-12) : 1.0;
+        L.uScale[b] = b < nb ? 1.0 / (3600.0 * 3600.0 * I.pointElectronsPerSec(SatelliteSim::kPhotoSceneUnitMag, b) * sf) : 0.0;
+        L.ePxScale[b] = b < nb ? I.skyElectronsPerPxSec(SatelliteSim::kPhotoSceneUnitMag, b, bin) * sf : 0.0;
     }
     if (key == L.key && L.perTile.size() == (size_t)npix * kComps)
     {
@@ -158,29 +164,50 @@ void SatelliteSim::PhotoState::starlightBuild(const photo::StarFill *fill, bool 
     L.tierG = tierG;
     for (int b = 0; b < 3; ++b) L.limitRate[b] = b < nb ? limitRate[b] : 0.0;
 
-    // Per bin and colour code (the table's BP - RP is a byte): the band rates and the V flux (in 10th-magnitude
-    // stars) of a star at the bin's bright edge, and the faintest G a star of that colour is drawn at.
+    // Per bin, colour code (the table's BP - RP is a byte) and colour scatter (kSigSteps of kSigStep): the band rates
+    // and the V flux (in 10th-magnitude stars) of a star at the bin's bright edge AVERAGED over the bin's colours, and
+    // the faintest G a star of the bin's mean colour is drawn at. The fill draws a star's BP - RP as the mean + sigma x
+    // a normal deviate (clamped to -0.5 .. 4): the same here, by 7-point Gauss-Hermite. A bin's light at its mean
+    // colour alone is redder than its stars' (the bands are exponential in the colour): at G 8-12, against the real
+    // tier star by star, B 15 to 23 % low and R 7 % high; with the scatter, within 1.5 % in the three bands at the
+    // tile of issue_20261214_200333 (photo-mode.md "What an exposure's light adds up to"). Made when first asked for.
     struct Cell
     {
         double rate[3], v10, gDrawn;
     };
-    std::vector<Cell> cells((size_t)nbins * 256);
-    for (int bin = 0; bin < nbins; ++bin)
-        for (int code = 0; code < 256; ++code)
+    constexpr int kSigSteps = 52;
+    constexpr double kSigStep = 0.05;
+    static const double kGhX[7] = {-3.750439717725742, -2.366759410734541, -1.154405394739968, 0.0,
+                                   1.154405394739968,  2.366759410734541,  3.750439717725742};
+    static const double kGhW[7] = {5.482688559722184e-4, 0.03075712396758654, 0.2401231786050127, 0.4571428571428571,
+                                   0.2401231786050127,  0.03075712396758654, 5.482688559722184e-4};
+    std::vector<Cell> cells((size_t)nbins * 256 * kSigSteps);
+    std::vector<uint8_t> made(cells.size(), 0);
+    auto cellOf = [&](int bin, int code, double sigma) -> const Cell & {
+        const int sc = std::clamp((int)std::lround(sigma / kSigStep), 0, kSigSteps - 1);
+        const size_t k = ((size_t)bin * 256 + code) * kSigSteps + sc;
+        Cell &c = cells[k];
+        if (made[k]) return c;
+        made[k] = 1;
+        const double g0 = mag0 + bin * dmag, mean = code * 0.02 - 0.5, sd = sc * kSigStep;
+        double v, bv, gl = -99.0;
+        photo::gaiaToJohnson(g0, mean, v, bv);
+        for (int b = 0; b < nb; ++b)
         {
-            Cell &c = cells[(size_t)bin * 256 + code];
-            const double g0 = mag0 + bin * dmag;
-            double v, bv;
-            photo::gaiaToJohnson(g0, code * 0.02 - 0.5, v, bv);
-            c.v10 = std::pow(10.0, -0.4 * (v - 10.0));
-            double gl = -99.0;
-            for (int b = 0; b < 3; ++b)
-            {
-                c.rate[b] = b < nb ? I.pointElectronsPerSec(photo::bandMagFromV(I.bands[(size_t)b].name, v, bv), b) : 0.0;
-                if (b < nb) gl = std::max(gl, limitRate[b] > 0.0 ? g0 + 2.5 * std::log10(c.rate[b] / limitRate[b]) : 99.0);
-            }
-            c.gDrawn = starsDrawn ? std::min(gCut, gl) : -99.0;
+            const double r = I.pointElectronsPerSec(photo::bandMagFromV(I.bands[(size_t)b].name, v, bv), b);
+            gl = std::max(gl, limitRate[b] > 0.0 ? g0 + 2.5 * std::log10(r / limitRate[b]) : 99.0);
         }
+        c.gDrawn = starsDrawn ? std::min(gCut, gl) : -99.0;
+        c.v10 = 0.0;
+        for (int b = 0; b < 3; ++b) c.rate[b] = 0.0;
+        for (int i = 0; i < 7; ++i)
+        {
+            photo::gaiaToJohnson(g0, std::clamp(mean + sd * kGhX[i], -0.5, 4.0), v, bv);
+            c.v10 += kGhW[i] * std::pow(10.0, -0.4 * (v - 10.0));
+            for (int b = 0; b < nb; ++b) c.rate[b] += kGhW[i] * I.pointElectronsPerSec(photo::bandMagFromV(I.bands[(size_t)b].name, v, bv), b);
+        }
+        return c;
+    };
     const double tileDeg2 = kSkyDeg2 / (double)npix;
     const double cLight = 0.4 * std::log(10.0) * dmag;
     const int binTail = (int)std::lround((kStarlightTailFromG - mag0) / dmag);
@@ -197,7 +224,7 @@ void SatelliteSim::PhotoState::starlightBuild(const photo::StarFill *fill, bool 
         {
             const uint32_t n = fill->count(t, bin);
             const int code = std::clamp((int)std::lround((fill->colMean(t, bin) + 0.5) / 0.02), 0, 255);
-            const Cell &c = cells[(size_t)bin * 256 + code];
+            const Cell &c = cellOf(bin, code, fill->colSigma(t, bin));
             if (bin == binTail) cR = &c, lR = n * c.v10 * midV;
             if (bin == binTail - 2) lP = n * c.v10 * midV;
             if (bin > binTail) past += n * c.v10 * midV;

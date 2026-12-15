@@ -747,7 +747,8 @@ void SatelliteSim::PhotoState::meterPoll(SatelliteSim &sim, VulkanContext &ctx)
         // kMeterDglFraction of all + tail): all / diffuse = (1 + f) (o3 + o5) / ((o4 + o5) + f (o3 + o5)) in each band at
         // the diffuse light's colour, less the galactic poles' share the natural sky already holds (as starlightAt).
         double uScale[3] = {0, 0, 0};
-        for (int b = 0; b < nb; ++b) uScale[b] = 1.0 / (3600.0 * 3600.0 * I.pointElectronsPerSec(SatelliteSim::kPhotoSceneUnitMag, b));
+        for (int b = 0; b < nb; ++b) // (u is the Sun's colour, as rate[] above: / the Sun's factor, as starlightAt)
+            uScale[b] = 1.0 / (3600.0 * 3600.0 * I.pointElectronsPerSec(SatelliteSim::kPhotoSceneUnitMag, b) * std::max(sunFac[b], 1e-12));
         auto meterStarlight = [&](const glm::dvec3 &dir, double out[3]) {
             out[0] = out[1] = out[2] = 0.0;
             double dif[3], o[16];

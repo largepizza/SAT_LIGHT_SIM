@@ -2615,6 +2615,21 @@ command `sensorscene` (`hdoc.py sensorscene`).
   RMS, a fixed `landscape` Bayer frame 0.28 px (79 stars); the truth streak of a V 0.4 satellite on its ridge within
   0.25 px; every file verifies; the light cards carry `LMILKYWY = 'counts'`, `SKYFROM`, `SKYLEV0` and `MAGLIM0` equal
   to `sensor state`'s.
+- **The diffuse light's unit and colour** (issue_20261214_200333, 2026-12-14). `starlightAt` returns the render's u,
+  whose white is the Sun's spectrum: electrons = u x the band's zero-colour rate x `solarBandFactor` (sceneAddBatch,
+  the meter, centreRate and refineLimit all take it so). Until 2026-12-14 the starlight's u left the Sun's factor out
+  (u = electrons / zero-colour rate), so the field reached the frame x the Sun's factor a second time: R / B 2.16x its
+  own (landscape: sun factors 1.372 / 0.957 / 0.635), an orange-brown band on a neutral sky; and refineLimit read the
+  render's sky without the Sun's factor (sky_median_e_px_s 72 / 75 / 88 on a sky whose model is 79 / 59 / 47; now
+  98 / 72 / 56, the model's colour within 3 %). Each
+  bin's band light is the mean over the bin's colour scatter (the count table's sigma, as the fill draws its stars;
+  7-point Gauss-Hermite): at the bin's mean colour alone a bin was redder than its own stars (G 8-12 over every tile
+  of 15 < |b| < 20, against the real tier star by star: R +5.5 %, B -11.4 %; with the scatter within 0.5 % in V R G B).
+  Offline, no app: `tools/photo/mw_light_check.py .` (per direction S10(V), B-V, balanced R : G : B; the star-by-star rows).
+  Measured at the issue's frames (landscape 60 s f/1.8, Milky Way on less off, satellites off): Moncton (sky 20.0
+  mag/arcsec^2, b 18 at the centre) the band's brightest part is 17 / 16 / 12 % of the sky in R / G / B, 6-12 sigma
+  per pixel; mid-Montreal (18.6) at most 6 / 5 / 4 %, 1 % at the centre. A 14 mm frame's bright middle is the pixel's
+  solid angle (cos^3 of the angle off-axis, 5.75x centre to corner over 104 x 81 deg), not the Milky Way.
 - **Open**: the nebula layers and the H-alpha underlay are not in the limit's background (a narrowband frame on an
   H II region overstates its depth); the dust layer's transmittance is not in the limit; satellite-rate tracking with
   the scene (`track=sat`), a star's dimming by a cloud of known transmittance, and the colour of the scene's grey sky

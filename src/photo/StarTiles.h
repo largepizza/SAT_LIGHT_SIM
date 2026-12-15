@@ -209,6 +209,7 @@ class StarFill
     Density density(uint32_t tile, int bin) const;
     uint32_t npix() const { return npix_; }
     double colMean(uint32_t tile, int bin) const; // the bin's mean BP - RP
+    double colSigma(uint32_t tile, int bin) const; // its scatter: a fill star's BP - RP is the mean + this x a normal deviate
     double binSlope(uint32_t tile, int bin) const { return slope(tile, bin); } // the stars' slope inside the bin (counts ~ 10^(a G))
     // A per-tile quantity (the first `comps` of `stride` floats per tile, >= 0) at a place inside a tile, as a field that is continuous
     // across every tile border and integrates to each tile's own value: density()'s construction. The unresolved
