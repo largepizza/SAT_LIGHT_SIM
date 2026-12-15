@@ -186,34 +186,68 @@ vec3 plumeSunTrans(vec3 P)
     return tr;
 }
 
-// March one strictly monotonic-altitude ray segment [ta, tb] through band b with FIXED continuous step count
-// (never ceil(segLen/stepRef) which caused horizontal step-count bands!) and unjittered exact midpoint + erf
-// vertical integration (zero checkerboard stipple, zero horizontal layer-cake rings).
-void marchMonotonicSeg(int b, float ta, float tb, int nSteps,
+// March one ray segment [ta, tb] through band b with a FIXED step count (never ceil(segLen/stepRef), which made
+// step-count bands) and erf vertical integration (no stipple, no layer-cake rings). The step grid is uniform on
+// [ta, tb] and does not depend on the Earth-tangent point tc: the step holding tc is cut in two there, so h(t) is
+// monotonic on every piece the erf share sees (2026-12-14, issue_20261213_123117 / issue_20261214_195320: the old
+// split re-rounded the two halves' step counts, so the whole grid jumped along contours of tc -> straight-edged
+// polygons). The map is read at the piece ENDS (each end shared with the next piece) and taken at the piece's point
+// nearest the sheet's mid height, interpolated between the ends; the Sun and the structure are evaluated there too.
+// A read at the midpoint sat up to half a step (~75 km) off the crossing and jumped by a whole step each time a step
+// boundary passed the sheet's height -> regular horizontal bands; a midpoint gate (tau <= 1e-6) cut hard edges.
+void marchMonotonicSeg(int b, float ta, float tb, float tc, int nSteps,
                        inout vec3 Lo, inout vec3 To, inout float tauAcc)
 {
     float segLen = tb - ta;
     if (segLen <= 1.0)
         return;
     float dt = segLen / float(nSteps);
-    for (int k = 0; k < nSteps; ++k) {
-        float sa = ta + dt * float(k);
-        float sb = sa + dt;
-        float sm = 0.5 * (sa + sb);
-        float ds = dt;
+    bool  cut = tc > ta + 1.0 && tc < tb - 1.0;
+    float sa = ta;
+    vec4  layE = bandAt(b, gObs + gDir * ta);
+    float hE   = length(gObs + gDir * ta) - R_EARTH;
+    int   k = 1;
+    for (int it = 0; it <= nSteps; ++it) {
+        if (k > nSteps) break;
+        float sb = ta + dt * float(k);
+        if (cut && tc < sb) { sb = tc; cut = false; } else { ++k; }
+        float ds = sb - sa;
+        float s0 = sa;
+        vec4  la = layE;
+        float ha = hE;
+        vec3  Pb = gObs + gDir * sb;
+        layE = bandAt(b, Pb);
+        hE   = length(Pb) - R_EARTH;
+        sa   = sb;
+        if (ds <= 1.0 || la.x + layE.x <= 1e-6) continue;
+
+        float hb = hE;
+        // The map is linear along the piece between its end reads, and so is the height above the sheet's middle,
+        // d = h - zM: the Gaussian share is an erf of d, its centroid u closed-form (no nearest-point folds where zM
+        // varies). An end with no tau takes the other end's zM.
+        float tS = la.x + layE.x;
+        float zE = (la.x * la.y + layE.x * layE.y) / tS;
+        float sZ = (la.x * la.z + layE.x * layE.z) / tS;
+        float dA = ha - mix(zE, la.y,   min(2.0 * la.x / tS, 1.0));
+        float dB = hb - mix(zE, layE.y, min(2.0 * layE.x / tS, 1.0));
+        float dD = dB - dA;
+        float kS = kInvSqrt2 / sZ;
+        float flatK = 1.0 - smoothstep(0.02, 0.2, abs(dD) / sZ);
+        float dDs  = abs(dD) > 1e-3 * sZ ? dD : (dD < 0.0 ? -1e-3 : 1e-3) * sZ;
+        float E    = 0.5 * (psErf(dB * kS) - psErf(dA * kS));
+        float uE   = E * dDs > 1e-12
+                   ? clamp((sZ * kInvSqrt2Pi * (exp(-dA * dA * kS * kS) - exp(-dB * dB * kS * kS)) / E - dA) / dDs, 0.0, 1.0)
+                   : (abs(dA) < abs(dB) ? 0.0 : 1.0);
+        float dM   = 0.5 * (dA + dB);
+        float m0   = mix(E / dDs, kInvSqrt2Pi / sZ * exp(-dM * dM * kS * kS), flatK);
+        float u    = mix(uE, 0.5, flatK);
+        float tau  = mix(la.x, layE.x, u);
+        float wA = (1.0 - u) * la.x, wB = u * layE.x;
+        vec4  lay = vec4(tau, zE, sZ, (wA * la.w + wB * layE.w) / max(wA + wB, 1e-12));
+        float sm = s0 + u * ds;
         vec3  Pm = gObs + gDir * sm;
-        vec4  lay = bandAt(b, Pm);
-        if (lay.x <= 1e-6) continue;
-
-        float ha = length(gObs + gDir * sa) - R_EARTH;
-        float hb = length(gObs + gDir * sb) - R_EARTH;
         float hm = length(Pm) - R_EARTH;
-        float absDh = abs(hb - ha);
-
-        // Smooth blend between exact erf vertical share and local Gaussian density as absDh -> 0
-        float shPt  = ds * kInvSqrt2Pi / lay.z * exp(-0.5 * (hm - lay.y) * (hm - lay.y) / (lay.z * lay.z));
-        float shErf = absDh > 1.0 ? psShare(min(ha, hb), max(ha, hb), lay.y, lay.z) * ds / absDh : shPt;
-        float sh    = mix(shPt, shErf, smoothstep(50.0, 500.0, absDh));
+        float sh = ds * max(m0, 0.0);
         // Smoothly taper ultra-faint texel tails (tau < 4e-5) to 0 so 50x night/grazing amplification
         // never reveals a faint outer contour at the 1e-6 map threshold.
         float dTauBase = lay.x * smoothstep(0.0, 4e-5, lay.x) * sh;
@@ -265,23 +299,6 @@ void marchMonotonicSeg(int b, float ta, float tb, int nSteps,
 
         Lo += To * dL;
         To *= trF;
-    }
-}
-
-// Split [segA, segB] at the ray's Earth-tangent point tc so h(t) is strictly monotonic on each piece
-void marchBandPiece(int b, float segA, float segB, float tc, int baseSteps,
-                    inout vec3 Lo, inout vec3 To, inout float tauAcc)
-{
-    if (segB <= segA + 1.0)
-        return;
-    if (tc > segA + 1000.0 && tc < segB - 1000.0) {
-        float f = (tc - segA) / (segB - segA);
-        int n0 = max(2, int(round(float(baseSteps) * f)));
-        int n1 = max(2, baseSteps - n0);
-        marchMonotonicSeg(b, segA, tc, n0, Lo, To, tauAcc);
-        marchMonotonicSeg(b, tc, segB, n1, Lo, To, tauAcc);
-    } else {
-        marchMonotonicSeg(b, segA, segB, baseSteps, Lo, To, tauAcc);
     }
 }
 
@@ -361,9 +378,9 @@ void marchBand(int b, float tEnd, float tCloudSplit, float tc, bool doBack,
     for (int si = 0; si < nSeg; ++si) {
         float segA = s0[si], segB = s1[si];
         if (segA < tCloudSplit)
-            marchBandPiece(b, segA, min(segB, tCloudSplit), tc, nS, Lf, Tf, tauAcc);
+            marchMonotonicSeg(b, segA, min(segB, tCloudSplit), tc, nS, Lf, Tf, tauAcc);
         if (doBack && segB > tCloudSplit)
-            marchBandPiece(b, max(segA, tCloudSplit), segB, tc, nS, Lb, Tb, tauAcc);
+            marchMonotonicSeg(b, max(segA, tCloudSplit), segB, tc, nS, Lb, Tb, tauAcc);
     }
 }
 
