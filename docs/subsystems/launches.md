@@ -807,9 +807,19 @@ launches follow per-program cadences (no real manifest).
     mean, settled replays at 1920x1009) 4.2 -> 1.4 (123117), 4.4 -> 1.9 (195320 shot 1), 5.5 -> 3.4 (shot 2); the
     256-step reference gives 1.4 / 2.1 / 3.4. Plume-area luminance stays within 5 % of the reference. Cost +0.05-0.14
     ms of `plume_shell` (0.60-1.00 ms base, RTX 3070 Ti).
-  - Known, open (same date): with the eye INSIDE band 1 (92-240 km) its 14 steps leave faint straight-edged shading
-    (there before this change too; 195320 shot 1, the upper plume). Band 1 at 28 steps clears it but costs +0.5-0.7 ms. A
-    measurement trap: the first capture after `report load` at 123117 is not settled (plume-area luminance 31-38 vs
+  - Band 1 sub-steps (same date, c01 follow-up): band 1's 14 coarse steps alone left a dark straight-edged region and
+    vertical seams in the upper plume seen from inside band 1 (92-240 km; 195320 shots 1 and 2), not in the 256-step
+    reference: the coarse error changed wherever the segment's end kinks (tangent-box planes). Each occupied coarse
+    step (end or middle read holds tau) now integrates its optical depth in `kBand1Sub` = 4 pieces (own end reads,
+    erf share, near-lens fade, Earth shadow); Sun light, structure and phase stay once per coarse step at its
+    tau-weighted centroid. Mean |difference| from the reference over the plume (luminance levels, p99 in brackets):
+    195320 s1 4.65 (25) before / 7.13 (38) after the first fix / 0.68 (2.9) now; s2 5.72 (25) / 5.85 (20) / 0.53 (2.3);
+    123117 2.09 (16) / 1.50 (13) / 0.31 (1.9); ground s3 0.53 / 0.88 / 0.41. COST, over budget: `plume_shell` 0.70-1.12
+    ms -> 1.61-2.42 ms (+0.9 to +1.3 ms at all four report views). 2 or 3 pieces cost +0.6-0.9 ms and leave a faint
+    trace of the dark region; moving Sun light / structure / phase out of the pieces saved nothing, so the cost is the
+    pieces' map reads (4 SSBO texels each) and erf math. The next lever is a cheaper map read (an image with hardware
+    bilinear) or a tighter ray interval, not fewer light evaluations.
+  - Measurement trap: the first capture after `report load` at 123117 is not settled (plume-area luminance 31-38 vs
     57.7 settled); compare only captures after a first one.
   - The 3D side: rims fade over 45-120 s of age (young bells keep them); with the shell on no flattening at all, with
     it off (`launches.plume_shell` false, the A/B) the flattening is along the parcel's TRUE vertical, at most 4:1.
