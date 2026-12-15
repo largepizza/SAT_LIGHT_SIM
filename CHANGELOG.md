@@ -4,6 +4,12 @@
 
 ### Changed
 
+- **Photo mode: the Milky Way's diffuse light has its own colour again** (`issue_20261214_200333`). The unresolved
+  starlight was added to the scene in the wrong colour unit (the Sun's colour factor applied twice), so a colour
+  camera showed the band orange-brown at 2.2x its red-to-blue ratio; and each half-magnitude bin's light was taken at
+  its mean colour, which made it about 0.1 in B-V redder than its own stars. The band now has the colour of the same
+  stars drawn as points (B-V about 0.8, mildly warm), and the limit's reported sky background has the right colour.
+
 - **Fixed QA night cloud/rain horizon artifacts, orbital hurricane glow in Live View, and missing comets in Photo Mode.**
   - Fixed distant night cloud black caps and jagged horizon blotches (`issue_20261213_204920`) by switching
     `cityGlowFront` in `sat_sky.frag` from the 4-texel minimum distance (`tCloudFrontM`) to the smooth opacity-weighted
