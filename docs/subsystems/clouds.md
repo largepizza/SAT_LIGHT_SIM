@@ -3035,6 +3035,22 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
   engine-light and lightning passes in lightning.frag do).
 - `sat_sky.frag` upsamples the half-res clouds joint-bilaterally where a surface edge crosses the half-res
   grid (the ridge/cloud stair-steps).
+  **The square blocks along a far, flat night skyline in rain are the SPARSE march's, not this upsample**
+  (2026-12-14, wave 20261214 c02, issue_20261213_205219, diagnosis only). At the report's view (1.2 km, city at
+  ~40-60 km, rain; `clouds_v2.rate` sparse, `sparse_block_still` 3) texel-sized blocks of unhazed city stand on the
+  skyline and come and go from frame to frame: in 6 captures 4 frames apart, the shipped shader, the upsample with its
+  edge threshold fixed at 0.15, and the pre-2026-12-14 upsample all show them in most frames, and `sparse_when_still 0`
+  does not remove them; `full_rate_above_km 0` (every half-res pixel marched every frame) clears all 6. A single frame
+  per variant misleads here (one A/B read "the threshold fixes it", the repeat read the opposite). The next suspect is
+  cloud_v2_resolve.comp's per-pixel surface-class split (`cv2SameClass`, `kClsLogTol` 0.5, the own-class tent `clsT`)
+  on the sparse grid, where a skyline pixel's own-class fresh samples are few and far. Captures:
+  `harness_runs/c02/Lt` in the c02 worktree, sheet `qa/waves/20261214/evidence/c02/partA_temporal_blocks.png`.
+  **Dark caps on far night clouds (issue_20261213_204920) are not the upsample** (no variant of it changes them):
+  they are the city glow in front of the cloud (`cityGlowFront`) ramped in over 12-65 km of cloud distance at low
+  altitude, while the clear sky beside the cloud carries the whole path's glow. At the report's view the caps' clouds
+  sit at ~35 km (`debugview cloudairsplit`), where the ramp gives ~40% of the front glow: cap 38 / body 43-48 / sky 60+.
+  A ramp of 3-25 km lifts the cap to 52-54 (body 57) and roughly halves the moving-vs-settled distance, but makes
+  every night cloud near a city markedly hazier: left for the user's call, not shipped.
 - **Passes** (inside the `cloud_march` timestamp bucket, `recordCloudsV2`): `cloud_v2_march.comp`
   marches one pixel per 2x2 half-res block per frame; `cloud_v2_resolve.comp` reprojects history
   (exact: rotation about a known eye + the eye's ECEF delta), clamps, and blends at `look2.w` (0.1)
