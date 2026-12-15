@@ -181,6 +181,18 @@ convention; natural = `kSkyMagPristine` 22.0 mag/arcsec^2), so the sky is 22 - 2
   right only through the altitude term), clips everything brighter than a suburb, and smears every light over ~5 km;
   the sky pass's own rendered city glow (the orange in-scatter, `accumCity`) is a separate model and is not calibrated
   to this one.
+- **The rendered city glow has no lateral spread** (2026-12-14, wave 20261214 c02, issue_20261213_172511): each air
+  sample of `accumCity` (sat_sky.frag's loop, sky_ap.comp's volume, the same expression) is lit only by the night map
+  directly beneath it, read at mip 4 near the ground (~65 km texels at 34 N). Seen across a long horizontal path the
+  glow therefore follows the outline of the lit land in AZIMUTH: where a city belt ends along a line running away from
+  the eye, the glow ends in a near-vertical edge from the horizon up. At the report's shot 3 (38 km over Kagawa, looking
+  ENE at Kansai-Nagoya; the dark Kii peninsula and the Pacific begin at az ~89) the row y 572-583 reads 85 / 71 / 42 /
+  18 at x 1110 / 1170 / 1200 against a 250-px fade on the left; removing `accumCity` takes the patch and most of the
+  step away (24 -> 10 levels over 30 px), yawing the camera 15 deg moves the edge with the world (x 1185 -> ~1040), and
+  an offline integral of the same expression over the 8K map (`qa/waves/20261214/evidence/c02/partB_offline_glow.py`)
+  reproduces the edge column for column. Not the limb volume, its columns or its wrap. Real skyglow spreads past a
+  city's edge (Walker's law, ~d^-2.5); a lateral tail (e.g. part of the brightness from mip 6, ~260 km) would soften
+  the edge but rescales the glow everywhere, so it is not done here.
 - **What it replaced** (the reason the Milky Way vanished near any village): the dome sampled a 37-km blur of the map
   at six radii per sector with a weighted MAX, compressed d / (d + 0.08), x "Pollution gain" 25; the Milky Way and
   zodiacal light then log-mapped it from 1e-6 (`mwPollutionThresholdLo` 0) to 0.075 toward an artistic 13 mag/arcsec^2
