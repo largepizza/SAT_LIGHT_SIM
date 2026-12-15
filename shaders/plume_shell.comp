@@ -5,8 +5,8 @@
 // hands off smoothly from 3D Gaussians into two curved-Earth 2.5D tangent-plane maps (SatelliteSimPlumeShell.cpp):
 //   - Band 0: mesospheric stratified sheets (45-118 km), smooth organic 3D Earth-fixed billows/wisps;
 //   - Band 1: upper mesosphere / thermosphere dispersed vacuum bells (90-240 km), soft gossamer veil.
-// Each ray splits cleanly at its Earth-tangent point so altitude h(t) is strictly monotonic on every sub-segment,
-// uses exact vertical erf integration without camera-snapped hE jumps, and samples 3D Earth-fixed ECEF cloud structure
+// Each ray marches a fixed step grid that does not move with the Earth-tangent point, integrates each step's
+// share of the sheet with an erf of the height above the sheet (map linear between step ends) without camera-snapped hE jumps, and samples 3D Earth-fixed ECEF cloud structure
 // at near-isotropic 3D scale (no horizontal "layer cake" noise slicing, spatially invariant under camera movement).
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
@@ -188,29 +188,25 @@ vec3 plumeSunTrans(vec3 P)
 
 // March one ray segment [ta, tb] through band b with a FIXED step count (never ceil(segLen/stepRef), which made
 // step-count bands) and erf vertical integration (no stipple, no layer-cake rings). The step grid is uniform on
-// [ta, tb] and does not depend on the Earth-tangent point tc: the step holding tc is cut in two there, so h(t) is
-// monotonic on every piece the erf share sees (2026-12-14, issue_20261213_123117 / issue_20261214_195320: the old
-// split re-rounded the two halves' step counts, so the whole grid jumped along contours of tc -> straight-edged
-// polygons). The map is read at the piece ENDS (each end shared with the next piece) and taken at the piece's point
+// [ta, tb] and does not depend on the Earth-tangent point (2026-12-14, issue_20261213_123117 / issue_20261214_195320:
+// the old split there re-rounded two sub-grids' step counts, so the whole grid jumped along contours of the tangent
+// distance; cutting the step that holds it instead drew a bright line at the eye's horizontal row from inside band 1,
+// so the step holding it keeps its slight dip, which the linear-d share below ignores). The map is read at the piece ENDS (each end shared with the next piece) and taken at the piece's point
 // nearest the sheet's mid height, interpolated between the ends; the Sun and the structure are evaluated there too.
 // A read at the midpoint sat up to half a step (~75 km) off the crossing and jumped by a whole step each time a step
 // boundary passed the sheet's height -> regular horizontal bands; a midpoint gate (tau <= 1e-6) cut hard edges.
-void marchMonotonicSeg(int b, float ta, float tb, float tc, int nSteps,
+void marchMonotonicSeg(int b, float ta, float tb, int nSteps,
                        inout vec3 Lo, inout vec3 To, inout float tauAcc)
 {
     float segLen = tb - ta;
     if (segLen <= 1.0)
         return;
     float dt = segLen / float(nSteps);
-    bool  cut = tc > ta + 1.0 && tc < tb - 1.0;
     float sa = ta;
     vec4  layE = bandAt(b, gObs + gDir * ta);
     float hE   = length(gObs + gDir * ta) - R_EARTH;
-    int   k = 1;
-    for (int it = 0; it <= nSteps; ++it) {
-        if (k > nSteps) break;
+    for (int k = 1; k <= nSteps; ++k) {
         float sb = ta + dt * float(k);
-        if (cut && tc < sb) { sb = tc; cut = false; } else { ++k; }
         float ds = sb - sa;
         float s0 = sa;
         vec4  la = layE;
@@ -378,9 +374,9 @@ void marchBand(int b, float tEnd, float tCloudSplit, float tc, bool doBack,
     for (int si = 0; si < nSeg; ++si) {
         float segA = s0[si], segB = s1[si];
         if (segA < tCloudSplit)
-            marchMonotonicSeg(b, segA, min(segB, tCloudSplit), tc, nS, Lf, Tf, tauAcc);
+            marchMonotonicSeg(b, segA, min(segB, tCloudSplit), nS, Lf, Tf, tauAcc);
         if (doBack && segB > tCloudSplit)
-            marchMonotonicSeg(b, max(segA, tCloudSplit), segB, tc, nS, Lb, Tb, tauAcc);
+            marchMonotonicSeg(b, max(segA, tCloudSplit), segB, nS, Lb, Tb, tauAcc);
     }
 }
 

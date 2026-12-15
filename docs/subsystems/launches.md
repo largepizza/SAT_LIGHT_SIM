@@ -795,6 +795,22 @@ launches follow per-program cadences (no real manifest).
     Mie phase / mean colour (plume_mie.glsl), the stack's multiple scattering (dustCloudsCS's msI), nightBoost and
     kVacNightBoost (relaxed to 1.35x as a bell ages). Horizon cutoff is altitude-independent (`cosMin = 0.25`) so
     climbing never resizes the map footprint. Clouds are ordered by an analytic 16-km sphere, never targetA.a.
+  - Step integration (2026-12-14, issue_20261213_123117 / issue_20261214_195320, wave 20261214 c01): each step reads
+    the map at its two ENDS (each end shared with the next step) and takes it as linear along the step, so the height
+    above the sheet's middle, d = h - zM, is linear too: the column share is an erf of d and its centroid u is closed
+    form; tau, the shadow, the Sun's transmittance, the near-lens fade and the structure are evaluated at that
+    centroid. The step grid is uniform on the segment and does not move with the Earth-tangent point (the old split
+    there re-rounded two sub-grids' step counts; cutting the step that holds it instead drew a thin bright line at the
+    eye's horizontal row from inside band 1, so that step keeps its slight dip, which the linear-d share ignores). Why: a midpoint read sits up to half a step (~75 km) off where a
+    2-4 km sheet is crossed, and slid a whole step each time a step boundary passed the sheet's height: regular
+    horizontal bands, 14-22 px apart, in grazing views from 90-130 km. Band-profile std (blue, less a 31-px running
+    mean, settled replays at 1920x1009) 4.2 -> 1.4 (123117), 4.4 -> 1.9 (195320 shot 1), 5.5 -> 3.4 (shot 2); the
+    256-step reference gives 1.4 / 2.1 / 3.4. Plume-area luminance stays within 5 % of the reference. Cost +0.05-0.14
+    ms of `plume_shell` (0.60-1.00 ms base, RTX 3070 Ti).
+  - Known, open (same date): with the eye INSIDE band 1 (92-240 km) its 14 steps leave faint straight-edged shading
+    (there before this change too; 195320 shot 1, the upper plume). Band 1 at 28 steps clears it but costs +0.5-0.7 ms. A
+    measurement trap: the first capture after `report load` at 123117 is not settled (plume-area luminance 31-38 vs
+    57.7 settled); compare only captures after a first one.
   - The 3D side: rims fade over 45-120 s of age (young bells keep them); with the shell on no flattening at all, with
     it off (`launches.plume_shell` false, the A/B) the flattening is along the parcel's TRUE vertical, at most 4:1.
   - Cost (qa-c04-final, 1920x1009, RTX 3070 Ti): plume_shell pass 0.32-0.81 ms (`clouds_v2.pass_ms.plume_shell`), GPU
