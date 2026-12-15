@@ -19,11 +19,11 @@
   moved every frame, so the city's top rows no longer flip between hazed and unhazed blocks.
 
 - **Fixed QA night cloud/rain horizon artifacts, orbital hurricane glow in Live View, and missing comets in Photo Mode.**
-  - Fixed distant night cloud black caps and jagged horizon blotches (`issue_20261213_204920`) by switching
+  - Removed the black blotches on distant night clouds (`issue_20261213_204920`; fainter grey caps remain) by switching
     `cityGlowFront` in `sat_sky.frag` from the 4-texel minimum distance (`tCloudFrontM`) to the smooth opacity-weighted
-    cloud distance (`tAirFrontM`) with a low-altitude `12–65 km` ramp, and fixed pixelated rain/city skyline blocks
-    (`issue_20261213_205219`) by matching `sat_sky.frag`'s joint-bilateral sky depth to the cloud-shell exit distance
-    (`cv2LogSurf`).
+    cloud distance (`tAirFrontM`) with a low-altitude `12–65 km` ramp, and matched `sat_sky.frag`'s joint-bilateral sky
+    depth to the cloud-shell exit distance (`cv2LogSurf`). The skyline blocks in rain (`issue_20261213_205219`) had
+    another cause: see the resolve entry above.
   - Added physical **comets** (heads, analytic comae, and 3D dust/ion tails with synchronic bands via `comet_composite.frag`
     physical-`u` mode + `CometSource`) to both **HQ Photo Mode** and **Live View** (`issue_20261213_231603`), plus live
     **planets** and EMA-damped Live View auto-exposure to eliminate exposure jitter.
