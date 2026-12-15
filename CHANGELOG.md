@@ -6,7 +6,8 @@
 
 - **No more horizontal bands in high rocket plumes seen from 90-130 km** (`issue_20261213_123117`,
   `issue_20261214_195320`): the dispersed plume shell now integrates each march step against the map where the ray
-  actually crosses the sheet, instead of at the step's midpoint, so the regular stripes are gone.
+  actually crosses the sheet, instead of at the step's midpoint, so the regular stripes are gone; seen from 90-240 km
+  the upper plume no longer shows dark straight-edged patches or vertical seams (the pass costs ~1 ms more).
 - **Fixed QA night cloud/rain horizon artifacts, orbital hurricane glow in Live View, and missing comets in Photo Mode.**
   - Fixed distant night cloud black caps and jagged horizon blotches (`issue_20261213_204920`) by switching
     `cityGlowFront` in `sat_sky.frag` from the 4-texel minimum distance (`tCloudFrontM`) to the smooth opacity-weighted
