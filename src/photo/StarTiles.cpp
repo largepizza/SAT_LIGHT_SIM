@@ -687,6 +687,11 @@ double StarFill::colMean(uint32_t tile, int bin) const
     return colMean_[static_cast<size_t>(tile) * bins_ + bin] * 0.02 - 0.5;
 }
 
+double StarFill::colSigma(uint32_t tile, int bin) const
+{
+    return colSigma_[static_cast<size_t>(tile) * bins_ + bin] * 0.01;
+}
+
 // A per-tile quantity as a field over the sky: density()'s construction on floats (nodes = the mean of the 3 or 4
 // tiles at a corner, never over 1.8 x the least of them; a bump or a dip that vanishes on the border makes the
 // tile's integral its own value). Continuous across every border, >= 0 for values >= 0.
