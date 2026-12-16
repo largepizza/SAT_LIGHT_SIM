@@ -4140,6 +4140,46 @@ float skyBgMagAdd(float bgMag, float ratio) {
 }
 #endif
 
+#ifdef SKY_SENSOR
+// Live View (flag 64): how the eye's light on a cloud at p divides (2026-12-16, issue_20261215_203855 shot 4). The cloud
+// targets hold ONE colour in the eye's gains: the day's light (the Sun / sky table: physical x 4), the Moon's (x
+// cloud.moonGain, ~5000 x physical) and the night sky's (terrainErosion.z, ~3e5 x) summed, and their conversions to u
+// differ by 1e3 to 1e5. So the sum is converted by the SHARES, from the numbers the march lights a sample by
+// (cloud_v2_march.comp), all in the eye's gains:
+//   E_day  = the sky's light on the cloud: 0.5 x cv2.amb.y x the upper hemisphere's radiance from the sky table at the
+//            point's height and Sun elevation (cv2GroundSkyAt, its cosine-weighted twin) x kSky. kSky is the cloud's
+//            sky light over that cosine-weighted mean (the lower hemisphere, and the horizon's glow, which the cosine
+//            weighs down and which holds most of the light in deep twilight): 1.3 to Sun -6 deg, 2.6 from -10 deg,
+//            fitted to exposures (photo-mode.md "Live View's cloud conversion by shares").
+//            The direct Sun needs no term: where it reaches a cloud the sky's light alone is ~100 x the night's.
+//   E_moon = cloud.moonGain x cv2.misc.y x the Moon's brightness x the march's nightK ramp x (kKey, 1.5, for the phase
+//            and the cloud's own shadow on the lit side, + its sky share 0.03 mu); the aurora's light from above with it.
+//   E_sky  = cloud.moonGain x cv2.misc.y x 0.2 x terrainErosion.z, the moonless night sky.
+// Returns x = the DAY share E_day / (E_day + E_moon + E_sky), y = the night sky's share, z = the night light's
+// conversion over the Moon's (kSensorMoonFlux / cloud.moonGain): the Moon's and the aurora's light at 1, the night
+// sky's at 0.003 / terrainErosion.z (the physical render's "Night sky light" over the eye's; 0.015 at the default).
+// Limits: one colour per ray, so a cloud's Moon-lit and shaded sides share one split; the city's light on a cloud
+// takes the night conversion; cv2.amb.x = 0 (the old sky-light model) is read as the table's too.
+vec3 liveCloudShares(vec3 p, vec3 sunDir)
+{
+    const float kKey = 1.5;
+    const vec3  kLum = vec3(0.2126, 0.7152, 0.0722);
+    vec3  up     = normalize(p);
+    float sunUp  = dot(up, sunDir);
+    float kSky   = mix(1.3, 2.6, smoothstep(-0.105, -0.174, sunUp));
+    float dayE   = 0.5 * kSky * ((cv2.amb.x > 0.5) ? cv2.amb.y : 1.0)
+                 * dot(cv2GroundSkyAt(sunUp, max(length(p) - R_EARTH, 0.0)), kLum);
+    float nightK = 1.0 - min(clamp((sunUp + 0.2) / 0.5, 0.0, 1.0) * 3.0, 1.0);
+    float moonUp = dot(up, normalize(moonDirENU.xyz));
+    float nG     = cloud.moonGain * cv2.misc.y;
+    float moonE  = nG * (moonDirENU.w * nightK * (kKey * smoothstep(-0.05, 0.1, moonUp) + 0.03 * max(moonUp, 0.0))
+                         + 0.2 * dot(cloud.auroraLight.rgb, kLum));
+    float skyE   = nG * 0.2 * cloud.terrainErosion.z;
+    float allE   = max(dayE + moonE + skyE, 1e-20);
+    return vec3(dayE / allE, skyE / allE, (moonE + nG * 0.2 * 0.003) / max(moonE + skyE, 1e-20));
+}
+#endif
+
 void main() {
     // Runtime-tunable scattering strength — shadows the physical base constants (common.glsl)
     // with the user-facing "Rayleigh gain"/"Mie/haze gain" sliders, visible to every use of
@@ -4920,10 +4960,30 @@ void main() {
         float cloudSunUp = dot(upCl, sunDir);
         float rCl        = max(length(pCl), R_EARTH);
         float horizCl    = -sqrt(max(1.0 - (R_EARTH / rCl) * (R_EARTH / rCl), 0.0));
-        float liveDayK   = noWeather ? 0.0 : smoothstep(horizCl - 0.08, horizCl + 0.02, cloudSunUp);
+        // The day conversion's weight is the share of the eye's cloud light at the point that is day light, and the
+        // night conversion the Moon's and the night sky's by their shares (liveCloudShares, 2026-12-16,
+        // issue_20261215_203855 shot 4). The weight was a fixed ramp in the Sun's elevation (4.6 deg under the point's
+        // horizon to 1.1 above): with the Sun 3.4 deg down the low clouds over the Amazon took 0.1 of the day factor
+        // though all of their eye light was still the sky table's, and Live View drew them 2.6 EV under the exposure,
+        // 2.1 EV more than the water under them and darker than it (2.9-3.2 EV more at Sun -4 to -6 deg).
+        // A ray that does not end in cloud also holds what glows BEHIND the cloud at the eye's night gains, the red
+        // airglow band and the aurora, which keep the night conversion: with the Sun under the point's horizon the
+        // day share goes to the cloud's part of the ray, opq / (opq + (1 - opq) kBehind x the night sky's share), opq
+        // the targets' opacity and kBehind, 0.5, the band's radiance over a cloud's under the same night sky (measured
+        // 0.2-0.4 at Sun -12 deg). Clear sky keeps the night conversion whole: with the share alone the band was a
+        // pink veil over the sky in a 30-s twilight exposure (+8.7 of 255 in red at Sun -12 deg, now +1.8).
+        vec3  liveSh     = liveCloudShares(pCl, sunDir);
+        float liveDayK   = liveSh.x;
+        {
+            const float kBehind = 0.5;
+            float opqCl = clamp(1.0 - dot(cloudB.rgb, vec3(1.0 / 3.0)), 0.0, 1.0);
+            float ownK  = opqCl / max(opqCl + (1.0 - opqCl) * kBehind * liveSh.y, 1e-6);
+            liveDayK *= mix(ownK, 1.0, smoothstep(horizCl - 0.004, horizCl + 0.004, cloudSunUp));
+        }
+        if (noWeather) liveDayK = 0.0;
         float moonUpCl   = dot(upCl, normalize(moonDirENU.xyz));
         float moonLitCl  = smoothstep(-0.05, 0.1, moonUpCl) * moonDirENU.w;
-        float eyeNightK  = mix(0.015, 1.0, clamp(moonLitCl * 4.0, 0.0, 1.0));
+        float eyeNightK  = liveSh.z;
         float liveCloudScale = mix((kSensorMoonFlux / max(cloud.moonGain, 0.005)) * eyeNightK, 0.25, liveDayK);
         // The Reflect-Orbital beams' light in the cloud targets (2026-12-16, issue_20261215_194909): the shafts and the
         // beam-lit cloud are the eye's display light, physical x the site's display scale K x "Beam light on cloud"
@@ -8005,13 +8065,8 @@ void main() {
                     // liveCloudScale), at the reflected cloud's point: where the mirrored ray leaves the 6-km shell.
                     if (gSensorLive) {
                         vec3  pR   = hitPt + reflDir * clamp(raySphere(hitPt, reflDir, R_EARTH + 6000.0).y, 0.0, 150000.0);
-                        vec3  upR  = normalize(pR);
-                        float rR   = max(length(pR), R_EARTH);
-                        float hzR  = -sqrt(max(1.0 - (R_EARTH / rR) * (R_EARTH / rR), 0.0));
-                        float dayR = smoothstep(hzR - 0.08, hzR + 0.02, dot(upR, sunDir));
-                        float mnR  = smoothstep(-0.05, 0.1, dot(upR, normalize(moonDirENU.xyz))) * moonDirENU.w;
-                        sr.rgb *= mix((kSensorMoonFlux / max(cloud.moonGain, 0.005)) * mix(0.015, 1.0, clamp(mnR * 4.0, 0.0, 1.0)),
-                                      0.25, dayR);
+                        vec3  shR  = liveCloudShares(pR, sunDir);   // (the day share and the night light's conversion, as cloudA's)
+                        sr.rgb *= mix((kSensorMoonFlux / max(cloud.moonGain, 0.005)) * shR.z, 0.25, shR.x);
                     }
 #endif
                     reflColor     = clearRefl * sr.a + max(sr.rgb, vec3(0.0));

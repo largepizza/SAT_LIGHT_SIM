@@ -4,6 +4,10 @@
 
 ### Changed
 
+- **Live View shows twilight clouds as bright as the photo will** (`issue_20261215_203855`): with the Sun a few
+  degrees down, the viewfinder drew low clouds up to 3 EV too dark, darker than the water under them, while the eye
+  view and the finished exposure had them bright. They now follow the exposure within 0.4 EV from sunset to the end
+  of nautical twilight, with or without the Moon, and from orbit over the terminator.
 - **The night sky has a sky in it** (`issue_20261215_203134`): at a dark site the eye view's sky was the same
   near-black as the ground (5,5,7 of 255), so clouds had nothing to stand against, and raising the exposure turned it
   olive green. The natural sky's own light (airglow, starlight, zodiacal light) is now drawn as a neutral veil behind
