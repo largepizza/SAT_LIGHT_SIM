@@ -585,8 +585,8 @@ load, after the colour and before the mip chain.
   core (38,34,32) -> (40,36,34), R : G : B 1.104 : 1 : 0.932 -> 1.102 : 1 : 0.927, the band 2.11 -> 2.32 x over the
   sky (the approved look is 2.1, the bound +-20 %); the frame's mean luminance 20.91 -> 22.06. The medians of the
   frame's centre: Scutum (26,23,23) -> (30,27,26), Cygnus (26,23,24) -> (30,27,27), Norma (35,30,28) -> (37,33,30),
-  Carina (33,31,32) -> (40,37,36), Crux (33,30,31) -> (39,35,34): 2 to 7 levels where the band was a trace over
-  the veil. From 400 km with the band in the frame the mean goes 6.93 -> 10.38 (no veil up there: the band is all
+  and from the build before to both, Carina (33,31,32) -> (40,37,36), Crux (33,30,31) -> (39,35,34): 2 to 7 levels
+  where the band was a trace over the veil. From 400 km with the band in the frame the mean goes 6.93 -> 10.38 (no veil up there: the band is all
   there is).
 - **What does not move** (before -> both, mean absolute difference in levels of 255, each at two launches' noise):
   day 0.04, Sun -6 deg 0.005, the moonlit scene 0.15, the city 0.03, the reflector site 0.03, the ground from
