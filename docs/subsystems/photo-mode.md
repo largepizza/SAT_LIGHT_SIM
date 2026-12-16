@@ -1482,7 +1482,13 @@ re-measure a finished run; `--json` writes the rows. The script pins Tucson (lat
 
 - The compute path has run only forced, on a device that can blend (the same objects a device without blending
   gets, but not that device's driver), and without the validation layers.
-- No refraction or aberration for sensor sources; planets are points; the Sun and the Moon are not drawn as sources.
+- No refraction or aberration for sensor sources; planets are points. The Sun and the Moon are not point sources
+  either: both are discs in the scene render (`sat_sky.frag -DSKY_SENSOR`), so Live View, an exposure with the scene
+  in it and the meter's render all show them, and `scene=0`, `bg=0` or a set sky show neither. The Sun: a
+  limb-darkened disc in u at its true size, hidden by the Earth, terrain, the Moon and thick cloud, plus the
+  instrument's flare added per view ("The Sun in a frame"). The Moon: the eye's disc (phase, eclipse, earthshine) as
+  radiance, 0.122 u at full ("The Moon's disc is radiance", in the extended scene's notes); it rides with the ground
+  in a two-part exposure and has no alpha of its own (a star behind it is drawn).
 - Sky colour, clouds, terrain, the Milky Way, terrain and cloud in front of point sources: the rendered scene
   ("The scene in an exposure").
 - No noise, full well, ADU, Bayer, FITS, WCS, stacking: phase 3. No pupil PSF, vignetting, distortion: phase 4.
