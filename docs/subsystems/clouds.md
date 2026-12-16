@@ -3136,6 +3136,82 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
     forward-peak term's variance in the march is the real fix and is not done. Trap: an HQ photo taken right after a
     `shaders reload` comes out smoother and 12% brighter (one capture; cause not established, the Sun volume refills
     after a reload): do not use one as the converged reference.
+- **The forward peak along the Sun's line (2026-12-16, issue_20261215_192512 "Horizon crispness sunset", cluster d02;
+  `cloud_v2_march.comp` "THE FORWARD PEAK ALONG THE SUN'S LINE", `CV2_FWD_LINE` / `CV2_FWD_LONE` / `CV2_FWD_RISE`,
+  `kCv2FwdCos`, `kCv2FwdPix`, `gFwE` / `gFwO`, `cv2MicroOrdersQ`).** What was left of the red-orange stipple on backlit
+  cloud near a low Sun (the note above, "Open").
+  - **Cause, established on the replay** (one live app, variant SPVs, `harness_live/run_20261216_114749`; shot 3, the
+    report's settings: field 1.23 deg, the Sun 1.2-1.5 deg from the stippled cloud, cloud 300+ km away, light march
+    6 x 167 m, point footprint). There a pixel is ~6 m of cloud and a view step ~3.6 km (`step_max_m` and the 1.2%
+    growth), so ONE jittered point of the step decides what the pixel takes, and the droplet phase is 400-1300 (8 P
+    of the Mie table, 4-30 um) against 1-8 away from the Sun. The bright samples are steps the march counts as opaque
+    (`sigma x step` > 1: capping those alone gives all of the cap's effect) whose light reads happen to be clear: the
+    sunward skin of a lump, wherever the stride's jitter put it. It is the VIEW step's position, not the light march:
+    freezing the light jitter changes nothing (high-pass sd 3.40 -> 3.40), freezing the view jitter turns the grain
+    into a fixed pattern (6.5, of which 1.2 still moves). It is the single scattering of light-marched samples (cap
+    20 on them alone: 2.56), not the faint samples (3.37) or the low orders (3.34). The Sun's disc over the phase
+    (3 taps across 0.38 deg) changes nothing (3.48): the peak is ~2 deg wide.
+  - **Why longer accumulation never helped**: the still view's deposit limit (`CV2_STILL_FIREFLY`, above) lets a
+    sample count for 1 + 0.3 / w times the history, which is a jump of +30% of the pixel at any weight. The stipple
+    is the shot noise of those jumps (a few visits in a hundred), the same 4 s and 8 s after a reload (3.40 / 3.36),
+    and the region's brightness is their rate x 30%, not the samples' energy: a cap on the phase at 200 costs 4% of
+    the mean, at 20 15%.
+  - **What the march does now.** Within 5 deg of the Sun (`kCv2FwdCos`; Sun as key, droplet phase on) a light read
+    lies along the Sun's line, which is the view ray's to within `s sin(angle)`: a read within `kCv2FwdPix` (4)
+    pixels of the ray is another position of the same view step, with its own extinction for the step's opacity and
+    the reads beyond it for its shadow. No field read is added. The sample's single scattering and low orders
+    (Poisson weights of the optical depth, `cv2MicroOrdersQ`) are the mean over the sample and those positions, so a
+    lit skin is met several times as often at that fraction of the weight. Each position counts for at most
+    `CV2_FWD_LONE` (20: the phase ~5 deg out, where the cone ends) x (1 + `CV2_FWD_RISE` (8) x the share of the
+    positions that are lit): one lit position among dark ones is the firefly; a veil lit at every position keeps up
+    to 180. Positions that would run no light march of their own (thin ice, faint, rain under a base) count as dark:
+    such samples are lit at their own weight. With no read within the pixels (the first read, 167 m at the default
+    light march, is 4 pixels off the ray: cloud nearer than ~4 km at 5 deg in a 50-deg field), past the cone, by the
+    Moon or without the droplet phase the sample is computed as before, operation for operation. A wide field that
+    looks INTO a low Sun does use the positions for its distant cloud (a pixel is `t x pixAng x motion.w`: 90 m at
+    100 km in a 50-deg field, so all six reads are within 4 pixels at 3 deg).
+  - **Measured** (RTX 3070 Ti, 1920x1009, time paused, 4 s after `shaders reload`, base = photo_mode f218a4b3 and
+    fix interleaved in one app, `harness_live/run_20261216_123057`; `qa/waves/20261216/evidence/d02/metric2.py`:
+    c07's high-pass sd, and its split into what two captures 4 s apart share and what they do not). Shot 3:
+    high-pass sd **3.44 -> 2.65** (3.44 / 3.45 / 3.42 -> 2.64 / 2.66 / 2.67 over three loads), the part that
+    changes between captures **2.53 -> 1.54**, the shared part 2.2 -> 2.1; region mean 92.5 -> 96.1 levels (+3.9%),
+    the bright band 241.6 -> 230.0 (-4.8%). Shot 2: 6.17 / 6.29 -> 6.28 / 6.22 (that region is the scene's own
+    detail, shared part 5.6-5.9), changing part 2.75 -> 2.07, the band's own high-pass sd 8.26 -> 6.55, region mean
+    +4.0%, band -4.1%. HQ photo at shot 3 (2x, 48 frames, box-scaled to the window): 4.39 -> 3.48, mean 81.0 -> 86.0
+    (the photo and the window differ less: -12% -> -10%). Away from the Sun (the user's settings; mean |diff| fix
+    vs base against base vs base): day cumulus 0.050 / 0.038, sunset 137 deg from the Sun 0.073 / 0.134, moonlit
+    night 0.040 / 0.041 and a Moonless one 0.031 / 0.022 with the city lights' pixels left out (their sprites shift
+    by a sub-pixel between any two captures). Cost, cloud bucket: shot 3 9.59 -> 9.75 ms (+0.16; 5 interleaved reps,
+    base within 0.03, fix 9.67-9.91); a day view 10.36 -> 10.65 over 3 reps on the user's settings, where the bucket
+    sits at 10.1 or 10.9 from one rep to the next with either shader (the two pairs in the same state: +0.00,
+    +0.03), and 8.08 -> 8.22 over 4 on the report's (medians 8.22 -> 8.21). 255 registers before and after.
+    The figures above are `shader_variant.py` SPVs, which skip the build's `spirv-opt` pass. The SPVs the build
+    ships (the same flags by hand; sha1 equal to the build's old and new `cloud_v2_march.comp.spv`), interleaved in
+    `harness_live/run_20261216_124442`: shot 3 3.43 / 3.47 / 3.45 -> 2.63 / 2.64 / 2.64, changing part 1.54, region
+    mean 92.6 -> 96.1, band 241.7 -> 229.9; cloud bucket 9.57 / 9.56 / 9.58 -> 9.54 / 9.58 / 9.57 ms (+0.00; the
+    app's first rep left out), 255 registers. The report's wide shots into the Sun, one capture each on the shipped
+    SPVs, no base-vs-base floor: shot 4 (50-deg field, Sun 3.3 deg below centre) every 20-row band's mean within
+    0.15%, high-pass sd over the horizon rows 4.48 -> 4.49, the differences are on the horizon silhouette (0.14% of
+    pixels over 8 levels); shot 1 (96 deg) band means within 0.3%, 5.39 -> 5.41, but its two captures differ by
+    ~10 px of pose (taken after different views), so it is not a pair.
+  - **The 2.0 target is below the scene's own detail.** Six captures of the base (c07's run) put the part of the
+    metric that every capture shares at 2.1 levels; with the forward peak capped at 20 everywhere, 15% darker, the
+    whole metric is 2.00. At the approved brightness nothing in the march gets under ~2.3.
+  - **Tried and dropped** (shot 3: high-pass sd / region mean / band mean; base 3.40 / 92.6 / 241.7): a cap on the
+    phase, 200: 3.11 / 88.9, 60: 2.50 / 83.8 / 225, 20: 2.00 / 79.1 / 204; a cap on phase x transmittance, 20:
+    1.97 / 77.6 / 210, 8: 1.62 / 74.3 / 189 (no better a trade than the phase's: the bright band is steady light
+    above the cap); a cap at 8.7 x the sample's diffuse light: 2.14 / 78.7 / 195; the peak times the step's own
+    slab transmission (the consistent single scattering of an opaque step): 2.21 / 80.9 / 221; the mean over
+    positions with no limit: 3.09 / 113.9 / 236 (more, smaller jumps pass the still limit: brighter), with weights
+    by the cloud found behind the sample: 3.52 / 122.7, with each read's own step added to its shadow: 2.84 / 100.6;
+    with a cap of 20 on the mean: 2.51 / 97.4 / 207 (the band); the brightest position limited to 20 + 3 x the
+    others' mean: 2.80 / 95.6 / 236; a limit rising with the square of the lit share: 2.85 / 99.5 / 235; rise 30
+    instead of 8: 2.91 / 105.0 / 235.
+  - **Open.** What is left at shot 3 is the same one-point-per-step sampling acting on the diffuse light (changing
+    part ~1.2-1.3 with the peak capped away) and the scene's detail. The band reads ~5% less bright (its phase is
+    limited at 180). The still view's deposit limit is why no amount of accumulation converges on such a pixel: a
+    limit that shrank with the pixel's age would, and is the resolve's to try. Not measured: motion, and a
+    base-vs-base floor for the wide views into the Sun.
 - **Lightning as LIGHT (2026-11-21, issue_20261121_163317; `include/flash_volume.glsl`, `cloud_v2_flashvol.comp`,
   `lightning.frag` boltLightAt, `SatelliteSim::boltLightAssign`).** A flash lights the cloud through the cloud around
   it, by the formula the march gives a cloud sample under a reflector beam (`beamFinish`): E (ph e^-od + ms D), with E the
