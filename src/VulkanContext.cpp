@@ -1,5 +1,6 @@
 #include "VulkanContext.h"
 #include "BcTexFormat.h"
+#include "FrameProfile.h"
 #include "Log.h"
 #include "Paths.h"
 
@@ -1885,6 +1886,7 @@ void VulkanContext::ensureRing(uint32_t slot, VkDeviceSize bytes)
     if (r.cap >= bytes && r.buf)
         return;
     // The slot's last frame has finished (beginFrameSlot waited for it), so its ring can be replaced now.
+    FPROF_SCOPE("uploads.ring");
     if (r.buf)
     {
         vmaUnmapMem(device, r.mem);
