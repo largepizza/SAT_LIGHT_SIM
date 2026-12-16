@@ -7,13 +7,16 @@
 //   2. recordPhotoLive (in recordPrePass, right after recordPhotoScene):
 //        a) sat_sky_sensor.frag (reused SKY_SENSOR pipeline, flag 64 = liveEye) -> liveSceneImg (<=960 px long side,
 //           RGBA32F, radiance in u, .a = surface distance or -cloudTransmittance).
-//        b) liveRp into liveImg (<=960 px long side, RGBA32F, electrons/targetPx):
+//        b) liveRp into liveImg (<=960 px long side, RGBA32F, electrons/targetPx): the scene
 //             - sensor_live_bg.frag (scene u * ePerU * cos^3 + darkE)
 //             - sensor_sun_flare.vert + .frag (the Sun's flare for the instrument in use, additive: the disc's light
 //               measured from liveSceneImg, the model of include/sensor_sun_flare.glsl; SatelliteSimPhotoSunFlare.cpp)
+//        c) Blit liveImg -> 32x24 liveMeterImg -> copy to per-slot host-mapped liveMeterBuf (12 KB, zero stall).
+//           The meter reads the scene BEFORE the points are drawn, as the exposure meter's render holds none
+//           (photo-mode.md "The light meter", "Out"; issue_20261215_194909).
+//        d) livePointRp into liveImg again (loaded, additive): the points
 //             - sensor_live_star.vert + sensor_live_point.frag (~100k HYG stars, additive swept Gaussian)
 //             - sensor_live_sat.vert  + sensor_live_point.frag (indirect visible satellites, additive swept Gaussian)
-//        c) Blit liveImg -> 32x24 liveMeterImg -> copy to per-slot host-mapped liveMeterBuf (12 KB, zero stall).
 //   3. photoLivePoll (per frame, outside command recording): reads the finished slot's 32x24 floats, feeds
 //      satphoto::meter() via meterFeedLive(), and when Auto Exposure (A) is ON runs a smooth Aperture/ISO/fast-shutter
 //      live program line so night skies + satellites expose crisply at 30-60 fps and daylight stops down cleanly.
@@ -152,6 +155,7 @@ struct SatelliteSim::PhotoState::Live
     // Images & render passes
     VkRenderPass sceneRp = VK_NULL_HANDLE;
     VkRenderPass liveRp = VK_NULL_HANDLE;
+    VkRenderPass livePointRp = VK_NULL_HANDLE; // the points over the metered scene: liveImg loaded (compatible with liveRp: liveFb, the pipelines)
     VkImage sceneImg = VK_NULL_HANDLE;
     VmaAllocation sceneMem = VK_NULL_HANDLE;
     VkImageView sceneView = VK_NULL_HANDLE;
@@ -341,7 +345,8 @@ struct SatelliteSim::PhotoState::Live
         }
         if (sceneRp) vkDestroyRenderPass(dev, sceneRp, nullptr);
         if (liveRp) vkDestroyRenderPass(dev, liveRp, nullptr);
-        sceneRp = liveRp = VK_NULL_HANDLE;
+        if (livePointRp) vkDestroyRenderPass(dev, livePointRp, nullptr);
+        sceneRp = liveRp = livePointRp = VK_NULL_HANDLE;
         init = false;
         haveMeter = false;
         haveOrbitPc = false;
@@ -383,7 +388,11 @@ struct SatelliteSim::PhotoState::Live
         sceneRp = makeRp(VK_ATTACHMENT_LOAD_OP_CLEAR, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                          VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
         liveRp = makeRp(VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-        if (!sceneRp || !liveRp)
+        // livePointRp keeps what liveRp drew (the meter's blit sits between the two) and, like sceneRp, stays in the
+        // attachment layout at both ends: liveRecord's own barriers move liveImg in and out.
+        livePointRp = makeRp(VK_ATTACHMENT_LOAD_OP_LOAD, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                             VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        if (!sceneRp || !liveRp || !livePointRp)
         {
             destroyAll(dev);
             return false;
@@ -1017,7 +1026,7 @@ void SatelliteSim::PhotoState::liveRecord(SatelliteSim &sim, VkCommandBuffer cmd
     ubo.starScale = glm::vec4(sK, sK, sK, (float)nb);
     std::memcpy(L.uboMap[slot], &ubo, sizeof(ubo));
 
-    // ── Pass 2: liveImg (background u -> e-, + additive stars, + additive GPU satellites) ──
+    // ── Pass 2: liveImg, the scene (background u -> e-, + the Sun's flare). The points follow the meter's blit (pass 4). ──
     {
         VkRenderPassBeginInfo rbi{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
         rbi.renderPass = L.liveRp;
@@ -1065,29 +1074,15 @@ void SatelliteSim::PhotoState::liveRecord(SatelliteSim &sim, VkCommandBuffer cmd
                 vkCmdDraw(cmd, 3, 1, 0, 0);
             }
         }
-
-        // 2b. Bright catalog stars + trailing dynamic planets & comet heads (GPU instanced swept Gaussian)
-        if (L.starBuf && ((wantStars && L.starCount > 0) || L.dynCount > 0))
-        {
-            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, L.starPipe);
-            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, L.starLayout, 0, 1, &L.starDescSet[slot], 0, nullptr);
-            if (wantStars && L.starCount > 0)
-                vkCmdDraw(cmd, 6, L.starCount + L.dynCount, 0, 0);
-            else if (L.dynCount > 0)
-                vkCmdDraw(cmd, 6, L.dynCount, 0, L.starCount);
-        }
-
-        // 2c. Visible satellites (GPU indirect swept Gaussian streaks)
-        if (wantSats && L.satSnapValid && L.satSnapBound && L.satIndirectInit && sim.activeSatCount > 0)
-        {
-            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, L.satPipe);
-            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, L.satLayout, 0, 1, &L.satDescSet[slot], 0, nullptr);
-            vkCmdDrawIndirect(cmd, L.satIndirectBuf, 0, 1, 16);
-        }
         vkCmdEndRenderPass(cmd);
     }
 
     // ── Pass 3: Blit liveImg -> 32x24 liveMeterImg -> per-slot host buffer (12 KB) ──
+    // The scene only (issue_20261215_194909): stars, planets and satellites are not in the image yet. The meter is 768
+    // sparse samples (each a 2 x 2-texel tap), so a point that happened to land on one moved the reading by stops: with
+    // 84 reflector mirrors in the frame it read +3.3 EV over the exposure meter at one pointing, and 0 to +5.2 EV more
+    // than with the satellites off over eight pointings 0.4 degrees apart. The exposure meter's render holds no points
+    // either ("The light meter", "Out").
     barrierImg(cmd, L.liveImg, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
                VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
@@ -1102,9 +1097,6 @@ void SatelliteSim::PhotoState::liveRecord(SatelliteSim &sim, VkCommandBuffer cmd
     vkCmdBlitImage(cmd, L.liveImg, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, L.meterImg, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                    1, &blit, linearOk ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
 
-    barrierImg(cmd, L.liveImg, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-               VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_SHADER_READ_BIT,
-               VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
     barrierImg(cmd, L.meterImg, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
                VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
@@ -1113,6 +1105,45 @@ void SatelliteSim::PhotoState::liveRecord(SatelliteSim &sim, VkCommandBuffer cmd
     bic.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
     bic.imageExtent = {kLiveMeterW, kLiveMeterH, 1};
     vkCmdCopyImageToBuffer(cmd, L.meterImg, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, L.meterBuf[slot], 1, &bic);
+
+    // ── Pass 4: liveImg again, the points over the metered scene (additive stars, planets, comet heads, GPU satellites) ──
+    barrierImg(cmd, L.liveImg, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+               VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+               VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
+    {
+        VkRenderPassBeginInfo rbi{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
+        rbi.renderPass = L.livePointRp;
+        rbi.framebuffer = L.liveFb;
+        rbi.renderArea = {{0, 0}, {L.w, L.h}};
+        vkCmdBeginRenderPass(cmd, &rbi, VK_SUBPASS_CONTENTS_INLINE);
+        VkViewport vp{0.0f, 0.0f, (float)L.w, (float)L.h, 0.0f, 1.0f};
+        VkRect2D sc{{0, 0}, {L.w, L.h}};
+        vkCmdSetViewport(cmd, 0, 1, &vp);
+        vkCmdSetScissor(cmd, 0, 1, &sc);
+
+        // 4a. Bright catalog stars + trailing dynamic planets & comet heads (GPU instanced swept Gaussian)
+        if (L.starBuf && ((wantStars && L.starCount > 0) || L.dynCount > 0))
+        {
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, L.starPipe);
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, L.starLayout, 0, 1, &L.starDescSet[slot], 0, nullptr);
+            if (wantStars && L.starCount > 0)
+                vkCmdDraw(cmd, 6, L.starCount + L.dynCount, 0, 0);
+            else if (L.dynCount > 0)
+                vkCmdDraw(cmd, 6, L.dynCount, 0, L.starCount);
+        }
+
+        // 4b. Visible satellites (GPU indirect swept Gaussian streaks)
+        if (wantSats && L.satSnapValid && L.satSnapBound && L.satIndirectInit && sim.activeSatCount > 0)
+        {
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, L.satPipe);
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, L.satLayout, 0, 1, &L.satDescSet[slot], 0, nullptr);
+            vkCmdDrawIndirect(cmd, L.satIndirectBuf, 0, 1, 16);
+        }
+        vkCmdEndRenderPass(cmd);
+    }
+    barrierImg(cmd, L.liveImg, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+               VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+               VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
 
     L.meterSlot[slot] = {true, expS, I.focalRatio(), nb, I.id};
     for (int b = 0; b < 3; ++b)
