@@ -2709,3 +2709,32 @@ command `sensorscene` (`hdoc.py sensorscene`).
     - `sat_sky.frag` `gSensorLive` computes `liveCloudScale` from each cloud point's local solar/lunar elevation (not
       observer `sunDirENU.w`) and damps eye-only moonless cloud ambient (`0.015x` when moonless) so night hurricanes seen
       from sunlit orbit stay physically dark.
+  - **The red airglow band and Live View's cloud conversion from above the weather (2026-12-15, `issue_20261215_203855`
+    shots 2-4; `cloud_march.comp` `airglowRedMarchCS`, `sat_sky.frag` `gSensorLive`)**:
+    - `airglowRedMarchCS` marches the band's shell (`R_ATMOS` .. 500 km) in up to two pieces laid end to end in its 16
+      samples: the near one (eye, or the shell's top, down to the air) and, for a ray that crosses the air without meeting
+      the ground, the far one (out of the air to the shell's top). The far piece is returned apart (`agFar`) and the
+      caller puts it behind the clouds (`B_total += agRed + agFar * A_total`, `gBA += agFar * gAA`); from under the air
+      all of it is the far piece, as before. Until then, above 100 km the march stopped where the ray met the air: every
+      ray between the Earth's limb and the air's (-10.3 to -2.3 deg from 105 km) lost the limb behind the air, a black
+      gap in the eye view and in Live View. Same register count (253), +128 B binary, composite pass 1.154 -> 1.163 ms
+      at shot 2 and 1.169 -> 1.159 ms at shot 4 (3 interleaved reps, RTX 3070 Ti, 1920x1009).
+    - Live View's eye-to-u conversion of `cloudA` takes its point from the ray: the far cloud layer's distance; the 6-km
+      shell's entry; from inside the shell its exit **or the ground, whichever is nearer** (a ray down to the sea took the
+      exit 150 km on, past the sea and deeper into the night); and for a ray from above that misses the shell, its lowest
+      point (the tangent, or the eye on a climbing ray). A ray whose lowest point is above 20 km meets no cloud: `cloudA`
+      there is only the red airglow band and the aurora, which glow only in night air, so it takes the night conversion.
+      It took the sunlit eye's day conversion (x 0.25 for an eye-gain band ~5e4 x u): from 91-105 km the whole sky above
+      the limb was red at R 120-138/255 at ISO 5000-6400, ending in half-res stair-steps on the limb; now 0.6/255, as
+      with the band knocked out (the green and sodium bands are not in Live View either).
+    - The sea in Live View (`SKY_SENSOR`): the clear reflected sky is x G / 4 like the sky's own in-scatter; the sea
+      reflection pass (`cloud_v2_searefl.comp`, marched in the eye's frame) is read through `cloud.eyeCam*`, as is the
+      scene depth for `reflTerrainOccl`, and its light is converted to u like `cloudA` at the point where the mirrored
+      ray leaves the 6-km shell.
+    - Open: in twilight, Live View still draws low clouds darker than the eye does against the ground beside them
+      (shot 4, Sun -3.3 deg at 1.3 km: cloud / water 0.71 in display levels, the eye's ~2.9). The ramp between the day
+      (x 0.25) and night conversions (`liveDayK`, the cloud point's Sun from 4.6 deg under its horizon to 1.1 above) puts a
+      cloud with the Sun 3.5 deg down at ~0.1 of the day factor, while most of its eye light there is still the Sun / sky
+      table's (physical x 4) and the ground beside it is converted term by term. Those clouds are not sea reflections:
+      knocking out the ocean reflection changes nothing (mean |d| 0.3 levels), knocking out the volumetric march removes
+      them.

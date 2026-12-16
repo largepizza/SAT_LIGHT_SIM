@@ -4879,19 +4879,33 @@ void main() {
         // whose +/- zero-crossings between opaque/clear texels snapped tCl to 0 and flipped liveDayK to 1
         // along 1-px cloud contours!).
         float tCl = 0.0;
+        bool  noWeather = false;
         if (tFarL < 1e11) {
             tCl = tFarL;
         } else {
             vec2 tClSph = raySphere(obsPos, dir, R_EARTH + 6000.0);
             if (tClSph.x > 0.0)      tCl = tClSph.x;
-            else if (tClSph.y > 0.0) tCl = min(tClSph.y, 150000.0);
+            // From inside the shell: where the ray leaves it, or meets the ground first (2026-12-15, issue_20261215_203855
+            // shot 4: a ray down to the sea took the shell's exit far past the sea, 150 km on into the night, for the low
+            // clouds in front of the sea, which the eye showed lit and Live View black).
+            else if (tClSph.y > 0.0) tCl = min(min(tClSph.y, 150000.0), (tSurface > 0.0) ? tSurface : 1e30);
+            else {
+                // A ray from above that misses the 6-km shell (2026-12-15, issue_20261215_203855 shots 2 / 3, 91-105 km):
+                // its lowest point (the tangent, or the eye on a climbing ray), not the eye. Past the weather's top (20 km)
+                // the ray meets no cloud at all and cloudA holds only the light of the layers above it, the red airglow
+                // band and the aurora, which glow only in the night air: the night conversion. It took the sunlit eye's
+                // day conversion (x 0.25 for eye-gain airglow ~5e4 x u) and the sky above the limb was a blood-red wall
+                // that ended in the half-res cloud texels along the Earth's limb (night cloud points: the night one).
+                tCl       = max(-dot(obsPos, dir), 0.0);
+                noWeather = length(obsPos + dir * tCl) > R_EARTH + 20000.0;
+            }
         }
         vec3  pCl        = obsPos + dir * tCl;
         vec3  upCl       = normalize(pCl);
         float cloudSunUp = dot(upCl, sunDir);
         float rCl        = max(length(pCl), R_EARTH);
         float horizCl    = -sqrt(max(1.0 - (R_EARTH / rCl) * (R_EARTH / rCl), 0.0));
-        float liveDayK   = smoothstep(horizCl - 0.08, horizCl + 0.02, cloudSunUp);
+        float liveDayK   = noWeather ? 0.0 : smoothstep(horizCl - 0.08, horizCl + 0.02, cloudSunUp);
         float moonUpCl   = dot(upCl, normalize(moonDirENU.xyz));
         float moonLitCl  = smoothstep(-0.05, 0.1, moonUpCl) * moonDirENU.w;
         float eyeNightK  = mix(0.015, 1.0, clamp(moonLitCl * 4.0, 0.0, 1.0));
@@ -7784,6 +7798,12 @@ void main() {
                         rAccM += dot(rattn, vec3(1.0 / 3.0)) * rdM;
                     }
                     reflColor = SUN_INTENSITY * (rpR * BETA_R * rAccR + vec3(rpM * BETA_M * rAccM)) + rMs;
+#ifdef SKY_SENSOR
+                    // x G / 4, as the sky's own in-scatter (the SKY_SENSOR note at `color *= gSensorG * 0.25`): 4 pi L / E_sun
+                    // into u, and the gain every other term of `color` carries (2026-12-15, issue_20261215_203855 shot 4:
+                    // the sea's clear reflection was 4 x the sky over it in Live View, G / 4 off in a physical render).
+                    reflColor *= gSensorG * 0.25;
+#endif
                 }
 
                 // What the reflected ray's clouds and terrain hide of the aurora and Milky Way reflections below:
@@ -7836,6 +7856,17 @@ void main() {
                     vec3  mc   = mat3(pc.skyView) * mDir;
                     float tHF  = tan(pc.fovYRad * 0.5);
                     vec2  mUV  = vec2(mc.x / pc.aspect, -mc.y) / (-min(mc.z, -1e-3) * tHF * 2.0) + 0.5;
+#ifdef SKY_SENSOR
+                    // Live View (flag 64): the pass marched the EYE's frame (as the clouds above, cloud.eyeCam*); read
+                    // through the sensor's camera the reflected clouds were squeezed toward the frame's centre and slid
+                    // up and down against the horizon as the view pitched (2026-12-15, issue_20261215_203855 shot 4).
+                    if (gSensorLive) {
+                        float eVz = max(dot(mDir, cloud.eyeCamZ.xyz), 1e-3);
+                        mUV = vec2(0.5 + 0.5 * dot(mDir, cloud.eyeCamX.xyz) / (eVz * cloud.eyeCamX.w),
+                                   0.5 - 0.5 * dot(mDir, cloud.eyeCamY.xyz) / (eVz * cloud.eyeCamY.w));
+                        tHF = cloud.eyeCamY.w;
+                    }
+#endif
                     ivec2 qS   = (imageSize(cloudFarImg) * 3 + 7) / 8;   // (cloud_v2_searefl.comp: the frame + 25% past each edge)
                     ivec2 qO   = ivec2(((srMode >> 1) & 1) * qS.x, 0);
                     // (texels per radian: qS.y texels over 1.5 x the frame's height, 2 tan(fov / 2) of it at the centre). The
@@ -7867,12 +7898,33 @@ void main() {
                         sr += mix(mix(s00, s10, fq.x), mix(s01, s11, fq.x), fq.y) * wL;
                     }
                     sr.a = clamp(sr.a, 0.0, 1.0);
+#ifdef SKY_SENSOR
+                    // Live View: the pass's light is at the eye's gains; into u as the clouds above are (cloudA's
+                    // liveCloudScale), at the reflected cloud's point: where the mirrored ray leaves the 6-km shell.
+                    if (gSensorLive) {
+                        vec3  pR   = hitPt + reflDir * clamp(raySphere(hitPt, reflDir, R_EARTH + 6000.0).y, 0.0, 150000.0);
+                        vec3  upR  = normalize(pR);
+                        float rR   = max(length(pR), R_EARTH);
+                        float hzR  = -sqrt(max(1.0 - (R_EARTH / rR) * (R_EARTH / rR), 0.0));
+                        float dayR = smoothstep(hzR - 0.08, hzR + 0.02, dot(upR, sunDir));
+                        float mnR  = smoothstep(-0.05, 0.1, dot(upR, normalize(moonDirENU.xyz))) * moonDirENU.w;
+                        sr.rgb *= mix((kSensorMoonFlux / max(cloud.moonGain, 0.005)) * mix(0.015, 1.0, clamp(mnR * 4.0, 0.0, 1.0)),
+                                      0.25, dayR);
+                    }
+#endif
                     reflColor     = clearRefl * sr.a + max(sr.rgb, vec3(0.0));
                     reflCloudOccl = sr.a;
                     dbgReflUV.z   = sr.a;
                 }
                 // The terrain in the mirrored DIRECTION (screen space, for the aurora and Milky Way reflections below).
                 vec3  reflCam = mat3(pc.skyView) * reflDir;
+#ifdef SKY_SENSOR
+                // Live View: sceneDepthTex is the eye's (its camera, cloud.eyeCam*), as the reflection pass above.
+                if (gSensorLive)
+                    reflCam = vec3(dot(reflDir, cloud.eyeCamX.xyz) * (tan(pc.fovYRad * 0.5) * pc.aspect / cloud.eyeCamX.w),
+                                   dot(reflDir, cloud.eyeCamY.xyz) * (tan(pc.fovYRad * 0.5) / cloud.eyeCamY.w),
+                                   -dot(reflDir, cloud.eyeCamZ.xyz));
+#endif
                 if (reflCam.z < -0.01) {
                     float tanHFRefl    = tan(pc.fovYRad * 0.5);
                     vec2  reflUV       = vec2(reflCam.x, -reflCam.y) / (-reflCam.z * tanHFRefl * 2.0);

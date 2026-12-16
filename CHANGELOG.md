@@ -4,6 +4,12 @@
 
 ### Changed
 
+- **Photo mode Live View: no more blood-red sky from high altitude** (`issue_20261215_203855`): from 90-130 km the
+  live preview drew the red airglow band at the eye's display brightness, a solid red wall over the limb at ISO 5000; the
+  preview now shows the dark sky the exposure records. The red airglow band also no longer has a black gap just above the
+  Earth's limb when seen from above 100 km, in the eye view as well. Low clouds over water in twilight read a little less
+  black in Live View (still darker than the eye view shows them).
+
 - **Photo mode Live View shows Venus, stars and satellites again** (`issue_20261215_203855`): the live preview's star
   and satellite pass could read the scene image before it was drawn (a missing GPU barrier), which read as "opaque
   ground" and hid every point source while the sky behind them looked right. Venus now shows in Centre crop and Whole
