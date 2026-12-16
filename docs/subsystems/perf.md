@@ -222,7 +222,11 @@ D 1yr 169.9 / 270.2. Now only D 1yr does (158.2 / 252.7): A 1x (load) 55.5 / 55.
   (`evidence/d06/nlc_identity.satcmd` on the pre-wave build and this one, the user's settings: at two paused times
   and after 2 s at 1 month/s the field time, the deposit count 353 / 362 / 427, the cache size and `launch list`
   are equal; the water sum agrees to 1e-15 and the expected ice area to 2e-10, the deposits reaching the map in
-  another order).
+  another order). What it costs: while time runs at 1 yr/s the map on screen is 97-116 days behind the clock (16-19
+  frames, ~0.4 s; three samples from 2036); built in place it was 18 days behind (3 frames, ~0.2 s; one sample). It
+  is the map of the clock's own time again once the clock stops (`evidence/d06/nlc_warp_compare.txt`; with the
+  user's settings from 2041-01-01 the pre-wave build logs 11 hitch frames in its first 25, `nlc.deposits` 40-298 ms
+  in each, this one 3 in the run, none of them the deposits).
 - **A 1x (load): the first frame did lazy one-off work.** It read cities.tsv for the bottom bar's nearest-place
   label (`placesTick` -> `placesEnsure`, e2a91b04 2026-12-02: ~25 ms, unscoped inside `rc.seg3_launch_positions`),
   made the tiled sky TAA's four bucket pipelines (`recordSkyTaa`, 35f252d6 2026-11-29: 4-5 ms from a warm driver

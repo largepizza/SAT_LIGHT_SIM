@@ -726,6 +726,8 @@ launches follow per-program cadences (no real manifest).
     its time (`nlcPendT`) and starts when they are in, a few frames on (2026-12-16; perf.md "Hitch pass 5": built in
     place they were 135-180 ms of every NLC build's frame at 1 yr/s, 1.2 s in 2031, ~100 ms on a jump's frame).
     `launchWaterDeposits` returns false while they are being built: the caller asks again with the same window.
+    While time runs at 1 yr/s the map shown is then ~100 days behind the clock (16-19 frames; 3 frames when the
+    batches were built in place) and exact again once the clock stops.
   - shaders/nlc_shell.comp runs after the cloud composite (and the full-res combine) ON its targets: eye above the
     layer B' = B Tn + Ln, below B' = B + A Ln, A' = A Tn (so the clouds and the ground hide it from below and it lies
     over them from above); not in cloud_march.comp because of the 128-register cliff. Per crossing of the layer (a
