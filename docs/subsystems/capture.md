@@ -122,7 +122,28 @@ the last one goes through the normal screenshot copy as `screenshots/satlight_hq
 back, `endPhoto` restores the settings and App the swapchain (a window resize waits for it). Every
 footprint-based LOD (terrain, city lights) follows the finer pixels, so a photo shows more detail than the
 window, not just more pixels. The bloom's radius is in its own texels and is NOT scaled (a tighter glow).
-~2.4 s at 3200x1800 (1600x900 window, 48 frames). Harness: `photo <name> [scale=] [frames=]`.
+Harness: `photo <name> [scale=] [frames=]`.
+
+**The photo's frames are a running mean of every pixel's own ray (2026-12-16, issue_20261215_192512).** While
+`photoState != 0` the cloud march runs at the full rate on the photo's grid (`SatelliteSimCloudsV2.cpp`,
+`kPhotoFullRatePixels`: up to 9M cloud-grid pixels, 1920x1009 at scale 2 is 7.7M; past that the 2 x 2 sparse grid,
+never the still / orbit blocks, so one frame's march stays well under the driver's 2-s watchdog), and
+`updatePhoto` sets `cv2HqHistWeight = 1 / n` for the photo's n-th frame, the weight the clouds' resolve and the sky
+TAA take the new frame at (the HQ cinematic export's settle frames do the same, `cineTick`; the resolve's sample cap
+goes to 256 with it). `photo_frames` is then the number of rays in each pixel's mean. Before, `requestPhoto` only
+zeroed `full_rate_above_km` and `sparse_when_still`: the full-res grid ignores both for its rate, and with
+`full_rate_above_km` at 0 the eye counted as in orbit, so after 8 quiet frames the photo marched one ray per
+`sparse_block_orbit` block (4 x 4 at the reporter's settings: ~4 rays a pixel in 48 frames) and blended them at the
+still weight (~0.04: an exponential mean that remembers ~25 visits whatever `photo_frames` says). Backlit sunset
+cloud at a 1.2-deg field came out as rings and squares at the block's pitch, noisier than the window
+(`qa/waves/20261215/evidence/c07/hq_before.png` / `hq_after.png`): at shot 3 the photo's high-pass sd in the
+backlit region goes 6.76 -> 4.36 levels (-36%, downscaled to the window's size; the window itself reads 3.3-4.0),
+the rings and the stair-stepped band are gone, small clumps remain. Cost, RTX 3070 Ti, 3840x2018, 48 frames, the
+issue's shots 3 and 2: **3.4 -> 10.1 s and 2.7 -> 6.7 s** (2.5-3x: 48 full marches of 7.7M rays, ~0.15-0.2 s each;
+14.9 / 11.2 s were measured once with another build running on the machine). The
+HQ cinematic export is NOT changed: it still marches the sparse grid at `photoState == 0` (its settle frames are a
+running mean already, but by the same rate code a pose's rays are the sparse grid's, not measured here; full rate
+there multiplies export time, a decision for the user).
 
 ## Cinematics (review 17, 2026-10-01)
 

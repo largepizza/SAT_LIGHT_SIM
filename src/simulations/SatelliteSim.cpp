@@ -11004,6 +11004,12 @@ void SatelliteSim::updatePhoto(VulkanContext &ctx)
     FPROF_SCOPE("updatePhoto");
     if (photoState == 1 && ctx.photoActive)
     {
+        // The photo's frames are a RUNNING MEAN (2026-12-16, issue_20261215_192512): frame n of the photo target (this
+        // one, drawn after this update) takes 1 / n of the clouds' resolve and of the sky TAA, as an HQ cinematic
+        // export's settle frames do (cineTick). At the still weight (~0.04-0.05) the history is an exponential mean that
+        // remembers ~20 frames whatever photo_frames says: the photo kept ~15% of a ray's noise, and more frames did not
+        // help. (Not before the target is up: the window's own frame in between would take all of one raw frame.)
+        cv2HqHistWeight = 1.0f / (float)(photoFrame + 1);
         if (++photoFrame >= std::max(1, (int)std::lround(photoSettleFrames)))
         {
             requestScreenshot();    // this frame is copied (recordScreenshotCopy, on the photo image)
@@ -11034,6 +11040,7 @@ void SatelliteSim::endPhoto()
     pointSigmaMaxPx = photoSavedPointMax;
     glareSizePx = photoSavedGlareSize;
     cv2GodrayFroxels = photoSavedGodrayFroxels;
+    cv2HqHistWeight = 0.0f;   // back to the still weight
     photoScaleActive = 0;
     photoState = 0;
 }

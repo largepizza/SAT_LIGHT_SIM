@@ -237,6 +237,16 @@
 
 ### Fixed
 
+- **HQ Photo now converges on clouds; sunset horizon clouds lose their dot grid** (`issue_20261215_192512`). An HQ
+  photo marched only one cloud ray per 2 x 2 to 4 x 4 pixels a frame and blended its frames with a short memory, so
+  48 "settle frames" were 4 to 12 noisy rays a pixel: backlit clouds near a setting Sun came out as rings and squares,
+  grainier than the window itself. Every photo frame now marches every pixel, and the frames are averaged with equal
+  weight, so "HQ photo settle frames" is the number of rays in each pixel. Distant backlit clouds show their shapes
+  instead of rings and blocks (some small clumps of grain remain). A photo takes about three times as long (about
+  10 s instead of 3.4 s at 3840x2018 and 48 frames on an RTX 3070 Ti). In the window, a still zoomed view of bright
+  sunlit cloud near the Sun shows far less of the grid of dots at the sparse sampling pitch, and its red-orange
+  stipple is a little calmer (about 17% at the reported view); the grain that is left there is the lighting's own
+  sampling noise and is not fixed yet.
 - **Satellites killed by a nearby collision no longer snap to a new attitude** (`issue_20261215_200601`). A dead
   satellite now starts tumbling from the attitude it flew, with its solar arrays frozen where they were, and spins up
   over 30 s; formation mates the breakup damages start tumbling as the debris reaches them (3-10 s after the impact)
