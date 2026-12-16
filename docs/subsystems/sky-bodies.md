@@ -865,6 +865,20 @@ EXPOSURE AND MOON section since 2026-10-06, key
   `scripts/eclipses_2037.satcmd` (the two 2037 eclipses from Alice Springs, Charleville, Sydney), `scripts/moon.satcmd`.
   Sun and Moon are of date; stars, the Milky Way and the planets are J2000 (~0.5 deg of precession apart in 2037). SKY_ENV probes use the main observer's
   `moonCenter`, so the Moon's face in reflections is approximate.
+- The Moon is a selection (2026-12-15, issue_20261215_203855; SatelliteSimMoonBases.cpp `pickMoonAt` /
+  `formatSelectedMoonInfo`, `selectedMoon`). A click on the drawn disc (`moonDrawnEnu`: moonDirENU refracted as the
+  point draws refract it, false once the Earth's limb hides the whole disc; radius `moonDiscPx` = tan(moonAngR) on
+  projectSkyDirToScreen's scale) selects it. The pick chain goes: comet, Moon-base glint (its 8 px hit is on the disc,
+  so a glint keeps priority), the disc (unless a satellite is drawn on it: a transit), planet, star, satellite, and
+  last the margin round a small disc (max(r + 6, 12) px) when nothing else is there. The Moon gives way to every other
+  selection (buildSelectedSatPanel). The panel is a planet-style readout, refreshed every frame: the phase name
+  (waxing when the Moon is east of the Sun along the ecliptic), the lit share and topocentric phase angle, V = Allen's
+  phase law + 5 log10(d / 384400 km), the TRUE diameter (not x "Moon size"), the topocentric distance, and alt / az.
+  The brackets go round the drawn disc (discPx + 4), and the panel sits beside it, kept on screen. Track
+  (updateTrack, the T key) holds the disc's centre. Measured at shot 6 (newt8 view, 2041-05-27 09:40 UTC):
+  "Waning crescent, 7% lit (phase angle 149 deg)", mag -6.9, 31.9', 374196 km. Track held the camera on the Moon
+  within 0.01 deg across a 900 s jump. Harness: `select moon`, `state` -> `selection.moon` / `moon_lines` /
+  `moon_screen` / `moon_disc_px`.
 
 ## Subsystem: Planets
 

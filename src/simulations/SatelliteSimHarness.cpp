@@ -207,7 +207,7 @@ const char *kHelp =
     "wait <frames> [maxs=2] | wait seconds <s> | wait settle [frames] [maxs=2] | wait settle auto [max=160] [min=40] [thr=0.1] [hold=4] [noise=1.5] [maxs=2]; "
     "time [set <iso>|add <s>|sun <el deg|noon|midnight> [rising|setting]|pause|play|scale <label>|reverse on/off]; "
     "observer lat= lon= [agl=|alt=]; beams [list|vol] | beams go [rank=] [dist_km=] [bearing=] [agl=|alt=] [look=site|up|none]; snapshot <profile_log.jsonl> [index=-1] [settings=on|off] [clamp=on] [drift=intro|default]; report list [dir] | report info <issue dir> | report load <issue dir> [shot=1] [settings=on|off] [clamp=on] [trail=on|off] | report shot [note] [new=1] [title=] [bar=1] | report mark [issue] shot= [pin=x,y|off] [rect=x,y,w,h|off] | report export [issue]; drift [default] [phase=] [rate=]; intro [state|play [at=<s>] [bench=1] [first=1]|skip|notice off]; camera [az= el= fov= roll=] | camera look|track <sun|moon|sel|planet name|off>; "
-    "select sat <i> | select const <name> [n=<k>] | select planet <name> | select star <name> | select none; trace [refine=0|1] [at=<t>] [sweep=<s>] [step=0.02] [above=-5] [export=1]; follow [off] [offset=x,y,z]; track [on|off]; viewer [aim=free|observer|toward|sun] [light=live|studio] [glare=on|off] [shadows=on|off] [dist=<radii>]; "
+    "select sat <i> | select const <name> [n=<k>] | select planet <name> | select star <name> | select moon | select none; trace [refine=0|1] [at=<t>] [sweep=<s>] [step=0.02] [above=-5] [export=1]; follow [off] [offset=x,y,z]; track [on|off]; viewer [aim=free|observer|toward|sun] [light=live|studio] [glare=on|off] [shadows=on|off] [dist=<radii>]; "
     "lobex [open|close] [sat=<i>|selected] [colour=lobe|mag|shadow] [sun=|earth=|occ=|auto=on|off] [range=<b>,<f>] [lobe=<n>|none] [pointer=<lon>,<lat>|off] [grid|sunmark|you|earthmark|glints|trail=on|off] [tint=on|off] [look=you|sun|<lon>,<lat>]; "
     "satstats [state|open|close|sweep <night|24h|solstice|live>|pin [clear]|export <csv|json>] [mag=<v>] [elev=0|10|20|30] [mode=phys|sky] [group=const|cat] [inst=rubin|wide|deep|allsky] [tab=counts|time|dist] [metric=counts|trails|nsb] [xaxis=time|sun]; "
     "const <name|all> on|off [highlight=on|off] | const list; roster list | sets | set <id>|main | remove <name> | add <name>; orbits [state] | <name>|all on|off | terminator|equator on|off | alt <km> | width <px> | opacity <a> | next <name> align|extreme; set <section.key> <value>; get [section[.key]]; expect <key|cine.path> <value> [tol=]; "
@@ -400,6 +400,8 @@ bool SatelliteSim::harnessLookDir(int track, int planet, glm::vec3 &d)
     case 1:
         if (selectedStarIndex >= 0 && selectedSatIndex < 0 && selectedPlanetIndex < 0)
             return starEnuNow(selectedStarIndex, d);
+        if (selectedMoon && selectedSatIndex < 0 && selectedPlanetIndex < 0)
+            return moonDrawnEnu(d);
         if (selectedPlanetIndex >= 0)
             return harnessLookDir(4, selectedPlanetIndex, d);
         if (selectedSatIndex < 0)
@@ -923,6 +925,29 @@ json SatelliteSim::harnessStateJson()
             if (l[0])
                 lines.push_back(std::string(l));
         sel["moonbase_lines"] = lines;
+    }
+    // The Moon itself (2026-12-15): its panel's lines, the drawn disc's place and size, the Track lock.
+    if (selectedMoon)
+    {
+        sel["moon"] = true;
+        nlohmann::json lines = nlohmann::json::array();
+        for (const auto &l : moonInfoLine)
+            if (l[0])
+                lines.push_back(std::string(l));
+        sel["moon_lines"] = lines;
+        glm::vec3 d;
+        sel["moon_visible"] = moonDrawnEnu(d);
+        sel["az_deg"] = azDegOf(d);
+        sel["el_deg"] = elDegOf(d);
+        if (ctx_)
+        {
+            const float W = (float)ctx_->swapExtent.width, H = (float)ctx_->swapExtent.height;
+            float sx = 0.0f, sy = 0.0f;
+            const bool on = projectSkyDirToScreen(d, W, H, sx, sy);
+            sel["moon_screen"] = on ? nlohmann::json::array({sx, sy}) : nlohmann::json();
+            sel["moon_disc_px"] = moonDiscPx(H);
+        }
+        sel["track"] = trackActive;
     }
     j["selection"] = sel;
     j["planets"] = planetsJson();
@@ -2583,7 +2608,10 @@ Status SatelliteSim::harnessExec(harness::Active &a)
             selectedPlanetIndex = -1;
             selectedStarIndex = -1;
             selectedMoonBase = -1;
+            selectedMoon = false;
         }
+        else if (sub == "moon")
+            selectMoon(); // (2026-12-15) the Moon itself, as a click on its disc
         else if (sub == "pick")
         {
             // select pick <x> <y>: the whole click chain at a frame pixel (comet, Moon-base glint, planet / Galilean moon,
@@ -2693,8 +2721,8 @@ Status SatelliteSim::harnessExec(harness::Active &a)
             formatSelectedStarInfo(si);
         }
         else
-            fail("select: sat <i> | const <name> [n=<k>] | planet <name> | star <name> | moonbase [<i>|<name>] | pick <x> <y> | none");
-        if (selectedSatIndex < 0 && !(sub == "pick" && selectedMoonBase >= 0))
+            fail("select: sat <i> | const <name> [n=<k>] | planet <name> | star <name> | moonbase [<i>|<name>] | moon | pick <x> <y> | none");
+        if (selectedSatIndex < 0 && !(sub == "pick" && (selectedMoonBase >= 0 || selectedMoon)))
             stopTrack(); // deselected, or switched to a planet: there is no orbit left to lock onto
         r = harnessStateJson()["selection"];
         std::string msg = "selected";
@@ -2709,6 +2737,8 @@ Status SatelliteSim::harnessExec(harness::Active &a)
             msg += " " + r["moonbase"].get<std::string>();
         if (r.contains("star"))
             msg += " " + r["star"].get<std::string>();
+        if (r.contains("moon"))
+            msg += " Moon";
         if (r.empty())
             msg = "selection cleared";
         if (!pickedWhat.empty())
@@ -3278,8 +3308,8 @@ Status SatelliteSim::harnessExec(harness::Active &a)
             fail("track: on|off");
         if (want)
         {
-            if ((selectedSatIndex < 0 || selectedSatIndex >= (int)satOrbits.size()) && selectedMoonBase < 0)
-                fail("track: select a satellite (`select sat <i>` / `select const <name>`) or a Moon-base glint first");
+            if ((selectedSatIndex < 0 || selectedSatIndex >= (int)satOrbits.size()) && selectedMoonBase < 0 && !selectedMoon)
+                fail("track: select a satellite (`select sat <i>` / `select const <name>`), a Moon-base glint or the Moon first");
             startTrack();
         }
         else

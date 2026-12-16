@@ -1938,13 +1938,18 @@ void SatelliteSim::buildSelectedSatPanel(const UIInput &inp, UIRenderer &ui)
     // So does a Moon-base glint (SatelliteSimMoonBases.cpp, 2026-10-28).
     if (selectedMoonBase >= 0 && (selectedSatIndex >= 0 || selectedPlanetIndex >= 0 || selectedCometIndex >= 0 || selectedStarIndex >= 0))
         selectedMoonBase = -1;
+    // And the Moon itself (SatelliteSimMoonBases.cpp, 2026-12-15), to any of them, a base's glint on it included.
+    if (selectedMoon && (selectedSatIndex >= 0 || selectedPlanetIndex >= 0 || selectedCometIndex >= 0 || selectedStarIndex >= 0 ||
+                         selectedMoonBase >= 0))
+        selectedMoon = false;
     const bool isComet = selectedSatIndex < 0 && selectedPlanetIndex < 0 && selectedCometIndex >= 0;
     const bool isStar = selectedSatIndex < 0 && selectedPlanetIndex < 0 && !isComet && selectedStarIndex >= 0;
     const bool isMoonBase = selectedSatIndex < 0 && selectedPlanetIndex < 0 && !isComet && !isStar && selectedMoonBase >= 0;
-    if (selectedSatIndex < 0 && selectedPlanetIndex < 0 && !isComet && !isStar && !isMoonBase)
+    const bool isMoon = selectedSatIndex < 0 && selectedPlanetIndex < 0 && !isComet && !isStar && !isMoonBase && selectedMoon;
+    if (selectedSatIndex < 0 && selectedPlanetIndex < 0 && !isComet && !isStar && !isMoonBase && !isMoon)
         return;
 
-    bool isPlanet = selectedPlanetIndex >= 0 || isComet || isStar || isMoonBase; // a comet's / star's / base's panel is a planet's (a readout)
+    bool isPlanet = selectedPlanetIndex >= 0 || isComet || isStar || isMoonBase || isMoon; // a comet's / star's / base's / the Moon's panel is a planet's (a readout)
     glm::vec3 pickSkyDir;
     float pickFlare;
     const char (*infoLines)[kSelInfoLineLen];
@@ -1972,6 +1977,12 @@ void SatelliteSim::buildSelectedSatPanel(const UIInput &inp, UIRenderer &ui)
         pickSkyDir = glm::vec3(0.0f, 0.0f, 1.0f);
         pickFlare = moonBaseDrawnEnu(selectedMoonBase, pickSkyDir) && moonDirENU.z > -0.3f ? 1.0f : 0.0f;
         infoLines = moonBaseInfoLine;
+    }
+    else if (isMoon)
+    {
+        pickSkyDir = glm::vec3(0.0f, 0.0f, 1.0f);
+        pickFlare = moonDrawnEnu(pickSkyDir) ? 1.0f : 0.0f;
+        infoLines = moonInfoLine;
     }
     else if (isPlanet)
     {
@@ -2023,7 +2034,7 @@ void SatelliteSim::buildSelectedSatPanel(const UIInput &inp, UIRenderer &ui)
                 buildTraceButton(inp, ui, 0);
                 buildTrackButton(inp, ui, 0);
             }
-            else if (isMoonBase)
+            else if (isMoonBase || isMoon)
                 buildTrackButton(inp, ui, 0);
         }
         captureLaidOut(ui, CLAY_ID("SelSatChip"), kMargin, chipY, 360.0f, 34.0f);
@@ -2044,6 +2055,8 @@ void SatelliteSim::buildSelectedSatPanel(const UIInput &inp, UIRenderer &ui)
     float kRadius = tracked ? 7.0f : 10.0f;
     if (isPlanet && selectedPlanetIndex >= 0 && selectedPlanetIndex < kPlanetCount)   // (>= 0: a star / comet / base read planetView[-1])   // a resolved disc: the brackets round the disc (and rings)
         kRadius = std::max(kRadius, planetView[selectedPlanetIndex].discPx * (selectedPlanetIndex == kSaturn ? 2.3f : 1.0f) + 4.0f);
+    if (isMoon) // the Moon's disc (x "Moon size"): the brackets round it
+        kRadius = std::max(kRadius, moonDiscPx(inp.screenH) + 4.0f);
     struct ReticuleCorner
     {
         float ox, oy; // top-left offset of this corner's box, relative to (sx, sy)
@@ -2090,8 +2103,16 @@ void SatelliteSim::buildSelectedSatPanel(const UIInput &inp, UIRenderer &ui)
         }
     }
 
-    const float kOffsetX = 18.0f, kOffsetY = -8.0f; // nudge off the point itself
-    CLAY(CLAY_ID("SelSatPanel"), uiHudPanel({.offset = {sx + kOffsetX, sy + kOffsetY}, .zIndex = 6, .attachTo = CLAY_ATTACH_TO_ROOT}))
+    float kOffsetX = 18.0f, kOffsetY = -8.0f; // nudge off the point itself
+    float panelX = sx + kOffsetX, panelY = sy + kOffsetY;
+    if (isMoon)
+    {
+        // Beside the disc rather than on it (a telescope's field fills the screen with it), kept on screen.
+        kOffsetX = std::max(kOffsetX, kRadius + 8.0f);
+        panelX = std::clamp(sx + kOffsetX, kMargin, std::max(kMargin, inp.screenW - 300.0f));
+        panelY = std::clamp(sy + kOffsetY, kMargin, std::max(kMargin, inp.screenH - 160.0f));
+    }
+    CLAY(CLAY_ID("SelSatPanel"), uiHudPanel({.offset = {panelX, panelY}, .zIndex = 6, .attachTo = CLAY_ATTACH_TO_ROOT}))
     {
         Clay_String headStr{false, (int32_t)strlen(infoLines[0]), infoLines[0]};
         CLAY_TEXT(headStr, CLAY_TEXT_CONFIG({.textColor = Pal::textPrimary, .fontSize = fs(13)}));
@@ -2106,7 +2127,7 @@ void SatelliteSim::buildSelectedSatPanel(const UIInput &inp, UIRenderer &ui)
                 Clay_String lineStr{false, (int32_t)strlen(infoLines[i]), infoLines[i]};
                 CLAY_TEXT(lineStr, CLAY_TEXT_CONFIG({.textColor = Pal::textDim, .fontSize = fs(12)}));
             }
-            if (isMoonBase) // a base's glint can be tracked (the camera follows it across the sky)
+            if (isMoonBase || isMoon) // a base's glint / the Moon can be tracked (the camera follows it across the sky)
                 CLAY(CLAY_ID("SelSatButtons"), {.layout = {.sizing = {CLAY_SIZING_FIT(0), CLAY_SIZING_FIT(0)},
                                                            .childGap = 6,
                                                            .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
@@ -2150,7 +2171,7 @@ void SatelliteSim::buildSelectedSatPanel(const UIInput &inp, UIRenderer &ui)
     }
     // Panel size isn't known until Clay lays it out this frame — this is a rough estimate for
     // capture purposes only, same approximation the corner HUD panels' capture rects already use.
-    captureLaidOut(ui, CLAY_ID("SelSatPanel"), sx + kOffsetX, sy + kOffsetY, 240.0f, 110.0f);
+    captureLaidOut(ui, CLAY_ID("SelSatPanel"), panelX, panelY, 240.0f, 110.0f);
     fpsSelDrawn_ |= kFpsSelPanelBit; // (FPS mode: the centre is this popup's pointer)
 }
 
@@ -3616,12 +3637,15 @@ bool SatelliteSim::padBack()
         stopFollow(true);
     else if (trackActive)
         stopTrack();
-    else if (selectedSatIndex >= 0 || selectedPlanetIndex >= 0 || selectedCometIndex >= 0 || selectedStarIndex >= 0)
+    else if (selectedSatIndex >= 0 || selectedPlanetIndex >= 0 || selectedCometIndex >= 0 || selectedStarIndex >= 0 ||
+             selectedMoonBase >= 0 || selectedMoon)
     {
         selectedSatIndex = -1;
         selectedPlanetIndex = -1;
         selectedCometIndex = -1;
         selectedStarIndex = -1;
+        selectedMoonBase = -1;
+        selectedMoon = false;
     }
     else
         return false;
@@ -3854,7 +3878,7 @@ void SatelliteSim::buildTraceButton(const UIInput &inp, UIRenderer &ui, int idx)
 // released by the `camera` command, by deselecting, by selecting a planet and by follow mode.
 void SatelliteSim::buildTrackButton(const UIInput &inp, UIRenderer &ui, int idx)
 {
-    const bool baseSel = selectedSatIndex < 0 && selectedMoonBase >= 0;   // a Moon-base glint (2026-10-28)
+    const bool baseSel = selectedSatIndex < 0 && (selectedMoonBase >= 0 || selectedMoon); // a Moon-base glint (2026-10-28), the Moon (2026-12-15)
     if (!baseSel && (selectedSatIndex < 0 || selectedSatIndex >= (int)satOrbits.size()))
         return;
     if (buildSelActionButton(inp, ui, idx * 4 + 3, tx(Txt::BtnTrack), kIconTrack, trackShownOn(), hovSelTrackBtn))
