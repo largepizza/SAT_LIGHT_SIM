@@ -374,23 +374,6 @@ const float kSensorHazeTau   = 0.10;   // the fog / dust layer at its default am
 #if defined(SKY_EYE_PHOTO_COLOURS) && !defined(SKY_SENSOR)
 #define SKY_NIGHT_VEIL 1
 #endif
-#ifdef SKY_EYE_PHOTO_COLOURS
-// tools/photo/mw_colour.py --table: B-V of the Gaia starlight photo mode draws as the Milky Way (star_counts.bin, the
-// colour lens's balance), l = 15 + 30 i deg (rows), |b| 0-5 / 5-15 / 15-30 / 30-90 deg (the eye's Milky Way colour).
-const float kMwBV[48] = float[48](
-    1.40, 1.18, 0.96, 0.78,
-    1.26, 1.05, 0.87, 0.77,
-    1.04, 0.91, 0.80, 0.75,
-    1.01, 0.90, 0.80, 0.74,
-    1.00, 0.91, 0.77, 0.73,
-    0.94, 0.94, 0.82, 0.74,
-    0.82, 0.80, 0.74, 0.72,
-    0.76, 0.76, 0.72, 0.72,
-    0.83, 0.83, 0.76, 0.72,
-    0.95, 0.91, 0.82, 0.74,
-    1.19, 1.00, 0.86, 0.77,
-    1.30, 1.08, 0.90, 0.78);
-#endif
 // The debug views (harness `debugview`, cloud.terrainDebugView) are compiled out of the sky TAA variant, the one players
 // run: kept live by the final `if (terrainDebugActive)`, their code held the shader at 168 registers and ~0.4 ms of a
 // 1920x1009 frame (2026-10-26, perf-storm). With a debug view on, SatelliteSim::skyTaaWanted() is false and the inline /
@@ -9309,33 +9292,12 @@ void main() {
             float mwL     = max(dot(mwColor, vec3(0.2126, 0.7152, 0.0722)), 1e-8);
             float cK      = pow(max(mwLum, 1e-8) / 0.01, mwC - 1.0);
             float rod     = cloud.mwLook2.y * atmFracSky;
+            // The band's Gaia colour (2026-12-16, issue_20261215_203134; sky-bodies.md "The Milky Way in Gaia's
+            // colour"): the texture holds it (SatelliteSim::createMilkyWayBaked multiplies the panorama by Gaia's
+            // starlight colour over its own, at large scale, once at load), so nothing is looked up here (per pixel
+            // it was +0.14 to +0.17 ms of the sky pass).
 #ifdef SKY_EYE_PHOTO_COLOURS
-            // Photo mode's Milky Way (2026-12-12): under the air the band takes the colour of the Gaia starlight photo
-            // mode draws in that direction (kMwBV, file scope: the B-V of one star of its light, 30 deg of longitude x
-            // four latitude bands, bilinear), through the colour lens as photo mode shows a star (bandMagFromV's R / G
-            // / B over the Sun's factors, cloud.mwStarlightTint), over the panorama's own band colour (1.10 : 1 : 1.00
-            // measured in the texture: its structure and local colour stay); no rod pull. The bulge 1.4 : 1 : 0.45,
-            // the anticentre 1.1 : 1 : 0.73, the poles 1.05 : 1 : 0.77.
-            // (2026-12-16, issue_20261215_203134: this colour for the band whatever the switch says, gated on the
-            // band's glow, was measured and not kept: 3 levels of blue on the band's core, R : G : B 1.06 : 1 : 1.01
-            // -> 1.11 : 1 : 0.93, for +0.14 to +0.17 ms of the sky pass at 1920x1009. The gate did not make it
-            // cheaper. sky-bodies.md "The eye's natural night sky".)
-            float mwPk = eyePhotoK * atmFracSky;
-            if (mwPk > 0.0) {
-                float lG = mod(-degrees(lonGal), 360.0) / 30.0 - 0.5;   // the panorama's longitude is -l
-                float bA = degrees(abs(latGal));
-                float bI = (bA < 10.0) ? clamp((bA - 2.5) / 7.5, 0.0, 1.0)
-                         : (bA < 22.5) ? 1.0 + (bA - 10.0) / 12.5 : 2.0 + min((bA - 22.5) / 37.5, 1.0);
-                int   l0 = int(floor(lG)), b0 = min(int(bI), 2);
-                float lf = lG - float(l0), bf = bI - float(b0);
-                int   la = (l0 + 12) % 12, lb = (l0 + 13) % 12;
-                float bvMw = mix(mix(kMwBV[la * 4 + b0], kMwBV[lb * 4 + b0], lf),
-                                 mix(kMwBV[la * 4 + b0 + 1], kMwBV[lb * 4 + b0 + 1], lf), bf);
-                vec3 stC = vec3(pow(10.0, 0.232 * bvMw), 1.0, pow(10.0, -0.4 * bvMw)) * cloud.mwStarlightTint.rgb;
-                stC /= dot(stC, vec3(0.2126, 0.7152, 0.0722));
-                mwColor *= mix(vec3(1.0), stC / vec3(1.077, 0.979, 0.979), mwPk);
-                rod     *= 1.0 - mwPk;
-            }
+            rod          *= 1.0 - eyePhotoK * atmFracSky;   // photo mode's colours for the eye: no rod pull
 #endif
             mwColor       = mix(mwColor, vec3(0.90, 1.00, 1.24) * mwL, rod) * cK;
             mwColor      *= mix(cloud.mwLook.x, cloud.mwLook.y, mwAbove);

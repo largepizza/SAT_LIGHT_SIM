@@ -14002,6 +14002,161 @@ bool SatelliteSim::createMilkyWayBaked(VulkanContext &ctx)
     for (size_t i = 0; i < (size_t)w * h; ++i)
         cur[i] = glm::vec3(lut[px[4 * i]], lut[px[4 * i + 1]], lut[px[4 * i + 2]]);
     stbi_image_free(px);
+    const auto bakeT0 = std::chrono::steady_clock::now();
+    const glm::vec3 kLumW(0.2126f, 0.7152f, 0.0722f);
+    {
+        // THE BAND IN GAIA'S COLOUR (2026-12-16, issue_20261215_203134; sky-bodies.md "The Milky Way in Gaia's colour").
+        // Photo mode draws the Milky Way from Gaia's star counts, in that starlight's colour through the colour lens;
+        // the panorama is a photograph in its own colours. Once, here: every texel x (Gaia's starlight colour in its
+        // direction / the panorama's own colour there), both at large scale and at luminance 1, and the texel's
+        // luminance put back exactly. So the band's regional colour is Gaia's (the bulge 1.4 : 1 : 0.45, the
+        // anticentre 1.1 : 1 : 0.73, the poles 1.05 : 1 : 0.77), the photograph's structure, its dust's reddening
+        // and its nebulae's tint within a region stay, every luminance the shader reads (the dark-sky gate, the
+        // glow in A, the sensor's panorama path) is the same number as before, and the sky pass pays nothing (the
+        // same lookup per pixel was +0.14 to +0.17 ms). Every reader of the texture takes it: the eye's sky at any
+        // height, the sea's reflection, the probes and mirrors, the sensor's panorama path (not its Gaia path,
+        // which never reads the texture).
+        //  - Gaia's side: tools/photo/mw_colour.py --table, the B-V of one star of the starlight photo mode draws
+        //    (star_counts.bin), l = 15 + 30 i deg (rows), |b| 0-5 / 5-15 / 15-30 / 30-90 deg, through
+        //    photo::starlightRgb (bandMagFromV over the Sun's factors: the lens's daylight balance).
+        //  - The panorama's side: its own cos b weighted mean colour over the same 48 cells, measured here.
+        //  - Between the cells bilinear, the latitude nodes at |b| 2.5 / 10 / 22.5 / 60 deg.
+        static const float kMwBV[48] = {1.40f, 1.18f, 0.96f, 0.78f, 1.26f, 1.05f, 0.87f, 0.77f, 1.04f, 0.91f, 0.80f, 0.75f,
+                                        1.01f, 0.90f, 0.80f, 0.74f, 1.00f, 0.91f, 0.77f, 0.73f, 0.94f, 0.94f, 0.82f, 0.74f,
+                                        0.82f, 0.80f, 0.74f, 0.72f, 0.76f, 0.76f, 0.72f, 0.72f, 0.83f, 0.83f, 0.76f, 0.72f,
+                                        0.95f, 0.91f, 0.82f, 0.74f, 1.19f, 1.00f, 0.86f, 0.77f, 1.30f, 1.08f, 0.90f, 0.78f};
+        std::vector<int> colCell(w), colA(w), colB(w), rowBand(h);
+        std::vector<float> colF(w), rowCos(h);
+        for (uint32_t x = 0; x < w; ++x)
+        {
+            // u = 0.5 + lon / 360 and the panorama's longitude is -l
+            const double l = std::fmod(540.0 - ((x + 0.5) / w) * 360.0, 360.0);
+            colCell[x] = std::min((int)(l / 30.0), 11);
+            const double lg = l / 30.0 - 0.5;
+            const int l0 = (int)std::floor(lg);
+            colF[x] = (float)(lg - l0);
+            colA[x] = (l0 + 12) % 12;
+            colB[x] = (l0 + 13) % 12;
+        }
+        for (uint32_t y = 0; y < h; ++y)
+        {
+            const double bAbs = std::abs(((y + 0.5) / h - 0.5) * 180.0);
+            rowBand[y] = bAbs < 5.0 ? 0 : bAbs < 15.0 ? 1 : bAbs < 30.0 ? 2 : 3;
+            rowCos[y] = (float)std::cos(bAbs * 3.14159265358979323846 / 180.0);
+        }
+        std::array<glm::dvec3, 48> pan{};
+        for (uint32_t y = 0; y < h; ++y)
+        {
+            const glm::vec3 *row = &cur[(size_t)y * w];
+            glm::dvec3 acc[12] = {};
+            for (uint32_t x = 0; x < w; ++x)
+                acc[colCell[x]] += glm::dvec3(row[x]);
+            for (int i = 0; i < 12; ++i)
+                pan[i * 4 + rowBand[y]] += acc[i] * (double)rowCos[y];
+        }
+        std::array<glm::vec3, 48> ratio;
+        for (int i = 0; i < 48; ++i)
+        {
+            double st[3];
+            photo::starlightRgb(kMwBV[i], st);
+            const double py = glm::dot(pan[i], glm::dvec3(kLumW));
+            const glm::dvec3 pc = py > 0.0 ? pan[i] / py : glm::dvec3(1.0);
+            ratio[i] = glm::vec3((float)(st[0] / std::max(pc.x, 1e-3)), (float)(st[1] / std::max(pc.y, 1e-3)),
+                                 (float)(st[2] / std::max(pc.z, 1e-3)));
+        }
+        for (uint32_t y = 0; y < h; ++y)
+        {
+            const double bAbs = std::abs(((y + 0.5) / h - 0.5) * 180.0);
+            const double bI = bAbs < 10.0 ? std::clamp((bAbs - 2.5) / 7.5, 0.0, 1.0)
+                              : bAbs < 22.5 ? 1.0 + (bAbs - 10.0) / 12.5 : 2.0 + std::min((bAbs - 22.5) / 37.5, 1.0);
+            const int b0 = std::min((int)bI, 2);
+            const float bf = (float)(bI - b0);
+            glm::vec3 rowTab[12];
+            for (int i = 0; i < 12; ++i)
+                rowTab[i] = glm::mix(ratio[i * 4 + b0], ratio[i * 4 + b0 + 1], bf);
+            glm::vec3 *row = &cur[(size_t)y * w];
+            for (uint32_t x = 0; x < w; ++x)
+            {
+                const glm::vec3 v = row[x] * glm::mix(rowTab[colA[x]], rowTab[colB[x]], colF[x]);
+                const float lv = glm::dot(v, kLumW);
+                if (lv > 0.0f)
+                    row[x] = v * (glm::dot(row[x], kLumW) / lv);
+            }
+        }
+    }
+    // THE BAND'S LEVEL FROM GAIA (same day, same issue; sky-bodies.md "The Milky Way's level from Gaia").
+    // The panorama is a stretched photograph: against Gaia's starlight its galactic centre stands 2 to 5 x too far
+    // over the rest of the band (Cygnus, Carina, the anticentre), where photo mode's Milky Way (Gaia's counts) is
+    // far more even. assets/textures/milky_way_gaia.bin (tools/make_milky_way.py --gaia-level, 180 x 90 float32 in
+    // the panorama's own u, v) holds k = Gaia's starlight on the eye's anchor (0.05 = 21.0 mag/arcsec^2, linear as
+    // the natural sky's veil) over the panorama's glow, both smoothed over 3 degrees, 1 away from the band. RGB and
+    // A x k: the band's large-scale level is Gaia's, the photograph's structure below ~5 degrees stays. Where k
+    // lifts the faint band, the texel first takes the denoised glow's luminance (A) on the shader's own ground
+    // thresholds (0.003 .. 0.012): lifted, the photograph's 8-bit steps there would pass them as band. Without the
+    // file the levels are the photograph's.
+    std::vector<float> lvl;
+    uint32_t lvlW = 0, lvlH = 0;
+    const auto halfToFloat = [](uint16_t v) { return glm::unpackHalf2x16((glm::uint)v).x; };
+    const auto floatToHalf = [](float v) { return (uint16_t)(glm::packHalf2x16(glm::vec2(v, 0.0f)) & 0xFFFFu); };
+    if (FILE *f = std::fopen("assets/textures/milky_way_gaia.bin", "rb"))
+    {
+        char magic[4];
+        uint32_t hdr[2];
+        if (std::fread(magic, 1, 4, f) == 4 && std::memcmp(magic, "SLMG", 4) == 0 && std::fread(hdr, 4, 2, f) == 2 &&
+            hdr[0] >= 2 && hdr[0] <= 4096 && hdr[1] >= 2 && hdr[1] <= 2048)
+        {
+            lvl.resize((size_t)hdr[0] * hdr[1]);
+            if (std::fread(lvl.data(), 4, lvl.size(), f) == lvl.size())
+                lvlW = hdr[0], lvlH = hdr[1];
+            else
+                lvl.clear();
+        }
+        std::fclose(f);
+    }
+    if (lvl.empty())
+        Log::line("init: assets/textures/milky_way_gaia.bin missing or unreadable: the Milky Way at the panorama's own levels");
+    // k over one level of the texture: rows / columns of the map bilinear, the longitude wrapped.
+    std::vector<int> lvX0, lvX1;
+    std::vector<float> lvFx;
+    auto lvlColumns = [&](uint32_t cw) {
+        lvX0.resize(cw), lvX1.resize(cw), lvFx.resize(cw);
+        for (uint32_t x = 0; x < cw; ++x)
+        {
+            const double fx = (x + 0.5) / cw * lvlW - 0.5;
+            const int x0 = (int)std::floor(fx);
+            lvFx[x] = (float)(fx - x0);
+            lvX0[x] = (x0 + (int)lvlW) % (int)lvlW;
+            lvX1[x] = (x0 + 1 + (int)lvlW) % (int)lvlW;
+        }
+    };
+    auto lvlRow = [&](uint32_t y, uint32_t ch, const float *&r0, const float *&r1) {
+        const double fy = std::clamp((y + 0.5) / ch * lvlH - 0.5, 0.0, (double)lvlH - 1.0);
+        const int y0 = std::min((int)fy, (int)lvlH - 2);
+        r0 = &lvl[(size_t)y0 * lvlW];
+        r1 = r0 + lvlW;
+        return (float)(fy - y0);
+    };
+    if (!lvl.empty())
+    {
+        lvlColumns(w);
+        for (uint32_t y = 0; y < h; ++y)
+        {
+            const float *r0, *r1;
+            const float fy = lvlRow(y, h, r0, r1);
+            glm::vec3 *row = &cur[(size_t)y * w];
+            for (uint32_t x = 0; x < w; ++x)
+            {
+                const float k = glm::mix(glm::mix(r0[lvX0[x]], r0[lvX1[x]], lvFx[x]), glm::mix(r1[lvX0[x]], r1[lvX1[x]], lvFx[x]), fy);
+                if (k == 1.0f)
+                    continue;
+                const float a = halfToFloat(glow[(size_t)y * w + x]);
+                const float l = glm::dot(row[x], kLumW);
+                const float wq = (1.0f - glm::smoothstep(0.003f, 0.012f, a)) * glm::smoothstep(1.0f, 1.5f, k);
+                row[x] = (l > 1e-8f ? row[x] * (glm::mix(l, a, wq) / l) : glm::vec3(a * wq)) * k;
+            }
+        }
+    }
+    const double bakeMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - bakeT0).count();
     size_t off = 0;
     uint32_t cw = w, chh = h;
     for (uint32_t m = 0; m < mips; ++m)
@@ -14010,6 +14165,23 @@ bool SatelliteSim::createMilkyWayBaked(VulkanContext &ctx)
         regions[m].bufferOffset = off * 8;
         regions[m].imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, m, 0, 1};
         regions[m].imageExtent = {cw, chh, 1};
+        if (!lvl.empty())
+        {
+            // A's levels are the file's own 2 x 2 means: each x k at its texel's centre (k is smooth over degrees).
+            lvlColumns(cw);
+            for (uint32_t y = 0; y < chh; ++y)
+            {
+                const float *r0, *r1;
+                const float fy = lvlRow(y, chh, r0, r1);
+                uint16_t *g = &glow[off + (size_t)y * cw];
+                for (uint32_t x = 0; x < cw; ++x)
+                {
+                    const float k = glm::mix(glm::mix(r0[lvX0[x]], r0[lvX1[x]], lvFx[x]), glm::mix(r1[lvX0[x]], r1[lvX1[x]], lvFx[x]), fy);
+                    if (k != 1.0f)
+                        g[x] = floatToHalf(halfToFloat(g[x]) * k);
+                }
+            }
+        }
         for (size_t i = 0; i < (size_t)cw * chh; ++i)
         {
             const glm::uvec2 rg = glm::uvec2(glm::packHalf2x16(glm::vec2(cur[i].r, cur[i].g)));
@@ -14092,7 +14264,7 @@ bool SatelliteSim::createMilkyWayBaked(VulkanContext &ctx)
     sci.maxLod = (float)mips;
     vkCreateSampler(ctx.device, &sci, nullptr, &milkyWaySampler);
     Log::line("init: Milky Way " + std::to_string(w) + "x" + std::to_string(h) + " RGBA16F, " + std::to_string(mips) +
-              " mips");
+              " mips; Gaia colour" + (lvl.empty() ? "" : " and level") + " baked in " + std::to_string((int)std::lround(bakeMs)) + " ms");
     return true;
 }
 
