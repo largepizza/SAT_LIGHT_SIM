@@ -2745,13 +2745,8 @@ command `sensorscene` (`hdoc.py sensorscene`).
       reflection pass (`cloud_v2_searefl.comp`, marched in the eye's frame) is read through `cloud.eyeCam*`, as is the
       scene depth for `reflTerrainOccl`, and its light is converted to u like `cloudA` at the point where the mirrored
       ray leaves the 6-km shell.
-    - Open: in twilight, Live View still draws low clouds darker than the eye does against the ground beside them
-      (shot 4, Sun -3.3 deg at 1.3 km: cloud / water 0.71 in display levels, the eye's ~2.9). The ramp between the day
-      (x 0.25) and night conversions (`liveDayK`, the cloud point's Sun from 4.6 deg under its horizon to 1.1 above) puts a
-      cloud with the Sun 3.5 deg down at ~0.1 of the day factor, while most of its eye light there is still the Sun / sky
-      table's (physical x 4) and the ground beside it is converted term by term. Those clouds are not sea reflections:
-      knocking out the ocean reflection changes nothing (mean |d| 0.3 levels), knocking out the volumetric march removes
-      them.
+    - The weight between the day (x 0.25) and night conversions is the light's shares, not a ramp in the Sun's
+      elevation: "Live View's cloud conversion by shares", below.
   - **Reflect-Orbital beam light in Live View (2026-12-16, `issue_20261215_194909`; `sat_sky.frag` `gSensorLive`,
     `cloud_v2_beamvol.comp`, docs/subsystems/orbits.md "The eye's display mapping")**:
     - Live View draws inside the eye's frame, whose beam light volume carries the eye's display scale (a site's light
@@ -2782,6 +2777,60 @@ command `sensorscene` (`hdoc.py sensorscene`).
     - Cost: the loop runs in Live View's scene render only (<= 960 px). Live View at 1920x1009 (RTX 3070 Ti), GPU
       total less the orbit bucket, one launch each: 32.1 -> 29.4 ms at 2 beams, 37.8 -> 37.3 ms at 84 (not
       interleaved: launches differ by more than the loop costs).
+  - **Live View's cloud conversion by shares (2026-12-16, `issue_20261215_203855` shot 4; `sat_sky.frag`
+    `liveCloudShares`, `gSensorLive`)**:
+    - The cloud targets hold one colour in the eye's gains: the day's light (the Sun / sky table, physical x 4), the
+      Moon's (x `cloud.moonGain`, ~5000 x physical) and the night sky's (`terrainErosion.z`, ~3e5 x) summed. Live View
+      converts the sum by the shares of the three at the cloud point, from the numbers the march lights a sample by,
+      in closed form (no march output, no free channel in the targets): E_day = 0.5 x `cv2.amb.y` x the sky table's
+      cosine-weighted hemisphere at the point's height and Sun elevation (`cv2GroundSkyAt`) x kSky; E_moon =
+      `cloud.moonGain` x `cv2.misc.y` x the Moon's brightness x the march's `nightK` x (kKey x the Moon's rise ramp +
+      0.03 mu), the aurora's light with it; E_sky = `cloud.moonGain` x `cv2.misc.y` x 0.2 x `terrainErosion.z`.
+      `liveDayK` = E_day / (E_day + E_moon + E_sky) takes the day conversion (x 0.25); the rest takes
+      `kSensorMoonFlux / cloud.moonGain` x (E_moon + the night sky at its physical 0.003) / (E_moon + E_sky), which is
+      1 under a bright Moon and 0.003 / `terrainErosion.z` (0.015 at the default) with none.
+    - kSky is the cloud's sky light over the table's cosine-weighted mean (the lower hemisphere and the horizon's
+      glow, which the cosine weighs down): 1.3 to Sun -6 deg at the point, 2.6 from -10 deg (smoothstep on the sine);
+      kKey 1.5. Both are fitted to exposures (the table below); neither has a setting.
+    - What glows BEHIND a cloud rides the same targets at the eye's night gains (the red airglow band, the aurora)
+      and keeps the night conversion: with the Sun under the point's horizon the day share goes to the cloud's part
+      of the ray, opq / (opq + (1 - opq) x 0.5 x the night sky's share), opq = 1 - the targets' transmittance; 0.5 is
+      the band's radiance over a cloud's under the same night sky (measured 0.2-0.4 at Sun -12 deg). Without it a
+      30-s exposure's Live View at Sun -12 deg has a pink veil: +8.7 of 255 in red over the sky half (now +1.8, the
+      cloud deck itself). The sea reflection's cloud light (`cloud_v2_searefl.comp`'s target) takes the same shares
+      at the point where the mirrored ray leaves the 6-km shell.
+    - It replaced a fixed ramp (the point's Sun from 4.6 deg under its horizon to 1.1 above, and 0.015 or 1 by the
+      Moon alone): at shot 4 (Sun -3.4 deg, 1.3 km over the Amazon, 1/25 s) the low clouds took 0.1 of the day factor
+      while all of their eye light was the sky table's, and were drawn 2.6 EV under the exposure, darker than the
+      water beside them. Display levels there, cloud cores / the water beside them: Live View 1.92 (128.9 / 67.2; was
+      0.95, 63.6 / 67.1), the eye view 2.26, the finished exposure 1.91.
+    - Measured, Live View against the finished exposure of the same settings (as-shot display, decoded to linear),
+      the low clouds' EV less the surface's in the same frame (the frame-wide offset below removed), metered
+      exposures 1/80 s ISO 100 to 30 s ISO 3200; in brackets the ramp:
+
+      | Sun at the observer | -2 | -4 | -6 | -8 | -10 | -12 |
+      |---|---|---|---|---|---|---|
+      | shot 4's site, crescent Moon 22-27 deg up | -0.01 (-0.75) | -0.04 (-2.88) | -0.26 (-3.16) | -0.24 (-1.44) | -0.36 (-1.66) | -0.23 (-1.33) |
+      | the same, Moon 0.68 lit and 69 deg up | | +0.13 (-2.18) | | +0.11 (-2.24) | | -0.06 (-0.40) |
+      | inland, 1.5 km (lat -5.5, lon -58.5) | -0.01 (-0.67) | -0.04 (-1.57) | -0.35 (-1.70) | -0.15 (-0.40) | -0.26 (-0.67) | -0.17 (-0.77) |
+
+      From 91 and 105 km (shots 2 and 3, the reporter's exposures) the terminator's clouds read -0.22 and -0.21 EV
+      against the rest of the frame (were -1.08 / -1.11); everything else in those frames is unchanged (1 block of
+      3394 16-px blocks under 0.95 x) and the sky above the limb stays black (red 0.45 / 0.54 of 255, largest row
+      step 3.7 / 5.1). A daytime frame (Sun +30 deg, 1/500 s) and a night one (Sun -40 deg, 30 s ISO 6400) are within
+      0.07 / 0.21 levels of the ramp's in 16-px block means (run to run: 0.2). The sea (open ocean, Sun -4 deg, level
+      and pitched 12 deg down) is the same as with the ramp within 0.05 EV and follows the exposure: the sea's bands
+      -0.50 to -0.52 EV, the clear sky above them -0.49; the reflection's structure correlates 0.984 with the
+      exposure's at no vertical shift.
+    - Limits: one colour per ray, so the Moon-lit and shaded sides of a cloud share one split, and thin cloud in
+      deep twilight (opq small) keeps mostly the night conversion; Live View's twilight clouds are less red than the
+      exposure's from Sun -6 deg down (R/G 1.15-1.20 against 1.39-1.46: the eye's colour, not the physical
+      render's); the city's light on a cloud takes the night conversion; `cv2.amb.x` = 0 (the old sky-light model)
+      is read as the table's.
+    - Open, not this block's: Live View as a whole reads ~0.5 EV under the finished exposure's as-shot display
+      (-0.38 to -0.54 EV on clear twilight sky, the sea and the ground alike, the same on 9aceec37) and less blue
+      (B/G 0.83 x the exposure's). After `sensorscene render` ... `sensorscene off` in the same session Live View
+      frames read 1.25 x brighter until the next launch (seen once, not traced).
 
 ### The Sun in a frame: the disc, the instrument's flare, the meter's specular guard (2026-12-15, issue_20261215_203855)
 
