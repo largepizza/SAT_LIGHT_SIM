@@ -2535,6 +2535,8 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                         gb.groundHitY = hitENU.y;
                         gb.invFootprintSq = 1.0f / (footprintR * footprintR);
                         gb.invCoreSq = 1.0f / (coreR * coreR);
+                        // The beam's own irradiance (Suns, normal to it, above the air; == the light volume's B.g.w).
+                        gb.eTop = beamGain > 0.0f ? intensity / (1361.0f * beamGain) * gb.invFootprintSq * (1.0f / 3.14159265f) : 0.0f;
                         // The spot is an ellipse on the ground (circular beam cross-section stretched by 1/sinElev):
                         // cutoffSq conservatively bounds the major axis so sat_sky.frag's fast reject stays exact.
                         float majorR = footprintR * 1.15f / std::max(sinElev, 0.10f);
@@ -2813,9 +2815,9 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         // Up to kBvSites busy sites, by their beams' summed irradiance over (1 + (distance / 150 km)^2). A site keeps its
         // slot while it stays among the 8 best, unless one of the kBvSites best has none and outscores it 1.25x (slots
         // should not churn: a slot that changes hands bakes its whole density that frame, bvPad0).
+        std::unordered_map<int, double> siteE;   // every site's summed beam irradiance (Suns; the ground spots' display scale below)
         {
             const double invW = beamGain > 0.0f ? 1.0 / (1361.0 * (double)beamGain) : 0.0;
-            std::unordered_map<int, double> siteE;
             for (const BvRec &r : bvRecs)
                 siteE[r.ti] += (double)r.I * invW / (3.14159265358979 * std::max((double)r.R, 100.0) * std::max((double)r.R, 100.0)) * 1.0;
             std::vector<std::pair<double, int>> cand;
@@ -2959,6 +2961,27 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                     ++front;
                 }
             groundBeams.pad1 = (cv2BvSites > 0) ? front : n;
+            // Each spot's display scale (2026-12-16, issue_20261215_194909): the eye's mapping of its SITE's summed
+            // irradiance (bvSiteScaleCpu == beam_vol_warp.glsl bvSiteScale), a boxed site's from the same sum its box was
+            // baked with (az.w), so sat_sky.frag draws a site beyond the boxes as the volume would and Live View can
+            // take the scale out of the eye's cloud targets again.
+            for (uint32_t i = 0; i < n; ++i)
+            {
+                double eSite = 0.0;
+                bool boxed = false;
+                for (int k = 0; k < kBvSites && !boxed; ++k)
+                    if (bvSlotTarget[k] >= 0 && bvSlotTarget[k] == gbTarget[i])
+                    {
+                        eSite = (double)cloudLights.bvSites[k].az.w;
+                        boxed = true;
+                    }
+                if (!boxed)
+                {
+                    const auto it = siteE.find(gbTarget[i]);
+                    eSite = it != siteE.end() ? it->second : (double)groundBeams.entries[i].eTop;
+                }
+                groundBeams.entries[i].dispK = bvSiteScaleCpu((float)eSite);
+            }
         }
         fillSolarSites(groundBeams, solarBeamHits, dt);
         groundBeams.refr = refrGpu;   // the refraction table (SatelliteSimRefraction.cpp)
@@ -3470,6 +3493,24 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             if (liveOn && !photoSceneBusy()) photoSceneSkyTint(cp.sensorSkyTint);
         }
         photoSceneApplyGains(cp); // photo mode's scene render: its physical gain set x G (SatelliteSimPhotoScene.cpp; idle otherwise)
+        // The beam light volume carries the eye's display scale in the eye's frames and none in the sensor's physical
+        // render, and its gather refreshes half its z blocks a frame: for two frames after the gain set changes it
+        // gathers every block (cloud_v2_beamvol.comp reads the + 0.25; every other reader tests > 1.5), so no block is
+        // ever a frame behind the scale the ground's header names (2026-12-16, issue_20261215_194909).
+        {
+            const bool phys = cp.sensorSkyTint[0].w > 1.5f;
+            if (phys != cv2BvPhysGains)
+            {
+                cv2BvPhysGains = phys;
+                cv2BvGainFlipFrames = 2;
+            }
+            cv2BvGainFlipNow = cv2BvGainFlipFrames > 0;
+            if (cv2BvGainFlipNow)
+            {
+                --cv2BvGainFlipFrames;
+                cp.sensorSkyTint[0].w += 0.25f;
+            }
+        }
         memcpy(cloudParamsMapped, &cp, sizeof(cp));
     }
 

@@ -163,7 +163,10 @@ void main()
         if (cI == 0u) {
             bool ok = s < bvSiteCount && bvSites[s].o.w > 0.5;
             cv2BvHdr[s * 4u]      = vec4(bvSites[s].o.xyz, ok ? 1.0 : 0.0);
-            cv2BvHdr[s * 4u + 1u] = vec4(bvSites[s].ax.xyz, 0.0);
+            // w (2026-12-16, issue_20261215_194909): the eye's display scale this frame's gather put on the site's light
+            // (bvSiteScale; 1 in the sensor's physical render). Live View (sat_sky.frag SKY_SENSOR flag 64) divides the
+            // ground's light by it: the frame it draws in is the eye's, and it needs the physical irradiance.
+            cv2BvHdr[s * 4u + 1u] = vec4(bvSites[s].ax.xyz, (cloud.sensorSkyTint[0].w > 1.5) ? 1.0 : bvSiteScale(bvSites[s].az.w));
             cv2BvHdr[s * 4u + 2u] = vec4(bvSites[s].ay.xyz, 0.0);
             cv2BvHdr[s * 4u + 3u] = vec4(bvSites[s].az.xyz, 0.0);
         }
@@ -467,11 +470,16 @@ void main()
     // ── GATHER ── (a 4 x 4 x 4 block per workgroup: its beams culled into shared memory; half the blocks a frame,
     // alternate z blocks: each cell's light is at most a frame old, ~0.25 ms saved; all blocks when bvPad0 != 0 so a
     // slot that just changed hands never carries half a box of the previous site's irradiance for a frame)
-    uint  zGroups = (bvPad0 != 0u) ? uint(kBvNZ / 4) : uint(kBvNZ / 8);
+    // Also all blocks on the two frames after the gain set changes between the eye's and the sensor's (the CPU adds 0.25
+    // to cloud.sensorSkyTint[0].w, SatelliteSim.cpp; 2026-12-16): the display scale below is the eye's alone, and a block
+    // left from the other set would be ~600x off against the ground header's scale for a frame (Live View's first frame
+    // after an exposure's scene render, the eye's first frame after it).
+    bool  bvAll = bvPad0 != 0u || fract(cloud.sensorSkyTint[0].w) > 0.1;
+    uint  zGroups = bvAll ? uint(kBvNZ / 4) : uint(kBvNZ / 8);
     uint  s = gl_WorkGroupID.z / zGroups;
     if (s >= min(bvSiteCount, kBvSites)) return;
     uint  zb = gl_WorkGroupID.z - s * zGroups;
-    uint  bz = (bvPad0 != 0u) ? zb : (zb * 2u + (bvFrame & 1u));   // the block's z index in the site
+    uint  bz = bvAll ? zb : (zb * 2u + (bvFrame & 1u));   // the block's z index in the site
     ivec3 c = ivec3(gl_GlobalInvocationID.xy, int(bz * 4u + gl_LocalInvocationID.z));
     vec3  L = vec3(bvColCentre(vec2(c.xy)), kBvZ0 + (float(c.z) + 0.5) * kBvCellZ);
     vec2  bc; float br;

@@ -2743,3 +2743,33 @@ command `sensorscene` (`hdoc.py sensorscene`).
       table's (physical x 4) and the ground beside it is converted term by term. Those clouds are not sea reflections:
       knocking out the ocean reflection changes nothing (mean |d| 0.3 levels), knocking out the volumetric march removes
       them.
+  - **Reflect-Orbital beam light in Live View (2026-12-16, `issue_20261215_194909`; `sat_sky.frag` `gSensorLive`,
+    `cloud_v2_beamvol.comp`, docs/subsystems/orbits.md "The eye's display mapping")**:
+    - Live View draws inside the eye's frame, whose beam light volume carries the eye's display scale (a site's light
+      x `bvSiteScale`, ~330-500x for one or two mirrors). The ground and the sea read the physical irradiance back
+      (`bvGroundLight`'s `Ep` = the stored light / the scale in the ground header's `cv2BvHdr[s * 4 + 1].w`, in u, no
+      "Beam light on cloud" gain); the ground spots of sites beyond the boxes are physical too (`GroundBeam`).
+      Until then Live View took the eye's display light x 280 as if it were physical: the ground under two mirrors
+      594x (+9.2 EV) too bright, the meter at +0.45 EV where the exposure's own read -8.19 EV (1/30 s, f/2.5, ISO 100,
+      issue 194909 shot 3; the reporter's bar said +0.3 EV).
+    - The cloud targets (`cloudA`: clouds, and the beams' shafts in clear air) hold one colour in the eye's gains, so
+      the share that is beam light is estimated per ray: the beams of `GroundBeamsBuf` whose cylinder the ray crosses
+      in the air (landing point, direction, radius, each beam's own irradiance `eTop` and its site's scale `dispK`),
+      their display irradiance against the eye's night light on a cloud (`cloud.moonGain` x the Moon and the night
+      sky) weighed by how much cloud the ray holds. That share takes 0.25 x eP / (eD x `cv2.beam.z`) (the physical
+      render's shafts are x G / 4), the rest the night conversion. Night only. Until then the shafts took the night
+      conversion (the Moon's gain): 16 to 40x too dark (-4.0 to -5.3 EV in a wide field over the site), a black sky
+      over the lit ground.
+    - Measured, the meter's average rate, Live View against the scene render (`sensor meter` read=0 against
+      frames=12), at issue 194909's shots over Kamuthi (2 / 16 / 84 beams on the site, and 5 at NP Kunta): the ground
+      0.00 EV at all four (was +7.9 to +9.2), a wide field of the shafts -0.03 / +0.04 / +0.10 / -0.05 EV (was -4.0
+      to -5.3), the reporter's pointing -0.06 EV at 2 beams (-8.19 against -8.25 EV) and -0.02 at 16 (-5.26 / -5.28).
+      At 84 beams the reporter's pointing reads -3.84 EV in the scene render and -0.55 EV in Live View: the 84
+      mirrors are in the frame, Live View draws them as points and the meter's scene render leaves satellites out
+      ("Out", above); with `sats=0` the two agree to +0.05 EV.
+    - Limits: `GroundBeamsBuf` holds the 256 strongest beams in range; an aurora or the red airglow seen THROUGH a
+      shaft takes the shaft's conversion; "Beam shafts" (`cv2.beam.x`) other than 1 scales the shafts here too; the
+      landing point is taken at sea level (a high site's cylinder is offset by its height / tan(elevation)).
+    - Cost: the loop runs in Live View's scene render only (<= 960 px). Live View at 1920x1009 (RTX 3070 Ti), GPU
+      total less the orbit bucket, one launch each: 32.1 -> 29.4 ms at 2 beams, 37.8 -> 37.3 ms at 84 (not
+      interleaved: launches differ by more than the loop costs).

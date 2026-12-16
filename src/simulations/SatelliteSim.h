@@ -1337,6 +1337,13 @@ static_assert(sizeof(GpuBeamCloudLight) == 48, "GpuBeamCloudLight layout mismatc
 static constexpr int kBvSites = 4, kBvMaxBeams = 512;
 static constexpr int kBvNX = 128, kBvNY = 128, kBvNZ = 64, kBvRays = 20;   // == beam_vol.glsl
 static constexpr int kBvShX = 320, kBvShY = 180, kBvShZ = 64;              // the shafts' volume (== beam_vol.glsl)
+// The eye's display scale of a site's beam light (== beam_vol_warp.glsl bvSiteScale, keep in step): the display mapping
+// D(E) = E + 0.013 (E / 2.5e-6)^0.25 of the site's unshadowed irradiance E (Suns) over E x 280 (the default of
+// "Beam light on cloud": every consumer multiplies by that slider). 2026-12-16, issue_20261215_194909.
+inline float bvSiteScaleCpu(float eSite)
+{
+    return (1.0f + 0.3269f * std::pow(std::max(eSite, 1e-7f), -0.75f)) * (1.0f / 280.0f);
+}
 struct GpuBeamVolSite
 {
     glm::vec4 o;    // xyz: box origin (the site's ground point), observer-relative ENU; w: 1 = valid
@@ -1840,8 +1847,15 @@ struct GpuGroundBeam
                                   // the insertion site for why ranking stability matters).
     uint32_t dirOct;              // ground -> satellite unit direction (observer ENU), octahedral,
                                   // packSnorm2x16 — the solar arrays' specular lobe (was a pad)
+    // 2026-12-16 (issue_20261215_194909; 32 -> 40 bytes, a multiple of the GLSL struct's 8-byte alignment):
+    float dispK;                  // the eye's display scale of this beam's SITE (bvSiteScaleCpu of the site's summed
+                                  // irradiance; a boxed site: of its slot's az.w, what the light volume baked): the
+                                  // ground spot of a site beyond the boxes is drawn with it, and Live View divides
+                                  // the cloud targets' beam light by it
+    float eTop;                   // this beam's own irradiance in Suns, normal to it, before the air, the cloud and
+                                  // every fade (intensity / (1361 beamGain pi R^2)): Live View's "is this ray in a beam"
 };
-static_assert(sizeof(GpuGroundBeam) == 32, "GpuGroundBeam layout mismatch");
+static_assert(sizeof(GpuGroundBeam) == 40, "GpuGroundBeam layout mismatch");
 // Solar PV parks drawn on the terrain (2026-10-02): the reflector targets of kind "solar" nearest the
 // observer, appended to the ground-beam buffer (sat_sky.frag is at its sampled-image floor and carries
 // many SSBOs already, so no new binding). Everything is in the MAIN observer's ENU frame, solved on the
@@ -1900,8 +1914,9 @@ struct GpuGroundBeams
     GpuSolarSite solar[kMaxSolarSites];
     GpuRefraction refr;
 };
-static_assert(sizeof(GpuGroundBeams) == 16 + kMaxGroundBeams * 32 + kMaxSolarSites * 80 + sizeof(GpuRefraction), "GpuGroundBeams layout mismatch");
-static_assert(offsetof(GpuGroundBeams, solar) == 16 + kMaxGroundBeams * 32, "GpuGroundBeams layout mismatch");
+static_assert(sizeof(GpuGroundBeams) == 16 + kMaxGroundBeams * 40 + kMaxSolarSites * 80 + sizeof(GpuRefraction), "GpuGroundBeams layout mismatch");
+static_assert(offsetof(GpuGroundBeams, solar) == 16 + kMaxGroundBeams * 40, "GpuGroundBeams layout mismatch");
+static_assert((16 + kMaxGroundBeams * 40) % 16 == 0, "GpuGroundBeams: the solar sites (vec4s) start on a 16-byte boundary in std430");
 
 // ── Per-layer cloud shell descriptor (std140: 32 bytes, 2 × vec4) ─────────────
 // Each layer is an infinitely thin sphere-shell sample of earthCloudsTex.
@@ -7702,6 +7717,10 @@ private:
     int bvSlotTarget[kBvSites] = {-1, -1, -1, -1};             // the reflector target each box slot holds (-1 = none)
     float cv2BeamVolOn = 1.0f;                                 // settings: clouds_v2.beam_volume
     bool cv2BvHdrLive = false;
+    // The gain set the beam volume was last gathered with (the sensor's physical render or the eye's) and the frames
+    // left of a full gather after it changed (2026-12-16; cloud_v2_beamvol.comp kMode 2, cloud.sensorSkyTint[0].w + 0.25).
+    bool cv2BvPhysGains = false, cv2BvGainFlipNow = false;
+    int cv2BvGainFlipFrames = 0;
     bool cv2BvFullBake = false, cv2BvFullBakeNow = false;     // a box slot changed hands: bake its whole density this frame                                 // the ground's site headers (flash buffer) hold a site
     VkPipeline cv2SunLutPipeline = VK_NULL_HANDLE;
     VkImage cv2SunLutImg = VK_NULL_HANDLE;
