@@ -2672,6 +2672,20 @@ command `sensorscene` (`hdoc.py sensorscene`).
        re-upload), and additive indirect `sensor_live_sat.vert` + `sensor_live_point.frag` (exact swept orbital streaks
        via `satEciAt(orb, deltaT + streakDt)`, extinction, and `liveSceneTex.a` terrain/cloud occlusion).
     3. Blits `liveImg` -> `32x24` `liveMeterImg` -> per-slot host-mapped `liveMeterBuf` (12 KB, zero GPU stall).
+    - **Synchronisation of `liveSceneImg` (issue_20261215_203855)**: `sceneRp` keeps the image in
+      `COLOR_ATTACHMENT_OPTIMAL` at both ends and `liveRecord` moves it with explicit barriers: in (`UNDEFINED ->
+      COLOR_ATTACHMENT_OPTIMAL`, after the previous frame's `VERTEX | FRAGMENT` reads) and out (`COLOR_ATTACHMENT_WRITE
+      -> SHADER_READ`, `COLOR_ATTACHMENT_OUTPUT -> VERTEX_SHADER | FRAGMENT_SHADER`, to `SHADER_READ_ONLY_OPTIMAL`).
+      The star and satellite **vertex** shaders fetch `.a` there, and a render pass's implicit external dependencies
+      order nothing against them; without the barriers they read the cleared image (alpha 0 = opaque) and culled every
+      star, planet and satellite while the background (a later fragment read) looked right. It was timing-dependent:
+      Venus at V -4.3 reappeared with `occlude=0` or with clouds at coverage 0 (a cheaper pass 1). Dependencies are
+      not put in the render pass itself: the pass shares pipelines with `PhotoSceneState::rp`, and render-pass
+      compatibility allows only layouts and load/store ops to differ. The clear alpha is `-1` (clear sky) so a
+      texel the pass never writes cannot hide a source.
+    - `areaScaleInv` (`liveW x liveH / (tw x th)`, 0.0549 for the 4096^2 Centre crop into 960^2) is pixel-area
+      conservation (`liveImg` is electrons per target pixel), not a dimming: Venus at 1/217 s still saturates the
+      live pixel (255) in both Centre crop and Whole sensor, as a ~2 px dot in the 960 px preview.
   - **Continuous Live Auto-Exposure (`photoLivePoll`)**: feeds the 32x24 rates straight into `satphoto::meter()`
     (`meterFeedLive`, `source = "live"`). When Auto Exposure (`A`) is on, adjusts aperture (`f/wide -> f/8 -> f/max`),
     ISO (`base -> 25600`), and fast live shutter (`1/32000 s .. 1/4 s`, nominal `1/30 s`) at ~4 Hz with EMA rate

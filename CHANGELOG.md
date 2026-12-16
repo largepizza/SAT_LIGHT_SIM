@@ -4,6 +4,11 @@
 
 ### Changed
 
+- **Photo mode Live View shows Venus, stars and satellites again** (`issue_20261215_203855`): the live preview's star
+  and satellite pass could read the scene image before it was drawn (a missing GPU barrier), which read as "opaque
+  ground" and hid every point source while the sky behind them looked right. Venus now shows in Centre crop and Whole
+  sensor; stars still stop at the horizon.
+
 - **City glow fades out past the edge of a city** (`issue_20261213_172511`): a quarter of a city's light now reaches the
   air 80-300 km around it, so the glow over a lit coast no longer ends in a hard vertical edge. Cities are about 1%
   dimmer and their surroundings slightly brighter.
