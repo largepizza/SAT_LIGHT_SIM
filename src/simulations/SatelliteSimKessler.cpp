@@ -3360,6 +3360,8 @@ void SatelliteSim::kesslerFillDust(float pixelAngle)
     hdr[1] = 0; // the engine lights (engineLightsFlush)
     bricks_.clear(); // the plume bricks (launchFillVisuals; their flag is header word 1's bit 31)
     brickGauss_.clear();
+    orbitalVents_.clear();
+    orbitalColls_.clear();
     // the smoke Gaussians' curved-sheet data (weatherFillWildfires): 0 = flat, for whatever else lands in the smoke range
     std::memset(static_cast<char *>(kDustMapped) + 16 + sizeof(GpuDustCloud) * (kMaxDustClouds + kMaxEngineLights), 0,
                 sizeof(GpuDustCloud) * kDustSideSlots);
@@ -3575,7 +3577,7 @@ void SatelliteSim::kesslerFillDust(float pixelAngle)
         KCollVis cv;
         if (!kesslerCollPair(c.ev, e, cv) || !(cv.vrel > 1.0) || glm::length(cv.vrelL) < 1e-6)
             return J;
-        const double tA = std::max(c.age, 0.2);
+        const double tA = std::max(c.age, 0.005);
         // (2026-12-11, issue_20261211_185501) vrel's direction in the CLOUD's own frame at the breakup (the centre of
         // mass's radial, along-track, normal: the frame the CW map below works in), from ECI. It took the TARGET's
         // components (vrelL) as the cloud's: the same frame for a slow pair, but a head-on pair's centre of mass moves
@@ -3627,8 +3629,8 @@ void SatelliteSim::kesslerFillDust(float pixelAngle)
         const double nm = std::sqrt(kessler::kGM / (rm * rm * rm));
         const double sv = dustJet(c).sv;
         double a, b;
-        cwParams(nm, std::max(c.age, 0.2), a, b);
-        p.sy = sv * std::sqrt(a * a + b * b) + 30.0;
+        cwParams(nm, std::max(c.age, 0.005), a, b);
+        p.sy = sv * std::sqrt(a * a + b * b) + 3.0;
         // The tube's typical half-width: sv |sin| / n, at most the ballistic sv t.
         const double w = std::max(sv * std::min(c.age, 0.7 / nm), 500.0);
         // A piece's straight extent (+-2 x 0.8 D) bows out from the arc by (1.6 D)^2 / 2r: keep that under w / 3.
@@ -3684,7 +3686,7 @@ void SatelliteSim::kesslerFillDust(float pixelAngle)
         const double nM = std::sqrt(kessler::kGM / (rm * rm * rm));
         const DustJet J = dustJet(c);
         const double sv = J.sv; // (a young collision's core: capped by its closing speed, dustJet)
-        const double tA = std::max(c.age, 0.2); // (was 1 s: a breakup's cloud appeared ~sv wide at once)
+        const double tA = std::max(c.age, 0.005); // smooth physical expansion from t = 0 (was 0.2 s freeze)
         double ca, cb;
         cwParams(nM, tA, ca, cb);
         const double ab2 = ca * ca + cb * cb;
@@ -3701,7 +3703,8 @@ void SatelliteSim::kesslerFillDust(float pixelAngle)
         // Floors: a pinch never closes below a few km (the kicks' tails, J2, the fragments' different shapes) nor below
         // what the straight pieces' bow from the arc would show; never under ~a half-res pixel (below).
         const double bow = (1.6 * D) * (1.6 * D) / (2.0 * rm);
-        const double floorW = std::max(30.0 + 0.02 * sv * std::min(tA, 1.0 / nM), 0.5 * bow);
+        const double lateFloor = 2.5 + 27.5 * glm::smoothstep(0.5, 5.0, tA);
+        const double floorW = std::max(lateFloor + 0.02 * sv * std::min(tA, 1.0 / nM), 0.5 * bow);
         // Lumps along the cloud: a smooth noise in u = the fragments' along-track kick / sv at that y (material).
         auto lump = [&](double u) {
             const double x = u * 2.5 + 0.37;
@@ -3715,6 +3718,46 @@ void SatelliteSim::kesslerFillDust(float pixelAngle)
         const int nStreams = J.n;
         const double jetK = J.k;
         const glm::dvec3 uL = J.u; // the relative velocity's direction in (radial, along-track, normal)
+
+        // Near-field sharp rotating/glittering micro-debris shards (orbital_fx, crossfading with volumetric dust)
+        const double cRng = std::max(glm::length(c.r - eye), 1.0);
+        double nearVolFade = 1.0;
+        if (e.kind == kessler::EV_COLLISION && c.age > 0.0 && c.age < 60.0 && cRng < 150.0e3)
+        {
+            const double nearProx = 1.0 - glm::smoothstep(25.0e3, 120.0e3, cRng);
+            // Smoothly ease close-up volumetric vapor in over 0..2.5 s so crisp glittering shards lead the impact!
+            nearVolFade = glm::mix(1.0, glm::mix(0.18, 1.0, glm::smoothstep(0.0, 2.5, c.age)), nearProx);
+            if (orbitalColls_.size() < kMaxOrbitalColls && nearProx > 1e-3)
+            {
+                const glm::dvec3 sunEci = glm::normalize((double)sunDirENU.x * ex + (double)sunDirENU.y * ey + (double)sunDirENU.z * ez);
+                const double spE = glm::dot(c.r, sunEci);
+                const double rEarth = satphot::kEarthRadiusM;
+                const double litE = spE > 0.0 ? 1.0 : glm::smoothstep(rEarth * 0.995, rEarth * 1.01, glm::length(c.r - spE * sunEci));
+                const glm::dvec3 uEci = uL.x * R + uL.y * S0 + uL.z * W;
+                const glm::dvec3 uEnu = glm::length(uEci) > 1e-6 ? glm::normalize(toEnu(uEci)) : glm::normalize(toEnu(S0));
+                const double fadeOut = (1.0 - glm::smoothstep(28.0, 60.0, c.age)) * nearProx;
+                const double hotBoost = std::exp(-c.age / 0.18);
+                const glm::vec3 hotCol = glm::mix(glm::vec3(1.0f, 0.62f, 0.30f), glm::vec3(1.0f, 0.96f, 0.90f),
+                                                  (float)std::exp(-c.age / 0.12));
+                const uint32_t seed32 = (uint32_t)e.seed | 1u;
+                float seedBits = 0.0f;
+                std::memcpy(&seedBits, &seed32, 4);
+
+                GpuOrbitalColl gc{};
+                gc.posAge = glm::vec4(glm::vec3(toEnu(c.r - eye)), (float)c.age);
+                gc.uDirSv = glm::vec4(glm::vec3(uEnu), (float)sv);
+                if (nStreams >= 1)
+                    gc.st0 = glm::vec4((float)(jetK * streams[0].w), (float)streams[0].mean, (float)streams[0].sd, (float)streams[0].tanC);
+                if (nStreams >= 2)
+                    gc.st1 = glm::vec4((float)(jetK * streams[1].w), (float)streams[1].mean, (float)streams[1].sd, (float)streams[1].tanC);
+                gc.cwAxis = glm::vec4(glm::vec3(toEnu(R)), (float)nM);
+                gc.alongLit = glm::vec4(glm::vec3(toEnu(S0)), (float)litE);
+                const float gainVis = (float)std::clamp(0.45 + 0.18 * std::log10(std::max((double)e.dustKg, 1.0)), 0.35, 1.4);
+                gc.ampSeed = glm::vec4(gainVis, 3.0f, (float)fadeOut, seedBits);
+                gc.flashCol = glm::vec4(hotCol, (float)hotBoost);
+                orbitalColls_.push_back(gc);
+            }
+        }
         // The cloud's second moments (harness `kessler state` -> dust.clouds: axis ratios, the major axis vs vrel)
         double momW = 0.0;
         glm::dvec3 mom1(0.0);
@@ -3771,7 +3814,7 @@ void SatelliteSim::kesslerFillDust(float pixelAngle)
             const double y = k * D;
             wsum += std::exp(-0.5 * y * y / vPos);
         }
-        const double ampC = c.amp * cutK * (1.0 - jetK) / std::max(wsum, 1e-30);
+        const double ampC = c.amp * cutK * nearVolFade * (1.0 - jetK) / std::max(wsum, 1e-30);
         const double sMinA = 0.6 * (double)pixelAngle; // the half-res pixel, x the range
         for (int k = -K; k <= K && n < dustMax && jetK < 1.0; ++k)
         {
@@ -3856,7 +3899,7 @@ void SatelliteSim::kesslerFillDust(float pixelAngle)
                         Rk = turn(R), Sk = turn(S0), Wk = turn(W);
                     }
                     const glm::dvec3 ctr = (rm + m.x) * Rk;
-                    const double aw = c.amp * cutK * jetK * st.w * wz[j] / wzs;
+                    const double aw = c.amp * cutK * nearVolFade * jetK * st.w * wz[j] / wzs;
                     {
                         const glm::dmat3 B(Rk, Sk, Wk); // columns: the local axes (ECI)
                         const glm::dvec3 d0 = ctr - c.r;
@@ -6326,30 +6369,24 @@ void SatelliteSim::kesslerFillCollisions(GpuDustCloud *out, uint32_t &n, double 
         const double Ek = 0.5 * c.massKg * c.vrel * c.vrel;
         const double Iwsr = 1e-3 * Ek / 0.2 / (4.0 * glm::pi<double>()); // W/sr at the peak
         const double J = Iwsr / 1361.0;                                      // m^2 sr^-1 per unit solar irradiance
-        // (2026-11-03, issue_20261030_180204 follow-up) The light curve: the prompt flash (80 ms) and the vapour's glow
-        // as it cools (0.3 s; was 0.75 / 0.12 s + 0.25 / 0.7 s, whose tail at 0.13 of the peak at +0.5 s lit a camera
-        // 1 km off as a full-screen glow). The impact frames (age 0.01) keep ~0.9 of the peak.
-        const double curve = 0.8 * std::exp(-age / 0.08) + 0.2 * std::exp(-age / 0.3);
+        // (2026-12-15, c09 / issue_20261215_200902) Keep prompt plasma fireball tight and crisp so it does not
+        // swallow the expanding near-field glittering debris cloud as a giant 1 km fog ball at age 0.1-0.4 s.
+        const double curve = 0.85 * std::exp(-age / 0.06) + 0.15 * std::exp(-age / 0.18);
         const double magPk = -26.74 - 2.5 * std::log10(std::max(J / (rng * rng), 1e-300));
         const double fl = std::min(0.008 * std::pow(10.0, 0.4 * (6.0 - magPk)), 400.0) * curve;
         kCollFlashDbg = fl;
         if (impactFrame)
             fr->flashAtCross = std::max(fr->flashAtCross, fl);
         const glm::vec3 hot =
-            glm::mix(glm::vec3(1.0f, 0.62f, 0.32f), glm::vec3(1.0f, 0.95f, 0.9f), (float)std::exp(-age / 0.2));
+            glm::mix(glm::vec3(1.0f, 0.62f, 0.32f), glm::vec3(1.0f, 0.95f, 0.9f), (float)std::exp(-age / 0.14));
         if (kFireCount < kFireballMax && fl > 2e-4)
             fo[kFireCount++] = {glm::vec4(glm::vec3(toEnu((Pf - eye) / rng)), (float)fl), glm::vec4(hot, (float)rng)};
         if (n < kMaxDustClouds)
         {
-            const double sg = 2.0 + 0.15 * c.vrel * age;
+            const double sg = 2.0 + 0.045 * c.vrel * age;
             const double sMin = 0.6 * 2.0 * pixFull * rng;
             const double s = std::max(sg, sMin);
-            // unresolved: the point's on-screen energy (toSky); resolved: its peak capped at ~1.2 of displayed white
-            // while it is the hot plasma (its size at 30 ms, sHot), then its light spread over the growing vapour: the
-            // surface brightness falls as (sHot / s)^2 on top of the light curve. (2026-11-03, issue_20261030_180204
-            // follow-up: the cap grew with s^2, so a 750-m vapour at +0.5 s was as bright per pixel as the fireball,
-            // 98% of the reporter's shot-4 frame tinted brown; now 7.7%, the moving points' floor.)
-            const double sHot = std::max(sMin, std::min(sg, 2.0 + 0.15 * c.vrel * 0.03));
+            const double sHot = std::max(sMin, std::min(sg, 2.0 + 0.045 * c.vrel * 0.03));
             const double cw =
                 std::min(0.4 * J * toSky, 1.2 * 2.0 * glm::pi<double>() * sHot * sHot / expo) * curve;
             const glm::dvec3 rel = toEnu(Pf - eye);

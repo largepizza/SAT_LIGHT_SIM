@@ -942,6 +942,45 @@ struct RainDrawPC
 };
 static_assert(sizeof(RainDrawPC) == 128, "RainDrawPC layout mismatch");
 
+// ── Near-field orbital micro-effects (SatelliteSimOrbitalFx.cpp, orbital_fx.vert/.frag, 2026-12-15) ──
+static constexpr uint32_t kMaxOrbitalVents      = 16;
+static constexpr uint32_t kMaxOrbitalColls      = 16;
+static constexpr uint32_t kOrbitalShardsPerColl = 2048;
+
+struct OrbitalFxPC
+{
+    glm::mat4 skyView;
+    float fovYRad, aspect, screenW, screenH;
+    glm::vec4 sunDirExp;   // xyz = sunDirENU, w = skyExposure()
+    glm::vec4 params;      // x = mode (0=vent, 1=shards), y = count, z = manualDepth, w = simTimeSec
+    glm::vec4 aux;         // x = plumeMieOn, y = highlightRolloff, z = 0, w = 0
+};
+static_assert(sizeof(OrbitalFxPC) == 128, "OrbitalFxPC layout mismatch");
+
+struct GpuOrbitalVent
+{
+    glm::vec4 posR0;       // xyz = aft port (camera-relative ENU, m), w = r0 (m)
+    glm::vec4 dirLen;      // xyz = unit aft axis (ENU), w = lenM (m)
+    glm::vec4 opt;         // x = tanHalf, y = fluxScale (dSigma/dz), z = fadeStartM, w = rUm
+    glm::vec4 colLit;      // rgb = sunlit/extinguished radiance factor, a = lit (0..1)
+};
+struct GpuOrbitalColl
+{
+    glm::vec4 posAge;      // xyz = CoM (camera-relative ENU, m), w = age (s)
+    glm::vec4 uDirSv;      // xyz = unit vrel axis (ENU), w = svCore (m/s)
+    glm::vec4 st0;         // x = weight0, y = mean0, z = sd0, w = tanC0
+    glm::vec4 st1;         // x = weight1, y = mean1, z = sd1, w = tanC1
+    glm::vec4 cwAxis;      // xyz = orbital radial up R (ENU), w = nM (rad/s)
+    glm::vec4 alongLit;    // xyz = orbital along-track S0 (ENU), w = lit (0..1)
+    glm::vec4 ampSeed;     // x = visual gain, y = parentRadiusM, z = fadeOut, w = uintBitsToFloat(seed32)
+    glm::vec4 flashCol;    // rgb = prompt impact hot flash colour, w = hotFlashBoost
+};
+struct GpuOrbitalFxBuf
+{
+    GpuOrbitalVent vents[kMaxOrbitalVents];
+    GpuOrbitalColl colls[kMaxOrbitalColls];
+};
+
 // ── Lightning channels (SatelliteSimLightning.cpp, lightning.vert/.frag, 2026-10-05) ──
 struct BoltDrawPC
 {
@@ -11336,6 +11375,23 @@ private:
     void writeRainDescriptors(VulkanContext &ctx);
     void destroyRainParticles(VkDevice device);
     void recordRainParticles(VkCommandBuffer cmd, VulkanContext &ctx, float dt);
+
+    // Near-field orbital micro-effects: sharp Starship vent cone + ballistic glittering collision debris (2026-12-15).
+    void createOrbitalFx(VulkanContext &ctx);
+    void createOrbitalFxPipeline(VulkanContext &ctx);
+    void writeOrbitalFxDescriptors(VulkanContext &ctx);
+    void destroyOrbitalFx(VkDevice device);
+    void recordOrbitalFx(VkCommandBuffer cmd, VulkanContext &ctx);
+    VkDescriptorSetLayout orbitalFxDescLayout = VK_NULL_HANDLE;
+    VkDescriptorPool orbitalFxDescPool = VK_NULL_HANDLE;
+    VkDescriptorSet orbitalFxDescSet = VK_NULL_HANDLE;
+    VkPipelineLayout orbitalFxPipeLayout = VK_NULL_HANDLE;
+    VkPipeline orbitalFxPipeline = VK_NULL_HANDLE;
+    VkBuffer orbitalFxBuf = VK_NULL_HANDLE;
+    VmaAllocation orbitalFxMem = VK_NULL_HANDLE;
+    void *orbitalFxMapped = nullptr;
+    std::vector<GpuOrbitalVent> orbitalVents_;
+    std::vector<GpuOrbitalColl> orbitalColls_;
     VkDescriptorSetLayout rainDescLayout = VK_NULL_HANDLE;
     VkDescriptorPool rainDescPool = VK_NULL_HANDLE;
     VkDescriptorSet rainDescSet = VK_NULL_HANDLE;

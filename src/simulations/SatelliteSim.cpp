@@ -609,6 +609,7 @@ void SatelliteSim::init(VulkanContext &ctx)
     createSmokeLayer(ctx);                 // the wildfire smoke layer (2026-11-17): the same targets
     computeCloudExtentBuilt = computeCloudExtent(ctx);
     createRainParticles(ctx);              // rain at the eye (SatelliteSimRain.cpp): needs the cloud UBOs, flash buffer, depth
+    createOrbitalFx(ctx);                  // near-field orbital FX (SatelliteSimOrbitalFx.cpp): Starship vent cone + collision shards
     createLightningResources(ctx);         // lightning channels and glow (SatelliteSimLightning.cpp): the cloud targets
     createSkyTileResources(ctx);           // Phase 2: 32x32 tile classifier + tiled sky layout
     createSkyBgPipeline(ctx);
@@ -1019,6 +1020,7 @@ void SatelliteSim::recreateComputeScaledTargets(VulkanContext &ctx)
     destroyCloudCombineTargets(ctx.device);
     createCloudCombineTargets(ctx);   // after the v2 targets and cloud targets: it points at both
     writeRainDescriptors(ctx);   // the scene depth image was recreated
+    writeOrbitalFxDescriptors(ctx);
     writeLightningDescriptors(ctx);
     writeSkyTileDepthDescriptor(ctx);
     computeHalfExtentBuilt = computeHalfExtent(ctx);
@@ -1073,6 +1075,8 @@ void SatelliteSim::onResize(VulkanContext &ctx)
         rainPipeline = VK_NULL_HANDLE;
         createRainPipeline(ctx);
     }
+    if (orbitalFxPipeline)
+        createOrbitalFxPipeline(ctx);
     if (boltPipeline)
     {
         vkDestroyPipeline(ctx.device, boltPipeline, nullptr);
@@ -9284,6 +9288,9 @@ void SatelliteSim::recordDraw(VkCommandBuffer cmd, VulkanContext &ctx, float dt)
         }
     }
 
+    // ── Pass 1.3: near-field orbital micro-effects (sharp Starship vent cone + glittering collision debris) ──
+    recordOrbitalFx(cmd, ctx);
+
     // ── Pass 1.5: comet tails and comae (SatelliteSimComets.cpp): at infinity, after the sky, under the points ──
     cometsRecordDraw(cmd, ctx, pc);
 
@@ -10137,6 +10144,7 @@ void SatelliteSim::cleanup(VkDevice device)
     vmaFreeMem(device, beamGlowDomeMem, nullptr);
 
     destroyRainParticles(device);
+    destroyOrbitalFx(device);
     destroyLightningResources(device);
     destroyOrbitLines(device); // (its layout holds starDescLayout)
     vkDestroyPipeline(device, starPipeline, nullptr);

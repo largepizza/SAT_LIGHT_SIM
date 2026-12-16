@@ -370,6 +370,16 @@ other agents). After the change the fingerprint above is also what Potato shows 
   their orbit propagated) and the bands' rank does not depend on the view, so camera motion never reorders them;
   the one at the budget's cut fades by priority (smoothstep from the cut to 2x it) so time does not pop it. The
   young cloud and its blobs, the fireballs and the point debris (`kFireBuf`) are untouched. At the reporter's view:
+- **Near-field collision expansion & glittering micro-debris (2026-12-15, `issue_20261215_200902`, wave 20261215 `c09`).**
+  `kesslerFillDust` previously clamped `tA = max(age, 0.2)` and added two `30 m` floors (`p.sy`, `floorW`), freezing
+  initial spread for `0.2 s` while the cloud translated and spawning a 600-1600 m smudge at `t = 0`. Now `tA` uses
+  `max(age, 0.005)` with a `2.5-3.0 m` parent-scale initial floor ramping smoothly to `30 m` over `0.5..5.0 s`, and
+  `kesslerFillCollisions` keeps the prompt plasma fireball tighter (`2 + 0.045 * vrel * age`, `0.06/0.18 s` decay).
+  Nearby collisions (`age < 60 s`, `range < 150 km`) emit a `GpuOrbitalColl` record into `SatelliteSimOrbitalFx.cpp`
+  (`orbital_fx.vert/.frag`, post-TAA, D32F hardware depth-tested), drawing `2048` procedural instanced tumbling shards
+  per collision along the bilateral `DustJet` momentum cones + subtle CW drift with anisotropic solar specular glitter
+  flashes (`silver/MLI`, `gold Kapton`, `solar silicon`), crossfading smoothly into the volumetric dust cloud. Zero
+  change to `Kessler.cpp` or `worldHash` (`439c6f9a1f13a280`).
   the widest band covers 135 deg of its orbit (37.5 % of an annulus), five bands 544 deg, 115 clumps, 40 km (2
   sigma) thick; the dust's own light lights 63 428 px over 2 display levels vs 8 410 before (+7.5x), the faint band
   0.29 % -> 3.13 % of the frame, bright specks -1.5 %, no new white. One event from 30 000 km: 14.9 deg at 31 min,
