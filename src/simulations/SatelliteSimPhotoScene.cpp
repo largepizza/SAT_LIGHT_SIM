@@ -51,9 +51,12 @@ constexpr float kNightSkyOfFullMoon = 0.003f; // moonless sky light on the groun
 constexpr float kAuroraEyeGain = 0.1f;
 constexpr float kAuroraPhysPerEye = 4.27e-8f / 0.02f;
 // City light on the ground: sat_sky.frag kSensorCityU (night map 1.0 = 0.5 cd/m^2) against the eye's 0.12, set in the
-// variant. City light under the clouds (kCityUpwellStrength x cloud.ambientGain, used by nothing else) is OFF in the
-// gain set: the march's term reads the night map with its blue base through the eye's compressive curve, and the
-// sensor variant adds its own (sat_sky.frag "CITY LIGHT ON THE CLOUDS").
+// variant. City light under the clouds: the eye's (kCityUpwellStrength x cloud.ambientGain, through a compressive curve
+// of the map with its blue base) is OFF in the gain set (ambientGain 0, which also keeps the fog / dust from the city);
+// the march takes the sensor's linear model instead (cloud_v2_march.comp "CITY LIGHT FROM BELOW", cv2_far_lit.glsl)
+// from sensorSkyTint[1].w = kSensorCityU x G, so the clouds keep their 3D shading, thin edges and the air in front
+// (issue_20261215_202659: a flat share added after the composite drew hard, unextinguished white bands at the horizon).
+constexpr float kSensorCityU = 1.25e-5f; // (== sat_sky.frag kSensorCityU)
 // Airglow: the eye's gain 0.77 renders this luminance (u) at the zenith of a moonless dark site (measured with
 // `sensorscene render gains=eye`, 2026-12-12; photo-mode.md). The sensor renders it at half the natural zenith sky on request.
 constexpr float kAirglowEyeGain = 0.77f;
@@ -433,7 +436,8 @@ void SatelliteSim::photoSceneApplyGains(GpuCloudParams &cp)
         const float moonDim = 1.0f - tm * tm * moonDirENU.w * 0.85f;
         cp.auroraGain = kAuroraEyeGain * kAuroraPhysPerEye * G / std::max(moonDim, 0.15f);
     }
-    cp.ambientGain = 0.0f; // the march's city light on clouds, fog, dust and rain: the variant's own term instead
+    cp.ambientGain = 0.0f; // the eye's city light on clouds, fog, dust and rain (the background holds the skyglow)
+    cp.sensorSkyTint[1].w = kSensorCityU * G; // the march's city light on the clouds in u x G (night map 1.0 = kSensorCityU)
     // The twilight ramp of the sky model off (darkSkyTwilightMag -> 1000 mag): twilight is the rendered scatter, and
     // the background the sensor variant adds is the natural sky, the skyglow, the Moon and the beams.
     cp.darkSkyTwilightMag0 = 1000.0f;

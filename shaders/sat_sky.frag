@@ -8674,33 +8674,8 @@ void main() {
         // air's in-scatter above; G ramps up through twilight (SatelliteSim::photoSceneBegin).
         vec3  sU     = color / gSensorG;
         float cloudT = clamp(cloudBlock, 0.0, 1.0);
-        // CITY LIGHT ON THE CLOUDS, the sensor's own term (2026-12-12). The march's (cloud_v2_march.comp "CITY LIGHT
-        // FROM BELOW") is off in the sensor's gain set (cloud.ambientGain = 0): it reads the night map WITH its blue
-        // base ((0.006, 0.006, 0.0132) on all land, past the march's 0.002 floor) through a compressive curve made for
-        // the eye, and at the physical gains that base lit every cloud over land navy blue at 2 to 4 x the dark sky.
-        // Here: the map at the cloud's own ground point (mip 3, ~39 km: the reach of a base 1 to 5 km up), base
-        // removed, brightness only (the lamps' colour, as the ground's lights), linear in kSensorCityU; a thick
-        // base seen from below returns kSensorCloudRefl of the upwelling radiance, a top seen from above what
-        // diffuses through (kSensorCloudThru); x the cloud's opacity along the ray. No 3D shading: a flat share.
-        // Only past an opacity of 0.15 (full by 0.6): the fog / dust layer is in the same transmittance (0.92 at
-        // Phoenix's zenith with no cloud at all), and haze lit by the city is the skyglow the background's model
-        // already holds: lit here as cloud it read 16.96 mag/arcsec^2 at that zenith against the model's 17.9.
-        // The opacity that decides it is what is left past an allowance for that layer along the ray (a vertical
-        // optical depth of kSensorHazeTau over the ray's slant at the front, floored at 0.05): along a ray 2 degrees
-        // up the same dust has a transmittance of 0.2, and gated on the ray's own opacity it drew a lamp-coloured
-        // band of 3.5e-6 u (14.7 mag/arcsec^2) along a city's horizon. (The transmittance to the power of the
-        // slant, the other way to take the path out, also put out the opaque clouds low over a distant town.)
-        if ((gSensorFlags & 1) == 0 && cloudT < 0.85 && tCloudFrontM < 4.0e7) {
-            vec3  pCl  = obsPos + dir * tCloudFrontM;
-            vec3  uCl  = normalize(pCl);
-            float opV  = 1.0 - min(cloudT * exp(kSensorHazeTau / max(abs(dot(dir, uCl)), 0.05)), 1.0);
-            vec3  dClE = normalize(uCl.x * enuX + uCl.y * enuY + uCl.z * enuZ);
-            vec2  uvCl = vec2((atan(dClE.y, dClE.x) + PI) / (2.0 * PI), (0.5 * PI - asin(clamp(dClE.z, -1.0, 1.0))) / PI);
-            vec3  cmCl = max(textureLod(earthNightTex, uvCl, 3.0).rgb - vec3(0.006, 0.006, 0.0132), vec3(0.0));
-            float clL  = max(dot(cmCl, vec3(0.2126, 0.7152, 0.0722)) - kSensorCityFloor, 0.0);
-            float shK  = mix(kSensorCloudThru, kSensorCloudRefl, smoothstep(-0.15, 0.15, dot(dir, uCl)));
-            sU += kSensorLampColor * (clL * kSensorCityU * shK * (1.0 - cloudT) * smoothstep(0.15, 0.6, opV) * nightFactor);
-        }
+        // (City light on the clouds: the march's own term in the physical gain set, cloud_v2_march.comp "CITY LIGHT FROM
+        // BELOW" / cv2_far_lit.glsl, issue_20261215_202659; it was a flat share added here, after the composite.)
         if (tSurface <= 0.0 && !moonDiscHit && cloudT > 0.0 && (gSensorFlags & 1) == 0) {
             float atmFracS = 1.0 - clamp((obsEffH - 40000.0) / 60000.0, 0.0, 1.0);
             float extS     = pow(10.0, -0.4 * atmExtinctionMag(obsPos, dir, 0.0, cloud.extinctionCoeff));

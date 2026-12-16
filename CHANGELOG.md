@@ -4,6 +4,12 @@
 
 ### Changed
 
+- **Photo mode: city light on clouds is soft again** (`issue_20261215_202659`, `issue_20261215_203134`): clouds lit
+  from below by a city are now lit inside the cloud renderer, with their own shading, soft thin edges and the haze in
+  front, instead of a flat glow pasted on afterwards. The hard-edged white bands along the horizon are gone; distant
+  city-lit clouds are dim and amber. Clouds within ~80 km of a big city glow faintly above the sky, as they do in the
+  sim view.
+
 - **Photo mode Live View: no more blood-red sky from high altitude** (`issue_20261215_203855`): from 90-130 km the
   live preview drew the red airglow band at the eye's display brightness, a solid red wall over the limb at ISO 5000; the
   preview now shows the dark sky the exposure records. The red airglow band also no longer has a black gap just above the
