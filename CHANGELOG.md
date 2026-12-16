@@ -266,6 +266,12 @@
   The meter now reads the scene before stars, planets and satellites are drawn over it, and leaves a sample on the
   Sun or over the specular cap out of the average. The picture is unchanged. The Target lookup shows the Moon at the
   selection panel's magnitude (-6.9 for a 7 % crescent; it read -4.8).
+- **Backlit clouds next to a low Sun lose their red-orange blobs in a zoomed view** (`issue_20261215_192512`): at a
+  1.2-degree field with the Sun just outside the frame, cloud silhouettes 300 km away were covered in ring- and
+  square-shaped specks that never settled. Their grain is a quarter lower (high-pass sd 3.44 -> 2.65 levels, the
+  part that flickers 2.5 -> 1.5) and reads as cloud shapes; the region is 4% brighter and the brightest band 5%
+  less bright. An HQ photo of the same view: 4.39 -> 3.48. Clouds more than 5 degrees from the Sun, and moonlit
+  clouds, are unchanged.
 - **HQ Photo now converges on clouds; sunset horizon clouds lose their dot grid** (`issue_20261215_192512`). An HQ
   photo marched only one cloud ray per 2 x 2 to 4 x 4 pixels a frame and blended its frames with a short memory, so
   48 "settle frames" were 4 to 12 noisy rays a pixel: backlit clouds near a setting Sun came out as rings and squares,
