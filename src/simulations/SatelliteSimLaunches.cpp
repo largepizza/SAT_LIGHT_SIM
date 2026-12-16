@@ -758,6 +758,20 @@ struct SatelliteSim::LaunchState
     };
     std::unique_ptr<UpJob> upJob;
     std::unordered_set<uint64_t> upKeys;
+    // (2026-12-16, hitch_check A / C 1 yr/s) The noctilucent clouds' deposits (launchWaterDeposits) ask for every launch
+    // of the last 9 days, and built the ones the cache does not hold on the main thread: past 1 h/s the walk builds
+    // none there, so each new window's launches were all built in one frame (135-180 ms a frame at 1 yr/s in 2041,
+    // 1.2 s in 2031's first fills). They are built on a worker of their own, as the Missions window's; the batches are
+    // not kept (their deposits are, by the caller).
+    struct DepJob
+    {
+        std::vector<BuildItem> items;
+        std::vector<LBatch> out;
+        std::atomic<bool> finished{false};
+        std::thread th;
+        uint64_t gen = 0;
+    };
+    std::unique_ptr<DepJob> depJob;
     void joinJob()
     {
         if (job)
@@ -772,6 +786,12 @@ struct SatelliteSim::LaunchState
             if (upJob->th.joinable())
                 upJob->th.join();
             upJob.reset();
+        }
+        if (depJob)
+        {
+            if (depJob->th.joinable())
+                depJob->th.join();
+            depJob.reset();
         }
         jobKeys.clear();
         upKeys.clear();
@@ -10034,17 +10054,72 @@ nlohmann::json SatelliteSim::launchListJson(double hours) const
 // its exhaust water at 80-115 km (nlc::Deposit, keyed by batch): the upper stage's burn and the booster's ascent where
 // their tracks are in that band, x their flow and propellant's water share, at the water-weighted centroid of the
 // track. A pure function of the batch, so cached by key (`known`: an entry with m 0 = no launch / no water); a batch
-// not in the launch cache is built here and not kept (as `launch list` would, ~0.15 ms each).
-void SatelliteSim::launchWaterDeposits(double t0, double t1, std::unordered_map<uint64_t, nlc::Deposit> &known)
+// not in the launch cache is built for it and not kept (as `launch list` would, ~0.15 ms each with its day's rival
+// buckets warm, 5-40 ms with them cold).
+// (2026-12-16) Up to syncMax missing batches are built here; more go to a worker (LaunchState::DepJob, in parallel
+// with their candidates and rival buckets first, LaunchImpl::buildMissing) and the call returns false until they are
+// in: the caller asks again with the same window. The same deposits either way (buildBatch is a pure function of the
+// batch); the tracks are read here, on the main thread.
+bool SatelliteSim::launchWaterDeposits(double t0, double t1, std::unordered_map<uint64_t, nlc::Deposit> &known,
+                                       size_t syncMax)
 {
     if (!launchState || !launchesEnabled)
-        return;
+        return true;
     LaunchState &L = *launchState;
     LaunchImpl::ensureCatalog(L);
     if (!L.loaded)
-        return;
+        return true;
     if (!L.planesBuilt)
         LaunchImpl::buildPlanes(L, satOrbits, activeSatCount, constellations, launchLifeScale, launchDeployEra);
+    auto deposit = [&](const LBatch &B) {
+        nlc::Deposit d;
+        d.t = B.tL;
+        if (B.valid && B.veh >= 0)
+        {
+            const launch::Vehicle &vh = L.cat.vehicles[B.veh];
+            const Track &up = L.upperTrackFor(B.veh, L.cat.programs[B.prog].parkKm);
+            const Track &bt = LaunchImpl::boosterTr(L, B);
+            double W = 0.0, Wx = 0.0, Wxx = 0.0, Wt = 0.0;
+            auto take = [&](const Track &tr, uint8_t burn, double flow, double share) {
+                for (size_t i = 0; i < tr.p.size(); ++i)
+                {
+                    if (tr.burn[i] != burn || tr.p[i].y < 80000.0 || tr.p[i].y > 115000.0)
+                        continue;
+                    const double w = flow * tr.dt * share, x = tr.p[i].x;
+                    W += w;
+                    Wx += w * x;
+                    Wxx += w * x * x;
+                    Wt += w * (double)i * tr.dt;
+                }
+            };
+            take(up, launch::BURN_UPPER, vh.flow2, nlc::waterShare(vh.vex2, vh.soot));
+            take(bt, launch::BURN_ASCENT, vh.flow1, nlc::waterShare(vh.vex1, vh.soot));
+            if (W > 0.0)
+            {
+                const double xm = Wx / W;
+                const glm::dvec3 u = glm::normalize(LaunchImpl::trackEcef(B, xm, 0.0));
+                d.t = B.tL + Wt / W;
+                d.lat = std::asin(glm::clamp(u.z, -1.0, 1.0));
+                d.lon = std::atan2(u.y, u.x);
+                d.m = W;
+                d.sig0 = std::max(20000.0, std::sqrt(std::max(Wxx / W - xm * xm, 0.0)));
+            }
+        }
+        return d;
+    };
+    if (L.depJob)
+    {
+        // The worker's builds: still running (nothing new to learn: the caller keeps its window), or in.
+        if (!L.depJob->finished.load(std::memory_order_acquire))
+            return false;
+        if (L.depJob->th.joinable())
+            L.depJob->th.join();
+        if (L.depJob->gen == L.buildGen)
+            for (size_t q = 0; q < L.depJob->items.size(); ++q)
+                known.emplace(L.depJob->items[q].key, deposit(L.depJob->out[q]));
+        L.depJob.reset();
+    }
+    std::vector<LaunchImpl::ToBuild> missing;
     for (size_t pi = 0; pi < L.planes.size(); ++pi)
     {
         const LPlane &pl = L.planes[pi];
@@ -10055,56 +10130,39 @@ void SatelliteSim::launchWaterDeposits(double t0, double t1, std::unordered_map<
             const uint64_t key = batchKey((int)pi, k, b);
             if (known.count(key))
                 return;
-            const LBatch *Bp = nullptr;
-            LBatch nb;
             auto it = L.batches.find(key);
             if (it != L.batches.end())
-                Bp = &it->second;
+                known.emplace(key, deposit(it->second));
             else
-            {
-                nb.plane = (int)pi;
-                nb.k = k;
-                nb.b = b;
-                LaunchImpl::buildBatch(*this, L, nb, pl, life);
-                Bp = &nb;
-            }
-            const LBatch &B = *Bp;
-            nlc::Deposit d;
-            d.t = B.tL;
-            if (B.valid && B.veh >= 0)
-            {
-                const launch::Vehicle &vh = L.cat.vehicles[B.veh];
-                const Track &up = L.upperTrackFor(B.veh, L.cat.programs[B.prog].parkKm);
-                const Track &bt = LaunchImpl::boosterTr(L, B);
-                double W = 0.0, Wx = 0.0, Wxx = 0.0, Wt = 0.0;
-                auto take = [&](const Track &tr, uint8_t burn, double flow, double share) {
-                    for (size_t i = 0; i < tr.p.size(); ++i)
-                    {
-                        if (tr.burn[i] != burn || tr.p[i].y < 80000.0 || tr.p[i].y > 115000.0)
-                            continue;
-                        const double w = flow * tr.dt * share, x = tr.p[i].x;
-                        W += w;
-                        Wx += w * x;
-                        Wxx += w * x * x;
-                        Wt += w * (double)i * tr.dt;
-                    }
-                };
-                take(up, launch::BURN_UPPER, vh.flow2, nlc::waterShare(vh.vex2, vh.soot));
-                take(bt, launch::BURN_ASCENT, vh.flow1, nlc::waterShare(vh.vex1, vh.soot));
-                if (W > 0.0)
-                {
-                    const double xm = Wx / W;
-                    const glm::dvec3 u = glm::normalize(LaunchImpl::trackEcef(B, xm, 0.0));
-                    d.t = B.tL + Wt / W;
-                    d.lat = std::asin(glm::clamp(u.z, -1.0, 1.0));
-                    d.lon = std::atan2(u.y, u.x);
-                    d.m = W;
-                    d.sig0 = std::max(20000.0, std::sqrt(std::max(Wxx / W - xm * xm, 0.0)));
-                }
-            }
-            known.emplace(key, d);
+                missing.push_back({key, (int)pi, k, b, life});
         });
     }
+    if (missing.size() <= syncMax)
+    {
+        for (const LaunchImpl::ToBuild &tb : missing)
+        {
+            LBatch nb;
+            nb.plane = tb.pi;
+            nb.k = tb.k;
+            nb.b = tb.b;
+            LaunchImpl::buildBatch(*this, L, nb, L.planes[(size_t)tb.pi], tb.life);
+            known.emplace(tb.key, deposit(nb));
+        }
+        return true;
+    }
+    auto J = std::make_unique<LaunchState::DepJob>();
+    J->items = std::move(missing);
+    J->gen = L.buildGen;
+    LaunchState::DepJob *jp = J.get();
+    LaunchState *Lp = &L;
+    J->th = std::thread([this, Lp, jp] {
+        LaunchImpl::gBuildBg = true;   // (below normal priority, two cores left to the frame: as the walk's job)
+        kessler::lowerThreadPriority();
+        LaunchImpl::buildMissing(*this, *Lp, jp->items, jp->out);
+        jp->finished.store(true, std::memory_order_release);
+    });
+    L.depJob = std::move(J);
+    return false;
 }
 
 // Why batches did not fly: every batch the cache holds after listing `hours`, counted by program and reason.

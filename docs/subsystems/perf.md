@@ -205,6 +205,61 @@ C 2031, D day 32 after the CME; `--run <folders>` checks finished runs) against 
 (p99 / max per rate, the first frame after load, launch to first frame); exit 1 on a regression. **It must run alone
 on the GPU**: other agents' harness apps add 20-100 ms to frames, so it waits for other SAT_LIGHT_SIM processes to
 exit, polls during the run, reruns a scenario that shared the machine and reports it CONTENDED (exit 3) otherwise.
+**Hitch pass 5 (2026-12-16, QA wave 20261216 d06: why the check failed).** On photo_mode 634942fa four rows failed
+(alone on the GPU, RTX 3070 Ti, p99 / max ms): A 1x (load) 54.6 / 164.7, A 1yr 176.9 / 176.9, C 1yr 1265 / 1265,
+D 1yr 169.9 / 270.2. Now only D 1yr does (158.2 / 252.7): A 1x (load) 55.5 / 55.5 of 90, A 1yr 44.2 / 52.3, C 1yr
+41.5 / 45.0. The check had failed since 2026-11-21 (pitch notes of 11-21 and 11-25); the last run within limits is
+2026-10-21c's. Runs: `harness_runs/d06_before`, `d06_after` (qa/waves/20261216/evidence/d06 holds the logs).
+- **A / C 1 yr/s: the noctilucent clouds' deposits built launch batches on the main thread** (`nlc.deposits` ->
+  `launch.buildBatch`, in since 01cf6a2c 2026-11-16). `launchWaterDeposits` asks for every launch of the last 9 days
+  and built the ones the launch cache did not hold in place. Past 1 h/s the walk builds none on the main thread, so
+  at 1 yr/s (6 days a frame) every NLC build paid for its whole window: 135-180 ms a frame in 2041 (12 of the step's
+  39 frames over 50 ms), one frame of 1265 ms in 2031-09 (the first fills), 97 ms on the frame of a `time set`. After
+  a jump and past 1 h/s (the walk's rule) they are built on a worker (`LaunchState::DepJob`, `buildMissing`: their
+  candidates, rival buckets and builds in parallel, below normal priority); the NLC build keeps its time (`nlcPendT`)
+  and starts when they are in. At 1x - 1 h/s at most 4 are built in place, as before. `nlc.deposits` is 0.3 ms in
+  the hitch frames left; the 2-s step at 1 yr/s holds 80 frames where it held 39. Same launches and deposits
+  (`evidence/d06/nlc_identity.satcmd` on the pre-wave build and this one, the user's settings: at two paused times
+  and after 2 s at 1 month/s the field time, the deposit count 353 / 362 / 427, the cache size and `launch list`
+  are equal; the water sum agrees to 1e-15 and the expected ice area to 2e-10, the deposits reaching the map in
+  another order). What it costs: while time runs at 1 yr/s the map on screen is 97-116 days behind the clock (16-19
+  frames, ~0.4 s; three samples from 2036); built in place it was 18 days behind (3 frames, ~0.2 s; one sample). It
+  is the map of the clock's own time again once the clock stops (`evidence/d06/nlc_warp_compare.txt`; with the
+  user's settings from 2041-01-01 the pre-wave build logs 11 hitch frames in its first 25, `nlc.deposits` 40-298 ms
+  in each, this one 3 in the run, none of them the deposits).
+- **A 1x (load): the first frame did lazy one-off work.** It read cities.tsv for the bottom bar's nearest-place
+  label (`placesTick` -> `placesEnsure`, e2a91b04 2026-12-02: ~25 ms, unscoped inside `rc.seg3_launch_positions`),
+  made the tiled sky TAA's four bucket pipelines (`recordSkyTaa`, 35f252d6 2026-11-29: 4-5 ms from a warm driver
+  cache, 49 ms from a cold one) and built the NLC deposits' batches (9.8 ms). The first two are made in `setAudio`'s
+  first-frame prewarm now, the third on the worker above: first frame 93.7-164.7 ms -> 54.4 / 55.5 (2026-11-23:
+  54.4), `app.record_compute` 76.6-79.5 -> 45.9, of which the first refraction table 14 (`refraction`, still built
+  on its frame), `cpu.kessler` 9, launches 7. Scopes: `places.load`, `skyTaa.tilePipelines`, `uploads.ring`.
+- **The gate: the load's first frames are a step of their own** (class: a one-off the 1x limit should not count).
+  With two frames in flight (2026-10-25, after the limits were set) the first frame's GPU work is waited for by frame
+  3: `app.wait_fence` 47-57 ms with 4 ms of CPU in the five runs read (2026-11-23 to 12-16, three builds). The A 1x
+  row's p99 is its second-worst frame, so it read 50.2-55.5 against 50 and failed on that frame alone.
+  `hitch_ladder.satcmd` measures the first 6 frames after load first (`wait 6`), and `hitch_check.py` judges that
+  step (at most `first_frames_max_n` = 12 frames) against `first_frame_max_ms` (90, unchanged) for its p99 as for
+  its max; the 1x step after it is judged as any rate (50 / 75: 33.3 / 36.7). An older run folder is judged as before.
+- **D 1 yr/s is open: the Kessler mirror's cost follows the cascade, and the cascade is 3.4x what it was.** After the
+  CME at 1 yr/s the mirror receives the replayed prebake 30 days at a time (frontier day 34 -> 64): the clock holds at
+  the frontier for ~40 frames, then crosses the 30 days in 5 frames. On each, `kessler.showGens` visits every
+  generation bound of its 6 days (`kGenBounds`, `kFirstBounds`) and `kesslerFillDust`'s rings take its events:
+  62 / 65 / 99 / 160 ms and 15 / 30 / 48 / 81 ms, frames of 91-253 ms. World 439c6f9a holds 2,061,337 records and
+  338,643 events at day 65 (136,180 and 102,348 at day 32). Worlds 984125cb and b3dd5581 (runs of 2026-11-23 and
+  11-25, `harness_runs/hitch_check/final_978fcb99`, `harness_runs/rel/hitch`) held 595,134 and 601,330 records at day
+  64, and the row passed: 59.2 / 81.0 and 48.4 / 90.1 (showGens 23-28 ms and the dust 16-20 in the first). About
+  0.16-0.2 us a record crossed then and now: the code did not slow down, the world grew between 2026-11-25 and
+  12-11 (0fb9e495, dda2f64c, 0eb06bc5 and their rebakes; which of them is not bisected). Not fixed here: it needs
+  the mirror's generation walk and the rings' hour bins reworked (SatelliteSimKessler.cpp), not a local change. From
+  reading, not measured: most bounds crossed on a forward step are slots' first records (the pool grows 15x, nearly
+  all of it live), for which `kesslerShowGen` changes nothing unless the slot is hidden.
+- **Noise at the limit.** C 1d p99 (limit 50): 50.9 on 97906127, within limits on 12219251 and the pre-wave build,
+  41.6 and 42.0 in this pass's two runs; its worst frame is the GPU (`app.wait_fence` 47.4 ms, CPU 5.4). **The first
+  launch of a new exe is not a timing run**: with the driver's cache cold the first frame's uploads were 28.6-41.4 ms
+  (under 10 warm) and the tile pipelines 49 ms.
+- Within limits, as they are: at A 1yr single frames of `recordCloudsV2` 16-48 ms and `comet.syncBuild` 8-32 ms; at
+  D 1mo one frame of `kessler.syncPool` 55.7 ms.
 **Medium storm-view pass (2026-10-23, the user's issue reports 20261023_001522 / _002905 / _003611 / _003455 — tropical
 Pacific storms at sunrise from 0.5-11 km, Medium-like settings, render scale 0.67, 1920x1009; `harness_runs/perfmed/`:
 `base.satcmd` + `parse.py`, `final.satcmd`).** The frame is GPU + the CPU's serial part: with ONE frame in flight

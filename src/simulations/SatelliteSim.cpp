@@ -9557,6 +9557,15 @@ void SatelliteSim::setAudio(AudioSystem *audio)
             createCitySprites(*ctx_);
         if (ctx_ && kFirePipeline == VK_NULL_HANDLE)
             kesslerCreateFireballPass(*ctx_);
+        // (2026-12-16, hitch_check A 1x) Two more the first frame did lazily: the places index (placesTick's nearest-place
+        // label read cities.tsv on its first tick) and the tiled sky TAA's four bucket pipelines (recordSkyTaa made
+        // them on its first tiled frame: 4-5 ms from a warm driver cache, ~50 ms from a cold one). Made here only where
+        // the first frame would make them; recordSkyTaa still makes them after anything that drops them.
+        placesEnsure();
+        if (ctx_ && skyTaaTilePipes[0] == VK_NULL_HANDLE && skyTaaWanted() && tcSupported && !fullSkyDeferred &&
+            skyTileClassifyPipeline != VK_NULL_HANDLE && skyTaaStencilView != VK_NULL_HANDLE &&
+            (debugDisableMask & 1024u) == 0u && skyFragSpvOverride.empty() && skyTaaFragSpvOverride.empty())
+            createSkyTaaTilePipelines(*ctx_);
         if (ctx_)
             createWildfireGround(*ctx_); // (the wildfires' ground snap, ~340 ms on first use from a cold cache)
         if (ctx_ && !cv2FullDeferred && cv2MarchDescLayout && cv2MarchDescSet)

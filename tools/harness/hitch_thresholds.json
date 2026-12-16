@@ -1,7 +1,8 @@
 {
-  "_comment": "tools/harness/hitch_check.py limits (ms of wall time per frame, harness fixed 1/60 s step, 1600x900, RTX 3070 Ti class). Set 2026-10-21 from the hitch pass's measurements with headroom for GPU noise from other work on the machine. Lookup: default, then scenarios.<S>.all, then rates.<rate>, then scenarios.<S>.<rate>. first_frame_max_ms replaces max_ms for the step holding the first frame after load (A/B 1x); boot_max_ms is launch to first frame (the log's 'boot: Starting').",
+  "_comment": "tools/harness/hitch_check.py limits (ms of wall time per frame, harness fixed 1/60 s step, 1600x900, RTX 3070 Ti class). Set 2026-10-21 from the hitch pass's measurements with headroom for GPU noise from other work on the machine. Lookup: default, then scenarios.<S>.all, then rates.<rate>, then scenarios.<S>.<rate>. first_frame_max_ms replaces max_ms for the step holding the first frame after load (A/B 1x); since 2026-12-16 that step is the load's first 6 frames alone (hitch_ladder.satcmd; a step of at most first_frames_max_n frames) and first_frame_max_ms is its p99 limit too: with two frames in flight the first frame's GPU work is waited for by frame 3. boot_max_ms is launch to first frame (the log's 'boot: Starting').",
   "default": {"p99_ms": 50, "max_ms": 75},
   "first_frame_max_ms": 90,
+  "first_frames_max_n": 12,
   "boot_max_ms": 18000,
   "rates": {"1mo": {"p99_ms": 65, "max_ms": 95}, "1yr": {"p99_ms": 75, "max_ms": 100}},
   "scenarios": {

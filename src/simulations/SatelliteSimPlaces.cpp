@@ -7,6 +7,7 @@
 // narrow it) and moves the observer there, kLookupAglM above the ground. The label names the nearest entry by
 // great-circle distance, a city's distance shortened by its rough radius so the city you stand in beats its suburb.
 #include "SatelliteSim.h"
+#include "../FrameProfile.h"
 #include "../Log.h"
 #include "../Paths.h"
 
@@ -170,6 +171,7 @@ void SatelliteSim::placesEnsure()
 {
     if (places_)
         return;
+    FPROF_SCOPE("places.load");
     places_ = std::make_shared<PlaceIndex>();
     PlaceIndex &P = *places_;
 

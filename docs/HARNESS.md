@@ -574,7 +574,11 @@ of the time-scale ladder (1x .. 1 yr/s, 180 frames each, then `hitches`): A righ
 
 Every rate's p99 and max (net of the harness) are checked against `tools/harness/hitch_thresholds.json` (`default`,
 then the scenario's `all`, the rate's, the scenario's rate), plus `first_frame_max_ms` for the load step and
-`boot_max_ms` (the log's `boot: Starting`). It prints a table and exits 1 if anything is over, 3 if a scenario could
+`boot_max_ms` (the log's `boot: Starting`). The load step (2026-12-16) is A's / B's first 6 frames on their own
+(`wait 6`: the CPU's first frame and, with two frames in flight, frame 3's wait for its GPU work), its p99 and max
+both against `first_frame_max_ms`; the 1x rate follows as an ordinary row. Do not judge the first launch of a newly
+built exe (cold driver cache: the first frame's uploads take 29-41 ms, under 10 warm). It prints a table and exits
+1 if anything is over, 3 if a scenario could
 not run alone. **Run it alone on the GPU:** another SAT_LIGHT_SIM app (an agent's live app or run) adds 20-100 ms to
 frames. The check waits up to `--wait-alone` s for other apps to exit, polls `tasklist` every 5 s during the run, and
 reruns a scenario that shared the machine (`--alone-retries`, default 2) before reporting it CONTENDED. `--retries N`
