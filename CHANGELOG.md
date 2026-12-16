@@ -4,6 +4,12 @@
 
 ### Changed
 
+- **Photo mode: city light on clouds is soft again** (`issue_20261215_202659`, `issue_20261215_203134`): clouds lit
+  from below by a city are now lit inside the cloud renderer, with their own shading, soft thin edges and the haze in
+  front, instead of a flat glow pasted on afterwards. The hard-edged white bands along the horizon are gone; distant
+  city-lit clouds are dim and amber. Clouds within ~80 km of a big city glow faintly above the sky, as they do in the
+  sim view.
+
 - **Photo mode Live View shows Venus, stars and satellites again** (`issue_20261215_203855`): the live preview's star
   and satellite pass could read the scene image before it was drawn (a missing GPU barrier), which read as "opaque
   ground" and hid every point source while the sky behind them looked right. Venus now shows in Centre crop and Whole

@@ -2179,25 +2179,30 @@ command `sensorscene` (`hdoc.py sensorscene`).
   elongation)^2.23 in the ecliptic inside 90 degrees, 147 at 135, 180 at the antisolar point, x exp(-1.5 (sin b / sin
   elongation)^2), **minus the pole's 77** (the natural sky already holds the all-sky part). The Moon's scatter in the
   air is this model, not the render: surfaces and the sea do not reflect a Moon-lit sky.
-- **City light on the clouds is the variant's own term** (the tap, `kSensorCloudRefl` 0.6, `kSensorCloudThru` 0.25,
-  `kSensorCityFloor`, `kSensorLampColor`). The march's term (`cloud_v2_march.comp` "CITY LIGHT FROM BELOW") reads the
-  night map with its blue base ((0.006, 0.006, 0.0132) on all land; the march's floor is a luminance of 0.002, the
-  base's is 0.0065) through the eye's compressive curve and takes the map's hue: at the eye's gains it is lost under
-  the sky light, at the physical ones (city x 1.0e-4, sky light x 2.9e-6: 36 x heavier against it) it lit every
-  cloud over land navy blue at 2 to 4 x the dark sky ((6.7, 6.7, 11.1) e-9 u for the thick clouds over Death Valley,
-  0.87 / 0.87 / 1.42 of the clear sky in the frame; (0.81, 0.75, 0.62) e-9 with `clouds.ambient_gain 0`). The variant's: the map at
-  the cloud's own ground point (the ray at the cloud's front distance, mip 3 = 39 km), base removed, brightness
-  only, the lamps' mean colour, linear: `map x 1.25e-5 u x 0.6` for a base seen from below (the return of a thick
-  water cloud over an extended city), `x 0.25` for a top seen from above, x the opacity along the ray, x
-  `smoothstep(0.15, 0.6, opacity past the haze allowance)`. That last gate keeps the fog / dust layer out (it is in
-  the same transmittance, 0.92 at Phoenix's zenith with no cloud, and city-lit haze is the skyglow the background's
-  model already holds: lit as cloud the zenith read 16.96 mag/arcsec^2 against the model's 17.88; with the gate
-  17.97). The allowance is `exp(kSensorHazeTau / slant)` on the transmittance (`kSensorHazeTau` 0.10 of vertical
-  optical depth: Phoenix's dust is 0.080; slant = |ray . up| at the cloud's front, floored at 0.05): gated on the
-  ray's own opacity the dust 2 degrees up (transmittance 0.2) drew a lamp-coloured band of 3.5e-6 u, 14.7
-  mag/arcsec^2, along Phoenix's horizon; gated on the transmittance to the power of the slant the opaque clouds
-  low over a distant town went dark. It is a flat share of the opacity: no lit base against a dark top inside one
-  cloud, and thin cloud (opacity under 0.15 past the allowance) takes none.
+- **City light on the clouds is the march's, in the sensor's model** (2026-12-15, issue_20261215_202659 /
+  issue_20261215_203134). The eye's term (`cloud_v2_march.comp` "CITY LIGHT FROM BELOW": the night map with its blue
+  base ((0.006, 0.006, 0.0132) on all land; the eye's floor is a luminance of 0.002, the base's 0.0065) through a
+  compressive curve, x `cloud.ambientGain`) is off in the gain set (`ambientGain` 0, which also keeps the fog / dust
+  and the dome-from-above term dark: the background model holds the skyglow; at the physical gains the eye's term lit
+  every cloud over land navy blue at 2 to 4 x the dark sky). In its place, when `sensorSkyTint[0].w > 1.5`, the same
+  march samples take the sensor's linear model: the map's B-spline at mip 3 (the eye's read) less the base and
+  `kSensorCityFloor` 0.0005, x `sensorSkyTint[1].w` (= `kSensorCityU` x G, written by `photoSceneApplyGains`; the
+  slot was unused, no GpuCloudParams change) x 0.6 x `cv2.grain.y` x `lC`, in `cloud.cityLampTint`. `grain.y` is
+  3 / `lC` at a thick deck's base seen from below, and the march's integral over a thick base is about a third of its
+  base sample's `lC`, so a thick base seen from below returns ~0.6 x the map (sensor_scene_gate `cloud_city`: implied
+  map value 0.276 on defaults, 0.47 on the user's settings; with x grain.y / 3 it read 0.15). The far layer
+  (`cv2_far_lit.glsl`, also `cloud_refl.comp`) takes the flat form: x 0.6 seen from below, x 0.25 from above, x (1 - T).
+  So the light has the cloud's 3D shading, thin edges and the air in front (`odA`, per sample): at Bonoua (52 km from
+  Abidjan) the low clouds' brightest are 2.3e-7 u (R/B 7, reddened by the air) and the sliver at Warnes 1.3e-7 u.
+- *History.* Until 2026-12-15 the term was a flat share added in `sat_sky.frag` after the composite (the tap):
+  map x 1.25e-5 x 0.6 (0.25 from above) x the opacity along the ray x `smoothstep(0.15, 0.6, opacity past a haze
+  allowance exp(0.10 / slant))`, in a fixed lamp colour, bilinear. Near the horizon the allowance (x 7.4 at a slant
+  of 0.05) made the gate a cliff across a few percent of transmittance, and with no air in front the clouds over a city
+  50-100 km off read 1.4e-6 u (150 x the sky): hard-edged white bands in a photo (1.7 % of neighbouring cloud pixels
+  jumped by more than 40 display levels at issue_20261215_202659; now 0.01 %). Live View drew it on top of the eye's
+  own term. With the B-spline read, clouds over a rural site within ~80 km of a large city now glow faintly (Bonoua,
+  overhead: 2.8e-8 u, 2.7 x the clear sky there; the bilinear tap read nothing at that cell); Death Valley's stay dark
+  (gate `cloud_dark` 0.133 of the clear zenith).
 - **City ground in the variant.** A sensor resolves a lamp where the eye's pattern draws a glow: the street lamps'
   heads are 0.25 m (`kCityHeadM`, the eye's 1.2), the glitter's sources 0.1 m with no halo (`kGlitSrc2`, the eye's
   0.3 m + a halo twice as wide, which made a 2.5-m soft disc on the ground from 30 m), and a neon sign's post lights

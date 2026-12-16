@@ -1791,11 +1791,23 @@ void main()
                         float lC  = exp(-tDn) + cv2.ms.z * cv2DiffuseField(tDn, tUp, bH[bj], -dot(dir, up), cv2.ms.y, 1.0);
                         // Direct street-lamp light from below takes cloud.cityLampTint (unscattered lamps, no Rayleigh
                         // blue-shift); the dome's light from ABOVE (kCityDomeUp, issue_20261213_013725) takes the
-                        // Rayleigh-scattered skyglow dome colour (cloud.cityGlowTint). Both x cloud.ambientGain so
-                        // photo mode's physical render (ambientGain 0) keeps its own background model.
+                        // Rayleigh-scattered skyglow dome colour (cloud.cityGlowTint). Both x cloud.ambientGain (the eye's).
                         float cityK = cityBrightness(lum) * (1.0 - dayness) * cloud.ambientGain;
-                        nightS += cityK * (cloud.cityLampTint.rgb * (lC * cv2.grain.y * kCityUpwellStrength)
-                                           + cloud.cityGlowTint.rgb * (kCityDomeUp * exp(-p.h / H_R) * (0.5 * cv2.amb.y) * ambVis * f.ambient));
+                        float lampK = cityK * cv2.grain.y * kCityUpwellStrength;
+                        // Photo mode's physical render (cloud.sensorSkyTint[0].w = 2; issue_20261215_202659): ambientGain
+                        // is 0 there (the dome term above goes with it: the sensor's background holds the skyglow) and the
+                        // lamps' light takes the sensor's linear model instead of the eye's curve: the map with its land /
+                        // ocean base (0.006, 0.006, 0.0132) and kSensorCityFloor (0.0005) removed, x sensorSkyTint[1].w
+                        // (kSensorCityU x G, the night map's 1.0 in u) x 0.6 (a thick base's return, sat_sky.frag kSensorCloudRefl)
+                        // x grain.y (3 / lC at a thick deck's base seen from below, SatelliteSimCloudsV2.cpp): the march's
+                        // integral over a thick base is ~1/3 of its base sample's lC, so a thick base seen from below returns
+                        // ~0.6 x the map (sensor_scene_gate cloud_city: implied 0.47 with x grain.y, 0.15 with x grain.y / 3).
+                        // Here in the march it takes the cloud's 3D shading, its thin edges and the air in front (odA).
+                        if (cloud.sensorSkyTint[0].w > 1.5)
+                            lampK = max(dot(max(cr - vec3(0.006, 0.006, 0.0132), vec3(0.0)), vec3(0.2126, 0.7152, 0.0722)) - 0.0005, 0.0)
+                                  * (1.0 - dayness) * cloud.sensorSkyTint[1].w * 0.6 * cv2.grain.y;
+                        nightS += cloud.cityLampTint.rgb * (lC * lampK)
+                                + cityK * cloud.cityGlowTint.rgb * (kCityDomeUp * exp(-p.h / H_R) * (0.5 * cv2.amb.y) * ambVis * f.ambient);
                     }
                 }
                 if (wantB) nightS += beamFinish(pW, p.h, dir, f, dayness, og, habRay, bE, bEf, bDir, bPh, odB, bH[bj], skipL || deepL);
