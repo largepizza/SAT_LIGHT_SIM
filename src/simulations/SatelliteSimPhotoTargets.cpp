@@ -32,6 +32,10 @@
 
 using namespace satphoto;
 
+// The Moon's apparent magnitude as the selection panel shows it (SatelliteSimMoonBases.cpp: Allen's phase law at the
+// observer's phase angle and distance).
+double moonApparentMagnitude(const glm::vec3 &moonDirEnu, const glm::vec3 &sunDirEnu, double moonDistM, double *phaseAngleDeg = nullptr);
+
 namespace
 {
 constexpr int kIconSearchT = 46;     // the UI icon atlas' magnifier (SatelliteSimUI.cpp kIconSearch, the bottom bar's Look up)
@@ -316,10 +320,8 @@ std::vector<SatelliteSim::PhotoTargets::Hit> SatelliteSim::PhotoTargets::find(Sa
         e.name = tx(Txt::ValPhotoTgtMoonName);
         e.keys = {targetKey(e.name), "luna"};
         dirToRaDec(glm::normalize(moonGeoEciAt(t) - f.obsEci), e.ra, e.dec); // (topocentric: up to ~1 deg from the geocentric)
-        // Allen's phase law from the illuminated fraction (sim.moonDirENU.w).
-        const double k = std::clamp((double)sim.moonDirENU.w, 0.0, 1.0);
-        const double a = std::acos(std::clamp(2.0 * k - 1.0, -1.0, 1.0)) / kRadP;
-        e.mag = -12.73 + 0.026 * a + 4e-9 * a * a * a * a;
+        // The selection panel's own function (not from sim.moonDirENU.w: that is the Moon's light relative to full).
+        e.mag = moonApparentMagnitude(glm::vec3(sim.moonDirENU), glm::vec3(sim.sunDirENU), sim.moonDistM);
         e.majArcmin = e.minArcmin = 31.0;
         moving.push_back(std::move(e));
     }

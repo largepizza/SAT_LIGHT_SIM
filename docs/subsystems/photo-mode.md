@@ -1453,8 +1453,10 @@ Sun -15 degrees, time paused. Measured 2026-12-12 (30 checks, all pass):
   pointing, the frame lock, the eye's turn, the Target row and the refusals are the lookup's. A Galilean moon goes as
   a fixed direction (its drawn place now). Checked at shot 6: from RA / Dec 34.5 / 13.0, the newt8 pointed at
   33.66631 / 12.32703, equal to `sensor target find moon`. The 1/1600 s frame's light centroid (r = 400 px) was
-  16 / 23 px from the 4096 px centre, which is the crescent's own offset. Note: the lookup's Moon magnitude takes
-  moonDirENU.w (the light relative to full) as the lit fraction, so it reads -4.8 where the phase law gives -6.9.
+  16 / 23 px from the 4096 px centre, which is the crescent's own offset. The lookup's Moon magnitude is the
+  selection panel's (`moonApparentMagnitude`, SatelliteSimMoonBases.cpp: Allen's phase law at the observer's phase
+  angle and distance; never from moonDirENU.w, which is the light relative to full, not the lit fraction): -6.9 in
+  both at shot 6 (a 7 % crescent, phase angle 149 degrees).
 - **Checked (2026-12-13, RTX 3070 Ti, Release, user settings, Texas 30.83 N, 2040-12-08 03:00 UTC):**
   - First hits, each at the catalogue's RA / Dec to 1e-5 deg: m31 / "M 31" / ngc224 / andromeda -> M 31; "omega cen"
     -> NGC 5139; orion -> M 42, then Orion B, then the Orion field; jupiter -> Jupiter; moon -> Moon; m45 -> M 45.
