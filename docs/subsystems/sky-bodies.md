@@ -181,18 +181,18 @@ convention; natural = `kSkyMagPristine` 22.0 mag/arcsec^2), so the sky is 22 - 2
   right only through the altitude term), clips everything brighter than a suburb, and smears every light over ~5 km;
   the sky pass's own rendered city glow (the orange in-scatter, `accumCity`) is a separate model and is not calibrated
   to this one.
-- **The rendered city glow has no lateral spread** (2026-12-14, wave 20261214 c02, issue_20261213_172511): each air
-  sample of `accumCity` (sat_sky.frag's loop, sky_ap.comp's volume, the same expression) is lit only by the night map
-  directly beneath it, read at mip 4 near the ground (~65 km texels at 34 N). Seen across a long horizontal path the
-  glow therefore follows the outline of the lit land in AZIMUTH: where a city belt ends along a line running away from
-  the eye, the glow ends in a near-vertical edge from the horizon up. At the report's shot 3 (38 km over Kagawa, looking
-  ENE at Kansai-Nagoya; the dark Kii peninsula and the Pacific begin at az ~89) the row y 572-583 reads 85 / 71 / 42 /
-  18 at x 1110 / 1170 / 1200 against a 250-px fade on the left; removing `accumCity` takes the patch and most of the
-  step away (24 -> 10 levels over 30 px), yawing the camera 15 deg moves the edge with the world (x 1185 -> ~1040), and
-  an offline integral of the same expression over the 8K map (`qa/waves/20261214/evidence/c02/partB_offline_glow.py`)
-  reproduces the edge column for column. Not the limb volume, its columns or its wrap. Real skyglow spreads past a
-  city's edge (Walker's law, ~d^-2.5); a lateral tail (e.g. part of the brightness from mip 6, ~260 km) would soften
-  the edge but rescales the glow everywhere, so it is not done here.
+- **The rendered city glow spreads past the city** (2026-12-15, issue_20261213_172511; `cityGlowLum`, sky_atmos.glsl,
+  used by sat_sky.frag's loop and sky_ap.comp's volume): an air sample of `accumCity` is lit by 0.75 x the night map at
+  mip 4 (~65 x 80 km texels at 34 N) + 0.25 x mip 5.32 (160-310 km), in linear light before the compression. Before it,
+  each sample saw only the map beneath it, and where a lit coast ends along a line running away from the eye the glow
+  ended in a near-vertical edge from the horizon up (38 km over Kagawa, looking ENE at Kansai-Nagoya; an offline
+  integral of the same expression reproduces it column for column). The edge's largest step over 25 px falls from 24 to
+  13 levels (0.40 at mip 5.375: 12, and dimmer cities, so not taken). Against Walker's law with the skyglow model's
+  extinction the tail is generous: 5% of a city's light lands past 80 km there, about 15% here.
+  Measured, frame mean, before -> after: Phoenix 64.6 -> 63.7, Kitt Peak 23.1 -> 24.5, Cherry Springs 21.9 -> 23.2,
+  Paranal 10.7 -> 10.8, 400 km over Europe 26.3 -> 26.8, 1500 km over the USA 15.1 -> 15.3; the world's summed glow +4%
+  (`qa/waves/20261214/evidence/c04/spread_offline.py`). Faded out by 3000 km up with `cityGlowOrbitK`. No measurable
+  GPU cost. It is the eye's look only: the calibrated skyglow (stars, Milky Way, photo mode) is the model above.
 - **What it replaced** (the reason the Milky Way vanished near any village): the dome sampled a 37-km blur of the map
   at six radii per sector with a weighted MAX, compressed d / (d + 0.08), x "Pollution gain" 25; the Milky Way and
   zodiacal light then log-mapped it from 1e-6 (`mwPollutionThresholdLo` 0) to 0.075 toward an artistic 13 mag/arcsec^2

@@ -809,7 +809,8 @@ terrain_detail.glsl first; invariants and the reasons behind them:
   cinematic's pull-out: "blobby" cities). The lights are attenuated by the cloud composite only; the slider and
   `clouds.city_light_blur_lod` are gone (slot 62 free; `GpuCloudParams::cityLightBlurLod` unread, written 0). The
   **air's city glow** (sat_sky.frag atmosphere loop, `accumCity`) reads the night map at mip 4 below 800 km of eye
-  altitude and blends to a mip following the sample's height (log2(3 h / 4.9 km)) by 3000 km: mip 4 drew every
+  altitude and blends to a mip following the sample's height (log2(3 h / 4.9 km)) by 3000 km (below that a quarter
+  of the light comes from a wider blur: sky-bodies.md "The rendered city glow spreads past the city"): mip 4 drew every
   town as a ~150-km disc from high orbit. Applied from 30 km up it drew 10-20 km texels as squares round towns
   from 400 km (bilinear). `scripts/city_orbit_blobs.satcmd`.
 - **Regional city styles (2026-09-30, sat_sky.frag `cityStyleWeights`, `kCs*` tables).** Nine styles by

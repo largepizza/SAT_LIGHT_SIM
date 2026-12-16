@@ -20,6 +20,18 @@ float cityBrightness(float lum) {
     float raw = max(0.0, lum - kNightFloor);
     return raw / (raw + kCityCompressK);
 }
+// The night map's light under an air sample, for the air's city glow (accumCity). A city lights the air past its own edge:
+// 1 - kCityGlowTail of the light stays in the core read (`lod`: mip 4, ~80 km, from the ground), the rest comes from a
+// 160-310 km blur (one trilinear read between mips 5 and 6). Without the tail the glow of a lit coast ended in a vertical
+// edge at the horizon (issue_20261213_172511). The weight is linear light, before cityBrightness's compression, so a
+// city's light is moved outward and not added. Faded out with orbitK (high orbit: the halo keeps the city's shape).
+const float kCityGlowTail    = 0.25;
+const float kCityGlowTailLod = 5.32;
+float cityGlowLum(sampler2D nightTex, vec2 uv, float lod, float orbitK) {
+    vec3 c = mix(textureLod(nightTex, uv, lod).rgb, textureLod(nightTex, uv, kCityGlowTailLod).rgb,
+                 kCityGlowTail * (1.0 - orbitK));
+    return dot(c, vec3(0.2126, 0.7152, 0.0722));
+}
 // Atmospheric city-glow strength (Step 7 / C10 in TERRAIN_PLAN.md — previously deferred,
 // implemented here alongside the cloud upwelling fix so both read the same brightness curve
 // and sell as one consistent light source instead of bright clouds over a flat-black sky).

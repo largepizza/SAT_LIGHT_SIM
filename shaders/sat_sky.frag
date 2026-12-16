@@ -5316,7 +5316,7 @@ void main() {
             float spLon     = atan(spDirECEF.y, spDirECEF.x);
             vec2  spUV      = vec2((spLon + PI) / (2.0 * PI), (0.5 * PI - spLat) / PI);
             float spLod     = mix(4.0, clamp(log2(max(length(sp) - R_EARTH, 1500.0) * (3.0 / 4900.0)), 0.0, 4.0), cityGlowOrbitK);
-            float spLum     = dot(textureLod(earthNightTex, spUV, spLod).rgb, vec3(0.2126, 0.7152, 0.0722));
+            float spLum     = cityGlowLum(earthNightTex, spUV, spLod, cityGlowOrbitK);
             vec3  attnCam   = exp(-(BETA_R * odR_cam + BETA_M * 1.1 * odM_cam));
             accumCity += cityBrightness(spLum) * densR * dot(attnCam, vec3(1.0 / 3.0));
             accumCityFront += cityBrightness(spLum) * densR * dot(attnCam, vec3(1.0 / 3.0))
@@ -5337,7 +5337,7 @@ void main() {
                 float spLon     = atan(spDirECEF.y, spDirECEF.x);
                 vec2  spUV      = vec2((spLon + PI) / (2.0*PI), (0.5*PI - spLat) / PI);
                 float spLod     = mix(4.0, clamp(log2(max(length(sp) - R_EARTH, 1500.0) * (3.0 / 4900.0)), 0.0, 4.0), cityGlowOrbitK);
-                float spLum     = dot(textureLod(earthNightTex, spUV, spLod).rgb, vec3(0.2126, 0.7152, 0.0722));
+                float spLum     = cityGlowLum(earthNightTex, spUV, spLod, cityGlowOrbitK);
                 vec3  attnCam   = exp(-(BETA_R * odR_cam + BETA_M * 1.1 * odM_cam));
                 accumCity += cityBrightness(spLum) * densR * dot(attnCam, vec3(1.0 / 3.0));
                 float tCfLoop = (tAirFrontM < 1e11) ? tAirFrontM : tCloudFrontM;
@@ -5712,7 +5712,7 @@ void main() {
         // which snapped to <40 km whenever 1 of 4 half-res texels held a faint near wisp, punching black blotches
         // along distant night cloud horizons -> issue_20261213_204920).
         float tCityFrontM = (tAirFrontM < 1e11) ? tAirFrontM : tCloudFrontM;
-        float cityFrontLo = mix(12000.0, 40000.0, smoothstep(5000.0, 20000.0, obsEffH));
+        float cityFrontLo = mix(3000.0, 40000.0, smoothstep(5000.0, 20000.0, obsEffH));
         if (sunDirENU.w < 0.1 && tCityFrontM > cityFrontLo) {
             float tC = min(tCityFrontM, tEnd);
             float cityC;
@@ -5773,13 +5773,13 @@ void main() {
     // glow's brightness is unchanged.
     vec3 cityGlowCol = cloud.cityGlowTint.rgb * (0.758 * nightFactor * SKY_NIGHT_GLOW_K);
     color += accumCity * cityGlowCol;
-    // Only for DISTANT clouds (the horizon band it is for): at low altitude ramp in smoothly over 12-65 km
+    // Only for DISTANT clouds (the horizon band it is for): at low altitude ramp in smoothly over 3-25 km
     // using the opacity-weighted tAirFrontM so distant cloud tops don't cut black silhouettes out of the glowing
-    // horizon sky (issue_20261213_204920), while keeping 40-150 km from altitude/orbit.
+    // horizon sky (issue_20261213_204920; 12-65 km gave a cloud at 35 km 40% of it), while keeping 40-150 km from altitude/orbit.
     float tCityFrontEff = (tAirFrontM < 1e11) ? tAirFrontM : tCloudFrontM;
     float cityGlowAltK  = smoothstep(5000.0, 20000.0, obsEffH);
     vec3 cityGlowFront  = accumCityFront * cityGlowCol
-                        * smoothstep(mix(12000.0, 40000.0, cityGlowAltK), mix(65000.0, 150000.0, cityGlowAltK), tCityFrontEff);
+                        * smoothstep(mix(3000.0, 40000.0, cityGlowAltK), mix(25000.0, 150000.0, cityGlowAltK), tCityFrontEff);
 
     // C12 follow-up #41: replaced the directional (azimuth-sector-dome-based) wash from #39/#40
     // with a simple non-directional "sky is brighter near an active beam" term. The directional

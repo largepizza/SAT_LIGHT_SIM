@@ -4,6 +4,12 @@
 
 ### Changed
 
+- **City glow fades out past the edge of a city** (`issue_20261213_172511`): a quarter of a city's light now reaches the
+  air 80-300 km around it, so the glow over a lit coast no longer ends in a hard vertical edge. Cities are about 1%
+  dimmer and their surroundings slightly brighter.
+- **Far night clouds blend into the city haze** (`issue_20261213_204920`): the glowing air in front of a cloud builds up
+  over 3-25 km instead of 12-65 km, so distant cloud tops stand out much less as dark caps. Night clouds near a city look
+  hazier.
 - **Photo mode: the Milky Way's diffuse light has its own colour again** (`issue_20261214_200333`). The unresolved
   starlight was added to the scene in the wrong colour unit (the Sun's colour factor applied twice), so a colour
   camera showed the band orange-brown at 2.2x its red-to-blue ratio; and each half-magnitude bin's light was taken at
@@ -19,7 +25,7 @@
   moved every frame, so the city's top rows no longer flip between hazed and unhazed blocks.
 
 - **Fixed QA night cloud/rain horizon artifacts, orbital hurricane glow in Live View, and missing comets in Photo Mode.**
-  - Removed the black blotches on distant night clouds (`issue_20261213_204920`; fainter grey caps remain) by switching
+  - Removed the black blotches on distant night clouds (`issue_20261213_204920`) by switching
     `cityGlowFront` in `sat_sky.frag` from the 4-texel minimum distance (`tCloudFrontM`) to the smooth opacity-weighted
     cloud distance (`tAirFrontM`) with a low-altitude `12–65 km` ramp, and matched `sat_sky.frag`'s joint-bilateral sky
     depth to the cloud-shell exit distance (`cv2LogSurf`). The skyline blocks in rain (`issue_20261213_205219`) had
