@@ -3050,11 +3050,12 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
   spike release, `cls`), the sky TAA, the terrain raster; `full_rate_above_km 0` is not full rate (it is the orbit
   block, 4 x 4). Single frames mislead here: compare a dozen.
   **Dark caps on far night clouds (issue_20261213_204920) are not the upsample** (no variant of it changes them):
-  they are the city glow in front of the cloud (`cityGlowFront`) ramped in over 12-65 km of cloud distance at low
-  altitude, while the clear sky beside the cloud carries the whole path's glow. At the report's view the caps' clouds
-  sit at ~35 km (`debugview cloudairsplit`), where the ramp gives ~40% of the front glow: cap 38 / body 43-48 / sky 60+.
-  A ramp of 3-25 km lifts the cap to 52-54 (body 57) and roughly halves the moving-vs-settled distance, but makes
-  every night cloud near a city markedly hazier: left for the user's call, not shipped.
+  they are set by how much of the city glow in front of the cloud (`cityGlowFront`) is drawn; the clear sky beside the
+  cloud carries the whole path's glow. The front glow ramps in over 3-25 km of cloud distance at low altitude (40-150 km
+  from 20 km up). It was 12-65 km: the report's clouds sit at ~35 km (`debugview cloudairsplit`), where that gave ~40%
+  of it, cap 38 / body 43-48 / sky 60+; with 3-25 km the cap is 52-54 (body 57), and the moving-vs-settled distance in
+  the horizon band falls from 0.85 to 0.59. The price, accepted by the user (2026-12-15): night clouds near a city are
+  hazier and lower in contrast.
 - **Passes** (inside the `cloud_march` timestamp bucket, `recordCloudsV2`): `cloud_v2_march.comp`
   marches one pixel per 2x2 half-res block per frame; `cloud_v2_resolve.comp` reprojects history
   (exact: rotation about a known eye + the eye's ECEF delta), clamps, and blends at `look2.w` (0.1)

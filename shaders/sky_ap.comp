@@ -209,7 +209,7 @@ void main()
                 float spLon = atan(spDirECEF.y, spDirECEF.x);
                 vec2  spUV  = vec2((spLon + PI) / (2.0 * PI), (0.5 * PI - spLat) / PI);
                 float spLod = mix(4.0, clamp(log2(max(length(sp) - R_EARTH, 1500.0) * (3.0 / 4900.0)), 0.0, 4.0), cityGlowOrbitK);
-                float spLum = dot(textureLod(earthNightTex, spUV, spLod).rgb, vec3(0.2126, 0.7152, 0.0722));
+                float spLum = cityGlowLum(earthNightTex, spUV, spLod, cityGlowOrbitK);
                 vec3  attnCam = exp(-(BETA_R * odR_cam + BETA_M * 1.1 * odM_cam));
                 accumCity += cityBrightness(spLum) * densR * dot(attnCam, vec3(1.0 / 3.0));
             }
