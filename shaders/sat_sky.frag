@@ -372,6 +372,13 @@ const vec3  kSensorLampColor = vec3(1.28, 0.97, 0.47);
 #if !defined(SKY_LITE) && !defined(SKY_ENV)
 #define SKY_EYE_PHOTO_COLOURS 1
 #endif
+// The eye's natural night sky (2026-12-16, issue_20261215_203134; sky-bodies.md "The eye's natural night sky"): the
+// natural sky's own light as a veil behind the clouds, the airglow bands and the tonemap in its colour. The eye's
+// own variants only: not SKY_LITE (its SPIR-V budget), not a probe / mirror, and not the sensor's (photo mode's
+// render and its `gains=eye` probe are as they were, byte for byte).
+#if defined(SKY_EYE_PHOTO_COLOURS) && !defined(SKY_SENSOR)
+#define SKY_NIGHT_VEIL 1
+#endif
 #ifdef SKY_EYE_PHOTO_COLOURS
 // tools/photo/mw_colour.py --table: B-V of the Gaia starlight photo mode draws as the Milky Way (star_counts.bin, the
 // colour lens's balance), l = 15 + 30 i deg (rows), |b| 0-5 / 5-15 / 15-30 / 30-90 deg (the eye's Milky Way colour).
@@ -5878,6 +5885,9 @@ void main() {
 
     // ── Airglow (C15) ─────────────────────────────────────────────────────────
     // Green + sodium bands (accumAirglow) rode the N_VIEW loop above for free.
+#ifdef SKY_NIGHT_VEIL
+    vec3 eyeAgV = vec3(0.0);   // the bands' light as added below (the eye's natural night sky recolours it)
+#endif
 #ifdef SKY_LITE
     // Planetarium (2026-10-21 QA: at night over the ocean, from orbit, the Earth had no visible horizon): the bands'
     // columns along the ray in closed form (sky_atmos.glsl airglowShellCol), once a pixel instead of per step, no noise.
@@ -5933,6 +5943,9 @@ void main() {
         if (!gSensorLive)
 #endif
         color += accumAirglow * (kAirglowScale * cloud.airglowGain * agGate);
+#ifdef SKY_NIGHT_VEIL
+        eyeAgV = accumAirglow * (kAirglowScale * cloud.airglowGain * agGate);
+#endif
     }
 #endif
 #ifdef SKY_EYE_PHOTO_COLOURS
@@ -5952,6 +5965,27 @@ void main() {
     if ((gSensorFlags & 1) == 0) eyePhotoK = 0.0;
 #endif
     vec3  eyeNightHue = cloud.nightSkyTint.rgb;   // the colour of the night floor (after the tonemap), lum 1
+#ifdef SKY_NIGHT_VEIL
+    // THE EYE'S NATURAL NIGHT SKY (2026-12-16, issue_20261215_203134: "in sim, the sky is transparent ... my eyes can
+    // cut straight through to space"; at +2.7 EV "quite green and bad"; photo mode's sky is the look). The eye drew
+    // only the natural sky's line emission (the green / sodium bands, R : G : B 0.99 : 1 : 0.24) before the tonemap,
+    // which AgX's toe crushes to nothing at 0 EV and turns olive when the exposure lifts it (its blue 60 x down), and
+    // a flat floor after it, on sky, cloud and ground alike: nothing to see a cloud against. Day and civil twilight
+    // are as they were, and so is everything of a night pixel that is not the natural sky's own light (a city's
+    // dome, moonlit air, an aurora, lit cloud):
+    //  - eyeNatHue: the natural sky's colour as photo mode shows it (cloud.nightSkyTint) seen in rod vision, the
+    //    Milky Way's own pull toward its cool grey ("Milky Way night vision", none with eye_photo_colours on);
+    //  - the bands (the natural sky's own light, and nothing else of the pixel's) take that colour below, their
+    //    luminance and so their pattern kept, x eyeNatK = the natural sky against the air's own rendered light
+    //    there, in u (kNatU / (kNatU + the air's)): a gate on sunlit air, 1 at night, ~0 from civil twilight on.
+    //    Not on a city or the Moon: the bands were olive in their skies too;
+    //  - the tonemap keeps that colour for the bands' part of the pixel's light (the hue guard at skyAgX);
+    //  - the veil itself is added after the tonemap in the Milky Way's block, from the band's own anchors, x the
+    //    natural sky's share of the sky's light (there it does stand down for a city, the Moon and twilight).
+    float eyeNatK   = 0.0;
+    vec3  eyeNatHue = mix(cloud.nightSkyTint.rgb, vec3(0.90, 1.00, 1.24), cloud.mwLook2.y * (1.0 - cloud.nightSkyTint.w));
+    float eyeNatIn  = 1.0 - clamp((obsEffH - 40000.0) / 60000.0, 0.0, 1.0);
+#endif
     // Sky rays only (tSurface <= 0.0): recolouring Earth-hitting rays amplified tiny ozone/twilight eyeAirU
     // chromaticity onto large display-scale airglow/city luminance, turning lower-atmosphere Earth haze
     // neon magenta/purple on descent (2026-12-13, issue_20261213_172511).
@@ -5966,6 +6000,14 @@ void main() {
         float kE = eyePhotoK * (1.0 - smoothstep(0.05, 0.1, sunDirENU.w));
         color = mix(color, eyeNightHue * dot(color, vec3(0.2126, 0.7152, 0.0722)), kE);
     }
+#ifdef SKY_NIGHT_VEIL
+    if (eyeNatIn > 0.0 && sunDirENU.w < 0.0 && tSurface <= 0.0) {
+        const float kNatUv = 4.266e-9;            // 22.0 mag/arcsec^2 in u (kNatU above)
+        eyeNatK = eyeNatIn * kNatUv / (kNatUv + dot(max(eyeAirU, vec3(0.0)), vec3(0.2126, 0.7152, 0.0722)));
+        // (With eye_photo_colours on the whole sky took the sum's hue just above: nothing more to do to the bands.)
+        color  += (eyeNatHue * dot(eyeAgV, vec3(0.2126, 0.7152, 0.0722)) - eyeAgV) * (eyeNatK * (1.0 - eyePhotoK));
+    }
+#endif
 #endif
 
     // Red band (630nm) supplemental march: peaks at 275km, well past N_VIEW's ~100km ceiling
@@ -8931,6 +8973,12 @@ void main() {
             // highlights past half of white go back to AgX's roll-off; off above Sun 0, full from Sun -2 deg.
             float hk = eyePhotoK * (1.0 - smoothstep(-0.035, 0.0, sunDirENU.w)) * ((tSurface > 0.0) ? 0.0 : 1.0)
                      * clamp(cloudBlock, 0.0, 1.0);
+#ifdef SKY_NIGHT_VEIL
+            // The eye's natural night sky: the same for the airglow bands' part of the pixel's light (eyeNatK: 0 on
+            // terrain, by day and in civil twilight). The rest (a city's dome, an aurora, lit cloud) keeps AgX's look.
+            hk = max(hk, eyeNatK * clamp(exposure * dot(eyeAgV, vec3(0.2126, 0.7152, 0.0722)) * clamp(cloudBlock, 0.0, 1.0)
+                                         / max(dot(xe, vec3(0.2126, 0.7152, 0.0722)), 1e-20), 0.0, 1.0));
+#endif
             if (hk > 0.0) {
                 const vec3 kY = vec3(0.2126, 0.7152, 0.0722);
                 vec3 hp = xe * (dot(color, kY) / max(dot(xe, kY), 1e-20));
@@ -9218,6 +9266,10 @@ void main() {
             // / B over the Sun's factors, cloud.mwStarlightTint), over the panorama's own band colour (1.10 : 1 : 1.00
             // measured in the texture: its structure and local colour stay); no rod pull. The bulge 1.4 : 1 : 0.45,
             // the anticentre 1.1 : 1 : 0.73, the poles 1.05 : 1 : 0.77.
+            // (2026-12-16, issue_20261215_203134: this colour for the band whatever the switch says, gated on the
+            // band's glow, was measured and not kept: 3 levels of blue on the band's core, R : G : B 1.06 : 1 : 1.01
+            // -> 1.11 : 1 : 0.93, for +0.14 to +0.17 ms of the sky pass at 1920x1009. The gate did not make it
+            // cheaper. sky-bodies.md "The eye's natural night sky".)
             float mwPk = eyePhotoK * atmFracSky;
             if (mwPk > 0.0) {
                 float lG = mod(-degrees(lonGal), 360.0) / 30.0 - 0.5;   // the panorama's longitude is -l
@@ -9241,6 +9293,42 @@ void main() {
         color += mwColor * visibility * cloud.exposureScale;   // the global exposure (SatelliteSim.h)
 #else
         color += mwColor * visibility;
+#endif
+#ifdef SKY_NIGHT_VEIL
+        {
+            // THE NATURAL SKY'S VEIL (the eye's natural night sky, the note at eyeNatK). No constant of its own:
+            //  - level: the Milky Way's anchors. kMwRefLum on screen is kMwRefMag mag/arcsec^2, so the natural sky's
+            //    kSkyMagPristine is kMwRefLum x 10^(-0.4 (22.0 - 21.0)) = 0.0199, in real proportion to the band's
+            //    brightest parts, x the band's ground gain and the exposure as the band is. (The panorama's stretch
+            //    put it at 0.0033, the floor's level: the band stood 15 x over a sky it is 2.5 x over.)
+            //  - share: natural / (natural + skyglow + twilight + Moon + beams), x the dazzle of a bright satellite:
+            //    the chain the band's background takes (mwSkyBgMag above) in linear form (the Moon's 18 mag/arcsec^2
+            //    = 39.8 natural skies x its share), so the veil is gone under a city, the Moon, a reflector site and
+            //    by Sun -12 deg (0.94 at -17, 0.12 at -12, 4e-4 at -6). The skyglow and the twilight count by their
+            //    ZENITH levels in every direction (skyglowInfo.x, the twilight model straight up): the eye adapts to
+            //    the sky as a whole. Direction by direction the dome's and the twilight's rise toward the horizon
+            //    cancelled the natural sky's own and the sky came out flat (measured with mwSkyBgMag itself:
+            //    19 / 255 at the zenith and at 10 deg, 87 km from Warnes at Sun -17);
+            //  - shape: half of the natural zenith sky is the airglow layer (the sensor's flag-16 share), which a
+            //    line of sight crosses on a longer path toward the horizon (van Rhijn, a thin shell at the green
+            //    line's height: 1.9 x at 30 deg, 4.1 x at 10), the excess behind the air's extinction; the other
+            //    half (starlight, zodiacal light) is flat: brightest ~10 deg up (1.6 x), the zenith's level again
+            //    at the horizon;
+            //  - behind the clouds (their transmittance, linear: a uniform background, not a point's detail), not
+            //    on terrain, the sea or the Moon's disc (the block's condition), not above the air.
+            float vR0  = R_EARTH + kAirglowGreenPeakM;
+            float vOd  = dot(obsPos, dir);
+            // (No longer a path than the sea-level horizon's, 5.8 x: a ray over the limb from high in the air.)
+            float vRh  = vR0 * inversesqrt(vR0 * vR0 - min(dot(obsPos, obsPos) - vOd * vOd, R_EARTH * R_EARTH));
+            float vBg  = 1.0 + max(skyglowInfo.x, 0.0)
+                       + pow(10.0, -0.4 * (darkSkyTwilightMag(vec3(0.0, 0.0, 1.0), sunDirENU.xyz, sunDirENU.w) - kSkyMagPristine))
+                       + 39.81 * moonBrightSky * atmFracSky + mwBeamR;
+            float vK   = min(satAdaptK / vBg, 1.0)
+                       * (1.0 + 0.5 * max(vRh - 1.0, 0.0) * extinctionMW)
+                       * nightFactorEffSky * atmFracSky * clamp(cloudBlock, 0.0, 1.0);
+            color += eyeNatHue * (kMwRefLum * pow(10.0, -0.4 * (kSkyMagPristine - kMwRefMag)) * cloud.mwLook.x
+                                  * cloud.exposureScale * vK);
+        }
 #endif
 #ifdef SKY_ENV
         // The stars, under the same gates as the Milky Way bar the dark-sky one (the main view's stars

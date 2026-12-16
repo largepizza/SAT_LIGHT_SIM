@@ -4,6 +4,14 @@
 
 ### Changed
 
+- **The night sky has a sky in it** (`issue_20261215_203134`): at a dark site the eye view's sky was the same
+  near-black as the ground (5,5,7 of 255), so clouds had nothing to stand against, and raising the exposure turned it
+  olive green. The natural sky's own light (airglow, starlight, zodiacal light) is now drawn as a neutral veil behind
+  the clouds, brighter toward the horizon, at its real brightness next to the Milky Way: about 21 of 255 overhead
+  and 27 low in the reporter's view, where photo mode's frame of the same sky reads 17-27 and 31-33. At +2.7 EV the
+  sky is a warm grey (blue 0.80-0.92 of green, was 0.27-0.45). The airglow bands take the same colour instead of
+  green. The veil follows "Milky Way gain (ground)" and "Milky Way night vision", and stands down under city
+  skyglow, the Moon, reflector beams and twilight; day and civil twilight are unchanged. Photo mode is unchanged.
 - **Reflect Orbital sites: Live View meters the real light, and the eye view tells 2 mirrors from 80**
   (`issue_20261215_194909`, `issue_20261207_195556`): photo mode's Live View drew a reflector site's ground with the
   eye view's display boost (about +9 EV under one or two mirrors) and its beam shafts 4 to 5 stops too dark, so its

@@ -413,6 +413,80 @@ saturation instead of flattening to grey. Not in SKY_LITE (SPIR-V budget) nor in
   (21.19 / 13.75); Phoenix night 18.90 / 10.51 -> 19.01 / 10.69 (18.77 / 10.43). The sky pass grows by 0.03-0.18 ms,
   about the A-vs-A spread. A day frame against the base: mean 0.021 levels, where base against base is 0.016.
 
+## Subsystem: The eye's natural night sky (2026-12-16, issue_20261215_203134)
+
+The eye view's dark-site night sky has the natural sky's own light in it: a neutral veil behind the clouds, brighter
+toward the horizon, and airglow bands in the same colour. Shader only (`sat_sky.frag`, macro `SKY_NIGHT_VEIL` =
+`SKY_EYE_PHOTO_COLOURS && !SKY_SENSOR`): the eye's own sky variants. Not in SKY_LITE (budget), probes / mirrors
+(SKY_ENV, SKY_REFL) or the sensor's variants, whose SPIR-V is byte-identical to before (photo mode and `sensorscene`
+with `gains=eye` are unchanged). No setting, no C++, no new texture or UBO field.
+
+- **Why.** The eye drew of the natural sky only its line emission (the green and sodium bands), before the tonemap,
+  and a flat floor `(0.0008, 0.001, 0.002)` after it on sky, cloud and ground alike. Measured at the reporter's site
+  (87 km from Warnes, Bolivia, Sun -17 deg, sky model 21.38 mag/arcsec^2; `sensorscene gains=eye`): the zenith's
+  pre-tonemap light is R : G : B 1.22 : 1 : 0.41 at 1.71e-4 u, which AgX's toe puts under the floor at 0 EV (sky
+  (4,5,7) / 255, exactly the floor (3,4,7) with `clouds.airglow_gain 0`: a cloud has nothing to stand against) and
+  turns olive when the exposure lifts it (+2.7 EV: (29,22,10) at the top of the frame, (56,47,11) low, B/G
+  0.45 -> 0.27). Photo mode's frame of the same sky (report shot 2) reads (20,17,17) -> (36,33,31) top to low at the
+  frame's edge and (30,27,27) -> (61,59,58) near its centre, R/G 1.04-1.14, B/G 0.94-0.99.
+- **The veil** (in the Milky Way's block, after the tonemap, like the band; not on terrain, the sea, the Moon's disc
+  or above the air). No constant of its own:
+  - *level*: the Milky Way's anchors. `kMwRefLum` on screen is `kMwRefMag` (21.0) mag/arcsec^2, so the natural sky's
+    `kSkyMagPristine` (22.0) is `kMwRefLum x 10^-0.4 = 0.0199`, x "Milky Way gain (ground)" and the exposure, as the
+    band is. The veil is in real proportion to the band's brightest parts and rides the same slider. (The panorama's
+    own stretch had the sky beside the band at the floor's level: the band stood ~15x over a sky it is ~2.5x over.)
+  - *share*: natural / (natural + skyglow + twilight + Moon + beams), x the bright-satellite dazzle (`satAdaptK`):
+    the chain the band's background takes, in linear form. The skyglow and the twilight count by their **zenith**
+    levels in every direction (`skyglowInfo.x`; `darkSkyTwilightMag` straight up): the eye adapts to the sky as a
+    whole. Share 0.94 at Sun -17, 0.12 at -12, 4e-4 at -6; the Moon is 39.8 natural skies.
+  - *shape*: half of the natural zenith sky is the airglow layer (the sensor's flag-16 share), crossed on a longer
+    path toward the horizon (van Rhijn, thin shell at `kAirglowGreenPeakM`: 1.9x at 30 deg, 4.1x at 10), the excess
+    behind the air's extinction (`extinctionMW`); the other half is flat. Brightest ~10 deg up, 1.6x the zenith.
+  - *colour* `eyeNatHue`: `cloud.nightSkyTint.rgb` (the natural sky as photo mode sums it, luminance 1) pulled
+    toward the rod grey (0.90, 1.00, 1.24) by "Milky Way night vision" (none with `eye_photo_colours` on);
+  - x the clouds' transmittance (`cloudBlock`, linear: a uniform background), so clouds are silhouettes on it.
+- **The bands**: the airglow's own light (`eyeAgV`, nothing else of the pixel's) is recoloured before the tonemap to
+  `eyeNatHue`, luminance and pattern kept, x `eyeNatK = kNatU / (kNatU + the air's rendered light)` (22.0
+  mag/arcsec^2 in u, 4.266e-9): a gate on sunlit air only, 1 at night and ~0 from civil twilight on. It is not
+  weighted by the natural sky's share: the bands were olive in a city's and the Moon's sky too. The post-AgX hue
+  guard (`hk`) holds that colour for the bands' share of the pixel's light; a city's dome, an aurora and lit cloud
+  keep AgX's look.
+- **Measured** (RTX 3070 Ti, 1920x1009, the user's settings, one live app, base SPV = this source without the macro,
+  byte-identical to the previous commit's; `harness_runs/c08`, evidence `qa/waves/20261215/evidence/c08`). Patches top /
+  mid / low of the frame, median RGB / 255:
+
+  | View | Before | After | Photo reference |
+  |---|---|---|---|
+  | report shot 3 (0 EV) | (4,5,7) / (6,5,7) / (11,8,7) | (22,20,21) / (25,23,23) / (31,27,26), R/G 1.10-1.13, B/G 1.05-0.95 | (20,17,17) / (30,27,27) / (36,33,31) |
+  | report shot 4 (+2.7 EV) | (29,22,10) / (38,29,10) / (56,47,11), B/G 0.45 / 0.35 / 0.27 | (58,50,47) / (66,57,51) / (82,71,58), B/G 0.92 / 0.89 / 0.80 | B/G 0.94-0.99 |
+  | Milky Way (az 244, el 30): band core over the sky beside it | (27,26,26) over (5,5,7) | (37,34,35) over (24,21,22) | (65,59,54) over (46,42,42) (shot 5) |
+
+  The auto exposure stays at its +0.5 EV dark-adaptation cap at 0 EV (meter mean 0.004 -> 0.010 against the 0.015
+  target). Unchanged scenes, mean absolute difference in levels against the base (base against base in brackets): day,
+  Sun +30: 0.127 [0.128]; civil twilight, Sun -6: 0.036 [0.015], frame luminance 4.02 -> 4.02, facing away from the
+  Sun 0.037 [0.016] (p99 1 level, per-channel means within 0.01); Moon up: 0.63 [0.24], 33.50 -> 33.66; city (Santa
+  Cruz de la Sierra, 10 m): 1.5 [0.06], 25.56 -> 26.12 (the sky's R / G / B up 1.0 / 0.7 / 1.6 on average, B at most
+  3: the bands lose their olive); reflector site (a view of issue_20261215_194909): 0.65 [0.07], 60.64 -> 60.66; from
+  400 km: 0.007.
+- **Twilight.** At Sun -6 the eye view is already near black (upper sky (2,3,4), frame luminance 4.0 / 255), and it
+  stays so through nautical twilight: Sun -9 (3,3,6), unchanged; -12 (4,4,7) -> (8,8,10); -15 (4,5,7) ->
+  (24,22,23). The veil fades in after the twilight model's light has gone; it does not fill the dark gap between
+  dusk and night, which is the eye's twilight ramp's business (open).
+- **Cost.** Sky pass, 3 interleaved reps, SPVs put through the build's spirv-opt flags, base / base again -> new:
+  the reporter's view 3.87 / 3.94 -> 3.88 ms; the Milky Way view 4.07 / 4.15 -> 4.21 ms. Without spirv-opt (the
+  spread is tighter): +0.06 and +0.075 ms (A-vs-A 0.02-0.04). SKY_LITE: 215 of 225 KB, unchanged.
+- **Tried and not kept.** (1) The share from the band's own per-direction background (`mwSkyBgMag`): the dome's and
+  the twilight's rise toward the horizon cancels van Rhijn's, a flat sky (19 / 255 at the zenith and at 10 deg).
+  (2) The band in its Gaia starlight colour (`kMwBV`) whatever `eye_photo_colours` says: the band's core goes from
+  R : G : B 1.06 : 1 : 1.01 to 1.11 : 1 : 0.93 (photo mode's is 1.10 : 1 : 0.92), 3 levels of blue, for +0.14 to
+  +0.17 ms of the sky pass; gating it on the band's glow (`smoothstep(0.002, 0.006, mwLum)`) made it no cheaper.
+  (3) The first form, `darkSkyArtRatio` per pixel for the recolour's weight and the share as a chain of magnitudes:
+  +0.46 to +0.49 ms; `eyeNatK` and the linear share replaced it.
+- **Not done** (same report): re-baking the eye's Milky Way luminance from the Gaia star counts
+  (`createMilkyWayBaked`; it feeds the sensor's panorama path, the sea's reflection and the probes too). The star
+  clouds' stipple at 90 deg field of view is the user's own "star clouds zoom" range (8.0 -> 1.03), a setting, not
+  a default to change. The sea and the terrain do not reflect the veil.
+
 ## Subsystem: Atmospheric Extinction
 
 Session 26 follow-up: the light-pollution dome's `elevFalloff` was, until this was added, the
