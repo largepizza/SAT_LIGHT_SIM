@@ -18,8 +18,8 @@ pass and SKY_ENV only: SKY_LITE (Planetarium) and Potato have no Milky Way.
   blocks. It holds the Magellanic Clouds and the emission nebulae (magenta: Carina at u 0.70, the North America / Cygnus
   region at u 0.27-0.30) but **no Andromeda** (nothing above its noise at l 121, b -22).
 - **Since 2026-10-28 it is RGBA16F** (`createMilkyWayBaked`): RGB the JPEG decoded to linear at load (what the old
-  R8G8B8A8_SRGB sampler returned, since 2026-12-16 in Gaia's colour: "The Milky Way in Gaia's colour" below; mips
-  2 x 2 box means in linear), A = `assets/textures/milky_way_glow.r16f`
+  R8G8B8A8_SRGB sampler returned, since 2026-12-16 in Gaia's colour and, with A, at Gaia's level along the band:
+  "The Milky Way in Gaia's colour" below; mips 2 x 2 box means in linear), A = `assets/textures/milky_way_glow.r16f`
   ("SLMA" + width, height, mips + float16 levels) from `tools/make_milky_way.py`: a denoised luminance (3 x 3 median
   of log luminance on noise-dominated texels, then a 1.3-texel Gaussian weighted by the texel's 8-bit step; totals
   kept per 64 x 64; a bilateral filter posterised, dropped). Without the file the plain sRGB JPEG and
@@ -482,17 +482,17 @@ with `gains=eye` are unchanged). No setting, no C++, no new texture or UBO field
   ("The Milky Way in Gaia's colour" below).
   (3) The first form, `darkSkyArtRatio` per pixel for the recolour's weight and the share as a chain of magnitudes:
   +0.46 to +0.49 ms; `eyeNatK` and the linear share replaced it.
-- **Not done** (same report): re-baking the eye's Milky Way luminance from the Gaia star counts
-  (`createMilkyWayBaked`; it feeds the sensor's panorama path, the sea's reflection and the probes too). The star
-  clouds' stipple at 90 deg field of view is the user's own "star clouds zoom" range (8.0 -> 1.03), a setting, not
-  a default to change. The sea and the terrain do not reflect the veil.
+- **Not done** (same report): the star clouds' stipple at 90 deg field of view is the user's own "star clouds zoom"
+  range (8.0 -> 1.03), a setting, not a default to change. The sea and the terrain do not reflect the veil. (The
+  band's level against Gaia's counts is "The Milky Way's level from Gaia" below.)
 
 ## Subsystem: The Milky Way in Gaia's colour (2026-12-16, issue_20261215_203134)
 
 The Milky Way texture's RGB carries the colour of Gaia's starlight, the light photo mode draws as the Milky Way, at
 large scale; the photograph's own colour structure rides on it. `SatelliteSim::createMilkyWayBaked` does it once at
 load, on the CPU, between the JPEG's decode and the mip chain. The sky shader looks nothing up (`kMwBV` is gone
-from `sat_sky.frag`) and no asset was added.
+from `sat_sky.frag`) and the colour needs no asset. The same function then sets the band's level by region
+("The Milky Way's level from Gaia", the second half of this section).
 
 - **The arithmetic.** Every level-0 texel x (Gaia's colour in its direction / the panorama's own colour there), both
   at luminance 1, then the texel's luminance put back exactly (an offline replica: 4e-9 at most). So every luminance
@@ -534,6 +534,70 @@ from `sat_sky.frag`) and no asset was added.
   there).
 - Stale beside it (files outside this change): `SkySpectrum.h` and `SatelliteSim.h` still describe
   `mwStarlightTint` as the sky shader's, and `tools/photo/mw_colour.py`'s docstring names `sat_sky.frag kMwBV`.
+
+### The Milky Way's level from Gaia (2026-12-16, issue_20261215_203134)
+
+The panorama is a stretched photograph. On the eye's anchor (`kMwRefLum` 0.05 = 21.0 mag/arcsec^2, linear, as the
+natural sky's veil is) its galactic centre stands 0.55 mag over Gaia's starlight and the rest of the band 0.5 to
+1.6 mag under it: the eye saw a bulge and little else where photo mode (Gaia's counts) shows a band all the way
+round. `createMilkyWayBaked` multiplies the texture, RGB and every level of A, by a low-resolution ratio map at
+load, after the colour and before the mip chain.
+
+- **The map**: `assets/textures/milky_way_gaia.bin` ("SLMG", uint32 columns, uint32 rows, float32 rows x columns in
+  the panorama's own u, v; 180 x 90, 65 KB), written by `python tools/make_milky_way.py --gaia-level` from
+  `assets/stars/deep/star_counts.bin` and the glow file. k = 1 + (T / P - 1) x mask, clipped to 0.5 .. 5:
+  - T = 0.05 x Gaia's V starlight / S10(21.0 mag): the counts' half-magnitude bins at each tile's mean colour, the
+    faint tail and 20 % diffuse galactic light, as `SatelliteSimPhotoStarlight.cpp` sums them. P = the glow's
+    level 0. Both in 2 deg cells under a 3 deg Gaussian on the sphere, so the photograph keeps everything it has
+    under ~5 deg (dust lanes, star clouds) and only the level from region to region moves.
+  - mask = smoothstep(0.006, 0.012, T) x (1 - smoothstep(20, 30 deg, |b|)): Gaia's band within ~25 deg of the
+    plane. Away from it k is exactly 1 and the texels are untouched: the faint sky, the poles and the Magellanic
+    Clouds keep the photograph's level (the glow is at its floor there, 0.0008 under a veil of 0.02).
+  - k by region: the galactic centre 0.78, Sagittarius 1.32, Norma 1.72, Crux 1.89, the anticentre 2.25, Vela 2.34,
+    Scutum 2.42, Carina 2.70, Cassiopeia 4.35, Cygnus 4.58; a quarter of the cells are more than 10 % from 1.
+- **Where k lifts a faint texel** (k from 1 to 1.5 and up, A under the shader's own ground thresholds 0.003 .. 0.012)
+  the RGB first takes the denoised glow's luminance (A), keeping its chroma: lifted 2 to 5 x, the JPEG's 8-bit steps
+  there would pass the dark-sky gate as band. A's mip levels each take k at their own texel centres.
+- **Without the file** the level is the photograph's and the log says so (`milky_way_gaia.bin missing or
+  unreadable`); the colour does not depend on it. The glow file is not rewritten: `--gaia-level` only reads it.
+- **Regions, the eye's glow minus Gaia's starlight, mag/arcsec^2** (4 deg discs in texture space, the glow on the
+  linear anchor; computed offline from the two files, not read in the app; + is fainter than Gaia):
+
+  | region | Gaia | before | after | band + veil over veil: Gaia / before / after |
+  |---|---|---|---|---|
+  | bulge, Sagittarius cloud | 21.02 | +0.23 | -0.01 | 3.46 / 2.98 / 3.47 |
+  | galactic centre | 21.51 | -0.55 | -0.44 | 2.57 / 3.61 / 3.36 |
+  | Scutum | 21.82 | +0.97 | +0.04 | 2.18 / 1.48 / 2.13 |
+  | Cygnus | 21.84 | +1.58 | -0.03 | 2.16 / 1.27 / 2.19 |
+  | Cassiopeia | 22.42 | +1.52 | -0.02 | 1.68 / 1.17 / 1.69 |
+  | anticentre | 22.54 | +0.86 | -0.05 | 1.61 / 1.27 / 1.64 |
+  | Vela | 22.30 | +0.82 | -0.16 | 1.76 / 1.36 / 1.88 |
+  | Carina | 21.21 | +1.10 | -0.02 | 3.08 / 1.75 / 3.12 |
+  | Crux | 21.46 | +0.72 | -0.14 | 2.64 / 1.84 / 2.86 |
+  | Norma | 21.47 | +0.48 | -0.13 | 2.63 / 2.04 / 2.84 |
+  | north / south galactic pole | 24.50 / 24.37 | +1.01 / +1.09 | the same | 1.10 / 1.04 / 1.04 |
+
+  The band's regions: rms 0.97 -> 0.16 mag (-0.55 .. +1.58 -> -0.44 .. +0.04). The galactic centre stays 0.44 mag
+  over: Gaia's counts dip in the dust there and the photograph's core is narrower than the 3 deg kernel, so the map
+  (0.78 at its lowest cell) takes 9 % off the disc where the disc alone asks 40 %. The poles stay 1.0-1.1 mag
+  under, masked on purpose.
+- **In the app** (the same view and settings as the colour's numbers; colour alone -> colour and level): the band's
+  core (38,34,32) -> (40,36,34), R : G : B 1.104 : 1 : 0.932 -> 1.102 : 1 : 0.927, the band 2.11 -> 2.32 x over the
+  sky (the approved look is 2.1, the bound +-20 %); the frame's mean luminance 20.91 -> 22.06. The medians of the
+  frame's centre: Scutum (26,23,23) -> (30,27,26), Cygnus (26,23,24) -> (30,27,27), Norma (35,30,28) -> (37,33,30),
+  Carina (33,31,32) -> (40,37,36), Crux (33,30,31) -> (39,35,34): 2 to 7 levels where the band was a trace over
+  the veil. From 400 km with the band in the frame the mean goes 6.93 -> 10.38 (no veil up there: the band is all
+  there is).
+- **What does not move** (before -> both, mean absolute difference in levels of 255, each at two launches' noise):
+  day 0.04, Sun -6 deg 0.005, the moonlit scene 0.15, the city 0.03, the reflector site 0.03, the ground from
+  400 km 0.003, the south galactic pole 0.05, the Large Magellanic Cloud's field 0.17. Views that hold a piece of
+  the band move with it: Sun -12 deg 0.11 (mean 9.36 -> 9.47), Sun -15 deg 0.55 (21.39 -> 21.91), the report's
+  shot 3 view 0.51 (its zenith patch stays (22,20,21)), shot 4 0.90.
+- **The sensor's panorama path** (`scenemw=panorama`; it reads A through the stretch anchor, `kMwMagSpread` 0.85)
+  moves less, mag/arcsec^2 before -> after: Sagittarius 20.83 -> 20.75, the galactic centre 20.76 -> 20.84,
+  b = -15 21.54 -> 21.22, Cygnus 21.30 -> 21.05, Scutum 21.33 -> 21.08, the south galactic pole 21.53 -> 21.53.
+  The default path (Gaia's counts) reads none of it: `sensor_scene_gate.py` passes every row.
+- **Cost**: the load step takes 75 ms with both (54 with the colour alone); nothing per frame.
 
 ## Subsystem: Atmospheric Extinction
 

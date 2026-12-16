@@ -6,8 +6,13 @@
 
 - **The Milky Way has its real colour in the normal view** (`issue_20261215_203134`): the band now carries the
   colour of the starlight Gaia measured there, as photo mode shows it: warm toward the galactic centre, paler along
-  the outer band. Its brightness, the night sky's veil and "Milky Way night vision" are as they were. The colour is
-  worked into the texture once at startup, so it costs nothing per frame.
+  the outer band. The night sky's veil and "Milky Way night vision" are as they were. The colour is worked into the
+  texture once at startup, so it costs nothing per frame.
+- **The Milky Way's band is as bright as Gaia measured it, all the way round** (`issue_20261215_203134`): the
+  panorama it is drawn from is a stretched photograph, bright at the galactic centre and far too faint elsewhere.
+  Through Scutum, Cygnus, Cassiopeia, Carina and the Southern Cross the band's glow is now 2 to 4.5 times what it
+  was (2 to 7 levels on screen over the night sky), as photo mode shows it; the galactic centre is slightly dimmer.
+  The sky away from the band and the Magellanic Clouds are unchanged. From orbit the band is brighter too.
 - **Live View shows twilight clouds as bright as the photo will** (`issue_20261215_203855`): with the Sun a few
   degrees down, the viewfinder drew low clouds up to 3 EV too dark, darker than the water under them, while the eye
   view and the finished exposure had them bright. They now follow the exposure within 0.4 EV from sunset to the end
