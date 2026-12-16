@@ -120,6 +120,11 @@
 
 ### Added
 
+- **Click the Moon to select it** (`issue_20261215_203855`): a click on the Moon's disc selects it, like a satellite. You
+  get brackets round the disc, a panel with its phase, the share that is lit, magnitude, size, distance and alt / az,
+  and a Track button that keeps the camera on it. A Moon-base glint on the disc is still selected first. In photo
+  mode, "Point at selected" aims the instrument at the selected Moon, planet, comet or star in one click.
+
 - **Photo mode: look up a target by name and point at it.** The Pointing section of the photo window starts with a
   "Target" row and a magnifier. It opens a search box (like the bottom bar's Look up) that lists the matches as you
   type: deep-sky objects ("M 31", "NGC 224", "Andromeda"), nebula fields, named stars, the planets, the Moon, the Sun

@@ -2056,6 +2056,8 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         formatSelectedStarInfo(selectedStarIndex); // (Betelgeuse varies, the supernova evolves)
     if (selectedMoonBase >= 0)
         formatSelectedMoonBaseInfo();              // (the glint's magnitude changes by the minute)
+    if (selectedMoon)
+        formatSelectedMoonInfo();                  // (alt / az, distance, phase: SatelliteSimMoonBases.cpp)
 
     // Read previous frame's GPU glow results for the magnitude UI.
     // glowBuf is HOST_COHERENT; by the time recordCompute is called the previous
@@ -7935,7 +7937,7 @@ void SatelliteSim::aimCameraAzEl(float azDeg, float elDeg, bool keepRoll)
 
 void SatelliteSim::startTrack()
 {
-    const bool baseSel = selectedSatIndex < 0 && selectedMoonBase >= 0;   // a Moon-base glint (2026-10-28)
+    const bool baseSel = selectedSatIndex < 0 && (selectedMoonBase >= 0 || selectedMoon); // a Moon-base glint (2026-10-28), the Moon (2026-12-15)
     if (!baseSel && (selectedSatIndex < 0 || selectedSatIndex >= (int)satOrbits.size()))
         return;
     trackActive = true;
@@ -7960,6 +7962,15 @@ void SatelliteSim::updateTrack()
     {
         glm::vec3 d;
         if (moonBaseDrawnEnu(selectedMoonBase, d))
+            aimCameraAzEl(glm::degrees(atan2f(d.x, d.y)), glm::degrees(asinf(glm::clamp(d.z, -1.0f, 1.0f))), true);
+        return;
+    }
+    // The Moon (2026-12-15, issue_20261215_203855): its drawn disc's centre (held while the Earth's limb hides it).
+    if (!followActive && selectedSatIndex < 0 && selectedMoon && selectedMoonBase < 0 && selectedPlanetIndex < 0 &&
+        selectedCometIndex < 0 && selectedStarIndex < 0)
+    {
+        glm::vec3 d;
+        if (moonDrawnEnu(d))
             aimCameraAzEl(glm::degrees(atan2f(d.x, d.y)), glm::degrees(asinf(glm::clamp(d.z, -1.0f, 1.0f))), true);
         return;
     }
@@ -10978,7 +10989,7 @@ bool SatelliteSim::selectionKeyAction(int bindIdx)
         return true;
     }
     case KB_TRACK:
-        if (!followActive && !satSel && selectedMoonBase < 0 && !trackActive)
+        if (!followActive && !satSel && selectedMoonBase < 0 && !selectedMoon && !trackActive)
             return false;
         trackToggle();
         return true;

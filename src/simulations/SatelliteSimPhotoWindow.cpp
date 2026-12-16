@@ -20,7 +20,7 @@
 // PhotoNebulae, PhotoUnderlay, PhotoPlanets, PhotoSats, PhotoSkyOn, PhotoScene, PhotoMilkyWay, PhotoZodiacal,
 // PhotoOcclude, PhotoExt, PhotoShot, PhotoRead, PhotoHot, PhotoFinder, PhotoAuto, PhotoSaveSubs, PhotoLiveStack; a
 // switch whose source needs another one is drawn greyed and ignores clicks); the buttons PhotoPointHere /
-// PhotoFollowSat / PhotoStart / PhotoStop / PhotoRecombine / PhotoExport :0, PhotoReset:0 (twice: the first click
+// PhotoFollowSat (PhotoPointSel in its place while the Moon / a planet / comet / star is selected) / PhotoStart / PhotoStop / PhotoRecombine / PhotoExport :0, PhotoReset:0 (twice: the first click
 // arms it for 3 s); a number is PhotoNumV:<n> with PhotoMinus / PhotoPlus:<n> (kNum below). The camera bar (PhotoBar,
 // under the field frame while the window is open, 2026-12-13): the shutter PhotoStart:0 (PhotoStop:0 in its place
 // while a run goes), the exposure (5, shutter speeds), a lens's stop (15), ISO (14), PhotoShots:<0 one, 1 sequence>,
@@ -1367,10 +1367,21 @@ void SatelliteSim::buildPhotoWindow(const UIInput &inp, UIRenderer &ui)
         CLAY(CLAY_ID("PhotoPointBtns2"), {.layout = rowCfg(6.0f)})
         {
             const bool sel = selectedSatIndex >= 0 && (uint32_t)selectedSatIndex < activeSatCount;
-            if (uiButton(inp, ui, "PhotoFollowSat", 0, tx(Txt::BtnPhotoFollowSat),
-                         sel ? tx(Txt::TipPhotoFollowSat) : tx(Txt::TipPhotoFollowSatNone), onSat && P.trackSat == selectedSatIndex,
-                         sel && !busy, true) &&
-                sel && !busy)
+            // The Moon, a planet, a comet or a star selected in the sky (2026-12-15, issue_20261215_203855): the row's
+            // button aims at it in one click (the target go-to; the tracking chosen below holds it).
+            if (!sel && photoSelectionIsBody())
+            {
+                if (uiButton(inp, ui, "PhotoPointSel", 0, tx(Txt::BtnPhotoPointSel), tx(Txt::TipPhotoPointSel), false, !busy, true) &&
+                    !busy)
+                    acts.push_back([this]() {
+                        std::string msg;
+                        photoGotoSelected(msg);
+                    });
+            }
+            else if (uiButton(inp, ui, "PhotoFollowSat", 0, tx(Txt::BtnPhotoFollowSat),
+                              sel ? tx(Txt::TipPhotoFollowSat) : tx(Txt::TipPhotoFollowSatNone), onSat && P.trackSat == selectedSatIndex,
+                              sel && !busy, true) &&
+                     sel && !busy)
                 acts.push_back([this, &W]() { W.followSelected(*this); });
         }
         const char *const opts[4] = {tx(Txt::OptPhotoTrackFixed), tx(Txt::OptPhotoTrackAltAz), tx(Txt::OptPhotoTrackEq), tx(Txt::OptPhotoTrackSat)};

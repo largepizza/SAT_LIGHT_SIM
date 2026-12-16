@@ -725,6 +725,79 @@ void SatelliteSim::buildPhotoTargetLookup(const UIInput &inp, UIRenderer &ui)
     if (pd.found) ui.addMouseCaptureRect(pd.boundingBox.x, pd.boundingBox.y, pd.boundingBox.width, pd.boundingBox.height);
 }
 
+// ── "Point at selected" (2026-12-15, issue_20261215_203855): the sky's selection as a target ──────────────────────────
+// The Moon, a planet (or a Galilean moon), a comet or a star picked in the sky goes to the go-to above as a hit of its
+// kind, so the pointing, the frame lock, the eye's turn and the Target row are the lookup's own. (A satellite has the
+// window's "Follow selected satellite": satellite-rate tracking.)
+bool SatelliteSim::photoSelectionIsBody() const
+{
+    return selectedSatIndex < 0 &&
+           (selectedMoon || selectedPlanetIndex >= 0 || selectedCometIndex >= 0 || selectedStarIndex >= 0);
+}
+
+bool SatelliteSim::photoGotoSelected(std::string &msg)
+{
+    msg.clear();
+    if (!photoSelectionIsBody()) return false;
+    const double t = (double)simDayJ2000 * 86400.0 + simSecInDay;
+    const ObsFrame f = obsFrameAt(glm::normalize(glm::dvec3(obsDir)), followActive ? followRadiusM : (double)obsEyeRadiusM(), t);
+    auto enuToEci = [&](const glm::vec3 &v) {
+        return glm::normalize(glm::dvec3(eci2enuX) * (double)v.x + glm::dvec3(eci2enuY) * (double)v.y + glm::dvec3(eci2enuZ) * (double)v.z);
+    };
+    PhotoTargets::Hit h;
+    glm::dvec3 d(0.0, 0.0, 1.0);
+    if (selectedMoon)
+    {
+        h.e.kind = PhotoTargets::Moon;
+        h.e.name = tx(Txt::ValPhotoTgtMoonName);
+        d = glm::normalize(moonGeoEciAt(t) - f.obsEci);
+    }
+    else if (selectedPlanetIndex >= 0 && selectedPlanetIndex < kPlanetCount)
+    {
+        h.e.kind = PhotoTargets::Planet;
+        h.e.body = selectedPlanetIndex;
+        h.e.name = kPlanetNames[selectedPlanetIndex];
+        const PlanetState &ps = planetStates[selectedPlanetIndex];
+        const double len = glm::length(ps.geoEci);
+        d = len > 0.0 ? ps.geoEci / len : glm::dvec3(ps.eciDir);
+    }
+    else if (selectedPlanetIndex >= kPlanetCount && selectedPlanetIndex < kPlanetBodyCount)
+    {
+        if (!planetMapped) return false;
+        h.e.kind = PhotoTargets::Star; // (a fixed direction for the go-to: the moon's drawn place now, beside Jupiter)
+        h.e.name = planetBodyName(selectedPlanetIndex);
+        d = enuToEci(static_cast<const GpuSatVisible *>(planetMapped)[selectedPlanetIndex].skyDir);
+    }
+    else if (selectedCometIndex >= 0)
+    {
+        if (selectedCometIndex >= (int)comets_.size()) return false;
+        const CometNow *cn = nullptr;
+        for (const CometNow &c : cometNow_)
+            if (c.idx == selectedCometIndex) cn = &c;
+        if (!cn) return false;
+        h.e.kind = PhotoTargets::Comet;
+        h.e.name = comets_[(size_t)selectedCometIndex].name;
+        d = enuToEci(cn->headEnu);
+    }
+    else if (selectedStarIndex >= 0 && selectedStarIndex < (int)starRecords.size())
+    {
+        h.e.kind = PhotoTargets::Star;
+        h.e.name = starDisplayName(selectedStarIndex);
+        d = glm::normalize(glm::dvec3(starRecords[(size_t)selectedStarIndex].eciDir));
+    }
+    else
+        return false;
+    h.dir = d;
+    h.az = std::fmod(std::atan2(glm::dot(d, f.ex), glm::dot(d, f.ey)) / kRadP + 360.0, 360.0);
+    h.alt = std::asin(std::clamp(glm::dot(d, f.ez), -1.0, 1.0)) / kRadP;
+    const bool ok = PhotoTargets::gotoHit(*this, h, false, msg);
+    // The refusal shows under the Target row, as a go-to's from the popup does.
+    if (!photoTargets_) photoTargets_ = std::make_shared<PhotoTargets>();
+    photoTargets_->message = ok ? std::string() : msg;
+    photoTargets_->messageWall = glfwGetTime();
+    return ok;
+}
+
 // ── Harness: sensor target [find|goto] <text> [force=1] ───────────────────────────────────────────────────────────
 harness::Status SatelliteSim::harnessPhotoTarget(harness::Active &a)
 {

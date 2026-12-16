@@ -352,8 +352,93 @@ void SatelliteSim::formatSelectedMoonBaseInfo()
                  B.rows, m.sunElevDeg);
 }
 
-// The whole pick chain at a screen point: a comet, a Moon-base glint, a planet (or a Galilean moon clear of Jupiter),
-// a bright star right under the point, a satellite, a star a little off when no satellite is there.
+// ── Selecting the Moon itself (2026-12-15, issue_20261215_203855 "An in-sim way to select the moon") ────────────────
+// The drawn disc's centre: the topocentric direction (updatePositions' moonDirENU), refracted as the disc and the point
+// draws are (buildPointDrawPC). False when the Earth's limb hides the whole disc (the eye's horizon dip at its height).
+bool SatelliteSim::moonDrawnEnu(glm::vec3 &enu) const
+{
+    enu = glm::normalize(glm::vec3(moonDirENU));
+    const double rEye = (double)obsEyeRadiusM();
+    const double sinDip = std::sqrt(std::max(0.0, 1.0 - std::pow(satphot::kEarthRadiusM / rEye, 2.0)));
+    if ((double)enu.z < -sinDip - (double)moonAngR)
+        return false;
+    if (refrEnabled && refrTable.valid)
+    {
+        glm::vec3 a = enu;
+        float aoa, sc;
+        if (refractEnu(a, aoa, sc)) enu = a;
+    }
+    return true;
+}
+
+// The drawn disc's radius in pixels (moonAngR: x "Moon size" away from the Sun), on projectSkyDirToScreen's scale.
+float SatelliteSim::moonDiscPx(float screenH) const
+{
+    const float tanHalfFov = std::tan(glm::radians(camera.fovYDeg) * 0.5f);
+    return tanHalfFov > 0.0f ? std::tan(moonAngR) / tanHalfFov * 0.5f * screenH : 0.0f;
+}
+
+// A click on the disc, or within a few pixels of it when it is small (3 px across a 70 deg field): the margin is the
+// pick chain's last resort (pickAndSelectAt), the disc itself comes before planets, stars and satellites behind it.
+bool SatelliteSim::pickMoonAt(float clickX, float clickY, float screenW, float screenH, float *distPx, float *discPx) const
+{
+    constexpr float kMarginPx = 6.0f, kMinHitPx = 12.0f;
+    glm::vec3 d;
+    if (!moonDrawnEnu(d)) return false;
+    float sx, sy;
+    if (!projectSkyDirToScreen(d, screenW, screenH, sx, sy)) return false;
+    const float r = moonDiscPx(screenH);
+    const float dist = std::hypot(sx - clickX, sy - clickY);
+    if (dist > std::max(r + kMarginPx, kMinHitPx)) return false;
+    if (distPx) *distPx = dist;
+    if (discPx) *discPx = r;
+    return true;
+}
+
+void SatelliteSim::selectMoon()
+{
+    selectedMoon = true;
+    selectedSatIndex = -1;
+    selectedPlanetIndex = -1;
+    selectedCometIndex = -1;
+    selectedStarIndex = -1;
+    selectedMoonBase = -1;
+    formatSelectedMoonInfo();
+}
+
+// The panel's readout, refreshed every frame it is selected (recordCompute, beside the planets'): the phase by name and
+// the lit share, the magnitude (Allen's phase law at this distance) and the true size, the topocentric distance, alt/az.
+void SatelliteSim::formatSelectedMoonInfo()
+{
+    for (auto &l : moonInfoLine) l[0] = '\0';
+    if (!selectedMoon) return;
+    const glm::vec3 m = glm::normalize(glm::vec3(moonDirENU)), s = glm::normalize(glm::vec3(sunDirENU));
+    const double a = deg(std::acos(std::clamp(-(double)glm::dot(s, m), -1.0, 1.0))); // phase angle (0 = full)
+    const double lit = 0.5 * (1.0 + std::cos(rad(a)));
+    // Waxing while the Moon is east of the Sun along the ecliptic (its elongation 0..180 deg), from the geocentric ECI.
+    constexpr double kObliquity = 23.439 * (kPi / 180.0);
+    const glm::dvec3 eclN(0.0, -std::sin(kObliquity), std::cos(kObliquity));
+    const bool waxing = glm::dot(glm::cross(glm::dvec3(sunDirECI), glm::dvec3(moonDirECI)), eclN) > 0.0;
+    const char *phase = lit < 0.02   ? tx(Txt::ValMoonNewMoon)
+                        : lit > 0.98 ? tx(Txt::ValMoonFullMoon)
+                        : std::abs(lit - 0.5) < 0.03 ? (waxing ? tx(Txt::ValMoonFirstQuarter) : tx(Txt::ValMoonLastQuarter))
+                        : lit < 0.5  ? (waxing ? tx(Txt::ValMoonWaxingCrescent) : tx(Txt::ValMoonWaningCrescent))
+                                     : (waxing ? tx(Txt::ValMoonWaxingGibbous) : tx(Txt::ValMoonWaningGibbous));
+    const double distKm = moonDistM * 1e-3;
+    const double mag = -12.73 + 0.026 * a + 4e-9 * a * a * a * a + 5.0 * std::log10(distKm / 384400.0);
+    const double acrossArcmin = 2.0 * deg(std::asin(std::min(lunar::kMoonRadiusM / moonDistM, 1.0))) * 60.0; // true size
+    const double az = std::fmod(deg(std::atan2((double)m.x, (double)m.y)) + 360.0, 360.0);
+    const double alt = deg(std::asin(std::clamp((double)m.z, -1.0, 1.0)));
+    snprintf(moonInfoLine[0], kSelInfoLineLen, "%s", tx(Txt::ValPhotoTgtMoonName));
+    snprintf(moonInfoLine[1], kSelInfoLineLen, tx(Txt::FmtMoonPhaseLit), phase, 100.0 * lit, a);
+    snprintf(moonInfoLine[2], kSelInfoLineLen, tx(Txt::FmtMoonMagAcross), mag, acrossArcmin);
+    snprintf(moonInfoLine[3], kSelInfoLineLen, tx(Txt::FmtMoonDistanceKm), distKm);
+    snprintf(moonInfoLine[4], kSelInfoLineLen, tx(Txt::FmtMoonAltAz), alt, az);
+}
+
+// The whole pick chain at a screen point: a comet, a Moon-base glint, the Moon's disc (a satellite drawn on it is in
+// front of it), a planet (or a Galilean moon clear of Jupiter), a bright star right under the point, a satellite, a
+// star a little off when no satellite is there, and last the margin round a small Moon when nothing else is there.
 std::string SatelliteSim::pickAndSelectAt(float x, float y, float w, float h)
 {
     auto click = [&]() {
@@ -368,6 +453,7 @@ std::string SatelliteSim::pickAndSelectAt(float x, float y, float w, float h)
             selectedCometIndex = cometHit;
             selectedSatIndex = -1;
             selectedPlanetIndex = -1;
+            selectedMoon = false;
             formatSelectedCometInfo();
             click();
         }
@@ -384,19 +470,44 @@ std::string SatelliteSim::pickAndSelectAt(float x, float y, float w, float h)
             selectedPlanetIndex = -1;
             selectedCometIndex = -1;
             selectedStarIndex = -1;
+            selectedMoon = false;
             stopTrack();
             formatSelectedMoonBaseInfo();
             click();
         }
         return "moonbase";
     }
-    const int planetHit = pickPlanetAt(x, y, w, h);
+    // The Moon (2026-12-15): a click on its disc selects it unless a satellite is drawn there (in front of it: a
+    // transit); planets and stars behind the disc are not drawn. A click in the margin round a small disc selects it
+    // only when nothing else is there (below).
+    auto takeMoon = [&]() {
+        if (!selectedMoon || selectedSatIndex >= 0 || selectedPlanetIndex >= 0 || selectedCometIndex >= 0 ||
+            selectedStarIndex >= 0 || selectedMoonBase >= 0)
+        {
+            stopTrack();
+            selectMoon();
+            click();
+        }
+        return std::string("moon");
+    };
+    float moonDist = 0.0f, moonR = 0.0f;
+    const bool moonHit = pickMoonAt(x, y, w, h, &moonDist, &moonR);
+    const bool onDisc = moonHit && moonDist <= moonR + 1.0f;
+    int satHit = -2; // (pickSatelliteAt reads the GPU's list back: once a click)
+    if (onDisc)
+    {
+        satHit = pickSatelliteAt(x, y, w, h);
+        if (satHit < 0)
+            return takeMoon();
+    }
+    const int planetHit = onDisc ? -1 : pickPlanetAt(x, y, w, h);
     if (planetHit >= 0)
     {
-        if (planetHit != selectedPlanetIndex || selectedSatIndex >= 0)
+        if (planetHit != selectedPlanetIndex || selectedSatIndex >= 0 || selectedMoon)
         {
             selectedPlanetIndex = planetHit;
             selectedSatIndex = -1;
+            selectedMoon = false;
             formatSelectedPlanetInfo();
             click();
         }
@@ -405,29 +516,34 @@ std::string SatelliteSim::pickAndSelectAt(float x, float y, float w, float h)
     // A bright star (SatelliteSimStars.cpp): one right under the point beats a satellite, one a little off only when no
     // satellite is there.
     float starDist = 1e9f;
-    const int starHit = pickStarAt(x, y, w, h, &starDist);
-    const int hit = pickSatelliteAt(x, y, w, h);
+    const int starHit = onDisc ? -1 : pickStarAt(x, y, w, h, &starDist);
+    const int hit = satHit >= -1 ? satHit : pickSatelliteAt(x, y, w, h);
     if (starHit >= 0 && (starDist <= 4.0f || hit < 0))
     {
-        if (starHit != selectedStarIndex || selectedSatIndex >= 0 || selectedPlanetIndex >= 0 || selectedCometIndex >= 0)
+        if (starHit != selectedStarIndex || selectedSatIndex >= 0 || selectedPlanetIndex >= 0 || selectedCometIndex >= 0 ||
+            selectedMoon)
         {
             selectedStarIndex = starHit;
             selectedSatIndex = -1;
             selectedPlanetIndex = -1;
             selectedCometIndex = -1;
+            selectedMoon = false;
             formatSelectedStarInfo(starHit);
             click();
         }
         return "star";
     }
+    if (hit < 0 && moonHit)
+        return takeMoon(); // the margin round the disc, nothing else there
     if (hit != selectedSatIndex || selectedPlanetIndex >= 0 || selectedCometIndex >= 0 || selectedStarIndex >= 0 ||
-        selectedMoonBase >= 0)
+        selectedMoonBase >= 0 || selectedMoon)
     {
         selectedSatIndex = hit;
         selectedPlanetIndex = -1;
         selectedCometIndex = -1;
         selectedStarIndex = -1;
         selectedMoonBase = -1;
+        selectedMoon = false;
         formatSelectedSatInfo();
         if (hit >= 0)
             click();

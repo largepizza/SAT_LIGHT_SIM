@@ -4584,6 +4584,21 @@ private:
     double moonBaseWinT0 = 0.0, moonBaseWinT1 = 0.0;
     int pickMoonBaseAt(float clickX, float clickY, float screenW, float screenH) const;
     void formatSelectedMoonBaseInfo();
+    // The Moon itself (2026-12-15, issue_20261215_203855; SatelliteSimMoonBases.cpp): picked by a click on its drawn disc
+    // (after a base's glint, which sits on it), a readout panel like a planet's (phase, lit share, magnitude, size,
+    // distance, alt / az) with Track. Gives way to any other selection (buildSelectedSatPanel).
+    bool selectedMoon = false;
+    char moonInfoLine[kSelInfoLines][kSelInfoLineLen] = {};
+    bool moonDrawnEnu(glm::vec3 &enu) const;    // the drawn disc's centre (refracted, ENU); false below the Earth's limb
+    float moonDiscPx(float screenH) const;      // the drawn disc's radius on screen (px)
+    // A click on the disc (or within a few px of a small one): its distance from the disc's centre and the disc's radius.
+    bool pickMoonAt(float clickX, float clickY, float screenW, float screenH, float *distPx, float *discPx) const;
+    void selectMoon();                          // the Moon, every other selection cleared
+    void formatSelectedMoonInfo();
+    // Photo mode's "Point at selected" (SatelliteSimPhotoTargets.cpp): the selected Moon / planet / comet / star as a
+    // target go-to. False (msg says why) when nothing of the kind is selected, it is below the horizon, or a run is going.
+    bool photoGotoSelected(std::string &msg);
+    bool photoSelectionIsBody() const;          // a Moon / planet / comet / star selection (no satellite)
     // The whole click / centre-select chain at a screen point (comet, Moon-base glint, planet, star, satellite), the one
     // used by the mouse, the select key and harness `select pick`. Returns what it selected ("" = nothing new).
     std::string pickAndSelectAt(float x, float y, float screenW, float screenH);
