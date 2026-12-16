@@ -195,6 +195,12 @@ struct AttGeometry
     // of a 560 km orbit (kAttDefaultRadiusM) — the illustrative / tool poses only; every orbit-driven caller sets it.
     double radiusM = 0.0;
     bool forceTumble = false; // a dead satellite (Kessler): the root tumbles whatever its law
+    // With forceTumble, a dead ROSTER satellite (2026-12-15, issue_20261215_200601): the whole craft, joints included,
+    // is posed by its law at the moment it died (nadir / velocity / siteIdeal turned back along the orbit by
+    // deadMeanMot * deadTau; the Sun as now) and that pose turned about tumbleAxis by deadTumbleAngle(deadTau,
+    // deadRate, deadDelta): no step at death, the joints frozen where they were. sat_orbit.comp mirrors it.
+    bool deadOp = false;
+    double deadTau = 0.0, deadRate = 0.0, deadDelta = 0.0, deadMeanMot = 0.0;
     bool jointsRest = false;  // "open book" (a train raising, launches): every joint at its rest angle
     // With jointsRest: the share of each joint's law angle (0 = at rest; a raising satellite easing out of the open
     // book above SatModel::openBookBelowM, satRestEaseAt). sat_orbit.comp: gJointsLaw.
@@ -213,6 +219,17 @@ struct GroupPose
 };
 std::vector<GroupPose> evalGroupPoses(const std::vector<AttitudeGroup> &groups, const AttGeometry &geo,
                                       bool jointsAtZero);
+// A dead roster satellite's tumble angle tau seconds after the whole second it is drawn dead from (AttGeometry::deadOp;
+// sat_orbit.comp DEAD_SPINUP_S): rate * tau plus the absolute phase at death (delta, [0, 2 pi)) eased in over
+// kDeadSpinUpS. 0 at tau = 0 (the pose it flew), and from kDeadSpinUpS on the absolute tumble ph0 + rate (t - epoch)
+// whenever it died: a satellite seen dying and one jumped to agree once it has spun up, so a hold released later
+// (kesslerRosterHold) moves it by the orbit's turn over the held seconds only (< 1 deg).
+constexpr double kDeadSpinUpS = 30.0;
+inline double deadTumbleAngle(double tau, double rate, double delta)
+{
+    const double x = tau <= 0.0 ? 0.0 : tau >= kDeadSpinUpS ? 1.0 : tau / kDeadSpinUpS;
+    return rate * std::max(tau, 0.0) + delta * x * x * (3.0 - 2.0 * x);
+}
 // Extra translation of a component of `group` whose joint turns it about its own pivot (rest offset
 // from the group hinge — SatComponent::pivot): (R_parent − R_group)·pivot. Zero for a root group, a
 // zero pivot, or joints at rest. Every consumer that poses a POSITION adds it (occlusion samples and

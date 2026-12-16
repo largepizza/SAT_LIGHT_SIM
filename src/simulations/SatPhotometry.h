@@ -130,6 +130,11 @@ struct SatOrbitElems
     double argp = 0.0;
     double argpDot = 0.0, raanDot = 0.0;
     bool forceTumble = false; // a dead satellite: the root group tumbles whatever its law
+    // A dead ROSTER satellite (2026-12-15, SatelliteSim::orbitElemsOf): its tumble starts from the pose it flew at
+    // deadT0 (J2000 s, the whole second it is drawn dead from), deadDelta the absolute tumble phase then
+    // (AttGeometry::deadOp, satDeadAttitude). false = a pool record's forced tumble (the old free tumble frame).
+    bool deadOp = false;
+    double deadT0 = 0.0, deadDelta = 0.0;
     bool restJoints = false;  // a train raising in the "open book" configuration (launches): joints at rest
     // ... leaving it (2026-12-10, SatModel::openBookBelowM): from restEaseT0 the joints go from rest to their law's
     // angle over restEaseDur, a smoothstep of the progress (satRestEaseAt). restEaseDur 0 = at rest. sat_orbit.comp
@@ -163,6 +168,18 @@ struct SatOrbitElems
 
 // The attitude override at t (SatOrbitElems::attFix): the weight of the fixed rotation (0 = the law alone) and that
 // rotation, body -> ECI. The callers put it in AttGeometry::fixW / fixR in their own world frame.
+// A dead roster satellite's attitude inputs at t (SatOrbitElems::deadOp -> AttGeometry::deadOp; evalGroupPoses).
+inline void satDeadAttitude(const SatOrbitElems &e, double tJ2000, AttGeometry &geo)
+{
+    geo.deadOp = e.forceTumble && e.deadOp;
+    if (!geo.deadOp)
+        return;
+    geo.deadTau = std::max(0.0, tJ2000 - e.deadT0);
+    geo.deadRate = e.tumbleRate;
+    geo.deadDelta = e.deadDelta;
+    geo.deadMeanMot = e.meanMot > 0.0 ? e.meanMot : std::sqrt(satphot::kGM / (e.rSatM * e.rSatM * e.rSatM));
+}
+
 inline double satAttOverride(const SatOrbitElems &e, double tJ2000, glm::dmat3 &R)
 {
     if (!e.attFix)

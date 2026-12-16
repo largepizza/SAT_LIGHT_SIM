@@ -168,6 +168,22 @@ other agents). After the change the fingerprint above is also what Potato shows 
     reaches te, then puts the real words back (never over a word the worker rewrote). Pool pieces are gated by their
     event's time since 2026-10-30 (`kesslerShowGen`). Frame by frame on the report: the target drawn whole at te-0.141
     / -0.050 / -0.010 s (it was dead from te-0.142 s), 4 satellites held, the 11 new records appear at te.
+  - **Death attitude and the debris front (2026-12-15, issue_20261215_200601):** a dead roster satellite is posed by its
+    law at the whole second it is drawn dead from (nadir / velocity turned back along the orbit by n tau, the Sun as
+    now; the joints evaluated there, so a sun-tracking array stays where it was) and that pose turned about its tumble
+    axis by `deadTumbleAngle` = rate tau + delta smoothstep(tau / 30 s), delta the absolute tumble phase at that second:
+    0 at death, the old absolute phase ph0 + rate (t - epoch) from 30 s on (so a hold released later, or a jump past
+    the death, moves it by the orbit's turn over the held seconds only, < 1 deg). CPU `evalGroupPoses` (AttGeometry
+    deadOp, from `orbitElemsOf` via `satDeadAttitude`), GPU `sat_orbit.comp` (deadAng / deadBack on F0-F3, so the
+    occlusion job follows); pool records' forced tumble keeps the free frame. Before, the root's frame was replaced by
+    the free tumble frame the instant the word flipped: 60-180 deg in one frame, -13.4 to -20.2 mag on the report.
+    `kesslerRosterHold` holds a satellite the impact only KILLS (dead word that second, end word not: the formation
+    mates `damageCluster` hits at ev.t, up to ~3 km away in a 1.5 km ring) at ceil(te + dist / 300 m/s) (at most
+    +10 s; the pair at dist 0: the next second) and keeps it held until 30 s past that (KRosterHold::tRel), so the tumble
+    starts at 0 from a whole second on both sides. A satellite only ended (destroyed) is released at te, as before.
+    Reverse play into an impact from past the release re-holds the mates at te: they step back to their law's pose by
+    the tumble they had built in under a second (< ~10 deg). `refreshDeadLabels` (each frame) rewrites the followed
+    and selected roster satellite's " (dead)" when it disagrees with its dead word.
   - **Scrubbing back re-arms both gates (2026-11-04):** a step back in time (`tNow < kShownT`) revisits the generations
     born in the second it lands in (`[lo, hi]` instead of `(lo, hi]`), and `kFirstBounds` is kept (pruned with the
     indexes after 30 days) instead of dropped once its second was entered; `kesslerRosterHold` forgets its scans on a

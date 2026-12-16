@@ -326,6 +326,32 @@ static glm::dvec3 cpuTarget(AttTarget t, const AttGeometry &geo)
 std::vector<GroupPose> evalGroupPoses(const std::vector<AttitudeGroup> &groups, const AttGeometry &geo,
                                       bool jointsAtZero)
 {
+    if (geo.forceTumble && geo.deadOp)
+    {
+        // A dead roster satellite (AttGeometry::deadOp; sat_orbit.comp processSatellite's deadOp): the pose its law
+        // gave it when it died, joints and all, turned about its tumble axis. Was: the root's frame replaced by an
+        // unrelated tumble frame the instant it died, a 60-180 deg jump (issue_20261215_200601).
+        AttGeometry op = geo;
+        op.forceTumble = false;
+        op.deadOp = false;
+        glm::dvec3 h = glm::cross(-geo.nadir, geo.velocity);
+        if (glm::length(h) > 1e-9)
+        {
+            const glm::dmat3 Rb = axisAngle(glm::normalize(h), -std::fmod(geo.deadMeanMot * geo.deadTau, 2.0 * kPi));
+            op.nadir = Rb * geo.nadir;
+            op.velocity = Rb * geo.velocity;
+            op.siteIdeal = Rb * geo.siteIdeal;
+        }
+        std::vector<GroupPose> poses = evalGroupPoses(groups, op, jointsAtZero);
+        const glm::dmat3 Rt =
+            axisAngle(glm::normalize(geo.tumbleAxis), deadTumbleAngle(geo.deadTau, geo.deadRate, geo.deadDelta));
+        for (GroupPose &p : poses)
+        {
+            p.R = Rt * p.R;
+            p.t = Rt * p.t;
+        }
+        return poses;
+    }
     std::vector<GroupPose> poses(groups.size());
     std::vector<glm::dvec3> origin(groups.size(), glm::dvec3(0.0)); // hinge point, rest coordinates
     for (size_t gi = 0; gi < groups.size(); ++gi)

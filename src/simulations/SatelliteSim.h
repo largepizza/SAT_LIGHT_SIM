@@ -3530,6 +3530,10 @@ private:
         int32_t dead = 0, end = 0;         // the real words
         int32_t heldDead = 0, heldEnd = 0; // the words sent meanwhile
         double te = 0.0;
+        // (2026-12-15) held until (J2000 s): te for a body the impact ends; for one it only kills, past its spin-up from
+        // the second the debris reaches it (heldDead + kDeadSpinUpS), so its tumble starts there and stays continuous
+        double tRel = 0.0;
+        double distM = 0.0; // from the impact (m)
     };
     std::vector<KRosterHold> kRosterHolds;
     struct KHoldScan
@@ -11452,6 +11456,9 @@ private:
     // for the nearest on-screen visible satellite to (clickX, clickY). Returns -1 if none hit.
     int pickSatelliteAt(float clickX, float clickY, float screenW, float screenH);
     void formatSelectedSatInfo(); // fills selectedSatInfoBuf from satOrbits[selectedSatIndex]; call when selection changes
+    // (2026-12-15) each frame: the followed / selected roster satellite's " (dead)" in followLabel and selInfoLine[0]
+    // follows the time (a rewind past its death takes it off, playing past it puts it on: issue_20261215_200601)
+    void refreshDeadLabels();
 
     // ── Small UI helpers shared across every UI builder method ────────────────
     // (formerly local lambdas inside the single monolithic buildUI(); now member
