@@ -247,6 +247,14 @@
 
 ### Fixed
 
+- **Photo mode: Live View's light meter holds still with satellites or the Sun in the frame; the Moon's magnitude
+  in the Target lookup** (follows `issue_20261215_203855`, `issue_20261215_194909`). Live View's meter reads 768 sample
+  points of its picture. A satellite or a reflector's mirror that sat on one moved the reading by stops (up to +5.2 EV
+  over the exposure meter with 84 beams in the frame; now within 0.06 EV, the same as with satellites off), and the
+  core of the Sun's flare crossing one stepped it by 0.3 EV (a slow pan across the Sun now moves it 0.02 EV a frame).
+  The meter now reads the scene before stars, planets and satellites are drawn over it, and leaves a sample on the
+  Sun or over the specular cap out of the average. The picture is unchanged. The Target lookup shows the Moon at the
+  selection panel's magnitude (-6.9 for a 7 % crescent; it read -4.8).
 - **HQ Photo now converges on clouds; sunset horizon clouds lose their dot grid** (`issue_20261215_192512`). An HQ
   photo marched only one cloud ray per 2 x 2 to 4 x 4 pixels a frame and blended its frames with a short memory, so
   48 "settle frames" were 4 to 12 noisy rays a pixel: backlit clouds near a setting Sun came out as rings and squares,

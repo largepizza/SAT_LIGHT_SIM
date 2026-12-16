@@ -207,6 +207,9 @@ struct SatelliteSim::PhotoState::Live
         std::string instId;
         double capRate[3] = {0, 0, 0}; // e- per target pixel per second at kMeterSpecularCapU on the axis, per band (0: no guard)
         double tanX = 0.0, tanY = 0.0; // the field, for a cell's cos^3
+        // The Sun on the tangent plane (x right, y down, in tan) and how much of the meter's Sun mask applies (0: no
+        // Sun shining into this frame by the CPU's estimate, 1: its disc is over the specular cap). SatelliteSimPhotoMeter.h.
+        double sunX = 0.0, sunY = 0.0, sunMask = 0.0;
     } meterSlot[kSlots];
 
     // Star catalog + trailing dynamic point slots (planets + comet heads, persistently mapped)
@@ -1026,6 +1029,7 @@ void SatelliteSim::PhotoState::liveRecord(SatelliteSim &sim, VkCommandBuffer cmd
     ubo.starScale = glm::vec4(sK, sK, sK, (float)nb);
     std::memcpy(L.uboMap[slot], &ubo, sizeof(ubo));
 
+    double meterSunX = 0.0, meterSunY = 0.0, meterSunMask = 0.0; // for the meter's Sun mask (pass 2a' fills them)
     // ── Pass 2: liveImg, the scene (background u -> e-, + the Sun's flare). The points follow the meter's blit (pass 4). ──
     {
         VkRenderPassBeginInfo rbi{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
@@ -1068,6 +1072,14 @@ void SatelliteSim::PhotoState::liveRecord(SatelliteSim &sim, VkCommandBuffer cmd
                 fpc.v[3].w = (float)eU[0];
                 fpc.v[4].w = (float)eU[1];
                 fpc.v[5].w = (float)eU[2];
+                // The meter's Sun mask (livePoll): where the Sun is, and whether its disc (the CPU's estimate of its
+                // light, u sr, over its solid angle = its mean radiance in u) is a specular source at all.
+                const double rSun = std::max((double)fpc.v[0].z, 1e-6);
+                const double discU = (double)fpc.v[7].x / (kPiP * rSun * rSun);
+                const double tm = std::clamp((discU / kMeterSpecularCapU - 1.0) / 3.0, 0.0, 1.0);
+                meterSunX = fpc.v[0].x;
+                meterSunY = fpc.v[0].y;
+                meterSunMask = tm * tm * (3.0 - 2.0 * tm);
                 vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, L.flarePipe);
                 vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, L.flareLayout, 0, 1, &L.bgDescSet, 0, nullptr);
                 vkCmdPushConstants(cmd, L.flareLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(fpc), &fpc);
@@ -1155,6 +1167,9 @@ void SatelliteSim::PhotoState::liveRecord(SatelliteSim &sim, VkCommandBuffer cmd
     }
     L.meterSlot[slot].tanX = tanX;
     L.meterSlot[slot].tanY = tanY;
+    L.meterSlot[slot].sunX = meterSunX;
+    L.meterSlot[slot].sunY = meterSunY;
+    L.meterSlot[slot].sunMask = meterSunMask;
     L.lastExposureS = expS;
     L.ready = true;
     ++L.frameCount;
@@ -1175,29 +1190,56 @@ void SatelliteSim::PhotoState::livePoll(SatelliteSim &sim, VulkanContext &ctx)
     const size_t N = (size_t)kLiveMeterW * kLiveMeterH;
 
     std::vector<float> meanBand(N), maxBand(N);
-    double sumAll = 0.0, sumCentre = 0.0;
-    double sumBand[3] = {0.0, 0.0, 0.0};
-    int nCentre = 0;
-    // The specular guard (SatelliteSimPhotoMeter.h kMeterSpecularCapU; issue_20261215_203855): cells over the cap (the
-    // Sun's disc, the core of its flare, its glitter) are metered as the cap while they are a small part of the frame.
+    // The specular guard (SatelliteSimPhotoMeter.h; issue_20261215_203855). These 768 cells are sparse samples (each a
+    // 2 x 2-texel tap of liveImg), so a specular source is in the reading only when it happens to sit on one: a cell at
+    // the cap moved shot 1's mean by +0.3 EV as the Sun's core crossed it. A cell therefore counts with a weight:
+    //  - by value: 1 up to kMeterSpecularKnee x the cap, 0 from the cap (the Sun's disc, the core of its flare, its
+    //    glitter: left out of the mean, not counted as the cap);
+    //  - by place: 0 within kMeterSunMaskR0 cells of the Sun, 1 from kMeterSunMaskR1 (the flare's core falls from the
+    //    cap to nothing between the samples, so the value alone still let it in or out by where the samples were);
+    // both x the guard (all of it while the cells over the cap are under 2 % of the frame, none past 4 %: the Sun
+    // filling a telescope is the subject). The reading is the weighted mean, so a cell left out stands at the mean of
+    // the others, in the highlights and the clipped share too.
+    std::vector<double> leftOut(N, 0.0);
     size_t nOver = 0;
-    if (info.capRate[0] > 0.0)
+    const bool capOn = info.capRate[0] > 0.0;
+    const double cellTx = 2.0 * info.tanX / kLiveMeterW, cellTy = 2.0 * info.tanY / kLiveMeterH;
+    auto smooth01 = [](double a, double b, double v) {
+        const double t = std::clamp((v - a) / (b - a), 0.0, 1.0);
+        return t * t * (3.0 - 2.0 * t);
+    };
+    if (capOn)
         for (uint32_t y = 0; y < kLiveMeterH; ++y)
             for (uint32_t x = 0; x < kLiveMeterW; ++x)
             {
                 const double tx = ((x + 0.5) / kLiveMeterW * 2.0 - 1.0) * info.tanX, ty = ((y + 0.5) / kLiveMeterH * 2.0 - 1.0) * info.tanY;
                 const double q = 1.0 + tx * tx + ty * ty, cos3 = 1.0 / (q * std::sqrt(q));
-                const float *p = px + ((size_t)y * kLiveMeterW + x) * 4;
-                bool over = false;
-                for (int b = 0; b < nb; ++b) over = over || (double)p[b] * invT > info.capRate[b] * cos3;
-                nOver += over ? 1 : 0;
+                const size_t k = (size_t)y * kLiveMeterW + x;
+                const float *p = px + k * 4;
+                double overCap = 0.0; // the brightest band over its cap
+                for (int b = 0; b < nb; ++b) overCap = std::max(overCap, (double)p[b] * invT / (info.capRate[b] * cos3));
+                nOver += overCap > 1.0 ? 1 : 0;
+                double out = smooth01(kMeterSpecularKnee, 1.0, overCap);
+                if (info.sunMask > 0.0 && cellTx > 0.0 && cellTy > 0.0)
+                {
+                    const double d = std::hypot((tx - info.sunX) / cellTx, (ty - info.sunY) / cellTy);
+                    out = std::max(out, info.sunMask * (1.0 - smooth01(kMeterSunMaskR0, kMeterSunMaskR1, d)));
+                }
+                leftOut[k] = out;
             }
     const double specularShare = (double)nOver / (double)N;
-    const double specularGuard = nOver ? meterSpecularGuard(specularShare) : 0.0;
+    const double guardNow = meterSpecularGuard(specularShare);
+    bool anyOut = false;
+    for (double &o : leftOut)
+    {
+        o *= guardNow;
+        anyOut = anyOut || o > 0.0;
+    }
+    const double specularGuard = anyOut ? guardNow : 0.0;
     const int x0 = (int)kLiveMeterW / 4, x1 = (int)(3 * kLiveMeterW / 4);
     const int y0 = (int)kLiveMeterH / 4, y1 = (int)(3 * kLiveMeterH / 4);
-    std::vector<double> hiSort;
-    hiSort.reserve(N);
+    double sumW = 0.0, sumAll = 0.0, sumCentreW = 0.0, sumCentre = 0.0;
+    double sumBand[3] = {0.0, 0.0, 0.0};
 
     for (uint32_t y = 0; y < kLiveMeterH; ++y)
     {
@@ -1205,35 +1247,46 @@ void SatelliteSim::PhotoState::livePoll(SatelliteSim &sim, VulkanContext &ctx)
         {
             const size_t k = (size_t)y * kLiveMeterW + x;
             const float *p = px + k * 4;
+            const double w = 1.0 - leftOut[k];
             double m = 0.0, mx = 0.0;
-            const double tx = ((x + 0.5) / kLiveMeterW * 2.0 - 1.0) * info.tanX, ty = ((y + 0.5) / kLiveMeterH * 2.0 - 1.0) * info.tanY;
-            const double q = 1.0 + tx * tx + ty * ty, cos3 = 1.0 / (q * std::sqrt(q));
             for (int b = 0; b < nb; ++b)
             {
-                double r = std::max(0.0, (double)p[b]) * invT;
-                if (specularGuard > 0.0) r += (std::min(r, info.capRate[b] * cos3) - r) * specularGuard;
+                const double r = std::max(0.0, (double)p[b]) * invT;
                 m += r;
                 mx = std::max(mx, r);
-                sumBand[b] += r;
+                sumBand[b] += w * r;
             }
             m /= (double)nb;
             meanBand[k] = (float)m;
             maxBand[k] = (float)mx;
-            sumAll += m;
+            sumW += w;
+            sumAll += w * m;
             if ((int)x >= x0 && (int)x < x1 && (int)y >= y0 && (int)y < y1)
             {
-                sumCentre += m;
-                ++nCentre;
+                sumCentreW += w;
+                sumCentre += w * m;
             }
-            hiSort.push_back(mx);
         }
     }
-    const double rateAvg = sumAll / (double)N;
-    const double rateCentre = 0.75 * (nCentre > 0 ? sumCentre / (double)nCentre : rateAvg) + 0.25 * rateAvg;
+    const double rateAvg = sumW > 0.0 ? sumAll / sumW : 0.0;
+    const double rateCentre = 0.75 * (sumCentreW > 0.0 ? sumCentre / sumCentreW : rateAvg) + 0.25 * rateAvg;
+    std::vector<double> hiSort;
+    hiSort.reserve(N);
+    for (size_t k = 0; k < N; ++k)
+    {
+        // A cell left out stands at the mean of the others.
+        const double o = leftOut[k];
+        if (o > 0.0)
+        {
+            meanBand[k] = (float)((double)meanBand[k] * (1.0 - o) + rateAvg * o);
+            maxBand[k] = (float)((double)maxBand[k] * (1.0 - o) + rateAvg * o);
+        }
+        hiSort.push_back((double)maxBand[k]);
+    }
     std::sort(hiSort.begin(), hiSort.end());
     const double rateHi = hiSort[std::min((size_t)(0.99 * (double)N), N - 1)];
     double rateBands[3] = {0.0, 0.0, 0.0};
-    for (int b = 0; b < nb; ++b) rateBands[b] = sumBand[b] / (double)N;
+    for (int b = 0; b < nb; ++b) rateBands[b] = sumW > 0.0 ? sumBand[b] / sumW : 0.0;
     if (nb == 1) rateBands[1] = rateBands[2] = rateBands[0];
 
     for (int b = 0; b < 3; ++b) L.lastRateBands[b] = rateBands[b];
