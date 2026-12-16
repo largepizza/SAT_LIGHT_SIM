@@ -8049,7 +8049,7 @@ void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSk
             // (45 -> 120 s): young active vacuum bells keep crisp limb brightening, while aged dispersing trails never
             // spawn rotating camera-aligned rim billboards.
             const double rimAgeFade = 1.0 - glm::smoothstep(45.0, 120.0, age);
-            const double shellK = curKind == 0 ? glm::smoothstep(55000.0, 65000.0, h) * glm::smoothstep(1500.0, 2500.0, sig) *
+            const double shellK = (curKind == 0 && !curVent) ? glm::smoothstep(55000.0, 65000.0, h) * glm::smoothstep(1500.0, 2500.0, sig) *
                                                      std::max(0.45 * glm::smoothstep(0.3, 2.0, sweep), freeShell) *
                                                      (plumeBricksOn ? 1.0 - curStaging : 1.0) * ventNear * rimAgeFade
                                                : 0.0;
@@ -8906,26 +8906,81 @@ void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSk
                 glm::length(Pnow - eye) < 4.5e6 + 2.0 * std::max(glm::length(eye) - kR, 0.0))
             {
                 FPROF_SCOPE("launch.orbitVent");
-                constexpr int nK = 17;
-                constexpr double kOrbitVentAgeS = 360.0, kVentKappa = 2000.0, kVentSig0 = 4.0;
+                // Near-field sharp analytical vent cone (orbital_fx, z in [0, 1400 m], fadeOut [450, 1400 m])
+                // paired with smooth geometric-knotted volumetric tail (cloud_march.comp, age in [1.2, 360 s],
+                // fadeIn [1.6, 5.2 s]) and aft-plane c.clip so nothing ever intersects Starship's forward hull.
+                const glm::dvec3 noseNow = LaunchImpl::stageNose(L, B, 1, tau);
+                glm::dvec3 PaNow, PbNow;
+                glm::dvec3 aftNow(0.0);
+                if (glm::length(noseNow) > 0.5)
+                    aftNow = -glm::normalize(noseNow);
+                else if (LaunchImpl::rocketPos(L, B, 1, tau - 0.5, PaNow) &&
+                         LaunchImpl::rocketPos(L, B, 1, tau + 0.5, PbNow) && glm::length(PbNow - PaNow) > 1.0)
+                    aftNow = -glm::normalize(PbNow - PaNow);
+                else
+                    aftNow = -glm::normalize(Pnow);
+
+                constexpr double kOrbitVentAgeS = 360.0, kVentKappa = 2000.0, kVentSig0 = 2.6;
+                constexpr double kNearConeLenM = 1800.0, kNearFadeStartM = 650.0;
+                const double ventV = std::max(vh.orbitVentMps, 10.0);
+                const double tanHalf = 0.85 * vh.orbitVentSpreadMps / ventV;
+
+                // Emit sharp full-res near-field analytical cone into orbitalVents_ (post-TAA, D32F mesh depth tested)
+                // Anchored 2.5 m aft of Pnow so Starship's 3D hull sits 100% crisp and un-obscured at the apex.
+                if (LaunchImpl::orbitVentOn(L, B, tau) && orbitalVents_.size() < kMaxOrbitalVents)
+                {
+                    const glm::dvec3 pPort = Pnow + aftNow * 2.5;
+                    const glm::dvec3 relNow = pPort - eye;
+                    const double rngNow = std::max(glm::length(relNow), 1.0);
+                    if (!earthHides(pPort, kNearConeLenM))
+                    {
+                        const double hNow = std::max(glm::length(pPort) - kR, 0.0);
+                        const double vacKNow = (1.0 - dayness) * glm::smoothstep(70000.0, 130000.0, hNow);
+                        const double spNow = glm::dot(pPort, sunD);
+                        const double litNow = spNow > 0.0
+                                                  ? 1.0
+                                                  : glm::smoothstep(kR * 0.995, kR * 1.01, glm::length(pPort - spNow * sunD));
+                        const glm::dvec3 dirEnuNow = toEnu(relNow / rngNow);
+                        const double sinEl = std::max(dirEnuNow.z, 0.02);
+                        const double obsH = std::max(glm::length(eye) - kR, 0.0);
+                        const double airmass = std::exp(-obsH / 8000.0) / sinEl;
+                        const double pExt = std::pow(10.0, -0.4 * (double)extinctionCoeff * std::min(airmass, 20.0));
+                        const double radK = 0.98 * nightBoost * (1.0 + (kVacNightBoost - 1.0) * vacKNow) *
+                                            (double)launchPlumeBright * pExt;
+                        GpuOrbitalVent gv{};
+                        gv.posR0 = glm::vec4(glm::vec3(toEnu(relNow)), (float)kVentSig0);
+                        gv.dirLen = glm::vec4(glm::vec3(glm::normalize(toEnu(aftNow))), (float)kNearConeLenM);
+                        gv.opt = glm::vec4((float)tanHalf,
+                                           (float)(kVentKappa * vh.orbitVentKgS * gain * (double)launchOrbitVent / ventV),
+                                           (float)kNearFadeStartM, 0.06f);
+                        gv.colLit = glm::vec4((float)radK, (float)radK, (float)radK, (float)litNow);
+                        orbitalVents_.push_back(gv);
+                    }
+                }
+
+                // Enable aft-plane nozzle clipping for the volumetric vent tail so zero Gaussian ever pokes forward
+                const bool prevNozOn = nozOn;
+                const glm::dvec3 prevNozP = nozP, prevNozF = nozF;
+                nozOn = true;
+                nozP = eciToEcef(Pnow, t);
+                nozF = glm::normalize(eciToEcef(Pnow - aftNow * 100.0, t) - nozP);
+
+                // Smooth geometric knot ages from 1.2 s (300 m aft) to 360 s (ratio ~1.28x per segment -> zero two-lobe break!)
+                constexpr int nK = 24;
+                constexpr double kVolMinAgeS = 1.2;
                 glm::dvec3 kc[nK];
                 double ka[nK];
                 bool kok[nK];
                 const double tbS = B.tDeorbBurn - B.tL, tbE = tbS + B.burnDur;
+                const double ageRatio = kOrbitVentAgeS / kVolMinAgeS;
                 for (int j = 0; j < nK; ++j)
                 {
                     const double u = (double)j / (nK - 1);
-                    const double a = kOrbitVentAgeS * u * u, te = tau - a;
+                    const double a = kVolMinAgeS * std::pow(ageRatio, u), te = tau - a;
                     ka[j] = a;
                     kok[j] = false;
                     if (!LaunchImpl::orbitVentOn(L, B, te))
                         continue;
-                    if (j == 0)
-                    {
-                        kc[j] = eciToEcef(Pnow, t);
-                        kok[j] = true;
-                        continue;
-                    }
                     glm::dvec3 P, Pa, Pb;
                     if (!LaunchImpl::rocketPos(L, B, 1, te, P) || !LaunchImpl::rocketPos(L, B, 1, te - 0.5, Pa) ||
                         !LaunchImpl::rocketPos(L, B, 1, te + 0.5, Pb))
@@ -8947,7 +9002,13 @@ void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSk
                     kok[j] = true;
                 }
                 auto sigAt = [&](double a) { return kVentSig0 + vh.orbitVentSpreadMps * a; };
-                auto condAt = [&](double a) { return 1.0 - glm::smoothstep(0.4 * kOrbitVentAgeS, kOrbitVentAgeS, a); };
+                const double fadeInStartS = kNearFadeStartM / ventV;   // ~1.8 s
+                const double fadeInEndS   = kNearConeLenM / ventV;     // ~5.6 s
+                auto condAt = [&](double a) {
+                    const double tailOut = 1.0 - glm::smoothstep(0.4 * kOrbitVentAgeS, kOrbitVentAgeS, a);
+                    const double nearIn  = glm::smoothstep(fadeInStartS * 0.75, fadeInEndS * 0.92, a);
+                    return tailOut * nearIn;
+                };
                 for (int j = 0; j + 1 < nK; ++j)
                 {
                     if (!kok[j] || !kok[j + 1])
@@ -8964,6 +9025,9 @@ void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSk
                              glm::vec3(1.0f));
                     curVent = false;
                 }
+                nozOn = prevNozOn;
+                nozP = prevNozP;
+                nozF = prevNozF;
             }
         }
     }

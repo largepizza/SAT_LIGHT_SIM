@@ -4,6 +4,14 @@
 
 ### Changed
 
+- **Sharp Starship orbital vent cone and glittering near-field collision debris** (`issue_20261215_194025`,
+  `issue_20261215_200902`): added a full-resolution, post-TAA, hardware-depth-tested near-field orbital effects pass
+  (`orbital_fx.vert/.frag`). Starship's orbital vent now forms one continuous sharp cone anchored cleanly at the aft
+  skirt (no two-lobe split or hull overlap) crossfading into a smooth geometric-knotted volumetric tail. Kessler
+  collision plumes now expand smoothly from parent scale at `t = 0` (removing the `0.2 s` frozen-size spawn pop) and
+  burst into thousands of tumbling, sunlit metallic and solar-panel shards that flicker like glitter for nearby
+  observers as they crossfade into the expanding volumetric dust cloud.
+
 - **Photo mode: city light on clouds is soft again** (`issue_20261215_202659`, `issue_20261215_203134`): clouds lit
   from below by a city are now lit inside the cloud renderer, with their own shading, soft thin edges and the haze in
   front, instead of a flat glow pasted on afterwards. The hard-edged white bands along the horizon are gone; distant

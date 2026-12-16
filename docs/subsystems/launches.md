@@ -312,6 +312,14 @@ launches follow per-program cadences (no real manifest).
     (33.6 vs 33.2, within its spread). `launches.vent_rim_lod false` restores the rims everywhere (the A/B).
   - Dead end (same session): ten times the composite's per-texel faint skip (tau 1e-5 -> 1e-4, light 2e-7 -> 2e-6 of
     white) saved nothing at the launch cell (32.65 vs 32.70 ms) and ~0.3 ms at Starmind, within the spread.
+  - **Near-field sharp cone + geometric volumetric tail (2026-12-15, `issue_20261215_194025`, wave 20261215 `c09`).**
+    Quadratic `u^2` knots left a 4.16-sigma gap and 5.2x optical-depth drop between segments 0 and 1 (two blurry lobes),
+    `nozOn` was off in orbit (forward Gaussian tails overlapped Starship), and half-res `cloud_march.comp`'s +-15% depth
+    ramp could not sort sharply against Starship's 4x MSAA 3D hull. Now `SatelliteSimOrbitalFx.cpp` (`orbital_fx.vert/.frag`,
+    post-sky-TAA right after `meshRenderer.recordComposite()`) draws the near-field cone (`0..1800 m`, anchored `2.5 m`
+    aft of `Pnow`, origin-shifted analytical ray-cone integration using `plumeMiePhase` and `skyAgX`, hardware depth-tested
+    via `sceneDepthFromDistance(tNear)`), fading out over `650..1800 m`. `launchFillVisuals` pairs this with aft-plane
+    `c.clip`, `shellK` disabled for `curVent`, and 24 smooth geometric knots (`1.2..360 s`, eased in complementarily).
 - **Attitude** (`stageNose`, 2026-10-19): the booster's nose is a pitch angle in its trajectory's vertical plane
   (`boosterPitchRaw`: along the velocity on the way up, engines first after staging, along the thrust in its burns,
   upright for landing; branch [-90, 270) deg so nothing wraps), smoothed by `boosterPsi`: a causal Hann window
