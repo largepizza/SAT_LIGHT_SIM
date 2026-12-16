@@ -3086,6 +3086,55 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
     3. `shaders/cloud_v2_beamvol.comp` (`kMode 2`) and `src/simulations/SatelliteSimCloudsV2.cpp`: when `cv2BvFullBakeNow` (`bvPad0 != 0`, slot handover), dispatch all `kBvNZ / 4` z-blocks instead of half so a newly assigned slot never carries 1 frame of the previous site's irradiance in alternate z-blocks.
     4. `shaders/cloud_v2_resolve.comp` (defensive): `cv2Sanitize()` guards every `newColorTex`/`fullColorTex` fetch and `sampleHistory()` against non-finite / `>4096` values, and still-mode `uK` releases (`0`) if `hist > 4 * rMx + 0.05`.
   - **Verification (`harness_runs/verify_flash_fix`, 1,904 frames at `1920×1009`):** `issue_20261206_160320` `s12_trail` 600f: `4 -> 0` flashes (`max_d 2.03`); `s11_fwd5m` 501f: `2 -> 0` flashes (`max_d 0.21`); `s12_1h` 501f: `5 -> 0` flashes (frame 237 dead-night mean `103.9 -> 5.3`); post-`+10h` `debugview cloudrad` 151f: `11+ -> 0` flashes (frame 38 mean `159.6 -> 78.0`); normal post-`+10h` 151f: `11+ -> 0` flashes. `SKY_LITE` 209/225 KB; all modified SPVs pass `spirv-val`.
+- **Backlit cloud near the Sun in a still, zoomed view: the release is a ceiling, a sample's deposit is limited, and
+  what is left is the lighting's own sampling noise (2026-12-16, issue_20261215_192512 "Horizon crispness sunset";
+  `cloud_v2_resolve.comp` `relThr` / `CV2_SPIKE_CEIL`, `CV2_STILL_FIREFLY`).** The view: 8.4 km up, Sun at -3.7 deg,
+  fields of 6.1 and 1.2 deg at 1.7-2.2 deg from the Sun, cloud 300+ km away, Medium preset (render scale 0.67,
+  full-res grid, `sparse_when_still 1`, `sparse_block_still 3`: the 3 x 3 still block, confirmed in the captures'
+  state). Within a few degrees of the Sun the key light is the droplets' forward peak (x 100s) times `e^-od` of a
+  jittered light march, so a ray's sample is heavy-tailed: most dark, one in tens very bright.
+  - **The dot grid on the bright band was the still-mode spike release** (above, 2026-12-06). There a pixel's settled
+    mean is legitimately several times the brightest of this frame's 49 samples, so the release fired on converged
+    pixels all over the band. It dropped `uK` to 0: the whole clamp came on, cut the pixel to the samples' box (about
+    half the threshold) and rejected its history (`rej` -> 1, age -> 0), and the pixel restarted at w = 1 from its
+    next raw ray (or 3/8 of the estimate between rays), in step with the block's phase. With the release compiled
+    out the band is smooth, and trapped bright specks come back (high-pass sd of the stipple 4.9 against 4.0-4.2).
+  - **Now the release is a ceiling:** a still history brighter than `relThr` (4 x the 7x7 samples' maximum + 0.05)
+    is scaled down TO the threshold, after the clamps. Continuous across the threshold: a pixel a little over loses
+    a little and keeps its age (`rej` follows what was cut); a trapped flash 100x over still goes in one frame.
+  - **And a new sample's deposit is limited in a still view** (`CV2_STILL_FIREFLY` 0.3): it counts for at most
+    1 + 0.3 / w times the larger of the pixel's history and its four axial neighbours' new samples, w the weight an
+    own-ray pixel takes it at (8.7 x at the still weight 0.039; 1.3 x at w = 1; 1 + 0.3 n in an HQ photo's running
+    mean). The pixels between rays take the same limit: limited by their own much smaller weight they kept more of a
+    bright ray than its own pixel did and the block's pitch showed again.
+  - **What is NOT the cause** (one live app, variant SPVs, `harness_live/run_20261216_015103`; high-pass sd of
+    luminance, 9x9 box, in the stipple region of shot 3, shipped 3.95-4.2): the faint sample's skipped light march
+    (`-D CV2_FAINT_MODE=1`: 3.90) and the faint stride (`-D CV2_FAINT_STRIDE=1.0`: 3.99) change nothing, both
+    together 3.93. A footprint floor on the light march's reads (`fpFar` >= 0.5 or 2 light steps) makes the clouds
+    BRIGHTER (region mean 93 -> 111 / 134 levels) and no less grainy (4.3 / 4.5): it changes the look and is not a
+    fix. The 2 x 2 grid instead of the 3 x 3 still block is grainier 4 s in (5.4). A 4x longer accumulation for
+    noisy still pixels (weight and age cap / 4, gated on the 3x3 samples' relative sd) gained 3% after 14 s: dropped.
+    Capping the Sun's forward peak at 20 halves the grain (2.2) and darkens the region 15%: the peak IS the
+    amplifier, but the droplet phase is the approved look, and the Sun's 0.53-deg disc convolved with a peak about
+    2 deg wide (10-um droplets) leaves its value at 1.7 deg unchanged, so there is no physical cap to apply.
+  - **Measured** (RTX 3070 Ti, 1920x1009, the report's settings, time paused, ~6 s settled; base and fix interleaved
+    in one app, `harness_live/run_20261216_020822`; scripts `qa/waves/20261215/evidence/c07/metric.py`, `motion.py`).
+    High-pass sd of the stipple region: shot 3 **3.99 -> 3.32 (-17%)**, shot 2 6.65 -> 6.16 (-7%); region mean
+    95.8 -> 92.8 and 97.6 -> 95.1 levels (-3%), the bright band's mean unchanged (241.8 -> 241.7, 175.3 -> 174.2).
+    The band's dot grid is gone at 6 s in the 6x crop and faintly mottled at 14 s (an FFT peak at the block's
+    4.48-px pitch does not separate even the reporter's own shot from clean captures: judged by eye). A 96-deg
+    sunset (shot 1): 0.095 levels mean |diff| against a 0.058-0.094 A-vs-A floor. In motion (shot 4's 12-s trail at
+    60 fps, frames 240 / 480 / 700 against their settled references): horizon band 0.92 / 0.97 / 1.10 levels shipped,
+    0.89 / 0.81 / 0.97 fixed (two settles differ by 0.24). Cost: cloud bucket +0.04 / -0.01 / +0.06 / -0.02 ms at
+    shots 1-4 (3 reps, half-range 0.01-0.2), the resolve pass within 0.01 ms; the march is untouched (255 registers).
+    Only views still in fact run the new code (`stillV`): in motion the shader's path is the old one.
+  - **Open.** The stipple that is left is each ray's own variance: a bright sample reaches the pixels round it through
+    the estimate between rays at a still weight that remembers ~25 visits, and an HQ photo (48 full-rate rays a
+    pixel, equal weight, capture.md "HQ photo") still shows small clumps there, 8% darker than the sparse photo did
+    (the ceiling and the limit act on its running mean too; a photo without them was not tried). Reducing the
+    forward-peak term's variance in the march is the real fix and is not done. Trap: an HQ photo taken right after a
+    `shaders reload` comes out smoother and 12% brighter (one capture; cause not established, the Sun volume refills
+    after a reload): do not use one as the converged reference.
 - **Lightning as LIGHT (2026-11-21, issue_20261121_163317; `include/flash_volume.glsl`, `cloud_v2_flashvol.comp`,
   `lightning.frag` boltLightAt, `SatelliteSim::boltLightAssign`).** A flash lights the cloud through the cloud around
   it, by the formula the march gives a cloud sample under a reflector beam (`beamFinish`): E (ph e^-od + ms D), with E the

@@ -2763,6 +2763,16 @@ void SatelliteSim::fillCloudsV2Params(VulkanContext &ctx, const CloudMarchPC &cp
     // pixel where the half-res path would march at full rate (the EYE moving from altitude).
     if (cv2FullResActive())
         cv2FullRateNow = cv2FullResMovingMode > 1.5f && eyeH > (double)cv2FullRateAboveKm * 1000.0 && cv2EyeStillFrames < 8;
+    // THE HQ PHOTO MARCHES EVERY PIXEL (2026-12-16, issue_20261215_192512). requestPhoto asks for the full rate by zeroing
+    // full_rate_above_km and sparse_when_still, which the full-res grid's line above ignores (and with full_rate_above_km
+    // at 0 the eye counts as "in orbit": after 8 quiet frames the grid went to sparse_block_orbit, one ray per 4 x 4
+    // pixels at the reporter's settings). 48 photo frames were 3-12 rays a pixel, not 48. Up to kPhotoFullRatePixels of
+    // cloud grid (1920x1009 at photo scale 2 is 7.7M); past it the photo keeps the 2 x 2 grid (a frame's march in one
+    // dispatch must stay well under the driver's 2 s watchdog), never the larger blocks (stillBlock / orbitBlock below).
+    constexpr uint64_t kPhotoFullRatePixels = 9000000ull;
+    const bool photoNow = photoState != 0;
+    if (photoNow && cv2FullResActive() && (uint64_t)cv2HalfW * (uint64_t)cv2HalfH <= kPhotoFullRatePixels)
+        cv2FullRateNow = true;
     // "Half rate while moving": where it would run at full rate the march takes a checkerboard of the
     // half-res pixels, alternating each frame (every stale pixel's four neighbours are fresh: the
     // resolve's estimate for it), at about half the cost.
@@ -2932,6 +2942,7 @@ void SatelliteSim::fillCloudsV2Params(VulkanContext &ctx, const CloudMarchPC &cp
             if (blkOrbit > blk && cv2OrbitQuietFrames >= (moving ? 8 : kOrbitQuietFrames)) { blk = blkOrbit; orbitBlock = true; stillBlock = false; }
             }
         }
+        if (photoNow) blk = 2;   // (an HQ photo past the full-rate size: the 2 x 2 grid, see kPhotoFullRatePixels)
         cv2SparseBlockNow = (cv2FullResActive() && !cv2FullRateNow && !cv2HalfRateNow && !cv2AdaptiveNow) ? (uint32_t)blk : 2u;
         stillBlock = stillBlock && cv2SparseBlockNow > 2;
         orbitBlock = orbitBlock && cv2SparseBlockNow > 2;
