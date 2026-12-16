@@ -13,7 +13,8 @@ Scenarios (each is one harness run, every rate from 1x to 1 yr/s for 180 frames,
     D  after the Sun's Fury: day 32 of the cascade (hitch_ladder_cme.satcmd)
 
 Every rate's wall-time p99 and max are checked against tools/harness/hitch_thresholds.json ("default", then the
-scenario's and the rate's overrides), plus the first frame after load (the max of A's / B's 1x step) and the time
+scenario's and the rate's overrides), plus the first frames after load (A's / B's first step, 6 frames: the CPU's
+first frame and, two frames in flight later, the GPU's; each within first_frame_max_ms) and the time
 from launch to the first frame (the log's `boot: Starting`). Exits 1 if any check fails, so a change that brings a
 hitch back fails here. Thresholds are for an RTX 3070 Ti class machine at the harness's 1600x900: `--scale 1.5`
 loosens all of them on a slower machine. Other agents' GPU work on the same machine adds noise: a failure that does
@@ -90,6 +91,13 @@ def check_run(run, scen, th, scale):
         lim = limits_for(th, scen, rate)
         p99_lim = lim.get("p99_ms", 1e9) * scale
         max_lim = (th.get("first_frame_max_ms", 1e9) if first else lim.get("max_ms", 1e9)) * scale
+        # (2026-12-16) The ladder gives the load's first frames a step of their own (a dozen frames at most): every
+        # one of them is judged against first_frame_max_ms, so its p99 is too. The first frame's GPU work is paid by
+        # frame 3 (app.wait_fence, two frames in flight: 47-57 ms in every run of 2026-11-23 .. 12-16), which the 1x
+        # row's p99 of 50 counted as a hitch in play. An older run folder (the first frame inside the 180-frame 1x
+        # step) is judged as before.
+        if first and w.get("frames", 1e9) <= th.get("first_frames_max_n", 12):
+            p99_lim = max_lim
         ok = w.get("p99", 0) <= p99_lim and w.get("max", 0) <= max_lim
         rows.append((scen, key + (" (load)" if first else ""), w, p99_lim, max_lim, ok))
         if not ok:
