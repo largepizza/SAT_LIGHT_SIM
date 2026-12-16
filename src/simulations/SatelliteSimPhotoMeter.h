@@ -30,6 +30,20 @@ bool meterModeFrom(const std::string &name, MeterMode &out);
 constexpr double kMeterMidGrey = 10.0 / 78.0;
 constexpr double kMeterHighlightTarget = 0.8;
 constexpr double kMeterSkyReadNoiseSq = 10.0;
+// The specular guard (issue_20261215_203855: the Sun's disc is in the frame now, 4.6e4 u in a few pixels). A point
+// brighter than kMeterSpecularCapU (8 u: three stops over a white card in full sunlight; no diffuse surface reaches it,
+// a sunlit cloud beside the Sun is ~1 u) is a light source or its mirror image: the Sun's disc, the core of its flare,
+// its glitter on the sea. It is metered AS the cap, the way a body's evaluative meter leaves a specular highlight out
+// of the average, while such points are a small part of the frame (under 2 %; none of the guard past 4 %: the Sun
+// through a telescope is the subject, and is metered as it is). Without it the reading depends on whether one of the
+// grid's points lands on the disc: 4.6e4 u in one of 6144 points is 7.5 u on the mean, -6 EV.
+constexpr double kMeterSpecularCapU = 8.0;
+constexpr double kMeterSpecularShareLo = 0.02, kMeterSpecularShareHi = 0.04;
+inline double meterSpecularGuard(double share) // 1 = capped, 0 = as metered
+{
+    const double t = std::clamp((share - kMeterSpecularShareLo) / (kMeterSpecularShareHi - kMeterSpecularShareLo), 0.0, 1.0);
+    return 1.0 - t * t * (3.0 - 2.0 * t);
+}
 
 // ── Shutter speeds and stops (what a UI steps through; the program line uses the same) ──
 // The shortest exposure: an electronic shutter's 1/32000 s (= SatelliteSim::PhotoState::kMinExposureS). 1/8000 s is a
@@ -66,6 +80,7 @@ struct MeterReading
     bool cameraBody = false;   // an instrument with base_iso: the program line sets the time AND the ISO
     bool sunInField = false, moonInField = false;
     double skyShare = 1.0;     // of the points, the share that is sky (not terrain or sea)
+    double specularShare = 0.0, specularGuard = 0.0; // the points over kMeterSpecularCapU, and how much of the cap they took (0..1)
     std::string starlight;     // the Milky Way: "counts" (all the starlight, smoothed) | "panorama" (no count table yet) | "off"
     double simTimeJ2000S = 0.0;
     double wallMs = 0.0;       // request to reading, wall time

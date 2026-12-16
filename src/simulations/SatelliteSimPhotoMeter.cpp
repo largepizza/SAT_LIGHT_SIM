@@ -7,7 +7,9 @@
 // rgb (u) x Instrument::skyElectronsPerPxSec(1.075, band) x the Sun's band factor x cos^3 of the field angle, + the
 // unresolved starlight (the counts' Milky Way) behind the render's mask, as the hook adds it. Point sources (stars,
 // planets, satellites, the far city lights drawn as points) are not in it: a camera's meter is not moved by a star.
-// The Sun's disc is not in it because no frame draws it (the reading says when the Sun is in the field).
+// The Sun's disc and its flare ARE in it, as they are in the frame (issue_20261215_203855: sat_sky.frag SKY_SENSOR draws
+// the disc, SatelliteSimPhotoSunFlare.cpp adds the instrument's flare to the render read here), behind the specular
+// guard (SatelliteSimPhotoMeter.h kMeterSpecularCapU): a few points at 4.6e4 u are metered as a highlight, not averaged.
 //
 // The render takes the frame for settleFrames (8) + the read: the eye's picture is held over it (eyeHoldRequest), the
 // sim's clock is paused for those frames, and it yields at once to an exposure's own render (an exposure that starts
@@ -404,6 +406,7 @@ nlohmann::json Meter::json() const
     j["from"] = {{"source", r.source},     {"instrument", r.instrument}, {"bin", r.bin},
                  {"target", {r.width, r.height}}, {"grid", {r.gridW, r.gridH}}, {"sky_share", r.skyShare}, {"starlight", r.starlight},
                  {"sun_in_field", r.sunInField}, {"moon_in_field", r.moonInField}, {"wall_ms", r.wallMs},
+                 {"specular_share", r.specularShare}, {"specular_guard", r.specularGuard},
                  {"render_frames", r.renderFrames}, {"render_ms_per_frame", r.renderMsPerFrame}, {"sim_t", r.simTimeJ2000S},
                  {"finish_ms", r.finishMs}, {"copy_ms", r.copyMs}, {"reduce_ms", r.reduceMs}, {"f_number", r.readFNumber}};
     if (!r.note.empty()) j["from"]["note"] = r.note;
@@ -461,7 +464,8 @@ bool SatelliteSim::PhotoState::meterPending() const
 }
 
 void SatelliteSim::PhotoState::meterFeedLive(SatelliteSim &sim, const std::vector<float> &meanBand, const std::vector<float> &maxBand,
-                                             int gw, int gh, double rateAvg, double rateCentre, double rateHi, const double rateBands[3])
+                                             int gw, int gh, double rateAvg, double rateCentre, double rateHi, const double rateBands[3],
+                                             double specularShare, double specularGuard)
 {
     MeterImpl &m = impl();
     if (m.phase != MeterImpl::Phase::Idle || m.want) return; // do not clobber an explicit HQ meter render in progress
@@ -485,6 +489,8 @@ void SatelliteSim::PhotoState::meterFeedLive(SatelliteSim &sim, const std::vecto
     r.rateCentre = rateCentre;
     r.rateHighlight = rateHi;
     for (int b = 0; b < 3; ++b) r.rateBandsAverage[b] = rateBands[b];
+    r.specularShare = specularShare;
+    r.specularGuard = specularGuard;
     m.tReadingMs = meterNowMs();
     evaluate(*this, m);
 }
@@ -622,7 +628,7 @@ void SatelliteSim::PhotoState::meterPoll(SatelliteSim &sim, VulkanContext &ctx)
             };
             r.sunInField = inField(sim.sunDirENU);
             r.moonInField = inField(sim.moonDirENU);
-            if (r.sunInField) r.note = "the Sun is in the field: its disc is not drawn (by the frame either)";
+            if (r.sunInField) r.note = "the Sun is in the field: where it shows, its disc and flare are metered as a highlight (specular guard)";
             const bool viaScene = sceneWanted();
             bool begun = false;
             if (viaScene)
@@ -736,6 +742,9 @@ void SatelliteSim::PhotoState::meterPoll(SatelliteSim &sim, VulkanContext &ctx)
         const glm::dmat3 V = glm::dmat3(glm::mat3(im.skyView));
         const double tanY = std::tan(0.5 * (double)im.fovYRad), tanX = tanY * (double)im.aspect;
         const uint32_t W = im.width, H = im.height;
+        // The Sun's flare, as the exposure's scene hook adds it to its own render (the meter cannot disagree with the frame).
+        if ((im.flags & SatelliteSim::kPhotoSceneEyeGains) == 0u)
+            sunFlareAddScene(sim, im.rgba.data(), W, H, V, tanX, tanY, toEnuM(m.F, m.B.x));
         const bool mwCounts = sceneMilkyWay && starlightReady() && (im.flags & SatelliteSim::kPhotoSceneNoMilkyWay);
         const double kExt = extinction ? (double)sim.extinctionCoeff : 0.0;
         const int gw = m.tw >= m.th ? kMeterGrid : std::max(8, (int)std::lround(kMeterGrid * (double)m.tw / m.th));
@@ -760,8 +769,9 @@ void SatelliteSim::PhotoState::meterPoll(SatelliteSim &sim, VulkanContext &ctx)
         };
         m.meanBand.assign((size_t)gw * gh, 0.0f);
         m.maxBand.assign((size_t)gw * gh, 0.0f);
-        double sumAll = 0.0, sumC = 0.0, sumB[3] = {0, 0, 0};
-        size_t nC = 0, nSky = 0;
+        std::vector<float> capMean((size_t)gw * gh, 0.0f), capMax((size_t)gw * gh, 0.0f); // the same, each band held to the specular cap
+        double sumAll = 0.0, sumC = 0.0, sumB[3] = {0, 0, 0}, sumBCap[3] = {0, 0, 0};
+        size_t nC = 0, nSky = 0, nOver = 0;
         for (int gy = 0; gy < gh; ++gy)
             for (int gx = 0; gx < gw; ++gx)
             {
@@ -801,21 +811,48 @@ void SatelliteSim::PhotoState::meterPoll(SatelliteSim &sim, VulkanContext &ctx)
                         for (int k = 0; k < 3; ++k) rgb[k] += su[k] * ext * T;
                 }
                 const double q = 1.0 + xi * xi + eta * eta, cos3 = 1.0 / (q * std::sqrt(q)); // a flat sensor's pixel off the axis
-                double mean = 0.0, mx = 0.0;
+                double mean = 0.0, mx = 0.0, meanCap = 0.0, mxCap = 0.0;
+                bool over = false;
                 for (int b = 0; b < nb; ++b)
                 {
                     const double v = (nb >= 3 ? rgb[b] : 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]) * rate[b] * cos3;
+                    const double cap = kMeterSpecularCapU * rate[b] * cos3, vc = std::min(v, cap);
+                    over = over || v > cap;
                     mean += v / nb;
                     mx = std::max(mx, v);
                     sumB[b] += v;
+                    meanCap += vc / nb;
+                    mxCap = std::max(mxCap, vc);
+                    sumBCap[b] += vc;
                 }
                 const size_t i = (size_t)gy * gw + gx;
                 m.meanBand[i] = (float)mean;
                 m.maxBand[i] = (float)mx;
+                capMean[i] = (float)meanCap;
+                capMax[i] = (float)mxCap;
+                nOver += over ? 1 : 0;
+            }
+        const size_t n = (size_t)gw * gh;
+        // The specular guard (SatelliteSimPhotoMeter.h): the points over the cap are metered as the cap while they are few.
+        r.specularShare = (double)nOver / (double)n;
+        r.specularGuard = nOver ? meterSpecularGuard(r.specularShare) : 0.0;
+        if (r.specularGuard > 0.0)
+        {
+            const float g = (float)r.specularGuard;
+            for (size_t i = 0; i < n; ++i)
+            {
+                m.meanBand[i] += (capMean[i] - m.meanBand[i]) * g;
+                m.maxBand[i] += (capMax[i] - m.maxBand[i]) * g;
+            }
+            for (int b = 0; b < nb; ++b) sumB[b] += (sumBCap[b] - sumB[b]) * r.specularGuard;
+        }
+        for (int gy = 0; gy < gh; ++gy)
+            for (int gx = 0; gx < gw; ++gx)
+            {
+                const double x = m.tw * (gx + 0.5) / gw, y = m.th * (gy + 0.5) / gh, mean = m.meanBand[(size_t)gy * gw + gx];
                 sumAll += mean;
                 if (std::abs(x - 0.5 * m.tw) < 0.25 * m.tw && std::abs(y - 0.5 * m.th) < 0.25 * m.th) sumC += mean, ++nC;
             }
-        const size_t n = (size_t)gw * gh;
         r.source = "scene";
         r.gridW = gw;
         r.gridH = gh;

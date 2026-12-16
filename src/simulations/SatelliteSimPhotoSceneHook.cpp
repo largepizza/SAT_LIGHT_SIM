@@ -58,6 +58,10 @@ struct SatelliteSim::PhotoState::SceneHook
     uint32_t W = 0, H = 0;
     std::vector<float> ground; // W x H x 4: rgb in u (all the light, or the ground's part when split), a = the mask
     std::vector<float> skyPx;  // split: W x H x 4, rgb = the light fixed to the sky BEFORE terrain and clouds (a unused)
+    // The Sun's flare as it was added to `ground` (W x H x 3, u; SatelliteSimPhotoSunFlare.cpp) and what it was made for
+    // (sunFlareKey): a kept render whose instrument, stop or roll changed gets it taken out and made again.
+    std::vector<float> flareU;
+    std::string flareKey;
     glm::dmat3 V{1.0};         // ENU -> the render camera's axes
     double tanX = 1.0, tanY = 1.0;
     double tRender = 0.0;      // sim time of the render: its sky directions are ENU at this instant
@@ -265,6 +269,20 @@ void SatelliteSim::PhotoState::scenePoll(SatelliteSim &sim, VulkanContext &ctx)
     };
     // Once the render(s) are in: the two parts' plans, the centre's rate, the coverage.
     auto makeReady = [&]() {
+        // The Sun's flare for the instrument as it is set (issue_20261215_203855): the optics' share of the light of the
+        // disc the render drew, added to the part that rides with the ground (the Sun is in no exposure long enough to
+        // drift). The meter adds the same to the render it reads.
+        {
+            const std::string key = sunFlareKey();
+            if (!S.reused || key != S.flareKey)
+            {
+                if (S.reused && S.flareU.size() == (size_t)S.W * S.H * 3)
+                    for (size_t i = 0, n = (size_t)S.W * S.H; i < n; ++i)
+                        for (int k = 0; k < 3; ++k) S.ground[i * 4 + k] -= S.flareU[i * 3 + k];
+                sunFlareAddScene(sim, S.ground.data(), S.W, S.H, S.V, S.tanX, S.tanY, toEnu(obsFrameAt(obsU, obsR, tm), basisAt(tm).x), &S.flareU);
+                S.flareKey = key;
+            }
+        }
         S.parts.clear();
         S.parts.resize(S.split ? 2 : 1);
         if (S.split) S.parts[1].sky = true;

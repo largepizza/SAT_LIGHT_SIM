@@ -373,6 +373,7 @@ nlohmann::json SatelliteSim::PhotoState::stateJson(SatelliteSim &sim) const
     j["scene"] = sceneJson();
     j["city"] = cityJson();
     j["live_view"] = liveJson();
+    j["sun_flare"] = sunFlareLast.is_null() ? nlohmann::json{{"on", sunFlare}, {"drawn", false}} : sunFlareLast;
     if (!loadNote.empty()) j["note"] = loadNote;
     return j;
 }

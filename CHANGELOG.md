@@ -4,6 +4,13 @@
 
 ### Changed
 
+- **Photo mode: the Sun and its flare, per camera** (`issue_20261215_203855`): the Sun's disc is now in Live View and
+  in exposures (it was missing from both), hidden by the Earth, terrain, the Moon and thick cloud as it should be, and
+  each instrument adds its own flare to it. A camera lens draws a sunstar from its iris that is absent wide open and
+  sharpens as you stop down (the 9-blade landscape lens: 18 points, the 8-blade wide-field lens: 8), with a soft glow
+  and a few faint ghosts across the frame; a reflecting telescope draws a tight halo and no ghosts. The light meter
+  treats the disc as a highlight, so the Sun in the frame does not darken the rest of the picture.
+
 - **Sharp Starship orbital vent cone and glittering near-field collision debris** (`issue_20261215_194025`,
   `issue_20261215_200902`): added a full-resolution, post-TAA, hardware-depth-tested near-field orbital effects pass
   (`orbital_fx.vert/.frag`). Starship's orbital vent now forms one continuous sharp cone anchored cleanly at the aft
