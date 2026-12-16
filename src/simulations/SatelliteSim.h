@@ -3793,6 +3793,7 @@ private:
     std::shared_ptr<nlc::Job> nlcJob;                           // the map being built (a worker)
     std::shared_ptr<nlc::Job> nlcField;                         // the map on the GPU (its CPU copy, for the state)
     double nlcStartT = -1e300;                                // sim time of the last build started
+    double nlcPendT = -1e300;   // the build waiting for its launches' batches (launchWaterDeposits false); -1e300 none
     bool nlcAnyIce = false;
     void createNlc(VulkanContext &ctx);
     std::string buildNlcPipeline(VulkanContext &ctx, const std::string &spv);   // "" = shipped; returns an error
@@ -3802,7 +3803,9 @@ private:
     void destroyNlc(VkDevice dev);
     nlohmann::json nlcStateJson() const;
     // Every launch in [t0, t1] as its exhaust water at 80-115 km, added to `known` by batch key (SatelliteSimLaunches.cpp).
-    void launchWaterDeposits(double t0, double t1, std::unordered_map<uint64_t, nlc::Deposit> &known);
+    // False while batches it needs are being built on a worker (more than syncMax were missing): ask again with the
+    // same window.
+    bool launchWaterDeposits(double t0, double t1, std::unordered_map<uint64_t, nlc::Deposit> &known, size_t syncMax);
     // Dispersed high-altitude rocket exhaust shell (2026-12-01, issue_20261201_195523, SatelliteSimPlumeShell.cpp,
     // shaders/plume_shell.comp): aged stratospheric/mesospheric trails (Band 0, 35-115 km) and dispersed vacuum bells
     // (Band 1, 92-240 km) deposited from the un-decimated parcel polyline into two curved-Earth 2.5D tangent-plane maps.

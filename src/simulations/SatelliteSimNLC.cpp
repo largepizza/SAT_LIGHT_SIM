@@ -262,29 +262,45 @@ void SatelliteSim::nlcUpdate(VulkanContext &ctx)
     }
     // a new build each sim minute (and at once after a jump): the deposits here (the launch cache is main-thread),
     // the map on a worker
-    if (on && !nlcJob && std::abs(t - nlcStartT) >= 60.0)
+    // (2026-12-16, hitch_check A / C 1 yr/s) The launches the cache does not hold were built here, in this frame: at
+    // 1 yr/s every window is new (6 days a frame) and the walk builds none on the main thread, so every build cost
+    // 135-180 ms of a frame in 2041 and 1.2 s in 2031's first fills. After a jump and past 1 h/s (the walk's rule) they
+    // are built on a worker (launchWaterDeposits false): the build keeps its time (nlcPendT) and starts when they are
+    // in, a few frames on. The same deposits for the same time; at most 4 are built here otherwise (the minute's new
+    // launches at 1x - 1 h/s: ~0.15 ms each).
+    if (!on)
+        nlcPendT = -1e300;
+    if (on && !nlcJob && (nlcPendT > -1e299 || std::abs(t - nlcStartT) >= 60.0))
     {
         FPROF_SCOPE("nlc.deposits");
-        launchWaterDeposits(t - nlc::kWindowS, t, nlcDeposits);
-        auto job = std::make_shared<nlc::Job>();
-        job->t = t;
-        for (auto it = nlcDeposits.begin(); it != nlcDeposits.end();)
+        const double tb = nlcPendT > -1e299 ? nlcPendT : t;   // (the build that waits for its batches keeps its time)
+        const bool fastWarp = !timePaused && kTimeScales[timeScaleIdx] > 3600.0f;
+        const bool jumped = std::abs(tb - nlcStartT) > 3600.0;
+        if (!launchWaterDeposits(tb - nlc::kWindowS, tb, nlcDeposits, (fastWarp || jumped) ? 0 : 4))
+            nlcPendT = tb;
+        else
         {
-            const nlc::Deposit &d = it->second;
-            // forget launches long past (or far ahead: the enumeration reaches past t1 by the programs' raise days)
-            if (d.t < t - nlc::kWindowS - 3.0 * 86400.0 || d.t > t + 60.0 * 86400.0)
+            nlcPendT = -1e300;
+            auto job = std::make_shared<nlc::Job>();
+            job->t = tb;
+            for (auto it = nlcDeposits.begin(); it != nlcDeposits.end();)
             {
-                it = nlcDeposits.erase(it);
-                continue;
+                const nlc::Deposit &d = it->second;
+                // forget launches long past (or far ahead: the enumeration reaches past t1 by the programs' raise days)
+                if (d.t < tb - nlc::kWindowS - 3.0 * 86400.0 || d.t > tb + 60.0 * 86400.0)
+                {
+                    it = nlcDeposits.erase(it);
+                    continue;
+                }
+                if (d.m > 0.0 && d.t <= tb && d.t >= tb - nlc::kWindowS)
+                    job->deps.push_back(d);
+                ++it;
             }
-            if (d.m > 0.0 && d.t <= t && d.t >= t - nlc::kWindowS)
-                job->deps.push_back(d);
-            ++it;
+            nlcStartT = tb;
+            nlc::Job *jp = job.get();
+            job->th = std::thread([jp] { buildField(*jp); });
+            nlcJob = std::move(job);
         }
-        nlcStartT = t;
-        nlc::Job *jp = job.get();
-        job->th = std::thread([jp] { buildField(*jp); });
-        nlcJob = std::move(job);
     }
     // the header, every frame (the waves' drift is deterministic in sim time: nlc_shell.comp nlcStructure)
     float h[20];
