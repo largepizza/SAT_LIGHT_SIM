@@ -422,6 +422,13 @@ where \( b \) is the global "Brightness" setting (default 0.93, so displayed mag
 extinction, the point-spread function) works in these units; see
 [Seeing a satellite from the ground](visibility.md).
 
+Photo mode leaves the eye's path at this point. A telescope or camera frame takes each satellite's flare
+times atmospheric extinction, with the "Brightness" setting inside it and before sky suppression, the
+exposure mix and the eye's point-spread function; converts it to a V magnitude with the formula above;
+and turns that into photoelectrons through the instrument's aperture, throughput and band zero points,
+with sunlight's colour (B−V 0.65) for the bands other than V. See
+[Photo mode: the telescope and camera model](photo-mode.md).
+
 ### Magnitude conventions
 
 | Quantity | Definition |
@@ -476,7 +483,7 @@ at the centre) for its live Sun, earthshine and joint pose.
 | Brightness | `photometry.brightness_scale` | 0.93 |
 | Mirror boost (legacy model only) | `photometry.mirror_boost` | 1000 |
 | Satellite part occlusion | `photometry.sat_part_occlusion` | 1 (`Starmind`) |
-| Flare mitigate tilt (deg) | `photometry.flare_mitigation_tilt_deg` | 0 |
+| Flare mitigation tilt (deg) | `photometry.flare_mitigation_tilt_deg` | 0 |
 
 ## Where in the code
 

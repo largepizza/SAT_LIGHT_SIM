@@ -179,62 +179,171 @@ urban skyglow:
    \( M = t_m^2\,\ell \) with \( t_m = \operatorname{clamp}(\sin e_\text{moon} / 0.5, 0, 1) \), and \( a \)
    is the atmospheric fraction (1 up to 40 km, falling linearly to 0 at 100 km).
 2. **Shared naked-eye sky gate (`skyGateGrid`):** `updateStars()` in `SatelliteSim.cpp` builds a per-direction
-   visibility-limit grid (`gridLim`, uploaded via the point-style UBO) using the Schaefer/Garstang model
-   combining directional twilight anisotropy, Moon phase-law brightness (relative to full rather than lit
-   fraction), artificial skyglow, and near-site `beamGlowDome` skyglow. `sat_flare.comp` evaluates
-   `skyGateAt(skyDir, satFlareToMag(physFlare * gateF))` over solar elevations below 5 deg (`gateW`), testing
-   an unresolved formation (under ~2–6 px) as one point of its combined light (`gateF`), just as the visibility
-   threshold tests a merged leader on its merged light. From orbit (\( a = 0 \)), stars and planets use the
-   Sun-glare visibility gate instead.
+   grid of the naked-eye limit (25 elevations × 33 bearings, uploaded via the point-style UBO) from the
+   sky-brightness model and the eye's thresholds described below. `sat_flare.comp` evaluates
+   `skyGateAt(skyDir, satFlareToMag(physFlare * gateF))` over solar elevations below 5 deg (`gateW`), where
+   `gateF` is the light the eye sums over a formation ([Formations and the eye](#formations-and-the-eye)). The
+   gate passes a point well above the limit unchanged and falls as \( (I / I_\text{lim})^3 \) below it. From
+   orbit (\( a = 0 \)), stars and planets use the Sun-glare visibility gate instead.
+
+### The sky-brightness model
+
+The sky's surface brightness in a direction is a sum of independent lights, in linear units of
+\( 10^{-0.4 B} \) with \( B \) in mag/arcsec² (`starSkyLum()`, and term for term `darkSkySkyMag()` in
+`shaders/include/darksky.glsl` for the Milky Way, zodiacal light, comets and aurora):
+
+\[
+L = L_p\,(1 + r_\text{city}) + L_\text{tw} + L_\text{moon} + L_\text{beam}, \qquad L_p = 10^{-0.4 \times 22.0}
+\]
+
+- \( L_p \) is the natural sky, 22.0 mag/arcsec², and \( r_\text{city} \) the skyglow model's
+  artificial-to-natural ratio in that direction ([Light pollution](#light-pollution)).
+- \( L_\text{moon} \) is an 18 mag/arcsec² sky at full Moon high up, scaled by the Moon's phase-law light and
+  elevation (the Betelgeuse supernova is folded into the same term).
+- \( L_\text{beam} \) is the Reflect-Orbital beams' glow ([Beams](#beams)).
+- Twilight, the Moon and the beams are the air's light: all three fade out above it.
+
+**Twilight** is a table fitted to the rendered twilight sky, which is itself checked against measured twilight
+(see [Atmosphere and sky](../rendering/atmosphere-and-sky.md#twilight-against-measurement)). The zenith's
+brightness runs from 7.1 mag/arcsec² with the Sun on the horizon to a 26.0 floor through nine knots, one every
+3 deg of Sun depression, at shares 0, 0.128, 0.334, 0.524, 0.673, 0.834, 1, 1, 1 of the way. Away from the
+zenith two terms apply, both fading out over 18 to 24 deg of depression: the sky is brighter toward the Sun by
+1.1 mag × ½ (cos of the angle to the Sun − sin of the Sun's elevation), and brighter all round near the horizon
+by 1.7 mag × \( (1 - \sin e)^2 \).
+
+| Sun's depression (deg) | 3 | 6 | 9 | 12 | 15 | 18 |
+|---|---|---|---|---|---|---|
+| twilight term at the zenith (mag/arcsec²) | 9.52 | 13.41 | 17.01 | 19.82 | 22.86 | 26.0 |
+| with the natural sky | 9.52 | 13.41 | 16.99 | 19.68 | 21.59 | 21.97 |
+| measured (Patat et al. at Paranal, on the same 22.0 natural sky) |  | 13.30 | 17.00 | 19.73 | 21.62 |  |
+
+### The naked-eye limit
+
+The faintest point the eye sees against a sky of brightness \( L \) is the lower of Schaefer's (1990) two
+thresholds, the rods' and the cones' (`ilimOf()` in `updateStars()`):
+
+\[
+I_\text{lim} = I_0 \,\min\!\Big( \big(1 + 20701\sqrt{L_\text{rod}}\big)^2,\ 28.18\,\big(1 + 207\sqrt{L}\big)^2 \Big)\; 10^{-0.4\, b\, w},
+\qquad I_0 = 10^{-0.4 \times 7.93}
+\]
+
+The rods' branch alone is the familiar \( V_\text{lim} = 7.93 - 5\log_{10}(1 + 10^{4.316 - B/5}) \). The cones'
+branch wins in a sky brighter than about 18.3 mag/arcsec²; with the rods alone a twilight sky at a Sun 6 deg down
+would give a limit of −0.5, where observers see stars of magnitude 3. \( b \) is `stars.limit_boost` (1.2 mag: a
+keen, fully dark-adapted eye, which reaches 7.82 under a pristine sky) and
+\( w = 1 / (1 + 0.25\,\max(L_a / L_p - 1,\ 0)) \) fades it as the sky brightens. The zoom's aperture gain shifts
+\( I_0 \) ([From magnitude to pixels](#from-magnitude-to-pixels-the-point-spread-model)).
+
+Twilight's own light \( L_t \) (the twilight term above its 26.0 floor) counts for more on the rods' side, in two
+places:
+
+- \( L_\text{rod} = L + 0.45\,L_t \). The rods see scotopic light. The twilight sky is blue (Rayleigh scattering
+  through the ozone's Chappuis band) and gives 1.45 times the scotopic light per unit of V that the moonlit sky
+  does (`kNelmTwScot`, from the sky spectra of `tools/harness/sky_spectra.py` × CIE \( V'(\lambda) \)). The
+  cones' branch keeps V.
+- \( L_a = L + 5\,L_t \). The boost is the last, slow stage of dark adaptation, which cannot keep up with a sky
+  that dims about 0.2 mag a minute in nautical twilight: the eye is adapted to the sky of about 2 deg of Sun
+  earlier (`kNelmTwAdapt` = 6, fitted to the limit with the Sun 12 deg down).
+
+Without twilight both terms vanish and the night limits are untouched. No function of the sky's V brightness
+alone can fit the observations: a moonlit Mauna Kea sky of 18.94 mag/arcsec² is brighter than the twilight sky
+with the Sun 12 deg down (19.6) yet shows more stars, and a city sky of 17.25 is darker than twilight at 9 deg
+(17.0), where observers reach 4.40, past the cones' ceiling of 4.30.
+
+Zenith limit at a dark mountain site (Mauna Kea, a 100 deg field of view) against observers (Belokrylov et al.
+2011, more than 600 sightings): <!-- history-ok -->
+
+| Sun's depression (deg) | 3 | 6 | 9 | 12 | 15 | 18 |
+|---|---|---|---|---|---|---|
+| limit (mag) | 1.53 | 3.53 | 4.14 | 5.11 | 7.09 | 7.80 |
+| observers (mag) | 0.42 | 2.85 | 4.40 | 4.94 | 5.48 | about 6.0 |
+
+At 3 and 6 deg the cones' branch is near its absolute threshold, and Schaefer's cones are 0.7 to 1.1 mag more
+sensitive than those observers. From 15 deg on the gap is the observers' own night limit (about 6.0) against the
+keen eye modelled here (7.8). At night: a pristine sky 7.82, Mauna Kea moonless 7.80 and 4.33 under a full Moon
+82 deg up, Phoenix and São Paulo 4.21. `tools/harness/sensor_scene_gate.py` holds the 12 deg limit within 0.6 mag
+of the observers' 4.94.
+
+Stars under a dark sky are also drawn as if the point limit were `stars.dark_sky_extra` (1 mag) fainter, weighted
+by how dark each star's own sky is, so a dark site shows its peppering of faint stars; satellites and planets keep
+the shared limit.
+
+### Formations and the eye
+
+A satellite formation (a Starmind ring, a train) is gated on what the **eye** sums over it, not on what the screen
+merges. A cluster no wider than the eye's summation diameter (Ricco's area) is one point, gated on all \( C \)
+members' light. A cluster three times wider is \( C \) separate points, each gated on its own light ×
+\( C^{1/3} \): with the gate's cubic slope, \( C \) points are \( C \) chances to see one. The diameter is 3 arcmin
+where the cones set the limit (the darkest direction of the sky brighter than 17.3 mag/arcsec²: twilight, a city,
+moonlight) and 8 arcmin under a dark sky, linear in the sky's magnitude between 17.3 and 19.3; a zoom of
+magnification \( M \) makes a cluster \( M \) times wider to the eye. The rule is in angle, so the same sky shows
+the same formations at any window size and field of view. In twilight a ring several arcminutes wide is resolved
+into members that each fall below the limit, although their combined magnitude would pass it. The screen-side
+merge of a formation's sprites is on
+[Points, bloom and glare](../rendering/points-bloom-glare.md#displayed-brightness).
 
 ## Light pollution
 
-City light scattered in the air brightens the sky toward cities and, less, overhead. The model is a
-16-sector **dome** around the observer, rebuilt every frame by `updateLightPollutionDome()`.
+City light scattered in the air brightens the sky toward cities and, less, overhead. One physical skyglow model
+serves every consumer: the ratio of artificial to natural sky brightness at the observer (natural =
+22.0 mag/arcsec²), as a zenith ratio \( Z \) and a directional excess \( D \) in 16 compass sectors.
 
-### Building the dome
+### The skyglow model
 
-For each of 16 bearings (22.5 deg sectors, clockwise from north), the night-lights map is sampled at
-2, 8, 20, 45, 90 and 150 km along the bearing (a tangent-plane offset, bilinear on a blurred copy of the
-map), and the sector takes the **weighted maximum**
-
-\[
-c_\text{raw} = \max_j \Big[ \max(0,\ L_j - 0.06)\; e^{-D_j / 35\,\text{km}} \Big],
-\]
-
-where \( L_j \) is the map's brightness. A maximum, not a mean, so one nearby bright city dominates its
-direction. The value is compressed and scaled:
+`computeSkyglow()` sums every lit texel of the night-lights map within 300 km of the observer (394k sources
+worldwide, baked into `assets/textures/skyglow_sources.bin` by `tools/make_skyglow_sources.py`). A source of
+flux \( F \) at ground distance \( d \), whose ground lies \( \Delta h \) below the observer, contributes
 
 \[
-c = \frac{c_\text{raw}}{c_\text{raw} + 0.08}\; e^{-h_\text{obs}/3\,\text{km}}\; g,
+c = F\,\big(d^2 + d_0^2\big)^{-1.25}\; e^{-d / 120\,\text{km}}\; \big[\,0.2\,e^{-\Delta h / 8\,\text{km}} + 0.8\,e^{-\Delta h / 1.2\,\text{km}}\,\big]
 \]
 
-with \( h_\text{obs} \) the observer's altitude (skyglow fades within a few kilometres of climb) and
-\( g \) "Pollution gain" (default 25). Finally a circular 5-tap blur (0.1, 0.2, 0.4, 0.2, 0.1) across
-neighbouring sectors removes single-bearing sampling noise. \( c \) is deliberately not clamped, so a
-high gain still reaches high elevations.
+- the first factor is Walker's law, with \( d_0 \) = 4 km for the near field of a 5 km texel;
+- the second is the extinction of the long paths;
+- the third is the observer's height above the **source**: the glow is scattered mostly by the lowest air (20 %
+  molecules, 80 % boundary-layer aerosol), so a mountain observatory above its island's towns sees about a quarter
+  of their glow and an airliner over a city a few per cent. Above 60 km the model is zero.
 
-### Reading the dome
+\( Z = 4.37 \sum c \); the constant is fitted to 16 reference sites from Paranal (22.0 mag/arcsec²) to Manhattan
+(17.1) with 0.28 mag rms. Each source also puts the share \( d / (d + 15\,\text{km}) \) of its glow into
+the sector of its bearing (a source overhead lights the whole sky alike), and the sectors are smoothed with a
+circular 5-tap kernel (0.1, 0.2, 0.4, 0.2, 0.1) to give \( D \). The sums are redone when the eye has moved 200 m
+or 20 m in height, eased in time by `updateLightPollutionDome()`, and multiplied by "Skyglow (Light Pollution), x calibrated".
 
-A consumer looking along azimuth \( A \) and elevation \( e \) interpolates linearly between the two
-nearest sector centres, then applies an elevation falloff with an isotropic floor:
+### Reading the model
+
+Toward azimuth \( A \) and elevation \( e \), with \( f = 0.35 / (\max(\sin e, 0) + 0.35) \) and \( D \)
+interpolated linearly between the two nearest sector centres, the ratio is
 
 \[
-P = \operatorname{clamp}\!\Big(c(A)\,\big[\,0.4 + 0.6\,\tfrac{0.35}{\max(\sin e, 0) + 0.35}\,\big],\ 0,\ 1\Big).
+r_\text{city} = Z\,\frac{0.4 + 0.6 f}{0.556} + D(A)\,\frac{\max(f - 0.259,\ 0)}{0.741}.
 \]
 
-The bracket is 1 at the horizon and 0.56 at the zenith. Without the 0.4 isotropic share it would be 0.26
-at the zenith, and no city could noticeably brighten the sky overhead; real urban skyglow brightens the
-zenith by over an order of magnitude. When the shared `skyGateGrid` is inactive (`gateW = 0`), an object's
-flux is multiplied by \( 1 - 0.85P \) for satellites and \( 1 - 0.99P \) for stars and planets, so the
-brightest objects still show in a city.
+The first term runs from 1 at the zenith to 1.8 at the horizon, the second from 0 at the zenith to 1 at the
+horizon (`skyglowRatioAt()`, and `darkSkyArtRatio()` in `shaders/include/darksky.glsl`). This is the
+\( r_\text{city} \) of [the sky-brightness model](#the-sky-brightness-model), so it sets the naked-eye limit of
+stars and satellites alike.
+
+**The point wash-out.** Where the shared sky gate is not active (`gateW = 0`), points take a simpler dimming from
+the same model: \( c(A) = R_h / (R_h + 15) \) with \( R_h = 1.8 Z + D(A) \) the ratio toward the sector's
+horizon (half at a sky of about 19 mag/arcsec²), read as
+
+\[
+P = \operatorname{clamp}\!\Big(c(A)\,\big[\,0.4 + 0.6 f\,\big],\ 0,\ 1\Big).
+\]
+
+The bracket is 1 at the horizon and 0.56 at the zenith; without the 0.4 isotropic share it would be 0.26 at the
+zenith, and real urban skyglow brightens the zenith by over an order of magnitude. An object's flux is multiplied
+by \( 1 - 0.85P \) for satellites and \( 1 - 0.99P \) for stars and planets, so the brightest objects still show
+in a city.
 
 **Diffuse sky features (Milky Way and zodiacal light).** Because the rendered night background is not itself
 brightened by artificial skyglow, `shaders/include/darksky.glsl` scales the Milky Way (direct and sea
 reflection) and zodiacal light by both the directional detection threshold `darkSkyVis` (faint regions vanish
 first) and `darkSkyArtContrast(dir) = 1 / (1 + ratio)`, where `ratio` is the skyglow model's
 artificial-to-natural sky brightness ratio in that direction (matching the contrast an eye adapted to the
-brighter sky perceives). Neither term applies to aurora or comets.
+brighter sky perceives). Comets and the aurora take the detection threshold against the same sky model
+(`comet_composite.frag`, `cloud_march.comp`) but not the contrast term.
 
 ### Beams
 
@@ -321,7 +430,7 @@ read-only GPU compute variant of `sat_orbit.comp` compiled with `-DSAT_STATS` (`
 |---|---|---|
 | Day suppress | `photometry.day_suppression` | 570 |
 | Moon suppress | `photometry.moon_suppression` | 6.6 |
-| Pollution gain | `photometry.light_pollution_gain` | 25 |
+| Skyglow (Light Pollution), x calibrated | `photometry.skyglow_gain` | 1.0 |
 | Extinction | `photometry.extinction_coeff` | 0.18 |
 | Vis threshold | `photometry.vis_thresh` | 0.0001 |
 | Point peak mag | `photometry.point_ref_mag` | 1.5 |
@@ -330,17 +439,24 @@ read-only GPU compute variant of `sat_orbit.comp` compiled with `-DSAT_STATS` (`
 | Point size (px) | `photometry.point_sigma_px` | 0.45 |
 | Point max size (px) | `photometry.point_sigma_max_px` | 6.0 |
 | Zoom aperture max (mm) | `photometry.zoom_aperture_max_mm` | 200 |
+| Faint stars only under dark skies (Sky tab, Stars) | `stars.sky_limit` | on |
+| Naked-eye limit boost (mag) (Sky tab, Stars) | `stars.limit_boost` | 1.2 (range −2 to 3) |
+| Dark-sky extra stars (mag) (Sky tab, Stars) | `stars.dark_sky_extra` | 1 (range 0 to 3) |
+| Twilight sky mag: the zenith with the Sun on the horizon | `photometry.dark_sky_twilight_zenith_mag0` | 7.1 |
+| Twilight end (deg): the span of the twilight table | `photometry.dark_sky_twilight_table_deg` | 24 |
+| Twilight anisotropy (mag) | `photometry.dark_sky_twilight_aniso_zenith` | 1.1 |
 
 ## Where in the code
 
 | File | Function / symbol |
 |---|---|
-| `shaders/sat_orbit.comp` | Earth shadow (`litFactor`), eclipse tint, horizon cull, `beamGlowDome`, `-DSAT_STATS` telemetry |
+| `shaders/sat_orbit.comp` | Earth shadow (`litFactor`), eclipse tint, horizon cull, `beamGlowDome`, the formation's eye gate (`gateF`), `-DSAT_STATS` telemetry |
 | `shaders/sat_flare.comp` | sky suppression, `skyGateAt()`, extinction, `atmRayleighTint()`, light pollution, `beamGlowDome`, point size |
 | `shaders/include/atmosphere.glsl` | `atmColumnInf()`, `atmColumn()`, `atmExtinctionMag()`, `atmRayleighTint()` |
-| `shaders/include/darksky.glsl` | `darkSkyArtRatio()`, `darkSkyArtContrast()`, `darkSkyVis()` |
-| `shaders/include/point_style.glsl` | `pointPsf()`, `satFlareToMag()`, `pointSpriteSizePx()` |
+| `shaders/include/darksky.glsl` | `darkSkyArtRatio()`, `darkSkyArtContrast()`, `darkSkyVis()`, `darkSkyTwilightMag()`, `darkSkySkyMag()` |
+| `shaders/include/point_style.glsl` | `pointPsf()`, `satFlareToMag()`, `pointSpriteSizePx()`, `skyGateAt()` |
 | `src/simulations/SatPhotometry.cpp` | `atmColumn()`, `atmExtinctionMag()` (CPU mirror) |
-| `src/simulations/SatelliteSim.cpp` | `updateLightPollutionDome()`, `updateStars()`, `updatePlanets()` |
+| `src/simulations/SatelliteSim.cpp` | `computeSkyglow()`, `skyglowRatioAt()`, `updateLightPollutionDome()`, `updateStars()` (the sky gate's grid, `ilimOf()`, `formationGateArcmin`), `starSkyLum()`, `twilightRamp()`, `updatePlanets()` |
+| `tools/harness/sensor_scene_gate.py` | the twilight sky and naked-eye limit rows of the photometry checks |
 | `src/simulations/SatelliteSimSatStats.cpp` | `Satellite Light Statistics` window, sweeps, survey presets, CSV/JSON export |
 | `src/simulations/SatelliteSim.h` | `pointPsf()`, `opticsGainMag()`, `GpuSatStatsSlot` |

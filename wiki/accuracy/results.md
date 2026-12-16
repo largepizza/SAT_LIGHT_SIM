@@ -4,8 +4,8 @@ This page gives the current result of every benchmark and the inaccuracies that 
 each with its explanation. The gated numbers are from the accuracy gate's configuration: 5000 simulated
 observations, seed 1, occlusion between parts on, every benchmark model baked with its exact lobes, each
 benchmark sampled in the Sun and elevation window its file states (SatBench's defaults otherwise). They are identical on MSVC and GCC to the printed
-precision. The light-curve replays (Starlink against MMT tracks, BlueWalker 3, Iridium) are separate studies
-run with `SatModelTool --pass`; they are not part of the gate.
+precision. The replays (Starlink against MMT tracks, BlueWalker 3, Iridium, Starlink V3 observation by
+observation) are separate studies run with `SatModelTool --pass`; they are not part of the gate.
 
 The maintained record is
 [`data/benchmarks/KNOWN_RESIDUALS.md`](https://github.com/largepizza/SAT_LIGHT_SIM/blob/main/data/benchmarks/KNOWN_RESIDUALS.md),
@@ -28,10 +28,14 @@ differ, the file and a fresh gate run are authoritative. How the numbers are pro
 | Starlink V1.5 (Mallama et al. 2025) | `starlink_v1_5` | 6.065 | 6.34 | −0.275 | **0.025** | pass | backsheet transmission fitted to a different paper |
 | Amazon Leo, operational (Mallama et al. 2026) | `amazon_leo` | 6.663 | 6.81 | −0.147 | 0.153 | pass | held out |
 | BlueWalker 3, regular (Mallama et al. 2023b) | `bluewalker3` | 3.166 | 3.09 | +0.076 | 0.224 | pass | face albedo fitted to the same visual data |
+| Starlink V3, mitigated, median (Mallama et al. 2026) | `starlink_v3` | 6.691 | 6.435 | +0.256 | 0.044 | pass | nadir-face lobe fitted to the same rows, by replay |
+| Starlink V3, mean | | 6.756 | 6.424 | +0.332 | — | fail, **metric not gated** | see below |
+| Starlink V3, phase-curve RMS | | 0.48 | 0 | — | — | fail, **metric not gated** | see below |
 | Guowang, orbit raising (Mallama et al. 2025) | `guowang` | 5.838 | 4.21 | **+1.628** | — | fail, **not gated** | hardware and attitude unpublished |
 
-A negative gap means the model is brighter than observed. Eight of the nine designs are within the 0.3 mag
-tolerance on the mean. The narrowest gated margin is Starlink V1.5's, 0.025 mag.
+A negative gap means the model is brighter than observed. Eight of the ten designs are within the 0.3 mag
+tolerance on the mean; the two that are not are Guowang and Starlink V3, whose campaign mean is not the measure
+it is calibrated on. The narrowest gated margin is Starlink V1.5's, 0.025 mag.
 
 "Held out" means no value in the model was adjusted with that dataset in view, so its agreement is a genuine
 prediction. Where a model has been fitted to a dataset, agreement with that dataset shows only that the fit
@@ -64,7 +68,8 @@ per 10 deg.
 
 ### Starlink VisorSat (Mallama 2021)
 
-The only dataset with individual observations. The model is sampled at each observer's measured window
+One of the two datasets with individual observations (the other is Starlink V3's). The model is sampled at each
+observer's measured window
 (visual sites Sun −24 to −10 deg, elevation ≥ 30 deg; MMT Sun −24 to −11 deg, elevation ≥ 45 deg).
 
 | Metric | Model | Observed | Delta | Kind |
@@ -158,6 +163,53 @@ ray the satellite is 1 to 3 mag fainter than modelled: the evaluator's Earth sha
 atmospheric dimming of grazing sunlight. In the faint periods, when the operator rolled the satellite toward the
 Sun, the model reads 2 to 3.5 mag too bright; a 13 to 20° roll restores them.
 
+### Starlink V3, mitigated (Mallama et al. 2026)
+
+The paper prints the geometry of each of its 118 magnitudes, so the model is evaluated at every observation
+(`tools/benchmarks/v3_replay.py`; see [Benchmark datasets](benchmarks.md#per-observation-replay)) as well as over a
+simulated campaign. The replay is the calibration measure.
+
+| Measure | Model − observed |
+|---|---|
+| replay, all 118 rows | mean +0.06 mag (model \( \bar m_{1000} \) 6.49 against 6.42) |
+| replay, without one flaring pass | mean −0.01, rms 0.48 (0.49 cross-validated by pass) |
+| replay, McNaught's 99 video rows | mean −0.13, rms 0.41 |
+| replay, Harrington's 19 visual rows | mean +1.07; +0.73 without the flaring pass |
+| campaign over the shell (gate) | mean +0.33 (not gated), median +0.26 (gated), sd 0.33 against 0.53 |
+
+The stated accuracy of a single measurement is 0.4 mag (video) and 0.2 mag (visual), so an rms of 0.48 is close
+to what the data allow.
+
+**What is fitted.** One number: the GGX roughness of the nadir face, 0.10 (the `dielectric_mirror_v3` preset; F0
+0.90, diffuse 0.003), on a model with the paper's dimensions. A film diffuse floor, the bus paint's albedo and a
+diffuse leak through the array backs, each fitted alongside it, return to their defaults. With the gen-2 film
+preset (Beckmann, α 0.03) on the same dimensions the replay reads 1.92 mag too faint: a Gaussian lobe sends
+nothing 30 to 70° off the mirror direction, where every observer stood, and what remains is the film's diffuse
+floor and one painted side of the bus. The arrays add nothing: held edge-on to the limb, their backs stay dark.
+Laid flat instead, they would read 3.3 mag too bright, so the measured satellites do keep the Sun off the array
+backs.
+
+**The fit is a level, not a shape.** The rows read 6.04 at 0 to 20° of phase, 6.91 at 60 to 80° and 6.09 at 120
+to 140° (at 1000 km); the model reads 6.62, 6.62 and 6.52. By group, the model is 0.35 mag too faint for an
+observer on the Sun's side (phase below 40°), 0.36 too bright at 40 to 100°, and 0.73 too faint for the evening
+rows low in the sky, looking along the arrays. One pass flared: a satellite at 10 to 16° of elevation read 4.3
+to 4.7, 2.7 to 3.0 mag above the model. That is the [flare miss](validation.md#flares-the-clear-miss) again.
+
+**The campaign differs from the replay** because it draws satellites at every azimuth and heading with the Sun
+−22 to −8.9° down, while the observers followed particular passes. Its mean is 0.33 fainter than the rows' and
+its phase curve stays flat where the rows brighten past 100°. The file lists `mean_m1000` and `phase_curve_rms`
+under `ungated_metrics`; the median stays gated, with a margin of 0.044.
+
+**An effective nadir face, for V3 only.** The same lobe on the V2 family reads 0.8 to 0.95 mag too bright (V2
+Mini 6.40 against the 7.35 the V3 paper quotes for it, Direct-to-Cell 5.66 against 6.47), so those models keep
+the gen-2 film. The other way to close the V3
+mean, a diffuse leak of 0.44% through the array backs with the gen-2 film, fits worse (rms 0.63). Which surface
+carries the V3's light is not settled by 118 rows: the film lobe is the description that fits them best. The
+paper's own remark is that V3 is 0.93 mag brighter than V2, about the ratio of surface areas.
+
+The preset also sits on the nadir face of the brightness-mitigated Starmind variants, where it decides the
+prediction: see [Attitude](../simulation/attitude.md#predicted-brightness).
+
 ### Guowang during orbit raising (not gated)
 
 5.838 against 4.21: the model is 1.6 mag too faint. The hardware is known only as a box about 3 × 1 × 1 m with
@@ -202,7 +254,7 @@ been run through a copy of the V1.0 campaign (twilight, ≥ 20°, fully sunlit) 
 | ISS | −0.59 (about −2.5 overhead at 415 km) | observers report −2 to −4 on favourable passes; dimensions sourced, every surface material an estimate |
 | Tiangong | 0.73 (about −1.3 overhead at 386 km) | attitude and materials estimated |
 | Starship HLS depot | 2.20, sd 1.3 | length, solar band, attitude and the bare-steel skin are estimates; the real depot's insulating tiles are unpublished |
-| SpaceX AI satellite (Starmind AI1) | mean 3.37 (SSO 565 km), 3.40 (SSO 985 km), 3.30 (30° 559 km); mitigated variants: 7.79 / 7.25 / 8.38 (medians 8.40 / 8.62 / 8.69) | predictions from `tools/benchmarks/starmind_predict.py` (3000 samples, Sun ≤ −6°, el ≥ 20°); bare 30 m² aluminium nadir face and 631 m² solar array (`75 m` span, `30 m` radiators) |
+| SpaceX AI satellite (Starmind AI1) | as filed: 3.37 (SSO 565 km), 3.40 (SSO 985 km), 3.30 (30° 559 km), median apparent V 3.3 to 4.6; mitigated variants: median apparent V 6.97 / 7.16 / 7.47 (SSO 575 / 725 / 985 km) and 6.88 / 6.93 / 7.28 (30° 559 / 702 / 962 km) | predictions (Sun ≤ −6°, el ≥ 20°); as filed, a bare 30 m² aluminium nadir face and a 631 m² solar array (`75 m` span, `30 m` radiators); mitigated, the V3-calibrated nadir film, a 12° bus pitch and a 15° array tilt, with 52 to 62% of sightings still brighter than the IAU limit. The film preset is the largest uncertainty: at a bus pitch of 4° with no tilt, the gen-2 film gives medians of 8.5 to 9.4 where the V3 film gives 5.8 to 6.7. See [Attitude](../simulation/attitude.md#predicted-brightness) |
 | Reflect Orbital mirror | — | 55 × 55 m quad-sail (four scalloped aluminised-film quadrants on crossed booms, 2819.3 m² film; Beckmann `mirror` preset with 0.008 diffuse albedo) |
 | Haven-1 | 2.98 | layouts of every future station from the operators' concept art and published dimensions |
 | Haven-2 | 0.78 | four radially docked modules, a pair of wings on each |
@@ -212,7 +264,7 @@ been run through a copy of the V1.0 campaign (twilight, ≥ 20°, fully sunlit) 
 | Bharatiya Antariksh Station | 1.52 | five 3.8 m modules |
 | Starlab | 2.39 | four wings in a 45° cross, each turning about its own diagonal axis, so none can face the Sun squarely |
 | GEO belt (four generic class models) | — | in the app, mag 11 to 16 seen away from glints (Astra 1KR 13.8, GOES-19 from Quito 11.4); real GEO comsats are typically 10 to 14 |
-| Starlink V3, debris | — | render-level estimates |
+| Debris | — | render-level estimates |
 
 The future stations' numbers come from the same V1.0-campaign copy run on each station's roster shell
 (3000 samples, seed 1). The models are generated by `tools/make_station_models.py`; their sources are listed
@@ -233,7 +285,10 @@ so these are render-level predictions, not validated magnitudes.
 - **Calibrated against Mallama & Respler (2022):** the V1.5 backsheet transmission, 0.03.
 - **Calibrated against BlueWalker 3's visual data:** its face albedo, 0.32, and facet tilt, 3°.
 - **Calibrated against Lee & John (1997):** the Iridium MMA haze, 0.3 at α 0.04.
-- **Chosen with a benchmark in view:** Beckmann for the dielectric mirror films (V2 Mini).
+- **Calibrated against Mallama et al. (2026), by replay:** the `dielectric_mirror_v3` nadir face, GGX α 0.10.
+  An effective value for the whole nadir face of a Starship-class bus, used by `starlink_v3` and the mitigated
+  Starmind variants only.
+- **Chosen with a benchmark in view:** Beckmann for the gen-1 and gen-2 dielectric mirror films (V2 Mini).
 - **Estimates:** the antenna region's size on both 2020 Starlink models (its albedo is fitted and degenerate
   with the size); most material presets other than `solar_cell`; every station's surfaces. Hubble flies an
   anti-Sun stand-in attitude, since the simulator has no inertial-pointing law. The GEO belt flies four generic
@@ -279,5 +334,6 @@ Each of these is measured against an exact reference by the self-tests.
 - `cmake/AccuracyGate.cmake`: the configuration these numbers come from.
 - Reports: `<build dir>/accuracy_gate/benchmark_runs/*.json` after a gate run.
 - `data/satellite_models/iridium_block1.json`, `starlink_v1_0.json`, `starlink_visorsat.json`,
-  `bluewalker3.json`: the validation and benchmark models.
+  `bluewalker3.json`, `starlink_v3.json`: the validation and benchmark models.
 - `tools/sat_model_tool/pass_eval.cpp`: `SatModelTool --pass`, the light-curve replay.
+- `tools/benchmarks/v3_replay.py`: the Starlink V3 per-observation replay.

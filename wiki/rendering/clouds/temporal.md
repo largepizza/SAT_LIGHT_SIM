@@ -74,11 +74,13 @@ The march and the resolve run on the **cloud grid** (`computeCloudExtent()`, `cv
 resolution, or, with "Full-resolution clouds" (`full_res`), the full render resolution. The scene depth stays half
 res either way (`computeHalfExtent()`), and so does `cloud_march.comp`'s post pass.
 
-On the full-res grid the march **always runs sparse**: one full-res pixel per \(K \times K\) block a frame, cycling
+On the full-res grid the live view's march **always runs sparse**: one full-res pixel per \(K \times K\) block a frame, cycling
 over the \(K^2\) offsets (`sparse_block` defaults to 2, i.e. 2 × 2; 3 uses a Latin-square order; 4 uses a Bayer order).
 At 2 × 2 that matches the ray count of the half-res full rate; below 30 km a still view switches to 3 × 3
-(`sparse_block_still` 3), and above 30 km the orbit block switches to 4 × 4 (`sparse_block_orbit` 4). Full rate, the
-half-rate checkerboard and the adaptive tiles never run on the full-res grid (their tile targets are half-res sized).
+(`sparse_block_still` 3), and above 30 km the orbit block switches to 4 × 4 (`sparse_block_orbit` 4). The
+half-rate checkerboard and the adaptive tiles never run on the full-res grid (their tile targets are half-res
+sized), and full rate runs there only for an [HQ photo](#hq-photos-and-cinematic-exports) or under
+`full_res_moving_mode` 2 (below).
 The noise is read at the **half-res** pixel's level of detail (`cv2.motion.w`), since at the full-res pixel the
 sub-pixel noise flickers from orbit; the march's scene depth is corrected for the half pixel between the depth's ray
 and the march's ([The cloud march](march.md#ray-setup)).
@@ -109,8 +111,8 @@ marched while the eye moves from above "Full rate above".
 
 | Mode (`misc.z`) | Pixels marched per frame | When |
 |---|---|---|
-| **sparse** (0) | one pixel per \(K \times K\) block (`sparse_block` 2 by default; 3 when still below 30 km; 4 in orbit above 30 km) | always on the full-res grid; on the half-res grid with the eye below "Full rate above" (30 km), or above it in a still view with "Sparse when still" on |
-| **full** (1) | every pixel | the half-res grid with the eye above "Full rate above" |
+| **sparse** (0) | one pixel per \(K \times K\) block (`sparse_block` 2 by default; 3 when still below 30 km; 4 in orbit above 30 km) | the full-res grid's live view; on the half-res grid with the eye below "Full rate above" (30 km), or above it in a still view with "Sparse when still" on |
+| **full** (1) | every pixel | the half-res grid with the eye above "Full rate above"; either grid while an HQ photo is taken |
 | **half** (2) | a checkerboard, alternating each frame | where full rate would run, with "Half rate while moving" on (half-res grid) |
 | **adaptive** (3) | sparse, plus full rate in 32 × 32 tiles that need it (pass B) | where full rate would run, with "Adaptive rate while moving" on (half-res grid) |
 
@@ -259,6 +261,9 @@ two classes, whereas Earth's limb seen from orbit (where sea distance and shell 
 avoiding staircase seams along the limb. Where a pixel's 3 × 3 of new samples holds both classes — excluding mesh
 pixels, whose composite hull drop needs mixed distances — the clamp box (3 × 3), wide ring (7 × 7), resolved distance
 and between-ray estimates (an own-class tent instead of bilinear / `[1 2 1]` taps) use only samples of its own class.
+The sky pass's edge upsample of the cloud targets gives a sky texel the same shell-exit distance in its depth
+weight, so a flat far horizon in rain or haze is not snapped to depth-texel blocks while a near ridge keeps its
+sharp edge ([Atmosphere and sky](../atmosphere-and-sky.md)).
 
 **Per block.** On the sparse grid the pixels of a block share their new sample, so every non-class box they take
 depends on the block alone. Each workgroup works the boxes out once per block in shared memory (the 7 × 7 ring split
@@ -322,9 +327,16 @@ unchanged.
   reject, and with time running the clouds' drift moves the eye under a metre a frame relative to them, which a
   tight box would turn into flicker on every sub-pixel puff. `uK` is withheld (`cu2.w`, from the CPU) for the
   first 64 to 96 frames after the Sun transmittance volume resets, because the shadows arriving then are a real
-  change the clamp must let through. If the still history grossly exceeds every sample in the 7 × 7 box
-  (`hist > 4 * rMx + 0.05` in summed RGB), `uK` drops to 0 so the radiance clamp releases single-frame spikes
-  immediately.
+  change the clamp must let through.
+- **The spike ceiling.** An unclamped history can hold a single anomalous bright frame for seconds. So in a still
+  view the history is never brighter than `4 * rMx + 0.05` in summed RGB, `rMx` being the brightest of this frame's
+  7 × 7 new samples: a history past that level is scaled down **to** it (`CV2_SPIKE_CEIL`), and the pixel loses age
+  in proportion to what was cut. A trapped flash a hundred times over the level goes in one frame; a pixel a little
+  over loses a little and keeps its history. The ceiling must be continuous. Backlit cloud within a few degrees
+  of the Sun is lit by the droplets' forward peak times a jittered light march: most samples dark, one in tens
+  very bright, so a converged pixel's mean legitimately sits several times above this frame's brightest sample. A
+  release that switched the whole clamp on and reset the age there would restart converged pixels from single rays
+  in step with the sparse block, and draw a dot grid at the block's pitch over every bright backlit band.
 - History is clamped first in mean-colour space, then in plain radiance: mean-colour space divides by opacity,
   which inflates near-transparent pixels (the clear air inside beam shafts) by up to 50 times, and clamped only
   there, history at cloud edges blows up into bright blocks.
@@ -335,7 +347,7 @@ unchanged.
 w_\text{new} = \text{mix}\big(w_\text{still},\ \max(w_\text{still}, w_\text{moving}),\ \text{smoothstep}(0.05, 1, \text{motionPx})\big)
 \]
 
-- \( w_\text{still} \) is "History weight" (0.046, at most 0.15: higher values make a woven checker as each pixel
+- \( w_\text{still} \) is "History weight" (0.039, at most 0.15: higher values make a woven checker as each pixel
   alternates between its own ray and its neighbours' estimate). It falls to 40 percent of that between 300 and
   3000 km of eye altitude, against flicker of small clouds seen from medium orbit.
 - \( w_\text{moving} \) is "History weight moving" (0.05, at most 0.5).
@@ -345,10 +357,18 @@ and stored in its own ping-pong image; `age.y` carries the resolved mean distanc
 The blend weight is at least \( 1/(\text{age} + 1) \), so a young pixel (uncovered by a pan, disoccluded, or rejected
 by the clamp) takes the running mean of its samples instead of keeping its first noisy rays at the low still weight
 for seconds. While young (under about 2 to 10 samples) it also leans on its neighbourhood's smooth estimate by
-"New pixel smoothing" (0.42). What the clamps remove from the history lowers the age in proportion. The age grows by
-1 a fresh sample (0.5 for an interpolated pixel) up to "Accumulation" (39; 0 turns the age off). With accumulation
+"New pixel smoothing" (0.21). What the clamps remove from the history lowers the age in proportion. The age grows by
+1 a fresh sample (0.5 for an interpolated pixel) up to "Accumulation" (32; 0 turns the age off). With accumulation
 at 0 and a still weight near 0.02 a reset takes hundreds of frames to converge; at 32 the grain is under a level after
 40 frames.
+
+**The deposit limit.** In a still view a new sample counts for at most \( 1 + 0.3 / w \) times a reference
+(`CV2_STILL_FIREFLY` = 0.3): the larger of the pixel's history and the mean of its four axial neighbours' new
+samples, in luminance, with \(w\) the weight a pixel takes its own ray at. That is 8.7 × at the still weight
+0.039, and at \(w = 1\) one visit lifts a pixel by at most 30 percent. The pixels between rays take the limit of
+the ray's own pixel, not one from their own smaller weight, or they would keep more of a bright ray than its own
+pixel does and the block's pitch would show. It cuts the same heavy tail as the spike ceiling, one frame earlier;
+in motion the clamp box does this job.
 
 **Block convergence.** As motion or the new-sample weight rises, a fresh pixel leans toward its spatial estimate
 and the other pixels of a sparse block take a matching weight, so all pixels in the block update nearly alike. For
@@ -371,6 +391,15 @@ the ray under 0.1% of the distance per frame, e.g. 60 m/s at 1 km) it also blend
 value, read back in place. Without the along-ray gate, flying straight toward a cloud keeps stale depth behind the
 eye at the screen centre.
 
+**The opaque distance is a vote.** The depth's second channel (`outDepth.y`) is the distance at which the ray
+turned opaque, or none; the composite tests the ground against it. On the sparse grid it is a vote of the 3 × 3
+new samples of the pixel's own surface class: their mean opaque distance when at least half of them are opaque,
+else none. In a still view the pixel keeps its state until the share crosses 0.3 (to clear) or 0.7 (to opaque).
+The block's one sample alone would not do: it moves through the \(K \times K\) block every frame, and where heavy
+rain turns opaque at about the distance of the ground behind it (a far city skyline), its yes or no flips whole
+blocks between hazed and unhazed city every few frames, while the colour history sits still. The vote costs about
+0.05 ms of cloud march.
+
 The sky pass splits the air in front of clouds using this resolved depth ([Atmosphere and sky](../atmosphere-and-sky.md)),
 so a depth that jumped with the sparse cycle would flicker that air. Inside `cloud_v2_march.comp`, each lit sample
 is attenuated by `cv2AirOD` (Rayleigh + aerosol column on the straight path between the eye's and sample's heights),
@@ -380,15 +409,26 @@ passing near rain and far cloud thus gives the far cloud its haze and the near r
 
 ## HQ photos and cinematic exports
 
-HQ photos and cinematic HQ exports set "Full rate above" to 0 and "Sparse when still" off for their duration,
-with time paused, and settle each pose for "HQ photo settle frames"; on the full-res grid the march stays sparse and
-the settle frames average its rotation. During an HQ export's settle frames the clouds' resolve and the sky's
-temporal AA take a **running mean**: weight \( 1/n \) (`cv2HqHistWeight`, set per settle frame in `cineTick()`)
-instead of their still weights, seeded by the previous frame's result as a prior worth one pose of samples (none
-after a cut), with the clouds' accumulation cap raised to 256. Each exported frame is then the mean of about twice
-the settle frames' samples, half of them shared with its neighbour. At the still weight the history remembers about
-20 frames, so every exported frame would be an independent draw keeping a sixth of the per-sample noise: grain on
-wispy cloud edges that changes every frame. Outside an HQ export nothing changes.
+HQ photos (F8) and cinematic HQ exports set "Full rate above" to 0 and "Sparse when still" off for their duration,
+with time paused, and settle each pose for the HQ photo's "Settle frames" (`display.photo_frames`, 48).
+
+**A running mean.** Over the settle frames the clouds' resolve and the sky's temporal AA take weight \( 1/n \) on
+frame \(n\) (`cv2HqHistWeight`, set per frame in `updatePhoto()` and `cineTick()`) instead of their still weights,
+with the clouds' accumulation cap raised to 256: every frame counts equally. At the still weight the history is an
+exponential mean that remembers about 20 frames whatever the setting says, so the result would keep a sixth of
+the per-sample noise, as grain on wispy cloud edges, and more settle frames would not help. An export seeds each
+pose with the previous frame's result as a prior worth one pose of samples (none after a cut), so an exported
+frame is the mean of about twice the settle frames' samples, half of them shared with its neighbour. The spike
+ceiling and the deposit limit act on the running mean too (the limit is \( 1 + 0.3\,n \) there).
+
+**An HQ photo marches every cloud pixel on every frame**, so "Settle frames" is the number of rays in each
+pixel's mean. On the full-res grid, which otherwise always marches sparse, `fillCloudsV2Params()` forces the full
+rate while a photo is taken, up to 9 million cloud-grid pixels (`kPhotoFullRatePixels`; 1920 × 1009 at photo scale
+2 is 7.7 million). A larger photo marches the 2 × 2 sparse grid, since one frame's march in a single dispatch must
+stay well inside the driver's watchdog; it never takes the still or orbit blocks. With those blocks, 48 frames
+would be 3 to 12 rays a pixel, and backlit sunset cloud at a narrow field shows rings and squares at the block's
+pitch. A photo at 3840 × 2018 with 48 frames takes 7 to 10 s on an RTX 3070 Ti. A cinematic HQ export on the
+full-res grid keeps the sparse march, and its settle frames average the sparse block's rotation.
 
 ## The post pass: cloud_march.comp
 
@@ -542,8 +582,13 @@ samples per layer:
   terminator.
 - **Scattering and sky:** single scattering with the droplets' Mie phase (or tuned lobes / ice lobe), low orders
   (`cfMicroOrders`) and the diffuse field (`cfDiffuseField`), or multiple-scattering octaves for thin ice, plus the
-  sky's two hemispheres from `cv2SunLutTex` scaled by "sky light" (0.75), moonless night sky and city light.
+  sky's two hemispheres from `cv2SunLutTex` scaled by "sky light" (0.75), and the moonless night sky.
 - **Direct transmittance:** \( T = \exp(-\tau / \max(\mu, 0.02)) \).
+- **City light by night:** the night map under the cloud at mip 3, through the same cubic B-spline and saturating
+  curve as the march's term (`textureBspline()`, `cityBrightness()`; read bilinearly, the curve would draw each
+  39 × 29 km texel as a flat-topped square, a grid over every lit region from orbit), × "City light on clouds",
+  × the slab's opacity \(1 - T\) and what its diffuse reflection leaves, in the direct lamp colour
+  `cloud.cityLampTint` ([Cities](../cities.md#lamp-colours)).
 
 **Mid and high layers** are sampled at three heights each inside their cluster-placed lenses (from the same cluster
 reads as the march), lit as water and thin-ice slabs via `cfSlabLit()`, and composited front-to-back over the low
@@ -574,10 +619,10 @@ Clouds tab, "Quality / performance" (keys under `clouds_v2`):
 
 | Label | Key | Default |
 |---|---|---|
-| History weight | `history_weight` | 0.046 (max 0.15) |
+| History weight | `history_weight` | 0.039 (max 0.15) |
 | History weight moving | `history_weight_moving` | 0.05 (max 0.5) |
-| Accumulation (samples, 0 = off) | `sampler_accumulation` | 39 (0-128) |
-| New pixel smoothing | `sampler_new_smoothing` | 0.42 |
+| Accumulation (samples, 0 = off) | `sampler_accumulation` | 32 (0-128) |
+| New pixel smoothing | `sampler_new_smoothing` | 0.21 |
 | Motion clamp (sd) | `sampler_motion_clamp_sd` | 1.4 |
 | Full rate above (km) | `full_rate_above_km` | 30 |
 | Sparse when still (0/1) | `sparse_when_still` | 0 (1 on Low, Medium, Planetarium, Potato) |
@@ -602,6 +647,7 @@ Display tab (`display`):
 | Lower render scale in orbit (0/1) | `orbit_render_scale_on` | 1 |
 | Orbit render scale | `orbit_render_scale` | 0.8 (80%; 1.0 = off) |
 | Clouds follow render scale (0/1) | `clouds_follow_render_scale` | 0 (1 on lighter presets and in orbit) |
+| Settle frames (HQ photo) | `photo_frames` | 48 (4-240) |
 
 Changing "Clouds follow render scale" or the render scale manually switches the preset to Custom.
 
@@ -632,13 +678,15 @@ Without UI (`clouds_v2` keys in `settings.json`): `full_res_moving_mode` (1), `s
 - `src/simulations/SatelliteSimCloudsV2.cpp`: `fillCloudsV2Params()` (rate decision, orbit gate, history validity,
   reprojection inputs, smooth-tile gating), `recordCloudsV2()` (pass order, ping-pong history and barriers),
   `createCloudsV2Targets()`, `createCloudCombine()`; `computeCloudExtent()` / `computeHalfExtent()` for the grids.
-- `src/simulations/SatelliteSim.cpp`: `updateOrbitRenderScale()`, `refreshRenderScaleNow()`.
+- `src/simulations/SatelliteSim.cpp`: `updateOrbitRenderScale()`, `refreshRenderScaleNow()`; `requestPhoto()`,
+  `updatePhoto()`, `endPhoto()` (the HQ photo and its running mean).
 - `src/simulations/SatelliteSimCinematic.cpp`: `cineTick()` (the HQ export's running mean).
 - `src/simulations/SatelliteSim.h`: `cloudFarBlend()`, `cloudFarKeep()`, `cloudsV2MarchRuns()`.
 - `shaders/cloud_v2_march.comp`: `cv2AirOD()` air split bisection, `CV2_FAR_KEEP` storm keeping.
 - `shaders/cloud_v2_tiles.comp`: the adaptive tile vote (mode 0), the smooth-tile classification (1) and fill (2).
-- `shaders/cloud_v2_resolve.comp`: reprojection, surface classes (`cv2SameClass()`), clamping, blending, age, depth
-  interpolation and distance history.
+- `shaders/cloud_v2_resolve.comp`: reprojection, surface classes (`cv2SameClass()`), clamping, the spike ceiling
+  and deposit limit (`CV2_SPIKE_CEIL`, `CV2_STILL_FIREFLY`), blending, age, depth interpolation, the opaque-distance
+  vote and distance history.
 - `shaders/cloud_march.comp`: the post pass, `dustCloudsCS()`, the ground shadow lookup, the derivatives.
 - `shaders/cloud_v2_combine.comp`: the full-resolution combine.
 - `shaders/cloud_v2_far.comp`: the far layer; `cv2FarColumn()` in `shaders/include/clouds_v2.glsl`; `cfSlabLit()` in

@@ -26,10 +26,11 @@ answer.
 | Sun | Astronomical Almanac low-precision series, about 0.01 deg | Mean equinox of date |
 | Moon | Meeus chapter 47 main terms, about 0.05 deg | Truncated series |
 | Planets | JPL approximate Keplerian elements, Schlyter magnitudes | No light time, no Saturn rings in the magnitude |
-| Stars | Yale Bright Star Catalogue, 8404 stars to V = 6.5 | J2000 positions, no precession or proper motion |
+| Stars | HYG v4.1 catalogue, 61 816 stars to V = 8.5 | True J2000 positions, no precession or proper motion |
+| Comets | Heliocentric conics by a universal-variable Kepler solver; 3D dust and ion tail particles | One scripted Great Comet plus hashed minor comets, not a real catalogue |
 | Launches | Per-program cadences refreshing every plane once per design life; trains raised in closed form | Synthetic schedule, not a manifest |
 | Rockets | Closed-form booster and upper-stage tracks, deorbit, entry, recovery | No guidance or 3-D aerodynamics |
-| Debris (Kessler scenario) | NASA Standard Breakup Model, cube-method collision rates, drag lifetimes, closed-form ballistic re-entry trajectories (perigee \( \le 120 \) km crossing 100 km), and Clohessy-Wiltshire breakup dust bands (30 min to 4 h) | Non-ballistic orbits do not decay until re-entry; small-small collisions omitted |
+| Debris (Kessler scenario) | NASA Standard Breakup Model, cube-method collision rates, drag lifetimes, closed-form ballistic re-entry trajectories (perigee \( \le 120 \) km crossing 100 km), and Clohessy-Wiltshire breakup dust clouds, orbital bands and rings (to 30 days) | Non-ballistic orbits do not decay until re-entry; small-small collisions omitted |
 
 The model stops at the top of the atmosphere for brightness: a magnitude computed by the photometric
 model is the **above-atmosphere** (exo-atmospheric) apparent V magnitude. Extinction, sky brightness and
@@ -121,7 +122,7 @@ orbital phase after a week. The rules that keep the simulation accurate:
 
 | Page | Covers |
 |---|---|
-| [Time and reference frames](time-and-frames.md) | sim time, J2000, GMST, ECI/ECEF/ENU, the observer's eye, precision |
+| [Time and reference frames](time-and-frames.md) | sim time, J2000, the default start and the story's calendar, GMST, ECI/ECEF/ENU, the observer's eye, precision |
 | [Orbits and constellations](orbits.md) | circular orbits, Walker/Shells/RandomShell/Disk/List, roster sets, orbit lines, SSO, the GPU orbit pass and rebake, launch and debris records, error budget |
 | [Demonstrators](demonstrators.md) | the seven minimal demonstrator models, closed-form sphere checks, and sun-synchronous terminator bands |
 | [Attitude](attitude.md) | rigid attitude groups, pointing laws, joints, kinematic trees, legacy modes |
@@ -129,6 +130,8 @@ orbital phase after a week. The rules that keep the simulation accurate:
 | [Seeing a satellite from the ground](visibility.md) | Earth shadow, extinction, sky brightness, light pollution, point drawing |
 | [Reflectors and beams](reflectors.md) | targeted mirrors, lock windows, beams, cloud occlusion, ground spots |
 | [Sun, Moon and planets](sun-moon-planets.md) | ephemerides, eclipses, planets, the star catalogue |
+| [Comets](comets.md) | comet orbits, the Great Comet's calendar, brightness, dust and ion tails, compositing |
+| [Photo mode: the telescope and camera model](photo-mode.md) | units in electrons, the instrument table, the sensor's noise, exposures and tracking, the light reaching a frame, the sky's colour, the meter, the display stretch |
 | [Launches](launches.md) | the launch schedule, planes and batches, trains, retirees, the deployment era, stacks and fairings, launch sites |
 | [Rockets](rockets.md) | booster and upper-stage flight, staging, deorbit, ship entry, tower catches, booster recovery, mission milestones |
 | [Crew flights](crew-flights.md) | crew rotations, visiting vehicles, the stations they serve |

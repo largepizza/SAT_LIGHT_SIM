@@ -34,6 +34,7 @@ flowchart LR
 |---|---|---|
 | Exhaust plumes, ground clouds | `dustCloudsCS` in `shaders/cloud_march.comp`, half resolution, composited through the clouds by depth | Sun's light per unit solar irradiance, in the sky's units |
 | Flames, a ship's deck glow at a distance | the same list, emissive (`col.w = 1`) | on-screen energy of a point, or surface brightness once resolved |
+| The first 1800 m of Starship's orbital vent | `shaders/orbital_fx.frag` mode 0, full resolution after the sky TAA and the mesh composite | the plumes' units |
 | Rocket heads, pad and ship lights | point sprites appended to the visible list from `kFireBuf` | effectFlare, like a satellite |
 | Engine and flood light on clouds, haze, ground | `shaders/lightning.frag` mode 2, full resolution after the sky TAA | intensity in suns × m² |
 | The same lights on the exhaust | `dustCloudsCS` | same |
@@ -118,13 +119,37 @@ the previous plume drawn until the new build is ready.
 
 **Orbital vent and train dispersion.** Starship's upper stage vents continuously throughout its orbital flight
 (from SECO to the deorbit burn, and from burn end until just before entry interface), reading from the ground at
-twilight as a sunlit fan of ice opening behind the ship. Rather than building parcels, `launchFillVisuals()` draws
-17 knots per frame up to 360 s of age behind the ship (gas vented aft at `orbit_vent_m_s` = 250 m/s with
-`orbit_vent_spread_m_s` = 80 m/s and `orbit_vent_kg_s` = 5 kg/s, coasted ballistically), joined by one Gaussian
-per chord and scaled by `launches.orbit_vent` (default `0.29`, 0 = off). `launches.vent_rim_lod` (true) fades the
-vent's rims within ~4–9 sigma of the eye. Deployed payload train members separate ahead of the venting ship via a
-retrograde along-track push graded linearly by release order (`train_spread_mps`, Starship `0.7` m/s for the first
-member down to `0` for the last).
+twilight as a sunlit fan of ice opening behind the ship. A steady vent from a coasting ship is a steady fan in the
+ship's frame, so it is not built as parcels (hours of them for every launch) but drawn each frame, in two parts
+that hand over to each other. Both are scaled by `launches.orbit_vent` (default `0.29`, 0 = off) and use the gas's
+figures from `launches.json`: vented aft at `orbit_vent_m_s` = 250 m/s, spreading at `orbit_vent_spread_m_s` =
+80 m/s, `orbit_vent_kg_s` = 5 kg/s.
+
+- **The tail: Gaussians in the dust list.** `launchFillVisuals()` places 24 knots at fixed ages behind the ship,
+  spaced geometrically from 1.2 s to 360 s (a ratio of about 1.28 a step, so no two neighbours differ enough in
+  width to show as separate lobes). Each knot is the gas vented at that age, coasted ballistically to now and
+  placed relative to the ship as drawn; consecutive knots are joined by one Gaussian per chord whose cross-section
+  is the mass vented between them and whose radius is 2.6 m plus the spread times the age. The tail fades in
+  between about 2 and 7 s of age, where the near cone ends, and out over the last 60% of the 360 s. Its Gaussians
+  are clipped at the ship's aft plane, as a burning stage's exhaust is at its nozzle, so none reaches forward over
+  the hull, and they carry no limb-brightened rim.
+- **The near cone: an analytic pass at full resolution.** The first 1800 m behind the ship are too small and too
+  sharp for the half-resolution dust pass, which shows them as a blob over the hull. They are drawn instead by
+  `recordOrbitalFx()` (`shaders/orbital_fx.frag`, mode 0) after the sky's temporal resolve and the mesh composite:
+  one screen-space quad per venting ship (at most 16), in which each pixel intersects its ray with a truncated
+  cone whose apex sits 2.5 m aft of the ship, whose radius is 2.6 m plus 0.272 of the distance down the axis
+  (0.85 of spread over speed), and integrates a Gaussian radial profile along the chord in 16 steps. The light is
+  the tail's: the same Mie ice phase function and multiple-scattering term, the same extinction and Earth-shadow
+  factor, through the same tonemap. The cone writes the depth of its front surface and is depth-tested against
+  the scene, so the ship's mesh cuts it cleanly, and it fades out between 650 and 1800 m as the tail fades in.
+
+!!! warning "Invariant"
+    The cone's ray intersection is done about the point of the ray nearest the vent port
+    (\( t_\text{ref} = \mathbf{p}_0 \cdot \hat{\mathbf{d}} \)), not about the eye. A ship 420 km away with a 2.6 m
+    port is beyond float32 when the quadratic is formed from the eye: the cone flickers or vanishes.
+
+Deployed payload train members separate ahead of the venting ship via a retrograde along-track push graded linearly
+by release order (`train_spread_mps`, Starship `0.7` m/s for the first member down to `0` for the last).
 
 Old, wide parcels overlap their neighbours, so a burn's knots are **thinned by width**, continuously. A knot's
 level is \( \lambda = \log_2(\sigma / 1.5\,\ell) \) (its width over its spacing \( \ell \)), limited to one level
@@ -571,7 +596,7 @@ on it (−3.5); once its mesh resolves, the mesh lights take over.
 | (no UI) plume brick billow lobes, 0 = smooth | `launches.plume_brick_lobes` | ≥ 0 | 1 |
 | (no UI) plume Mie ice optics | `launches.plume_mie` | true / false | true |
 | (no UI) plume ice radius patch modulation | `launches.plume_iridescence` | 0-4 | 1 |
-| (no UI) orbital vent rim LOD fade | `launches.vent_rim_lod` | true / false | true |
+| (no UI) orbital vent rim fade near the eye (without effect: the vent draws no rims) | `launches.vent_rim_lod` | true / false | true |
 | (no UI) engine-light cloud volume, 0 = distance only | `launches.engine_light_volume` | 0 / 1 | 1 |
 | (no UI) noctilucent clouds and fibres | `launches.nlc`, `launches.nlc_fibres` | bool, ≥ 0 | true, 1 |
 
@@ -621,6 +646,9 @@ judging a ground cloud.
   `meshLightAdd()`, `engineLightsFlush()` (adaptation, upload), `flameIntensitySunsM2()`, `launchFillPadLights()`,
   `padLightsOf()`, `launchFillShipLights()`, `shipLightsOf()`, `launchFillShipGlow()`, `shipSwell()`, `shipFrame()`,
   `launchMeshJobs()`, `launchShipJobs()`, `launchStackJobs()`.
+- `src/simulations/SatelliteSimOrbitalFx.cpp`: `recordOrbitalFx()`; `shaders/orbital_fx.vert` / `.frag` (mode 0),
+  `shaders/include/orbital_fx.glsl` (`GpuOrbitalVent`): the orbital vent's near cone. The same pass draws the
+  [collision shards](../simulation/kessler.md#collision-shards).
 - `src/simulations/SatelliteSimPlumeBricks.cpp`, `shaders/plume_brick.comp`: volumetric staging-cloud bricks.
 - `src/simulations/SatelliteSimNLC.cpp`, `shaders/nlc_shell.comp`: launch-fed noctilucent cloud shell.
 - `shaders/include/plume_mie.glsl`, `assets/textures/plume_mie.rgba16f`, `tools/make_mie_lut.py`: ice Mie optics.

@@ -1,7 +1,8 @@
 # Aurora and airglow
 
-The emissive upper atmosphere: the faint airglow that every night sky carries, and the aurora around the
-geomagnetic poles. Both are drawn as emission added to the sky; airglow does not light the ground, while the aurora
+The emissive upper atmosphere: the faint airglow that every night sky carries, the natural night sky's own veil
+of light, and the aurora around the
+geomagnetic poles. All are drawn as emission added to the sky; airglow does not light the ground, while the aurora
 contributes a sky-integrated ambient light to the clouds, sea and ground. The scattering atmosphere they sit in is on
 [Atmosphere and sky](atmosphere-and-sky.md); the half-resolution compute pass that draws the aurora is shared with the
 clouds ([The cloud march](clouds/march.md)).
@@ -12,6 +13,7 @@ clouds ([The cloud march](clouds/march.md)).
 |---|---|---|
 | Green and sodium airglow | `sat_sky.frag`, inside the atmosphere loop | full |
 | Red airglow | `cloud_march.comp`, `airglowRedMarchCS()` | half |
+| The natural night sky's veil | `sat_sky.frag`, after the tonemap, with the Milky Way | full |
 | Aurora volume and sheets | `cloud_march.comp`, `auroraMarchCS()` | half |
 | Aurora in environment probes and mirrors | `sat_sky.frag`, `envAurora()` (`SKY_ENV` only) | probe |
 | Aurora and airglow reflected in the sea | `sat_sky.frag`, ocean branch | full |
@@ -31,7 +33,9 @@ Three emission bands, each a Gaussian shell in altitude:
 | Red | O I 630 nm | 275 km | 75 km | (1.0, 0.12, 0.05) | "Airglow red" |
 
 The density at a sample is \( \exp(-((h - h_{\text{peak}})/w)^2) \) times the step length, all times
-"Airglow gain" and `kAirglowScale` (5e-7).
+"Airglow gain" and `kAirglowScale` (5e-7). The colours are the lines' own. From inside the air at night the eye view
+shows the green and sodium bands in the natural night sky's neutral colour, keeping their brightness pattern
+([The natural night sky](#the-natural-night-sky)); from orbit the limb shows the lines' colours.
 
 **Day and night per sample.** Each sample is gated by its own geographic day/night, not the observer's:
 `night = 1 - clamp((up . sun + 0.15) / 0.3, 0, 1)`. Looking across the terminator, the night side glows and the
@@ -60,13 +64,20 @@ auroral zones.
 - Green and sodium peak inside the main atmosphere loop's range (its ceiling is about 100 km), so they accumulate
   in that loop at no extra march cost, naturally covered by clouds in front of them.
 - Red peaks at 275 km, well past that ceiling. Extending the main loop for one band would coarsen the
-  near-surface scattering everything else depends on, so red has its own 16-step midpoint march from 100 km to
-  500 km, at half resolution in `cloud_march.comp` (`airglowRedMarchCS()`). The march is cut at the scene depth.
-  Its legs follow the eye: from below the shell, inside it, or above it (the ray direction and the eye's position
-  select the near or far root, so the march works with the observer flying through the band). Seen from below the
-  100-km shell, red airglow is multiplied by the cloud composite's transmittance (`A_total`: cirrus, clouds and plumes)
-  before adding to `B_total`, and is skipped completely where `A_total < 1e-3`. From orbit (above the shell), it
-  marches from the eye to the top of the air in front of every cloud and adds unchanged.
+  near-surface scattering everything else depends on, so red has its own 16-step midpoint march through its shell,
+  from 100 km to 500 km, at half resolution in `cloud_march.comp` (`airglowRedMarchCS()`). A ray's path through the
+  shell comes in up to **two pieces**, and the 16 samples are spread over both, laid end to end:
+    - the **near piece**, from the eye (or the shell's top, for an eye above 500 km) down to where the ray meets the
+      air, or to the shell's far side if it misses the air. It lies in front of everything on the ray and is added
+      to `B_total` unchanged;
+    - the **far piece**, from where the ray leaves the air out to the shell's top. It lies behind that air and its
+      clouds, so it is multiplied by the cloud composite's transmittance (`A_total`: cirrus, clouds and plumes).
+
+    From under 100 km the whole band is the far piece, and the march is skipped where `A_total < 1e-3`. From above
+    100 km a ray that crosses the air without meeting the ground has both: without the far piece every ray between
+    the Earth's limb and the air's (10.3° to 2.3° below the horizontal from 105 km) would lose the band behind the
+    air, a black gap under a hard edge. Seen from above the air the band therefore runs on down to the Earth's limb.
+    Both pieces are cut at the scene depth.
 
 **Variants.** Planetarium and Potato knock out the red march (bit 16); environment probes keep green and sodium
 but have no red airglow. `SKY_LITE` (Planetarium) draws both the **green and sodium** bands in closed form once per
@@ -84,6 +95,89 @@ pixel at the full sky's mean level (no patches or coverage noise):
   share under the full sky march's 100-km ceiling), and scaled by the evening decay, sodium's winter maximum, and
   `skyGlareVisibility` from orbit. It obeys the same `clouds.airglow_gain`, per-band gain, and `airglow_coverage_gain`
   settings.
+
+## The natural night sky
+
+A moonless sky far from any city is not black: airglow, starlight and zodiacal light together give 22.0 mag/arcsec²
+at the zenith. The eye view draws that light as a neutral **veil** behind the clouds, and draws the green and sodium
+bands in the same colour. The bands' line emission alone cannot carry the night sky: it sits under AgX's toe at
+0 EV and turns olive when the exposure lifts it, and a flat floor on sky, cloud and ground alike gives a cloud
+nothing to stand against.
+
+### The veil
+
+The veil is added after the tonemap in the Milky Way's block of `sat_sky.frag`
+([Atmosphere and sky](atmosphere-and-sky.md#milky-way)). It has no constant of its own.
+
+**Level.** The Milky Way's anchors put 21.0 mag/arcsec² at 0.05 on screen, so the natural sky's 22.0 is
+\(0.05 \times 10^{-0.4} = 0.0199\), times "Milky Way gain (ground)" and the exposure, as the band is. The band
+therefore stands about twice over the sky beside it, as in a photograph, and the two move together on that slider.
+
+**Share.** The veil is scaled by the natural sky's share of the sky's light, the chain the band's background takes,
+in linear form:
+
+\[
+s = \min\!\left(\frac{k_\text{adapt}}{1 + Z + 10^{-0.4\,(m_\text{tw} - 22)} + 39.8\,M + R_\text{beam}},\ 1\right)
+\]
+
+with \(Z\) the skyglow model's zenith ratio (`skyglowInfo.x`), \(m_\text{tw}\) the twilight model's zenith
+brightness, \(M\) the Moon's share (a full Moon high up is 18 mag/arcsec², 39.8 natural skies), \(R_\text{beam}\)
+the reflector beams' sky ratio and \(k_\text{adapt}\) the satellite adaptation's factor
+([Points, bloom and glare](points-bloom-glare.md#displayed-brightness)). A city, the Moon, a lit reflector site and a
+bright satellite's dazzle take the veil away. The skyglow and the twilight count at their **zenith** levels in every
+direction: the eye adapts to the sky as a whole. Direction by direction, the dome's and the twilight's rise toward
+the horizon would cancel the natural sky's own and leave the sky flat. The share is 0.94 with the Sun 17° down, 0.12
+at 12° and \(4 \times 10^{-4}\) at 6°: the veil belongs to night, and through civil and nautical twilight the eye's
+sky is the air's rendered light alone.
+
+**Shape.** Half of the natural zenith sky is the airglow layer, which a line of sight crosses on a longer path
+toward the horizon (van Rhijn's law for a thin shell at the green line's 96 km: 1.9 times at 30° of elevation, 4.1
+times at 10°), the excess dimmed by the air's extinction. The other half (starlight, zodiacal light) is flat. The
+veil is brightest about 10° up, at 1.6 times the zenith, and back at the zenith's level on the horizon.
+
+**Colour** (`eyeNatHue`). The natural sky as photo mode sums it through its daylight-balanced colour lens
+(`cloud.nightSkyTint`, luminance 1), pulled toward the rod-vision grey `(0.90, 1.00, 1.24)` by "Milky Way night
+vision", as the band is.
+
+**Occlusion.** The veil is multiplied by the clouds' transmittance (linear: a uniform background, not a point's
+detail), so clouds are silhouettes against it. It is not drawn on terrain, the sea or the Moon's disc, and it fades
+out between 40 and 100 km of eye altitude. The sea and the terrain do not reflect it.
+
+### The bands in the same colour
+
+The green and sodium bands' own light, and nothing else of the pixel's, is recoloured before the tonemap to
+`eyeNatHue`, its luminance and so its pattern kept. The weight is \(k = N / (N + L_\text{air})\), with \(N\) the
+natural sky (22.0 mag/arcsec²) and \(L_\text{air}\) the air's own rendered sunlight in the same physical units: 1 at
+night and about 0 from civil twilight on. It is not the share above, because the bands in their line colours read
+olive in a city's and the Moon's sky too. Only sky rays are recoloured, and only inside the air: from orbit the limb
+keeps its green and sodium lines.
+
+AgX's look (saturation 1.4, a power of 1.5 on the encoded curve) multiplies a colour's log ratios several fold in
+its toe, where the night sky sits. So for the bands' part of the pixel's light the tonemap keeps the scene's
+chromaticity at AgX's luminance; a city's dome, an aurora and lit cloud keep AgX's look. The red band rides in the
+cloud composite and keeps its own colour.
+
+At a dark site (sky model 21.4 mag/arcsec²) the sky reads about 21 / 255 overhead and 27 / 255 low down at 0 EV,
+and about 50 and 71 at +2.7 EV with blue at 0.80 to 0.92 of green. The cost is under 0.1 ms of the sky pass. The
+veil and the recolour are compiled into the eye's own sky variants only (`SKY_NIGHT_VEIL`): not `SKY_LITE` (its
+SPIR-V budget), not probes or mirrors, and not photo mode's sensor variants.
+
+### Photo mode's colours for the eye
+
+`photometry.eye_photo_colours` (0 to 1, default 0, settings file only) gives the eye's clear night and twilight sky
+the hues of photo mode's colour frames of the same place and time. At 1, each clear-sky pixel inside the air keeps
+its luminance and takes the hue of the sum photo mode's scene render draws there, in physical units: the natural
+sky, the city's skyglow (`darkSkyArtRatio()` in `cloud.cityGlowTint`), the moonlit sky (`cloud.moonSkyTint`) and the
+air's own rendered light. The tonemap then keeps that hue for the whole sky pixel (weighted by the cloud
+transmittance, so clouds keep AgX's look), the night floor takes the same colour, the Milky Way loses its rod pull,
+and the red airglow band takes the zenith's colour (`cloud.zenithSkyTint`). The linear colour ratios then agree with
+photo mode's scene render within 2 %.
+
+It applies to sky rays only: on rays that end on the Earth the air's tiny twilight chromaticity would be amplified
+onto the haze's much larger display luminance and turn it magenta. The default is 0 because a daylight-balanced
+silicon sensor's red sensitivity makes the natural sky 1.35 : 1 : 0.80, which is a camera's night, not a
+dark-adapted eye's. How photo mode itself colours the sky is on
+[Photo mode: the telescope and camera model](../simulation/photo-mode.md).
 
 ## Aurora
 
@@ -360,7 +454,7 @@ scaled by "Storm features":
   where `skyglowInfo.x` is the zenith ratio \( Z \) and `lightDomeEased[16]` holds each compass sector's directional
   excess \( D \) (recomputed on the CPU when the eye moves 200 m by summing 394k baked sources from
   `assets/textures/skyglow_sources.bin` within 300 km using Walker's law and height attenuation, scaled by
-  `photometry.skyglow_gain` = 1; calibrated to 0.27 mag rms across 16 reference sites from Paranal 22.0 to Manhattan
+  `photometry.skyglow_gain` = 1; calibrated to 0.28 mag rms across 16 reference sites from Paranal 22.0 to Manhattan
   17.1). `iso` runs from 1 at the zenith to 1.8 at the horizon, and `dome` runs from 0 at the zenith to 1 at the
   horizon. The Milky Way, zodiacal light, comet tails, stars and aurora all share this physical sky model, with
   `darkSkyArtContrast()` additionally dividing out \( 1 + \text{ratio} \) where skyglow is not rendered in the
@@ -401,7 +495,7 @@ with them off). The red airglow march (16 fixed steps) would cost about 1 ms at 
 ## Settings
 
 Sky tab ("Airglow & zodiacal light" and "Aurora" folds); all keys below live under `clouds` in `settings.json` except
-`photometry.skyglow_gain`.
+the three `photometry.` keys.
 
 | UI label | Key | Default |
 |---|---|---|
@@ -411,7 +505,9 @@ Sky tab ("Airglow & zodiacal light" and "Aurora" folds); all keys below live und
 | Airglow sodium | `airglow_sodium_gain` | 0.095 |
 | Airglow coverage | `airglow_coverage_gain` | 0.47 |
 | Airglow polar boost (red) | `airglow_polar_gain` | 2.4 |
-| Skyglow (x calibrated) (Sky > Milky Way) | `photometry.skyglow_gain` | 1 |
+| Skyglow (Light Pollution), x calibrated (Photometry) | `photometry.skyglow_gain` | 1 |
+| Milky Way gain (ground) (Photometry): also the natural sky veil's level | `photometry.milky_way_gain_ground` | 0.47 |
+| (no UI) photo mode's colours for the eye's night sky | `photometry.eye_photo_colours` | 0 (range 0-1) |
 | Space weather (0 manual / 1 auto) | `aurora_activity_auto` | 1 |
 | Aurora Kp (manual) | `aurora_kp_manual` | 3 (range 0-11) |
 | Storm frequency (x) | `aurora_storm_rate` | 1 (range 0-5) |
@@ -454,7 +550,8 @@ Potato turn off both.
 | `shaders/include/aurora_oval.glsl` | the oval's geometry: `auroraOvalGeom()`, `auroraOvalBand()`, `auroraDiscreteShare()` |
 | `src/simulations/SpaceWeather.h/.cpp` | `spaceWeatherAt()`, `spaceWeatherKp()`, `auroraOvalBounds()`, `auroraGpuParams()`, `auroraOvalWeightCpu()`, `auroraSkyLightCpu()`, `geomagStormScale()` |
 | `shaders/aurora_noise.comp` | the noise bake |
-| `shaders/sat_sky.frag`, `shaders/include/sky_atmos.glsl` | green and sodium airglow, `auroraSampleAt()`, `envAurora()`, the sea reflection |
+| `shaders/sat_sky.frag`, `shaders/include/sky_atmos.glsl` | green and sodium airglow, `auroraSampleAt()`, `envAurora()`, the sea reflection; the natural night sky (the `SKY_NIGHT_VEIL` and `SKY_EYE_PHOTO_COLOURS` blocks) |
+| `src/photo/SkySpectrum.cpp` | `photo::skyTermRgb()`: the natural and moonlit skies' colours behind `cloud.nightSkyTint` / `moonSkyTint` / `zenithSkyTint` |
 | `shaders/include/cloud_params.glsl` | the aurora and airglow UBO fields |
 | `src/simulations/SatelliteSim.cpp` | `createAuroraNoisePipeline()`, `updateLightPollutionDome()`, per-frame space weather and aurora UBO/light fields |
 | `src/simulations/SatelliteSimUI.cpp` | the Sky tab's airglow and aurora sliders and the AURORA NOW readout |

@@ -73,7 +73,7 @@ The ambience is the camera's: what it hears depends on where the camera is, not 
 It also follows the date and the events of the sky:
 
 - **The satellites present.** The hum of the satellite shells counts only the satellites in orbit at the current
-  date, so with the deployment era on, an early sky sounds sparser than the full roster of 2036.
+  date, so with the deployment era on, an early sky sounds sparser than the full roster of 2040.
 - **Thunder** is heard from the lightning drawn on screen, arriving at the speed of sound from where each flash
   happened, as it would at the listener's position now.
 - **Rockets** roar from the pad and along their climb, heard as they were a few seconds earlier (the sound's

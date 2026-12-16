@@ -4,8 +4,9 @@ A walk through what you can do in SAT LIGHT SIM: find your way around the screen
 stars and planets, inspect one in 3D, plot how bright it gets over a pass, control time, watch launches, storms,
 celestial events and the Sun's Fury, inspect satellite light statistics, save places as bookmarks, take pictures,
 videos and films, report a problem, and find your way around the settings. The keys are on [Controls](controls.md),
-the Missions window on [Missions](missions.md), the Sky events window on [Sky events](sky-events.md), and the Weather
-window on [Weather](weather.md); how each thing is computed is linked from each section.
+the Missions window on [Missions](missions.md), the Sky events window on [Sky events](sky-events.md), the Weather
+window on [Weather](weather.md), and the camera and telescope simulator on [Photo mode](photo-mode.md); how each
+thing is computed is linked from each section.
 
 ## The screen
 
@@ -14,7 +15,7 @@ look mode (cursor hidden) and menu cursor mode.
 
 | Panel | Contents |
 |---|---|
-| Bottom left | The UTC clock and speed, the time buttons (slower, pause, faster, reverse) and the picture buttons (Screenshot, HQ photo, Star trails, Record video) |
+| Bottom left | The UTC clock and speed, the time buttons (slower, pause, faster, reverse) and the picture buttons (Screenshot, HQ photo, Photo mode, Record video) |
 | Bottom right | Nearest-place label (when below 100 km MSL and within 500 km), **Look up** magnifier button, latitude, longitude, altitude, **Movement** and **View** popup buttons, the frame rate, the version, and the menu buttons: **Missions**, **Weather**, **Sky events**, **Satellite light statistics**, **Bookmarks**, **Cinematics**, **Issue reports** and **Settings**. A menu button is lit while its window is open |
 
 The icons are solid white silhouettes; hover any button to see its name. On narrow windows, the frame rate and
@@ -39,7 +40,7 @@ text box (Enter applies, Esc cancels):
 
 | Field | Accepts |
 |---|---|
-| Clock | `2036-11-22 02:06` or `2036-11-22 02:06:30` (UTC), the ISO form with `T` and `Z`, a date alone, or `HH:MM[:SS]` for that time on the current date. The year must be 1800 to 2200 and the day must exist in its month <!-- history-ok --> |
+| Clock | `2040-12-08 02:06` or `2040-12-08 02:06:30` (UTC), the ISO form with `T` and `Z`, a date alone, or `HH:MM[:SS]` for that time on the current date. The year must be 1800 to 2200 and the day must exist in its month <!-- history-ok --> |
 | Latitude, longitude | Decimal degrees with a sign or a letter (`34.05 N`, `-118.25`, `118.25W`); `lat, lon` typed into either field sets both |
 | Altitude | A number in the panel's unit (km or mi), or with a unit (`350 m`, `12 km`, `30000 ft`, `5 mi`); it is above sea level or above the ground according to the MSL / AGL switch |
 
@@ -57,7 +58,11 @@ Besides satellites and planets, these can be selected:
 
 - **named stars and bright stars** (stronger than V 4.5) from `assets/stars/star_catalog.bin` (61,816 stars to V 8.5,
   417 with IAU proper names): shows name, spectral type, constellation, magnitude, distance, designations and colour;
-- **comets** (the Great Comet of 2037);
+- **comets** (the Great Comet of 2041); <!-- history-ok -->
+- **the Moon**: click its disc (a small Moon also takes a click within a few pixels of it when nothing else is
+  there). The panel reads *Moon*, its phase name with the lit share and the phase angle, its magnitude and its size
+  in arcminutes, its distance in km, and its altitude and azimuth; **Track** (or `T`) keeps the camera on it. A
+  satellite drawn on the disc, or a Moon-base glint, is picked before the disc itself;
 - **Moon-base glints** (click within 8 px of a drawn glint): shows base, magnitude seen / above air, arrays, phase
   angle, glint window and lit rows; **Track** follows it;
 - **rocket stages**, from the pad to their re-entry, and Starship's ship on its way home;
@@ -208,21 +213,21 @@ and **R** (reverse). Speeds run from 1x through 10x, 1 minute, 5 minutes, 1 hour
 1 year per second. Time can run backwards at any speed, and every satellite, beam, mirror, launch and debris piece
 is a function of time, so going back and forth through the same moment gives the same sky.
 
-The program always starts at the same moment, 22 November 2036, 02:06 UTC <!-- history-ok -->, and the clock is
+The program always starts at the same moment, 8 December 2040, 02:06 UTC <!-- history-ok -->, and the clock is
 real UTC: the Sun, Moon and planets are where they will really be. To go to another moment, click the clock and
 type a date and time (see [The screen](#the-screen)), or use the faster speeds.
 
 With the deployment era on (the default; see [Missions](missions.md#the-deployment-era)), going back in time also
-goes back in the constellations' history: at a date before 2036 only the satellites launched by then are in the sky.
+goes back in the constellations' history: at a date before 2041 only the satellites launched by then are in the sky.
 
 ### Eclipses
 
 The Moon follows a real lunar theory and the Sun's and Moon's sizes are their true ones, so eclipses happen at
-their real times and places. Two fall within a year of the start: the total lunar eclipse of 31 January 2037
-(greatest near 14:00 UTC) <!-- history-ok --> and the total solar eclipse of 13 July 2037 (totality across
-central Australia, greatest near 02:43 UTC). <!-- history-ok --> During a solar eclipse the sky darkens, the
-horizon turns orange and the corona appears; during a lunar eclipse the Moon goes red. See
-[Moon and eclipses](../rendering/moon-and-eclipses.md).
+their real times and places. Two fall near the start: the total lunar eclipse of 18 November 2040 (greatest near
+19:05 UTC), three weeks before it <!-- history-ok -->, and the total solar eclipse of 30 April 2041, the Great
+African Eclipse (totality from Angola to Somalia, greatest at 11:52 UTC), with the Great Comet 1.65 deg from the
+eclipsed Sun. <!-- history-ok --> During a solar eclipse the sky darkens, the horizon turns orange and the corona
+appears; during a lunar eclipse the Moon goes red. See [Moon and eclipses](../rendering/moon-and-eclipses.md).
 
 ## Launches and rockets
 
@@ -258,8 +263,8 @@ has one **Watch** button that takes you to it while it is happening. How the sto
 The **Sky events** button (a crescent moon, bottom right) or **K** opens the [Sky events](sky-events.md) window with
 two tabs:
 
-- **Events**: **ONE-TIME EVENTS** pinned at the top (the Great Comet of 2037, its meteor storm, the Sun's Fury,
-  and the Betelgeuse supernova), **ONGOING** (active events with **Start**, **End** and **Watch** buttons), **NEXT OF
+- **Events**: **ONE-TIME EVENTS** pinned at the top (the Great Comet of 2041, its meteor storm, the Sun's Fury,
+  and the Betelgeuse supernova), <!-- history-ok --> **ONGOING** (active events with **Start**, **End** and **Watch** buttons), **NEXT OF
   EACH KIND** (folded), and **UPCOMING** (the next ten events within two years: solar and lunar eclipses, planetary
   and lunar conjunctions, lunar occultations, Moon-base array glints, meteor showers and G3+ solar storms). Every
   event has one **Watch** button that jumps to it in a clear sky at 1x with the subject framed.
@@ -268,11 +273,13 @@ two tabs:
 
 Key scripted events and dynamic sky phenomena include:
 
-- **Betelgeuse supernova**: a Type II-P supernova starting 25 December 2037 at 03:00 UTC, peaking at magnitude
+- **The Great Comet of 2041** (`C/2041 C1`): a retrograde sungrazer with full 3D dust and ion tails <!-- history-ok -->
+  ([Comets](../simulation/comets.md)). It stands beside the Sun at the eclipse of 30 April 2041, reaches perihelion <!-- history-ok -->
+  later that day, and passes 560,000 km from the Earth on 29 May 2041 at 02:30 UTC at about magnitude -6, shedding a <!-- history-ok -->
+  meteor storm that peaks at the same hour (ZHR 8400), half an hour before the Sun's Fury arrives.
+- **Betelgeuse supernova**: a Type II-P supernova starting 25 December 2041 at 03:00 UTC, peaking at magnitude <!-- history-ok -->
   -11.2 a week later (visible in daylight, dimming faint stars and adding ambient light to ground and clouds) before
-  fading back after roughly two years. <!-- history-ok -->
-- **The Great Comet of 2037**: full 3D dust and ion tails ([Comets](../simulation/comets.md)), showing an anti-tail at
-  closest approach on 17 March 2037 and shedding a meteor storm peaking on 17 March 2037 at 03:30 UTC (ZHR 8400). <!-- history-ok -->
+  fading back after roughly two years.
 - **Meteors**: real-time streaks with heads at 1x, time-lapse streaks from 10x up to 1 h/s (with head flare capped at
   the 1x peak via `meteors.timelapse_head_cap`, default on), and hidden past 1 h/s. See [Meteors](../rendering/meteors.md).
 
@@ -297,8 +304,8 @@ model such a coating as the face itself.
 
 ## The Sun's Fury
 
-On 15 July 2037 at 03:00 UTC <!-- history-ok -->, two days after the Great Australian Eclipse, a Carrington-class
-solar storm arrives. Its aurora reaches the mid-latitudes, it kills a share of the satellites in orbit, and the dead
+On 29 May 2041 at 03:00 UTC <!-- history-ok -->, four weeks after the Great African Eclipse and half an
+hour after the Great Comet's closest pass, a Carrington-class solar storm arrives. Its aurora reaches the mid-latitudes, it kills a share of the satellites in orbit, and the dead
 tumble and collide. Every collision is a cloud of debris that feeds the next: a Kessler cascade, computed at
 physical rates. Before the storm nothing differs from the plain sky. There is no mode to switch on: the storm
 happens when sim time gets there. The [Sky events](sky-events.md) window counts down to it and its **Watch** goes to
@@ -306,7 +313,7 @@ the storm's first night; the [Missions](missions.md#kessler-the-debris-tracker) 
 cascade with counts, a globe of the debris shells and the latest breakups.
 
 The cascade runs identically on every graphics tier (**Potato**, **Planetarium**, and Low–Ultra) from a shipped
-prebaked event log (`data/kessler/suns_fury_<hash>.pak`, covering 1,102 days past the storm), so switching presets
+prebaked event log (`data/kessler/suns_fury_<hash>.pak`, covering about three years past the storm), so switching presets
 mid-cascade changes only what is drawn and Watch is available on every preset (without the aurora on Planetarium and
 Potato).
 
@@ -341,7 +348,7 @@ In Settings → **Launches**, sections THE SUN'S FURY and GRAPHICS: DEBRIS AND R
 
 | UI label | `settings.json` key | Default | Effect |
 |---|---|---|---|
-| Scenario (a storm on 2037-07-15) | `kessler.enabled` | on | The storm and the cascade <!-- history-ok --> |
+| The Sun's Fury (2041-05-29) | `kessler.enabled` | on | The storm and the cascade <!-- history-ok --> |
 | Collision rate | `kessler.rate_multiplier` | x1 | x0.1, x1, x10, x100. x1 is physical; higher is faster, not realistic. Re-simulates from the storm |
 | Collision avoidance | `kessler.avoidance` | 90% | 0%, 50%, 90%, 99%: the share of encounters a working satellite dodges. Re-simulates |
 | Simulate up to | `kessler.horizon_years` | 20 y | 5, 20 or 50 years after the storm |
@@ -384,12 +391,12 @@ which stays empty; **Restore defaults** brings them back.
 
 | Bookmark | What it shows |
 |---|---|
-| Great Australian Eclipse | The total solar eclipse of 13 July 2037 at greatest eclipse (21.75 S 138.31 E): the corona in a 15° field <!-- history-ok --> |
+| Great African Eclipse | The total solar eclipse of 30 April 2041 at greatest eclipse (10.02 S 12.03 E): the corona in a 15° field <!-- history-ok --> |
 | Blood Moon from Anchorage | The total lunar eclipse of 31 January 2037, 14:10 UTC, with the reddened Moon about 29° up in the west-southwest over the city <!-- history-ok --> |
 | Solar Storm | A strong geomagnetic storm seen from 420 km over Siberia |
 | Beam-lit Snow over Antarctica | McMurdo in mid-April twilight at the edge of a snow shower, the camera on the line of Reflect Orbital mirrors: the flakes glitter and halo in the beams. Starts paused |
 | Rainbow over Venezuela | Sunrise at the edge of a raining storm on the Falcón coast (11.02 N 68.58 W), looking at the point opposite the Sun: a full double bow, with the drops falling around you. Starts paused |
-| Starmind Formation Rings | Beside one of Starmind's eight-satellite formation rings at 565 km. Starts paused |
+| Starmind Formation Rings | Beside one of Starmind's ten-satellite formation rings, seen from 561 km. Starts paused |
 | The Sun's Fury | Monument Valley on the storm's first night, three and a half hours after it arrives: the aurora overhead |
 | Twilight Starship Launch | A Starship lift-off from Starbase Louisiana at twilight, from the ground |
 | Starmind Deployment | A sunlit Starship releasing Starmind satellites, seen from 350 km. Starts paused |
@@ -405,8 +412,9 @@ paused. The shipped files live in `default_bookmarks/` next to the program.
 | Screenshot | F12, or the camera button in the bottom-left panel | `screenshots/satlight_<date>_<time>.png` at window size, without the interface (unless the setting below is on) |
 | Screenshot with UI | F10 | The same, always with the interface |
 | HQ photo | F8, or the sparkle-camera button | `screenshots/satlight_hq_<date>_<time>.png` |
-| Star trails | `F`, or the trails button | A long exposure: stars, planets and satellites leave streaks until you switch it off |
+| Photo mode | `F`, or the telescope button | Opens the camera and telescope simulator: a real instrument, a shutter time, an exposure as its sensor records it, saved as PNG, JPG or FITS under `exports/photo/` in the user data folder (see [Photo mode](photo-mode.md)) |
 | Video | F6, or the video-camera button | Starts and stops a recording: `videos/satlight_<date>_<time>.mp4` in the user data folder (see [Videos](#videos)) |
+| Video, every frame | F5 | A recording that keeps every drawn frame, for scenes the computer cannot draw at the video's frame rate (see [Videos](#videos)) |
 
 A screenshot with the interface keeps every window you had open, but never the things that exist only because of
 the shot: its own notice, the issue note bar and the Issue reports window. The picture is the frame shown right
@@ -426,7 +434,9 @@ takes about 6 s.
 | Resolution (x window) (*HQ photo*) | `display.photo_scale` | 1 (1 to 4) |
 | Settle frames (*HQ photo*) | `display.photo_frames` | 48 |
 
-Star trails' decay and brightness are the **Trail decay (s)** and **Trail gain** sliders on the Photometry tab.
+[Photo mode](photo-mode.md) is the tool for long exposures: star trails are a long shutter on its tripod, and
+satellites streak across the field while the shutter is open. It records the physical light on a simulated sensor,
+where the screenshot and the HQ photo save the eye view.
 
 ### Videos
 
@@ -451,6 +461,14 @@ folder.
 - A minute of 1080p at 60 fps is about 105 MB with motion and 40 to 50 MB of a still view; about 15 MB at 50% and
   30 fps.
 
+**Recording every frame.** **F5** ("Record Every Frame", rebindable) is for views the computer cannot draw at the
+video's frame rate. Every frame drawn goes into the video, however long it took, and the simulation advances by
+exactly one video frame each time: the app runs in slow motion while you record, and the video plays at full speed.
+The **REC** badge adds the speed the app is running at (`every frame, 0.52x speed`); F5 or F6 stops it. No frame is
+dropped (when the encoder falls behind, the app waits for it), the video has no sound, mouse look is scaled to the
+slowed clock so a pan keeps its live speed in the video, the frame rate is held at the video's, and the automatic
+render scale stays at its ceiling. It uses the Video settings below and cannot start during a cinematic export.
+
 | Setting (Display tab, *Video*) | `settings.json` key | Default |
 |---|---|---|
 | Videos include the UI | `display.video_ui` | off |
@@ -470,7 +488,9 @@ The **Cinematics** button (a clapperboard, bottom right) opens the **Cinematics*
   time themselves.
 - **Ease in / out** makes a shot start and stop gently (0 = constant speed).
 - **Store look** saves the shot's graphics and cloud settings (and the cloud map's position) with it, so a cut to
-  that shot restores them.
+  that shot applies them. A stored look lasts only while the cinematic plays or exports: when it stops, by its end,
+  **Stop** or Esc, your own graphics, cloud, photometry and constellation settings and your cloud map come back, and
+  they are what is saved to `settings.json` even if the program closes mid-playback.
 - **Follow satellite** turns a shot into a follow shot: the camera rides with the selected satellite, and every
   key stores its position and view in the satellite's own frame, so the framing is kept as the satellite moves.
 - **Play shot** / **Play all**, with **Loop**. Esc or **Stop** ends playback. Movement keys are off while a
@@ -528,7 +548,7 @@ appear when **Show advanced settings** (Display tab) is on.
 | SKY | Constellations | The constellations, grouped (below); the planets; a button that opens the Launches tab |
 | | Sky | Foldable sections for everything in the natural sky: stars, planets, the Moon, comets, meteors, refraction and mirages, dark-sky gate, Milky Way (and zoomed star clouds), seeing, scattering (orbit colour grade and aerial-perspective volume), airglow, zodiacal light, and aurora (with a live readout of space weather) |
 | | Launches | Rocket, exhaust and launch-site graphics, the debris and re-entry graphics, the launch settings and the Sun's Fury; see [Missions](missions.md#settings-the-launches-tab) |
-| | Photometry | *Exposure and Moon* (exposure, AgX tonemap range 1.4, auto exposure target 0.40, highlight roll-off, white balance 0.6 held to 6 deg using cloud sunlight, the Moon's drawn size), *Brightness*, *Sky dimming*, *Point sources*, *Bloom and glare*, *Star trails*, *Satellite models* (part occlusion, reflections), *Beams* (orbital-mirror beams and cloud light; overlapping ±200 km site boxes sum together), *Bulk export* |
+| | Photometry | *Exposure and Moon* (exposure, AgX tonemap range 1.4, auto exposure target 0.40, highlight roll-off, white balance 0.6 held to 6 deg using cloud sunlight, the Moon's drawn size), *Brightness*, *Sky dimming*, *Point sources*, *Bloom and glare*, *Satellite models* (part occlusion, reflections), *Beams* (orbital-mirror beams and cloud light; overlapping ±200 km site boxes sum together), *Bulk export* |
 | RENDERING *(advanced)* | Clouds | The volumetric clouds: shape, lighting, quality |
 | | Weather | Storm objects, storms, lightning, rain and snow, weather evolution, fog, dust, ice fog, cloud shadows and god rays |
 | | Terrain | Relief detail, materials, shadows, close-up textures, plus foldable **Night lights** (city lights, roads, sprites, night sky light) and **Ocean** (waves, sea state, reflections, glints) sections |
@@ -554,7 +574,7 @@ name to open it. Its **ON** and **HLT** set every entry in it (**MIX** when they
 | Count | How many satellites it has |
 
 The geostationary belt holds about 400 real geostationary satellites by name at their slots (positions from the
-mid-2020s, approximate for 2036). Which groups are open and the list's search are saved.
+mid-2020s, approximate for 2040). Which groups are open and the list's search are saved.
 
 ### Brightness of satellites on screen
 
@@ -567,6 +587,19 @@ three are under *Point sources*, the last under *Bloom and glare*.
 | Satellite adaptation | `photometry.sat_adaptation` | 1 (0 to 2) | Bright satellite models filling the view, or a bright Earth seen from orbit, dim the faint points, as an eye adapts (up to 8 magnitudes) |
 | Merge formations | `photometry.formation_merge` | 1 (0 to 1) | A formation too small to resolve is drawn as one point with the members' combined light |
 | Glare cluster merge | `photometry.glare_cluster_merge` | 0.72 (0 to 1) | Lights glaring close together give up their spikes to a soft shared glow: the brightest keeps most of its star. 0 gives every light its own star |
+
+### Orbital-mirror light on the ground
+
+The ground, clouds and air lit by orbital mirrors are drawn in the eye view on a compressed scale tied to moonlight,
+because the physical range is far wider than a screen: one 55 m mirror overhead delivers about 23 full Moons of
+light, and a site with 84 mirrors on it about 200 lux. On screen, a site under one mirror is drawn at about 2.2
+times the full Moon's light, under 5 mirrors 3.2 times, under 16 mirrors 4.2 times and under 84 mirrors 5.2 times:
+ten times the light is 1.78 times brighter on screen. The scale is set once per site from all the mirrors on it, so
+cloud shadows and the edges of the lit spots inside a site keep their true contrast.
+
+[Photo mode](photo-mode.md) does not use this scale. An exposure and Live View record the physical light, so a lit
+site that looks a few times brighter than moonlight to the eye meters several stops above it on the sensor. The model
+is on [Reflectors](../simulation/reflectors.md).
 
 ## Where in the code
 
@@ -589,3 +622,7 @@ three are under *Point sources*, the last under *Bloom and glare*.
 - `src/simulations/SatelliteSimVideo.cpp` (`videoToggle()`, `videoStart()`), `src/VideoRecorder.cpp`,
   `src/VideoEncoder.cpp`, `src/FrameCapture.cpp`: video recording.
 - `src/simulations/SatelliteSimHints.cpp`: first-run and contextual hints.
+- `src/simulations/SatelliteSimMoonBases.cpp`: picking the Moon (`pickMoonAt()`, `selectMoon()`) and its panel text
+  (`formatSelectedMoonInfo()`).
+- `src/simulations/SatelliteSimPhotoWindow.cpp`: photo mode's window, camera bar and frame panel.
+- `shaders/include/beam_vol_warp.glsl`: the eye view's display scale for mirror light (`bvDisplayE()`).

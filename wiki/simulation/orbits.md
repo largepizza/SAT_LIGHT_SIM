@@ -95,8 +95,11 @@ is set by `ltan_h` (18 = dusk node, 6 = dawn node; below).
 
 A shell table, as an operator files it: a list of **groups**, each with an altitude range, a number of
 shells spread evenly over that range (a single shell sits at its middle), a number of planes per shell and
-a number of satellites per plane. Without clusters, each plane's satellites are evenly spaced from a random
-starting phase. A group is one of two kinds.
+a number of satellites per plane. Each plane's satellites (or clusters) are evenly spaced from a starting
+phase. By default every plane's start is random; with `walker_phasing` \( F \) set, only a shell's first plane
+keeps a random start, and plane \( p \) of the shell's \( P \) starts \( p\,F / P \) of the gap between
+neighbouring clusters ahead of it, so the planes of a shell fly as one regular lattice, as the planes of a
+Walker constellation do. A group is one of two kinds.
 
 - **Walker group.** The inclination runs linearly from the group's minimum in the lowest shell to its
   maximum in the highest. Each shell's planes have nodes evenly spaced over 360 deg, and shell \( k \) of
@@ -480,9 +483,12 @@ pending a final debris plan, milestones 50% by 2038 and 100% by 2040, and no bri
 The filed rows are per-group **maxima**: they sum to 1 198 120 satellites, against a requested total of
 1 000 000. The roster scales each row's satellites per plane by \( 10^6 / 1\,198\,120 \approx 0.8346 \) and
 rounds to whole clusters of 10, flying 996 780 satellites in 99 678 clusters. Each cluster is a `circular`
-passive Clohessy-Wiltshire ring formation of 10 with \( \rho \) = 0.35 km (700 m across, neighbours 216 m
-apart), scattered by 0.25 km in altitude (`cluster_alt_jitter_km`, station-kept at each shell's period),
-0.05 of the gap in phase (`cluster_phase_jitter`), 0.15 deg in node and 0.03 deg in inclination. The X-ring's
+passive Clohessy-Wiltshire ring formation of 10 with \( \rho \) = 1.5 km (3 km across, neighbours 927 m
+apart): seen overhead from the ground, a ring at 565 km spans about 0.3 deg, so its ten members are separate
+points rather than one. The arrangement is orderly: `walker_phasing` is 1, so each shell's planes form one
+lattice, and the per-cluster scatter only roughens the even strings of clusters along each plane: 0.05 km in
+altitude (`cluster_alt_jitter_km`, station-kept at each shell's period), 0.01 of the gap in phase
+(`cluster_phase_jitter`; the gap is about 100 km), 0.03 deg in node and 0.006 deg in inclination. The X-ring's
 planes spread their nodes over ± 10 deg of the terminator ("even"), inside the ± 30 deg node tolerance in the
 filing; each plane keeps its offset from the terminator node. The sun-synchronous and the 30 deg groups are
 two entries, each a whole filed table, so the constellation list shows one row per table rather than one per
@@ -490,17 +496,20 @@ shell.
 
 !!! note "Modelling choice"
     The cluster size of 10 follows SpaceX's public description of 10-satellite optical-link clusters; no
-    spacing is published, so the 0.35 km passive Clohessy-Wiltshire ring and per-cluster scatter are this
-    model's choices. Rigid non-rotating rings would require continuous thrust, whereas a passive relative
-    orbit turns once per orbit. The FCC grant's 97.2 deg inclination for 707 to 744 km is not
+    spacing is published, so the 1.5 km passive Clohessy-Wiltshire ring, the lattice phasing and the
+    per-cluster scatter are this model's choices. Rigid non-rotating rings would require continuous thrust,
+    whereas a passive relative orbit turns once per orbit. The FCC grant's 97.2 deg inclination for 707 to 744 km is not
     sun-synchronous; the simulator keeps each shell at its J2 sun-synchronous inclination.
 
 **Brightness-mitigated variants (speculative).** Enabling "Brightness mitigation (speculative)" under
 Settings > Constellations > Orbital data centers (`photometry.brightness_mitigation`) switches any entry
 that defines `type_mitigated` in `constellations.json` to its mitigated satellite model without changing its
-orbits. Both Starmind variants use a black bus whose nadir face is gen-2 dielectric film and a dark array
-backsheet. Their arrays track the Sun down to a floor: they stop turning once the cell face would point less
-than 20 deg (sun-synchronous) or 45 deg (30 deg shells) above the satellite's horizontal.
+orbits. Both Starmind variants use a black bus whose nadir face is a dielectric mirror film (the
+`dielectric_mirror_v3` preset, calibrated on Starlink V3) and a dark array backsheet. The bus is pitched so the
+film leans away from the Sun's side, and the arrays carry a further tilt; both are live settings, described with
+their predicted magnitudes on [Attitude](attitude.md#the-mitigated-starminds-attitude). Their arrays track the Sun
+down to a floor: they stop turning once the cell face would point less than 20 deg (sun-synchronous) or 45 deg
+(30 deg shells) above the satellite's horizontal.
 
 The floor is chosen against two failure modes. An array tilted toward the Earth shows its cells to the ground,
 which in twilight is the brightest thing on the satellite. An array clamped flatter than the Earth's limb
@@ -510,9 +519,12 @@ the 631 m\(^2\) back is then about magnitude 3 to 4 from the ground. A floor nev
 Starlink's rule, arrays edge-on to the limb, satisfies both conditions exactly; as a fixed 22 deg it does so only
 at 550 km.
 
-Measured with the Satellite Light Statistics sweeps from Cerro Pachon (30 S) over three nights (an equinox
-and both solstices), counting Starmind brighter than magnitude 6 and at least 10 deg up, as Starmind-hours per
-night with the full roster's orbits flown by each attitude, and array power as a share of plain Sun tracking:
+The floors compare as follows against the other array attitudes. The comparison isolates the array rule: every
+mitigated row flies the gen-2 mirror film on an un-pitched bus with no array tilt, so the counts are relative
+to each other and are not the shipped design's (its predicted magnitudes are on the Attitude page). Measured with
+the Satellite Light Statistics sweeps from Cerro Pachon (30 S) over three nights (an equinox and both solstices),
+counting Starmind brighter than magnitude 6 and at least 10 deg up, as Starmind-hours per night with the full
+roster's orbits flown by each attitude, and array power as a share of plain Sun tracking:
 
 | Attitude | SSO twilight / dark | SSO power | 30 deg twilight / dark | 30 deg power |
 |---|---|---|---|---|
@@ -520,13 +532,11 @@ night with the full roster's orbits flown by each attitude, and array power as a
 | Mitigated materials, plain tracking | 18,129 / 2,798 | 100% | 18,397 / 7,923 | 100% |
 | Within 22 deg of flat | 8,371 / 3,286 | 38% | 5,374 / 9,887 | 64% |
 | Edge-on to the limb (`limit_ref` `limb`, `limit_deg` −1) | 7,018 / 90 | 44% | 3,354 / 962 | 68% |
-| Floor 20 deg (shipped SSO) | 9,467 / 286 | 92% | 12,810 / 2,027 | 95% |
-| Floor 45 deg (shipped 30 deg) | 5,120 / 36 | 70% | 3,799 / 227 | 84% |
+| Floor 20 deg (the SSO floor) | 9,467 / 286 | 92% | 12,810 / 2,027 | 95% |
+| Floor 45 deg (the 30 deg shells' floor) | 5,120 / 36 | 70% | 3,799 / 227 | 84% |
 
 "Twilight" is the Sun 6 to 18 deg below the horizon, "dark" more than 18 deg. Within 22 deg of flat is worse in
-full darkness than plain tracking on the 30 deg shells, for the reason above. On the shipped roster the mean number of
-Starmind brighter than magnitude 6 in a fully dark sky at Cerro Pachon falls from 4,201 to 43 at the equinox, 8,341 to 236
-on June 21 and 3,449 to 30 on December 21. <!-- history-ok -->
+full darkness than plain tracking on the 30 deg shells, for the reason above.
 What stays bright is front-lit cells in SSO twilight and earthshine on the white radiators of the 30 deg shells:
 second-surface-mirror radiators would take the 30 deg twilight count from 3,799 to 186, and the shipped variants
 do not fly them. The global flare-mitigation tilt works against a floor: on a clamped array it turns the back

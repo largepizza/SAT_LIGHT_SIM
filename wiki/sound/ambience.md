@@ -211,7 +211,7 @@ Each entry in `shell_groups` registers two more drivers:
 A pattern (only `*` is a wildcard, case-insensitive) matches a constellation whose satellite type has that
 model id or type name. Disabled constellations are skipped. With the deployment era on, each constellation (and each
 filed group of a Shells constellation) counts only its share deployed at the current date, so a sky of 2020 hums with
-the first Starlink launches rather than the shells of 2036.
+the first Starlink launches rather than the shells of 2040.
 
 The values are computed in closed form from each constellation's orbit distribution, not by searching the
 roster, so they cost nothing at millions of satellites. For a Walker shell of \(N\) satellites at radius

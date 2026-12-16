@@ -22,13 +22,39 @@ direction, then carries whole days in or out with a loop (so reversed time is ha
 absolute time \( t = 86400\,\text{simDayJ2000} + \text{simSecInDay} \) is only formed in double, where
 its resolution is about \( 2 \times 10^{-7} \) s at the sim's epoch.
 
-The simulator's default epoch (used by non-intro launches and the automation harness) is 2036-11-22 02:06:22 UTC. <!-- history-ok -->
+The simulator's default epoch (used by non-intro launches and the automation harness) is 2040-12-08 02:06:22 UTC <!-- history-ok -->
+(`kInitWholeSec`), two weeks after the Starmind constellation's build-out completes (see
+[Launches](launches.md#the-deployment-era)), with a 19% evening crescent Moon.
 When the playable opening runs (`display.play_intro_on_startup`, or "Replay Intro" in Settings), its first frame
-sets 2036-11-25 23:15:46.57 UTC (`kIntroSimStartJ2000S`, a first-quarter 50% Moon), cloud-map phase 2.356 rad, <!-- history-ok -->
+sets 2040-11-09 23:26:01 UTC (`kIntroSimStartJ2000S`: twilight with a 31% Moon, and a Starship 141 s into its <!-- history-ok -->
+flight out of the Louisiana J-2 pad), cloud-map phase 2.356 rad,
 and the observer in the Mississippi delta (33.564 N, 91.289 W, 350 m MSL) facing north up Starmind's train
 (azimuth 3.19 deg, elevation 18.25 deg, FOV 46.5 deg) with FPS mode on and the clock running at 1x. From that
 frame on, the player has full control of the camera and clock while seven timed captions play over 53.27 s on a
 frame-time clock.
+
+### The story's calendar
+
+Several scripted and real events hang on these dates. Each is a pure function of sim time, described on its own
+page; together they are the story a player meets by letting the clock run from the default start.
+
+| Moment (UTC) | Event | Page |
+|---|---|---|
+| 2040-11-09 23:26:01 <!-- history-ok --> | the opening | this page |
+| 2040-11-18 19:05 <!-- history-ok --> | a total lunar eclipse (real) | [Sun, Moon and planets](sun-moon-planets.md#eclipses) |
+| 2040-11-25 <!-- history-ok --> | Starmind's build-out completes | [Launches](launches.md#the-deployment-era) |
+| 2040-12-08 02:06:22 <!-- history-ok --> | the default start | this page |
+| 2041-03-10 00:54 <!-- history-ok --> | the Great Comet (C/2041 C1) crosses Mars's orbit inbound | [Comets](comets.md) |
+| 2041-04-30 11:52 <!-- history-ok --> | the Great African Eclipse (real, total, greatest over Angola) | [Moon and eclipses](../rendering/moon-and-eclipses.md) |
+| 2041-04-30 21:26 <!-- history-ok --> | the Great Comet's perihelion | [Comets](comets.md) |
+| 2041-05-28 09:30 <!-- history-ok --> | the Sun's Fury's flare | [Kessler syndrome](kessler.md) |
+| 2041-05-29 02:30 <!-- history-ok --> | the Great Comet passes 560 000 km from the Earth; its meteor storm peaks | [Meteors](../rendering/meteors.md) |
+| 2041-05-29 03:00 <!-- history-ok --> | the coronal mass ejection arrives: the Kessler scenario's epoch | [Kessler syndrome](kessler.md) |
+| 2041-12-25 03:00 <!-- history-ok --> | Betelgeuse explodes | [Sun, Moon and planets](sun-moon-planets.md#betelgeuse-variability-and-the-supernova) |
+
+The eclipses are the real ones, found by the simulator's own search. The scripted events are placed against
+them: the comet's perihelion falls on the evening of the solar eclipse, and the coronal mass ejection arrives one
+solar rotation after that eclipse and half an hour after the comet's closest approach.
 
 ### Scenario seconds
 

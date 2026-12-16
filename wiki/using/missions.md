@@ -1,9 +1,10 @@
 # Missions
 
 Everything in the sky that comes and goes is gathered in one place: the **Missions** window lists the next
-launches, what is flying now, the Kessler debris tracker and lit Reflect Orbital sites; a launch object's **mission
+launches, what is flying now, the Kessler debris tracker, lit Reflect Orbital sites and the **Mitigation Lab**, where
+you change how the two brightest constellations fly and see what it does to the sky; a launch object's **mission
 milestones** let you skip from one event of its flight to the next; and Settings → **Launches** holds the settings
-for launches and the Sun's Fury. This page explains all three. How launches are scheduled and how rockets fly is on
+for launches and the Sun's Fury. This page explains all of them. How launches are scheduled and how rockets fly is on
 [Launches](../simulation/launches.md), [Rocket flight](../simulation/rockets.md) and
 [Crew flights](../simulation/crew-flights.md); the storm and the debris cascade are on
 [The Sun's Fury](../simulation/kessler.md). Celestial events (including the Sun's Fury card) are in
@@ -13,8 +14,8 @@ for launches and the Sun's Fury. This page explains all three. How launches are 
 ## Opening the window
 
 The rocket button, the first of the menu buttons on the bottom-right panel, or **M** ("Missions" in the key
-bindings). The window opens at the right edge of the screen and can be moved and resized. Its top row holds four
-tabs—**Upcoming**, **Ongoing**, **Kessler** and **Reflectors**—and the current sim time in UTC. A line under the tabs
+bindings). The window opens at the right edge of the screen and can be moved and resized. Its top row holds five
+tabs—**Upcoming**, **Ongoing**, **Kessler**, **Reflectors** and **Mitigation Lab**—and the current sim time in UTC. A line under the tabs
 (amber) reports the result of the last button you pressed, for example what a Watch has put in view or why nothing
 was found; it disappears after 12 s. A docking port is named as words (*IDA-2 Harmony forward*, *node port nadir*)
 here, in the follow bar and in the milestones.
@@ -113,6 +114,102 @@ kind (`SOLAR`, `FARMLAND` or `POLAR TOWN`), name, count of sunlit mirrors aimed 
 elevation seen from the site, the Sun's elevation there, and **Watch**. The counts come from a full-Earth GPU
 census (`sat_orbit.comp` with `-DSAT_CENSUS`) that runs while the tab is open.
 
+## Mitigation Lab
+
+The fifth tab is a workbench for the two constellations that change the sky most: the **SpaceX Starmind** orbital
+data centres and the **Reflect Orbital** mirrors. A switcher at the top chooses between them. Each side has a strip
+of live numbers for your sky, two views of one spacecraft, a row of presets and the sliders the presets set. Every
+change applies to the whole constellation at once, in the sky and in the numbers. A **SPECULATIVE MODEL** banner
+says what is assumed: SpaceX has not committed to optical mitigations for Starmind, and for Reflect Orbital the 55 m
+mirror and its 600 to 625 km Sun-synchronous shells follow published plans while the elevation cutoff, lock window
+and slew rate are explored here. What the attitude levers do physically is on [Attitude](../simulation/attitude.md), and the mirrors'
+targeting is on [Reflectors](../simulation/reflectors.md).
+
+The two views sit side by side: a labelled 2D schematic of the geometry the sliders change, and a 3D view of a real
+member of the constellation as it flies now (drag to orbit; chips for a three-quarter, a side and a nadir angle).
+
+### Starmind
+
+| Tile | What it counts |
+|---|---|
+| **Naked-Eye (<6)** | Starmind satellites brighter than magnitude 6 and more than 20 deg up from where you stand, split between the Sun-synchronous ring and the 30 deg shells |
+| **IAU Limit (<7)** | Those brighter than magnitude 7 (the IAU's dark-sky threshold) and more than 20 deg up, with the number sunlit |
+| **Brightest** | The V magnitude of the brightest one above the horizon, and the Sun-synchronous ring's median |
+| **Fleet Power** | The fleet's solar power as a share of arrays facing the Sun, with the GW delivered and the GW given up. Tilting an array away from the Sun costs the cosine of the tilt |
+
+The schematic is a side profile of the selected shell (*SSO X-RING* or *30 DEG SHELL*) showing the bus **Pitch**, the
+array **Tilt** and the **Floor** (the arrays' built-in minimum: 20 deg on the ring, 45 deg on the 30 deg shells),
+and whether the array's glint clears the Earth's limb (*GLINT: LIMB CLEAR*) or
+lands on the ground (*GLINT -> EARTH*). Under the 3D view, **Lobe Map** opens the Lobe Explorer's brightness map for
+the previewed satellite and **Go To** flies the camera alongside it.
+
+**FLEET SCENARIO PRESETS** set the whole configuration in one click:
+
+| Preset | Mitigation | Bus pitch (both shells) | Array tilt, SSO ring | Array tilt, 30 deg shells |
+|---|---|---|---|---|
+| Unmitigated | off | 0 deg | 0 deg | 0 deg |
+| Balanced (Default) | on | 12 deg | 15 deg | 15 deg |
+| Aggressive Dark | on | 22 deg | 30 deg | 15 deg |
+| Max Tilt (40 deg) | on | 30 deg | 40 deg | 15 deg |
+
+**SHELL PROFILE & ATTITUDE LEVERS** hold the same values one by one. **Editing: SSO X-Ring** / **Editing: 30 deg
+Shells** chooses the shell whose two sliders are shown, and **Sync Both** copies that shell's pitch and tilt to the
+other (the 30 deg shells' tilt stays capped at 15 deg). Two more buttons, **SSO X-Ring: ON / OFF** and **30 deg
+Shells: ON / OFF**, show or hide each shell in the sky. The sliders and Sync Both are disabled while **Brightness
+Mitigation** is off.
+
+| UI label | `settings.json` key | Default | Range |
+|---|---|---|---|
+| Brightness Mitigation (V3 film + dark backsheet, both shells) | `photometry.brightness_mitigation` | off | on, off |
+| SSO Bus Pitch | `photometry.starmind_bus_pitch_deg` | 12 deg | 0 to 40 deg |
+| SSO Array Tilt | `photometry.starmind_array_tilt_sso_deg` | 15 deg | 0 to 40 deg |
+| 30d Bus Pitch | `photometry.starmind_bus_pitch_30_deg` | 12 deg | 0 to 40 deg |
+| 30d Array Tilt (max 15) | `photometry.starmind_array_tilt_30_deg` | 15 deg | 0 to 15 deg |
+
+With mitigation off, a new settings file flies the unmitigated design: the pitch and tilt defaults above take effect
+when the switch (or a preset other than *Unmitigated*) turns it on.
+
+**FLEET POWER & ATTITUDE BREAKDOWN** lists the active fleet (with the count in each shell), each shell's pitch, tilt,
+floor and power share, the **Global Floor Override** (the *flare mitigation tilt* of Settings → Photometry; a preset
+sets it to 0 so each shell's own tilt applies) and the **Tilt Power Cost** in GW against the fleet's peak.
+
+### Reflect Orbital
+
+| Tile | What it counts |
+|---|---|
+| **Beaming Now** | Mirrors beaming at a site at this moment, with the share of the fleet |
+| **Sites Lit** | Sites receiving a beam worldwide, with the estimated power delivered |
+| **Overhead (<6)** | Mirrors brighter than magnitude 6 and more than 20 deg up from where you stand, with the number of glints brighter than magnitude 0 |
+| **Brightest** | The V magnitude of the brightest mirror in your sky, with the number of beams active near you |
+
+The schematic is an **ORBITAL BEAM PROFILE**: a mirror's pass over a site with the minimum elevation (**Min El**),
+the lock window (**Lock**) and the slew rate (**Slew**). Under the 3D view, **Refresh Mirror** picks the mirror
+highest in your sky, **Lobe Map** opens its brightness map, and **Watch Lit Site** stands you near the brightest lit
+site.
+
+**OPERATIONAL PRESETS**:
+
+| Preset | Min beam elevation | Target lock window | Mirror max slew rate | Effect |
+|---|---|---|---|---|
+| Baseline (Default) | 20 deg | 45 s | 0.75 deg/s | The default model |
+| High-Yield Grazing | 10 deg | 90 s | 1.50 deg/s | Longer passes and more lit sites, with beams low over the horizon |
+| Low-Impact Cutoff | 40 deg | 30 s | 0.75 deg/s | Tighter ground spots and less grazing light, with fewer sites lit at once |
+| Slow Sail Slew | 20 deg | 60 s | 0.25 deg/s | Slower retargeting and a lower duty cycle |
+
+**MIRROR & BEAM LEVERS**:
+
+| UI label | `settings.json` key | Default | Range |
+|---|---|---|---|
+| Reflect Orbital Constellation | the constellation's Show switch (Constellations tab) | on | on, off |
+| Volumetric Beam Shafts | the same setting as Settings → Display → **Beam pointing rays** | on | on, off |
+| Min Beam Elevation | `clouds.reflector_min_elev_deg` | 20 deg | 0 to 60 deg |
+| Target Lock Window | `clouds.reflector_lock_window_s` | 45 s | 10 to 300 s |
+| Mirror Max Slew Rate | `clouds.mirror_max_rate_deg_per_sec` | 0.75 deg/s | 0.05 to 3.00 deg/s |
+
+**MIRROR & SITE DETAILS** lists the mirror's geometry (a 55 m sail), the brightest site worldwide with its mirror
+count, the beams and ground spots active near you, the current elevation, slew and lock values, and the reflected
+power worldwide.
+
 ## Settings: the Launches tab
 
 Settings → **Launches** (under SKY, after Constellations) holds every setting for launches and the Sun's Fury, in four
@@ -145,7 +242,7 @@ sections, graphics first. A button at its top opens the Missions window, and the
 | UI label | `settings.json` key | Default | Effect |
 |---|---|---|---|
 | Launches and retirements | `launches.enabled` | on | Every constellation is kept flying by launches; the satellites they replace deorbit and re-enter |
-| Deployment era (2019-2036) | `launches.deployment_era` | on | The constellations are built up by launches up to 2036. Off: the full 2036 roster at every date |
+| Deployment era (2019-2040) | `launches.deployment_era` | on | The constellations are built up by launches up to 2040 (Starlink from 2019, Starmind from 2027 to 2040). Off: the full 2040 roster at every date |
 | Satellite design life | `launches.life_scale` | x1 | x0.5, x1, x2, x4 of each program's design life (5 to 7 years). Shorter means more launches and re-entries. Changing it reshuffles the schedule |
 | After the Sun's Fury | `launches.after_storm` | Stand down | Stand down: no launches from the storm on. Resume: launches return three weeks after it |
 
@@ -169,7 +266,7 @@ breakups**; see [The Sun's Fury](features.md#the-suns-fury) on the features page
 ### The deployment era
 
 With **Deployment era** on, each constellation is filled by launches from its program's start date (Starlink from
-2019) to its size in 2036. Before that a constellation has only the satellites launched so far: the others are not
+2019, Starmind from August 2027 to November 2040) to its size in 2040. Before that <!-- history-ok --> a constellation has only the satellites launched so far: the others are not
 drawn, cannot be selected or broken up, and take no part in the debris cascade. Stations appear on their launch
 dates and are built module by module, launch sites come online on their own dates, and the pads show the towers they
 had at the time. The 2020 benchmark shells are left out of this sky; **In the deployment era** under BENCHMARK SHELLS
@@ -235,6 +332,8 @@ section right after STATUS, open by default:
   breakups' Watch (`kesslerWatchEvent()`).
 - `src/simulations/SatelliteSimReflectorSites.cpp`: the Reflectors tab (`buildReflectorSitesTab()`,
   `reflectorSiteWatch()`).
+- `src/simulations/SatelliteSimMitigationLab.cpp`: the Mitigation Lab tab (`buildMitigationLabTab()`), its presets
+  (`kStarmindPresets`, `kReflectPresets`) and its numbers for the harness (`mitigationLabJson()`).
 - `src/simulations/SatelliteSimLaunches.cpp`: the schedule queries behind the rows (`launchUpcoming()`), the launch
   Watch (`launchWatchKey()`), the retiree Watch (`launchGoToNextReentry()`), the catch (`launchWatchCatch()`), the
   Launches tab's sections (`buildLaunchGraphicsSection()`, `buildLaunchSettingsSection()`), the milestones

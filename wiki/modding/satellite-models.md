@@ -182,6 +182,40 @@ the Sun, prefer `edge_on_continuous` to `edge_on`: `edge_on` takes the smaller o
 swaps sides twice an orbit (the radiator flips 180° in a moment), while `edge_on_continuous` keeps one solution
 and turns smoothly once per orbit, as the ISS's thermal radiators do.
 
+**Yaw steering.** A nadir-pointing bus with a single array hinge has to choose where its +X points. With
+`"secondary": {"axis": [1, 0, 0], "target": "velocity"}` the hinge keeps a fixed angle to the orbit plane and a
+cross-track array reaches only cos(β) of full power, β being the Sun's angle from the orbit plane: 59 to 70% over
+an orbit in a near-polar shell. With `"target": "sun"` the bus turns about nadir so that +X follows the Sun's
+horizontal direction; a hinge along +Y then stays square to the Sun and a `track` joint about it brings the array
+face-on at any β:
+
+```json
+"attitude_groups": [
+  { "name": "bus",
+    "primary":   { "axis": [0, 0, 1], "target": "nadir" },
+    "secondary": { "axis": [1, 0, 0], "target": "sun" } },
+  { "name": "wings", "parent": "bus",
+    "hinge": { "position": [0, 0, -0.5], "axis": [0, 1, 0] },
+    "joint": { "mode": "track", "vector": [0, 0, -1], "target": "sun" } }
+]
+```
+
+This is `qianfan.json`'s tree; `starlink_v1_5.json` and the Starmind models fly the same law. The bus turns
+quickly about nadir near orbit noon when β is small, with no rate limit.
+
+**A tilt joint with its own angle.** A `flare_mitigation_tilt` joint turns by the global *Flare mitigation tilt*
+setting, but never less than its own `angle_deg` and never more than its `limit_deg`:
+
+```json
+{ "name": "array", "parent": "array_track",
+  "hinge": { "position": [0, 0, 0], "axis": [0, 1, 0] },
+  "joint": { "mode": "flare_mitigation_tilt", "angle_deg": 15.0, "limit_deg": 40.0 } }
+```
+
+`angle_deg` is the tilt the design flies when the setting is 0, so the setting can stay at 0 for every other
+design. `limit_deg` is where more tilt would do harm (here, turn the array's back to the Sun). Without either,
+the joint follows the setting exactly.
+
 Satellites whose root group uses the `tumble` law only spin in a RandomShell shell; see
 [Constellations](constellations.md#the-three-distributions). The attitude laws themselves are described on
 [Attitude](../simulation/attitude.md).
@@ -283,10 +317,21 @@ Sources column says otherwise.
 | `mirror` | 0.00 | 0.90 | 0.0005 (Beckmann) | 0.90 0.92 0.95 | Large flat mirror (Reflect Orbital class): sharp solar-disc path |
 | `dielectric_mirror_gen1` | 0.030 | 0.90 | 0.03 (Beckmann) | 0.70 0.72 0.78 | Starlink first-generation nadir mirror film |
 | `dielectric_mirror_gen2` | 0.003 | 0.90 | 0.03 (Beckmann) | 0.70 0.72 0.78 | Second-generation film: a tenth of the diffuse floor |
+| `dielectric_mirror_v3` | 0.003 | 0.90 | 0.10 | 0.70 0.72 0.78 | The nadir face as measured on Starlink V3: the lobe width is fitted to 118 published magnitudes |
 | `truss` | 0.30 | 0.60 | 0.30 | 0.72 0.72 0.74 | Aluminium lattice, coverage 0.3 |
 
 Changing a preset changes every model that uses it, and the benchmark results with them; see
 [Results and known residuals](../accuracy/results.md).
+
+**Which mirror film.** The three `dielectric_mirror_*` presets describe the same kind of surface with different
+evidence behind them. `gen1` and `gen2` are estimates with Gaussian (Beckmann) tails, right for the Starlink V1.5
+and V2 Mini families, whose benchmarks they pass. `v3` is an *effective* value for the whole nadir face of a
+Starship-class bus (film, seams, apertures and uncovered hardware together), with GGX's long tail: at the
+V3 observers' geometries, 30 to 70° off the mirror direction, a Gaussian lobe sends nothing and reads 1.9 mag too
+faint. On a V2 Mini the `v3` preset reads about 0.9 mag too bright, so it is not a replacement for `gen2`. Use
+`v3` for a large flat bus of that generation (the shipped `starlink_v3` and the mitigated Starmind variants do).
+The choice matters: at a small bus pitch the mitigated Starmind reads 2 to 3 mag brighter with `v3` than with
+`gen2`.
 
 ## Stowed for launch
 
@@ -297,6 +342,20 @@ launch are drawn and lit part-unfolded. The model says how, with two component f
 **`deployment`** (model level) gives the timeline. The unfolding progress P runs from 0 (as launched) to 1
 (deployed) over `unfold_s`, starting `unfold_delay_s` after the satellite's release, each satellite's delay
 varied by ±15 %. Without the block (or with `unfold_s` 0) the satellite arrives deployed.
+
+| `deployment` field | Default | Meaning |
+|---|---|---|
+| `unfold_delay_s` | 0 | Seconds from release to the start of the unfolding |
+| `unfold_s` | 0 | Duration of the unfolding; 0 = arrives deployed |
+| `open_book_below_km` | 0 | The height below which a raising satellite holds every joint at rest; 0 = for the whole climb (below) |
+
+**Raising attitude.** A satellite climbing from its launch's parking orbit to its slot flies "open book":
+every joint at its rest angle, the arrays flat with the bus, the low-drag pose. With `open_book_below_km`
+set, it does so only below that height above the Earth's mean radius; once the climb passes it, the joints
+ease from rest to the model's own attitude law over 3 hours. Use it for a design whose on-station attitude
+matters to its brightness: flat to the sky, a large array's back is lit from below the horizon for the
+whole climb. Choose the height where the arrays' drag stops mattering against the climb's thrust. The two
+mitigated Starmind variants set 500. See [Attitude](../simulation/attitude.md#joints-at-rest-the-open-book).
 
 **`stow`** packs a part along an axis (an accordion array or folded radiator) or radially across it (a sail unfurling
 along diagonal booms):
@@ -437,7 +496,9 @@ For real shapes, start from a shipped model of a similar layout:
 | Model | Why it is a good starting point |
 |---|---|
 | `starlink_v1_5.json` | A flat bus with one Sun-tracking wing |
+| `qianfan.json` | The smallest yaw-steered satellite: a flat bus and one array that faces the Sun at any orbit |
 | `starlink_v2_mini.json` | Two wings with tracking limits, mirror film, dark paint, stowed arrays |
+| `starlink_v3.json` | A model with published dimensions and a nadir face calibrated against a benchmark |
 | `spacex_ai_sat.json` | Starmind: a folding bus, stowed radiators and wing strips |
 | `hubble.json` | A tube with arrays |
 | `iss.json` | A four-group tree with parallel gimbals (pivots), translucent arrays, an open truss, continuous edge-on radiators, docking ports |
@@ -461,8 +522,28 @@ silently drops the change. Each generated file says so in its `note`.
 | `tools/make_geo_models.py` | `geo_comsat_large`, `geo_comsat_medium`, `geo_weather`, `geo_spinner` |
 | `tools/make_debris_models.py` | `debris_{panel,radiator,chunk}_{s,m,l}` |
 | `tools/make_reflector_model.py` | `reflect_orbital` (55 × 55 m quad-sail on crossed telescoping booms, 2819.3 m² film; knobs `--side`, `--cant-deg`, `--outer-sag`, `--boom-sag`, `--gap`) |
-| `tools/make_starmind_mitigated.py` | `spacex_ai_sat_mitigated_sso`, `spacex_ai_sat_mitigated_30` (brightness-mitigated variants derived from `spacex_ai_sat`: the bus rebuilt as single-sided panels whose nadir face is dielectric film, a dark backsheet, and the array's Sun-tracking floor, 20° SSO / 45° 30°); `--check` fails when the files differ from what the script writes |
+| `tools/make_starmind_mitigated.py` | `spacex_ai_sat_mitigated_sso`, `spacex_ai_sat_mitigated_30` (brightness-mitigated variants derived from `spacex_ai_sat`; below); `--check` fails when the files differ from what the script writes |
 | `tools/make_demo_models.py` | `demo_{mirror,mirror_down,radiator,two_lobe,sphere_matte,sphere_mirror,box_wings}` (the Demonstrators roster set) |
+
+**Mitigated Starminds.** `tools/make_starmind_mitigated.py` copies `spacex_ai_sat.json` (which stays the source of
+geometry, stowage and unfolding: re-run the script after editing it) and applies Starlink's published brightness
+measures to it. SpaceX has announced no mitigation for this satellite, so every value is the script's choice and
+each `sources` entry says so. One constant per measure:
+
+| Constant | Value | What it writes |
+|---|---|---|
+| `NADIR_FILM` | `dielectric_mirror_v3` | each bus half rebuilt as single-sided panels: the film as the nadir face, `black_paint` on the others; `array_backsheet_dark` on the array backs |
+| `FLOOR_DEG` | 20 (sun-synchronous), 45 (30° shells) | the lowest elevation of the cell face above the satellite's horizontal: the `track` joint's `limit_deg` is 90 − floor − pitch (58 and 33) |
+| `BUS_PITCH_DEG` | 12 | the bus's primary axis `(sin 12°, 0, cos 12°)` on nadir: the film leans away from the Sun's side |
+| `TILT_DEG` | 15 | `angle_deg` of the array's `flare_mitigation_tilt` joint |
+| `TILT_LIMIT_DEG` | 40 (sun-synchronous), 15 (30° shells) | that joint's `limit_deg`: 90 − floor − the highest shell's limb dip |
+| `OPEN_BOOK_BELOW_KM` | 500 | `deployment.open_book_below_km` |
+
+The pitch and the tilt are also live settings: the program turns these two models to the settings' values each
+frame, whatever the files say, and the files' values are the settings' defaults. Keep `BUS_PITCH_DEG` and
+`TILT_DEG` equal to those defaults, because SatModelTool reads the files and the program flies the settings. What
+each measure does to the brightness, with the numbers, is on
+[Attitude](../simulation/attitude.md#the-mitigated-starminds-attitude).
 
 **Stations.** Every wing turns about its own long axis (a child group with a pivot per wing) and is attached to its
 module by a render-only yoke or mast. Photometric hulls are split into one profile per meridian segment, so each
@@ -531,6 +612,9 @@ lobe. `demo_box_wings` in the `demo` roster set is its teaching model.
 | "parent ... must name an EARLIER group" | A child is listed before its parent, or the parent's name is misspelled |
 | A wing turns the wrong way or through the bus | `joint.vector` is not perpendicular to the hinge axis, or the hinge axis is wrong, or `limit_deg` is too large |
 | A radiator flips over twice an orbit | Its joint is `edge_on`; use `edge_on_continuous` |
+| A one-axis array never faces the Sun squarely | The bus is yawed along the velocity; point its secondary axis at the Sun (yaw steering) |
+| The *Flare mitigation tilt* setting does nothing on a model | Its tilt joint's `angle_deg` is above the setting, or its `limit_deg` is below it |
+| A raising satellite is bright all the way up | It flies open book for the whole climb; set `deployment.open_book_below_km` |
 | A part is where you expected only at rest | Its `position` is from its own group's origin; a child's origin is its hinge |
 | A profile is dark or inside-out | Its points run top to bottom, or along the inside; list them bottom to top along the outside |
 | A profile shadows parts beside its waist | Its shadow is the frustum through its end radii: split a domed shape into one profile per segment |

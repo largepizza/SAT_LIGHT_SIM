@@ -127,7 +127,7 @@ groups, and the converted form is written to `satellite_types_resolved.json` in 
 | `NadirPointing` | Toward the Earth's centre | Antenna face (Starlink) |
 | `AntiNadir` | Away from the Earth's centre | Radiators facing space |
 | `SunTracking` | Toward the Sun | Solar arrays |
-| `SunTrackingTilted` | Toward the Sun, tilted toward the zenith by the *Flare mitigate tilt* setting | Arrays steered to keep their glint off the ground |
+| `SunTrackingTilted` | Toward the Sun, tilted toward the zenith by the *Flare mitigation tilt* setting | Arrays steered to keep their glint off the ground |
 | `SunPerp` | Along the Sun × nadir direction: always edge-on to the Sun | Radiators that never see the Sun; visible through `diffuse` |
 | `FlatMirror45` | Halfway between the Sun and nadir: reflects sunlight straight down | A mirror lighting the ground below it |
 | `TargetedReflector` | Reflects sunlight onto the satellite's chosen ground site | Orbital mirrors; sites come from [`reflector_targets.json`](reflector-targets.md) |
@@ -166,15 +166,16 @@ used by model files, which add parent-child trees; see
 | `joint.axis` | `[x, y, z]` | `[1, 0, 0]` | The rotation axis, in the group's body frame |
 | `joint.vector` | `[x, y, z]` | `[0, 0, 1]` | The body vector that `track` and `edge_on` aim. Must not be parallel to the axis |
 | `joint.target` | target | `sun` | What `track` and `edge_on` aim at |
-| `joint.limit_deg` | number | 180 | Rotation limit for `track` and `edge_on`, either side of the rest angle. With `limit_ref` `limb` it is added to the limb dip and may be negative (down to −90) |
+| `joint.limit_deg` | number | 180 | Rotation limit for `track` and `edge_on`, either side of the rest angle. With `limit_ref` `limb` it is added to the limb dip and may be negative (down to −90). For `flare_mitigation_tilt`: the most the joint tilts, whatever the setting |
 | `joint.limit_ref` | `rest` or `limb` | `rest` | `limb`: the limit is `limit_deg` plus the dip of the Earth's limb below the satellite's horizontal, \( \arccos(R_\oplus / r) \), at the satellite's own radius (23.2° at 560 km, 29.6° at 960 km) |
-| `joint.angle_deg` | number | 0 | The rotation for `fixed` |
+| `joint.angle_deg` | number | 0 | The rotation for `fixed`. For `flare_mitigation_tilt`: the tilt the design flies by itself, with the setting at 0 |
 
 Joint modes: `none`; `track` (turn so `vector` points as close as possible at `target`, like a solar-array
 gimbal); `edge_on` (turn so `vector` is perpendicular to `target`, the smaller of the two solutions);
 `edge_on_continuous` (edge-on on one fixed solution, so the joint turns smoothly once per orbit instead of swapping
 solutions twice an orbit: a thermal radiator); `fixed` (a constant `angle_deg`); `flare_mitigation_tilt` (the
-angle of the global *Flare mitigate tilt* setting).
+angle of the global *Flare mitigation tilt* setting, never less than the joint's `angle_deg` and never more than
+its `limit_deg`).
 
 `limit_ref` `limb` exists for arrays that must stay edge-on to the Earth's limb at every altitude. On a
 nadir-locked parent whose tracked vector points at the zenith at rest, `limit_deg` 0 with `limit_ref` `limb` lets
@@ -238,6 +239,7 @@ entry carries a whole filed table of shells, and a `List` entry a set of named s
 | `cluster_spacing_km` | number > 0 | 1 | `line`: along-track distance between neighbouring members |
 | `cluster_radius_km` | number > 0 | 0.2 | `ring`: the formation's size ρ, its along-track semi-axis (the radial amplitude is ρ/2) |
 | `cluster_relative_orbit` | `circular`, `projected_circular`, `in_plane` | `circular` | `ring`: the shape of the relative orbit (see [Formation clusters](#formation-clusters)). An unknown value logs a line and uses `circular` |
+| `walker_phasing` | number ≥ 0 | none (random phases) | Shells: the Walker phasing factor F; each plane of a shell starts F / `planes_per_shell` of a cluster gap ahead of the plane before it (see [Shells](#shells)) |
 | `cluster_alt_jitter_km` | number ≥ 0 | 0 | Shells: each cluster's altitude is offset by up to ±this |
 | `cluster_phase_jitter` | number ≥ 0 | 0 | Shells: each cluster's position along the orbit is offset by up to ±this fraction of the gap between clusters |
 | `cluster_raan_jitter_deg` | number ≥ 0 | 0 | Shells: each cluster's node is offset by up to ±this |
@@ -319,6 +321,19 @@ which clumps. Without a spread, every shell of a group shares the same two plane
 kilometres apart, flying clusters hundreds of metres to kilometres across, pass through each other; see
 [Orbits](../simulation/orbits.md#node-spread). Walker groups ignore the spread.
 
+**Walker phasing.** Without `walker_phasing`, every plane of an entry starts at its own random phase, so the
+planes of a shell bear no relation to each other. With `walker_phasing` F (the F of a Walker T/P/F pattern), only a
+shell's first plane keeps a random start; plane \( p \) of the shell's \( P \) planes starts
+
+\[
+\Delta u_p = p\,\frac{F}{P}\,\frac{2\pi}{K}
+\]
+
+ahead of it, with \( K \) the number of clusters in a plane (the number of satellites, without clusters). The
+shell then flies as one regular lattice: with F = 1 the pattern of each plane is shifted by 1/P of the gap between
+clusters from its neighbour's, and comes round to exactly one gap after all P planes. Shells at different altitudes
+keep unrelated starts, since they slip past each other anyway. Both shipped Starmind entries set F = 1.
+
 The derived values the rest of the program needs are filled in from the table: the total satellite count, and an
 `alt_km` equal to the satellite-weighted mean altitude (where the 3D model view places the satellite). An entry
 whose groups hold no satellites is skipped, with a line in `satlight_log.txt`.
@@ -389,7 +404,8 @@ the last cluster is short.
       ρ/2).
     - `in_plane`: a 2:1 ellipse in the orbit plane, ρ along the track and ρ/2 up and down.
 
-The clusters of a Walker or Shells plane start from a random phase; those of a Disk ring start at phase 0.
+The clusters of a Walker or Shells plane start from a random phase (a Shells entry with `walker_phasing` phases
+its planes against each other instead); those of a Disk ring start at phase 0.
 
 **Scatter.** In a Shells entry, the four `cluster_*_jitter` fields offset each cluster (each satellite, without
 clusters) by a different amount within ± the given value, so a constellation of millions does not draw perfect
@@ -414,7 +430,10 @@ Satellites in the roster are positions, kept filled by launches: each program in
 entries whose `name` contains one of its `match` strings (see [the launch catalogue](index.md#the-launch-catalogue-launchesjson)
 and [Launches](../simulation/launches.md)). Renaming an entry can therefore take it out of a program, and a new
 entry is launched only if a program matches it. With the deployment era on, an entry a program matches is filled
-over the years by its launches, and a satellite whose slot has not been filled yet is not in the sky.
+over the years by its launches, and a satellite whose slot has not been filled yet is not in the sky. How fast it
+fills is not set in this file: the program's `deployment` block in `launches.json` gives the build-up's `start`
+and `complete` dates and, optionally, a `midpoint` (0 to 1 of that span) that centres the S-curve. A late centre
+is a slow start. Starmind's block runs from 2027-08-01 to 2040-11-25 with `midpoint` 0.6. <!-- history-ok -->
 
 ### Determinism
 
@@ -440,13 +459,26 @@ band's angle off the terminator.
 
 A constellation entry with `"type_mitigated"` switches its satellites to that `satellite_types` entry when **Settings
 → Constellations → Orbital data centers → Brightness mitigation (speculative)** (`photometry.brightness_mitigation`
-in `settings.json`) is enabled. Both shipped Starmind entries name mitigated variants: a black bus whose nadir face is
-gen-2 dielectric mirror film, a dark array backsheet, and arrays that track the Sun down to a **floor**. An array
-stops turning once its cell face would point less than the floor above the satellite's horizontal: 20° for the
-sun-synchronous variant (`limit_deg` 70), 45° for the 30° variant (`limit_deg` 45). Above the floor the cells
-cannot face the ground, and the back of the array never faces the Sun. The cost is array power: about 92% (SSO)
-and 84% (30°) of plain Sun tracking, averaged over the orbit. [Orbits](../simulation/orbits.md) gives the measured
-effect on the night sky.
+in `settings.json`, off by default) is enabled. The orbits do not change; only the type flown does. Both shipped
+Starmind entries name mitigated variants, one per orbit family because the attitude differs:
+
+- **Surfaces.** A black bus whose nadir face is dielectric mirror film (the `dielectric_mirror_v3` preset) and a
+  dark array backsheet.
+- **A pitched bus.** The bus flies pitched 12° about its Y axis, the film leaning away from the Sun's side, so the
+  film is sunlit only while the Sun is more than 12° below the satellite's horizontal.
+- **An array floor.** The arrays track the Sun down to a floor: an array stops turning once its cell face would
+  point less than the floor above the satellite's horizontal, 20° for the sun-synchronous variant and 45° for the
+  30° variant (`limit_deg` 58 and 33, measured from the pitched bus's zenith). The cells then cannot face the
+  ground, and the back of the array never faces the Sun. The cost is array power: about 92% (sun-synchronous) and
+  84% (30°) of plain Sun tracking, averaged over the orbit.
+- **An array tilt.** The cells turn a further 15° from the Sun (a `flare_mitigation_tilt` joint with `angle_deg`
+  15), limited to 40° on the sun-synchronous variant and 15° on the 30° variant. It costs 3.4% of the power while
+  the array tracks.
+
+The pitch and the tilt are live settings with separate values for the two entries; the model files carry the
+defaults. [Attitude](../simulation/attitude.md#the-mitigated-starminds-attitude) explains each measure and gives the
+predicted magnitudes: a median V of 6.9 to 7.5 against 3.3 to 4.6 as filed. The models are generated; see
+[Satellite models](satellite-models.md#generated-models).
 
 ## Worked examples
 
@@ -493,9 +525,9 @@ from 600 to 625 km, two planes per shell (18:00 dusk and 06:00 dawn nodes), 500 
 
 ### A filed shell table in formation
 
-A sun-synchronous X-ring and a set of Walker shells, flown in ring formations of ten satellites 350 m in radius
-(neighbours 216 m apart), with a little scatter. The two groups are the first group of each of the two shipped
-Starmind entries, combined here into one entry:
+A sun-synchronous X-ring and a set of Walker shells, flown in ring formations of ten satellites 1.5 km in radius
+(3 km across, neighbours 927 m apart), phased as a lattice with a little scatter. The two groups are the first
+group of each of the two shipped Starmind entries, combined here into one entry with the shipped formation values:
 
 ```json
 {
@@ -504,12 +536,13 @@ Starmind entries, combined here into one entry:
   "distribution": "Shells",
   "cluster_size": 10,
   "cluster_shape": "ring",
-  "cluster_radius_km": 0.35,
+  "cluster_radius_km": 1.5,
   "cluster_relative_orbit": "circular",
-  "cluster_alt_jitter_km": 0.25,
-  "cluster_phase_jitter": 0.05,
-  "cluster_raan_jitter_deg": 0.15,
-  "cluster_incl_jitter_deg": 0.03,
+  "walker_phasing": 1,
+  "cluster_alt_jitter_km": 0.05,
+  "cluster_phase_jitter": 0.01,
+  "cluster_raan_jitter_deg": 0.03,
+  "cluster_incl_jitter_deg": 0.006,
   "raan_spread_deg": 10.0,
   "groups": [
     { "alt_min_km": 565.0, "alt_max_km": 585.0, "sun_synchronous": true,
@@ -525,7 +558,9 @@ satellites (418 rings), the planes' nodes spread over ±10°. The second is ten 
 inclination rising from 26° in the lowest shell to 32° in the highest; `raan_spread_deg` does not touch them.
 Together: 83 600 + 84 000 = 167 600 satellites. `per_plane` counts satellites, not clusters (a plane of `n`
 satellites flies `ceil(n / cluster_size)` clusters); keep `per_plane` a multiple of `cluster_size` so that no cluster
-is short.
+is short. The scatter is small on purpose: 0.05 km of altitude, a hundredth of the gap between rings along the
+orbit, 0.03° of node and 0.006° of inclination break up exact repetition without disturbing the lattice that
+`walker_phasing` sets up.
 
 ### A debris cloud
 
@@ -597,8 +632,9 @@ cannot be parsed is ignored; `satlight_log.txt` records how many entries were ap
 
 `data/constellations.json` carries 30 types (including two brightness-mitigated Starmind variants), all geometry
 models, flown by 30 entries: about 1.39 million satellites, every entry enabled. The largest are SpaceX's Starmind
-orbital data centres: two `Shells` entries scaled from SpaceX's filing with the FCC to the 1 000 000 cap, 996 340
-satellites in rings of ten (the sun-synchronous X-ring 499 840, the 30° shells 496 500); see
+orbital data centres: two `Shells` entries scaled from SpaceX's filing with the FCC to the 1 000 000 cap, 996 780
+satellites in rings of ten on a 1.5 km relative orbit (the sun-synchronous X-ring 500 280, the 30° shells
+496 500); see
 [Orbits](../simulation/orbits.md#the-starmind-roster) for how the table was derived. The roster also holds the
 broadband constellations (Starlink, OneWeb, Amazon Leo, Guowang, Qianfan), nine stations and a depot group,
 Reflect Orbital (5000 mirrors in a sun-synchronous X-ring), a 300 000-object debris field, Hubble, the two 2020

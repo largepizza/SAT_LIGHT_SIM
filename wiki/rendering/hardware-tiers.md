@@ -60,7 +60,7 @@ A different renderer, not a cut-down one:
   lights or city light sprites (the sprites take their eye height from the depth pass).
 - **Events and simulations**: Potato draws all event point sources every frame (rockets, re-entry fireballs, meteor
   heads, comet heads, Moon-base glints, supernova), comets with their tails, conjunctions, occultations, launches,
-  re-entries, Starmind, and the full Kessler cascade ("The Sun's Fury", July 2037 solar storm). It skips rocket
+  re-entries, Starmind, and the full Kessler cascade ("The Sun's Fury", the May 2041 solar storm). It skips rocket
   plumes, wildfire smoke (`wildfireSmokeDrawn()` false; fire fronts, flames, embers, and light still draw), meteor
   streaks, and eclipses (neither the Moon over the Sun nor Earth's shadow on the Moon).
 - **Clouds**: one flat drifting shell at 3 km with terminator lighting, read from the same weather cube the
@@ -140,9 +140,12 @@ Planetarium and Potato expose only views they can draw:
   tooltip: Rainbow, Beam-lit Snow, and Typhoon bookmarks (volumetric clouds); Solar Storm bookmark, ordinary
   geomagnetic storm Watches, and "Watch the aurora" (aurora); twilight-launch Watch (plumes); and on Potato, solar
   and lunar eclipse Watches and bookmarks (no Moon over Sun or Earth shadow on Moon).
-- **The Sun's Fury** (July 2037 solar storm and Kessler cascade) runs identically on every preset—same prebake,
+- **The Sun's Fury** (the May 2041 solar storm and Kessler cascade) runs identically on every preset—same prebake,
   collisions, debris, and re-entries, with zero reset on preset switches—and its Watch and "The Sun's Fury"
   bookmark stay enabled on every tier.
+- **Photo mode's scene render and Live View** draw the landscape, clouds and sky through the full sky shader's
+  sensor variant, which the two light tiers do not have: `photoSceneBegin()` refuses with that reason and Live
+  View stays off ([Photo mode](photo-mode.md)).
 
 ## Presets
 
@@ -344,11 +347,21 @@ plain stretch below 100%.
 
 ### VRAM
 
-Video memory is the one limit not checked. The shipped textures need roughly 500 MB of GPU memory before
-mipmaps (8K day, night, cloud and Milky Way maps, plus the 14999 × 7500 DEM at about 112 MB on its own). Nothing
-streams or downsamples them, against 2 GB on the reference machine. The per-satellite buffers are sized to the
-loaded roster, about 100 bytes per satellite: on the order of 130 MB for the default roster of about
+Video memory is the one limit not checked at startup. The shipped textures need roughly 500 MB of GPU memory
+before mipmaps (8K day, night, cloud and Milky Way maps, plus the 14999 × 7500 DEM at about 112 MB on its own).
+Nothing streams or downsamples them, against 2 GB on the reference machine. The per-satellite buffers are sized to
+the loaded roster, about 100 bytes per satellite: on the order of 130 MB for the default roster of about
 1.4 million satellites.
+
+What the app can use is the operating system's **budget** for the process, not the card's size, and the budget
+shrinks as other applications take memory: an 8 GB RTX 3070 Ti offers about 7.4 GB with the machine idle and
+3.7 to 3.9 GB beside a video editor, a browser and a game launcher. An image created at the budget is placed in
+system memory, and every pass that reads it slows several-fold. Three things keep that from sticking: the
+frame-size targets are rebuilt once usage is clear of the budget, the driver pages allocations back by priority
+where the device supports pageable video memory, and photo mode (the largest optional consumer, about 790 MB of
+exposure layers plus a 256 MB sensor target for a 4096 × 4096 window) allocates on use, frees when its window
+closes, and marks its images low priority. The mechanisms and the `vram` readout are in
+[GPU conventions](../development/gpu-conventions.md#video-memory-budget).
 
 ## Where in the code
 

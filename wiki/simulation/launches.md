@@ -3,8 +3,8 @@
 The constellations are not static: every orbital plane is refreshed by launches, its new satellites climb
 from a low parking orbit to their slots, and the satellites they replace are lowered and re-enter. This page
 covers the schedule (programs, planes, batches, pads), the orbit-raising law, how a train leaves its rocket
-and unfolds, payload stacks and fairings, the deployment era that builds the constellations up before 2036,
-and how all of it is stored. The rocket's own flight (ascent, staging, booster recovery, upper-stage deorbit,
+and unfolds, payload stacks and fairings, the deployment era that builds the constellations up from the late
+2010s to 2040, and how all of it is stored. The rocket's own flight (ascent, staging, booster recovery, upper-stage deorbit,
 Starship's return) is on [Rockets](rockets.md); crewed and cargo flights to stations are on
 [Crew and cargo flights](crew-flights.md); plumes, flames and pads are drawn as described on
 [Launch visuals](../rendering/launch-visuals.md).
@@ -227,9 +227,27 @@ module can carry `"since"` (absent before that date). The fields are documented 
 
 The photometry follows the unfolding: each lobe's area is scaled by the share of its stowed parts,
 \( A' = A\,(1 - k\,(1 - \text{smoothstep}(p_0, p_1, P))) \), identically on the GPU and in the CPU evaluator.
-`"fold"` is mesh-only. Once unfolded, a raising member flies **open book**: every joint at its rest angle,
-the arrays flat with the bus and edge-on to the flow. That is the low-drag configuration that makes fresh
-trains bright. At arrival the slot's operating attitude takes over.
+`"fold"` is mesh-only.
+
+### The raising attitude: open book
+
+Once unfolded, a raising member flies **open book**: every joint at its rest angle, the arrays flat with the
+bus and edge-on to the flow. That is the low-drag configuration that makes fresh trains bright. By default a
+member keeps it for its whole climb, and at arrival the slot's operating attitude takes over.
+
+A model can limit the open book to the heights where its drag saving matters, with
+`"open_book_below_km"` in its `deployment` block (`SatModel::openBookBelowM`). Such a member flies open book
+only below that height. When its climb passes it (never before the unfolding has ended), its joints ease from
+rest to the model's on-station attitude law over 3 h (`kOpenBookEaseS`), as a smoothstep of the progress, and it
+flies the rest of the climb as it will on station. Three hours is long enough that a joint never turns faster
+than its own Sun tracking does (about 0.063 deg/s): for a joint limit of 70 deg, any ease longer than about
+1.9 h satisfies that.
+
+Only the two brightness-mitigated Starmind models set the key, at 500 km: below it the drag of Sun-tracking
+arrays is more than about 5% of the climb's thrust. Above it the mitigation that defines those models (see
+[Orbits](orbits.md#the-starmind-roster)) applies to the raising train as well, instead of an open-book array
+whose backsheet is lit from below the horizon in full darkness. Harness `launch select kind=train easing=1`
+selects a member in its ease, and `state` reports `selection.photometry.rest_ease` and `rest_ease_t0`.
 
 ## Payload stacks and fairings
 
@@ -263,13 +281,18 @@ version (`rocket_<vehicle>_upper_bare.json`).
 
 ## The deployment era
 
-With **Deployment era (2019-2036)** on (default), the constellations are built up over the late 2010s to
-2036 instead of standing complete at every date.
+With **Deployment era (2019-2040)** on (default), the constellations are built up over the late 2010s to
+2040 instead of standing complete at every date. Starmind's build-out follows the schedule of its FCC grant
+([Orbits](orbits.md#the-starmind-roster)): first launch in August 2027, complete on 2040-11-25, two weeks <!-- history-ok -->
+before the simulator's default start date ([Time and reference frames](time-and-frames.md#sim-time)).
 
 - **First fills.** A program's `deployment` block (one or more, each optionally narrowed by `match`) gives
   `start`, `complete` and `present_2026`, the number up at `deployment_reference`. Its satellites arrive along
   a logistic S-curve of steepness `steepness` (default 8), normalised to 0 at `start` and 1 at `complete`,
-  whose midpoint is solved so the curve passes through the reference count (`launch::SCurve`). Each plane's
+  whose midpoint is solved so the curve passes through the reference count (`launch::SCurve`). A block with
+  nothing up at the reference has nothing to solve from: its curve is centred at half the span, or at
+  `midpoint` (0 to 1 of the span) when the block gives one. A late centre is a slow start: Starmind uses 0.6,
+  which flies about 300 launches in the last five months of 2027, 900 in 2028 and 1700 in 2029. Each plane's <!-- history-ok -->
   batches get **first-fill** launches in a fill order: shells one after another (by altitude within each
   constellation, overlapping by `shell_stagger`), within a shell batch 0 of every plane, then batch 1, and so
   on. Batch \( j \) of the order arrives when the cumulative share reaches its midpoint.
@@ -293,9 +316,11 @@ The Missions window's Ongoing tab opens with BUILD-OUT: per cohort, satellites d
 launches a day (the first-fill rate from the curve's slope plus the refreshes of planes past their first
 life); see [Missions](../using/missions.md). The ambience counts only the satellites present.
 
-Over the scenario the build-up peaks around 2032 at roughly 80 to 100 launches a day, almost all Starship
-launches of Starmind; at the 2036 roster (996 780 satellites in 99 678 clusters of 10) the Starmind refreshes
-alone are about 45 Starship launches a day.
+Over the era all programs together fly about 180 000 launches up to the default start date, almost 170 000 of
+them Starship launches of Starmind. Starmind's rate peaks in the mid-2030s at about 21 000 launches a year
+(58 a day); the busiest single day sees 74 launches. At the default start date, with the roster whole
+(996 780 Starmind satellites in 99 678 clusters of 10), the Starmind refreshes alone are about 44 Starship
+launches a day from 42 Starship pads.
 
 Off, every roster satellite is present at every date and only the refresh lattice flies.
 
@@ -336,8 +361,10 @@ per batch and kind. Each holds the member's **osculating** Kepler elements at th
 it on as a Kepler orbit until the next rewrite. A batch's records are rewritten together every 20 s of sim
 time, every 2 s while its train is leaving the stage (and 10 min after) or when a member has a phasing
 residual, and whenever one of its retirees' re-entries passes. At most 1200 records are written a frame,
-round-robin. Two flag bits ride in the record's type word: bit 25 (joints at rest: the open-book pose) and
-bit 26 (still unfolding; the progress rate and phase sit in the tumble words).
+round-robin. Three flag bits ride in the record's type word: bit 25 (joints at rest: the open-book pose),
+bit 26 (still unfolding) and bit 27 (easing out of the open book). An unfolding or easing record keeps its
+progress rate and phase in the tumble words; the two never overlap, since the ease starts after the unfolding
+ends.
 
 A member's path is not a Kepler orbit (the climb's ramp, the ease from free flight into its slot's path, up to
 about 0.05 m/s² of effective thrust), so a record drifts off it between rewrites, and under time warp the write
@@ -364,7 +391,7 @@ Far points keep the round-robin's record error: a kilometre at 300 km is a coupl
 | UI label | `settings.json` key | Default |
 |---|---|---|
 | Launches and retirements | `launches.enabled` | on |
-| Deployment era (2019-2036) | `launches.deployment_era` | on |
+| Deployment era (2019-2040) | `launches.deployment_era` | on |
 | Satellite design life | `launches.life_scale` | ×1 (choices ×0.5, ×1, ×2, ×4) |
 | After the Sun's Fury | `launches.after_storm` | Stand down (0); Resume (1) |
 | In the deployment era (benchmark shells) | `launches.era_benchmark_shells` | off |
@@ -434,9 +461,23 @@ priority cut are not finished, which keeps the Twilight Starship bookmark near 1
 exhaust (above roughly 40-60 km and older than roughly 75-180 s) hands over continuously from 3D Gaussians to a
 2.5D curved-Earth dispersed plume shell (`SatelliteSimPlumeShell.cpp`, `shaders/plume_shell.comp`,
 `launches.plume_shell`, off on Planetarium and Potato): un-decimated parcel ribbons splat into two 128×128
-eye-tangent maps (35-115 km mesospheric sheets and 92-240 km vacuum bells) and are ray-integrated with exact erf
-vertical shares, costing 0.32-0.81 ms GPU and 1.7-2.3 ms CPU while dropping total frame GPU time by 0.7-6.0 ms on
-heavy trail views. Young plumes, jellyfish streaks and staging bricks remain 3D.
+eye-tangent maps (band 0, the 35-115 km mesospheric sheets, and band 1, the 92-240 km vacuum bells) and are
+ray-integrated in `plume_shell.comp`. Young plumes, jellyfish streaks and staging bricks remain 3D.
+
+The shell pass marches each ray segment through a band in a **fixed number of steps** (24 in band 0, 14 in
+band 1) on a grid that is uniform along the segment and does not move with the ray's Earth-tangent point. A
+sheet is thin (2 to 4 km) against a step (up to about 150 km on a grazing ray), so the step never samples the
+sheet at a point. It reads the shell map at its two ends and takes the map as linear between them; the height
+above the sheet's middle is then linear along the step too, the step's share of the Gaussian sheet is a
+difference of two error functions, and the share's centroid along the step is closed form. Optical depth, the
+Earth's shadow, the Sun's transmittance and the 3D structure are all taken at that centroid. In band 1 a step
+that holds any optical depth is integrated in 4 such pieces (`kBand1Sub`), which keeps shading smooth when the
+eye is inside the band. A fixed step count matters as much as the integration: a count rounded from the segment's
+length changes along contours of the tangent distance and draws them, and a map read at the step's midpoint sits
+up to half a step from where the ray crosses the sheet and jumps by a whole step when a step boundary passes
+the sheet's height, drawing regular horizontal bands in grazing views. The pass costs 1.6 to 2.4 ms of GPU time
+at 1920×1009 on an RTX 3070 Ti in grazing views from 90 to 130 km altitude, and the map build 1.7 to 2.3 ms of
+CPU; the aged trails it takes out of the 3D Gaussian list cost 1 to 7 ms of GPU time on heavy trail views.
 
 ## Where in the code
 
@@ -446,7 +487,7 @@ heavy trail views. Young plumes, jellyfish streaks and staging bricks remain 3D.
 | `src/simulations/Launches.h/.cpp` | the catalogue loader, `SCurve`, `rampPhase()`, `cwState()` / `cwFree()`, rocket tracks, exhaust parcels |
 | `src/simulations/SatelliteSimLaunches.cpp` | `buildPlanes()`, `candidate()`, `nextCrossing()`, `rivalBucket()`, `buildBatch()`, `memberState()`, `memberRecord()`, `memberUnfold()`, `stackSlot()`, `ensureFairing()`, `launchUpdate()`, `rosterLifeEnsure()`, `deployRows()`, `buildLaunchSettingsSection()` |
 | `src/simulations/SatelliteSimPlumeShell.cpp` | `plumeShellBegin()`, `plumeShellBuild()` (2.5D high-altitude plume shell maps) |
-| `src/simulations/SatModel.cpp` | `stow`, `fold`, `since`, `deployment`, `docking_ports` |
-| `shaders/sat_orbit.comp` | launch records, born / gone seconds, open-book and unfolding flags |
+| `src/simulations/SatModel.cpp` | `stow`, `fold`, `since`, `deployment` (`open_book_below_km`), `docking_ports` |
+| `shaders/sat_orbit.comp` | launch records, born / gone seconds, open-book, unfolding and ease flags (`gJointsLaw`) |
 | `shaders/plume_shell.comp` | curved-ray integration of aged mesospheric and vacuum plume shells |
 | `tools/make_rocket_models.py` | stacks, dispensers and fairing fit checks |

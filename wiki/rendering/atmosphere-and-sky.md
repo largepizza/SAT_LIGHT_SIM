@@ -59,15 +59,26 @@ the cloud is. The cloud pipeline itself is on [The cloud march](clouds/march.md)
 [Temporal resolve and the far layer](clouds/temporal.md).
 
 **Upsampling.** A bilinear tap at the pixel's UV. The clouds' temporal resolve already anti-aliases their
-silhouettes, so nothing is blurred. Where a **surface** edge crosses the half-res grid (the log depth range
-over the 2×2 texels exceeds 0.1), the colour is re-averaged joint-bilaterally:
+silhouettes, so nothing is blurred. Where a **surface** edge crosses the half-res grid, the colour is re-averaged
+joint-bilaterally over the 5 × 5 scene-depth texels around the pixel, each read at its own centre:
 
 \[
-w_k = b_k \, \exp\!\left(-6\,\left|\ln d_k - \ln t_\text{surface}\right|\right)
+w_k = \exp\!\left(-0.9\,|\Delta_k|^2\right)\,\exp\!\left(-s\,\left|\ln d_k - \ln t_\text{surface}\right|\right)
 \]
 
-with \(b_k\) the bilinear weight and \(d_k\) the half-res scene depth of texel k. A ridge against cloud then
-keeps the full-resolution silhouette instead of half-res stair-steps.
+with \(\Delta_k\) the texel's offset from the pixel in depth texels, \(d_k\) its half-res scene depth and \(s\) the
+depth sharpness. A ridge against cloud then keeps the full-resolution silhouette instead of half-res stair-steps.
+The filter engages when the log depth range over the 2 × 2 texels, or the pixel's own surface beyond all four,
+exceeds a threshold. The second test matters because the depth passes count a near miss of a crest as a hit: the
+half-res depth stands about a texel proud of the true silhouette, and the sky pixels just above a ridge would show
+clear sky through the cloud behind it.
+
+A sky texel's depth is the ray's exit from the 20 km cloud shell (the value the clouds' resolve uses), not the
+"no surface" sentinel, whose logarithm is 69: against a horizon 50 to 150 km away the sentinel locks the clouds to
+depth-texel blocks along the skyline. The filter also relaxes with the distance of the nearest of the four texels,
+from 25 to 90 km: the threshold goes from 0.15 to 0.85, \(s\) from 6 to 2.2, and the result is blended up to
+half-way back to the bilinear tap. A mountain 5 km away keeps its sharp edge; rain and haze along a city-lit horizon
+stay smooth.
 
 **Far cloud layer.** Above `far_layer_from_km` (600 km) of eye altitude, when the share reaches
 `far_layer_min_blend` (0.004), `cloud_v2_far.comp` runs and `sat_sky.frag` composites `cloudFarImg` with a
@@ -92,7 +103,9 @@ cloudB.rgb *= mix(1.0, T_far, farBlend);
   split's column transmittance equals the samples' light-weighted mean transmittance. The sky pass averages the
   four gathered texels' distances weighted by bilinear share × opacity (ignoring texels with no real distance,
   and taking the far sphere's distance for a far-layer share).
-- `tCloudFrontM` is the nearest real cloud, for the city glow split.
+- `tCloudFrontM` is the nearest real cloud among the four texels. The city glow's split uses the air split
+  `tAirFrontM` and falls back to `tCloudFrontM` only where no air split exists: a hard minimum snaps to a faint near
+  wisp in one texel of four and punches dark specks into distant clouds along a lit horizon.
 
 The distance in the alpha already accounts for plumes and regional haze shells. `cloud_march.comp` pulls it
 toward the light-weighted distance of every plume in front of the cloud (a tornado, a haboob wall, fresh
@@ -132,6 +145,10 @@ N_\text{VIEW} = \operatorname{clamp}\!\left(\left\lceil \frac{t_\text{end} - t_\
 \]
 
 A grazing ray therefore gets more steps than a steep one from the same altitude, instead of a coarser step.
+While the count is not clamped, every step is exactly the target length and the **last step is the remainder**.
+\(N_\text{VIEW}\) is a whole number that grows with the path; spreading the path evenly over it would move every
+sample each time the count steps, every few degrees of elevation, and draw rings of constant elevation of 1 to 2 %
+in a twilight sky, whose multiply scattered light changes about tenfold over one step's height.
 
 Each step's densities are **integrated over the step** (`atmHalfAvg3()`, exact mean of \( e^{-h/H} \) for a
 linear height across the step, splitting the step that holds the ray's lowest point), and each step's
@@ -139,8 +156,10 @@ sunlight-to-eye transmittance is **integrated over the step** as well (`atmStepA
 `shaders/include/sky_atmos.glsl`). The Sun's Rayleigh and Mie columns are evaluated at the middle of the step's
 lit segment and scaled across the step by height, while the camera column integrates from the step start via the
 exact mean of \( e^{-h/H} \); Rayleigh averages two Gauss-Legendre nodes weighted by density, and Mie takes the
-median of its own column along the step. Steps where the Sun transmittance varies little (exponent spread
-\(< 0.5\)), invisible steps, and rays from above the atmosphere keep the one-point evaluation; the stretch of a
+median of its own column along the step. Steps where the Sun transmittance varies little, invisible steps, and
+rays from above the atmosphere keep the one-point evaluation. The two forms **cross-fade** over a spread of the
+Sun's exponent across the step of 0.3 to 0.7: they differ by a few per cent in a twilight sky, and a hard switch
+would draw a ring where a step's spread crosses the threshold. The stretch of a
 step in front of the clouds is always integrated and evaluates multiple scattering \(\Psi\) at its own height. With
 the default \(N_\text{min}\) = 6.5 (steps of about 15 km looking up), integrating over the step removes
 step-count rings around the zenith.
@@ -154,6 +173,14 @@ Rayleigh with \(\beta_R = (5.8, 13.5, 33.1) \times 10^{-6}\,\text{m}^{-1}\), sca
 phase \(\tfrac34(1+\cos^2\theta)\). Mie with \(\beta_M = 2.1 \times 10^{-5}\,\text{m}^{-1}\), scale height 1200 m,
 Cornette-Shanks phase with g = 0.26, and extinction 1.1 × scattering for aerosol absorption. Both coefficients are
 multiplied by the "Rayleigh gain" and "Mie/haze gain" sliders.
+
+**Thin air up high.** One 8 km exponential holds two to three times the real air above 30 km (the US Standard
+Atmosphere 1976 has 0.64 of it at 30 km and 0.2 at 90 km). By day that air is about 4 % of the zenith's light, but
+in twilight it is the only air still sunlit, and with it the zenith is 0.4 to 1.1 mag too bright in nautical
+twilight. Rayleigh **scattering** is therefore multiplied by `atmRayScatK(h)` (`shaders/include/common.glsl`),
+\( (1 - 0.56\,\operatorname{smoothstep}(12, 42\,\text{km}, h))\,(1 - 0.6\,\operatorname{smoothstep}(70, 100\,\text{km}, h)) \),
+in the sky loop, the aerial-perspective volume and the \(\Psi\) bake. The extinction columns keep the plain
+exponential: its excess is under 0.1 of optical depth on any Sun path that lights twilight air.
 
 **Haze near clouds.** Humid air under and around weather systems carries more aerosol. Below 12 km each step's Mie
 column gets an extra term, "Haze near clouds" × (0.25 + 0.75 × the weather cube's cover + 0.6 × its rain), with a
@@ -202,25 +229,37 @@ With \(\tau_\text{cam}\) the column back to the eye:
   table the clouds' sky-light bake already makes (`cloud_v2_sunlut.comp`, ground albedo "Ground albedo (sky light)"),
   read from the flash buffer by `cv2SkyPsiAt()`. This is what lights the air in the Earth's and the clouds' shadow
   and turns the twilight zenith blue-violet; during a solar eclipse it takes the eclipse's direct share and sky light.
+  The table is built for twilight, where \(\Psi\) falls about tenfold per 2° of Sun: it stores \(\ln\Psi\) and is
+  interpolated in the logarithm, and its columns are piecewise linear in the Sun's zenith cosine (`cv2PsiX()`), 24
+  of the 32 on \(\mu\) from −0.4 to 0.2 (1.4° a column). Linear values on evenly spaced columns would take the chord
+  of a decade between texel centres (1.5 to 4 times too bright) and kink at them. The bake runs one workgroup per
+  texel: 32 azimuths over the half turn from the Sun's vertical × 64 elevations, dense at the horizon, × 40 steps,
+  each step with its exact sunlit share of the Earth's shadow. A point in the Earth's shadow sees sunlit air only
+  within a few degrees of its horizon toward the Sun, which a few dozen directions lit all-or-nothing cannot sample.
+  The bake runs once at start and again when a scattering gain changes (about 5 ms of GPU in that one frame).
 - **Single-scattering model**: the shadowed share is accumulated as *shadowed air* instead, and after the loop it is
   lit as isotropic in-scatter of half the zenith sky's radiance at its density-weighted mean point
   (`skyZenithSky()`), faded over the first few degrees of Sun depression there; off from orbit, where the terminator
   gate owns the twilight air. Without it the air beyond the terminator is black and the horizon facing away from a
   just-set Sun reads as a dark band.
-- **City glow**: the night map under the sample, attenuated toward the eye. From the ground and aircraft the
-  map is read at mip 4 (about 80 km texels): a horizon glow gathers the light of a whole region. Air at height
-  h is lit by the cities within a few h, so seen from high orbit (blended in over 800-3000 km of eye altitude)
-  the mip follows the sample's height, \( \log_2(3h / 4.9\ \text{km}) \) clamped to 0-4 (about 1.5 at the
-  8 km scale height): a town's glow is a halo the shape of the town rather than a disc some 150 km wide. Below
-  800 km a 10-20 km texel spans tens of pixels, and bilinear filtering would draw it as squares. Skipped while the
-  composite would multiply it by 0 (by day).
+- **City glow**: the night map under the sample (`cityGlowLum()`), attenuated toward the eye. From the ground and
+  aircraft the map is read twice: 75 % of the light at mip 4 (a blur of about 80 km, so a horizon glow gathers the
+  light of a whole region) and 25 % (`kCityGlowTail`) from one trilinear read between mips 5 and 6, a blur of 160 to
+  310 km. A city lights the air past its own edge; without the tail the glow of a lit coast ends in a vertical edge
+  at the horizon. The two are mixed in linear light, before the brightness compression, so the tail moves a city's
+  light outward and adds none. Air at height h is lit by the cities within a few h, so seen from high orbit (blended
+  in over 800-3000 km of eye altitude) the tail fades out and the mip follows the sample's height,
+  \( \log_2(3h / 4.9\ \text{km}) \) clamped to 0-4 (about 1.5 at the 8 km scale height): a town's glow is a halo the
+  shape of the town rather than a disc some 150 km wide. Below 800 km a 10-20 km texel spans tens of pixels, and
+  bilinear filtering would draw it as squares. Skipped while the composite would multiply it by 0 (by day).
 - **Airglow**: the green (96 km) and sodium (90 km) bands, gated by the sample's own geographic night, with their
   noise evaluated only between 62 and 130 km, where the profiles are not negligible. The red band is marched at half
-  resolution in `cloud_march.comp`. See [Aurora and airglow](aurora-airglow.md).
+  resolution in `cloud_march.comp`. After the loop the bands' light is recoloured to the natural night sky's
+  ([The natural night sky](#the-natural-night-sky)). See [Aurora and airglow](aurora-airglow.md).
 - **The piece in front of the clouds.** The step the air split falls in is cut there. The piece in front takes its
   own integrated density, its own share of the Earth's shadow and of the clouds' shadow (four god-ray reads of its
   own), and reaches the eye through the air to the piece's own middle, not the step's. It goes to separate "front"
-  accumulators, as do whole steps in front of the split; the city glow in front of the nearest cloud goes to
+  accumulators, as do whole steps in front of the split; the city glow in front of the split goes to
   `accumCityFront`. A step below the horizon is about 16 km long and one just above it up to 24 km, so a piece that
   took the whole step's light or attenuation would be wrong by kilometres of low, hazy air: a light band along the
   horizon across shaded clouds, or a dark line through a wall or funnel a few km away.
@@ -230,10 +269,38 @@ After the loop:
 ```glsl
 color    = SUN * (pR*βR*accumR + pM*βM*accumM) + multiple scattering (or the shadowed-air term) + city dome + airglow + ...
 airFront = SUN * (pR*βR*accumRF + pM*βM*accumMF) + the same terms for the front pieces
-cityGlowFront = (city glow in front of the nearest cloud) * smoothstep(40 km, 150 km, tCloudFront)
+cityGlowFront = (city glow in front of the cloud) * smoothstep(lo, hi, tAirFront)
 ```
 
 `color` holds the air along the **whole** path to the surface, including the stretch in front of any cloud.
+
+**The city dome's colour** is the place's street-lamp mix scattered by the air, not one sodium orange:
+`cloud.cityGlowTint` is `photo::cityGlowRgb(photo::lampMixAt(observer))`, the regional lamp mix (high-pressure
+sodium, 4000 K and 5000 K LEDs, metal halide; the LED share is `kCityLedShare` 0.8 × the region's own) as a spectrum
+times the air's scattering, through a daylight-balanced colour sensor, at luminance 1. The shader multiplies it by
+0.758, the luminance of the sodium orange `(1.0, 0.72, 0.42)`, so the mix sets the hue and never the brightness. An
+LED city's dome is near neutral (Phoenix about 1.02 : 1 : 0.91, R : G : B) and a region with more sodium is
+warmer. The tint is the **observer's** mix, one colour for the whole sky, and it is the colour photo mode's
+frames show for the same place. The lamps on the ground and the light they throw on cloud bases use the same lamp
+model without the air's scattering: see [Cities, farms and solar parks](cities.md).
+
+**The front ramp** (`lo`, `hi`). The city glow in front of a cloud is put back only for distant clouds, the horizon
+band it exists for. With the eye below 5 km it starts at 3 km of cloud distance and is complete at 25 km; from 20 km
+of eye altitude up the ramp is 40 to 150 km, blended between the two heights. A ramp that started later would leave
+a cloud 35 km away with a dark cap against the glowing sky behind it.
+
+### Twilight against measurement
+
+The twilight sky is not a separate model: it is this loop's single scattering plus \(\Psi\) with the Sun below the
+horizon, and it is checked against measured twilight. The zenith of a moonless dark site (Mauna Kea, 4.2 km),
+rendered in physical units by photo mode's sensor variant of this shader and added to the 22.0 mag/arcsec² natural
+sky, is held by `tools/harness/sensor_scene_gate.py` within 0.5 mag of 13.30 / 17.00 / 19.73 / 21.62 mag/arcsec²
+with the Sun 6 / 9 / 12 / 15° down, the zenith measured at Paranal (Patat, Ugolnikov & Postylyakov, A&A 455, 385).
+With the Sun 18° down the scattered twilight is about 2 % of the natural sky. The \(\Psi\) table's bake and
+logarithmic lookup, the thinner Rayleigh scattering up high and the fixed step length carry that agreement. The
+sky-brightness model that gates stars and the Milky Way is fitted to the same render
+([Seeing a satellite from the ground](../simulation/visibility.md#the-sky-brightness-model)); photo mode's use of
+the air is on [Photo mode: the telescope and camera model](../simulation/photo-mode.md).
 
 ### God rays: shadows on the air
 
@@ -333,8 +400,8 @@ In order of `main()`:
   (scaled by `skyLodScreenH / skyScreenH`) and scales `footA` into cube-face coordinates in `cityGlitterLevel` via
   `clamp(lv2, 0.5, 1.0)`. Reflect-beam ground spots
   (shaded with terrain albedo and slope normals) and beam-lit ocean wave glitter are part of the surface shading;
-  the cloud transmittance volume (`clouds_v2.night_volume` 1) supplies night cloud shadows from the Moon or 2037
-  supernova when the Sun is below −5.7° and Moon light is at least 1 % of full.
+  the cloud transmittance volume (`clouds_v2.night_volume` 1) supplies night cloud shadows from the Moon or the
+  Betelgeuse supernova when the Sun is below −5.7° and Moon light is at least 1 % of full.
 - **Flat 2D cloud layers** (`evalCloudLayer()`). In the main view these draw only when the volumetric march is
   knocked out (bit 32768). They are the clouds of environment probes and sharp reflections (excluded from
   `SKY_LITE` and Potato), read from the same evolving weather cube the volumetric clouds are built from.
@@ -369,11 +436,13 @@ than a model from the cloud march's opacity profile and draws the model over thi
 **The sky's exposure.**
 
 \[
-E = \operatorname{mix}(10,\ 1.8,\ \text{dayness}^{0.4}) \cdot 2^{\,\text{EV}},
+E = \operatorname{mix}(20,\ 1.8,\ \text{dayness}^{0.4}) \cdot 2^{\,\text{EV}},
 \qquad \text{EV} = \text{"Exposure (EV)"} + \text{EV}_\text{auto}
 \]
 
-with dayness \(= \operatorname{clamp}((\sin \text{el}_\odot + 0.2)/1.2)\). During a solar eclipse dayness is
+with dayness \(= \operatorname{clamp}((\sin \text{el}_\odot + 0.2)/1.2)\). The night baseline of 20
+(`EXPOSURE_NIGHT`) places a dark-site night sky on AgX's toe at 0 EV, so the night needs little lift from the auto
+exposure; the day's 1.8 (`EXPOSURE_DAY`) keeps a high Sun from washing out. During a solar eclipse dayness is
 also multiplied by the share of sky light left at the observer (`moonEclipseSkyObs`, carried as
 `cloud.moonMisc.y` = 1 + that share while an eclipse is possible), so the eye adapts as it does at twilight:
 totality is shown at about twilight's exposure and the stars come out. The factor \(2^{\text{EV}}\) is the
@@ -387,17 +456,22 @@ and every other consumer agree on the exposure in and out of an eclipse.
 
 1. While auto exposure is on, the main render pass ends after the scene (before UI), and `recordExposureMeter()`
    blits the central 60 % of the presented image to 64 × 36; the UI then draws in `renderPassLoad`, so open panels
-   never bias the meter. HQ photos (which draw no UI) run `recordExposureMeter()` in `recordScreenshotCopy()`.
-   The CPU reads the 64 × 36 buffer the next frame.
+   never bias the meter. Photo mode's viewfinder panel is drawn after that copy too (`recordPostPreUiDraw()`), so
+   a bright exposure on screen does not stop the eye down. HQ photos (which draw no UI) run `recordExposureMeter()`
+   in `recordScreenshotCopy()`. The CPU reads the 64 × 36 buffer the next frame. The meter image is `RGBA16F`
+   where the device can blit into that format and copy out of it, and `RGBA8` otherwise: the whole range the night's
+   dark adaptation works in, a linear mean of 0 to 0.015, is fewer than four levels of an 8-bit image.
 2. **Near the ground (day)** it steps the offset toward `clouds_v2.auto_exposure_target` (default `0.40` linear
    mean), darkening harder when more than 4 % of pixels clip (down to −3 EV × `clouds_v2.auto_exposure`). Full
    daytime stop-down applies above about 6° of Sun, easing to 0 at night.
 3. **Night beam stop-down and dark adaptation.** At night, if an active Reflect-Orbital beam volume site lies
    within 200–350 km (`cv2BeamNearWeight`), stop-down auto-exposure (`autoExposureEV <= 0`) remains active so
    high-mirror cloud tops keep detail under AgX. Elsewhere at night, gentle upward dark adaptation lifts
-   `autoExposureEV` (up to `+1.5 EV × cv2AutoExposure`) toward a `0.012` linear mean, fading out above 40–100 km,
-   under bright satellites, or when pixels clip, keeping dark twilight, airglow, and skyglow scenes legible while
-   staying coupled to `globalExposureEV()`.
+   `autoExposureEV` (up to `+0.5 EV × cv2AutoExposure`) toward a `0.015` linear mean. It fades out above 40–100 km,
+   under a bright resolved satellite (its adaptation light from 0.005 to 0.05), and as 2 to 8 % of the metered
+   pixels clip, a gate wide enough that a handful of city lamps or bright stars does not pull the night exposure
+   down. The lift keeps dark twilight, airglow and skyglow scenes legible while staying coupled to
+   `globalExposureEV()`; a pristine dark site sits at the +0.5 EV cap.
 4. **From orbit** (blended in from 100 to 1500 km) it becomes a **spot meter on the lit Earth**: the mean of
    pixels brighter than 0.04, toward 0.47, with clipping counted against the lit pixels only, down to −5 EV,
    gated by lit Earth in view rather than the Sun at the observer. A whole-frame mean counts black space and
@@ -437,7 +511,8 @@ In order, at the end of `main()`:
    per pixel by the Sun's elevation at the surface point (or the limb's tangent point), from −6° to +3°:
    \( g = \min(1.16\,c'^{2.2}, 1) \), desaturated 30 %. It applies only on the sunlit Earth: on the night side
    its power curve would crush city light, moonlit cloud, airglow and aurora about tenfold.
-4. **Night floor**: a faint bluish lift, `(0.0008, 0.001, 0.002)` × nightness.
+4. **Night floor**: a faint bluish lift, `(0.0008, 0.001, 0.002)` × nightness, on sky, cloud and ground alike. The
+   night sky's own light is not this floor: it is the veil of [The natural night sky](#the-natural-night-sky).
 
 ## Display-space terms
 
@@ -446,37 +521,79 @@ brightness whatever exposure the HDR scene needed that frame.
 
 ### Milky Way
 
-The panorama `milkyWayTex` (`assets/textures/milky_way_glow.r16f`, RGBA16F: linear RGB and a denoised glow alpha
-baked by `tools/make_milky_way.py`) is read in the galactic frame (`cloud.mwBasisRow*`) via `textureGrad` with
+**The texture.** `milkyWayTex` is an `RGBA16F` panorama in galactic coordinates that `createMilkyWayBaked()`
+builds on the CPU at load. RGB starts as the starless ESO panorama (`assets/textures/8k_stars_milky_way.jpg`,
+4096 × 2048) decoded to linear; alpha is a denoised glow luminance (`assets/textures/milky_way_glow.r16f`, from
+`tools/make_milky_way.py`), which the faint, noise-dominated sky reads in place of the photograph's 8-bit steps.
+Two corrections then tie the band to Gaia's starlight, the source photo mode draws its own Milky Way from:
+
+- **Colour.** Every texel is multiplied by the starlight's colour in its direction over the panorama's own mean
+  colour there, both at luminance 1, and its luminance is put back exactly. The starlight's colour is the B-V of
+  Gaia's star counts in 12 galactic longitudes × 4 latitude bands (`kMwBV`, from `tools/photo/mw_colour.py --table`)
+  through photo mode's daylight-balanced colour lens, bilinear between cells: the bulge about 1.4 : 1 : 0.45
+  (R : G : B), the anticentre 1.1 : 1 : 0.7, the galactic poles 1.05 : 1 : 0.75. The photograph's dust reddening
+  and nebula tints stay inside a region as ratios to it, and no luminance a shader reads from the texture moves.
+- **Level.** The panorama is a stretched photograph: on the eye's scale its galactic centre stands 0.55 mag over
+  Gaia's starlight and the rest of the band 0.5 to 1.6 mag under it. A 180 × 90 ratio map
+  (`assets/textures/milky_way_gaia.bin`, written by `tools/make_milky_way.py --gaia-level`: Gaia's starlight over
+  the panorama's glow, both smoothed over 3°, exactly 1 away from the band) multiplies colour and glow alike.
+  Structure under about 5° is the photograph's; the level from region to region is Gaia's to 0.16 mag rms. Without
+  the file the levels are the photograph's, and the log says so.
+
+Both take about 75 ms at load and nothing per frame (the same colour looked up per pixel costs 0.14 to 0.17 ms of
+the sky pass). Every reader of the texture takes the result: the eye's sky from the ground and from orbit, the sea's
+reflection, mirrors and probes.
+
+**The read.** The panorama is read in the galactic frame (`cloud.mwBasisRow*`) via `textureGrad` with
 the longitude wrap stripped from the derivatives so there is no seam at the galactic anticentre (\(l = 180^\circ\)).
+Its surface brightness is anchored at 0.05 on screen = 21.0 mag/arcsec² (`kMwRefLum`, `kMwRefMag`).
 Below `photometry.milky_way_star_zoom_from` (8 input pixels per panorama texel, complete at `1.03`), the band
 blends smoothly (`photometry.milky_way_zoom`) to a C1 denoised glow, blurred colour mip, sub-texel dust
 structure, and unresolved **star clouds** on an iso-latitude galactic lattice (`4 px` cells, `0.9 px` Gaussian,
 conserved mean, excluding magenta emission nebulae), plus an analytic Andromeda galaxy scaled from the LMC. Under
-the air it takes a rod-vision blue-grey (`photometry.milky_way_night_vision` `0.33`). Its visibility is the
-product of:
+the air the colour is pulled toward a rod-vision blue-grey `(0.90, 1.00, 1.24)` at the texel's own luminance, by
+"Milky Way night vision" (`photometry.milky_way_night_vision`, 0.33); above the air it keeps full colour. With the
+default pull the band's core reads about 1.10 : 1 : 0.93 on screen, where photo mode's frame of it reads
+1.10 : 1 : 0.92. Its
+visibility is the product of:
 
 - night and the CPU-eased Sun glare gate (`cloud.skyGlareVisibility`), blended toward "no sky" by the eye's
   altitude between 40 and 100 km;
 - the **dark-sky gate** (`include/darksky.glsl`): `darkSkyVis` compares this texel's surface brightness against
   the sky background's surface brightness (the physical skyglow model from `skyglow_sources.bin`, Walker's law
   summed over 394k sources around a 22.0 mag/arcsec² natural sky with `photometry.skyglow_gain` 1, twilight, and
-  linearized moonlight + 2037 supernova via `moonSkyBgMag`, 18 mag/arcsec² at full Moon high up). Because the
-  gate is per texel, faint outer arms drop out first while the core hangs on;
+  linearized moonlight + the Betelgeuse supernova via `moonSkyBgMag`, 18 mag/arcsec² at full Moon high up). Because
+  the gate is per texel, faint outer arms drop out first while the core hangs on;
+- the **satellite adaptation**: the magnitudes the points lose to a bright resolved satellite or the lit Earth
+  ([Points, bloom and glare](points-bloom-glare.md#displayed-brightness)) brighten this background by the same
+  amount and dim the band's light by the same factor, so the band goes with the faint stars;
 - **artificial skyglow adaptation contrast**: `darkSkyArtContrast(dir) = 1 / (1 + ratio)` scales the feature by
   the eye's adaptation against the skyglow model's artificial-to-natural brightness ratio;
 - a lit Reflect beam's sky glow, taken as **sky brightness**, the same term the faint stars' naked-eye limit sums
   (`beamSkyRatio()`, the GPU twin of `SatelliteSim::starSkyLum`): the beam glow dome's sector hugging the low sky,
   \((0.25 / (el + 0.25))^2\), or near a lit site the isotropic glow (the brightest sector × 0.25 ×
-  \(e^{-d / 12\,	ext{km}}\)), as 4 × the raw glow × an 18 mag/arcsec² sky, faded out over 10–25 km of eye height.
+  \(e^{-d / 12\,\text{km}}\)), as 4 × the raw glow × an 18 mag/arcsec² sky, faded out over 10–25 km of eye height.
   It is added to the background in linear light before `darkSkyVis` (as the Moon is), and to the contrast loss as
-  the city glow is: visibility × \(1 / (1 + 	ext{city ratio} + 	ext{beam ratio})\). So the band washes out under
+  the city glow is: visibility × \(1 / (1 + \text{city ratio} + \text{beam ratio})\). So the band washes out under
   a lit beam column exactly as the stars do, and with no beam lit the ratio is 0. Probes and mirror reflections
   (`SKY_ENV`) take no beam term;
 - line-of-sight extinction (`atmExtinctionMag()`, shared with satellites and stars);
 - the Sun's glare: zero within about 7° of a Sun above the horizon, full beyond about 29°;
 - not behind a surface or the Moon's disc;
 - cloud transmittance cubed (a "mostly opaque" 0.25 must hide it).
+
+### The natural night sky
+
+A moonless sky far from any city is not black: airglow, starlight and zodiacal light give 22.0 mag/arcsec² at the
+zenith. The eye view draws that light in this block as a neutral **veil** behind the clouds, with no constant of its
+own: its level is the Milky Way's anchor (21.0 mag/arcsec² at 0.05 on screen, so 0.0199 for the natural sky, times
+"Milky Way gain (ground)" and the exposure), scaled by the natural sky's share of the sky's light (a city, the Moon,
+twilight, a lit reflector site and a bright satellite's dazzle take it away), brighter toward the horizon as the
+airglow layer's path lengthens, and dimmed by the clouds' transmittance. The band therefore stands about twice over
+the sky beside it, as in a photograph. Before the tonemap the green and sodium airglow bands are recoloured to the
+same neutral colour, and the tonemap keeps that hue. The model, its numbers and the optional
+`photometry.eye_photo_colours` mode are on
+[Aurora and airglow](aurora-airglow.md#the-natural-night-sky).
 
 ### Zodiacal light and gegenschein
 
@@ -490,7 +607,7 @@ anchor (0.01 ↦ 21.6 mag/arcsec²) and cloud transmittance squared.
 
 ### Moonlight, Moon glow
 
-A faint moonlit ambient (× the night-key elevation and light, × the air column, folding the 2037 Betelgeuse
+A faint moonlit ambient (× the night-key elevation and light, × the air column, folding the Betelgeuse
 supernova with the Moon into one directional night key), plus a tight corona at the Moon's disc and a wide
 diffuse halo scaled by the air the ray crosses so they vanish above the atmosphere.
 
@@ -525,9 +642,11 @@ the symmetric corona). See [Moon and eclipses](moon-and-eclipses.md#solar-eclips
 In the main render pass after the sky background:
 
 - **Stars** (`assets/stars/star_catalog.bin`, HYG v4.1, 61,816 stars to V 8.5, 417 with IAU proper names, plus
-  the 2037 Betelgeuse supernova) are gated by per-direction Schaefer NELM (`stars.sky_limit`, `stars.limit_boost`
-  1.2 mag, `stars.dark_sky_extra` 1) including moonlight, supernova, twilight, skyglow, and `beamGlowDome`
-  (faded over 10–25 km observer altitude). Under inertial camera lock ("Lock view to the stars" in
+  the Betelgeuse supernova) are gated by a per-direction naked-eye limit (`stars.sky_limit`, `stars.limit_boost`
+  1.2 mag, `stars.dark_sky_extra` 1): Schaefer's rod and cone thresholds on a sky brightness that sums the natural
+  sky, skyglow, twilight, moonlight, the supernova and `beamGlowDome` (faded over 10–25 km observer altitude). The
+  model and its twilight numbers are on
+  [Seeing a satellite from the ground](../simulation/visibility.md#the-naked-eye-limit). Under inertial camera lock ("Lock view to the stars" in
   [Sky events](../using/sky-events.md)), stars seen above the atmosphere skip the twilight gate.
 - **Planets** render as points and, once equatorial radius exceeds ~1 px, as [resolved discs](../simulation/sun-moon-planets.md)
   cross-faded from 1 to 2.5 px with matched mean colours.
@@ -785,10 +904,11 @@ mirror-smooth pixel of the current instance; its view direction is the reflected
 | White balance cloud sun (Photometry) | `clouds_v2.white_balance_cloud_sun` | 0 |
 | White balance holds to (deg) (Photometry) | `clouds_v2.white_balance_hold_deg` | 2.5 |
 | Extinction (Photometry) | `photometry.extinction_coeff` | 0.18 |
-| Skyglow (× calibrated) (Photometry) | `photometry.skyglow_gain` | 1.0 |
+| Skyglow (Light Pollution), x calibrated (Photometry) | `photometry.skyglow_gain` | 1.0 |
 | Milky Way gain (ground / space) (Photometry) | `photometry.milky_way_gain_ground` / `_space` | 0.47 / 0.80 |
 | Milky Way contrast (space) (Photometry) | `photometry.milky_way_contrast_space` | 1.25 |
 | Milky Way night vision / star clouds / zoom detail | `photometry.milky_way_night_vision` / `_star_clouds` / `_zoom_detail` | 0.33 / 1.0 / 0.91 |
+| (no UI) photo mode's colours for the eye's night sky | `photometry.eye_photo_colours` | 0 (0–1) |
 | Sky model (0 single / 1 multi-scatter + ozone) (Clouds) | `clouds_v2.sky_multiple_scattering` | 1 |
 | Ground albedo (sky light) (Clouds) | `clouds_v2.sky_ground_albedo` | 0.25 |
 | (no UI) night transmittance volume (Moon / supernova) | `clouds_v2.night_volume` | 1 |
@@ -815,7 +935,8 @@ The graphics presets override the sample counts and render scale; see
 
 - `shaders/sat_sky.frag`: `main()`, `skyAgX()`, `evalCloudLayer()`, `lensFlare()`, `solarCoronaAt()`.
 - `shaders/include/sky_atmos.glsl`: `atmHalfAvg3()`, `atmStepAttn()`, `optDepth()`, `sunPathTauExact()`,
-  `earthShadowSpan()`, `earthShadowLit()`, `skyZenithSky()` (shared by the sky pass and `sky_ap.comp`).
+  `earthShadowSpan()`, `earthShadowLit()`, `skyZenithSky()`, `cityGlowLum()` (shared by the sky pass and
+  `sky_ap.comp`).
 - `shaders/sky_ap.comp`, `shaders/include/sky_ap.glsl`: the aerial-perspective + limb 3D LUT (`skyApSlice()`,
   `skyApNorm()`, `skyApRead()`, `skyApLimbCoord()`).
 - `shaders/sky_tile_classify.comp`, `shaders/sky_tile.vert`: Sky TAA 32 × 32 stencil bucket classification and
@@ -825,8 +946,15 @@ The graphics presets override the sample counts and render scale; see
   `shaders/cloud_v2_sunlut.comp` bakes \(\Psi\).
 - `shaders/sky_taa.comp`, `shaders/taa_depth_restore.frag`, `shaders/taa_fullscreen.vert`, `shaders/lightning.frag`.
 - `shaders/turb_warp.frag`, `shaders/smoke_layer.comp`, `shaders/nlc_shell.comp`, `shaders/plume_shell.comp`.
-- `shaders/include/darksky.glsl`, `shaders/include/atmosphere.glsl` (`atmColumn()`, `atmOzoneTau()`),
-  `shaders/include/common.glsl`.
+- `shaders/include/darksky.glsl` (the sky-brightness model: `darkSkyTwilightMag()`, `darkSkySkyMag()`,
+  `darkSkyVis()`), `shaders/include/atmosphere.glsl` (`atmColumn()`, `atmOzoneTau()`),
+  `shaders/include/common.glsl` (`atmRayScatK()`).
+- The natural night sky and the eye's night colours: the `SKY_NIGHT_VEIL` and `SKY_EYE_PHOTO_COLOURS` blocks of
+  `shaders/sat_sky.frag`; the tints are filled from `src/photo/SkySpectrum.cpp` (`photo::cityGlowRgb()`,
+  `photo::lampMixAt()`).
+- The Milky Way texture: `createMilkyWayBaked()` in `src/simulations/SatelliteSim.cpp`,
+  `tools/make_milky_way.py` (the glow file, and `--gaia-level` for `assets/textures/milky_way_gaia.bin`),
+  `tools/photo/mw_colour.py` (the colour table).
 - `src/simulations/SatelliteSimCloudsV2.cpp`: the froxel and aerial-perspective dispatches in `recordCloudsV2()`,
   `ensureSkyAp()`.
 - `src/simulations/SatelliteSimSkyTiles.cpp`, `src/simulations/SatelliteSimTurbulence.cpp`,
@@ -835,4 +963,4 @@ The graphics presets override the sample counts and render scale; see
 - `src/simulations/SatelliteSim.cpp`: `buildSkyDrawPC()`, the `CloudParams` fill in `recordCompute()`,
   `recordPrePass()`, `recordSkyTaa()`, `skyTaaWanted()`, `skyTaaInExtent()`, `computeHalfExtent()`,
   `recreateComputeScaledTargets()`, `updateDynamicResolution()`, `readExposureMeter()`, `skyExposure()`,
-  `recordExposureMeter()`, `recordScreenshotCopy()`.
+  `recordExposureMeter()`, `recordScreenshotCopy()`, `recordPostPreUiDraw()`.

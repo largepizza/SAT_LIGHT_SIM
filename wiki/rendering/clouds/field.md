@@ -678,9 +678,14 @@ lightning and the weather bake.
   direction points downward. The towers' erosion detail is wind-free too; the low layer's lobes still slide along
   the wind.
 - **Height share for lighting.** `hf` counts from the field's drawn base (`gCv2BaseLow`; negated in the rain core
-  below it, `abs` in the body), and in an anvil-reaching tower's head it is measured in the head's own band (0 at
-  70 percent of the tower's height, where the overhang's underside is), so the underside is lit from below as a
-  cloud's base is.
+  below it, `abs` in the body). In an anvil-reaching tower's head it restarts in the head's own band (0 at 70
+  percent of the tower's height), so the overhang's underside is lit from below as a cloud's base is: by city
+  light, the ground bounce and the ambient from below. The restart is weighted by how far the head has flared
+  out past its trunk at that height, `smoothstep(0.02 Rc, 0.1 Rc, dF)` with `Rc` the tower's radius and `dF` the
+  trumpet's added radius (0.4 to 2 km at the default 20 km radius). The flare starts above 70 percent of the
+  height (at about 73 to 77 percent for a 12–14 km tower at the default anvil hang), and the trunk under it keeps
+  the tower's own height fraction: with `hf` 0 there, the lighting would take a band of the trunk for a cloud base
+  with nothing under it, and a city would light a flat ring right round every tower at night.
 
 **Outputs** (`CV2Col`): `sigma` (× "Cb columns", 1.7), `topH` (the tower's top over this point, so the deck shadow
 term is local), `prox` (proximity to a tower's edge), `near` (under a dominant head, where the anvil hangs lower),

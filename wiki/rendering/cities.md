@@ -110,18 +110,8 @@ blend per pixel.
 
 Close up, `cityLightPattern()` draws lamp posts along the streets: one every 35 m (30 m on arterials, 3.5 x
 brighter), each a **head** (1.2 m, emission) and a **pool** on the road (6 m). Per post: brightness 0.5-1.5 x,
-one in ten dark, and its own lamp type:
-
-| Lamp | Colour (linear) |
-|---|---|
-| sodium | (1.28, 0.90, 0.42) |
-| warm LED | (1.04, 0.99, 0.90) |
-| cool LED | (0.90, 0.98, 1.14) |
-| metal halide | (1.02, 1.00, 0.96) |
-
-The LED share rises from 0.25 in suburbs to 0.85 in cores, +0.25 on arterials, plus the style's bias and a
-4 km regional noise. Arterials carry rare neon signs (red, blue, green) and traffic lights at their crossings,
-cycling with time.
+one in ten dark, and its own lamp type, drawn from the place's lamp mix ([Lamp colours](#lamp-colours)).
+Arterials carry rare neon signs (red, blue, green) and traffic lights at their crossings, cycling with time.
 
 The **pools light the ground**: they multiply the final day albedo's brightness (relative to a mid grey, so
 streets, roofs and textures show in each pool), times the face's up-facing (lamps are overhead, so relief
@@ -132,6 +122,68 @@ lines give way to their expected mean once the ellipse's width across them passe
 Arterial streets and commercial strips along them are brighter (`strip`), voids are dark, and a 2 km
 value noise varies the brightness. The mean ramps from 0.12 of the map close up to 1 at the layout's end, so a
 city core at the night exposure is not a lit sheet.
+
+### Lamp colours
+
+One lamp model colours every city light the eye sees. It has four lamps, defined in
+`shaders/include/city_lamps.glsl`:
+
+| Lamp | Constant | Colour (linear R, G, B) |
+|---|---|---|
+| high-pressure sodium | `kLampSodium` | (1.307, 0.924, 0.102) |
+| warm-white LED, 4000 K | `kLampLedW` | (1.258, 0.948, 0.672) |
+| cool-white LED, 5000 K | `kLampLedC` | (1.100, 0.950, 0.848) |
+| metal halide, about 4200 K | `kLampHalide` | (1.241, 0.959, 0.712) |
+
+Each colour is the lamp's spectrum seen **directly** through a colour sensor's R, G and B over the Sun's (daylight
+balanced: sunlight is white), which is `photo::cityLampRgb()` in `src/photo/SkySpectrum.cpp`, at a Rec. 709
+luminance of 0.946, 0.994, 0.975 and 1.001. `python tools/harness/sky_spectra.py --lamps` regenerates the four
+constants from the same spectra.
+
+**Direct and scattered light are two colours.** A lamp, a lit street or a cloud base lit from below is the lamp's
+own light. The skyglow over a city is that light scattered toward the eye by the night air, half Rayleigh
+(\(\lambda^{-4}\)) and half aerosol (\(\lambda^{-1.3}\)), which shifts it toward blue. The host works both out
+from one lamp mix and hands them to the shaders in `GpuCloudParams`, each at luminance 1:
+
+| Uniform | Source | Used by |
+|---|---|---|
+| `cloud.cityLampTint` | `photo::cityLampMixRgb()`, the mix seen directly | city light on cloud bases (the march, the far cloud layer, the clouds in the sea's and a mirror's reflection) and on the rain at the eye |
+| `cloud.cityGlowTint` | `photo::cityGlowRgb()`, the mix scattered by the air | the light-pollution dome ([Atmosphere and sky](atmosphere-and-sky.md)), the dome's light on clouds from above, the city glow in fog and dust |
+
+The ground's own lamps (`cityLampColor()`, `cityLampMean()`) and the far sprites take the four constants per
+lamp, so they are direct light too. With the scattered colour on the lamps themselves, 4000 K and 5000 K LEDs
+would carry the sky's blue cast.
+
+**The lamp mix.** A place's mix is two numbers: the LED share of its light (the rest is sodium) and the
+cool-white share of its LEDs. Of the LED light, 15 percent is metal halide, and the other 85 percent splits
+between warm and cool white. On the ground the LED share rises from 0.25 in suburbs to 0.85 in cores (by the night
+map's density), +0.25 on arterials, plus the regional style's bias (`kCsLamp`, see
+[Regional styles](#regional-styles)) and a 4 km regional noise, clamped to 0.05-0.95. The host's
+`photo::lampMixAt()` evaluates the same nine styles at their regional mean (LED share 0.725 plus the style's
+bias) for the observer's 0.25 deg cell; that one mix sets both tints and gives the far sprites their regional
+offset. The tints are therefore the observer's, not each city's.
+
+**The LED share of the light** is `kCityLedShare` (0.8) times that style share, in every consumer
+(`cityLampShares()` in GLSL, `photo::cityLampShares()` on the host):
+
+\[
+(\text{sodium},\ \text{warm},\ \text{cool},\ \text{halide}) =
+\big(1 - l,\ \ l\,w,\ \ l\,(0.85 - w),\ \ 0.15\,l\big),
+\qquad l = 0.8\,l_\text{style},\quad w = 0.85\,(1 - \text{cool})
+\]
+
+`cityLedHold()` rescales the result to the mean luminance the unscaled share gives, so the constant moves a
+place's colour and not its brightness (sodium is the dimmest lamp). At 1 the light would be the styles' own
+share; 0.8 keeps cities warmer than that.
+
+!!! warning "Invariant"
+    `kCityLedShare` exists twice: in `shaders/include/city_lamps.glsl` and as `photo::kCityLedShare` in
+    `src/photo/SkySpectrum.h`. They must hold the same number. `tools/harness/sky_spectra.py` reads the GLSL
+    value, and `tools/harness/sensor_gate.py` compares the app's dome colour against it (row 7f) and the mean of
+    the four GLSL lamps at Phoenix's mix against the app's `cityLampTint` (row 7h).
+
+Photo mode draws the same lamps: its far city lights are point sources in the direct colours, one lamp per
+point, and its skyglow takes the scattered mix ([Photo mode](../simulation/photo-mode.md)).
 
 ### Glitter
 
@@ -181,19 +233,29 @@ The night layers end at ground footprints set on the Night lights tab, each fadi
 | Layer | Ends at (m per pixel) | Notes |
 |---|---|---|
 | Lamp posts | "Lamp posts to" (27) | close-up mix of streets vs glitter: "Street light share (near)" |
-| Street grid | "Street grid to" (380) | past it only arterials; share "Street light share (far)" |
+| Street grid | "Street grid to" (400) | past it only arterials; share "Street light share (far)" |
 | Major roads | "Major roads to" (1300), capped by the layout | |
 | Street layout | "Street layout to" (2000) | past it `cityLightFar()` |
 
 ### Under clouds
 
 Seen through cloud, the city lights are not blurred: they are attenuated by the cloud composite like everything
-else behind a cloud, and the volumetric clouds themselves are lit from below by the night map (mip 3, ~39 km)
-using direct attenuation to the cloud base plus the slab's diffuse field (`cv2.grain.y` in `cloud_v2_march.comp`,
-scaled by "City light on clouds"), so cloud bases glow brightest and vary with viewing angle. Light that really
-diffuses through a deck spreads over about the deck's thickness, a few km, which is less than one texel of the
-night map. Mixing the lights toward a coarse mip of the map by the cloud's opacity would turn every city under
-thin or broken cloud, seen from orbit, into a grey wash with the cloud's outline.
+else behind a cloud, and the volumetric clouds themselves are lit from below by the night map (mip 3, texels of
+about 39 x 29 km at 42 deg N) using direct attenuation to the cloud base plus the slab's diffuse field
+(`cv2.grain.y` in `cloud_v2_march.comp`, scaled by "City light on clouds"), in the direct lamp colour
+`cloud.cityLampTint`. Cloud bases glow brightest and vary with viewing angle; a cloud over a city also takes the
+skyglow dome's light from above ([The cloud march](clouds/march.md#night-city-light-and-reflect-beams)). Light
+that really diffuses through a deck spreads over about the deck's thickness, a few km, which is less than one
+texel of the night map. Mixing the lights toward a coarse mip of the map by the cloud's opacity would turn every
+city under thin or broken cloud, seen from orbit, into a grey wash with the cloud's outline.
+
+The march and the far cloud layer read that mip through a **cubic B-spline** (`textureBspline()` in
+`shaders/include/common.glsl`: four bilinear taps, C2-continuous across texel lines, weights summing to 1). The
+city term passes the map through a saturating curve, raw / (raw + 0.08), which turns a bilinear read's tent into
+a flat-topped square per texel: from orbit a lit region's cloud would show the map's grid as soft squares one to
+two texels wide. The B-spline has no kink at a texel line for the curve to flatten, and it costs nothing
+measurable. The fog and dust city term, the sea's cloud reflection and the rain at the eye read the map
+bilinearly.
 
 What does change under cloud is the **point** structure. A glitter point carries a whole cell's light in one
 pixel, hundreds of times the map's value, so it would stay a crisp dot through a deck whose transmittance is well
@@ -227,7 +289,11 @@ no pipeline of their own.
   is inside the nearest range that can qualify are not dispatched.
 - **Brightness**: `effectFlare = 8 x (cell / 64 m)^2 x w x twinkle x 10^6 / r^2 x exp(-airmass / 40 km) x gain`,
   with the air along the slant path from an 8 km scale height (40 km sea-level visibility), capped at 8 so no
-  sprite reaches glare. Lamp colours only, warmer than the ground's mix.
+  sprite reaches glare.
+- **Colour**: one lamp per light, from the ground's density ramp (LED share 0.25 in suburbs to 0.85 in cores) plus
+  the observer's regional offset and cool share (`CitySpritePC::lampMix`, from `photo::lampMixAt()`), through the
+  shared lamp model ([Lamp colours](#lamp-colours)), so the points' mean hue is the ground's. Lamp colours only: a
+  sprite stands for many lights, and a coloured sign would read as a beacon.
 - **Fades**: by night only (civil twilight), and with eye altitude over 100-150 km.
 - **Records**: slot index `0xFFFFFFFF` (picking skips it) and `meshPx = -1` (the trail pass skips it), recorded
   at 99.5% of the range. Up to 131072 extra slots in the visible list.
@@ -238,6 +304,10 @@ no pipeline of their own.
   static terrain depth (`quarterPass = -2`) while camera and terrain settings are unchanged, preventing horizon crests
   from strobing occluded sprites; a light more than about one depth texel (~2 px) below a crest remains hidden. The
   5% range margin keeps the filtered ground around a light (standing only a few metres above it) from hiding it.
+- **Cloud**: against the cloud composite a light is tested at its **true** range (`cloudPointVisibilityAt()`, the
+  0.95 undone). The margin belongs to the terrain test alone: 5% of the range exceeds the height of a 1-2 km deck
+  from about 20-40 km up, and a city under an overcast would be tested in front of the deck and draw whole
+  through it.
 - **Where they sit**: on the DEM plus the water map (the terrain detail is left out). With the terrain
   knocked out (knockout bit 1, set by Planetarium) the ground is drawn as the sea-level sphere, and the
   lights sit on it. They are not drawn under Potato: their eye height comes from the terrain frame the depth
@@ -249,6 +319,13 @@ saturates, so sprites alone cannot carry a dense city's light per area.
 !!! note "Fog hides the sprites"
     Point sources are occluded by the cloud composite, and radiation fog over a city counts as opaque to
     points while the ground glitter still shows through it. Test sprites with `clouds_v2.fog_amount 0`.
+
+**In photo mode** an exposure draws the same lattice as point sources: `city_sprites.comp` compiled with
+`-DCITY_SENSOR` (`city_sprites_sensor.comp.spv`) writes, for the same cells and occupancy, the physical light
+each point stands for, and `src/simulations/SatelliteSimPhotoCity.cpp` stamps each as an isotropic lamp in
+electrons through the instrument's point-spread function, one direct lamp colour per point. While that render
+runs the ground hands all of its glitter to the points, so no light is counted twice. The model is on
+[Photo mode](../simulation/photo-mode.md).
 
 ## Launch sites
 
@@ -398,15 +475,15 @@ Night lights tab unless noted; all under `clouds` in `settings.json`.
 | City street lights | `city_lights_strength` | 1 | the procedural lights and city layout; 0 = the legacy detail textures |
 | Major road lights | `city_roads_strength` | 2 | real major roads |
 | City light sprites | `city_sprite_gain` | 4 | far city points |
-| City sprites from (m/px) | `city_sprite_start_footprint_m` | 18 | sprites only where a pixel spans more ground than this |
-| Ground glitter under sprites | `city_sprite_ground` | 1 | glitter kept where sprites carry the light |
+| City sprites from (m/px) | `city_sprite_start_footprint_m` | 10 | sprites only where a pixel spans more ground than this |
+| Ground glitter under sprites | `city_sprite_ground` | 0.98 | glitter kept where sprites carry the light |
 | City light twinkle rate | `city_twinkle_rate` | 4 | scintillation speed |
 | Lamp posts to (m/px) | `city_posts_footprint_m` | 27 | see [Layers by footprint](#layers-by-footprint) |
-| Street grid to (m/px) | `city_grid_footprint_m` | 380 | |
+| Street grid to (m/px) | `city_grid_footprint_m` | 400 | |
 | Major roads to (m/px) | `city_roads_footprint_m` | 1300 | |
 | Street layout to (m/px) | `city_layout_footprint_m` | 2000 | |
-| Street light share (near) | `city_street_share_near` | 0 | streets vs glitter close up |
-| Street light share (far) | `city_street_share_far` | 0.13 | streets vs glitter as the grid fades |
+| Street light share (near) | `city_street_share_near` | 0.081 | streets vs glitter close up |
+| Street light share (far) | `city_street_share_far` | 0.036 | streets vs glitter as the grid fades |
 | City light on clouds | `ambient_gain` | 1 | the clouds' city glow ([Clouds](clouds/march.md)) |
 | Night sky light | `terrain_night_sky_light` | 0.2 | see [Terrain](terrain.md#lighting) |
 | Ground pattern range (m/px), Terrain tab | `ground_pattern_range_m` | 800 | where farms end |
@@ -424,10 +501,14 @@ city sprites about 0. On the Low preset the pattern costs about +0.7 ms over Los
 |---|---|
 | `shaders/sat_sky.frag` | `cityFrame()`, `cityLayout()`, `cityGridOf()`, `cityStyleWeights()`, `cityLightPattern()`, `cityNightGrid()`, `cityLightFar()`, `cityGlitter()`, `cityLampColor()`, `cityRoadLight()`, `cityDayAlbedo()`, `cityDayGrid()`, `cityDayFar()`, `farmDayAlbedo()`, `farmRects()`, `beachAt()`, `solarSiteAt()`, `solarGlint()` |
 | `shaders/include/terrain.glsl` | `cityTerrainLimit()` |
-| `shaders/city_sprites.comp` | the far city sprites (and their launch-pad exclusion) |
-| `shaders/sat_point.frag` | city sprite 3 × 3 farthest-depth test |
+| `shaders/city_sprites.comp` | the far city sprites (and their launch-pad exclusion); with `-DCITY_SENSOR`, photo mode's city points |
+| `shaders/sat_point.frag` | city sprite 3 × 3 farthest-depth test, the cloud test at the true range |
 | `shaders/sky_taa.comp` | still history, flash gate, and static-depth convergence |
-| `shaders/cloud_v2_march.comp` | city light reaching volumetric clouds from below |
+| `shaders/include/city_lamps.glsl` | the four lamp colours, `kCityLedShare`, `cityLampShares()`, `cityLedHold()` |
+| `src/photo/SkySpectrum.cpp` | `lampMixAt()`, `cityLampRgb()`, `cityLampMixRgb()`, `cityGlowRgb()`, `cityLampShares()` |
+| `src/simulations/SatelliteSimPhotoSceneHook.cpp` | `cityGlowTint()`, `cityLampTint()`, `cityLampMix()` (the observer's cell, cached) |
+| `shaders/cloud_v2_march.comp`, `shaders/include/cv2_far_lit.glsl` | city light on the volumetric clouds and the far cloud layer |
+| `shaders/include/common.glsl` | `textureBspline()` |
 | `shaders/sat_sky.frag` (again) | `gCityFlat` (the points under cloud), `cFootQuad` elliptical cap, unjittered coast test, `padGroundAt()`'s exclusion of the night map |
 | `src/simulations/SatelliteSim.cpp` | `fillSolarSites()`, the city sprite dispatch, `createCityRoads()` |
 | `tools/make_city_roads.py` | the roads bake |

@@ -15,6 +15,7 @@ touched.
 |---|---|
 | `src/` | the framework: `main.cpp`, `App` (window and frame loop), `VulkanContext` (Vulkan boilerplate and helpers), `Simulation.h` (the interface a simulation implements), `UIRenderer` (Clay UI on Vulkan), `AudioSystem`, `AmbientSynth`, `MusicAnalysis`, `Harness` (the automation harness's command language), `Log`, `Paths` |
 | `src/simulations/` | SatelliteSim and its parts: the simulation (`SatelliteSim*.cpp`), satellite models and photometry (`SatModel`, `SatPhotometry`, `SatMesh`, `SatMeshRenderer`, `SatEnvProbes`), benchmarking (`SatBench`, `SatBenchmark`, `SatTrace`), launches (`Launches`), the debris cascade (`Kessler`), `SpaceWeather`, `Ambience`, `Cinematic`, the star catalogue, the UI palette; plus the legacy demos |
+| `src/photo/` | the CPU half of photo mode, with no Vulkan in it: instruments, the sensor model, stacking, FITS and WCS output, the pupil PSF, the deep star tiles, deep-sky objects, nebula layers and sky spectra ([Architecture](architecture.md)) |
 | `shaders/` | GLSL sources (`*.vert`, `*.frag`, `*.comp`), compiled by `glslc` at build time |
 | `shaders/include/` | shared GLSL headers (`*.glsl`), included with `#include`; never compiled on their own |
 | `assets/` | runtime assets copied next to the executable: `textures/`, `icons/ui/` (generated), `sound/` (music, ambience, UI clicks), `noise/` |

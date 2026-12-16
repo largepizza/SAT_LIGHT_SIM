@@ -22,7 +22,26 @@ temperature falls below the frost point of water vapour (Murphy & Koop 2005, `pI
 ## Global map and GPU pass
 
 Whenever sim time advances by 60 s (`nlcUpdate()`), a worker thread builds a 512×256 equirectangular global field
-(`vapour ppmv`, `mean T`, `frost point`, packed as half-floats in a mirrored storage buffer `NlcBuf`). `nlc_shell.comp`
+(`vapour ppmv`, `mean T`, `frost point`, packed as half-floats in a mirrored storage buffer `NlcBuf`).
+
+**The deposits.** A map needs every launch of the last 9 days as a water deposit (`launchWaterDeposits()`): the
+exhaust water of the upper stage's burn and the booster's ascent between 80 and 115 km, placed at the
+water-weighted centroid of the track. A deposit is a pure function of its launch, so it is cached by launch; a
+launch the launch cache does not hold is built for its deposit and not kept. Where those builds run depends on the
+time rate:
+
+| Time rate | Missing launches are built | Cost |
+|---|---|---|
+| 1× to 1 hour/s | in place on the main thread, at most 4 a map (the few new launches of a simulated minute) | about 0.15 ms each |
+| above 1 hour/s, and after a jump in time of more than an hour | on a worker thread, in parallel; `launchWaterDeposits()` returns false until they are in | none on the frame |
+
+While the worker runs, the map's build keeps the time it was asked for (`nlcPendT`) and starts when the deposits
+arrive, a few frames later. The map is the same either way. Built on the main thread at 1 year/s, where every
+9-day window is new, the deposits would cost 135 to 180 ms of a frame per map. The price of the worker is lag: while
+time runs at 1 year/s the map on screen is 97 to 116 days behind the clock (16 to 19 frames, about 0.4 s). It is
+the map of the clock's own time again once the clock stops.
+
+**The pass.** `nlc_shell.comp`
 runs after the cloud composite (`cloud_march.comp` + full-res combine) on the composite targets `targetA` / `targetB`
 so clouds and terrain naturally occlude the shell from below while the shell lies over them from above:
 
@@ -56,13 +75,15 @@ also flatten to ~1.2 km depth.
 | `launches.nlc_fibres` | 1 | strength of bands, billows, and fine fibres (0-2; 0 = smooth layer) |
 
 Harness `state` → `nlc` reports season, cached deposit count, vapour peak, and ice probability (`ice_chance`,
-`ice_chance_day`) at launch sites and downwind high-latitude stations.
+`ice_chance_day`) at launch sites and downwind high-latitude stations. The frame profile times the CPU side under
+the scopes `nlc.update` and `nlc.deposits` ([Profiling](../development/profiling.md)).
 
 ## Where in the code
 
 | File | What |
 |---|---|
 | `src/simulations/Nlc.h` | frost point, climatology, tides, deposit transport, `waterShare()`, `iceChance()` |
-| `src/simulations/SatelliteSimNLC.cpp` | `nlcUpdate()`, worker `buildField()`, `nlcStateJson()`, pass dispatch |
+| `src/simulations/SatelliteSimNLC.cpp` | `nlcUpdate()` (the deposits, the pending build), worker `buildField()`, `nlcStateJson()`, pass dispatch |
+| `src/simulations/SatelliteSimLaunches.cpp` | `launchWaterDeposits()`: each launch's deposit, built in place or on the worker |
 | `shaders/nlc_shell.comp` | `nlcStructure()`, `nlcCrossing()`, Mie quadrature, cloud-composite blend |
 | `tools/nlc_model.py` | offline model verification script |

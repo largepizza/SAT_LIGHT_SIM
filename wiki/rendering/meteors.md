@@ -1,6 +1,6 @@
 # Meteors
 
-How meteor showers, the sporadic background, and the Great Comet of 2037's meteor storm are generated as a pure
+How meteor showers, the sporadic background, and the Great Comet's meteor storm are generated as a pure
 function of sim time and drawn in real time and time-lapse warp. Finding and watching showers in the UI belongs to
 [Sky events](../using/sky-events.md); the Great Comet's orbit is on [Comets](../simulation/comets.md).
 
@@ -16,14 +16,18 @@ function of sim time and drawn in real time and time-lapse warp. Finding and wat
 - **Sporadic background (`kSporadic`, row 13).** Constant ZHR 10 with radiants drawn per meteor from the apex, helion,
   and antihelion sources, making pre-dawn hours richer. Its generator seed keeps its original row index so sporadic
   events stay invariant when showers are inserted.
-- **The Great Comet of 2037's meteor storm (`kGreatComet`, row 12).** Driven by sim time rather than solar longitude, as
-  Earth passes through the compact cloud of large grains shed near the comet's sungrazing perihelion
-  (2037-02-17 <!-- history-ok -->) around closest approach (2037-03-17 03:30 UTC <!-- history-ok -->, 560,000 km). Earth
-  passes within 3 million km of the cloud from March 16 ~06:00 to March 17 ~19:00 UTC. Peak ZHR reaches 8400 (an 8000
-  spike with slopes \(10^{-5|d|}\) before and \(10^{-4\,d}\) after, over a 400 residual decaying with a 75-day
-  e-folding time; ~1870 three hours before peak, ~265 in mid-April, falling below 10 after December 22; ZHR \(\ge 10\)
-  begins at 2037-03-16 13:27 UTC <!-- history-ok -->). Radiant sits near RA 322°, Dec -17.5° at peak (38° from the Sun),
-  entry speed ~53 km/s, fireball-rich.
+- **The Great Comet's meteor storm (`kGreatComet`, row 12, id `comet_2041`, "C/2041 C1 meteors").** Driven by sim <!-- history-ok -->
+  time rather than solar longitude, as Earth passes through the compact cloud of large grains shed near the comet's
+  sungrazing perihelion (2041-04-30 <!-- history-ok -->) around closest approach (2041-05-29 02:30 UTC <!-- history-ok -->,
+  560,000 km; `kStormPeakT`). Earth is within 3 million km of the cloud from about 21 h before the closest approach to
+  16 h after it, and within 1 million km from 6 h before to 5 h after. Peak ZHR reaches 8400 (an 8000 spike with slopes
+  \(10^{-5|d|}\) before and \(10^{-4\,d}\) after, \(d\) in days, over a 400 residual that rises with the spike and
+  decays with a 75-day e-folding time): about 2000 three hours before the peak, half the peak 1.4 h before and 1.8 h
+  after it, about 7000 half an hour after it, when the coronal mass ejection of the
+  [Kessler scenario](../simulation/kessler.md) arrives, about 265 a month later, and under 10 after 280 days. ZHR
+  \(\ge 10\) begins 14 h before the peak (2041-05-28 12:27 UTC <!-- history-ok -->). The radiant and the entry speed
+  come from the orbit geometry (`radiantEciAtTime()`, `speedKmsAtTime()`: the comet's velocity at its closest approach
+  less the Earth's). The storm is fireball-rich (population index 2.2, 1.5 brighter than mag 2).
 
 ## Deterministic generation and flux
 

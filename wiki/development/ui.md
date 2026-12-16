@@ -2,19 +2,21 @@
 
 The app's UI is built with [Clay](https://github.com/nicbarker/clay), a single-header immediate-mode layout
 library, and drawn by `UIRenderer` as Vulkan quads. This page lists the rules that Clay and this renderer
-impose, and describes the icon atlas, the distance-field font, embedded images and plots, text fields and long text,
-hit-testing, window stacking and the colour themes. Which windows and panels exist is player-facing and covered in [Using](../using/index.md).
+impose, and describes the icon atlas, the distance-field font, embedded images and plots, the readout kit, text
+fields and long text, hit-testing, window stacking and the colour themes. Which windows and panels exist is player-facing and covered in [Using](../using/index.md).
 
 ## How a frame of UI is built
 
 1. `App` calls `UIRenderer::beginFrame()` with the mouse, buttons, scroll and window size. That resets Clay
    and saves last frame's "mouse over UI" result.
 2. `SatelliteSim::buildUI()` declares the layout with the `CLAY(...)` and `CLAY_TEXT(...)` macros, reading
-   input from `ui.input()` (`UIInput`: mouse position and delta, button down/pressed/released, `scrollY`
-   positive for scrolling up, window size, `dt`).
+   input from `ui.input()` (`UIInput`: mouse position and delta, button down/pressed/released,
+   `lmbDoubleClicked`, `scrollY` positive for scrolling up and `scrollX`, `shiftDown` and `ctrlDown`, window
+   size, `dt`).
 3. After `recordDraw()`, `App` calls `UIRenderer::record()`, which ends the Clay layout and turns its render
    commands into vertices: one vertex format (`UIVertex`) with a `mode` of 0 for a solid rounded rectangle
-   (an SDF in the fragment shader), 1 for a text glyph, 2 for an icon or image.
+   (an SDF in the fragment shader), 1 for a text glyph, 2 for an icon or image, 3 for a rounded border ring and
+   4 for an anti-aliased line segment at any angle, optionally dashed along its length.
 
 Scene interaction (picking satellites, dragging the camera) must not happen through UI panels.
 `ui.addMouseCaptureRect(x, y, w, h)` registers each visible panel; `ui.mouseOverUI()` reports whether the
@@ -128,6 +130,10 @@ To add an icon:
 3. Add a `kIcon*` index constant at the top of `SatelliteSimUI.cpp`.
 4. Build: the runtime-file sync copies the new PNG next to the executable.
 
+The icons the plot widget and the readout kit share (zoom in, zoom out, reset view, export, retrace, and the two
+chevrons of a collapsible group) keep their indices as `kUiIcon*` constants in `SatelliteSim.h`, because code
+outside `SatelliteSimUI.cpp` draws them.
+
 `UIRenderer::loadIcons()` packs the PNGs into one atlas on the first frame and returns how many loaded; a
 missing file becomes a 1 x 1 magenta placeholder. The sim logs `UI: <n>/<count> icons loaded (...)` to
 `satlight_log.txt`, which is the first thing to check when a new icon does not appear. An icon is drawn with
@@ -148,26 +154,87 @@ and they set the layout. Because small text stays clean, the automatic window-he
 The atlas is ASCII only: there are no media symbols or arrows, so UI text uses ASCII stand-ins (`<<`, `||`,
 `>>`, `+`/`-` section headers).
 
+**Tabular digits.** The renderer exposes two Clay font ids over the same atlas: 0 is the proportional font, and
+`ui.tabularFontId()` (1) gives every digit the widest digit's advance. A number that changes every frame, a table
+column or an axis tick uses font 1 so its digits stay in place instead of shifting sideways as they change;
+`textAdvance(..., tabular = true)` measures it.
+
 ## Images and plots
 
-Two Clay *custom elements* draw things Clay cannot:
+Clay *custom elements* draw what Clay cannot: point the element's `.custom.customData` at one of the structs
+below, and keep the struct and every array it points at alive until `record()`.
 
 **`UIImage`** draws a texture the caller owns (an offscreen render, such as the satellite 3D view) over the
-element's box. `UIRenderer::registerImage(device, view, sampler)` returns an id (at most 4 images,
-`kMaxExternalImages`; the 3D view, the Bookmarks atlas and the Issue reports atlas take three, so a new window
-with many images packs them into one atlas and shows sub-rectangles); `updateImage()` re-points it after the owner recreates the image. The image must be in
+element's box. `UIRenderer::registerImage(device, view, sampler)` returns an id, or 0 when all
+`kMaxExternalImages` (8) slots are taken. A slot is taken on first use by each of the 3D view, the Bookmarks
+atlas, the Issue reports atlas, the story event banner, the Kessler tracker's globe, the Lobe Explorer's view,
+the Space Weather image, the Weather radar and the cyclone-track map, so a new window with many images packs
+them into one atlas and shows sub-rectangles rather than taking slots. `updateImage()` re-points an id after the
+owner recreates the image. The image must be in
 `SHADER_READ_ONLY_OPTIMAL` whenever the UI pass runs and hold display-ready values in the swapchain's format
 family. `u0, v0, u1, v1` select a sub-rectangle, so one render can be shown in two elements of different aspect
-without stretching. Point the element's `.custom.customData` at the `UIImage`.
+without stretching.
 
 !!! warning "Invariant"
     Never give a `UIImage` element its own `backgroundColor`. Clay emits the custom element before that element's
     rectangle, which then covers the image. Put the backing colour on a parent.
 
-**`UIPlot`** draws line series inside the element's box (`UIPlotSeries`: x and y arrays normalised to the box,
-0..1 left to right and bottom to top, a colour and a pixel thickness; a NaN y breaks the line). It is drawn as
-axis-aligned quads, with no separate line pipeline. The pass-trace window's magnitude plot uses it. The
-`UIPlot` and its arrays must stay alive until `record()`.
+**`UILines`** draws anti-aliased line segments the caller places in pixels relative to the element's box, in one
+colour and thickness: an overlay on a view, such as photo mode's field frame.
+
+**`UIPlotCanvas`** (`src/UIPlot.h`) is the plot. The caller hands it data in data units and the renderer does the
+rest inside `record()`: it maps the series through the x axis and up to two y axes (left and right, either
+inverted, as a magnitude axis is), picks round tick values and formats them (`UIPlotTickFmt`: plain numbers,
+integers, magnitudes, degrees, percentages, UTC time, local solar time, elapsed days), and clips everything to
+the plot area with a hardware scissor so a zoomed series cannot spill over the axes. A series
+(`UIPlotSeriesV2`) is a line, a step line, bars or scatter points, with optional dashes and a gradient fill
+under it. The canvas also draws shaded bands (twilight, a limit), reference lines with a label written on the
+line, a box-zoom marquee, and a crosshair with a readout card that names each series' value under the cursor.
+Curves are mode-4 line segments, so they are anti-aliased at any slope with no separate line pipeline. Its
+colours come from the palette (`plotBg`, `plotGrid`, `plotAxis`, `plotCrosshair`, the `plotOverlay*` tokens), so
+a plot follows the theme.
+
+A window does not fill a `UIPlotCanvas` by hand. **The plot widget** (`src/simulations/UIPlotWidget.h`) wraps it:
+the window keeps one `PlotViewState` per plot, fills a `PlotWidgetConfig` each frame (the full data domain, the
+axes, series, bands and reference lines, the size) and calls `buildPlotWidget()`. The widget owns the
+interaction, the same in every plot:
+
+| Input | Effect |
+|---|---|
+| mouse wheel | zoom about the cursor (`allowZoomX`, `allowZoomY` choose the axes) |
+| left drag | pan, once zoomed |
+| right drag, or Shift + left drag | box zoom (a box under 10 px on an axis leaves that axis alone) |
+| double click | back to the full domain |
+| drag a reference line marked `draggable` | moves it; the window's callback receives the new data value |
+| legend entry (`showLegend`) | click to hide or show a series; hover to dim the others |
+| corner buttons | zoom in, zoom out, reset, plus the window's own actions (`PlotCornerAction`: export, retrace, ...) |
+
+A change of `domainSignature` (a hash of whatever defines the data: the mode, the pass) resets the zoom, so a
+view zoomed on one dataset is not applied to another. While the cursor is over the plot the widget calls
+`ui.holdWheelScroll()`, which stops the enclosing scroll container from scrolling on the same wheel movement.
+The Trace window's magnitude plot, the Satellite Light Statistics plots and the Kessler Tracker's plot of counts
+against elapsed days all use the widget. `UIPlot` / `UIPlotSeries`, the bare line plot with arrays normalised to the box, is still drawn
+by the renderer but no window uses it; a new plot uses the widget.
+
+## The readout kit
+
+Numbers, tables and tab bars are built from shared helpers (`SatelliteSimUIKit.cpp`, types in `UIKitTypes.h`),
+so every window reads the same way and a restyle happens in one place:
+
+| Helper | Draws |
+|---|---|
+| `uiMetricStrip()` | a borderless row of label-over-value metrics (`UIMetricItem`: value, optional quiet sub-value, series dot, tooltip); an `interactive` item acts as a dropdown and the call returns its index when clicked |
+| `uiTabs()` | an underline tab bar with optional content right-aligned on the same row; returns the clicked tab |
+| `uiSegmented()` | one track of mutually exclusive choices, each with a tooltip; returns the clicked one |
+| `uiTableHeader()` / `uiTableRow()` | a table: columns (`UITableColumn`: fixed or growing width, right alignment, tabular digits, sortable) declared once and shared by the header and every row; a cell (`UITableCell`) can carry a colour and a thin proportional bar, a row a colour swatch, a structured tooltip and a trailing control |
+| `uiDataList()` | a key-value sheet with right-aligned tabular values, optionally paired into two columns |
+| `uiGroup()` | a collapsible group: a hairline, a chevron and a title, with the body as a callback |
+
+`UIRenderer::tooltipKV()` is the matching tooltip: a title line and rows of label and right-aligned value.
+
+Strings these helpers format at runtime go through `uiKitStr()`, a ring of 1024 static buffers, so they outlive
+the layout as Clay requires ([Clay rules](#clay-rules)). The ring wraps: a frame that formats more than 1024 kit
+strings overwrites its own earliest ones before they are drawn, so a long table builds only its visible rows.
 
 ## Text fields
 
@@ -301,7 +368,7 @@ while `searchActive()` is true.
 ## Opening, hints, and event windows
 
 **The opening.** When `display.play_intro_on_startup` is on (or *Replay Intro* is triggered), the session begins at
-2036-11-25 23:15:46.57 UTC with cloud phase 2.356 rad and the observer at 33.564 N, 91.289 W at 350 m MSL (~295 m AGL, <!-- history-ok -->
+2040-11-09 23:26:01 UTC with cloud phase 2.356 rad and the observer at 33.564 N, 91.289 W at 350 m MSL (~295 m AGL, <!-- history-ok -->
 above the forest/dawn bird ambience ceiling so music is unobstructed), facing north up Starmind's train (az 3.19,
 el 18.25, FOV 46.5) with FPS mode active and the clock running at 1x. Nothing drives the camera or clock; seven
 `CineCaption` beats play on a frame-time clock at 7.61 s per songbeat (`"SAT LIGHT SIM"` at 45.66 s, ending at 53.27 s).
@@ -345,7 +412,7 @@ Sky-Gated magnitudes, summed linear flux (total and `mag >= 6` unresolved fog), 
 click-to-highlight and Pin Baseline A/B deltas), integrated diffuse sky brightening (NSB % over 22.0 mag/arcsec^2,
 `Delta mag/arcsec^2`, `ucd/m^2`, unresolved fog share), survey exposure-contamination estimates across four presets
 (Rubin/LSST, Wide-field Astro, Deep-sky Scope, All-sky Camera), multi-series twilight-shaded time curves (Live tape,
-Night, 24h, June vs December Solstices), a magnitude CDF/histogram plot (`UIPlot`), and self-describing CSV
+Night, 24h, June vs December Solstices), a magnitude CDF/histogram plot (the [plot widget](#images-and-plots)), and self-describing CSV
 (`sat-light-sim-stats-curve/1`) and JSON (`sat-light-sim-stats/1`) exports under `user_data/exports/`, named
 `satstats_<series>_<stamp>_m<mag>_e<elev>_<phys|sky>` so exports of different cuts do not overwrite each other. The
 pass runs without part occlusion.
@@ -355,6 +422,9 @@ pass runs without part occlusion.
 | File | What |
 |---|---|
 | `src/UIRenderer.h/.cpp` | Clay setup, `beginFrame()`, `record()`, `loadFont()`, `loadIcons()`, `registerImage()`, `UITextBlock`, `textAdvance()`, `setColorFilter()`, `holdDragScroll()`, `updateWindowChrome()`, `tooltip()`, `scrollbar()`, layout dump |
+| `src/UIPlot.h` | `UIPlotCanvas`, its series, bands, reference lines and axes; `UITooltipRow` |
+| `src/simulations/UIPlotWidget.h/.cpp` | `PlotViewState`, `PlotWidgetConfig`, `buildPlotWidget()`: the interactive plot |
+| `src/simulations/UIKitTypes.h`, `SatelliteSimUIKit.cpp` | the readout kit (`uiMetricStrip()`, `uiTabs()`, `uiSegmented()`, `uiTableHeader()`, `uiTableRow()`, `uiDataList()`, `uiGroup()`), `uiKitStr()` |
 | `src/simulations/SatelliteSimUI.cpp` | panels and windows, `buildResizableWindow()`, text fields and `textArea()`, slider rows, HUD kit, settings search, `syncUiTheme()` |
 | `src/simulations/SatelliteSimHints.cpp` | first-run onboarding pass (`HintPopup`) and contextual hints |
 | `src/simulations/SatelliteSimEventWindows.cpp` | modal story event windows (`kEventWinDefs`) and pre-CME explosion warning |
