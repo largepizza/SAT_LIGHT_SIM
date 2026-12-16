@@ -4,6 +4,10 @@
 
 ### Changed
 
+- **The Milky Way has its real colour in the normal view** (`issue_20261215_203134`): the band now carries the
+  colour of the starlight Gaia measured there, as photo mode shows it: warm toward the galactic centre, paler along
+  the outer band. Its brightness, the night sky's veil and "Milky Way night vision" are as they were. The colour is
+  worked into the texture once at startup, so it costs nothing per frame.
 - **Live View shows twilight clouds as bright as the photo will** (`issue_20261215_203855`): with the Sun a few
   degrees down, the viewfinder drew low clouds up to 3 EV too dark, darker than the water under them, while the eye
   view and the finished exposure had them bright. They now follow the exposure within 0.4 EV from sunset to the end

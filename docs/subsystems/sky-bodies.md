@@ -17,8 +17,9 @@ pass and SKY_ENV only: SKY_LITE (Planetarium) and Potato have no Milky Way.
   mid-band ~0.015, the core 0.05-0.13 (peak 100/255): ~2 decades, heavily quantised at the faint end, with JPEG 8 x 8
   blocks. It holds the Magellanic Clouds and the emission nebulae (magenta: Carina at u 0.70, the North America / Cygnus
   region at u 0.27-0.30) but **no Andromeda** (nothing above its noise at l 121, b -22).
-- **Since 2026-10-28 it is RGBA16F** (`createMilkyWayBaked`): RGB the JPEG decoded to linear at load (exactly what the
-  old R8G8B8A8_SRGB sampler returned; mips 2 x 2 box means in linear), A = `assets/textures/milky_way_glow.r16f`
+- **Since 2026-10-28 it is RGBA16F** (`createMilkyWayBaked`): RGB the JPEG decoded to linear at load (what the old
+  R8G8B8A8_SRGB sampler returned, since 2026-12-16 in Gaia's colour: "The Milky Way in Gaia's colour" below; mips
+  2 x 2 box means in linear), A = `assets/textures/milky_way_glow.r16f`
   ("SLMA" + width, height, mips + float16 levels) from `tools/make_milky_way.py`: a denoised luminance (3 x 3 median
   of log luminance on noise-dominated texels, then a 1.3-texel Gaussian weighted by the texel's 8-bit step; totals
   kept per 64 x 64; a bilateral filter posterised, dropped). Without the file the plain sRGB JPEG and
@@ -380,11 +381,9 @@ saturation instead of flattening to grey. Not in SKY_LITE (SPIR-V budget) nor in
     white back to AgX's roll-off, full from Sun -2 deg, off from Sun 0.
   - the night floor takes the pixel's hue above (its luminance 0.00103 kept), the moonlit sky's post-tonemap term
     `cloud.moonSkyTint` (luminance 0.002966 kept; it was within 2 % already).
-  - the Milky Way (under the air) takes the colour of the Gaia starlight photo mode draws in that direction: one star's
-    B-V of its light in 12 longitudes x 4 latitude bands (`kMwBV`, `tools/photo/mw_colour.py --table`: bulge 1.40,
-    anticentre 0.76, poles 0.72-0.78), through bandMagFromV over the Sun's colour lens factors
-    (`cloud.mwStarlightTint`), over the panorama's own band colour, so its structure stays; no rod pull while on
-    (the "Milky Way night vision" slider does nothing then).
+  - the Milky Way (under the air) loses its rod pull while on (the "Milky Way night vision" slider does nothing
+    then). Its Gaia starlight colour is no longer this switch's: since 2026-12-16 the texture holds it at any setting
+    ("The Milky Way in Gaia's colour" below; `cloud.mwStarlightTint` is still filled and no shader reads it).
 - **Measured** (harness_runs/eyelook_evidence: A = on, B = off, one exe; north, 60 deg up; R : G : B, G = 1; eye
   linear = `sensorscene render gains=eye`, photo linear = the landscape lens's scene render with the same terms,
   `mw=0 zod=0`):
@@ -477,15 +476,64 @@ with `gains=eye` are unchanged). No setting, no C++, no new texture or UBO field
   spread is tighter): +0.06 and +0.075 ms (A-vs-A 0.02-0.04). SKY_LITE: 215 of 225 KB, unchanged.
 - **Tried and not kept.** (1) The share from the band's own per-direction background (`mwSkyBgMag`): the dome's and
   the twilight's rise toward the horizon cancels van Rhijn's, a flat sky (19 / 255 at the zenith and at 10 deg).
-  (2) The band in its Gaia starlight colour (`kMwBV`) whatever `eye_photo_colours` says: the band's core goes from
-  R : G : B 1.06 : 1 : 1.01 to 1.11 : 1 : 0.93 (photo mode's is 1.10 : 1 : 0.92), 3 levels of blue, for +0.14 to
-  +0.17 ms of the sky pass; gating it on the band's glow (`smoothstep(0.002, 0.006, mwLum)`) made it no cheaper.
+  (2) The band in its Gaia starlight colour per pixel (a 12 x 4 B-V table in the shader) whatever
+  `eye_photo_colours` says: +0.14 to +0.17 ms of the sky pass; gating it on the band's glow
+  (`smoothstep(0.002, 0.006, mwLum)`) made it no cheaper. The colour is baked into the texture at load instead
+  ("The Milky Way in Gaia's colour" below).
   (3) The first form, `darkSkyArtRatio` per pixel for the recolour's weight and the share as a chain of magnitudes:
   +0.46 to +0.49 ms; `eyeNatK` and the linear share replaced it.
 - **Not done** (same report): re-baking the eye's Milky Way luminance from the Gaia star counts
   (`createMilkyWayBaked`; it feeds the sensor's panorama path, the sea's reflection and the probes too). The star
   clouds' stipple at 90 deg field of view is the user's own "star clouds zoom" range (8.0 -> 1.03), a setting, not
   a default to change. The sea and the terrain do not reflect the veil.
+
+## Subsystem: The Milky Way in Gaia's colour (2026-12-16, issue_20261215_203134)
+
+The Milky Way texture's RGB carries the colour of Gaia's starlight, the light photo mode draws as the Milky Way, at
+large scale; the photograph's own colour structure rides on it. `SatelliteSim::createMilkyWayBaked` does it once at
+load, on the CPU, between the JPEG's decode and the mip chain. The sky shader looks nothing up (`kMwBV` is gone
+from `sat_sky.frag`) and no asset was added.
+
+- **The arithmetic.** Every level-0 texel x (Gaia's colour in its direction / the panorama's own colour there), both
+  at luminance 1, then the texel's luminance put back exactly (an offline replica: 4e-9 at most). So every luminance
+  a shader reads from the texture (the dark-sky gate's `mwLum`, the glow in A, the sensor's panorama path through
+  its anchor) is the number it was, and only chroma moves.
+  - *Gaia's side*: `kMwBV[48]` in `createMilkyWayBaked` (`tools/photo/mw_colour.py --table`): the B-V of one star
+    of the starlight in `star_counts.bin`, l = 15 + 30 i deg x |b| 0-5 / 5-15 / 15-30 / 30-90 deg, each through
+    `photo::starlightRgb` (bandMagFromV over the Sun's colour lens factors: the bulge 1.40-1.47 : 1 : 0.41-0.46,
+    Cygnus 1.22 : 1 : 0.58, the anticentre 1.08-1.15 : 1 : 0.63-0.71, the poles 1.02-1.06 : 1 : 0.73-0.78).
+  - *The panorama's side*: its own cos b weighted mean linear RGB over the same 48 cells, measured in the same
+    pass (band cells 1.01-1.14 : 1 : 0.90-1.18, Carina the bluest; the faint sky 1 : 1 : 1). A region's mean colour
+    is therefore Gaia's; what the photograph has inside a region (the dust's reddening, the nebulae's magenta)
+    stays as a ratio to it.
+  - *Between the cells*: bilinear, the longitude wrapped, the latitude nodes at |b| 2.5 / 10 / 22.5 / 60 deg.
+- **Every reader takes it**: the eye's sky at any height (from orbit too), the zoomed view's colour (`mwZoomDetail`
+  reads mip 1.5), the sea's reflection, the probes and mirrors (SKY_ENV, SKY_REFL), the sensor's panorama path
+  (`scenemw=panorama`, or no `star_counts.bin`). Photo mode's Gaia path (`scenemw=counts`, the default) never reads
+  the texture. Without `milky_way_glow.r16f` the plain sRGB JPEG is loaded as before, in the photograph's colours.
+- **The rod pull stays.** "Milky Way night vision" still pulls the band toward (0.90, 1.00, 1.24) under the air, on
+  top of the baked colour (and not at all with `eye_photo_colours` on, as before). Measured in one live app on the
+  build before, the bake emulated per pixel: with the pull kept the band's core reads 1.104 : 1 : 0.931; with the
+  pull off where the band glows 1.14 : 1 : 0.86, past photo mode's 1.10 : 1 : 0.92. A constant divisor (the old
+  per-pixel form's 1.077 : 0.979 : 0.979) reads 1.110 : 1 : 0.926: the two are 0.006 apart at the galactic centre.
+- **Measured** (RTX 3070 Ti, 1920x1009, the reporter's settings: night vision 0.33, gain 0.33; the report's site at
+  az 244, el 30, field of view 90, the galactic centre in the frame; patch means as in "The eye's natural night
+  sky"): the band's core R : G : B 1.064 : 1 : 1.012 -> 1.104 : 1 : 0.932 (photo mode's frame of it, report shot 5:
+  1.10 : 1 : 0.92), median (37,34,35) -> (38,34,32) over a sky of (24,21,22), the band 2.11 x over the sky in linear
+  light (2.10 before). No luminance moves: the frame's mean 20.93 -> 20.91 there, 24.58 -> 24.58 on Scutum,
+  20.24 -> 20.24 on Cygnus, 18.67 -> 18.67 on Norma; the report's shot 3 and shot 4 views differ by 0.06 and 0.12
+  levels mean (18.47 -> 18.47, 50.00 -> 50.00), the south galactic pole by 0.07 (two launches' noise).
+- **Cost.** Load: 54 ms (the cells' means and the multiply, single thread, 8.4 M texels). Per frame nothing is
+  looked up. The sky pass at that view as booted (the stencil-tile buckets) reads 2.66-2.71 ms. A sky A/B goes
+  through `shaders reload sky= sky_taa=`, which takes the tile buckets out (`skyTilesEnabled`) and draws the whole
+  frame with the generic TAA program at 4.5 x the cost; there, interleaved in one live app (3 reps x 90 frames,
+  medians): the build before 11.90 and 11.95 ms (the same SPIR-V twice), this one 11.90 ms; without spirv-opt
+  11.85 -> 11.84 ms. Every eye variant's SPIR-V is 2.4-2.5 KB smaller (`sat_sky_taa_only` 227,032 -> 224,520 B).
+  SKY_LITE's SPIR-V is byte-identical (215 of 225 KB); `sat_sky_env` / `_refl` / `_minimal` too; `sat_sky_sensor`
+  and `_sensor_clip` are the same program instruction for instruction (their ids renumber: the table was dead
+  there).
+- Stale beside it (files outside this change): `SkySpectrum.h` and `SatelliteSim.h` still describe
+  `mwStarlightTint` as the sky shader's, and `tools/photo/mw_colour.py`'s docstring names `sat_sky.frag kMwBV`.
 
 ## Subsystem: Atmospheric Extinction
 
