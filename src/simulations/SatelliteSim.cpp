@@ -3018,6 +3018,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         }
         updateSelectedPhotometry(); // reads the same header; uses parityPending from that dispatch
     }
+    refreshDeadLabels();
 
     // ── Observer terrain height + cloud params UBO fill (relocated from recordDraw) ─────────
     // cloud_march.comp's dispatch below needs fresh CloudParams/obsEffH data, but it must run
@@ -5422,6 +5423,7 @@ void SatelliteSim::recordModelViewer(VkCommandBuffer cmd, float dt)
         geo.tumbleAngle = st.tumbleAngle;
         geo.tumbleAxis = eciToEcef(e.tumbleAxis);
         geo.forceTumble = e.forceTumble;
+        satDeadAttitude(e, tNow, geo); // a dead roster satellite: from the pose it died in
         geo.jointsRest = e.restJoints;
         geo.restEase = satRestEaseAt(e, tNow);
         glm::dmat3 Rf;
@@ -6242,6 +6244,7 @@ void SatelliteSim::recordMeshScene(VkCommandBuffer cmd, VulkanContext &ctx, floa
         geo.tumbleAngle = r.orbit.tumbleAngle;
         geo.tumbleAxis = eciToEcef(e.tumbleAxis);
         geo.forceTumble = e.forceTumble;
+        satDeadAttitude(e, tNow, geo); // a dead roster satellite: from the pose it died in
         geo.jointsRest = e.restJoints;
         geo.restEase = satRestEaseAt(e, tNow);
         geo.flareTiltRad = in.flareTiltRad;
@@ -8204,10 +8207,34 @@ int SatelliteSim::pickPlanetAt(float clickX, float clickY, float screenW, float 
 // when the selection changes (see buildSelectedSatPanel).
 // (formatSelectedPlanetInfo: SatelliteSimPlanets.cpp, with the discs and the Galilean moons.)
 
+// The followed and the selected roster satellite's labels carry " (dead)" (satLabel) as of when they were written: on
+// selection / follow. A rewind past its death left a live satellite labelled dead, and the attitude it then lost at its
+// death read as a dead one's snapping (issue_20261215_200601). Rewritten whenever the state differs from the text.
+void SatelliteSim::refreshDeadLabels()
+{
+    const double t = (double)simDayJ2000 * 86400.0 + simSecInDay;
+    const int32_t sec = (int32_t)std::clamp(std::floor(t - kesslerEpoch()), -2147483000.0, 2147483000.0);
+    auto deadNow = [&](int idx) {
+        return 2ull * (size_t)idx + 1 < kRosterWords.size() && sec >= kRosterWords[2ull * (size_t)idx];
+    };
+    static const char *kDeadTag = " (dead)"; // satLabel's
+    if (selectedSatIndex >= 0 && selectedSatIndex < (int)activeSatCount && selectedSatIndex < (int)satOrbits.size())
+    {
+        const size_t n = strlen(selInfoLine[0]), m = strlen(kDeadTag);
+        const bool shown = n >= m && strcmp(selInfoLine[0] + n - m, kDeadTag) == 0;
+        if (shown != deadNow(selectedSatIndex))
+            snprintf(selInfoLine[0], sizeof(selInfoLine[0]), "%s", satLabel(selectedSatIndex).c_str());
+    }
+    if (followActive && followSatIndex >= 0 && followSatIndex < (int)activeSatCount && !followIsTransient() &&
+        followLaunchOwner == 0 && (strstr(followLabel, kDeadTag) != nullptr) != deadNow(followSatIndex))
+        snprintf(followLabel, sizeof(followLabel), tx(Txt::FmtFollowing), satLabel(followSatIndex).c_str());
+}
+
 // ─── formatSelectedSatInfo ─────────────────────────────────────────────────────
 // Fills selInfoLine[] from static, CPU-resident orbital-element data (satOrbits/constellations/
 // satTypes) — call once when selectedSatIndex changes, not every frame; nothing here is
-// per-frame dynamic (only screen position is, handled separately via lastPickedSkyDir).
+// per-frame dynamic (only screen position is, handled separately via lastPickedSkyDir) except
+// line 0's " (dead)", which refreshDeadLabels keeps with the time.
 void SatelliteSim::formatSelectedSatInfo()
 {
     if (selectedSatIndex < 0 || selectedSatIndex >= (int)satOrbits.size())
@@ -8333,6 +8360,13 @@ SatOrbitElems SatelliteSim::orbitElemsOf(const SatOrbit &orb) const
             e.tumbleRate = glm::two_pi<double>() / (double)P;
             e.tumblePhase = ph0 - e.tumbleRate * kesslerEpoch();
             e.tumbleAxis = kessler::poolTumbleAxis((uint32_t)idx | 0x40000000u);
+            // (2026-12-15, issue_20261215_200601) ... from the pose it flew at the second it is drawn dead from (its
+            // dead word, as held: kesslerRosterHold), not from an unrelated frame (sat_orbit.comp deadOp).
+            const int32_t dS = kRosterWords[2 * (size_t)idx];
+            e.deadOp = true;
+            e.deadT0 = kesslerEpoch() + (double)dS;
+            const int64_t m = (((int64_t)dS % (int64_t)P) + (int64_t)P) % (int64_t)P;
+            e.deadDelta = std::fmod(ph0 + glm::two_pi<double>() * (double)m / (double)P, glm::two_pi<double>());
             // A dead formation member drifts along-track (sat_orbit.comp formationDrift).
             if (orb.formation)
             {

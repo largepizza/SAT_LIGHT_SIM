@@ -5316,7 +5316,8 @@ nlohmann::json SatelliteSim::kesslerStateJsonImpl(bool full) const
         j["impact_frames"] = ifr; // the impacts crossed lately: the crossing frame's sim interval and the impact's age in it
         nlohmann::json hl = nlohmann::json::array();
         for (const KRosterHold &h : kRosterHolds)
-            hl.push_back({{"sat", h.sat}, {"in_s", h.te - t}, {"dead", h.dead}, {"end", h.end}});
+            hl.push_back({{"sat", h.sat}, {"in_s", h.te - t}, {"dead", h.dead}, {"end", h.end}, {"held_dead", h.heldDead},
+                          {"release_in_s", h.tRel - t}, {"dist_m", h.distM}});
         j["roster_holds"] = hl; // roster satellites a collision kills, drawn whole until its time (kesslerRosterHold)
         // (2026-11-03) the collision hits sent to the "impact" layer (impactStep), latest last
         nlohmann::json sn = nlohmann::json::array();
@@ -6014,13 +6015,21 @@ bool SatelliteSim::kesslerCollPair(size_t evIdx, const kessler::Event &e, KCollV
 // of the impact - keep the words they had (that second read as the next) until the continuous time reaches te. The
 // real words are put back at te, or as soon as time leaves the window (a jump), and never over a word the worker has
 // rewritten meanwhile.
+// (2026-12-15, issue_20261215_200601 "attitudes change when collisions happen") A satellite the impact only kills (its
+// dead word that second, not its end word: a formation mate the breakup's cloud damages, World::damageCluster, killed
+// at the event's time up to a few km away) is drawn dead from the whole second the cloud reaches it,
+// ceil(te + dist / kDebrisSweepMps) (at most kDebrisMaxDelayS later; the pair's own bodies at dist 0: the next second),
+// and held so until it has spun up (KRosterHold::tRel): its tumble starts at 0 from that second's pose
+// (orbitElemsOf / sat_orbit.comp deadOp), so neither the GPU's whole-second gate nor the release moves it.
+static constexpr double kDebrisSweepMps = 300.0; // the breakup cloud's front (a formation 1.5 km across: 3-10 s)
+static constexpr double kDebrisMaxDelayS = 10.0;
 void SatelliteSim::kesslerRosterHold(int32_t nowSec, double tNow)
 {
     FPROF_SCOPE("kesslerRosterHold");
     for (size_t i = 0; i < kRosterHolds.size();)
     {
         const KRosterHold &h = kRosterHolds[i];
-        if (tNow < h.te && tNow > h.te - 3.0)
+        if (tNow < h.tRel && tNow > h.te - 3.0)
         {
             ++i;
             continue;
@@ -6055,7 +6064,7 @@ void SatelliteSim::kesslerRosterHold(int32_t nowSec, double tNow)
         kHoldScans.push_back({c.key, nowSec, kEvents.size()});
         if (kHoldScans.size() > 64)
             kHoldScans.erase(kHoldScans.begin());
-        auto hold = [&](uint32_t s) {
+        auto hold = [&](uint32_t s, double distM) {
             if (s >= activeSatCount || 2ull * s + 1 >= kRosterWords.size())
                 return;
             const int32_t d = kRosterWords[2ull * s], e = kRosterWords[2ull * s + 1];
@@ -6071,19 +6080,31 @@ void SatelliteSim::kesslerRosterHold(int32_t nowSec, double tNow)
             h.end = e;
             h.heldDead = d == sec ? sec + 1 : d;
             h.heldEnd = e == sec ? sec + 1 : e;
+            h.tRel = c.te;
+            h.distM = distM;
+            if (d == sec && e != sec)
+            {
+                // Killed, not ended: dead from the second the debris reaches it, held until it has spun up.
+                const double delay = std::min(distM / kDebrisSweepMps, kDebrisMaxDelayS);
+                h.heldDead = std::max(sec + 1, (int32_t)std::ceil(c.te - kFuryArriveT + delay));
+                h.tRel = kFuryArriveT + (double)h.heldDead + kDeadSpinUpS;
+            }
             kRosterWords[2ull * s] = h.heldDead;
             kRosterWords[2ull * s + 1] = h.heldEnd;
             kDirtyRoster.push_back(s);
             kRosterHolds.push_back(h);
         };
-        hold(c.tgt);
-        hold(c.prj);
+        hold(c.tgt, 0.0);
+        hold(c.prj, 0.0);
         const uint32_t n = std::min<uint32_t>(activeSatCount, (uint32_t)(kRosterWords.size() / 2));
         for (uint32_t s = 0; s < n; ++s)
             if ((kRosterWords[2ull * s] == sec || kRosterWords[2ull * s + 1] == sec) && s != c.tgt && s != c.prj &&
-                s < satOrbits.size() &&
-                glm::length(satOrbitStateAt(orbitElemsOf(satOrbits[s]), c.te).posEci - c.pos) < 200000.0)
-                hold(s);
+                s < satOrbits.size())
+            {
+                const double dist = glm::length(satOrbitStateAt(orbitElemsOf(satOrbits[s]), c.te).posEci - c.pos);
+                if (dist < 200000.0)
+                    hold(s, dist);
+            }
     }
 }
 

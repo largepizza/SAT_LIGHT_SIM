@@ -796,6 +796,7 @@ json SatelliteSim::harnessStateJson()
             geo.tumbleAngle = pr.orbit.tumbleAngle;
             geo.tumbleAxis = e.tumbleAxis;
             geo.forceTumble = e.forceTumble;
+            satDeadAttitude(e, t, geo);
         geo.jointsRest = e.restJoints;
             geo.restEase = satRestEaseAt(e, t);
             geo.flareTiltRad = in.flareTiltRad;
@@ -804,6 +805,18 @@ json SatelliteSim::harnessStateJson()
             const glm::dvec3 s = in.sunDirEci, ob = glm::normalize(in.obsEci - pr.orbit.posEci);
             const double sh = glm::dot(s, glm::normalize(s + ob));
             p["s_dot_h"] = sh;
+            // (2026-12-15) the root group's body axes in ECI (columns of its pose): the attitude itself, so a step
+            // between two instants is measurable (a dead satellite's continuity, issue_20261215_200601)
+            if (!poses.empty())
+                p["root_axes"] = {{poses[0].R[0].x, poses[0].R[0].y, poses[0].R[0].z},
+                                  {poses[0].R[1].x, poses[0].R[1].y, poses[0].R[1].z},
+                                  {poses[0].R[2].x, poses[0].R[2].y, poses[0].R[2].z}};
+            {
+                json gx = json::array(); // every group's body x axis (a joint's turn shows against the root's)
+                for (const GroupPose &gp : poses)
+                    gx.push_back({gp.R[0].x, gp.R[0].y, gp.R[0].z});
+                p["group_x"] = gx;
+            }
             json lobes = json::array();
             for (int li = 0; li < (int)type.lobes.size(); ++li)
             {

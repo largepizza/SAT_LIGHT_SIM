@@ -656,6 +656,7 @@ SatPhotGeometry satPhotGeometry(const std::vector<AttitudeGroup> &groups, const 
     geo.tumbleAngle = r.orbit.tumbleAngle;
     geo.tumbleAxis = orbit.tumbleAxis;
     geo.forceTumble = orbit.forceTumble;
+    satDeadAttitude(orbit, tJ2000, geo); // a dead roster satellite: from the pose it died in
     geo.jointsRest = orbit.restJoints;
     geo.restEase = satRestEaseAt(orbit, tJ2000); // (easing out of the open book, launches)
     geo.flareTiltRad = in.flareTiltRad;

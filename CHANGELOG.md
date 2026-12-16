@@ -200,6 +200,11 @@
 
 ### Fixed
 
+- **Satellites killed by a nearby collision no longer snap to a new attitude** (`issue_20261215_200601`). A dead
+  satellite now starts tumbling from the attitude it flew, with its solar arrays frozen where they were, and spins up
+  over 30 s; formation mates the breakup damages start tumbling as the debris reaches them (3-10 s after the impact)
+  instead of all at the impact. Rewinding past a satellite's death now also takes "(dead)" off its name in the follow
+  bar and the selection panel.
 - **Photo mode by day: clouds and sunlit ground no longer outshine the sky.** In a daylight photo the clouds were four
   times too bright and the sunlit ground about twice, so the blue sky came out a dark navy between blown-out clouds
   over a bright ground. Clouds, haze and the ground's skylight now share the sky's units, and the ground is lit as a
