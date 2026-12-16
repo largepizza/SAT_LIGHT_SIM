@@ -2726,6 +2726,13 @@ command `sensorscene` (`hdoc.py sensorscene`).
       ray between the Earth's limb and the air's (-10.3 to -2.3 deg from 105 km) lost the limb behind the air, a black
       gap in the eye view and in Live View. Same register count (253), +128 B binary, composite pass 1.154 -> 1.163 ms
       at shot 2 and 1.169 -> 1.159 ms at shot 4 (3 interleaved reps, RTX 3070 Ti, 1920x1009).
+      **The near piece starts in front of the eye** (`n0 = max(tAirFar.x, 0)` above the shell's top, 500 km): a ray
+      that looks away from the Earth from above the shell has both roots of the 500-km sphere behind it, and a piece
+      from one negative root to the other has a positive length, so the band was marched behind the eye and drawn
+      mirrored across the sky (riding a satellite at 701 km, looking 27 deg up: red 48 of 255 over a fifth of the frame,
+      `issue_20261215_200902` shot 2 on the merged build; 3 of 255 with the clamp). The limb from 701 km (mean
+      difference 0.001 levels, max 2), the 105-km view (0.29, the same as two settles of one shader) and the ground
+      are unchanged; the cloud bucket in the mirrored view 4.18 -> 3.78 ms (2 interleaved reps).
     - Live View's eye-to-u conversion of `cloudA` takes its point from the ray: the far cloud layer's distance; the 6-km
       shell's entry; from inside the shell its exit **or the ground, whichever is nearer** (a ray down to the sea took the
       exit 150 km on, past the sea and deeper into the night); and for a ray from above that misses the shell, its lowest

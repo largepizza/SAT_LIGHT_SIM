@@ -1816,7 +1816,9 @@ vec3 airglowRedMarchCS(vec3 obsPos, vec3 dir, vec3 enuX, vec3 enuY, vec3 enuZ,
         f1 = tAirFar.y;
     } else {
         bool crossesAir = tAtmos.x > 0.0;
-        n0 = (obsEffH <= kAirglowFarM) ? 0.0 : tAirFar.x;
+        // (max: from above the shell a ray that looks away from the Earth has both roots behind the eye; without the
+        // clamp the near piece was marched there and the band appeared mirrored in the sky, 2026-12-16.)
+        n0 = (obsEffH <= kAirglowFarM) ? 0.0 : max(tAirFar.x, 0.0);
         n1 = crossesAir ? tAtmos.x : tAirFar.y;
         if (crossesAir) { f0 = tAtmos.y; f1 = tAirFar.y; }
     }
