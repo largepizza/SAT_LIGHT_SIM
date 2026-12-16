@@ -1,6 +1,13 @@
 # Changelog
 
-## Unreleased
+## v1.3.0 — unreleased (photo mode; pending QA)
+
+The photo mode release: a telescope and camera simulator that counts electrons on a sensor (instruments, exposures,
+stacks, tracking, a Live View viewfinder, a light meter and auto exposure, target look-up, the Sun and each camera's
+flare), and the eye view's night sky brought in line with it (a natural night sky behind the clouds, the Milky Way
+in Gaia's colour and brightness). Reflect Orbital sites keep their light in the air as their mirrors hand over, and
+meter the real light. The story runs on the real Starmind schedule to 2041. Star trails are now taken with Photo
+mode, and time at 1 year/s no longer stalls before the Sun's Fury.
 
 ### Changed
 
@@ -184,6 +191,72 @@
   the eye's own resolution: in twilight a ring more than a few arcminutes wide is seen as its separate satellites, each
   measured against the limit. Zoomed views show fewer faint rings in twilight; the night is unchanged at the default
   field of view.
+- **Photo mode is easier to drive.** Start, Stop, the progress, the sub-exposure and (on the landscape camera) ISO now
+  sit at the top of the Photo mode window, always in view above the scrolling sections. A finished frame or stack
+  now opens in its own panel that you can move and resize, with the live sky around it; "Full screen" shows it over
+  the whole view as before. "Back to the sky", the panel's X, or Esc put the frame away (Esc no longer quits the app
+  while a frame is shown), and "Show the frame" brings it back. Auto stretch is on by default.
+- **ISO for the landscape camera.** ISO 50 to 25600 in whole stops (or typed): higher ISO lowers the camera's gain, so
+  bright parts clip sooner and the read noise falls, as on a real body.
+- **The night and twilight sky now has Photo mode's colours.** The natural sky glow, airglow, the Milky Way, the
+  moonlit sky, the city glow and twilight take the same colours Photo mode's camera records, so a dark site's sky is
+  a warm grey, the Milky Way is gold toward the galactic centre, and the twilight sky is a deep blue. Brightness, the
+  stars you can see and the daytime sky are unchanged. `photometry.eye_photo_colours` (default 1) sets how much of
+  it applies; 0 gives the old colours back.
+- **The city light-pollution glow takes the colour of the local street lamps.** It was one sodium orange everywhere;
+  now an LED city such as Phoenix glows near-white and a sodium-heavy one warm, with the same hue Photo mode's
+  colour cameras show for that place. Its brightness is unchanged.
+- **City lights and the clouds they light now match the city glow's colour.** The street lights on the ground, the
+  far lights on the horizon, and the light cities throw onto cloud bases, fog and haze now take the same local lamp
+  mix as the glow over the city: a sodium-heavy city such as Sao Paulo is orange in its lamps, its glow and its lit
+  clouds alike, and an LED city such as Phoenix white-blue in all three. Lamps still vary one to the next; their
+  brightness is unchanged.
+- **City lights are warmer again: more sodium-yellow lamps among the white LEDs.** Every city now has a fifth fewer
+  LED lamps than its regional style gave it, the rest yellow sodium, about halfway back toward the warmer look the
+  lights had before the change above. The lamps, the far lights seen from orbit, the glow over the city, the clouds
+  it lights and Photo mode's colours all move together; brightness is unchanged.
+- **Star trails are now taken with Photo mode.** The Star Trails overlay and its two settings under Settings >
+  Photometry are gone: it never built up real trails. For star trails, open Photo mode (F, or the telescope
+  button) with the Landscape instrument on a fixed tripod and take a long exposure. A custom key that was bound to
+  Star Trails now opens Photo mode.
+- **Starlink V3 and the mitigated Starmind now follow the first measurements of a V3.** Mallama, Cole, McNaught and
+  Harrington (9 December 2026) published 118 brightness measurements of the first Starlink V3 satellites, the first
+  Starship-class SpaceX satellite to be measured. The sim's V3 was 1.7 magnitudes too faint against them. It now
+  carries the dimensions SpaceX gave the authors (a 6.4 x 2.7 m bus and two 20.2 x 6.36 m arrays, where it had a
+  7.5 m bus and 28 m arrays) and a nadir mirror film that scatters as those measurements say: the model matches
+  their mean to 0.1 magnitude. The brightness-mitigated Starmind uses the same film, so it is brighter too: a
+  typical sighting is magnitude 5.8 to 6.7 where it was 8.5 to 9.4, and "Brightness mitigation" now removes about
+  half of the Starminds brighter than magnitude 6 from a dark sky instead of nearly all of them (at Rubin on a June
+  night it leaves 4,500 in full darkness where the old film left 100; unmitigated, 8,650). The Starlink V2 family
+  is unchanged.
+
+- **The story now runs on the real Starmind schedule, and ends in 2041.** After the FCC's grant (first launch in
+  2027, half the constellation by late 2038, all of it by 2040-11-25) the app starts on 2040-12-08 with the
+  constellation complete, and the deployment era builds it from August 2027: a slow first year (about 300 Starmind
+  launches in 2027, 900 in 2028, 1,700 in 2029), a peak of about 21,000 a year in 2035-36, at most 74 launches on
+  one day (107 before). The Starship pads open over twice as many years. Setting: "Deployment era (2019-2040)".
+- **The comet, the eclipse and the Sun's Fury now belong to one story.** The Great Comet (now C/2041 C1) reaches
+  perihelion on the day of the real total solar eclipse of 2041-04-30, the "Great African Eclipse": at totality
+  it hangs beside the black Sun, and the sunspot group that will flare is already on the disc. One solar rotation
+  later, on 2041-05-29, the comet passes the Earth, its meteor storm peaks, and half an hour afterwards the
+  storm from the Sun arrives. Betelgeuse explodes on Christmas Day 2041. The comet and its tail show during a
+  solar eclipse (they used to be hidden whenever the Sun was up).
+- **Starmind's formations are rings 3 km across** (1.5 km in radius; 700 m before) **in an orderly lattice**: the
+  planes of a shell are phased against each other and the clusters keep much closer to their slots. New
+  constellations.json field `walker_phasing`; new launches.json deployment field `midpoint`.
+- Five default bookmarks moved to the new dates (Great African Eclipse, Starmind Formation Rings, The Sun's Fury,
+  Twilight Starship Launch, Starmind Deployment); the opening plays on 2040-11-09.
+- **Go to flies where you look, as free flight does.** Riding with an object, W / S move along the view and A / D along the screen's right (rolled with the camera), so looking down and pressing W descends; Q / E follow the same rule as free flight (straight up / down while the horizon auto-levels, along the screen's up when it is free). With the view locked on the object (T), W flies straight at it and S backs away. The speed, the 100 km "Go to ends" distance and the ground floor are unchanged.
+- **A large lit satellite in view now dims the stars and the Milky Way as an eye adapting to it would.** The satellite adaptation measures the model's light over the 20-degree field around it (the field an eye adapts to), not over the whole frame: riding 100 m from a sunlit Starmind, the stars and the band lose ~2.9 magnitudes instead of ~0.5, while a model a few pixels across, one in the Earth's shadow, or one off screen still costs nothing.
+- **Idle Reflect Orbital mirrors stow knife-edge to both the Sun and the Earth** (`issue_20261210_183029`). A mirror
+  with no site to light used to park edge-on to the Sun but with its film facing the ground, so everyone under it saw
+  the sunlit Earth mirrored in 2,819 m² of film: idle mirrors shone at mag 0-2 at dusk (the reported one 1.35, 85% of
+  it earthshine). The film now stands vertical, edge-on to the Sun and to the ground: that mirror is mag 5.2, and over
+  three twilights (an equinox and both solstices) at the reporter's site, idle mirrors brighter than mag 3 drop from
+  275 mirror-hours to none. What still shows is the sunlit booms and bus (mag 4-6). The cost, were it real: in the
+  dawn-dusk orbit the sail then faces the airflow, about 14 times the drag of the old stow.
+- **Brightness-mitigated Starminds keep their mitigation while they climb.** A raising train still flies "open book" (arrays flat, the low-drag pose) in its parking orbit and below 500 km, where the drag of Sun-facing arrays would eat the climb; above 500 km each satellite eases into its on-station attitude over 3 hours. The reporter's raising Starmind at 650 km goes from mag 2.6 to mag 10; raising Starminds bright enough to see in full darkness at Rubin fall about 9x. Starlink and the as-filed Starmind are unchanged.
+- **Brightness-mitigated Starminds no longer flash near twilight.** Their flat underside acted as a mirror whenever the Sun sat just above the Earth's edge as seen from the satellite: one Starmind reached mag -2, a formation of 10 mag -5.6. The mitigated body now flies tilted 4 degrees so the mirror's reflection always misses the Earth; its solar arrays point exactly as before, so it costs no power. The reported flash is now mag 6.8, and on-station Starminds brighter than mag 0 at Rubin drop from 529 satellite-hours on the June solstice night to none.
 
 ### Added
 
@@ -400,75 +473,6 @@
   or quitting while one plays puts back the clouds, photometry, rosters and render settings you had before it
   started. A stopped tour used to leave its shot's settings in place and saved (cloud coverage 0: "the clouds have
   disappeared").
-
-### Changed
-
-- **Photo mode is easier to drive.** Start, Stop, the progress, the sub-exposure and (on the landscape camera) ISO now
-  sit at the top of the Photo mode window, always in view above the scrolling sections. A finished frame or stack
-  now opens in its own panel that you can move and resize, with the live sky around it; "Full screen" shows it over
-  the whole view as before. "Back to the sky", the panel's X, or Esc put the frame away (Esc no longer quits the app
-  while a frame is shown), and "Show the frame" brings it back. Auto stretch is on by default.
-- **ISO for the landscape camera.** ISO 50 to 25600 in whole stops (or typed): higher ISO lowers the camera's gain, so
-  bright parts clip sooner and the read noise falls, as on a real body.
-- **The night and twilight sky now has Photo mode's colours.** The natural sky glow, airglow, the Milky Way, the
-  moonlit sky, the city glow and twilight take the same colours Photo mode's camera records, so a dark site's sky is
-  a warm grey, the Milky Way is gold toward the galactic centre, and the twilight sky is a deep blue. Brightness, the
-  stars you can see and the daytime sky are unchanged. `photometry.eye_photo_colours` (default 1) sets how much of
-  it applies; 0 gives the old colours back.
-- **The city light-pollution glow takes the colour of the local street lamps.** It was one sodium orange everywhere;
-  now an LED city such as Phoenix glows near-white and a sodium-heavy one warm, with the same hue Photo mode's
-  colour cameras show for that place. Its brightness is unchanged.
-- **City lights and the clouds they light now match the city glow's colour.** The street lights on the ground, the
-  far lights on the horizon, and the light cities throw onto cloud bases, fog and haze now take the same local lamp
-  mix as the glow over the city: a sodium-heavy city such as Sao Paulo is orange in its lamps, its glow and its lit
-  clouds alike, and an LED city such as Phoenix white-blue in all three. Lamps still vary one to the next; their
-  brightness is unchanged.
-- **City lights are warmer again: more sodium-yellow lamps among the white LEDs.** Every city now has a fifth fewer
-  LED lamps than its regional style gave it, the rest yellow sodium, about halfway back toward the warmer look the
-  lights had before the change above. The lamps, the far lights seen from orbit, the glow over the city, the clouds
-  it lights and Photo mode's colours all move together; brightness is unchanged.
-- **Star trails are now taken with Photo mode.** The Star Trails overlay and its two settings under Settings >
-  Photometry are gone: it never built up real trails. For star trails, open Photo mode (F, or the telescope
-  button) with the Landscape instrument on a fixed tripod and take a long exposure. A custom key that was bound to
-  Star Trails now opens Photo mode.
-- **Starlink V3 and the mitigated Starmind now follow the first measurements of a V3.** Mallama, Cole, McNaught and
-  Harrington (9 December 2026) published 118 brightness measurements of the first Starlink V3 satellites, the first
-  Starship-class SpaceX satellite to be measured. The sim's V3 was 1.7 magnitudes too faint against them. It now
-  carries the dimensions SpaceX gave the authors (a 6.4 x 2.7 m bus and two 20.2 x 6.36 m arrays, where it had a
-  7.5 m bus and 28 m arrays) and a nadir mirror film that scatters as those measurements say: the model matches
-  their mean to 0.1 magnitude. The brightness-mitigated Starmind uses the same film, so it is brighter too: a
-  typical sighting is magnitude 5.8 to 6.7 where it was 8.5 to 9.4, and "Brightness mitigation" now removes about
-  half of the Starminds brighter than magnitude 6 from a dark sky instead of nearly all of them (at Rubin on a June
-  night it leaves 4,500 in full darkness where the old film left 100; unmitigated, 8,650). The Starlink V2 family
-  is unchanged.
-
-- **The story now runs on the real Starmind schedule, and ends in 2041.** After the FCC's grant (first launch in
-  2027, half the constellation by late 2038, all of it by 2040-11-25) the app starts on 2040-12-08 with the
-  constellation complete, and the deployment era builds it from August 2027: a slow first year (about 300 Starmind
-  launches in 2027, 900 in 2028, 1,700 in 2029), a peak of about 21,000 a year in 2035-36, at most 74 launches on
-  one day (107 before). The Starship pads open over twice as many years. Setting: "Deployment era (2019-2040)".
-- **The comet, the eclipse and the Sun's Fury now belong to one story.** The Great Comet (now C/2041 C1) reaches
-  perihelion on the day of the real total solar eclipse of 2041-04-30, the "Great African Eclipse": at totality
-  it hangs beside the black Sun, and the sunspot group that will flare is already on the disc. One solar rotation
-  later, on 2041-05-29, the comet passes the Earth, its meteor storm peaks, and half an hour afterwards the
-  storm from the Sun arrives. Betelgeuse explodes on Christmas Day 2041. The comet and its tail show during a
-  solar eclipse (they used to be hidden whenever the Sun was up).
-- **Starmind's formations are rings 3 km across** (1.5 km in radius; 700 m before) **in an orderly lattice**: the
-  planes of a shell are phased against each other and the clusters keep much closer to their slots. New
-  constellations.json field `walker_phasing`; new launches.json deployment field `midpoint`.
-- Five default bookmarks moved to the new dates (Great African Eclipse, Starmind Formation Rings, The Sun's Fury,
-  Twilight Starship Launch, Starmind Deployment); the opening plays on 2040-11-09.
-- **Go to flies where you look, as free flight does.** Riding with an object, W / S move along the view and A / D along the screen's right (rolled with the camera), so looking down and pressing W descends; Q / E follow the same rule as free flight (straight up / down while the horizon auto-levels, along the screen's up when it is free). With the view locked on the object (T), W flies straight at it and S backs away. The speed, the 100 km "Go to ends" distance and the ground floor are unchanged.
-- **A large lit satellite in view now dims the stars and the Milky Way as an eye adapting to it would.** The satellite adaptation measures the model's light over the 20-degree field around it (the field an eye adapts to), not over the whole frame: riding 100 m from a sunlit Starmind, the stars and the band lose ~2.9 magnitudes instead of ~0.5, while a model a few pixels across, one in the Earth's shadow, or one off screen still costs nothing.
-- **Idle Reflect Orbital mirrors stow knife-edge to both the Sun and the Earth** (`issue_20261210_183029`). A mirror
-  with no site to light used to park edge-on to the Sun but with its film facing the ground, so everyone under it saw
-  the sunlit Earth mirrored in 2,819 m² of film: idle mirrors shone at mag 0-2 at dusk (the reported one 1.35, 85% of
-  it earthshine). The film now stands vertical, edge-on to the Sun and to the ground: that mirror is mag 5.2, and over
-  three twilights (an equinox and both solstices) at the reporter's site, idle mirrors brighter than mag 3 drop from
-  275 mirror-hours to none. What still shows is the sunlit booms and bus (mag 4-6). The cost, were it real: in the
-  dawn-dusk orbit the sail then faces the airflow, about 14 times the drag of the old stow.
-- **Brightness-mitigated Starminds keep their mitigation while they climb.** A raising train still flies "open book" (arrays flat, the low-drag pose) in its parking orbit and below 500 km, where the drag of Sun-facing arrays would eat the climb; above 500 km each satellite eases into its on-station attitude over 3 hours. The reporter's raising Starmind at 650 km goes from mag 2.6 to mag 10; raising Starminds bright enough to see in full darkness at Rubin fall about 9x. Starlink and the as-filed Starmind are unchanged.
-- **Brightness-mitigated Starminds no longer flash near twilight.** Their flat underside acted as a mirror whenever the Sun sat just above the Earth's edge as seen from the satellite: one Starmind reached mag -2, a formation of 10 mag -5.6. The mitigated body now flies tilted 4 degrees so the mirror's reflection always misses the Earth; its solar arrays point exactly as before, so it costs no power. The reported flash is now mag 6.8, and on-station Starminds brighter than mag 0 at Rubin drop from 529 satellite-hours on the June solstice night to none.
 
 ## v1.2.7 — 2026-12-09
 
