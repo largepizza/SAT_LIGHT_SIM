@@ -267,6 +267,13 @@
 
 ### Fixed
 
+- **Time at 1 year/s no longer stutters before the Sun's Fury, and jumps in time land without a pause**: at the
+  fastest time rate about one frame in three stalled, for up to 0.18 s (over a second in the early 2030s), and a
+  jump to another date could hold its first frame for about 0.1 s. The launches behind the noctilucent clouds'
+  water vapour were being worked out in the middle of a frame; they are now prepared in the background, with the
+  same launches and the same clouds. The fastest rate draws about twice as many frames a second, and the first
+  frame after the loading screen is 40 to 110 ms shorter. After the Sun's Fury, 1 year/s still stutters while the
+  debris cascade is at its busiest.
 - **Photo mode: Live View's light meter holds still with satellites or the Sun in the frame; the Moon's magnitude
   in the Target lookup** (follows `issue_20261215_203855`, `issue_20261215_194909`). Live View's meter reads 768 sample
   points of its picture. A satellite or a reflector's mirror that sat on one moved the reading by stops (up to +5.2 EV

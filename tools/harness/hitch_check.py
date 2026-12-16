@@ -93,9 +93,9 @@ def check_run(run, scen, th, scale):
         max_lim = (th.get("first_frame_max_ms", 1e9) if first else lim.get("max_ms", 1e9)) * scale
         # (2026-12-16) The ladder gives the load's first frames a step of their own (a dozen frames at most): every
         # one of them is judged against first_frame_max_ms, so its p99 is too. The first frame's GPU work is paid by
-        # frame 3 (app.wait_fence, two frames in flight: 47-57 ms in every run of 2026-11-23 .. 12-16), which the 1x
-        # row's p99 of 50 counted as a hitch in play. An older run folder (the first frame inside the 180-frame 1x
-        # step) is judged as before.
+        # frame 3 (app.wait_fence, two frames in flight: 47-57 ms in the five runs read, 2026-11-23 .. 12-16), which
+        # the 1x row's p99 of 50 counted as a hitch in play. An older run folder (the first frame inside the
+        # 180-frame 1x step) is judged as before.
         if first and w.get("frames", 1e9) <= th.get("first_frames_max_n", 12):
             p99_lim = max_lim
         ok = w.get("p99", 0) <= p99_lim and w.get("max", 0) <= max_lim

@@ -719,8 +719,13 @@ launches follow per-program cadences (no real manifest).
     + the diurnal (12 K, equatorial) and semidiurnal (5 K) tides, phases ASSUMED; + gravity waves, 8 K rms, in the shader.
   - Frost point: Murphy & Koop 2005 at 0.55 Pa (5 ppmv: 147.1 K).
   - The map (nlc::kMapW x kMapH = 512 x 256, ~78 km a texel) is rebuilt on a worker each sim minute (58 ms; the
-    deposits' enumeration on the main thread ~2 ms, ~50 ms the first time after a load or jump, which builds ~500
-    batches) into a mirrored storage buffer (not a texture: sat_sky.frag is at the 16-sampled-image floor).
+    deposits' enumeration on the main thread ~2 ms) into a mirrored storage buffer (not a texture: sat_sky.frag is
+    at the 16-sampled-image floor). The launches of the window that the launch cache does not hold are built for
+    their deposit and not kept: at 1x - 1 h/s the minute's new ones in place (at most 4, ~0.15 ms each); after a
+    jump and past 1 h/s on a worker (`LaunchState::DepJob`, `LaunchImpl::buildMissing`), and the map's build keeps
+    its time (`nlcPendT`) and starts when they are in, a few frames on (2026-12-16; perf.md "Hitch pass 5": built in
+    place they were 135-180 ms of every NLC build's frame at 1 yr/s, 1.2 s in 2031, ~100 ms on a jump's frame).
+    `launchWaterDeposits` returns false while they are being built: the caller asks again with the same window.
   - shaders/nlc_shell.comp runs after the cloud composite (and the full-res combine) ON its targets: eye above the
     layer B' = B Tn + Ln, below B' = B + A Ln, A' = A Tn (so the clouds and the ground hide it from below and it lies
     over them from above); not in cloud_march.comp because of the 128-register cliff. Per crossing of the layer (a
