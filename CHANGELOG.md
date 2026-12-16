@@ -4,6 +4,17 @@
 
 ### Changed
 
+- **Reflect Orbital sites: Live View meters the real light, and the eye view tells 2 mirrors from 80**
+  (`issue_20261215_194909`, `issue_20261207_195556`): photo mode's Live View drew a reflector site's ground with the
+  eye view's display boost (about +9 EV under one or two mirrors) and its beam shafts 4 to 5 stops too dark, so its
+  meter read +0.4 EV where an exposure's own read -8.2 EV (1/30 s, f/2.5, ISO 100). Live View now shows the ground,
+  the clouds and the shafts at their physical brightness, within 0.1 EV of the exposure. In the eye view a site's
+  brightness follows a power law of its light (a beam of the full Moon's light is drawn as moonlight, 10x the light
+  is 1.8x on screen) instead of a curve that put five mirrors above noon and went flat past ~17: sites with 2, 16
+  and 84 beams read clearly apart and a few mirrors no longer look like hazy daylight (the ground under 84 beams is
+  2.6 stops dimmer on screen than it was, under 2 beams 0.8). Sites too far away for a light volume draw their
+  ground spots at the same scale as near ones, and now appear in exposures.
+
 - **Sharp Starship orbital vent cone and glittering near-field collision debris** (`issue_20261215_194025`,
   `issue_20261215_200902`): added a full-resolution, post-TAA, hardware-depth-tested near-field orbital effects pass
   (`orbital_fx.vert/.frag`). Starship's orbital vent now forms one continuous sharp cone anchored cleanly at the aft

@@ -142,6 +142,8 @@ struct GroundBeam {
     float weight;         // intensity * rangeFade * elevFade * shadowAtten
     float intensity;      // CPU-side top-K ranking only; deliberately unread here
     uint  dirOct;         // ground -> satellite (observer ENU), octahedral snorm16 x2: the solar panels' glint
+    float dispK;          // the eye's display scale of the beam's site (beam_vol_warp.glsl bvSiteScale; 2026-12-16)
+    float eTop;           // the beam's own irradiance, Suns, normal to it, before the air, the cloud and the fades
 };
 // Solar PV parks (2026-10-02, the reflector targets of kind "solar"): the nearest few, solved on the CPU
 // (SatelliteSim::fillSolarSites) in the observer's ENU frame from its SEA-LEVEL point, terrainQ's frame.
@@ -441,9 +443,13 @@ layout(set = TD_CLIP_SET, binding = 3, r32f) uniform readonly image2D tdRasterT;
 // cloud shadow, and the direction toward the satellites (observer ENU). rel = the point - the eye. Box: 128 x 128
 // asinh-warped columns (beam_vol_warp.glsl: +-200 km, 0.58 km at the site).
 #include "beam_vol_warp.glsl"
-bool bvGroundLight(vec3 rel, out float E, out vec3 L)
+// E is the volume's value as baked: display Suns in the eye's frames (each site x its bvSiteScale), physical Suns in the
+// sensor's physical render. Ep is the PHYSICAL irradiance in either (2026-12-16, issue_20261215_194909): each box's light
+// over the display scale its header names (cv2BvHdr[s * 4 + 1].w, cloud_v2_beamvol.comp kMode 4; 1 in the physical
+// render). Live View draws in the eye's frames and lights the ground with Ep.
+bool bvGroundLight(vec3 rel, out float E, out float Ep, out vec3 L)
 {
-    E = 0.0; L = vec3(0.0, 0.0, 1.0);
+    E = 0.0; Ep = 0.0; L = vec3(0.0, 0.0, 1.0);
     // Every box holding the point, summed: each holds only its own site's beams, and close sites' +-200 km boxes overlap
     // (the first box alone lit a site's ground with a neighbour's light: issue_20261203_192945, the Mojave's sites).
     vec3 dS = vec3(0.0);
@@ -466,6 +472,8 @@ bool bvGroundLight(vec3 rel, out float E, out vec3 L)
         vec3 dB = normalize(vec3(ex.y, oy, max(1.0 - abs(ex.y) - abs(oy), 0.0) + 1e-4));
         dS += e * (cv2BvHdr[s * 4 + 1].xyz * dB.x + cv2BvHdr[s * 4 + 2].xyz * dB.y + cv2BvHdr[s * 4 + 3].xyz * dB.z);
         E += e;
+        float kS = cv2BvHdr[s * 4 + 1].w;
+        Ep += (kS > 0.0) ? e / kS : e;
     }
     if (E <= 0.0) return false;
     L = normalize(dS);
@@ -4910,6 +4918,53 @@ void main() {
         float moonLitCl  = smoothstep(-0.05, 0.1, moonUpCl) * moonDirENU.w;
         float eyeNightK  = mix(0.015, 1.0, clamp(moonLitCl * 4.0, 0.0, 1.0));
         float liveCloudScale = mix((kSensorMoonFlux / max(cloud.moonGain, 0.005)) * eyeNightK, 0.25, liveDayK);
+        // The Reflect-Orbital beams' light in the cloud targets (2026-12-16, issue_20261215_194909): the shafts and the
+        // beam-lit cloud are the eye's display light, physical x the site's display scale K x "Beam light on cloud"
+        // (cv2.beam.z) where the physical render's are x G / 4, so their conversion to u is 0.25 / (K cv2.beam.z), not
+        // the night's (the Moon's gain: under a thin Moon it crushed one mirror's shaft ~140 x, a black sky over the
+        // lit ground). The targets hold one colour, so the share that is beam light is estimated per ray: the beams
+        // whose cylinder the ray crosses in the air (GroundBeamsBuf: every beam's landing point, direction, radius,
+        // its own irradiance eTop and its site's K), their display irradiance Ed against the eye's night light on a
+        // cloud (the Moon and the night sky: cloud.moonGain) weighed by how much cloud the ray holds (the targets'
+        // attenuation): clear air in a beam is all shaft. Night only (the march fades the beams out by day).
+        // Limits: the list holds the 256 strongest beams in range; an aurora or the red airglow seen THROUGH a shaft
+        // takes the shaft's conversion; "Beam shafts" (cv2.beam.x) other than 1 scales the shafts here too.
+        if (liveDayK < 1.0 && (cloud.dbgDisableMask & 128u) == 0u && cv2.beam.z > 0.0) {
+            // The ray's stretch in the lit air: to the ground, or out of the 60-km shell the shafts end at.
+            vec2  tAirL = raySphere(obsPos, dir, R_EARTH + 60000.0);
+            float tEndL = (tSurface > 0.0) ? tSurface : max(tAirL.y, 0.0);
+            float tBegL = max(tAirL.x, 0.0);
+            float eP = 0.0, eD = 0.0;
+            int   nBeamL = int(min(groundBeamCount, GROUND_BEAM_MAX));
+            for (int bi = 0; bi < nBeamL && tEndL > tBegL; ++bi) {
+                float eT = groundBeams[bi].eTop;
+                if (eT <= 0.0) continue;
+                vec2  gxy = groundBeams[bi].groundHitXY;
+                vec3  gP  = vec3(gxy, sqrt(max(R_EARTH * R_EARTH - dot(gxy, gxy), 0.0)));   // the landing point (sea level)
+                vec3  sB  = solarOctDecode(groundBeams[bi].dirOct);                           // toward the satellite
+                // The ray's point nearest the beam's axis, kept inside the lit stretch.
+                vec3  w0  = obsPos - gP;
+                float bq  = dot(dir, sB), dq = dot(dir, w0), eq = dot(sB, w0);
+                float den = 1.0 - bq * bq;
+                float tR  = clamp((den > 1e-6) ? (bq * eq - dq) / den : tBegL, tBegL, tEndL);
+                vec3  pR  = w0 + dir * tR;
+                float sA  = dot(pR, sB);
+                if (sA < -500.0) continue;                                                    // under the landing point
+                vec3  pp  = pR - sB * sA;
+                float uB  = sqrt(dot(pp, pp) * groundBeams[bi].invFootprintSq);
+                if (uB > 1.15) continue;
+                float dk  = (1.0 - 0.30 * min(uB * uB, 1.0)) * (1.0 - smoothstep(0.68, 1.12, uB)) * 1.3996;   // == bvDisk
+                eP += eT * dk;
+                eD += eT * dk * groundBeams[bi].dispK;
+            }
+            if (eD > 0.0) {
+                float edZ   = eD * cv2.beam.z;                                               // display Suns
+                float cloudK = clamp(1.0 - dot(cloudBCenter.rgb, vec3(1.0 / 3.0)), 0.0, 1.0);
+                float emL   = cloud.moonGain * (moonLitCl + cloud.terrainErosion.z) * cloudK;
+                float fB    = edZ / (edZ + emL + 2e-5);
+                liveCloudScale = mix(liveCloudScale, 0.25 * eP / edZ, fB * (1.0 - liveDayK));
+            }
+        }
         cloudA.rgb *= liveCloudScale;
     }
 #endif
@@ -7296,8 +7351,8 @@ void main() {
         // cv2.beam.z): the ground under a beam reads as day, and the clouds over it match. Until 2026-11-24 a flat grey added
         // to the colour (the spot loop below: the same on dark rock as on snow, no relief, no cloud shadow pattern).
         {
-            float bvE; vec3 bvL;
-            if ((cloud.dbgDisableMask & 128u) == 0u && bvGroundLight(hitPt - obsPos, bvE, bvL)) {
+            float bvE, bvEp; vec3 bvL;
+            if ((cloud.dbgDisableMask & 128u) == 0u && bvGroundLight(hitPt - obsPos, bvE, bvEp, bvL)) {
                 vec3 bvTint = vec3(1.0, 0.97, 0.92) * bvAirTint(dot(bvL, hitUp), max(length(hitPt) - R_EARTH, 0.0), cloud.atmosRayleighGain);
                 // bvE already carries per-site compression (bvSiteScale in kMode 2): multiply linearly by cv2.beam.z.
                 // In physical Photo Mode (non-live SKY_SENSOR), cv2.beam.z = 0.25 * G for 4*pi*L/E_sun clouds/shafts;
@@ -7305,6 +7360,11 @@ void main() {
                 float bvGroundK = cv2.beam.z;
 #ifdef SKY_SENSOR
                 if ((gSensorFlags & 1) == 0 && (gSensorFlags & 64) == 0) bvGroundK *= 4.0;
+                // Live View (flag 64) draws in the eye's frame: the volume there holds the eye's display Suns and
+                // cv2.beam.z is the eye's slider. The ground takes the physical irradiance, in u as the rest of its
+                // terrain (2026-12-16, issue_20261215_194909: it took the display value, x ~600 for one mirror, and
+                // the meter read +0.3 EV at 1/30 s f/2.5 ISO 100 on a site whose light asks for -8).
+                if (gSensorLive) { bvE = bvEp; bvGroundK = 1.0; }
 #endif
                 surfColor += dayColor * bvTint * (bvE * bvGroundK * (1.0 - dayFrac))
                            * (max(dot(shadingN, bvL), 0.0) + 0.12 * skyView * terrainAO);
@@ -7313,7 +7373,7 @@ void main() {
             // harness `debugview beamground` (51): the beams' display-scaled irradiance on the ground with every
             // beam's cloud shadow, linear, white = 0.5 display Suns (red past it)
             if (int(cloud.terrainDebugView + 0.5) == 51) {
-                float q = ((cloud.dbgDisableMask & 128u) == 0u && bvGroundLight(hitPt - obsPos, bvE, bvL)) ? (bvE * cv2.beam.z) / 0.5 : 0.0;
+                float q = ((cloud.dbgDisableMask & 128u) == 0u && bvGroundLight(hitPt - obsPos, bvE, bvEp, bvL)) ? (bvE * cv2.beam.z) / 0.5 : 0.0;
                 terrainDebugColor = vec3(min(q, 1.0) + max(q - 1.0, 0.0), min(q, 1.0), min(q, 1.0));
                 terrainDebugActive = true;
             }
@@ -8056,12 +8116,13 @@ void main() {
             vec3  bvSeaL = vec3(0.0, 0.0, 1.0);
             vec3  bvSeaTint = vec3(1.0);
             {
-                float bvE; vec3 bvL;
-                if ((cloud.dbgDisableMask & 128u) == 0u && bvGroundLight(hitPt - obsPos, bvE, bvL)) {
+                float bvE, bvEp; vec3 bvL;
+                if ((cloud.dbgDisableMask & 128u) == 0u && bvGroundLight(hitPt - obsPos, bvE, bvEp, bvL)) {
                     bvSeaTint = vec3(1.0, 0.97, 0.92) * bvAirTint(dot(bvL, surfUp), 0.0, cloud.atmosRayleighGain);
                     float bvSeaK = cv2.beam.z;
 #ifdef SKY_SENSOR
                     if ((gSensorFlags & 1) == 0 && (gSensorFlags & 64) == 0) bvSeaK *= 4.0;
+                    if (gSensorLive) { bvE = bvEp; bvSeaK = 1.0; }   // Live View: the physical irradiance, in u (the terrain's twin above)
 #endif
                     bvSeaE = bvE * bvSeaK * (1.0 - dayFrac);
                     bvSeaL = bvL;
@@ -8069,7 +8130,7 @@ void main() {
                 }
 #ifndef SKY_NO_DEBUG_VIEWS
                 if (int(cloud.terrainDebugView + 0.5) == 51) {   // debugview beamground (the terrain's twin above)
-                    float q = ((cloud.dbgDisableMask & 128u) == 0u && bvGroundLight(hitPt - obsPos, bvE, bvL)) ? (bvE * cv2.beam.z) / 0.5 : 0.0;
+                    float q = ((cloud.dbgDisableMask & 128u) == 0u && bvGroundLight(hitPt - obsPos, bvE, bvEp, bvL)) ? (bvE * cv2.beam.z) / 0.5 : 0.0;
                     terrainDebugColor = vec3(min(q, 1.0) + max(q - 1.0, 0.0), min(q, 1.0), min(q, 1.0));
                     terrainDebugActive = true;
                 }
@@ -8514,15 +8575,34 @@ void main() {
                 // solar park's dark glass takes its share), plus the panels' glass mirroring the satellite:
                 // the beam's light comes from one point, so the glint is a sharp path across the rows.
                 vec3  bTint  = vec3(1.0, 0.97, 0.92) * bvAirTint(toSat.z, max(length(hitPt) - R_EARTH, 0.0), cloud.atmosRayleighGain);
-                float bE     = kBeamGroundScale * w * 2.0 * disk * skyGlowNorm;
+                // The spot's PHYSICAL irradiance in Suns (2026-12-16, issue_20261215_194909; == the light volume's
+                // A F cos(i) / (pi R^2), sat_orbit.comp `intensity` x cv2.beam.w): w carries the fades, the cloud's
+                // shadow, the air and sin(elevation). It was 4e-8 x 2 x intensity x "Beam sky glow" / 0.05 with no
+                // 1 / (pi R^2): ~4 x the physical at the defaults, whatever the spot's size, in the eye's frames and
+                // (with no pre-gain) in the sensor's.
+                float bEp    = w * cv2.beam.w * groundBeams[bi].invFootprintSq * (1.0 / PI) * disk;
+                // The eye: the site's display scale (GroundBeam.dispK, the CPU's bvSiteScale of the site's summed light)
+                // x "Beam light on cloud", as the volume's sites are drawn (bvGroundLight above), so a site keeps its
+                // brightness when it loses or wins a box. The sensor's physical render: x G (cv2.beam.z = G / 4, as the
+                // volume's ground). Live View: the physical value, in u.
+                float bEd    = bEp * groundBeams[bi].dispK * cv2.beam.z;
+                // The panels' glint keeps the eye's old scale (a look: at the display scale one mirror's glint would be
+                // ~150 x brighter than it has been); the sensor's is the physical irradiance x the lobe.
+                float bEg    = kBeamGroundScale * w * 2.0 * disk * skyGlowNorm;
+#ifdef SKY_SENSOR
+                if ((gSensorFlags & 1) == 0) {
+                    bEd = gSensorLive ? bEp : bEp * cv2.beam.z * 4.0;
+                    bEg = bEd;
+                }
+#endif
                 // Uncovered sites match bvGroundLight: shade terrain albedo & slope normal (w already includes sinElev).
                 if (bi < nUncov) {
                     float uSkyV = 0.5 + 0.5 * dot(shadingN, normalize(hitPt));
-                    surfColor += dayColor * bTint * (bE * (1.0 - dayFrac) * solarDiffK)
+                    surfColor += dayColor * bTint * (bEd * (1.0 - dayFrac) * solarDiffK)
                                * (max(dot(shadingN, toSat), 0.0) / max(toSat.z, 0.15) + 0.12 * uSkyV);
                 }
                 if (solarCov > 0.0)
-                    surfColor += bTint * (bE * solarCov * solarGlint(solarN, -dir, toSat, solarS2));
+                    surfColor += bTint * (bEg * solarCov * solarGlint(solarN, -dir, toSat, solarS2));
             }
         }
 #elif defined(SKY_REFL)

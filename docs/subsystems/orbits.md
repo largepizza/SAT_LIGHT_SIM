@@ -651,10 +651,11 @@ azimuth / elevation from the site and the Sun's elevation there).
   (warm amber at low elevation, neutral white at zenith). The radial profile `bvDisk`/`beamDisk` is an energy-conserving
   limb-darkened solar disk softened over 0.68..1.12 R (peak 1.40x, flat-topped core), and uncovered ground spots
   (`sat_sky.frag`) project perpendicular to `toSat` for the real 1/sin(elev) ground ellipse. Display brightness scales per
-  SITE using `bvSiteScale(E_site)` (`beam_vol_warp.glsl`: `(1 + 0.65/(E_site + 0.0010)) / 280`, matching `bvDisplayE(E, gain)
-  = (gain/280) * (E + 0.65*E/(E + 0.0010))`) inside `cloud_v2_beamvol.comp` `kMode 2` GATHER and `kMode 3` upper shafts
-  (`bvSites[s].az.w`), lifting a single 55 m mirror (~6e-5 Suns) to ~0.037 display Suns (~2.8x `moonGain`) while compressing
-  100-500+ converged mirrors (~0.50-0.63) without compressing post-shadow/post-disk irradiance: cloud shadows (`exp(-od)`)
+  SITE using `bvSiteScale(E_site)` (`beam_vol_warp.glsl`: `(1 + 0.3269 E_site^-0.75) / 280`, matching `bvDisplayE(E, gain)
+  = (gain/280) * (E + 0.3269 E^0.25)`; the eye's frames only, see "The eye's display mapping" below) inside
+  `cloud_v2_beamvol.comp` `kMode 2` GATHER and `kMode 3` upper shafts (`bvSites[s].az.w`), drawing a single 55 m mirror
+  (~5.7e-5 Suns) at ~0.028 display Suns (~2.2x `moonGain`) and 84 converged mirrors (1.7e-3 Suns) at ~0.068, without
+  compressing post-shadow/post-disk irradiance: cloud shadows (`exp(-od)`)
   and `bvDisk` edges stay strictly linear across clouds, terrain, sea, and shafts (including `15.5-60 km` upper-air columns).
   Near-cloud handoff `kBvNearM` is `600 m` (~2 z-cells) paired with 3 jittered steps (`100/200/300 m`, `detailAmt` on step 0,
   ice shadow `0.8`) and backed by `bvLightTex.y` (`Efull` -> `odVolNear`), eliminating bright/splotchy undersides on
@@ -681,6 +682,57 @@ azimuth / elevation from the site and the Sun's elevation there).
   ocean pixels under a box add a Beckmann beam glitter lobe, and uncovered `GroundBeamsBuf` spots shade terrain albedo and
   slope normal. A site's rank for a light-volume box is sum(E) / (1 + (d / 150 km)^2); outside the 4 boxes `GroundBeamsBuf`
   (256 entries, with CPU `tAir * sinElev` and major-axis ellipse `cutoffSq`) carries it.
+- **The eye's display mapping, and what the sensor reads (2026-12-16, `issue_20261215_194909`,
+  `issue_20261207_195556`).** The beams' light exists in two scales. PHYSICAL: Suns, as above. DISPLAY: what the eye's
+  frames draw, D(E) = E + 0.013 (E / 2.5e-6)^0.25 = E + 0.3269 E^0.25 display Suns at "Beam light on cloud" 280
+  (`bvDisplayE`): a power law through the eye's own Moon (a beam of the full Moon's 2.5e-6 Suns is drawn at
+  `moonGain` 0.013), each 10x of light 1.78x on the display, monotonic at every count. One mirror 0.028 (2.2x the
+  Moon's light), 5 mirrors (2.7e-4) 0.042, 16 (7.4e-4) 0.055, 84 (1.7e-3, ~200 lux) 0.068 = 0.76x noon after the night
+  exposure (x 20 against the day's 1.8). It replaced the 2026-12-06 knee E + 0.65 E / (E + 0.0010), which drew 5 mirrors
+  at 0.137 (x 20 = 2.7, above noon) and went flat past ~17 mirrors. Measured at issue 194909's shots (Kamuthi, 2 / 16 /
+  84 beams on the site; the HUD's 1 / 150 / 362 are the constellation's totals), ground under the observer in the
+  eye's u: 2.04e-2 / 8.82e-2 / 1.16e-1 before, 1.16e-2 / 1.79e-2 / 1.98e-2 now; the eye meter's mean 0.120 / 0.412
+  (2 % clipped) / 0.526 (auto -0.5 EV, 8.7 % clipped) before, 0.070 / 0.138 / 0.271 (auto 0, 4.1 %) now. A dark site
+  with no beams is unchanged (Mauna Kea: zenith 3.24e-4 u, ground 1.635e-3 u, auto +0.5 EV). The auto exposure's range
+  ([-3, +0.5] EV) is unchanged: it never went under -0.5 EV in these scenes.
+  - Who carries which scale. The light volume is baked WITH the display scale in the eye's frames and without it in the
+    sensor's physical render (`cloud.sensorSkyTint[0].w > 1.5`), so the march, the reflection and the resolve read one
+    convention (the march's SPIR-V is unchanged). The ground header's `cv2BvHdr[s * 4 + 1].w` is the scale the frame's
+    gather used (`bvSiteScale(E_site)`, or 1): `bvGroundLight` (sat_sky.frag) returns the display irradiance and, as
+    `Ep`, the physical one (divided by it). The CPU's `bvSiteScaleCpu` (SatelliteSim.h, == the GLSL) gives every
+    `GpuGroundBeam` its site's scale (`dispK`: the box's `az.w` when boxed, else the site's summed E) and its own
+    irradiance (`eTop` = A F cos(i) / (pi R^2)); the struct is 40 bytes.
+  - On the two frames after the gain set changes between the eye's and the sensor's (an exposure's scene render, the
+    meter's), the gather bakes every z block instead of alternate ones (`cv2BvGainFlipNow`, + 0.25 on
+    `sensorSkyTint[0].w`): a block left from the other set would be ~600x off against the header's scale.
+  - Sites beyond the 4 boxes (`GroundBeamsBuf`, the first `groundBeamPad1` entries). The spot's irradiance is physical:
+    `w x cv2.beam.w x invFootprintSq / pi x disk` (w = intensity x the fades x the cloud's shadow x tAir x sin(el)).
+    The eye draws it x `dispK` x `cv2.beam.z`, as a boxed site, so a site keeps its brightness when it wins or loses a
+    box; the sensor's physical render x G; Live View as it is, in u. It was `4e-8 x 2 x w x beamSkyGlowGain / 0.05`:
+    no 1 / (pi R^2), ~2.4x the physical for a 3.4 km spot, and no pre-gain in the sensor's render, where the spot was
+    simply absent. Copper Mountain (site 21) seen unboxed from 250 km over Solar Star, plateau over background: physical
+    3.9e-9 u (= the background) -> 5.2e-5 u; eye 1.5e-4 u -> 5.2e-3 u; the same site boxed from overhead 7.9e-5 u
+    physical, eye 4.2e-2 -> 9.6e-3 u (eye / physical 122 boxed, 100 unboxed, the slant path's fades between them). A
+    solar park's glass glint keeps the old eye scale (a look: at the display scale one mirror's glint would be ~150x
+    what it has been) and is the physical irradiance x the lobe in the sensor's render.
+  - Physical check (the sensor's render, clouds off, top-down from 60 km over Kamuthi, night / noon ratio per pixel
+    summed over the spot): the ground's light is 0.995 to 1.03x sum(E_i pi R_i^2 T_i) for 2 beams and 0.99 to 1.03x for
+    16 (T = 1 .. 0.8 per air mass, direct light only), 16 / 2 beams = 7.94 against 7.80. The spot's centre is 1.29x
+    its mean (`bvDisk`).
+  - fp16 (the volumes are RGBA16F, E x `kBvScale` 1024): one mirror's peak is 0.058 physical / 0.104 display, 500
+    mirrors 30.7 / 0.61; the smallest normal value is 6e-8 Suns physical and the largest 64. The shaft volume holds
+    in-scatter, E x the slice's scattering: ~3e-5 for one mirror in a 500 m slice at sea level, in fp16's subnormals
+    (steps of 6e-8: ~500 levels at the core, a dozen at 30 km) in either scale.
+  - Open (`issue_20261207_195556`, "Site beam lighting collapse", Solar Star, Mojave): the report's trail is a fixed
+    camera with the sim time scrubbed +97 s and back. Replayed on this code, at sim +167 s after the shot's time
+    (2036-11-22T02:14:25Z, trail frame 120) the beam-lit sky and the air's blue fill are gone while four mirrors still
+    flare overhead and the ground stays lit warm (frame mean 34.5 of 255 against 61-72 on the other eight sampled
+    frames; ground 71/48/32 against 121/97/87, sky 26/21/15 against 39/49/69). Not diagnosed: `beams vol` / `beams
+    list` were not read at that time, and the trail was not replayed on the code before this change. Two candidates:
+    the site loses its light-volume box (its rank, sum(E) / (1 + (d / 150 km)^2), was 3.2e-4 with 8 beams at the shot's
+    time against 9.0e-4, 1.3e-4 and 1.2e-4 for the other three boxes, so under ~3 beams it is the lowest and a busier
+    site 160-370 km away can take the slot; without a box a site has its ground spot and nothing in the air), or the
+    mirrors' lock windows end together and the light itself drops. At the shot's own time the site is boxed and lit.
 - **Proposal, not built: sun spots of tumbling mirrors (2026-11-25).** A tumbling sail's Sun image (the same 0.53-deg
   cone, ~4.7 km across from 500 km, one mirror's E) sweeps the ground at 2 omega x slant: 10-800 km/s for its 40-600 s
   tumble at 500-2500 km. About 30% of sunlit tumbling mirrors aim at the Earth at any instant. Within ~25 km of the eye
