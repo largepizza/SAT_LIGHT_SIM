@@ -7715,6 +7715,14 @@ private:
     float cv2BeamNearWeight = 0.0f;                            // [0,1] active beam site near observer (night auto-exposure)
     float cv2BeamNearestDistM = 1e9f;                          // distance (m) to nearest active beam volume site
     int bvSlotTarget[kBvSites] = {-1, -1, -1, -1};             // the reflector target each box slot holds (-1 = none)
+    // A slot's handover (2026-12-16, issue_20261207_195556; SatelliteSim.cpp "The beam light volume's sites"): the share
+    // of its site's light the box is baked with (1 = all; a holder losing its slot falls to 0 over ~1 s before the slot is
+    // reused, the next one rises from 0), whether its holder is on its way out, and the eye's ECEF position a frame ago
+    // (a jump is a cut: no fade on that frame and the bvFadeCutFrames after it).
+    float bvSlotFade[kBvSites] = {1.0f, 1.0f, 1.0f, 1.0f};
+    bool bvSlotLeaving[kBvSites] = {};
+    glm::dvec3 bvFadePrevEye{0.0};
+    int bvFadeCutFrames = 0;
     float cv2BeamVolOn = 1.0f;                                 // settings: clouds_v2.beam_volume
     bool cv2BvHdrLive = false;
     // The gain set the beam volume was last gathered with (the sensor's physical render or the eye's) and the frames

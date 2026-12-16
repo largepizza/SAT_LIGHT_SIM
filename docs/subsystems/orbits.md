@@ -680,7 +680,8 @@ azimuth / elevation from the site and the Sun's elevation there).
   corridors star-free. Sites beyond the 60 km
   shaft geometric horizon (+150 km margin) are culled from the 4 volume slots so `bvShT1` is not stretched to ~5,000 km;
   ocean pixels under a box add a Beckmann beam glitter lobe, and uncovered `GroundBeamsBuf` spots shade terrain albedo and
-  slope normal. A site's rank for a light-volume box is sum(E) / (1 + (d / 150 km)^2); outside the 4 boxes `GroundBeamsBuf`
+  slope normal. A site's rank for a light-volume box is sum(E) / (1 + (d / 150 km)^2), x 1000 within 50 km of the eye ("Which sites
+  get a box" below); outside the 4 boxes `GroundBeamsBuf`
   (256 entries, with CPU `tAir * sinElev` and major-axis ellipse `cutoffSq`) carries it.
 - **The eye's display mapping, and what the sensor reads (2026-12-16, `issue_20261215_194909`,
   `issue_20261207_195556`).** The beams' light exists in two scales. PHYSICAL: Suns, as above. DISPLAY: what the eye's
@@ -723,26 +724,55 @@ azimuth / elevation from the site and the Sun's elevation there).
     mirrors 30.7 / 0.61; the smallest normal value is 6e-8 Suns physical and the largest 64. The shaft volume holds
     in-scatter, E x the slice's scattering: ~3e-5 for one mirror in a 500 m slice at sea level, in fp16's subnormals
     (steps of 6e-8: ~500 levels at the core, a dozen at 30 km) in either scale.
-  - Open (`issue_20261207_195556`, "Site beam lighting collapse", Solar Star, Mojave): the report's trail is a fixed
-    camera with the sim time scrubbed forward to about +182 s (02:14:39Z) and back, at up to 60 sim-seconds per path
-    second. Played (`path play`, 360 frames), frames 120-130 (2036-11-22T02:13:44Z to ~02:14:04Z, +127 s on) lose the beam-lit
-    sky and the air's blue fill while four mirrors still flare and the ground stays lit warm (frame mean 33.6 / 36.8
-    of 255 against 64-75 on the other sampled frames; ground 66/45/31 against ~100/84/82, sky 24/21/17 against
-    43/57/81). Diagnosed 2026-12-16 (`beams vol` along the trail, not fixed): **the site loses its light-volume box.**
-    Its beams thin out as the mirrors serving it hand over (11 beams, sum(E) 2.3e-4 Suns at 02:12:59; 4-5 beams, all
-    19-26 deg up, 3.9e-5 at 02:13:44; 2 at 02:14:39), its rank sum(E) / (1 + (d / 150 km)^2) falls to 3.9e-5, and
-    site 21, 329 km away with 4-8 high beams (sum(E) 2.9e-4 to 4.5e-4, rank 5.0e-5 to 7.7e-5), takes slot 1; the
-    other three boxes (ranks 9e-4, 1.3e-4, 1.2e-4) do not move. Without a box the site keeps its
-    ground spot and has nothing in the air, which is the collapse: the same instant held and settled keeps the box
-    (4 beams, frame mean 61.5), stepped through at 6 frames per 12 sim-seconds it is unboxed at 02:13:56 with 6
-    converged beams on the site (51.5, a lit trapezoid with a hard edge in the frame while it fades) and again at
-    02:13:39 on the way back (43.8), and settled at 02:14:45 / 02:15:25 with 2-3 beams it is unboxed (35.0 / 33.8:
-    the played frames' numbers; the slots of the played frames themselves cannot be read mid-play). So it is not
-    the lock windows ending together (beams remain on the site throughout), and which side of the flip a frame lands
-    on depends on the frames before it: the slot has a 1.25x hold (`SatelliteSim.cpp`, a site among the best 4 without
-    a box takes the weakest outside holder's slot when it outscores it by 1.25x, issue_20261124_185832) and at the dip
-    the challenger is 1.3 to 1.9x ahead. Candidates for a fix, none tried: more weight for the site under the observer
-    (the distance weight lets a site 329 km away outrank the one 2 km away below ~5 weak beams), a larger hold.
+  - Which sites get a box, and how a box changes hands (2026-12-16, `issue_20261207_195556` "Site beam lighting
+    collapse", `issue_20261203_192945`; `SatelliteSim.cpp` "The beam light volume's sites"). The rank is
+    sum(E) x near / (1 + (d / 150 km)^2), near = 1000^(1 - smoothstep(50 km, 100 km, d)), d the eye's distance to the
+    site: x 1000 inside 50 km, x 1 from 100 km, eased in the exponent so no site sits on a cliff. The site the eye is
+    at holds a box while it has one lit beam (one low beam of 5e-6 Suns x 1000 outranks 80 mirrors 150 km away); from
+    100 km on, and from orbit, the ranking is the old one. A site keeps its slot while among the best 8; one of the
+    best 4 without a box claims the slot of the weakest holder outside them when it outscores it 1.25x
+    (issue_20261124_185832), and keeps the claim while it is ahead at all (1x), so a pair near 1.25x does not hover.
+    - The handover is a fade, on the CPU (`bvSlotFade`, no shader or struct change): the holder's share falls to 0
+      over 1 s of frame time (smoothstep), the slot is then baked whole for the claimant (`cv2BvFullBake`), whose share
+      rises over 0.5 s. The share multiplies each beam's E in `GpuBeamVolBeam.g.w`: the bake is linear in it, so
+      the box's light in the air, on cloud and on the ground follows; the site's sum `az.w` stays whole (it is the
+      display scale). The ground keeps its light: each `GpuGroundBeam` of a fading site stays behind `pad1` with
+      weight x share (the solar parks' glint reads every entry) and gets a copy in front of `pad1` with weight x
+      (1 - share) and `eTop` 0 (Live View's beam estimate counts it once); with the list full (256) the copy is
+      dropped. If the claim lapses the holder fades back in. A holder with no lit beam left frees its slot at once.
+      A jump of the eye (more than 20 km in a frame: a bookmark, a report's view, `observer`; and the first frame)
+      is a cut: no fade on that frame and the 8 after it (the beams are a readback 2 frames old). `wait settle`
+      runs 0.5-s frames, so a settled harness view is never mid-fade; `beams vol` reports each beam's E x the share
+      (sum of the beams' E / `E_sum` = the share).
+    - What it fixed. The report's trail is a fixed camera at Solar Star (Mojave) with the sim time scrubbed forward to
+      about +182 s (02:14:39Z) and back, at up to 60 sim-seconds per path second. The site's beams thin out as the
+      mirrors serving it hand over (11 beams, sum(E) 2.3e-4 Suns at 02:12:59; 4-5 beams, all 19-26 deg up, 3.9e-5 at
+      02:13:44; 2 at 02:14:39), its old rank sum(E) / (1 + (d / 150 km)^2) fell to 3.9e-5, and site 21, 329 km away
+      with 4-8 high beams (sum(E) 2.9e-4 to 4.5e-4, rank 5.0e-5 to 7.7e-5), took slot 1 in one frame; a site without
+      a box keeps its ground spot and has nothing in the air below 15.5 km. Played (`path play`, 360 frames, every
+      frame of 100-160 captured): the frame mean fell from 64 to 37 of 255 in one frame at frame 120, stayed 36-40
+      to frame 130 and came back in two steps; now the lowest of frames 100-160 is 59.0 (where the site has 2 beams
+      left: the light really is less) and the largest frame-to-frame step is 4.4 (26.4 before). Stepped at 6 frames
+      per 12 sim-seconds the site was unboxed on 2 of 17 steps with a hard-edged trapezoid in the sky (a lit one, 8.5
+      levels at its edge, then a dark one, -4.9: the cloud targets' history a few frames behind the light); now slot 0
+      is site 19 on every step. issue_20261203_192945 (Ivanpah, 2 beams, 24 km from the eye at 20 km up; Springbok, 1
+      beam, 9 km): both sites were unboxed, the four boxes on sites 43-431 km away, and had a ground spot but no
+      shaft; both hold a box now.
+    - Measured on the handover that remains (two far sites: the eye 150 km above Solar Star, the same time scrub):
+      60% of the site's blue air light went in one frame (its 60 x 60 px patch, blue of 255: 26.7 -> 22.2, the rest
+      over six more frames of the cloud targets' history) and now falls over the fade (10% to 90% of the fall in 19
+      frames at 30 fps), the ground under it level throughout (red 41-46 in both builds). The detour of
+      issue_20261124_185832 still gives the boxes back: from the Midwest (40.8 N 87.5 W; slots 28 / 29 / 27 / 31) the
+      Delta site 32 gets a box on a jump to the reporter's view (at once) and on a 6-s flight there (site 28 fading
+      at share 0.40 as the flight ends, gone 45 frames later). Cost: `cpu_ms.beam_readback` 0.088 ms before and
+      0.086 / 0.099 after (two launches each, 8 reps), GPU total 9.58 -> 9.65 ms at the trail's view (inside the
+      spread between launches; no dispatch changed).
+    - Not covered. A site more than 100 km from the eye that the camera looks at gets no preference: from there it can
+      still lose its box to a busier one (with the fade). A site's upper-air shaft (above 15.5 km, the merged cluster
+      lights) still switches on in one frame when its box goes, and only where no other box holds the site. An abrupt
+      change of a boxed site's own light (the stepped replay lands two more beams in one 12-s jump) can still leave a
+      faint trapezoid for a few frames (3.3 levels at its edge on one of 17 steps, not reproduced on a second pass):
+      that lag is in the cloud targets, not in the slots.
 - **Proposal, not built: sun spots of tumbling mirrors (2026-11-25).** A tumbling sail's Sun image (the same 0.53-deg
   cone, ~4.7 km across from 500 km, one mirror's E) sweeps the ground at 2 omega x slant: 10-800 km/s for its 40-600 s
   tumble at 500-2500 km. About 30% of sunlit tumbling mirrors aim at the Earth at any instant. Within ~25 km of the eye

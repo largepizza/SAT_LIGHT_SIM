@@ -21,9 +21,16 @@
   is 1.8x on screen) instead of a curve that put five mirrors above noon and went flat past ~17: sites with 2, 16
   and 84 beams read clearly apart and a few mirrors no longer look like hazy daylight (the ground under 84 beams is
   2.6 stops dimmer on screen than it was, under 2 beams 0.8). Sites too far away for a light volume draw their
-  ground spots at the same scale as near ones, and now appear in exposures. Not fixed by this: a site's sky glow
-  still drops out when its beams thin out and a busier site takes its light-volume box (`issue_20261207_195556`,
-  still open).
+  ground spots at the same scale as near ones, and now appear in exposures. (The sky glow that dropped out when a
+  site's beams thinned out, `issue_20261207_195556`, is the next entry.)
+- **Reflect Orbital sites: the sky's glow stays on at the site you are at** (`issue_20261207_195556`,
+  `issue_20261203_192945`): only four sites at a time carry their light through the air (the blue shafts and fill, the
+  lit clouds), picked by their summed beam light over a distance weight, so the site right under you could lose its
+  place to a busy one 300 km away when its own beams thinned out: the sky went dark in one frame while the ground
+  stayed lit (Solar Star with the time scrubbed: 64 to 37 of 255 in a frame, now never under 59). A site within 50 km
+  of you keeps its place while it has one lit beam (the preference tapers off by 100 km), which also brings back the
+  shafts over Ivanpah and Springbok seen from a few km up. When a place does change hands between far sites, the old
+  site's air light fades out over about a second and the new one's fades in, instead of both popping.
 - **Photo mode: the Sun and its flare, per camera** (`issue_20261215_203855`): the Sun's disc is now in Live View and
   in exposures (it was missing from both), hidden by the Earth, terrain, the Moon and thick cloud as it should be, and
   each instrument adds its own flare to it. A camera lens draws a sunstar from its iris that is absent wide open and

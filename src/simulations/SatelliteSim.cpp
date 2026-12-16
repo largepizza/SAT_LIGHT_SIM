@@ -2812,10 +2812,15 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         }
 
         // ── The beam light volume's sites (2026-11-24, cloud_v2_beamvol.comp) ──────────────────────────────────────────
-        // Up to kBvSites busy sites, by their beams' summed irradiance over (1 + (distance / 150 km)^2). A site keeps its
-        // slot while it stays among the 8 best, unless one of the kBvSites best has none and outscores it 1.25x (slots
-        // should not churn: a slot that changes hands bakes its whole density that frame, bvPad0).
+        // Up to kBvSites busy sites, by rank: their beams' summed irradiance over (1 + (distance / 150 km)^2), x 1000
+        // within 50 km of the eye (easing to x 1 at 100 km), so the site the eye is at holds a box while it has a lit beam
+        // (issue_20261207_195556: Solar Star, 2 km away, lost its box to a site 329 km away when its beams thinned out to
+        // 4-5 low ones, and with it everything in the air). A site keeps its slot while it stays among the 8 best, unless
+        // one of the kBvSites best has none and outscores it 1.25x. A slot does not change hands in one frame: its holder's
+        // light fades out over ~1 s (bvSlotFade; the beams' E below, the ground spots' share further down), then the slot
+        // is baked whole for the new site (bvPad0), which fades in over ~0.5 s. A jump of the eye is a cut: no fade.
         std::unordered_map<int, double> siteE;   // every site's summed beam irradiance (Suns; the ground spots' display scale below)
+        float bvSlotW[kBvSites] = {};            // each slot's share of its site's light this frame (1 = all of it; a handover's fade)
         {
             const double invW = beamGain > 0.0f ? 1.0 / (1361.0 * (double)beamGain) : 0.0;
             for (const BvRec &r : bvRecs)
@@ -2832,19 +2837,75 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                 glm::dvec3 sEcef = glm::dvec3(reflectorTargetsECEF[ti]) * (double)reflectorTargetsRadiusM[ti];
                 double dist = glm::length(glm::dvec3(ecefPosToEnu(sEcef)));
                 if (dist > dSiteMaxM) continue;
-                cand.push_back({kv.second / (1.0 + (dist / 150000.0) * (dist / 150000.0)), ti});
+                // The eye's own site first: x 1000 to 50 km, eased (in the exponent, so the rank has no cliff a site could
+                // flicker across) to x 1 at 100 km. One low beam of 5e-6 Suns at the eye outranks 80 mirrors 150 km away.
+                const double tn = std::clamp((dist - 50000.0) / 50000.0, 0.0, 1.0);
+                const double nearK = std::pow(1000.0, 1.0 - tn * tn * (3.0 - 2.0 * tn));
+                cand.push_back({kv.second * nearK / (1.0 + (dist / 150000.0) * (dist / 150000.0)), ti});
             }
             std::sort(cand.begin(), cand.end(), [](const auto &x, const auto &y) { return x.first > y.first; });
-            auto inTop = [&](int ti, size_t n)
+            auto rankOf = [&](int ti)
             {
-                for (size_t i = 0; i < std::min(n, cand.size()); ++i)
-                    if (cand[i].second == ti) return true;
-                return false;
+                for (size_t i = 0; i < cand.size(); ++i)
+                    if (cand[i].second == ti) return (int)i;
+                return -1;
             };
             const bool bvOn = cv2BeamVolOn > 0.5f && !(debugDisableMask & 128u);
+            // A cut (a bookmark, a report's view, `observer`: the eye more than 20 km from where it was a frame ago; the
+            // first frame): every fade ends at once, as before the fades, on that frame and the 8 after it (the beams
+            // here are a readback 2 frames old: the new place's sites are not ranked on the frame of the jump).
+            const glm::dvec3 bvEye = enuPosToEcef(glm::vec3(0.0f));
+            if (glm::length(bvEye - bvFadePrevEye) > 20000.0) bvFadeCutFrames = 9;
+            bvFadePrevEye = bvEye;
+            const bool bvCut = bvFadeCutFrames > 0;
+            bvFadeCutFrames = std::max(bvFadeCutFrames - 1, 0);
+            const float bvStepOut = bvCut ? 1.0f : std::clamp(dt / 1.0f, 0.0f, 1.0f);
+            const float bvStepIn = bvCut ? 1.0f : std::clamp(dt / 0.5f, 0.0f, 1.0f);
+            // Which holders are on their way out: one that fell out of the best 8, and the weakest holder outside the best
+            // kBvSites for each of those best that has no box and outscores it by 1.25x (issue_20261124_185832: "keep
+            // while among the best 8" alone never gave a slot back while 8 or fewer sites were lit, the usual case: four
+            // far sites that took the boxes on a detour held them for good, and the site under the eye kept only the old
+            // ground spot). Once a holder is fading the claim stands while the claimant is ahead of it at all (1x), so a
+            // pair near 1.25x does not hover half faded; if the claim lapses the holder fades back in.
+            bool leaving[kBvSites] = {}, spoken[kBvSites] = {};
             for (int k = 0; k < kBvSites; ++k)
-                if (!bvOn || (bvSlotTarget[k] >= 0 && !inTop(bvSlotTarget[k], 8)))
-                    bvSlotTarget[k] = -1;
+            {
+                if (bvSlotTarget[k] < 0) continue;
+                const int rk = rankOf(bvSlotTarget[k]);
+                if (!bvOn || rk < 0) bvSlotTarget[k] = -1;   // off, or no lit beam left / out of range: nothing to fade
+                else leaving[k] = rk >= 8;
+            }
+            for (size_t i = 0; bvOn && i < std::min(cand.size(), (size_t)kBvSites); ++i)
+            {
+                bool have = false;
+                for (int k = 0; k < kBvSites; ++k) have = have || bvSlotTarget[k] == cand[i].second;
+                if (have) continue;
+                int slot = -1;
+                for (int k = 0; k < kBvSites && slot < 0; ++k)   // (a slot that is free, or whose holder is leaving anyway)
+                    if (!spoken[k] && (bvSlotTarget[k] < 0 || leaving[k])) slot = k;
+                if (slot < 0)
+                {
+                    double worst = 1e300;
+                    for (int k = 0; k < kBvSites; ++k)
+                        for (size_t j = kBvSites; j < cand.size() && !spoken[k]; ++j)
+                            if (cand[j].second == bvSlotTarget[k] && cand[j].first < worst)
+                            {
+                                worst = cand[j].first;
+                                slot = k;
+                            }
+                    if (slot >= 0 && cand[i].first < (bvSlotLeaving[slot] ? 1.0 : 1.25) * worst) slot = -1;
+                    if (slot >= 0) leaving[slot] = true;
+                }
+                if (slot >= 0) spoken[slot] = true;
+            }
+            for (int k = 0; k < kBvSites; ++k)
+            {
+                bvSlotLeaving[k] = leaving[k];
+                if (bvSlotTarget[k] < 0) continue;
+                bvSlotFade[k] = leaving[k] ? bvSlotFade[k] - bvStepOut : std::min(bvSlotFade[k] + bvStepIn, 1.0f);
+                if (bvSlotFade[k] <= 0.0f) bvSlotTarget[k] = -1;   // faded out: the slot is free
+            }
+            // Free slots go to the best sites without one, in rank order.
             for (size_t i = 0; bvOn && i < cand.size(); ++i)
             {
                 int ti = cand[i].second;
@@ -2854,23 +2915,16 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                 int slot = -1;
                 for (int k = 0; k < kBvSites && slot < 0; ++k)
                     if (bvSlotTarget[k] < 0) slot = k;
-                // A site among the best kBvSites without a box takes the slot of the weakest holder outside them, when it
-                // outscores it by 1.25x (issue_20261124_185832). "Keep while among the best 8" alone never gave a slot back
-                // while 8 or fewer sites were lit (the usual case): four far sites that took the boxes on a detour held
-                // them for good, and the site under the eye kept only the old ground spot.
-                if (slot < 0 && i < (size_t)kBvSites)
-                {
-                    double worst = 1e300;
-                    for (int k = 0; k < kBvSites; ++k)
-                        for (size_t j = kBvSites; j < cand.size(); ++j)
-                            if (cand[j].second == bvSlotTarget[k] && cand[j].first < worst)
-                            {
-                                worst = cand[j].first;
-                                slot = k;
-                            }
-                    if (slot >= 0 && cand[i].first < 1.25 * worst) slot = -1;
-                }
-                if (slot >= 0) { bvSlotTarget[slot] = ti; cv2BvFullBake = true; }
+                if (slot < 0) break;
+                bvSlotTarget[slot] = ti;
+                bvSlotFade[slot] = bvStepIn;
+                bvSlotLeaving[slot] = false;
+                cv2BvFullBake = true;
+            }
+            for (int k = 0; k < kBvSites; ++k)
+            {
+                const float f = std::clamp(bvSlotFade[k], 0.0f, 1.0f);
+                bvSlotW[k] = bvSlotTarget[k] >= 0 ? f * f * (3.0f - 2.0f * f) : 0.0f;
             }
             // Slots in order; an empty slot between two sites keeps its index (the boxes are stacked by slot).
             uint32_t nb = 0, ns = 0;
@@ -2898,7 +2952,9 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                     if (E <= 0.0) continue;
                     const glm::dvec3 gl = r.g - oE;
                     GpuBeamVolBeam &B = cloudLights.bvBeams[nb++];
-                    B.g = glm::vec4((float)glm::dot(gl, X), (float)glm::dot(gl, Y), (float)glm::dot(gl, Z), (float)E);
+                    // (E x the slot's fade: the bake is linear in it, so the box's light in the air, on cloud and on the
+                    // ground follows. The site's sum below stays whole: it is the display scale, bvSiteScale(az.w).)
+                    B.g = glm::vec4((float)glm::dot(gl, X), (float)glm::dot(gl, Y), (float)glm::dot(gl, Z), (float)(E * (double)bvSlotW[k]));
                     B.d = glm::vec4(glm::normalize(glm::vec3((float)glm::dot(r.d, X), (float)glm::dot(r.d, Y),
                                                              (float)glm::dot(r.d, Z))), (float)R);
                     md += E * r.d;
@@ -2981,6 +3037,40 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                     eSite = it != siteE.end() ? it->second : (double)groundBeams.entries[i].eTop;
                 }
                 groundBeams.entries[i].dispK = bvSiteScaleCpu((float)eSite);
+            }
+            // A box that is fading in or out (bvSlotW < 1) lights its ground with that share only: the site's spots
+            // carry the rest, so the ground keeps its light through a handover. Each of its entries stays behind pad1
+            // with w x the share (a solar park's glint reads every entry) and gets a copy in front of pad1 with the
+            // rest (eTop 0: Live View's "is this ray in a beam" counts the beam once). No room for a copy (256 entries):
+            // that beam's spot is short by the box's lost share for the fade.
+            if (cv2BvSites > 0)
+            {
+                std::vector<GpuGroundBeam> spill;
+                for (uint32_t i = front; i < n; ++i)
+                    for (int k = 0; k < kBvSites; ++k)
+                        if (bvSlotTarget[k] >= 0 && bvSlotTarget[k] == gbTarget[i] && bvSlotW[k] < 0.999f)
+                        {
+                            GpuGroundBeam c = groundBeams.entries[i];
+                            c.weight *= 1.0f - bvSlotW[k];
+                            c.eTop = 0.0f;
+                            groundBeams.entries[i].weight *= bvSlotW[k];
+                            spill.push_back(c);
+                            break;
+                        }
+                for (size_t j = 0; j < spill.size() && n < (uint32_t)kMaxGroundBeams; ++j)
+                {
+                    groundBeams.entries[n] = groundBeams.entries[front];
+                    gbTarget[n] = gbTarget[front];
+                    groundBeams.entries[front] = spill[j];
+                    gbTarget[front] = -1;
+                    ++front;
+                    ++n;
+                }
+                if (!spill.empty())
+                {
+                    groundBeams.count = n;
+                    groundBeams.pad1 = front;
+                }
             }
         }
         fillSolarSites(groundBeams, solarBeamHits, dt);
