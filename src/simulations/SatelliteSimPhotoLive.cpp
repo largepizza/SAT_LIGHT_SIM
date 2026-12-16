@@ -347,7 +347,7 @@ struct SatelliteSim::PhotoState::Live
         if (!P.checkFormat(ctx) || !P.blendOk || !P.gpuInit) return false;
         const VkDevice dev = ctx.device;
 
-        auto makeRp = [&](VkAttachmentLoadOp loadOp, VkImageLayout finalLayout) -> VkRenderPass {
+        auto makeRp = [&](VkAttachmentLoadOp loadOp, VkImageLayout initialLayout, VkImageLayout finalLayout) -> VkRenderPass {
             VkAttachmentDescription att{};
             att.format = kSensorFormat;
             att.samples = VK_SAMPLE_COUNT_1_BIT;
@@ -355,7 +355,7 @@ struct SatelliteSim::PhotoState::Live
             att.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
             att.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
             att.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-            att.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+            att.initialLayout = initialLayout;
             att.finalLayout = finalLayout;
             VkAttachmentReference ref{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
             VkSubpassDescription sub{};
@@ -371,8 +371,12 @@ struct SatelliteSim::PhotoState::Live
             vkCreateRenderPass(dev, &rpci, nullptr, &rp);
             return rp;
         };
-        sceneRp = makeRp(VK_ATTACHMENT_LOAD_OP_CLEAR, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-        liveRp = makeRp(VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        // sceneRp stays in COLOR_ATTACHMENT_OPTIMAL at both ends: liveRecord moves liveSceneImg in and out with its own
+        // barriers (the pass's implicit external dependencies order nothing against the shader reads of liveRp that
+        // follow it, and only layouts may differ between render passes that share pipelines).
+        sceneRp = makeRp(VK_ATTACHMENT_LOAD_OP_CLEAR, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                         VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        liveRp = makeRp(VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         if (!sceneRp || !liveRp)
         {
             destroyAll(dev);
@@ -901,8 +905,18 @@ void SatelliteSim::PhotoState::liveRecord(SatelliteSim &sim, VkCommandBuffer cmd
     skyPc.sunDirENU.w = (float)sFlags; // gK = 0 -> G = 1.0
 
     // ── Pass 1: SKY_SENSOR (flag 64) -> liveSceneImg (radiance in u, .a = surface dist or -cloudT) ──
+    // (issue_20261215_203855) Into the attachment layout only once every earlier frame's liveRp has finished reading
+    // the image (sensor_live_star.vert / sensor_live_sat.vert in the VERTEX stage, sensor_live_bg.frag): the clear
+    // must not land under those reads. The old contents are discarded (cleared below).
+    barrierImg(cmd, L.sceneImg, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+               0, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+               VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+               VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
     {
+        // Alpha -1 = clear sky (sensor_live_star.vert / sensor_live_sat.vert read a >= 0 as opaque): a texel the pass
+        // never wrote must not hide a star. (The fullscreen draw writes every texel; this is the safe default.)
         VkClearValue clear{};
+        clear.color = {{0.0f, 0.0f, 0.0f, -1.0f}};
         VkRenderPassBeginInfo rbi{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
         rbi.renderPass = L.sceneRp;
         rbi.framebuffer = L.sceneFb;
@@ -926,6 +940,14 @@ void SatelliteSim::PhotoState::liveRecord(SatelliteSim &sim, VkCommandBuffer cmd
                                       true, extinction);
         vkCmdEndRenderPass(cmd);
     }
+    // (issue_20261215_203855) Pass 1's writes made visible to liveRp's reads: the star and satellite VERTEX shaders
+    // fetch .a (occlusion / cloud transmittance) at each source, the background FRAGMENT shader the radiance. Without
+    // this the vertex fetches ran against the half-written / cleared image (alpha 0 = opaque) and culled every star,
+    // planet and satellite of the Live View while the background looked right.
+    barrierImg(cmd, L.sceneImg, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+               VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+               VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+               VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
 
     // ── Fill per-slot LivePassUBO for stars + satellites ──
     const uint32_t slot = ctx.frameSlot;
