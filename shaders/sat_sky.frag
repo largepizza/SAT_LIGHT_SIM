@@ -8819,6 +8819,35 @@ void main() {
                 float zodS10 = max(eclS10 * exp(-1.5 * sLat * sLat) - 77.0, 0.0);
                 sU += vec3(1.0, 0.98, 0.92) * (zodS10 * 2.08e-11 * extS) * cloudB.rgb;
             }
+            // The Sun's disc (issue_20261215_203855: no frame of photo mode drew it), in u. 1 u = E_sun / pi, so the disc's
+            // mean radiance above the air is E_sun / (pi rS^2) = 1 / rS^2 u (4.62e4 u at 1 au = 1.85e9 cd/m^2), and with the
+            // linear limb darkening I(mu) = I0 (1 - 0.6 (1 - mu)) (mean 0.8 I0) its centre is 1.25 / rS^2. rS = the true
+            // angular radius (kSunAngR), not the eye's drawn "Sun size". Through the air along the pixel's own ray (per
+            // band), not on a ray that ends on terrain or the sea (tSurface, the block's condition), not on the Moon's disc
+            // (moonDiscHit: a solar eclipse), behind the clouds' transmittance: the composite's on this ray and the eye's
+            // Sun-line value (cloud.sunCloudT: the Sun past the march's reach, or outside the eye's frame in Live View);
+            // the march stops at a transmittance of 0.01, so under ~0.02 the stored value means opaque and the disc fades
+            // out over 0.02 - 0.1 as the eye's does (1 % of 4.6e4 u would be a 460-u "Sun" through a thundercloud).
+            // Unrefracted (the eye's disc goes through the refraction table). The instrument's flare is not here: it is
+            // the optics' share of this disc's light (shaders/include/sensor_sun_flare.glsl).
+            if (sunDirENU.w > limbZ - 2.0 * max(kSunAngR, 1e-4) && cosA > 0.99) {
+                float rS   = max(kSunAngR, 1e-4);
+                float angS = 2.0 * asin(clamp(0.5 * length(dir - sunDir), 0.0, 1.0));
+                float pxAS = max(0.5 * (length(dFdx(dir)) + length(dFdy(dir))), 1e-6);
+                // A disc smaller than a pixel is drawn one pixel wide at its flux (pi rE^2 = a pixel at rE = 0.564 px).
+                float rE   = max(rS, 0.564 * pxAS);
+                if (angS < rE + pxAS) {
+                    float covS = 1.0 - smoothstep(max(rE - 0.5 * pxAS, 0.0), rE + 0.5 * pxAS, angS);
+                    if (covS > 0.0) {
+                        float rrS = min((angS * angS) / (rE * rE), 1.0);
+                        float ldS = 1.0 - 0.6 * (1.0 - sqrt(1.0 - rrS));
+                        vec3  sunTransS   = exp(-sunPathTauExact(obsPos, dir, BETA_R, BETA_M));
+                        vec3  cSunT       = min(cloudB.rgb, vec3(cloud.sunCloudT));
+                        float cloudKnownS = smoothstep(0.02, 0.10, dot(cSunT, vec3(1.0 / 3.0)));
+                        sU += (1.25 / (rE * rE)) * ldS * covS * sunTransS * cSunT * cloudKnownS;
+                    }
+                }
+            }
         }
         outColor = vec4(sU, (tSurface > 0.0) ? tSurface : -cloudT);
         return;

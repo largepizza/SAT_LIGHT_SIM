@@ -100,6 +100,14 @@ struct SensorViewPC
     glm::vec4 curve{0.0f, 1.0f, 0.0f, 0.0f};
 };
 static_assert(sizeof(SensorViewPC) == 96, "SensorViewPC layout (sensor_view.frag)");
+// The Sun's flare (SatelliteSimPhotoSunFlare.cpp): the model's parameters, eight vec4 in the order of SunFlareParams in
+// shaders/include/sensor_sun_flare.glsl (sun, field, fan, fanC, ringC, scatter, ghost, fallE). sensor_sun_flare.vert /
+// .frag take it as their push constants.
+struct SunFlarePC
+{
+    glm::vec4 v[8];
+};
+static_assert(sizeof(SunFlarePC) == 128, "SunFlarePC layout (sensor_sun_flare.vert / .frag, include/sensor_sun_flare.glsl)");
 // The compute accumulation (sensor_accum.comp), for a device without float32 blending.
 constexpr uint32_t kTilePx = 32u;         // the instance bins (sensor_accum.comp: p >> 5)
 constexpr uint32_t kRefCap = 2u << 20;    // tile references per frame
@@ -894,7 +902,8 @@ struct SatelliteSim::PhotoState
     void meterApply(SatelliteSim &sim);                    // the reading's recommendation into exposureS and the ISO, now
     // Feed a 32x24 GPU Live View meter grid (electrons/targetPx/s, row-major) straight into satphoto::meter().
     void meterFeedLive(SatelliteSim &sim, const std::vector<float> &meanBand, const std::vector<float> &maxBand, int gw, int gh,
-                       double rateAvg, double rateCentre, double rateHi, const double rateBands[3]);
+                       double rateAvg, double rateCentre, double rateHi, const double rateBands[3], double specularShare = 0.0,
+                       double specularGuard = 0.0);
     harness::Status harnessMeter(SatelliteSim &sim, harness::Active &a); // `sensor meter ...`
 
     // ── Live Viewfinder (SatelliteSimPhotoLive.cpp): GPU-resident 30-60 fps preview & aperture/ISO metering ──
@@ -914,6 +923,25 @@ struct SatelliteSim::PhotoState
     void livePark(VkDevice device, VulkanContext *ctx);
     void liveDestroy(VkDevice device, VulkanContext *ctx);
     nlohmann::json liveJson() const;
+    // ── The Sun in a frame (SatelliteSimPhotoSunFlare.cpp; photo-mode.md "The Sun in a frame") ──
+    // The Sun's disc is the scene render's (sat_sky.frag SKY_SENSOR, in u). What the instrument's optics make of its
+    // light outside the disc (an iris's sunstar, a spider's bands, scatter, a lens's ghosts) is one model,
+    // shaders/include/sensor_sun_flare.glsl, compiled into Live View's flare pass and into the C++ below.
+    bool sunFlare = true; // `sensor set sunflare=0|1`
+    // The model's parameters for the instrument as it is set, in an image whose centre is the boresight. sunCam = the
+    // Sun's direction in that image's axes (x right, y up, z forward); tanX / tanY = tan of its half field; pixAngle =
+    // a pixel's angle on the axis; rotRad = the sensor's +x axis in that image, from its +x towards +y (down): 0 when
+    // the image is the sensor's own. False = no flare (off, or the Sun behind the camera / too far outside the field).
+    bool sunFlareSetup(const SatelliteSim &sim, const glm::dvec3 &sunCam, double tanX, double tanY, double pixAngle, double rotRad,
+                       satphoto::SunFlarePC &out) const;
+    // A scene render (W x H x 4: rgb in u, a = sat_sky.frag's mask) gets the flare added to its rgb: the Sun's light is
+    // measured from the disc the render drew (through the air, behind terrain, the Moon and the clouds), so a hidden
+    // Sun adds nothing. V = ENU -> the render's camera axes (x right, y up, z back); sensorXEnu = the sensor's +x axis
+    // in ENU. added (optional) = what was added, W x H x 3, so a kept render can take it out again.
+    void sunFlareAddScene(const SatelliteSim &sim, float *rgba, uint32_t W, uint32_t H, const glm::dmat3 &V, double tanX, double tanY,
+                          const glm::dvec3 &sensorXEnu, std::vector<float> *added = nullptr) const;
+    std::string sunFlareKey() const; // what a kept render's flare depends on (the instrument, the stop, the roll, the switch)
+    mutable nlohmann::json sunFlareLast; // the last scene render's flare, for `sensor state`
     // The lens's stop (photo::Instrument::setFNumber on the current instrument; 0 = wide open). Not during an exposure;
     // false + err on a telescope. The stars' rates and the PSF follow.
     bool setFNumber(double n, std::string *err = nullptr);

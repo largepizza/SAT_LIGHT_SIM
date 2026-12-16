@@ -9,6 +9,8 @@
 //           RGBA32F, radiance in u, .a = surface distance or -cloudTransmittance).
 //        b) liveRp into liveImg (<=960 px long side, RGBA32F, electrons/targetPx):
 //             - sensor_live_bg.frag (scene u * ePerU * cos^3 + darkE)
+//             - sensor_sun_flare.vert + .frag (the Sun's flare for the instrument in use, additive: the disc's light
+//               measured from liveSceneImg, the model of include/sensor_sun_flare.glsl; SatelliteSimPhotoSunFlare.cpp)
 //             - sensor_live_star.vert + sensor_live_point.frag (~100k HYG stars, additive swept Gaussian)
 //             - sensor_live_sat.vert  + sensor_live_point.frag (indirect visible satellites, additive swept Gaussian)
 //        c) Blit liveImg -> 32x24 liveMeterImg -> copy to per-slot host-mapped liveMeterBuf (12 KB, zero stall).
@@ -172,6 +174,8 @@ struct SatelliteSim::PhotoState::Live
     VkPipelineLayout bgLayout = VK_NULL_HANDLE;
     VkPipelineLayout starLayout = VK_NULL_HANDLE;
     VkPipelineLayout satLayout = VK_NULL_HANDLE;
+    VkPipelineLayout flareLayout = VK_NULL_HANDLE; // bgDescLayout + SunFlarePC (the Sun's flare; null pipe = no flare)
+    VkPipeline flarePipe = VK_NULL_HANDLE;
     VkPipeline bgPipe = VK_NULL_HANDLE;
     VkPipeline starPipe = VK_NULL_HANDLE;
     VkPipeline satPipe = VK_NULL_HANDLE;
@@ -197,6 +201,8 @@ struct SatelliteSim::PhotoState::Live
         double fNumber = 1.8;
         int bands = 3;
         std::string instId;
+        double capRate[3] = {0, 0, 0}; // e- per target pixel per second at kMeterSpecularCapU on the axis, per band (0: no guard)
+        double tanX = 0.0, tanY = 0.0; // the field, for a cell's cos^3
     } meterSlot[kSlots];
 
     // Star catalog + trailing dynamic point slots (planets + comet heads, persistently mapped)
@@ -314,12 +320,12 @@ struct SatelliteSim::PhotoState::Live
             }
             meterSlot[s] = MeterSlotInfo{};
         }
-        for (VkPipeline *p : {&bgPipe, &starPipe, &satPipe})
+        for (VkPipeline *p : {&bgPipe, &starPipe, &satPipe, &flarePipe})
         {
             if (*p) vkDestroyPipeline(dev, *p, nullptr);
             *p = VK_NULL_HANDLE;
         }
-        for (VkPipelineLayout *l : {&bgLayout, &starLayout, &satLayout})
+        for (VkPipelineLayout *l : {&bgLayout, &starLayout, &satLayout, &flareLayout})
         {
             if (*l) vkDestroyPipelineLayout(dev, *l, nullptr);
             *l = VK_NULL_HANDLE;
@@ -392,7 +398,8 @@ struct SatelliteSim::PhotoState::Live
             vkCreateDescriptorSetLayout(dev, &ci, nullptr, &dl);
             return dl;
         };
-        bgDescLayout = makeDsl({{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}});
+        // (The vertex stage too: sensor_sun_flare.vert measures the Sun's disc in liveSceneImg.)
+        bgDescLayout = makeDsl({{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}});
         starDescLayout = makeDsl({
             {0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, nullptr},
             {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_VERTEX_BIT, nullptr},
@@ -415,6 +422,15 @@ struct SatelliteSim::PhotoState::Live
             lci.pushConstantRangeCount = 1;
             lci.pPushConstantRanges = &pcr;
             vkCreatePipelineLayout(dev, &lci, nullptr, &bgLayout);
+        }
+        {
+            VkPushConstantRange pcr{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(SunFlarePC)};
+            VkPipelineLayoutCreateInfo lci{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+            lci.setLayoutCount = 1;
+            lci.pSetLayouts = &bgDescLayout;
+            lci.pushConstantRangeCount = 1;
+            lci.pPushConstantRanges = &pcr;
+            vkCreatePipelineLayout(dev, &lci, nullptr, &flareLayout);
         }
         {
             VkPipelineLayoutCreateInfo lci{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
@@ -489,6 +505,9 @@ struct SatelliteSim::PhotoState::Live
             destroyAll(dev);
             return false;
         }
+        // The Sun's flare (additive; its alpha is 0). Without it Live View still runs.
+        if (flareLayout) flarePipe = makePipe("shaders/sensor_sun_flare.vert.spv", "shaders/sensor_sun_flare.frag.spv", true, flareLayout);
+        if (!flarePipe) Log::line("photo live: the Sun flare pipeline was not made (sensor_sun_flare.*.spv): no flare in Live View");
 
         // Descriptor pool & sets
         VkDescriptorPoolSize sizes[3] = {
@@ -1027,6 +1046,26 @@ void SatelliteSim::PhotoState::liveRecord(SatelliteSim &sim, VkCommandBuffer cmd
         vkCmdPushConstants(cmd, L.bgLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(bgPc), &bgPc);
         vkCmdDraw(cmd, 3, 1, 0, 0);
 
+        // 2a'. The Sun's flare for the instrument in use (issue_20261215_203855): the disc's light is measured from the
+        // scene pass (so terrain, the Moon and cloud over the disc take the flare with them), the pattern is the
+        // model's. liveImg's axes are the sensor's own (rotRad 0); the spare floats carry ePerU for the three bands.
+        if (L.flarePipe && wantSky)
+        {
+            const glm::dvec3 sunE = glm::normalize(glm::dvec3(sim.sunDirENU.x, sim.sunDirENU.y, sim.sunDirENU.z));
+            const glm::dvec3 sunCam(glm::dot(sunE, glm::dvec3(camRight)), glm::dot(sunE, glm::dvec3(camUp)), -glm::dot(sunE, glm::dvec3(camBack)));
+            SunFlarePC fpc;
+            if (sunFlareSetup(sim, sunCam, tanX, tanY, 2.0 * tanY / (double)L.h, 0.0, fpc))
+            {
+                fpc.v[3].w = (float)eU[0];
+                fpc.v[4].w = (float)eU[1];
+                fpc.v[5].w = (float)eU[2];
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, L.flarePipe);
+                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, L.flareLayout, 0, 1, &L.bgDescSet, 0, nullptr);
+                vkCmdPushConstants(cmd, L.flareLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(fpc), &fpc);
+                vkCmdDraw(cmd, 3, 1, 0, 0);
+            }
+        }
+
         // 2b. Bright catalog stars + trailing dynamic planets & comet heads (GPU instanced swept Gaussian)
         if (L.starBuf && ((wantStars && L.starCount > 0) || L.dynCount > 0))
         {
@@ -1076,6 +1115,15 @@ void SatelliteSim::PhotoState::liveRecord(SatelliteSim &sim, VkCommandBuffer cmd
     vkCmdCopyImageToBuffer(cmd, L.meterImg, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, L.meterBuf[slot], 1, &bic);
 
     L.meterSlot[slot] = {true, expS, I.focalRatio(), nb, I.id};
+    for (int b = 0; b < 3; ++b)
+    {
+        // (The same u -> electrons as pass 2a's ePerU, per second.)
+        const int bb = std::min(b, nb - 1);
+        const double mU = 1.075 + photo::bandMagFromV(I.bands[(size_t)bb].name, 0.0, photo::kSolarBV);
+        L.meterSlot[slot].capRate[b] = kMeterSpecularCapU * I.skyElectronsPerPxSec(mU, bb, bin);
+    }
+    L.meterSlot[slot].tanX = tanX;
+    L.meterSlot[slot].tanY = tanY;
     L.lastExposureS = expS;
     L.ready = true;
     ++L.frameCount;
@@ -1099,6 +1147,22 @@ void SatelliteSim::PhotoState::livePoll(SatelliteSim &sim, VulkanContext &ctx)
     double sumAll = 0.0, sumCentre = 0.0;
     double sumBand[3] = {0.0, 0.0, 0.0};
     int nCentre = 0;
+    // The specular guard (SatelliteSimPhotoMeter.h kMeterSpecularCapU; issue_20261215_203855): cells over the cap (the
+    // Sun's disc, the core of its flare, its glitter) are metered as the cap while they are a small part of the frame.
+    size_t nOver = 0;
+    if (info.capRate[0] > 0.0)
+        for (uint32_t y = 0; y < kLiveMeterH; ++y)
+            for (uint32_t x = 0; x < kLiveMeterW; ++x)
+            {
+                const double tx = ((x + 0.5) / kLiveMeterW * 2.0 - 1.0) * info.tanX, ty = ((y + 0.5) / kLiveMeterH * 2.0 - 1.0) * info.tanY;
+                const double q = 1.0 + tx * tx + ty * ty, cos3 = 1.0 / (q * std::sqrt(q));
+                const float *p = px + ((size_t)y * kLiveMeterW + x) * 4;
+                bool over = false;
+                for (int b = 0; b < nb; ++b) over = over || (double)p[b] * invT > info.capRate[b] * cos3;
+                nOver += over ? 1 : 0;
+            }
+    const double specularShare = (double)nOver / (double)N;
+    const double specularGuard = nOver ? meterSpecularGuard(specularShare) : 0.0;
     const int x0 = (int)kLiveMeterW / 4, x1 = (int)(3 * kLiveMeterW / 4);
     const int y0 = (int)kLiveMeterH / 4, y1 = (int)(3 * kLiveMeterH / 4);
     std::vector<double> hiSort;
@@ -1111,9 +1175,12 @@ void SatelliteSim::PhotoState::livePoll(SatelliteSim &sim, VulkanContext &ctx)
             const size_t k = (size_t)y * kLiveMeterW + x;
             const float *p = px + k * 4;
             double m = 0.0, mx = 0.0;
+            const double tx = ((x + 0.5) / kLiveMeterW * 2.0 - 1.0) * info.tanX, ty = ((y + 0.5) / kLiveMeterH * 2.0 - 1.0) * info.tanY;
+            const double q = 1.0 + tx * tx + ty * ty, cos3 = 1.0 / (q * std::sqrt(q));
             for (int b = 0; b < nb; ++b)
             {
-                const double r = std::max(0.0, (double)p[b]) * invT;
+                double r = std::max(0.0, (double)p[b]) * invT;
+                if (specularGuard > 0.0) r += (std::min(r, info.capRate[b] * cos3) - r) * specularGuard;
                 m += r;
                 mx = std::max(mx, r);
                 sumBand[b] += r;
@@ -1142,7 +1209,8 @@ void SatelliteSim::PhotoState::livePoll(SatelliteSim &sim, VulkanContext &ctx)
     L.lastRateHi = rateHi;
     L.haveMeter = true;
 
-    meterFeedLive(sim, meanBand, maxBand, (int)kLiveMeterW, (int)kLiveMeterH, rateAvg, rateCentre, rateHi, rateBands);
+    meterFeedLive(sim, meanBand, maxBand, (int)kLiveMeterW, (int)kLiveMeterH, rateAvg, rateCentre, rateHi, rateBands, specularShare,
+                  specularGuard);
 
     // ── Live Auto-Exposure (Aperture + ISO priority, fast live shutter) ──
     satphoto::Meter &M = satphoto::meter();

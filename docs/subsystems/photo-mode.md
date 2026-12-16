@@ -1036,8 +1036,9 @@ Sun -15 degrees, time paused. Measured 2026-12-12 (30 checks, all pass):
   the stars the last exposure drew) left a Milky Way field +0.5 EV brighter in its frame than metered. Before any
   exposure has built the table the render's panorama stands in (`from.starlight` = counts | panorama | off).
   **Out**: stars, planets, satellites and the far city lights as points (a star does not move a camera's meter; the
-  integrated starlight does), the nebula layers and the H-alpha underlay (faint), the Sun's disc (no frame draws it:
-  the reading says `sun_in_field`). With no scene in the exposure (`scene=0`, `bg=0`, a set sky) or a render that
+  integrated starlight does), the nebula layers and the H-alpha underlay (faint). The Sun's disc is IN the render
+  (the scene pass draws it; the reading says `sun_in_field`) and counts as a capped highlight: "The Sun in a frame",
+  the meter's specular guard, below. With no scene in the exposure (`scene=0`, `bg=0`, a set sky) or a render that
   cannot start or draws nothing for 60 frames past its settle (the orbit render-scale latch, sky TAA held on), the
   reading is the sky model at the boresight (`limitPreview`), `from.source` = model with the reason in `from.note`.
 - **The three reductions**: average (the frame's mean of the bands' mean per pixel), centre-weighted (0.75 x the middle
@@ -2317,8 +2318,9 @@ command `sensorscene` (`hdoc.py sensorscene`).
 - **Open**: the twilight sky's colour is too red at sea level (Sun -12 zenith R/G 1.19, B/G 1.36 in solar units
   against Patat's 0.93 / 1.75; Mauna Kea 0.88 / 1.91), and soft ridges of ~0.5 % remain at Sun -6 (the Psi table's
   bilinear kinks; sky-bodies.md "Twilight"); the aurora's skyglow gate in
-  `cloud_march.comp` is still the eye's; the Sun's disc (drawn after the tap: absent), the Moon glitter on the sea,
-  the Moon's corona / halo and lightning are the eye's values / G or absent (not physical); the Moon's disc rides
+  `cloud_march.comp` is still the eye's; the Moon glitter on the sea,
+  the Moon's corona / halo and lightning are the eye's values / G or absent (not physical; the Sun's disc is the
+  tap's own, physical: "The Sun in a frame", below); the Moon's disc rides
   with the ground in a two-part exposure, has no alpha of its own (a star behind it is drawn) and takes no
   background in front of it; city light on clouds is a flat share of their opacity (no 3D shading, none on thin
   cloud, none on fog and dust); a moonless cloud top seen from above takes 0.2 of the terrain's night-sky light (the
@@ -2773,3 +2775,85 @@ command `sensorscene` (`hdoc.py sensorscene`).
     - Cost: the loop runs in Live View's scene render only (<= 960 px). Live View at 1920x1009 (RTX 3070 Ti), GPU
       total less the orbit bucket, one launch each: 32.1 -> 29.4 ms at 2 beams, 37.8 -> 37.3 ms at 84 (not
       interleaved: launches differ by more than the loop costs).
+
+### The Sun in a frame: the disc, the instrument's flare, the meter's specular guard (2026-12-15, issue_20261215_203855)
+
+`sat_sky.frag -DSKY_SENSOR` (the early-return tap), `shaders/include/sensor_sun_flare.glsl`, `sensor_sun_flare.vert` /
+`.frag`, `SatelliteSimPhotoSunFlare.cpp`, `SatelliteSimPhotoMeter.h`. Every photo frame draws the Sun:
+Live View, exposures and the meter's render ("The light meter" and the extended scene's Open list, above).
+
+- **The disc is the scene render's.** The sensor tap returns before the eye's Sun disc and lens flare, so it draws its
+  own, in u: limb-darkened (u = 0.6), centre 1.25 / r^2 and mean 1 / r^2 (r = `kSunAngR`, the true angular radius:
+  the disc's light is pi u sr above the air), x the Sun path's air (`sunPathTauExact`), x min(the pixel's cloud
+  transmittance, the eye's Sun-line cloud), cut where that is under 0.02 .. 0.10 (the march stops at 0.01: the eye
+  disc's own rule). It is drawn only on rays that end in the sky (`tSurface <= 0`, so the Earth, terrain and the sea
+  hide it), not on the Moon's disc (an eclipse), and only with the Sun above the observer's limb. A disc under a pixel
+  keeps its light: it is drawn with the radius 0.564 px and 1 / that radius squared. HQ exposures, the meter's render
+  and Live View all read this one pass, so they cannot differ. It is not refracted (the eye's disc is).
+- **The flare is the instrument's, and every term is a share of the disc's own light** (no look gain). One model,
+  `sensor_sun_flare.glsl`, written in the subset GLSL and C++ / glm share and compiled twice: into Live View's pass and
+  into `SatelliteSimPhotoSunFlare.cpp` (`namespace sunflare`), so the two cannot drift. Its parameters are one 128-byte
+  block (`SunFlareParams` = `SunFlarePC`, `static_assert`ed) built by `PhotoState::sunFlareSetup` from the instrument:
+  - Edge diffraction (Fraunhofer far from the core; Babinet for a vane): a straight edge of length L in a pupil of area
+    A sends L lambda / (4 pi^2 A theta^2) per radian into each of its two arms; a round edge of perimeter P sends
+    P lambda / (4 pi^3 A theta^3) per steradian. A lens's stop is its iris (`iris_blades`, `iris_rotation_deg`): blade
+    edges are arcs (radius 3 x the barrel's), so one edge's light fans over (360 / blades) x (N wide / N) / 3 degrees.
+    Wide open the barrel is the stop and the light is an even halo; within a third of a stop the blades take over and
+    the fan narrows as the lens stops down, while the diffracted share itself grows as 1 / D. An odd blade count gives
+    2 x blades arms, an even one blades (`landscape`, 9 blades: 18; `widefield`, 8: 8). A telescope's arms are its
+    vanes (`spider_vanes`, `vane_width_mm`, `vane_rotation_deg`) and struts, its ring the aperture and the secondary.
+    Each arm is widened by the Sun's own disc (rms r / 2): a reflector's spikes on the Sun are bands as wide as the
+    disc, 7-20 % of its halo, not crisp lines (on a star they are; that is the pupil PSF's job).
+  - Scatter: a Harvey-Shack wing f / (2 pi l^2) (1 + theta^2 / l^2)^-3/2, and for a lens a flat veil over the
+    instrument's whole frame. Lens: 0.3 % in the wing (l = 1 degree) + 0.2 % veil (0.5 % in all: the veiling glare
+    index of a multi-coated prime, ISO 9358). Mirrors: 1 %, l = 2 arcmin, no veil.
+  - Ghosts, refracting lenses only: six, each the product of two coated reflections (0.6 - 2.0e-5 of the light), on
+    the line through the image centre, their size as 1 / N and their outline the iris's. Places and tints are
+    representative (the table has no prescription). A reflector has none.
+  - The hood: all of the light while any of the disc is in the instrument's whole frame, none once its limb is 1.4
+    half fields out (`kOffFrameReach`; representative).
+- **Orientation follows the pupil PSF's rule**: the iris belongs to the camera body, so a lens's sunstar keeps its
+  angle in the picture when `photo.roll` turns the camera (the horizon turns, the star does not); vanes and struts
+  belong to the tube and turn by + roll on the sensor.
+- **The flare's energy is measured from the disc the render drew**: E = the sum over the disc of (radiance - 8 u) x the
+  pixel's solid angle, per band (8 u = `kSunFlareFloorU`: a sunlit cloud beside the Sun is ~1 u). Whatever hides the
+  disc (terrain, the limb, the Moon, cloud, the air's reddening) therefore dims and colours the flare by the same
+  factor, and a hidden Sun has none. Only the part of the disc outside the image at hand takes the CPU's estimate
+  (the limb x `moonEclipseSolarObs` x the eye's Sun-line cloud x the stars' extinction; terrain is not in it).
+- **Where it is added.** Live View: pass 2a' of `liveRecord`, one fullscreen triangle after the background, additive
+  into `liveImg` in electrons (the vertex shader measures E from `liveSceneImg` in at most 12 x 12 taps and hands it
+  on flat; the fragment shader reads no texture). An exposure: `SceneHook::makeReady` adds it to the render's CPU copy
+  (`ground`) before the raster, and takes the old one out again when a reused render meets a new stop, roll or
+  instrument (`sunFlareKey`). The meter: `meterPoll` adds it to its own copy of the render. `sensor set sunflare=0|1`
+  switches it (harness only, on by default, not saved); `sensor state` -> `sun_flare` reports the last render's.
+- **The meter's specular guard** (`kMeterSpecularCapU` = 8 u, `meterSpecularGuard`): a metered point over 8 u counts
+  as 8 u while such points cover under 2 % of the frame, blending to no guard at 4 % (a telescope filled by the Sun
+  meters the Sun). The scene meter and Live View's 32 x 24 meter both apply it (`from.specular_share`,
+  `from.specular_guard`). Without it a 5.9e4-u disc would swing the reading by whether a grid point lands on it.
+- **Measured** (2026-12-15, RTX 3070 Ti, 1920 x 1009, issue_20261215_203855 shot 1: `landscape` f/8, ISO 100, Sun
+  +0.97 degrees from 128 km; runs `c10_main`, `c10_follow`, `c10_final`):
+  - Disc: peak 5.914e4 u (1.25 / r^2 x the air's 0.996), 99.63 % of the clear Sun's light in the render (radius 2.6
+    render px); 99.94 % at `widefield` (39 px), 99.96 % at `newt8` (287 px).
+  - Meter at 1/250 s: +0.28 EV with the flare, +0.25 without (the reporter's bar read +0.3 before any disc was
+    drawn); Live View's +0.30. Three readings in a row: 0.015 EV apart. Guarded share 0.03 % of the points.
+  - Flare over the Sun's light inside the frame: f/1.8 0.86 %, f/8 1.99 %, f/16 3.46 %; `widefield` f/8 0.63 %;
+    `newt8` 0.74 %. Arm / gap at 5.4 degrees from the Sun in the displayed exposure: f/1.8 1.12 (no star), f/8 4.6,
+    f/16 8.4. Arms: 18 at 10 + 20 k degrees (`landscape`), unchanged by roll +30; 8 at 22.5 + 45 k (`widefield`);
+    `newt8` shows a halo, no ghosts and no separable spikes.
+  - Hidden Sun: 2.6 degrees behind the limb: disc 0, flare 0 (not drawn), meter -10.9 EV; behind overcast at four
+    Southern Ocean sites (Sun 10-12 degrees up, Sun-line cloud 2e-13 .. 3e-4): disc 0, flare 0.
+  - The Sun 4 degrees outside the `landscape` frame: the hood passes 0.68; ghosts and arm ends show in both views.
+  - Cost: Live View GPU frame 29.90 +- 0.59 ms with the pass, 29.41 +- 1.28 without (3 x 90 frames each: inside the
+    spread); a meter reading ~0.7 s with it, ~0.6 without (the model on 8 threads over the 1920 x 1009 render).
+  - `sat_sky_sensor.frag.spv` +1.7 KB; the eye's and SKY_LITE's SPIR-V are byte-identical (220,436 of 230,400).
+  - `sensor_scene_gate.py`: every row passes (run `c10_scene_gate`).
+- **Open**: the exposure's flare is at the scene render's resolution (the window's), added to the scene image, not a
+  full-resolution layer; the disc is not refracted or flattened at the horizon; the flare's light is not taken out of
+  the disc (2 % at f/8); the off-image estimate ignores terrain; ghost places are not from a prescription; a cropped
+  target (`mode=window` with an offset) still centres the ghosts' line on its own centre; Live View and the exposure
+  agree only as far as their displays do (flare / scene, exposure over Live View: 0.9 - 1.3 in display levels; not
+  measured in electrons). The guard caps, it does not ignore: Live View's meter is 768 sparse samples (each cell a
+  2 x 2-texel tap of `liveImg`), and one of them landing on the Sun's core adds 8 u / 768 = 0.010 u to the frame's mean
+  (+0.09 EV at shot 1, whose mean is 0.16 u; about a stop in a frame that is mostly black space), so that reading can
+  step as the camera pans. Replacing the capped cells by the mean of the others would remove it. With the camera
+  still, shot 1's Live readings do not hit the core (`specular_share` 0).
