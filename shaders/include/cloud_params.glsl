@@ -556,7 +556,9 @@ layout(set = 0, binding = CLOUD_PARAMS_BINDING) uniform CloudParams {
     // but the storms by (SatelliteSim::cloudFarKeep, clouds_v2_layers.glsl CV2_FAR_KEEP; 0 = off: its output fades instead).
     vec4  auroraLight;
     // -- sensorSkyTint (12384 -> 12448, 2026-12-12; SatelliteSim.h GpuCloudParams::sensorSkyTint): photo mode's sky colour
-    // per starSkyLum term (natural, city, Moon, beams), xyz in the instrument's bands against the Sun's. SKY_SENSOR only.
+    // per starSkyLum term (natural, city, Moon, beams), xyz in the instrument's bands against the Sun's (xyz: SKY_SENSOR
+    // only). [0].w = 2: the physical gain set (cloud_v2_march.comp, cv2_far_lit.glsl, cloud_v2_beamvol.comp; + 0.25 = the
+    // beam volume gathers every block); [1].w = the march's city light on the clouds, kSensorCityU x G.
     vec4  sensorSkyTint[4];
     // -- cityGlowTint (12448 -> 12464, 2026-12-12; SatelliteSim.h GpuCloudParams::cityGlowTint): xyz the eye's city skyglow
     // colour at luminance 1 (the observer's lamp mix x the air's scattering, as photo mode's sensor sees it); since

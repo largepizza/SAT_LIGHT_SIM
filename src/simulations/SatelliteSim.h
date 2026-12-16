@@ -2322,10 +2322,14 @@ struct GpuCloudParams
     // a few tenths on the Sun's Fury night): added to the night sky light on the clouds, ground and sea. w (2026-11-30): the
     // far share the v2 march thins every cloud but the storms by (cloudFarKeep, clouds_v2_layers.glsl CV2_FAR_KEEP; 0 = off).
     glm::vec4 auroraLight;
-    // -- sensorSkyTint (12384 -> 12448, 2026-12-12, photo mode's sky colour): read only by sat_sky.frag -DSKY_SENSOR. Per
-    // starSkyLum term (natural, city, Moon, beams) xyz the term's colour in the current instrument's bands against the
-    // Sun's (the render's white), so the hook's u -> electrons (x the Sun's band factor) lands each band's own level;
+    // -- sensorSkyTint (12384 -> 12448, 2026-12-12, photo mode's sky colour). xyz: read only by sat_sky.frag -DSKY_SENSOR.
+    // Per starSkyLum term (natural, city, Moon, beams) xyz the term's colour in the current instrument's bands against
+    // the Sun's (the render's white), so the hook's u -> electrons (x the Sun's band factor) lands each band's own level;
     // a mono instrument gets its one band's ratio in all three. 1 with no photo state (photoSceneApplyGains).
+    // The w components are flags and gains the CLOUD passes read too: [0].w = 2 marks the physical gain set (0 in the
+    // eye's frames; cloud_v2_march.comp, include/cv2_far_lit.glsl and cloud_v2_beamvol.comp test > 1.5), + 0.25 for two
+    // frames after the gain set changes (cloud_v2_beamvol.comp gathers every block then; SatelliteSim.cpp); [1].w =
+    // kSensorCityU x G, the march's city light on the clouds in u (cloud_v2_march.comp, cv2_far_lit.glsl).
     glm::vec4 sensorSkyTint[4];
     // -- cityGlowTint (12448 -> 12464, 2026-12-12, photo/domecolour): xyz the eye's city skyglow colour at luminance 1, the
     // observer's lamp mix scattered by the air (photo::cityGlowRgb(photo::lampMixAt(obs))): the colour a colour sensor's

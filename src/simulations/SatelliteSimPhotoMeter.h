@@ -39,6 +39,17 @@ constexpr double kMeterSkyReadNoiseSq = 10.0;
 // grid's points lands on the disc: 4.6e4 u in one of 6144 points is 7.5 u on the mean, -6 EV.
 constexpr double kMeterSpecularCapU = 8.0;
 constexpr double kMeterSpecularShareLo = 0.02, kMeterSpecularShareHi = 0.04;
+// Live View's meter (SatelliteSimPhotoLive.cpp livePoll; 2026-12-16, follows issue_20261215_203855) is 768 sparse
+// samples, not the scene meter's render: a cell AT the cap is 1 / 768 of the frame (+0.3 EV at that issue's shot 1,
+// whose mean is 0.04 u), in or out by where the samples happen to sit. So there a specular cell is LEFT OUT of the mean
+// instead (it stands at the mean of the others): by value from kMeterSpecularKnee x the cap (weight 1) to the cap
+// (weight 0), and by place round the Sun, whose flare falls from the cap to nothing inside one cell: weight 0 within
+// kMeterSunMaskR0 cells of the Sun's centre, 1 from kMeterSunMaskR1 (cells = the meter grid's spacing: about 7 of the
+// 768 samples). Measured at shot 1 (landscape f/8): the samples read over the cap within 0.2 cells of the Sun and
+// above the frame's level out to 0.45. The core of the flare is therefore not in Live View's reading at all (-0.19 EV
+// at shot 1 against the two samples that sat on it); the scene meter's render holds it.
+constexpr double kMeterSpecularKnee = 0.5;
+constexpr double kMeterSunMaskR0 = 0.75, kMeterSunMaskR1 = 1.5;
 inline double meterSpecularGuard(double share) // 1 = capped, 0 = as metered
 {
     const double t = std::clamp((share - kMeterSpecularShareLo) / (kMeterSpecularShareHi - kMeterSpecularShareLo), 0.0, 1.0);

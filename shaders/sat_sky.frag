@@ -343,10 +343,9 @@ float gSensorCityK = 0.12;          // city light on the ground per unit of the 
 float gSensorGlowK = 0.0;           // the city in-scatter dome (the eye's kNightGlowScale, or 0: the model's skyglow has it)
 const float kSensorUMag  = 1.075;   // 1 u in mag/arcsec^2 (V): -26.74 + 2.5 log10(pi x 206264.8^2)
 const float kSensorCityU = 1.25e-5; // night map 1.0 = 0.5 cd/m^2 seen from above (a bright urban core), in u (4.0e4 cd/m^2)
-// City light on the clouds (the tap): a thick water cloud's base returns ~0.6 of the light that falls on it from an
-// extended city below (two-stream, tau 15 to 30), and ~0.25 diffuses through to its top; the map's residue after its
-// base is removed (the base is not uniform) is cut below kSensorCityFloor (0.0005 = 0.25 mcd/m^2); the lamps' mean
-// colour (sodium + LED, luminance 1) for its hue, as the ground's procedural lights take theirs.
+// (City light on the clouds is the march's own since issue_20261215_202659: cloud_v2_march.comp "CITY LIGHT FROM
+// BELOW" and include/cv2_far_lit.glsl hold its numbers: a thick base returns 0.6 of the light from an extended city
+// below, 0.25 reaches its top, the map's residue under 0.0005 is cut.)
 // The Moon's disc as radiance: the eye's disc value x kSensorMoonFlux / (kSensorMoonEyeMean x kMoonAngR^2) = u. The
 // disc's mean radiance is the Moon's illuminance over its solid angle: 2.5e-6 of the Sun's at full (kMoonOverSun,
 // SatelliteSimPhotoScene.cpp: the light the sensor's gain set puts on the ground) x pi / (pi x kMoonAngR^2) = 0.122 u
@@ -355,11 +354,7 @@ const float kSensorCityU = 1.25e-5; // night map 1.0 = 0.5 cd/m^2 seen from abov
 // total follows Allen's law in both, as the Moon's light on the ground does.
 const float kSensorMoonFlux    = 2.5e-6;
 const float kSensorMoonEyeMean = 0.195;
-const float kSensorCloudRefl = 0.6;
-const float kSensorCloudThru = 0.25;
-const float kSensorCityFloor = 0.0005;
 const float kSensorHazeTau   = 0.10;   // the fog / dust layer at its default amount: 0.080 at Phoenix, 0.023 at Death Valley
-const vec3  kSensorLampColor = vec3(1.28, 0.97, 0.47);
 #define SKY_CITY_GROUND_K gSensorCityK
 #define SKY_NIGHT_GLOW_K  gSensorGlowK
 #else

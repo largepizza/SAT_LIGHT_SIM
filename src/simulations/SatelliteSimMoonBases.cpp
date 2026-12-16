@@ -406,14 +406,29 @@ void SatelliteSim::selectMoon()
     formatSelectedMoonInfo();
 }
 
+// The Moon's apparent V magnitude for an observer: Allen's phase law, V = -12.73 + 0.026 |a| + 4e-9 a^4 (a = the phase
+// angle in degrees, 0 = full), at the observer's own phase angle (between the Moon and the Sun as the observer sees
+// them) and distance (the law's zero point is the mean distance, 384,400 km). ONE function for the selection panel
+// (formatSelectedMoonInfo) and photo mode's Target lookup (SatelliteSimPhotoTargets.cpp, which declares it too; d05,
+// follows issue_20261215_203855): the lookup took moonDirENU.w for the lit fraction, but that is the Moon's LIGHT
+// relative to full (the phase law itself), and read -4.8 for a 7 % crescent whose magnitude is -6.9.
+double moonApparentMagnitude(const glm::vec3 &moonDirEnu, const glm::vec3 &sunDirEnu, double moonDistM, double *phaseAngleDeg)
+{
+    const glm::vec3 m = glm::normalize(moonDirEnu), s = glm::normalize(sunDirEnu);
+    const double a = deg(std::acos(std::clamp(-(double)glm::dot(s, m), -1.0, 1.0))); // phase angle (0 = full)
+    if (phaseAngleDeg) *phaseAngleDeg = a;
+    return -12.73 + 0.026 * a + 4e-9 * a * a * a * a + 5.0 * std::log10(std::max(moonDistM, 1.0) / 3.844e8);
+}
+
 // The panel's readout, refreshed every frame it is selected (recordCompute, beside the planets'): the phase by name and
-// the lit share, the magnitude (Allen's phase law at this distance) and the true size, the topocentric distance, alt/az.
+// the lit share, the magnitude (moonApparentMagnitude) and the true size, the topocentric distance, alt/az.
 void SatelliteSim::formatSelectedMoonInfo()
 {
     for (auto &l : moonInfoLine) l[0] = '\0';
     if (!selectedMoon) return;
-    const glm::vec3 m = glm::normalize(glm::vec3(moonDirENU)), s = glm::normalize(glm::vec3(sunDirENU));
-    const double a = deg(std::acos(std::clamp(-(double)glm::dot(s, m), -1.0, 1.0))); // phase angle (0 = full)
+    const glm::vec3 m = glm::normalize(glm::vec3(moonDirENU));
+    double a = 0.0; // phase angle (0 = full)
+    const double mag = moonApparentMagnitude(glm::vec3(moonDirENU), glm::vec3(sunDirENU), moonDistM, &a);
     const double lit = 0.5 * (1.0 + std::cos(rad(a)));
     // Waxing while the Moon is east of the Sun along the ecliptic (its elongation 0..180 deg), from the geocentric ECI.
     constexpr double kObliquity = 23.439 * (kPi / 180.0);
@@ -425,7 +440,6 @@ void SatelliteSim::formatSelectedMoonInfo()
                         : lit < 0.5  ? (waxing ? tx(Txt::ValMoonWaxingCrescent) : tx(Txt::ValMoonWaningCrescent))
                                      : (waxing ? tx(Txt::ValMoonWaxingGibbous) : tx(Txt::ValMoonWaningGibbous));
     const double distKm = moonDistM * 1e-3;
-    const double mag = -12.73 + 0.026 * a + 4e-9 * a * a * a * a + 5.0 * std::log10(distKm / 384400.0);
     const double acrossArcmin = 2.0 * deg(std::asin(std::min(lunar::kMoonRadiusM / moonDistM, 1.0))) * 60.0; // true size
     const double az = std::fmod(deg(std::atan2((double)m.x, (double)m.y)) + 360.0, 360.0);
     const double alt = deg(std::asin(std::clamp((double)m.z, -1.0, 1.0)));

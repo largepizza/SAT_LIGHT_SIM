@@ -1453,8 +1453,10 @@ Sun -15 degrees, time paused. Measured 2026-12-12 (30 checks, all pass):
   pointing, the frame lock, the eye's turn, the Target row and the refusals are the lookup's. A Galilean moon goes as
   a fixed direction (its drawn place now). Checked at shot 6: from RA / Dec 34.5 / 13.0, the newt8 pointed at
   33.66631 / 12.32703, equal to `sensor target find moon`. The 1/1600 s frame's light centroid (r = 400 px) was
-  16 / 23 px from the 4096 px centre, which is the crescent's own offset. Note: the lookup's Moon magnitude takes
-  moonDirENU.w (the light relative to full) as the lit fraction, so it reads -4.8 where the phase law gives -6.9.
+  16 / 23 px from the 4096 px centre, which is the crescent's own offset. The lookup's Moon magnitude is the
+  selection panel's (`moonApparentMagnitude`, SatelliteSimMoonBases.cpp: Allen's phase law at the observer's phase
+  angle and distance; never from moonDirENU.w, which is the light relative to full, not the lit fraction): -6.9 in
+  both at shot 6 (a 7 % crescent, phase angle 149 degrees).
 - **Checked (2026-12-13, RTX 3070 Ti, Release, user settings, Texas 30.83 N, 2040-12-08 03:00 UTC):**
   - First hits, each at the catalogue's RA / Dec to 1e-5 deg: m31 / "M 31" / ngc224 / andromeda -> M 31; "omega cen"
     -> NGC 5139; orion -> M 42, then Orion B, then the Orion field; jupiter -> Jupiter; moon -> Moon; m45 -> M 45.
@@ -1480,7 +1482,13 @@ re-measure a finished run; `--json` writes the rows. The script pins Tucson (lat
 
 - The compute path has run only forced, on a device that can blend (the same objects a device without blending
   gets, but not that device's driver), and without the validation layers.
-- No refraction or aberration for sensor sources; planets are points; the Sun and the Moon are not drawn as sources.
+- No refraction or aberration for sensor sources; planets are points. The Sun and the Moon are not point sources
+  either: both are discs in the scene render (`sat_sky.frag -DSKY_SENSOR`), so Live View, an exposure with the scene
+  in it and the meter's render all show them, and `scene=0`, `bg=0` or a set sky show neither. The Sun: a
+  limb-darkened disc in u at its true size, hidden by the Earth, terrain, the Moon and thick cloud, plus the
+  instrument's flare added per view ("The Sun in a frame"). The Moon: the eye's disc (phase, eclipse, earthshine) as
+  radiance, 0.122 u at full ("The Moon's disc is radiance", in the extended scene's notes); it rides with the ground
+  in a two-part exposure and has no alpha of its own (a star behind it is drawn).
 - Sky colour, clouds, terrain, the Milky Way, terrain and cloud in front of point sources: the rendered scene
   ("The scene in an exposure").
 - No noise, full well, ADU, Bayer, FITS, WCS, stacking: phase 3. No pupil PSF, vignetting, distortion: phase 4.
@@ -2908,8 +2916,56 @@ Live View, exposures and the meter's render ("The light meter" and the extended 
   the disc (2 % at f/8); the off-image estimate ignores terrain; ghost places are not from a prescription; a cropped
   target (`mode=window` with an offset) still centres the ghosts' line on its own centre; Live View and the exposure
   agree only as far as their displays do (flare / scene, exposure over Live View: 0.9 - 1.3 in display levels; not
-  measured in electrons). The guard caps, it does not ignore: Live View's meter is 768 sparse samples (each cell a
-  2 x 2-texel tap of `liveImg`), and one of them landing on the Sun's core adds 8 u / 768 = 0.010 u to the frame's mean
-  (+0.09 EV at shot 1, whose mean is 0.16 u; about a stop in a frame that is mostly black space), so that reading can
-  step as the camera pans. Replacing the capped cells by the mean of the others would remove it. With the camera
-  still, shot 1's Live readings do not hit the core (`specular_share` 0).
+  measured in electrons). Live View's meter and the Sun: the next section.
+
+### Live View's meter: the scene before the points, a specular cell left out (2026-12-16; follows issue_20261215_203855, issue_20261215_194909)
+
+- **What it is.** 768 sparse samples: `liveRecord` blits `liveImg` (linear) to 32 x 24, so each cell is ONE 2 x 2-texel
+  tap of its footprint (`landscape` binned, 960 x 640: a cell is 30 x 26.7 px, the tap 1 / 200 of it). Anything
+  smaller than a cell is in the reading or out of it by where the taps sit. The exposure meter is not built this
+  way (6144 points on its own scene render, "The light meter"). Two rules follow; neither changes the picture.
+- **The points are drawn after the blit.** Pass 2 = the background and the Sun's flare, pass 3 = the blit and the
+  read-back, pass 4 = stars, planets, comet heads and satellites over the same image (`livePointRp`: `liveRp` with
+  LOAD, on `liveFb`, the same pipelines). So the reading holds no points, as the exposure meter's render holds none
+  ("The light meter", Out). A mirror on a tap was not a specular cell either: at issue_20261215_194909 shot 4 (84
+  beams, `landscape mode=window` 4096 x 4000, 1/30 s f/2.5) no cell was over the cap while Live View read stops high.
+- **A specular cell is left out, not counted as the cap** (`livePoll`; `kMeterSpecularKnee`, `kMeterSunMaskR0` / `R1`,
+  SatelliteSimPhotoMeter.h). One cell AT the cap is 8 u / 768 = 0.0104 u on the mean: +0.3 EV at shot 1 (whose mean is
+  0.035 u), in or out with the tap's place. A cell's weight is 1 up to half the cap and 0 from the cap, by value;
+  and 0 within 0.75 cells of the Sun's centre, 1 from 1.5 cells, by place (the flare's core falls from the cap to
+  nothing between two taps, so its value alone still let it in and out; the Sun's place and its disc's mean
+  radiance are `sunFlareSetup`'s, the mask fading in from a disc of 8 u to one of 32 u). Both x `meterSpecularGuard(share)`, the share being the cells over the cap as before: the Sun filling a
+  telescope is still metered as it is. The reading is the weighted mean; a cell left out stands at it in the average,
+  the centre, the bands, the highlights and the clipped share. `from.specular_guard` is the guard while any cell is
+  left out. The exposure meter keeps c10's rule (a point over 8 u counts as 8 u): at 6144 points a capped one is
+  0.0013 u.
+- **Measured** (2026-12-16, RTX 3070 Ti, Release, 1920 x 1009; runs `d05_before2`, `d05_after`; evidence and scripts in
+  qa/waves/20261216/evidence/d05). The metered average (`rates_e_px_s.average`), in EV:
+  - 84 beams, Live View minus the exposure meter at eight pointings 0.4 degrees apart. Before: +3.28 +0.06 +0.05
+    +5.19 +3.37 +0.77 +0.72 +0.52 with the satellites, +0.02 .. +0.05 without. Now: +0.02 .. +0.06 with them,
+    +0.02 .. +0.05 without (with minus without: 0.01 at most). Live View's picture: unchanged (capture diff max 5 / 255).
+  - Shot 1 (`landscape` f/8, 1/250 s, Sun +0.97 degrees from 128 km), the Sun dragged along a row of taps, against the
+    pan's first frame. 0.15 degrees a frame across one tap (31 frames): range 0.388 -> 0.068, largest step between
+    frames 0.075 -> 0.023. 0.77 degrees a frame across six taps (31 frames): range 0.408 -> 0.121, largest step
+    0.253 -> 0.068. The same steps with the Sun between two rows of taps (16 frames, no cell ever over the cap):
+    range 0.054 -> 0.054, largest step 0.041 -> 0.039.
+  - What is left is the scene's, not the Sun's: the same 768 taps laid over a scene dump of that frame with the Sun's
+    disc painted out (`simq.py`, off line, no flare) give ranges 0.067 / 0.121 / 0.050 and largest steps 0.021 /
+    0.070 / 0.030 for the three pans. That frame's light is the glitter path under the Sun (up to 5 u) and the limb:
+    its true capped mean x cos^3 is 0.0329 u, and the 768 taps moved over one cell (90 positions) read -0.10 ..
+    +0.28 EV against it (standard deviation 0.11; -0.11 .. +0.51 and 0.12 under c10's rule; -0.11 at the reporter's
+    pointing).
+  - Shot 1, the reporter's pointing: Live View 4.552e6 -> 3.977e6 e-/px/s (-0.19 EV: two taps sat on the flare's
+    vertical arms, 10 and 17 px from the Sun); the exposure meter 4.879e6 both times (needle +0.31 / +0.29 before,
+    +0.29 / +0.32 now). Live View's needle: +0.23 / +0.22 / +0.22 before, +0.43 / +0.43 now; at the same pointing
+    set again after the pans +0.36 before, +0.34 now.
+- **Open.**
+  - The needle moves in thirds of a stop with nothing changing in the frame: in the pan with no cell over the cap its
+    largest step between frames is 0.42 EV (0.44 and 0.54 in the other two before, 0.41 and 0.51 now), and two
+    readings at one pointing gave +0.40 and +0.06. It is `evaluate()`'s target on a camera body (the highlights guard's
+    passes of 2^(-1/3) and the shutter's steps), not the metered rates: untouched here.
+  - The flare's core (within 1.5 cells of the Sun) is not in Live View's reading at all; farther out the flare is
+    sampled as the scene is. The exposure meter's render holds all of it.
+  - 768 taps cannot follow a frame whose light is in thin features (a limb, a glitter path): 0.1 EV (one standard
+    deviation at shot 1) as the camera moves, with or without a Sun. An area mean would: a downsample of `liveImg`
+    that caps each pixel before it averages (a shader pass; a chain of 2:1 blits averages but cannot cap). Not built.
