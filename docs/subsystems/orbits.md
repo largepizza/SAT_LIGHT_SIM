@@ -724,15 +724,25 @@ azimuth / elevation from the site and the Sun's elevation there).
     in-scatter, E x the slice's scattering: ~3e-5 for one mirror in a 500 m slice at sea level, in fp16's subnormals
     (steps of 6e-8: ~500 levels at the core, a dozen at 30 km) in either scale.
   - Open (`issue_20261207_195556`, "Site beam lighting collapse", Solar Star, Mojave): the report's trail is a fixed
-    camera with the sim time scrubbed +97 s and back. Replayed on this code, at sim +167 s after the shot's time
-    (2036-11-22T02:14:25Z, trail frame 120) the beam-lit sky and the air's blue fill are gone while four mirrors still
-    flare overhead and the ground stays lit warm (frame mean 34.5 of 255 against 61-72 on the other eight sampled
-    frames; ground 71/48/32 against 121/97/87, sky 26/21/15 against 39/49/69). Not diagnosed: `beams vol` / `beams
-    list` were not read at that time, and the trail was not replayed on the code before this change. Two candidates:
-    the site loses its light-volume box (its rank, sum(E) / (1 + (d / 150 km)^2), was 3.2e-4 with 8 beams at the shot's
-    time against 9.0e-4, 1.3e-4 and 1.2e-4 for the other three boxes, so under ~3 beams it is the lowest and a busier
-    site 160-370 km away can take the slot; without a box a site has its ground spot and nothing in the air), or the
-    mirrors' lock windows end together and the light itself drops. At the shot's own time the site is boxed and lit.
+    camera with the sim time scrubbed forward to about +182 s (02:14:39Z) and back, at up to 60 sim-seconds per path
+    second. Played (`path play`, 360 frames), frames 120-130 (2036-11-22T02:13:44Z to ~02:14:04Z, +127 s on) lose the beam-lit
+    sky and the air's blue fill while four mirrors still flare and the ground stays lit warm (frame mean 33.6 / 36.8
+    of 255 against 64-75 on the other sampled frames; ground 66/45/31 against ~100/84/82, sky 24/21/17 against
+    43/57/81). Diagnosed 2026-12-16 (`beams vol` along the trail, not fixed): **the site loses its light-volume box.**
+    Its beams thin out as the mirrors serving it hand over (11 beams, sum(E) 2.3e-4 Suns at 02:12:59; 4-5 beams, all
+    19-26 deg up, 3.9e-5 at 02:13:44; 2 at 02:14:39), its rank sum(E) / (1 + (d / 150 km)^2) falls to 3.9e-5, and
+    site 21, 329 km away with 4-8 high beams (sum(E) 2.9e-4 to 4.5e-4, rank 5.0e-5 to 7.7e-5), takes slot 1; the
+    other three boxes (ranks 9e-4, 1.3e-4, 1.2e-4) do not move. Without a box the site keeps its
+    ground spot and has nothing in the air, which is the collapse: the same instant held and settled keeps the box
+    (4 beams, frame mean 61.5), stepped through at 6 frames per 12 sim-seconds it is unboxed at 02:13:56 with 6
+    converged beams on the site (51.5, a lit trapezoid with a hard edge in the frame while it fades) and again at
+    02:13:39 on the way back (43.8), and settled at 02:14:45 / 02:15:25 with 2-3 beams it is unboxed (35.0 / 33.8:
+    the played frames' numbers; the slots of the played frames themselves cannot be read mid-play). So it is not
+    the lock windows ending together (beams remain on the site throughout), and which side of the flip a frame lands
+    on depends on the frames before it: the slot has a 1.25x hold (`SatelliteSim.cpp`, a site among the best 4 without
+    a box takes the weakest outside holder's slot when it outscores it by 1.25x, issue_20261124_185832) and at the dip
+    the challenger is 1.3 to 1.9x ahead. Candidates for a fix, none tried: more weight for the site under the observer
+    (the distance weight lets a site 329 km away outrank the one 2 km away below ~5 weak beams), a larger hold.
 - **Proposal, not built: sun spots of tumbling mirrors (2026-11-25).** A tumbling sail's Sun image (the same 0.53-deg
   cone, ~4.7 km across from 500 km, one mirror's E) sweeps the ground at 2 omega x slant: 10-800 km/s for its 40-600 s
   tumble at 500-2500 km. About 30% of sunlit tumbling mirrors aim at the Earth at any instant. Within ~25 km of the eye
