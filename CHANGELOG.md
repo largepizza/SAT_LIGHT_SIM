@@ -13,7 +13,7 @@
   green. The veil follows "Milky Way gain (ground)" and "Milky Way night vision", and stands down under city
   skyglow, the Moon, reflector beams and twilight; day and civil twilight are unchanged. Photo mode is unchanged.
 - **Reflect Orbital sites: Live View meters the real light, and the eye view tells 2 mirrors from 80**
-  (`issue_20261215_194909`, `issue_20261207_195556`): photo mode's Live View drew a reflector site's ground with the
+  (`issue_20261215_194909`): photo mode's Live View drew a reflector site's ground with the
   eye view's display boost (about +9 EV under one or two mirrors) and its beam shafts 4 to 5 stops too dark, so its
   meter read +0.4 EV where an exposure's own read -8.2 EV (1/30 s, f/2.5, ISO 100). Live View now shows the ground,
   the clouds and the shafts at their physical brightness, within 0.1 EV of the exposure. In the eye view a site's
@@ -21,7 +21,9 @@
   is 1.8x on screen) instead of a curve that put five mirrors above noon and went flat past ~17: sites with 2, 16
   and 84 beams read clearly apart and a few mirrors no longer look like hazy daylight (the ground under 84 beams is
   2.6 stops dimmer on screen than it was, under 2 beams 0.8). Sites too far away for a light volume draw their
-  ground spots at the same scale as near ones, and now appear in exposures.
+  ground spots at the same scale as near ones, and now appear in exposures. Not fixed by this: a site's sky glow
+  still drops out when its beams thin out and a busier site takes its light-volume box (`issue_20261207_195556`,
+  still open).
 - **Photo mode: the Sun and its flare, per camera** (`issue_20261215_203855`): the Sun's disc is now in Live View and
   in exposures (it was missing from both), hidden by the Earth, terrain, the Moon and thick cloud as it should be, and
   each instrument adds its own flare to it. A camera lens draws a sunstar from its iris that is absent wide open and
