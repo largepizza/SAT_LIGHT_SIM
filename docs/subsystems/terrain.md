@@ -278,6 +278,27 @@ Read it at the start of any terrain-related session before making changes.
   215-218, UBO `auroraSheets`). The aurora's light on the ground (terrain and sea) was REMOVED the same day
   (the user: green and bad); `auroraContribTerrain` stays as a zero term. Test from a DARK site (Coldfoot,
   67.25 N 150.18 W, December): Fairbanks' skyglow gates the aurora out. `scripts/aurora_sheets.satcmd`.
+  - **Sheets in pieces (2026-12-16, issue_20261216_225144: "banding on aurora", a fine diagonal hatch in the storm
+    curtains from 570 km that flickered paused).** From orbit a limb-grazing ray takes ~80-km steps (64 over a ~5000-km
+    chord through the 700-km storm shell), and across one step the index S is far from linear (the 29x and 71x az folds
+    turn by 1-2.6 rad), so the per-step linear-S crossings and erf path lengths changed with the step's offset: bands on
+    the step lattice (seen with the jitter held at 0.5), which the per-pixel IGN jitter turned into the hatch and the
+    user's sky TAA weights (0.42 still / 0.49 moving) did not average out. It was the SHEETS (aurora_sheets 0: no hatch),
+    not the volume or the jitter pattern (a hash jitter gave grain, the same flicker). A step longer than
+    `kAurSheetStepM` (20 km) now reads S at 3 interior points with `auroraSheetIndexLerp` (the frame - colatitude,
+    azimuth, oval centre - interpolated between the step's samples, four sines), takes each sheet's first crossing on
+    the 4 linear pieces and sums the erf integral over all of them; shorter steps interpolate the points (one piece).
+    The regula-falsi refinement reads the same interpolated index (it read the point's full frame three times), and
+    h / az at the crossing are linear in the step. Measured at the report's shot (1920x1009, 3070 Ti, user settings,
+    run harness_runs/c02_diag5 in the c02 worktree): hatch FFT peak (crop x 700-1100, y 400-640, the ~13.6-px bins at
+    -52..-68 deg) 0.0272 -> 0.0068 paused, 0.0646 -> 0.0166 at 10x (the 4x-denser reference march: 0.0072 / 0.0163);
+    frame-to-frame flicker 1.04 -> 0.20 paused, 3.78 -> 1.05 at 10x; cloud march 10.84 -> 10.23 ms (A-vs-A 10.83 /
+    10.85; composite 255 -> 254 registers, no spills). The hatch crop is 10% dimmer (35.1 -> 31.5): the coarse chord
+    credited a fold whose ends land at nearly the same S as a ray running along the sheet for the whole step; the
+    reference march reads 30.6. The whole curtain band is within 1%. Tried and dropped: exact per-point S
+    (`auroraSheetIndexAt`) at the sub-points, +2.4 ms; per-sub-step candidates, +3 ms; 128 volume steps, +2.7 ms; the
+    local slope at each crossing alone, hatch only 2.2x lower; 8 candidates per step, no change; 2 pieces, -1.35 ms
+    but the hatch only 2.5x lower.
 - **The auroral oval + space weather (2026-10-03, `include/aurora_oval.glsl`, `src/simulations/SpaceWeather.h/.cpp`).**
   The oval is a RING fixed relative to the SUN: magnetic local time from `cloud.auroraMidnight` (the anti-Sun
   direction projected on the dipole's equatorial plane), widest and furthest equatorward at ~23 MLT, thin at noon,

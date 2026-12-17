@@ -377,6 +377,10 @@ mode, and time at 1 year/s no longer stalls before the Sun's Fury.
 - **No more bright dashes in a lift-off cloud with clouds behind it** (`issue_20261216_222859`): moving past the smoke
   of a launch at dusk or night, thin far clouds behind it showed as scattered bright tan dashes, lit by the rocket's
   engine as if they stood right beside it. The smoke now hides them.
+- **The aurora seen from orbit no longer shows a fine diagonal hatch** (`issue_20261216_225144`): the curtains
+  along the Earth's limb were crossed by a shimmering pattern of fine diagonal stripes, worst in the red and magenta
+  curtains, that flickered even with time stopped. The curtains are now smooth with their vertical rays intact, a little
+  dimmer only where the stripes were, and the clouds-and-sky pass is about 0.6 ms faster in that view.
 - **Time at 1 year/s no longer stutters before the Sun's Fury, and jumps in time land without a pause**: at the
   fastest time rate about one frame in three stalled, for up to 0.18 s (over a second in the early 2030s), and a
   jump to another date could hold its first frame for about 0.1 s. The launches behind the noctilucent clouds'
