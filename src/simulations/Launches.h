@@ -367,6 +367,18 @@ Parcel makeParcel(double t0, const glm::dvec3 &p0, const glm::dvec3 &v0, double 
                   const glm::dvec3 &axis, double len, double maxAge, const glm::dvec3 &windDir, double windGain,
                   double vExp = 2000.0, double windPhase = 0.0, const ParcelOpts *opts = nullptr);
 
+// A puff of a lift-off's ground cloud (2026-12-16, issue_20261216_204809): exhaust and deluge steam thrown along the ground
+// from the pad as a WALL JET. p0 (Earth-fixed, on the ground) where it leaves, dir its horizontal direction, r0 its
+// distance from the jet's origin there, K = speed x distance (m^2/s: a jet's front slows as 1 / r), wind the ground wind.
+struct WallJetOpts
+{
+    double r0 = 20.0, K = 4000.0, jetS = 14.0; // the jet dies away over ~jetS s
+    double sig0 = 7.0, spread = 0.2;           // radius at the start; its growth per metre travelled
+    double riseMs = 4.0, evapS = 300.0, richK = 0.0;
+};
+Parcel makeWallJetPuff(double t0, const glm::dvec3 &p0, const glm::dvec3 &dir, double m, double kappa, double albedo,
+                       double maxAge, const glm::dvec3 &wind, const WallJetOpts &O);
+
 double hash01(uint64_t seed, uint64_t index, uint32_t channel);
 
 // A deployment cohort's S-curve (2026-10-20): the cumulative share f(t) of its satellites arrived, a logistic of

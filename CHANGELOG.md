@@ -11,13 +11,17 @@ mode, and time at 1 year/s no longer stalls before the Sun's Fury.
 
 ### Changed
 
-- **Rocket plumes: air-pressure-responsive plume cones, Mach shock diamonds, flame diverter, acoustic ripples & point-skirt orbital vent**
+- **Lift-off smoke billows out of the flame diverter, and plumes stay steady and attached** (`issue_20261216_204809`): a
+  launch now throws large, churning clouds out of the sides of the pad (the trench's mouth on trench pads), shaded by the
+  Sun and lit by the engines at night, which hide what is behind them, drift and clear in a minute or two. They replace
+  the thin haze and the acoustic rings. The plume near a climbing rocket no longer pulses every 1.5 seconds, its flame no
+  longer slides off the engines while you move, and the plume's light on the rocket falls off toward the nose.
+- **Rocket plumes: air-pressure-responsive plume cones, Mach shock diamonds, flame diverter & point-skirt orbital vent**
   (`issue_20261216_183909`): nearby burning rocket stages now render crisp full-resolution, depth-tested plume cones and
   procedural particles in the post-TAA `orbital_fx` pass that respond continuously to ambient air pressure — tight
   collimated Mach shock diamonds at sea level, curved under-expanded barrel shocks and Mach discs during high-altitude
   ascent, and wide Prandtl-Meyer expansion fans with multi-nozzle filaments in vacuum. Liftoff near the launch pad adds
-  twin fiery flame-diverter exhaust jets, billowing deluge steam, flying sparks, and rapid expanding 3D acoustic
-  shockwave ripples (while fixing a twilight engine-light adaptation bug that washed out the pad to white). Side-on
+  twin fiery flame-diverter exhaust jets and flying sparks (while fixing a twilight engine-light adaptation bug that washed out the pad to white). Side-on
   ascent and vacuum views no longer show a hard cut line across the sky at the engine skirt, and Starship's orbital vent
   now condenses cleanly into a point relief port on the aft skirt with zero dark hole and zero jitter at orbital speed.
 - **Reflect Orbital: no black pillar through the night sky or floating blue blobs after a pass**

@@ -858,6 +858,52 @@ bool Parcel::at(double a, glm::dvec3 &cOut, double &sOut, double &condOut, doubl
     return true;
 }
 
+// makeParcel treats a puff as alone in still air: started 22 m wide at 110 m/s it takes in its own mass of air at once and
+// stops within ~20 m, so the lift-off cloud stood on the pad as one haze. The puffs of a jet push each other along: the
+// front of a wall jet goes as r^2 = r0^2 + 2 K t (~300 m in 10 s for a Super Heavy), rolling up as it slows.
+Parcel makeWallJetPuff(double t0, const glm::dvec3 &p0, const glm::dvec3 &dir, double m, double kappa, double albedo,
+                       double maxAge, const glm::dvec3 &wind, const WallJetOpts &O)
+{
+    Parcel pc;
+    pc.t0 = t0;
+    pc.m = m;
+    pc.kappa = kappa;
+    pc.albedo = albedo;
+    pc.axis = dir;
+    pc.len = 0.0;
+    const glm::dvec3 up = glm::normalize(p0);
+    double age = 0.0, r = O.r0, sig = O.sig0, rise = 0.0, nextRec = 0.15;
+    glm::dvec3 drift(0.0);
+    auto record = [&]() {
+        pc.age.push_back((float)age);
+        // (resting on the ground: its centre ~0.8 of its radius up)
+        pc.c.push_back(p0 + (r - O.r0) * dir + drift + (0.8 * sig + rise) * up);
+        pc.sig.push_back((float)sig);
+        const double endFade = 1.0 - glm::smoothstep(0.4 * maxAge, maxAge, age);
+        pc.cond.push_back((float)(std::exp(-age / O.evapS) * (1.0 - std::exp(-age / 0.35)) * endFade));
+        pc.sweep.push_back(0.0f);
+    };
+    record();
+    while (age < maxAge)
+    {
+        const double dt = std::min(std::clamp(0.03 * age, 0.02, 2.0), maxAge - age + 1e-6);
+        const double j = age / O.jetS;
+        const double vr = O.K / std::max(r, O.r0) / (1.0 + j * j);
+        r += vr * dt;
+        sig += (O.spread * vr + 1.0 / (1.0 + age / 30.0) + O.richK * std::cbrt(sig)) * dt;
+        rise += O.riseMs * (1.0 - std::exp(-age / 5.0)) * std::exp(-age / 70.0) * dt;
+        drift += wind * ((1.0 - std::exp(-age / 15.0)) * dt);
+        age += dt;
+        if (age >= nextRec || age >= maxAge)
+        {
+            record();
+            nextRec = std::max(nextRec * 1.2, nextRec + 0.15);
+        }
+    }
+    pc.ageEnd = pc.age.back();
+    return pc;
+}
+
 Parcel makeParcel(double t0, const glm::dvec3 &p0, const glm::dvec3 &v0, double m, double kappa, double albedo,
                   const glm::dvec3 &axis, double len, double maxAge, const glm::dvec3 &windDir, double windGain,
                   double vExp, double windPhase, const ParcelOpts *opts)

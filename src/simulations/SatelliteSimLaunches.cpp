@@ -3942,6 +3942,21 @@ static glm::dvec3 engineGeomOf(const SatelliteType &ty)
     return glm::dvec3(zExit, rExit, zMax - zMin);
 }
 
+// The ground under a launch's pad (Earth-fixed), and its ground wind (m/s, Earth-fixed): buildParcels' lift-off cloud and
+// the brick that draws it (launchFillVisuals).
+static double padGroundM(const SatelliteSim::LaunchState &L, const LBatch &B)
+{
+    const int padI = (B.site >= 0 && (size_t)B.site < L.sitePad.size()) ? L.sitePad[(size_t)B.site] : -1;
+    return padI >= 0 ? L.pads[(size_t)padI].elevM : std::max(B.padBase - L.cat.vehicles[B.veh].mountM, 3.0);
+}
+static glm::dvec3 padGroundEcef(const SatelliteSim::LaunchState &L, const LBatch &B) { return (kR + padGroundM(L, B)) * B.G0; }
+static glm::dvec3 groundWindEcef(const LBatch &B)
+{
+    const glm::dvec3 east = glm::normalize(glm::cross(glm::dvec3(0, 0, 1), B.G0)), north = glm::cross(B.G0, east);
+    const double wa = glm::two_pi<double>() * h01(B.seed, 20, 1);
+    return (0.5 + 1.0 * h01(B.seed, 21, 1)) * 6.0 * (std::cos(wa) * east + std::sin(wa) * north);
+}
+
 // The exhaust's parcels, from the whole flight (built once, when the launch first matters to the view).
 static void buildParcels(const SatelliteSim::LaunchState &L, LBatch &B)
 {
@@ -3964,6 +3979,7 @@ static void buildParcels(const SatelliteSim::LaunchState &L, LBatch &B)
     const int padI = (B.site >= 0 && (size_t)B.site < L.sitePad.size()) ? L.sitePad[(size_t)B.site] : -1;
     const LPad *pad = padI >= 0 ? &L.pads[(size_t)padI] : nullptr;
     const double padGround = pad ? pad->elevM : std::max(B.padBase - vh.mountM, 3.0);
+    const double hImp = 60.0 * std::pow(vh.flow1 / 1000.0, 0.4); // the engines' jet reaches the ground from this height (m)
     int stream = -1;           // a burn: its parcels are drawn as one polyline (consecutive in B.parcels)
     double lastEmit = -1e30;   // a gap in the emission starts a new stream
     int lastStage = -1, lastMode = -1;
@@ -4009,7 +4025,10 @@ static void buildParcels(const SatelliteSim::LaunchState &L, LBatch &B)
             ex = std::cos(ang) * s1 + std::sin(ang) * s2;
         }
         const double h = glm::length(p) - kR;
-        const double m = flow * dtE;
+        // (2026-12-16) While the jet reaches the pad its gas goes down the flame trench and out of the diverter: it is the
+        // lift-off cloud's ((1) below). Left at the nozzle's height as well, it hung over the pad as a smooth white dome.
+        const double onPad = stage == 0 && mode == 0 ? 1.0 - glm::smoothstep(0.5 * hImp, 2.0 * hImp, h - padGround - vh.mountM) : 0.0;
+        const double m = flow * dtE * (1.0 - 0.97 * onPad);
         const double len = std::max(spd * dtE, 10.0);
         const double maxAge = h > 40000.0 ? kPlumeAgeHigh : kPlumeAgeLow;
         // Vented propellant: droplets freezing to ice, a large cross-section, spreading slowly (the dump spirals).
@@ -4074,10 +4093,27 @@ static void buildParcels(const SatelliteSim::LaunchState &L, LBatch &B)
         const glm::dvec3 G = B.G0;
         const glm::dvec3 u = pad ? pad->u : north, v = pad ? pad->v : east;
         const bool deluge = pad ? padKindAt(*pad, B.tL, L.deployOn) == 2 : vh.mountM > 0.0;
-        const double hImp = 60.0 * std::pow(vh.flow1 / 1000.0, 0.4);
+        // (2026-12-16, issue_20261216_204809 "large billowing clouds that eject from the sides of the launch pad") wall
+        // jets (launch::makeWallJetPuff): most of it thrown out of the flame diverter's two ends (a Starship pad, +-u) or
+        // the trench's mouth behind the pad (-u), in fans, a little all round; drawn near by as a volume (the ground brick).
         const double dtG = 0.75;
+        const double K0 = 4500.0 * std::sqrt(std::max(vh.flow1, 200.0) / 20000.0); // speed x distance (m^2/s)
+        const glm::dvec3 windG = groundWindEcef(B);
+        auto puff = [&](double t0, double ang, double K, double r0, const glm::dvec3 &org, double m, double evap) {
+            const glm::dvec3 dir = std::cos(ang) * u + std::sin(ang) * v;
+            launch::WallJetOpts O;
+            O.r0 = r0;
+            O.K = K;
+            O.spread = 0.2 * (double)B.plumeGrow;
+            O.evapS = evap;
+            O.richK = 0.18 * (double)(B.plumeGrow * B.plumeDisp);
+            B.parcels.push_back(launch::makeWallJetPuff(t0, org * (kR + padGround) + r0 * dir, dir, m, deluge ? 30.0 : 24.0,
+                                                        deluge ? 0.97 : 0.93 - 0.2 * vh.soot, kPlumeAgeLow, windG, O));
+            B.parcels.back().ground = 1;
+            B.parcels.back().dt = dtG;
+        };
         int k = 0;
-        for (double tau = 0.25; tau < 20.0; tau += dtG, ++k)
+        for (double tau = 0.1; tau < 20.0; tau += dtG, ++k)
         {
             bool okR;
             const glm::dvec3 P = rocketEcef(L, B, 0, tau, okR);
@@ -4088,23 +4124,22 @@ static void buildParcels(const SatelliteSim::LaunchState &L, LBatch &B)
             if (impK <= 0.0 && tau > 3.0)
                 break;
             const double mStep = vh.flow1 * dtG * (deluge ? 1.3 : 0.9) * std::max(impK, 0.15);
-            const int nRad = deluge ? 3 : 1;
-            for (int j = 0; j < nRad; ++j)
+            const double Ks = K0 * (0.35 + 0.65 * impK);
+            constexpr int nJet = 4, nRound = 2;
+            for (int j = 0; j < nJet + nRound; ++j)
             {
-                const double ang = glm::two_pi<double>() * (h01(B.seed, 230 + k, j) + (double)j / nRad) + 2.39996 * k;
-                const glm::dvec3 dir = std::cos(ang) * u + std::sin(ang) * v;
-                const double spd = (70.0 + 80.0 * h01(B.seed, 231 + k, j)) * (0.4 + 0.6 * impK);
-                groundCloud(1, tau, G, padGround, dir, spd, mStep * (deluge ? 1.0 / nRad : 0.3), 8.0,
-                            deluge ? 0.97 : 0.93 - 0.2 * vh.soot, glm::vec3(1.0f), 360.0, 22.0, 0.25, 0.12);
-            }
-            if (!deluge)
-            {
-                // Out of the trench's mouth, ~70 m behind the pad, spreading as a fan.
-                const double sw = (h01(B.seed, 232 + k, 0) - 0.5) * 0.9;
-                const glm::dvec3 dir = glm::normalize(-u + sw * v);
-                const glm::dvec3 Gm = glm::normalize(G - u * (70.0 / kR));
-                groundCloud(1, tau, Gm, padGround, dir, (90.0 + 70.0 * h01(B.seed, 233 + k, 0)) * (0.5 + 0.5 * impK),
-                            mStep * 0.7, 8.0, 0.92 - 0.25 * vh.soot, glm::vec3(1.0f), 420.0, 18.0, 0.2, 0.12);
+                const double hA = h01(B.seed, 230 + k, j), hB = h01(B.seed, 270 + k, j), hC = h01(B.seed, 310 + k, j);
+                const double t0 = tau + dtG * (double)j / (nJet + nRound); // (spread over the step: no beat)
+                if (j < nJet)
+                {
+                    // the diverter's ends: +-u, a fan ~+-35 deg, denser on its axis
+                    const double side = deluge ? (j % 2 == 0 ? 0.0 : glm::pi<double>()) : glm::pi<double>();
+                    const double fan = 0.62 * (hA + hB - 1.0);
+                    const glm::dvec3 org = deluge ? G : glm::normalize(G - u * (60.0 / kR));
+                    puff(t0, side + fan, Ks * (0.55 + 0.75 * hC), deluge ? 20.0 : 12.0, org, mStep * 0.8 / nJet, deluge ? 45.0 : 60.0); // (evaporates: a pad shows again after ~1 min)
+                }
+                else
+                    puff(t0, glm::two_pi<double>() * hA + 2.39996 * k, Ks * (0.16 + 0.22 * hC), 18.0, G, mStep * 0.2 / nRound, 45.0);
             }
         }
     }
@@ -6821,9 +6856,11 @@ void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSk
         // none of its exhaust ahead of the nozzle (dustCloudsCS's clip)
         glm::vec4 clip{0.0f};
         double brickW = 0.0; // (2026-11-15) its share drawn in a plume brick (below), the rest in the list
-        int kind = 0;        // (2026-11-15) 0 exhaust, 1 a hot-staging lobe, 2 a streak: the lobes get a brick of their own
+        int kind = 0;        // (2026-11-15) 0 exhaust, 1 a hot-staging lobe, 2 a streak, 3 a lift-off's ground cloud
+                             // (2026-12-16): the lobes and the ground cloud each get a brick of their own
         glm::dvec3 p0Ecef{0.0}, p1Ecef{0.0}; // (2026-12-01) ECEF endpoints for aged brick fallback -> plume shell
         double sP = 0.0, age = 0.0;
+        glm::vec3 sunCol{0.0f}, isoCol{0.0f}; // (2026-12-16) a lift-off cloud's sunlight and sky light, apart (the ground brick)
     };
     // (2026-10-26, issue 20261026_193912) each launch's count of candidates this frame, for the reserved share
     static std::vector<int> grpCount;
@@ -7596,7 +7633,7 @@ void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSk
             // The flame lengthens and widens as the air thins (the exhaust under-expanded at altitude).
             const double hiK = glm::smoothstep(20000.0, 90000.0, hAlt);
 
-            // ── Full-res near-field analytical plume cone + shock diamonds + pad ground effect + acoustic ripples ──
+            // ── Full-res near-field analytical plume cone + shock diamonds + pad flame ──
             // (2026-12-16, issue_20261216_183909): populated for nearby burning stages (range < 50 km) and rendered
             // post-TAA with exact D32F hardware depth testing in orbital_fx (Modes 2 & 3).
             bool hasOrbitalPlume = false;
@@ -7636,7 +7673,7 @@ void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSk
                 const float engCount = stage == 0 ? (eg.y > 3.5 ? 33.0f : (eg.y > 1.3 ? 9.0f : 5.0f))
                                                   : (float)std::max(vh.upperEngines, 1);
 
-                // Pad ground-effect, flame diverter & fast acoustic ripples when burning near the launch pad or landing deck.
+                // Pad ground-effect, flame diverter when burning near the launch pad or landing deck.
                 const int padI = (B.site >= 0 && (size_t)B.site < L.sitePad.size()) ? L.sitePad[(size_t)B.site] : -1;
                 const LPad *pad = padI >= 0 ? &L.pads[(size_t)padI] : nullptr;
                 const double padGround = pad ? pad->elevM : std::max(B.padBase - vh.mountM, 3.0);
@@ -7916,6 +7953,9 @@ void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSk
         // (2026-11-15) the exhaust of the staging region (emitted from 10 s before staging to 40 s after): with the
         // hot-staging lobes it goes to the plume bricks (the "staging billow"; the lobes alone are optically thin)
         double curStaging = 0.0;
+        // (2026-12-16) the lift-off cloud's share in its brick: all of it within ~14 km of the pad, beyond 20 km the list's
+        const double groundBrickW = !plumeBricksOn ? 0.0
+                                                   : 1.0 - glm::smoothstep(14000.0, 20000.0, glm::length(rotE(B.G0) * kR - eye));
         // (the upper stage's first ~90 s and the booster's last ~10 before it: never the booster's later burns, whose
         // boostback / landing exhaust falls back toward the pad, hundreds of km from the staging cloud). A WEIGHT by
         // emission time, ramped over 10 s at each edge: a piece of the young cone crossing a hard edge moved from the
@@ -8000,7 +8040,8 @@ void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSk
             // emission count dropped some of them for a frame and not the next).
             // (2026-11-15) nor one bound for a plume brick (the lobes, the staging region): bricks are not in the list's
             // budget, and skipped against a cut that their own leaving had moved they were built every other frame
-            const bool toBrick = plumeBricksOn && (curKind == 1 || (curKind == 0 && curStaging > 0.0));
+            const bool toBrick = plumeBricksOn && (curKind == 1 || (curKind == 0 && curStaging > 0.0) ||
+                                                   (curKind == 3 && groundBrickW > 0.0));
             if (!toBrick && !(curJellyW > 0.0) && pri < 0.25 * L.plumeCutPrev && curGrp >= 0 &&
                 pri < 0.25 * L.visList[(size_t)curGrp].second->plumeResPri)
             {
@@ -8012,7 +8053,7 @@ void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSk
             c.grp = curGrp;
             c.kind = curKind;
             c.jellyW = curJellyW;
-            c.brickW = !plumeBricksOn ? 0.0 : curKind == 1 ? 1.0 : curKind == 0 ? curStaging : 0.0;
+            c.brickW = !plumeBricksOn ? 0.0 : curKind == 1 ? 1.0 : curKind == 0 ? curStaging : curKind == 3 ? groundBrickW : 0.0;
             c.p0Ecef = CE - axE * hl;
             c.p1Ecef = CE + axE * hl;
             c.sP = sP;
@@ -8142,6 +8183,8 @@ void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSk
                 const double litC = sp > 0.0 ? 1.0 : glm::smoothstep(kR * 0.9995, kR * 1.003, dS);
                 const glm::dvec3 sc = sunC * litC;
                 const double lS = sc.x + sc.y + sc.z;
+                c.sunCol = glm::vec3(sc * (double)launchPlumeBright);
+                c.isoCol = glm::vec3(iso * (double)launchPlumeBright);
                 if (lI > 0.02 * lS)
                 {
                     colOut = sc + iso;
@@ -8155,6 +8198,8 @@ void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSk
             if (curJelly && curKind == 0)
                 colOut *= 1.0 + ((double)launchNucleusBright - 1.0) * std::exp(-std::max(age, 0.0) / 5.0);
             d.col = glm::vec4(glm::vec3(colOut), (float)(2.0 + albedo));
+            if (!(lI > 1e-6))
+                c.sunCol = glm::vec3(colOut);
             d.cone = coneOf(toEnu(rel), 5.5 * std::max(sA, sP));
             plumes.push_back(c);
             // High up, once the expanding exhaust has swept up about its own mass of air it piles up at its rim: a
@@ -8560,7 +8605,7 @@ void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSk
             // (and only exhaust 10-20 s old or more: the freshest, at a burning stage's engines, keeps the Gaussians' engine
             // light and nozzle cut; in the brick a night view's glow round the engines went ~10% darker)
             curStaging = pc.stream >= 0 ? stagingAt(pc.t0, pc.stage) * glm::smoothstep(10.0, 20.0, tau - pc.t0) : 0.0;
-            curKind = pc.turb ? 1 : 0;
+            curKind = pc.turb ? 1 : pc.ground == 1 ? 3 : 0;
             // (2026-10-30) the upper stage's young vacuum exhaust: the streaks (below) carry kStreakShare of it
             const double strK = streakShareAt(pc, s);
             // (2026-11-14, issue_20261114_183827 "trails fade out in discrete chunks") the young vacuum exhaust is held
@@ -8651,11 +8696,10 @@ void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSk
                 k.a = a;
                 const double te = tau - a;
                 int lo, hi;
-                double f, fP = -1.0; // (fP: the position's share toward the nozzle, when it differs from f)
-                glm::dvec3 cHi;
+                double f;
                 if (a <= aY)
                 {
-                    // Between the youngest parcel and the nozzle: on that chord, but its STATE between the youngest
+                    // Between the youngest parcel and the nozzle: its state between the youngest
                     // and the next parcel to be emitted (its history is already built), by emission time, so nothing
                     // changes when that parcel is born. (From the youngest alone, the state jumped ~80% toward the
                     // new parcel at each birth: a parcel 1.5 s higher expands faster, up to 60% wider at 0.25 s.)
@@ -8663,8 +8707,6 @@ void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSk
                     hi = ls.burning && ls.iy + 1 < (int)B.parcels.size() ? ls.iy + 1 : ls.iy;
                     const double tn = B.parcels[(size_t)hi].t0;
                     f = tn > py.t0 ? (te - py.t0) / (tn - py.t0) : 1.0;
-                    fP = aY > 1e-9 ? (te - py.t0) / aY : 1.0;
-                    cHi = nz;
                 }
                 else
                 {
@@ -8680,7 +8722,6 @@ void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSk
                     }
                     const double tl = B.parcels[(size_t)lo].t0, th = B.parcels[(size_t)hi].t0;
                     f = th > tl ? (te - tl) / (th - tl) : 0.0;
-                    cHi = ps[(size_t)hi].cE;
                 }
                 f = glm::clamp(f, 0.0, 1.0);
                 glm::dvec3 cL, cH;
@@ -8688,7 +8729,18 @@ void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSk
                 if (!B.parcels[(size_t)lo].at(a, cL, sL, kL, &wL) || !B.parcels[(size_t)hi].at(a, cH, sH, kH, &wH))
                     return k;
                 const launch::Parcel &pl = B.parcels[(size_t)lo], &ph = B.parcels[(size_t)hi];
-                k.c = glm::mix(ps[(size_t)lo].cE, cHi, fP >= 0.0 ? glm::clamp(fP, 0.0, 1.0) : f);
+                // WHERE it is (2026-12-16, issue_20261216_204809 "the plume trail near the rocket is always pulsating"):
+                // the nozzle at its own emission time + how far exhaust of age a has moved from there (both parcels'
+                // histories at a). It was on the chord between the bracketing parcels as they are now (or the youngest
+                // and the nozzle): the exhaust leaves at ~3 km/s and the air stops it, so its distance behind the
+                // nozzle is a CURVE in age and the chords cut the corner, by an amount that changed with the youngest
+                // parcel's age: every knot slid to the nozzle and back once a parcel interval, and the engine light on
+                // it (1 / r^2) with it (+-10 levels of 150 at 0.67 Hz, 35 km up).
+                bool okE = false;
+                const glm::dvec3 nE = LaunchImpl::rocketEcef(L, B, py.stage, std::max(te, 0.0), okE);
+                if (!okE)
+                    return k;
+                k.c = nE + glm::mix(cL - pl.c.front(), cH - ph.c.front(), f);
                 k.sig = glm::mix(sL, sH, f);
                 k.cond = glm::mix(kL, kH, f);
                 k.sweep = glm::mix(wL, wH, f);
@@ -9234,7 +9286,23 @@ void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSk
         // (2026-11-15) one brick per launch AND kind: the hot-staging lobes (the billow, ~20-40 km across) apart from
         // the upper stage's early exhaust (a trail hundreds of km long). In one box the billow had ~4 march samples
         // and 64^3 voxels of ~5 km across it: its lobes came out as soft smoke, never a cauliflower edge.
-        auto bkey = [](const Cand &c) { return c.grp * 2 + (c.kind == 1 ? 1 : 0); };
+        auto bsub = [](const Cand &c) { return c.kind == 1 ? 1 : c.kind == 3 ? 2 : 0; };
+        auto bkey = [&](const Cand &c) { return c.grp * 4 + bsub(c); };
+        // (2026-12-16) A lift-off cloud's box: cut at the pad's ground (half of the puffs' 3 sigma lies under it, and
+        // the 64 voxels of height with it). Its size hands it back to the list over 1.8-3 km of half extent.
+        auto groundBox = [&](const Cand &c, glm::dvec3 &C, glm::dvec3 &hx) {
+            if (c.kind != 3 || c.grp < 0 || (size_t)c.grp >= L.visList.size())
+                return;
+            const glm::dvec3 Gp = LaunchImpl::padGroundEcef(L, *L.visList[(size_t)c.grp].second);
+            const double gz = toEnu(ecefToEci(Gp, t) - eye).z - 4.0;
+            const double lo = std::max(C.z - hx.z, gz), hi = std::max(C.z + hx.z, gz + 20.0);
+            C.z = 0.5 * (lo + hi);
+            hx.z = 0.5 * (hi - lo);
+        };
+        auto sizeW = [](const Cand &c, const glm::dvec3 &hx) {
+            const double hm = std::max({hx.x, hx.y, hx.z});
+            return c.kind == 3 ? 1.0 - glm::smoothstep(1800.0, 3000.0, hm) : 1.0 - glm::smoothstep(150000.0, 250000.0, hm);
+        };
         std::sort(bc.begin(), bc.end(), [&](const Cand &a, const Cand &b) { return bkey(a) < bkey(b); });
         struct BG
         {
@@ -9271,7 +9339,7 @@ void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSk
         {
             const int gi = bc[gr.a].grp;
             const uint64_t lk = gi >= 0 && (size_t)gi < L.visList.size() ? L.visList[(size_t)gi].first : (uint64_t)gi;
-            gr.key = lk * 2u + (bc[gr.a].kind == 1 ? 1u : 0u);
+            gr.key = lk * 4u + (uint64_t)bsub(bc[gr.a]);
             double sw = 0.0;
             glm::dvec3 C(0.0), hx(0.0);
             for (size_t k = gr.a; k < gr.b; ++k)
@@ -9290,11 +9358,12 @@ void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSk
                     for (int a = 0; a < 3; ++a)
                         hx[a] = std::max(hx[a], std::abs((double)d.c[a] - C[a]) + 3.0 * std::sqrt(std::max(S[a][a], 0.0)));
                 }
-                gr.wT = 1.0 - glm::smoothstep(150000.0, 250000.0, 1.05 * std::max({hx.x, hx.y, hx.z}));
+                gr.wT = sizeW(bc[gr.a], 1.05 * hx);
             }
             auto it = L.brickEase.find(gr.key);
             const bool holds = it != L.brickEase.end() && it->second.first > 0.0;
-            gr.score = (bc[gr.a].kind == 1 ? 2.0 : 1.0) * gr.wT / (1.0 + gr.range / 500000.0) * (holds ? 1.3 : 1.0);
+            gr.score = (bc[gr.a].kind == 3 ? 4.0 : bc[gr.a].kind == 1 ? 2.0 : 1.0) * gr.wT /
+                       (1.0 + gr.range / (bc[gr.a].kind == 3 ? 5000.0 : 500000.0)) * (holds ? 1.3 : 1.0);
         }
         {
             static std::vector<size_t> ord;
@@ -9359,8 +9428,9 @@ void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSk
                     sigM += (double)d.c.w * std::sqrt(std::max((S[0][0] + S[1][1] + S[2][2]) / 3.0, 1.0));
                 }
                 hx = glm::max(hx * 1.05, glm::dvec3(50.0));
+                groundBox(bc[gr.a], C, hx);
                 gBrickGroupHalfKm.push_back((float)(std::max({hx.x, hx.y, hx.z}) / 1000.0));
-                wB = 1.0 - glm::smoothstep(150000.0, 250000.0, std::max({hx.x, hx.y, hx.z}));
+                wB = sizeW(bc[gr.a], hx);
             }
             // (the eased weight: toward its size's share while wanted, toward 0 while leaving; without a slot, 0)
             {
@@ -9397,7 +9467,8 @@ void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSk
             }
             if (wB <= 0.0)
                 continue;
-            GpuPlumeBrick B;
+            GpuPlumeBrick B{};
+            const bool gnd = bc[gr.a].kind == 3;
             const double period = 2.0 * sigM / sw;   // the lobes ~ half a Gaussian's width (the billow volume's 4 cells / period)
             B.c = glm::vec4(glm::vec3(C), (float)std::max(period, 50.0));
             B.h = glm::vec4(glm::vec3(hx), (float)wB);
@@ -9425,8 +9496,56 @@ void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSk
             const int grp = bc[gr.a].grp;
             const double seed = grp >= 0 && (size_t)grp < L.visList.size() ? launch::hash01(L.visList[(size_t)grp].first, 91 + (bc[gr.a].kind == 1 ? 7 : 0), 1) : 0.5;
             B.misc = glm::vec4((float)brickGauss_.size(), (float)(gr.b - gr.a), (float)seed, (float)(eRef / sw));
+            if (gnd)
+            {
+                // (2026-12-16, issue_20261216_204809) The lift-off cloud: lobes of fixed sizes (plume_brick.comp
+                // groundLobes; on the puffs' growing size they would zoom) carried by the jet, its own sky light
+                // and the burning engine's light. The reference extinction is the HARMONIC mean of the puffs' peaks:
+                // weighted by density the fresh, small puffs at the pad set it and the big ones were all "edge".
+                const LBatch &LB = *L.visList[(size_t)grp].second;
+                double inv = 0.0;
+                glm::dvec3 isoM(0.0);
+                for (size_t k = gr.a; k < gr.b; ++k)
+                {
+                    const GpuDustCloud &d = bc[k].d;
+                    inv += (double)d.c.w / std::max((double)d.c.w * (double)d.ia.w, 1e-12);
+                    isoM += (double)d.c.w * glm::dvec3(bc[k].isoCol);
+                }
+                isoM /= sw;
+                B.misc.w = (float)(sw / std::max(inv, 1e-12));
+                B.c.w = 140.0f;
+                const double tauB = t - LB.tL;
+                const double jet = std::max(tauB - 8.0, 0.0) / 12.0;
+                B.iso.x = (float)(4500.0 * std::sqrt(std::max(L.cat.vehicles[LB.veh].flow1, 200.0) / 20000.0) / (1.0 + jet * jet));
+                B.iso.z = 2.0f;
+                const glm::dvec3 Gp = LaunchImpl::padGroundEcef(L, LB);
+                const glm::dvec3 org = toEnu(ecefToEci(Gp, t) - eye);
+                B.flow = glm::vec4(glm::vec3(org), (float)std::fmod(std::max(tauB, 0.0), 4096.0));
+                // the lobes ride the same wind as the puffs (buildParcels / makeWallJetPuff)
+                const glm::dvec3 w = LaunchImpl::groundWindEcef(LB);
+                const double drift = std::max(tauB, 0.0) - 15.0 * (1.0 - std::exp(-std::max(tauB, 0.0) / 15.0));
+                B.sun = glm::vec4(glm::vec3(toEnu(ecefToEci(w, t)) * drift), (float)(alb / sw));
+                B.amb = glm::vec4(glm::vec3(isoM), 0.0f);
+                // the engine light that is strongest on it (last frame's eye adaptation: engineLightsFlush runs later)
+                double best = 0.0;
+                for (const GpuDustCloud &el : engineLights_)
+                {
+                    const glm::dvec3 rl = glm::dvec3(el.c) - C;
+                    const double E = (double)el.c.w / (glm::dot(rl, rl) + glm::dot(hx, hx) * 0.1);
+                    if (E > best)
+                    {
+                        best = E;
+                        B.lpos = glm::vec4(glm::vec3(el.c), el.c.w * engineAdaptEased);
+                        B.lcol = glm::vec4(glm::vec3(el.ia) * (float)(alb / sw), el.ia.w);
+                    }
+                }
+            }
             for (size_t k = gr.a; k < gr.b; ++k)
+            {
                 brickGauss_.push_back(bc[k].d);
+                if (gnd)
+                    brickGauss_.back().col = glm::vec4(bc[k].sunCol, bc[k].d.col.w);
+            }
             bricks_.push_back(B);
         }
         for (auto it = L.brickEase.begin(); it != L.brickEase.end();)

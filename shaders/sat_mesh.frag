@@ -447,7 +447,7 @@ void main()
             // (the classic sphere-light wrap). An engine's light (rs ~10 m behind the nozzles) reaches the hull above
             // at a grazing angle: as a point it left a flying rocket's hull black at night.
             float sinA = rs * inversesqrt(r2 + rs * rs);
-            float nlw = clamp((nl + sinA) / (1.0 + sinA), 0.0, 1.0);
+            float nlw = sphereLightCos(nl, sinA);
             if (nlw <= 0.0) continue;
             // A floodlight lights its beam (soft over its outer 10 degrees), not what stands beside or behind it.
             vec4  ad = frame.lightDir[i];

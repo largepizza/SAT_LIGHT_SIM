@@ -25,12 +25,14 @@ VkImageView brickView(VkDevice dev, VkImage img, VkImageViewType type, VkFormat 
     return v;
 }
 
-void computeBarrier(VkCommandBuffer cmd, VkAccessFlags src, VkAccessFlags dst)
+void computeBarrier(VkCommandBuffer cmd, VkAccessFlags src, VkAccessFlags dst,
+                    VkPipelineStageFlags srcStage = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                    VkPipelineStageFlags dstStage = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT)
 {
     VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
     mb.srcAccessMask = src;
     mb.dstAccessMask = dst;
-    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0,
+    vkCmdPipelineBarrier(cmd, srcStage, dstStage, 0, 1, &mb, 0,
                          nullptr, 0, nullptr);
 }
 } // namespace
@@ -48,9 +50,10 @@ void SatelliteSim::createPlumeBricks(VulkanContext &ctx)
     brickVolView = brickView(dev, brickVolImg, VK_IMAGE_VIEW_TYPE_3D, VK_FORMAT_R16G16B16A16_SFLOAT);
     // The shadow atlas (same layout): per voxel the Sun's optical depth through the brick, lobes and all (mode 2), so the
     // march reads its light in one fetch a sample instead of a light march a sample.
-    ctx.createImage(kBrickRes, kBrickRes, VK_FORMAT_R16_SFLOAT, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+    // (2026-12-16) g: the engine light's optical depth per voxel (a lift-off's ground cloud)
+    ctx.createImage(kBrickRes, kBrickRes, VK_FORMAT_R16G16_SFLOAT, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
                     brickShadowImg, brickShadowMem, 1, kBrickRes * kMaxPlumeBricks);
-    brickShadowView = brickView(dev, brickShadowImg, VK_IMAGE_VIEW_TYPE_3D, VK_FORMAT_R16_SFLOAT);
+    brickShadowView = brickView(dev, brickShadowImg, VK_IMAGE_VIEW_TYPE_3D, VK_FORMAT_R16G16_SFLOAT);
     {
         VkCommandBuffer cmd = ctx.beginOneTimeCommands();
         for (VkImage img : {brickVolImg, brickShadowImg})
@@ -223,8 +226,9 @@ void SatelliteSim::recordPlumeBricks(VkCommandBuffer cmd, VulkanContext &ctx, co
     if (bricks_.empty() || !brickMarchPipe || !brickLView)
         return;
     (void)ctx;
-    // the previous frame's reads of the atlas / outputs before this frame's writes
-    computeBarrier(cmd, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT);
+    // the previous frame's reads of the atlas / outputs (orbital_fx.frag reads them too) before this frame's writes
+    const VkPipelineStageFlags readers = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+    computeBarrier(cmd, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT, readers);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, brickPipeLayout, 0, 1, &brickDescSet, 0, nullptr);
     vkCmdPushConstants(cmd, brickPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(cpc), &cpc);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, brickSplatPipe);
@@ -236,7 +240,7 @@ void SatelliteSim::recordPlumeBricks(VkCommandBuffer cmd, VulkanContext &ctx, co
     computeBarrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, brickMarchPipe);
     vkCmdDispatch(cmd, (brickExt.width + 7) / 8, (brickExt.height + 7) / 8, 1);
-    computeBarrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
+    computeBarrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, readers);
 }
 
 void SatelliteSim::destroyPlumeBricks(VkDevice dev)

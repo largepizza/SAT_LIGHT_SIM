@@ -463,7 +463,7 @@ vec3 shade(GSample g, uvec4 rg, vec3 reflRad, out float photFrac, out float glar
             vec3  l  = dl * inversesqrt(max(r2, 1e-6));
             float nl = dot(N, l);
             float sinA = rs * inversesqrt(r2 + rs * rs); // a sphere light wraps past the terminator
-            float nlw = clamp((nl + sinA) / (1.0 + sinA), 0.0, 1.0);
+            float nlw = sphereLightCos(nl, sinA);
             if (nlw <= 0.0) continue;
             vec4  ad = frame.lightDir[i];
             if (ad.w > -1.5)

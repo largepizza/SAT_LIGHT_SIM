@@ -12,6 +12,19 @@
 layout(set = 0, binding = 3) uniform sampler2D plumeMieTex;
 layout(set = 0, binding = 4) uniform sampler2D sceneDepthTex;
 #include "plume_mie.glsl"
+layout(set = 0, binding = 5) uniform sampler2D brickLTex;   // the plume bricks' march (plume_brick.comp): a optical depth
+layout(set = 0, binding = 6) uniform sampler2D brickTTex;   // r its mean distance (m)
+
+// What the exhaust volumes (the lift-off's ground cloud) let through from distance dist: this pass draws over the composited
+// frame, and the pad's flame shone through the smoke in front of it. Half the cloud at its mean distance.
+float brickThrough(float dist)
+{
+    if (pc.aux.z < 0.5) return 1.0;
+    vec2 uvB = gl_FragCoord.xy / vec2(max(pc.screenW, 1.0), max(pc.screenH, 1.0));
+    float tb = textureLod(brickLTex, uvB, 0.0).a;
+    if (tb < 1e-4) return 1.0;
+    return exp(-tb * smoothstep(0.7, 1.3, dist / max(textureLod(brickTTex, uvB, 0.0).r, 1.0)));
+}
 
 layout(location = 0) in vec2       vLocal;
 layout(location = 1) flat in vec4  vColor;
@@ -396,89 +409,14 @@ void main()
         if (lum < 1e-4) discard;
 
         vec3 disp = skyAgX(L * expo);
-        outColor = vec4(disp, 0.0); // purely additive luminous plasma
+        outColor = vec4(disp * brickThrough(max(dot(P.posR0.xyz, dir), 1.0)), 0.0); // purely additive luminous plasma
         return;
     }
 
     if (mode == 3)
     {
-        // ── Mode 3: Plume Shear Particles + Pad Flame-Diverter + 3D Analytical Acoustic Launch Ripples ──
+        // ── Mode 3: Plume Shear Particles + Pad Flame-Diverter ──
         float shapeKind = vMeta.w;
-
-        if (shapeKind > 1.5)
-        {
-            // ── Family C: 3D Analytical Expanding Hemispherical Acoustic Shockwave / Condensation Ripple ──
-            uint pi = uint(vMeta.x + 0.5);
-            GpuOrbitalPlume P = ofx.plumes[pi];
-            vec3  center = vColor.xyz;
-            float R      = vColor.w;
-            float ph     = vMeta.y;
-            float gEff   = vMeta.z;
-            float simT   = pc.params.w;
-
-            vec2 uv;
-            vec3 dir = pixelRayEnu(uv);
-
-            // Ray-sphere intersection (origin at eye = 0): |t*dir - center|^2 = R^2
-            float bProj = dot(center, dir);
-            vec3 perpV = dir * bProj - center;
-            float b2 = dot(perpV, perpV);
-            // Crisp atmospheric shockwave / condensation shell (1.4..3.8 m): clearly visible fast ripples without chalkiness
-            float dr = mix(1.4, 3.8, ph);
-            float rOuter = R + dr;
-            if (b2 >= rOuter * rOuter) discard;
-
-            float halfChordOut = sqrt(max(rOuter * rOuter - b2, 0.0));
-            float tNearHit = bProj - halfChordOut;
-            float tFarHit  = bProj + halfChordOut;
-            if (tFarHit <= 1.0) discard;
-
-            float tHit = (tNearHit > 1.0) ? tNearHit : tFarHit;
-            vec3 hitPos = dir * tHit;
-            vec3 padPos = P.padPosH.xyz;
-            vec3 padUp  = normalize(P.padUpDiv.xyz);
-
-            // Clip hemispherical shockwave strictly above the pad ground plane (never paints rings over foreground dirt!)
-            float hHit = dot(hitPos - padPos, padUp);
-            if (hHit < 0.0) discard;
-            float gndFade = smoothstep(0.0, 12.0, hHit);
-            // Fade smoothly if the expanding wave passes right across the camera lens
-            float camFade = smoothstep(25.0, 95.0, tHit);
-
-            if (pc.params.z > 0.5)
-            {
-                float dScene = texture(sceneDepthTex, uv).r;
-                if (dScene > 0.0 && dScene < tHit) discard;
-            }
-            gl_FragDepth = sceneDepthFromDistance(tHit);
-
-            // Crisp thin dual-crest N-wave acoustic limb-brightened profile
-            float b = sqrt(b2);
-            float dLead  = (b - R) / max(dr * 0.38, 0.45);
-            float dTrail = (b - (R - dr * 1.25)) / max(dr * 0.48, 0.55);
-            float crestLead  = exp(-dLead * dLead);
-            float crestTrail = exp(-dTrail * dTrail) * 0.36;
-            float shellGlow = crestLead + crestTrail;
-            if (shellGlow < 1e-3) discard;
-
-            // Organic atmospheric turbulence / condensation shimmer along the expanding shockwave arc
-            vec3 nSph = normalize(hitPos - center);
-            float azA = atan(nSph.y, nSph.x);
-            float elA = asin(clamp(nSph.z, -1.0, 1.0));
-            float n1 = 0.5 + 0.5 * sin(azA * 13.0 + elA * 9.0 - simT * 10.0) * cos(azA * 7.0 - elA * 11.0);
-            float n2 = 0.5 + 0.5 * sin(azA * 27.0 - elA * 19.0 + simT * 18.0);
-            float crackle = 0.34 + 0.66 * (0.65 * n1 + 0.35 * n2);
-            // Moisture/mist catches the acoustic wave strongest in the lower ~140 m above the pad
-            float airMist = mix(0.60, 1.0, exp(-hHit / 140.0));
-
-            float lifeFade = smoothstep(0.0, 0.04, ph) * pow(1.0 - ph, 1.35);
-            vec3 waveCol = mix(vec3(1.0, 0.82, 0.54), vec3(0.86, 0.92, 1.0), smoothstep(0.08, 0.48, ph));
-            vec3 L = waveCol * (shellGlow * crackle * airMist * lifeFade * gndFade * camFade * gEff * P.coreCol.a * 0.32);
-
-            vec3 disp = skyAgX(L * expo);
-            outColor = vec4(disp, 0.0);
-            return;
-        }
 
         // ── Family A & B particle sprites (shear wisps, diverter jets, deluge steam, glowing sparks) ──
         float distM = vMeta.z;
@@ -514,7 +452,7 @@ void main()
         }
         if (cov <= 1e-3) discard;
 
-        vec3 disp = skyAgX(vColor.rgb * expo) * cov;
+        vec3 disp = skyAgX(vColor.rgb * expo) * (cov * brickThrough(distM));
         float a = vColor.a * cov;
         outColor = vec4(disp, a);
         return;

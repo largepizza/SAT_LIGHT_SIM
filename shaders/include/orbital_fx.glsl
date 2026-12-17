@@ -6,13 +6,13 @@
 //   Mode 0: Sharp analytical Starship orbital vent cone from point skirt relief port (additive, depth-tested).
 //   Mode 1: Procedural instanced ballistic tumbling/glittering collision micro-debris shards.
 //   Mode 2: Analytical air-pressure-responsive rocket plume cone with Mach shock diamonds / barrel shock / vacuum fan.
-//   Mode 3: Procedural instanced plume shear-layer particles + pad flame-diverter jets/sparks/steam + 3D acoustic ripples.
+//   Mode 3: Procedural instanced plume shear-layer particles + pad flame-diverter flame + sparks.
 
 const uint kMaxOrbitalVents        = 16u;
 const uint kMaxOrbitalColls        = 16u;
 const uint kOrbitalShardsPerColl   = 2048u;
 const uint kMaxOrbitalPlumes       = 16u;
-const uint kPlumeParticlesPerStage = 968u; // 0..511 shear/skirt, 512..959 pad diverter/steam/sparks, 960..967 3D acoustic shells
+const uint kPlumeParticlesPerStage = 800u; // 0..511 shear/skirt, 512..671 pad diverter flame, 672..799 pad sparks
 
 struct GpuOrbitalVent {
     vec4 posR0;     // xyz = aft vent relief port (camera-relative ENU, m), w = initial port radius r0 (m)
@@ -51,7 +51,7 @@ layout(push_constant) uniform OrbitalFxPC {
     float screenH;      // 4 B
     vec4 sunDirExp;     // 16 B: xyz = sunDirENU, w = skyExposure()
     vec4 params;        // 16 B: x = mode (0=vent, 1=shards, 2=plumeCone, 3=plumeParticles), y = count, z = manualDepth, w = animTimeSec
-    vec4 aux;           // 16 B: x = plumeMieOn, y = dayness, z = 0, w = 0
+    vec4 aux;           // 16 B: x = plumeMieOn, y = dayness, z = 1: the plume bricks drew, w = 0
 } pc;
 
 layout(set = 0, binding = 2, std430) readonly buffer OrbitalFxSSBO {
