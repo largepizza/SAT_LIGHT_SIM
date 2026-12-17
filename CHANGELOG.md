@@ -11,6 +11,7 @@ mode, and time at 1 year/s no longer stalls before the Sun's Fury.
 
 ### Changed
 
+- **Rocket plumes: air-pressure-responsive plume cones, Mach shock diamonds, flame diverter, acoustic ripples & point-skirt orbital vent** (`issue_20261216_183909`): nearby burning rocket stages now render crisp full-resolution, depth-tested plume cones and procedural particles in the post-TAA `orbital_fx` pass that respond continuously to ambient air pressure — tight collimated Mach shock diamonds at sea level, curved under-expanded barrel shocks and Mach discs during high-altitude ascent, and wide Prandtl-Meyer expansion fans with multi-nozzle filaments in vacuum. Liftoff near the launch pad adds twin fiery flame-diverter exhaust jets, billowing deluge steam, flying sparks, and rapid expanding 3D acoustic shockwave ripples (while fixing a twilight engine-light adaptation bug that washed out the pad to white). Side-on ascent and vacuum views no longer show a hard cut line across the sky at the engine skirt, and Starship's orbital vent now condenses cleanly into a point relief port on the aft skirt with zero dark hole and zero jitter at orbital speed.
 - **The Milky Way has its real colour in the normal view** (`issue_20261215_203134`): the band now carries the
   colour of the starlight Gaia measured there, as photo mode shows it: warm toward the galactic centre, paler along
   the outer band. The night sky's veil and "Milky Way night vision" are as they were. The colour is worked into the

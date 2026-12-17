@@ -6745,6 +6745,7 @@ static std::vector<float> gBrickGroupHalfKm; // (each lobe group's largest half 
 void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSky, double pixFull)
 {
     FPROF_SCOPE("launchFillVisuals");
+    orbitalPlumes_.clear();
     plumeShellBegin();
     auto pt = std::chrono::steady_clock::now();
     launchFillPadLights(); // the pads' lights at night, whether or not anything flies (2026-10-19)
@@ -6776,9 +6777,21 @@ void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSk
     launchFillShipGlow(out, n, toSky, pixFull); // ... and their floodlit decks
     const double t = (double)simDayJ2000 * 86400.0 + simSecInDay;
     GpuFireball *fo = reinterpret_cast<GpuFireball *>(static_cast<char *>(kFireMapped) + 16);
-    const glm::dvec3 eye = glm::dvec3(obsECI);
-    const glm::dvec3 ex(eci2enuX), ey(eci2enuY), ez(eci2enuZ);
-    auto toEnu = [&](const glm::dvec3 &v) { return glm::dvec3(glm::dot(v, ex), glm::dot(v, ey), glm::dot(v, ez)); };
+    // Exact double-precision observer position & ENU basis matching recordMeshScene (2026-12-16, issue_20261216_183909):
+    // float32 obsECI quantizes in 0.5 m steps at orbital radii (~6.7e6 m), which caused ~10 px frame-to-frame jitter
+    // on close-up vents/plumes relative to the 3D hull while riding a stage at 7.3 km/s.
+    const double thEye = earthRotationAngle(t);
+    const double ctEye = std::cos(thEye), stEye = std::sin(thEye);
+    const double obsRadD = followActive ? followRadiusM : (double)obsEyeRadiusM();
+    const glm::dvec3 obsEcefD = followActive ? followObsEcef : glm::normalize(glm::dvec3(obsDir)) * obsRadD;
+    const glm::dvec3 eye(ctEye * obsEcefD.x - stEye * obsEcefD.y, stEye * obsEcefD.x + ctEye * obsEcefD.y, obsEcefD.z);
+    const glm::dvec3 enuZE = glm::normalize(glm::dvec3(obsDir));
+    const glm::dvec3 enuXE = glm::normalize(glm::cross(glm::dvec3(0.0, 0.0, 1.0), enuZE));
+    const glm::dvec3 enuYE = glm::cross(enuZE, enuXE);
+    auto toEnu = [&](const glm::dvec3 &v) {
+        const glm::dvec3 vEcef(ctEye * v.x + stEye * v.y, -stEye * v.x + ctEye * v.y, v.z);
+        return glm::dvec3(glm::dot(vEcef, enuXE), glm::dot(vEcef, enuYE), glm::dot(vEcef, enuZE));
+    };
     const glm::dvec3 sunD = glm::normalize(glm::dvec3(sunDirECI));
     const double dayness = glm::clamp(((double)sunDirENU.w + 0.1) / 0.3, 0.0, 1.0);
     const double K = satphot::kFluxToFlare * (double)brightnessScale;
@@ -7579,9 +7592,109 @@ void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSk
             }
             const glm::dvec3 Pexit = P + eg.x * vdir;
             const double D = 2.0 * eg.y;
-            const double hAlt = glm::length(P) - kR;
+            const double hAlt = std::max(glm::length(P) - kR, 0.0);
             // The flame lengthens and widens as the air thins (the exhaust under-expanded at altitude).
             const double hiK = glm::smoothstep(20000.0, 90000.0, hAlt);
+
+            // ── Full-res near-field analytical plume cone + shock diamonds + pad ground effect + acoustic ripples ──
+            // (2026-12-16, issue_20261216_183909): populated for nearby burning stages (range < 50 km) and rendered
+            // post-TAA with exact D32F hardware depth testing in orbital_fx (Modes 2 & 3).
+            bool hasOrbitalPlume = false;
+            if (range < 50000.0 && orbitalPlumes_.size() < kMaxOrbitalPlumes && launchRocketGain > 0.0f)
+            {
+                const double r0 = std::max(eg.y, 0.55);
+                const double pAtm = std::exp(-hAlt / 7200.0);
+                const double midBlend = glm::smoothstep(6000.0, 75000.0, hAlt);
+                const double vacBlend = glm::smoothstep(75000.0, 180000.0, hAlt);
+                // Air-pressure-responsive expansion half-angle: tight Mach-diamond core at sea level (~0.075),
+                // under-expanded barrel shock at 68 km (~0.44), wide Prandtl-Meyer vacuum bell at 318 km (~0.90).
+                const double tanHalf = glm::mix(glm::mix(0.075, 0.44, midBlend), 0.90, vacBlend);
+                const double lenM = std::clamp(D * (12.0 + 24.0 * midBlend - 5.0 * vacBlend), 35.0, 380.0);
+
+                // Propellant chemistry tint: clean methalox (soot ~ 0, Starship: electric blue-violet core + peach-rose
+                // atmospheric shear / cyan-violet vacuum expansion) vs kerolox (soot ~ 0.55, Falcon: incandescent gold + amber).
+                const float sootF = (float)glm::clamp(vh.soot, 0.0, 1.0);
+                const glm::vec3 methCore = glm::mix(glm::vec3(0.76f, 0.87f, 1.00f), glm::vec3(0.68f, 0.86f, 1.00f), (float)vacBlend);
+                const glm::vec3 keroCore = glm::vec3(1.00f, 0.93f, 0.78f);
+                const glm::vec3 coreRgb = glm::mix(methCore, keroCore, sootF);
+
+                const glm::vec3 methOuterAtm = glm::mix(glm::vec3(1.00f, 0.66f, 0.44f), glm::vec3(0.95f, 0.62f, 0.78f), (float)midBlend * 0.55f);
+                const glm::vec3 methOuterVac = glm::vec3(0.56f, 0.80f, 1.00f);
+                const glm::vec3 methOuter = glm::mix(methOuterAtm, methOuterVac, (float)vacBlend);
+                const glm::vec3 keroOuter = glm::mix(glm::vec3(1.00f, 0.46f, 0.14f), glm::vec3(0.96f, 0.76f, 0.55f), (float)vacBlend);
+                const glm::vec3 outerRgb = glm::mix(methOuter, keroOuter, sootF);
+
+                // Exposure-normalized photographic radiance scale so Mach diamonds & barrel shock keep rich color
+                // saturation and contrast in day, twilight & orbit without clipping to flat white in skyAgX.
+                const double burnGain = (burn == launch::BURN_LANDING ? 0.72 : (burn == launch::BURN_BOOSTBACK || burn == launch::BURN_ENTRY ? 0.85 : 1.0));
+                const double stageGain = (stage == 0 ? 1.0 : 0.88);
+                const double expoNorm = 1.0 / std::max((double)skyExposure(), 0.25);
+                const double distFade = 1.0 - glm::smoothstep(32000.0, 50000.0, range);
+                const double intensity = 0.68 * burnGain * stageGain * std::clamp((double)launchRocketGain, 0.0, 2.0) *
+                                         expoNorm * distFade;
+
+                const float engCount = stage == 0 ? (eg.y > 3.5 ? 33.0f : (eg.y > 1.3 ? 9.0f : 5.0f))
+                                                  : (float)std::max(vh.upperEngines, 1);
+
+                // Pad ground-effect, flame diverter & fast acoustic ripples when burning near the launch pad or landing deck.
+                const int padI = (B.site >= 0 && (size_t)B.site < L.sitePad.size()) ? L.sitePad[(size_t)B.site] : -1;
+                const LPad *pad = padI >= 0 ? &L.pads[(size_t)padI] : nullptr;
+                const double padGround = pad ? pad->elevM : std::max(B.padBase - vh.mountM, 3.0);
+                const glm::dvec3 padEci = ecefToEci((kR + padGround) * B.G0, t);
+                const glm::dvec3 padUpEci = ecefToEci(B.G0, t);
+                const glm::dvec3 padDirEci = glm::normalize(ecefToEci(pad ? pad->u : B.Eaz, t));
+                double hAbovePad = -1.0;
+                double groundEff = 0.0;
+                glm::dvec3 gContactEci = padEci;
+                glm::dvec3 gUpEci = padUpEci;
+                glm::dvec3 gDirEci = padDirEci;
+                if (stage == 0 && hAlt < 800.0)
+                {
+                    if (burn == launch::BURN_LANDING)
+                    {
+                        const glm::dvec3 upL = glm::normalize(Pexit);
+                        const double gElev = (B.landKind == kLandShip) ? 8.0 : padGround;
+                        hAbovePad = std::max(glm::length(Pexit) - kR - gElev, 0.0);
+                        if (hAbovePad < 260.0)
+                        {
+                            gContactEci = upL * (kR + gElev);
+                            gUpEci = upL;
+                            glm::dvec3 tD = glm::cross(upL, glm::dvec3(0.0, 0.0, 1.0));
+                            gDirEci = glm::length(tD) > 1e-4 ? glm::normalize(tD) : glm::dvec3(1.0, 0.0, 0.0);
+                            groundEff = glm::smoothstep(240.0, 18.0, hAbovePad) * 0.72;
+                        }
+                        else
+                        {
+                            hAbovePad = -1.0;
+                        }
+                    }
+                    else
+                    {
+                        const glm::dvec3 dp = Pexit - padEci;
+                        hAbovePad = std::max(glm::dot(dp, padUpEci), 0.0);
+                        const double dHoriz = glm::length(dp - hAbovePad * padUpEci);
+                        if (hAbovePad < 320.0 && dHoriz < 240.0)
+                            groundEff = glm::smoothstep(280.0, 18.0, hAbovePad) * (1.0 - glm::smoothstep(90.0, 220.0, dHoriz));
+                        else
+                            hAbovePad = -1.0;
+                    }
+                }
+
+                GpuOrbitalPlume gp{};
+                gp.posR0 = glm::vec4(glm::vec3(toEnu(Pexit - eye)), (float)r0);
+                gp.dirLen = glm::vec4(glm::vec3(glm::normalize(toEnu(-vdir))), (float)lenM);
+                gp.atm = glm::vec4((float)pAtm, (float)hAlt, (float)tanHalf, sootF);
+                gp.coreCol = glm::vec4(coreRgb, (float)intensity);
+                gp.outerCol = glm::vec4(outerRgb, engCount);
+                gp.padPosH = glm::vec4(glm::vec3(toEnu(gContactEci - eye)), (float)hAbovePad);
+                gp.padUpDiv = glm::vec4(glm::vec3(glm::normalize(toEnu(gUpEci))), (float)groundEff);
+                const uint32_t seed32 = (uint32_t)((B.seed ^ ((uint64_t)(stage + 1) * 0x9E3779B9ull)) & 0xFFFFFFFFu);
+                float seedBits = 0.0f;
+                std::memcpy(&seedBits, &seed32, sizeof(seedBits));
+                gp.padDir = glm::vec4(glm::vec3(glm::normalize(toEnu(gDirEci))), seedBits);
+                orbitalPlumes_.push_back(gp);
+                hasOrbitalPlume = true;
+            }
             // A chain of three Gaussians: the bright core at the nozzle, the flame, its fading tail. Each starts far
             // enough behind the exit that its forward tail stays inside the bell (the old flame was one Gaussian
             // 950 m long centred half its length behind the stage: it reached past the nose).
@@ -7642,6 +7755,9 @@ void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSk
                 const double corePx = 2.0 * sPk[0] / std::max(range * pixA, 1e-9);
                 const double resK = glm::smoothstep(1.5, 8.0, corePx);
                 const double unitK = toSky * dayK * std::pow(glm::pi<double>() * kFlameCore / std::max(toSky * dayK, 1e-30), resK);
+                // When the full-res analytical orbital_fx plume cone resolves up close, ease the old blurry low-res
+                // emissive flame Gaussians down to a subtle warm halo so crisp Mach shock diamonds read cleanly.
+                const double oldFlameKeep = hasOrbitalPlume ? glm::mix(1.0, 0.06, glm::smoothstep(1.5, 6.0, corePx)) : 1.0;
                 for (int k = 0; k < 3 && n < kMaxDustClouds; ++k)
                 {
                     const double sA = std::max(sAk[k], sMin), sP = std::max(sPk[k], sMin);
@@ -7669,7 +7785,7 @@ void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSk
                         viewK = glm::mix(1.0, std::min(1.0, sP * std::sqrt(qv)) * glm::mix(1.0, 0.15, endK), resK);
                     }
                     GpuDustCloud &d = out[n++];
-                    d.c = glm::vec4(glm::vec3(ce), (float)(J * shareK[k] * unitK * inK * viewK));
+                    d.c = glm::vec4(glm::vec3(ce), (float)(J * shareK[k] * unitK * inK * viewK * oldFlameKeep));
                     d.ia = glm::vec4((float)Mx(0, 0), (float)Mx(1, 1), (float)Mx(2, 2),
                                      (float)(1.0 / (kTwoPi1p5 * sA * sP * sP)));
                     d.ib = glm::vec4((float)Mx(0, 1), (float)Mx(0, 2), (float)Mx(1, 2), 0.0f);
@@ -8635,8 +8751,25 @@ void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSk
                                       (1.0 - glm::smoothstep(std::max(streakEndS - kJellyHoldFadeS, 0.0), streakEndS, aM))
                                 : 0.0;
                 curJelly = strK > 0.0;
+                // (2026-12-16, issue_20261216_183909) When the camera is close to a burning stage (< 6 km), our
+                // full-res analytical orbital_fx plume cone covers the first ~150-300 m behind the engines; smoothly
+                // ease in the youngest volumetric knots over the first ~0.22 s (vacuum) / ~0.08 s (ascent) so blurry
+                // near-nozzle Gaussians never wash out the crisp Mach shock diamonds or Prandtl-Meyer vacuum cone.
+                double nearVolIn = 1.0;
+                if (ls.burning && !orbitalPlumes_.empty())
+                {
+                    const double dEyeNoz = glm::length(rotE(nz) - eye);
+                    const double closeW = 1.0 - glm::smoothstep(1500.0, 6000.0, dEyeNoz);
+                    if (closeW > 1e-3)
+                    {
+                        const double hM = std::max(glm::length(cM) - kR, 0.0);
+                        const double vacM = glm::smoothstep(80000.0, 150000.0, hM);
+                        const double tRamp = glm::mix(0.10, 0.55, vacM);
+                        nearVolIn = glm::mix(1.0, glm::smoothstep(0.02, tRamp, aM), closeW);
+                    }
+                }
                 const double Sigma =
-                    0.5 * (k0.rate + k1.rate) * (k1.a - k0.a) * 0.5 * (k0.cond + k1.cond) * gain * (1.0 - strK);
+                    0.5 * (k0.rate + k1.rate) * (k1.a - k0.a) * 0.5 * (k0.cond + k1.cond) * gain * (1.0 - strK) * nearVolIn;
                 const double cA = glm::mix(0.35, 0.5, glm::smoothstep(0.0, 3.0 * std::max(pl.dt, 0.5), aM));
                 // (a seed per knot interval: the young cone's billows ride with the stage, as its shape does)
                 const uint64_t seedY = handOff ? (B.seed ^ (uint64_t)(pl.t0 * 10.0))
@@ -8940,16 +9073,20 @@ void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSk
                 else
                     aftNow = -glm::normalize(Pnow);
 
-                constexpr double kOrbitVentAgeS = 360.0, kVentKappa = 2000.0, kVentSig0 = 2.6;
+                constexpr double kOrbitVentAgeS = 360.0, kVentKappa = 2000.0, kVentSig0 = 2.6, kVentPortR0 = 0.18;
                 constexpr double kNearConeLenM = 1800.0, kNearFadeStartM = 650.0;
                 const double ventV = std::max(vh.orbitVentMps, 10.0);
                 const double tanHalf = 0.85 * vh.orbitVentSpreadMps / ventV;
 
-                // Emit sharp full-res near-field analytical cone into orbitalVents_ (post-TAA, D32F mesh depth tested)
-                // Anchored 2.5 m aft of Pnow so Starship's 3D hull sits 100% crisp and un-obscured at the apex.
+                // Emit sharp full-res near-field analytical cone into orbitalVents_ (post-TAA, D32F mesh depth tested).
+                // (2026-12-16, issue_20261216_183909): condenses to a crisp point relief port (r0 = 0.18 m) right on
+                // Starship's aft skirt rim (+Y leeward steel side, z = 0.25 m right at the aft skirt lip), venting
+                // straight aft along -S_up[2] with exact double-precision eye lock (zero jitter at 7273 m/s).
                 if (LaunchImpl::orbitVentOn(L, B, tau) && orbitalVents_.size() < kMaxOrbitalVents)
                 {
-                    const glm::dvec3 pPort = Pnow + aftNow * 2.5;
+                    const glm::dmat3 S_up = LaunchImpl::upperFrame(L, B, tau);
+                    const glm::dvec3 pPort = Pnow + S_up * glm::dvec3(0.0, 4.42, 0.25);
+                    const glm::dvec3 ventDir = -S_up[2];
                     const glm::dvec3 relNow = pPort - eye;
                     const double rngNow = std::max(glm::length(relNow), 1.0);
                     if (!earthHides(pPort, kNearConeLenM))
@@ -8968,8 +9105,8 @@ void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSk
                         const double radK = 0.98 * nightBoost * (1.0 + (kVacNightBoost - 1.0) * vacKNow) *
                                             (double)launchPlumeBright * pExt;
                         GpuOrbitalVent gv{};
-                        gv.posR0 = glm::vec4(glm::vec3(toEnu(relNow)), (float)kVentSig0);
-                        gv.dirLen = glm::vec4(glm::vec3(glm::normalize(toEnu(aftNow))), (float)kNearConeLenM);
+                        gv.posR0 = glm::vec4(glm::vec3(toEnu(relNow)), (float)kVentPortR0);
+                        gv.dirLen = glm::vec4(glm::vec3(glm::normalize(toEnu(ventDir))), (float)kNearConeLenM);
                         gv.opt = glm::vec4((float)tanHalf,
                                            (float)(kVentKappa * vh.orbitVentKgS * gain * (double)launchOrbitVent / ventV),
                                            (float)kNearFadeStartM, 0.06f);
@@ -8978,12 +9115,14 @@ void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSk
                     }
                 }
 
-                // Enable aft-plane nozzle clipping for the volumetric vent tail so zero Gaussian ever pokes forward
+                // Enable aft-plane nozzle clipping for the volumetric vent tail so zero Gaussian ever pokes forward;
+                // shift clip plane 24 m aft so the crisp pinpoint skirt relief cone reads clearly against dark space
+                // before transitioning seamlessly into the wide volumetric blue fan downstream.
                 const bool prevNozOn = nozOn;
                 const glm::dvec3 prevNozP = nozP, prevNozF = nozF;
                 nozOn = true;
-                nozP = eciToEcef(Pnow, t);
-                nozF = glm::normalize(eciToEcef(Pnow - aftNow * 100.0, t) - nozP);
+                nozP = eciToEcef(Pnow + aftNow * 24.0, t);
+                nozF = glm::normalize(eciToEcef(Pnow - aftNow * 100.0, t) - eciToEcef(Pnow, t));
 
                 // Smooth geometric knot ages from 1.2 s (300 m aft) to 360 s (ratio ~1.28x per segment -> zero two-lobe break!)
                 constexpr int nK = 24;
@@ -14386,13 +14525,23 @@ void SatelliteSim::engineLightAdd(const glm::dvec3 &posEci, double intensitySuns
     const double reach = std::min(std::sqrt((double)skyExposure() * 0.9 * Il / 2.0e-3), 300.0e3);
     if (reach < 50.0)
         return;
-    const glm::dvec3 eye(obsECI);
+    const double tL = (double)simDayJ2000 * 86400.0 + simSecInDay;
+    const double thL = earthRotationAngle(tL);
+    const double ctL = std::cos(thL), stL = std::sin(thL);
+    const double obsRadL = followActive ? followRadiusM : (double)obsEyeRadiusM();
+    const glm::dvec3 obsEcefL = followActive ? followObsEcef : glm::normalize(glm::dvec3(obsDir)) * obsRadL;
+    const glm::dvec3 eye(ctL * obsEcefL.x - stL * obsEcefL.y, stL * obsEcefL.x + ctL * obsEcefL.y, obsEcefL.z);
     const glm::dvec3 rel = posEci - eye;
     const double dist = glm::length(rel);
     if (dist > 3.0e6 + reach)
         return;
-    const glm::dvec3 ex(eci2enuX), ey(eci2enuY), ez(eci2enuZ);
-    auto toEnu = [&](const glm::dvec3 &v) { return glm::dvec3(glm::dot(v, ex), glm::dot(v, ey), glm::dot(v, ez)); };
+    const glm::dvec3 enuZL = glm::normalize(glm::dvec3(obsDir));
+    const glm::dvec3 enuXL = glm::normalize(glm::cross(glm::dvec3(0.0, 0.0, 1.0), enuZL));
+    const glm::dvec3 enuYL = glm::cross(enuZL, enuXL);
+    auto toEnu = [&](const glm::dvec3 &v) {
+        const glm::dvec3 vEcef(ctL * v.x + stL * v.y, -stL * v.x + ctL * v.y, v.z);
+        return glm::dvec3(glm::dot(vEcef, enuXL), glm::dot(vEcef, enuYL), glm::dot(vEcef, enuZL));
+    };
     const float lum = std::max(glm::dot(col, glm::vec3(0.2126f, 0.7152f, 0.0722f)), 1e-3f);
     GpuDustCloud d{};
     d.c = glm::vec4(glm::vec3(toEnu(rel)), (float)Il);
@@ -14439,7 +14588,13 @@ void SatelliteSim::engineLightsFlush()
         for (const GpuDustCloud &d : engineLights_)
             R += (double)d.c.w / (glm::dot(glm::vec3(d.c), glm::vec3(d.c)) + (double)d.ia.w * (double)d.ia.w + 1.0);
         R /= std::max((double)moonGain, 1e-9);
-        const double aT = glm::mix(1.0, std::pow(1.0 + R / 2.0, -0.75), 1.0 - dayness);
+        const double nL = std::max((double)moonGain / 2.0e-6, 1.0);
+        const double adapt = std::pow(1.0 + R / 2.0, -0.75);
+        // (2026-12-16, issue_20261216_183909) Attenuate the non-physical night lift itself, not a linear mix with 1.0:
+        // mix(1, adapt, 1 - dayness) floored aT at dayness while lift stayed ~(1 - dayness)*2500, causing twilight
+        // launches (dayness ~ 0.2..0.4) to spike ~15x brighter than full night and blow out the entire pad to white!
+        const double liftNow = dayness + (1.0 - dayness) * nL;
+        const double aT = (dayness + (1.0 - dayness) * nL * adapt) / std::max(liftNow, 1.0);
         const double dt = glm::clamp((double)skyTaaFrameDt, 0.0, 0.5);
         const double rate = aT < engineAdaptEased ? 3.0 : 0.5;
         engineAdaptEased = (float)glm::mix((double)engineAdaptEased, aT, 1.0 - std::exp(-dt * rate));

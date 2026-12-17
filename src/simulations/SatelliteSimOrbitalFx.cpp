@@ -207,9 +207,10 @@ void SatelliteSim::destroyOrbitalFx(VkDevice device)
 
 void SatelliteSim::recordOrbitalFx(VkCommandBuffer cmd, VulkanContext &ctx)
 {
-    const uint32_t nVents = std::min((uint32_t)orbitalVents_.size(), kMaxOrbitalVents);
-    const uint32_t nColls = std::min((uint32_t)orbitalColls_.size(), kMaxOrbitalColls);
-    if (!orbitalFxPipeline || !orbitalFxDescSet || !orbitalFxMapped || (nVents == 0 && nColls == 0))
+    const uint32_t nVents  = std::min((uint32_t)orbitalVents_.size(), kMaxOrbitalVents);
+    const uint32_t nColls  = std::min((uint32_t)orbitalColls_.size(), kMaxOrbitalColls);
+    const uint32_t nPlumes = std::min((uint32_t)orbitalPlumes_.size(), kMaxOrbitalPlumes);
+    if (!orbitalFxPipeline || !orbitalFxDescSet || !orbitalFxMapped || (nVents == 0 && nColls == 0 && nPlumes == 0))
         return;
 
     auto *buf = static_cast<GpuOrbitalFxBuf *>(orbitalFxMapped);
@@ -217,8 +218,13 @@ void SatelliteSim::recordOrbitalFx(VkCommandBuffer cmd, VulkanContext &ctx)
         std::memcpy(buf->vents, orbitalVents_.data(), nVents * sizeof(GpuOrbitalVent));
     if (nColls > 0)
         std::memcpy(buf->colls, orbitalColls_.data(), nColls * sizeof(GpuOrbitalColl));
+    if (nPlumes > 0)
+        std::memcpy(buf->plumes, orbitalPlumes_.data(), nPlumes * sizeof(GpuOrbitalPlume));
 
     const bool manualDepth = renderScaleNow < 0.999f && (debugDisableMask & 1024u) == 0u && !skyTaaUsedThisFrame;
+    const float animTimeSec = (float)std::fmod(std::max(simSecInDay, 0.0), 3600.0);
+    const float dayness = glm::clamp((sunDirENU.w + 0.1f) / 0.3f, 0.0f, 1.0f);
+
     OrbitalFxPC pc{};
     pc.skyView = camera.viewMatrix();
     pc.fovYRad = glm::radians(camera.fovYDeg);
@@ -226,23 +232,37 @@ void SatelliteSim::recordOrbitalFx(VkCommandBuffer cmd, VulkanContext &ctx)
     pc.screenW = (float)ctx.swapExtent.width;
     pc.screenH = (float)ctx.swapExtent.height;
     pc.sunDirExp = glm::vec4(glm::vec3(sunDirENU), skyExposure());
-    pc.aux = glm::vec4(plumeMieActive() ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f);
+    pc.aux = glm::vec4(plumeMieActive() ? 1.0f : 0.0f, dayness, 0.0f, 0.0f);
 
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, orbitalFxPipeline);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, orbitalFxPipeLayout, 0, 1, &orbitalFxDescSet, 0, nullptr);
 
     if (nVents > 0)
     {
-        pc.params = glm::vec4(0.0f, (float)nVents, manualDepth ? 1.0f : 0.0f, 0.0f);
+        pc.params = glm::vec4(0.0f, (float)nVents, manualDepth ? 1.0f : 0.0f, animTimeSec);
         vkCmdPushConstants(cmd, orbitalFxPipeLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                            0, sizeof(pc), &pc);
         vkCmdDraw(cmd, 4, nVents, 0, 0);
     }
     if (nColls > 0)
     {
-        pc.params = glm::vec4(1.0f, (float)nColls, manualDepth ? 1.0f : 0.0f, 0.0f);
+        pc.params = glm::vec4(1.0f, (float)nColls, manualDepth ? 1.0f : 0.0f, animTimeSec);
         vkCmdPushConstants(cmd, orbitalFxPipeLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                            0, sizeof(pc), &pc);
         vkCmdDraw(cmd, 4, nColls * kOrbitalShardsPerColl, 0, 0);
+    }
+    if (nPlumes > 0)
+    {
+        // Mode 2: Analytical pressure-responsive rocket plume cones + Mach shock diamonds / barrel shock / vacuum fan
+        pc.params = glm::vec4(2.0f, (float)nPlumes, manualDepth ? 1.0f : 0.0f, animTimeSec);
+        vkCmdPushConstants(cmd, orbitalFxPipeLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                           0, sizeof(pc), &pc);
+        vkCmdDraw(cmd, 4, nPlumes, 0, 0);
+
+        // Mode 3: Shear-layer / skirt transition particles + pad flame-diverter jets/steam/sparks + 3D acoustic ripples
+        pc.params = glm::vec4(3.0f, (float)nPlumes, manualDepth ? 1.0f : 0.0f, animTimeSec);
+        vkCmdPushConstants(cmd, orbitalFxPipeLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                           0, sizeof(pc), &pc);
+        vkCmdDraw(cmd, 4, nPlumes * kPlumeParticlesPerStage, 0, 0);
     }
 }

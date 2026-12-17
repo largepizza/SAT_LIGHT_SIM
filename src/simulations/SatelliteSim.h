@@ -942,18 +942,20 @@ struct RainDrawPC
 };
 static_assert(sizeof(RainDrawPC) == 128, "RainDrawPC layout mismatch");
 
-// ── Near-field orbital micro-effects (SatelliteSimOrbitalFx.cpp, orbital_fx.vert/.frag, 2026-12-15) ──
-static constexpr uint32_t kMaxOrbitalVents      = 16;
-static constexpr uint32_t kMaxOrbitalColls      = 16;
-static constexpr uint32_t kOrbitalShardsPerColl = 2048;
+// ── Near-field orbital micro-effects (SatelliteSimOrbitalFx.cpp, orbital_fx.vert/.frag, 2026-12-15 / 2026-12-16) ──
+static constexpr uint32_t kMaxOrbitalVents        = 16;
+static constexpr uint32_t kMaxOrbitalColls        = 16;
+static constexpr uint32_t kOrbitalShardsPerColl   = 2048;
+static constexpr uint32_t kMaxOrbitalPlumes       = 16;
+static constexpr uint32_t kPlumeParticlesPerStage = 968; // 512 shear/skirt + 448 pad diverter/steam/sparks + 8 3D acoustic shells
 
 struct OrbitalFxPC
 {
     glm::mat4 skyView;
     float fovYRad, aspect, screenW, screenH;
     glm::vec4 sunDirExp;   // xyz = sunDirENU, w = skyExposure()
-    glm::vec4 params;      // x = mode (0=vent, 1=shards), y = count, z = manualDepth, w = simTimeSec
-    glm::vec4 aux;         // x = plumeMieOn, y = highlightRolloff, z = 0, w = 0
+    glm::vec4 params;      // x = mode (0=vent, 1=shards, 2=plumeCone, 3=plumeParticles+ripples), y = count, z = manualDepth, w = animTimeSec
+    glm::vec4 aux;         // x = plumeMieOn, y = dayness, z = 0, w = 0
 };
 static_assert(sizeof(OrbitalFxPC) == 128, "OrbitalFxPC layout mismatch");
 
@@ -975,10 +977,23 @@ struct GpuOrbitalColl
     glm::vec4 ampSeed;     // x = visual gain, y = parentRadiusM, z = fadeOut, w = uintBitsToFloat(seed32)
     glm::vec4 flashCol;    // rgb = prompt impact hot flash colour, w = hotFlashBoost
 };
+struct GpuOrbitalPlume
+{
+    glm::vec4 posR0;       // xyz = engine exit plane center (camera-relative ENU, m), w = cluster radius r0 (m)
+    glm::vec4 dirLen;      // xyz = unit exhaust flow axis (-nose, ENU), w = analytical cone length lenM (m)
+    glm::vec4 atm;         // x = pAtm = exp(-altM/7200), y = altM (m), z = tanHalf (pressure-driven), w = soot (0=methalox, 1=kerolox)
+    glm::vec4 coreCol;     // rgb = inner incandescent core / Mach diamond tint, a = intensity scale
+    glm::vec4 outerCol;    // rgb = outer mixing shear / vacuum mantle tint, a = engineCount
+    glm::vec4 padPosH;     // xyz = pad ground contact point (camera-relative ENU, m), w = hAbovePadM (<0 if aloft)
+    glm::vec4 padUpDiv;    // xyz = unit local up at pad (ENU), w = groundEffectStrength (0..1)
+    glm::vec4 padDir;      // xyz = primary flame-trench axis (ENU, perp to padUp), w = uintBitsToFloat(seed32)
+};
+static_assert(sizeof(GpuOrbitalPlume) == 128, "GpuOrbitalPlume layout mismatch");
 struct GpuOrbitalFxBuf
 {
-    GpuOrbitalVent vents[kMaxOrbitalVents];
-    GpuOrbitalColl colls[kMaxOrbitalColls];
+    GpuOrbitalVent  vents[kMaxOrbitalVents];
+    GpuOrbitalColl  colls[kMaxOrbitalColls];
+    GpuOrbitalPlume plumes[kMaxOrbitalPlumes];
 };
 
 // ── Lightning channels (SatelliteSimLightning.cpp, lightning.vert/.frag, 2026-10-05) ──
@@ -11424,8 +11439,9 @@ private:
     VkBuffer orbitalFxBuf = VK_NULL_HANDLE;
     VmaAllocation orbitalFxMem = VK_NULL_HANDLE;
     void *orbitalFxMapped = nullptr;
-    std::vector<GpuOrbitalVent> orbitalVents_;
-    std::vector<GpuOrbitalColl> orbitalColls_;
+    std::vector<GpuOrbitalVent>  orbitalVents_;
+    std::vector<GpuOrbitalColl>  orbitalColls_;
+    std::vector<GpuOrbitalPlume> orbitalPlumes_;
     VkDescriptorSetLayout rainDescLayout = VK_NULL_HANDLE;
     VkDescriptorPool rainDescPool = VK_NULL_HANDLE;
     VkDescriptorSet rainDescSet = VK_NULL_HANDLE;
