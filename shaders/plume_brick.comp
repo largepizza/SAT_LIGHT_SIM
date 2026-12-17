@@ -37,6 +37,11 @@ struct Brick {
     vec4 iso;   // x the iridescence's strength; y 1 = the ice's Mie optics (plume_mie.glsl); z 1 = the hot-staging
                 // billow (turbulent throughout), 0 = a stage's exhaust (turbulence fading with height); w the lobes' strength
     vec4 misc;  // x first Gaussian, y count, z seed (0..1), w the reference extinction (1/m: the splat's typical peak)
+    // A lift-off's ground cloud (iso.z = 2, 2026-12-16; iso.x = its jet's speed x distance, sun.xyz its lobes' wind drift):
+    vec4 amb;   // rgb the sky's light on it (the Gaussians' colour is the sunlight alone)
+    vec4 lpos;  // xyz the burning engine's light from the eye (m); w its intensity (0 none)
+    vec4 lcol;  // rgb its colour x albedo; w its soft radius (m)
+    vec4 flow;  // xyz the pad's ground point from the eye (m); w seconds since lift-off
 };
 const uint kMaxBricks = 4u;
 const int  kRes = 64;   // voxels per axis per brick; the atlas stacks the bricks along z
@@ -47,7 +52,7 @@ layout(set = 0, binding = 3) uniform sampler3D lobeTex;         // the clouds' b
 layout(set = 0, binding = 4, rgba16f) uniform writeonly image2D outL;   // rgb light (pre-scaled, below), a optical depth
 layout(set = 0, binding = 5, rgba32f) uniform writeonly image2D outT;   // r optical-depth-weighted distance (m), g the sky-lit depth
 layout(set = 0, binding = 6) uniform sampler2D sceneDepthTex;   // the composite's scene depth (same grid)
-layout(set = 0, binding = 7, r16f) uniform writeonly image3D shadowImg;   // mode 2 writes: the Sun's optical depth per voxel
+layout(set = 0, binding = 7, rg16f) uniform writeonly image3D shadowImg;  // mode 2 writes: the Sun's optical depth per voxel, g the engine light's
 layout(set = 0, binding = 8) uniform sampler3D shadowTex;                 // mode 1 reads (same image, GENERAL layout)
 layout(set = 0, binding = 9) uniform sampler2D plumeMieTex;               // the exhaust ice's Mie table (plume_mie.glsl)
 #include "plume_mie.glsl"
@@ -159,7 +164,7 @@ const float kBigScale = 0.4, kWarp = 0.05, kWarpMip = 3.0, kWarpSd = 0.06;
 vec3 warpL(Brick B, vec3 p)
 {
     vec3 l = (p - B.c.xyz) / B.h.xyz;
-    if (B.iso.z < 0.5 || B.iso.w <= 0.0) return l;   // (the hot-staging billow only; a trail's exhaust stays smooth)
+    if (B.iso.z < 0.5 || B.iso.z > 1.5 || B.iso.w <= 0.0) return l;   // (the hot-staging billow only; a trail's exhaust stays smooth)
     float hM = max(max(B.h.x, B.h.y), B.h.z);
     vec3  q  = (p - B.c.xyz - B.sun.xyz) / max(hM * kBigScale, 1.0) + vec3(B.misc.z * 19.0, B.misc.z * 41.0, B.misc.z * 7.0);
     // (three reads of the lobe field's g at a coarse mip, offset: a smooth vector field; at mip 0 the warp tore the
@@ -169,8 +174,44 @@ vec3 warpL(Brick B, vec3 p)
     return l + n * (kWarp * min(B.iso.w, 1.5) * hM) / B.h.xyz;
 }
 
+// A lift-off's ground cloud (2026-12-16, issue_20261216_204809): lobes of FIXED sizes (~70, 30, 12 m: the puffs grow, and
+// lobes tied to their size would zoom) that travel with the smoke: a flow map. The field is read displaced along the jet
+// (outward from the pad at K / r, rolling up), in two phases half a cycle apart, each fading out before its displacement
+// shears it, and moved to another part of the field each cycle so nothing repeats. Normalised to the one-phase variance.
+float groundField(vec3 q, float d, float age)
+{
+    float n1 = (textureLod(lobeTex, q / 280.0, 0.0).g - 0.475) / 0.12;
+    float n2 = (textureLod(lobeTex, q / 125.0 + 0.37, 0.0).g - 0.475) / 0.12;
+    float wA = 1.0 - smoothstep(20.0, 40.0, age);
+    float n3 = d < 3000.0 && wA > 0.0 ? (textureLod(lobeTex, q / 52.0 + 0.71, 0.0).g - 0.475) / 0.12 * (1.0 - smoothstep(1200.0, 3000.0, d)) * wA : 0.0;
+    return 0.5 * n1 + 0.32 * n2 + 0.2 * n3;
+}
+float groundLobes(Brick B, vec3 p)
+{
+    vec3  q = p - B.flow.xyz - B.sun.xyz;
+    float r = length(q.xy);
+    float u = B.iso.x / max(r, B.iso.x / 40.0);          // <= 40 m/s: faster sheared the lobes apart
+    vec3  v = vec3(q.xy * (u / max(r, 1.0)), 0.3 * u + 2.0);
+    const float C = 1.8;                                  // a cycle (s)
+    float a0 = B.flow.w / C, a1 = a0 + 0.5;
+    float f0 = fract(a0), f1 = fract(a1);
+    float w0 = 1.0 - abs(2.0 * f0 - 1.0), w1 = 1.0 - w0;
+    vec3  sd = vec3(B.misc.z * 371.0, B.misc.z * 113.0, B.misc.z * 237.0);
+    float dE = length(p);
+    float n = w0 * groundField(q - v * ((f0 - 0.5) * C) + sd + floor(a0) * vec3(97.0, 61.0, 43.0), dE, B.flow.w)
+            + w1 * groundField(q - v * ((f1 - 0.5) * C) + sd + (floor(a1) + 0.5) * vec3(97.0, 61.0, 43.0), dE, B.flow.w);
+    return n / sqrt(w0 * w0 + w1 * w1);
+}
+
 float shaped(Brick B, vec3 p, float e)
 {
+    if (B.iso.z > 1.5) {
+        float s = e / max(B.misc.w, 1e-12);
+        if (s < 0.01) return 0.0;                         // (no lobe lifts it to the edge)
+        float nn = groundLobes(B, p);
+        float g  = exp(1.5 * B.iso.w * nn) / 1.3;
+        return e * g * smoothstep(0.10, 0.22, s * g) * mix(1.0, smoothstep(-0.5, 0.35, nn) * 1.5, 0.8) * B.h.w;
+    }
     float kA = turbK(B, p);
     float k = B.iso.w * kLobeAmp * kA;
     float eRef = max(B.misc.w, 1e-12);
@@ -187,6 +228,7 @@ float shaped(Brick B, vec3 p, float e)
 // Without the lobes (the far light march: the lobes there are below its step)
 float smoothExt(Brick B, vec3 p, float e)
 {
+    if (B.iso.z > 1.5) return e * smoothstep(0.06, 0.26, e / max(B.misc.w, 1e-12)) * B.h.w;
     return e * mix(1.0, shell(e / max(B.misc.w, 1e-12)), turbK(B, p)) * B.h.w;
 }
 
@@ -228,22 +270,46 @@ float sunDepth(uint b, Brick B, vec3 p, vec3 sunDir)
     return tN + tF;
 }
 
+// The optical depth from p to the engine light (a ground cloud's), inside the brick: the lobes' own shade near by
+// (two short steps: without them the night cloud was one flat white shape), the smooth extinction beyond (5 steps)
+float engineDepth(uint b, Brick B, vec3 p)
+{
+    vec3  d  = B.lpos.xyz - p;
+    float len = length(d);
+    vec3  dn = d / max(len, 1e-3);
+    vec3  id = 1.0 / (abs(dn) + 1e-12) * sign(dn + 1e-12), q0 = p - B.c.xyz;
+    vec3  ea = (B.h.xyz - q0) * id, eb = (-B.h.xyz - q0) * id;
+    float L = clamp(min(min(max(ea.x, eb.x), max(ea.y, eb.y)), max(ea.z, eb.z)), 0.0, len);
+    float t = 0.0, n0 = min(L, 36.0);
+    for (int k = 0; k < 2; ++k) {
+        vec3 ps = p + dn * ((float(k) + 0.5) * n0 * 0.5);
+        t += shaped(B, ps, volAt(b, (ps - B.c.xyz) / B.h.xyz)) * n0 * 0.5;
+    }
+    for (int k = 0; k < 5; ++k) {
+        vec3 ps = p + dn * (n0 + (float(k) + 0.5) * (L - n0) / 5.0);
+        t += smoothExt(B, ps, volAt(b, (ps - B.c.xyz) / B.h.xyz)) * (L - n0) / 5.0;
+    }
+    return t;
+}
+
 // Mode 2: the shadow atlas, one voxel a thread (after the splat; the march reads it)
 void shadow()
 {
     ivec3 v = ivec3(gl_GlobalInvocationID);
     uint  b = uint(v.z) / uint(kRes);
     if (v.x >= kRes || v.y >= kRes || b >= kMaxBricks) return;
-    float tS = 0.0;
+    float tS = 0.0, tE = 0.0;
     if (b < hdr.x) {
         Brick B = bricks[b];
         vec3 l = (vec3(v.x, v.y, v.z - int(b) * kRes) + 0.5) / float(kRes) * 2.0 - 1.0;
         // empty air (most of a box) is skipped: below 0.4% of the reference no lobe (x <= ~16) lifts it to the shell
         // (s 0.10), so the march never takes light there (its trilinear neighbours at an edge read 0: a lit rim)
-        if (volAt(b, warpL(B, B.c.xyz + l * B.h.xyz)) * B.h.w > 0.004 * B.misc.w)
+        if (volAt(b, warpL(B, B.c.xyz + l * B.h.xyz)) * B.h.w > 0.004 * B.misc.w) {
             tS = sunDepth(b, B, B.c.xyz + l * B.h.xyz, normalize(pc.sunDirENU.xyz));
+            if (B.iso.z > 1.5 && B.lpos.w > 0.0) tE = engineDepth(b, B, B.c.xyz + l * B.h.xyz);
+        }
     }
-    imageStore(shadowImg, v, vec4(min(tS, 60000.0)));
+    imageStore(shadowImg, v, vec4(min(tS, 60000.0), min(tE, 60000.0), 0.0, 0.0));
 }
 
 // Henyey-Greenstein, per steradian
@@ -285,11 +351,14 @@ void march()
             float t0 = max(max(max(tmin.x, tmin.y), tmin.z), 0.0);
             float t1 = min(min(min(tmax.x, tmax.y), tmax.z), tScene);
             if (t1 <= t0) continue;
-            const int N = 64;
+            bool gnd = B.iso.z > 1.5;
+            // (a ground cloud's steps and fine lobes ease off as it ages: soft and thin, and by then round the eye, every
+            // texel's; 96 steps of it cost 5 ms a minute after lift-off)
+            int N = gnd ? int(mix(96.0, 36.0, smoothstep(10.0, 40.0, B.flow.w))) : 64;
             float dt = (t1 - t0) / float(N);
             float P  = max(B.c.w * kLobeScale, 1.0) * 0.25;   // one lobe (the billow volume has 4 per period)
             // iridescence's strength here: the brick's (iso.x) within ~35 deg of the Sun (forward scattering)
-            float iridK = B.iso.x * smoothstep(0.80, 0.93, cosT);
+            float iridK = gnd ? 0.0 : B.iso.x * smoothstep(0.80, 0.93, cosT);
             for (int s = 0; s < N; ++s) {
                 float t = t0 + (float(s) + jit) * dt;
                 vec3  p = t * dir;
@@ -298,7 +367,34 @@ void march()
                 float e = shaped(B, p, v4.a);
                 if (e * dt < 1e-6) continue;
                 // The Sun through the brick's own mass: the shadow atlas (mode 2), lobes and all, trilinear
-                float tS = textureLod(shadowTex, atlasUV(b, l), 0.0).r;
+                vec2  tSE = textureLod(shadowTex, atlasUV(b, l), 0.0).rg;
+                float tS = tSE.r;
+                if (gnd) {
+                    // The ground cloud: thick white steam under a low Sun. Single scattering, the deeper light as an
+                    // isotropic diffusion term (a thick lit face ~ a white wall, 1 / pi), its own sky light (less in the
+                    // crevices and near the ground under it), and the engine's light through the mass between. Its sky
+                    // light is its own, so it gives back none of the background (avW: 0): handed the 0.85 of it the thin
+                    // high exhaust scatters, an opaque cloud was a pane of glass with the horizon showing through it.
+                    float tL = e * 35.0;
+                    float msG = 1.0 - exp(-0.8 * (tS + tL));
+                    vec3  Ls = (v4.rgb / max(v4.a, 1e-30)) * (phaseP * exp(-tS) + msG * (0.17 * exp(-0.45 * tS) + 0.06 * exp(-0.10 * tS)));
+                    float hG = clamp((p.z - B.flow.z) / 60.0, 0.0, 1.0);
+                    // the sunlit ground's and the lit lobes' light on the shaded side (navy from the blue sky alone)
+                    Ls += (v4.rgb / max(v4.a, 1e-30)) * vec3(1.0, 0.96, 0.90) * (0.085 * max(pc.sunDirENU.z, 0.0) * (1.0 - 0.4 * hG) * exp(-0.2 * tL));
+                    Ls += B.amb.rgb * (0.24 * mix(0.45, 1.0, hG) * exp(-0.35 * tL));
+                    if (B.lpos.w > 0.0) {
+                        vec3 rl = p - B.lpos.xyz;
+                        Ls += B.lcol.rgb * (B.lpos.w / (dot(rl, rl) + B.lcol.w * B.lcol.w) * (0.10 * exp(-tSE.g) + 0.07 * exp(-0.15 * tSE.g)));
+                    }
+                    float dTg = e * dt, scg = T * (1.0 - exp(-dTg));
+                    L += scg * Ls;
+                    scW += scg;
+                    T *= exp(-dTg);
+                    tau += dTg;
+                    tW += dTg * t;
+                    if (T < 1e-3) break;
+                    continue;
+                }
                 // the Earth's shadow at the sample (the plumes' own test)
                 vec3  P3 = obsPos + p;
                 float sp = dot(P3, sunDir);

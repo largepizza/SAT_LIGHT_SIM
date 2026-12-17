@@ -164,7 +164,7 @@ void main()
 
     if (mode == 3)
     {
-        // ── Mode 3: Near-field plume shear particles + pad flame-diverter + 3D acoustic launch ripples ──
+        // ── Mode 3: Near-field plume shear particles + pad flame-diverter + pad sparks ──
         uint id = uint(gl_InstanceIndex);
         uint pi = id / kPlumeParticlesPerStage;
         uint si = id - pi * kPlumeParticlesPerStage;
@@ -185,38 +185,6 @@ void main()
         float soot   = P.atm.w;
         float gEff   = P.padUpDiv.w;
         uint  seed   = floatBitsToUint(P.padDir.w);
-
-        // ── Family C (si in [960, 968)): 8 Expanding 3D Hemispherical Acoustic Shockwave Shells (Shot 4!) ──
-        if (si >= 960u)
-        {
-            if (gEff <= 0.01) { cullVert(); return; }
-            uint wi = si - 960u; // 0..7
-            // Speed of sound c_s = 340 m/s, 8 staggered waves over 0.88 s period -> new ripple every 0.11 s!
-            const float kPeriod = 0.88;
-            float ph = fract(simT / kPeriod + float(wi) * 0.125);
-            float R  = 12.0 + ph * (340.0 * kPeriod); // 12 m -> 311 m
-            // Origin sits between the launch mount impingement zone and the engine exit plane
-            vec3 padPos = P.padPosH.xyz;
-            vec3 padUp  = normalize(P.padUpDiv.xyz);
-            float hOrigin = min(max(P.padPosH.w * 0.45, 6.0), 40.0);
-            vec3 center = padPos + padUp * hOrigin;
-
-            vec3 uR = normalize(P.padDir.xyz);
-            vec3 vR = cross(padUp, uR);
-            float bR = R + 8.0;
-            vec2 mn, mx;
-            if (!projectConeQuad(center - padUp * 6.0, center + padUp * bR, uR, vR, bR, bR, tanHalfY, mn, mx))
-            {
-                cullVert();
-                return;
-            }
-            vec2 ndc = mix(mn, mx, 0.5 * corner + 0.5);
-            gl_Position = vec4(ndc, 0.0, 1.0);
-            vLocal = corner;
-            vColor = vec4(center, R); // passed to frag for exact 3D ray-sphere acoustic shell intersection
-            vMeta  = vec4(float(pi), ph, gEff, 2.0); // shapeKind 2 = 3D acoustic shell
-            return;
-        }
 
         // Pad ground-effect & flame-diverter families only active near ground
         if (si >= 512u && gEff <= 0.01) { cullVert(); return; }
@@ -296,7 +264,7 @@ void main()
         }
         else
         {
-            // ── Family B (si in [512, 960)): Pad Ground-Effect, Twin Flame-Diverter Jets, Deluge Steam & Embers ──
+            // ── Family B (si in [512, 800)): Twin Flame-Diverter Jets & Embers ──
             vec3 padPos = P.padPosH.xyz;
             vec3 padUp  = normalize(P.padUpDiv.xyz);
             vec3 padX   = normalize(P.padDir.xyz);         // flame trench primary axis (+X / -X, perp to catch tower!)
@@ -307,58 +275,31 @@ void main()
             {
                 // ── B1 (160 particles): Twin High-Speed Flame-Diverter Exhaust Jets blasting out +/- padX ──
                 float side = (si % 2u == 0u) ? 1.0 : -1.0;
-                float life = mix(0.65, 1.45, h0.y);
+                float life = mix(0.45, 0.95, h0.y);
                 float f = fract(simT / life + h0.x);
 
                 // Fan out +/- 24 deg horizontally from trench axis, biased slightly toward +padY (away from tower)
                 float fanAng = (h0.z - 0.5) * 0.78;
                 vec3 jetDir = normalize(padX * (side * cos(fanAng)) + padY * (sin(fanAng) + 0.16));
-                float distOut = 9.0 + f * mix(90.0, 210.0, h1.x);
+                float distOut = 9.0 + f * mix(40.0, 95.0, h1.x);
                 // Buoyant upward curl at the outer ends as hot gas expands and rises off the concrete pad
-                float curlUp = 1.8 + 3.5 * h1.y + pow(f, 2.0) * mix(20.0, 52.0, h1.z);
+                float curlUp = 1.8 + 3.5 * h1.y + pow(f, 2.0) * mix(6.0, 20.0, h1.z);
                 float latJit = (h2.x - 0.5) * (4.0 + 18.0 * f);
 
                 pEnu = padPos + jetDir * distOut + padUp * curlUp + cross(padUp, jetDir) * latJit;
                 vFlow = normalize(jetDir + padUp * (0.12 + 0.55 * f));
 
                 shapeKind = 0.0;
-                float grow = mix(8.0, 30.0, pow(f, 0.78)) * mix(0.8, 1.45, h2.y);
+                float grow = mix(6.0, 17.0, pow(f, 0.78)) * mix(0.8, 1.45, h2.y);
                 physWid = grow;
                 physLen = grow * mix(1.45, 2.10, 1.0 - f * 0.4);
 
-                // Fiery rich orange-amber throat -> warm billowing backlit cream/apricot steam (pure additive: zero dark smudges!)
+                // The flame in the diverter's mouth only: the smoke it turns into is a volume (the ground brick, plume_brick.comp)
                 vec3 fiery = mix(vec3(1.0, 0.72, 0.30), vec3(1.0, 0.38, 0.08), smoothstep(0.0, 0.42, f));
-                vec3 steam = mix(vec3(0.96, 0.62, 0.32), vec3(0.84, 0.78, 0.72), smoothstep(0.35, 0.88, f));
-                vec3 col = mix(fiery, steam, smoothstep(0.18, 0.62, f));
+                vec3 col = fiery;
                 float fade = smoothstep(0.0, 0.08, f) * (1.0 - smoothstep(0.55, 1.0, f));
                 float nearFire = 1.0 + 1.15 * exp(-f * 4.5);
                 rad = col * (inten * gEff * fade * nearFire * 0.14);
-                alpha = 0.0;
-            }
-            else if (si < 832u)
-            {
-                // ── B2 (160 particles): 360-deg Ground-Effect Deluge Steam & Dust Rollout Ring ──
-                float life = mix(1.2, 2.5, h0.y);
-                float f = fract(simT / life + h0.x);
-                float az = 6.2831853 * h0.z;
-                vec3 rDir = cos(az) * padX + sin(az) * padY;
-
-                float distOut = 12.0 + pow(f, 0.76) * mix(70.0, 175.0, h1.x);
-                // Toroidal vortex rollout hugging the ground then curling upward
-                float liftH = 2.0 + 6.0 * h1.y + pow(f, 1.60) * mix(16.0, 44.0, h1.z);
-                pEnu = padPos + rDir * distOut + padUp * liftH;
-                vFlow = normalize(rDir + padUp * (0.15 + 0.35 * f));
-
-                shapeKind = 0.0;
-                float sz = mix(9.5, 34.0, pow(f, 0.80)) * mix(0.8, 1.4, h2.y);
-                physWid = sz;
-                physLen = sz * mix(1.10, 1.40, h2.z);
-
-                // Inner face richly fire-lit orange-amber, outer billowing deluge steam warm twilight cream (pure additive!)
-                float fireLit = exp(-distOut / 55.0);
-                vec3 steamCol = mix(vec3(0.78, 0.74, 0.70), vec3(1.0, 0.50, 0.16), clamp(fireLit * 1.1, 0.0, 1.0));
-                float fade = smoothstep(0.0, 0.12, f) * (1.0 - smoothstep(0.55, 1.0, f));
-                rad = steamCol * (inten * gEff * fade * (0.070 + 0.14 * fireLit));
                 alpha = 0.0;
             }
             else

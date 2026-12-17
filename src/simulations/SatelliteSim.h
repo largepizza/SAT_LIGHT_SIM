@@ -947,7 +947,7 @@ static constexpr uint32_t kMaxOrbitalVents        = 16;
 static constexpr uint32_t kMaxOrbitalColls        = 16;
 static constexpr uint32_t kOrbitalShardsPerColl   = 2048;
 static constexpr uint32_t kMaxOrbitalPlumes       = 16;
-static constexpr uint32_t kPlumeParticlesPerStage = 968; // 512 shear/skirt + 448 pad diverter/steam/sparks + 8 3D acoustic shells
+static constexpr uint32_t kPlumeParticlesPerStage = 800; // 512 shear/skirt + 160 pad diverter flame + 128 pad sparks
 
 struct OrbitalFxPC
 {
@@ -3748,8 +3748,13 @@ private:
         glm::vec4 sun;  // xyz the lobes' anchor (the staging point, Earth-fixed) from the centre (m); w albedo
         glm::vec4 iso;  // x the iridescence's strength (near the Sun); w the lobes' strength
         glm::vec4 misc; // x first Gaussian, y count, z seed (0..1), w the reference extinction (1/m)
+        // (2026-12-16) a lift-off's ground cloud only (iso.z = 2; iso.x = its jet's speed x distance, sun.xyz its wind drift):
+        glm::vec4 amb{0.0f};  // rgb the sky's light on it
+        glm::vec4 lpos{0.0f}; // xyz the engine light that reaches it, from the eye (ENU, m); w its intensity
+        glm::vec4 lcol{0.0f}; // rgb its colour x albedo; w its soft radius (m)
+        glm::vec4 flow{0.0f}; // xyz the pad's ground point from the eye (ENU, m); w seconds since lift-off
     };
-    static_assert(sizeof(GpuPlumeBrick) == 80); // plume_brick.comp Brick
+    static_assert(sizeof(GpuPlumeBrick) == 144); // plume_brick.comp Brick
     static constexpr uint32_t kMaxPlumeBricks = 4, kMaxBrickGaussians = 512, kBrickRes = 64;
     bool plumeBricksOn = true;      // launches.plume_bricks
     float plumeBrickLobes = 1.0f;   // launches.plume_brick_lobes (0 = the smooth splat)

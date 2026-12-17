@@ -578,6 +578,12 @@ launches follow per-program cadences (no real manifest).
   mean 45 -> 68 levels): the young exhaust now sits where the engine light is, not averaged over one long head
   Gaussian (`launches.engine_light_gain` is its slider). cloud_march 128 registers; cloud_march and the launches' CPU
   within run-to-run noise (that noise was 7 ms of cloud_march between two launches of the same view).
+  - **Where a knot is (2026-12-16, issue_20261216_204809 "plume trail near the rocket is always pulsating").** `knotAt` = the
+    nozzle at the knot's own emission time + the displacement exhaust of that age has from its nozzle (both bracketing
+    parcels' histories at that age). On the chord between the parcels as they are now, it cut the corner of a curve (3 km/s
+    exhaust stopped by the air) by an amount that changed with the youngest parcel's age: every knot slid to the nozzle and
+    back once a parcel interval (1.5 s), and the engine light on it (1 / r^2) with it. Riding along 35 km up: 10.06 grey levels
+    at 0.62 Hz -> 0.13 (the steady brightness there 152 -> 133).
 - **The streaks reach the engines at every phase (2026-11-21, issue_20261121_120035 "Blinking rocket exhaust": "rocket
   exhaust blinks when up close", a Starship upper stage at 349 km seen from ~0.5 km beside it).** launchFillVisuals, the
   jellyfish streaks' segment cross-section (`addSpan`). A parcel stands for ages [age, age + dt], so once the youngest
@@ -634,8 +640,28 @@ launches follow per-program cadences (no real manifest).
   missed every brick). Scripts: tools/harness/scripts/plume_bricks_165031.satcmd, plume_iridescence.satcmd,
   plume_staging_window.satcmd, plume_bricks_motion.satcmd. `launch state` -> `plume_bricks` (range, half extents,
   weight, Gaussians, reference extinction, lobe period, anchor), `plume_brick_candidates`, `plume_brick_group_half_km`.
-  Not yet: bricks for the low trail and the ground clouds (lift-off), engine light inside a brick, a churn of the lobes
-  with time.
+  Not yet: bricks for the low trail and the landings' ground clouds. (The lift-off cloud has its own: next.)
+- **The lift-off cloud is a brick (2026-12-16, issue_20261216_204809 "large billowing clouds that eject from the sides of
+  launch pad").** `Cand::kind` 3 (`Parcel::ground` 1), own brick key (`lk * 4 + 2`), whole within 14 km of the pad, the
+  Gaussian list's from 20 km; `GpuPlumeBrick` `iso.z` = 2 and its last four vec4s (sky light, engine light, flow).
+  - **Motion**: `launch::makeWallJetPuff`, r' = K / max(r, r0) decaying with age (a radial wall jet), K0 = 4500
+    sqrt(flow1 / 20000) m^2/s. 4 of 6 puffs a step leave the diverter's ends (Starship pads: +-u; trench pads: the mouth at
+    -u), 2 go all round; the steam evaporates over 45-60 s, so the pad shows again after ~1 min and is clear by 2 min.
+  - **Exhaust that reaches the pad is this cloud's**: `buildParcels` `emit` takes up to 97% off the ascent exhaust while the
+    nozzle is under 0.5-2 x hImp. Left in both, it hung over the pad as a smooth white dome and veiled the brick.
+  - **Lobes** (`plume_brick.comp groundLobes`): fixed sizes (280 / 125 / 52 m periods), carried by a two-phase flow map
+    (1.8 s cycle) along the jet, so they churn outward without stretching; the fine octave and the steps (96 -> 36) ease off
+    by 40 s of age.
+  - **Light**: Sun through the shadow atlas (r), the burning engine through its g channel (RG16F; two short steps through the
+    lobes, then five smooth), its own sky light and the sunlit ground's bounce. It hands the composite NO sky give-back
+    (`outT.g` 0): with the 0.85 of thin high exhaust an opaque cloud let the horizon line through.
+  - **In front of clouds** (`cloud_march.comp`, `plAir`): targetA's one distance is the air split's, km out for a few per cent
+    of far cloud behind near smoke, which left the tower undrawn-over in the clouds' outlines: near, mostly opaque brick smoke
+    uses its own distance. Over ~35% opacity the texel also carries the emissive flag, else lightning.frag lights the smoke a
+    second time as cloud (by night: white, except in the far clouds' gaps). Thin smoke at night keeps the cloud's distance.
+    Remaining: a thin bright rim can show at the smoke's lower edge in sea haze ~20 s after a night lift-off.
+  - **Cost** (RTX 3070 Ti, 1600x900, the report's pad, GPU ms, old -> new build): T+0 16.6 -> 16.2, T+8 s 19.6 -> 17.4,
+    T+58 s (the eye inside it) 18.0 -> 18.2; the hot-staging view 12.5 -> 12.4 and its image unchanged (50 dB).
 - **The staging billow: dense, compact, lit through its lobes (2026-11-15, the user's reference photo of a twilight
   staging cloud: an opaque white-gold cumulus after the jellyfish's neck, lobes drawn across its whole face).** Light and
   shade on lobes need lobes of optical depth >~ 1; at the first cut the brick was tau < 0.3 through, ~0.06 a lobe, and
@@ -944,12 +970,15 @@ launches follow per-program cadences (no real manifest).
     (`kM`: composite fully when nearer than the mesh, none past 1.25 x its distance + 20 m): the stage sits inside its
     exhaust, whose light-weighted distance is about the hull's, and a hard test drew black blotches on the hull.
   - Not built: clouds lit by a burning rocket (a cumulus beside a night launch stays moonlit-dark).
-- **Near-field full-res rocket plumes, pad ground effect, acoustic ripples & point-skirt orbital vent (`orbital_fx` Modes 0, 2, 3; 2026-12-16, `issue_20261216_183909`):**
+- **Near-field full-res rocket plumes, pad flame & point-skirt orbital vent (`orbital_fx` Modes 0, 2, 3; 2026-12-16, `issue_20261216_183909`):**
   - `SatelliteSimOrbitalFx.cpp`, `shaders/include/orbital_fx.glsl`, `shaders/orbital_fx.vert/.frag`, `SatelliteSimLaunches.cpp` (`launchFillVisuals`, `engineLightAdd`, `engineLightsFlush`), `shaders/cloud_march.comp`.
   - **Double-precision observer lock (zero orbital jitter):** `launchFillVisuals` and `engineLightAdd` compute the observer position and ECI-to-ENU basis in double precision from `followObsEcef` (or `obsDir * obsEyeRadiusM()`) and `earthRotationAngle(t)`, matching `recordMeshScene`. Using float32 `obsECI` (~0.5 m ULP at 6.72e6 m) quantized close-up vents and plumes by ~10 px frame-to-frame when riding Starship at 7.3 km/s.
   - **Point-skirt Starship orbital vent (Mode 0):** Anchored at a crisp 0.18 m relief port on Starship's aft skirt rim (`upperFrame * (0, 4.42, 0.25)`, venting aft along `-Z`) with a condensed near-throat sunlit core (`z < 65 m`) and purely additive output (`alpha = 0`, eliminating the dark circle hole punched into the volumetric blue fan when `alpha` reached 0.88). The volumetric vent tail's `nozP` sits 24 m aft so the pinpoint relief cone reads crisply against space before feeding the far fan.
   - **Air-pressure-responsive analytical rocket plume cones (Mode 2):** `GpuOrbitalPlume` (128 B, up to `kMaxOrbitalPlumes = 16` burning stages within 50 km) drives a 32-step origin-shifted raymarched cone (`intersectTruncatedCone`, with apex nappe check `>= 0.0` so interior end-on views never clip a dark disc) using `pAtm = exp(-altM / 7200)`: collimated Mach shock diamonds at sea level (`tanHalf ~ 0.075`), curved under-expanded barrel shock + primary/secondary Mach discs at high altitude (`68 km`, `tanHalf ~ 0.44`), and wide Prandtl-Meyer vacuum expansion cones with 3/6-fold multi-nozzle interference filaments in orbit (`318 km`, `tanHalf ~ 0.90`), tinted by `vh.soot` (methalox blue-violet/peach-cyan vs kerolox gold-amber). Exposure-normalized (`1 / max(skyExposure(), 0.25)`) and purely additive; close up (`corePx > 1.5`), the old blurry emissive flame Gaussians crossfade down to 6% and the youngest volumetric knots ease in over 0.10–0.55 s.
-  - **Plume particles, flame diverter & fast 3D acoustic ripples (Mode 3):** `kPlumeParticlesPerStage = 968` GPU-procedural instances per active stage: 512 pressure-responsive shear-layer wisps & sparks smoothing the skirt/plume handoff, 448 pad-proximity particles (`hAbovePad < 280 m`: twin high-speed flame-diverter jets along `+/- padDir` perpendicular to the catch tower, 360° billowing deluge steam rollout, and ballistic hot sparks), plus 8 expanding 3D hemispherical acoustic shockwave shells (`c_s = 340 m/s`, 0.88 s period, thin dual-crest N-wave limb profile clipped strictly above the pad ground plane).
+  - **Plume particles and the diverter's flame (Mode 3):** `kPlumeParticlesPerStage = 800` GPU-procedural instances per burning stage: 512 shear-layer wisps and sparks, 160 flame jets in the diverter's mouth (they end within ~100 m) and 128 ballistic sparks, the last two only near the pad (`hAbovePad < 280 m`). The smoke is not drawn here: it is the ground brick below. (The 3D acoustic shells and the additive steam ring were removed 2026-12-16, issue_20261216_204809: the rings showed only in the smoke and read as corny.)
+  - **Hidden by the smoke (2026-12-16):** this pass draws after the cloud composite, so `orbital_fx.frag brickThrough` dims the flame and particles by the bricks' optical depth in front of them (bindings 5 / 6 = brickL / brickT, `pc.aux.z` = any brick this frame). Its set is written AFTER `createPlumeBrickTargets` in `recreateComputeScaledTargets`.
+  - **`orbitalFxBuf` is mirrored (`createMirrored`, 2026-12-16):** its positions are eye-relative. As one host-visible buffer it was overwritten while the previous frame was still drawing, so the flame slid off the engines whenever the observer moved round the rocket (about 15 px at a 14 px / frame sideways move, none visible after). A paused or still view cannot show it.
+  - **The engines' light on the hull** (`sphereLightCos`, sat_mesh_common.glsl; mesh_deferred_light.comp, sat_mesh.frag; 2026-12-16): a spherical light clipped at the surface's own horizon, (nl + s)^2 / 4s inside the penumbra. The linear wrap it replaced lit faces turned well away, and the hull read as one flat gradient.
   - **Feathered nozzle clip plane (`cloud_march.comp`):** Inside the `sSmSide` clip branch, `tau *= cf * cf` with `cf = smoothstep(0.0, 0.75, (pl.w - tc * dn) / max(sgt, 8.0))` (zero extra registers, 128-reg budget preserved) turns the infinite flat cut plane into a $C^1$-smooth feathered cone with zero straight diagonal/vertical wall across the sky when viewed side-on.
   - **Twilight engine-light adaptation (`engineLightsFlush`):** Attenuates the non-physical night lift itself (`aT = (dayness + (1 - dayness) * nL * adapt) / max(dayness + (1 - dayness) * nL, 1.0)`) instead of `mix(1, adapt, 1 - dayness)`, which had floored `aT` at `dayness` while `lift` stayed ~1800x during twilight liftoffs (causing a ~15x twilight whiteout spike at the pad).
 - **Ground clouds and the turbulent low trail** (2026-10-20, the user: "smoke trail effects (volumetric) on launch,
@@ -960,13 +989,10 @@ launches follow per-program cadences (no real manifest).
     few km. Their colour is x 4 pi by day (`nightBoost` = mix(10, 4 pi, dayness): the night value, 10, is the factor
     the twilight bells were tuned with, unchanged). The multiple scattering has a second term for optically THICK
     exhaust (`ms` + 0.17 (1 - exp(-0.25 tau^2))): ~albedo / pi for a white mass; thin trails unchanged.
-  - **Lift-off**: while the stack is within hImp = 60 (flow1 / 1000 kg/s)^0.4 m of the pad (~200 m Super Heavy, ~90 m
+  - **Lift-off** (the parcels' motion and drawing near the pad are the ground brick's since 2026-12-16, "The lift-off cloud
+    is a brick" above; what follows is the source's timing and mass): while the stack is within hImp = 60 (flow1 / 1000 kg/s)^0.4 m of the pad (~200 m Super Heavy, ~90 m
     Falcon 9; at least 3 s, at most 20 s), every 0.75 s parcels of exhaust + deluge steam start on the pad's ground
-    (`LPad::elevM`) and roll out: a Starship pad (water sprayed up through its steel deflector) 3 a step all round,
-    70-150 m/s; other pads 1 round the side and most of it out of the flame trench's mouth 70 m behind the pad (-u) as
-    a fan. Mass flow1 x 0.75 s x (1.3 deluge / 0.9) x (1 - h / hImp)^1.5 (floored 0.15); sigma0 22 m; they grow with
-    their speed through the air (`growK` 0.12: d sigma / dt += 0.12 min(|v - wind|, 60 m/s)), rise (`buoy` 0.25 m/s^2
-    fading over 90 s: hot steam), evaporate over 6-7 min; the wind carries them. `Parcel::ground` 1.
+    (`LPad::elevM`) and roll out. Mass flow1 x 0.75 s x (1.3 deluge / 0.9) x (1 - h / hImp)^1.5 (floored 0.15). `Parcel::ground` 1.
   - **Landings**: in a landing burn's last stretch (the stage within 80 (flow / 1000)^0.4 m of the ground: ~115 m
     Super Heavy, ~105 m the ship, ~50 m a Falcon-class booster) 3 parcels a 0.5 s spread from under it, 40-90 m/s.
     What they are follows the surface (`demElevCpu` > 1 m and `shoreDistCpu` < 0 = land): a pad (a tower catch: the

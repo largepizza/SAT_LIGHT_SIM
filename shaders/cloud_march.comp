@@ -3101,6 +3101,15 @@ void main() {
         // (the cloud's distance: its half-opacity point as the plumes thicken, its mean as they vanish -- continuous with
         // the texels beside the plume, which take the mean)
         tAirM = smokeAirSplitM(obsPos, dir, min(tSmD, gPlS1), mix(tCloudMeanT, tc, op), ocS / max(ocS + opS, 1e-4));
+        // A plume brick's smoke near the eye (a lift-off's ground cloud, 2026-12-16): the meshes are hidden by this distance
+        // too, and the split (in air brightness) sits km out for a few per cent of far cloud behind smoke 250 m away: the
+        // launch tower 300 m away stood unhidden in the far clouds' outlines. Mostly opaque smoke: its own distance.
+        // By night thin smoke keeps the cloud's distance: the engine-light pass lights this texel as cloud AT this distance
+        // (below), and in between the two the smoke's edge over a cloud was a white-hot outline.
+        if ((dustPad0 & 0x80000000u) != 0u && gPlS1 < 20000.0 && gPlS1 < 0.7 * tCloudMeanT) {
+            if (op <= 0.35 && sunDir.z < -0.05) tAirM = tCloudMeanT;
+            else if (gPlS1 < 3000.0 && gPlS1 < tAirM) tAirM *= pow(gPlS1 / tAirM, smoothstep(0.3, 0.75, op));
+        }
     } else if (smokeAir && tCloudMeanT < kNoSurfaceT && (gBB < 0.999 || smokeBack)) {
         // (merged: the smoke's share is all the composite's opacity but the cloud's)
         float oC = gBB * (1.0 - rc.a);
@@ -3131,7 +3140,11 @@ void main() {
     // (lightning.frag mode 2) took it for a cloud at the plume's distance and lit it a second time — the bright
     // ball round a burning stage seen from 300 m, and darker half-res blocks wherever a far cloud's texel (lit
     // only by its own, far distance) sat inside that glow (2026-10-20).
-    occKm = cloudAlphaFlag(occKm, tCloudMeanT >= kNoSurfaceT && tCloudOcclude < 0.0 && tEmitNear < kNoSurfaceT);
+    // (2026-12-16: and a ground brick's smoke in front of a cloud: lit by the engine in plume_brick.comp, it was lit again
+    // wherever a far cloud stood behind it: the night lift-off cloud white but for the far clouds' gaps. Not thin
+    // smoke: the flag drops the engine light on the cloud BEHIND too, and thin smoke had a grey fringe over a lit cloud)
+    bool brickFront = plAir && (dustPad0 & 0x80000000u) != 0u && gPlOp > 0.35 && gPlS1 < 20000.0 && gPlS1 < 0.7 * tCloudMeanT;
+    occKm = cloudAlphaFlag(occKm, brickFront || (tCloudMeanT >= kNoSurfaceT && tCloudOcclude < 0.0 && tEmitNear < kNoSurfaceT));
     imageStore(targetA, coord, vec4(B_total, occKm));
     imageStore(targetB, coord, vec4(A_total, terrainSunT));
     if (fullRes) {

@@ -1020,7 +1020,6 @@ void SatelliteSim::recreateComputeScaledTargets(VulkanContext &ctx)
     destroyCloudCombineTargets(ctx.device);
     createCloudCombineTargets(ctx);   // after the v2 targets and cloud targets: it points at both
     writeRainDescriptors(ctx);   // the scene depth image was recreated
-    writeOrbitalFxDescriptors(ctx);
     writeLightningDescriptors(ctx);
     writeSkyTileDepthDescriptor(ctx);
     computeHalfExtentBuilt = computeHalfExtent(ctx);
@@ -1032,6 +1031,7 @@ void SatelliteSim::recreateComputeScaledTargets(VulkanContext &ctx)
         destroyPlumeBrickTargets(ctx.device);
         createPlumeBrickTargets(ctx);
     }
+    writeOrbitalFxDescriptors(ctx); // (2026-12-16) reads the brick outputs too: after them
     writeNlcDescriptors(ctx);   // (2026-11-16) the noctilucent pass writes the cloud targets just recreated
     writePlumeShellDescriptors(ctx);   // (2026-12-01) and the dispersed high-altitude plume shell's
     writeSmokeLayerDescriptors(ctx);   // (2026-11-17) and the wildfire smoke layer's
