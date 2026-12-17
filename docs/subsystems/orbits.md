@@ -684,12 +684,14 @@ azimuth / elevation from the site and the Sun's elevation there).
   get a box" below); outside the 4 boxes `GroundBeamsBuf`
   (256 entries, with CPU `tAir * sinElev` and major-axis ellipse `cutoffSq`) carries it.
 - **The eye's display mapping, and what the sensor reads (2026-12-16, `issue_20261215_194909`,
-  `issue_20261207_195556`).** The beams' light exists in two scales. PHYSICAL: Suns, as above. DISPLAY: what the eye's
-  frames draw, D(E) = E + 0.013 (E / 2.5e-6)^0.25 = E + 0.3269 E^0.25 display Suns at "Beam light on cloud" 280
-  (`bvDisplayE`): a power law through the eye's own Moon (a beam of the full Moon's 2.5e-6 Suns is drawn at
-  `moonGain` 0.013), each 10x of light 1.78x on the display, monotonic at every count. One mirror 0.028 (2.2x the
-  Moon's light), 5 mirrors (2.7e-4) 0.042, 16 (7.4e-4) 0.055, 84 (1.7e-3, ~200 lux) 0.068 = 0.76x noon after the night
-  exposure (x 20 against the day's 1.8). It replaced the 2026-12-06 knee E + 0.65 E / (E + 0.0010), which drew 5 mirrors
+  `issue_20261207_195556`, `issue_20261216_181409`).** The beams' light exists in two scales. PHYSICAL: Suns, as above. DISPLAY: what the eye's
+  frames draw, D(E) = E + 0.3269 * E * (E + 2.5e-6)^-0.75 display Suns at "Beam light on cloud" 280
+  (`bvDisplayE`, `kBvEyeKnee = 2.5e-6` Suns = 1 full Moon): a power law through the eye's own Moon with a smooth linear
+  roll-off below full-Moon irradiance so faint/dying beams fade cleanly to zero (scale capped at 5200x instead of
+  58,133x at the old `1e-7` clamp, which kept dying clusters glowing at half-moonlight). Above moonlight each 10x of
+  light is ~1.78x on the display, monotonic at every count (1..84 mirrors stay within 0.1-3.2% of the pure power law):
+  one mirror 0.0276 (2.1x the Moon's light), 5 mirrors (2.7e-4) 0.0419, 16 (7.4e-4) 0.0545, 84 (1.7e-3, ~200 lux)
+  0.0680 = 0.76x noon after the night exposure (x 20 against the day's 1.8). It replaced the 2026-12-06 knee E + 0.65 E / (E + 0.0010), which drew 5 mirrors
   at 0.137 (x 20 = 2.7, above noon) and went flat past ~17 mirrors. Measured at issue 194909's shots (Kamuthi, 2 / 16 /
   84 beams on the site; the HUD's 1 / 150 / 362 are the constellation's totals), ground under the observer in the
   eye's u: 2.04e-2 / 8.82e-2 / 1.16e-1 before, 1.16e-2 / 1.79e-2 / 1.98e-2 now; the eye meter's mean 0.120 / 0.412
@@ -767,12 +769,19 @@ azimuth / elevation from the site and the Sun's elevation there).
       at share 0.40 as the flight ends, gone 45 frames later). Cost: `cpu_ms.beam_readback` 0.088 ms before and
       0.086 / 0.099 after (two launches each, 8 reps), GPU total 9.58 -> 9.65 ms at the trail's view (inside the
       spread between launches; no dispatch changed).
-    - Not covered. A site more than 100 km from the eye that the camera looks at gets no preference: from there it can
-      still lose its box to a busier one (with the fade). A site's upper-air shaft (above 15.5 km, the merged cluster
-      lights) still switches on in one frame when its box goes, and only where no other box holds the site. An abrupt
-      change of a boxed site's own light (the stepped replay lands two more beams in one 12-s jump) can still leave a
-      faint trapezoid for a few frames (3.3 levels at its edge on one of 17 steps, not reproduced on a second pass):
-      that lag is in the cloud targets, not in the slots.
+    - Not covered / follow-up (`issue_20261216_181409`): when a boxed site's last on-site beam goes out (`rk < 0`),
+      its box slot frees at once and its lingering `trackedClusters` are retired (and matching already-emitted
+      `cloudLights.entries[]` zeroed that frame); likewise unfed clusters are retired on `bvSlotFade <= 0` or a >20 km
+      eye jump. Without this, dead clusters that had been masked by `bvSiteAt()` while the box lived unmasked all at
+      once when the box closed, appearing as floating detached blue blobs at 15.5 km altitude (`sLo = kBvZ1 / sinE`).
+      Unboxed upper-air shafts (`cloud_v2_beamvol.comp` `kMode 3`) also feather smoothly across 15.5-21.5 km
+      (`smoothstep(kBvZ1, kBvZ1 + 6000.0, hM)`). In the same pass, `cloud_v2_beamvol.comp` evaluates boxed upper-air
+      ray-cylinder tests directly in each site's orthonormal box frame with a 900-km bounding-sphere cull, hoists
+      `bvSiteScale`, skips texture/terrain fetches past `od >= 16` in `kMode 1`, and early-outs empty `n == 0` blocks
+      in `kMode 2` (`sun_horizon` 1.63 -> 1.45 ms on 4 sites / 196 beams; 0.98 -> 0.79 ms on 3 sites / 41 beams).
+      A site more than 100 km from the eye that the camera looks at still gets no preference over busier sites (with
+      the fade). An abrupt change of a boxed site's own light can still leave a faint trapezoid for a few frames in the
+      cloud targets' history.
 - **Proposal, not built: sun spots of tumbling mirrors (2026-11-25).** A tumbling sail's Sun image (the same 0.53-deg
   cone, ~4.7 km across from 500 km, one mirror's E) sweeps the ground at 2 omega x slant: 10-800 km/s for its 40-600 s
   tumble at 500-2500 km. About 30% of sunlit tumbling mirrors aim at the Earth at any instant. Within ~25 km of the eye

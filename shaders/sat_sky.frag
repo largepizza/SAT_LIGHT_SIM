@@ -9332,9 +9332,17 @@ void main() {
             float vOd  = dot(obsPos, dir);
             // (No longer a path than the sea-level horizon's, 5.8 x: a ray over the limb from high in the air.)
             float vRh  = vR0 * inversesqrt(vR0 * vR0 - min(dot(obsPos, obsPos) - vOd * vOd, R_EARTH * R_EARTH));
+#ifdef SKY_ENV
+            const float vBeamR = 0.0;
+#else
+            // Isotropic zenith beam sky brightness only (matching skyglowInfo.x and zenith twilight above):
+            // directional mwBeamR uses the 16-sector beamGlowDome[], which cut a 22.5-deg black trapezoid
+            // out of the natural night veil toward a distant reflector site (issue_20261216_181409).
+            float vBeamR = (1.0 - smoothstep(10000.0, 25000.0, obsEffH)) * cloud.mwStar2.w * (4.0 * 39.810717);
+#endif
             float vBg  = 1.0 + max(skyglowInfo.x, 0.0)
                        + pow(10.0, -0.4 * (darkSkyTwilightMag(vec3(0.0, 0.0, 1.0), sunDirENU.xyz, sunDirENU.w) - kSkyMagPristine))
-                       + 39.81 * moonBrightSky * atmFracSky + mwBeamR;
+                       + 39.81 * moonBrightSky * atmFracSky + vBeamR;
             float vK   = min(satAdaptK / vBg, 1.0)
                        * (1.0 + 0.5 * max(vRh - 1.0, 0.0) * extinctionMW)
                        * nightFactorEffSky * atmFracSky * clamp(cloudBlock, 0.0, 1.0);

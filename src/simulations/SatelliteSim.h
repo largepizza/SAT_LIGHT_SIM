@@ -1338,11 +1338,12 @@ static constexpr int kBvSites = 4, kBvMaxBeams = 512;
 static constexpr int kBvNX = 128, kBvNY = 128, kBvNZ = 64, kBvRays = 20;   // == beam_vol.glsl
 static constexpr int kBvShX = 320, kBvShY = 180, kBvShZ = 64;              // the shafts' volume (== beam_vol.glsl)
 // The eye's display scale of a site's beam light (== beam_vol_warp.glsl bvSiteScale, keep in step): the display mapping
-// D(E) = E + 0.013 (E / 2.5e-6)^0.25 of the site's unshadowed irradiance E (Suns) over E x 280 (the default of
-// "Beam light on cloud": every consumer multiplies by that slider). 2026-12-16, issue_20261215_194909.
+// D(E) = E + 0.3269 * E * (E + 2.5e-6)^-0.75 of the site's unshadowed irradiance E (Suns) over E x 280 (the default of
+// "Beam light on cloud": every consumer multiplies by that slider; linear below 1 full Moon so dying beams fade to 0).
+// 2026-12-16, issue_20261215_194909 / issue_20261216_181409.
 inline float bvSiteScaleCpu(float eSite)
 {
-    return (1.0f + 0.3269f * std::pow(std::max(eSite, 1e-7f), -0.75f)) * (1.0f / 280.0f);
+    return (1.0f + 0.3269f * std::pow(std::max(eSite, 0.0f) + 2.5e-6f, -0.75f)) * (1.0f / 280.0f);
 }
 struct GpuBeamVolSite
 {
