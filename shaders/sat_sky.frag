@@ -6048,6 +6048,30 @@ void main() {
 #endif
 #endif
 
+#ifndef SKY_LITE
+    // Overhead aurora light scattered by the lower atmosphere (Rayleigh + Mie, 2026-12-16, issues 20261216_181946 /
+    // 20261207_204202): extended overhead source -> isotropic in-scatter (E / (4 pi) = 0.25 E_u) along the view ray's
+    // Rayleigh + Mie optical depth, placed after SKY_EYE_PHOTO_COLOURS so aurora-lit air keeps its line colour. Split
+    // into full ray (color, occluded behind clouds) and front-of-cloud airFront (aerial haze in front of clouds).
+    // Wavefront-uniform branch on AURORA_LIGHT == 0 -> exact zero impact on dark sites, sensor_scene_gate, and daytime.
+    if (dot(AURORA_LIGHT, vec3(1.0)) > 0.0 && nightFactor > 0.0 && (odR_cam > 0.0 || odM_cam > 0.0)) {
+#ifdef SKY_SENSOR
+        float aurAirGain = gSensorLive ? kSensorMoonFlux : cloud.moonGain;
+#else
+        float aurAirGain = cloud.moonGain;
+#endif
+        vec3 aurAirBase = AURORA_LIGHT * (0.25 * aurAirGain * nightFactor);
+        vec3 aurTau     = BETA_R * odR_cam + vec3(BETA_M * 0.9 * odM_cam);
+        color += aurAirBase * (vec3(1.0) - exp(-aurTau));
+        if (tAirFrontM < 1e11) {
+            float tF      = min(tAirFrontM, tEnd);
+            float hMidF   = max(length(obsPos + dir * (0.5 * tF)) - R_EARTH, 0.0);
+            vec3  aurTauF = min((BETA_R * exp(-hMidF / H_R) + vec3(BETA_M * 0.9 * exp(-hMidF / H_M))) * tF, aurTau);
+            airFront += aurAirBase * (vec3(1.0) - exp(-aurTauF));
+        }
+    }
+#endif
+
     // Red band (630nm) supplemental march: peaks at 275km, well past N_VIEW's ~100km ceiling
     // (R_ATMOS), so it never rode those samples the way green/sodium do above. Perf (this
     // session): the dedicated march itself moved to cloud_march.comp (airglowRedMarchCS),
@@ -7944,6 +7968,17 @@ void main() {
                     // the sea's clear reflection was 4 x the sky over it in Live View, G / 4 off in a physical render).
                     reflColor *= gSensorG * 0.25;
 #endif
+                    // Reflected aurora atmospheric scatter along reflDir (2026-12-16, issues 20261216_181946 / 20261207_204202),
+                    // matching the primary sky's 0.25 * E_u * (1 - exp(-tau)) before reflected cloud occlusion below.
+                    if (dot(AURORA_LIGHT, vec3(1.0)) > 0.0 && nightFactor > 0.0) {
+#ifdef SKY_SENSOR
+                        float aurReflGain = gSensorLive ? kSensorMoonFlux : cloud.moonGain;
+#else
+                        float aurReflGain = cloud.moonGain;
+#endif
+                        reflColor += AURORA_LIGHT * (0.25 * aurReflGain * nightFactor)
+                                   * (vec3(1.0) - exp(-(BETA_R * rodR + vec3(BETA_M * 0.9 * rodM))));
+                    }
                 }
 
                 // What the reflected ray's clouds and terrain hide of the aurora and Milky Way reflections below:
@@ -8212,11 +8247,18 @@ void main() {
 #endif
             }
 #endif
-            vec3 seaE = (sunSpecTint * sunTransMax * directSun * max(dot(surfUp, sunDir), 0.0)
-                       + skyAmbientTerrain * (0.4 * cloud.terrainErosion.w) * skyAmbGate + bvSea) * (1.0 / 1.1);
 #ifndef SKY_LITE
+#ifdef SKY_SENSOR
+            vec3 aurSea = AURORA_LIGHT * (gSensorLive ? kSensorMoonFlux : cloud.moonGain);
+#else
+            vec3 aurSea = AURORA_LIGHT * cloud.moonGain;
+#endif
+            vec3 seaE = (sunSpecTint * sunTransMax * directSun * max(dot(surfUp, sunDir), 0.0)
+                       + skyAmbientTerrain * (0.4 * cloud.terrainErosion.w) * skyAmbGate + bvSea + aurSea) * (1.0 / 1.1);
             vec3 refracted = mix(kSeaBase, vec3(0.055, 0.045, 0.03), gSeaFlood) * seaE + diff * kSeaWaterColor * 0.12 * seaE;
 #else
+            vec3 seaE = (sunSpecTint * sunTransMax * directSun * max(dot(surfUp, sunDir), 0.0)
+                       + skyAmbientTerrain * (0.4 * cloud.terrainErosion.w) * skyAmbGate + bvSea) * (1.0 / 1.1);
             vec3 refracted = kSeaBase * seaE + diff * kSeaWaterColor * 0.12 * seaE;
 #endif
 
@@ -8459,8 +8501,13 @@ void main() {
             if (dShore < 400.0) {
                 float footS = pixAngle * dist / max(abs(dot(dir, surfUp)), 0.03);
                 // Diffuse surfaces (surf, sand) take the sky's irradiance, not the mirrored sky (review 22).
+#ifndef SKY_LITE
+                vec3  sunLitS = sunSpecTint * directSun * max(dot(surfUp, sunDir), 0.0)
+                              + skyAmbientTerrain * (0.4 * cloud.terrainErosion.w) * skyAmbGate + aurSea;
+#else
                 vec3  sunLitS = sunSpecTint * directSun * max(dot(surfUp, sunDir), 0.0)
                               + skyAmbientTerrain * (0.4 * cloud.terrainErosion.w) * skyAmbGate;
+#endif
                 // Breakers: lines parallel to the shore rolling in, bunched by a slow noise along the coast.
                 float along = seaNoise(posM * 0.02) * 6.0;
                 float wave  = 0.5 + 0.5 * sin(dShore * 0.3 - seaTime * 0.9 + along);
@@ -8495,13 +8542,22 @@ void main() {
                 // direction, clouds and all — so whitewater showed a sharp reflected image ("mercury").
                 NK_DECL(nkS)
                 vec3  moonDirF = normalize(NK(nkS).xyz);
+#ifndef SKY_LITE
                 vec3  foamL = 0.8 * (sunSpecTint * directSun * max(dot(waveN, sunDir), 0.0)
                                      + skyAmbientTerrain * (0.4 * cloud.terrainErosion.w) * skyAmbGate
+                                     + aurSea
                                      + vec3(0.92, 0.95, 1.0) * NK_TINT * max(dot(waveN, moonDirF), 0.0)
                                        * smoothstep(-0.03, 0.02, dot(surfUp, moonDirF)) * NK(nkS).w
 #ifdef SKY_SENSOR
                                        * (gSensorLive ? kSensorMoonFlux : cloud.moonGain));
 #else
+                                       * cloud.moonGain);
+#endif
+#else
+                vec3  foamL = 0.8 * (sunSpecTint * directSun * max(dot(waveN, sunDir), 0.0)
+                                     + skyAmbientTerrain * (0.4 * cloud.terrainErosion.w) * skyAmbGate
+                                     + vec3(0.92, 0.95, 1.0) * NK_TINT * max(dot(waveN, moonDirF), 0.0)
+                                       * smoothstep(-0.03, 0.02, dot(surfUp, moonDirF)) * NK(nkS).w
                                        * cloud.moonGain);
 #endif
                 surfColor = mix(surfColor, foamL, foam);

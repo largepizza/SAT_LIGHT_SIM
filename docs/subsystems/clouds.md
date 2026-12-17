@@ -3321,22 +3321,36 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
   ridge) still takes the sky's light; the cloud in front of the ground within a texel of a ridge loses its light.
 - **Key light**: the Sun, or at night the Moon through the same light march (`misc.y` x `moonGain`);
   sky ambient is occluded by the cloud above and by the sample's own density (detail on shaded sides).
-  **The aurora's light (2026-11-25, issue_20261124_232008 "Aurora as key light?"):** `CloudParams.auroraLight`
-  (RGB, a share of the full Moon overhead, the night sky light's units) joins `terrainErosion.z` wherever the
-  night sky light lights clouds (march ambient + dust/fog, far layer, lightning's ambient, sea reflection) and the
-  ground (sat_sky.frag `tNightSky`, `AURORA_LIGHT`; none in SKY_LITE). An extended source overhead, not a key: the
-  host (`auroraSkyLightCpu`, SpaceWeather.cpp) integrates the oval's column brightness (auroraOvalWeightCpu's band,
-  noise at its mean; green 557.7 nm as a layer at 120 km, red 630 nm at 280 km: the red tops + the storm-time red
-  glow) over the sky with the irradiance kernel h_eff / r^3 (8 rings of equal share x 16 azimuths a layer, 0 below
-  the horizon). In a great storm the green's share falls to 0.4. Scale x activity brightness^2 (`oval2.x`), x
-  `auroraGain` / 0.1, x `clouds.aurora_light` (1), per-line luminance 0.008 green / 0.012 red; faded out from 20 to
-  100 km of eye height (one value cannot light only the ground under the oval from orbit); 0 with the aurora
-  knocked out (bit 32, Potato). Measured: the Fury report view (Kp 10.9) 0.23 of full Moon, RGB 0.58 / 0.14 / 0.05,
-  ground 5.6 -> 22.5 red levels; interior Alaska, Kp 5 overhead green ~0.03 (a third of a quarter Moon); Seattle
-  Kp 5 0.0075 (ground +0 levels); no aurora 0. Cost: GPU 21.77 -> 21.70 ms (3 reps interleaved, noise), march 128
-  registers. History: a per-pixel ground glow (`auroraGlowAt`, `auroraGroundGain`, green only) was removed
-  2026-09-30 ("looks green and bad"), and the clouds' local aurora ambient (`auroraCloudGain`) went with clouds v1;
-  both UBO fields are still filled and unread.
+  **The aurora's light (2026-11-25, issue_20261124_232008; rebalanced + sky/sea added 2026-12-16,
+  issue_20261216_181946 & issue_20261207_204202):** `CloudParams.auroraLight` (RGB, a share of the full Moon
+  overhead, the night sky light's units) joins `terrainErosion.z` wherever the night sky light lights clouds (march
+  ambient + dust/fog, far layer, lightning's ambient, sea reflection) and the ground (sat_sky.frag `tNightSky`,
+  `AURORA_LIGHT`; none in SKY_LITE). Since 2026-12-16 it also scatters isotropically through the lower atmosphere
+  (`sat_sky.frag`, `0.25 * AURORA_LIGHT * aurAirGain * nightFactor * (1 - exp(-tau))`, Rayleigh + Mie, placed after
+  `SKY_EYE_PHOTO_COLOURS` and split into `color` + `airFront` for clouds; same term along `reflDir` before reflected
+  clouds) and joins the sea's subsurface irradiance (`seaE`), shore surf/wet sand (`sunLitS`), and whitecap foam
+  (`foamL`), all gated `#ifndef SKY_LITE` (SKY_LITE SPIR-V byte-identical at 220,436 B) and skipped via uniform branch
+  when `AURORA_LIGHT == 0`. An extended source overhead, not a key: the host (`auroraSkyLightCpu`, SpaceWeather.cpp)
+  integrates the oval's column brightness (`auroraColumnsCpu`, noise at its mean; green 557.7 nm as a layer at 120 km,
+  red 630 nm at 280 km: red tops + the storm-time red glow) over the sky with the irradiance kernel h_eff / r^3 (8
+  rings of equal share x 16 azimuths a layer, 0 below the horizon). Mirroring `aurora_oval.glsl auroraDiscreteShare`,
+  discrete green stays strong across the poleward/core oval even in G5 storms, while the equatorward zone of a
+  storm-widened oval (`eqStorm = stormHi * smooth01(0.25, 0.70, ovalF)`) suppresses green by 85% and shifts into red
+  (`0.10 + 0.14 * stormHi + 0.35 * eqStorm` plus `auroraStormRed`). Scale x activity brightness^2 (`oval2.x`), x
+  `auroraGain` / 0.1, x `clouds.aurora_light` (1), per-line luminance `kAuroraLightGreen = 0.032` / `kAuroraLightRed
+  = 0.012` (557.7 nm sits near peak human photopic sensitivity, ~4x 630 nm red; the old 0.008 / 0.012 plus a flat
+  60% storm green cut left overhead G5 green coronas red-dominant at RGB 0.315 / 0.112 / 0.042 and Kp 5 green
+  imperceptible against `terrainErosion.z = 0.2`); faded out from 20 to 100 km of eye height (one value cannot light
+  only the ground under the oval from orbit); 0 with the aurora knocked out (bit 32, Potato). Measured (1920x1009,
+  `qa/waves/20261216b/evidence/r02/`): `issue_20261207_204202` (58.1 N, Kp 10.98 green corona) lum 0.155 -> 0.686,
+  RGB [0.328, 0.115, 0.043] -> [0.321, 0.834, 0.293], snow mountains (25, 11, 12) -> (38, 83, 47);
+  `issue_20261216_181946` (55.9 N, Kp 10.91) RGB [0.315, 0.112, 0.042] -> [0.280, 0.761, 0.268], horizon sky (4, 3, 6)
+  -> (4, 18, 7); Coldfoot Kp 5 substorm lum 0.037 -> 0.129, RGB [0.037, 0.164, 0.058] (G/R 4.45); Gulf of Alaska
+  ocean Kp 9 (`aurora_light=0` vs `1`) ocean +6.7 G, clouds +11.7 G, horizon +22.0 G; mid-lat red storm (42 N, Kp
+  10.91) stays red-dominant RGB [0.690, 0.278, 0.103] (R/G 2.48), farmland (59, 21, 9) -> (60, 27, 9); dark site
+  (Atacama) aurora light 0, mean |diff| 0.06 levels, sky pass 4.55 -> 4.34 ms. History: a per-pixel ground glow
+  (`auroraGlowAt`, `auroraGroundGain`, green only) was removed 2026-09-30 ("looks green and bad"), and the clouds'
+  local aurora ambient (`auroraCloudGain`) went with clouds v1; both UBO fields are still filled and unread.
   **Night (review 5):** the ambient carries the terrain's moonless "Night sky light" (`terrainErosion.z`,
   x 0.2 onto the moonlit-sky scale), ungated like the terrain's; and `sat_sky.frag` keeps the city glow's
   in-scatter IN FRONT of the clouds (`accumCityFront`, up to the cloud's distance from `cloudA.a`) out of
