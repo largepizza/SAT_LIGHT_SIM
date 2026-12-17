@@ -660,6 +660,18 @@ launches follow per-program cadences (no real manifest).
     uses its own distance. Over ~35% opacity the texel also carries the emissive flag, else lightning.frag lights the smoke a
     second time as cloud (by night: white, except in the far clouds' gaps). Thin smoke at night keeps the cloud's distance.
     Remaining: a thin bright rim can show at the smoke's lower edge in sea haze ~20 s after a night lift-off.
+  - **The flag at full resolution** (`cloud_v2_combine.comp` `emitKeep`, 2026-12-16, issue_20261216_222859 "white
+    artifacts" moving past the lift-off cloud with clouds behind): with full-res clouds the combine rebuilds each pixel's
+    distance and flag from the full-res cloud. Where the half-res composite texel saw no cloud (flagged emissive: the
+    plumes' distance) but the full-res pixel holds a thin far-cloud wisp, the smoke-in-front branch gave it a near split
+    and NO flag, and lightning.frag lit it as cloud a few hundred metres past the smoke, beside the burning engine, by the
+    smoke's whole opacity: ~100-250 hard 1-3 px tan dashes along the far clouds' streaks (they follow the march's per-pixel
+    distances, so they crawl while the eye moves). The pixel now keeps the half-res texel's flag when the smoke in front is
+    over 35% opaque (gBB < 0.65), within 20 km and nearer than 0.7 x the cloud, as brickFront does. Isolation (the
+    report's trail, frame 270): engine light off 249 -> 3 dashes, its cloud term alone off 3, ground / haze terms off 249 /
+    235, city lights, sprites, sky TAA, rocket gain 0 all unchanged; brickFront widened in cloud_march unchanged (those
+    texels are not plAir). Fixed: 36-237 -> 0-5 a frame (the rest are the tower's lamps), GPU total 27.59 -> 27.56 ms.
+    Not this: a jagged half-res staircase along a far cloud's top edge behind the smoke (identical with the cloud term off).
   - **Cost** (RTX 3070 Ti, 1600x900, the report's pad, GPU ms, old -> new build): T+0 16.6 -> 16.2, T+8 s 19.6 -> 17.4,
     T+58 s (the eye inside it) 18.0 -> 18.2; the hot-staging view 12.5 -> 12.4 and its image unchanged (50 dB).
 - **The staging billow: dense, compact, lit through its lobes (2026-11-15, the user's reference photo of a twilight

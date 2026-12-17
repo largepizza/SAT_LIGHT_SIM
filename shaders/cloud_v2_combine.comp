@@ -136,8 +136,17 @@ void main()
     // distance with that share merged in, possibly past the cloud; the smoke's share is then all the composite's opacity
     // but the cloud's.
     bool  smBack = tEmitR >= 0.0 && cloudAlphaIsEmit(tEmitR);
+    // Mostly opaque smoke in front of a cloud only this full-res pixel holds (2026-12-16, issue_20261216_222859 "white
+    // artifacts" in a lift-off cloud with clouds behind): the half-res texel saw no cloud, so cloud_march flagged its
+    // distance the plumes' (emissive), and the pixel keeps that flag, as cloud_march's own brickFront does where it sees
+    // the cloud. Unflagged, the engine-light pass (lightning.frag) took the pixel for a cloud at the split below, a few
+    // hundred metres past the smoke beside the burning engine, and lit it by the smoke's whole opacity: bright 1-3 px
+    // dashes along every thin far cloud behind the smoke. Thin smoke (<= 0.35) stays unflagged, as in cloud_march.
+    bool  emitKeep = false;
     // Smoke in front of the cloud pulls the distance toward the smoke's (cloud_march.comp, issue 20261025_185309)
     if (tEmitR >= 0.0 && tMean < kNoSurfaceT && (gBB < 0.999 || smBack)) {
+        emitKeep = !smBack && gBB < 0.65 && tEmit < 20.0 && tEmit * 1000.0 < 0.7 * tMean
+                && cloudAlphaIsEmit(texelFetch(halfATex, clamp(p * H / F, ivec2(0), H - 1), 0).a);
         float oC = gBB * (1.0 - rc.a);
         float oP = smBack ? max(1.0 - dot(A, vec3(1.0 / 3.0)) - oC, 0.0) : 1.0 - gBB;
         // (tEmit is already capped at the cloud's own distance by cloud_march.comp, 2026-10-27: capped here at the resolved
@@ -151,7 +160,7 @@ void main()
     }
     float occKm = (tOcc >= 0.0) ? ((tMean < kNoSurfaceT && tMean > 0.0) ? tMean : tOcc) * 0.001
                 : -((tMean < kNoSurfaceT) ? tMean * 0.001 : (tEmit >= 0.0 ? tEmit : 60000.0));
-    occKm = cloudAlphaFlag(occKm, tMean >= kNoSurfaceT && tOcc < 0.0 && tEmit >= 0.0);
+    occKm = cloudAlphaFlag(occKm, emitKeep || (tMean >= kNoSurfaceT && tOcc < 0.0 && tEmit >= 0.0));
     // A plume that is not smoke (DA.a -1.25, cloud_march.comp plAir, 2026-11-11: a tornado's funnel, debris and wall cloud):
     // its texel's alpha as cloud_march split it (two layers ordered by depth, at the plumes' near distance); the form above
     // has no cloud profile to order them by.
