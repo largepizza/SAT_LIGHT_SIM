@@ -31,11 +31,18 @@ layout(set = SKY_AP_SET, binding = SKY_AP_BINDING, rgba16f) uniform writeonly im
 layout(set = SKY_AP_SET, binding = SKY_AP_BINDING) uniform sampler3D skyApTex;
 #endif
 
-// The band's sin(elevation) half-width and inner edge for this view (sat_sky.frag's apW uses the same two).
+// The band's sin(elevation) half-width and inner edge for this view (sat_sky.frag's apW uses the same two;
+// SatelliteSimCloudsV2.cpp's limb-dispatch cull mirrors it). Measured in TILES as the screen draws them: a tile's
+// height at the view's centre, 2 tan(fovY / 2) / kSkyApY (fovY / kSkyApY is the mean, 1.65x too small at a 120-deg
+// field). The tile volume is read with the sky TAA's per-frame sub-tile jitter (cv2FroxJitter, a ~3-frame cycle in
+// y), and within ~2.5 tiles of the limb its bilinear read across the twilight band's steep profile changes with that
+// phase: the band pulsed at ~10 Hz (issue_20261216_224002, 27.7 km at dawn, 120 deg: the inner edge was 0.9 tile).
+// So the unjittered limb volume alone out to 2.5 tiles, cross-faded to the tile volume over one more tile.
 vec2 skyApBand(float fovY)
 {
-    float inner = 1.5 * fovY / float(kSkyApY);
-    return vec2(inner, max(min(cv2.skyAp.z, kSkyApBandTiles * fovY / float(kSkyApY)), inner + 1e-4));
+    float tile  = 2.0 * tan(0.5 * min(fovY, 3.0)) / float(kSkyApY);
+    float inner = 2.5 * tile;
+    return vec2(inner, max(min(cv2.skyAp.z, kSkyApBandTiles * tile), inner + tile));
 }
 
 // sin(elevation) of the sphere of radius rS's limb from radius obsR, as raySphere decides hit or miss.
