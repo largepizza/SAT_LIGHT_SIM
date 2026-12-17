@@ -4134,9 +4134,11 @@ void SatelliteSim::recordCloudsV2(VkCommandBuffer cmd, VulkanContext &ctx, const
             const double hA = obsR - kR_A;
             const double limbAtm = (hA > 0.0) ? -std::sqrt(hA * (obsR + kR_A)) / obsR : limbZ;
             const double fovY = (double)cpc.fovYRad;
-            const double inner = 1.5 * fovY / (double)kSkyApY;
+            // == include/sky_ap.glsl skyApBand (a tile's height at the view's centre; issue_20261216_224002).
+            const double tile = 2.0 * std::tan(0.5 * std::min(fovY, 3.0)) / (double)kSkyApY;
+            const double inner = 2.5 * tile;
             const double bandZ = std::sin(glm::radians((double)std::clamp(cv2SkyApBandDeg, 0.0f, 20.0f)));
-            const double band = std::max(std::min(bandZ, 6.0 * fovY / (double)kSkyApY), inner + 1e-4);
+            const double band = std::max(std::min(bandZ, 6.0 * tile), inner + tile);
             const double z0 = limbZ - band - 0.035;
             const double z1 = std::max(limbZ, limbAtm) + band + 0.035;
             const glm::mat3 camToEnu = glm::transpose(glm::mat3(cpc.skyView));

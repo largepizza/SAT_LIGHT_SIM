@@ -71,6 +71,20 @@ atmHalfAvg3, airglow noise, cityBrightness) moved unchanged into `include/sky_at
   accurate (finer slices: against a 64-1024-sample loop 0.01-0.34 levels mean where the default loop is 0.6-0.8, ~5 levels
   at dusk near the horizon), so a hard edge was a step of ~1-4 levels. `sky_ap_band_steps` (no UI, 1) multiplies the loop's
   steps in the band: 4 matches the volume but doubled the sky pass from orbit (the band is the whole limb).
+- **The band is sized in tiles as drawn at the view's centre** (2026-12-16, issue_20261216_224002 "Sky horizon flicker",
+  `skyApBand` in `include/sky_ap.glsl`, mirrored by the limb-dispatch cull in `SatelliteSimCloudsV2.cpp`): a tile's
+  height is `2 tan(fovY / 2) / kSkyApY` (the grid is 160 x 90 now), the limb volume alone out to **2.5 tiles** from the
+  limb, cross-faded to the tile volume over **one more tile**, the `sky_ap_band_deg` setting above that (cap 6 tiles).
+  Why: the tile volume is read at the sky TAA's per-frame sub-tile offset (`cv2FroxJitter`, whose y step 0.671 ~ 2/3
+  cycles every ~3 frames), and near the limb its bilinear read across the twilight band's steep, curved profile changes
+  with that phase; the TAA at a new-frame weight of 0.42-0.49 keeps ~30-37% of a 3-frame pulse. The old rule sized a tile
+  as `fovY / kSkyApY` (the mean; 1.65x too small at the centre of a 120-deg field) and dated from the 320 x 180 grid, so
+  at 120 deg from 27.7 km at dawn the band's inner edge was 0.9 real tile (10 px) above the limb and the whole red band
+  pulsed at ~10 Hz. Measured there (1920x1009, 16 frames at 10x, sky rows of the band): per-pixel luminance std 1.13 ->
+  0.33 levels (the TAA-off, jitter-free floor 0.25), the band's coherent row pulse 1.5 -> 0.1; paused 0.51 -> 0.20;
+  band colour within 1% (B -3%); sky pass 3.81 -> 3.77 ms. Knockouts that ruled other causes out: `sky_ap_limb 0` and
+  refraction off left it, sky TAA off / `sky_ap 0` removed it. The limb grid's 64 rows span the wider band (~1.2 px a
+  row at the centre of a 120-deg field, finer in pixels than a 30-deg field's ~2 px, unchanged below ~60 deg).
 - **Off**: above 1000 km of eye altitude (the loop starts at the atmosphere's top and is cheap there; the pass cost more
   than it saved), SKY_LITE / Potato / SKY_ENV / SKY_REFL (no volume), knockout bit 2. **The HQ photo keeps it** (issue_20261104_020521):
   it set `cv2SkyAp` 0 for "the exact loop in every pixel", but the loop at the default 6.5 view samples is the coarser of

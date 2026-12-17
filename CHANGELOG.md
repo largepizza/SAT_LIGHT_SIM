@@ -370,6 +370,10 @@ mode, and time at 1 year/s no longer stalls before the Sun's Fury.
 
 ### Fixed
 
+- **The red twilight band on the horizon no longer flickers** (`issue_20261216_224002`): with a wide field of view
+  (about 60 degrees and up) the glow along the horizon at dawn and dusk pulsed about ten times a second, most from high
+  altitude. The air just above the horizon is now taken from the finer horizon layer of the sky's lighting over a
+  band sized to the screen, so it holds still; its colour is unchanged.
 - **Time at 1 year/s no longer stutters before the Sun's Fury, and jumps in time land without a pause**: at the
   fastest time rate about one frame in three stalled, for up to 0.18 s (over a second in the early 2030s), and a
   jump to another date could hold its first frame for about 0.1 s. The launches behind the noctilucent clouds'
