@@ -2855,12 +2855,36 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             // first frame): every fade ends at once, as before the fades, on that frame and the 8 after it (the beams
             // here are a readback 2 frames old: the new place's sites are not ranked on the frame of the jump).
             const glm::dvec3 bvEye = enuPosToEcef(glm::vec3(0.0f));
-            if (glm::length(bvEye - bvFadePrevEye) > 20000.0) bvFadeCutFrames = 9;
+            const bool bvJump = glm::length(bvEye - bvFadePrevEye) > 20000.0;
+            if (bvJump) bvFadeCutFrames = 9;
             bvFadePrevEye = bvEye;
             const bool bvCut = bvFadeCutFrames > 0;
             bvFadeCutFrames = std::max(bvFadeCutFrames - 1, 0);
             const float bvStepOut = bvCut ? 1.0f : std::clamp(dt / 1.0f, 0.0f, 1.0f);
             const float bvStepIn = bvCut ? 1.0f : std::clamp(dt / 0.5f, 0.0f, 1.0f);
+            // Retire lingering unfed trackedClusters for a site whose box slot just closed (or on a >20 km jump):
+            // while a site holds a box, bvSiteAt() masks its trackedClusters; if dead decaying buckets stay alive
+            // after the box drops, they unmask all at once in cloud_v2_beamvol.comp as detached 15.5-km puffs
+            // (issue_20261216_181409 shot 2).
+            auto retireSiteDeadClusters = [&](int deadTi, bool onlyUnfed)
+            {
+                for (int ci = 0; ci < kMaxClusterCloudLights; ++ci)
+                {
+                    TrackedBeamLight &L = trackedClusters[ci];
+                    if ((L.key & 0x80000000u) == 0u) continue;
+                    if (deadTi >= 0 && (int)((L.key >> 16) & 0x7FFFu) != deadTi) continue;
+                    if (onlyUnfed && L.tgtIntensity > 0.0f) continue;
+                    const glm::vec3 deadPos = ecefPosToEnu(L.posECEF);
+                    for (uint32_t ei = 0; ei < cloudLights.count; ++ei)
+                    {
+                        glm::vec3 d = cloudLights.entries[ei].posENU - deadPos;
+                        if (glm::dot(d, d) < 1.0f)
+                            cloudLights.entries[ei].intensity = 0.0f;
+                    }
+                    L = TrackedBeamLight{};
+                }
+            };
+            if (bvJump) retireSiteDeadClusters(-1, true);
             // Which holders are on their way out: one that fell out of the best 8, and the weakest holder outside the best
             // kBvSites for each of those best that has no box and outscores it by 1.25x (issue_20261124_185832: "keep
             // while among the best 8" alone never gave a slot back while 8 or fewer sites were lit, the usual case: four
@@ -2872,7 +2896,11 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             {
                 if (bvSlotTarget[k] < 0) continue;
                 const int rk = rankOf(bvSlotTarget[k]);
-                if (!bvOn || rk < 0) bvSlotTarget[k] = -1;   // off, or no lit beam left / out of range: nothing to fade
+                if (!bvOn || rk < 0)
+                {
+                    if (bvOn && rk < 0) retireSiteDeadClusters(bvSlotTarget[k], false);
+                    bvSlotTarget[k] = -1;   // off, or no lit beam left / out of range: nothing to fade
+                }
                 else leaving[k] = rk >= 8;
             }
             for (size_t i = 0; bvOn && i < std::min(cand.size(), (size_t)kBvSites); ++i)
@@ -2903,7 +2931,11 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                 bvSlotLeaving[k] = leaving[k];
                 if (bvSlotTarget[k] < 0) continue;
                 bvSlotFade[k] = leaving[k] ? bvSlotFade[k] - bvStepOut : std::min(bvSlotFade[k] + bvStepIn, 1.0f);
-                if (bvSlotFade[k] <= 0.0f) bvSlotTarget[k] = -1;   // faded out: the slot is free
+                if (bvSlotFade[k] <= 0.0f)
+                {
+                    retireSiteDeadClusters(bvSlotTarget[k], true);
+                    bvSlotTarget[k] = -1;   // faded out: the slot is free
+                }
             }
             // Free slots go to the best sites without one, in rank order.
             for (size_t i = 0; bvOn && i < cand.size(); ++i)

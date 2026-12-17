@@ -435,9 +435,12 @@ with `gains=eye` are unchanged). No setting, no C++, no new texture or UBO field
     band is. The veil is in real proportion to the band's brightest parts and rides the same slider. (The panorama's
     own stretch had the sky beside the band at the floor's level: the band stood ~15x over a sky it is ~2.5x over.)
   - *share*: natural / (natural + skyglow + twilight + Moon + beams), x the bright-satellite dazzle (`satAdaptK`):
-    the chain the band's background takes, in linear form. The skyglow and the twilight count by their **zenith**
-    levels in every direction (`skyglowInfo.x`; `darkSkyTwilightMag` straight up): the eye adapts to the sky as a
-    whole. Share 0.94 at Sun -17, 0.12 at -12, 4e-4 at -6; the Moon is 39.8 natural skies.
+    the chain the band's background takes, in linear form. The skyglow, the twilight and the beams all count by their
+    **zenith / isotropic** levels in every direction (`skyglowInfo.x`; `darkSkyTwilightMag` straight up; `cloud.mwStar2.w`
+    for the beams' isotropic zenith glow `beamSkyIsoRaw`, faded over 10-25 km — updated 2026-12-16,
+    `issue_20261216_181409`, because directional `mwBeamR` used the 16-sector `beamGlowDome[]` and cut a 22.5-deg
+    black trapezoid out of the night veil toward a distant reflector site): the eye adapts to the sky as a whole.
+    Share 0.94 at Sun -17, 0.12 at -12, 4e-4 at -6; the Moon is 39.8 natural skies.
   - *shape*: half of the natural zenith sky is the airglow layer (the sensor's flag-16 share), crossed on a longer
     path toward the horizon (van Rhijn, thin shell at `kAirglowGreenPeakM`: 1.9x at 30 deg, 4.1x at 10), the excess
     behind the air's extinction (`extinctionMW`); the other half is flat. Brightest ~10 deg up, 1.6x the zenith.

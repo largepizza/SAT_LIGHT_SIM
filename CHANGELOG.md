@@ -11,6 +11,13 @@ mode, and time at 1 year/s no longer stalls before the Sun's Fury.
 
 ### Changed
 
+- **Reflect Orbital: no black pillar through the night sky or floating blue blobs after a pass**
+  (`issue_20261216_181409`): the natural night-sky veil (`SKY_NIGHT_VEIL`) now uses only the isotropic zenith beam sky
+  brightness instead of the 16-sector directional dome, eliminating the 22.5-degree black trapezoid cut out of the sky
+  toward a distant reflector site. Dying beams below full-Moon irradiance now roll off linearly to zero in the eye's
+  display mapping (`kBvEyeKnee = 2.5e-6` Suns), stale cluster lights are retired when a site's light-volume box closes
+  so dead beams no longer pop back on as detached 15.5-km floating puffs after a pass ends, and unboxed upper-air shafts
+  feather smoothly above 15.5 km. Also trimmed beam-volume compute cost (`sun_horizon` -0.17 to -0.19 ms at 1920x1009).
 - **The Milky Way has its real colour in the normal view** (`issue_20261215_203134`): the band now carries the
   colour of the starlight Gaia measured there, as photo mode shows it: warm toward the galactic centre, paler along
   the outer band. The night sky's veil and "Milky Way night vision" are as they were. The colour is worked into the

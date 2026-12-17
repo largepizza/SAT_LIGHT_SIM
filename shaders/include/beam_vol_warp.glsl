@@ -56,16 +56,23 @@ vec3 bvAirTint(float sinEl, float h, float rGain)
 // (sat_sky.frag: cv2BvHdr[s * 4 + 1].w for the ground, GroundBeam.dispK for the cloud targets).
 // IMPORTANT: apply `bvSiteScale(E_site)` to the site's UNSHADOWED irradiance (`bvSites[s].az.w`), never to
 // post-shadow / post-disk cell irradiance, so cloud shadows `exp(-od)` and `bvDisk` edges stay strictly linear.
+// Below 1 full Moon (kBvEyeKnee = 2.5e-6 Suns) the mapping rolls off linearly to 0 instead of clamping at 1e-7
+// (which gave dying/faint beams a 58,000x boost so fading ghosts glowed at half-moonlight, issue_20261216_181409):
+//   D(E) = E + 0.3269 * E * (E + 2.5e-6)^-0.75
+// At 1..84 mirrors this stays within 0.1-3.2% of the pure power law and keeps strict monotonicity; at 0 it reaches 0
+// with a finite scale (capped at the full-Moon boost 5200x).
 // == SatelliteSim.h bvSiteScaleCpu (the ground spots of sites beyond the boxes, the rain's beam light): keep in step.
+const float kBvEyeKnee = 2.5e-6;
 float bvDisplayE(float E, float gain)
 {
-    return (gain * (1.0 / 280.0)) * (E + 0.3269 * pow(max(E, 1e-7), 0.25));
+    float Ep = max(E, 0.0);
+    return (gain * (1.0 / 280.0)) * (Ep + 0.3269 * Ep * pow(Ep + kBvEyeKnee, -0.75));
 }
 // Ratio bvDisplayE(E_site, 280) / (E_site * 280): multiplies physical irradiance (Suns) in the beam volume
 // and upper shafts so every consumer multiplies linearly by `cv2.beam.z`.
 float bvSiteScale(float Esite)
 {
-    return (1.0 + 0.3269 * pow(max(Esite, 1e-7), -0.75)) * (1.0 / 280.0);
+    return (1.0 + 0.3269 * pow(max(Esite, 0.0) + kBvEyeKnee, -0.75)) * (1.0 / 280.0);
 }
 float bvDisplayScale(float E) { return bvSiteScale(E); }
 #endif
