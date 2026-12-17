@@ -11,6 +11,16 @@ mode, and time at 1 year/s no longer stalls before the Sun's Fury.
 
 ### Changed
 
+- **Green aurora now illuminates the ground, snow, clouds, sea, and night sky** (`issue_20261216_181946`,
+  `issue_20261207_204202`): the aurora's overhead light (`auroraSkyLightCpu`) previously weighted 557.7 nm green
+  lower than 630 nm red (`0.008` vs `0.012`, a 3.8x per-channel bias toward red) and cut green by 60% across the
+  entire oval in big storms, so even blazing overhead green coronas cast dull reddish-brown light on snowy mountains
+  and ordinary Kp 5 green substorms were invisible over the moonless ambient. Green now keeps its full strength in
+  the poleward/core discrete oval (shifting to red in the equatorward storm zone and red skirt, matching
+  `auroraDiscreteShare`), with photopically balanced weights (`0.032` green / `0.012` red). Overhead aurora light
+  also scatters through the lower atmosphere (Rayleigh + Mie, split around clouds) and lights the sea's subsurface,
+  reflected sky, surf, and whitecaps. Mid-latitude equatorward red storms remain strongly red-dominant, and
+  non-aurora dark skies are unchanged.
 - **The Milky Way has its real colour in the normal view** (`issue_20261215_203134`): the band now carries the
   colour of the starlight Gaia measured there, as photo mode shows it: warm toward the galactic centre, paler along
   the outer band. The night sky's veil and "Milky Way night vision" are as they were. The colour is worked into the

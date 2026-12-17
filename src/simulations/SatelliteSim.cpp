@@ -3472,8 +3472,9 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             // the storm-time red glow) over the sky into the irradiance from above at the observer's ground point; it
             // joins the moonless night sky's light (terrainErosion.z) wherever that is used, in the same units (a share
             // of the full Moon overhead), coloured by its lines. Brighter storms grow faster than the band's weight
-            // (x its activity brightness^2: Kp 3 -> 1, Kp 9 -> ~5): ~0.01 of full Moon under an ordinary oval, a few
-            // tenths on the Sun's Fury night. One value for the view: faded out between 20 and 100 km of eye height
+            // (x its activity brightness^2: Kp 3 -> 1, Kp 9 -> ~5): ~0.03 of full Moon under a quiet Kp 3 oval,
+            // ~0.12-0.18 under a Kp 5 green substorm, and ~0.5-0.8 under a G5 green corona or ~0.3-0.4 in the
+            // equatorward red storm zone. One value for the view: faded out between 20 and 100 km of eye height
             // (from orbit the oval lights only the ground under it, which one value cannot; review 28's ground glow
             // lit the whole visible Earth). Off with the aurora (knockout 32, Potato) or "aurora_light" 0.
             auroraLight = glm::vec3(0.0f);

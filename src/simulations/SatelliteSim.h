@@ -9009,9 +9009,11 @@ private:
     float moonEclipseLum = 1.0f;     // what moonDirENU.w was multiplied by: max(the disc's luminance factor, the floor)
     float moonEclipseFloor = 0.04f;
     // The aurora's light from above (2026-11-25, auroraSkyLightCpu; cloud.auroraLight): "clouds.aurora_light" x the
-    // per-line scales (luminance, x full Moon, per unit of the band's integrated weight).
+    // per-line scales (luminance, x full Moon, per unit of the band's integrated weight). 557.7-nm O(1S) green sits
+    // at peak human photopic sensitivity (~4x 630-nm O(1D) red) and illuminates snow/clouds/sky strongly in IBC III-IV
+    // displays (2026-12-16, issues 20261216_181946 / 20261207_204202).
     float auroraLightGain = 1.0f;
-    static constexpr float kAuroraLightGreen = 0.008f, kAuroraLightRed = 0.012f;
+    static constexpr float kAuroraLightGreen = 0.032f, kAuroraLightRed = 0.012f;
     glm::vec3 auroraLight{0.0f};
     glm::dvec2 auroraLightLines{0.0};  // "clouds.moon_eclipse_floor": the eclipsed Moon's light never below this x full (2026-11-25)
     float moonLightUneclipsed = 1.0f;
