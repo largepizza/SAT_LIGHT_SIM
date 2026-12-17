@@ -589,6 +589,11 @@ vec3 dustCloudsCS(vec3 obsPos, vec3 dir, vec3 sunDir, float tScene, vec3 pK, flo
             tc = clamp(tc + sgt * 0.39894228 * (exp(-0.5 * min(a0 * a0, 80.0)) - exp(-0.5 * min(a1 * a1, 80.0))) /
                                 max(0.5 * (ET - E0), 1e-6),
                        t0c, tEnd);
+            // (2026-12-16, issue_20261216_183909) Quadratic feather of the nozzle clip plane over ~0.75 sigma behind
+            // the plane (zero slope + zero curvature at the cut) so wide ascent/vacuum Gaussians never form a flat
+            // wall across the sky when viewed side-on (orbital_fx draws the crisp near-nozzle plume cone + particles).
+            float cf = smoothstep(0.0, 0.75, (pl.w - tc * dn) / max(sgt, 8.0));
+            tau *= cf * cf;
         }
         vec4 wSeg = (d.col.w > 0.5) ? dustSegW(tc, sq, tEnd, pK, E0, ET) : vec4(0.0);
         // A plume that adds nothing to THIS texel is skipped before its lighting (2026-10-21): its optical depth here

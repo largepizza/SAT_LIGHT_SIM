@@ -11,6 +11,15 @@ mode, and time at 1 year/s no longer stalls before the Sun's Fury.
 
 ### Changed
 
+- **Rocket plumes: air-pressure-responsive plume cones, Mach shock diamonds, flame diverter, acoustic ripples & point-skirt orbital vent**
+  (`issue_20261216_183909`): nearby burning rocket stages now render crisp full-resolution, depth-tested plume cones and
+  procedural particles in the post-TAA `orbital_fx` pass that respond continuously to ambient air pressure — tight
+  collimated Mach shock diamonds at sea level, curved under-expanded barrel shocks and Mach discs during high-altitude
+  ascent, and wide Prandtl-Meyer expansion fans with multi-nozzle filaments in vacuum. Liftoff near the launch pad adds
+  twin fiery flame-diverter exhaust jets, billowing deluge steam, flying sparks, and rapid expanding 3D acoustic
+  shockwave ripples (while fixing a twilight engine-light adaptation bug that washed out the pad to white). Side-on
+  ascent and vacuum views no longer show a hard cut line across the sky at the engine skirt, and Starship's orbital vent
+  now condenses cleanly into a point relief port on the aft skirt with zero dark hole and zero jitter at orbital speed.
 - **Reflect Orbital: no black pillar through the night sky or floating blue blobs after a pass**
   (`issue_20261216_181409`): the natural night-sky veil (`SKY_NIGHT_VEIL`) now uses only the isotropic zenith beam sky
   brightness instead of the 16-sector directional dome, eliminating the 22.5-degree black trapezoid cut out of the sky

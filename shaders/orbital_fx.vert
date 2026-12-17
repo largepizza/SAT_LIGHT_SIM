@@ -8,9 +8,9 @@
 #include "clouds_v2.glsl"
 #include "orbital_fx.glsl"
 
-layout(location = 0) out vec2       vLocal;   // mode 0: unused; mode 1: quad local [-1, 1]
-layout(location = 1) flat out vec4  vColor;   // mode 1: pre-tonemap linear rgb, a = coverage/alpha
-layout(location = 2) flat out vec4  vMeta;    // mode 0: x = ventIdx; mode 1: x = pxW, y = pxH, z = distM, w = shapeKind
+layout(location = 0) out vec2       vLocal;   // quad local [-1, 1]
+layout(location = 1) flat out vec4  vColor;   // mode 1/3: pre-tonemap linear rgb, a = coverage/alpha (mode 3 acoustic: xyz=center, w=R)
+layout(location = 2) flat out vec4  vMeta;    // mode 0/2: x=idx; mode 1: x=pxW,y=pxH,z=distM,w=isChunk; mode 3: x=pxW/pi, y=pxH/ph, z=distM/gEff, w=shapeKind (0=puff,1=spark,2=acousticShell)
 
 uvec3 ofxPcg3d(uvec3 v)
 {
@@ -44,6 +44,48 @@ bool projectEnu(vec3 pEnu, float tanHalfY, out vec2 ndc, out float fwd)
     return true;
 }
 
+// Emit screen-space bounding quad covering a truncated cone box [c0, c1] with radii [b0, b1].
+bool projectConeQuad(vec3 c0, vec3 c1, vec3 u, vec3 v, float b0, float b1, float tanHalfY,
+                     out vec2 mn, out vec2 mx)
+{
+    const vec2 kQuad[4] = vec2[4](vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(-1.0, 1.0), vec2(1.0, 1.0));
+    mn = vec2(1e9);
+    mx = vec2(-1e9);
+    int behind = 0;
+    for (int end = 0; end < 2; ++end)
+    {
+        vec3 c = (end == 0) ? c0 : c1;
+        float br = (end == 0) ? b0 : b1;
+        for (int cIdx = 0; cIdx < 4; ++cIdx)
+        {
+            vec2 s = kQuad[cIdx];
+            vec3 pt = c + u * (s.x * br) + v * (s.y * br);
+            vec2 nd;
+            float fwd;
+            if (projectEnu(pt, tanHalfY, nd, fwd))
+            {
+                mn = min(mn, nd);
+                mx = max(mx, nd);
+            }
+            else
+            {
+                ++behind;
+            }
+        }
+    }
+    if (behind == 8) return false;
+    if (behind > 0)
+    {
+        mn = vec2(-1.0);
+        mx = vec2(1.0);
+        return true;
+    }
+    vec2 pad = vec2(4.0 / max(pc.screenW, 1.0), 4.0 / max(pc.screenH, 1.0));
+    mn = clamp(mn - pad, vec2(-1.05), vec2(1.05));
+    mx = clamp(mx + pad, vec2(-1.05), vec2(1.05));
+    return (mx.x > mn.x && mx.y > mn.y);
+}
+
 void main()
 {
     const vec2 kQuad[4] = vec2[4](vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(-1.0, 1.0), vec2(1.0, 1.0));
@@ -53,7 +95,7 @@ void main()
 
     if (mode == 0)
     {
-        // ── Mode 0: Tight screen-space bounding quad for analytical Starship vent cone ──
+        // ── Mode 0: Tight screen-space bounding quad for analytical Starship orbital vent cone ──
         uint vi = uint(gl_InstanceIndex);
         if (vi >= uint(pc.params.y + 0.5) || vi >= kMaxOrbitalVents) { cullVert(); return; }
         GpuOrbitalVent V = ofx.vents[vi];
@@ -65,57 +107,332 @@ void main()
         vec3 ax   = normalize(V.dirLen.xyz);
         float tanH = V.opt.x;
         float r1  = r0 + tanH * lenM;
-        // 2.6 sigma radial envelope so Gaussian cone tail never clips at the bounding box
-        float b0 = max(2.6 * r0, 6.0);
+        float b0 = max(2.6 * r0, 2.5);
         float b1 = max(2.6 * r1, 12.0);
 
         vec3 upRef = abs(ax.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0);
         vec3 u = normalize(cross(ax, upRef));
         vec3 v = cross(ax, u);
 
-        vec2 mn = vec2(1e9), mx = vec2(-1e9);
-        int behind = 0;
-        for (int end = 0; end < 2; ++end)
+        vec2 mn, mx;
+        if (!projectConeQuad(p0 - ax * 0.5, p0 + ax * lenM, u, v, b0, b1, tanHalfY, mn, mx))
         {
-            vec3 c = (end == 0) ? (p0 - ax * 2.0) : (p0 + ax * lenM);
-            float br = (end == 0) ? b0 : b1;
-            for (int cIdx = 0; cIdx < 4; ++cIdx)
-            {
-                vec2 s = kQuad[cIdx];
-                vec3 pt = c + u * (s.x * br) + v * (s.y * br);
-                vec2 nd;
-                float fwd;
-                if (projectEnu(pt, tanHalfY, nd, fwd))
-                {
-                    mn = min(mn, nd);
-                    mx = max(mx, nd);
-                }
-                else
-                {
-                    ++behind;
-                }
-            }
+            cullVert();
+            return;
         }
-        if (behind == 8) { cullVert(); return; }
-        if (behind > 0)
-        {
-            // Camera is inside or straddling the bounding box: cover full viewport cleanly
-            mn = vec2(-1.0);
-            mx = vec2(1.0);
-        }
-        else
-        {
-            vec2 pad = vec2(4.0 / max(pc.screenW, 1.0), 4.0 / max(pc.screenH, 1.0));
-            mn = clamp(mn - pad, vec2(-1.05), vec2(1.05));
-            mx = clamp(mx + pad, vec2(-1.05), vec2(1.05));
-            if (mx.x <= mn.x || mx.y <= mn.y) { cullVert(); return; }
-        }
-
         vec2 ndc = mix(mn, mx, 0.5 * corner + 0.5);
-        gl_Position = vec4(ndc, 0.0, 1.0); // depth written per-pixel in frag from exact cone intersection
+        gl_Position = vec4(ndc, 0.0, 1.0);
         vLocal = corner;
         vColor = vec4(0.0);
         vMeta  = vec4(float(vi), 0.0, 0.0, 0.0);
+        return;
+    }
+
+    if (mode == 2)
+    {
+        // ── Mode 2: Tight screen-space bounding quad for analytical rocket plume cone + shock diamonds ──
+        uint pi = uint(gl_InstanceIndex);
+        if (pi >= uint(pc.params.y + 0.5) || pi >= kMaxOrbitalPlumes) { cullVert(); return; }
+        GpuOrbitalPlume P = ofx.plumes[pi];
+        float lenM = P.dirLen.w;
+        if (lenM <= 0.5 || P.coreCol.a <= 1e-4) { cullVert(); return; }
+
+        vec3 p0    = P.posR0.xyz;
+        float r0   = P.posR0.w;
+        vec3 ax    = normalize(P.dirLen.xyz);
+        float tanH = P.atm.z;
+        float b0   = max(2.4 * r0, 5.0);
+        float b1   = max(2.6 * (r0 + tanH * lenM * 1.28), 14.0);
+
+        vec3 upRef = abs(ax.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0);
+        vec3 u = normalize(cross(ax, upRef));
+        vec3 v = cross(ax, u);
+
+        vec2 mn, mx;
+        if (!projectConeQuad(p0 - ax * 1.2, p0 + ax * lenM, u, v, b0, b1, tanHalfY, mn, mx))
+        {
+            cullVert();
+            return;
+        }
+        vec2 ndc = mix(mn, mx, 0.5 * corner + 0.5);
+        gl_Position = vec4(ndc, 0.0, 1.0);
+        vLocal = corner;
+        vColor = vec4(0.0);
+        vMeta  = vec4(float(pi), 0.0, 0.0, 0.0);
+        return;
+    }
+
+    if (mode == 3)
+    {
+        // ── Mode 3: Near-field plume shear particles + pad flame-diverter + 3D acoustic launch ripples ──
+        uint id = uint(gl_InstanceIndex);
+        uint pi = id / kPlumeParticlesPerStage;
+        uint si = id - pi * kPlumeParticlesPerStage;
+        if (pi >= uint(pc.params.y + 0.5) || pi >= kMaxOrbitalPlumes) { cullVert(); return; }
+
+        GpuOrbitalPlume P = ofx.plumes[pi];
+        float lenM = P.dirLen.w;
+        float inten = P.coreCol.a;
+        if (lenM <= 0.5 || inten <= 1e-4) { cullVert(); return; }
+
+        float simT   = pc.params.w;
+        float r0     = P.posR0.w;
+        vec3  p0     = P.posR0.xyz;
+        vec3  ax     = normalize(P.dirLen.xyz);
+        float pAtm   = P.atm.x;
+        float altM   = P.atm.y;
+        float tanH   = P.atm.z;
+        float soot   = P.atm.w;
+        float gEff   = P.padUpDiv.w;
+        uint  seed   = floatBitsToUint(P.padDir.w);
+
+        // ── Family C (si in [960, 968)): 8 Expanding 3D Hemispherical Acoustic Shockwave Shells (Shot 4!) ──
+        if (si >= 960u)
+        {
+            if (gEff <= 0.01) { cullVert(); return; }
+            uint wi = si - 960u; // 0..7
+            // Speed of sound c_s = 340 m/s, 8 staggered waves over 0.88 s period -> new ripple every 0.11 s!
+            const float kPeriod = 0.88;
+            float ph = fract(simT / kPeriod + float(wi) * 0.125);
+            float R  = 12.0 + ph * (340.0 * kPeriod); // 12 m -> 311 m
+            // Origin sits between the launch mount impingement zone and the engine exit plane
+            vec3 padPos = P.padPosH.xyz;
+            vec3 padUp  = normalize(P.padUpDiv.xyz);
+            float hOrigin = min(max(P.padPosH.w * 0.45, 6.0), 40.0);
+            vec3 center = padPos + padUp * hOrigin;
+
+            vec3 uR = normalize(P.padDir.xyz);
+            vec3 vR = cross(padUp, uR);
+            float bR = R + 8.0;
+            vec2 mn, mx;
+            if (!projectConeQuad(center - padUp * 6.0, center + padUp * bR, uR, vR, bR, bR, tanHalfY, mn, mx))
+            {
+                cullVert();
+                return;
+            }
+            vec2 ndc = mix(mn, mx, 0.5 * corner + 0.5);
+            gl_Position = vec4(ndc, 0.0, 1.0);
+            vLocal = corner;
+            vColor = vec4(center, R); // passed to frag for exact 3D ray-sphere acoustic shell intersection
+            vMeta  = vec4(float(pi), ph, gEff, 2.0); // shapeKind 2 = 3D acoustic shell
+            return;
+        }
+
+        // Pad ground-effect & flame-diverter families only active near ground
+        if (si >= 512u && gEff <= 0.01) { cullVert(); return; }
+
+        vec3 h0 = ofxRnd(si, seed, 0x3141u);
+        vec3 h1 = ofxRnd(si, seed, 0x5926u);
+        vec3 h2 = ofxRnd(si, seed, 0x5358u);
+
+        vec3 pEnu;
+        vec3 vFlow;
+        float physLen;
+        float physWid;
+        vec3 rad;
+        float alpha = 0.0;
+        float shapeKind = 0.0; // 0 = organic cloud/gas wisp puff, 1 = crisp motion-stretched spark/filament
+
+        if (si < 512u)
+        {
+            // ── Family A: Near-field plume shear-layer, skirt-transition wisps & sparks/ice filaments ──
+            vec3 upRef = abs(ax.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0);
+            vec3 uB = normalize(cross(ax, upRef));
+            vec3 vB = cross(ax, uB);
+
+            float seaW = smoothstep(0.06, 0.40, pAtm);
+            float vacW = smoothstep(85000.0, 170000.0, altM);
+            float hiW  = clamp(1.0 - seaW - vacW, 0.0, 1.0);
+
+            bool isSpark = (h2.x > 0.62);
+            float life = mix(0.22, 0.68, h0.y) * (1.0 + 0.55 * vacW);
+            float f = fract(simT / life + h0.x);
+
+            // Concentrate strongly near the nozzle skirt (z = 0..0.4 lenM) to smooth out skirt & clip transitions!
+            float zMax = lenM * (isSpark ? 1.15 : 1.45);
+            float z = zMax * pow(f, isSpark ? 1.12 : 1.32);
+
+            // Clip particles above the pad ground plane when near liftoff
+            if (P.padPosH.w >= 0.0 && z > P.padPosH.w + 4.0) { cullVert(); return; }
+
+            float ang = 6.2831853 * h0.z + (h1.x - 0.5) * 1.4 * f;
+            float rc = r0 + tanH * z * (0.95 + 0.25 * (hiW + vacW));
+            // Place particles along the shear boundary & outer skirt edge so they soften the plume silhouette
+            float uRad = isSpark ? mix(0.35, 1.18, pow(h1.y, 0.7)) : mix(0.68, 1.38, pow(h1.y, 0.65));
+            float swirl = (h1.z - 0.5) * 0.22 * rc * sin(f * 6.2831853 + h2.y * 6.28);
+            vec3 radDir = cos(ang) * uB + sin(ang) * vB;
+            vec3 tanDir = -sin(ang) * uB + cos(ang) * vB;
+
+            pEnu = p0 + ax * z + radDir * (rc * uRad) + tanDir * swirl;
+            vFlow = normalize(ax + radDir * (tanH * uRad * 1.05));
+
+            // Fade particles out smoothly if camera is practically touching them (Shot 3 end-on cleanliness)
+            float camDist = length(pEnu);
+            float nearEyeFade = smoothstep(4.0, 22.0, camDist);
+            float fade = smoothstep(0.0, 0.07, f) * (1.0 - smoothstep(0.55, 1.0, f)) * nearEyeFade;
+            if (isSpark)
+            {
+                // Fast fine fiery sparks (atm) or delicate supersonic ice micro-filaments (vacuum)
+                shapeKind = 1.0;
+                physWid = mix(0.06, 0.16, h2.y) * max(r0 * 0.22, 0.35) * (1.0 + 0.9 * f * (hiW + vacW));
+                physLen = physWid * mix(4.5, 12.0, h2.z) * (1.0 + 0.6 * vacW);
+                vec3 sparkAtm = mix(vec3(1.0, 0.78, 0.48), vec3(1.0, 0.50, 0.14), soot);
+                vec3 sparkHi  = mix(vec3(1.0, 0.72, 0.56), vec3(0.80, 0.84, 1.0), h2.y);
+                vec3 sparkVac = vec3(0.62, 0.86, 1.0);
+                vec3 col = sparkAtm * seaW + sparkHi * hiW + sparkVac * vacW;
+                rad = col * (inten * fade * mix(0.65, 0.28, vacW) * (0.5 + 0.8 * h2.z));
+            }
+            else
+            {
+                // Silky fine shear-layer gas micro-wisps smoothing the skirt & plume boundary (never big white ovals!)
+                shapeKind = 0.0;
+                float baseSz = max(r0 * 0.34, 0.75) * mix(0.65, 1.65, h2.y);
+                physWid = baseSz * (0.55 + 1.45 * pow(f, 0.85)) * (1.0 + 0.65 * (hiW + vacW));
+                physLen = physWid * mix(1.4, 2.8, h2.z);
+                vec3 col = mix(P.coreCol.rgb, P.outerCol.rgb, clamp(0.45 + 0.55 * f, 0.0, 1.0));
+                float gainW = mix(0.075, 0.042, vacW) * (1.0 - 0.30 * seaW);
+                rad = col * (inten * fade * gainW);
+            }
+        }
+        else
+        {
+            // ── Family B (si in [512, 960)): Pad Ground-Effect, Twin Flame-Diverter Jets, Deluge Steam & Embers ──
+            vec3 padPos = P.padPosH.xyz;
+            vec3 padUp  = normalize(P.padUpDiv.xyz);
+            vec3 padX   = normalize(P.padDir.xyz);         // flame trench primary axis (+X / -X, perp to catch tower!)
+            vec3 padY   = normalize(cross(padUp, padX));   // +Y away from catch tower (tower sits at -32 m on -Y)
+            float hPad  = max(P.padPosH.w, 1.0);
+
+            if (si < 672u)
+            {
+                // ── B1 (160 particles): Twin High-Speed Flame-Diverter Exhaust Jets blasting out +/- padX ──
+                float side = (si % 2u == 0u) ? 1.0 : -1.0;
+                float life = mix(0.65, 1.45, h0.y);
+                float f = fract(simT / life + h0.x);
+
+                // Fan out +/- 24 deg horizontally from trench axis, biased slightly toward +padY (away from tower)
+                float fanAng = (h0.z - 0.5) * 0.78;
+                vec3 jetDir = normalize(padX * (side * cos(fanAng)) + padY * (sin(fanAng) + 0.16));
+                float distOut = 9.0 + f * mix(90.0, 210.0, h1.x);
+                // Buoyant upward curl at the outer ends as hot gas expands and rises off the concrete pad
+                float curlUp = 1.8 + 3.5 * h1.y + pow(f, 2.0) * mix(20.0, 52.0, h1.z);
+                float latJit = (h2.x - 0.5) * (4.0 + 18.0 * f);
+
+                pEnu = padPos + jetDir * distOut + padUp * curlUp + cross(padUp, jetDir) * latJit;
+                vFlow = normalize(jetDir + padUp * (0.12 + 0.55 * f));
+
+                shapeKind = 0.0;
+                float grow = mix(8.0, 30.0, pow(f, 0.78)) * mix(0.8, 1.45, h2.y);
+                physWid = grow;
+                physLen = grow * mix(1.45, 2.10, 1.0 - f * 0.4);
+
+                // Fiery rich orange-amber throat -> warm billowing backlit cream/apricot steam (pure additive: zero dark smudges!)
+                vec3 fiery = mix(vec3(1.0, 0.72, 0.30), vec3(1.0, 0.38, 0.08), smoothstep(0.0, 0.42, f));
+                vec3 steam = mix(vec3(0.96, 0.62, 0.32), vec3(0.84, 0.78, 0.72), smoothstep(0.35, 0.88, f));
+                vec3 col = mix(fiery, steam, smoothstep(0.18, 0.62, f));
+                float fade = smoothstep(0.0, 0.08, f) * (1.0 - smoothstep(0.55, 1.0, f));
+                float nearFire = 1.0 + 1.15 * exp(-f * 4.5);
+                rad = col * (inten * gEff * fade * nearFire * 0.14);
+                alpha = 0.0;
+            }
+            else if (si < 832u)
+            {
+                // ── B2 (160 particles): 360-deg Ground-Effect Deluge Steam & Dust Rollout Ring ──
+                float life = mix(1.2, 2.5, h0.y);
+                float f = fract(simT / life + h0.x);
+                float az = 6.2831853 * h0.z;
+                vec3 rDir = cos(az) * padX + sin(az) * padY;
+
+                float distOut = 12.0 + pow(f, 0.76) * mix(70.0, 175.0, h1.x);
+                // Toroidal vortex rollout hugging the ground then curling upward
+                float liftH = 2.0 + 6.0 * h1.y + pow(f, 1.60) * mix(16.0, 44.0, h1.z);
+                pEnu = padPos + rDir * distOut + padUp * liftH;
+                vFlow = normalize(rDir + padUp * (0.15 + 0.35 * f));
+
+                shapeKind = 0.0;
+                float sz = mix(9.5, 34.0, pow(f, 0.80)) * mix(0.8, 1.4, h2.y);
+                physWid = sz;
+                physLen = sz * mix(1.10, 1.40, h2.z);
+
+                // Inner face richly fire-lit orange-amber, outer billowing deluge steam warm twilight cream (pure additive!)
+                float fireLit = exp(-distOut / 55.0);
+                vec3 steamCol = mix(vec3(0.78, 0.74, 0.70), vec3(1.0, 0.50, 0.16), clamp(fireLit * 1.1, 0.0, 1.0));
+                float fade = smoothstep(0.0, 0.12, f) * (1.0 - smoothstep(0.55, 1.0, f));
+                rad = steamCol * (inten * gEff * fade * (0.070 + 0.14 * fireLit));
+                alpha = 0.0;
+            }
+            else
+            {
+                // ── B3 (128 particles): Ballistic Incandescent Pad Sparks, Embers & Concrete Debris ──
+                float life = mix(0.55, 1.45, h0.y);
+                float f = fract(simT / life + h0.x);
+                float tBall = f * life;
+
+                // Launch outward mostly along flame-diverter lanes + radial scatter
+                bool inTrench = (h2.x < 0.65);
+                float az = inTrench ? ((si % 2u == 0u ? 0.0 : 3.14159265) + (h0.z - 0.5) * 1.1) : (6.2831853 * h0.z);
+                vec3 hDir = cos(az) * padX + sin(az) * padY;
+                float vH = mix(42.0, 135.0, h1.x);
+                float vU = mix(8.0, 44.0, h1.y);
+                vec3 vel0 = hDir * vH + padUp * vU;
+
+                vec3 disp = vel0 * tBall - padUp * (4.9 * tBall * tBall);
+                if (dot(disp, padUp) < -2.0) { cullVert(); return; }
+                pEnu = padPos + hDir * (7.0 + 5.0 * h1.z) + padUp * 2.5 + disp;
+                vFlow = normalize(vel0 - padUp * (9.8 * tBall));
+
+                shapeKind = 1.0;
+                physWid = mix(0.14, 0.34, h2.y);
+                physLen = physWid * mix(6.0, 15.0, h2.z);
+
+                vec3 sparkCol = mix(vec3(1.0, 0.90, 0.58), vec3(1.0, 0.36, 0.06), f);
+                float fade = smoothstep(0.0, 0.04, f) * (1.0 - smoothstep(0.60, 1.0, f));
+                rad = sparkCol * (inten * gEff * fade * (1.45 + 1.2 * h2.z));
+                alpha = 0.0;
+            }
+        }
+
+        float distM = length(pEnu);
+        if (distM < 1.0) { cullVert(); return; }
+
+        vec2 ndc;
+        float fwd;
+        if (!projectEnu(pEnu, tanHalfY, ndc, fwd)) { cullVert(); return; }
+        if (abs(ndc.x) > 1.35 || abs(ndc.y) > 1.35) { cullVert(); return; }
+
+        float pxPerM = (0.5 * pc.screenH) / (fwd * tanHalfY);
+        float minPx  = (shapeKind > 0.5) ? 1.8 : 3.0;
+        float maxPx  = (shapeKind > 0.5) ? 64.0 : 280.0;
+        float drawW  = clamp(physLen * pxPerM, minPx, maxPx);
+        float drawH  = clamp(physWid * pxPerM, minPx, maxPx);
+
+        // Project 3D velocity axis to screen space so motion streaks align cleanly with flow
+        vec2 ndcTip;
+        float fwdTip;
+        vec2 screenDir = vec2(1.0, 0.0);
+        if (projectEnu(pEnu + vFlow * max(physLen * 0.5, 1.0), tanHalfY, ndcTip, fwdTip))
+        {
+            vec2 dPx = (ndcTip - ndc) * vec2(pc.screenW, pc.screenH);
+            float dl = length(dPx);
+            if (dl > 1e-3) screenDir = dPx / dl;
+        }
+        // Subtle random roll for billowing cloud puffs so they look organic
+        if (shapeKind < 0.5)
+        {
+            float roll = (h2.z - 0.5) * 1.2;
+            float cr = cos(roll), sr = sin(roll);
+            screenDir = vec2(cr * screenDir.x - sr * screenDir.y, sr * screenDir.x + cr * screenDir.y);
+        }
+        vec2 screenPerp = vec2(-screenDir.y, screenDir.x);
+
+        vec2 pxOff = screenDir * (corner.x * (0.5 * drawW + 1.0)) + screenPerp * (corner.y * (0.5 * drawH + 1.0));
+        vec2 ndcOff = vec2(pxOff.x * (2.0 / max(pc.screenW, 1.0)), pxOff.y * (2.0 / max(pc.screenH, 1.0)));
+
+        float zDepth = sceneDepthFromDistance(distM);
+        gl_Position = vec4(ndc + ndcOff, zDepth, 1.0);
+        vLocal = corner;
+        vColor = vec4(rad, alpha);
+        vMeta  = vec4(drawW, drawH, distM, shapeKind);
         return;
     }
 
@@ -248,11 +565,6 @@ void main()
 
     vec3 surfRad = albedo * diffuse + vec3(1.0, 0.98, 0.94) * (glint + glintBroad) + albedo * hotLight;
 
-    // Resolved-to-unresolved photometry:
-    //   Resolved (rawW >= 2 px): physical PBR surface radiance.
-    //   Unresolved (1-50 km): sunlit metallic fragments are bright point sources (mag -3..-10 at 3 km!),
-    //   so their sub-pixel flux scales with covPhys * kPointBoost (matching sat_point's night-sky visibility)
-    //   and bright specular glints expand slightly to a crisp 2-3.5 px sparkling star!
     float glintStrength = clamp(glint * 0.06, 0.0, 1.0);
     float minPx = mix(isChunk ? 1.85 : 1.45, 3.4, glintStrength);
     float drawW = max(rawW, minPx);
@@ -260,7 +572,6 @@ void main()
     float covPhys = clamp((rawW * rawH) / max(drawW * drawH, 1e-4), 0.0, 1.0);
     float resMix  = smoothstep(0.6, 2.2, rawW);
     float ptScale = mix(min(covPhys * 1600.0, 1.0), 1.0, resMix);
-    // Keep glint flashes dazzling even on small sub-pixel foil flecks
     ptScale = max(ptScale, glintStrength * min(covPhys * 12000.0, 1.0));
 
     vec3 rad = surfRad * (C.ampSeed.x * fadeOut * ptScale);
@@ -277,7 +588,6 @@ void main()
     float zDepth = sceneDepthFromDistance(distM);
     gl_Position = vec4(ndc + ndcOff, zDepth, 1.0);
 
-    // Alpha: solid opaque for resolved chunks, additive-leaning (low alpha) for dazzling sub-pixel glints
     float alpha = mix(clamp(covPhys * 0.4, 0.0, 0.35), clamp(fadeOut * 0.92, 0.0, 0.92), resMix);
     vLocal = corner;
     vColor = vec4(rad, alpha);
