@@ -261,14 +261,17 @@ SatelliteSim.cpp / SatelliteSimLaunches.cpp, some report and bookmark messages).
   (`SBNearest`: name + distance, the tooltip the region / country and kind). One index (`PlaceIndex`, built on first
   use) holds the cities of `data/cities.tsv` (GeoNames cities15000, places >= 20,000 people, ~25.7k rows, CC BY 4.0,
   baked by `tools/make_cities.py`; credit in THIRD_PARTY_NOTICES.txt), the loaded reflector sites (minus the
-  observer-spawn pin) and launches.json's sites. Matching folds case, Latin accents (UTF-8 U+00C0-U+017F) and
-  punctuation (apostrophes vanish, others separate words); tiers are whole name > name prefix > a later word's
+  observer-spawn pin), launches.json's sites and `data/observatories.json` (61 ground-based observatories, optical and
+  radio, each with `aliases`: its telescopes, surveys and mountain; coordinates checked against Wikipedia's 2026-12-17,
+  user request from Mt. Lemmon). Matching folds case, Latin accents (UTF-8 U+00C0-U+017F) and
+  punctuation (apostrophes vanish, others separate words), and the word "mt" reads "mount" on both sides; tiers are whole name > name prefix > a later word's
   prefix, ties go to the bigger place (a site counts as 1M people: "kennedy" is LC-39A, not Kennedy Town in Hong Kong;
 a megacity still wins a prefix it shares). Only the GeoNames name and ASCII name are searchable, not its alternate
 names ("Munich" finds it, "Munchen" does not). Text after a comma narrows cities by country name / ISO2 /
   region name / region code ("Portland, OR", "Paris, Texas", "usa" / "uk" aliases); a site is matched on its whole
   name with the commas as spaces. A hit calls `setObserverLatLon`, sets `obsHeightOffset` = CPU DEM + 200 m
-  (`kLookupAglM`), cuts the temporal histories, and 4 frames later `placesTick` re-bases it on the GPU's ground
+  (`kLookupAglM`; an observatory: max(ground, its `elev_m`) + 5 m, `kObservatoryAglM`, since the DEM sits hundreds of
+  metres under a summit and the site's altitude is what sets its sky; an alias hit toasts "Alias (Site)"), cuts the temporal histories, and 4 frames later `placesTick` re-bases it on the GPU's ground
   (`terrainFrameMapped[1]`, the harness `observer agl=` approach: the CPU DEM is off by hundreds of metres on a
   coast). A miss leaves the observer, turns the readout amber "Not found" for 3 s and toasts. The label recomputes at
   most 4 Hz and only after ~20 m of movement: a float pre-test over packed directions (`PlaceIndex::dirs`), its

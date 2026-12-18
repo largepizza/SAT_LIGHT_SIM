@@ -619,6 +619,9 @@ function(sat_copy_runtime_files tgt)
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
                 "${CMAKE_CURRENT_SOURCE_DIR}/data/cities.tsv"
                 "$<TARGET_FILE_DIR:${tgt}>/cities.tsv"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${CMAKE_CURRENT_SOURCE_DIR}/data/observatories.json"
+                "$<TARGET_FILE_DIR:${tgt}>/observatories.json"
             COMMENT "Copying data files next to ${tgt}"
         )
         # Satellite geometry models (lighting overhaul Phase 3), referenced from constellations.json
@@ -736,7 +739,7 @@ function(sat_sync_runtime_sources tgt)
     endif()
     foreach(f data/constellations.json data/constellations.schema.json data/reflector_targets.json data/launches.json
               data/launch_coasts.json data/geo_satellites.json data/lunar_bases.json data/cities.tsv
-              data/instruments.json data/dso_catalog.json
+              data/instruments.json data/dso_catalog.json data/observatories.json
               THIRD_PARTY_NOTICES.txt)
         if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${f}")
             list(APPEND sync_files "${CMAKE_CURRENT_SOURCE_DIR}/${f}")

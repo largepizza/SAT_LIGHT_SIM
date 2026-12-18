@@ -290,6 +290,11 @@ mode, and time at 1 year/s no longer stalls before the Sun's Fury.
 
 ### Added
 
+- **Observatories in Look up**: the bottom bar's magnifier finds 61 ground-based observatories, optical and radio
+  (Mount Lemmon, the Catalina Sky Survey, Kitt Peak, Mauna Kea, Paranal, La Palma, Siding Spring and more), by their own
+  name, a telescope or survey there ("Keck", "Rubin", "VLT", "Pan-STARRS") or the mountain ("Mt. Lemmon"). You land on
+  the site at its real altitude rather than 200 m over the ground, and near one the place label names it.
+
 - **Click the Moon to select it** (`issue_20261215_203855`): a click on the Moon's disc selects it, like a satellite. You
   get brackets round the disc, a panel with its phase, the share that is lit, magnitude, size, distance and alt / az,
   and a Track button that keeps the camera on it. A Moon-base glint on the disc is still selected first. In photo
