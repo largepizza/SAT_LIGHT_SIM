@@ -375,6 +375,11 @@ mode, and time at 1 year/s no longer stalls before the Sun's Fury.
 
 ### Fixed
 
+- **No more dark triangle over Reflect Orbital sites** (`issue_20261217_181258`): from a distance, a lit site on the
+  horizon cut a hard-edged dark wedge up the sky above it, taking out the Milky Way, the zodiacal light and the faint
+  stars with nothing bright in their place. The beams' glow now dims the night sky only where it is drawn (their
+  light columns, and an even glow close to a site); the beams themselves are unchanged.
+
 - **The red twilight band on the horizon no longer flickers** (`issue_20261216_224002`): with a wide field of view
   (about 60 degrees and up) the glow along the horizon at dawn and dusk pulsed about ten times a second, most from high
   altitude. The air just above the horizon is now taken from the finer horizon layer of the sky's lighting over a
