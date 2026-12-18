@@ -515,7 +515,8 @@ void SatelliteSim::starSkySplit(float bearingRad, float mu, float &total, float 
     const int sec0 = (int)floorf(secF);
     const float secFrac = secF - float(sec0);
     const int s0 = ((sec0 % kNumLightSectors) + kNumLightSectors) % kNumLightSectors, s1 = (s0 + 1) % kNumLightSectors;
-    const float bRawAz = beamGlowDomeRaw[s0] + (beamGlowDomeRaw[s1] - beamGlowDomeRaw[s0]) * secFrac;
+    // The sector dome only without the beam light volume (sat_sky.frag beamSkyRatio, issue_20261217_181258).
+    const float bRawAz = (cv2BvSites > 0) ? 0.0f : beamGlowDomeRaw[s0] + (beamGlowDomeRaw[s1] - beamGlowDomeRaw[s0]) * secFrac;
     const float bElF = 0.25f / (std::max(mu, 0.0f) + 0.25f);
     const float bRawDir = std::max(bRawAz * (bElF * bElF), k.beamIsoRaw);
     terms[photo::kSkyNatural] = k.Lp;

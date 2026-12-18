@@ -18258,7 +18258,10 @@ float SatelliteSim::starSkyLum(float bearingRad, float mu) const
     const float ch = std::sqrt(std::max(1.0f - mu * mu, 0.0f));
     const glm::vec3 d(std::sin(bearingRad) * ch, std::cos(bearingRad) * ch, mu);
     const float prox = 0.5f + 0.5f * glm::dot(d, k.sunEnu);
-    const float bRawAz = beamGlowDomeRaw[s0] + (beamGlowDomeRaw[s1] - beamGlowDomeRaw[s0]) * secFrac;
+    // The sector dome counts only without the beam light volume (issue_20261217_181258): the volume draws the beams'
+    // light as shafts in their own columns and nothing draws the dome, whose 22.5-deg tent gated the faint stars (and
+    // the Milky Way, sat_sky.frag beamSkyRatio) out of a wedge over a far site with no light in its place.
+    const float bRawAz = (cv2BvSites > 0) ? 0.0f : beamGlowDomeRaw[s0] + (beamGlowDomeRaw[s1] - beamGlowDomeRaw[s0]) * secFrac;
     const float bElF = 0.25f / (std::max(mu, 0.0f) + 0.25f);
     const float bRawDir = std::max(bRawAz * (bElF * bElF), k.beamIsoRaw);
     const float Lbeam = k.beamAtmFrac * bRawDir * 4.0f * exp2f(-kPsfK * 18.0f);

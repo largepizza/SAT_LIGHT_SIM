@@ -170,6 +170,13 @@ convention; natural = `kSkyMagPristine` 22.0 mag/arcsec^2), so the sky is 22 - 2
   rendered in the sky only as the shaft column and the proximity wash, not as the modelled glow, so it takes the
   contrast term as the city glow does. Ratio 0 with no beam lit: a dark site renders as before (Paranal, the galactic
   centre overhead, old vs new shader in one app at the A-A floor). SKY_ENV (probes, mirrors) keeps no beam term.
+  **While the beam light volume holds a site the sector dome is off** (2026-12-17, issue_20261217_181258 "Black triangle
+  above reflect sites"): `beamSkyRatio` (`bvAnySite()`), `starSkyLum` and `starSkySplit` (`cv2BvSites > 0`) take only
+  the isotropic term. The volume draws the beams' light as shafts in their own columns and nothing draws the dome, so
+  the dome's tent over one 22.5-deg sector gated the band, the zodiacal light and the faint stars out of a hard-edged
+  wedge over a far site with no light in its place (Mt. Lemmon, Tucson's site 17 km off: ratio ~110 to 40 deg up,
+  background 16-17 mag/arcsec^2 against 20.7 beside it, the band's stars 1/4 as dense). The sensor's sky already skipped
+  it (`beamU`, issue_20261213_005916). Same image elsewhere, GPU time at that view unchanged (26.07 vs 26.07 ms, 6 reps).
   Change the CPU and the shader together. It replaced a separate linear dim, 1 - 0.99 x a compressed R / (R + 1) dome
   with its own elevation shape (0.35 / (el + 0.35)) and proximity term (`beamProximityGlow`): at the report's view
   (Garissa, 1.75 km, ~22 km from a lit solar site, Sun -18.9) the stars' sky read 13.3 (toward the beam, el 5) to 16.1

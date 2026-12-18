@@ -4102,6 +4102,11 @@ float moonSkyBgMag(float bgMag, float moonK) {
 // low sky (0.25 / (el + 0.25))^2; cloud.mwStar2.w = the isotropic glow near a lit site (SatelliteSim::beamSkyIsoRaw);
 // faded out over 10-25 km of eye height. The stars take 4 x raw x an 18 mag/arcsec^2 sky: returned here as a ratio to
 // the natural 22 one (x 10^1.6), darkSkyArtRatio's unit. 0 with no beam lit (a dark site is unchanged).
+// With the beam light volume holding a site (bvAnySite) only the isotropic term counts (issue_20261217_181258 "Black
+// triangle above reflect sites"): the volume draws the beams' light as shafts in their own columns, and nothing draws the
+// sector dome, so its tent over one 22.5-deg sector (ratio ~100 up to 40 deg elevation from 17 km) gated the Milky Way
+// and the zodiacal light out of a hard-edged wedge over the site with no light in its place. SatelliteSim::starSkyLum
+// drops the same term (StarSkyTerms::beamDirK) while the volume has sites; the sensor's sky (beamU) skips it too.
 float beamSkyRatio(vec3 dir, float eyeH) {
     float secF  = mod(atan(dir.x, dir.y) + 6.283185307, 6.283185307) * (16.0 / 6.283185307) - 0.5;
     int   s0    = int(floor(secF));
@@ -4109,6 +4114,9 @@ float beamSkyRatio(vec3 dir, float eyeH) {
     s0 = ((s0 % 16) + 16) % 16;
     float rawAz = mix(float(beamGlowDome[s0]), float(beamGlowDome[(s0 + 1) % 16]), sf) * (1.0 / 4096.0);
     float elF   = 0.25 / (max(dir.z, 0.0) + 0.25);
+#ifndef SKY_ENV
+    if (bvAnySite()) rawAz = 0.0;
+#endif
     return (1.0 - smoothstep(10000.0, 25000.0, eyeH)) * max(rawAz * elF * elF, cloud.mwStar2.w) * (4.0 * 39.810717);
 }
 // A light of `ratio` x the natural sky added to a background, in linear light (as moonSkyBgMag).
