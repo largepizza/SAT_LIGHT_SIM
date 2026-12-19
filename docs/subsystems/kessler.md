@@ -764,6 +764,6 @@ other agents). After the change the fingerprint above is also what Potato shows 
   fall as the cascade grinds everything down (3.6M at day 100, 1.4M at day 365); by day 100 934k satellites are
   destroyed and by day 365 1.07M. Frame at 1 h/s: 19.5 ms at day 100 (GPU 13.5; the orbit pass 2.2 ms with 5M slots;
   the rest is the engine's threads competing while it computes the busiest stretch), 17.2 ms at day 365.
-- Not modelled: orbits shrinking under drag (only the re-entry time), debris-driven ambience, the impact flash,
+- Not modelled: orbits shrinking under drag (only the re-entry time), the impact flash,
   small-small collisions, the dust past 3 h (a ring around the orbit: physically invisible), re-entry smoke trails
   lit by the Sun after dusk.

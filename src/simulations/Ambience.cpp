@@ -195,6 +195,7 @@ bool Ambience::load(const std::string &path, std::string &err)
                 g.hearingM = it.value().value("hearing_m", 500000.0);
                 g.countDriver = registerDriver(g.name + "_count");
                 g.nearDriver = registerDriver(g.name + "_near_m");
+                g.aliveDriver = registerDriver(g.name + "_alive");
                 groups_.push_back(g);
             }
         }

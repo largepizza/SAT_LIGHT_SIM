@@ -5846,6 +5846,44 @@ static void applyBuildJob(SatelliteSim &sim, SatelliteSim::LaunchState &L, doubl
 }
 };
 
+// Metres inland of the sea's (or a lake's) edge as the terrain draws it: the distance above plus the coves
+// (terrain_detail.glsl tdShoreOffset: one octave of its value noise on the 1024-m lattice of the sea-level sphere;
+// tdRand, tdNoised). The offset is faded out where the shader cuts it (1.6 x 700 m), so this has no step.
+double SatelliteSim::shoreInlandM(double latDeg, double lonDeg) const
+{
+    double k = 0.0;
+    const double la = glm::radians(latDeg), lo = glm::radians(lonDeg);
+    const glm::dvec3 u(std::cos(la) * std::cos(lo), std::cos(la) * std::sin(lo), std::sin(la));
+    double d = shoreDistCpu(latDeg, lonDeg);
+    if (launchState)
+    {
+        const double dc = coastPatchAt(launchState->coasts, u, k);
+        d = glm::mix(d, dc, k);
+    }
+    const double fadeK = 1.0 - glm::smoothstep(900.0, 1120.0, std::abs(d));
+    if (fadeK > 0.0 && terrainDetailStrength > 0.0f)
+    {
+        auto rnd = [](int x, int y, int z) {
+            uint32_t h = (uint32_t)x * 0x8da6b343u ^ (uint32_t)y * 0xd8163841u ^ (uint32_t)z * 0xcb1ab31fu;
+            h ^= h >> 16;
+            h *= 0x7feb352du;
+            h ^= h >> 15;
+            h *= 0x846ca68bu;
+            h ^= h >> 16;
+            return (double)(h >> 8) * (2.0 / 16777215.0) - 1.0;
+        };
+        const glm::dvec3 q = u * (6371000.0 / 1024.0), fl = glm::floor(q), w = q - fl;
+        const glm::dvec3 s = w * w * w * (w * (w * 6.0 - 15.0) + 10.0);
+        const int x = (int)fl.x + 7919, y = (int)fl.y + 104729, z = (int)fl.z + 1299709;
+        double v[2];
+        for (int j = 0; j < 2; ++j)
+            v[j] = glm::mix(glm::mix(rnd(x, y, z + j), rnd(x + 1, y, z + j), s.x),
+                            glm::mix(rnd(x, y + 1, z + j), rnd(x + 1, y + 1, z + j), s.x), s.y);
+        d += glm::mix(v[0], v[1], s.z) * 700.0 * (1.0 - 0.7 * k) * fadeK;
+    }
+    return -d; // (the field is > 0 in water)
+}
+
 // ── Per frame ───────────────────────────────────────────────────────────────────────────────────
 // (2026-10-21) During the loading screen (setAudio, after init): the planes and every batch the first frame's walk
 // will want, built in parallel with no per-frame cap. The first frame after the load spent ~25 ms building them (and

@@ -43,7 +43,8 @@ public:
 
     virtual ~AmbientSynth();
 
-    // "wind", "hum", "drone", "beeps", "disk", "chorus", "surf", "saw", "pad", "bass"; null if unknown.
+    // "wind", "hum", "drone", "beeps", "disk", "chorus", "surf", "saw", "pad", "bass", "rain", "thunder", "impact",
+    // "debris"; null if unknown.
     static std::unique_ptr<AmbientSynth> create(const std::string &kind, uint32_t sampleRate, uint32_t seed);
     static std::vector<std::string> kinds();
 

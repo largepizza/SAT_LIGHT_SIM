@@ -52,6 +52,7 @@ public:
         std::vector<std::string> patterns; // matched against a satellite type's model id or name ('*' glob)
         double hearingM = 500000.0;        // <group>_count counts satellites within this range
         int countDriver = -1, nearDriver = -1;
+        int aliveDriver = -1;              // <group>_alive: the share of them still working (the Sun's Fury)
     };
 
     int registerDriver(const std::string &name); // idempotent; returns the index

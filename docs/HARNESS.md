@@ -688,6 +688,8 @@ needs ears:
    sea, plains at night, a Reflect Orbital beam site, forest, dawn, jungle day/night, Sahara, LA at
    night, Alps, Greenland, 11 km, 30 km, over the aurora, beside a Starlink, inside the AI datacenter
    disk, 20,000 km) and `audio expect`s the right layers at each — a wrong layer fails the run.
+   `ambience_biomes.satcmd` visits the shore, the biomes by day, dawn and night and the cities by region;
+   `ambience_fury.satcmd` the shells' drones and the debris voice before, under and after the Sun's Fury.
    `tools/harness/scripts/ambience_beams.satcmd` does the beam sound at the tour's beam site facing the
    Reflect ring (`glare_n` ~440): with the music playing it reads the track's upwell stem up
    (`audio music state`: `upwell_gain` 1.0) and the beam layers absent, looks away (upwell back to 0),

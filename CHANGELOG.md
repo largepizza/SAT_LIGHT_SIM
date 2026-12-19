@@ -11,6 +11,15 @@ mode, and time at 1 year/s no longer stalls before the Sun's Fury.
 
 ### Changed
 
+- **Many more ambient sounds, by place and hour**: mourning doves at dawn in North America, a dense dawn chorus in
+  Eurasia, dawns of their own for the savanna and for south Asia's cities; nights of katydids, marsh frogs, savanna toads
+  and dry scrub, with owls, coyotes, wolves, loons and poorwills calling where they live; days for prairie, meadow,
+  savanna, scrub, cicada country, conifer forest and tundra; cities that differ by region, with a far siren now and then.
+  Neighbouring places differ, and one place changes over the days. Surf and gulls stay at the shoreline you see instead
+  of reaching kilometres inland.
+- **The Sun's Fury silences the satellites, and the wreckage is heard**: the LEO chirps and the datacenter hum stop under
+  the storm and fade as their shells die and the wreckage builds up. In their place, a low uneasy drone with fluttering rattles, one for each piece
+  tumbling through the sunlight: more of them where there is more debris, none in the Earth's shadow.
 - **Lift-off smoke billows out of the flame diverter, and plumes stay steady and attached** (`issue_20261216_204809`): a
   launch now throws large, churning clouds out of the sides of the pad (the trench's mouth on trench pads), shaded by the
   Sun and lit by the engines at night, which hide what is behind them, drift and clear in a minute or two. They replace

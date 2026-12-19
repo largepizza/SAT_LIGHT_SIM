@@ -2646,6 +2646,237 @@ private:
     float revEnv_ = 0.0f, revT60_ = 0.0f, revDamp_ = 0.35f;
     bool fc600_ = false;
 };
+
+// ── debris (2026-12-19) ───────────────────────────────────────────────────────────────────────────
+// A sea of tumbling wreckage (the Sun's Fury and after). Two parts:
+//   * a drone: a low harmonic pair on f0 beating slowly against itself, with a second pair a semitone up
+//     ("tension") that swells in and out on its own, through a slow phaser, over a little dark noise;
+//   * rattles: each is ONE tumbling piece catching the Sun. It flutters at its tumble rate (flutter_hz, a
+//     piece's own rate within x0.5 .. x2, drifting as it goes), and its loudness follows a light curve: one to
+//     three narrow flashes, a broad facet glint between them. Every flutter strikes two inharmonic resonators
+//     (thin sheet metal), softly: the strike is a ~1 ms raised-cosine pulse, not a click, and the whole bed is
+//     low-passed and half of it goes to a reverb. (Bare clicks read as audio glitches: the retired "disk".)
+// density = rattles started a second, flash 0..1 their level (the sim takes it to 0 in the Earth's shadow, where
+// nothing glints: the drone stays). No melody: the resonators are inharmonic, only the drone has a pitch.
+const AmbientSynth::ParamDef kDebrisParams[] = {
+    {"level", 1.0f},    {"f0", 55.0f},      {"drone", 1.0f},    {"tension", 0.4f}, {"beat_cents", 9.0f},
+    {"grit", 0.25f},    {"density", 1.0f},  {"flash", 1.0f},    {"flutter_hz", 9.0f}, {"metal_hz", 1500.0f},
+    {"ring_s", 0.05f},  {"length_s", 2.4f}, {"tone_hz", 5200.0f}, {"reverb", 0.5f}, {"reverb_s", 3.0f},
+    {"width", 0.9f},
+};
+enum
+{
+    kDbLevel,
+    kDbF0,
+    kDbDrone,
+    kDbTension,
+    kDbBeat,
+    kDbGrit,
+    kDbDensity,
+    kDbFlash,
+    kDbFlutter,
+    kDbMetal,
+    kDbRing,
+    kDbLength,
+    kDbTone,
+    kDbReverb,
+    kDbReverbS,
+    kDbWidth
+};
+
+class DebrisSynth final : public AmbientSynth
+{
+public:
+    DebrisSynth(uint32_t sr, uint32_t seed)
+        : AmbientSynth("debris", kDebrisParams, (int)(sizeof(kDebrisParams) / sizeof(kDebrisParams[0])), sr, seed)
+    {
+        for (int k = 0; k < 4; ++k)
+            ph_[k] = uni();
+    }
+
+protected:
+    static constexpr int kPieces = 12;
+    static constexpr float kStrikeS = 0.0004f; // a raised cosine: little above ~5 kHz, so no click, but the modes ring
+    struct Piece
+    {
+        bool on = false;
+        float t = 0.0f, dur = 1.0f;
+        float ph = 0.0f, rate = 9.0f, drift = 0.0f; // the tumble: turns, Hz, Hz/s
+        float pulse = 1.0f, hit = 0.0f;             // the strike: its progress (1 = over) and strength
+        float amp = 0.0f, pan = 0.0f, panV = 0.0f;
+        float at[3] = {}, wide[3] = {}, size[3] = {}; // the light curve's flashes: when, how long, how bright
+        float c1 = 0.0f, r1 = 0.0f, c2 = 0.0f, r2 = 0.0f, y1a = 0.0f, y1b = 0.0f, y2a = 0.0f, y2b = 0.0f, g1 = 0.0f, g2 = 0.0f;
+        float gl = 0.7f, gr = 0.7f, env = 0.0f;
+    };
+
+    float lightCurve(const Piece &p) const
+    {
+        const float x = p.t / p.dur;
+        if (x <= 0.0f || x >= 1.0f)
+            return 0.0f;
+        float e = 0.16f; // the facets' broad glint
+        for (int k = 0; k < 3; ++k)
+        {
+            const float d = (p.t - p.at[k]) / p.wide[k];
+            e += p.size[k] * expf(-d * d);
+        }
+        const float s = sinf(kPi * x);
+        return e * s * s;
+    }
+
+    void spawn()
+    {
+        Piece *p = nullptr;
+        for (Piece &q : pieces_)
+            if (!q.on)
+            {
+                p = &q;
+                break;
+            }
+        if (!p)
+            return; // all twelve are sounding: full enough
+        *p = Piece{};
+        p->on = true;
+        p->dur = std::max(0.4f, p_[kDbLength] * (0.5f + 1.2f * uni()));
+        p->rate = std::max(0.5f, p_[kDbFlutter]) * exp2f(bip());
+        p->drift = p->rate * 0.25f * bip() / p->dur;
+        const float u = uni();
+        p->amp = 0.18f + 0.82f * u * u * u; // mostly far and faint, a few close
+        p->pan = bip();
+        p->panV = 0.35f * bip() / p->dur;
+        const int flashes = 1 + (int)(uni() * 2.999f);
+        for (int k = 0; k < 3; ++k)
+        {
+            p->at[k] = p->dur * (0.2f + 0.6f * uni());
+            p->wide[k] = 0.07f + 0.16f * uni();
+            p->size[k] = k < flashes ? 0.5f + 0.5f * uni() : 0.0f;
+        }
+        // Two modes of a thin plate, an inharmonic ratio apart; smaller pieces ring higher and shorter.
+        const float f1 = std::clamp(p_[kDbMetal] * exp2f(1.1f * bip()), 200.0f, 0.2f * sr_);
+        const float f2 = std::min(f1 * (1.47f + 0.9f * uni()), 0.3f * sr_);
+        const float ring = std::max(0.005f, p_[kDbRing]) * (0.6f + 0.8f * uni());
+        auto mode = [&](float f, float tau, float &c, float &r, float &g) {
+            r = expf(-1.0f / (tau * sr_));
+            c = 2.0f * r * cosf(kTwoPi * f / sr_);
+            g = sinf(kTwoPi * f / sr_) / (0.5f * kStrikeS * sr_); // a strike of this area rings to about 1, at any pitch
+        };
+        mode(f1, ring, p->c1, p->r1, p->g1);
+        mode(f2, ring * 0.6f, p->c2, p->r2, p->g2);
+    }
+
+    void block(float *out, uint32_t n) override
+    {
+        const float bt = (float)n / sr_, dt = 1.0f / sr_;
+        tab_.ensure(7, 1.15f, 0.35f);
+        phaser_.setBlock(bt, sr_, 0.045f, 0.9f, 140.0f, 1500.0f);
+        rev_.set(sr_, std::max(0.3f, p_[kDbReverbS]), 2.0f);
+        gritL_.set(260.0f, 0.8f, sr_);
+        gritR_.set(290.0f, 0.8f, sr_);
+        const float tone = std::clamp(p_[kDbTone], 500.0f, 0.4f * sr_);
+        toneL_.set(tone, 0.6f, sr_);
+        toneR_.set(tone, 0.6f, sr_);
+        hpL_.set(38.0f, 0.7f, sr_);
+        hpR_.set(38.0f, 0.7f, sr_);
+
+        if (uni() < std::max(p_[kDbDensity], 0.0f) * bt)
+            spawn();
+
+        const float tenT = std::clamp(p_[kDbTension], 0.0f, 1.0f) * tens_.tick(bt, 0.06f, rng_);
+        const float swT = 0.7f + 0.6f * swell_.tick(bt, 0.09f, rng_);
+        const float f0 = std::max(p_[kDbF0], 15.0f), cents = p_[kDbBeat] / 2400.0f;
+        const float inc[4] = {f0 * 2.0f * exp2f(cents) * dt, f0 * 2.0f * exp2f(-cents) * dt,
+                              f0 * 2.0f * exp2f(1.0f / 12.0f + cents) * dt, f0 * exp2f(1.0f / 12.0f - cents) * dt};
+        const float w = std::clamp(p_[kDbWidth], 0.0f, 1.0f);
+        const float drone = p_[kDbDrone] * 0.15f, grit = p_[kDbGrit] * 0.45f, flash = std::max(p_[kDbFlash], 0.0f);
+        const float rev = std::clamp(p_[kDbReverb], 0.0f, 1.0f), lvl = p_[kDbLevel];
+        const float pulseStep = 1.0f / (kStrikeS * sr_);
+        for (Piece &p : pieces_)
+            if (p.on)
+            {
+                p.pan = std::clamp(p.pan + p.panV * bt, -1.0f, 1.0f);
+                panGains(p.pan * w, p.gl, p.gr);
+                p.env = lightCurve(p); // steps per block (1.3 ms): far slower than a flash
+            }
+
+        for (uint32_t i = 0; i < n; ++i)
+        {
+            const float x = (float)(i + 1) / (float)n;
+            const float ten = tenP_ + (tenT - tenP_) * x, sw = swP_ + (swT - swP_) * x;
+            for (int k = 0; k < 4; ++k)
+            {
+                ph_[k] += inc[k];
+                if (ph_[k] >= 1.0f)
+                    ph_[k] -= 1.0f;
+            }
+            const float a = tab_.lookup(ph_[0]), b = tab_.lookup(ph_[1]), c = tab_.lookup(ph_[2]), d = tab_.lookup(ph_[3]);
+            float l = a * 0.6f + b * 0.4f + (c * 0.7f + d * 0.5f) * ten;
+            float r = b * 0.6f + a * 0.4f + (c * 0.5f + d * 0.7f) * ten;
+            phaser_.process(l, r, 0.45f, 0.8f);
+            gritL_.tick(pinkL_.tick(bip()));
+            gritR_.tick(pinkR_.tick(bip()));
+            l = (l * drone + gritL_.lp * grit) * sw;
+            r = (r * drone + gritR_.lp * grit) * sw;
+
+            float ml = 0.0f, mr = 0.0f;
+            for (Piece &p : pieces_)
+            {
+                if (!p.on)
+                    continue;
+                p.t += dt;
+                if (p.t >= p.dur + 0.4f)
+                {
+                    p.on = false; // rung out
+                    continue;
+                }
+                p.rate = std::max(0.5f, p.rate + p.drift * dt);
+                p.ph += p.rate * dt;
+                if (p.ph >= 1.0f)
+                {
+                    p.ph -= 1.0f + 0.12f * uni(); // (a little uneven: a tumble, not a motor)
+                    p.pulse = 0.0f;
+                    p.hit = p.env * (0.55f + 0.45f * uni());
+                }
+                float e = 0.0f;
+                if (p.pulse < 1.0f)
+                {
+                    e = p.hit * (0.5f - 0.5f * cosf(kTwoPi * p.pulse));
+                    p.pulse += pulseStep;
+                }
+                const float y1 = p.c1 * p.y1a - p.r1 * p.r1 * p.y1b + e * p.g1;
+                p.y1b = p.y1a;
+                p.y1a = y1;
+                const float y2 = p.c2 * p.y2a - p.r2 * p.r2 * p.y2b + e * p.g2;
+                p.y2b = p.y2a;
+                p.y2a = y2;
+                const float s = (y1 + 0.6f * y2) * p.amp * 0.4f;
+                ml += s * p.gl;
+                mr += s * p.gr;
+            }
+            toneL_.tick(ml * flash);
+            toneR_.tick(mr * flash);
+            float eL = 0.0f, eR = 0.0f;
+            rev_.process(toneL_.lp * rev + l * rev * 0.25f, toneR_.lp * rev + r * rev * 0.25f, 0.45f, eL, eR);
+            l += toneL_.lp * (1.0f - 0.5f * rev) + eL * 0.6f;
+            r += toneR_.lp * (1.0f - 0.5f * rev) + eR * 0.6f;
+            hpL_.tick(l);
+            hpR_.tick(r);
+            out[2 * i] = tanhf(hpL_.hp * lvl);
+            out[2 * i + 1] = tanhf(hpR_.hp * lvl);
+        }
+        tenP_ = tenT;
+        swP_ = swT;
+    }
+
+private:
+    Wavetable tab_;
+    Phaser phaser_;
+    Fdn rev_;
+    Svf gritL_, gritR_, toneL_, toneR_, hpL_, hpR_;
+    Pink pinkL_, pinkR_;
+    Drift tens_, swell_;
+    float ph_[4] = {}, tenP_ = 0.0f, swP_ = 1.0f;
+    Piece pieces_[kPieces];
+};
 } // namespace
 
 // ── AmbientSynth base ────────────────────────────────────────────────────────────────────────────
@@ -2695,12 +2926,14 @@ std::unique_ptr<AmbientSynth> AmbientSynth::create(const std::string &kind, uint
         return std::make_unique<ThunderSynth>(sampleRate, seed);
     if (kind == "impact")
         return std::make_unique<ImpactSynth>(sampleRate, seed);
+    if (kind == "debris")
+        return std::make_unique<DebrisSynth>(sampleRate, seed);
     return nullptr;
 }
 
 std::vector<std::string> AmbientSynth::kinds()
 {
-    return {"wind", "hum", "drone", "beeps", "disk", "chorus", "surf", "saw", "pad", "bass", "rain", "thunder", "impact"};
+    return {"wind", "hum", "drone", "beeps", "disk", "chorus", "surf", "saw", "pad", "bass", "rain", "thunder", "impact", "debris"};
 }
 
 int AmbientSynth::paramIndex(const std::string &name) const

@@ -8362,8 +8362,34 @@ private:
             urban = -1, beam = -1, aurora = -1, wind = -1, cloud = -1, timeScale = -1, following = -1, intro = -1, veg = -1,
             forest = -1, desert = -1, ice = -1, speed = -1, eas = -1, glareN = -1, glareSum = -1, beamSite = -1, musicGap = -1, rain = -1,
             thunder = -1, rocketMag = -1, stageMag = -1, fireballMag = -1, dustMag = -1, gust = -1, surfaceWind = -1,
-            rainDriven = -1, tornado = -1, impact = -1, rocket = -1, beamNear = -1;
+            rainDriven = -1, tornado = -1, impact = -1, rocket = -1, beamNear = -1,
+            shoreM = -1, variety = -1, blackout = -1, sunLimb = -1, debrisCount = -1;
+        int biome[7] = {-1, -1, -1, -1, -1, -1, -1}; // grass savanna shrub boreal temperate tropical tundra
     } ambD_;
+    // (2026-12-19) The shoreline the eye sees, for the ear: metres inland of the sea's edge (< 0 = at sea) from the
+    // water map's distance field, the launch coasts' patches and the coves (terrain_detail.glsl tdShoreOffset). Read
+    // when the camera has moved 15 m, at most 10 times a second.
+    double shoreInlandM(double latDeg, double lonDeg) const; // (SatelliteSimLaunches.cpp, with the file readers)
+    glm::dvec3 ambShoreAt_{0.0};
+    double ambShoreWall_ = -1.0;
+    float ambShoreM_ = 19500.0f;
+    // The share of roster satellites [i0, i1) there at t that still WORK (Kessler's dead / destroyed do not), from 512
+    // of them, a range at most twice a second.
+    float ambWorkingShare(uint32_t i0, uint32_t i1, double t);
+    struct AmbShare
+    {
+        double wall = -1.0;
+        int32_t sec = 0;
+        float share = 1.0f;
+    };
+    std::unordered_map<uint64_t, AmbShare> ambShares_;
+    // Wreckage near the camera (driver debris_count): pieces >= 1 m and dead satellites within kAmbDebrisHearM,
+    // estimated from a fixed sample of the pool and the roster, a slice a frame.
+    static constexpr double kAmbDebrisHearM = 300000.0;
+    void ambDebrisTick(double t, double camR, double camLat, float dt);
+    uint32_t ambDebrisK_ = 0;
+    double ambDebrisAcc_ = 0.0;
+    float ambDebrisRaw_ = 0.0f, ambDebrisEased_ = 0.0f;
     // Collision sounds (2026-11-03, issue_20261030_180204; SatelliteSimAmbience.cpp impactStep): one hit on the "impact"
     // layer's synth per pair collision drawn up close (kCollVis) whose impact falls in the step's sim interval. The
     // parameters it was sent are kept for the harness (`kessler state` -> collision_sounds).

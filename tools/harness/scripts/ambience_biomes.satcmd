@@ -1,0 +1,33 @@
+# Ambience by biome, dawn, city and shore (2026-12-19). `variety` picks between recordings, so a spot with two of them
+# expects the pair's shared partner only where the latitude decides. Reads: audio state <name> -> drivers + audible.
+# Shore: the surf is on the sand and gone 2 km inland (Big Sur; Santa Cruz's hinterland; Los Angeles 6 km in).
+time set 2040-06-21T18:00:00Z
+observer lat=36.2381 lon=-121.8163 agl=2; time sun 25; wait settle; audio state b_shore0; audio expect beach_waves
+observer lat=36.2381 lon=-121.77 agl=2; wait settle; audio state b_shore2km; audio expect wind_ground absent=beach_waves,gulls,sea_open,sea_wind
+observer lat=34.02 lon=-118.42 agl=2; wait settle; audio state b_la; audio expect wind_ground absent=beach_waves,gulls,sea_open
+# Days
+observer lat=37.0 lon=-96.5 agl=2; time sun 30; wait settle; audio state b_prairie
+observer lat=48.5 lon=68.0 agl=2; time sun 30; wait settle; audio state b_steppe
+observer lat=-2.3 lon=34.8 agl=2; time sun 30; wait settle; audio state b_serengeti
+observer lat=38.0 lon=-4.0 agl=2; time sun 45; wait settle; audio state b_spain
+observer lat=58.0 lon=-105.0 agl=2; time sun 20; wait settle; audio state b_shield
+observer lat=69.5 lon=-155.0 agl=2; time sun 10; wait settle; audio state b_tundra
+observer lat=50.0 lon=10.0 agl=2; time sun 30; wait settle; audio state b_germany
+observer lat=23.0 lon=10.0 agl=2; time sun 30; wait settle; audio state b_sahara
+# Dawns
+observer lat=39.5 lon=-88.7 agl=2; time sun 3 rising; wait settle; audio state b_dawn_indiana; audio expect doves
+observer lat=50.0 lon=10.0 agl=2; time sun -1 rising; wait settle; audio state b_dawn_germany
+observer lat=-2.3 lon=34.8 agl=2; time sun 2 rising; wait settle; audio state b_dawn_serengeti
+observer lat=22.57 lon=88.36 agl=2; time sun 4 rising; wait settle; audio state b_dawn_kolkata; audio expect city_dawn
+# Nights
+observer lat=34.0 lon=-84.0 agl=2; time sun -25; wait settle; audio state b_night_georgia
+observer lat=40.0 lon=-110.0 agl=2; time sun -25; wait settle; audio state b_night_utah
+observer lat=50.0 lon=10.0 agl=2; time sun -15; wait settle; audio state b_night_germany
+observer lat=-2.3 lon=34.8 agl=2; time sun -25; wait settle; audio state b_night_serengeti
+observer lat=58.0 lon=-105.0 agl=2; time sun -8; wait settle; audio state b_night_shield
+observer lat=23.0 lon=10.0 agl=2; time sun -25; wait settle; audio state b_night_sahara
+# Cities
+observer lat=35.69 lon=139.70 agl=2; time sun 30; wait settle; audio state b_tokyo; audio expect city_crossing absent=city_day,city_rooftop,city_birds
+time sun -25; wait settle; audio state b_tokyo_night; audio expect city_night_avenue absent=city_night,city_night_bridge
+observer lat=48.86 lon=2.35 agl=2; time sun 30; wait settle; audio state b_paris
+observer lat=19.43 lon=-99.13 agl=2; time sun 30; wait settle; audio state b_mexico; audio expect city_birds absent=city_day,city_crossing
