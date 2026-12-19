@@ -385,7 +385,7 @@ mode, and time at 1 year/s no longer stalls before the Sun's Fury.
 ### Fixed
 
 - **Starships no longer lift off through a landed ship** (`issue_20261219_114215`): a returning ship picks a tower that no
-  launch needs around its catch, and ships spread over neighbouring pads instead of queueing on one.
+  launch needs around its catch and that no other ship is hanging from.
 - **Inland lake shores** (`issue_20261219_124207`): no more spikes and water walls where a lake winds through canyons (Lake
   Powell, Lake Mead).
 - **Low clouds shade the city's light from the clouds above them** (`issue_20261219_125614`), in reflections too.

@@ -12,8 +12,9 @@ areas:
 # Free towers for returning ships, inland lake shores, and city light shaded by low decks
 
 - A returning Starship is caught only by a tower no launch needs from 45 min after a lift-off (its booster) to 35 min
-  before the next. Ships have a hashed preference among the pads in reach, so they spread over neighbouring towers; they are
-  not deconflicted against each other. Over a week of the 2040 schedule (281 catches): through a held ship 14 -> 0, onto a booster 25 -> 0, onto another ship 97 -> 68 (open).
+  before the next, and that no other ship is caught on within 35 min. Ships choose in a fixed order (4-day blocks of
+  launches, even blocks first, a hash inside a block), so the schedule stays a pure function of time. Over a week of the
+  2040 schedule (280 catches): through a held ship 14 -> 0, onto a booster 25 -> 0, onto another ship 97 -> 0.
 - Lakes in rough terrain: on narrow land between two shores the 0.25 m/m shore ramp applies (the raw elevation stood at the
   waterline as spikes up to ~450 m at Lake Powell), and the procedural relief fades in above the lake's own level, not only
   the sea's, so a bank is not dug below the water beside it.

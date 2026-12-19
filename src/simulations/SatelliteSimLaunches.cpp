@@ -813,6 +813,28 @@ struct SatelliteSim::LaunchState
     std::unordered_map<uint64_t, std::shared_ptr<const std::vector<RivalEntry>>> rivalIdx;
     std::mutex rivalMx;
     std::vector<std::vector<int>> planesBySite; // the planes that may launch from each site
+    // The returning ships by the day of their candidate launch (shipsOfDay), each with its landing once planned
+    // (planTower): shared by the parallel builds, each day and each landing worked out once.
+    struct ShipRec
+    {
+        uint64_t key = 0;
+        int veh = -1; // -1: no returning ship
+        double tL = 0.0, pri = 0.0;
+        // The entry's end against the burn time (shipEndAt).
+        glm::dvec3 U0{1, 0, 0}, A0{0, 1, 0};
+        double nPark = 0.0, thEnd = 0.0, hEnd = 0.0, vEnd = 0.0, tD0 = 0.0, tEnd0 = 0.0;
+        std::vector<std::pair<double, double>> passes; // when it could be caught anywhere (a superset)
+        std::once_flag once;
+        int pad = -1; // its tower (-1: none in reach), its burn and its catch
+        double Td = -1.0, tc = -1.0;
+    };
+    struct ShipDay
+    {
+        std::once_flag once;
+        std::vector<std::shared_ptr<ShipRec>> ships;
+    };
+    std::unordered_map<int64_t, std::shared_ptr<ShipDay>> shipDays;
+    std::mutex shipMx;
     std::vector<uint32_t> freeChunks;
     std::vector<SlotInfo> slots;
     std::vector<SatOrbitElems> elems;
@@ -1009,6 +1031,10 @@ void SatelliteSim::launchInitBlock(bool keepPlanes)
     }
     else
         L.batches.clear();
+    {
+        std::lock_guard<std::mutex> lk(L.shipMx);
+        L.shipDays.clear(); // (which launches fly depends on the Kessler state)
+    }
     L.walkOk = false;
     L.walkList.clear();
     L.visList.clear();
@@ -2176,132 +2202,275 @@ static void padLiftoffsNear(const SatelliteSim &sim, SatelliteSim::LaunchState &
     }
 }
 
-// A returning ship's landing (2026-10-19; the user: SpaceX's 2036 plan is full reuse, the ship caught by the tower).
-// Its deorbit burn is timed so that its entry ends 120-450 km short of a Starship pad along its ground track (and
-// within 200 km of it across): the first such moment in the 72 h after deployment (30-s steps over the burn time,
-// then 2-s steps around the best), a pure function of the batch. The entry itself is the same closed form as before;
-// the descent (shipDescentEcef) then bends from wherever it ends onto the pad. With no pad in reach in 72 h, the old
-// burn time and a touchdown on the sea 250 km past the entry's end.
-template <class F> static void planShipLanding(SatelliteSim &sim, SatelliteSim::LaunchState &L, LBatch &B, F &&setDeorbit)
+using ShipRec = SatelliteSim::LaunchState::ShipRec;
+static constexpr double kShipReachS = 72.0 * 3600.0; // a ship waits this long in orbit for a pass over a tower
+static constexpr double kShipReachDot = 0.98;        // the entry's end to a pad in reach: cos of the angle at most
+static constexpr double kShipDescMinS = 150.0, kShipDescMaxS = 1000.0; // the descent's T1
+
+// The entry's end (Earth-fixed unit position, direction over the ground) for a burn at Td: only the phase moves.
+static void shipEndAt(const ShipRec &R, double Td, glm::dvec3 &e, glm::dvec3 &dirT, double *spd = nullptr)
 {
-    FPROF_SCOPE("launch.planShipLanding");
-    const double tD0 = B.tDeorbBurn;
     const glm::dvec3 omega(0.0, 0.0, 7.2921159e-5);
-    // The entry's end (te = kShipEntryS) at the current burn: its angle in the plane past the entry interface.
-    const glm::dvec3 P480 = shipEntry(B, kShipEntryS, nullptr, nullptr);
-    double dTh = std::atan2(glm::dot(P480, B.A0), glm::dot(P480, B.U0)) - B.thEI;
-    dTh -= glm::two_pi<double>() * std::floor(dTh / glm::two_pi<double>() + 0.5);
-    const double hEnd = glm::length(P480) - kR;
-    double vEnd = 0.0;
-    shipEntry(B, kShipEntryS, &vEnd, nullptr);
-    // The end (Earth-fixed unit position, direction over the ground) for a burn at Td: only the phase moves.
-    auto endAt = [&](double Td, glm::dvec3 &e, glm::dvec3 &dirT, double *spd = nullptr) {
-        const double th = B.thEI + B.nPark * (Td - tD0) + dTh;
-        const double tE = B.tStageGone + (Td - tD0) + kShipEntryS;
-        const glm::dvec3 r = (kR + hEnd) * (std::cos(th) * B.U0 + std::sin(th) * B.A0);
-        const glm::dvec3 vI = vEnd * (-std::sin(th) * B.U0 + std::cos(th) * B.A0);
-        const glm::dvec3 rE = eciToEcef(r, tE), vE = eciToEcef(vI, tE) - glm::cross(omega, rE);
-        e = glm::normalize(rE);
-        dirT = vE - glm::dot(vE, e) * e;
-        if (spd)
-            *spd = glm::length(dirT);
-        dirT = glm::length(dirT) > 1e-6 ? glm::normalize(dirT) : glm::dvec3(1, 0, 0);
-    };
-    std::vector<int> pads;
-    for (size_t p = 0; p < L.pads.size(); ++p)
-        if (L.pads[p].kind == 2)
-            pads.push_back((int)p);
-    // (2026-12-19, issue_20261219_114215: a stack climbed out through a ship hanging in its own tower's arms) A tower a
-    // launch needs is not free: none lifts off from it between kPadClearBeforeS before the catch (its booster is caught ~7 min
-    // after lift-off and held kCaughtHoldS) and the ship's release. The other launches' times are their deconflicted ones
-    // (padLiftoffsNear: still a pure function). Each (pad, hour) asked about is looked up once.
-    constexpr double kPadSpreadM = 60e3;
-    constexpr double kPadClearBeforeS = kCaughtHoldS + 900.0, kPadClearAfterS = kCaughtHoldS + 300.0;
-    std::map<std::pair<int, int64_t>, std::vector<double>> lifts;
-    auto padBusy = [&](int p, double tc) {
-        const int64_t hr = (int64_t)std::floor(tc / 3600.0);
-        const auto ins = lifts.try_emplace({p, hr});
-        if (ins.second)
-            padLiftoffsNear(sim, L, B.veh, L.pads[(size_t)p].site, (double)hr * 3600.0 - kPadClearBeforeS,
-                            (double)(hr + 1) * 3600.0 + kPadClearAfterS, ins.first->second);
-        for (double t : ins.first->second)
-            if (t > tc - kPadClearBeforeS && t < tc + kPadClearAfterS)
-                return true;
-        return false;
-    };
-    auto score = [&](double Td, int &best) {
-        glm::dvec3 e, dT;
-        double vG = 0.0;
-        endAt(Td, e, dT, &vG);
-        const glm::dvec3 c = glm::cross(e, dT);
-        double sBest = 1e30;
-        best = -1;
-        for (int p : pads)
-        {
-            const glm::dvec3 g = L.pads[p].g;
-            if (glm::dot(g, e) < 0.98 || padKindAt(L.pads[p], Td, L.deployOn) != 2) // (a catch tower there by then)
-                continue;
-            const double a = kR * glm::dot(g - e, dT), x = kR * glm::dot(g - e, c);
-            if (a < 120e3 || a > 450e3 || std::abs(x) > 200e3)
-                continue;
-            // (a preference of each ship's own, up to kPadSpreadM: neighbouring pads score within a few km, so every ship of a
-            // busy day took the same one, a third of them onto a tower still holding the ship before it)
-            const double sc = std::abs(x) + 0.3 * std::abs(a - 260e3) + kPadSpreadM * h01(B.seed, (uint64_t)p, 41);
-            // (the catch: the entry's end + the descent's T1 and T2 below, to a few seconds)
-            const double tc = B.tStageGone + (Td - tD0) + kShipEntryS + 30.0 +
-                              glm::clamp(2.0 * std::hypot(a - 400.0, x) / std::max(vG, 200.0), 150.0, 1000.0);
-            if (sc < sBest && !padBusy(p, tc))
-            {
-                sBest = sc;
-                best = p;
-            }
-        }
-        return sBest;
-    };
-    double TdBest = -1.0;
-    int padBest = -1;
-    // (2026-10-20, hitches at a high warp: this scan was ~0.5 ms a ship, ~100 ms a frame at 1 yr/s) Exact skip: score()
-    // needs a pad within acos(0.98) of the entry's end e(Td), and e moves over the ground at most |nPark| + the Earth's
-    // rate, so from a step where the nearest pad is farther, the steps that cannot reach it are passed over (the same
-    // 30-s grid, the same additions: the same answer).
-    const double eRate = std::abs(B.nPark) + 7.2921159e-5;
-    const double angLim = std::acos(0.98);
-    for (double Td = tD0; Td < tD0 + 72.0 * 3600.0 && TdBest < 0.0; Td += 30.0)
+    const double th = R.thEnd + R.nPark * (Td - R.tD0);
+    const double tE = R.tEnd0 + (Td - R.tD0);
+    const glm::dvec3 r = (kR + R.hEnd) * (std::cos(th) * R.U0 + std::sin(th) * R.A0);
+    const glm::dvec3 vI = R.vEnd * (-std::sin(th) * R.U0 + std::cos(th) * R.A0);
+    const glm::dvec3 rE = eciToEcef(r, tE), vE = eciToEcef(vI, tE) - glm::cross(omega, rE);
+    e = glm::normalize(rE);
+    dirT = vE - glm::dot(vE, e) * e;
+    if (spd)
+        *spd = glm::length(dirT);
+    dirT = glm::length(dirT) > 1e-6 ? glm::normalize(dirT) : glm::dvec3(1, 0, 0);
+}
+// How long the burn can move on from a step whose nearest pad is maxDot away before any is in reach (exact: the end
+// moves over the ground at most |nPark| + the Earth's rate).
+static double shipSkipS(const ShipRec &R, double maxDot)
+{
+    return (std::acos(glm::clamp(maxDot, -1.0, 1.0)) - std::acos(kShipReachDot)) / (std::abs(R.nPark) + 7.2921159e-5) - 1e-3;
+}
+static double nearestCatchPad(const SatelliteSim::LaunchState &L, const glm::dvec3 &e)
+{
+    double maxDot = -1.0;
+    for (const LPad &p : L.pads)
+        if (p.kind == 2)
+            maxDot = std::max(maxDot, glm::dot(p.g, e));
+    return maxDot;
+}
+// A returning ship's record from its batch (its deorbit at the nominal burn time set).
+static void shipRecOf(const SatelliteSim::LaunchState &L, const LBatch &B, ShipRec &R)
+{
+    R.key = batchKey(B.plane, B.k, B.b);
+    R.pri = h01(R.key, 11, 5);
+    R.veh = B.veh;
+    R.tL = B.tL;
+    R.U0 = B.U0;
+    R.A0 = B.A0;
+    R.nPark = B.nPark;
+    R.tD0 = B.tDeorbBurn;
+    R.tEnd0 = B.tStageGone + kShipEntryS;
+    // The entry's end (te = kShipEntryS) at the nominal burn: its angle in the plane.
+    const glm::dvec3 P480 = shipEntry(B, kShipEntryS, &R.vEnd, nullptr);
+    R.thEnd = std::atan2(glm::dot(P480, B.A0), glm::dot(P480, B.U0));
+    R.hEnd = glm::length(P480) - kR;
+    // The passes within reach of any tower (one-minute steps while near; both ends widened by a step).
+    const double toCatch = R.tEnd0 - R.tD0 + 30.0;
+    bool in = false;
+    for (double Td = R.tD0; Td < R.tD0 + kShipReachS + 600.0;)
     {
+        glm::dvec3 e, dT;
+        shipEndAt(R, Td, e, dT);
+        const double maxDot = nearestCatchPad(L, e);
+        const bool close = maxDot >= kShipReachDot;
+        if (close)
+        {
+            if (!in)
+                R.passes.push_back({Td - 60.0 + toCatch + kShipDescMinS, 0.0});
+            R.passes.back().second = Td + 60.0 + toCatch + kShipDescMaxS;
+        }
+        in = close;
+        Td += close ? 60.0 : std::max(60.0, shipSkipS(R, maxDot));
+    }
+}
+
+// The returning ships whose candidate launch is in a day (worked out once, whoever asks first).
+static std::shared_ptr<SatelliteSim::LaunchState::ShipDay> shipsOfDay(SatelliteSim &sim, SatelliteSim::LaunchState &L, int64_t beta)
+{
+    std::shared_ptr<SatelliteSim::LaunchState::ShipDay> D;
+    {
+        std::lock_guard<std::mutex> lk(L.shipMx);
+        if (L.shipDays.size() > 400) // (the days far from this one go: after a jump, or at a high warp)
+            for (auto it = L.shipDays.begin(); it != L.shipDays.end();)
+                it = std::abs(it->first - beta) > 100 ? L.shipDays.erase(it) : std::next(it);
+        std::shared_ptr<SatelliteSim::LaunchState::ShipDay> &slot = L.shipDays[beta];
+        if (!slot)
+            slot = std::make_shared<SatelliteSim::LaunchState::ShipDay>();
+        D = slot;
+    }
+    std::call_once(D->once, [&] {
+        FPROF_SCOPE("launch.shipsOfDay");
+        std::vector<int> sites;
+        for (const launch::Vehicle &v : L.cat.vehicles)
+            if (!v.upperDeorbit)
+                sites.insert(sites.end(), v.sites.begin(), v.sites.end());
+        std::sort(sites.begin(), sites.end());
+        sites.erase(std::unique(sites.begin(), sites.end()), sites.end());
+        for (int st : sites)
+            for (const SatelliteSim::LaunchState::RivalEntry &e : *rivalBucket(sim, L, st, beta))
+            {
+                if (standsDownAt(sim, e.tL))
+                    continue;
+                const LPlane &pl = L.planes[(size_t)e.plane];
+                LBatch B;
+                B.plane = e.plane;
+                B.k = e.k;
+                B.b = e.b;
+                auto R = std::make_shared<ShipRec>();
+                buildBatch(sim, L, B, pl, progLifeS(L.cat.programs[pl.prog], (double)sim.launchLifeScale), R.get());
+                if (R->veh >= 0)
+                    D->ships.push_back(std::move(R));
+            }
+    });
+    return D;
+}
+
+// Which of two ships has the choice of tower. The launches are cut into blocks of kShipBlockS; the ships of the even
+// blocks choose first, within a block a hash decides. A ship is caught less than a block after its lift-off, so two blocks
+// of one parity never meet, and a ship depends on its own block and the two beside it at most: a pure function of time
+// that a jump to any date works out from a few days of launches.
+static constexpr double kShipBlockS = 4.0 * 86400.0;
+static_assert(kShipBlockS > kShipReachS + 6.0 * 3600.0, "a ship lands within a block of its lift-off");
+static bool shipChoosesBefore(const ShipRec &a, const ShipRec &b)
+{
+    const bool oddA = ((int64_t)std::floor(a.tL / kShipBlockS) & 1) != 0, oddB = ((int64_t)std::floor(b.tL / kShipBlockS) & 1) != 0;
+    if (oddA != oddB)
+        return oddB;
+    return a.pri != b.pri ? a.pri < b.pri : a.key < b.key;
+}
+
+// A returning ship's tower and burn time (2026-10-19; the user: SpaceX's 2036 plan is full reuse, the ship caught by the
+// tower). Its deorbit burn is timed so that its entry ends 120-450 km short of a Starship pad along its ground track (and
+// within 200 km of it across): the first such moment in the 72 h after deployment (30-s steps over the burn time, then 2-s
+// steps around the best) at a tower that is free then. A pure function of the batch. The entry itself is the same closed
+// form as before; the descent (shipDescentEcef) then bends from wherever it ends onto the pad.
+static void planTower(SatelliteSim &sim, SatelliteSim::LaunchState &L, ShipRec &R)
+{
+    std::call_once(R.once, [&] {
+        FPROF_SCOPE("launch.planTower");
+        std::vector<int> pads;
+        for (size_t p = 0; p < L.pads.size(); ++p)
+            if (L.pads[p].kind == 2)
+                pads.push_back((int)p);
+        // (2026-12-19, issue_20261219_114215: a stack climbed out through a ship hanging in its own tower's arms) A tower
+        // is free when no launch needs it, from kPadClearBeforeS before the catch (its booster is caught ~7 min after
+        // lift-off and held kCaughtHoldS) to the ship's release, and no ship that chooses before this one is caught on it
+        // within kShipClearS. The other launches' times are their deconflicted ones (padLiftoffsNear), the other ships'
+        // their own plans. Each (pad, hour) asked about is looked up once.
+        constexpr double kPadClearBeforeS = kCaughtHoldS + 900.0, kPadClearAfterS = kCaughtHoldS + 300.0;
+        constexpr double kShipClearS = kCaughtHoldS + 300.0;
+        std::map<std::pair<int, int64_t>, std::vector<double>> lifts;
+        std::map<int64_t, std::vector<std::pair<int, double>>> caught; // by hour: (pad, catch)
+        auto padBusy = [&](int p, double tc) {
+            const int64_t hr = (int64_t)std::floor(tc / 3600.0);
+            const double h0 = (double)hr * 3600.0, h1 = h0 + 3600.0;
+            const auto ins = lifts.try_emplace({p, hr});
+            if (ins.second)
+                padLiftoffsNear(sim, L, R.veh, L.pads[(size_t)p].site, h0 - kPadClearBeforeS, h1 + kPadClearAfterS,
+                                ins.first->second);
+            for (double t : ins.first->second)
+                if (t > tc - kPadClearBeforeS && t < tc + kPadClearAfterS)
+                    return true;
+            const auto inc = caught.try_emplace(hr);
+            if (inc.second)
+            {
+                const double w0 = h0 - kShipClearS, w1 = h1 + kShipClearS;
+                // (a launch lifts off within two days of its candidate)
+                const int64_t d0 = (int64_t)std::floor((w0 - kShipBlockS) / kRivalBucketS) - 2,
+                              d1 = (int64_t)std::floor(w1 / kRivalBucketS) + 1;
+                for (int64_t d = d0; d <= d1; ++d)
+                {
+                    const auto D = shipsOfDay(sim, L, d);
+                    for (const std::shared_ptr<ShipRec> &o : D->ships)
+                    {
+                        if (o->key == R.key || o->tL > w1 || o->tL < w0 - kShipBlockS || !shipChoosesBefore(*o, R))
+                            continue;
+                        bool may = false;
+                        for (const auto &w : o->passes)
+                            may = may || (w.first < w1 && w.second > w0);
+                        if (!may)
+                            continue;
+                        planTower(sim, L, *o); // (strictly earlier in the order: it ends)
+                        if (o->pad >= 0 && o->tc > w0 && o->tc < w1)
+                            inc.first->second.push_back({o->pad, o->tc});
+                    }
+                }
+            }
+            for (const auto &c : inc.first->second)
+                if (c.first == p && std::abs(c.second - tc) < kShipClearS)
+                    return true;
+            return false;
+        };
+        auto score = [&](double Td, int &best, double &tcBest) {
+            glm::dvec3 e, dT;
+            double vG = 0.0;
+            shipEndAt(R, Td, e, dT, &vG);
+            const glm::dvec3 c = glm::cross(e, dT);
+            double sBest = 1e30;
+            best = -1;
+            for (int p : pads)
+            {
+                const glm::dvec3 g = L.pads[p].g;
+                if (glm::dot(g, e) < kShipReachDot || padKindAt(L.pads[p], Td, L.deployOn) != 2) // (a catch tower there by then)
+                    continue;
+                const double a = kR * glm::dot(g - e, dT), x = kR * glm::dot(g - e, c);
+                if (a < 120e3 || a > 450e3 || std::abs(x) > 200e3)
+                    continue;
+                const double sc = std::abs(x) + 0.3 * std::abs(a - 260e3);
+                // (the catch: the entry's end + the descent's T1 and T2, to a few seconds)
+                const double tc = R.tEnd0 + (Td - R.tD0) + 30.0 +
+                                  glm::clamp(2.0 * std::hypot(a - 400.0, x) / std::max(vG, 200.0), kShipDescMinS, kShipDescMaxS);
+                if (sc < sBest && !padBusy(p, tc))
+                {
+                    sBest = sc;
+                    best = p;
+                    tcBest = tc;
+                }
+            }
+            return sBest;
+        };
+        // (2026-10-20, hitches at a high warp) Exact skip: the steps that cannot reach a pad are passed over (shipSkipS; the
+        // same 30-s grid, the same additions: the same answer).
+        for (double Td = R.tD0; Td < R.tD0 + kShipReachS && R.pad < 0; Td += 30.0)
         {
             glm::dvec3 e, dT;
-            endAt(Td, e, dT);
-            double maxDot = -1.0;
-            for (int pp : pads)
-                maxDot = std::max(maxDot, glm::dot(L.pads[pp].g, e));
-            if (maxDot < 0.98)
+            shipEndAt(R, Td, e, dT);
+            const double maxDot = nearestCatchPad(L, e);
+            if (maxDot < kShipReachDot)
             {
-                const double ang = std::acos(glm::clamp(maxDot, -1.0, 1.0));
-                const double gap = (ang - angLim) / eRate - 1e-3;
-                for (int j = 0, nSkip = (int)std::floor(gap / 30.0); j < nSkip; ++j)
+                for (int j = 0, nSkip = (int)std::floor(shipSkipS(R, maxDot) / 30.0); j < nSkip; ++j)
                     Td += 30.0;
                 continue;
             }
-        }
-        int p;
-        if (score(Td, p) < 1e29)
-        {
+            int p;
+            double tc = 0.0;
+            if (score(Td, p, tc) >= 1e29)
+                continue;
             double sMin = 1e30;
             for (double T2 = Td; T2 < Td + 600.0; T2 += 2.0)
             {
-                int q;
-                const double sc = score(T2, q);
+                const double sc = score(T2, p, tc);
                 if (sc < sMin)
                 {
                     sMin = sc;
-                    TdBest = T2;
-                    padBest = q;
+                    R.Td = T2;
+                    R.pad = p;
+                    R.tc = tc;
                 }
             }
         }
+    });
+}
+
+// A returning ship's landing: its burn and tower (planTower), then its descent. With no tower free in reach in 72 h, the
+// old burn time and a touchdown on the sea 250 km past the entry's end.
+template <class F> static void planShipLanding(SatelliteSim &sim, SatelliteSim::LaunchState &L, LBatch &B, double tCand, F &&setDeorbit)
+{
+    FPROF_SCOPE("launch.planShipLanding");
+    // Its record among its day's ships (the one the others see).
+    std::shared_ptr<ShipRec> R;
+    const uint64_t key = batchKey(B.plane, B.k, B.b);
+    for (const std::shared_ptr<ShipRec> &o : shipsOfDay(sim, L, (int64_t)std::floor(tCand / kRivalBucketS))->ships)
+        if (o->key == key)
+            R = o;
+    if (!R)
+    {
+        R = std::make_shared<ShipRec>();
+        shipRecOf(L, B, *R);
     }
+    planTower(sim, L, *R);
+    const double TdBest = R->Td;
+    const int padBest = R->pad;
     glm::dvec3 tgt;
-    if (TdBest >= 0.0)
+    if (padBest >= 0)
     {
         B.tDeorbBurn = TdBest;
         setDeorbit();
@@ -2312,7 +2481,7 @@ template <class F> static void planShipLanding(SatelliteSim &sim, SatelliteSim::
     else
     {
         glm::dvec3 e, dT;
-        endAt(tD0, e, dT);
+        shipEndAt(*R, R->tD0, e, dT);
         const double a = 250e3 / kR;
         tgt = std::cos(a) * e + std::sin(a) * dT;
         B.landPad = -1;
@@ -2351,7 +2520,10 @@ template <class F> static void planShipLanding(SatelliteSim &sim, SatelliteSim::
 }
 
 // Builds a batch: where and when it launches, its trajectory frame, each member's climb and its predecessor's fall.
-static void buildBatch(SatelliteSim &sim, SatelliteSim::LaunchState &L, LBatch &B, const LPlane &pl, double lifeS)
+// shipOnly: only as far as its returning ship's record (shipsOfDay; left empty when no ship returns), whatever has become
+// of the station a crew flies to, so that the other ships' towers do not depend on it.
+static void buildBatch(SatelliteSim &sim, SatelliteSim::LaunchState &L, LBatch &B, const LPlane &pl, double lifeS,
+                       ShipRec *shipOnly = nullptr)
 {
     FPROF_SCOPE("launch.buildBatch");
     const launch::Program &pg = L.cat.programs[pl.prog];
@@ -2427,7 +2599,7 @@ static void buildBatch(SatelliteSim &sim, SatelliteSim::LaunchState &L, LBatch &
     // crews (issue 20261019_231126). A flight already up keeps flying (launchOngoing reports the station lost). Read
     // from the roster word mirrored from the event log, so a pure function of time and the log; crewSync rebuilds the
     // plane's batches when the word changes.
-    if (pg.crew && !pl.sats.empty() && pl.sats[0] < sim.activeSatCount && 2ull * pl.sats[0] + 1 < sim.kRosterWords.size())
+    if (!shipOnly && pg.crew && !pl.sats.empty() && pl.sats[0] < sim.activeSatCount && 2ull * pl.sats[0] + 1 < sim.kRosterWords.size())
     {
         // (lost = dead or ended, whichever first: a breakup ends a satellite without a dead second)
         const int32_t dead = std::min(sim.kRosterWords[2ull * pl.sats[0]], sim.kRosterWords[2ull * pl.sats[0] + 1]);
@@ -2438,7 +2610,7 @@ static void buildBatch(SatelliteSim &sim, SatelliteSim::LaunchState &L, LBatch &
         }
     }
     // The deployment era: no crew before the station is up (or after it is retired).
-    if (pg.crew && !pl.sats.empty() && pl.sats[0] < sim.activeSatCount && sim.rosterFateAt(pl.sats[0], tL) >= 4)
+    if (!shipOnly && pg.crew && !pl.sats.empty() && pl.sats[0] < sim.activeSatCount && sim.rosterFateAt(pl.sats[0], tL) >= 4)
     {
         B.why = "station not there yet";
         return;
@@ -2591,8 +2763,14 @@ static void buildBatch(SatelliteSim &sim, SatelliteSim::LaunchState &L, LBatch &
             B.entryOff = deorbitPos(B, B.tStageGone) - shipEntry(B, 0.0, nullptr, nullptr);
     };
     setDeorbit();
+    if (shipOnly)
+    {
+        if (!vh.upperDeorbit)
+            shipRecOf(L, B, *shipOnly);
+        return;
+    }
     if (!vh.upperDeorbit)
-        planShipLanding(sim, L, B, setDeorbit);
+        planShipLanding(sim, L, B, c0.tL, setDeorbit);
     B.vents = h01(B.seed, 8, 1) < vh.ventChance;
     // (After the deorbit plan, 2026-10-20 mission-ops suite: rocketPos returns nothing for the upper stage at or past
     // B.tStageGone, which was still 0 here, so the search never found the altitude and every fairing went at MECO + 30 s,
