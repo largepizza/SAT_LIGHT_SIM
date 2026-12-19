@@ -27,6 +27,7 @@
 #include <nlohmann/json.hpp>
 
 #include <array>
+#include <map>
 #include <cctype>
 #include <atomic>
 #include <limits>
@@ -806,6 +807,8 @@ struct SatelliteSim::LaunchState
         double tL, tA, pri;
         uint64_t key;
         int plane;
+        int64_t k;
+        int b;
     };
     std::unordered_map<uint64_t, std::shared_ptr<const std::vector<RivalEntry>>> rivalIdx;
     std::mutex rivalMx;
@@ -1999,7 +2002,7 @@ rivalBucket(const SatelliteSim &sim, SatelliteSim::LaunchState &L, int site, int
             if (co.site != site || co.tL < b0 || co.tL >= b1)
                 return;
             const uint64_t key = batchKey(q, k, b);
-            out.push_back({co.tL, arrivalOf(pq, k, b, lifeQ), h01(key, 9, 9), key, q});
+            out.push_back({co.tL, arrivalOf(pq, k, b, lifeQ), h01(key, 9, 9), key, q, k, b});
         });
     };
     // (2026-10-21) A bucket wanted on its own (at 1 mo/s - 1 yr/s, one new day a frame) is split over the planes in
@@ -2040,6 +2043,139 @@ rivalBucket(const SatelliteSim &sim, SatelliteSim::LaunchState &L, int site, int
     return L.rivalIdx.emplace(ik, v).first->second;
 }
 
+// A batch's lift-off after pad deconfliction (site, time, azimuth; tL < 0: its pad is taken on every pass): its candidate,
+// moved by the rank of the rivals for its pad. A pure function of the candidates, so a launch's own pad (buildBatch) and the
+// other launches' (padLiftoffsNear, the returning ships' towers) come from the same rule.
+struct Liftoff
+{
+    int site = -1, rivals = 0, shifts = 0;
+    double tL = -1.0, az = 0.0;
+};
+template <class N>
+static Liftoff deconflict(const SatelliteSim &sim, SatelliteSim::LaunchState &L, int plane, int64_t k, int b, uint64_t seed,
+                          double tA, const SatelliteSim::LaunchState::Cand &c0, N &&normalAt)
+{
+    const launch::Program &pg = L.cat.programs[L.planes[(size_t)plane].prog];
+    Liftoff out;
+    out.site = c0.site;
+    out.tL = c0.tL;
+    out.az = c0.az;
+    // The launches competing for this pad around this pass (their candidates): this one waits as many passes as
+    // there are rivals of higher priority (a hash), so the cluster goes out on successive passes (~a day apart).
+    FPROF_SCOPE("launch.rivals");
+    const uint64_t self = batchKey(plane, k, b);
+    const double myPri = h01(self, 9, 9);
+    int rank = 0;
+    // (The batches of the planes flying from this site whose arrival is in [tL + raise0 - 1 d, tL + raise1 + 3 d]
+    // and whose candidate is at this site within 90 min; from the day index, rivalBucket. rivals counts those
+    // within the 90 min, since 2026-10-20: it was every batch looked at.)
+    const int64_t be0 = (int64_t)std::floor((c0.tL - 5400.0) / kRivalBucketS);
+    const int64_t be1 = (int64_t)std::floor((c0.tL + 5400.0) / kRivalBucketS);
+    for (int64_t be = be0; be <= be1; ++be)
+    {
+        const auto bucket = rivalBucket(sim, L, out.site, be);
+        for (const SatelliteSim::LaunchState::RivalEntry &e : *bucket)
+        {
+            if (e.key == self || !(std::abs(e.tL - c0.tL) < 5400.0))
+                continue;
+            const launch::Program &gq = L.cat.programs[L.planes[(size_t)e.plane].prog];
+            const double lo = out.tL + (gq.raiseDays[0] - 1.0 - gq.earlyDays()) * kDay,
+                         hi = out.tL + (gq.raiseDays[1] + 3.0) * kDay;
+            if (e.tA < lo || e.tA > hi)
+                continue;
+            ++out.rivals;
+            if (e.pri > myPri)
+                ++rank;
+        }
+    }
+    // A rank first moves the launch to the vehicle's next pad that reaches the plane, then (past the pads) to
+    // later passes.
+    // (a fast-track visiting vehicle keeps its pass: its phasing to the station needs it; the others move)
+    if (rank > 0 && c0.dockAfter < 0.0)
+    {
+        const launch::Vehicle &vh0 = L.cat.vehicles[c0.veh];
+        const double lead = vh0.t2 + vh0.deployAfter;
+        const double tNom = tA - (pg.raiseDays[0] + (pg.raiseDays[1] - pg.raiseDays[0]) * h01(seed, 2, 1)) * kDay;
+        std::vector<std::pair<int, double>> pads; // (site, its first pass), the candidate's pad first
+        std::vector<double> pAz;
+        pads.push_back({out.site, c0.tL});
+        pAz.push_back(c0.az);
+        // (2026-10-20, the deployment era's ~90 Starship launches a day) the alternatives in the vehicle's site list
+        // order starting AFTER the candidate's pad: the launches pushed off one pad (distinct ranks) land on distinct
+        // pads, and those pushed off different pads start from different places. (From the list's head they all
+        // piled onto its first pads: 20 a day on Louisiana A-1.)
+        const size_t ns0 = vh0.sites.size();
+        size_t at0 = 0;
+        for (size_t q = 0; q < ns0; ++q)
+            if (vh0.sites[q] == out.site)
+                at0 = q;
+        for (size_t q = 1; q < ns0; ++q)
+        {
+            const int st = vh0.sites[(at0 + q) % ns0];
+            if (st == out.site || !onlineAt(L, L.cat.sites[st].onlineForVehicle(vh0.id), tNom - lead))
+                continue;
+            double a2 = 0.0;
+            const double t2 = nextCrossing(L.cat.sites[st], normalAt, tNom - lead, a2);
+            if (t2 >= 0.0)
+            {
+                pads.push_back({st, t2});
+                pAz.push_back(a2);
+            }
+        }
+        const int np = (int)pads.size();
+        out.site = pads[rank % np].first;
+        out.tL = pads[rank % np].second;
+        out.az = pAz[rank % np];
+        for (int r = 0; r < rank / np; ++r)
+        {
+            double a2 = 0.0;
+            const double t2 = nextCrossing(L.cat.sites[out.site], normalAt, out.tL + 5400.0, a2);
+            if (t2 < 0.0)
+            {
+                out.tL = -1.0;
+                return out;
+            }
+            out.tL = t2;
+            out.az = a2;
+        }
+        out.shifts = rank;
+    }
+    return out;
+}
+
+// The lift-offs from a site within [t0, t1], deconflicted: the batches whose candidate is there, and those whose
+// deconfliction moved them there from one of the kPadBack pads before it in the vehicle's list (a rank r moves a launch r
+// pads on; a higher rank, rare, is not looked for: `launch padstats` counts what is left).
+static constexpr int kPadBack = 3;
+static void padLiftoffsNear(const SatelliteSim &sim, SatelliteSim::LaunchState &L, int veh, int site, double t0, double t1,
+                            std::vector<double> &out)
+{
+    const std::vector<int> &vs = L.cat.vehicles[(size_t)veh].sites;
+    const size_t ns = vs.size();
+    size_t at = 0;
+    while (at < ns && vs[at] != site)
+        ++at;
+    for (int q = 0; q <= kPadBack && (q == 0 || (at < ns && (size_t)q < ns)); ++q)
+    {
+        const int from = q == 0 ? site : vs[(at + ns - (size_t)q) % ns];
+        // (a launch moved to another pad goes on its own pass over that one: minutes away at most between neighbours)
+        const double slack = q == 0 ? 0.0 : 1800.0;
+        for (int64_t be = (int64_t)std::floor((t0 - slack) / kRivalBucketS); be <= (int64_t)std::floor((t1 + slack) / kRivalBucketS); ++be)
+            for (const SatelliteSim::LaunchState::RivalEntry &e : *rivalBucket(sim, L, from, be))
+            {
+                if (e.tL < t0 - slack || e.tL > t1 + slack || standsDownAt(sim, e.tL))
+                    continue;
+                const LPlane &pl = L.planes[(size_t)e.plane];
+                const int payload = payloadOf(sim, L, pl);
+                const SatelliteSim::LaunchState::Cand c0 = candidate(sim, L, e.plane, e.k, e.b);
+                const Liftoff lo = deconflict(sim, L, e.plane, e.k, e.b, batchSeed(pl, e.k, e.b), e.tA, c0,
+                                              [&](double t) { return planeNormal(sim, pl, e.b, payload, t); });
+                if (lo.site == site && lo.tL >= t0 && lo.tL <= t1)
+                    out.push_back(lo.tL);
+            }
+    }
+}
+
 // A returning ship's landing (2026-10-19; the user: SpaceX's 2036 plan is full reuse, the ship caught by the tower).
 // Its deorbit burn is timed so that its entry ends 120-450 km short of a Starship pad along its ground track (and
 // within 200 km of it across): the first such moment in the 72 h after deployment (30-s steps over the burn time,
@@ -2049,7 +2185,6 @@ rivalBucket(const SatelliteSim &sim, SatelliteSim::LaunchState &L, int site, int
 template <class F> static void planShipLanding(SatelliteSim &sim, SatelliteSim::LaunchState &L, LBatch &B, F &&setDeorbit)
 {
     FPROF_SCOPE("launch.planShipLanding");
-    (void)sim;
     const double tD0 = B.tDeorbBurn;
     const glm::dvec3 omega(0.0, 0.0, 7.2921159e-5);
     // The entry's end (te = kShipEntryS) at the current burn: its angle in the plane past the entry interface.
@@ -2060,7 +2195,7 @@ template <class F> static void planShipLanding(SatelliteSim &sim, SatelliteSim::
     double vEnd = 0.0;
     shipEntry(B, kShipEntryS, &vEnd, nullptr);
     // The end (Earth-fixed unit position, direction over the ground) for a burn at Td: only the phase moves.
-    auto endAt = [&](double Td, glm::dvec3 &e, glm::dvec3 &dirT) {
+    auto endAt = [&](double Td, glm::dvec3 &e, glm::dvec3 &dirT, double *spd = nullptr) {
         const double th = B.thEI + B.nPark * (Td - tD0) + dTh;
         const double tE = B.tStageGone + (Td - tD0) + kShipEntryS;
         const glm::dvec3 r = (kR + hEnd) * (std::cos(th) * B.U0 + std::sin(th) * B.A0);
@@ -2068,15 +2203,36 @@ template <class F> static void planShipLanding(SatelliteSim &sim, SatelliteSim::
         const glm::dvec3 rE = eciToEcef(r, tE), vE = eciToEcef(vI, tE) - glm::cross(omega, rE);
         e = glm::normalize(rE);
         dirT = vE - glm::dot(vE, e) * e;
+        if (spd)
+            *spd = glm::length(dirT);
         dirT = glm::length(dirT) > 1e-6 ? glm::normalize(dirT) : glm::dvec3(1, 0, 0);
     };
     std::vector<int> pads;
     for (size_t p = 0; p < L.pads.size(); ++p)
         if (L.pads[p].kind == 2)
             pads.push_back((int)p);
+    // (2026-12-19, issue_20261219_114215: a stack climbed out through a ship hanging in its own tower's arms) A tower a
+    // launch needs is not free: none lifts off from it between kPadClearBeforeS before the catch (its booster is caught ~7 min
+    // after lift-off and held kCaughtHoldS) and the ship's release. The other launches' times are their deconflicted ones
+    // (padLiftoffsNear: still a pure function). Each (pad, hour) asked about is looked up once.
+    constexpr double kPadSpreadM = 60e3;
+    constexpr double kPadClearBeforeS = kCaughtHoldS + 900.0, kPadClearAfterS = kCaughtHoldS + 300.0;
+    std::map<std::pair<int, int64_t>, std::vector<double>> lifts;
+    auto padBusy = [&](int p, double tc) {
+        const int64_t hr = (int64_t)std::floor(tc / 3600.0);
+        const auto ins = lifts.try_emplace({p, hr});
+        if (ins.second)
+            padLiftoffsNear(sim, L, B.veh, L.pads[(size_t)p].site, (double)hr * 3600.0 - kPadClearBeforeS,
+                            (double)(hr + 1) * 3600.0 + kPadClearAfterS, ins.first->second);
+        for (double t : ins.first->second)
+            if (t > tc - kPadClearBeforeS && t < tc + kPadClearAfterS)
+                return true;
+        return false;
+    };
     auto score = [&](double Td, int &best) {
         glm::dvec3 e, dT;
-        endAt(Td, e, dT);
+        double vG = 0.0;
+        endAt(Td, e, dT, &vG);
         const glm::dvec3 c = glm::cross(e, dT);
         double sBest = 1e30;
         best = -1;
@@ -2088,8 +2244,13 @@ template <class F> static void planShipLanding(SatelliteSim &sim, SatelliteSim::
             const double a = kR * glm::dot(g - e, dT), x = kR * glm::dot(g - e, c);
             if (a < 120e3 || a > 450e3 || std::abs(x) > 200e3)
                 continue;
-            const double sc = std::abs(x) + 0.3 * std::abs(a - 260e3);
-            if (sc < sBest)
+            // (a preference of each ship's own, up to kPadSpreadM: neighbouring pads score within a few km, so every ship of a
+            // busy day took the same one, a third of them onto a tower still holding the ship before it)
+            const double sc = std::abs(x) + 0.3 * std::abs(a - 260e3) + kPadSpreadM * h01(B.seed, (uint64_t)p, 41);
+            // (the catch: the entry's end + the descent's T1 and T2 below, to a few seconds)
+            const double tc = B.tStageGone + (Td - tD0) + kShipEntryS + 30.0 +
+                              glm::clamp(2.0 * std::hypot(a - 400.0, x) / std::max(vG, 200.0), 150.0, 1000.0);
+            if (sc < sBest && !padBusy(p, tc))
             {
                 sBest = sc;
                 best = p;
@@ -2236,95 +2397,22 @@ static void buildBatch(SatelliteSim &sim, SatelliteSim::LaunchState &L, LBatch &
     }
     B.veh = c0.veh;
     B.site = c0.site;
-    double tL = c0.tL, az = c0.az;
     // (2026-10-21d) A candidate after the CME stands down whatever its rank (ranks only move it later): skip the rivals.
     if (standsDownAt(sim, c0.tL))
     {
         B.why = "launches stand down at the Sun's Fury";
         return;
     }
+    const Liftoff lift = deconflict(sim, L, B.plane, B.k, B.b, B.seed, B.tA, c0, normalAt);
+    B.rivals = lift.rivals;
+    B.shifts = lift.shifts;
+    B.site = lift.site;
+    if (lift.tL < 0.0)
     {
-        // The launches competing for this pad around this pass (their candidates): this one waits as many passes as
-        // there are rivals of higher priority (a hash), so the cluster goes out on successive passes (~a day apart).
-        FPROF_SCOPE("launch.rivals");
-        const uint64_t self = batchKey(B.plane, B.k, B.b);
-        const double myPri = h01(self, 9, 9);
-        int rank = 0;
-        // (The batches of the planes flying from this site whose arrival is in [tL + raise0 - 1 d, tL + raise1 + 3 d]
-        // and whose candidate is at this site within 90 min; from the day index, rivalBucket. B.rivals counts those
-        // within the 90 min, since 2026-10-20: it was every batch looked at.)
-        const int64_t be0 = (int64_t)std::floor((c0.tL - 5400.0) / kRivalBucketS);
-        const int64_t be1 = (int64_t)std::floor((c0.tL + 5400.0) / kRivalBucketS);
-        for (int64_t be = be0; be <= be1; ++be)
-        {
-            const auto bucket = rivalBucket(sim, L, B.site, be);
-            for (const SatelliteSim::LaunchState::RivalEntry &e : *bucket)
-            {
-                if (e.key == self || !(std::abs(e.tL - c0.tL) < 5400.0))
-                    continue;
-                const launch::Program &gq = L.cat.programs[L.planes[(size_t)e.plane].prog];
-                const double lo = tL + (gq.raiseDays[0] - 1.0 - gq.earlyDays()) * kDay,
-                             hi = tL + (gq.raiseDays[1] + 3.0) * kDay;
-                if (e.tA < lo || e.tA > hi)
-                    continue;
-                ++B.rivals;
-                if (e.pri > myPri)
-                    ++rank;
-            }
-        }
-        // A rank first moves the launch to the vehicle's next pad that reaches the plane, then (past the pads) to
-        // later passes.
-        // (a fast-track visiting vehicle keeps its pass: its phasing to the station needs it; the others move)
-        if (rank > 0 && c0.dockAfter < 0.0)
-        {
-            const launch::Vehicle &vh0 = L.cat.vehicles[B.veh];
-            const double lead = vh0.t2 + vh0.deployAfter;
-            const double tNom = B.tA - (pg.raiseDays[0] + (pg.raiseDays[1] - pg.raiseDays[0]) * h01(B.seed, 2, 1)) * kDay;
-            std::vector<std::pair<int, double>> pads; // (site, its first pass), the candidate's pad first
-            std::vector<double> pAz;
-            pads.push_back({B.site, c0.tL});
-            pAz.push_back(c0.az);
-            // (2026-10-20, the deployment era's ~90 Starship launches a day) the alternatives in the vehicle's site list
-            // order starting AFTER the candidate's pad: the launches pushed off one pad (distinct ranks) land on distinct
-            // pads, and those pushed off different pads start from different places. (From the list's head they all
-            // piled onto its first pads: 20 a day on Louisiana A-1.)
-            const size_t ns0 = vh0.sites.size();
-            size_t at0 = 0;
-            for (size_t q = 0; q < ns0; ++q)
-                if (vh0.sites[q] == B.site)
-                    at0 = q;
-            for (size_t q = 1; q < ns0; ++q)
-            {
-                const int st = vh0.sites[(at0 + q) % ns0];
-                if (st == B.site || !onlineAt(L, L.cat.sites[st].onlineForVehicle(vh0.id), tNom - lead))
-                    continue;
-                double a2 = 0.0;
-                const double t2 = nextCrossing(L.cat.sites[st], normalAt, tNom - lead, a2);
-                if (t2 >= 0.0)
-                {
-                    pads.push_back({st, t2});
-                    pAz.push_back(a2);
-                }
-            }
-            const int np = (int)pads.size();
-            B.site = pads[rank % np].first;
-            tL = pads[rank % np].second;
-            az = pAz[rank % np];
-            for (int r = 0; r < rank / np; ++r)
-            {
-                double a2 = 0.0;
-                const double t2 = nextCrossing(L.cat.sites[B.site], normalAt, tL + 5400.0, a2);
-                if (t2 < 0.0)
-                {
-                    B.why = "pad taken";
-                    return;
-                }
-                tL = t2;
-                az = a2;
-            }
-            B.shifts = rank;
-        }
+        B.why = "pad taken";
+        return;
     }
+    const double tL = lift.tL, az = lift.az;
     // Kessler: launches stand down at the storm. By default for good: the cascade's shells are being ground into
     // debris, and no operator would send replacements into them (a slot the storm or the cascade kills is not refilled
     // either way). "After the storm: resume" brings them back three weeks on (the trains are not engine objects: they
@@ -17069,6 +17157,46 @@ nlohmann::json SatelliteSim::launchPadStatsJson(double hours) const
     j["launches_per_day"] = (double)list.size() / std::max(hours / 24.0, 1e-9);
     j["same_pad_pairs_within_90min"] = pairs90;
     j["same_pad_pairs_per_week"] = pairs90 * 168.0 / std::max(hours, 1.0);
+    // (2026-12-19) The towers: ships caught in the window (of its launches) on a pad a launch needs, or one another ship is
+    // still held on.
+    {
+        const LaunchState &L = *launchState;
+        const double t = (double)simDayJ2000 * 86400.0 + simSecInDay;
+        std::map<int, std::vector<double>> lift, caught; // by pad
+        for (const auto &kv : L.batches)
+        {
+            const LBatch &B = kv.second;
+            if (!B.valid || B.tL < t || B.tL > t + hours * 3600.0)
+                continue;
+            if (L.sitePad[(size_t)B.site] >= 0)
+                lift[L.sitePad[(size_t)B.site]].push_back(B.tL);
+            if (B.shipLands && B.landPad >= 0 && B.tShipCatch < t + hours * 3600.0 - kCaughtHoldS)
+                caught[B.landPad].push_back(B.tShipCatch);
+        }
+        int nC = 0, through = 0, booster = 0, ships = 0;
+        for (auto &kv : caught)
+        {
+            std::sort(kv.second.begin(), kv.second.end());
+            for (size_t a = 0; a < kv.second.size(); ++a)
+            {
+                ++nC;
+                const double tc = kv.second[a];
+                bool up = false, held = false;
+                for (double tl : lift[kv.first])
+                {
+                    up |= tl > tc - 60.0 && tl < tc + kCaughtHoldS;
+                    held |= tl <= tc - 60.0 && tl > tc - kCaughtHoldS - 480.0;
+                }
+                through += up;
+                booster += held;
+                ships += a + 1 < kv.second.size() && kv.second[a + 1] - tc < kCaughtHoldS;
+            }
+        }
+        j["ships_caught"] = nC;
+        j["ship_held_at_a_lift_off"] = through;
+        j["ship_caught_over_the_booster"] = booster;
+        j["ship_caught_over_a_ship"] = ships;
+    }
     j["busiest_pad_24h"] = maxPadDay;
     j["sites"] = sites;
     return j;

@@ -98,7 +98,8 @@ const float kTdWaterMark   = -1.0e4;                        // hMip3 on water (t
 // the level, faded out over kShoreCliffM: the shore still meets the water, and the wall keeps the DEM's shape
 // (steeper by hS / kShoreCliffM). Flat coasts never reach it (there the ramp is already above the DEM - hS).
 const float kShoreCliffM = 800.0;
-float shoreDemAbove(sampler2D elevTex, sampler2D specTex, vec2 uv, float r0, float d, float level) {
+// need = how far the land here stands over the level: what a shore no gradient points at takes.
+float shoreDemAbove(sampler2D elevTex, sampler2D specTex, vec2 uv, float r0, float d, float level, float need) {
     // Forward differences one water texel east and south of the field here (r0): continuous, unlike the
     // bilinear field's own gradient, which jumps at texel edges.
     vec2  ts = 1.0 / vec2(textureSize(specTex, 0));
@@ -107,15 +108,18 @@ float shoreDemAbove(sampler2D elevTex, sampler2D specTex, vec2 uv, float r0, flo
     float cl = max(sin(PI * uv.y), 0.05);                             // cos(latitude)
     vec2  gm = vec2(gx / (ts.x * 2.0 * PI * cl), gy / (ts.y * PI));   // per metre east / south (common scale)
     float gl = length(gm);
-    if (gl < 1e-9) return 0.0;
+    if (gl < 1e-9) return need;
     // Near the field's ridge (land between two shores) the gradient fades and flips: the shore found jumps from one
-    // side to the other. hS fades with the gradient's size (1 m/m on a clean slope, ~0 on the ridge), so it is
-    // continuous there and the plain ramp takes over on narrow spits.
+    // side to the other. There hS goes over to `need` with the gradient's size (1 m/m on a clean slope, ~0 on the ridge),
+    // so it is continuous and the plain ramp takes over on narrow spits. (2026-12-19, issue_20261219_124207 "Odd
+    // shorelines": it faded to 0 instead, which keeps the whole DEM: between the arms of Lake Powell the canyon's rough
+    // DEM stood at the waterline as spikes and walls up to ~450 m high.)
     float gn = gl * 2.0 * kShoreSdfMaxM / R_EARTH;
     vec2  sh = (gm / gl) * (-d);                                      // metres to the shore, toward the water
     vec2  su = uv + vec2(sh.x / (2.0 * PI * R_EARTH * cl), sh.y / (PI * R_EARTH));
     // Mip 0: a coarser mip averages a fjord's walls into its floor (Puyuhuapi: hS +300 m at mip 1).
-    return max(0.0, textureLod(elevTex, su, 0.0).r * kElevRange - kElevOffset - level) * smoothstep(0.25, 0.6, gn);
+    float hS = min(max(0.0, textureLod(elevTex, su, 0.0).r * kElevRange - kElevOffset - level), need);
+    return mix(need, hS, smoothstep(0.25, 0.6, gn));
 }
 float smaxShore(float a, float b, float k) {
     float h = clamp(0.5 + 0.5 * (a - b) / k, 0.0, 1.0);
@@ -152,7 +156,7 @@ float waterAdjustHeight(float hDem, vec2 wm, float dOff, out bool water) {
     if (land > cap) {
         float keep = land;   // past kShoreCliffM the DEM stands as it is (the ramp's own release starts at 1.5 km)
         if (-d < kShoreCliffM) {
-            float hS = min(shoreDemAbove(elevTex, specTex, uv, wm.r, d, level), land - level);
+            float hS = shoreDemAbove(elevTex, specTex, uv, wm.r, d, level, max(land - level, 0.0));
             keep -= hS * (1.0 - smoothstep(0.0, kShoreCliffM, -d));
         }
         cap = smaxShore(cap, keep, 20.0);

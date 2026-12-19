@@ -285,6 +285,14 @@ vec2 tdCoastWm(vec2 wm, float k, float d) {
 // with no detail relief on it (tdAmp0 x (1 - k)) and never water (a marsh pad, Louisiana). Only the nearest
 // cloud.padInfo.w pads (those within ~300 km): nothing at all elsewhere. Horizontal distance at the pad's own up.
 // k of the last tdDemAt (for tdAmp0 right after it in the march; tdBegin recomputes it from its own q).
+// gTdShoreK (2026-12-19, issue_20261219_124207 "Odd shorelines"): the detail's share at the last tdDemAt's point near a
+// LAKE, read by tdAmp0 (every caller calls it, or tdBegin, right after tdDemAt at the same point). The relief fades in over
+// the first 80 m above the SEA's level, but a lake's bank 1800 m up took all of it: the noise dug the bank below the
+// water beside it (Lake Powell: ground at 1794 m against a lake at 1800 m starting 16 m away) and the lake stood over its
+// own shore as a wall. Now it fades in over the first 80 m above the lake's level too, let go with the bank (kShoreBankM).
+#ifndef SKY_LITE
+float gTdShoreK = 1.0;
+#endif
 #if !defined(SKY_LITE) && !defined(SKY_ENV)   // (the pads are in the main observer's frame: tdExactNear)
 float gTdPadK = 0.0;
 float tdPadFlat(vec3 q, out float padH, out float landK) {
@@ -363,6 +371,9 @@ void tdDemAt(sampler2D elevTex, sampler2D specTex, vec3 q, vec3 enuX, vec3 enuY,
 #if !defined(SKY_LITE) && !defined(SKY_ENV)
     gTdWaterClearM = -1.0;
 #endif
+#ifndef SKY_LITE
+    gTdShoreK = 1.0;
+#endif
     ivec2 sz = textureSize(elevTex, 0);
     vec2  uv;
     if (tdExactNear(q)) {
@@ -420,19 +431,28 @@ void tdDemAt(sampler2D elevTex, sampler2D specTex, vec3 q, vec3 enuX, vec3 enuY,
 #if !defined(SKY_LITE) && !defined(SKY_ENV)
         // The coves follow the moved shore.
         vec2 wmS = vec2(wm.r + sDs * (0.5 / kShoreSdfMaxM), wm.g);
-        h0 = waterAdjustHeightSurge(h0, wm, tdShoreOffset(q, enuX, enuY, enuZ, wmS) * (1.0 - 0.7 * cK), sS, sDs,
+        float dOff = tdShoreOffset(q, enuX, enuY, enuZ, wmS) * (1.0 - 0.7 * cK);
+        h0 = waterAdjustHeightSurge(h0, wm, dOff, sS, sDs,
                                     elevTex, specTex, uv, water);
         if (water && wm.g >= 14.5 / 255.0 && cK <= 0.0 && sS <= 0.0 && sDs <= 0.0)
             gTdWaterClearM = (wm.r - 0.5) * 2.0 * kShoreSdfMaxM - kTdWaterClearMarginM;
 #else
 #ifndef SKY_LITE
-        h0 = waterAdjustHeight(h0, wm, tdShoreOffset(q, enuX, enuY, enuZ, wm) * (1.0 - 0.7 * cK), elevTex, specTex, uv,
+        float dOff = tdShoreOffset(q, enuX, enuY, enuZ, wm) * (1.0 - 0.7 * cK);
+        h0 = waterAdjustHeight(h0, wm, dOff, elevTex, specTex, uv,
                                water);
 #else
         h0 = waterAdjustHeight(h0, wm, tdShoreOffset(q, enuX, enuY, enuZ, wm) * (1.0 - 0.7 * cK), water);
 #endif
 #endif
         if (water) hMip3 = kTdWaterMark;
+#ifndef SKY_LITE
+        else if (wm.g > 15.5 / 255.0) {   // (the sea's level: tdAmp0's own fade)
+            float lvl = wm.g * kElevRange - kElevOffset;
+            float dS  = -((wm.r - 0.5) * 2.0 * kShoreSdfMaxM + dOff);   // m inland of the shore
+            gTdShoreK = mix(smoothstep(0.0, 80.0, h0 - lvl), 1.0, smoothstep(0.0, kShoreBankM, dS));
+        }
+#endif
     }
 #if !defined(SKY_LITE) && !defined(SKY_ENV)
     gTdPadK = 0.0;
@@ -483,7 +503,7 @@ float tdAmp0(float h0, float hMip3) {
     // (deltas, coastal plains: h0 a few metres from the DEM's bilinear filter) every octave and the erosion ran at
     // centimetre amplitude for nothing — Shanghai from 3 km, sky pass 13.2 -> 9.6 ms, captures within the noise floor.
 #ifndef SKY_LITE   // (no relief there; its SPIR-V budget)
-    float a = cloud.terrainDetailAmpM * cloud.terrainDetailStrength * tdRoughness(h0, hMip3) * smoothstep(0.0, 80.0, h0);
+    float a = cloud.terrainDetailAmpM * cloud.terrainDetailStrength * tdRoughness(h0, hMip3) * smoothstep(0.0, 80.0, h0) * gTdShoreK;
     return a * smoothstep(0.02, 0.04, a);
 #else
     return cloud.terrainDetailAmpM * cloud.terrainDetailStrength * tdRoughness(h0, hMip3) * smoothstep(0.0, 80.0, h0);

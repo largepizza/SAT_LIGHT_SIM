@@ -553,6 +553,19 @@ terrain_detail.glsl first; invariants and the reasons behind them:
   Alps) and a second noise octave cost +0.3-0.4 ms. The source mask's last row was all water (a
   3600-m "lake" round the South Pole) — the bake copies the row above. Re-run the bake after editing
   the mask or the DEM. Harness scene: `scripts/terrain_water.satcmd`.
+- **Inland shores: the ramp on narrow land, and the relief fades in above the LAKE's level** (2026-12-19,
+  issue_20261219_124207 "Odd shorelines", Lake Powell). Two causes, both only visible where a lake winds through rough
+  DEM (Powell's DEM is canyon, 1624-1870 m, not a flat surface; its water bodies sit at 1765, 1800 and 1871 m):
+  - `shoreDemAbove` (terrain.glsl) finds the DEM at the shore down the distance field's gradient. On the field's ridge
+    (land between two shores) the gradient vanishes, and hS went to 0 there, which KEEPS the whole DEM at the waterline
+    (spikes and walls). It now goes to the land's own height over the level, so the 0.25 m/m ramp takes over. Offline
+    copy of the function, rise within 120 m of the shore, p90 / max: Powell 69 / 448 m -> 24 / 36 m, Mead 177 / 595 ->
+    27 / 49, Sognefjord 496 / 943 -> 33 / 112, Big Sur unchanged.
+  - The detail's amplitude faded in over the first 80 m above the SEA (`tdAmp0`), so a lake's bank at 1800 m took all of
+    it: the ground at the report was 1794 m beside a lake at 1800 m starting 16 m away, and the water stood over its
+    shore as a blue wall. `gTdShoreK` (set by `tdDemAt`, read by `tdAmp0`: call them in that order at one point) fades it
+    in over 80 m above the lake's level as well, let go over `kShoreBankM`. The sea keeps its own fade.
+  In the app: Sognefjord, Puyuhuapi and Big Sur differ from the old shaders by 0.05-0.12 levels mean (two captures).
 - **The biplanar weights have a floor** (`tmSample`, +0.02): near the cube diagonal (|n| components all
   ~0.58, central Japan) both were ~0 and the clamped normalisation returned black material blobs and
   flat-lit relief (user snapshot 7).
