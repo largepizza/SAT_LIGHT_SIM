@@ -1826,6 +1826,15 @@ launches follow per-program cadences (no real manifest).
     `fbDrawReentry` and the retiree / upper-stage re-entry loops' 3000-km gates): behind the Earth, out of range, too
     faint or in daylight it is listed with flare 0 (picking skips it), so an expendable stage's selection carries on
     to its fireball (it was dropped: the fireball was never drawn from the pad).
+- **A returning ship takes a tower no launch needs** (2026-12-19, issue_20261219_114215 "Starship taking off over landed
+  starship"). `planShipLanding` scored towers by geometry alone. Now a tower is busy from 45 min after a lift-off from it
+  (the booster is caught ~7 min up and held `kCaughtHoldS`) to 35 min before the next one, and is passed over: another pad
+  in reach, or a later pass. The other launches' lift-offs are their DECONFLICTED ones: pad deconfliction is one function
+  (`deconflict`, used by `buildBatch` and by `padLiftoffsNear`), a pure function of the candidates, so there is no
+  recursion (a ship's landing never moves a launch). `padLiftoffsNear` looks at the pad's own candidates and those pushed
+  there from the `kPadBack` (3) pads before it. Ships are NOT deconflicted against each other (that would recurse): each
+  has a hashed preference per pad (`kPadSpreadM` 60 km on the score), because neighbouring pads score within a few km and
+  every ship of a busy day took the same one. `launch padstats` counts what is left: over a week of the 2040 schedule (281 catches): through a held ship 14 -> 0, onto a booster 25 -> 0, onto another ship 97 -> 68 (open).
 - **The ship comes home to a tower; boosters are caught (2026-10-19, the user: "do Starships actually land?" — in the
   2036 setting SpaceX flies full reuse).** A returning stage's deorbit burn is TIMED for a catch (`planShipLanding`):
   the first moment within 72 h of deployment (30-s steps, refined at 2 s) at which its entry ends (`shipEntry` at
