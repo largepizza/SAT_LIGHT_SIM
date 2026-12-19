@@ -254,6 +254,40 @@ vec4 cv2VtUpCell(vec3 pE)
     }
     return res + rem;
 }
+float cv2VtUpH(vec4 v, float h);
+// The city's light reaching a cloud's base at height hB (m) through the cloud BELOW it (2026-12-19, issue_20261219_125614
+// "City lights pass through low clouds"): its diffuse transmission, from the same cells: the whole column's (cv2Vt.x) over
+// what is above a point kCv2CityGapM under the base (cv2VtUp). The gap keeps the cloud's own column out of it (the knots
+// are 1.5-4 km apart). A lit street is a broad source, so its light at a high base comes from a wide patch: level 0's 1-km
+// cells give way to the 4-km ones as the base rises. 1 where there is no map, and for a base under 1 km, the lowest knot:
+// part of its own cloud is below the knot, so a low deck would shade itself (from the ground it went 20 levels darker).
+const float kCv2CityGapM = 1500.0;
+float cv2CityUnderT(vec3 pE, float hB)
+{
+    float kB = smoothstep(1000.0, 2000.0, hB);
+    if (kB <= 0.0) return 1.0;
+    float h = hB - kCv2CityGapM, tt = 0.0, rem = 1.0;
+    float w0 = 1.0 - smoothstep(2000.0, 6000.0, hB);
+    for (int l = 0; l < kCv2VtL; ++l) {
+        vec2 g; ivec2 c0;
+        if (!cv2VtWin(l, pE, g, c0)) continue;
+        float e = min(min(g.x, g.y), float(kCv2VtN - 1) - max(g.x, g.y));
+        float w = smoothstep(0.0, 3.0, e) * (l == 0 ? w0 : 1.0);
+        if (w <= 0.0) continue;
+        ivec2 i0 = ivec2(floor(g));
+        ivec2 i1 = min(i0 + 1, ivec2(kCv2VtN - 1));
+        vec2  f  = g - vec2(i0);
+        int a = cv2VtSlot(l, i0.x, i0.y, c0), b = cv2VtSlot(l, i1.x, i0.y, c0);
+        int c = cv2VtSlot(l, i0.x, i1.y, c0), d = cv2VtSlot(l, i1.x, i1.y, c0);
+        float all = mix(mix(cv2Vt[a].x, cv2Vt[b].x, f.x), mix(cv2Vt[c].x, cv2Vt[d].x, f.x), f.y);
+        float up  = cv2VtUpH(mix(mix(cv2VtUp[a], cv2VtUp[b], f.x), mix(cv2VtUp[c], cv2VtUp[d], f.x), f.y), h);
+        // T = 1 / (1 + 0.11 tau) each, so the tau between them is (1 / all - 1 / up) / 0.11.
+        tt  += rem * w / (1.0 + max(1.0 / max(all, 1e-3) - 1.0 / max(up, 1e-3), 0.0));
+        rem *= 1.0 - w;
+        if (rem < 1e-3) break;
+    }
+    return mix(1.0, tt + rem, kB);
+}
 float cv2VtUpH(vec4 v, float h)
 {
     return (h < 2500.0) ? mix(v.x, v.y, clamp((h - 1000.0) / 1500.0, 0.0, 1.0))

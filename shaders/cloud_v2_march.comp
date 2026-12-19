@@ -1896,6 +1896,10 @@ void main()
                         // Rayleigh-scattered skyglow dome colour (cloud.cityGlowTint). Both x cloud.ambientGain (the eye's).
                         float cityK = cityBrightness(lum) * (1.0 - dayness) * cloud.ambientGain;
                         float lampK = cityK * cv2.grain.y * kCityUpwellStrength;
+                        // The decks under this cloud stand between it and the streets (issue_20261219_125614).
+                        if (cv2.gnd.x > 0.5)
+                            lC *= cv2CityUnderT(enuToEcef * vec3(rel.xy, rel.z + R_EARTH + eyeH),
+                                                p.h - f.hf * max(f.topH - p.h, 0.0) / max(1.0 - f.hf, 0.05));
                         // Photo mode's physical render (cloud.sensorSkyTint[0].w = 2; issue_20261215_202659): ambientGain
                         // is 0 there (the dome term above goes with it: the sensor's background holds the skyglow) and the
                         // lamps' light takes the sensor's linear model instead of the eye's curve: the map with its land /

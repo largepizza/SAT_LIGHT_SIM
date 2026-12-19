@@ -3363,6 +3363,18 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
   of cloud distance (a near cloud's resolved distance is noisy and moved the split through the dense low
   air; from above most of the glow is below it anyway). Still-frame flicker 1.2% -> 0.27% of pixels
   (0.19% without the term).
+- **The decks under a cloud shade the city's light from below** (2026-12-19, issue_20261219_125614 "City lights pass
+  through low clouds"; `cloud_lightning.glsl` `cv2CityUnderT`, called in the march's "CITY LIGHT FROM BELOW" block,
+  `cloud_refl.comp` and `cloud_v2_searefl.comp`). The term knew only the sample's own column, so a high deck over an
+  overcast was lit as if the overcast were not there. The cloud-over-the-ground map already holds each cell's diffuse
+  transmission, whole (`cv2Vt.x`) and above four heights (`cv2VtUp`): the light through the cloud below a base is
+  1 / (1 + 1/T_all - 1/T_above), T_above read 1500 m under the base so the cloud's own column stays out of it. No march.
+  Level 0 (1-km cells) gives way to the 4-km cells between 2 and 6 km of base height: the streets are a broad source.
+  Bases under 1 km (the lowest knot) take 1, eased in by 2 km: below the knot a deck's own cloud counts as cloud under it,
+  and the first cut darkened an overcast seen from the street by 20 levels. The far layer (`cv2_far_lit.glsl`) does not
+  take it (one layer, no height inside it).
+  Report view, 3 interleaved reps: march 6.94 -> 7.18 ms, GPU 16.38 +-0.22 -> 16.47 +-0.10 ms; the street view of the
+  same overcast 0.5 levels mean from the old shader.
 - **The city's skyglow lights a cloud from above** (2026-12-13, issue_20261213_013725 "Does cloud skylight term include
   skyglow"; `cloud_v2_march.comp` `kCityDomeUp`, in the "CITY LIGHT FROM BELOW" block). The night sky drawn round a
   cloud near a city is mostly the dome's in-scatter (`accumCity`): at the report's view (6.1 km over Tucson, Sun -17,
