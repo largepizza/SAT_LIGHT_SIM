@@ -95,8 +95,12 @@ meets. Natural Earth zips are cached in `build/ne_cache/`.
   preventing the DEM's 35 m land baseline (16/255) from turning every coast into a step. Within 800 m of the shore,
   land is never lowered below `hS` (the DEM height at that point's shore above the water level, found down the
   distance field's gradient, faded to 0 at 800 m), preserving steep fjord walls while keeping flat beaches and polders
-  on the ramp. The cap lets go between 1.5 and 3 km inland (`kShoreRampM`), so a mountain rising from a lake keeps
-  its slope.
+  on the ramp. On narrow land between two shores (the distance field's ridge, where its gradient vanishes and the
+  shore found would jump from one side to the other) `hS` goes over to the land's own height above the level as the
+  gradient weakens, so the plain 0.25 m/m ramp applies there: a spit or a ridge between a lake's arms meets the
+  water on the ramp rather than keeping the raw DEM at the waterline, which in a canyon lake such as Lake Powell is
+  spikes and walls hundreds of metres high. The cap lets go between 1.5 and 3 km inland (`kShoreRampM`), so a
+  mountain rising from a lake keeps its slope.
 - If the map was not baked (G = 0), water appears only where the mask says water and the DEM is below 160 m, at sea
   level.
 
@@ -186,7 +190,10 @@ The slope damping (after Inigo Quilez's "Elevated") keeps steep flanks smooth an
 ridges and in valleys: the look of eroded terrain without a simulation. `e` is "Detail erosion".
 
 The octave-0 amplitude (`tdAmp0()`) is "Detail height" x "Terrain detail" x **roughness** x a coast fade
-(`smoothstep(0, 80 m, h0)`), and zero on water. Detail is skipped altogether on low, flat land such as deltas and
+(`smoothstep(0, 80 m, h0)`), and zero on water. Near a lake the relief also fades in over the first 80 m above the
+lake's own level, letting go over the 3 km bank (`kShoreBankM`), so the noise never digs a lake's bank below the
+water beside it. `tdDemAt()` leaves that share in `gTdShoreK` and `tdAmp0()` reads it, so the two are called in that
+order at the same point. Detail is skipped altogether on low, flat land such as deltas and
 coastal plains where the octave-0 amplitude falls below about 4 cm (zero below 2 cm, eased in to 4 cm). Each further
 octave is scaled by "Detail roughness" (the gain, default 0.5).
 

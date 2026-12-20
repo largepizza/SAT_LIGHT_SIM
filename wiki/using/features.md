@@ -22,9 +22,14 @@ The icons are solid white silhouettes; hover any button to see its name. On narr
 version (and then the nearest-place label) drop automatically so the panels stay apart.
 
 **Look up a place.** Click the magnifier beside the latitude to search any city of 20,000+ people (`data/cities.tsv`),
-reflector site (`reflector_targets.json`) or launch site (`launches.json`) by name—optionally narrowed after a
-comma by country, ISO code, region or region code (`Paris, Texas`, `Portland, OR`). Press **Enter** or the arrow
-button to move 200 m above the ground there; clicking outside or pressing **Tab** cancels.
+reflector site (`reflector_targets.json`), launch site (`launches.json`) or ground-based observatory
+(`observatories.json`: 61 optical and radio sites) by name—optionally narrowed after a comma by country, ISO code,
+region or region code (`Paris, Texas`, `Portland, OR`). "Mt" and "Mount" are the same word (`Mt. Lemmon` finds Mount
+Lemmon). An observatory also answers to its telescopes, surveys and mountain: `Subaru` takes you to Mauna Kea, and
+the notice says where you went ("Subaru Telescope (Mauna Kea Observatories)"). Press **Enter** or the arrow button
+to go there: 200 m above the ground for a city or a site; at an observatory, 5 m above the summit at the site's real
+altitude, so its sky is the one its telescopes see. Clicking outside or pressing **Tab** cancels. Near an
+observatory the nearest-place label names it, and its tooltip calls it an "observatory".
 
 **Movement and View popups.** The two buttons beside the altitude open small rounded popups over the bottom-right bar
 (click the pin at top right to keep one open and drag it by its title; pinned popups return at the same place on the

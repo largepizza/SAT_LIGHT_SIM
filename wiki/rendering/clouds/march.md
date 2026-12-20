@@ -671,7 +671,15 @@ When the sample is on the night side (`dayness < 0.9`):
   The depth to the base is \( \sigma\,hf\,(h_\text{top} - h)/(1 - hf) \), so bases (\(hf\) near 0) are lit most,
   lit cloud glows through from above, and brightness varies with viewing angle. A storm tower's trunk keeps the
   whole tower's height fraction and stays dark; only the underside of its flared head counts as a base
-  ([field](field.md#cumulonimbus-towers)).
+  ([field](field.md#cumulonimbus-towers)). The light reaching a base has first passed the cloud decks below it
+  (`cv2CityUnderT()`, with "Ground light under cloud" on): their diffuse transmission \(1/(1 + 0.11\,\tau)\),
+  read from [the cloud over the ground](#the-cloud-over-the-ground) with no extra marching. The \(\tau\) is the
+  whole column's less that of the cloud above a point 1.5 km under the base (`kCv2CityGapM`, which keeps the
+  cloud's own column out; the map's height knots are 1.5 to 4 km apart). A lit street is a broad source, so a
+  high base takes its light from a wide patch: the 1 km cells give way to the 4 km ones as the base rises from 2
+  to 6 km. Bases under 1 km are not shaded (part of their own cloud lies below the map's lowest knot, so a low
+  deck would shade itself), and the shading eases in up to 2 km. The clouds in the sea's and a mirror's
+  reflection (`cloud_v2_searefl.comp`, `cloud_refl.comp`) take the same factor.
 - **City skyglow from above.** A cloud near a city is also lit by the glowing air over it, the same
   light-pollution dome the sky pass draws ([Atmosphere and sky](../atmosphere-and-sky.md)). The term is the dome's
   mean radiance over the upper hemisphere at the sample's height \(h\),
@@ -819,7 +827,8 @@ glows low down and in hazy air and fades above about 15 km.
 - **Shaft volume** (`cloud_v2_beamvol.comp` `kMode 3`, `bvShaftTex`): a `320 × 180 × 64` log-spaced screen-depth
   volume spanning the active beam boxes' depth range (`bvShT0()` to `bvShT1()`). Each texel stores the beams'
   clear-air scattered light integrated to the slice's **far** end in RGB (stepping up to 16 times per slice inside
-  boxes and adding upper-air columns from `15.5` to `60 km` narrowed by `1 / fCone^2`) and the slice's light
+  boxes and adding upper-air columns from `15.5` to `60 km` narrowed by `1 / fCone^2`; a site without a box
+  contributes its merged cluster lights from 15.5 km up, feathered in over 15.5 to 21.5 km) and the slice's light
   centroid as a fraction of its length in alpha.
 - **Sub-slice lookup** (`bvShaftAt()`): reads the two slice ends around depth `t` (without hardware depth filtering)
   and reconstructs the intra-slice integral via a power law \( x^p \) matching the alpha centroid (avoiding
@@ -987,7 +996,7 @@ Knockout bit 32768 skips the volumetric cloud march and everything of clouds v2 
   and `cloud_v2_lightning.comp`).
 - `shaders/cloud_v2_lightning.comp`: the transmittance volume and cloud-over-the-ground bakes;
   `shaders/include/cloud_lightning.glsl`: the flash buffer's layout, `cv2SunGridAxes()`, `cv2StvT()`,
-  `cv2StvTFine()`, `cv2VtAt4()`, `cv2VtUpCell()`, `cv2VtUpH()`, the stamps.
+  `cv2StvTFine()`, `cv2VtAt4()`, `cv2VtUpCell()`, `cv2VtUpH()`, `cv2CityUnderT()`, the stamps.
 - `shaders/cloud_v2_beamvol.comp`, `shaders/include/beam_vol.glsl`, `shaders/include/beam_vol_warp.glsl`: the Reflect
   beam light volume (`kMode` 0–2, `bvInBox()`, `bvSiteAt()`, `bvDisk()`, `bvSiteScale()`) and shaft volume
   (`kMode` 3, `bvShaftU()`).

@@ -322,11 +322,13 @@ Each light carries its cell's share of the night map's light as an isotropic lam
 
 \[
 \text{flux (u sr)} = \frac{\text{map light} \times \text{cell area} \times 1.25 \times 10^{-5}}{r^2}
-\, e^{-\text{air path}/40\,\mathrm{km}} \times \text{night} \times \text{height fade} \times \text{terrain visibility},
+\, e^{-\text{air path}/40\,\mathrm{km}} \times \text{night} \times \text{height fade} \times \text{terrain visibility} \times T_{\text{cloud}},
 \]
 
 where a night-map value of 1.0 is 0.5 cd/m² seen from above, *night* fades the lamps in through twilight
-and *height fade* is the eye's fade of the sprites with the observer's height. The colour is one lamp
+and *height fade* is the eye's fade of the sprites with the observer's height. \( T_{\text{cloud}} \) is the
+transmittance of the cloud and fog in front of the light (see [Photo mode: the GPU side](../rendering/photo-mode.md));
+a light under 2 % is not drawn. The colour is one lamp
 (sodium, warm LED, cool LED, metal halide) drawn from the place's lamp mix and seen directly, without the
 air's scatter. While the render runs for such an exposure the ground keeps none of its glitter where the
 points take over, so no light is counted twice. An isotropic lamp does not fall with the cosine as a

@@ -202,7 +202,14 @@ eye draws as a look.
 
 The output's alpha is the surface's distance in metres where the ray ends on terrain or sea, otherwise minus the
 clouds' transmittance: -1 is clear sky, 0 is opaque cloud. Alpha is never interpolated between the two codes;
-samplers take the nearest texel's.
+samplers take the nearest texel's. A surface's distance also carries the transmittance of the cloud and fog in
+front of it, quantised to 0..63 in the float's 6 lowest mantissa bits (8 parts in a million of the distance, 8 m at
+1000 km); every other reader takes the alpha as the distance, unchanged.
+
+!!! warning "Invariant"
+    The scene target stays float32 and its alpha is read exactly. Filtering or averaging a surface pixel's alpha
+    mixes the transmittance bits into nonsense (`sceneSurfaceCloudT()` in `SatelliteSimPhotoSceneHook.cpp` decodes
+    them).
 
 ### The pre-gain G
 
@@ -305,7 +312,11 @@ Where the eye's term is a device for the look, the render has a term of its own:
 - **City ground.** A sensor resolves a lamp where the eye's pattern draws a glow: lamp heads are 0.25 m and
   glitter sources 0.1 m with no halo, normalised so the footprint's light does not move. Far city lights are
   point sources (`SatelliteSimPhotoCity.cpp`); while the render runs for such an exposure the ground hands its
-  glitter past the sprites' start footprint to the points, so no light is counted twice. See [Cities](cities.md).
+  glitter past the sprites' start footprint to the points, so no light is counted twice. Each point is multiplied
+  by the transmittance of the cloud and fog in front of it, the mean over the 3 × 3 render pixels round it
+  (`sceneGroundVisible()`, decoded from the surface alpha above), and a light under 2 % is not drawn
+  (`sensor state` -> `city.behind_cloud` counts them), so a thick deck hides the city and gaps in it keep theirs.
+  See [Cities](cities.md).
 - **The Moon's disc is radiance:** the eye's disc times `kSensorMoonFlux / (kSensorMoonEyeMean x kMoonAngR²)`
   times \(G\), so its mean radiance times its solid angle is the moonlight the gain set puts on the ground.
 - **Reflector beams and site light carry no display scale.** In the eye's frames a

@@ -370,6 +370,15 @@ the ray's own pixel, not one from their own smaller weight, or they would keep m
 pixel does and the block's pitch would show. It cuts the same heavy tail as the spike ceiling, one frame earlier;
 in motion the clamp box does this job.
 
+**Clear sky returns to exactly clear.** A turn or a zoom has no parallax, so its history is taken unclamped
+(`uK`), and each resample of a clear pixel stores its transmittance of 1 one half-float step (0.0005) short. The
+still weight moves it back by less than a step a frame, so without help it would never get there. A transmittance
+0.5 to 2 percent short of 1 is invisible almost everywhere, but within about 1° of the Sun the sky pass's
+[aureole](../atmosphere-and-sky.md#sun-disc-glare-and-corona) scales with the cloud's optical depth about 1600
+times over, and each old frame's footprint would stay as a bright, grained box round a Sun seen through clear sky.
+So where every new sample in the pixel's clamp box is clear (its least transmittance over 0.9995) and the blended
+history is over 0.9, the history's transmittance gains 0.001 (two steps) a frame until it reaches 1.
+
 **Block convergence.** As motion or the new-sample weight rises, a fresh pixel leans toward its spatial estimate
 and the other pixels of a sparse block take a matching weight, so all pixels in the block update nearly alike. For
 sparse blocks larger than 2 × 2, non-fresh pixels scale their blend weight by \( 3 / (K^2 - 1) \) in the still 3 × 3

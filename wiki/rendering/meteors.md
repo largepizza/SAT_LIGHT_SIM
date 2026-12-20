@@ -45,7 +45,10 @@ mag 2 (`magFrac()`).
 `-14, -8, -4, -1, 2, 4.5, 6.5` mag, time bins `120, 30, 8, 2, 2, 2` s, max ages `240, 60, 16, 8, 8, 8` s). Counts per
 `(shower, band, 1° Earth-fixed cell, time bin)` are Poisson-drawn from deterministic hashes and cached in
 `meteorBinCache_` while the eye stays within 30 km (`kMeteorCacheRadiusM`). Time warp, reverse playback, and bookmarks
-all produce identical meteors.
+all produce identical meteors. An eye that moves more than those 30 km in one frame (boosting in orbit) would
+generate every bin again each frame, several milliseconds for faint meteors each seen for a single frame, so then
+only the two brightest bands (fireballs and bolides, \(M \le -4\)) are drawn; the fainter bands return as the eye
+slows.
 
 ## Trajectory, light curve, fragments and trains
 

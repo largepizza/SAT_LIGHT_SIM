@@ -365,9 +365,21 @@ sampled via `sampler3D skyApTex` in `tcSet` binding 4; `include/sky_ap.glsl`):
   grow like the path near the limb, and a tile's bilinear blend of that convex growth reads brighter than the
   pixel; per unit of air they vary slowly. The shadowed and multiply scattered light is stored × 10⁴ so it stays
   within half-float normal range.
-- **The limb volume (`clouds_v2.sky_ap_limb` 1).** Rows `90..153` cover the horizon and Earth's limb band (`2°`, at
-  least `2.5` tiles, clamped to the camera's visible elevation span + 6 % margin when the pole is outside the
-  frustum cone) and replace the per-pixel loop there below 1000 km. A pixel selects only the rows on its own side of
+- **The horizon band.** Round the horizon, the Earth's limb and (seen from above the air) the atmosphere's top, the
+  integral changes too fast across a `160 × 90` tile for the tile volume to hold it. `skyApBand()` sizes the band in
+  \(\sin(\text{elevation})\) past the grazing range, in tiles as the screen draws them at the view's centre,
+  \( 2 \tan(\text{fovY}/2) / 90 \) (the mean tile, \(\text{fovY}/90\), is 1.65 times too small at a 120° field).
+  Out to 2.5 tiles the pixel reads the limb volume alone; from there it cross-fades to the tile volume (`apW`) out
+  to the band's outer edge, the sine of "Aerial perspective horizon band" (`clouds_v2.sky_ap_band_deg`, 2°) held
+  between 3.5 and 6 tiles. The tile volume is read at the sky TAA's per-frame sub-tile jitter (`cv2FroxJitter()`,
+  a cycle of about 3 frames); the limb volume is not jittered. Close to the limb a jittered bilinear read across the
+  twilight band's steep profile changes with the jitter's phase, the sky TAA keeps about a third of each change, and
+  the red band right above the horizon would pulse at about 10 Hz; read unjittered, it holds still. With the limb
+  volume off (`sky_ap_limb` 0) the per-pixel loop fills the band instead, cross-faded the same way. The CPU's
+  limb-dispatch cull in `SatelliteSimCloudsV2.cpp` mirrors `skyApBand()`.
+- **The limb volume (`clouds_v2.sky_ap_limb` 1).** Rows `90..153` cover the horizon band (clamped to the camera's
+  visible elevation span + 6 % margin when the pole is outside the frustum cone) and replace the per-pixel loop
+  there below 1000 km. A pixel selects only the rows on its own side of
   the limb (from exact eye height above the sea-level sphere); the two rows straddling the limb (`kG = floor(fH)` and
   `kS = kG + 1`) pin to `limbZ ± eps` with continuous remapping on adjacent intervals and zero cross-limb blending.
 - **The pass and read.** One thread per tile (`160 × 154`), taking god-ray shadows directly via `cv2StvTFine()` and
@@ -570,13 +582,18 @@ visibility is the product of:
 - **artificial skyglow adaptation contrast**: `darkSkyArtContrast(dir) = 1 / (1 + ratio)` scales the feature by
   the eye's adaptation against the skyglow model's artificial-to-natural brightness ratio;
 - a lit Reflect beam's sky glow, taken as **sky brightness**, the same term the faint stars' naked-eye limit sums
-  (`beamSkyRatio()`, the GPU twin of `SatelliteSim::starSkyLum`): the beam glow dome's sector hugging the low sky,
-  \((0.25 / (el + 0.25))^2\), or near a lit site the isotropic glow (the brightest sector × 0.25 ×
-  \(e^{-d / 12\,\text{km}}\)), as 4 × the raw glow × an 18 mag/arcsec² sky, faded out over 10–25 km of eye height.
-  It is added to the background in linear light before `darkSkyVis` (as the Moon is), and to the contrast loss as
-  the city glow is: visibility × \(1 / (1 + \text{city ratio} + \text{beam ratio})\). So the band washes out under
-  a lit beam column exactly as the stars do, and with no beam lit the ratio is 0. Probes and mirror reflections
-  (`SKY_ENV`) take no beam term;
+  (`beamSkyRatio()`, the GPU twin of `SatelliteSim::starSkyLum`): the larger of the beam glow dome's sector
+  hugging the low sky, \((0.25 / (el + 0.25))^2\), and near a lit site the isotropic glow (the brightest sector ×
+  0.25 × \(e^{-d / 12\,\text{km}}\)), as 4 × the raw glow × an 18 mag/arcsec² sky, faded out over 10–25 km of eye
+  height. It is added to the background in linear light before `darkSkyVis` (as the Moon is), and to the contrast
+  loss as the city glow is: visibility × \(1 / (1 + \text{city ratio} + \text{beam ratio})\). So the band washes out
+  under a lit beam column exactly as the stars do, and with no beam lit the ratio is 0. While the
+  [beam light volume](../simulation/reflectors.md#beam-light-volume-and-cloud-occlusion) holds a site
+  (`bvAnySite()`; `cv2BvSites > 0` on the CPU), only the isotropic term counts: the volume draws the beams' light as
+  shafts in their own columns, and nothing draws the sector dome, whose tent over one 22.5° sector would gate the
+  sky out of a hard-edged wedge above a distant site (for a site 17 km away, a beam ratio near 100 up to 40° of elevation) with
+  no light in its place. With the volume off the dome applies. Probes and mirror reflections (`SKY_ENV`) take no
+  beam term;
 - line-of-sight extinction (`atmExtinctionMag()`, shared with satellites and stars);
 - the Sun's glare: zero within about 7° of a Sun above the horizon, full beyond about 29°;
 - not behind a surface or the Moon's disc;
@@ -589,9 +606,15 @@ zenith. The eye view draws that light in this block as a neutral **veil** behind
 own: its level is the Milky Way's anchor (21.0 mag/arcsec² at 0.05 on screen, so 0.0199 for the natural sky, times
 "Milky Way gain (ground)" and the exposure), scaled by the natural sky's share of the sky's light (a city, the Moon,
 twilight, a lit reflector site and a bright satellite's dazzle take it away), brighter toward the horizon as the
-airglow layer's path lengthens, and dimmed by the clouds' transmittance. The band therefore stands about twice over
-the sky beside it, as in a photograph. Before the tonemap the green and sodium airglow bands are recoloured to the
-same neutral colour, and the tonemap keeps that hue. The model, its numbers and the optional
+airglow layer's path lengthens, and dimmed by the clouds' transmittance. The Milky Way therefore stands about
+twice over the sky beside it, as in a photograph. Before the tonemap the green and sodium airglow bands are
+recoloured to the same neutral colour, and the tonemap keeps that hue.
+
+The natural sky's share is one number for the whole sky, taken at the zenith: the city's skyglow and twilight
+there, the Moon, and of the beams only their isotropic glow near a lit site (`vBeamR`), never the directional
+sector dome of `beamSkyRatio()`. The sector dome is 22.5° wide, so looking toward a distant reflector site it would
+collapse the veil inside one sector and carve a dark, converging wedge through the natural sky. The model, its
+numbers and the optional
 `photometry.eye_photo_colours` mode are on
 [Aurora and airglow](aurora-airglow.md#the-natural-night-sky).
 
@@ -644,7 +667,9 @@ In the main render pass after the sky background:
 - **Stars** (`assets/stars/star_catalog.bin`, HYG v4.1, 61,816 stars to V 8.5, 417 with IAU proper names, plus
   the Betelgeuse supernova) are gated by a per-direction naked-eye limit (`stars.sky_limit`, `stars.limit_boost`
   1.2 mag, `stars.dark_sky_extra` 1): Schaefer's rod and cone thresholds on a sky brightness that sums the natural
-  sky, skyglow, twilight, moonlight, the supernova and `beamGlowDome` (faded over 10–25 km observer altitude). The
+  sky, skyglow, twilight, moonlight, the supernova and the Reflect beams' glow (`beamGlowDome`, faded over 10–25 km
+  observer altitude; only its isotropic part near a lit site while the beam light volume holds a site, as for the
+  [Milky Way](#milky-way)). The
   model and its twilight numbers are on
   [Seeing a satellite from the ground](../simulation/visibility.md#the-naked-eye-limit). Under inertial camera lock ("Lock view to the stars" in
   [Sky events](../using/sky-events.md)), stars seen above the atmosphere skip the twilight gate.
@@ -933,12 +958,13 @@ The graphics presets override the sample counts and render scale; see
 
 ## Where in the code
 
-- `shaders/sat_sky.frag`: `main()`, `skyAgX()`, `evalCloudLayer()`, `lensFlare()`, `solarCoronaAt()`.
+- `shaders/sat_sky.frag`: `main()`, `skyAgX()`, `evalCloudLayer()`, `lensFlare()`, `solarCoronaAt()`,
+  `beamSkyRatio()` and `bvAnySite()` (the beams' sky brightness).
 - `shaders/include/sky_atmos.glsl`: `atmHalfAvg3()`, `atmStepAttn()`, `optDepth()`, `sunPathTauExact()`,
   `earthShadowSpan()`, `earthShadowLit()`, `skyZenithSky()`, `cityGlowLum()` (shared by the sky pass and
   `sky_ap.comp`).
 - `shaders/sky_ap.comp`, `shaders/include/sky_ap.glsl`: the aerial-perspective + limb 3D LUT (`skyApSlice()`,
-  `skyApNorm()`, `skyApRead()`, `skyApLimbCoord()`).
+  `skyApNorm()`, `skyApRead()`, `skyApLimbCoord()`, `skyApBand()`).
 - `shaders/sky_tile_classify.comp`, `shaders/sky_tile.vert`: Sky TAA 32 × 32 stencil bucket classification and
   stencil stamp.
 - `shaders/include/cloud_lightning.glsl`: `cv2FroxJitter()`, `cv2GodFroxT()`, `cv2StvTFine()`, `cv2TerrSunTFine()`

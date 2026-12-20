@@ -351,7 +351,8 @@ Reflect-Orbital beams landing near the observer accumulate raw per-beam skyglow 
 (`beamGlowDome` in `sat_orbit.comp`) via fixed-point `atomicAdd` (`x4096`) split linearly across adjacent
 sector centres (`kBeamDomeScale = 5e-5`, `kBeamDomeRangeM = 80 km`), then Reinhard-compressed
 (`raw / (raw + 1)`). `updateStars()` folds the directional and 12 km near-site isotropic scatter into
-`skyGateGrid` and `starNelmZenith`, while `sat_sky.frag` and `updatePlanets()` apply matching near-site
+`skyGateGrid` and `starNelmZenith` (only the isotropic part while the beam light volume holds a site,
+`cv2BvSites > 0`: the volume draws the beams' light in their own columns and nothing draws the dome), while `sat_sky.frag` and `updatePlanets()` apply matching near-site
 isotropic beam attenuation. In `sat_flare.comp`, `beamGlowDome` steps aside where `skyGateGrid` is active
 (`1 - gateW`), hugs low elevations with `elevFalloff^2`, and fades out over 10–25 km observer altitude
 (`beamAtmFrac`) so stratospheric and orbital views keep unbroken constellations. See

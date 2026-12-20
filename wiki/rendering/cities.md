@@ -244,7 +244,9 @@ else behind a cloud, and the volumetric clouds themselves are lit from below by 
 about 39 x 29 km at 42 deg N) using direct attenuation to the cloud base plus the slab's diffuse field
 (`cv2.grain.y` in `cloud_v2_march.comp`, scaled by "City light on clouds"), in the direct lamp colour
 `cloud.cityLampTint`. Cloud bases glow brightest and vary with viewing angle; a cloud over a city also takes the
-skyglow dome's light from above ([The cloud march](clouds/march.md#night-city-light-and-reflect-beams)). Light
+skyglow dome's light from above ([The cloud march](clouds/march.md#night-city-light-and-reflect-beams)). The
+underside of a higher cloud is lit only by what the decks below it let through (their diffuse transmission, from
+the cloud-over-the-ground map; bases under 1 km are not shaded). Light
 that really diffuses through a deck spreads over about the deck's thickness, a few km, which is less than one
 texel of the night map. Mixing the lights toward a coarse mip of the map by the cloud's opacity would turn every
 city under thin or broken cloud, seen from orbit, into a grey wash with the cloud's outline.

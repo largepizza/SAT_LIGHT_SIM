@@ -344,15 +344,27 @@ The opening caption band (`CineCaption`, reading `NoteIntro*` entries) caps its 
 wraps by word, takes no input, and sits 90 px up or above `uiBottomClearance()`. `ui_lowres.py` tests both
 `intro_caption` and `intro_caption_menu` views.
 
-The bottom-right bar hosts a Look up magnifier and a nearest-place label (`SatelliteSimPlaces.cpp`). Typing a city,
-reflector target, or launch site and pressing Enter moves the observer 200 m AGL on the CPU DEM (then re-bases onto
-the GPU terrain 4 frames later); clicking outside the panel or pressing Tab cancels. Matching ignores case, Latin
-accents, and punctuation, ranks exact match > name prefix > word prefix (ties broken by population, with sites treated
-as 1M), and narrows on text after a comma (country, ISO code, region, or region code). Cities come from
-`data/cities.tsv` (GeoNames `cities15000` filtered to >= 20,000 residents, 25,680 rows baked by
-`tools/make_cities.py`), combined with the loaded `reflector_targets.json` and `launches.json` sites. The
-nearest-place readout shows below 100 km MSL within 500 km when not following, shortening city distances by
-`10 m * sqrt(population)` so a city beats its suburbs.
+The bottom-right bar hosts a Look up magnifier and a nearest-place label (`SatelliteSimPlaces.cpp`). The index
+holds four kinds of place (`PlaceKind`): cities from `data/cities.tsv` (GeoNames `cities15000` filtered to >= 20,000
+residents, 25,680 rows baked by `tools/make_cities.py`), the loaded `reflector_targets.json` sites, the
+`launches.json` sites, and the ground-based observatories of `observatories.json` (next to the exe; 61 entries in
+`data/observatories.json`, each with `aliases`: its telescopes, surveys and mountain). It is built on first use
+(`placesEnsure()`).
+
+Typing a name and pressing Enter moves the observer there; clicking outside the panel or pressing Tab cancels. A
+city, reflector or launch site puts the observer `kLookupAglM` (200 m) above the CPU DEM, then re-bases onto the GPU
+terrain 4 frames later. An observatory puts the observer `kObservatoryAglM` (5 m) above max(ground, the entry's
+`elev_m`), on the CPU DEM and again on the GPU ground: the DEM (~18 km/px, smoothed) sits hundreds of metres under a
+summit, and the site's real altitude is what sets its sky (air mass, aerosol, how far below the city glow lies).
+
+Matching folds both the query and every name (`placeFold()`): case, Latin accents and punctuation go, and the
+whole word "mt" reads as "mount", so `Mt. Lemmon` and `Mount Lemmon` fold alike. It ranks an exact match above a
+name prefix above a word prefix, breaks ties by population (a site counts as 1M people), and narrows cities on text after a comma
+(country, ISO code, region, or region code). An observatory alias counts only where it ranks above the entry's own
+name; the toast then reads "Alias (Site)" ("Subaru Telescope (Mauna Kea Observatories)"), unless the site's name
+already starts with the alias. The nearest-place readout shows below 100 km MSL within 500 km when not following,
+shortening a city's distance by `10 m * sqrt(population)` and a site's (observatories included) by 2 km, so the
+place you stand in beats the next suburb; its tooltip names the kind (`LblPlaceObservatory`: "observatory").
 
 ## Settings search
 
@@ -428,7 +440,7 @@ pass runs without part occlusion.
 | `src/simulations/SatelliteSimUI.cpp` | panels and windows, `buildResizableWindow()`, text fields and `textArea()`, slider rows, HUD kit, settings search, `syncUiTheme()` |
 | `src/simulations/SatelliteSimHints.cpp` | first-run onboarding pass (`HintPopup`) and contextual hints |
 | `src/simulations/SatelliteSimEventWindows.cpp` | modal story event windows (`kEventWinDefs`) and pre-CME explosion warning |
-| `src/simulations/SatelliteSimPlaces.cpp` | bottom-right place lookup and nearest-place readout (`data/cities.tsv`) |
+| `src/simulations/SatelliteSimPlaces.cpp` | bottom-right place lookup and nearest-place readout (`data/cities.tsv`, `data/observatories.json`) |
 | `src/simulations/SatelliteSimSatStats.cpp` | Satellite Light Statistics panel (`winId = 15`), GPU sweep scheduling, CSV/JSON export |
 | `src/simulations/UIPalette.h` | `UI_PALETTE`, `applyUiTheme()`, the theme names |
 | `src/text/ui_text_en.inc`, `src/UiText.h/.cpp`, `src/UiTextClay.h` | centralized UI text table and `tx()` / `txc()` lookups |

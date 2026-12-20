@@ -393,6 +393,16 @@ Over the diffuse volume, thin emissive curtains: the crisp, folded sheets of a r
   step, faded at the edge of that window; on an actual crossing, two regula-falsi steps refine the exact index.
   The index is carried across every sample, including those where the oval mask is zero, so sheets are not cut
   into whole-step chunks.
+- **Pieces on long steps.** A step longer than 20 km (`kAurSheetStepM`; the limb-grazing rays seen from orbit take
+  steps of about 80 km) is split into four linear pieces. The index is read at the three interior points by
+  `auroraSheetIndexLerp()`, which interpolates the sample frame (colatitude, azimuth, oval centre) between the
+  step's two samples and evaluates only the four sines of \( W \): over one step the frame is smooth and nearly
+  linear along the ray, while the 11, 29 and 71 cycle folds are not. Each sheet's first crossing is found among
+  the four pieces, its regula-falsi refinement reads the same interpolated index, and the erf path length above is
+  summed over all four pieces. A shorter step uses a single linear piece. With one linear piece over an 80 km
+  step, the folds turn by 1-2.6 rad, so the crossings and widths would depend on where the step falls; the step
+  lattice would show as bands, which the per-pixel jitter turns into a fine diagonal hatch that the sky TAA does
+  not average out. The sheet's light is still evaluated once per sheet per step.
 - **Crisp or fuzzy** per sheet and per region: \( \sigma \) from 0.28 (fuzzy) to 0.03 (crisp) index units,
   with "Crisp sheets (share)" setting the mix.
 - **Light along a sheet** (`auroraSheetLight()`):
@@ -472,11 +482,42 @@ scaled by "Storm features":
 Once a frame, `auroraSkyLightCpu()` (`src/simulations/SpaceWeather.cpp`) integrates the oval's column brightness over
 the sky (treating 557.7 nm green as a layer at 120 km and 630 nm red — the curtains' red tops plus the storm-time
 equatorward red glow — as a layer at 280 km) using the curved-Earth \( h/r^3 \) irradiance kernel over 8 rings × 16
-azimuths (256 evaluations total, zero GPU cost). The resulting RGB irradiance in units of the full Moon overhead
-(`CloudParams.auroraLight`, scaled by `clouds.aurora_light`, default 1) adds to the night sky light on the clouds'
-ambient, far cloud layer, lightning, sea reflection and ground. Bright storms grow as the activity brightness squared
-and turn red-dominant (green share drops to ~0.4 in great storms, ~0.23 of a full Moon in the Sun's Fury; ~0.03 green
-at Kp 5 overhead; ~0 on the horizon), fading out between 20 and 100 km of eye altitude.
+azimuths per layer (zero GPU cost). The column brightness of each line comes from `auroraColumnsCpu()`, which mirrors
+the oval's band and its discrete share:
+
+- **Green** stays bright across the poleward part and core of the oval in any storm and is cut only toward the
+  equatorward edge: \( \text{green} = \text{band}\,(1 - 0.85\,e) \) with
+  \( e = \text{stormHi} \cdot \text{ss}(0.25, 0.70, f) \), where \( f \) runs from 0 at the oval's poleward edge to 1
+  at its equatorward edge and stormHi is the storm ramp \( \text{ss}(5, 8.5, \text{Kp}) \). A green corona overhead
+  in a great storm therefore lights the ground green.
+- **Red** is \( \text{band}\,(0.10 + 0.14\,\text{stormHi} + 0.35\,e) \): the curtains' red tops everywhere, red-dominant
+  in the storm's widened equatorward zone, plus the equatorward storm red glow ([Storm aurora](#storm-aurora)) at
+  its mean patchiness, scaled by "Storm red glow".
+
+The two lines are weighted per unit of integrated column brightness by `kAuroraLightGreen` = 0.032 and
+`kAuroraLightRed` = 0.012 (luminance as a share of the full Moon overhead), and coloured by the lines' own colours at
+unit luminance. Green carries the larger weight because 557.7 nm sits at the peak of photopic sensitivity, about four
+times 630 nm. The result scales with "Aurora gain" and with the activity brightness squared (Kp 3 gives 1, Kp 9
+about 5), so overhead it is about 0.03 of a full Moon under a quiet Kp 3 oval, about 0.12-0.18 under a Kp 5 green
+substorm, about 0.5-0.8 under a G5 green corona and about 0.3-0.4 in the equatorward red zone of a storm; it is near
+zero with the oval on the horizon. It fades out between 20 and 100 km of eye altitude, since one value for the view
+cannot light only the ground under the oval.
+
+This RGB irradiance (`CloudParams.auroraLight`, scaled by `clouds.aurora_light`, default 1) is the `AURORA_LIGHT` of
+`shaders/sat_sky.frag`. It adds to the night sky light on the clouds' ambient, the far cloud layer, lightning,
+the clouds reflected in the sea and the ground, and in the sky pass it also lights:
+
+- **The lower air**: isotropic Rayleigh and Mie in-scatter of an extended overhead source,
+  \( 0.25\,E\,(1 - e^{-\tau}) \) along the view ray's optical depth \( \tau \), added after
+  [photo mode's colours for the eye](#photo-modes-colours-for-the-eye) so the aurora-lit air keeps the lines' colour, and split into the full ray and the haze in
+  front of the clouds. The sea's reflection carries the same term along the reflected ray.
+- **The sea**: the water's subsurface light, the shore's surf and wet sand, and the whitecap foam
+  ([The sea](sea.md#foam-whitecaps-surf-and-wet-sand)).
+
+In a sensor build these terms use the same gain as the moonlit sky (the Live View's moon flux or the physical
+render's moon gain). Each sits behind a branch on `AURORA_LIGHT` being zero, uniform over the frame, so a night
+without aurora light and the day cost and draw exactly as without these terms; all of it is compiled out of
+SKY_LITE.
 
 ### Other views
 
@@ -490,7 +531,9 @@ at Kp 5 overhead; ~0 on the horizon), fading out between 20 and 100 km of eye al
 The volume, the sheets and the red airglow run at half resolution. The noise bake and the bounding test keep the
 aurora's cost small where there is none in view; the sheets add about 0.5 ms of cloud march in a storm view
 (RTX 3070 Ti, harness); the storm features cost nothing measurable (a Kp 9 view over Coldfoot measures the same
-with them off). The red airglow march (16 fixed steps) would cost about 1 ms at full resolution, which is why it runs at half.
+with them off). The sheets' four pieces on long steps cost nothing: at a storm limb view from 570 km the cloud
+march measures about 0.6 ms less than with one linear piece (10.23 against 10.84 ms, 1920x1009), because the
+crossings' refinement reads the cheap interpolated index instead of a full sample frame. The red airglow march (16 fixed steps) would cost about 1 ms at full resolution, which is why it runs at half.
 
 ## Settings
 
@@ -544,13 +587,13 @@ Potato turn off both.
 
 | File | What |
 |---|---|
-| `shaders/cloud_march.comp` | `auroraMarchCS()`, `auroraMarchSegment()`, `auroraCurtainSample()`, `auroraSheetIndex()`, `auroraSheetLight()`, `auroraArcWeight()`, `auroraStormRed()`, `airglowRedMarchCS()` |
+| `shaders/cloud_march.comp` | `auroraMarchCS()`, `auroraMarchSegment()`, `auroraCurtainSample()`, `auroraSheetIndex()`, `auroraSheetIndexLerp()`, `auroraSheetLight()`, `auroraArcWeight()`, `auroraStormRed()`, `airglowRedMarchCS()` |
 | `shaders/include/darksky.glsl` | `darkSkyArtRatio()`, `darkSkyPollutionMagPhys()`, `darkSkyArtContrast()`, `darkSkySkyMag()`, `darkSkySurfMag()`, `darkSkyVis()` |
 | `tools/make_skyglow_sources.py` | bakes `assets/textures/skyglow_sources.bin` (394k sources) |
 | `shaders/include/aurora_oval.glsl` | the oval's geometry: `auroraOvalGeom()`, `auroraOvalBand()`, `auroraDiscreteShare()` |
-| `src/simulations/SpaceWeather.h/.cpp` | `spaceWeatherAt()`, `spaceWeatherKp()`, `auroraOvalBounds()`, `auroraGpuParams()`, `auroraOvalWeightCpu()`, `auroraSkyLightCpu()`, `geomagStormScale()` |
+| `src/simulations/SpaceWeather.h/.cpp` | `spaceWeatherAt()`, `spaceWeatherKp()`, `auroraOvalBounds()`, `auroraGpuParams()`, `auroraOvalWeightCpu()`, `auroraColumnsCpu()`, `auroraSkyLightCpu()`, `geomagStormScale()` |
 | `shaders/aurora_noise.comp` | the noise bake |
-| `shaders/sat_sky.frag`, `shaders/include/sky_atmos.glsl` | green and sodium airglow, `auroraSampleAt()`, `envAurora()`, the sea reflection; the natural night sky (the `SKY_NIGHT_VEIL` and `SKY_EYE_PHOTO_COLOURS` blocks) |
+| `shaders/sat_sky.frag`, `shaders/include/sky_atmos.glsl` | green and sodium airglow, `auroraSampleAt()`, `envAurora()`, the sea reflection, the aurora's light from above (`AURORA_LIGHT`) on the air, sea and ground; the natural night sky (the `SKY_NIGHT_VEIL` and `SKY_EYE_PHOTO_COLOURS` blocks) |
 | `src/photo/SkySpectrum.cpp` | `photo::skyTermRgb()`: the natural and moonlit skies' colours behind `cloud.nightSkyTint` / `moonSkyTint` / `zenithSkyTint` |
 | `shaders/include/cloud_params.glsl` | the aurora and airglow UBO fields |
 | `src/simulations/SatelliteSim.cpp` | `createAuroraNoisePipeline()`, `updateLightPollutionDome()`, per-frame space weather and aurora UBO/light fields |

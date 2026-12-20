@@ -265,12 +265,12 @@ alongside the weather simulation:
   pre-marked heavy-rain bins whose raining column passes the deep-cloud gate (`clouds_v2.lightning_rain_rate`, default
   6.0 flashes/min per 20 × 20 km). Any bin whose air 500 m above ground is below 2.5 °C (snow or mixed precipitation on
   the radar) is skipped so strikes occur only in rain.
-- **Through-rain visibility and time warp.** Channel pieces below the cloud base—and pieces up to 600 m above the base
-  (`lightning color rain_above_m=`) when everything in the cloud composite in front of the pixel begins before the ray
-  reaches the cloud base—skip the cloud composite's depth when viewed from below the base, stay occluded by terrain, sea
-  and meshes via scene depth, and keep at least 35% of their light (`lightning color rain_floor=`, `BoltColour` `wet.w`)
-  with a soft neutral wet glow. Above 30× time scale, every listed flash stays drawn for 0.3 s of wall time
-  (sim time / scale) fading as \( 0.8\,(1 - (t/0.3)^2) \) from its first return stroke; 1× and 10× are unchanged.
+- **Through rain and cloud.** A channel piece is drawn at what the cloud composite in front of it lets through,
+  rain shafts included: rain and cloud hide it by the composite's transmittance at the piece's distance alone, and
+  terrain, sea and meshes in front hide it outright. Heavy rain (about 4.8 /km) is opaque within about
+  150 m, so a ground stroke's trunk seen through a storm's rain core is hidden; the rain and cloud in front widen the
+  channel's glow and turn it neutral (`BoltColour` `wet`). A stroke is drawn only while its flash is lit, with the
+  flash list's own age and intensity, at every time scale: at 60× and above most strokes fall between frames.
 - **Ground and sea illumination.** While a flash is up, `lightning.frag`'s flash pass lights the ground and sea (albedo
   0.15, local up, without terrain shadowing). A ground stroke's trunk acts as a line light from the cloud base to the
   strike point (0.1 Suns·m² per metre: ~7 lux at 1 km, ~full Moon at 5 km), and an in-cloud flash acts as a point light
@@ -382,7 +382,7 @@ All under `clouds_v2` in settings.json; Settings → Weather → Storm objects a
 `storms` (counts and the nearest towers), `storms list [kind=] [n=]`, `storms go storm=<id> | kind=squall|mcs|super
 [day=1]`, `storms tornado [spout=1] [dist_km=] [alt=]` (the next daylit tornado among the storms alive over the
 next 12 h, time set into it), `storms tornado draw=0|1`, `weather radar` (`radar.tornadoes_on_map`,
-`radar.tornado_marks`), `lightning color rain_floor=`, `lightning color rain_above_m=`, `lightning ground`, and
+`radar.tornado_marks`), `lightning color` (the stroke's colours and through-rain glow), `lightning ground`, and
 `state` → `weather` (counts, `cpu_ms_split`, `cube.env_late`, `tornado_list` with `present`, `placement`, `found`,
 `found_outer`, `found_inner`, `tower_km`, `rc_km`, `line_systems`, `shields`). See [Automation harness](../development/harness.md).
 `tools/weather_tool/` builds and prints the catalog offline.
@@ -398,7 +398,7 @@ next 12 h, time set into it), `storms tornado draw=0|1`, `weather radar` (`radar
 - `src/simulations/SatelliteSimRain.cpp`: `surfaceWindAt()`.
 - `src/simulations/SatelliteSimLightning.cpp`, `shaders/lightning.vert`, `shaders/lightning.frag`,
   `shaders/include/lightning_draw.glsl`, `shaders/cloud_v2_lightning.comp`: lightning zone probes, tornado column
-  probes, through-rain channel visibility and ground illumination.
+  probes, the channel's visibility through the cloud composite and ground illumination.
 - `shaders/cloud_march.comp`: non-smoke plume compositing and two-layer air split.
 - `src/simulations/Wildfire.cpp`: `wx::windAt()`.
 - `tools/weather_tool/main.cpp`: the offline catalog tool.

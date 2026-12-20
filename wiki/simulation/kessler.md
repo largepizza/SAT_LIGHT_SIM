@@ -619,6 +619,24 @@ rest go to fireball trails and rocket plumes):
 - **Orbital bands:** up to 144 Gaussians (`kRingBudget`), with the band at the cut fading by priority.
 - **Orbital dust rings:** up to 256 Gaussians (`kShellBudget`), with the ring at the cut fading by priority.
 
+### The fill on the CPU
+
+Each frame `kesslerFillDust()` scans the events inside its window twice: the young clouds' 9 hours and the bands'
+14.5 hours plus the collision engine's 6-hour step slack. Late in the cascade that window holds tens of thousands
+of events (about 50,000 a day at day 1544), and the event log stores each one compactly, so reading an event means
+rebuilding it. The fill therefore reads a cache of unpacked events (`DustEventCache`, `kesslerDustEvents()`) that
+holds the window's events with their orbits: as time moves on it trims the front and appends the new events, and it
+starts over on a jump, a roll-back or another world (the log's source or `kEventsRev` changing).
+
+Both rankings, the young clouds and the bands, run in chunks of 1024 events (`kDustChunk`) on the storm catalog's
+thread pool. A chunk hands on only its own best candidates (as many as the budget could draw), the chunks are joined
+in the log's order, and only the part of the list the budget can reach is sorted. The result is the same set of
+clouds, bands and pieces a single sorted pass draws.
+
+!!! warning "Invariant"
+    Code that rewrites events in the log in place must increment `kEventsRev`, or the dust fill keeps drawing the
+    cached copies.
+
 ## Re-entries
 
 Everything drag brings down re-enters as a fireball: dead satellites, large pieces, and (as a lighter version)
@@ -685,7 +703,9 @@ With the shipped roster at the physical rate (RTX 3070 Ti, 1600×900, 16 threads
 - **Memory.** Working set is about 3.0 to 4.1 GB at day 170 and about 4.1 GB at day 1100 (event log ~650 MB,
   small-fragment streams ~730 MB, world and mirror pools ~1.0 GB combined, death buckets ~220 MB).
 - **Frame cost.** Drawing is cheap: with a full pool the orbit pass costs about 2.2 ms, dust rings add under
-  0.7 ms GPU and 0.4 ms CPU at worst cascade views, and collision dust streams add ~0.4 ms GPU. The shard pass
+  0.7 ms GPU and 0.4 ms CPU at worst cascade views, and collision dust streams add ~0.4 ms GPU. At day 1544 the
+  dust fill (`kesslerFillDust`, meteors included) takes about 3.2 ms of CPU standing still and 4.4 ms while boosting
+  in orbit (1920×1009). The shard pass
   draws nothing unless a young collision is within 150 km. The CPU bucket
   `kessler` (Performance tab, harness `perf`) holds the main thread's share.
 
@@ -772,7 +792,7 @@ collide <a> <b> | select [k=] | select dead | reentry` (see [Harness](../develop
 | File | Function / symbol |
 |---|---|
 | `src/simulations/Kessler.h/.cpp` | `kessler::World` (`apply()`, `applyBatch()`, `simulate()`, `rollback()`, `checkpoint()`, `capJournal()`, `saveState()`), `EventLog`, `Event` (`pos`, `vel`, `sampleDt`), `breakupCollision()`, `breakupExplosion()`, `planFragments()`, `planSmall()`, `engineSample()`, `DebrisGrid`, `decayTime()`, `ballisticEntryDelay()`, `stormSeedEvents()`, `deadTumble()`, `formationDriftTurns()`, `packEngineEvents()`, `EngineEventReader` |
-| `src/simulations/SatelliteSimKessler.cpp` | `KesslerWorker`, `kesslerRestart()`, `kesslerSync()`, `kesslerPreallocTick()`, `kesslerBreakupInPlace()`, `explodeSatellite()`, `rosterFateAt()`, `kesslerFillCollisions()`, `kesslerCollPair()` (`KCollVis::vrelEci`), `kesslerRosterHold()`, `kesslerShowGen()`, `kesslerShowUnborn()`, `kesslerFillDust()`, `kesslerDustRings()`, `kesslerFillFireballs()`, `fbFrag()`, `kesslerGoToNextReentry()`, snapshots and cache, `buildKesslerSettingsSection()`, `buildKesslerGraphicsSection()`, `kCacheVersion`, `kFuryMirrorLossP` |
+| `src/simulations/SatelliteSimKessler.cpp` | `KesslerWorker`, `kesslerRestart()`, `kesslerSync()`, `kesslerPreallocTick()`, `kesslerBreakupInPlace()`, `explodeSatellite()`, `rosterFateAt()`, `kesslerFillCollisions()`, `kesslerCollPair()` (`KCollVis::vrelEci`), `kesslerRosterHold()`, `kesslerShowGen()`, `kesslerShowUnborn()`, `kesslerFillDust()`, `kesslerDustEvents()` (the unpacked-event cache), `kesslerDustRings()`, `kesslerFillFireballs()`, `fbFrag()`, `kesslerGoToNextReentry()`, snapshots and cache, `buildKesslerSettingsSection()`, `buildKesslerGraphicsSection()`, `kCacheVersion`, `kFuryMirrorLossP` |
 | `src/simulations/SatelliteSimKesslerTracker.cpp` | the Missions window's Kessler tab: `buildKesslerTrackerTab()`, the globe raster, `kesslerWatchEvent()`, `kesslerWatchPieceTick()` |
 | `src/simulations/SatelliteSimEventWindows.cpp` | `kEventWinDefs` (`suns_fury`, `first_collision`, `destroyed_10`, `destroyed_50`), `explodeWarnNeeded()` |
 | `src/simulations/SatelliteSim.h/.cpp` | `SatOrbitTable`, `swapSatRosterDescriptors()`, the frontier hold in `recordCompute()`, `refreshDeadLabels()` |

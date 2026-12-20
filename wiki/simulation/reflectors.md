@@ -255,7 +255,10 @@ past the limb to ~mag \( +0.4 \) to \( +2.1 \) sunlit spacecraft outside the bea
   default `0.40`) in the bottom-right View popup.
 - **Beam-glow dome (`beamGlowDome`):** per-beam tropospheric skyglow accumulates in 16 azimuth sectors and
   feeds into the shared star/satellite sky gate and atmospheric visibility; see
-  [Visibility](visibility.md#beams).
+  [Visibility](visibility.md#beams). Nothing draws the dome itself, so while the beam light volume (below)
+  holds a site, the sky brightness that gates the Milky Way, the zodiacal light and the faint stars takes
+  only the dome's isotropic glow near a lit site, not its directional sectors
+  ([Atmosphere and sky](../rendering/atmosphere-and-sky.md#milky-way)).
 
 The same irradiance lights what is in the beam's air: cloud, rain and snow shafts (with the bow opposite the
 satellites in rain and ice optics around them in snow), and the rain and snow particles around an observer
@@ -297,9 +300,22 @@ At the night exposure (×20), 84 mirrors land at 0.76 of the level noon reaches.
 instead of a power law (a saturating term added to \( E \)) puts a handful of mirrors above noon and stops
 growing past about 17 mirrors, so a busy site and a very busy one look the same.
 
+**Below one full Moon the mapping rolls off to 0.** A pure power law's display-to-physical ratio grows
+without bound as the light goes to zero, so a faint or dying beam would be boosted tens of thousands of times
+and a fading ghost would glow at half moonlight. The shader's form carries a knee at the full Moon's
+irradiance, `kBvEyeKnee` \( = 2.5 \times 10^{-6} \) Suns:
+
+\[
+D(E) = E + 0.3269\,E\,(E + 2.5 \times 10^{-6})^{-0.75}
+\]
+
+Above a few full Moons this is the power law (at 1 to 84 mirrors within 0.1 to 3.2 percent of it, the table
+above); below the knee it is linear in \( E \), so it reaches 0 with the light, with a finite ratio (at most
+about 5 200 times the physical light, the full Moon's boost). It is monotonic at every count.
+
 The mapping is applied **once per site**, as a factor on the site's summed, unshadowed irradiance:
-`bvSiteScale(E_site)` \( = (1 + 0.3269\,E_\text{site}^{-0.75}) / 280 \), the ratio of display to physical
-light for that site. Every cell, cloud sample, ground point and shaft of the site is multiplied by the same
+`bvSiteScale(E_site)` \( = (1 + 0.3269\,(E_\text{site} + 2.5 \times 10^{-6})^{-0.75}) / 280 \), the ratio of
+display to physical light for that site. Every cell, cloud sample, ground point and shaft of the site is multiplied by the same
 factor, so cloud shadows \( \exp(-\tau) \) and the spot's `bvDisk` edge stay linear. The CPU's
 `bvSiteScaleCpu()` is the same expression, used for the ground spots of sites without a box and for the
 beam light on rain at the eye.
@@ -327,7 +343,9 @@ screen-space shaft volume:
 - **Four site boxes:** up to 4 active sites receive a ±200 km box (−2.5 to 15.5 km altitude, 281 m
   levels) with `asinh`-warped horizontal columns (0.58 km wide at the site to ~10 km at the walls). Which
   sites hold a box, and how a box changes hands, is [below](#which-sites-get-a-box). A site without a box
-  keeps its ground spot and its upper-air shaft, and has no light in the air below 15.5 km.
+  keeps its ground spot and its upper-air shaft, and has no light in the air below 15.5 km. That shaft is drawn
+  from the site's beams merged into tracked cluster lights, from 15.5 km up, feathered in over 15.5 to 21.5 km
+  (`smoothstep`) so it has no hard floating bottom edge.
 - **Per-beam cloud and terrain shadows:** every converged beam on a boxed site casts 20×20 shadow rays
   along its own direction through the box's density bake (terrain mountains shadow low beams against the
   elevation map). Clouds read the volume once per sample (using the delta-Eddington `cv2DiffuseField`
@@ -340,6 +358,10 @@ screen-space shaft volume:
   alpha for power-law reconstruction (`bvShaftAt()`), stepping up to 16 times per slice inside boxes and
   continuing seamlessly across 15.5–60 km upper-air columns (narrowing as \( 1/f_\text{cone}^2 \)). It
   outputs true 3D site distance `tShaft` so `cloud_v2_resolve.comp` reprojects distant columns smoothly.
+  A boxed site's upper-air columns are tested in the site's own box frame, after a conservative 900 km bounding
+  sphere round the site culls the view rays that cannot meet any of them; a tile whose ray meets no box and no
+  column is cleared at once. In the bake, a block with no beam near it writes zeros and returns, and a shadow
+  ray stops reading the cloud and terrain once its optical depth passes 16.
 - **Ground, sea, and per-beam march:** boxed sites light terrain albedo/slope normals and ocean Beckmann
   wave glitter directly from the volume. Alongside the volume, `beam_self_march.comp` marches each beam's
   actual reflected ray through `cv2Field` (up to 96 steps of ~200 m) to record per-beam transmittance
@@ -378,6 +400,12 @@ on cloud and on the ground follow together. The ground does not go dark: the fad
 (below) take over the ground's share as the box gives it up. If the claim lapses mid-fade, the holder
 fades back in. The site's display factor is computed from its whole sum throughout, so a site is equally
 bright with and without a box.
+
+While a site holds a box the shaft pass masks its cluster lights (`bvSiteAt()`): the box draws that light.
+When the box closes (its holder has no lit beam left, or its fade reaches zero) and on a jump of the eye,
+the site's leftover clusters are retired at once, together with any copy already sent to the cloud-light
+list. Otherwise clusters that no beam feeds any more, still decaying, would unmask all together as the box
+closes, as detached puffs of light floating at 15.5 km.
 
 A jump of the eye (more than 20 km in one frame: a bookmark, an issue report's view, the first frame) is a
 cut: fades end at once on that frame and the 8 after it, since the beam list is a readback two frames old.

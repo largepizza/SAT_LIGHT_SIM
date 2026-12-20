@@ -277,7 +277,8 @@ Sun's whole disc, so where they cover a small share of the pixel the light arriv
 ### Foam, whitecaps, surf and wet sand
 
 All four are **diffusers**: lit by the Sun on the facet, the terrain's sky irradiance and the Moon, never by
-the mirrored sky (whitewater showing a reflected image reads as liquid metal).
+the mirrored sky (whitewater showing a reflected image reads as liquid metal). Under an aurora the light from
+above lights them and the water's body too ([Aurora and airglow](aurora-airglow.md#light-on-clouds-sea-and-ground)).
 
 - **Whitecaps** grow over sea state 1.05-2.3. Near, crest foam where the crest value passes 0.6-0.76 (the top
   few percent), broken by noise; far, the mean foam fraction (up to 12% x "Whitecaps", after Monahan) as albedo.
