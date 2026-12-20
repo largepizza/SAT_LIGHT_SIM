@@ -4417,6 +4417,13 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
     (congestus across, 7 km); rep half-ranges <= 0.16 ms. The cost is the taller towers' extra volume, not the code.
 - **The blue-noise tile drawn over half-shadowed cloud, and shadows only near the eye (2026-10-12, user issues
   20261012_202341 / _195811; Sun 0.1-0.9 deg, light footprint 0, accumulation 0, history weight 0.02):**
+    - **Clear sky returns to exactly clear (2026-12-19, issue_20261219_194209 "Odd temporal artifact on the sun grazing
+      horizon").** A turn or a zoom has no parallax, so its history is taken unclamped (`uK`), and each resample of a
+      clear pixel stores its transmittance a half-float step (0.0005) short of 1; the still weight moves it back by less
+      than a step, so it stayed. Nothing shows it except the aureole within ~1 deg of the Sun (sat_sky.frag, ~1600 x the
+      optical depth): old frames' footprints stood there as bright, grained boxes for as long as the view was held. Where
+      every new sample round a pixel is clear (`mn.a` > 0.9995) the history gains at least 0.001 a frame
+      (cloud_v2_resolve.comp, after the blend). Any other use of -log(T) near T = 1 needs the same care.
   - **The resolve's still-view clamp box is 7x7 new samples** (`cloud_v2_resolve.comp`, `stillW`, motionPx < 0.05-0.5),
     not 3x3. All-or-nothing samples (a point sample lit or self-shadowed under a grazing Sun): a frame whose nine
     samples agree has a zero-width box and the history's mean was clamped to that value; which frames agree is a

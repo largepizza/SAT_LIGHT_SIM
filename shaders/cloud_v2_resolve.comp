@@ -819,6 +819,13 @@ void main()
             if (lF > lCap) fresh.rgb *= lCap / lF;
         }
         outC = mix(hc, fresh, w);
+        // Clear sky returns to exactly clear (2026-12-19, issue_20261219_194209). A turn or a zoom has no parallax, so its
+        // history is not clamped (uK), and each resample stores 1.0 a half-float step (0.0005) short; the still weight
+        // moves it back by less than a step, so it never returned. A transmittance 0.5-2 % short of 1 is nothing to see
+        // except within ~1 deg of the Sun, where the aureole (sat_sky.frag) is ~1600 x its optical depth: every old
+        // frame's footprint stayed as a bright, grained box. Where all the new samples round it are clear, it gains at
+        // least two steps a frame.
+        if (mn.a > 0.9995 && outC.a > 0.9) outC.a = min(outC.a + 0.001, 1.0);
     } else {
         outC = isNew ? mix(nc, blur, 0.8) : (tentQ ? blur : spatial);
     }
