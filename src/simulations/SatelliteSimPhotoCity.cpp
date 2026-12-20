@@ -72,7 +72,7 @@ struct SatelliteSim::PhotoState::City
 
     // Its account (`sensor state` -> city)
     std::string status = "off";
-    uint32_t records = 0, overflow = 0, hidden = 0, dimmed = 0;
+    uint32_t records = 0, overflow = 0, hidden = 0, dimmed = 0, clouded = 0;
     double pixAng = 0.0, startM = 0.0, altShare = 0.0, night = 0.0, ePerS[3] = {0, 0, 0}, brightestV = 99.0, nearestM = 0.0;
     uint64_t instances = 0;
     int levels = 0;
@@ -170,7 +170,7 @@ void SatelliteSim::PhotoState::cityBegin(SatelliteSim &sim)
     City &C = *city;
     C.backlog.clear();
     C.lights.clear();
-    C.records = C.overflow = C.hidden = C.dimmed = 0;
+    C.records = C.overflow = C.hidden = C.dimmed = C.clouded = 0;
     C.instances = 0;
     C.levels = 0;
     C.ePerS[0] = C.ePerS[1] = C.ePerS[2] = 0.0;
@@ -365,13 +365,21 @@ struct SatelliteSim::PhotoState::CitySource final : SourceProvider
             const double range = (double)r.dirRange.w;
             if (!(range > 0.0) || !(r.light.x > 0.0f)) continue;
             const glm::dvec3 enu = glm::normalize(glm::dvec3(r.dirRange.x, r.dirRange.y, r.dirRange.z));
-            const double vis = P.sceneGroundVisible(enu, range);
+            double cloudT = 1.0;
+            double vis = P.sceneGroundVisible(enu, range, &cloudT);
             if (vis <= 0.0)
             {
                 ++C.hidden;
                 continue;
             }
             if (vis < 1.0) ++C.dimmed;
+            // The cloud and fog in front of it, as the ground beside it (the points poked through thick cloud).
+            if (cloudT < 0.02)
+            {
+                ++C.clouded;
+                continue;
+            }
+            vis *= cloudT;
             const double flux = (double)r.light.x * kCityU / (range * range) * std::exp(-(double)r.light.y / kAirScaleM) * gain * vis;
             if (!(flux > 0.0)) continue;
             const double m = SatelliteSim::kPhotoSceneUnitMag - 2.5 * std::log10(flux * kArcsecPerRadP * kArcsecPerRadP);
@@ -423,6 +431,7 @@ nlohmann::json SatelliteSim::PhotoState::cityJson() const
     j["lights"] = C.lights.size();
     j["behind_terrain"] = C.hidden;
     j["partly_hidden"] = C.dimmed;
+    j["behind_cloud"] = C.clouded; // (the clouds let under 2 % of it through)
     j["levels"] = C.levels;
     j["render_rad_per_px"] = C.pixAng;
     j["start_range_m"] = C.startM;

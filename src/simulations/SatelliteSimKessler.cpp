@@ -3339,6 +3339,69 @@ void SatelliteSim::sym3Principal(const glm::dmat3 &M, double lam[3], glm::dvec3 
 // Brightness: a physical estimate (dustShare of the broken-up mass as ~100 um grains, 5.6 m^2/kg, plus the small
 // fragments' area, albedo 0.25) x "Dust cloud brightness". Physically a cloud fades below the dark sky within
 // minutes (it expands at hundreds of m/s); the default gain keeps it visible for an hour or so.
+// The dust fill's events, unpacked (DustEventCache): from index i0 up to the first event past tMax (where the fill's own
+// scans stop). Time moving on trims the front and appends; a jump, a roll-back or another world starts over.
+void SatelliteSim::kesslerDustEvents(size_t i0, double tMax)
+{
+    FPROF_SCOPE("kesslerDustEvents");
+    DustEventCache &C = kDustEv;
+    if (C.src != (const void *)kEvents.src || C.rev != kEventsRev || i0 < C.first || i0 > C.first + C.ev.size() ||
+        C.first + C.ev.size() > kEvents.size())
+    {
+        C.src = (const void *)kEvents.src;
+        C.rev = kEventsRev;
+        C.first = i0;
+        C.ev.clear();
+        C.te.clear();
+        ++C.rebuilds;
+    }
+    // (the front is trimmed in bulk: a vector's erase moves everything behind it)
+    if (i0 - C.first > std::max<size_t>(C.ev.size() / 4, 4096))
+    {
+        C.ev.erase(C.ev.begin(), C.ev.begin() + (ptrdiff_t)(i0 - C.first));
+        C.te.erase(C.te.begin(), C.te.begin() + (ptrdiff_t)(i0 - C.first));
+        C.first = i0;
+    }
+    const size_t k0 = C.first + C.ev.size();
+    size_t k1 = k0;
+    if (C.te.empty() || C.te.back() <= tMax) // (the last one held may be past it after time ran back)
+        for (; k1 < kEvents.size(); ++k1)
+        {
+            const double te = kEvents.tOf(k1);
+            if (te > tMax)
+                break;
+            C.te.push_back(te);
+        }
+    if (k1 == k0)
+        return;
+    C.ev.resize(k1 - C.first);
+    C.unpacked += k1 - k0;
+    DustEvent *const out = C.ev.data() + (k0 - C.first);
+    kesslerDustChunks(k1 - k0, [&](size_t, size_t a, size_t b) {
+        for (size_t q = a; q < b; ++q)
+        {
+            DustEvent &d = out[q];
+            d.e = kEvents[k0 + q];
+            const kessler::State s0{{d.e.pos[0], d.e.pos[1], d.e.pos[2]}, {d.e.vel[0], d.e.vel[1], d.e.vel[2]}};
+            d.rm = glm::length(s0.r);
+            d.el = d.rm < 1.0 ? kessler::Elems{} : kessler::elemsFromState(s0);
+        }
+    });
+}
+
+size_t SatelliteSim::kesslerDustChunks(size_t n, const std::function<void(size_t, size_t, size_t)> &fn)
+{
+    FPROF_SCOPE("dust.scan");
+    const size_t nc = (n + kDustChunk - 1) / kDustChunk;
+    auto one = [&](size_t c) { fn(c, c * kDustChunk, std::min(n, (c + 1) * kDustChunk)); };
+    if (stormCatalog && nc > 2)
+        stormCatalog->parallelFor(nc, one);
+    else
+        for (size_t c = 0; c < nc; ++c)
+            one(c);
+    return nc;
+}
+
 void SatelliteSim::kesslerFillDust(float pixelAngle)
 {
     FPROF_SCOPE("kesslerFillDust");
@@ -3443,7 +3506,20 @@ void SatelliteSim::kesslerFillDust(float pixelAngle)
         return;
     // Events are in time order to within one engine step (6 h): start the scan that far before the window.
     const double tFrom = t - kLife - 6.0 * 3600.0;
-    size_t i0 = kEvents.lowerBound(tFrom, [](const kessler::Event &e, double x) { return e.t < x; });
+    const auto evBefore = [](const kessler::Event &e, double x) { return e.t < x; };
+    const size_t i0 = kEvents.lowerBound(tFrom, evBefore);
+    // ... and the bands' window (the dispersed dust, at the end), which starts earlier: both scans read the same
+    // unpacked events, in chunks on the catalog's pool, gathered in the log's order (the same lists a serial scan makes).
+    constexpr double kRingAgeMin = 0.5 * 3600.0; // younger: the tube's cloud
+    // older: handed to the rings (kesslerDustRings) by the event's HOUR (its centre's age through 11 -> 14 h), the
+    // band fading by exactly the share the ring takes, so the light is the same through the hand-over
+    const bool toRings = kesslerDustRingsOn; // (off: the bands of 2026-10-31 alone, faded out by 4 h)
+    const double kRingAgeMax = toRings ? kShellT1 + 1800.0 : 4.0 * 3600.0;
+    const size_t i0R = kEvents.lowerBound(t - kRingAgeMax - 6.0 * 3600.0, evBefore);
+    const size_t iLo = std::min(i0, i0R);
+    kesslerDustEvents(iLo, t + 6.0 * 3600.0);
+    const DustEvent *const evs = kDustEv.ev.data();
+    const size_t evBase = kDustEv.first, evEnd = kDustEv.first + kDustEv.ev.size();
     struct Cand
     {
         double pri;
@@ -3454,26 +3530,21 @@ void SatelliteSim::kesslerFillDust(float pixelAngle)
     };
     std::vector<Cand> cands;
     const glm::dvec3 eye = glm::dvec3(obsECI);
-    for (size_t k = i0; k < kEvents.size(); ++k)
-    {
-        const kessler::Event &e = kEvents[k];
-        // Stop past the window (+ the step's slack). The scan ran to the END of the log every frame: with the worker
-        // 100+ days ahead, millions of future events a frame, 15-25 ms (issue 20261016_154921's "other").
-        if (e.t > t + 6.0 * 3600.0)
-            break;
+    auto candOf = [&](size_t k, std::vector<Cand> &into) {
+        const DustEvent &de = evs[k - evBase];
+        const kessler::Event &e = de.e;
         const double age = t - e.t;
         if (age < 0.0 || age > kLife || (e.dustKg <= 0.5f && e.nSmall < 50.0f))
-            continue;
+            return;
         // Fades out over the last 40% of its life (it vanished at 3 h, still bright at a high gain).
         const double ageK = 1.0 - glm::smoothstep(0.6 * kLife, kLife, age);
         const double ampLin = 0.25 * (5.6 * (double)e.dustKg + 0.02 * (double)e.nSmall) * (double)kesslerDustGain;
         const double amp = ampLin / std::sqrt(1.0 + ampLin / kAmpKnee) * ageK;
-        kessler::State s0{{e.pos[0], e.pos[1], e.pos[2]}, {e.vel[0], e.vel[1], e.vel[2]}};
-        if (glm::length(s0.r) < 1.0)
-            continue;
-        kessler::Elems el = kessler::elemsFromState(s0);
+        if (de.rm < 1.0)
+            return;
+        kessler::Elems el = de.el;
         if (el.a <= 0.0 || el.e >= 0.99)
-            continue;
+            return;
         el.M += std::sqrt(kessler::kGM / (el.a * el.a * el.a)) * age;
         const kessler::State sc = kessler::stateFromElems(el);
         // Ranked by its SURFACE BRIGHTNESS (2026-10-20, issue 20261020_221525 "Dust doesn't seem to appear anymore").
@@ -3495,10 +3566,28 @@ void SatelliteSim::kesslerFillDust(float pixelAngle)
         constexpr double kCloudMinAng = 0.02; // rad
         const double areaEff = syC * wHalf + (rNear * kCloudMinAng) * (rNear * kCloudMinAng) + 1.0e6;
         const double pri = amp / areaEff * (1.0 + 1e-6 * kessler::hash01(e.seed, k, 97));
-        cands.push_back({pri, k, sc.r, sc.v, amp, age, rNear});
-    }
+        into.push_back({pri, k, sc.r, sc.v, amp, age, rNear});
+    };
+    // (the cached window ends at the first event past t + 6 h, the step's slack: the scan ran to the END of the log once,
+    // with the worker 100+ days ahead millions of future events a frame, 15-25 ms, issue 20261016_154921's "other")
+    const size_t nCandEv = evEnd > i0 ? evEnd - i0 : 0;
+    // A chunk hands on only what could still be drawn: its own best `keep` (none of the rest can be among the best of all).
+    auto keepBest = [](auto &v, size_t keep) {
+        using V = std::decay_t<decltype(v[0])>;
+        if (v.size() <= keep)
+            return;
+        std::nth_element(v.begin(), v.begin() + (ptrdiff_t)keep, v.end(), [](const V &a, const V &b) { return a.pri > b.pri; });
+        v.resize(keep);
+    };
+    std::vector<std::vector<Cand>> candParts(nCandEv / kDustChunk + 1);
+    const size_t nCandParts = kesslerDustChunks(nCandEv, [&](size_t c, size_t a, size_t b) {
+        for (size_t q = a; q < b; ++q)
+            candOf(i0 + q, candParts[c]);
+        keepBest(candParts[c], kDustMax);
+    });
+    for (size_t c = 0; c < nCandParts; ++c)
+        cands.insert(cands.end(), candParts[c].begin(), candParts[c].end());
     // (no early return on an empty tube list: the bands below are drawn for older dust that has no tube left)
-    std::sort(cands.begin(), cands.end(), [](const Cand &a, const Cand &b) { return a.pri > b.pri; });
     const glm::dvec3 ex(eci2enuX), ey(eci2enuY), ez(eci2enuZ);
     auto toEnu = [&](const glm::dvec3 &v) { return glm::dvec3(glm::dot(v, ex), glm::dot(v, ey), glm::dot(v, ez)); };
     const glm::dvec3 sunDU = glm::normalize(glm::dvec3(sunDirECI));
@@ -3506,6 +3595,14 @@ void SatelliteSim::kesslerFillDust(float pixelAngle)
     // surface brightness, so it would never keep a faint band over a fresh blob.
     constexpr uint32_t kRingBudget = 144;
     const uint32_t dustMax = kDustMax - kRingBudget - kShellBudget; // (and the rings' share: kesslerDustRings)
+    {
+        FPROF_SCOPE("dust.sort");
+        // Only the clouds the budget can reach are put in order (each takes at least one piece).
+        const size_t keep = std::min<size_t>(cands.size(), dustMax + 2);
+        std::partial_sort(cands.begin(), cands.begin() + (ptrdiff_t)keep, cands.end(),
+                          [](const Cand &a, const Cand &b) { return a.pri > b.pri; });
+        cands.resize(keep);
+    }
     // The cloud as a TUBE along its orbit (2026-10-20, issue 20261019_231126: a station's cloud was drawn as up to 12
     // straight Gaussians ~2000 km long, "beams" crossing the sky, and the count of them stepped with age (a ceil() of
     // the cloud's length), so its width jumped, and a hash per piece index reshuffled its lumps: "it stretches oddly
@@ -3647,6 +3744,7 @@ void SatelliteSim::kesslerFillDust(float pixelAngle)
     };
     // The budget: every cloud (by priority) gets at least its nMin pieces; what is left is shared out in proportion to
     // what each wants beyond that. Clouds past the budget fade by priority (no popping as the view moves).
+    fprof::Scope drawScope("dust.tubeDraw");
     std::vector<Plan> plans(cands.size());
     size_t nFit = 0;
     double extra = 0.0, minSum = 0.0;
@@ -3987,6 +4085,7 @@ void SatelliteSim::kesslerFillDust(float pixelAngle)
         }
     }
 
+    drawScope.end();
     // ── The dust BANDS (2026-10-31, issue_20261030_175418 "Dust Clouds from kessler") ─────────────────
     // A breakup's dust keeps spreading along its parent's orbit: the along-track sigma is sv x the Clohessy-Wiltshire
     // term |4 sin(nt)/n - 3t| (2 900 km after half an hour for a 500 m/s kick, a whole orbit by ~2 h). The tube above
@@ -4001,11 +4100,6 @@ void SatelliteSim::kesslerFillDust(float pixelAngle)
     // the same reason "Dust cloud brightness" exists. The young cloud and its blobs, the fireballs and the point
     // debris (kFireBuf) are untouched. Its own budget (kRingBudget) so a faint band is drawn beside the fresh blobs.
     {
-        constexpr double kRingAgeMin = 0.5 * 3600.0;  // younger: the tube's cloud above
-        // older: handed to the rings (kesslerDustRings) by the event's HOUR (its centre's age through 11 -> 14 h), the
-        // band fading by exactly the share the ring takes, so the light is the same through the hand-over
-        const bool toRings = kesslerDustRingsOn; // (off: the bands of 2026-10-31 alone, faded out by 4 h)
-        const double kRingAgeMax = toRings ? kShellT1 + 1800.0 : 4.0 * 3600.0;
         constexpr double kRingFadeIn = 900.0;         // s, a band fades in over this after kRingAgeMin (no pop)
         constexpr double kClump = 400.0e3;            // a clump's along-track sigma (m)
         constexpr double kClumpStep = 1.5;            // clump spacing in clump sigmas (the band is continuous)
@@ -4022,25 +4116,15 @@ void SatelliteSim::kesslerFillDust(float pixelAngle)
         // The window's bands, ranked from what the event itself carries (its radius, so the mean motion; the dust mass;
         // its kick): the whole window - hundreds of breakups a minute by day 60 - is ranked at ~50 flops an event, and
         // only the few that can be drawn get the orbit propagated below.
-        const size_t i0R = kEvents.lowerBound(t - kRingAgeMax - 6.0 * 3600.0,
-                                              [](const kessler::Event &e, double x) { return e.t < x; });
-        for (size_t k = i0R; k < kEvents.size(); ++k)
-        {
-            // the time first (exact and cheap: no rebuild of the event), so the window's 6-h slack and the events the
-            // rings have taken whole are skipped without reading them
-            const double tk = kEvents.tOf(k);
-            if (tk > t - kRingAgeMin)
-                break;
-            if (t - tk > kRingAgeMax || (toRings && shellRamp(t, tk) >= 1.0))
-                continue;
-            const kessler::Event &e = kEvents[k];
+        auto bandOf = [&](size_t k, std::vector<Band> &into) {
+            const DustEvent &de = evs[k - evBase];
+            const kessler::Event &e = de.e;
             const double age = t - e.t;
-            if (age > kRingAgeMax)
-                continue;
-            kessler::State s0{{e.pos[0], e.pos[1], e.pos[2]}, {e.vel[0], e.vel[1], e.vel[2]}};
-            const double rm = glm::length(s0.r);
+            if (age > kRingAgeMax || (toRings && shellRamp(t, e.t) >= 1.0))
+                return;
+            const double rm = de.rm;
             if (rm < 1.0)
-                continue;
+                return;
             const double nb = std::sqrt(kessler::kGM / (rm * rm * rm));
             const double sv = std::clamp((double)e.dvSmall, 80.0, 500.0);
             const double nt = nb * age, ct = std::cos(nt), st = std::sin(nt);
@@ -4057,16 +4141,32 @@ void SatelliteSim::kesslerFillDust(float pixelAngle)
                                          : 1.0 - glm::smoothstep(0.75 * kRingAgeMax, kRingAgeMax, age));
             const double mass = 5.6 * (double)e.dustKg + 0.02 * (double)e.nSmall;
             if (mass < 1.0 || ageK <= 0.0)
-                continue;
+                return;
             const double ampLin = 0.25 * mass * (double)kesslerDustGain;
             const double amp = ampLin / std::sqrt(1.0 + ampLin / kAmpKnee) * ageK;
             // The rank: the band's surface brightness (light over its arc x width), a hash breaking exact ties.
             const double pri = amp / (2.0 * half * wR + 1.0e6) * (1.0 + 1e-6 * kessler::hash01(e.seed, k, 53));
-            bands.push_back({pri, age, amp, half, wR, wW, k});
-        }
+            into.push_back({pri, age, amp, half, wR, wW, k});
+        };
+        // (the scan ends at the first event younger than the bands, as the log is in time order to within a step)
+        size_t i1R = i0R;
+        while (i1R < evEnd && kDustEv.te[i1R - evBase] <= t - kRingAgeMin)
+            ++i1R;
+        std::vector<std::vector<Band>> bandParts((i1R - i0R) / kDustChunk + 1);
+        const size_t nBandParts = kesslerDustChunks(i1R - i0R, [&](size_t c, size_t a, size_t b) {
+            for (size_t q = a; q < b; ++q)
+                bandOf(i0R + q, bandParts[c]);
+            keepBest(bandParts[c], kRingBudget / 2 + 2); // (a band takes at least two of the budget's clumps)
+        });
+        for (size_t c = 0; c < nBandParts; ++c)
+            bands.insert(bands.end(), bandParts[c].begin(), bandParts[c].end());
         if (!bands.empty() && n < kDustMax)
         {
-            std::sort(bands.begin(), bands.end(), [](const Band &a, const Band &b) { return a.pri > b.pri; });
+            // (a band takes at least two of the budget's clumps: no later one can be drawn)
+            const size_t keep = std::min<size_t>(bands.size(), kRingBudget / 2 + 2);
+            std::partial_sort(bands.begin(), bands.begin() + (ptrdiff_t)keep, bands.end(),
+                              [](const Band &a, const Band &b) { return a.pri > b.pri; });
+            bands.resize(keep);
             // Pieces per band (from its arc), and the budget: the best bands take the ring share, the ones near the
             // cut fade by priority (as the tube's clouds do) so a view change does not pop them.
             auto piecesOf = [&](const Band &b) {
@@ -4157,7 +4257,10 @@ void SatelliteSim::kesslerFillDust(float pixelAngle)
     }
     // The rings: every breakup's dust from ~12 h to 30 days old, merged by plane (kesslerDustRings).
     if (kesslerDustRingsOn)
+    {
+        FPROF_SCOPE("dust.rings");
         kesslerDustRings(out, n, kDustMax, t, toSky, pixelAngle);
+    }
 }
 
 

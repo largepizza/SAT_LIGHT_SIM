@@ -2536,8 +2536,15 @@ command `sensorscene` (`hdoc.py sensorscene`).
 - **Isotropic lamps.** A light keeps its intensity seen from the side (the eye's sprites, 1/r^2 with no cosine); the
   render's glitter is a Lambertian surface (its radiance is the map's, so its light falls with the view's cosine).
   Seen from above the two carry the same light; toward the horizon the points carry more, which is what a lamp
-  does. Not modelled: cloud and fog in front of a light (the render's alpha holds the surface's distance, not the
-  cloud in front), lamp shielding, twinkle.
+  does. Not modelled: lamp shielding, twinkle.
+- **Cloud and fog in front (2026-12-19, issue_20261219_193137: lights shone through thick cloud).** Each light is
+  multiplied by the cloud composite's transmittance, the mean of the 3 x 3 render pixels round it
+  (`sceneGroundVisible`'s `cloudT`); under 2 % it is not drawn (`sensor state` -> `city.behind_cloud`). A surface pixel's
+  alpha is its distance, so the transmittance rides in that float's 6 lowest mantissa bits (0..63; 8e-6 of the distance,
+  8 m at 1000 km): every other reader takes the alpha as the distance, unchanged. It holds only because the target is
+  float32 and the pixel is read exactly: never filter or average this alpha.
+  The report's view (a broken deck under a 4.4 km eye by Fuji, 14 mm, 1.3 s): of 18,283 lights past the terrain 2,322
+  are behind cloud and the drawn lights' total falls from 4.40e10 to 3.41e10 e-/s in band 0; gaps keep theirs.
 - Only with the scene in the exposure (`scene=1`, `bg=1`, `sky=model`), at night, with "City street lights" on,
   not under Potato. `sensor set city=0` is the A/B (the render then keeps the eye's share). `sensor state` -> `city`:
   `status`, `records`, `overflow`, `lights`, `behind_terrain`, `partly_hidden`, `levels`, `render_rad_per_px`,

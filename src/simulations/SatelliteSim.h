@@ -1022,7 +1022,7 @@ struct GpuBoltFlash   // 160 B, == BoltFlash in lightning_draw.glsl
     glm::vec4 t2;     // xyz the second tangent, w the tree's longest arc (m)
     glm::vec4 m;      // x revealed arc (m), y the branches' share now, z 1 during the stepped leader, w spare
     glm::vec4 e[4];   // the cloud-glow emitters: xyz (ENU about the eye), w weight
-    glm::vec4 b;      // x the cloud's base (m, local z from the origin: the through-rain gate), yzw spare
+    glm::vec4 b;      // x the cloud's base (m, local z from the origin), yzw the ground light's source
 };
 static_assert(sizeof(GpuBoltFlash) == 160, "GpuBoltFlash layout");
 
@@ -3917,6 +3917,28 @@ private:
         uint64_t rebuilds = 0;
     } kDustRings;
     uint32_t kEventsRev = 0; // bumped whenever kEvents is cleared or rolled back (the ring cache rebuilds)
+    // The events the dust fill ranks every frame (kesslerDustEvents, 2026-12-19, issue_20261219_185732), unpacked once:
+    // events [first, first + ev.size()) of kEvents, extended and trimmed as sim time moves. Reading the log rebuilds an
+    // event from its compact core each time; a late cascade has ~40,000 in the window.
+    struct DustEvent
+    {
+        kessler::Event e;
+        kessler::Elems el;   // its orbit at the breakup (a = 0: none)
+        double rm = 0.0;     // |pos| (m)
+    };
+    struct DustEventCache
+    {
+        const void *src = nullptr;
+        uint32_t rev = UINT32_MAX;
+        size_t first = 0;
+        std::vector<DustEvent> ev;
+        std::vector<double> te;              // their times alone (a scan over them stays in the cache)
+        uint64_t rebuilds = 0, unpacked = 0; // since the app started
+    } kDustEv;
+    void kesslerDustEvents(size_t i0, double tMax);
+    // fn(c, k0, k1) over [0, n) in chunks, on the storm catalog's pool; returns the chunk count.
+    static constexpr size_t kDustChunk = 1024;
+    size_t kesslerDustChunks(size_t n, const std::function<void(size_t, size_t, size_t)> &fn);
     // This frame's rings (harness `kessler state` -> dust.shells): plane bins live, drawn, their clumps, CPU ms, and the
     // drawn ones {a km, incl deg, light, radial / cross-track sigma km, clumps, mean age d, events, cut}.
     uint32_t kShellBins = 0, kShellDrawn = 0, kShellPieces = 0;
@@ -4713,6 +4735,7 @@ private:
     // generated: each frame generates only the bins that have just begun (a bin is 2 s for the faint bands).
     std::unordered_map<uint64_t, std::vector<meteors::Meteor>> meteorBinCache_;
     glm::dvec3 meteorCacheEye_{0.0};
+    glm::dvec3 meteorPrevEye_{0.0};       // last frame's eye (ECEF): the faint bands wait while it outruns the cache
     double meteorCacheGain_[2] = {-1.0, -1.0};
     uint64_t meteorForcedCount_ = 0;
     struct MeteorNow                      // drawn this frame (harness `meteors`)
@@ -11365,9 +11388,6 @@ private:
         float wetWide = 3.0f;                   // its core x this
         float wetFloor = 0.0f;                  // the wet share anywhere (haze)
         float wetGain = 1.0f;                   // + this x the share of the stroke's light the rain / cloud in front takes
-        float rainFloor = 0.35f;                // a piece seen through rain alone (both under the base): at least this x its light
-        float rainAboveM = 600.0f;              // ... also a piece up to this far ABOVE the base, where the composite turned
-                                                // opaque before the eye's ray reached the base (rain), not at or past it (cloud)
         glm::vec3 air{0.58f, 0.99f, 2.0f};      // the air's optical depth per channel over boltAir's grey one
         glm::vec3 cloud{0.68f, 0.64f, 1.0f};    // the flash's light on the cloud
     } boltColourTune;
@@ -11410,7 +11430,7 @@ private:
     bool boltStatsOn_ = false;
     double boltStatsLast_ = -1.0, boltStatsSimS_ = 0.0;
     uint64_t boltStatsFrames_ = 0, boltStatsCapFrames_ = 0, boltStatsSegDropFrames_ = 0;
-    uint64_t boltStatsChanFrames_ = 0, boltStatsHeldFrames_ = 0;   // frames drawing a channel within 60 km (lit >= 0.05) / one held
+    uint64_t boltStatsChanFrames_ = 0;   // frames drawing a channel within 60 km (lit >= 0.05)
     uint32_t boltStatsMaxList_ = 0, boltStatsMaxSegs_ = 0, boltStatsMaxWants_ = 0, boltStatsMaxThunder_ = 0;
     std::unordered_map<uint32_t, BoltStat> boltStats_;
     void boltStatNote(const float *rec, const BoltTree &t, double now, float dtS, const glm::dvec3 &eye);
@@ -11442,16 +11462,7 @@ private:
     struct InjectedFlash { uint32_t id, seed; int kind; glm::dvec3 origin, ground; float base, top, strength, dur; double startS; };
     std::vector<InjectedFlash> boltInjected_;
     uint32_t boltInjectSerial_ = 0;
-    // Time-warp history (2026-11-24, issue_20261124_192804): above kBoltHoldMinScale every flash the list shows stays
-    // drawn for 0.3 s of WALL time (sim time / the scale; g_boltHoldS, harness `lightning hold s=`) from when it was
-    // first seen, as at its first return stroke, fading; at 60x a stroke lives ~1 frame, at 300x most fall between
-    // frames. 1x and 10x are untouched.
-    static constexpr float kBoltHoldMinScale = 30.0f;
-    static constexpr float kBoltHoldI = 0.8f;
-    struct BoltHold { std::vector<float> rec; double wallS = 0.0; uint32_t frame = 0; };
-    std::unordered_map<uint32_t, BoltHold> boltHold_;
     float boltGroundRain_[kBoltMaxFlashes] = {};   // per flash slot this frame: the storm's strength (the ground light's rain)
-    double boltHoldLastNow_ = -1.0;
     // Rain, snow and diamond dust at the eye as particles (SatelliteSimRain.cpp, 2026-10-04).
     void createRainParticles(VulkanContext &ctx);
     void createRainPipeline(VulkanContext &ctx);

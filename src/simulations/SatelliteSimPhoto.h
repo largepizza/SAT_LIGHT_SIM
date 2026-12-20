@@ -704,7 +704,7 @@ struct SatelliteSim::PhotoState
     // surface of the 3 x 3 render pixels round it is past 0.92..1 of the range (soft), as the eye's sprite depth test.
     bool sceneRenderingForExposure() const;
     double sceneGroundPixAng() const;
-    double sceneGroundVisible(const glm::dvec3 &enuDir, double rangeM) const;
+    double sceneGroundVisible(const glm::dvec3 &enuDir, double rangeM, double *cloudT = nullptr) const;
     // ── City lights as points (SatelliteSimPhotoCity.cpp; photo-mode.md "City lights as points") ──
     // The eye's far city lights are point sprites (city_sprites.comp); an exposure draws the same lattice
     // (city_sprites_sensor.comp.spv) as point sources with the PSF, in electrons, where the scene render's ground glitter

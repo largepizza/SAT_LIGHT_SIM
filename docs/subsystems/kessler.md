@@ -442,6 +442,19 @@ other agents). After the change the fingerprint above is also what Potato shows 
   rewinds: a restart pulls the frontier back to the epoch) with a banner, "Computing the debris cascade".
   Rendering is not the cost: at day 60 with a full pool the orbit pass is +0.2 ms GPU and the frame holds vsync
   (harness_runs/kessler2/pw1); what slows a player down is the hold while warping past the frontier.
+- **The dust fill reads a cache of unpacked events (2026-12-19, issue_20261219_185732 "Frame drops while moving during
+  late-stage kessler"; `kesslerDustEvents`, `DustEventCache kDustEv`).** `kEvents[k]` rebuilds an event from its compact
+  core on every read, and the fill reads its whole window twice a frame (the tube's 9 h, the bands' 14.5 h + the 6-h step
+  slack): at day 1544 (~50,000 events a day) 13 ms a frame standing still, 18 moving. The window's events are now
+  unpacked once with their orbits, extended and trimmed as time moves, started over when `kEvents.src` or `kEventsRev`
+  changes or time jumps. Both rankings run in chunks of 1024 on the catalog's pool; a chunk hands on only its best
+  `kDustMax` clouds / 74 bands, joined in the log's order, and only what the budget can reach is sorted (partial_sort).
+  **What is drawn does not change**: same clouds, bands and pieces as before at the same time, and identical after
+  5 min/s forward, reverse, 1 h/s and a jump back and forth. Any new code that rewrites events in place must bump
+  `kEventsRev`. Measured (RTX 3070 Ti, 1920x1009, day 1544.2, old / new in the same views): `kesslerFillDust` 12.9 ->
+  3.2 ms still, 17.6 -> 4.4 boosting (meteors included, sky-events.md), the frame 20.8 -> ~17 ms boosting (the test
+  monitor's 60 Hz). Sections `kesslerDustEvents`, `dust.scan`, `dust.sort`, `dust.tubeDraw`, `dust.rings`. The report's
+  own frames (mean 37 ms) were slower than any replay reached (21 ms before the change).
 - **The mirror is BUDGETED (2026-10-20):** `kesslerSync` moves the worker's outbox into a queue
   (`KesslerWorker::syncQ`, main thread only) and `kesslerSyncProcess` works through it in order for `kSyncBudgetMs`
   (3 ms) a frame; `kFrontier` is the frontier of what has been MIRRORED, so under a fast warp sim time holds (the

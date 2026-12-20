@@ -936,25 +936,42 @@ double SatelliteSim::PhotoState::sceneGroundPixAng() const
     return 2.0 * std::atan(scene->tanY) / (double)scene->H; // sat_sky.frag pixelAngle = fovY / the render's height
 }
 
+// The clouds' transmittance at a render pixel: a sky pixel's alpha is minus it; a surface's distance carries it in its 6
+// lowest mantissa bits (sat_sky.frag's SKY_SENSOR output).
+static double sceneSurfaceCloudT(float a)
+{
+    if (!(a > 0.0f)) return std::clamp(-(double)a, 0.0, 1.0);
+    uint32_t b;
+    std::memcpy(&b, &a, 4);
+    return (double)(b & 63u) / 63.0;
+}
+
 // A ground-fixed light (city lights: ENU from the eye, the render's own frame): the farthest surface of the 3 x 3 render
 // pixels round it against its range, soft over 0.92..1 (the eye's sprite depth test, sat_point.vert). A sky pixel among
-// them (the render does not resolve the horizon there) or a light outside the render lets it through.
-double SatelliteSim::PhotoState::sceneGroundVisible(const glm::dvec3 &enuDir, double rangeM) const
+// them (the render does not resolve the horizon there) or a light outside the render lets it through. cloudT: the clouds'
+// transmittance in front of it, the mean of the same 3 x 3 (the cloud composite is half-size and dithered;
+// issue_20261219_193137: lights shone through thick cloud, as only the surface's distance was looked up).
+double SatelliteSim::PhotoState::sceneGroundVisible(const glm::dvec3 &enuDir, double rangeM, double *cloudT) const
 {
+    if (cloudT) *cloudT = 1.0;
     if (!sceneOcclude || !sceneOwnsSky() || rangeM <= 0.0) return 1.0;
     const SceneHook &S = *scene;
     double x, y;
     if (!S.pixel(S.V * enuDir, x, y) || !S.inside(x, y)) return 1.0;
     const int xi = std::clamp((int)std::floor(x), 0, (int)S.W - 1), yi = std::clamp((int)std::floor(y), 0, (int)S.H - 1);
-    double farM = 0.0;
+    double farM = 0.0, sumT = 0.0;
+    bool sky = false;
     for (int dy = -1; dy <= 1; ++dy)
         for (int dx = -1; dx <= 1; ++dx)
         {
             const int px = std::clamp(xi + dx, 0, (int)S.W - 1), py = std::clamp(yi + dy, 0, (int)S.H - 1);
             const float a = S.ground[((size_t)py * S.W + px) * 4 + 3];
-            if (!(a > 0.0f)) return 1.0; // sky (or cloud) beside it
-            farM = std::max(farM, (double)a);
+            sumT += sceneSurfaceCloudT(a);
+            if (!(a > 0.0f)) sky = true; // sky beside it
+            else farM = std::max(farM, (double)a);
         }
+    if (cloudT) *cloudT = sumT / 9.0;
+    if (sky) return 1.0;
     const double t = std::clamp((farM / rangeM - 0.92) / 0.08, 0.0, 1.0);
     return t * t * (3.0 - 2.0 * t);
 }

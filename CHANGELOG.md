@@ -11,6 +11,13 @@ mode, and time at 1 year/s no longer stalls before the Sun's Fury.
 
 ### Changed
 
+- **Lightning is drawn as it happens again** (`issue_20261219_190406`): bolts no longer linger for a third of a second at
+  fast time rates (they stood still while the clouds moved past), and rain and cloud hide them as they hide anything else.
+- **Smooth flight through a late Kessler cascade** (`issue_20261219_185732`): the debris clouds' bookkeeping takes a
+  fraction of the processor time it did with tens of thousands of collisions a day. At extreme speed in orbit (over
+  30 km a frame) faint meteors wait until you slow down; fireballs stay.
+- **Photo mode: clouds hide the city lights behind them** (`issue_20261219_193137`), and thin cloud and fog dim them.
+- **No more bright boxes around a Sun on the Earth's edge seen from far away** (`issue_20261219_194209`).
 - **Many more ambient sounds, by place and hour**: mourning doves at dawn in North America, a dense dawn chorus in
   Eurasia, dawns of their own for the savanna and for south Asia's cities; nights of katydids, marsh frogs, savanna toads
   and dry scrub, with owls, coyotes, wolves, loons and poorwills calling where they live; days for prairie, meadow,
@@ -1260,11 +1267,6 @@ The short version of everything below:
   stroke under the base lights the base and the rain, and a flash behind a tower no longer lights the side you see.
   The light on the cloud is smooth (no faceted patches or starburst round a spider's fronts), and flying fast at a
   storm no longer shows a black disc at the screen centre during a flash.
-  Lightning seen from under the storm's base is no longer swallowed by the rain between you and it, both a ground
-  stroke's channel and a flash running along the base: through rain the channel shows softened and paler, still
-  hidden by terrain, by cloud in front of it, and by the cloud deck when you are above it.
-  With time running at 1 minute a second or faster, each bolt stays on screen for about a third of a second and
-  fades, so skimming through a thunderstorm shows its lightning instead of missing it between frames.
   Lightning lights the ground: a strike lights the land and the sea around it, brightest near the bolt and flickering
   with its strokes, and a flash inside the cloud lights the ground under the storm more faintly. The light is not
   blocked by hills (a slope just behind a ridge from a strike is lit as if open).

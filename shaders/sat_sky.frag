@@ -333,7 +333,8 @@ layout(location = 0) out vec4 outColor;
 // every eye gate off. No exposure, white balance, tonemap, grade, night floor, Sun disc, glare or lens flare.
 // pc.sunDirENU.w = flags + log10(G) / 16 (G = 10^(k/4)): 1 the eye's gains (the eye's own HDR at the tap, for the
 // radiance probe), 2 no background, 4 no Milky Way, 8 no zodiacal light, 16 the airglow is rendered (half the natural sky). Alpha: the surface's distance (m) where the
-// ray ends on terrain or sea, else minus the clouds' transmittance (-1 = clear sky, 0 = opaque cloud).
+// ray ends on terrain or sea (its 6 lowest mantissa bits: the clouds' transmittance in front of it, 0..63), else minus
+// the clouds' transmittance (-1 = clear sky, 0 = opaque cloud).
 // The two macros below are the eye's compiled constants in every other variant (same tokens, same SPIR-V).
 #ifdef SKY_SENSOR
 int   gSensorFlags = 0;
@@ -8988,7 +8989,10 @@ void main() {
                 }
             }
         }
-        outColor = vec4(sU, (tSurface > 0.0) ? tSurface : -cloudT);
+        // (a surface's distance carries the clouds' transmittance in front of it in its 6 lowest mantissa bits, 8e-6 of
+        // the distance: the city lights drawn as points take it, SatelliteSimPhotoSceneHook.cpp sceneSurfaceCloudT)
+        float surfA = uintBitsToFloat((floatBitsToUint(tSurface) & ~63u) | uint(cloudT * 63.0 + 0.5));
+        outColor = vec4(sU, (tSurface > 0.0) ? surfA : -cloudT);
         return;
     }
 #endif
