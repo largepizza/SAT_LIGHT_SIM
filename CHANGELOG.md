@@ -1,13 +1,15 @@
 # Changelog
 
-## v1.3.0 — unreleased (photo mode; pending QA)
+## v1.3.0 — 2026-12-20
 
 The photo mode release: a telescope and camera simulator that counts electrons on a sensor (instruments, exposures,
 stacks, tracking, a Live View viewfinder, a light meter and auto exposure, target look-up, the Sun and each camera's
 flare), and the eye view's night sky brought in line with it (a natural night sky behind the clouds, the Milky Way
 in Gaia's colour and brightness). Reflect Orbital sites keep their light in the air as their mirrors hand over, and
-meter the real light. The story runs on the real Starmind schedule to 2041. Star trails are now taken with Photo
-mode, and time at 1 year/s no longer stalls before the Sun's Fury.
+meter the real light. The story runs on the real Starmind schedule to 2041, Starlink V3 and the mitigated Starmind
+follow the first V3 measurements, and launches throw billowing smoke from the flame trench. Ambient sound knows many
+more places and hours, and the Sun's Fury is heard. Star trails are now taken with Photo mode, and time at 1 year/s
+no longer stalls before the Sun's Fury.
 
 ### Changed
 
@@ -247,8 +249,8 @@ mode, and time at 1 year/s no longer stalls before the Sun's Fury.
 - **The night and twilight sky now has Photo mode's colours.** The natural sky glow, airglow, the Milky Way, the
   moonlit sky, the city glow and twilight take the same colours Photo mode's camera records, so a dark site's sky is
   a warm grey, the Milky Way is gold toward the galactic centre, and the twilight sky is a deep blue. Brightness, the
-  stars you can see and the daytime sky are unchanged. `photometry.eye_photo_colours` (default 1) sets how much of
-  it applies; 0 gives the old colours back.
+  stars you can see and the daytime sky are unchanged. `photometry.eye_photo_colours` sets how much of it applies;
+  it now defaults to 0, the eye's own night palette (see "Restored the eye view's night sky colours" above).
 - **The city light-pollution glow takes the colour of the local street lamps.** It was one sodium orange everywhere;
   now an LED city such as Phoenix glows near-white and a sodium-heavy one warm, with the same hue Photo mode's
   colour cameras show for that place. Its brightness is unchanged.
