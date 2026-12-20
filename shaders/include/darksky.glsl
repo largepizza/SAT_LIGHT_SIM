@@ -74,11 +74,8 @@ const float kSkyMagPristine = 22.0;
 // background, so it must fade to nothing, NOT to kSkyMagPristine — that floor already comes from
 // darkSkyPollutionMag, and mixing toward it here both double-counted it and (once the anisotropy
 // pushed past it) produced an antisolar sky DARKER than a pristine site, which is not a thing.
-// 26 rather than something enormous because the ramp to it is what sets the curve's slope in the
-// range that matters. Against real measured zenith twilight — 12 at sunset, ~16 at -6 deg, ~19.5
-// at -12, ~21.9 at -18 — the defaults give 12 / 16.7 / 21.3 / ~22: right at both ends, and
-// half a magnitude to a magnitude conservative (dark) through nautical twilight, which is the
-// safe direction to err given the symptom being fixed.
+// 26 (2.5% of the natural 22.0) is where the rendered twilight is at Sun -18: the table below
+// reaches it there (sky-bodies.md "Twilight").
 const float kTwilightFloorMag = 26.0;
 
 const float kVisSharpness = 1.40;
@@ -130,30 +127,38 @@ float darkSkyArtContrast(vec3 dir, float share) {
 // so the Milky Way reached full brightness against a sky that was still visibly bright.
 //
 // Two parts, and the directional one is the point:
-//   * base — brightness at the sun's current depression, linear in DEGREES of depression, which
-//     is the standard shape for twilight (each degree the sun sinks costs a roughly fixed number
-//     of magnitudes). Reaches pristine at cloud.darkSkyTwilightEndDeg, 18 deg by default: the real
-//     end of astronomical twilight, not a fudge factor.
+//   * base — the zenith's brightness at the sun's current depression (the table below, over
+//     cloud.darkSkyTwilightEndDeg, 24 deg by default; it reaches the floor at 18 deg, the real end
+//     of astronomical twilight).
 //   * anisotropy — real twilight is an ARCH low on the sun's side while the antisolar sky is
 //     already dark, which is exactly the "terminator crossing the zenith" the old non-directional
-//     ramp could not express. Keyed on dot(dir, sunDir), so it falls out for free: with the sun
-//     12 deg down at a pristine site, the western sky sits near 19.9 mag/arcsec^2, the zenith
-//     near 20.9 and the eastern horizon near 21.4 — so the Milky Way emerges in the EAST while
-//     the sunset side is still washed out, instead of everywhere at once.
+//     ramp could not express. Keyed on dot(dir, sunDir), so it falls out for free: the sunward
+//     sky is brighter than the zenith and the antisolar sky darker, so the Milky Way emerges in
+//     the EAST while the sunset side is still washed out, instead of everywhere at once.
 //
 // Nothing here is gated on the sun being below the horizon: in daylight it simply returns a very
 // bright sky, which is the correct answer, and nightFactorEff* already zeroes these features then.
+// 2026-12-12 (twilight against measurement, sky-bodies.md "Twilight"): the ramp follows the RENDERED twilight, which
+// was first fixed against measured twilight (Patat et al. 2006, A&A 455, 385: zenith V 13.3 / 17.0 / 19.7 / 21.3 at
+// Sun -6 / -9 / -12 / -15 at Paranal). The straight ramp above (12 on the horizon, 26 at 18 deg) was 3.4 mag too dark
+// at -6, 2.0 at -9 and 1.4 at -12, so the naked-eye limit at the end of nautical twilight was 7.0 where observers
+// see ~5 (Belokrylov et al. 2011, Bulg. Astron. J. 16, 50: m = 2.78 + 0.18 x depression). The zenith is now a
+// 9-knot table: kTwilightShape[k] = the share of the way from Mag0 to the floor at a depression of k/8 x EndDeg (with
+// the defaults Mag0 7.1, EndDeg 24: a knot every 3 deg, each the measured render: `sensorscene render bg=0` at
+// the zenith of a clear moonless ocean site; refitted to the sensor render's fine air steps, issue 20261212_193019). The anisotropy is measured from the ZENITH (base is the zenith's
+// brightness exactly), and the low sky brightens all round by kTwilightHorizonMag x (1 - sin el)^2. Both directional
+// terms die over the last quarter of EndDeg (`live`): at full night the term is the flat 26.0 floor, 2.5% of the
+// natural sky. SatelliteSim::updateStars / starSkyLum carry the same table and terms: change both.
+const float kTwilightShape[9] = float[9](0.0, 0.128, 0.334, 0.524, 0.673, 0.834, 1.0, 1.0, 1.0);
+const float kTwilightHorizonMag = 1.7;
 float darkSkyTwilightMag(vec3 dir, vec3 sunDirENU, float sunSinEl) {
     float sunElDeg = degrees(asin(clamp(sunSinEl, -1.0, 1.0)));
-    float t = clamp(-sunElDeg / max(cloud.darkSkyTwilightEndDeg, 0.1), 0.0, 1.0);
-    float base = mix(cloud.darkSkyTwilightMag0, kTwilightFloorMag, t);
-    // CENTERED on prox = 0.5 (perpendicular to the sun, i.e. roughly the zenith while the sun is
-    // near the horizon), so `base` is a zenith brightness and the anisotropy brightens the solar
-    // side and darkens the antisolar side by half its value each. Anchoring at prox = 1 instead
-    // made `base` the brightest point in the sky and pushed the ZENITH a magnitude and a half
-    // darker than the curve was calibrated for, which delayed the whole effect.
-    float prox = 0.5 + 0.5 * dot(dir, sunDirENU);
-    return base + cloud.darkSkyTwilightAniso * (0.5 - prox);
+    float t  = clamp(-sunElDeg / max(cloud.darkSkyTwilightEndDeg, 0.1), 0.0, 1.0) * 8.0;
+    int   ti = min(int(t), 7);
+    float base = mix(cloud.darkSkyTwilightMag0, kTwilightFloorMag, mix(kTwilightShape[ti], kTwilightShape[ti + 1], t - float(ti)));
+    float hz   = 1.0 - clamp(dir.z, 0.0, 1.0);
+    float live = 1.0 - smoothstep(6.0, 8.0, t);
+    return base + live * (cloud.darkSkyTwilightAniso * 0.5 * (sunDirENU.z - dot(dir, sunDirENU)) - kTwilightHorizonMag * hz * hz);
 }
 
 // ── Combined sky background ──────────────────────────────────────────────────

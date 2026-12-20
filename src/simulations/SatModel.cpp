@@ -242,7 +242,9 @@ nlohmann::json attitudeGroupToJson(const AttitudeGroup &g, const std::vector<Att
             if (g.jointLimitFromLimb)
                 jj["limit_ref"] = "limb";
         }
-        if (g.jointMode == JointMode::FixedAngle)
+        if (g.jointMode == JointMode::FlareMitigationTilt && g.jointLimitDeg < 180.0f)
+            jj["limit_deg"] = g.jointLimitDeg;
+        if (g.jointMode == JointMode::FixedAngle || (g.jointMode == JointMode::FlareMitigationTilt && g.jointAngleDeg != 0.0f))
             jj["angle_deg"] = g.jointAngleDeg;
         jg["joint"] = jj;
     }
@@ -293,6 +295,7 @@ GpuAttGroup toGpuAttGroup(const std::vector<AttitudeGroup> &groups, int gi)
     o.jointLimitLimb = g.jointLimitFromLimb ? 1.0f : 0.0f;
     o.jointAngleRad = glm::radians(g.jointAngleDeg);
     o.parent = g.parent >= 0 ? (uint32_t)g.parent : 0xFFFFFFFFu;
+    o.rootTurnRad = g.parent < 0 ? glm::radians(g.rootTurnDeg) : 0.0f;
     return o;
 }
 
@@ -323,6 +326,32 @@ static glm::dvec3 cpuTarget(AttTarget t, const AttGeometry &geo)
 std::vector<GroupPose> evalGroupPoses(const std::vector<AttitudeGroup> &groups, const AttGeometry &geo,
                                       bool jointsAtZero)
 {
+    if (geo.forceTumble && geo.deadOp)
+    {
+        // A dead roster satellite (AttGeometry::deadOp; sat_orbit.comp processSatellite's deadOp): the pose its law
+        // gave it when it died, joints and all, turned about its tumble axis. Was: the root's frame replaced by an
+        // unrelated tumble frame the instant it died, a 60-180 deg jump (issue_20261215_200601).
+        AttGeometry op = geo;
+        op.forceTumble = false;
+        op.deadOp = false;
+        glm::dvec3 h = glm::cross(-geo.nadir, geo.velocity);
+        if (glm::length(h) > 1e-9)
+        {
+            const glm::dmat3 Rb = axisAngle(glm::normalize(h), -std::fmod(geo.deadMeanMot * geo.deadTau, 2.0 * kPi));
+            op.nadir = Rb * geo.nadir;
+            op.velocity = Rb * geo.velocity;
+            op.siteIdeal = Rb * geo.siteIdeal;
+        }
+        std::vector<GroupPose> poses = evalGroupPoses(groups, op, jointsAtZero);
+        const glm::dmat3 Rt =
+            axisAngle(glm::normalize(geo.tumbleAxis), deadTumbleAngle(geo.deadTau, geo.deadRate, geo.deadDelta));
+        for (GroupPose &p : poses)
+        {
+            p.R = Rt * p.R;
+            p.t = Rt * p.t;
+        }
+        return poses;
+    }
     std::vector<GroupPose> poses(groups.size());
     std::vector<glm::dvec3> origin(groups.size(), glm::dvec3(0.0)); // hinge point, rest coordinates
     for (size_t gi = 0; gi < groups.size(); ++gi)
@@ -350,6 +379,12 @@ std::vector<GroupPose> evalGroupPoses(const std::vector<AttitudeGroup> &groups, 
                 glm::dvec3 t2 = glm::normalize(c);
                 W = glm::dmat3(t1, t2, glm::cross(t1, t2));
             }
+            if (g.rootTurnDeg != 0.0f)
+            {
+                // AttitudeGroup::rootTurnDeg: W's columns 0 and 2 turned about column 1 (sat_orbit.comp groupFrame).
+                const double c = std::cos(glm::radians((double)g.rootTurnDeg)), s = std::sin(glm::radians((double)g.rootTurnDeg));
+                W = glm::dmat3(c * W[0] + s * W[2], W[1], -s * W[0] + c * W[2]);
+            }
             pre.R = W * glm::transpose(bodyTriad(g)); // body → world
             if (geo.fixW > 0.0)
             {
@@ -365,14 +400,14 @@ std::vector<GroupPose> evalGroupPoses(const std::vector<AttitudeGroup> &groups, 
         }
 
         GroupPose pose = pre;
-        if (!jointsAtZero && !geo.jointsRest && g.jointMode != JointMode::None)
+        if (!jointsAtZero && !(geo.jointsRest && geo.restEase <= 0.0) && g.jointMode != JointMode::None)
         {
             glm::dvec3 k = glm::normalize(pre.R * glm::dvec3(g.jointAxis));
             double theta = 0.0;
             if (g.jointMode == JointMode::FixedAngle)
                 theta = glm::radians((double)g.jointAngleDeg);
             else if (g.jointMode == JointMode::FlareMitigationTilt)
-                theta = geo.flareTiltRad;
+                theta = attFlareTiltRad(g, geo.flareTiltRad); // within the joint's "angle_deg" and "limit_deg"
             else
             {
                 glm::dvec3 axisB = glm::normalize(glm::dvec3(g.jointAxis));
@@ -398,6 +433,8 @@ std::vector<GroupPose> evalGroupPoses(const std::vector<AttitudeGroup> &groups, 
                 }
                 theta = std::clamp(theta, -lim, lim);
             }
+            if (geo.jointsRest)
+                theta *= std::min(geo.restEase, 1.0); // easing out of the open book (sat_orbit.comp: gJointsLaw)
             glm::dmat3 Rj = axisAngle(k, theta);
             glm::dvec3 pivot = pre.R * origin[gi] + pre.t; // hinge point (root: body origin)
             pose.R = Rj * pre.R;
@@ -499,6 +536,16 @@ const std::vector<SatMaterial> &satMaterialPresetsBase()
         // vs 7.87; Beckmann gives 7.90 (chosen with that benchmark in view - KNOWN_RESIDUALS.md).
         {"dielectric_mirror_gen1", 0.030f, 0.90f, 0.03f, {0.70f, 0.72f, 0.78f}, true},
         {"dielectric_mirror_gen2", 0.003f, 0.90f, 0.03f, {0.70f, 0.72f, 0.78f}, true},
+        // The nadir face AS MEASURED on Starlink V3 (Mallama et al. 2026, arXiv:2612.15623: 118 magnitudes of the
+        // first Starship-launched batch at 345 km, in mitigation mode). Replayed at each observation's geometry
+        // (tools/benchmarks/v3_replay.py) the gen-2 preset reads 1.9 mag too faint: its Gaussian lobe sends nothing
+        // 30-70 deg off the mirror direction, where every observer stood. GGX alpha 0.10 FITTED to those rows: one
+        // parameter, residual rms 0.48 mag against a stated single-measurement accuracy of 0.4 (cross-validated
+        // 0.49); a diffuse floor, the bus paint and an array-leak term fitted alongside it return to their defaults.
+        // An EFFECTIVE value for the whole nadir face of a Starship-class bus (film, seams, apertures, uncovered
+        // hardware), not a film measurement: on the V2 Mini it reads 6.40 where 7.35 is measured, so the V2 family
+        // keeps gen 2 (docs/subsystems/satellites.md, "Starlink V3 calibration").
+        {"dielectric_mirror_v3", 0.003f, 0.90f, 0.10f, {0.70f, 0.72f, 0.78f}},
         // An opaque dark-pigmented array backsheet (V2 Mini: "an opaque pigment for the solar backsheet").
         {"array_backsheet_dark", 0.08f, 0.04f, 0.30f, {0.20f, 0.18f, 0.17f}},
         // Phase 4f — flexible arrays on a translucent Kapton blanket (ISS-style): the cell face and the
@@ -723,6 +770,7 @@ bool loadSatModel(const std::string &path, const std::string &id, SatModel &out,
         {
             out.unfoldDelayS = std::max(0.0, j["deployment"].value("unfold_delay_s", 0.0));
             out.unfoldDurS = std::max(0.0, j["deployment"].value("unfold_s", 0.0));
+            out.openBookBelowM = std::max(0.0, j["deployment"].value("open_book_below_km", 0.0)) * 1000.0;
         }
         // Provenance (benchmarking M4) — informational; SatModelTool reports coverage.
         // An entry names one `subject` or several `subjects` sharing the same provenance.

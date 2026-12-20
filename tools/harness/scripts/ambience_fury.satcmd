@@ -1,0 +1,18 @@
+# The shells' voices through the Sun's Fury (2026-12-19): before, under the storm, and in the aftermath. The drones go
+# with the satellites that make them; the wreckage has its own voice (debris_field).
+time set 2041-05-28T12:00:00Z; kessler wait maxs=60
+select const "Starlink Gen1"; follow offset=-30,0,10; wait settle; audio state f0_comms; audio expect comms_drone absent=debris_field
+select const "SpaceX Starmind - sun-synchronous X-ring"; follow offset=-60,0,20; wait settle; audio state f0_dc; audio expect datacenter_hum absent=debris_field
+follow off; select none
+# Nine hours after the CME: silence but the cabin.
+time set 2041-05-29T12:00:00Z; kessler wait days=1 maxs=60; wait seconds 1
+observer lat=40 lon=-100 alt=550000; wait settle; audio state f1_storm; audio expect leo_cabin absent=comms_drone,datacenter_hum
+# Day 5: the shell is mostly alive and back on the air.
+time set 2041-06-03T12:00:00Z; kessler wait days=6 maxs=60; wait seconds 1; wait settle; audio state f2_day5; audio expect comms_drone
+# Day 139: wreckage, lit and in shadow.
+time set 2041-10-15T18:00:00Z; kessler wait days=140 maxs=110; wait seconds 1
+observer lat=40 lon=-100 alt=550000; wait settle; audio state f3_day139; audio expect debris_field absent=comms_drone,datacenter_hum
+audio record f3_lit seconds=16
+time set 2041-10-15T06:00:00Z; wait settle; audio state f3_shadow; audio record f3_shadow seconds=12
+# On the Starminds' ring (about 990 km up; most of them are gone, so no satellite is selected).
+time set 2041-10-15T12:00:00Z; observer lat=-54.43 lon=-67.03 alt=990000; wait seconds 1; wait settle; audio state f4_dc; audio expect leo_cabin,debris_field absent=datacenter_hum,comms_drone

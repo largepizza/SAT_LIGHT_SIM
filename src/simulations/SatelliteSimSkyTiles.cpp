@@ -9,6 +9,7 @@
 //      Morton scanline texture-cache locality across all 3 buckets.
 
 #include "SatelliteSim.h"
+#include "FrameProfile.h"
 #include "Log.h"
 
 #include <array>
@@ -211,6 +212,7 @@ void SatelliteSim::destroySkyTaaTilePipelines(VkDevice device)
 
 void SatelliteSim::createSkyTaaTilePipelines(VulkanContext &ctx)
 {
+    FPROF_SCOPE("skyTaa.tilePipelines");
     destroySkyTaaTilePipelines(ctx.device);
     if (fullSkyDeferred || !skyTileStampPipeLayout || !skyBgPipeLayout ||
         !skyTaaRenderPass || !skyTaaStencilView)

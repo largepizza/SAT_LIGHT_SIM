@@ -58,18 +58,19 @@ second.
 
 | Input | Action |
 |---|---|
-| Left click | In FPS mode, pick at the screen centre crosshair; in menu mode, select the satellite, rocket, fireball, comet, Moon-base glint, planet or star under the cursor (planets win over satellites; Galilean moons pick when clear of Jupiter) |
+| Left click | In FPS mode, pick at the screen centre crosshair; in menu mode, select the satellite, rocket, fireball, comet, Moon-base glint, the Moon, planet or star under the cursor (planets win over satellites; Galilean moons pick when clear of Jupiter; a satellite drawn on the Moon's disc wins over the Moon) |
 | `I` | Open or close the selected object's **Info** window |
 | `G` | **Go to** the selected object, or leave Go to and stay where the camera is (**Stay here**) |
 | `H` | **Go to: Return** (return to the followed object's default view, or follow the last object again) |
 | `T` | **Track** on / off (during Go to, toggles **Aim: locked / free**) |
-| `F` | Star trails (long exposure) on / off |
+| `F` | Open or close [Photo mode](photo-mode.md): the camera and telescope simulator |
 | F12 | Screenshot, without the interface (unless *Screenshots include the UI* is on) |
 | F10 | Screenshot with the interface |
 | F8 | HQ photo: a supersampled, settled picture (see [Features](features.md#pictures)) |
 | F9 | Save a shot into the active issue report (see [Reporting a problem](features.md#reporting-a-problem)) |
 | F7 | Start a new issue report with a shot of the current view |
 | F6 | Start / stop recording a video (see [Videos](features.md#videos)) |
+| F5 | Start / stop recording a video of every drawn frame: the app runs in slow motion, the video plays at full speed, with no sound (see [Videos](features.md#videos)) |
 | `M` | Open or close the [Missions](missions.md) window |
 | `N` | Open or close the [Weather](weather.md) window |
 | `K` | Open or close the [Sky events](sky-events.md) window |
@@ -77,7 +78,7 @@ second.
 | Tab | **Toggle Cursor**: switch between FPS look mode and menu cursor mode |
 | `U` | **Toggle UI**: hide / show the interface |
 | F11 | Fullscreen / windowed (fixed key, works during the intro) |
-| Esc | Quit. While a cinematic plays or exports, Esc stops it instead; while a text field is being edited, Esc cancels the edit; while a key or button rebind is waiting, Esc cancels it; while the issue note bar is open, Esc closes it |
+| Esc | Quit. While a cinematic plays or exports, Esc stops it instead; while a text field is being edited, Esc cancels the edit; while a key or button rebind is waiting, Esc cancels it; while the issue note bar is open, Esc closes it; while photo mode shows a frame, Esc puts the frame away |
 | `` ` `` | Developer console (see [Automation harness](../development/harness.md)) |
 
 **Scrolling over the position readout.** Hover the latitude, longitude or altitude at the bottom right and scroll
@@ -181,9 +182,13 @@ While following:
 - The observer **is the camera**: the selection panel's magnitude, the Info window's sky position and brightness,
   the 3D view's Observer preset and "highest in your sky" picks all describe what is seen from the camera. Only
   your last ground position is remembered for **Exit** and `settings.json`.
-- `W A S D`, `Q` and `E` move the camera around the object, in your own horizontal frame. The speed is 0.6 ×
-  the distance per second (0.5 m/s to 20 km/s), times 10 with boost or 0.1 in fine mode. Flying more than **100 km**
-  from the followed object automatically ends Go to (the same as pressing **Stay here** / `G`).
+- `W A S D`, `Q` and `E` fly the camera where you look, as free flight does. `W` and `S` move along the view
+  direction, `A` and `D` to the camera's left and right, and `Q` and `E` up and down (along local up while the
+  horizon auto-levels, along the camera's own up when it is free). With **Aim: locked**, `W` and `S` move exactly
+  along the line to the object, and a `W` step covers at most half the remaining distance, so holding `W` closes in
+  without passing through it. The speed is 0.6 × the distance per second (0.5 m/s to 20 km/s), times 10 with boost
+  or 0.1 in fine mode. Flying more than **100 km** from the followed object automatically ends Go to (the same as
+  pressing **Stay here** / `G`).
 - The camera never goes below the ground or the sea: at the ground it slides along it.
 - A bar at the top of the screen shows the object, its distance and these buttons:
 
@@ -268,5 +273,8 @@ type `w` or `q` safely.
 - `src/simulations/SatelliteSim.h`: the `KB` enum.
 - `src/simulations/SatelliteSimUI.cpp`: the Controls tab (`buildSettingsControlsTab()`), the follow bar
   (`buildFollowHud()`), mouse look and picking in `buildUI()`, the text fields (`textField()`, `numberField()`, `inlineTextField()`, `textEditKey()`).
+- `src/simulations/SatelliteSimPhotoWindow.cpp`: the Photo Mode key's `photoWindowToggle()` and photo mode's Esc
+  (`photoBackToSky()`).
+- `src/simulations/SatelliteSimVideo.cpp`: `videoToggle()` for F6 and F5.
 - `src/App.cpp`: the Esc-to-quit handler.
 - The plumbing behind all of this is on [Controls and settings plumbing](../development/controls-and-settings.md).

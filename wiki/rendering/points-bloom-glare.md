@@ -17,12 +17,13 @@ Satellites reach the screen through one **compact visible list** (`satVisibleBuf
 2. `sat_flare.comp`, dispatched indirectly over that list, finishes each record **in place**: the day,
    twilight (`clamp(-sin(sunEl) * 5, 0, 1)`, held at the sunset day-term floor) and Moon (phase-law light, not lit
    fraction) sky dimming, line-of-sight extinction, the naked-eye sky gate (`skyGateAt()` from `updateStars()`)
-   and light pollution, the mesh hand-off and the sprite size. An unresolved formation is tested at its combined
-   cluster light. Its output brightness is the **displayed effectFlare** (see
+   and light pollution, the mesh hand-off and the sprite size. A formation is gated on the light the **eye** sums
+   over it ([The naked-eye gate on a formation](#the-naked-eye-gate-on-a-formation)). Its output brightness is the
+   **displayed effectFlare** (see
    [Displayed brightness](#displayed-brightness)), with 0.008 equal to magnitude 6 before the display shift.
 3. `city_sprites.comp` appends finished records for far city lights; launch pad lights, rockets and re-entry
    fireballs are appended the same way (see [Launch visuals](launch-visuals.md)).
-4. The point, flare-source, glare and trail draws are `vkCmdDrawIndirect` over the list.
+4. The point, flare-source and glare draws are `vkCmdDrawIndirect` over the list.
 
 | Field | Meaning after `sat_flare.comp` |
 |---|---|
@@ -89,11 +90,21 @@ A = \min\!\left(\max\!\left(2.5\log_{10}(1 + S/0.003),\ 2.5\log_{10}(1 + M/0.01)
 
 magnitudes, times "Satellite adaptation", eased with a 0.25 s time constant as it rises and 2.5 s as it falls.
 
-- \(S\) is the light of the meshes drawn this frame per frame pixel, in the sky exposure's units.
+- \(S\) is the drawn models' light over their **adaptation field**, in the sky exposure's units. An eye looking at
+  a model adapts to the luminance around it, not to the frame's mean: the field is CIE 88's \(L_{20}\), a 20° cone
+  on the line of sight. For each model on screen the light of the models within 10° of it is summed (membership
+  eased over 8° to 12°, so a model crossing the cone's edge does not step it) and divided by the cone's pixels, or
+  by those models' own area on screen (bounding disc × the type's fill) when they cover more, so \(S\) never exceeds
+  their mean surface brightness. The brightest cone wins. A frame narrower than 20° is the field, and \(S\) is never
+  below the frame mean. A sunlit Starmind satellite 100 m away fills about 4 % of a 54° frame: over the whole frame
+  it would cost the points 0.54 mag and leave the Milky Way at full strength behind it; over its cone it costs
+  2.9 mag. A model a few pixels across spreads its light over the cone and costs nothing.
 - \(M\) is the exposure meter's mean of the displayed frame. It counts only above the air (ramped in from 40 to
   100 km of eye altitude) and only with auto exposure on; on the ground the day, Moon and light-pollution
   suppression already do this job.
 - A bright resolved satellite (\(S\) from 0.02 to 0.2) also lets the auto exposure stop down at night.
+- The same magnitudes dim the Milky Way's band and the natural night sky's veil
+  ([Atmosphere and sky](atmosphere-and-sky.md#milky-way)).
 
 **Formation merge.** A formation cluster narrower than a few pixels would draw as several overlapping points, and
 the display response (flux to the power 0.8) reads several overlapping points brighter than one point of their
@@ -102,6 +113,23 @@ slot-0 member N times its light and fades the others (`constIdx` bits 8-15 hold 
 member's slot). The merge applies to the drawn point, bloom and glare only. The sky glow bins and ocean glints
 keep each member's own light, so a merged leader cannot brighten the whole sky through a per-bin maximum. The
 selection panel and the info window show the formation's combined magnitude.
+
+### The naked-eye gate on a formation
+
+The merge is about pixels; the naked-eye sky gate is about the eye, and it judges a formation by what the eye sums,
+whatever the merge setting and whatever the window's size or field of view. A cluster no wider than the eye's
+summation diameter (Ricco's area) is one point to it, and every member is gated on all \(C\) members' light. A
+cluster three times wider is \(C\) separate points, each gated on its own light × \(C^{1/3}\): the gate's response
+rises as \((I / I_\text{lim})^3\), and \(C\) points are \(C\) chances to see one. Between the two the factor blends
+smoothly (`gateF` in `sat_orbit.comp`, carried to `sat_flare.comp` in the pre-photometry sprite size).
+
+The summation diameter follows the adaptation (`formationGateArcmin`, set by `updateStars()`): 3 arcmin where the
+cones set the limit, that is where the darkest direction of the sky is brighter than 17.3 mag/arcsec² (twilight, a
+city, moonlight), 8 arcmin under a dark sky, where the rods pool wider, and linear in the sky's magnitude between
+17.3 and 19.3. Through a zoom of magnification \(M\) a cluster is \(M\) times wider to the eye. A rule in screen
+pixels would make the same sky show more rings in a wider or a smaller window: 2 to 6 px is 8 to 23 arcmin at a
+70° field on 1080 px but 26 to 79 arcmin at 120° on 900 px. See
+[Seeing a satellite from the ground](../simulation/visibility.md#formations-and-the-eye).
 
 ## The shared point-spread model
 
@@ -147,7 +175,7 @@ the nearest of terrain, sea, opaque cloud, mesh and Moon into the unified depth
 
 | Source | Depth z | Cloud test | Terrain and mesh test |
 |---|---|---|---|
-| satellites (`sat_point`) | their range, in the unified log encoding | `cloudPointVisibilityAt()`, per fragment, power 2 | hardware depth; a manual half-res test on the trail draws and at render scale below 1 |
+| satellites (`sat_point`) | their range, in the unified log encoding | `cloudPointVisibilityAt()`, per fragment, power 2 | hardware depth; a manual half-res test where the frame's depth holds no terrain (the plain low-res prepass below 100 % render scale) |
 | stars, planets (`star_point`) | infinity (`kDepthFar`) | the filtered cloud alpha (any opaque cloud hides) × transmittance to a power | hardware depth, plus a cull inside the Moon's disc |
 | city sprites | their range × 0.995 | as satellites | farthest of the 3×3 half-res `sceneDepthTex` texels around the pixel, with a soft edge (`smoothstep(0.92, 1.0, dMax / rangeM)`) |
 | a sprite handing over to its mesh | 95 % of its range | as satellites | stays in front of its own mesh across 4–10 px |
@@ -307,19 +335,13 @@ glare has no grid and is unaffected. Cost is within run-to-run noise.
     Mesh bloom and mesh glints are not occlusion-tested: they come from the mesh's own rendered pixels, which
     the march's half-resolution depth may not hide behind thin terrain or cloud.
 
-## Star trails
+## Long exposures
 
-A long-exposure accumulation, toggled by the HUD's "Star trails" button (default key F):
-
-1. `trail_fade.comp` multiplies the persistent `trailAccumImg` (RGBA16F, full resolution) by
-   \(\exp(-\Delta t_\text{wall} / \text{decay})\) using wall-clock time, so the exposure keeps ageing while sim
-   time is paused, like a real shutter. A very high hard ceiling only bounds drift over a long session.
-2. The satellites, stars and planets are splatted additively into it with the point pipelines, with the manual
-   depth test (`manualTerrainTest` = 2 on these draws) since there is no depth attachment. City sprites skip the
-   trail pass.
-3. `trail_composite.frag` adds it to the frame through a Reinhard curve \(c/(1+c)\), scaled by "Trail gain". A hard
-   clamp would map every steady-state point (about \(1/(1 - \text{decay factor})\) frames of light) to the same
-   value and erase the relative dimming of extinction, pollution and cloud along a trail.
+The eye view has no trail overlay: every frame shows the points as they are now. Star trails and satellite streaks
+are photographs. In photo mode the Landscape instrument on a fixed tripod, exposed for a minute, trails the stars
+and streaks the satellites in electrons on a simulated sensor, with noise and units; a display-space accumulation
+of tonemapped sprites has neither. See [Photo mode](../using/photo-mode.md) for the controls and
+[Photo mode: the GPU side](photo-mode.md) for how the sensor is drawn.
 
 ## Settings
 
@@ -341,13 +363,10 @@ A long-exposure accumulation, toggled by the HUD's "Star trails" button (default
 | Glare near range (km) (Photometry) | `photometry.glare_near_range_km` | 1.0 |
 | Glare cluster merge (Photometry) | `photometry.glare_cluster_merge` | 0.72 (0 = every light its own star) |
 | Model glare (Photometry) | `photometry.model_glare` | 1.0 (0 = off) |
-| Skyglow (x calibrated) (Photometry) | `photometry.skyglow_gain` | 1.0 |
+| Skyglow (Light Pollution), x calibrated (Photometry) | `photometry.skyglow_gain` | 1.0 |
 | Resolved satellites (Photometry) | `photometry.sat_resolved` | 1 |
 | Satellite adaptation (Photometry) | `photometry.sat_adaptation` | 1 (range 0-2) |
 | Merge formations (Photometry) | `photometry.formation_merge` | 1 |
-| Trail decay (s) (Photometry) | `photometry.trail_decay_seconds` | 4.0 |
-| Trail gain (Photometry) | `photometry.trail_composite_gain` | 1.0 |
-| Star trails (HUD) | `display.trail_enabled` | off |
 
 The glare defaults are the values tuned on screen for satellites seen from the ground at a distance; the
 proximity scaling leaves exactly those untouched beyond the near range. City sprite settings are on
@@ -364,11 +383,11 @@ proximity scaling leaves exactly those untouched beyond the near range. City spr
   `shaders/glare_cluster.comp`, `shaders/glare_mesh.vert/.frag`, `shaders/include/glare_mesh_vert.glsl`,
   `shaders/viewer_glare_find.comp`.
 - `shaders/sat_flare.comp` (the displayed effectFlare, twilight/sky gate, resolved factor, merge),
-  `shaders/sat_orbit.comp` (the formation merge's slot weights).
-- `src/simulations/SatelliteSim.cpp`: the adaptation (`satAdaptMag`, `satDisplayGainMag()`), the per-instance
-  `glintShare` and 5–10 px glare handoff in `recordMeshScene()`, `glareAccumImg`, `updateStars()` (sky gate),
-  and the skyglow model (`assets/textures/skyglow_sources.bin`, built by `tools/make_skyglow_sources.py`).
+  `shaders/sat_orbit.comp` (the formation merge's slot weights and the eye gate's `gateF`).
+- `src/simulations/SatelliteSim.cpp`: the adaptation and its 20° field (`satAdaptLum`, `satAdaptMag`,
+  `satDisplayGainMag()`), the per-instance `glintShare` and 5–10 px glare handoff in `recordMeshScene()`,
+  `glareAccumImg`, `updateStars()` (sky gate, `formationGateArcmin`), and the skyglow model
+  (`assets/textures/skyglow_sources.bin`, built by `tools/make_skyglow_sources.py`).
 - `src/simulations/SatelliteSimTurbulence.cpp`, `shaders/turb_warp.frag`: seeing warp and `turbClock_`.
-- `shaders/trail_fade.comp`, `shaders/trail_composite.frag`.
 - `src/simulations/SatelliteSim.cpp`: `recordCompute()` (flare source, glare find/finalize/cluster, glare pass,
-  blur, trails), `recordDraw()` (points, stars, planets, composite), `pointPsf()`.
+  blur), `recordDraw()` (points, stars, planets, composite), `pointPsf()`.

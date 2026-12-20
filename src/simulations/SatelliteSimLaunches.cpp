@@ -27,6 +27,7 @@
 #include <nlohmann/json.hpp>
 
 #include <array>
+#include <map>
 #include <cctype>
 #include <atomic>
 #include <limits>
@@ -384,11 +385,11 @@ struct LPad
     double onlineT = -1e300;       // the deployment era: built from this date (the earliest of its sites)
     bool fictional = false;
     // What stands here by date (2026-10-21): (from J2000 s, kind; -1 = nothing), sorted; `kind` above is the last
-    // (the 2036 pad, drawn at every date with the deployment era off). Built by buildPads from the sites'
+    // (the 2040 pad, drawn at every date with the deployment era off). Built by buildPads from the sites'
     // pad_history or their vehicles' online dates (39A: Shuttle pad, Falcon from 2017, its Starship tower 2027-03).
     std::vector<std::pair<double, int>> kindHist;
 };
-// The pad's kind at t (-1 = not there), with its time-dependent radii. era false: the 2036 pad always.
+// The pad's kind at t (-1 = not there), with its time-dependent radii. era false: the 2040 pad always.
 static int padKindAt(const LPad &p, double t, bool era)
 {
     if (!era)
@@ -758,6 +759,20 @@ struct SatelliteSim::LaunchState
     };
     std::unique_ptr<UpJob> upJob;
     std::unordered_set<uint64_t> upKeys;
+    // (2026-12-16, hitch_check A / C 1 yr/s) The noctilucent clouds' deposits (launchWaterDeposits) ask for every launch
+    // of the last 9 days, and built the ones the cache does not hold on the main thread: past 1 h/s the walk builds
+    // none there, so each new window's launches were all built in one frame (135-180 ms a frame at 1 yr/s in 2041,
+    // 1.2 s in 2031's first fills). They are built on a worker of their own, as the Missions window's; the batches are
+    // not kept (their deposits are, by the caller).
+    struct DepJob
+    {
+        std::vector<BuildItem> items;
+        std::vector<LBatch> out;
+        std::atomic<bool> finished{false};
+        std::thread th;
+        uint64_t gen = 0;
+    };
+    std::unique_ptr<DepJob> depJob;
     void joinJob()
     {
         if (job)
@@ -773,6 +788,12 @@ struct SatelliteSim::LaunchState
                 upJob->th.join();
             upJob.reset();
         }
+        if (depJob)
+        {
+            if (depJob->th.joinable())
+                depJob->th.join();
+            depJob.reset();
+        }
         jobKeys.clear();
         upKeys.clear();
         ++buildGen;
@@ -786,10 +807,34 @@ struct SatelliteSim::LaunchState
         double tL, tA, pri;
         uint64_t key;
         int plane;
+        int64_t k;
+        int b;
     };
     std::unordered_map<uint64_t, std::shared_ptr<const std::vector<RivalEntry>>> rivalIdx;
     std::mutex rivalMx;
     std::vector<std::vector<int>> planesBySite; // the planes that may launch from each site
+    // The returning ships by the day of their candidate launch (shipsOfDay), each with its landing once planned
+    // (planTower): shared by the parallel builds, each day and each landing worked out once.
+    struct ShipRec
+    {
+        uint64_t key = 0;
+        int veh = -1; // -1: no returning ship
+        double tL = 0.0, pri = 0.0;
+        // The entry's end against the burn time (shipEndAt).
+        glm::dvec3 U0{1, 0, 0}, A0{0, 1, 0};
+        double nPark = 0.0, thEnd = 0.0, hEnd = 0.0, vEnd = 0.0, tD0 = 0.0, tEnd0 = 0.0;
+        std::vector<std::pair<double, double>> passes; // when it could be caught anywhere (a superset)
+        std::once_flag once;
+        int pad = -1; // its tower (-1: none in reach), its burn and its catch
+        double Td = -1.0, tc = -1.0;
+    };
+    struct ShipDay
+    {
+        std::once_flag once;
+        std::vector<std::shared_ptr<ShipRec>> ships;
+    };
+    std::unordered_map<int64_t, std::shared_ptr<ShipDay>> shipDays;
+    std::mutex shipMx;
     std::vector<uint32_t> freeChunks;
     std::vector<SlotInfo> slots;
     std::vector<SatOrbitElems> elems;
@@ -986,6 +1031,10 @@ void SatelliteSim::launchInitBlock(bool keepPlanes)
     }
     else
         L.batches.clear();
+    {
+        std::lock_guard<std::mutex> lk(L.shipMx);
+        L.shipDays.clear(); // (which launches fly depends on the Kessler state)
+    }
     L.walkOk = false;
     L.walkList.clear();
     L.visList.clear();
@@ -1241,7 +1290,7 @@ static void buildPads(SatelliteSim::LaunchState &L)
     }
     // Each pad's history (2026-10-21): per site its pad_history, else a pad from its online date (kind 0) raised to
     // each vehicle's kind from the date that vehicle flies there (onlineFor: 39A's Starship tower); the pad is the
-    // largest of its sites' kinds at each change point. The 2036 kind (`kind`) is unchanged.
+    // largest of its sites' kinds at each change point. The 2040 kind (`kind`) is unchanged.
     auto siteKindAt = [&](size_t si, double t) {
         const launch::Site &st = L.cat.sites[si];
         if (!st.padHistory.empty())
@@ -1294,7 +1343,7 @@ static void buildPads(SatelliteSim::LaunchState &L)
             if (pd.kindHist.empty() || pd.kindHist.back().second != k)
                 pd.kindHist.push_back({t, k});
         }
-        // The 2036 pad keeps the kind buildPads gave it (and its landing zone); the era draws the history.
+        // The 2040 pad keeps the kind buildPads gave it (and its landing zone); the era draws the history.
         pd.onlineT = 1e300;
         for (const auto &h : pd.kindHist)
             if (h.second >= 0)
@@ -1521,6 +1570,8 @@ static void buildPlanes(SatelliteSim::LaunchState &L, const std::vector<SatOrbit
             return a.key < b.key || (a.key == b.key && (a.plane < b.plane || (a.plane == b.plane && a.b < b.b)));
         });
         co.curve.fit(dp.startT, dp.completeT, dp.steep, L.cat.referenceT, co.N > 0.0 ? dp.present / co.N : 0.0);
+        if (dp.mid > 0.0 && dp.mid < 1.0)
+            co.curve.m = dp.mid; // a late centre: a slow start (Starmind 0.6)
         double cum = 0.0;
         for (const FB &f : fb)
         {
@@ -1977,7 +2028,7 @@ rivalBucket(const SatelliteSim &sim, SatelliteSim::LaunchState &L, int site, int
             if (co.site != site || co.tL < b0 || co.tL >= b1)
                 return;
             const uint64_t key = batchKey(q, k, b);
-            out.push_back({co.tL, arrivalOf(pq, k, b, lifeQ), h01(key, 9, 9), key, q});
+            out.push_back({co.tL, arrivalOf(pq, k, b, lifeQ), h01(key, 9, 9), key, q, k, b});
         });
     };
     // (2026-10-21) A bucket wanted on its own (at 1 mo/s - 1 yr/s, one new day a frame) is split over the planes in
@@ -2018,107 +2069,408 @@ rivalBucket(const SatelliteSim &sim, SatelliteSim::LaunchState &L, int site, int
     return L.rivalIdx.emplace(ik, v).first->second;
 }
 
-// A returning ship's landing (2026-10-19; the user: SpaceX's 2036 plan is full reuse, the ship caught by the tower).
-// Its deorbit burn is timed so that its entry ends 120-450 km short of a Starship pad along its ground track (and
-// within 200 km of it across): the first such moment in the 72 h after deployment (30-s steps over the burn time,
-// then 2-s steps around the best), a pure function of the batch. The entry itself is the same closed form as before;
-// the descent (shipDescentEcef) then bends from wherever it ends onto the pad. With no pad in reach in 72 h, the old
-// burn time and a touchdown on the sea 250 km past the entry's end.
-template <class F> static void planShipLanding(SatelliteSim &sim, SatelliteSim::LaunchState &L, LBatch &B, F &&setDeorbit)
+// A batch's lift-off after pad deconfliction (site, time, azimuth; tL < 0: its pad is taken on every pass): its candidate,
+// moved by the rank of the rivals for its pad. A pure function of the candidates, so a launch's own pad (buildBatch) and the
+// other launches' (padLiftoffsNear, the returning ships' towers) come from the same rule.
+struct Liftoff
 {
-    FPROF_SCOPE("launch.planShipLanding");
-    (void)sim;
-    const double tD0 = B.tDeorbBurn;
-    const glm::dvec3 omega(0.0, 0.0, 7.2921159e-5);
-    // The entry's end (te = kShipEntryS) at the current burn: its angle in the plane past the entry interface.
-    const glm::dvec3 P480 = shipEntry(B, kShipEntryS, nullptr, nullptr);
-    double dTh = std::atan2(glm::dot(P480, B.A0), glm::dot(P480, B.U0)) - B.thEI;
-    dTh -= glm::two_pi<double>() * std::floor(dTh / glm::two_pi<double>() + 0.5);
-    const double hEnd = glm::length(P480) - kR;
-    double vEnd = 0.0;
-    shipEntry(B, kShipEntryS, &vEnd, nullptr);
-    // The end (Earth-fixed unit position, direction over the ground) for a burn at Td: only the phase moves.
-    auto endAt = [&](double Td, glm::dvec3 &e, glm::dvec3 &dirT) {
-        const double th = B.thEI + B.nPark * (Td - tD0) + dTh;
-        const double tE = B.tStageGone + (Td - tD0) + kShipEntryS;
-        const glm::dvec3 r = (kR + hEnd) * (std::cos(th) * B.U0 + std::sin(th) * B.A0);
-        const glm::dvec3 vI = vEnd * (-std::sin(th) * B.U0 + std::cos(th) * B.A0);
-        const glm::dvec3 rE = eciToEcef(r, tE), vE = eciToEcef(vI, tE) - glm::cross(omega, rE);
-        e = glm::normalize(rE);
-        dirT = vE - glm::dot(vE, e) * e;
-        dirT = glm::length(dirT) > 1e-6 ? glm::normalize(dirT) : glm::dvec3(1, 0, 0);
-    };
-    std::vector<int> pads;
-    for (size_t p = 0; p < L.pads.size(); ++p)
-        if (L.pads[p].kind == 2)
-            pads.push_back((int)p);
-    auto score = [&](double Td, int &best) {
-        glm::dvec3 e, dT;
-        endAt(Td, e, dT);
-        const glm::dvec3 c = glm::cross(e, dT);
-        double sBest = 1e30;
-        best = -1;
-        for (int p : pads)
+    int site = -1, rivals = 0, shifts = 0;
+    double tL = -1.0, az = 0.0;
+};
+template <class N>
+static Liftoff deconflict(const SatelliteSim &sim, SatelliteSim::LaunchState &L, int plane, int64_t k, int b, uint64_t seed,
+                          double tA, const SatelliteSim::LaunchState::Cand &c0, N &&normalAt)
+{
+    const launch::Program &pg = L.cat.programs[L.planes[(size_t)plane].prog];
+    Liftoff out;
+    out.site = c0.site;
+    out.tL = c0.tL;
+    out.az = c0.az;
+    // The launches competing for this pad around this pass (their candidates): this one waits as many passes as
+    // there are rivals of higher priority (a hash), so the cluster goes out on successive passes (~a day apart).
+    FPROF_SCOPE("launch.rivals");
+    const uint64_t self = batchKey(plane, k, b);
+    const double myPri = h01(self, 9, 9);
+    int rank = 0;
+    // (The batches of the planes flying from this site whose arrival is in [tL + raise0 - 1 d, tL + raise1 + 3 d]
+    // and whose candidate is at this site within 90 min; from the day index, rivalBucket. rivals counts those
+    // within the 90 min, since 2026-10-20: it was every batch looked at.)
+    const int64_t be0 = (int64_t)std::floor((c0.tL - 5400.0) / kRivalBucketS);
+    const int64_t be1 = (int64_t)std::floor((c0.tL + 5400.0) / kRivalBucketS);
+    for (int64_t be = be0; be <= be1; ++be)
+    {
+        const auto bucket = rivalBucket(sim, L, out.site, be);
+        for (const SatelliteSim::LaunchState::RivalEntry &e : *bucket)
         {
-            const glm::dvec3 g = L.pads[p].g;
-            if (glm::dot(g, e) < 0.98 || padKindAt(L.pads[p], Td, L.deployOn) != 2) // (a catch tower there by then)
+            if (e.key == self || !(std::abs(e.tL - c0.tL) < 5400.0))
                 continue;
-            const double a = kR * glm::dot(g - e, dT), x = kR * glm::dot(g - e, c);
-            if (a < 120e3 || a > 450e3 || std::abs(x) > 200e3)
+            const launch::Program &gq = L.cat.programs[L.planes[(size_t)e.plane].prog];
+            const double lo = out.tL + (gq.raiseDays[0] - 1.0 - gq.earlyDays()) * kDay,
+                         hi = out.tL + (gq.raiseDays[1] + 3.0) * kDay;
+            if (e.tA < lo || e.tA > hi)
                 continue;
-            const double sc = std::abs(x) + 0.3 * std::abs(a - 260e3);
-            if (sc < sBest)
+            ++out.rivals;
+            if (e.pri > myPri)
+                ++rank;
+        }
+    }
+    // A rank first moves the launch to the vehicle's next pad that reaches the plane, then (past the pads) to
+    // later passes.
+    // (a fast-track visiting vehicle keeps its pass: its phasing to the station needs it; the others move)
+    if (rank > 0 && c0.dockAfter < 0.0)
+    {
+        const launch::Vehicle &vh0 = L.cat.vehicles[c0.veh];
+        const double lead = vh0.t2 + vh0.deployAfter;
+        const double tNom = tA - (pg.raiseDays[0] + (pg.raiseDays[1] - pg.raiseDays[0]) * h01(seed, 2, 1)) * kDay;
+        std::vector<std::pair<int, double>> pads; // (site, its first pass), the candidate's pad first
+        std::vector<double> pAz;
+        pads.push_back({out.site, c0.tL});
+        pAz.push_back(c0.az);
+        // (2026-10-20, the deployment era's ~90 Starship launches a day) the alternatives in the vehicle's site list
+        // order starting AFTER the candidate's pad: the launches pushed off one pad (distinct ranks) land on distinct
+        // pads, and those pushed off different pads start from different places. (From the list's head they all
+        // piled onto its first pads: 20 a day on Louisiana A-1.)
+        const size_t ns0 = vh0.sites.size();
+        size_t at0 = 0;
+        for (size_t q = 0; q < ns0; ++q)
+            if (vh0.sites[q] == out.site)
+                at0 = q;
+        for (size_t q = 1; q < ns0; ++q)
+        {
+            const int st = vh0.sites[(at0 + q) % ns0];
+            if (st == out.site || !onlineAt(L, L.cat.sites[st].onlineForVehicle(vh0.id), tNom - lead))
+                continue;
+            double a2 = 0.0;
+            const double t2 = nextCrossing(L.cat.sites[st], normalAt, tNom - lead, a2);
+            if (t2 >= 0.0)
             {
-                sBest = sc;
-                best = p;
+                pads.push_back({st, t2});
+                pAz.push_back(a2);
             }
         }
-        return sBest;
-    };
-    double TdBest = -1.0;
-    int padBest = -1;
-    // (2026-10-20, hitches at a high warp: this scan was ~0.5 ms a ship, ~100 ms a frame at 1 yr/s) Exact skip: score()
-    // needs a pad within acos(0.98) of the entry's end e(Td), and e moves over the ground at most |nPark| + the Earth's
-    // rate, so from a step where the nearest pad is farther, the steps that cannot reach it are passed over (the same
-    // 30-s grid, the same additions: the same answer).
-    const double eRate = std::abs(B.nPark) + 7.2921159e-5;
-    const double angLim = std::acos(0.98);
-    for (double Td = tD0; Td < tD0 + 72.0 * 3600.0 && TdBest < 0.0; Td += 30.0)
+        const int np = (int)pads.size();
+        out.site = pads[rank % np].first;
+        out.tL = pads[rank % np].second;
+        out.az = pAz[rank % np];
+        for (int r = 0; r < rank / np; ++r)
+        {
+            double a2 = 0.0;
+            const double t2 = nextCrossing(L.cat.sites[out.site], normalAt, out.tL + 5400.0, a2);
+            if (t2 < 0.0)
+            {
+                out.tL = -1.0;
+                return out;
+            }
+            out.tL = t2;
+            out.az = a2;
+        }
+        out.shifts = rank;
+    }
+    return out;
+}
+
+// The lift-offs from a site within [t0, t1], deconflicted: the batches whose candidate is there, and those whose
+// deconfliction moved them there from one of the kPadBack pads before it in the vehicle's list (a rank r moves a launch r
+// pads on; a higher rank, rare, is not looked for: `launch padstats` counts what is left).
+static constexpr int kPadBack = 3;
+static void padLiftoffsNear(const SatelliteSim &sim, SatelliteSim::LaunchState &L, int veh, int site, double t0, double t1,
+                            std::vector<double> &out)
+{
+    const std::vector<int> &vs = L.cat.vehicles[(size_t)veh].sites;
+    const size_t ns = vs.size();
+    size_t at = 0;
+    while (at < ns && vs[at] != site)
+        ++at;
+    for (int q = 0; q <= kPadBack && (q == 0 || (at < ns && (size_t)q < ns)); ++q)
     {
+        const int from = q == 0 ? site : vs[(at + ns - (size_t)q) % ns];
+        // (a launch moved to another pad goes on its own pass over that one: minutes away at most between neighbours)
+        const double slack = q == 0 ? 0.0 : 1800.0;
+        for (int64_t be = (int64_t)std::floor((t0 - slack) / kRivalBucketS); be <= (int64_t)std::floor((t1 + slack) / kRivalBucketS); ++be)
+            for (const SatelliteSim::LaunchState::RivalEntry &e : *rivalBucket(sim, L, from, be))
+            {
+                if (e.tL < t0 - slack || e.tL > t1 + slack || standsDownAt(sim, e.tL))
+                    continue;
+                const LPlane &pl = L.planes[(size_t)e.plane];
+                const int payload = payloadOf(sim, L, pl);
+                const SatelliteSim::LaunchState::Cand c0 = candidate(sim, L, e.plane, e.k, e.b);
+                const Liftoff lo = deconflict(sim, L, e.plane, e.k, e.b, batchSeed(pl, e.k, e.b), e.tA, c0,
+                                              [&](double t) { return planeNormal(sim, pl, e.b, payload, t); });
+                if (lo.site == site && lo.tL >= t0 && lo.tL <= t1)
+                    out.push_back(lo.tL);
+            }
+    }
+}
+
+using ShipRec = SatelliteSim::LaunchState::ShipRec;
+static constexpr double kShipReachS = 72.0 * 3600.0; // a ship waits this long in orbit for a pass over a tower
+static constexpr double kShipReachDot = 0.98;        // the entry's end to a pad in reach: cos of the angle at most
+static constexpr double kShipDescMinS = 150.0, kShipDescMaxS = 1000.0; // the descent's T1
+
+// The entry's end (Earth-fixed unit position, direction over the ground) for a burn at Td: only the phase moves.
+static void shipEndAt(const ShipRec &R, double Td, glm::dvec3 &e, glm::dvec3 &dirT, double *spd = nullptr)
+{
+    const glm::dvec3 omega(0.0, 0.0, 7.2921159e-5);
+    const double th = R.thEnd + R.nPark * (Td - R.tD0);
+    const double tE = R.tEnd0 + (Td - R.tD0);
+    const glm::dvec3 r = (kR + R.hEnd) * (std::cos(th) * R.U0 + std::sin(th) * R.A0);
+    const glm::dvec3 vI = R.vEnd * (-std::sin(th) * R.U0 + std::cos(th) * R.A0);
+    const glm::dvec3 rE = eciToEcef(r, tE), vE = eciToEcef(vI, tE) - glm::cross(omega, rE);
+    e = glm::normalize(rE);
+    dirT = vE - glm::dot(vE, e) * e;
+    if (spd)
+        *spd = glm::length(dirT);
+    dirT = glm::length(dirT) > 1e-6 ? glm::normalize(dirT) : glm::dvec3(1, 0, 0);
+}
+// How long the burn can move on from a step whose nearest pad is maxDot away before any is in reach (exact: the end
+// moves over the ground at most |nPark| + the Earth's rate).
+static double shipSkipS(const ShipRec &R, double maxDot)
+{
+    return (std::acos(glm::clamp(maxDot, -1.0, 1.0)) - std::acos(kShipReachDot)) / (std::abs(R.nPark) + 7.2921159e-5) - 1e-3;
+}
+static double nearestCatchPad(const SatelliteSim::LaunchState &L, const glm::dvec3 &e)
+{
+    double maxDot = -1.0;
+    for (const LPad &p : L.pads)
+        if (p.kind == 2)
+            maxDot = std::max(maxDot, glm::dot(p.g, e));
+    return maxDot;
+}
+// A returning ship's record from its batch (its deorbit at the nominal burn time set).
+static void shipRecOf(const SatelliteSim::LaunchState &L, const LBatch &B, ShipRec &R)
+{
+    R.key = batchKey(B.plane, B.k, B.b);
+    R.pri = h01(R.key, 11, 5);
+    R.veh = B.veh;
+    R.tL = B.tL;
+    R.U0 = B.U0;
+    R.A0 = B.A0;
+    R.nPark = B.nPark;
+    R.tD0 = B.tDeorbBurn;
+    R.tEnd0 = B.tStageGone + kShipEntryS;
+    // The entry's end (te = kShipEntryS) at the nominal burn: its angle in the plane.
+    const glm::dvec3 P480 = shipEntry(B, kShipEntryS, &R.vEnd, nullptr);
+    R.thEnd = std::atan2(glm::dot(P480, B.A0), glm::dot(P480, B.U0));
+    R.hEnd = glm::length(P480) - kR;
+    // The passes within reach of any tower (one-minute steps while near; both ends widened by a step).
+    const double toCatch = R.tEnd0 - R.tD0 + 30.0;
+    bool in = false;
+    for (double Td = R.tD0; Td < R.tD0 + kShipReachS + 600.0;)
+    {
+        glm::dvec3 e, dT;
+        shipEndAt(R, Td, e, dT);
+        const double maxDot = nearestCatchPad(L, e);
+        const bool close = maxDot >= kShipReachDot;
+        if (close)
+        {
+            if (!in)
+                R.passes.push_back({Td - 60.0 + toCatch + kShipDescMinS, 0.0});
+            R.passes.back().second = Td + 60.0 + toCatch + kShipDescMaxS;
+        }
+        in = close;
+        Td += close ? 60.0 : std::max(60.0, shipSkipS(R, maxDot));
+    }
+}
+
+// The returning ships whose candidate launch is in a day (worked out once, whoever asks first).
+static std::shared_ptr<SatelliteSim::LaunchState::ShipDay> shipsOfDay(SatelliteSim &sim, SatelliteSim::LaunchState &L, int64_t beta)
+{
+    std::shared_ptr<SatelliteSim::LaunchState::ShipDay> D;
+    {
+        std::lock_guard<std::mutex> lk(L.shipMx);
+        if (L.shipDays.size() > 400) // (the days far from this one go: after a jump, or at a high warp)
+            for (auto it = L.shipDays.begin(); it != L.shipDays.end();)
+                it = std::abs(it->first - beta) > 100 ? L.shipDays.erase(it) : std::next(it);
+        std::shared_ptr<SatelliteSim::LaunchState::ShipDay> &slot = L.shipDays[beta];
+        if (!slot)
+            slot = std::make_shared<SatelliteSim::LaunchState::ShipDay>();
+        D = slot;
+    }
+    std::call_once(D->once, [&] {
+        FPROF_SCOPE("launch.shipsOfDay");
+        std::vector<int> sites;
+        for (const launch::Vehicle &v : L.cat.vehicles)
+            if (!v.upperDeorbit)
+                sites.insert(sites.end(), v.sites.begin(), v.sites.end());
+        std::sort(sites.begin(), sites.end());
+        sites.erase(std::unique(sites.begin(), sites.end()), sites.end());
+        for (int st : sites)
+            for (const SatelliteSim::LaunchState::RivalEntry &e : *rivalBucket(sim, L, st, beta))
+            {
+                if (standsDownAt(sim, e.tL))
+                    continue;
+                const LPlane &pl = L.planes[(size_t)e.plane];
+                LBatch B;
+                B.plane = e.plane;
+                B.k = e.k;
+                B.b = e.b;
+                auto R = std::make_shared<ShipRec>();
+                buildBatch(sim, L, B, pl, progLifeS(L.cat.programs[pl.prog], (double)sim.launchLifeScale), R.get());
+                if (R->veh >= 0)
+                    D->ships.push_back(std::move(R));
+            }
+    });
+    return D;
+}
+
+// Which of two ships has the choice of tower. The launches are cut into blocks of kShipBlockS; the ships of the even
+// blocks choose first, within a block a hash decides. A ship is caught less than a block after its lift-off, so two blocks
+// of one parity never meet, and a ship depends on its own block and the two beside it at most: a pure function of time
+// that a jump to any date works out from a few days of launches.
+static constexpr double kShipBlockS = 4.0 * 86400.0;
+static_assert(kShipBlockS > kShipReachS + 6.0 * 3600.0, "a ship lands within a block of its lift-off");
+static bool shipChoosesBefore(const ShipRec &a, const ShipRec &b)
+{
+    const bool oddA = ((int64_t)std::floor(a.tL / kShipBlockS) & 1) != 0, oddB = ((int64_t)std::floor(b.tL / kShipBlockS) & 1) != 0;
+    if (oddA != oddB)
+        return oddB;
+    return a.pri != b.pri ? a.pri < b.pri : a.key < b.key;
+}
+
+// A returning ship's tower and burn time (2026-10-19; the user: SpaceX's 2036 plan is full reuse, the ship caught by the
+// tower). Its deorbit burn is timed so that its entry ends 120-450 km short of a Starship pad along its ground track (and
+// within 200 km of it across): the first such moment in the 72 h after deployment (30-s steps over the burn time, then 2-s
+// steps around the best) at a tower that is free then. A pure function of the batch. The entry itself is the same closed
+// form as before; the descent (shipDescentEcef) then bends from wherever it ends onto the pad.
+static void planTower(SatelliteSim &sim, SatelliteSim::LaunchState &L, ShipRec &R)
+{
+    std::call_once(R.once, [&] {
+        FPROF_SCOPE("launch.planTower");
+        std::vector<int> pads;
+        for (size_t p = 0; p < L.pads.size(); ++p)
+            if (L.pads[p].kind == 2)
+                pads.push_back((int)p);
+        // (2026-12-19, issue_20261219_114215: a stack climbed out through a ship hanging in its own tower's arms) A tower
+        // is free when no launch needs it, from kPadClearBeforeS before the catch (its booster is caught ~7 min after
+        // lift-off and held kCaughtHoldS) to the ship's release, and no ship that chooses before this one is caught on it
+        // within kShipClearS. The other launches' times are their deconflicted ones (padLiftoffsNear), the other ships'
+        // their own plans. Each (pad, hour) asked about is looked up once.
+        constexpr double kPadClearBeforeS = kCaughtHoldS + 900.0, kPadClearAfterS = kCaughtHoldS + 300.0;
+        constexpr double kShipClearS = kCaughtHoldS + 300.0;
+        std::map<std::pair<int, int64_t>, std::vector<double>> lifts;
+        std::map<int64_t, std::vector<std::pair<int, double>>> caught; // by hour: (pad, catch)
+        auto padBusy = [&](int p, double tc) {
+            const int64_t hr = (int64_t)std::floor(tc / 3600.0);
+            const double h0 = (double)hr * 3600.0, h1 = h0 + 3600.0;
+            const auto ins = lifts.try_emplace({p, hr});
+            if (ins.second)
+                padLiftoffsNear(sim, L, R.veh, L.pads[(size_t)p].site, h0 - kPadClearBeforeS, h1 + kPadClearAfterS,
+                                ins.first->second);
+            for (double t : ins.first->second)
+                if (t > tc - kPadClearBeforeS && t < tc + kPadClearAfterS)
+                    return true;
+            const auto inc = caught.try_emplace(hr);
+            if (inc.second)
+            {
+                const double w0 = h0 - kShipClearS, w1 = h1 + kShipClearS;
+                // (a launch lifts off within two days of its candidate)
+                const int64_t d0 = (int64_t)std::floor((w0 - kShipBlockS) / kRivalBucketS) - 2,
+                              d1 = (int64_t)std::floor(w1 / kRivalBucketS) + 1;
+                for (int64_t d = d0; d <= d1; ++d)
+                {
+                    const auto D = shipsOfDay(sim, L, d);
+                    for (const std::shared_ptr<ShipRec> &o : D->ships)
+                    {
+                        if (o->key == R.key || o->tL > w1 || o->tL < w0 - kShipBlockS || !shipChoosesBefore(*o, R))
+                            continue;
+                        bool may = false;
+                        for (const auto &w : o->passes)
+                            may = may || (w.first < w1 && w.second > w0);
+                        if (!may)
+                            continue;
+                        planTower(sim, L, *o); // (strictly earlier in the order: it ends)
+                        if (o->pad >= 0 && o->tc > w0 && o->tc < w1)
+                            inc.first->second.push_back({o->pad, o->tc});
+                    }
+                }
+            }
+            for (const auto &c : inc.first->second)
+                if (c.first == p && std::abs(c.second - tc) < kShipClearS)
+                    return true;
+            return false;
+        };
+        auto score = [&](double Td, int &best, double &tcBest) {
+            glm::dvec3 e, dT;
+            double vG = 0.0;
+            shipEndAt(R, Td, e, dT, &vG);
+            const glm::dvec3 c = glm::cross(e, dT);
+            double sBest = 1e30;
+            best = -1;
+            for (int p : pads)
+            {
+                const glm::dvec3 g = L.pads[p].g;
+                if (glm::dot(g, e) < kShipReachDot || padKindAt(L.pads[p], Td, L.deployOn) != 2) // (a catch tower there by then)
+                    continue;
+                const double a = kR * glm::dot(g - e, dT), x = kR * glm::dot(g - e, c);
+                if (a < 120e3 || a > 450e3 || std::abs(x) > 200e3)
+                    continue;
+                const double sc = std::abs(x) + 0.3 * std::abs(a - 260e3);
+                // (the catch: the entry's end + the descent's T1 and T2, to a few seconds)
+                const double tc = R.tEnd0 + (Td - R.tD0) + 30.0 +
+                                  glm::clamp(2.0 * std::hypot(a - 400.0, x) / std::max(vG, 200.0), kShipDescMinS, kShipDescMaxS);
+                if (sc < sBest && !padBusy(p, tc))
+                {
+                    sBest = sc;
+                    best = p;
+                    tcBest = tc;
+                }
+            }
+            return sBest;
+        };
+        // (2026-10-20, hitches at a high warp) Exact skip: the steps that cannot reach a pad are passed over (shipSkipS; the
+        // same 30-s grid, the same additions: the same answer).
+        for (double Td = R.tD0; Td < R.tD0 + kShipReachS && R.pad < 0; Td += 30.0)
         {
             glm::dvec3 e, dT;
-            endAt(Td, e, dT);
-            double maxDot = -1.0;
-            for (int pp : pads)
-                maxDot = std::max(maxDot, glm::dot(L.pads[pp].g, e));
-            if (maxDot < 0.98)
+            shipEndAt(R, Td, e, dT);
+            const double maxDot = nearestCatchPad(L, e);
+            if (maxDot < kShipReachDot)
             {
-                const double ang = std::acos(glm::clamp(maxDot, -1.0, 1.0));
-                const double gap = (ang - angLim) / eRate - 1e-3;
-                for (int j = 0, nSkip = (int)std::floor(gap / 30.0); j < nSkip; ++j)
+                for (int j = 0, nSkip = (int)std::floor(shipSkipS(R, maxDot) / 30.0); j < nSkip; ++j)
                     Td += 30.0;
                 continue;
             }
-        }
-        int p;
-        if (score(Td, p) < 1e29)
-        {
+            int p;
+            double tc = 0.0;
+            if (score(Td, p, tc) >= 1e29)
+                continue;
             double sMin = 1e30;
             for (double T2 = Td; T2 < Td + 600.0; T2 += 2.0)
             {
-                int q;
-                const double sc = score(T2, q);
+                const double sc = score(T2, p, tc);
                 if (sc < sMin)
                 {
                     sMin = sc;
-                    TdBest = T2;
-                    padBest = q;
+                    R.Td = T2;
+                    R.pad = p;
+                    R.tc = tc;
                 }
             }
         }
+    });
+}
+
+// A returning ship's landing: its burn and tower (planTower), then its descent. With no tower free in reach in 72 h, the
+// old burn time and a touchdown on the sea 250 km past the entry's end.
+template <class F> static void planShipLanding(SatelliteSim &sim, SatelliteSim::LaunchState &L, LBatch &B, double tCand, F &&setDeorbit)
+{
+    FPROF_SCOPE("launch.planShipLanding");
+    // Its record among its day's ships (the one the others see).
+    std::shared_ptr<ShipRec> R;
+    const uint64_t key = batchKey(B.plane, B.k, B.b);
+    for (const std::shared_ptr<ShipRec> &o : shipsOfDay(sim, L, (int64_t)std::floor(tCand / kRivalBucketS))->ships)
+        if (o->key == key)
+            R = o;
+    if (!R)
+    {
+        R = std::make_shared<ShipRec>();
+        shipRecOf(L, B, *R);
     }
+    planTower(sim, L, *R);
+    const double TdBest = R->Td;
+    const int padBest = R->pad;
     glm::dvec3 tgt;
-    if (TdBest >= 0.0)
+    if (padBest >= 0)
     {
         B.tDeorbBurn = TdBest;
         setDeorbit();
@@ -2129,7 +2481,7 @@ template <class F> static void planShipLanding(SatelliteSim &sim, SatelliteSim::
     else
     {
         glm::dvec3 e, dT;
-        endAt(tD0, e, dT);
+        shipEndAt(*R, R->tD0, e, dT);
         const double a = 250e3 / kR;
         tgt = std::cos(a) * e + std::sin(a) * dT;
         B.landPad = -1;
@@ -2168,7 +2520,10 @@ template <class F> static void planShipLanding(SatelliteSim &sim, SatelliteSim::
 }
 
 // Builds a batch: where and when it launches, its trajectory frame, each member's climb and its predecessor's fall.
-static void buildBatch(SatelliteSim &sim, SatelliteSim::LaunchState &L, LBatch &B, const LPlane &pl, double lifeS)
+// shipOnly: only as far as its returning ship's record (shipsOfDay; left empty when no ship returns), whatever has become
+// of the station a crew flies to, so that the other ships' towers do not depend on it.
+static void buildBatch(SatelliteSim &sim, SatelliteSim::LaunchState &L, LBatch &B, const LPlane &pl, double lifeS,
+                       ShipRec *shipOnly = nullptr)
 {
     FPROF_SCOPE("launch.buildBatch");
     const launch::Program &pg = L.cat.programs[pl.prog];
@@ -2214,95 +2569,22 @@ static void buildBatch(SatelliteSim &sim, SatelliteSim::LaunchState &L, LBatch &
     }
     B.veh = c0.veh;
     B.site = c0.site;
-    double tL = c0.tL, az = c0.az;
     // (2026-10-21d) A candidate after the CME stands down whatever its rank (ranks only move it later): skip the rivals.
     if (standsDownAt(sim, c0.tL))
     {
         B.why = "launches stand down at the Sun's Fury";
         return;
     }
+    const Liftoff lift = deconflict(sim, L, B.plane, B.k, B.b, B.seed, B.tA, c0, normalAt);
+    B.rivals = lift.rivals;
+    B.shifts = lift.shifts;
+    B.site = lift.site;
+    if (lift.tL < 0.0)
     {
-        // The launches competing for this pad around this pass (their candidates): this one waits as many passes as
-        // there are rivals of higher priority (a hash), so the cluster goes out on successive passes (~a day apart).
-        FPROF_SCOPE("launch.rivals");
-        const uint64_t self = batchKey(B.plane, B.k, B.b);
-        const double myPri = h01(self, 9, 9);
-        int rank = 0;
-        // (The batches of the planes flying from this site whose arrival is in [tL + raise0 - 1 d, tL + raise1 + 3 d]
-        // and whose candidate is at this site within 90 min; from the day index, rivalBucket. B.rivals counts those
-        // within the 90 min, since 2026-10-20: it was every batch looked at.)
-        const int64_t be0 = (int64_t)std::floor((c0.tL - 5400.0) / kRivalBucketS);
-        const int64_t be1 = (int64_t)std::floor((c0.tL + 5400.0) / kRivalBucketS);
-        for (int64_t be = be0; be <= be1; ++be)
-        {
-            const auto bucket = rivalBucket(sim, L, B.site, be);
-            for (const SatelliteSim::LaunchState::RivalEntry &e : *bucket)
-            {
-                if (e.key == self || !(std::abs(e.tL - c0.tL) < 5400.0))
-                    continue;
-                const launch::Program &gq = L.cat.programs[L.planes[(size_t)e.plane].prog];
-                const double lo = tL + (gq.raiseDays[0] - 1.0 - gq.earlyDays()) * kDay,
-                             hi = tL + (gq.raiseDays[1] + 3.0) * kDay;
-                if (e.tA < lo || e.tA > hi)
-                    continue;
-                ++B.rivals;
-                if (e.pri > myPri)
-                    ++rank;
-            }
-        }
-        // A rank first moves the launch to the vehicle's next pad that reaches the plane, then (past the pads) to
-        // later passes.
-        // (a fast-track visiting vehicle keeps its pass: its phasing to the station needs it; the others move)
-        if (rank > 0 && c0.dockAfter < 0.0)
-        {
-            const launch::Vehicle &vh0 = L.cat.vehicles[B.veh];
-            const double lead = vh0.t2 + vh0.deployAfter;
-            const double tNom = B.tA - (pg.raiseDays[0] + (pg.raiseDays[1] - pg.raiseDays[0]) * h01(B.seed, 2, 1)) * kDay;
-            std::vector<std::pair<int, double>> pads; // (site, its first pass), the candidate's pad first
-            std::vector<double> pAz;
-            pads.push_back({B.site, c0.tL});
-            pAz.push_back(c0.az);
-            // (2026-10-20, the deployment era's ~90 Starship launches a day) the alternatives in the vehicle's site list
-            // order starting AFTER the candidate's pad: the launches pushed off one pad (distinct ranks) land on distinct
-            // pads, and those pushed off different pads start from different places. (From the list's head they all
-            // piled onto its first pads: 20 a day on Louisiana A-1.)
-            const size_t ns0 = vh0.sites.size();
-            size_t at0 = 0;
-            for (size_t q = 0; q < ns0; ++q)
-                if (vh0.sites[q] == B.site)
-                    at0 = q;
-            for (size_t q = 1; q < ns0; ++q)
-            {
-                const int st = vh0.sites[(at0 + q) % ns0];
-                if (st == B.site || !onlineAt(L, L.cat.sites[st].onlineForVehicle(vh0.id), tNom - lead))
-                    continue;
-                double a2 = 0.0;
-                const double t2 = nextCrossing(L.cat.sites[st], normalAt, tNom - lead, a2);
-                if (t2 >= 0.0)
-                {
-                    pads.push_back({st, t2});
-                    pAz.push_back(a2);
-                }
-            }
-            const int np = (int)pads.size();
-            B.site = pads[rank % np].first;
-            tL = pads[rank % np].second;
-            az = pAz[rank % np];
-            for (int r = 0; r < rank / np; ++r)
-            {
-                double a2 = 0.0;
-                const double t2 = nextCrossing(L.cat.sites[B.site], normalAt, tL + 5400.0, a2);
-                if (t2 < 0.0)
-                {
-                    B.why = "pad taken";
-                    return;
-                }
-                tL = t2;
-                az = a2;
-            }
-            B.shifts = rank;
-        }
+        B.why = "pad taken";
+        return;
     }
+    const double tL = lift.tL, az = lift.az;
     // Kessler: launches stand down at the storm. By default for good: the cascade's shells are being ground into
     // debris, and no operator would send replacements into them (a slot the storm or the cascade kills is not refilled
     // either way). "After the storm: resume" brings them back three weeks on (the trains are not engine objects: they
@@ -2317,7 +2599,7 @@ static void buildBatch(SatelliteSim &sim, SatelliteSim::LaunchState &L, LBatch &
     // crews (issue 20261019_231126). A flight already up keeps flying (launchOngoing reports the station lost). Read
     // from the roster word mirrored from the event log, so a pure function of time and the log; crewSync rebuilds the
     // plane's batches when the word changes.
-    if (pg.crew && !pl.sats.empty() && pl.sats[0] < sim.activeSatCount && 2ull * pl.sats[0] + 1 < sim.kRosterWords.size())
+    if (!shipOnly && pg.crew && !pl.sats.empty() && pl.sats[0] < sim.activeSatCount && 2ull * pl.sats[0] + 1 < sim.kRosterWords.size())
     {
         // (lost = dead or ended, whichever first: a breakup ends a satellite without a dead second)
         const int32_t dead = std::min(sim.kRosterWords[2ull * pl.sats[0]], sim.kRosterWords[2ull * pl.sats[0] + 1]);
@@ -2328,7 +2610,7 @@ static void buildBatch(SatelliteSim &sim, SatelliteSim::LaunchState &L, LBatch &
         }
     }
     // The deployment era: no crew before the station is up (or after it is retired).
-    if (pg.crew && !pl.sats.empty() && pl.sats[0] < sim.activeSatCount && sim.rosterFateAt(pl.sats[0], tL) >= 4)
+    if (!shipOnly && pg.crew && !pl.sats.empty() && pl.sats[0] < sim.activeSatCount && sim.rosterFateAt(pl.sats[0], tL) >= 4)
     {
         B.why = "station not there yet";
         return;
@@ -2481,8 +2763,14 @@ static void buildBatch(SatelliteSim &sim, SatelliteSim::LaunchState &L, LBatch &
             B.entryOff = deorbitPos(B, B.tStageGone) - shipEntry(B, 0.0, nullptr, nullptr);
     };
     setDeorbit();
+    if (shipOnly)
+    {
+        if (!vh.upperDeorbit)
+            shipRecOf(L, B, *shipOnly);
+        return;
+    }
     if (!vh.upperDeorbit)
-        planShipLanding(sim, L, B, setDeorbit);
+        planShipLanding(sim, L, B, c0.tL, setDeorbit);
     B.vents = h01(B.seed, 8, 1) < vh.ventChance;
     // (After the deorbit plan, 2026-10-20 mission-ops suite: rocketPos returns nothing for the upper stage at or past
     // B.tStageGone, which was still 0 here, so the search never found the altitude and every fairing went at MECO + 30 s,
@@ -2803,6 +3091,12 @@ static bool memberState(const SatelliteSim &sim, const LBatch &B, const LMember 
     return true;
 }
 
+// Leaving the open book (SatModel::openBookBelowM, 2026-12-10): the joints ease from rest to their law's angle over
+// 3 h, a smoothstep of the progress. The joint then turns at most at its law's own rate: s(t) x theta(t) changes at
+// s' theta + s theta', and with s' <= 1.5 / T, theta <= the joint limit (Starmind: 45 / 70 deg) and the law's
+// Sun-tracking rate ~0.063 deg/s, theta x 6 / T < 0.063 deg/s needs T > ~1.9 h for 70 deg.
+static constexpr double kOpenBookEaseS = 3.0 * 3600.0;
+
 // A member's unfolding (2026-10-19): a train member leaves its dispenser stowed and its model's stowable parts
 // (arrays, radiators: SatComponent::stow) unfold over SatModel::unfoldDurS, starting unfoldDelayS (+-15% per member)
 // after its release; a retiree is deployed. t0 / dur as SatOrbitElems::unfoldT0 / unfoldDur (dur 0 = deployed).
@@ -2900,12 +3194,39 @@ static bool memberRecord(const SatelliteSim &sim, const LBatch &B, const LMember
     double uT0 = 0.0, uDur = 0.0;
     memberUnfold(sim, mb, kind, uT0, uDur);
     const bool unfolding = uDur > 0.0 && t < uT0 + uDur;
-    g.typeConst = (uint32_t)so.typeIdx | ((so.constIdx & 0xFFu) << 16) | (kind == 0 ? (1u << 25) : 0u) |
-                  (unfolding ? (1u << 26) : 0u);
+    // Open book only where the drag buys something (2026-12-10, issue_20261210_183859): a model with
+    // "open_book_below_km" (SatModel::openBookBelowM) leaves it when its climb passes that height, its joints easing
+    // from rest to its on-station law over kOpenBookEaseS (bit 27: the tumble words hold the ease's progress as
+    // bit 26 holds the unfolding's; never both, the ease starts after the unfolding ends). Below it, and for every
+    // model without the key (Starlink, the as-filed Starmind), the whole raise is open book, as before.
+    bool openBook = kind == 0, easing = false;
+    double eT0 = 0.0;
+    if (kind == 0 && !unfolding && so.typeIdx < sim.satTypes.size() && sim.satTypes[so.typeIdx].model &&
+        sim.satTypes[so.typeIdx].model->openBookBelowM > 0.0)
+    {
+        const double rX = kR + sim.satTypes[so.typeIdx].model->openBookBelowM;
+        if (rX < mb.rSlot)
+        {
+            // memberState's climb: the radius goes linearly from the parking orbit to the slot over [sRaise, +tRamp].
+            const double f = glm::clamp((rX - B.rPark) / std::max(mb.rSlot - B.rPark, 1.0), 0.0, 1.0);
+            eT0 = std::max(mb.sRaise + f * mb.tRamp, uT0 + uDur);
+            if (t >= eT0 + kOpenBookEaseS)
+                openBook = false;
+            else
+                easing = true;
+        }
+    }
+    g.typeConst = (uint32_t)so.typeIdx | ((so.constIdx & 0xFFu) << 16) | (openBook ? (1u << 25) : 0u) |
+                  (unfolding ? (1u << 26) : 0u) | (easing ? (1u << 27) : 0u);
     if (unfolding)
     {
         g.tumbleRate = (float)(1.0 / uDur);
         g.tumblePhase = (float)((tEpoch - uT0) / uDur);
+    }
+    else if (easing)
+    {
+        g.tumbleRate = (float)(1.0 / kOpenBookEaseS);
+        g.tumblePhase = (float)((tEpoch - eT0) / kOpenBookEaseS);
     }
     ce = SatOrbitElems{};
     ce.kepler = true;
@@ -2917,7 +3238,10 @@ static bool memberRecord(const SatelliteSim &sim, const LBatch &B, const LMember
     ce.rSatM = el.a;
     ce.ecc = el.e;
     ce.incl = el.i;
-    ce.restJoints = kind == 0;
+    ce.restJoints = openBook;
+    ce.restEaseT0 = eT0; // (also once past it: harness `state` rest_ease_t0)
+    if (easing)
+        ce.restEaseDur = kOpenBookEaseS;
     if (unfolding)
     {
         ce.unfoldT0 = uT0;
@@ -3884,6 +4208,21 @@ static glm::dvec3 engineGeomOf(const SatelliteType &ty)
     return glm::dvec3(zExit, rExit, zMax - zMin);
 }
 
+// The ground under a launch's pad (Earth-fixed), and its ground wind (m/s, Earth-fixed): buildParcels' lift-off cloud and
+// the brick that draws it (launchFillVisuals).
+static double padGroundM(const SatelliteSim::LaunchState &L, const LBatch &B)
+{
+    const int padI = (B.site >= 0 && (size_t)B.site < L.sitePad.size()) ? L.sitePad[(size_t)B.site] : -1;
+    return padI >= 0 ? L.pads[(size_t)padI].elevM : std::max(B.padBase - L.cat.vehicles[B.veh].mountM, 3.0);
+}
+static glm::dvec3 padGroundEcef(const SatelliteSim::LaunchState &L, const LBatch &B) { return (kR + padGroundM(L, B)) * B.G0; }
+static glm::dvec3 groundWindEcef(const LBatch &B)
+{
+    const glm::dvec3 east = glm::normalize(glm::cross(glm::dvec3(0, 0, 1), B.G0)), north = glm::cross(B.G0, east);
+    const double wa = glm::two_pi<double>() * h01(B.seed, 20, 1);
+    return (0.5 + 1.0 * h01(B.seed, 21, 1)) * 6.0 * (std::cos(wa) * east + std::sin(wa) * north);
+}
+
 // The exhaust's parcels, from the whole flight (built once, when the launch first matters to the view).
 static void buildParcels(const SatelliteSim::LaunchState &L, LBatch &B)
 {
@@ -3906,6 +4245,7 @@ static void buildParcels(const SatelliteSim::LaunchState &L, LBatch &B)
     const int padI = (B.site >= 0 && (size_t)B.site < L.sitePad.size()) ? L.sitePad[(size_t)B.site] : -1;
     const LPad *pad = padI >= 0 ? &L.pads[(size_t)padI] : nullptr;
     const double padGround = pad ? pad->elevM : std::max(B.padBase - vh.mountM, 3.0);
+    const double hImp = 60.0 * std::pow(vh.flow1 / 1000.0, 0.4); // the engines' jet reaches the ground from this height (m)
     int stream = -1;           // a burn: its parcels are drawn as one polyline (consecutive in B.parcels)
     double lastEmit = -1e30;   // a gap in the emission starts a new stream
     int lastStage = -1, lastMode = -1;
@@ -3951,7 +4291,10 @@ static void buildParcels(const SatelliteSim::LaunchState &L, LBatch &B)
             ex = std::cos(ang) * s1 + std::sin(ang) * s2;
         }
         const double h = glm::length(p) - kR;
-        const double m = flow * dtE;
+        // (2026-12-16) While the jet reaches the pad its gas goes down the flame trench and out of the diverter: it is the
+        // lift-off cloud's ((1) below). Left at the nozzle's height as well, it hung over the pad as a smooth white dome.
+        const double onPad = stage == 0 && mode == 0 ? 1.0 - glm::smoothstep(0.5 * hImp, 2.0 * hImp, h - padGround - vh.mountM) : 0.0;
+        const double m = flow * dtE * (1.0 - 0.97 * onPad);
         const double len = std::max(spd * dtE, 10.0);
         const double maxAge = h > 40000.0 ? kPlumeAgeHigh : kPlumeAgeLow;
         // Vented propellant: droplets freezing to ice, a large cross-section, spreading slowly (the dump spirals).
@@ -4016,10 +4359,27 @@ static void buildParcels(const SatelliteSim::LaunchState &L, LBatch &B)
         const glm::dvec3 G = B.G0;
         const glm::dvec3 u = pad ? pad->u : north, v = pad ? pad->v : east;
         const bool deluge = pad ? padKindAt(*pad, B.tL, L.deployOn) == 2 : vh.mountM > 0.0;
-        const double hImp = 60.0 * std::pow(vh.flow1 / 1000.0, 0.4);
+        // (2026-12-16, issue_20261216_204809 "large billowing clouds that eject from the sides of the launch pad") wall
+        // jets (launch::makeWallJetPuff): most of it thrown out of the flame diverter's two ends (a Starship pad, +-u) or
+        // the trench's mouth behind the pad (-u), in fans, a little all round; drawn near by as a volume (the ground brick).
         const double dtG = 0.75;
+        const double K0 = 4500.0 * std::sqrt(std::max(vh.flow1, 200.0) / 20000.0); // speed x distance (m^2/s)
+        const glm::dvec3 windG = groundWindEcef(B);
+        auto puff = [&](double t0, double ang, double K, double r0, const glm::dvec3 &org, double m, double evap) {
+            const glm::dvec3 dir = std::cos(ang) * u + std::sin(ang) * v;
+            launch::WallJetOpts O;
+            O.r0 = r0;
+            O.K = K;
+            O.spread = 0.2 * (double)B.plumeGrow;
+            O.evapS = evap;
+            O.richK = 0.18 * (double)(B.plumeGrow * B.plumeDisp);
+            B.parcels.push_back(launch::makeWallJetPuff(t0, org * (kR + padGround) + r0 * dir, dir, m, deluge ? 30.0 : 24.0,
+                                                        deluge ? 0.97 : 0.93 - 0.2 * vh.soot, kPlumeAgeLow, windG, O));
+            B.parcels.back().ground = 1;
+            B.parcels.back().dt = dtG;
+        };
         int k = 0;
-        for (double tau = 0.25; tau < 20.0; tau += dtG, ++k)
+        for (double tau = 0.1; tau < 20.0; tau += dtG, ++k)
         {
             bool okR;
             const glm::dvec3 P = rocketEcef(L, B, 0, tau, okR);
@@ -4030,23 +4390,22 @@ static void buildParcels(const SatelliteSim::LaunchState &L, LBatch &B)
             if (impK <= 0.0 && tau > 3.0)
                 break;
             const double mStep = vh.flow1 * dtG * (deluge ? 1.3 : 0.9) * std::max(impK, 0.15);
-            const int nRad = deluge ? 3 : 1;
-            for (int j = 0; j < nRad; ++j)
+            const double Ks = K0 * (0.35 + 0.65 * impK);
+            constexpr int nJet = 4, nRound = 2;
+            for (int j = 0; j < nJet + nRound; ++j)
             {
-                const double ang = glm::two_pi<double>() * (h01(B.seed, 230 + k, j) + (double)j / nRad) + 2.39996 * k;
-                const glm::dvec3 dir = std::cos(ang) * u + std::sin(ang) * v;
-                const double spd = (70.0 + 80.0 * h01(B.seed, 231 + k, j)) * (0.4 + 0.6 * impK);
-                groundCloud(1, tau, G, padGround, dir, spd, mStep * (deluge ? 1.0 / nRad : 0.3), 8.0,
-                            deluge ? 0.97 : 0.93 - 0.2 * vh.soot, glm::vec3(1.0f), 360.0, 22.0, 0.25, 0.12);
-            }
-            if (!deluge)
-            {
-                // Out of the trench's mouth, ~70 m behind the pad, spreading as a fan.
-                const double sw = (h01(B.seed, 232 + k, 0) - 0.5) * 0.9;
-                const glm::dvec3 dir = glm::normalize(-u + sw * v);
-                const glm::dvec3 Gm = glm::normalize(G - u * (70.0 / kR));
-                groundCloud(1, tau, Gm, padGround, dir, (90.0 + 70.0 * h01(B.seed, 233 + k, 0)) * (0.5 + 0.5 * impK),
-                            mStep * 0.7, 8.0, 0.92 - 0.25 * vh.soot, glm::vec3(1.0f), 420.0, 18.0, 0.2, 0.12);
+                const double hA = h01(B.seed, 230 + k, j), hB = h01(B.seed, 270 + k, j), hC = h01(B.seed, 310 + k, j);
+                const double t0 = tau + dtG * (double)j / (nJet + nRound); // (spread over the step: no beat)
+                if (j < nJet)
+                {
+                    // the diverter's ends: +-u, a fan ~+-35 deg, denser on its axis
+                    const double side = deluge ? (j % 2 == 0 ? 0.0 : glm::pi<double>()) : glm::pi<double>();
+                    const double fan = 0.62 * (hA + hB - 1.0);
+                    const glm::dvec3 org = deluge ? G : glm::normalize(G - u * (60.0 / kR));
+                    puff(t0, side + fan, Ks * (0.55 + 0.75 * hC), deluge ? 20.0 : 12.0, org, mStep * 0.8 / nJet, deluge ? 45.0 : 60.0); // (evaporates: a pad shows again after ~1 min)
+                }
+                else
+                    puff(t0, glm::two_pi<double>() * hA + 2.39996 * k, Ks * (0.16 + 0.22 * hC), 18.0, G, mStep * 0.2 / nRound, 45.0);
             }
         }
     }
@@ -5753,6 +6112,44 @@ static void applyBuildJob(SatelliteSim &sim, SatelliteSim::LaunchState &L, doubl
 }
 };
 
+// Metres inland of the sea's (or a lake's) edge as the terrain draws it: the distance above plus the coves
+// (terrain_detail.glsl tdShoreOffset: one octave of its value noise on the 1024-m lattice of the sea-level sphere;
+// tdRand, tdNoised). The offset is faded out where the shader cuts it (1.6 x 700 m), so this has no step.
+double SatelliteSim::shoreInlandM(double latDeg, double lonDeg) const
+{
+    double k = 0.0;
+    const double la = glm::radians(latDeg), lo = glm::radians(lonDeg);
+    const glm::dvec3 u(std::cos(la) * std::cos(lo), std::cos(la) * std::sin(lo), std::sin(la));
+    double d = shoreDistCpu(latDeg, lonDeg);
+    if (launchState)
+    {
+        const double dc = coastPatchAt(launchState->coasts, u, k);
+        d = glm::mix(d, dc, k);
+    }
+    const double fadeK = 1.0 - glm::smoothstep(900.0, 1120.0, std::abs(d));
+    if (fadeK > 0.0 && terrainDetailStrength > 0.0f)
+    {
+        auto rnd = [](int x, int y, int z) {
+            uint32_t h = (uint32_t)x * 0x8da6b343u ^ (uint32_t)y * 0xd8163841u ^ (uint32_t)z * 0xcb1ab31fu;
+            h ^= h >> 16;
+            h *= 0x7feb352du;
+            h ^= h >> 15;
+            h *= 0x846ca68bu;
+            h ^= h >> 16;
+            return (double)(h >> 8) * (2.0 / 16777215.0) - 1.0;
+        };
+        const glm::dvec3 q = u * (6371000.0 / 1024.0), fl = glm::floor(q), w = q - fl;
+        const glm::dvec3 s = w * w * w * (w * (w * 6.0 - 15.0) + 10.0);
+        const int x = (int)fl.x + 7919, y = (int)fl.y + 104729, z = (int)fl.z + 1299709;
+        double v[2];
+        for (int j = 0; j < 2; ++j)
+            v[j] = glm::mix(glm::mix(rnd(x, y, z + j), rnd(x + 1, y, z + j), s.x),
+                            glm::mix(rnd(x, y + 1, z + j), rnd(x + 1, y + 1, z + j), s.x), s.y);
+        d += glm::mix(v[0], v[1], s.z) * 700.0 * (1.0 - 0.7 * k) * fadeK;
+    }
+    return -d; // (the field is > 0 in water)
+}
+
 // ── Per frame ───────────────────────────────────────────────────────────────────────────────────
 // (2026-10-21) During the loading screen (setAudio, after init): the planes and every batch the first frame's walk
 // will want, built in parallel with no per-frame cap. The first frame after the load spent ~25 ms building them (and
@@ -6687,6 +7084,7 @@ static std::vector<float> gBrickGroupHalfKm; // (each lobe group's largest half 
 void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSky, double pixFull)
 {
     FPROF_SCOPE("launchFillVisuals");
+    orbitalPlumes_.clear();
     plumeShellBegin();
     auto pt = std::chrono::steady_clock::now();
     launchFillPadLights(); // the pads' lights at night, whether or not anything flies (2026-10-19)
@@ -6718,9 +7116,21 @@ void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSk
     launchFillShipGlow(out, n, toSky, pixFull); // ... and their floodlit decks
     const double t = (double)simDayJ2000 * 86400.0 + simSecInDay;
     GpuFireball *fo = reinterpret_cast<GpuFireball *>(static_cast<char *>(kFireMapped) + 16);
-    const glm::dvec3 eye = glm::dvec3(obsECI);
-    const glm::dvec3 ex(eci2enuX), ey(eci2enuY), ez(eci2enuZ);
-    auto toEnu = [&](const glm::dvec3 &v) { return glm::dvec3(glm::dot(v, ex), glm::dot(v, ey), glm::dot(v, ez)); };
+    // Exact double-precision observer position & ENU basis matching recordMeshScene (2026-12-16, issue_20261216_183909):
+    // float32 obsECI quantizes in 0.5 m steps at orbital radii (~6.7e6 m), which caused ~10 px frame-to-frame jitter
+    // on close-up vents/plumes relative to the 3D hull while riding a stage at 7.3 km/s.
+    const double thEye = earthRotationAngle(t);
+    const double ctEye = std::cos(thEye), stEye = std::sin(thEye);
+    const double obsRadD = followActive ? followRadiusM : (double)obsEyeRadiusM();
+    const glm::dvec3 obsEcefD = followActive ? followObsEcef : glm::normalize(glm::dvec3(obsDir)) * obsRadD;
+    const glm::dvec3 eye(ctEye * obsEcefD.x - stEye * obsEcefD.y, stEye * obsEcefD.x + ctEye * obsEcefD.y, obsEcefD.z);
+    const glm::dvec3 enuZE = glm::normalize(glm::dvec3(obsDir));
+    const glm::dvec3 enuXE = glm::normalize(glm::cross(glm::dvec3(0.0, 0.0, 1.0), enuZE));
+    const glm::dvec3 enuYE = glm::cross(enuZE, enuXE);
+    auto toEnu = [&](const glm::dvec3 &v) {
+        const glm::dvec3 vEcef(ctEye * v.x + stEye * v.y, -stEye * v.x + ctEye * v.y, v.z);
+        return glm::dvec3(glm::dot(vEcef, enuXE), glm::dot(vEcef, enuYE), glm::dot(vEcef, enuZE));
+    };
     const glm::dvec3 sunD = glm::normalize(glm::dvec3(sunDirECI));
     const double dayness = glm::clamp(((double)sunDirENU.w + 0.1) / 0.3, 0.0, 1.0);
     const double K = satphot::kFluxToFlare * (double)brightnessScale;
@@ -6750,9 +7160,11 @@ void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSk
         // none of its exhaust ahead of the nozzle (dustCloudsCS's clip)
         glm::vec4 clip{0.0f};
         double brickW = 0.0; // (2026-11-15) its share drawn in a plume brick (below), the rest in the list
-        int kind = 0;        // (2026-11-15) 0 exhaust, 1 a hot-staging lobe, 2 a streak: the lobes get a brick of their own
+        int kind = 0;        // (2026-11-15) 0 exhaust, 1 a hot-staging lobe, 2 a streak, 3 a lift-off's ground cloud
+                             // (2026-12-16): the lobes and the ground cloud each get a brick of their own
         glm::dvec3 p0Ecef{0.0}, p1Ecef{0.0}; // (2026-12-01) ECEF endpoints for aged brick fallback -> plume shell
         double sP = 0.0, age = 0.0;
+        glm::vec3 sunCol{0.0f}, isoCol{0.0f}; // (2026-12-16) a lift-off cloud's sunlight and sky light, apart (the ground brick)
     };
     // (2026-10-26, issue 20261026_193912) each launch's count of candidates this frame, for the reserved share
     static std::vector<int> grpCount;
@@ -7521,9 +7933,109 @@ void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSk
             }
             const glm::dvec3 Pexit = P + eg.x * vdir;
             const double D = 2.0 * eg.y;
-            const double hAlt = glm::length(P) - kR;
+            const double hAlt = std::max(glm::length(P) - kR, 0.0);
             // The flame lengthens and widens as the air thins (the exhaust under-expanded at altitude).
             const double hiK = glm::smoothstep(20000.0, 90000.0, hAlt);
+
+            // ── Full-res near-field analytical plume cone + shock diamonds + pad flame ──
+            // (2026-12-16, issue_20261216_183909): populated for nearby burning stages (range < 50 km) and rendered
+            // post-TAA with exact D32F hardware depth testing in orbital_fx (Modes 2 & 3).
+            bool hasOrbitalPlume = false;
+            if (range < 50000.0 && orbitalPlumes_.size() < kMaxOrbitalPlumes && launchRocketGain > 0.0f)
+            {
+                const double r0 = std::max(eg.y, 0.55);
+                const double pAtm = std::exp(-hAlt / 7200.0);
+                const double midBlend = glm::smoothstep(6000.0, 75000.0, hAlt);
+                const double vacBlend = glm::smoothstep(75000.0, 180000.0, hAlt);
+                // Air-pressure-responsive expansion half-angle: tight Mach-diamond core at sea level (~0.075),
+                // under-expanded barrel shock at 68 km (~0.44), wide Prandtl-Meyer vacuum bell at 318 km (~0.90).
+                const double tanHalf = glm::mix(glm::mix(0.075, 0.44, midBlend), 0.90, vacBlend);
+                const double lenM = std::clamp(D * (12.0 + 24.0 * midBlend - 5.0 * vacBlend), 35.0, 380.0);
+
+                // Propellant chemistry tint: clean methalox (soot ~ 0, Starship: electric blue-violet core + peach-rose
+                // atmospheric shear / cyan-violet vacuum expansion) vs kerolox (soot ~ 0.55, Falcon: incandescent gold + amber).
+                const float sootF = (float)glm::clamp(vh.soot, 0.0, 1.0);
+                const glm::vec3 methCore = glm::mix(glm::vec3(0.76f, 0.87f, 1.00f), glm::vec3(0.68f, 0.86f, 1.00f), (float)vacBlend);
+                const glm::vec3 keroCore = glm::vec3(1.00f, 0.93f, 0.78f);
+                const glm::vec3 coreRgb = glm::mix(methCore, keroCore, sootF);
+
+                const glm::vec3 methOuterAtm = glm::mix(glm::vec3(1.00f, 0.66f, 0.44f), glm::vec3(0.95f, 0.62f, 0.78f), (float)midBlend * 0.55f);
+                const glm::vec3 methOuterVac = glm::vec3(0.56f, 0.80f, 1.00f);
+                const glm::vec3 methOuter = glm::mix(methOuterAtm, methOuterVac, (float)vacBlend);
+                const glm::vec3 keroOuter = glm::mix(glm::vec3(1.00f, 0.46f, 0.14f), glm::vec3(0.96f, 0.76f, 0.55f), (float)vacBlend);
+                const glm::vec3 outerRgb = glm::mix(methOuter, keroOuter, sootF);
+
+                // Exposure-normalized photographic radiance scale so Mach diamonds & barrel shock keep rich color
+                // saturation and contrast in day, twilight & orbit without clipping to flat white in skyAgX.
+                const double burnGain = (burn == launch::BURN_LANDING ? 0.72 : (burn == launch::BURN_BOOSTBACK || burn == launch::BURN_ENTRY ? 0.85 : 1.0));
+                const double stageGain = (stage == 0 ? 1.0 : 0.88);
+                const double expoNorm = 1.0 / std::max((double)skyExposure(), 0.25);
+                const double distFade = 1.0 - glm::smoothstep(32000.0, 50000.0, range);
+                const double intensity = 0.68 * burnGain * stageGain * std::clamp((double)launchRocketGain, 0.0, 2.0) *
+                                         expoNorm * distFade;
+
+                const float engCount = stage == 0 ? (eg.y > 3.5 ? 33.0f : (eg.y > 1.3 ? 9.0f : 5.0f))
+                                                  : (float)std::max(vh.upperEngines, 1);
+
+                // Pad ground-effect, flame diverter when burning near the launch pad or landing deck.
+                const int padI = (B.site >= 0 && (size_t)B.site < L.sitePad.size()) ? L.sitePad[(size_t)B.site] : -1;
+                const LPad *pad = padI >= 0 ? &L.pads[(size_t)padI] : nullptr;
+                const double padGround = pad ? pad->elevM : std::max(B.padBase - vh.mountM, 3.0);
+                const glm::dvec3 padEci = ecefToEci((kR + padGround) * B.G0, t);
+                const glm::dvec3 padUpEci = ecefToEci(B.G0, t);
+                const glm::dvec3 padDirEci = glm::normalize(ecefToEci(pad ? pad->u : B.Eaz, t));
+                double hAbovePad = -1.0;
+                double groundEff = 0.0;
+                glm::dvec3 gContactEci = padEci;
+                glm::dvec3 gUpEci = padUpEci;
+                glm::dvec3 gDirEci = padDirEci;
+                if (stage == 0 && hAlt < 800.0)
+                {
+                    if (burn == launch::BURN_LANDING)
+                    {
+                        const glm::dvec3 upL = glm::normalize(Pexit);
+                        const double gElev = (B.landKind == kLandShip) ? 8.0 : padGround;
+                        hAbovePad = std::max(glm::length(Pexit) - kR - gElev, 0.0);
+                        if (hAbovePad < 260.0)
+                        {
+                            gContactEci = upL * (kR + gElev);
+                            gUpEci = upL;
+                            glm::dvec3 tD = glm::cross(upL, glm::dvec3(0.0, 0.0, 1.0));
+                            gDirEci = glm::length(tD) > 1e-4 ? glm::normalize(tD) : glm::dvec3(1.0, 0.0, 0.0);
+                            groundEff = glm::smoothstep(240.0, 18.0, hAbovePad) * 0.72;
+                        }
+                        else
+                        {
+                            hAbovePad = -1.0;
+                        }
+                    }
+                    else
+                    {
+                        const glm::dvec3 dp = Pexit - padEci;
+                        hAbovePad = std::max(glm::dot(dp, padUpEci), 0.0);
+                        const double dHoriz = glm::length(dp - hAbovePad * padUpEci);
+                        if (hAbovePad < 320.0 && dHoriz < 240.0)
+                            groundEff = glm::smoothstep(280.0, 18.0, hAbovePad) * (1.0 - glm::smoothstep(90.0, 220.0, dHoriz));
+                        else
+                            hAbovePad = -1.0;
+                    }
+                }
+
+                GpuOrbitalPlume gp{};
+                gp.posR0 = glm::vec4(glm::vec3(toEnu(Pexit - eye)), (float)r0);
+                gp.dirLen = glm::vec4(glm::vec3(glm::normalize(toEnu(-vdir))), (float)lenM);
+                gp.atm = glm::vec4((float)pAtm, (float)hAlt, (float)tanHalf, sootF);
+                gp.coreCol = glm::vec4(coreRgb, (float)intensity);
+                gp.outerCol = glm::vec4(outerRgb, engCount);
+                gp.padPosH = glm::vec4(glm::vec3(toEnu(gContactEci - eye)), (float)hAbovePad);
+                gp.padUpDiv = glm::vec4(glm::vec3(glm::normalize(toEnu(gUpEci))), (float)groundEff);
+                const uint32_t seed32 = (uint32_t)((B.seed ^ ((uint64_t)(stage + 1) * 0x9E3779B9ull)) & 0xFFFFFFFFu);
+                float seedBits = 0.0f;
+                std::memcpy(&seedBits, &seed32, sizeof(seedBits));
+                gp.padDir = glm::vec4(glm::vec3(glm::normalize(toEnu(gDirEci))), seedBits);
+                orbitalPlumes_.push_back(gp);
+                hasOrbitalPlume = true;
+            }
             // A chain of three Gaussians: the bright core at the nozzle, the flame, its fading tail. Each starts far
             // enough behind the exit that its forward tail stays inside the bell (the old flame was one Gaussian
             // 950 m long centred half its length behind the stage: it reached past the nose).
@@ -7584,6 +8096,9 @@ void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSk
                 const double corePx = 2.0 * sPk[0] / std::max(range * pixA, 1e-9);
                 const double resK = glm::smoothstep(1.5, 8.0, corePx);
                 const double unitK = toSky * dayK * std::pow(glm::pi<double>() * kFlameCore / std::max(toSky * dayK, 1e-30), resK);
+                // When the full-res analytical orbital_fx plume cone resolves up close, ease the old blurry low-res
+                // emissive flame Gaussians down to a subtle warm halo so crisp Mach shock diamonds read cleanly.
+                const double oldFlameKeep = hasOrbitalPlume ? glm::mix(1.0, 0.06, glm::smoothstep(1.5, 6.0, corePx)) : 1.0;
                 for (int k = 0; k < 3 && n < kMaxDustClouds; ++k)
                 {
                     const double sA = std::max(sAk[k], sMin), sP = std::max(sPk[k], sMin);
@@ -7611,7 +8126,7 @@ void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSk
                         viewK = glm::mix(1.0, std::min(1.0, sP * std::sqrt(qv)) * glm::mix(1.0, 0.15, endK), resK);
                     }
                     GpuDustCloud &d = out[n++];
-                    d.c = glm::vec4(glm::vec3(ce), (float)(J * shareK[k] * unitK * inK * viewK));
+                    d.c = glm::vec4(glm::vec3(ce), (float)(J * shareK[k] * unitK * inK * viewK * oldFlameKeep));
                     d.ia = glm::vec4((float)Mx(0, 0), (float)Mx(1, 1), (float)Mx(2, 2),
                                      (float)(1.0 / (kTwoPi1p5 * sA * sP * sP)));
                     d.ib = glm::vec4((float)Mx(0, 1), (float)Mx(0, 2), (float)Mx(1, 2), 0.0f);
@@ -7742,6 +8257,9 @@ void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSk
         // (2026-11-15) the exhaust of the staging region (emitted from 10 s before staging to 40 s after): with the
         // hot-staging lobes it goes to the plume bricks (the "staging billow"; the lobes alone are optically thin)
         double curStaging = 0.0;
+        // (2026-12-16) the lift-off cloud's share in its brick: all of it within ~14 km of the pad, beyond 20 km the list's
+        const double groundBrickW = !plumeBricksOn ? 0.0
+                                                   : 1.0 - glm::smoothstep(14000.0, 20000.0, glm::length(rotE(B.G0) * kR - eye));
         // (the upper stage's first ~90 s and the booster's last ~10 before it: never the booster's later burns, whose
         // boostback / landing exhaust falls back toward the pad, hundreds of km from the staging cloud). A WEIGHT by
         // emission time, ramped over 10 s at each edge: a piece of the young cone crossing a hard edge moved from the
@@ -7826,7 +8344,8 @@ void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSk
             // emission count dropped some of them for a frame and not the next).
             // (2026-11-15) nor one bound for a plume brick (the lobes, the staging region): bricks are not in the list's
             // budget, and skipped against a cut that their own leaving had moved they were built every other frame
-            const bool toBrick = plumeBricksOn && (curKind == 1 || (curKind == 0 && curStaging > 0.0));
+            const bool toBrick = plumeBricksOn && (curKind == 1 || (curKind == 0 && curStaging > 0.0) ||
+                                                   (curKind == 3 && groundBrickW > 0.0));
             if (!toBrick && !(curJellyW > 0.0) && pri < 0.25 * L.plumeCutPrev && curGrp >= 0 &&
                 pri < 0.25 * L.visList[(size_t)curGrp].second->plumeResPri)
             {
@@ -7838,7 +8357,7 @@ void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSk
             c.grp = curGrp;
             c.kind = curKind;
             c.jellyW = curJellyW;
-            c.brickW = !plumeBricksOn ? 0.0 : curKind == 1 ? 1.0 : curKind == 0 ? curStaging : 0.0;
+            c.brickW = !plumeBricksOn ? 0.0 : curKind == 1 ? 1.0 : curKind == 0 ? curStaging : curKind == 3 ? groundBrickW : 0.0;
             c.p0Ecef = CE - axE * hl;
             c.p1Ecef = CE + axE * hl;
             c.sP = sP;
@@ -7968,6 +8487,8 @@ void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSk
                 const double litC = sp > 0.0 ? 1.0 : glm::smoothstep(kR * 0.9995, kR * 1.003, dS);
                 const glm::dvec3 sc = sunC * litC;
                 const double lS = sc.x + sc.y + sc.z;
+                c.sunCol = glm::vec3(sc * (double)launchPlumeBright);
+                c.isoCol = glm::vec3(iso * (double)launchPlumeBright);
                 if (lI > 0.02 * lS)
                 {
                     colOut = sc + iso;
@@ -7981,6 +8502,8 @@ void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSk
             if (curJelly && curKind == 0)
                 colOut *= 1.0 + ((double)launchNucleusBright - 1.0) * std::exp(-std::max(age, 0.0) / 5.0);
             d.col = glm::vec4(glm::vec3(colOut), (float)(2.0 + albedo));
+            if (!(lI > 1e-6))
+                c.sunCol = glm::vec3(colOut);
             d.cone = coneOf(toEnu(rel), 5.5 * std::max(sA, sP));
             plumes.push_back(c);
             // High up, once the expanding exhaust has swept up about its own mass of air it piles up at its rim: a
@@ -8011,7 +8534,7 @@ void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSk
             // (45 -> 120 s): young active vacuum bells keep crisp limb brightening, while aged dispersing trails never
             // spawn rotating camera-aligned rim billboards.
             const double rimAgeFade = 1.0 - glm::smoothstep(45.0, 120.0, age);
-            const double shellK = curKind == 0 ? glm::smoothstep(55000.0, 65000.0, h) * glm::smoothstep(1500.0, 2500.0, sig) *
+            const double shellK = (curKind == 0 && !curVent) ? glm::smoothstep(55000.0, 65000.0, h) * glm::smoothstep(1500.0, 2500.0, sig) *
                                                      std::max(0.45 * glm::smoothstep(0.3, 2.0, sweep), freeShell) *
                                                      (plumeBricksOn ? 1.0 - curStaging : 1.0) * ventNear * rimAgeFade
                                                : 0.0;
@@ -8386,7 +8909,7 @@ void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSk
             // (and only exhaust 10-20 s old or more: the freshest, at a burning stage's engines, keeps the Gaussians' engine
             // light and nozzle cut; in the brick a night view's glow round the engines went ~10% darker)
             curStaging = pc.stream >= 0 ? stagingAt(pc.t0, pc.stage) * glm::smoothstep(10.0, 20.0, tau - pc.t0) : 0.0;
-            curKind = pc.turb ? 1 : 0;
+            curKind = pc.turb ? 1 : pc.ground == 1 ? 3 : 0;
             // (2026-10-30) the upper stage's young vacuum exhaust: the streaks (below) carry kStreakShare of it
             const double strK = streakShareAt(pc, s);
             // (2026-11-14, issue_20261114_183827 "trails fade out in discrete chunks") the young vacuum exhaust is held
@@ -8477,11 +9000,10 @@ void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSk
                 k.a = a;
                 const double te = tau - a;
                 int lo, hi;
-                double f, fP = -1.0; // (fP: the position's share toward the nozzle, when it differs from f)
-                glm::dvec3 cHi;
+                double f;
                 if (a <= aY)
                 {
-                    // Between the youngest parcel and the nozzle: on that chord, but its STATE between the youngest
+                    // Between the youngest parcel and the nozzle: its state between the youngest
                     // and the next parcel to be emitted (its history is already built), by emission time, so nothing
                     // changes when that parcel is born. (From the youngest alone, the state jumped ~80% toward the
                     // new parcel at each birth: a parcel 1.5 s higher expands faster, up to 60% wider at 0.25 s.)
@@ -8489,8 +9011,6 @@ void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSk
                     hi = ls.burning && ls.iy + 1 < (int)B.parcels.size() ? ls.iy + 1 : ls.iy;
                     const double tn = B.parcels[(size_t)hi].t0;
                     f = tn > py.t0 ? (te - py.t0) / (tn - py.t0) : 1.0;
-                    fP = aY > 1e-9 ? (te - py.t0) / aY : 1.0;
-                    cHi = nz;
                 }
                 else
                 {
@@ -8506,7 +9026,6 @@ void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSk
                     }
                     const double tl = B.parcels[(size_t)lo].t0, th = B.parcels[(size_t)hi].t0;
                     f = th > tl ? (te - tl) / (th - tl) : 0.0;
-                    cHi = ps[(size_t)hi].cE;
                 }
                 f = glm::clamp(f, 0.0, 1.0);
                 glm::dvec3 cL, cH;
@@ -8514,7 +9033,18 @@ void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSk
                 if (!B.parcels[(size_t)lo].at(a, cL, sL, kL, &wL) || !B.parcels[(size_t)hi].at(a, cH, sH, kH, &wH))
                     return k;
                 const launch::Parcel &pl = B.parcels[(size_t)lo], &ph = B.parcels[(size_t)hi];
-                k.c = glm::mix(ps[(size_t)lo].cE, cHi, fP >= 0.0 ? glm::clamp(fP, 0.0, 1.0) : f);
+                // WHERE it is (2026-12-16, issue_20261216_204809 "the plume trail near the rocket is always pulsating"):
+                // the nozzle at its own emission time + how far exhaust of age a has moved from there (both parcels'
+                // histories at a). It was on the chord between the bracketing parcels as they are now (or the youngest
+                // and the nozzle): the exhaust leaves at ~3 km/s and the air stops it, so its distance behind the
+                // nozzle is a CURVE in age and the chords cut the corner, by an amount that changed with the youngest
+                // parcel's age: every knot slid to the nozzle and back once a parcel interval, and the engine light on
+                // it (1 / r^2) with it (+-10 levels of 150 at 0.67 Hz, 35 km up).
+                bool okE = false;
+                const glm::dvec3 nE = LaunchImpl::rocketEcef(L, B, py.stage, std::max(te, 0.0), okE);
+                if (!okE)
+                    return k;
+                k.c = nE + glm::mix(cL - pl.c.front(), cH - ph.c.front(), f);
                 k.sig = glm::mix(sL, sH, f);
                 k.cond = glm::mix(kL, kH, f);
                 k.sweep = glm::mix(wL, wH, f);
@@ -8577,8 +9107,25 @@ void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSk
                                       (1.0 - glm::smoothstep(std::max(streakEndS - kJellyHoldFadeS, 0.0), streakEndS, aM))
                                 : 0.0;
                 curJelly = strK > 0.0;
+                // (2026-12-16, issue_20261216_183909) When the camera is close to a burning stage (< 6 km), our
+                // full-res analytical orbital_fx plume cone covers the first ~150-300 m behind the engines; smoothly
+                // ease in the youngest volumetric knots over the first ~0.22 s (vacuum) / ~0.08 s (ascent) so blurry
+                // near-nozzle Gaussians never wash out the crisp Mach shock diamonds or Prandtl-Meyer vacuum cone.
+                double nearVolIn = 1.0;
+                if (ls.burning && !orbitalPlumes_.empty())
+                {
+                    const double dEyeNoz = glm::length(rotE(nz) - eye);
+                    const double closeW = 1.0 - glm::smoothstep(1500.0, 6000.0, dEyeNoz);
+                    if (closeW > 1e-3)
+                    {
+                        const double hM = std::max(glm::length(cM) - kR, 0.0);
+                        const double vacM = glm::smoothstep(80000.0, 150000.0, hM);
+                        const double tRamp = glm::mix(0.10, 0.55, vacM);
+                        nearVolIn = glm::mix(1.0, glm::smoothstep(0.02, tRamp, aM), closeW);
+                    }
+                }
                 const double Sigma =
-                    0.5 * (k0.rate + k1.rate) * (k1.a - k0.a) * 0.5 * (k0.cond + k1.cond) * gain * (1.0 - strK);
+                    0.5 * (k0.rate + k1.rate) * (k1.a - k0.a) * 0.5 * (k0.cond + k1.cond) * gain * (1.0 - strK) * nearVolIn;
                 const double cA = glm::mix(0.35, 0.5, glm::smoothstep(0.0, 3.0 * std::max(pl.dt, 0.5), aM));
                 // (a seed per knot interval: the young cone's billows ride with the stage, as its shape does)
                 const uint64_t seedY = handOff ? (B.seed ^ (uint64_t)(pl.t0 * 10.0))
@@ -8868,26 +9415,87 @@ void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSk
                 glm::length(Pnow - eye) < 4.5e6 + 2.0 * std::max(glm::length(eye) - kR, 0.0))
             {
                 FPROF_SCOPE("launch.orbitVent");
-                constexpr int nK = 17;
-                constexpr double kOrbitVentAgeS = 360.0, kVentKappa = 2000.0, kVentSig0 = 4.0;
+                // Near-field sharp analytical vent cone (orbital_fx, z in [0, 1400 m], fadeOut [450, 1400 m])
+                // paired with smooth geometric-knotted volumetric tail (cloud_march.comp, age in [1.2, 360 s],
+                // fadeIn [1.6, 5.2 s]) and aft-plane c.clip so nothing ever intersects Starship's forward hull.
+                const glm::dvec3 noseNow = LaunchImpl::stageNose(L, B, 1, tau);
+                glm::dvec3 PaNow, PbNow;
+                glm::dvec3 aftNow(0.0);
+                if (glm::length(noseNow) > 0.5)
+                    aftNow = -glm::normalize(noseNow);
+                else if (LaunchImpl::rocketPos(L, B, 1, tau - 0.5, PaNow) &&
+                         LaunchImpl::rocketPos(L, B, 1, tau + 0.5, PbNow) && glm::length(PbNow - PaNow) > 1.0)
+                    aftNow = -glm::normalize(PbNow - PaNow);
+                else
+                    aftNow = -glm::normalize(Pnow);
+
+                constexpr double kOrbitVentAgeS = 360.0, kVentKappa = 2000.0, kVentSig0 = 2.6, kVentPortR0 = 0.18;
+                constexpr double kNearConeLenM = 1800.0, kNearFadeStartM = 650.0;
+                const double ventV = std::max(vh.orbitVentMps, 10.0);
+                const double tanHalf = 0.85 * vh.orbitVentSpreadMps / ventV;
+
+                // Emit sharp full-res near-field analytical cone into orbitalVents_ (post-TAA, D32F mesh depth tested).
+                // (2026-12-16, issue_20261216_183909): condenses to a crisp point relief port (r0 = 0.18 m) right on
+                // Starship's aft skirt rim (+Y leeward steel side, z = 0.25 m right at the aft skirt lip), venting
+                // straight aft along -S_up[2] with exact double-precision eye lock (zero jitter at 7273 m/s).
+                if (LaunchImpl::orbitVentOn(L, B, tau) && orbitalVents_.size() < kMaxOrbitalVents)
+                {
+                    const glm::dmat3 S_up = LaunchImpl::upperFrame(L, B, tau);
+                    const glm::dvec3 pPort = Pnow + S_up * glm::dvec3(0.0, 4.42, 0.25);
+                    const glm::dvec3 ventDir = -S_up[2];
+                    const glm::dvec3 relNow = pPort - eye;
+                    const double rngNow = std::max(glm::length(relNow), 1.0);
+                    if (!earthHides(pPort, kNearConeLenM))
+                    {
+                        const double hNow = std::max(glm::length(pPort) - kR, 0.0);
+                        const double vacKNow = (1.0 - dayness) * glm::smoothstep(70000.0, 130000.0, hNow);
+                        const double spNow = glm::dot(pPort, sunD);
+                        const double litNow = spNow > 0.0
+                                                  ? 1.0
+                                                  : glm::smoothstep(kR * 0.995, kR * 1.01, glm::length(pPort - spNow * sunD));
+                        const glm::dvec3 dirEnuNow = toEnu(relNow / rngNow);
+                        const double sinEl = std::max(dirEnuNow.z, 0.02);
+                        const double obsH = std::max(glm::length(eye) - kR, 0.0);
+                        const double airmass = std::exp(-obsH / 8000.0) / sinEl;
+                        const double pExt = std::pow(10.0, -0.4 * (double)extinctionCoeff * std::min(airmass, 20.0));
+                        const double radK = 0.98 * nightBoost * (1.0 + (kVacNightBoost - 1.0) * vacKNow) *
+                                            (double)launchPlumeBright * pExt;
+                        GpuOrbitalVent gv{};
+                        gv.posR0 = glm::vec4(glm::vec3(toEnu(relNow)), (float)kVentPortR0);
+                        gv.dirLen = glm::vec4(glm::vec3(glm::normalize(toEnu(ventDir))), (float)kNearConeLenM);
+                        gv.opt = glm::vec4((float)tanHalf,
+                                           (float)(kVentKappa * vh.orbitVentKgS * gain * (double)launchOrbitVent / ventV),
+                                           (float)kNearFadeStartM, 0.06f);
+                        gv.colLit = glm::vec4((float)radK, (float)radK, (float)radK, (float)litNow);
+                        orbitalVents_.push_back(gv);
+                    }
+                }
+
+                // Enable aft-plane nozzle clipping for the volumetric vent tail so zero Gaussian ever pokes forward;
+                // shift clip plane 24 m aft so the crisp pinpoint skirt relief cone reads clearly against dark space
+                // before transitioning seamlessly into the wide volumetric blue fan downstream.
+                const bool prevNozOn = nozOn;
+                const glm::dvec3 prevNozP = nozP, prevNozF = nozF;
+                nozOn = true;
+                nozP = eciToEcef(Pnow + aftNow * 24.0, t);
+                nozF = glm::normalize(eciToEcef(Pnow - aftNow * 100.0, t) - eciToEcef(Pnow, t));
+
+                // Smooth geometric knot ages from 1.2 s (300 m aft) to 360 s (ratio ~1.28x per segment -> zero two-lobe break!)
+                constexpr int nK = 24;
+                constexpr double kVolMinAgeS = 1.2;
                 glm::dvec3 kc[nK];
                 double ka[nK];
                 bool kok[nK];
                 const double tbS = B.tDeorbBurn - B.tL, tbE = tbS + B.burnDur;
+                const double ageRatio = kOrbitVentAgeS / kVolMinAgeS;
                 for (int j = 0; j < nK; ++j)
                 {
                     const double u = (double)j / (nK - 1);
-                    const double a = kOrbitVentAgeS * u * u, te = tau - a;
+                    const double a = kVolMinAgeS * std::pow(ageRatio, u), te = tau - a;
                     ka[j] = a;
                     kok[j] = false;
                     if (!LaunchImpl::orbitVentOn(L, B, te))
                         continue;
-                    if (j == 0)
-                    {
-                        kc[j] = eciToEcef(Pnow, t);
-                        kok[j] = true;
-                        continue;
-                    }
                     glm::dvec3 P, Pa, Pb;
                     if (!LaunchImpl::rocketPos(L, B, 1, te, P) || !LaunchImpl::rocketPos(L, B, 1, te - 0.5, Pa) ||
                         !LaunchImpl::rocketPos(L, B, 1, te + 0.5, Pb))
@@ -8909,7 +9517,13 @@ void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSk
                     kok[j] = true;
                 }
                 auto sigAt = [&](double a) { return kVentSig0 + vh.orbitVentSpreadMps * a; };
-                auto condAt = [&](double a) { return 1.0 - glm::smoothstep(0.4 * kOrbitVentAgeS, kOrbitVentAgeS, a); };
+                const double fadeInStartS = kNearFadeStartM / ventV;   // ~1.8 s
+                const double fadeInEndS   = kNearConeLenM / ventV;     // ~5.6 s
+                auto condAt = [&](double a) {
+                    const double tailOut = 1.0 - glm::smoothstep(0.4 * kOrbitVentAgeS, kOrbitVentAgeS, a);
+                    const double nearIn  = glm::smoothstep(fadeInStartS * 0.75, fadeInEndS * 0.92, a);
+                    return tailOut * nearIn;
+                };
                 for (int j = 0; j + 1 < nK; ++j)
                 {
                     if (!kok[j] || !kok[j + 1])
@@ -8926,6 +9540,9 @@ void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSk
                              glm::vec3(1.0f));
                     curVent = false;
                 }
+                nozOn = prevNozOn;
+                nozP = prevNozP;
+                nozF = prevNozF;
             }
         }
     }
@@ -8973,7 +9590,23 @@ void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSk
         // (2026-11-15) one brick per launch AND kind: the hot-staging lobes (the billow, ~20-40 km across) apart from
         // the upper stage's early exhaust (a trail hundreds of km long). In one box the billow had ~4 march samples
         // and 64^3 voxels of ~5 km across it: its lobes came out as soft smoke, never a cauliflower edge.
-        auto bkey = [](const Cand &c) { return c.grp * 2 + (c.kind == 1 ? 1 : 0); };
+        auto bsub = [](const Cand &c) { return c.kind == 1 ? 1 : c.kind == 3 ? 2 : 0; };
+        auto bkey = [&](const Cand &c) { return c.grp * 4 + bsub(c); };
+        // (2026-12-16) A lift-off cloud's box: cut at the pad's ground (half of the puffs' 3 sigma lies under it, and
+        // the 64 voxels of height with it). Its size hands it back to the list over 1.8-3 km of half extent.
+        auto groundBox = [&](const Cand &c, glm::dvec3 &C, glm::dvec3 &hx) {
+            if (c.kind != 3 || c.grp < 0 || (size_t)c.grp >= L.visList.size())
+                return;
+            const glm::dvec3 Gp = LaunchImpl::padGroundEcef(L, *L.visList[(size_t)c.grp].second);
+            const double gz = toEnu(ecefToEci(Gp, t) - eye).z - 4.0;
+            const double lo = std::max(C.z - hx.z, gz), hi = std::max(C.z + hx.z, gz + 20.0);
+            C.z = 0.5 * (lo + hi);
+            hx.z = 0.5 * (hi - lo);
+        };
+        auto sizeW = [](const Cand &c, const glm::dvec3 &hx) {
+            const double hm = std::max({hx.x, hx.y, hx.z});
+            return c.kind == 3 ? 1.0 - glm::smoothstep(1800.0, 3000.0, hm) : 1.0 - glm::smoothstep(150000.0, 250000.0, hm);
+        };
         std::sort(bc.begin(), bc.end(), [&](const Cand &a, const Cand &b) { return bkey(a) < bkey(b); });
         struct BG
         {
@@ -9010,7 +9643,7 @@ void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSk
         {
             const int gi = bc[gr.a].grp;
             const uint64_t lk = gi >= 0 && (size_t)gi < L.visList.size() ? L.visList[(size_t)gi].first : (uint64_t)gi;
-            gr.key = lk * 2u + (bc[gr.a].kind == 1 ? 1u : 0u);
+            gr.key = lk * 4u + (uint64_t)bsub(bc[gr.a]);
             double sw = 0.0;
             glm::dvec3 C(0.0), hx(0.0);
             for (size_t k = gr.a; k < gr.b; ++k)
@@ -9029,11 +9662,12 @@ void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSk
                     for (int a = 0; a < 3; ++a)
                         hx[a] = std::max(hx[a], std::abs((double)d.c[a] - C[a]) + 3.0 * std::sqrt(std::max(S[a][a], 0.0)));
                 }
-                gr.wT = 1.0 - glm::smoothstep(150000.0, 250000.0, 1.05 * std::max({hx.x, hx.y, hx.z}));
+                gr.wT = sizeW(bc[gr.a], 1.05 * hx);
             }
             auto it = L.brickEase.find(gr.key);
             const bool holds = it != L.brickEase.end() && it->second.first > 0.0;
-            gr.score = (bc[gr.a].kind == 1 ? 2.0 : 1.0) * gr.wT / (1.0 + gr.range / 500000.0) * (holds ? 1.3 : 1.0);
+            gr.score = (bc[gr.a].kind == 3 ? 4.0 : bc[gr.a].kind == 1 ? 2.0 : 1.0) * gr.wT /
+                       (1.0 + gr.range / (bc[gr.a].kind == 3 ? 5000.0 : 500000.0)) * (holds ? 1.3 : 1.0);
         }
         {
             static std::vector<size_t> ord;
@@ -9098,8 +9732,9 @@ void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSk
                     sigM += (double)d.c.w * std::sqrt(std::max((S[0][0] + S[1][1] + S[2][2]) / 3.0, 1.0));
                 }
                 hx = glm::max(hx * 1.05, glm::dvec3(50.0));
+                groundBox(bc[gr.a], C, hx);
                 gBrickGroupHalfKm.push_back((float)(std::max({hx.x, hx.y, hx.z}) / 1000.0));
-                wB = 1.0 - glm::smoothstep(150000.0, 250000.0, std::max({hx.x, hx.y, hx.z}));
+                wB = sizeW(bc[gr.a], hx);
             }
             // (the eased weight: toward its size's share while wanted, toward 0 while leaving; without a slot, 0)
             {
@@ -9136,7 +9771,8 @@ void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSk
             }
             if (wB <= 0.0)
                 continue;
-            GpuPlumeBrick B;
+            GpuPlumeBrick B{};
+            const bool gnd = bc[gr.a].kind == 3;
             const double period = 2.0 * sigM / sw;   // the lobes ~ half a Gaussian's width (the billow volume's 4 cells / period)
             B.c = glm::vec4(glm::vec3(C), (float)std::max(period, 50.0));
             B.h = glm::vec4(glm::vec3(hx), (float)wB);
@@ -9164,8 +9800,56 @@ void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSk
             const int grp = bc[gr.a].grp;
             const double seed = grp >= 0 && (size_t)grp < L.visList.size() ? launch::hash01(L.visList[(size_t)grp].first, 91 + (bc[gr.a].kind == 1 ? 7 : 0), 1) : 0.5;
             B.misc = glm::vec4((float)brickGauss_.size(), (float)(gr.b - gr.a), (float)seed, (float)(eRef / sw));
+            if (gnd)
+            {
+                // (2026-12-16, issue_20261216_204809) The lift-off cloud: lobes of fixed sizes (plume_brick.comp
+                // groundLobes; on the puffs' growing size they would zoom) carried by the jet, its own sky light
+                // and the burning engine's light. The reference extinction is the HARMONIC mean of the puffs' peaks:
+                // weighted by density the fresh, small puffs at the pad set it and the big ones were all "edge".
+                const LBatch &LB = *L.visList[(size_t)grp].second;
+                double inv = 0.0;
+                glm::dvec3 isoM(0.0);
+                for (size_t k = gr.a; k < gr.b; ++k)
+                {
+                    const GpuDustCloud &d = bc[k].d;
+                    inv += (double)d.c.w / std::max((double)d.c.w * (double)d.ia.w, 1e-12);
+                    isoM += (double)d.c.w * glm::dvec3(bc[k].isoCol);
+                }
+                isoM /= sw;
+                B.misc.w = (float)(sw / std::max(inv, 1e-12));
+                B.c.w = 140.0f;
+                const double tauB = t - LB.tL;
+                const double jet = std::max(tauB - 8.0, 0.0) / 12.0;
+                B.iso.x = (float)(4500.0 * std::sqrt(std::max(L.cat.vehicles[LB.veh].flow1, 200.0) / 20000.0) / (1.0 + jet * jet));
+                B.iso.z = 2.0f;
+                const glm::dvec3 Gp = LaunchImpl::padGroundEcef(L, LB);
+                const glm::dvec3 org = toEnu(ecefToEci(Gp, t) - eye);
+                B.flow = glm::vec4(glm::vec3(org), (float)std::fmod(std::max(tauB, 0.0), 4096.0));
+                // the lobes ride the same wind as the puffs (buildParcels / makeWallJetPuff)
+                const glm::dvec3 w = LaunchImpl::groundWindEcef(LB);
+                const double drift = std::max(tauB, 0.0) - 15.0 * (1.0 - std::exp(-std::max(tauB, 0.0) / 15.0));
+                B.sun = glm::vec4(glm::vec3(toEnu(ecefToEci(w, t)) * drift), (float)(alb / sw));
+                B.amb = glm::vec4(glm::vec3(isoM), 0.0f);
+                // the engine light that is strongest on it (last frame's eye adaptation: engineLightsFlush runs later)
+                double best = 0.0;
+                for (const GpuDustCloud &el : engineLights_)
+                {
+                    const glm::dvec3 rl = glm::dvec3(el.c) - C;
+                    const double E = (double)el.c.w / (glm::dot(rl, rl) + glm::dot(hx, hx) * 0.1);
+                    if (E > best)
+                    {
+                        best = E;
+                        B.lpos = glm::vec4(glm::vec3(el.c), el.c.w * engineAdaptEased);
+                        B.lcol = glm::vec4(glm::vec3(el.ia) * (float)(alb / sw), el.ia.w);
+                    }
+                }
+            }
             for (size_t k = gr.a; k < gr.b; ++k)
+            {
                 brickGauss_.push_back(bc[k].d);
+                if (gnd)
+                    brickGauss_.back().col = glm::vec4(bc[k].sunCol, bc[k].d.col.w);
+            }
             bricks_.push_back(B);
         }
         for (auto it = L.brickEase.begin(); it != L.brickEase.end();)
@@ -9932,17 +10616,72 @@ nlohmann::json SatelliteSim::launchListJson(double hours) const
 // its exhaust water at 80-115 km (nlc::Deposit, keyed by batch): the upper stage's burn and the booster's ascent where
 // their tracks are in that band, x their flow and propellant's water share, at the water-weighted centroid of the
 // track. A pure function of the batch, so cached by key (`known`: an entry with m 0 = no launch / no water); a batch
-// not in the launch cache is built here and not kept (as `launch list` would, ~0.15 ms each).
-void SatelliteSim::launchWaterDeposits(double t0, double t1, std::unordered_map<uint64_t, nlc::Deposit> &known)
+// not in the launch cache is built for it and not kept (as `launch list` would, ~0.15 ms each with its day's rival
+// buckets warm, 5-40 ms with them cold).
+// (2026-12-16) Up to syncMax missing batches are built here; more go to a worker (LaunchState::DepJob, in parallel
+// with their candidates and rival buckets first, LaunchImpl::buildMissing) and the call returns false until they are
+// in: the caller asks again with the same window. The same deposits either way (buildBatch is a pure function of the
+// batch); the tracks are read here, on the main thread.
+bool SatelliteSim::launchWaterDeposits(double t0, double t1, std::unordered_map<uint64_t, nlc::Deposit> &known,
+                                       size_t syncMax)
 {
     if (!launchState || !launchesEnabled)
-        return;
+        return true;
     LaunchState &L = *launchState;
     LaunchImpl::ensureCatalog(L);
     if (!L.loaded)
-        return;
+        return true;
     if (!L.planesBuilt)
         LaunchImpl::buildPlanes(L, satOrbits, activeSatCount, constellations, launchLifeScale, launchDeployEra);
+    auto deposit = [&](const LBatch &B) {
+        nlc::Deposit d;
+        d.t = B.tL;
+        if (B.valid && B.veh >= 0)
+        {
+            const launch::Vehicle &vh = L.cat.vehicles[B.veh];
+            const Track &up = L.upperTrackFor(B.veh, L.cat.programs[B.prog].parkKm);
+            const Track &bt = LaunchImpl::boosterTr(L, B);
+            double W = 0.0, Wx = 0.0, Wxx = 0.0, Wt = 0.0;
+            auto take = [&](const Track &tr, uint8_t burn, double flow, double share) {
+                for (size_t i = 0; i < tr.p.size(); ++i)
+                {
+                    if (tr.burn[i] != burn || tr.p[i].y < 80000.0 || tr.p[i].y > 115000.0)
+                        continue;
+                    const double w = flow * tr.dt * share, x = tr.p[i].x;
+                    W += w;
+                    Wx += w * x;
+                    Wxx += w * x * x;
+                    Wt += w * (double)i * tr.dt;
+                }
+            };
+            take(up, launch::BURN_UPPER, vh.flow2, nlc::waterShare(vh.vex2, vh.soot));
+            take(bt, launch::BURN_ASCENT, vh.flow1, nlc::waterShare(vh.vex1, vh.soot));
+            if (W > 0.0)
+            {
+                const double xm = Wx / W;
+                const glm::dvec3 u = glm::normalize(LaunchImpl::trackEcef(B, xm, 0.0));
+                d.t = B.tL + Wt / W;
+                d.lat = std::asin(glm::clamp(u.z, -1.0, 1.0));
+                d.lon = std::atan2(u.y, u.x);
+                d.m = W;
+                d.sig0 = std::max(20000.0, std::sqrt(std::max(Wxx / W - xm * xm, 0.0)));
+            }
+        }
+        return d;
+    };
+    if (L.depJob)
+    {
+        // The worker's builds: still running (nothing new to learn: the caller keeps its window), or in.
+        if (!L.depJob->finished.load(std::memory_order_acquire))
+            return false;
+        if (L.depJob->th.joinable())
+            L.depJob->th.join();
+        if (L.depJob->gen == L.buildGen)
+            for (size_t q = 0; q < L.depJob->items.size(); ++q)
+                known.emplace(L.depJob->items[q].key, deposit(L.depJob->out[q]));
+        L.depJob.reset();
+    }
+    std::vector<LaunchImpl::ToBuild> missing;
     for (size_t pi = 0; pi < L.planes.size(); ++pi)
     {
         const LPlane &pl = L.planes[pi];
@@ -9953,56 +10692,39 @@ void SatelliteSim::launchWaterDeposits(double t0, double t1, std::unordered_map<
             const uint64_t key = batchKey((int)pi, k, b);
             if (known.count(key))
                 return;
-            const LBatch *Bp = nullptr;
-            LBatch nb;
             auto it = L.batches.find(key);
             if (it != L.batches.end())
-                Bp = &it->second;
+                known.emplace(key, deposit(it->second));
             else
-            {
-                nb.plane = (int)pi;
-                nb.k = k;
-                nb.b = b;
-                LaunchImpl::buildBatch(*this, L, nb, pl, life);
-                Bp = &nb;
-            }
-            const LBatch &B = *Bp;
-            nlc::Deposit d;
-            d.t = B.tL;
-            if (B.valid && B.veh >= 0)
-            {
-                const launch::Vehicle &vh = L.cat.vehicles[B.veh];
-                const Track &up = L.upperTrackFor(B.veh, L.cat.programs[B.prog].parkKm);
-                const Track &bt = LaunchImpl::boosterTr(L, B);
-                double W = 0.0, Wx = 0.0, Wxx = 0.0, Wt = 0.0;
-                auto take = [&](const Track &tr, uint8_t burn, double flow, double share) {
-                    for (size_t i = 0; i < tr.p.size(); ++i)
-                    {
-                        if (tr.burn[i] != burn || tr.p[i].y < 80000.0 || tr.p[i].y > 115000.0)
-                            continue;
-                        const double w = flow * tr.dt * share, x = tr.p[i].x;
-                        W += w;
-                        Wx += w * x;
-                        Wxx += w * x * x;
-                        Wt += w * (double)i * tr.dt;
-                    }
-                };
-                take(up, launch::BURN_UPPER, vh.flow2, nlc::waterShare(vh.vex2, vh.soot));
-                take(bt, launch::BURN_ASCENT, vh.flow1, nlc::waterShare(vh.vex1, vh.soot));
-                if (W > 0.0)
-                {
-                    const double xm = Wx / W;
-                    const glm::dvec3 u = glm::normalize(LaunchImpl::trackEcef(B, xm, 0.0));
-                    d.t = B.tL + Wt / W;
-                    d.lat = std::asin(glm::clamp(u.z, -1.0, 1.0));
-                    d.lon = std::atan2(u.y, u.x);
-                    d.m = W;
-                    d.sig0 = std::max(20000.0, std::sqrt(std::max(Wxx / W - xm * xm, 0.0)));
-                }
-            }
-            known.emplace(key, d);
+                missing.push_back({key, (int)pi, k, b, life});
         });
     }
+    if (missing.size() <= syncMax)
+    {
+        for (const LaunchImpl::ToBuild &tb : missing)
+        {
+            LBatch nb;
+            nb.plane = tb.pi;
+            nb.k = tb.k;
+            nb.b = tb.b;
+            LaunchImpl::buildBatch(*this, L, nb, L.planes[(size_t)tb.pi], tb.life);
+            known.emplace(tb.key, deposit(nb));
+        }
+        return true;
+    }
+    auto J = std::make_unique<LaunchState::DepJob>();
+    J->items = std::move(missing);
+    J->gen = L.buildGen;
+    LaunchState::DepJob *jp = J.get();
+    LaunchState *Lp = &L;
+    J->th = std::thread([this, Lp, jp] {
+        LaunchImpl::gBuildBg = true;   // (below normal priority, two cores left to the frame: as the walk's job)
+        kessler::lowerThreadPriority();
+        LaunchImpl::buildMissing(*this, *Lp, jp->items, jp->out);
+        jp->finished.store(true, std::memory_order_release);
+    });
+    L.depJob = std::move(J);
+    return false;
 }
 
 // Why batches did not fly: every batch the cache holds after listing `hours`, counted by program and reason.
@@ -10105,7 +10827,6 @@ bool SatelliteSim::launchGoToNextWhen(std::string &msg, int when, const std::str
     const double days = std::floor(tStart / 86400.0);
     simDayJ2000 = (int64_t)days;
     simSecInDay = tStart - days * 86400.0;
-    trailClearPending = true;
     timePaused = false;
     timeScaleIdx = 0;
     timeDir = 1.0f;
@@ -10991,7 +11712,7 @@ nlohmann::json SatelliteSim::launchJitterJson(int maxBatches)
 }
 
 // Selects the nearest drawn train member (kind 0) or retiree (1) above the horizon (harness `launch select`).
-bool SatelliteSim::launchSelect(int kind, std::string &msg, int member)
+bool SatelliteSim::launchSelect(int kind, std::string &msg, int member, bool easing)
 {
     if (!launchState)
         return false;
@@ -11005,10 +11726,15 @@ bool SatelliteSim::launchSelect(int kind, std::string &msg, int member)
         const SlotInfo &si = L.slots[s];
         if (!si.shown || (int)(si.owner % 2) != kind || (member >= 0 && (int)si.m != member))
             continue;
-        const glm::dvec3 P = satOrbitStateAt(L.elems[s], (double)simDayJ2000 * 86400.0 + simSecInDay).posEci;
+        const double tNow = (double)simDayJ2000 * 86400.0 + simSecInDay;
+        // (2026-12-10, harness `easing=1`) only a member leaving its open book now (SatModel::openBookBelowM), anywhere
+        if (easing && !(L.elems[s].restJoints && L.elems[s].restEaseDur > 0.0 && tNow > L.elems[s].restEaseT0 &&
+                        tNow < L.elems[s].restEaseT0 + L.elems[s].restEaseDur))
+            continue;
+        const glm::dvec3 P = satOrbitStateAt(L.elems[s], tNow).posEci;
         const glm::dvec3 rel = P - eye;
         const double d = glm::length(rel);
-        if (glm::dot(rel / d, up) < 0.05 || d >= best)
+        if ((!easing && glm::dot(rel / d, up) < 0.05) || d >= best)
             continue;
         best = d;
         bestSlot = (int)s;
@@ -11088,7 +11814,6 @@ bool SatelliteSim::launchGoToNextReentry(std::string &msg, bool watch)
     const double days = std::floor(t0 / 86400.0);
     simDayJ2000 = (int64_t)days;
     simSecInDay = t0 - days * 86400.0;
-    trailClearPending = true;
     timePaused = false;
     timeScaleIdx = 0;
     timeDir = 1.0f;
@@ -11146,7 +11871,7 @@ void SatelliteSim::buildLaunchSettingsSection(const UIInput &inp, UIRenderer &ui
                     tx(Txt::TipEveryConstellationIsKeptFlyingEach)))
         launchesEnabled = on;
     bool eraOn = launchDeployEra;
-    if (uiToggleRow(inp, ui, "LaunchEra", 0, tx(Txt::LblDeploymentEra20192036), eraOn,
+    if (uiToggleRow(inp, ui, "LaunchEra", 0, tx(Txt::LblDeploymentEra20192040), eraOn,
                     tx(Txt::TipTheConstellationsAreBuiltUpBy)))
         launchDeployEra = eraOn;
     if (!launchesEnabled)
@@ -11697,7 +12422,6 @@ bool SatelliteSim::launchGoToCrew(const std::string &station, const std::string 
     const double days = std::floor(tS / 86400.0);
     simDayJ2000 = (int64_t)days;
     simSecInDay = tS - days * 86400.0;
-    trailClearPending = true;
     timePaused = false;
     timeScaleIdx = 0;
     timeDir = 1.0f;
@@ -11801,7 +12525,6 @@ bool SatelliteSim::launchGoToStageEvent(std::string &msg, int ev, const std::str
         const double days = std::floor(tS / 86400.0);
         simDayJ2000 = (int64_t)days;
         simSecInDay = tS - days * 86400.0;
-        trailClearPending = true;
         timePaused = false;
         timeScaleIdx = 0;
         timeDir = 1.0f;
@@ -13436,7 +14159,6 @@ bool SatelliteSim::launchGoToKey(uint64_t key, bool moveObserver, double leadS, 
     const double days = std::floor(tStart / 86400.0);
     simDayJ2000 = (int64_t)days;
     simSecInDay = tStart - days * 86400.0;
-    trailClearPending = true;
     timePaused = false;
     timeScaleIdx = 0;
     timeDir = 1.0f;
@@ -14226,13 +14948,23 @@ void SatelliteSim::engineLightAdd(const glm::dvec3 &posEci, double intensitySuns
     const double reach = std::min(std::sqrt((double)skyExposure() * 0.9 * Il / 2.0e-3), 300.0e3);
     if (reach < 50.0)
         return;
-    const glm::dvec3 eye(obsECI);
+    const double tL = (double)simDayJ2000 * 86400.0 + simSecInDay;
+    const double thL = earthRotationAngle(tL);
+    const double ctL = std::cos(thL), stL = std::sin(thL);
+    const double obsRadL = followActive ? followRadiusM : (double)obsEyeRadiusM();
+    const glm::dvec3 obsEcefL = followActive ? followObsEcef : glm::normalize(glm::dvec3(obsDir)) * obsRadL;
+    const glm::dvec3 eye(ctL * obsEcefL.x - stL * obsEcefL.y, stL * obsEcefL.x + ctL * obsEcefL.y, obsEcefL.z);
     const glm::dvec3 rel = posEci - eye;
     const double dist = glm::length(rel);
     if (dist > 3.0e6 + reach)
         return;
-    const glm::dvec3 ex(eci2enuX), ey(eci2enuY), ez(eci2enuZ);
-    auto toEnu = [&](const glm::dvec3 &v) { return glm::dvec3(glm::dot(v, ex), glm::dot(v, ey), glm::dot(v, ez)); };
+    const glm::dvec3 enuZL = glm::normalize(glm::dvec3(obsDir));
+    const glm::dvec3 enuXL = glm::normalize(glm::cross(glm::dvec3(0.0, 0.0, 1.0), enuZL));
+    const glm::dvec3 enuYL = glm::cross(enuZL, enuXL);
+    auto toEnu = [&](const glm::dvec3 &v) {
+        const glm::dvec3 vEcef(ctL * v.x + stL * v.y, -stL * v.x + ctL * v.y, v.z);
+        return glm::dvec3(glm::dot(vEcef, enuXL), glm::dot(vEcef, enuYL), glm::dot(vEcef, enuZL));
+    };
     const float lum = std::max(glm::dot(col, glm::vec3(0.2126f, 0.7152f, 0.0722f)), 1e-3f);
     GpuDustCloud d{};
     d.c = glm::vec4(glm::vec3(toEnu(rel)), (float)Il);
@@ -14279,7 +15011,13 @@ void SatelliteSim::engineLightsFlush()
         for (const GpuDustCloud &d : engineLights_)
             R += (double)d.c.w / (glm::dot(glm::vec3(d.c), glm::vec3(d.c)) + (double)d.ia.w * (double)d.ia.w + 1.0);
         R /= std::max((double)moonGain, 1e-9);
-        const double aT = glm::mix(1.0, std::pow(1.0 + R / 2.0, -0.75), 1.0 - dayness);
+        const double nL = std::max((double)moonGain / 2.0e-6, 1.0);
+        const double adapt = std::pow(1.0 + R / 2.0, -0.75);
+        // (2026-12-16, issue_20261216_183909) Attenuate the non-physical night lift itself, not a linear mix with 1.0:
+        // mix(1, adapt, 1 - dayness) floored aT at dayness while lift stayed ~(1 - dayness)*2500, causing twilight
+        // launches (dayness ~ 0.2..0.4) to spike ~15x brighter than full night and blow out the entire pad to white!
+        const double liftNow = dayness + (1.0 - dayness) * nL;
+        const double aT = (dayness + (1.0 - dayness) * nL * adapt) / std::max(liftNow, 1.0);
         const double dt = glm::clamp((double)skyTaaFrameDt, 0.0, 0.5);
         const double rate = aT < engineAdaptEased ? 3.0 : 0.5;
         engineAdaptEased = (float)glm::mix((double)engineAdaptEased, aT, 1.0 - std::exp(-dt * rate));
@@ -14582,7 +15320,6 @@ bool SatelliteSim::launchGoToLanding(int which, double leadS, double distM, std:
         const double days = std::floor(tS / 86400.0);
         simDayJ2000 = (int64_t)days;
         simSecInDay = tS - days * 86400.0;
-        trailClearPending = true;
         timePaused = false;
         timeScaleIdx = 0;
         timeDir = 1.0f;
@@ -14620,7 +15357,6 @@ bool SatelliteSim::launchGoToLanding(int which, double leadS, double distM, std:
     const double days = std::floor(tS / 86400.0);
     simDayJ2000 = (int64_t)days;
     simSecInDay = tS - days * 86400.0;
-    trailClearPending = true;
     timePaused = false;
     timeScaleIdx = 0;
     timeDir = 1.0f;
@@ -15194,7 +15930,6 @@ bool SatelliteSim::launchGoToShipLanding(double leadS, double distM, double azDe
     const double days = std::floor(tS / 86400.0);
     simDayJ2000 = (int64_t)days;
     simSecInDay = tS - days * 86400.0;
-    trailClearPending = true;
     timePaused = false;
     timeScaleIdx = 0;
     timeDir = 1.0f;
@@ -16144,7 +16879,6 @@ bool SatelliteSim::missionJump(const MissionSubject &s, int dir, int index, std:
     simSecInDay = tNew - days * 86400.0;
     timeScaleIdx = 0; // at 1x: the milestone happens in front of you
     timeDir = 1.0f;
-    trailClearPending = true;
     skyTaaHistValid = false;
     cv2HistoryValid = false;
     missionAttachAt(s, tNew, sel, fol);
@@ -16196,7 +16930,7 @@ nlohmann::json SatelliteSim::missionSubjectJson(const MissionSubject &s) const
 }
 
 // ── The deployment era (2026-10-20) ──────────────────────────────────────────────────────────────────
-// The constellations are BUILT UP between the late 2010s and 2036: every plane a program's "deployment" block covers is
+// The constellations are BUILT UP between the late 2010s and 2040: every plane a program's "deployment" block covers is
 // first filled by launches along the block's S-curve (LPlane::fillT, buildPlanes), and a slot is not there before its
 // first fill arrives; stations, the 2020 benchmark shells and the debris field follow "roster_history" (count over
 // time, members in a hashed order). rosterLife holds each roster satellite's born / gone second (since the Kessler
@@ -16601,6 +17335,46 @@ nlohmann::json SatelliteSim::launchPadStatsJson(double hours) const
     j["launches_per_day"] = (double)list.size() / std::max(hours / 24.0, 1e-9);
     j["same_pad_pairs_within_90min"] = pairs90;
     j["same_pad_pairs_per_week"] = pairs90 * 168.0 / std::max(hours, 1.0);
+    // (2026-12-19) The towers: ships caught in the window (of its launches) on a pad a launch needs, or one another ship is
+    // still held on.
+    {
+        const LaunchState &L = *launchState;
+        const double t = (double)simDayJ2000 * 86400.0 + simSecInDay;
+        std::map<int, std::vector<double>> lift, caught; // by pad
+        for (const auto &kv : L.batches)
+        {
+            const LBatch &B = kv.second;
+            if (!B.valid || B.tL < t || B.tL > t + hours * 3600.0)
+                continue;
+            if (L.sitePad[(size_t)B.site] >= 0)
+                lift[L.sitePad[(size_t)B.site]].push_back(B.tL);
+            if (B.shipLands && B.landPad >= 0 && B.tShipCatch < t + hours * 3600.0 - kCaughtHoldS)
+                caught[B.landPad].push_back(B.tShipCatch);
+        }
+        int nC = 0, through = 0, booster = 0, ships = 0;
+        for (auto &kv : caught)
+        {
+            std::sort(kv.second.begin(), kv.second.end());
+            for (size_t a = 0; a < kv.second.size(); ++a)
+            {
+                ++nC;
+                const double tc = kv.second[a];
+                bool up = false, held = false;
+                for (double tl : lift[kv.first])
+                {
+                    up |= tl > tc - 60.0 && tl < tc + kCaughtHoldS;
+                    held |= tl <= tc - 60.0 && tl > tc - kCaughtHoldS - 480.0;
+                }
+                through += up;
+                booster += held;
+                ships += a + 1 < kv.second.size() && kv.second[a + 1] - tc < kCaughtHoldS;
+            }
+        }
+        j["ships_caught"] = nC;
+        j["ship_held_at_a_lift_off"] = through;
+        j["ship_caught_over_the_booster"] = booster;
+        j["ship_caught_over_a_ship"] = ships;
+    }
     j["busiest_pad_24h"] = maxPadDay;
     j["sites"] = sites;
     return j;

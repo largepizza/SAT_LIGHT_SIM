@@ -11,7 +11,7 @@
 #      through it: its window once (2026-11-18, issue_20261118_181440: a backward card resumed forward, so a rewind
 #      could never get past the moment)
 #   4  the clock SET past it (running and paused): nothing
-#   5  a Watch (the 2037-01-31 total lunar eclipse): its window
+#   5  a Watch (the 2040-11-18 total lunar eclipse): its window
 #   6  every window fired at 1024x768 and 1600x900: dumps (ui_lowres check) and captures (the contact sheet)
 #   7  the Sun's Fury crossed forward at 1 d/s (30 min after a `time set`: the first frame after a set counts); then
 #      1 w/s on: the first collision, then every window acknowledged as it comes (10%: read the log); the share
@@ -19,7 +19,12 @@
 #   8  Explode before the Fury: the warning; No leaves the satellite; PRAISE BE TO THE SUN lands at the Fury (its
 #      window); Yes breaks it up; a second Explode after it: no warning
 # Waits are frames at 0.05 s each.
-time set 2037-01-10T00:00:00Z
+# RE-DATED 2026-12-10 with the story (comet perihelion + 6 h = 2041-05-01 03:25:59.7, Earth pass / storm 2041-05-29
+# 02:30, the Fury 03:00): the perihelion steps start AFTER the 2041-04-30 11:52 eclipse (15.5 h before the comet's
+# moment, so the fast-rate starts are 13:00 that day), the Fury step starts at 02:40 (after the comet's two windows).
+# The cascade (prebake 860a1d0f8478145e, baked 2026-12-11): first collision 2041-05-29 03:21:32, 10% destroyed
+# 2041-07-10 21:28:49 (day 42.8), 50% 2041-08-17 02:03:46 (day 80.0). Passes whole on these dates (2026-12-11).
+time set 2041-03-22T00:00:00Z
 time pause
 observer lat=-31 lon=24 agl=2
 camera az=90 el=20 fov=70
@@ -31,7 +36,7 @@ wait 10
 events list
 
 # -- 2 forward --
-time set 2037-02-17T22:00:00Z
+time set 2041-05-01T02:36:00Z
 time scale 1h
 time play
 wait 30 maxs=0
@@ -49,7 +54,7 @@ expect state.events.time_paused false
 # -- 3 backward --
 # (2 h back at 1 h/s = 40 frames, from 1 h 40 min past the moment: ends 20 min before it)
 time pause
-time set 2037-02-17T23:40:00Z
+time set 2041-05-01T04:17:00Z
 time scale 1h
 time reverse on
 time play
@@ -74,14 +79,14 @@ wait 20 maxs=0
 expect state.events.open false
 
 # -- 4 set past --
-time set 2037-02-17T22:00:00Z
+time set 2041-05-01T02:36:00Z
 wait 2
-time set 2037-02-18T03:00:00Z
+time set 2041-05-01T07:36:00Z
 wait 10
 expect state.events.open false
 time pause
-time set 2037-02-17T20:00:00Z
-time set 2037-02-18T03:00:00Z
+time set 2041-05-01T00:36:00Z
+time set 2041-05-01T07:36:00Z
 time play
 wait 10
 expect state.events.open false
@@ -89,7 +94,7 @@ events state
 
 # -- 5 a Watch --
 time pause
-time set 2037-01-25T00:00:00Z
+time set 2040-11-15T00:00:00Z
 skyevents events
 skyevents watch lunar
 expect state.events.open true
@@ -132,10 +137,10 @@ ui dump 1024x768_ev_comet_meteor_storm
 capture 1024x768_ev_comet_meteor_storm ui=on
 events ack
 time pause
-events fire australasian_eclipse
+events fire african_eclipse
 wait 3
-ui dump 1024x768_ev_australasian_eclipse
-capture 1024x768_ev_australasian_eclipse ui=on
+ui dump 1024x768_ev_african_eclipse
+capture 1024x768_ev_african_eclipse ui=on
 events ack
 time pause
 events fire suns_fury
@@ -214,10 +219,10 @@ ui dump 1600x900_ev_comet_meteor_storm
 capture 1600x900_ev_comet_meteor_storm ui=on
 events ack
 time pause
-events fire australasian_eclipse
+events fire african_eclipse
 wait 3
-ui dump 1600x900_ev_australasian_eclipse
-capture 1600x900_ev_australasian_eclipse ui=on
+ui dump 1600x900_ev_african_eclipse
+capture 1600x900_ev_african_eclipse ui=on
 events ack
 time pause
 events fire suns_fury
@@ -270,7 +275,7 @@ time pause
 # does not stick. Crossed BACKWARD at 1d / 1w / 1mo / 1yr: no window, the clock runs on back at the same rate (read
 # `events state` -> clock_from_moment_s, well below 0; issue_20261118_181440). Then a queued pair (the comet passes the
 # Earth, its meteor storm 1 s later), a Watch, and the Watch's landing rewound and run forward again (its window again).
-time set 2037-02-17T18:00:00Z
+time set 2041-04-30T22:36:00Z
 time scale 1d
 time reverse off
 time play
@@ -286,7 +291,7 @@ expect state.events.clock_from_moment_s 3.05 tol=0.05
 expect state.events.time_scale 1x
 events state
 time pause
-time set 2037-02-17T00:00:00Z
+time set 2041-04-30T13:00:00Z
 time scale 1w
 time play
 wait 10 maxs=0
@@ -299,7 +304,7 @@ expect state.events.open false
 expect state.events.clock_from_moment_s 3 tol=0.05
 events state
 time pause
-time set 2037-02-10T00:00:00Z
+time set 2041-04-30T13:00:00Z
 time scale 1mo
 time play
 wait 10 maxs=0
@@ -321,7 +326,7 @@ expect state.events.time_scale 1x
 expect state.events.time_reverse false
 events state
 time pause
-time set 2037-02-01T00:00:00Z
+time set 2041-04-30T13:00:00Z
 time scale 1yr
 time play
 wait 10 maxs=0
@@ -334,7 +339,7 @@ expect state.events.open false
 expect state.events.clock_from_moment_s 3.05 tol=0.05
 events state
 time pause
-time set 2037-02-18T03:00:00Z
+time set 2041-05-01T07:36:00Z
 time scale 1d
 time reverse on
 time play
@@ -345,7 +350,7 @@ expect state.events.time_scale 1d
 expect state.events.time_paused false
 events state
 time pause
-time set 2037-02-18T22:00:00Z
+time set 2041-05-02T02:36:00Z
 time scale 1w
 time reverse on
 time play
@@ -355,7 +360,7 @@ expect state.events.time_reverse true
 expect state.events.time_scale 1w
 events state
 time pause
-time set 2037-02-25T00:00:00Z
+time set 2041-05-08T00:00:00Z
 time scale 1mo
 time reverse on
 time play
@@ -365,7 +370,7 @@ expect state.events.time_reverse true
 expect state.events.time_scale 1mo
 events state
 time pause
-time set 2037-03-15T00:00:00Z
+time set 2041-05-27T00:00:00Z
 time scale 1yr
 time reverse on
 time play
@@ -376,7 +381,7 @@ expect state.events.time_scale 1yr
 events state
 time pause
 time reverse off
-time set 2037-03-16T00:00:00Z
+time set 2041-05-28T00:00:00Z
 time scale 1w
 time play
 wait 10 maxs=0
@@ -393,7 +398,7 @@ events state
 # (the pair again, the second rewound before its moment: shown with the clock 1 s before it, then rewound an hour
 # and run forward through both: both windows again, the queued one too)
 time pause
-time set 2037-03-16T00:00:00Z
+time set 2041-05-28T00:00:00Z
 time scale 1w
 time play
 wait 10 maxs=0
@@ -422,7 +427,7 @@ wait 30 maxs=0
 expect state.events.open false
 events state
 time pause
-time set 2037-01-25T00:00:00Z
+time set 2040-11-15T00:00:00Z
 time scale 1yr
 skyevents events
 skyevents watch lunar
@@ -443,7 +448,7 @@ kessler prebake require=1
 expect state.kessler.cache_source prebake
 kessler wait days=60
 time pause
-time set 2037-07-15T02:30:00Z
+time set 2041-05-29T02:40:00Z
 time scale 1d
 time play
 wait 20 maxs=0
@@ -492,36 +497,38 @@ time pause
 # the share destroyed at later dates (the cascade replayed from the prebake: ~2 min for 1100 days, applies-bound,
 # measured 2026-11-18; a stale prebake fails at the top of section 7 in seconds instead of computing it live for 16 min)
 kessler wait days=1100 maxs=240
-time set 2037-12-01T00:00:00Z
+time set 2041-10-15T00:00:00Z
 wait 20
 events state
-time set 2038-03-01T00:00:00Z
+time set 2042-01-13T00:00:00Z
 wait 20
 events state
-time set 2038-07-01T00:00:00Z
+time set 2042-05-15T00:00:00Z
 wait 20
 events state
-time set 2038-12-01T00:00:00Z
+time set 2042-10-15T00:00:00Z
 wait 20
 events state
-time set 2039-06-01T00:00:00Z
+time set 2043-04-15T00:00:00Z
 wait 20
 events state
-time set 2040-01-01T00:00:00Z
+time set 2043-11-15T00:00:00Z
 wait 20
 events state
-time set 2040-07-01T00:00:00Z
+time set 2044-05-15T00:00:00Z
 wait 20
 events state
 
 # -- 10 the shares at fast rates: the clock back to the share's own second (2026-11-18) --
-# 1 mo/s from 2037-08-20: 10% opens with the clock at its second (the walk lags ~7 frames = ~10 days; it used to open
-# there, 2037-09-22). Then 1 yr/s on from there (the baseline: 10%): the walk is still
-# running when the clock meets Betelgeuse (12-25: its window first); the walk that ends under that window keeps its
+# 1 mo/s from 2041-07-04 (day 36): 10% (07-10 21:28:49) opens with the clock at its second (the walk lags ~7 frames
+# = ~10 days; it used to open there). Then 1 yr/s on from there (the baseline: 10%): the walk is still
+# running when the clock meets the next moment's window (the partial lunar eclipse of 2041-11-08 since the re-date;
+# Betelgeuse, 12-25, on the 2037 dates): that window first; the walk that ends under that window keeps its
 # baseline (it used to take 68% as the new baseline: the 50% window never opened), so after it the next walk finds 50%
-# passed and the clock goes back to its second; then at 1 mo/s through 12-25 again: Betelgeuse is not shown again.
+# passed and the clock goes back to its second (08-17 02:03:46); then at 1 mo/s through 11-08 again (60 frames = 90
+# days, to 11-15): the lunar eclipse is not shown again.
 time pause
-time set 2037-08-20T00:00:00Z
+time set 2041-07-04T00:00:00Z
 # (back from 2040: the cascade is replayed from the prebake, from the next frame on, and the clock is held at its
 # frontier: wait until it is past 10%)
 wait 5 maxs=0
@@ -544,7 +551,7 @@ events state
 kessler wait days=170
 time scale 1yr
 wait 40 maxs=0
-expect state.events.id betelgeuse_explodes
+expect state.events.id lunar_eclipse
 events state
 ui click EventWinBtn:0
 wait 30 maxs=0
@@ -567,7 +574,7 @@ time pause
 
 # -- 8 the explode warning --
 window 1600x900
-time set 2037-07-01T06:00:00Z
+time set 2041-05-15T06:00:00Z
 wait 5
 select const "Starlink Gen1"
 ui open info
@@ -593,7 +600,7 @@ expect state.events.id suns_fury
 events state
 events ack
 time pause
-time set 2037-07-01T06:00:00Z
+time set 2041-05-15T06:00:00Z
 wait 5
 select const "Starlink Gen1"
 wait 5

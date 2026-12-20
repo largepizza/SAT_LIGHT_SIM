@@ -88,7 +88,8 @@ glitters with their reflections.
   over the available sites. Its choice is held for a lock window and the mirror slews between sites at a limited
   rate. All of it is a pure function of time, so running time backwards reproduces the same beams.
 - **Look-up and nearest place.** All loaded target names are indexed by the bottom-right HUD **Look up** search
-  field (alongside cities in `data/cities.tsv` and launch sites in `launches.json`), and appear in the
+  field (alongside cities in `data/cities.tsv`, launch sites in `launches.json` and observatories in
+  [`observatories.json`](index.md#observatories-observatoriesjson)), and appear in the
   nearest-place label when within 500 km and below 100 km MSL.
 
 The shipped `data/reflector_targets.json` contains 68 targets: 59 `solar` sites (including the 6 km² Mississippi

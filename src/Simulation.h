@@ -177,6 +177,10 @@ public:
     // the load pass's initial layout) and draws the UI in ctx.renderPassLoad. Default: never.
     virtual bool wantsPreUiCopy() const { return false; }
     virtual void recordPreUiCopy(VkCommandBuffer /*cmd*/, VulkanContext& /*ctx*/, VkImage /*image*/) {}
+    // Called inside the active render pass right AFTER recordPreUiCopy() (if any) and BEFORE ui.record():
+    // for overlays such as Photo Mode's viewfinder that sit under the Clay UI and must never be captured by
+    // pre-UI copies (auto-exposure meter, turbulence warp, eye-hold grab, clean video). Default: no-op.
+    virtual void recordPostPreUiDraw(VkCommandBuffer /*cmd*/, VulkanContext& /*ctx*/) {}
     // HQ photo (review 13): while this returns a factor > 0, App renders into an offscreen target of
     // that many times the window's size (VulkanContext::beginPhotoTarget, then onResize), without
     // acquiring, presenting or drawing the UI. Polled once per frame right after finalizeScreenshot;

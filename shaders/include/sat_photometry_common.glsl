@@ -53,7 +53,7 @@ struct AttGroup {
     float jointAngleRad;
     uint  parent;
     float jointLimitLimb; // 1 = jointLimitRad is added to the limb dip acos(R_EARTH / R_sat) ("limit_ref": "limb")
-    float grpPad1;
+    float rootTurnRad;    // roots: the frame turned about its second axis after the law (GpuAttGroup::rootTurnRad)
 };
 
 struct SatType {

@@ -505,7 +505,6 @@ bool SatelliteSim::weatherFeaturedAct(int slot, int act, std::string &msg)
         const glm::dvec3 to3 = target - oe * glm::dot(target, oe);
         camera.fovYDeg = std::max(camera.fovYDeg, 60.0f);
         aimCameraAzEl((float)glm::degrees(std::atan2(glm::dot(to3, oEast), glm::dot(to3, oNorth))), el);
-        trailClearPending = true;
         skyTaaHistValid = false;
         cv2HistoryValid = false;
         for (double &bb : cv2WxBakedT) bb = -1e30;

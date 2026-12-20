@@ -21,6 +21,7 @@ mirrors on [Reflectors and beams](../simulation/reflectors.md), launches on [Lau
 | `launches.json` | `./` | Launch sites, launch vehicles, the programs that keep constellations flying, crew and cargo flights, the deployment era | [Below](#the-launch-catalogue-launchesjson) |
 | `launch_coasts.json` | `./` | Fine coastlines around coastal launch sites (generated) | [Below](#the-launch-catalogue-launchesjson) |
 | `reflector_targets.json` | `./` | Ground sites that sunlight-reflecting mirrors aim at | [Reflector targets](reflector-targets.md) |
+| `observatories.json` | `./` | Ground-based observatories for the **Look up** search and the nearest-place label | [Below](#observatories-observatoriesjson) |
 | `assets/sound/ambience/ambience.json` | `assets/sound/ambience/` | The ambient sound layers and what drives them | [Ambience](../sound/ambience.md) |
 | `assets/sound/music/` | `assets/sound/music/` | The soundtrack: drop in MP3, FLAC or WAV files | [Music and tonality](../sound/music.md) |
 | `<user data>/cinematics/*.json` | user data folder | Saved camera moves (written by the Cinematics window) | [Features](../using/features.md#cinematics) |
@@ -46,7 +47,8 @@ All of these files are read **once, at start-up**. There is no live reload: save
 
 !!! warning "The copy trap when building from source"
     A build copies `data/constellations.json`, `data/constellations.schema.json`, `data/reflector_targets.json`,
-    `data/launches.json`, `data/launch_coasts.json`, `data/geo_satellites.json` and `data/satellite_models/` next
+    `data/launches.json`, `data/launch_coasts.json`, `data/geo_satellites.json`, `data/observatories.json` and
+    `data/satellite_models/` next
     to the executable whenever the source copies change. If you edit the copies
     next to the executable and then build after a source change, the build overwrites your edits. Pick one place
     to edit: the files in `data/` (and rebuild), or the files next to the executable (and do not build). In a
@@ -128,6 +130,37 @@ the wrist); `launch check` reports any shortfall as `berth_arm_reach_short_m`. S
 after adding or moving a coastal site. Without it the pads stand on the global water map. See
 [Launch visuals](../rendering/launch-visuals.md).
 
+## Observatories: observatories.json
+
+`observatories.json` lists ground-based observatories, optical and radio, for the bottom bar's **Look up** search
+and the nearest-place label (see [Features](../using/features.md)). The shipped file has 61. It is one object with
+an `"observatories"` array (and a `"_comment"` array the loader ignores); each entry is:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `name` | string, required | The site's name, as searched and shown. The label is cut at its first `", "` or `" ("` and at 30 characters |
+| `lat`, `lon` | degrees, required | WGS84, east positive: the main telescope or the summit |
+| `elev_m` | metres, default 0 | The site's height above sea level |
+| `aliases` | array of strings, optional | Other names that find the site: its telescopes, surveys, the mountain |
+
+```json
+{
+  "name": "Mauna Kea Observatories",
+  "lat": 19.8222, "lon": -155.4749, "elev_m": 4205,
+  "aliases": ["Mauna Kea", "Keck Observatory", "Subaru Telescope", "Gemini North", "CFHT"]
+}
+```
+
+- **Where the look-up stands you.** 5 m above whichever is higher: the rendered ground or `elev_m`. The elevation
+  map is coarse and sits hundreds of metres under a summit, so `elev_m` is what puts the observer at the site's
+  real altitude, and that altitude sets its sky. Give the summit's height, not the town's.
+- **Aliases.** An alias is used only where it matches better than the name. The notice then names both:
+  "Subaru Telescope (Mauna Kea Observatories)". Searching folds case, accents and punctuation, and reads the word
+  "Mt" as "Mount", so you need not list both spellings.
+- **Ranking.** In a tie between equally good matches an observatory counts as a place of 1 million people, like a
+  reflector or launch site, and in the nearest-place label its distance is shortened by 2 km.
+- Keep names ASCII: the UI font is ASCII, and other characters are shown as `?`.
+
 ## Validation and logs
 
 Problems are reported in two places:
@@ -169,6 +202,9 @@ model without starting the program. See [Satellite models](satellite-models.md#v
 | A legacy type's attitude groups are invalid | The type falls back to one nadir-pointing group |
 | `reflector_targets.json` missing, invalid or empty | About 200 randomly placed ground sites are generated |
 | `launches.json` missing or invalid | No launches; the constellations are all there at every date |
+| `observatories.json` missing | No observatories in the look-up; nothing is logged |
+| `observatories.json` not valid JSON | No observatories; logged (`places: observatories.json: ...`) |
+| An observatory without `name`, `lat` or `lon` | That entry is skipped |
 | A `List` entry's `members_file` missing or invalid | Logged; only the inline members fly (an entry with none is skipped) |
 | More than 201 reflector targets | The list is cut at 201 |
 | More than 10 000 000 satellites in total | The roster is cut at 10 000 000 |
@@ -181,5 +217,6 @@ model without starting the program. See [Satellite models](satellite-models.md#v
 - `src/simulations/Launches.cpp`: the `launches.json` loader (`launch::Catalog::load()`);
   `src/simulations/SatelliteSimLaunches.cpp`: everything that flies from it.
 - `src/simulations/SatModel.cpp`: `loadSatModel()`, `parseAttitudeGroupJson()`, `satMaterialPresets()`.
+- `src/simulations/SatelliteSimPlaces.cpp`: the `observatories.json` loader (`placesEnsure()`) and the look-up.
 - `src/Paths.cpp`: the executable and user data folders.
 - `tools/sat_model_tool/`: SatModelTool.

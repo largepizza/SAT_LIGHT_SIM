@@ -35,10 +35,10 @@ layout(location = 0) out vec4 outColor;
 // here — see starDescLayout in SatelliteSim.cpp).
 layout(set = 0, binding = 2) uniform sampler2D cloudTargetA; // a = tCloudOcclude (>=0 => >=90% opaque)
 layout(set = 0, binding = 3) uniform sampler2D cloudTargetB; // rgb = A_total (cloud transmittance)
-// Shared terrain/ocean depth — new binding (long-exposure trail follow-up, see SatelliteSim.cpp's
-// initStars()). This pipeline's LIVE draw gets terrain occlusion for free from the main render
-// pass's hardware depth test, so this binding is normally unused here — only the trail draw (no
-// depth attachment of its own) sets pc.manualTerrainTest and pays for the fetch.
+// Shared terrain/ocean depth (see SatelliteSim.cpp's initStars()). At renderScale 1.0 this pipeline
+// gets terrain occlusion for free from the main render pass's hardware depth test, so the binding
+// is normally unused here — only a draw with pc.manualTerrainTest set (renderScale < 1, see
+// buildPointDrawPC) pays for the fetch.
 layout(set = 0, binding = 4) uniform sampler2D sceneDepthTex;
 
 // Declares a prefix of PointDrawPC (128 bytes — see SatelliteSim.h), through manualTerrainTest,
@@ -93,8 +93,7 @@ void main() {
     float cloudVis = cloudHardOcclude * pow(clamp(cloudBlock, 0.0, 1.0), kStarCloudSuppressPower);
 
     // ── Terrain occlusion ─────────────────────────────────────────────────────
-    // Set by (a) the long-exposure trail draw, whose offscreen render pass has no depth attachment,
-    // and (b) the live draw at renderScale < 1.0, where the sky pass is a low-res prepass that never
+    // Set by the draw at renderScale < 1.0, where the sky pass is a low-res prepass that never
     // writes the frame's depth buffer (see buildPointDrawPC). At renderScale 1.0 the live draw
     // instead gets this for free from the hardware depth test against sat_sky.frag's gl_FragDepth.
     //

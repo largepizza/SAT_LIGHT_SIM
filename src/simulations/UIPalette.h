@@ -125,7 +125,21 @@ inline constexpr const char *kUiThemeKeys[] = {"classic", "navy", "night", "midn
     X(chipIdle, UIC(0, 0, 0, 84), UIC(0, 4, 12, 84), UIC(0, 0, 0, 84), UIC(0, 0, 0, 84))                                         \
     X(chipHover, UIC(0, 0, 0, 150), UIC(0, 4, 12, 150), UIC(0, 0, 0, 150), UIC(0, 0, 0, 150))                                     \
     X(chipOn, UIC(150, 20, 20, 150), UIC(10, 36, 110, 150), UIC(40, 0, 0, 150), UIC(150, 20, 20, 150))                              \
-    X(chipOnHover, UIC(150, 20, 20, 205), UIC(10, 36, 110, 205), UIC(40, 0, 0, 205), UIC(150, 20, 20, 205))
+    X(chipOnHover, UIC(150, 20, 20, 205), UIC(10, 36, 110, 205), UIC(40, 0, 0, 205), UIC(150, 20, 20, 205))                        \
+    /* Modernized plots, underline tabs, segmented controls, and standardized tables (2026-12-11) */                               \
+    X(plotGrid, UIC(255, 255, 255, 16), UIC(140, 180, 255, 18), UIC(255, 0, 0, 14), UIC(255, 255, 255, 14))                        \
+    X(plotGridMajor, UIC(255, 255, 255, 28), UIC(140, 180, 255, 30), UIC(255, 0, 0, 24), UIC(255, 255, 255, 24))                   \
+    X(plotAxis, UIC(255, 255, 255, 42), UIC(140, 180, 255, 46), UIC(255, 0, 0, 36), UIC(255, 255, 255, 36))                        \
+    X(plotCrosshair, UIC(255, 255, 255, 92), UIC(170, 210, 255, 96), UIC(255, 0, 0, 82), UIC(255, 255, 255, 90))                   \
+    X(plotOverlayBg, UIC(10, 10, 12, 138), UIC(4, 7, 16, 148), UIC(5, 0, 0, 148), UIC(4, 4, 5, 148))                               \
+    X(plotOverlayBgHv, UIC(22, 22, 26, 205), UIC(10, 18, 40, 210), UIC(16, 0, 0, 205), UIC(14, 14, 16, 210))                       \
+    X(plotOverlayBorder, UIC(255, 255, 255, 34), UIC(120, 165, 255, 40), UIC(255, 0, 0, 30), UIC(255, 255, 255, 28))               \
+    X(tabUnderline, UIC(215, 55, 55, 255), UIC(72, 145, 255, 255), UIC(195, 0, 0, 255), UIC(215, 55, 55, 255))                     \
+    X(segTrack, UIC(16, 16, 18, 220), UIC(5, 8, 18, 225), UIC(6, 0, 0, 225), UIC(5, 5, 6, 230))                                    \
+    X(segActive, UIC(52, 52, 58, 245), UIC(18, 36, 86, 245), UIC(36, 0, 0, 245), UIC(28, 28, 32, 248))                             \
+    X(tableHeaderBg, UIC(18, 18, 20, 160), UIC(7, 11, 24, 165), UIC(8, 0, 0, 160), UIC(6, 6, 7, 175))                              \
+    X(tableDivider, UIC(255, 255, 255, 16), UIC(120, 160, 255, 18), UIC(255, 0, 0, 14), UIC(255, 255, 255, 12))                    \
+    X(metricDivider, UIC(255, 255, 255, 22), UIC(120, 160, 255, 24), UIC(255, 0, 0, 18), UIC(255, 255, 255, 18))
 
 namespace Pal
 {

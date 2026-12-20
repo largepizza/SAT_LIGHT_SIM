@@ -84,19 +84,24 @@ int yearOf(double t)
     return (int)(y + (m <= 2));
 }
 
-// The scripted Great Comet of 2037: tools/comet_design.py solved these against the sim's own Earth (kEarthElements):
-// a retrograde Kreutz-like sungrazer (q 0.0062 AU = 1.33 solar radii, i 142 deg) at perihelion 2037-02-17 16:49 UTC,
-// passing 560,000 km from the Earth (outside the Moon's orbit, over the northern hemisphere) on 2037-03-17 03:30 UTC.
+// The scripted Great Comet of 2041: tools/comet_design.py solved these against the sim's own Earth (kEarthElements):
+// a retrograde Kreutz-like sungrazer (q 0.0062 AU = 1.33 solar radii, i 142 deg) at perihelion 2041-04-30 21:25 UTC,
+// passing 560,000 km from the Earth (outside the Moon's orbit, over the northern hemisphere) on 2041-05-29 02:30 UTC.
+// The story hangs on those two moments: perihelion is the evening of the total solar eclipse of 2041-04-30 (greatest
+// 11:52 UTC, when the comet is 9.5 h from perihelion, 11.6 solar radii from the Sun and 1.7 deg from it in the sky),
+// and the Earth pass is half an hour before the Sun's Fury's CME arrives (SatelliteSimKessler.cpp kFuryArriveT). Until
+// 2026-12-10 it was C/2036 X1, the Great Comet of 2037 (perihelion 2037-02-17 16:49, Earth 2037-03-17 03:30; node
+// 176.6499, peri 189.4051, tPeri 1171774146.9): the same design, four years earlier.
 Elements makeGreat()
 {
     Elements e;
-    std::snprintf(e.name, sizeof(e.name), "C/2036 X1 (Great Comet of 2037)");
+    std::snprintf(e.name, sizeof(e.name), "C/2041 C1 (Great Comet of 2041)");
     e.q = 0.0062;
     e.e = 1.0;
     e.iDeg = 141.9995;
-    e.nodeDeg = 176.6499;
-    e.periDeg = 189.4051;
-    e.tPeri = 1171774146.9;
+    e.nodeDeg = 247.8317;
+    e.periDeg = 189.3239;
+    e.tPeri = 1304241959.7;
     e.H = 6.0;
     e.n = 4.0;
     e.rSat = 0.04;

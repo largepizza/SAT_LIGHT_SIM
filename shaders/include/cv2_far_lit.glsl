@@ -202,11 +202,19 @@ vec3 cfSlabLit(vec3 up, vec3 dir, float hTop, float span, float tau, float mu, f
     // City light under the cloud by night (the far layer's term: the march's comes from its light volume).
     if (dayness < 0.9) {
         vec2  uv  = vec2((atan(dirE.y, dirE.x) + PI) / (2.0 * PI), (0.5 * PI - asin(clamp(dirE.z, -1.0, 1.0))) / PI);
-        vec3  cr  = textureLod(earthNightTex, uv, 3.0).rgb;
+        // Through a cubic B-spline (common.glsl textureBspline; issue_20261212_225127): read bilinearly, cityBrightness's
+        // saturating curve made each 39 x 29 km texel a flat-topped square, a grid over every lit region from orbit.
+        vec3  cr  = textureBspline(earthNightTex, uv, 3.0);
         float lum = dot(cr, vec3(0.2126, 0.7152, 0.0722));
         float R   = 0.1125 * tau / (1.0 + 0.1125 * tau);
-        L += (cr / max(lum, 0.001)) * cityBrightness(lum) * (1.0 - dayness) * kCityUpwellStrength
-           * cloud.ambientGain * (1.0 - R) * (1.0 - T);
+        float cK  = cityBrightness(lum) * kCityUpwellStrength * cloud.ambientGain * (1.0 - R);
+        // Photo mode's physical render (sensorSkyTint[0].w = 2, issue_20261215_202659; == cloud_v2_march.comp "CITY LIGHT
+        // FROM BELOW", keep in step): the map less its land / ocean base and 0.0005, x kSensorCityU x G (sensorSkyTint[1].w);
+        // a thick base seen from below returns 0.6 of it, a top seen from above what diffuses through (0.25).
+        if (cloud.sensorSkyTint[0].w > 1.5)
+            cK = max(dot(max(cr - vec3(0.006, 0.006, 0.0132), vec3(0.0)), vec3(0.2126, 0.7152, 0.0722)) - 0.0005, 0.0)
+               * cloud.sensorSkyTint[1].w * mix(0.25, 0.6, smoothstep(-0.15, 0.15, dot(dir, up)));
+        L += cloud.cityLampTint.rgb * (cK * (1.0 - dayness) * (1.0 - T));
     }
     return L;
 }

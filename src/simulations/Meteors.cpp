@@ -42,10 +42,10 @@ const Shower kShowers[] = {
     {"leonids", "Leonids", "LEO", 235.27, 15.0, 0.39, 0.39, 0.0, 0.0, 2.5, 1.8, 71.0, 152.0, 22.0, 0.7, -0.4, 0.8},
     {"geminids", "Geminids", "GEM", 262.2, 150.0, 0.39, 0.81, 0.0, 0.0, 2.6, 1.8, 35.0, 112.0, 33.0, 1.0, -0.15, 0.8},
     {"ursids", "Ursids", "URS", 270.7, 10.0, 0.6, 0.6, 0.0, 0.0, 3.0, 2.2, 33.0, 217.0, 76.0, 0.0, 0.0, 0.8},
-    // The Great Comet of 2037's debris (assumptions in cometStorm() below): a spike of 8000 + a 400 residual at the peak,
+    // The Great Comet of 2041's debris (assumptions in cometStorm() below): a spike of 8000 + a 400 residual at the peak,
     // fireball-rich (the comet is a large sungrazer shedding big grains), entry speed and radiant from the orbit geometry
     // (speedKmsAtTime / radiantEciAtTime; the vKms, ra, dec here are nominal values only).
-    {"comet_2037", "C/2036 X1 meteors", "CX1", 0.0, 8000.0, 0.0, 0.0, 400.0, 0.0, 2.2, 1.5, 70.0, 0.0, 0.0, 0.0, 0.0, 1.0},
+    {"comet_2041", "C/2041 C1 meteors", "CC1", 0.0, 8000.0, 0.0, 0.0, 400.0, 0.0, 2.2, 1.5, 70.0, 0.0, 0.0, 0.0, 0.0, 1.0},
     {"sporadic", "Sporadic", "SPO", 0.0, 10.0, 0.0, 0.0, 0.0, 0.0, 3.0, 2.0, 40.0, 0.0, 0.0, 0.0, 0.0, 15.0},
 };
 static_assert(sizeof(kShowers) / sizeof(kShowers[0]) == kSporadic + 1, "kSporadic is the last row");
@@ -156,6 +156,9 @@ constexpr double kAuKmS = 1.495978707e8 / 86400.0; // AU/day -> km/s
 // total (spike + residual, 8400 at the peak) passes ZHR 10.
 constexpr double kStormRiseB = 5.0, kStormFallB = 4.0;
 const double kStormLeadD = std::log10(8400.0 / 10.0) / kStormRiseB;
+// The Great Comet's closest approach to the Earth, 2041-05-29 02:30 UTC (tools/comet_design.py's encounter time): half an
+// hour before the Sun's Fury's CME arrives (SatelliteSimKessler.cpp kFuryArriveT), so the storm night has both.
+constexpr double kStormPeakT = 1306679400.0;
 glm::dvec3 eclVecToEci(const glm::dvec3 &v) { return {v.x, v.y * std::cos(kEps) - v.z * std::sin(kEps), v.y * std::sin(kEps) + v.z * std::cos(kEps)}; }
 // Earth's heliocentric velocity (km/s, ECI/J2000 equatorial axes) from the sim's own Sun: a central difference of -Sun x distance.
 glm::dvec3 earthVelKms(double t)
@@ -167,7 +170,7 @@ glm::dvec3 earthVelKms(double t)
 // The stream's heliocentric velocity where it crosses the Earth's path: the comet's at its closest approach (km/s, ECI axes).
 glm::dvec3 streamVelKms()
 {
-    static const glm::dvec3 v = eclVecToEci(comet::stateAt(comet::greatComet(), 1174145400.0).v * kAuKmS);
+    static const glm::dvec3 v = eclVecToEci(comet::stateAt(comet::greatComet(), kStormPeakT).v * kAuKmS);
     return v;
 }
 glm::dvec3 relVelKms(double t) { return streamVelKms() - earthVelKms(t); } // the meteoroids' velocity relative to the Earth
@@ -176,18 +179,20 @@ glm::dvec3 relVelKms(double t) { return streamVelKms() - earthVelKms(t); } // th
 const CometStorm &cometStorm()
 {
     // Assumptions (all of them ours; no real comet to measure). The meteoroids are the big grains the comet shed round its
-    // sungrazing perihelion (2037-02-17). Flown from the comet's own orbit (a scratch Monte Carlo, 2026-10-30: grains emitted
-    // from 3 d before perihelion to the encounter, beta 1e-5..3e-3, the tails' ejection law, Kepler under mu (1 - beta)),
-    // they are still a compact cloud round the nucleus a month later, a few million km across, and the Earth's path meets it
-    // only round its closest approach to the comet (2037-03-17 03:30 UTC, 560,000 km; tools/comet_design.py): grains within
-    // 3e6 km of the Earth from 03-16 ~06:00 to 03-17 ~19:00, within 1e6 km from 03-16 ~21:00 to 03-17 ~08:00, the nearest
-    // (280,000 km) at 02:30. Before that the Earth is tens of millions of km from any of it (and from the comet's orbit:
-    // 23 million km on 03-08), so nothing comes earlier. The storm peaks at the closest approach: ZHR 8000 falling as
+    // sungrazing perihelion (2041-04-30). Flown from the comet's own orbit (a scratch Monte Carlo, 2026-10-30, on the
+    // comet's first design - the same solver's 2037 encounter, a month after perihelion at the same 560,000 km: grains
+    // emitted from 3 d before perihelion to the encounter, beta 1e-5..3e-3, the tails' ejection law, Kepler under
+    // mu (1 - beta)), they are still a compact cloud round the nucleus a month later, a few million km across, and the
+    // Earth's path meets it only round its closest approach to the comet (2041-05-29 02:30 UTC, 560,000 km;
+    // tools/comet_design.py): grains within 3e6 km of the Earth from ~21 h before the closest approach to ~16 h after,
+    // within 1e6 km from ~6 h before to ~5 h after, the nearest (280,000 km) an hour before. Before that the Earth is
+    // tens of millions of km from any of it (and from the comet's orbit: 23 million km nine days before), so nothing
+    // comes earlier. The storm peaks at the closest approach: ZHR 8000 falling as
     // 10^(-5 |d|) before it (half-maximum 1.4 h before, ZHR 10 ~14 h before) and 10^(-4 d) after (the trailing side is a
     // little wider). Under it a residual (ZHR 400 at the peak) rising with the spike, then decaying with an e-folding of
-    // 75 d, so the shower "spikes up and then gradually slows through 2037" (an artistic choice kept from the first design:
+    // 75 d, so the shower "spikes up and then gradually slows through 2041" (an artistic choice kept from the first design:
     // physically the Earth leaves the cloud at ~1.2 million km a day). t0 / t1 = where the total passes 10 (sporadic rate).
-    static const CometStorm s = {1174145400.0, 1174145400.0 - kStormLeadD * kDayS, 1174145400.0 + 280.0 * kDayS, 8400.0};
+    static const CometStorm s = {kStormPeakT, kStormPeakT - kStormLeadD * kDayS, kStormPeakT + 280.0 * kDayS, 8400.0};
     return s;
 }
 static double cometZhr(double t)

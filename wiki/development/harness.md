@@ -3,7 +3,8 @@
 The harness is a small command language that drives the running app: put the observer anywhere, set the time
 by the Sun's elevation, change any setting or knockout bit, select or fly to satellites, jump to launches and
 re-entries, storms and fires, then capture screenshots (each with a JSON record of the exact state), record videos,
-dump the UI layout, sample GPU and CPU timings, render the audio, or play camera paths. Scripts are deterministic: running one twice gives
+dump the UI layout, sample GPU and CPU timings, render the audio, play camera paths, or expose the photo-mode
+sensor and read its electrons back. Scripts are deterministic: running one twice gives
 bit-identical images.
 
 It is **the way to launch the app** during development, for people and agents alike. A harness run exits on its
@@ -98,6 +99,7 @@ harness_runs/<stamp>_<script>/
   captures/<name>.layout.json      `ui dump`
   captures/<name>.state.json       `state <name>`
   captures/<name>.wav              `audio record`
+  captures/<name>.f32              `sensor dump` (+ <name>.sensor.json), `sensorscene dump` (+ <name>.scene.json)
   captures/boot_NN.png             `run.py --boot-capture`: the loading screen's frames
   videos/<name>.mp4                `video start` / `video stop`, `path play ... video=<name>`
   perf_profiles/profile_log.jsonl  `perf name=...` samples and `sweep` records
@@ -162,7 +164,7 @@ past its budget fails with `budget_exceeded`, `budget_s`, `wall_s` and `progress
 | `observer lat= lon= [agl=\|alt=]` | move the observer, keeping the camera heading; ends follow mode. `alt` is metres above sea level (the eye sits at max(ground, alt) + 2 m); `agl` is above the ground, read back from the GPU's detailed terrain (one extra frame). With the depth pass knocked out it falls back to the CPU's coarse DEM, which is off by hundreds of metres on coasts and in valleys |
 | `camera az= el= fov= roll=`, `camera look <sun\|moon\|sel\|planet\|star>`, `camera track <...\|off>` | aim (azimuth 0 north, 90 east; vertical field of view 0.5 to 120 degrees; roll banks right in degrees), aim once at a target, or re-aim every frame |
 | `inertial [state]`, `inertial on [hold=1]`, `inertial off`, `inertial look ecl_lon= ecl_lat= [fov=]`, `inertial place ecl_lon= ecl_lat= alt=` (any: `occult=0\|1`) | lock the view to the stars (ECI; `hold=1` holds the eye fixed in ECI too; `occult=1` masks the Sun's disc, glare and bloom like a coronagraph) |
-| `inertial drag dx= dy= frames= [warp_x= warp_y=]`, `inertial move [fwd= right= up= roll= boost=1]` | drive the real look-button drag (with release cursor warp) and held movement / roll (`roll=-1\|1` for Z / C) / boost inputs |
+| `inertial drag dx= dy= frames= [warp_x= warp_y=]`, `inertial move [fwd= right= up= roll= boost=1]` | drive the real look-button drag (with release cursor warp) and held movement / roll (`roll=-1\|1` for Z / C) / boost inputs, until the next `inertial move`. The movement goes through the real W A S D / Q E code, so it also drives Go to's movement while riding with an object (measure a step with `follow log on`) |
 | `beams [list]`, `beams go [rank=1] [dist_km=0] [bearing=270] [agl=2\|alt=] [look=site\|up\|none]`, `beams sats [site=] [n=]` | where the Reflect Orbital beams land now (only satellites above the observer's horizon make beams, so stand in the region first); `go` puts the observer near the rank-th busiest site; `sats` lists the beams one by one (satellite, target, aim error, miss distance, intensity, spot). Frame beams this way rather than by a guessed time and place |
 | `eclipse <solar\|lunar>` | the next eclipse after the current time: greatest eclipse, the observer under the Moon or where the shadow axis meets the Earth, aimed at the Moon |
 | `aurora`, `aurora next [<kp>]`, `aurora substorm [min=]`, `aurora kp <v>`, `aurora auto` | the aurora's activity, a pure function of sim time; `next` jumps to the peak of the next storm reaching that Kp. Test from a dark site: a city's skyglow hides the aurora |
@@ -181,8 +183,8 @@ past its budget fails with `budget_exceeded`, `budget_s`, `wall_s` and `progress
 
 | Command | What it does |
 |---|---|
-| `select sat <index>`, `select const "<name>" [n=<k>]`, `select planet <name>`, `select star <name>`, `select moonbase [<index>\|<name part>]`, `select none` | by roster index, a constellation's member highest in the sky (or its k-th member), a planet, a star, or a lunar base. A satellite destroyed or re-entered by now is an error |
-| `select at <x> <y>`, `select pick <x> <y>` | `at` picks a drawn mesh's bounding circle first, else the nearest sprite; `pick` runs the full click chain (comet, Moon-base glint, planet, star, satellite) |
+| `select sat <index>`, `select const "<name>" [n=<k>]`, `select planet <name>`, `select star <name>`, `select moonbase [<index>\|<name part>]`, `select moon`, `select none` | by roster index, a constellation's member highest in the sky (or its k-th member), a planet, a star, a lunar base, or the Moon itself (as a click on its disc: `state` -> `selection.moon`, `moon_lines`, `moon_visible`, `moon_screen` and `moon_disc_px`, the drawn disc's centre and radius). A satellite destroyed or re-entered by now is an error |
+| `select at <x> <y>`, `select pick <x> <y>` | `at` picks a drawn mesh's bounding circle first, else the nearest sprite; `pick` runs the full click chain (comet, Moon-base glint, planet, star, satellite, and the Moon's disc after a glint or a satellite drawn on it) |
 | `satstats [state\|open\|close\|sweep <night\|24h\|solstice\|live>\|pin [clear]\|export <csv\|json>] [mag=<v>] [elev=0\|10\|20\|30] [mode=phys\|sky] [group=const\|cat] [inst=rubin\|wide\|deep\|allsky] [tab=counts\|time\|dist] [metric=counts\|trails\|nsb] [xaxis=time\|sun]` | the Satellite Light Statistics panel (`-DSAT_STATS` read-only GPU histogram pass): current counts, 4-sample/frame window sweeps without moving `simTime`, baseline pin/clear, and CSV/JSON exports to `<user data>/exports/` |
 | `const list`, `const "<name>"\|all on\|off [highlight=on\|off]` | constellation visibility |
 | `roster list`, `roster remove "<name>"`, `roster add "<name>"` | change the roster at runtime ([Architecture](architecture.md#runtime-roster-changes)). Satellite indices move, so the selection, follow, track and viewer are dropped |
@@ -193,6 +195,7 @@ past its budget fails with `budget_exceeded`, `budget_s`, `wall_s` and `progress
 | `track [on\|off]` | the selection panel's Track lock; released by `select none`, `select planet`, `follow` and any explicit aim |
 | `cluster [sat=<i>]` | a formation cluster's members' offsets from a satellite and their centroid, for framing a ring |
 | `flares "<constellation>" [window=600] ...` | the CPU photometry over every member in the next window: the brightest flare peaks with time, magnitude, direction and contrast, for framing a flare |
+| `trace [refine=0\|1] [at=<t_j2000>] [sweep=<s>] [step=0.02] [above=-5] [export=1 [tag=x]]` | retraces the selection's pass as the Trace window does, and opens it: `rows`, `refined_rows` (the rows added round each turn of a ground-site mirror that brings its reflected Sun near the observer, beyond the 400-row grid), `peak_mag` / `peak_t`, `retrace_ms`; at `at` (default now) the nearest row, the plotted curve and the NOW tile's own evaluation; `sweep=` re-evaluates every `step` seconds over at +- sweep (its peak, and `above_s`, the seconds brighter than `above`); `export=1` writes the CSV. [SatModelTool](tools.md#satmodeltool) `--sweep-trace` runs the same check on an exported trace |
 | `joints [sat=<i>] [minutes=200] [step=20]` | each child attitude group's joint angle over time (a flip shows as about 180 deg in one step) |
 | `viewer [aim=free\|observer\|toward\|sun] [light=live\|studio] [glare=on\|off] [shadows=on\|off] [dist=<radii>]` | the satellite 3D view's controls, for a `ui open viewer` or `ui open info` capture |
 
@@ -211,10 +214,10 @@ time running at 1x; a later `launch select kind=rocket|booster|upper` takes that
 | `launch landing [booster=1\|droneship=1] [lead=90] [dist_m=2500] [day=1]`, `launch droneship [vehicle=] [day=1\|night=1]`, `launch ships` | tower catches and landings at sea; the ships at sea |
 | `launch crew [station=] [craft=] [event=dock] [lead=60] [follow=1]` | an event of the next crew or cargo flight (separation, phasing, approach holds, docking, undocking, entry, splashdown) |
 | `launch pads`, `launch pad <site> [dist_m=600] [az=200] [h=2]` | launch sites and their pad kind at this date; stand by a pad looking at its tower |
-| `launch look [stage=0\|1]`, `launch select [kind=...] [nearest=1] [member=<i>]` | aim at a flying stage; select a train member, retiree, rocket, booster, upper stage, ship, fairing half, crew vehicle or re-entry (the selection is a transient: `state` reports `selection.transient`) |
+| `launch look [stage=0\|1]`, `launch select [kind=...] [nearest=1] [member=<i>] [easing=1]` | aim at a flying stage; select a train member, retiree, rocket, booster, upper stage, ship, fairing half, crew vehicle or re-entry (the selection is a transient: `state` reports `selection.transient`). `kind=train easing=1` takes only a raising member that is easing out of its open-book attitude now, the nearest wherever it is; `state` -> `selection.photometry.rest_ease` (0 open book to 1 the model's attitude law) and `rest_ease_t0` |
 | `launch trace [from=] [days=400] [vehicle=] [program=]`, `launch trace key=`, `launch formation key=`, `launch goto key= [t=] [ground=1]` | the mission-operations traces ([below](#launch-and-mission-checks)) |
 | `launch check`, `launch jitter [batches=6]`, `launch legacy on\|off` | self-tests: phasing, release and arrival errors, nose turn rates, step continuity through burns and entry, landings, crew flights; how far a raising train member's record jumps at each rewrite |
-| `missions [state]`, `missions launch <i\|twilight\|crew\|fury>`, `missions catch`, `missions go <i\|twilight\|crew\|fury\|fury_night> [watch=1]`, `missions ongoing <row> [go=1]`, `missions tab upcoming\|ongoing\|kessler\|reflectors`, `missions reflectors [row=<i>]`, `missions watch <k>` | the Missions window's rows and buttons ([Missions](../using/missions.md)): `launch` is a row's Watch, `catch` the Launches tab's *Watch a Starship catch*, `go` the plain jumps; `tab kessler` opens the Kessler tracker and `watch <k>` is its k-th latest breakup's Watch (0 the newest); `reflectors` runs the worldwide reflector-site census (`-DSAT_CENSUS`) and lists lit sites busiest first (or runs row `i`'s Watch). `state` also reports each crewed station's fate and, under `tracker`, the tracker's numbers (they publish over about half a second of frames: `wait 60` after opening the tab) |
+| `missions [state]`, `missions launch <i\|twilight\|crew\|fury>`, `missions catch`, `missions go <i\|twilight\|crew\|fury\|fury_night> [watch=1]`, `missions ongoing <row> [go=1]`, `missions tab upcoming\|ongoing\|kessler\|reflectors\|mitigation`, `missions reflectors [row=<i>]`, `missions mitigation [focus=starmind\|reflect] [open=1]`, `missions watch <k>`, `missions watch ev=<i>` | the Missions window's rows and buttons ([Missions](../using/missions.md)): `launch` is a row's Watch, `catch` the Launches tab's *Watch a Starship catch*, `go` the plain jumps; `tab kessler` opens the Kessler tracker and `watch <k>` is its k-th latest breakup's Watch (0 the newest; `ev=<i>` is event i of the log, listed or not, as `kessler poscheck` names it); `tab mitigation` opens the Mitigation Lab and `mitigation` switches its focus and returns the lab's numbers; `reflectors` runs the worldwide reflector-site census (`-DSAT_CENSUS`) and lists lit sites busiest first (or runs row `i`'s Watch). `state` also reports each crewed station's fate and, under `tracker`, the tracker's numbers (they publish over about half a second of frames: `wait 60` after opening the tab) |
 | `missions milestone [list\|next\|prev\|<i>] [row=]` | the mission timeline of Go to's object or the selection, and the milestone jumps (the keys `]` and `[`) |
 | `deploy [state]`, `deploy stats [from=] [to=] [step=30]` | the deployment era: each cohort's satellites deployed and launch rate now; launch counts per program and year from the schedule alone |
 
@@ -224,13 +227,13 @@ time running at 1x; a later `launch select kind=rocket|booster|upper` takes that
 
 | Command | What it does |
 |---|---|
-| `kessler [state]` | counts now and at the worker's frontier, pieces by class, the dust clouds drawn, re-entries now and ahead |
+| `kessler [state]` | counts now and at the worker's frontier, pieces by class, the dust clouds drawn (`dust.clouds[]`, with `major_vs_vrel_deg`: the uploaded Gaussians' major axis against the pair's relative velocity), re-entries now and ahead |
 | `kessler wait [days=<d>] [done] [maxs=<s>]` | hold the script until the background worker has simulated that far past the storm (sim time holds at the frontier, so do this before a `time set` past it). Reports `prebake_hit`, `world_hash`, `cache_source`, `eta_s`, `live_s_per_day`, and fails immediately after 4 s of live computation if the ETA exceeds the remaining command budget |
 | `kessler prebake [require=1]` | check the active `world_hash` against the prebakes in `<exe>/kessler_prebake/` (`require=1` fails on mismatch) |
 | `kessler breakup <sat\|sel> [kind=explosion\|asat]`, `kessler collide <a> <b>` | a player breakup or collision at the current time; `asat` exists only for testing |
 | `kessler select [k=]`, `kessler select dead [k=] [formation=1]` | a piece of the newest player breakup; a satellite dead now |
 | `kessler reentry [watch=1]` | the Launches tab's *Watch the next re-entry* |
-| `kessler poscheck [n=6] [ev=]` | for the latest breakups that made records, the recorded place against where their pieces are: a check that a breakup's dust, tracker marker and Watch sit on its debris |
+| `kessler poscheck [n=6] [ev=] [pair=1 [vmax=<m/s>]] [kind=explosion]` | for the latest breakups that made records, the recorded place against where their pieces are: a check that a breakup's dust, tracker marker and Watch sit on its debris. `axes` gives the relative velocity, the drawn pieces' principal axis and the drawn dust's major axis with their angles and screen projections; `pair=1` keeps catastrophic pair collisions (no faster than `vmax`), `kind=explosion` explosions |
 | `kessler fingerprint`, `kessler savecache [out=<dir or file>]`, `kessler mem` | hashes of the mirror's pool, roster deaths and events at the current second (prebake vs live parity); save the event cache; memory breakdown by structure |
 
 See [The Sun's Fury](../simulation/kessler.md).
@@ -271,11 +274,12 @@ schedule as an A/B.
 | `set <section.key> <value>` (or several `key=value`) | change settings through the same code path `settings.json` loads through ([Controls and settings](controls-and-settings.md#one-read-path-one-write-path)); unknown keys and wrong types are errors; the preset label is unchanged |
 | `expect <key\|cine.<path>\|state.<path>> <value> [tol=1e-4]` | fail unless a setting, the open cinematic's JSON or the `state` JSON matches |
 | `preset <Planetarium\|Low\|Medium\|High\|Ultra\|Potato\|Custom>` | apply a graphics preset (overwrites knockouts and quality sliders) |
+| `vram [replace=0\|1] [margin_mb=<MB>] [rebuild=1]` | the process's video memory: `usage_mb` / `budget_mb` (the OS's budget, which moves with other apps), `vma_alloc_mb`, `pressured` (the frame-size targets were last built within `margin_mb`, 512, of the budget) and `scaled_targets_rebuilt`; `replace=0` switches the automatic re-placement off for an A/B, `rebuild=1` rebuilds the targets now ([GPU conventions](gpu-conventions.md#video-memory-budget)). `state` -> `vram` carries the usage, budget and rebuild count |
 | `knockout none\|<mask>\|+key\|-key\|key ...`, `knockout list` | knockout bits by stable key ([Profiling](profiling.md#knockout-bits)), plus `potato_sky` and `lite_sky`; sets the preset to Custom |
 | `debugview <name\|off>` | replace terrain, sea or cloud-composite pixels with a debug channel (below) |
 | `probe <x> <y>` | what the terrain march does for one pixel's ray: the seed, the seeded march and a march from the eye, the heights at the hit, a 64-sample profile along the ray |
 | `exposure [auto\|hold\|fast]` | auto exposure controller: `fast` settles the metered offset deterministically (~45 frames), `hold` freezes it, `auto` uses the wall-time controller |
-| `lightning`, `lightning spawn ...`, `lightning stats on\|off\|reset\|[name]`, `lightning goto id=\|t= [at=]`, `lightning map ...`, `lightning color ...`, `lightning ground ...`, `lightning light ...`, `lightning check\|hold\|rebuild` | flashes in progress (`trees[].hash`) and thunder sources; manual flash spawn; per-flash rate/budget counting (`captures/<name>.boltstats.json`) and jump to a stroke (`goto`); strike-map counts (`map [minutes=5] [range=<km>] [open=1] [strikes=0\|1]`); live tuning for stroke colour/through-rain (`color ... [rain_floor=] [rain_above_m=] [reset=1]`), terrain flash light (`ground level= line= point= rain=`), cloud light (`light`), ground-fit check, time-warp hold (`hold [s=]`), and cache rebuild |
+| `lightning`, `lightning spawn ...`, `lightning stats on\|off\|reset\|[name]`, `lightning goto id=\|t= [at=]`, `lightning map ...`, `lightning color ...`, `lightning ground ...`, `lightning light ...`, `lightning check\|rebuild` | flashes in progress (`trees[].hash`) and thunder sources; manual flash spawn; per-flash rate/budget counting (`captures/<name>.boltstats.json`) and jump to a stroke (`goto`); strike-map counts (`map [minutes=5] [range=<km>] [open=1] [strikes=0\|1]`); live tuning for the stroke's colours and its glow through rain and cloud (`color ... [wet=] [wet_share=] [wet_wide=] [reset=1]`), terrain flash light (`ground level= line= point= rain=`), cloud light (`light`), ground-fit check, and cache rebuild |
 | `shaders reload [march=] [resolve=] [lightning=] [composite=] [cdc=] [brick=] [nlc=] [smoke_layer=] [bolt=] [depth=] [sky=] [sky_taa=] [sky_lite=] [weather=] [wg=<X>x<Y>]` | rebuild compute/draw pipelines from SPIR-V on disk (`cdc` occupancy clipmap, `brick` plume bricks, `nlc` noctilucent clouds, `smoke_layer` wildfire smoke, `bolt` lightning draw, `depth` scene depth, `sky_lite` Planetarium SKY_LITE) and report driver Register Count, Binary Size and spill memory (`stats`, `sky_stats`); a bare reload restores the shipped SPIR-V ([Profiling](profiling.md#ab-testing-a-shader-change)) |
 
 Debug views (`debugview`): `normals`, `detail`, `steps` (march steps, blue few to red the budget), `albedo`,
@@ -296,19 +300,56 @@ tonemapping, so `tools/harness/lightscan.py` can decode a pixel back to a number
 | Command | What it does |
 |---|---|
 | `capture <name> [ui=on] [crop=x,y,w,h] [scale=s] [wait=1]` | PNG of the frame (no UI unless `ui=on`), cropped then scaled: `scale<1` box-filters down, `scale>1` enlarges with nearest neighbour for pixel inspection. Writes the state sidecar. The command is done once the frame is read back; the PNG encodes on its thread while the script goes on (the next capture waits for it), and `wait=1` waits for the encode too. The player's screenshot settings do not affect it |
-| `video start [name] [fps=] [scale=] [ui=on] [encoder=auto\|mf\|ffmpeg] [bitrate=<Mbps>]`, `video stop`, `video state` | record the frames as shown into `videos/<name>.mp4` (H.264). `fps` defaults to the run's fixed step (60), so each app frame is one video frame of sim-real time however slowly the app renders; `scale` of the window; no UI unless `ui=on`. Nothing waits: a frame with no free readback buffer is dropped and the next one repeated. `stop` reports frames, drops, repeats, the encode cost and the file size ([Architecture](architecture.md#video-recording)) |
+| `video start [name] [fps=] [scale=] [ui=on] [forced=on] [sound=all\|ambience\|off] [encoder=auto\|mf\|ffmpeg] [bitrate=<Mbps>]`, `video stop`, `video state` | record the frames as shown into `videos/<name>.mp4` (H.264). `fps` defaults to the run's fixed step (60), so each app frame is one video frame of sim-real time however slowly the app renders; `scale` of the window; no UI unless `ui=on`. Nothing waits: a frame with no free readback buffer is dropped and the next one repeated. `forced=on` is the player's every-frame recording instead: each frame drawn is exactly one video frame, the frame step is 1 / `fps` whatever the frame took, and the frame thread waits for a readback buffer, so `stop` reports no drops and no repeats. `sound` adds an audio track of every bus (the default) or of the ambience alone. `stop` reports frames, drops, repeats, the encode cost and the file size ([Architecture](architecture.md#video-recording)) |
 | `photo <name> [scale=1-4] [frames=N]` | the HQ photo: rendered at `scale` x the window offscreen, clouds at full rate, time paused, settled over `frames` frames; no UI, no sidecar |
-| `state [name] [sun_volume=1]` | the full state as the result, and a file if named: time, observer and follow, camera (including `roll_deg`, `cinematic`, `fps_mode`, `fps_live`, `observer.eye_dir_ecef` and `camera_rig`), selection (with the CPU photometry by lobe, the formation's combined magnitude, the mesh glare data, and `gpu_record`: the GPU's display flare, sprite size, glare flare and raw flux), clouds (with `pass_ms`, `eval_count`, `sun_volume.key` and `orbit_gate`, [Profiling](profiling.md#measuring-with-the-harness)), satellites (including `meshes_drawn`), the Moon (with its libration, pole position angle and sub-lunar point), aurora, weather, `sky_quality` (zenith and low-elevation mag/arcsec^2, NELM, ratio), exposure and point adaptation, refraction, launches, Kessler, hints, events, ambience. `sun_volume=1` adds the clouds' Sun transmittance volume, a readback after a drain that costs about half a second and is left out of every other `state` and of the capture sidecars |
+| `state [name] [sun_volume=1]` | the full state as the result, and a file if named: time, observer and follow, camera (including `roll_deg`, `cinematic`, `fps_mode`, `fps_live`, `observer.eye_dir_ecef` and `camera_rig`), selection (with the CPU photometry by lobe, the formation's combined magnitude, the mesh glare data, and `gpu_record`: the GPU's display flare, sprite size, glare flare and raw flux), clouds (with `pass_ms`, `eval_count`, `sun_volume.key` and `orbit_gate`, [Profiling](profiling.md#measuring-with-the-harness)), satellites (including `meshes_drawn`), the Moon (with its libration, pole position angle and sub-lunar point), aurora, weather, `sky_quality` (zenith and low-elevation mag/arcsec^2, NELM, ratio), exposure and point adaptation (`exposure.sat_adapt_mag`, with `sat_adapt_lum`, the drawn models' light over their 20 deg adaptation cone, and `sat_adapt_frame_lum`, the same light over the whole frame), `vram`, refraction, launches, Kessler, hints, events, ambience. `sun_volume=1` adds the clouds' Sun transmittance volume, a readback after a drain that costs about half a second and is left out of every other `state` and of the capture sidecars |
 | `perf [frames=60] [name=]` | average raw GPU timestamp buckets and CPU buckets over N frames, with GPU total and wall frame-time distributions and the `frames_in_flight` block (uploads, drains, descriptor writes per frame); `name=` also appends to the run's perf log |
 | `hitches [top=8] [list=25] [bysum=1]`, `hitches clear`, `hitches threshold <ms>` | the frame-time distribution since the last clear and every frame over the threshold with its largest main-thread sections ([Profiling](profiling.md#frame-profile-and-hitches)); frame times are net of the harness's own work (the `harnessTick` section), so a command's result write never reads as a hitch |
 | `sweep` | the automated knockout sweep (about 15 s); returns the whole record |
+
+### Photo mode
+
+Photo mode ([the player's guide](../using/photo-mode.md), [the physical model](../simulation/photo-mode.md),
+[the GPU side](../rendering/photo-mode.md)) is a second output beside the eye view: a float32 target holding
+photoelectrons per pixel and band. The `sensor` family is its whole control surface, the same state the Photo mode
+window edits (`ui open photo`). A stepped exposure is deterministic and does not move sim time (up to 15 sub-steps a
+frame, so a 30 s exposure takes a few frames); an ordinary `capture` records the viewfinder.
+
+| Command | What it does |
+|---|---|
+| `sensor [state]`, `sensor list`, `sensor use <id> [mode=window\|binned] [bin=N] [dx= dy=] [filter=<name>]`, `sensor off` | the instruments of `data/instruments.json`; `use` picks one and sizes the target (at most 4096 px on the long side: a crop at native scale, or the whole sensor at the smallest binning that fits) and turns the viewfinder on; `off` leaves photo mode |
+| `sensor point [az= alt=] \| [ra= dec=] \| [sat=<index>\|best lead=<s>] [roll=]` | the boresight (degrees; RA / Dec J2000), or where a roster satellite will be in `lead` seconds; returned both ways |
+| `sensor set [track=fixed\|altaz\|equatorial\|sat] [t=<s>] [fnum=<N>\|wide] [substep=<s>] [seeing=<arcsec>] [sky=<mag>\|model] [stars= planets= sats= bg= nebulae=0\|1] [scene=0\|1] [sunflare=0\|1] [accum=auto\|compute] ...` | tracking, the exposure time (1/32000 s to 86400 s), a camera lens's stop, the sub-step (0.5 s), the seeing, and which sources draw. `scene=1` (the default) renders the scene at the sensor's field and adds it to the exposure; `sunflare=0` leaves the instrument's Sun flare out (the disc stays; `sensor state` -> `sun_flare`); `accum=compute` takes the path of a device without float32 blending |
+| `sensor star ...`, `sensor expose [t=<s>] [live=1] [wait=1]`, `sensor clear` | a test source at a position or at the boresight; a stepped exposure (returns when complete), or with `live=1` one that accumulates while sim time runs |
+| `sensor stats [x= y= \| ra= dec=] [r=<px>]`, `sensor sats [n=20]`, `sensor dump [file=]`, `sensor png`, `sensor stretch`, `sensor view on\|off` | the target read back (background median against the analytic sky, total, an aperture's electrons and centroid); the truth list of satellite streaks; `captures/<file>.f32` (little-endian float32 electrons, row 0 at the top) with `<file>.sensor.json`; the stretched view and its levels |
+| `sensor psf [model=pupil\|gaussian] [defocus=] [focus_um=] [mask=] [vanes=] [blades=] [floor=] [budget=] [far=0\|1] [smooth=0\|1] [ee=<r_px,..>]` | the point-spread function ([Telescope PSF](../rendering/telescope-psf.md)): the pupil model or the Gaussian A/B, focus and masks, the tier floor and budget, and `ee`, the encircled energy inside each radius (an aperture correction is 1 / that fraction) |
+| `sensor sky [deep= fill= dso=0\|1] [frac=] [cap=] [once=0\|1]`, `sensor sky stars\|objects`, `sensor sky reload [dir=]` | the deep star tiles, the faint-star fill and the deep-sky objects of an exposure ([Deep star catalogue](../rendering/deep-star-catalogue.md)), its limiting magnitude (`sky.limit`), the star list it drew and the objects in the field |
+| `sensor nebula [on\|off\|list] [underlay=0\|1] [feather=] [cache=<MB>]` | the emission-nebula layers and the all-sky H-alpha underlay ([Nebula layers](../rendering/nebula-layers.md)) |
+| `sensor cam [state]\|on\|off\|set\|seq n=<subs>\|stop\|wait\|recombine\|view\|export\|stats\|png\|display\|hist\|save\|bench` | the camera: finished exposures become simulated raw frames (shot, dark and read noise, full well, gain, a Bayer mosaic), registered stacks and FITS files under `<user data>/exports/photo/`, on a worker thread; `display` and `hist` are how the frame is shown |
+| `sensor meter [mode=average\|centre\|highlight] [comp=<EV>] [auto=0\|1] [apply=1] [shoot=1]` | the light meter: a scene render at the target's field sampled into electrons per pixel per second, its verdict on the current exposure and its recommendation |
+| `sensor live [on\|off]` | Live View, the viewfinder redrawn every frame on the GPU (`live_view`: `enabled`, `ready`, `size`, `frames`, `star_count`) |
+| `sensor target find <text>`, `sensor target goto <text> [force=1]`, `sensor target [state]` | the target lookup: deep-sky objects, nebula fields, named stars, planets, the Moon, the Sun and comets by name; `goto` points the instrument at the first hit |
+| `sensorscene [state]\|render\|probe\|dump\|png\|off` | the extended scene alone as linear radiance in a float32 image (the unit u: a white diffuser under the Sun above the air), with a probe in mag/arcsec^2 and cd/m^2 |
+
+Each gate is a fixed script run through `run.py`, measured from the raw dumps against hand formulas or the
+stand-alone libraries, never against the app's own code:
+
+| Gate (`tools/harness/`) | Checks |
+|---|---|
+| `sensor_gate.py [--accum compute]` | star and sky electrons, trail lengths, satellite streaks, the sky's colours |
+| `sensor_scene_gate.py` | the rendered zenith against the sky model within 0.2 mag (dark site, full Moon, twilight, city), cloud and city light, the Moon's disc |
+| `sensor_psf_gate.py` | the image against the PSF library's kernels, flux, sub-pixel centroids, spike angles, the tiers' encircled energy |
+| `sensor_sky_gate.py` | star lists against `SkyTool field`, catalogue-star photometry, proper motion at the sim's date, deep-sky objects against their catalogue magnitudes |
+| `sensor_export_gate.py` | exported FITS files, WCS, noise and stacks, read with astropy (`build/photo_venv`) |
+| `sensor_nebula_gate.py` | nebula electrons and positions against the reference reader (`build/dso_venv`) |
+| `sensor_light_gate.py` | the sum of an exposure's light: stars drawn plus diffuse starlight against Gaia's counts |
 
 ### UI and input
 
 | Command | What it does |
 |---|---|
 | `ui show\|hide`, `ui scale <0.75-4> [auto=0\|1] [dpi=<x>]`, `ui reset <window\|all>` | HUD visibility and the UI scale setting (`auto=` the window-height factor; `dpi=` pins the monitor scaling factor; `state` -> `render.ui_scale` is the effective value); `ui reset` forgets a window's position and size, so it opens next at its default for the current window size |
-| `ui open <settings [tab=Name]\|viewcontrols\|trace\|info\|viewer\|cine\|bookmarks\|reports\|missions [tab=]\|weather [tab=]\|skyevents\|satstats [tab=counts\|time\|dist]\|console>`, `ui close <name\|all>` | windows (`info`, `viewer` and `trace` need a selected satellite); an advanced tab turns on advanced settings; `close all` includes the Issue reports, Missions and Satellite Light Statistics windows |
+| `ui open <settings [tab=Name]\|viewcontrols\|trace\|info\|viewer\|cine\|bookmarks\|reports\|missions [tab=]\|weather [tab=]\|skyevents\|satstats [tab=counts\|time\|dist]\|photo\|console>`, `ui close <name\|all>` | windows (`info`, `viewer` and `trace` need a selected satellite); an advanced tab turns on advanced settings; `close all` includes the Issue reports, Missions and Satellite Light Statistics windows |
 | `ui click <ElementId>[:index] [fx=0.5] [fy=0.5] [to_fx= to_fy=] [hold=N]` | move a scripted pointer onto the element (last frame's layout) and click through the real hover and click path; with `to_fx`/`to_fy` it is a drag. A UI-kit element is `Key:index`. The click can also reach the sky picker: re-`select` before opening a window that needs the selection |
 | `ui hover <ElementId>[:index] [fx=] [fy=]`, `ui hover off` | rest the scripted pointer over an element without pressing, until `ui hover off` or the next `ui click`: tooltips show in a capture |
 | `ui type <text>`, `ui key <enter\|esc\|tab\|backspace\|delete\|left\|right\|up\|down\|space\|.\|,\|home\|end\|w\|]\|[\|f7\|f8\|f9\|f10\|f12>` | keyboard input into the focused text field, else the game; the F-keys take a player's shot (screenshot, screenshot with UI, issue shots, HQ photo) |
@@ -327,7 +368,7 @@ tonemapping, so `tools/harness/lightscan.py` can decode a pixel back to a number
 |---|---|
 | `path clear`, `path key <t> [lat= lon= alt= az= el= fov= sim=<ISO>\|simadd=<s>]` | keyframes at path time `t` (seconds); channels left out inherit from the previous key |
 | `path goto <t>` | jump to the path's pose at `t` |
-| `path play [fps=30] [record=<name>] [frames=i,j,...] [ui=on] [scale=s] [video=<name>] [vscale=s]` | play the path at a fixed frame rate; `record` captures every frame as a PNG (`frames=` only those frames; the others render at full speed); `video` writes every frame into `videos/<name>.mp4`, lossless, with no PNGs (a 2.5-s 1080p60 path in about 4 s, against 30 to 40 s with `record`). The result carries `gpu_ms_mean` (the cost while moving), `gpu_total_ms_p90`, `gpu_total_ms_max` and the worst frame's buckets |
+| `path play [fps=30] [record=<name>] [frames=i,j,...] [ui=on] [scale=s] [video=<name>] [vscale=s]` | play the path at a fixed frame rate; `record` captures every frame as a PNG (`frames=` only those frames; the others render at full speed); `video` writes every frame into `videos/<name>.mp4`, lossless, with no PNGs (a 2.5-s 1080p60 path in about 4 s, against 30 to 40 s with `record`). The result carries `gpu_ms_mean` (the cost while moving), `gpu_total_ms_p90`, `gpu_total_ms_max`, the worst frame's buckets and `sat_adapt_mag`, the satellite adaptation of every frame (pumping shows there) |
 | `cine new\|name\|shot\|key\|play\|export\|preview\|save\|load\|state\|stop ...` | the cinematic: shots, keys, looks, follow shots, playback and preview or HQ export |
 
 The harness's camera path **is** the current cinematic shot, so a path authored in a script appears in the
@@ -491,9 +532,10 @@ sweep
 ```
 
 **Hitches across time rates:** `tools/harness/scripts/hitch_ladder.satcmd` steps through every time rate from 1x
-to 1 yr/s right after load, `time scale X; hitches clear; wait 180; hitches` per rate. `python
+to 1 yr/s right after load, `time scale X; hitches clear; wait 180; hitches` per rate, after a first step of its own
+for the load (`wait 6`: the first 6 frames after the loading screen). `python
 tools/harness/hitch_check.py` runs that ladder in four scenarios (after load, with a user's settings, in 2031, after
-the Sun's Fury) and fails when a rate's p99 or max, the first frame or the boot time exceeds
+the Sun's Fury) and fails when a rate's p99 or max, the load step's frames or the boot time exceed
 `tools/harness/hitch_thresholds.json`; it waits to have the GPU to itself and reports CONTENDED (exit code 3) when
 another app shared it ([Profiling](profiling.md#the-hitch-check)).
 
@@ -564,7 +606,7 @@ The harness has two halves:
 | Half | Files | Role |
 |---|---|---|
 | app-independent | `src/Harness.h/.cpp` | command-line options, the statement parser, the `Runner` (one command at a time across frames, `results.jsonl`, `summary.json`, the live inbox, the status file), the watchdog |
-| the commands | `src/simulations/SatelliteSimHarness.cpp` | `harnessExec()` (what each command does), `harnessStateJson()` (the capture sidecar), the console's key handling |
+| the commands | `src/simulations/SatelliteSimHarness.cpp`, `SatelliteSimPhotoHarness.cpp` | `harnessExec()` (what each command does), `harnessStateJson()` (the capture sidecar), the console's key handling; `harnessSensor()` (the `sensor` family) |
 
 **Where it runs.** `harnessTick()` is called near the top of `buildUI()`, after the CPU frame timing starts and
 before the camera and `recordCompute()`. A command's effect is therefore in the frame it ran in, and a
@@ -618,6 +660,7 @@ minutes with launch spacing. `-k <name>` runs one test.
 | `src/simulations/SatelliteSimVideo.cpp`, `src/VideoRecorder.*` | `video`, `path play video=`, the probe behind `wait settle auto` |
 | `tools/harness/mission_ops.py`, `launch_bench.py` | launch and mission checks, launch cost benchmark |
 | `tools/harness/hitch_check.py`, `hitch_thresholds.json` | the hitch regression check |
+| `src/simulations/SatelliteSimPhotoHarness.cpp`, `tools/harness/sensor_*gate.py` | the `sensor` commands and photo mode's gates |
 | `tools/harness/reports.py` | issue report triage ([Issue reports](issue-reports.md)) |
 | `tools/harness/scripts/` | worked scripts (`smoke`, `determinism`, `terrain_views`, `ambience_tour`, `tour`, `track`, `text_fields`, `ui_windows`, `opening`, `opening_sky_bench`, `hints_players`, `fps_mode`, `cinematic_look`, `event_windows`, `moon_glints`, `boot_chooser`, `boot_safety`, `low_tiers`, `default_bookmarks`, `hitch_ladder` (and `_2031`, `_cme`), the launch scripts above, ...) |
 | `docs/HARNESS.md` | the complete command reference |

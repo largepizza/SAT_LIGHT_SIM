@@ -9,8 +9,10 @@ and the method.
 
 ## GPU timestamp buckets
 
-`VulkanContext` owns a timestamp query pool with 9 slots (`kTimestampCount`) per frame slot. Slots are written at
-points in the frame; the difference between consecutive slots is a bucket. `App::drawFrame()` resolves a frame
+`VulkanContext` owns a timestamp query pool with 14 slots (`kTimestampCount`) per frame slot. Slots 0 to 8 are
+written at points in the frame, and the difference between consecutive slots is a bucket; slots 9 to 13 mark
+sub-intervals inside two of those buckets (the satellite mesh scene and its environment probes inside slot 1's,
+the sharp reflections and the mesh lighting inside slot 5's). `App::drawFrame()` resolves a frame
 slot's queries right after `beginFrameSlot()` has waited for that slot's previous frame, so the read never stalls;
 with two frames in flight the buckets describe the frame two frames back
 ([GPU conventions](gpu-conventions.md#frames-in-flight)).
@@ -20,16 +22,17 @@ with two frames in flight the buckets describe the frame two frames back
 | 0 | frame start | `App` |
 | 1 | the satellite mesh pass and the shared scene-depth pass | `SatelliteSim::recordCompute()` |
 | 2 | (a marker just before the orbit pass; its bucket reads about 0) | `recordCompute()` |
-| 3 | the orbit pass (`sat_orbit.comp`) and the per-beam cloud occlusion pass | `recordCompute()` |
+| 3 | the orbit pass (`sat_orbit.comp`), the per-beam cloud occlusion pass, and photo mode's exposure passes while the sensor is exposing | `recordCompute()` |
 | 4 | the cloud passes | `recordCompute()` |
-| 5 | flare photometry, bloom and glare compute, trails and the model viewer | `recordCompute()` |
+| 5 | flare photometry, bloom and glare compute, and the model viewer | `recordCompute()` |
 | 6 | the sky background draw (in the pre-pass or the main pass, whichever drew it) | `recordPrePass()` or `recordDraw()` |
-| 7 | the rest of `recordDraw()`: satellite points, stars, planets, composites | `App` |
-| 8 | the UI | `App` |
+| 7 | the rest of `recordDraw()`: the orbital effects, satellite points, stars, planets, composites | `App` |
+| 8 | the copy for the UI's blur, photo mode's viewfinder, and the UI | `App` |
 
-`updateGpuTimingStats()` turns the slots into eight buckets: `scene_depth`, `beam_cloud_block` (the vestigial
+`updateGpuTimingStats()` turns the slots into eleven buckets: `scene_depth`, `beam_cloud_block` (the vestigial
 slot-2 bucket, about 0), `orbit_compute`, `cloud_march`, `flare_compute`, `sky_background_draw`,
-`satellite_star_draw`, `ui_overlay`, plus the total. `gpuMsRaw[]` holds the latest resolved frame's raw values and
+`satellite_star_draw`, `ui_overlay`, and the three sub-interval buckets `env_probes`, `mesh_scene` and
+`sharp_refl`, which are taken out of `scene_depth` and `flare_compute` so the buckets still sum to the total. `gpuMsRaw[]` holds the latest resolved frame's raw values and
 `gpuMsSmoothed[]` an exponential moving average (factor 0.1) for display in Settings → **Performance** →
 *GPU frame (ms)*. The Performance tab is one of the advanced tabs, shown once *Show advanced settings* (Display
 tab) is on; it holds every instrument on this page that has a UI. A pass skipped in a frame writes its slot anyway, so its bucket reads 0 rather than stale data. The
@@ -112,8 +115,8 @@ after load is not reported, since its interval includes initialisation.
 
 The harness reads them with `hitches` (the frame-time distribution since `hitches clear`: mean, p50, p90, p99, max,
 frames over 50, 100 and 250 ms, the sections summed over the hitch frames, and every hitch frame with its largest
-sections, worst first) and `hitches threshold <ms>`. `tools/harness/scripts/hitch_ladder.satcmd` steps through every
-time rate from 1x to 1 yr/s right after load.
+sections, worst first) and `hitches threshold <ms>`. `tools/harness/scripts/hitch_ladder.satcmd` measures the first
+six frames after load as a step of their own, then steps through every time rate from 1x to 1 yr/s.
 
 **A mean frame's breakdown.** The hitch machinery also profiles steady frames: `hitches threshold 1; hitches clear;
 wait 120; hitches bysum=1 list=0` makes every frame a hitch, and `sections_in_hitches` then lists every section by its
@@ -136,8 +139,15 @@ for 180 frames, then `hitches`) in up to four scenarios, one harness launch each
 
 The default is A, C and D. Each rate's p99 and max frame time are checked against
 `tools/harness/hitch_thresholds.json` (looked up as `default`, then the scenario's `all`, then the rate, then the
-scenario's rate), and so are the first frame after load (the max of A's or B's 1x step, `first_frame_max_ms`) and
-the time from launch to the first frame (the log's `boot: Starting` line, `boot_max_ms`).
+scenario's rate), and so are the load step and the time from launch to the first frame (the log's `boot: Starting`
+line, `boot_max_ms`).
+
+**The load is a step of its own.** In scenarios A and B the ladder's first step is the first six frames after the
+loading screen, and both its p99 and its max are judged against `first_frame_max_ms`. Two of those frames carry the
+load's cost: the CPU's first frame, and frame 3, which with two frames in flight waits on the fence for the first
+frame's GPU work. The check treats a first 1x step of at most `first_frames_max_n` (12) frames as the load step;
+the 180-frame 1x step that follows is judged like any other rate. The first frame takes about 55 ms on an
+RTX 3070 Ti, of which the first refraction table is 14 ms.
 
 | Limit | Value |
 |---|---|
@@ -145,7 +155,7 @@ the time from launch to the first frame (the log's `boot: Starting` line, `boot_
 | p99 / max at 1 month/s | 65 / 95 ms |
 | p99 / max at 1 year/s | 75 / 100 ms |
 | p99 / max, scenario B (a user's settings) | 60 / 160 ms |
-| first frame after load | 90 ms |
+| p99 and max of the load step (the first frames after load) | 90 ms |
 | launch to first frame | 18000 ms |
 
 The limits are for an RTX 3070 Ti class GPU at the harness's 1600 x 900; `--scale 1.5` loosens every one of them on
@@ -157,6 +167,10 @@ Before each scenario the check waits (up to `--wait-alone`, 1800 s) until no oth
 polls while it runs. A scenario that shared the machine is rerun (`--alone-retries`, 2) and otherwise reported
 **CONTENDED** rather than judged, with exit code 3.
 
+**The first launch of a newly built exe is not a timing run.** The graphics driver's cache is cold for a new
+binary: the first frame's uploads (`uploads.ring`) take 29 to 41 ms against under 10 ms warm, and the sky TAA tile
+pipelines (`skyTaa.tilePipelines`) 49 ms against 4 to 5 ms. Launch once after a build, then measure.
+
 !!! warning "Invariant"
     Put an `FPROF_SCOPE` on anything new that can take more than about a millisecond in a frame. Work that can
     take longer than a frame's budget belongs on a worker thread or behind a per-frame budget, and one-off work
@@ -167,8 +181,13 @@ polls while it runs. A scenario that shared the machine is rerun (`--alone-retri
     while sim time holds at the mirrored frontier), the ambience voices, the storm catalog's bin builds, the Weather
     window's event search and the weather bake's storm envelope-index job (`storms.envJoinWait`, capped at a 1 ms spin
     wait via `kStormEnvJoinWaitMs` before falling back to the previous index) all work this way; see
-    [Code architecture](architecture.md#threads). A one-time pipeline a button needs (the weather radar's) is built
-    during loading, not on first use.
+    [Code architecture](architecture.md#threads). The noctilucent clouds' launch deposits follow the same rule:
+    the few new ones of a simulated minute are built in place up to 1 hour/s (at most 4 a frame, about 0.15 ms
+    each), and after a jump in time or at faster rates they are built on a worker while the map's build waits a
+    few frames for them (`nlc.deposits`, `nlc.update`, `nlc.record`;
+    [Noctilucent clouds](../rendering/noctilucent-clouds.md)). A one-time pipeline a button needs (the weather
+    radar's) is built during loading, not on first use, and so are the places index behind the bottom bar's
+    nearest-place label (`places.load`) and the tiled sky TAA's four bucket pipelines.
 
 ## Knockout bits
 

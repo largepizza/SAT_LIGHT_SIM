@@ -13,6 +13,9 @@
 //
 // --replay-trace re-runs a magnitude trace CSV exported by the app (benchmarking M9) from the inputs
 // in its header and checks every row comes out the same at the precision it was written with.
+// --sweep-trace re-evaluates a trace CSV every --sweep-step s (0.01) over its span: FAIL when the trace's peak is
+// more than 0.3 mag fainter than the sweep's (a flare the rows stepped over); lists the intervals brighter
+// than --sweep-above (-5).
 //
 // --selftest runs the CPU photometric evaluator's checks (SatPhotometry, benchmarking milestone M1):
 // known-value geometry checks, then per model N posed configurations comparing the lobe path with
@@ -1342,6 +1345,71 @@ bool replayTrace(const std::string &path, const std::string &modelsDir)
     return ok;
 }
 
+// ── Trace sweep (issue_20261211_182627) ───────────────────────────────────────────────────────
+// Re-evaluates a trace CSV's inputs every `step` s over its rows' span and compares the trace's peak with the
+// sweep's: a trace that steps over a short flare (a Reflect mirror's turn sweeping its Sun image across the
+// observer) fails here. Lists every interval brighter than `above` with its start, length and peak.
+bool sweepTrace(const std::string &path, const std::string &modelsDir, double step, double above)
+{
+    SatTraceSetup setup;
+    std::vector<SatTraceRow> rows;
+    std::string err;
+    std::printf("[sweep] %s\n", path.c_str());
+    if (!readSatTraceCsv(path, setup, rows, err) || rows.size() < 2)
+    {
+        std::printf("  FAILED: %s\n", rows.size() < 2 && err.empty() ? "fewer than two rows" : err.c_str());
+        return false;
+    }
+    const std::string modelPath =
+        (std::filesystem::path(modelsDir.empty() ? "data/satellite_models" : modelsDir) / (setup.modelId + ".json"))
+            .string();
+    SatModel m;
+    std::vector<std::string> warn;
+    if (!loadSatModel(modelPath, setup.modelId, m, err, warn))
+    {
+        std::printf("  FAILED: %s\n", err.c_str());
+        return false;
+    }
+    std::vector<SatTri> tris = tessellateSatModel(m);
+    SatLobeBakeStats bs;
+    std::vector<std::vector<int>> lobeTris;
+    std::vector<GpuSatLobe> lobes = bakeSatLobes(m, tris, setup.lobeBudget, bs, &lobeTris);
+    SatOcclusion occ = buildSatOcclusion(m, tris, lobes, lobeTris);
+    double tracePeak = INFINITY, tracePeakT = 0.0;
+    for (const SatTraceRow &r : rows)
+        if (r.magApparent < tracePeak)
+            tracePeak = r.magApparent, tracePeakT = r.tJ2000;
+    const double tA = rows.front().tJ2000, tB = rows.back().tJ2000;
+    double peak = INFINITY, peakT = tA, runStart = 0.0, runPeak = INFINITY;
+    bool inRun = false;
+    int runs = 0;
+    const long n = (long)std::ceil((tB - tA) / step);
+    for (long i = 0; i <= n; ++i)
+    {
+        const double t = std::min(tB, tA + i * step);
+        const double mag = evalSatTraceRow(setup, m.groups, lobes, &occ, t).magApparent;
+        if (mag < peak)
+            peak = mag, peakT = t;
+        const bool bright = mag < above;
+        if (bright && !inRun)
+            inRun = true, runStart = t, runPeak = INFINITY;
+        if (bright)
+            runPeak = std::min(runPeak, mag);
+        if (inRun && (!bright || i == n))
+        {
+            inRun = false;
+            if (++runs <= 20)
+                std::printf("    brighter than %.1f from t %.3f for %.2f s, peak %.2f\n", above, runStart,
+                            t - runStart, runPeak);
+        }
+    }
+    const bool ok = !std::isfinite(peak) || tracePeak <= peak + 0.3;
+    std::printf("  %s %zu rows over %.0f s; trace peak %.2f at %.3f, sweep (every %.3f s) peak %.2f at %.3f; %d interval(s) "
+                "brighter than %.1f\n",
+                ok ? "ok  " : "FAIL", rows.size(), tB - tA, tracePeak, tracePeakT, step, peak, peakT, runs, above);
+    return ok;
+}
+
 // Round trip for the selftest: a trace over a real pass, written, read back and replayed.
 bool selfTestTrace(const SatModel &m, const std::string &id, int budget)
 {
@@ -1537,6 +1605,8 @@ int main(int argc, char **argv)
     std::vector<std::string> runs;       // --run-benchmark <file>, repeatable
     std::vector<std::string> replays;    // --replay-trace <file.csv>, repeatable
     std::vector<std::string> summaries;  // --summarize-samples <file.csv>, repeatable
+    std::vector<std::string> sweeps;     // --sweep-trace <file.csv>, repeatable
+    double sweepStep = 0.01, sweepAbove = -5.0; // --sweep-step <s>, --sweep-above <mag>
     BenchRunOptions runOpt;
     bool budgetGiven = false;
     for (int i = 1; i < argc; ++i)
@@ -1548,6 +1618,12 @@ int main(int argc, char **argv)
             runs.push_back(argv[++i]);
         else if (a == "--replay-trace" && i + 1 < argc)
             replays.push_back(argv[++i]);
+        else if (a == "--sweep-trace" && i + 1 < argc)
+            sweeps.push_back(argv[++i]);
+        else if (a == "--sweep-step" && i + 1 < argc)
+            sweepStep = std::max(0.001, std::atof(argv[++i]));
+        else if (a == "--sweep-above" && i + 1 < argc)
+            sweepAbove = std::atof(argv[++i]);
         else if (a == "--summarize-samples" && i + 1 < argc)
             summaries.push_back(argv[++i]);
         else if (a == "--samples" && i + 1 < argc)
@@ -1586,14 +1662,15 @@ int main(int argc, char **argv)
         else
             paths.push_back(a);
     }
-    if (paths.empty() && selfTestSamples <= 0 && benchmarks.empty() && runs.empty() && replays.empty() && summaries.empty() && passSpecs.empty())
+    if (paths.empty() && selfTestSamples <= 0 && benchmarks.empty() && runs.empty() && replays.empty() && summaries.empty() && sweeps.empty() && passSpecs.empty())
     {
         std::printf("usage: SatModelTool <model.json> [...] [--out <dir>] [--budget <lobes>] [--shadow-study <N>]\n"
                     "                    [--selftest <N>] [--benchmark <file.json>]...\n"
                     "                    [--run-benchmark <file.json>]... [--samples <N>] [--seed <S>]\n"
                     "                    [--sensitivity] [--no-occlusion] [--flare-tilt <deg>] [--report-dir <dir>] [--models-dir <dir>]\n"
                     "                    [--set [<model>/]<material>.<field>=<value>]...\n"
-                    "                    [--replay-trace <trace.csv>]... [--summarize-samples <samples.csv>]...\n");
+                    "                    [--replay-trace <trace.csv>]... [--summarize-samples <samples.csv>]...\n"
+                    "                    [--sweep-trace <trace.csv>]... [--sweep-step <s>] [--sweep-above <mag>]\n");
         return 2;
     }
     int selfTestFailures = 0;
@@ -1616,6 +1693,8 @@ int main(int argc, char **argv)
         replayFailures += replayTrace(tp, runOpt.modelsDir) ? 0 : 1;
     for (const std::string &sp : summaries)
         replayFailures += summarizeSamples(sp) ? 0 : 1;
+    for (const std::string &sp : sweeps)
+        replayFailures += sweepTrace(sp, runOpt.modelsDir, sweepStep, sweepAbove) ? 0 : 1;
     if (selfTestSamples > 0)
     {
         std::printf("[selftest] CPU photometric evaluator\n");

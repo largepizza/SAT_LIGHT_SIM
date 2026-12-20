@@ -138,8 +138,9 @@ def build_cells():
                               "follow aimat=-70,0,25", "camera fov=55", "time pause", "time add 110"],
                   seq=[("1x", "1x", 8), ("10x", "10x", 8)], teardown=["follow off", "select none"], orbit=True))
     # A launch plume: the default "Twilight Starship Launch" bookmark's moment. The camera is set absolutely after
-    # `launch look` (az -158.2 there in run 1) so the look path can pan from it.
-    C.append(Cell("launch", "plume", "launch", "2036-11-22T11:50:00Z", az=-158.2, el=24.0, fov=75.0, cam_after=True,
+    # `launch look` (az -158.2 there in run 1, and again on the 2040 schedule: Louisiana E-1, 2040-12-08 12:20) so the
+    # look path can pan from it.
+    C.append(Cell("launch", "plume", "launch", "2040-12-08T11:50:00Z", az=-158.2, el=24.0, fov=75.0, cam_after=True,
                   post_setup=["wait 200", "launch next twilight=1", "time add 330", "launch look stage=1",
                               "time add -40", "time pause"], motions=["look"], quick_motions=["look"]))
     # The 2037-07-13 total solar eclipse at greatest eclipse on the shadow axis (run 1: Sun seen 0, the sky light

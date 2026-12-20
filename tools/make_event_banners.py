@@ -15,7 +15,7 @@ from PIL import Image
 
 IDS = [
     "lunar_eclipse", "comet_inner_planets", "comet_perihelion", "comet_passes_earth", "comet_meteor_storm",
-    "australasian_eclipse", "suns_fury", "first_collision", "destroyed_10", "destroyed_50",
+    "african_eclipse", "suns_fury", "first_collision", "destroyed_10", "destroyed_50",
     "betelgeuse_explodes", "betelgeuse_fades", "explode_warning",
 ]
 W, H = 960, 320

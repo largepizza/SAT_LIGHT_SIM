@@ -477,7 +477,8 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
   beam lighting bench points"; setting `clouds_v2.beam_volume`, default 1):** the beams' light is baked once a frame per
   busy site, each beam with ITS OWN cloud shadow, and every consumer reads it instead of looping over the clustered lights.
   The CPU (`SatelliteSim.cpp`, after the cloud-light emit) keeps up to 4 sites (`bvSlotTarget`: the beams' summed
-  irradiance / (1 + (distance / 150 km)^2); a site keeps its slot while among the best 8, unless one of the best 4 has
+  irradiance / (1 + (distance / 150 km)^2), x1000 for a site within 50 km of the eye easing to x1 by 100 km, and a
+  slot that changes hands fades over ~1 s: orbits.md, issue_20261207_195556; a site keeps its slot while among the best 8, unless one of the best 4 has
   none and outscores it 1.25x: with 8 or fewer lit sites, the usual case, "among the best 8" alone never gave a slot
   back, and four far sites that took the boxes on a detour held them for good while the site under the eye kept only
   the old ground spot and the merged shafts, ~1/4 of its light: issue_20261124_185832, ground 13 vs 55 levels) and sends every converged
@@ -593,8 +594,20 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
   to 255 with `textureSize(earthNightTex)` in the mip, and with the gain as a literal 3.0 in the shader (2.0 and 4.0:
   128); it lives on the host. Measured (3 interleaved reps): the report's view GPU 22.60 -> 22.84 / 22.18 ms (A-vs-A);
   London at night from the ground 19.81 -> 19.66 / 19.40, from 400 km 18.28 -> 18.29 / 18.18. Mean levels at the
-  report's place: ground 12.1 -> 13.9, 6 km 18.2 -> 19.3, 400 km 6.4 -> 6.9 (p90 6.7 -> 8.7, tops over the cities).
+  report's place: ground 12.1 -> 13.9, 6 km 18.2 -> 19.3, 400 km 6.4 -> 6.9 (p90 6.7 -> 8.7, tops over the cities). The term
+  reads the night map WITH its blue base ((0.006, 0.006, 0.0132) on all land, a luminance of 0.0065 against the
+  term's floor of 0.002) and takes the map's hue: over unlit land a cloud takes a navy share, lost under the sky
+  light at the eye's gains. Photo mode's sensor render turns the term off (`cloud.ambientGain = 0`) and adds its own
+  in `sat_sky.frag -DSKY_SENSOR` (photo-mode.md "City light on the clouds is the variant's own term").
   Not done: the fog / dust, far layer and sky-dome copies of the city light keep their own models.
+  **Its colour is the city dome's (2026-12-12, photo/qa3-colour):** every copy of the city light on cloud (the march's
+  base light and its fog / dust glow, the far layer `cv2_far_lit.glsl`, the reflections `cloud_refl.comp` /
+  `cloud_v2_searefl.comp`, the rain particles `cloud_v2_lightning.comp`) is `cloud.cityGlowTint.rgb` (luminance 1: the
+  observer's lamp mix, `photo::cityGlowRgb(lampMixAt)`) x the same strength, where it was the night map's hue
+  (cr / lum at luminance 1, so the brightness is unchanged). The map only sets how much. The lamps, their dome and
+  the bases they light share one hue per place (terrain.md "City lamp colours"); per place, not per city, as the dome
+  (from orbit every lit deck takes the sub-observer mix). Over unlit land the term's small share from the map's blue
+  base is now lamp-coloured, not navy. Cost: a UBO read for a divide.
   **The droplet phase on beams (2026-11-23, step 3 of the lighting audit):** `beamFinish` scatters the beams' light as the
   key light's `cv2.micro` path does: the Mie table at the sample's droplet size (`cv2MicroReff` / `cv2MicroIce`), the
   low orders (`cv2MicroOrders`), the diffuse field at the droplets' mean cosine with the chord factor and `cv2.micro.w`,
@@ -1691,7 +1704,7 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
     note "The Sun volume stays on in time-lapse"). A fix needs knots along the ray, or a second read, at a low Sun.
   - **The volume at night holds the night key (2026-11-23, nightvol; `clouds_v2.night_volume`, default 1).** With the Sun
     below -5.7 deg at the eye the volume was off. It is now baked along the NIGHT key: the brighter of the Moon and the
-    2037 supernova, each by its light x its horizon gate as `nightKeyLightENU` weighs them, never their merged direction
+    2037 supernova, each by its light x its horizon gate as `nightKeyLightENU` picks its own direction (the same rule since 2026-12-11), never a merged direction
     (a volume baked between them shadows along neither; the light march keeps the merged light). Below 1% of the full
     Moon there is none. `cv2.stvKey` (appended to the cv2 UBO): xyz the volume's direction (Earth-fixed, the Sun by day),
     w 1 = on for the night key. `stvH.z` stays the SUN's flag, so every Sun consumer (god rays, froxels, fog and dust, the
@@ -1734,6 +1747,17 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
     black blotches between the shield's lit underside. cv2ColumnSigma's `hf` is now (zeta - 0.7) / 0.3 in the head
     (`bestFull`), its density still by zeta. Underside 0.02 -> 0.14 linear (tower walls 0.10), grey with darker (not black) mammatus-like blotches;
     storm views elsewhere within ~1 level; cost within noise; 128 registers.
+    With storms through the cumulus field (`cv2StormGeom`, the default) the restart is weighted by `oK`, how far the
+    head has FLARED past its trunk at the sample's height (`smoothstep(0.02 Rc, 0.1 Rc, dF)`, dF the trumpet's added
+    radius), carried in `bestFull`, which only `hfT` reads. The trumpet starts at `topC - hH` (zeta ~0.73-0.77 for a
+    12-14 km tower at the default "Anvil hang"), below which the head is still the trunk: without the weight the restart
+    put hf 0 on the trunk at zeta ~0.63-0.72, and the march's city light from below (depth to the base
+    `hf (top - h) / (1 - hf)`) lit a flat sodium band right round every anvil-reaching tower at night
+    (issue_20261211_174239; band / tower 40 rows below, 8-bit luminance at the reporter's three views: 14.4 -> 1.31,
+    5.8 -> 1.03, 12.0 -> 1.19; the overhang's city-lit underside 16.6 -> 16.2; a city-lit low deck unchanged). The same
+    trunk strip took a little more ground bounce by day and the head's smoother, thinner material (`sigK`, `billow` in
+    cv2FieldLow read `sg.hf`): a daytime storm from 9.7 km changes by up to 35 levels there, 0.13 / 255 over the frame,
+    the same as with no restart at all. The legacy `cv2ColumnSigma` path (storm_unified 0) keeps the unweighted restart.
   - **Anvil puffiness** ("Anvil puffiness" `anvil_puffiness` 1, "Anvil top lift (m)" `anvil_lift_m` 800, slots 310-311, UBO
     `anvil3`; `cv2ColumnSigma`): the anvils are the anvil-reaching towers' flared heads, and their lobes and erosion were faded
     out over the head's last 1.5 km for the map-fed shield's thin lid (off by default): smooth plates with knife edges, "an
@@ -2006,7 +2030,9 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
   user's settings) x the twilight boost ("Twilight sky light") and the dusk fade: the zenith is the darkest part of the
   dome, by a different share at every Sun elevation. The Sun / sky table (now 5 layers) bakes in three passes (one
   dispatch each, the dispatch's z count = the pass): Hillaire's multiple-scattering function Psi = L2 / (1 - f) (EGSR
-  2020; layer 4's 32 x 32 corner, mu_s x sqrt(height); 64 directions, the ground at "Ground albedo (sky light)"), then the
+  2020; layer 4's 32 x 32 corner, mu_s (piecewise: 24 columns on -0.4 .. 0.2, `cv2PsiX`) x sqrt(height), stored as ln Psi;
+  a workgroup a texel, 32 azimuths x 64 elevations x 40 steps with exact Earth-shadow shares since 2026-12-12, sky-bodies.md
+  "Twilight"; the ground at "Ground albedo (sky light)"), then the
   upper hemisphere's mean radiance (8 equal-solid-angle rings x 12 azimuths, 20 quadratic steps each, single + Psi
   multiple scattering), then the lower one (the air below + the sky-lit ground: albedo x the upper hemisphere at the
   ground; the SUN-lit ground stays the march's ground bounce). Baked when a gain or the albedo changes. The march: each
@@ -2213,7 +2239,7 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
   per unit of scattering, by height and Sun cosine) x (beta_R rho_R + beta_M rho_M) x the camera transmittance x the
   eclipse factor, and the review-7 term is skipped. cloud_v2_sunlut.comp's pass 1 also writes Psi into the flash buffer
   (`cv2SkyPsi`, 32 x 32 vec4 after the terrain sun horizon, `kCv2SkyPsiOffset`; cloud_lightning.glsl `cv2SkyPsiAt`, a
-  manual bilinear: the sky set's sampled images are at the 16 floor). The Sun's path to each sample is exact
+  manual bilinear in the log: the sky set's sampled images are at the 16 floor). The Sun's path to each sample is exact
   (`sunPathTauExact`, sky_atmos.glsl: the Chapman R / M columns + ozone) instead of optDepth's midpoints. **Ozone**
   (atmosphere.glsl `atmOzoneTau`, every copy: sunlut, far layer, lightning, sky) is a uniform layer from 15 to 35 km
   crossed for the ray's exact chord: it was a thin shell at 25 km x the clamped secant, infinite at the tangent, so for
@@ -3010,6 +3036,27 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
   engine-light and lightning passes in lightning.frag do).
 - `sat_sky.frag` upsamples the half-res clouds joint-bilaterally where a surface edge crosses the half-res
   grid (the ridge/cloud stair-steps).
+  **The resolved OPAQUE distance on the sparse grid is a vote of the own-class 3x3 new samples, with hysteresis in a
+  still view** (cloud_v2_resolve.comp, before the distance history; 2026-12-14, wave 20261214 c02,
+  issue_20261213_205219 "pixelation in rain near city lights"). A pixel's `outDepth.y` had been its block's one sample's
+  (the sample moves through the K x K block every frame, 3 x 3 in a still view) with a still history only while that
+  sample found opaque cloud. Where heavy rain turns opaque at about the distance of the ground behind it (a far, flat
+  city skyline from 1.2 km), the whole block flipped with the sample's phase between "the ground is behind opaque rain"
+  and "in front of it": square blocks of unhazed city came and went along the skyline, every 2-3 frames. Now y is the
+  mean opaque distance when at least half the own-class samples of the 3x3 are opaque (a still view keeps its state
+  until the share crosses 0.3 / 0.7). At the report's view, 12 captures 2 frames apart: pixels above the skyline
+  brighter than the sky by 10 levels 81-479 a frame shipped (temporal sd in the strip 4.0-4.5), 143-164 fixed (0.3);
+  a near ridge by day and a cumulus view within the A-vs-A floor; cloud_march +0.05 ms. Ruled out first (each 12
+  frames): the joint-bilateral upsample below (off, threshold fixed, smooth gate), the colour history (clamp, age,
+  spike release, `cls`), the sky TAA, the terrain raster; `full_rate_above_km 0` is not full rate (it is the orbit
+  block, 4 x 4). Single frames mislead here: compare a dozen.
+  **Dark caps on far night clouds (issue_20261213_204920) are not the upsample** (no variant of it changes them):
+  they are set by how much of the city glow in front of the cloud (`cityGlowFront`) is drawn; the clear sky beside the
+  cloud carries the whole path's glow. The front glow ramps in over 3-25 km of cloud distance at low altitude (40-150 km
+  from 20 km up). It was 12-65 km: the report's clouds sit at ~35 km (`debugview cloudairsplit`), where that gave ~40%
+  of it, cap 38 / body 43-48 / sky 60+; with 3-25 km the cap is 52-54 (body 57), and the moving-vs-settled distance in
+  the horizon band falls from 0.85 to 0.59. The price, accepted by the user (2026-12-15): night clouds near a city are
+  hazier and lower in contrast.
 - **Passes** (inside the `cloud_march` timestamp bucket, `recordCloudsV2`): `cloud_v2_march.comp`
   marches one pixel per 2x2 half-res block per frame; `cloud_v2_resolve.comp` reprojects history
   (exact: rotation about a known eye + the eye's ECEF delta), clamps, and blends at `look2.w` (0.1)
@@ -3040,6 +3087,131 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
     3. `shaders/cloud_v2_beamvol.comp` (`kMode 2`) and `src/simulations/SatelliteSimCloudsV2.cpp`: when `cv2BvFullBakeNow` (`bvPad0 != 0`, slot handover), dispatch all `kBvNZ / 4` z-blocks instead of half so a newly assigned slot never carries 1 frame of the previous site's irradiance in alternate z-blocks.
     4. `shaders/cloud_v2_resolve.comp` (defensive): `cv2Sanitize()` guards every `newColorTex`/`fullColorTex` fetch and `sampleHistory()` against non-finite / `>4096` values, and still-mode `uK` releases (`0`) if `hist > 4 * rMx + 0.05`.
   - **Verification (`harness_runs/verify_flash_fix`, 1,904 frames at `1920×1009`):** `issue_20261206_160320` `s12_trail` 600f: `4 -> 0` flashes (`max_d 2.03`); `s11_fwd5m` 501f: `2 -> 0` flashes (`max_d 0.21`); `s12_1h` 501f: `5 -> 0` flashes (frame 237 dead-night mean `103.9 -> 5.3`); post-`+10h` `debugview cloudrad` 151f: `11+ -> 0` flashes (frame 38 mean `159.6 -> 78.0`); normal post-`+10h` 151f: `11+ -> 0` flashes. `SKY_LITE` 209/225 KB; all modified SPVs pass `spirv-val`.
+- **Backlit cloud near the Sun in a still, zoomed view: the release is a ceiling, a sample's deposit is limited, and
+  what is left is the lighting's own sampling noise (2026-12-16, issue_20261215_192512 "Horizon crispness sunset";
+  `cloud_v2_resolve.comp` `relThr` / `CV2_SPIKE_CEIL`, `CV2_STILL_FIREFLY`).** The view: 8.4 km up, Sun at -3.7 deg,
+  fields of 6.1 and 1.2 deg at 1.7-2.2 deg from the Sun, cloud 300+ km away, Medium preset (render scale 0.67,
+  full-res grid, `sparse_when_still 1`, `sparse_block_still 3`: the 3 x 3 still block, confirmed in the captures'
+  state). Within a few degrees of the Sun the key light is the droplets' forward peak (x 100s) times `e^-od` of a
+  jittered light march, so a ray's sample is heavy-tailed: most dark, one in tens very bright.
+  - **The dot grid on the bright band was the still-mode spike release** (above, 2026-12-06). There a pixel's settled
+    mean is legitimately several times the brightest of this frame's 49 samples, so the release fired on converged
+    pixels all over the band. It dropped `uK` to 0: the whole clamp came on, cut the pixel to the samples' box (about
+    half the threshold) and rejected its history (`rej` -> 1, age -> 0), and the pixel restarted at w = 1 from its
+    next raw ray (or 3/8 of the estimate between rays), in step with the block's phase. With the release compiled
+    out the band is smooth, and trapped bright specks come back (high-pass sd of the stipple 4.9 against 4.0-4.2).
+  - **Now the release is a ceiling:** a still history brighter than `relThr` (4 x the 7x7 samples' maximum + 0.05)
+    is scaled down TO the threshold, after the clamps. Continuous across the threshold: a pixel a little over loses
+    a little and keeps its age (`rej` follows what was cut); a trapped flash 100x over still goes in one frame.
+  - **And a new sample's deposit is limited in a still view** (`CV2_STILL_FIREFLY` 0.3): it counts for at most
+    1 + 0.3 / w times the larger of the pixel's history and its four axial neighbours' new samples, w the weight an
+    own-ray pixel takes it at (8.7 x at the still weight 0.039; 1.3 x at w = 1; 1 + 0.3 n in an HQ photo's running
+    mean). The pixels between rays take the same limit: limited by their own much smaller weight they kept more of a
+    bright ray than its own pixel did and the block's pitch showed again.
+  - **What is NOT the cause** (one live app, variant SPVs, `harness_live/run_20261216_015103`; high-pass sd of
+    luminance, 9x9 box, in the stipple region of shot 3, shipped 3.95-4.2): the faint sample's skipped light march
+    (`-D CV2_FAINT_MODE=1`: 3.90) and the faint stride (`-D CV2_FAINT_STRIDE=1.0`: 3.99) change nothing, both
+    together 3.93. A footprint floor on the light march's reads (`fpFar` >= 0.5 or 2 light steps) makes the clouds
+    BRIGHTER (region mean 93 -> 111 / 134 levels) and no less grainy (4.3 / 4.5): it changes the look and is not a
+    fix. The 2 x 2 grid instead of the 3 x 3 still block is grainier 4 s in (5.4). A 4x longer accumulation for
+    noisy still pixels (weight and age cap / 4, gated on the 3x3 samples' relative sd) gained 3% after 14 s: dropped.
+    Capping the Sun's forward peak at 20 halves the grain (2.2) and darkens the region 15%: the peak IS the
+    amplifier, but the droplet phase is the approved look, and the Sun's 0.53-deg disc convolved with a peak about
+    2 deg wide (10-um droplets) leaves its value at 1.7 deg unchanged, so there is no physical cap to apply.
+  - **Measured** (RTX 3070 Ti, 1920x1009, the report's settings, time paused, ~6 s settled; base and fix interleaved
+    in one app, `harness_live/run_20261216_020822`; scripts `qa/waves/20261215/evidence/c07/metric.py`, `motion.py`).
+    High-pass sd of the stipple region: shot 3 **3.99 -> 3.32 (-17%)**, shot 2 6.65 -> 6.16 (-7%); region mean
+    95.8 -> 92.8 and 97.6 -> 95.1 levels (-3%), the bright band's mean unchanged (241.8 -> 241.7, 175.3 -> 174.2).
+    The band's dot grid is gone at 6 s in the 6x crop and faintly mottled at 14 s (an FFT peak at the block's
+    4.48-px pitch does not separate even the reporter's own shot from clean captures: judged by eye). A 96-deg
+    sunset (shot 1): 0.095 levels mean |diff| against a 0.058-0.094 A-vs-A floor. In motion (shot 4's 12-s trail at
+    60 fps, frames 240 / 480 / 700 against their settled references): horizon band 0.92 / 0.97 / 1.10 levels shipped,
+    0.89 / 0.81 / 0.97 fixed (two settles differ by 0.24). Cost: cloud bucket +0.04 / -0.01 / +0.06 / -0.02 ms at
+    shots 1-4 (3 reps, half-range 0.01-0.2), the resolve pass within 0.01 ms; the march is untouched (255 registers).
+    Only views still in fact run the new code (`stillV`): in motion the shader's path is the old one.
+  - **Open.** The stipple that is left is each ray's own variance: a bright sample reaches the pixels round it through
+    the estimate between rays at a still weight that remembers ~25 visits, and an HQ photo (48 full-rate rays a
+    pixel, equal weight, capture.md "HQ photo") still shows small clumps there, 8% darker than the sparse photo did
+    (the ceiling and the limit act on its running mean too; a photo without them was not tried). Reducing the
+    forward-peak term's variance in the march is the real fix and is not done. Trap: an HQ photo taken right after a
+    `shaders reload` comes out smoother and 12% brighter (one capture; cause not established, the Sun volume refills
+    after a reload): do not use one as the converged reference.
+- **The forward peak along the Sun's line (2026-12-16, issue_20261215_192512 "Horizon crispness sunset", cluster d02;
+  `cloud_v2_march.comp` "THE FORWARD PEAK ALONG THE SUN'S LINE", `CV2_FWD_LINE` / `CV2_FWD_LONE` / `CV2_FWD_RISE`,
+  `kCv2FwdCos`, `kCv2FwdPix`, `gFwE` / `gFwO`, `cv2MicroOrdersQ`).** What was left of the red-orange stipple on backlit
+  cloud near a low Sun (the note above, "Open").
+  - **Cause, established on the replay** (one live app, variant SPVs, `harness_live/run_20261216_114749`; shot 3, the
+    report's settings: field 1.23 deg, the Sun 1.2-1.5 deg from the stippled cloud, cloud 300+ km away, light march
+    6 x 167 m, point footprint). There a pixel is ~6 m of cloud and a view step ~3.6 km (`step_max_m` and the 1.2%
+    growth), so ONE jittered point of the step decides what the pixel takes, and the droplet phase is 400-1300 (8 P
+    of the Mie table, 4-30 um) against 1-8 away from the Sun. The bright samples are steps the march counts as opaque
+    (`sigma x step` > 1: capping those alone gives all of the cap's effect) whose light reads happen to be clear: the
+    sunward skin of a lump, wherever the stride's jitter put it. It is the VIEW step's position, not the light march:
+    freezing the light jitter changes nothing (high-pass sd 3.40 -> 3.40), freezing the view jitter turns the grain
+    into a fixed pattern (6.5, of which 1.2 still moves). It is the single scattering of light-marched samples (cap
+    20 on them alone: 2.56), not the faint samples (3.37) or the low orders (3.34). The Sun's disc over the phase
+    (3 taps across 0.38 deg) changes nothing (3.48): the peak is ~2 deg wide.
+  - **Why longer accumulation never helped**: the still view's deposit limit (`CV2_STILL_FIREFLY`, above) lets a
+    sample count for 1 + 0.3 / w times the history, which is a jump of +30% of the pixel at any weight. The stipple
+    is the shot noise of those jumps (a few visits in a hundred), the same 4 s and 8 s after a reload (3.40 / 3.36),
+    and the region's brightness is their rate x 30%, not the samples' energy: a cap on the phase at 200 costs 4% of
+    the mean, at 20 15%.
+  - **What the march does now.** Within 5 deg of the Sun (`kCv2FwdCos`; Sun as key, droplet phase on) a light read
+    lies along the Sun's line, which is the view ray's to within `s sin(angle)`: a read within `kCv2FwdPix` (4)
+    pixels of the ray is another position of the same view step, with its own extinction for the step's opacity and
+    the reads beyond it for its shadow. No field read is added. The sample's single scattering and low orders
+    (Poisson weights of the optical depth, `cv2MicroOrdersQ`) are the mean over the sample and those positions, so a
+    lit skin is met several times as often at that fraction of the weight. Each position counts for at most
+    `CV2_FWD_LONE` (20: the phase ~5 deg out, where the cone ends) x (1 + `CV2_FWD_RISE` (8) x the share of the
+    positions that are lit): one lit position among dark ones is the firefly; a veil lit at every position keeps up
+    to 180. Positions that would run no light march of their own (thin ice, faint, rain under a base) count as dark:
+    such samples are lit at their own weight. With no read within the pixels (the first read, 167 m at the default
+    light march, is 4 pixels off the ray: cloud nearer than ~4 km at 5 deg in a 50-deg field), past the cone, by the
+    Moon or without the droplet phase the sample is computed as before, operation for operation. A wide field that
+    looks INTO a low Sun does use the positions for its distant cloud (a pixel is `t x pixAng x motion.w`: 90 m at
+    100 km in a 50-deg field, so all six reads are within 4 pixels at 3 deg).
+  - **Measured** (RTX 3070 Ti, 1920x1009, time paused, 4 s after `shaders reload`, base = photo_mode f218a4b3 and
+    fix interleaved in one app, `harness_live/run_20261216_123057`; `qa/waves/20261216/evidence/d02/metric2.py`:
+    c07's high-pass sd, and its split into what two captures 4 s apart share and what they do not). Shot 3:
+    high-pass sd **3.44 -> 2.65** (3.44 / 3.45 / 3.42 -> 2.64 / 2.66 / 2.67 over three loads), the part that
+    changes between captures **2.53 -> 1.54**, the shared part 2.2 -> 2.1; region mean 92.5 -> 96.1 levels (+3.9%),
+    the bright band 241.6 -> 230.0 (-4.8%). Shot 2: 6.17 / 6.29 -> 6.28 / 6.22 (that region is the scene's own
+    detail, shared part 5.6-5.9), changing part 2.75 -> 2.07, the band's own high-pass sd 8.26 -> 6.55, region mean
+    +4.0%, band -4.1%. HQ photo at shot 3 (2x, 48 frames, box-scaled to the window): 4.39 -> 3.48, mean 81.0 -> 86.0
+    (the photo and the window differ less: -12% -> -10%). Away from the Sun (the user's settings; mean |diff| fix
+    vs base against base vs base): day cumulus 0.050 / 0.038, sunset 137 deg from the Sun 0.073 / 0.134, moonlit
+    night 0.040 / 0.041 and a Moonless one 0.031 / 0.022 with the city lights' pixels left out (their sprites shift
+    by a sub-pixel between any two captures). Cost, cloud bucket: shot 3 9.59 -> 9.75 ms (+0.16; 5 interleaved reps,
+    base within 0.03, fix 9.67-9.91); a day view 10.36 -> 10.65 over 3 reps on the user's settings, where the bucket
+    sits at 10.1 or 10.9 from one rep to the next with either shader (the two pairs in the same state: +0.00,
+    +0.03), and 8.08 -> 8.22 over 4 on the report's (medians 8.22 -> 8.21). 255 registers before and after.
+    The figures above are `shader_variant.py` SPVs, which skip the build's `spirv-opt` pass. The SPVs the build
+    ships (the same flags by hand; sha1 equal to the build's old and new `cloud_v2_march.comp.spv`), interleaved in
+    `harness_live/run_20261216_124442`: shot 3 3.43 / 3.47 / 3.45 -> 2.63 / 2.64 / 2.64, changing part 1.54, region
+    mean 92.6 -> 96.1, band 241.7 -> 229.9; cloud bucket 9.57 / 9.56 / 9.58 -> 9.54 / 9.58 / 9.57 ms (+0.00; the
+    app's first rep left out), 255 registers. The report's wide shots into the Sun, one capture each on the shipped
+    SPVs, no base-vs-base floor: shot 4 (50-deg field, Sun 3.3 deg below centre) every 20-row band's mean within
+    0.15%, high-pass sd over the horizon rows 4.48 -> 4.49, the differences are on the horizon silhouette (0.14% of
+    pixels over 8 levels); shot 1 (96 deg) band means within 0.3%, 5.39 -> 5.41, but its two captures differ by
+    ~10 px of pose (taken after different views), so it is not a pair.
+  - **The 2.0 target is below the scene's own detail.** Six captures of the base (c07's run) put the part of the
+    metric that every capture shares at 2.1 levels; with the forward peak capped at 20 everywhere, 15% darker, the
+    whole metric is 2.00. At the approved brightness nothing in the march gets under ~2.3.
+  - **Tried and dropped** (shot 3: high-pass sd / region mean / band mean; base 3.40 / 92.6 / 241.7): a cap on the
+    phase, 200: 3.11 / 88.9, 60: 2.50 / 83.8 / 225, 20: 2.00 / 79.1 / 204; a cap on phase x transmittance, 20:
+    1.97 / 77.6 / 210, 8: 1.62 / 74.3 / 189 (no better a trade than the phase's: the bright band is steady light
+    above the cap); a cap at 8.7 x the sample's diffuse light: 2.14 / 78.7 / 195; the peak times the step's own
+    slab transmission (the consistent single scattering of an opaque step): 2.21 / 80.9 / 221; the mean over
+    positions with no limit: 3.09 / 113.9 / 236 (more, smaller jumps pass the still limit: brighter), with weights
+    by the cloud found behind the sample: 3.52 / 122.7, with each read's own step added to its shadow: 2.84 / 100.6;
+    with a cap of 20 on the mean: 2.51 / 97.4 / 207 (the band); the brightest position limited to 20 + 3 x the
+    others' mean: 2.80 / 95.6 / 236; a limit rising with the square of the lit share: 2.85 / 99.5 / 235; rise 30
+    instead of 8: 2.91 / 105.0 / 235.
+  - **Open.** What is left at shot 3 is the same one-point-per-step sampling acting on the diffuse light (changing
+    part ~1.2-1.3 with the peak capped away) and the scene's detail. The band reads ~5% less bright (its phase is
+    limited at 180). The still view's deposit limit is why no amount of accumulation converges on such a pixel: a
+    limit that shrank with the pixel's age would, and is the resolve's to try. Not measured: motion, and a
+    base-vs-base floor for the wide views into the Sun.
 - **Lightning as LIGHT (2026-11-21, issue_20261121_163317; `include/flash_volume.glsl`, `cloud_v2_flashvol.comp`,
   `lightning.frag` boltLightAt, `SatelliteSim::boltLightAssign`).** A flash lights the cloud through the cloud around
   it, by the formula the march gives a cloud sample under a reflector beam (`beamFinish`): E (ph e^-od + ms D), with E the
@@ -3149,22 +3321,36 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
   ridge) still takes the sky's light; the cloud in front of the ground within a texel of a ridge loses its light.
 - **Key light**: the Sun, or at night the Moon through the same light march (`misc.y` x `moonGain`);
   sky ambient is occluded by the cloud above and by the sample's own density (detail on shaded sides).
-  **The aurora's light (2026-11-25, issue_20261124_232008 "Aurora as key light?"):** `CloudParams.auroraLight`
-  (RGB, a share of the full Moon overhead, the night sky light's units) joins `terrainErosion.z` wherever the
-  night sky light lights clouds (march ambient + dust/fog, far layer, lightning's ambient, sea reflection) and the
-  ground (sat_sky.frag `tNightSky`, `AURORA_LIGHT`; none in SKY_LITE). An extended source overhead, not a key: the
-  host (`auroraSkyLightCpu`, SpaceWeather.cpp) integrates the oval's column brightness (auroraOvalWeightCpu's band,
-  noise at its mean; green 557.7 nm as a layer at 120 km, red 630 nm at 280 km: the red tops + the storm-time red
-  glow) over the sky with the irradiance kernel h_eff / r^3 (8 rings of equal share x 16 azimuths a layer, 0 below
-  the horizon). In a great storm the green's share falls to 0.4. Scale x activity brightness^2 (`oval2.x`), x
-  `auroraGain` / 0.1, x `clouds.aurora_light` (1), per-line luminance 0.008 green / 0.012 red; faded out from 20 to
-  100 km of eye height (one value cannot light only the ground under the oval from orbit); 0 with the aurora
-  knocked out (bit 32, Potato). Measured: the Fury report view (Kp 10.9) 0.23 of full Moon, RGB 0.58 / 0.14 / 0.05,
-  ground 5.6 -> 22.5 red levels; interior Alaska, Kp 5 overhead green ~0.03 (a third of a quarter Moon); Seattle
-  Kp 5 0.0075 (ground +0 levels); no aurora 0. Cost: GPU 21.77 -> 21.70 ms (3 reps interleaved, noise), march 128
-  registers. History: a per-pixel ground glow (`auroraGlowAt`, `auroraGroundGain`, green only) was removed
-  2026-09-30 ("looks green and bad"), and the clouds' local aurora ambient (`auroraCloudGain`) went with clouds v1;
-  both UBO fields are still filled and unread.
+  **The aurora's light (2026-11-25, issue_20261124_232008; rebalanced + sky/sea added 2026-12-16,
+  issue_20261216_181946 & issue_20261207_204202):** `CloudParams.auroraLight` (RGB, a share of the full Moon
+  overhead, the night sky light's units) joins `terrainErosion.z` wherever the night sky light lights clouds (march
+  ambient + dust/fog, far layer, lightning's ambient, sea reflection) and the ground (sat_sky.frag `tNightSky`,
+  `AURORA_LIGHT`; none in SKY_LITE). Since 2026-12-16 it also scatters isotropically through the lower atmosphere
+  (`sat_sky.frag`, `0.25 * AURORA_LIGHT * aurAirGain * nightFactor * (1 - exp(-tau))`, Rayleigh + Mie, placed after
+  `SKY_EYE_PHOTO_COLOURS` and split into `color` + `airFront` for clouds; same term along `reflDir` before reflected
+  clouds) and joins the sea's subsurface irradiance (`seaE`), shore surf/wet sand (`sunLitS`), and whitecap foam
+  (`foamL`), all gated `#ifndef SKY_LITE` (SKY_LITE SPIR-V byte-identical at 220,436 B) and skipped via uniform branch
+  when `AURORA_LIGHT == 0`. An extended source overhead, not a key: the host (`auroraSkyLightCpu`, SpaceWeather.cpp)
+  integrates the oval's column brightness (`auroraColumnsCpu`, noise at its mean; green 557.7 nm as a layer at 120 km,
+  red 630 nm at 280 km: red tops + the storm-time red glow) over the sky with the irradiance kernel h_eff / r^3 (8
+  rings of equal share x 16 azimuths a layer, 0 below the horizon). Mirroring `aurora_oval.glsl auroraDiscreteShare`,
+  discrete green stays strong across the poleward/core oval even in G5 storms, while the equatorward zone of a
+  storm-widened oval (`eqStorm = stormHi * smooth01(0.25, 0.70, ovalF)`) suppresses green by 85% and shifts into red
+  (`0.10 + 0.14 * stormHi + 0.35 * eqStorm` plus `auroraStormRed`). Scale x activity brightness^2 (`oval2.x`), x
+  `auroraGain` / 0.1, x `clouds.aurora_light` (1), per-line luminance `kAuroraLightGreen = 0.032` / `kAuroraLightRed
+  = 0.012` (557.7 nm sits near peak human photopic sensitivity, ~4x 630 nm red; the old 0.008 / 0.012 plus a flat
+  60% storm green cut left overhead G5 green coronas red-dominant at RGB 0.315 / 0.112 / 0.042 and Kp 5 green
+  imperceptible against `terrainErosion.z = 0.2`); faded out from 20 to 100 km of eye height (one value cannot light
+  only the ground under the oval from orbit); 0 with the aurora knocked out (bit 32, Potato). Measured (1920x1009,
+  `qa/waves/20261216b/evidence/r02/`): `issue_20261207_204202` (58.1 N, Kp 10.98 green corona) lum 0.155 -> 0.686,
+  RGB [0.328, 0.115, 0.043] -> [0.321, 0.834, 0.293], snow mountains (25, 11, 12) -> (38, 83, 47);
+  `issue_20261216_181946` (55.9 N, Kp 10.91) RGB [0.315, 0.112, 0.042] -> [0.280, 0.761, 0.268], horizon sky (4, 3, 6)
+  -> (4, 18, 7); Coldfoot Kp 5 substorm lum 0.037 -> 0.129, RGB [0.037, 0.164, 0.058] (G/R 4.45); Gulf of Alaska
+  ocean Kp 9 (`aurora_light=0` vs `1`) ocean +6.7 G, clouds +11.7 G, horizon +22.0 G; mid-lat red storm (42 N, Kp
+  10.91) stays red-dominant RGB [0.690, 0.278, 0.103] (R/G 2.48), farmland (59, 21, 9) -> (60, 27, 9); dark site
+  (Atacama) aurora light 0, mean |diff| 0.06 levels, sky pass 4.55 -> 4.34 ms. History: a per-pixel ground glow
+  (`auroraGlowAt`, `auroraGroundGain`, green only) was removed 2026-09-30 ("looks green and bad"), and the clouds'
+  local aurora ambient (`auroraCloudGain`) went with clouds v1; both UBO fields are still filled and unread.
   **Night (review 5):** the ambient carries the terrain's moonless "Night sky light" (`terrainErosion.z`,
   x 0.2 onto the moonlit-sky scale), ungated like the terrain's; and `sat_sky.frag` keeps the city glow's
   in-scatter IN FRONT of the clouds (`accumCityFront`, up to the cloud's distance from `cloudA.a`) out of
@@ -3177,6 +3363,38 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
   of cloud distance (a near cloud's resolved distance is noisy and moved the split through the dense low
   air; from above most of the glow is below it anyway). Still-frame flicker 1.2% -> 0.27% of pixels
   (0.19% without the term).
+- **The decks under a cloud shade the city's light from below** (2026-12-19, issue_20261219_125614 "City lights pass
+  through low clouds"; `cloud_lightning.glsl` `cv2CityUnderT`, called in the march's "CITY LIGHT FROM BELOW" block,
+  `cloud_refl.comp` and `cloud_v2_searefl.comp`). The term knew only the sample's own column, so a high deck over an
+  overcast was lit as if the overcast were not there. The cloud-over-the-ground map already holds each cell's diffuse
+  transmission, whole (`cv2Vt.x`) and above four heights (`cv2VtUp`): the light through the cloud below a base is
+  1 / (1 + 1/T_all - 1/T_above), T_above read 1500 m under the base so the cloud's own column stays out of it. No march.
+  Level 0 (1-km cells) gives way to the 4-km cells between 2 and 6 km of base height: the streets are a broad source.
+  Bases under 1 km (the lowest knot) take 1, eased in by 2 km: below the knot a deck's own cloud counts as cloud under it,
+  and the first cut darkened an overcast seen from the street by 20 levels. The far layer (`cv2_far_lit.glsl`) does not
+  take it (one layer, no height inside it).
+  Report view, 3 interleaved reps: march 6.94 -> 7.18 ms, GPU 16.38 +-0.22 -> 16.47 +-0.10 ms; the street view of the
+  same overcast 0.5 levels mean from the old shader.
+- **The city's skyglow lights a cloud from above** (2026-12-13, issue_20261213_013725 "Does cloud skylight term include
+  skyglow"; `cloud_v2_march.comp` `kCityDomeUp`, in the "CITY LIGHT FROM BELOW" block). The night sky drawn round a
+  cloud near a city is mostly the dome's in-scatter (`accumCity`): at the report's view (6.1 km over Tucson, Sun -17,
+  no Moon) knocking it out of the sky took the sky beside the horizon cloud tops from linear 0.109 / 0.088 / 0.138 to
+  0.006 / 0.015 / 0.010 (83-95%); airglow was 14-20%. The march's light from above held only the natural night sky
+  (`terrainErosion.z`) and the Moon, and the city light came only from below, through the column (`lC`), so a thick top
+  was a dark olive silhouette on its own glowing sky: top / adjacent sky 0.08 / 0.10 / 0.37 (the light from below is
+  60-75% of what a top had). The term: the upper hemisphere's mean radiance of the same dome over the sample, `cb x
+  H_R e^(-h / H_R) x 2.2 x 0.758 x kNightGlowScale` (cb the march's own mip-3 `cityBrightness` read; 2.2 = the
+  hemisphere's mean air path in scale heights with the sky's extinction and a ~60 km glow, 2.1-2.3 from 2 to 6 km),
+  taken as the sky light is (0.5 x `cv2.amb.y`, x `ambVis`, x `f.ambient`), x `cloud.ambientGain` (photo mode's
+  physical render sets it 0: its background model holds the skyglow). Over dark land `cb` is the map's blue base
+  (~0.05), as in the sky's own dome. Measured (RTX 3070 Ti, 1920x1009, the reporter's settings): top / sky 0.082 /
+  0.104 / 0.372 -> 0.142 / 0.210 / 0.457, inside albedo 0.6-0.9 x the eye's hemispheric mean (~0.022, from captures at
+  el 3 / 30 / 89) / the adjacent sky: 0.12-0.25 and 0.15-0.31 at the first two (the third patch holds thin cloud);
+  Puerto Penasco (zenith ratio 0.005, same Sun) image diff 0.276 levels against 0.282 between two captures of the old
+  shader; Sun +25 0.098 against 0.135; Sun -6 over the city 1.11 levels (12% of the frame, +8 levels on ~59: the
+  sky draws the dome at full from Sun -2.9 deg, `nightFactor`). March 12.62 / 12.71 (A-A) -> 12.57 ms, 255 registers
+  both. Not carried: the fog / dust city term, the lightning pass's rain ambient, the sea reflection, the far layer
+  and `cloud_refl.comp` (none is the night horizon from inside the air).
 - **Review 7:** **Shadowed air is sky-lit.** Air in the Earth's shadow gets isotropic in-scatter of
   half the zenith sky's radiance (faded as the clouds' sky ambient, `skyDusk`), in the march's airlight
   (shadowed steps, `sR`/`sM`) and in sat_sky.frag's loop (`shR`/`shM`, `skyZenithSky` at the shadowed
@@ -3496,6 +3714,24 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
     0.019, far 0.024 before / 0.023 after at 5 levels; 0.111 / 0.103 / 0.102 at 10). Far pass at shot 1, interleaved
     in one app: 0.836 -> 0.839 ms. Limb from 400 km within 1.5 levels per row of before, the sky above it 0.0; the
     sea's cloud reflection (searefl, unchanged shader) and a Reflect mirror's face (cloud_refl.comp) unbroken.
+  - **The city light under the cloud reads the night map through a cubic B-spline** (2026-12-12,
+    issue_20261212_225127 "a very pixelated cloud grid"; `common.glsl textureBspline`, used by `cfSlabLit` (far layer,
+    cloud_refl.comp Part B) and the march's city term). The map at mip 3 (39 x 29 km texels at 42 N) stays the light's
+    spread; read bilinearly, `cityBrightness`'s saturating raw / (raw + 0.08) turned each texel's tent into a flat-topped
+    square, and from 728 km at night (41.6 N 1.6 E, the far layer at full share) the lit deck over Spain / France was a
+    grid of soft squares one to two texels wide (24 x 30 px at the frame's centre, 1.16 / 1.29 km per px). Knockouts at
+    that shot: the far layer's transmittance has no grid, its radiance does, "City light on clouds" 0 removes it, the
+    read at mip 1 shrinks the squares 4x. The march showed the same squares, softer, from 120 km. The B-spline is C2
+    across the texel lines and keeps the mean (weights sum to 1; the spread grows by 1/3 texel^2 of variance). Measured
+    (city term = frame - the same frame with the term off, 600 x 500 crop, band 1.5-6 px): band RMS / mean 0.197 ->
+    0.135, gradient-orientation peak / mean 1.57 -> 1.31 (the two lattice directions gone); the term's mean +6%. Over a city
+    core the term moves little (a CPU model of the map over France: Toulouse 0.693 -> 0.676, rural -14%, regional mean
+    +3..9%); at the issue's 14-km overcast over Toulouse the frame is unchanged (diff 1.06-1.10 levels vs 1.03 between
+    two captures of the old shader). Cost (RTX 3070 Ti, 1920x1009, render scale 0.67, 3 interleaved reps): far pass
+    2.106 -> 2.106 ms at 728 km; march 1.10 -> 1.15 (728 km), 5.13 -> 4.98 (120 km), 4.11 -> 4.16 ms (14 km), GPU total
+    within the reps' spread at all three; registers 255 -> 255. Still bilinear at mip 3: the sea's
+    cloud reflection (cloud_v2_searefl.comp), the lightning pass's ambient and the march's fog / dust city term (mip 3-4,
+    linear in the map: no plateaus).
   - **Horizon banding, sparse-block depth, per-ray grazing handoff, and limb feathering** (2026-12-01,
     `issue_20261201_202332`, plus `issue_20261201_201332` shot 2). Three cloud-side causes combined on the orbital limb:
     (1) `cloud_v2_resolve.comp`'s sparse-orbit resolve (`sparse_block_orbit` 3/4) took a single block-constant
@@ -4181,6 +4417,13 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
     (congestus across, 7 km); rep half-ranges <= 0.16 ms. The cost is the taller towers' extra volume, not the code.
 - **The blue-noise tile drawn over half-shadowed cloud, and shadows only near the eye (2026-10-12, user issues
   20261012_202341 / _195811; Sun 0.1-0.9 deg, light footprint 0, accumulation 0, history weight 0.02):**
+    - **Clear sky returns to exactly clear (2026-12-19, issue_20261219_194209 "Odd temporal artifact on the sun grazing
+      horizon").** A turn or a zoom has no parallax, so its history is taken unclamped (`uK`), and each resample of a
+      clear pixel stores its transmittance a half-float step (0.0005) short of 1; the still weight moves it back by less
+      than a step, so it stayed. Nothing shows it except the aureole within ~1 deg of the Sun (sat_sky.frag, ~1600 x the
+      optical depth): old frames' footprints stood there as bright, grained boxes for as long as the view was held. Where
+      every new sample round a pixel is clear (`mn.a` > 0.9995) the history gains at least 0.001 a frame
+      (cloud_v2_resolve.comp, after the blend). Any other use of -log(T) near T = 1 needs the same care.
   - **The resolve's still-view clamp box is 7x7 new samples** (`cloud_v2_resolve.comp`, `stillW`, motionPx < 0.05-0.5),
     not 3x3. All-or-nothing samples (a point sample lit or self-shadowed under a grazing Sun): a frame whose nine
     samples agree has a zero-width box and the history's mean was clamped to that value; which frames agree is a

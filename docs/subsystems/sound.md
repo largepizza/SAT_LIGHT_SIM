@@ -39,6 +39,37 @@ Location- and context-aware ambience on its own bus under the music (Settings â†
 - **Groups** (`"group"`: wind water nature city space machines beams) each have a gain on the Sound tab. `beams`
   (2026-12-02) holds only `beam_glare` and `beam_site_hum`, so the Reflect beam sound has its own slider ("Reflect
   beams", slot idx 109, default 1.2 = the `space` default it used to ride on).
+- **The shore is the one you see (2026-12-19).** Driver `shore_m` = metres inland of the drawn waterline (< 0 at sea):
+  `SatelliteSim::shoreInlandM` (SatelliteSimLaunches.cpp, beside the .r8 readers) is the water map's distance field +
+  the launch coasts' patches + the CPU copy of `tdShoreOffset`'s coves (+-700 m; change the two together). Read from
+  the file (4 bytes) when the camera has moved 15 m, at most 10 times a second, below 20 km. Surf is full to 150 m
+  inland and gone at 900 m, gulls at 1800 m; the land and sea winds swap across 200-1500 m offshore. `ocean_near`
+  (a 3-km ring on the DEM mask's ~2.7-5 km texels) put surf on towns kilometres inland; it stays for `sea_open`, and
+  `ocean_wide` keeps surf off lakes (`shore_m` is any water's shore).
+- **Biomes, regions, variety (2026-12-19).** Drivers `grass savanna shrub boreal temperate tropical tundra`: the
+  biome map's classes (Biome.h) as shares of the LAND in a 3 x 3 texel tent that moves with the camera (~60 km), so a
+  border is a crossfade. Region is `lat_deg` / `lon_deg` ramps (mourning doves and poorwills in North America, tawny
+  owls in Europe, three city families). `variety` is value noise over the ground (~150 km) and time (~3 days): two
+  recordings of one thing split it ([0.6, 0.4] / [0.4, 0.6]), so places differ and a place changes over days. A pair
+  split by it must share its other gates, or a place goes silent. Nature beds stop 50-600 m offshore (`shore_m`): the
+  biome shares are of the land around, and a ship off Gabon had a jungle aboard.
+- **The shells fall silent with their satellites (2026-12-19).** `<group>_count` / `_near_m` count WORKING satellites
+  and `<group>_alive` is the working share near the camera (`ambWorkingShare`: 512 of a range, at most twice a second,
+  from `kRosterWords`). Until then only `rosterRangePresentFrac` was asked, which knows launches and retirements, not
+  kills: the comms drone and the datacenter hum played over a dead shell. `_alive` is what the layers ramp on, since a
+  count stays in the hundreds with three quarters of a shell dead. Both drones also fade with
+  `debris_count` (30 to 150 pieces within 300 km): four fifths of the 550-km band still work on day 139 (`_alive` 0.80),
+  and the chirps played on through the wreckage. The share is recomputed on a timer, never kept for "the same second":
+  the worker writes the deaths after a jump, with the clock paused. Following a dead satellite is `_alive` 0. Driver
+  `blackout` (`scriptedStormShape`) also silences both under the storm itself, from minutes after the CME to ~1-2 days.
+- **Wreckage has its own voice (2026-12-19):** layer `debris_field`, synth `debris`: a low beating drone on the root
+  with a semitone swelling against it, and rattles, each one tumbling piece: a flutter at its own rate striking two
+  inharmonic resonators, as loud as a light curve of one to three flashes. Driver `debris_count` (pieces >= 1 m + dead
+  satellites within 300 km; `ambDebrisTick`, 4096 of the pool and of the roster sampled 256 a frame, the shells'
+  closed-form density per object) sets the rattles' rate, the tension and the level; `sun_limb_deg` (the Sun above the
+  camera's own horizon) takes the rattles to 0 in the Earth's shadow, where nothing glints. Strikes are 0.4-ms
+  raised-cosine pulses, low-passed and half in a reverb: bare clicks read as audio glitches (the retired `disk`). At 1.1 ms
+  the pulse's own null (1.8 kHz) left the rattles 20 dB under the drone. At level 1: drone -24 LUFS, rattles -29.
 - **Rain (2026-09-28):** driver `rain` = the cloud field's rain rate at the eye (cloud_v2_march.comp ->
   `terrainFrame.w` -> `terrainFrameMapped[3]`, eased 2 s) â€” the value the on-screen streaks use; layer
   `rain` (group water) plays synth `rain`: a band-passed hiss, a low rumble for heavy rain and a Poisson
@@ -311,6 +342,11 @@ Location- and context-aware ambience on its own bus under the music (Settings â†
   sample beds per source in `make_ambience.py`: the first wind was a sub-bass wall (brown noise
   through a gentle band-pass) and its gusts were a linear swing that measured flat â€” gusts are a
   swing in dB now.
+- **Sample hosts (2026-12-19).** `make_ambience.py` takes Freesound (CC0), `"host": "ia"` (archive.org items, mostly
+  the radio aporee maps; a `publicdomain` licenseurl) and `"host": "nps"` (National Park Service libraries), refuses
+  anything else, and writes `CREDITS.txt`. Freesound's and OpenGameArt's robots.txt disallow AI agents: an agent adds
+  sounds from the other two. Loops carry `rate` (24 kHz where nothing lives above 12), `lowpass`, `crest` (holds
+  transients); calls carry `cuts`. The windows were chosen by spectrogram (steady, no voices), not by ear.
 - **Samples are FLAC** (gapless loops; MP3 encoder padding breaks a loop seam, and miniaudio has no
   Vorbis). Loops at 32 kHz, 36-42 s. Sources are Freesound CC0 previews (128 kbps); a lossless
   original dropped into `build/ambience_cache/<id>.wav` is preferred on the next run.

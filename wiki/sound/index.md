@@ -70,10 +70,14 @@ the upwell stem stays silent. Both return over about two seconds when the intro 
 ## Sound follows the place, the moment and the events
 
 The ambience is the camera's: what it hears depends on where the camera is, not where the parked observer stands.
-It also follows the date and the events of the sky:
+On the ground it follows the place and the hour: the biomes around, the region, the time of day, the city's
+brightness and the distance to the shore choose among 64 layers of recorded and synthesised sound. It also follows
+the date and the events of the sky:
 
-- **The satellites present.** The hum of the satellite shells counts only the satellites in orbit at the current
-  date, so with the deployment era on, an early sky sounds sparser than the full roster of 2036.
+- **The satellites present.** The hum of the satellite shells counts only working satellites in orbit at the current
+  date, so with the deployment era on, an early sky sounds sparser than the full roster of 2040, and a shell falls
+  silent under the Sun's Fury's storm and as its satellites die. Wreckage has its own voice, a beating drone with
+  the rattle of tumbling pieces.
 - **Thunder** is heard from the lightning drawn on screen, arriving at the speed of sound from where each flash
   happened, as it would at the listener's position now.
 - **Rockets** roar from the pad and along their climb, heard as they were a few seconds earlier (the sound's

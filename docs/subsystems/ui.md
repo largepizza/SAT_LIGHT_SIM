@@ -30,8 +30,7 @@ lists its sections and topics with line numbers. New notes go next to the sectio
   (`stars.*`), planets (moved from Constellations, + `planets.disc_gain`), the Moon (size / relief / shadows, moved from
   Photometry; `moon_bases.*`), comets, meteors, refraction (`refraction.enabled/mirage/turbulence/dispersion/
   sun_disc_gain`). Weather: storm objects / haboobs-as-cloud / burn scars switches, arm cirrus, surge, "Wildfires &
-  haboobs" section. Terrain: solar parks; Ocean: wave motion filter; Launches: plume dispersal; Photometry: star trails,
-  Milky Way zoom; Display (advanced): TAA weights. Slots 400-427 (`kCloudSliderSlots` 428). Still without UI, on purpose:
+  haboobs" section. Terrain: solar parks; Ocean: wave motion filter; Launches: plume dispersal; Photometry: Milky Way zoom; Display (advanced): TAA weights. Slots 400-427 (`kCloudSliderSlots` 428). Still without UI, on purpose:
   debug / A/B / perf internals (`clouds_v2.cdc_*`, `weather_*`, `storm_index_tight`, `storm_shield_bins_ab`,
   `wildfire_debug/_alloc/_smoke_curtain/_flame_band`, `full_res_moving_mode`, `debug_view`, `sky_taa_debug/_gpu_eye/
   _parallax_floor_m`, `refraction.force_*`, `comets.particles_sync`), state (`time`, `camera`, `hud`, keybindings,
@@ -191,6 +190,11 @@ SatelliteSim.cpp / SatelliteSimLaunches.cpp, some report and bookmark messages).
   - **Check it:** `python tools/harness/ui_lowres.py run` (docs/HARNESS.md "Low-resolution UI check"): every window
     and the HUD at 1024x768 / 1280x720 / 1366x768 / 1600x900 / 1920x1009, failing on a window off screen or over 62%
     of it (Settings 80%), text cut sideways or off screen, overlapping text, or overlapping HUD panels.
+- **Lines over the view (2026-12-12, `UILines`, `UIRenderer.h`):** a Clay custom element (magic `'LINE'`, dispatched
+  beside the plot canvas in `UIRenderer::record`) whose `customData` is a list of segments in pixels relative to the
+  element's box, one colour and one thickness; each is drawn by `pushLineSegment` (the anti-aliased capsule of `ui.frag`
+  mode 4). The owner keeps the `UILines` and its segments alive until the frame is recorded. Photo mode's field frame
+  is the one user: a full-screen pointer-passthrough floating element at zIndex 1, under every window (zIndex 10).
 - **Clips nest (2026-10-03):** `UIRenderer::record` keeps a scissor stack — a clip inside a clipped scroll view is
   intersected with it and its end restores the parent's. SCISSOR_END used to reset to the full screen, so anything
   drawn after a nested clip (a text box, a horizontally clipped row) escaped its window's scroll view. `ui dump`'s
@@ -213,9 +217,13 @@ SatelliteSim.cpp / SatelliteSimLaunches.cpp, some report and bookmark messages).
   (label + On/Off pill, custom words: the knockouts read Skip/On) and `uiChoiceRow` (label + segmented pills;
   returns the picked index). Ids are `CLAY_SIDI(key, index)` — scripts click them as `Key:index`
   (`ui click ReplayIntroBtn:0`) — and the previous frame's hover lives in `uiHov_`, so a row needs no hover
-  member. Formatted labels go through `uiKitStr` (a per-frame ring; Clay keeps the pointers). Used by the info,
+  member. Formatted labels go through `uiKitStr` (a 1024-slot per-frame ring; Clay keeps the pointers — bumped from 160 on 2026-12-11 after 30+ row tables wrapped around mid-frame). Used by the info,
   trace and Bookmarks windows and the Display, Performance, Controls, Sound, Constellations and Photometry tabs;
   the slider rows are still `buildCloudSliderRows`.
+- **Standardized data readouts & generalized plotting (2026-12-11, `UIPlot.h`, `UIPlotWidget.h/.cpp`, `UIKitTypes.h`, `SatelliteSimUIKit.cpp`):**
+  - **Tabular digits (`ui.tabularFontId() = 1`):** shares the single SDF font atlas; `Clay_MeasureText` and `UIRenderer::pushText` advance `'0'..'9'`, `'+'`, `'-'` by `FontAtlas::tabularDigitAdv` (centered in the cell) so live telemetry, tables, and axis ticks never jitter horizontally.
+  - **Generalized plot engine (`UIPlotCanvas` magic `'PLT2'` + `buildPlotWidget`):** `ui.frag` mode 4 draws subpixel-antialiased oriented capsule segments with optional periodic dashes; `pushQuadGradV` adds subtle vertical gradient fills; `pushPlotCanvas` hardware-scissors the inner canvas rect and draws dynamic nice ticks, shaded bands (e.g. twilight regimes), inline-labeled reference lines (keeping top-right tags clear of the corner overlay), and a zero-lag auto-flipping crosshair readout card directly in `UIRenderer::record()`. `PlotViewState` handles cursor-centered wheel zoom (gating parent scroll containers via `ui.holdWheelScroll()`), left-drag pan (`ui.holdDragScroll()`), right-drag/Shift+drag box-zoom, double-click reset, draggable reference lines, clickable series legends, and a translucent top-right corner control bar (`+`, `-`, `Reset`, `Export`, context icons `kUiIconZoomIn..kUiIconChevronDown` = 48..54 from `tools/make_icons.py`).
+  - **Readout & control kit (`SatelliteSimUIKit.cpp`):** `uiMetricStrip` (borderless typographic strip with 1-px vertical hairlines and explicit chevron/hover affordance only on interactive metrics, replacing `uiStatTile` boxes), `uiTabs` (underline tabs), `uiSegmented` (shared dark inset track with one lit active segment), `uiTableHeader`/`uiTableRow` (aligned tabular columns, sortable headers, optional swatch & inline proportional bar, structured multi-line `ui.tooltipKV`), `uiDataList` (right-aligned tabular KV sheet with optional semantic status dot), and `uiGroup` (lightweight chevron-collapsible group, preserving `InfoSectHdr:*` IDs for harness scripts). Used by Trace, Satellite Light Statistics, Kessler Tracker, Satellite Info, Space Weather, Performance, Constellations roster, and Lobe Explorer.
 - **HUD pieces in the kit (2026-11-16, for the hint popup and caption band):** `uiHudPanel(fl, childGap = 3)` returns
   the black rounded HUD panel's declaration (Pal::panelBg, Style::panelCornerRadius, padding {10,10,8,8}, FIT x FIT,
   top to bottom, no border, floating by `fl`; adjust the layout after). LeftPanel, SelSatPanel and HudPopupPanel use
@@ -232,7 +240,7 @@ SatelliteSim.cpp / SatelliteSimLaunches.cpp, some report and bookmark messages).
   caption strings are `Txt::NoteIntro*` (keyframe `text` is a Txt; `kIntroNoCaption` = none).
 - **HUD text entry (2026-10-03):** the time bar's clock and the right panel's latitude, longitude and altitude are
   `inlineTextField`s (a readout until clicked; the box starts with an edit form — signed decimal degrees, the
-  altitude in the HUD's unit). `setSimTimeFromText` takes "2036-11-22 02:06[:30]", ISO with T/Z, or "HH:MM[:SS]"
+  altitude in the HUD's unit). `setSimTimeFromText` takes "2040-12-08 02:06[:30]", ISO with T/Z, or "HH:MM[:SS]"
   for the current date — the WHOLE text must match one form, the day must exist in its month and the year be
   1800-2200 (a day was only checked against 31, so 2036-11-31 rolled over to December 1); `setLatLonFromText` takes a sign or N/S/E/W and "lat, lon" in either field;
   `setAltitudeFromText` takes km/mi (the HUD's unit) or a m/km/ft/mi suffix, MSL or AGL by the HUD's toggle. Text
@@ -253,14 +261,17 @@ SatelliteSim.cpp / SatelliteSimLaunches.cpp, some report and bookmark messages).
   (`SBNearest`: name + distance, the tooltip the region / country and kind). One index (`PlaceIndex`, built on first
   use) holds the cities of `data/cities.tsv` (GeoNames cities15000, places >= 20,000 people, ~25.7k rows, CC BY 4.0,
   baked by `tools/make_cities.py`; credit in THIRD_PARTY_NOTICES.txt), the loaded reflector sites (minus the
-  observer-spawn pin) and launches.json's sites. Matching folds case, Latin accents (UTF-8 U+00C0-U+017F) and
-  punctuation (apostrophes vanish, others separate words); tiers are whole name > name prefix > a later word's
+  observer-spawn pin), launches.json's sites and `data/observatories.json` (61 ground-based observatories, optical and
+  radio, each with `aliases`: its telescopes, surveys and mountain; coordinates checked against Wikipedia's 2026-12-17,
+  user request from Mt. Lemmon). Matching folds case, Latin accents (UTF-8 U+00C0-U+017F) and
+  punctuation (apostrophes vanish, others separate words), and the word "mt" reads "mount" on both sides; tiers are whole name > name prefix > a later word's
   prefix, ties go to the bigger place (a site counts as 1M people: "kennedy" is LC-39A, not Kennedy Town in Hong Kong;
 a megacity still wins a prefix it shares). Only the GeoNames name and ASCII name are searchable, not its alternate
 names ("Munich" finds it, "Munchen" does not). Text after a comma narrows cities by country name / ISO2 /
   region name / region code ("Portland, OR", "Paris, Texas", "usa" / "uk" aliases); a site is matched on its whole
   name with the commas as spaces. A hit calls `setObserverLatLon`, sets `obsHeightOffset` = CPU DEM + 200 m
-  (`kLookupAglM`), cuts the temporal histories, and 4 frames later `placesTick` re-bases it on the GPU's ground
+  (`kLookupAglM`; an observatory: max(ground, its `elev_m`) + 5 m, `kObservatoryAglM`, since the DEM sits hundreds of
+  metres under a summit and the site's altitude is what sets its sky; an alias hit toasts "Alias (Site)"), cuts the temporal histories, and 4 frames later `placesTick` re-bases it on the GPU's ground
   (`terrainFrameMapped[1]`, the harness `observer agl=` approach: the CPU DEM is off by hundreds of metres on a
   coast). A miss leaves the observer, turns the readout amber "Not found" for 3 s and toasts. The label recomputes at
   most 4 Hz and only after ~20 m of movement: a float pre-test over packed directions (`PlaceIndex::dirs`), its
@@ -276,7 +287,9 @@ names ("Munich" finds it, "Munchen" does not). Text after a comma narrows cities
   change, so the typed field too) rotates the rig's `camUp` with the eye and forward since then: left behind, a
   look-up across the globe arrived banked by -95..+106 deg of roll (`state` -> `camera_rig.roll_deg`).
 - **HUD layout (2026-10-03):** the bottom-left panel is the clock, the time buttons and the picture buttons
-  (Screenshot, HQ photo, Star trails); the bottom-right panel ends in the MENU buttons — Missions, Weather, Sky events,
+  (Screenshot, HQ photo, Photo mode: `TimePhotoModeBtn`, `kIconPhotoMode = 7`, the telescope drawn by
+  `tools/make_icons.py telescope`, lit while the window is open; it and the Photo Mode key, F, call
+  `photoWindowToggle()`, which opens `photoChrome` / `winId = 16`, photo-mode.md "The photo mode window"); the bottom-right panel ends in the MENU buttons — Missions, Weather, Sky events,
   Satellite light statistics (`TimeSatStatsBtn`, `kIconSatStats = 47`, Hubble silhouette generated by
   `tools/make_icons.py satstats`, opening `satStatsChrome` / `winId = 15` in `SatelliteSimSatStats.cpp`), Bookmarks,
   Cinematics, Issue reports, Settings (`menuBtn` in `buildRightHudPanel`: lit while the window is open; the Issue
@@ -438,7 +451,7 @@ button), and Alt's cinematic pan (`KB_CINEMATIC` toggles while `camera.captured 
 
 Default pad bindings: A select (centre pick) · B back · X pause · Y reverse · D-pad up/down faster/slower ·
 LB/RB zoom · RS click reset zoom · LS click boost (held) · View toggle UI · Start virtual cursor; Move Fine
-and Star Trails have no pad default (the sticks are analog). **`padContextButton`** runs ahead of the
+and Photo Mode have no pad default (the sticks are analog). **`padContextButton`** runs ahead of the
 bindings in `pollGamepad` and consumes a press it uses: with a satellite selected (and no cursor),
 D-pad left/right move `padFocus` over its buttons (`SelActBtn` id % 4: Info, Go to, Trace pass, Track; Info
 and Go to only with a geometry model, `selActionAvailMask`), A presses the focused one THROUGH the button's
@@ -515,8 +528,8 @@ ground a floor, `camSetEyeDir` carrying the look; under inertial hold the look i
 from orbit looking down Q slides the view toward the screen's top. `camVertFreeWeight()` is the weight of `camUp`
 against the local up: 0 below `camLevelAltKm`, smoothstep to 1 at `kCamVertBlend` (1.25) x it, 1 with auto-level
 off; the move is along the normalised blend, so the direction turns continuously across the limit instead of jumping
-by up to the look's pitch (90 deg looking straight down). The rate is unchanged. Follow mode's Q / E (the satellite's
-frame, `updateFollow`) are untouched.
+by up to the look's pitch (90 deg looking straight down). The rate is unchanged. The direction is `camVertMoveDir()`,
+which Go to's Q / E use too (below).
 
 **Measured.** No snap: `viewMatrix()` was lookAt(az / el, up = Up, North past |el| 88): -87.9 -> -88.1 deg from 420 km
 turned the image by the azimuth (mean change 40 levels); now 8.3 (cloud detail; 2.7 at 10 km). A level camera's frames
@@ -545,6 +558,21 @@ camera's right too (rolled 90 at 420 km, D goes straight down with the view held
 (`harness_runs/cam_stars`: held and actual view / eye equal to 0.0000 deg through time, W, drag and roll; `inertial
 state` -> `actual_view_off_deg`, `actual_eye_off_deg`, `roll_deg`).
 
+**Go to flies where you look too** (issue_20261210_183404). `updateFollow`'s step takes free flight's basis: W / S
+along `camFwd`, A / D along `camRightEcef()`, Q / E along `camVertMoveDir()`, then into the object's along / cross /
+radial frame as before. With the aim locked on the object (T), forward is the exact line to it
+(`-followOffset`, this frame's axes: the locked look is last frame's), so W closes the distance and S backs off; a W
+step there stops at half the distance (the 0.5 m/s speed floor could otherwise carry it through the object under
+~0.8 m and flip the view). Everything Go to-specific stays: the speed (0.6 x the distance, boost x10, fine x0.1), the
+`kMaxObsHeightM` reach, the 100 km end (`kFollowLeaveM`), the floor (`followFloorM`, the camera slides along it), the
+typing / console / cinematic gate, a move key ending a Go to flight. Until then Go to stepped along the heading, its
+right and the local up: W never changed the height. Measured (`harness_runs/c02_before` / `c02_after`, the
+reporter's Starmind at 984 km, time paused, `follow log` over each held move): W looking down 30 flew at -0.004 deg
+before, -30.000 after; up 60: W +60.000, S -60.000, D -0.003; rolled 90 (auto-level off) D -90.0 (was 0); Q with
+auto-level on 90.0 from the horizontal at el -30 and +60; with it off, at el -30, 60.0 (along the camera's up, as
+free flight; was 90). Every frame's step / (0.6 x distance x dt) = 1.0000 before and after. The harness's `inertial
+move` drives this movement too.
+
 **Still open.** Bookmarks and
 cinematic keys store az / el only, so they restore level. Settings load restores the elevation and position but faces
 north: `camera.az_deg` is saved and never applied (as before the rig). The pad has no roll binding by default.
@@ -565,7 +593,12 @@ UC1 benchmark and the end; nothing in it touches the camera, the observer or the
 default rather than the fixed `WIN_W`x`WIN_H` (1280x720). `WIN_W`/`WIN_H` are still passed as the restore size
 for whenever the player un-maximizes later.
 
-**The first frame.** The moment `kIntroSimStartJ2000S` (2036-11-25 23:15:46.57 UTC), the cloud map's phase
+**The first frame.** The moment `kIntroSimStartJ2000S` (2040-11-09 23:26:01 UTC, the user's pick 2026-12-11 after the
+re-date: the observer's Sun at -4.8 deg, the cinematic's own twilight, a 31% Moon 29 deg up in the SSW, a Starship
+141 s out of Starbase Louisiana J-2 (lift-off 23:23:40) low in the south, the horizon beam in the east. No evening of
+the new schedule has that twilight, a half Moon and an eastward Gulf launch together; 2040-12-10 23:58:41.6, with a
+half Moon and twin Starships but the Sun 12.5 deg down, was tried first and was too dark. 2036-11-25 23:15:46.57
+before the re-date, which the place, the cloud phase and the notes below were picked for), the cloud map's phase
 `kIntroCloudPhase` (2.356 rad: the offset only, the player's drift rate is kept), any playing cinematic stopped,
 follow, Track and the inertial lock off, the clock at plain 1x running forward. The place and the look are the
 user's cinematic `intro2`'s first key (`kIntroStart*`, `SatelliteSim.h`): the Mississippi delta (Arkansas) at
@@ -586,7 +619,7 @@ cinematic's at 23:14:16) with the Sun ~4.5 deg up at the pad; the opening starts
 cinematic did, the observer's Sun at -4.1 deg, the Moon 50% lit, ~42 deg up in the south. Launches, beams and
 satellites are pure functions of sim time, so the moment is identical on every machine. The default cloud phase
 put a bank over the train and the beam at Nov 25; a sweep of 9 phases picked 2.356 (clear over the vantage, the
-beam showing). `kInitWholeSec` (the boot time, 2036-11-22 02:06:22) is unchanged: harness runs start there.
+beam showing). `kInitWholeSec` (the boot time; 2040-12-08 02:06:22 since the re-date below) is its own constant: harness runs start there.
 
 **The player has control throughout.** Movement (WASD along the look in 3D, Q / E, boost, all the way to orbit),
 look, zoom, picking (the FPS centre click and its ring, or a menu-mode click), the clock's keys (Space is Pause)

@@ -2172,7 +2172,12 @@ void SatelliteSim::fillCloudsV2Params(VulkanContext &ctx, const CloudMarchPC &cp
     p.rain = glm::vec4(cv2RainAmount, cv2OpticsGain, cv2RainStreaks, cv2WindMps); // w: the streaks' wind
     // w: a beam's intensity (sat_orbit.comp: 1361 x area x F x cos x beamGain) back to its reflecting
     // area, so the shaders can light with the physical irradiance (area / the spot's area, in Suns).
-    p.beam = glm::vec4(std::max(cv2BeamShafts, 0.0f), std::max(cv2BeamHaze, 0.0f), std::max(cv2BeamLight, 0.0f),
+    // In physical Photo Mode (photoSceneBeamGain() > 0), drive shafts & clouds at 0.25 * G (matching
+    // photoSceneLutGain() so 4*pi*L/E_sun divides by G cleanly into u) instead of the eye's cv2BeamLight.
+    const float photoBeamZ = photoSceneBeamGain();
+    p.beam = glm::vec4(photoBeamZ > 0.0f ? 1.0f : std::max(cv2BeamShafts, 0.0f),
+                       std::max(cv2BeamHaze, 0.0f),
+                       photoBeamZ > 0.0f ? photoBeamZ : std::max(cv2BeamLight, 0.0f),
                        beamGain > 0.0f ? 1.0f / (1361.0f * beamGain) : 0.0f);
     p.anchorMid = anchor(std::clamp((double)cv2MidPeriodM, 500.0, 60000.0), 1.0);
     p.atmo = glm::vec4(std::max(cv2CloudSunRayleigh, 0.0f), std::max(cv2TwilightSky, 0.0f),
@@ -2297,7 +2302,7 @@ void SatelliteSim::fillCloudsV2Params(VulkanContext &ctx, const CloudMarchPC &cp
         const double sinE = glm::dot(s, up);
         const glm::dvec3 east = glm::normalize(glm::cross(glm::dvec3(0.0, 0.0, 1.0), up));
         // The transmittance volume's LIGHT (2026-11-23, nightvol): the Sun while it is up at the eye (as before), else the
-        // night key: the brighter of the Moon and the 2037 supernova, each by its light x its horizon gate (as
+        // night key: the brighter of the Moon and the 2041 supernova, each by its light x its horizon gate (as
         // nightKeyLightENU weighs them). NOT their merged direction: a volume baked between the two shadows along neither.
         // Below 1% of the full Moon (a new Moon, the Moon down) there is no night volume.
         int    stvKeyNow = 0;
@@ -2710,10 +2715,9 @@ void SatelliteSim::fillCloudsV2Params(VulkanContext &ctx, const CloudMarchPC &cp
         cv2ShaftTempC = (float)tShaft;
         // The beams' light at the eye (SatelliteSim.cpp, from the cloud-light list) for the rain / snow particles.
         const float sunUpE = glm::dot(glm::vec3(p.sunE), glm::vec3(up));
-        // Same non-linear night-to-day compression as beam_vol_warp.glsl bvDisplayE().
+        // The eye's display mapping of the beams' light, as beam_vol_warp.glsl bvDisplayE() (bvSiteScaleCpu).
         const float bEyeGain = std::max(cv2BeamLight, 0.0f);
-        const float bEyeDisp = (bEyeGain * (1.0f / 280.0f)) *
-                               (cv2BeamEyeIrr + 0.65f * cv2BeamEyeIrr / (cv2BeamEyeIrr + 0.0010f));
+        const float bEyeDisp = cv2BeamEyeIrr > 0.0f ? bEyeGain * cv2BeamEyeIrr * bvSiteScaleCpu(cv2BeamEyeIrr) : 0.0f;
         p.beamEye = glm::vec4(bEyeDisp,
                               1.0f - std::clamp((sunUpE + 0.2f) / 0.5f, 0.0f, 1.0f), 0.0f, 0.0f);
         p.beamEyeDir = glm::vec4(cv2BeamEyeDir, 0.0f);
@@ -2759,6 +2763,16 @@ void SatelliteSim::fillCloudsV2Params(VulkanContext &ctx, const CloudMarchPC &cp
     // pixel where the half-res path would march at full rate (the EYE moving from altitude).
     if (cv2FullResActive())
         cv2FullRateNow = cv2FullResMovingMode > 1.5f && eyeH > (double)cv2FullRateAboveKm * 1000.0 && cv2EyeStillFrames < 8;
+    // THE HQ PHOTO MARCHES EVERY PIXEL (2026-12-16, issue_20261215_192512). requestPhoto asks for the full rate by zeroing
+    // full_rate_above_km and sparse_when_still, which the full-res grid's line above ignores (and with full_rate_above_km
+    // at 0 the eye counts as "in orbit": after 8 quiet frames the grid went to sparse_block_orbit, one ray per 4 x 4
+    // pixels at the reporter's settings). 48 photo frames were 3-12 rays a pixel, not 48. Up to kPhotoFullRatePixels of
+    // cloud grid (1920x1009 at photo scale 2 is 7.7M); past it the photo keeps the 2 x 2 grid (a frame's march in one
+    // dispatch must stay well under the driver's 2 s watchdog), never the larger blocks (stillBlock / orbitBlock below).
+    constexpr uint64_t kPhotoFullRatePixels = 9000000ull;
+    const bool photoNow = photoState != 0;
+    if (photoNow && cv2FullResActive() && (uint64_t)cv2HalfW * (uint64_t)cv2HalfH <= kPhotoFullRatePixels)
+        cv2FullRateNow = true;
     // "Half rate while moving": where it would run at full rate the march takes a checkerboard of the
     // half-res pixels, alternating each frame (every stale pixel's four neighbours are fresh: the
     // resolve's estimate for it), at about half the cost.
@@ -2928,6 +2942,7 @@ void SatelliteSim::fillCloudsV2Params(VulkanContext &ctx, const CloudMarchPC &cp
             if (blkOrbit > blk && cv2OrbitQuietFrames >= (moving ? 8 : kOrbitQuietFrames)) { blk = blkOrbit; orbitBlock = true; stillBlock = false; }
             }
         }
+        if (photoNow) blk = 2;   // (an HQ photo past the full-rate size: the 2 x 2 grid, see kPhotoFullRatePixels)
         cv2SparseBlockNow = (cv2FullResActive() && !cv2FullRateNow && !cv2HalfRateNow && !cv2AdaptiveNow) ? (uint32_t)blk : 2u;
         stillBlock = stillBlock && cv2SparseBlockNow > 2;
         orbitBlock = orbitBlock && cv2SparseBlockNow > 2;
@@ -3897,13 +3912,13 @@ void SatelliteSim::recordCloudsV2(VkCommandBuffer cmd, VulkanContext &ctx, const
     // Evaluated BEFORE the cv2FullDeferred return so Planetarium booted directly on a light tier still bakes its LUT.
     const bool sunLutStale = cv2SunLutPipeline &&
         (cv2SunLutKey[0] != cv2CloudSunRayleigh || cv2SunLutKey[1] != atmosRayleighGain || cv2SunLutKey[2] != atmosMieGain
-         || cv2SunLutKey[3] != cv2SkyGroundAlbedo);
+         || cv2SunLutKey[3] != cv2SkyGroundAlbedo || cv2SunLutKey[4] != photoSceneLutGain());
     auto bakeSunLut = [&]()
     {
         // Three passes (the dispatch's z count is the pass, cloud_v2_sunlut.comp): the multiple-scattering function, then
         // the Sun, the zenith and the upper hemisphere (which read it), then the lower hemisphere (which reads the upper).
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cv2SunLutPipeline);
-        vkCmdDispatch(cmd, 32 / 8, 32 / 4, 1);
+        vkCmdDispatch(cmd, 32, 32, 1);   // pass 1: a workgroup a Psi texel (its 32 threads the azimuths, 2026-12-12)
         memoryBarrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
                       VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
         vkCmdDispatch(cmd, (kCv2SunLutW + 7) / 8, (kCv2SunLutH + 3) / 4, 2);
@@ -3916,6 +3931,7 @@ void SatelliteSim::recordCloudsV2(VkCommandBuffer cmd, VulkanContext &ctx, const
         cv2SunLutKey[0] = cv2CloudSunRayleigh;
         cv2SunLutKey[1] = atmosRayleighGain;
         cv2SunLutKey[2] = atmosMieGain;
+        cv2SunLutKey[4] = photoSceneLutGain();   // photo mode's pre-gain on the Sun's light (cloud.cityGlowTint.w)
     };
     // Knockout 32768 (Planetarium, Potato): nothing else of clouds v2 is recorded — no march, resolve, far layer,
     // lightning (so no bolts, rain particles, thunder or rain sound: they key on cv2LightningRanThisFrame /
@@ -4057,7 +4073,7 @@ void SatelliteSim::recordCloudsV2(VkCommandBuffer cmd, VulkanContext &ctx, const
                           VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
         }
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cv2BvPipelines[2]);
-        vkCmdDispatch(cmd, kBvNX / 4, kBvNY / 4, (cv2BvFullBakeNow ? (uint32_t)kBvNZ / 4u : (uint32_t)kBvNZ / 8u) * cv2BvSites);   // half the z blocks a frame (all on slot handover)
+        vkCmdDispatch(cmd, kBvNX / 4, kBvNY / 4, ((cv2BvFullBakeNow || cv2BvGainFlipNow) ? (uint32_t)kBvNZ / 4u : (uint32_t)kBvNZ / 8u) * cv2BvSites);   // half the z blocks a frame (all on slot handover and when the gain set changed)
         memoryBarrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
                       VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                       VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
@@ -4118,9 +4134,11 @@ void SatelliteSim::recordCloudsV2(VkCommandBuffer cmd, VulkanContext &ctx, const
             const double hA = obsR - kR_A;
             const double limbAtm = (hA > 0.0) ? -std::sqrt(hA * (obsR + kR_A)) / obsR : limbZ;
             const double fovY = (double)cpc.fovYRad;
-            const double inner = 1.5 * fovY / (double)kSkyApY;
+            // == include/sky_ap.glsl skyApBand (a tile's height at the view's centre; issue_20261216_224002).
+            const double tile = 2.0 * std::tan(0.5 * std::min(fovY, 3.0)) / (double)kSkyApY;
+            const double inner = 2.5 * tile;
             const double bandZ = std::sin(glm::radians((double)std::clamp(cv2SkyApBandDeg, 0.0f, 20.0f)));
-            const double band = std::max(std::min(bandZ, 6.0 * fovY / (double)kSkyApY), inner + 1e-4);
+            const double band = std::max(std::min(bandZ, 6.0 * tile), inner + tile);
             const double z0 = limbZ - band - 0.035;
             const double z1 = std::max(limbZ, limbAtm) + band + 0.035;
             const glm::mat3 camToEnu = glm::transpose(glm::mat3(cpc.skyView));

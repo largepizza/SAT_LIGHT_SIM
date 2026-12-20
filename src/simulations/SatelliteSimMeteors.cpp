@@ -170,6 +170,12 @@ void SatelliteSim::meteorsFill(GpuDustCloud *out, uint32_t &n, double toSky, dou
         meteorBandMax_ = bMax;
         meteorDrawsEst_ = sum;
     }
+    // Flying faster than the cache's radius a frame (boosting in orbit: 30 km a frame is 1,800 km/s at 60 fps), every bin
+    // of every band would be generated again each frame (3-11 ms, 2026-12-19, issue_20261219_185732), for faint meteors
+    // each seen for a single frame. The fireballs and bolides (bands 0-1) stay; the rest return as the eye slows.
+    if (glm::length(eyeEcef - meteorPrevEye_) > kMeteorCacheRadiusM)
+        meteorBandMax_ = std::min(meteorBandMax_, 1);
+    meteorPrevEye_ = eyeEcef;
     std::vector<meteors::Meteor> ms;
     // The bins alive in [tLo - the band's longest age, t], each generated once (meteorBinCache_) while the eye stays
     // within 30 km and the gains hold.
@@ -214,6 +220,7 @@ void SatelliteSim::meteorsFill(GpuDustCloud *out, uint32_t &n, double toSky, dou
     }
     if (!missing.empty())
     {
+        FPROF_SCOPE("meteors.generate");
         // generate() is a pure function: runs of consecutive missing bins of one (shower, band) go to one call (its cells
         // are built once per call), up to 16 bins a call, the calls in parallel when several (time-lapse). The meteors
         // are split back into their bins (Meteor::bin): the same meteors in the same bins as one bin at a time.

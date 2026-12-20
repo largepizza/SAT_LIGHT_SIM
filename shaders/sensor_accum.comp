@@ -1,0 +1,70 @@
+#version 450
+// Photo mode's accumulation where the device cannot blend into R32G32B32A32_SFLOAT (docs/subsystems/photo-mode.md,
+// "The target"): the same swept PSF as sensor_splat.vert / .frag and the same background grid as sensor_bg, gathered
+// per pixel and added with imageLoad / imageStore. One invocation owns one pixel, so nothing races. The CPU bins
+// this frame's instances into 32-px tiles (SatelliteSimPhoto.cpp binTiles): data[tile] .. data[tile + 1] are the
+// tile's range in the reference list, which starts at data[refBase].
+layout(local_size_x = 8, local_size_y = 8) in;
+
+struct Inst
+{
+    vec4 seg;  // p0.xy, p1.xy in target pixels (pixel i spans [i, i + 1))
+    vec4 flux; // rgb = electrons per band over the whole segment, a = the tier (sensor_psf.glsl)
+};
+
+layout(set = 0, binding = 0, rgba32f) uniform image2D target;
+layout(std430, set = 0, binding = 1) readonly buffer InstBuf { Inst inst[]; };
+layout(std430, set = 0, binding = 2) readonly buffer TileBuf { uint data[]; };
+layout(std430, set = 0, binding = 3) readonly buffer BgBuf { vec4 bg[]; }; // (gx + 1) x (gy + 1), electrons per pixel
+
+layout(push_constant) uniform PC
+{
+    ivec4 dims; // target w, h, tiles across, refBase
+    ivec4 grid; // background cells x, y, 1 = add the background, 1 = there are instances
+} pc;
+
+#define PSF_SET 1
+#include "sensor_psf.glsl"
+
+void main()
+{
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (p.x >= pc.dims.x || p.y >= pc.dims.y) return;
+    vec2 px0 = vec2(p);
+    vec3 sum = vec3(0.0);
+    bool any = false;
+    if (pc.grid.w != 0)
+    {
+        int tile = (p.y >> 5) * pc.dims.z + (p.x >> 5);
+        uint r0 = data[tile], r1 = data[tile + 1];
+        for (uint r = r0; r < r1; ++r)
+        {
+            Inst I = inst[data[uint(pc.dims.w) + r]];
+            vec2 p0 = I.seg.xy;
+            vec2 d = I.seg.zw - p0;
+            float L = length(d);
+            // The quad sensor_splat.vert draws: the pixel's centre inside [-R, L + R] x [-R, R] about the segment.
+            vec2 u = L > 1e-6 ? d / L : vec2(1.0, 0.0);
+            float R = psfReach(I.flux.a, u);
+            vec2 q = px0 + 0.5 - p0;
+            float t = dot(q, u);
+            if (t < -R || t > L + R || abs(dot(q, vec2(-u.y, u.x))) > R) continue;
+            sum += psfSplat(px0, I.seg, I.flux);
+            any = true;
+        }
+    }
+    if (pc.grid.z != 0)
+    {
+        vec2 g = (px0 + 0.5) / vec2(pc.dims.xy) * vec2(pc.grid.xy);
+        ivec2 c = clamp(ivec2(floor(g)), ivec2(0), pc.grid.xy - 1);
+        vec2 f = g - vec2(c);
+        int row = pc.grid.x + 1;
+        vec3 e00 = bg[c.y * row + c.x].rgb, e10 = bg[c.y * row + c.x + 1].rgb;
+        vec3 e01 = bg[(c.y + 1) * row + c.x].rgb, e11 = bg[(c.y + 1) * row + c.x + 1].rgb;
+        // The two triangles sensor_bg draws per cell (split along 00 - 11), so both paths give the same sky.
+        sum += f.x >= f.y ? e00 + f.x * (e10 - e00) + f.y * (e11 - e10) : e00 + f.x * (e11 - e01) + f.y * (e01 - e00);
+        any = true;
+    }
+    if (!any) return;
+    imageStore(target, p, imageLoad(target, p) + vec4(sum, 0.0));
+}

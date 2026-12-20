@@ -278,6 +278,27 @@ Read it at the start of any terrain-related session before making changes.
   215-218, UBO `auroraSheets`). The aurora's light on the ground (terrain and sea) was REMOVED the same day
   (the user: green and bad); `auroraContribTerrain` stays as a zero term. Test from a DARK site (Coldfoot,
   67.25 N 150.18 W, December): Fairbanks' skyglow gates the aurora out. `scripts/aurora_sheets.satcmd`.
+  - **Sheets in pieces (2026-12-16, issue_20261216_225144: "banding on aurora", a fine diagonal hatch in the storm
+    curtains from 570 km that flickered paused).** From orbit a limb-grazing ray takes ~80-km steps (64 over a ~5000-km
+    chord through the 700-km storm shell), and across one step the index S is far from linear (the 29x and 71x az folds
+    turn by 1-2.6 rad), so the per-step linear-S crossings and erf path lengths changed with the step's offset: bands on
+    the step lattice (seen with the jitter held at 0.5), which the per-pixel IGN jitter turned into the hatch and the
+    user's sky TAA weights (0.42 still / 0.49 moving) did not average out. It was the SHEETS (aurora_sheets 0: no hatch),
+    not the volume or the jitter pattern (a hash jitter gave grain, the same flicker). A step longer than
+    `kAurSheetStepM` (20 km) now reads S at 3 interior points with `auroraSheetIndexLerp` (the frame - colatitude,
+    azimuth, oval centre - interpolated between the step's samples, four sines), takes each sheet's first crossing on
+    the 4 linear pieces and sums the erf integral over all of them; shorter steps interpolate the points (one piece).
+    The regula-falsi refinement reads the same interpolated index (it read the point's full frame three times), and
+    h / az at the crossing are linear in the step. Measured at the report's shot (1920x1009, 3070 Ti, user settings,
+    run harness_runs/c02_diag5 in the c02 worktree): hatch FFT peak (crop x 700-1100, y 400-640, the ~13.6-px bins at
+    -52..-68 deg) 0.0272 -> 0.0068 paused, 0.0646 -> 0.0166 at 10x (the 4x-denser reference march: 0.0072 / 0.0163);
+    frame-to-frame flicker 1.04 -> 0.20 paused, 3.78 -> 1.05 at 10x; cloud march 10.84 -> 10.23 ms (A-vs-A 10.83 /
+    10.85; composite 255 -> 254 registers, no spills). The hatch crop is 10% dimmer (35.1 -> 31.5): the coarse chord
+    credited a fold whose ends land at nearly the same S as a ray running along the sheet for the whole step; the
+    reference march reads 30.6. The whole curtain band is within 1%. Tried and dropped: exact per-point S
+    (`auroraSheetIndexAt`) at the sub-points, +2.4 ms; per-sub-step candidates, +3 ms; 128 volume steps, +2.7 ms; the
+    local slope at each crossing alone, hatch only 2.2x lower; 8 candidates per step, no change; 2 pieces, -1.35 ms
+    but the hatch only 2.5x lower.
 - **The auroral oval + space weather (2026-10-03, `include/aurora_oval.glsl`, `src/simulations/SpaceWeather.h/.cpp`).**
   The oval is a RING fixed relative to the SUN: magnetic local time from `cloud.auroraMidnight` (the anti-Sun
   direction projected on the dipole's equatorial plane), widest and furthest equatorward at ~23 MLT, thin at noon,
@@ -532,6 +553,19 @@ terrain_detail.glsl first; invariants and the reasons behind them:
   Alps) and a second noise octave cost +0.3-0.4 ms. The source mask's last row was all water (a
   3600-m "lake" round the South Pole) — the bake copies the row above. Re-run the bake after editing
   the mask or the DEM. Harness scene: `scripts/terrain_water.satcmd`.
+- **Inland shores: the ramp on narrow land, and the relief fades in above the LAKE's level** (2026-12-19,
+  issue_20261219_124207 "Odd shorelines", Lake Powell). Two causes, both only visible where a lake winds through rough
+  DEM (Powell's DEM is canyon, 1624-1870 m, not a flat surface; its water bodies sit at 1765, 1800 and 1871 m):
+  - `shoreDemAbove` (terrain.glsl) finds the DEM at the shore down the distance field's gradient. On the field's ridge
+    (land between two shores) the gradient vanishes, and hS went to 0 there, which KEEPS the whole DEM at the waterline
+    (spikes and walls). It now goes to the land's own height over the level, so the 0.25 m/m ramp takes over. Offline
+    copy of the function, rise within 120 m of the shore, p90 / max: Powell 69 / 448 m -> 24 / 36 m, Mead 177 / 595 ->
+    27 / 49, Sognefjord 496 / 943 -> 33 / 112, Big Sur unchanged.
+  - The detail's amplitude faded in over the first 80 m above the SEA (`tdAmp0`), so a lake's bank at 1800 m took all of
+    it: the ground at the report was 1794 m beside a lake at 1800 m starting 16 m away, and the water stood over its
+    shore as a blue wall. `gTdShoreK` (set by `tdDemAt`, read by `tdAmp0`: call them in that order at one point) fades it
+    in over 80 m above the lake's level as well, let go over `kShoreBankM`. The sea keeps its own fade.
+  In the app: Sognefjord, Puyuhuapi and Big Sur differ from the old shaders by 0.05-0.12 levels mean (two captures).
 - **The biplanar weights have a floor** (`tmSample`, +0.02): near the cube diagonal (|n| components all
   ~0.58, central Japan) both were ~0 and the clamped normalisation returned black material blobs and
   flat-lit relief (user snapshot 7).
@@ -686,7 +720,11 @@ terrain_detail.glsl first; invariants and the reasons behind them:
   first. A city record: slot index 0xFFFFFFFF (picking skips it), `meshPx = -1` (the trail pass skips
   it: `sat_point.vert` skips it when `manualTerrainTest` is 2, the trail pass's value — 1 is the LIVE
   draw at renderScale < 1, and keying on > 0.5 hid every sprite at the Medium preset (0.85); that path's
-  manual depth test takes a city light at 0.95 of its range, or the half-res ground hid most of them). That test
+  manual depth test takes a city light at 0.95 of its range, or the half-res ground hid most of them; the CLOUD test
+  takes its true range, 2026-12-12, issue_20261212_225127: 5% of the range is more than a deck's height over the ground
+  from ~21 km up, and from 52.7 km over Toulouse the lamps at 0.95 x 52.4 km read in front of an overcast whose opaque
+  distance was 51.5 km (transmittance ~0.01), so the city drew whole through the deck that hid it from 20 km down: "clear
+  from 52 km, the cloud materializes at 14"; the flare and glare draws already used the true range). That test
   takes the FARTHEST of the 3x3 half-res depth texels round the light, soft over 0.92..1 (2026-12-01,
   issue_20261201_195336): under the true-surface terrain raster (terrain_raster 4/5) the scene depth is the raster's,
   drawn with the sky TAA jitter, and a single sample made far horizon lights blink with time paused (std 0.82 -> 0.19,
@@ -805,7 +843,8 @@ terrain_detail.glsl first; invariants and the reasons behind them:
   cinematic's pull-out: "blobby" cities). The lights are attenuated by the cloud composite only; the slider and
   `clouds.city_light_blur_lod` are gone (slot 62 free; `GpuCloudParams::cityLightBlurLod` unread, written 0). The
   **air's city glow** (sat_sky.frag atmosphere loop, `accumCity`) reads the night map at mip 4 below 800 km of eye
-  altitude and blends to a mip following the sample's height (log2(3 h / 4.9 km)) by 3000 km: mip 4 drew every
+  altitude and blends to a mip following the sample's height (log2(3 h / 4.9 km)) by 3000 km (below that a quarter
+  of the light comes from a wider blur: sky-bodies.md "The rendered city glow spreads past the city"): mip 4 drew every
   town as a ~150-km disc from high orbit. Applied from 30 km up it drew 10-20 km texels as squares round towns
   from 400 km (bilinear). `scripts/city_orbit_blobs.satcmd`.
 - **Regional city styles (2026-09-30, sat_sky.frag `cityStyleWeights`, `kCs*` tables).** Nine styles by
@@ -821,7 +860,78 @@ terrain_detail.glsl first; invariants and the reasons behind them:
   share (`gCityCool`), coloured-sign multiplier (`gCitySign`). **The day ratio is taken against the pattern
   mean's LUMINANCE where the base is greyed** (`cityDayAlbedo(..., grey)`, `cityDayFar(..., grey)`): per
   channel, the lawn-green mean turned neutral asphalt magenta on the grey base (purple streets at ground level).
-  `scripts/city_styles.satcmd`.
+  `scripts/city_styles.satcmd`. The styles' lamp columns (`kCsLamp` x, y) also colour the sky: `photo::lampMixAt`
+  (src/photo/SkySpectrum.cpp) mirrors `cityStyleWeights` + `kCsLamp` on the CPU, and its mix at the observer sets the
+  eye's skyglow dome colour (`cloud.cityGlowTint`, sky-bodies.md "The visible dome's colour") and photo mode's skyglow
+  spectrum. Change the table or the boxes here and there together.
+- **Direct unscattered city lamps vs scattered skyglow dome (2026-12-13).** Direct street lamps and far sprites
+  (`shaders/include/city_lamps.glsl`: `kLampSodium` 1.307/0.924/0.102, `kLampLedW` 1.258/0.948/0.672, `kLampLedC`
+  1.100/0.950/0.848, `kLampHalide` 1.241/0.959/0.712; regenerated by `sky_spectra.py --lamps`) and direct upward city
+  lighting on cloud bases and rain (`cloud.cityLampTint` = `photo::cityLampMixRgb`, GpuCloudParams 12528 -> 12544) now
+  use the **unscattered** lamp spectra (`photo::cityLampRgb`, matching photo mode's own lamps in
+  `SatelliteSimPhotoCity.cpp`), fixing the Rayleigh `lambda^-4` blue shift that made 4000 K / 5000 K LEDs read blue.
+  The atmospheric skyglow dome (`accumCity`, `cityGlowFront`), cloud-top dome skylight (`kCityDomeUp`), and fog/dust
+  scatter keep the Rayleigh-scattered `cloud.cityGlowTint` (`photo::cityGlowRgb`). `sensor_gate.py` row 7h checks the
+  ground lamps' Phoenix mean against `eye_city_lamp_rgb` (`cityLampMixRgb`); row 7f checks the dome against
+  `eye_city_rgb`.
+- **City lamp colours (2026-12-12, branch photo/qa3-colour, superseded 2026-12-13 above for direct lamps).** One lamp-mix model colours all
+  of the eye's city light: the dome (`cloud.cityGlowTint` = `photo::cityGlowRgb(lampMixAt(observer))`), the ground's
+  lamps and the far sprites (`shaders/include/city_lamps.glsl`), and the light on the clouds, fog and dust (clouds.md
+  "City light from below"). The four lamps (`kLampSodium`, `kLampLedW`, `kLampLedC`, `kLampHalide`) are
+  `cityGlowRgb`'s basis lamp by lamp: the lamp's spectrum x the night air's scatter, through the colour lens over the
+  Sun's (daylight balanced), each at the luminance of the hand colour it replaced (luminance held per lamp; generated
+  by `python tools/harness/sky_spectra.py --lamps`). Sodium 1.28 : 1 : 0.20 (was 1.42 : 1 : 0.47), warm LED 0.95 :
+  1 : 1.16 (1.05 : 1 : 0.91), cool LED 0.82 : 1 : 1.46 (0.92 : 1 : 1.16), halide 0.87 : 1 : 1.19 (1.02 : 1 : 0.96).
+  The shares are `photo::cityLampShares`' (`cityLampColor` / `cityLampMean`: sodium 1 - led; of the LEDs 0.85 (1 -
+  cool) warm, the rest of 0.85 cool, 0.15 halide), so at the regional mean (density 0.5, noise 0.5) the ground's mean
+  is the dome's within a few % per ratio: Phoenix (LED 0.78) 0.99 : 1 : 1.02 against the dome's 0.97 : 1 : 1.06,
+  Sao Paulo (LED 0.48) 1.10 : 1 : 0.71 against 1.07 : 1 : 0.77 (the dome weights each lamp by its scattered
+  luminance, a lamp seen directly by its own; `sensor_gate.py` row 7h holds Phoenix's ratios within 6 %). Each lamp
+  still has its own type: individual lights vary, the mean follows the place. The major roads (`cityRoadLight`) take
+  the arterials' mean (LED share + 0.25) at the warm LED's luminance 0.994, where they were all warm LED.
+  The sprites (city_sprites.comp) draw their lamp from the ground's ramp (LED 0.25 suburbs .. 0.85 cores) plus the
+  place's offset (`CitySpritePC::lampMix` = `SatelliteSim::cityLampMix()`: the observer's cell's led - 0.55, cool;
+  the struct is 80 bytes), where they were a fixed warmer ramp (0.15 .. 0.55, cool share 0.35, no region); a colour
+  band past 1 after the old per-lamp normalisation (1 / the old colour's largest band) goes into the light, so a
+  point keeps its old luminance. Not changed: the coloured signs, photo mode's own lamps (`photo::cityLampRgb`, a lamp
+  seen directly, no air: warmer than the eye's, Phoenix mean 1.31 : 1 : 0.61; photo-mode.md "City lights as
+  points") and the night map's own colour where no procedural pattern draws (SKY_LITE, SKY_ENV probes,
+  sat_sky_minimal, earth_env.glsl).
+  On screen the ground keeps AgX's look (the sky's hue-preserving night tonemap is sky pixels only, sky-bodies.md
+  "The eye's night colours"), so a sodium city's lamps read more saturated than its dome at the same linear hue,
+  and a lone sodium lamp (B/G 0.20) reads yellow rather than orange.
+  Measured (harness_runs/col3_evidence, 2040-11-09, `sensorscene render gains=eye` probes, R : G : B with G = 1, before
+  -> after; luminance after / before 0.992-1.001 everywhere): Phoenix from 1.2 km, the lit ground 1.14 : 1 : 0.73 ->
+  1.07 : 1 : 0.87, the horizon 1.18 : 1 : 0.69 -> 1.06 : 1 : 0.87, the sky 1.05 : 1 : 0.95 -> 1.03 : 1 : 0.99; Sao
+  Paulo ground 1.24 : 1 : 0.68 -> 1.13 : 1 : 0.69, horizon 1.34 : 1 : 0.55 -> 1.22 : 1 : 0.57; overcast (`cover_full`
+  0.03) cloud bases 30 deg up, Phoenix 1.08 : 1 : 0.54 -> 0.99 : 1 : 1.01, Sao Paulo 1.13 : 1 : 0.52 -> 1.08 : 1 : 0.77
+  (the dome: 0.97 : 1 : 1.06 / 1.07 : 1 : 0.77). Cost (RTX 3070 Ti, 1600 x 900, one live app, the sky / march / far /
+  lightning SPVs of 2acc415b against these, 3 interleaved reps + an A-vs-A rep, GPU ms base -> new (base again)):
+  Phoenix 1.2 km 17.71 -> 17.62 (17.35), Phoenix overcast 23.34 -> 23.04 (23.70), Sao Paulo 17.99 -> 18.37 (17.68);
+  registers 255 in both sky and march; binary size sky +256 B, march -256 B.
+- **The 2040 LED share, `kCityLedShare` = 0.8 (2026-12-12, issue_20261212_224459, the user: "leans too heavily on
+  white leds ... More yellow needs to come back (a value between our old and new)").** Every city light's LED share
+  of the light is 0.8 x the place's style share, the rest sodium: one number in `shaders/include/city_lamps.glsl`
+  (`cityLampShares`, used by sat_sky.frag `cityLampColor` / `cityLampMean` and city_sprites.comp `lampColor`) and
+  `photo::kCityLedShare` (SkySpectrum.h, `photo::cityLampShares`, which `city()` and `cityGlowRgb` now call: the
+  dome, `cloud.cityGlowTint` on the clouds / fog / dust, photo mode's skyglow and its city points). The styles'
+  shares (`kCsLamp`, `lampMixAt`, `CitySpritePC::lampMix`, `sensor state` -> `lamp_led`) are unchanged.
+  sky_spectra.py (`lamp_shares`) reads the GLSL constant, so a C++ / GLSL mismatch fails sensor_gate.py row 7f.
+  A place keeps its mean lamp luminance (`cityLedHold`: the shares at the style's share over those at 0.8 x it,
+  weighted by each lamp's luminance; the sprites by their drawn luminance, lamp / old largest band), so the blend
+  moves colour, not brightness (sodium is the dimmest lamp). Why 0.8: 20078bc2 moved the sprites further than the
+  ground (new ramp 0.25..0.85 + the place's offset where it was 0.15..0.55, and bluer LEDs) while the ground only
+  changed colour, and the new sodium (B/G 0.20) is yellower than the hand one (0.47), so one factor cannot put both
+  views at half: measured (city pixels = linear luminance > 0.2 of the 99ed4197 capture, sRGB-linear means of the
+  AgX frames, 1600 x 900; old = the pre-0e98dfb2 lamp / sprite / dome shaders on the same exe) R/B old -> 99ed4197
+  -> 0.8: shot 1 (SE US from 260 km) 1.227 -> 1.069 -> 1.203, CIE x 0.3264 -> 0.3171 -> 0.3248 (85 % / 83 % back,
+  the old frame's own run-to-run floor 0.03 in R/B); shot 2 (Tehran from 28 km, sprite dominated) 1.560 -> 0.977 ->
+  1.204, x 0.3425 -> 0.3112 -> 0.3249 (39 % / 44 % back); Tehran from 2 m (the ground's lamps) R/B 0.950 -> 1.096.
+  City-pixel luminance after / before 1.016 (shot 1), 1.004 (shot 2), 1.005 (Tehran ground). Phoenix: the dome
+  0.97 : 1 : 1.06 -> 1.02 : 1 : 0.91, the ground's mean 0.99 : 1 : 1.02 -> 1.04 : 1 : 0.86, a colour-lens frame of
+  its zenith R/G 1.40 -> 1.47, B/G 0.70 -> 0.60 electrons. Row 7h (ground vs dome B/G) is -3.7 % at 1, -5.9 % at
+  0.8 and -6.4 % at 0.75 (fails 6 %): the dome weights a lamp by its scattered luminance, which favours the LEDs, so
+  the gap grows with the sodium share. Cost: a few ALU per lamp lookup (constants fold); not timed.
 - **Terrain-following city limits (2026-09-30, terrain.glsl `cityTerrainLimit`).** Lights and built-up land end
   at a CONTOUR 150-480 m (brighter cores higher, wobbled +-90 m) above the ~40 km mean ground (DEM mip 4.5), and
   none above ~4.5 km, besides the old slope cut; shared by sat_sky.frag (surface: `cityLights` and `cityLum`

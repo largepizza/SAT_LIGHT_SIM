@@ -16,16 +16,38 @@ offset), close approaches show real topocentric parallax (about 1 deg at 560 000
 
 `comet::catalogNear()` populates the active window around sim time from two sources:
 
-- **The Great Comet of 2037**: a scripted retrograde Kreutz-like sungrazer (\( q = 0.0062\ \text{AU} \),
-  \( i = 142^\circ \)), solved by `tools/comet_design.py` against the sim's Earth orbit. It reaches
-  perihelion behind the Sun on 17 February 2037 at 16:49 UTC (mag ~-8, visible in daylight a degree or two
-  from the Sun on the surrounding days), climbs as a morning object, passes 560 000 km from Earth over the
-  northern hemisphere at new Moon on 17 March 2037 at 03:30 UTC (mag ~-6, ~20 deg coma, tail spanning
-  the sky), and fades over a month as an evening object.
+- **The Great Comet of 2041** (`C/2041 C1`, `makeGreat()`): a scripted retrograde Kreutz-like sungrazer <!-- history-ok -->
+  (\( q = 0.0062\ \text{AU} \), 1.33 solar radii; \( i = 142^\circ \)), solved by `tools/comet_design.py`
+  against the sim's Earth orbit. Its calendar is described below.
 - **Minor comets**: roughly 6 comets per perihelion year deterministically hashed from `(year, index)`
   (`comet::minorCometsOfYear()`): 60% long-period (\( q = 0.35\text{–}2.75\ \text{AU} \),
   \( H = 4.5\text{–}11 \)) and 40% Jupiter-family (\( q = 0.9\text{–}2.3\ \text{AU} \),
-  \( e = 0.3\text{–}0.65 \), \( H = 8\text{–}13 \)), designated like `C/2037 D1 (ATLAS)`.
+  \( e = 0.3\text{–}0.65 \), \( H = 8\text{–}13 \)), designated by the half-month of perihelion, like
+  `C/2041 D1 (ATLAS)`.
+
+### The Great Comet's calendar
+
+The comet's two fixed moments carry the story, and both are tied to other events:
+
+| Moment (UTC) | Event |
+|---|---|
+| 2041-03-10 00:54 <!-- history-ok --> | inbound, the comet crosses Mars's orbit (1.5237 AU) |
+| 2041-04-30 11:52 <!-- history-ok --> | the Great African Eclipse (greatest eclipse): the comet is 9.5 h from perihelion, 1.65 deg (11.6 solar radii) from the Sun at mag -7.9 |
+| 2041-04-30 21:26 <!-- history-ok --> | perihelion |
+| 2041-05-29 02:30 <!-- history-ok --> | closest approach to the Earth, 560 000 km, over the northern hemisphere; the [meteor storm](../rendering/meteors.md) peaks |
+| 2041-05-29 03:00 <!-- history-ok --> | the Sun's Fury: the coronal mass ejection of the [Kessler scenario](kessler.md) arrives |
+
+After perihelion the comet climbs away from the Sun as a morning object for four weeks, seen at a phase angle
+near 140 deg where the forward-scattering surge brightens it. At the Earth pass, just outside the Moon's orbit
+and a day before new Moon, it sweeps about 90 deg of sky in hours at mag about -6, with a coma 15 to 20 deg
+across and a tail spanning the sky; it then fades over a month.
+
+The solver fixes the Earth pass (a point 560 000 km beside the Earth at a chosen moment on the outbound leg),
+and the fall from perihelion to the Earth's distance takes about 28.2 days, so perihelion cannot be placed
+independently: with the pass set half an hour before the CME, perihelion lands on the evening of the eclipse
+rather than on its minute. To move the comet, edit the encounter in `tools/comet_design.py`, run it (it mirrors
+the sim's Earth elements and checks the closest approach by brute force) and paste the printed elements into
+`makeGreat()`; the meteor storm's peak time (`kStormPeakT` in `Meteors.cpp`) follows the same encounter time.
 
 ## Brightness and head
 
@@ -131,6 +153,32 @@ f(x) = K\left(1 - \left(1 + \frac{x}{K\,p}\right)^{-p}\right), \qquad K = 0.92,\
 scaled by `f(m) / m` so hue survives arbitrarily high surface brightness. Comets' heads and comae are
 occluded only below the Earth's limb as seen from the eye's altitude, then refracted through `refractEnu()`.
 
+### In daylight and in a solar eclipse
+
+By day the head is dimmed by the sky's brightness, as a satellite's point is, and the tails are not built at
+all (from inside the atmosphere, with the Sun more than about 6 deg up). What dims a comet is the light on the
+sky, not the Sun being above the horizon, so in a solar eclipse every daylight term is scaled by the share of
+sunlight still reaching the sky at the observer
+(`cometEclipseSun`, from `moonEclipseSkyObs`, floored at \( 3 \times 10^{-4} \); about 0.05 at totality, when
+the sky is lit only from outside the umbra): the head's day suppression, the gate that builds the tails (they
+are built once the share is under 0.25) and the composite's twilight, daylight and Sun-glare terms
+(`cometSkyMag()` in `comet_composite.frag`). At the Great African Eclipse the Great Comet therefore stands
+beside the black disc with its tail. The share of the Sun's *disc* still visible is the wrong measure here: at
+totality it is zero, which would remove the head's day suppression altogether and bloom it to twice the Moon's
+width in the eclipse's exposure.
+
+### In photo mode
+
+[Photo mode](photo-mode.md) and its Live View account for light in electrons rather than display values, so a
+comet enters them twice. The head (the inner coma) is one of the sensor's point sources: `CometSource` converts
+its point magnitude to electrons per second in each band of the instrument, with a solar-like colour
+(\( B - V = 0.72 \)). The tails and the outer coma are drawn into the sensor's scene target by the same
+`comet_composite.frag` in a physical mode (`cometsRecordPhotoDraw()`): the composite's radiance is converted to
+the sensor's surface-brightness unit and added linearly, with extinction and the Earth's limb but without the
+eye's dark-sky gate and highlight shoulder, since the exposure and the sensor's own sky background decide what
+shows. Live View re-projects the same splat atlas into its own frame. The GPU side is on
+[Photo mode rendering](../rendering/photo-mode.md).
+
 !!! warning "Invariant"
     `GpuGrain` must remain 64 bytes (`static_assert` in `src/simulations/Comets.h`) and `GpuCometFrame`
     must remain 512 bytes (`static_assert` in `src/simulations/SatelliteSimComets.cpp`), matching their
@@ -175,4 +223,5 @@ size, and perihelion time.
 | `shaders/comet_splat.vert`, `shaders/comet_splat.frag` | GPU Taylor advection and 6-level Gaussian splatting |
 | `shaders/comet_field.frag` | Quarter-res dust `(te, ln beta)` field and screen-gradient splat |
 | `shaders/comet_composite.vert`, `shaders/comet_composite.frag` | Detail modulation, Haser coma, extinction, dark-sky gate, and shoulder |
-| `tools/comet_design.py` | Orbit solver for the Great Comet of 2037 against the sim's Earth |
+| `src/simulations/SatelliteSimPhotoSources.cpp` | `CometSource`: comet heads as photo-mode point sources |
+| `tools/comet_design.py` | Orbit solver for the Great Comet against the sim's Earth |

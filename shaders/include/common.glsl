@@ -49,6 +49,19 @@ const float BETA_M_BASE = 2.1e-5;   // 1/m, sea level
 const float H_M    = 1200.0;   // Mie scale height (m)
 const float G_MIE  = 0.26;     // forward-scatter asymmetry (higher = sharper corona)
 
+// The air's Rayleigh SCATTERING above the troposphere, as a share of the single 8-km exponential (2026-12-12, twilight;
+// docs/subsystems/sky-bodies.md "Twilight"). The stratosphere and mesosphere are colder than the exponential assumes:
+// the US Standard Atmosphere 1976 holds 0.89 of it at 20 km, 0.64 at 30, 0.47 at 40, 0.44 at 50-70, 0.33 at 80 and 0.2
+// at 90 km (this fit: 0.90 / 0.64 / 0.45 / 0.44 / 0.37 / 0.24). Only twilight sees that air (by day it is ~4% of the
+// zenith's light): with the exponential's 2-3x too much of it the zenith at Sun -9 .. -15 was 0.5-1.1 mag too bright
+// against Patat et al. (2006). In-scatter only (the sky loops, the aerial-perspective volume, the multiple-scattering
+// bake); the extinction columns keep the exponential (its excess is under 0.1 optical depth on any Sun path that lights
+// twilight air).
+float atmRayScatK(float h)
+{
+    return (1.0 - 0.56 * smoothstep(12000.0, 42000.0, h)) * (1.0 - 0.6 * smoothstep(70000.0, 100000.0, h));
+}
+
 const float SUN_INTENSITY = 1.0;
 
 // ── Cloud noise domain frequencies ────────────────────────────────────────────
@@ -197,6 +210,28 @@ vec3 rotateZ(vec3 v, float theta) {
 float remap(float v, float lo, float hi, float newLo, float newHi) {
     return newLo + clamp((v - lo) / (hi - lo), 0.0, 1.0) * (newHi - newLo);
 }
+
+#ifndef SKY_LITE
+// One mip of a 2D texture through a cubic B-spline: 4 bilinear taps (2026-12-12, issue_20261212_225127). C2 across the
+// texel lines, weights summing to 1 (the mean is the bilinear read's). For a coarse map that a NONLINEAR curve follows:
+// the clouds' city light (the night map at mip 3, 39 km texels, then cityBrightness's saturating raw / (raw + 0.08))
+// turned each texel's bilinear tent into a flat-topped square, and from orbit the city-lit cloud was a grid of them.
+vec3 textureBspline(sampler2D tex, vec2 uv, float lod)
+{
+    vec2 sz = vec2(textureSize(tex, int(lod)));
+    vec2 st = uv * sz - 0.5;
+    vec2 i  = floor(st), f = st - i;
+    vec2 f2 = f * f, f3 = f2 * f;
+    vec2 w0 = (1.0 / 6.0) * (1.0 - 3.0 * f + 3.0 * f2 - f3);
+    vec2 w1 = (1.0 / 6.0) * (4.0 - 6.0 * f2 + 3.0 * f3);
+    vec2 w3 = (1.0 / 6.0) * f3;
+    vec2 g0 = w0 + w1, g1 = 1.0 - g0;                    // g0, g1 >= 1/6
+    vec2 h0 = (i - 0.5 + w1 / g0) / sz;
+    vec2 h1 = (i + 1.5 + w3 / g1) / sz;
+    return g0.y * (g0.x * textureLod(tex, h0, lod).rgb + g1.x * textureLod(tex, vec2(h1.x, h0.y), lod).rgb)
+         + g1.y * (g0.x * textureLod(tex, vec2(h0.x, h1.y), lod).rgb + g1.x * textureLod(tex, h1, lod).rgb);
+}
+#endif
 
 // ── Scattering phase functions ────────────────────────────────────────────────
 float phaseR(float cosA) {

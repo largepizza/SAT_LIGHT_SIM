@@ -36,7 +36,7 @@ cities, aurora and eclipses, all rendered through Vulkan.
   space-weather driven aurora, and the Moon and Sun on real UTC with real eclipses; a Sky events window
   finds what to watch.
 - **Tools for looking** — selection info and a 3D model view, pass magnitude traces with CSV export, Go to /
-  Follow / Track, bookmarks, cinematics, HQ photos, star trails, ambient sound and music.
+  Follow / Track, bookmarks, cinematics, HQ photos, photo mode (a telescope and camera sensor), ambient sound and music.
 
 ---
 
@@ -200,7 +200,6 @@ shaders/
     glare_find.comp              ← lists mesh glints for glare_mesh.vert/frag
     env_probe_sh.comp            ← cube-probe SH irradiance
     star_point.vert/frag         ← star catalog + planet points
-    trail_*                      ← long-exposure trail splat / fade / composite
     flare_source/blur/composite  ← render-to-texture lens flare pipeline
     ui.vert/frag                 ← Clay UI quads + text + icons
     include/                     ← shared GLSL headers (common, terrain, terrain_detail,

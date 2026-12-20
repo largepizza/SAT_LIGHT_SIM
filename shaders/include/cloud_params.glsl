@@ -362,9 +362,9 @@ layout(set = 0, binding = CLOUD_PARAMS_BINDING) uniform CloudParams {
     // std140 rounds the block up to a 16-byte multiple while C++ would pack it at 572, so the pad
     // is LOAD-BEARING exactly like pad21 above. Do not reuse it.
     float darkSkyTwilightMag0;   // sky surface brightness with the sun ON the horizon (mag/arcsec^2)
-    float darkSkyTwilightEndDeg; // solar depression at which the sky reaches pristine (18 = the real
-                                 // end of astronomical twilight); the single best "how long after
-                                 // sunset does the Milky Way come out" knob
+    float darkSkyTwilightEndDeg; // the span of darksky.glsl's 9-knot twilight table (24: a knot every
+                                 // 3 deg; the zenith reaches the floor at 18, the end of astronomical
+                                 // twilight)
     float darkSkyTwilightAniso;  // magnitudes the ANTISOLAR sky is darker than the solar side
     float oceanMwReflGain;       // gain on the Milky Way's reflection in the ocean surface
                                  // (sat_sky.frag). Claimed the alignment pad this block was
@@ -479,7 +479,7 @@ layout(set = 0, binding = CLOUD_PARAMS_BINDING) uniform CloudParams {
     // glow N2+ blue), z "Arc systems" (0 = every sheet alike, the old even rings; 1 = sheets grouped into a few
     // bright arc systems), w "Storm red glow" (the 630-nm red equatorward of the oval in storms).
     vec4  auroraStorm;
-    // -- The night key light (944 -> 960; was auroraSky, unread since 2026-10-28): the Moon and the 2037 supernova as one
+    // -- The night key light (944 -> 960; was auroraSky, unread since 2026-10-28): the Moon and the 2041 supernova as one
     // directional source (SatelliteSim::nightKeyLightENU): xyz = direction (ENU), w = its light vs the full Moon.
     // w = 0: no supernova up, sat_sky.frag uses the Moon (moonDirENU) as before.
     vec4  nightKeyENU;
@@ -555,4 +555,33 @@ layout(set = 0, binding = CLOUD_PARAMS_BINDING) uniform CloudParams {
     // night sky light wherever that lights clouds, ground and sea. w (2026-11-30): the far share the v2 march thins every cloud
     // but the storms by (SatelliteSim::cloudFarKeep, clouds_v2_layers.glsl CV2_FAR_KEEP; 0 = off: its output fades instead).
     vec4  auroraLight;
+    // -- sensorSkyTint (12384 -> 12448, 2026-12-12; SatelliteSim.h GpuCloudParams::sensorSkyTint): photo mode's sky colour
+    // per starSkyLum term (natural, city, Moon, beams), xyz in the instrument's bands against the Sun's (xyz: SKY_SENSOR
+    // only). [0].w = 2: the physical gain set (cloud_v2_march.comp, cv2_far_lit.glsl, cloud_v2_beamvol.comp; + 0.25 = the
+    // beam volume gathers every block); [1].w = the march's city light on the clouds, kSensorCityU x G.
+    vec4  sensorSkyTint[4];
+    // -- cityGlowTint (12448 -> 12464, 2026-12-12; SatelliteSim.h GpuCloudParams::cityGlowTint): xyz the eye's city skyglow
+    // colour at luminance 1 (the observer's lamp mix x the air's scattering, as photo mode's sensor sees it); since
+    // photo/qa3-colour also the colour of the city light on the clouds, the fog and the dust (cloud_v2_march, cv2_far_lit,
+    // cloud_refl, cloud_v2_searefl, cloud_v2_lightning: it was the night map's hue). w: photo
+    // mode's pre-gain G on the Sun's light during its scene render (0 = none): cloud_v2_sunlut.comp stores its table x G.
+    vec4  cityGlowTint;
+    // -- nightSkyTint / moonSkyTint / mwStarlightTint (12464 -> 12512, 2026-12-12; SatelliteSim.h GpuCloudParams): the eye's
+    // night sky in photo mode's colours (luminance 1 each): the natural sky (w = the eye_photo_colours switch), the
+    // moonlit sky, the Milky Way's starlight.
+    vec4  nightSkyTint;
+    vec4  moonSkyTint;
+    vec4  mwStarlightTint;
+    // -- zenithSkyTint (12512 -> 12528, 2026-12-12; SatelliteSim.h GpuCloudParams): xyz photo mode's colour of the zenith
+    // now (luminance 1), w the eye's share (eye_photo_colours x inside the air): the 630-nm airglow band's colour.
+    vec4  zenithSkyTint;
+    // -- cityLampTint (12528 -> 12544, 2026-12-13; SatelliteSim.h GpuCloudParams): xyz the direct unscattered lamp mix
+    // colour at luminance 1 (photo::cityLampMixRgb): direct street-lamp lighting of cloud undersides and rain. w unused.
+    vec4  cityLampTint;
+    // -- eyeCamX / eyeCamY / eyeCamZ (12544 -> 12592, 2026-12-13; SatelliteSim.h GpuCloudParams): the eye camera's
+    // ENU basis (right, up, forward) with tan(fovY/2)*aspect in eyeCamX.w, tan(fovY/2) in eyeCamY.w, and live-view
+    // marker in eyeCamZ.w. Lets SKY_SENSOR live view (flag 64) reproject rays into the eye's cloud targets.
+    vec4  eyeCamX;
+    vec4  eyeCamY;
+    vec4  eyeCamZ;
 } cloud;

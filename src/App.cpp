@@ -952,9 +952,13 @@ void App::drawFrame()
     // Prepare Clay layout for this frame — simulation may call CLAY() in buildUI()
     {
         FPROF_SCOPE("app.ui_begin");
+        const bool shiftDown = glfwGetKey(window, GLFW_KEY_LEFT_SHIFT) == GLFW_PRESS ||
+                               glfwGetKey(window, GLFW_KEY_RIGHT_SHIFT) == GLFW_PRESS;
+        const bool ctrlDown  = glfwGetKey(window, GLFW_KEY_LEFT_CONTROL) == GLFW_PRESS ||
+                               glfwGetKey(window, GLFW_KEY_RIGHT_CONTROL) == GLFW_PRESS;
         ui.beginFrame((float)ww, (float)wh,
                       (float)mx, (float)my, lmb, rmb,
-                      scrollX, scrollY, dt);
+                      scrollX, scrollY, dt, shiftDown, ctrlDown);
     }
     scrollX = scrollY = 0.0f; // consumed
 
@@ -1037,6 +1041,9 @@ void App::drawFrame()
         rbi.renderPass = ctx.renderPassLoad;
         vkCmdBeginRenderPass(ctx.commandBuffer, &rbi, VK_SUBPASS_CONTENTS_INLINE);
     }
+
+    // 3c. Post-pre-UI overlays (e.g. Photo Mode viewfinder) sit under Clay UI and out of the exposure meter / warp.
+    sim->recordPostPreUiDraw(ctx.commandBuffer, ctx);
 
     // 4. UI draws on top of the simulation — UC6 clean-shot mode skips this for a captured frame
     // (nobody shares a screenshot with a settings panel in it).

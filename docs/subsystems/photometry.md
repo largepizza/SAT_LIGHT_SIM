@@ -63,8 +63,19 @@ to the magnitude (the UBO's reference magnitude already carries the shift for st
   than the point.
 - **Adaptation** ("Satellite adaptation" `photometry.sat_adaptation` 1): points (satellites, stars, planets) lose
   max(2.5 log10(1 + S / 0.003), above the air 2.5 log10(1 + M / 0.01)) magnitudes, eased 0.25 s up / 2.5 s down,
-  capped at 8: S = the drawn meshes' light on screen per frame pixel in the sky exposure's units, M = the exposure
-  meter's displayed mean (auto exposure on). The ground keeps its day/moon/pollution suppression (the M term is
+  capped at 8: S = the drawn meshes' light in their adaptation field in the sky exposure's units, M = the exposure
+  meter's displayed mean (auto exposure on: with `clouds_v2.auto_exposure` 0 the meter does not run and M is 0).
+  The field (2026-12-10, issue_20261210_184158) is CIE 88's adaptation luminance L20: the models' light within a
+  20 deg cone on each model (membership eased over 8-12 deg; the brightest cone wins) over the cone's pixels, or
+  over the models' own area (bounding disc x `meshFill`) when they cover more, so S never exceeds their mean
+  surface brightness; a frame narrower than the cone is the field, and S is never below the frame mean (the rule
+  until then: `state` `exposure.sat_adapt_frame_lum`). The frame mean let a sunlit Starmind 100 m away (~4% of a
+  54 deg frame, a 20 deg cone being ~5% of it) cost 0.54 mag with the Milky Way at full strength behind it; the
+  cone makes it 2.89 (the band's contrast 24 -> 0.8 levels; the model's own pixels unchanged, it is not in
+  `satDisplayGainMag`). The same model 30x farther (~25 px) spreads its light over the cone: 0.02 mag; that view's
+  measured 0.16 is its cluster neighbours a few km off, lit surface ~1% of their cone (the frame mean: 0.01). A
+  model in the Earth's shadow costs 0; a Reflect mirror's glint at 4 km stays at the cap (frame-mean S 27).
+  Linear in covered area on purpose: L20 is a mean luminance. The ground keeps its day/moon/pollution suppression (the M term is
   gated above 40-100 km). User snapshot (Antarctic limb from 583 km) 2.7 mag; a Reflect mirror reflecting the Sun
   from 4 km, the cap. S past 0.02-0.2 also lets the auto exposure stop down at night (only as clipping asks).
 - **Formation merge** ("Merge formations" `photometry.formation_merge` 1, sat_orbit.comp): over a cluster 3 -> 1
@@ -90,6 +101,22 @@ to the magnitude (the UBO's reference magnitude already carries the shift for st
   frame caught its twinkle low (turbulence 0: peak 80). Twilight frames lose many faint satellites (the report's view,
   local maxima 923 -> 388). Residual: under a crescent the satellites' 1/(1 + 16 m) still dims ~0.3 mag more than the
   stars' 1 - 0.9 m. Harness: `state` -> `selection.gpu_record.drawn_mag`, `selection.star_record` {intensity, drawn_mag}.
+- **A formation is one point to the eye only within the eye's summation diameter (2026-12-12, issue_20261212_223232).**
+  The gate's cluster factor (sat_orbit.comp `gateF`) is gateF = mix(C^(1/3), C, 1 - smoothstep(1, 3, d / theta)), d the
+  cluster's sky angle, theta = `SatelliteSim::formationGateRad()` (SatOrbitPC `gateClusterRad`, offset 84, the old
+  padMask1) = `formationGateArcmin` / the zoom's magnification: 3' where the darkest direction's sky is brighter than
+  17.3 mag/arcsec^2 (the cones set the limit: twilight, a city, the Moon), 8' under a dark sky, linear in the sky's
+  magnitude to 19.3 (updateStars). Resolved, the C members are each gated on their own light x C^(1/3): the gate's
+  response goes as (I / Ilim)^3 under the limit, so C chances at seeing one point add as C x I^3. It was the screen's
+  2-6 px whatever the field and window (8' to 23' at fov 70 on 1080 px, 26' to 79' at fov 120 on 900 px). Why the
+  eye still shows hundreds of Starmind points at Sun -4.75 (the report's view, 14 mm field az 116.5 alt 23, limit 2.75
+  there, `stars skymag` 11.49 mag/arcsec^2): the photo truth list holds 45,230 streaks, 4,352 Starmind rings (median 6.2'
+  across, p10/p90 4.3' / 12.2'), members V 1.6 to 7; 1,034 rings have a combined V brighter than the limit, 138 members
+  alone are (203 rings with the brightest member x C^(1/3)). Eye points (5x5 maxima 15 levels over the sky, the field's
+  box, 1600 x 900): 917 -> 844 at fov 120, 1598 -> 1212 at fov 40. Rings 6' wide sit at 2 theta in twilight, half
+  summed. A point at the limit is drawn at ~20 % of white (the gate takes 0.75 mag there, the display's limit is
+  `point_limit_mag` 8 + the exposure): the eye view shows points down to ~1 mag under the limit, stars and satellites
+  alike (open: a display choice for the user).
 - The mesh candidates carry the displayed flux and log2 of the share the resolved factor kept; the mesh's bloom
   follows the displayed sprite, its glints' glare (glareNorm) the unresolved one (a sun glint is not the mean
   surface brightness), normalised so bloomScale x glareNorm is unchanged.

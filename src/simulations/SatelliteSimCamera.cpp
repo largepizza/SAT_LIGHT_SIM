@@ -145,6 +145,16 @@ double SatelliteSim::camVertFreeWeight() const
     return smooth01(L, L * kCamVertBlend, camEyeAltM());
 }
 
+glm::dvec3 SatelliteSim::camVertMoveDir() const
+{
+    const double wFree = camVertFreeWeight();
+    if (wFree <= 0.0)
+        return camEyeDir;
+    const glm::dvec3 dir = (1.0 - wFree) * camEyeDir + wFree * camUp;
+    const double dl = glm::length(dir);
+    return dl > 1e-9 ? dir / dl : camUp;
+}
+
 // (A setter before the first camSync() runs it first: the rig starts from the startup mirrors.)
 void SatelliteSim::camSetEyeDir(const glm::dvec3 &dir)
 {

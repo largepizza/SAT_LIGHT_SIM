@@ -11,6 +11,8 @@
 //   extinction_k   sea-level zenith extinction for the apparent magnitude (default 0.18, the app's default), from the
 //                  observer's geodetic height (WGS84) above the extinction's sphere
 //   samples        [{t_j2000, pos_eci_m[3], vel_eci_mps[3], obs_eci_m[3]}]  — the sim's ECI (GMST-rotated, = TEME)
+//   rest_joints    a raising train member's "open book" (every joint at rest; default false), and with it
+//   rest_ease_t0 / rest_ease_dur  its ease from rest to the law (SatOrbitElems::restEaseT0 / restEaseDur; default 0)
 // output (JSON, "sat-light-sim-pass/1"): per sample the magnitude above the atmosphere and apparent, range,
 // elevation, phase, Earth-shadow factor, sun / earthshine split, the Sun-tracking array's power (satArrayPowerFrac), the dominant lobe, each lobe's posed normal and
 // sunlit intensity (no occlusion), the root group's rotation (rest body -> ECI) and the Sun / observer directions
@@ -76,6 +78,8 @@ bool runPassCommand(const std::string &specPath, const std::string &outPath)
     const bool occOn = spec.value("occlusion", true);
     const double tilt = spec.value("flare_tilt_deg", 0.0) * 3.14159265358979323846 / 180.0;
     const double k = spec.value("extinction_k", 0.18);
+    const bool restJoints = spec.value("rest_joints", false);
+    const double restEaseT0 = spec.value("rest_ease_t0", 0.0), restEaseDur = spec.value("rest_ease_dur", 0.0);
 
     SatModel m;
     std::string err;
@@ -109,6 +113,9 @@ bool runPassCommand(const std::string &specPath, const std::string &outPath)
         e.fixVel = vel;
         e.fixT0 = t;
         e.rSatM = glm::length(pos);
+        e.restJoints = restJoints;
+        e.restEaseT0 = restEaseT0;
+        e.restEaseDur = restEaseDur;
         SatPhotInputs in;
         in.sunDirEci = sunDirEciAt(t);
         in.obsEci = obs;
@@ -123,6 +130,8 @@ bool runPassCommand(const std::string &specPath, const std::string &outPath)
         geo.velocity = r.orbit.velocity;
         geo.sun = glm::normalize(in.sunDirEci);
         geo.flareTiltRad = tilt;
+        geo.jointsRest = e.restJoints;
+        geo.restEase = satRestEaseAt(e, t);
         std::vector<GroupPose> poses = evalGroupPoses(m.groups, geo, false);
         const glm::dmat3 R = poses[root].R;
         const glm::dvec3 o = glm::normalize(obs - pos);

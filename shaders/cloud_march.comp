@@ -589,6 +589,11 @@ vec3 dustCloudsCS(vec3 obsPos, vec3 dir, vec3 sunDir, float tScene, vec3 pK, flo
             tc = clamp(tc + sgt * 0.39894228 * (exp(-0.5 * min(a0 * a0, 80.0)) - exp(-0.5 * min(a1 * a1, 80.0))) /
                                 max(0.5 * (ET - E0), 1e-6),
                        t0c, tEnd);
+            // (2026-12-16, issue_20261216_183909) Quadratic feather of the nozzle clip plane over ~0.75 sigma behind
+            // the plane (zero slope + zero curvature at the cut) so wide ascent/vacuum Gaussians never form a flat
+            // wall across the sky when viewed side-on (orbital_fx draws the crisp near-nozzle plume cone + particles).
+            float cf = smoothstep(0.0, 0.75, (pl.w - tc * dn) / max(sgt, 8.0));
+            tau *= cf * cf;
         }
         vec4 wSeg = (d.col.w > 0.5) ? dustSegW(tc, sq, tEnd, pK, E0, ET) : vec4(0.0);
         // A plume that adds nothing to THIS texel is skipped before its lighting (2026-10-21): its optical depth here
@@ -1408,17 +1413,6 @@ vec3 auroraSheetLight(float n, float h, float az, float t, float ovalN, float su
     return L * (ovalN * (1.0 - smoothstep(gAurTopM - 0.35 * (gAurTopM - 100000.0), gAurTopM - 10000.0, h)));
 }
 
-// The sheet index at a point (ray-relative position rp), with its altitude and azimuth.
-float auroraSheetIndexAt(vec3 rp, vec3 enuX, vec3 enuY, vec3 enuZ, out float altM, out float az) {
-    vec3 pD = normalize(rp.x * enuX + rp.y * enuY + rp.z * enuZ);
-    altM = length(rp) - R_EARTH;
-    vec3 pole = (dot(pD, kGeomagPoleECEF) > 0.0) ? kGeomagPoleECEF : -kGeomagPoleECEF;
-    float colat; vec3 rT, tT;
-    auroraFrame(pD, pole, colat, az, rT, tT);
-    AuroraGeom ag = auroraOvalGeom(pD);
-    return auroraSheetIndex(colat, az, pc.waveTime, 0.5 * (ag.eqDeg + ag.polDeg));
-}
-
 // erf, |error| < 1.3e-4 (Winitzki).
 float auroraErf(float x) {
     float x2 = x * x;
@@ -1429,6 +1423,17 @@ float auroraErf(float x) {
 // the sheets' folds (and the volume's steps) drew HORIZONTAL bands; a per-pixel, per-frame offset turns them
 // into noise the sky TAA averages away. Interleaved gradient noise, stepped by the TAA's Halton phase.
 float gAurJitter = 0.5;
+// The sheets' pieces (auroraMarchSegment, issue_20261216_225144): a step longer than kAurSheetStepM reads the sheet
+// index at kAurSheetPieces - 1 interior points; a shorter one interpolates them.
+const float kAurSheetStepM = 20000.0;
+const int   kAurSheetPieces = 4;
+const float kAurSheetPieceW = 1.0 / float(kAurSheetPieces);
+// The sheet index at fraction w of a march step, from the frame (colatitude, azimuth, oval centre) interpolated
+// between the step's two samples: over a step (<= ~90 km) those are smooth and near linear along the ray, while the
+// index's 11 / 29 / 71 x az folds are not. Four sines, against a point's normalize / acos / atan / oval geometry.
+float auroraSheetIndexLerp(vec4 fr0, vec4 fr1, float w) {
+    return auroraSheetIndex(mix(fr0.x, fr1.x, w), mix(fr0.y, fr1.y, w), pc.waveTime, mix(fr0.z, fr1.z, w));
+}
 
 vec3 auroraMarchSegment(vec3 obsPos, vec3 dir, vec3 enuX, vec3 enuY, vec3 enuZ,
                          vec3 sunDirECEF, float segEnter, float segExit) {
@@ -1442,6 +1447,7 @@ vec3 auroraMarchSegment(vec3 obsPos, vec3 dir, vec3 enuX, vec3 enuY, vec3 enuZ,
     vec3  sheets = vec3(0.0);
     bool  wantS  = cloud.auroraSheets.x > 0.0;
     float sPrev = 0.0, azPrev = 0.0, hPrev = 0.0, oPrev = 0.0;
+    vec4  frPrev = vec4(0.0);   // the previous sample's frame: colatitude, azimuth, oval centre (deg)
     bool  havePrev = false;
     float stormK = auroraStormHi() * cloud.auroraStorm.x;
     bool  wantArc = cloud.auroraStorm.z > 0.0;
@@ -1463,53 +1469,80 @@ vec3 auroraMarchSegment(vec3 obsPos, vec3 dir, vec3 enuX, vec3 enuY, vec3 enuZ,
             // Gaussian (sigma sqrt(2 pi) / rate, capped at TWO STEPS) to the step holding a crossing and nothing
             // otherwise: where a ray grazed a fold, whether a sample landed past it flipped with the elevation,
             // and the fold drew as stacked bright zigzags (the user's horizontal banding).
-            float dS  = S - sPrev;
+            // Sub-points (issue_20261216_225144, "banding on aurora" from 570 km): a limb-grazing ray from orbit takes
+            // ~80-km steps (64 over a 5000-km chord), and across one the index is far from linear (its 29 / 71 x az
+            // folds turn by 1-2.6 rad), so the linear-S crossings and erf widths changed with the step's offset: bands
+            // along the step lattice, which the per-pixel jitter drew as a fine diagonal hatch the TAA did not average
+            // out. A step longer than kAurSheetStepM now reads the index at 3 interior points (auroraSheetIndexLerp, four
+            // sines each), finds each sheet's first crossing on the 4 linear pieces and integrates it over all of them; a
+            // shorter step interpolates the points (the same sum as one piece). The light is still taken once per sheet
+            // per step. Measured at the report's view (570 km, 1920x1009, 3070 Ti): the hatch's FFT peak 4.0x lower,
+            // frame-to-frame flicker at 10x 3.6x lower, cloud march 10.84 -> 10.23 ms (the crossings' refinement reads
+            // the interpolated frame too, where it read the point's full frame three times).
+            float sP[kAurSheetPieces + 1];
+            float tPrevS = segEnter + (float(i) - 1.0 + gAurJitter) * step;
+            float dAzS = gAurAz - azPrev;
+            dAzS -= 6.2831853 * floor(dAzS / 6.2831853 + 0.5);
+            vec4  fr0 = frPrev, fr1 = vec4(gAurColat, azPrev + dAzS, gAurCentre, 0.0);
+            bool  exact = step > kAurSheetStepM;
+            sP[0] = sPrev; sP[kAurSheetPieces] = S;
             float lo = min(sPrev, S), hi = max(sPrev, S);
+            [[unroll]] for (int j = 1; j < kAurSheetPieces; ++j) {
+                float w = float(j) * kAurSheetPieceW;
+                sP[j] = exact ? auroraSheetIndexLerp(fr0, fr1, w) : mix(sPrev, S, w);
+                lo = min(lo, sP[j]); hi = max(hi, sP[j]);
+            }
+            float sub = kAurSheetPieceW * step;
             const float kSigMax = 0.28;
             // Candidates within 1.2 sigma of the fuzziest width of this step's S range, faded out from 0.6 of that
             // (continuous; a fuzzy sheet's far tail is dropped, a little narrower. 3 sigma cost +0.7 ms in a storm).
             const float kReach = 1.2 * kSigMax;
             float n0 = ceil(lo - kReach);
             float n1 = floor(hi + kReach);
-            float dAz = gAurAz - azPrev;
-            dAz -= 6.2831853 * floor(dAz / 6.2831853 + 0.5);
             // Up to 4 sheets per step (a far, oblique ray); more is a haze of sheets, counted as such.
             int   nc = int(clamp(n1 - n0 + 1.0, 0.0, 4.0));
             float extra = max(n1 - n0 + 1.0 - 4.0, 0.0);
-            float tPrevS = segEnter + (float(i) - 1.0 + gAurJitter) * step;
             for (int k = 0; k < nc; ++k) {
                 float n  = n0 + float(k);
-                bool  cross = (n >= lo && n <= hi && abs(dS) > 1e-6);
                 float dOut  = max(lo - n, n - hi);                          // > 0: the sheet lies outside this step
-                // Where along the step the sheet sits: its crossing, else the nearer end (a sheet whose Gaussian
-                // tail reaches into this step, or a fold the ray grazes).
-                float f  = cross ? (n - sPrev) / dS : (abs(n - sPrev) < abs(n - S) ? 0.0 : 1.0);
-                float h  = mix(hPrev, gAurAlt, f);
-                float az = azPrev + dAz * f;
+                // Where along the step (f, 0-1) the sheet sits: its first crossing (piece [fa, fb]), else the nearest
+                // sub-point (a sheet whose Gaussian tail reaches into this step, or a fold the ray grazes).
+                bool  cross = false;
+                float fa = 0.0, fb = 0.0, ga = 0.0, gb = 0.0;
+                float best = abs(n - sP[0]), f = 0.0;
+                [[unroll]] for (int j = 0; j < kAurSheetPieces; ++j) {
+                    float g0 = sP[j] - n, g1 = sP[j + 1] - n;
+                    if (!cross && g0 * g1 <= 0.0 && abs(g1 - g0) > 1e-6) {
+                        cross = true; fa = float(j) * kAurSheetPieceW; fb = fa + kAurSheetPieceW; ga = g0; gb = g1;
+                    }
+                    if (abs(g1) < best) { best = abs(g1); f = float(j + 1) * kAurSheetPieceW; }
+                }
                 if (cross) {
-                    // Two regula-falsi steps on the exact index: linear interpolation over a 15-km step drew each
-                    // sheet's lower border as a chain of straight segments (a staircase along the edge).
-                    float fa = 0.0, fb = 1.0, ga = sPrev - n, gb = S - n;
+                    // Two regula-falsi steps on the (frame-interpolated) index: linear interpolation over a 15-km step
+                    // drew each sheet's lower border as a chain of straight segments (a staircase along the edge).
+                    f = fa - ga * (fb - fa) / (gb - ga);
                     for (int it = 0; it < 2; ++it) {
-                        float Si = auroraSheetIndexAt(obsPos + dir * (tPrevS + f * step), enuX, enuY, enuZ, h, az);
-                        float gi = Si - n;
+                        float gi = auroraSheetIndexLerp(fr0, fr1, f) - n;
                         if ((gi < 0.0) == (ga < 0.0)) { fa = f; ga = gi; } else { fb = f; gb = gi; }
                         f = (abs(gb - ga) > 1e-6) ? fa - ga * (fb - fa) / (gb - ga) : 0.5 * (fa + fb);
                     }
-                    auroraSheetIndexAt(obsPos + dir * (tPrevS + f * step), enuX, enuY, enuZ, h, az);
                 }
+                float h  = mix(hPrev, gAurAlt, f);
+                float az = azPrev + dAzS * f;
                 float oN = mix(oPrev, gAurOvalN, f);
                 // The sheet's width: crisp or fuzzy per sheet and per ~500-km stretch of the oval.
                 vec3  hs = tdRandCM(n);
                 float crispF = smoothstep(-0.3, 0.3, sin(az * 5.0 + hs.y * 3.0 + 0.3 * n) + 2.0 * cloud.auroraSheets.z - 1.0);
                 float sig = mix(kSigMax, 0.03, crispF);
-                float a = (sPrev - n) / (sig * 1.4142136), b = (S - n) / (sig * 1.4142136);
-                float Lp;
-                if (abs(b - a) > 1e-3)
-                    Lp = step * sig * 1.2533141 * abs(auroraErf(b) - auroraErf(a)) / abs(dS);
-                else
-                    Lp = step * exp(-a * a);
-                Lp *= 1.0 - smoothstep(0.6 * kReach, kReach, dOut);
+                // The path length through the sheet: the exact erf integral over each linear piece.
+                float Lp = 0.0;
+                float ea = (sP[0] - n) / (sig * 1.4142136), Ea = auroraErf(ea);
+                [[unroll]] for (int j = 0; j < kAurSheetPieces; ++j) {
+                    float eb = (sP[j + 1] - n) / (sig * 1.4142136), Eb = auroraErf(eb);
+                    Lp += (abs(eb - ea) > 1e-3) ? sig * 1.2533141 * abs(Eb - Ea) / abs(sP[j + 1] - sP[j]) : exp(-ea * ea);
+                    ea = eb; Ea = Eb;
+                }
+                Lp *= sub * (1.0 - smoothstep(0.6 * kReach, kReach, dOut));
                 if (Lp < 1e-4 * step) continue;
                 float aw = wantArc ? auroraArcWeight(n, az, pc.waveTime) : 1.0;
                 if (aw < 0.01) continue;
@@ -1522,7 +1555,7 @@ vec3 auroraMarchSegment(vec3 obsPos, vec3 dir, vec3 enuX, vec3 enuY, vec3 enuZ,
                 sheets += auroraSheetLight(n, h, az, pc.waveTime, oN, lit, stormK) * (Lp * aw * (1.0 + extra / 4.0));
             }
         }
-        sPrev = S; azPrev = gAurAz; hPrev = gAurAlt; oPrev = gAurOvalN;
+        sPrev = S; azPrev = gAurAz; hPrev = gAurAlt; oPrev = gAurOvalN; frPrev = vec4(gAurColat, gAurAz, gAurCentre, 0.0);
         havePrev = true;
     }
     return accum * step + sheets * (3.0 * cloud.auroraSheets.x);
@@ -1795,37 +1828,46 @@ float airglowCoverageMask(vec3 dirECEF, float t, vec3 seedOffset) {
 const float kAirglowPolarInnerDeg = 12.0; // full boost within this colatitude of the pole
 const float kAirglowPolarOuterDeg = 45.0; // boost fades to zero by this colatitude
 
+// The band's light in front of everything on the ray (returned) and behind the air the ray crosses (agFar: the
+// caller puts it behind the clouds, x A_total). From under the air (< 100 km) all of it is behind.
 vec3 airglowRedMarchCS(vec3 obsPos, vec3 dir, vec3 enuX, vec3 enuY, vec3 enuZ,
-                        vec3 sunDirECEF, float obsEffH, float tScene) {
+                        vec3 sunDirECEF, float obsEffH, float tScene, out vec3 agFar) {
     const float kAirglowInnerM = 100000.0; // = R_ATMOS - R_EARTH
     const float kAirglowFarM   = 500000.0;
     vec2 tAtmos  = raySphere(obsPos, dir, R_ATMOS);
     vec2 tAirFar = raySphere(obsPos, dir, R_EARTH + kAirglowFarM);
+    agFar = vec3(0.0);
 
-    float rtEnter, rtExit;
+    // The ray's path through the band's shell (R_ATMOS .. 500 km) in up to two pieces: the near one, from the eye (or
+    // the shell's top) down to the air, and the far one, out of the air to the shell's top. 2026-12-15 (issue_20261215_
+    // 203855, "something terrible happening with airglow", 105 km): from above 100 km the march stopped where the ray
+    // met the air and dropped the far piece, so every ray between the Earth's limb and the air's (-10.3 to -2.3 deg
+    // from 105 km) lost the band's limb behind the air: a black gap under a hard edge at the air's tangent.
+    float n0 = 0.0, n1 = 0.0, f0 = 0.0, f1 = 0.0;
     if (obsEffH < kAirglowInnerM) {
-        rtEnter = tAtmos.y;
-        rtExit  = tAirFar.y;
-    } else if (obsEffH <= kAirglowFarM) {
-        rtEnter = 0.0;
-        rtExit  = tAirFar.y;
-        if (tAtmos.x > 0.0 && tAtmos.x < rtExit) rtExit = tAtmos.x;
+        f0 = tAtmos.y;
+        f1 = tAirFar.y;
     } else {
-        rtEnter = tAirFar.x;
-        rtExit  = (tAtmos.x > 0.0) ? tAtmos.x : tAirFar.y;
+        bool crossesAir = tAtmos.x > 0.0;
+        // (max: from above the shell a ray that looks away from the Earth has both roots behind the eye; without the
+        // clamp the near piece was marched there and the band appeared mirrored in the sky, 2026-12-16.)
+        n0 = (obsEffH <= kAirglowFarM) ? 0.0 : max(tAirFar.x, 0.0);
+        n1 = crossesAir ? tAtmos.x : tAirFar.y;
+        if (crossesAir) { f0 = tAtmos.y; f1 = tAirFar.y; }
     }
-    // Terrain occlusion. NOTE this is a genuine BUG FIX, not just a refactor: the red band never
-    // contributed to the old shared tEnterCombined scalar at all, so until now it rendered
-    // straight through terrain unconditionally, at every observer altitude.
-    if (rtEnter >= tScene) return vec3(0.0);
-    rtExit = min(rtExit, tScene);
-    if (rtEnter >= rtExit || rtExit <= 0.0) return vec3(0.0);
+    // Terrain occlusion (the ground, or anything the scene depth holds, ends both pieces).
+    float lN = max(min(n1, tScene) - n0, 0.0);
+    float lF = max(min(f1, tScene) - f0, 0.0);
+    if (lN + lF <= 0.0) return vec3(0.0);
 
+    // One march over the two pieces laid end to end (the same 16 samples, spread by length).
     const int N_AIRGLOW_RED = 16;
-    float rSegLen = (rtExit - rtEnter) / float(N_AIRGLOW_RED);
-    vec3  accumAirglowRed = vec3(0.0);
+    float rSegLen = (lN + lF) / float(N_AIRGLOW_RED);
+    vec3  accumAirglowRed = vec3(0.0), accumFar = vec3(0.0);
     for (int i = 0; i < N_AIRGLOW_RED; ++i) {
-        vec3  rp       = obsPos + dir * (rtEnter + (float(i) + 0.5) * rSegLen);
+        float sR       = (float(i) + 0.5) * rSegLen;
+        bool  inFar    = sR >= lN;
+        vec3  rp       = obsPos + dir * (inFar ? f0 + (sR - lN) : n0 + sR);
         float rh       = length(rp) - R_EARTH;
         vec3  rDirECEF = normalize(rp.x * enuX + rp.y * enuY + rp.z * enuZ);   // (the Earth's frame: the day gate, the pole)
         float rDayness = clamp((dot(rDirECEF, sunDirECEF) + 0.15) / 0.3, 0.0, 1.0);
@@ -1846,13 +1888,22 @@ vec3 airglowRedMarchCS(vec3 obsPos, vec3 dir, vec3 enuX, vec3 enuY, vec3 enuZ,
 
             float dzR      = (rh - kAirglowRedPeakM) / kAirglowRedHalfWidthM;
             float densAirR = exp(-dzR * dzR) * rSegLen;
-            accumAirglowRed += kAirglowRedColor * cloud.airglowRedGain * densAirR * rNight * rPatch
+            vec3  agS      = kAirglowRedColor * cloud.airglowRedGain * densAirR * rNight * rPatch
                                 * coverageFactor * polarBoost * airglowRedNightK(rDirECEF, sunDirECEF);
+            if (inFar) accumFar += agS; else accumAirglowRed += agS;
         }
     }
     // The Sun's glare gate above the air, as the green / sodium bands in sat_sky.frag (2026-11-12).
     float agGate = mix(cloud.skyGlareVisibility, 1.0, 1.0 - clamp((obsEffH - 40000.0) / 60000.0, 0.0, 1.0));
-    return accumAirglowRed * (kAirglowScale * cloud.airglowGain * agGate);
+    float agK    = kAirglowScale * cloud.airglowGain * agGate;
+    vec3  agRed  = accumAirglowRed * agK;
+    agFar        = accumFar * agK;
+    // The eye's night sky in photo mode's colours (sat_sky.frag "THE EYE'S NIGHT SKY IN PHOTO MODE'S COLOURS", which
+    // recolours the green / sodium bands per pixel): this band rides in the clouds' composite, so it takes the zenith's
+    // colour photo mode gives now (cloud.zenithSkyTint), its luminance kept; w = 0 from orbit and with the switch off.
+    const vec3 kLum = vec3(0.2126, 0.7152, 0.0722);
+    agFar = mix(agFar, cloud.zenithSkyTint.rgb * dot(agFar, kLum), cloud.zenithSkyTint.w);
+    return mix(agRed, cloud.zenithSkyTint.rgb * dot(agRed, kLum), cloud.zenithSkyTint.w);
 }
 
 // Perf (this session): was 3 live warpPerlin3 evaluations (24 gradient-hash lookups) per call —
@@ -2691,9 +2742,11 @@ void main() {
     // Not marched at all behind opaque cloud (the aurora's skip above).
     const bool agUnder = obsEffH < 100000.0;   // (= airglowRedMarchCS's kAirglowInnerM)
     if ((cloud.dbgDisableMask & 16u) == 0u && !(agUnder && max(A_total.r, max(A_total.g, A_total.b)) < 1e-3)) {
-        vec3 agRed = airglowRedMarchCS(obsPos, dir, enuX, enuY, enuZ, sunDirECEF, obsEffH, tScene);
-        B_total += agUnder ? agRed * A_total : agRed;
-        if (agUnder) gBA += agRed * gAA;
+        // (2026-12-15: from above the air its far piece, behind the air the ray crosses, is behind that air's clouds too.)
+        vec3 agFar;
+        vec3 agRed = airglowRedMarchCS(obsPos, dir, enuX, enuY, enuZ, sunDirECEF, obsEffH, tScene, agFar);
+        B_total += agRed + agFar * A_total;
+        gBA     += agFar * gAA;
     }
 
     // ── Reflect-Orbital beam pointing ray — NAME IS STALE, THIS IS THE REAL BEAM (C12 follow-up
@@ -3076,6 +3129,15 @@ void main() {
         // (the cloud's distance: its half-opacity point as the plumes thicken, its mean as they vanish -- continuous with
         // the texels beside the plume, which take the mean)
         tAirM = smokeAirSplitM(obsPos, dir, min(tSmD, gPlS1), mix(tCloudMeanT, tc, op), ocS / max(ocS + opS, 1e-4));
+        // A plume brick's smoke near the eye (a lift-off's ground cloud, 2026-12-16): the meshes are hidden by this distance
+        // too, and the split (in air brightness) sits km out for a few per cent of far cloud behind smoke 250 m away: the
+        // launch tower 300 m away stood unhidden in the far clouds' outlines. Mostly opaque smoke: its own distance.
+        // By night thin smoke keeps the cloud's distance: the engine-light pass lights this texel as cloud AT this distance
+        // (below), and in between the two the smoke's edge over a cloud was a white-hot outline.
+        if ((dustPad0 & 0x80000000u) != 0u && gPlS1 < 20000.0 && gPlS1 < 0.7 * tCloudMeanT) {
+            if (op <= 0.35 && sunDir.z < -0.05) tAirM = tCloudMeanT;
+            else if (gPlS1 < 3000.0 && gPlS1 < tAirM) tAirM *= pow(gPlS1 / tAirM, smoothstep(0.3, 0.75, op));
+        }
     } else if (smokeAir && tCloudMeanT < kNoSurfaceT && (gBB < 0.999 || smokeBack)) {
         // (merged: the smoke's share is all the composite's opacity but the cloud's)
         float oC = gBB * (1.0 - rc.a);
@@ -3106,7 +3168,11 @@ void main() {
     // (lightning.frag mode 2) took it for a cloud at the plume's distance and lit it a second time — the bright
     // ball round a burning stage seen from 300 m, and darker half-res blocks wherever a far cloud's texel (lit
     // only by its own, far distance) sat inside that glow (2026-10-20).
-    occKm = cloudAlphaFlag(occKm, tCloudMeanT >= kNoSurfaceT && tCloudOcclude < 0.0 && tEmitNear < kNoSurfaceT);
+    // (2026-12-16: and a ground brick's smoke in front of a cloud: lit by the engine in plume_brick.comp, it was lit again
+    // wherever a far cloud stood behind it: the night lift-off cloud white but for the far clouds' gaps. Not thin
+    // smoke: the flag drops the engine light on the cloud BEHIND too, and thin smoke had a grey fringe over a lit cloud)
+    bool brickFront = plAir && (dustPad0 & 0x80000000u) != 0u && gPlOp > 0.35 && gPlS1 < 20000.0 && gPlS1 < 0.7 * tCloudMeanT;
+    occKm = cloudAlphaFlag(occKm, brickFront || (tCloudMeanT >= kNoSurfaceT && tCloudOcclude < 0.0 && tEmitNear < kNoSurfaceT));
     imageStore(targetA, coord, vec4(B_total, occKm));
     imageStore(targetB, coord, vec4(A_total, terrainSunT));
     if (fullRes) {

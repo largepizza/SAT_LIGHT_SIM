@@ -138,6 +138,15 @@ vec4 sampleHistory(vec2 uv, vec2 size)
 // Guard against NaN/+Inf (e.g. rgba16f overflow > 65504) entering the 3x3 / 7x7 clamp boxes or
 // shared ring (issue_20261206_151438: a single Inf texel poisoned the 7x7 square halo around a
 // low cloud via mix(NaN, hist, 1.0) = NaN -> wiped to black).
+// A still view's firefly handling (main(), "THE RELEASE IS A CEILING"): the spike release as a ceiling on the history
+// (0 = no release at all), and the most a new sample may count for in a still view, as a fraction of its reference
+// over the weight (0 = no limit). The A/B: -D CV2_SPIKE_CEIL=0 -D CV2_STILL_FIREFLY=0.0.
+#ifndef CV2_SPIKE_CEIL
+#define CV2_SPIKE_CEIL 1
+#endif
+#ifndef CV2_STILL_FIREFLY
+#define CV2_STILL_FIREFLY 0.3
+#endif
 vec4 cv2Sanitize(vec4 v)
 {
     return (any(isnan(v)) || any(isinf(v)))
@@ -717,8 +726,19 @@ void main()
         // histColorTex for 3-5+ s (kStillW = 3/8 or 1/15). When hist is grossly brighter than every one of the
         // 49 current 7x7 samples (rMx already holds the 7x7 max at stillW = 1), drop uK so the radiance clamp
         // releases the trapped spike on the very next frame; normal still frames keep uK = 1 bit-identically.
-        if (uK > 0.0 && (hist.r + hist.g + hist.b) > max(4.0 * (rMx.r + rMx.g + rMx.b) + 0.05, 1e-4))
-            uK = 0.0;
+        // THE RELEASE IS A CEILING, NOT A SWITCH (2026-12-16, issue_20261215_192512 "Horizon crispness sunset"). Until
+        // then a history past the threshold dropped uK to 0: the whole clamp came on, cut the pixel to the samples' box
+        // (about half the threshold) and rejected its history (rej -> 1, age -> 0), so it restarted at w = 1 from its
+        // next raw ray, or 3/8 of the estimate between rays. Backlit cloud within a few degrees of the Sun is lit by the
+        // droplets' forward peak (x 100s) times e^-od of a jittered light march: a heavy-tailed sample, most dark and one
+        // in tens very bright. There a pixel's settled mean IS several times the brightest of this frame's 49 samples,
+        // and the release fired on converged pixels all over the band, pixels just past the threshold cut to half of
+        // their neighbours just under it and restarted in step with the sparse block's phase: a dot grid at the block's
+        // pitch on the bright band, a red-orange stipple under it, never settling. Now the history is scaled down TO the
+        // threshold (below, after the clamps): continuous across it, so a pixel a little over loses a little and keeps
+        // its age (rej follows what was cut), while a trapped flash 100x over still goes in one frame (rej -> 1).
+        float relThr = max(4.0 * (rMx.r + rMx.g + rMx.b) + 0.05, 1e-4);
+        bool  stillV = uK > 0.0;
         vec4 hc = cv2FromMean(clamp(cv2ToMean(hist), bLo, bHi));
         hc = mix(hc, hist, uK);
         // Review 20b: and never brighter (or darker) than the new samples' own RADIANCE box. The mean colour divides
@@ -728,6 +748,7 @@ void main()
         // 5 km over the Anchorage beam site: "chunkiness" and "bluish effects").
         vec3 rSl = (rMx - rMn) * mix(1.0, 0.1, smoothstep(0.05, 1.0, mNb)) + vec3(1e-4);
         hc.rgb = mix(clamp(hc.rgb, mix(rMn, min(rMn, rMnC), wideK) - rSl, mix(rMx, max(rMx, rMxC), wideK) + rSl), hist.rgb, uK);
+        if (CV2_SPIKE_CEIL != 0 && stillV) hc.rgb *= min(relThr / max(hc.r + hc.g + hc.b, 1e-6), 1.0);   // (the release: see relThr)
         // The other three pixels of the block also take a share of the interpolated new samples.
         // Without it the one pixel refreshed each frame stood out from the three that were not,
         // and noisy (shaded, grazing) surfaces showed a 2x2 dot grid. In motion the shares
@@ -783,7 +804,28 @@ void main()
         // single ray's jitter grain; blur is the pixel itself on the sparse grid, where the axial mix does it).
         fresh = mix(fresh, blur, max(0.8 * mf, (full || tFull) ? 0.4 * mk * w : 0.0));
         w     = mix(w, mix(0.7, 0.3, hConf), mf0);
+        // (The deposit limit: in a still view a new sample counts for at most 1 + CV2_STILL_FIREFLY / w times the larger
+        // of the pixel's history and its four axial neighbours' new samples, w the weight an own-ray pixel takes it at:
+        // 8.7 x at the still weight 0.039, 1.3 x at w = 1 (one visit lifts a pixel by at most 30%), 1 + 0.3 n in an HQ
+        // photo's running mean. The pixels between rays take the same limit as the ray's own pixel, not their own
+        // smaller weight's: limited by their own they kept more of a bright ray than its own pixel did, and the block's
+        // pitch showed again. What it cuts is the tail the release above cut already, one frame later and with the
+        // pixel's history; in motion the clamp box does this job. In an HQ photo both act on the running mean: the
+        // backlit region comes out ~8% darker than the sparse photo did, in small clumps; not tried without them.)
+        if (CV2_STILL_FIREFLY > 0.0 && stillV) {
+            const vec3 kLumW = vec3(0.2126, 0.7152, 0.0722);
+            float lCap = max(dot(hc.rgb, kLumW), 0.25 * dot(ax.rgb, kLumW)) * (1.0 + CV2_STILL_FIREFLY / max(w, wNew)) + 1e-4;
+            float lF   = dot(fresh.rgb, kLumW);
+            if (lF > lCap) fresh.rgb *= lCap / lF;
+        }
         outC = mix(hc, fresh, w);
+        // Clear sky returns to exactly clear (2026-12-19, issue_20261219_194209). A turn or a zoom has no parallax, so its
+        // history is not clamped (uK), and each resample stores 1.0 a half-float step (0.0005) short; the still weight
+        // moves it back by less than a step, so it never returned. A transmittance 0.5-2 % short of 1 is nothing to see
+        // except within ~1 deg of the Sun, where the aureole (sat_sky.frag) is ~1600 x its optical depth: every old
+        // frame's footprint stayed as a bright, grained box. Where all the new samples round it are clear, it gains at
+        // least two steps a frame.
+        if (mn.a > 0.9995 && outC.a > 0.9) outC.a = min(outC.a + 0.001, 1.0);
     } else {
         outC = isNew ? mix(nc, blur, 0.8) : (tentQ ? blur : spatial);
     }
@@ -815,8 +857,30 @@ void main()
     // cloud there kilometres deep in the tower, a black disc at the screen centre on every flash-lit cloud. The eye's
     // move along the ray now has to be under 0.1% of the distance (60 m/s at 1 km) for the distance to keep a history.
     float alongM = abs(dot(cv2.obsDelta.xyz, vE0));
-    if (motionPx < 0.5 && shiftPx < 0.5 && alongM < 1e-3 * max(imageLoad(outDepth, c).x, nd.x)) {
-        vec2  hd = imageLoad(outDepth, c).xy;
+    bool  stillD = motionPx < 0.5 && shiftPx < 0.5 && alongM < 1e-3 * max(imageLoad(outDepth, c).x, nd.x);
+    // The OPAQUE distance (y) on the sparse grid is the share of the own-class 3x3 new samples that turned opaque, not the
+    // block's one sample (2026-12-14, issue_20261213_205219 "pixelation in rain near city lights"). That one sample moves
+    // through the K x K block every frame, and where heavy rain turns opaque at about the distance of the ground behind it
+    // (a far city skyline), its yes / no flipped the whole block between "the ground is behind opaque rain" and "in front
+    // of it" with the sample's phase: square blocks of unhazed city came and went along the skyline (the colour history
+    // was still; y had none for a sample that found no opaque cloud). A still view keeps its state unless the share
+    // crosses 0.3 / 0.7 (hysteresis); in motion the majority.
+    vec2  hd = stillD ? imageLoad(outDepth, c).xy : vec2(0.0, -1.0);
+    if (!(full || tFull || halfR)) {
+        float oN = 0.0, oW = 0.0, oD = 0.0;
+        for (int k = 0; k < 9; ++k) {
+            ivec2 pq = clamp(b + ivec2(k % 3 - 1, k / 3 - 1), ivec2(0), qs - 1);
+            if (cls && !cv2SameClass(cv2SamplePix(pq, gPerPix))) continue;
+            float yq = texelFetch(newDepthTex, pq, 0).y;
+            oW += 1.0;
+            if (yq > 0.0) { oN += 1.0; oD += yq; }
+        }
+        if (oW > 0.0) {
+            float thr = stillD ? (hd.y > 0.0 ? 0.3 : 0.7) : 0.5;
+            nd.y = (oN >= thr * oW) ? (oN > 0.0 ? oD / oN : hd.y) : -1.0;
+        }
+    }
+    if (stillD) {
         float wD = 0.1;
         if (hd.x > 0.0 && nd.x > 0.0) nd.x = mix(hd.x, nd.x, wD);
         else if (hd.x > 0.0 && outC.a < 0.999) nd.x = hd.x;

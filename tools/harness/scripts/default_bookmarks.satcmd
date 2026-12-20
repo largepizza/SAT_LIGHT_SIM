@@ -13,15 +13,17 @@
 window 1600x900
 time pause
 
-# 1. The 2037-07-13 total solar eclipse at greatest eclipse (the shadow axis, 21.75 S 138.31 E): the corona
-#    and the darkened sky, at a 15-degree field.
-time set 2037-07-10T00:00:00Z
+# 1. The 2041-04-30 total solar eclipse at greatest eclipse (11:52:31 UTC, the shadow axis, 10.02 S 12.03 E, off
+#    Angola): the corona and the darkened sky at a 15-degree field, the Great Comet 1.7 deg under the Sun, 9.5 h from
+#    its perihelion. (Until the 2026-12-10 re-date: the 2037-07-13 eclipse, "Great Australian Eclipse",
+#    id default_eclipse_solar_2037.)
+time set 2041-04-27T00:00:00Z
 eclipse solar
 camera look sun
 camera fov=15
 wait settle
 wait 30
-bookmark add Great Australian Eclipse id=default_eclipse_solar_2037 scale=0 paused=0
+bookmark add Great African Eclipse id=default_eclipse_solar_2041 scale=0 paused=0
 wait 5
 
 # 2. The 2037-01-31 total lunar eclipse (greatest ~13:59:48 UTC; totality ends ~14:32) from Anchorage, 60 m over
@@ -90,10 +92,12 @@ drift default
 #    place, paused so the ring is still there). Since the Clohessy-Wiltshire formations (350 m rings tilted 60 deg,
 #    2026-10-06) the camera sits 1.1 km from the ring's centroid along its normal, below it, looking up at the
 #    whole ring against the stars (`cluster` gives the centroid: 347.9, 33.2, 19.1 m from member 0 at this time; rings of 10 since 2026-12-02).
-time set 2037-03-20T00:00:00Z
+#    2026-12-10: the rings are 1.5 km (members 930 m apart) and the story is re-dated, so the same view is 4.7 km
+#    from the centroid, at 2041-01-15 (`cluster` there: centroid 1468.0, -266.8, -154.4 m from member 0).
+time set 2041-01-15T00:00:00Z
 observer lat=35 lon=-100 agl=2
 select const "SpaceX Starmind - sun-synchronous X-ring" n=0
-follow offset=563.5,572.2,-914.9 aimat=347.9,33.2,19.1
+follow offset=2389.4,2036.8,-4146.2 aimat=1468.0,-266.8,-154.4
 camera fov=48
 wait settle
 wait 20
@@ -103,14 +107,14 @@ follow off
 select none
 
 # 7. The Sun's Fury (2026-10-16, branch kessler): the scripted Carrington-class storm's first night, 3.5 h after the
-#    CME's arrival (2037-07-15 03:00 UTC; Kp ~11 from ~06:00) over Monument Valley: red aurora to the zenith at
+#    CME's arrival (2041-05-29 03:00 UTC; Kp ~11 from ~06:00) over Monument Valley: red aurora to the zenith at
 #    37 N while the satellites it kills start to tumble. 1x, so they go on dying while you watch. The cascade's
 #    first two days are simulated at launch (`kessler wait`), so the bookmark lands on a computed sky.
-time set 2037-07-15T06:30:00Z
+time set 2041-05-29T06:30:00Z
 observer lat=37.0 lon=-110.1 agl=2
 camera az=0 el=32 fov=80
 kessler wait days=0.5
-time set 2037-07-15T06:30:00Z
+time set 2041-05-29T06:30:00Z
 wait settle
 wait 30
 bookmark add The Sun's Fury id=default_suns_fury scale=0 paused=0
@@ -121,7 +125,7 @@ wait 5
 #    the Sun ~9 degrees down at the pad, the upper stage's exhaust lit high over the dark sea (the "jellyfish").
 #    (2026-10-20, the deployment era's pad expansion: from Starbase Louisiana E-1 at a -7.7 deg Sun; the search starts
 #    at 11:50 UTC — the first twilight launch after the default start time had the Sun -12.8 deg down, no sunlit bell.)
-time set 2036-11-22T11:50:00Z
+time set 2040-12-08T11:50:00Z
 wait 200
 drift default
 launch next twilight=1
@@ -139,7 +143,7 @@ wait 5
 #    the dispenser one by one (45 s apart) over the sunlit Earth. Paused: from a free camera the ship flies on at
 #    7.7 km/s; press play to watch the next ones leave. (Also on its own, with a check of #8:
 #    scripts/default_bookmark_starmind_deploy.satcmd.)
-time set 2036-11-22T02:06:22Z
+time set 2040-12-08T02:06:22Z
 wait 200
 drift default
 launch deploy filter=Starmind

@@ -36,17 +36,17 @@ Clay_String evStr(const char *s) { return Clay_String{false, (int32_t)strlen(s),
 constexpr double kDayS = 86400.0;
 constexpr double kMarsOrbitAu = 1.5237;           // "enters the inner planets": crosses Mars's orbit inbound
 constexpr double kPeriSurviveS = 6.0 * 3600.0;    // "survives perihelion": 6 h after it, out of the corona
-constexpr double kSolarSearchFrom = 1184068800.0; // 2037-07-10 00:00 UTC: the next solar eclipse is the 2037-07-13 total
+constexpr double kSolarSearchFrom = 1303905600.0; // 2041-04-27 00:00 UTC: the next solar eclipse is the 2041-04-30 total
 constexpr double kSameMomentS = 1.0;              // events this close are one moment: shown one after another
 
 enum EvRow
 {
     evLunar,
     evCometIn,
+    evSolar,
     evCometPeri,
     evCometEarth,
     evCometStorm,
-    evSolar,
     evFury,
     evFirstCollision,
     evTenPercent,
@@ -86,14 +86,14 @@ const EventWinDef kEventWinDefs[evRowCount] = {
      Txt::EvBtnLunar, sky::kLunarEclipse, kTrigMoment, kNeedNone, 0.0, &Pal::textWarn},
     {"comet_inner_planets", Txt::EvTitleCometInner, Txt::EvTextCometInner, Txt::EvTitleCometInner, Txt::EvTextCometInner,
      Txt::EvBtnCometInner, sky::kComet, kTrigMoment, kNeedNone, 0.0, &Pal::spComet},
+    {"african_eclipse", Txt::EvTitleSolar, Txt::EvTextSolar, Txt::EvTitleSolar, Txt::EvTextSolar, Txt::EvBtnSolar,
+     sky::kSolarEclipse, kTrigMoment, kNeedNone, 0.0, &Pal::textWarn},
     {"comet_perihelion", Txt::EvTitleCometPeri, Txt::EvTextCometPeri, Txt::EvTitleCometPeri, Txt::EvTextCometPeri,
      Txt::EvBtnCometPeri, sky::kComet, kTrigMoment, kNeedNone, 0.0, &Pal::spComet},
     {"comet_passes_earth", Txt::EvTitleCometEarth, Txt::EvTextCometEarth, Txt::EvTitleCometEarth, Txt::EvTextCometEarth,
      Txt::EvBtnCometEarth, sky::kComet, kTrigMoment, kNeedNone, 0.0, &Pal::spComet},
     {"comet_meteor_storm", Txt::EvTitleCometStorm, Txt::EvTextCometStorm, Txt::EvTitleCometStorm, Txt::EvTextCometStorm,
      Txt::EvBtnCometStorm, sky::kCometStorm, kTrigMoment, kNeedNone, 0.0, &Pal::spStorm},
-    {"australasian_eclipse", Txt::EvTitleSolar, Txt::EvTextSolar, Txt::EvTitleSolar, Txt::EvTextSolar, Txt::EvBtnSolar,
-     sky::kSolarEclipse, kTrigMoment, kNeedNone, 0.0, &Pal::textWarn},
     {"suns_fury", Txt::EvTitleFury, Txt::EvTextFury, Txt::EvTitleFury, Txt::EvTextFury, Txt::EvBtnFury, -1, kTrigMoment,
      kNeedFury, 0.0, &Pal::furyBorder},
     {"first_collision", Txt::EvTitleFirstCollision, Txt::EvTextFirstCollision, Txt::EvTitleFirstCollision,
@@ -130,7 +130,7 @@ bool SatelliteSim::eventWinLive() const
 }
 
 // The moments the worker finds (pure functions of time: the Moon and Sun of date, the comet's orbit): the lunar
-// eclipses over a range round the clock (re-run when the clock nears its ends), the 2037-07-13 solar eclipse, and the
+// eclipses over a range round the clock (re-run when the clock nears its ends), the 2041-04-30 solar eclipse, and the
 // Great Comet's crossing of Mars's orbit and its closest approach to the Earth.
 void SatelliteSim::eventWinMomentsTick(double now)
 {
@@ -497,7 +497,7 @@ void SatelliteSim::eventWinTakenTo(const char *id, double tNear)
 // Watch goes through it).
 void SatelliteSim::eventWinOnSkyWatch(const sky::Event &e)
 {
-    if (e.kind == sky::kComet && std::strncmp(e.label, "C/2036 X1", 9) != 0)
+    if (e.kind == sky::kComet && std::strncmp(e.label, "C/2041 C1", 9) != 0)
         return;
     const double now = (double)simDayJ2000 * kDayS + simSecInDay;
     std::vector<EvOcc> occ;

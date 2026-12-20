@@ -60,8 +60,7 @@ There is one command buffer and one frame in flight (`App::drawFrame`). The orde
 | 10 | flare-source render pass | `flareSourceImg` RGBA16F | ¼ | Sprite bloom seeds, the Sun's seed, mesh bloom + glint alpha |
 | 11 | `glare_find.comp` | glint list | ¼ | Only when meshes were drawn |
 | 12 | `flare_blur.comp` ×4 | `flareSourceImg` | ¼ | Narrow + wide Gaussian |
-| 13 | trails (optional) | `trailAccumImg` | full | |
-| 14 | `recordModelViewer` (optional) | viewer target | window | The satellite info window's 3D view |
+| 13 | `recordModelViewer` (optional) | viewer target | window | The satellite info window's 3D view |
 
 ### 2.2 `recordPrePass`, `recordDraw`, after the pass
 
@@ -71,7 +70,7 @@ There is one command buffer and one frame in flight (`App::drawFrame`). The orde
 - **Render scale < 1**: the sky renders into a smaller target, which is blitted up into the swapchain.
 - **Otherwise**: `sat_sky.frag` is the first draw of the main pass.
 - **Main pass draw order**: background (or depth restore) → satellite points → stars → planets → bloom
-  composite → glare sprites (satellites, then mesh glints) → trail composite → UI.
+  composite → glare sprites (satellites, then mesh glints) → photo mode's viewfinder (when shown) → UI.
 - **After the pass**: `recordScreenshotCopy` blits the centre of the presented image to 64×36 every frame
   while auto exposure is on (the meter), and does the screenshot copy when one is pending.
 
@@ -82,7 +81,7 @@ There is one command buffer and one frame in flight (`App::drawFrame`). The orde
 | Scene depth | mesh scene pass, env probes, sharp reflections, both scene-depth passes |
 | Orbit compute | `sat_orbit`, `beam_self_march` |
 | Cloud march | all of `recordCloudsV2` and `cloud_march.comp` |
-| Flare compute | `sat_flare`, city sprites, bloom source/blur, glare find, trails, model viewer |
+| Flare compute | `sat_flare`, city sprites, bloom source/blur, glare find, model viewer |
 | Sky background draw | the sky shader only |
 | Satellite + star draw | **also** the sky TAA resolve + blit (or the render-scale upscale), because that slot is written before them |
 | UI overlay | UI |
@@ -94,7 +93,7 @@ sky pass.
 
 | Size | Images |
 |---|---|
-| full | swapchain + depth, mesh scene targets, far cloud layer, sky TAA colour/depth/histories, trail accumulator |
+| full | swapchain + depth, mesh scene targets, far cloud layer, sky TAA colour/depth/histories |
 | ½ = ⌈W/2⌉ | `sceneDepthImg`, all clouds-v2 screen images, `cloudMarchTargetA/B` |
 | ¼ = ⌈W/4⌉ | `sceneDepthQImg`, `flareSourceImg`, `flareScratchImg` |
 | quarter grid of ½ | the sparse cloud march's output (top-left quarter of the ½ images) |

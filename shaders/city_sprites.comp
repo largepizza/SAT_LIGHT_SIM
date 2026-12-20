@@ -6,7 +6,7 @@
 // point pipeline as the satellites — their point-spread (point_style.glsl), their bloom (flare source)
 // — and twinkling. Runs right after sat_flare.comp and APPENDS finished records to its compact visible
 // list (satVisibleBuf), so sat_point.vert / flare_source.vert / glare.vert draw them with no new
-// pipeline. Each record is tagged (meshPx = -1: the trail pass skips it) and its slot's satellite index
+// pipeline. Each record is tagged (meshPx = -1: sat_point tests it against the scene depth itself) and its slot's satellite index
 // is 0xFFFFFFFF (picking and selection skip it).
 //
 // Levels of a lattice whose cell grows with distance (level k: 64 x 2^k m cells out to 8 x 2^k km, each
@@ -27,7 +27,7 @@ struct SatVisible {
     uint  color;          // packUnorm4x8
     float angularSize;    // sprite size (px)
     float rangeM;         // metres (the unified depth)
-    float meshPx;         // -1 = a city light (the trail pass skips it)
+    float meshPx;         // -1 = a city light (sat_point's manual depth test)
 };
 layout(set = 0, binding = 0) buffer SatVisibleBuf { SatVisible satellites[]; };
 layout(set = 0, binding = 1) buffer SatVisibleIdxBuf { uint visibleSatIdx[]; };
@@ -49,6 +49,20 @@ layout(set = 0, binding = 7, std430) readonly buffer TerrainFrame { vec4 terrain
 #include "terrain.glsl"
 #include "terrain_detail.glsl"
 
+#ifdef CITY_SENSOR
+// -DCITY_SENSOR -> city_sprites_sensor.comp.spv: photo mode's city lights (SatelliteSimPhotoCity.cpp; photo-mode.md
+// "City lights as points"). The same lattice, the same choice of which cells hold a light, the same hand-off footprint
+// (at the scene render's pixel), but each light is written as a record of the PHYSICAL light it stands for instead of
+// a finished sprite: no gain, twinkle, cap, night fade or point-spread cull (the CPU applies the night, the air, the
+// scene's occlusion, the lamp's colour and the instrument). Set 0 is the eye's own city sprite set (bindings 3-8 read).
+struct CitySensorRec {
+    vec4 dirRange; // xyz = the direction from the eye (local ENU), w = the range (m)
+    vec4 light;    // x = night-map luminance x the ground area it stands for (m^2), y = the air on its path as sea-level
+                   // metres, z = its lamp draw [0, 1), w = the lamp's height (m)
+};
+layout(set = 1, binding = 0, std430) buffer CitySensorOut { uint cityCount; uint cityPad0, cityPad1, cityPad2; CitySensorRec cityRecs[]; };
+#endif
+
 layout(push_constant) uniform PC {
     vec4  obsECEFDir;   // xyz = the observer's up (ECEF), w = unused (the ground comes from terrainFrame)
     float simTime;      // sim seconds (the twinkle)
@@ -63,15 +77,24 @@ layout(push_constant) uniform PC {
     float twinkleRate;  // "City light twinkle rate" (1 = 0.6-1.2 rad/s)
     float pixAng;       // the view's radians per pixel
     float startFootM;   // "City sprites from (m/px)": lights only where a pixel spans more ground than this
+    vec4  lampMix;      // x = the place's LED share - 0.55, y = its cool-white share (SatelliteSim::cityLampMix: the dome's)
 } pc;
 
-// Lamp colours (as sat_sky.frag's cityLampColor / cityGlitterColor).
-vec3 lampColor(float h, float ledP) {
+#include "city_lamps.glsl"
+// Lamp colours: sat_sky.frag's cityLampColor (city_lamps.glsl, the dome's lamp model; wS the warm share of the LEDs),
+// each over the largest band of the hand colour it replaced (1.28, 1.04, 1.14, 1.02), so a point keeps that colour's
+// luminance once main() takes a band above 1 into the light.
+vec3 lampColor(float h, float ledP, float cool) {
     if (h < 0.86) {
-        float t = h / 0.86;
-        if (t < 1.0 - ledP) return vec3(1.28, 0.90, 0.42);                  // sodium
-        float u = (t - (1.0 - ledP)) / max(ledP, 1e-3);
-        return u < 0.55 ? vec3(1.04, 0.99, 0.90) : (u < 0.85 ? vec3(0.90, 0.98, 1.14) : vec3(1.02, 1.0, 0.96));
+        // ledP is the style's LED share; the light's is kCityLedShare x it (city_lamps.glsl), at the mean luminance
+        // the style's share gave these lamps (each over its old largest band, as drawn).
+        float t  = h / 0.86;
+        float wS = 0.85 * (1.0 - cool);
+        float k  = cityLedHold(ledP, wS, kLampLum / vec4(1.28, 1.04, 1.14, 1.02));
+        float l  = ledP * kCityLedShare;
+        if (t < 1.0 - l) return kLampSodium * (k / 1.28);
+        float u  = (t - (1.0 - l)) / max(l, 1e-3);
+        return k * (u < wS ? kLampLedW * (1.0 / 1.04) : (u < 0.85 ? kLampLedC * (1.0 / 1.14) : kLampHalide * (1.0 / 1.02)));
     }
     float c = (h - 0.86) / 0.14;
     if (c < 0.25) return vec3(0.45, 1.75, 0.95);
@@ -173,19 +196,37 @@ void main() {
     float dz     = hEye - hL;
     float airM   = abs(dz) > 1.0 ? range * 8000.0 * abs(exp(-hL / 8000.0) - exp(-hEye / 8000.0)) / abs(dz)
                                  : range * exp(-hL / 8000.0);
+#ifdef CITY_SENSOR
+    // The light this point stands for: its cell's ground x the map's luminance, x its own weight at a mean of 1
+    // (exp(1.3 u) over u in [-1, 1] has the mean sinh(1.3) / 1.3), over the chance that a cell holds a light (the
+    // occupancy test above) so that the points carry the map's light per area, x the fades (the level cross-fade and
+    // the hand-off from the scene's ground glitter, which keeps 1 - this).
+    {
+        float occ   = 0.6 * dens01;
+        float wMean = exp(1.3 * (r2.x * 2.0 - 1.0)) * (1.3 / 1.6983824);
+        float carry = lum * pc.cellM * pc.cellM * wMean * fade / occ;
+        uint  slot  = atomicAdd(cityCount, 1u);
+        if (slot >= pc.capacity) return;
+        cityRecs[slot] = CitySensorRec(vec4(dir, range), vec4(carry, airM, fract(r2.y * 7.31 + r2.z * 3.17), hL));
+        return;
+    }
+#endif
     float cellA  = (pc.cellM / 64.0) * (pc.cellM / 64.0);
     float flare  = pc.weight * cellA * w * tw * fade * (1.0e6 / (range * range)) * exp(-airM / 40000.0)
                  * pc.gain * pc.nightF;
+    // The lamp: the ground's mix at the light's density (sat_sky.frag cityLightFar: LED share 0.25 suburbs .. 0.85 cores)
+    // plus the place's offset, the observer's cell's (the dome's mix, so the points' mean is the dome's colour, the
+    // user: "these all must be consistent"). They were warmer than the ground (0.15 .. 0.55, no regional mix). Lamp
+    // colours only: a sprite stands for many lights, and a coloured one read as a beacon.
+    float ledP = clamp(mix(0.25, 0.85, smoothstep(0.004, 0.12, lum)) + pc.lampMix.x, 0.05, 0.95);
+    vec3  c    = lampColor(0.86 * fract(r2.y * 7.31 + r2.z * 3.17), ledP, pc.lampMix.y);
+    // A band past 1 (the bluer LEDs) goes into the light, so the colour packs into unorm and keeps its luminance.
+    float cMax = max(c.r, max(c.g, c.b));
+    c     /= max(cMax, 1.0);
+    flare *= max(cMax, 1.0);
     flare = min(flare, 8.0);
     vec2  psf = pointPsf(satFlareToMag(flare));
     if (psf.x <= 0.0) return;
-
-    // Warmer than the ground's mix: at a distance sodium and warm LED carry (the cool LEDs of a dense
-    // core read as a blue-white field of points otherwise).
-    float ledP = clamp(mix(0.15, 0.55, smoothstep(0.004, 0.12, lum)), 0.05, 0.95);
-    // Lamp colours only: a sprite stands for many lights, and a coloured one read as a beacon.
-    vec3  c    = lampColor(0.86 * fract(r2.y * 7.31 + r2.z * 3.17), ledP);
-    c /= max(c.r, max(c.g, c.b));
 
     uint slot = atomicAdd(listCount, 1u);
     if (slot >= pc.capacity) return;

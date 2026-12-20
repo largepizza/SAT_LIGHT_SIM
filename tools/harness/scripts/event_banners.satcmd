@@ -7,32 +7,32 @@
 window 1600x900
 wait 5
 
-# -- the Great Comet: crossing Mars's orbit (far: a faint head among the planets), surviving perihelion (low over the
-#    sea at dusk, 2 days on), passing the Earth (huge across the night sky) --
-time set 2037-01-20T00:00:00Z
+# -- the Great Comet: crossing Mars's orbit (far: a faint head among the planets), surviving perihelion (low in the
+#    dawn, 2 days on; the clouds off: a bank stood on that horizon), passing the Earth (huge across the night sky) --
+time set 2041-03-20T00:00:00Z
 time pause
 comets watch great days=-52
 camera fov=10
 wait settle
 capture comet_inner_planets
+set clouds_v2.coverage 0
 comets watch great days=2 sun_max=-3
 wait settle
 capture comet_perihelion
-set clouds_v2.coverage 0
-comets watch great days=27.2
+comets watch great days=27.95
 wait 60
 capture comet_passes_earth
 set clouds_v2.coverage 0.75
 
-# -- the comet's meteor storm: the Sky events row "Comet meteor storm" (upcoming row 1 on 2037-03-16) --
-time set 2037-03-16T00:00:00Z
-skyevents events
-skyevents watch 1
+# -- the comet's meteor storm at its peak (2041-05-29 02:30 UTC: the shower's own Watch, a dark site with the radiant up) --
+time set 2041-05-28T00:00:00Z
+meteors go shower=comet_2041
+time pause
 wait settle
 capture comet_meteor_storm
 
-# -- the total lunar eclipse 2037-01-31 (the Moon in the umbra, zoomed) --
-time set 2037-01-25T00:00:00Z
+# -- the total lunar eclipse 2040-11-18 (the Moon in the umbra, zoomed) --
+time set 2040-11-15T00:00:00Z
 skyevents events
 skyevents watch lunar
 camera look moon
@@ -40,15 +40,18 @@ camera fov=3
 wait settle
 capture lunar_eclipse
 
-# -- the Australasian eclipse 2037-07-13 (the corona, zoomed; the clouds off: it rains there that day) --
-time set 2037-07-10T00:00:00Z
+# -- the African eclipse 2041-04-30 (the corona and the Great Comet 1.7 deg under the Sun: aimed between them at a
+#    field that keeps both in the banner's crop; the clouds off) --
+time set 2041-04-27T00:00:00Z
 set clouds_v2.coverage 0
 skyevents events
 skyevents watch solar
+time pause
 camera look sun
-camera fov=4
+camera el=61.95
+camera fov=8
 wait 60
-capture australasian_eclipse
+capture african_eclipse
 set clouds_v2.coverage 0.75
 
 # -- the Sun's Fury: the storm night (aurora over Monument Valley) --
@@ -56,15 +59,15 @@ missions go fury_night
 wait settle
 capture suns_fury
 
-# -- Betelgeuse explodes (2037-12-25, at its peak) and fades (2040-01-12): Orion's shoulder --
-time set 2037-12-24T00:00:00Z
+# -- Betelgeuse explodes (2041-12-25, at its peak) and fades (2044-01-12): Orion's shoulder --
+time set 2041-12-24T00:00:00Z
 skyevents events
 skyevents watch supernova
 camera look Betelgeuse
 camera fov=20
 wait settle
 capture betelgeuse_explodes
-time set 2040-01-10T00:00:00Z
+time set 2044-01-10T00:00:00Z
 skyevents events
 skyevents watch supernova
 observer agl=420000
@@ -73,14 +76,15 @@ camera fov=30
 wait settle
 capture betelgeuse_fades
 
-# -- the cascade (the prebake): the first collision (the Kessler tracker's Watch of the newest breakup, 2037-07-15
-#    03:37), 10% destroyed (a dead satellite over the Earth, 09-14), 50% (the night limb from 450 km, 11-05) --
+# -- the cascade (the prebake): the first collision (the Kessler tracker's Watch of the newest breakup, 40 min after
+#    the CME), 10% destroyed (a dead satellite over the Earth, day 43), 50% (the night limb from 450 km, day 81) --
+# (Prebake 860a1d0f8478145e, 2026-12-11: first collision 2041-05-29 03:21:32, 10% 07-10 21:28:49, 50% 08-17 02:03:46.)
 # (`kessler wait` after each set: the mirror of the cascade at the new time is published over a few frames)
 time pause
-# (from 2040 straight to 03:40 the mirror showed 3 fragments and the tracker none: a stop before the CME first)
-time set 2037-07-01T06:00:00Z
+# (from 2044 straight to 03:40 the mirror showed 3 fragments and the tracker none: a stop before the CME first)
+time set 2041-05-15T06:00:00Z
 wait 10 maxs=0
-time set 2037-07-15T03:40:00Z
+time set 2041-05-29T03:40:00Z
 kessler wait days=1
 wait 30 maxs=0
 missions tab kessler
@@ -91,16 +95,17 @@ missions watch 0
 ui close all
 wait settle
 capture first_collision
-time set 2037-09-14T04:00:00Z
-kessler wait days=61
+# (04:48: the dead satellite `kessler select dead` picks is over the day side there; at 04:00 it is in the shadow)
+time set 2041-07-11T04:48:00Z
+kessler wait days=43
 wait 10 maxs=0
 kessler select dead
 follow offset=-30,0,10
 wait settle
 capture destroyed_10
 follow off
-time set 2037-11-05T06:00:00Z
-kessler wait days=115
+time set 2041-08-18T06:00:00Z
+kessler wait days=82
 wait 10 maxs=0
 observer lat=35 lon=-110 agl=450000
 camera az=0 el=-12 fov=70
@@ -108,7 +113,7 @@ wait settle
 capture destroyed_50
 
 # -- the explode warning: a satellite close up --
-time set 2037-07-01T06:00:00Z
+time set 2041-05-15T06:00:00Z
 select const "Starlink Gen1"
 follow offset=-30,0,10
 wait settle

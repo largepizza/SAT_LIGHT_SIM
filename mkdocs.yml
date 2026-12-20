@@ -80,6 +80,7 @@ nav:
       - Getting started: using/getting-started.md
       - Controls: using/controls.md
       - Features tour: using/features.md
+      - Photo mode: using/photo-mode.md
       - Missions and launches: using/missions.md
       - Sky events: using/sky-events.md
       - Weather window: using/weather.md
@@ -98,6 +99,7 @@ nav:
       - Attitude: simulation/attitude.md
       - Satellite photometry: simulation/photometry.md
       - Seeing a satellite from the ground: simulation/visibility.md
+      - Photo mode (the sensor model): simulation/photo-mode.md
       - Reflectors and beams: simulation/reflectors.md
       - Sun, Moon and planets: simulation/sun-moon-planets.md
       - Comets: simulation/comets.md
@@ -136,6 +138,10 @@ nav:
       - Points, bloom and glare: rendering/points-bloom-glare.md
       - Satellite meshes: rendering/satellite-meshes.md
       - Launch visuals: rendering/launch-visuals.md
+      - Photo mode (the GPU side): rendering/photo-mode.md
+      - Telescope PSF: rendering/telescope-psf.md
+      - Deep star catalogue: rendering/deep-star-catalogue.md
+      - Nebula emission layers: rendering/nebula-layers.md
       - Weak-hardware tiers: rendering/hardware-tiers.md
   - Sound:
       - sound/index.md

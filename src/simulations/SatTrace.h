@@ -60,6 +60,17 @@ struct SatTraceRow
 SatTraceRow evalSatTraceRow(const SatTraceSetup &setup, const std::vector<AttitudeGroup> &groups,
                             const std::vector<GpuSatLobe> &lobes, const SatOcclusion *occ, double tJ2000);
 
+// Ground-site mirrors (setup.groundSite) only: rows a regular grid steps over. A mirror turning between
+// targets (or to / from its stow) sweeps its reflected Sun across the ground at up to ~3x the slew rate
+// (2 x the mirror's turn, whose smoothstep peaks at 1.5 x its mean): an observer it crosses sees a flare of a
+// fraction of a second that 400 rows over a pass (one per ~1.5 s) miss. Every lock window's turn within
+// [t0, t1] is scanned (the mirror's off-specular angle to the observer, 0.25 deg of ray per step), each close
+// approach refined (golden section) and, within 4 deg, a cluster of rows evaluated around it. Returns the
+// rows appended (unsorted: the caller sorts by time). Cheap: no target search per step.
+int refineSatTraceTurns(const SatTraceSetup &setup, const std::vector<AttitudeGroup> &groups,
+                        const std::vector<GpuSatLobe> &lobes, const SatOcclusion *occ, double t0, double t1,
+                        std::vector<SatTraceRow> &rows);
+
 // The pass around t0: if the satellite is above the horizon at t0, from its rise to its set;
 // otherwise the next pass within two orbital periods; failing both, t0 ± 10 minutes. Edges are
 // refined to 0.1 s. Returns false for the fallback (no pass found).

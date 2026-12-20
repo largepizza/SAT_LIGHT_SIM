@@ -1,0 +1,140 @@
+{
+  "schema": "sat-light-sim-instruments/1",
+  "_doc": [
+    "Instrument table for photo mode (docs/subsystems/photo-mode.md). One loader: src/photo/Instrument.cpp.",
+    "optics: aperture_mm, obstruction (fraction of the DIAMETER), focal_mm, throughput (0-1, all surfaces and filters",
+    "  except the sensor's QE), spider_vanes, blur_fwhm_um (the lens's own blur at the focal plane, 0 for a",
+    "  diffraction-limited telescope), effective_aperture_mm (optional: the collecting area as an unobstructed",
+    "  diameter; replaces aperture x (1 - obstruction^2) for the flux, never for the diffraction).",
+    "  The pupil, for the PSF (src/photo/PupilPsf.h; all optional): spider_vanes radial vanes of vane_width_mm",
+    "  (default aperture / 100), the first at vane_rotation_deg (a vane at angle a throws spikes at a + 90 and",
+    "  a + 270; angles are degrees from image +x towards image +y, which is DOWN); struts [{normal_deg, offset_mm,",
+    "  width_mm}] = straight supports that need not pass through the centre; mask {kind none | bahtinov | hex,",
+    "  rotation_deg, period_mm, angle_deg, hex_flat_mm, hex_gap_mm, hex_rings, hex_omit_centre}; aberrations",
+    "  {defocus, astig_oblique, astig_vertical, coma_x, coma_y, trefoil_x, trefoil_y, spherical: waves RMS at",
+    "  reference_nm}; iris_blades (a camera lens's polygonal stop, inscribed in the aperture circle: its edges throw",
+    "  the sunstar) and iris_rotation_deg. f_number_max (a camera lens only): the smallest stop it closes to; the",
+    "  aperture_mm is wide open, the default; photo mode stops it down to focal / N (0 or absent: fixed, a telescope).",
+    "sensor: width_px, height_px (a mosaic gives the bounding box of its field), pixel_um, bands (1 = mono + filter,",
+    "  3 = one-shot colour in the order R, G, B; qe is the electrons per photon reaching the sensor in that band,",
+    "  the colour filter array included), read_noise_e, dark_e_per_s, full_well_e, gain_e_per_adu, bit_depth,",
+    "  bayer (true = a colour filter array), filter (a label); optional hot_pixel_fraction (0.0002) and",
+    "  hot_pixel_e_per_s (20): the hot pixels the camera's switch turns on.",
+    "mount: type fixed | altaz | equatorial, sub_exposure_s (the default exposure).",
+    "verified: what was checked against the maker's or project's pages on 2026-12-11; anything else is a",
+    "  representative value."
+  ],
+  "instruments": [
+    {
+      "id": "landscape",
+      "name": "Landscape 14 mm f/1.8, full frame",
+      "optics": { "aperture_mm": 7.78, "obstruction": 0.0, "focal_mm": 14.0, "throughput": 0.85, "spider_vanes": 0, "blur_fwhm_um": 8.0, "iris_blades": 9, "iris_rotation_deg": 10.0, "f_number_max": 16.0 },
+      "sensor": {
+        "width_px": 6000, "height_px": 4000, "pixel_um": 6.0,
+        "bands": [ { "name": "R", "qe": 0.40 }, { "name": "G", "qe": 0.55 }, { "name": "B", "qe": 0.45 } ],
+        "read_noise_e": 3.0, "dark_e_per_s": 0.1, "full_well_e": 95000, "gain_e_per_adu": 5.8, "bit_depth": 14, "base_iso": 100,
+        "bayer": true, "filter": "RGGB"
+      },
+      "mount": { "type": "fixed", "sub_exposure_s": 20.0 },
+      "verified": "geometry only (36 x 24 mm at 6.0 um; 88.4 arcsec/px; 104 x 81 deg). Sensor numbers are representative of a 24 MP full-frame body. The 9 straight blades are representative (an odd count gives 18 spikes); a real f/1.8 lens wide open has a nearly round stop."
+    },
+    {
+      "id": "widefield",
+      "name": "Wide field 135 mm f/2, IMX571 colour",
+      "optics": { "aperture_mm": 67.5, "obstruction": 0.0, "focal_mm": 135.0, "throughput": 0.85, "spider_vanes": 0, "blur_fwhm_um": 6.0, "iris_blades": 8, "iris_rotation_deg": 0.0, "f_number_max": 22.0 },
+      "sensor": {
+        "width_px": 6248, "height_px": 4176, "pixel_um": 3.76,
+        "bands": [ { "name": "R", "qe": 0.55 }, { "name": "G", "qe": 0.80 }, { "name": "B", "qe": 0.65 } ],
+        "read_noise_e": 1.5, "dark_e_per_s": 0.0022, "full_well_e": 50000, "gain_e_per_adu": 0.76, "bit_depth": 16,
+        "bayer": true, "filter": "RGGB"
+      },
+      "mount": { "type": "equatorial", "sub_exposure_s": 60.0 },
+      "verified": "IMX571 (ZWO ASI2600 Pro page): 6248 x 4176, 3.76 um, 16 bit, read noise 1.0-3.3 e-, peak QE 80% colour / 91% mono, dark 0.0022 e-/s/px at 0 C. Full well: 50 ke- is the original ASI2600 Pro; the 2025 revision lists 73 ke-. Per-channel QE is an estimate under the 80% peak."
+    },
+    {
+      "id": "smartscope",
+      "name": "Smart telescope 50 mm f/5, IMX462 colour",
+      "optics": { "aperture_mm": 50.0, "obstruction": 0.0, "focal_mm": 250.0, "throughput": 0.85, "spider_vanes": 0, "blur_fwhm_um": 4.0 },
+      "sensor": {
+        "width_px": 1920, "height_px": 1080, "pixel_um": 2.9,
+        "bands": [ { "name": "R", "qe": 0.60 }, { "name": "G", "qe": 0.80 }, { "name": "B", "qe": 0.60 } ],
+        "read_noise_e": 1.0, "dark_e_per_s": 0.05, "full_well_e": 12000, "gain_e_per_adu": 2.9, "bit_depth": 12,
+        "bayer": true, "filter": "RGGB"
+      },
+      "mount": { "type": "altaz", "sub_exposure_s": 10.0 },
+      "verified": "Seestar S50 (ZWO page): 50 mm, 250 mm, f/5, IMX462, 1920 x 1080. IMX462 2.9 um, 12 bit, about 12 ke-, read noise 0.5-2.6 e- come from the ASI462MC manual and retailers, not a maker page; QE is an estimate."
+    },
+    {
+      "id": "sct8",
+      "name": "Amateur 8-inch SCT f/10, IMX571 mono + V",
+      "optics": { "aperture_mm": 203.2, "obstruction": 0.31, "focal_mm": 2032.0, "throughput": 0.8, "spider_vanes": 0, "blur_fwhm_um": 0.0 },
+      "sensor": {
+        "width_px": 6248, "height_px": 4176, "pixel_um": 3.76,
+        "bands": [ { "name": "V", "qe": 0.8 } ],
+        "read_noise_e": 1.5, "dark_e_per_s": 0.0022, "full_well_e": 50000, "gain_e_per_adu": 0.76, "bit_depth": 16,
+        "bayer": false, "filter": "V"
+      },
+      "mount": { "type": "equatorial", "sub_exposure_s": 30.0 },
+      "verified": "Celestron C8: 203.2 mm, 2032 mm, 64 mm secondary = 31% of the diameter (one SKU lists 34%). IMX571 as above (mono peak QE 91%; 0.8 is the sensor times a V filter). This preset is the plan's worked check: 0.382 arcsec/px, 0.0293 m^2, a V = 10 star 1.65e4 e-/s."
+    },
+    {
+      "id": "newt8",
+      "name": "Amateur 8-inch Newtonian f/5, IMX571 mono + V",
+      "optics": { "aperture_mm": 203.2, "obstruction": 0.30, "focal_mm": 1000.0, "throughput": 0.8, "spider_vanes": 4, "vane_width_mm": 2.0, "vane_rotation_deg": 0.0, "blur_fwhm_um": 0.0 },
+      "sensor": {
+        "width_px": 6248, "height_px": 4176, "pixel_um": 3.76,
+        "bands": [ { "name": "V", "qe": 0.8 } ],
+        "read_noise_e": 1.5, "dark_e_per_s": 0.0022, "full_well_e": 50000, "gain_e_per_adu": 0.76, "bit_depth": 16,
+        "bayer": false, "filter": "V"
+      },
+      "mount": { "type": "equatorial", "sub_exposure_s": 30.0 },
+      "verified": "generic 200 mm f/5 Newtonian: no single instrument. A 4-vane spider of 2 mm vanes at 0 / 90 / 180 / 270 deg (spikes along image x and y) and a 61 mm secondary are representative. IMX571 as sct8. 0.776 arcsec/px."
+    },
+    {
+      "id": "research1m",
+      "name": "Research 1 m f/8 RC, 4k CCD + V",
+      "optics": { "aperture_mm": 1000.0, "obstruction": 0.40, "focal_mm": 8000.0, "throughput": 0.7, "spider_vanes": 4, "vane_width_mm": 12.0, "vane_rotation_deg": 45.0, "blur_fwhm_um": 0.0 },
+      "sensor": {
+        "width_px": 4096, "height_px": 4096, "pixel_um": 15.0,
+        "bands": [ { "name": "V", "qe": 0.85 } ],
+        "read_noise_e": 4.0, "dark_e_per_s": 0.001, "full_well_e": 350000, "gain_e_per_adu": 2.0, "bit_depth": 16,
+        "bayer": false, "filter": "V"
+      },
+      "mount": { "type": "equatorial", "sub_exposure_s": 60.0 },
+      "verified": "generic: no single instrument. 0.387 arcsec/px, 26.4 arcmin."
+    },
+    {
+      "id": "decam",
+      "name": "DECam on the Blanco 4 m, r",
+      "optics": { "aperture_mm": 4000.0, "obstruction": 0.33, "focal_mm": 11770.0, "throughput": 0.6, "spider_vanes": 4, "vane_width_mm": 40.0, "vane_rotation_deg": 45.0, "blur_fwhm_um": 0.0 },
+      "sensor": {
+        "width_px": 30114, "height_px": 30114, "pixel_um": 15.0,
+        "bands": [ { "name": "r", "qe": 0.85 } ],
+        "read_noise_e": 7.0, "dark_e_per_s": 0.007, "full_well_e": 170000, "gain_e_per_adu": 4.0, "bit_depth": 16,
+        "bayer": false, "filter": "r"
+      },
+      "mount": { "type": "equatorial", "sub_exposure_s": 90.0 },
+      "verified": "Flaugher et al. 2015: 0.263 arcsec/px, 15 um, 62 science CCDs of 2048 x 4096, 2.2 deg field, read noise under 7 e-, full well over 170 ke-, dark under 25 e-/h/px, effective focal ratio f/3.0 (f/2.7 is the bare prime focus; the plan said f/2.7). focal_mm is 15 um / 0.263 arcsec. NOT verified: the clear aperture and obstruction (so the collecting area), the gain (4 e-/ADU from a CTIO page summary). The sensor box is the field's bounding square: the real focal plane is a hexagon of CCDs."
+    },
+    {
+      "id": "rubin",
+      "name": "Rubin Observatory LSSTCam, r",
+      "optics": {
+        "aperture_mm": 8360.0, "obstruction": 0.612, "focal_mm": 10310.0, "throughput": 0.6, "spider_vanes": 0, "blur_fwhm_um": 0.0,
+        "effective_aperture_mm": 6490.0,
+        "struts": [
+          { "normal_deg": 45.0, "offset_mm": 400.0, "width_mm": 50.0 }, { "normal_deg": 45.0, "offset_mm": -400.0, "width_mm": 50.0 },
+          { "normal_deg": 135.0, "offset_mm": 400.0, "width_mm": 50.0 }, { "normal_deg": 135.0, "offset_mm": -400.0, "width_mm": 50.0 }
+        ]
+      },
+      "sensor": {
+        "width_px": 63000, "height_px": 63000, "pixel_um": 10.0,
+        "bands": [ { "name": "r", "qe": 0.90 } ],
+        "read_noise_e": 8.0, "dark_e_per_s": 0.2, "full_well_e": 100000, "gain_e_per_adu": 1.6, "bit_depth": 18,
+        "bayer": false, "filter": "r"
+      },
+      "mount": { "type": "altaz", "sub_exposure_s": 30.0 },
+      "verified": "Rubin key numbers page (2026-11-30): 8.4 m primary, effective aperture 6.49 m area-weighted over the field (the older page and the plan: 6.423 m), f/1.233, 10 um, 0.2 arcsec/px, 3.2 Gpx in 189 4k x 4k CCDs, 3.5 deg, 30 s visits. focal_mm is 10 um / 0.2 arcsec. Read noise under 8 e- is the requirement quoted by a lab paper. NOT verified: full well, dark current, gain, throughput. The sensor box is the field's bounding square. Pupil: obstruction 0.612 and the spider as four struts in two parallel pairs (normals 45 / 135 deg, offsets +-400 mm) are batoid / imSim's LSST model; the 50 mm strut width is INFERRED, not a published number. The four struts give four spikes in an X."
+    }
+  ]
+}

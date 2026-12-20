@@ -41,20 +41,38 @@ vec3 bvAirTint(float sinEl, float h, float rGain)
     vec3  t  = exp(-vec3(0.04637, 0.10792, 0.26460) * ex);
     return t / max(dot(t, vec3(0.2126, 0.7152, 0.0722)), 1e-4);
 }
-// Non-linear night-to-day beam brightness compression (2026-12-06 audit + Option A linear-shadow pass):
-// lifts a single 55 m mirror (~6e-5 Suns, ~30x full Moon) clearly above moonGain (0.013 -> ~0.037) while softly
-// compressing 100-500+ converged mirrors (~0.50-0.63 Suns) so night auto-exposure resolves cloud tops cleanly.
+// The eye's display mapping of a site's beam light (2026-12-16, issue_20261215_194909; replaces the 2026-12-06 knee
+// E + 0.65 E / (E + 0.0010), which put 5 mirrors above noon after the night exposure and flattened past ~17).
+// A power law through the eye's own Moon: a beam of the full Moon's irradiance (2.5e-6 Suns) is drawn at the eye's
+// moonlight (0.013 display Suns, the default "Moonlight" gain) and each 10x of physical light is 10^0.25 = 1.78x on
+// the display, + the physical term so the mapping never falls under the light itself:
+//   D(E) = E + 0.013 (E / 2.5e-6)^0.25 = E + 0.3269 E^0.25      (display Suns at "Beam light on cloud" = 280)
+//   one 55 m mirror overhead (5.7e-5 Suns, ~23 Moons)   0.028   2.2 x the Moon's light
+//   5 mirrors (2.7e-4)                                  0.042   3.2 x
+//   16 mirrors (7.4e-4)                                 0.055   4.2 x
+//   84 mirrors (1.7e-3, ~200 lux)                       0.068   5.2 x; after the night exposure (x 20) 0.76 x noon (1.8)
+// Monotonic in the site's light at every count. ONLY the eye's frames carry it: the sensor's physical render bakes the
+// volume without it (cloud_v2_beamvol.comp, cloud.sensorSkyTint[0].w > 1.5) and Live View divides it out again
+// (sat_sky.frag: cv2BvHdr[s * 4 + 1].w for the ground, GroundBeam.dispK for the cloud targets).
 // IMPORTANT: apply `bvSiteScale(E_site)` to the site's UNSHADOWED irradiance (`bvSites[s].az.w`), never to
 // post-shadow / post-disk cell irradiance, so cloud shadows `exp(-od)` and `bvDisk` edges stay strictly linear.
+// Below 1 full Moon (kBvEyeKnee = 2.5e-6 Suns) the mapping rolls off linearly to 0 instead of clamping at 1e-7
+// (which gave dying/faint beams a 58,000x boost so fading ghosts glowed at half-moonlight, issue_20261216_181409):
+//   D(E) = E + 0.3269 * E * (E + 2.5e-6)^-0.75
+// At 1..84 mirrors this stays within 0.1-3.2% of the pure power law and keeps strict monotonicity; at 0 it reaches 0
+// with a finite scale (capped at the full-Moon boost 5200x).
+// == SatelliteSim.h bvSiteScaleCpu (the ground spots of sites beyond the boxes, the rain's beam light): keep in step.
+const float kBvEyeKnee = 2.5e-6;
 float bvDisplayE(float E, float gain)
 {
-    return (gain * (1.0 / 280.0)) * (E + 0.65 * E / (E + 0.0010));
+    float Ep = max(E, 0.0);
+    return (gain * (1.0 / 280.0)) * (Ep + 0.3269 * Ep * pow(Ep + kBvEyeKnee, -0.75));
 }
 // Ratio bvDisplayE(E_site, 280) / (E_site * 280): multiplies physical irradiance (Suns) in the beam volume
 // and upper shafts so every consumer multiplies linearly by `cv2.beam.z`.
 float bvSiteScale(float Esite)
 {
-    return (1.0 + 0.65 / (max(Esite, 1e-7) + 0.0010)) * (1.0 / 280.0);
+    return (1.0 + 0.3269 * pow(max(Esite, 0.0) + kBvEyeKnee, -0.75)) * (1.0 / 280.0);
 }
 float bvDisplayScale(float E) { return bvSiteScale(E); }
 #endif

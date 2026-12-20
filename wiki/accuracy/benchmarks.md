@@ -79,8 +79,17 @@ than one seen in bright twilight.
 
 When the paper lists its measurements, they are stored as arrays whose meaning is given once in `columns`:
 `sat`, `day_2020`, `ops_days`, `phase_deg`, `m1000`, `source` (the observer) and `not_seen` (a censored row).
-The loader recognises those names. Only one shipped file has observations: Mallama (2021), 430 rows from its
-appendix. The other papers publish summary statistics only, and their files say so in `transcription.check`.
+The loader recognises those names and ignores any other column. Two shipped files have observations:
+Mallama (2021), 430 rows from its appendix, and Mallama et al. (2026) on Starlink V3, 118 rows. The other
+papers publish summary statistics only, and their files say so in `transcription.check`.
+
+**Rows with geometry.** The V3 paper prints, for every magnitude, the time and where the satellite and the
+Sun stood. Its file keeps those as extra columns: `utc`, `sat_el_deg`, `sat_az_deg`, `mag` (apparent),
+`height_km`, `sol_el_deg`, `sol_az_deg`, and three derived ones, `range_km`, `phase_deg` and `m1000`
+(\( m_{1000} = \text{mag} - 5\log_{10}(\text{range} / 1000\ \text{km}) \)). The loader reads `sat`, `source`,
+`phase_deg` and `m1000` from them like any other file. The rest fix each observation's geometry, so the
+model can be evaluated at each one instead of over a simulated campaign; see
+[Per-observation replay](#per-observation-replay).
 
 ### Kinds
 
@@ -102,7 +111,10 @@ the file being dropped. It is not a way to silence a regression: every ungated f
 
 `"ungated_metrics": ["phase_curve_rms"]` (with an `ungated_note`) is the narrower form: a miss of a listed metric
 prints `known` and does not fail, while the file's other metrics stay gated. VisorSat uses it for its phase-curve
-RMS (see [Results](results.md#starlink-visorsat-mallama-2021)).
+RMS (see [Results](results.md#starlink-visorsat-mallama-2021)). The Starlink V3 file lists `mean_m1000` and
+`phase_curve_rms`: its calibration measure is the per-observation replay, and a simulated campaign over the
+whole shell does not sample the particular passes the observers followed (see
+[Results](results.md#starlink-v3-mitigated-mallama-et-al-2026)). Its median stays gated.
 
 ## The transcription-trust rule
 
@@ -127,6 +139,10 @@ Fits are compared as curves rather than coefficient by coefficient because the c
 fit are strongly correlated: two fits can differ noticeably in each coefficient and still describe the same
 curve.
 
+A printed statistic that the rows can reproduce only more loosely is stored under another key, with the reason
+in its locator, so that the check does not compare it. The V3 file keeps the paper's standard deviation as
+`sd_m1000_printed` (0.52 printed; the 1000-km magnitudes derived from the rows give 0.527).
+
 For a differential file the check is that the published difference equals the referenced files' published
 means subtracted (within 0.006 mag). A summary-only file has nothing to recompute; the tool prints its values
 with their locators and passes, and its `transcription.check` says it is summary only.
@@ -140,9 +156,10 @@ This check runs in the accuracy gate for every file, so a hand edit that breaks 
 
 ## The datasets
 
-All campaigns are by A. Mallama and co-observers, using visual observers with binoculars and the
-Mini-MegaTORTORA (MMT9) robotic camera in the Caucasus. Magnitudes are above the atmosphere (differential
-photometry against nearby catalogue stars, or extinction-corrected), in V or close to it.
+All campaigns are by A. Mallama and co-observers, most of them using visual observers with binoculars and the
+Mini-MegaTORTORA (MMT9) robotic camera in the Caucasus; the Starlink V3 campaign is a video camera and one
+visual observer. Magnitudes are above the atmosphere (differential photometry against nearby catalogue stars,
+or extinction-corrected), in V or close to it.
 
 | File | Citation | Satellite | Model | n | Published mean \( m_{1000} \) | Data | What it tests |
 |---|---|---|---|---|---|---|---|
@@ -154,6 +171,7 @@ photometry against nearby catalogue stars, or extinction-corrected), in V or clo
 | `mallama2025_dtc` | Mallama, Cole, Respler & Harrington 2025, arXiv:2502.03651 | Starlink Direct-to-Cell, mitigated | `starlink_v2_mini_dtc` | 484 (derived) | 6.47 ± 0.06 | summary | held out; corroborates the V2 Mini materials at 360 km |
 | `mallama2025_starlink_v15` | Mallama et al. 2025, arXiv:2507.00107, Table 1 | Starlink V1.5 | `starlink_v1_5` | 268 | 6.34 ± 0.05 | summary | the gen-1 mirror film and translucent backsheet |
 | `mallama2026_amazon_leo` | Mallama, Cole, Respler & Harrington 2026, arXiv:2601.07708 | Amazon Leo, operational | `amazon_leo` | 758 | 6.81 ± 0.02 | summary | held out; a layout read from the authors' interpretation of imagery |
+| `mallama2026_starlink_v3` | Mallama, Cole, McNaught & Harrington 2026, arXiv:2612.15623 | Starlink V3, mitigated, at 345 km | `starlink_v3` | 118 | 6.42 ± 0.05 | 118 rows with geometry | the nadir face of a Starship-class bus, whose lobe is fitted to these rows; mean and phase-curve RMS **not gated** |
 | `mallama2025_guowang` | Mallama et al. 2025, arXiv:2507.00107, Table 1 | Guowang, orbit raising | `guowang` | 455 | 4.21 ± 0.04 | summary | **not gated**: unpublished hardware and attitude |
 | `mallama2023_bluewalker3` | Mallama, Cole, Tilley, Bassa & Harrington 2023, arXiv:2305.00831 | BlueWalker 3, regular (nominal attitude) | `bluewalker3` | 298 (derived) | 3.09 ± 0.04 | summary | a large flat phased array; the face albedo is fitted to the same visual data |
 
@@ -199,10 +217,59 @@ The window is measured from the paper's Appendix B visual rows (155 rows replaye
 **Mallama et al. 2026 (Amazon Leo).** Satellites holding 630 km in the operational attitude, from the paper's
 Table 3. Observations by a 50 cm telescope of orbit-raising satellites are excluded.
 
+**Mallama et al. 2026 (Starlink V3).** The first 26 V3 satellites, launched on Starship to 30.5° and observed at
+their operational height of 345 km in brightness-mitigation mode; the paper states that SpaceX confirmed both for
+every observation. The paper also gives the dimensions the model uses: a 6.4 × 2.7 m chassis and two 20.2 × 6.36 m
+arrays, 274 m² in all. Two observers on two nights: McNaught with a video camera at 32° S (99 rows, mornings,
+satellites 13 to 58° up) and Harrington visually at 36° N (19 rows, evenings, 8 to 22° up). McNaught's coordinates
+are fitted: a least-squares match of the appendix's printed Sun elevations and azimuths against the simulator's
+Sun, to 0.03° rms. Harrington's are those of the same observer in the V2 Mini paper. The rows reproduce the
+paper's \( n = 118 \), its apparent means (5.44 for all rows, 5.11 for the 69 above 30° of elevation), the
+1000-km mean 6.42 and the phase polynomial of its Figure 5 to 0.016 mag. Successive rows of one satellite lie
+along a 30.5° circular orbit, which checks times, directions and sites together.
+
 !!! note "Satellites with no dataset"
-    The ISS, Tiangong, the commercial stations, Starlink V3, the Starship depot, the Reflect Orbital mirror,
-    the SpaceX AI satellite, Hubble and debris have no benchmark. Their magnitudes are model predictions with
-    no measurement behind them; see [Model provenance](provenance.md) for what each is built from.
+    The ISS, Tiangong, the commercial stations, the Starship depot, the Reflect Orbital mirror, the SpaceX AI
+    satellite, Hubble and debris have no benchmark. Their magnitudes are model predictions with no measurement
+    behind them; see [Model provenance](provenance.md) for what each is built from.
+
+## Per-observation replay
+
+A file whose rows carry the observing geometry can be compared one observation at a time:
+
+```bash
+python tools/benchmarks/v3_replay.py --benchmark data/benchmarks/mallama2026_starlink_v3.json \
+    --model data/satellite_models/starlink_v3.json --tool build/Release/SatModelTool.exe --csv replay.csv
+```
+
+For each row the script places the observer at the file's site, puts the satellite on the printed line of sight
+at its printed height above the WGS84 ellipsoid, and gives it the velocity of a circular orbit of the shell's
+inclination through that point, northbound or southbound, whichever matches the motion to the nearest row of the
+same satellite. It then evaluates the model there with `SatModelTool --pass`. The printed magnitudes are
+differential against nearby stars, so they are compared with the model's magnitude above the atmosphere.
+
+A replay tests more than a campaign does. `--run-benchmark` draws satellites of the shell at every azimuth and
+heading inside the file's Sun and elevation window, which is right when all that is known is the window. When
+the observers followed particular passes (one toward the rising Sun and through culmination, another low in
+the south-west), the campaign's geometry is not theirs, and its mean differs for that reason alone: for V3 by
+0.33 mag. The replay has no such freedom. It is not part of the accuracy gate; the gate runs the file as a
+campaign, with the metrics a campaign cannot reproduce listed under `ungated_metrics`.
+
+## Magnitude traces as test files
+
+A magnitude trace exported from the app (format `sat-light-sim-trace/1`, described on
+[SatBench and the accuracy gate](satbench.md)) is a second kind of reference file: its header carries every
+input of the evaluation, so SatModelTool can re-run it without the app.
+
+- A ground-site mirror's trace lists each ground target as `# ground_target: x y z radius weight`. The fifth
+  number is the target's demand weight, which the target choice uses; a file without it is read with weight 1.
+- A trace of a ground-site mirror has more rows than the 400 evenly spaced ones: around every turn between
+  targets that brings the mirror's reflected Sun near the observer, 39 rows are added within 4° of the closest
+  approach, dense across the Sun's 0.53° image. A mirror turning from one site to another can sweep its Sun
+  image across an observer in half a second, at magnitude −14; evenly spaced rows 1.8 s apart step over it.
+- `SatModelTool --sweep-trace <csv> [--sweep-step 0.01] [--sweep-above -5]` checks that a trace missed nothing.
+  It re-evaluates the trace every `--sweep-step` seconds over its span, fails when the trace's peak is more than
+  0.3 mag fainter than the sweep's, and lists the intervals brighter than `--sweep-above`.
 
 ## Adding a dataset
 
@@ -220,5 +287,7 @@ The accuracy gate picks the new file up automatically: it globs the directory.
 ## Where in the code
 
 - `src/simulations/SatBenchmark.h/.cpp`: `Benchmark`, `loadBenchmark()`, `benchStats()`, `benchPolyFit()`.
-- `tools/sat_model_tool/main.cpp`: `checkBenchmark()`, the `--benchmark` command.
+- `tools/sat_model_tool/main.cpp`: `checkBenchmark()`, the `--benchmark` and `--sweep-trace` commands.
+- `tools/benchmarks/v3_replay.py`: the per-observation replay.
+- `src/simulations/SatTrace.cpp`: the trace file's writer and reader, `refineSatTraceTurns()`.
 - `data/benchmarks/*.json`: the datasets.

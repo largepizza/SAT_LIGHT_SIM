@@ -343,10 +343,14 @@ static glm::dvec2 auroraColumnsCpu(const AuroraGpu &g, const glm::dvec3 &dir, co
     const double mltB = 0.3 + 0.7 * smooth01(-0.2, 0.7, cosMlt);
     const double band = inner * outer * mltB * g.oval2.x * (1.0 + 1.5 * boost);
     const double stormHi = smooth01(5.0, 8.5, g.midnight.w);
-    // In a great storm the widened oval is mostly the diffuse red; the discrete green arcs keep to part of it (the
-    // march's auroraDiscreteShare): the green's share falls to 0.4 (the Fury night's sky is red-dominant).
-    const double green = band * (1.0 - 0.6 * stormHi);
-    double red = band * (0.15 + 0.35 * stormHi);
+    // Mirror of aurora_oval.glsl auroraDiscreteShare: discrete 557.7-nm green curtains stay bright across the
+    // poleward/core oval even in G5 storms, while the widened oval's equatorward zone shifts to soft-electron
+    // 630-nm red (plus the equatorward storm-time diffuse red skirt below). Previously a flat (1 - 0.6 * stormHi)
+    // suppressed green across the entire oval, turning blazing overhead green coronas red-dominant on the ground.
+    const double ovalF = (colat - pol) / std::max(eq - pol, 1.0);
+    const double eqStorm = stormHi * smooth01(0.25, 0.70, ovalF);
+    const double green = band * (1.0 - 0.85 * eqStorm);
+    double red = band * (0.10 + 0.14 * stormHi + 0.35 * eqStorm);
     const double k = stormHi * redGain;
     if (k > 0.0) {
         const double x = (colat - eq) / std::max(7.0 * stormHi, 0.5);

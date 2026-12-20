@@ -1,6 +1,6 @@
 # Visiting vehicles (2026-10-21, CLAUDE.md "Launches" > Visiting vehicles): fast-track rendezvous, cargo ships
 # (Progress, Tianzhou, Cargo Dragon), a cargo ship's destructive re-entry, a crew's return under parachutes.
-# (Every jump starts from the default date: a search past the Sun's Fury (2037-07-15) finds no launches.)
+# (Every jump starts from the default date: a search past the Sun's Fury (2041-05-29) finds no launches.)
 #   python tools/harness/run.py --script tools/harness/scripts/visiting_vehicles.satcmd
 set clouds_v2.coverage 0
 wait 20

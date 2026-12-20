@@ -2,7 +2,7 @@
 
 `lunar_bases.json` defines lunar south-pole bases carrying sun-tracking vertical solar arrays whose specular
 glints are visible from Earth on the drawn Moon and listed in the Sky events window. Every geometry, material and
-schedule figure in the shipped file is a scenario assumption for the late-2030s space-expansion setting.
+schedule figure in the shipped file is a scenario assumption for the story's space-expansion setting.
 
 The file sits next to the executable (`data/lunar_bases.json` in the source tree) and is read once at start-up.
 See [Sun, Moon and planets](../simulation/sun-moon-planets.md) for the lunar rotation frame and

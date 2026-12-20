@@ -77,6 +77,18 @@ also now owns the attitude types (`AttTarget`/`AttLaw`/`JointMode`/`AttitudeGrou
   **Array power** (`satArrayPowerFrac`, SatPhotometry): the first group tracking the Sun is the array; its tracked
   vector carried down the chain below it (clamp, flare tilt) dotted with the Sun, times the shadow factor. The Info
   window's ORBIT "Power" row shows it for model types ("% of Sun-facing"); `SatModelTool --pass` writes `array_power`.
+  **One-axis arrays and yaw (2026-12-10, issue_20261210_183750):** an array tracking about the cross-track hinge (+Y)
+  of a bus yawed along the velocity (`secondary` +X -> `velocity`) follows only the Sun's in-plane component: its best
+  is cos(beta). Orbit-average share over the sunlit arc (`SatModelTool --pass`, uniform planes, Mar 20 / Jun 21 /
+  Dec 21 2036): 59 / 70 / 70% in the 86-89 deg shells (a dawn-dusk plane 2-6%), 74-82% at 50-55 deg. Yaw steering
+  is `secondary` +X -> `sun` (TRIAD puts +X on the Sun's horizontal direction, so the hinge is square to the Sun):
+  100% at every beta, the nadir face unchanged. Its singular moment is orbit noon in a plane with beta near 0: the bus
+  turns 180 deg about nadir at a peak rate of (orbit rate) / tan(beta) — 0.03 deg/s at beta 64, 0.6 at 5, 6.3 at 0.5
+  deg (1160 km), a flip within seconds below ~0.1 deg; there is no rate cap (the law is closed-form in time). Flown by
+  Qianfan (since 2026-12-10), Starlink V1.5 and the Starmind models. Still yawed along the velocity, power as above:
+  Guowang, OneWeb, Iridium (published: no yaw steering, its flares depend on it), the stations and GEO buses;
+  Starlink V2 Mini / V3 read 49-54% (their 22 deg joint limit too; benchmark-fitted, not changed). Amazon Leo's panel turns
+  about the vertical (published): 76-84%, 71% at beta 0.
   All vectors in a tree use the ROOT's triad coordinates; on the GPU `typeFrames()` builds up to 4
   world frames parents-first into fixed registers (`pickFrame` selects — no dynamically indexed
   local array). `evalGroupPoses()` is the CPU mirror (hand-kept in step with `groupFrame()`).
@@ -301,6 +313,141 @@ also now owns the attitude types (`AttTarget`/`AttLaw`/`JointMode`/`AttitudeGrou
   Main roster at Rubin, mean Starmind count brighter than mag 6 above 10 deg in full darkness, as filed -> mitigated:
   equinox 4,201 -> 43, Jun 21 8,341 -> 236, Dec 21 3,449 -> 30 (twilight 29,275 -> 4,661; 49,881 -> 14,237; 15,438 ->
   2,811). Scripts: the session's scratch `make_bench2.py` / `analyze.py` / `power.py` (not kept); the method is above.
+- **The mitigated bus is pitched 4 deg (2026-12-10, issue_20261210_184407).** With a nadir-locked bus the film's
+  mirror direction reaches the ground only while the Sun is just above the satellite's limb, but the Beckmann lobe
+  (alpha 0.03) reaches observers low toward the Sun: the reporter's 30 deg-shell Starmind at 692 km, Sun 0.51 deg
+  above the solid limb, mirror direction 0.51 deg clear of the limb, observer 1.98 deg off it (half-vector 1.03 deg,
+  0.70 of the lobe peak): I_sun 1,662, mag -3.07 above the atmosphere, -1.99 apparent, -5.57 for its formation of 10
+  (350 m apart = 0.009 deg at 2,207 km: one point). Brighter than apparent mag 0 for 37 s (single) / 53 s
+  (formation), never brighter than -2. `make_starmind_mitigated.py` pitches the bus `BUS_PITCH_DEG` about Y (bus
+  primary axis `(sin p, 0, cos p)`: the film leans away from the Sun's side) and shrinks the array gimbal limit by the
+  same angle (45 -> 41, SSO 70 -> 66 from the bus's zenith), so the arrays' pose and power are unchanged (orbit
+  average 100% on both shells). The mirror direction moves 2p clear of the limb. Pitch vs the reporter's instant,
+  apparent single / formation: 1 deg -0.87 / -3.4; 2 deg +0.95 / -1.6 (30 s brighter than 0); 3 deg +3.51 / +0.9;
+  4 deg +6.80 / +4.3 (in app: 6.77, parity dmag -1.7e-5). Rubin, main roster only (launches off), Starmind-hours
+  per night brighter than mag 0 at el >= 0, Jun 21 dark: 529 -> 0 (other nights 0 -> 0); brighter than mag -2: 47 ->
+  0; brighter than 2.5 (a formation of 10 brighter than 0): 1,458 -> 0. Brighter than 6 above 10 deg, Jun 21 dark
+  1,815 -> 1,006, twilight +0.04 to +3%. With launches on, what is left brighter than 0 comes from launch records
+  (the open book below 500 km, retirees): dark mean of the three nights 195 -> 4.
+  Not modelled: the limb air the Sun's ray crosses (tangent height 27 km here) would dim such a flash ~1 mag and
+  redden it (ozone tau 0.7-1.2, Rayleigh 0.14, refraction flattening 0.8; disc-averaged transmission ~0.38); `litFactor`
+  is a hard-sphere penumbra for every satellite, so adding it is its own change. Every number in this note is the
+  gen-2 film's (0.90 reflectance, Beckmann alpha 0.03, fitted to the V2 Mini's 2023 mean); the mitigated models carry
+  the V3-calibrated film since 2026-12-11, under which 4 deg no longer clears the lobe (next note).
+- **Live bus pitch, baked 12 deg (2026-12-13, issue_20261213_013924).** `photometry.starmind_bus_pitch_deg`
+  (Settings > Photometry, 0-40, default 12) is the mitigated Starmind's bus pitch while the app runs. The model files
+  are baked at `BUS_PITCH_DEG` (12 since this date, the user's interim choice; 4 before) and
+  `SatelliteSim::applyStarmindBusPitch` (top of recordCompute) turns the two `spacex_ai_sat_mitigated_*` types' roots by
+  the difference: `AttitudeGroup::rootTurnDeg` -> `GpuAttGroup::rootTurnRad` (the struct's old pad), applied in
+  `groupFrame` (sat_orbit.comp) and `evalGroupPoses` right after the attitude law, before any joint and in the open
+  book too. The root's primary axis is (sin p, 0, cos p) with the secondary on +X, so B(p + d)^T B(p) is a turn of d
+  about the triad's second axis: the turned craft IS the craft baked at p + d, and the baked lobes and occlusion
+  (triad coordinates) stay valid. No re-bake, no roster rebuild, the Kessler world hash is unchanged
+  (suns_fury_439c6f9a1f13a280 before and after). The array gimbal's limit (90 - floor - pitch) gives the same
+  difference back, so the cells' floor above the horizontal, and the power, do not move. satTypeBuf is a mirrored
+  buffer: the patched records are marked with `ctx.mirrorDirty` (without it the GPU keeps the old pitch while the CPU
+  moves: parity dmag up to 1.3). Measured (issue shot, Tucson, Sun -15.7 deg, tilt 14.66): GPU - CPU dmag of a
+  selected Starmind at pitch 4 / 12 / 20 / 30 / 40 = -0.005 / 0.0003 / 0.0005 / 2e-5 / -4e-5 (30 deg shell) and
+  0.07 / 0.06 / 0.0008 / 1e-5 / -3e-6 (SSO; 0.06 is that satellite's gap with no turn). Satellites above 20 deg
+  brighter than mag 6 at that instant, SSO + 30 deg shells: 11,368 + 3,467 (pitch 4), 4,095 + 217 (12), 3,002 + 2
+  (20), 2,986 + 26 (30), 3,271 + 63 (40). SatModelTool's ladders read the model files, so they describe the baked
+  pitch; a trace CSV exported at another pitch replays at the baked one.
+- **The flare-mitigation tilt is clamped per model (2026-12-13).** A `flare_mitigation_tilt` joint honours
+  `limit_deg` (shader `min(tilt, jointLimitRad)`, CPU the same; 180 = no clamp, every other model). The mitigated
+  Starminds carry 40 (SSO) and 15 (30 deg shells) = 90 - floor - the highest shell's limb dip: past that the array
+  BACK faces the Sun while the satellite is lit over a dark observer (unclamped, tilt 30 on the 30 deg shells read
+  medians 3.7-3.8, the design as filed). Ladder at pitch 12 (5,000 sightings per shell, `qa/waves/20261213/
+  evidence/c09`): median V at tilt 0 / 10 / 15 / 20 / 30 / 40 = 6.85 / 6.94 / 6.97 / 6.99 / 7.00 / 6.93 (SSO 575),
+  7.07 / 7.12 / 7.16 / 7.16 / 7.15 / 7.07 (SSO 725), 7.42 / 7.46 / 7.47 / 7.47 / 7.43 / 7.31 (SSO 985); 30 deg shells
+  tilt 0 / 10 / 15 = 6.85 / 6.88 / 6.88, 6.85 / 6.94 / 6.93, 7.24 / 7.31 / 7.28. Share over the IAU limit 51-63% at
+  every tilt. The tilt removes the cell face as the brightest surface (22% of the over-limit sightings at SSO 575 with
+  no tilt, 13% at 15, none from 20) and nothing else; the film is still 48-74% of them. Power while the Sun is above
+  the floor: cos(tilt). Every earlier benchmark in this file ran at tilt 0 and pitch 4.
+- **The mitigated Starminds fly a 15 deg flare-mitigation tilt of their own (2026-12-13, the user's choice).** A
+  `flare_mitigation_tilt` joint's `angle_deg` is the model's own tilt: the joint turns
+  min(max(setting, angle_deg), limit_deg) (`attFlareTiltRad` in SatModel.h; sat_orbit.comp `groupFrame` reads
+  `jointAngleRad`, which the record already carried). `tools/make_starmind_mitigated.py` writes `TILT_DEG` = 15 into
+  both variants, so the global setting (`photometry.flare_mitigation_tilt_deg`, default 0) describes the design as
+  filed and only acts on the mitigated one above 15 (SSO, up to 40; the 30 deg shells' limit is 15, so there it does
+  nothing). Why 15: the 30 deg shells' limit, where the yearly medians stop improving (the ladder above), power
+  cos 15 = 96.6% while the Sun is above the floor. SatBench runs with the setting at 0, so every benchmark of the
+  mitigated models now includes the tilt: the shipped models reproduce the ladder's tilt-15 rows to the digit
+  (medians 6.97 / 7.16 / 7.47 SSO 575 / 725 / 985, 6.88 / 6.93 / 7.28 30 deg 559 / 702 / 962; over the limit
+  52-62%; `qa/waves/20261213/evidence/c09/baked_tilt_check.py`). In the app (issue shot, Tucson, Sun -15.7 deg,
+  pitch 12): setting 0 / 14.66 / 15 give the same sky, 3,961 SSO + 217 30-deg-shell Starminds above 20 deg brighter
+  than mag 6 (7,036 + 339 with no tilt at all), setting 30: 1,121 + 217; GPU - CPU dmag 0.0003 (30 deg shell) and
+  0.064 (SSO, that satellite's gap at any tilt). The Kessler world hash does not move (suns_fury_439c6f9a1f13a280).
+  The power readout of a selected satellite (info panel, viewer) shows the tilt flown, not the setting.
+- **Starlink V3 calibration (2026-12-11).** `data/benchmarks/mallama2026_starlink_v3.json` carries the 118 appendix
+  rows of Mallama, Cole, McNaught & Harrington 2026 (arXiv:2612.15623: the first Starship-launched batch, 345 km,
+  30.5 deg, mitigation mode confirmed by SpaceX) WITH each row's geometry: UTC, the satellite's elevation / azimuth /
+  height, the Sun's elevation / azimuth. So the model is evaluated AT each observation, not over a simulated campaign:
+  `tools/benchmarks/v3_replay.py` (the file's site, the satellite on the line of sight at its height above WGS84, the
+  velocity of the 30.5 deg circular orbit that matches the motion to the next row of the same satellite, `SatModelTool
+  --pass`; the model's magnitude ABOVE the atmosphere, since the observers compared with nearby stars). The rows
+  reproduce the paper's 5.44 / 5.11 (n 69) / 6.42 and its Figure 5 phase polynomial to 0.016 mag; McNaught's site is
+  fitted to the printed Sun rows (rms 0.03 deg), Harrington's is his 2023 Table 1 one (0.33 deg, whole-degree rows).
+  `starlink_v3.json` has the paper's dimensions (credit SpaceX: chassis 6.4 x 2.7 m, arrays 2 x 20.2 x 6.36 m, 274 m2;
+  until then 7.5 x 3.0 and 2 x 28 x 4.2 from press reports) and the **`dielectric_mirror_v3` preset** on its nadir
+  face: GGX alpha 0.10, F0 0.90, diffuse 0.003. Residual, model - observed: mean +0.06 over the 118 rows (McNaught
+  -0.13, rms 0.41; Harrington +1.07); without Harrington's flaring pass of 2026-10-19 00:45 (sat 100876: 4.3-4.7 at
+  10-16 deg, 2.7-3.0 mag above the model) mean -0.01, rms 0.48, 4-fold cross-validated by pass 0.49, against a stated
+  single-measurement accuracy of 0.4 (video) / 0.2 (visual). With the gen-2 preset (Beckmann 0.03) and the same
+  dimensions: +1.92, rms 2.14 (the shipped model before: +1.68, 2.02). The Gaussian lobe sends nothing 30-70 deg off
+  the mirror direction, where every observer stood; the arrays (edge-on to the limb, their backs dark) add nothing;
+  what was left was the film's 0.3% diffuse floor and one painted bus side.
+  - **One parameter.** Coordinate search on the rms over the same rows: GGX alpha alone 0.100; alpha + film diffuse
+    (0.0996, 0.0025); alpha + bus-paint albedo (0.099, 0.051); alpha + array-back transmission (0.0985, 0): every
+    second term returns to its default. A GGX core of 0.03 with a haze lobe fits as well (fraction 0.28 at alpha
+    0.20, rms 0.489) and no better. Beckmann at any alpha <= 0.2, or a Beckmann haze, changes nothing (no tail).
+    Alternatives that close the mean with a worse rms: array-back diffuse transmission 0.0044 alone (0.63), film
+    diffuse 0.06 (0.71), the arrays as 8 strips with 6 deg of tilt scatter (sd 1.19: on / off with the Sun's
+    depression). Gimbal limit 18.4 (the limb dip at 345 km) vs 22.5 deg: 0.1 mag. Arrays flat (limit 0): 3.3 mag
+    too BRIGHT (their backs sunlit), so the measured satellites do keep the Sun off the array backs.
+  - **What it misses: the shape.** By phase the rows read 6.04 (0-20 deg), 6.91 (60-80), 6.09 (120-140) at 1000 km;
+    the model 6.62, 6.62, 6.52. Group residuals: +0.35 at phase < 40 (observer on the Sun's side), -0.36 at 40-100
+    (high elevation), +0.73 Harrington (evening, 8-22 deg up, looking along the arrays). A `--run-benchmark` campaign
+    over the shell (Sun -22..-8.9, every azimuth and heading) reads mean 6.756 vs 6.424 and a flat phase curve (rms
+    0.48): the file lists `mean_m1000` and `phase_curve_rms` under `ungated_metrics`; the median (6.691 vs 6.435)
+    stays gated. The replay is the calibration measure.
+  - **An effective nadir face, V3 only.** On the V2 family the same lobe reads V2 Mini 6.40 (measured 7.87 in 2023,
+    7.22 Jul-Dec 2024, 7.35 "current" in the V3 paper) and DTC 5.66 (6.47); the array-leak alternative 7.11 / 6.22;
+    GGX 0.03 with nothing else 7.49 / 6.21 (and the V3 +1.45). The paper: V3 is 0.93 mag brighter than V2,
+    "approximately the ratio of surface areas" (2.4; the nadir faces alone 1.56 = 0.48 mag), and SpaceX "is improving
+    surface coatings for several components". So the V2 family keeps `dielectric_mirror_gen2`, and WHICH surface
+    carries the V3's light is not settled by 118 rows: the film lobe is the description that fits them best.
+  - **Starmind** (`make_starmind_mitigated.py` `NADIR_FILM` = `dielectric_mirror_v3`; `ladder2.py`, 5000 sightings a
+    shell and step, 2036, Sun <= -6, el >= 20, SSO 575 / 725 / 985 km then 30 deg 559 / 702 / 962 km). Median V, share
+    brighter than the IAU limit (7.05 / 7.30 / 7.63 / 7.02 / 7.26 / 7.61):
+
+    | variant | median V | over the limit | in darkness |
+    |---|---|---|---|
+    | as filed | 3.42 3.88 4.61 3.34 3.33 3.69 | 100% | 100% |
+    | mitigated (shipped: V3 film, floor, pitch 4) | 5.80 6.17 6.64 6.19 6.25 6.71 | 82 82 81 77 82 80% | 78-89% |
+    | ... with the gen-2 film (shipped until 2026-12-11) | 8.54 8.63 8.66 8.88 9.00 9.42 | 26 29 32 21 21 13% | 1-4% |
+    | ... gen-2 film + array backs leaking 0.44% (the other attribution) | 4.05 4.46 5.04 4.73 5.13 5.82 | 97-99% | 99-100% |
+    | shipped + `osr_radiator` radiators | 5.85 6.36 6.94 6.27 6.32 6.77 | 70 68 66 72 77 77% | 78-89% |
+    | shipped, SSO floor 30 / 45 deg | 5.89 6.23 6.69 / 6.02 6.28 6.70 | 80-81% / 80% | 85-89% |
+    | shipped, pitch 8 / 12 / 20 deg | 6.3-7.0 / 6.9-7.4 / 7.7-8.1 | 66-72 / 54-63 / 32-45% | 71-85 / 55-69 / 19-40% |
+    | shipped, pitch 30 deg (>= the limb dip) | 8.83 8.86 8.93 8.65 8.99 9.33 | 26 27 28 28 28 26% | 4-10% |
+    | pitch 30 + OSR radiators | 10.94 10.46 10.10 9.69 9.83 9.83 | 17 16 15 24 25 22% | 4-10% |
+
+    The nadir film is the dominant surface in 66-86% of the shipped variant's sightings over the limit; the floors
+    and the radiators therefore move little. The film is sunlit only while the Sun is further below the satellite's
+    horizontal than the bus pitch, so a pitch of the limb dip (23.2-30.0 deg at 559-985 km) shades it: what is left
+    is the cell face, the black bus ends (30 deg shells) and the radiators, i.e. the old best case. Mean apparent V
+    above 30 deg (the Mallama test): shipped 5.14-6.32, pitch 30: 8.65-9.77.
+    In the app (Rubin, 2036 roster, deployment era off, Satellite Light Statistics night sweeps, V <= 6 above 10 deg,
+    other constellations subtracted), mean Starminds as filed -> mitigated: Jun 20-21 darkness 8,650 -> 4,510 (103
+    with the gen-2 film), twilight 50,244 -> 22,700 (14,920); Mar 20-21 4,191 -> 1,998 (2), 29,210 -> 8,222 (4,147);
+    Rubin trails per 30-s exposure in June darkness 17.0 -> 9.7 (0.5). Brighter than mag 0 at el >= 0 on the June
+    night: 18 Starmind-hours in darkness, peak -0.2 (529 before the bus pitch, 0 with the gen-2 film).
+    Model-free check, the paper's area scaling: the V3's 0.0545 m2/sr at 1000 km over 274 m2, applied to the AI1's
+    952 m2 of film, array and radiator, is mag 5.1 at 1000 km: 3.9 overhead at 575 km, 5.0 at 985.
+  - The Kessler world hash covers a type's mesh area: the V3's new dimensions moved it (860a1d0f -> 439c6f9a) and
+    the shipped prebake was rebaked in the same change (kessler.md, "Cache and the shipped prebake").
+  Scripts and run outputs: `benchmark_runs/starmind_v3cal_20261211/` (gitignored): `fitlib.py` / `fit5.py` (the fit and
+  its cross-validation), `explore*.py` (alternatives, V2-family cross-checks), `ladder2.py`, `app_*.satcmd`.
 - **Provenance** (`sources` block in a model file, milestone M4): entries `{subject | subjects[],
   status: sourced|derived|estimate|calibrated, value, source}` — `SatModel::sources`, checked by
   `unexplainedModelParts()`. Every group, component and model-local material must be covered;
@@ -407,6 +554,25 @@ also now owns the attitude types (`AttTarget`/`AttLaw`/`JointMode`/`AttitudeGrou
   why low, faint satellites (shown as the wider out-of-view chip) could not be traced at first.
   **`APP_GIT_COMMIT` is stamped at CMake configure time** — reconfigure before a hand-off build, or
   traces and settings titles carry an old commit.
+  - **A ground-site mirror's turn is refined (2026-12-11, issue_20261211_182627).** A Reflect mirror turning
+    between targets (or to / from its stow) sweeps its reflected Sun across the ground; an observer it crosses
+    sees a flash of a fraction of a second (the reported one: Cestas -> Francisco Pizarro, over Cantabria,
+    mag -13.99, 0.58 s brighter than -5, 0.27 s brighter than -13; the Sun's 0.53 deg image, ~11 km across at
+    1226 km, moving ~0.9 deg/s). The 400-row grid (one row per ~1.8 s) stepped over it: PASS peak 2.44, the row
+    0.39 s before the flash 2.47, while NOW (per frame) said -13.99. `refineSatTraceTurns()` (SatTrace.cpp)
+    walks every lock window of the pass, scans its turn (`slewS` from `satGroundSiteIdeal`, which now also
+    returns the window's start, turn length, previous target and start aim; `satGroundSiteIdealInWindow` re-aims
+    inside a window without the two target searches) at 0.25 deg of reflected ray per step, golden-sections
+    each close approach of the ray to the observer and, within 4 deg, adds 39 rows about it (offsets 0-4 deg
+    of ray, dense across the Sun's image). Rows are then sorted by time and the plot's x is by time. Cost: the
+    Reflect retrace 3.6-4.0 -> 4.5-5.9 ms; any other type adds nothing (its CSV is byte-identical). The CSV's
+    `# ground_target:` lines carry the target's demand weight as an optional 5th number (format still
+    `sat-light-sim-trace/1`; without it the weight is 1, as before). `SatModelTool --sweep-trace <csv>
+    [--sweep-step 0.01] [--sweep-above -5]` re-evaluates a trace every step over its span and FAILs when the
+    trace's peak is > 0.3 mag fainter than the sweep's. Not refined: a narrow lobe crossed by the ordinary
+    orbital motion (Starmind's nadir film, alpha 0.03, whose flare lasts seconds, so the grid mostly catches it).
+    The Lobe explorer's Pass trail (15-s points of the observer's body-frame direction) cannot show such a flash:
+    each point is in its own moment's body frame, and the turn is a jump of the frame between two points.
 - **Bulk export (milestone M10, 2026-09-23).** Settings → Photometry → "BULK EXPORT": source (the
   selected satellite or a whole constellation), window (next 24 h / 7 days from the sim time),
   cadence (10/30/60 s). A worker thread (`startBulkExport()`, over snapshots of the type's lobes /
@@ -1381,5 +1547,37 @@ Types and constellations are loaded from `constellations.json` next to the exe. 
    modes can't express (see "Rigid attitude groups" above)
 2. No GPU struct changes needed; all fields map to existing `GpuSatType` members
 3. Reference the new typeIdx in a constellation entry
+
+### Mitigation Lab (`Missions → Mitigation Lab`, 2026-12-13)
+
+`src/simulations/SatelliteSimMitigationLab.cpp` (`buildMitigationLabTab()`, `mitigationLabJson()`) adds a 5th tab
+(`msTab == 4`, `MsTab:4`) to the Missions window pairing **SpaceX Starmind** and **Reflect Orbital** in an interactive
+engineering workbench:
+
+- **Speculative framing:** Both tabs open with an explicit banner stating the hardware designs are speculative models
+  from filings/renderings rather than flown telemetry.
+- **Two fixed, unstretched, annotated views (`MitLabDiagram` + `MitLabViewer`):** Left card draws a live vector
+  profile diagram (`UILines` + `UITextBlock` at `zIndex 11/12` above Missions' `zIndex 10`) showing curved Earth limb,
+  Sun ray, tilted bus/mirror film, live specular glint clearance, solar wing tilt & horizon floor (`20°` SSO / `45°` 30°),
+  or Reflect Orbital's `Min Elev` cutoff cone and bisecting `55 m` mirror sail. Right card embeds `SatMeshRenderer`'s
+  3D render via an exact aspect-matched UV crop (`mitLabViewerImg`, zero stretch) locked to selectable fixed engineering
+  angles (`3/4`, `Side`, `Nadir` — no auto-spin, still drag-to-orbit), with `Lobe Map` and `Go To` / `Watch Lit Site`.
+- **Live GPU visibility (`satStatsLiveConst`):** `SatelliteSimSatStats.cpp` exposes per-constellation sky counts
+  (`>= 20°` elevation: `< 6` naked-eye, `< 7` IAU limit, `< 0` glints, sunlit, peak V, median V) directly from
+  `satStats_->liveSlot` without running a separate GPU pass.
+- **Independent SSO X-Ring & 30° Starmind profiles:** `applyStarmindBusPitch()` (`SatelliteSim.cpp`) drives
+  `spacex_ai_sat_mitigated_sso` and `spacex_ai_sat_mitigated_30` independently in `satTypeBuf` (zero roster rebuild,
+  Kessler untouched) from `starmindBusPitchDeg` / `starmindBusPitch30Deg` (`0–40°`) and
+  `starmindArrayTiltSsoDeg` (`0–40°`) / `starmindArrayTilt30Deg` (`0–15°`), persisted in `settings.json` (`photometry`).
+  Scans all `t.groups` for `JointMode::FlareMitigationTilt` to compute per-shell cosine power efficiency over `630.5 m²`
+  solar cells (`257.4 kW` peak/sat → `~256.6 GW` across the ~997k fleet). Four fleet presets (`Unmitigated`,
+  `Balanced (Default)`, `Aggressive Dark`, `Max Tilt (40 deg)`) plus an explicit `Editing: SSO X-Ring | Editing: 30 deg Shells`
+  profile switcher and `Sync Both` action.
+- **Reflect Orbital model & presets:** Combines the global reflector census (`rsMirrors`, `rsLit`, `rsRows`) with local
+  beaming stats (`refBeamActive`, `refSpotActive`) and the `55 m` (`2,819.3 m²`) sail's `~2.54 MW` mean reflected
+  optical power per actively beaming mirror (`1361 × 2819.3 × 0.85 × 0.78`). Four physical presets
+  (`Baseline (Default)`, `High-Yield Grazing`, `Low-Impact Cutoff`, `Slow Sail Slew`) and live sliders control
+  `reflectorMinElevDeg`, `reflectorLockWindowS`, and `mirrorMaxRateDegPerSec` (never modifying the shader calibration
+  scalar `beamGain`, whose default is `0.009f`).
 
 ---

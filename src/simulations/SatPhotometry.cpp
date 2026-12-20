@@ -521,14 +521,14 @@ int findWinner(const SatGroundSiteAim &aim, uint32_t satIndex, const glm::dvec3 
     }
     return best;
 }
-// Idle ("off") attitude: park edge-on to the Sun (matches sat_orbit.comp idleStowIdeal).
+// Idle ("off") attitude: knife-edge to the Sun and to the Earth, normal = sun x nadir (matches
+// sat_orbit.comp idleStowIdeal; issue_20261210_183029).
 glm::dvec3 idleStowIdeal(const glm::dvec3 &sat, const glm::dvec3 &sun)
 {
-    const glm::dvec3 nadir = -glm::normalize(sat);
-    const glm::dvec3 perp = nadir - sun * glm::dot(nadir, sun);
-    const double len = glm::length(perp);
+    const glm::dvec3 edge = glm::cross(sun, -glm::normalize(sat));
+    const double len = glm::length(edge);
     if (len > 1e-4)
-        return perp / len;
+        return edge / len;
     const glm::dvec3 alt = glm::cross(sun, glm::dvec3(0.0, 0.0, 1.0));
     const double alen = glm::length(alt);
     return alen > 1e-4 ? alt / alen : glm::dvec3(1.0, 0.0, 0.0);
@@ -574,7 +574,28 @@ SatGroundSiteResult satGroundSiteIdeal(const SatGroundSiteAim &aim, const SatOrb
     const double len = glm::length(mixed);
     r.ideal = len > 1e-5 ? mixed / len : live;
     r.target = best;
+    r.prevTarget = bestPrev;
+    r.windowStartT = tJ2000 + toStart;
+    r.slewS = slew;
+    r.startAim = startAim;
     return r;
+}
+
+glm::dvec3 satGroundSiteIdealInWindow(const SatGroundSiteAim &aim, const SatOrbitElems &orbit,
+                                      const SatGroundSiteResult &w, double tJ2000, const glm::dvec3 &sunDirEci)
+{
+    const glm::dvec3 satNow = satOrbitStateAt(orbit, tJ2000).posEci;
+    const double gmstNow = earthRotationAngle(tJ2000);
+    const glm::dvec3 live =
+        w.target >= 0 && w.target < (int)aim.targetsEcef.size()
+            ? idealTowards(satNow, aim.targetsEcef[w.target].w * ecefToEci(glm::dvec3(aim.targetsEcef[w.target]), gmstNow),
+                           sunDirEci, -glm::normalize(satNow))
+            : idleStowIdeal(satNow, sunDirEci);
+    const double tIn = std::clamp((tJ2000 - w.windowStartT) / std::max(w.slewS, 1e-9), 0.0, 1.0);
+    const double blend = tIn * tIn * (3.0 - 2.0 * tIn);
+    const glm::dvec3 mixed = w.startAim + (live - w.startAim) * blend;
+    const double len = glm::length(mixed);
+    return len > 1e-5 ? mixed / len : live;
 }
 
 double satMagnitudeTo1000km(double mag, double rangeM)
@@ -635,7 +656,9 @@ SatPhotGeometry satPhotGeometry(const std::vector<AttitudeGroup> &groups, const 
     geo.tumbleAngle = r.orbit.tumbleAngle;
     geo.tumbleAxis = orbit.tumbleAxis;
     geo.forceTumble = orbit.forceTumble;
+    satDeadAttitude(orbit, tJ2000, geo); // a dead roster satellite: from the pose it died in
     geo.jointsRest = orbit.restJoints;
+    geo.restEase = satRestEaseAt(orbit, tJ2000); // (easing out of the open book, launches)
     geo.flareTiltRad = in.flareTiltRad;
     geo.fixW = satAttOverride(orbit, tJ2000, geo.fixR); // (ECI: this evaluator's frame)
     g.poses = evalGroupPoses(groups, geo, false);

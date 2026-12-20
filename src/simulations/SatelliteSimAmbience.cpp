@@ -46,8 +46,19 @@
 //                        height: what a wind rush scales with — loud low down, nothing in orbit
 //                        at 7.6 km/s. A jump of more than 20 km in one frame (observer, Go to, a
 //                        harness teleport) is not motion: the speed is held at 0 for that frame.
-//   <group>_count        satellites of a shell group within its hearing range (closed form below)
+//   <group>_count        WORKING satellites of a shell group within its hearing range (closed form below)
 //   <group>_near_m       expected distance to the nearest one
+//   <group>_alive        the share of the group near the camera that still works, 0..1 (2026-12-19: the Sun's
+//                        Fury; a count alone stays in the hundreds with three quarters of a shell dead). 1 when
+//                        following a working member, 0 when following a dead one.
+//   blackout             the Sun's Fury's storm, 0..1 (scriptedStormShape): the shells fall silent under it
+//   debris_count         wreckage >= 1 m and dead satellites within 300 km of the camera (ambDebrisTick)
+//   sun_limb_deg         the Sun's elevation above the camera's own horizon (dip included): > 0 = in sunlight
+//   shore_m              metres inland of the drawn shoreline, < 0 on the water (shoreInlandM), +-19.5 km
+//   grass savanna shrub boreal temperate tropical tundra
+//                        share of the LAND around (~60 km, tent-weighted) in each class of the biome map (Biome.h)
+//   variety              0..1, a smooth pseudo-random field over the ground (~150 km) and time (~3 days): which of
+//                        two recordings of the same thing a place has
 #include "../FrameProfile.h"
 #include "SatelliteSim.h"
 
@@ -64,6 +75,7 @@
 #include <algorithm>
 #include <cstring>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -176,6 +188,14 @@ void SatelliteSim::initAmbience()
     ambD_.impact = a.registerDriver("impact");
     ambD_.rocket = a.registerDriver("rocket");
     ambD_.beamNear = a.registerDriver("beam_near");
+    ambD_.shoreM = a.registerDriver("shore_m");
+    ambD_.variety = a.registerDriver("variety");
+    ambD_.blackout = a.registerDriver("blackout");
+    ambD_.sunLimb = a.registerDriver("sun_limb_deg");
+    ambD_.debrisCount = a.registerDriver("debris_count");
+    static const char *kBiomeDrv[7] = {"grass", "savanna", "shrub", "boreal", "temperate", "tropical", "tundra"};
+    for (int k = 0; k < 7; ++k)
+        ambD_.biome[k] = a.registerDriver(kBiomeDrv[k]);
 
     std::string err;
     if (!a.load(kAmbiencePath, err))
@@ -253,6 +273,94 @@ float SatelliteSim::oceanFraction(double latRad, double lonRad, double radiusM, 
     return (float)hits / (float)n;
 }
 
+float SatelliteSim::ambWorkingShare(uint32_t i0, uint32_t i1, double t)
+{
+    i1 = std::min(i1, activeSatCount);
+    const int32_t sec = (int32_t)std::clamp(std::floor(t - kesslerEpoch()), -2147483000.0, 2147483000.0);
+    if (i1 <= i0 || !kesslerEnabled || kRosterWords.size() < 2ull * i1 || (sec < 0 && kUserEvents.empty()))
+        return 1.0f;
+    const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    AmbShare &s = ambShares_[((uint64_t)i0 << 32) | i1];
+    // At most twice a second, but at once after a jump. Never "the same second, so the same share": the worker writes
+    // the deaths after a jump over the next seconds, with the clock paused as often as not.
+    if (s.wall >= 0.0 && wall - s.wall < 0.5 && std::abs((int64_t)sec - s.sec) < 30 * 86400)
+        return s.share;
+    const uint32_t n = i1 - i0, want = std::min(n, 512u);
+    const bool life = rosterLife.size() >= 2ull * i1;
+    uint32_t there = 0, work = 0;
+    for (uint32_t k = 0; k < want; ++k)
+    {
+        // (the golden ratio's multiples: even over the range, whatever its planes and rings)
+        const uint32_t i = i0 + (want == n ? k : (uint32_t)((uint64_t)(k * 2654435769u) * n >> 32));
+        if (life && (sec < rosterLife[2ull * i] || sec >= rosterLife[2ull * i + 1]))
+            continue;
+        ++there;
+        work += sec < kRosterWords[2ull * i] && sec < kRosterWords[2ull * i + 1];
+    }
+    s.wall = wall;
+    s.sec = sec;
+    s.share = there ? (float)work / (float)there : 1.0f;
+    return s.share;
+}
+
+// Closed form per sampled object, as the shells below: one on an orbit of radius a, inclination i is within H of the
+// camera with the probability density x pi (H^2 - dr^2); its radius wanders by a e, so it is at the camera's a share
+// of the time. 4096 of the pool and 4096 of the roster, 256 of each a frame (~20 us); then the estimate is published.
+void SatelliteSim::ambDebrisTick(double t, double camR, double camLat, float dt)
+{
+    constexpr uint32_t kSample = 4096, kSlice = 256;
+    const int32_t sec = (int32_t)std::clamp(std::floor(t - kesslerEpoch()), -2147483000.0, 2147483000.0);
+    const double alt = camR - kReM;
+    if (!kesslerEnabled || alt < 80000.0 || alt > 6.0e6 || (sec < 0 && kUserEvents.empty()))
+    {
+        ambDebrisK_ = 0;
+        ambDebrisAcc_ = 0.0;
+        ambDebrisRaw_ = 0.0f;
+    }
+    else
+    {
+        const double H = kAmbDebrisHearM, sp = std::sin(std::fabs(camLat));
+        auto add = [&](double a, double e, double incl, double n) {
+            const double wob = a * e, dr = std::max(0.0, std::fabs(camR - a) - wob);
+            if (dr >= H)
+                return;
+            const double si = std::fabs(std::sin(incl)), ci = std::fabs(std::cos(incl));
+            if (sp > si + 0.05)
+                return;
+            const double eps = std::max(2.0 * si * ci * 0.035, 0.004);
+            const double sigma = n / (2.0 * glm::pi<double>() * glm::pi<double>() * a * a * std::sqrt(std::max(si * si - sp * sp, eps)));
+            ambDebrisAcc_ += sigma * glm::pi<double>() * (H * H - dr * dr) * H / (H + wob);
+        };
+        const size_t nPool = kPool.size(), nRoster = std::min<size_t>(activeSatCount, kRosterWords.size() / 2);
+        const bool life = rosterLife.size() >= 2 * nRoster;
+        for (uint32_t k = ambDebrisK_; k < ambDebrisK_ + kSlice; ++k)
+        {
+            const uint64_t g = (uint32_t)(k * 2654435769u);
+            if (nPool > 0 && (nPool > kSample || k < nPool))
+            {
+                const kessler::PoolRec &r = kPool[nPool > kSample ? (size_t)(g * nPool >> 32) : k];
+                if (sec >= r.bornSec && sec < r.deathSec)
+                    add(r.a, r.e, r.incl, (double)r.weight * std::max(1.0, (double)nPool / kSample));
+            }
+            if (nRoster > 0 && (nRoster > kSample || k < nRoster))
+            {
+                const size_t i = nRoster > kSample ? (size_t)(g * nRoster >> 32) : k;
+                if (sec >= kRosterWords[2 * i] && sec < kRosterWords[2 * i + 1] &&
+                    !(life && (sec < rosterLife[2 * i] || sec >= rosterLife[2 * i + 1])))
+                    add(kReM + satOrbits[i].altM, 0.0, satOrbits[i].incl, std::max(1.0, (double)nRoster / kSample));
+            }
+        }
+        ambDebrisK_ += kSlice;
+        if (ambDebrisK_ >= kSample)
+        {
+            ambDebrisRaw_ = std::isfinite(ambDebrisAcc_) ? (float)ambDebrisAcc_ : 0.0f;
+            ambDebrisK_ = 0;
+            ambDebrisAcc_ = 0.0;
+        }
+    }
+    ambDebrisEased_ += (ambDebrisRaw_ - ambDebrisEased_) * (1.0f - expf(-std::max(dt, 0.0f) / 1.0f));
+}
+
 void SatelliteSim::computeAmbienceContext(float dt)
 {
     FPROF_SCOPE("computeAmbienceContext");
@@ -271,6 +379,54 @@ void SatelliteSim::computeAmbienceContext(float dt)
     a.set(ambD_.sunElDeg, glm::degrees(std::asin(std::clamp(sunDirENU.w, -1.0f, 1.0f))));
     a.set(ambD_.oceanNear, oceanFraction(lat, lon, 3000.0, 1));
     a.set(ambD_.oceanWide, oceanFraction(lat, lon, 25000.0, 2));
+    if (eyeAsl - ground < 20000.0f)
+    {
+        const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        if (ambShoreWall_ < 0.0 || (wall - ambShoreWall_ > 0.1 && glm::length(up - ambShoreAt_) * kReM > 15.0))
+        {
+            ambShoreM_ = (float)std::clamp(shoreInlandM(glm::degrees(lat), glm::degrees(lon)), -19500.0, 19500.0);
+            ambShoreAt_ = up;
+            ambShoreWall_ = wall;
+        }
+        a.set(ambD_.shoreM, ambShoreM_);
+    }
+    else
+        a.set(ambD_.shoreM, 19500.0f);
+    // The biome map's classes around, each as a share of the land: 3 x 3 texels (~20 km each) under a tent two texels
+    // wide that moves with the camera, so a border is a crossfade.
+    {
+        static const wx::Biome kCls[7] = {wx::Biome::Grassland, wx::Biome::Savanna, wx::Biome::Shrubland, wx::Biome::Boreal,
+                                          wx::Biome::TemperateForest, wx::Biome::TropicalForest, wx::Biome::Tundra};
+        float share[7] = {}, land = 0.0f;
+        if (biomeMap.ready())
+        {
+            const double dLa = 180.0 / biomeMap.height(), dLo = 360.0 / biomeMap.width();
+            const double fy = (90.0 - glm::degrees(lat)) / dLa - 0.5, fx = (glm::degrees(lon) + 180.0) / dLo - 0.5;
+            const double cy = std::round(fy), cx = std::round(fx);
+            for (int j = -1; j <= 1; ++j)
+                for (int i = -1; i <= 1; ++i)
+                {
+                    const float w = (float)(std::max(0.0, 1.5 - std::fabs(cy + j - fy)) * std::max(0.0, 1.5 - std::fabs(cx + i - fx)));
+                    const wx::Biome b = biomeMap.at(std::clamp(90.0 - (cy + j + 0.5) * dLa, -90.0, 90.0), (cx + i + 0.5) * dLo - 180.0);
+                    if (b == wx::Biome::Water)
+                        continue;
+                    land += w;
+                    for (int k = 0; k < 7; ++k)
+                        if (b == kCls[k])
+                            share[k] += w;
+                }
+        }
+        for (int k = 0; k < 7; ++k)
+            a.set(ambD_.biome[k], land > 0.0f ? share[k] / land : 0.0f);
+    }
+    {
+        const double tD = (double)simDayJ2000 + simSecInDay / 86400.0;
+        const glm::dvec3 p = up * 42.0;
+        a.set(ambD_.variety, std::clamp((valueNoise(p.x + 31.0, p.y, p.z + tD / 3.0) - 0.25f) / 0.5f, 0.0f, 1.0f));
+        a.set(ambD_.blackout, (float)scriptedStormShape(tD * 86400.0));
+        const double dip = std::acos(std::clamp(kReM / (kReM + std::max(0.0, (double)eyeAsl)), 0.0, 1.0));
+        a.set(ambD_.sunLimb, (float)glm::degrees(std::asin(std::clamp((double)sunDirENU.w, -1.0, 1.0)) + dip));
+    }
     a.set(ambD_.timeScale, kTimeScalesAmb[std::clamp(timeScaleIdx, 0, 8)]);
     a.set(ambD_.following, followActive ? 1.0f : 0.0f);
     a.set(ambD_.intro, showIntro ? 1.0f : 0.0f);
@@ -616,12 +772,15 @@ void SatelliteSim::computeAmbienceContext(float dt)
     const glm::dvec3 cam(obsECI);
     const double camR = glm::length(cam);
     const double camLat = std::asin(std::clamp(cam.z / std::max(camR, 1.0), -1.0, 1.0));
+    ambDebrisTick(t, camR, camLat, dt);
+    a.set(ambD_.debrisCount, ambDebrisEased_);
     for (size_t g = 0; g < a.shellGroups().size() && g < ambGroupConsts_.size(); ++g)
     {
         const auto &grp = a.shellGroups()[g];
         const double H = grp.hearingM;
-        double count = 0.0, nearest = 1e9;
-        bool followedInGroup = false;
+        double count = 0.0, nearest = 1e9, present = 0.0; // count: the working ones; present: the dead too
+        double work = 1.0;                                 // the working share of the range being added
+        bool followedInGroup = false, followedWorks = true;
         // N satellites spread over the annulus [R0, R1] of the plane with normal nrm.
         auto planeBand = [&](const glm::dvec3 &nrm, double R0, double R1, double N)
         {
@@ -634,9 +793,12 @@ void SatelliteSim::computeAmbienceContext(float dt)
             {
                 const double ar = std::sqrt(a2);
                 const double frac = std::clamp((std::min(rho + ar, R1) - std::max(rho - ar, R0)) / (2.0 * ar), 0.0, 1.0);
-                count += sigma * glm::pi<double>() * a2 * frac;
+                present += sigma * glm::pi<double>() * a2 * frac;
+                count += work * sigma * glm::pi<double>() * a2 * frac;
             }
-            const double spacing = 0.5 / std::sqrt(sigma);
+            if (N * work < 1.0)
+                return;
+            const double spacing = 0.5 / std::sqrt(sigma * work);
             nearest = std::min(nearest, std::sqrt(z * z + (outside + spacing) * (outside + spacing)));
         };
         // N satellites on a shell of radius R (+- halfM) at inclination incl; Walker or random.
@@ -665,8 +827,13 @@ void SatelliteSim::computeAmbienceContext(float dt)
             {
                 const double a2 = H * H - dr * dr;
                 if (a2 > 0.0)
-                    count += sigma * glm::pi<double>() * a2;
-                const double spacing = 0.5 / std::sqrt(sigma);
+                {
+                    present += sigma * glm::pi<double>() * a2;
+                    count += work * sigma * glm::pi<double>() * a2;
+                }
+                if (N * work < 1.0)
+                    return;
+                const double spacing = 0.5 / std::sqrt(sigma * work);
                 nearest = std::min(nearest, std::sqrt(dr * dr + spacing * spacing));
             }
         };
@@ -676,11 +843,17 @@ void SatelliteSim::computeAmbienceContext(float dt)
             if (!c.enabled || c.orbitCount == 0)
                 continue;
             if (followActive && followSatIndex >= (int)c.orbitStart && followSatIndex < (int)(c.orbitStart + c.orbitCount))
+            {
                 followedInGroup = true;
+                followedWorks = rosterFateAt((uint32_t)followSatIndex, t) == 0;
+            }
             // The deployment era (2026-10-21): only the satellites there now count (rosterLife; 1 with the era off).
             const double N = (double)c.orbitCount * rosterRangePresentFrac(c.orbitStart, c.orbitStart + c.orbitCount, t);
             if (N <= 0.0)
                 continue;
+            // The Sun's Fury (2026-12-19): the dead and the destroyed make no sound. Until then the presence above was
+            // the only test and it knows launches and retirements alone, so the drones hummed on over a dead shell.
+            work = ambWorkingShare(c.orbitStart, c.orbitStart + c.orbitCount, t);
             if (c.distribution == OrbitDistribution::Disk)
             {
                 // The rings are NOT one plane: an SSO ring's inclination follows its own altitude,
@@ -720,6 +893,7 @@ void SatelliteSim::computeAmbienceContext(float dt)
                         gStart += gCount;
                         continue;
                     }
+                    work = ambWorkingShare(gStart, gStart + gCount, t);
                     if (sg.sso)
                     {
                         const int k = std::clamp((int)std::lround((camR - R0) / std::max(gap, 1.0)), 0, sg.shells - 1);
@@ -742,8 +916,14 @@ void SatelliteSim::computeAmbienceContext(float dt)
                               c.distribution == OrbitDistribution::RandomShell);
             }
         }
+        float alive = present > 0.0 ? (float)std::clamp(count / present, 0.0, 1.0) : 1.0f;
         if (followedInGroup)
-            nearest = std::min(nearest, glm::length(followOffset));
+        {
+            alive = followedWorks ? 1.0f : 0.0f;
+            if (followedWorks)
+                nearest = std::min(nearest, glm::length(followOffset));
+        }
+        a.set(grp.aliveDriver, alive);
         a.set(grp.countDriver, (float)count);
         a.set(grp.nearDriver, (float)nearest);
     }

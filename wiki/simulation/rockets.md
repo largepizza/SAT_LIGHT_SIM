@@ -313,11 +313,36 @@ entry's end point, so for each candidate burn time the end point is a closed for
 - steps the burn time over 72 h after its nominal time in 30-s steps (skipping stretches where no Starship pad can be
   within reach, exactly, from the ground track's maximum rate);
 - scores each pad with a catch tower **at that date** that lies 120-450 km short of the entry's end along its ground
-  track and within 200 km across it: score \(|x_\perp| + 0.3\,|x_\parallel - 260\ \text{km}|\);
+  track and within 200 km across it: score \(|x_\perp| + 0.3\,|x_\parallel - 260\ \text{km}|\), counting only a tower
+  that is **free** at the predicted catch (below);
 - at the first time any pad scores, refines over the next 10 minutes in 2-s steps and takes the best.
 
-If no pad is reachable in 72 h the ship keeps its nominal burn and splashes down 250 km past the entry's end. With the
-default catalog every ship finds a tower.
+If no free tower is reachable in 72 h the ship keeps its nominal burn and splashes down 250 km past the entry's end.
+With the default catalog every ship finds a tower.
+
+**A free tower.** A tower is busy for a catch at time \(t_c\) when:
+
+- a launch lifts off from that pad in the 45 minutes before \(t_c\) or the 35 minutes after it. A launch's booster is
+  caught about 7 minutes after lift-off and held 30 minutes, so a ship arriving within 45 minutes after a lift-off
+  would come down onto a held booster; a ship that arrives within 35 minutes before the next lift-off would still be
+  hanging in the arms (its own 30-minute hold plus 5 minutes) as the next stack climbs out. The lift-off times used
+  are the launches' deconflicted ones (`deconflict()`, shared with `buildBatch()`), so a ship's landing never moves a
+  launch and nothing recurses;
+- another ship that **chooses before** this one is caught on the same tower within 35 minutes of \(t_c\).
+
+The busy tower is passed over: another pad in reach takes the ship, or a later pass does. The order in which ships
+choose cannot be their time order, because then each ship would depend on the one before it, back to the start of the
+schedule. Instead the launches are cut into 4-day blocks by lift-off time (`shipChoosesBefore()`): ships of even blocks
+choose first, then ships of odd blocks, and a hash decides inside a block. A ship is caught less than a block after
+its lift-off (72 h of searching plus a few hours; a `static_assert` holds this), so two blocks of the same parity never
+compete for a tower, and a ship's choice depends on its own block and its two neighbours at most. The schedule stays a
+pure function of time: a jump to any date works it out from a few days of launches. Each landing is planned once
+(`planTower()`, under `std::call_once`); a ship waits only on ships earlier in the order, so this cannot deadlock.
+The returning ships of each day are cached with the launch batches and rebuilt with them, since which launches fly
+depends on the Kessler state.
+
+`launch padstats` (harness) counts conflicts left over a span of the schedule: catches through a held ship, onto a
+held booster, and onto another ship. Over a week of the default schedule (280 catches) all three are zero.
 
 ### Descent, flip and catch
 
@@ -475,7 +500,7 @@ design life", "Deployment era") on [Launches](launches.md#settings).
 | File | What |
 |---|---|
 | `src/simulations/Launches.h/.cpp` | `Vehicle` (catalog fields), `Track`, `boosterTrack()`, `upperTrack()`, `airDensity()` |
-| `src/simulations/SatelliteSimLaunches.cpp` | `planRecovery()`, `boosterLandingAt()`, `rocketPos()`, `trackEcef()`, `stageSepEcef()`, `deorbitPos()`, `deorbitBurnShape()`, `shipEntry()`, `planShipLanding()`, `shipDescentEcef()`, `shipEcef()`, `shipSwell()`, `boosterPitchRaw()`, `boosterPsi()`, `boosterPivotShiftEcef()`, `upperNoseRaw()`, `stageNose()`, `upperFrame()`, `ventStart()`, `transientLegs()` |
+| `src/simulations/SatelliteSimLaunches.cpp` | `planRecovery()`, `boosterLandingAt()`, `rocketPos()`, `trackEcef()`, `stageSepEcef()`, `deorbitPos()`, `deorbitBurnShape()`, `shipEntry()`, `planShipLanding()`, `planTower()`, `shipChoosesBefore()`, `shipDescentEcef()`, `shipEcef()`, `shipSwell()`, `boosterPitchRaw()`, `boosterPsi()`, `boosterPivotShiftEcef()`, `upperNoseRaw()`, `stageNose()`, `upperFrame()`, `ventStart()`, `transientLegs()` |
 | same file | the deorbit plan in `buildBatch()` (`setDeorbit`) |
 | same file | transients: `transientLabelOf()`, `transientExactState()`, `transientContinue()`, `followTransientUpdate()`, `selTransientUpdate()`, `launchRocketTransient()` |
 | same file | milestones: `missionBatchMilestones()`, `missionFinish()`, `missionJump()`, `missionAttachAt()`, `missionAttachAfterJump()` |

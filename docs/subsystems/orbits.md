@@ -67,24 +67,29 @@ lists its sections and topics with line numbers. New notes go next to the sectio
   (996,780 satellites in 99,678 clusters; the 30 deg rows' 277.9 cannot all round up, the lower shell got the extra
   cluster). **FCC grant (DA 26-1273, 2026-11-25)**: 1,000,000 granted in part; nothing above 600 km
   may operate until SpaceX files a final debris plan (only the 550-585 km groups are deployable), milestones 50% by
-  2038 and all by 2040 — the deployment era (launches.json, complete 2036-09) runs ahead of the licence on purpose
-  (the 2036 sky is the full table). The grant lists 97.2 deg for 707-744 km, which is NOT sun-synchronous there
+  2038 and all by 2040 — the deployment era (launches.json) follows it since 2026-12-10: first launch 2027-08,
+  complete 2040-11-25 (launches.md "The deployment era"); it ran to 2036-09 before. The grant lists 97.2 deg for 707-744 km, which is NOT sun-synchronous there
   (98.2-98.4): the sim keeps `computeSSOInclination` per shell (97.64 deg at 565 km, 99.48 at 1002 km, the grant's
   97.7 / 99.4). LTAN 06:00 / 18:00 and the +-30 deg node tolerance are from sdross0's transcription (rev. 5,
   unchanged since rev. 2), not visible in the FCC documents. Rings of 10 (2026-12-02; 8 before, the user's reading
   of SpaceX's visualization): SpaceX (M. Nicolls, Teslarati 2026-10-06, Spaceflight Now 2026-11-26) says "10-ish
   satellites connected with 10 terabits or so of bandwidth" in "close formation" and "we need to figure out
-  proximity ops"; no spacing, shape, relative orbit or box is published. Circular relative orbits of rho = 0.35 km
-  (700 m across, neighbours 216 m apart; 268 m with 8). One Starship carries one ring: 10 AI1s stowed are 21.63 m
+  proximity ops"; no spacing, shape, relative orbit or box is published. Circular relative orbits of rho = 1.5 km
+  (`cluster_radius_km`, the user's reading of SpaceX's 2026-11 visualization, 2026-12-10: 3 km across, neighbours
+  927 m apart; 0.35 km = 700 m across before, where a cluster was about one point). One Starship carries one ring: 10 AI1s stowed are 21.63 m
   of the 22.04 m bay (`make_rocket_models.py --check`, capacity exactly 10). **The 750 m
   figure has no SpaceX source**: the only published design is Google's Project Suncatcher (81 satellites, 1 km
   radius, HCW free-fall orbits, neighbours breathing 100-200 m). A ring held rigid in shape and orientation (as
   many online visualizations draw it) needs continuous thrust; the passive relative orbit turns once an orbit. It was 2 km in the first cut, where each cluster RESOLVED into
   a small ring of points from the ground ("stars drawn as hollow rings"); at 350 m a cluster is about one point
-  at a normal FOV. **Per-cluster jitter** (Shells only, `cluster_alt_jitter_km` 0.25, `cluster_phase_jitter`
-  0.05 of the gap between clusters (~100 km; 0.25 until 2026-11-30), `cluster_raan_jitter_deg` 0.15,
-  `cluster_incl_jitter_deg` 0.03; deterministic hash of (entry, cluster), not rand()) breaks the perfectly even
-  strings of clusters along each plane. **A scattered cluster keeps its shell's period** (`SatOrbit::periodAltM`,
+  at a normal FOV. **Per-cluster jitter** (Shells only, `cluster_alt_jitter_km` 0.05, `cluster_phase_jitter`
+  0.01 of the gap between clusters (~100 km), `cluster_raan_jitter_deg` 0.03, `cluster_incl_jitter_deg` 0.006;
+  deterministic hash of (entry, cluster), not rand(); a fifth of the 0.25 / 0.05 / 0.15 / 0.03 it was until
+  2026-12-10, the user: SpaceX shows "a much more organized arrangement") only roughens the even
+  strings of clusters along each plane. **`walker_phasing` F** (Shells only, 1 in the roster, 2026-12-10): each plane
+  of a shell starts F / planes of one cluster gap ahead of the plane before it, so a shell's planes fly as one
+  regular lattice (the shell's first plane keeps its hashed start); omitted = every plane at a hashed phase, the
+  look before. **A scattered cluster keeps its shell's period** (`SatOrbit::periodAltM`,
   2026-11-30): the altitude scatter moves its radius, not its mean motion, as a station-kept slot does. With its own
   period a 250 m offset drifts 2.4 km along track per orbit (35 km a day), and the phase is counted from J2000
   (u = u0 + n t), so by 2036 (~11 laps of drift) the even spacing was random: one 565 km plane's 434 cluster gaps
@@ -231,7 +236,7 @@ workgroup through shared memory (one global `atomicAdd` per 64 satellites — no
 nothing to check on MoltenVK). It also maintains the indirect args in `satListBuf`
 (`GpuSatListHeader`) by `atomicMax` on each workgroup's append end — slots are contiguous from 0,
 so the largest end *is* the count, no separate args pass. `sat_flare.comp` is
-`vkCmdDispatchIndirect`, and the satellite point, flare-source and trail draws are
+`vkCmdDispatchIndirect`, and the satellite point and flare-source draws are
 `vkCmdDrawIndirect`, all scaling with the visible count.
 Invariants:
 - **Slot order is nondeterministic** (atomic append). Fine only because every satellite point
@@ -261,7 +266,7 @@ barrier glowBuf           → TRANSFER_WRITE → SHADER_READ|SHADER_WRITE, trans
 sat_flare.comp INDIRECT   → finishes the compact list IN PLACE; glowBuf (atomicMax) + ocean glints;
                             selected satellite's record → satListBuf.selected
 barrier satVisibleBuf/satListBuf → SHADER_WRITE → SHADER_READ (vertex) / TRANSFER_READ
-point / flare-source / trail draws → vkCmdDrawIndirect(satListBuf.draw*)
+point / flare-source draws → vkCmdDrawIndirect(satListBuf.draw*)
 end of recordCompute      → copy satListBuf header → pickedVisibleBuf (host, read next frame)
 ```
 
@@ -354,7 +359,7 @@ sampleCount, occluderMask, distribution, transmission, occluderMaskHi, pad), pac
 
 ### GpuSatVisible layout (32 bytes, std430)
 A **compact list** entry: appended by `sat_orbit.comp`, finished in place by `sat_flare.comp`, read
-by `sat_point.vert`, `flare_source.vert` and the trail splat pass via indirect draws.
+by `sat_point.vert` and `flare_source.vert` via indirect draws.
 ```
 [ 0] skyDir (vec3) + flareIntensity (float)  — ENU unit vector + intensity [0,1+]
 [16] color (uint, packUnorm4x8), angularSize (float, sprite px), rangeM (float), pad
@@ -494,7 +499,7 @@ used to trail past offset 128 — `debugDisableMask`, `screenSizePx`, `skyGlareV
 `cloud.beam*` / `cloud.mwSuppressEased`. `buildSkyDrawPC()` fills it.
 
 **PointDrawPC** (128 bytes) — `sat_point.vert`/`.frag` (`drawPipeLayout`) + `star_point.vert`/`.frag`
-(`starPipeLayout`, also planets/trail):
+(`starPipeLayout`, also planets):
 ```
 skyView (mat4)                          — offset 0
 fovYRad, aspect, waveTime, noTwinkle    — offsets 64/68/72/76
@@ -502,11 +507,12 @@ moonDirENU (vec4)                       — offset 80
 obsECEFDir (vec4) — w=obsHeightOffset   — offset 96
 screenSizePx (vec2)                     — offset 112   (always ctx.swapExtent — point draws never scale)
 debugDisableMask (uint)                 — offset 120   (only sat_point.frag's knockout bit 4096)
-manualTerrainTest (float)               — offset 124   (1 on the trail draws only)
+manualTerrainTest (float)               — offset 124   (1 at renderScale < 1)
 ```
 Split from `SatDrawPC` so both point pipeline layouts fit 128 bytes while still carrying the two
 per-draw flags that genuinely can't be frame-UBO'd: `noTwinkle`=1 on the planet draw, and
-`manualTerrainTest`=1 on the trail draws — both differ between draws within one frame.
+`manualTerrainTest`=1 when the frame's depth attachment holds no terrain (`renderScale < 1` without sky TAA; the
+comets' tail pass reads it from the same struct).
 `buildPointDrawPC()` fills it; callers set the two flags. Each point shader declares only the
 prefix it reads.
 
@@ -645,10 +651,11 @@ azimuth / elevation from the site and the Sun's elevation there).
   (warm amber at low elevation, neutral white at zenith). The radial profile `bvDisk`/`beamDisk` is an energy-conserving
   limb-darkened solar disk softened over 0.68..1.12 R (peak 1.40x, flat-topped core), and uncovered ground spots
   (`sat_sky.frag`) project perpendicular to `toSat` for the real 1/sin(elev) ground ellipse. Display brightness scales per
-  SITE using `bvSiteScale(E_site)` (`beam_vol_warp.glsl`: `(1 + 0.65/(E_site + 0.0010)) / 280`, matching `bvDisplayE(E, gain)
-  = (gain/280) * (E + 0.65*E/(E + 0.0010))`) inside `cloud_v2_beamvol.comp` `kMode 2` GATHER and `kMode 3` upper shafts
-  (`bvSites[s].az.w`), lifting a single 55 m mirror (~6e-5 Suns) to ~0.037 display Suns (~2.8x `moonGain`) while compressing
-  100-500+ converged mirrors (~0.50-0.63) without compressing post-shadow/post-disk irradiance: cloud shadows (`exp(-od)`)
+  SITE using `bvSiteScale(E_site)` (`beam_vol_warp.glsl`: `(1 + 0.3269 E_site^-0.75) / 280`, matching `bvDisplayE(E, gain)
+  = (gain/280) * (E + 0.3269 E^0.25)`; the eye's frames only, see "The eye's display mapping" below) inside
+  `cloud_v2_beamvol.comp` `kMode 2` GATHER and `kMode 3` upper shafts (`bvSites[s].az.w`), drawing a single 55 m mirror
+  (~5.7e-5 Suns) at ~0.028 display Suns (~2.2x `moonGain`) and 84 converged mirrors (1.7e-3 Suns) at ~0.068, without
+  compressing post-shadow/post-disk irradiance: cloud shadows (`exp(-od)`)
   and `bvDisk` edges stay strictly linear across clouds, terrain, sea, and shafts (including `15.5-60 km` upper-air columns).
   Near-cloud handoff `kBvNearM` is `600 m` (~2 z-cells) paired with 3 jittered steps (`100/200/300 m`, `detailAmt` on step 0,
   ice shadow `0.8`) and backed by `bvLightTex.y` (`Efull` -> `odVolNear`), eliminating bright/splotchy undersides on
@@ -673,8 +680,108 @@ azimuth / elevation from the site and the Sun's elevation there).
   corridors star-free. Sites beyond the 60 km
   shaft geometric horizon (+150 km margin) are culled from the 4 volume slots so `bvShT1` is not stretched to ~5,000 km;
   ocean pixels under a box add a Beckmann beam glitter lobe, and uncovered `GroundBeamsBuf` spots shade terrain albedo and
-  slope normal. A site's rank for a light-volume box is sum(E) / (1 + (d / 150 km)^2); outside the 4 boxes `GroundBeamsBuf`
+  slope normal. A site's rank for a light-volume box is sum(E) / (1 + (d / 150 km)^2), x 1000 within 50 km of the eye ("Which sites
+  get a box" below); outside the 4 boxes `GroundBeamsBuf`
   (256 entries, with CPU `tAir * sinElev` and major-axis ellipse `cutoffSq`) carries it.
+- **The eye's display mapping, and what the sensor reads (2026-12-16, `issue_20261215_194909`,
+  `issue_20261207_195556`, `issue_20261216_181409`).** The beams' light exists in two scales. PHYSICAL: Suns, as above. DISPLAY: what the eye's
+  frames draw, D(E) = E + 0.3269 * E * (E + 2.5e-6)^-0.75 display Suns at "Beam light on cloud" 280
+  (`bvDisplayE`, `kBvEyeKnee = 2.5e-6` Suns = 1 full Moon): a power law through the eye's own Moon with a smooth linear
+  roll-off below full-Moon irradiance so faint/dying beams fade cleanly to zero (scale capped at 5200x instead of
+  58,133x at the old `1e-7` clamp, which kept dying clusters glowing at half-moonlight). Above moonlight each 10x of
+  light is ~1.78x on the display, monotonic at every count (1..84 mirrors stay within 0.1-3.2% of the pure power law):
+  one mirror 0.0276 (2.1x the Moon's light), 5 mirrors (2.7e-4) 0.0419, 16 (7.4e-4) 0.0545, 84 (1.7e-3, ~200 lux)
+  0.0680 = 0.76x noon after the night exposure (x 20 against the day's 1.8). It replaced the 2026-12-06 knee E + 0.65 E / (E + 0.0010), which drew 5 mirrors
+  at 0.137 (x 20 = 2.7, above noon) and went flat past ~17 mirrors. Measured at issue 194909's shots (Kamuthi, 2 / 16 /
+  84 beams on the site; the HUD's 1 / 150 / 362 are the constellation's totals), ground under the observer in the
+  eye's u: 2.04e-2 / 8.82e-2 / 1.16e-1 before, 1.16e-2 / 1.79e-2 / 1.98e-2 now; the eye meter's mean 0.120 / 0.412
+  (2 % clipped) / 0.526 (auto -0.5 EV, 8.7 % clipped) before, 0.070 / 0.138 / 0.271 (auto 0, 4.1 %) now. A dark site
+  with no beams is unchanged (Mauna Kea: zenith 3.24e-4 u, ground 1.635e-3 u, auto +0.5 EV). The auto exposure's range
+  ([-3, +0.5] EV) is unchanged: it never went under -0.5 EV in these scenes.
+  - Who carries which scale. The light volume is baked WITH the display scale in the eye's frames and without it in the
+    sensor's physical render (`cloud.sensorSkyTint[0].w > 1.5`), so the march, the reflection and the resolve read one
+    convention (the march's SPIR-V is unchanged). The ground header's `cv2BvHdr[s * 4 + 1].w` is the scale the frame's
+    gather used (`bvSiteScale(E_site)`, or 1): `bvGroundLight` (sat_sky.frag) returns the display irradiance and, as
+    `Ep`, the physical one (divided by it). The CPU's `bvSiteScaleCpu` (SatelliteSim.h, == the GLSL) gives every
+    `GpuGroundBeam` its site's scale (`dispK`: the box's `az.w` when boxed, else the site's summed E) and its own
+    irradiance (`eTop` = A F cos(i) / (pi R^2)); the struct is 40 bytes.
+  - On the two frames after the gain set changes between the eye's and the sensor's (an exposure's scene render, the
+    meter's), the gather bakes every z block instead of alternate ones (`cv2BvGainFlipNow`, + 0.25 on
+    `sensorSkyTint[0].w`): a block left from the other set would be ~600x off against the header's scale.
+  - Sites beyond the 4 boxes (`GroundBeamsBuf`, the first `groundBeamPad1` entries). The spot's irradiance is physical:
+    `w x cv2.beam.w x invFootprintSq / pi x disk` (w = intensity x the fades x the cloud's shadow x tAir x sin(el)).
+    The eye draws it x `dispK` x `cv2.beam.z`, as a boxed site, so a site keeps its brightness when it wins or loses a
+    box; the sensor's physical render x G; Live View as it is, in u. It was `4e-8 x 2 x w x beamSkyGlowGain / 0.05`:
+    no 1 / (pi R^2), ~2.4x the physical for a 3.4 km spot, and no pre-gain in the sensor's render, where the spot was
+    simply absent. Copper Mountain (site 21) seen unboxed from 250 km over Solar Star, plateau over background: physical
+    3.9e-9 u (= the background) -> 5.2e-5 u; eye 1.5e-4 u -> 5.2e-3 u; the same site boxed from overhead 7.9e-5 u
+    physical, eye 4.2e-2 -> 9.6e-3 u (eye / physical 122 boxed, 100 unboxed, the slant path's fades between them). A
+    solar park's glass glint keeps the old eye scale (a look: at the display scale one mirror's glint would be ~150x
+    what it has been) and is the physical irradiance x the lobe in the sensor's render.
+  - Physical check (the sensor's render, clouds off, top-down from 60 km over Kamuthi, night / noon ratio per pixel
+    summed over the spot): the ground's light is 0.995 to 1.03x sum(E_i pi R_i^2 T_i) for 2 beams and 0.99 to 1.03x for
+    16 (T = 1 .. 0.8 per air mass, direct light only), 16 / 2 beams = 7.94 against 7.80. The spot's centre is 1.29x
+    its mean (`bvDisk`).
+  - fp16 (the volumes are RGBA16F, E x `kBvScale` 1024): one mirror's peak is 0.058 physical / 0.104 display, 500
+    mirrors 30.7 / 0.61; the smallest normal value is 6e-8 Suns physical and the largest 64. The shaft volume holds
+    in-scatter, E x the slice's scattering: ~3e-5 for one mirror in a 500 m slice at sea level, in fp16's subnormals
+    (steps of 6e-8: ~500 levels at the core, a dozen at 30 km) in either scale.
+  - Which sites get a box, and how a box changes hands (2026-12-16, `issue_20261207_195556` "Site beam lighting
+    collapse", `issue_20261203_192945`; `SatelliteSim.cpp` "The beam light volume's sites"). The rank is
+    sum(E) x near / (1 + (d / 150 km)^2), near = 1000^(1 - smoothstep(50 km, 100 km, d)), d the eye's distance to the
+    site: x 1000 inside 50 km, x 1 from 100 km, eased in the exponent so no site sits on a cliff. The site the eye is
+    at holds a box while it has one lit beam (one low beam of 5e-6 Suns x 1000 outranks 80 mirrors 150 km away); from
+    100 km on, and from orbit, the ranking is the old one. A site keeps its slot while among the best 8; one of the
+    best 4 without a box claims the slot of the weakest holder outside them when it outscores it 1.25x
+    (issue_20261124_185832), and keeps the claim while it is ahead at all (1x), so a pair near 1.25x does not hover.
+    - The handover is a fade, on the CPU (`bvSlotFade`, no shader or struct change): the holder's share falls to 0
+      over 1 s of frame time (smoothstep), the slot is then baked whole for the claimant (`cv2BvFullBake`), whose share
+      rises over 0.5 s. The share multiplies each beam's E in `GpuBeamVolBeam.g.w`: the bake is linear in it, so
+      the box's light in the air, on cloud and on the ground follows; the site's sum `az.w` stays whole (it is the
+      display scale). The ground keeps its light: each `GpuGroundBeam` of a fading site stays behind `pad1` with
+      weight x share (the solar parks' glint reads every entry) and gets a copy in front of `pad1` with weight x
+      (1 - share) and `eTop` 0 (Live View's beam estimate counts it once); with the list full (256) the copy is
+      dropped. If the claim lapses the holder fades back in. A holder with no lit beam left frees its slot at once.
+      A jump of the eye (more than 20 km in a frame: a bookmark, a report's view, `observer`; and the first frame)
+      is a cut: no fade on that frame and the 8 after it (the beams are a readback 2 frames old). `wait settle`
+      runs 0.5-s frames, so a settled harness view is never mid-fade; `beams vol` reports each beam's E x the share
+      (sum of the beams' E / `E_sum` = the share).
+    - What it fixed. The report's trail is a fixed camera at Solar Star (Mojave) with the sim time scrubbed forward to
+      about +182 s (02:14:39Z) and back, at up to 60 sim-seconds per path second. The site's beams thin out as the
+      mirrors serving it hand over (11 beams, sum(E) 2.3e-4 Suns at 02:12:59; 4-5 beams, all 19-26 deg up, 3.9e-5 at
+      02:13:44; 2 at 02:14:39), its old rank sum(E) / (1 + (d / 150 km)^2) fell to 3.9e-5, and site 21, 329 km away
+      with 4-8 high beams (sum(E) 2.9e-4 to 4.5e-4, rank 5.0e-5 to 7.7e-5), took slot 1 in one frame; a site without
+      a box keeps its ground spot and has nothing in the air below 15.5 km. Played (`path play`, 360 frames, every
+      frame of 100-160 captured): the frame mean fell from 64 to 37 of 255 in one frame at frame 120, stayed 36-40
+      to frame 130 and came back in two steps; now the lowest of frames 100-160 is 59.0 (where the site has 2 beams
+      left: the light really is less) and the largest frame-to-frame step is 4.4 (26.4 before). Stepped at 6 frames
+      per 12 sim-seconds the site was unboxed on 2 of 17 steps with a hard-edged trapezoid in the sky (a lit one, 8.5
+      levels at its edge, then a dark one, -4.9: the cloud targets' history a few frames behind the light); now slot 0
+      is site 19 on every step. issue_20261203_192945 (Ivanpah, 2 beams, 24 km from the eye at 20 km up; Springbok, 1
+      beam, 9 km): both sites were unboxed, the four boxes on sites 43-431 km away, and had a ground spot but no
+      shaft; both hold a box now.
+    - Measured on the handover that remains (two far sites: the eye 150 km above Solar Star, the same time scrub):
+      60% of the site's blue air light went in one frame (its 60 x 60 px patch, blue of 255: 26.7 -> 22.2, the rest
+      over six more frames of the cloud targets' history) and now falls over the fade (10% to 90% of the fall in 19
+      frames at 30 fps), the ground under it level throughout (red 41-46 in both builds). The detour of
+      issue_20261124_185832 still gives the boxes back: from the Midwest (40.8 N 87.5 W; slots 28 / 29 / 27 / 31) the
+      Delta site 32 gets a box on a jump to the reporter's view (at once) and on a 6-s flight there (site 28 fading
+      at share 0.40 as the flight ends, gone 45 frames later). Cost: `cpu_ms.beam_readback` 0.088 ms before and
+      0.086 / 0.099 after (two launches each, 8 reps), GPU total 9.58 -> 9.65 ms at the trail's view (inside the
+      spread between launches; no dispatch changed).
+    - Not covered / follow-up (`issue_20261216_181409`): when a boxed site's last on-site beam goes out (`rk < 0`),
+      its box slot frees at once and its lingering `trackedClusters` are retired (and matching already-emitted
+      `cloudLights.entries[]` zeroed that frame); likewise unfed clusters are retired on `bvSlotFade <= 0` or a >20 km
+      eye jump. Without this, dead clusters that had been masked by `bvSiteAt()` while the box lived unmasked all at
+      once when the box closed, appearing as floating detached blue blobs at 15.5 km altitude (`sLo = kBvZ1 / sinE`).
+      Unboxed upper-air shafts (`cloud_v2_beamvol.comp` `kMode 3`) also feather smoothly across 15.5-21.5 km
+      (`smoothstep(kBvZ1, kBvZ1 + 6000.0, hM)`). In the same pass, `cloud_v2_beamvol.comp` evaluates boxed upper-air
+      ray-cylinder tests directly in each site's orthonormal box frame with a 900-km bounding-sphere cull, hoists
+      `bvSiteScale`, skips texture/terrain fetches past `od >= 16` in `kMode 1`, and early-outs empty `n == 0` blocks
+      in `kMode 2` (`sun_horizon` 1.63 -> 1.45 ms on 4 sites / 196 beams; 0.98 -> 0.79 ms on 3 sites / 41 beams).
+      A site more than 100 km from the eye that the camera looks at still gets no preference over busier sites (with
+      the fade). An abrupt change of a boxed site's own light can still leave a faint trapezoid for a few frames in the
+      cloud targets' history.
 - **Proposal, not built: sun spots of tumbling mirrors (2026-11-25).** A tumbling sail's Sun image (the same 0.53-deg
   cone, ~4.7 km across from 500 km, one mirror's E) sweeps the ground at 2 omega x slant: 10-800 km/s for its 40-600 s
   tumble at 500-2500 km. About 30% of sunlit tumbling mirrors aim at the Earth at any instant. Within ~25 km of the eye
@@ -733,11 +840,41 @@ polar daylight towns (`0.75`) and the spawn pin (`0.50`), and the `0.55..1.0` in
 across co-overhead parks. Called once for the CURRENT window's start (`bestIdx`) and once for the PREVIOUS window's
 (`bestIdxPrev`) — still a pure function of sim time and mirrored verbatim in `SatPhotometry.cpp`.
 
-**Idle edge-on stow (2026-12-06):** when a satellite has no eligible target (`bestIdx < 0`), `idleStowIdeal()` parks the
-mirror edge-on to the Sun (`mirrorN perp sunDirECI`) instead of pre-aiming at the nearest night-side site — matching
-Reflect Orbital's published nominal "off" mode, suppressing unintended off-target flares, and eliminating two 68-target
-fallback scans per idle satellite. `mirrorMaxRateDegPerSec` default raised from `0.001` to `0.75 deg/s` (slider ceiling
-`3.0 deg/s`) to match physical reaction-wheel tracking/slewing (~0.35 deg/s peak zenith tracking at 625 km).
+**Idle knife-edge stow (2026-12-06, normal rule 2026-12-10):** when a satellite has no eligible target (`bestIdx < 0`),
+`idleStowIdeal()` parks the mirror with its normal along `normalize(sunDirECI x nadir)`: edge-on to the Sun (no sunlight
+reflected anywhere: Reflect Orbital's published nominal "off" mode) AND horizontal, so the film plane holds both the
+Sun line and the vertical. A ray from any ground point reaches the satellite climbing at >= the horizon dip (24 deg at
+600 km) and a horizontal mirror keeps its climb, so no observer sees the Earth in the film; tilting the normal more than
+~dip/2 off horizontal would show them the Earth's limb. Mirrored verbatim in `SatPhotometry.cpp` (`idleStowIdeal`, CPU
+bench vs `satGroundSiteIdeal` 1.7e-6 deg). Exact degeneracy (Sun on the nadir line) falls back to `sun x Z` (the Sun is
+never within 66 deg of the pole). Like any normal defined from the Sun-nadir plane (the 2026-12-06 rule had the same),
+the stow turns about the Sun line at orbital rate / sin|beta|: for |beta| < ~5 deg faster than 0.75 deg/s, and
+discontinuously at beta = 0, over the subsolar point (day below) and the antisolar point (in the shadow) only; it is
+topologically unavoidable for a law that stays perpendicular to both. The roster's dawn-dusk SSO keeps |beta| >= 54 deg
+all year: max 0.076 deg/s (3 orbits at 1 s, every 5 days of 2036). The model's secondary axis (velocity) is near the
+normal twice an orbit there, so the sail's roll about its normal flips 180 deg then (the quad sail is symmetric: not
+visible).
+- Why (issue_20261210_183029): the 2026-12-06 rule took the nadir projected off the Sun line, i.e. the film facing
+  the ground, and every observer under it saw the sunlit Earth mirrored in 2,819 m^2 (reported mirror mag 1.35, i_earth
+  2.588 vs i_sun 0.449; now mag 5.23, i_earth 0.007). Measured with a scratch CPU bench (the roster's 5,000 mirrors,
+  `evalSatPhotometry`, extinction k 0.18, user reflector settings 45 s / 0.75 deg/s / 20 deg; nights of 2036-03-20,
+  06-25, 12-21; idle mirror-hours above 10 deg, twilight -6..-18 | dark < -18), Tokyo-W and Cerro Pachon summed:
+  brighter than mag 3, A (2026-12-06) 386 | 18, B (this) 0 | 0, C (Sun-facing) 407 | 43; brighter than mag 6,
+  A 1388 | 466, B 734 | 356, C 945 | 360. What B leaves at mag 4-6 is the sunlit booms and bus, which any edge-on stow
+  exposes (in A the film hid them from the ground); the film's own light above mag 6 is 0.7 | 0 vs A 850 | 121.
+- Cost, were it real (89% of mirror time is idle in the roster): orbit-mean |n.v| A 0.07, B 0.94, C 0.28; |n.sun|
+  A 0, B 0, C 1. Face-on the sail sees ~0.024 N of sunlight pressure and ~0.026 N of drag at 600 km (rho 1.5e-13,
+  Cd 2.2; x3-4 at solar maximum): in the dawn-dusk orbit B faces the airflow, ~14x A's drag. Mean slew from tracking
+  to stow A 66, B 95, C 45 deg (127 s at 0.75 deg/s for B); the ease is clamped to the lock window (45 s), so a
+  release faster than the rate cap is pre-existing and more frequent with B.
+- Measured and not used, D (edge-on to the airflow): normal = the orbit normal on the Sun's side tilted nu toward the
+  zenith. Zero drag, the Sun's image clears the limb by >= 2 nu - 35.6 + 23.95 deg (8.6 at nu 10), the ground sees
+  only sky in it, light pressure out of plane. But the film faces the Sun, and its 0.008 diffuse albedo over 2,819 m^2
+  is a 22 m^2 white card in full sunlight: mag 1-2 to observers on the Sun's side (mag < 3 idle mirror-hours, same
+  bench: nu 10 252 | 27, nu 15 225 | 26, against B's 0 | 0). Any Sun-lit film stow inherits that.
+
+`mirrorMaxRateDegPerSec` default raised from `0.001` to `0.75 deg/s` (2026-12-06, slider ceiling `3.0 deg/s`) to match
+physical reaction-wheel tracking/slewing (~0.35 deg/s peak zenith tracking at 625 km).
 
 **Beams need sunlight (2026-10-04):** a beam's intensity is x the satellite's Earth-shadow `litFactor` (the
 soft umbra/penumbra, now computed before the ground-site block): until then a mirror in the Earth's shadow beamed

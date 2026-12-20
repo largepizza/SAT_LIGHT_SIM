@@ -20,6 +20,18 @@ float cityBrightness(float lum) {
     float raw = max(0.0, lum - kNightFloor);
     return raw / (raw + kCityCompressK);
 }
+// The night map's light under an air sample, for the air's city glow (accumCity). A city lights the air past its own edge:
+// 1 - kCityGlowTail of the light stays in the core read (`lod`: mip 4, ~80 km, from the ground), the rest comes from a
+// 160-310 km blur (one trilinear read between mips 5 and 6). Without the tail the glow of a lit coast ended in a vertical
+// edge at the horizon (issue_20261213_172511). The weight is linear light, before cityBrightness's compression, so a
+// city's light is moved outward and not added. Faded out with orbitK (high orbit: the halo keeps the city's shape).
+const float kCityGlowTail    = 0.25;
+const float kCityGlowTailLod = 5.32;
+float cityGlowLum(sampler2D nightTex, vec2 uv, float lod, float orbitK) {
+    vec3 c = mix(textureLod(nightTex, uv, lod).rgb, textureLod(nightTex, uv, kCityGlowTailLod).rgb,
+                 kCityGlowTail * (1.0 - orbitK));
+    return dot(c, vec3(0.2126, 0.7152, 0.0722));
+}
 // Atmospheric city-glow strength (Step 7 / C10 in TERRAIN_PLAN.md — previously deferred,
 // implemented here alongside the cloud upwelling fix so both read the same brightness curve
 // and sell as one consistent light source instead of bright clouds over a flat-black sky).
@@ -155,17 +167,19 @@ vec4 atmStepAttn(float oo, float b2, float tS, float hS, vec2 eS, vec2 odS, vec2
     // sees nothing of it (red transmittance from the eye under e^-8: the far side of the limb); or when not asked (nodes
     // 0). The eye's own column over a step changes near-linearly and the middle gets it right to ~1%. Toward a low Sun
     // near the ground or along the limb: 3 nodes; always for nodes 2 (a stretch hRef is not the middle of).
-    float r0 = 0.0, r1 = 0.0, spread = 0.0;
+    // (The two forms cross-fade over a spread of 0.3 .. 0.7, 2026-12-12: switched at 0.5 they differ by a few % in a twilight
+    //  sky, and the switch drew rings across it where a step's spread crossed 0.5; sky-bodies.md "Twilight".)
+    float r0 = 0.0, r1 = 0.0, wN = 1.0;
     if (nodes == 1) {
         r0 = sqrt(max(oo + t0 * (b2 + t0), 0.0));
         r1 = sqrt(max(oo + t1 * (b2 + t1), 0.0));
         vec2 gH = exp(min(abs(r1 - r0) * kAtmInvH.xy, vec2(30.0))) - 1.0;
-        spread = BR.z * cS.x * gH.x + BM * 1.1 * cS.y * gH.y;
+        float spread = BR.z * cS.x * gH.x + BM * 1.1 * cS.y * gH.y;
+        wN = (BR.x * odS.x + BM * 1.1 * odS.y > 8.0) ? 0.0 : smoothstep(0.3, 0.7, spread);
     }
-    if (nodes == 0 || (nodes == 1 && (spread < 0.5 || BR.x * odS.x + BM * 1.1 * odS.y > 8.0))) {
-        vec3 a = exp(-(BR * (odMid.x + cS.x) + BM * 1.1 * (odMid.y + cS.y) + oz));
-        return vec4(a, dot(a, vec3(1.0 / 3.0)));
-    }
+    vec3 a1 = exp(-(BR * (odMid.x + cS.x) + BM * 1.1 * (odMid.y + cS.y) + oz));
+    if (nodes == 0 || wN <= 0.0)
+        return vec4(a1, dot(a1, vec3(1.0 / 3.0)));
     float L  = t1 - t0;
     if (nodes == 2) {
         r0 = sqrt(max(oo + t0 * (b2 + t0), 0.0));
@@ -175,7 +189,6 @@ vec4 atmStepAttn(float oo, float b2, float tS, float hS, vec2 eS, vec2 odS, vec2
     float k  = clamp((r1 - r0) * kAtmInvH.y, -30.0, 30.0);
     float xM = abs(k) < 1e-3 ? 0.5 : -log(1.0 - 0.5 * (1.0 - exp(-k))) / k;
     vec3  xs = vec3(0.2113249, 0.7886751, xM);
-    vec2  eRefInv = exp(min(hRef * kAtmInvH.xy, vec2(80.0)));   // (where 3 nodes run the air is low: no overflow)
     vec3  sR = vec3(0.0), aM = vec3(0.0);
     float wR = 0.0;
     [[dont_unroll]] for (int j = 0; j < 3; ++j) {
@@ -184,12 +197,14 @@ vec4 atmStepAttn(float oo, float b2, float tS, float hS, vec2 eS, vec2 odS, vec2
         vec2  e   = exp(-h * kAtmInvH.xy);
         float dh  = h - hS;
         vec2  cam = odS + (abs(dh) > 8.0 ? (eS - e) * (kAtmH.xy / dh) : 0.5 * (eS + e)) * ((t - tS) * vec2(1.0, mK));
-        vec2  sun = cS * (e * eRefInv);   // (exp(-(h - hRef) / H), from the node's own exponentials)
+        // Scale by the height difference in one exponential. Multiplying separate exponentials
+        // gives intermediate values large enough to overflow when the compiler reassociates with cS.
+        vec2  sun = cS * exp(clamp((hRef - h) * kAtmInvH.xy, vec2(-80.0), vec2(70.0)));
         vec3  a   = exp(-(BR * (cam.x + sun.x) + BM * 1.1 * (cam.y + sun.y) + oz));
         if (j < 2) { sR += e.x * a; wR += e.x; }
         if (j == 2) aM = a;
     }
-    return vec4(sR / max(wR, 1e-30), dot(aM, vec3(1.0 / 3.0)));
+    return mix(vec4(a1, dot(a1, vec3(1.0 / 3.0))), vec4(sR / max(wR, 1e-30), dot(aM, vec3(1.0 / 3.0))), wN);
 }
 
 // The Earth's shadow along a ray, EXACTLY (2026-10-13): the shadow of a sphere lit from infinity is the cylinder

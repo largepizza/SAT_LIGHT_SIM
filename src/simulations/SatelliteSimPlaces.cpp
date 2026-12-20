@@ -1,12 +1,14 @@
 // Places (2026-12-02): the bottom bar's "Look up" field and its nearest-place label.
 //
 // One index of named points on the Earth: cities (data/cities.tsv, baked from GeoNames cities15000 by
-// tools/make_cities.py, CC BY 4.0), the reflector sites (reflector_targets.json, as loaded) and the launch sites
-// (launches.json "sites"). The look-up matches a typed name forgivingly (case, accents and punctuation folded away;
+// tools/make_cities.py, CC BY 4.0), the reflector sites (reflector_targets.json, as loaded), the launch sites
+// (launches.json "sites") and ground-based observatories (data/observatories.json, each with aliases: its telescopes,
+// surveys, mountain; a look-up stands on the site at its real altitude, not 200 m over the rendered ground). The look-up matches a typed name forgivingly (case, accents and punctuation folded away;
 // exact > prefix > a word's prefix; the biggest city wins a tie; "City, Country" / "City, Region" / "City, CC"
 // narrow it) and moves the observer there, kLookupAglM above the ground. The label names the nearest entry by
 // great-circle distance, a city's distance shortened by its rough radius so the city you stand in beats its suburb.
 #include "SatelliteSim.h"
+#include "../FrameProfile.h"
 #include "../Log.h"
 #include "../Paths.h"
 
@@ -24,8 +26,12 @@
 
 namespace
 {
-    enum class PlaceKind : uint8_t { City, Reflector, Launch };
+    enum class PlaceKind : uint8_t { City, Reflector, Launch, Observatory };
     constexpr uint32_t kSitePop = 1000000; // a reflector / launch site's weight against a city's population in a tie
+    // An observatory look-up stands this far above max(the rendered ground, the site's real height): eye height on a
+    // dome's catwalk. The floor matters: the DEM (~18 km/px, smoothed) sits hundreds of metres under a summit, and the
+    // site's altitude is what sets its sky (air mass, aerosol, how far the city glow is below).
+    constexpr float kObservatoryAglM = 5.0f;
 
     struct Place
     {
@@ -36,6 +42,8 @@ namespace
         uint32_t pop = 0;
         int country = -1, admin1 = -1; // indices into PlaceIndex::countries / admin1s (cities)
         PlaceKind kind = PlaceKind::City;
+        float elevM = 0.0f;                         // observatories: the site's height above sea level
+        std::vector<std::string> alias, aliasNorm;  // observatories: other names (shown, folded)
     };
 
     // Latin-1 Supplement (U+00C0-U+00FF) and Latin Extended-A (U+0100-U+017F) to their base letters.
@@ -109,6 +117,14 @@ namespace
         }
         while (!o.empty() && o.back() == ' ')
             o.pop_back();
+        // "Mt" is "Mount" ("Mt. Lemmon" = "Mount Lemmon"), on both sides of every match, so nothing that matched before
+        // stops matching.
+        for (size_t p = 0; (p = o.find("mt", p)) != std::string::npos;)
+        {
+            if ((p == 0 || o[p - 1] == ' ') && (p + 2 == o.size() || o[p + 2] == ' '))
+                o.replace(p, 2, "mount");
+            p += 2;
+        }
         return o;
     }
 
@@ -162,7 +178,8 @@ struct SatelliteSim::PlaceIndex
         std::string name, norm, code; // code: ISO2 (country) / the admin1 code (region), lower case
     };
     std::vector<Region> countries, admin1s;
-    int cities = 0, reflectors = 0, launches = 0;
+    int cities = 0, reflectors = 0, launches = 0, observatories = 0;
+    float lookupFloorM = 0.0f, lookupAglM = 0.0f; // the last look-up's: placesTick re-bases on the GPU ground with these
     double maxRadiusKm = 2.0; // the largest distance credit (placesTick): a site's 2 km, the biggest city's
 };
 
@@ -170,6 +187,7 @@ void SatelliteSim::placesEnsure()
 {
     if (places_)
         return;
+    FPROF_SCOPE("places.load");
     places_ = std::make_shared<PlaceIndex>();
     PlaceIndex &P = *places_;
 
@@ -281,6 +299,43 @@ void SatelliteSim::placesEnsure()
     {
         Log::line(std::string("places: launches.json: ") + e.what());
     }
+
+    // ── Observatories: observatories.json ──
+    try
+    {
+        const std::string path = (std::filesystem::path(Paths::exeDir()) / "observatories.json").string();
+        std::ifstream f(path);
+        if (f)
+        {
+            const nlohmann::json j = nlohmann::json::parse(f, nullptr, true, true);
+            for (const auto &s : j.value("observatories", nlohmann::json::array()))
+            {
+                const std::string name = s.value("name", std::string());
+                if (name.empty() || !s.contains("lat") || !s.contains("lon"))
+                    continue;
+                Place p;
+                p.kind = PlaceKind::Observatory;
+                p.label = placeShortName(name);
+                p.norm[0] = placeFold(name);
+                p.lat = s.value("lat", 0.0);
+                p.lon = s.value("lon", 0.0);
+                p.elevM = s.value("elev_m", 0.0f);
+                for (const auto &a : s.value("aliases", nlohmann::json::array()))
+                    if (a.is_string() && !a.get<std::string>().empty())
+                    {
+                        p.alias.push_back(placeShortName(a.get<std::string>()));
+                        p.aliasNorm.push_back(placeFold(a.get<std::string>()));
+                    }
+                p.dir = placeDir(p.lat, p.lon);
+                P.places.push_back(std::move(p));
+                ++P.observatories;
+            }
+        }
+    }
+    catch (const std::exception &e)
+    {
+        Log::line(std::string("places: observatories.json: ") + e.what());
+    }
     P.dirs.reserve(P.places.size());
     for (const Place &p : P.places)
     {
@@ -288,15 +343,16 @@ void SatelliteSim::placesEnsure()
         if (p.kind == PlaceKind::City)
             P.maxRadiusKm = std::max(P.maxRadiusKm, 0.01 * std::sqrt((double)p.pop));
     }
-    char buf[160];
-    snprintf(buf, sizeof(buf), "places: %d cities, %d reflector sites, %d launch sites", P.cities, P.reflectors, P.launches);
+    char buf[200];
+    snprintf(buf, sizeof(buf), "places: %d cities, %d reflector sites, %d launch sites, %d observatories", P.cities,
+             P.reflectors, P.launches, P.observatories);
     Log::line(buf);
 }
 
 bool SatelliteSim::lookupPlace(const std::string &query, std::string *went)
 {
     placesEnsure();
-    const PlaceIndex &P = *places_;
+    PlaceIndex &P = *places_;
     // "City, Region, Country": the first part is the name, the rest narrow it (cities only).
     std::vector<std::string> parts;
     {
@@ -336,19 +392,29 @@ bool SatelliteSim::lookupPlace(const std::string &query, std::string *went)
         return true;
     };
 
-    int best = -1, bestTier = 0;
+    int best = -1, bestTier = 0, bestAlias = -1;
     uint32_t bestPop = 0;
     for (int i = 0; i < (int)P.places.size(); ++i)
     {
         const Place &p = P.places[i];
-        int t = 0;
+        int t = 0, alias = -1;
+        auto siteTier = [&](const std::string &n)
+        { return std::max(placeTier(whole, n), parts.size() > 1 ? 0 : placeTier(q, n)); };
         if (p.kind == PlaceKind::City)
         {
             if (qualifies(p))
                 t = std::max(placeTier(q, p.norm[0]), placeTier(q, p.norm[1]));
         }
         else
-            t = std::max(placeTier(whole, p.norm[0]), parts.size() > 1 ? 0 : placeTier(q, p.norm[0]));
+        {
+            t = siteTier(p.norm[0]);
+            for (int k = 0; k < (int)p.aliasNorm.size(); ++k) // an alias only where it beats the name itself
+                if (const int ta = siteTier(p.aliasNorm[k]); ta > t)
+                {
+                    t = ta;
+                    alias = k;
+                }
+        }
         // Higher tier first; then the bigger place. A site counts as a city of 1M: "kennedy" is the Kennedy pads,
         // not Kennedy Town (Hong Kong), but a prefix shared with a megacity is still the megacity's.
         const uint32_t pop = p.kind == PlaceKind::City ? p.pop : kSitePop;
@@ -357,6 +423,7 @@ bool SatelliteSim::lookupPlace(const std::string &query, std::string *went)
             best = i;
             bestTier = t;
             bestPop = pop;
+            bestAlias = alias;
         }
     }
     if (best < 0)
@@ -365,7 +432,9 @@ bool SatelliteSim::lookupPlace(const std::string &query, std::string *went)
     const Place &p = P.places[best];
     setObserverLatLon(p.lat, p.lon);
     // The CPU DEM (nearest texel, ~18 km/px) for now; placesTick re-bases on the GPU's ground a few frames later.
-    obsHeightOffset = std::max(0.0f, cpuTerrainHeightM(obsLatDeg, obsLonDeg)) + kLookupAglM;
+    P.lookupFloorM = p.kind == PlaceKind::Observatory ? p.elevM : 0.0f;
+    P.lookupAglM = p.kind == PlaceKind::Observatory ? kObservatoryAglM : kLookupAglM;
+    obsHeightOffset = std::max(P.lookupFloorM, cpuTerrainHeightM(obsLatDeg, obsLonDeg)) + P.lookupAglM;
     lookupLat_ = obsLatDeg;
     lookupLon_ = obsLonDeg;
     lookupGroundFrames_ = 4;
@@ -375,7 +444,9 @@ bool SatelliteSim::lookupPlace(const std::string &query, std::string *went)
     lookupNotFoundT_ = 0.0f;
     if (went)
     {
-        *went = p.label;
+        // "Keck Observatory (Mauna Kea Observatories)"; an alias the name starts with ("Mount Lemmon") adds nothing.
+        const bool aliasNews = bestAlias >= 0 && p.norm[0].compare(0, p.aliasNorm[bestAlias].size(), p.aliasNorm[bestAlias]) != 0;
+        *went = aliasNews ? p.alias[bestAlias] + " (" + p.label + ")" : p.label;
         if (p.kind == PlaceKind::City)
         {
             if (p.admin1 >= 0 && !P.admin1s[p.admin1].name.empty() && P.admin1s[p.admin1].norm != p.norm[0])
@@ -395,9 +466,9 @@ void SatelliteSim::placesTick(float dt)
     // A look-up lands on the CPU's coarse ground; once the frames in flight have drawn the new spot, the GPU's
     // ground there (DEM + detail, what the renderer stands on: the harness `observer agl=` does the same) re-bases
     // the altitude. Skipped if the observer moved off in the meantime.
-    if (lookupGroundFrames_ > 0 && --lookupGroundFrames_ == 0 && harnessGpuGroundValid() &&
+    if (lookupGroundFrames_ > 0 && --lookupGroundFrames_ == 0 && harnessGpuGroundValid() && places_ &&
         std::fabs(obsLatDeg - lookupLat_) < 1e-4 && std::fabs(obsLonDeg - lookupLon_) < 1e-4)
-        obsHeightOffset = std::max(0.0f, terrainFrameMapped[1]) + kLookupAglM;
+        obsHeightOffset = std::max(places_->lookupFloorM, terrainFrameMapped[1]) + places_->lookupAglM;
 
     // The nearest-place label: at most 4 times a second, and only once the observer moved ~20 m (or jumped).
     nearestPlaceAge_ += dt;
@@ -466,9 +537,10 @@ void SatelliteSim::placesTick(float dt)
         if (p.country >= 0)
             where += ", " + P.countries[p.country].name;
     }
-    const char *kind = p.kind == PlaceKind::City ? tx(Txt::LblPlaceCity)
+    const char *kind = p.kind == PlaceKind::City        ? tx(Txt::LblPlaceCity)
                        : p.kind == PlaceKind::Reflector ? tx(Txt::LblPlaceReflector)
-                                                        : tx(Txt::LblPlaceLaunch);
+                       : p.kind == PlaceKind::Launch    ? tx(Txt::LblPlaceLaunch)
+                                                        : tx(Txt::LblPlaceObservatory);
     snprintf(nearestPlaceTip_, sizeof(nearestPlaceTip_), tx(Txt::FmtNearestPlaceTip), where.c_str(), kind);
     for (char *ch = nearestPlaceTip_; *ch; ++ch)
         if ((unsigned char)*ch >= 0x80)

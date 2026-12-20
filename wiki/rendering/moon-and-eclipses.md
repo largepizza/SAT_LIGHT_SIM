@@ -14,7 +14,7 @@ ride in the `CloudParams` UBO and the push constants:
 | Value | Where | Meaning |
 |---|---|---|
 | `moonDirENU.xyz` | `SatDrawPC`, `PointDrawPC` | the **topocentric** direction from the observer (up to about 1° of parallax from the ground, far more from deep space) |
-| `moonDirENU.w` | `SatDrawPC` | the **night key** strength relative to full Moon: the Moon's phase-law light \( V(a) = V_0 + 0.026\,a + 4\times10^{-9} a^4 \) (scaled by lunar-eclipse dimming) summed with the 2037 Betelgeuse supernova's light when active. Every moonlit term reads it. A quarter Moon gives about 0.09 of full, a 32 % crescent about 0.04; the supernova at V -11.2 adds 0.25 (0.077 lux vs full Moon's 0.31 lux). |
+| `moonDirENU.w` | `SatDrawPC` | the **night key** strength relative to full Moon: the Moon's phase-law light \( V(a) = V_0 + 0.026\,a + 4\times10^{-9} a^4 \) (scaled by lunar-eclipse dimming) summed with the scripted Betelgeuse supernova's light when active. Every moonlit term reads it. A quarter Moon gives about 0.09 of full, a 32 % crescent about 0.04; the supernova at V -11.2 adds 0.25 (0.077 lux vs full Moon's 0.31 lux). |
 | `moonDirENU.w` | `PointDrawPC` | the drawn angular radius (rad), for the star cull |
 | `cloud.moonCenter.xyz` | UBO | the Moon's centre from the Earth's centre, in the observer's ENU axes, km |
 | `cloud.moonCenter.w` | UBO | the drawn angular radius (rad) |
@@ -97,9 +97,11 @@ front of the cloud (from the composite air split), keeping the halo cut at the h
 and the air's share) to `darkSkyVis` in linear light, dimming the Milky Way, star clouds, zodiacal light and sea
 reflection from the faint arms inward. See [Atmosphere and sky](atmosphere-and-sky.md#moonlight-moon-glow).
 
-### Night key and the 2037 supernova
+### Night key and the supernova
 
-The Moon and the 2037 Betelgeuse supernova (Type II-P, peak V -11.2) fold into one directional **night key** light
+The Moon and the scripted Betelgeuse supernova (Type II-P, peak V -11.2; see
+[Sun, Moon and planets](../simulation/sun-moon-planets.md#betelgeuse-variability-and-the-supernova)) fold into one
+directional **night key** light
 (`nightKey`) whose direction is their light-weighted mean (a Moon below the horizon does not pull it down) and whose
 strength is their summed light relative to the full Moon. The ground (direct and moonlit sky ambient), sea glint and
 foam, cloud key light (with phase, halos and bows), moonlit sky colour and Milky Way / zodiacal light dimming all read
@@ -114,6 +116,43 @@ The Moon writes its own distance into the unified depth when no nearer surface d
 
 `star_point.vert` additionally culls stars inside the Moon's drawn (refracted) radius (`PointDrawPC::moonDirENU.w`)
 before rasterising them, and the Milky Way and zodiacal light are gated off on the disc.
+
+### Selecting the Moon
+
+The Moon is a selectable body, like a satellite, a planet or a star. A click on its drawn disc selects it
+(`pickMoonAt()`, `selectMoon()`); the click is tested against the disc as drawn, refracted and scaled by "Moon
+size" (`moonDiscPx()`). Its place in the pick chain (`pickAndSelectAt()`) follows what is in front of what:
+
+1. a comet, then a Moon-base glint, both of which keep priority on the disc;
+2. the disc itself, unless a satellite is drawn there (a transit: the satellite is in front and is selected).
+   Planets and stars behind the disc are not drawn, so they are not tested;
+3. planets, stars and satellites elsewhere;
+4. last, the margin round a small Moon: a click within 6 px of the disc (or within 12 px of its centre when
+   the disc is smaller than that, as in a wide field) selects it only when nothing else is there.
+
+The selection draws corner brackets round the disc and a readout panel beside it, rewritten every frame
+(`formatSelectedMoonInfo()`): the phase by name (waxing while the Moon is east of the Sun along the ecliptic),
+the lit share \( (1 + \cos a)/2 \) and the phase angle \( a \), the apparent magnitude, the true angular
+diameter, the topocentric distance, and altitude and azimuth. The magnitude is Allen's phase law at the
+observer's own phase angle and distance \( d \) (`moonApparentMagnitude()`):
+
+\[
+V = -12.73 + 0.026\,|a| + 4\times10^{-9}\,a^4 + 5\log_{10}\frac{d}{384\,400\ \text{km}},
+\]
+
+which gives -6.9 for a 7% crescent. The same function serves photo mode's target lookup.
+
+!!! warning "Invariant"
+    `moonDirENU.w` is the Moon's **light** relative to full (the phase law itself, with eclipse dimming and the
+    supernova), not its lit fraction. A magnitude derived from it as if it were the lit fraction reads about
+    2 mag too faint for a thin crescent. Anything that needs the Moon's magnitude calls
+    `moonApparentMagnitude()`.
+
+The panel's Track button (and the T key) keeps the camera on the drawn disc's centre. Clicking empty sky
+deselects the Moon, and any other selection replaces it. In [photo mode](../simulation/photo-mode.md), while
+the Moon, a planet, a comet or a star is selected, the Pointing group's "Point at selected" aims the
+instrument at it through the target go-to, with the same frame lock and tracking as a looked-up target.
+Harness: `select moon`; `state` reports `selection.moon`, `moon_lines`, `moon_screen` and `moon_disc_px`.
 
 ## Lunar eclipses
 
@@ -138,7 +177,11 @@ about 0.007 of full Moon (~5.4 mag) and deep red at totality, clamped from below
 ## Solar eclipses
 
 A solar eclipse is rendered in two parts: what the observer sees of the Sun, and the Moon's shadow on
-everything the Sun lights.
+everything the Sun lights. The story's own solar eclipse is the real total eclipse of 2041-04-30 over Africa <!-- history-ok -->
+(the "Great African Eclipse" of the event windows and the default bookmark of that name). Two scripted bodies
+are in the sky with it and follow the same eclipse light: the Great Comet, 1.65° from the Sun and dimmed by the
+sky's light share rather than by daylight ([Comets](../simulation/comets.md)), and the Sun's Fury's sunspot
+group on the disc ([Sun, Moon and planets](../simulation/sun-moon-planets.md#sunspots)).
 
 ### The Sun seen past the Moon
 
@@ -278,4 +321,6 @@ it (see [Automation harness](../development/harness.md)). Harness `state` → `m
 - `shaders/cloud_v2_march.comp`, `shaders/cloud_v2_far.comp`: the cloud, deck diffuse and fog terms.
 - `shaders/sky_ap.comp`: aerial-perspective eclipse attenuation.
 - `shaders/star_point.vert`: the star cull behind the Moon.
+- `src/simulations/SatelliteSimMoonBases.cpp`: selecting the Moon (`moonDrawnEnu()`, `moonDiscPx()`, `pickMoonAt()`,
+  `selectMoon()`, `moonApparentMagnitude()`, `formatSelectedMoonInfo()`, `pickAndSelectAt()`).
 - `src/simulations/SatelliteSim.cpp`: `updatePositions()` (IAU body frame, lunar eclipse light/tint integration, night key), `skyExposure()`, `CloudParams` fill, `createMoonMap()`, `updateMoonDescriptor()`.

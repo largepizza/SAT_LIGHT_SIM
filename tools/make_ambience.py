@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Builds the ambience SAMPLES in assets/sound/ambience/ from the sources declared below.
 
-Like tools/make_icons.py, the files are generated, not hand-edited: every sample is a CC0 recording
-from Freesound, fetched, cut, looped, normalised and written as 16-bit FLAC (gapless: a loop point
-survives, unlike MP3's encoder padding). Re-run after editing SOURCES; the recordings are cached.
+Like tools/make_icons.py, the files are generated, not hand-edited: every sample is a CC0 / public
+domain recording (Freesound, the Internet Archive's radio aporee maps, the US National Park Service),
+fetched, cut, looped, normalised and written as 16-bit FLAC (gapless: a loop point survives, unlike
+MP3's encoder padding). Re-run after editing SOURCES; the recordings are cached.
 
     tools/harness/.venv/Scripts/python tools/make_ambience.py [name ...] [--audition]
 
@@ -12,20 +13,29 @@ results into the cache and prints the imgtools command that draws their spectrog
 
 What happens to a source:
   (both)  `highpass` Hz first, if set: wind rumble and handling noise under a bird or insect bed
-          cost the music its bass and carry nothing of the place.
+          cost the music its bass and carry nothing of the place. `lowpass` Hz likewise (a shrill
+          insect band, or a call heard from far off).
   loop    [start, end) seconds of the recording, the last `xfade` seconds folded over the start with
           an equal-power crossfade (so the end runs straight back into the beginning), loudness-
           normalised to `lufs` (ungated BS.1770), resampled to 48 kHz if needed.
   events  the recording is split into its individual calls (envelope above `thresh` dB below the
           loudest peak, at least `min_s` long, padded and faded), the `count` loudest kept, each
           peak-normalised to `peak` dBFS: <name>_1.flac ... for an "events" layer.
+          `cuts` [[start, end], ...] (s) names the calls instead (a howl or a dove's phrase is several
+          sounds with gaps), each faded over `fade` s.
+  `crest` dB over the RMS that a loop's transients are held to (a branch cracking in a quiet night).
+  `rate`  the written sample rate (default 32000 for loops, 48000 for events).
 
 Downloads use Freesound's public HQ previews (128 kbps MP3). They are the same recordings under the
 same licence; for lossless originals, download them while logged in and put them in the cache as
 <id>.wav — a cached WAV is preferred over the preview.
 
-Every source's licence is re-checked on its Freesound page (CC0 only) and credited in
-assets/sound/ambience/CREDITS.txt, which this script writes.
+Every source's licence is checked and credited in assets/sound/ambience/CREDITS.txt, which this script
+writes: Freesound, CC0 on the sound's page; "host": "ia", a publicdomain licenseurl in the item's
+archive.org metadata (CC0 or the Public Domain Mark); "host": "nps", the park library's own page saying
+its files are in the public domain. Anything else is refused.
+(Freesound and OpenGameArt ask AI agents not to fetch from them, in their robots.txt: an agent adding a
+sound uses the other two hosts, or asks the user to download the file into the cache.)
 """
 import argparse
 import json
@@ -33,7 +43,9 @@ import math
 import os
 import re
 import sys
+import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 
 try:
     import numpy as np
@@ -76,11 +88,85 @@ SOURCES = [
      "what": "ocean waves on a beach", "start": 2, "end": 44, "xfade": 4, "lufs": -24},
     {"name": "gull", "highpass": 300, "kind": "events", "id": 462462, "page": "/people/Soojay/sounds/462462/",
      "what": "a clean wildtrack of seagulls", "count": 6, "thresh": 20, "min_s": 0.3, "peak": -6},
+
+    # 2026-12-19: more nights, dawns, cities and biomes. "ia" = archive.org item + file, "nps" = a National Park
+    # Service sound library file. Windows were picked by spectrogram: steady, no voices, no handling noise.
+    # Nights
+    {"name": "crickets_warm", "host": "ia", "id": "aporee_65622_75786", "file": ".mp3", "highpass": 250, "kind": "loop",
+     "what": "crickets on a warm night, Texas", "start": 26, "end": 58, "xfade": 3, "lufs": -24},
+    {"name": "night_woods", "host": "ia", "id": "aporee_40830_46606", "file": ".mp3", "highpass": 250, "kind": "loop",
+     "what": "cicadas and katydids round midnight, north Georgia", "start": 8, "end": 38, "xfade": 3, "lufs": -24},
+    {"name": "frogs_marsh", "host": "ia", "id": "aporee_17778_20664", "file": ".mp3", "highpass": 150, "kind": "loop",
+     "rate": 24000, "what": "a frog chorus in a marshy field, Estonia", "start": 92, "end": 124, "xfade": 3, "lufs": -24},
+    {"name": "frogs_chorus", "host": "nps", "lib": "yell", "id": "yell-20150427T13BorealfrogSACRWISN", "dir": "imr",
+     "highpass": 200, "kind": "loop", "rate": 24000, "what": "boreal chorus frogs, Yellowstone", "start": 65, "end": 95, "xfade": 3, "lufs": -24},
+    {"name": "savanna_night", "host": "ia", "id": "aporee_43802_49858", "file": ".mp3", "highpass": 150, "lowpass": 8000, "kind": "loop",
+     "rate": 20000, "what": "toads and frogs at night in the Gran Sabana, Venezuela", "start": 110, "end": 142, "xfade": 3, "lufs": -24},
+    {"name": "dry_night", "host": "ia", "id": "aporee_51205_58439", "file": ".mp3", "highpass": 150, "kind": "loop",
+     "rate": 24000, "crest": 13, "what": "a quiet, dry night with a few insects, Alentejo", "start": 159, "end": 193, "xfade": 3, "lufs": -24},
+    # Dawns
+    {"name": "dove", "host": "ia", "id": "aporee_67844_78533", "file": ".mp3", "highpass": 300, "lowpass": 1500, "kind": "events",
+     "rate": 16000, "what": "a mourning dove, Ontario", "cuts": [[1.7, 7.4], [14.9, 20.6], [24.2, 29.9], [43.1, 48.8], [57.3, 63.0], [73.7, 79.4]],
+     "fade": 0.5, "peak": -8},
+    {"name": "dawn_woods", "host": "ia", "id": "sebenina_dawn_chorus", "file": ".mp3", "highpass": 200, "kind": "loop",
+     "what": "a dense dawn chorus, Slovakia", "start": 567, "end": 599, "xfade": 3, "lufs": -24},
+    {"name": "savanna_dawn", "host": "ia", "id": "aporee_33795_38875", "file": ".mp3", "highpass": 150, "kind": "loop",
+     "what": "first sounds of the day, Kruger Park", "start": 441, "end": 475, "xfade": 3, "lufs": -24},
+    {"name": "city_dawn", "host": "ia", "id": "aporee_55110_62996", "file": ".mp3", "highpass": 120, "kind": "loop",
+     "what": "early morning from a roof in Kolkata: crows, cuckoos, doves, sparrows", "start": 254, "end": 286, "xfade": 3, "lufs": -24},
+    # Days by biome
+    {"name": "prairie_day", "host": "ia", "id": "aporee_38588_44101", "file": ".mp3", "highpass": 200, "kind": "loop",
+     "what": "birds over the tall-grass prairie, Oklahoma", "start": 317, "end": 351, "xfade": 3, "lufs": -24},
+    {"name": "meadow_day", "host": "ia", "id": "aporee_57775_66141", "file": ".mp3", "highpass": 200, "lowpass": 9000, "kind": "loop",
+     "rate": 24000, "what": "insects and birds in a summer meadow, Bavaria", "start": 58, "end": 90, "xfade": 3, "lufs": -24},
+    {"name": "savanna_day", "host": "ia", "id": "aporee_24479_28408", "file": ".ogg", "highpass": 200, "lowpass": 10000, "kind": "loop",
+     "rate": 24000, "what": "birds and insects at the edge of a field, Tanzania", "start": 100, "end": 134, "xfade": 3, "lufs": -24},
+    {"name": "cicadas_day", "host": "ia", "id": "aporee_45114_51256", "file": ".mp3", "highpass": 250, "kind": "loop",
+     "what": "cicadas over a dry river bed, Andros", "start": 32, "end": 64, "xfade": 3, "lufs": -24},
+    {"name": "scrub_day", "host": "ia", "id": "aporee_48608_55334", "file": ".mp3", "highpass": 200, "kind": "loop",
+     "rate": 24000, "what": "birds and wind in the dry hills of Santa Clarita, California", "start": 106, "end": 140, "xfade": 3, "lufs": -24},
+    {"name": "boreal_day", "host": "nps", "lib": "romo", "id": "romo-DawnAmbientROMO6916SunValleyTrailFinal1", "dir": "imr", "highpass": 200,
+     "kind": "loop", "rate": 24000, "crest": 15, "what": "morning in conifer country, Rocky Mountain National Park", "start": 130, "end": 164, "xfade": 3, "lufs": -24},
+    {"name": "tundra_day", "host": "ia", "id": "aporee_44758_50865", "file": ".mp3", "highpass": 250, "kind": "loop",
+     "crest": 15, "what": "summer birds, Arnarstapi, Iceland", "start": 128, "end": 162, "xfade": 3, "lufs": -24},
+    # Cities
+    {"name": "city_rooftop", "host": "ia", "id": "aporee_55892_63865", "file": ".mp3", "highpass": 60, "kind": "loop", "rate": 24000,
+     "what": "a city from a rooftop, Liege", "start": 238, "end": 272, "xfade": 3, "lufs": -24},
+    {"name": "city_birds", "host": "ia", "id": "aporee_67013_77539", "file": ".mp3", "highpass": 80, "kind": "loop",
+     "what": "birds over traffic, Mexico City", "start": 183, "end": 217, "xfade": 3, "lufs": -24},
+    {"name": "city_crossing", "host": "ia", "id": "aporee_19709_22892", "file": ".mp3", "highpass": 60, "kind": "loop", "rate": 24000,
+     "what": "a street intersection, Hsinchu", "start": 8, "end": 42, "xfade": 3, "lufs": -24},
+    {"name": "city_night_bridge", "host": "ia", "id": "aporee_70173_81771", "file": ".mp3", "highpass": 70, "kind": "loop", "rate": 24000,
+     "what": "late-evening traffic by a bridge, Warsaw", "start": 78, "end": 112, "xfade": 3, "lufs": -24},
+    {"name": "city_night_avenue", "host": "ia", "id": "aporee_19017_22058", "file": ".mp3", "highpass": 70, "kind": "loop", "rate": 24000,
+     "what": "night traffic, Taipei", "start": 218, "end": 252, "xfade": 3, "lufs": -24},
+    {"name": "town_night", "host": "ia", "id": "aporee_64022_73825", "file": ".mp3", "highpass": 100, "kind": "loop", "rate": 24000,
+     "what": "midnight at the edge of Kolkata: crickets, distant traffic and a train", "start": 93, "end": 127, "xfade": 3, "lufs": -24},
+    {"name": "siren", "host": "nps", "lib": "sound", "id": "nri-SirenGRTE", "dir": "nri", "highpass": 200, "lowpass": 1300, "kind": "events",
+     "rate": 16000, "what": "a siren, far off (low-passed)", "cuts": [[0.1, 8.9]], "fade": 1.6, "peak": -10},
+    # Calls
+    {"name": "owl", "host": "ia", "id": "aporee_43984_50047", "file": ".mp3", "highpass": 450, "lowpass": 3000, "kind": "events",
+     "rate": 16000, "what": "a tawny owl, Loire", "cuts": [[8.4, 17.6], [38.8, 48.2], [74.8, 84.2], [107, 116.4], [138, 147.4], [174, 183.4]],
+     "fade": 0.6, "peak": -8},
+    {"name": "poorwill", "host": "nps", "lib": "sound", "id": "nri-CommonPoorwillGRBA", "dir": "nri", "highpass": 400, "kind": "events",
+     "rate": 24000, "what": "a common poorwill, Great Basin", "cuts": [[0.9, 6.8]], "fade": 0.2, "peak": -10},
+    {"name": "coyotes", "host": "nps", "lib": "yell", "id": "yell-YELLCoyotes150315", "dir": "imr", "highpass": 250, "kind": "events",
+     "rate": 24000, "what": "coyotes, Yellowstone", "cuts": [[1.8, 14.5], [13.6, 30], [49.5, 63.5]], "fade": 1.0, "peak": -8},
+    {"name": "wolves", "host": "nps", "lib": "yell", "id": "yell-YELLWolvesDec252013", "dir": "imr", "highpass": 180, "lowpass": 4000,
+     "kind": "events", "rate": 16000, "what": "wolves, Yellowstone", "cuts": [[0.3, 11], [16.2, 31], [37, 48.5], [48.6, 57.5]], "fade": 1.2, "peak": -8},
+    {"name": "loon", "host": "nps", "lib": "yell", "id": "yell-YELLCOLO20160913T18ms", "dir": "imr", "highpass": 400, "lowpass": 4000,
+     "kind": "events", "rate": 16000, "what": "a common loon, Yellowstone", "cuts": [[15, 25.5], [34.5, 49], [109, 121]], "fade": 1.0, "peak": -8},
+    {"name": "raven", "host": "nps", "lib": "yell", "id": "yell-RavenBlackSandBasin", "dir": "imr", "highpass": 250, "kind": "events",
+     "rate": 24000, "what": "a raven, Yellowstone", "cuts": [[3.8, 6.4], [6.4, 9.9]], "fade": 0.15, "peak": -8},
 ]
+
+NPS_LIB = {"yell": "https://www.nps.gov/yell/learn/photosmultimedia/soundlibrary.htm",
+           "romo": "https://www.nps.gov/romo/learn/photosmultimedia/soundlibrary.htm",
+           "sound": "https://www.nps.gov/subjects/sound/gallery.htm"}
 
 
 def fetch(url, path=None):
-    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (SatLightSim make_ambience)"})
+    req = urllib.request.Request(url, headers={"User-Agent": "make_ambience/2 (sample build script)"})
     with urllib.request.urlopen(req, timeout=60) as r:
         data = r.read()
     if path:
@@ -89,9 +175,61 @@ def fetch(url, path=None):
     return data
 
 
+def host_meta(src):
+    """Licence, title, author, link and download URL of an archive.org or National Park Service source."""
+    meta_path = os.path.join(CACHE, f"{src['id']}.json")
+    if os.path.exists(meta_path):
+        return json.load(open(meta_path, encoding="utf-8"))
+    if src["host"] == "ia":
+        d = json.loads(fetch("https://archive.org/metadata/" + src["id"]))
+        md = d["metadata"]
+        names = [f["name"] for f in d["files"] if f["name"].lower().endswith(src["file"])]
+        lic = str(md.get("licenseurl", ""))
+        who = md.get("creator", "")
+        meta = {"license": ("CC0 1.0" if "/zero/" in lic else "Public Domain Mark") if "publicdomain" in lic else None,
+                "license_url": lic, "title": str(md.get("title", "")), "author": (", ".join(who) if isinstance(who, list) else who).split("@")[0],
+                "link": "https://archive.org/details/" + src["id"],
+                "url": "https://archive.org/download/" + src["id"] + "/" + urllib.parse.quote(names[0]) if names else None}
+    else:
+        page = re.sub(r"\s+", " ", fetch(NPS_LIB[src["lib"]]).decode("utf-8", "replace"))
+        meta = {"license": "public domain" if "in the public domain" in page else None, "license_url": NPS_LIB[src["lib"]],
+                "title": src["id"], "author": "National Park Service", "link": NPS_LIB[src["lib"]],
+                "url": f"https://www.nps.gov/nps-audiovideo/legacy/mp3/{src['dir']}/avElement/{src['id']}.mp3"}
+    json.dump(meta, open(meta_path, "w", encoding="utf-8"), indent=1)
+    return meta
+
+
+def host_fetch(src):
+    """Downloads a "host" source into the cache (once), after its licence passed."""
+    meta = host_meta(src)
+    if not meta["license"]:
+        sys.exit(f"{src['name']}: {src['id']} is not marked CC0 / public domain ({meta['license_url'] or 'no licence'}) - refusing to ship it")
+    path = os.path.join(CACHE, src["id"] + src.get("file", ".mp3"))
+    if not os.path.exists(path):
+        if not meta["url"]:
+            sys.exit(f"{src['name']}: no {src['file']} file in {src['id']}")
+        fetch(meta["url"], path + ".part")
+        os.replace(path + ".part", path)
+    return path, meta
+
+
+def host_audio(src):
+    path, meta = host_fetch(src)
+    # Only the part in use: some of these recordings run for an hour.
+    t1 = max([c[1] for c in src["cuts"]]) if "cuts" in src else src["end"] + src["xfade"]
+    with sf.SoundFile(path) as f:
+        x = f.read(int((t1 + 1) * f.samplerate), dtype="float64", always_2d=True)
+        sr = f.samplerate
+    if x.shape[1] == 1:
+        x = np.repeat(x, 2, axis=1)
+    return x[:, :2], sr, meta
+
+
 def source_audio(src):
     """Cached original WAV if present, else the HQ preview (downloaded once). Also returns the author."""
     os.makedirs(CACHE, exist_ok=True)
+    if "host" in src:
+        return host_audio(src)
     meta_path = os.path.join(CACHE, f"{src['id']}.json")
     if os.path.exists(meta_path):
         meta = json.load(open(meta_path))
@@ -140,6 +278,10 @@ def highpass(x, hz):
     return fft_filter(x, lambda f: 1.0 / np.sqrt(1.0 + (hz / np.maximum(f, 1e-3)) ** 8)) if hz else x
 
 
+def lowpass(x, hz):
+    return fft_filter(x, lambda f: 1.0 / np.sqrt(1.0 + (f / hz) ** 8)) if hz else x
+
+
 def _biquad_mag(f, b, a):
     z = np.exp(-2j * np.pi * f / SR)
     return np.abs((b[0] + b[1] * z + b[2] * z * z) / (a[0] + a[1] * z + a[2] * z * z))
@@ -164,6 +306,19 @@ def resample_fft(x, n):
     return np.fft.irfft(Y, n=n, axis=0) * (n / len(x))
 
 
+def tame(x, crest_db):
+    """Holds transients (a cracking branch, a knock) to crest_db over the clip's RMS: the gain follows the peak
+    of 2.5-ms blocks, widened by four each way and smoothed, so nothing else is touched."""
+    n = int(0.0025 * SR)
+    k = len(x) // n
+    pk = np.abs(x[:k * n]).max(axis=1).reshape(k, n).max(axis=1)
+    pk = np.lib.stride_tricks.sliding_window_view(np.pad(pk, 4, mode="edge"), 9).max(axis=1)
+    thr = float(np.sqrt(np.mean(x ** 2))) * 10 ** (crest_db / 20)
+    g = np.minimum(1.0, thr / np.maximum(pk, 1e-9))
+    g = np.convolve(np.pad(g, 2, mode="edge"), np.ones(5) / 5, mode="valid")
+    return x * np.interp(np.arange(len(x)), (np.arange(k) + 0.5) * n, g)[:, None]
+
+
 def make_loop(x, src):
     s0, s1, xf = int(src["start"] * SR), int(src["end"] * SR), int(src["xfade"] * SR)
     s1 = min(s1, len(x) - xf)
@@ -175,16 +330,34 @@ def make_loop(x, src):
     fade_in, fade_out = np.sin(t * math.pi / 2), np.cos(t * math.pi / 2)
     out = seg[:L].copy()
     out[:xf] = seg[L:L + xf] * fade_out + seg[:xf] * fade_in
+    if "crest" in src:
+        out = tame(out, src["crest"])
     g = 10 ** ((src["lufs"] - lufs(out)) / 20)
     out *= g
-    out = resample_fft(out, int(round(len(out) * LOOP_SR / SR)))
+    out = resample_fft(out, int(round(len(out) * src.get("rate", LOOP_SR) / SR)))
     peak = float(np.max(np.abs(out)))
     if peak > 0.97:
         out *= 0.97 / peak  # the loudness target would clip: keep the peak, report the shortfall
     return [out]
 
 
+def make_cuts(x, src):
+    """The calls named by `cuts`, each with raised-cosine ends `fade` s long."""
+    out = []
+    for a, b in src["cuts"]:
+        e = x[int(a * SR):int(b * SR)].copy()
+        f = min(int(src.get("fade", 0.2) * SR), len(e) // 3)
+        w = 0.5 - 0.5 * np.cos(np.linspace(0.0, math.pi, f))[:, None]
+        e[:f] *= w
+        e[-f:] *= w[::-1]
+        e = resample_fft(e, int(round(len(e) * src.get("rate", SR) / SR)))  # (silent ends: periodic)
+        out.append(e * 10 ** (src["peak"] / 20) / max(float(np.max(np.abs(e))), 1e-9))
+    return out
+
+
 def make_events(x, src):
+    if "cuts" in src:
+        return make_cuts(x, src)
     mono = np.abs(x).max(axis=1)
     win = int(0.02 * SR)
     env = np.sqrt(np.convolve(mono ** 2, np.ones(win) / win, mode="same"))
@@ -219,28 +392,39 @@ def main():
     a = ap.parse_args()
     os.makedirs(OUT, exist_ok=True)
     report, credits, auditions = [], [], []
+    os.makedirs(CACHE, exist_ok=True)
+    wanted = [s for s in SOURCES if not a.names or s["name"] in a.names]
+    with ThreadPoolExecutor(5) as ex:  # the downloads, side by side
+        list(ex.map(host_fetch, [s for s in wanted if "host" in s]))
     for src in SOURCES:
-        x, sr, meta = source_audio(src)
-        credits.append(f"{src['name']}: \"{meta['title']}\" by {meta['author']} - https://freesound.org{src['page']} (CC0 1.0)")
-        if a.names and src["name"] not in a.names:
+        if "host" in src:
+            meta = host_meta(src)
+            credits.append(f"{src['name']}: {src['what']} - \"{meta['title']}\" by {meta['author']} - {meta['link']} ({meta['license']})")
+        else:
+            x, sr, meta = source_audio(src)
+            credits.append(f"{src['name']}: \"{meta['title']}\" by {meta['author']} - https://freesound.org{src['page']} (CC0 1.0)")
+        if src not in wanted:
             continue
-        x = highpass(resample(x, sr), src.get("highpass", 0))
+        if "host" in src:
+            x, sr, meta = source_audio(src)
+        x = lowpass(highpass(resample(x, sr), src.get("highpass", 0)), src.get("lowpass", 0))
         parts = make_loop(x, src) if src["kind"] == "loop" else make_events(x, src)
         files = []
         for i, p in enumerate(parts):
             fname = f"{src['name']}.flac" if src["kind"] == "loop" else f"{src['name']}_{i + 1}.flac"
-            rate = LOOP_SR if src["kind"] == "loop" else SR
+            rate = src.get("rate", LOOP_SR if src["kind"] == "loop" else SR)
             sf.write(os.path.join(OUT, fname), p.astype(np.float32), rate, subtype="PCM_16")
             files.append(fname)
             if a.audition:
                 wav = os.path.join(CACHE, "audition_" + fname.replace(".flac", ".wav"))
                 sf.write(wav, p.astype(np.float32), rate, subtype="PCM_16")
                 auditions.append(wav)
-        rate = LOOP_SR if src["kind"] == "loop" else SR
+        rate = src.get("rate", LOOP_SR if src["kind"] == "loop" else SR)
         report.append({"name": src["name"], "files": files, "seconds": [round(len(p) / rate, 1) for p in parts], "peak_dbfs": [round(20 * math.log10(max(float(np.max(np.abs(p))), 1e-9)), 1) for p in parts]})
     with open(os.path.join(OUT, "CREDITS.txt"), "w", encoding="utf-8") as f:
         f.write("Ambience recordings (generated by tools/make_ambience.py). All are CC0 1.0 (public domain\n"
-                "dedication) from freesound.org; credit is given anyway, with thanks.\n\n")
+                "dedication) or in the public domain: freesound.org, the radio aporee maps on archive.org and the\n"
+                "US National Park Service. Credit is given anyway, with thanks.\n\n")
         f.write("\n".join(credits) + "\n")
         f.write("\n" + ORIGINAL_NOTE)
     print(json.dumps(report, indent=1))

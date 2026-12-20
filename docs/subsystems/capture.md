@@ -79,6 +79,36 @@ frame), `src/VideoEncoder.h/.cpp` (NV12 BT.709 limited range -> H.264 .mp4: Wind
   drift ~0.1 level per 8 frames for 160+ frames in storm views (the first cut stopped at ~30 frames there with
   reference errors of 2 levels mean, 30 p99); a drift grows with the lag, a view's own flicker much less.
 
+### Every-frame recording (2026-12-11)
+
+`KB_VIDEO_FORCED` (F5, "Record Every Frame") / harness `video start forced=on`: a video of a view the machine cannot
+draw at the video's frame rate. `videoStart(..., forced)` makes the recording lossless (`VideoRecorder::requestFrame`
+every frame, from `videoFrameTick`) and `frameDt` returns `1 / fps` while `videoForcedActive()`, whatever the frame
+took (after a cinematic export's step and the harness's settle / path override, before `--fixed-dt`). Everything on
+the frame step (sim time, seeing, clouds, the temporal passes' frame counts) therefore advances as on a machine that
+holds the rate; the player sees the app in slow motion and the file plays at full speed. Same file settings as F6
+(`display.video_fps`, `video_scale`, `video_ui`); either key or the HUD button stops a recording of either kind.
+- **Back-pressure, never a drop.** `videoForcedStep` (called by `frameDt`, i.e. after `finalizeScreenshot` handed last
+  frame's copies to the worker) waits for a free readback buffer; none in 3 s means the encoder stalled, and the
+  recording is stopped with what is written.
+- **Silent live.** The device's sound runs on the wall clock (the rule for every lossless export); offline (a muted
+  harness run) the mix is pumped with the video's clock as before.
+- **Mouse look is scaled by step / wall time of the frame** (`videoLookScale_`, <= 1, applied to `dmx` / `dmy` in
+  buildUI before the harness's synthetic deltas): mouse deltas are pixels, not a rate, so unscaled a pan played back
+  faster than the hand moved by the slowdown. Keys, sticks and the cinematic modes are rates x dt already.
+- **Paced at the video's rate** (`targetFpsCap` returns `fps` while it runs): drawn faster, the sim would run
+  fast-forward in front of the player; the player's own cap would only slow the recording. With VSync (FIFO) the
+  sleep and the vblank beat (measured 24 frames/s drawn for a 30-fps recording on a 144 Hz monitor): slower, not worse.
+- **Wall-clock readers that shape the picture follow the video's clock:** the auto exposure's controller takes the
+  step as its dt; the tornado's presence fade reads `presentClockS()` (the steady clock minus the wall time the
+  recording did not take, `videoClockSkewS_`); automatic render scale goes to its ceiling and holds (no frame rate
+  to keep). The other wall-clock reads are throttles of background work (refraction tables, Kessler ranking, UI
+  refreshes), which only land earlier in video time.
+- Measured (RTX 3070 Ti, 1920x1072, the user's settings, `--fixed-dt 0`, Alps 2.5 km AGL by day, ~41 frames/s drawn):
+  forced 60 fps: 167 frames = 167 captures, 0 dropped, 0 repeated, 2.78 s of video in 4.08 s (`forced_speed` 0.72),
+  72 frames = 1.200 s of sim time; the F6 recording of the same view: 120 frames from 91 captures, 29 repeated.
+  ffprobe: every frame 1/60 s (1/30 s at `fps=30`).
+
 ## HQ photo (review 13, 2026-09-30)
 
 F8 (`KB_PHOTO`) or the sparkle-camera button beside the screenshot button in the bottom-left time bar:
@@ -92,7 +122,28 @@ the last one goes through the normal screenshot copy as `screenshots/satlight_hq
 back, `endPhoto` restores the settings and App the swapchain (a window resize waits for it). Every
 footprint-based LOD (terrain, city lights) follows the finer pixels, so a photo shows more detail than the
 window, not just more pixels. The bloom's radius is in its own texels and is NOT scaled (a tighter glow).
-~2.4 s at 3200x1800 (1600x900 window, 48 frames). Harness: `photo <name> [scale=] [frames=]`.
+Harness: `photo <name> [scale=] [frames=]`.
+
+**The photo's frames are a running mean of every pixel's own ray (2026-12-16, issue_20261215_192512).** While
+`photoState != 0` the cloud march runs at the full rate on the photo's grid (`SatelliteSimCloudsV2.cpp`,
+`kPhotoFullRatePixels`: up to 9M cloud-grid pixels, 1920x1009 at scale 2 is 7.7M; past that the 2 x 2 sparse grid,
+never the still / orbit blocks, so one frame's march stays well under the driver's 2-s watchdog), and
+`updatePhoto` sets `cv2HqHistWeight = 1 / n` for the photo's n-th frame, the weight the clouds' resolve and the sky
+TAA take the new frame at (the HQ cinematic export's settle frames do the same, `cineTick`; the resolve's sample cap
+goes to 256 with it). `photo_frames` is then the number of rays in each pixel's mean. Before, `requestPhoto` only
+zeroed `full_rate_above_km` and `sparse_when_still`: the full-res grid ignores both for its rate, and with
+`full_rate_above_km` at 0 the eye counted as in orbit, so after 8 quiet frames the photo marched one ray per
+`sparse_block_orbit` block (4 x 4 at the reporter's settings: ~4 rays a pixel in 48 frames) and blended them at the
+still weight (~0.04: an exponential mean that remembers ~25 visits whatever `photo_frames` says). Backlit sunset
+cloud at a 1.2-deg field came out as rings and squares at the block's pitch, noisier than the window
+(`qa/waves/20261215/evidence/c07/hq_before.png` / `hq_after.png`): at shot 3 the photo's high-pass sd in the
+backlit region goes 6.76 -> 4.36 levels (-36%, downscaled to the window's size; the window itself reads 3.3-4.0),
+the rings and the stair-stepped band are gone, small clumps remain. Cost, RTX 3070 Ti, 3840x2018, 48 frames, the
+issue's shots 3 and 2: **3.4 -> 10.1 s and 2.7 -> 6.7 s** (2.5-3x: 48 full marches of 7.7M rays, ~0.15-0.2 s each;
+14.9 / 11.2 s were measured once with another build running on the machine). The
+HQ cinematic export is NOT changed: it still marches the sparse grid at `photoState == 0` (its settle frames are a
+running mean already, but by the same rate code a pose's rays are the sparse grid's, not measured here; full rate
+there multiplies export time, a decision for the user).
 
 ## Cinematics (review 17, 2026-10-01)
 
@@ -103,7 +154,16 @@ window, not just more pixels. The bloom's radius is in its own texels and is NOT
 `cineKeys()`), so a path authored by a script shows in the window and the reverse. `cineTick` runs right after
 `harnessTick` in buildUI; while `cineActive()` WASD/Q-E and mouse look are off and `timePaused` is held (sim time
 set per frame from the shot). A cut applies the shot's stored look (`cineLookSettings`: clouds, clouds_v2,
-photometry, constellations, planets, render settings — never observer/camera/time/window/keys/audio). Export
+photometry, constellations, planets, render settings — never observer/camera/time/window/keys/audio). **The look
+is the cinematic's only while it runs**: `cineStart` keeps the player's (`cineSavedLook_` = `cineLookSettings()`, the
+same key set, plus the cloud map's drift offset / rate) and `cineStop` — every way out goes through it: Finished,
+Stopped, Esc, restarted (the stop runs before the new snapshot, so it is still the player's), a load of another
+file, an export done or cancelled, the harness budget — applies the entries a cut changed (`cineLookPatch`, nothing
+when the shots store no look) and resets the sky TAA / cloud history as a cut does. `saveSettings` while one runs
+(the app closing mid-play, a hint's save) merges the saved look over the shot's. A look changed DURING playback is
+dropped at the stop; scrubbing the timeline while idle still applies a shot's look (authoring, the player's own
+choice). Until 2026-12-10 a stop restored only `timePaused` and the HQ fields, so a stopped tour kept its shot's look
+for good (issue_20261210_185039: cloud coverage 0 and 153 other keys saved to settings.json). Export
 preview: `cineFixedDt_` = 1/fps (`frameDt`), one capture per frame, waiting for the COPY only. Export HQ: the photo
 target stays up for the whole export (`photoScaleActive`, saved/restored like `requestPhoto`), each pose settled
 "HQ photo settle frames" before its copy. The window's sliders hit-test their own laid-out track (the settings
@@ -303,8 +363,12 @@ follow mode is a free camera at the camera's place.
   `tools/harness/scripts/default_bookmarks.satcmd`** (header: the run.py line and the copy into data/bookmarks); the
   storm phase comes from harness `drift phase=` (`drift default` = the compiled-in offset), and `bookmark add id=`
   replaces a seeded default. The Venezuela rainbow is framed from the user's snapshot (record 40, 2026-10-04, at
-  rain 3.0 — the shipped `rain_amount` since 2026-10-06). **The list (2026-10-06, the user's picks): Great
-  Australian Eclipse, Blood Moon from Anchorage (14:10 UTC, the Moon ~29 deg up in the WSW over the city, 60 m up),
+  rain 3.0 — the shipped `rain_amount` since 2026-10-06). **The list (2026-10-06, the user's picks; five re-shot on the 2026-12-10 dates: Great African Eclipse 2041-04-30
+  11:52:31 with the comet beside the Sun (id `default_eclipse_solar_2041`; the old id still passes
+  `defaultBookmarkNeeds`), Starmind Formation Rings 2041-01-15, The Sun's Fury 2041-05-29 06:30, Twilight Starship
+  Launch 2040-12-08 12:20:34, Starmind Deployment 2040-12-08 02:42:13; the other five keep their 2036-37 dates, whose
+  weather and Sun they were framed on, with Starmind 65-79% built there): Great
+  Australian Eclipse (now African), Blood Moon from Anchorage (14:10 UTC, the Moon ~29 deg up in the WSW over the city, 60 m up),
   Solar Storm (the old "Aurora from Orbit"), Beam-lit Snow over Antarctica (the user's "Satbow over Antartica" at
   McMurdo: the bow was the beams lighting snow as rain, fixed the same day), Rainbow over Venezuela, Starmind
   Formation Rings.** Removed: Reflect Orbital over Anchorage, AI Satellites at Twilight, Los Angeles by Night,

@@ -72,7 +72,7 @@ All point pipelines are additive (ONE/ONE), depth-test LESS, and **write no dept
 
 | Source | Depth z | Cloud test | Terrain / mesh test |
 |---|---|---|---|
-| satellites (`sat_point`) | their range, in the unified log encoding | `cloudPointVisibilityAt`, per fragment, power 2 | hardware depth; the manual half-res test only for trails and render scale < 1 |
+| satellites (`sat_point`) | their range, in the unified log encoding | `cloudPointVisibilityAt`, per fragment, power 2 | hardware depth; the manual half-res test only at render scale < 1 |
 | stars, planets (`star_point`) | infinity (`kDepthFar`) | filtered cloud alpha / transmittance | hardware depth (any surface, cloud or Moon disc) |
 | city sprites | their range × 0.995 | as satellites | as satellites |
 
@@ -135,8 +135,7 @@ with probability ∝ the night map's density, for points:
 - only where a pixel spans more than "City sprites from" of ground.
 
 Their brightness is the cell's area / r² × the slant air × scintillation, capped below glare. They are drawn
-by the same point, bloom and glare draws. Picking skips them (index sentinel), and so does the trail pass
-(`meshPx = −1`).
+by the same point, bloom and glare draws. Picking skips them (index sentinel).
 
 ## 7. Meshes
 

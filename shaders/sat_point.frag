@@ -31,9 +31,9 @@ layout(set = 0, binding = 5) uniform sampler2D cloudTargetA; // a = tCloudOcclud
 layout(set = 0, binding = 6) uniform sampler2D cloudTargetB; // rgb = A_total (cloud transmittance)
 // Shared terrain/ocean depth (flare architecture overhaul added this binding for
 // flare_source.frag's own terrain test — already valid here, no descriptor changes needed).
-// Long-exposure trail follow-up: this pipeline's LIVE draw gets terrain occlusion for free from
-// the main render pass's hardware depth test, so this binding is normally unused here — only the
-// trail draw (no depth attachment of its own) sets pc.manualTerrainTest and pays for the fetch.
+// At renderScale 1.0 this pipeline gets terrain occlusion for free from the main render pass's
+// hardware depth test, so the binding is normally unused here — only a draw with
+// pc.manualTerrainTest set (renderScale < 1, see buildPointDrawPC) and the city lights pay for the fetch.
 layout(set = 0, binding = 7) uniform sampler2D sceneDepthTex;
 
 // Declares a prefix of PointDrawPC (128 bytes — see SatelliteSim.h), through the last field this
@@ -89,13 +89,18 @@ void main() {
         // A light on the ground (a city light, a wildfire's front: fragManualDepth) is dimmed by the transmittance of
         // what stands in front of it, T, not T^2 (2026-10-24): the dust haze over a dry-season savanna (T ~0.3 along a
         // grazing path 100 km long) squared hid every fire front past ~50 km.
-        cloudVis = cloudPointVisibilityAt(cloudTargetA, cloudTargetB, cloudUV, fragRangeM,
+        // A city light's fragRangeM is 0.95 of its range (sat_point.vert: the margin of the TERRAIN test below). Against
+        // the cloud it takes the true range (issue_20261212_225127 "allegedly clear sky over this city"): 5% of the
+        // range is more than a 1-2 km deck's height over the ground from ~20-40 km up: from 52.7 km over Toulouse the
+        // lights (0.95 x 52.4 km) read in front of the overcast's opaque distance (51.5 km) and drew whole through a deck
+        // of transmittance ~0.01, which hid them from 20 km down. The flare and glare sprites already test the true range.
+        cloudVis = cloudPointVisibilityAt(cloudTargetA, cloudTargetB, cloudUV,
+                                          fragManualDepth > 0.5 ? fragRangeM * (1.0 / 0.95) : fragRangeM,
                                           fragManualDepth > 0.5 ? 1.0 : kSatCloudSuppressPower);
     }
 
     // ── Terrain occlusion ─────────────────────────────────────────────────────
-    // Set by (a) the long-exposure trail draw, whose offscreen render pass has no depth attachment,
-    // and (b) the live draw at renderScale < 1.0, where the sky pass is a low-res prepass that never
+    // Set by the draw at renderScale < 1.0, where the sky pass is a low-res prepass that never
     // writes the frame's depth buffer (see buildPointDrawPC). At renderScale 1.0 the live draw
     // instead gets this for free from the hardware depth test against sat_sky.frag's gl_FragDepth.
     //

@@ -11,7 +11,7 @@ where the program keeps its settings, logs and pictures. Moving around is on [Co
   default roster of about 1.38 million satellites adds about 130 MB. Weak and integrated GPUs work through the
   lower [graphics presets](graphics-settings.md).
 
-The default roster is the sky of late 2036: the broadband constellations (Starlink, OneWeb, Amazon Leo, Guowang,
+The default roster is the sky of late 2040: the broadband constellations (Starlink, OneWeb, Amazon Leo, Guowang,
 Qianfan), the space stations, the Starmind orbital data centers, the Reflect Orbital mirrors, Hubble, the 2020
 Starlink benchmark shells, a field of space junk, and the geostationary belt of about 400 real satellites, each by
 name at its slot. With the deployment era on (the default), earlier dates show only what had been launched by then.
@@ -142,9 +142,10 @@ What is in it:
 | `pipeline_cache.bin` | Compiled shader pipelines, so later launches start fast (next to the exe when writable). Safe to delete |
 | `session.lock` | Present while the program runs; see crash recovery above |
 | `cinematics/` | Saved cinematics, one JSON file each |
-| `videos/` | Recorded videos (F6), `satlight_<date>_<time>.mp4` with a stereo 48 kHz AAC audio track (`Everything`, `Ambience only` or `Off` under Settings → Display → *Video* → **Sound**) |
+| `videos/` | Recorded videos (F6), `satlight_<date>_<time>.mp4` with a stereo 48 kHz AAC audio track (`Everything`, `Ambience only` or `Off` under Settings → Display → *Video* → **Sound**). An every-frame recording (F5) goes here too, without sound |
 | `traces/` | Magnitude traces exported as CSV |
 | `exports/` | Bulk brightness exports (CSV) |
+| `exports/photo/` | [Photo mode](photo-mode.md) pictures (`<UTC stamp>_<instrument>_<image>.png` or `.jpg`) and one folder per FITS export |
 | `perf_profiles/profile_log.jsonl` | Performance snapshots: one line per issue shot (F9, F7) and per Settings → Performance → Save snapshot |
 | `reports/` | Issue reports, one folder per issue with its shots (see [Reporting a problem](features.md#reporting-a-problem)) |
 | `report_exports/` | Issue reports exported as zip files, ready to send |
@@ -154,8 +155,8 @@ What is in it:
 | `satellite_models_debug/` | A 3D shape (OBJ) of every satellite model, for checking a mod |
 | `music_analysis/` | A cache of the soundtrack's key analysis |
 
-**Pictures** always go to a `screenshots/` folder next to the executable (or the user data folder if that one
-cannot be created):
+**Screenshots, HQ photos and cinematic exports** always go to a `screenshots/` folder next to the executable (or the
+user data folder if that one cannot be created). Photo mode's pictures go to `exports/photo/` above.
 
 | What | File |
 |---|---|

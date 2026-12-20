@@ -9,6 +9,11 @@
     "Ramp [a, b]: 0 at a -> 1 at b (a > b falls). [a, b, c, d]: rises a -> b, falls c -> d.",
     "Drivers: alt_m agl_m ground_m lat_deg lon_deg sun_el_deg ocean_near ocean_wide veg forest desert ice urban beam aurora wind cloud",
     "         glare_n glare_sum beam_site speed_mps eas time_scale following intro, plus <group>_count / <group>_near_m per shell group.",
+    "         shore_m = metres inland of the shoreline as drawn (negative on the water, +-19500): what surf and gulls follow.",
+    "         grass savanna shrub boreal temperate tropical tundra = shares of the land around (~60 km) in each class of the biome map.",
+    "         variety = 0..1, a slow pseudo-random field over the ground (~150 km) and time (~3 days): splits a place's sound between recordings.",
+    "         <group>_count counts WORKING satellites; <group>_alive = the working share of the shell near you (1 before the Sun's Fury).",
+    "         blackout = the Sun's Fury's storm, 0..1. debris_count = wreckage within 300 km. sun_limb_deg = the Sun above the camera's own horizon.",
     "         cloud = the 2D coverage map overhead, 0..1 (windy where it is cloudy, a light breeze where it is clear).",
     "         glare_n = flares glaring ON SCREEN (each counts 1 once 0.4 past the glare threshold); glare_sum = their combined strength past it.",
     "         glare_n reaches ~470 facing the Reflect ring from a lit site (hundreds of mirrors glare at once): shape it with multi-point mods.",
@@ -16,7 +21,7 @@
     "         music_gap = 0 while a track plays, a triangle over the silence between tracks (0 -> 1 halfway -> 0), 1 when no music is audible (off, paused, muted, high orbit).",
     "Mods are piecewise linear: \"in\": [a, b, c, ...] -> \"out\": [...] (same length, clamped at the ends).",
     "Mix: every place should total about 10 dB under the music (~-35 LUFS against its ~-25; ambience_tour.satcmd measures it).",
-    "Synths: wind hum drone beeps disk chorus surf saw pad bass (parameters: src/AmbientSynth.cpp). Files are relative to this folder;",
+    "Synths: wind hum drone beeps disk chorus surf saw pad bass rain thunder impact debris (parameters: src/AmbientSynth.cpp). Files are relative to this folder;",
     "        miniaudio decodes WAV, FLAC and MP3."
   ],
   "tonality": {
@@ -57,7 +62,7 @@
       "params": { "color": 0.4, "center_hz": 450, "q": 0.9, "body": 0.15, "body_hz": 140, "gust": 0.7, "gust_rate": 0.3, "hiss": 0.25, "width": 0.75 },
       "_note": "The bed every other ground voice sits on: it follows the WEATHER overhead (driver `cloud`, the 2D coverage map the clouds are drawn from - a full bed under cloud, a light breeze in clear air), so it is windy in some places and calm in others, and it is quieter than it was because it used to drown the rest. The jet stream and the alpine/desert/ice/sea winds keep the noise field (driver `wind`).",
       "mod": { "level": {"driver": "cloud", "in": [0.2, 0.75], "out": [0.4, 1.0]} },
-      "when": { "agl_m": [1500, 150], "ocean_near": [0.7, 0.3], "ground_m": [3200, 1800], "desert": [0.8, 0.4] }
+      "when": { "agl_m": [1500, 150], "shore_m": [-1500, -200], "ground_m": [3200, 1800], "desert": [0.8, 0.4] }
     },
     {
       "id": "wind_gust",
@@ -145,7 +150,7 @@
       "fade_out_s": 1.0,
       "params": { "color": 0.5, "center_hz": 380, "q": 0.8, "body": 0.2, "body_hz": 120, "gust": 0.8, "gust_rate": 0.35, "hiss": 0.5, "hiss_hz": 2800, "width": 0.8 },
       "mod": { "level": {"driver": "wind", "in": [0, 1], "out": [0.4, 1.0]} },
-      "when": { "agl_m": [1500, 150], "ocean_near": [0.7, 0.3], "ground_m": [3200, 1800], "desert": [0.4, 0.8] }
+      "when": { "agl_m": [1500, 150], "shore_m": [-1500, -200], "ground_m": [3200, 1800], "desert": [0.4, 0.8] }
     },
     {
       "id": "wind_alpine",
@@ -177,7 +182,8 @@
       "gain": 0.45,
       "fade_in_s": 2.0,
       "fade_out_s": 1.0,
-      "when": { "agl_m": [600, 50], "ocean_near": [0.05, 0.3, 0.85, 0.99] }
+      "_note": "Surf carries a few hundred metres: full on the sand, gone 900 m inland (shore_m is the drawn shoreline; until 2026-12-19 it was an ocean share within 3 km on a 5-km mask, and the waves reached towns well inland). ocean_wide keeps it off lakes.",
+      "when": { "agl_m": [600, 50], "shore_m": [-2500, -300, 150, 900], "ocean_wide": [0.02, 0.1] }
     },
     {
       "id": "gulls",
@@ -189,7 +195,7 @@
       "gain": 0.3,
       "fade_in_s": 2.0,
       "fade_out_s": 1.0,
-      "when": { "agl_m": [300, 30], "ocean_near": [0.05, 0.3, 0.9, 0.99], "sun_el_deg": [-4, 4], "ice": [0.3, 0.05], "time_scale": [3600, 300] }
+      "when": { "agl_m": [300, 30], "shore_m": [-5000, -800, 300, 1800], "ocean_wide": [0.02, 0.1], "sun_el_deg": [-4, 4], "ice": [0.3, 0.05], "time_scale": [3600, 300] }
     },
     {
       "id": "sea_open",
@@ -205,7 +211,7 @@
         "fizz": { "driver": "surface_wind", "in": [0.3, 2], "out": [0.4, 0.9] },
         "period": { "driver": "surface_wind", "in": [0.3, 2], "out": [12, 7] }
       },
-      "when": { "agl_m": [1500, 100], "ocean_near": [0.8, 1.0] }
+      "when": { "agl_m": [1500, 100], "ocean_near": [0.8, 1.0], "shore_m": [0, -1200] }
     },
     {
       "id": "sea_wind",
@@ -216,7 +222,7 @@
       "fade_out_s": 1.0,
       "params": { "color": 0.35, "center_hz": 800, "q": 0.7, "body": 0.1, "gust": 0.5, "gust_rate": 0.25, "hiss": 0.2, "width": 0.9 },
       "mod": { "level": {"driver": "wind", "in": [0, 1], "out": [0.4, 1.0]} },
-      "when": { "agl_m": [1500, 100], "ocean_near": [0.6, 0.95] }
+      "when": { "agl_m": [1500, 100], "shore_m": [-200, -1500] }
     },
     {
       "id": "crickets",
@@ -226,7 +232,136 @@
       "fade_in_s": 2.0,
       "fade_out_s": 1.0,
       "_note": "Crickets fall silent in Reflect Orbital light: 'beam' is ~1.8e6 at the centre of a lit spot, 0 outside.",
-      "when": { "agl_m": [300, 30], "sun_el_deg": [-2, -10], "ocean_near": [0.8, 0.4], "ice": [0.3, 0.05], "desert": [0.8, 0.4], "urban": [0.75, 0.35], "lat_deg": [-58, -50, 50, 58], "beam": [200000, 20000], "time_scale": [3600, 300] }
+      "when": { "agl_m": [300, 30], "sun_el_deg": [-2, -10], "shore_m": [-600, -50], "ice": [0.3, 0.05], "desert": [0.8, 0.4], "shrub": [0.9, 0.5], "savanna": [0.8, 0.4], "urban": [0.75, 0.35], "lat_deg": [-58, -50, 50, 58], "beam": [200000, 20000], "time_scale": [3600, 300] },
+      "any": [{"variety": [0.62, 0.38]}, {"lat_deg": [36, 42]}, {"lat_deg": [-36, -42]}]
+    },
+    {
+      "id": "crickets_warm",
+      "group": "nature",
+      "loop": "crickets_warm.flac",
+      "gain": 0.28,
+      "fade_in_s": 2.0,
+      "fade_out_s": 1.0,
+      "_note": "Another field of crickets: `variety` decides which of the two a place has.",
+      "when": {"agl_m": [300, 30], "sun_el_deg": [-2, -10], "variety": [0.38, 0.62], "lat_deg": [-42, -36, 36, 42], "shore_m": [-600, -50], "ice": [0.3, 0.05], "desert": [0.8, 0.4], "shrub": [0.9, 0.5], "savanna": [0.8, 0.4], "urban": [0.75, 0.35], "beam": [200000, 20000], "time_scale": [3600, 300]}
+    },
+    {
+      "id": "night_woods",
+      "group": "nature",
+      "loop": "night_woods.flac",
+      "gain": 0.2,
+      "fade_in_s": 2.0,
+      "fade_out_s": 1.0,
+      "_note": "Katydids and night cicadas: the woods of eastern North America.",
+      "when": {"agl_m": [300, 30], "sun_el_deg": [-2, -10], "temperate": [0.3, 0.7], "lat_deg": [22, 27, 41, 45], "lon_deg": [-105, -98, -65, -60], "shore_m": [-600, -50], "urban": [0.8, 0.4], "beam": [200000, 20000], "time_scale": [3600, 300]}
+    },
+    {
+      "id": "frogs_marsh",
+      "group": "nature",
+      "loop": "frogs_marsh.flac",
+      "gain": 0.2,
+      "fade_in_s": 2.0,
+      "fade_out_s": 1.0,
+      "_note": "A pond somewhere near: only where `variety` peaks.",
+      "when": {"agl_m": [300, 30], "sun_el_deg": [-2, -10], "variety": [0.7, 0.9], "lat_deg": [42, 47, 62, 66], "lon_deg": [-20, -12], "shore_m": [-600, -50], "urban": [0.75, 0.35], "beam": [200000, 20000], "time_scale": [3600, 300]},
+      "any": [{"temperate": [0.3, 0.7]}, {"boreal": [0.3, 0.7]}, {"grass": [0.3, 0.7]}]
+    },
+    {
+      "id": "frogs_chorus",
+      "group": "nature",
+      "loop": "frogs_chorus.flac",
+      "gain": 0.18,
+      "fade_in_s": 2.0,
+      "fade_out_s": 1.0,
+      "when": {"agl_m": [300, 30], "sun_el_deg": [-2, -10], "variety": [0.3, 0.1], "lat_deg": [34, 38, 60, 64], "lon_deg": [-170, -165, -60, -55], "shore_m": [-600, -50], "urban": [0.75, 0.35], "beam": [200000, 20000], "time_scale": [3600, 300]},
+      "any": [{"temperate": [0.3, 0.7]}, {"boreal": [0.3, 0.7]}, {"grass": [0.3, 0.7]}]
+    },
+    {
+      "id": "savanna_night",
+      "group": "nature",
+      "loop": "savanna_night.flac",
+      "gain": 0.28,
+      "fade_in_s": 2.0,
+      "fade_out_s": 1.0,
+      "when": {"agl_m": [300, 30], "sun_el_deg": [-2, -10], "savanna": [0.3, 0.7], "shore_m": [-600, -50], "urban": [0.75, 0.35], "beam": [200000, 20000], "time_scale": [3600, 300]}
+    },
+    {
+      "id": "dry_night",
+      "group": "nature",
+      "loop": "dry_night.flac",
+      "gain": 0.24,
+      "fade_in_s": 2.0,
+      "fade_out_s": 1.0,
+      "_note": "Deserts and dry scrub: a few insects and a lot of quiet.",
+      "when": {"agl_m": [300, 30], "sun_el_deg": [-2, -10], "shore_m": [-600, -50], "ice": [0.3, 0.05], "urban": [0.75, 0.35], "beam": [200000, 20000], "time_scale": [3600, 300]},
+      "any": [{"shrub": [0.3, 0.7]}, {"desert": [0.3, 0.7]}]
+    },
+    {
+      "id": "owl",
+      "group": "nature",
+      "events": ["owl_1.flac", "owl_2.flac", "owl_3.flac", "owl_4.flac", "owl_5.flac", "owl_6.flac"],
+      "interval_s": [25, 80],
+      "pan": 0.8,
+      "gain_jitter": 0.6,
+      "gain": 0.16,
+      "fade_in_s": 2.0,
+      "fade_out_s": 1.0,
+      "_note": "Tawny owls: Europe's woods.",
+      "when": {"agl_m": [300, 30], "sun_el_deg": [-4, -10], "lat_deg": [34, 38, 62, 65], "lon_deg": [-15, -10, 60, 70], "shore_m": [-600, -50], "urban": [0.5, 0.2], "beam": [200000, 20000], "time_scale": [3600, 300]},
+      "any": [{"temperate": [0.3, 0.7]}, {"boreal": [0.3, 0.7]}]
+    },
+    {
+      "id": "poorwill",
+      "group": "nature",
+      "events": ["poorwill_1.flac"],
+      "interval_s": [30, 110],
+      "pan": 0.8,
+      "gain_jitter": 0.6,
+      "gain": 0.1,
+      "fade_in_s": 2.0,
+      "fade_out_s": 1.0,
+      "_note": "Common poorwill: the dry west of North America.",
+      "when": {"agl_m": [300, 30], "sun_el_deg": [-4, -10], "lat_deg": [25, 30, 48, 51], "lon_deg": [-125, -121, -104, -100], "shore_m": [-600, -50], "urban": [0.5, 0.2], "beam": [200000, 20000], "time_scale": [3600, 300]},
+      "any": [{"shrub": [0.3, 0.7]}, {"desert": [0.3, 0.7]}, {"grass": [0.3, 0.7]}]
+    },
+    {
+      "id": "coyotes",
+      "group": "nature",
+      "events": ["coyotes_1.flac", "coyotes_2.flac", "coyotes_3.flac"],
+      "interval_s": [70, 240],
+      "pan": 0.8,
+      "gain_jitter": 0.6,
+      "gain": 0.12,
+      "fade_in_s": 2.0,
+      "fade_out_s": 1.0,
+      "when": {"agl_m": [300, 30], "sun_el_deg": [-4, -10], "lat_deg": [15, 20, 55, 59], "lon_deg": [-128, -124, -78, -70], "shore_m": [-600, -50], "urban": [0.6, 0.25], "time_scale": [3600, 300]},
+      "any": [{"shrub": [0.3, 0.7]}, {"desert": [0.3, 0.7]}, {"grass": [0.3, 0.7]}, {"temperate": [0.3, 0.7]}]
+    },
+    {
+      "id": "wolves",
+      "group": "nature",
+      "events": ["wolves_1.flac", "wolves_2.flac", "wolves_3.flac", "wolves_4.flac"],
+      "interval_s": [90, 300],
+      "pan": 0.8,
+      "gain_jitter": 0.6,
+      "gain": 0.14,
+      "fade_in_s": 2.0,
+      "fade_out_s": 1.0,
+      "when": {"agl_m": [300, 30], "sun_el_deg": [-2, -8], "lat_deg": [46, 51, 72, 75], "shore_m": [-600, -50], "urban": [0.4, 0.15], "ice": [0.5, 0.1], "time_scale": [3600, 300]},
+      "any": [{"boreal": [0.3, 0.7]}, {"tundra": [0.3, 0.7]}]
+    },
+    {
+      "id": "loon",
+      "group": "nature",
+      "events": ["loon_1.flac", "loon_2.flac", "loon_3.flac"],
+      "interval_s": [45, 150],
+      "pan": 0.8,
+      "gain_jitter": 0.6,
+      "gain": 0.14,
+      "fade_in_s": 2.0,
+      "fade_out_s": 1.0,
+      "_note": "Common loon: the lakes of the Canadian shield, at dusk and night.",
+      "when": {"agl_m": [300, 30], "sun_el_deg": [6, -2], "boreal": [0.3, 0.7], "lat_deg": [42, 45, 66, 70], "lon_deg": [-170, -165, -58, -52], "shore_m": [-600, -50], "urban": [0.4, 0.15], "time_scale": [3600, 300]}
     },
     {
       "id": "tropical_night",
@@ -235,7 +370,7 @@
       "gain": 0.3,
       "fade_in_s": 2.0,
       "fade_out_s": 1.0,
-      "when": { "agl_m": [300, 30], "sun_el_deg": [-2, -10], "forest": [0.3, 0.7], "lat_deg": [-28, -20, 20, 28], "urban": [0.75, 0.35], "beam": [200000, 20000], "time_scale": [3600, 300] }
+      "when": { "agl_m": [300, 30], "shore_m": [-600, -50], "sun_el_deg": [-2, -10], "forest": [0.3, 0.7], "lat_deg": [-28, -20, 20, 28], "urban": [0.75, 0.35], "beam": [200000, 20000], "time_scale": [3600, 300] }
     },
     {
       "id": "birds_forest",
@@ -244,7 +379,7 @@
       "gain": 0.35,
       "fade_in_s": 2.0,
       "fade_out_s": 1.0,
-      "when": { "agl_m": [300, 30], "sun_el_deg": [2, 10], "veg": [0.2, 0.6], "ice": [0.3, 0.05], "urban": [0.8, 0.4], "time_scale": [3600, 300] },
+      "when": { "agl_m": [300, 30], "shore_m": [-600, -50], "grass": [0.9, 0.5], "savanna": [0.8, 0.4], "boreal": [0.9, 0.5], "tundra": [0.9, 0.5], "shrub": [0.9, 0.5], "sun_el_deg": [2, 10], "veg": [0.2, 0.6], "ice": [0.3, 0.05], "urban": [0.8, 0.4], "time_scale": [3600, 300] },
       "any": [{"lat_deg": [18, 25, 58, 66]}, {"lat_deg": [-66, -58, -25, -18]}]
     },
     {
@@ -254,8 +389,120 @@
       "gain": 0.5,
       "fade_in_s": 2.0,
       "fade_out_s": 1.0,
-      "when": { "agl_m": [300, 30], "sun_el_deg": [-7, -2, 6, 14], "veg": [0.2, 0.6], "ice": [0.3, 0.05], "urban": [0.8, 0.4], "time_scale": [3600, 300] },
-      "any": [{"lat_deg": [18, 25, 58, 66]}, {"lat_deg": [-66, -58, -25, -18]}]
+      "when": { "agl_m": [300, 30], "shore_m": [-600, -50], "savanna": [0.8, 0.4], "sun_el_deg": [-7, -2, 6, 14], "veg": [0.2, 0.6], "ice": [0.3, 0.05], "urban": [0.8, 0.4], "time_scale": [3600, 300] },
+      "any": [{"lat_deg": [18, 25, 58, 66], "lon_deg": [-10, -15]}, {"lat_deg": [18, 25, 58, 66], "variety": [0.6, 0.4]}, {"lat_deg": [-66, -58, -25, -18]}]
+    },
+    {
+      "id": "doves",
+      "group": "nature",
+      "events": ["dove_1.flac", "dove_2.flac", "dove_3.flac", "dove_4.flac", "dove_5.flac", "dove_6.flac"],
+      "interval_s": [8, 24],
+      "pan": 0.8,
+      "gain_jitter": 0.6,
+      "gain": 0.22,
+      "fade_in_s": 2.0,
+      "fade_out_s": 1.0,
+      "_note": "Mourning doves: North and Central America, from first light through the morning; towns have them too.",
+      "when": {"agl_m": [300, 30], "sun_el_deg": [-4, 0, 14, 28], "lat_deg": [12, 17, 49, 53], "lon_deg": [-130, -125, -60, -55], "shore_m": [-600, -50], "urban": [0.95, 0.75], "ice": [0.3, 0.05], "time_scale": [3600, 300]},
+      "any": [{"temperate": [0.3, 0.7]}, {"grass": [0.3, 0.7]}, {"shrub": [0.3, 0.7]}, {"savanna": [0.3, 0.7]}, {"tropical": [0.3, 0.7]}]
+    },
+    {
+      "id": "dawn_woods",
+      "group": "nature",
+      "loop": "dawn_woods.flac",
+      "gain": 0.4,
+      "fade_in_s": 2.0,
+      "fade_out_s": 1.0,
+      "_note": "Eurasia's dense chorus; `variety` shares the dawns with birds_dawn.",
+      "when": {"agl_m": [300, 30], "sun_el_deg": [-7, -2, 6, 14], "veg": [0.2, 0.6], "lat_deg": [30, 35, 60, 66], "lon_deg": [-15, -10], "variety": [0.4, 0.6], "shore_m": [-600, -50], "ice": [0.3, 0.05], "urban": [0.8, 0.4], "time_scale": [3600, 300]}
+    },
+    {
+      "id": "savanna_dawn",
+      "group": "nature",
+      "loop": "savanna_dawn.flac",
+      "gain": 0.35,
+      "fade_in_s": 2.0,
+      "fade_out_s": 1.0,
+      "when": {"agl_m": [300, 30], "sun_el_deg": [-8, -3, 8, 16], "savanna": [0.3, 0.7], "shore_m": [-600, -50], "urban": [0.8, 0.4], "time_scale": [3600, 300]}
+    },
+    {
+      "id": "prairie_day",
+      "group": "nature",
+      "loop": "prairie_day.flac",
+      "gain": 0.28,
+      "fade_in_s": 2.0,
+      "fade_out_s": 1.0,
+      "_note": "Open grassland: the Americas and the south; meadow_day is Eurasia's.",
+      "when": {"agl_m": [300, 30], "sun_el_deg": [2, 10], "grass": [0.3, 0.7], "shore_m": [-600, -50], "ice": [0.3, 0.05], "urban": [0.8, 0.4], "time_scale": [3600, 300]},
+      "any": [{"lon_deg": [-30, -40], "lat_deg": [15, 20, 58, 62]}, {"lat_deg": [-12, -18]}]
+    },
+    {
+      "id": "meadow_day",
+      "group": "nature",
+      "loop": "meadow_day.flac",
+      "gain": 0.24,
+      "fade_in_s": 2.0,
+      "fade_out_s": 1.0,
+      "when": {"agl_m": [300, 30], "sun_el_deg": [5, 15], "grass": [0.3, 0.7], "lon_deg": [-20, -12], "lat_deg": [15, 20, 60, 65], "shore_m": [-600, -50], "ice": [0.3, 0.05], "urban": [0.8, 0.4], "time_scale": [3600, 300]}
+    },
+    {
+      "id": "savanna_day",
+      "group": "nature",
+      "loop": "savanna_day.flac",
+      "gain": 0.28,
+      "fade_in_s": 2.0,
+      "fade_out_s": 1.0,
+      "when": {"agl_m": [300, 30], "sun_el_deg": [6, 14], "savanna": [0.3, 0.7], "shore_m": [-600, -50], "urban": [0.8, 0.4], "time_scale": [3600, 300]}
+    },
+    {
+      "id": "scrub_day",
+      "group": "nature",
+      "loop": "scrub_day.flac",
+      "gain": 0.22,
+      "fade_in_s": 2.0,
+      "fade_out_s": 1.0,
+      "when": {"agl_m": [300, 30], "sun_el_deg": [2, 10], "shrub": [0.3, 0.7], "shore_m": [-600, -50], "ice": [0.3, 0.05], "urban": [0.8, 0.4], "time_scale": [3600, 300]}
+    },
+    {
+      "id": "cicadas_day",
+      "group": "nature",
+      "loop": "cicadas_day.flac",
+      "gain": 0.16,
+      "fade_in_s": 2.0,
+      "fade_out_s": 1.0,
+      "_note": "Cicadas in the heat of the day round the Mediterranean.",
+      "when": {"agl_m": [300, 30], "sun_el_deg": [18, 32], "shrub": [0.3, 0.7], "lat_deg": [28, 32, 44, 47], "lon_deg": [-15, -10, 50, 60], "shore_m": [-600, -50], "urban": [0.8, 0.4], "time_scale": [3600, 300]}
+    },
+    {
+      "id": "boreal_day",
+      "group": "nature",
+      "loop": "boreal_day.flac",
+      "gain": 0.28,
+      "fade_in_s": 2.0,
+      "fade_out_s": 1.0,
+      "when": {"agl_m": [300, 30], "sun_el_deg": [2, 10], "boreal": [0.3, 0.7], "shore_m": [-600, -50], "ice": [0.4, 0.1], "urban": [0.8, 0.4], "time_scale": [3600, 300]}
+    },
+    {
+      "id": "tundra_day",
+      "group": "nature",
+      "loop": "tundra_day.flac",
+      "gain": 0.2,
+      "fade_in_s": 2.0,
+      "fade_out_s": 1.0,
+      "when": {"agl_m": [300, 30], "sun_el_deg": [-2, 6], "tundra": [0.3, 0.7], "lat_deg": [50, 56], "shore_m": [-600, -50], "ice": [0.5, 0.1], "urban": [0.8, 0.4], "time_scale": [3600, 300]}
+    },
+    {
+      "id": "raven",
+      "group": "nature",
+      "events": ["raven_1.flac", "raven_2.flac"],
+      "interval_s": [25, 90],
+      "pan": 0.9,
+      "gain_jitter": 0.6,
+      "gain": 0.12,
+      "fade_in_s": 2.0,
+      "fade_out_s": 1.0,
+      "when": {"agl_m": [300, 30], "sun_el_deg": [2, 10], "lat_deg": [20, 27], "shore_m": [-600, -50], "urban": [0.5, 0.2], "ice": [0.6, 0.2], "time_scale": [3600, 300]},
+      "any": [{"boreal": [0.3, 0.7]}, {"tundra": [0.3, 0.7]}, {"desert": [0.3, 0.7]}, {"shrub": [0.3, 0.7]}]
     },
     {
       "id": "jungle_day",
@@ -264,7 +511,7 @@
       "gain": 0.35,
       "fade_in_s": 2.0,
       "fade_out_s": 1.0,
-      "when": { "agl_m": [300, 30], "sun_el_deg": [2, 10], "forest": [0.3, 0.7], "lat_deg": [-25, -18, 18, 25], "urban": [0.8, 0.4], "time_scale": [3600, 300] }
+      "when": { "agl_m": [300, 30], "shore_m": [-600, -50], "sun_el_deg": [2, 10], "forest": [0.3, 0.7], "lat_deg": [-25, -18, 18, 25], "urban": [0.8, 0.4], "time_scale": [3600, 300] }
     },
     {
       "id": "jungle_night",
@@ -273,7 +520,7 @@
       "gain": 0.3,
       "fade_in_s": 2.0,
       "fade_out_s": 1.0,
-      "when": { "agl_m": [300, 30], "sun_el_deg": [-2, -10], "forest": [0.3, 0.7], "lat_deg": [-25, -18, 18, 25], "urban": [0.8, 0.4], "time_scale": [3600, 300] }
+      "when": { "agl_m": [300, 30], "shore_m": [-600, -50], "sun_el_deg": [-2, -10], "forest": [0.3, 0.7], "lat_deg": [-25, -18, 18, 25], "urban": [0.8, 0.4], "time_scale": [3600, 300] }
     },
     {
       "id": "city_day",
@@ -282,7 +529,8 @@
       "gain": 0.3,
       "fade_in_s": 2.0,
       "fade_out_s": 1.0,
-      "when": { "agl_m": [500, 60], "urban": [0.3, 0.7], "sun_el_deg": [-8, 0], "time_scale": [3600, 300] }
+      "when": { "agl_m": [500, 60], "variety": [0.6, 0.4], "urban": [0.3, 0.7], "sun_el_deg": [-8, 0], "time_scale": [3600, 300] },
+      "any": [{"lat_deg": [30, 34], "lon_deg": [68, 60]}, {"lat_deg": [30, 34], "lon_deg": [150, 155]}, {"lat_deg": [46, 50]}, {"lat_deg": [-34, -38]}]
     },
     {
       "id": "city_night",
@@ -291,7 +539,90 @@
       "gain": 0.3,
       "fade_in_s": 2.0,
       "fade_out_s": 1.0,
-      "when": { "agl_m": [500, 60], "urban": [0.3, 0.7], "sun_el_deg": [0, -8], "time_scale": [3600, 300] }
+      "when": { "agl_m": [500, 60], "variety": [0.6, 0.4], "urban": [0.3, 0.7], "sun_el_deg": [0, -8], "time_scale": [3600, 300] },
+      "any": [{"lon_deg": [68, 60]}, {"lon_deg": [150, 155]}, {"lat_deg": [46, 50]}, {"lat_deg": [-9, -14]}]
+    },
+    {
+      "id": "city_rooftop",
+      "group": "city",
+      "loop": "city_rooftop.flac",
+      "gain": 0.28,
+      "fade_in_s": 2.0,
+      "fade_out_s": 1.0,
+      "_note": "Cities by region and `variety`: city_day / city_rooftop in the cool latitudes, city_birds in the warm ones, city_crossing in south and east Asia; the nights likewise.",
+      "when": {"agl_m": [500, 60], "urban": [0.3, 0.7], "sun_el_deg": [-8, 0], "variety": [0.4, 0.6], "time_scale": [3600, 300]},
+      "any": [{"lat_deg": [30, 34], "lon_deg": [68, 60]}, {"lat_deg": [30, 34], "lon_deg": [150, 155]}, {"lat_deg": [46, 50]}, {"lat_deg": [-34, -38]}]
+    },
+    {
+      "id": "city_birds",
+      "group": "city",
+      "loop": "city_birds.flac",
+      "gain": 0.28,
+      "fade_in_s": 2.0,
+      "fade_out_s": 1.0,
+      "when": {"agl_m": [500, 60], "urban": [0.3, 0.7], "sun_el_deg": [-8, 0], "time_scale": [3600, 300]},
+      "any": [{"lat_deg": [-38, -34, 30, 34], "lon_deg": [68, 60]}, {"lat_deg": [-38, -34, 30, 34], "lon_deg": [150, 155]}, {"lat_deg": [-38, -34, -14, -9]}]
+    },
+    {
+      "id": "city_crossing",
+      "group": "city",
+      "loop": "city_crossing.flac",
+      "gain": 0.28,
+      "fade_in_s": 2.0,
+      "fade_out_s": 1.0,
+      "when": {"agl_m": [500, 60], "urban": [0.3, 0.7], "sun_el_deg": [-8, 0], "lat_deg": [-14, -9, 46, 50], "lon_deg": [60, 68, 150, 155], "time_scale": [3600, 300]}
+    },
+    {
+      "id": "city_dawn",
+      "group": "city",
+      "loop": "city_dawn.flac",
+      "gain": 0.22,
+      "fade_in_s": 2.0,
+      "fade_out_s": 1.0,
+      "_note": "Crows, koels and doves over a waking city: south and south-east Asia.",
+      "when": {"agl_m": [500, 60], "urban": [0.3, 0.7], "sun_el_deg": [-7, -2, 10, 20], "lat_deg": [-10, -5, 30, 34], "lon_deg": [60, 66, 108, 112], "time_scale": [3600, 300]}
+    },
+    {
+      "id": "city_night_bridge",
+      "group": "city",
+      "loop": "city_night_bridge.flac",
+      "gain": 0.28,
+      "fade_in_s": 2.0,
+      "fade_out_s": 1.0,
+      "when": {"agl_m": [500, 60], "urban": [0.3, 0.7], "sun_el_deg": [0, -8], "variety": [0.4, 0.6], "time_scale": [3600, 300]},
+      "any": [{"lon_deg": [68, 60]}, {"lon_deg": [150, 155]}, {"lat_deg": [46, 50]}, {"lat_deg": [-9, -14]}]
+    },
+    {
+      "id": "city_night_avenue",
+      "group": "city",
+      "loop": "city_night_avenue.flac",
+      "gain": 0.28,
+      "fade_in_s": 2.0,
+      "fade_out_s": 1.0,
+      "when": {"agl_m": [500, 60], "urban": [0.3, 0.7], "sun_el_deg": [0, -8], "lat_deg": [-14, -9, 46, 50], "lon_deg": [60, 68, 150, 155], "time_scale": [3600, 300]}
+    },
+    {
+      "id": "town_night",
+      "group": "city",
+      "loop": "town_night.flac",
+      "gain": 0.2,
+      "fade_in_s": 2.0,
+      "fade_out_s": 1.0,
+      "_note": "The edge of town on a warm night: insects over a far-off road.",
+      "when": {"agl_m": [500, 60], "urban": [0.08, 0.25, 0.45, 0.7], "sun_el_deg": [0, -8], "lat_deg": [-36, -32, 34, 38], "time_scale": [3600, 300]}
+    },
+    {
+      "id": "siren",
+      "group": "city",
+      "events": ["siren_1.flac"],
+      "interval_s": [100, 340],
+      "pan": 0.9,
+      "gain_jitter": 0.5,
+      "gain": 0.07,
+      "fade_in_s": 2.0,
+      "fade_out_s": 1.0,
+      "_note": "Streets away (low-passed), a few times an hour.",
+      "when": {"agl_m": [500, 60], "urban": [0.6, 0.9], "time_scale": [3600, 300]}
     },
     {
       "id": "air_low",
@@ -407,10 +738,10 @@
       "gain": 0.2,
       "fade_in_s": 2.5,
       "fade_out_s": 1.5,
-      "_note": "Among the broadband shells: a low phased buzz on 2x the root, and now and then a soft status motif on 4x.",
+      "_note": "Among the broadband shells: a low phased buzz on 2x the root, and now and then a soft status motif on 4x. Silent under the Sun's Fury's storm (blackout) and faded out with the shell's working share after it (comms_alive).",
       "params": { "f0": {"root": 2}, "harmonics": 7, "bright": 1.3, "odd": 0.5, "detune": 2.5, "phaser": 0.7, "phaser_rate": 0.06, "phaser_depth": 0.9, "phaser_fb": 0.55, "air": 0.05, "tone_ratio": 2, "tone_ms": 160, "tone_level": 0.6, "swell": 0.2 },
       "mod": { "tones": {"driver": "comms_count", "in": [1, 80], "out": [0.03, 0.25]} },
-      "when": { "comms_count": [0.3, 3], "alt_m": [100000, 200000] }
+      "when": { "comms_count": [0.3, 3], "comms_alive": [0.35, 0.85], "debris_count": [150, 30], "blackout": [0.5, 0.15], "alt_m": [100000, 200000] }
     },
     {
       "id": "datacenter_hum",
@@ -419,10 +750,27 @@
       "gain": 0.2,
       "fade_in_s": 2.0,
       "fade_out_s": 1.2,
-      "_note": "Inside the AI datacenter disk: a fridge-like hum on the root that cycles on and off, a thin whine on 16x the root (an octave-multiple of the comms drone, so the two agree), soft status tones on 3x.",
+      "_note": "Inside the AI datacenter disk: a fridge-like hum on the root that cycles on and off, a thin whine on 16x the root (an octave-multiple of the comms drone, so the two agree), soft status tones on 3x. Silent under the Sun's Fury's storm (blackout) and faded out with the shell's working share after it (datacenter_alive).",
       "params": { "f0": {"root": 1}, "harmonics": 5, "bright": 1.2, "odd": 0.2, "detune": 2, "phaser": 0.3, "phaser_rate": 0.04, "whine": 0.5, "whine_ratio": 16, "whine_wobble": 5, "air": 0.15, "air_hz": 500, "cycle_s": 45, "cycle_depth": 0.5, "tone_ratio": 3, "tone_ms": 220, "tone_level": 0.5, "swell": 0.1 },
       "mod": { "tones": {"driver": "datacenter_near_m", "in": [30000, 2000], "out": [0.02, 0.15]} },
-      "when": { "datacenter_near_m": [60000, 6000], "alt_m": [100000, 200000] }
+      "when": { "datacenter_near_m": [60000, 6000], "datacenter_alive": [0.35, 0.85], "debris_count": [150, 30], "blackout": [0.5, 0.15], "alt_m": [100000, 200000] }
+    },
+    {
+      "id": "debris_field",
+      "group": "space",
+      "synth": "debris",
+      "gain": 0.3,
+      "fade_in_s": 5.0,
+      "fade_out_s": 3.0,
+      "_note": "What replaces the shells' hum after the Sun's Fury: a sea of tumbling wreckage. A low beating drone on the root with a semitone swelling against it, and rattles - each a piece tumbling through the sunlight, fluttering at its own rate as loud as its light curve. More wreckage near you (debris_count) = more rattles, more tension; in the Earth's shadow nothing glints and only the drone is left.",
+      "params": {"f0": {"root": 1}, "beat_cents": 9, "grit": 0.25, "flutter_hz": 9, "metal_hz": 1500, "ring_s": 0.05, "length_s": 2.4, "tone_hz": 5200, "reverb": 0.5, "reverb_s": 3.0, "width": 0.9},
+      "mod": {
+        "level": {"driver": "debris_count", "in": [3, 60, 1000], "out": [0.5, 0.8, 1.0]},
+        "density": {"driver": "debris_count", "in": [2, 20, 200, 2000], "out": [0.2, 0.8, 2.0, 3.5]},
+        "tension": {"driver": "debris_count", "in": [5, 200, 2000], "out": [0.15, 0.45, 0.75]},
+        "flash": {"driver": "sun_limb_deg", "in": [-1.5, 0.5], "out": [0.0, 1.0]}
+      },
+      "when": {"debris_count": [2, 25], "alt_m": [100000, 200000, 2500000, 5000000]}
     }
   ]
 }

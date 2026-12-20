@@ -62,7 +62,8 @@ enum class JointMode : uint32_t
                          // as possible (a solar-array gimbal)
     EdgeOn,              // rotate so body `vector` is perpendicular to `target` (smaller solution)
     FixedAngle,          // constant rotation of `angleDeg`
-    FlareMitigationTilt, // rotation by the global flareMitigationTiltDeg slider
+    FlareMitigationTilt, // rotation by the global flareMitigationTiltDeg slider, within the joint's own
+                         // angle_deg (floor) and limit_deg (cap): attFlareTiltRad
     EdgeOnContinuous,    // EdgeOn, always the SAME branch (axis x vector turned toward the target): continuous in
                          // time, the joint turning once per orbit (the ISS TRRJ radiators, 2026-10-20: EdgeOn's
                          // "smaller rotation" swapped branches twice an orbit and the radiators flipped 180 deg)
@@ -96,7 +97,12 @@ struct AttitudeGroup
     // acos(R / r) (23.2 deg at 560 km, 29.6 at 960). On a nadir-locked parent whose tracked vector is zenith at rest,
     // limit_deg -1 keeps that face 1 deg inside the cone no line of sight from the ground reaches, at every altitude.
     bool jointLimitFromLimb = false;
-    float jointAngleDeg = 0.0f;   // FixedAngle rotation
+    float jointAngleDeg = 0.0f;   // FixedAngle rotation; FlareMitigationTilt: the model's own tilt (attFlareTiltRad)
+    // Root only, set at run time (never read from a model file): the whole craft turned this far about the body
+    // triad's SECOND axis, after the attitude law. For a root whose primary axis is (sin p, 0, cos p) with the
+    // secondary on +X, a turn of d is the same craft built with p + d (B(p + d)^T B(p) is this rotation), so the
+    // baked lobes and occlusion (triad coordinates) stay valid: the live Starmind bus pitch (applyStarmindBusPitch).
+    float rootTurnDeg = 0.0f;
 
     bool operator==(const AttitudeGroup &o) const
     {
@@ -106,9 +112,17 @@ struct AttitudeGroup
                jointMode == o.jointMode && jointAxis == o.jointAxis && jointVector == o.jointVector &&
                jointTarget == o.jointTarget && jointLimitDeg == o.jointLimitDeg &&
                jointLimitFromLimb == o.jointLimitFromLimb &&
-               jointAngleDeg == o.jointAngleDeg;
+               jointAngleDeg == o.jointAngleDeg && rootTurnDeg == o.rootTurnDeg;
     }
 };
+
+// The angle a FlareMitigationTilt joint turns: the global slider, never less than the model's own tilt ("angle_deg"
+// on the joint: a design that flies tilted, the mitigated Starminds' 15 deg) and never more than its "limit_deg".
+// sat_orbit.comp groupFrame is the same expression.
+inline double attFlareTiltRad(const AttitudeGroup &g, double globalTiltRad)
+{
+    return std::min(std::max(globalTiltRad, glm::radians((double)g.jointAngleDeg)), glm::radians((double)g.jointLimitDeg));
+}
 
 // One rigid attitude group, GPU form (64 bytes, std430). Every body-frame vector is stored in the
 // ROOT group's TRIAD coordinates — (t1b·v, t2b·v, t3b·v), with t1b = primaryAxis, t2b =
@@ -132,7 +146,7 @@ struct GpuAttGroup
     float jointAngleRad;
     uint32_t parent; // parent group index, 0xFFFFFFFF = root
     float jointLimitLimb; // 1 = jointLimitRad is added to the limb dip acos(R_EARTH / R_sat) (AttitudeGroup::jointLimitFromLimb)
-    float pad1;
+    float rootTurnRad; // roots: the frame turned about its second axis after the law (AttitudeGroup::rootTurnDeg); was pad1
 };
 static_assert(sizeof(GpuAttGroup) == 64, "GpuAttGroup layout mismatch");
 
@@ -181,7 +195,16 @@ struct AttGeometry
     // of a 560 km orbit (kAttDefaultRadiusM) — the illustrative / tool poses only; every orbit-driven caller sets it.
     double radiusM = 0.0;
     bool forceTumble = false; // a dead satellite (Kessler): the root tumbles whatever its law
+    // With forceTumble, a dead ROSTER satellite (2026-12-15, issue_20261215_200601): the whole craft, joints included,
+    // is posed by its law at the moment it died (nadir / velocity / siteIdeal turned back along the orbit by
+    // deadMeanMot * deadTau; the Sun as now) and that pose turned about tumbleAxis by deadTumbleAngle(deadTau,
+    // deadRate, deadDelta): no step at death, the joints frozen where they were. sat_orbit.comp mirrors it.
+    bool deadOp = false;
+    double deadTau = 0.0, deadRate = 0.0, deadDelta = 0.0, deadMeanMot = 0.0;
     bool jointsRest = false;  // "open book" (a train raising, launches): every joint at its rest angle
+    // With jointsRest: the share of each joint's law angle (0 = at rest; a raising satellite easing out of the open
+    // book above SatModel::openBookBelowM, satRestEaseAt). sat_orbit.comp: gJointsLaw.
+    double restEase = 0.0;
     // Attitude override (launches, 2026-10-20): a satellite in a payload stack, just released from it, a fairing half
     // or a rocket stage. The root group's body -> world rotation is slerp(the law's, fixR, fixW): fixW 1 = fixR alone.
     double fixW = 0.0;
@@ -196,6 +219,17 @@ struct GroupPose
 };
 std::vector<GroupPose> evalGroupPoses(const std::vector<AttitudeGroup> &groups, const AttGeometry &geo,
                                       bool jointsAtZero);
+// A dead roster satellite's tumble angle tau seconds after the whole second it is drawn dead from (AttGeometry::deadOp;
+// sat_orbit.comp DEAD_SPINUP_S): rate * tau plus the absolute phase at death (delta, [0, 2 pi)) eased in over
+// kDeadSpinUpS. 0 at tau = 0 (the pose it flew), and from kDeadSpinUpS on the absolute tumble ph0 + rate (t - epoch)
+// whenever it died: a satellite seen dying and one jumped to agree once it has spun up, so a hold released later
+// (kesslerRosterHold) moves it by the orbit's turn over the held seconds only (< 1 deg).
+constexpr double kDeadSpinUpS = 30.0;
+inline double deadTumbleAngle(double tau, double rate, double delta)
+{
+    const double x = tau <= 0.0 ? 0.0 : tau >= kDeadSpinUpS ? 1.0 : tau / kDeadSpinUpS;
+    return rate * std::max(tau, 0.0) + delta * x * x * (3.0 - 2.0 * x);
+}
 // Extra translation of a component of `group` whose joint turns it about its own pivot (rest offset
 // from the group hinge — SatComponent::pivot): (R_parent − R_group)·pivot. Zero for a root group, a
 // zero pivot, or joints at rest. Every consumer that poses a POSITION adds it (occlusion samples and
@@ -432,6 +466,10 @@ struct SatModel
     // Deployment after release from a launch vehicle (JSON "deployment", 2026-10-19): the stowable components unfold
     // over unfoldDurS, starting unfoldDelayS after the satellite leaves its dispenser. 0 = arrives deployed.
     double unfoldDelayS = 0.0, unfoldDurS = 0.0;
+    // (JSON "deployment": "open_book_below_km", 2026-12-10) A train member raising flies "open book" (every joint at
+    // rest: the low-drag pose) only below this height above the Earth's radius (m), and its on-station law above it,
+    // eased in over kOpenBookEaseS (SatelliteSimLaunches.cpp memberRecord). 0 = open book the whole raise.
+    double openBookBelowM = 0.0;
     // Docking ports (JSON "docking_ports", 2026-10-20, crew rotations): where a visiting spacecraft docks, in the
     // ROOT group's body frame (the station's), the contact point and the port's outward axis. Render/mission data
     // only (no photometry).

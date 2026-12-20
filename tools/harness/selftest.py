@@ -459,9 +459,9 @@ def mission_ops_trace():
     sys.path.insert(0, HERE)
     import mission_ops
     out, res, _ = run("mission_ops", """
-time set 2036-11-22T00:00:00Z
+time set 2040-12-08T00:00:00Z
 time pause
-launch trace from=2036-11-22 days=400
+launch trace from=2040-12-08 days=400
 """)
     tr = result(res, "launch trace")["result"]["trace"]
     found = [c for c in tr["combos"] if c.get("found")]

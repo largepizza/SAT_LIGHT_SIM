@@ -171,6 +171,11 @@ const float kCityUpwellStrength = 0.004;
 const float kNightFloor         = 0.002;
 const float kDustCityK          = 1.0;     // dust's share of the fog's city glow (review 20)
 const float kCityCompressK      = 0.08;
+// The city's skyglow ABOVE a cloud (issue_20261213_013725): the upper hemisphere's mean radiance of sat_sky.frag's dome
+// in-scatter (accumCity x cityGlowTint x 0.758 x kNightGlowScale 2e-7 per m) over a sample at height h, for a city of
+// brightness cb under it: cb x H_R e^(-h / H_R) x 2.2 (the hemisphere's mean air path in scale heights, the glow's extent
+// ~60 km, the sky's own extinction: 2.1-2.3 from 2 to 6 km). 0.758 x 2e-7 x 7994 x 2.2.
+const float kCityDomeUp         = 2.67e-3;
 float cityBrightness(float lum) { float raw = max(0.0, lum - kNightFloor); return raw / (raw + kCityCompressK); }
 
 vec3 rayDirAt(vec2 texel, ivec2 size, float tanHalfFov, mat3 camToENU) {
@@ -223,6 +228,38 @@ const float kCv2MoonMieCap = 40.0;   // the Mie table's 8 P past ~3 deg; see the
 // the field elsewhere, which inside a cumulus always find dense cloud: flat white beyond the reach, under time warp past
 // cdc_max_rate (the clipmap off) and for the refill after it, and the shading's scale jumped at each clipmap level (100,
 // 200, 400 m cells). The field read the same way at every distance and rate has no hand-over.
+// THE FORWARD PEAK ALONG THE SUN'S LINE (2026-12-16, issue_20261215_192512 "Horizon crispness sunset", cluster d02;
+// CV2_FWD_LINE 0 = off, the A/B). Within kCv2FwdCos of the Sun the droplets' single scattering is the diffraction peak,
+// 400-1300 x the side scattering at 1.2-1.5 deg, and a far cloud's view step is kilometres long against a pixel of
+// metres (3.6 km against 6 m at 300 km through a 1.2-deg field): ONE point of the step decides whether the pixel takes
+// the peak. A sample whose step is opaque by the march's own count and whose light reads happen to be clear -- the
+// sunward skin of a lump, wherever the stride's jitter put it -- carried the whole peak, a few visits in a hundred, and
+// the still history took each as a jump: red-orange clumps over backlit cloud, the same after 2 s and after 14.
+//   The light march's own reads lie along the Sun's line, and that near the Sun it is the view ray's: a read within
+// kCv2FwdPix pixels of the ray is another sample of the same step (its extinction for the step's opacity, the reads
+// beyond it for its shadow), at no field read of its own. The peak and the low orders are averaged over the sample and
+// those reads (gFwE / gFwO: each position's opacity x transmittance toward the Sun, and that optical depth), so the lit
+// skin is met as many times as often at that fraction of the weight. A position counts for at most CV2_FWD_LONE (the
+// phase ~5 deg out, where the cone ends) x (1 + CV2_FWD_RISE x the share of the positions that are lit): one lit
+// position among dark ones is the firefly, a veil lit at every position keeps its peak. Elsewhere -- past the cone, by
+// the Moon, where no read lies within the pixels (cloud within a few km), without the droplet phase -- no
+// position is kept and the sample's light is computed as before, operation for operation.
+#ifndef CV2_FWD_LINE
+#define CV2_FWD_LINE 1
+#endif
+#ifndef CV2_FWD_LONE
+#define CV2_FWD_LONE 20.0
+#endif
+#ifndef CV2_FWD_RISE
+#define CV2_FWD_RISE 8.0
+#endif
+const float kCv2FwdCos = 0.9962;   // 5 deg: the droplet phase is ~11-30 there (4-30 um), 400-1300 at 1.2 deg
+const float kCv2FwdPix = 4.0;
+#if CV2_FWD_LINE
+float gFwReach = -1.0, gFwStepW = 0.0;   // in: how far along the light a read is still on the view ray (m; < 0: off), the view step (m)
+float gFwE[8], gFwO[8];                  // out: the positions' opacity x transmittance toward the light, and that optical depth
+int   gFwM = 0;                          // out: the positions kept (the caller clears it)
+#endif
 const float kCv2BackJitZ = 900.0;
 const float kCv2BackJitH = 600.0;
 void lightAmbOD(vec3 rel, vec3 ldir, vec3 up, float eyeH, mat3 enuToEcef, int nL, float lSeg0,
@@ -315,6 +352,16 @@ void lightAmbOD(vec3 rel, vec3 ldir, vec3 up, float eyeH, mat3 enuToEcef, int nL
             // field call, the march went to 220 registers.)
             float lS = (lodN && k + 1 < nL) ? lSeg * (1.0 + kLightRatio) : lSeg;
             od += lf.sigma * (1.0 - 0.8 * lf.thin - cv2.mid2.z * max(lf.soft, 0.0)) * lS;
+#if CV2_FWD_LINE
+            // THE FORWARD PEAK ALONG THE SUN'S LINE: this read as a position of the view step. The optical depth up to and
+            // with it, and its extinction where it is cloud that would run a light march (not thin ice, not faint, not
+            // rain under a base: those samples are lit without one, at their own weight).
+            if (gFwM < 8 && dot(off, ldir) <= gFwReach) {
+                gFwO[gFwM] = od;
+                gFwE[gFwM] = (lf.thin <= 0.5 && lf.sigma * cv2.light.x >= CV2_FAINT_OD && !(lf.rain > 0.0 && lf.hf <= 0.0)) ? lf.sigma : 0.0;
+                ++gFwM;
+            }
+#endif
             s += lS; lSeg = (lod && k == 0) ? cv2.light.x - lSeg : lSeg * (lodN ? kLightRatio * kLightRatio : kLightRatio);
         } else if (k == nL) {
             od += lf.sigma * (1.0 - cv2.mid2.z * max(lf.soft, 0.0)) * cv2.light.x * 0.8;
@@ -336,6 +383,14 @@ void lightAmbOD(vec3 rel, vec3 ldir, vec3 up, float eyeH, mat3 enuToEcef, int nL
         }
     }
     gCv2LayMask = 0xFFFFu;
+#if CV2_FWD_LINE
+    // (The reads beyond a position are its shadow: the whole depth less what lies up to and with it.)
+    for (int j = 0; j < gFwM; ++j) {
+        float oj = od - gFwO[j];
+        gFwE[j] = (1.0 - exp(-gFwE[j] * gFwStepW)) * exp(-oj);
+        gFwO[j] = oj;
+    }
+#endif
 }
 
 // Multiple scattering as the DIFFUSE FIELD of a conservative delta-Eddington slab (2026-10-26). Most of a cloud's light has
@@ -418,6 +473,18 @@ float cv2MicroOrders(float tau, float cosK, vec3 sh)
         wn *= sh.x; gn *= sh.y; tn *= sh.z;
         float gb = clamp((tn - wn * gn) / max(1.0 - wn, 1e-3), -0.5, 0.95);
         F += pk * (wn * cv2HG(cosK, gn) + (1.0 - wn) * cv2HG(cosK, gb));
+    }
+    return F;
+}
+// The same from the Poisson weights themselves (q: e^-tau x 1, tau, tau^2 / 2, tau^3 / 6), which the key light's sample
+// may hold as a mean over positions along the Sun's line (THE FORWARD PEAK ALONG THE SUN'S LINE, above).
+float cv2MicroOrdersQ(vec4 q, float cosK, vec3 sh)
+{
+    float F = 0.0, wn = sh.x, gn = sh.y, tn = sh.z;
+    [[unroll]] for (int k = 1; k <= 3; ++k) {
+        wn *= sh.x; gn *= sh.y; tn *= sh.z;
+        float gb = clamp((tn - wn * gn) / max(1.0 - wn, 1e-3), -0.5, 0.95);
+        F += q[k] * (wn * cv2HG(cosK, gn) + (1.0 - wn) * cv2HG(cosK, gb));
     }
     return F;
 }
@@ -978,6 +1045,9 @@ void main()
     int   nB = 0;
     CV2Field bF[kBatch];
     float bT[kBatch], bTr[kBatch], bCov[kBatch], bW[kBatch], bH[kBatch];
+#if CV2_FWD_LINE
+    float bS[kBatch];                                   // the sample's optical depth over its own step
+#endif
     int   kMaxIters = int(cv2.misc.x);
     float pathLen = 0.0, odPath = 0.0, remLen = 0.0;   // for filling what the budget leaves
     // LIT SAMPLES FIRST (2026-11-09, issue_20261109_184851): the batch is filled from both ends -- the samples that
@@ -1297,6 +1367,9 @@ void main()
                                               || (cv2.stvKey.w < 0.5 && dot(normalize(eye + rel), sunDir) < -0.06));
                 int  bi   = litG ? nBl : kBatch - 1 - (nB - nBl);
                 bF[bi] = f; bT[bi] = t; bTr[bi] = T / tE; bCov[bi] = covB; bW[bi] = w; bH[bi] = hV;
+#if CV2_FWD_LINE
+                bS[bi] = tS;
+#endif
                 ++nB; if (litG) ++nBl;
                 if (tIce < 0.0 && f.thin > 0.0) tIce = t;
             }
@@ -1518,6 +1591,14 @@ void main()
             // (Any key light since 2026-11-23, nightvol: the borrowed depth is the light march's, not the volume's. Gated on the
             // night volume, (!moonIsKey || keyVol) here and at lOdL below, the march went to 255 registers.)
             bool deepL = T < cv2.hurrperf.x && lOdL >= 0.0 && !rainL && !faint;
+#if CV2_FWD_LINE
+            // THE FORWARD PEAK ALONG THE SUN'S LINE (lightAmbOD's head): a light read at distance s along the light is
+            // s sin(angle to the Sun) off the view ray; within kCv2FwdPix pixels of it, it is a position of this step.
+            gFwM     = 0;
+            gFwReach = (!moonIsKey && cosK > kCv2FwdCos && cv2.micro.x > 0.0 && cv2.ms.x > 0.5)
+                     ? kCv2FwdPix * fp / max(sqrt(max(1.0 - cosK * cosK, 0.0)), 1e-4) : -1.0;
+            gFwStepW = bS[bj] / max(f.sigma, 1e-9);
+#endif
             if (!skipL)
                 lightAmbOD(rel, keyDir, up, eyeH, enuToEcef, nL, lSeg0,
                            jL, detailAmt, fp, wantL && !rainL && !deepL, odL, sigUp, wantB && !deepL, bDir, odB, lodL || faint, wantBk && !faint && !rainL, odBk);
@@ -1599,6 +1680,7 @@ void main()
                 // at the composed phase, the diffuse field at the droplets' own mean cosine and its fitted gain; the
                 // tuned lobes, the Mie share, "Mie optics" and the silver lining (which stood in for the low orders) stand aside.
                 float msK;
+                float eKey = exp(-od);                          // the single scattering's transmittance toward the light
                 if (cv2.micro.x > 0.0 && !thin && cv2.ms.x > 0.5) {
                     float reff = cv2MicroReff(f.hf, f.topH, p.h), ice = cv2MicroIce(p.h);
                     vec3  sh   = cv2MicroShape(reff, ice);
@@ -1610,12 +1692,37 @@ void main()
                     // (x T / (T + 2), T the chord along the light: a small cloud loses its diffuse light out of its sides,
                     // which the slab holds in; fitted with the gain, 1.8, to the droplet-phase reference.)
                     float tCh = od + odBk;
+                    // The Poisson weights of the orders 0..3 in the optical depth toward the light (order 0: the single
+                    // scattering's e^-od), the sample's own -- or, near the Sun, their mean over the positions along the
+                    // Sun's line with each position's weight limited (THE FORWARD PEAK ALONG THE SUN'S LINE, lightAmbOD's head).
+                    vec4 qP = vec4(eKey, 0.0, 0.0, 0.0);
+                    qP.y = qP.x * od; qP.z = qP.y * (od / 2.0); qP.w = qP.z * (od / 3.0);
+#if CV2_FWD_LINE
+                    if (gFwM > 0 && !skipL && od == odL) {
+                        // In units of this step's opacity rS (the sample's weight in the ray holds it): the sample is e0,
+                        // the reads gFwE. c0: CV2_FWD_LONE of phase in those units; mR / nP: the positions' lit share x c0.
+                        float rS  = max(1.0 - exp(-bS[bj]), 1e-3);
+                        float nP  = float(gFwM + 1);
+                        float e0  = rS * eKey;
+                        float c0  = CV2_FWD_LONE * rS / max(pM.g, 1e-3);
+                        float mR  = min(e0, c0);
+                        for (int j = 0; j < gFwM; ++j) mR += min(gFwE[j], c0);
+                        float lim = c0 + CV2_FWD_RISE * mR / nP;
+                        vec4  qS  = min(e0, lim) * vec4(1.0, od, 0.5 * od * od, od * od * od * (1.0 / 6.0));
+                        for (int j = 0; j < gFwM; ++j) {
+                            float oj = gFwO[j];
+                            qS += min(gFwE[j], lim) * vec4(1.0, oj, 0.5 * oj * oj, oj * oj * oj * (1.0 / 6.0));
+                        }
+                        qP   = qS / (nP * rS);
+                        eKey = qP.x;
+                    }
+#endif
                     msK = skipL ? 0.0 : cv2.micro.w * tCh / (tCh + 2.0) * cv2DiffuseField(od, odBk, bH[bj], cosK, sh.z, 0.0)
-                                        + min(cv2MicroOrders(od, cosK, sh), cap);
+                                        + min(cv2MicroOrdersQ(qP, cosK, sh), cap);
                 } else
                     msK = (cv2.ms.x > 0.5 && !thin)
                         ? (skipL ? 0.0 : cv2.ms.z * cv2DiffuseField(od, odBk, bH[bj], cosK, cv2.ms.y, 1.0)) : pMS * msOctaves(od);
-                keyS = keyCol * powder * (pSSv * exp(-od) + pSilv * exp(-0.3 * od) + msK * f.msBright);
+                keyS = keyCol * powder * (pSSv * eKey + pSilv * exp(-0.3 * od) + msK * f.msBright);
             }
 
             // ── Sky light from above, through the cloud above the sample, plus light from below. ──
@@ -1776,14 +1883,37 @@ void main()
                 {
                     vec3  dE  = p.dirE;
                     vec2  uv  = vec2((atan(dE.y, dE.x) + PI) / (2.0 * PI), (0.5 * PI - asin(clamp(dE.z, -1.0, 1.0))) / PI);
-                    vec3  cr  = textureLod(earthNightTex, uv, 3.0).rgb;
+                    // (A cubic B-spline of mip 3, common.glsl textureBspline, issue_20261212_225127: bilinearly, cityBrightness's
+                    // saturating curve drew the texels as soft squares on a deck seen from ~100 km.)
+                    vec3  cr  = textureBspline(earthNightTex, uv, 3.0);
                     float lum = dot(cr, vec3(0.2126, 0.7152, 0.0722));
                     if (lum > kNightFloor) {
                         float tDn = f.sigma * f.hf * max(f.topH - p.h, 0.0) / max(1.0 - f.hf, 0.05);   // down to the base
                         float tUp = f.sigma * max(f.topH - p.h, 0.0);                                  // up to the top
                         float lC  = exp(-tDn) + cv2.ms.z * cv2DiffuseField(tDn, tUp, bH[bj], -dot(dir, up), cv2.ms.y, 1.0);
-                        nightS += (cr / lum) * cityBrightness(lum) * lC * cv2.grain.y
-                                * (1.0 - dayness) * kCityUpwellStrength * cloud.ambientGain;
+                        // Direct street-lamp light from below takes cloud.cityLampTint (unscattered lamps, no Rayleigh
+                        // blue-shift); the dome's light from ABOVE (kCityDomeUp, issue_20261213_013725) takes the
+                        // Rayleigh-scattered skyglow dome colour (cloud.cityGlowTint). Both x cloud.ambientGain (the eye's).
+                        float cityK = cityBrightness(lum) * (1.0 - dayness) * cloud.ambientGain;
+                        float lampK = cityK * cv2.grain.y * kCityUpwellStrength;
+                        // The decks under this cloud stand between it and the streets (issue_20261219_125614).
+                        if (cv2.gnd.x > 0.5)
+                            lC *= cv2CityUnderT(enuToEcef * vec3(rel.xy, rel.z + R_EARTH + eyeH),
+                                                p.h - f.hf * max(f.topH - p.h, 0.0) / max(1.0 - f.hf, 0.05));
+                        // Photo mode's physical render (cloud.sensorSkyTint[0].w = 2; issue_20261215_202659): ambientGain
+                        // is 0 there (the dome term above goes with it: the sensor's background holds the skyglow) and the
+                        // lamps' light takes the sensor's linear model instead of the eye's curve: the map with its land /
+                        // ocean base (0.006, 0.006, 0.0132) and kSensorCityFloor (0.0005) removed, x sensorSkyTint[1].w
+                        // (kSensorCityU x G, the night map's 1.0 in u) x 0.6 (a thick base's return, sat_sky.frag kSensorCloudRefl)
+                        // x grain.y (3 / lC at a thick deck's base seen from below, SatelliteSimCloudsV2.cpp): the march's
+                        // integral over a thick base is ~1/3 of its base sample's lC, so a thick base seen from below returns
+                        // ~0.6 x the map (sensor_scene_gate cloud_city: implied 0.47 with x grain.y, 0.15 with x grain.y / 3).
+                        // Here in the march it takes the cloud's 3D shading, its thin edges and the air in front (odA).
+                        if (cloud.sensorSkyTint[0].w > 1.5)
+                            lampK = max(dot(max(cr - vec3(0.006, 0.006, 0.0132), vec3(0.0)), vec3(0.2126, 0.7152, 0.0722)) - 0.0005, 0.0)
+                                  * (1.0 - dayness) * cloud.sensorSkyTint[1].w * 0.6 * cv2.grain.y;
+                        nightS += cloud.cityLampTint.rgb * (lC * lampK)
+                                + cityK * cloud.cityGlowTint.rgb * (kCityDomeUp * exp(-p.h / H_R) * (0.5 * cv2.amb.y) * ambVis * f.ambient);
                     }
                 }
                 if (wantB) nightS += beamFinish(pW, p.h, dir, f, dayness, og, habRay, bE, bEf, bDir, bPh, odB, bH[bj], skipL || deepL);
@@ -1883,6 +2013,13 @@ void main()
                 skyF *= eclipseSkyLight(pm * 1e-3, sunDir, rPm - R_EARTH);
             }
             float nightF = 1.0 - smoothstep(-0.1, 0.05, sUpF);
+            // Photo mode's scene render (physical gains: cloud.sensorSkyTint[0].w = 2, SatelliteSim::photoSceneApplyGains):
+            // no sky light on the fog and dust by night. The sensor's background (the natural sky, the skyglow, the Moon's
+            // sky) is added behind them undimmed, because haze under a near-uniform sky scatters back what it takes out:
+            // this term lit them a second time, and with the Sun 12 degrees down it was the LUT's grazing twilight light,
+            // red, and per-pixel noisy (30 % of the night sky's level at Huntsville; the frame's red / teal split under a
+            // thin cloud, issue_20261212_174412 shot 7). By day and in twilight it stays (the haze's glow is real there).
+            if (cloud.sensorSkyTint[0].w > 1.5) skyF *= 1.0 - nightF;
             vec3  moonF  = moonKey * nightF * smoothstep(-0.05, 0.1, dot(normalize(pm), moonDir));
             float phD  = 0.85 * cv2HG(cosSun, 0.65) + 0.15 * cv2HG(cosSun, -0.2);
             // Diamond dust: the ice's broad lobe plus its optics with a halo-rich habit (low plate and
@@ -1986,7 +2123,7 @@ void main()
                     // town, so any fog patch near a city glowed at full strength — from altitude a bright tan
                     // slab over Denver read as a dust storm (user review 2, snapshot 2).
                     float cb  = clamp(max(lum - kNightFloor, 0.0) / 0.2, 0.0, 1.0);
-                    S += (cr / max(lum, 0.001)) * cb * nightF * (fs + kDustCityK * fd) * kCityUpwellStrength * cloud.ambientGain
+                    S += cloud.cityGlowTint.rgb * cb * nightF * (fs + kDustCityK * fd) * kCityUpwellStrength * cloud.ambientGain
                        + (kMoonColor * cloud.terrainErosion.z + cloud.auroraLight.rgb) * (0.2 * cloud.moonGain * cv2.misc.y) * nightF * (fd + fi);
                 }
                 S *= alb;

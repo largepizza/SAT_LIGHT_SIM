@@ -43,10 +43,10 @@ namespace
 {
 constexpr double kDay = 86400.0;
 constexpr double kLeadS = 45.0;         // Go to / Watch: this long before lift-off
-constexpr double kFuryFlareLead = 17.5 * 3600.0; // the X-class flare: 2037-07-14 09:30 UTC, 17.5 h before the arrival
+constexpr double kFuryFlareLead = 17.5 * 3600.0; // the X-class flare: 2041-05-28 09:30 UTC, 17.5 h before the arrival
 // The default bookmark "The Sun's Fury" (data/bookmarks/bookmarks.json): Monument Valley, its view and cloud drift.
 constexpr double kFuryObs[3] = {-0.27445882795077464, -0.7499940459914896, 0.6018149904557067};
-constexpr double kFuryBookmarkT = 1184524200.0; // 3.5 h after the arrival
+constexpr double kFuryBookmarkT = 1306693800.0; // 2041-05-29 06:30 UTC, 3.5 h after the arrival
 constexpr double kFuryDriftPhase = 2.3823554348512275;
 constexpr float kFuryDriftRate = 6.499999926745659e-06f;
 
@@ -201,7 +201,6 @@ bool SatelliteSim::missionsGoToFury(int which, std::string &msg)
     timePaused = false;
     timeScaleIdx = 0;
     timeDir = 1.0f;
-    trailClearPending = true;
     // Monument Valley (the default bookmark's spot), on the ground, looking north at the auroral sky: at the arrival
     // it is dusk there (the Sun ~5 deg down) and the storm's sky darkens with it; the bookmark's moment is 3.5 h on.
     const glm::dvec3 d(kFuryObs[0], kFuryObs[1], kFuryObs[2]);
@@ -549,12 +548,13 @@ void SatelliteSim::buildMissionsWindow(const UIInput &inp, UIRenderer &ui)
                                                     .layoutDirection = CLAY_LEFT_TO_RIGHT}})
                 {
                     static const char *kTabs[] = {tx(Txt::OptUpcoming), tx(Txt::OptOngoing), tx(Txt::OptKessler),
-                                                  tx(Txt::OptMsTabReflectors)};
+                                                  tx(Txt::OptMsTabReflectors), tx(Txt::OptMsTabMitigation)};
                     static const char *kTips[] = {tx(Txt::OptTheNextLaunchesTheNextTwilight),
                                                   tx(Txt::TipMsTabOngoing),
                                                   tx(Txt::TipMsTabKessler),
-                                                  tx(Txt::TipMsTabReflectors)};
-                    for (int i = 0; i < 4; ++i)
+                                                  tx(Txt::TipMsTabReflectors),
+                                                  tx(Txt::TipMsTabMitigation)};
+                    for (int i = 0; i < 5; ++i)
                         if (uiButton(inp, ui, "MsTab", i, kTabs[i], kTips[i], msTab == i))
                             msTab = i;
                     CLAY(CLAY_ID("MsTabsGap"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)}}}) {}
@@ -725,7 +725,7 @@ void SatelliteSim::buildMissionsWindow(const UIInput &inp, UIRenderer &ui)
                         }
                         if (!n3)
                             text(launchesEnabled ? tx(Txt::NoteNothingRaisingOrDeorbiting) : tx(Txt::NoteLaunchesAreOffSettingsLaunches), Pal::textDim, 11);
-                        // The deployment era (2026-10-20): each constellation's build-out to its 2036 size. LAST since
+                        // The deployment era (2026-10-20): each constellation's build-out to its 2040 size. LAST since
                         // 2026-10-21 (QA: with ~20 cohort rows on top, the stations and rockets in flight were scrolled
                         // out of view), and collapsed by default once every cohort is complete.
                         if (launchDeployEra)
@@ -775,6 +775,11 @@ void SatelliteSim::buildMissionsWindow(const UIInput &inp, UIRenderer &ui)
                     {
                         // ── Reflectors (2026-11-24, SatelliteSimReflectorSites.cpp): the sites lit now, worldwide ──
                         buildReflectorSitesTab(inp, ui);
+                    }
+                    else if (msTab == 4)
+                    {
+                        // ── Mitigation Lab (2026-12-13, SatelliteSimMitigationLab.cpp): Starmind & Reflect Orbital ──
+                        buildMitigationLabTab(inp, ui);
                     }
                     else
                     {

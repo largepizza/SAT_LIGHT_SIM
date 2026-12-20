@@ -19,8 +19,8 @@ An amber line below the title reports the outcome of the last **Watch** (and cle
 
 Events are grouped into four sections:
 
-1. **ONE-TIME EVENTS**: always shown at any date, each in its own accent colour: the **Great Comet** (`C/2036 X1`), its
-   **meteor storm**, **The Sun's Fury** (the July 2037 solar storm and Kessler cascade), and the **Betelgeuse supernova**.
+1. **ONE-TIME EVENTS**: always shown at any date, each in its own accent colour: the **Great Comet** (`C/2041 C1`), its
+   **meteor storm**, **The Sun's Fury** (the May 2041 solar storm and Kessler cascade), and the **Betelgeuse supernova**. <!-- history-ok -->
    When one of these is under way it carries **Watch**, **Start** and **End** buttons; once it is past, **Watch** is
    disabled.
 2. **ONGOING**: up to six recurring events currently under way (excluding the one-time events above), sorted by end time.
@@ -43,10 +43,10 @@ so what a Watch frames matches the sky as drawn.
 | Occultation | Lunar occultations of Mercury through Saturn | A dark, clear site 1 minute before the planet reappears at the drawn Moon's limb (5 deg FOV), selecting the planet |
 | Moon-base glint | Sunlight mirroring off the sun-tracking solar arrays at the lunar south pole bases (ILRS and Artemis Base Camp) brighter than `moon_bases.event_mag_limit` (default 3 mag), occurring within hours of full Moon during eclipse seasons | During the glint at the brightest clear site on Earth, zoomed onto the base (1 deg FOV) |
 | Meteor shower | Major annual showers from the IMO working list (Quadrantids, Lyrids, Eta Aquariids, Southern Delta Aquariids, Perseids, Draconids, Orionids, Southern and Northern Taurids, Leonids, Geminids, Ursids), with peak ZHR, Moon lit fraction and quality note | A dark, clear site near the peak with the radiant at least 25 deg up, looking 45 deg from the radiant (75 deg FOV) |
-| Comet | The brightest comet under way or within a year: the Great Comet of 2037 (`C/2036 X1`, a retrograde sungrazer peaking near mag -8 at perihelion on 17 February 2037 and passing 560 000 km from Earth on 17 March 2037 at mag -6) or one of about six procedural minor comets per year | A dark site framing the comet and its tail |
-| Supernova | Betelgeuse blazing in Orion on 25 December 2037 and fading thereafter | A dark site framing Betelgeuse in Orion |
+| Comet | The brightest comet under way or within a year: the Great Comet of 2041 (`C/2041 C1`, a retrograde sungrazer at mag -7.9 beside the eclipsed Sun on 30 April 2041, at perihelion later that day, and passing 560 000 km from Earth on 29 May 2041 at about mag -6) or one of about six procedural minor comets per year <!-- history-ok --> | A dark site framing the comet and its tail |
+| Supernova | Betelgeuse blazing in Orion on 25 December 2041 and fading thereafter <!-- history-ok --> | A dark site framing Betelgeuse in Orion |
 | Geomagnetic storm | Earth-directed CME storms of G3 scale or stronger, plus The Sun's Fury | The storm night (aurora for ordinary storms; the storm night and cascade for The Sun's Fury) |
-| Comet meteor storm | The Great Comet's meteor storm around its 17 March 2037 closest approach (peaking at ZHR 8400 with a fireball-rich ~53 km/s radiant, decaying through December 2037) | A dark, clear site during the storm |
+| Comet meteor storm | The Great Comet's meteor storm around its closest approach on 29 May 2041 (peaking at ZHR 8400 at 02:30 UTC, half an hour before the Sun's Fury arrives, then decaying over the following months) <!-- history-ok --> | A dark, clear site during the storm |
 
 ### How Watch behaves
 
@@ -77,7 +77,7 @@ narrative and a continue button:
 
 - Every umbral lunar eclipse (recurring)
 - The Great Comet crossing Mars's orbit, 6 hours after perihelion, closest approach to Earth, and its meteor storm peak
-- The 13 July 2037 Australasian solar eclipse
+- The Great African Eclipse, the total solar eclipse of 30 April 2041 <!-- history-ok -->
 - The Sun's Fury (CME arrival), the Kessler cascade's first collision, 10% of pre-CME satellites destroyed, and 50%
   destroyed
 - Betelgeuse's supernova breakout and its later fade back below its pre-supernova brightness
@@ -96,7 +96,7 @@ narrative and a continue button:
 
 ### Pre-CME explosion warning
 
-Clicking **Explode** on a satellite before the July 2037 CME (when no player-triggered breakup exists before the CME
+Clicking **Explode** on a satellite before the CME of 29 May 2041 (when no player-triggered breakup exists before it <!-- history-ok -->
 yet) opens a confirmation popup warning that exploding satellites alters the cascade and voids the shipped prebake.
 Unlike story popups, this warning pauses without changing your time speed and restores the clock state afterward.
 
@@ -109,6 +109,10 @@ Unlike story popups, this warning pauses without changing your time speed and re
 - **Picking Moon-base glints**: when a lunar base glint is visible on the Moon, click within 8 px of it to select it
   and inspect its magnitude (seen and above the atmosphere), array size and built share, Moon phase angle and glint
   window; **Track** follows it.
+- **Selecting the Moon**: click the Moon's disc to select it. Its panel gives the phase and lit share, magnitude,
+  size, distance, altitude and azimuth, and **Track** follows it. A glint on the disc is picked before the disc.
+- **Photographing an event**: with the Moon, a planet, a comet or a star selected, [Photo mode](photo-mode.md)'s
+  **Point at selected** aims its camera or telescope at it, and its **Target** lookup finds the same bodies by name.
 
 ## Settings
 

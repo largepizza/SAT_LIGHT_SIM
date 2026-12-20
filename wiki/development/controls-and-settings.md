@@ -43,7 +43,7 @@ The default table is initialised in `SatelliteSim::init()`:
 | `KB_SELECT_SAT` | Select Satellite | none | A | event (centre pick; mouse left click selects) |
 | `KB_SCREENSHOT` | Screenshot | `F12` | none | event |
 | `KB_TOGGLE_CURSOR` | Toggle Cursor | `Tab` | Start (Menu) | event (FPS mode on keyboard; virtual cursor on gamepad) |
-| `KB_TOGGLE_TRAILS` | Star Trails | `F` | none | event |
+| `KB_PHOTO_MODE` | Photo Mode | `F` | none | event (opens or closes the Photo mode window, `photoWindowToggle()`) |
 | `KB_SAVE_SNAPSHOT` | Save Snapshot | `F9` | none | event (a shot into the active issue report) |
 | `KB_PHOTO` | HQ Photo | `F8` | none | event |
 | `KB_REPORT_NEW` | New Issue Snapshot | `F7` | none | event (a shot that starts a new issue) |
@@ -60,6 +60,9 @@ The default table is initialised in `SatelliteSim::init()`:
 | `KB_TRACK` | Track | `T` | none | event (toggle Track on/off; during Go to, toggles aim lock) |
 | `KB_ROLL_LEFT` | Roll Left | `Z` | none | held (roll left while the horizon is free) |
 | `KB_ROLL_RIGHT` | Roll Right | `C` | none | held (roll right while the horizon is free) |
+| `KB_VIDEO_FORCED` | Record Every Frame | `F5` | none | event (start or stop an every-frame video recording, `videoToggle(true)`) |
+
+The table has 35 entries (`static_assert(KB_COUNT == 35)`).
 
 Event actions are dispatched by `dispatchKeyAction()`, shared by `onKey()` (keyboard) and `pollGamepad()`
 (gamepad edge detection), so the two input paths cannot drift apart. Held actions are polled each frame in
@@ -83,12 +86,15 @@ name on load; action names stay in code (`SatelliteSim.cpp`) rather than the UI 
 stable. An action missing from the file keeps its default. A layout version (`kKeyLayoutVersion`, saved as
 `controls.key_layout`, currently 4) handles one-time migrations of older defaults (dropping stale `T` on Select
 Satellite and `Tab` on Toggle UI, preserving `"Leave Go To Here"` under `"Go To / Leave Here"`, moving Reset
-Elevation from `Z` to `X`, and assigning `Tab` to Toggle Cursor and `U` to Toggle UI).
+Elevation from `Z` to `X`, and assigning `Tab` to Toggle Cursor and `U` to Toggle UI). One rename is handled by name
+instead of by version: a saved binding whose action is `"Star Trails"` loads into `"Photo Mode"`, which sits in the
+same slot of the table, so a player's key for that slot carries over.
 
 While a row is listening (`listening` or `listeningPad`), `onKey()` consumes the next key before any dispatch: Esc
 cancels either kind of rebind, any other key becomes the binding of a keyboard row. Esc quits the app only when
 `capturesKeyboard()` is false, and that returns true while any row is listening (as it does for the console, a
-focused text field, a playing cinematic and the issue note bar).
+focused text field, a playing cinematic and the issue note bar). It also returns true while photo mode shows a
+frame (`photoFrameShown()`): `onKey()` then gives Esc to `photoBackToSky()`, which puts the frame away.
 
 ## The gamepad
 
@@ -155,6 +161,15 @@ kept for Exit/Return and `settings.json`. Player movement (WASD, Q/E, or gamepad
 the target ends Go to at the camera's location. During Go to, `Track` (`T`) toggles aim lock (`Aim: locked / free`).
 Loading any recorded view (a bookmark, an issue shot, or a snapshot) clears the star lock.
 
+**Go to moves in free flight's basis.** `updateFollow()` steps the follow offset along the same three directions
+free flight uses: W / S along `camFwd`, A / D along the camera's right (`camRightEcef()`, rolled with the camera),
+Q / E along `camVertMoveDir()` (the local up while the horizon auto-levels, the camera's up when it is free). The
+speed is `clamp(0.6 x distance, 0.5 m/s, 20 km/s)`, x10 with boost and x0.1 in fine mode. With the aim locked the
+look is the line to the object, so forward is that line exactly, and a forward step is cut at half the remaining
+distance: under about 0.8 m the 0.5 m/s floor would otherwise carry the camera through the object and flip the view.
+The harness's `inertial move` feeds the same held input (`harnessMove_`), and movement is ignored while a text field
+or the console has the keyboard and while a cinematic plays.
+
 ## `settings.json`
 
 ### Location and lifetime
@@ -220,6 +235,42 @@ version differs, the graphics-affecting sections (photometry, clouds, render sca
 defaults and everything else (camera, audio, key bindings, observer, constellation toggles) is kept. Bump the
 version only when stored graphics values would not make sense against the current code.
 
+### The `photo` block
+
+Photo mode's settings are one object, `photo`, owned by the Photo mode window and not by the member list of
+`applySettingsJson()`:
+
+| Function | Role |
+|---|---|
+| `photoPrefsLoad(j["photo"], isPatch)` | called by `applySettingsJson()`. Before the window's first opening it only stores the object (`photoPrefs_`; a patch is merged into it), so loading settings never creates photo mode's state or any GPU resource. Once the window is live it applies the keys present straight to the state (`PhotoWin::applyPrefs()`) |
+| `photoPrefsJson()` | called by `buildSettingsJson()`. Returns the live window's state (`PhotoWin::prefs()`) once it has been opened, else the object as loaded; null writes no block |
+
+The first opening (`PhotoWin::adopt()`) builds the defaults (the `landscape` instrument, whole sensor, tripod, auto
+exposure on) and applies the stored block over them. A harness `set photo.<key> value` is a patch through the same
+path, so every key of the block is scriptable; keys that define the frame (instrument, sensor area, pointing) wait
+while an exposure runs. The keys and their defaults are listed in the settings table of [Photo mode](../using/photo-mode.md).
+
+### A cinematic's look is not the player's
+
+A cinematic shot may carry a stored look (graphics, cloud and photometry settings), applied when playback reaches
+it. The player's own values are kept apart from it:
+
+- When a cinematic starts, `cineLookSettings()` is saved as `cineSavedLook_`, with the cloud map's drift offset and
+  rate. The saved set is the `clouds`, `clouds_v2`, `photometry`, `constellations`, `orbit_lines` and `planets`
+  sections and, from `display`, `render_scale`, `sky_taa`, `sky_taa_weight`, `sky_taa_weight_moving`,
+  `graphics_preset` and `debug_disable_mask`.
+- At every stop (the end, **Stop**, Esc, starting another cinematic, an export finishing or cancelled) the keys
+  that differ are patched back with `applySettingsJson(patch, true)` (`cineLookPatch()` builds the difference), the
+  cloud drift is restored, and the sky TAA and cloud histories are invalidated. A look key the player changed
+  during playback is put back with the rest. A run whose shots store no look patches nothing.
+- While a cinematic is active, `saveSettings()` merges `cineSavedLook_` over `buildSettingsJson()`, so a save in
+  mid-playback (the app exiting, a hint's save) writes the player's look, never the shot's.
+
+!!! warning "Invariant"
+    The look a shot stores (**Store look**) and the look saved and restored around playback are one function,
+    `cineLookSettings()`. A setting that belongs to a shot's look is added there and nowhere else: it is then both
+    stored with shots and put back for the player.
+
 ## Slider slots
 
 Most tuning sliders (the Clouds, Weather, Atmosphere, Terrain, Night lights, Ocean and Beams tabs, the Sound
@@ -243,8 +294,8 @@ struct CloudSlider { const char *label; float *val; float vmin, vmax, step; cons
 A slider's slot and its settings key are independent of which tab shows it, so a slider can move between tabs
 without touching anything else. The Photometry tab has its own smaller set of arrays (`hovPhotoMinus`,
 `hovPhotoPlus`, `draggingPhoto`), sized for its rows. Its rows are listed in `photoParams` but drawn by display
-group (`kGroups` in the Photometry tab: BRIGHTNESS, SKY DIMMING, POINT SOURCES, BLOOM AND GLARE, DARK SKY, STAR
-TRAILS), each group naming its rows' `idx` values.
+group (`kGroups` in the Photometry tab: BRIGHTNESS, SKY DIMMING, POINT SOURCES, BLOOM AND GLARE, the dark-sky and
+Milky Way groups), each group naming its rows' `idx` values.
 
 !!! warning "Invariant"
     A new Photometry row must be added to a display group as well as to `photoParams`; a row in no group is never
@@ -484,6 +535,25 @@ when auto-level is off or above that height, they move along `camUp` (blending s
 between `auto_level_km` and `1.25 * auto_level_km`). While a text field is focused or a cinematic is playing, movement
 keys are ignored.
 
+## Every-frame recording
+
+`KB_VIDEO_FORCED` (F5) and `KB_VIDEO` (F6) both call `videoToggle(forced)`; either key stops a running recording.
+An every-frame recording (`videoForced_`) changes the frame clock instead of the recorder:
+
+- `videoForcedStep()` replaces the frame's `dt` with `videoForcedDt_` = 1 / `display.video_fps`, so the simulation,
+  the camera and the auto exposure all advance by exactly one video frame per drawn frame, whatever the wall time.
+- The frame thread waits there for a free readback buffer, so the encoder never drops a frame. A worker that frees
+  none for 3 s has stalled: the recording stops and what is written is kept.
+- Mouse look is scaled by step / wall time (`videoLookScale_`, at most 1), which keeps a pan's speed in the video
+  equal to its speed live. The eased ratio (`videoForcedSpeed_`) is the badge's `0.52x speed`.
+- The frame limiter's cap (`targetFpsCap()`) is the video's frame rate while it runs, and the automatic render scale
+  is held at its ceiling.
+- No audio track is written, and `videoStart()` refuses the mode during a cinematic export (which has its own fixed
+  step, `cineFixedDt_`).
+
+The harness starts one with `video start <name> forced=on`. The player's side is on
+[Features tour](../using/features.md#videos).
+
 ## Where in the code
 
 | File | What |
@@ -494,6 +564,9 @@ keys are ignored.
 | `src/simulations/SatelliteSimFps.cpp` | FPS mode (`fpsLive_`), OS cursor capture, centre-pick ring, selection popup centre pointer |
 | `src/simulations/SatelliteSimUI.cpp` | `loadSettings()`, `applySettingsJson()`, `settingClamp()` users, `numberField()`, `buildSettingsJson()`, `saveSettings()`, `applyGraphicsPreset()`, `recommendedPresetForDevice()`, `seedGraphicsPresetFromDevice()`, `crashRecoveryPreset()`, `buildCloudSliderRows()`, `buildCloudSliderSections()`, the tab tables (`kSettingsTabNames`, `kSettingsStrip`), the UI kit |
 | `src/simulations/SatelliteSimHints.cpp`, `SatelliteSimEventWindows.cpp` | first-run / contextual hints and story event windows |
+| `src/simulations/SatelliteSimPhotoWindow.cpp` | `photoPrefsLoad()`, `photoPrefsJson()`, `PhotoWin::adopt()`, `applyPrefs()`, `prefs()`: the `photo` block; `photoWindowToggle()`, `photoBackToSky()` |
+| `src/simulations/SatelliteSimCinematic.cpp` | `cineLookSettings()`, `cineLookPatch()`: a cinematic's look and the player's |
+| `src/simulations/SatelliteSimVideo.cpp` | `videoToggle()`, `videoStart()`, `videoForcedStep()`: recording, every-frame recording |
 | `src/simulations/SatelliteSimBootChooser.cpp` | `prepareBootChooser()`, `applyBootChoice()`, `ensureFullSkyPipelines()`, `updateBootSafetyNet()` |
 | `src/App.cpp` | `runBootChooser()`, `buildBootChooserUI()`: the chooser on the loading screen |
 | `src/VulkanContext.cpp`, `cmake/CheckSpvSize.cmake` | `logDeviceLimits()`; the light-tier SPIR-V budget check |

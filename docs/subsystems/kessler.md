@@ -13,8 +13,9 @@ maths, the breakup model, the engine, the deterministic `kessler::World`), `Sate
 side: worker thread, mirror, GPU uploads, cache, UI, labels), `shaders/sat_orbit.comp` (pool records, dead
 satellites), `shaders/sat_rebake.comp`, `SpaceWeather.cpp` (the scripted storm).
 
-**It is not a mode: it happens in sim time.** A Carrington-class CME (flare 2037-07-14 09:30 UTC, arrival
-2037-07-15 03:00 UTC = the scenario EPOCH, Kp ~11 for ~half a day; `spaceWeatherSetScriptedStorm`, the aurora
+**It is not a mode: it happens in sim time.** A Carrington-class CME (flare 2041-05-28 09:30 UTC `kFuryFlareT`,
+arrival 2041-05-29 03:00 UTC `kFuryArriveT` = the scenario EPOCH; 2037-07-14 / 07-15 until the 2026-12-10 re-date,
+see "The story's dates" below; Kp ~11 for ~half a day; `spaceWeatherSetScriptedStorm`, the aurora
 follows with no other code) kills a share of the satellites (by altitude and inclination, crewed stations 10x
 less; hash-chosen, `stormSeedEvents`); dead formation members bump their neighbours (lognormal median 4 days,
 each bump kills with p 1/2 and may chain); then the cube-method engine carries the collisions forward. **Before
@@ -45,12 +46,37 @@ change; Planetarium 2.76 / 2.33 and 24.5 / 26.9 s, Medium 2.28 / 3.00 and 27.8 /
 other agents). After the change the fingerprint above is also what Potato shows in a Medium -> Planetarium -> Potato
 -> Medium walk at day 57.
 
+- **The story's dates (2026-12-10, the user's re-date to the FCC grant's schedule).** The epoch is one solar rotation
+  after the real total solar eclipse of 2041-04-30 (greatest 11:52:31 UTC over Angola, the "Great African Eclipse"),
+  and 30 min after the Great Comet's closest approach (2041-05-29 02:30, meteor storm ZHR ~6600 at the arrival): the
+  CME strikes while the Earth is inside the comet's debris. **The link is narrative and timing only: no comet-debris
+  kill term is modelled** (an honest estimate is 0.04-0.08% of Starmind against the CME's 1.5%). `kFuryArriveT` is in
+  `worldHash`, so the epoch alone made every shipped prebake stale (`kCacheVersion` 22 unchanged). Rebaked 2026-12-11:
+  `data/kessler/suns_fury_860a1d0f8478145e.pak` (43.6 MB, 1100 days, 30.1 M events, 13 min wall with
+  `tools/make_kessler_prebake.py`, whose `cme` constant follows the epoch). **The new default history**: the first
+  collision 2041-05-29 03:21:32 (21.5 min after the arrival), 10% destroyed 2041-07-10 21:28:49 (day 42.8), 50%
+  2041-08-17 02:03:46 (day 80.0), 69.6% on 2041-10-15 (day 139), 70.3% 2042-01-13, 71.2% 2042-10-15, 71.9% 2044-05-15
+  (it levels off as before; the 2037 history reached 10% on day 57 and 50% between days 71 and 139). Other numbers
+  in this file are the 2037 history's unless dated later. rosterLife's born / gone are int32
+  seconds from the epoch (+-68 y: the 2019 births fit). `kFuryBookmarkT` = epoch + 3.5 h.
+- **Brightness mitigation does not change the world (2026-12-11, issue_20261211_121804).** `buildWorld` gives a
+  roster object flying its constellation's `type_mitigated` variant the BASE type: the engine reads the type for
+  mass, area and debris shares only, and the variants are the same 3000 kg satellite (their measured mesh fills
+  differ by 0.2-1.6%, the models' triangulation). With the variant's own index `worldHash` moved with
+  `photometry.brightness_mitigation` (roster part 5f5c2fa03f2ddacb, world e3486f5ffe7dadda, against the default
+  860a1d0f8478145e), so a player with it on never matched the shipped prebake and every jump past the CME
+  computed the cascade live (~1-2 s a day: minutes to reach Betelgeuse, day 210). Now both settings are world
+  860a1d0f8478145e: a jump to 2042-01-01 (day 217) replays the prebake in 24 s (RTX 3070 Ti; replay is
+  applies-bound, ~9 days a second there), and a second jump to the same date is 0.2 s.
 - **The flare's sunspot group** (`SatelliteSimRefraction.cpp` fillSunspots, the block after the 48 hashed slots; drawn
   by sat_sky.frag `sunspotFactor`, complexity `cx` 2): heliographic latitude +14 deg (in the ecliptic-pole frame the
-  spots use), crossing the central meridian at the flare (2037-07-14 09:30 UTC), carried by the differential rotation
-  (13.58 deg/day synodic at 14 deg): over the east limb 2037-07-07 ~18 UTC, 17 deg east of the central meridian at the
-  2037-07-13 eclipse (~03 UTC), over the west limb 2037-07-21 ~01 UTC; grown from flare - 16 d to - 9 d, decaying from
-  + 9 d (so full size the whole time it is on the disc). Its size is `refraction.fury_spot_msh` (`furySpotMsh`, default
+  spots use), crossing the central meridian at the flare (2041-05-28 09:30 UTC), carried by the differential rotation
+  (13.58 deg/day synodic at 14 deg, one turn = 26.5 d) and on the disc for TWO passages: the one before the flare's
+  (over the east limb 2041-04-25 ~06 UTC, 19 deg east of the central meridian at the 2041-04-30 11:52 total eclipse,
+  which is 27.9 d before the flare: "a sunspot larger than any on record, turning toward the Earth"; over the west
+  limb 05-08 ~12 UTC) and the flare's own (east limb 05-21 ~18 UTC, west limb 06-04 ~01 UTC). `lonCM` adds one turn
+  for times earlier than half a rotation before the flare; grown from flare - 38 d to - 30 d (it comes over the
+  east limb still growing), decaying from + 9 d to + 20 d. Its size is `refraction.fury_spot_msh` (`furySpotMsh`, default
   12000 millionths of the solar hemisphere, umbrae + penumbrae; clamp 100-40000): the half-length E = 0.24 sqrt(MSH /
   5250), every spot scaling with E. The shader draws it as a complex: the leader a merged penumbra holding five umbrae
   (0.40-0.65 of the leader radius, spread over 0.85 of it), followers 0.85 / 0.45 x the leader (ordinary groups 0.70 /
@@ -142,6 +168,22 @@ other agents). After the change the fingerprint above is also what Potato shows 
     reaches te, then puts the real words back (never over a word the worker rewrote). Pool pieces are gated by their
     event's time since 2026-10-30 (`kesslerShowGen`). Frame by frame on the report: the target drawn whole at te-0.141
     / -0.050 / -0.010 s (it was dead from te-0.142 s), 4 satellites held, the 11 new records appear at te.
+  - **Death attitude and the debris front (2026-12-15, issue_20261215_200601):** a dead roster satellite is posed by its
+    law at the whole second it is drawn dead from (nadir / velocity turned back along the orbit by n tau, the Sun as
+    now; the joints evaluated there, so a sun-tracking array stays where it was) and that pose turned about its tumble
+    axis by `deadTumbleAngle` = rate tau + delta smoothstep(tau / 30 s), delta the absolute tumble phase at that second:
+    0 at death, the old absolute phase ph0 + rate (t - epoch) from 30 s on (so a hold released later, or a jump past
+    the death, moves it by the orbit's turn over the held seconds only, < 1 deg). CPU `evalGroupPoses` (AttGeometry
+    deadOp, from `orbitElemsOf` via `satDeadAttitude`), GPU `sat_orbit.comp` (deadAng / deadBack on F0-F3, so the
+    occlusion job follows); pool records' forced tumble keeps the free frame. Before, the root's frame was replaced by
+    the free tumble frame the instant the word flipped: 60-180 deg in one frame, -13.4 to -20.2 mag on the report.
+    `kesslerRosterHold` holds a satellite the impact only KILLS (dead word that second, end word not: the formation
+    mates `damageCluster` hits at ev.t, up to ~3 km away in a 1.5 km ring) at ceil(te + dist / 300 m/s) (at most
+    +10 s; the pair at dist 0: the next second) and keeps it held until 30 s past that (KRosterHold::tRel), so the tumble
+    starts at 0 from a whole second on both sides. A satellite only ended (destroyed) is released at te, as before.
+    Reverse play into an impact from past the release re-holds the mates at te: they step back to their law's pose by
+    the tumble they had built in under a second (< ~10 deg). `refreshDeadLabels` (each frame) rewrites the followed
+    and selected roster satellite's " (dead)" when it disagrees with its dead word.
   - **Scrubbing back re-arms both gates (2026-11-04):** a step back in time (`tNow < kShownT`) revisits the generations
     born in the second it lands in (`[lo, hi]` instead of `(lo, hi]`), and `kFirstBounds` is kept (pruned with the
     indexes after 30 days) instead of dropped once its second was entered; `kesslerRosterHold` forgets its scans on a
@@ -255,13 +297,30 @@ other agents). After the change the fingerprint above is also what Potato shows 
   sv, light 0.45 / 0.20 of the cloud (jetK 0.65), g = the specific energy's place from 1/100 to 100x the catastrophic
   40 J/g. The cone's half-angle narrows with g: 40 -> 15 deg for ejecta, 30 -> 10 deg for a parent's own stream. Each stream is 7 Gaussians along its speed
   distribution (centres at mean +- 0.8 sd steps, own spread 0.6 sd), each placed by the Clohessy-Wiltshire map of its
-  mean kick and kick covariance (exact for Gaussian kicks: CW is linear) and bent onto the arc as the tube's pieces are;
+  mean kick and kick covariance (exact for Gaussian kicks: CW is linear) and bent onto the sphere (below);
   the streams hand their light back to the tube as they outgrow CW (far end 1500 -> 3000 km, or age 20 -> 30 min). A
   young collision's cloud reserves 14 list slots for them in the tube's budget. An explosion stays round (no
   direction). The engine's records, small population and cache are untouched (no kCacheVersion bump, the shipped
   prebake still matches). Harness `kessler state` -> `dust.clouds[]` `jet_share`, `axis_ratio_major_mid`,
   `axis_ratio_major_minor` (the principal axes of the cloud's light, from its Gaussians' second moments without the
   pixel floor) and `major_vs_vrel_deg`.
+  **The frames (2026-12-11, issue_20261211_185501 "Collision momentum": the dust's lobes square to the debris):** vrel
+  is `KCollVis::vrelEci`, vrelL carried by the TARGET's frame to the impact (the direction the engine moves the pieces
+  along and the stand-in flies in on; the raw ECI difference of the parents' velocities is not it: the engine samples
+  a pair whose projectile is elsewhere, 4486 km away 8339 s earlier for ev 29594, and that difference is 27 deg off).
+  The streams take its components in the CLOUD's frame at the breakup (the centre of mass's radial, along-track,
+  normal from the event's pos / vel: the frame the CW map works in), and their horizontal offset (along- and
+  cross-track) is bent onto the sphere with the local axes turned with it. Until then the target's components were
+  read as the cloud's: one frame for a slow same-way pair, but a head-on pair's centre of mass moves mostly ACROSS the
+  target's track (ev 29594, 15 km/s Starmind on Starmind: (-4, +207, -1276) m/s in the target's frame), so its
+  along-track axis lay near the target's normal and the streams were drawn 82 deg off vrel. `major_vs_vrel_deg` is
+  measured on the Gaussians as uploaded (centres, covariances from their inverses, light; ECI) against vrelEci; it
+  compared the moments with vrel rebuilt in the same wrong basis and read 0.05 deg (it reads 63 deg on that build:
+  the tube's share pulls the major axis). Harness `kessler poscheck ev=` -> `axes` (vrel, the drawn pieces' principal
+  axis, the drawn dust's major axis, angles and screen projections). Measured, ev 29594 at +0.87 / +5 / +30 s: dust
+  0.02 / 0.0002 / 0.001 deg from vrel (was 82 / 80 / 80), pieces 4.8 deg (their own kick scatter: each side's mean
+  velocity is 0.6 deg from vrel), dust vs pieces on the reporter's screen 4.4 / 8.7 deg (was 59 / 62); the slow pair
+  ev 29589 (1.11 km/s): dust 4.3 -> 0.004 deg from vrel, pieces 2.6 deg. World hash unchanged.
   Measured on the report's collision (ev 367420: a catastrophic pair at 0.879 km/s, 302 km off, 2037-10-05 16:11:48 UTC):
   ratio major / mid 1.02 at the shot (+25.7 s) and 1.016 at +60 s without the streams (major axis 86 deg from vrel); with
   them 2.16 / 2.12 / 2.12 at +5 / +30 / +60 s, major axis 0.03-0.23 deg from vrel, bit-identical on a second pass (the
@@ -311,6 +370,16 @@ other agents). After the change the fingerprint above is also what Potato shows 
   their orbit propagated) and the bands' rank does not depend on the view, so camera motion never reorders them;
   the one at the budget's cut fades by priority (smoothstep from the cut to 2x it) so time does not pop it. The
   young cloud and its blobs, the fireballs and the point debris (`kFireBuf`) are untouched. At the reporter's view:
+- **Near-field collision expansion & glittering micro-debris (2026-12-15, `issue_20261215_200902`, wave 20261215 `c09`).**
+  `kesslerFillDust` previously clamped `tA = max(age, 0.2)` and added two `30 m` floors (`p.sy`, `floorW`), freezing
+  initial spread for `0.2 s` while the cloud translated and spawning a 600-1600 m smudge at `t = 0`. Now `tA` uses
+  `max(age, 0.005)` with a `2.5-3.0 m` parent-scale initial floor ramping smoothly to `30 m` over `0.5..5.0 s`, and
+  `kesslerFillCollisions` keeps the prompt plasma fireball tighter (`2 + 0.045 * vrel * age`, `0.06/0.18 s` decay).
+  Nearby collisions (`age < 60 s`, `range < 150 km`) emit a `GpuOrbitalColl` record into `SatelliteSimOrbitalFx.cpp`
+  (`orbital_fx.vert/.frag`, post-TAA, D32F hardware depth-tested), drawing `2048` procedural instanced tumbling shards
+  per collision along the bilateral `DustJet` momentum cones + subtle CW drift with anisotropic solar specular glitter
+  flashes (`silver/MLI`, `gold Kapton`, `solar silicon`), crossfading smoothly into the volumetric dust cloud. Zero
+  change to `Kessler.cpp` or `worldHash` (`439c6f9a1f13a280`).
   the widest band covers 135 deg of its orbit (37.5 % of an annulus), five bands 544 deg, 115 clumps, 40 km (2
   sigma) thick; the dust's own light lights 63 428 px over 2 display levels vs 8 410 before (+7.5x), the faint band
   0.29 % -> 3.13 % of the frame, bright specks -1.5 %, no new white. One event from 30 000 km: 14.9 deg at 31 min,
@@ -373,6 +442,19 @@ other agents). After the change the fingerprint above is also what Potato shows 
   rewinds: a restart pulls the frontier back to the epoch) with a banner, "Computing the debris cascade".
   Rendering is not the cost: at day 60 with a full pool the orbit pass is +0.2 ms GPU and the frame holds vsync
   (harness_runs/kessler2/pw1); what slows a player down is the hold while warping past the frontier.
+- **The dust fill reads a cache of unpacked events (2026-12-19, issue_20261219_185732 "Frame drops while moving during
+  late-stage kessler"; `kesslerDustEvents`, `DustEventCache kDustEv`).** `kEvents[k]` rebuilds an event from its compact
+  core on every read, and the fill reads its whole window twice a frame (the tube's 9 h, the bands' 14.5 h + the 6-h step
+  slack): at day 1544 (~50,000 events a day) 13 ms a frame standing still, 18 moving. The window's events are now
+  unpacked once with their orbits, extended and trimmed as time moves, started over when `kEvents.src` or `kEventsRev`
+  changes or time jumps. Both rankings run in chunks of 1024 on the catalog's pool; a chunk hands on only its best
+  `kDustMax` clouds / 74 bands, joined in the log's order, and only what the budget can reach is sorted (partial_sort).
+  **What is drawn does not change**: same clouds, bands and pieces as before at the same time, and identical after
+  5 min/s forward, reverse, 1 h/s and a jump back and forth. Any new code that rewrites events in place must bump
+  `kEventsRev`. Measured (RTX 3070 Ti, 1920x1009, day 1544.2, old / new in the same views): `kesslerFillDust` 12.9 ->
+  3.2 ms still, 17.6 -> 4.4 boosting (meteors included, sky-events.md), the frame 20.8 -> ~17 ms boosting (the test
+  monitor's 60 Hz). Sections `kesslerDustEvents`, `dust.scan`, `dust.sort`, `dust.tubeDraw`, `dust.rings`. The report's
+  own frames (mean 37 ms) were slower than any replay reached (21 ms before the change).
 - **The mirror is BUDGETED (2026-10-20):** `kesslerSync` moves the worker's outbox into a queue
   (`KesslerWorker::syncQ`, main thread only) and `kesslerSyncProcess` works through it in order for `kSyncBudgetMs`
   (3 ms) a frame; `kFrontier` is the frontier of what has been MIRRORED, so under a fast warp sim time holds (the
@@ -695,6 +777,6 @@ other agents). After the change the fingerprint above is also what Potato shows 
   fall as the cascade grinds everything down (3.6M at day 100, 1.4M at day 365); by day 100 934k satellites are
   destroyed and by day 365 1.07M. Frame at 1 h/s: 19.5 ms at day 100 (GPU 13.5; the orbit pass 2.2 ms with 5M slots;
   the rest is the engine's threads competing while it computes the busiest stretch), 17.2 ms at day 365.
-- Not modelled: orbits shrinking under drag (only the re-entry time), debris-driven ambience, the impact flash,
+- Not modelled: orbits shrinking under drag (only the re-entry time), the impact flash,
   small-small collisions, the dust past 3 h (a ring around the orbit: physically invisible), re-entry smoke trails
   lit by the Sun after dusk.

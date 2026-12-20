@@ -140,7 +140,8 @@ target report exactly that. **No push-constant block may exceed 128 bytes.** The
 
 A new per-frame value therefore goes into a uniform buffer, normally the `CloudParams` block below, which
 every major shader binds. Push constants carry only what genuinely differs between draws in one frame: for
-example `PointDrawPC::noTwinkle` (1 only on the planet draw) and `manualTerrainTest` (set on the trail draws).
+example `PointDrawPC::noTwinkle` (1 only on the planet draw) and `manualTerrainTest` (1 when the frame's depth
+attachment holds no terrain, so the point shaders test the scene-depth texture themselves).
 If a block would grow past 128, the fix is the uniform buffer, not a larger gate.
 
 ## The `CloudParams` uniform block
@@ -355,6 +356,51 @@ startup log records the placement (`clouds v2: flash buffer in device-local host
 `device-local memory (not mapped)`, or `host memory`). For A/B testing, `SATLIGHTSIM_FLASH_DEVONLY=1` forces the
 unmapped device-local placement and `SATLIGHTSIM_FLASH_HOSTMEM=1` forces system RAM.
 
+## Video memory budget
+
+Video memory is not a fixed amount. `VK_EXT_memory_budget` reports a **budget** for the process that the
+operating system moves as other applications take and release memory: on an RTX 3070 Ti (8 GB) it is about
+7.4 GB with the machine idle and 3.7 to 3.9 GB with a video editor, a browser and a game launcher open.
+
+!!! warning "Invariant: an image created at the budget lands in system memory and stays there"
+    On Windows a device-local image created while the process is at its budget is placed in system memory.
+    Freeing memory afterwards does not move it back; only creating the image again does. Every pass that reads
+    such an image slows several-fold (a cloud march of 7 ms measures 34 ms, the frame 13 ms measures 50 to
+    60 ms) with every setting and every `state` field unchanged. A frame that is slow for no visible reason
+    after a large allocation is a placement problem before it is a shader problem: read `vram` first.
+
+Three mechanisms keep the frame's images in video memory:
+
+- **Re-placement of the frame-size targets.** `recreateComputeScaledTargets()` rebuilds the images sized to the
+  render scale (the cloud march, clouds and combine images, the scene depth, the plume bricks) on every
+  render-scale change. The tracked wrapper flags a rebuild made with device-local usage within the margin
+  (512 MB) of the budget, before or after it. Every 30 frames a flagged build is checked, and it is redone once
+  usage is 1.5 margins (768 MB) clear of the budget; the log line is
+  `VRAM: frame-size targets rebuilt after pressure`. The guard covers only these targets: the sky TAA history,
+  the low-resolution sky target and the textures are not re-placed, and while the budget stays short the targets
+  stay where the driver put them.
+- **Pageable video memory.** Where the device offers `VK_EXT_pageable_device_local_memory` and
+  `VK_EXT_memory_priority`, `VulkanContext` enables both (`pageableMemoryEnabled`; the `Logical device created` log
+  line reports `pageable video memory: yes`). The driver then moves device-local allocations between video and system
+  memory by priority, in both directions, so what leaves video memory under pressure returns once the budget has
+  room; the frame is slow for the few seconds the memory takes to come back.
+  `VulkanContext::setAllocationPriority()` sets the priority of a **dedicated** allocation only, because a shared
+  block's priority would move its neighbours with it. `SATLIGHT_NO_PAGEABLE_VRAM=1` leaves both extensions off
+  for an A/B, which takes two launches.
+- **Large optional images are short-lived and low priority.** [Photo mode](architecture.md#photo-mode) is the
+  largest optional consumer: the exposure's image layers are about 790 MB of RGBA32F for a 4096 × 4096 sensor
+  window with the scene on, and the sensor target is 256 MB. A finished exposure drops its layers at once, and
+  closing the Photo mode window with nothing running frees the sensor target, the camera's display image, the
+  scene render's target and the eye-hold image; the last frame waits in host memory and is put back on the next
+  open. These images carry priority 0.25 (`kPhotoVramPriority`) against the default 0.5, so they are the first
+  to leave video memory. A feature that allocates hundreds of megabytes follows the same three rules: allocate
+  on use, free when idle, and mark the allocation low priority.
+
+The harness's `vram` command reports usage, budget, the allocator's total, whether the current targets are
+flagged and how many re-placements have run; `replace=0` turns the guard off for an A/B and `rebuild=1` forces a
+rebuild. `state` carries the same usage, budget and rebuild count under `vram`
+([Harness](harness.md#settings-and-rendering)).
+
 ## Validation layers
 
 Debug builds enable `VK_LAYER_KHRONOS_validation` automatically. For a Release build, set the environment
@@ -374,7 +420,9 @@ on a destroy flags a missing `ctx.drainFrames()` before tearing down a non-defer
 | File | What |
 |---|---|
 | `src/VulkanContext.h/.cpp` | helpers, `pickPhysicalDevice()`, `logDeviceLimits()`, render passes, validation setup; the frame slots (`beginFrameSlot()`, `beginFrameGpu()`, `recordFrameUploads()`, `drainFrames()`, `completedFrame()`), `mirrorUpload()`, `slotted()`, `readbackCreate()`, `frameSafeUpdateDescriptorSets()` |
-| `src/simulations/SatelliteSim.cpp` | `recordFrameReadbacks()`: the per-slot readback copies each frame records |
+| `src/simulations/SatelliteSim.cpp` | `recordFrameReadbacks()`: the per-slot readback copies each frame records; `recreateComputeScaledTargetsTracked()` and the video-memory re-placement check |
+| `src/VulkanContext.h/.cpp` (memory) | `memoryBudgetSupported`, `pageableMemoryEnabled`, `setAllocationPriority()` |
+| `src/simulations/SatelliteSimPhoto.h` | `kPhotoVramPriority` |
 | `src/simulations/SatelliteSim.h` | every push-constant struct and GPU record mirror, with their assertions |
 | `shaders/include/` | the shared headers |
 | `tools/check_cloud_params.py` | the `CloudParams` mirror check |

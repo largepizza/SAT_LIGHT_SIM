@@ -1,7 +1,7 @@
 # Sun, Moon and planets
 
 The ephemerides of the Sun, the Moon (including lunar base glints), the five naked-eye planets plus
-Uranus, eclipses and celestial event finding, and the star catalogue (including the 2037 Betelgeuse supernova).
+Uranus, eclipses and celestial event finding, and the star catalogue (including the scripted Betelgeuse supernova).
 How the Moon's disk, the corona and the eclipse sky are drawn is on
 [Moon and eclipses](../rendering/moon-and-eclipses.md); [Comets](comets.md) covers comets and their tails.
 All of this runs on the CPU in double precision once per frame (`updatePositions()`), from the sim time \( t \)
@@ -80,8 +80,11 @@ bookmarks see the same disc (`fillSunspots()`):
   large followers (\( 0.54 \times 0.25 \) solar radii) at 14° N, sized by `refraction.fury_spot_msh` (default
   12000 millionths of the solar hemisphere, about twice the April 1947 record of ~6100 MSH and five times
   Carrington's 1859 group of ~2300 MSH). It crosses the central meridian at the scenario's X-class flare
-  (14 July 2037 09:30 UTC), remains visible across the disc from 7 July to 21 July 2037, and sits 17° east
-  of the central meridian during the 13 July 2037 total solar eclipse ([Kessler syndrome](kessler.md)). <!-- history-ok -->
+  (28 May 2041 at 09:30 UTC, 17.5 h before the storm arrives; see [Kessler syndrome](kessler.md)) and is on <!-- history-ok -->
+  the disc for the two weeks round it, from 21 May to 4 June. It is also there one rotation earlier (26.5 days <!-- history-ok -->
+  at its latitude), from 25 April to 8 May: at the total solar eclipse of 30 April 2041 it is full grown and <!-- history-ok -->
+  19° short of the central meridian, turning toward the Earth. It then goes behind the Sun and comes back
+  round the east limb a week before the flare.
 
 The 16 largest groups on the visible side are sent to the sky pass, which draws them; see
 [The Sun as an object](../rendering/refraction.md#sunspots). The Sun's rotation axis is taken as the ecliptic pole.
@@ -141,7 +144,7 @@ W &= 38.3213^\circ + 13.17635815^\circ\,d - 1.4\times10^{-12}\,d^2 + 3.5610^\cir
 
 with the periodic arguments \(E_1 = 125.045^\circ - 0.0529921^\circ\,d\) through \(E_{13}\). \(\alpha_0, \delta_0\) give
 the north pole and \(W\) the prime meridian's angle. The model is in the ICRF, taken as the sim's inertial frame,
-which is of date: the roughly 0.5° of precession between the two by the 2030s is left out. Everything the face shows
+which is of date: the roughly 0.6° of precession between the two at the story's dates is left out. Everything the face shows
 comes from it: the **optical libration** (up to about ±7.9° in longitude and ±6.7° in latitude as seen from the
 Earth's centre), the pole's position angle (the lunar pole lies
 near the ecliptic pole, so the face is tilted as it really is), the observer's own parallax, and the real far side
@@ -162,7 +165,7 @@ lunar surface's opposition surge. The drawn disc follows the same law at the vie
 the lit **fraction** \( (1 - \hat{\mathbf{s}}\cdot\hat{\mathbf{m}})/2 \) remains only in its earthshine
 term and in the Planetarium tier's simpler shading.
 
-For scene lighting, the Moon and the scripted 2037 Betelgeuse supernova combine into a single directional
+For scene lighting, the Moon and the scripted Betelgeuse supernova combine into a single directional
 **night key light** (`nightKeyLightENU()`): its direction is the light-weighted mean of the two sources
 (a Moon below the horizon does not pull the direction downward), its strength is their summed irradiance
 relative to the full Moon (0.31 lux; the supernova peaks at V = -11.2, giving 0.077 lux, or about a quarter
@@ -265,12 +268,19 @@ The search times were reproduced independently from the formulas on this page. T
 `tools/harness/scripts/eclipses_2037.satcmd` views both from Australian sites at their real UTC
 times, and the harness `eclipse solar|lunar` command finds the next one and places the observer under it.
 
+The eclipses of the story's own calendar come from the same search. The first after the default start date is
+the total solar eclipse of 30 April 2041, which the search puts at 11:52:31 UTC with its greatest eclipse over <!-- history-ok -->
+Angola (near 10° S, 12° E): the story's Great African Eclipse, crossing the continent from Angola to Somalia.
+The Great Comet stands 1.65° from the Sun during it ([Comets](comets.md)), and the Sun's Fury's sunspot group is
+on the disc ([Sunspots](#sunspots)). The opening is followed by the total lunar eclipse of 18 November 2040 <!-- history-ok -->
+(about 19:05 UTC).
+
 ### Conjunctions, occultations, and Sky events
 
 `SatelliteSimSkyEvents.cpp` searches a rolling 2-year horizon off the main thread (~150 ms total,
 restarting whenever sim time jumps forward more than 30 days or moves backward) using the sim's own
 positions (Moon of date, planets J2000). Alongside solar/lunar eclipses, lunar base glints, comets,
-meteor showers, and the 2037 Betelgeuse supernova, it detects:
+meteor showers, and the Betelgeuse supernova, it detects:
 
 - **Conjunctions**: two planets from Mercury through Saturn within 2.5 deg, or the Moon and a planet
   brighter than mag 1.5 within 1.5 deg, both at least 12 deg from the Sun.
@@ -289,7 +299,7 @@ naked-eye and is left out).
 
 Each planet, and the Earth-Moon barycentre, follows a Keplerian ellipse whose elements change linearly
 with time: JPL's *Keplerian Elements for Approximate Positions of the Major Planets* (Standish), the table
-valid 1800 to 2050 (the sim's 2030s are inside it). For each body, at time \( T \):
+valid 1800 to 2050 (the story's dates, 2040 to 2041, are inside it). For each body, at time \( T \):
 
 1. Elements \( a, e, i, L, \varpi, \Omega \) from their J2000 values and centurial rates.
 2. Mean anomaly \( M = L - \varpi \), wrapped to \( \pm 180^\circ \).
@@ -337,7 +347,11 @@ out so only albedo detail remains; Jupiter and Saturn take their map mean colour
 The star field comes from `assets/stars/star_catalog.bin`, generated by `tools/make_star_catalog.py` from
 the **HYG database v4.1** (CC BY-SA 4.0): 61,816 stars down to \( V = 8.5 \), sorted brightest first,
 including 417 stars with IAU proper names alongside Bayer/Flamsteed designations, spectral type,
-constellation, \( B - V \) colour index, and distance (for example, Betelgeuse at 168 pc). If the binary
+constellation, \( B - V \) colour index, and distance (for example, Betelgeuse at 168 pc). The positions are
+true J2000 positions: HYG carries the Hipparcos positions from 1991.25 to 2000.0 with the proper motion in right
+ascension applied as a coordinate rate, which leaves fast stars away from the equator short in right ascension
+(16 arcsec for Epsilon Indi), and the generator adds the missing
+\( \mu_\alpha \times 8.75\ \text{yr} \times (1/\cos\delta - 1) \). If the binary
 catalogue is missing, `star_catalog.h` provides a fallback compiled-in Yale Bright Star Catalogue subset
 (8,404 stars to \( V = 6.5 \), without names).
 
@@ -352,17 +366,24 @@ Each frame, J2000 unit vectors rotate into the observer's ENU frame in worker ch
 prefix brighter than both the point style's limit and the darkest direction's naked-eye limit is written
 and drawn. When `stars.sky_limit` is enabled, each star is gated by a Schaefer-style naked-eye limiting
 magnitude (NELM) evaluated on a per-frame sky grid from city light pollution, twilight, moonlight, and the
-2037 supernova, tuned by `stars.limit_boost` (default 1.2 mag). Under pristine skies, faint stars draw
+supernova, tuned by `stars.limit_boost` (default 1.2 mag). Under pristine skies, faint stars draw
 deeper by `stars.dark_sky_extra` (default 1.0 mag); above the atmosphere, stars are not gated by the
 twilight sky. Named stars and stars brighter than \( V = 4.5 \) can be clicked in the sky to inspect their
 name, designations, spectral type, constellation, magnitude, distance, and colour.
 
-### Betelgeuse variability and the 2037 supernova
+The unresolved starlight behind the catalogue is the Milky Way texture, a photographic panorama whose colour
+and level from region to region are set at load from Gaia's star counts, and at night the eye view adds the
+natural sky's own light (airglow, starlight and zodiacal light, 22.0 mag/arcsec² at the zenith) as a veil that
+moonlight, skyglow and twilight take away. Both are described on
+[Atmosphere and sky](../rendering/atmosphere-and-sky.md); the fainter stars and deep-sky objects that
+[photo mode](photo-mode.md) draws come from the [deep star catalogue](../rendering/deep-star-catalogue.md).
+
+### Betelgeuse variability and the supernova
 
 When `stars.betelgeuse_variable` is enabled, Betelgeuse oscillates with a ~416-day pulsation and ~2100-day
 long secondary period (±0.35 mag around its catalogue \( V \approx 0.45 \)). With `stars.supernova`
-enabled, Betelgeuse explodes as a Type II-P supernova on 25 December 2037 at 03:00 UTC (`supernovaMagAt()`,
-pure function of sim time):
+enabled, Betelgeuse explodes as a Type II-P supernova on 25 December 2041 at 03:00 UTC (`kSupernovaT0`, <!-- history-ok -->
+`supernovaMagAt()`, a pure function of sim time), seven months after the Sun's Fury:
 
 - **Breakout and rise**: shock breakout reaches mag -6 within ~20 minutes and -7 by 6 hours, rising to a
   blue-white peak of \( V = -11.2 \) at day 7 (0.077 lux, about a quarter of full Moon).
@@ -379,8 +400,8 @@ ground, sea, cloud, and sky illumination. It appears as a `SUPERNOVA` event in
 ## Precession
 
 The Sun and the Moon are computed in the mean equinox **of date**; stars, the Milky Way texture and the
-planetary ecliptic are J2000. General precession is 50.3 arcsec per year, so in the 2030s the two frames
-differ by about 0.5 deg, mostly along the ecliptic. Star patterns are unaffected (they rotate together),
+planetary ecliptic are J2000. General precession is 50.3 arcsec per year, so at the story's dates, four
+decades after J2000, the two frames differ by about 0.6 deg, mostly along the ecliptic. Star patterns are unaffected (they rotate together),
 but a star's position relative to the Sun, the Moon or the horizon is off by up to that amount. Nutation
 (up to 17 arcsec), stellar proper motion and annual aberration are also not applied.
 

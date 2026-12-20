@@ -312,6 +312,14 @@ launches follow per-program cadences (no real manifest).
     (33.6 vs 33.2, within its spread). `launches.vent_rim_lod false` restores the rims everywhere (the A/B).
   - Dead end (same session): ten times the composite's per-texel faint skip (tau 1e-5 -> 1e-4, light 2e-7 -> 2e-6 of
     white) saved nothing at the launch cell (32.65 vs 32.70 ms) and ~0.3 ms at Starmind, within the spread.
+  - **Near-field sharp cone + geometric volumetric tail (2026-12-15, `issue_20261215_194025`, wave 20261215 `c09`).**
+    Quadratic `u^2` knots left a 4.16-sigma gap and 5.2x optical-depth drop between segments 0 and 1 (two blurry lobes),
+    `nozOn` was off in orbit (forward Gaussian tails overlapped Starship), and half-res `cloud_march.comp`'s +-15% depth
+    ramp could not sort sharply against Starship's 4x MSAA 3D hull. Now `SatelliteSimOrbitalFx.cpp` (`orbital_fx.vert/.frag`,
+    post-sky-TAA right after `meshRenderer.recordComposite()`) draws the near-field cone (`0..1800 m`, anchored `2.5 m`
+    aft of `Pnow`, origin-shifted analytical ray-cone integration using `plumeMiePhase` and `skyAgX`, hardware depth-tested
+    via `sceneDepthFromDistance(tNear)`), fading out over `650..1800 m`. `launchFillVisuals` pairs this with aft-plane
+    `c.clip`, `shellK` disabled for `curVent`, and 24 smooth geometric knots (`1.2..360 s`, eased in complementarily).
 - **Attitude** (`stageNose`, 2026-10-19): the booster's nose is a pitch angle in its trajectory's vertical plane
   (`boosterPitchRaw`: along the velocity on the way up, engines first after staging, along the thrust in its burns,
   upright for landing; branch [-90, 270) deg so nothing wraps), smoothed by `boosterPsi`: a causal Hann window
@@ -362,6 +370,21 @@ launches follow per-program cadences (no real manifest).
   configuration that makes fresh trains bright (SpaceX's description; the operating "shark fin" is the roster
   satellite on station). Models whose rest pose is flat (Starlink V2 Mini / V3 / DTC, Guowang, Qianfan, OneWeb,
   Starmind) show it; V1.5 and Amazon Leo rest as a vertical fin. CPU/GPU parity holds (dmag ~1e-5).
+- **Open book only where the drag buys something** (2026-12-10, issue_20261210_183859): a model's `"deployment":
+  {"open_book_below_km": h}` (`SatModel::openBookBelowM`) keeps the open book only below h; `memberRecord` finds when
+  the member's linear climb passes h (after its unfolding) and from then its joints ease from rest to the on-station
+  law over `kOpenBookEaseS` = 3 h, a smoothstep (record bit 27, the tumble words hold the ease's rate / value at the
+  epoch as bit 26 holds the unfolding's; `SatOrbitElems::restEaseT0/Dur`, `satRestEaseAt`, `AttGeometry::restEase`,
+  sat_orbit.comp `gJointsLaw`; the occlusion job treats an easing pose as rest: live ray casts). The smoothstep keeps
+  the joint's turn under the law's own Sun-tracking rate (s' theta + s theta' with s' <= 1.5/T: T > ~1.9 h for a
+  70-deg limit; measured on a 30-deg orbit 0.0420 vs the law's 0.0422 deg/s). Models without the key (Starlink, the
+  as-filed Starmind) fly open book the whole raise. Only the two mitigated Starmind variants set it: 500 km
+  (`make_starmind_mitigated.py`: the tracking arrays' drag is 72% of a 350 -> 697 km climb's ~9e-5 m/s^2 at 350 km,
+  5% at 500, 15% there at solar maximum). Measured (Rubin, Satellite Light Statistics, raising Starminds = launches
+  on - off, mag <= 6, el >= 10, mean of 2036-03-20 / 06-22 / 12-22 nights): twilight 1,350 -> 570, dark 660 -> 71
+  Starmind-hours; the reporter's member (650 km) mag 2.61 -> 10.2; orbit-average array power while raising, open book
+  -> law: 30 deg 0.28 -> 0.56, SSO 0.11 -> 0.88. Harness: `launch select kind=train easing=1`, `state`
+  `selection.photometry.rest_ease` / `rest_ease_t0`.
 - **International launches** (2026-10-19): Qianfan (Spacesail) is in the roster as one Shells entry (phase 1 as
   flown: 72 x 18 at ~1070 km, 89 deg; two ESTIMATED shells toward the ~14,000 planned, 11,664 in all; model
   `qianfan.json`, estimates) with its own program (Long March 6A / 8A, Zhuque-3, Tianlong-3, Pallas-1). Zhuque-3
@@ -555,6 +578,12 @@ launches follow per-program cadences (no real manifest).
   mean 45 -> 68 levels): the young exhaust now sits where the engine light is, not averaged over one long head
   Gaussian (`launches.engine_light_gain` is its slider). cloud_march 128 registers; cloud_march and the launches' CPU
   within run-to-run noise (that noise was 7 ms of cloud_march between two launches of the same view).
+  - **Where a knot is (2026-12-16, issue_20261216_204809 "plume trail near the rocket is always pulsating").** `knotAt` = the
+    nozzle at the knot's own emission time + the displacement exhaust of that age has from its nozzle (both bracketing
+    parcels' histories at that age). On the chord between the parcels as they are now, it cut the corner of a curve (3 km/s
+    exhaust stopped by the air) by an amount that changed with the youngest parcel's age: every knot slid to the nozzle and
+    back once a parcel interval (1.5 s), and the engine light on it (1 / r^2) with it. Riding along 35 km up: 10.06 grey levels
+    at 0.62 Hz -> 0.13 (the steady brightness there 152 -> 133).
 - **The streaks reach the engines at every phase (2026-11-21, issue_20261121_120035 "Blinking rocket exhaust": "rocket
   exhaust blinks when up close", a Starship upper stage at 349 km seen from ~0.5 km beside it).** launchFillVisuals, the
   jellyfish streaks' segment cross-section (`addSpan`). A parcel stands for ages [age, age + dt], so once the youngest
@@ -611,8 +640,40 @@ launches follow per-program cadences (no real manifest).
   missed every brick). Scripts: tools/harness/scripts/plume_bricks_165031.satcmd, plume_iridescence.satcmd,
   plume_staging_window.satcmd, plume_bricks_motion.satcmd. `launch state` -> `plume_bricks` (range, half extents,
   weight, Gaussians, reference extinction, lobe period, anchor), `plume_brick_candidates`, `plume_brick_group_half_km`.
-  Not yet: bricks for the low trail and the ground clouds (lift-off), engine light inside a brick, a churn of the lobes
-  with time.
+  Not yet: bricks for the low trail and the landings' ground clouds. (The lift-off cloud has its own: next.)
+- **The lift-off cloud is a brick (2026-12-16, issue_20261216_204809 "large billowing clouds that eject from the sides of
+  launch pad").** `Cand::kind` 3 (`Parcel::ground` 1), own brick key (`lk * 4 + 2`), whole within 14 km of the pad, the
+  Gaussian list's from 20 km; `GpuPlumeBrick` `iso.z` = 2 and its last four vec4s (sky light, engine light, flow).
+  - **Motion**: `launch::makeWallJetPuff`, r' = K / max(r, r0) decaying with age (a radial wall jet), K0 = 4500
+    sqrt(flow1 / 20000) m^2/s. 4 of 6 puffs a step leave the diverter's ends (Starship pads: +-u; trench pads: the mouth at
+    -u), 2 go all round; the steam evaporates over 45-60 s, so the pad shows again after ~1 min and is clear by 2 min.
+  - **Exhaust that reaches the pad is this cloud's**: `buildParcels` `emit` takes up to 97% off the ascent exhaust while the
+    nozzle is under 0.5-2 x hImp. Left in both, it hung over the pad as a smooth white dome and veiled the brick.
+  - **Lobes** (`plume_brick.comp groundLobes`): fixed sizes (280 / 125 / 52 m periods), carried by a two-phase flow map
+    (1.8 s cycle) along the jet, so they churn outward without stretching; the fine octave and the steps (96 -> 36) ease off
+    by 40 s of age.
+  - **Light**: Sun through the shadow atlas (r), the burning engine through its g channel (RG16F; two short steps through the
+    lobes, then five smooth), its own sky light and the sunlit ground's bounce. It hands the composite NO sky give-back
+    (`outT.g` 0): with the 0.85 of thin high exhaust an opaque cloud let the horizon line through.
+  - **In front of clouds** (`cloud_march.comp`, `plAir`): targetA's one distance is the air split's, km out for a few per cent
+    of far cloud behind near smoke, which left the tower undrawn-over in the clouds' outlines: near, mostly opaque brick smoke
+    uses its own distance. Over ~35% opacity the texel also carries the emissive flag, else lightning.frag lights the smoke a
+    second time as cloud (by night: white, except in the far clouds' gaps). Thin smoke at night keeps the cloud's distance.
+    Remaining: a thin bright rim can show at the smoke's lower edge in sea haze ~20 s after a night lift-off.
+  - **The flag at full resolution** (`cloud_v2_combine.comp` `emitKeep`, 2026-12-16, issue_20261216_222859 "white
+    artifacts" moving past the lift-off cloud with clouds behind): with full-res clouds the combine rebuilds each pixel's
+    distance and flag from the full-res cloud. Where the half-res composite texel saw no cloud (flagged emissive: the
+    plumes' distance) but the full-res pixel holds a thin far-cloud wisp, the smoke-in-front branch gave it a near split
+    and NO flag, and lightning.frag lit it as cloud a few hundred metres past the smoke, beside the burning engine, by the
+    smoke's whole opacity: ~100-250 hard 1-3 px tan dashes along the far clouds' streaks (they follow the march's per-pixel
+    distances, so they crawl while the eye moves). The pixel now keeps the half-res texel's flag when the smoke in front is
+    over 35% opaque (gBB < 0.65), within 20 km and nearer than 0.7 x the cloud, as brickFront does. Isolation (the
+    report's trail, frame 270): engine light off 249 -> 3 dashes, its cloud term alone off 3, ground / haze terms off 249 /
+    235, city lights, sprites, sky TAA, rocket gain 0 all unchanged; brickFront widened in cloud_march unchanged (those
+    texels are not plAir). Fixed: 36-237 -> 0-5 a frame (the rest are the tower's lamps), GPU total 27.59 -> 27.56 ms.
+    Not this: a jagged half-res staircase along a far cloud's top edge behind the smoke (identical with the cloud term off).
+  - **Cost** (RTX 3070 Ti, 1600x900, the report's pad, GPU ms, old -> new build): T+0 16.6 -> 16.2, T+8 s 19.6 -> 17.4,
+    T+58 s (the eye inside it) 18.0 -> 18.2; the hot-staging view 12.5 -> 12.4 and its image unchanged (50 dB).
 - **The staging billow: dense, compact, lit through its lobes (2026-11-15, the user's reference photo of a twilight
   staging cloud: an opaque white-gold cumulus after the jellyfish's neck, lobes drawn across its whole face).** Light and
   shade on lobes need lobes of optical depth >~ 1; at the first cut the brick was tau < 0.3 through, ~0.06 a lobe, and
@@ -696,8 +757,15 @@ launches follow per-program cadences (no real manifest).
     + the diurnal (12 K, equatorial) and semidiurnal (5 K) tides, phases ASSUMED; + gravity waves, 8 K rms, in the shader.
   - Frost point: Murphy & Koop 2005 at 0.55 Pa (5 ppmv: 147.1 K).
   - The map (nlc::kMapW x kMapH = 512 x 256, ~78 km a texel) is rebuilt on a worker each sim minute (58 ms; the
-    deposits' enumeration on the main thread ~2 ms, ~50 ms the first time after a load or jump, which builds ~500
-    batches) into a mirrored storage buffer (not a texture: sat_sky.frag is at the 16-sampled-image floor).
+    deposits' enumeration on the main thread ~2 ms) into a mirrored storage buffer (not a texture: sat_sky.frag is
+    at the 16-sampled-image floor). The launches of the window that the launch cache does not hold are built for
+    their deposit and not kept: at 1x - 1 h/s the minute's new ones in place (at most 4, ~0.15 ms each); after a
+    jump and past 1 h/s on a worker (`LaunchState::DepJob`, `LaunchImpl::buildMissing`), and the map's build keeps
+    its time (`nlcPendT`) and starts when they are in, a few frames on (2026-12-16; perf.md "Hitch pass 5": built in
+    place they were 135-180 ms of every NLC build's frame at 1 yr/s, 1.2 s in 2031, ~100 ms on a jump's frame).
+    `launchWaterDeposits` returns false while they are being built: the caller asks again with the same window.
+    While time runs at 1 yr/s the map shown is then ~100 days behind the clock (16-19 frames; 3 frames when the
+    batches were built in place) and exact again once the clock stops.
   - shaders/nlc_shell.comp runs after the cloud composite (and the full-res combine) ON its targets: eye above the
     layer B' = B Tn + Ln, below B' = B + A Ln, A' = A Tn (so the clouds and the ground hide it from below and it lies
     over them from above); not in cloud_march.comp because of the 128-register cliff. Per crossing of the layer (a
@@ -780,6 +848,32 @@ launches follow per-program cadences (no real manifest).
     Mie phase / mean colour (plume_mie.glsl), the stack's multiple scattering (dustCloudsCS's msI), nightBoost and
     kVacNightBoost (relaxed to 1.35x as a bell ages). Horizon cutoff is altitude-independent (`cosMin = 0.25`) so
     climbing never resizes the map footprint. Clouds are ordered by an analytic 16-km sphere, never targetA.a.
+  - Step integration (2026-12-14, issue_20261213_123117 / issue_20261214_195320, wave 20261214 c01): each step reads
+    the map at its two ENDS (each end shared with the next step) and takes it as linear along the step, so the height
+    above the sheet's middle, d = h - zM, is linear too: the column share is an erf of d and its centroid u is closed
+    form; tau, the shadow, the Sun's transmittance, the near-lens fade and the structure are evaluated at that
+    centroid. The step grid is uniform on the segment and does not move with the Earth-tangent point (the old split
+    there re-rounded two sub-grids' step counts; cutting the step that holds it instead drew a thin bright line at the
+    eye's horizontal row from inside band 1, so that step keeps its slight dip, which the linear-d share ignores). Why: a midpoint read sits up to half a step (~75 km) off where a
+    2-4 km sheet is crossed, and slid a whole step each time a step boundary passed the sheet's height: regular
+    horizontal bands, 14-22 px apart, in grazing views from 90-130 km. Band-profile std (blue, less a 31-px running
+    mean, settled replays at 1920x1009) 4.2 -> 1.4 (123117), 4.4 -> 1.9 (195320 shot 1), 5.5 -> 3.4 (shot 2); the
+    256-step reference gives 1.4 / 2.1 / 3.4. Plume-area luminance stays within 5 % of the reference. Cost +0.05-0.14
+    ms of `plume_shell` (0.60-1.00 ms base, RTX 3070 Ti).
+  - Band 1 sub-steps (same date, c01 follow-up): band 1's 14 coarse steps alone left a dark straight-edged region and
+    vertical seams in the upper plume seen from inside band 1 (92-240 km; 195320 shots 1 and 2), not in the 256-step
+    reference: the coarse error changed wherever the segment's end kinks (tangent-box planes). Each occupied coarse
+    step (end or middle read holds tau) now integrates its optical depth in `kBand1Sub` = 4 pieces (own end reads,
+    erf share, near-lens fade, Earth shadow); Sun light, structure and phase stay once per coarse step at its
+    tau-weighted centroid. Mean |difference| from the reference over the plume (luminance levels, p99 in brackets):
+    195320 s1 4.65 (25) before / 7.13 (38) after the first fix / 0.68 (2.9) now; s2 5.72 (25) / 5.85 (20) / 0.53 (2.3);
+    123117 2.09 (16) / 1.50 (13) / 0.31 (1.9); ground s3 0.53 / 0.88 / 0.41. COST, over budget: `plume_shell` 0.70-1.12
+    ms -> 1.61-2.42 ms (+0.9 to +1.3 ms at all four report views). 2 or 3 pieces cost +0.6-0.9 ms and leave a faint
+    trace of the dark region; moving Sun light / structure / phase out of the pieces saved nothing, so the cost is the
+    pieces' map reads (4 SSBO texels each) and erf math. The next lever is a cheaper map read (an image with hardware
+    bilinear) or a tighter ray interval, not fewer light evaluations.
+  - Measurement trap: the first capture after `report load` at 123117 is not settled (plume-area luminance 31-38 vs
+    57.7 settled); compare only captures after a first one.
   - The 3D side: rims fade over 45-120 s of age (young bells keep them); with the shell on no flattening at all, with
     it off (`launches.plume_shell` false, the A/B) the flattening is along the parcel's TRUE vertical, at most 4:1.
   - Cost (qa-c04-final, 1920x1009, RTX 3070 Ti): plume_shell pass 0.32-0.81 ms (`clouds_v2.pass_ms.plume_shell`), GPU
@@ -888,6 +982,17 @@ launches follow per-program cadences (no real manifest).
     (`kM`: composite fully when nearer than the mesh, none past 1.25 x its distance + 20 m): the stage sits inside its
     exhaust, whose light-weighted distance is about the hull's, and a hard test drew black blotches on the hull.
   - Not built: clouds lit by a burning rocket (a cumulus beside a night launch stays moonlit-dark).
+- **Near-field full-res rocket plumes, pad flame & point-skirt orbital vent (`orbital_fx` Modes 0, 2, 3; 2026-12-16, `issue_20261216_183909`):**
+  - `SatelliteSimOrbitalFx.cpp`, `shaders/include/orbital_fx.glsl`, `shaders/orbital_fx.vert/.frag`, `SatelliteSimLaunches.cpp` (`launchFillVisuals`, `engineLightAdd`, `engineLightsFlush`), `shaders/cloud_march.comp`.
+  - **Double-precision observer lock (zero orbital jitter):** `launchFillVisuals` and `engineLightAdd` compute the observer position and ECI-to-ENU basis in double precision from `followObsEcef` (or `obsDir * obsEyeRadiusM()`) and `earthRotationAngle(t)`, matching `recordMeshScene`. Using float32 `obsECI` (~0.5 m ULP at 6.72e6 m) quantized close-up vents and plumes by ~10 px frame-to-frame when riding Starship at 7.3 km/s.
+  - **Point-skirt Starship orbital vent (Mode 0):** Anchored at a crisp 0.18 m relief port on Starship's aft skirt rim (`upperFrame * (0, 4.42, 0.25)`, venting aft along `-Z`) with a condensed near-throat sunlit core (`z < 65 m`) and purely additive output (`alpha = 0`, eliminating the dark circle hole punched into the volumetric blue fan when `alpha` reached 0.88). The volumetric vent tail's `nozP` sits 24 m aft so the pinpoint relief cone reads crisply against space before feeding the far fan.
+  - **Air-pressure-responsive analytical rocket plume cones (Mode 2):** `GpuOrbitalPlume` (128 B, up to `kMaxOrbitalPlumes = 16` burning stages within 50 km) drives a 32-step origin-shifted raymarched cone (`intersectTruncatedCone`, with apex nappe check `>= 0.0` so interior end-on views never clip a dark disc) using `pAtm = exp(-altM / 7200)`: collimated Mach shock diamonds at sea level (`tanHalf ~ 0.075`), curved under-expanded barrel shock + primary/secondary Mach discs at high altitude (`68 km`, `tanHalf ~ 0.44`), and wide Prandtl-Meyer vacuum expansion cones with 3/6-fold multi-nozzle interference filaments in orbit (`318 km`, `tanHalf ~ 0.90`), tinted by `vh.soot` (methalox blue-violet/peach-cyan vs kerolox gold-amber). Exposure-normalized (`1 / max(skyExposure(), 0.25)`) and purely additive; close up (`corePx > 1.5`), the old blurry emissive flame Gaussians crossfade down to 6% and the youngest volumetric knots ease in over 0.10–0.55 s.
+  - **Plume particles and the diverter's flame (Mode 3):** `kPlumeParticlesPerStage = 800` GPU-procedural instances per burning stage: 512 shear-layer wisps and sparks, 160 flame jets in the diverter's mouth (they end within ~100 m) and 128 ballistic sparks, the last two only near the pad (`hAbovePad < 280 m`). The smoke is not drawn here: it is the ground brick below. (The 3D acoustic shells and the additive steam ring were removed 2026-12-16, issue_20261216_204809: the rings showed only in the smoke and read as corny.)
+  - **Hidden by the smoke (2026-12-16):** this pass draws after the cloud composite, so `orbital_fx.frag brickThrough` dims the flame and particles by the bricks' optical depth in front of them (bindings 5 / 6 = brickL / brickT, `pc.aux.z` = any brick this frame). Its set is written AFTER `createPlumeBrickTargets` in `recreateComputeScaledTargets`.
+  - **`orbitalFxBuf` is mirrored (`createMirrored`, 2026-12-16):** its positions are eye-relative. As one host-visible buffer it was overwritten while the previous frame was still drawing, so the flame slid off the engines whenever the observer moved round the rocket (about 15 px at a 14 px / frame sideways move, none visible after). A paused or still view cannot show it.
+  - **The engines' light on the hull** (`sphereLightCos`, sat_mesh_common.glsl; mesh_deferred_light.comp, sat_mesh.frag; 2026-12-16): a spherical light clipped at the surface's own horizon, (nl + s)^2 / 4s inside the penumbra. The linear wrap it replaced lit faces turned well away, and the hull read as one flat gradient.
+  - **Feathered nozzle clip plane (`cloud_march.comp`):** Inside the `sSmSide` clip branch, `tau *= cf * cf` with `cf = smoothstep(0.0, 0.75, (pl.w - tc * dn) / max(sgt, 8.0))` (zero extra registers, 128-reg budget preserved) turns the infinite flat cut plane into a $C^1$-smooth feathered cone with zero straight diagonal/vertical wall across the sky when viewed side-on.
+  - **Twilight engine-light adaptation (`engineLightsFlush`):** Attenuates the non-physical night lift itself (`aT = (dayness + (1 - dayness) * nL * adapt) / max(dayness + (1 - dayness) * nL, 1.0)`) instead of `mix(1, adapt, 1 - dayness)`, which had floored `aT` at `dayness` while `lift` stayed ~1800x during twilight liftoffs (causing a ~15x twilight whiteout spike at the pad).
 - **Ground clouds and the turbulent low trail** (2026-10-20, the user: "smoke trail effects (volumetric) on launch,
   dust kicking up from landing"; `buildParcels`' `groundCloud` / `landingCloud`, `launch::ParcelOpts`):
   - **Plumes are in the sky's units now.** The sky and the clouds use phase functions normalised to a MEAN of 1
@@ -896,13 +1001,10 @@ launches follow per-program cadences (no real manifest).
     few km. Their colour is x 4 pi by day (`nightBoost` = mix(10, 4 pi, dayness): the night value, 10, is the factor
     the twilight bells were tuned with, unchanged). The multiple scattering has a second term for optically THICK
     exhaust (`ms` + 0.17 (1 - exp(-0.25 tau^2))): ~albedo / pi for a white mass; thin trails unchanged.
-  - **Lift-off**: while the stack is within hImp = 60 (flow1 / 1000 kg/s)^0.4 m of the pad (~200 m Super Heavy, ~90 m
+  - **Lift-off** (the parcels' motion and drawing near the pad are the ground brick's since 2026-12-16, "The lift-off cloud
+    is a brick" above; what follows is the source's timing and mass): while the stack is within hImp = 60 (flow1 / 1000 kg/s)^0.4 m of the pad (~200 m Super Heavy, ~90 m
     Falcon 9; at least 3 s, at most 20 s), every 0.75 s parcels of exhaust + deluge steam start on the pad's ground
-    (`LPad::elevM`) and roll out: a Starship pad (water sprayed up through its steel deflector) 3 a step all round,
-    70-150 m/s; other pads 1 round the side and most of it out of the flame trench's mouth 70 m behind the pad (-u) as
-    a fan. Mass flow1 x 0.75 s x (1.3 deluge / 0.9) x (1 - h / hImp)^1.5 (floored 0.15); sigma0 22 m; they grow with
-    their speed through the air (`growK` 0.12: d sigma / dt += 0.12 min(|v - wind|, 60 m/s)), rise (`buoy` 0.25 m/s^2
-    fading over 90 s: hot steam), evaporate over 6-7 min; the wind carries them. `Parcel::ground` 1.
+    (`LPad::elevM`) and roll out. Mass flow1 x 0.75 s x (1.3 deluge / 0.9) x (1 - h / hImp)^1.5 (floored 0.15). `Parcel::ground` 1.
   - **Landings**: in a landing burn's last stretch (the stage within 80 (flow / 1000)^0.4 m of the ground: ~115 m
     Super Heavy, ~105 m the ship, ~50 m a Falcon-class booster) 3 parcels a 0.5 s spread from under it, 40-90 m/s.
     What they are follows the surface (`demElevCpu` > 1 m and `shoreDistCpu` < 0 = land): a pad (a tower catch: the
@@ -1724,6 +1826,26 @@ launches follow per-program cadences (no real manifest).
     `fbDrawReentry` and the retiree / upper-stage re-entry loops' 3000-km gates): behind the Earth, out of range, too
     faint or in daylight it is listed with flare 0 (picking skips it), so an expendable stage's selection carries on
     to its fireball (it was dropped: the fireball was never drawn from the pad).
+- **A returning ship takes a free tower: no launch needs it, no other ship is on it** (2026-12-19, issue_20261219_114215 "Starship taking off over landed
+  starship"). `planShipLanding` scored towers by geometry alone. Now a tower is busy from 45 min after a lift-off from it
+  (the booster is caught ~7 min up and held `kCaughtHoldS`) to 35 min before the next one, and is passed over: another pad
+  in reach, or a later pass. The other launches' lift-offs are their DECONFLICTED ones: pad deconfliction is one function
+  (`deconflict`, used by `buildBatch` and by `padLiftoffsNear`), a pure function of the candidates, so there is no
+  recursion (a ship's landing never moves a launch). `padLiftoffsNear` looks at the pad's own candidates and those pushed
+  there from the `kPadBack` (3) pads before it.
+  **Ship against ship**: the ships have an ORDER of choosing (`shipChoosesBefore`), and a tower is also busy within
+  `kShipClearS` (35 min) of the catch of a ship that chose before. The order cannot be time: each ship would depend on the
+  one before it, back to the start of the schedule. The launches are cut into 4-day blocks (`kShipBlockS`) by lift-off;
+  even blocks choose first, then odd ones, a hash inside a block. A ship is caught less than a block after its lift-off
+  (72 h of waiting + ~3 h; `static_assert`), so two blocks of one parity never meet and a ship depends on its own block and
+  its two neighbours at most: still a pure function of time. `shipsOfDay` holds a day's returning ships (`ShipRec`: the
+  entry's end against the burn time, from `buildBatch(shipOnly)`, and the passes near any tower), `planTower` works out
+  each landing once (`call_once`; a wait only ever goes up the order, so it cannot deadlock). A ship's record ignores the
+  fate of the station a crew flies to, so the others' towers do not move when a station is lost. The cache goes with the
+  batches (`launchInitBlock`): which launches fly depends on the Kessler state.
+  `launch padstats` counts what is left, over a week of the 2040 schedule (280 catches): through a held ship 14 -> 0, onto
+  a booster 25 -> 0, onto another ship 97 -> 0; also 0 / 0 / 0 in March 2039 (311) and January 2041 (216). `launch check`:
+  5464 ship landings, 5464 caught.
 - **The ship comes home to a tower; boosters are caught (2026-10-19, the user: "do Starships actually land?" — in the
   2036 setting SpaceX flies full reuse).** A returning stage's deorbit burn is TIMED for a catch (`planShipLanding`):
   the first moment within 72 h of deployment (30-s steps, refined at 2 s) at which its entry ends (`shipEntry` at
@@ -1914,13 +2036,35 @@ launches follow per-program cadences (no real manifest).
     tower; touchdown on the deck 0 m off centre, 0 m above it; 1-s speed before touchdown <= 31 m/s (the end of a ~50
     m/s^2 burn); the booster on a steaming ship 0 m off its deck. Perf (RTX 3070 Ti, 1600x900, 1.5 km from the ship):
     GPU 13.8 ms by day, 12.5-21 ms at night (the cloud lit by the landing burn), CPU ~0 for the ships.
-- **The deployment era: the constellations are BUILT UP from the late 2010s to 2036 (2026-10-20, branch kessler;
+- **The deployment era: the constellations are BUILT UP from the late 2010s to 2040 (2026-10-20, branch kessler;
   setting `launches.deployment_era`, default on, Missions > Controls / Settings > Constellations "Deployment era
-  (2019-2036)"; off = the 2036 roster at every date, the A/B).** Until then the full 2036 roster stood in the sky at any
+  (2019-2040)"; off = the full roster at every date, the A/B).** Until then the full roster stood in the sky at any
   date. Now:
+  - **The schedule follows the FCC grant (2026-12-10, the user's re-date; DA 26-1273 and Spaceflight Now
+    2026-11-26).** Starmind: first launch 2027-08 ("Q3 2027"), complete 2040-11-25 (the grant's 100% milestone),
+    `midpoint` 0.6 (see Data). It ran 2027-06 .. 2036-06 before, with a default start of 2036-11-22. Starship pad
+    `online` dates after 2029-06-01 are stretched x2 from that date (Louisiana A-1 2029-06 .. J-2 2034-06, the Gulf
+    platforms 2030-12 .. 2034-04, Starbase South 2030-08 .. 2032-08, Pacific polar 2031-06 .. 2034-06, Cape Atlantic
+    2031-12 / 2032-12): the slower ramp needs them later. Space Junk grows 80,000 (2033-06) -> 300,000 (2040-11-25).
+    The default start is 2040-12-08 02:06:22 (`kInitWholeSec`: 50 lunations after the old one, the same time of day
+    and Moon phase). **Numbers** (`deploy stats` 2026-10-20 .. 2040-12-08): 180,274 launches, Starmind 168,431 (99,678
+    first fills + 68,753 refreshes) — by year 2027 307, 2028 937, 2029 1,733, 2030 3,107, 2031 5,473, 2032 9,195,
+    2033 12,592, 2034 17,564, 2035 20,719, 2036 21,211, 2037 19,500, 2038 19,107, 2039 19,372, 2040 17,614. Busiest day
+    74 launches (2036-05-21; 107 on the old schedule), Starship 71 (2036-10-16). At the default start: Starmind
+    996,780 deployed, 44.3 launches a day (refreshes), the roster 1,385,449 of 1,388,617, 42 Starship pads. Same-pad
+    pairs within 90 min per week (measured at the symmetric curve, before `midpoint`): 21 at 2030-06 (17.6 a day on
+    12 sites), 22 at 2034-06 (57 a day), 19 at the default start. `launch trace from=2040-12-08 days=400` finds 28 of
+    33 vehicle / program pairs (the selftest wants 20). mission_ops.py `THRESHOLDS`: `descend_after_2_5d_m_max` is 600 m
+    (200 before), because the drop between two 600-s samples includes the member's ring orbit breathing +-rho/2 (104 m at
+    0.35 km rings, 445 m at 1.5 km); `min_stage_gap_after_orbit_m` = -1 (the stage re-entered before a member was 3/4
+    of an orbit old: zhuque3 / Guowang at this date, deorbit burn 0.63 h after the deployment) is not judged. The numbers further down this section are the old
+    schedule's.
   - **Data** (data/launches.json): a program's `deployment` block(s) (one cohort each; `match` narrows a block to some of
     the program's constellations, e.g. Starlink Gen2 vs Gen3 Broadband): `start`, `complete`, `present_2026` (satellites
-    up at `deployment_reference` 2026-10-20), `steepness` (8), `shell_stagger` (Starmind 1.5), `early_vehicles` +
+    up at `deployment_reference` 2026-10-20), `steepness` (8), `midpoint` (0..1, optional: where between start and complete the logistic is centred, replacing the
+    fitted centre `SCurve::m`; Starmind 0.6, because the symmetric fit put 661 Starmind launches in Aug-Dec 2027 where
+    the plan is a slow start, "significant volume" in 2028 and "very large volume" in 2029: 0.6 gives 307),
+    `shell_stagger` (Starmind 1.5), `early_vehicles` +
     `early_until` (Starlink and DTC fly Falcon 9 until 2027-06: no stack, the satellites leave stowed from the dispenser
     point). `min_first_life` (0.25): a first-filled slot's first lattice refresh comes at least that x the design life
     later. Site `online` (+ `online_for: {vehicle: date}`, 39A's Starship tower 2027-03) and `fictional`; vehicle
@@ -1964,7 +2108,7 @@ launches follow per-program cadences (no real manifest).
     pads on the water (the graded apron is a small island; no coast patch: they are > 10 km offshore).
     tools/make_pad_coasts.py: a group spans at most 8 km (the 20 Louisiana pads are 4 patches) and every Starship site
     gets the 450-m disc.
-  - **Numbers** (harness `deploy stats`, 2026-10-20 .. 2036-11-22, from the schedule; invalid batches still counted):
+  - **Numbers on the old schedule** (harness `deploy stats`, 2026-10-20 .. 2036-11-22, from the schedule; invalid batches still counted):
     196,632 launches — Starmind 188,529 (123,584 first fills at 8 a ship + 64,945 refreshes; 10 a ship since
     2026-12-02: 99,678 first fills, not re-measured), Starlink 2,975, Guowang
     2,138, Qianfan 1,037, DTC 1,019, Gen1 290, Reflect 231, Amazon Leo 228, crew ~175, OneWeb 27. Busiest day 107
@@ -1976,8 +2120,8 @@ launches follow per-program cadences (no real manifest).
     1,380,509 there); the lattice refreshes are unchanged where they exist, but a plane first filled less than 0.25 L
     before a lattice refresh skips it (batches live at the default start 5,187 vs 5,363 era off; trains 16,422 vs 16,782).
     The schedule moved anyway: adding sites to Starship's list re-hashes every launch's pad, so the default bookmarks
-    "Twilight Starship Launch" (now 2036-11-22 12:10 UTC, T+290 s from Louisiana E-1, Sun -7.7 deg; the script searches
-    from 11:50)
+    "Twilight Starship Launch" (2040-12-08 12:20:34 UTC since the re-date, from Louisiana E-1; it was 2036-11-22 12:10
+    UTC, T+290 s, Sun -7.7 deg; the script searches from 11:50)
     and "Starmind Deployment" were re-shot (tools/harness/scripts/default_bookmarks.satcmd). `launch look` prefers the
     launch `launch next` went to (with dozens of pads the nearest stage was often another rocket on its pad).
   - **Missions window**: Ongoing opens with BUILD-OUT (DEPLOYMENT ERA) — per cohort deployed / target, launches a day

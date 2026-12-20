@@ -16,6 +16,7 @@
 #include "../Log.h"
 #include "clay.h"
 #include "UIPalette.h"
+#include "UIKitTypes.h"
 
 #include <algorithm>
 #include <chrono>
@@ -244,7 +245,6 @@ void SatelliteSim::buildSkySpaceWeatherTab(const UIInput &inp, UIRenderer &ui, f
     }
 
     // ── Now ──
-    uiSection("SwSecNow", 1, tx(Txt::SecSpaceWeatherNow));
     {
         const int G = geomagStormScale(sw.kp);
         char kpS[16], gS[16], edS[24], cyS[16];
@@ -253,26 +253,30 @@ void SatelliteSim::buildSkySpaceWeatherTab(const UIInput &inp, UIRenderer &ui, f
         std::snprintf(edS, sizeof(edS), "%.0f deg", 90.0 - b.eqMid);
         std::snprintf(cyS, sizeof(cyS), "%.0f%%", 100.0 * sw.cycle);
         const Clay_Color kc = sw.kp >= 7.0 ? Pal::furyText : sw.kp >= 5.0 ? Pal::textWarn : Pal::textBright;
-        CLAY(CLAY_ID("SwTiles"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)}, .childGap = 6, .layoutDirection = CLAY_LEFT_TO_RIGHT}})
-        {
-            CLAY(CLAY_ID("SwTile0"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)}}}) { uiStatTile("SwTileK", 0, tx(Txt::LblKpIndex), skStr("%s", kpS), kc); }
-            CLAY(CLAY_ID("SwTile1"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)}}}) { uiStatTile("SwTileK", 1, tx(Txt::LblStormScale), skStr("%s", gS), kc); }
-            CLAY(CLAY_ID("SwTile2"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)}}}) { uiStatTile("SwTileK", 2, tx(Txt::LblOvalEdge), skStr("%s", edS), Pal::textBright); }
-            CLAY(CLAY_ID("SwTile3"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)}}}) { uiStatTile("SwTileK", 3, tx(Txt::LblSolarCycle), skStr("%s", cyS), Pal::textBright); }
-        }
+        UIMetricItem swMetrics[4] = {
+            {tx(Txt::LblKpIndex),    skStr("%s", kpS), nullptr, nullptr, kc,              Pal::textDim, {0, 0, 0, 0}, false, true},
+            {tx(Txt::LblStormScale), skStr("%s", gS),  nullptr, nullptr, kc,              Pal::textDim, {0, 0, 0, 0}, false, true},
+            {tx(Txt::LblOvalEdge),   skStr("%s", edS), nullptr, nullptr, Pal::textBright, Pal::textDim, {0, 0, 0, 0}, false, true},
+            {tx(Txt::LblSolarCycle), skStr("%s", cyS), nullptr, nullptr, Pal::textBright, Pal::textDim, {0, 0, 0, 0}, false, true},
+        };
+        uiMetricStrip(inp, ui, "SwTileK", swMetrics, 4);
+
+        UIDataRow swRows[3]{};
+        int nSw = 0;
         char buf[160];
         std::snprintf(buf, sizeof(buf), tx(Txt::FmtSwDrivers), sw.kpQuiet, sw.hss, sw.cme);
-        uiKV("SwKV", 0, tx(Txt::LblSwDrivers), skStr("%s", buf));
+        swRows[nSw++] = {tx(Txt::LblSwDrivers), skStr("%s", buf), {}, {}, true, true};
         if (sw.cmePeakKp > 0.0)
         {
             std::snprintf(buf, sizeof(buf), tx(Txt::FmtSwCmeStorm), sw.cmePeakKp, sw.cmeHoursSince);
-            uiKV("SwKV", 1, tx(Txt::LblSwStorm), skStr("%s", buf));
+            swRows[nSw++] = {tx(Txt::LblSwStorm), skStr("%s", buf), {}, {}, true, true};
         }
         if (sw.subMinutes >= 0.0)
         {
             std::snprintf(buf, sizeof(buf), tx(Txt::FmtSwSubstorm), sw.subMinutes, sw.subPoleDeg);
-            uiKV("SwKV", 2, tx(Txt::LblSwSubstorm), skStr("%s", buf));
+            swRows[nSw++] = {tx(Txt::LblSwSubstorm), skStr("%s", buf), {}, {}, true, true};
         }
+        uiDataList("SwKV", 0, swRows, nSw);
         const bool dis = tierNeedReason(2u) != nullptr; // (kNeedAurora)
         if (uiButton(inp, ui, "SwWatchNow", 0, tx(Txt::BtnWatchTheAurora), dis ? tierNeedReason(2u) : tx(Txt::TipWatchAuroraNow), false, !dis, true))
             skPendingSpecial = 100; // acted on after the layout

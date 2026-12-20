@@ -213,7 +213,11 @@ shared uint sWgBase;
 const uint STATS_MAX_CONST = 64u;
 const uint STATS_EL_BANDS  = 5u;   // 0: 0-10, 1: 10-20, 2: 20-30, 3: 30-45, 4: 45-90 deg
 const uint STATS_MAG_BINS  = 32u;  // bin 0: <= -3.5, bin b (1..30): (-3.5+0.5*(b-1), -3.5+0.5*b], bin 31: > 11.5
+#ifdef SAT_SENSOR
+const uint STATS_SLOTS     = 16u;  // photo mode: one slot per sub-step boundary dispatched this frame
+#else
 const uint STATS_SLOTS     = 5u;
+#endif
 
 struct SatStatsParams {
     vec4  moonDirECI_light; // xyz = moonDirECI, w = moonLight (phase law)
@@ -225,6 +229,37 @@ layout(set = 1, binding = 0) uniform SatStatsParamsUBO {
     SatStatsParams statsParams[STATS_SLOTS];
 };
 
+#ifdef SAT_SENSOR
+// ── Photo-mode sensor pass (-DSAT_STATS -DSAT_SENSOR -> sat_orbit_sensor.comp.spv, SatelliteSimPhoto.cpp) ──
+// One dispatch per sub-step boundary (slot = pc.padMask0, its time in that slot's push constants / statsParams).
+// Every lit satellite inside the cull cone around the boresight appends its tangent-plane position on the sensor
+// and its PHYSICAL flux (the reflectance model x atmospheric extinction: no eye term, no gain), as the stats pass
+// bins it. The CPU pairs a satellite's records at two boundaries into one streak segment.
+const uint SENSOR_CAP = 65536u;
+struct SensorParams {
+    vec4 axX;   // xyz = the sensor's +x (image right) in ECI
+    vec4 axY;   // xyz = the sensor's +y (image up) in ECI
+    vec4 axZ;   // xyz = the boresight in ECI
+    vec4 misc;  // x = cos(cull angle), y = the smallest physical flare kept
+};
+layout(set = 1, binding = 2) uniform SensorParamsUBO {
+    SensorParams sensorParams[STATS_SLOTS];
+};
+struct SensorRec {
+    uint  satIdx;
+    float xi;       // tangent-plane coordinates (dimensionless: x focal length = distance on the sensor)
+    float eta;
+    float flare;    // physical flare (magnitude = 6 - 2.5 log10(flare / 0.008))
+    float omega;    // transverse angular speed against the stars, rad/s
+    float rangeM;
+    uint  constIdx;
+    float sinEl;
+};
+layout(set = 1, binding = 3) buffer SensorOutBuf {
+    uint      sensorCount[STATS_SLOTS];
+    SensorRec sensorRecs[];
+};
+#else
 struct SatStatsSlot {
     uint totalAboveHoriz[STATS_MAX_CONST];
     uint totalSunlit[STATS_MAX_CONST];
@@ -242,6 +277,7 @@ struct SatStatsSlot {
 layout(set = 1, binding = 1) buffer SatStatsBuf {
     SatStatsSlot statsSlots[];
 };
+#endif
 
 uint  gStatsConstIdx  = 0u;
 float gStatsLitFactor = 0.0;
@@ -320,7 +356,8 @@ layout(push_constant) uniform PC {
     vec3  obsECI;        // observer ECI position (meters) — offset 64
     uint  satCount;      // total satellite count — offset 76
     uint  padMask0;      // offset 80 (was highlightMask: constHighlight[] in SatTypeBuf since 2026-10-20)
-    uint  padMask1;      // offset 84 (was enabledMask: constEnabled[])
+    float gateClusterRad; // offset 84: the sky angle a formation must span to read as separate points to the eye
+                         // (its summation diameter / the zoom's magnification; 0 = the screen's 2-6 px). Was padMask1.
     float simDt;         // simulated seconds this frame — offset 88
     float elevCutoff;    // sin(Earth-limb angle); horizon cull threshold (≤ -0.01) — offset 92
     float beamGain;          // Reflect-Orbital ground-beam intensity multiplier — offset 96
@@ -447,6 +484,12 @@ vec3 rotateAboutAxis(vec3 v, vec3 k, float theta)
 // body vector in root triad coordinates vT maps to world as F * vT. A root builds the frame from
 // its attitude law; a child starts from its parent's frame (`parentF`). Either may then turn by its
 // 1-DOF joint. Hand-mirrored on the CPU by evalGroupPoses() (SatModel.cpp) — keep them in step.
+// gJointsLaw: the share of each joint's law angle (1; a launch record easing out of the open book, flag bit 27:
+// 0 -> 1, CPU AttGeometry::restEase / satRestEaseAt). Set per satellite in processSatellite.
+float gJointsLaw = 1.0;
+// A dead roster satellite's spin-up (s): its tumble angle goes from 0 at its dead second to the absolute tumble phase
+// over this (CPU kDeadSpinUpS, SatModel.h deadTumbleAngle).
+const float DEAD_SPINUP_S = 30.0;
 mat3 groupFrame(AttGroup g, mat3 parentF, SatOrbit orb, vec3 nadir, vec3 vel, vec3 siteIdeal)
 {
     mat3 F;
@@ -478,6 +521,12 @@ mat3 groupFrame(AttGroup g, mat3 parentF, SatOrbit orb, vec3 nadir, vec3 vel, ve
         vec3 t2 = c / len;
         F = mat3(t1, t2, cross(t1, t2));
     }
+    if (g.parent == ATT_NO_PARENT && g.rootTurnRad != 0.0) {
+        // The whole craft turned about its triad's second axis (the live Starmind bus pitch; CPU: evalGroupPoses).
+        // Before any joint and in the open book too: it is part of the root's attitude, as a baked pitch is.
+        float tc = cos(g.rootTurnRad), ts = sin(g.rootTurnRad);
+        F = mat3(tc * F[0] + ts * F[2], F[1], -ts * F[0] + tc * F[2]);
+    }
     if (g.jointMode == JOINT_NONE || orb.alignTerminator < -0.5) return F;
 
     // ── 1-DOF joint: rotate the whole frame about the joint/hinge axis k ────
@@ -489,7 +538,9 @@ mat3 groupFrame(AttGroup g, mat3 parentF, SatOrbit orb, vec3 nadir, vec3 vel, ve
         // Legacy SunTrackingTilted: joint axis −Y on a sun/nadir group, so this pitches the sun-
         // facing normal toward zenith and dot(result, sun) == cos(tilt) exactly — the power-loss
         // readout in formatSelectedSatInfo() relies on that.
-        theta = pc.flareMitigationTiltRad;
+        // (clamped by the joint's limit: a model whose floor leaves no room for the tilt says so, 2026-12-13;
+        // never less than the model's own tilt, its angle_deg: attFlareTiltRad in SatModel.h)
+        theta = min(max(pc.flareMitigationTiltRad, g.jointAngleRad), g.jointLimitRad);
     } else {
         // Rotating body vector jv (⊥ k) by θ: jv(θ)·tgt = a·cosθ + b·sinθ.
         vec3  jv  = F * g.jointVectorT;
@@ -512,6 +563,7 @@ mat3 groupFrame(AttGroup g, mat3 parentF, SatOrbit orb, vec3 nadir, vec3 vel, ve
         float lim = g.jointLimitRad + (g.jointLimitLimb > 0.5 ? acos(R_EARTH / orb.R_sat) : 0.0);
         theta = clamp(theta, -lim, lim);
     }
+    theta *= gJointsLaw;
     return mat3(rotateAboutAxis(F[0], k, theta), rotateAboutAxis(F[1], k, theta),
                 rotateAboutAxis(F[2], k, theta));
 }
@@ -643,18 +695,21 @@ int findWinner(uint satIdx, vec3 satEciEval, float gmstEval)
     return best;
 }
 
-// Idle ("off") attitude when no ground site is eligible (2026-12-06 Reflect Orbital audit):
-// park edge-on to the Sun (mirror normal perpendicular to sunDirECI) so the mirror reflects zero
-// sunlight toward Earth — matching Reflect Orbital's published nominal off-mode and removing two
-// extra O(targetCount) scans per idle satellite. Keep in step with SatPhotometry.cpp idleStowIdeal().
+// Idle ("off") attitude when no ground site is eligible: knife-edge to the Sun AND to the Earth
+// (2026-12-10, issue_20261210_183029). The normal is sun x nadir: perpendicular to the Sun (no
+// sunlight reflected anywhere: Reflect Orbital's published off-mode) and horizontal (a ray from any
+// ground point leaves the film still climbing, so no observer sees the Earth mirrored in it; the
+// 2026-12-06 stow, the nadir projected off the Sun line, faced the film down and showed the sunlit
+// Earth: mag 1-2 idle mirrors at dusk). Undefined only with the Sun on the nadir line (over the
+// subsolar point, or in the Earth's shadow): there it turns about the Sun line, never toward it.
+// Keep in step with SatPhotometry.cpp idleStowIdeal().
 vec3 idleStowIdeal(vec3 satEci)
 {
-    vec3  nadir = -normalize(satEci);
-    vec3  perp  = nadir - pc.sunDirECI * dot(nadir, pc.sunDirECI);
-    float len   = length(perp);
-    if (len > 1e-4) return perp / len;
-    vec3  alt   = cross(pc.sunDirECI, vec3(0.0, 0.0, 1.0));
-    float alen  = length(alt);
+    vec3  edge = cross(pc.sunDirECI, -normalize(satEci));
+    float len  = length(edge);
+    if (len > 1e-4) return edge / len;
+    vec3  alt  = cross(pc.sunDirECI, vec3(0.0, 0.0, 1.0)); // the Sun is never within 66 deg of the pole
+    float alen = length(alt);
     return (alen > 1e-4) ? alt / alen : vec3(1.0, 0.0, 0.0);
 }
 
@@ -866,6 +921,7 @@ bool processSatellite(uint i, out SatVisible rec, out uint outOccJobIdx)
 {
     outOccJobIdx = 0xFFFFFFFFu;
     gUnfoldP = 1.0;
+    gJointsLaw = 1.0;
     // ── Kessler pool (2026-10-16): indices from poolBase are Keplerian records ──────────────────
     // (and the launch records before it: the same record format)
     bool  isPool   = i >= poolBase - LAUNCH_CAP;
@@ -873,6 +929,11 @@ bool processSatellite(uint i, out SatVisible rec, out uint outOccJobIdx)
     SatOrbit orb;
     vec3  satECI, velHat;
     bool deadNow = false;
+    // A dead roster satellite's pose (2026-12-15, issue_20261215_200601; CPU mirror evalGroupPoses' deadOp): its law's
+    // pose at its dead second (nadir / velocity turned back along the orbit by deadBack, rad) turned about deadAx by
+    // deadAng — continuous at death, its joints frozen where they were.
+    float deadAng = 0.0, deadBack = 0.0;
+    vec3  deadAx  = vec3(0.0, 0.0, 1.0);
     if (!isPool) {
         orb = orbits[i];
         // Destroyed / re-entered, or dead (tumbling). Before the scenario epoch only what the player broke up (a
@@ -906,6 +967,14 @@ bool processSatellite(uint i, out SatVisible rec, out uint outOccJobIdx)
             // Unfolding after its release (launches): the tumble words hold the progress's rate and value at the
             // orbit epoch (CPU mirror satUnfoldAt); the joints stay at rest and nothing tumbles.
             gUnfoldP = clamp(orb.tumblePhase + orb.tumbleRate * pc.deltaT, 0.0, 1.0);
+            orb.tumbleRate = 0.0;
+            orb.tumblePhase = 0.0;
+        } else if (((tc >> 27) & 1u) != 0u && orb.alignTerminator < -0.5) {
+            // Easing out of the open book (launches, 2026-12-10; with bit 25): the tumble words hold the progress
+            // (rate, value at the orbit epoch); the joints turn from rest to their law as its smoothstep (CPU mirror
+            // satRestEaseAt). The occlusion job still takes them as not at the law's pose (rest-joints flag below).
+            orb.alignTerminator = 0.0;
+            gJointsLaw = smoothstep(0.0, 1.0, clamp(orb.tumblePhase + orb.tumbleRate * pc.deltaT, 0.0, 1.0));
             orb.tumbleRate = 0.0;
             orb.tumblePhase = 0.0;
         }
@@ -995,9 +1064,25 @@ bool processSatellite(uint i, out SatVisible rec, out uint outOccJobIdx)
         uint tm = uint(EVAL_SCEN_NOW_S) % Pd;
         if (EVAL_SCEN_NOW_S < 0)
             tm = (tm + Pd - (0xFFFFFFFFu % Pd + 1u) % Pd) % Pd;
-        orb.tumblePhase = ph0 + TWO_PI * (float(tm) + fract(pc.deltaT)) / float(Pd);
+        // The second's fraction from hi + lo (fract(deltaT) alone is off by deltaT's rounding, up to ~0.03 s by day 4).
+        float fr = fract(fract(pc.deltaT) + EVAL_DELTA_T_LO);
+        orb.tumblePhase = ph0 + TWO_PI * (float(tm) + fr) / float(Pd);
         orb.constIdx &= ~FORMATION_BIT;              // its tumble slots now hold the tumble, not the formation
-        orb.alignTerminator += 2.0;                  // forced tumble (SSO precession still reads > 0.5)
+        // (2026-12-15) Not a free tumble frame any more (was alignTerminator += 2: the root's pose replaced the instant
+        // it died, a 60-180 deg jump): the law's pose at its dead second, turned by the tumble (deadAng). The angle:
+        // rate * tau + the absolute phase at death eased in over DEAD_SPINUP_S (CPU deadTumbleAngle), then the absolute
+        // phase itself (exact integer seconds, as before).
+        int   deadS = int(kw[2u * i]);
+        int   tauS  = EVAL_SCEN_NOW_S - deadS; // >= 0 (deadNow)
+        float tau   = float(tauS) + fr;
+        uint  td    = uint(deadS) % Pd;
+        if (deadS < 0)
+            td = (td + Pd - (0xFFFFFFFFu % Pd + 1u) % Pd) % Pd;
+        float delta = mod(ph0 + TWO_PI * float(td) / float(Pd), TWO_PI);
+        deadAng  = tau < DEAD_SPINUP_S ? TWO_PI * tau / float(Pd) + delta * smoothstep(0.0, DEAD_SPINUP_S, tau)
+                                       : orb.tumblePhase;
+        deadBack = orbitPhase(0.0, orb.meanMot, float(tauS), fr);
+        deadAx   = ax;
     }
     }
     vec3 relPos = satECI - pc.obsECI;
@@ -1163,7 +1248,21 @@ bool processSatellite(uint i, out SatVisible rec, out uint outOccJobIdx)
 
     // ── Attitude: every group's world frame, parents first (Phase 2/3) ─────────
     mat3 F0, F1, F2, F3;
-    typeFrames(orb.typeIdx, orb, satNadir, velHat, siteIdeal, F0, F1, F2, F3);
+    if (deadNow) {
+        // A dead roster satellite (deadAng above): the law's frames at its dead second, then the tumble on all of them.
+        vec3 hB = normalize(cross(-satNadir, velHat));
+        vec3 nB = rotateAboutAxis(satNadir, hB, -deadBack);
+        typeFrames(orb.typeIdx, orb, nB, rotateAboutAxis(velHat, hB, -deadBack), nB, F0, F1, F2, F3);
+        mat3 Rt = mat3(rotateAboutAxis(vec3(1.0, 0.0, 0.0), deadAx, deadAng),
+                       rotateAboutAxis(vec3(0.0, 1.0, 0.0), deadAx, deadAng),
+                       rotateAboutAxis(vec3(0.0, 0.0, 1.0), deadAx, deadAng));
+        F0 = Rt * F0;
+        F1 = Rt * F1;
+        F2 = Rt * F2;
+        F3 = Rt * F3;
+    } else {
+        typeFrames(orb.typeIdx, orb, satNadir, velHat, siteIdeal, F0, F1, F2, F3);
+    }
     // Legacy two-surface normals (also the mirror normal for ground-site beams).
     vec3 surfN0 = pickFrame(ty.surfGroup0, F0, F1, F2, F3) * ty.surfNormalT0;
     vec3 surfN1 = pickFrame(ty.surfGroup1, F0, F1, F2, F3) * ty.surfNormalT1;
@@ -1401,7 +1500,16 @@ bool processSatellite(uint i, out SatVisible rec, out uint outOccJobIdx)
             float u    = (1.0 - smoothstep(1.0, 3.0, dPx)) * formationMerge;
             if (formationMerge > 0.0)
                 mergeF = (((orb.constIdx >> 16) & 255u) == 0u) ? 1.0 + float(C - 1u) * u : 1.0 - u;
-            gateF = 1.0 + float(C - 1u) * (1.0 - smoothstep(2.0, 6.0, dPx));
+            // What the EYE sums, not the screen (2026-12-12, issue_20261212_223232): a cluster within the eye's
+            // summation diameter (pc.gateClusterRad x the zoom, SatelliteSim::formationGateRad) is one point to it,
+            // gated on all C members' light; one 3x wider is C points, each gated on its own light x C^(1/3) (the
+            // gate's own slope, 3: C chances at a point of response ~(I / Ilim)^3). On the screen's 2-6 px, a
+            // twilight Starmind ring 5-10' wide that the eye resolves into ten points under its limit drew as one
+            // point of their summed light at a 120-deg field (~900 rings in a 14 mm frame's field).
+            float sumF = pc.gateClusterRad > 0.0
+                       ? 1.0 - smoothstep(1.0, 3.0, diam / (range * pc.gateClusterRad))
+                       : 1.0 - smoothstep(2.0, 6.0, dPx);
+            gateF = mix(pc.gateClusterRad > 0.0 ? pow(float(C), 1.0 / 3.0) : 1.0, float(C), sumF);
         }
     }
     // The colour's alpha carries the type's area fill (sat_flare.comp, the resolved-object size).
@@ -1485,7 +1593,7 @@ bool processSatellite(uint i, out SatVisible rec, out uint outOccJobIdx)
                     J.unfoldP    = gUnfoldP;
                     J.estAppMag  = 6.0 - 2.5 * log2(max(estFlux, 1e-30) / 0.008) * 0.30103;
                     J.flags      = (isSel ? SAT_OCC_JOB_SELECTED_BIT : 0u)
-                                 | (orb.alignTerminator < -0.5 ? SAT_OCC_JOB_REST_JOINTS_BIT : 0u);
+                                 | (orb.alignTerminator < -0.5 || gJointsLaw < 1.0 ? SAT_OCC_JOB_REST_JOINTS_BIT : 0u);
                     J.pad0       = 0u;
                     occJobs[jobIdx] = J;
                     outOccJobIdx = jobIdx;
@@ -1545,6 +1653,41 @@ void main()
     atomicAdd(cDir[3 * bestIdx + 0], d.x);
     atomicAdd(cDir[3 * bestIdx + 1], d.y);
     atomicAdd(cDir[3 * bestIdx + 2], d.z);
+}
+#elif defined(SAT_SENSOR)
+void main()
+{
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= pc.satCount) return;
+
+    SatVisible rec;
+    uint occJobIdx = 0xFFFFFFFFu;
+    if (!processSatellite(i, rec, occJobIdx))
+        return;
+    float rawFlare = rec.flareIntensity;
+    if (rawFlare <= 1e-20)
+        return;
+
+    uint sIdx = min(pc.padMask0, STATS_SLOTS - 1u);
+    float cz = dot(gStatsLosECI, sensorParams[sIdx].axZ.xyz);
+    if (cz < sensorParams[sIdx].misc.x)
+        return;
+
+    // Atmospheric extinction (the stats pass's, which is sat_flare.comp's).
+    float extCoeff = statsParams[sIdx].skyTerms.x;
+    float colRay   = atmColumn(pc.obsECI, gStatsLosECI, rec.rangeM, ATM_H_RAY);
+    float colAer   = atmColumn(pc.obsECI, gStatsLosECI, rec.rangeM, ATM_H_AER);
+    float extMag   = extCoeff * (ATM_F_RAY * colRay + (1.0 - ATM_F_RAY) * colAer);
+    float physFlare = rawFlare * pow(10.0, -0.4 * extMag);
+    if (physFlare < sensorParams[sIdx].misc.y)
+        return;
+
+    uint n = atomicAdd(sensorCount[sIdx], 1u);
+    if (n >= SENSOR_CAP)
+        return;
+    sensorRecs[sIdx * SENSOR_CAP + n] =
+        SensorRec(i, dot(gStatsLosECI, sensorParams[sIdx].axX.xyz) / cz, dot(gStatsLosECI, sensorParams[sIdx].axY.xyz) / cz,
+                  physFlare, gStatsOmegaRadS, rec.rangeM, gStatsConstIdx, rec.skyDir.z);
 }
 #elif defined(SAT_STATS)
 void main()

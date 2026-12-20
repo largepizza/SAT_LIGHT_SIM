@@ -56,6 +56,18 @@ struct MeshInstance {
     vec4 earthShC; // x = sh10, y = sharp reflections, z = 1 - unfolding, w = a burning stage's engine glow
 };
 
+// The cosine term of a SPHERE light at cosine nl from the normal, sinA the sine of its angular radius (2026-12-16,
+// issue_20261216_204809 "shading from plumes on rockets seems very flat"): whole above the horizon nl, cut by the horizon
+// the part of it left, falling to 0 as it sets ((nl + s)^2 / 4s, which meets nl at nl = s with its slope). It was the
+// linear wrap (nl + s) / (1 + s): an engine's light sits on the stage's AXIS, so every hull side sees it just below its
+// horizon, where the wrap gave ~5x too much, the same all round: an even orange wash over the whole stage.
+float sphereLightCos(float nl, float sinA)
+{
+    if (nl >= sinA) return nl;
+    float h = max(nl + sinA, 0.0);
+    return h * h / max(4.0 * sinA, 1e-5);
+}
+
 // Irradiance of the lit Earth on a plane with unit normal n (fraction of sunlight): the SH fit of
 // the whole cap, floored at the exact vector value — SatEarthLight::diffuse() (SatModel.h).
 float instEarthDiffuse(MeshInstance inst, vec3 n)

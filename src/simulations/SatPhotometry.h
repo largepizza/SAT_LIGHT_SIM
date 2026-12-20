@@ -130,7 +130,16 @@ struct SatOrbitElems
     double argp = 0.0;
     double argpDot = 0.0, raanDot = 0.0;
     bool forceTumble = false; // a dead satellite: the root group tumbles whatever its law
+    // A dead ROSTER satellite (2026-12-15, SatelliteSim::orbitElemsOf): its tumble starts from the pose it flew at
+    // deadT0 (J2000 s, the whole second it is drawn dead from), deadDelta the absolute tumble phase then
+    // (AttGeometry::deadOp, satDeadAttitude). false = a pool record's forced tumble (the old free tumble frame).
+    bool deadOp = false;
+    double deadT0 = 0.0, deadDelta = 0.0;
     bool restJoints = false;  // a train raising in the "open book" configuration (launches): joints at rest
+    // ... leaving it (2026-12-10, SatModel::openBookBelowM): from restEaseT0 the joints go from rest to their law's
+    // angle over restEaseDur, a smoothstep of the progress (satRestEaseAt). restEaseDur 0 = at rest. sat_orbit.comp
+    // reads the same from a launch record's tumble words (flag bit 27).
+    double restEaseT0 = 0.0, restEaseDur = 0.0;
     // A satellite unfolding after its release (launches, 2026-10-19): its stowable parts (SatComponent::stow) go from
     // stowed to deployed as the progress clamp((t - unfoldT0) / unfoldDur, 0, 1) goes 0 -> 1 (satUnfoldAt).
     // unfoldDur 0 = deployed. sat_orbit.comp reads the same from a launch record's tumble words (flag bit 26).
@@ -159,6 +168,18 @@ struct SatOrbitElems
 
 // The attitude override at t (SatOrbitElems::attFix): the weight of the fixed rotation (0 = the law alone) and that
 // rotation, body -> ECI. The callers put it in AttGeometry::fixW / fixR in their own world frame.
+// A dead roster satellite's attitude inputs at t (SatOrbitElems::deadOp -> AttGeometry::deadOp; evalGroupPoses).
+inline void satDeadAttitude(const SatOrbitElems &e, double tJ2000, AttGeometry &geo)
+{
+    geo.deadOp = e.forceTumble && e.deadOp;
+    if (!geo.deadOp)
+        return;
+    geo.deadTau = std::max(0.0, tJ2000 - e.deadT0);
+    geo.deadRate = e.tumbleRate;
+    geo.deadDelta = e.deadDelta;
+    geo.deadMeanMot = e.meanMot > 0.0 ? e.meanMot : std::sqrt(satphot::kGM / (e.rSatM * e.rSatM * e.rSatM));
+}
+
 inline double satAttOverride(const SatOrbitElems &e, double tJ2000, glm::dmat3 &R)
 {
     if (!e.attFix)
@@ -198,6 +219,18 @@ inline double satUnfoldAt(const SatOrbitElems &e, double tJ2000)
     const double p = (tJ2000 - e.unfoldT0) / e.unfoldDur;
     return p < 0.0 ? 0.0 : p > 1.0 ? 1.0 : p;
 }
+// The share of the joints' law angle of a satellite in the open book at t (AttGeometry::restEase): 0 at rest, easing
+// to 1 (SatOrbitElems::restEaseT0 / restEaseDur; sat_orbit.comp gJointsLaw). Without restJoints the law (1).
+inline double satRestEaseAt(const SatOrbitElems &e, double tJ2000)
+{
+    if (!e.restJoints)
+        return 1.0;
+    if (e.restEaseDur <= 0.0)
+        return 0.0;
+    double p = (tJ2000 - e.restEaseT0) / e.restEaseDur;
+    p = p < 0.0 ? 0.0 : p > 1.0 ? 1.0 : p;
+    return p * p * (3.0 - 2.0 * p);
+}
 
 // ── Ground-site mirror aim (TargetedReflector / SunReflectGroundSite) ─────────────────────────
 // The CPU mirror of sat_orbit.comp's ground-site block, in double: each satellite picks a target
@@ -218,9 +251,18 @@ struct SatGroundSiteResult
 {
     glm::dvec3 ideal{0.0, 0.0, -1.0}; // mirror normal, ECI (unit)
     int target = -1;                  // this window's site, -1 = none beam-worthy (fallback aim)
+    // The lock window holding tJ2000 (the trace refines a turn from these, satGroundSiteIdealInWindow):
+    int prevTarget = -1;              // the previous window's site (-1: it was stowed)
+    double windowStartT = 0.0;        // sim time the window began
+    double slewS = 0.0;               // the turn from prevTarget's aim to target's, at maxRateDegPerSec
+    glm::dvec3 startAim{0.0, 0.0, -1.0}; // the aim the turn starts from (at windowStartT)
 };
 SatGroundSiteResult satGroundSiteIdeal(const SatGroundSiteAim &aim, const SatOrbitElems &orbit, uint32_t satIndex,
                                        double tJ2000, const glm::dvec3 &sunDirEci);
+// The same aim at another time t inside the window `w` describes (w from satGroundSiteIdeal), without the
+// two target searches: cheap enough to scan a turn finely. Equal to satGroundSiteIdeal(t).ideal to rounding.
+glm::dvec3 satGroundSiteIdealInWindow(const SatGroundSiteAim &aim, const SatOrbitElems &orbit,
+                                      const SatGroundSiteResult &w, double tJ2000, const glm::dvec3 &sunDirEci);
 
 // ── Photometry ────────────────────────────────────────────────────────────────────────────────
 struct SatPhotInputs

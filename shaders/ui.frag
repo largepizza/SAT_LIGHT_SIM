@@ -60,7 +60,7 @@ void main() {
         // Icon sprite: RGBA sample, tinted by fragColor
         vec4 tex = texture(iconAtlas, fragUV);
         outColor = tex * fragColor;
-    } else {
+    } else if (fragMode < 3.5) {
         // Rounded border ring (mode 3): a stroke of width fragUV.x traced along the
         // same rounded-box boundary the fill uses, so the outline actually follows
         // the curve instead of a straight-strip border squaring off the corners.
@@ -72,5 +72,22 @@ void main() {
         float innerAA = 1.0 - smoothstep(-1.0, 1.0, dist + bw);
         float ringAlpha = clamp(outerAA - innerAA, 0.0, 1.0);
         outColor = vec4(fragColor.rgb, fragColor.a * ringAlpha);
+    } else {
+        // Anti-aliased oriented line segment with optional dash (mode 4):
+        //   fragLocalPos = (along segment from midpoint, signed perp distance), in screen pixels
+        //   fragHalfSize = (half segment length, half stroke thickness), in screen pixels
+        //   fragUV       = (cumulative arc length px, dash period px [0 = solid])
+        //   fragCornerRadius.x = dash on-fraction (0..1)
+        float clampedX = clamp(fragLocalPos.x, -fragHalfSize.x, fragHalfSize.x);
+        float dist = length(fragLocalPos - vec2(clampedX, 0.0)) - fragHalfSize.y;
+        float aa = 1.0 - smoothstep(-0.65, 0.65, dist);
+        if (fragUV.y > 0.5) {
+            float period = fragUV.y;
+            float onLen = period * clamp(fragCornerRadius.x, 0.05, 0.95);
+            float mid = 0.5 * onLen;
+            float dp = abs(mod(fragUV.x - mid + 0.5 * period, period) - 0.5 * period) - mid;
+            aa *= 1.0 - smoothstep(-0.65, 0.65, dp);
+        }
+        outColor = vec4(fragColor.rgb, fragColor.a * aa);
     }
 }

@@ -1393,7 +1393,7 @@ void SatelliteSim::weatherFillTornadoes(GpuDustCloud *out, uint32_t &n)
     // (kTornadoMinTauAbove), faded in / out over ~0.6 s; never probed (clouds v2 off, no lightning pass): none.
     constexpr double kTornadoMaxBaseAglM = 3500.0, kTornadoMinTauAbove = 3.0;
     {
-        const double wallNow = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        const double wallNow = presentClockS(); // (the wall clock; an every-frame recording's own while one runs)
         uint64_t *probeIds = tornadoProbeIdsS[ctx_->frameSlot]; // the columns the slot's frame asked for
         uint8_t *probeCand = tornadoProbeCandS[ctx_->frameSlot];
         if (cv2FlashMapped && tornadoProbeRanS[ctx_->frameSlot])
@@ -1498,7 +1498,7 @@ void SatelliteSim::weatherFillTornadoes(GpuDustCloud *out, uint32_t &n)
             if (it != tornadoProbes.end())
             {
                 TornadoProbe &P = it->second;
-                const double wallNow = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+                const double wallNow = presentClockS();
                 const double dtW = P.presWall > 0.0 ? std::clamp(wallNow - P.presWall, 0.0, 1.0) : 0.0;
                 P.presWall = wallNow;
                 const float a = (float)(1.0 - std::exp(-dtW / 0.25));

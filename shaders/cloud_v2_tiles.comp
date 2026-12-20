@@ -65,7 +65,7 @@ void classifySmooth()
         // The block and a one-pixel ring (an edge just outside it, or one moving in, counts): the radiance in display
         // terms (1 - exp(-x exposure), the sky's tonemap and exposure, sat_sky.frag) and the transmittance.
         float dayness = clamp((pc.sunDirENU.w + 0.2) / 1.2, 0.0, 1.0);
-        float k  = mix(10.0, 1.8, pow(dayness, 0.4)) * cloud.exposureScale;
+        float k  = mix(20.0, 1.8, pow(dayness, 0.4)) * cloud.exposureScale;
         ivec2 p0 = q * 2 - 1;
         float lmin = 1e9, lmax = -1e9, amin = 1e9, amax = -1e9;
         for (int j = 0; j < 4; ++j)

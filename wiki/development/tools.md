@@ -1,12 +1,14 @@
 # Tools
 
 Everything in `tools/` besides the harness drivers: the offline C++ tools, the scripts that bake assets and
-generate satellite, rocket, pad and station models, the consistency checkers, the analysis scripts and the video
-toolkit. The harness and its image, motion, audio and benchmark tools are on [Automation harness](harness.md).
+generate satellite, rocket, pad and station models, the photo-mode library tools and their reference readers,
+the consistency checkers, the analysis scripts and the video toolkit. The harness and its image, motion, audio and benchmark tools are on [Automation harness](harness.md).
 
 Python tools that need third-party packages use one of two virtual environments: `tools/harness/.venv`
 (Pillow, numpy, soundfile, scipy; `tools/harness/requirements.txt`) and `tools/perf_analysis/.venv` (pandas,
-matplotlib; `tools/perf_analysis/requirements.txt`). Scripts without dependencies run with any Python 3.
+matplotlib; `tools/perf_analysis/requirements.txt`). Scripts without dependencies run with any Python 3. The
+photo-mode checks keep two more under the gitignored `build/`: `build/photo_venv` (astropy, numpy) and
+`build/dso_venv` (numpy, scipy, Pillow); the install lines are at the top of the scripts that need them.
 
 ## C++ tools
 
@@ -35,6 +37,7 @@ status, and any unexplained part).
 | `--set [<model>/]<material>.<field>=<value>` | override a material after loading (echoed into reports) |
 | `--summarize-samples <csv>` | statistics of a samples CSV (a SatBench run's, or the app's bulk export); checks a run's own statistics are reproduced |
 | `--replay-trace <csv> [--models-dir D]` | re-evaluate an exported magnitude trace from the inputs in its header and check every row matches |
+| `--sweep-trace <csv> [--sweep-step 0.01] [--sweep-above -5]` | re-evaluate an exported trace every `--sweep-step` seconds over its span and fail when the trace's peak is more than 0.3 mag fainter than the sweep's (a flare the trace's rows stepped over); lists the intervals brighter than `--sweep-above`. Repeatable. The harness's `trace sweep=` does the same on the live selection ([Automation harness](harness.md#satellites-and-selection)) |
 | `--pass <spec.json> [--pass-out <out.json>]` | evaluate a satellite along a given track of states (for example a TLE propagated with SGP4) sample by sample, with occlusion and extinction; how real passes are replayed against observations (repeatable without `--pass-out`); each sample also carries `array_power`, the Sun-tracking array's output as a share of Sun-facing (`satArrayPowerFrac()`) |
 | `--dump-json <out.json>` | the model's triangles, its lobes at several budget levels, lobe-against-brute-force validation samples and brightness spheres, for visualisation; `MODEL` in the path is replaced by the model id |
 | `--flare-tilt <deg>` | the flare-mitigation tilt the attitude law applies |
@@ -101,6 +104,25 @@ Multithreaded offline BC7/BC4 texture baker (`bc7enc_rdo`, `src/BcTexFormat.h`).
 downsampled previews. Lossless data maps (`earth_elevation`, `earth_water_*`, `moon_maps`, `milky_way`) stay
 uncompressed. See [Code architecture](architecture.md#memory-textures-and-lazy-resources).
 
+### The photo-mode library tools
+
+`src/photo/` is the CPU half of photo mode, with no Vulkan in it
+([Code architecture](architecture.md#photo-mode)). Four tools run it without the app, each built by name
+(`cmake --build build --config Release --target <Tool>`) and each paired with a Python script that checks it from
+the outside against an independent reference:
+
+| Tool | Runs | Modes | Outside check |
+|---|---|---|---|
+| `PhotoTool` | the sensor library: the FITS writer, the gnomonic WCS, the sensor's noise model, stacking ([Photo mode: the physical model](../simulation/photo-mode.md)) | `selftest`; `demo <folder>` (example FITS files, a truth sidecar and a manifest of what each file must hold); `bench` (timings at real frame sizes) | `tools/photo/check_photo_tool.py` runs the self-test, runs `demo` twice (the two must be byte-identical) and opens the files in astropy (`build/photo_venv`) |
+| `PsfTool` | the pupil point-spread function, `photo::buildPsf()` ([Telescope PSF](../rendering/telescope-psf.md)) | `selftest`; `render out=<prefix> [key=value ...]` (a log-stretched PNG, raw float32 and JSON of one PSF) | `tools/photo/psf_reference.py [--tool <PsfTool.exe>]` recomputes the PSF in numpy (its own pupil mask, FFT and seeing convolution) and against the Bessel closed form of an obstructed aperture |
+| `SkyTool` | the deep star tiles, the faint-star fill and the deep-sky object models ([Deep star catalogue](../rendering/deep-star-catalogue.md)) | `selftest <deep-dir> [dso_catalog.json]`, `time`, `cone`, `fill`, `field` (every star of a rectangle to a limit at an epoch), `dso-render`, `dso-stars`, `dso-list` | `tools/photo/check_sky_libs.py --deep <deep-dir> [--only tiles,fill,borders,dso]` against the Python reference readers: the same stars exactly, the object images within tolerance, and the fill's density across tile borders against Poisson |
+| `NebulaTool` | the emission-nebula layer loader ([Nebula layers](../rendering/nebula-layers.md)) | `list <folder>`, `render-one`, `composite`, `time` | `tools/photo/check_nebula_loader.py` compares its dumps pixel by pixel with `tools/photo/nebula_layers.py` (`build/dso_venv`) |
+
+`<deep-dir>` is a folder holding `star_tiles_g12.bin` and `star_counts.bin`: `assets/stars/deep`, or the builder's
+`build/star_cache/deep`. The Python references (`tools/photo/star_tiles.py`, `star_fill.py`, `healpix.py`,
+`dso_render.py`, `nebula_layers.py`) are the definition each C++ reader is held to;
+`tools/photo/STAR_TILES_FORMAT.md` specifies the two star files.
+
 ## Asset bakers
 
 Generated assets are produced by scripts and committed. Edit the script's declarations, not the output, and
@@ -115,7 +137,12 @@ rebuild afterwards so the runtime-file sync copies the result next to the execut
 | `tools/make_city_roads.py` | `assets/textures/city_roads.bin` | Natural Earth 10 m roads, cached in `build/city_cache/` | a lat/lon cell list of road segments for the procedural city lights ([Cities](../rendering/cities.md)) |
 | `tools/make_terrain_materials.py [--size 1024]` | `assets/textures/terrain_materials.rgba8` | CC0 ambientCG texture sets, cached in `build/terrain_material_cache/` | two layers per material: albedo ratio and height; normal, roughness and occlusion |
 | `tools/make_cloud_morph.py [--size 1024] [--preview out.png]` | `assets/textures/cloud_morph.rgba8` | four public-domain MODIS scenes (NASA GIBS), one per channel | the cloud morphology texture ([The cloud field](../rendering/clouds/field.md)); `make_cloud_morph_procedural.py` is a procedural alternative |
-| `tools/parse_bsc.py` | C++ initialisers for `src/simulations/star_catalog.h` | the Yale Bright Star Catalogue (BSC5) from CDS | stars to the script's magnitude limit, brightest first, with B-V colour |
+| `tools/parse_bsc.py` | C++ initialisers for `src/simulations/star_catalog.h` | the Yale Bright Star Catalogue (BSC5) from CDS | stars to the script's magnitude limit, brightest first, with B-V colour; the compiled-in fallback when `star_catalog.bin` is missing |
+| `tools/make_star_catalog.py` | `assets/stars/star_catalog.bin` (`SLSC`, 61 816 stars, 48-byte records) | the HYG database v4.1 (CC BY-SA 4.0), cached in `build/star_cache/` | the eye view's star catalogue, brightest first, with proper names. It adds pmra x 8.75 yr x (1 / cos dec - 1) to HYG's right ascensions, which HYG leaves short for fast stars away from the equator, so the positions are true J2000 (Epsilon Indi within 0.03 arcsec of Gaia DR3) |
+| `tools/make_deep_star_catalog.py [--limit 12] [--counts] [--region ...]` | `star_tiles_g12.bin` (`SLST`: 3 088 011 stars in 49 152 HEALPix level-6 tiles, 16 bytes each, 50.8 MB) and, with `--counts`, `star_counts.bin` (`SLSN`: Gaia's source count and colour per tile per half magnitude, G 8 to 21, 7.7 MB), written to `build/star_cache/deep/` and shipped in `assets/stars/deep/` | Gaia DR3 through the ESA archive's TAP service (`tools/photo/gaia_tap.py`: many small `source_id`-range queries under the anonymous limits), merged with HYG at the bright end | photo mode's star catalogue. `tools/photo/check_star_tiles.py` runs its acceptance checks (a cone query against brute force, quantisation, named stars, fill determinism). The count table has the globular clusters' own stars taken out (`--keep-globulars` leaves them in) ([Deep star catalogue](../rendering/deep-star-catalogue.md)) |
+| `tools/make_dso_catalog.py` | `data/dso_catalog.json` (3358 objects: galaxies, globular and open clusters, planetary and diffuse nebulae as profile models) | OpenNGC, Harris's globular cluster catalogue and the Dias open-cluster catalogue, cached in `build/dso_cache/` | deep-sky objects as physical emission whose integral is the catalogue magnitude. `tools/photo/dso_check.py` is its gate (10 objects against their magnitudes and surface brightnesses), `tools/photo/dso_render.py` the reference renderer |
+| `tools/photo/make_nebula_layer.py [--only <id> ...] [--download-only] [--no-download]` | `assets/dso/nebulae/` (`manifest.json`, one 16-bit logarithmic PNG per object per line with a 4 x 4 binned overview, the all-sky H-alpha underlay) | `data/dso_nebula_layers.json`; the Northern Sky Narrowband Survey, SHASSA and Finkbeiner's H-alpha composite, cached in `build/dso_cache/layers/` | 26 calibrated emission layers in Rayleighs (`build/dso_venv`). `tools/photo/check_nebula_layers.py` is the gate (round trip, WCS against Gaia stars, H-alpha flux against independent values); `nebula_contact_sheet.py` shows what ships ([Nebula layers](../rendering/nebula-layers.md)) |
+| `tools/make_milky_way.py [--gaia-level] [--preview out.png]` | `assets/textures/milky_way_glow.r16f` (the panorama's denoised glow), or with `--gaia-level` `assets/textures/milky_way_gaia.bin` (`SLMG`, a 180 x 90 ratio map, 65 KB) | the ESO Milky Way panorama; `assets/stars/deep/star_counts.bin` | the level map is Gaia's starlight over the panorama's glow, both smoothed over 3 degrees and 1 outside the band; the app multiplies the texture by it at load, so the band's brightness from region to region is Gaia's ([Atmosphere and sky](../rendering/atmosphere-and-sky.md)). numpy, Pillow |
 | `tools/make_mie_lut.py [--check]` | `assets/textures/cloud_mie.rgba16f` | the Lorenz-Mie series (BHMIE) for water droplets | a phase table for cloud droplets: 2048 angles by 12 effective radii from 4 to 30 um, a gamma size distribution integrated over 400-700 nm against sunlight into linear sRGB, with a second set of rows holding only the optical structure (corona, cloudbow, glory). numpy, Pillow for the preview; `--check` prints the asymmetry parameter and the bow and glory positions ([The cloud march](../rendering/clouds/march.md)) |
 | `tools/make_moon_maps.py [--width 2048] [--preview out.png]` | `assets/textures/moon_maps.rgba16f` | the NASA SVS CGI Moon Kit: the LROC WAC colour mosaic and LOLA `ldem_16` elevation, cached in `build/moon_cache/` | an RGBA16F equirectangular mip chain in selenographic longitude and latitude: RGB albedo, A the height in km. numpy, Pillow ([Moon and eclipses](../rendering/moon-and-eclipses.md)) |
 | `tools/make_storm_climatology.py --hrmc <nc> --lrdc <nc>` | `assets/textures/storm_climatology.bin` | the NASA LIS/OTD gridded lightning climatology (local copies; the download needs a free Earthdata login) | monthly and diurnal flash density for the storm catalog; without the file the catalog uses its analytic model. numpy, h5py ([Weather](../simulation/weather.md)) |
@@ -180,6 +207,8 @@ the cap for intentionally long bakes such as `make_kessler_prebake.py`); see [Au
 | `tools/cloud_ms_reference.py [--quick] [--png out.png]` | a path-traced reference for the clouds' multiple scattering: renders small cloud blobs lit from several sides and prints, per blob, the correlation and mean level of the march's multiple-scattering models against it (numpy, scipy, Pillow) |
 | `tools/cloud_micro_reference.py [--quick] [--d 20] [--gain 1.8] [--below] [--contrast] [--png out.png]` | path-traced reference for the cloud march's droplet phase model (Jendersie & d'Eon 2023 HG + Draine fit to Lorenz-Mie for 5-50 um droplets) on blobs and flat decks (`slab`): prints correlation and mean brightness against the reference; `--below` places the eye straight under the cloud to measure cloud-base brightness, and `--contrast` measures sunlit vs shaded halves (numpy, scipy, Pillow; [The cloud march](../rendering/clouds/march.md)) |
 | `tools/cloud_stats.py image.png [...] [--km-per-px] [--crop] [--mask]` | cloud-field statistics for comparing renders from space with satellite imagery: cover, perimeter-area fractal dimension, object-size exponent, the mask's spectral slope, holes per 1000 km² (numpy, scipy, Pillow) |
+| `tools/photo/mw_colour.py [--bmin 0 --bmax 20] [--table]` | the colour of the Gaia starlight photo mode draws as the Milky Way, as a daylight-balanced colour lens shows it (R : G : B and the B-V of one star of that light), for a band of galactic latitude or as the 12 longitudes x 4 latitudes table the eye's Milky Way is coloured with (numpy; [Atmosphere and sky](../rendering/atmosphere-and-sky.md)) |
+| `tools/photo/mw_light_check.py .` | the diffuse Milky Way light photo mode builds from `star_counts.bin`, per direction, and a star-by-star check of the count table's colour against the real G < 12 stars of a tile, without the app (numpy; [Photo mode: the physical model](../simulation/photo-mode.md)) |
 | `tools/run_latest.py [--no-gate] [-- app args]` | starts the newest `build/Release` executable interactively (a person's normal launch, the shared `user_data/` settings), through the harness's launch gate, and records its exit |
 | `tools/make_capture_bundle.sh` | macOS: wraps the built executable in a minimal `.app` that declares `MetalCaptureEnabled`, so MoltenVK's auto-capture or Xcode can capture a GPU frame for occupancy analysis (reading the trace needs full Xcode) |
 
@@ -214,6 +243,8 @@ the roster at load.
 | `tools/upload_stress/main.cpp` | UploadStress |
 | `tools/bolt_tool/main.cpp`, `tools/bolt_tool/sheet.py` | BoltTool and contact-sheet renderer |
 | `tools/tex_bake_tool/main.cpp`, `src/BcTexFormat.h` | TexBakeTool |
+| `tools/photo_tool/main.cpp`, `tools/psf_tool/main.cpp`, `tools/sky_tool/main.cpp`, `tools/nebula_tool/main.cpp` | PhotoTool, PsfTool, SkyTool, NebulaTool (over `src/photo/`) |
+| `tools/photo/` | the photo-mode reference readers, builders' helpers, checks and gates |
 | `tools/*.py` | bakers, model generators, reference tracers, `outline.py` and checkers |
 | `tools/harness/res.py`, `hdoc.py`, `shader_variant.py` | harness result reader, doc lookup and shader-variant builder |
 | `tools/benchmarks/`, `tools/perf_analysis/` | analysis scripts |

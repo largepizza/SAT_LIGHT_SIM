@@ -1,6 +1,6 @@
 {
     "name": "Qianfan (Spacesail) broadband satellite",
-    "note": "Body frame: +Z nadir, +X velocity. A flat-panel bus (Qianfan satellites are flat panels stacked 18 to a Long March 6A) with one Sun-tracking array along +Y. Sizes and materials are ESTIMATES: the satellites' dimensions are unpublished; the array area is scaled from Starlink V1.5-class flat panels. LAUNCH (2026-10-20): 18 to a Long March 6A, two side by side per layer in a flat stack, nadir face down; the array an accordion pack folded over the zenith face.",
+    "note": "Body frame: +Z nadir, +X toward the Sun's horizontal direction (yaw steering: the bus turns about nadir so the array's hinge stays square to the Sun). A flat-panel bus (Qianfan satellites are flat panels stacked 18 to a Long March 6A) with one Sun-tracking array along +Y. Sizes and materials are ESTIMATES: the satellites' dimensions are unpublished; the array area is scaled from Starlink V1.5-class flat panels. LAUNCH (2026-10-20): 18 to a Long March 6A, two side by side per layer in a flat stack, nadir face down; the array an accordion pack folded over the zenith face.",
     "materials": [
         {
             "name": "qf_body",
@@ -20,7 +20,7 @@
             },
             "secondary": {
                 "axis": [1, 0, 0],
-                "target": "velocity"
+                "target": "sun"
             }
         },
         {
@@ -100,8 +100,8 @@
         {
             "subject": "wings",
             "status": "estimate",
-            "value": "array tracks the Sun about the cross-track axis",
-            "source": "As the Guowang model (no published attitude)."
+            "value": "yaw-steered bus (nadir face down, +X toward the Sun's horizontal direction) and an array tracking the Sun about +Y: face-on to the Sun at any beta angle",
+            "source": "Not published. The usual law for a nadir-pointing bus with one-axis arrays (yaw steering, as GPS and the Starlink V1.5 model here). Until 2026-12-10 the bus was yawed along the velocity like the Guowang model, which leaves a one-axis array cos(beta) of the Sun: 43% in the 89 deg shells at beta 64 deg (issue_20261210_183750)."
         },
         {
             "subjects": [

@@ -184,8 +184,11 @@ void SatelliteSim::updateRefraction()
 //   - its size is heavy-tailed (most groups are a few pores, a few are large, complex regions), its latitude 6-32
 //     degrees in either hemisphere, its tilt Joy's law (leader nearer the equator, ~half the latitude), and it rides
 //     the Sun's differential rotation (synodic rate 14.71 - 2.40 sin^2 - 1.79 sin^4 deg/day less the Earth's 0.986);
-//   - the Sun's Fury's flare region (2037-07-14 09:30 UTC): a large delta group crossing the central meridian at
-//     the flare, on the disc for the two weeks round it (the user: "we'd expect a large cluster in the centre").
+//   - the Sun's Fury's flare region (2041-05-28 09:30 UTC): a large delta group crossing the central meridian at
+//     the flare, on the disc for the two weeks round it (the user: "we'd expect a large cluster in the centre") AND
+//     for its disc passage one rotation earlier (26.5 days at its latitude): it is full grown at the total solar
+//     eclipse of 2041-04-30, 19 deg short of the central meridian and "turning toward the Earth" (the eclipse's
+//     event window), goes behind the Sun, and comes back round the east limb a week before the flare.
 // The shader (sat_sky.frag sunspotFactor) draws each as a leader, followers and pores; the 16 largest on the visible
 // side are sent.
 void SatelliteSim::fillSunspots(double simT)
@@ -228,11 +231,12 @@ void SatelliteSim::fillSunspots(double simT)
     }
     {
         const double dt = simT - (kesslerEpoch() - 17.5 * 3600.0);   // the Sun's Fury's X-class flare
-        if (dt > -16.0 * kDay && dt < 20.0 * kDay)
+        if (dt > -38.0 * kDay && dt < 20.0 * kDay)
         {
             const double lat = glm::radians(14.0);
-            const double lonCM = omegaSyn(lat) * dt;
-            const double env = smooth01(-16.0 * kDay, -9.0 * kDay, dt) * (1.0 - smooth01(9.0 * kDay, 20.0 * kDay, dt));
+            // The passage before the flare's (earlier than half a rotation before it) is one turn back.
+            const double lonCM = omegaSyn(lat) * dt + (dt < -kTwoPi / omegaSyn(lat) * 0.5 ? kTwoPi : 0.0);
+            const double env = smooth01(-38.0 * kDay, -30.0 * kDay, dt) * (1.0 - smooth01(9.0 * kDay, 20.0 * kDay, dt));
             // Its size (2026-11-17, "it should look scary"): furySpotMsh = the group's spotted area (umbrae + penumbrae)
             // in millionths of the solar hemisphere, refraction.fury_spot_msh (default 12000: ~2x the largest group on
             // record, April 1947's ~6100; Carrington's 1859 group ~2300). The shader's complex (cx 2: five umbrae in the

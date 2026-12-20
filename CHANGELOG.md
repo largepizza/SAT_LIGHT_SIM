@@ -1,5 +1,557 @@
 # Changelog
 
+## v1.3.0 — 2026-12-20
+
+The photo mode release: a telescope and camera simulator that counts electrons on a sensor (instruments, exposures,
+stacks, tracking, a Live View viewfinder, a light meter and auto exposure, target look-up, the Sun and each camera's
+flare), and the eye view's night sky brought in line with it (a natural night sky behind the clouds, the Milky Way
+in Gaia's colour and brightness). Reflect Orbital sites keep their light in the air as their mirrors hand over, and
+meter the real light. The story runs on the real Starmind schedule to 2041, Starlink V3 and the mitigated Starmind
+follow the first V3 measurements, and launches throw billowing smoke from the flame trench. Ambient sound knows many
+more places and hours, and the Sun's Fury is heard. Star trails are now taken with Photo mode, and time at 1 year/s
+no longer stalls before the Sun's Fury.
+
+### Changed
+
+- **Lightning is drawn as it happens again** (`issue_20261219_190406`): bolts no longer linger for a third of a second at
+  fast time rates (they stood still while the clouds moved past), and rain and cloud hide them as they hide anything else.
+- **Smooth flight through a late Kessler cascade** (`issue_20261219_185732`): the debris clouds' bookkeeping takes a
+  fraction of the processor time it did with tens of thousands of collisions a day. At extreme speed in orbit (over
+  30 km a frame) faint meteors wait until you slow down; fireballs stay.
+- **Photo mode: clouds hide the city lights behind them** (`issue_20261219_193137`), and thin cloud and fog dim them.
+- **No more bright boxes around a Sun on the Earth's edge seen from far away** (`issue_20261219_194209`).
+- **Many more ambient sounds, by place and hour**: mourning doves at dawn in North America, a dense dawn chorus in
+  Eurasia, dawns of their own for the savanna and for south Asia's cities; nights of katydids, marsh frogs, savanna toads
+  and dry scrub, with owls, coyotes, wolves, loons and poorwills calling where they live; days for prairie, meadow,
+  savanna, scrub, cicada country, conifer forest and tundra; cities that differ by region, with a far siren now and then.
+  Neighbouring places differ, and one place changes over the days. Surf and gulls stay at the shoreline you see instead
+  of reaching kilometres inland.
+- **The Sun's Fury silences the satellites, and the wreckage is heard**: the LEO chirps and the datacenter hum stop under
+  the storm and fade as their shells die and the wreckage builds up. In their place, a low uneasy drone with fluttering rattles, one for each piece
+  tumbling through the sunlight: more of them where there is more debris, none in the Earth's shadow.
+- **Lift-off smoke billows out of the flame diverter, and plumes stay steady and attached** (`issue_20261216_204809`): a
+  launch now throws large, churning clouds out of the sides of the pad (the trench's mouth on trench pads), shaded by the
+  Sun and lit by the engines at night, which hide what is behind them, drift and clear in a minute or two. They replace
+  the thin haze and the acoustic rings. The plume near a climbing rocket no longer pulses every 1.5 seconds, its flame no
+  longer slides off the engines while you move, and the plume's light on the rocket falls off toward the nose.
+- **Rocket plumes: air-pressure-responsive plume cones, Mach shock diamonds, flame diverter & point-skirt orbital vent**
+  (`issue_20261216_183909`): nearby burning rocket stages now render crisp full-resolution, depth-tested plume cones and
+  procedural particles in the post-TAA `orbital_fx` pass that respond continuously to ambient air pressure — tight
+  collimated Mach shock diamonds at sea level, curved under-expanded barrel shocks and Mach discs during high-altitude
+  ascent, and wide Prandtl-Meyer expansion fans with multi-nozzle filaments in vacuum. Liftoff near the launch pad adds
+  twin fiery flame-diverter exhaust jets and flying sparks (while fixing a twilight engine-light adaptation bug that washed out the pad to white). Side-on
+  ascent and vacuum views no longer show a hard cut line across the sky at the engine skirt, and Starship's orbital vent
+  now condenses cleanly into a point relief port on the aft skirt with zero dark hole and zero jitter at orbital speed.
+- **Reflect Orbital: no black pillar through the night sky or floating blue blobs after a pass**
+  (`issue_20261216_181409`): the natural night-sky veil (`SKY_NIGHT_VEIL`) now uses only the isotropic zenith beam sky
+  brightness instead of the 16-sector directional dome, eliminating the 22.5-degree black trapezoid cut out of the sky
+  toward a distant reflector site. Dying beams below full-Moon irradiance now roll off linearly to zero in the eye's
+  display mapping (`kBvEyeKnee = 2.5e-6` Suns), stale cluster lights are retired when a site's light-volume box closes
+  so dead beams no longer pop back on as detached 15.5-km floating puffs after a pass ends, and unboxed upper-air shafts
+  feather smoothly above 15.5 km. Also trimmed beam-volume compute cost (`sun_horizon` -0.17 to -0.19 ms at 1920x1009).
+- **Green aurora now illuminates the ground, snow, clouds, sea, and night sky** (`issue_20261216_181946`,
+  `issue_20261207_204202`): the aurora's overhead light (`auroraSkyLightCpu`) previously weighted 557.7 nm green
+  lower than 630 nm red (`0.008` vs `0.012`, a 3.8x per-channel bias toward red) and cut green by 60% across the
+  entire oval in big storms, so even blazing overhead green coronas cast dull reddish-brown light on snowy mountains
+  and ordinary Kp 5 green substorms were invisible over the moonless ambient. Green now keeps its full strength in
+  the poleward/core discrete oval (shifting to red in the equatorward storm zone and red skirt, matching
+  `auroraDiscreteShare`), with photopically balanced weights (`0.032` green / `0.012` red). Overhead aurora light
+  also scatters through the lower atmosphere (Rayleigh + Mie, split around clouds) and lights the sea's subsurface,
+  reflected sky, surf, and whitecaps. Mid-latitude equatorward red storms remain strongly red-dominant, and
+  non-aurora dark skies are unchanged.
+- **The Milky Way has its real colour in the normal view** (`issue_20261215_203134`): the band now carries the
+  colour of the starlight Gaia measured there, as photo mode shows it: warm toward the galactic centre, paler along
+  the outer band. The night sky's veil and "Milky Way night vision" are as they were. The colour is worked into the
+  texture once at startup, so it costs nothing per frame.
+- **The Milky Way's band is as bright as Gaia measured it, all the way round** (`issue_20261215_203134`): the
+  panorama it is drawn from is a stretched photograph, bright at the galactic centre and far too faint elsewhere.
+  Through Scutum, Cygnus, Cassiopeia, Carina and the Southern Cross the band's glow is now 2 to 4.5 times what it
+  was (2 to 7 levels on screen over the night sky), as photo mode shows it; the galactic centre is slightly dimmer.
+  The sky away from the band and the Magellanic Clouds are unchanged. From orbit the band is brighter too.
+- **Live View shows twilight clouds as bright as the photo will** (`issue_20261215_203855`): with the Sun a few
+  degrees down, the viewfinder drew low clouds up to 3 EV too dark, darker than the water under them, while the eye
+  view and the finished exposure had them bright. They now follow the exposure within 0.4 EV from sunset to the end
+  of nautical twilight, with or without the Moon, and from orbit over the terminator.
+- **The night sky has a sky in it** (`issue_20261215_203134`): at a dark site the eye view's sky was the same
+  near-black as the ground (5,5,7 of 255), so clouds had nothing to stand against, and raising the exposure turned it
+  olive green. The natural sky's own light (airglow, starlight, zodiacal light) is now drawn as a neutral veil behind
+  the clouds, brighter toward the horizon, at its real brightness next to the Milky Way: about 21 of 255 overhead
+  and 27 low in the reporter's view, where photo mode's frame of the same sky reads 17-27 and 31-33. At +2.7 EV the
+  sky is a warm grey (blue 0.80-0.92 of green, was 0.27-0.45). The airglow bands take the same colour instead of
+  green. The veil follows "Milky Way gain (ground)" and "Milky Way night vision", and stands down under city
+  skyglow, the Moon, reflector beams and twilight; day and civil twilight are unchanged. Photo mode is unchanged.
+- **Reflect Orbital sites: Live View meters the real light, and the eye view tells 2 mirrors from 80**
+  (`issue_20261215_194909`): photo mode's Live View drew a reflector site's ground with the
+  eye view's display boost (about +9 EV under one or two mirrors) and its beam shafts 4 to 5 stops too dark, so its
+  meter read +0.4 EV where an exposure's own read -8.2 EV (1/30 s, f/2.5, ISO 100). Live View now shows the ground,
+  the clouds and the shafts at their physical brightness, within 0.1 EV of the exposure. In the eye view a site's
+  brightness follows a power law of its light (a beam of the full Moon's light is drawn as moonlight, 10x the light
+  is 1.8x on screen) instead of a curve that put five mirrors above noon and went flat past ~17: sites with 2, 16
+  and 84 beams read clearly apart and a few mirrors no longer look like hazy daylight (the ground under 84 beams is
+  2.6 stops dimmer on screen than it was, under 2 beams 0.8). Sites too far away for a light volume draw their
+  ground spots at the same scale as near ones, and now appear in exposures. (The sky glow that dropped out when a
+  site's beams thinned out, `issue_20261207_195556`, is the next entry.)
+- **Reflect Orbital sites: the sky's glow stays on at the site you are at** (`issue_20261207_195556`,
+  `issue_20261203_192945`): only four sites at a time carry their light through the air (the blue shafts and fill, the
+  lit clouds), picked by their summed beam light over a distance weight, so the site right under you could lose its
+  place to a busy one 300 km away when its own beams thinned out: the sky went dark in one frame while the ground
+  stayed lit (Solar Star with the time scrubbed: 64 to 37 of 255 in a frame, now never under 59). A site within 50 km
+  of you keeps its place while it has one lit beam (the preference tapers off by 100 km), which also brings back the
+  shafts over Ivanpah and Springbok seen from a few km up. When a place does change hands between far sites, the old
+  site's air light fades out over about a second and the new one's fades in, instead of both popping.
+- **Photo mode: the Sun and its flare, per camera** (`issue_20261215_203855`): the Sun's disc is now in Live View and
+  in exposures (it was missing from both), hidden by the Earth, terrain, the Moon and thick cloud as it should be, and
+  each instrument adds its own flare to it. A camera lens draws a sunstar from its iris that is absent wide open and
+  sharpens as you stop down (the 9-blade landscape lens: 18 points, the 8-blade wide-field lens: 8), with a soft glow
+  and a few faint ghosts across the frame; a reflecting telescope draws a tight halo and no ghosts. The light meter
+  treats the disc as a highlight, so the Sun in the frame does not darken the rest of the picture.
+
+- **Sharp Starship orbital vent cone and glittering near-field collision debris** (`issue_20261215_194025`,
+  `issue_20261215_200902`): added a full-resolution, post-TAA, hardware-depth-tested near-field orbital effects pass
+  (`orbital_fx.vert/.frag`). Starship's orbital vent now forms one continuous sharp cone anchored cleanly at the aft
+  skirt (no two-lobe split or hull overlap) crossfading into a smooth geometric-knotted volumetric tail. Kessler
+  collision plumes now expand smoothly from parent scale at `t = 0` (removing the `0.2 s` frozen-size spawn pop) and
+  burst into thousands of tumbling, sunlit metallic and solar-panel shards that flicker like glitter for nearby
+  observers as they crossfade into the expanding volumetric dust cloud.
+
+- **Photo mode: city light on clouds is soft again** (`issue_20261215_202659`, `issue_20261215_203134`): clouds lit
+  from below by a city are now lit inside the cloud renderer, with their own shading, soft thin edges and the haze in
+  front, instead of a flat glow pasted on afterwards. The hard-edged white bands along the horizon are gone; distant
+  city-lit clouds are dim and amber. Clouds within ~80 km of a big city glow faintly above the sky, as they do in the
+  sim view.
+
+- **Photo mode Live View: no more blood-red sky from high altitude** (`issue_20261215_203855`): from 90-130 km the
+  live preview drew the red airglow band at the eye's display brightness, a solid red wall over the limb at ISO 5000; the
+  preview now shows the dark sky the exposure records. The red airglow band also no longer has a black gap just above the
+  Earth's limb when seen from above 100 km, in the eye view as well. Low clouds over water in twilight read a little less
+  black in Live View (still darker than the eye view shows them).
+
+- **Photo mode Live View shows Venus, stars and satellites again** (`issue_20261215_203855`): the live preview's star
+  and satellite pass could read the scene image before it was drawn (a missing GPU barrier), which read as "opaque
+  ground" and hid every point source while the sky behind them looked right. Venus now shows in Centre crop and Whole
+  sensor; stars still stop at the horizon.
+
+- **City glow fades out past the edge of a city** (`issue_20261213_172511`): a quarter of a city's light now reaches the
+  air 80-300 km around it, so the glow over a lit coast no longer ends in a hard vertical edge. Cities are about 1%
+  dimmer and their surroundings slightly brighter.
+- **Far night clouds blend into the city haze** (`issue_20261213_204920`): the glowing air in front of a cloud builds up
+  over 3-25 km instead of 12-65 km, so distant cloud tops stand out much less as dark caps. Night clouds near a city look
+  hazier.
+- **Photo mode: the Milky Way's diffuse light has its own colour again** (`issue_20261214_200333`). The unresolved
+  starlight was added to the scene in the wrong colour unit (the Sun's colour factor applied twice), so a colour
+  camera showed the band orange-brown at 2.2x its red-to-blue ratio; and each half-magnitude bin's light was taken at
+  its mean colour, which made it about 0.1 in B-V redder than its own stars. The band now has the colour of the same
+  stars drawn as points (B-V about 0.8, mildly warm), and the limit's reported sky background has the right colour.
+
+- **No more horizontal bands in high rocket plumes seen from 90-130 km** (`issue_20261213_123117`,
+  `issue_20261214_195320`): the dispersed plume shell now integrates each march step against the map where the ray
+  actually crosses the sheet, instead of at the step's midpoint, so the regular stripes are gone; seen from 90-240 km
+  the upper plume no longer shows dark straight-edged patches or vertical seams (the pass costs ~1 ms more).
+- **No flickering square blocks along a far night skyline in rain** (`issue_20261213_205219`): the clouds' resolve takes
+  the opaque-rain distance from a vote of the nearby samples (with hysteresis when still) instead of one sample that
+  moved every frame, so the city's top rows no longer flip between hazed and unhazed blocks.
+
+- **Fixed QA night cloud/rain horizon artifacts, orbital hurricane glow in Live View, and missing comets in Photo Mode.**
+  - Removed the black blotches on distant night clouds (`issue_20261213_204920`) by switching
+    `cityGlowFront` in `sat_sky.frag` from the 4-texel minimum distance (`tCloudFrontM`) to the smooth opacity-weighted
+    cloud distance (`tAirFrontM`) with a low-altitude `12–65 km` ramp, and matched `sat_sky.frag`'s joint-bilateral sky
+    depth to the cloud-shell exit distance (`cv2LogSurf`). The skyline blocks in rain (`issue_20261213_205219`) had
+    another cause: see the resolve entry above.
+  - Added physical **comets** (heads, analytic comae, and 3D dust/ion tails with synchronic bands via `comet_composite.frag`
+    physical-`u` mode + `CometSource`) to both **HQ Photo Mode** and **Live View** (`issue_20261213_231603`), plus live
+    **planets** and EMA-damped Live View auto-exposure to eliminate exposure jitter.
+  - Fixed night hurricanes glowing white in Live View from orbit (`issue_20261213_230951`) by converting eye-gain clouds
+    in `gSensorLive` using each cloud point's local solar/lunar elevation rather than the sunlit spacecraft's `sunDirENU.w`.
+
+- **Mitigation Lab tab in Missions (`Missions → Mitigation Lab`) for SpaceX Starmind and Reflect Orbital.** Surfaced the
+  Starmind and Reflect Orbital operational/mitigation levers out of Settings into a dedicated interactive workbench with
+  explicit speculative-model notices, **two fixed, unstretched, annotated views** (live side-profile angle/glint/beam
+  vector schematic beside an aspect-matched fixed-angle 3D spacecraft preview), **independent SSO X-Ring and 30° shell
+  bus pitch & array tilt profiles** (persisted live with zero roster rebuild), one-click presets, and real-time trade-off
+  readouts (overhead `< 6` and `< 7` visibility, Starmind GW power cost, and Reflect beaming duty cycle & reflected MW).
+
+- **Photo Mode Live Viewfinder, peak-preserving PiP streaks, and physical Reflect-Orbital beams.** Added a real-time
+  GPU-resident **Live** viewfinder toggle on the Photo Mode camera bar (`sensor live on|off`), rendering the camera's
+  exact FOV, stars, clouds/terrain, and swept satellite streaks at 30–60 fps without hijacking the eye camera, pausing
+  time, or resetting cloud history. Live View feeds a continuous 32×24 GPU meter into the camera bar and, with Auto
+  Exposure (`A`) enabled, smoothly adjusts aperture (`f/1.8`–`f/16`), ISO (up to 25600 at night), and fast shutter
+  (`1/32000 s`–`1/4 s`) so satellites expose crisply at night and daylight stops down cleanly. Also upgraded the PiP
+  viewfinder's 4×4 downsampler (`sensor_view.frag`) with asymmetry-gated peak preservation so 1-px satellite streaks no
+  longer vanish in the preview panel, and switched Photo Mode Reflect-Orbital columns (`issue_20261213_005916`) from the
+  coarse 16-sector horizon model to the physical per-beam volumetric shafts.
+
+- **Fixed auto-exposure metering of the Photo Mode viewfinder and lifted default night exposure by +1.0 EV.**
+  Photo Mode's viewfinder now draws after the pre-UI copy pass (`Simulation::recordPostPreUiDraw`), so opening the
+  Photo Mode panel no longer gets metered by auto-exposure (or warped by atmospheric turbulence). The exposure meter
+  image now uses 16-bit float (`R16G16B16A16_SFLOAT` when supported) instead of 8-bit linear UNORM, eliminating
+  3-level quantization at night. Night baseline exposure (`EXPOSURE_NIGHT`) is raised from 10.0 to 20.0 (+1.0 EV at
+  night, blending smoothly to unchanged 1.8 by day) with gentler dark-adaptation lift (up to +0.5 EV, 2–8% clip gate),
+  so default `0.0 EV` matches the brighter night and twilight look previously requiring manual `+1.0 EV`.
+
+- **Restored the eye view's night sky colours and fixed blue-shifted LED street lamps.** `photometry.eye_photo_colours`
+  now defaults to off (`0`), restoring the eye view's natural scotopic night sky, cloud contrast, and Milky Way night-vision
+  slider instead of painting daylight-balanced camera-sensor red airglow (`1.35 : 1 : 0.80`) onto the eye view. When
+  enabled, it now applies to clear sky rays only (fixing the magenta/purple Earth haze while descending in
+  `issue_20261213_172511`) and preserves AgX contrast on clouds. Direct street lamps, far city sprites, and direct
+  cloud-base lighting (`city_lamps.glsl`, `cloud.cityLampTint`) now use unscattered lamp spectra (`photo::cityLampRgb`)
+  instead of Rayleigh-scattered skyglow-dome colours, removing the blue tint from white LEDs while keeping Rayleigh
+  scattering on the skyglow dome and cloud-top dome light.
+
+- **The mitigated Starmind tilts its arrays 15 degrees on its own.** The design now carries the flare-mitigation tilt
+  itself, so "Flare mitigation tilt" at 0 describes the design as filed and the mitigated Starmind still flies 15
+  degrees; the slider only acts on it above 15 (sun-synchronous planes, up to 40). At a pre-dawn sky over Tucson that
+  is about 4,200 Starminds brighter than magnitude 6 above 20 degrees instead of about 7,400 with no tilt, for 3.4 %
+  of array power. A selected satellite's power readout shows the tilt it actually flies.
+
+- **The mitigated Starmind's bus pitch is a live setting, and it is now 12 degrees.** Settings > Photometry has
+  "Starmind bus pitch (deg)" (0-40; it acts on the mitigated design). The bus leans its mirror-film underside away from the Sun, which
+  shades the film: at 4 degrees (the old value) a pre-dawn sky over Tucson held about 14,800 Starminds brighter than
+  magnitude 6 above 20 degrees, at 12 degrees about 4,300, at 20 degrees about 3,000. The change is immediate: no
+  rebuild of the sky, and the Kessler world is untouched. The "Flare mitigation tilt" can no longer undo the
+  mitigation: on the 30 degree shells it stops at 15 degrees and on the sun-synchronous planes at 40, past which the
+  dark array backs would catch the Sun (issue_20261213_013924).
+
+- **Photo mode: a camera bar under the frame, and a tidier photo window.** The shutter, the exposure time, the lens's
+  stop (the camera lenses), the ISO (or an astronomy camera's gain), one exposure or a sequence with its subs, the
+  frame lock, the light meter, auto exposure ("A") and "Show the last frame" are now on a dark rounded bar centred
+  under the field frame on the sky (at the bottom of the screen when the frame is off screen or wider than the view;
+  in two rows when one does not fit). The exposure time steps through the camera's shutter speeds in thirds of a stop
+  (type "1/4000" or seconds) and the stop through f/1.8 ... f/16. The meter shows where the current settings land on
+  a -3 ... +3 EV scale, says "no reading" until you click it and "stale" once the camera has turned or time has moved;
+  its tooltip gives the recommended shutter, stop and ISO. Auto exposure is on for a new settings file: the shutter
+  meters first, then shoots. The metering mode and the compensation are in the Capture section. The photo window is
+  the setup: its top is just the instrument with Change and one status line, the instrument's details fold under a
+  one-line summary, a new Capture section holds the shutter's clock and a sequence's gap, "This frame" lists the five
+  brightest nebulae with "+ N more", the Export section says that nothing is saved until you export, and the window
+  remembers which sections are open.
+
+- **Photo mode shows a camera body's frame as the camera would ("As shot"), with a histogram, levels and picture
+  saving.** The frame's panel has three renderings: As shot (black = no light, white = the sensor's clip at the ISO in
+  use: a short night exposure is dark, twice the exposure is twice as bright; the default for the camera bodies), Auto
+  (the auto stretch; the default for the astronomy cameras) and Manual (drag the black, mid and white handles on the
+  histogram under the image). Clipped highlights are always white (a clipped twilight horizon showed grey). Save PNG /
+  Save JPG in the panel's title bar write the frame as shown, at full resolution, to exports/photo, and the title bar
+  says whether the frame shown has been saved (issue_20261213_014255, issue_20261213_004124).
+
+- **The naked eye now sees a satellite formation as one point only when it is small enough to blur together.** A
+  tight group of satellites (a Starmind ring) was judged against the naked-eye limit as one point whenever it fit in a
+  few screen pixels, so how many rings showed depended on the window size and the field of view. It is now judged by
+  the eye's own resolution: in twilight a ring more than a few arcminutes wide is seen as its separate satellites, each
+  measured against the limit. Zoomed views show fewer faint rings in twilight; the night is unchanged at the default
+  field of view.
+- **Photo mode is easier to drive.** Start, Stop, the progress, the sub-exposure and (on the landscape camera) ISO now
+  sit at the top of the Photo mode window, always in view above the scrolling sections. A finished frame or stack
+  now opens in its own panel that you can move and resize, with the live sky around it; "Full screen" shows it over
+  the whole view as before. "Back to the sky", the panel's X, or Esc put the frame away (Esc no longer quits the app
+  while a frame is shown), and "Show the frame" brings it back. Auto stretch is on by default.
+- **ISO for the landscape camera.** ISO 50 to 25600 in whole stops (or typed): higher ISO lowers the camera's gain, so
+  bright parts clip sooner and the read noise falls, as on a real body.
+- **The night and twilight sky now has Photo mode's colours.** The natural sky glow, airglow, the Milky Way, the
+  moonlit sky, the city glow and twilight take the same colours Photo mode's camera records, so a dark site's sky is
+  a warm grey, the Milky Way is gold toward the galactic centre, and the twilight sky is a deep blue. Brightness, the
+  stars you can see and the daytime sky are unchanged. `photometry.eye_photo_colours` sets how much of it applies;
+  it now defaults to 0, the eye's own night palette (see "Restored the eye view's night sky colours" above).
+- **The city light-pollution glow takes the colour of the local street lamps.** It was one sodium orange everywhere;
+  now an LED city such as Phoenix glows near-white and a sodium-heavy one warm, with the same hue Photo mode's
+  colour cameras show for that place. Its brightness is unchanged.
+- **City lights and the clouds they light now match the city glow's colour.** The street lights on the ground, the
+  far lights on the horizon, and the light cities throw onto cloud bases, fog and haze now take the same local lamp
+  mix as the glow over the city: a sodium-heavy city such as Sao Paulo is orange in its lamps, its glow and its lit
+  clouds alike, and an LED city such as Phoenix white-blue in all three. Lamps still vary one to the next; their
+  brightness is unchanged.
+- **City lights are warmer again: more sodium-yellow lamps among the white LEDs.** Every city now has a fifth fewer
+  LED lamps than its regional style gave it, the rest yellow sodium, about halfway back toward the warmer look the
+  lights had before the change above. The lamps, the far lights seen from orbit, the glow over the city, the clouds
+  it lights and Photo mode's colours all move together; brightness is unchanged.
+- **Star trails are now taken with Photo mode.** The Star Trails overlay and its two settings under Settings >
+  Photometry are gone: it never built up real trails. For star trails, open Photo mode (F, or the telescope
+  button) with the Landscape instrument on a fixed tripod and take a long exposure. A custom key that was bound to
+  Star Trails now opens Photo mode.
+- **Starlink V3 and the mitigated Starmind now follow the first measurements of a V3.** Mallama, Cole, McNaught and
+  Harrington (9 December 2026) published 118 brightness measurements of the first Starlink V3 satellites, the first
+  Starship-class SpaceX satellite to be measured. The sim's V3 was 1.7 magnitudes too faint against them. It now
+  carries the dimensions SpaceX gave the authors (a 6.4 x 2.7 m bus and two 20.2 x 6.36 m arrays, where it had a
+  7.5 m bus and 28 m arrays) and a nadir mirror film that scatters as those measurements say: the model matches
+  their mean to 0.1 magnitude. The brightness-mitigated Starmind uses the same film, so it is brighter too: a
+  typical sighting is magnitude 5.8 to 6.7 where it was 8.5 to 9.4, and "Brightness mitigation" now removes about
+  half of the Starminds brighter than magnitude 6 from a dark sky instead of nearly all of them (at Rubin on a June
+  night it leaves 4,500 in full darkness where the old film left 100; unmitigated, 8,650). The Starlink V2 family
+  is unchanged.
+
+- **The story now runs on the real Starmind schedule, and ends in 2041.** After the FCC's grant (first launch in
+  2027, half the constellation by late 2038, all of it by 2040-11-25) the app starts on 2040-12-08 with the
+  constellation complete, and the deployment era builds it from August 2027: a slow first year (about 300 Starmind
+  launches in 2027, 900 in 2028, 1,700 in 2029), a peak of about 21,000 a year in 2035-36, at most 74 launches on
+  one day (107 before). The Starship pads open over twice as many years. Setting: "Deployment era (2019-2040)".
+- **The comet, the eclipse and the Sun's Fury now belong to one story.** The Great Comet (now C/2041 C1) reaches
+  perihelion on the day of the real total solar eclipse of 2041-04-30, the "Great African Eclipse": at totality
+  it hangs beside the black Sun, and the sunspot group that will flare is already on the disc. One solar rotation
+  later, on 2041-05-29, the comet passes the Earth, its meteor storm peaks, and half an hour afterwards the
+  storm from the Sun arrives. Betelgeuse explodes on Christmas Day 2041. The comet and its tail show during a
+  solar eclipse (they used to be hidden whenever the Sun was up).
+- **Starmind's formations are rings 3 km across** (1.5 km in radius; 700 m before) **in an orderly lattice**: the
+  planes of a shell are phased against each other and the clusters keep much closer to their slots. New
+  constellations.json field `walker_phasing`; new launches.json deployment field `midpoint`.
+- Five default bookmarks moved to the new dates (Great African Eclipse, Starmind Formation Rings, The Sun's Fury,
+  Twilight Starship Launch, Starmind Deployment); the opening plays on 2040-11-09.
+- **Go to flies where you look, as free flight does.** Riding with an object, W / S move along the view and A / D along the screen's right (rolled with the camera), so looking down and pressing W descends; Q / E follow the same rule as free flight (straight up / down while the horizon auto-levels, along the screen's up when it is free). With the view locked on the object (T), W flies straight at it and S backs away. The speed, the 100 km "Go to ends" distance and the ground floor are unchanged.
+- **A large lit satellite in view now dims the stars and the Milky Way as an eye adapting to it would.** The satellite adaptation measures the model's light over the 20-degree field around it (the field an eye adapts to), not over the whole frame: riding 100 m from a sunlit Starmind, the stars and the band lose ~2.9 magnitudes instead of ~0.5, while a model a few pixels across, one in the Earth's shadow, or one off screen still costs nothing.
+- **Idle Reflect Orbital mirrors stow knife-edge to both the Sun and the Earth** (`issue_20261210_183029`). A mirror
+  with no site to light used to park edge-on to the Sun but with its film facing the ground, so everyone under it saw
+  the sunlit Earth mirrored in 2,819 m² of film: idle mirrors shone at mag 0-2 at dusk (the reported one 1.35, 85% of
+  it earthshine). The film now stands vertical, edge-on to the Sun and to the ground: that mirror is mag 5.2, and over
+  three twilights (an equinox and both solstices) at the reporter's site, idle mirrors brighter than mag 3 drop from
+  275 mirror-hours to none. What still shows is the sunlit booms and bus (mag 4-6). The cost, were it real: in the
+  dawn-dusk orbit the sail then faces the airflow, about 14 times the drag of the old stow.
+- **Brightness-mitigated Starminds keep their mitigation while they climb.** A raising train still flies "open book" (arrays flat, the low-drag pose) in its parking orbit and below 500 km, where the drag of Sun-facing arrays would eat the climb; above 500 km each satellite eases into its on-station attitude over 3 hours. The reporter's raising Starmind at 650 km goes from mag 2.6 to mag 10; raising Starminds bright enough to see in full darkness at Rubin fall about 9x. Starlink and the as-filed Starmind are unchanged.
+- **Brightness-mitigated Starminds no longer flash near twilight.** Their flat underside acted as a mirror whenever the Sun sat just above the Earth's edge as seen from the satellite: one Starmind reached mag -2, a formation of 10 mag -5.6. The mitigated body now flies tilted 4 degrees so the mirror's reflection always misses the Earth; its solar arrays point exactly as before, so it costs no power. The reported flash is now mag 6.8, and on-station Starminds brighter than mag 0 at Rubin drop from 529 satellite-hours on the June solstice night to none.
+
+### Added
+
+- **Observatories in Look up**: the bottom bar's magnifier finds 61 ground-based observatories, optical and radio
+  (Mount Lemmon, the Catalina Sky Survey, Kitt Peak, Mauna Kea, Paranal, La Palma, Siding Spring and more), by their own
+  name, a telescope or survey there ("Keck", "Rubin", "VLT", "Pan-STARRS") or the mountain ("Mt. Lemmon"). You land on
+  the site at its real altitude rather than 200 m over the ground, and near one the place label names it.
+
+- **Click the Moon to select it** (`issue_20261215_203855`): a click on the Moon's disc selects it, like a satellite. You
+  get brackets round the disc, a panel with its phase, the share that is lit, magnitude, size, distance and alt / az,
+  and a Track button that keeps the camera on it. A Moon-base glint on the disc is still selected first. In photo
+  mode, "Point at selected" aims the instrument at the selected Moon, planet, comet or star in one click.
+
+- **Photo mode: look up a target by name and point at it.** The Pointing section of the photo window starts with a
+  "Target" row and a magnifier. It opens a search box (like the bottom bar's Look up) that lists the matches as you
+  type: deep-sky objects ("M 31", "NGC 224", "Andromeda"), nebula fields, named stars, the planets, the Moon, the Sun
+  and comets in view, each with its kind, magnitude, size and altitude now. Enter or a click on a match points the
+  camera at it, locks the frame and turns your view to it; a target below the horizon is listed but not pointed at.
+
+- **Photo mode: a light meter and auto exposure.** Photo mode can now meter the scene before you shoot: it renders what
+  the frame would collect and reads it three ways (average, centre-weighted, highlights), says how many stops over
+  or under mid-grey the current shutter and ISO land, and recommends a shutter and ISO (a camera body) or a sub
+  length (an astronomy camera). With auto exposure on, the shutter meters, sets them, then shoots. Exposure
+  compensation in thirds of a stop. (On the camera bar: see "a camera bar under the frame".)
+- **Photo mode: daylight shots no longer blow out.** Exposures now go down to 1/32000 s (from 1/1000 s), and the camera
+  lenses (the 14 mm landscape lens and the 135 mm wide-field lens) can be stopped down, to f/16 and f/22. Stopping down
+  dims the picture by the square of the f-number and softens stars a little through diffraction, as a real lens does.
+  Auto exposure uses both by day: wide open to 1/500 s, then down to f/8, then a faster shutter. In average mode it also
+  keeps no more than 1 % of the frame clipped.
+- **Photo mode: the camera follows your view until you lock the frame.** With the photo window open the camera points
+  where you look; "Lock frame" holds it (tripod or tracking as set), and an exposure holds it while it runs. The top
+  of the window now has everything to take a picture: a shutter button, Stop, one exposure or a sequence, the frame
+  lock and a grid of the exposure time, ISO, and a sequence's subs and gap; the separate Exposure section is gone.
+
+- **Photo mode: clipped highlights go white, twilight frames keep their darker sky.** A pixel the camera clipped now
+  shows neutral (as a raw converter does) instead of the colour of the channels that did not clip, so raising the
+  ISO in twilight no longer turns the sky green. In a frame whose sky brightens towards the horizon, the auto stretch
+  now starts at the darkest part of the sky rather than its middle, so the upper sky and the satellite streaks on it
+  are no longer cut to black. New display options (`sensor stretch linked=1` / `neutral=1`) give a colour-linked
+  stretch and a neutral sky background.
+
+- **Interactive plotting and cleaner data readouts across analysis windows.** The Trace, Satellite Light Statistics, and Kessler Tracker plots now draw anti-aliased curves, dashed overlays, subtle area fills, and rounded histogram bars with live crosshair inspection, scroll-wheel zoom, drag-pan, box-zoom, double-click reset, clickable legends, and translucent corner controls (`+`/`-`, Reset, Export, Live/Retrace). In Satellite Light Statistics, the magnitude cutoff line can be dragged directly on the distribution chart, and readouts across Trace, Satellite Light Statistics, Satellite Info, Kessler Tracker, Space Weather, and the Performance tab now use borderless metric strips, underline tabs, segmented filters, tabular-aligned numeric tables, and multi-line hover tooltips.
+- **Photo mode: a telescope and camera simulator.** The telescope button in the bottom-left panel, or F, opens it.
+  Pick an instrument (a 14 mm landscape lens, a 135 mm wide field, a smart telescope, an 8-inch SCT or Newtonian, a
+  1 m research telescope, DECam, the Rubin Observatory), point it where you are looking, by coordinates or at the
+  selected satellite, choose a fixed tripod, alt-az, equatorial or satellite-rate tracking, and take one exposure
+  or a sequence. The camera's field is drawn on the sky as a thin frame. Everything lands on the sensor in
+  photoelectrons per pixel, so a satellite's streak carries its real flux and a star trails at the real rate.
+  - **What is in a frame.** 3.1 million Gaia stars to magnitude 12 at their positions for the sim's date, and
+    statistical faint stars to magnitude 21 that match Gaia's counts; planets; every satellite; globular and open
+    clusters as stars, galaxies and planetary nebulae as smooth images; 26 fields of real emission nebulae (Orion,
+    the Rosette, the Veil, North America, Carina, M27 and more) at their measured brightness in H-alpha, [OIII] and
+    [SII], over an all-sky H-alpha map; and the scene you see: terrain, sea, city lights, clouds, aurora, air glow,
+    the Milky Way's glow and the zodiacal light. Stars and satellites are hidden behind terrain and dimmed by
+    clouds. The Milky Way's glow in a frame is the light of the stars it does not draw (Gaia's counts less the
+    drawn stars, plus the faint tail and dust-scattered light), so no star is counted twice. Each exposure reports
+    its limiting magnitude, worked out from the frame's actual background and the telescope's real star image.
+  - **Optics.** Each instrument's star image comes from its aperture: central obstruction, spider vanes and their
+    diffraction spikes (which turn with the camera's roll), seeing, focus, and a Bahtinov mask. Faint and bright
+    stars share one profile, so aperture photometry reads the same fraction of every star. Monochrome instruments
+    take a filter: B, V, R, I, L, g, r, or 7 nm H-alpha, [OIII] and [SII].
+  - **Sensor and stacking.** Shot noise, read noise, dark current, hot pixels, full well and the ADC; a sequence
+    stacks as a mean, a sigma-clipped stack or a live stack, and the light the clip rejected (the satellite
+    streaks) is kept as its own image.
+  - **Export.** FITS files with a WCS a plate solver agrees with, plus a truth list of every satellite streak in
+    the frame (which satellite, where, how many electrons). The header records which light sources were on, the
+    background level and the limiting magnitude. They go to `exports/photo/` in the user data folder.
+  - On a tracking mount the landscape smears across a long exposure while the sky stays sharp; on a tripod the
+    landscape is sharp and the stars trail. A star's trail is drawn from its whole path, so a 30 s landscape frame
+    takes about 3 s and a 600 s one about 15 s; nebulae behind a wide-angle camera cost nothing.
+  - **The window.** Every source in a frame has its own switch (deep stars, faint-star fill, galaxies and clusters,
+    nebulae, the diffuse H-alpha, the landscape and sky scene, the Milky Way's glow, the zodiacal light, hiding
+    sources behind terrain and cloud); a switch that needs another is greyed while that one is off. Monochrome
+    cameras pick their filter. "This frame" shows the faintest star the exposure reaches, where the star list stops
+    and why, the sky's brightness, the extinction, the star width and the nebulae in the field, with an estimate
+    before the first exposure. While the scene renders (about a second) your own view stays on screen.
+  - Photo mode's choices are remembered between sessions, including the satellite being tracked, and "Reset photo
+    mode" (two clicks) puts them back. It costs nothing until it is opened. The same
+    controls are in the console as `sensor`.
+- **Record every frame (F5).** A second way to record video, for views your machine cannot draw at the video's frame
+  rate (High settings at 30 fps into a 60-fps video). Every frame drawn goes into the file, however long it took, so
+  the video is perfectly steady and shows the sky's own motion: no repeated frames. While you record, the app runs
+  in slow motion and the mouse turns the view more slowly, so a pan plays back at the speed your hand moved. The
+  video uses the frame rate, resolution and UI choices under Settings > Display > VIDEO and has no sound. F5 again
+  (or F6, or the record button) stops it. The key can be rebound under Controls ("Record Every Frame").
+
+### Fixed
+
+- **No more black patches over the sky and terrain with aerial perspective on** (contributed by ted505, PR #8): on
+  some GPUs the shader compiler regrouped a product in the atmosphere's Sun-column scaling so that it overflowed, and
+  the bad values spread through the aerial-perspective volume as black voids (seen over Western Downs, and on an
+  orbital limb). The scaling is now one bounded exponential of the height difference.
+- **Starships no longer lift off through a landed ship** (`issue_20261219_114215`): a returning ship picks a tower that no
+  launch needs around its catch and that no other ship is hanging from.
+- **Inland lake shores** (`issue_20261219_124207`): no more spikes and water walls where a lake winds through canyons (Lake
+  Powell, Lake Mead).
+- **Low clouds shade the city's light from the clouds above them** (`issue_20261219_125614`), in reflections too.
+- **No more dark triangle over Reflect Orbital sites** (`issue_20261217_181258`): from a distance, a lit site on the
+  horizon cut a hard-edged dark wedge up the sky above it, taking out the Milky Way, the zodiacal light and the faint
+  stars with nothing bright in their place. The beams' glow now dims the night sky only where it is drawn (their
+  light columns, and an even glow close to a site); the beams themselves are unchanged.
+
+- **The red twilight band on the horizon no longer flickers** (`issue_20261216_224002`): with a wide field of view
+  (about 60 degrees and up) the glow along the horizon at dawn and dusk pulsed about ten times a second, most from high
+  altitude. The air just above the horizon is now taken from the finer horizon layer of the sky's lighting over a
+  band sized to the screen, so it holds still; its colour is unchanged.
+- **No more bright dashes in a lift-off cloud with clouds behind it** (`issue_20261216_222859`): moving past the smoke
+  of a launch at dusk or night, thin far clouds behind it showed as scattered bright tan dashes, lit by the rocket's
+  engine as if they stood right beside it. The smoke now hides them.
+- **The aurora seen from orbit no longer shows a fine diagonal hatch** (`issue_20261216_225144`): the curtains
+  along the Earth's limb were crossed by a shimmering pattern of fine diagonal stripes, worst in the red and magenta
+  curtains, that flickered even with time stopped. The curtains are now smooth with their vertical rays intact, a little
+  dimmer only where the stripes were, and the clouds-and-sky pass is about 0.6 ms faster in that view.
+- **Time at 1 year/s no longer stutters before the Sun's Fury, and jumps in time land without a pause**: at the
+  fastest time rate about one frame in three stalled, for up to 0.18 s (over a second in the early 2030s), and a
+  jump to another date could hold its first frame for about 0.1 s. The launches behind the noctilucent clouds'
+  water vapour were being worked out in the middle of a frame; they are now prepared in the background, with the
+  same launches and the same clouds. While time runs at 1 year/s the clouds shown are about a third of a year
+  behind the clock (they were about 18 days behind), and they catch up as time slows or stops. The fastest rate
+  draws about twice as many frames a second, and the first
+  frame after the loading screen is 40 to 110 ms shorter. After the Sun's Fury, 1 year/s still stutters while the
+  debris cascade is at its busiest.
+- **Photo mode: Live View's light meter holds still with satellites or the Sun in the frame; the Moon's magnitude
+  in the Target lookup** (follows `issue_20261215_203855`, `issue_20261215_194909`). Live View's meter reads 768 sample
+  points of its picture. A satellite or a reflector's mirror that sat on one moved the reading by stops (up to +5.2 EV
+  over the exposure meter with 84 beams in the frame; now within 0.06 EV, the same as with satellites off), and the
+  core of the Sun's flare crossing one stepped it by 0.3 EV (a slow pan across the Sun now moves it 0.02 EV a frame).
+  The meter now reads the scene before stars, planets and satellites are drawn over it, and leaves a sample on the
+  Sun or over the specular cap out of the average. The picture is unchanged. The Target lookup shows the Moon at the
+  selection panel's magnitude (-6.9 for a 7 % crescent; it read -4.8).
+- **Backlit clouds next to a low Sun lose their red-orange blobs in a zoomed view** (`issue_20261215_192512`): at a
+  1.2-degree field with the Sun just outside the frame, cloud silhouettes 300 km away were covered in ring- and
+  square-shaped specks that never settled. Their grain is a quarter lower (high-pass sd 3.44 -> 2.65 levels, the
+  part that flickers 2.5 -> 1.5) and reads as cloud shapes; the region is 4% brighter and the brightest band 5%
+  less bright. An HQ photo of the same view: 4.39 -> 3.48. Clouds more than 5 degrees from the Sun, and moonlit
+  clouds, are unchanged.
+- **HQ Photo now converges on clouds; sunset horizon clouds lose their dot grid** (`issue_20261215_192512`). An HQ
+  photo marched only one cloud ray per 2 x 2 to 4 x 4 pixels a frame and blended its frames with a short memory, so
+  48 "settle frames" were 4 to 12 noisy rays a pixel: backlit clouds near a setting Sun came out as rings and squares,
+  grainier than the window itself. Every photo frame now marches every pixel, and the frames are averaged with equal
+  weight, so "HQ photo settle frames" is the number of rays in each pixel. Distant backlit clouds show their shapes
+  instead of rings and blocks (some small clumps of grain remain). A photo takes about three times as long (about
+  10 s instead of 3.4 s at 3840x2018 and 48 frames on an RTX 3070 Ti). In the window, a still zoomed view of bright
+  sunlit cloud near the Sun shows far less of the grid of dots at the sparse sampling pitch, and its red-orange
+  stipple is a little calmer (about 17% at the reported view); the grain that is left there is the lighting's own
+  sampling noise and is not fixed yet.
+- **Satellites killed by a nearby collision no longer snap to a new attitude** (`issue_20261215_200601`). A dead
+  satellite now starts tumbling from the attitude it flew, with its solar arrays frozen where they were, and spins up
+  over 30 s; formation mates the breakup damages start tumbling as the debris reaches them (3-10 s after the impact)
+  instead of all at the impact. Rewinding past a satellite's death now also takes "(dead)" off its name in the follow
+  bar and the selection panel.
+- **Photo mode by day: clouds and sunlit ground no longer outshine the sky.** In a daylight photo the clouds were four
+  times too bright and the sunlit ground about twice, so the blue sky came out a dark navy between blown-out clouds
+  over a bright ground. Clouds, haze and the ground's skylight now share the sky's units, and the ground is lit as a
+  matte surface is. A clear day's photo now shows a blue sky with clouds that keep their shading. The eye view is
+  unchanged.
+- **Photo mode high up: a photo once you have been above 30 km shows the Earth again.** After a climb past 30 km,
+  photos taken between 25 and 30 km showed only a blue gradient, or a blue frame with a flat grey half-disc. The
+  scene (ground, horizon, limb, clouds, cities) was never rendered, so the frame fell back to a plain sky model in
+  every direction. The scene now renders at any height.
+
+- **Night cloud tops near a city are lit by the city's skyglow above them.** Over a lit city at night the tops of
+  thick clouds were near-black silhouettes against the glowing sky behind them: they took the city's light only from
+  below, through the cloud. They now also take the glowing sky over them, the same glow the sky draws (tops over
+  Tucson about 1.7-2x brighter, still darker than the bright horizon sky beside them). Dark sites, day and the photo
+  mode's physical render are unchanged.
+- **City-lit clouds seen from orbit are no longer a grid of squares, and cities no longer shine through overcast.**
+  From orbit at night the cloud layer over lit land was a blocky grid of soft squares tens of km wide (the city-light
+  map's texels); the light under the cloud is now read through a smooth filter, with the same brightness. And from
+  ~40 km up, the far city lights were drawn on top of an overcast that hid them from lower down, so a city under
+  cloud looked clear from 50 km and the cloud "appeared" on the way down.
+
+- **The sky no longer slows to 15 fps after a photo-mode sequence.** A finished exposure now frees the ~800 MB of
+  working images it held until the next one, and when video memory runs short (other apps on the GPU) the sky's
+  own render targets are rebuilt in video memory once room returns. Before, the eye view could stay 4x slower after
+  photo mode, whether it was open or closed. Closing photo mode now also hands back its video memory (the last
+  frame is kept and shown again when it reopens). On GPUs that allow it, the driver may now also move video memory
+  back after a short squeeze, and photo mode's images are the first to leave it. The eye view keeps its speed while
+  the photo window stays open with the finished frame on screen.
+
+- **Fewer stars at the end of nautical twilight, as observers see.** With the Sun 12 degrees down the naked eye now
+  reaches about magnitude 5.1 at the zenith of a dark site instead of 5.7 (observers report 4.9): the eye's rods see
+  the blue twilight sky as brighter than its V brightness says, and a keen eye's full dark adaptation lags the
+  darkening sky. Night skies (dark sites, cities, moonlight) are unchanged.
+
+- **Photo mode: smooth twilight skies, and no black corners on a wide twilight frame.** A twilight sky in a frame
+  showed contour bands: the scene render now traces the air in fine steps for the frame it hands to the sensor. The
+  auto stretch put a gradient sky's darker half under black, so a 14 mm twilight frame showed as a bright oval with
+  black corners; a frame whose lower half is a gradient now sets black at its darkest percent instead of its median
+  (star fields keep the sky at black as before). The twilight sky the naked-eye star limit, the Milky Way and the
+  zodiacal light are judged against follows the finer render: up to 0.4 mag darker in nautical twilight, as measured.
+- **Photo mode: distant city lights show as points of light.** A night landscape from Huntsville showed the towns
+  on the horizon as a faint stepped band where the eye sees a field of lamps. Past a few hundred metres the
+  exposure now takes the same lights the eye's sprites draw (from the night-lights map, behind the terrain where
+  the terrain hides them, coloured by each place's mix of lamps, dimmed by the air) as point sources on the
+  sensor, and the scene's render gives up the ground glitter they replace, so nothing is counted twice. Wide,
+  bright "striped" streaks are not a drawing fault: they are Starmind's formations of ten satellites a few
+  kilometres apart, each drawn as its own streak.
+- **Photo mode: no red / teal split and no grain in night frames.** A deep-sky frame under a thin cloud (M31 from
+  Huntsville in evening twilight) was split by a sharp edge into a dark-red and a teal half, with a coarse grain
+  that a stack smeared into streaks along the rows. The haze layer in the scene's render was lit a second time by
+  the sky's light, the reddened light of a Sun 12 degrees down, noisy pixel to pixel. By night the haze now takes no
+  sky light in an exposure (the sensor's own sky background already holds it): the render's grain fell from 30 % to
+  0.4 % of the sky's level, and the frame and its stack are clean.
+- **Photo mode: twilight frames have a smooth sky.** A frame taken in twilight (the Sun 2 to 18 degrees down) showed
+  green and magenta blotches and a fine grid across the sky: the haze and cloud light the scene render carries was
+  too faint for the half-precision buffers it passes through. The render now lifts the Sun's light by the same gain
+  as the night's, rising through twilight, so the sky comes out smooth.
+- **Photo mode: a fixed stretch starts from levels that suit the frame.** The fixed black and white points stayed at
+  whatever an earlier frame needed (a 600 s deep-sky frame's 32,000 electrons on a 1 s landscape frame: all black).
+  When the exposure time, instrument or binning changes, the first frame sets them from its own sky; you adjust
+  from there, and levels you set stay while the setup does.
+- **Photo mode: the night sky has its real colours.** The sensor drew every part of the sky background (the natural
+  sky, a city's skyglow, twilight, moonlight) in one white. Each now has its own spectrum: the natural sky's green,
+  sodium and red airglow lines and its zodiacal light make it warm; a city's skyglow takes the place's mix of sodium
+  and LED street lights (orange where sodium still dominates, near-neutral in LED-lit cities); moonlight and
+  twilight are blue. Colour frames are shown with a daylight white balance that keeps the sky's colour instead of
+  greying it out, filtered telescopes see the sky at the right brightness in each filter, and each exposure's
+  limiting magnitude uses it. The rendered scene's colours (twilight, moonlit ground) are now taken in the Sun's
+  colour rather than a white star's.
+- **Twilight looks like real twilight.** The sky after sunset now follows measured twilight brightness (Patat et al. 2006) within half a magnitude from the end of civil twilight to astronomical night: it was up to 3 magnitudes too bright in photo mode and banded in a stretched frame, while the stars' sky model was too dark at dusk. Stars now come out on time: about magnitude 3.5 at the end of civil twilight and 5.3 at the end of nautical twilight at a dark site, where the Milky Way showed fully before. A bright sky (twilight, a city) uses the eye's daylight threshold, so city skies show a little more (Phoenix 3.4 -> 4.2). Rings of constant height in the twilight sky are gone. The three twilight settings were redefined and their saved values reset.
+- **Fast-moving stars sit where they really are.** The star catalogue's right ascensions carried an error for stars with large proper motion (up to 16 arcseconds: Alpha Centauri, Epsilon Indi, 61 Cygni). 350 stars move by more than an arcsecond. Invisible to the eye, but it matters once you look through a telescope.
+- **A head-on collision's dust now streams the same way as its debris** (`issue_20261211_185501`). When two
+  satellites met head-on, the two lobes of the glowing dust were drawn almost at right angles to the line the pieces
+  fly along. Both now run along the direction of the collision; slower collisions were off by a few degrees and are
+  now exact too.
+- **No more glowing band across storm towers at night** (`issue_20261211_174239`). Over a lit city, a bright yellow
+  (or dim red-brown) stripe ran right round each anvil-reaching tower at the height where it meets its anvil, as if
+  the city lit a cloud base there. The city's light now reaches only the anvil's overhang, which is open to the ground
+  below; the tower's body stays dark.
+- **The Sun's Fury no longer computes from scratch when brightness mitigation is on** (`issue_20261211_121804`). The
+  shipped cascade is now used with either setting: a jump to Betelgeuse's explosion replays it in about 25 seconds
+  where it used to compute for minutes.
+- **Halos at night form around the Moon or Betelgeuse, not between them** (`issue_20261211_122049`). With both in
+  the sky at similar brightness, the cirrus halo and corona were drawn around a point of empty sky halfway between
+  the two. They now form around the brighter of the two.
+- **The Trace window shows a Reflect mirror's brief flare** (`issue_20261211_182627`). When a mirror turns from one
+  target to the next, its reflected Sun sweeps across the ground, and a place it crosses sees a flash of about half
+  a second (the reported one reached magnitude -14 for 0.6 s). The trace sampled the pass every 1.8 s and stepped
+  over it: its curve and PASS peak said 2.4 while the NOW tile said -14. The trace now adds rows around every such
+  crossing, so the spike is on the curve and in the exported CSV.
+- **Qianfan satellites now turn their solar array face-on to the Sun in every orbit.** The bus yaws about the vertical so the array's hinge stays square to the Sun (yaw steering); before, it stayed lined up with the direction of flight and the array could only follow the Sun within the orbit's plane, so in the near-polar shells it was often far off the Sun (43% of full power in the reported frame, under 2% in dawn-dusk planes). Seen from the ground the typical Qianfan is unchanged (under 0.1 mag in the median), but in twilight more of them pass brighter than magnitude 6 (at Rubin on June 21, 34 -> 55 above 10 deg at Sun -12; 73 -> 69 at Sun -25).
+- Playing a cinematic no longer replaces your own look: stopping it, letting it finish, starting another, an export,
+  or quitting while one plays puts back the clouds, photometry, rosters and render settings you had before it
+  started. A stopped tour used to leave its shot's settings in place and saved (cloud coverage 0: "the clouds have
+  disappeared").
+
 ## v1.2.7 — 2026-12-09
 
 A model rendering release: satellites, stations, rockets and pads are drawn at the window's full resolution with 4x
@@ -721,11 +1273,6 @@ The short version of everything below:
   stroke under the base lights the base and the rain, and a flash behind a tower no longer lights the side you see.
   The light on the cloud is smooth (no faceted patches or starburst round a spider's fronts), and flying fast at a
   storm no longer shows a black disc at the screen centre during a flash.
-  Lightning seen from under the storm's base is no longer swallowed by the rain between you and it, both a ground
-  stroke's channel and a flash running along the base: through rain the channel shows softened and paler, still
-  hidden by terrain, by cloud in front of it, and by the cloud deck when you are above it.
-  With time running at 1 minute a second or faster, each bolt stays on screen for about a third of a second and
-  fades, so skimming through a thunderstorm shows its lightning instead of missing it between frames.
   Lightning lights the ground: a strike lights the land and the sea around it, brightest near the bolt and flickering
   with its strokes, and a flash inside the cloud lights the ground under the storm more faintly. The light is not
   blocked by hills (a slope just behind a ridge from a strike is lit as if open).

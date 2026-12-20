@@ -3,7 +3,7 @@
 // SatelliteSim::kesslerFillFireballs builds each glowing fragment's head on the CPU (direction, effectFlare, colour,
 // range: SatelliteSimKessler.cpp); this appends them to the finished compact visible list after sat_flare.comp, as
 // city_sprites.comp does, so the satellite point / bloom / glare draws show them with no pipeline of their own.
-// Tagged as city lights are (meshPx -1: the trail pass skips them, the manual depth test hides them behind terrain;
+// Tagged as city lights are (meshPx -1: the manual depth test hides them behind terrain;
 // slot index 0xFFFFFFFF: picking skips them).
 layout(local_size_x = 64) in;
 

@@ -16,7 +16,7 @@ figures are drawn by `tools/benchmarks/accuracy_report/figures.py`. How to run b
 
 | Question | Answer | Evidence |
 |---|---|---|
-| Is a satellite design's **average brightness** right? | Yes, within 0.3 mag, for all eight designs with published campaigns and a known attitude (three of them held out of every fit). One design, Guowang during orbit raising, is 1.6 mag too faint and is not gated. | [Population means](#population-means) |
+| Is a satellite design's **average brightness** right? | Yes, within 0.3 mag, for all eight designs with published summary campaigns and a known attitude (three of them held out of every fit). One design, Guowang during orbit raising, is 1.6 mag too faint and is not gated. A tenth, Starlink V3, is compared observation by observation instead. | [Population means](#population-means), [Starlink V3](#starlink-v3-every-observation-replayed) |
 | Is the **shape of a light curve** right over a pass? | Mostly. On real tracks of the 2020 Starlinks the smooth part of the curve is followed to 0.1 to 0.2 mag rms within a pass; the level is right to 0.3 to 0.5 mag rms from pass to pass. | [Light curves](#time-resolved-light-curves-mmt-9) |
 | Does it predict **when and how bright a Starlink flares**? | **No.** 24 flares of 0.4 to 2 mag in 94 tracks; the model shows none of them (its excess at those seconds is 0.00 to 0.02 mag). | [Flares](#flares-the-clear-miss) |
 | Why not? | A Starlink flare is a glint from a near-perfect mirror of 0.1 to 1 cm² (times its reflectance) swept past the observer in 1 to 3 s. The models' surfaces are metres across and rough; no published drawing says where such small mirrors are or how they point. | [Why the flares are missed](#why-the-flares-are-missed) |
@@ -71,7 +71,7 @@ deviation is 0.44 mag against 0.85 observed, V1.0's 0.21 against 0.67, V2 Mini's
 
 ![VisorSat model vs observed phase-curve bins](img/visorsat_phase_curve.png)
 
-VisorSat is the one dataset with per-pass magnitudes (430 passes), so its phase curve can be compared bin by bin.
+VisorSat's dataset lists per-pass magnitudes (430 passes), so its phase curve can be compared bin by bin.
 The shape is right (flat from 60 to 110°, brighter toward low and high phase), but the model sits 0.33 to 0.45 mag
 too **faint** in the 40 to 100° bins and the curve's weighted RMS is 0.35 mag, outside the 0.3 tolerance. That
 metric is reported and not gated, for a measured reason: the table's bin *means* include passes in a bright
@@ -230,6 +230,35 @@ about 0.5 mag at the same geometry, consistently from pass to pass). The face al
 so the visual agreement guards against regressions; the light-curve shapes within each Pomenis pass follow to
 0.35 mag rms.
 
+## Starlink V3: every observation replayed
+
+Mallama, Cole, McNaught and Harrington (2026, arXiv:2612.15623) print, for each of 118 magnitudes of the first
+Starlink V3 satellites at 345 km, the time and the directions of the satellite and the Sun. That fixes the
+geometry of every observation, so this comparison needs no simulated campaign: `tools/benchmarks/v3_replay.py`
+places the model at each row and evaluates it there. The numbers in this section come from that script on the
+tree that carries the V3 benchmark file and the `starlink_v3` model with the paper's dimensions, not from the
+commit named at the top of the page.
+
+| Rows | Model − observed, mean | rms |
+|---|---|---|
+| all 118 | +0.06 | — |
+| without one flaring pass | −0.01 | 0.48 (0.49 cross-validated by pass) |
+| McNaught, video, 99 rows | −0.13 | 0.41 |
+| Harrington, visual, 19 rows | +1.07 (+0.73 without the flaring pass) | — |
+
+A single measurement is good to 0.4 mag (video) or 0.2 mag (visual), by the paper's own estimate.
+
+**This is a fit, not a prediction.** One parameter, the roughness of the nadir face's reflection lobe, was
+adjusted to these rows ([Results](results.md#starlink-v3-mitigated-mallama-et-al-2026)). What the agreement shows
+is that one wide lobe on a body of the published size accounts for the level of all 118 magnitudes to about the
+measurement accuracy, and that the film preset fitted to the V2 Mini's mean cannot (it is 1.9 mag too faint
+here). No V3 observation is held out.
+
+**What it misses.** The shape with phase: at 1000 km the observations read 6.04 at 0 to 20° of phase, 6.91 at 60
+to 80° and 6.09 at 120 to 140°, brightest at both ends, while the model is nearly flat (6.62, 6.62 and 6.52).
+And one flare: on one evening pass, low in the sky, a satellite read 4.3 to 4.7, which is 2.7 to 3.0 mag brighter
+than the model. Nothing in the model makes it; see [Flares](#flares-the-clear-miss).
+
 ## Analytical checks with demonstrator models
 
 The `demo` roster set (`data/constellation_sets/demo.json`, models written by `tools/make_demo_models.py`) pairs
@@ -278,8 +307,11 @@ These check that the code computes the model it describes. They run in the accur
 - **Attitude modes other than the nominal one**: the VisorSat bright mode, roll manoeuvres, orbit raising. The
   Guowang miss is the clearest case.
 - **The spread of a population**: every satellite flies its nominal attitude exactly.
-- **Designs with no published photometry**: the stations, Starlink V3, the orbital data centres, Reflect Orbital,
-  debris. Their numbers are physically computed from estimated geometry, and nothing checks them.
+- **Designs with no published photometry**: the stations, the orbital data centres, Reflect Orbital, debris.
+  Their numbers are physically computed from estimated geometry, and nothing checks them. The orbital data
+  centres' mitigated variants borrow their nadir film from the Starlink V3 fit, which is a calibration of
+  another satellite, not a measurement of this one.
+- **Starlink V3's phase curve**: the level is fitted, the shape is not reproduced.
 - **The rendered image** (meshes, bloom, glare, exposure): downstream of the magnitude, and not part of any of the
   comparisons on this page.
 

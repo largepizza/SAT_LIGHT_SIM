@@ -1,0 +1,545 @@
+# Photo mode's window, end to end (2026-12-12, docs/subsystems/photo-mode.md "The photo mode window"): opened by
+# its HUD button with nothing configured, the frame lock, two instruments picked, a short sequence, the frame's panel (Esc back to the
+# sky, Show the frame, full screen and back), the stack, the export, the other
+# groups, every sky content switch, the filter, "This frame", a scene render's takeover with the viewfinder off (and the
+# same without the window, the A/B), the tracked satellite's key, the landscape camera's ISO, a 60 s tripod exposure; then the window's default at
+# 1920x1009 (a maximized window on a 1080p desktop: 1920x1080 cannot be reached there) and Reset. Run with built-in
+# settings:
+#   python tools/harness/run.py tools/harness/scripts/photo_window.satcmd --window 1600x900 --quiet
+# (1600 x 900, run.py's default: at 1024 x 768 the open Sky content group runs past the window's bottom, and a `ui click`
+# on a row clipped by the scroll view lands on nothing; the window at the low resolutions is ui_lowres.py's check)
+# `python tools/harness/ui_lowres.py check <run>` checks its dumps (inside the screen, no clipped or overlapping text).
+# Read with res.py: `-c "sensor state" -g sensor.instrument.id -g sensor.tracking`, `-c "sensor cam state" -g camera.view`.
+time set 2036-11-22T03:30:00Z
+time pause
+observer lat=34.05 lon=-118.25 agl=10
+camera az=200 el=35 fov=70
+wait settle
+ui click TimePhotoModeBtn
+wait 6
+# auto exposure (on for a new settings file) off: the exposures typed below are shot as typed
+sensor meter auto=0 read=0
+sensor state
+ui dump w01_first_open
+capture w01_first_open ui=on
+# the frame lock (issue_20261212_223639): unlocked (the default) the pointing follows the view; locked it holds;
+# unlocked again it follows (sensor state: pointing.az / alt vs the camera)
+camera az=215 el=42
+wait 2
+sensor state
+get photo.frame_locked
+ui click PhotoLock:0
+wait 2
+camera az=200 el=35
+wait 2
+sensor state
+get photo.frame_locked
+ui click PhotoLock:0
+wait 2
+sensor state
+# two instruments: the wide field, then the 8-inch SCT (the list folds after a pick)
+ui click PhotoInst:1
+wait 4
+sensor state
+ui dump w02_widefield
+capture w02_widefield ui=on
+ui click PhotoInstList:0
+wait 3
+ui click PhotoInst:3
+wait 4
+sensor state
+capture w03_sct8 ui=on
+ui click PhotoInstList:0
+wait 3
+ui click PhotoInst:1
+wait 4
+# a sequence of 4 x 10 s from the camera bar (Instrument and Capture, the groups a new window opens, folded)
+ui click PhotoGrp:0
+wait 2
+ui click PhotoGrp:2
+wait 2
+ui click PhotoNumV:5
+ui type 10
+ui key enter
+wait 2
+ui click PhotoShots:1
+wait 2
+ui click PhotoNumV:6
+ui type 4
+ui key enter
+wait 2
+sensor state
+ui dump w04_sequence
+capture w04_sequence ui=on
+ui click PhotoStart:0
+wait 1
+sensor cam state
+capture w05_running ui=on
+sensor cam wait
+wait 6
+sensor cam state
+sensor state
+capture w06_done ui=on
+# the frame in its own panel (the default): Esc puts it away (the sky, live), Show the frame brings it back, then full
+# screen and back to the panel (sensor state: view, view_panel)
+ui key esc
+wait 2
+sensor state
+capture w06b_back_to_sky ui=on
+ui click PhotoShowFrame:0
+wait 2
+sensor state
+ui click PhotoPipFull:0
+wait 2
+sensor state
+capture w06c_full_screen ui=on
+ui click PhotoFullPanel:0
+wait 2
+sensor state
+ui click PhotoGrp:5
+wait 2
+ui click PhotoView:2
+wait 4
+sensor cam state
+capture w07_stack ui=on
+# export (View folded, Export opened: a new window has both folded)
+ui click PhotoGrp:5
+wait 2
+ui click PhotoGrp:6
+wait 2
+ui click PhotoExport:0
+wait 30
+wait 30
+wait 30
+sensor cam state
+ui dump w08_export
+capture w08_export ui=on
+ui click PhotoGrp:6
+wait 2
+# back to one exposure (on the camera bar); Export folded again
+ui click PhotoShots:0
+wait 2
+# the groups that start folded
+# (Optics before Sky content: Sky content pushes Optics' header out of view)
+ui click PhotoGrp:3
+wait 2
+ui click PhotoGrp:7
+wait 2
+ui dump w09_sky_optics
+capture w09_sky_optics ui=on
+ui click PhotoGrp:7
+wait 2
+ui click PhotoGrp:3
+wait 2
+ui click PhotoGrp:4
+wait 3
+ui dump w10_sensor
+capture w10_sensor ui=on
+ui click PhotoGrp:4
+wait 2
+# ── second pass (2026-12-12): every sky content switch, the filter, "This frame", the scene render's takeover ──
+# Sky content: children first, then the parents (a child without its parent is greyed and ignores clicks)
+# (the UI smaller for this part: the whole Sky content group fits the window under its top; the harness
+# has no wheel for a window's scroll view, and a click on a row clipped by it lands on nothing)
+ui scale 0.85
+wait 2
+ui click PhotoGrp:7
+wait 3
+ui dump w20_sky_all_on
+capture w20_sky_all_on ui=on
+ui click PhotoFill:0
+wait 2
+ui click PhotoDeep:0
+wait 2
+ui click PhotoDso:0
+wait 2
+ui click PhotoUnderlay:0
+wait 2
+ui click PhotoNebulae:0
+wait 2
+ui click PhotoMilkyWay:0
+wait 2
+ui click PhotoZodiacal:0
+wait 2
+ui click PhotoOcclude:0
+wait 2
+ui click PhotoScene:0
+wait 2
+ui click PhotoStars:0
+wait 2
+ui click PhotoPlanets:0
+wait 2
+ui click PhotoSats:0
+wait 2
+ui click PhotoSkyOn:0
+wait 2
+ui click PhotoExt:0
+wait 2
+# all off: sky.want, nebulae.enabled / underlay, scene.want / milky_way / zodiacal / occlude, sources
+sensor state
+ui dump w21_sky_all_off
+capture w21_sky_all_off ui=on
+# a greyed switch ignores a click (Deep stars without Stars): sky.want.deep stays false
+ui click PhotoDeep:0
+wait 2
+sensor state
+# back on, parents first
+ui click PhotoStars:0
+wait 2
+ui click PhotoDeep:0
+wait 2
+ui click PhotoFill:0
+wait 2
+ui click PhotoDso:0
+wait 2
+ui click PhotoNebulae:0
+wait 2
+ui click PhotoUnderlay:0
+wait 2
+ui click PhotoSkyOn:0
+wait 2
+ui click PhotoScene:0
+wait 2
+ui click PhotoMilkyWay:0
+wait 2
+ui click PhotoZodiacal:0
+wait 2
+ui click PhotoOcclude:0
+wait 2
+ui click PhotoPlanets:0
+wait 2
+ui click PhotoSats:0
+wait 2
+ui click PhotoExt:0
+wait 2
+sensor state
+ui click PhotoGrp:7
+wait 2
+ui scale 1.5
+wait 2
+# the filter: the 8-inch SCT (mono), H-alpha, then OIII; the landscape lens (colour) shows why it has none
+ui click PhotoGrp:0
+wait 2
+ui click PhotoInstList:0
+wait 3
+ui click PhotoInst:3
+wait 4
+ui click PhotoFilterPick:0
+wait 3
+ui dump w22_filters
+capture w22_filters ui=on
+ui click PhotoFilter:9
+wait 3
+sensor state
+ui click PhotoFilterPick:0
+wait 3
+ui click PhotoFilter:10
+wait 3
+sensor state
+capture w23_filter_oiii ui=on
+ui click PhotoFilterPick:0
+wait 3
+ui click PhotoFilter:0
+wait 3
+sensor state
+ui click PhotoFilterPick:0
+wait 3
+ui click PhotoFilter:9
+wait 3
+sensor state
+ui click PhotoGrp:0
+wait 2
+# "This frame" before any exposure on this target: the estimate
+sensor point ra=313.9 dec=44.3
+ui click PhotoGrp:8
+wait 4
+ui dump w24_frame_preview
+capture w24_frame_preview ui=on
+# the scene's takeover: viewfinder off, one 20 s exposure with the scene on; frames captured while it renders
+# (the switch through the settings here and below: the View group's rows can sit below the
+# window's scroll view at 1600 x 900, where a click lands on nothing)
+set photo.viewfinder false
+wait 2
+ui click PhotoShots:0
+wait 2
+ui click PhotoNumV:5
+ui type 20
+ui key enter
+wait 2
+capture tk00_before ui=on
+ui click PhotoStart:0
+capture tk01 ui=on
+sensor state
+capture tk02 ui=on
+wait 4
+capture tk03 ui=on
+wait 4
+capture tk04 ui=on
+wait 4
+capture tk05 ui=on
+wait 4
+capture tk06 ui=on
+wait 4
+capture tk07 ui=on
+wait 4
+capture tk08 ui=on
+wait 4
+capture tk09 ui=on
+wait 4
+capture tk10 ui=on
+sensor cam wait
+wait 6
+capture tk11_after ui=on
+sensor state
+ui dump w25_frame_after
+capture w25_frame_after ui=on
+# the same exposure started by the harness with the window closed: the render's frames are not held (the A/B)
+ui key f
+wait 4
+sensor cam seq n=1 wait=0
+wait 1
+sensor view off
+capture tkB01
+wait 4
+capture tkB02
+wait 4
+capture tkB03
+wait 4
+capture tkB04
+sensor cam wait
+wait 6
+ui key f
+wait 4
+ui click PhotoGrp:8
+wait 2
+set photo.viewfinder true
+wait 2
+# satellite-rate tracking kept by its satellite's constellation and place: follow a Starlink, restore another by key
+# (Starlink Gen2 member 10 = roster index first + 10, `roster`),
+# then a key for a satellite that is not there (tracking falls back to the stars, with a note)
+roster
+select const "Starlink Gen1"
+ui click PhotoGrp:1
+wait 2
+ui click PhotoFollowSat:0
+wait 3
+get photo.track_sat
+sensor state
+set photo.track_sat "{\"constellation\":\"Starlink Gen2\",\"member\":10}"
+wait 2
+sensor state
+set photo.track_sat "{\"constellation\":\"No such constellation\",\"member\":0}" photo.tracking sat
+wait 2
+sensor state
+ui dump w26_sat_gone
+capture w26_sat_gone ui=on
+ui click PhotoGrp:1
+wait 2
+# a fixed tripod, 60 s, the landscape lens
+ui click PhotoGrp:0
+wait 2
+ui click PhotoInstList:0
+wait 3
+ui click PhotoInst:0
+wait 4
+ui click PhotoGrp:0
+wait 2
+ui click PhotoShots:0
+wait 2
+ui click PhotoNumV:5
+ui type 60
+ui key enter
+wait 2
+# the camera's ISO (landscape: base ISO 100): two stops up -> gain / 4, then back to 400 typed
+ui click PhotoPlus:14
+wait 1
+ui click PhotoPlus:14
+wait 2
+get photo.iso
+sensor cam state
+ui click PhotoNumV:14
+ui type 400
+ui key enter
+wait 2
+get photo.iso
+sensor state
+ui click PhotoStart:0
+wait 2
+sensor cam wait
+wait 6
+sensor state
+sensor cam state
+capture w11_landscape60_window ui=on
+ui click PhotoPipFull:0
+wait 2
+capture w12_landscape60 ui=off
+ui click PhotoFullPanel:0
+wait 2
+ui click PhotoGrp:5
+wait 2
+set photo.viewfinder false
+wait 3
+sensor state
+capture w13_field_frame ui=on
+set photo.viewfinder true
+wait 2
+# the F key closes it; the settings then carry the photo block
+ui key f
+wait 4
+ui dump w14_closed
+get photo.instrument
+get photo.tracking
+get photo.deep_stars
+get photo.scene_occlude
+get photo.h_alpha_underlay
+get photo.frame_readout
+get photo.filter
+# 1920 x 1009: the default place and size again, the groups in three states
+window 1920x1009
+ui reset photo
+ui key f
+wait 6
+ui click PhotoGrp:5
+wait 2
+ui click PhotoGrp:0
+wait 2
+ui click PhotoGrp:1
+wait 3
+ui dump w15_1080p_top
+capture w15_1080p_top ui=on
+ui click PhotoGrp:0
+wait 2
+ui click PhotoGrp:1
+wait 2
+# (lowest first: an opened group above pushes the headers below it out of view)
+ui click PhotoGrp:3
+wait 2
+ui click PhotoGrp:4
+wait 2
+ui click PhotoGrp:8
+wait 2
+ui click PhotoGrp:7
+wait 3
+ui dump w16_1080p_middle
+capture w16_1080p_middle ui=on
+ui click PhotoGrp:7
+wait 2
+ui click PhotoGrp:8
+wait 2
+ui click PhotoGrp:3
+wait 2
+ui click PhotoGrp:4
+wait 2
+ui click PhotoGrp:5
+wait 2
+ui click PhotoGrp:6
+wait 3
+ui dump w17_1080p_bottom
+capture w17_1080p_bottom ui=on
+# Reset photo mode: two clicks (the first arms it); then the defaults, read back
+ui click PhotoGrp:5
+wait 2
+ui click PhotoGrp:6
+wait 2
+sensor set stars=0 scene=0 nebulae=0
+ui dump w18_before_reset
+ui click PhotoReset:0
+wait 2
+capture w18_reset_armed ui=on
+ui click PhotoReset:0
+wait 4
+sensor state
+ui dump w19_after_reset
+capture w19_after_reset ui=on
+get photo.instrument
+get photo.tracking
+get photo.filter
+get photo.stars
+ui close photo
+# ---- the target lookup and the camera bar's meter, stop and auto exposure (issue_20261213_014255, pass 2) ----
+# After Reset: auto exposure on, average metering, no compensation; the landscape lens wide open (f/1.8). Reset
+# shows the instrument list and keeps the open groups (Capture was folded above): the list folded, Capture opened.
+ui open photo
+wait 3
+sensor meter read=0
+get photo.auto_exposure
+ui click PhotoInstList:0
+wait 2
+ui click PhotoGrp:2
+wait 2
+# the lookup in Target and pointing (folded in a new window): m45, Enter, the frame turned to it
+ui click PhotoGrp:1
+wait 2
+ui click PhotoTargetBtn:0
+ui type m45
+wait 2
+ui key enter
+wait 2
+sensor point
+get photo.target
+ui click PhotoGrp:1
+wait 2
+# the meter: "no reading" until clicked
+ui dump m01_no_reading
+ui click PhotoBarMeter
+wait 2
+wait 2
+sensor meter read=0
+ui dump m02_reading
+# a third of a stop on the shutter cell: the marker moves without a new reading
+ui click PhotoPlus:5
+wait 2
+sensor meter read=0
+ui dump m03_third_stop
+# the stop: f/1.8 to f/8 typed, then a step; "1/4000" typed into the shutter cell
+ui click PhotoNumV:15
+ui type 8
+ui key enter
+wait 2
+sensor state
+ui click PhotoPlus:15
+wait 2
+sensor state
+ui click PhotoNumV:5
+ui type 1/4000
+ui key enter
+wait 2
+sensor state
+# metering mode and compensation (the Capture group)
+ui click PhotoMeterMode:1
+wait 1
+ui click PhotoPlus:16
+wait 1
+sensor meter read=0
+get photo.metering
+get photo.ev_comp
+# the shutter with auto on: metered, then shot (the run starts after the reading: `sensor cam wait` after it)
+ui click PhotoStart:0
+wait seconds 4
+sensor cam wait
+wait 2
+sensor meter read=0
+sensor state
+ui dump m04_auto_shot
+capture m04_auto_shot ui=on
+# auto off: the cells' values as they are
+ui click PhotoAutoExp:0
+wait 1
+get photo.auto_exposure
+ui click PhotoNumV:5
+ui type 1/250
+ui key enter
+wait 2
+ui click PhotoStart:0
+wait seconds 2
+sensor cam wait
+wait 2
+sensor cam state
+sensor state
+# the 8-inch SCT: no stop cell (Change opens the Instrument group)
+ui click PhotoInstList:0
+wait 3
+ui click PhotoInst:3
+wait 4
+ui dump m05_sct8
+ui close photo
