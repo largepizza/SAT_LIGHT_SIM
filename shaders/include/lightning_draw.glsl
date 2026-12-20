@@ -17,7 +17,7 @@ struct BoltFlash {     // == GpuBoltFlash (SatelliteSim.h)
     vec4 m;            // x revealed arc (m), y the branches' share, z 1 during the stepped leader, w its emitters' light
                        // volumes: 4 bits each, emitter e in bits 4e .. 4e+3 (a slot of flash_volume.glsl, 15 = none)
     vec4 e[4];         // glow emitters: xyz (ENU about the eye), w weight
-    vec4 b;            // x the cloud's base (m, local z from the origin: the through-rain gate), yzw spare
+    vec4 b;            // x the cloud's base (m, local z from the origin), yzw the ground light's source
 };
 struct BoltSeg { vec3 p0; float w; vec3 p1; uint packed; };
 layout(std430, set = 0, binding = 0) readonly buffer BoltFlashBuf { BoltFlash bFlash[]; };
@@ -142,8 +142,7 @@ layout(std140, set = 0, binding = 12) uniform BoltColour {
     vec4 glow;      // rgb the scattered glow in clear air x its share (the halo's luminance and energy); a spare
     vec4 glowWet;   // rgb the same through rain / cloud x its share; a how many times wider its core is
     vec4 wet;       // x the wet share of the glow anywhere, y + this x the share of the stroke's light the cloud
-                    // composite in front of it takes (rain shafts included); z the harness knockouts; w the least a piece
-                    // seen through rain alone keeps of its light (SatelliteSimLightning.cpp: segment bit 31)
+                    // composite in front of it takes (rain shafts included); z the harness knockouts; w spare
     vec4 air;       // rgb the air's optical depth per channel over the grey one's (boltAir), - 1, x gain; a the ground
                     // light's rain dimming per metre x the storm's strength
     vec4 cloud;     // rgb the flash's light on the cloud (mode 1); a the ground light's line source (suns x m^2 per m,
