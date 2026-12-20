@@ -3917,6 +3917,28 @@ private:
         uint64_t rebuilds = 0;
     } kDustRings;
     uint32_t kEventsRev = 0; // bumped whenever kEvents is cleared or rolled back (the ring cache rebuilds)
+    // The events the dust fill ranks every frame (kesslerDustEvents, 2026-12-19, issue_20261219_185732), unpacked once:
+    // events [first, first + ev.size()) of kEvents, extended and trimmed as sim time moves. Reading the log rebuilds an
+    // event from its compact core each time; a late cascade has ~40,000 in the window.
+    struct DustEvent
+    {
+        kessler::Event e;
+        kessler::Elems el;   // its orbit at the breakup (a = 0: none)
+        double rm = 0.0;     // |pos| (m)
+    };
+    struct DustEventCache
+    {
+        const void *src = nullptr;
+        uint32_t rev = UINT32_MAX;
+        size_t first = 0;
+        std::vector<DustEvent> ev;
+        std::vector<double> te;              // their times alone (a scan over them stays in the cache)
+        uint64_t rebuilds = 0, unpacked = 0; // since the app started
+    } kDustEv;
+    void kesslerDustEvents(size_t i0, double tMax);
+    // fn(c, k0, k1) over [0, n) in chunks, on the storm catalog's pool; returns the chunk count.
+    static constexpr size_t kDustChunk = 1024;
+    size_t kesslerDustChunks(size_t n, const std::function<void(size_t, size_t, size_t)> &fn);
     // This frame's rings (harness `kessler state` -> dust.shells): plane bins live, drawn, their clumps, CPU ms, and the
     // drawn ones {a km, incl deg, light, radial / cross-track sigma km, clumps, mean age d, events, cut}.
     uint32_t kShellBins = 0, kShellDrawn = 0, kShellPieces = 0;
@@ -4713,6 +4735,7 @@ private:
     // generated: each frame generates only the bins that have just begun (a bin is 2 s for the faint bands).
     std::unordered_map<uint64_t, std::vector<meteors::Meteor>> meteorBinCache_;
     glm::dvec3 meteorCacheEye_{0.0};
+    glm::dvec3 meteorPrevEye_{0.0};       // last frame's eye (ECEF): the faint bands wait while it outruns the cache
     double meteorCacheGain_[2] = {-1.0, -1.0};
     uint64_t meteorForcedCount_ = 0;
     struct MeteorNow                      // drawn this frame (harness `meteors`)

@@ -323,6 +323,9 @@ SatelliteSimSkyEvents.cpp). Settings `meteors.enabled` (on), `meteors.rate` (1, 
   per call (`Meteor::bin` splits them back); a sporadic meteor's source longitude is its bin's (`meteors count` at the
   report's place unchanged: 906 / h). Videos: `screenshots/meteorwarp/` (rep_1h, rep_5m, rep_1m, per_1h, per_5m, stacks). **Train duration** `meteors.train_duration` (0.3,
   x the decay time, no UI; 1 = the old): drawn to 4 decay times (was 5 at x1: a -12 Taurid's train ~270 s; now ~65 s).
+  **Faster than the cache (2026-12-19, issue_20261219_185732)**: an eye moving more than that radius in one frame
+  (boosting in orbit) would generate every bin again each frame (3-4 ms, up to 11); only bands 0-1 (fireballs, bolides)
+  are drawn then, the faint ones return as it slows (1.4 ms).
   **Determinism vs the eye**: the bin cache (`meteorBinCache_`) serves every eye within `kMeteorCacheRadiusM` (30 km)
   of where it was made, so generation takes `GenParams::eyeMarginM` = that radius (reach from the eye's height + it,
   widened by it): which meteors a cached bin holds no longer depends on where the eye stood (climbing 2 -> 11 km under
