@@ -140,6 +140,7 @@
           } catch { /* no mark, or no storage */ }
           M.removeRunDependency('user');
         });
+        handOverExports(FS);
         let saving = false;
         const save = () => { if (!saving) { saving = true; FS.syncfs(false, () => { saving = false; }); } };
         setInterval(save, 5000);

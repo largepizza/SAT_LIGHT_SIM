@@ -21,6 +21,14 @@ GLFWwindow *__wrap_glfwCreateWindow(int w, int h, const char *title, GLFWmonitor
     GLFWwindow *win = __real_glfwCreateWindow(w, h, title, m, share);
     // (the harness's window has a fixed size: every capture of a script is then as large as the script says)
     if (win && glfwGetWindowAttrib(win, GLFW_RESIZABLE)) emscripten_glfw_make_canvas_resizable(win, "window", nullptr);
+    // Every key goes to the app and no further, except what a visitor expects of any page: reload and the developer tools
+    // (F5 is the app's "Record Every Frame", which the browser has not got).
+    static bool once = false;
+    if (!once) emscripten::glfw3::AddBrowserKeyCallback([](GLFWwindow *, int key, int, int, int mods) {
+        const bool ctrl = mods & (GLFW_MOD_CONTROL | GLFW_MOD_SUPER), shift = mods & GLFW_MOD_SHIFT;
+        return key == GLFW_KEY_F5 || (ctrl && key == GLFW_KEY_R) || (ctrl && shift && (key == GLFW_KEY_I || key == GLFW_KEY_J));
+    });
+    once = true;
     return win;
 }
 void __wrap_glfwGetWindowSize(GLFWwindow *w, int *x, int *y) { glfwGetFramebufferSize(w, x, y); }

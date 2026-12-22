@@ -94,6 +94,10 @@ What WebGPU lacks, and what stands in for it:
   Kessler log (44 MB) waits until the Fury is 60 days away; its first bytes are a file of their own (`.head`, `files.py`).
   The soundtrack's analysis is shipped (`web/music_analysis`: copies of the app's `user_data/music_analysis/*.json` with
   the track's CRC-32 as `track_crc`), so that no track is fetched before it plays.
+- **Files for the visitor** (screenshots, photo and table exports): `page/exports.js` watches the app's folders for them,
+  hands each over as a download once it is complete (a folder as one .zip) and removes it. There is no video export yet:
+  the app's encoder is ffmpeg.
+- **Keys**: all go to the app, except reload (F5, Ctrl+R) and the developer tools (Ctrl+Shift+I/J).
 - **Textures past the device's 2D limit**: stored at half size.
 - **Block members at fixed offsets** (`layout(offset = N)`): padding is added in the converted GLSL (`fix_offset`).
 - **The window**: the canvas fills the page at native pixels, and one GLFW screen coordinate is one pixel
@@ -117,7 +121,9 @@ What WebGPU lacks, and what stands in for it:
 
 A Direct3D 12 driver took minutes to build Low's shaders the first time (the browser keeps them afterwards). The time
 follows the shader's size once every function is written out at each call, about 2 ms per operation with six
-at a time (RTX 3070 Ti), so one more call of a large function (`cv2Field`: 11,000) costs seconds.
+at a time (RTX 3070 Ti), so one more call of a large function (`cv2Field`: 11,000) costs seconds. Most of it is Microsoft's
+DXC, which Chrome runs at full optimisation (value numbering is half of `cloud_refl.comp`'s 14 s of processor time),
+and the measured machine was three times slower than an idle one.
 Call it in one place, in a loop; split a pass of several jobs into a pipeline each.
 
 What `slangc` (2026.1) gets wrong, put right by `post()` in `build_shaders.py`:
