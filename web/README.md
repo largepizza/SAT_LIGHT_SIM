@@ -112,15 +112,24 @@ What WebGPU lacks, and what stands in for it:
   A buffer is made at its first use, which is on the main thread; nothing else may be made on a worker.
 - **Mapped memory**: a CPU copy, compared and sent before each submit; what shaders write into it is read back after.
 - **Pipelines** queue when the app creates them and compile six at a time in the background (`startQueued`,
-  `vkwgpu/resources.cpp`), in the order of `page/warm.json`: Planetarium's, the satellite models', Low's, the rest; a
-  pipeline it does not name is built at its first use. Those a submit needs go first, and the page says how many are left.
+  `vkwgpu/resources.cpp`), in the order of `page/warm.json`: Planetarium's, Low's first frame, then the satellite models and
+  what later views use, longest first in each; a pipeline it does not name is built at its first use. Those
+  a submit needs go first, and the page says how many are left.
   `?prewarm=N` sets how many at a time, 0 only when used (a software adapter's default: it has no idle cores). A traced
   run logs `first use: <name>` for each, with its specialization constants; `tools/warm_list.py` checks `warm.json`
-  against that. Chrome keeps 6 MB of compiled shaders for a page and drops the least recently used, so the list holds
-  what a mode does use, and names the set of constants where the app makes several
-  (`cloud_v2_march.comp[2=0,3=0,4=1]`).
-- **A full mode on a first visit**: Planetarium stands in, with a line saying how far the browser is, until the first three
-  rounds of `warm.json` are built (`webHoldFullGraphics`, after the UI and before anything draws). Not in a harness run, unless `--env SATLIGHTSIM_WEB_HOLD=1`.
+  against that. It names the set of constants where the app makes several (`cloud_v2_march.comp[2=0,4=1]`).
+- **What a second visit finds** (Chrome 159, measured from its cache files and read in its source). Every pipeline is stored
+  twice: the compiled shader, and the driver's own form of it about three times larger. Low and the rest are 19 MB, and
+  Chrome loads 6 MB of them at the start of a visit, for all sites together: newest first, each pushing out what came
+  before it, so **the oldest 6 MB stay**: Planetarium and the satellite models as a rule (5.9 MB), while Low is compiled
+  again on every visit, with Planetarium standing in. An entry above 768 KB is not stored at all. A changed shader leaves
+  its old form in the way until the browser clears it: measure with an empty `Default/DawnWebGPUCache` in the test profile.
+  So the time to the first compile matters more than the cache: four compute shaders start with the device
+  (`startEarly`), and building Low's three largest alone (to have them stored first) was tried and cost 7 s a visit.
+- **The sky's tile shaders** (only sky, sea, land) are the mixed one with parts cut away; it draws their tiles until they are
+  built (`standIn`, `vkwgpu/resources.cpp`).
+- **A full mode on a first visit**: Planetarium stands in, with a line saying how far the browser is, until the first two
+  rounds of `warm.json` are there (`webHoldFullGraphics`, after the UI and before anything draws). Not in a harness run, unless `--env SATLIGHTSIM_WEB_HOLD=1`.
 - **Threads**: 36 workers start with the page, and the app sees at most 8 cores (`page/files.js`), so its bursts of
   threads fit. One that ends is kept for the next (`vkwgpu/threads.cpp`): only the page's own thread can start a worker,
   between frames. So `thread_local` data does not start afresh. A shared lock is a mutex in this C++ library: no lock per

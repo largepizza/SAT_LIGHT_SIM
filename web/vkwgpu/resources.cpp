@@ -5,7 +5,9 @@
 #include <emscripten/threading.h>
 #include <algorithm>
 #include <atomic>
+#include <fstream>
 #include <functional>
+#include <iterator>
 #include <mutex>
 #include <set>
 #include <utility>
@@ -1071,6 +1073,7 @@ WGPUTextureView VkImageView_T::get(bool oneMip)
 }
 
 // ------------------------------------------------------------------------------------------------ instance, device
+static VkPipeline takeEarly(VkPipeline p);              // the pipeline startEarly made for the same shader, or null
 extern "C" {
 VkResult vkCreateInstance(const VkInstanceCreateInfo *, const VkAllocationCallbacks *, VkInstance *o) { initDevice(); *o = (VkInstance)1; return VK_SUCCESS; }
 void vkDestroyInstance(VkInstance, const VkAllocationCallbacks *) {}
@@ -1210,7 +1213,7 @@ void vkGetPhysicalDeviceFormatProperties(VkPhysicalDevice, VkFormat f, VkFormatP
     }
     p->optimalTilingFeatures = o;
 }
-VkResult vkCreateDevice(VkPhysicalDevice, const VkDeviceCreateInfo *, const VkAllocationCallbacks *, VkDevice *o) { *o = (VkDevice)1; return VK_SUCCESS; }
+VkResult vkCreateDevice(VkPhysicalDevice, const VkDeviceCreateInfo *, const VkAllocationCallbacks *, VkDevice *o) { *o = (VkDevice)1; startEarly(); return VK_SUCCESS; }
 void vkDestroyDevice(VkDevice, const VkAllocationCallbacks *) {}
 void vkGetDeviceQueue(VkDevice, uint32_t, uint32_t, VkQueue *q) { *q = (VkQueue)1; }
 
@@ -1509,6 +1512,8 @@ VkResult vkCreateShaderModule(VkDevice, const VkShaderModuleCreateInfo *ci, cons
 }
 void vkDestroyShaderModule(VkDevice, VkShaderModule m, const VkAllocationCallbacks *) { delete m; }
 static std::set<VkPipeline> g_pipelines;
+static std::mutex g_pipelinesLock;                      // the app makes pipelines on several threads at once
+static void keep(VkPipeline p) { std::lock_guard<std::mutex> l(g_pipelinesLock); g_pipelines.insert(p); }
 static void readSpec(const VkSpecializationInfo *s, std::map<uint32_t, uint32_t> &out)
 {
     if (!s) return;
@@ -1527,8 +1532,9 @@ VkResult vkCreateComputePipelines(VkDevice, VkPipelineCache, uint32_t n, const V
         p->compute = true;
         if (ci[i].stage.module) p->cs = ci[i].stage.module->m;
         readSpec(ci[i].stage.pSpecializationInfo, p->csSpec);
-        g_pipelines.insert(p);
-        queuePipeline(p);
+        if (VkPipeline e = takeEarly(p)) delete p, p = e;
+        else queuePipeline(p);
+        keep(p);
         o[i] = p;
     }
     return VK_SUCCESS;
@@ -1573,7 +1579,7 @@ VkResult vkCreateGraphicsPipelines(VkDevice, VkPipelineCache, uint32_t n, const 
         for (auto &c : ci.renderPass->color)
             p->colorFormats.push_back(c.attachment == VK_ATTACHMENT_UNUSED ? WGPUTextureFormat_Undefined : formatInfo(ci.renderPass->att[c.attachment].format).f);
         if (ci.renderPass->hasDepth) p->depthFormat = formatInfo(ci.renderPass->att[ci.renderPass->depth.attachment].format).f;
-        g_pipelines.insert(p);
+        keep(p);
         queuePipeline(p);
         o[i] = p;
     }
@@ -1589,7 +1595,7 @@ void vkDestroyPipeline(VkDevice, VkPipeline p, const VkAllocationCallbacks *)
 {
     if (!p) return;
     unmake(p);
-    g_pipelines.erase(p);
+    { std::lock_guard<std::mutex> l(g_pipelinesLock); g_pipelines.erase(p); }
     delete p;
 }
 VkResult vkCreatePipelineCache(VkDevice, const VkPipelineCacheCreateInfo *, const VkAllocationCallbacks *, VkPipelineCache *o) { *o = (VkPipelineCache)1; return VK_SUCCESS; }
@@ -1623,6 +1629,52 @@ VkResult vkGetQueryPoolResults(VkDevice, VkQueryPool p, uint32_t first, uint32_t
 
 // Testing (web/tools/live.js, `web reload <shader>`): the page fetched a new text for a shader; every pipeline made
 // from the old one is made again at its next use.
+// The compute shaders that Planetarium's first frame waits for longest: the app makes their pipelines late in its start, so
+// they are compiled from the moment there is a device, and handed over when it asks (takeEarly).
+static std::map<std::string, VkPipeline> g_early;
+void vkw::startEarly()
+{
+    if (vkw_prewarm() <= 0) return;
+    for (const char *n : {"cloud_march.comp", "sat_occlusion_light.comp", "sat_orbit.comp", "sat_occlusion_heavy.comp"})
+    {
+        std::ifstream f(std::string("shaders/") + n + ".spv", std::ios::binary);
+        const std::string text((std::istreambuf_iterator<char>(f)), {});
+        if (text.empty()) continue;
+        auto *p = new VkPipeline_T;
+        p->compute = true;
+        p->cs = parseModule(text.data(), text.size());
+        pipelinesAsync = true;
+        prepare(p);
+        pipelinesAsync = false;
+        g_early[pipelineName(p)] = p;
+    }
+}
+static VkPipeline takeEarly(VkPipeline p)
+{
+    std::lock_guard<std::mutex> l(g_queuedLock);
+    const auto it = g_early.find(pipelineName(p));
+    if (it == g_early.end() || it->second->failed) return nullptr;
+    VkPipeline e = it->second;
+    e->csSpec = p->csSpec;
+    g_early.erase(it);
+    g_started.push_back({e->self, 0});
+    return e;
+}
+static bool drawable(VkPipeline p) { return std::any_of(p->rp.begin(), p->rp.end(), [](auto &v) { return v.p != nullptr; }); }
+// The sky's shaders for tiles of one kind (only sky, sea, land) are the mixed one with parts cut away, minutes to compile
+// together: until such a one is there the mixed one draws its tiles. Null: draw with p itself.
+VkPipeline vkw::standIn(VkPipeline p)
+{
+    static const bool ahead = vkw_prewarm() > 0;        // (else nothing would build p but its use)
+    if (!ahead || p->compute || !p->fs || p->fs->name.rfind("sat_sky_taa_", 0) || drawable(p)) return nullptr;
+    auto is = [](VkPipeline q, const char *s) { return q->fs && q->fs->name.find(s) != std::string::npos; };
+    if (!is(p, "_only") && !is(p, "_ocean") && !is(p, "_terrain")) return nullptr;
+    if (vkw_warm_rank(pipelineName(p).c_str()) < 0) return nullptr;
+    std::lock_guard<std::mutex> l(g_pipelinesLock);
+    for (VkPipeline q : g_pipelines)
+        if (is(q, "sat_sky_taa_mixed") && !q->failed && q->colorFormats == p->colorFormats && q->depthFormat == p->depthFormat) return q;
+    return nullptr;
+}
 EM_JS(char *, vkw_take_reload, (), { const q = Module.vkwReload; return q && q.length ? stringToNewUTF8(q.shift()) : 0; });
 void vkw::takeReloads()
 {

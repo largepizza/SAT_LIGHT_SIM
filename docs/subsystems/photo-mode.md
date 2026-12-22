@@ -121,7 +121,8 @@ Part of the subsystem notes (`docs/subsystems/`, map in `AGENTS.md` §4). Do not
   slotted host memory copied into device-local buffers by the frame's own commands.
   `sensor set accum=compute` takes this path on a device that can blend (it rebuilds the GPU side): that is how
   it is tested, `sensor_gate.py --accum compute`. With neither feature `sensor` refuses with a message.
-- At most 4096 on the long side. `mode=window` is a crop at native scale (offset `dx`, `dy` in native pixels);
+- At most 4096 on the long side (3200 in the browser build: a page has 4 GB in all, and one 4096 x 4096 exposure takes
+  1.2 GB of it: readback, planes, calibration, display). `mode=window` is a crop at native scale (offset `dx`, `dy` in native pixels);
   `mode=binned` is the whole sensor at the smallest binning that fits. A 4096 x 4096 target is 256 MB of GPU
   memory, and `sensor stats / dump / png` map a host copy of the same size until the next exposure or `sensor off`.
 - The projection is gnomonic about the boresight: `x = cx + f xi`, `y = cy - f eta`, f = focal length / pixel.

@@ -220,7 +220,7 @@ void SatelliteSim::webHoldFullGraphics(VulkanContext &ctx)
                              &cv2AdaptiveRate, &cv2SparseWhenStill, &cv2FullRes, &cv2CdcMaxRate, &cv2SunVolumeMaxStepS,
                              &cv2DeepLightT, &cv2OpacityStopT, &cv2GodrayReads, &cv2GodrayFroxels, &cv2CdcSkip, &terrainRaster,
                              &terrainDetailStrength, &terrainShadowStrength, &terrainMaterialStrength, &terrainTextureStrength};
-    const int rounds = 3; // web/page/warm.json: Planetarium's, the satellite models', Low's
+    const int rounds = 2; // web/page/warm.json: Planetarium's, Low's first frame
     if (!webHold.active)
     {
         if (bootModeOf((int)graphicsPreset, debugDisableMask) != kBootFull)

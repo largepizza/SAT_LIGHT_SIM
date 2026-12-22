@@ -52,6 +52,8 @@ std::string pipelineName(VkPipeline p);
 bool stillMade(VkPipeline p);                    // the browser owes this pipeline (any variant)
 bool prepare(VkPipeline p);                      // layout and (for compute) the pipeline itself
 WGPURenderPipeline renderPipeline(VkPipeline p, float bias, float clamp, float slope);
+void startEarly();                               // the first compiles, before the app asks
+VkPipeline standIn(VkPipeline p);                  // another pipeline that draws for p while p is compiled, or null
 WGPUBindGroupLayout pushLayout();
 WGPUBindGroup emptyGroup();
 void runLater();                        // frees what worker threads gave up (main thread)

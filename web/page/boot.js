@@ -127,7 +127,8 @@
     },
     print: s => console.log(s), printErr: s => console.warn(s),
     locateFile: f => f,
-    onAbort: async w => { if (test) await sendOut(Module.FS); fail('The app stopped: ' + w); },
+    onAbort: async w => { if (test) await sendOut(Module.FS); fail(
+      /enlarge memory|out of memory|OOM/i.test(w) ? 'Sat Light Sim has used all the memory a web page may have (4 GB).\nReload the page to go on.' : 'The app stopped: ' + w); },
     onExit: async code => {
       if (test) { await sendOut(Module.FS); await flushLog(); await post('__exit', String(code)); }
       else fail('Sat Light Sim has closed. Reload the page to start it again.');

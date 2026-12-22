@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Checks web/page/warm.json against traced runs: what a run used and the list does not name, and what the browser built
-that no run used. Chrome keeps 6 MB of compiled shaders for a page and drops the least recently used, so a pipeline that is
-built and never drawn costs the visitor its build time twice: once now, and once for what it pushed out.
+that no run used. Chrome gives a visit back only the first 6 MB of what it stored (web/README.md), so a pipeline that is built
+and never drawn costs the visitor its build time twice: once now, and once for what it kept out.
 
     python web/tools/warm_list.py <run dir> [<run dir> ...]
 """

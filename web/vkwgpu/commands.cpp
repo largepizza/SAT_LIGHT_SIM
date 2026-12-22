@@ -464,7 +464,9 @@ struct Encoder
     {
         VkPipeline p = pipe[0];
         if (!p || !rp) return false;
-        WGPURenderPipeline w = variant(p, bias);
+        VkPipeline by = standIn(p);     // the shaders come from this one, everything dynamic from p
+        if (!by) by = p;
+        WGPURenderPipeline w = variant(by, bias);
         if (!w) return false;
         if (!p->dynViewport) vp = p->viewport, vpDirty = true;
         if (!p->dynScissor) sc = p->scissor, scDirty = true;
@@ -473,13 +475,13 @@ struct Encoder
         const float x1 = std::min((float)fbW, (float)sc.offset.x + (float)sc.extent.width), y1 = std::min((float)fbH, (float)sc.offset.y + (float)sc.extent.height);
         if (x1 <= x0 || y1 <= y0 || vp.width <= 0 || vp.height == 0) return false;
         if (curPipe != w) wgpuRenderPassEncoderSetPipeline(rp, w), curPipe = w;
-        for (uint32_t g = 0; g < std::min(p->layout->groupCount, 3u); ++g)
+        for (uint32_t g = 0; g < std::min(by->layout->groupCount, 3u); ++g)
         {
-            WGPUBindGroup bg = group(0, g, p->layout->groups[g]);
+            WGPUBindGroup bg = group(0, g, by->layout->groups[g]);
             if (!bg) return false;
             if (curGroup[g] != bg) wgpuRenderPassEncoderSetBindGroup(rp, g, bg, 0, nullptr), curGroup[g] = bg;
         }
-        if (p->layout->push)
+        if (by->layout->push)
         {
             if (pushDirty) pushOff = pushSlot(push, 128), pushDirty = false;
             const uint32_t d = drawSlot(p->vs.get(), firstInstance, 0, 0);
@@ -982,9 +984,13 @@ static void warmUp(uint32_t n, const VkCommandBuffer *cbs)
                 if (pipe[1] && !Encoder::softSkips(pipe[1]) && prepare(pipe[1]) && stillMade(pipe[1])) need.insert(pipe[1]);
                 break;
             case Op::Draw: case Op::DrawIndexed: case Op::DrawIndirect:
-                use(pipe[0]);
-                if (pipe[0] && prepare(pipe[0]) && !Encoder::variant(pipe[0], bias) && stillMade(pipe[0])) need.insert(pipe[0]);
+            {
+                VkPipeline p = pipe[0], q = p ? standIn(p) : nullptr;
+                if (q) p = q;
+                use(p);
+                if (p && prepare(p) && !Encoder::variant(p, bias) && stillMade(p)) need.insert(p);
                 break;
+            }
             default: break;
             }
     }
