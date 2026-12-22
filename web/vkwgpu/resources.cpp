@@ -1057,6 +1057,12 @@ void vkDestroyBuffer(VkDevice, VkBuffer b, const VkAllocationCallbacks *)
     if (b->alloc) b->alloc->buf = nullptr;
     delete b;
 }
+uint32_t vkw_texture_shrink(uint32_t w, uint32_t h)
+{
+    uint32_t s = 0;
+    while (std::max(w, h) >> s > caps.lim.maxTextureDimension2D) ++s;
+    return s;
+}
 VkResult vmaCreateImage(VmaAllocator, const VkImageCreateInfo *ci, const VmaAllocationCreateInfo *, VkImage *out, VmaAllocation *mem, VmaAllocationInfo *info)
 {
     const FormatInfo fi = formatInfo(ci->format);
@@ -1068,7 +1074,7 @@ VkResult vmaCreateImage(VmaAllocator, const VkImageCreateInfo *ci, const VmaAllo
     m->mips = ci->mipLevels, m->layers = ci->arrayLayers, m->samples = (uint32_t)ci->samples;
     m->is3D = ci->imageType == VK_IMAGE_TYPE_3D;
     if (!m->is3D && fi.block == 1)
-        while (std::max(m->w, m->h) >> m->shrink > caps.lim.maxTextureDimension2D) ++m->shrink;
+        m->shrink = vkw_texture_shrink(m->w, m->h);
     if (m->shrink)
     {
         uint32_t most = 1;

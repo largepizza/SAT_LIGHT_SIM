@@ -353,18 +353,35 @@ struct Encoder
         return pushSlot(&u, sizeof u);
     }
 
-    // A software adapter (tests: web/tools/run.js without --gpu) would bake the noise volumes for minutes: they stay empty.
-    static bool tooSlow(const VkPipeline p)
+    // A software adapter (tests: web/tools/run.js without --gpu) would bake the noise volumes for minutes on every start:
+    // they come from web/tools/bake_noise.js, or stay empty.
+    static bool softSkips(const VkPipeline p)
     {
         static const bool soft = vkw_is_software();
-        if (!soft || !p->cs) return false;
-        for (const char *n : {"cloud_noise.comp", "cloud_warp_noise.comp", "aurora_noise.comp"})
-            if (p->cs->name == n)
-            {
-                static std::map<std::string, bool> told;
-                if (!told[n]) told[n] = true, logf(1, "software adapter: %s is NOT run (its texture stays empty)", n);
-                return true;
-            }
+        return soft && p->cs && (p->cs->name == "cloud_noise.comp" || p->cs->name == "cloud_warp_noise.comp" || p->cs->name == "aurora_noise.comp");
+    }
+    bool softBake(const VkPipeline p)
+    {
+        if (softSkips(p))
+        {
+            const char *n = p->cs->name.c_str();
+            auto it = sets[1][0] ? sets[1][0]->slots.find(0) : decltype(sets[1][0]->slots.find(0)){};
+            VkImage m = sets[1][0] && it != sets[1][0]->slots.end() && it->second.view ? it->second.view->img : nullptr;
+            FILE *f = m ? fopen((std::string("test_noise/") + n + ".rgba8").c_str(), "rb") : nullptr;
+            if (!f) { logf(1, "software adapter: %s is NOT run (its texture stays empty; web/tools/bake_noise.js)", n); return true; }
+            std::vector<uint8_t> px((size_t)m->w * m->h * m->d * 4);
+            const size_t got = fread(px.data(), 1, px.size(), f);
+            fclose(f);
+            if (got != px.size()) { logf(1, "software adapter: test_noise/%s has the wrong size", n); return true; }
+            WGPUTexelCopyTextureInfo t{};
+            t.texture = m->tex, t.aspect = WGPUTextureAspect_All;
+            WGPUTexelCopyBufferLayout l{};
+            l.bytesPerRow = m->w * 4, l.rowsPerImage = m->h;
+            const WGPUExtent3D ex{m->w, m->h, m->d};
+            wgpuQueueWriteTexture(queue(), &t, px.data(), px.size(), &l, &ex);
+            m->touch();
+            return true;
+        }
         return false;
     }
     bool writes(int bp, VkBuffer b) const      // does the bound compute pipeline have it as a writable storage buffer?
@@ -380,7 +397,7 @@ struct Encoder
     bool beginDispatch(uint32_t x, uint32_t y, uint32_t z, VkBuffer ind, uint64_t indOff)
     {
         VkPipeline p = pipe[1];
-        if (p && tooSlow(p)) return false;
+        if (p && softBake(p)) return false;
         if (!p || !prepare(p)) return false;
         WGPUBindGroup gs[3]{};
         for (uint32_t g = 0; g < std::min(p->layout->groupCount, 3u); ++g)
@@ -907,7 +924,7 @@ static void warmUp(uint32_t n, const VkCommandBuffer *cbs)
             case Op::BindPipeline: pipe[d.compute] = (VkPipeline)d.a; break;
             case Op::DepthBias: memcpy(bias, d.f, sizeof bias); break;
             case Op::Dispatch: case Op::DispatchIndirect:
-                if (pipe[1] && !Encoder::tooSlow(pipe[1])) prepare(pipe[1]);
+                if (pipe[1] && !Encoder::softSkips(pipe[1])) prepare(pipe[1]);
                 break;
             case Op::Draw: case Op::DrawIndexed: case Op::DrawIndirect:
                 if (pipe[0] && prepare(pipe[0])) Encoder::variant(pipe[0], bias);

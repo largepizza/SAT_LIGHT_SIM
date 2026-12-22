@@ -15366,6 +15366,12 @@ void SatelliteSim::createGlowResources(VulkanContext &ctx)
             earthElevMips = (uint32_t)std::floor(std::log2((float)std::max(w, h))) + 1;
             earthElevW = w;
             earthElevH = h;
+#if defined(__EMSCRIPTEN__)
+            // A browser whose textures stop at 8192 keeps this map at half size: terrainObsTexel counts in the kept map's
+            // texels (the shader's textureSize), not the file's.
+            earthElevW >>= vkw_texture_shrink((uint32_t)w, (uint32_t)h);
+            earthElevH >>= vkw_texture_shrink((uint32_t)w, (uint32_t)h);
+#endif
             VkDeviceSize imgBytes = (VkDeviceSize)w * h * 1;
 
             VkBuffer stageBuf;

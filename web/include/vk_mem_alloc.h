@@ -92,6 +92,8 @@ struct VmaBudget
 };
 
 extern "C" {
+// How many times a texture of this size is halved to fit the browser's limit (0 on every GPU with 16384).
+uint32_t vkw_texture_shrink(uint32_t w, uint32_t h);
 VkResult vmaCreateAllocator(const VmaAllocatorCreateInfo *ci, VmaAllocator *out);
 void vmaDestroyAllocator(VmaAllocator a);
 VkResult vmaCreateBuffer(VmaAllocator a, const VkBufferCreateInfo *ci, const VmaAllocationCreateInfo *aci, VkBuffer *buf,

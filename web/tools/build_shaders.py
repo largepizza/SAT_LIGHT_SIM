@@ -49,12 +49,20 @@ def fix_offset(m):
         return m.group(0)
     cur, out = 0, ""
     for i, (off, decl) in enumerate(parts):
-        pad = (int(off) - cur) // 16
-        if pad > 0:
-            out += f" vec4 webPad{i}[{pad}];"
+        gap = int(off) - cur
+        if gap % 4 or gap < 0:
+            sys.exit(f"fix_offset: {decl} at {off} after byte {cur}")
+        # single uints up to a vec4 boundary, vec4s, uints again (an array of uints has a stride of 16 in a uniform block)
+        while cur < int(off):
+            n = (int(off) - cur) // 16 if cur % 16 == 0 else 0
+            out += f" vec4 webPad{i}_{cur}v[{n}];" if n else f" uint webPad{i}_{cur}u;"
+            cur += 16 * n if n else 4
         out += " " + decl
-        arr = re.search(r"\[(\d+)\]", decl)
-        cur = int(off) + 16 * (int(arr.group(1)) if arr else 1)
+        size = {"4": 16, "2": 8, "": 4}[re.match(r"\s*(?:[iu]?vec([24])|float|int|uint)\b", decl).group(1) or ""]
+        arr = re.search(r"\[([\d\s*+()]+)\]", decl)
+        if "[" in decl and not arr and i + 1 < len(parts):
+            sys.exit(f"fix_offset: the length of {decl} is not a number")
+        cur = int(off) + size * (eval(arr.group(1)) if arr else 1)
     return m.group(1) + out + m.group(3)
 
 

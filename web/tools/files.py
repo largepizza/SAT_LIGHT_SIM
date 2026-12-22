@@ -44,6 +44,9 @@ def main():
     bake = os.path.join(build, "model_bake_cache.bin")
     if os.path.exists(bake):
         src["model_bake_cache.bin"] = bake
+    noise = os.path.join(build, "test_noise")      # web/tools/bake_noise.js: for tests on the software adapter
+    for f in sorted(os.listdir(noise)) if os.path.isdir(noise) else []:
+        src["test_noise/" + f] = os.path.join(noise, f)
     sh = os.path.join(build, "shaders")
     for f in sorted(os.listdir(sh)) if os.path.isdir(sh) else []:
         if f.endswith(".spv"):
