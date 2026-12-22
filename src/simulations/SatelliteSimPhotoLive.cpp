@@ -718,10 +718,12 @@ struct SatelliteSim::PhotoState::Live
             const double ce = std::cos(eps), se = std::sin(eps);
             for (const CometNow &cn : sim.cometNow_)
             {
-                const glm::dvec3 e = glm::normalize(glm::dvec3(cn.g.toComet.x,
-                                                               cn.g.toComet.y * ce - cn.g.toComet.z * se,
-                                                               cn.g.toComet.y * se + cn.g.toComet.z * ce));
-                pushPt(e, cn.magPoint, 0.72);
+                const glm::dvec3 e0 = glm::normalize(glm::dvec3(cn.g.toComet.x,
+                                                                cn.g.toComet.y * ce - cn.g.toComet.z * se,
+                                                                cn.g.toComet.y * se + cn.g.toComet.z * ce));
+                const ObsFrame fr = obsFrameAt(glm::normalize(glm::dvec3(sim.obsDir)), sim.followActive ? sim.followRadiusM : (double)sim.obsEyeRadiusM(), tNow);
+                const glm::dvec3 up(cn.headEnuDrawn - cn.headEnu);   // the air's lift, as the coma and the Sun have it
+                pushPt(glm::normalize(e0 + fr.ex * up.x + fr.ey * up.y + fr.ez * up.z), cn.magPoint, 0.72);
             }
         }
     }

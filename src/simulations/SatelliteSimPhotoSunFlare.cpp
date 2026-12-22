@@ -234,6 +234,17 @@ void SatelliteSim::PhotoState::sunFlareAddScene(const SatelliteSim &sim, float *
     const int y0 = (int)std::floor(((sy - half) / tanY * 0.5 + 0.5) * H - 1.5), y1 = (int)std::ceil(((sy + half) / tanY * 0.5 + 0.5) * H + 1.5);
     const glm::dvec3 dS = glm::normalize(glm::dvec3(sx, sy, 1.0));
     double E[3] = {0, 0, 0}, peak = 0.0;
+    // An eclipsed Sun is a crescent: near it the wings are those of its lit parts, not of a full disc about the Sun's centre
+    // (that put the glare's peak in the middle of the Moon's face). The parts: a grid over the disc, each with its own light,
+    // centroid and size. (Live View's shader keeps the one source.)
+    constexpr int kParts = 9;
+    struct Part
+    {
+        double e[3] = {0, 0, 0}, w = 0, x = 0, y = 0, rr = 0;
+    };
+    std::vector<Part> parts;
+    const double partsK = smooth01(0.0, 0.3, 1.0 - std::clamp((double)sim.moonEclipseSolarObs, 0.0, 1.0));
+    if (partsK > 0.0) parts.resize(kParts * kParts);
     size_t nDisc = 0, nIn = 0;
     // (A disc far larger than the frame is sampled on at most ~512 steps a side: the sum's weight follows the step.)
     const int step = std::max(1, std::max(x1 - x0, y1 - y0) / 512);
@@ -247,11 +258,25 @@ void SatelliteSim::PhotoState::sunFlareAddScene(const SatelliteSim &sim, float *
             if (onDisc) ++nIn;
             const float *p = &rgba[((size_t)y * W + x) * 4];
             const double q = 1.0 + px * px + py * py, dOm = tx * ty * step * step / (q * std::sqrt(q));
+            Part *part = nullptr;
+            if (!parts.empty())
+            {
+                const int gx = std::clamp((int)(((px - sx) / half * 0.5 + 0.5) * kParts), 0, kParts - 1);
+                const int gy = std::clamp((int)(((py - sy) / half * 0.5 + 0.5) * kParts), 0, kParts - 1);
+                part = &parts[(size_t)(gy * kParts + gx)];
+            }
             for (int k = 0; k < 3; ++k)
             {
                 const double L = std::isfinite(p[k]) ? std::max((double)p[k] - (double)sunflare::kSunFlareFloorU, 0.0) : 0.0;
                 E[k] += L * dOm;
                 peak = std::max(peak, L);
+                if (!part) continue;
+                const double e = L * dOm;
+                part->e[k] += e;
+                part->w += e;
+                part->x += e * px;
+                part->y += e * py;
+                part->rr += e * (px * px + py * py);
             }
         }
     const double outShare = nDisc > 0 ? 1.0 - (double)nIn / (double)nDisc : 1.0;
@@ -270,6 +295,7 @@ void SatelliteSim::PhotoState::sunFlareAddScene(const SatelliteSim &sim, float *
                                   {"hood_share", (double)P.field.w},
                                   {"sun_line_cloud_t", (double)sim.sunCloudTEased},
                                   {"light_u_sr", {E[0], E[1], E[2]}},
+                                  {"parts", parts.empty() ? 0 : (int)std::count_if(parts.begin(), parts.end(), [](const Part &q) { return q.w > 0.0; })},
                                   {"arms", (int)std::lround(P.fan.x)},
                                   {"arm0_deg", (double)P.fan.y / kRadF},
                                   {"arm_spread_sigma_deg", (double)P.fan.z / kRadF},
@@ -277,6 +303,26 @@ void SatelliteSim::PhotoState::sunFlareAddScene(const SatelliteSim &sim, float *
                                   {"ghosts", P.ghost.x > 0.5f},
                                   {"f_number", cur().focalRatio()}};
     if (!(std::max(E[0], std::max(E[1], E[2])) > 0.0)) return;
+
+    // The parts as sources of the same model: a uniform disc's radius is sqrt(2) x its rms, and a part is never sharper than
+    // its own pixels. The ghosts stay the whole Sun's (they are images of the stop).
+    std::vector<std::pair<sunflare::SunFlareParams, glm::vec3>> lit;
+    sunflare::SunFlareParams ghostsOnly = P;
+    ghostsOnly.ringC = glm::vec4(0.0f);
+    ghostsOnly.fan.x = 0.0f;
+    ghostsOnly.scatter = glm::vec4(0.0f);
+    for (const Part &q : parts)
+    {
+        if (!(q.w > 0.0)) continue;
+        const double cxp = q.x / q.w, cyp = q.y / q.w, var = std::max(q.rr / q.w - cxp * cxp - cyp * cyp, 0.0);
+        sunflare::SunFlareParams Q = P;
+        Q.sun.x = (float)cxp;
+        Q.sun.y = (float)cyp;
+        Q.sun.z = (float)std::sqrt(std::max(2.0 * var, 0.05 * rS * rS) + tx * tx); // (0.22 rS = a cell: with less the arms of neighbours show as stripes)
+        Q.ghost.x = 0.0f;
+        lit.push_back({Q, glm::vec3((float)(q.e[0] * P.field.w), (float)(q.e[1] * P.field.w), (float)(q.e[2] * P.field.w))});
+    }
+    const bool useParts = !lit.empty() && outShare <= 0.0;
 
     // ── The model at every pixel (the same code as sensor_sun_flare.frag) ──
     if (added) added->assign((size_t)W * H * 3, 0.0f);
@@ -288,7 +334,18 @@ void SatelliteSim::PhotoState::sunFlareAddScene(const SatelliteSim &sim, float *
             for (uint32_t x = 0; x < W; ++x)
             {
                 const glm::vec2 p((float)(((x + 0.5) / W * 2.0 - 1.0) * tanX), (float)(((y + 0.5) / H * 2.0 - 1.0) * tanY));
-                const glm::vec3 u = sunflare::sunFlareU(p, Ev, P);
+                glm::vec3 u = sunflare::sunFlareU(p, Ev, P);
+                if (useParts)
+                {
+                    const double d = std::hypot((double)p.x - sx, (double)p.y - sy) / rS;
+                    const float k = (float)(partsK * (1.0 - smooth01(5.0, 9.0, d)));
+                    if (k > 0.0f)
+                    {
+                        glm::vec3 v = sunflare::sunFlareU(p, Ev, ghostsOnly);
+                        for (const auto &q : lit) v += sunflare::sunFlareU(p, q.second, q.first);
+                        u = glm::mix(u, v, k);
+                    }
+                }
                 float *o = &rgba[((size_t)y * W + x) * 4];
                 for (int k = 0; k < 3; ++k)
                 {

@@ -140,6 +140,16 @@ void main()
         d = transpose(mat3(F.skyView)) * cam;
     }
 
+    // Photo mode's Sun and Moon are drawn where the air lifts them: so is the tail, by its head's lift (F.pad[3].x).
+    vec2 tailUv = sampleUv;
+    if (photoMode && inEye && F.pad[3].x != 0.0) {
+        vec3 dn = vec3(0.0, 0.0, 1.0) - d * d.z;
+        vec3 dT = d * cos(F.pad[3].x) - dn * (sin(F.pad[3].x) / max(length(dn), 1e-6));
+        vec3 cT = mat3(F.skyView) * dT;
+        if (cT.z < -1e-5)
+            tailUv = clamp(vec2(0.5 + 0.5 * cT.x / max(-cT.z * F.proj.x * F.proj.y, 1e-6),
+                                0.5 - 0.5 * cT.y / max(-cT.z * F.proj.x, 1e-6)), vec2(0.0), vec2(1.0));
+    }
     // the splat atlas's levels added back (bilinear: a coarse level holds only particles wider than its pixels); the
     // field atlas (a quarter of the splat's size) only where the tails hold light: plane 0 the light-weighted (te,
     // ln beta) moments and (a second image, same layout) the light-weighted magnitudes of their screen gradients
@@ -154,7 +164,7 @@ void main()
             for (int k = 0; k < 6; ++k) {
                 vec2 wh = max(floor(W0 * exp2(-float(k))), vec2(1.0));
                 if (k == 1) org.x = W0.x;
-                vec2 auv = clamp(org + sampleUv * wh, org + 0.5, org + wh - 0.5) / AT;
+                vec2 auv = clamp(org + tailUv * wh, org + 0.5, org + wh - 0.5) / AT;
                 if (pass == 0) rgb += texture(splatTex, auv).rgb;
                 else if (pass == 1) fld += texture(fieldTex, auv);
                 else fg += texture(gradTex, auv);

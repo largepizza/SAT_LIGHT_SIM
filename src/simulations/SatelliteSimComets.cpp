@@ -771,11 +771,15 @@ void SatelliteSim::cometsRecordSplat(VkCommandBuffer cmd, VulkanContext &ctx)
                          (float)cometSplatAtlas.height);
     F.pad[2] = glm::vec4((float)cometFieldExtent.width, (float)cometFieldExtent.height, (float)cometFieldAtlas.width,
                          (float)cometFieldAtlas.height);
+    F.pad[3] = glm::vec4(0.0f);
     for (const CometNow &cn : cometNow_)
     {
         if (cn.tailSlot < 0) continue;
         const int s = cn.tailSlot;
         const comet::Elements &el = comets_[cn.idx];
+        // The air's lift of the head, for photo mode's composite (one for the frame: the first tail's comet).
+        if (F.pad[3].x == 0.0f && !cn.below)
+            F.pad[3].x = std::asin(std::clamp(cn.headEnuDrawn.z, -1.0f, 1.0f)) - std::asin(std::clamp(cn.headEnu.z, -1.0f, 1.0f));
         if (cn.build)
         {
             F.comet[s][0] = glm::vec4(glm::vec3(cn.build->anchor - oh), (float)((t - cn.build->tBuild) / kDay));

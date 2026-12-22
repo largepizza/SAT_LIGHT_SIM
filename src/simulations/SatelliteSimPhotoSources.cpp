@@ -354,7 +354,10 @@ struct SatelliteSim::PhotoState::CometSource final : SourceProvider
         if (!sim.cometsEnabled || !(P.wantPlanets || P.wantSky)) return;
         for (const CometNow &cn : sim.cometNow_)
         {
-            const glm::dvec3 e = dirEciOf(cn.g.toComet, b.tMid);
+            // Where the air lifts it, as its coma, its tail (comet_composite.frag) and the Sun beside it are drawn.
+            const ObsFrame fr = obsFrameAt(P.obsU, P.obsR, b.tMid);
+            const glm::dvec3 up(cn.headEnuDrawn - cn.headEnu);
+            const glm::dvec3 e = glm::normalize(dirEciOf(cn.g.toComet, b.tMid) + fr.ex * up.x + fr.ey * up.y + fr.ez * up.z);
             // Inner-coma point head (tail + outer coma are added in physical u by cometsRecordPhotoDraw).
             const double v = cn.magPoint;
             double r[3] = {0, 0, 0};

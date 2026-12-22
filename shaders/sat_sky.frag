@@ -338,6 +338,7 @@ layout(location = 0) out vec4 outColor;
 // The two macros below are the eye's compiled constants in every other variant (same tokens, same SPIR-V).
 #ifdef SKY_SENSOR
 int   gSensorFlags = 0;
+float gSensorPixA  = 1e-5;   // the angle of one pixel; set at the top of main: a derivative inside a branch only some pixels of a quad take is garbage
 bool  gSensorLive  = false;         // flag 64: live viewfinder running on eye-gain cloud/sunlut inputs (no camera hijack)
 float gSensorG     = 1.0;
 float gSensorCityK = 0.12;          // city light on the ground per unit of the night map (the eye's 0.12, or physical x G)
@@ -3860,7 +3861,7 @@ vec3 solarCoronaDyn(vec3 dir, vec3 sunD)
     float cN   = cos(m0);
     float lN   = m0 + beta * cN * cN, lS = -m0 + beta * cN * cN;
 #ifdef SKY_SENSOR
-    float tpp  = max(0.5 * (length(dFdx(dir)) + length(dFdy(dir))), 1e-7) / lq;   // (Live View's own pixel, not the eye's)
+    float tpp  = gSensorPixA / lq;   // (Live View's own pixel, not the eye's)
 #else
     float tpp  = (pc.fovYRad / cloud.skyScreenH) / lq;          // radians of position angle per pixel here
 #endif
@@ -4404,6 +4405,9 @@ void main() {
     dir = normalize(enuDir + dFdx(enuDir) * cloud.taaJitter.x + dFdy(enuDir) * cloud.taaJitter.y);
     gDirTaa0 = normalize(enuDir);
 #endif
+#endif
+#ifdef SKY_SENSOR
+    gSensorPixA = max(0.5 * (length(dFdx(dir)) + length(dFdy(dir))), 1e-7);
 #endif
     vec3 sunDir = normalize(sunDirENU.xyz);
 
@@ -6338,7 +6342,7 @@ void main() {
         // shading follows the first channel that reaches it (green first), clamped onto the disc.
         float mPixA = max(cloud.mwLook2.w, 1e-7);
 #ifdef SKY_SENSOR
-        mPixA = max(0.5 * (length(dFdx(dir)) + length(dFdy(dir))), 1e-7);   // (the sensor's own pixel)
+        mPixA = gSensorPixA;   // (the sensor's own pixel)
 #endif
         vec3  mOff[3];
         for (int c = 0; c < 3; ++c) {
@@ -9154,7 +9158,7 @@ void main() {
         if (tSurface <= 0.0 && cloudT > 0.0 && (gSensorFlags & 1) == 0 && moonCovTaa < 1.0 && sunDirENU.w > limbZ - 0.03
             && cosA > 0.9930) {
             float rS   = max(kSunAngR, 1e-4);
-            float pxAS = max(0.5 * (length(dFdx(dir)) + length(dFdy(dir))), 1e-7);
+            float pxAS = gSensorPixA;
             // A disc smaller than a pixel is drawn one pixel wide at its flux (pi rE^2 = a pixel at rE = 0.564 px).
             float rE   = max(rS, 0.564 * pxAS);
             vec3  upS  = normalize(obsPos), dTs = dir, onSS = vec3(1.0), angS3;
