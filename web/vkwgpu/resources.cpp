@@ -1630,12 +1630,13 @@ VkResult vkGetQueryPoolResults(VkDevice, VkQueryPool p, uint32_t first, uint32_t
 // Testing (web/tools/live.js, `web reload <shader>`): the page fetched a new text for a shader; every pipeline made
 // from the old one is made again at its next use.
 // The compute shaders that Planetarium's first frame waits for longest: the app makes their pipelines late in its start, so
-// they are compiled from the moment there is a device, and handed over when it asks (takeEarly).
+// they are compiled from the moment there is a device, and handed over when it asks (takeEarly). The cloud noise's, which a
+// full mode bakes with the moment it is picked, takes its turn in the queue.
 static std::map<std::string, VkPipeline> g_early;
 void vkw::startEarly()
 {
     if (vkw_prewarm() <= 0) return;
-    for (const char *n : {"cloud_march.comp", "sat_occlusion_light.comp", "sat_orbit.comp", "sat_occlusion_heavy.comp"})
+    for (const char *n : {"cloud_march.comp", "sat_occlusion_light.comp", "sat_orbit.comp", "sat_occlusion_heavy.comp", "cloud_v2_noise.comp"})
     {
         std::ifstream f(std::string("shaders/") + n + ".spv", std::ios::binary);
         const std::string text((std::istreambuf_iterator<char>(f)), {});
@@ -1643,10 +1644,13 @@ void vkw::startEarly()
         auto *p = new VkPipeline_T;
         p->compute = true;
         p->cs = parseModule(text.data(), text.size());
+        g_early[pipelineName(p)] = p;
+        if (p->cs->name == "cloud_v2_noise.comp") { queuePipeline(p); continue; }
         pipelinesAsync = true;
         prepare(p);
         pipelinesAsync = false;
-        g_early[pipelineName(p)] = p;
+        std::lock_guard<std::mutex> l(g_queuedLock);
+        g_started.push_back({p->self, 0});
     }
 }
 static VkPipeline takeEarly(VkPipeline p)
@@ -1657,7 +1661,6 @@ static VkPipeline takeEarly(VkPipeline p)
     VkPipeline e = it->second;
     e->csSpec = p->csSpec;
     g_early.erase(it);
-    g_started.push_back({e->self, 0});
     return e;
 }
 static bool drawable(VkPipeline p) { return std::any_of(p->rp.begin(), p->rp.end(), [](auto &v) { return v.p != nullptr; }); }

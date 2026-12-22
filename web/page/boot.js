@@ -29,13 +29,28 @@
   }
   sessionStorage.removeItem('isolate');
   if (!('Suspending' in WebAssembly)) return fail('This browser lacks WebAssembly promise integration.\nTry a current Chrome or Edge.');
-  const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
-  if (!adapter) return fail('No graphics adapter is available to WebGPU here.');
-  const want = ['float32-filterable', 'float32-blendable', 'texture-formats-tier1', 'texture-formats-tier2', 'texture-compression-bc',
-    'indirect-first-instance', 'depth32float-stencil8', 'timestamp-query', 'chromium-experimental-timestamp-query-inside-passes'];
-  const requiredLimits = {};
-  for (const k in adapter.limits) if (typeof adapter.limits[k] === 'number' && !/^min|Compat/.test(k)) requiredLimits[k] = adapter.limits[k];
-  const device = await adapter.requestDevice({ requiredFeatures: want.filter(f => adapter.features.has(f)), requiredLimits });
+  // Now and then Chrome never answers one of these (seen once on a busy machine): ask again rather than load forever.
+  const ask = async (f, n = 4) => {
+    for (; ; n--) {
+      const r = await Promise.race([f(), new Promise(t => setTimeout(t, 15000, 'late'))]);
+      if (r !== 'late') return r;
+      if (n <= 1) throw new Error('the browser does not answer');
+      console.warn('no answer from WebGPU after 15 s: asking again');
+    }
+  };
+  let adapter, device;
+  try {
+    adapter = await ask(() => navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }));
+    if (!adapter) return fail('No graphics adapter is available to WebGPU here.');
+    const want = ['float32-filterable', 'float32-blendable', 'texture-formats-tier1', 'texture-formats-tier2', 'texture-compression-bc',
+      'indirect-first-instance', 'depth32float-stencil8', 'timestamp-query', 'chromium-experimental-timestamp-query-inside-passes'];
+    const requiredLimits = {};
+    for (const k in adapter.limits) if (typeof adapter.limits[k] === 'number' && !/^min|Compat/.test(k)) requiredLimits[k] = adapter.limits[k];
+    const get = { requiredFeatures: want.filter(f => adapter.features.has(f)), requiredLimits };
+    // (an adapter gives one device: a second try starts from a new adapter)
+    let tries = 0;
+    device = await ask(async () => (tries++ ? await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }) : adapter).requestDevice(get));
+  } catch (e) { return fail('WebGPU did not start: ' + e.message + '\nReload the page, or restart the browser.'); }
   let nErr = 0, waitSince = 0, waitNote = false;
   const seen = new Set();     // each distinct mistake once: a broken pipeline repeats itself every frame
   device.addEventListener('uncapturederror', e => {
