@@ -37,4 +37,4 @@ def n8(out,rate=.5,n=420,p=(-3000.,-300.,1500.),look=(1600.,440.,400.),fov=55.):
     t0=at(4); f=[x-y for x,y in zip(look,p)]
     K=[key(i,list(p),f,fov,j2k(t0)+rate*i/FPS) for i in range(n+1)]
     write(out,"n8",K,[(t0+timedelta(seconds=rate*(PRE+k)/FPS),a,b) for k,a,b in CHAIN],t0)
-if __name__=="__main__": n7(sys.argv[1]); n7(sys.argv[1],"n7b",6,551312,(2675.,861.,496.),765100,(.93,.12,-.35),dist=210.,n=320,hit=PRE+20); n8(sys.argv[1])
+if __name__=="__main__": n7(sys.argv[1]); n7(sys.argv[1],"n7b",6,551312,(2675.,861.,496.),610410,(.93,.12,-.35),dist=210.,n=320,hit=PRE+20); n8(sys.argv[1])
