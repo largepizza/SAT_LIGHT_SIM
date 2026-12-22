@@ -161,7 +161,7 @@ PHOTO_CAPTIONS = [
     (1, 0.5, 6.5, "One exposure.\nLake Wakatipu, 2040", "bold"),
     (1, 8.5, 14, "The Orion Nebula,\n40 minutes, 135 mm", "bold"),
     (1, 17, 23, "A survey telescope,\n30 seconds a frame"),
-    (1, 25, 31, "The Moon through an\n8-inch telescope"),
+    (1, 25, 31, "The Moon through an\n8-inch telescope", "bold"),
     (1, 33, 39, "Mirrors over the Gobi,\nthree minutes", "bold"),
     (1, 41, 47, "A tracking camera,\n14 km from the pad", "black"),
     (1, 49, 57, "And on the way home", "black"),
