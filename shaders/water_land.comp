@@ -10,7 +10,7 @@
 //   a   = the land's SKYLINE as this water point sees it in that azimuth: its elevation angle (radians), -1 = no land over
 //         the horizon. 0 = not a water texel (never written as a value).
 //   rgb = the land's light toward the water point (the sky pass's units, before the tonemap), at the point the mirrored
-//         ray hits, or on the skyline where the ray passes over it, with the air in front of it.
+//         ray hits, or on the skyline where the ray passes over it, with the air in front of it; r < 0 = not shaded (main).
 // sat_sky.frag compares each PIXEL's own mirrored ray (its wave facet, spread by the waves it cannot resolve) with the
 // skyline angle. The angle varies smoothly over the water while the ray's elevation is exact per pixel, so a mirrored
 // silhouette is sharp at full resolution on glass, and the waves' vertical smear is a closed form rather than a blur.
@@ -217,11 +217,12 @@ vec3 shadeLand(vec3 q, vec3 P, vec3 rd, float len, float foot, float h0, float h
     L = (L + alb * nt) * ao;
     L += alb * vec3(0.92, 0.95, 1.0) * cloud.moonTint.rgb
        * (max(dot(n, md), 0.0) * smoothstep(-0.03, 0.02, gm) * pc.moonDirENU.w * cloud.moonGain * (cv2.stvKey.w > 0.5 ? cs : 1.0));
-    if (twiF < 1.0) {
+    if (twiF < 1.0) {   // (the eye's: a tenth of the ground's 0.12. On land that light stands in points with dark between
+                        // them; spread evenly it lay on the water as a tan slab, brighter than the town)
         vec3  c  = max(textureLod(earthNightTex, uv, 0.0).rgb - vec3(0.006, 0.006, 0.0132), vec3(0.0));
         float cl = dot(c, kLum);
         if (cl > 0.0)
-            L += cloud.cityLampTint.rgb * (cl * (sens ? cloud.sensorSkyTint[1].w : 0.12) * (1.0 - twiF)
+            L += cloud.cityLampTint.rgb * (cl * (sens ? cloud.sensorSkyTint[1].w : 0.012) * (1.0 - twiF)
                                            * cityTerrainLimit(earthElevTex, uv, h0, clamp(cl, 0.0, 1.0)));
     }
 
@@ -253,16 +254,17 @@ vec3 shadeLand(vec3 q, vec3 P, vec3 rd, float len, float foot, float h0, float h
     return L * T + air;
 }
 
-void main()
+// What the march leaves for the shading: the point seen (q, from the water point P), the footprint there, its ground heights
+// and erosion. foot < 0: nothing to shade.
+struct Seen { vec3 q; float foot; vec3 P; float h0; vec4 ero; float hM3; };
+shared Seen  gSeen[64];
+shared float gSkyE[64];
+
+// The skyline over texel pix (the alpha to store), and what the mirrored ray sees there.
+float marchTexel(ivec2 pix, ivec2 hs, out Seen seen)
 {
-    ivec2 hs  = textureSize(sceneDepthTex, 0), full = imageSize(outRefl);
-    ivec2 pix = ivec2(gl_GlobalInvocationID.xy);
-    if (pix.x >= hs.x || pix.y >= hs.y) return;
-    ivec2 dst = wlTexel(pix, hs, full);
-    vec4  res = vec4(0.0);
+    seen.foot = -1.0;
     float t   = texelFetch(sceneDepthTex, pix, 0).r;
-    gEyeH = terrainFrame.x + 2.0;
-    enuBasis(pc.obsECEFDir.xyz, eX, eY, eZ);
     vec2  ndc = (vec2(pix) + 0.5) / vec2(hs) * 2.0 - 1.0;
     float th  = tan(pc.fovYRad * 0.5);
     vec3  d   = normalize(transpose(mat3(pc.skyView)) * vec3(ndc.x * th * pc.aspect, -ndc.y * th, -1.0));
@@ -272,7 +274,7 @@ void main()
     if (t < kFarM) dSh = (textureLod(earthSpecTex, tdUV(P, eX, eY, eZ), 0.0).r - 0.5) * 2.0 * kShoreSdfMaxM;
     vec3  up  = normalize(vec3(P.xy, R_EARTH + P.z));
     float sinD = -dot(d, up);
-    if (dSh < -(1.2 * kTdShoreNoiseM) || sinD < -0.01) { imageStore(outRefl, dst, res); return; }
+    if (dSh < -(1.2 * kTdShoreNoiseM) || sinD < -0.01) return 0.0;
     float h0, hM3, dW;
     landH(P, 0.0, h0, hM3, dW);
     if (dW <= 0.0) {   // a texel of land just over the water's edge stands for the water in front (the sky pass reads four round a pixel)
@@ -285,12 +287,9 @@ void main()
         up  = normalize(vec3(P.xy, R_EARTH + P.z));
         sinD = -dot(d, up);
         if (t < kFarM) landH(P, 0.0, h0, hM3, dW);
-        if (dW <= 0.0) { imageStore(outRefl, dst, res); return; }
+        if (dW <= 0.0) return 0.0;
     }
-
-    gBetaR = BETA_R_BASE * cloud.atmosRayleighGain;
-    gBetaM = BETA_M_BASE * cloud.atmosMieGain;
-    res.a = -1.0;                                             // water without land over it, until some is found
+    // From here on water: -1 = no land over it.
     float level = h0;                                         // the drawn water's
     P -= up * clamp(tdAltitude(P) - level, -60.0, 60.0);
     float sinE  = max(sinD, 0.002), tanF = sinE / sqrt(max(1.0 - sinE * sinE, 1e-6));
@@ -298,7 +297,7 @@ void main()
     float hTop  = cv2.ciHu.w - level;                         // the highest land about, over the water (the CPU's)
     float s0    = max(dW, 14.0);
     // Nothing here can stand within ~30 degrees of the mirrored ray: no facet of these waves shows it.
-    if (hTop <= 1.0 || hTop / s0 < tan(max(atan(tanF) - 0.5, 0.0))) { imageStore(outRefl, dst, res); return; }
+    if (hTop <= 1.0 || hTop / s0 < tan(max(atan(tanF) - 0.5, 0.0))) return -1.0;
 
     float s = s0, sP = 0.8 * s0;
     float best = 0.0, sB = -1.0, sLo = 0.0, sHi = 0.0;        // the skyline so far: tan of its elevation
@@ -308,11 +307,15 @@ void main()
         vec3  q  = P + hD * s;
         float al = tdAltitude(q);
         bool  far = kGrow * s > kStepM;
-        if (far) {
-            vec2 uv = tdUV(q, eX, eY, eZ);
-            h0 = textureLod(earthElevTex, uv, 0.0).r * kElevRange - kElevOffset;
-            dW = max((textureLod(earthSpecTex, uv, 0.0).r - 0.5) * 2.0 * kShoreSdfMaxM - kTdShoreNoiseM, 0.0);
-        } else {
+        if (far) {   // the DEM alone, but near a shore: there the drawn land is not the DEM's (it holds the mountains' height
+                     // out over the lake, a false skyline that hid the one behind it)
+            vec2  uv = tdUV(q, eX, eY, eZ);
+            float dS = (textureLod(earthSpecTex, uv, 0.0).r - 0.5) * 2.0 * kShoreSdfMaxM;
+            dW  = max(dS - kTdShoreNoiseM, 0.0);
+            far = dW > 0.0 || dS < -2.0 * kShoreRampM;
+            if (far) h0 = textureLod(earthElevTex, uv, 0.0).r * kElevRange - kElevOffset;
+        }
+        if (!far) {
             float hq = landH(q, tdGeomLodM(t + s, pixA), h0, hM3, dW);
             h0 = hq;
         }
@@ -326,7 +329,7 @@ void main()
         s += max(dW, min(kGrow * s, kStepM));
         if (s > kReachM || (hTop - (al - level)) / s < best) break;
     }
-    if (sB < 0.0) { imageStore(outRefl, dst, res); return; }
+    if (sB < 0.0) return -1.0;
     if (wantHi) sHi = sB + min(kGrow * sB, kStepM);
     if (farB) {   // the drawn height where the DEM alone was read
         vec3 q = P + hD * sB;
@@ -372,10 +375,42 @@ void main()
         q += normalize(vec3(q.xy, R_EARTH + q.z)) * (Hk - tdAltitude(q));   // onto the ground
         gTdHitEroQ = q;
     }
-    if (tanSky <= 1e-4) { imageStore(outRefl, dst, res); return; }
-    vec3  toL = q - P;
+    if (tanSky <= 1e-4) return -1.0;
+    seen = Seen(q, 0.5 * pixA * (t + sV), P, h0, gTdHitEro, hM3);
+    return atan(tanSky);
+}
+
+// Every texel is marched, one of each pair along a row is shaded (a checkerboard; the other one where the first has no land),
+// and the reader skips the rest (r < 0): the light varies slowly where the skyline must not. The shading is a third of the
+// pass, and a wave shades only as many texels as it has lanes: so the group's 32 go to its first 32 invocations.
+void main()
+{
+    ivec2 hs   = textureSize(sceneDepthTex, 0), full = imageSize(outRefl);
+    uint  id   = gl_LocalInvocationIndex;
+    ivec2 pix  = ivec2(gl_GlobalInvocationID.xy);
+    gEyeH = terrainFrame.x + 2.0;
+    enuBasis(pc.obsECEFDir.xyz, eX, eY, eZ);
+    gBetaR = BETA_R_BASE * cloud.atmosRayleighGain;
+    gBetaM = BETA_M_BASE * cloud.atmosMieGain;
+    gSeen[id].foot = -1.0;
+    gSkyE[id]      = 0.0;
+    if (pix.x < hs.x && pix.y < hs.y) {
+        Seen s;
+        gSkyE[id] = marchTexel(pix, hs, s);
+        gSeen[id] = s;
+        imageStore(outRefl, wlTexel(pix, hs, full), vec4(-1.0, 0.0, 0.0, gSkyE[id]));
+    }
+    barrier();
+    if (id >= 32u) return;
+    uint  row = id >> 2, j = row * 8u + 2u * (id & 3u) + (row & 1u);
+    if (gSeen[j].foot < 0.0) j ^= 1u;
+    if (gSeen[j].foot < 0.0) return;
+    Seen  s   = gSeen[j];
+    gTdHitEro  = s.ero;
+    gTdHitEroQ = s.q;
+    vec3  toL = s.q - s.P;
     float len = length(toL);
-    vec3  c   = shadeLand(q, P, toL / max(len, 1.0), len, 0.5 * pixA * (t + sV), h0, hM3);
-    res = vec4(min(max(c, vec3(0.0)), vec3(60000.0)), atan(tanSky));
-    imageStore(outRefl, dst, res);
+    vec3  c   = shadeLand(s.q, s.P, toL / max(len, 1.0), len, s.foot, s.h0, s.hM3);
+    pix = ivec2(gl_WorkGroupID.xy) * 8 + ivec2(j & 7u, j >> 3);
+    imageStore(outRefl, wlTexel(pix, hs, full), vec4(min(max(c, vec3(0.0)), vec3(60000.0)), gSkyE[j]));
 }

@@ -19,25 +19,28 @@ float SatelliteSim::waterLandStrengthNow(double eyeH) const
     return std::min(waterLandRefl, 1.0f) * (1.0f - glm::smoothstep(25000.0f, 60000.0f, (float)eyeH));
 }
 
-// A height (m) no land within ~250 km stands over: it ends the march's skyline search early. From the CPU's 18-km map,
-// whose texels miss a narrow peak: doubled, with a floor.
+// A height (m) no land the pass can meet stands over: it ends the march's skyline search early. The DEM's own maximum
+// (earthElevMaxCpu, 43-km blocks) within the eye's horizon + the march's reach, + 15 % and 300 m for the detail and erosion octaves.
 float SatelliteSim::waterLandTopM()
 {
-    if (earthElevCpu.empty())
+    if (earthElevMaxCpu.empty())
         return 9000.0f;
-    if (std::abs(obsLatDeg - waterLandTopLat_) + std::abs(obsLonDeg - waterLandTopLon_) < 0.1f)
+    const double eyeH = std::max(obsTerrainH, obsHeightOffset) + 2.0;
+    const double reach = std::min(std::sqrt(2.0 * 6371.0 * (eyeH * 1e-3 + 0.1)), 180.0) + 60.0; // km
+    if (std::abs(obsLatDeg - waterLandTopLat_) + std::abs(obsLonDeg - waterLandTopLon_) < 0.1f && std::abs(reach - waterLandTopReach_) < 2.0)
         return waterLandTop_;
     waterLandTopLat_ = obsLatDeg;
     waterLandTopLon_ = obsLonDeg;
-    const int W = earthElevCpuW, H = earthElevCpuH;
+    waterLandTopReach_ = (float)reach;
+    const int W = earthElevMaxW, H = earthElevMaxH;
     const double kmPerRow = 20015.0 / H, cosLat = std::max(std::cos(glm::radians((double)obsLatDeg)), 0.05);
-    const int ry = (int)std::ceil(250.0 / kmPerRow), rx = std::min((int)std::ceil(250.0 / (40030.0 / W * cosLat)), W / 2);
+    const int ry = (int)std::ceil((reach + 15.0) / kmPerRow), rx = std::min((int)std::ceil((reach + 15.0) / (40030.0 / W * cosLat)), W / 2);
     const int cx = (int)((obsLonDeg + 180.0f) / 360.0f * W), cy = (int)((90.0f - obsLatDeg) / 180.0f * H);
     int top = 0;
     for (int y = std::max(cy - ry, 0); y <= std::min(cy + ry, H - 1); ++y)
         for (int x = cx - rx; x <= cx + rx; ++x)
-            top = std::max(top, (int)earthElevCpu[(size_t)y * W + ((x % W) + W) % W]);
-    waterLandTop_ = std::clamp(2.0f * std::max((top - 15) / 255.0f, 0.0f) * 9000.0f + 900.0f, 1500.0f, 9000.0f);
+            top = std::max(top, (int)earthElevMaxCpu[(size_t)y * W + ((x % W) + W) % W]);
+    waterLandTop_ = std::max((top - 15) / 255.0f, 0.0f) * 9000.0f * 1.15f + 300.0f;
     return waterLandTop_;
 }
 

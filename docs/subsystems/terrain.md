@@ -1336,16 +1336,25 @@ depth's half-resolution grid, water texels only, before the clouds' march (`lut_
   pixel's own wave facet with the skyline angle. The angle varies slowly over the water while the ray's elevation is exact per
   pixel, so a silhouette on glass is sharp at full resolution, and the waves' vertical smear is a closed form, not a blur:
   facets seen at view elevation th mirror elevation e with weight (e + th) x a Gaussian about the drawn facet's, sd
-  sqrt(2 x the slope variance below the drawn waves), integrated below the skyline. The colour is 3 reads across that spread.
+  sqrt(2 x the slope variance below the drawn waves), integrated below the skyline. The colour is 2 reads across that spread.
 - **The march is over the drawn height** (DEM + water map + the clipmap's detail octaves) to 60 km: steps of 0.16 of the way
-  so far, at most 1.2 km (from ~7 km on, where the DEM alone is read), leaps over water by the shore distance, then 6
+  so far, at most 1.2 km (from ~7 km on, where the DEM alone is read, but not within 3 km of a shore), leaps over water by the shore distance, then 6
   samples refining the skyline and 5 bisecting the hit; the erosion octaves only at those two points. Longer steps (0.28)
-  passed over whole ridges, by other samples in every column: the mirrored far skyline fell into blocks. Nothing comes from the screen but the water's distance: land off screen or behind a nearer
-  ridge is mirrored. It ends early once no land about (`ciHu.w`, `waterLandTopM`: twice the CPU map's highest + 900 m within 250 km,
-  since that map is 18 km a texel) could rise over the skyline so far, and does not start where such land is over 30 deg off the mirrored ray.
+  passed over whole ridges, by other samples in every column: the mirrored far skyline fell into blocks. The raw DEM at a shore
+  does the same: its texels hold the mountains' height out over the lake, a false skyline that won over the ridge behind it and
+  was then thrown out at the drawn height, which left stretches of the far shore without a reflection. Nothing comes from the screen but the water's distance: land off screen or behind a nearer
+  ridge is mirrored. It ends early once no land about (`ciHu.w`, `waterLandTopM`: the DEM's own maximum per 43-km block,
+  `earthElevMaxCpu`, within the eye's horizon + 60 km, + 15 % and 300 m for the octaves) could rise over the skyline so far, and does not start where such land is over 30 deg off the mirrored ray.
+- **Half the texels are shaded** (one of each pair along a row, a checkerboard; the partner where that one has no land), all
+  of them marched: the light varies slowly where the skyline must not. The other half store r = -1, which readers skip. The 32
+  of a group are handed to its first 32 invocations: left where they are, every wave would still run the shading.
 - **The land's light has the sky pass's own terms** (`shadeLand`: material, Sun x relief and cloud shadow, sky, Moon, night sky, city light, the
   air in between). A change to the terrain's shading there has to be made here too. Not in it: reflector beams' light, snow
   and wildfire overlays, clouds between the water and the land.
+- **A town's lit ground is a tenth of the ground's night-map light in the eye's mirror** (0.012 against 0.12; an exposure keeps all of
+  it): on land that light stands in points with dark between them, and spread evenly it lay on the water as a tan slab.
+- **Cost** (Lake Wakatipu, 1920x1009, 4 interleaved pairs of 60 frames, by day): +1.5 ms at 60 m (16.02 -> 17.56), +1.7 at 2 m, +1.6 at 1 km
+  (spread 0.1-0.3); at night +1.1 with a spread of 1.4.
 - **Water is the drawn water** (`landH`'s mark), not the map's: the coves' noise moves the shore by up to 700 m, and a test
   on the raw shore distance left a band without reflection along every such shore. A texel of land just over the water's edge
   carries the water in front of it, since the sky pass reads four texels round a shoreline pixel.

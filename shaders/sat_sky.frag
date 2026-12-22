@@ -3097,7 +3097,7 @@ vec4 wlRead(vec2 uv, out float E)
         vec4  s = imageLoad(cloudFarImg, ivec2(p.x + (p.y / nR) * hs.x, y0 + p.y % nR));
         float w = (o.x == 1 ? f.x : 1.0 - f.x) * (o.y == 1 ? f.y : 1.0 - f.y) + 1e-4;
         if (s.a != 0.0) e += vec2(max(s.a, 0.0), 1.0) * w;
-        if (s.a > 0.0)  c += vec4(s.rgb, 1.0) * w;
+        if (s.a > 0.0 && s.r >= 0.0) c += vec4(s.rgb, 1.0) * w;   // (half the texels are shaded)
     }
     E = e.y > 0.0 ? e.x / e.y : -1.0;
     return c;
@@ -3127,12 +3127,17 @@ vec4 waterLandAt(vec3 dir, vec3 n, vec3 up, float s2, float dist)
     // Its light: where the facets' directions are mirrored by flat water, about the drawn one's.
     vec3  h  = normalize(r - up * dot(r, up));
     vec4  s  = vec4(0.0);
-    int   nT = sg > 0.01 ? 3 : 1;
+    int   nT = sg > 0.01 ? 2 : 1;
     for (int j = 0; j < nT; ++j) {
-        float ej = clamp(e0 + (nT == 1 ? 0.0 : float(j - 1) * 1.2 * sg), 0.04 * E, 0.98 * E), eo;
+        float ej = clamp(e0 + (nT == 1 ? 0.0 : (float(j) - 0.5) * 2.0 * sg), 0.04 * E, 0.98 * E), eo;
         s += wlRead(wlUV(h * cos(ej) - up * sin(ej)), eo);
     }
     if (s.a <= 0.0) s = c0;
+    if (s.a <= 0.0) {   // the edge of the land, between two shaded texels
+        float eo;
+        s = wlRead(wlUV(dir) + vec2(1.6 / float(textureSize(sceneDepthTex, 0).x), 0.0), eo)
+          + wlRead(wlUV(dir) - vec2(1.6 / float(textureSize(sceneDepthTex, 0).x), 0.0), eo);
+    }
     return s.a > 0.0 ? vec4(s.rgb * (C / s.a), C) : vec4(0.0);
 }
 #endif

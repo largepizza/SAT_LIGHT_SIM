@@ -8197,6 +8197,8 @@ private:
     int earthElevW = 0, earthElevH = 0; // the DEM's size (terrainObsTexel)
     // CPU-side downsampled elevation for observer height lookup (2160×1080, ~18km/px)
     std::vector<uint8_t> earthElevCpu;
+    std::vector<uint8_t> earthElevMaxCpu; // the DEM's highest value per block of 16 texels (waterLandTopM)
+    int earthElevMaxW = 0, earthElevMaxH = 0;
     int earthElevCpuW = 0, earthElevCpuH = 0;
     // CPU-side downsampled night-lights luminance for observer light-pollution lookup
     // (2160×1080, ~18km/px) — single byte per texel, precomputed Rec.709 luminance. Box-filtered
@@ -11137,7 +11139,7 @@ private:
     float waterLandRefl = 1.0f;                         // clouds.ocean_land_reflection ("Land reflections"): 0 off .. 1
     float waterLandNow_ = 0.0f;                         // this frame's strength (CloudV2Params.ciHu.z), 0 = not run
     bool waterLandFailed_ = false;
-    float waterLandTop_ = 9000.0f, waterLandTopLat_ = 1e9f, waterLandTopLon_ = 1e9f;
+    float waterLandTop_ = 9000.0f, waterLandTopLat_ = 1e9f, waterLandTopLon_ = 1e9f, waterLandTopReach_ = 0.0f;
     VkDescriptorSetLayout waterLandLayout = VK_NULL_HANDLE;
     VkDescriptorPool waterLandPool = VK_NULL_HANDLE;
     VkDescriptorSet waterLandSet = VK_NULL_HANDLE;
