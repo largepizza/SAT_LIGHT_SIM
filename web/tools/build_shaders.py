@@ -382,7 +382,22 @@ def fix_locations(t, stage, source):
     return t
 
 
+def negations(t):
+    """slangc (2026.1) writes -(a + b) of vectors as (vec3<f32>(0) - a + b): the operand gets its parentheses back."""
+    start = re.compile(r"\((?:vec[234]<\w+>|mat[234]x[234]<\w+>)\(0\) - ")
+    out, at = [], 0
+    while m := start.search(t, at):
+        i, depth = m.end(), 0
+        while depth or t[i] != ")":
+            depth += {"(": 1, "[": 1, ")": -1, "]": -1}.get(t[i], 0)
+            i += 1
+        out.append(t[at:m.end()] + "(" + negations(t[m.end():i]) + ")")
+        at = i
+    return "".join(out) + t[at:]
+
+
 def post(t, stage, points, name="", source=""):
+    t = negations(t)
     # wrapper struct { data : array<T, i32(S)>, } -> a runtime-sized array member
     for m in list(re.finditer(r"struct (\w+)\s*\{\s*(?:@align\(\d+\)\s*)?(\w+) : array<([\w<>, ]+?), i32\(" + S + r"\)>,\s*\};?", t)):
         wrap, field, elem = m.groups()

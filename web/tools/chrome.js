@@ -13,6 +13,8 @@ exports.launch = (url, { software = true, headless = true, port = 0, size = '128
   if (software) flags.push('--use-webgpu-adapter=swiftshader', '--enable-unsafe-swiftshader');
   if (port) flags.push(`--remote-debugging-port=${port}`, '--remote-allow-origins=*');
   const child = spawn(exe, [...flags, url], { stdio: 'ignore' });
+  // the software adapter takes every core: the rest of the machine goes first (Chrome's other processes inherit this)
+  if (software) try { os.setPriority(child.pid, os.constants.priority.PRIORITY_BELOW_NORMAL); } catch (e) {}
   let dead = false;
   const kill = () => {
     if (dead) return; dead = true;
