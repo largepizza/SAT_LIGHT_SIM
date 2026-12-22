@@ -217,12 +217,12 @@ vec3 shadeLand(vec3 q, vec3 P, vec3 rd, float len, float foot, float h0, float h
     L = (L + alb * nt) * ao;
     L += alb * vec3(0.92, 0.95, 1.0) * cloud.moonTint.rgb
        * (max(dot(n, md), 0.0) * smoothstep(-0.03, 0.02, gm) * pc.moonDirENU.w * cloud.moonGain * (cv2.stvKey.w > 0.5 ? cs : 1.0));
-    if (twiF < 1.0) {   // (the eye's: a tenth of the ground's 0.12. On land that light stands in points with dark between
-                        // them; spread evenly it lay on the water as a tan slab, brighter than the town)
+    if (sens && twiF < 1.0) {   // (a photo's far lights. The eye sees them on land as points with dark between: spread
+                                // evenly over the ground they lay on the water as a tan slab, brighter than the town)
         vec3  c  = max(textureLod(earthNightTex, uv, 0.0).rgb - vec3(0.006, 0.006, 0.0132), vec3(0.0));
         float cl = dot(c, kLum);
         if (cl > 0.0)
-            L += cloud.cityLampTint.rgb * (cl * (sens ? cloud.sensorSkyTint[1].w : 0.012) * (1.0 - twiF)
+            L += cloud.cityLampTint.rgb * (cl * cloud.sensorSkyTint[1].w * (1.0 - twiF)
                                            * cityTerrainLimit(earthElevTex, uv, h0, clamp(cl, 0.0, 1.0)));
     }
 

@@ -1351,8 +1351,8 @@ depth's half-resolution grid, water texels only, before the clouds' march (`lut_
 - **The land's light has the sky pass's own terms** (`shadeLand`: material, Sun x relief and cloud shadow, sky, Moon, night sky, city light, the
   air in between). A change to the terrain's shading there has to be made here too. Not in it: reflector beams' light, snow
   and wildfire overlays, clouds between the water and the land.
-- **A town's lit ground is a tenth of the ground's night-map light in the eye's mirror** (0.012 against 0.12; an exposure keeps all of
-  it): on land that light stands in points with dark between them, and spread evenly it lay on the water as a tan slab.
+- **The eye's mirror has none of the night map's light on a town's ground** (an exposure keeps it): on land that light stands in
+  points with dark between them, and spread evenly it lay on the water as a tan slab, brighter than the town (Lausanne from 60 m).
 - **Cost** (Lake Wakatipu, 1920x1009, 4 interleaved pairs of 60 frames, by day): +1.5 ms at 60 m (16.02 -> 17.56), +1.7 at 2 m, +1.6 at 1 km
   (spread 0.1-0.3); at night +1.1 with a spread of 1.4.
 - **Water is the drawn water** (`landH`'s mark), not the map's: the coves' noise moves the shore by up to 700 m, and a test
