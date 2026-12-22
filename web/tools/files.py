@@ -1,0 +1,55 @@
+#!/usr/bin/env python3
+"""List the app's runtime files for the web build: python web/tools/files.py <build dir>
+
+Writes files.json (path in the app's folder -> size, what the page mounts) and sources.json (path -> file on this
+machine, for the dev server and web/tools/pack.py). The layout is the desktop build's: CMakeLists.txt copies the same
+files beside the exe.
+"""
+import json
+import os
+import sys
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+SINGLE = ["data/constellations.json", "data/constellations.schema.json", "data/reflector_targets.json", "data/launches.json",
+          "data/launch_coasts.json", "data/geo_satellites.json", "data/lunar_bases.json", "data/cities.tsv", "data/instruments.json",
+          "data/dso_catalog.json", "data/observatories.json", "THIRD_PARTY_NOTICES.txt"]
+TREES = {"assets": "assets", "data/satellite_models": "satellite_models", "data/constellation_sets": "constellation_sets",
+         "data/bookmarks": "default_bookmarks", "data/kessler": "kessler_prebake"}
+
+
+def main():
+    build = os.path.abspath(sys.argv[1])
+    src = {}
+    for f in SINGLE:
+        p = os.path.join(ROOT, f)
+        if os.path.exists(p):
+            src[os.path.basename(f)] = p
+    for tree, dest in TREES.items():
+        base = os.path.join(ROOT, tree)
+        for d, _, fs in os.walk(base):
+            for f in fs:
+                p = os.path.join(d, f)
+                src[dest + "/" + os.path.relpath(p, base).replace("\\", "/")] = p
+    # The UI's font (src/UIRenderer.cpp looks for fonts/ui.ttf in the browser). A page cannot read the visitor's fonts, so
+    # a published build needs a redistributable one in web/fonts/ui.ttf; without it a local server lends this machine's.
+    fonts = [os.path.join(ROOT, "web", "fonts", "ui.ttf"), "C:/Windows/Fonts/segoeui.ttf", "/System/Library/Fonts/SFNS.ttf",
+             "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"]
+    font = next((f for f in fonts if os.path.exists(f)), None)
+    if font:
+        src["fonts/ui.ttf"] = font
+        if font != fonts[0]:
+            print("files: web/fonts/ui.ttf is missing: lending", os.path.basename(font), "(local testing only)")
+    sh = os.path.join(build, "shaders")
+    for f in sorted(os.listdir(sh)) if os.path.isdir(sh) else []:
+        if f.endswith(".spv"):
+            src["shaders/" + f] = os.path.join(sh, f)
+    sizes = {k: os.path.getsize(v) for k, v in sorted(src.items())}
+    with open(os.path.join(build, "files.json"), "w", newline="\n") as f:
+        json.dump(sizes, f, separators=(",", ":"))
+    with open(os.path.join(build, "sources.json"), "w", newline="\n") as f:
+        json.dump(src, f)
+    print(f"files: {len(sizes)}, {sum(sizes.values()) / 1e6:.0f} MB")
+
+
+if __name__ == "__main__":
+    main()

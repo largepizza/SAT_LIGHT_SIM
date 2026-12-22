@@ -198,7 +198,9 @@ void UIRenderer::loadFont(VulkanContext& ctx) {
     // System font search paths, in order of preference, per platform. First readable file wins;
     // missing paths just fail the fopen() below, so listing every platform here is harmless.
     const char* candidates[] = {
-#if defined(_WIN32)
+#if defined(__EMSCRIPTEN__)
+        "fonts/ui.ttf", // a runtime file (web/tools/files.py): a page cannot read the visitor's fonts
+#elif defined(_WIN32)
         "C:/Windows/Fonts/segoeui.ttf",
         "C:/Windows/Fonts/arial.ttf",
         "C:/Windows/Fonts/consola.ttf",

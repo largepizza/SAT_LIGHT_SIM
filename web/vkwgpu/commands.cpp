@@ -1,0 +1,1081 @@
+// Vulkan on WebGPU: command buffers, submission, readback, the swapchain (web/README.md).
+// vkCmd* calls are recorded into a list and replayed into a WebGPU encoder at vkQueueSubmit, because a few things have
+// to happen before the pass that needs them: indirect arguments of point draws, uploads, the size of the push ring.
+#include "internal.h"
+#include <emscripten/em_js.h>
+#include <emscripten/emscripten.h>
+#include <algorithm>
+
+using namespace vkw;
+
+namespace
+{
+enum class Op : uint8_t
+{
+    BeginPass, EndPass, BindPipeline, BindSet, Push, Viewport, Scissor, StencilRef, DepthBias, BindVertex, BindIndex,
+    Draw, DrawIndexed, DrawIndirect, Dispatch, DispatchIndirect, CopyBuffer, CopyBufferToImage, CopyImageToBuffer,
+    CopyImage, Blit, ClearColor, Fill, Update
+};
+struct Cmd
+{
+    Op op;
+    bool compute = false;
+    void *a = nullptr, *b = nullptr;
+    uint64_t u[3] = {};
+    int32_t i[6] = {};
+    float f[6] = {};
+    size_t data = 0;      // offset in the payload
+    uint32_t n = 0;
+};
+} // namespace
+
+struct VkCommandBuffer_T
+{
+    std::vector<Cmd> cmds;
+    std::vector<uint8_t> payload;
+    uint64_t draws = 0, staging = 0, points = 0;
+    template <class T> size_t put(const T *p, size_t n)
+    {
+        const size_t at = (payload.size() + 15) & ~size_t(15);
+        payload.resize(at + sizeof(T) * n);
+        if (n) memcpy(payload.data() + at, p, sizeof(T) * n);
+        return at;
+    }
+    void reset() { cmds.clear(), payload.clear(), draws = staging = points = 0; }
+    Cmd &add(Op o) { cmds.push_back({}); cmds.back().op = o; return cmds.back(); }
+};
+struct VkCommandPool_T { std::vector<VkCommandBuffer> bufs; };
+
+namespace vkw
+{
+uint64_t submitSerial = 0, doneSerial = 0;
+int readbacksPending = 0;
+
+// ------------------------------------------------------------------------------------------------ waiting
+// The app's thread is the browser's main thread: a wait suspends the WebAssembly stack (JSPI) and lets the page run.
+EM_ASYNC_JS(void, vkw_yield, (), {
+    const c = Module.vkwChannel || (Module.vkwChannel = new MessageChannel());
+    await new Promise(r => { c.port1.onmessage = r; c.port2.postMessage(0); });
+});
+EM_ASYNC_JS(void, vkw_next_frame, (), {
+    await new Promise(r => { let done = false; const f = () => { if (!done) { done = true; r(); } };
+        requestAnimationFrame(f); if (document.hidden) setTimeout(f, 100); });
+});
+void waitSerial(uint64_t s)
+{
+    while (doneSerial < s) vkw_yield();
+}
+
+// ------------------------------------------------------------------------------------------------ rings
+static WGPUBuffer g_push, g_stage, g_indirect;
+static uint64_t g_pushCap, g_stageCap, g_indirectCap;
+static WGPUBindGroup g_pushGroup;
+static uint64_t g_pushAt, g_stageAt, g_indirectAt;
+
+static void ensure(WGPUBuffer &b, uint64_t &cap, uint64_t need, WGPUBufferUsage usage, uint64_t least)
+{
+    if (b && cap >= need && !(cap > (64ull << 20) && need < cap / 8)) return;
+    retire(b);
+    cap = std::max(least, need + need / 4);
+    cap = (cap + 255) & ~255ull;
+    WGPUBufferDescriptor d{};
+    d.size = cap;
+    d.usage = usage;
+    b = wgpuDeviceCreateBuffer(dev(), &d);
+}
+
+// ------------------------------------------------------------------------------------------------ readback
+struct Readback
+{
+    WGPUBuffer map;
+    uint64_t size, cls;
+    uint64_t dst;                 // VkBuffer id
+    uint64_t dstOff;
+    uint32_t rowBytes = 0, pitch = 0, rows = 0;   // images: rows padded to 256 on the GPU side
+    bool merge = false;           // only what the GPU changed (a buffer both sides write)
+};
+static std::multimap<uint64_t, WGPUBuffer> g_mapPool;
+static std::vector<Readback *> g_newReadbacks;
+static WGPUBuffer mapBuffer(uint64_t size, uint64_t &cls)
+{
+    cls = 256;
+    while (cls < size) cls *= 2;
+    auto it = g_mapPool.find(cls);
+    if (it != g_mapPool.end()) { WGPUBuffer b = it->second; g_mapPool.erase(it); return b; }
+    WGPUBufferDescriptor d{};
+    d.size = cls;
+    d.usage = WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst;
+    return wgpuDeviceCreateBuffer(dev(), &d);
+}
+static void onMapped(WGPUMapAsyncStatus st, WGPUStringView, void *ud, void *)
+{
+    auto *r = (Readback *)ud;
+    --readbacksPending;
+    if (st == WGPUMapAsyncStatus_Success)
+    {
+        VkBuffer b = liveBuffer(r->dst);
+        if (b && b->shadow)
+        {
+            const uint8_t *src = (const uint8_t *)wgpuBufferGetConstMappedRange(r->map, 0, (r->size + 3) & ~3ull);
+            uint8_t *dst = b->shadow + r->dstOff;
+            if (!src) logf(2, "a readback of %llu bytes could not be mapped", (unsigned long long)r->size);
+            else if (r->rows)
+                for (uint32_t y = 0; y < r->rows; ++y)
+                {
+                    const uint64_t at = r->dstOff + (uint64_t)y * r->rowBytes;
+                    if (at + r->rowBytes <= b->size) memcpy(b->shadow + at, src + (uint64_t)y * r->pitch, r->rowBytes);
+                }
+            else if (r->merge && b->sent.size() == b->size)
+            {
+                uint32_t *sent = (uint32_t *)(b->sent.data() + r->dstOff), *cpu = (uint32_t *)dst;
+                const uint32_t *g = (const uint32_t *)src;
+                for (uint64_t k = 0; k < r->size / 4; ++k)
+                    if (g[k] != sent[k]) cpu[k] = sent[k] = g[k];
+            }
+            else
+            {
+                memcpy(dst, src, r->size);
+                if (b->sent.size() == b->size) memcpy(b->sent.data() + r->dstOff, src, r->size);
+            }
+        }
+        wgpuBufferUnmap(r->map);
+        g_mapPool.emplace(r->cls, r->map);
+    }
+    else
+    {
+        if (st != WGPUMapAsyncStatus_Aborted && st != WGPUMapAsyncStatus_CallbackCancelled) logf(2, "readback failed (%d)", (int)st);
+        wgpuBufferRelease(r->map);
+    }
+    delete r;
+}
+static Readback *readback(VkBuffer dst, uint64_t off, uint64_t size)
+{
+    auto *r = new Readback{};
+    r->size = size, r->dst = dst->id, r->dstOff = off;
+    r->map = mapBuffer((size + 3) & ~3ull, r->cls);
+    g_newReadbacks.push_back(r);
+    return r;
+}
+
+// ------------------------------------------------------------------------------------------------ blits
+struct Blitter
+{
+    WGPUShaderModule mod = nullptr;
+    std::map<uint64_t, WGPURenderPipeline> pipes;
+    WGPUBindGroupLayout bgl[2]{};
+    WGPUPipelineLayout pl[2]{};
+    WGPUSampler smp[2]{};
+};
+static Blitter B;
+static const char *kBlit = R"(
+struct U { o : vec4f, s : vec4f };   // source origin and size, 0..1; o.z = the slice, 0..1
+@group(0) @binding(0) var<uniform> u : U;
+@group(0) @binding(1) var t2 : texture_2d<f32>;
+@group(0) @binding(1) var t3 : texture_3d<f32>;
+@group(0) @binding(2) var sm : sampler;
+struct V { @builtin(position) p : vec4f, @location(0) uv : vec2f };
+@vertex fn vs(@builtin(vertex_index) i : u32) -> V {
+  let q = vec2f(f32((i << 1u) & 2u), f32(i & 2u));
+  return V(vec4f(q.x * 2.0 - 1.0, 1.0 - q.y * 2.0, 0.0, 1.0), q);
+}
+@fragment fn f2(v : V) -> @location(0) vec4f { return textureSampleLevel(t2, sm, u.o.xy + v.uv * u.s.xy, 0.0); }
+@fragment fn f3(v : V) -> @location(0) vec4f { return textureSampleLevel(t3, sm, vec3f(u.o.xy + v.uv * u.s.xy, u.o.z), 0.0); }
+)";
+static WGPURenderPipeline blitPipe(WGPUTextureFormat f, bool vol)
+{
+    auto &p = B.pipes[(uint64_t)f * 2 + vol];
+    if (p) return p;
+    if (!B.mod)
+    {
+        WGPUShaderSourceWGSL s{};
+        s.chain.sType = WGPUSType_ShaderSourceWGSL;
+        s.code = sv(kBlit);
+        WGPUShaderModuleDescriptor d{};
+        d.nextInChain = &s.chain;
+        d.label = sv("vkw blit");
+        B.mod = wgpuDeviceCreateShaderModule(dev(), &d);
+        for (int i = 0; i < 2; ++i)
+        {
+            WGPUSamplerDescriptor sd{};
+            sd.addressModeU = sd.addressModeV = sd.addressModeW = WGPUAddressMode_ClampToEdge;
+            sd.magFilter = sd.minFilter = i ? WGPUFilterMode_Linear : WGPUFilterMode_Nearest;
+            sd.mipmapFilter = WGPUMipmapFilterMode_Nearest;
+            sd.lodMaxClamp = 32.f, sd.maxAnisotropy = 1;
+            B.smp[i] = wgpuDeviceCreateSampler(dev(), &sd);
+            WGPUBindGroupLayoutEntry e[3]{};
+            e[0].binding = 0, e[0].visibility = WGPUShaderStage_Fragment, e[0].buffer.type = WGPUBufferBindingType_Uniform, e[0].buffer.hasDynamicOffset = true;
+            e[1].binding = 1, e[1].visibility = WGPUShaderStage_Fragment, e[1].texture.sampleType = WGPUTextureSampleType_Float;
+            e[1].texture.viewDimension = i ? WGPUTextureViewDimension_3D : WGPUTextureViewDimension_2D;
+            e[2].binding = 2, e[2].visibility = WGPUShaderStage_Fragment, e[2].sampler.type = WGPUSamplerBindingType_Filtering;
+            WGPUBindGroupLayoutDescriptor bd{};
+            bd.entryCount = 3, bd.entries = e;
+            B.bgl[i] = wgpuDeviceCreateBindGroupLayout(dev(), &bd);
+            WGPUPipelineLayoutDescriptor pd{};
+            pd.bindGroupLayoutCount = 1, pd.bindGroupLayouts = &B.bgl[i];
+            B.pl[i] = wgpuDeviceCreatePipelineLayout(dev(), &pd);
+        }
+    }
+    WGPUColorTargetState ct{};
+    ct.format = f, ct.writeMask = WGPUColorWriteMask_All;
+    WGPUFragmentState fs{};
+    fs.module = B.mod, fs.entryPoint = sv(vol ? "f3" : "f2"), fs.targetCount = 1, fs.targets = &ct;
+    WGPURenderPipelineDescriptor d{};
+    d.label = sv("vkw blit");
+    d.layout = B.pl[vol];
+    d.vertex.module = B.mod, d.vertex.entryPoint = sv("vs");
+    d.primitive.topology = WGPUPrimitiveTopology_TriangleList;
+    d.multisample.count = 1, d.multisample.mask = 0xFFFFFFFFu;
+    d.fragment = &fs;
+    return p = wgpuDeviceCreateRenderPipeline(dev(), &d);
+}
+
+// ------------------------------------------------------------------------------------------------ the encoder
+struct Encoder
+{
+    VkCommandBuffer cb = nullptr;
+    WGPUCommandEncoder enc = nullptr;
+    WGPUComputePassEncoder cp = nullptr;
+    WGPURenderPassEncoder rp = nullptr;
+    bool any = false;
+    // Vulkan state, as recorded
+    VkPipeline pipe[2]{};
+    VkDescriptorSet sets[2][4]{};
+    uint8_t push[kPushBytes]{};
+    bool pushDirty = true;
+    uint32_t pushOff = 0;
+    VkViewport vp{};
+    VkRect2D sc{};
+    uint32_t stencil = 0;
+    float bias[3]{};
+    struct { VkBuffer b; uint64_t off; } vb[8]{};
+    VkBuffer ib = nullptr;
+    uint64_t ibOff = 0;
+    WGPUIndexFormat ibFmt = WGPUIndexFormat_Uint32;
+    // what the current pass was last given
+    void *curPipe = nullptr;
+    WGPUBindGroup curGroup[3]{};
+    uint32_t curPush[2]{~0u, ~0u};
+    bool vpDirty = true, scDirty = true, stDirty = true, vbDirty = true, ibDirty = true;
+    uint32_t fbW = 0, fbH = 0;
+    std::vector<VkBuffer> hostWritten;
+
+    WGPUCommandEncoder e()
+    {
+        if (!enc) enc = wgpuDeviceCreateCommandEncoder(dev(), nullptr);
+        any = true;
+        return enc;
+    }
+    void endCompute()
+    {
+        if (!cp) return;
+        wgpuComputePassEncoderEnd(cp);
+        wgpuComputePassEncoderRelease(cp);
+        cp = nullptr;
+        resetPass();
+    }
+    void resetPass()
+    {
+        curPipe = nullptr;
+        for (auto &g : curGroup) g = nullptr;
+        curPush[0] = curPush[1] = ~0u;
+        vpDirty = scDirty = stDirty = vbDirty = ibDirty = true;
+    }
+    void flush()      // submit what is encoded so far: a queue write has to land between two commands
+    {
+        endCompute();
+        if (!enc) return;
+        WGPUCommandBuffer c = wgpuCommandEncoderFinish(enc, nullptr);
+        wgpuCommandEncoderRelease(enc);
+        enc = nullptr;
+        if (any) wgpuQueueSubmit(queue(), 1, &c);
+        wgpuCommandBufferRelease(c);
+        any = false;
+    }
+    uint32_t pushSlot(const void *p, size_t n)
+    {
+        const uint32_t at = (uint32_t)g_pushAt;
+        if (g_pushAt + kPushSlot > g_pushCap) { logf(2, "push ring overflow"); return 0; }
+        wgpuQueueWriteBuffer(queue(), g_push, at, p, n);
+        g_pushAt += kPushSlot;
+        return at;
+    }
+    uint64_t stage(const void *p, uint64_t n)
+    {
+        const uint64_t at = g_stageAt, m = (n + 3) & ~3ull;
+        if (at + m > g_stageCap) { logf(2, "staging ring overflow"); return 0; }
+        wgpuQueueWriteBuffer(queue(), g_stage, at, p, m);
+        g_stageAt += (m + 15) & ~15ull;
+        return at;
+    }
+    WGPUBindGroup group(int bp, uint32_t g, GroupLayout *gl)
+    {
+        if (!gl || gl->bindings.empty()) return emptyGroup();
+        VkDescriptorSet s = sets[bp][g];
+        if (!s) { logf(2, "no descriptor set %u bound", g); return nullptr; }
+        auto &G = bindGroup(s, gl);
+        for (VkBuffer b : G.host) syncHost(b);
+        for (VkBuffer b : G.hostWritten)
+            if (std::find(hostWritten.begin(), hostWritten.end(), b) == hostWritten.end()) hostWritten.push_back(b);
+        for (VkImage i : G.written) i->fresh = false;
+        return G.group;
+    }
+    // draw block: the viewport (points are sized in pixels) and the draw's or dispatch's own numbers
+    uint32_t drawSlot(const Module *m, uint32_t x, uint32_t y, uint32_t z)
+    {
+        if (!m || !m->usesDraw) return 0;
+        struct { float v[4]; uint32_t d[4]; } u = {{vp.x, vp.y, vp.width, vp.height}, {x, y, z, 0}};
+        return pushSlot(&u, sizeof u);
+    }
+
+    bool beginDispatch(uint32_t x, uint32_t y, uint32_t z, VkBuffer ind, uint64_t indOff)
+    {
+        VkPipeline p = pipe[1];
+        if (!p || !prepare(p)) return false;
+        WGPUBindGroup gs[3]{};
+        for (uint32_t g = 0; g < std::min(p->layout->groupCount, 3u); ++g)
+            if (!(gs[g] = group(1, g, p->layout->groups[g]))) return false;
+        if (pushDirty && p->layout->push) pushOff = pushSlot(push, 128), pushDirty = false;
+        uint32_t d = drawSlot(p->cs.get(), x, y, z);
+        if (ind && p->cs->usesDraw)
+        {
+            endCompute();
+            wgpuCommandEncoderCopyBufferToBuffer(e(), gpuOf(ind), indOff, g_push, d + 16, 12);
+        }
+        if (!cp) { cp = wgpuCommandEncoderBeginComputePass(e(), nullptr); resetPass(); }
+        if (curPipe != p) wgpuComputePassEncoderSetPipeline(cp, p->cp), curPipe = p;
+        for (uint32_t g = 0; g < std::min(p->layout->groupCount, 3u); ++g)
+            if (curGroup[g] != gs[g]) wgpuComputePassEncoderSetBindGroup(cp, g, gs[g], 0, nullptr), curGroup[g] = gs[g];
+        if (p->layout->push && (curPush[0] != pushOff || curPush[1] != d))
+        {
+            const uint32_t o[2] = {pushOff, d};
+            wgpuComputePassEncoderSetBindGroup(cp, kPushGroup, g_pushGroup, 2, o);
+            curPush[0] = pushOff, curPush[1] = d;
+        }
+        return true;
+    }
+    bool beginDraw(uint32_t firstInstance, bool indexed)
+    {
+        VkPipeline p = pipe[0];
+        if (!p || !rp) return false;
+        WGPURenderPipeline w = p->dynBias ? renderPipeline(p, bias[0], bias[1], bias[2])
+                             : renderPipeline(p, p->raster.depthBiasEnable ? p->raster.depthBiasConstantFactor : 0.f,
+                                              p->raster.depthBiasEnable ? p->raster.depthBiasClamp : 0.f,
+                                              p->raster.depthBiasEnable ? p->raster.depthBiasSlopeFactor : 0.f);
+        if (!w) return false;
+        if (!p->dynViewport) vp = p->viewport, vpDirty = true;
+        if (!p->dynScissor) sc = p->scissor, scDirty = true;
+        if (!p->dynStencilRef && p->hasDs) stencil = p->ds.front.reference, stDirty = true;
+        const float x0 = std::max(0.f, (float)sc.offset.x), y0 = std::max(0.f, (float)sc.offset.y);
+        const float x1 = std::min((float)fbW, (float)sc.offset.x + (float)sc.extent.width), y1 = std::min((float)fbH, (float)sc.offset.y + (float)sc.extent.height);
+        if (x1 <= x0 || y1 <= y0 || vp.width <= 0 || vp.height == 0) return false;
+        if (curPipe != w) wgpuRenderPassEncoderSetPipeline(rp, w), curPipe = w;
+        for (uint32_t g = 0; g < std::min(p->layout->groupCount, 3u); ++g)
+        {
+            WGPUBindGroup bg = group(0, g, p->layout->groups[g]);
+            if (!bg) return false;
+            if (curGroup[g] != bg) wgpuRenderPassEncoderSetBindGroup(rp, g, bg, 0, nullptr), curGroup[g] = bg;
+        }
+        if (p->layout->push)
+        {
+            if (pushDirty) pushOff = pushSlot(push, 128), pushDirty = false;
+            const uint32_t d = drawSlot(p->vs.get(), firstInstance, 0, 0);
+            if (curPush[0] != pushOff || curPush[1] != d)
+            {
+                const uint32_t o[2] = {pushOff, d};
+                wgpuRenderPassEncoderSetBindGroup(rp, kPushGroup, g_pushGroup, 2, o);
+                curPush[0] = pushOff, curPush[1] = d;
+            }
+        }
+        if (vpDirty) wgpuRenderPassEncoderSetViewport(rp, vp.x, vp.y, vp.width, vp.height, vp.minDepth, vp.maxDepth), vpDirty = false;
+        if (scDirty) wgpuRenderPassEncoderSetScissorRect(rp, (uint32_t)x0, (uint32_t)y0, (uint32_t)(x1 - x0), (uint32_t)(y1 - y0)), scDirty = false;
+        if (stDirty && p->depthFormat != WGPUTextureFormat_Undefined) wgpuRenderPassEncoderSetStencilReference(rp, stencil), stDirty = false;
+        if (vbDirty)
+        {
+            for (uint32_t i = 0; i < 8; ++i)
+                if (vb[i].b) syncHost(vb[i].b), wgpuRenderPassEncoderSetVertexBuffer(rp, i, gpuOf(vb[i].b), vb[i].off, vb[i].b->size - vb[i].off);
+            vbDirty = false;
+        }
+        if (indexed && ibDirty && ib) syncHost(ib), wgpuRenderPassEncoderSetIndexBuffer(rp, gpuOf(ib), ibFmt, ibOff, ib->size - ibOff), ibDirty = false;
+        return true;
+    }
+
+    void beginPass(const Cmd &c, size_t at)
+    {
+        endCompute();
+        // Point draws whose count the GPU wrote: {n, 1, first, 0} becomes {6, n, 0, first}, before the pass starts
+        VkPipeline p = pipe[0];
+        for (size_t k = at + 1; k < cb->cmds.size() && cb->cmds[k].op != Op::EndPass; ++k)
+        {
+            Cmd &d = cb->cmds[k];
+            if (d.op == Op::BindPipeline && !d.compute) p = (VkPipeline)d.a;
+            if (d.op != Op::DrawIndirect || !p || p->topology != VK_PRIMITIVE_TOPOLOGY_POINT_LIST || !p->vs || !p->vs->points) continue;
+            const uint32_t init[4] = {6, 0, 0, 0};
+            d.i[2] = (int32_t)g_indirectAt;
+            VkBuffer src = (VkBuffer)d.a;
+            syncHost(src);
+            for (uint32_t q = 0; q < d.n; ++q, g_indirectAt += 16)
+            {
+                wgpuQueueWriteBuffer(queue(), g_indirect, g_indirectAt, init, 16);
+                wgpuCommandEncoderCopyBufferToBuffer(e(), gpuOf(src), d.u[0] + (uint64_t)q * (uint32_t)d.i[0], g_indirect, g_indirectAt + 4, 4);
+                if (caps.indirectFirst)
+                    wgpuCommandEncoderCopyBufferToBuffer(e(), gpuOf(src), d.u[0] + (uint64_t)q * (uint32_t)d.i[0] + 8, g_indirect, g_indirectAt + 12, 4);
+            }
+        }
+        auto *r = (VkRenderPass)c.a;
+        auto *f = (VkFramebuffer)c.b;
+        const VkClearValue *cv = (const VkClearValue *)(cb->payload.data() + c.data);
+        auto clear = [&](uint32_t i) { return i < c.n ? cv[i] : VkClearValue{}; };
+        std::vector<WGPURenderPassColorAttachment> ca(r->color.size());
+        for (size_t i = 0; i < ca.size(); ++i)
+        {
+            ca[i].depthSlice = WGPU_DEPTH_SLICE_UNDEFINED;
+            const uint32_t a = r->color[i].attachment;
+            if (a == VK_ATTACHMENT_UNUSED) continue;
+            const auto &ad = r->att[a];
+            VkImageView v = f->views[a];
+            v->img->fresh = false;
+            ca[i].view = v->get(true);
+            ca[i].loadOp = ad.loadOp == VK_ATTACHMENT_LOAD_OP_LOAD ? WGPULoadOp_Load : WGPULoadOp_Clear;
+            ca[i].storeOp = ad.storeOp == VK_ATTACHMENT_STORE_OP_DONT_CARE ? WGPUStoreOp_Discard : WGPUStoreOp_Store;
+            if (ad.loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR)
+            {
+                const auto k = clear(a).color;
+                if (formatInfo(v->img->format).integer) ca[i].clearValue = {(double)k.uint32[0], (double)k.uint32[1], (double)k.uint32[2], (double)k.uint32[3]};
+                else ca[i].clearValue = {k.float32[0], k.float32[1], k.float32[2], k.float32[3]};
+            }
+            if (i < r->resolve.size() && r->resolve[i].attachment != VK_ATTACHMENT_UNUSED)
+                ca[i].resolveTarget = f->views[r->resolve[i].attachment]->get(true), f->views[r->resolve[i].attachment]->img->fresh = false;
+        }
+        WGPURenderPassDepthStencilAttachment da{};
+        if (r->hasDepth)
+        {
+            const auto &ad = r->att[r->depth.attachment];
+            VkImageView v = f->views[r->depth.attachment];
+            const FormatInfo fi = formatInfo(v->img->format);
+            const bool ro = r->depth.layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+            v->img->fresh = false;
+            da.view = v->get(true);
+            const auto k = clear(r->depth.attachment).depthStencil;
+            if (fi.depth)
+            {
+                da.depthClearValue = ad.loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR ? k.depth : 1.f;
+                if (ro) da.depthReadOnly = true;
+                else
+                {
+                    da.depthLoadOp = ad.loadOp == VK_ATTACHMENT_LOAD_OP_LOAD ? WGPULoadOp_Load : WGPULoadOp_Clear;
+                    da.depthStoreOp = ad.storeOp == VK_ATTACHMENT_STORE_OP_DONT_CARE ? WGPUStoreOp_Discard : WGPUStoreOp_Store;
+                }
+            }
+            if (fi.stencil)
+            {
+                da.stencilClearValue = k.stencil;
+                if (ro) da.stencilReadOnly = true;
+                else
+                {
+                    da.stencilLoadOp = ad.stencilLoadOp == VK_ATTACHMENT_LOAD_OP_LOAD ? WGPULoadOp_Load : WGPULoadOp_Clear;
+                    da.stencilStoreOp = ad.stencilStoreOp == VK_ATTACHMENT_STORE_OP_DONT_CARE ? WGPUStoreOp_Discard : WGPUStoreOp_Store;
+                }
+            }
+        }
+        WGPURenderPassDescriptor d{};
+        d.colorAttachmentCount = ca.size();
+        d.colorAttachments = ca.data();
+        if (r->hasDepth) d.depthStencilAttachment = &da;
+        fbW = f->w, fbH = f->h;
+        rp = wgpuCommandEncoderBeginRenderPass(e(), &d);
+        resetPass();
+    }
+    void endPass()
+    {
+        if (!rp) return;
+        wgpuRenderPassEncoderEnd(rp);
+        wgpuRenderPassEncoderRelease(rp);
+        rp = nullptr;
+        resetPass();
+    }
+
+    void copyBuffer(VkBuffer s, VkBuffer d, const VkBufferCopy &r)
+    {
+        endCompute();
+        const uint64_t n = (r.size + 3) & ~3ull;
+        if (!n) return;
+        const bool gpuSrc = !s->shadow || s->gpuWritten;
+        if ((r.srcOffset | r.dstOffset) & 3) { logf(2, "a buffer copy at an unaligned offset was dropped"); return; }
+        if (d->shadow && !gpuSrc) { memcpy(d->shadow + r.dstOffset, s->shadow + r.srcOffset, r.size); return; }
+        if (d->shadow)
+        {
+            Readback *q = readback(d, r.dstOffset, r.size);
+            wgpuCommandEncoderCopyBufferToBuffer(e(), gpuOf(s), r.srcOffset, q->map, 0, n);
+            return;
+        }
+        if (gpuSrc) { wgpuCommandEncoderCopyBufferToBuffer(e(), gpuOf(s), r.srcOffset, gpuOf(d), r.dstOffset, n); return; }
+        if (!any && g_newReadbacks.empty() && n > (4u << 20)) { wgpuQueueWriteBuffer(queue(), gpuOf(d), r.dstOffset, s->shadow + r.srcOffset, n); return; }
+        const uint64_t at = stage(s->shadow + r.srcOffset, n);
+        wgpuCommandEncoderCopyBufferToBuffer(e(), g_stage, at, gpuOf(d), r.dstOffset, n);
+    }
+    static WGPUTexelCopyTextureInfo texel(VkImage m, const VkImageSubresourceLayers &s, const VkOffset3D &o)
+    {
+        WGPUTexelCopyTextureInfo t{};
+        t.texture = m->tex;
+        t.mipLevel = s.mipLevel;
+        t.origin = {(uint32_t)o.x, (uint32_t)o.y, m->is3D ? (uint32_t)o.z : s.baseArrayLayer};
+        t.aspect = WGPUTextureAspect_All;
+        return t;
+    }
+    void copyBufferToImage(VkBuffer s, VkImage m, const VkBufferImageCopy &r)
+    {
+        const FormatInfo fi = formatInfo(m->format);
+        const uint32_t rowTexels = r.bufferRowLength ? r.bufferRowLength : r.imageExtent.width;
+        const uint32_t rowsT = r.bufferImageHeight ? r.bufferImageHeight : r.imageExtent.height;
+        WGPUTexelCopyBufferLayout l{};
+        l.bytesPerRow = (rowTexels + fi.block - 1) / fi.block * fi.bytes;
+        l.rowsPerImage = (rowsT + fi.block - 1) / fi.block;
+        WGPUExtent3D ex{(r.imageExtent.width + fi.block - 1) / fi.block * fi.block, (r.imageExtent.height + fi.block - 1) / fi.block * fi.block,
+                        m->is3D ? r.imageExtent.depth : r.imageSubresource.layerCount};
+        WGPUTexelCopyTextureInfo t = texel(m, r.imageSubresource, r.imageOffset);
+        m->fresh = false;
+        const uint64_t need = (uint64_t)l.bytesPerRow * l.rowsPerImage * ex.depthOrArrayLayers;
+        if (m->shrink)      // box-filtered down to the size the texture was given
+        {
+            if (!s->shadow || r.imageOffset.x || r.imageOffset.y || t.mipLevel >= m->mips) { logf(1, "an upload to a shrunk texture was skipped"); return; }
+            const uint32_t k = 1u << m->shrink, W = ex.width >> m->shrink, H = ex.height >> m->shrink, C = fi.bytes;
+            std::vector<uint8_t> px((size_t)W * H * C);
+            const uint8_t *src = s->shadow + r.bufferOffset;
+            for (uint32_t y = 0; y < H; ++y)
+                for (uint32_t x = 0; x < W; ++x)
+                    for (uint32_t c = 0; c < C; ++c)
+                    {
+                        uint32_t sum = k * k / 2;
+                        for (uint32_t j = 0; j < k; ++j)
+                            for (uint32_t i = 0; i < k; ++i) sum += src[(size_t)(y * k + j) * l.bytesPerRow + (x * k + i) * C + c];
+                        px[((size_t)y * W + x) * C + c] = (uint8_t)(sum / (k * k));
+                    }
+            flush();
+            WGPUTexelCopyBufferLayout sl{};
+            sl.bytesPerRow = W * C, sl.rowsPerImage = H;
+            const WGPUExtent3D se{W, H, 1};
+            wgpuQueueWriteTexture(queue(), &t, px.data(), px.size(), &sl, &se);
+            return;
+        }
+        if (s->shadow && !s->gpuWritten)
+        {
+            flush();
+            const uint64_t have = s->size - std::min<uint64_t>(s->size, r.bufferOffset);
+            wgpuQueueWriteTexture(queue(), &t, s->shadow + r.bufferOffset, std::min(need, have), &l, &ex);
+            return;
+        }
+        endCompute();
+        WGPUTexelCopyBufferInfo b{};
+        b.buffer = gpuOf(s);
+        b.layout = l;
+        b.layout.offset = r.bufferOffset;
+        if (l.bytesPerRow % 256 == 0) { wgpuCommandEncoderCopyBufferToTexture(e(), &b, &t, &ex); return; }
+        const WGPUExtent3D row{ex.width, fi.block, 1};      // one row at a time: a lone row needs no padding
+        b.layout.bytesPerRow = (l.bytesPerRow + 255) & ~255u;
+        b.layout.rowsPerImage = 1;
+        const uint32_t oy = t.origin.y, oz = t.origin.z;
+        for (uint32_t z = 0; z < ex.depthOrArrayLayers; ++z)
+            for (uint32_t y = 0; y < ex.height / fi.block; ++y)
+            {
+                t.origin.y = oy + y * fi.block, t.origin.z = oz + z;
+                b.layout.offset = r.bufferOffset + (uint64_t)l.bytesPerRow * (y + (uint64_t)z * l.rowsPerImage);
+                wgpuCommandEncoderCopyBufferToTexture(e(), &b, &t, &row);
+            }
+    }
+    void copyImageToBuffer(VkImage m, VkBuffer d, const VkBufferImageCopy &r)
+    {
+        endCompute();
+        const FormatInfo fi = formatInfo(m->format);
+        const uint32_t w = r.imageExtent.width, h = r.imageExtent.height, z = m->is3D ? r.imageExtent.depth : r.imageSubresource.layerCount;
+        const uint32_t rowBytes = w * fi.bytes, pitch = (rowBytes + 255) & ~255u;
+        WGPUTexelCopyTextureInfo t = texel(m, r.imageSubresource, r.imageOffset);
+        WGPUTexelCopyBufferInfo b{};
+        b.layout.bytesPerRow = pitch;
+        b.layout.rowsPerImage = h;
+        const WGPUExtent3D ex{w, h, z};
+        if (d->shadow)
+        {
+            Readback *q = readback(d, r.bufferOffset, (uint64_t)pitch * h * z);
+            q->rowBytes = rowBytes, q->pitch = pitch, q->rows = h * z;
+            b.buffer = q->map;
+            wgpuCommandEncoderCopyTextureToBuffer(e(), &t, &b, &ex);
+            return;
+        }
+        b.buffer = gpuOf(d);
+        if (pitch == rowBytes) { b.layout.offset = r.bufferOffset; wgpuCommandEncoderCopyTextureToBuffer(e(), &t, &b, &ex); return; }
+        const WGPUExtent3D row{w, 1, 1};
+        const uint32_t oy = t.origin.y, oz = t.origin.z;
+        for (uint32_t k = 0; k < z; ++k)
+            for (uint32_t y = 0; y < h; ++y)
+            {
+                t.origin.y = oy + y, t.origin.z = oz + k;
+                b.layout.offset = r.bufferOffset + (uint64_t)rowBytes * (y + (uint64_t)k * h);
+                b.layout.rowsPerImage = 1;
+                wgpuCommandEncoderCopyTextureToBuffer(e(), &t, &b, &row);
+            }
+    }
+    void blit(VkImage s, VkImage d, const VkImageBlit &r, bool linear)
+    {
+        endCompute();
+        const FormatInfo si = formatInfo(s->format), di = formatInfo(d->format);
+        const auto mip = [](uint32_t v, uint32_t l) { return std::max(1u, v >> l); };
+        const float sw = (float)mip(s->w, r.srcSubresource.mipLevel), sh = (float)mip(s->h, r.srcSubresource.mipLevel), sd = (float)mip(s->d, r.srcSubresource.mipLevel);
+        const uint32_t dw = mip(d->w, r.dstSubresource.mipLevel), dh = mip(d->h, r.dstSubresource.mipLevel);
+        if (!di.renderable) { logf(2, "blit into format %d", (int)d->format); return; }
+        if (r.dstSubresource.mipLevel >= d->mips || r.srcSubresource.mipLevel >= s->mips) return;
+        d->fresh = false;
+        const bool vol = s->is3D;
+        const uint32_t slices = d->is3D ? (uint32_t)std::abs(r.dstOffsets[1].z - r.dstOffsets[0].z) : r.dstSubresource.layerCount;
+        for (uint32_t k = 0; k < slices; ++k)
+        {
+            struct { float o[4], s[4]; } u{};
+            u.o[0] = (float)r.srcOffsets[0].x / sw, u.o[1] = (float)r.srcOffsets[0].y / sh;
+            u.s[0] = (float)(r.srcOffsets[1].x - r.srcOffsets[0].x) / sw, u.s[1] = (float)(r.srcOffsets[1].y - r.srcOffsets[0].y) / sh;
+            u.o[2] = ((float)r.srcOffsets[0].z + ((float)k + 0.5f) / (float)slices * (float)(r.srcOffsets[1].z - r.srcOffsets[0].z)) / sd;
+            const uint32_t off = pushSlot(&u, sizeof u);
+            WGPUTextureViewDescriptor vd{};
+            vd.dimension = vol ? WGPUTextureViewDimension_3D : WGPUTextureViewDimension_2D;
+            vd.baseMipLevel = r.srcSubresource.mipLevel, vd.mipLevelCount = 1;
+            vd.baseArrayLayer = vol ? 0 : r.srcSubresource.baseArrayLayer + std::min(k, r.srcSubresource.layerCount - 1), vd.arrayLayerCount = 1;
+            WGPUTextureView sv_ = wgpuTextureCreateView(s->tex, &vd);
+            vd.dimension = d->is3D ? WGPUTextureViewDimension_3D : WGPUTextureViewDimension_2D;
+            vd.baseMipLevel = r.dstSubresource.mipLevel;
+            vd.baseArrayLayer = d->is3D ? 0 : r.dstSubresource.baseArrayLayer + k;
+            WGPUTextureView dv = wgpuTextureCreateView(d->tex, &vd);
+            WGPURenderPipeline pipe_ = blitPipe(d->wf, vol);
+            WGPUBindGroupEntry es[3]{};
+            es[0].binding = 0, es[0].buffer = g_push, es[0].size = 32;
+            es[1].binding = 1, es[1].textureView = sv_;
+            es[2].binding = 2, es[2].sampler = B.smp[linear && si.filter];
+            WGPUBindGroupDescriptor bd{};
+            bd.layout = B.bgl[vol], bd.entryCount = 3, bd.entries = es;
+            WGPUBindGroup bg = wgpuDeviceCreateBindGroup(dev(), &bd);
+            WGPURenderPassColorAttachment ca{};
+            ca.view = dv;
+            ca.depthSlice = d->is3D ? (uint32_t)std::min(r.dstOffsets[0].z, r.dstOffsets[1].z) + k : WGPU_DEPTH_SLICE_UNDEFINED;
+            const uint32_t x0 = (uint32_t)std::min(r.dstOffsets[0].x, r.dstOffsets[1].x), y0 = (uint32_t)std::min(r.dstOffsets[0].y, r.dstOffsets[1].y);
+            const uint32_t w = (uint32_t)std::abs(r.dstOffsets[1].x - r.dstOffsets[0].x), h = (uint32_t)std::abs(r.dstOffsets[1].y - r.dstOffsets[0].y);
+            ca.loadOp = w == dw && h == dh ? WGPULoadOp_Clear : WGPULoadOp_Load, ca.storeOp = WGPUStoreOp_Store;
+            WGPURenderPassDescriptor pd{};
+            pd.colorAttachmentCount = 1, pd.colorAttachments = &ca;
+            WGPURenderPassEncoder q = wgpuCommandEncoderBeginRenderPass(e(), &pd);
+            wgpuRenderPassEncoderSetPipeline(q, pipe_);
+            wgpuRenderPassEncoderSetBindGroup(q, 0, bg, 1, &off);
+            const float kx = (float)std::max(1u, (d->w >> d->shrink) >> r.dstSubresource.mipLevel) / (float)dw;
+            const float ky = (float)std::max(1u, (d->h >> d->shrink) >> r.dstSubresource.mipLevel) / (float)dh;
+            wgpuRenderPassEncoderSetViewport(q, (float)x0 * kx, (float)y0 * ky, (float)w * kx, (float)h * ky, 0.f, 1.f);
+            wgpuRenderPassEncoderDraw(q, 3, 1, 0, 0);
+            wgpuRenderPassEncoderEnd(q);
+            wgpuRenderPassEncoderRelease(q);
+            wgpuBindGroupRelease(bg);
+            wgpuTextureViewRelease(sv_);
+            wgpuTextureViewRelease(dv);
+        }
+    }
+    void clearColor(VkImage m, const VkClearColorValue &v, const VkImageSubresourceRange &r)
+    {
+        const bool zero = !(v.uint32[0] | v.uint32[1] | v.uint32[2] | v.uint32[3]);
+        if (zero && m->fresh) return;
+        endCompute();
+        m->fresh = false;
+        const FormatInfo fi = formatInfo(m->format);
+        const uint32_t mips = r.levelCount == VK_REMAINING_MIP_LEVELS ? m->mips - r.baseMipLevel : r.levelCount;
+        const uint32_t layers = r.layerCount == VK_REMAINING_ARRAY_LAYERS ? m->layers - r.baseArrayLayer : r.layerCount;
+        for (uint32_t l = r.baseMipLevel; l < r.baseMipLevel + mips; ++l)
+            for (uint32_t k = 0; k < (m->is3D ? std::max(1u, m->d >> l) : layers); ++k)
+            {
+                WGPUTextureViewDescriptor vd{};
+                vd.dimension = m->is3D ? WGPUTextureViewDimension_3D : WGPUTextureViewDimension_2D;
+                vd.baseMipLevel = l, vd.mipLevelCount = 1;
+                vd.baseArrayLayer = m->is3D ? 0 : r.baseArrayLayer + k, vd.arrayLayerCount = 1;
+                WGPUTextureView view = wgpuTextureCreateView(m->tex, &vd);
+                WGPURenderPassColorAttachment ca{};
+                ca.view = view;
+                ca.depthSlice = m->is3D ? k : WGPU_DEPTH_SLICE_UNDEFINED;
+                ca.loadOp = WGPULoadOp_Clear, ca.storeOp = WGPUStoreOp_Store;
+                if (fi.integer) ca.clearValue = {(double)v.uint32[0], (double)v.uint32[1], (double)v.uint32[2], (double)v.uint32[3]};
+                else ca.clearValue = {v.float32[0], v.float32[1], v.float32[2], v.float32[3]};
+                WGPURenderPassDescriptor pd{};
+                pd.colorAttachmentCount = 1, pd.colorAttachments = &ca;
+                WGPURenderPassEncoder q = wgpuCommandEncoderBeginRenderPass(e(), &pd);
+                wgpuRenderPassEncoderEnd(q);
+                wgpuRenderPassEncoderRelease(q);
+                wgpuTextureViewRelease(view);
+            }
+    }
+
+    void run(VkCommandBuffer c)
+    {
+        cb = c;
+        pipe[0] = pipe[1] = nullptr;
+        memset(sets, 0, sizeof sets);
+        pushDirty = true;
+        for (size_t k = 0; k < c->cmds.size(); ++k)
+        {
+            Cmd &d = c->cmds[k];
+            const uint8_t *data = c->payload.data() + d.data;
+            switch (d.op)
+            {
+            case Op::BeginPass: beginPass(d, k); break;
+            case Op::EndPass: endPass(); break;
+            case Op::BindPipeline: pipe[d.compute] = (VkPipeline)d.a; break;
+            case Op::BindSet: if (d.n < 4) sets[d.compute][d.n] = (VkDescriptorSet)d.a; break;
+            case Op::Push: memcpy(push + d.u[0], data, d.n); pushDirty = true; break;
+            case Op::Viewport: vp = {d.f[0], d.f[1], d.f[2], d.f[3], d.f[4], d.f[5]}; vpDirty = true; break;
+            case Op::Scissor: sc = {{d.i[0], d.i[1]}, {(uint32_t)d.i[2], (uint32_t)d.i[3]}}; scDirty = true; break;
+            case Op::StencilRef: stencil = d.n; stDirty = true; break;
+            case Op::DepthBias: bias[0] = d.f[0], bias[1] = d.f[1], bias[2] = d.f[2]; break;
+            case Op::BindVertex: if (d.n < 8) vb[d.n].b = (VkBuffer)d.a, vb[d.n].off = d.u[0]; vbDirty = true; break;
+            case Op::BindIndex: ib = (VkBuffer)d.a, ibOff = d.u[0], ibFmt = d.n ? WGPUIndexFormat_Uint32 : WGPUIndexFormat_Uint16; ibDirty = true; break;
+            case Op::Draw:
+            {
+                const uint32_t vc = (uint32_t)d.i[0], ic = (uint32_t)d.i[1], fv = (uint32_t)d.i[2], fi = (uint32_t)d.i[3];
+                if (!vc || !ic || !beginDraw(fi, false)) break;
+                if (pipe[0]->topology == VK_PRIMITIVE_TOPOLOGY_POINT_LIST && pipe[0]->vs->points) wgpuRenderPassEncoderDraw(rp, 6, vc, 0, fv);
+                else wgpuRenderPassEncoderDraw(rp, vc, ic, fv, fi);
+                break;
+            }
+            case Op::DrawIndexed:
+                if (d.i[0] && d.i[1] && beginDraw((uint32_t)d.i[4], true))
+                    wgpuRenderPassEncoderDrawIndexed(rp, (uint32_t)d.i[0], (uint32_t)d.i[1], (uint32_t)d.i[2], d.i[3], (uint32_t)d.i[4]);
+                break;
+            case Op::DrawIndirect:
+            {
+                if (!beginDraw(0, false)) break;
+                const bool pts = pipe[0]->topology == VK_PRIMITIVE_TOPOLOGY_POINT_LIST && pipe[0]->vs->points;
+                for (uint32_t q = 0; q < d.n; ++q)
+                    if (pts) wgpuRenderPassEncoderDrawIndirect(rp, g_indirect, (uint64_t)(uint32_t)d.i[2] + 16ull * q);
+                    else syncHost((VkBuffer)d.a), wgpuRenderPassEncoderDrawIndirect(rp, gpuOf((VkBuffer)d.a), d.u[0] + (uint64_t)q * (uint32_t)d.i[0]);
+                break;
+            }
+            case Op::Dispatch:
+                if (d.i[0] && d.i[1] && d.i[2] && beginDispatch((uint32_t)d.i[0], (uint32_t)d.i[1], (uint32_t)d.i[2], nullptr, 0))
+                    wgpuComputePassEncoderDispatchWorkgroups(cp, (uint32_t)d.i[0], (uint32_t)d.i[1], (uint32_t)d.i[2]);
+                break;
+            case Op::DispatchIndirect:
+                syncHost((VkBuffer)d.a);
+                if (beginDispatch(1, 1, 1, (VkBuffer)d.a, d.u[0])) wgpuComputePassEncoderDispatchWorkgroupsIndirect(cp, gpuOf((VkBuffer)d.a), d.u[0]);
+                break;
+            case Op::CopyBuffer:
+                for (uint32_t q = 0; q < d.n; ++q) copyBuffer((VkBuffer)d.a, (VkBuffer)d.b, ((const VkBufferCopy *)data)[q]);
+                break;
+            case Op::CopyBufferToImage:
+                for (uint32_t q = 0; q < d.n; ++q) copyBufferToImage((VkBuffer)d.a, (VkImage)d.b, ((const VkBufferImageCopy *)data)[q]);
+                break;
+            case Op::CopyImageToBuffer:
+                for (uint32_t q = 0; q < d.n; ++q) copyImageToBuffer((VkImage)d.a, (VkBuffer)d.b, ((const VkBufferImageCopy *)data)[q]);
+                break;
+            case Op::CopyImage:
+                endCompute();
+                for (uint32_t q = 0; q < d.n; ++q)
+                {
+                    const VkImageCopy &r = ((const VkImageCopy *)data)[q];
+                    auto s = texel((VkImage)d.a, r.srcSubresource, r.srcOffset), t = texel((VkImage)d.b, r.dstSubresource, r.dstOffset);
+                    const WGPUExtent3D ex{r.extent.width, r.extent.height, ((VkImage)d.a)->is3D ? r.extent.depth : r.srcSubresource.layerCount};
+                    ((VkImage)d.b)->fresh = false;
+                    wgpuCommandEncoderCopyTextureToTexture(e(), &s, &t, &ex);
+                }
+                break;
+            case Op::Blit:
+                for (uint32_t q = 0; q < d.n; ++q) blit((VkImage)d.a, (VkImage)d.b, ((const VkImageBlit *)data)[q], d.i[0]);
+                break;
+            case Op::ClearColor:
+            {
+                VkClearColorValue v;
+                memcpy(&v, d.f, sizeof v);
+                for (uint32_t q = 0; q < d.n; ++q) clearColor((VkImage)d.a, v, ((const VkImageSubresourceRange *)data)[q]);
+                break;
+            }
+            case Op::Fill:
+            {
+                auto *b = (VkBuffer)d.a;
+                uint64_t off = d.u[0], n = d.u[1] == VK_WHOLE_SIZE ? b->size - off : std::min(d.u[1], b->size - off);
+                n = (n + 3) & ~3ull;
+                if (b->shadow && !b->gpu) { for (uint64_t q = 0; q + 4 <= n; q += 4) memcpy(b->shadow + off + q, &d.n, 4); break; }
+                endCompute();
+                if (d.n == 0) { wgpuCommandEncoderClearBuffer(e(), gpuOf(b), off, n); break; }
+                static std::vector<uint32_t> pat;
+                pat.assign(std::min<uint64_t>(n, 65536) / 4, d.n);
+                const uint64_t at = stage(pat.data(), pat.size() * 4);
+                for (uint64_t q = 0; q < n; q += 65536) wgpuCommandEncoderCopyBufferToBuffer(e(), g_stage, at, gpuOf(b), off + q, std::min<uint64_t>(65536, n - q));
+                break;
+            }
+            case Op::Update:
+            {
+                endCompute();
+                const uint64_t at = stage(data, d.n);
+                wgpuCommandEncoderCopyBufferToBuffer(e(), g_stage, at, gpuOf((VkBuffer)d.a), d.u[0], (d.n + 3) & ~3u);
+                break;
+            }
+            }
+        }
+    }
+};
+
+static void onDone(WGPUQueueWorkDoneStatus, WGPUStringView, void *ud, void *)
+{
+    doneSerial = std::max(doneSerial, (uint64_t)(uintptr_t)ud);
+}
+static void submit(uint32_t n, const VkCommandBuffer *cbs)
+{
+    uint64_t draws = 0, staging = 0, points = 0;
+    for (uint32_t i = 0; i < n; ++i) draws += cbs[i]->draws, staging += cbs[i]->staging, points += cbs[i]->points;
+    const WGPUBuffer oldPush = g_push;
+    ensure(g_push, g_pushCap, (draws + 2) * kPushSlot * 2, WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst, 1u << 20);
+    ensure(g_stage, g_stageCap, staging + 65536, WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst, 4u << 20);
+    ensure(g_indirect, g_indirectCap, points * 16 + 256, WGPUBufferUsage_Indirect | WGPUBufferUsage_CopyDst, 4096);
+    if (g_push != oldPush || !g_pushGroup)
+    {
+        if (g_pushGroup) wgpuBindGroupRelease(g_pushGroup);
+        WGPUBindGroupEntry e[2]{};
+        for (int i = 0; i < 2; ++i) e[i].binding = (uint32_t)i, e[i].buffer = g_push, e[i].size = kPushSlot;
+        WGPUBindGroupDescriptor d{};
+        d.layout = pushLayout(), d.entryCount = 2, d.entries = e;
+        g_pushGroup = wgpuDeviceCreateBindGroup(dev(), &d);
+    }
+    g_pushAt = kPushSlot, g_stageAt = 0, g_indirectAt = 0;     // slot 0 stays for shaders without a draw block
+
+    Encoder en;
+    for (uint32_t i = 0; i < n; ++i) en.run(cbs[i]);
+    en.endCompute();
+    for (VkBuffer b : en.hostWritten)
+    {
+        Readback *q = readback(b, 0, b->size);
+        q->merge = true;
+        wgpuCommandEncoderCopyBufferToBuffer(en.e(), gpuOf(b), 0, q->map, 0, b->size);
+    }
+    en.flush();
+    ++submitSerial;
+    for (Readback *r : g_newReadbacks)
+    {
+        WGPUBufferMapCallbackInfo ci{};
+        ci.mode = WGPUCallbackMode_AllowSpontaneous;
+        ci.callback = onMapped;
+        ci.userdata1 = r;
+        ++readbacksPending;
+        wgpuBufferMapAsync(r->map, WGPUMapMode_Read, 0, (r->size + 3) & ~3ull, ci);
+    }
+    g_newReadbacks.clear();
+    WGPUQueueWorkDoneCallbackInfo wi{};
+    wi.mode = WGPUCallbackMode_AllowSpontaneous;
+    wi.callback = onDone;
+    wi.userdata1 = (void *)(uintptr_t)submitSerial;
+    wgpuQueueOnSubmittedWorkDone(queue(), wi);
+}
+} // namespace vkw
+
+// ------------------------------------------------------------------------------------------------ recording
+extern "C" {
+VkResult vkCreateCommandPool(VkDevice, const VkCommandPoolCreateInfo *, const VkAllocationCallbacks *, VkCommandPool *o) { *o = new VkCommandPool_T; return VK_SUCCESS; }
+void vkDestroyCommandPool(VkDevice, VkCommandPool p, const VkAllocationCallbacks *)
+{
+    if (!p) return;
+    for (auto *c : p->bufs) delete c;
+    delete p;
+}
+VkResult vkAllocateCommandBuffers(VkDevice, const VkCommandBufferAllocateInfo *ai, VkCommandBuffer *o)
+{
+    for (uint32_t i = 0; i < ai->commandBufferCount; ++i) ai->commandPool->bufs.push_back(o[i] = new VkCommandBuffer_T);
+    return VK_SUCCESS;
+}
+void vkFreeCommandBuffers(VkDevice, VkCommandPool p, uint32_t n, const VkCommandBuffer *c)
+{
+    for (uint32_t i = 0; i < n; ++i) p->bufs.erase(std::remove(p->bufs.begin(), p->bufs.end(), c[i]), p->bufs.end()), delete c[i];
+}
+VkResult vkBeginCommandBuffer(VkCommandBuffer c, const VkCommandBufferBeginInfo *) { c->reset(); return VK_SUCCESS; }
+VkResult vkEndCommandBuffer(VkCommandBuffer) { return VK_SUCCESS; }
+VkResult vkResetCommandBuffer(VkCommandBuffer c, VkCommandBufferResetFlags) { c->reset(); return VK_SUCCESS; }
+
+void vkCmdBeginRenderPass(VkCommandBuffer c, const VkRenderPassBeginInfo *b, VkSubpassContents)
+{
+    const size_t at = c->put(b->pClearValues, b->clearValueCount);
+    Cmd &d = c->add(Op::BeginPass);
+    d.a = b->renderPass, d.b = b->framebuffer, d.data = at, d.n = b->clearValueCount;
+}
+void vkCmdEndRenderPass(VkCommandBuffer c) { c->add(Op::EndPass); }
+void vkCmdBindPipeline(VkCommandBuffer c, VkPipelineBindPoint bp, VkPipeline p) { Cmd &d = c->add(Op::BindPipeline); d.compute = bp == VK_PIPELINE_BIND_POINT_COMPUTE, d.a = p; }
+void vkCmdBindDescriptorSets(VkCommandBuffer c, VkPipelineBindPoint bp, VkPipelineLayout, uint32_t first, uint32_t n, const VkDescriptorSet *s, uint32_t, const uint32_t *)
+{
+    for (uint32_t i = 0; i < n; ++i) { Cmd &d = c->add(Op::BindSet); d.compute = bp == VK_PIPELINE_BIND_POINT_COMPUTE, d.a = s[i], d.n = first + i; }
+}
+void vkCmdPushConstants(VkCommandBuffer c, VkPipelineLayout, VkShaderStageFlags, uint32_t off, uint32_t n, const void *v)
+{
+    if (off + n > kPushBytes) return;
+    const size_t at = c->put((const uint8_t *)v, n);
+    Cmd &d = c->add(Op::Push);
+    d.u[0] = off, d.n = n, d.data = at;
+}
+void vkCmdSetViewport(VkCommandBuffer c, uint32_t, uint32_t, const VkViewport *v) { Cmd &d = c->add(Op::Viewport); memcpy(d.f, v, sizeof *v); }
+void vkCmdSetScissor(VkCommandBuffer c, uint32_t, uint32_t, const VkRect2D *r) { Cmd &d = c->add(Op::Scissor); memcpy(d.i, r, sizeof *r); }
+void vkCmdSetStencilReference(VkCommandBuffer c, VkStencilFaceFlags, uint32_t v) { c->add(Op::StencilRef).n = v; }
+void vkCmdSetLineWidth(VkCommandBuffer, float) {}
+void vkCmdSetDepthBias(VkCommandBuffer c, float k, float cl, float sl) { Cmd &d = c->add(Op::DepthBias); d.f[0] = k, d.f[1] = cl, d.f[2] = sl; }
+void vkCmdBindVertexBuffers(VkCommandBuffer c, uint32_t first, uint32_t n, const VkBuffer *b, const VkDeviceSize *o)
+{
+    for (uint32_t i = 0; i < n; ++i) { Cmd &d = c->add(Op::BindVertex); d.a = b[i], d.u[0] = o[i], d.n = first + i; }
+}
+void vkCmdBindIndexBuffer(VkCommandBuffer c, VkBuffer b, VkDeviceSize o, VkIndexType t) { Cmd &d = c->add(Op::BindIndex); d.a = b, d.u[0] = o, d.n = t == VK_INDEX_TYPE_UINT32; }
+void vkCmdDraw(VkCommandBuffer c, uint32_t v, uint32_t i, uint32_t fv, uint32_t fi) { Cmd &d = c->add(Op::Draw); d.i[0] = (int)v, d.i[1] = (int)i, d.i[2] = (int)fv, d.i[3] = (int)fi; ++c->draws; }
+void vkCmdDrawIndexed(VkCommandBuffer c, uint32_t n, uint32_t i, uint32_t f, int32_t vo, uint32_t fi) { Cmd &d = c->add(Op::DrawIndexed); d.i[0] = (int)n, d.i[1] = (int)i, d.i[2] = (int)f, d.i[3] = vo, d.i[4] = (int)fi; ++c->draws; }
+void vkCmdDrawIndirect(VkCommandBuffer c, VkBuffer b, VkDeviceSize o, uint32_t n, uint32_t stride) { Cmd &d = c->add(Op::DrawIndirect); d.a = b, d.u[0] = o, d.n = n, d.i[0] = (int)stride; ++c->draws, c->points += n; }
+void vkCmdDispatch(VkCommandBuffer c, uint32_t x, uint32_t y, uint32_t z) { Cmd &d = c->add(Op::Dispatch); d.i[0] = (int)x, d.i[1] = (int)y, d.i[2] = (int)z; ++c->draws; }
+void vkCmdDispatchIndirect(VkCommandBuffer c, VkBuffer b, VkDeviceSize o) { Cmd &d = c->add(Op::DispatchIndirect); d.a = b, d.u[0] = o; ++c->draws; }
+void vkCmdCopyBuffer(VkCommandBuffer c, VkBuffer s, VkBuffer t, uint32_t n, const VkBufferCopy *r)
+{
+    const size_t at = c->put(r, n);
+    Cmd &d = c->add(Op::CopyBuffer);
+    d.a = s, d.b = t, d.n = n, d.data = at;
+    if (s->shadow) for (uint32_t i = 0; i < n; ++i) c->staging += r[i].size + 32;
+}
+void vkCmdCopyBufferToImage(VkCommandBuffer c, VkBuffer s, VkImage t, VkImageLayout, uint32_t n, const VkBufferImageCopy *r) { const size_t at = c->put(r, n); Cmd &d = c->add(Op::CopyBufferToImage); d.a = s, d.b = t, d.n = n, d.data = at; }
+void vkCmdCopyImageToBuffer(VkCommandBuffer c, VkImage s, VkImageLayout, VkBuffer t, uint32_t n, const VkBufferImageCopy *r) { const size_t at = c->put(r, n); Cmd &d = c->add(Op::CopyImageToBuffer); d.a = s, d.b = t, d.n = n, d.data = at; }
+void vkCmdCopyImage(VkCommandBuffer c, VkImage s, VkImageLayout, VkImage t, VkImageLayout, uint32_t n, const VkImageCopy *r) { const size_t at = c->put(r, n); Cmd &d = c->add(Op::CopyImage); d.a = s, d.b = t, d.n = n, d.data = at; }
+void vkCmdBlitImage(VkCommandBuffer c, VkImage s, VkImageLayout, VkImage t, VkImageLayout, uint32_t n, const VkImageBlit *r, VkFilter f)
+{
+    const size_t at = c->put(r, n);
+    Cmd &d = c->add(Op::Blit);
+    d.a = s, d.b = t, d.n = n, d.data = at, d.i[0] = f == VK_FILTER_LINEAR;
+    for (uint32_t i = 0; i < n; ++i) c->draws += t->is3D ? (uint64_t)std::abs(r[i].dstOffsets[1].z - r[i].dstOffsets[0].z) : r[i].dstSubresource.layerCount;
+}
+void vkCmdClearColorImage(VkCommandBuffer c, VkImage m, VkImageLayout, const VkClearColorValue *v, uint32_t n, const VkImageSubresourceRange *r) { const size_t at = c->put(r, n); Cmd &d = c->add(Op::ClearColor); d.a = m, d.n = n, d.data = at; memcpy(d.f, v, sizeof *v); }
+void vkCmdFillBuffer(VkCommandBuffer c, VkBuffer b, VkDeviceSize o, VkDeviceSize n, uint32_t v) { Cmd &d = c->add(Op::Fill); d.a = b, d.u[0] = o, d.u[1] = n, d.n = v; c->staging += 65600; }
+void vkCmdUpdateBuffer(VkCommandBuffer c, VkBuffer b, VkDeviceSize o, VkDeviceSize n, const void *v) { const size_t at = c->put((const uint8_t *)v, n); Cmd &d = c->add(Op::Update); d.a = b, d.u[0] = o, d.n = (uint32_t)n, d.data = at; c->staging += n + 32; }
+void vkCmdPipelineBarrier(VkCommandBuffer, VkPipelineStageFlags, VkPipelineStageFlags, VkDependencyFlags, uint32_t, const VkMemoryBarrier *, uint32_t, const VkBufferMemoryBarrier *, uint32_t, const VkImageMemoryBarrier *) {}
+void vkCmdResetQueryPool(VkCommandBuffer, VkQueryPool, uint32_t, uint32_t) {}
+void vkCmdWriteTimestamp(VkCommandBuffer, VkPipelineStageFlagBits, VkQueryPool, uint32_t) {}
+
+// ------------------------------------------------------------------------------------------------ submission, sync
+VkResult vkQueueSubmit(VkQueue, uint32_t n, const VkSubmitInfo *si, VkFence f)
+{
+    for (uint32_t i = 0; i < n; ++i) submit(si[i].commandBufferCount, si[i].pCommandBuffers);
+    if (f) f->serial = submitSerial, f->signaled = false;
+    return VK_SUCCESS;
+}
+// Only a pending readback makes an idle wait observable to the app: without one there is nothing to wait for.
+VkResult vkQueueWaitIdle(VkQueue) { while (readbacksPending > 0) vkw_yield(); return VK_SUCCESS; }
+VkResult vkDeviceWaitIdle(VkDevice) { return vkQueueWaitIdle(nullptr); }
+VkResult vkCreateFence(VkDevice, const VkFenceCreateInfo *ci, const VkAllocationCallbacks *, VkFence *o) { *o = new VkFence_T{0, (ci->flags & VK_FENCE_CREATE_SIGNALED_BIT) != 0}; return VK_SUCCESS; }
+void vkDestroyFence(VkDevice, VkFence f, const VkAllocationCallbacks *) { delete f; }
+VkResult vkResetFences(VkDevice, uint32_t n, const VkFence *f) { for (uint32_t i = 0; i < n; ++i) f[i]->signaled = false, f[i]->serial = UINT64_MAX; return VK_SUCCESS; }
+VkResult vkWaitForFences(VkDevice, uint32_t n, const VkFence *f, VkBool32, uint64_t)
+{
+    for (uint32_t i = 0; i < n; ++i)
+    {
+        if (f[i]->signaled) continue;
+        if (f[i]->serial == UINT64_MAX) { logf(1, "waiting on a fence nothing will signal"); continue; }
+        waitSerial(f[i]->serial);
+        f[i]->signaled = true;
+    }
+    return VK_SUCCESS;
+}
+VkResult vkCreateSemaphore(VkDevice, const VkSemaphoreCreateInfo *, const VkAllocationCallbacks *, VkSemaphore *o) { *o = (VkSemaphore)1; return VK_SUCCESS; }
+void vkDestroySemaphore(VkDevice, VkSemaphore, const VkAllocationCallbacks *) {}
+} // extern "C"
+
+// ------------------------------------------------------------------------------------------------ swapchain
+// The app draws into textures of ours; presenting copies one to the canvas, which the browser shows when the frame yields.
+struct VkSwapchainKHR_T
+{
+    std::vector<VkImage> images;
+    uint32_t next = 0;
+};
+static WGPUSurface g_surface;
+static uint32_t g_cw, g_ch;
+EM_JS(int, vkw_canvas_w, (), { return Module['canvas'].width; });
+EM_JS(int, vkw_canvas_h, (), { return Module['canvas'].height; });
+
+extern "C" {
+VkResult glfwCreateWindowSurface(VkInstance, struct GLFWwindow *, const VkAllocationCallbacks *, VkSurfaceKHR *o)
+{
+    WGPUEmscriptenSurfaceSourceCanvasHTMLSelector s{};
+    s.chain.sType = WGPUSType_EmscriptenSurfaceSourceCanvasHTMLSelector;
+    s.selector = sv("#canvas");
+    WGPUSurfaceDescriptor d{};
+    d.nextInChain = &s.chain;
+    g_surface = wgpuInstanceCreateSurface(nullptr, &d);
+    *o = (VkSurfaceKHR)1;
+    return VK_SUCCESS;
+}
+void vkDestroySurfaceKHR(VkInstance, VkSurfaceKHR, const VkAllocationCallbacks *) {}
+VkResult vkGetPhysicalDeviceSurfaceSupportKHR(VkPhysicalDevice, uint32_t, VkSurfaceKHR, VkBool32 *b) { *b = VK_TRUE; return VK_SUCCESS; }
+VkResult vkGetPhysicalDeviceSurfaceCapabilitiesKHR(VkPhysicalDevice, VkSurfaceKHR, VkSurfaceCapabilitiesKHR *c)
+{
+    *c = {};
+    c->minImageCount = 2, c->maxImageCount = 3;
+    c->currentExtent = {(uint32_t)std::max(1, vkw_canvas_w()), (uint32_t)std::max(1, vkw_canvas_h())};
+    c->minImageExtent = {1, 1};
+    c->maxImageExtent = {caps.lim.maxTextureDimension2D, caps.lim.maxTextureDimension2D};
+    c->maxImageArrayLayers = 1;
+    c->supportedTransforms = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR, c->currentTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+    c->supportedCompositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+    c->supportedUsageFlags = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    return VK_SUCCESS;
+}
+VkResult vkGetPhysicalDeviceSurfaceFormatsKHR(VkPhysicalDevice, VkSurfaceKHR, uint32_t *n, VkSurfaceFormatKHR *f) { if (f && *n) f[0] = {VK_FORMAT_B8G8R8A8_SRGB, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR}; *n = 1; return VK_SUCCESS; }
+VkResult vkGetPhysicalDeviceSurfacePresentModesKHR(VkPhysicalDevice, VkSurfaceKHR, uint32_t *n, VkPresentModeKHR *m) { if (m && *n) m[0] = VK_PRESENT_MODE_FIFO_KHR; *n = 1; return VK_SUCCESS; }
+VkResult vkCreateSwapchainKHR(VkDevice, const VkSwapchainCreateInfoKHR *ci, const VkAllocationCallbacks *, VkSwapchainKHR *o)
+{
+    auto *s = new VkSwapchainKHR_T;
+    for (uint32_t i = 0; i < std::max(2u, ci->minImageCount); ++i)
+    {
+        VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+        ii.imageType = VK_IMAGE_TYPE_2D, ii.format = ci->imageFormat, ii.extent = {ci->imageExtent.width, ci->imageExtent.height, 1};
+        ii.mipLevels = ii.arrayLayers = 1, ii.samples = VK_SAMPLE_COUNT_1_BIT, ii.usage = ci->imageUsage;
+        VmaAllocationCreateInfo ai{};
+        VkImage im;
+        VmaAllocation mem;
+        vmaCreateImage(nullptr, &ii, &ai, &im, &mem, nullptr);
+        s->images.push_back(im);
+    }
+    WGPUSurfaceConfiguration c{};
+    c.device = dev();
+    c.format = WGPUTextureFormat_BGRA8Unorm;
+    c.usage = WGPUTextureUsage_CopyDst | WGPUTextureUsage_RenderAttachment;
+    c.width = g_cw = ci->imageExtent.width, c.height = g_ch = ci->imageExtent.height;
+    c.alphaMode = WGPUCompositeAlphaMode_Opaque;
+    c.presentMode = WGPUPresentMode_Fifo;
+    wgpuSurfaceConfigure(g_surface, &c);
+    *o = s;
+    return VK_SUCCESS;
+}
+void vkDestroySwapchainKHR(VkDevice, VkSwapchainKHR s, const VkAllocationCallbacks *)
+{
+    if (!s) return;
+    for (VkImage i : s->images) { VmaAllocation a = i->alloc; vkDestroyImage(nullptr, i, nullptr); vmaFreeMemory(nullptr, a); }
+    delete s;
+}
+VkResult vkGetSwapchainImagesKHR(VkDevice, VkSwapchainKHR s, uint32_t *n, VkImage *i)
+{
+    if (i) for (uint32_t k = 0; k < std::min<uint32_t>(*n, (uint32_t)s->images.size()); ++k) i[k] = s->images[k];
+    *n = (uint32_t)s->images.size();
+    return VK_SUCCESS;
+}
+VkResult vkAcquireNextImageKHR(VkDevice, VkSwapchainKHR s, uint64_t, VkSemaphore, VkFence f, uint32_t *i)
+{
+    vkw_next_frame();
+    if ((uint32_t)vkw_canvas_w() != g_cw || (uint32_t)vkw_canvas_h() != g_ch) return VK_ERROR_OUT_OF_DATE_KHR;
+    s->next = (s->next + 1) % (uint32_t)s->images.size();
+    *i = s->next;
+    if (f) f->signaled = true;
+    return VK_SUCCESS;
+}
+VkResult vkQueuePresentKHR(VkQueue, const VkPresentInfoKHR *p)
+{
+    VkImage im = p->pSwapchains[0]->images[p->pImageIndices[0]];
+    WGPUSurfaceTexture st{};
+    wgpuSurfaceGetCurrentTexture(g_surface, &st);
+    if (!st.texture) return VK_ERROR_OUT_OF_DATE_KHR;
+    WGPUTexelCopyTextureInfo a{}, b{};
+    a.texture = im->tex, b.texture = st.texture;
+    a.aspect = b.aspect = WGPUTextureAspect_All;
+    const WGPUExtent3D ex{std::min(im->w, wgpuTextureGetWidth(st.texture)), std::min(im->h, wgpuTextureGetHeight(st.texture)), 1};
+    WGPUCommandEncoder e = wgpuDeviceCreateCommandEncoder(dev(), nullptr);
+    wgpuCommandEncoderCopyTextureToTexture(e, &a, &b, &ex);
+    WGPUCommandBuffer c = wgpuCommandEncoderFinish(e, nullptr);
+    wgpuQueueSubmit(queue(), 1, &c);
+    wgpuCommandBufferRelease(c);
+    wgpuCommandEncoderRelease(e);
+    wgpuTextureRelease(st.texture);
+    return VK_SUCCESS;
+}
+} // extern "C"

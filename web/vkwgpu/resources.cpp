@@ -1,0 +1,1224 @@
+// Vulkan on WebGPU: device, memory, images, descriptors, pipelines (web/README.md). Commands are in commands.cpp.
+#include "internal.h"
+#include <emscripten/em_js.h>
+#include <emscripten/emscripten.h>
+#include <algorithm>
+#include <unordered_set>
+
+namespace vkw
+{
+Caps caps;
+static WGPUDevice g_dev;
+static WGPUQueue g_queue;
+static uint64_t g_id = 1;
+static std::unordered_map<uint64_t, VkBuffer> g_buffers;
+static VkDeviceSize g_gpuBytes;
+static uint32_t g_allocs;
+
+EM_JS(void, vkw_log_js, (int level, const char *s), {
+    const t = UTF8ToString(s);
+    (level >= 2 ? console.error : level == 1 ? console.warn : console.log)('[vkwgpu] ' + t);
+});
+void logf(int level, const char *fmt, ...)
+{
+    char buf[2048];
+    va_list a;
+    va_start(a, fmt);
+    vsnprintf(buf, sizeof buf, fmt, a);
+    va_end(a);
+    vkw_log_js(level, buf);
+}
+WGPUDevice dev() { return g_dev; }
+WGPUQueue queue() { return g_queue; }
+uint64_t nextId() { return g_id++; }
+WGPUStringView sv(const char *s) { return {s, WGPU_STRLEN}; }
+WGPUStringView sv(const std::string &s) { return {s.data(), s.size()}; }
+
+static void initDevice()
+{
+    if (g_dev)
+        return;
+    g_dev = emscripten_webgpu_get_device();
+    if (!g_dev)
+    {
+        logf(2, "no WebGPU device (the page must set Module.preinitializedWebGPUDevice)");
+        abort();
+    }
+    g_queue = wgpuDeviceGetQueue(g_dev);
+    wgpuDeviceGetLimits(g_dev, &caps.lim);
+    auto has = [](WGPUFeatureName f) { return (bool)wgpuDeviceHasFeature(g_dev, f); };
+    caps.float32Filterable = has(WGPUFeatureName_Float32Filterable);
+    caps.float32Blendable = has(WGPUFeatureName_Float32Blendable);
+    caps.tier1 = has(WGPUFeatureName_TextureFormatsTier1);
+    caps.tier2 = has(WGPUFeatureName_TextureFormatsTier2);
+    caps.bc = has(WGPUFeatureName_TextureCompressionBC);
+    caps.indirectFirst = has(WGPUFeatureName_IndirectFirstInstance);
+    caps.d32s8 = has(WGPUFeatureName_Depth32FloatStencil8);
+    logf(0, "device: f32filter %d f32blend %d tier1 %d tier2 %d bc %d; textures/stage %u, storage buffers %u, storage textures %u, 2D %u",
+         caps.float32Filterable, caps.float32Blendable, caps.tier1, caps.tier2, caps.bc, caps.lim.maxSampledTexturesPerShaderStage,
+         caps.lim.maxStorageBuffersPerShaderStage, caps.lim.maxStorageTexturesPerShaderStage, caps.lim.maxTextureDimension2D);
+}
+
+FormatInfo formatInfo(VkFormat f)
+{
+    auto mk = [](WGPUTextureFormat w, uint32_t bytes, bool render, bool storage, bool filter = true, bool integer = false) {
+        FormatInfo i;
+        i.f = w, i.bytes = bytes, i.renderable = render, i.storage = storage, i.filter = filter, i.integer = integer;
+        return i;
+    };
+    FormatInfo i;
+    switch (f)
+    {
+    case VK_FORMAT_R8_UNORM: return mk(WGPUTextureFormat_R8Unorm, 1, true, caps.tier1);
+    case VK_FORMAT_R8G8_UNORM: return mk(WGPUTextureFormat_RG8Unorm, 2, true, caps.tier1);
+    case VK_FORMAT_R8G8B8A8_UNORM: i = mk(WGPUTextureFormat_RGBA8Unorm, 4, true, true); i.srgbPair = WGPUTextureFormat_RGBA8UnormSrgb; return i;
+    case VK_FORMAT_R8G8B8A8_SRGB: i = mk(WGPUTextureFormat_RGBA8UnormSrgb, 4, true, false); i.srgbPair = WGPUTextureFormat_RGBA8Unorm; return i;
+    case VK_FORMAT_B8G8R8A8_UNORM: i = mk(WGPUTextureFormat_BGRA8Unorm, 4, true, false); i.srgbPair = WGPUTextureFormat_BGRA8UnormSrgb; return i;
+    case VK_FORMAT_B8G8R8A8_SRGB: i = mk(WGPUTextureFormat_BGRA8UnormSrgb, 4, true, false); i.srgbPair = WGPUTextureFormat_BGRA8Unorm; return i;
+    case VK_FORMAT_R16_SFLOAT: return mk(WGPUTextureFormat_R16Float, 2, true, caps.tier1);
+    case VK_FORMAT_R16G16_SFLOAT: return mk(WGPUTextureFormat_RG16Float, 4, true, caps.tier1);
+    case VK_FORMAT_R16G16B16A16_SFLOAT: return mk(WGPUTextureFormat_RGBA16Float, 8, true, true);
+    case VK_FORMAT_R32_SFLOAT: return mk(WGPUTextureFormat_R32Float, 4, true, true, caps.float32Filterable);
+    case VK_FORMAT_R32G32_SFLOAT: return mk(WGPUTextureFormat_RG32Float, 8, true, true, caps.float32Filterable);
+    case VK_FORMAT_R32G32B32A32_SFLOAT: return mk(WGPUTextureFormat_RGBA32Float, 16, true, true, caps.float32Filterable);
+    case VK_FORMAT_R32_UINT: return mk(WGPUTextureFormat_R32Uint, 4, true, true, false, true);
+    case VK_FORMAT_R32G32_UINT: return mk(WGPUTextureFormat_RG32Uint, 8, true, true, false, true);
+    case VK_FORMAT_R32G32B32A32_UINT: return mk(WGPUTextureFormat_RGBA32Uint, 16, true, true, false, true);
+    case VK_FORMAT_D32_SFLOAT: i = mk(WGPUTextureFormat_Depth32Float, 4, true, false, false); i.depth = true; return i;
+    case VK_FORMAT_D16_UNORM: i = mk(WGPUTextureFormat_Depth16Unorm, 2, true, false, false); i.depth = true; return i;
+    case VK_FORMAT_D24_UNORM_S8_UINT: i = mk(WGPUTextureFormat_Depth24PlusStencil8, 4, true, false, false); i.depth = i.stencil = true; return i;
+    case VK_FORMAT_D32_SFLOAT_S8_UINT:
+        if (!caps.d32s8) return i;
+        i = mk(WGPUTextureFormat_Depth32FloatStencil8, 8, true, false, false); i.depth = i.stencil = true; return i;
+    case VK_FORMAT_S8_UINT: i = mk(WGPUTextureFormat_Stencil8, 1, true, false, false); i.stencil = true; return i;
+    case VK_FORMAT_BC4_UNORM_BLOCK: if (!caps.bc) return i; i = mk(WGPUTextureFormat_BC4RUnorm, 8, false, false); i.block = 4; return i;
+    case VK_FORMAT_BC7_UNORM_BLOCK: if (!caps.bc) return i; i = mk(WGPUTextureFormat_BC7RGBAUnorm, 16, false, false); i.block = 4; return i;
+    case VK_FORMAT_BC7_SRGB_BLOCK: if (!caps.bc) return i; i = mk(WGPUTextureFormat_BC7RGBAUnormSrgb, 16, false, false); i.block = 4; return i;
+    default: return i;
+    }
+}
+WGPUTextureFormat formatFromName(const std::string &n)
+{
+    static const std::map<std::string, WGPUTextureFormat> m = {
+        {"rgba8unorm", WGPUTextureFormat_RGBA8Unorm}, {"rgba16float", WGPUTextureFormat_RGBA16Float}, {"rgba32float", WGPUTextureFormat_RGBA32Float},
+        {"r32float", WGPUTextureFormat_R32Float}, {"rg32float", WGPUTextureFormat_RG32Float}, {"r32uint", WGPUTextureFormat_R32Uint},
+        {"rg32uint", WGPUTextureFormat_RG32Uint}, {"rgba32uint", WGPUTextureFormat_RGBA32Uint}, {"r8unorm", WGPUTextureFormat_R8Unorm},
+        {"rg8unorm", WGPUTextureFormat_RG8Unorm}, {"rg16float", WGPUTextureFormat_RG16Float}, {"r16float", WGPUTextureFormat_R16Float},
+        {"bgra8unorm", WGPUTextureFormat_BGRA8Unorm}};
+    auto it = m.find(n);
+    return it == m.end() ? WGPUTextureFormat_Undefined : it->second;
+}
+
+// ------------------------------------------------------------------------------------------------ buffers
+void retire(WGPUBuffer b)
+{
+    if (!b) return;
+    wgpuBufferDestroy(b);
+    wgpuBufferRelease(b);
+}
+VkBuffer liveBuffer(uint64_t id)
+{
+    auto it = g_buffers.find(id);
+    return it == g_buffers.end() ? nullptr : it->second;
+}
+WGPUBuffer gpuOf(VkBuffer b)
+{
+    if (b->gpu)
+        return b->gpu;
+    WGPUBufferDescriptor d{};
+    d.size = b->size;
+    d.usage = WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst;
+    if (b->usage & VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT) d.usage |= WGPUBufferUsage_Uniform;
+    if (b->usage & VK_BUFFER_USAGE_STORAGE_BUFFER_BIT) d.usage |= WGPUBufferUsage_Storage;
+    if (b->usage & VK_BUFFER_USAGE_INDEX_BUFFER_BIT) d.usage |= WGPUBufferUsage_Index;
+    if (b->usage & VK_BUFFER_USAGE_VERTEX_BUFFER_BIT) d.usage |= WGPUBufferUsage_Vertex;
+    if (b->usage & VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT) d.usage |= WGPUBufferUsage_Indirect;
+    b->gpu = wgpuDeviceCreateBuffer(dev(), &d);
+    g_gpuBytes += b->size;
+    return b->gpu;
+}
+void syncHost(VkBuffer b)
+{
+    if (!b->shadow || b->syncSerial == submitSerial + 1)
+        return;
+    b->syncSerial = submitSerial + 1;
+    WGPUBuffer g = gpuOf(b);
+    if (b->sent.empty())
+    {
+        b->sent.assign(b->shadow, b->shadow + b->size);
+        wgpuQueueWriteBuffer(queue(), g, 0, b->shadow, b->size);
+        return;
+    }
+    constexpr size_t kChunk = 16384;
+    size_t run = SIZE_MAX;
+    auto flush = [&](size_t end) {
+        if (run == SIZE_MAX) return;
+        memcpy(b->sent.data() + run, b->shadow + run, end - run);
+        wgpuQueueWriteBuffer(queue(), g, run, b->shadow + run, end - run);
+        run = SIZE_MAX;
+    };
+    for (size_t o = 0; o < b->size; o += kChunk)
+    {
+        const size_t n = std::min<size_t>(kChunk, b->size - o);
+        if (memcmp(b->shadow + o, b->sent.data() + o, n) != 0)
+        {
+            if (run == SIZE_MAX) run = o;
+        }
+        else
+            flush(o);
+    }
+    flush(b->size);
+}
+
+// ------------------------------------------------------------------------------------------------ shader modules
+Module::~Module()
+{
+    if (mod) wgpuShaderModuleRelease(mod);
+}
+WGPUShaderModule Module::get()
+{
+    if (!mod)
+    {
+        WGPUShaderSourceWGSL src{};
+        src.chain.sType = WGPUSType_ShaderSourceWGSL;
+        src.code = sv(code);
+        WGPUShaderModuleDescriptor d{};
+        d.nextInChain = &src.chain;
+        d.label = sv(name);
+        mod = wgpuDeviceCreateShaderModule(dev(), &d);
+        code.clear();
+        code.shrink_to_fit();
+    }
+    return mod;
+}
+static std::vector<std::string> split(const std::string &s)
+{
+    std::vector<std::string> r;
+    size_t i = 0;
+    while (i < s.size())
+    {
+        size_t j = s.find(' ', i);
+        if (j == std::string::npos) j = s.size();
+        if (j > i) r.push_back(s.substr(i, j - i));
+        i = j + 1;
+    }
+    return r;
+}
+static WGPUTextureViewDimension dimFromName(const std::string &n)
+{
+    if (n == "3d") return WGPUTextureViewDimension_3D;
+    if (n == "cube") return WGPUTextureViewDimension_Cube;
+    if (n == "2d_array" || n == "depth_2d_array") return WGPUTextureViewDimension_2DArray;
+    return WGPUTextureViewDimension_2D;
+}
+static std::shared_ptr<Module> parseModule(const char *text, size_t n)
+{
+    auto m = std::make_shared<Module>();
+    m->code.assign(text, strnlen(text, n));
+    const std::string &t = m->code;
+    size_t i = 0;
+    while (t.compare(i, 3, "//!") == 0)
+    {
+        size_t e = t.find('\n', i);
+        auto w = split(t.substr(i + 3, e - i - 3));
+        i = e + 1;
+        if (w.empty()) continue;
+        if (w[0] == "name" && w.size() > 1) m->name = w[1];
+        else if (w[0] == "points") m->points = true;
+        else if (w[0] == "out") for (size_t k = 1; k < w.size(); ++k) m->outputs.push_back((uint32_t)atoi(w[k].c_str()));
+        else if (w[0] == "b" && w.size() > 3)
+        {
+            Binding b;
+            b.group = (uint32_t)atoi(w[1].c_str());
+            b.binding = (uint32_t)atoi(w[2].c_str());
+            if (w[3] == "uniform") b.kind = Binding::Uniform;
+            else if (w[3] == "storage") b.kind = w[4] == "rw" ? Binding::StorageRw : Binding::StorageRo;
+            else if (w[3] == "sampler") b.kind = w[4] == "cmp" ? Binding::SamplerCmp : Binding::Sampler;
+            else if (w[3] == "texture")
+            {
+                b.kind = Binding::Texture;
+                b.multisampled = w[4] == "multisampled_2d";
+                b.dim = dimFromName(w[4]);
+                if (w[5] == "u32") b.sample = WGPUTextureSampleType_Uint;
+                else if (w[5] == "depth") b.sample = WGPUTextureSampleType_Depth;
+                else b.sample = (w[6] == "load" || b.multisampled) ? WGPUTextureSampleType_UnfilterableFloat : WGPUTextureSampleType_Float;
+            }
+            else
+            {
+                b.kind = Binding::Image;
+                b.dim = dimFromName(w[4]);
+                b.format = formatFromName(w[5]);
+                b.access = w[6] == "read" ? WGPUStorageTextureAccess_ReadOnly
+                         : w[6] == "write" ? WGPUStorageTextureAccess_WriteOnly : WGPUStorageTextureAccess_ReadWrite;
+            }
+            if (b.group == kPushGroup)
+                (b.binding == 0 ? m->usesPush : m->usesDraw) = true;
+            else
+                m->bindings.push_back(b);
+        }
+    }
+    for (size_t p = t.find("@id("); p != std::string::npos; p = t.find("@id(", p + 4))
+    {
+        const size_t e = t.find(';', p);
+        const std::string decl = t.substr(p, e - p);
+        m->overrides.push_back({(uint32_t)atoi(t.c_str() + p + 4), decl.find("f32") != std::string::npos});
+    }
+    if (m->name.empty())
+        logf(1, "a shader module without a `//!name` record: was it converted by web/tools/build_shaders.py?");
+    return m;
+}
+
+// ------------------------------------------------------------------------------------------------ layouts
+static GroupLayout *groupLayout(std::vector<Binding> bs)
+{
+    static std::map<std::string, std::unique_ptr<GroupLayout>> cache;
+    std::sort(bs.begin(), bs.end(), [](const Binding &a, const Binding &b) { return a.binding < b.binding; });
+    std::string key;
+    for (const Binding &b : bs)
+    {
+        char k[96];
+        snprintf(k, sizeof k, "%u:%d:%d:%d:%d:%d:%d:%u;", b.binding, b.kind, (int)b.dim, (int)b.sample, (int)b.format, (int)b.access,
+                 b.multisampled, (unsigned)b.stages);
+        key += k;
+    }
+    auto &slot = cache[key];
+    if (slot)
+        return slot.get();
+    slot = std::make_unique<GroupLayout>();
+    std::vector<WGPUBindGroupLayoutEntry> es;
+    for (const Binding &b : bs)
+    {
+        WGPUBindGroupLayoutEntry e{};
+        e.binding = b.binding;
+        e.visibility = b.stages;
+        switch (b.kind)
+        {
+        case Binding::Uniform: e.buffer.type = WGPUBufferBindingType_Uniform; break;
+        case Binding::StorageRo: e.buffer.type = WGPUBufferBindingType_ReadOnlyStorage; break;
+        case Binding::StorageRw: e.buffer.type = WGPUBufferBindingType_Storage; break;
+        case Binding::Sampler: e.sampler.type = WGPUSamplerBindingType_Filtering; break;
+        case Binding::SamplerCmp: e.sampler.type = WGPUSamplerBindingType_Comparison; break;
+        case Binding::Texture:
+            e.texture.sampleType = b.sample;
+            e.texture.viewDimension = b.dim;
+            e.texture.multisampled = b.multisampled;
+            break;
+        case Binding::Image:
+            e.storageTexture.access = b.access;
+            e.storageTexture.format = b.format;
+            e.storageTexture.viewDimension = b.dim;
+            break;
+        }
+        es.push_back(e);
+    }
+    WGPUBindGroupLayoutDescriptor d{};
+    d.entryCount = es.size();
+    d.entries = es.data();
+    slot->layout = wgpuDeviceCreateBindGroupLayout(dev(), &d);
+    slot->bindings = std::move(bs);
+    return slot.get();
+}
+WGPUBindGroupLayout pushLayout()
+{
+    static WGPUBindGroupLayout l;
+    if (!l)
+    {
+        WGPUBindGroupLayoutEntry e[2]{};
+        for (int i = 0; i < 2; ++i)
+        {
+            e[i].binding = (uint32_t)i;
+            e[i].visibility = WGPUShaderStage_Vertex | WGPUShaderStage_Fragment | WGPUShaderStage_Compute;
+            e[i].buffer.type = WGPUBufferBindingType_Uniform;
+            e[i].buffer.hasDynamicOffset = true;
+        }
+        WGPUBindGroupLayoutDescriptor d{};
+        d.entryCount = 2;
+        d.entries = e;
+        l = wgpuDeviceCreateBindGroupLayout(dev(), &d);
+    }
+    return l;
+}
+WGPUBindGroup emptyGroup()
+{
+    static WGPUBindGroup g;
+    if (!g)
+    {
+        WGPUBindGroupDescriptor d{};
+        d.layout = groupLayout({})->layout;
+        g = wgpuDeviceCreateBindGroup(dev(), &d);
+    }
+    return g;
+}
+static PipeLayout *pipeLayout(std::initializer_list<std::pair<const Module *, WGPUShaderStage>> mods)
+{
+    static std::map<std::string, std::unique_ptr<PipeLayout>> cache;
+    std::map<uint32_t, Binding> groups[3];
+    PipeLayout pl;
+    for (auto [m, stage] : mods)
+    {
+        if (!m) continue;
+        pl.push |= m->usesPush || m->usesDraw;
+        for (Binding b : m->bindings)
+        {
+            if (b.group > 2) continue;
+            b.stages = stage;
+            auto [it, fresh] = groups[b.group].emplace(b.binding, b);
+            if (!fresh)
+            {
+                it->second.stages |= stage;
+                if (b.sample == WGPUTextureSampleType_Float) it->second.sample = b.sample;
+                if (b.kind == Binding::StorageRw) it->second.kind = b.kind;
+            }
+            pl.groupCount = std::max(pl.groupCount, b.group + 1);
+        }
+    }
+    if (pl.push) pl.groupCount = 4;
+    std::string key = pl.push ? "p" : "-";
+    WGPUBindGroupLayout ls[4]{};
+    for (uint32_t g = 0; g < std::min(pl.groupCount, 3u); ++g)
+    {
+        std::vector<Binding> v;
+        for (auto &[k, b] : groups[g]) v.push_back(b);
+        pl.groups[g] = groupLayout(v);
+        ls[g] = pl.groups[g]->layout;
+        key += std::to_string((uintptr_t)pl.groups[g]) + ",";
+    }
+    if (pl.push) ls[3] = pushLayout();
+    auto &slot = cache[key];
+    if (!slot)
+    {
+        WGPUPipelineLayoutDescriptor d{};
+        d.bindGroupLayoutCount = pl.groupCount;
+        d.bindGroupLayouts = ls;
+        pl.layout = wgpuDeviceCreatePipelineLayout(dev(), &d);
+        slot = std::make_unique<PipeLayout>(pl);
+    }
+    return slot.get();
+}
+
+// ------------------------------------------------------------------------------------------------ pipelines
+struct Constants
+{
+    std::vector<std::string> keys;
+    std::vector<WGPUConstantEntry> e;
+    void fill(const Module &m, const std::map<uint32_t, uint32_t> &spec)
+    {
+        keys.reserve(m.overrides.size());
+        for (auto [id, isF] : m.overrides)
+        {
+            auto it = spec.find(id);
+            if (it == spec.end()) continue;
+            keys.push_back(std::to_string(id));
+            WGPUConstantEntry c{};
+            c.key = sv(keys.back());
+            float f;
+            memcpy(&f, &it->second, 4);
+            c.value = isF ? (double)f : (double)(int32_t)it->second;
+            e.push_back(c);
+        }
+    }
+};
+bool prepare(VkPipeline p)
+{
+    if (p->failed) return false;
+    if (p->layout) return true;
+    if (p->compute)
+    {
+        if (!p->cs) { p->failed = true; return false; }
+        p->layout = pipeLayout({{p->cs.get(), WGPUShaderStage_Compute}});
+        Constants c;
+        c.fill(*p->cs, p->csSpec);
+        WGPUComputePipelineDescriptor d{};
+        d.label = sv(p->cs->name);
+        d.layout = p->layout->layout;
+        d.compute.module = p->cs->get();
+        d.compute.entryPoint = sv("main");
+        d.compute.constantCount = c.e.size();
+        d.compute.constants = c.e.data();
+        p->cp = wgpuDeviceCreateComputePipeline(dev(), &d);
+        return p->cp != nullptr;
+    }
+    if (!p->vs) { p->failed = true; return false; }
+    p->layout = pipeLayout({{p->vs.get(), WGPUShaderStage_Vertex}, {p->fs.get(), WGPUShaderStage_Fragment}});
+    return true;
+}
+static WGPUCompareFunction cmp(VkCompareOp o) { return (WGPUCompareFunction)(WGPUCompareFunction_Never + (int)[](VkCompareOp v) {
+    switch (v) { case VK_COMPARE_OP_NEVER: return 0; case VK_COMPARE_OP_LESS: return 1; case VK_COMPARE_OP_EQUAL: return 2;
+        case VK_COMPARE_OP_LESS_OR_EQUAL: return 3; case VK_COMPARE_OP_GREATER: return 4; case VK_COMPARE_OP_NOT_EQUAL: return 5;
+        case VK_COMPARE_OP_GREATER_OR_EQUAL: return 6; default: return 7; } }(o)); }
+static WGPUStencilOperation sop(VkStencilOp o)
+{
+    switch (o)
+    {
+    case VK_STENCIL_OP_ZERO: return WGPUStencilOperation_Zero;
+    case VK_STENCIL_OP_REPLACE: return WGPUStencilOperation_Replace;
+    case VK_STENCIL_OP_INVERT: return WGPUStencilOperation_Invert;
+    case VK_STENCIL_OP_INCREMENT_AND_CLAMP: return WGPUStencilOperation_IncrementClamp;
+    case VK_STENCIL_OP_DECREMENT_AND_CLAMP: return WGPUStencilOperation_DecrementClamp;
+    case VK_STENCIL_OP_INCREMENT_AND_WRAP: return WGPUStencilOperation_IncrementWrap;
+    case VK_STENCIL_OP_DECREMENT_AND_WRAP: return WGPUStencilOperation_DecrementWrap;
+    default: return WGPUStencilOperation_Keep;
+    }
+}
+static WGPUBlendFactor bf(VkBlendFactor f)
+{
+    switch (f)
+    {
+    case VK_BLEND_FACTOR_ZERO: return WGPUBlendFactor_Zero;
+    case VK_BLEND_FACTOR_SRC_COLOR: return WGPUBlendFactor_Src;
+    case VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR: return WGPUBlendFactor_OneMinusSrc;
+    case VK_BLEND_FACTOR_DST_COLOR: return WGPUBlendFactor_Dst;
+    case VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR: return WGPUBlendFactor_OneMinusDst;
+    case VK_BLEND_FACTOR_SRC_ALPHA: return WGPUBlendFactor_SrcAlpha;
+    case VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA: return WGPUBlendFactor_OneMinusSrcAlpha;
+    case VK_BLEND_FACTOR_DST_ALPHA: return WGPUBlendFactor_DstAlpha;
+    case VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA: return WGPUBlendFactor_OneMinusDstAlpha;
+    default: return WGPUBlendFactor_One;
+    }
+}
+static WGPUBlendOperation bo(VkBlendOp o)
+{
+    switch (o)
+    {
+    case VK_BLEND_OP_SUBTRACT: return WGPUBlendOperation_Subtract;
+    case VK_BLEND_OP_REVERSE_SUBTRACT: return WGPUBlendOperation_ReverseSubtract;
+    case VK_BLEND_OP_MIN: return WGPUBlendOperation_Min;
+    case VK_BLEND_OP_MAX: return WGPUBlendOperation_Max;
+    default: return WGPUBlendOperation_Add;
+    }
+}
+static WGPUVertexFormat vf(VkFormat f)
+{
+    switch (f)
+    {
+    case VK_FORMAT_R32_SFLOAT: return WGPUVertexFormat_Float32;
+    case VK_FORMAT_R32G32_SFLOAT: return WGPUVertexFormat_Float32x2;
+    case VK_FORMAT_R32G32B32_SFLOAT: return WGPUVertexFormat_Float32x3;
+    case VK_FORMAT_R32G32B32A32_SFLOAT: return WGPUVertexFormat_Float32x4;
+    case VK_FORMAT_R32_UINT: return WGPUVertexFormat_Uint32;
+    case VK_FORMAT_R32G32B32A32_UINT: return WGPUVertexFormat_Uint32x4;
+    case VK_FORMAT_R8G8B8A8_UNORM: return WGPUVertexFormat_Unorm8x4;
+    default: logf(2, "vertex format %d is not mapped", (int)f); return WGPUVertexFormat_Float32;
+    }
+}
+WGPURenderPipeline renderPipeline(VkPipeline p, float bias, float clamp, float slope)
+{
+    if (!prepare(p)) return nullptr;
+    for (auto &v : p->rp)
+        if (v.bias == bias && v.clamp == clamp && v.slope == slope) return v.p;
+    Constants vc, fc;
+    vc.fill(*p->vs, p->vsSpec);
+    std::vector<WGPUVertexAttribute> attrs(p->va.size());
+    std::vector<WGPUVertexBufferLayout> bufs;
+    size_t at = 0;
+    uint32_t maxB = 0;
+    for (auto &b : p->vb) maxB = std::max(maxB, b.binding + 1);
+    bufs.resize(maxB);
+    for (uint32_t i = 0; i < maxB; ++i)
+    {
+        bufs[i].stepMode = WGPUVertexStepMode_Vertex;
+        const size_t first = at;
+        for (auto &a : p->va)
+            if (a.binding == i) attrs[at].format = vf(a.format), attrs[at].offset = a.offset, attrs[at].shaderLocation = a.location, ++at;
+        bufs[i].attributes = attrs.data() + first;
+        bufs[i].attributeCount = at - first;
+    }
+    for (auto &b : p->vb)
+    {
+        bufs[b.binding].arrayStride = b.stride;
+        bufs[b.binding].stepMode = b.inputRate == VK_VERTEX_INPUT_RATE_INSTANCE ? WGPUVertexStepMode_Instance : WGPUVertexStepMode_Vertex;
+    }
+    WGPURenderPipelineDescriptor d{};
+    std::string label = p->vs->name + "+" + (p->fs ? p->fs->name : "-");
+    d.label = sv(label);
+    d.layout = p->layout->layout;
+    d.vertex.module = p->vs->get();
+    d.vertex.entryPoint = sv("main");
+    d.vertex.constantCount = vc.e.size();
+    d.vertex.constants = vc.e.data();
+    d.vertex.bufferCount = bufs.size();
+    d.vertex.buffers = bufs.data();
+    switch (p->topology)
+    {
+    case VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP: d.primitive.topology = WGPUPrimitiveTopology_TriangleStrip; break;
+    case VK_PRIMITIVE_TOPOLOGY_LINE_LIST: d.primitive.topology = WGPUPrimitiveTopology_LineList; break;
+    case VK_PRIMITIVE_TOPOLOGY_LINE_STRIP: d.primitive.topology = WGPUPrimitiveTopology_LineStrip; break;
+    case VK_PRIMITIVE_TOPOLOGY_POINT_LIST:
+        d.primitive.topology = p->vs->points ? WGPUPrimitiveTopology_TriangleList : WGPUPrimitiveTopology_PointList;
+        break;
+    default: d.primitive.topology = WGPUPrimitiveTopology_TriangleList; break;
+    }
+    d.primitive.frontFace = p->raster.frontFace == VK_FRONT_FACE_CLOCKWISE ? WGPUFrontFace_CW : WGPUFrontFace_CCW;
+    const bool pts = p->topology == VK_PRIMITIVE_TOPOLOGY_POINT_LIST;
+    d.primitive.cullMode = pts || p->raster.cullMode == VK_CULL_MODE_NONE ? WGPUCullMode_None
+                         : p->raster.cullMode == VK_CULL_MODE_FRONT_BIT ? WGPUCullMode_Front : WGPUCullMode_Back;
+    d.multisample.count = (uint32_t)p->samples;
+    d.multisample.mask = 0xFFFFFFFFu;
+    WGPUDepthStencilState ds{};
+    if (p->depthFormat != WGPUTextureFormat_Undefined)
+    {
+        const bool test = p->hasDs && p->ds.depthTestEnable;
+        ds.format = p->depthFormat;
+        ds.depthWriteEnabled = test && p->ds.depthWriteEnable ? WGPUOptionalBool_True : WGPUOptionalBool_False;
+        ds.depthCompare = test ? cmp(p->ds.depthCompareOp) : WGPUCompareFunction_Always;
+        auto face = [&](const VkStencilOpState &s) {
+            WGPUStencilFaceState f{};
+            f.compare = p->hasDs && p->ds.stencilTestEnable ? cmp(s.compareOp) : WGPUCompareFunction_Always;
+            f.failOp = sop(s.failOp), f.depthFailOp = sop(s.depthFailOp), f.passOp = sop(s.passOp);
+            if (!p->hasDs || !p->ds.stencilTestEnable) f.failOp = f.depthFailOp = f.passOp = WGPUStencilOperation_Keep;
+            return f;
+        };
+        ds.stencilFront = face(p->ds.front);
+        ds.stencilBack = face(p->ds.back);
+        ds.stencilReadMask = p->hasDs && p->ds.stencilTestEnable ? p->ds.front.compareMask : 0xFFFFFFFFu;
+        ds.stencilWriteMask = p->hasDs && p->ds.stencilTestEnable ? p->ds.front.writeMask : 0xFFFFFFFFu;
+        if (d.primitive.topology == WGPUPrimitiveTopology_TriangleList || d.primitive.topology == WGPUPrimitiveTopology_TriangleStrip)
+            ds.depthBias = (int32_t)bias, ds.depthBiasSlopeScale = slope, ds.depthBiasClamp = clamp;
+        d.depthStencil = &ds;
+    }
+    WGPUFragmentState fs{};
+    std::vector<WGPUColorTargetState> targets(p->colorFormats.size());
+    std::vector<WGPUBlendState> blends(p->colorFormats.size());
+    if (p->fs)
+    {
+        fc.fill(*p->fs, p->fsSpec);
+        for (size_t i = 0; i < targets.size(); ++i)
+        {
+            targets[i].format = p->colorFormats[i];
+            VkPipelineColorBlendAttachmentState b{};
+            b.colorWriteMask = 0xF;
+            if (i < p->blend.size()) b = p->blend[i];
+            const bool out = std::find(p->fs->outputs.begin(), p->fs->outputs.end(), (uint32_t)i) != p->fs->outputs.end();
+            targets[i].writeMask = out ? (WGPUColorWriteMask)(b.colorWriteMask & 0xF) : WGPUColorWriteMask_None;
+            if (b.blendEnable && out)
+            {
+                blends[i].color = {bo(b.colorBlendOp), bf(b.srcColorBlendFactor), bf(b.dstColorBlendFactor)};
+                blends[i].alpha = {bo(b.alphaBlendOp), bf(b.srcAlphaBlendFactor), bf(b.dstAlphaBlendFactor)};
+                targets[i].blend = &blends[i];
+            }
+        }
+        fs.module = p->fs->get();
+        fs.entryPoint = sv("main");
+        fs.constantCount = fc.e.size();
+        fs.constants = fc.e.data();
+        fs.targetCount = targets.size();
+        fs.targets = targets.data();
+        d.fragment = &fs;
+    }
+    WGPURenderPipeline rp = wgpuDeviceCreateRenderPipeline(dev(), &d);
+    p->rp.push_back({bias, clamp, slope, rp});
+    return rp;
+}
+
+// ------------------------------------------------------------------------------------------------ bind groups
+static WGPUTextureView dummyView(const Binding &b)
+{
+    static std::map<std::string, WGPUTextureView> cache;
+    char k[64];
+    snprintf(k, sizeof k, "%d:%d:%d:%d", b.kind, (int)b.dim, (int)b.sample, (int)b.format);
+    auto &v = cache[k];
+    if (v) return v;
+    WGPUTextureDescriptor d{};
+    d.dimension = b.dim == WGPUTextureViewDimension_3D ? WGPUTextureDimension_3D : WGPUTextureDimension_2D;
+    d.size = {1, 1, b.dim == WGPUTextureViewDimension_Cube ? 6u : 1u};
+    d.mipLevelCount = 1;
+    d.sampleCount = b.multisampled ? 4 : 1;
+    if (b.kind == Binding::Image) d.format = b.format, d.usage = WGPUTextureUsage_StorageBinding;
+    else
+    {
+        d.format = b.sample == WGPUTextureSampleType_Uint ? WGPUTextureFormat_R32Uint
+                 : b.sample == WGPUTextureSampleType_Depth ? WGPUTextureFormat_Depth32Float : WGPUTextureFormat_RGBA8Unorm;
+        d.usage = WGPUTextureUsage_TextureBinding | (b.multisampled ? WGPUTextureUsage_RenderAttachment : WGPUTextureUsage_None);
+    }
+    WGPUTexture t = wgpuDeviceCreateTexture(dev(), &d);
+    WGPUTextureViewDescriptor vd{};
+    vd.dimension = b.dim;
+    vd.mipLevelCount = 1;
+    vd.arrayLayerCount = d.dimension == WGPUTextureDimension_3D ? 1 : d.size.depthOrArrayLayers;
+    v = wgpuTextureCreateView(t, &vd);
+    return v;
+}
+static WGPUBuffer dummyBuffer()
+{
+    static WGPUBuffer b;
+    if (!b)
+    {
+        WGPUBufferDescriptor d{};
+        d.size = 65536;
+        d.usage = WGPUBufferUsage_Uniform | WGPUBufferUsage_Storage;
+        b = wgpuDeviceCreateBuffer(dev(), &d);
+    }
+    return b;
+}
+static WGPUSampler dummySampler(bool compare)
+{
+    static WGPUSampler s[2];
+    if (!s[compare])
+    {
+        WGPUSamplerDescriptor d{};
+        d.addressModeU = d.addressModeV = d.addressModeW = WGPUAddressMode_ClampToEdge;
+        d.magFilter = d.minFilter = WGPUFilterMode_Linear;
+        d.mipmapFilter = WGPUMipmapFilterMode_Linear;
+        d.lodMaxClamp = 32.f;
+        d.maxAnisotropy = 1;
+        if (compare) d.compare = WGPUCompareFunction_Less;
+        s[compare] = wgpuDeviceCreateSampler(dev(), &d);
+    }
+    return s[compare];
+}
+VkDescriptorSet_T::Group &bindGroup(VkDescriptorSet set, GroupLayout *gl)
+{
+    for (auto &g : set->groups)
+        if (g.layout == gl) return g;
+    VkDescriptorSet_T::Group g{gl, nullptr, {}, {}, {}};
+    std::vector<WGPUBindGroupEntry> es;
+    for (const Binding &b : gl->bindings)
+    {
+        WGPUBindGroupEntry e{};
+        e.binding = b.binding;
+        uint32_t bn = b.binding >= kSamplerShift ? b.binding - kSamplerShift : b.binding, el = 0;
+        if (bn >= 100) el = (bn - 100) % 8, bn = (bn - 100) / 8;    // an array of combined samplers, one binding each
+        auto it = set->slots.find(bn * 64 + el);
+        const VkDescriptorSet_T::Slot *s = it == set->slots.end() ? nullptr : &it->second;
+        bool missing = false;
+        switch (b.kind)
+        {
+        case Binding::Uniform: case Binding::StorageRo: case Binding::StorageRw:
+            if (s && s->buf)
+            {
+                e.buffer = gpuOf(s->buf);
+                e.offset = s->off;
+                e.size = s->range == VK_WHOLE_SIZE ? s->buf->size - s->off : std::min<uint64_t>((s->range + 15) & ~15ull, s->buf->size - s->off);
+                if (b.kind == Binding::Uniform) e.size = std::min<uint64_t>(e.size, caps.lim.maxUniformBufferBindingSize);
+                if (s->buf->shadow)
+                {
+                    g.host.push_back(s->buf);
+                    if (b.kind == Binding::StorageRw) g.hostWritten.push_back(s->buf), s->buf->gpuWritten = true;
+                }
+            }
+            else missing = true, e.buffer = dummyBuffer(), e.size = 65536;
+            break;
+        case Binding::Sampler: case Binding::SamplerCmp:
+            if (s && s->smp) e.sampler = s->smp->smp;
+            else missing = true, e.sampler = dummySampler(b.kind == Binding::SamplerCmp);
+            break;
+        case Binding::Texture: case Binding::Image:
+            if (s && s->view)
+            {
+                e.textureView = s->view->get(b.kind == Binding::Image);
+                if (b.kind == Binding::Image && b.access != WGPUStorageTextureAccess_ReadOnly) g.written.push_back(s->view->img);
+            }
+            else missing = true, e.textureView = dummyView(b);
+            break;
+        }
+        if (missing) logf(1, "binding %u was never written: using a stand-in", bn);
+        es.push_back(e);
+    }
+    WGPUBindGroupDescriptor d{};
+    d.layout = gl->layout;
+    d.entryCount = es.size();
+    d.entries = es.data();
+    g.group = wgpuDeviceCreateBindGroup(dev(), &d);
+    set->groups.push_back(std::move(g));
+    return set->groups.back();
+}
+} // namespace vkw
+
+using namespace vkw;
+
+void VkDescriptorSet_T::invalidate()
+{
+    for (auto &g : groups) wgpuBindGroupRelease(g.group);
+    groups.clear();
+}
+WGPUTextureView VkImageView_T::get(bool oneMip)
+{
+    WGPUTextureView &v = oneMip && desc.mipLevelCount > 1 ? single : view;
+    if (!v)
+    {
+        WGPUTextureViewDescriptor d = desc;
+        if (oneMip) d.mipLevelCount = 1;
+        v = wgpuTextureCreateView(img->tex, &d);
+    }
+    return v;
+}
+
+// ------------------------------------------------------------------------------------------------ instance, device
+extern "C" {
+VkResult vkCreateInstance(const VkInstanceCreateInfo *, const VkAllocationCallbacks *, VkInstance *o) { initDevice(); *o = (VkInstance)1; return VK_SUCCESS; }
+void vkDestroyInstance(VkInstance, const VkAllocationCallbacks *) {}
+VkResult vkEnumerateInstanceLayerProperties(uint32_t *n, VkLayerProperties *) { *n = 0; return VK_SUCCESS; }
+VkResult vkEnumerateInstanceExtensionProperties(const char *, uint32_t *n, VkExtensionProperties *) { *n = 0; return VK_SUCCESS; }
+PFN_vkVoidFunction vkGetInstanceProcAddr(VkInstance, const char *) { return nullptr; }
+PFN_vkVoidFunction vkGetDeviceProcAddr(VkDevice, const char *) { return nullptr; }
+VkResult vkEnumeratePhysicalDevices(VkInstance, uint32_t *n, VkPhysicalDevice *p)
+{
+    if (p && *n) p[0] = (VkPhysicalDevice)1;
+    *n = 1;
+    return VK_SUCCESS;
+}
+EM_JS(int, vkw_adapter_name, (char *out, int cap), {
+    const i = Module.webgpuAdapterInfo || {};
+    const s = [i.description || i.device || i.architecture, i.vendor].filter(Boolean).join(' / ') || 'WebGPU';
+    stringToUTF8(s, out, cap);
+    return i.isFallbackAdapter ? 1 : 0;
+});
+void vkGetPhysicalDeviceProperties(VkPhysicalDevice, VkPhysicalDeviceProperties *p)
+{
+    *p = {};
+    p->apiVersion = VK_API_VERSION_1_2;
+    p->driverVersion = 1;
+    p->deviceType = VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
+    vkw_adapter_name(p->deviceName, VK_MAX_PHYSICAL_DEVICE_NAME_SIZE);
+    VkPhysicalDeviceLimits &l = p->limits;
+    const WGPULimits &w = caps.lim;
+    l.maxImageDimension1D = w.maxTextureDimension1D;
+    l.maxImageDimension2D = l.maxImageDimensionCube = std::max(16384u, w.maxTextureDimension2D);   // larger ones are shrunk
+    l.maxImageDimension3D = w.maxTextureDimension3D;
+    l.maxImageArrayLayers = w.maxTextureArrayLayers;
+    l.maxUniformBufferRange = (uint32_t)w.maxUniformBufferBindingSize;
+    l.maxStorageBufferRange = (uint32_t)std::min<uint64_t>(w.maxStorageBufferBindingSize, 0xFFFFFFF0ull);
+    l.maxPushConstantsSize = kPushBytes;
+    l.maxMemoryAllocationCount = 1u << 20;
+    l.maxSamplerAllocationCount = 4000;
+    l.bufferImageGranularity = 1;
+    l.maxBoundDescriptorSets = 4;
+    // Vulkan counts what a layout declares, WebGPU what the shader uses: pipelines are checked for real when they are made
+    l.maxPerStageDescriptorSamplers = l.maxPerStageDescriptorSampledImages = 128;
+    l.maxPerStageDescriptorUniformBuffers = l.maxPerStageDescriptorStorageBuffers = l.maxPerStageDescriptorStorageImages = 64;
+    l.maxPerStageResources = 512;
+    l.maxDescriptorSetSamplers = l.maxDescriptorSetSampledImages = l.maxDescriptorSetStorageImages = 256;
+    l.maxDescriptorSetUniformBuffers = l.maxDescriptorSetStorageBuffers = 256;
+    l.maxVertexInputAttributes = w.maxVertexAttributes;
+    l.maxVertexInputBindings = w.maxVertexBuffers;
+    l.maxVertexInputAttributeOffset = l.maxVertexInputBindingStride = 2048;
+    l.maxVertexOutputComponents = l.maxFragmentInputComponents = 64;
+    l.maxFragmentOutputAttachments = l.maxColorAttachments = w.maxColorAttachments;
+    l.maxFragmentCombinedOutputResources = 64;
+    l.maxComputeSharedMemorySize = w.maxComputeWorkgroupStorageSize;
+    for (int i = 0; i < 3; ++i) l.maxComputeWorkGroupCount[i] = w.maxComputeWorkgroupsPerDimension;
+    l.maxComputeWorkGroupInvocations = w.maxComputeInvocationsPerWorkgroup;
+    l.maxComputeWorkGroupSize[0] = w.maxComputeWorkgroupSizeX;
+    l.maxComputeWorkGroupSize[1] = w.maxComputeWorkgroupSizeY;
+    l.maxComputeWorkGroupSize[2] = w.maxComputeWorkgroupSizeZ;
+    l.maxDrawIndexedIndexValue = 0xFFFFFFFEu;
+    l.maxDrawIndirectCount = 1;
+    l.maxSamplerLodBias = 0.f;
+    l.maxSamplerAnisotropy = 16.f;
+    l.maxViewports = 1;
+    l.maxViewportDimensions[0] = l.maxViewportDimensions[1] = w.maxTextureDimension2D;
+    l.minMemoryMapAlignment = 64;
+    l.minTexelBufferOffsetAlignment = 256;
+    l.minUniformBufferOffsetAlignment = w.minUniformBufferOffsetAlignment;
+    l.minStorageBufferOffsetAlignment = w.minStorageBufferOffsetAlignment;
+    l.maxFramebufferWidth = l.maxFramebufferHeight = w.maxTextureDimension2D;
+    l.maxFramebufferLayers = 1;
+    l.framebufferColorSampleCounts = l.framebufferDepthSampleCounts = l.framebufferStencilSampleCounts = l.framebufferNoAttachmentsSampleCounts =
+        l.sampledImageColorSampleCounts = l.sampledImageDepthSampleCounts = VK_SAMPLE_COUNT_1_BIT | VK_SAMPLE_COUNT_4_BIT;
+    l.sampledImageIntegerSampleCounts = l.storageImageSampleCounts = VK_SAMPLE_COUNT_1_BIT;
+    l.timestampPeriod = 0.f;             // no GPU timers yet
+    l.pointSizeRange[0] = 0.f, l.pointSizeRange[1] = 8192.f;      // points are quads here
+    l.lineWidthRange[0] = l.lineWidthRange[1] = 1.f;
+    l.optimalBufferCopyOffsetAlignment = 4;
+    l.optimalBufferCopyRowPitchAlignment = 1;
+    l.nonCoherentAtomSize = 4;
+}
+void vkGetPhysicalDeviceProperties2(VkPhysicalDevice d, VkPhysicalDeviceProperties2 *p) { vkGetPhysicalDeviceProperties(d, &p->properties); }
+void vkGetPhysicalDeviceFeatures(VkPhysicalDevice, VkPhysicalDeviceFeatures *f)
+{
+    *f = {};
+    f->fullDrawIndexUint32 = f->independentBlend = f->samplerAnisotropy = f->fragmentStoresAndAtomics = f->shaderStorageImageExtendedFormats =
+        f->largePoints = f->drawIndirectFirstInstance = VK_TRUE;
+    f->shaderStorageImageReadWithoutFormat = f->shaderStorageImageWriteWithoutFormat = VK_FALSE;
+    f->textureCompressionBC = caps.bc;
+    f->drawIndirectFirstInstance = caps.indirectFirst;
+}
+void vkGetPhysicalDeviceFeatures2(VkPhysicalDevice d, VkPhysicalDeviceFeatures2 *f) { vkGetPhysicalDeviceFeatures(d, &f->features); }
+void vkGetPhysicalDeviceMemoryProperties(VkPhysicalDevice, VkPhysicalDeviceMemoryProperties *p)
+{
+    *p = {};
+    p->memoryTypeCount = 3;
+    p->memoryTypes[0] = {VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0};
+    p->memoryTypes[1] = {VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, 1};
+    p->memoryTypes[2] = {VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT, 1};
+    p->memoryHeapCount = 2;
+    p->memoryHeaps[0] = {8ull << 30, VK_MEMORY_HEAP_DEVICE_LOCAL_BIT};   // the browser does not say: assume a mid-range card
+    p->memoryHeaps[1] = {4ull << 30, 0};
+}
+void vkGetPhysicalDeviceQueueFamilyProperties(VkPhysicalDevice, uint32_t *n, VkQueueFamilyProperties *p)
+{
+    if (p && *n)
+    {
+        p[0] = {};
+        p[0].queueFlags = VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT;
+        p[0].queueCount = 1;
+        p[0].minImageTransferGranularity = {1, 1, 1};
+    }
+    *n = 1;
+}
+VkResult vkEnumerateDeviceExtensionProperties(VkPhysicalDevice, const char *, uint32_t *n, VkExtensionProperties *p)
+{
+    if (p && *n) { p[0] = {}; strcpy(p[0].extensionName, VK_KHR_SWAPCHAIN_EXTENSION_NAME); p[0].specVersion = 1; }
+    *n = 1;
+    return VK_SUCCESS;
+}
+void vkGetPhysicalDeviceFormatProperties(VkPhysicalDevice, VkFormat f, VkFormatProperties *p)
+{
+    *p = {};
+    const FormatInfo i = formatInfo(f);
+    if (i.f == WGPUTextureFormat_Undefined) return;
+    VkFormatFeatureFlags o = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_TRANSFER_SRC_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
+    if (i.filter) o |= VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+    if (i.storage) o |= VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT;
+    if (i.depth || i.stencil) o |= VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT;
+    else if (i.renderable)
+    {
+        o |= VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT | VK_FORMAT_FEATURE_BLIT_SRC_BIT;
+        const bool f32 = f == VK_FORMAT_R32_SFLOAT || f == VK_FORMAT_R32G32_SFLOAT || f == VK_FORMAT_R32G32B32A32_SFLOAT;
+        if (!i.integer && (!f32 || caps.float32Blendable)) o |= VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT;
+    }
+    p->optimalTilingFeatures = o;
+}
+VkResult vkCreateDevice(VkPhysicalDevice, const VkDeviceCreateInfo *, const VkAllocationCallbacks *, VkDevice *o) { *o = (VkDevice)1; return VK_SUCCESS; }
+void vkDestroyDevice(VkDevice, const VkAllocationCallbacks *) {}
+void vkGetDeviceQueue(VkDevice, uint32_t, uint32_t, VkQueue *q) { *q = (VkQueue)1; }
+
+// ------------------------------------------------------------------------------------------------ memory (VMA's names)
+VkResult vmaCreateAllocator(const VmaAllocatorCreateInfo *, VmaAllocator *a) { *a = (VmaAllocator)1; return VK_SUCCESS; }
+void vmaDestroyAllocator(VmaAllocator) {}
+VkResult vmaCreateBuffer(VmaAllocator, const VkBufferCreateInfo *ci, const VmaAllocationCreateInfo *ai, VkBuffer *out, VmaAllocation *mem, VmaAllocationInfo *info)
+{
+    const VkMemoryPropertyFlags need = ai->requiredFlags;
+    const bool host = need & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
+    if (host && (need & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) return VK_ERROR_FEATURE_NOT_PRESENT;
+    auto *b = new VkBuffer_T;
+    b->id = nextId();
+    b->size = std::max<VkDeviceSize>((ci->size + 15) & ~15ull, 16);
+    b->usage = ci->usage;
+    if (host)
+    {
+        b->shadow = (uint8_t *)calloc(1, b->size);
+        if (!b->shadow) { delete b; return VK_ERROR_OUT_OF_HOST_MEMORY; }
+    }
+    else if (b->size > caps.lim.maxBufferSize) { logf(2, "a %llu MB buffer is past this browser's limit", (unsigned long long)(b->size >> 20)); delete b; return VK_ERROR_OUT_OF_DEVICE_MEMORY; }
+    g_buffers[b->id] = b;
+    auto *a = new VmaAllocation_T;
+    a->buf = b, a->size = b->size, a->memoryType = host ? 1 : 0;
+    b->alloc = a;
+    ++g_allocs;
+    *out = b, *mem = a;
+    if (info) *info = {a->memoryType, VK_NULL_HANDLE, 0, a->size, b->shadow, nullptr, nullptr};
+    return VK_SUCCESS;
+}
+void vkDestroyBuffer(VkDevice, VkBuffer b, const VkAllocationCallbacks *)
+{
+    if (!b) return;
+    g_buffers.erase(b->id);
+    if (b->gpu) g_gpuBytes -= b->size, retire(b->gpu);
+    free(b->shadow);
+    if (b->alloc) b->alloc->buf = nullptr;
+    delete b;
+}
+VkResult vmaCreateImage(VmaAllocator, const VkImageCreateInfo *ci, const VmaAllocationCreateInfo *, VkImage *out, VmaAllocation *mem, VmaAllocationInfo *info)
+{
+    const FormatInfo fi = formatInfo(ci->format);
+    if (fi.f == WGPUTextureFormat_Undefined) { logf(2, "image format %d is not available", (int)ci->format); return VK_ERROR_FORMAT_NOT_SUPPORTED; }
+    auto *m = new VkImage_T;
+    m->id = nextId();
+    m->format = ci->format, m->wf = fi.f;
+    m->w = ci->extent.width, m->h = ci->extent.height, m->d = ci->extent.depth;
+    m->mips = ci->mipLevels, m->layers = ci->arrayLayers, m->samples = (uint32_t)ci->samples;
+    m->is3D = ci->imageType == VK_IMAGE_TYPE_3D;
+    if (!m->is3D && fi.block == 1)
+        while (std::max(m->w, m->h) >> m->shrink > caps.lim.maxTextureDimension2D) ++m->shrink;
+    if (m->shrink)
+    {
+        uint32_t most = 1;
+        for (uint32_t s = std::max(m->w, m->h) >> m->shrink; s > 1; s >>= 1) ++most;
+        logf(1, "a %ux%u texture is past this device's limit: kept at %ux%u", m->w, m->h, m->w >> m->shrink, m->h >> m->shrink);
+        m->mips = std::min(m->mips, most);
+    }
+    WGPUTextureDescriptor d{};
+    d.dimension = m->is3D ? WGPUTextureDimension_3D : WGPUTextureDimension_2D;
+    d.size = {std::max(1u, m->w >> m->shrink), std::max(1u, m->h >> m->shrink), m->is3D ? m->d : m->layers};
+    d.format = fi.f;
+    d.mipLevelCount = m->mips;
+    d.sampleCount = m->samples;
+    const VkImageUsageFlags u = ci->usage;
+    if (m->samples > 1) d.usage = WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_TextureBinding;
+    else
+    {
+        d.usage = WGPUTextureUsage_CopySrc | WGPUTextureUsage_CopyDst | WGPUTextureUsage_TextureBinding;
+        if (fi.renderable) d.usage |= WGPUTextureUsage_RenderAttachment;         // clears and blits are render passes
+        if ((u & VK_IMAGE_USAGE_STORAGE_BIT) && fi.storage) d.usage |= WGPUTextureUsage_StorageBinding;
+    }
+    if ((ci->flags & VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT) && fi.srgbPair != WGPUTextureFormat_Undefined)
+        d.viewFormatCount = 1, d.viewFormats = &fi.srgbPair;
+    m->tex = wgpuDeviceCreateTexture(dev(), &d);
+    auto *a = new VmaAllocation_T;
+    a->img = m;
+    uint64_t bytes = 0;
+    for (uint32_t i = 0; i < m->mips; ++i)
+        bytes += (uint64_t)((std::max(1u, m->w >> i) + fi.block - 1) / fi.block) * ((std::max(1u, m->h >> i) + fi.block - 1) / fi.block)
+                 * std::max(1u, m->d >> i) * fi.bytes;
+    a->size = bytes * m->layers * m->samples;
+    g_gpuBytes += a->size;
+    m->alloc = a;
+    ++g_allocs;
+    *out = m, *mem = a;
+    if (info) *info = {0, VK_NULL_HANDLE, 0, a->size, nullptr, nullptr, nullptr};
+    return VK_SUCCESS;
+}
+void vkDestroyImage(VkDevice, VkImage m, const VkAllocationCallbacks *)
+{
+    if (!m) return;
+    if (m->alloc) g_gpuBytes -= m->alloc->size, m->alloc->img = nullptr;
+    wgpuTextureDestroy(m->tex);
+    wgpuTextureRelease(m->tex);
+    delete m;
+}
+void vmaFreeMemory(VmaAllocator, VmaAllocation a) { if (a) --g_allocs; if (a && a->buf) a->buf->alloc = nullptr; if (a && a->img) a->img->alloc = nullptr; delete a; }
+VkResult vmaMapMemory(VmaAllocator, VmaAllocation a, void **p) { *p = a && a->buf ? a->buf->shadow : nullptr; return *p ? VK_SUCCESS : VK_ERROR_MEMORY_MAP_FAILED; }
+void vmaUnmapMemory(VmaAllocator, VmaAllocation) {}
+VkResult vmaInvalidateAllocation(VmaAllocator, VmaAllocation, VkDeviceSize, VkDeviceSize) { return VK_SUCCESS; }
+VkResult vmaFlushAllocation(VmaAllocator, VmaAllocation, VkDeviceSize, VkDeviceSize) { return VK_SUCCESS; }
+void vmaSetAllocationName(VmaAllocator, VmaAllocation, const char *) {}
+void vmaGetAllocationInfo(VmaAllocator, VmaAllocation a, VmaAllocationInfo *i) { *i = {a->memoryType, VK_NULL_HANDLE, 0, a->size, a->buf ? a->buf->shadow : nullptr, nullptr, nullptr}; }
+void vmaGetAllocationInfo2(VmaAllocator al, VmaAllocation a, VmaAllocationInfo2 *i) { vmaGetAllocationInfo(al, a, &i->allocationInfo); i->blockSize = a->size; i->dedicatedMemory = VK_TRUE; }
+void vmaCalculateStatistics(VmaAllocator, VmaTotalStatistics *s)
+{
+    *s = {};
+    s->total.statistics.allocationCount = s->total.statistics.blockCount = g_allocs;
+    s->total.statistics.allocationBytes = s->total.statistics.blockBytes = g_gpuBytes;
+}
+void vmaGetHeapBudgets(VmaAllocator, VmaBudget *b)
+{
+    b[0] = {}, b[1] = {};
+    b[0].statistics.allocationBytes = b[0].statistics.blockBytes = b[0].usage = g_gpuBytes;
+    b[0].budget = 8ull << 30;
+    b[1].budget = 4ull << 30;
+}
+
+// ------------------------------------------------------------------------------------------------ views, samplers
+VkResult vkCreateImageView(VkDevice, const VkImageViewCreateInfo *ci, const VkAllocationCallbacks *, VkImageView *o)
+{
+    auto *v = new VkImageView_T;
+    v->id = nextId();
+    v->img = ci->image;
+    WGPUTextureViewDescriptor &d = v->desc;
+    const FormatInfo fi = formatInfo(ci->format);
+    d.format = fi.f;
+    d.dimension = ci->viewType == VK_IMAGE_VIEW_TYPE_3D ? WGPUTextureViewDimension_3D
+                : ci->viewType == VK_IMAGE_VIEW_TYPE_CUBE ? WGPUTextureViewDimension_Cube
+                : ci->viewType == VK_IMAGE_VIEW_TYPE_2D_ARRAY ? WGPUTextureViewDimension_2DArray
+                : ci->viewType == VK_IMAGE_VIEW_TYPE_CUBE_ARRAY ? WGPUTextureViewDimension_CubeArray : WGPUTextureViewDimension_2D;
+    const auto &r = ci->subresourceRange;
+    d.baseMipLevel = r.baseMipLevel;
+    d.mipLevelCount = r.levelCount == VK_REMAINING_MIP_LEVELS ? v->img->mips - r.baseMipLevel : std::min(r.levelCount, v->img->mips - r.baseMipLevel);
+    d.baseArrayLayer = r.baseArrayLayer;
+    d.arrayLayerCount = r.layerCount == VK_REMAINING_ARRAY_LAYERS ? v->img->layers - r.baseArrayLayer : r.layerCount;
+    if (d.dimension == WGPUTextureViewDimension_3D) d.baseArrayLayer = 0, d.arrayLayerCount = 1;
+    d.aspect = WGPUTextureAspect_All;
+    if (fi.depth && fi.stencil && r.aspectMask == VK_IMAGE_ASPECT_DEPTH_BIT) d.aspect = WGPUTextureAspect_DepthOnly;
+    if (fi.depth && fi.stencil && r.aspectMask == VK_IMAGE_ASPECT_STENCIL_BIT) d.aspect = WGPUTextureAspect_StencilOnly;
+    if (d.aspect != WGPUTextureAspect_All) d.format = WGPUTextureFormat_Undefined;
+    *o = v;
+    return VK_SUCCESS;
+}
+void vkDestroyImageView(VkDevice, VkImageView v, const VkAllocationCallbacks *)
+{
+    if (!v) return;
+    if (v->view) wgpuTextureViewRelease(v->view);
+    if (v->single) wgpuTextureViewRelease(v->single);
+    delete v;
+}
+VkResult vkCreateSampler(VkDevice, const VkSamplerCreateInfo *ci, const VkAllocationCallbacks *, VkSampler *o)
+{
+    auto mode = [](VkSamplerAddressMode m) {
+        return m == VK_SAMPLER_ADDRESS_MODE_REPEAT ? WGPUAddressMode_Repeat
+             : m == VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT ? WGPUAddressMode_MirrorRepeat : WGPUAddressMode_ClampToEdge;
+    };
+    if (ci->addressModeU == VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER) logf(1, "border sampling is not in WebGPU: clamped to the edge");
+    WGPUSamplerDescriptor d{};
+    d.addressModeU = mode(ci->addressModeU), d.addressModeV = mode(ci->addressModeV), d.addressModeW = mode(ci->addressModeW);
+    d.magFilter = ci->magFilter == VK_FILTER_LINEAR ? WGPUFilterMode_Linear : WGPUFilterMode_Nearest;
+    d.minFilter = ci->minFilter == VK_FILTER_LINEAR ? WGPUFilterMode_Linear : WGPUFilterMode_Nearest;
+    d.mipmapFilter = ci->mipmapMode == VK_SAMPLER_MIPMAP_MODE_LINEAR ? WGPUMipmapFilterMode_Linear : WGPUMipmapFilterMode_Nearest;
+    d.lodMinClamp = std::max(0.f, ci->minLod);
+    d.lodMaxClamp = std::max(d.lodMinClamp, std::min(ci->maxLod, 32.f));
+    d.maxAnisotropy = 1;
+    if (ci->anisotropyEnable && d.magFilter == WGPUFilterMode_Linear && d.minFilter == WGPUFilterMode_Linear && d.mipmapFilter == WGPUMipmapFilterMode_Linear)
+        d.maxAnisotropy = (uint16_t)std::clamp(ci->maxAnisotropy, 1.f, 16.f);
+    if (ci->compareEnable) d.compare = cmp(ci->compareOp);
+    auto *s = new VkSampler_T;
+    s->smp = wgpuDeviceCreateSampler(dev(), &d);
+    *o = s;
+    return VK_SUCCESS;
+}
+void vkDestroySampler(VkDevice, VkSampler s, const VkAllocationCallbacks *) { if (s) wgpuSamplerRelease(s->smp); delete s; }
+
+// ------------------------------------------------------------------------------------------------ descriptors
+VkResult vkCreateDescriptorSetLayout(VkDevice, const VkDescriptorSetLayoutCreateInfo *ci, const VkAllocationCallbacks *, VkDescriptorSetLayout *o)
+{
+    auto *l = new VkDescriptorSetLayout_T;
+    l->bindings.assign(ci->pBindings, ci->pBindings + ci->bindingCount);
+    *o = l;
+    return VK_SUCCESS;
+}
+void vkDestroyDescriptorSetLayout(VkDevice, VkDescriptorSetLayout l, const VkAllocationCallbacks *) { delete l; }
+VkResult vkCreatePipelineLayout(VkDevice, const VkPipelineLayoutCreateInfo *ci, const VkAllocationCallbacks *, VkPipelineLayout *o)
+{
+    *o = new VkPipelineLayout_T{ci->setLayoutCount};
+    return VK_SUCCESS;
+}
+void vkDestroyPipelineLayout(VkDevice, VkPipelineLayout l, const VkAllocationCallbacks *) { delete l; }
+VkResult vkCreateDescriptorPool(VkDevice, const VkDescriptorPoolCreateInfo *, const VkAllocationCallbacks *, VkDescriptorPool *o) { *o = new VkDescriptorPool_T; return VK_SUCCESS; }
+VkResult vkAllocateDescriptorSets(VkDevice, const VkDescriptorSetAllocateInfo *ai, VkDescriptorSet *o)
+{
+    for (uint32_t i = 0; i < ai->descriptorSetCount; ++i)
+        ai->descriptorPool->sets.push_back(o[i] = new VkDescriptorSet_T);
+    return VK_SUCCESS;
+}
+VkResult vkFreeDescriptorSets(VkDevice, VkDescriptorPool p, uint32_t n, const VkDescriptorSet *s)
+{
+    for (uint32_t i = 0; i < n; ++i)
+    {
+        if (!s[i]) continue;
+        p->sets.erase(std::remove(p->sets.begin(), p->sets.end(), s[i]), p->sets.end());
+        s[i]->invalidate();
+        delete s[i];
+    }
+    return VK_SUCCESS;
+}
+void vkDestroyDescriptorPool(VkDevice, VkDescriptorPool p, const VkAllocationCallbacks *)
+{
+    if (!p) return;
+    for (auto *s : p->sets) s->invalidate(), delete s;
+    delete p;
+}
+void vkUpdateDescriptorSets(VkDevice, uint32_t n, const VkWriteDescriptorSet *w, uint32_t, const VkCopyDescriptorSet *)
+{
+    for (uint32_t i = 0; i < n; ++i)
+    {
+        VkDescriptorSet s = w[i].dstSet;
+        s->invalidate();
+        for (uint32_t k = 0; k < w[i].descriptorCount; ++k)
+        {
+            auto &slot = s->slots[w[i].dstBinding * 64 + w[i].dstArrayElement + k];
+            if (w[i].pBufferInfo && (w[i].descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER || w[i].descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER))
+                slot.buf = w[i].pBufferInfo[k].buffer, slot.off = w[i].pBufferInfo[k].offset, slot.range = w[i].pBufferInfo[k].range;
+            else if (w[i].pImageInfo)
+                slot.view = w[i].pImageInfo[k].imageView, slot.smp = w[i].pImageInfo[k].sampler;
+        }
+    }
+}
+
+// ------------------------------------------------------------------------------------------------ passes, pipelines
+VkResult vkCreateRenderPass(VkDevice, const VkRenderPassCreateInfo *ci, const VkAllocationCallbacks *, VkRenderPass *o)
+{
+    auto *r = new VkRenderPass_T;
+    r->att.assign(ci->pAttachments, ci->pAttachments + ci->attachmentCount);
+    if (ci->subpassCount != 1) logf(2, "render passes with %u subpasses are not supported", ci->subpassCount);
+    const VkSubpassDescription &s = ci->pSubpasses[0];
+    r->color.assign(s.pColorAttachments, s.pColorAttachments + s.colorAttachmentCount);
+    if (s.pResolveAttachments) r->resolve.assign(s.pResolveAttachments, s.pResolveAttachments + s.colorAttachmentCount);
+    if (s.pDepthStencilAttachment && s.pDepthStencilAttachment->attachment != VK_ATTACHMENT_UNUSED) r->hasDepth = true, r->depth = *s.pDepthStencilAttachment;
+    *o = r;
+    return VK_SUCCESS;
+}
+void vkDestroyRenderPass(VkDevice, VkRenderPass r, const VkAllocationCallbacks *) { delete r; }
+VkResult vkCreateFramebuffer(VkDevice, const VkFramebufferCreateInfo *ci, const VkAllocationCallbacks *, VkFramebuffer *o)
+{
+    auto *f = new VkFramebuffer_T;
+    f->views.assign(ci->pAttachments, ci->pAttachments + ci->attachmentCount);
+    f->w = ci->width, f->h = ci->height;
+    *o = f;
+    return VK_SUCCESS;
+}
+void vkDestroyFramebuffer(VkDevice, VkFramebuffer f, const VkAllocationCallbacks *) { delete f; }
+VkResult vkCreateShaderModule(VkDevice, const VkShaderModuleCreateInfo *ci, const VkAllocationCallbacks *, VkShaderModule *o)
+{
+    *o = new VkShaderModule_T{parseModule((const char *)ci->pCode, ci->codeSize)};
+    return VK_SUCCESS;
+}
+void vkDestroyShaderModule(VkDevice, VkShaderModule m, const VkAllocationCallbacks *) { delete m; }
+static void readSpec(const VkSpecializationInfo *s, std::map<uint32_t, uint32_t> &out)
+{
+    if (!s) return;
+    for (uint32_t i = 0; i < s->mapEntryCount; ++i)
+    {
+        uint32_t v = 0;
+        memcpy(&v, (const char *)s->pData + s->pMapEntries[i].offset, std::min<size_t>(4, s->pMapEntries[i].size));
+        out[s->pMapEntries[i].constantID] = v;
+    }
+}
+VkResult vkCreateComputePipelines(VkDevice, VkPipelineCache, uint32_t n, const VkComputePipelineCreateInfo *ci, const VkAllocationCallbacks *, VkPipeline *o)
+{
+    for (uint32_t i = 0; i < n; ++i)
+    {
+        auto *p = new VkPipeline_T;
+        p->compute = true;
+        if (ci[i].stage.module) p->cs = ci[i].stage.module->m;
+        readSpec(ci[i].stage.pSpecializationInfo, p->csSpec);
+        o[i] = p;
+    }
+    return VK_SUCCESS;
+}
+VkResult vkCreateGraphicsPipelines(VkDevice, VkPipelineCache, uint32_t n, const VkGraphicsPipelineCreateInfo *cis, const VkAllocationCallbacks *, VkPipeline *o)
+{
+    for (uint32_t i = 0; i < n; ++i)
+    {
+        const auto &ci = cis[i];
+        auto *p = new VkPipeline_T;
+        for (uint32_t s = 0; s < ci.stageCount; ++s)
+        {
+            const auto &st = ci.pStages[s];
+            const bool v = st.stage == VK_SHADER_STAGE_VERTEX_BIT;
+            if (st.module) (v ? p->vs : p->fs) = st.module->m;
+            readSpec(st.pSpecializationInfo, v ? p->vsSpec : p->fsSpec);
+        }
+        if (ci.pVertexInputState)
+        {
+            const auto &v = *ci.pVertexInputState;
+            p->vb.assign(v.pVertexBindingDescriptions, v.pVertexBindingDescriptions + v.vertexBindingDescriptionCount);
+            p->va.assign(v.pVertexAttributeDescriptions, v.pVertexAttributeDescriptions + v.vertexAttributeDescriptionCount);
+        }
+        p->topology = ci.pInputAssemblyState->topology;
+        p->raster = *ci.pRasterizationState;
+        if (ci.pMultisampleState) p->samples = ci.pMultisampleState->rasterizationSamples;
+        if (ci.pDepthStencilState) p->hasDs = true, p->ds = *ci.pDepthStencilState;
+        if (ci.pColorBlendState) p->blend.assign(ci.pColorBlendState->pAttachments, ci.pColorBlendState->pAttachments + ci.pColorBlendState->attachmentCount);
+        p->dynViewport = p->dynScissor = p->dynStencilRef = false;
+        if (ci.pDynamicState)
+            for (uint32_t k = 0; k < ci.pDynamicState->dynamicStateCount; ++k)
+                switch (ci.pDynamicState->pDynamicStates[k])
+                {
+                case VK_DYNAMIC_STATE_VIEWPORT: p->dynViewport = true; break;
+                case VK_DYNAMIC_STATE_SCISSOR: p->dynScissor = true; break;
+                case VK_DYNAMIC_STATE_STENCIL_REFERENCE: p->dynStencilRef = true; break;
+                case VK_DYNAMIC_STATE_DEPTH_BIAS: p->dynBias = true; break;
+                default: break;
+                }
+        if (ci.pViewportState && ci.pViewportState->pViewports) p->viewport = ci.pViewportState->pViewports[0];
+        if (ci.pViewportState && ci.pViewportState->pScissors) p->scissor = ci.pViewportState->pScissors[0];
+        for (auto &c : ci.renderPass->color)
+            p->colorFormats.push_back(c.attachment == VK_ATTACHMENT_UNUSED ? WGPUTextureFormat_Undefined : formatInfo(ci.renderPass->att[c.attachment].format).f);
+        if (ci.renderPass->hasDepth) p->depthFormat = formatInfo(ci.renderPass->att[ci.renderPass->depth.attachment].format).f;
+        o[i] = p;
+    }
+    return VK_SUCCESS;
+}
+void vkDestroyPipeline(VkDevice, VkPipeline p, const VkAllocationCallbacks *)
+{
+    if (!p) return;
+    if (p->cp) wgpuComputePipelineRelease(p->cp);
+    for (auto &v : p->rp) if (v.p) wgpuRenderPipelineRelease(v.p);
+    delete p;
+}
+VkResult vkCreatePipelineCache(VkDevice, const VkPipelineCacheCreateInfo *, const VkAllocationCallbacks *, VkPipelineCache *o) { *o = (VkPipelineCache)1; return VK_SUCCESS; }
+void vkDestroyPipelineCache(VkDevice, VkPipelineCache, const VkAllocationCallbacks *) {}
+VkResult vkGetPipelineCacheData(VkDevice, VkPipelineCache, size_t *n, void *) { *n = 0; return VK_SUCCESS; }
+VkResult vkCreateQueryPool(VkDevice, const VkQueryPoolCreateInfo *, const VkAllocationCallbacks *, VkQueryPool *o) { *o = (VkQueryPool)1; return VK_SUCCESS; }
+void vkDestroyQueryPool(VkDevice, VkQueryPool, const VkAllocationCallbacks *) {}
+VkResult vkGetQueryPoolResults(VkDevice, VkQueryPool, uint32_t, uint32_t, size_t n, void *d, VkDeviceSize, VkQueryResultFlags) { memset(d, 0, n); return VK_NOT_READY; }
+} // extern "C"

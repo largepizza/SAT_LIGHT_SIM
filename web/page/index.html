@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sat Light Sim</title>
+<link rel="icon" href="files/assets/icon.png">
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  canvas { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; outline: none; }
+  #note { position: fixed; inset: 0; display: grid; place-content: center; text-align: center; color: #cfd6e4;
+          font: 15px/1.5 system-ui, sans-serif; background: #000; padding: 24px; white-space: pre-wrap; }
+  #note[hidden] { display: none; }
+</style>
+</head>
+<body>
+<canvas id="canvas" tabindex="0"></canvas>
+<div id="note">Loading Sat Light Sim…</div>
+<script src="boot.js"></script>
+</body>
+</html>

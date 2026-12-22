@@ -1,0 +1,42 @@
+// The development server: node web/tools/serve.js [build dir] [port]
+// Serves web/page, the build's satlightsim.js/.wasm, and the runtime files straight from the repository, with the
+// headers threads need (COOP + COEP). As a module it also takes what a test page reports (web/tools/run.js).
+const fs = require('fs'), path = require('path'), http = require('http');
+const PAGE = path.join(__dirname, '..', 'page');
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.wasm': 'application/wasm', '.json': 'application/json', '.png': 'image/png' };
+exports.serve = (build, port = 0, on = {}) => new Promise((ok, no) => {
+  const sources = JSON.parse(fs.readFileSync(path.join(build, 'sources.json'), 'utf8'));
+  const server = http.createServer((q, r) => {
+    r.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+    r.setHeader('Cross-Origin-Embedder-Policy', 'require-corp');
+    r.setHeader('Cache-Control', 'no-cache');
+    const url = decodeURIComponent(q.url.split('?')[0]);
+    if (q.method === 'POST') {
+      const parts = [];
+      q.on('data', c => parts.push(c));
+      q.on('end', () => {
+        r.end();
+        const body = Buffer.concat(parts);
+        if (url === '/__log') on.log && on.log(body.toString());
+        else if (url === '/__exit') on.exit && on.exit(Number(body.toString()));
+        else if (url.startsWith('/__out/')) on.file && on.file(url.slice(7), body);
+      });
+      return;
+    }
+    let f;
+    if (url === '/' || url === '/index.html') f = path.join(PAGE, 'index.html');
+    else if (url === '/boot.js') f = path.join(PAGE, 'boot.js');
+    else if (url.startsWith('/files/')) f = sources[url.slice(7)];
+    else if (/^\/(satlightsim[\w.]*\.(js|wasm|map)|files\.json)$/.test(url)) f = path.join(build, url.slice(1));
+    if (!f || !fs.existsSync(f)) { r.statusCode = 404; return r.end('not found'); }
+    r.setHeader('Content-Type', TYPES[path.extname(f)] || 'application/octet-stream');
+    r.setHeader('Content-Length', fs.statSync(f).size);
+    fs.createReadStream(f).pipe(r);
+  });
+  server.on('error', no);
+  server.listen(port, '127.0.0.1', () => ok({ server, url: `http://127.0.0.1:${server.address().port}/` }));
+});
+if (require.main === module) {
+  const build = path.resolve(process.argv[2] || path.join(__dirname, '..', 'build'));
+  exports.serve(build, Number(process.argv[3] || 8080)).then(s => console.log(`Sat Light Sim: ${s.url}  (Ctrl+C stops it)`));
+}
