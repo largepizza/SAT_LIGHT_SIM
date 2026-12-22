@@ -77,7 +77,7 @@ the lake's night look leaks into the next shot.
   fixed for the eclipse, so the sky drifts; on a tracking mount totality looks like a paused clip. sunspot_turn is moved up 120 px on its black sky
   (`raw_sunspot_turn.mp4` is the original), so its caption stands under the disc.
 - **sunrise_shell, last_sun** (`sun_shots.py`): 17 August 2041, when the dust shell is brightest. `kessler wait` first, or there is no dust.
-- **debris_lake, aurora_lake, sky_hits_close, sky_hits_wide** (`lake_shots.py`); **orion, rubin, moon_ring, climb, ship, deploy, orbit_trails, earth_hit** (`photo_shots.py`).
+- **debris_lake, sky_hits_close, sky_hits_wide** (`lake_shots.py`; its `aurora_lake` is not used: the storm had faded over every lake scouted); **orion, rubin, moon_ring, climb, ship, deploy, orbit_trails, earth_hit** (`photo_shots.py`).
 - `finals.py` films the older drafts again at 1080p.
 
 ## Dates of the recordings
