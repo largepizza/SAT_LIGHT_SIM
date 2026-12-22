@@ -129,7 +129,7 @@ WGPUBuffer gpuOf(VkBuffer b)
     d.size = b->size;
     d.usage = WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst;
     if (b->usage & VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT) d.usage |= WGPUBufferUsage_Uniform;
-    if (b->usage & VK_BUFFER_USAGE_STORAGE_BUFFER_BIT) d.usage |= WGPUBufferUsage_Storage;
+    if (b->usage & VK_BUFFER_USAGE_STORAGE_BUFFER_BIT) d.usage |= WGPUBufferUsage_Storage | WGPUBufferUsage_Uniform;    // sat_orbit's reflector table
     if (b->usage & VK_BUFFER_USAGE_INDEX_BUFFER_BIT) d.usage |= WGPUBufferUsage_Index;
     if (b->usage & VK_BUFFER_USAGE_VERTEX_BUFFER_BIT) d.usage |= WGPUBufferUsage_Vertex;
     if (b->usage & VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT) d.usage |= WGPUBufferUsage_Indirect;
@@ -243,6 +243,18 @@ static std::shared_ptr<Module> parseModule(const char *text, size_t n)
                 else if (w[5] == "depth") b.sample = WGPUTextureSampleType_Depth;
                 else b.sample = (w[6] == "load" || b.multisampled) ? WGPUTextureSampleType_UnfilterableFloat : WGPUTextureSampleType_Float;
             }
+            else if (w[3] == "copy")
+            {
+                b.kind = Binding::Texture;
+                b.dim = dimFromName(w[4]);
+                b.sample = WGPUTextureSampleType_UnfilterableFloat;
+                b.copyOf = atoi(w[5].c_str());
+            }
+            else if (w[3] == "join")
+            {
+                b.kind = Binding::Join;
+                b.joinTo = (uint32_t)atoi(w[4].c_str()), b.joinAt = (uint32_t)atoi(w[5].c_str());
+            }
             else
             {
                 b.kind = Binding::Image;
@@ -277,7 +289,7 @@ static GroupLayout *groupLayout(std::vector<Binding> bs)
     for (const Binding &b : bs)
     {
         char k[96];
-        snprintf(k, sizeof k, "%u:%d:%d:%d:%d:%d:%d:%u;", b.binding, b.kind, (int)b.dim, (int)b.sample, (int)b.format, (int)b.access,
+        snprintf(k, sizeof k, "%d:%u:%u:%u:%d:%d:%d:%d:%d:%d:%u;", b.copyOf, b.joinTo, b.joinAt, b.binding, b.kind, (int)b.dim, (int)b.sample, (int)b.format, (int)b.access,
                  b.multisampled, (unsigned)b.stages);
         key += k;
     }
@@ -288,6 +300,7 @@ static GroupLayout *groupLayout(std::vector<Binding> bs)
     std::vector<WGPUBindGroupLayoutEntry> es;
     for (const Binding &b : bs)
     {
+        if (b.kind == Binding::Join) continue;
         WGPUBindGroupLayoutEntry e{};
         e.binding = b.binding;
         e.visibility = b.stages;
@@ -418,10 +431,31 @@ struct Constants
         }
     }
 };
+bool pipelinesAsync = false;
+int pipelinesPending = 0;
+static void madeCompute(WGPUCreatePipelineAsyncStatus s, WGPUComputePipeline cp, WGPUStringView msg, void *ud, void *)
+{
+    auto *p = (std::shared_ptr<VkPipeline_T *> *)ud;
+    --pipelinesPending;
+    if (**p) { if (cp) (**p)->cp = cp; else (**p)->failed = true; }
+    else if (cp) wgpuComputePipelineRelease(cp);
+    if (s != WGPUCreatePipelineAsyncStatus_Success) logf(3, "[webgpu] %.*s", (int)msg.length, msg.data);
+    delete p;
+}
+struct RenderTicket { std::shared_ptr<VkPipeline_T *> p; size_t variant; };
+static void madeRender(WGPUCreatePipelineAsyncStatus s, WGPURenderPipeline rp, WGPUStringView msg, void *ud, void *)
+{
+    auto *t = (RenderTicket *)ud;
+    --pipelinesPending;
+    if (*t->p) (*t->p)->rp[t->variant].p = rp;
+    else if (rp) wgpuRenderPipelineRelease(rp);
+    if (s != WGPUCreatePipelineAsyncStatus_Success) logf(3, "[webgpu] %.*s", (int)msg.length, msg.data);
+    delete t;
+}
 bool prepare(VkPipeline p)
 {
     if (p->failed) return false;
-    if (p->layout) return true;
+    if (p->layout) return !p->compute || pipelinesAsync || p->cp;
     if (p->compute)
     {
         if (!p->cs) { p->failed = true; return false; }
@@ -435,6 +469,15 @@ bool prepare(VkPipeline p)
         d.compute.entryPoint = sv("main");
         d.compute.constantCount = c.e.size();
         d.compute.constants = c.e.data();
+        if (pipelinesAsync)
+        {
+            WGPUCreateComputePipelineAsyncCallbackInfo ci{};
+            ci.mode = WGPUCallbackMode_AllowSpontaneous, ci.callback = madeCompute;
+            ci.userdata1 = new std::shared_ptr<VkPipeline_T *>(p->self);
+            ++pipelinesPending;
+            wgpuDeviceCreateComputePipelineAsync(dev(), &d, ci);
+            return true;
+        }
         p->cp = wgpuDeviceCreateComputePipeline(dev(), &d);
         return p->cp != nullptr;
     }
@@ -605,6 +648,16 @@ WGPURenderPipeline renderPipeline(VkPipeline p, float bias, float clamp, float s
         fs.targets = targets.data();
         d.fragment = &fs;
     }
+    if (pipelinesAsync)
+    {
+        p->rp.push_back({bias, clamp, slope, nullptr});
+        WGPUCreateRenderPipelineAsyncCallbackInfo ci{};
+        ci.mode = WGPUCallbackMode_AllowSpontaneous, ci.callback = madeRender;
+        ci.userdata1 = new RenderTicket{p->self, p->rp.size() - 1};
+        ++pipelinesPending;
+        wgpuDeviceCreateRenderPipelineAsync(dev(), &d, ci);
+        return nullptr;
+    }
     WGPURenderPipeline rp = wgpuDeviceCreateRenderPipeline(dev(), &d);
     p->rp.push_back({bias, clamp, slope, rp});
     return rp;
@@ -666,17 +719,61 @@ static WGPUSampler dummySampler(bool compare)
     }
     return s[compare];
 }
+static bool writtenHere(VkDescriptorSet set, GroupLayout *gl, VkImageView v)
+{
+    for (const Binding &b : gl->bindings)
+    {
+        if (b.kind != Binding::Image || b.access == WGPUStorageTextureAccess_ReadOnly) continue;
+        const uint32_t bn = b.binding;
+        auto it = set->slots.find((bn >= 100 ? (bn - 100) / 8 : bn) * 64 + (bn >= 100 ? (bn - 100) % 8 : 0));
+        if (it == set->slots.end() || !it->second.view || it->second.view->img != v->img) continue;
+        const auto &w = it->second.view->desc, &r = v->desc;
+        const uint32_t rMips = r.mipLevelCount == WGPU_MIP_LEVEL_COUNT_UNDEFINED ? 64 : r.mipLevelCount;
+        const uint32_t rLay = r.arrayLayerCount == WGPU_ARRAY_LAYER_COUNT_UNDEFINED ? 4096 : r.arrayLayerCount;
+        const uint32_t wLay = w.arrayLayerCount == WGPU_ARRAY_LAYER_COUNT_UNDEFINED ? 4096 : w.arrayLayerCount;
+        if (w.baseMipLevel >= r.baseMipLevel && w.baseMipLevel < r.baseMipLevel + rMips &&
+            w.baseArrayLayer < r.baseArrayLayer + rLay && r.baseArrayLayer < w.baseArrayLayer + wLay) return true;
+    }
+    return false;
+}
+// Puts `tail` behind `head` in one GPU buffer, for a shader with more storage buffers than the browser allows. Their
+// contents are NOT carried over: only for buffers cleared and written again every frame.
+static uint64_t g_joinEpoch = 0;
+static void joinBuffers(VkBuffer head, VkBuffer tail, uint64_t at)
+{
+    if (head->shadow || tail->shadow || head->joined || at < head->size) { logf(2, "two buffers could not be joined"); return; }
+    WGPUBufferDescriptor d{};
+    d.size = at + tail->size;
+    d.usage = WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst | WGPUBufferUsage_Storage;
+    WGPUBuffer g = wgpuDeviceCreateBuffer(dev(), &d);
+    for (VkBuffer b : {head, tail})
+    {
+        if (b->gpu) wgpuBufferRelease(b->gpu);      // not destroyed: commands already recorded may name it
+        b->gpu = g, b->joined = true;
+    }
+    wgpuBufferAddRef(g);
+    tail->base = at;
+    ++g_joinEpoch;      // every bind group made so far may hold the old buffers
+}
 VkDescriptorSet_T::Group &bindGroup(VkDescriptorSet set, GroupLayout *gl)
 {
+    if (set->epoch != g_joinEpoch) set->invalidate(), set->epoch = g_joinEpoch;
     for (auto &g : set->groups)
         if (g.layout == gl) return g;
-    VkDescriptorSet_T::Group g{gl, nullptr, {}, {}, {}};
+    for (const Binding &b : gl->bindings)
+        if (b.kind == Binding::Join)
+        {
+            VkBuffer t = set->slots[b.binding * 64].buf, h = set->slots[b.joinTo * 64].buf;
+            if (t && h && !t->joined) joinBuffers(h, t, b.joinAt), set->invalidate(), set->epoch = g_joinEpoch;
+        }
+    VkDescriptorSet_T::Group g{gl, nullptr, {}, {}, {}, {}, {}};
     std::vector<WGPUBindGroupEntry> es;
     for (const Binding &b : gl->bindings)
     {
+        if (b.kind == Binding::Join) continue;
         WGPUBindGroupEntry e{};
         e.binding = b.binding;
-        uint32_t bn = b.binding >= kSamplerShift ? b.binding - kSamplerShift : b.binding, el = 0;
+        uint32_t bn = b.copyOf >= 0 ? (uint32_t)b.copyOf : b.binding >= kSamplerShift ? b.binding - kSamplerShift : b.binding, el = 0;
         if (bn >= 100) el = (bn - 100) % 8, bn = (bn - 100) / 8;    // an array of combined samplers, one binding each
         auto it = set->slots.find(bn * 64 + el);
         const VkDescriptorSet_T::Slot *s = it == set->slots.end() ? nullptr : &it->second;
@@ -687,7 +784,7 @@ VkDescriptorSet_T::Group &bindGroup(VkDescriptorSet set, GroupLayout *gl)
             if (s && s->buf)
             {
                 e.buffer = gpuOf(s->buf);
-                e.offset = s->off;
+                e.offset = s->buf->base + s->off;
                 e.size = s->range == VK_WHOLE_SIZE ? s->buf->size - s->off : std::min<uint64_t>((s->range + 15) & ~15ull, s->buf->size - s->off);
                 if (b.kind == Binding::Uniform) e.size = std::min<uint64_t>(e.size, caps.lim.maxUniformBufferBindingSize);
                 if (s->buf->shadow)
@@ -705,6 +802,32 @@ VkDescriptorSet_T::Group &bindGroup(VkDescriptorSet set, GroupLayout *gl)
         case Binding::Texture: case Binding::Image:
             if (s && s->view)
             {
+                if (b.copyOf >= 0)
+                {
+                    VkImage m = s->view->img;
+                    if (!m->was)
+                    {
+                        WGPUTextureDescriptor d{};
+                        d.dimension = m->is3D ? WGPUTextureDimension_3D : WGPUTextureDimension_2D;
+                        d.size = {std::max(1u, m->w >> m->shrink), std::max(1u, m->h >> m->shrink), m->is3D ? m->d : m->layers};
+                        d.format = m->wf, d.mipLevelCount = m->mips, d.sampleCount = 1;
+                        d.usage = WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopyDst;
+                        m->was = wgpuDeviceCreateTexture(dev(), &d);
+                    }
+                    WGPUTextureViewDescriptor vd = s->view->desc;
+                    vd.mipLevelCount = 1;
+                    g.own.push_back(e.textureView = wgpuTextureCreateView(m->was, &vd));
+                    g.copied.push_back(s->view);
+                    break;
+                }
+                // Sampled and written by one dispatch: Vulkan lets a shader hold both as long as it does not use both (the
+                // weather map's level 1 pass is handed level 1 as its source and ignores it). WebGPU does not.
+                if (b.kind == Binding::Texture && writtenHere(set, gl, s->view))
+                {
+                    logf(1, "binding %u samples what the same dispatch writes: using a stand-in", bn);
+                    e.textureView = dummyView(b);
+                    break;
+                }
                 e.textureView = s->view->get(b.kind == Binding::Image);
                 if (b.kind == Binding::Image && b.access != WGPUStorageTextureAccess_ReadOnly) g.written.push_back(s->view->img);
             }
@@ -728,7 +851,11 @@ using namespace vkw;
 
 void VkDescriptorSet_T::invalidate()
 {
-    for (auto &g : groups) wgpuBindGroupRelease(g.group);
+    for (auto &g : groups)
+    {
+        wgpuBindGroupRelease(g.group);
+        for (WGPUTextureView v : g.own) wgpuTextureViewRelease(v);
+    }
     groups.clear();
 }
 WGPUTextureView VkImageView_T::get(bool oneMip)
@@ -768,7 +895,7 @@ void vkGetPhysicalDeviceProperties(VkPhysicalDevice, VkPhysicalDeviceProperties 
     *p = {};
     p->apiVersion = VK_API_VERSION_1_2;
     p->driverVersion = 1;
-    p->deviceType = VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
+    p->deviceType = VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;   // the browser does not say: the app then starts in Planetarium
     vkw_adapter_name(p->deviceName, VK_MAX_PHYSICAL_DEVICE_NAME_SIZE);
     VkPhysicalDeviceLimits &l = p->limits;
     const WGPULimits &w = caps.lim;
@@ -783,8 +910,10 @@ void vkGetPhysicalDeviceProperties(VkPhysicalDevice, VkPhysicalDeviceProperties 
     l.maxSamplerAllocationCount = 4000;
     l.bufferImageGranularity = 1;
     l.maxBoundDescriptorSets = 4;
+    // The browser's own limit for these two: the app drops its terrain clipmap under 19 (SatelliteSimTerrainClip.cpp).
+    l.maxPerStageDescriptorSamplers = w.maxSamplersPerShaderStage;
+    l.maxPerStageDescriptorSampledImages = w.maxSampledTexturesPerShaderStage;
     // Vulkan counts what a layout declares, WebGPU what the shader uses: pipelines are checked for real when they are made
-    l.maxPerStageDescriptorSamplers = l.maxPerStageDescriptorSampledImages = 128;
     l.maxPerStageDescriptorUniformBuffers = l.maxPerStageDescriptorStorageBuffers = l.maxPerStageDescriptorStorageImages = 64;
     l.maxPerStageResources = 512;
     l.maxDescriptorSetSamplers = l.maxDescriptorSetSampledImages = l.maxDescriptorSetStorageImages = 256;
@@ -914,7 +1043,7 @@ void vkDestroyBuffer(VkDevice, VkBuffer b, const VkAllocationCallbacks *)
 {
     if (!b) return;
     g_buffers.erase(b->id);
-    if (b->gpu) g_gpuBytes -= b->size, retire(b->gpu);
+    if (b->gpu) g_gpuBytes -= b->size, b->joined ? wgpuBufferRelease(b->gpu) : retire(b->gpu);
     free(b->shadow);
     if (b->alloc) b->alloc->buf = nullptr;
     delete b;
@@ -973,6 +1102,7 @@ void vkDestroyImage(VkDevice, VkImage m, const VkAllocationCallbacks *)
 {
     if (!m) return;
     if (m->alloc) g_gpuBytes -= m->alloc->size, m->alloc->img = nullptr;
+    if (m->was) wgpuTextureDestroy(m->was), wgpuTextureRelease(m->was);
     wgpuTextureDestroy(m->tex);
     wgpuTextureRelease(m->tex);
     delete m;
@@ -1213,6 +1343,7 @@ void vkDestroyPipeline(VkDevice, VkPipeline p, const VkAllocationCallbacks *)
     if (!p) return;
     if (p->cp) wgpuComputePipelineRelease(p->cp);
     for (auto &v : p->rp) if (v.p) wgpuRenderPipelineRelease(v.p);
+    *p->self = nullptr;
     delete p;
 }
 VkResult vkCreatePipelineCache(VkDevice, const VkPipelineCacheCreateInfo *, const VkAllocationCallbacks *, VkPipelineCache *o) { *o = (VkPipelineCache)1; return VK_SUCCESS; }

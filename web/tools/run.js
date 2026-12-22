@@ -43,6 +43,7 @@ async function cdp(port, method, params) {
   const q = new URLSearchParams({ test: 1, size: opt.size });
   if (cmds) q.set('cmds', cmds);
   if (opt.args) q.set('args', opt.args);
+  if (opt.trace) q.set('trace', opt.trace);
   const port = 20000 + Math.floor(Math.random() * 20000);
   chrome = launch(srv.url + '?' + q, { software: !opt.gpu, size: opt.size.replace('x', ','), port });
   for (const s of opt.shot.split(',').filter(Boolean).map(Number))

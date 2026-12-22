@@ -1,5 +1,6 @@
 // Gets a WebGPU device, then starts the app. Query parameters (testing): cmds = a harness script's text,
-// size = WxH, args = extra command-line arguments separated by commas, test = report to the test server.
+// size = WxH, args = extra command-line arguments separated by commas, test = report to the test server,
+// trace = 1 | 2 (web/vkwgpu/internal.h, vkw_trace).
 (async () => {
   const q = new URLSearchParams(location.search), note = document.getElementById('note'), canvas = document.getElementById('canvas');
   const test = q.has('test');
@@ -50,7 +51,7 @@
   };
   window.Module = {
     canvas, arguments: args, preinitializedWebGPUDevice: device,
-    webgpuAdapterInfo: adapter.info,
+    webgpuAdapterInfo: adapter.info, vkwTrace: +q.get('trace') || 0,
     print: s => console.log(s), printErr: s => console.warn(s),
     locateFile: f => f,
     onAbort: w => fail('The app stopped: ' + w),

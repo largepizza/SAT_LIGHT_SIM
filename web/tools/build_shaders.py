@@ -97,7 +97,17 @@ uvec3 webWgLoad() {
     return uvec3(webUniformLoad(webWgX), webUniformLoad(webWgY), webUniformLoad(webWgZ));
 }
 """
+# WebGPU guarantees 8 storage buffers per stage (10 in practice) and sat_orbit has 12: the reflector table (6 KB, read
+# only) is bound as a uniform buffer, and the 64-byte beam dome lives behind the beam list in one GPU buffer (`//!b ...
+# join`: web/vkwgpu puts the two VkBuffers there; both are cleared at the start of every frame).
+DOME_AT = 164096    # GpuReflectBeams (16 + 2048 * 80 bytes) rounded up to a binding offset of 256
 PATCH = {
+    "sat_orbit.comp": [
+        ("layout(set = 0, binding = 2) readonly buffer TargetECEFBuf {\n    vec4 targetsECEF[];",
+         "layout(std140, set = 0, binding = 2) uniform TargetECEFBuf {\n    vec4 targetsECEF[402];"),
+        ("    ReflectBeam  beams[BEAM_MAX_ACTIVE];\n};",
+         f"    ReflectBeam  beams[BEAM_MAX_ACTIVE];\n    uint webDomePad[{(DOME_AT - 16 - 2048 * 80) // 4}];\n    uint beamGlowDome[16];\n}};"),
+        ("layout(set = 0, binding = 4) buffer BeamGlowDomeBuf {\n    uint beamGlowDome[NUM_BEAM_GLOW_SECTORS];\n};", "")],
     # the site is the same for the whole 4 x 4 x 4 group: said through the group's id
     "cloud_v2_beamvol.comp": [("uint  s = uint(c.z) / per;", "uint  s = gl_WorkGroupID.z * 4u / per;")],
     "sat_occlusion_heavy.comp": [
@@ -157,6 +167,9 @@ def prep(text, name):
     text = re.sub(r"(\b(?:uniform|buffer)\s+\w+\s*\{)([^{}]*)(\})", fix_offset, text)
     text = re.sub(r"layout\(push_constant\)", "layout(std140, set = 3, binding = 0)", text)
     text = re.sub(r"^\s*invariant\s+gl_Position\s*;", "", text, flags=re.M)
+    text = re.sub(r"^\s*layout\(early_fragment_tests\) in;", "", text, flags=re.M)  # WGSL's rule already, without discard
+    if "gl_SampleMask[0]" in text:  # post() turns this output into the built-in
+        text = re.sub(r"gl_SampleMask\[0\]\s*=\s*([^;]+);", r"webSampleMask = uint(\1);", text)
     if ext == ".glsl":
         return text
     whole = re.sub(r"//[^\n]*", "", expand(name))
@@ -167,8 +180,22 @@ def prep(text, name):
         tail = POINT_VERT_TAIL if points else VERT_TAIL
     elif ext == ".frag" and "gl_PointCoord" in whole:
         head += "layout(location = 15) in vec2 webPointCoord;\n#define gl_PointCoord webPointCoord\n"
-    elif ext == ".comp" and "gl_NumWorkGroups" in whole:
-        head += DRAW_BLOCK + "#define gl_NumWorkGroups (webDraw.xyz)\n"
+    elif ext == ".comp":
+        if "gl_NumWorkGroups" in whole:
+            head += DRAW_BLOCK + "#define gl_NumWorkGroups (webDraw.xyz)\n"
+        m = re.search(r"layout\(local_size_x = (\d+), local_size_y = (\d+), local_size_z = (\d+)\) in;", text)
+        x, y, z = (int(v) for v in m.groups()) if m else (1, 1, 1)
+        if x * y * z > 256:     # past WebGPU's 256 threads: the same group in slices of z, one after another
+            assert "shared " not in whole and "barrier" not in whole and "gl_Local" not in whole, name
+            n = -(-x * y * z // 256)
+            text = text.replace(m.group(0), f"layout(local_size_x = {x}, local_size_y = {y}, local_size_z = {z // n}) in;")
+            head += ("uvec3 webGid;\nuvec3 webRealGroup() { return gl_WorkGroupID; }\nuvec3 webRealLocal() { return gl_LocalInvocationID; }\n"
+                     "#define gl_GlobalInvocationID webGid\n#define main webCompMain\n")
+            tail = (f"\n#undef main\nvoid main() {{\n    for (uint k = 0u; k < {n}u; ++k) {{\n"
+                    f"        webGid = webRealGroup() * uvec3({x}, {y}, {z}) + webRealLocal() + uvec3(0u, 0u, k * {z // n}u);\n"
+                    "        webCompMain();\n    }\n}\n")
+    if "webSampleMask" in text:
+        head += "layout(location = 14) out uint webSampleMask;\n"
     lines = text.split("\n")
     last = max([i for i, l in enumerate(lines[:80]) if re.match(r"\s*#(version|extension)", l)] or [-1])
     lines.insert(last + 1, head)
@@ -235,7 +262,7 @@ def fix_atomics(t):
         if mem is None:
             if "atomic<" in vtype:
                 continue
-            new = re.sub(r"\bu32\b", "atomic<u32>", vtype, count=1)
+            new = re.sub(r"\b([ui]32)\b", r"atomic<\1>", vtype, count=1)
             t = re.sub(r"(var<(?:storage|workgroup)[^>]*> " + var + r" : )[^;]+;", lambda m: m.group(1) + new + ";", t, count=1)
         else:
             sm, typ = None, vtype
@@ -251,7 +278,7 @@ def fix_atomics(t):
             line = re.search(r"\b" + mem + r" : ([^\n]*?),?\s*(?:\n|$)", sm.group(2))
             if not line or "atomic<" in line.group(1):
                 continue
-            body = sm.group(0).replace(line.group(0), line.group(0).replace("u32", "atomic<u32>", 1), 1)
+            body = sm.group(0).replace(line.group(0), re.sub(r"\b([ui]32)\b", r"atomic<\1>", line.group(0), count=1), 1)
             t = t.replace(sm.group(0), body, 1)
         # plain accesses
         out, i = [], 0
@@ -369,7 +396,23 @@ def post(t, stage, points, name="", source=""):
         t = t.replace("@builtin(position)", "@invariant @builtin(position)")
     # the runtime's binding records
     recs = []
+    # A storage texture both read and written: core WebGPU has that for the r32 formats only. The shader reads a copy
+    # instead (binding + 400), which the runtime refreshes before a dispatch if the image has changed since: the same
+    # picture for a shader that reads what EARLIER dispatches wrote, as all of these do.
+    for b, g, var, dim, fmt in re.findall(
+            r"@binding\((\d+)\) @group\((\d+)\) var (\w+) : texture_storage_(\w+)<((?!r32)\w+), read_write>;", t):
+        out, i = [], 0
+        for m in re.finditer(r"\btextureLoad\(\(*" + var + r"\b", t):
+            end = match_close(t, t.index("(", m.start()))
+            out += [t[i:m.start()], t[m.start():end].replace(var, var + "_was", 1), ", 0"]
+            i = end
+        t = "".join(out) + t[i:]
+        t = re.sub(r"(@binding\(" + b + r"\) @group\(" + g + r"\) var " + var + r" : [^;]*), read_write>;",
+                   rf"\1, write>;\n@binding({int(b) + 400}) @group({g}) var {var}_was : texture_{dim}<f32>;", t)
+        recs.append(f"//!b {g} {int(b) + 400} copy {dim} {b}")
     for b, g, var, typ in re.findall(r"@binding\((\d+)\) @group\((\d+)\) var(?:<[^>]*>)? (\w+) : ([^;]+);", t):
+        if var.endswith("_was"):
+            continue
         space = re.search(r"var(<[^>]*>)? " + var + r" :", t).group(1) or ""
         if "uniform" in space:
             kind = "uniform"
@@ -388,6 +431,8 @@ def post(t, stage, points, name="", source=""):
             plain = len(re.findall(r"\btexture(?:Load|Dimensions|NumLayers|NumLevels)\(\(*" + var + r"\b", t))
             kind = f"texture {m.group(1)} {m.group(2) or 'depth'} {'load' if uses == plain else 'filter'}"
         recs.append(f"//!b {g} {b} {kind} {var}")
+    if "webDomePad" in t:
+        recs.append(f"//!b 0 4 join 3 {DOME_AT}")
     head = f"//!name {name}\n" + "".join(r + "\n" for r in sorted(recs))
     if stage == "fragment":  # colour targets the shader writes: the others need an empty write mask
         ret = re.search(r"@fragment\s*fn main\((?:[^()]|\([^()]*\))*\)\s*->\s*(?:@location\((\d+)\)|(\w+))", t)
@@ -403,15 +448,31 @@ def post(t, stage, points, name="", source=""):
 
 
 # ---------------------------------------------------------------------------------------------- jobs
+def unroll(m):
+    """A CMake foreach over a plain list, written out: one copy of the body per item (and its upper-case twin)."""
+    var, items, body = m.groups()
+    if "sat_add_shader" not in body or "$" in items:
+        return m.group(0)
+    out = []
+    for i, item in enumerate(items.split()):
+        b = body.replace("${%s_UC}" % var, item.upper()).replace("${%s}" % var, item)
+        out.append(re.sub(r"\b%s_SPV\b" % var, f"{var}_{i}_SPV", b))
+    return "".join(out)
+
+
 def variants():
     """(output name, source, defines) of every sat_add_shader in CMakeLists.txt that names its source."""
     with open(os.path.join(ROOT, "CMakeLists.txt"), encoding="utf-8") as f:
         t = re.sub(r"^\s*#[^\n]*", "", f.read(), flags=re.M)
+    t = re.sub(r"foreach\((\w+)\s+([^)]*)\)(.*?)endforeach\(\)", unroll, t, flags=re.S)
     outs = dict(re.findall(r'set\((\w+)\s+"\$\{SHADER_OUT_DIR\}/([\w.]+)\.spv"\)', t))
     jobs = []
-    for var, src, rest in re.findall(r'sat_add_shader\(\$\{(\w+)\}\s+"\$\{SHADER_SRC_DIR\}/([\w.]+)"([^)]*(?:\([^)]*\)[^)]*)*)\)', t):
+    for var, src, rest in re.findall(r'sat_add_shader\(\$\{(\w+)\}\s+"\$\{SHADER_SRC_DIR\}/([\w.]+)"\s+"[^"]*"([^)]*)\)', t):
         if var in outs:
-            jobs.append((outs[var], src, re.findall(r"-D\w+(?:=\w+)?", rest)))
+            defs = re.findall(r"-D\w+(?:=\w+)?", rest)
+            if not defs:
+                sys.exit(f"{outs[var]}: a variant without defines: CMakeLists.txt changed shape, fix variants()")
+            jobs.append((outs[var], src, defs))
     return jobs
 
 
@@ -429,7 +490,7 @@ def convert(job, tree, out, slangc):
         err = [l for l in (p.stderr + p.stdout).splitlines() if "error" in l]
         return name, (err or ["no output"])[0][:200]
     with open(tmp, encoding="utf-8") as f:
-        t = f.read()
+        t = re.sub(r"@location\(\d+\)(\s+webSampleMask\w* :)", r"@builtin(sample_mask)\1", f.read())
     points = stage == "vertex" and "gl_PointSize" in re.sub(r"//[^\n]*", "", expand(src))
     try:
         t = post(t, stage, points, name, expand(src) + POINT_VERT_HEAD + "layout(location = 15) in vec2 webPointCoord;")
@@ -482,6 +543,9 @@ def main():
             for name, err in ex.map(lambda j: convert(j, tree, a.out, slangc), todo):
                 if err:
                     failed[name] = err
+                    for ext in (".spv", ".hash"):  # never leave an older shader's output under this name
+                        if os.path.exists(os.path.join(a.out, name + ext)):
+                            os.remove(os.path.join(a.out, name + ext))
                 else:
                     with open(os.path.join(a.out, name + ".hash"), "w") as f:
                         f.write(stamps[name])

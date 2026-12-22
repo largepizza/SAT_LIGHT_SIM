@@ -59,6 +59,7 @@ set(COMMON -pthread -fwasm-exceptions -msimd128 --use-port=emdawnwebgpu --use-po
 target_compile_options(satlightsim PRIVATE ${COMMON} -O2 -Wno-pthreads-mem-growth -Wno-nontrivial-memcall)
 target_link_options(satlightsim PRIVATE ${COMMON} -O1 -Wno-pthreads-mem-growth
     --js-library "${CMAKE_CURRENT_SOURCE_DIR}/page/files.js"
+    -Wl,--wrap=emscripten_futex_wait
     -sJSPI                          # a wait suspends main() instead of blocking the page
     -sPTHREAD_POOL_SIZE=20 -sDEFAULT_PTHREAD_STACK_SIZE=2MB -sSTACK_SIZE=4MB
     -sINITIAL_MEMORY=768MB -sALLOW_MEMORY_GROWTH -sMAXIMUM_MEMORY=4GB

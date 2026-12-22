@@ -18,6 +18,10 @@ extern Caps caps;
 WGPUDevice dev();
 WGPUQueue queue();
 uint64_t nextId();
+extern "C" void vkw_yield(void);         // let the page run, then come back (platform.cpp)
+extern "C" int vkw_can_suspend(void);    // 0 inside an event handler that runs while main() waits
+extern "C" int vkw_trace(void);          // ?trace=1: frames; 2: and every dispatch and pass, each waited for
+extern "C" void vkw_next_frame(void);    // the same, until the browser wants a frame
 WGPUStringView sv(const char *s);
 WGPUStringView sv(const std::string &s);
 
@@ -36,6 +40,10 @@ void retire(WGPUBuffer b);                       // destroy and release
 WGPUBuffer gpuOf(VkBuffer b);                    // its GPU buffer, made on demand
 void syncHost(VkBuffer b);                       // push the CPU's changes to the GPU twin
 VkDescriptorSet_T::Group &bindGroup(VkDescriptorSet set, GroupLayout *gl);
+// Creation without waiting: started for everything a submit needs (commands.cpp, warmUp), so the browser compiles in
+// parallel. `pipelinesPending` counts what it still owes.
+extern bool pipelinesAsync;
+extern int pipelinesPending;
 bool prepare(VkPipeline p);                      // layout and (for compute) the pipeline itself
 WGPURenderPipeline renderPipeline(VkPipeline p, float bias, float clamp, float slope);
 WGPUBindGroupLayout pushLayout();

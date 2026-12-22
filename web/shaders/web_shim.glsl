@@ -7,6 +7,7 @@ ivec2 webImgSize(readonly writeonly uimage2D t){uint w,h;t.GetDimensions(w,h);re
 ivec3 webImgSize(readonly writeonly image3D t){uint w,h,d;t.GetDimensions(w,h,d);return ivec3(int(w),int(h),int(d));}
 ivec3 webImgSize(readonly writeonly image2DArray t){uint w,h,d;t.GetDimensions(w,h,d);return ivec3(int(w),int(h),int(d));}
 uint webAtomicAdd(__ref uint d,uint v){uint o;InterlockedAdd(d,v,o);return o;}
+int webAtomicAdd(__ref int d,int v){int o;InterlockedAdd(d,v,o);return o;}
 uint webAtomicMax(__ref uint d,uint v){uint o;InterlockedMax(d,v,o);return o;}
 uint webAtomicMin(__ref uint d,uint v){uint o;InterlockedMin(d,v,o);return o;}
 uint webAtomicOr(__ref uint d,uint v){uint o;InterlockedOr(d,v,o);return o;}

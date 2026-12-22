@@ -3,6 +3,7 @@
 addToLibrary({
   $webFiles: {
     base: 'files/',
+    suspended: 0,      // main() is waiting: anything running now is an event handler (vkwgpu/platform.cpp)
     // index: {path: size}. Called from the page's preRun.
     mount(root, index) {
       for (const [p, size] of Object.entries(index)) {
@@ -47,7 +48,10 @@ addToLibrary({
         try { return FS.open(path, flags, mode).fd; } catch (e) { if (e.name !== 'ErrnoError') throw e; return -e.errno; }
       };
       const n = webFiles.pending(path);
-      return n ? webFiles.fetch(n).then(open) : open();
+      if (!n) return open();
+      const mine = !ENVIRONMENT_IS_PTHREAD && !PThread.currentProxiedOperationCallerThread;
+      if (mine) webFiles.suspended++;
+      return webFiles.fetch(n).then(() => { if (mine) webFiles.suspended--; return open(); });
     } catch (e) {
       if (e.name !== 'ErrnoError') throw e;
       return -e.errno;

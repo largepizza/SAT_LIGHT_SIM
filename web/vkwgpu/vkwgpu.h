@@ -23,8 +23,10 @@ void logf(int level, const char *fmt, ...) __attribute__((format(printf, 2, 3)))
 
 struct Binding   // one `//!b` record of a converted shader
 {
-    enum Kind : uint8_t { Uniform, StorageRo, StorageRw, Sampler, SamplerCmp, Texture, Image } kind{};
+    enum Kind : uint8_t { Uniform, StorageRo, StorageRw, Sampler, SamplerCmp, Texture, Image, Join } kind{};
     uint32_t group = 0, binding = 0;
+    int32_t copyOf = -1;                // Texture: a copy of the storage image at this binding, as it was before the dispatch
+    uint32_t joinTo = 0, joinAt = 0;    // Join: this buffer lives behind binding joinTo's, at byte joinAt
     WGPUTextureViewDimension dim = WGPUTextureViewDimension_2D;
     WGPUTextureSampleType sample = WGPUTextureSampleType_Float;
     WGPUTextureFormat format = WGPUTextureFormat_Undefined;
@@ -66,6 +68,8 @@ struct VkBuffer_T
     VkBufferUsageFlags usage = 0;
     WGPUBuffer gpu = nullptr;          // host-only staging buffers never get one
     uint8_t *shadow = nullptr;         // host-visible memory: what the CPU maps
+    uint64_t base = 0;                 // where it starts in `gpu`: not 0 only for one joined behind another (joinBuffers)
+    bool joined = false;               // shares `gpu` with another
     std::vector<uint8_t> sent;         // host-visible with a GPU twin: what the GPU last had
     bool gpuWritten = false;           // a shader writes it: read back after each submit
     uint64_t syncSerial = 0;           // the submit its CPU side was last pushed for
@@ -79,6 +83,9 @@ struct VkImage_T
     WGPUTextureFormat wf{};
     uint32_t w = 0, h = 0, d = 1, mips = 1, layers = 1, samples = 1;
     uint32_t shrink = 0;               // a 2D size past the browser's limit is halved this many times (vkw: copyBufferToImage)
+    WGPUTexture was = nullptr;         // a copy for shaders that read and write it (Binding::copyOf), made on demand
+    uint64_t version = 0, wasVersion = ~0ull;    // `was` holds this version
+    void touch() { fresh = false, ++version; }
     bool is3D = false, fresh = true;   // fresh: nothing has written it, so it still holds zeros
     VmaAllocation alloc = nullptr;
 };
@@ -123,8 +130,11 @@ struct VkDescriptorSet_T
         std::vector<VkBuffer> host;              // host-visible buffers it reads: pushed before use
         std::vector<VkBuffer> hostWritten;       // and those a shader writes: read back after
         std::vector<VkImage> written;
+        std::vector<VkImageView> copied;         // images it reads through a copy (Binding::copyOf)
+        std::vector<WGPUTextureView> own;        // the views of those copies
     };
     std::vector<Group> groups;
+    uint64_t epoch = 0;
     void invalidate();
 };
 struct VkShaderModule_T
@@ -168,6 +178,7 @@ struct VkPipeline_T
         float bias, clamp, slope;
         WGPURenderPipeline p;
     };
+    std::shared_ptr<VkPipeline_T *> self = std::make_shared<VkPipeline_T *>(this);    // null once destroyed: the browser may still owe it a pipeline
     std::vector<Variant> rp;
     bool failed = false;
 };

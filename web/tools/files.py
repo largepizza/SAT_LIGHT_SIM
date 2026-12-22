@@ -39,6 +39,11 @@ def main():
         src["fonts/ui.ttf"] = font
         if font != fonts[0]:
             print("files: web/fonts/ui.ttf is missing: lending", os.path.basename(font), "(local testing only)")
+    # The satellite models' bake (16 s of a first start in the browser): the cache any desktop build writes beside its exe,
+    # copied into the build folder by hand. The app checks it against the models and bakes what differs.
+    bake = os.path.join(build, "model_bake_cache.bin")
+    if os.path.exists(bake):
+        src["model_bake_cache.bin"] = bake
     sh = os.path.join(build, "shaders")
     for f in sorted(os.listdir(sh)) if os.path.isdir(sh) else []:
         if f.endswith(".spv"):
