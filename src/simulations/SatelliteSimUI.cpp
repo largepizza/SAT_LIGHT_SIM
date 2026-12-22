@@ -11118,6 +11118,7 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         auroraArcSystems = settingClamp(c.value("aurora_arc_systems", auroraArcSystems), 0.0f, 1.0f); // old files: 2
         auroraStormRedGain = c.value("aurora_storm_red", auroraStormRedGain);
         oceanWhitecapGain = c.value("ocean_whitecaps", oceanWhitecapGain);
+        waterPointsOn = c.value("ocean_point_reflections", waterPointsOn);
         oceanWaveRangeKm = settingClamp(c.value("ocean_wave_range_km", oceanWaveRangeKm), 5.0f, 200.0f);
         oceanWaveSharpness = settingClamp(c.value("ocean_wave_sharpness", oceanWaveSharpness), 0.1f, 1.0f);
         oceanMotionFilter = settingClamp(c.value("ocean_motion_filter", oceanMotionFilter), 0.0f, 1.0f);
@@ -11473,6 +11474,7 @@ nlohmann::json SatelliteSim::buildSettingsJson()
         {"aurora_storm_red", auroraStormRedGain},
         {"ocean_whitecaps", oceanWhitecapGain},
         {"ocean_wave_range_km", oceanWaveRangeKm},
+        {"ocean_point_reflections", waterPointsOn},
         {"ocean_wave_sharpness", oceanWaveSharpness},
         {"ocean_motion_filter", oceanMotionFilter},
         {"ocean_far_ripple", oceanFarRipple},

@@ -52,6 +52,7 @@ constexpr double kRadP = kPiP / 180.0;
 constexpr double kArcsecPerRadP = 206264.80624709636;
 constexpr uint32_t kSensorSlots = 16u;    // sub-step boundaries per frame (sat_orbit.comp STATS_SLOTS under SAT_SENSOR)
 constexpr uint32_t kSensorCap = 65536u;   // satellite records per boundary (SENSOR_CAP): 37k lit in a 57-deg cone seen
+constexpr uint32_t kMirrorBit = 0x80000000u; // SensorRec::satIdx: the satellite's image in the water (SENSOR_MIRROR)
 constexpr uint32_t kInstCap = 262144u;    // splat instances drawn per frame
 constexpr uint32_t kMaxSide = 4096u;      // the target's long side
 constexpr int kBgGx = 32, kBgGy = 20;     // the background grid's cells
@@ -697,6 +698,21 @@ struct SatelliteSim::PhotoState
     double sceneTransmit(const glm::dvec3 &dirEci, double t) const;
     glm::dmat3 sceneMaskAt(double t) const;                                   // for sceneTransmitM: one per time
     double sceneTransmitM(const glm::dmat3 &mask, const glm::dvec3 &dirEci, int *cls = nullptr) const; // thread-safe
+    // The render's water: is there any (medians: s2 its slope variance, h the eye's height over it, m); the clouds' transmittance in front of a water
+    // pixel toward a direction, 0 where the render shows none.
+    bool sceneHasWater(double &s2, double &h) const;
+    double sceneWater(const glm::dmat3 &mask, const glm::dvec3 &dirEci) const;
+    // ── Mirrored in the water (SatelliteSimPhotoMirror.cpp; photo-mode.md "Points mirrored in water") ──
+    bool wantMirror = true;        // `sensor set mirror=0|1`
+    double mirrorH = 0.0;          // the eye's height over that water (m)
+    double mirrorS2 = 0.0;         // this batch: the water's slope variance, 0 = nothing to mirror
+    double mirrorExtK = 0.0;       // the extinction coefficient of the batch
+    uint64_t mirrorInst = 0;
+    struct MirrorSource;
+    void mirrorPrepare();          // addBatch / dispatchSats: mirrorS2
+    void mirrorEmit(const satphoto::Basis &b0, const satphoto::Basis &b1, const satphoto::ObsFrame &fr, const glm::dmat3 &mask, const glm::dvec3 &p0,
+                    const glm::dvec3 &p1, bool far, const double e[3], double dt, double extK, uint32_t seed);
+    void mirrorSat(const satphoto::GpuSensorRec &r0, const satphoto::GpuSensorRec &r1, double ta, double tb, uint32_t j);
     void sceneCount(uint64_t occluded, uint64_t dimmed, uint64_t hazed) const; // add to sceneTransmit's counts
     // For the city lights (SatelliteSimPhotoCity.cpp): the render this exposure uses is being drawn now (its cityParams
     // hand the ground's glitter to the points); its radians per pixel (sat_sky.frag pixAngle; 0 = no render in the
@@ -792,6 +808,8 @@ struct SatelliteSim::PhotoState
     struct SatSource;
     struct SkySource;   // SatelliteSimPhotoSky.cpp
     static void registerBuiltinSources();
+    static void registerMirrorSource(); // SatelliteSimPhotoMirror.cpp
+    double mirrorCosCull(double tanHalfDiag) const;
     void refreshPsf();  // seam 2: the model in use -> sigmaPx, psfReachPx
     // ── The pupil PSF on the sensor (SatelliteSimPhotoPsf.cpp) ──
     struct PsfGpu;                      // the kernel textures, their descriptor set, the tier bookkeeping

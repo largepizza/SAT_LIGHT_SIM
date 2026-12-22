@@ -680,7 +680,7 @@ void SatelliteSim::PhotoState::meterPoll(SatelliteSim &sim, VulkanContext &ctx)
                 // The Milky Way as the exposure will have it: the counts' starlight added below, else the panorama.
                 const bool mwCounts = sceneMilkyWay && starlightReady();
                 r.starlight = !sceneMilkyWay ? "off" : mwCounts ? "counts" : "panorama";
-                rq.flags = ((sceneMilkyWay && !mwCounts) ? 0u : SatelliteSim::kPhotoSceneNoMilkyWay) |
+                rq.flags = (sceneMilkyWay ? SatelliteSim::kPhotoSceneMirrorSky : 0u) | ((sceneMilkyWay && !mwCounts) ? 0u : SatelliteSim::kPhotoSceneNoMilkyWay) |
                            (sceneZodiacal ? 0u : SatelliteSim::kPhotoSceneNoZodiacal);
                 std::string e;
                 begun = sim.photoSceneBegin(rq, &e);

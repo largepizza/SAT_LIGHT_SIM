@@ -89,6 +89,7 @@ void SatelliteSim::PhotoState::dispatchSats(SatelliteSim &sim, VkCommandBuffer c
     for (size_t j = 0; j + 1 < tb.size(); ++j) maxDt = std::max(maxDt, tb[j + 1] - tb[j]);
     const double cosCull = std::cos(std::min(std::atan(halfDiag / f) + (0.5 + 2.0 * maxDt) * kRadP, 85.0 * kRadP));
     const float minFlare = (float)(0.008 * std::pow(10.0, -0.4 * (satMagLimit - 6.0)));
+    mirrorPrepare();
     for (uint32_t s = 0; s < nSlots; ++s)
     {
         const double t = tb[s];
@@ -119,7 +120,7 @@ void SatelliteSim::PhotoState::dispatchSats(SatelliteSim &sim, VkCommandBuffer c
         gp[s].axX = glm::vec4(glm::vec3(b.x), 0.0f);
         gp[s].axY = glm::vec4(glm::vec3(b.y), 0.0f);
         gp[s].axZ = glm::vec4(glm::vec3(b.z), 0.0f);
-        gp[s].misc = glm::vec4((float)cosCull, minFlare, 0.0f, 0.0f);
+        gp[s].misc = glm::vec4((float)cosCull, minFlare, (float)mirrorCosCull(halfDiag / f), mirrorS2 > 0.0 ? 1.0f : 0.0f);
     }
     vkCmdUpdateBuffer(cmd, satParamsBuf, 0, sizeof(GpuSatStatsParams) * nSlots, sp);
     vkCmdUpdateBuffer(cmd, satSensorBuf, 0, sizeof(GpuSensorParams) * nSlots, gp);
@@ -201,6 +202,11 @@ void SatelliteSim::PhotoState::collectSats(SatelliteSim &sim, VulkanContext &ctx
             if (a >= prev.size()) break;
             if (prev[a].satIdx != r1.satIdx) continue;
             const GpuSensorRec &r0 = prev[a];
+            if (r1.satIdx & kMirrorBit) // the same satellite in the water (SatelliteSimPhotoMirror.cpp)
+            {
+                mirrorSat(r0, r1, d.tb[j], d.tb[j + 1], (uint32_t)j);
+                continue;
+            }
             const double x0 = d.cx + d.f * r0.xi, y0 = d.cy - d.f * r0.eta;
             const double x1 = d.cx + d.f * r1.xi, y1 = d.cy - d.f * r1.eta;
             const double flare = 0.5 * ((double)r0.flare + (double)r1.flare);
@@ -413,6 +419,7 @@ void SatelliteSim::PhotoState::registerBuiltinSources()
     if (registered) return;
     registered = true;
     auto &v = satphoto::sourceProviders();
+    registerMirrorSource();
     const std::shared_ptr<SourceProvider> builtin[5] = {std::make_shared<StarSource>(), std::make_shared<PlanetSource>(),
                                                         std::make_shared<CometSource>(), std::make_shared<TestSource>(),
                                                         std::make_shared<SatSource>()};

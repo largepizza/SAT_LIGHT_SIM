@@ -179,6 +179,7 @@ harness::Status SatelliteSim::harnessSensor(harness::Active &a)
             else P.sceneMilkyWay = c.flag("scenemw", true);
         }
         if (c.has("scenezod")) P.sceneZodiacal = c.flag("scenezod", true);
+        if (c.has("mirror")) P.wantMirror = c.flag("mirror", true);
         if (c.has("occlude")) P.sceneOcclude = c.flag("occlude", true);
         if (c.has("scenesplit"))
         {

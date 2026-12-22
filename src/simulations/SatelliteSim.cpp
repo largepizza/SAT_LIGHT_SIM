@@ -669,6 +669,7 @@ void SatelliteSim::init(VulkanContext &ctx)
     }
     initStars(ctx);
     initPlanets(ctx); // must run after initStars() — reuses starDescLayout/starPipeline
+    createWaterPoints(ctx); // reads starBuf, planetBuf, the water map; draws into glareAccumRenderPass
     cometsInit(ctx);  // the comets' tail pass (SatelliteSimComets.cpp)
     createPlanetDiscs(ctx); // the resolved discs' maps, set and pipeline (SatelliteSimPlanets.cpp)
     createTurbWarp(ctx);    // the turbulence warp (SatelliteSimTurbulence.cpp)
@@ -4972,6 +4973,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         // and a crowd's halo tails summed into stepped rings (issue_20261115_131830). Always cleared, so the
         // composite never adds an old frame's glare.
         {
+            const bool waterPts = recordWaterPoints(cmd, ctx); // sources mirrored in water, into the same sum
             VkClearValue glareClear{};
             glareClear.color = {{0.0f, 0.0f, 0.0f, 0.0f}};
             VkRenderPassBeginInfo grbi{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
@@ -5006,6 +5008,8 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                     vkCmdDrawIndirect(cmd, glintBuf, offsetof(GpuGlintList, vertexCount), 1, 0);
                 }
             }
+            if (waterPts)
+                recordWaterPointsDraw(cmd, ctx);
             vkCmdEndRenderPass(cmd);
         }
 
@@ -10329,6 +10333,7 @@ void SatelliteSim::cleanup(VkDevice device)
     destroyOrbitalFx(device);
     destroyLightningResources(device);
     destroyOrbitLines(device); // (its layout holds starDescLayout)
+    destroyWaterPoints(device);
     vkDestroyPipeline(device, starPipeline, nullptr);
     vkDestroyPipelineLayout(device, starPipeLayout, nullptr);
     vkDestroyDescriptorPool(device, starDescPool, nullptr);

@@ -2540,8 +2540,8 @@ command `sensorscene` (`hdoc.py sensorscene`).
 - **Cloud and fog in front (2026-12-19, issue_20261219_193137: lights shone through thick cloud).** Each light is
   multiplied by the cloud composite's transmittance, the mean of the 3 x 3 render pixels round it
   (`sceneGroundVisible`'s `cloudT`); under 2 % it is not drawn (`sensor state` -> `city.behind_cloud`). A surface pixel's
-  alpha is its distance, so the transmittance rides in that float's 6 lowest mantissa bits (0..63; 8e-6 of the distance,
-  8 m at 1000 km): every other reader takes the alpha as the distance, unchanged. It holds only because the target is
+  alpha is its distance, so the transmittance rides in that float's 6 lowest mantissa bits (0..63; the next six mark water, "Points mirrored in water";
+  500 m at 1000 km with them): every other reader takes the alpha as the distance, unchanged. It holds only because the target is
   float32 and the pixel is read exactly: never filter or average this alpha.
   The report's view (a broken deck under a 4.4 km eye by Fuji, 14 mm, 1.3 s): of 18,283 lights past the terrain 2,322
   are behind cloud and the drawn lights' total falls from 4.40e10 to 3.41e10 e-/s in band 0; gaps keep theirs.
@@ -2555,6 +2555,27 @@ command `sensorscene` (`hdoc.py sensorscene`).
   sprite). The town is a row of PSF-stamped points (rows 1672-1676, x 2329-2437, up to 6.4e6 e- in a pixel) where
   `city=0` has one dim smear; the frame gains 3.8e7 e- in band 0 (2.3 %), the 300 rows round the horizon 31 %. An
   equatorial 10 s frame draws them as 1,600 trail segments. The scene gate passes unchanged.
+
+### Points mirrored in water (`SatelliteSimPhotoMirror.cpp`; 2026-12-21)
+
+- **What it is**: the satellites, stars and planets a lake or the sea shows, as light on the sensor. Each source and sub-step
+  becomes N Gaussian instances (`GpuSensorInst.flux.a` > 0: an exactly flux-conserving splat), one per wave facet, whose
+  slopes are drawn from the water's slope distribution: they build up, saturate and streak with the exposure as the direct
+  light does. The model is the eye's (terrain.md "Night water"): the local vertical of the water's own sphere, Fresnel,
+  Smith masking, the facet's projected area, extinction eye to water, nothing above 40 km (fading from 20 km).
+- **The render marks the water.** `sat_sky.frag -DSKY_SENSOR` returns a surface's distance in alpha; its 12 lowest mantissa
+  bits (5e-4 of the distance) carry the clouds' transmittance in front (bits 0-5), water (6) and its slope variance (7-11:
+  1e-6..0.3 in 31 log steps). `scanWater` takes the medians of the water pixels once per render: their slope variance, the
+  eye's height over that water (from their distance and direction, so a lake's level needs no lookup) and their share
+  of the frame. No scene render, `occlude=0` or no water: no mirrored points.
+- **Satellites**: `sat_orbit_sensor.comp` appends a second record for a satellite brighter than V 7 whose mirrored direction is
+  in the (widened) field, `satIdx | 0x80000000` with the mirrored direction's tangent-plane position; `collectSats` pairs them
+  like the direct ones and hands them to `mirrorSat`. **Stars and planets** to V 5.5: a source provider, up to 4 parts a batch.
+- What the scene hides: the source by `sceneTransmitM` at its own direction (terrain, clouds; outside the render unknown = clear),
+  the image by the water bit under it and the clouds in front. `sensor set mirror=0|1` (default 1) switches it;
+  `scene.mirror` in `sensor state` reports the slope variance, the height, the images drawn and the water's share of the frame.
+- Open: Live View does not show them; faint stars' reflections are only in the Milky Way's panorama; the slopes are the
+  frame's median, one value for all its water.
 
 ### What an exposure's light adds up to (`SatelliteSimPhotoStarlight.cpp`, `tools/harness/sensor_light_gate.py`; 2026-12-12)
 

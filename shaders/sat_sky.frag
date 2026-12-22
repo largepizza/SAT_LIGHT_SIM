@@ -3055,6 +3055,23 @@ float gSeaSpark = 0.0;
 // below ~2 footprints fade out: grazing views of a rough sea under a low Sun aliased into glittering pixel
 // noise that crawled whenever the camera moved (user snapshot 4, the South Atlantic at 630 m).
 float gSeaFootM  = 0.0;
+// LAKES ARE CALM AT NIGHT (2026-12-21): 0 = a sheltered lake on a still night .. 1 = the open sea's waves (every sea, every
+// lake by day). oceanSeaState is an open-sea wind sea (~7 m/s, slope sd ~0.2 with this field's steep crests): on a mountain
+// lake it scattered the mirrored sky over +-25 deg, so a night lake mirrored nothing. Over land the wind drops at dusk, and
+// under ~1 m/s water carries no capillary waves at all. gSeaBreeze scales the waves' amplitude (seaAmpK) and the
+// unresolved ripples' slope variance (seaVarK): slope sd ~0.1 deg an axis on a still night, so a mirrored point is a
+// column of ~0.5 deg. (At 0.3 deg and up the satellites' trails over a lake merged into one glow.)
+#ifndef SKY_LITE
+float gSeaBreeze = 1.0;
+#define seaAmpK mix(0.005, 1.0, gSeaBreeze)
+#define seaVarK mix(0.00015, 1.0, gSeaBreeze * gSeaBreeze)
+#else
+#define seaAmpK 1.0
+#define seaVarK 1.0
+#endif
+#ifdef SKY_SENSOR
+float gSeaS2 = -1.0;    // >= 0: a water pixel, the total slope variance there (the tap's alpha: the mirrored points read it)
+#endif
 
 // Hash without Sine (Dave Hoskins, MIT) on the lattice cell reduced mod kSeaCells.
 float seaHash(vec2 p) {
@@ -4124,6 +4141,55 @@ float beamSkyRatio(vec3 dir, float eyeH) {
 float skyBgMagAdd(float bgMag, float ratio) {
     const float kM = 0.4 * 2.302585093;
     return -(1.0 / kM) * log(exp(-kM * bgMag) + ratio * exp(-kM * kSkyMagPristine));
+}
+#endif
+
+#if !defined(SKY_LITE) && !defined(SKY_ENV)
+// THE NIGHT SKY THE SEA MIRRORS (2026-12-21): the Milky Way and the natural sky along the mirrored ray rd from the sea point
+// p, with the terms and constants the sky's own pixels take, so the water shows the sky's colour and level x Fresnel.
+// The band used to be added to the sea's radiance BEFORE the tonemap, as the panorama's raw colour: AgX's toe crushes a
+// faint colour's blue several fold (the note at skyAgX's hue guard), so under a neutral band the lake was orange, and the
+// natural sky (the veil) was not mirrored at all. The eye's part is display light for after the tonemap (gSeaNight below);
+// the sensor's is in u, x G by the caller.
+vec3 gSeaNight = vec3(0.0);
+vec3 seaNightSky(vec3 p, vec3 rd, vec4 sunE, float eyeH, float mwK, float lod) {
+    vec3  g    = vec3(dot(rd, cloud.mwBasisRow0.xyz), dot(rd, cloud.mwBasisRow1.xyz), dot(rd, cloud.mwBasisRow2.xyz));
+    // A forced, blurred mip, not a plain texture(): the mirrored direction comes off a wave normal, so neighbouring pixels
+    // sample points far apart on a high-contrast panorama; a rough surface mirrors a blurred image anyway.
+    vec3  mw   = textureLod(milkyWayTex, vec2(0.5 + atan(g.y, g.x) / (2.0 * PI), 0.5 + asin(clamp(g.z, -1.0, 1.0)) / PI), lod).rgb
+               * cloud.mwBasisRow0.w;
+    float lum  = max(dot(mw, vec3(0.2126, 0.7152, 0.0722)), 1e-8);
+    float ext  = pow(10.0, -0.4 * atmExtinctionMag(p, rd, 0.0, cloud.extinctionCoeff));
+    float obj  = darkSkySurfMag(lum, kMwRefLum, kMwRefMag, kMwMagSpread);
+    float artR = darkSkyArtRatio(rd);
+    float beamR = beamSkyRatio(rd, eyeH);
+    NK_DECL(nkR)
+    float tmR  = clamp(NK(nkR).z / 0.5, 0.0, 1.0);
+    float moon = tmR * tmR * NK(nkR).w;
+#ifdef SKY_SENSOR
+    const float kNatU = 4.266e-9;   // 22.0 mag/arcsec^2 in u
+    float beamU = bvAnySite() ? 0.0 : beamR;
+    return cloud.sensorSkyTint[0].rgb * kNatU + cloud.sensorSkyTint[1].rgb * (kNatU * artR)
+         + cloud.sensorSkyTint[2].rgb * (kNatU * 39.81 * moon) + cloud.sensorSkyTint[3].rgb * (kNatU * beamU)
+         + mw / lum * (pow(10.0, -0.4 * (obj - kSensorUMag)) * ext * mwK);
+#else
+    float adaptMag = max(cloud.mwStar2.y, 0.0);
+    float adapt    = pow(10.0, -0.4 * adaptMag);
+    float bgMag    = skyBgMagAdd(moonSkyBgMag(darkSkySkyMag(rd, sunE), moon), beamR) - adaptMag;
+    // The band in rod vision and at its ground gain (the direct view's "look", under the air).
+    float rod  = cloud.mwLook2.y * (1.0 - cloud.nightSkyTint.w);
+    vec3  col  = mix(mw, vec3(0.90, 1.00, 1.24) * lum, rod) * (darkSkyVis(obj, bgMag) / (1.0 + artR + beamR) * ext * mwK);
+    // The natural sky's veil (the direct view's, at the THE NATURAL SKY'S VEIL note).
+    float r0   = R_EARTH + kAirglowGreenPeakM;
+    float od   = dot(p, rd);
+    float vRh  = r0 * inversesqrt(r0 * r0 - min(dot(p, p) - od * od, R_EARTH * R_EARTH));
+    float bg   = 1.0 + max(skyglowInfo.x, 0.0) + 39.81 * moon + cloud.mwStar2.w * (4.0 * 39.810717)
+               + pow(10.0, -0.4 * (darkSkyTwilightMag(vec3(0.0, 0.0, 1.0), sunE.xyz, sunE.w) - kSkyMagPristine));
+    col += mix(cloud.nightSkyTint.rgb, vec3(0.90, 1.00, 1.24), rod)
+         * (kMwRefLum * pow(10.0, -0.4 * (kSkyMagPristine - kMwRefMag)) * (1.0 + 0.5 * max(vRh - 1.0, 0.0) * ext) / bg);
+    float atmF = 1.0 - clamp((eyeH - 40000.0) / 60000.0, 0.0, 1.0);
+    return col * (adapt * atmF * clamp(-sunE.w * 5.0, 0.0, 1.0) * cloud.mwLook.x * cloud.exposureScale);
+#endif
 }
 #endif
 
@@ -7648,7 +7714,16 @@ void main() {
             vec2 posM = hitPt.xy + obsPhase;
             // Sea state from the weather (waves, choppiness, whitecaps), at this point of the sea.
             float seaState = oceanSeaState(normalize(hitPt.x * enuX + hitPt.y * enuY + hitPt.z * enuZ));
-            gSeaAmp    = seaState;
+#ifndef SKY_LITE
+            if (abs(waterLevelM) > 0.5) {   // a water body off the sea's level: a lake (or the sea under a storm surge)
+                vec2  wmL = textureLod(earthSpecTex, uvSurf, 0.0).rg;
+                float dSh = (wmL.r - 0.5) * 2.0 * kShoreSdfMaxM;
+                if (wmL.g > 15.5 / 255.0)   // (the sea's level byte is 15)
+                    gSeaBreeze = max(max(smoothstep(-0.1, 0.2, sunDirENU.w), smoothstep(1.3, 2.2, seaState)),
+                                     smoothstep(5000.0, 18000.0, dSh));
+            }
+#endif
+            gSeaAmp    = seaState * seaAmpK;
             gSeaChoppy = clamp((seaState - 1.0) * 1.2, -1.2, 2.0);
             // Rough seas: the westerly belts reach ~1.4-1.55 (a light touch here), storms 2-4 (full; oceanSeaState).
             // Only where it RAINS (issue 20261012_235712 shot 7): on every stormy sea the kept history dragged the
@@ -7798,7 +7873,7 @@ void main() {
             // the range (blend < 0.99), so past it the reflection's roughness fell from ~seaState / 2 to 0 in one pixel:
             // a sharp line on the sea at the wave range, wherever the range was set.
             float seaFootW = pixAngle * dist / max(abs(dot(dir, surfUp)), 0.02) * cloud.oceanWaveFootK;
-            seaRough = clamp(log2(seaFootW / 2.0) / 3.0, 0.0, 1.0) * clamp(seaState, 0.25, 2.0) / 2.0 * altFadeW;
+            seaRough = clamp(log2(seaFootW / 2.0) / 3.0, 0.0, 1.0) * clamp(seaState, 0.25, 2.0) / 2.0 * altFadeW * seaAmpK;
             if (altFadeW > 0.01) {
                 // Review 21: out to "Sea wave range (km)" (was a fixed 3-8 km: the sea went to a mirror close in; the
                 // footprint filter below is what removes the octaves a pixel cannot resolve).
@@ -7822,7 +7897,7 @@ void main() {
                     waveN = normalize(mix(waveN, surfUp, blend));
                     // The finer detail octaves can still turn a facet slightly away from the eye: lean it back.
                     float nv = dot(waveN, -dir);
-                    if (nv < 0.05) waveN = normalize(waveN + (0.05 - nv) * (-dir));
+                    if (nv < 0.05 * seaAmpK) waveN = normalize(waveN + (0.05 * seaAmpK - nv) * (-dir));
                 }
             }
 
@@ -7855,13 +7930,17 @@ void main() {
                              * inversesqrt(max((1.0 - fw) * (1.0 - fw) + fw * fw, 0.25));
                     hView = normalize(hView);
                     vec3  side = cross(surfUp, hView);
-                    float a = 0.12 * cloud.seaTune.x * rip * clamp(seaState, 0.3, 2.0);
+                    float a = 0.12 * cloud.seaTune.x * rip * clamp(seaState, 0.3, 2.0) * seaAmpK;
                     waveN = normalize(waveN + a * (rn.x * hView + 0.35 * rn.y * side));
                     float nvR = dot(waveN, -dir);
-                    if (nvR < 0.05) waveN = normalize(waveN + (0.05 - nvR) * (-dir));
+                    if (nvR < 0.05 * seaAmpK) waveN = normalize(waveN + (0.05 * seaAmpK - nvR) * (-dir));
                 }
             }
 
+#ifdef SKY_SENSOR
+            // (the field's own slope variance is ~0.12 x its amplitude^2: five octaves, both axes, measured on the function)
+            gSeaS2 = (0.003 + 0.00512 * 7.0 * clamp(seaState, 0.2, 2.5)) * seaVarK + 0.12 * gSeaAmp * gSeaAmp;
+#endif
             // ── getSeaColor ────────────────────────────────────────────────────
             // Fresnel: cubic ramp, capped at 0.5 (ShaderToy formula)
             float fresnel = min(pow(clamp(1.0 - dot(waveN, viewDir), 0.0, 1.0), 3.0), 0.5);
@@ -7881,7 +7960,7 @@ void main() {
             // where a real sea smears the sky into vertical streaks. Only the footprint's lost slope did, so a calm
             // sea within ~8 km mirrored clouds and the Milky Way crisply right up to the horizon (user snapshot 4).
             float seaRoughFoot = seaRough;   // the footprint filter's share alone (the Sun glint's lost slope variance)
-            seaRough = max(seaRough, (0.3 + 0.2 * clamp(seaState, 0.0, 2.0))
+            seaRough = max(seaRough, (0.3 + 0.2 * clamp(seaState, 0.0, 2.0)) * seaAmpK
                                      * (1.0 - smoothstep(0.03, 0.4, abs(dot(dir, surfUp)))));
             reflDir = normalize(reflDir + surfUp * (0.12 * seaRough));
             reflWaterK = 1.0 - 0.45 * seaRough;
@@ -8115,6 +8194,12 @@ void main() {
                     vec2  reflSkyUV = clamp(reflScreenUV, vec2(0.001), vec2(0.999));
                     reflTerrainOccl = mix(1.0, (texture(sceneDepthTex, reflSkyUV).r >= kNoSurfaceT * 0.5) ? 1.0 : 0.0, onSSky);
                 }
+#if !defined(SKY_LITE)
+                // From sunset on the land in the mirror hides the whole reflected sky, not the night terms alone
+                // (2026-12-21): a lake mirrored the twilight straight through the mountain over it. Its own light: 0.15 of
+                // the sky's (measured on the lake's mountain in an exposure: 3.7 against 26.7 e-). By day the sea still mirrors a sky without land (terrain.md).
+                reflColor *= mix(1.0, mix(0.15, 1.0, reflTerrainOccl), 1.0 - smoothstep(-0.1, 0.0, sunDirENU.w));
+#endif
 #endif
 
                 // Aurora reflection: literally march the curtain shell along the REFLECTED ray
@@ -8154,66 +8239,20 @@ void main() {
                                * extinctionAuroraRefl * reflCloudOccl * featureReflFade;
                 }
 
-                // ── Milky Way reflection ──────────────────────────────────────────────────────
-                // Same panorama, same galactic basis and same dark-sky exposure gate as the direct
-                // view far above, evaluated along reflDir instead of dir — so on calm water under
-                // a dark sky the band genuinely shows up in the reflection, and it dims with
-                // skyglow and twilight coherently with the sky it is reflecting. Far cheaper than
-                // the aurora reflection directly above it (one texture fetch, no shell march).
-                //
-                // SKY_LITE (Planetarium tier) cuts it for the same reason the direct view is cut
-                // there: the equirect projection's atan/asin plus the panorama fetch is the exact
-                // combination that does not fit that tier's budget. A tier that does not draw the
-                // Milky Way must not draw its reflection either.
-#ifndef SKY_LITE
-                if (featureReflFade > 0.001) {
-                    // Forced mip, NOT a plain texture(): the reflected direction comes off a
-                    // noise-perturbed wave normal, so neighbouring pixels sample points far apart
-                    // on a high-contrast panorama and the band scintillates. Sampling a blurred
-                    // level is also the physically right answer — a rough surface reflects a
-                    // blurred image.
-                    const float kOceanMwReflLod = 3.0;
-                    float mwReflLod = kOceanMwReflLod + 4.0 * seaRough;   // a rough sea blurs the band (review 16)
-                    vec3 rDirGal = vec3(dot(reflDir, cloud.mwBasisRow0.xyz),
-                                        dot(reflDir, cloud.mwBasisRow1.xyz),
-                                        dot(reflDir, cloud.mwBasisRow2.xyz));
-                    float rLonGal = atan(rDirGal.y, rDirGal.x);
-                    float rLatGal = asin(clamp(rDirGal.z, -1.0, 1.0));
-                    vec2  rMwUV   = vec2(0.5 + rLonGal / (2.0 * PI), 0.5 + rLatGal / PI);
-                    vec3  rMwColor = textureLod(milkyWayTex, rMwUV, mwReflLod).rgb
-                                   * cloud.mwBasisRow0.w;
-
-                    // Exposure gate against reflDir's OWN sky background — the reflection shows
-                    // the patch of sky the wave points at, which can be a very different
-                    // brightness from the patch the camera is looking at directly (the twilight
-                    // anisotropy alone spans ~3 magnitudes across the sky).
-                    float rMwSkyBgMag = darkSkySkyMag(reflDir, sunDirENU);
-                    {   // moonlight as sky brightness, as the direct view (moonSkyBgMag)
-                        NK_DECL(nkR)
-                        float tmR = clamp(NK(nkR).z / 0.5, 0.0, 1.0);
-                        rMwSkyBgMag = moonSkyBgMag(rMwSkyBgMag, tmR * tmR * NK(nkR).w);
-                    }
-#ifdef SKY_ENV
-                    const float rMwBeamR = 0.0;
+                // ── The night sky's reflection: the Milky Way and the natural sky (seaNightSky) ──────
+                // From the wave facet's own mirrored ray, behind the clouds and the terrain the mirror sees. "Milky Way on
+                // the sea" is relative to its default, 0.4 = the sky's own level (Fresnel does the rest). Not in SKY_LITE
+                // (it draws no Milky Way) nor in the probes.
+#if !defined(SKY_LITE) && !defined(SKY_ENV)
+                if (sunDirENU.w < 0.0) {
+                    vec3 nsk = seaNightSky(hitPt, reflDir, sunDirENU, obsEffH, cloud.oceanMwReflGain * 2.5 * featureReflFade,
+                                           3.0 + 4.0 * seaRough) * reflCloudOccl;
+#ifdef SKY_SENSOR
+                    nsk *= mix(0.15, 1.0, reflTerrainOccl);   // (the land's own light, as above)
+                    if ((gSensorFlags & 1) == 0 && (gSensorFlags & (64 | 128)) != 0) reflColor += nsk * gSensorG;
 #else
-                    float rMwBeamR = beamSkyRatio(reflDir, obsEffH);   // the beams' glow, as the direct view
-                    rMwSkyBgMag = skyBgMagAdd(rMwSkyBgMag, rMwBeamR);
+                    gSeaNight = nsk * (reflWaterK * reflStr * reflTerrainOccl);   // display light: added after the tonemap
 #endif
-                    float rMwLum      = dot(rMwColor, vec3(0.2126, 0.7152, 0.0722));
-                    float rMwObjMag   = darkSkySurfMag(rMwLum, kMwRefLum, kMwRefMag,
-                                                       kMwMagSpread);
-
-                    // Extinction along the REFLECTED ray's own elevation, matching the aurora
-                    // reflection's reasoning: that is the path this light actually took through
-                    // the atmosphere before bouncing off the water. Matters here more than for the
-                    // direct view, since Fresnel biases ocean reflections toward grazing angles.
-                    float extinctionMwRefl =
-                        pow(10.0, -0.4 * atmExtinctionMag(hitPt, reflDir, 0.0, cloud.extinctionCoeff));
-
-                    reflColor += rMwColor * darkSkyVis(rMwObjMag, rMwSkyBgMag)
-                               / (1.0 + darkSkyArtRatio(reflDir) + rMwBeamR) // as the direct view
-                               * extinctionMwRefl * reflCloudOccl * reflTerrainOccl
-                               * cloud.oceanMwReflGain * featureReflFade * (1.0 - 0.5 * seaRough);
                 }
 #endif
             }
@@ -8298,7 +8337,7 @@ void main() {
                 float nl   = dot(surfUp, sunDir);
                 float nvM  = max(dot(surfUp, -dir), 1e-3);
                 float wind = 7.0 * clamp(seaState, 0.2, 2.5);
-                float s2   = 0.003 + 0.00512 * wind + 0.06 * seaRoughFoot + 2e-5;
+                float s2   = (0.003 + 0.00512 * wind) * seaVarK + 0.06 * seaRoughFoot + 2e-5;
                 float c2   = nh * nh;
                 float D    = exp(-(1.0 - c2) / (c2 * s2)) / (PI * s2 * c2 * c2);
                 float F    = 0.02 + 0.98 * pow(1.0 - max(dot(hv, -dir), 0.0), 5.0);
@@ -8439,7 +8478,7 @@ void main() {
                     float nvB  = max(dot(waveN, -dir), 1e-3);
                     float nvMB = max(dot(surfUp, -dir), 1e-3);
                     float wndB = 7.0 * clamp(seaState, 0.2, 2.5);
-                    float s2B  = 0.003 + 0.00512 * wndB + 0.06 * seaRoughFoot + 0.004;
+                    float s2B  = (0.003 + 0.00512 * wndB) * seaVarK + 0.06 * seaRoughFoot + 0.004;
                     float c2B  = nhB * nhB;
                     float DB   = exp(-(1.0 - c2B) / (c2B * s2B)) / (PI * s2B * c2B * c2B);
                     float FB   = 0.02 + 0.98 * pow(1.0 - max(dot(hvB, -dir), 0.0), 5.0);
@@ -8467,7 +8506,7 @@ void main() {
                 uint  nEL  = min(selCount & 255u, kSkyEngineLightMax);
                 vec3  Pe   = dir * dist;                                   // the sea point, about the eye
                 float wndL = 7.0 * clamp(seaState, 0.2, 2.5);
-                float s2L  = 0.003 + 0.00512 * wndL + 0.06 * seaRoughFoot + 2e-5;
+                float s2L  = (0.003 + 0.00512 * wndL) * seaVarK + 0.06 * seaRoughFoot + 2e-5;
                 float sqL  = sqrt(s2L);
                 float nvL  = max(dot(waveN, -dir), 1e-3);
                 float aVL  = nvL / (sqL * sqrt(max(1.0 - nvL * nvL, 1e-6)));
@@ -8989,9 +9028,12 @@ void main() {
                 }
             }
         }
-        // (a surface's distance carries the clouds' transmittance in front of it in its 6 lowest mantissa bits, 8e-6 of
-        // the distance: the city lights drawn as points take it, SatelliteSimPhotoSceneHook.cpp sceneSurfaceCloudT)
-        float surfA = uintBitsToFloat((floatBitsToUint(tSurface) & ~63u) | uint(cloudT * 63.0 + 0.5));
+        // (a surface's distance carries, in its 12 lowest mantissa bits (5e-4 of the distance): bits 0-5 the clouds'
+        // transmittance in front of it (the city lights drawn as points, SatelliteSimPhotoSceneHook.cpp sceneSurfaceCloudT),
+        // bit 6 = water, bits 7-11 its slope variance, 1e-6 .. 0.3 in 31 log steps (the points it mirrors, sceneWater))
+        uint waterA = gSeaS2 < 0.0 ? 0u
+                    : 64u | (uint(clamp(log(max(gSeaS2, 1e-6) * 1e6) * (31.0 / 12.611538), 0.0, 31.0) + 0.5) << 7);
+        float surfA = uintBitsToFloat((floatBitsToUint(tSurface) & ~4095u) | waterA | uint(cloudT * 63.0 + 0.5));
         outColor = vec4(sU, (tSurface > 0.0) ? surfA : -cloudT);
         return;
     }
@@ -9119,6 +9161,14 @@ void main() {
 #else
     color += vec3(0.0008, 0.001, 0.002) * nightAmt;
 #endif
+#endif
+
+#if !defined(SKY_LITE) && !defined(SKY_ENV) && !defined(SKY_SENSOR)
+    // The night sky mirrored by the sea (seaNightSky), behind the clouds. Not dimmed by the air between: that air scatters
+    // the same sky's light toward the eye, and at the grazing angles where it is thick it gives back about what it takes
+    // (dimmed, the sea's last degrees were a black band under the bright horizon from ~200 m up).
+    gSeaNight *= clamp(cloudBlock, 0.0, 1.0);
+    color += gSeaNight;
 #endif
 
     // ── Milky Way skybox ───────────────────────────────────────────────────────
