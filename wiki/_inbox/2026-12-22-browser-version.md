@@ -6,12 +6,17 @@ code: [web/README.md, web/vkwgpu/, web/tools/build_shaders.py, shaders/sat_sky.f
 The app also builds for the browser: the same C++ through Emscripten, on a small implementation of Vulkan over WebGPU
 (`web/vkwgpu`), with the same GLSL converted to WGSL by `slangc` (`web/tools/build_shaders.py`). There is no second
 renderer: the graphics presets, settings, console commands and data files are the desktop's. It needs a browser with
-WebGPU, wasm threads and JSPI, and a host that sends the two cross-origin isolation headers. Settings are kept by the
-browser and saved every few seconds, because a tab closes without telling the app.
+WebGPU, wasm threads and JSPI. The page must be cross-origin isolated: `_headers` in the package sets that on Cloudflare
+Pages and Netlify, and on a host without control of its headers a service worker (`web/page/isolate.js`) adds them after
+one reload. Settings are kept by the browser and saved every few seconds, because a tab closes without telling the app.
 
 Screenshots, photos and tables are handed over as downloads; video export uses the browser's own encoders (H.264 with
 AAC or Opus, .mp4). Photo mode, Kessler, launches, weather and the volumetric clouds are the desktop's. A visitor who picks
-Low or above sees Planetarium, with a count, until the browser has compiled that mode's shaders.
+Low or above sees Planetarium, with a count, until the browser has compiled that mode's shaders. Chrome keeps the first
+6 MB of compiled shaders of a visit for the next one, which covers Planetarium and the satellite models and not Low.
+
+A photo's longest side is at most 3200 pixels in the browser (4096 on the desktop): WebAssembly's memory ends at 4 GB and
+a Kessler run already holds 2.8 GB of it.
 
 Planetarium against the desktop at matched exposure (960x540): mean difference 2.2 (sea), 3.5 (orbit) and 4.0 (day)
 levels of 255.

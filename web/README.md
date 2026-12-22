@@ -130,6 +130,8 @@ What WebGPU lacks, and what stands in for it:
   built (`standIn`, `vkwgpu/resources.cpp`).
 - **A full mode on a first visit**: Planetarium stands in, with a line saying how far the browser is, until the first two
   rounds of `warm.json` are there (`webHoldFullGraphics`, after the UI and before anything draws). Not in a harness run, unless `--env SATLIGHTSIM_WEB_HOLD=1`.
+  Measured on an RTX 3070 Ti with an empty cache (960x540, 2026-12-22): Low draws 46 s after it is picked, 45 s of that the
+  mixed sky shader; the click itself stops the picture for 0.26 s, and Planetarium runs at 60 frames a second meanwhile.
 - **Threads**: 36 workers start with the page, and the app sees at most 8 cores (`page/files.js`), so its bursts of
   threads fit. One that ends is kept for the next (`vkwgpu/threads.cpp`): only the page's own thread can start a worker,
   between frames. So `thread_local` data does not start afresh. A shared lock is a mutex in this C++ library: no lock per
