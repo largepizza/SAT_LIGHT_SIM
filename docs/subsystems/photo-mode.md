@@ -444,6 +444,9 @@ Part of the subsystem notes (`docs/subsystems/`, map in `AGENTS.md` §4). Do not
 - Collisions (`CollisionSource`): from `kCollVis`, the projectile's approach as a point (its own photometry) and the flash with the
   eye's light model, integrated over each batch. An exposure does not draw satellites' shapes, the micro-debris glitter or the
   dust of a tracked run (which uses the sky model, not the scene render): the eye source has them.
+- An engineering camera rides a ring neighbour (`follow sat= offset=0,0,12`, then `camera look sel` on the target). Fragments strike
+  other members within seconds; when they hit the ridden one it tumbles and its panel fills the frame with flat grey. Check
+  that `follow sat=` does not answer "(dead)" at the clip's end time.
 - Cost (1920x1080, landscape lens, 2040 roster, RTX 3070): ~0.25 s per one-second sub; `sensor cam seq` took ~2.3 s at 1500x1000.
   What is left is mostly the PSF's smooth wing (30-110 ms by target size) and the frames an exposure takes to travel.
 

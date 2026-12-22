@@ -24,26 +24,29 @@ sensor video start mode=trails t=1 seconds=1 fps=30 iso=400 skye=10.13,6.61,5.62
 time set 2040-06-08T06:33:56Z
 sensor video start mode=trails t=1 seconds=1 fps=30 iso=400 skye=10.13,6.61,5.62 white=120 out=4_2040
 
-# 3. a collision in a Starmind ring (3 s in), three ways
-kessler collide 415769 566200 maxs=200
-time set 2040-06-08T06:33:53Z
+# 3. a collision, three ways. A ring's other members can be struck by the fragments within seconds: ride one that lives
+kessler collide 415779 566211 maxs=200
+time set 2040-06-08T06:33:54Z
 wait 30
 #   a tracking telescope: the sensor (points, the impactor, the flash, the fragments)
-sensor use newt8 mode=binned
-sensor point sat=415766
-sensor set track=sat sat=415766
-sensor video start mode=realtime seconds=6 fps=30 size=1280x720 out=3a_tracker
+sensor use newt8 mode=window
+sensor point sat=415776
+sensor set track=sat sat=415776
+sensor video start mode=realtime seconds=8 fps=60 out=3a_tracker
 sensor off
 #   the app's own view through a monochrome tracker (adds the dust)
-select sat 415766
+select sat 415776
 track on
 camera fov=0.5
 wait 40
 sensor video start mode=realtime source=eye seconds=6 fps=30 size=1280x720 out=3b_tracker_eye
 track off
 #   an engineering camera on the next satellite of the ring, 0.9 km away
-follow sat=415768 offset=0,0,12 aimat=898,-200,-115
+select sat 415779
+follow sat=415778 offset=0,0,12
 camera fov=9
-wait 60
-sensor video start mode=realtime source=eye seconds=6 fps=30 size=1280x720 out=3c_engineering
+wait 3
+camera look sel
+wait 30
+sensor video start mode=realtime source=eye seconds=8 fps=60 out=3c_engineering
 follow off
