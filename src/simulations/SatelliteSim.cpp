@@ -4484,6 +4484,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
     }
     recordSatStats(cmd, ctx, orbitPc); // satellite light statistics & sweeps (runs even when paused)
     recordPhoto(cmd, ctx, orbitPc);    // photo mode: the sensor's exposure (SatelliteSimPhoto.cpp; idle until `sensor`)
+    recordPhotoVideo(cmd, ctx);        // ... and its video export's copy of a finished one (SatelliteSimPhotoVideo.cpp)
     recordPhotoLiveSatSnap(cmd, ctx, orbitPc, satOrbitReuse); // GPU-to-GPU pre-flare satellite snapshot for Live View
     ctx.writeTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 3);
 

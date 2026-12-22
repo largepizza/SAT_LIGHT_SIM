@@ -35,6 +35,7 @@
 
 #include "SatelliteSimPhoto.h"
 #include "SatelliteSimPhotoExport.h"
+#include "SatelliteSimPhotoVideo.h"
 #include "SatelliteSimPhotoMeter.h"
 
 #include "../UIRenderer.h"
@@ -81,6 +82,7 @@ enum
     kNumIso = 14, // (a camera body's ISO, on the camera bar with the exposure and the subs)
     kNumFStop = 15,  // a camera lens's stop (the camera bar; Instrument::hasStop)
     kNumEvComp = 16, // the meter's exposure compensation (the Capture group)
+    kNumVideo = 20,  // the Video group's (20 ..)
 };
 // The groups' ids (PhotoGrp:<g>), in the order the body draws them.
 enum
@@ -94,7 +96,8 @@ enum
     kGrpExport = 6,
     kGrpSky = 7,
     kGrpFrame = 8,
-    kGrpCount = 9,
+    kGrpVideo = 9,
+    kGrpCount = 10,
 };
 
 // The hot pixels the Sensor group's switch turns on: the instrument's (hot_pixel_fraction, hot_pixel_e_per_s in
@@ -119,7 +122,7 @@ struct SatelliteSim::PhotoWin
     bool wasOpen = false;
     // Which groups are open (`groups_open` in the block). A new window: Instrument and Capture only, so every header
     // shows without scrolling at 1920 x 1009, UI scale 1.5 (issue_20261213_014255).
-    bool open[kGrpCount] = {true, false, true, false, false, false, false, false, false};
+    bool open[kGrpCount] = {true, false, true, false, false, false, false, false, false, false};
     bool instDetails = false; // the Instrument group's read-outs (aperture ... image size) unfolded under its summary
     bool nebAll = false;      // "This frame" lists every nebula in the field (else the 5 brightest and "+ N more")
     // The camera bar: the meter reading's boresight (stale when the camera has turned from it), and two rows when one
@@ -246,7 +249,7 @@ int SatelliteSim::PhotoWin::satFromKey(const SatelliteSim &sim, const nlohmann::
 // An exposure or a sequence is running: what defines the frame (instrument, pointing, tracking, exposure) is locked.
 bool SatelliteSim::PhotoWin::busy(const SatelliteSim &sim) const
 {
-    return sim.photo_->exposing || satphoto::camera().status().sequenceActive;
+    return sim.photo_->exposing || satphoto::camera().status().sequenceActive || satphoto::photoVideo().busy();
 }
 
 // The target follows the instrument and the sensor area. Before the first exposure there is no GPU target and only
@@ -732,6 +735,7 @@ void SatelliteSim::PhotoWin::applyPrefs(SatelliteSim &sim, const nlohmann::json 
         satphoto::meter().setMode(mm);
     if (has("ev_comp")) satphoto::meter().setCompensation(p["ev_comp"].get<double>());
     if (p.contains("auto_exposure") && p["auto_exposure"].is_boolean()) satphoto::meter().setAuto(p["auto_exposure"].get<bool>());
+    if (p.contains("video") && !satphoto::photoVideo().busy()) satphoto::PhotoVideo::fromJson(p["video"], satphoto::photoVideo().settings);
     if (p.contains("live_view") && p["live_view"].is_boolean() && sim.ctx_) P.liveSet(sim, *sim.ctx_, p["live_view"].get<bool>());
     if (has("f_number") && !busy(sim)) P.setFNumber(p["f_number"].get<double>()); // the current lens's stop (a telescope keeps its own)
     if (!patch || !p.contains("pointing")) mark(P);
@@ -847,6 +851,11 @@ nlohmann::json SatelliteSim::PhotoWin::prefs(const SatelliteSim &sim) const
     j["ev_comp"] = satphoto::meter().evComp;
     j["auto_exposure"] = satphoto::meter().autoExposure;
     j["live_view"] = P.liveView;
+    {
+        nlohmann::json v = satphoto::PhotoVideo::toJson(satphoto::photoVideo().settings);
+        for (const char *k : {"seed", "keeptime", "iso", "kbps", "settle", "white", "skye"}) v.erase(k); // (a script's)
+        j["video"] = v;
+    }
     j["f_number"] = P.cur().focalRatio();
     return j;
 }
@@ -867,7 +876,9 @@ void SatelliteSim::photoPrefsLoad(const nlohmann::json &p, bool isPatch)
 
 nlohmann::json SatelliteSim::photoPrefsJson() const
 {
-    if (photoWin_ && photoWin_->adopted && photo_) return photoWin_->prefs(*this);
+    // (A video run borrows the exposure, the binning and the pointing: until it gives them back the block is the one kept
+    // at its start, photoVideoPoll.)
+    if (photoWin_ && photoWin_->adopted && photo_ && !(photo_->videoRun && !photoPrefs_.is_null())) return photoWin_->prefs(*this);
     return photoPrefs_; // as loaded; null = no block is written
 }
 
@@ -895,7 +906,7 @@ void SatelliteSim::photoWindowTick()
     if (ctx_)
     {
         const bool sceneBusy = photoSceneBusy();
-        if (!open && !W.runOwned && !P.exposing && C.idle() && !sceneBusy && !P.parked && P.img != VK_NULL_HANDLE)
+        if (!open && !W.runOwned && !P.exposing && !satphoto::photoVideo().busy() && C.idle() && !sceneBusy && !P.parked && P.img != VK_NULL_HANDLE)
         {
             P.parkGpu(*ctx_);
             satphoto::cameraReleaseGpu(ctx_->device);
@@ -916,7 +927,8 @@ void SatelliteSim::photoWindowTick()
         // went back to the sky. (An exposure's start turns PhotoState::viewOn on by itself: the switch has to hold
         // against that.) In its panel the frame needs the UI (Tab hides both) and the panel's first layout.
         const bool panelOk = !W.viewPanel || (uiVisible && W.pip.w > 0.0f && W.pip.h > 0.0f);
-        const bool haveFrame = ((P.exposing || P.done) && P.img != VK_NULL_HANDLE) || (P.liveView && P.liveReady());
+        const bool haveFrame = ((P.exposing || P.done) && P.img != VK_NULL_HANDLE) || (P.liveView && P.liveReady()) ||
+                               (satphoto::photoVideo().busy() && P.img != VK_NULL_HANDLE);
         P.viewOn = W.viewfinder && !W.frameHidden && panelOk && haveFrame;
         if (P.viewOn && W.viewPanel)
         {
@@ -1091,7 +1103,9 @@ void SatelliteSim::buildPhotoWindow(const UIInput &inp, UIRenderer &ui)
     PhotoState &P = *photo_;
     Camera &C = satphoto::camera();
     const CameraStatus st = C.status();
-    const bool busy = P.exposing || st.sequenceActive;
+    satphoto::PhotoVideo &V = satphoto::photoVideo();
+    const bool filming = V.busy();
+    const bool busy = P.exposing || st.sequenceActive || filming;
 
     if (photoChrome.w <= 0.0f)
     {
@@ -2107,6 +2121,116 @@ void SatelliteSim::buildPhotoWindow(const UIInput &inp, UIRenderer &ui)
         if (!W.exportMsg.empty()) text(uiKitStr("%s", W.exportMsg.c_str()), W.exportOk ? Pal::textOk : Pal::textWarn, 11, true);
     };
 
+    // ── 8. Video: one exposure after another in sim time, straight into an MP4 (SatelliteSimPhotoVideo.cpp) ──
+    auto grpVideo = [&]() {
+        using satphoto::VideoLevels, satphoto::VideoMode, satphoto::VideoSource;
+        satphoto::PhotoVideoSettings &S = V.settings;
+        const char *const modes[3] = {tx(Txt::OptPhotoVidTrails), tx(Txt::OptPhotoVidLapse), tx(Txt::OptPhotoVidReal)};
+        const char *const modeTips[3] = {tx(Txt::TipPhotoVidTrails), tx(Txt::TipPhotoVidLapse), tx(Txt::TipPhotoVidReal)};
+        static const char *const modeKeys[3] = {"trails", "lapse", "realtime"};
+        if (const int m = choice("PhotoVidMode", tx(Txt::LblPhotoVidMode), modes, modeTips, 3, (int)S.mode, nullptr, !filming); m >= 0)
+            satphoto::PhotoVideo::fromJson({{"mode", modeKeys[m]}, {"source", "sensor"}}, S); // (with the times that suit it)
+        const bool eye = S.source == VideoSource::Eye;
+        if (S.mode == VideoMode::Realtime)
+        {
+            const char *const src[2] = {tx(Txt::OptPhotoVidSensor), tx(Txt::OptPhotoVidEye)};
+            const char *const srcTips[2] = {tx(Txt::TipPhotoVidSensor), tx(Txt::TipPhotoVidEye)};
+            if (const int m = choice("PhotoVidSrc", tx(Txt::LblPhotoVidSource), src, srcTips, 2, (int)S.source, nullptr, !filming); m >= 0)
+                S.source = (VideoSource)m;
+            if (eye && toggle("PhotoVidMono", tx(Txt::LblPhotoVidMono), S.mono, tx(Txt::TipPhotoVidMono)) && !filming) S.mono = !S.mono;
+            num(kNumVideo + 0, tx(Txt::LblPhotoVidSpeed), S.speed, 0.001, 1000.0, S.speed > 1.0 ? 1.0 : (S.speed > 0.1 ? 0.1 : 0.01), "%.4g",
+                tx(Txt::TipPhotoVidSpeed), !filming);
+        }
+        num(kNumVideo + 1, tx(Txt::LblPhotoVidExposure), S.exposureS, 1e-4, 600.0, S.exposureS > 5.0 ? 5.0 : (S.exposureS > 0.2 ? 0.25 : 0.01), "%.4g",
+            tx(S.mode == VideoMode::Trails ? Txt::TipPhotoVidExposureTrails : Txt::TipPhotoVidExposure), !filming);
+        if (S.mode != VideoMode::Realtime)
+            num(kNumVideo + 2, tx(Txt::LblPhotoVidGap), S.gapS, 0.0, 86400.0, S.gapS >= 60.0 ? 60.0 : (S.gapS >= 10.0 ? 10.0 : 1.0), "%.4g",
+                tx(Txt::TipPhotoVidGap), !filming);
+        if (S.mode == VideoMode::Trails)
+        {
+            double n = S.subsPerFrame;
+            if (num(kNumVideo + 3, tx(Txt::LblPhotoVidSubs), n, 1.0, 1000.0, 1.0, "%.0f", tx(Txt::TipPhotoVidSubs), !filming)) S.subsPerFrame = (int)std::lround(n);
+            num(kNumVideo + 4, tx(Txt::LblPhotoVidTail), S.tailS, 0.0, 86400.0, 10.0, "%.4g", tx(Txt::TipPhotoVidTail), !filming);
+            const char *const st2[2] = {tx(Txt::OptPhotoVidLighten), tx(Txt::OptPhotoVidAdd)};
+            const char *const stTips[2] = {tx(Txt::TipPhotoVidLighten), tx(Txt::TipPhotoVidAdd)};
+            if (const int m = choice("PhotoVidStack", tx(Txt::LblPhotoVidStack), st2, stTips, 2, S.add ? 1 : 0, nullptr, !filming); m >= 0) S.add = m == 1;
+        }
+        double secs = S.frames / std::max(S.fps, 1.0), fps = S.fps;
+        const bool secsCh = num(kNumVideo + 5, tx(Txt::LblPhotoVidLength), secs, 0.1, 3600.0, 1.0, "%.4g", tx(Txt::TipPhotoVidLength), !filming);
+        const bool fpsCh = num(kNumVideo + 6, tx(Txt::LblPhotoVidFps), fps, 1.0, 120.0, 6.0, "%.0f", nullptr, !filming);
+        if (secsCh || fpsCh) S.fps = fps, S.frames = std::max(1, (int)std::lround(secs * fps));
+        {
+            static const int kSize[4][2] = {{1920, 1080}, {3840, 2160}, {1080, 1080}, {1080, 1920}};
+            const char *const sz[4] = {"1080p", "4K", tx(Txt::OptPhotoVidSquare), tx(Txt::OptPhotoVidTall)};
+            const char *const szTips[4] = {"1920 x 1080", "3840 x 2160", "1080 x 1080", "1080 x 1920"};
+            int cur = -1;
+            for (int i = 0; i < 4; ++i)
+                if (S.width == kSize[i][0] && S.height == kSize[i][1]) cur = i;
+            if (filming || cur >= 0)
+            {
+                if (const int m = choice("PhotoVidSize", tx(Txt::LblPhotoVidSize), sz, szTips, 4, std::max(cur, 0), nullptr, !filming); m >= 0)
+                    S.width = kSize[m][0], S.height = kSize[m][1];
+            }
+            else
+                S.width = 1920, S.height = 1080; // (a script's own size)
+        }
+        if (!eye)
+        {
+            const char *const lv[4] = {tx(Txt::OptPhotoVidNight), tx(Txt::BtnPhotoDispCamera), tx(Txt::BtnPhotoDispAuto), tx(Txt::BtnPhotoDispManual)};
+            const char *const lvTips[4] = {tx(Txt::TipPhotoVidNight), tx(Txt::TipPhotoVidAsShot), tx(Txt::TipPhotoVidAuto), tx(Txt::TipPhotoVidManual)};
+            if (const int m = choice("PhotoVidLevels", tx(Txt::LblPhotoVidLevels), lv, lvTips, 4, (int)S.levels, nullptr, !filming); m >= 0)
+                S.levels = (VideoLevels)m;
+            if (S.levels != VideoLevels::Manual)
+                num(kNumVideo + 7, tx(Txt::LblPhotoVidGain), S.gain, -6.0, 6.0, 0.5, "%+.1f", tx(Txt::TipPhotoVidGain), !filming);
+            if (P.cur().baseIso > 0 && toggle("PhotoVidIso", tx(Txt::LblPhotoVidIso), S.autoIso, tx(Txt::TipPhotoVidIso)) && !filming)
+                S.autoIso = !S.autoIso;
+        }
+        else
+            num(kNumVideo + 7, tx(Txt::LblPhotoVidGain), S.eyeGain, -6.0, 6.0, 0.5, "%+.1f", tx(Txt::TipPhotoVidGain), !filming);
+        num(kNumVideo + 8, tx(Txt::LblPhotoVidGrain), S.grain, 0.0, 5.0, 0.1, "%.2f", tx(Txt::TipPhotoVidGrain), !filming);
+
+        const satphoto::PhotoVideoStatus vs = V.status();
+        auto dur = [&](double s) {
+            return s < 90.0 ? uiKitStr(tx(Txt::FmtPhotoVidSec), s) : s < 5400.0 ? uiKitStr(tx(Txt::FmtPhotoVidMin), s / 60.0) : uiKitStr(tx(Txt::FmtPhotoVidHour), s / 3600.0);
+        };
+        if (!filming)
+        {
+            const UIDataRow rows[] = {
+                {tx(Txt::LblPhotoVidFrames), uiKitStr("%d", S.frames)},
+                {tx(Txt::LblPhotoVidSky), dur(satphoto::PhotoVideo::frameStepS(S) * S.frames)},
+                {tx(Txt::LblPhotoVidCost), dur(V.estimateS(S))},
+            };
+            uiDataList("PhotoVidFacts", 0, rows, (int)(sizeof(rows) / sizeof(rows[0])));
+        }
+        CLAY(CLAY_ID("PhotoVidRow"), {.layout = rowCfg(6.0f)})
+        {
+            const bool can = filming ? !vs.stopping : !busy;
+            if (uiButton(inp, ui, "PhotoVidGo", 0, tx(filming ? Txt::BtnPhotoVidStop : Txt::BtnPhotoVidStart),
+                         tx(filming ? Txt::TipPhotoVidStop : Txt::TipPhotoVidStart), filming, can) &&
+                can)
+            {
+                if (filming) V.stop();
+                else
+                {
+                    S.path.clear(), S.iso = 0.0, S.whiteX = 0.0, S.skyRefE[0] = S.skyRefE[1] = S.skyRefE[2] = 0.0, S.keepTime = false;
+                    W.frameHidden = false;
+                    V.start();
+                }
+            }
+            if (filming)
+                text(vs.phase == "metering" ? tx(Txt::LblPhotoMeterBusy)
+                                            : uiKitStr(tx(Txt::FmtPhotoVidProgress), vs.framesWritten, vs.frames, dur(vs.etaS)),
+                     Pal::textBright, 11, true);
+        }
+        if (!filming && vs.finished)
+        {
+            if (!vs.error.empty()) text(uiKitStr(tx(Txt::ToastVideoFailed), vs.error.c_str()), Pal::textWarn, 11, true);
+            else if (!vs.path.empty())
+                text(uiKitStr(tx(Txt::FmtPhotoVidSaved), ("exports/photo/" + std::filesystem::path(vs.path).filename().string()).c_str(), vs.videoS),
+                     Pal::textOk, 11, true);
+        }
+    };
+
     buildResizableWindow(
         inp, ui, photoChrome, 16, tx(Txt::TtlPhotoMode), true, hovPhotoClose, defaultX, defaultY, 360.0f, 300.0f, 720.0f, 1400.0f,
         [&]()
@@ -2133,6 +2257,7 @@ void SatelliteSim::buildPhotoWindow(const UIInput &inp, UIRenderer &ui)
                     uiGroup(inp, "PhotoGrp", kGrpInstrument, tx(Txt::SecPhotoInstrument), W.open[kGrpInstrument], grpInstrument);
                     uiGroup(inp, "PhotoGrp", kGrpPointing, tx(Txt::SecPhotoTargetPointing), W.open[kGrpPointing], grpPointing);
                     uiGroup(inp, "PhotoGrp", kGrpCapture, tx(Txt::SecPhotoCapture), W.open[kGrpCapture], grpCapture);
+                    uiGroup(inp, "PhotoGrp", kGrpVideo, tx(Txt::SecPhotoVideo), W.open[kGrpVideo], grpVideo);
                     uiGroup(inp, "PhotoGrp", kGrpSky, tx(Txt::SecPhotoSky), W.open[kGrpSky], grpSky);
                     uiGroup(inp, "PhotoGrp", kGrpFrame, tx(Txt::SecPhotoFrame), W.open[kGrpFrame], grpFrame);
                     uiGroup(inp, "PhotoGrp", kGrpOptics, tx(Txt::SecPhotoOptics), W.open[kGrpOptics], grpOptics);

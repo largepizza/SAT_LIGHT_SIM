@@ -308,6 +308,8 @@ double SatelliteSim::harnessCmdBudgetS(const harness::Command &c, double scriptD
         return 600.0; // the HQ photo: scale 4 and 240 settle frames on a slow view
     if (n == "video" && sub == "stop")
         return 600.0; // the encoder finishing
+    if (n == "sensor" && sub == "video")
+        return 3600.0; // photo mode's video export: every frame its own exposure
     if (n == "path" && sub == "play")
         return 1800.0; // a recorded / video path: every frame encoded
     if (n == "cine" && (sub == "play" || sub == "export"))
@@ -348,7 +350,8 @@ void SatelliteSim::harnessAbortCmd(harness::Active &a)
     }
     if (n == "cine" && cineActive())
         cineStop("harness budget");
-    if ((n == "sensorscene" || n == "sensor") && photoSceneBusy())
+    // (A photo video goes on: `sensor video wait` takes it up again, `sensor video stop` ends it.)
+    if ((n == "sensorscene" || n == "sensor") && photoSceneBusy() && !photoVideoBusy())
         photoSceneFinish(); // (gives the camera and the eye's gains back)
 }
 
@@ -360,6 +363,8 @@ float SatelliteSim::frameDt(float realDt)
         return harnessFixedDtOverride_;
     if (harnessRunner_ && harnessSettleFrames_ > 0)
         return kHarnessSettleDt;
+    if (const float d = photoVideoDt(); d > 0.0f)
+        return d; // photo mode's video of the eye's view: each frame a sample of the shutter
     if (videoForcedActive())
         return videoForcedStep(realDt); // an every-frame recording: 1 / fps whatever the frame took (SatelliteSimVideo.cpp)
     if (!harnessRunner_)

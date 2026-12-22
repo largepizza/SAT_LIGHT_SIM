@@ -21,6 +21,9 @@ harness::Status SatelliteSim::harnessSensor(harness::Active &a)
     if (!ctx_) return fail("sensor: no Vulkan context");
     VulkanContext &ctx = *ctx_;
     const std::string sub = c.pos.empty() ? std::string("state") : lowerP(c.pos[0]);
+    if (sub == "video") return harnessSensorVideo(a); // the video export (SatelliteSimPhotoVideo.cpp)
+    if (photoVideoBusy() && a.frame == 0 && sub != "state" && sub != "list")
+        return fail("sensor: a video is being made (sensor video wait | stop)");
     if (sub == "cam") return harnessSensorCam(a); // frames, sequences, stacks, FITS (SatelliteSimPhotoExport.cpp)
     const char *kNoBlend = "sensor: this device has neither additive blending nor storage-image support on R32G32B32A32_SFLOAT";
 

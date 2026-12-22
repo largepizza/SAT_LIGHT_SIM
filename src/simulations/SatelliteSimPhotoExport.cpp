@@ -1807,7 +1807,7 @@ void uploadDisplay(Cam &C, VulkanContext &ctx)
 // ── Every frame (buildUI, after harnessTick; never inside command recording) ──────────────────────────────────────
 void SatelliteSim::photoPoll(VulkanContext &ctx)
 {
-    if (!photo_) return;
+    if (photoVideoPoll(ctx) || !photo_) return; // (a video export has photo mode to itself)
     // The frame-complete hook: the electrons and the frame's facts into a worker job. Registered by the first enable.
     if (cam().enabled && !cam().hooked)
     {

@@ -420,6 +420,8 @@ struct SatelliteSim::PhotoState
     int bin = 1;
     uint32_t tw = 0, th = 0;       // the target
     double winDx = 0.0, winDy = 0.0; // the window's centre from the sensor's, native pixels (+x right, +y up)
+    int windowBin = 1;            // (a video) the window's crop, the same field, at this binning
+    double cropAspect = 0.0;       // > 0: the target cut to this width / height about its centre (a video's frame)
     bool pointRaDec = false;
     double az = 180.0, alt = 60.0, ra = 0.0, dec = 0.0, roll = 0.0;
     int tracking = 2;              // 0 fixed, 1 alt-az, 2 equatorial, 3 satellite-rate
@@ -455,6 +457,15 @@ struct SatelliteSim::PhotoState
     // b's zero-colour reference (x skyElectronsPerPxSec(0, b) = electrons). A set sky (`sky=<mag>`) is that level in
     // every band (a zero-colour sky). Returns the V level (starSkyLum).
     double skyLumBands(const SatelliteSim &sim, double bearing, double mu, double out[3]) const;
+
+    // ── A video's exposures (SatelliteSimPhotoVideo.cpp; photo-mode.md "Video") ──
+    // While a video runs the exposures follow one another a second or so apart under one setup. What an exposure
+    // builds for its field is then kept for the next one while it still holds: the star list (asked for over a wider
+    // cone), the deep-sky objects' and the nebulae's rasters (added at their shifts, as over the batches of one long
+    // exposure), the scene's layer (a fixed mount), the city's lights. begin() keeps the image layers (their owners release
+    // what they drop) and no truth list is made. False: every exposure stands alone.
+    bool videoRun = false;
+    bool videoKeep(uint32_t gen) const { return videoRun && gen == layersGen; }
 
     // ── The exposure ──
     bool viewOn = false;
@@ -594,6 +605,7 @@ struct SatelliteSim::PhotoState
     void layerAddRect(int id, double seconds, int sx, int sy, int w, int h, int dstX, int dstY);
     void layerRelease(int id);
     void layersReset();                                          // every layer dropped; waits for the frames in flight
+    uint32_t layersGen = 0;                                      // counts layersReset: a layer id kept from before one is void
     bool layersPrepare(VkCommandBuffer cmd, VulkanContext &ctx); // draw(): uploads; true = adds are queued
     void layersDraw(VkCommandBuffer cmd, VulkanContext &ctx);    // draw(): the queued adds (in the render pass when blending)
     void layersDestroy(VkDevice device);                         // destroyAll()
@@ -689,6 +701,8 @@ struct SatelliteSim::PhotoState
     bool sceneWanted() const { return wantScene && wantSky && std::isnan(skyMagOverride); }
     void sceneBegin(SatelliteSim &sim);                      // begin(): this exposure wants a render (or not)
     bool scenePending() const;                               // a render is awaited: no batch yet
+    bool sceneReused() const;                                // this exposure's scene is the last one's render again
+    double sceneAgeS(double t) const;                        // sim seconds from the kept render to t; 1e30 with none
     bool sceneOwnsSky() const;                               // the scene layers are this exposure's sky: no sensor_bg
     void scenePoll(SatelliteSim &sim, VulkanContext &ctx);   // per frame, outside command recording
     void sceneAddBatch(SatelliteSim &sim, const std::vector<double> &tb); // addBatch: the layers' adds
@@ -790,6 +804,7 @@ struct SatelliteSim::PhotoState
     struct CometSource;
     struct TestSource;
     struct SatSource;
+    struct CollisionSource;
     struct SkySource;   // SatelliteSimPhotoSky.cpp
     static void registerBuiltinSources();
     void refreshPsf();  // seam 2: the model in use -> sigmaPx, psfReachPx

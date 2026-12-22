@@ -87,6 +87,8 @@ struct SatelliteSim::PhotoState::SceneHook
         uint32_t rasters = 0, stamps = 0;
     };
     std::vector<Part> parts;
+    uint32_t partsGen = 0;       // PhotoState::layersGen of `parts`
+    std::vector<Part> keptParts; // a video: the last exposure's still layers (videoRun), taken by makeReady when they hold
     mutable uint64_t occluded = 0, dimmed = 0, hazed = 0;
     // The clearest sky pixel's transmittance: the clouds-v2 fog / dust layer alone where any of the field is clear of
     // cloud (it is in the march's transmittance at coverage 0: 0.990 from Mauna Kea, 0.947 over Phoenix). 1 = no sky.
@@ -128,6 +130,16 @@ bool SatelliteSim::PhotoState::scenePending() const
     return scene && (scene->phase == SceneHook::Phase::Want || scene->phase == SceneHook::Phase::Render);
 }
 
+bool SatelliteSim::PhotoState::sceneReused() const
+{
+    return scene && scene->phase == SceneHook::Phase::Ready && scene->reused;
+}
+
+double SatelliteSim::PhotoState::sceneAgeS(double t) const
+{
+    return scene && scene->W > 0 && !scene->ground.empty() ? t - scene->tRender : 1e30;
+}
+
 bool SatelliteSim::PhotoState::sceneOwnsSky() const
 {
     return scene && scene->phase == SceneHook::Phase::Ready;
@@ -139,8 +151,12 @@ void SatelliteSim::PhotoState::sceneBegin(SatelliteSim &sim)
     if (!scene) scene = std::make_shared<SceneHook>();
     SceneHook &S = *scene;
     if (S.phase == SceneHook::Phase::Render && sim.photoSceneBusy()) sim.photoSceneFinish(); // an exposure restarted mid-render
-    for (SceneHook::Part &p : S.parts) p.tiles.clear();
+    for (SceneHook::Part &p : S.keptParts)
+        for (SceneHook::Tile &t : p.tiles) layerRelease(t.id);
+    S.keptParts.clear();
+    if (videoKeep(S.partsGen)) S.keptParts.swap(S.parts); // (begin() left the layers)
     S.parts.clear();
+    S.partsGen = layersGen;
     S.note.clear();
     S.reused = false;
     S.renders = 0;
@@ -332,6 +348,22 @@ void SatelliteSim::PhotoState::scenePoll(SatelliteSim &sim, VulkanContext &ctx)
                                 : std::clamp((int)std::ceil(std::max(E / (2.0 * kSceneKeyTolPx), p.pathPx / (2.0 * padMax))), 1, kSceneMaxKeys);
             p.residualPx = p.isStatic ? E : E / (2.0 * p.keys);
         }
+        // A video's next exposure from the same render: a part still on the sensor (a fixed mount) keeps the layer it was
+        // rastered into (the raster and its upload were most of a one-second exposure's cost).
+        if (S.reused && S.keptParts.size() == S.parts.size())
+            for (size_t i = 0; i < S.parts.size(); ++i)
+            {
+                SceneHook::Part &p = S.parts[i], &q = S.keptParts[i];
+                if (!p.isStatic || !q.isStatic || p.sky != q.sky || q.tiles.empty() || p.sky || glm::length(p.anchor - q.anchor) > 1e-7) continue;
+                p.tiles.swap(q.tiles);
+                p.curKey = 0;
+                p.pad = q.pad;
+                p.keyX = q.keyX;
+                p.keyY = q.keyY;
+            }
+        for (SceneHook::Part &p : S.keptParts)
+            for (SceneHook::Tile &t : p.tiles) layerRelease(t.id);
+        S.keptParts.clear();
         // The centre: electrons per pixel per second of both parts at mid-exposure (a 5 x 5 render-pixel mean).
         const photo::Instrument &I = cur();
         const int nb = bands();
