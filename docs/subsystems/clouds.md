@@ -1625,7 +1625,10 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
   - **The Sun transmittance volume (S3, 2026-10-22; `cloud_lightning.glsl` cv2Stv / cv2StvT, bake in
     `cloud_v2_lightning.comp` logical workgroups 5-17, each split over 8 physical ones of 32 rays x 8 threads (a ray's 48
     knots, 6 a thread, joined by a prefix of their optical depths; dispatch 5 + 13 x 8 — 2026-10-23: one thread a ray on 13
-    workgroups was ~0.9 ms of latency with the GPU idle), UBO stvL0-3 / stvH / stvV):
+    workgroups was ~0.9 ms of latency with the GPU idle), UBO stvL0-3 / stvH / stvV; **each of that pass's jobs reads
+    `cv2Field` from ONE call in a loop** (2026-12-22): the field is ~11k operations written out, a driver's build time
+    follows that size, and 13 calls made the pass the slowest shader of all; `web/tools/inline_size.py` shows it. The
+    browser builds the jobs as five pipelines, `CV2_LT_PART`):
     THE Sun shadow for the cloud key light, the god rays (froxels or direct reads in sat_sky.frag), the fog / dust and the
     GROUND (one lookup in cloud_march.comp). **The fine grid, the two shaft rings, the cascade and the layer shadow map are
     DELETED** (2026-10-22, the user: "delete it"): their bakes, buffers, UBO fields (sunCasc0-8, layEye / layRef / layBake;

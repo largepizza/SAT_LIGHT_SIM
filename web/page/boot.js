@@ -132,10 +132,12 @@
         FS.mount(M.IDBFS, {}, '/user');     // settings, bookmarks, logs: kept by the browser
         M.addRunDependency('user');
         FS.syncfs(true, () => M.removeRunDependency('user'));
-        const save = () => FS.syncfs(false, () => {});
+        let saving = false;
+        const save = () => { if (!saving) { saving = true; FS.syncfs(false, () => { saving = false; }); } };
         setInterval(save, 5000);
         addEventListener('visibilitychange', save);
-        addEventListener('pagehide', save);
+        // Leaving the page is a clean exit: without the lock the next visit does not take this one for a crash.
+        addEventListener('pagehide', () => { try { FS.unlink('/user/session.lock'); } catch { /* gone already */ } save(); });
       }
       FS.chdir('/app');
       note.hidden = true;

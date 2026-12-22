@@ -11252,6 +11252,17 @@ void SatelliteSim::webAutosave()
     const double now = glfwGetTime();
     if (now < next || cineActive()) return;
     next = now + 4.0;
+    // The crash sentinel (init): a tab is closed or reloaded without a word to the app, so every return would look like a
+    // crash and step the graphics down. Ten seconds of frames count as a session that works (page/boot.js removes it on
+    // `pagehide` before that).
+    static const double first = now;
+    static bool cleared = false;
+    if (!cleared && now - first > 10.0)
+    {
+        std::error_code ec;
+        std::filesystem::remove(std::filesystem::path(userDataDir_) / "session.lock", ec);
+        cleared = true;
+    }
     const size_t h = std::hash<std::string>{}(buildSettingsJson().dump());
     if (h == saved) return;
     saved = h;

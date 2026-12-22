@@ -383,7 +383,9 @@ fetch). `clouds.terrain_stream` 1 = on. Without the define the shaders and the c
   dirty rectangles depend on it). Cubic B-spline: bilinear drew 19-m facets in the normals.
 - **Pixel positions are differences from the observer** (longitude by atan2 of the small ECEF offset, mercator latitude by
   atanh of the sine's change), added to the CPU's double pixel: an absolute zoom-13 pixel in a float steps by 1/8 pixel.
-- **Two more clipmap levels** (13, lod 4096 m) carry tiles out to ~600 km; past the last level the DEM.
+- **Two more clipmap levels** (13, lod 4096 m) carry tiles out to ~600 km; past the last level the DEM itself and the
+  water map's sea (`tsGround`): not `tdDemAt`, whose shores, coves, surge and pads are far under a pixel there and whose
+  code a compiler writes out at each of `tsGround`'s ~14 calls (a fifth of the sky shader's size and build time).
 - **Tiles**: 6 x 6 per zoom, toroidal by tile number, near before far and coarse slightly before fine, 16 in flight, none
   finer than the clipmap reads at this height, none whose window is crossed faster than ~1.5 tiles a second. A full set is
   252 tiles, ~31 MB in the Alps. An arrival marks its footprint in each level that reads it or falls back to it; at most
@@ -391,8 +393,9 @@ fetch). `clouds.terrain_stream` 1 = on. Without the define the shaders and the c
 - **`cpuTerrainHeightM` reads the same tiles** (16-bit copies), and an eye under 5 km keeps its height above ground when a
   tile changes the ground under it. The GPU's ground under the eye comes from the clipmap (scene_depth's frame pass runs
   the clipmap variant). A held depth (`sceneDepthHoldHash`) includes `tcBakes`.
-- Known limits: passes outside the clipmap still stand on the DEM (city light sprites, wildfire and lightning ground
-  points, the clouds' terrain sun).
+- The passes that stand things on the ground (`city_sprites`, `bolt_ground`, `wildfire_ground`) have `_clip` variants
+  that read the streamed ground (set 1 = `tcSet`), built and used in the browser only.
+- Known limits: the clouds' terrain sun (`cloud_v2_terrsun.comp`) and the weather cube's ground stay on the DEM.
 
 ### Procedural terrain detail (2026-09-25) — `shaders/include/terrain_detail.glsl`
 

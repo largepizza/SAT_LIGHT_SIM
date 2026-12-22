@@ -42,6 +42,9 @@ visitor downloads only the files the app opens.
 | `tools/check_layouts.py <web shaders> <desktop shaders>` | Every buffer member's offset, type and stride against the desktop's SPIR-V. `sat_orbit`'s `beamGlowDome` is the one intended difference. |
 | `tools/gpu_run.py <script> --out <dir>` | A run on the real graphics card. It waits its turn in the desktop harness's launch queue and holds it while the browser is open. `perf` has GPU times per pass there. |
 | `tools/fold_shaders.py web/build <folder>`, then `run.js --build <folder> --textures 19` | The terrain clipmap on the software adapter: its sky shader takes 18-19 textures, three more than fit. |
+| `tools/inline_size.py web/build/shaders/<name>.spv [--top N] [--of f]` | How large a shader is once every function is written out where it is called, and what makes it so. See "Build time" below. |
+| `tools/pipe_time.js <shaders> <names> --out <dir>` | The time the browser takes to build each pipeline alone, and Dawn's HLSL for it. On the real card: `gpu_run.py --tool pipe_time.js`. |
+| `tools/draw_check.js <shaders> <name>` | One pixel drawn with one shader on the software adapter: finds the shader that takes the graphics process down. |
 | `tools/bake_noise.py` | The three noise volumes, computed on the CPU. The software adapter would need an hour for them, so `run.js` leaves them blank without this. |
 
 ## How it works
@@ -88,9 +91,21 @@ What WebGPU lacks, and what stands in for it:
 - **The window**: the canvas fills the page at native pixels, and one GLFW screen coordinate is one pixel
   (`vkwgpu/window.cpp`, linked with `--wrap`).
 - **Mapped memory**: a CPU copy, compared and sent before each submit; what shaders write into it is read back after.
-- **Pipelines** queue when the app creates them and compile a few at a time behind the loading screen
-  (`startQueued`, `vkwgpu/resources.cpp`); those a submit needs go first, in parallel. `?prewarm=N` sets how many at a
-  time, 0 only when used (a software adapter's default: it has no idle cores).
+- **Pipelines** queue when the app creates them and compile six at a time in the background (`startQueued`,
+  `vkwgpu/resources.cpp`), in the order of `page/warm.json`: Planetarium's, the satellite models', Low's, the rest; a
+  pipeline it does not name is built at its first use. Those a submit needs go first, and the page says how many are left.
+  `?prewarm=N` sets how many at a time, 0 only when used (a software adapter's default: it has no idle cores). A traced
+  run logs `first use: <name>` for each: that is what `warm.json` was made from.
+- **Threads**: 28 workers start with the page, and the app sees at most 10 cores, so its bursts of threads fit
+  (`vkwgpu/platform.cpp`).
+- **Esc** closes windows and leaves the mouse look, but never ends the page (`src/App.cpp`).
+
+### Build time
+
+A Direct3D 12 driver took minutes to build Low's shaders the first time (the browser keeps them afterwards). The time
+follows the shader's size once every function is written out at each call, about 2 ms per operation with six
+at a time (RTX 3070 Ti), so one more call of a large function (`cv2Field`: 11,000) costs seconds.
+Call it in one place, in a loop; split a pass of several jobs into a pipeline each.
 
 What `slangc` (2026.1) gets wrong, put right by `post()` in `build_shaders.py`:
 
