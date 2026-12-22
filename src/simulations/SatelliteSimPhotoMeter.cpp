@@ -153,11 +153,13 @@ void evaluate(const auto &P, MeterImpl &m) // (P: the PhotoState, private to Sat
     // The rates were metered at readAreaM2: at another stop they scale with the collecting area (a lens: 1 / N^2).
     const double nNow = I.focalRatio();
     r.fNumber = nNow;
-    const double kNow = r.readAreaM2 > 0.0 && r.instrument == I.id ? I.effectiveAreaM2() / r.readAreaM2 : 1.0;
+    const double kNow = r.readAreaM2 > 0.0 && r.instrument == I.id ? I.lightAreaM2() / r.readAreaM2 : 1.0;
     auto kAt = [&](double n) { return kNow * (nNow / n) * (nNow / n); };
     const double bias = cs.biasAdu, comp = std::exp2(api.evComp);
     const int bin = r.bin;
-    const bool hiMode = api.mode == MeterMode::Highlight;
+    // Behind a solar filter the frame is black but for the Sun, whatever share of it that is: every mode exposes the
+    // disc's brightest part as highlights (an average over the black sky would put it three stops over the clip).
+    const bool hiMode = api.mode == MeterMode::Highlight || I.solarNd > 0.0;
     const double R0 = hiMode ? r.rateHighlight : api.mode == MeterMode::Centre ? r.rateCentre : r.rateAverage; // at the reading's stop
     const double R = R0 * kNow, RHi = r.rateHighlight * kNow; // at the stop now
     // Average mode on a camera body guards the highlights (an evaluative meter's habit): when mid-grey would clip more
@@ -282,7 +284,7 @@ void evaluate(const auto &P, MeterImpl &m) // (P: the PhotoState, private to Sat
                 r.recLimit = t1 > cap * 1.0001 ? "longest shutter" : "iso ceiling";
             }
         }
-        if (api.mode != MeterMode::Average || R0 <= 0.0) break;
+        if (api.mode != MeterMode::Average || hiMode || R0 <= 0.0) break;
         const SensorAt sg = sensorAt(I, bin, g, bias, t);
         if (clippedAt(t * kAt(nRec), sg.clipE) <= kMeterClipGuard) break;
         // The brightest 1 % to 98 % of the clip (at least a third of a stop per pass: the shutter and the stops snap).
@@ -484,7 +486,7 @@ void SatelliteSim::PhotoState::meterFeedLive(SatelliteSim &sim, const std::vecto
     r.gridH = gh;
     r.simTimeJ2000S = (double)sim.simDayJ2000 * 86400.0 + sim.simSecInDay;
     r.readFNumber = cur().focalRatio();
-    r.readAreaM2 = cur().effectiveAreaM2();
+    r.readAreaM2 = cur().lightAreaM2();
     r.rateAverage = rateAvg;
     r.rateCentre = rateCentre;
     r.rateHighlight = rateHi;
@@ -612,7 +614,7 @@ void SatelliteSim::PhotoState::meterPoll(SatelliteSim &sim, VulkanContext &ctx)
             MeterReading r;
             r.instrument = cur().id;
             r.readFNumber = cur().focalRatio();
-            r.readAreaM2 = cur().effectiveAreaM2();
+            r.readAreaM2 = cur().lightAreaM2();
             r.bin = bin;
             r.width = (int)tw;
             r.height = (int)th;
@@ -835,7 +837,7 @@ void SatelliteSim::PhotoState::meterPoll(SatelliteSim &sim, VulkanContext &ctx)
         const size_t n = (size_t)gw * gh;
         // The specular guard (SatelliteSimPhotoMeter.h): the points over the cap are metered as the cap while they are few.
         r.specularShare = (double)nOver / (double)n;
-        r.specularGuard = nOver ? meterSpecularGuard(r.specularShare) : 0.0;
+        r.specularGuard = nOver && I.solarNd <= 0.0 ? meterSpecularGuard(r.specularShare) : 0.0;
         if (r.specularGuard > 0.0)
         {
             const float g = (float)r.specularGuard;
@@ -865,6 +867,21 @@ void SatelliteSim::PhotoState::meterPoll(SatelliteSim &sim, VulkanContext &ctx)
             const size_t k = std::min(n - 1, (size_t)std::floor(kMeterHighlightPct * (double)(n - 1) + 0.5));
             std::nth_element(hv.begin(), hv.begin() + (ptrdiff_t)k, hv.end());
             r.rateHighlight = hv[k];
+            // The solar filter's highlight is the disc's brightest pixel: a wide lens's disc falls between the grid's points.
+            if (I.solarNd > 0.0)
+            {
+                double pk = 0.0;
+                for (size_t i = 0, c = (size_t)W * H; i < c; ++i)
+                {
+                    const float *p = &im.rgba[i * 4];
+                    for (int b = 0; b < nb; ++b)
+                    {
+                        const double v = (nb >= 3 ? p[b] : 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2]) * rate[b];
+                        if (std::isfinite(v)) pk = std::max(pk, v);
+                    }
+                }
+                r.rateHighlight = std::max(r.rateHighlight, pk);
+            }
         }
         r.reduceMs = meterNowMs() - tf2;
         r.renderFrames = im.frames;

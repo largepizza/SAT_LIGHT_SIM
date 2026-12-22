@@ -48,6 +48,19 @@ std::string SatelliteSim::PhotoState::sunFlareKey() const
     return I.id + '|' + std::to_string(I.apertureMm) + '|' + std::to_string(roll) + '|' + (sunFlare ? '1' : '0') + '|' + std::to_string(bin);
 }
 
+glm::dvec3 SatelliteSim::PhotoState::sunApparentEnu(const SatelliteSim &sim)
+{
+    // (sat_sky.frag SKY_SENSOR draws the disc through the same table: refrInfo.x > 1.5, z on; sun.x = its centre's refraction)
+    const glm::dvec3 s = glm::normalize(glm::dvec3(sim.sunDirENU.x, sim.sunDirENU.y, sim.sunDirENU.z));
+    const GpuRefraction &g = sim.refrGpu;
+    if (g.info.x < 1.5f || g.info.z < 0.5f || !(std::abs(g.sun.x) < 0.1f)) return s;
+    const glm::dvec3 up(0.0, 0.0, 1.0);
+    const glm::dvec3 p = up - s * s.z;
+    if (glm::length(p) < 1e-9) return s;
+    const double r = g.sun.x;
+    return glm::normalize(s * std::cos(r) + glm::normalize(p) * std::sin(r));
+}
+
 bool SatelliteSim::PhotoState::sunFlareSetup(const SatelliteSim &sim, const glm::dvec3 &sunCam, double tanX, double tanY, double pixAngle,
                                              double rotRad, SunFlarePC &out) const
 {
@@ -182,7 +195,7 @@ bool SatelliteSim::PhotoState::sunFlareSetup(const SatelliteSim &sim, const glm:
         const double obsR = sim.followActive ? sim.followRadiusM : (double)sim.obsEyeRadiusM();
         const double q = satphot::kEarthRadiusM / std::max(obsR, satphot::kEarthRadiusM);
         const double limbZ = obsR > satphot::kEarthRadiusM ? -std::sqrt(std::max(0.0, 1.0 - q * q)) : 0.0;
-        const glm::dvec3 sunE = glm::normalize(glm::dvec3(sim.sunDirENU.x, sim.sunDirENU.y, sim.sunDirENU.z));
+        const glm::dvec3 sunE = sunApparentEnu(sim);
         const double geom = smooth01(limbZ - rS, limbZ + rS, sunE.z);
         const double cloudT = std::clamp((double)sim.sunCloudTEased, 0.0, 1.0);
         const double cloud = cloudT * smooth01(0.02, 0.10, cloudT);
@@ -205,7 +218,7 @@ void SatelliteSim::PhotoState::sunFlareAddScene(const SatelliteSim &sim, float *
     if (added) added->clear();
     sunFlareLast = nlohmann::json{{"on", sunFlare}, {"drawn", false}};
     if (!rgba || W < 2 || H < 2) return;
-    const glm::dvec3 sE = glm::normalize(glm::dvec3(sim.sunDirENU.x, sim.sunDirENU.y, sim.sunDirENU.z));
+    const glm::dvec3 sE = sunApparentEnu(sim);
     const glm::dvec3 c = V * sE, cx = V * sensorXEnu;
     const double rot = (std::abs(cx.x) + std::abs(cx.y) > 1e-9) ? std::atan2(-cx.y, cx.x) : 0.0;
     SunFlarePC pc;

@@ -81,6 +81,23 @@ void SatelliteSim::PhotoState::sizeTarget()
     starRateInst = -1;
 }
 
+// The Sun's rotation axis as the app takes it (7 deg off the real one): the ecliptic pole, which the sunspots and the
+// corona turn about (fillSunspots, solarCoronaDyn).
+static glm::dvec3 sunAxisEci(double t)
+{
+    const double eps = (23.439 - 0.0000004 * (t / 86400.0)) * kRadP;
+    return glm::dvec3(0.0, -std::sin(eps), std::cos(eps));
+}
+
+// track=sun's boresight: the Sun's centre + an offset (arcsec to the right and up in its frame, sunOffX / Y).
+static glm::dvec3 sunBoresight(double t, double offX, double offY)
+{
+    const glm::dvec3 s = glm::normalize(sunDirEciAt(t));
+    if (offX == 0.0 && offY == 0.0) return s;
+    const glm::dvec3 x = glm::normalize(glm::cross(s, sunAxisEci(t))), y = glm::cross(x, s);
+    return glm::normalize(s + (x * offX + y * offY) * (kRadP / 3600.0));
+}
+
 // The sensor's axes at sim time t: the tracking mode as an orientation over time (photo-mode.md, "Tracking").
 Basis SatelliteSim::PhotoState::basisAt(double t) const
 {
@@ -91,6 +108,7 @@ Basis SatelliteSim::PhotoState::basisAt(double t) const
     case 0: z = f.ex * zEnu.x + f.ey * zEnu.y + f.ez * zEnu.z; break; // fixed to the ground
     case 1: break;                                                    // alt-az: holds the target, zenith stays up
     case 2: upRef = glm::dvec3(0.0, 0.0, 1.0); break;                 // equatorial: north stays up, no rotation
+    case 4: z = sunBoresight(t, sunOffX, sunOffY), upRef = sunAxisEci(t); break; // the Sun: its centre, its axis up
     default: z = glm::normalize(satOrbitStateAt(trackElems, t).posEci - f.obsEci); break; // satellite-rate
     }
     glm::dvec3 x = glm::cross(z, upRef);
@@ -132,6 +150,11 @@ void SatelliteSim::PhotoState::begin(SatelliteSim &sim, bool liveRun)
         zEci = f.ex * zEnu.x + f.ey * zEnu.y + f.ez * zEnu.z;
     }
     trackingRun = tracking;
+    if (trackingRun == 4)
+    {
+        zEci = glm::normalize(sunDirEciAt(t0));
+        zEnu = glm::dvec3(glm::dot(zEci, f.ex), glm::dot(zEci, f.ey), glm::dot(zEci, f.ez));
+    }
     if (trackingRun == 3)
     {
         if (trackSat >= 0 && (uint32_t)trackSat < sim.activeSatCount)
@@ -314,7 +337,7 @@ nlohmann::json SatelliteSim::PhotoState::stateJson(SatelliteSim &sim) const
 {
     (void)sim;
     const photo::Instrument &I = cur();
-    static const char *kTrack[4] = {"fixed", "altaz", "equatorial", "sat"};
+    static const char *kTrack[5] = {"fixed", "altaz", "equatorial", "sat", "sun"};
     nlohmann::json j;
     nlohmann::json bn = nlohmann::json::array();
     for (int b = 0; b < bands(); ++b)
@@ -346,7 +369,7 @@ nlohmann::json SatelliteSim::PhotoState::stateJson(SatelliteSim &sim) const
     j["instrument"] = {{"id", I.id}, {"name", I.name}, {"aperture_mm", I.apertureMm}, {"obstruction", I.obstruction},
                        {"focal_mm", I.focalMm}, {"throughput", I.throughput}, {"area_m2", I.effectiveAreaM2()},
                        {"sensor_px", {I.widthPx, I.heightPx}}, {"pixel_um", I.pixelUm}, {"bands", bn},
-                       {"mount", photo::mountName(I.mount)}, {"sub_exposure_s", I.subExposureS}, {"filter", I.filter},
+                       {"mount", photo::mountName(I.mount)}, {"sub_exposure_s", I.subExposureS}, {"filter", I.filter}, {"solar_nd", I.solarNd},
                        {"f_number", I.focalRatio()}, {"f_number_wide", I.fNumberWide()}, {"f_number_max", I.hasStop() ? I.fNumberMax : I.fNumberWide()}};
     j["target"] = {{"width", tw}, {"height", th}, {"mode", mode == 1 ? "binned" : "window"}, {"bin", bin},
                    {"window_dx", winDx}, {"window_dy", winDy}, {"scale_arcsec_px", I.plateScaleArcsec(bin)},
@@ -356,7 +379,7 @@ nlohmann::json SatelliteSim::PhotoState::stateJson(SatelliteSim &sim) const
                    {"centre_px", {centreX(), centreY()}}};
     if (pointRaDec) j["pointing"] = {{"ra", ra}, {"dec", dec}, {"roll", roll}};
     else j["pointing"] = {{"az", az}, {"alt", alt}, {"roll", roll}};
-    j["tracking"] = kTrack[std::clamp(tracking, 0, 3)];
+    j["tracking"] = kTrack[std::clamp(tracking, 0, 4)];
     j["track_sat"] = trackSat;
     j["exposure_s"] = exposureS;
     j["substep_s"] = subStepS;
@@ -630,7 +653,8 @@ SatelliteSim::PhotoState::PointingNow SatelliteSim::PhotoState::pointingNow(Sate
     const glm::dvec3 u = glm::normalize(glm::dvec3(sim.obsDir));
     const ObsFrame f = obsFrameAt(u, sim.followActive ? sim.followRadiusM : (double)sim.obsEyeRadiusM(), tNow);
     glm::dvec3 d;
-    if (pointRaDec) d = raDecDir(ra, dec);
+    if (tracking == 4) d = sunBoresight(tNow, sunOffX, sunOffY);
+    else if (pointRaDec) d = raDecDir(ra, dec);
     else
     {
         const double a = az * kRadP, h = alt * kRadP;
@@ -654,6 +678,7 @@ Basis SatelliteSim::PhotoState::basisNow(SatelliteSim &sim) const
     glm::dvec3 z;
     const bool onSat = tracking == 3 && trackingValid(sim);
     if (onSat) z = glm::normalize(satOrbitStateAt(sim.orbitElemsOf(sim.satOrbits[(size_t)trackSat]), tNow).posEci - f.obsEci);
+    else if (tracking == 4) z = sunBoresight(tNow, sunOffX, sunOffY);
     else if (pointRaDec) z = raDecDir(ra, dec);
     else
     {
@@ -661,7 +686,7 @@ Basis SatelliteSim::PhotoState::basisNow(SatelliteSim &sim) const
         z = f.ex * (std::sin(a) * std::cos(h)) + f.ey * (std::cos(a) * std::cos(h)) + f.ez * std::sin(h);
     }
     // (satellite-rate without a satellite runs as equatorial: begin)
-    const glm::dvec3 upRef = (tracking == 2 || (tracking == 3 && !onSat)) ? glm::dvec3(0.0, 0.0, 1.0) : f.ez;
+    const glm::dvec3 upRef = tracking == 4 ? sunAxisEci(tNow) : (tracking == 2 || (tracking == 3 && !onSat)) ? glm::dvec3(0.0, 0.0, 1.0) : f.ez;
     glm::dvec3 x = glm::cross(z, upRef);
     if (glm::length(x) < 1e-9) x = glm::cross(z, f.ey);
     if (glm::length(x) < 1e-9) x = glm::dvec3(1.0, 0.0, 0.0);
@@ -671,7 +696,7 @@ Basis SatelliteSim::PhotoState::basisNow(SatelliteSim &sim) const
     return Basis{x * c + y * s, y * c - x * s, z};
 }
 
-void SatelliteSim::PhotoState::setTracking(int m) { tracking = std::clamp(m, 0, 3); }
+void SatelliteSim::PhotoState::setTracking(int m) { tracking = std::clamp(m, 0, 4); }
 void SatelliteSim::PhotoState::setTrackSat(int idx) { trackSat = idx; }
 bool SatelliteSim::PhotoState::trackingValid(const SatelliteSim &sim) const
 {

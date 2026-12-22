@@ -110,6 +110,7 @@ const char *trackingName(int t)
     case 0: return "fixed";
     case 1: return "altaz";
     case 2: return "equatorial";
+    case 4: return "sun";
     default: return "satellite";
     }
 }
@@ -219,7 +220,9 @@ photo::FitsHeader headerOf(const FrameMeta &m, int kind, const CameraSettings &s
     std::string filter = I.filter;
     if (filter.empty())
         for (const photo::InstrumentBand &b : I.bands) filter += b.name;
+    if (I.solarNd > 0.0) filter += " + solar";
     h.setString("FILTER", filter);
+    if (I.solarNd > 0.0) h.setReal("SOLARND", I.solarNd, "solar filter's density: 10^-ND of the light");
     h.setReal("SITELAT", m.latDeg, "[deg] geocentric latitude (spherical Earth)");
     h.setReal("SITELONG", m.lonDeg, "[deg] east positive");
     h.setReal("SITEELEV", m.heightM, "[m] above the 6371 km sphere");
@@ -228,7 +231,7 @@ photo::FitsHeader headerOf(const FrameMeta &m, int kind, const CameraSettings &s
     h.setReal("RA", m.mid.raDeg, "[deg] boresight");
     h.setReal("DEC", m.mid.decDeg, "[deg] boresight");
     h.setReal("POSANGLE", m.mid.paDeg, "[deg] image-up, north through east");
-    h.setString("TRACKING", trackingName(m.tracking), "fixed | altaz | equatorial | satellite");
+    h.setString("TRACKING", trackingName(m.tracking), "fixed | altaz | equatorial | satellite | sun");
     if (m.tracking == 3) h.setInt("TRACKSAT", m.trackSat, "roster index of the tracked satellite");
     h.setReal("SEEING", m.seeing, "[arcsec] FWHM");
     h.setReal("SKYMAG", m.skyMag, "[mag/arcsec^2] sky at the centre");

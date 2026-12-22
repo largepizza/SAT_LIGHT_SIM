@@ -254,7 +254,9 @@ void SatelliteSim::cometsUpdate()
         if (cn.g.mag > 9.0 || !cometTailsEnabled) continue;
         // By day on the ground (the Sun > ~6 deg up) the sky is ~4-6 mag/arcsec^2: no tail survives the gate, so
         // its geometry is not built. (Not in a deep solar eclipse: under a quarter of the day's light.)
-        if (sunDirENU.w > 0.1f && atmFrac > 0.9f && cometEclipseSun > 0.25f) continue;
+        // A photo of an eclipse holds the light itself: there the tail is built at every phase, no pop at a quarter's.
+        if (sunDirENU.w > 0.1f && atmFrac > 0.9f && cometEclipseSun > 0.25f &&
+            !((photoSceneBusy() || photoVideoBusy()) && cometEclipseSun < 0.999f)) continue;
         cn.tailSlot = nT++;
     }
     cometsBuildTails(t, oh);
