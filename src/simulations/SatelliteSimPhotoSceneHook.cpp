@@ -90,6 +90,9 @@ struct SatelliteSim::PhotoState::SceneHook
     uint32_t partsGen = 0;       // PhotoState::layersGen of `parts`
     std::vector<Part> keptParts; // a video: the last exposure's still layers (videoRun), taken by makeReady when they hold
     mutable uint64_t occluded = 0, dimmed = 0, hazed = 0;
+    double waterFrac = 0.0, waterS2 = 0.0, waterH = 0.0; // the share of the render that is water; medians: its slope variance,
+                                                         // the eye's height over it (m) (scanWater)
+    void scanWater();
     // The clearest sky pixel's transmittance: the clouds-v2 fog / dust layer alone where any of the field is clear of
     // cloud (it is in the march's transmittance at coverage 0: 0.990 from Mauna Kea, 0.947 over Phoenix). 1 = no sky.
     double clearT = 1.0;
@@ -389,6 +392,7 @@ void SatelliteSim::PhotoState::scenePoll(SatelliteSim &sim, VulkanContext &ctx)
         std::vector<glm::dvec3> pts;
         samples(S.split, S.fRender, pts);
         S.coverage = coverageOf(pts);
+        if (!S.reused) S.scanWater();
         S.phase = Phase::Ready;
         S.status = S.reused ? "ready (the last render again)" : "ready";
         S.renderMs = hookNowMs() - S.tWant;
@@ -480,7 +484,8 @@ void SatelliteSim::PhotoState::scenePoll(SatelliteSim &sim, VulkanContext &ctx)
         // The Milky Way: the starlight the exposure does not draw as stars (starlightAt, added to the render below),
         // and then the render leaves the eye's panorama out; without the count table, the panorama.
         const bool mwCounts = sceneMilkyWay && starlightReady();
-        S.baseFlags = ((sceneMilkyWay && !mwCounts) ? 0u : SatelliteSim::kPhotoSceneNoMilkyWay) | (sceneZodiacal ? 0u : SatelliteSim::kPhotoSceneNoZodiacal);
+        S.baseFlags = (sceneMilkyWay ? SatelliteSim::kPhotoSceneMirrorSky : 0u) |
+                      ((sceneMilkyWay && !mwCounts) ? 0u : SatelliteSim::kPhotoSceneNoMilkyWay) | (sceneZodiacal ? 0u : SatelliteSim::kPhotoSceneNoZodiacal);
         const bool skyLight = mwCounts || (S.baseFlags & kSceneSkyFlags) != kSceneSkyFlags;
         const bool wantSplit = skyLight && (sceneSplit == 1 || (sceneSplit < 0 && S.relDriftPx > kSceneSplitPx));
 
@@ -969,7 +974,7 @@ double SatelliteSim::PhotoState::sceneGroundPixAng() const
 }
 
 // The clouds' transmittance at a render pixel: a sky pixel's alpha is minus it; a surface's distance carries it in its 6
-// lowest mantissa bits (sat_sky.frag's SKY_SENSOR output).
+// lowest mantissa bits (sat_sky.frag's SKY_SENSOR output: bit 6 = water, bits 7-11 its slope variance, sceneWater).
 static double sceneSurfaceCloudT(float a)
 {
     if (!(a > 0.0f)) return std::clamp(-(double)a, 0.0, 1.0);
@@ -1008,6 +1013,65 @@ double SatelliteSim::PhotoState::sceneGroundVisible(const glm::dvec3 &enuDir, do
     return t * t * (3.0 - 2.0 * t);
 }
 
+// The render's water (sat_sky.frag's tap: bit 6 of a surface's distance, its slope variance in bits 7-11).
+static bool sceneWaterBits(float a, double &s2)
+{
+    if (!(a > 0.0f)) return false;
+    uint32_t b;
+    std::memcpy(&b, &a, 4);
+    if (!(b & 64u)) return false;
+    s2 = 1e-6 * std::exp((double)((b >> 7) & 31u) * (12.611538 / 31.0));
+    return true;
+}
+
+void SatelliteSim::PhotoState::SceneHook::scanWater()
+{
+    size_t n = 0, water = 0, hist[32] = {};
+    std::vector<float> hs;
+    for (size_t y = 1; y < H; y += 3)
+        for (size_t x = 1; x < W; x += 3)
+        {
+            const float a = ground[(y * W + x) * 4 + 3];
+            uint32_t b;
+            std::memcpy(&b, &a, 4);
+            ++n;
+            if (!(a > 0.0f) || !(b & 64u)) continue;
+            ++water, ++hist[(b >> 7) & 31u];
+            const glm::dvec3 c(((x + 0.5) / W * 2.0 - 1.0) * tanX, -((y + 0.5) / H * 2.0 - 1.0) * tanY, -1.0);
+            const double z = (glm::transpose(V) * glm::normalize(c)).z, t = a;
+            hs.push_back((float)(-t * z - t * t * (1.0 - z * z) / (2.0 * satphot::kEarthRadiusM)));
+        }
+    waterFrac = n ? (double)water / (double)n : 0.0;
+    size_t acc = 0;
+    int k = 0;
+    while (k < 31 && (acc += hist[k]) * 2 < water) ++k;
+    waterS2 = 1e-6 * std::exp(k * (12.611538 / 31.0));
+    if (!hs.empty())
+    {
+        std::nth_element(hs.begin(), hs.begin() + hs.size() / 2, hs.end());
+        waterH = std::max((double)hs[hs.size() / 2], 0.5);
+    }
+}
+
+bool SatelliteSim::PhotoState::sceneHasWater(double &s2, double &h) const
+{
+    if (!sceneOcclude || !sceneOwnsSky() || scene->waterFrac < 2e-4) return false; // (sceneMaskAt is the identity without sceneOcclude)
+    s2 = scene->waterS2;
+    h = scene->waterH;
+    return true;
+}
+
+double SatelliteSim::PhotoState::sceneWater(const glm::dmat3 &M, const glm::dvec3 &dirEci) const
+{
+    if (!sceneOwnsSky()) return 0.0;
+    const SceneHook &S = *scene;
+    double x, y, s2;
+    if (!S.pixel(M * dirEci, x, y) || !S.inside(x, y)) return 0.0;
+    const int xi = std::clamp((int)std::floor(x), 0, (int)S.W - 1), yi = std::clamp((int)std::floor(y), 0, (int)S.H - 1);
+    const float a = S.ground[((size_t)yi * S.W + xi) * 4 + 3];
+    return sceneWaterBits(a, s2) ? sceneSurfaceCloudT(a) : 0.0;
+}
+
 void SatelliteSim::PhotoState::sceneCount(uint64_t occluded, uint64_t dimmed, uint64_t hazed) const
 {
     if (!scene) return;
@@ -1029,6 +1093,8 @@ nlohmann::json SatelliteSim::PhotoState::sceneJson() const
     j["max_age_s"] = sceneMaxAgeS;
     j["status"] = scene ? scene->status : std::string(sceneWanted() ? "no exposure yet" : "off");
     j["in_exposure"] = sceneOwnsSky();
+    j["mirror"] = {{"want", wantMirror}, {"slope_var", mirrorS2}, {"eye_over_water_m", mirrorH}, {"images", mirrorInst},
+                   {"water_frac", scene ? scene->waterFrac : 0.0}};
     if (!scene) return j;
     const SceneHook &S = *scene;
     if (!S.note.empty()) j["note"] = S.note;

@@ -236,11 +236,13 @@ layout(set = 1, binding = 0) uniform SatStatsParamsUBO {
 // and its PHYSICAL flux (the reflectance model x atmospheric extinction: no eye term, no gain), as the stats pass
 // bins it. The CPU pairs a satellite's records at two boundaries into one streak segment.
 const uint SENSOR_CAP = 65536u;
+const uint SENSOR_MIRROR = 0x80000000u;   // kMirrorBit (SatelliteSimPhoto.h)
 struct SensorParams {
     vec4 axX;   // xyz = the sensor's +x (image right) in ECI
     vec4 axY;   // xyz = the sensor's +y (image up) in ECI
     vec4 axZ;   // xyz = the boresight in ECI
-    vec4 misc;  // x = cos(cull angle), y = the smallest physical flare kept
+    vec4 misc;  // x = cos(cull angle), y = the smallest physical flare kept, z = cos(cull angle of the images in the water),
+                // w = 1: the field holds water (a satellite's mirror image is a record too, SENSOR_MIRROR in satIdx)
 };
 layout(set = 1, binding = 2) uniform SensorParamsUBO {
     SensorParams sensorParams[STATS_SLOTS];
@@ -1671,7 +1673,13 @@ void main()
 
     uint sIdx = min(pc.padMask0, STATS_SLOTS - 1u);
     float cz = dot(gStatsLosECI, sensorParams[sIdx].axZ.xyz);
-    if (cz < sensorParams[sIdx].misc.x)
+    // Its image in the water: the direction mirrored about the observer's horizon (the CPU refines it on the sphere and
+    // spreads it over the waves, SatelliteSimPhotoMirror.cpp). Only what a spread image can show: V 7 and brighter.
+    vec3  mir  = gStatsLosECI - 2.0 * dot(gStatsLosECI, pc.enuZ.xyz) * pc.enuZ.xyz;
+    float mz   = dot(mir, sensorParams[sIdx].axZ.xyz);
+    bool  mirK = sensorParams[sIdx].misc.w > 0.5 && dot(gStatsLosECI, pc.enuZ.xyz) > 0.0 && mz >= sensorParams[sIdx].misc.z;
+    bool  dirK = cz >= sensorParams[sIdx].misc.x;
+    if (!dirK && !mirK)
         return;
 
     // Atmospheric extinction (the stats pass's, which is sat_flare.comp's).
@@ -1683,6 +1691,16 @@ void main()
     if (physFlare < sensorParams[sIdx].misc.y)
         return;
 
+    if (mirK && physFlare > 0.008 * 0.3981)
+    {
+        uint m = atomicAdd(sensorCount[sIdx], 1u);
+        if (m < SENSOR_CAP)
+            sensorRecs[sIdx * SENSOR_CAP + m] =
+                SensorRec(i | SENSOR_MIRROR, dot(mir, sensorParams[sIdx].axX.xyz) / mz, dot(mir, sensorParams[sIdx].axY.xyz) / mz,
+                          physFlare, gStatsOmegaRadS, rec.rangeM, gStatsConstIdx, rec.skyDir.z);
+    }
+    if (!dirK)
+        return;
     uint n = atomicAdd(sensorCount[sIdx], 1u);
     if (n >= SENSOR_CAP)
         return;

@@ -10256,6 +10256,9 @@ private:
     static constexpr uint32_t kPhotoSceneNoBackground = 2u;
     static constexpr uint32_t kPhotoSceneNoMilkyWay = 4u;
     static constexpr uint32_t kPhotoSceneNoZodiacal = 8u;
+    // 128: the water mirrors the night sky (sat_sky.frag seaNightSky), whatever the sky's own pixels leave out (4: with the
+    // counts' starlight the panorama is out of the sky, and in the lake it is the only source).
+    static constexpr uint32_t kPhotoSceneMirrorSky = 128u;
     static constexpr uint32_t kPhotoSceneAirglow = 16u;   // render the airglow at half the natural zenith sky (the background gives it up)
     static constexpr double kPhotoSceneUnitMag = 1.075;   // 1 u in mag/arcsec^2 (V): e-/px/s = u x skyElectronsPerPxSec(1.075)
     struct PhotoSceneState;
@@ -11112,6 +11115,23 @@ private:
     float orbitLineOpacity = 0.85f;   // orbit_lines.opacity
     uint32_t orbitRingsDrawn = 0;
     void createOrbitLineResources(VulkanContext &ctx);
+    // ── Satellites, stars and planets mirrored in water (2026-12-21, SatelliteSimWaterPoints.cpp; terrain.md) ──
+    static constexpr uint32_t kMaxWaterPoints = 16384; // == water_points.comp
+    bool waterPointsOn = true;                          // clouds.ocean_point_reflections
+    float waterPointsS2 = 0.0f;                         // this frame's sea slope variance (0 = the pass did not run)
+    double waterPointsClock_ = 0.0, waterPointsLast_ = 0.0;
+    VkBuffer waterPointsBuf = VK_NULL_HANDLE;           // VkDrawIndirectCommand, count, then the images
+    VmaAllocation waterPointsMem = VK_NULL_HANDLE;
+    VkDescriptorSetLayout waterPointsLayout = VK_NULL_HANDLE;
+    VkDescriptorPool waterPointsPool = VK_NULL_HANDLE;
+    VkDescriptorSet waterPointsSet = VK_NULL_HANDLE;
+    VkPipelineLayout waterPointsPipeLayout = VK_NULL_HANDLE;
+    VkPipeline waterPointsComp = VK_NULL_HANDLE, waterPointsDraw = VK_NULL_HANDLE;
+    void createWaterPoints(VulkanContext &ctx);
+    std::string buildWaterPointsPipelines(VulkanContext &ctx);
+    void destroyWaterPoints(VkDevice device);
+    bool recordWaterPoints(VkCommandBuffer cmd, VulkanContext &ctx);
+    void recordWaterPointsDraw(VkCommandBuffer cmd, VulkanContext &ctx);
     void destroyOrbitLines(VkDevice device);
     void recordOrbitLines(VkCommandBuffer cmd, VulkanContext &ctx);
     glm::vec3 orbitLineColor(const ConstellationConfig &c) const;

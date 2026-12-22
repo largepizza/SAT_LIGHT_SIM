@@ -143,6 +143,7 @@ void SatelliteSim::PhotoState::begin(SatelliteSim &sim, bool liveRun)
     beginPsf(sim); // waits for the pupil PSF's kernels; the wings' floor from this frame's noise
     starRates(sim);
     nSub = std::max(1, (int)std::ceil(exposureS / std::max(subStepS, 1e-4) - 1e-9));
+    mirrorInst = 0;
     nextSub = 0;
     accS = 0.0;
     live = liveRun;

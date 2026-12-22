@@ -1280,6 +1280,49 @@ the fix — see `docs/HARNESS.md`, *Gotchas* → `time sun`.
   Measured at Big Sur, 20 m, Sun 4 deg: the period-4-px energy was 4.4x its neighbours' (5.0x with the TAA), now
   1.0x. **Anything that reads the cloud shadow must read `cloudShadowT`, never `cloudB.a` / `cloudBCenter.a`.**
 
+### Night water (2026-12-21) — `sat_sky.frag` seaNightSky / gSeaBreeze, `water_points.comp`, `SatelliteSimWaterPoints.cpp`
+
+- **The night sky the sea mirrors is display light, added after the tonemap** (`seaNightSky` -> `gSeaNight`): the Milky
+  Way and the natural sky's veil along the facet's mirrored ray, with the terms and constants the sky's own pixels take
+  (dark-sky gate, extinction, rod-vision colour, `mwLook.x`, `exposureScale`), x the sea's Fresnel and the clouds' share.
+  Not dimmed by the air from the sea to the eye, which scatters the same sky's light back in: dimmed, the sea's last degrees
+  were a black band under the horizon from ~200 m up. "Ocean MW refl" (`clouds.ocean_mw_refl_gain`) 0.4 = the sky's own level (x 2.5 in the
+  shader). Until then the band alone was added to the sea's radiance BEFORE the tonemap: AgX's toe crushes a faint colour's
+  blue (the sky's own pixels are guarded by a hue term the sea does not take), so a neutral band lay orange on the water.
+  Knockout (the lake at 45.02 S 168.45 E, 2040-06-08T06:33:41Z): the old water 10.9 / 7.9 / 7.2 levels, with the band's
+  gain at 0 3 / 3 / 7: the band's term carried all the yellow. The new light added before the tonemap 65 / 53 / 45, after it
+  20.6 / 18.7 / 19.2. In the sensor (`SKY_SENSOR`) the same function returns u and is part of the
+  linear render: flag 128 (`kPhotoSceneMirrorSky`), since an exposure keeps the panorama out of its sky (flag 4: the band is
+  the CPU's starlight counts) and the water still has to mirror it.
+- **Lakes are calm at night** (`gSeaBreeze`, 1 = the sea's waves): a water body whose level byte is above the sea's 15 takes
+  0.005 x the waves' amplitude and 0.00015 x the unresolved ripples' slope variance while the Sun is under -6 deg (back to
+  the sea's by +12 deg), more than ~5-18 km offshore or in a storm (sea state 1.3-2.2) the sea's. The open-sea state
+  (slope sd ~0.25: five octaves, 0.12 x amplitude^2 both axes measured on the function, plus Cox-Munk at ~7 m/s) spreads a
+  mirrored point over +-25 deg: nothing is recognisable in it. The sea, and every lake by day, are unchanged.
+- **From sunset the land in the mirrored direction hides the whole reflected sky** (0.15 of it is left, the land's own light: 3.7 against the sky's 26.7 e- on the lake's mountain in an exposure),
+  from the scene depth at that direction on screen; off screen it fades to unoccluded over 30% of the frame. By day water
+  still mirrors a sky without land.
+- **Points mirrored in water** (`clouds.ocean_point_reflections`, on): `water_points.comp` runs once a frame over the compact
+  satellite list, the catalogue's stars to V 4.5 and the planets, before the glare pass. A source is mirrored about the LOCAL
+  vertical at the point that reflects it (iterated on the sphere of that water's own level, from the water map: a lake's
+  level, the Earth's curvature) and drawn as N images of itself, the glints of N wave facets: slopes from the water's own
+  slope variance (`shipSeaState`'s sea at the eye, a lake's by the rule above), swinging sinusoidally with a Rayleigh
+  amplitude (Gaussian over time), N = one per ~4 m of the column on the water, at most 2.5 / sin(depression) and 16. The images
+  share the source's light x Fresnel (n = 1.333) x Smith masking x the facet's projected area, so calm water shows a near
+  image and rough water a long, dim, broken column. Each image is a `pointPsf` point: a source whose images fall below the
+  limiting magnitude costs its first test only. An image is drawn only where the frame's own surface along its ray is water
+  (scene depth against the water map); the eye's height is `terrainFrameBuf`'s, the ground the frame stands on (the CPU's DEM
+  is 1.8 km too high at a fjord lake: with it every image fails the water test and nothing is drawn); the source is hidden by the terrain and clouds in front of it, on screen from the
+  scene depth and the cloud targets, off screen from 12 DEM samples along the mirrored ray (0.4-50 km, land rising from the shore at
+  0.6 at most: a DEM texel is ~2.7 km and holds the mountains' mean beside a lake; clouds are then not tested). Drawn into the glare sprites' float sum: a faint image is under one step of the 8-bit frame.
+- **Fades**: night only (from sunset to -6 deg); single glints blend away with height (1 / (1 + (h / 800 m)^2): a pixel then
+  holds many facets) and the pass is off from 40 km up (fading from 20 km). Mirror flares keep the per-pixel glint below
+  (`OceanGlintBuf`), which is their broad sheen; the images are its core.
+- **Cost** (1920x1009, the lake at night, interleaved, 60 frames x 3-4): the points +0.12 ms (flare bucket +0.05, compute +0.07;
+  the whole frame's spread is 1.5 ms); the mirrored sky's shading 15.25 against 15.21 ms on the untiled sky pass, no difference.
+- Not done: city lights, launches and fires as points on the water (the sea's shading has the engine lights and the glow);
+  the terrain by day.
+
 ### Satellite ocean-glint gain / floor (2026-09-26) — `sat_sky.frag`, `OceanGlintBuf`
 
 A satellite's mirror flare reaches the water twice: the point sprite/bloom/glare the observer sees

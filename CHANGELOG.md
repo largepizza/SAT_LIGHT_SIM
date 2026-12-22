@@ -9,18 +9,23 @@
   or slow-motion video, also of the app's own view as a monochrome tracking camera would film it. Exposure and brightness
   hold still through the video.
 - **Photo mode sees satellite collisions**: the approaching satellite and the flash of the impact are on the sensor.
+- **Satellites, stars and planets are reflected in water**, broken up by the waves: long dim columns on a rough sea, near
+  mirror images on a lake on a still night. Photo mode's exposures collect them like any other light.
 
 ### Changed
 
 - **Starship flies safe corridors on a steady schedule**: each day's launches are planned together, so rockets leave one
   after another instead of in bursts, steer around cities on the way up, and share the pads. Returning ships wait for a
   pass that keeps them clear of cities, and come in one at a time.
+- **Lakes lie calm at night**, unless a storm is over them.
 
 ### Fixed
 
 - **Track holds a satellite still when you zoom in**: the aim was one frame behind the satellite, so at a narrow field of
   view it sat off centre and shook.
 - **Flying up close to a satellite no longer shakes it**, in free flight high above the Earth.
+- **The Milky Way is no longer yellow in water**: the sea and lakes mirror the night sky in its own colour and brightness,
+  and dark mountains stand in the reflection.
 - **Plumes no longer vanish when many rockets fly at once**: the sky holds twice as many pieces of exhaust and smoke.
 - **Cinematics that ride with a satellite turn smoothly**: the view no longer pauses at every key, and it no longer spins
   when the camera looks straight down. Keys now keep the camera's roll.

@@ -503,7 +503,7 @@ void SatelliteSim::recordPhotoScene(VkCommandBuffer cmd, VulkanContext &ctx)
     // at the eye's step a twilight sky has contours of constant elevation); the settle frames before them are for the
     // clouds' history and keep the eye's cost.
     const uint32_t fine = (S.framesDone + kPhotoSceneFineFrames >= S.rq.settleFrames) ? 32u : 0u;
-    pc.sunDirENU.w = (float)((S.rq.flags & 31u) | fine) + (float)S.gK / 64.0f; // sat_sky.frag SKY_SENSOR: flags + log10(G) / 16
+    pc.sunDirENU.w = (float)((S.rq.flags & (31u | kPhotoSceneMirrorSky)) | fine) + (float)S.gK / 64.0f; // sat_sky.frag SKY_SENSOR: flags + log10(G) / 16
     VkClearValue clear{};
     VkRenderPassBeginInfo rbi{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
     rbi.renderPass = S.rp;
@@ -772,7 +772,7 @@ harness::Status SatelliteSim::harnessSensorScene(harness::Active &a)
             if (gains != "physical" && gains != "eye") return fail("sensorscene render: gains=physical|eye");
             if (gains == "eye") rq.flags |= kPhotoSceneEyeGains;
             if (!c.flag("bg", true)) rq.flags |= kPhotoSceneNoBackground;
-            if (!c.flag("mw", true)) rq.flags |= kPhotoSceneNoMilkyWay;
+            rq.flags |= c.flag("mw", true) ? kPhotoSceneMirrorSky : kPhotoSceneNoMilkyWay;
             if (!c.flag("zod", true)) rq.flags |= kPhotoSceneNoZodiacal;
             if (c.flag("airglow", false)) rq.flags |= kPhotoSceneAirglow;
             rq.settleFrames = (int)c.num("frames", 48);
