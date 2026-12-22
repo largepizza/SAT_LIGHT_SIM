@@ -28,7 +28,15 @@
 // follows from the gradient being tangent to the sphere).
 // B has no layers for levels 0 .. kTcBFirst - 1 (the same content as level kTcBFirst, and smooth: cells of 256 m up):
 // those read level kTcBFirst's.
+// TD_STREAM (streamed elevation, terrain_stream.glsl): A is the GROUND's height itself, everything in it (the tiles, or
+// the DEM with the octaves and the erosion where none has arrived), negative in the sea: its zero is the coastline. B's
+// yz is the whole ground's slope, its x the relief's -1 .. 1, its w how much of it is streamed. The readers then need
+// neither the DEM nor the octaves nor the erosion. Two more levels carry the tiles out to ~600 km.
+#ifdef TD_STREAM
+const int   kTcLevels = 13;
+#else
 const int   kTcLevels = 11;
+#endif
 const float kTcLod0   = 1.0;
 const float kTcN      = 1024.0;
 const int   kTcBFirst = 3;
@@ -46,6 +54,10 @@ layout(std140, set = TD_CLIP_SET, binding = TD_CLIP_UBO_BINDING) uniform TdClip 
     vec4 tcObs;                   // the observer's sea-level point in the anchor's frame (m): x east, y north, z up
     vec4 tcLevel[kTcLevels];      // xy = the observer's cell mod kTcN, zw = the fraction inside it
     ivec4 tcCell[kTcLevels];      // xy = the observer's absolute cell (the bake)
+#ifdef TD_STREAM
+    vec4  tsPx[7];                // per zoom: xy = the observer's pixel in the window, z = pixels a radian, w = m a pixel
+    ivec4 tsWin[7];               // per zoom: xy = the window's first tile mod 6, zw = its tiles that have arrived (18 + 18 bits)
+#endif
 };
 
 float tcTexel(int j) { return kTcLod0 * exp2(float(j)) * (1.0 / 3.0); }

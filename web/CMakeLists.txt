@@ -54,7 +54,7 @@ add_executable(satlightsim ${SOURCES} ${WEB_SOURCES} "${GEN}/build_stamp.cpp")
 add_dependencies(satlightsim build_stamp)
 target_include_directories(satlightsim PRIVATE include "${REPO}/src" "${CMAKE_CURRENT_BINARY_DIR}/vkinc" "${GEN}"
     ${glm_SOURCE_DIR} ${clay_SOURCE_DIR} ${stb_SOURCE_DIR} ${miniaudio_SOURCE_DIR} ${nlohmann_json_SOURCE_DIR}/include)
-target_compile_definitions(satlightsim PRIVATE VK_USE_64_BIT_PTR_DEFINES=1)   # distinct handle types on a 32-bit target
+target_compile_definitions(satlightsim PRIVATE VK_USE_64_BIT_PTR_DEFINES=1 SAT_TERRAIN_STREAM=1)   # distinct handle types on a 32-bit target
 set(COMMON -pthread -fwasm-exceptions -msimd128 --use-port=emdawnwebgpu --use-port=contrib.glfw3)
 target_compile_options(satlightsim PRIVATE ${COMMON} -O2 -Wno-pthreads-mem-growth -Wno-nontrivial-memcall)
 target_link_options(satlightsim PRIVATE ${COMMON} -O1 -Wno-pthreads-mem-growth

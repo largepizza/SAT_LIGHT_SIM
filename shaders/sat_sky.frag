@@ -1782,6 +1782,29 @@ vec3 cityDayAlbedo(CityLayout L, float foot, float grey) {
 float gShoreSurgeShift = 0.0;   // how far the last shoreSignedDist's shore was moved inland by a storm surge (m)
 #endif
 float shoreSignedDist(vec3 q, vec3 enuX, vec3 enuY, vec3 enuZ, vec2 uv, out vec2 wm) {
+#if defined(TD_CLIPMAP) && defined(TD_STREAM)
+    // The streamed coast is not the water map's (tdSurfAt): the distance to it from the ground round the point, eight
+    // bearings at three distances, the nearest that lies on the other side; 1e9 = none within 150 m, or a lake.
+    wm = textureLod(earthSpecTex, uv, 0.0).rg;
+    gShoreSurgeShift = 0.0;
+    if (wm.r <= 0.0 || wm.r >= 1.0 || wm.g < 14.5 / 255.0 || wm.g > 15.5 / 255.0) return 1e9;
+    float hS = tsGround(earthElevTex, earthSpecTex, q, enuX, enuY, enuZ, 1.0);
+    if (hS > 12.0) return 1e9;
+    // (One level holds the point and all of its neighbours: plain lookups in the anchor's plane.)
+    vec3  offS = tdSphereOffset(q);
+    vec2  dS   = tcPlane(offS.x * enuX + offS.y * enuY + offS.z * enuZ);
+    float fadeS;
+    int   jS   = tcLevelAt(dS + mix(vec2(-150.0), vec2(150.0), greaterThan(dS, vec2(0.0))), 1.0, fadeS);
+    if (jS >= kTcLevels) return 1e9;
+    float best = 1e9;
+    [[dont_unroll]] for (int i = 0; i < 24; ++i) {
+        float r = 150.0 / float(1 << (2 * (i >> 3)));                     // 150, 37.5, 9.4 m
+        float a = 0.7853982 * (float(i & 7) + 0.33 * float(i >> 3));
+        float hN = tcHeightAt(jS, dS + r * vec2(cos(a), sin(a)));
+        if ((hN > 0.0) != (hS > 0.0)) best = min(best, r * clamp(abs(hS) / max(abs(hS) + abs(hN), 1e-3), 0.1, 1.0));
+    }
+    return best > 1e8 ? 1e9 : (hS > 0.0 ? -best : best);
+#else
     if (tdExactNear(q)) {
         ivec2 wsz = textureSize(earthSpecTex, 0);
         vec2  tw  = uv * vec2(wsz) - 0.5;
@@ -1817,6 +1840,7 @@ float shoreSignedDist(vec3 q, vec3 enuX, vec3 enuY, vec3 enuZ, vec2 uv, out vec2
 #endif
     if (d < -1500.0 || d > 1500.0) return 1e9;
     return d + tdShoreOffset(q, enuX, enuY, enuZ, wm) * (1.0 - 0.7 * cK);
+#endif
 }
 
 float beachAt(vec3 q, vec3 enuX, vec3 enuY, vec3 enuZ, vec2 uv, float h, float nUp, out float dLand) {
@@ -4427,6 +4451,18 @@ void main() {
                             // also populating gTdHitEro/gTdHitEroQ so terrainDetailLinEro gets exact erosion normals.
                             vec3  q0 = vec3(0.0, 0.0, hEye) + t0 * dir;
                             float lod0 = tdGeomLodM(t0, pixAngle);
+#ifdef TD_STREAM
+                            float gap0 = tdAltitude(q0) - max(tsGround(earthElevTex, earthSpecTex, q0, enuX, enuY, enuZ, lod0), 0.0);
+                            if (abs(gap0) > 0.25 * lod0) {
+                                float dt = clamp(gap0 / max(abs(dir.z) + 0.35, 0.35), -0.04 * t0, 0.04 * t0);
+                                float t1 = clamp(t0 + dt, 0.25, tExit);
+                                vec3  q1 = vec3(0.0, 0.0, hEye) + t1 * dir;
+                                float gap1 = tdAltitude(q1) - max(tsGround(earthElevTex, earthSpecTex, q1, enuX, enuY, enuZ, lod0), 0.0);
+                                float den  = gap0 - gap1;
+                                if (abs(den) > 1e-3)
+                                    t0 = clamp(mix(t0, t1, clamp(gap0 / den, -0.5, 1.5)), 0.25, tExit);
+                            }
+#else
                             float h0a, hM3a;
                             tdDemAt(earthElevTex, earthSpecTex, q0, enuX, enuY, enuZ, h0a, hM3a);
                             float hE0 = 0.0;
@@ -4455,6 +4491,7 @@ void main() {
                                         t0 = clamp(mix(t0, t1, clamp(gap0 / den, -0.5, 1.5)), 0.25, tExit);
                                 }
                             }
+#endif
                         }
                         tHit = t0;
                     }
@@ -4493,7 +4530,7 @@ void main() {
             if (tHit < 0.0 && tSeaLvl > 0.0 && tSeaLvl <= tExit + 1.0) {
                 float hs0, hs3;
                 vec3 qs0 = vec3(0.0, 0.0, hEye) + tSeaLvl * dir;
-                tdDemAt(earthElevTex, earthSpecTex, qs0, enuX, enuY, enuZ, hs0, hs3);
+                tdSurfAt(earthElevTex, earthSpecTex, qs0, enuX, enuY, enuZ, tdGeomLodM(tSeaLvl, pixAngle), hs0, hs3);
                 if (hs3 > kTdWaterMark) {
 #ifndef SKY_ENV
                     // Unless the photo paints it sea (seaLevelDayDunk): then it is the sea, at the sea's level.
@@ -4508,7 +4545,7 @@ void main() {
                 vec3 phE = terrainQ.x * enuX + terrainQ.y * enuY + (R_EARTH + terrainQ.z) * enuZ;
                 hitUV = posToUV(phE);
                 float hMip3;
-                tdDemAt(earthElevTex, earthSpecTex, terrainQ, enuX, enuY, enuZ, terrainH0, hMip3);
+                tdSurfAt(earthElevTex, earthSpecTex, terrainQ, enuX, enuY, enuZ, tdGeomLodM(tHit, pixAngle), terrainH0, hMip3);
 
                 // ── The sea is not terrain ───────────────────────────────────────────────
                 // Over water tdDemAt reports h0 = 0 (its sea branch) and nothing the march adds on
@@ -4542,6 +4579,21 @@ void main() {
                 } else if (hitWater) {
                     tHit = -1.0;   // sea, not terrain: see above. Land at 0 m stays terrain (review 9)
                 } else {
+#if defined(TD_CLIPMAP) && defined(TD_STREAM)
+                    // Normal: the streamed ground's slope from the clipmap (everything the ground holds, down to the
+                    // level's texel), at the shading LOD.
+                    float shareT, shareD;
+                    vec4  slT  = tsSlope(terrainQ, enuX, enuY, enuZ, tdShadeLodM(tHit, pixAngle), shareT);
+                    vec3  slD  = tsSlope(terrainQ, enuX, enuY, enuZ, max(tdShadeLodM(tHit, pixAngle), 340.0), shareD).xyz;
+                    terrainUpE = normalize(phE);
+                    vec3 slopeE = slT.xyz;
+                    terrainDet.grad  = slT.xyz;
+                    terrainDet.h     = slT.w;
+                    terrainDet.amp   = 1.01;                                 // (h is already the share of it)
+                    terrainDet.rough = tdRoughness(terrainH0, hMip3);
+                    vec3 nD = normalize(terrainUpE - slD);
+                    terrainNormDem = vec3(dot(nD, enuX), dot(nD, enuY), dot(nD, enuZ));
+#else
                     // Normal: the DEM gradient over +-1 texel (bilinear central differences are
                     // continuous — the old +-0.69-texel offsets, written for a 21600-wide DEM, gave a
                     // gradient constant per texel, i.e. faceted shading), plus the detail gradient at
@@ -4572,6 +4624,7 @@ void main() {
                         terrainNormDem = vec3(dot(nD, enuX), dot(nD, enuY), dot(nD, enuZ));
                     }
 #endif
+#endif // !TD_STREAM
                     vec3 nECEF  = normalize(terrainUpE - slopeE);
 #if !defined(SKY_ENV) && !defined(SKY_LITE)
                     float padCoreT = cloud.padInfo.x > 0.5 ? padCoreAt(terrainQ) : 0.0;
@@ -4666,7 +4719,7 @@ void main() {
             if (tHit < 0.0 && waterPx < 0 && tSeaLvl > 0.0) {
                 vec3  qs = vec3(0.0, 0.0, hEye) + tSeaLvl * dir;
                 float hs0, hs3;
-                tdDemAt(earthElevTex, earthSpecTex, qs, enuX, enuY, enuZ, hs0, hs3);
+                tdSurfAt(earthElevTex, earthSpecTex, qs, enuX, enuY, enuZ, tdGeomLodM(tSeaLvl, pixAngle), hs0, hs3);
                 waterPx = (hs3 <= kTdWaterMark) ? 1 : 0;
 #ifndef SKY_ENV
                 if (waterPx == 0 && seaLevelDayDunk(hs0, hs3, qs, enuX, enuY, enuZ)) waterPx = 1;
@@ -6737,7 +6790,11 @@ void main() {
         if (cityLum > 1e-5) {
             // At the unjittered point (uvTaa0): the cut is 120 m of height wide, and from orbit the jitter
             // moved the sample a third of a DEM texel — 100-300 m of height on a slope.
+#ifdef TD_STREAM
+            float cH = tHit > 0.0 ? terrainHeightAtUV(earthElevTex, earthSpecTex, uvTaa0, 0.0) : 0.0;   // (the limit is the DEM's)
+#else
             float cH = tHit > 0.0 ? (taaUnj ? terrainHeightAtUV(earthElevTex, earthSpecTex, uvTaa0, 0.0) : terrainH0) : 0.0;
+#endif
             float cTerrK = cityTerrainLimit(earthElevTex, uvTaa0, cH, smoothstep(0.004, 0.12, cityLum));
             cityLights *= cTerrK;
             cityLum    *= cTerrK;
@@ -6772,7 +6829,7 @@ void main() {
                 if (abs(sd0) < 1.6 * kTdShoreNoiseM + length(taaDn) + 1000.0) {
                     vec3  q0 = (tHit > 0.0 ? terrainQ : vec3(0.0, 0.0, obsEffH + 2.0) + tSeaLvl * dir) - taaDn;
                     float h0u, h3u;
-                    tdDemAt(earthElevTex, earthSpecTex, q0, enuX, enuY, enuZ, h0u, h3u);
+                    tdSurfAt(earthElevTex, earthSpecTex, q0, enuX, enuY, enuZ, tdGeomLodM(tHit > 0.0 ? tHit : tSeaLvl, pixAngle), h0u, h3u);
                     cityLand0 = h3u > kTdWaterMark && !seaLevelDayDunk(h0u, h3u, q0, enuX, enuY, enuZ);
                 }
             }

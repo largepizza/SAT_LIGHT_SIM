@@ -11,6 +11,7 @@ exports.launch = (url, { software = true, headless = true, port = 0, size = '128
     '--enable-unsafe-webgpu', '--enable-webgpu-developer-features', `--window-size=${size}`, '--autoplay-policy=no-user-gesture-required', ...args];
   if (headless) flags.unshift('--headless=new');
   if (software) flags.push('--use-webgpu-adapter=swiftshader', '--enable-unsafe-swiftshader');
+  if (process.env.CHROME_LOG_FILE) flags.push('--enable-logging');       // (why the graphics process went, when it goes)
   if (port) flags.push(`--remote-debugging-port=${port}`, '--remote-allow-origins=*');
   const child = spawn(exe, [...flags, url], { stdio: 'ignore' });
   // the software adapter takes every core: the rest of the machine goes first (Chrome's other processes inherit this)

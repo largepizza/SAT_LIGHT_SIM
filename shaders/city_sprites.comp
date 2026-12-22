@@ -161,6 +161,10 @@ void main() {
     // Terrain knocked out (Planetarium: bit 1): the ground is drawn as the sea-level sphere, so the lights sit on it
     // (at the DEM's height they floated over the flat Earth, 2026-10-04).
     if ((cloud.dbgDisableMask & 1u) != 0u) h0 = 0.0;
+#ifdef TD_STREAM
+    // On the ground as drawn (streamed elevation): the DEM's ground is up to hundreds of metres off it in the hills.
+    else h0 = max(tsGround(earthElevTex, earthSpecTex, q, enuX, enuY, enuZ, 32.0), 0.0);
+#endif
     // Not above the city's contour or ~4.5 km (terrain.glsl, the surface's own rule).
     if (fract(r2.x * 7.13 + r2.y * 3.7) > cityTerrainLimit(earthElevTex, uv, h0, smoothstep(0.004, 0.12, lum))) return;
     vec3  up   = normalize(vec3(q.xy, R_EARTH + q.z));                // q is on the sea-level sphere

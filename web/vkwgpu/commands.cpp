@@ -954,6 +954,7 @@ static void onDone(WGPUQueueWorkDoneStatus, WGPUStringView, void *ud, void *)
 {
     doneSerial = std::max(doneSerial, (uint64_t)(uintptr_t)ud);
 }
+EM_JS(void, vkw_waiting, (int left, int all), { if (Module.vkwWaiting) Module.vkwWaiting(left, all); });
 // Every pipeline these commands use that does not exist yet: started together, then waited for.
 static void warmUp(uint32_t n, const VkCommandBuffer *cbs)
 {
@@ -961,6 +962,12 @@ static void warmUp(uint32_t n, const VkCommandBuffer *cbs)
     pipelinesAsync = true;
     const double t0 = emscripten_get_now();
     std::set<VkPipeline> need;
+    static std::set<std::string> used;      // traced: what web/page/warm.json lists (web/tools/warm_list.py)
+    auto use = [&](VkPipeline p) {
+        if (!vkw_trace() || !p) return;
+        std::string s = pipelineName(p);
+        if (used.insert(s).second) logf(0, "first use: %s", s.c_str());
+    };
     for (uint32_t i = 0; i < n; ++i)
     {
         VkPipeline pipe[2]{};
@@ -971,9 +978,11 @@ static void warmUp(uint32_t n, const VkCommandBuffer *cbs)
             case Op::BindPipeline: pipe[d.compute] = (VkPipeline)d.a; break;
             case Op::DepthBias: memcpy(bias, d.f, sizeof bias); break;
             case Op::Dispatch: case Op::DispatchIndirect:
+                use(pipe[1]);
                 if (pipe[1] && !Encoder::softSkips(pipe[1]) && prepare(pipe[1]) && stillMade(pipe[1])) need.insert(pipe[1]);
                 break;
             case Op::Draw: case Op::DrawIndexed: case Op::DrawIndirect:
+                use(pipe[0]);
                 if (pipe[0] && prepare(pipe[0]) && !Encoder::variant(pipe[0], bias) && stillMade(pipe[0])) need.insert(pipe[0]);
                 break;
             default: break;
@@ -983,7 +992,14 @@ static void warmUp(uint32_t n, const VkCommandBuffer *cbs)
     startQueued();
     if (need.empty()) return;
     const size_t made = need.size();
-    for (VkPipeline p : need) while (stillMade(p)) vkw_yield();
+    for (;;)
+    {
+        int left = 0;
+        for (VkPipeline p : need) left += stillMade(p);
+        vkw_waiting(left, (int)made);       // the page says so once it has lasted a second
+        if (!left) break;
+        vkw_yield();
+    }
     if (vkw_trace()) logf(0, "%d pipelines made in %.0f ms", (int)made, emscripten_get_now() - t0);
 }
 static void submit(uint32_t n, const VkCommandBuffer *cbs)

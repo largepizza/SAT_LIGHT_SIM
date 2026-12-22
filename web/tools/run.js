@@ -57,6 +57,7 @@ async function cdp(port, method, params) {
   if (cmds) q.set('cmds', cmds);
   if (opt.args) q.set('args', opt.args);
   if (opt.trace) q.set('trace', opt.trace);
+  if (opt.textures) q.set('textures', opt.textures);
   const port = 20000 + Math.floor(Math.random() * 20000);
   if (opt.live || opt.free) fs.writeFileSync(path.join(opt.out, 'live.json'), JSON.stringify({ url: srv.url, pid: process.pid, port }));
   chrome = launch(srv.url + '?' + q, { software: !opt.gpu, size: opt.size.replace('x', ','), port });

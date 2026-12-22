@@ -31,7 +31,7 @@ exports.serve = (build, port = 0, on = {}) => new Promise((ok, no) => {
     let f;
     if (packed) f = path.join(build, path.normalize('/' + (url === '/' ? 'index.html' : url)));
     else if (url === '/' || url === '/index.html') f = path.join(PAGE, 'index.html');
-    else if (url === '/boot.js') f = path.join(PAGE, 'boot.js');
+    else if (url === '/boot.js' || url === '/warm.json') f = path.join(PAGE, url.slice(1));
     else if (url.startsWith('/files/')) f = sources[url.slice(7)];
     else if (/^\/(satlightsim[\w.]*\.(js|wasm|map)|files\.json)$/.test(url)) f = path.join(build, url.slice(1));
     if (!f || !fs.existsSync(f) || !fs.statSync(f).isFile()) { r.statusCode = 404; return r.end('not found'); }

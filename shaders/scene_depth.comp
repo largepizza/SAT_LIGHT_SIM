@@ -191,7 +191,7 @@ void main() {
         vec3  pE  = q.x * enuX + q.y * enuY + (R_EARTH + q.z) * enuZ;
         float wSdf = textureLod(earthSpecTex, posToUV(pE), 0.0).r;
         float h0d, hM3;
-        tdDemAt(earthElevTex, earthSpecTex, q, enuX, enuY, enuZ, h0d, hM3);
+        tdSurfAt(earthElevTex, earthSpecTex, q, enuX, enuY, enuZ, tdGeomLodM(tHit, pc.fovYRad / float(2 * size.y)), h0d, hM3);
         if (trueSurface && hM3 <= kTdWaterMark && h0d <= 0.0) {
             // Open ocean hit on un-lifted raster mesh: treat as analytic sea sphere so OCEAN_ONLY stencil works.
             tHit = -1.0;

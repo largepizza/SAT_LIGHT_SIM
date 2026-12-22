@@ -3803,6 +3803,11 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             // The frame pass (quarterPass 2, 2026-11-10): one workgroup writes the observer's ground into terrainFrameBuf;
             // both depth passes read it instead of evaluating the detail at the observer in every texel.
             qpc.quarterPass = 2.0f;
+            if (SAT_TERRAIN_STREAM && tcOn)   // (the clipmap holds the ground under the eye too)
+            {
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, sceneDepthClipPipeline);
+                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, sceneDepthPipeLayout, 1, 1, &tcSet, 0, nullptr);
+            }
             vkCmdPushConstants(cmd, sceneDepthPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(qpc), &qpc);
             vkCmdDispatch(cmd, 1, 1, 1);
             {
@@ -3878,6 +3883,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             mixBytes(&dpc.obsECEFDir, sizeof(dpc.obsECEFDir));
             mixBytes(&dpc.debugDisableMask, sizeof(dpc.debugDisableMask));
             mixBytes(&terrainDetailStrength, sizeof(terrainDetailStrength));
+            mixBytes(&tcBakes, sizeof(tcBakes));
             mixBytes(&terrainDetailAmpM, sizeof(terrainDetailAmpM));
             mixBytes(&terrainDetailErode, sizeof(terrainDetailErode));
             mixBytes(&terrainDetailGain, sizeof(terrainDetailGain));
@@ -4762,6 +4768,8 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, citySpritePipeline);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, citySpritePipeLayout, 0, 1, &citySpriteDescSet, 0,
                                 nullptr);
+        if (SAT_TERRAIN_STREAM && tcSupported)
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, citySpritePipeLayout, 1, 1, &tcSet, 0, nullptr);
         // Levels of cells growing with distance: 64 m to 8 km, 128 m to 16 km, ... 4096 m to 1024 km (the
         // last twice as wide: no cell may exceed the 4096-m anchor), each cross-faded in over the last
         // quarter of the one before — one on-screen density to the horizon. Only past a ground footprint of
@@ -10541,6 +10549,11 @@ void SatelliteSim::finishIntro(bool cutShort)
 // `observer alt=` (height above sea level -> height above terrain).
 float SatelliteSim::cpuTerrainHeightM(float latDeg, float lonDeg) const
 {
+#if SAT_TERRAIN_STREAM
+    float tileM;
+    if (terrainStreamHeightM(latDeg, lonDeg, tileM))
+        return std::max(0.0f, tileM);
+#endif
     if (earthElevCpu.empty())
         return 0.0f;
     float latRad = glm::radians(latDeg);
@@ -13919,12 +13932,15 @@ void SatelliteSim::createCitySprites(VulkanContext &ctx)
 
     VkPushConstantRange pcr{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(CitySpritePC)};
     VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-    pli.setLayoutCount = 1;
-    pli.pSetLayouts = &citySpriteDescLayout;
+    // (Streamed elevation: the lights stand on the clipmap's ground, set 1.)
+    const VkDescriptorSetLayout lays[2] = {citySpriteDescLayout, tcSetLayout};
+    const bool onClip = SAT_TERRAIN_STREAM && tcSupported;
+    pli.setLayoutCount = onClip ? 2 : 1;
+    pli.pSetLayouts = lays;
     pli.pushConstantRangeCount = 1;
     pli.pPushConstantRanges = &pcr;
     vkCreatePipelineLayout(ctx.device, &pli, nullptr, &citySpritePipeLayout);
-    VkShaderModule mod = ctx.loadShader("shaders/city_sprites.comp.spv");
+    VkShaderModule mod = ctx.loadShader(onClip ? "shaders/city_sprites_clip.comp.spv" : "shaders/city_sprites.comp.spv");
     VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
     ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, mod,
                 "main", nullptr};

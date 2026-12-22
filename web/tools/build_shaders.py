@@ -602,11 +602,21 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--slangc", default=None)
     ap.add_argument("--jobs", type=int, default=max(2, (os.cpu_count() or 4) - 4))
+    ap.add_argument("--variant", help="one more output: name=source,-DA,-DB (tests); nothing else is converted")
     ap.add_argument("names", nargs="*", help="only these outputs (e.g. sat_sky.frag)")
     a = ap.parse_args()
     slangc = a.slangc or shutil.which("slangc") or os.path.join(os.environ.get("VULKAN_SDK", ""), "Bin", "slangc")
     os.makedirs(a.out, exist_ok=True)
     jobs = [(f, f, []) for f in sorted(os.listdir(SRC)) if os.path.splitext(f)[1] in STAGES] + variants()
+    # Streamed elevation (shaders/include/terrain_stream.glsl): the terrain clipmap's bake and every reader of it.
+    # The passes that stand things on the ground read it there too (the desktop's evaluate the detail or take the DEM).
+    clip = ("terrain_clip_bake.comp", "terrain_raster.vert")
+    jobs += [(s.replace(".comp", "_clip.comp"), s, ["-DTD_CLIPMAP"])
+             for s in ("city_sprites.comp", "bolt_ground.comp", "wildfire_ground.comp")]
+    jobs = [(n, s, d + ["-DTD_STREAM"] if "-DTD_CLIPMAP" in d or n in clip else d) for n, s, d in jobs]
+    if a.variant:
+        name, rest = a.variant.split("=", 1)
+        jobs, a.names = [(name, rest.split(",")[0], rest.split(",")[1:])], [name]
     if a.names:
         jobs = [j for j in jobs if j[0] in a.names]
     with open(__file__, "rb") as f, open(SHIM, "rb") as g:

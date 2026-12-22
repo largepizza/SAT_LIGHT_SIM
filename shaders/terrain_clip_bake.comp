@@ -29,6 +29,9 @@ layout(set = 0, binding = 4, rgba16f) uniform writeonly image2DArray clipB;
 #define TD_CLIP_SET 0
 #define TD_CLIP_UBO_BINDING 5
 #include "terrain_clip.glsl"
+#ifdef TD_STREAM
+#include "terrain_stream.glsl"
+#endif
 
 void main() {
     ivec2 lc = ivec2(gl_GlobalInvocationID.xy);
@@ -50,6 +53,51 @@ void main() {
     tdDemAt(earthElevTex, earthSpecTex, q, enuX, enuY, enuZ, h0, hMip3);
     float h  = 0.0;
     vec4  sd = vec4(0.0);
+#ifdef TD_STREAM
+    // The whole ground (terrain_clip.glsl's TD_STREAM note). w = the tiles' share.
+    TsHit ts = tsSample(eE, pc.obsECEFDir.xyz, tcTexel(j));
+    float w  = ts.w * TD_PAD_LAST;                             // (a launch pad's graded ground stays the pad's)
+    vec3  up = tdUpECEF(q, enuX, enuY, enuZ);
+    vec3  gD = tdDemGrad(earthElevTex, up);
+    vec3  g  = mix(gD, ts.g, w);
+    float amp = 0.0;
+    h = mix(h0, ts.h, w);
+    if (tdEnabled()) {
+        // The octaves the tiles resolve (cells of 128 m and up) and the erosion give way to them; the finer ones stay.
+        float lod = kTcLod0 * exp2(float(j));
+        TdState st = tdBegin(q, enuX, enuY, enuZ, h0, hMip3);
+        amp = st.amp0;
+        tdValueOctaves(st, lod, kTdCoarseOctaves);
+        if (w < 1.0) tdErosion(earthElevTex, st, lod);
+        st.h     *= 1.0 - w;
+        st.grad  *= 1.0 - w;
+        st.slope  = mix(st.slope, ts.g - gD, w);
+        if (!st.lodDone) {
+            float a = st.amp;
+            if (w < 0.99) { st.amp = a * (1.0 - w); tdValueOctaves(st, lod, kTdCoarseOctaves + 1); }
+            else          { st.cell *= 0.5; ++st.k; }
+            st.amp = a * cloud.terrainDetailGain;
+        }
+        tdValueOctaves(st, lod, kTdOctaves);
+        h += st.h;
+        g += st.grad;
+    }
+    // The sea is below 0. Tiles: their own zero, moved by the water map so that neither a polder floods nor the sea's
+    // noise stands up as islands; elsewhere the map's shore, at 1 cm a metre.
+    vec2  wm  = textureLod(earthSpecTex, tdUV(q, enuX, enuY, enuZ), 0.0).rg;
+    float dW  = (wm.r - 0.5) * 2.0 * kShoreSdfMaxM;             // metres into the map's water
+    bool  mapSea = hMip3 <= kTdWaterMark && h0 <= 0.0;
+    if (w > 0.5) {
+        float thr = dW > 0.0 ? mix(0.3, 6.0, smoothstep(1500.0, 8000.0, dW)) : mix(0.3, -12.0, smoothstep(0.0, 6000.0, -dW));
+        bool  seaNear = wm.g > 14.5 / 255.0 && wm.g < 15.5 / 255.0 && wm.r > 0.0;
+        if (seaNear && ts.h < thr) h = clamp(ts.h - thr, -5.0, -0.02);
+        else                       h = max(h, 0.05);
+    } else {
+        h = mapSea ? -clamp(0.01 * dW, 0.02, 50.0) : max(h, 0.05);
+    }
+    if (h < 0.0) g = vec3(0.0);
+    sd = vec4(clamp((h - h0) / (2.0 * amp + 50.0), -1.0, 1.0), dot(g, tcAxE.xyz), dot(g, tcAxN.xyz), w);
+#else
     if (tdEnabled()) {
         // tdOctaves' stages by hand: the coarse octaves (their gradient is what the erosion follows, B.yz), the
         // erosion (not stored: the readers evaluate it; here for the slope it adds, which damps the fine octaves),
@@ -63,6 +111,7 @@ void main() {
         h  = st.h - st.hEro;
         sd = vec4(st.hC3, dot(gC, tcAxE.xyz), dot(gC, tcAxN.xyz), 0.0);
     }
+#endif
     ivec2 tc = a & (int(kTcN) - 1);
     imageStore(clipA, ivec3(tc, j), vec4(h));
     if (j >= kTcBFirst) imageStore(clipB, ivec3(tc, j - kTcBFirst), sd);

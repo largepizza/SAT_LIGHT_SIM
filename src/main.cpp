@@ -9,6 +9,9 @@
 #include <filesystem>
 #include <iostream>
 #include <stdexcept>
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#endif
 
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
@@ -79,7 +82,21 @@ int main(int argc, char **argv)
         // App app(std::make_unique<Scene3DDemo>());
         App app(std::make_unique<SatelliteSim>());
 
+#ifdef __EMSCRIPTEN__
+        // (Reported here: the app's own teardown after an exception ends the page at a running thread, message and all.)
+        try
+        {
+            app.run();
+        }
+        catch (const std::exception &e)
+        {
+            std::cerr << "Fatal: " << e.what() << "\n";
+            Log::line(std::string("FATAL: ") + e.what());
+            emscripten_force_exit(EXIT_FAILURE);
+        }
+#else
         app.run();
+#endif
     }
     catch (const std::exception &e)
     {

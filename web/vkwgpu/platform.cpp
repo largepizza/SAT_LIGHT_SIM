@@ -22,6 +22,18 @@ EM_ASYNC_JS(void, vkw_next_frame, (), {
 });
 EM_JS(int, vkw_trace, (), { return Module.vkwTrace | 0; });
 EM_JS(int, vkw_timers, (), { return Module.preinitializedWebGPUDevice.features.has('chromium-experimental-timestamp-query-inside-passes') ? 1 : 0; });
+// Elevation tiles (src/simulations/SatelliteSimTerrainStream.cpp): Terrain Tiles on AWS's open data, 256-px terrarium PNGs.
+EM_JS(void, web_tile_request, (int id, int z, int x, int y), {
+    const done = Module.webTiles || (Module.webTiles = []);
+    const base = Module.terrainTiles || 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/';
+    fetch(base + z + '/' + x + '/' + y + '.png', { cache: 'force-cache', credentials: 'omit', referrerPolicy: 'no-referrer' })
+        .then(r => r.ok ? r.arrayBuffer() : null).catch(() => null)
+        .then(b => done.push([id, b && new Uint8Array(b)]));
+});
+// The oldest arrival: its id (-1: none) and size (0: it failed), then its bytes.
+EM_JS(int, web_tile_id, (), { const t = Module.webTiles; return t && t.length ? t[0][0] : -1; });
+EM_JS(int, web_tile_size, (), { const b = Module.webTiles[0][1]; return b ? b.length : 0; });
+EM_JS(void, web_tile_take, (unsigned char *to), { const b = Module.webTiles.shift()[1]; if (b) HEAPU8.set(b, to); });
 EM_JS(int, vkw_can_suspend, (), { return webFiles.suspended ? 0 : 1; });
 
 // Every blocking primitive (join, mutex, condition variable) ends here. A worker main() waits for may itself need the

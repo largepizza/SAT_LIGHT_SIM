@@ -124,12 +124,13 @@ VkBuffer liveBuffer(uint64_t id)
     auto it = g_buffers.find(id);
     return it == g_buffers.end() ? nullptr : it->second;
 }
+static const uint64_t kTailSlack = 16;      // room behind a storage buffer (bindGroup)
 WGPUBuffer gpuOf(VkBuffer b)
 {
     if (b->gpu)
         return b->gpu;
     WGPUBufferDescriptor d{};
-    d.size = b->size;
+    d.size = b->size + ((b->usage & VK_BUFFER_USAGE_STORAGE_BUFFER_BIT) ? kTailSlack : 0);
     d.usage = WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst;
     if (b->usage & VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT) d.usage |= WGPUBufferUsage_Uniform;
     if (b->usage & VK_BUFFER_USAGE_STORAGE_BUFFER_BIT) d.usage |= WGPUBufferUsage_Storage | WGPUBufferUsage_Uniform;    // sat_orbit's reflector table
@@ -455,6 +456,11 @@ struct Constants
         }
     }
 };
+std::string pipelineName(VkPipeline p)
+{
+    if (p->compute) return p->cs ? p->cs->name : "-";
+    return (p->vs ? p->vs->name : "-") + "+" + (p->fs ? p->fs->name : "-");
+}
 bool pipelinesAsync = false;
 int pipelinesPending = 0;
 struct Ticket { std::shared_ptr<VkPipeline_T *> p; size_t variant; std::string name; double t0; };
@@ -710,13 +716,22 @@ bool stillMade(VkPipeline p)
     for (auto &v : p->rp) if (v.pending && !v.p) return true;
     return false;
 }
-static std::deque<std::shared_ptr<VkPipeline_T *>> g_queued;
+struct Queued { std::shared_ptr<VkPipeline_T *> self; int rank = -2; };
+static std::deque<Queued> g_queued;
 static std::mutex g_queuedLock;                         // the app may create a pipeline on a worker thread
 EM_JS(int, vkw_prewarm, (), { return Module.vkwPrewarm | 0; });
+// Which round of web/page/warm.json names this pipeline: 0 first; -1 none (built when it is first used, if ever).
+EM_JS(int, vkw_warm_rank, (const char *name), {
+    const w = Module.vkwWarm;
+    if (!w) return 0;
+    const n = UTF8ToString(name);
+    return w.findIndex(r => r.includes(n));
+});
+EM_JS(int, vkw_test_textures, (), { return Module.vkwTextures | 0; });
 static void queuePipeline(VkPipeline p)
 {
     std::lock_guard<std::mutex> l(g_queuedLock);
-    g_queued.push_back(p->self);
+    g_queued.push_back({p->self});
 }
 void startQueued()
 {
@@ -727,9 +742,16 @@ void startQueued()
         std::shared_ptr<VkPipeline_T *> s;
         {
             std::lock_guard<std::mutex> l(g_queuedLock);
-            if (g_queued.empty()) return;
-            s = std::move(g_queued.front());
-            g_queued.pop_front();
+            std::erase_if(g_queued, [](const Queued &q) { return !*q.self; });
+            auto best = g_queued.end();
+            for (auto it = g_queued.begin(); it != g_queued.end(); ++it)
+            {
+                if (it->rank == -2) it->rank = vkw_warm_rank(pipelineName(*it->self).c_str());
+                if (it->rank >= 0 && (best == g_queued.end() || it->rank < best->rank)) best = it;
+            }
+            if (best == g_queued.end()) return;
+            s = std::move(best->self);
+            g_queued.erase(best);
         }
         VkPipeline p = *s;
         if (!p || p->failed || p->layout) continue;     // gone, or a submit was first
@@ -882,6 +904,9 @@ VkDescriptorSet_T::Group &bindGroup(VkDescriptorSet set, GroupLayout *gl)
                 for (const Binding &t : gl->bindings)       // a buffer joined behind this one is reached through it
                     if (t.kind == Binding::Join && t.joinTo == b.binding) e.size = t.joinAt + set->slots[t.binding * 64].buf->size;
                 if (b.kind == Binding::Uniform) e.size = std::min<uint64_t>(e.size, caps.lim.maxUniformBufferBindingSize);
+                // (kTailSlack: WebGPU wants room for one element of a struct's last, unsized array; Vulkan does not)
+                else if (!s->buf->joined && (s->buf->usage & VK_BUFFER_USAGE_STORAGE_BUFFER_BIT) && s->off + e.size == s->buf->size &&
+                         e.size + kTailSlack <= caps.lim.maxStorageBufferBindingSize) e.size += kTailSlack;
                 if (s->buf->shadow)
                 {
                     g.host.push_back(s->buf);
@@ -1008,8 +1033,9 @@ void vkGetPhysicalDeviceProperties(VkPhysicalDevice, VkPhysicalDeviceProperties 
     l.maxBoundDescriptorSets = 4;
     // The app drops its terrain clipmap under 19 of each (SatelliteSimTerrainClip.cpp). Textures: the browser's limit.
     // Samplers: the shaders that have more than 16 share some (build_shaders.py, SHARED_SAMPLER).
-    l.maxPerStageDescriptorSamplers = w.maxSampledTexturesPerShaderStage;
-    l.maxPerStageDescriptorSampledImages = w.maxSampledTexturesPerShaderStage;
+    // (?textures=19 with web/tools/fold_shaders.py's shaders: the clipmap on the software adapter, for tests.)
+    l.maxPerStageDescriptorSamplers = std::max(w.maxSampledTexturesPerShaderStage, (uint32_t)vkw_test_textures());
+    l.maxPerStageDescriptorSampledImages = l.maxPerStageDescriptorSamplers;
     // Vulkan counts what a layout declares, WebGPU what the shader uses: pipelines are checked for real when they are made
     l.maxPerStageDescriptorUniformBuffers = l.maxPerStageDescriptorStorageBuffers = l.maxPerStageDescriptorStorageImages = 64;
     l.maxPerStageResources = 512;

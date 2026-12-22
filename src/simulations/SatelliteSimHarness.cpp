@@ -204,7 +204,7 @@ json patchFor(const std::string &dotted, const json &value)
 }
 
 const char *kHelp =
-    "wait <frames> [maxs=2] | wait seconds <s> | wait settle [frames] [maxs=2] | wait settle auto [max=160] [min=40] [thr=0.1] [hold=4] [noise=1.5] [maxs=2]; "
+    "wait <frames> [maxs=2] | wait seconds <s> | wait settle [frames] [maxs=2] | wait settle auto [max=160] [min=40] [thr=0.1] [hold=4] [noise=1.5] [maxs=2] | wait terrain [maxs=30]; "
     "time [set <iso>|add <s>|sun <el deg|noon|midnight> [rising|setting]|pause|play|scale <label>|reverse on/off]; "
     "observer lat= lon= [agl=|alt=]; beams [list|vol] | beams go [rank=] [dist_km=] [bearing=] [agl=|alt=] [look=site|up|none]; snapshot <profile_log.jsonl> [index=-1] [settings=on|off] [clamp=on] [drift=intro|default]; report list [dir] | report info <issue dir> | report load <issue dir> [shot=1] [settings=on|off] [clamp=on] [trail=on|off] | report shot [note] [new=1] [title=] [bar=1] | report mark [issue] shot= [pin=x,y|off] [rect=x,y,w,h|off] | report export [issue]; drift [default] [phase=] [rate=]; intro [state|play [at=<s>] [bench=1] [first=1]|skip|notice off]; camera [az= el= fov= roll=] | camera look|track <sun|moon|sel|planet name|off>; "
     "select sat <i> | select const <name> [n=<k>] | select planet <name> | select star <name> | select moon | select none; trace [refine=0|1] [at=<t>] [sweep=<s>] [step=0.02] [above=-5] [export=1]; follow [off] [offset=x,y,z]; track [on|off]; viewer [aim=free|observer|toward|sun] [light=live|studio] [glare=on|off] [shadows=on|off] [dist=<radii>]; "
@@ -497,7 +497,7 @@ json SatelliteSim::harnessStateJson()
                      {"agl_m", eyeAsl - ground},
                      {"ground_m", ground},
                      {"terrain_clip", {{"active", terrainClipActive()}, {"supported", tcSupported}, {"finest_level", tcFinest},
-                                       {"baked_texels", tcBakedTexels}}},
+                                       {"baked_texels", tcBakedTexels}, {"stream", terrainStreamState()}}},
                      {"terrain_raster", {{"active", trActiveNow}, {"supported", trSupported}, {"env_off", trEnvOff},
                                          {"cells_of_256", trSectorsDrawn}, {"w", trW}, {"h", trH}}},
                      {"ground_source", gpuGround ? "gpu" : "cpu"},
@@ -1481,6 +1481,22 @@ Status SatelliteSim::harnessExec(harness::Active &a)
             }
             r["message"] = "settled " + std::to_string(ran) + " frames" + (isAuto ? " (auto)" : "")
                          + (capped ? " (capped at " + std::to_string((int)maxS) + " s)" : "");
+            return Status::Done;
+        }
+        if (mode == "terrain")
+        {
+            // wait terrain [maxs=30]: until every elevation tile the view wants is here and baked (the browser build's
+            // streamed elevation; ends at once where there is none).
+            if (a.frame == 0)
+                a.scratch["t0"] = harness::nowS();
+            const nlohmann::json st = terrainStreamState();
+            const double maxS = c.num("maxs", 30.0), took = harness::nowS() - a.scratch["t0"].get<double>();
+            const bool done = !st["active"].get<bool>() ||
+                              (a.frame >= 3 && st["missing"].get<int>() == 0 && st["loading"].get<int>() == 0 && st["levels_to_bake"].get<int>() == 0);
+            if (!done && (maxS <= 0.0 || took < maxS))
+                return Status::Pending;
+            r["stream"] = st;
+            r["capped"] = !done;
             return Status::Done;
         }
         if (mode == "seconds" || mode == "s")

@@ -8115,6 +8115,10 @@ void SatelliteSim::buildSettingsTerrainTab(const UIInput &inp, UIRenderer &ui)
         {tx(Txt::SldTerrainFadeEndM), &terrainDistFadeEndM, 100000.0f, 4000000.0f, 25000.0f, "%.0f", 60},
         // Review 8: where the procedural fields stop (a pixel footprint): past it the plain day map.
         {tx(Txt::SldGroundPatternRangeMPx), &groundPatternRangeM, 100.0f, 3000.0f, 25.0f, "%.0f", 212},
+#if SAT_TERRAIN_STREAM
+        // Real elevation round the observer, fetched as it is needed (SatelliteSimTerrainStream.cpp).
+        {tx(Txt::SldTerrainStream01), &terrainStream, 0.0f, 1.0f, 1.0f, "%.0f", 631},
+#endif
     };
 
     CloudSlider secSurface[] = {
@@ -8446,6 +8450,12 @@ void SatelliteSim::buildSettingsAttributionsTab(const UIInput &inp, UIRenderer &
           "ambientcg.com (CC0 1.0)");
     entry(i++, "Major roads, shorelines and launch-site coasts", "Natural Earth 1:10m: Roads; Land and Lakes", nullptr,
           "naturalearthdata.com (public domain)");
+#if SAT_TERRAIN_STREAM
+    entry(i++, "Streamed elevation: Terrain Tiles (Mapzen / Tilezen Joerd) on the Registry of Open Data on AWS",
+          "SRTM, GMTED2010 and 3DEP (USGS), ETOPO1 (NOAA), EU-DEM (Copernicus), ArcticDEM (NSF), CDEM (Canada),",
+          "LINZ (New Zealand), data.gov.uk, data.gv.at, Kartverket (Norway), INEGI (Mexico), Geoscience Australia",
+          "github.com/tilezen/joerd/blob/master/docs/attribution.md");
+#endif
     entry(i++, "Music", "papereater", nullptr, nullptr);
     entry(i++, "Ambient sound recordings",
           "freesound.org: sengjinn, Mrthenoronha, priesjensen, SamsterBirdies, felix.blume,",
@@ -11073,6 +11083,7 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         terrainShadowStrength = c.value("terrain_shadow_strength", terrainShadowStrength);
         terrainShadowHalfRes = settingClamp(c.value("terrain_shadow_half_res", terrainShadowHalfRes), 0.0f, 1.0f);
         terrainClipmap = settingClamp(c.value("terrain_clipmap", terrainClipmap), 0.0f, 1.0f);
+        terrainStream = settingClamp(c.value("terrain_stream", terrainStream), 0.0f, 1.0f);
         terrainRaster = settingClamp(c.value("terrain_raster", terrainRaster), 0.0f, 5.0f);
         terrainRasterLift = settingClamp(c.value("terrain_raster_lift", terrainRasterLift), 0.0f, 1.0f);
         terrainRasterSamples = settingClamp(c.value("terrain_raster_samples", terrainRasterSamples), 1.0f, 5.0f);
@@ -11435,6 +11446,7 @@ nlohmann::json SatelliteSim::buildSettingsJson()
         {"terrain_shadow_strength", terrainShadowStrength},
         {"terrain_shadow_half_res", terrainShadowHalfRes},
         {"terrain_clipmap", terrainClipmap},
+        {"terrain_stream", terrainStream},
         {"terrain_raster", terrainRaster},
         {"terrain_raster_lift", terrainRasterLift},
         {"terrain_raster_samples", terrainRasterSamples},

@@ -17,7 +17,9 @@ node web/tools/run.js --live --out out/   # stays open for: node web/tools/live.
 ```
 
 `run.js` uses Chrome's software adapter unless given `--gpu`: slow (about two minutes of shader compilation at the start)
-but it never touches the graphics card. `--trace 1` logs pipelines and frames, `--trace 2` times every pass.
+but it never touches the graphics card. `--trace 1` logs pipelines and frames, `--trace 2` times every pass. The run
+stops when Chrome's graphics process passes `--mem` MB (9000): the software adapter needs over 30 GB for
+`cloud_v2_march.comp`, so test Low there with `knockout +volumetric_cloud_march`.
 `web/fonts/ui.ttf` is Selawik (SIL Open Font License), which has Segoe UI's character widths.
 
 ## Publish
@@ -38,6 +40,8 @@ visitor downloads only the files the app opens.
 | `run.js --free`, then `tools/input.js <out> "move x y; click x y; key Tab; shot a"` | The app as a visitor sees it, with real mouse and keyboard events. |
 | `tools/compare.py <web captures> <desktop captures> a=b ... -o sheet.png` | Web and desktop side by side, with the mean difference. Match `moon.sky_exposure` of the two states first: `set clouds_v2.auto_exposure 0`, `set clouds_v2.exposure_ev X`. |
 | `tools/check_layouts.py <web shaders> <desktop shaders>` | Every buffer member's offset, type and stride against the desktop's SPIR-V. `sat_orbit`'s `beamGlowDome` is the one intended difference. |
+| `tools/gpu_run.py <script> --out <dir>` | A run on the real graphics card. It waits its turn in the desktop harness's launch queue and holds it while the browser is open. `perf` has GPU times per pass there. |
+| `tools/fold_shaders.py web/build <folder>`, then `run.js --build <folder> --textures 19` | The terrain clipmap on the software adapter: its sky shader takes 18-19 textures, three more than fit. |
 | `tools/bake_noise.py` | The three noise volumes, computed on the CPU. The software adapter would need an hour for them, so `run.js` leaves them blank without this. |
 
 ## How it works
@@ -49,6 +53,9 @@ visitor downloads only the files the app opens.
 | `tools/build_shaders.py` | GLSL to WGSL with `slangc`, plus the edits below. The output keeps the `.spv` name and starts with `//!` records: the bindings, colour outputs and name the runtime needs. |
 | `tools/check_shaders.js` | Compiles every converted shader in headless Chrome and prints its errors. |
 | `page/` | `boot.js` gets the device and starts the app; `files.js` lists every runtime file at start and fetches each when it is first opened. |
+
+One thing the desktop app does not have yet: **real elevation, streamed** from public tiles round the viewer
+(`docs/subsystems/terrain.md`, "Streamed elevation"). `web_tile_request` in `vkwgpu/platform.cpp` fetches them.
 
 The app's thread is the browser's main thread. Its blocking loop is kept: a wait (next frame, fence, thread, file)
 suspends the WebAssembly stack and lets the page run (`vkwgpu/platform.cpp`).
@@ -67,6 +74,15 @@ What WebGPU lacks, and what stands in for it:
   (`PATCH` in `build_shaders.py`, `joinBuffers` in `vkwgpu/resources.cpp`).
 - **16 textures a stage**: the app's own fallback for such devices (no terrain clipmap); `mesh_deferred_light.comp` binds
   the two reflection probes that exist, not eight.
+- **16 samplers a stage**, also where there are 48 textures: the day, night, water and Milky Way maps use the elevation
+  map's sampler (`SHARED_SAMPLER` in `build_shaders.py`); the runtime checks that the app gave them the same settings.
+- **No storage in some formats**: the GLSL's format is kept where WebGPU has it (`fix_formats`); an RG16F storage image is
+  held as RGBA16F.
+- **Depth written by a pass without a depth image** (`sat_sky_taa.frag` in its stencil passes): the output is renamed to an
+  unused colour one.
+- **GPU timers**: only with Chrome's developer features (test browsers): `perf` reads 0 elsewhere.
+- **Settings**: a tab closes without telling the app, so changed settings are saved every 4 s and the browser's storage
+  every 5 s and on `pagehide`.
 - **Textures past the device's 2D limit**: stored at half size.
 - **Block members at fixed offsets** (`layout(offset = N)`): padding is added in the converted GLSL (`fix_offset`).
 - **The window**: the canvas fills the page at native pixels, and one GLFW screen coordinate is one pixel

@@ -358,6 +358,42 @@ Read it at the start of any terrain-related session before making changes.
   29 (background-only, satellites/stars/UI always native res) — see "Subsystem: Resolution
   Scaling" below.
 
+### Streamed elevation (2026-12-22, browser build) — `shaders/include/terrain_stream.glsl`, `SatelliteSimTerrainStream.cpp`
+
+Real ground round the observer from public web-mercator elevation tiles (Terrain Tiles on AWS's open data: 256 px,
+terrarium PNG, zoom 7-13, ~13-19 m a pixel at the finest), baked into the terrain clipmap in place of the DEM and its
+procedural detail. Compiled in with `SAT_TERRAIN_STREAM` / `-DTD_STREAM`, which only the browser build sets (it has the
+fetch). `clouds.terrain_stream` 1 = on. Without the define the shaders and the clipmap do what they did.
+
+- **One place reads the tiles: the clipmap's bake.** The marches, the raster mesh and the sky pass read the clipmap as
+  before, so the tiles cost them nothing and need no texture binding of theirs (the sky pass has none to spare).
+- **A holds the GROUND, not the detail** (the difference from the desktop's clipmap): DEM, tiles, octaves and erosion in
+  one number, negative in the sea. `tsGround` is one gather where the desktop's march reads the DEM, the water map, A and
+  the erosion. Its zero is the coastline, so coasts are the tiles' 30-m ones, not the water map's 5-km ones. B holds the
+  whole ground's slope (the shading normal comes from it, no octave is evaluated at a hit), the relief's sign for the
+  materials, and the streamed share.
+- **Sea or land**: `ts.h` against a threshold moved by the water map's distance to shore: 0.3 m at the map's coast, 6 m
+  far out (noise in the sea's data is not an island), -12 m from 6 km inland (a polder is not the sea). Checked round
+  Amsterdam: Haarlemmermeer dry, the Wadden islands and the IJsselmeer right.
+- **Lakes** keep the water map's outline, only where the ground is flat (slope under 0.03): its outlines climb banks.
+- **Octaves**: cells of 128 m and up (what 13-19 m pixels resolve) and the erosion fade out by the tiles' share; 64, 32
+  and 16 m stay. Within 24 pixels of a missing tile or the window's edge the share fades to the next coarser zoom, last
+  to the DEM.
+- **A level reads the zoom whose pixel is at least 0.9 of its texel** (`tsZoomFor` = `tsSample`'s k0; keep the two equal: the
+  dirty rectangles depend on it). Cubic B-spline: bilinear drew 19-m facets in the normals.
+- **Pixel positions are differences from the observer** (longitude by atan2 of the small ECEF offset, mercator latitude by
+  atanh of the sine's change), added to the CPU's double pixel: an absolute zoom-13 pixel in a float steps by 1/8 pixel.
+- **Two more clipmap levels** (13, lod 4096 m) carry tiles out to ~600 km; past the last level the DEM.
+- **Tiles**: 6 x 6 per zoom, toroidal by tile number, near before far and coarse slightly before fine, 16 in flight, none
+  finer than the clipmap reads at this height, none whose window is crossed faster than ~1.5 tiles a second. A full set is
+  252 tiles, ~31 MB in the Alps. An arrival marks its footprint in each level that reads it or falls back to it; at most
+  3 M texels are baked a frame.
+- **`cpuTerrainHeightM` reads the same tiles** (16-bit copies), and an eye under 5 km keeps its height above ground when a
+  tile changes the ground under it. The GPU's ground under the eye comes from the clipmap (scene_depth's frame pass runs
+  the clipmap variant). A held depth (`sceneDepthHoldHash`) includes `tcBakes`.
+- Known limits: passes outside the clipmap still stand on the DEM (city light sprites, wildfire and lightning ground
+  points, the clouds' terrain sun).
+
 ### Procedural terrain detail (2026-09-25) — `shaders/include/terrain_detail.glsl`
 
 Built overnight with the automation harness (docs/HARNESS.md) as its first real client; the

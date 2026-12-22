@@ -27,7 +27,7 @@
   const requiredLimits = {};
   for (const k in adapter.limits) if (typeof adapter.limits[k] === 'number' && !/^min|Compat/.test(k)) requiredLimits[k] = adapter.limits[k];
   const device = await adapter.requestDevice({ requiredFeatures: want.filter(f => adapter.features.has(f)), requiredLimits });
-  let nErr = 0;
+  let nErr = 0, waitSince = 0, waitNote = false;
   const seen = new Set();     // each distinct mistake once: a broken pipeline repeats itself every frame
   device.addEventListener('uncapturederror', e => {
     const m = e.error.message, k = m.replace(/\d+/g, '#').slice(0, 300);
@@ -94,11 +94,19 @@
   const software = info.isFallbackAdapter || info.architecture === 'swiftshader' || info.vendor === 'swiftshader';
   window.Module = {
     canvas, arguments: args, preinitializedWebGPUDevice: device,
-    webgpuAdapterInfo: adapter.info, vkwTrace: +q.get('trace') || 0,
+    webgpuAdapterInfo: adapter.info, vkwTrace: +q.get('trace') || 0, vkwTextures: +q.get('textures') || 0,
     vkwPrewarm: q.has('prewarm') ? +q.get('prewarm') : software ? 0 : 6,
+    vkwWarm: await fetch('warm.json').then(r => r.ok ? r.json() : null).catch(() => null),
+    vkwWaiting: (left, all) => {
+      if (!left) { if (waitNote) note.hidden = true, waitNote = false; waitSince = 0; return; }
+      waitSince ||= performance.now();
+      if (performance.now() - waitSince < 1000) return;
+      waitNote = true; note.hidden = false;
+      note.textContent = `Preparing the graphics for this computer: ${all - left} of ${all} parts done.\nOnly the first time; it can take a few minutes.`;
+    },
     print: s => console.log(s), printErr: s => console.warn(s),
     locateFile: f => f,
-    onAbort: w => fail('The app stopped: ' + w),
+    onAbort: async w => { if (test) await sendOut(Module.FS); fail('The app stopped: ' + w); },
     onExit: async code => {
       if (test) { await sendOut(Module.FS); await flushLog(); await post('__exit', String(code)); }
       else fail('Sat Light Sim has closed. Reload the page to start it again.');
@@ -110,6 +118,7 @@
       FS.mkdirTree('/run/out');
       if (q.has('cmds')) FS.writeFile('/run/script.satcmd', q.get('cmds'));
       if (q.has('live')) live(M);
+      else if (test) setInterval(() => sendOut(FS), 5000);     // captures as they come: a run that ends badly keeps them
       if (!test || q.has('keep')) {
         FS.mount(M.IDBFS, {}, '/user');     // settings, bookmarks, logs: kept by the browser
         M.addRunDependency('user');
