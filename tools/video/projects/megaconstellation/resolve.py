@@ -70,8 +70,8 @@ EDIT = [
     # V. How the sky filled up (71-78): one frame, year by year; 2040 lands on the swell of bar 76
     *[D(f"trail_{y}_balanced", n, 0, f"{y}: same camera, same exposure (photo mode video)") for y, n in zip(YEARS, YEAR_BEATS)],
     # VI. The omen (78-84): the Sun
-    D("eclipse_wide", 6, 60, "totality over Angola, 30 April 2041"),
-    D("eclipse_comet", 8, 132, "the corona and the Great Comet in one exposure"),
+    D("eclipse_wide", 6, 40, "totality over Angola, 30 April 2041: the light goes out; the cut comes in totality"),
+    D("eclipse_comet", 8, 205, "from totality to the Sun coming back: the corona and the Great Comet in one exposure"),
     D("sunspot_turn", 10, 60, "the largest group on record comes round to face the Earth"),
     # VII. The Sun's Fury (84-91)
     S("16_22-53-50", 8, 0.5, note="GROUND the storm arrives on the swell"),
@@ -119,7 +119,7 @@ CAPTIONS = [
     (1, 250.5, 255.5, "Every one of them\noutshone the full Moon."),
     (1, 264.5, 274.5, "In one week of January 2041,\n264 Starships launched\nto keep them all flying."),
     (1, 285, 299, "The same lake,\none exposure a year."),
-    (1, 312.5, 317.5, "On April 30, 2041,\nthe Moon covered the Sun."),
+    (1, 314.4, 317.9, "On April 30, 2041,\nthe Moon covered the Sun."),
     (1, 319, 325, "It uncovered a comet."),
     (1, 327, 335, "The largest sunspots on record\nturned toward the Earth."),
     (1, 337.5, 343.5, "May 29, 2041"),
