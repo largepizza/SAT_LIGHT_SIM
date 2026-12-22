@@ -1254,6 +1254,13 @@ the fix — see `docs/HARNESS.md`, *Gotchas* → `time sun`.
   -> 1.05 (the pitch's own share 0.19 -> 0.10); with auto exposure 3.36 -> 4.39 (the exposure ratio 1.26 left in the AgX
   curve, larger on the higher-contrast sea). Still open: lightning in clouds is not reflected; the near sea under an
   overcast with a bright far gap glitters more than before (facets mirroring the gap).
+- **The reflection pass marches one texel in four a frame** (2026-12-22, `cloud_v2_searefl.comp` main): a thread has a 2x2
+  block, marches its texels in turn (weight 0.3, not 0.2 every frame) and carries the other three over from last frame by
+  the exact reprojection. The pass 0.36-0.49 -> 0.17-0.28 ms on the desktop (1600x900), 1.3-1.4 -> 0.45-0.6 in the browser at
+  Low. The same image: captures at the same point of the sky TAA's 8-frame jitter cycle differ by 0.45 levels, their
+  spread over time 0.25 either way (`-DSR_EVERY_TEXEL` = as it was). When comparing two variants by captures over
+  time, space them so both visit all 8 jitter phases: at an interval of 16 frames the TAA's own ripple does not show at
+  all, at 17 it does, and the slower variant looked cleaner for that alone.
 - **The sea reads its cloud reflection where the facets point on average, blurred to their spread** (2026-11-15, cluster c01
   "reflflicker", issue 20261115_014814). Read where each pixel's own facet points (its reflected ray mapped back to the flat
   sea), the near sea's facets read directions tens of texels apart (a 10-deg slope turns a reflection 20 deg), and from 43 m

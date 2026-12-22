@@ -1194,7 +1194,9 @@ void SatelliteSim::cv2EnsureRayBuffer(VulkanContext &ctx)
 
 // Walk -> light -> shade over the sparse grid gw x gh (passes A and F), in as many rounds as the buffer asks for, then the
 // adaptive rate's pass B in one of its own. The march's sets and push constants are bound. False: the grid does not fit.
-bool SatelliteSim::recordCv2StagedMarch(VkCommandBuffer cmd, VulkanContext &ctx, uint32_t gw, uint32_t gh, bool dust)
+// beside(0..2): other passes to run at the same time as the first round's walk, light and shade (recordCloudsV2).
+bool SatelliteSim::recordCv2StagedMarch(VkCommandBuffer cmd, VulkanContext &ctx, uint32_t gw, uint32_t gh, bool dust,
+                                        const std::function<void(int)> &beside)
 {
     const uint32_t mgx = (gw + 15) / 16, mgy = (gh + 15) / 16;
     GpuCv2RayHeader hd;
@@ -1232,16 +1234,21 @@ bool SatelliteSim::recordCv2StagedMarch(VkCommandBuffer cmd, VulkanContext &ctx,
     };
     auto round = [&](const GpuCv2RayHeader &h, uint32_t slot, auto &&dispatch, bool stamp)
     {
+        const bool more = beside && slot == 0;
+        const VkPipelineStageFlags gfx = more ? VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT : 0;
         vkCmdUpdateBuffer(cmd, cv2RayBuf, 0, sizeof h, &h);
         memoryBarrier(cmd, VK_ACCESS_TRANSFER_WRITE_BIT, RW, VK_PIPELINE_STAGE_TRANSFER_BIT, CS);
         dispatch(cv2WalkPipelines[d]);
-        memoryBarrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, RW | VK_ACCESS_INDIRECT_COMMAND_READ_BIT, CS, CS | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT);
+        if (more) beside(0);
+        memoryBarrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, RW | VK_ACCESS_INDIRECT_COMMAND_READ_BIT, CS, CS | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | gfx);
         if (stamp) cv2PassStampTo(cmd, 8);   // the walk (and, in several rounds, all of the ones before the last)
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cv2LightPipelines[d]);
         vkCmdDispatchIndirect(cmd, cv2RayBuf, 0);
-        memoryBarrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, RW, CS, CS);
+        if (more) beside(1);
+        memoryBarrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, RW, CS, CS | gfx);
         if (stamp) cv2PassStampTo(cmd, 9);   // the light marches
         dispatch(cv2ShadePipelines[d]);
+        if (more) beside(2);
         // How full the pools got, for the next frames' split; and the buffer is free again.
         memoryBarrier(cmd, VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
                       CS, VK_PIPELINE_STAGE_TRANSFER_BIT);
@@ -4229,39 +4236,186 @@ void SatelliteSim::recordCloudsV2(VkCommandBuffer cmd, VulkanContext &ctx, const
     // The Sun / sky colour table (bakeSunLut above). The march, below, samples it.
     if (sunLutStale)
         bakeSunLut();
-    // The far cloud layer (review 18): full resolution, read by sat_sky.frag (imageLoad) this frame, after
-    // the previous frame's fragment reads of it.
-    const float farBlend = cloudFarBlend();
-    if (cv2FarPipeline && farBlend > 0.0f)
+    // THE SMALL PASSES RUN BESIDE THE MARCH (2026-12-22, clouds.md "The staged march"). None of them fills the GPU, and one
+    // after another each waited for the last one's slowest thread. The walk and the light march read nothing they write
+    // (the shading reads the flash buffer: the lightning, the Sun volume and the Sun-horizon map), so with the staged march
+    // they go into its three slots, where only the slot's own barrier follows. pass_ms then has their time in the march's
+    // three. clouds_v2.pass_overlap 0 = one after another, as before (the A/B, and a pass's own time).
+    const bool staged = cv2MarchStages > 0.5f && cv2LastSpv[0].empty() && cv2RayBuf && (cv2DebugView == 0 || cv2DebugView == 11);
+    const bool beside = staged && cv2PassOverlap > 0.5f && cloudsV2MarchRuns();
+    // (the frame + 25% past each edge at quarter resolution: (3 x size + 7) / 8, == the shader's)
+    const uint32_t qw = (3 * ctx.swapExtent.width + 7) / 8, qh = (3 * ctx.swapExtent.height + 7) / 8;
+    const bool seaRefl = cv2SeaReflPipeline && cv2SeaReflMode > 0.5f;
+    auto recordSeaMips = [&]()
     {
-        memoryBarrier(cmd, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT,
-                      VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cv2FarPipeline);
-        vkCmdDispatch(cmd, (ctx.swapExtent.width + 15) / 16, (ctx.swapExtent.height + 15) / 16, 1);
-        memoryBarrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
-                      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
-    }
-    // The sea's cloud reflection (2026-11-15): quarter-res, into two regions of the far layer's image (it never runs with
-    // the far layer: cv2SeaReflMode), read by sat_sky.frag (imageLoad) this frame.
-    if (cv2SeaReflPipeline && cv2SeaReflMode > 0.5f)
-    {
-        memoryBarrier(cmd, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT,
-                      VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cv2SeaReflPipeline);
-        // (the frame + 25% past each edge at quarter resolution: (3 x size + 7) / 8, == the shader's)
-        const uint32_t qw = (3 * ctx.swapExtent.width + 7) / 8, qh = (3 * ctx.swapExtent.height + 7) / 8;
-        vkCmdDispatch(cmd, (qw + 7) / 8, (qh + 7) / 8, 1);
-        // Its mips 4-6 from level 3 (the first dispatch wrote levels 0-3 per 8x8 tile): one 8x8 workgroup per 64x64 texels.
-        if (cv2SeaReflMipPipeline)
+        // The sea reflection's mips 4-6 from level 3 (the first dispatch wrote levels 0-3 per 16x16 tile): one 8x8 workgroup per 64x64 texels.
+        if (seaRefl && cv2SeaReflMipPipeline)
         {
-            memoryBarrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
-                          VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+            if (!beside)
+                memoryBarrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                              VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cv2SeaReflMipPipeline);
             vkCmdDispatch(cmd, (qw + 63) / 64, (qh + 63) / 64, 1);
         }
-        memoryBarrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
-                      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
-    }
+    };
+    auto recordFar = [&]()
+    {
+        // The far cloud layer (review 18): full resolution, read by sat_sky.frag (imageLoad) this frame, after
+        // the previous frame's fragment reads of it.
+        const float farBlend = cloudFarBlend();
+        if (cv2FarPipeline && farBlend > 0.0f)
+        {
+            if (!beside)
+                memoryBarrier(cmd, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+                              VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cv2FarPipeline);
+            vkCmdDispatch(cmd, (ctx.swapExtent.width + 15) / 16, (ctx.swapExtent.height + 15) / 16, 1);
+            if (!beside)
+                memoryBarrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                              VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+        }
+        // The sea's cloud reflection (2026-11-15): quarter-res, into two regions of the far layer's image (it never runs with
+        // the far layer: cv2SeaReflMode), read by sat_sky.frag (imageLoad) this frame.
+        if (seaRefl)
+        {
+            if (!beside)
+                memoryBarrier(cmd, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+                              VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cv2SeaReflPipeline);
+            vkCmdDispatch(cmd, (qw + 15) / 16, (qh + 15) / 16, 1);   // (a thread a 2x2 block)
+            if (!beside)
+                recordSeaMips();
+            if (!beside)
+                memoryBarrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                              VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+        }
+    };
+    auto recordLight = [&]()
+    {
+        // This frame's lightning flashes (one workgroup): cloud_march.comp draws them after the resolve.
+        if (cv2LightningPipelines[0])
+        {
+            // 0 the flash list, 1-4 the rain map, then the Sun transmittance volume (S3: logical workgroups 5-6 level 0, 7-9
+            // levels 1-3, 10-17 catch-up), each split over kCv2StvG = 8 physical workgroups of 32 rays x 8 threads
+            // (cloud_v2_lightning.comp, 2026-10-23: keep the two in step).
+            constexpr uint32_t kCv2StvG = 8;
+            // + 4: the cloud over the ground (cv2Vt, one of its 5 levels a frame: 1024 columns); + kCv2RzG (24): the heavy
+            // rain's lightning zones, a 64th of the globe's storm bins a frame (cv2RainZone, Phase 5A).
+            constexpr uint32_t kCv2RzG = 24;
+            // One dispatch, or in the browser its parts (kCv2LtSpv): the same workgroups, the flashes last.
+            constexpr uint32_t kWgs[5] = {4, 13 * kCv2StvG, 4, kCv2RzG, 1};
+            for (int i = 0; i < kCv2LtParts; ++i)
+            {
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cv2LightningPipelines[(i + 1) % kCv2LtParts]);
+                vkCmdDispatch(cmd, kCv2LtParts == 1 ? kWgs[0] + kWgs[1] + kWgs[2] + kWgs[3] + kWgs[4] : kWgs[i], 1, 1);
+            }
+            // The rain particles (main pass, vertex stage) read the rain map and the light at the eye it just wrote.
+            if (!beside)
+                memoryBarrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                              VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT);
+            cv2LightningRanThisFrame = true;
+            // Per frame slot (frames in flight): the host reads this frame's answers from the slot's copy of the head.
+            tornadoProbeRanS[ctx.frameSlot] = true;   // (threads 2-5 answered the tornado columns: weatherFillTornadoes)
+            cv2LightningObsDirS[ctx.frameSlot] = glm::dvec3(cpc.obsECEFDir); // the frame its flash list is in
+            cv2LightningObsDirValidS[ctx.frameSlot] = true;
+        }
+    };
+    auto recordHorizon = [&]()
+    {
+        // The terrain Sun-horizon map (2026-10-22): one thread per line, 4 x 128 x 128; after the lightning pass (it reads the
+        // volume's axes, cv2SunProf), before the froxels, the sky pass and the fog march, which read it.
+        if (cv2TshPipeline && cv2TshOnNow)
+        {
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cv2TshPipeline);
+            vkCmdDispatch(cmd, 4 * 128 * 128 / 64, 1, 1);
+            if (!beside)
+                memoryBarrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                              VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                              VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+        }
+    };
+    auto recordFroxels = [&]()
+    {
+        // The god rays' froxel volume (EXPERIMENT): from this frame's Sun shadow bakes, for the sky pass (fragment).
+        if (cv2FroxPipeline && cv2FroxActiveNow)
+        {
+            if (!beside)
+                memoryBarrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                              VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cv2FroxPipeline);
+            vkCmdDispatch(cmd, (kCv2FroxX + 7) / 8, (kCv2FroxY + 7) / 8, kCv2FroxZ / 4);
+            memoryBarrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                          VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                          VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+        }
+    };
+    auto recordAp = [&]()
+    {
+        // The aerial-perspective volume (sky_ap.comp): the sky pass's atmosphere loop once per froxel tile, for the full sky
+        // shader (not SKY_LITE / Potato; the HQ photo keeps it, issue_20261104_020521). It reads the froxels when they ran. Not from
+        // above 1000 km: the loop starts at the top of the atmosphere there and is cheap, and the volume's pass (~0.4 ms) cost
+        // more than it saved (5000 km: +0.3 ms a frame; 420-500 km about even; 2026-10-25, harness_runs/ap/pt1).
+        if (skyApPipeline && skyApSet && tcSupported && cv2SkyAp > 0.5f && !(debugDisableMask & (262144u | 524288u)) && cpc.obsEffH < 1.0e6f)
+        {
+            if (!beside)
+                memoryBarrier(cmd, 0, VK_ACCESS_SHADER_WRITE_BIT,
+                              VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, skyApPipeline);
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, skyApPipeLayout, 1, 1, &skyApSet, 0, nullptr);
+            // (The second layer of workgroups marches the limb volume's rays: 160 x 64 of them fit the tiles' 20 x 12 groups.)
+            static_assert(kSkyApLimbA <= kSkyApX && kSkyApLimbE <= kSkyApY, "the limb grid rides in the tiles' dispatch");
+            const bool apLimb = cv2SkyApLimb > 0.5f;
+            bool dispatchLimb = apLimb;
+            if (apLimb)
+            {
+                // Phase 5A: skip the z=1 limb grid dispatch when the horizon/limb sin(el) band is completely outside
+                // the camera frustum (e.g. looking up at the sky or nadir from orbit). skyApLimbRanThisFrame stays true
+                // so the -DSKY_AP_ONLY stencil buckets remain active; no on-screen pixel can sample the limb region.
+                constexpr double kR_E = 6371000.0, kR_A = 6471000.0;
+                const double effH = std::max((double)cpc.obsEffH, terrainFrameMapped ? (double)terrainFrameMapped[0] : 0.0);
+                const double obsR = kR_E + std::max(0.0, effH) + 2.0;
+                const double hE = obsR - kR_E;
+                const double limbZ = (hE > 0.0) ? -std::sqrt(hE * (obsR + kR_E)) / obsR : 0.0;
+                const double hA = obsR - kR_A;
+                const double limbAtm = (hA > 0.0) ? -std::sqrt(hA * (obsR + kR_A)) / obsR : limbZ;
+                const double fovY = (double)cpc.fovYRad;
+                // == include/sky_ap.glsl skyApBand (a tile's height at the view's centre; issue_20261216_224002).
+                const double tile = 2.0 * std::tan(0.5 * std::min(fovY, 3.0)) / (double)kSkyApY;
+                const double inner = 2.5 * tile;
+                const double bandZ = std::sin(glm::radians((double)std::clamp(cv2SkyApBandDeg, 0.0f, 20.0f)));
+                const double band = std::max(std::min(bandZ, 6.0 * tile), inner + tile);
+                const double z0 = limbZ - band - 0.035;
+                const double z1 = std::max(limbZ, limbAtm) + band + 0.035;
+                const glm::mat3 camToEnu = glm::transpose(glm::mat3(cpc.skyView));
+                const float th = std::tan(0.5f * cpc.fovYRad);
+                double minZ = 1.0, maxZ = -1.0;
+                for (int iy = -1; iy <= 1; ++iy)
+                    for (int ix = -1; ix <= 1; ++ix)
+                    {
+                        const glm::vec3 d = glm::normalize(camToEnu * glm::vec3((float)ix * th * cpc.aspect, -(float)iy * th, -1.0f));
+                        minZ = std::min(minZ, (double)d.z);
+                        maxZ = std::max(maxZ, (double)d.z);
+                    }
+                const glm::vec3 upCam = glm::mat3(cpc.skyView) * glm::vec3(0.0f, 0.0f, 1.0f);
+                if (upCam.z < 0.0f && std::abs(upCam.x) <= -upCam.z * th * cpc.aspect && std::abs(upCam.y) <= -upCam.z * th)
+                    maxZ = 1.0;
+                if (upCam.z > 0.0f && std::abs(upCam.x) <= upCam.z * th * cpc.aspect && std::abs(upCam.y) <= upCam.z * th)
+                    minZ = -1.0;
+                if (maxZ < z0 || minZ > z1)
+                    dispatchLimb = false;
+            }
+            vkCmdDispatch(cmd, (kSkyApX + 7) / 8, (kSkyApY + 7) / 8, dispatchLimb ? 2 : 1);
+            // (the sky pass and the meshes' lighting, mesh_deferred_light.comp, read it)
+            memoryBarrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                          VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                          VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+            ((GpuCloudV2Params *)cv2ParamsMapped)->skyAp.x = apLimb ? 2.0f : 1.0f;   // the mirror is copied up after the frame is recorded
+            skyApRanThisFrame = true;
+            skyApLimbRanThisFrame = apLimb;
+        }
+    };
+    if (!beside)
+        recordFar();
     cv2PassStampTo(cmd, 1);   // Sun LUT + far layer + the sea's cloud reflection
     // At full blend the layer is the clouds: no march, no resolve (cloud_march.comp fades their output out by
     // farBlend, so the stale resolved image is never seen). The history restarts on the way back down.
@@ -4278,33 +4432,11 @@ void SatelliteSim::recordCloudsV2(VkCommandBuffer cmd, VulkanContext &ctx, const
     cv2HistParity ^= 1u;
     marchSetCur = (cv2HistParity == 0u) ? cv2MarchDescSet : cv2MarchDescSetAlt;
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cv2MarchPipeLayout, 0, 1, &marchSetCur, 0, nullptr);
-    // This frame's lightning flashes (one workgroup): cloud_march.comp draws them after the resolve.
-    if (cv2LightningPipelines[0])
+    if (!beside)
     {
-        // 0 the flash list, 1-4 the rain map, then the Sun transmittance volume (S3: logical workgroups 5-6 level 0, 7-9
-        // levels 1-3, 10-17 catch-up), each split over kCv2StvG = 8 physical workgroups of 32 rays x 8 threads
-        // (cloud_v2_lightning.comp, 2026-10-23: keep the two in step).
-        constexpr uint32_t kCv2StvG = 8;
-        // + 4: the cloud over the ground (cv2Vt, one of its 5 levels a frame: 1024 columns); + kCv2RzG (24): the heavy
-        // rain's lightning zones, a 64th of the globe's storm bins a frame (cv2RainZone, Phase 5A).
-        constexpr uint32_t kCv2RzG = 24;
-        // One dispatch, or in the browser its parts (kCv2LtSpv): the same workgroups, the flashes last.
-        constexpr uint32_t kWgs[5] = {4, 13 * kCv2StvG, 4, kCv2RzG, 1};
-        for (int i = 0; i < kCv2LtParts; ++i)
-        {
-            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cv2LightningPipelines[(i + 1) % kCv2LtParts]);
-            vkCmdDispatch(cmd, kCv2LtParts == 1 ? kWgs[0] + kWgs[1] + kWgs[2] + kWgs[3] + kWgs[4] : kWgs[i], 1, 1);
-        }
-        // The rain particles (main pass, vertex stage) read the rain map and the light at the eye it just wrote.
-        memoryBarrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT);
-        cv2LightningRanThisFrame = true;
-        // Per frame slot (frames in flight): the host reads this frame's answers from the slot's copy of the head.
-        tornadoProbeRanS[ctx.frameSlot] = true;   // (threads 2-5 answered the tornado columns: weatherFillTornadoes)
-        cv2LightningObsDirS[ctx.frameSlot] = glm::dvec3(cpc.obsECEFDir); // the frame its flash list is in
-        cv2LightningObsDirValidS[ctx.frameSlot] = true;
+        recordLight();
+        recordFlashVolumes(cmd, ctx);   // the cloud around this frame's new flash emitters (cloud_v2_flashvol.comp)
     }
-    recordFlashVolumes(cmd, ctx);   // the cloud around this frame's new flash emitters (cloud_v2_flashvol.comp)
     cv2PassStampTo(cmd, 2);   // lightning: flashes, rain map, the Sun transmittance volume
     // The beam light volume (2026-11-24, cloud_v2_beamvol.comp): density (a quarter of each box's z levels), the beams' ray
     // maps, the gather. Timed with the terrain Sun-horizon map's stamp (pass "sun_horizon").
@@ -4343,90 +4475,14 @@ void SatelliteSim::recordCloudsV2(VkCommandBuffer cmd, VulkanContext &ctx, const
         memoryBarrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
                       VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
     }
-    // The terrain Sun-horizon map (2026-10-22): one thread per line, 4 x 128 x 128; after the lightning pass (it reads the
-    // volume's axes, cv2SunProf), before the froxels, the sky pass and the fog march, which read it.
-    if (cv2TshPipeline && cv2TshOnNow)
-    {
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cv2TshPipeline);
-        vkCmdDispatch(cmd, 4 * 128 * 128 / 64, 1, 1);
-        memoryBarrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
-                      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
-    }
-    // The god rays' froxel volume (EXPERIMENT): from this frame's Sun shadow bakes, for the sky pass (fragment).
+    if (!beside)
+        recordHorizon();
     cv2PassStampTo(cmd, 3);   // the terrain Sun-horizon map
-    if (cv2FroxPipeline && cv2FroxActiveNow)
-    {
-        memoryBarrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
-                      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cv2FroxPipeline);
-        vkCmdDispatch(cmd, (kCv2FroxX + 7) / 8, (kCv2FroxY + 7) / 8, kCv2FroxZ / 4);
-        memoryBarrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
-                      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
-    }
-    // The aerial-perspective volume (sky_ap.comp): the sky pass's atmosphere loop once per froxel tile, for the full sky
-    // shader (not SKY_LITE / Potato; the HQ photo keeps it, issue_20261104_020521). It reads the froxels when they ran. Not from
-    // above 1000 km: the loop starts at the top of the atmosphere there and is cheap, and the volume's pass (~0.4 ms) cost
-    // more than it saved (5000 km: +0.3 ms a frame; 420-500 km about even; 2026-10-25, harness_runs/ap/pt1).
+    if (!beside)
+        recordFroxels();
     cv2PassStampTo(cmd, 4);   // the god rays' froxels
-    if (skyApPipeline && skyApSet && tcSupported && cv2SkyAp > 0.5f && !(debugDisableMask & (262144u | 524288u)) && cpc.obsEffH < 1.0e6f)
-    {
-        memoryBarrier(cmd, 0, VK_ACCESS_SHADER_WRITE_BIT,
-                      VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, skyApPipeline);
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, skyApPipeLayout, 1, 1, &skyApSet, 0, nullptr);
-        // (The second layer of workgroups marches the limb volume's rays: 160 x 64 of them fit the tiles' 20 x 12 groups.)
-        static_assert(kSkyApLimbA <= kSkyApX && kSkyApLimbE <= kSkyApY, "the limb grid rides in the tiles' dispatch");
-        const bool apLimb = cv2SkyApLimb > 0.5f;
-        bool dispatchLimb = apLimb;
-        if (apLimb)
-        {
-            // Phase 5A: skip the z=1 limb grid dispatch when the horizon/limb sin(el) band is completely outside
-            // the camera frustum (e.g. looking up at the sky or nadir from orbit). skyApLimbRanThisFrame stays true
-            // so the -DSKY_AP_ONLY stencil buckets remain active; no on-screen pixel can sample the limb region.
-            constexpr double kR_E = 6371000.0, kR_A = 6471000.0;
-            const double effH = std::max((double)cpc.obsEffH, terrainFrameMapped ? (double)terrainFrameMapped[0] : 0.0);
-            const double obsR = kR_E + std::max(0.0, effH) + 2.0;
-            const double hE = obsR - kR_E;
-            const double limbZ = (hE > 0.0) ? -std::sqrt(hE * (obsR + kR_E)) / obsR : 0.0;
-            const double hA = obsR - kR_A;
-            const double limbAtm = (hA > 0.0) ? -std::sqrt(hA * (obsR + kR_A)) / obsR : limbZ;
-            const double fovY = (double)cpc.fovYRad;
-            // == include/sky_ap.glsl skyApBand (a tile's height at the view's centre; issue_20261216_224002).
-            const double tile = 2.0 * std::tan(0.5 * std::min(fovY, 3.0)) / (double)kSkyApY;
-            const double inner = 2.5 * tile;
-            const double bandZ = std::sin(glm::radians((double)std::clamp(cv2SkyApBandDeg, 0.0f, 20.0f)));
-            const double band = std::max(std::min(bandZ, 6.0 * tile), inner + tile);
-            const double z0 = limbZ - band - 0.035;
-            const double z1 = std::max(limbZ, limbAtm) + band + 0.035;
-            const glm::mat3 camToEnu = glm::transpose(glm::mat3(cpc.skyView));
-            const float th = std::tan(0.5f * cpc.fovYRad);
-            double minZ = 1.0, maxZ = -1.0;
-            for (int iy = -1; iy <= 1; ++iy)
-                for (int ix = -1; ix <= 1; ++ix)
-                {
-                    const glm::vec3 d = glm::normalize(camToEnu * glm::vec3((float)ix * th * cpc.aspect, -(float)iy * th, -1.0f));
-                    minZ = std::min(minZ, (double)d.z);
-                    maxZ = std::max(maxZ, (double)d.z);
-                }
-            const glm::vec3 upCam = glm::mat3(cpc.skyView) * glm::vec3(0.0f, 0.0f, 1.0f);
-            if (upCam.z < 0.0f && std::abs(upCam.x) <= -upCam.z * th * cpc.aspect && std::abs(upCam.y) <= -upCam.z * th)
-                maxZ = 1.0;
-            if (upCam.z > 0.0f && std::abs(upCam.x) <= upCam.z * th * cpc.aspect && std::abs(upCam.y) <= upCam.z * th)
-                minZ = -1.0;
-            if (maxZ < z0 || minZ > z1)
-                dispatchLimb = false;
-        }
-        vkCmdDispatch(cmd, (kSkyApX + 7) / 8, (kSkyApY + 7) / 8, dispatchLimb ? 2 : 1);
-        // (the sky pass and the meshes' lighting, mesh_deferred_light.comp, read it)
-        memoryBarrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
-                      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                      VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
-        ((GpuCloudV2Params *)cv2ParamsMapped)->skyAp.x = apLimb ? 2.0f : 1.0f;   // the mirror is copied up after the frame is recorded
-        skyApRanThisFrame = true;
-        skyApLimbRanThisFrame = apLimb;
-    }
+    if (!beside)
+        recordAp();
     cv2PassStampTo(cmd, 5);   // the aerial-perspective volume
     // The cloud density clipmap (EXPERIMENT, cv2_cdc.glsl): stale cells re-baked within the budget; the march reads it.
     if (cv2CdcPipeline && cv2CdcBakePipeline && cv2CdcActive)
@@ -4483,8 +4539,23 @@ void SatelliteSim::recordCloudsV2(VkCommandBuffer cmd, VulkanContext &ctx, const
     const uint32_t gw = cv2HalfRateNow ? (cv2HalfW + 1) / 2 : cv2FullRateNow ? cv2HalfW : (cv2HalfW + kBk - 1) / kBk;
     const uint32_t gh = cv2FullRateNow ? cv2HalfH : (cv2HalfH + kBk - 1) / kBk;
     const uint32_t mgx = (gw + cv2MarchWg[0] - 1) / cv2MarchWg[0], mgy = (gh + cv2MarchWg[1] - 1) / cv2MarchWg[1];
-    cv2StagedNow = cv2MarchStages > 0.5f && cv2LastSpv[0].empty() && cv2RayBuf && (cv2DebugView == 0 || cv2DebugView == 11) &&
-                   recordCv2StagedMarch(cmd, ctx, gw, gh, dustGpuOn);
+    auto besideSlot = [&](int slot)
+    {
+        if (slot == 0) { recordFar(); recordLight(); }
+        else if (slot == 1) { recordSeaMips(); recordHorizon(); recordFlashVolumes(cmd, ctx); }
+        else { recordFroxels(); recordAp(); }
+    };
+    if (beside)   // (their targets are free of the last frame's draws; the slots' barriers end them)
+        memoryBarrier(cmd, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+                      VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+    cv2StagedNow = staged && recordCv2StagedMarch(cmd, ctx, gw, gh, dustGpuOn, beside ? std::function<void(int)>(besideSlot) : nullptr);
+    if (!cv2StagedNow && beside)   // (the grid did not fit the rays' buffer: nothing was recorded)
+        for (int slot = 0; slot < 3; ++slot)
+        {
+            besideSlot(slot);
+            memoryBarrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                          VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+        }
     if (!cv2StagedNow)
     {
         // (perf pass 4) the march without the haboob code while no dust wall is in the grid: its code alone cost 0.5-1 ms

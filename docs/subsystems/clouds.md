@@ -1229,6 +1229,16 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
       Beyond 16 the one shader runs. `clouds_v2.march_mb` sets a smaller limit (0 = none; a test of the rounds). A buffer more
       than twice what 900 frames needed shrinks. Samples that find no room (the first frame after a cut) keep their opacity and
       take the ray's mean light (`wMiss`).
+    - **The small passes run beside it** (2026-12-22, `recordCloudsV2`, `clouds_v2.pass_overlap`). The far layer or the sea's
+      reflection and the lightning pass (its Sun volume) go beside the walk, the flash volumes and the terrain's Sun-horizon map
+      beside the light march, the god rays' froxels and the aerial-perspective volume beside the shading: no barrier but the
+      slot's own. The walk and the light march read nothing they write; the shading reads the flash buffer, so what writes
+      it must be in an earlier slot. -0.1 to -1.3 ms a frame (cumulus 13.1 -> 12.8, city night 13.2 -> 12.5, beams by night
+      17.3 -> 16.0), the same image. `pass_ms` then counts them in `march_*` and gives 0 for their own: set it to 0 to time a
+      pass. In the browser it changes nothing: WebGPU puts its own barrier between two passes that write.
+    - **In the browser** (Low, 1600x900, 3070 Ti, `gpu_run.py --timers`; the whole frame): hurricane 13.8 -> 10.0 ms, cumulus
+      8.9 -> 7.7, puffs 7.1 -> 6.7, the sea's cheaper reflection (terrain.md) included. Low marches so few rays there (25,000)
+      that the GPU is not full: the walk lasts as long as its longest ray, and more rays would cost little on such a card.
     - **Tried and dropped.** Registers: every stage forced to 64 with `barrier()` or a 32x32 workgroup was 2-3x slower (a
       workgroup starts and retires as one, the wide ones starve). Compacting the rays between steps: the walk is already 83-92%
       busy. A **column clipmap** (the field's column values, top, base and type, baked per level so a step reads one texel): the

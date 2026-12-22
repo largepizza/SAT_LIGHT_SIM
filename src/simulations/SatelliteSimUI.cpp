@@ -10774,6 +10774,7 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         cv2SkyApBandSteps = settingClamp(c.value("sky_ap_band_steps", cv2SkyApBandSteps), 1.0f, 16.0f);
         cv2SkyApLimb = settingClamp(c.value("sky_ap_limb", cv2SkyApLimb), 0.0f, 1.0f);
         cv2MarchStages = settingClamp(c.value("march_stages", cv2MarchStages), 0.0f, 1.0f);
+        cv2PassOverlap = settingClamp(c.value("pass_overlap", cv2PassOverlap), 0.0f, 1.0f);
         cv2MarchMb = settingClamp(c.value("march_mb", cv2MarchMb), 0.0f, 1024.0f);
         cv2SmoothTiles = settingClamp(c.value("smooth_tiles", cv2SmoothTiles), 0.0f, 1.0f);
         cv2SmoothTileThresh = settingClamp(c.value("smooth_tile_threshold", cv2SmoothTileThresh), 0.5f, 32.0f);
@@ -11685,6 +11686,7 @@ nlohmann::json SatelliteSim::buildSettingsJson()
         {"sky_ap_limb", cv2SkyApLimb},
         {"march_stages", cv2MarchStages},
         {"march_mb", cv2MarchMb},
+        {"pass_overlap", cv2PassOverlap},
         {"smooth_tiles", cv2SmoothTiles},
         {"smooth_tile_threshold", cv2SmoothTileThresh},
         {"terrain_godrays", cv2TerrainGodrays},

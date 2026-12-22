@@ -7670,6 +7670,7 @@ private:
     // haboob code (built on first use). It runs in place of the one shader, which is built only when something asks for it: a
     // debug view, a `shaders reload march=` variant, clouds_v2.march_stages 0.
     float cv2MarchStages = 1.0f;
+    float cv2PassOverlap = 1.0f;                            // clouds_v2.pass_overlap: the small passes beside its stages (recordCloudsV2)
     float cv2MarchMb = 0.0f;                                // clouds_v2.march_mb: a smaller budget for its rays (0 = kCv2RayMaxBytes)
     VkPipeline cv2WalkPipelines[2][2] = {}, cv2LightPipelines[2] = {}, cv2ShadePipelines[2][2] = {};   // [dust][A / B, F]
     struct GpuCv2RayHeader   // == CV2Rays' head (cv2_rays.glsl)
@@ -7706,7 +7707,7 @@ private:
     void cv2EnsureRayBuffer(VulkanContext &ctx);
     void cv2EnsureStagePipelines(VulkanContext &ctx, bool dust, bool smooth);
     void cv2EnsureOneMarch(VulkanContext &ctx, bool dust);
-    bool recordCv2StagedMarch(VkCommandBuffer cmd, VulkanContext &ctx, uint32_t gw, uint32_t gh, bool dust);
+    bool recordCv2StagedMarch(VkCommandBuffer cmd, VulkanContext &ctx, uint32_t gw, uint32_t gh, bool dust, const std::function<void(int)> &beside);
     void destroyCv2StagePipelines(VkDevice device);
     std::string cv2StageSpv[3];                             // `shaders reload walk= light= shade=` overrides
     // Adaptive rate: the tiles pass A listed (header {pad, dispatch x, y, z}, 4096 tile ids, 4096 flags),

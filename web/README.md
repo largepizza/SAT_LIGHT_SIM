@@ -43,7 +43,7 @@ A visitor downloads only the files the app opens.
 | `tools/compare.py <web captures> <desktop captures> a=b ... -o sheet.png` | Web and desktop side by side, with the mean difference. Match `moon.sky_exposure` of the two states first: `set clouds_v2.auto_exposure 0`, `set clouds_v2.exposure_ev X`. |
 | `tools/check_layouts.py <web shaders> <desktop shaders>` | Every buffer member's offset, type and stride against the desktop's SPIR-V. `sat_orbit`'s `beamGlowDome` is the one intended difference. |
 | `tools/film.js <out> <seconds> [step] "<actions>"` | Films a visit (pictures by time) and clicks, types, takes shots and evaluates at given seconds; started beside `gpu_run.py --free`. |
-| `tools/gpu_run.py <script> --out <dir>` | A run on the real graphics card. It waits its turn in the desktop harness's launch queue and holds it while the browser is open. `perf` has GPU times per pass there. |
+| `tools/gpu_run.py <script> --out <dir>` | A run on the real graphics card. It waits its turn in the desktop harness's launch queue and holds it while the browser is open. `--timers` gives `perf` GPU times per pass. |
 | `tools/fold_shaders.py web/build <folder>`, then `run.js --build <folder> --textures 19` | The terrain clipmap on the software adapter: its sky shader takes 18-19 textures, three more than fit. |
 | `tools/inline_size.py web/build/shaders/<name>.spv [--top N] [--of f]` | How large a shader is once every function is written out where it is called, and what makes it so. See "Build time" below. |
 | `tools/pipe_time.js <shaders> <names> --out <dir>` | The time the browser takes to build each pipeline alone, and Dawn's HLSL for it. On the real card: `gpu_run.py --tool pipe_time.js`. |

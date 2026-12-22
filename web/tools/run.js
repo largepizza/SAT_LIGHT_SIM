@@ -4,6 +4,7 @@
 // Chrome's software adapter is the default: slow, but it leaves the graphics card alone. --gpu uses the real one.
 // (--gpu keeps its browser profile, and so the compiled shaders, from run to run; --cold starts with none.)
 // --live keeps the app open for batches from `node web/tools/live.js` (its address goes to <out>/live.json).
+// --timers (with --gpu) turns on the browser's developer features: GPU times per pass for `perf`, which no visitor's browser has.
 // --free runs the app as a visitor sees it (no harness), for `node web/tools/input.js`.
 // --mem <MB> ends the run when the browser's graphics process holds more (default 9000).
 // --shot takes page screenshots at those seconds, for when the app does not get far enough to capture itself.
@@ -18,6 +19,7 @@ for (let i = 2; i < process.argv.length; i++) {
   else if (a === '--cold') opt.cold = true;
   else if (a === '--live') opt.live = true;
   else if (a === '--free') opt.free = true;
+  else if (a === '--timers') opt.timers = true;
   else if (a.startsWith('--')) opt[a.slice(2)] = process.argv[++i];
   else cmds = fs.readFileSync(a, 'utf8');
 }
@@ -71,7 +73,8 @@ async function cdp(port, method, params) {
   if (opt.first) q.set('first', opt.first);
   const port = 20000 + Math.floor(Math.random() * 20000);
   if (opt.live || opt.free) fs.writeFileSync(path.join(opt.out, 'live.json'), JSON.stringify({ url: srv.url, pid: process.pid, port }));
-  chrome = launch(srv.url + '?' + q, { software: !opt.gpu, size: opt.size.replace('x', ','), port, keep: keep ? 'satweb_gpu' : '' });
+  chrome = launch(srv.url + '?' + q, { software: !opt.gpu, size: opt.size.replace('x', ','), port, keep: keep ? 'satweb_gpu' : '',
+    args: opt.timers ? ['--enable-unsafe-webgpu', '--enable-webgpu-developer-features'] : [] });
   for (const s of opt.shot.split(',').filter(Boolean).map(Number))
     setTimeout(async () => {
       try { const r = await cdp(port, 'Page.captureScreenshot', { format: 'png' }); fs.writeFileSync(path.join(opt.out, `page_${s}s.png`), Buffer.from(r.data, 'base64')); console.log(`screenshot at ${s} s`); }
