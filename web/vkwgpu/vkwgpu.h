@@ -178,10 +178,11 @@ struct VkPipeline_T
     {
         float bias, clamp, slope;
         WGPURenderPipeline p;
+        bool pending = false;       // the browser is still compiling it
     };
     std::shared_ptr<VkPipeline_T *> self = std::make_shared<VkPipeline_T *>(this);    // null once destroyed: the browser may still owe it a pipeline
     std::vector<Variant> rp;
-    bool failed = false;
+    bool failed = false, pending = false;
 };
 struct VkFence_T
 {

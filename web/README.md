@@ -72,4 +72,12 @@ What WebGPU lacks, and what stands in for it:
 - **The window**: the canvas fills the page at native pixels, and one GLFW screen coordinate is one pixel
   (`vkwgpu/window.cpp`, linked with `--wrap`).
 - **Mapped memory**: a CPU copy, compared and sent before each submit; what shaders write into it is read back after.
-- **Pipelines** are created when first used, all those of one submit in parallel.
+- **Pipelines** queue when the app creates them and compile a few at a time behind the loading screen
+  (`startQueued`, `vkwgpu/resources.cpp`); those a submit needs go first, in parallel. `?prewarm=N` sets how many at a
+  time, 0 only when used (a software adapter's default: it has no idle cores).
+
+What `slangc` (2026.1) gets wrong, put right by `post()` in `build_shaders.py`:
+
+- **Negated vector sums**: `-(a + b)` comes out as `(vec3<f32>(0) - a + b)`. `negations()` gives the operand its
+  parentheses back (259 places in 28 shaders; the sky turned green and split into arcs without them). Other operators
+  were tested (43 expressions) and are right.

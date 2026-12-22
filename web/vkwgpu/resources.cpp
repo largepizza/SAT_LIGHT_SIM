@@ -3,7 +3,9 @@
 #include <emscripten/em_js.h>
 #include <emscripten/emscripten.h>
 #include <algorithm>
+#include <mutex>
 #include <set>
+#include <utility>
 #include <unordered_set>
 
 namespace vkw
@@ -443,6 +445,7 @@ static void *ticket(VkPipeline p, size_t variant, const std::string &name)
 static void settled(Ticket *t, bool ok, WGPUStringView msg)
 {
     --pipelinesPending;
+    startQueued();
     if (!ok) logf(3, "[webgpu] %s: %.*s", t->name.c_str(), (int)msg.length, msg.data);
     else if (vkw_trace()) logf(0, "pipeline %s: %.0f ms, %d to go", t->name.c_str(), emscripten_get_now() - t->t0, pipelinesPending);
     delete t;
@@ -450,25 +453,29 @@ static void settled(Ticket *t, bool ok, WGPUStringView msg)
 static void madeCompute(WGPUCreatePipelineAsyncStatus s, WGPUComputePipeline cp, WGPUStringView msg, void *ud, void *)
 {
     auto *t = (Ticket *)ud;
-    if (VkPipeline p = *t->p) { if (cp) p->cp = cp; else p->failed = true; }
+    VkPipeline p = *t->p;
+    if (p) p->pending = false;
+    if (p && !p->cp) { if (cp) p->cp = cp; else p->failed = true; }
     else if (cp) wgpuComputePipelineRelease(cp);
     settled(t, s == WGPUCreatePipelineAsyncStatus_Success, msg);
 }
 static void madeRender(WGPUCreatePipelineAsyncStatus s, WGPURenderPipeline rp, WGPUStringView msg, void *ud, void *)
 {
     auto *t = (Ticket *)ud;
-    if (*t->p) (*t->p)->rp[t->variant].p = rp;
+    VkPipeline p = *t->p;
+    if (p) p->rp[t->variant].pending = false;
+    if (p && !p->rp[t->variant].p) p->rp[t->variant].p = rp;
     else if (rp) wgpuRenderPipelineRelease(rp);
     settled(t, s == WGPUCreatePipelineAsyncStatus_Success, msg);
 }
 bool prepare(VkPipeline p)
 {
     if (p->failed) return false;
-    if (p->layout) return !p->compute || pipelinesAsync || p->cp;
+    if (p->layout && (!p->compute || p->cp || (pipelinesAsync && p->pending))) return true;
     if (p->compute)
     {
         if (!p->cs) { p->failed = true; return false; }
-        p->layout = pipeLayout({{p->cs.get(), WGPUShaderStage_Compute}});
+        if (!p->layout) p->layout = pipeLayout({{p->cs.get(), WGPUShaderStage_Compute}});
         Constants c;
         c.fill(*p->cs, p->csSpec);
         WGPUComputePipelineDescriptor d{};
@@ -483,10 +490,11 @@ bool prepare(VkPipeline p)
             WGPUCreateComputePipelineAsyncCallbackInfo ci{};
             ci.mode = WGPUCallbackMode_AllowSpontaneous, ci.callback = madeCompute;
             ci.userdata1 = ticket(p, 0, p->cs->name);
+            p->pending = true;
             wgpuDeviceCreateComputePipelineAsync(dev(), &d, ci);
             return true;
         }
-        p->cp = wgpuDeviceCreateComputePipeline(dev(), &d);
+        p->cp = wgpuDeviceCreateComputePipeline(dev(), &d);     // needed now, whether or not one is on its way
         return p->cp != nullptr;
     }
     if (!p->vs) { p->failed = true; return false; }
@@ -555,8 +563,13 @@ static WGPUVertexFormat vf(VkFormat f)
 WGPURenderPipeline renderPipeline(VkPipeline p, float bias, float clamp, float slope)
 {
     if (!prepare(p)) return nullptr;
+    VkPipeline_T::Variant *old = nullptr;
     for (auto &v : p->rp)
-        if (v.bias == bias && v.clamp == clamp && v.slope == slope) return v.p;
+        if (v.bias == bias && v.clamp == clamp && v.slope == slope)
+        {
+            if (v.p || !v.pending || pipelinesAsync) return v.p;
+            old = &v;                                   // needed now, and still on its way
+        }
     Constants vc, fc;
     vc.fill(*p->vs, p->vsSpec);
     std::vector<WGPUVertexAttribute> attrs(p->va.size());
@@ -658,7 +671,7 @@ WGPURenderPipeline renderPipeline(VkPipeline p, float bias, float clamp, float s
     }
     if (pipelinesAsync)
     {
-        p->rp.push_back({bias, clamp, slope, nullptr});
+        p->rp.push_back({bias, clamp, slope, nullptr, true});
         WGPUCreateRenderPipelineAsyncCallbackInfo ci{};
         ci.mode = WGPUCallbackMode_AllowSpontaneous, ci.callback = madeRender;
         ci.userdata1 = ticket(p, p->rp.size() - 1, label);
@@ -666,8 +679,49 @@ WGPURenderPipeline renderPipeline(VkPipeline p, float bias, float clamp, float s
         return nullptr;
     }
     WGPURenderPipeline rp = wgpuDeviceCreateRenderPipeline(dev(), &d);
-    p->rp.push_back({bias, clamp, slope, rp});
+    if (old) old->p = rp;
+    else p->rp.push_back({bias, clamp, slope, rp});
     return rp;
+}
+bool stillMade(VkPipeline p)
+{
+    if (p->compute) return p->pending && !p->cp;
+    for (auto &v : p->rp) if (v.pending && !v.p) return true;
+    return false;
+}
+static std::deque<std::shared_ptr<VkPipeline_T *>> g_queued;
+static std::mutex g_queuedLock;                         // the app may create a pipeline on a worker thread
+EM_JS(int, vkw_prewarm, (), { return Module.vkwPrewarm | 0; });
+static void queuePipeline(VkPipeline p)
+{
+    std::lock_guard<std::mutex> l(g_queuedLock);
+    g_queued.push_back(p->self);
+}
+void startQueued()
+{
+    static const int most = vkw_prewarm();
+    if (most <= 0) return;
+    while (pipelinesPending < most)
+    {
+        std::shared_ptr<VkPipeline_T *> s;
+        {
+            std::lock_guard<std::mutex> l(g_queuedLock);
+            if (g_queued.empty()) return;
+            s = std::move(g_queued.front());
+            g_queued.pop_front();
+        }
+        VkPipeline p = *s;
+        if (!p || p->failed || p->layout) continue;     // gone, or a submit was first
+        const bool was = std::exchange(pipelinesAsync, true);
+        if (p->compute) prepare(p);
+        else if (!p->dynBias)
+        {
+            const auto &r = p->raster;
+            if (r.depthBiasEnable) renderPipeline(p, r.depthBiasConstantFactor, r.depthBiasClamp, r.depthBiasSlopeFactor);
+            else renderPipeline(p, 0.f, 0.f, 0.f);
+        }
+        pipelinesAsync = was;
+    }
 }
 
 // ------------------------------------------------------------------------------------------------ bind groups
@@ -1312,6 +1366,7 @@ VkResult vkCreateComputePipelines(VkDevice, VkPipelineCache, uint32_t n, const V
         if (ci[i].stage.module) p->cs = ci[i].stage.module->m;
         readSpec(ci[i].stage.pSpecializationInfo, p->csSpec);
         g_pipelines.insert(p);
+        queuePipeline(p);
         o[i] = p;
     }
     return VK_SUCCESS;
@@ -1357,6 +1412,7 @@ VkResult vkCreateGraphicsPipelines(VkDevice, VkPipelineCache, uint32_t n, const 
             p->colorFormats.push_back(c.attachment == VK_ATTACHMENT_UNUSED ? WGPUTextureFormat_Undefined : formatInfo(ci.renderPass->att[c.attachment].format).f);
         if (ci.renderPass->hasDepth) p->depthFormat = formatInfo(ci.renderPass->att[ci.renderPass->depth.attachment].format).f;
         g_pipelines.insert(p);
+        queuePipeline(p);
         o[i] = p;
     }
     return VK_SUCCESS;
@@ -1402,7 +1458,7 @@ void vkw::takeReloads()
             p->cp = nullptr;
             p->rp.clear();
             p->layout = nullptr;
-            p->failed = false;
+            p->failed = p->pending = false;
             ++n;
         }
         logf(0, "reloaded %s: %d pipelines", m->name.c_str(), n);

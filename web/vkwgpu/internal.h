@@ -44,6 +44,10 @@ VkDescriptorSet_T::Group &bindGroup(VkDescriptorSet set, GroupLayout *gl);
 // parallel. `pipelinesPending` counts what it still owes.
 extern bool pipelinesAsync;
 extern int pipelinesPending;
+// Started ahead of use: every pipeline the app creates queues here, and a few at a time go to the browser while the
+// loading screen draws. What a submit needs jumps the queue (warmUp). Off on a software adapter: it has no idle cores.
+void startQueued();
+bool stillMade(VkPipeline p);                    // the browser owes this pipeline (any variant)
 bool prepare(VkPipeline p);                      // layout and (for compute) the pipeline itself
 WGPURenderPipeline renderPipeline(VkPipeline p, float bias, float clamp, float slope);
 WGPUBindGroupLayout pushLayout();

@@ -6,6 +6,7 @@
 #include <emscripten/em_js.h>
 #include <emscripten/emscripten.h>
 #include <algorithm>
+#include <set>
 
 using namespace vkw;
 
@@ -921,6 +922,7 @@ static void warmUp(uint32_t n, const VkCommandBuffer *cbs)
     if (!vkw_can_suspend()) return;
     pipelinesAsync = true;
     const double t0 = emscripten_get_now();
+    std::set<VkPipeline> need;
     for (uint32_t i = 0; i < n; ++i)
     {
         VkPipeline pipe[2]{};
@@ -931,19 +933,20 @@ static void warmUp(uint32_t n, const VkCommandBuffer *cbs)
             case Op::BindPipeline: pipe[d.compute] = (VkPipeline)d.a; break;
             case Op::DepthBias: memcpy(bias, d.f, sizeof bias); break;
             case Op::Dispatch: case Op::DispatchIndirect:
-                if (pipe[1] && !Encoder::softSkips(pipe[1])) prepare(pipe[1]);
+                if (pipe[1] && !Encoder::softSkips(pipe[1]) && prepare(pipe[1]) && stillMade(pipe[1])) need.insert(pipe[1]);
                 break;
             case Op::Draw: case Op::DrawIndexed: case Op::DrawIndirect:
-                if (pipe[0] && prepare(pipe[0])) Encoder::variant(pipe[0], bias);
+                if (pipe[0] && prepare(pipe[0]) && !Encoder::variant(pipe[0], bias) && stillMade(pipe[0])) need.insert(pipe[0]);
                 break;
             default: break;
             }
     }
     pipelinesAsync = false;
-    const int made = pipelinesPending;
-    if (!made) return;
-    while (pipelinesPending) vkw_yield();
-    if (vkw_trace()) logf(0, "%d pipelines made in %.0f ms", made, emscripten_get_now() - t0);
+    startQueued();
+    if (need.empty()) return;
+    const size_t made = need.size();
+    for (VkPipeline p : need) while (stillMade(p)) vkw_yield();
+    if (vkw_trace()) logf(0, "%d pipelines made in %.0f ms", (int)made, emscripten_get_now() - t0);
 }
 static void submit(uint32_t n, const VkCommandBuffer *cbs)
 {

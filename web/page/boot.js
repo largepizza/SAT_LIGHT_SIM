@@ -89,9 +89,13 @@
     };
     try { await walk('/run/out'); } catch (e) { console.warn('no output folder: ' + e.message); }
   };
+  // Pipelines compiled ahead of use, this many at a time (web/vkwgpu, startQueued). A software adapter has no idle cores.
+  const info = adapter.info || {};
+  const software = info.isFallbackAdapter || info.architecture === 'swiftshader' || info.vendor === 'swiftshader';
   window.Module = {
     canvas, arguments: args, preinitializedWebGPUDevice: device,
     webgpuAdapterInfo: adapter.info, vkwTrace: +q.get('trace') || 0,
+    vkwPrewarm: q.has('prewarm') ? +q.get('prewarm') : software ? 0 : 6,
     print: s => console.log(s), printErr: s => console.warn(s),
     locateFile: f => f,
     onAbort: w => fail('The app stopped: ' + w),
