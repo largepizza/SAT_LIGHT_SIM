@@ -1298,8 +1298,10 @@ the fix — see `docs/HARNESS.md`, *Gotchas* → `time sun`.
   0.005 x the waves' amplitude and 0.00015 x the unresolved ripples' slope variance while the Sun is under -6 deg (back to
   the sea's by +12 deg), more than ~5-18 km offshore or in a storm (sea state 1.3-2.2) the sea's. The open-sea state
   (slope sd ~0.25: five octaves, 0.12 x amplitude^2 both axes measured on the function, plus Cox-Munk at ~7 m/s) spreads a
-  mirrored point over +-25 deg: nothing is recognisable in it. The sea, and every lake by day, are unchanged.
-- **From sunset the land in the mirrored direction hides the whole reflected sky** (0.15 of it is left, the land's own light: 3.7 against the sky's 26.7 e- on the lake's mountain in an exposure),
+  mirrored point over +-25 deg: nothing is recognisable in it. By day a lake takes 0.15 of the breeze (`kLakeDayBreeze`:
+  a light wind over a short fetch; until 2026-12-22 the open sea's waves, which left no shape in a mirrored mountain). The sea is unchanged.
+- **Without the marched land ("Land mirrored in water" below; Low, or `ocean_land_reflection` 0) the land in the mirrored
+  direction still hides the whole reflected sky from sunset** (0.15 of it is left, the land's own light: 3.7 against the sky's 26.7 e- on the lake's mountain in an exposure),
   from the scene depth at that direction on screen; off screen it fades to unoccluded over 30% of the frame. By day water
   still mirrors a sky without land.
 - **Points mirrored in water** (`clouds.ocean_point_reflections`, on): `water_points.comp` runs once a frame over the compact
@@ -1315,13 +1317,41 @@ the fix — see `docs/HARNESS.md`, *Gotchas* → `time sun`.
   is 1.8 km too high at a fjord lake: with it every image fails the water test and nothing is drawn); the source is hidden by the terrain and clouds in front of it, on screen from the
   scene depth and the cloud targets, off screen from 12 DEM samples along the mirrored ray (0.4-50 km, land rising from the shore at
   0.6 at most: a DEM texel is ~2.7 km and holds the mountains' mean beside a lake; clouds are then not tested). Drawn into the glare sprites' float sum: a faint image is under one step of the 8-bit frame.
+  With the land marched, the terrain test is each facet's own water texel's skyline instead (`overSkyline`, on screen and off).
 - **Fades**: night only (from sunset to -6 deg); single glints blend away with height (1 / (1 + (h / 800 m)^2): a pixel then
   holds many facets) and the pass is off from 40 km up (fading from 20 km). Mirror flares keep the per-pixel glint below
   (`OceanGlintBuf`), which is their broad sheen; the images are its core.
 - **Cost** (1920x1009, the lake at night, interleaved, 60 frames x 3-4): the points +0.12 ms (flare bucket +0.05, compute +0.07;
   the whole frame's spread is 1.5 ms); the mirrored sky's shading 15.25 against 15.21 ms on the untiled sky pass, no difference.
-- Not done: city lights, launches and fires as points on the water (the sea's shading has the engine lights and the glow);
-  the terrain by day.
+- Not done: city lights, launches and fires as points on the water (the sea's shading has the engine lights and the glow).
+
+### Land mirrored in water (2026-12-22) — `water_land.comp`, `sat_sky.frag` waterLandAt, `SatelliteSimWaterLand.cpp`
+
+"Land reflections" (`clouds.ocean_land_reflection`, slider id 631, 0-1, on; 0 on Low). A compute pass over the scene
+depth's half-resolution grid, water texels only, before the clouds' march (`lut_far` in the cloud pass timers).
+
+- **What a texel stores is the skyline, not a picture of the reflection**: `a` = the elevation angle of the land's skyline
+  as that water point sees it in the azimuth the flat water mirrors there (-1 no land, 0 no water), `rgb` = the land's light
+  toward the water at the mirrored ray's hit (at the skyline where the ray passes over it). `sat_sky.frag` compares each full-resolution
+  pixel's own wave facet with the skyline angle. The angle varies slowly over the water while the ray's elevation is exact per
+  pixel, so a silhouette on glass is sharp at full resolution, and the waves' vertical smear is a closed form, not a blur:
+  facets seen at view elevation th mirror elevation e with weight (e + th) x a Gaussian about the drawn facet's, sd
+  sqrt(2 x the slope variance below the drawn waves), integrated below the skyline. The colour is 3 reads across that spread.
+- **The march is over the drawn height** (DEM + water map + the clipmap's detail octaves), 34 geometric steps to 60 km with
+  leaps over water by the shore distance, then 6 samples refining the skyline and 5 bisecting the hit; the erosion octaves
+  only at those two points. Nothing comes from the screen but the water's distance: land off screen or behind a nearer
+  ridge is mirrored. It ends early once no land about (`ciHu.w`, `waterLandTopM`: twice the CPU map's highest + 900 m within 250 km,
+  since that map is 18 km a texel) could rise over the skyline so far, and does not start where such land is over 30 deg off the mirrored ray.
+- **The land's light has the sky pass's own terms** (`shadeLand`: material, Sun x relief and cloud shadow, sky, Moon, night sky, city light, the
+  air in between). A change to the terrain's shading there has to be made here too. Not in it: reflector beams' light, snow
+  and wildfire overlays, clouds between the water and the land.
+- **It replaces everything behind it**: the sky, its clouds, the aurora, the Milky Way, and (their own tests) the mirrored
+  points of the eye view and of photo mode. An exposure carries the skyline to the CPU in bits 12-17 of a water pixel's
+  distance (0-0.8 rad, 63 dithered steps; the distance is then good to 3%), `sceneWater`'s `landE`.
+- **No image of its own**: it sits in the far cloud layer's image under the sea's cloud reflection (`wlTexel`, the same in
+  the four readers' code), so it cannot run with that layer (from ~600 km); it fades out from 25 to 60 km of eye height and,
+  on the water, from 100 to 180 km.
+- **Not in SKY_LITE / the probes**: compiled out.
 
 ### Satellite ocean-glint gain / floor (2026-09-26) — `sat_sky.frag`, `OceanGlintBuf`
 

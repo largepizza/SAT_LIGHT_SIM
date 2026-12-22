@@ -1625,6 +1625,7 @@ void SatelliteSim::writeCloudsV2ConsumerDescriptors(VulkanContext &ctx)
     VkDescriptorBufferInfo profile{cv2ProfileBuf, 0, VK_WHOLE_SIZE};   // the march's opacity profile (composite 26)
     VkDescriptorImageInfo weatherCube{cv2RepeatSampler, cv2WeatherView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     VkDescriptorImageInfo farLayer{VK_NULL_HANDLE, cv2FarView, VK_IMAGE_LAYOUT_GENERAL};   // review 18
+    writeWaterPointsLandImage(ctx.device);
     VkDescriptorBufferInfo engineLights{kDustBuf, 0, VK_WHOLE_SIZE};   // the dust list's tail: the sea's light glints
     VkDescriptorBufferInfo skyAp{cv2FlashBuf, 0, VK_WHOLE_SIZE}; // binding 33 kept as placeholder; Phase 4 AP uses tcSet binding 4 (sampler3D)
     std::vector<VkWriteDescriptorSet> w;
@@ -3076,7 +3077,12 @@ void SatelliteSim::fillCloudsV2Params(VulkanContext &ctx, const CloudMarchPC &cp
         p.shade.w = cv2SeaReflMode;
     }
     // Fibrous cirrus (cirrus-hurr, 2026-11-05). (z / w and ciHu2.x: the hurricane CDO plate's top, retired 2026-11-08 with the plate.)
-    p.ciHu  = glm::vec4(std::clamp(cv2CirrusFibres, 0.0f, 2.0f), std::clamp(cv2CirrusHooks, 0.0f, 2.0f), 0.0f, 0.0f);
+    // z / w: the land mirrored in water (water_land.comp): its strength this frame (0 = not run), the highest land about (m).
+    waterLandNow_ = waterLandStrengthNow(eyeH);
+    if (waterLandNow_ > 0.0f && !ensureWaterLand(ctx))
+        waterLandNow_ = 0.0f;
+    p.ciHu  = glm::vec4(std::clamp(cv2CirrusFibres, 0.0f, 2.0f), std::clamp(cv2CirrusHooks, 0.0f, 2.0f), waterLandNow_,
+                        waterLandNow_ > 0.0f ? waterLandTopM() : 0.0f);
     p.ciHu2 = glm::vec4(0.0f, std::clamp(cv2CuCore, 0.0f, 1.0f), std::clamp(cv2CuBubbleWarp, 0.0f, 400.0f), std::clamp(cv2CuHeadWidth, 0.0f, 1.0f));
     // Shallow cumulus heaps (2026-11-08, pucks; clouds_v2.glsl cv2LowA).
     p.pucks = glm::vec4(std::clamp(cv2CuHeaps, 0.0f, 1.0f), std::clamp(cv2CuHeapDepth, 0.0f, 2.0f), 0.0f, 0.0f);
@@ -4008,7 +4014,8 @@ void SatelliteSim::recordCloudsV2(VkCommandBuffer cmd, VulkanContext &ctx, const
         memoryBarrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
                       VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
     }
-    cv2PassStampTo(cmd, 1);   // Sun LUT + far layer + the sea's cloud reflection
+    recordWaterLand(cmd, ctx, cpc, marchSetCur);   // the land it mirrors, into the same image (water_land.comp)
+    cv2PassStampTo(cmd, 1);   // Sun LUT + far layer + the sea's cloud and land reflections
     // At full blend the layer is the clouds: no march, no resolve (cloud_march.comp fades their output out by
     // farBlend, so the stale resolved image is never seen). The history restarts on the way back down.
     // (Unless the march keeps the storms, cloudFarKeep: then it runs for the towers and shields alone.)

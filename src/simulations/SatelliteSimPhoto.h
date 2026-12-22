@@ -715,7 +715,9 @@ struct SatelliteSim::PhotoState
     // The render's water: is there any (medians: s2 its slope variance, h the eye's height over it, m); the clouds' transmittance in front of a water
     // pixel toward a direction, 0 where the render shows none.
     bool sceneHasWater(double &s2, double &h) const;
-    double sceneWater(const glm::dmat3 &mask, const glm::dvec3 &dirEci) const;
+    // landE: the elevation of the land's skyline as that water sees it, rad (0 = none; water_land.comp).
+    double sceneWater(const glm::dmat3 &mask, const glm::dvec3 &dirEci, double *landE = nullptr) const;
+    bool sceneWaterLand = false;   // the last scene render ran water_land.comp: landE stands for the mask's terrain
     // ── Mirrored in the water (SatelliteSimPhotoMirror.cpp; photo-mode.md "Points mirrored in water") ──
     bool wantMirror = true;        // `sensor set mirror=0|1`
     double mirrorH = 0.0;          // the eye's height over that water (m)

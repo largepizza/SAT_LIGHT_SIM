@@ -16,7 +16,7 @@ namespace
 struct WaterPointsPC // water_points.comp's
 {
     glm::mat4 skyView;
-    float fovYRad, aspect, waveTime, eyeH;
+    float fovYRad, aspect, waveTime, landK;
     glm::vec4 obsECEFDir;
     float s2, gain, extK, s2Lake;
     glm::vec2 screenPx;
@@ -32,7 +32,7 @@ void SatelliteSim::createWaterPoints(VulkanContext &ctx)
                          VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                      VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, waterPointsBuf, waterPointsMem);
 
-    VkDescriptorSetLayoutBinding b[6] = {};
+    VkDescriptorSetLayoutBinding b[7] = {};
     b[0] = {0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
     b[1] = {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
     b[2] = {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
@@ -40,12 +40,13 @@ void SatelliteSim::createWaterPoints(VulkanContext &ctx)
     b[4] = {4, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_VERTEX_BIT, nullptr};
     b[5] = {5, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
     VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    li.bindingCount = 6;
+    b[6] = {6, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
+    li.bindingCount = 7;
     li.pBindings = b;
     vkCreateDescriptorSetLayout(ctx.device, &li, nullptr, &waterPointsLayout);
-    VkDescriptorPoolSize ps[2] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 4}, {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2}};
+    VkDescriptorPoolSize ps[3] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 4}, {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1}};
     VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-    pi.poolSizeCount = 2;
+    pi.poolSizeCount = 3;
     pi.pPoolSizes = ps;
     pi.maxSets = 1;
     vkCreateDescriptorPool(ctx.device, &pi, nullptr, &waterPointsPool);
@@ -69,6 +70,7 @@ void SatelliteSim::createWaterPoints(VulkanContext &ctx)
     if (!earthSpecView || !earthElevView || !earthSpecSampler || !earthElevSampler)
         return; // no water map: no pass
     frameSafeUpdateDescriptorSets(ctx.device, 6, w, 0, nullptr);
+    writeWaterPointsLandImage(ctx.device);
 
     // Set 0 = descSet (the satellite list, the clouds, the scene depth, the point style), which follows resizes by itself.
     const VkDescriptorSetLayout sl[2] = {descLayout, waterPointsLayout};
@@ -82,6 +84,18 @@ void SatelliteSim::createWaterPoints(VulkanContext &ctx)
     const std::string err = buildWaterPointsPipelines(ctx);
     if (!err.empty())
         throw std::runtime_error("SatelliteSim: " + err);
+}
+
+// Binding 6, the far cloud layer's image (water_land.comp's skylines): again whenever it is recreated
+// (writeCloudsV2ConsumerDescriptors).
+void SatelliteSim::writeWaterPointsLandImage(VkDevice device)
+{
+    if (!waterPointsSet || !cv2FarView)
+        return;
+    const VkDescriptorImageInfo ii{VK_NULL_HANDLE, cv2FarView, VK_IMAGE_LAYOUT_GENERAL};
+    const VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, waterPointsSet, 6, 0, 1,
+                                 VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &ii, nullptr, nullptr};
+    frameSafeUpdateDescriptorSets(device, 1, &w, 0, nullptr);
 }
 
 // (Again on `shaders reload`.)
@@ -172,6 +186,7 @@ void SatelliteSim::destroyWaterPoints(VkDevice device)
     waterPointsPool = VK_NULL_HANDLE;
     waterPointsLayout = VK_NULL_HANDLE;
     waterPointsBuf = VK_NULL_HANDLE;
+    waterPointsSet = VK_NULL_HANDLE;
 }
 
 // Before the glare pass (recordCompute): the list. true = recordWaterPointsDraw has something to draw.
@@ -187,7 +202,7 @@ bool SatelliteSim::recordWaterPoints(VkCommandBuffer cmd, VulkanContext &ctx)
         return false;
     // The waves: the drawn sea's state at the eye, and a lake's (sat_sky.frag gSeaBreeze); the shader picks by the water map.
     const double sea = shipSeaState(glm::normalize(glm::dvec3(obsDir)));
-    const float breeze = std::max(glm::smoothstep(-0.1f, 0.2f, sunDirENU.w), glm::smoothstep(1.3f, 2.2f, (float)sea));
+    const float breeze = std::max(0.15f * glm::smoothstep(-0.1f, 0.2f, sunDirENU.w), glm::smoothstep(1.3f, 2.2f, (float)sea));
     auto slopeVar = [&](float br) {
         const float amp = (float)sea * glm::mix(0.005f, 1.0f, br);
         return (0.003f + 0.00512f * 7.0f * std::clamp((float)sea, 0.2f, 2.5f)) * glm::mix(0.00015f, 1.0f, br * br) + 0.12f * amp * amp;
@@ -206,7 +221,7 @@ bool SatelliteSim::recordWaterPoints(VkCommandBuffer cmd, VulkanContext &ctx)
         waterPointsClock_ = std::fmod(waterPointsClock_ + std::min(dSim, 4.0 * std::clamp((double)skyTaaFrameDt, 0.0, 0.1)), 4096.0);
     }
     pc.waveTime = (float)waterPointsClock_;
-    pc.eyeH = eyeH;
+    pc.landK = waterLandNow_;
     pc.obsECEFDir = glm::vec4(obsDir, 0.0f);
     pc.s2 = waterPointsS2;
     pc.gain = night * high;

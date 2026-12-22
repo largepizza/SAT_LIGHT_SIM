@@ -10335,6 +10335,7 @@ void SatelliteSim::cleanup(VkDevice device)
     destroyLightningResources(device);
     destroyOrbitLines(device); // (its layout holds starDescLayout)
     destroyWaterPoints(device);
+    destroyWaterLand(device);
     vkDestroyPipeline(device, starPipeline, nullptr);
     vkDestroyPipelineLayout(device, starPipeLayout, nullptr);
     vkDestroyDescriptorPool(device, starDescPool, nullptr);

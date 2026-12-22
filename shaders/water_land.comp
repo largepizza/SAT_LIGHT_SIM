@@ -1,0 +1,381 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+#define TD_CLIPMAP
+// ── water_land.comp — the land that water mirrors (2026-12-22) ─────────────────────────────────────────────────────────
+// docs/subsystems/terrain.md "Land mirrored in water".
+//
+// One texel per scene-depth texel (half the screen each way), over water only. From the water point the pass walks the
+// ground track of the view ray's flat-water mirror image over the DRAWN height (the DEM, the water map's shores, the baked
+// detail octaves) and stores two things:
+//   a   = the land's SKYLINE as this water point sees it in that azimuth: its elevation angle (radians), -1 = no land over
+//         the horizon. 0 = not a water texel (never written as a value).
+//   rgb = the land's light toward the water point (the sky pass's units, before the tonemap), at the point the mirrored
+//         ray hits, or on the skyline where the ray passes over it, with the air in front of it.
+// sat_sky.frag compares each PIXEL's own mirrored ray (its wave facet, spread by the waves it cannot resolve) with the
+// skyline angle. The angle varies smoothly over the water while the ray's elevation is exact per pixel, so a mirrored
+// silhouette is sharp at full resolution on glass, and the waves' vertical smear is a closed form rather than a blur.
+//   Nothing is read from the screen but the water's own distance, so land off screen or behind a nearer ridge is there.
+//   The image is the far cloud layer's (march set binding 21), as the sea's cloud reflection: that layer runs from ~600 km
+// up only. wlTexel() below places the grid under cloud_v2_searefl.comp's regions (== sat_sky.frag).
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(push_constant) uniform PC {        // == CloudMarchPC (cloud_v2_march.comp)
+    mat4  skyView;
+    float fovYRad;
+    float aspect;
+    float waveTime;
+    float obsEffH;
+    vec4  sunDirENU;
+    vec4  moonDirENU;
+    vec4  obsECEFDir;
+} pc;
+
+#define CLOUD_PARAMS_BINDING 0
+#include "cloud_params.glsl"
+#include "common.glsl"
+#define CV2_PARAMS_BINDING  1
+#define CV2_WEATHER_BINDING 2
+#define CV2_WEATHER_ONLY         // the cv2 UBO alone
+#include "clouds_v2.glsl"
+#include "cv2_sunlut.glsl"
+#define CV2_FLASH_BINDING 12
+#define CV2_SUN_CASC_FN
+#include "cloud_lightning.glsl"
+#include "eclipse.glsl"
+#include "atmosphere.glsl"
+layout(std430, set = 0, binding = 8) readonly buffer TerrainFrame { vec4 terrainFrame; };   // x the eye's ground height
+layout(set = 0, binding = 6)  uniform sampler2D sceneDepthTex;
+layout(set = 0, binding = 7)  uniform sampler2D earthNightTex;
+layout(set = 0, binding = 25) uniform sampler2D earthElevTex;
+layout(set = 0, binding = 21, rgba16f) uniform writeonly image2D outRefl;
+layout(set = 2, binding = 0) uniform sampler2D earthSpecTex;   // the water map
+layout(set = 2, binding = 1) uniform sampler2D earthDayTex;
+bool dbgSkipSunOD() { return false; }
+#include "sky_atmos.glsl"
+#include "terrain.glsl"
+#include "terrain_detail.glsl"
+
+// The steps along the ground track: kGrow of the way so far, at most kStepM (from ~7 km, where the DEM alone is read: longer
+// steps passed over whole ridges, by other samples in every column, and the mirrored far skyline fell into blocks).
+const float kGrow     = 0.16;
+const float kStepM    = 1200.0;
+const int   kMaxSteps = 90;
+const float kReachM   = 60000.0;   // from the water point
+const float kFarM     = 180000.0;  // no water further than this from the eye (sat_sky.frag fades it out from 100 km)
+
+vec3 eX, eY, eZ;
+vec3 gBetaR; float gBetaM;
+float gEyeH;
+
+// Texel p of the grid (hs = its size) in the far layer's image: under the cloud reflection's regions and their mips, in
+// two columns (== sat_sky.frag).
+ivec2 wlTexel(ivec2 p, ivec2 hs, ivec2 full)
+{
+    int qy = (full.y * 3 + 7) / 8;
+    int y0 = qy + (qy + 1) / 2;
+    int nR = full.y - y0;
+    return ivec2(p.x + (p.y / nR) * hs.x, y0 + p.y % nR);
+}
+
+// The drawn height at q (no erosion octaves: the two points shaded take them). dW > 0: water, with no shore nearer than that
+// (the drawn shore is the map's, moved by the coves' noise: up to 700 m, as steep as the distance itself).
+float landH(vec3 q, float lod, out float h0, out float hM3, out float dW)
+{
+    tdDemAt(earthElevTex, earthSpecTex, q, eX, eY, eZ, h0, hM3);
+    dW = 0.0;
+    if (hM3 <= kTdWaterMark) {
+        vec2 wm = textureLod(earthSpecTex, tdUV(q, eX, eY, eZ), 0.0).rg;
+        dW = (wm.r - 0.5) * 2.0 * kShoreSdfMaxM;
+        dW = max(dW > 1.6 * kTdShoreNoiseM ? 0.95 * (dW - kTdShoreNoiseM) : 0.4 * (dW + tdShoreOffset(q, eX, eY, eZ, wm)), 1.0);
+        return h0;
+    }
+    return tdEnabled() ? h0 + tdClipH(q, eX, eY, eZ, lod) : h0;
+}
+
+// The terrain's shadow from the Sun at q (terrainSunShadow's test with fewer, longer steps: a mirrored slope's shadow).
+float sunShadow(vec3 q, vec3 up, vec3 n, vec3 sd, float lod)
+{
+    vec3  q0  = q + (up + n) * (2.0 + 2.0 * lod);
+    float res = 1.0, s = 120.0 + 4.0 * lod;
+    [[dont_unroll]] for (int i = 0; i < 9; ++i) {
+        vec3  p = q0 + sd * s;
+        float h = tdAltitude(p);
+        if (h > cv2.ciHu.w) break;
+        float a, b, w;
+        float gap = h - landH(p, max(lod, 0.05 * s), a, b, w);
+        res = min(res, 6.0 * gap / s);
+        if (res < 0.0) break;
+        s += clamp(0.8 * gap, 0.55 * s, 6000.0);
+        if (s > 40000.0) break;
+    }
+    return smoothstep(0.0, 1.0, clamp(res, 0.0, 1.0));
+}
+
+float seaBlue(vec3 c)   // == sat_sky.frag daySeaBlue
+{
+    float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    return smoothstep(0.12, 0.30, (c.b - 0.5 * (c.r + c.g)) / max(lum, 0.02));
+}
+
+// The land's light at q (its terms are sat_sky.frag's: the material block, then "Terrain sky view" .. surfColor), seen over
+// len metres of air from the water point P along rd; foot = the footprint there (m).
+vec3 shadeLand(vec3 q, vec3 P, vec3 rd, float len, float foot, float h0, float hM3)
+{
+    const vec3 kLum = vec3(0.2126, 0.7152, 0.0722);
+    vec3  hp  = vec3(q.xy, R_EARTH + q.z);
+    vec3  up  = normalize(hp);
+    vec3  pE  = q.x * eX + q.y * eY + (R_EARTH + q.z) * eZ;
+    vec3  upE = normalize(pE);
+    vec2  uv  = posToUV(pE);
+    float h   = max(tdAltitude(q), 0.0);
+    bool  sens = cloud.sensorSkyTint[0].w > 1.5;    // a photo's physical render: Lambert's ground (sat_sky.frag SKY_SENSOR)
+
+    // The normal and the material.
+    TdSample det;
+    det.h = 0.0; det.grad = vec3(0.0); det.rough = 0.0; det.amp = 0.0; det.hEro = 0.0; det.hC3 = 0.0;
+    vec3 slope = tdDemGrad(earthElevTex, upE);
+    if (tdEnabled()) {
+        det = terrainDetailLinEro(q, eX, eY, eZ, max(3.0 * foot, 0.25), h0, hM3);
+        slope += det.grad;
+    }
+    vec3  nE  = normalize(upE - slope);
+    vec3  n   = vec3(dot(nE, eX), dot(nE, eY), dot(nE, eZ));
+    float nUp = dot(nE, upE);
+    vec3  day = textureLod(earthDayTex, uv, 0.0).rgb;
+    if (h0 > 1.0) {   // a fjord's walls: the least blue texel around (sat_sky.frag, issue_20261030_204632)
+        float wet = seaBlue(day) * smoothstep(1.0, 15.0, h0);
+        if (wet > 0.0) wet *= smoothstep(100.0, 200.0, textureLod(earthElevTex, uv, 3.0).r * kElevRange - kElevOffset);
+        if (wet > 0.0) {
+            vec2  o = 1.0 / vec2(textureSize(earthDayTex, 0));
+            vec3  best = day; float bw = 1.0;
+            [[dont_unroll]] for (int k = 0; k < 8; ++k) {
+                float an = 1.5707963 * float(k & 3) + (k < 4 ? 0.0 : 0.7853982);
+                vec3  c = textureLod(earthDayTex, uv + vec2(cos(an), sin(an)) * (k < 4 ? 2.0 : 4.0) * o, 0.0).rgb;
+                float w = seaBlue(c);
+                if (w < bw) { bw = w; best = c; }
+            }
+            day = mix(day, best, wet * (1.0 - bw));
+        }
+    }
+    float ao = 1.0;
+    float ms = cloud.terrainMaterialStrength * (1.0 - smoothstep(60.0, 400.0, foot));
+    vec3  alb = day;
+    if (ms > 0.0) {
+        float dn   = det.amp > 1.0 ? clamp(det.h / det.amp, -1.0, 1.0) : 0.0;
+        float lum  = dot(day, kLum), mx = max(day.r, max(day.g, day.b));
+        float sat  = (mx - min(day.r, min(day.g, day.b))) / max(mx, 1e-3);
+        float snow = smoothstep(0.40, 0.62, lum) * (1.0 - smoothstep(0.10, 0.28, sat));
+        vec3  rock = mix(mix(vec3(lum), day, 0.35) * 0.72, vec3(0.20, 0.19, 0.17) * 0.85, snow);
+        vec3  a    = mix(day * (1.0 + 0.12 * dn), rock, smoothstep(0.30, 0.62, 1.0 - nUp) * 0.85);
+        a   = mix(a, vec3(0.80, 0.82, 0.86) * 0.96, snow * (1.0 - smoothstep(0.22, 0.48, 1.0 - nUp - 0.06 * dn)));
+        alb = mix(day, a, ms);
+        ao  = mix(1.0, 0.68 + 0.32 * smoothstep(-0.9, 0.6, dn), ms * det.rough);
+    }
+
+    // The Sun: its colour at the point, the Earth's limb, the clouds' and the relief's shadow.
+    vec3  sd     = normalize(pc.sunDirENU.xyz);
+    float geo    = dot(up, sd);
+    float dayF   = smoothstep(-0.03, 0.02, geo);
+    float twiF   = smoothstep(-0.105, 0.02, geo);
+    float dipCos = R_EARTH / length(hp), dipSin = sqrt(max(0.0, 1.0 - dipCos * dipCos));
+    float disc   = smoothstep(-dipSin - 0.0046, -dipSin + 0.0046, geo);
+    if (cloud.moonMisc.y > 0.5) disc *= eclipseSunVis(hp * 1e-3, sd, 0.0);
+    vec3  tint   = vec3(1.0);
+    if (geo > -0.12) {
+        vec3 sdl = geo > -dipSin ? sd : normalize(sd - up * geo);
+        vec3 at  = exp(-sunPathTauExact(hp, sdl, gBetaR, gBetaM));
+        tint = at / max(max(at.r, at.g), max(at.b, 0.001));
+    }
+    vec3  rel = q - vec3(0.0, 0.0, gEyeH);
+    float cs  = 1.0;
+    if (cv2.stvH.z > 0.5 && (dayF > 0.0 || cv2.stvKey.w > 0.5)) cs = clamp(cv2StvT(rel, h), 0.0, 1.0);
+    float sunDot = dot(n, sd);
+    float sh = 1.0;
+    if (cloud.terrainShadowStrength > 0.0 && dayF * disc * cs > 1e-3 && sunDot > -0.05)
+        sh = mix(1.0, sunShadow(q, up, n, sd, max(8.0, foot)), cloud.terrainShadowStrength);
+    float sLit = 0.05 * (1.0 - smoothstep(0.0, 0.2, sunDot * 1.5));
+    sLit = sens ? clamp(sunDot, 0.0, 1.0) + sLit / 1.5 : clamp(sunDot * 1.5, 0.0, 1.0) + sLit;
+    float bounce = 0.3 * cloud.terrainMaterialStrength * dot(alb, kLum) * max(geo, 0.0);
+    if (sens) bounce *= (0.5 - 0.5 * nUp) / 0.3;
+    vec3  L = alb * tint * (sLit * mix(0.15, 1.0, sh) + bounce) * (cs * dayF * disc);
+
+    // The sky's light, under the clouds over the point.
+    float skyV = 0.5 + 0.5 * nUp;
+    vec3  sky  = cv2GroundSkyAt(geo, h) * (1.0 / 3.2);
+    if (cv2.gnd.x > 0.5) {
+        vec3 vt = cv2VtAt(pE);
+        sky = sky * vt.x + tint * ((sens ? 1.0 : 1.5) * max(geo, 0.0) * vt.y * disc / 3.2);
+    }
+    if (cloud.moonMisc.y > 0.5) sky *= eclipseSkyLight(hp * 1e-3, sd, h);
+    L += alb * sky * (0.4 * cloud.terrainErosion.w * skyV);
+
+    // The Moon, the night sky, the aurora, the city's light on the ground.
+    vec3  md  = normalize(pc.moonDirENU.xyz);
+    float gm  = dot(up, md);
+    vec3  nt  = vec3(0.88, 0.93, 1.0) * (cloud.moonGain * skyV * (0.15 * pc.moonDirENU.w * smoothstep(-0.05, 0.3, gm) * cloud.moonTint.rgb
+                                         + vec3(cloud.terrainErosion.z) + cloud.auroraLight.rgb));
+    L = (L + alb * nt) * ao;
+    L += alb * vec3(0.92, 0.95, 1.0) * cloud.moonTint.rgb
+       * (max(dot(n, md), 0.0) * smoothstep(-0.03, 0.02, gm) * pc.moonDirENU.w * cloud.moonGain * (cv2.stvKey.w > 0.5 ? cs : 1.0));
+    if (twiF < 1.0) {
+        vec3  c  = max(textureLod(earthNightTex, uv, 0.0).rgb - vec3(0.006, 0.006, 0.0132), vec3(0.0));
+        float cl = dot(c, kLum);
+        if (cl > 0.0)
+            L += cloud.cityLampTint.rgb * (cl * (sens ? cloud.sensorSkyTint[1].w : 0.12) * (1.0 - twiF)
+                                           * cityTerrainLimit(earthElevTex, uv, h0, clamp(cl, 0.0, 1.0)));
+    }
+
+    // The air from the land to the water: its loss, and the Sun's and the sky's light it scatters in (the terms of the sky
+    // pass's reflected-sky march over this stretch, the path's middle standing for it).
+    vec3  Pp   = vec3(P.xy, R_EARTH + P.z);
+    float hP   = max(tdAltitude(P), 0.0), hm = 0.5 * (hP + h);
+    float colR = len * (exp(-hP / H_R) + 4.0 * exp(-hm / H_R) + exp(-h / H_R)) / 6.0;
+    float colM = len * (exp(-hP / H_M) + 4.0 * exp(-hm / H_M) + exp(-h / H_M)) / 6.0;
+    vec3  tau  = gBetaR * colR + vec3(gBetaM * 1.1 * colM);
+    vec3  T    = exp(-tau);
+    vec3  air  = vec3(0.0);
+    if (geo > -0.35) {
+        vec3  pm  = Pp + rd * (0.5 * len);
+        float rm  = length(pm), hmA = max(rm - R_EARTH, 0.0), mu = dot(pm / rm, sd);
+        float ca  = dot(rd, sd);
+        vec3  src = (gBetaR * colR + vec3(gBetaM * colM)) * cv2SkyPsiAt(mu, hmA);
+        float hS  = -sqrt(max(1.0 - (R_EARTH / rm) * (R_EARTH / rm), 0.0));
+        float lit = smoothstep(hS - 0.0046, hS + 0.0046, mu);
+        if (lit > 0.0) {
+            // (Under a deck the air is in its shadow, and in the relief's: half of the land's own.)
+            lit *= cs * mix(0.5, 1.0, sh);
+            src += SUN_INTENSITY * lit * exp(-sunPathTauExact(pm, sd, gBetaR, gBetaM))
+                 * (phaseR(ca) * gBetaR * colR + vec3(phaseM(ca) * gBetaM * colM));
+        }
+        if (cloud.moonMisc.y > 0.5) src *= eclipseLightK(pm * 1e-3, sd, hmA, 2.0);
+        air = src * (vec3(1.0) - T) / max(tau, vec3(1e-6)) * (sens ? cloud.cityGlowTint.w : 1.0);   // (its gain in a photo: G / 4)
+    }
+    return L * T + air;
+}
+
+void main()
+{
+    ivec2 hs  = textureSize(sceneDepthTex, 0), full = imageSize(outRefl);
+    ivec2 pix = ivec2(gl_GlobalInvocationID.xy);
+    if (pix.x >= hs.x || pix.y >= hs.y) return;
+    ivec2 dst = wlTexel(pix, hs, full);
+    vec4  res = vec4(0.0);
+    float t   = texelFetch(sceneDepthTex, pix, 0).r;
+    gEyeH = terrainFrame.x + 2.0;
+    enuBasis(pc.obsECEFDir.xyz, eX, eY, eZ);
+    vec2  ndc = (vec2(pix) + 0.5) / vec2(hs) * 2.0 - 1.0;
+    float th  = tan(pc.fovYRad * 0.5);
+    vec3  d   = normalize(transpose(mat3(pc.skyView)) * vec3(ndc.x * th * pc.aspect, -ndc.y * th, -1.0));
+    vec3  P   = vec3(0.0, 0.0, gEyeH) + d * t;
+    // Water? Coarsely by the map (its shore moves by the coves' noise), then by the drawn surface itself.
+    float dSh = -1.0e9, pixA = 2.0 * th / float(hs.y);
+    if (t < kFarM) dSh = (textureLod(earthSpecTex, tdUV(P, eX, eY, eZ), 0.0).r - 0.5) * 2.0 * kShoreSdfMaxM;
+    vec3  up  = normalize(vec3(P.xy, R_EARTH + P.z));
+    float sinD = -dot(d, up);
+    if (dSh < -(1.2 * kTdShoreNoiseM) || sinD < -0.01) { imageStore(outRefl, dst, res); return; }
+    float h0, hM3, dW;
+    landH(P, 0.0, h0, hM3, dW);
+    if (dW <= 0.0) {   // a texel of land just over the water's edge stands for the water in front (the sky pass reads four round a pixel)
+        ivec2 pB = pix + ivec2(0, 1);
+        float tB = pB.y < hs.y ? texelFetch(sceneDepthTex, pB, 0).r : kNoSurfaceT;
+        ndc.y = (float(pB.y) + 0.5) / float(hs.y) * 2.0 - 1.0;
+        d   = normalize(transpose(mat3(pc.skyView)) * vec3(ndc.x * th * pc.aspect, -ndc.y * th, -1.0));
+        t   = tB;
+        P   = vec3(0.0, 0.0, gEyeH) + d * t;
+        up  = normalize(vec3(P.xy, R_EARTH + P.z));
+        sinD = -dot(d, up);
+        if (t < kFarM) landH(P, 0.0, h0, hM3, dW);
+        if (dW <= 0.0) { imageStore(outRefl, dst, res); return; }
+    }
+
+    gBetaR = BETA_R_BASE * cloud.atmosRayleighGain;
+    gBetaM = BETA_M_BASE * cloud.atmosMieGain;
+    res.a = -1.0;                                             // water without land over it, until some is found
+    float level = h0;                                         // the drawn water's
+    P -= up * clamp(tdAltitude(P) - level, -60.0, 60.0);
+    float sinE  = max(sinD, 0.002), tanF = sinE / sqrt(max(1.0 - sinE * sinE, 1e-6));
+    vec3  hD    = normalize(d + up * sinD);                   // the track: the mirrored ray's horizontal
+    float hTop  = cv2.ciHu.w - level;                         // the highest land about, over the water (the CPU's)
+    float s0    = max(dW, 14.0);
+    // Nothing here can stand within ~30 degrees of the mirrored ray: no facet of these waves shows it.
+    if (hTop <= 1.0 || hTop / s0 < tan(max(atan(tanF) - 0.5, 0.0))) { imageStore(outRefl, dst, res); return; }
+
+    float s = s0, sP = 0.8 * s0;
+    float best = 0.0, sB = -1.0, sLo = 0.0, sHi = 0.0;        // the skyline so far: tan of its elevation
+    float hLo = -1.0, hHi = -1.0;                             // the bracket of the mirrored ray's first crossing
+    bool  wantHi = false, farB = false;
+    [[dont_unroll]] for (int k = 0; k < kMaxSteps; ++k) {
+        vec3  q  = P + hD * s;
+        float al = tdAltitude(q);
+        bool  far = kGrow * s > kStepM;
+        if (far) {
+            vec2 uv = tdUV(q, eX, eY, eZ);
+            h0 = textureLod(earthElevTex, uv, 0.0).r * kElevRange - kElevOffset;
+            dW = max((textureLod(earthSpecTex, uv, 0.0).r - 0.5) * 2.0 * kShoreSdfMaxM - kTdShoreNoiseM, 0.0);
+        } else {
+            float hq = landH(q, tdGeomLodM(t + s, pixA), h0, hM3, dW);
+            h0 = hq;
+        }
+        float a  = (h0 - al) / s;
+        if (wantHi) { sHi = s; wantHi = false; }
+        if (dW <= 0.0) {
+            if (a > best) { best = a; sB = s; sLo = sP; wantHi = true; farB = far; }
+            if (hHi < 0.0 && a >= tanF) { hLo = sP; hHi = s; }
+        }
+        sP = s;
+        s += max(dW, min(kGrow * s, kStepM));
+        if (s > kReachM || (hTop - (al - level)) / s < best) break;
+    }
+    if (sB < 0.0) { imageStore(outRefl, dst, res); return; }
+    if (wantHi) sHi = sB + min(kGrow * sB, kStepM);
+    if (farB) {   // the drawn height where the DEM alone was read
+        vec3 q = P + hD * sB;
+        best = max((landH(q, tdGeomLodM(t + sB, pixA), h0, hM3, dW) - tdAltitude(q)) / sB, 0.0);
+    }
+    // The skyline between the samples either side of the best.
+    [[dont_unroll]] for (int k = 0; k < 6; ++k) {
+        float m  = (k & 1) == 0 ? 0.5 * (sLo + sB) : 0.5 * (sB + sHi);
+        vec3  q  = P + hD * m;
+        float a  = (landH(q, tdGeomLodM(t + m, pixA), h0, hM3, dW) - tdAltitude(q)) / m;
+        if (dW <= 0.0 && a > best) {
+            if (m < sB) sHi = sB; else sLo = sB;
+            best = a; sB = m;
+        } else if (m < sB) sLo = m; else sHi = m;
+    }
+    // The point the mirrored ray sees: its first crossing, else the skyline's own. The skyline takes its erosion octaves
+    // (gullies notch a ridge by tens of metres), as the point shaded does. (One loop: one copy of the erosion's code.)
+    float tanSky = best, sV = sB;
+    bool  under  = hHi > 0.0 && tanF < best && hHi < sB * 0.999;
+    if (under) {
+        [[dont_unroll]] for (int k = 0; k < 5; ++k) {
+            float m = 0.5 * (hLo + hHi);
+            vec3  p = P + hD * m;
+            float a, b, w;
+            if ((landH(p, tdGeomLodM(t + m, pixA), a, b, w) - tdAltitude(p)) / m >= tanF) hHi = m; else hLo = m;
+        }
+        sV = hHi;
+    }
+    vec3 q = vec3(0.0);
+    [[dont_unroll]] for (int k = 0; k < (under ? 2 : 1); ++k) {
+        float sk  = k == 0 ? sB : sV;
+        q         = P + hD * sk;
+        float lod = tdGeomLodM(t + sk, pixA);
+        float Hk  = landH(q, lod, h0, hM3, dW);
+        gTdHitEro = vec4(0.0);
+        if (tdEnabled() && dW <= 0.0) {
+            TdState st = tdBegin(q, eX, eY, eZ, h0, hM3);
+            tdClipErosion(earthElevTex, st, q, eX, eY, eZ, lod);
+            gTdHitEro = vec4(st.gEro, st.hEro);
+        }
+        Hk += gTdHitEro.w;
+        if (k == 0) tanSky += gTdHitEro.w / sB;
+        q += normalize(vec3(q.xy, R_EARTH + q.z)) * (Hk - tdAltitude(q));   // onto the ground
+        gTdHitEroQ = q;
+    }
+    if (tanSky <= 1e-4) { imageStore(outRefl, dst, res); return; }
+    vec3  toL = q - P;
+    float len = length(toL);
+    vec3  c   = shadeLand(q, P, toL / max(len, 1.0), len, 0.5 * pixA * (t + sV), h0, hM3);
+    res = vec4(min(max(c, vec3(0.0)), vec3(60000.0)), atan(tanSky));
+    imageStore(outRefl, dst, res);
+}

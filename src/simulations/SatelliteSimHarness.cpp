@@ -7131,6 +7131,8 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         // (2026-12-21) The points mirrored in water (water_points.*: always the shipped ones).
         if (const std::string werr = buildWaterPointsPipelines(*ctx_); !werr.empty())
             fail("shaders reload: " + werr);
+        if (const std::string lerr = buildWaterLandPipeline(*ctx_); !lerr.empty())
+            fail("shaders reload: " + lerr);
         // (2026-11-17) The wildfire smoke layer (smoke_layer.comp; smoke_layer=<spv>, a bare reload: the shipped one).
         if (smokeLayerPipeLayout)
         {

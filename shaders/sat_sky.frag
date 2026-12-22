@@ -3055,14 +3055,87 @@ float gSeaSpark = 0.0;
 // below ~2 footprints fade out: grazing views of a rough sea under a low Sun aliased into glittering pixel
 // noise that crawled whenever the camera moved (user snapshot 4, the South Atlantic at 630 m).
 float gSeaFootM  = 0.0;
-// LAKES ARE CALM AT NIGHT (2026-12-21): 0 = a sheltered lake on a still night .. 1 = the open sea's waves (every sea, every
-// lake by day). oceanSeaState is an open-sea wind sea (~7 m/s, slope sd ~0.2 with this field's steep crests): on a mountain
+// LAKES ARE CALM AT NIGHT (2026-12-21): 0 = a sheltered lake on a still night .. 1 = the open sea's waves (every sea;
+// a lake by day 0.15, kLakeDayBreeze). oceanSeaState is an open-sea wind sea (~7 m/s, slope sd ~0.2 with this field's steep crests): on a mountain
 // lake it scattered the mirrored sky over +-25 deg, so a night lake mirrored nothing. Over land the wind drops at dusk, and
 // under ~1 m/s water carries no capillary waves at all. gSeaBreeze scales the waves' amplitude (seaAmpK) and the
 // unresolved ripples' slope variance (seaVarK): slope sd ~0.1 deg an axis on a still night, so a mirrored point is a
 // column of ~0.5 deg. (At 0.3 deg and up the satellites' trails over a lake merged into one glow.)
 #ifndef SKY_LITE
 float gSeaBreeze = 1.0;
+float gSeaLandE = 0.0;  // the elevation of the land's skyline seen from this water, rad (waterLandAt; the mirrored points read it)
+const float kLakeDayBreeze = 0.15;   // a lake by day: a light breeze over a short fetch (== SatelliteSimWaterPoints.cpp)
+#if !defined(SKY_LITE) && !defined(SKY_ENV)
+// ── The land mirrored in water (2026-12-22, water_land.comp; terrain.md "Land mirrored in water") ──
+// The pass's grid is the scene depth's, in the far cloud layer's image (== water_land.comp wlTexel).
+vec2 wlUV(vec3 d)   // where direction d is on that grid (0..1)
+{
+#ifdef SKY_SENSOR
+    if (gSensorLive) {   // (the pass ran on the eye's frame)
+        float z = max(dot(d, cloud.eyeCamZ.xyz), 1e-3);
+        return vec2(0.5 + 0.5 * dot(d, cloud.eyeCamX.xyz) / (z * cloud.eyeCamX.w),
+                    0.5 - 0.5 * dot(d, cloud.eyeCamY.xyz) / (z * cloud.eyeCamY.w));
+    }
+#endif
+    vec3  c = mat3(pc.skyView) * d;
+    float k = 0.5 / (max(-c.z, 1e-3) * tan(pc.fovYRad * 0.5));
+    return vec2(0.5 + c.x * k / pc.aspect, 0.5 - c.y * k);
+}
+// rgb the land's light (premultiplied), a its weight; E the skyline's elevation there (rad; 0 none), -1 = no water texel.
+vec4 wlRead(vec2 uv, out float E)
+{
+    ivec2 hs = textureSize(sceneDepthTex, 0), full = imageSize(cloudFarImg);
+    int   qy = (full.y * 3 + 7) / 8, y0 = qy + (qy + 1) / 2, nR = full.y - y0;
+    vec2  q  = clamp(uv, vec2(0.0), vec2(1.0)) * vec2(hs) - 0.5;
+    ivec2 q0 = ivec2(floor(q));
+    vec2  f  = q - vec2(q0);
+    vec4  c  = vec4(0.0);
+    vec2  e  = vec2(0.0);
+    for (int k = 0; k < 4; ++k) {
+        ivec2 o = ivec2(k & 1, k >> 1);
+        ivec2 p = clamp(q0 + o, ivec2(0), hs - 1);
+        vec4  s = imageLoad(cloudFarImg, ivec2(p.x + (p.y / nR) * hs.x, y0 + p.y % nR));
+        float w = (o.x == 1 ? f.x : 1.0 - f.x) * (o.y == 1 ? f.y : 1.0 - f.y) + 1e-4;
+        if (s.a != 0.0) e += vec2(max(s.a, 0.0), 1.0) * w;
+        if (s.a > 0.0)  c += vec4(s.rgb, 1.0) * w;
+    }
+    E = e.y > 0.0 ? e.x / e.y : -1.0;
+    return c;
+}
+float wlPhi(float x) { return 1.0 / (1.0 + exp(-x * (1.5976 + 0.07056 * x * x))); }   // the normal distribution's integral
+// The share of a pixel's facets that mirror land, times the light they mirror: rgb premultiplied, a the share. n the wave
+// normal drawn, s2 the slope variance (both axes) below it. The facets seen at view elevation th mirror elevation e with
+// weight (e + th) x a Gaussian about the drawn facet's own (their projected area): integrated in closed form below the skyline.
+vec4 waterLandAt(vec3 dir, vec3 n, vec3 up, float s2, float dist)
+{
+    float K = cv2.ciHu.z * (1.0 - smoothstep(100000.0, 180000.0, dist)), E;
+    if (K <= 0.0) return vec4(0.0);
+    vec4  c0 = wlRead(wlUV(dir), E);
+#ifdef SKY_SENSOR
+    gSeaLandE = max(E, 0.0);
+#endif
+    if (E <= 0.0) return vec4(0.0);
+    vec3  r   = reflect(dir, n);
+    float th  = max(asin(clamp(-dot(dir, up), -1.0, 1.0)), 1e-4);
+    float e0  = asin(clamp(dot(r, up), -1.0, 1.0));
+    float sg  = max(sqrt(2.0 * s2), 0.5 * pc.fovYRad / float(textureSize(sceneDepthTex, 0).y * 2));
+    e0 = max(e0, -1.5 * sg);
+    float a = -e0 / sg, b = (E - e0) / sg, m = max(e0 + th, 0.0);
+    float pa = 0.3989423 * exp(-0.5 * a * a), pb = 0.3989423 * exp(-0.5 * b * b), Pa = wlPhi(a);
+    float C = clamp((m * (wlPhi(b) - Pa) + sg * (pa - pb)) / max(m * (1.0 - Pa) + sg * pa, 1e-6), 0.0, 1.0) * K;
+    if (C <= 0.0) return vec4(0.0);
+    // Its light: where the facets' directions are mirrored by flat water, about the drawn one's.
+    vec3  h  = normalize(r - up * dot(r, up));
+    vec4  s  = vec4(0.0);
+    int   nT = sg > 0.01 ? 3 : 1;
+    for (int j = 0; j < nT; ++j) {
+        float ej = clamp(e0 + (nT == 1 ? 0.0 : float(j - 1) * 1.2 * sg), 0.04 * E, 0.98 * E), eo;
+        s += wlRead(wlUV(h * cos(ej) - up * sin(ej)), eo);
+    }
+    if (s.a <= 0.0) s = c0;
+    return s.a > 0.0 ? vec4(s.rgb * (C / s.a), C) : vec4(0.0);
+}
+#endif
 #define seaAmpK mix(0.005, 1.0, gSeaBreeze)
 #define seaVarK mix(0.00015, 1.0, gSeaBreeze * gSeaBreeze)
 #else
@@ -7719,7 +7792,7 @@ void main() {
                 vec2  wmL = textureLod(earthSpecTex, uvSurf, 0.0).rg;
                 float dSh = (wmL.r - 0.5) * 2.0 * kShoreSdfMaxM;
                 if (wmL.g > 15.5 / 255.0)   // (the sea's level byte is 15)
-                    gSeaBreeze = max(max(smoothstep(-0.1, 0.2, sunDirENU.w), smoothstep(1.3, 2.2, seaState)),
+                    gSeaBreeze = max(max(kLakeDayBreeze * smoothstep(-0.1, 0.2, sunDirENU.w), smoothstep(1.3, 2.2, seaState)),
                                      smoothstep(5000.0, 18000.0, dSh));
             }
 #endif
@@ -7976,6 +8049,12 @@ void main() {
             // ~45 km out from 150 m and the brightest reflection there is, lost most of it — a sharp dark line along
             // the sea horizon under the bright sky. The air in front of the sea is the aerial perspective's.
             float reflStr  = fresnel;
+            vec4 wland = vec4(0.0);   // the land the pixel's facets mirror (waterLandAt)
+#if !defined(SKY_LITE) && !defined(SKY_ENV)
+            if (cv2.ciHu.z > 0.0 && !dbgSkipOceanRefl())
+                wland = waterLandAt(dir, waveN, surfUp, (0.003 + 0.00512 * 7.0 * clamp(seaState, 0.2, 2.5)) * seaVarK
+                                                        + 0.06 * seaRoughFoot, dist);
+#endif
 
             // Feature-reflection fade. Clouds, aurora and the Milky Way only reflect believably
             // off resolved 3D wave facets — the close-up detail waveN carries. As the surface
@@ -8198,7 +8277,20 @@ void main() {
                 // From sunset on the land in the mirror hides the whole reflected sky, not the night terms alone
                 // (2026-12-21): a lake mirrored the twilight straight through the mountain over it. Its own light: 0.15 of
                 // the sky's (measured on the lake's mountain in an exposure: 3.7 against 26.7 e-). By day the sea still mirrors a sky without land (terrain.md).
-                reflColor *= mix(1.0, mix(0.15, 1.0, reflTerrainOccl), 1.0 - smoothstep(-0.1, 0.0, sunDirENU.w));
+                reflColor *= mix(1.0, mix(0.15, 1.0, reflTerrainOccl), (1.0 - smoothstep(-0.1, 0.0, sunDirENU.w)) * (1.0 - cv2.ciHu.z));
+#ifndef SKY_ENV
+                // The land in the mirror, marched (water_land.comp): its light in place of the sky's, clouds' and all's behind it.
+                if (cv2.ciHu.z > 0.0) {
+#ifdef SKY_SENSOR
+                    if (gSensorLive) {   // (the pass's light is at the eye's gains, as the reflected clouds' above)
+                        vec3 shL = liveCloudShares(hitPt, sunDir);
+                        wland.rgb *= mix((kSensorMoonFlux / max(cloud.moonGain, 0.005)) * shL.z, 1.0, shL.x);
+                    }
+#endif
+                    reflColor       = reflColor * (1.0 - wland.a) + wland.rgb;
+                    reflTerrainOccl = mix(reflTerrainOccl, 1.0 - wland.a, cv2.ciHu.z);
+                }
+#endif
 #endif
 #endif
 
@@ -8236,7 +8328,7 @@ void main() {
                     // sky. Deliberately does NOT take reflTerrainOccl, which is new with the Milky
                     // Way reflection: leaving this term's behaviour exactly as it was.
                     reflColor += accumAuroraRefl * raSeg * kAuroraScale * cloud.auroraGain
-                               * extinctionAuroraRefl * reflCloudOccl * featureReflFade;
+                               * extinctionAuroraRefl * reflCloudOccl * featureReflFade * (1.0 - wland.a);
                 }
 
                 // ── The night sky's reflection: the Milky Way and the natural sky (seaNightSky) ──────
@@ -8248,7 +8340,7 @@ void main() {
                     vec3 nsk = seaNightSky(hitPt, reflDir, sunDirENU, obsEffH, cloud.oceanMwReflGain * 2.5 * featureReflFade,
                                            3.0 + 4.0 * seaRough) * reflCloudOccl;
 #ifdef SKY_SENSOR
-                    nsk *= mix(0.15, 1.0, reflTerrainOccl);   // (the land's own light, as above)
+                    nsk *= mix(0.15 * (1.0 - cv2.ciHu.z), 1.0, reflTerrainOccl);   // (the land's own light, as above)
                     if ((gSensorFlags & 1) == 0 && (gSensorFlags & (64 | 128)) != 0) reflColor += nsk * gSensorG;
 #else
                     gSeaNight = nsk * (reflWaterK * reflStr * reflTerrainOccl);   // display light: added after the tonemap
@@ -9028,12 +9120,15 @@ void main() {
                 }
             }
         }
-        // (a surface's distance carries, in its 12 lowest mantissa bits (5e-4 of the distance): bits 0-5 the clouds'
+        // (a surface's distance carries, in its 12 lowest mantissa bits (5e-4 of the distance; 18 on water, 3%): bits 0-5 the clouds'
         // transmittance in front of it (the city lights drawn as points, SatelliteSimPhotoSceneHook.cpp sceneSurfaceCloudT),
-        // bit 6 = water, bits 7-11 its slope variance, 1e-6 .. 0.3 in 31 log steps (the points it mirrors, sceneWater))
+        // bit 6 = water, bits 7-11 its slope variance, 1e-6 .. 0.3 in 31 log steps (the points it mirrors, sceneWater),
+        // on water bits 12-17 the skyline of the land it mirrors, 0 .. 0.8 rad in 63 dithered steps (sceneWaterLandE))
         uint waterA = gSeaS2 < 0.0 ? 0u
-                    : 64u | (uint(clamp(log(max(gSeaS2, 1e-6) * 1e6) * (31.0 / 12.611538), 0.0, 31.0) + 0.5) << 7);
-        float surfA = uintBitsToFloat((floatBitsToUint(tSurface) & ~4095u) | waterA | uint(cloudT * 63.0 + 0.5));
+                    : 64u | (uint(clamp(log(max(gSeaS2, 1e-6) * 1e6) * (31.0 / 12.611538), 0.0, 31.0) + 0.5) << 7)
+                          | (uint(clamp(gSeaLandE * (63.0 / 0.8) + fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))),
+                                        0.0, 63.0)) << 12);
+        float surfA = uintBitsToFloat((floatBitsToUint(tSurface) & ~(gSeaS2 < 0.0 ? 4095u : 262143u)) | waterA | uint(cloudT * 63.0 + 0.5));
         outColor = vec4(sU, (tSurface > 0.0) ? surfA : -cloudT);
         return;
     }
