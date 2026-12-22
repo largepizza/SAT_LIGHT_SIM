@@ -371,7 +371,7 @@ follow mode is a free camera at the camera's place.
   rain 3.0 — the shipped `rain_amount` since 2026-10-06). **The list (2026-10-06, the user's picks; five re-shot on the 2026-12-10 dates: Great African Eclipse 2041-04-30
   11:52:31 with the comet beside the Sun (id `default_eclipse_solar_2041`; the old id still passes
   `defaultBookmarkNeeds`), Starmind Formation Rings 2041-01-15, The Sun's Fury 2041-05-29 06:30, Twilight Starship
-  Launch 2040-12-08 12:20:34, Starmind Deployment 2040-12-08 02:42:13; the other five keep their 2036-37 dates, whose
+  Launch 2040-12-09 12:12:21, Starmind Deployment 2040-12-08 02:38:48 (both re-shot 2026-12-21, the range-safety schedule); the other five keep their 2036-37 dates, whose
   weather and Sun they were framed on, with Starmind 65-79% built there): Great
   Australian Eclipse (now African), Blood Moon from Anchorage (14:10 UTC, the Moon ~29 deg up in the WSW over the city, 60 m up),
   Solar Storm (the old "Aurora from Orbit"), Beam-lit Snow over Antarctica (the user's "Satbow over Antartica" at

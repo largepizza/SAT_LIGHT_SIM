@@ -4283,6 +4283,7 @@ private:
     nlohmann::json launchStateJson() const;
     nlohmann::json launchListJson(double hours) const;
     nlohmann::json launchWhyJson(double hours) const;
+    nlohmann::json launchRangeJson(double hours, bool tracks, const std::string &vehicle) const; // harness `launch range`
     nlohmann::json launchPadStatsJson(double hours) const; // harness `launch padstats`: same-pad pressure (deployment era)
     bool launchGoToNext(std::string &msg, bool twilight);
     // padDistM > 0 (2026-10-20): the observer on the ground that far from the pad, beside the track (side -1 / +1),

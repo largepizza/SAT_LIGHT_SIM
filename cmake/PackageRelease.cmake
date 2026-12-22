@@ -78,6 +78,7 @@ foreach(f data/constellations.json
           data/reflector_targets.json
           data/launches.json
           data/launch_coasts.json
+          data/launch_corridors.json
           data/geo_satellites.json
           data/lunar_bases.json
           data/instruments.json

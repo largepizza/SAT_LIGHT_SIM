@@ -42,6 +42,7 @@ struct Site
     // DRAWN there (ground pattern, mesh, lights, city exclusion), independent of which vehicles fly. Empty = derived
     // from the vehicles at their onlineFor dates (SatelliteSimLaunches.cpp buildPads).
     std::vector<std::pair<double, int>> padHistory;
+    int range = -1; // the range it belongs to (Catalog::ranges, "range"; -1 = none): its corridors and its airspace
     double onlineForVehicle(const std::string &veh) const
     {
         for (const auto &p : onlineFor)
@@ -118,6 +119,7 @@ struct Vehicle
     };
     std::vector<LandingShip> ships;
     double onlineT = -1e300; // first flight (J2000 s; the deployment era): not used before
+    bool corridors = false;  // flies the ranges' corridors on the day's manifest ("corridors"; Starship), not its sites' next pass
 };
 
 // How a program's satellites ride to orbit (2026-10-20, launches.json "stack"; tools/make_rocket_models.py derives
@@ -254,8 +256,29 @@ struct StationArm
     double shoulderM = 1.4, boomM = 7.1, wristM = 1.6;
 };
 
+// Range safety (2026-12-21, data/launch_corridors.json baked by tools/make_launch_corridors.py; launches.md "Range safety"):
+// what a flight from (or back to) a range passes over, against the pad's distance from the orbit's plane (km, + = the pad on
+// the plane's left): the expected-casualty proxy (per flight; < 0: not flown) and, for a launch, the steering's extra speed.
+struct Corridor
+{
+    int range = -1;
+    bool land = false, north = false; // a ship coming back / a launch; on the orbit's north-bound pass
+    double inclDeg = 0.0, azDeg = 0.0; // the orbit's inclination; the pad azimuth (a launch's)
+    std::vector<float> ec, dv;
+};
+
 struct Catalog
 {
+    std::vector<std::string> ranges;      // the ranges' names (sites' "range")
+    std::vector<int> airspace;            // each range's airspace: ranges within 250 km of each other share one
+    std::vector<glm::dvec3> rangeEcef;    // the middle of its sites (unit, Earth-fixed)
+    std::vector<Corridor> corridors;
+    double corrOff0Km = 0.0, corrStepKm = 1.0;
+    bool loadCorridors(const std::string &path, std::string &err);
+    // A corridor's numbers at a plane offset (km), interpolated; false outside what is flown.
+    bool corridorAt(const Corridor &c, double offKm, double &ec, double &dv) const;
+    // The corridors of a range for an orbit (the nearest baked inclination, within 1.5 deg), launch or landing, one pass.
+    void corridorsOf(int range, bool land, bool north, double inclDeg, std::vector<const Corridor *> &out) const;
     std::vector<StationArm> arms;
     std::vector<Site> sites;
     std::vector<Vehicle> vehicles;
