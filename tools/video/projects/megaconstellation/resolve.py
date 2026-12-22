@@ -141,7 +141,7 @@ CAPTIONS = [
 PHOTO_MUSIC_BAR = 64                                  # the track from its pulse on
 PHOTO = [
     D("trail_2040_unmitigated", 8, 0, "Lake Wakatipu, 14 mm"),
-    D("orion", 8, 60, "a 135 mm lens on a tracking mount: 640 exposures of 4 s"),
+    D("orion", 8, 0, "a 135 mm lens on a tracking mount: 640 exposures of 4 s"),
     D("rubin", 8, 0, "a survey telescope, one 30 s visit after another"),
     D("moon_ring", 8, 0, "an 8-inch telescope in real time: earthshine, and satellites passing"),
     D("beams_exposure", 8, 60, "the Gobi site"),
@@ -151,25 +151,25 @@ PHOTO = [
     D("sunspot_close", 8, 30, "the group that let go of the Fury, through a solar filter"),
     D("eclipse_comet", 10, 110, "totality and the Great Comet"),
     D("aurora_lake", 10, 30, "the night of the storm, one 4 s exposure every 10 s"),
-    D("orbit_trails", 9, 30, "from beside the International Space Station: stars above, cities below"),
+    D("orbit_trails", 9, 0, "from beside the International Space Station: stars above, cities below"),
     D("engineering_hit", 7, 0, "the camera on the next satellite, real time; impact on bar 92"),
     D("earth_hit", 6, 0, "the same hit from above it"),
     D("tracker_hit", 8, 0, "from the ground, 8-inch telescope, real time"),
     D("debris_lake", 17, 0, "the lake five days later"),
 ]
 PHOTO_CAPTIONS = [
-    (1, 1, 7, "One exposure.\nLake Wakatipu, 2040"),
-    (1, 9, 15, "The Orion Nebula,\n40 minutes, 135 mm"),
+    (1, 0.5, 6.5, "One exposure.\nLake Wakatipu, 2040", "bold"),
+    (1, 8.5, 14, "The Orion Nebula,\n40 minutes, 135 mm", "bold"),
     (1, 17, 23, "A survey telescope,\n30 seconds a frame"),
     (1, 25, 31, "The Moon through an\n8-inch telescope"),
-    (1, 33, 39, "Mirrors over the Gobi,\nthree minutes"),
-    (1, 41, 47, "A tracking camera,\n14 km from the pad"),
-    (1, 49, 57, "And on the way home"),
-    (1, 65, 71, "An engineering camera\nin orbit"),
+    (1, 33, 39, "Mirrors over the Gobi,\nthree minutes", "bold"),
+    (1, 41, 47, "A tracking camera,\n14 km from the pad", "black"),
+    (1, 49, 57, "And on the way home", "black"),
+    (1, 65, 71, "An engineering camera\nin orbit", "black"),
     (1, 73, 79, "A sunspot group\nthrough a solar filter"),
-    (1, 81, 89, "Totality, and the\nGreat Comet of 2041"),
+    (1, 82, 88, "The Great Comet of 2041"),
     (1, 91, 99, "The night of the storm"),
-    (1, 101, 108, "Six minutes from the\nInternational Space Station"),
+    (1, 100.2, 103.5, "Six minutes from the\nInternational Space Station", "bold"),
     (1, 131.5, 142, "One exposure.\nThe same lake, June 2041"),
 ]
 
@@ -253,7 +253,7 @@ def clip_xml(doc, label, clip, total, off, dur, ss, speed, marks):
 def titles(first, start, dur, caps=None):
     """The captions that begin inside the shot covering frames first .. first + dur, as titles connected to it."""
     out = []
-    for k, (lane, b0, b1, text) in enumerate(CAPTIONS if caps is None else caps):
+    for k, (lane, b0, b1, text, *look) in enumerate(CAPTIONS if caps is None else caps):      # look: "black" on a bright picture, "bold" on a busy one
         f0, f1 = (LEAD + round(b * BEAT) for b in (b0, b1))
         if first <= f0 < first + dur:
             size, y = ("42", -30) if lane == 1 else ("64", 38)      # y: percent of the frame's height above the middle
@@ -261,7 +261,7 @@ def titles(first, start, dur, caps=None):
                 size = "96"
             out.append(f'<title name={quoteattr(text.replace(chr(10), " "))} lane="{lane}" ref="r9" offset="{t(start + f0 - first)}" start="0s" duration="{t(f1 - f0)}">'
                        f'<text><text-style ref="ts{k}">{escape(text)}</text-style></text>'
-                       f'<text-style-def id="ts{k}"><text-style font="Segoe UI" fontFace="Light" fontSize="{size}" fontColor="1 1 1 1" alignment="center"/></text-style-def><adjust-transform position="0 {y}"/></title>')
+                       f'<text-style-def id="ts{k}"><text-style font="Segoe UI" fontFace="{"Semibold" if look else "Light"}" fontSize="{size}" fontColor="{"0 0 0 1" if "black" in look else "1 1 1 1"}" alignment="center"/></text-style-def><adjust-transform position="0 {y}"/></title>')
     return "".join(out)
 
 
@@ -269,7 +269,7 @@ def srt(name, lane):
     c = lambda b: (lambda ms: f"{ms // 3600000:02}:{ms // 60000 % 60:02}:{ms // 1000 % 60:02},{ms % 1000:03}")(round((LEAD + b * BEAT) / FPS * 1000))
     p = os.path.join(OUT, name + ".srt")
     with open(p, "w", encoding="utf-8") as f:
-        f.write("\n".join(f"{i + 1}\n{c(b0)} --> {c(b1)}\n{text}\n" for i, (_, b0, b1, text) in enumerate(x for x in CAPTIONS if x[0] == lane)))
+        f.write("\n".join(f"{i + 1}\n{c(b0)} --> {c(b1)}\n{text}\n" for i, (_, b0, b1, text, *_look) in enumerate(x for x in CAPTIONS if x[0] == lane)))
     return p
 
 
