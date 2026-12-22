@@ -60,6 +60,8 @@ target_compile_options(satlightsim PRIVATE ${COMMON} -O2 -Wno-pthreads-mem-growt
 target_link_options(satlightsim PRIVATE ${COMMON} -O1 -Wno-pthreads-mem-growth
     --js-library "${CMAKE_CURRENT_SOURCE_DIR}/page/files.js"
     -Wl,--wrap=emscripten_futex_wait
+    -Wl,--wrap=glfwCreateWindow,--wrap=glfwGetWindowSize,--wrap=glfwGetCursorPos,--wrap=glfwSetCursorPos
+    -Wl,--wrap=glfwSetCursorPosCallback,--wrap=glfwGetWindowMonitor,--wrap=glfwSetWindowMonitor
     -sJSPI                          # a wait suspends main() instead of blocking the page
     -sPTHREAD_POOL_SIZE=20 -sDEFAULT_PTHREAD_STACK_SIZE=2MB -sSTACK_SIZE=4MB
     -sINITIAL_MEMORY=768MB -sALLOW_MEMORY_GROWTH -sMAXIMUM_MEMORY=4GB

@@ -354,7 +354,7 @@ struct Encoder
     }
 
     // A software adapter (tests: web/tools/run.js without --gpu) would bake the noise volumes for minutes on every start:
-    // they come from web/tools/bake_noise.js, or stay empty.
+    // they come from web/tools/bake_noise.py, or stay empty.
     static bool softSkips(const VkPipeline p)
     {
         static const bool soft = vkw_is_software();
@@ -368,7 +368,7 @@ struct Encoder
             auto it = sets[1][0] ? sets[1][0]->slots.find(0) : decltype(sets[1][0]->slots.find(0)){};
             VkImage m = sets[1][0] && it != sets[1][0]->slots.end() && it->second.view ? it->second.view->img : nullptr;
             FILE *f = m ? fopen((std::string("test_noise/") + n + ".rgba8").c_str(), "rb") : nullptr;
-            if (!f) { logf(1, "software adapter: %s is NOT run (its texture stays empty; web/tools/bake_noise.js)", n); return true; }
+            if (!f) { logf(1, "software adapter: %s is NOT run (its texture stays empty; web/tools/bake_noise.py)", n); return true; }
             std::vector<uint8_t> px((size_t)m->w * m->h * m->d * 4);
             const size_t got = fread(px.data(), 1, px.size(), f);
             fclose(f);
