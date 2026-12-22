@@ -2920,7 +2920,8 @@ Live View, exposures and the meter's render ("The light meter" and the extended 
   disc's own rule). It is drawn only on rays that end in the sky (`tSurface <= 0`, so the Earth, terrain and the sea
   hide it), not on the Moon's disc (an eclipse), and only with the Sun above the observer's limb. A disc under a pixel
   keeps its light: it is drawn with the radius 0.564 px and 1 / that radius squared. HQ exposures, the meter's render
-  and Live View all read this one pass, so they cannot differ. It is not refracted (the eye's disc is).
+  and Live View all read this one pass, so they cannot differ. Sunspots, refraction and the Moon's edge
+  over it: "The Sun through a filter, and eclipsed" below.
 - **The flare is the instrument's, and every term is a share of the disc's own light** (no look gain). One model,
   `sensor_sun_flare.glsl`, written in the subset GLSL and C++ / glm share and compiled twice: into Live View's pass and
   into `SatelliteSimPhotoSunFlare.cpp` (`namespace sunflare`), so the two cannot drift. Its parameters are one 128-byte
@@ -2979,11 +2980,62 @@ Live View, exposures and the meter's render ("The light meter" and the extended 
   - `sat_sky_sensor.frag.spv` +1.7 KB; the eye's and SKY_LITE's SPIR-V are byte-identical (220,436 of 230,400).
   - `sensor_scene_gate.py`: every row passes (run `c10_scene_gate`).
 - **Open**: the exposure's flare is at the scene render's resolution (the window's), added to the scene image, not a
-  full-resolution layer; the disc is not refracted or flattened at the horizon; the flare's light is not taken out of
+  full-resolution layer; the flare's light is not taken out of
   the disc (2 % at f/8); the off-image estimate ignores terrain; ghost places are not from a prescription; a cropped
   target (`mode=window` with an offset) still centres the ghosts' line on its own centre; Live View and the exposure
   agree only as far as their displays do (flare / scene, exposure over Live View: 0.9 - 1.3 in display levels; not
   measured in electrons). Live View's meter and the Sun: the next section.
+
+### The Sun through a filter, and eclipsed: sunspots, corona, totality (2026-12-22)
+
+Scripts and clips: `tools/video/photo_sun/`. Everything new in the shaders is under `SKY_SENSOR`; the eye's SPIR-V is
+byte-identical.
+
+- **Solar filter** (`PhotoState::solarNd`, `Instrument::solarT()` = 10^-ND; `sensor set solar=nd5|nd3.8|none`, the
+  window's Solar filter choice, prefs `solar_nd`, FITS `SOLARND`). It is a factor on the collecting area
+  (`Instrument::lightAreaM2()`), so it takes the scene, the points, the sky and the flare alike, on every instrument.
+  With one on, the meter exposes the brightest part of the render (the disc's centre) at the highlight target and the
+  specular guard is off: the filter says the Sun is the subject.
+- **`track=sun`** (tracking mode 4): the boresight is the Sun's geometric centre (a low Sun is drawn up to half a
+  degree above it) + `sunoff=` arcsec, frame up is the ecliptic pole, so the disc keeps its orientation for days, and a comet near perihelion keeps its place beside it.
+- **The photosphere** (`sensorPhotosphere`): the eye's groups (`sunspotFactor`: the same places, sizes, umbra 0.16 and
+  penumbra 0.66-0.80 of the photosphere, the Fury's region) + what a telescope resolves: outlines displaced by 3 / 1.7 /
+  0.8 arcsec noise, penumbral threads 1.2 arcsec wide, granulation in 1.4-arcsec cells that turn over in ~10 min. Each scale
+  fades out before it is under two pixels, so a wide view is the eye's Sun and nothing aliases.
+- **The disc goes through the refraction table**, as the Moon always did: with one of the two refracted, a totality at 65
+  degrees had them 27 arcsec apart, more than its 18-arcsec margin. What shows of the photosphere in a pixel both limbs
+  cross is max(Sun's coverage - Moon's coverage, 0), the strip between them. The product of the two coverages leaked a
+  beaded ring all through totality (one percent of a pixel of photosphere is 500 u; the corona is 0.1).
+  Both limbs' ramps use one pixel angle, `gSensorPixA`, taken at the top of main: read inside the branch only part of a
+  2x2 quad takes, the derivative is undefined, and single limb pixels held 5 % of the photosphere through totality (at 155
+  arcsec a pixel 1.4 % of the clear Sun, enough for lens ghosts).
+- **The corona in radiance.** Unit: 1e-6 of the disc's centre (1.25 / r^2 u). K corona = the eye's `solarCoronaDyn`
+  structure (streamers, CMEs, polar plumes) on Baumbach's r^-7 and r^-17 terms, no display lift, no tint; F corona = the
+  zodiacal light's own power law run in to the limb (its value at 4 radii, 1.06e-4 u, is Baumbach's r^-2.5 term within
+  10 %). Source: Baumbach 1937 as in Allen, 1e-6 (0.0532 r^-2.5 + 1.425 r^-7 + 2.565 r^-17). `kSensorCorInnerK` /
+  `kSensorCorOuterK` are fitted so ring means match it: ring mean less the sky over Baumbach is
+  1.17 at 1.2 R, 1.05 at 1.5, 1.00 at 2, 1.09 at 3, 1.18 at 4, 1.42 at 5 (17 arcsec a pixel, 2041-04-30 11:52:31).
+  It has no visibility rule: the day sky is over it, the sky of totality under it, and an airless eye with the inertial
+  lock's occulter has it alone. Prominences (to ~60 arcsec) and a 7-arcsec chromosphere are finer than the eye's.
+- **The sky of totality is photometric** (`eclipse.glsl`, `kEclipseSensorFar` 0.025). The eye's shadow sky was 7.4
+  mag/arcsec^2 beside the eclipsed Sun (117 cd/m^2) and ~70 lux on the ground, which its exposure adapts to; measured
+  totalities have ~11.5-13 mag/arcsec^2 and 1-10 lux, and at 7.4 the corona past 2 radii and the comet's tail drown.
+  In photo mode a point's sky light is the Sun's share over the air within 15 km, + 1/40 of the eye's sideways share.
+  Measured beside the Sun at 2041-04-30 11:52:31: 11.4 mag/arcsec^2 (1.3e-9 of the disc's centre); the Moon's face, by earthshine, 2.3e-9. The clouds arrive marched in the eye's eclipse light and are
+  rescaled at the composite by the ratio of the two at their mean distance.
+- **A crescent's glare is the crescent's** (`sunFlareAddScene`): under an eclipse the wings within 5-9 solar radii are the
+  sum over the disc's lit parts (a 9x9 grid, each with its light, centroid and a size of at least a cell, or the arms show as stripes), eased in over the first 30 % of
+  the eclipse. As one source at the Sun's centre the veil peaked in the middle of the Moon's face; against the exact sum
+  over a 0.12 % crescent it was twice too bright on the Moon's far half and far too dim beside the crescent
+  (the parts: within 10 % from half a radius off the crescent, a third of it at the limb itself). Live
+  View's shader keeps the one source.
+- **The comet**: hidden behind the Moon's disc (`comet_composite.frag`); its tail is built at every phase of an eclipse
+  while a photo is taken (the eye builds it under a quarter of the Sun: a pop in a time-lapse).
+- **Open**: a thin crescent's light changes a little as its pixels do (a drifting Sun: the frame mean jitters 0.23 of 255
+  rms in the partial phases, 0.02 in totality); the Moon's earthlit face is about twice as bright as measured ones; the partial phases saturate to a hard-edged
+  crescent (the scene has no PSF core, only the flare's wings, which veil the Moon's face); stars and planets in photo mode
+  are not refracted while the Sun, Moon and comet are; clouds in totality are rescaled at the composite only and were not
+  checked in a cloudy scene; the airless coronagraph view, `mode=trails` and `mode=realtime` on the Sun were not run.
 
 ### Live View's meter: the scene before the points, a specular cell left out (2026-12-16; follows issue_20261215_203855, issue_20261215_194909)
 

@@ -9,6 +9,9 @@
   or slow-motion video, also of the app's own view as a monochrome tracking camera would film it. Exposure and brightness
   hold still through the video.
 - **Photo mode sees satellite collisions**: the approaching satellite and the flash of the impact are on the sensor.
+- **Photo mode photographs the Sun**: a solar filter for every instrument, a tracking mode that holds the Sun steady for
+  days, and sunspots with their threads and the grain of the Sun's surface through a telescope. In a total eclipse the
+  corona, the prominences and a comet beside the Sun come out at their real brightness against a properly dark sky.
 - **Satellites, stars and planets are reflected in water**, broken up by the waves: long dim columns on a rough sea, near
   mirror images on a lake on a still night. Photo mode's exposures collect them like any other light.
 - **Mountains and shores are reflected in water**, by day and by night: a mirror image on a calm lake, smeared into

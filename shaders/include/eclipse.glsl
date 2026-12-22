@@ -34,10 +34,24 @@ const float kEclipseSideKm = 80.0;
 // sideways path its light took through the air at that height (needs common.glsl). Low in the shadow it is deep
 // orange (the 360-degree sunset of totality), high up pale; outside the shadow white (no change). Ambient terms
 // (cloud, ground, fog) multiply their sky light by it; the sky's own second scattering uses it too.
+#ifdef SKY_SENSOR
+// Photo mode (2026-12-22) needs the shadow's sky in photometric units. The eye's share above (0.05 at the centre of a
+// totality, x 2 in the air) puts the sky beside the eclipsed Sun at 7.4 mag/arcsec^2 (117 cd/m^2) and the ground at ~70 lux;
+// measured totalities have ~11.5 to 13 mag/arcsec^2 and 1 to 10 lux. The eye's exposure hides that; a sensor's corona and
+// comet drown in it. So here a point's sky light is the Sun's share seen from the air within 15 km of it (its own single
+// scattering), and where that air is all in the umbra 1/40 of the eye's sideways share.
+const float kEclipseSensorFar = 0.025;
+const float kEclipseSensorBlurKm = 15.0;
+#endif
 vec3 eclipseSkyLight(vec3 pKm, vec3 sunD, float hM)
 {
     float s = eclipseSunVis(pKm, sunD, kEclipseSkyBlurKm);
     float h = max(hM, 0.0);
+#ifdef SKY_SENSOR
+    vec3  tintS = exp(-(BETA_R_BASE * exp(-h / H_R) + vec3(1.1 * BETA_M_BASE * exp(-h / H_M))) * (kEclipseSideKm * 1000.0)
+                      - vec3(0.019, 0.027, 0.0016) * 20.0);
+    return mix(kEclipseSensorFar * s * tintS, vec3(1.0), eclipseSunVis(pKm, sunD, kEclipseSensorBlurKm));
+#endif
     // + the ozone shell crossed at a grazing angle (cloud_v2_march.comp's sunTransmit: vertical optical depth
     // (0.019, 0.027, 0.0016), secant ~20): the Chappuis band takes the green and yellow out, so the shadow's sky is
     // deep blue overhead and orange-red at the horizon (without it, teal over yellow-green).
@@ -46,6 +60,17 @@ vec3 eclipseSkyLight(vec3 pKm, vec3 sunD, float hM)
     return s * mix(tint, vec3(1.0), s);
 }
 
+#ifdef SKY_SENSOR
+// The eye's own eclipseSkyLight (the clouds arrive marched with it: sat_sky.frag rescales them at the composite).
+vec3 eclipseSkyLightEye(vec3 pKm, vec3 sunD, float hM)
+{
+    float s = eclipseSunVis(pKm, sunD, kEclipseSkyBlurKm);
+    float h = max(hM, 0.0);
+    vec3  tint = exp(-(BETA_R_BASE * exp(-h / H_R) + vec3(1.1 * BETA_M_BASE * exp(-h / H_M))) * (kEclipseSideKm * 1000.0)
+                     - vec3(0.019, 0.027, 0.0016) * 20.0);
+    return s * mix(tint, vec3(1.0), s);
+}
+#endif
 // The factor on a sunlit sample's light in an eclipse, vD + (1 - vD) x msK x the sky light (vD the direct Sun's share): the
 // sky loops' and the aerial-perspective volume's per-step term (2026-10-27, issue 20261027_212202 "Refraction silliness
 // during eclipses": with the loop running for every pixel near the limb from orbit, the eclipse cost the sky pass ~11 ms).

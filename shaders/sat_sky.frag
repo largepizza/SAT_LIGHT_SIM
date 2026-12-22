@@ -338,6 +338,7 @@ layout(location = 0) out vec4 outColor;
 // The two macros below are the eye's compiled constants in every other variant (same tokens, same SPIR-V).
 #ifdef SKY_SENSOR
 int   gSensorFlags = 0;
+float gSensorPixA  = 1e-5;   // the angle of one pixel; set at the top of main: a derivative inside a branch only some pixels of a quad take is garbage
 bool  gSensorLive  = false;         // flag 64: live viewfinder running on eye-gain cloud/sunlut inputs (no camera hijack)
 float gSensorG     = 1.0;
 float gSensorCityK = 0.12;          // city light on the ground per unit of the night map (the eye's 0.12, or physical x G)
@@ -3778,7 +3779,11 @@ float moonSunVisible(vec3 p, vec3 sunD) {
 }
 // Second-order light inside the Moon's shadow: the share of the sky light it keeps there, scattered in from the
 // sunlit air around it (the dark blue zenith of totality; single scattering alone left it black).
+#ifdef SKY_SENSOR
+const float kEclipseMultiScatter = 2.0 * kEclipseSensorFar;   // photometric (eclipse.glsl, kEclipseSensorFar)
+#else
 const float kEclipseMultiScatter = 2.0;
+#endif
 const float kCoronaGain = 0.4;   // the corona's radiance per unit of solarCoronaAt (relative to the drawn disc)
 
 
@@ -3860,6 +3865,12 @@ vec3 solarCoronaAt(vec3 dir, vec3 sunD)
 //    whole corona outward as it passes. Their fades are in sim time (fillCorona), and a streamer a CME crossed is blown
 //    out and reforms over a day.
 const float kCoronaDynMaxR = 24.0;
+#ifdef SKY_SENSOR
+// Photo mode's shares of the two profiles, fitted so that the mean of a ring (2041-04-30, near minimum, with the zodiacal
+// light's F corona) is Baumbach's at 1.2 to 5 solar radii.
+const float kSensorCorInnerK = 0.47;
+const float kSensorCorOuterK = 0.085;
+#endif
 float corWrap(float a) { return a - 6.2831853 * floor((a + 3.14159265) / 6.2831853); }
 float corSq(float x) { return x * x; }
 // The noise at a footpoint (apparent latitude l0 on side s): x the fibres, y the coarse ray bundles. tpp = radians of
@@ -3927,7 +3938,11 @@ vec3 solarCoronaDyn(vec3 dir, vec3 sunD)
     float wN   = smoothstep(-0.05, 0.05, m);
     float cN   = cos(m0);
     float lN   = m0 + beta * cN * cN, lS = -m0 + beta * cN * cN;
+#ifdef SKY_SENSOR
+    float tpp  = gSensorPixA / lq;   // (Live View's own pixel, not the eye's)
+#else
     float tpp  = (pc.fovYRad / cloud.skyScreenH) / lq;          // radians of position angle per pixel here
+#endif
     vec2  nz   = corFib(wN >= 0.5 ? lN : lS, side, lr, ph, tpp);
     if (wN > 0.001 && wN < 0.999)                               // the band at the sheet: both footpoints
         nz = mix(corFib(lS, side, lr, ph, tpp), corFib(lN, side, lr, ph, tpp), wN);
@@ -3936,6 +3951,10 @@ vec3 solarCoronaDyn(vec3 dir, vec3 sunD)
 
     float inner = 1.425 * pow(rS, -7.0) + 2.565 * pow(rS, -17.0);
     float outer = 0.0532 * pow(rS, -2.2);
+#ifdef SKY_SENSOR
+    inner *= kSensorCorInnerK;
+    outer *= kSensorCorOuterK;   // Baumbach's r^-2.5 term is the F corona, the zodiacal block's there: electrons only here
+#endif
     // The shape: a belt along the sheet near minimum (the flattened corona), round near maximum.
     float belt   = exp(-m * m / (2.0 * corSq(mix(0.32, 1.2, act))));
     float innerK = mix(0.65 + 0.55 * belt, 1.0, act);
@@ -4011,11 +4030,26 @@ vec3 solarCoronaDyn(vec3 dir, vec3 sunD)
     B = B * (1.0 - 0.55 * clamp(cav, 0.0, 1.0)) + cmeB;
     // No edge: the last half of the field fades out (the F-corona and the zodiacal light go on).
     B *= 1.0 - smoothstep(0.4 * kCoronaDynMaxR, kCoronaDynMaxR, rS);
+#ifdef SKY_SENSOR
+    vec3  col = vec3(B);   // radiance: no display lift, and Thomson scattering keeps the Sun's colour
+#else
     // The coronagraph's display (the occulter): a radial lift, as coronagraph images are shown.
     B *= mix(1.0, pow(rS, corInfo2.w), corInfo.w);
     vec3  col = B * mix(vec3(0.86, 0.92, 1.0), vec3(1.0, 0.95, 0.86), exp(-(rS - 1.0) * 6.0));
+#endif
     // Prominences (evolving with the phase) and the chromosphere.
     if (rS < 1.2) {
+#ifdef SKY_SENSOR
+        // Photo mode: the chromosphere 7 arcsec deep (the Moon covers it but near second and third contact) and prominences
+        // up to ~60 arcsec: tufts a few degrees of limb wide, in strands. The eye's rim is twice as deep and twice as wide.
+        float nPw = texture(cloudNoiseTex, vec3(vec2(Y0, X0) * 3.7 + 0.3, 0.83 - 3.0 * ph)).r;
+        float nPs = texture(cloudNoiseTex, vec3(vec2(Y0, X0) * 11.0 + 0.7, 0.41 + (rS - 1.0) * 2.5 - 3.0 * ph)).g;
+        float xP  = rS - 1.0, kP = smoothstep(0.60, 0.80, nPw);
+        float hS  = 0.065 * kP * (0.45 + 1.1 * nPs);
+        float prS = kP * (1.0 - smoothstep(0.35 * hS, hS + 1e-4, xP)) * (0.35 + 1.3 * smoothstep(0.35, 0.75, nPs));
+        float chS = 1.0 - smoothstep(0.004, 0.009, xP);
+        return col + vec3(1.0, 0.16, 0.38) * (5.0 * prS + 8.0 * chS);
+#endif
         float nP   = texture(cloudNoiseTex, vec3(vec2(Y0, X0) * 1.9 + 0.3, 0.83 + (rS - 1.0) * 0.9 - 3.0 * ph)).r;
         float hP   = 0.14 * smoothstep(0.55, 0.8, nP);
         float prom = smoothstep(0.0, 0.004, rS - 1.0) * (1.0 - smoothstep(0.6 * hP, hP + 1e-4, rS - 1.0));
@@ -4080,6 +4114,22 @@ uint spHashU(uint x)
 }
 float spH(uint s, uint i) { return float(spHashU(s * 0x9E3779B1u + i * 0x85EBCA77u + 0x165667B1u) >> 8) * (1.0 / 16777216.0); }
 
+#ifdef SKY_SENSOR
+// Value noise on a lattice, -1 .. 1; wrapX > 0: the x lattice repeats every wrapX cells (an angle round a spot).
+float phNoise(vec2 x, int wrapX, uint sd)
+{
+    vec2  fl = floor(x), f = x - fl;
+    ivec2 i  = ivec2(fl);
+    f = f * f * (3.0 - 2.0 * f);
+    int   x0 = i.x, x1 = i.x + 1;
+    if (wrapX > 0) { x0 -= wrapX * int(floor(float(x0) / float(wrapX))); x1 -= wrapX * int(floor(float(x1) / float(wrapX))); }
+#define PH_H(a, b) (float(spHashU(uint(a) * 0x9E3779B1u + uint(b) * 0x85EBCA77u + sd) >> 8) * (2.0 / 16777216.0) - 1.0)
+    float n = mix(mix(PH_H(x0, i.y), PH_H(x1, i.y), f.x), mix(PH_H(x0, i.y + 1), PH_H(x1, i.y + 1), f.x), f.y);
+#undef PH_H
+    return n;
+}
+const float kSunArcsec = 1.0 / 959.6;   // one arcsecond at the disc's centre, in solar radii (the mean disc)
+#endif
 // One spot: the photosphere factor at distance d (uv offset q) from a spot of radius r, at pixel size aa.
 float spotProfile(vec2 q, float r, float aa, uint sd, float penK)
 {
@@ -4095,15 +4145,47 @@ float spotProfile(vec2 q, float r, float aa, uint sd, float penK)
     // a ragged outline: low angular orders, the phases per spot
     float rr = r * (1.0 + 0.13 * sin(3.0 * th + 6.28 * spH(sd, 1u)) + 0.07 * sin(5.0 * th + 6.28 * spH(sd, 2u))
                         + 0.04 * sin(9.0 * th + 6.28 * spH(sd, 3u)));
+#ifdef SKY_SENSOR
+    // Photo mode's telescopes resolve the penumbra: threads ~1.2 arcsec wide and ~10 long, and bundles of them, that also
+    // fray its two edges. Each is faded out as it falls under two pixels, so a wide view is the eye's spot.
+    float thr = 0.0;
+    {
+        float k1 = 1.0 - smoothstep(0.25, 0.8, aa / (1.2 * kSunArcsec));
+        float k3 = 1.0 - smoothstep(0.25, 0.8, aa / (4.0 * kSunArcsec));
+        if (k3 > 0.0) {
+            float tw = th + 0.05 * sin(5.0 * d / r + 6.28 * spH(sd, 12u));
+            int   n1 = max(int(6.2831853 * r / (1.2 * kSunArcsec)), 8), n3 = max(n1 / 4, 6);
+            float u  = tw / 6.2831853 + 0.5;
+            thr = 0.45 * k3 * phNoise(vec2(u * float(n3), d / (18.0 * kSunArcsec)), n3, sd * 7u + 3u)
+                + 0.55 * k1 * phNoise(vec2(u * float(n1), d / (10.0 * kSunArcsec)), n1, sd * 7u + 5u);
+            rr *= 1.0 + 0.09 * thr;
+        }
+    }
+#endif
     float pen = 1.0 - smoothstep(rr - aa, rr + aa, d);
     // the umbra: ~0.42 of the spot, a little off centre, its own outline
     vec2  uo = r * 0.08 * vec2(spH(sd, 4u) - 0.5, spH(sd, 5u) - 0.5);
     float ru = 0.42 * r * (1.0 + 0.10 * sin(4.0 * th + 6.28 * spH(sd, 6u)));
+#ifdef SKY_SENSOR
+    // (the eye's four-lobed outline is a square at a telescope's scale)
+    ru = 0.42 * r * (1.0 + 0.13 * sin(2.0 * th + 6.28 * spH(sd, 6u)) + 0.09 * sin(3.0 * th + 6.28 * spH(sd, 13u))
+                         + 0.06 * sin(5.0 * th + 6.28 * spH(sd, 14u)) + 0.04 * sin(8.0 * th + 6.28 * spH(sd, 15u)));
+    ru *= 1.0 + 0.24 * thr;
+#endif
     float um = 1.0 - smoothstep(ru - aa, ru + aa, length(q - uo));
     // radial penumbral filaments, faded out once they are under ~2 pixels apart
     float nF  = 34.0;
     float fil = 0.07 * sin(nF * th + 4.0 * sin(2.0 * th + spH(sd, 7u) * 6.28)) * (1.0 - smoothstep(0.3, 1.0, aa * nF / max(d, 1e-5)));
+#ifdef SKY_SENSOR
+    fil = 0.34 * thr;
+#endif
     float penV = mix(0.80, 0.66, smoothstep(rr, ru, d)) + fil;   // darker toward the umbra
+#ifdef SKY_SENSOR
+    // the umbra: a dark core under a lighter rim (its mean stays 0.16), mottled
+    float umV = mix(0.10, 0.22, smoothstep(0.2, 1.0, length(q - uo) / max(ru, 1e-6)));
+    umV *= 1.0 + 0.35 * phNoise(q / (5.0 * kSunArcsec), 0, sd * 7u + 9u) * (1.0 - smoothstep(0.25, 0.8, aa / (5.0 * kSunArcsec)));
+    return mix(1.0, mix(penV, umV, um), pen * penK);
+#endif
     return mix(1.0, mix(penV, 0.16, um), pen * penK);
 }
 
@@ -4178,6 +4260,48 @@ float sunspotFactor(vec3 p, float mu, vec3 sunD, float pxS)
     // faculae show toward the limb (their contrast grows as mu falls)
     return f * (1.0 + 0.30 * fac * pow(1.0 - mu, 1.5));
 }
+#ifdef SKY_SENSOR
+// Photo mode's photosphere: the eye's groups (sunspotFactor: the same places, sizes, umbral and penumbral levels) with what
+// a telescope resolves. The outlines are frayed by a displacement of 3 to 1 arcsec, and the granulation is cells 1.4 arcsec
+// across, bright with dark lanes, ~5 % rms as an 8-inch telescope shows it (14 % resolved), each cell turning over in
+// ~10 minutes. Every scale fades out before it is under two pixels, so its mean stays 1 and nothing aliases.
+float sensorPhotosphere(vec3 p, float mu, vec3 sunD, float pxS)
+{
+    vec3  A  = cloud.eclipticPoleENU.xyz;
+    A = normalize(A - sunD * dot(A, sunD));
+    vec3  B2 = cross(A, -sunD);
+    float lat = asin(clamp(dot(p, A), -1.0, 1.0));
+    float lon = atan(dot(p, B2), dot(p, -sunD));
+    vec2  g  = vec2(lon * cos(lat), lat) / kSunArcsec;           // arcsec on the sphere
+    float px = pxS / kSunArcsec;                                 // the pixel, in those arcsec
+    vec2  w  = vec2(0.0);
+    for (int o = 0; o < 3; ++o) {
+        float sc = (o == 0) ? 14.0 : (o == 1) ? 5.5 : 2.4;
+        float am = ((o == 0) ? 3.0 : (o == 1) ? 1.7 : 0.8) * (1.0 - smoothstep(0.2, 0.6, px / sc));
+        if (am > 0.0) w += am * vec2(phNoise(g / sc, 0, 11u + uint(o)), phNoise(g / sc + 31.7, 0, 21u + uint(o)));
+    }
+    vec3  east = normalize(cross(A, p));
+    vec3  pw = normalize(p + (east * w.x + cross(p, east) * w.y) * kSunArcsec);
+    float f  = sunspotFactor(pw, mu, sunD, pxS);
+    float kG = 1.0 - smoothstep(0.3, 0.8, px / 1.4);
+    if (kG > 0.0) {
+        vec2  c  = g / 1.4 + 0.35 * w / 1.4, ci = floor(c), cf = c - ci;
+        float d1 = 9.0, d2 = 9.0, br = 0.0;
+        for (int j = -1; j <= 1; ++j)
+            for (int i = -1; i <= 1; ++i) {
+                uint  h = spHashU(uint(int(ci.x) + i) * 0x9E3779B1u + uint(int(ci.y) + j) * 0x85EBCA77u + 77u);
+                float h0 = float(h & 1023u) / 1023.0, h1 = float((h >> 10) & 1023u) / 1023.0, h2 = float((h >> 20) & 1023u) / 1023.0;
+                float a  = 6.2831853 * (h2 + pc.waveTime / (450.0 + 300.0 * h0));   // (its centre circles: the cells reshape)
+                vec2  o  = vec2(float(i), float(j)) + 0.5 + 0.28 * (vec2(h0, h1) - 0.5) * 2.0 + 0.16 * vec2(cos(a), sin(a)) - cf;
+                float d  = length(o);
+                if (d < d1) { d2 = d1; d1 = d; br = h2; } else d2 = min(d2, d);
+            }
+        float lane = smoothstep(0.0, 0.35, d2 - d1);             // 0 in the lanes, 1 inside a granule
+        f *= 1.0 + kG * mu * (0.15 * (lane - 0.70) + 0.06 * (br - 0.5)) * smoothstep(0.55, 0.95, f);
+    }
+    return f;
+}
+#endif
 #endif
 
 // Moonlight as SKY BRIGHTNESS (2026-10-29, issue 20261029_182916 "High moon phases should attenuate the Milky Way a lot
@@ -4359,6 +4483,9 @@ void main() {
     dir = normalize(enuDir + dFdx(enuDir) * cloud.taaJitter.x + dFdy(enuDir) * cloud.taaJitter.y);
     gDirTaa0 = normalize(enuDir);
 #endif
+#endif
+#ifdef SKY_SENSOR
+    gSensorPixA = max(0.5 * (length(dFdx(dir)) + length(dFdy(dir))), 1e-7);
 #endif
     vec3 sunDir = normalize(sunDirENU.xyz);
 
@@ -6292,6 +6419,9 @@ void main() {
         // is measured as the small offset vector itself (no cancellation) and the edge spans one input pixel. The
         // shading follows the first channel that reaches it (green first), clamped onto the disc.
         float mPixA = max(cloud.mwLook2.w, 1e-7);
+#ifdef SKY_SENSOR
+        mPixA = gSensorPixA;   // (the sensor's own pixel)
+#endif
         vec3  mOff[3];
         for (int c = 0; c < 3; ++c) {
             mOff[c] = dirC[c] - moonDir3 * dot(dirC[c], moonDir3);
@@ -9018,6 +9148,14 @@ void main() {
     // opacity. No separate aurora term needed here; it is terrain-occluded at march time along
     // with everything else in the composite.
     // (A satellite mesh in front of the cloud: mesh_deferred_light.comp, which composites the meshes over this pass.)
+#ifdef SKY_SENSOR
+    // The clouds arrive marched in the eye's eclipse light: to the photometric one (eclipse.glsl), at their mean distance.
+    if (cloud.moonMisc.y > 0.5 && tAirFrontM < 1e11 && (gSensorFlags & 1) == 0) {
+        vec3  pC = (obsPos + dir * tAirFrontM) * 1e-3;
+        float hC = max(length(pC) * 1000.0 - R_EARTH, 0.0), vC = eclipseSunVis(pC, sunDir, 0.0);
+        cloudA.rgb *= (vec3(vC) + 0.25 * eclipseSkyLight(pC, sunDir, hC)) / max(vec3(vC) + 0.25 * eclipseSkyLightEye(pC, sunDir, hC), vec3(1e-6));
+    }
+#endif
     color = color * cloudB.rgb + cloudA.rgb + (cityGlowFront + airFront) * (vec3(1.0) - cloudB.rgb);
 #ifdef SKY_ENV
     // From orbit the curtains are in front of every cloud deck: added on top.
@@ -9088,11 +9226,14 @@ void main() {
                 // at 30 degrees and 21.8 at 60, where the table has 19.1 and 20.7.)
                 float epsS   = degrees(acos(clamp(dot(dir, sunDir), -1.0, 1.0)));
                 float sinB   = abs(dot(dir, cloud.eclipticPoleENU.xyz));
-                float sLat   = min(sinB / max(sin(radians(min(epsS, 90.0))), 0.05), 1.0); // past 90 degrees: sin b alone
-                float eclS10 = (epsS <= 90.0) ? 259.0 * pow(90.0 / max(epsS, 5.0), 2.23)
+                float sLat   = min(sinB / max(sin(radians(min(epsS, 90.0))), 0.004), 1.0); // past 90 degrees: sin b alone
+                // Inside 5 degrees the same power law IS the F corona (2026-12-22): at 4 solar radii it gives 1.06e-4 u,
+                // Baumbach's r^-2.5 term 0.97e-4; at 10, 1.4e-5 and 1.0e-5. It runs in to the limb, rounder there (the F
+                // corona's axis ratio is ~1.3 at 4 radii: the latitude exponent falls to 0.25).
+                float eclS10 = (epsS <= 90.0) ? 259.0 * pow(90.0 / max(epsS, 0.25), 2.23)
                                               : mix(259.0, 147.0, smoothstep(90.0, 135.0, epsS))
                                                 + 33.0 * smoothstep(155.0, 180.0, epsS);
-                float zodS10 = max(eclS10 * exp(-1.5 * sLat * sLat) - 77.0, 0.0);
+                float zodS10 = max(eclS10 * exp(-mix(0.25, 1.5, smoothstep(0.0, 10.0, epsS)) * sLat * sLat) - 77.0, 0.0);
                 sU += vec3(1.0, 0.98, 0.92) * (zodS10 * 2.08e-11 * extS) * cloudB.rgb;
             }
             // The Sun's disc (issue_20261215_203855: no frame of photo mode drew it), in u. 1 u = E_sun / pi, so the disc's
@@ -9104,25 +9245,70 @@ void main() {
             // Sun-line value (cloud.sunCloudT: the Sun past the march's reach, or outside the eye's frame in Live View);
             // the march stops at a transmittance of 0.01, so under ~0.02 the stored value means opaque and the disc fades
             // out over 0.02 - 0.1 as the eye's does (1 % of 4.6e4 u would be a 460-u "Sun" through a thundercloud).
-            // Unrefracted (the eye's disc goes through the refraction table). The instrument's flare is not here: it is
-            // the optics' share of this disc's light (shaders/include/sensor_sun_flare.glsl).
-            if (sunDirENU.w > limbZ - 2.0 * max(kSunAngR, 1e-4) && cosA > 0.99) {
-                float rS   = max(kSunAngR, 1e-4);
-                float angS = 2.0 * asin(clamp(0.5 * length(dir - sunDir), 0.0, 1.0));
-                float pxAS = max(0.5 * (length(dFdx(dir)) + length(dFdy(dir))), 1e-6);
-                // A disc smaller than a pixel is drawn one pixel wide at its flux (pi rE^2 = a pixel at rE = 0.564 px).
-                float rE   = max(rS, 0.564 * pxAS);
-                if (angS < rE + pxAS) {
-                    float covS = 1.0 - smoothstep(max(rE - 0.5 * pxAS, 0.0), rE + 0.5 * pxAS, angS);
-                    if (covS > 0.0) {
-                        float rrS = min((angS * angS) / (rE * rE), 1.0);
-                        float ldS = 1.0 - 0.6 * (1.0 - sqrt(1.0 - rrS));
-                        vec3  sunTransS   = exp(-sunPathTauExact(obsPos, dir, BETA_R, BETA_M));
-                        vec3  cSunT       = min(cloudB.rgb, vec3(cloud.sunCloudT));
-                        float cloudKnownS = smoothstep(0.02, 0.10, dot(cSunT, vec3(1.0 / 3.0)));
-                        sU += (1.25 / (rE * rE)) * ldS * covS * sunTransS * cSunT * cloudKnownS;
-                    }
+            // The instrument's flare is not here: it is the optics' share of this disc's light
+            // (shaders/include/sensor_sun_flare.glsl).
+        }
+        // The Sun (2026-12-22): its disc (the note above) with the eye's sunspot groups, and its corona. Both through the eye's
+        // refraction table, as the Moon's disc is above: with the Moon alone refracted, a totality 65 degrees up had the two
+        // 27 arcsec apart and a sliver of photosphere past the Moon (its margin at 2041-04-30 is ~18). The corona
+        // x (1 - the Moon's coverage), the disc what the coverage leaves of it, so its limb is one smooth edge over them at every phase, with no case for totality.
+        if (tSurface <= 0.0 && cloudT > 0.0 && (gSensorFlags & 1) == 0 && moonCovTaa < 1.0 && sunDirENU.w > limbZ - 0.03
+            && cosA > 0.9930) {
+            float rS   = max(kSunAngR, 1e-4);
+            float pxAS = gSensorPixA;
+            // A disc smaller than a pixel is drawn one pixel wide at its flux (pi rE^2 = a pixel at rE = 0.564 px).
+            float rE   = max(rS, 0.564 * pxAS);
+            vec3  upS  = normalize(obsPos), dTs = dir, onSS = vec3(1.0), angS3;
+            vec4  colS = vec4(-1.0);
+            {
+                bool  rOn = refrInfo.x > 1.5 && refrInfo.z > 0.5;
+                float czS = dot(upS, dir);
+                vec4  rsS = rOn ? refrLookup(asin(clamp(czS, -1.0, 1.0)), colS) : vec4(0.0);
+                vec3  puS = upS - dir * czS;
+                puS = dot(puS, puS) > 1e-12 ? normalize(puS) : vec3(0.0);
+                for (int c = 0; c < 3; ++c) {
+                    float Rc = rsS[c];
+                    if (Rc >= 1.0) { onSS[c] = 0.0; Rc = 0.0; }
+                    vec3 dt = dir * cos(Rc) - puS * sin(Rc);
+                    if (c == 1) dTs = dt;
+                    angS3[c] = 2.0 * asin(clamp(0.5 * length(dt - sunDir), 0.0, 1.0));
                 }
+            }
+            vec3  sunTransS = colS.x >= 0.0 ? exp(-refrTau(colS, BETA_R, BETA_M, 0.0)) : exp(-sunPathTauExact(obsPos, dir, BETA_R, BETA_M));
+            vec3  cSunT     = min(cloudB.rgb, vec3(cloud.sunCloudT));
+            float moonK     = 1.0 - moonCovTaa;
+            float I0        = 1.25 / (rE * rE);
+            if (min(angS3.r, min(angS3.g, angS3.b)) < rE + pxAS) {
+                vec3 covS = clamp((vec3(rE) - angS3) / pxAS + 0.5, 0.0, 1.0) * onSS;   // (the Moon's own ramp, above)
+                // What shows is the strip between the two limbs, not the product of two coverages: in a pixel both limbs cross
+                // the product left a beaded ring of photosphere through a whole totality (each percent of it is 500 u).
+                covS = max(covS - vec3(moonCovTaa), vec3(0.0));
+                if (max(covS.r, max(covS.g, covS.b)) > 0.0) {
+                    vec3  e1S = normalize(cross(sunDir, abs(sunDir.z) < 0.99 ? vec3(0, 0, 1) : vec3(1, 0, 0)));
+                    vec3  e2S = cross(sunDir, e1S);
+                    vec2  xyS = vec2(dot(dTs, e1S), dot(dTs, e2S)) / rE;
+                    float rrS = min(dot(xyS, xyS), 1.0);
+                    float muS = sqrt(1.0 - rrS);
+                    float ldS = 1.0 - 0.6 * (1.0 - muS);
+                    float spS = (pxAS < 0.5 * rE) ? sensorPhotosphere(xyS.x * e1S + xyS.y * e2S - muS * sunDir, muS, sunDir,
+                                                                      pxAS / rE / max(muS, 0.15)) : 1.0;
+                    float cloudKnownS = smoothstep(0.02, 0.10, dot(cSunT, vec3(1.0 / 3.0)));
+                    sU += (I0 * ldS * spS * cloudKnownS) * covS * sunTransS * cSunT;
+                }
+            }
+            // The corona, in radiance: solarCoronaDyn's structure is in units of 1e-6 of the disc's CENTRE brightness (Baumbach
+            // 1937, as in Allen: 1e-6 (0.0532 r^-2.5 + 1.425 r^-7 + 2.565 r^-17); 1.3e-6 at 1.1 radii, 4e-9 at 3, 1.7e-9 at
+            // 4). Its r^-2.5 term is the F corona: dust, smooth, drawn as the inner end of the zodiacal light above. The other
+            // two are the electrons' and carry the structure. There is no gate: by day the sky (0.1 to 1 u here) is over
+            // it, in totality (~1e-4 u) it is over the sky, and an airless eye with the Sun occulted has it alone. Only the
+            // cost is gated: where even its brightest strand is under a two-hundredth of what the pixel holds it is not evaluated.
+            float rC = length(dTs - sunDir * dot(dTs, sunDir)) / rS;
+            if (rC >= 1.0 && rC < kCoronaDynMaxR && onSS.g > 0.5) {
+                float cI = 1e-6 * 1.25 / (rS * rS);
+                float cMax = cI * (4.0 * (1.425 * pow(rC, -7.0) + 2.565 * pow(rC, -17.0)) + 0.6 * pow(rC, -2.2) + (rC < 1.2 ? 6.0 : 0.0));
+                if (cMax > 0.005 * dot(sU, vec3(0.2126, 0.7152, 0.0722)))
+                    sU += solarCoronaDyn(dTs, sunDir) * (cI * moonK) * sunTransS
+                        * ((corInfo.w > 0.5) ? cloudB.rgb : cSunT);   // (the coronagraph's occulter forces sunCloudT to 0)
             }
         }
         // (a surface's distance carries, in its 12 lowest mantissa bits (5e-4 of the distance; 18 on water, 3%): bits 0-5 the clouds'

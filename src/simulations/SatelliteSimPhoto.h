@@ -425,7 +425,8 @@ struct SatelliteSim::PhotoState
     double cropAspect = 0.0;       // > 0: the target cut to this width / height about its centre (a video's frame)
     bool pointRaDec = false;
     double az = 180.0, alt = 60.0, ra = 0.0, dec = 0.0, roll = 0.0;
-    int tracking = 2;              // 0 fixed, 1 alt-az, 2 equatorial, 3 satellite-rate
+    int tracking = 2;              // 0 fixed, 1 alt-az, 2 equatorial, 3 satellite-rate, 4 the Sun (its centre, its axis up)
+    double sunOffX = 0.0, sunOffY = 0.0; // track=sun: the boresight off the centre, arcsec to the right / up in its frame
     int trackSat = -1;
     double exposureS = 30.0, subStepS = 0.5, seeing = 2.0;
     bool extinction = true;
@@ -683,6 +684,10 @@ struct SatelliteSim::PhotoState
     // Another filter on a mono instrument (photo::Instrument::setFilter: B V R I L g r Ha OIII SII, "" = the
     // table's own). False + err: a colour sensor or an unknown name. Not during an exposure.
     bool setFilter(const std::string &name, std::string *err = nullptr);
+    // The solar filter's density on every instrument (photo::Instrument::solarNd; 0 = off, 3.8 and 5 are the films sold).
+    // False + err during an exposure. solarNdFrom: "nd5", "5", "on", "nd3.8", "none"; negative = not a filter.
+    bool setSolar(double nd, std::string *err = nullptr);
+    static double solarNdFrom(const std::string &name);
     bool framePending = false; // an exposure finished and its frame has not been handed to the hooks
 
     // ── The rendered scene in the exposure (SatelliteSimPhotoSceneHook.cpp; photo-mode.md "The scene in an exposure") ──
@@ -967,6 +972,7 @@ struct SatelliteSim::PhotoState
     // Sun's direction in that image's axes (x right, y up, z forward); tanX / tanY = tan of its half field; pixAngle =
     // a pixel's angle on the axis; rotRad = the sensor's +x axis in that image, from its +x towards +y (down): 0 when
     // the image is the sensor's own. False = no flare (off, or the Sun behind the camera / too far outside the field).
+    static glm::dvec3 sunApparentEnu(const SatelliteSim &sim); // the Sun's centre as the sensor draws it: refracted (the eye's table)
     bool sunFlareSetup(const SatelliteSim &sim, const glm::dvec3 &sunCam, double tanX, double tanY, double pixAngle, double rotRad,
                        satphoto::SunFlarePC &out) const;
     // A scene render (W x H x 4: rgb in u, a = sat_sky.frag's mask) gets the flare added to its rgb: the Sun's light is
