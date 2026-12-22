@@ -213,6 +213,9 @@ void main()
         float rObs = max(pc.obs.x, R_EARTH + 1.0);
         float zLimb = -sqrt(max(0.0, 1.0 - (R_EARTH / rObs) * (R_EARTH / rObs)));
         if (d.z < zLimb) cloudVis = 0.0;
+        // Behind the Moon's disc (an eclipse beside the comet): its topocentric direction from the Earth-centred position.
+        vec3 toMoon = normalize(cloud.moonCenter.xyz - vec3(0.0, 0.0, pc.obs.x * 1e-3));
+        if (length(cross(d, toMoon)) < cloud.moonCenter.w && dot(d, toMoon) > 0.0) cloudVis = 0.0;
         outColor = vec4(rgb * (kCometUPerLum * ext * cloudVis), 0.0);
         return;
     }
