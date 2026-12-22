@@ -37,6 +37,8 @@ def main():
     font = next((f for f in fonts if os.path.exists(f)), None)
     if font:
         src["fonts/ui.ttf"] = font
+        if font == fonts[0]:     # Selawik (SIL Open Font License 1.1): Segoe UI's metrics, so the UI is laid out as on Windows
+            src["fonts/LICENSE.txt"] = os.path.join(ROOT, "web", "fonts", "LICENSE.txt")
         if font != fonts[0]:
             print("files: web/fonts/ui.ttf is missing: lending", os.path.basename(font), "(local testing only)")
     # The satellite models' bake (16 s of a first start in the browser): the cache any desktop build writes beside its exe,

@@ -2,6 +2,7 @@
 // vkCmd* calls are recorded into a list and replayed into a WebGPU encoder at vkQueueSubmit, because a few things have
 // to happen before the pass that needs them: indirect arguments of point draws, uploads, the size of the push ring.
 #include "internal.h"
+#include <emscripten/heap.h>
 #include <emscripten/em_js.h>
 #include <emscripten/emscripten.h>
 #include <algorithm>
@@ -320,17 +321,23 @@ struct Encoder
     void refreshCopy(VkImageView v)
     {
         VkImage m = v->img;
-        if (m->wasVersion == m->version || !m->was) return;
+        if (v->wasVersion == m->version || !m->was) return;
         endCompute();
-        WGPUTexelCopyTextureInfo s{}, t{};
-        s.texture = m->tex, t.texture = m->was;
-        s.mipLevel = t.mipLevel = v->desc.baseMipLevel;
-        s.origin.z = t.origin.z = m->is3D ? 0 : v->desc.baseArrayLayer;
-        s.aspect = t.aspect = WGPUTextureAspect_All;
-        const uint32_t l = v->desc.baseMipLevel + m->shrink;
-        const WGPUExtent3D ex{std::max(1u, m->w >> l), std::max(1u, m->h >> l), m->is3D ? std::max(1u, m->d >> v->desc.baseMipLevel) : v->desc.arrayLayerCount};
-        wgpuCommandEncoderCopyTextureToTexture(e(), &s, &t, &ex);
-        m->wasVersion = m->version;
+        const auto &d = v->desc;
+        const uint32_t mips = d.mipLevelCount == WGPU_MIP_LEVEL_COUNT_UNDEFINED ? m->mips - d.baseMipLevel : d.mipLevelCount;
+        const uint32_t layers = d.arrayLayerCount == WGPU_ARRAY_LAYER_COUNT_UNDEFINED ? m->layers - d.baseArrayLayer : d.arrayLayerCount;
+        for (uint32_t k = d.baseMipLevel; k < d.baseMipLevel + mips; ++k)
+        {
+            WGPUTexelCopyTextureInfo s{}, t{};
+            s.texture = m->tex, t.texture = m->was;
+            s.mipLevel = t.mipLevel = k;
+            s.origin.z = t.origin.z = m->is3D ? 0 : d.baseArrayLayer;
+            s.aspect = t.aspect = WGPUTextureAspect_All;
+            const uint32_t l = k + m->shrink;
+            const WGPUExtent3D ex{std::max(1u, m->w >> l), std::max(1u, m->h >> l), m->is3D ? std::max(1u, m->d >> k) : layers};
+            wgpuCommandEncoderCopyTextureToTexture(e(), &s, &t, &ex);
+        }
+        v->wasVersion = m->version;
     }
     WGPUBindGroup group(int bp, uint32_t g, GroupLayout *gl)
     {
@@ -1180,7 +1187,7 @@ VkResult vkAcquireNextImageKHR(VkDevice, VkSwapchainKHR s, uint64_t, VkSemaphore
         static int n;
         static double t;
         const double now = emscripten_get_now();
-        logf(0, "frame %d: %.1f ms, submits %llu done %llu", n++, now - t, (unsigned long long)submitSerial, (unsigned long long)doneSerial);
+        logf(0, "frame %d: %.1f ms, submits %llu done %llu, heap %zu MB", n++, now - t, (unsigned long long)submitSerial, (unsigned long long)doneSerial, emscripten_get_heap_size() >> 20);
         t = now;
     }
     takeReloads();

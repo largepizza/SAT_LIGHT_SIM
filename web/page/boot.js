@@ -4,6 +4,7 @@
 (async () => {
   const q = new URLSearchParams(location.search), note = document.getElementById('note'), canvas = document.getElementById('canvas');
   const test = q.has('test');
+  Error.stackTraceLimit = 60;
   const post = (path, body) => fetch(path, { method: 'POST', body, keepalive: false }).catch(() => {});
   let logQ = [], logT = 0;
   const flushLog = () => { logT = 0; const b = logQ.join('\n'); logQ = []; if (b) return post('__log', b); };

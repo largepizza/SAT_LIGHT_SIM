@@ -63,7 +63,7 @@ target_link_options(satlightsim PRIVATE ${COMMON} -O1 -Wno-pthreads-mem-growth
     -Wl,--wrap=glfwCreateWindow,--wrap=glfwGetWindowSize,--wrap=glfwGetCursorPos,--wrap=glfwSetCursorPos
     -Wl,--wrap=glfwSetCursorPosCallback,--wrap=glfwGetWindowMonitor,--wrap=glfwSetWindowMonitor
     -sJSPI                          # a wait suspends main() instead of blocking the page
-    -sPTHREAD_POOL_SIZE=20 -sDEFAULT_PTHREAD_STACK_SIZE=2MB -sSTACK_SIZE=4MB
+    -sPTHREAD_POOL_SIZE=28 -sDEFAULT_PTHREAD_STACK_SIZE=2MB -sSTACK_SIZE=4MB
     -sINITIAL_MEMORY=768MB -sALLOW_MEMORY_GROWTH -sMAXIMUM_MEMORY=4GB
     -sEXIT_RUNTIME=1 -sINVOKE_RUN=1 -sASSERTIONS=1 -sFORCE_FILESYSTEM -lidbfs.js
     -sEXPORTED_RUNTIME_METHODS=FS,IDBFS,callMain -sINCOMING_MODULE_JS_API=canvas,preRun,print,printErr,arguments,onExit,onAbort,locateFile,noExitRuntime

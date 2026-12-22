@@ -83,8 +83,8 @@ struct VkImage_T
     WGPUTextureFormat wf{};
     uint32_t w = 0, h = 0, d = 1, mips = 1, layers = 1, samples = 1;
     uint32_t shrink = 0;               // a 2D size past the browser's limit is halved this many times (vkw: copyBufferToImage)
-    WGPUTexture was = nullptr;         // a copy for shaders that read and write it (Binding::copyOf), made on demand
-    uint64_t version = 0, wasVersion = ~0ull;    // `was` holds this version
+    WGPUTexture was = nullptr;         // a copy for shaders that read and write it (refreshCopy), made on demand
+    uint64_t version = 0;              // counts the writes
     void touch() { fresh = false, ++version; }
     bool is3D = false, fresh = true;   // fresh: nothing has written it, so it still holds zeros
     VmaAllocation alloc = nullptr;
@@ -95,6 +95,7 @@ struct VkImageView_T
     VkImage img = nullptr;
     WGPUTextureViewDescriptor desc{};
     WGPUTextureView view = nullptr, single = nullptr;   // single: its first mip alone, for storage and attachments
+    uint64_t wasVersion = ~0ull;       // the version of the image this view's part of `was` holds
     WGPUTextureView get(bool oneMip);
 };
 struct VkSampler_T

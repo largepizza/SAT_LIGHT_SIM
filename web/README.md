@@ -18,10 +18,27 @@ node web/tools/run.js --live --out out/   # stays open for: node web/tools/live.
 
 `run.js` uses Chrome's software adapter unless given `--gpu`: slow (about two minutes of shader compilation at the start)
 but it never touches the graphics card. `--trace 1` logs pipelines and frames, `--trace 2` times every pass.
-A server must send `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`.
+`web/fonts/ui.ttf` is Selawik (SIL Open Font License), which has Segoe UI's character widths.
 
-`web/fonts/ui.ttf` must be a font that may be redistributed. Without it the local server lends this machine's UI font,
-which must not be published.
+## Publish
+
+```bash
+python web/tools/pack.py web/build dist   # a static site: files gzipped, in parts of at most 20 MB, checksums in their addresses
+node web/tools/serve.js dist              # try it
+```
+
+The host must send `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`. A
+visitor downloads only the files the app opens.
+
+## Test
+
+| Tool | Use |
+|---|---|
+| `tools/live.js <out> "cmds"` or `-f file` | Harness batches against a `--live` run. `web reload a.frag b.comp` in a batch takes these converted shaders from the server again. At seconds a frame `wait N` stops after 2 s of real time: `wait N maxs=0` runs N frames. |
+| `run.js --free`, then `tools/input.js <out> "move x y; click x y; key Tab; shot a"` | The app as a visitor sees it, with real mouse and keyboard events. |
+| `tools/compare.py <web captures> <desktop captures> a=b ... -o sheet.png` | Web and desktop side by side, with the mean difference. Match `moon.sky_exposure` of the two states first: `set clouds_v2.auto_exposure 0`, `set clouds_v2.exposure_ev X`. |
+| `tools/check_layouts.py <web shaders> <desktop shaders>` | Every buffer member's offset, type and stride against the desktop's SPIR-V. `sat_orbit`'s `beamGlowDome` is the one intended difference. |
+| `tools/bake_noise.py` | The three noise volumes, computed on the CPU. The software adapter would need an hour for them, so `run.js` leaves them blank without this. |
 
 ## How it works
 
@@ -43,12 +60,16 @@ What WebGPU lacks, and what stands in for it:
 - **Combined samplers**: the sampler is a second binding, at texture binding + 200.
 - **Images both read and written** (other than r32): the shader reads a copy, at binding + 400, refreshed before a
   dispatch when the image has changed.
-- **A texture sampled and written by one dispatch**: the sampled half gets a stand-in (such shaders use only one of the two).
+- **A texture sampled and written by one dispatch** (`cloud_v2_sunlut.comp` reads the layers its last pass wrote): the
+  shader reads a copy made just before the dispatch.
 - **Indirect arguments in a buffer the dispatch writes**: copied aside first.
 - **10 storage buffers a stage**: `sat_orbit.comp` has 12; one is bound as a uniform buffer and one shares another's buffer
   (`PATCH` in `build_shaders.py`, `joinBuffers` in `vkwgpu/resources.cpp`).
 - **16 textures a stage**: the app's own fallback for such devices (no terrain clipmap); `mesh_deferred_light.comp` binds
   the two reflection probes that exist, not eight.
 - **Textures past the device's 2D limit**: stored at half size.
+- **Block members at fixed offsets** (`layout(offset = N)`): padding is added in the converted GLSL (`fix_offset`).
+- **The window**: the canvas fills the page at native pixels, and one GLFW screen coordinate is one pixel
+  (`vkwgpu/window.cpp`, linked with `--wrap`).
 - **Mapped memory**: a CPU copy, compared and sent before each submit; what shaders write into it is read back after.
 - **Pipelines** are created when first used, all those of one submit in parallel.

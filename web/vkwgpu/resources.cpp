@@ -726,6 +726,17 @@ static WGPUSampler dummySampler(bool compare)
     }
     return s[compare];
 }
+// The texture an image's copy lives in, for shaders that read what they also write (commands.cpp, refreshCopy).
+static WGPUTexture copyOf(VkImage m)
+{
+    if (m->was) return m->was;
+    WGPUTextureDescriptor d{};
+    d.dimension = m->is3D ? WGPUTextureDimension_3D : WGPUTextureDimension_2D;
+    d.size = {std::max(1u, m->w >> m->shrink), std::max(1u, m->h >> m->shrink), m->is3D ? m->d : m->layers};
+    d.format = m->wf, d.mipLevelCount = m->mips, d.sampleCount = 1;
+    d.usage = WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopyDst;
+    return m->was = wgpuDeviceCreateTexture(dev(), &d);
+}
 static bool writtenHere(VkDescriptorSet set, GroupLayout *gl, VkImageView v)
 {
     for (const Binding &b : gl->bindings)
@@ -813,28 +824,22 @@ VkDescriptorSet_T::Group &bindGroup(VkDescriptorSet set, GroupLayout *gl)
             {
                 if (b.copyOf >= 0)
                 {
-                    VkImage m = s->view->img;
-                    if (!m->was)
-                    {
-                        WGPUTextureDescriptor d{};
-                        d.dimension = m->is3D ? WGPUTextureDimension_3D : WGPUTextureDimension_2D;
-                        d.size = {std::max(1u, m->w >> m->shrink), std::max(1u, m->h >> m->shrink), m->is3D ? m->d : m->layers};
-                        d.format = m->wf, d.mipLevelCount = m->mips, d.sampleCount = 1;
-                        d.usage = WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopyDst;
-                        m->was = wgpuDeviceCreateTexture(dev(), &d);
-                    }
                     WGPUTextureViewDescriptor vd = s->view->desc;
                     vd.mipLevelCount = 1;
-                    g.own.push_back(e.textureView = wgpuTextureCreateView(m->was, &vd));
+                    g.own.push_back(e.textureView = wgpuTextureCreateView(copyOf(s->view->img), &vd));
                     g.copied.push_back(s->view);
                     break;
                 }
-                // Sampled and written by one dispatch: Vulkan lets a shader hold both as long as it does not use both (the
-                // weather map's level 1 pass is handed level 1 as its source and ignores it). WebGPU does not.
+                // Sampled and written by one dispatch: Vulkan lets a shader hold both as long as it does not read what it
+                // writes (the Sun's table: one pass reads the layers the pass before wrote, and writes others). WebGPU
+                // does not: the shader reads a copy made just before the dispatch.
                 if (b.kind == Binding::Texture && writtenHere(set, gl, s->view))
                 {
-                    logf(1, "binding %u samples what the same dispatch writes: using a stand-in", bn);
-                    e.textureView = dummyView(b);
+                    const VkImage m = s->view->img;
+                    logf(0, "binding %u samples a texture the same dispatch writes (%ux%ux%u, mip %u): it reads a copy", bn, m->w, m->h,
+                         m->is3D ? m->d : m->layers, s->view->desc.baseMipLevel);
+                    g.own.push_back(e.textureView = wgpuTextureCreateView(copyOf(m), &s->view->desc));
+                    g.copied.push_back(s->view);
                     break;
                 }
                 e.textureView = s->view->get(b.kind == Binding::Image);
