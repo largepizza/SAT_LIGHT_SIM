@@ -177,9 +177,27 @@ void syncHost(VkBuffer b)
 Module::~Module()
 {
     if (mod) wgpuShaderModuleRelease(mod);
+    if (flat) wgpuShaderModuleRelease(flat);
 }
-WGPUShaderModule Module::get()
+// Vulkan ignores a fragment depth written where the pass has no depth aspect; WebGPU refuses the pipeline. There the
+// shader writes a colour output no target takes instead.
+WGPUShaderModule Module::get(bool noDepth)
 {
+    static const char kDepth[] = "@builtin(frag_depth)";
+    const size_t at = noDepth ? code.find(kDepth) : std::string::npos;
+    if (noDepth && flat) return flat;
+    if (at != std::string::npos)
+    {
+        std::string t = code;
+        t.replace(at, sizeof kDepth - 1, "@location(7)");
+        WGPUShaderSourceWGSL src{};
+        src.chain.sType = WGPUSType_ShaderSourceWGSL;
+        src.code = sv(t);
+        WGPUShaderModuleDescriptor d{};
+        d.nextInChain = &src.chain;
+        d.label = sv(name);
+        return flat = wgpuDeviceCreateShaderModule(dev(), &d);
+    }
     if (!mod)
     {
         WGPUShaderSourceWGSL src{};
@@ -189,8 +207,7 @@ WGPUShaderModule Module::get()
         d.nextInChain = &src.chain;
         d.label = sv(name);
         mod = wgpuDeviceCreateShaderModule(dev(), &d);
-        code.clear();
-        code.shrink_to_fit();
+        if (code.find(kDepth) == std::string::npos) code.clear(), code.shrink_to_fit();
     }
     return mod;
 }
@@ -661,7 +678,7 @@ WGPURenderPipeline renderPipeline(VkPipeline p, float bias, float clamp, float s
                 targets[i].blend = &blends[i];
             }
         }
-        fs.module = p->fs->get();
+        fs.module = p->fs->get(p->depthFormat == WGPUTextureFormat_Undefined || p->depthFormat == WGPUTextureFormat_Stencil8);
         fs.entryPoint = sv("main");
         fs.constantCount = fc.e.size();
         fs.constants = fc.e.data();

@@ -11595,6 +11595,9 @@ private:
     void computeReflectorTargetElevationRadius(int ti);
     void loadSettings(); // reads settings.json; silently uses defaults if missing
     void saveSettings(); // writes settings.json next to exe
+#ifdef __EMSCRIPTEN__
+    void webAutosave(); // a browser tab closes without cleanup(): saves what changed, every few seconds
+#endif
     // UC1: overwrites debugDisableMask/renderScale/advanced sliders per the named preset's table
     // (no-op data-wise for Custom — see GraphicsPreset comment). Recreates the render-scale
     // offscreen target since presets can change renderScale.

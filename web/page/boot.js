@@ -115,8 +115,9 @@
         M.addRunDependency('user');
         FS.syncfs(true, () => M.removeRunDependency('user'));
         const save = () => FS.syncfs(false, () => {});
-        setInterval(save, 15000);
+        setInterval(save, 5000);
         addEventListener('visibilitychange', save);
+        addEventListener('pagehide', save);
       }
       FS.chdir('/app');
       note.hidden = true;

@@ -1,7 +1,7 @@
 // Mouse and keyboard for a web app started with `node web/tools/run.js --free --out <dir>` (or --live).
 //   node web/tools/input.js <dir> "move 400 300; down; move 600 300; up; click 100 80; wheel -120; key Tab; hold KeyW 2; wait 1; shot a"
 // Real browser events through DevTools; `eval <expression>` alone prints a value of the page;
-// `shot <name>` writes <dir>/<name>.png of the page.
+// `reload` loads the page again (same browser profile); `shot <name>` writes <dir>/<name>.png of the page.
 const fs = require('fs'), path = require('path');
 const [dir, text] = process.argv.slice(2);
 const KEYS = { Tab: 9, Enter: 13, Escape: 27, Space: 32, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, F1: 112, F11: 122 };
@@ -30,6 +30,7 @@ const KEYS = { Tab: 9, Enter: 13, Escape: 27, Space: 32, ArrowLeft: 37, ArrowUp:
     else if (w === 'key') { await key('rawKeyDown', a); await sleep(+process.env.CLICK_S || 0.1); await key('keyUp', a); }
     else if (w === 'hold') { await key('rawKeyDown', a); await sleep(+b); await key('keyUp', a); }
     else if (w === 'wait') await sleep(+a);
+    else if (w === 'reload') await send('Page.reload', {});
     else if (w === 'eval') console.log(JSON.stringify((await send('Runtime.evaluate', { expression: c.slice(5), returnByValue: true, awaitPromise: true })).result.value));
     else if (w === 'shot') { const r = await send('Page.captureScreenshot', { format: 'png' }); fs.writeFileSync(path.join(dir, a + '.png'), Buffer.from(r.data, 'base64')); }
     else throw new Error('unknown: ' + c);

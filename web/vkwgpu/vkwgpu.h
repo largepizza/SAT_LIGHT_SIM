@@ -42,8 +42,8 @@ struct Module    // shared by the VkShaderModule and the pipelines made from it
     std::vector<uint32_t> outputs;
     std::vector<std::pair<uint32_t, bool>> overrides;   // @id numbers present in the text
     bool points = false, usesPush = false, usesDraw = false;
-    WGPUShaderModule mod = nullptr;
-    WGPUShaderModule get();
+    WGPUShaderModule mod = nullptr, flat = nullptr;
+    WGPUShaderModule get(bool noDepth = false);         // noDepth: for a pass without a depth aspect (see its body)
     ~Module();
 };
 

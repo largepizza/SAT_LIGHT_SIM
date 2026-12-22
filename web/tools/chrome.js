@@ -27,3 +27,18 @@ exports.launch = (url, { software = true, headless = true, port = 0, size = '128
   process.on('exit', kill);
   return { child, kill, profile };
 };
+// Megabytes held by the graphics process of the browser with this DevTools port. The software adapter can take 30 GB to
+// compile one large shader: whoever leaves a browser running watches this.
+exports.gpuMemory = async port => {
+  const { webSocketDebuggerUrl } = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json();
+  const ws = new WebSocket(webSocketDebuggerUrl);
+  try {
+    await new Promise((r, x) => { ws.onopen = r; ws.onerror = x; });
+    const info = await new Promise((r, x) => { ws.onmessage = m => r(JSON.parse(m.data).result); setTimeout(() => x(new Error('no answer')), 8000); ws.send('{"id":1,"method":"SystemInfo.getProcessInfo"}'); });
+    const gpu = info.processInfo.find(p => p.type === 'GPU');
+    if (!gpu) return 0;
+    if (process.platform !== 'win32') return +execFileSync('ps', ['-o', 'rss=', '-p', String(gpu.id)]).toString() / 1024;
+    const line = execFileSync('tasklist', ['/FI', `PID eq ${gpu.id}`, '/FO', 'CSV', '/NH']).toString().trim();
+    return +line.split('","')[4].replace(/\D/g, '') / 1024;
+  } finally { ws.close(); }
+};

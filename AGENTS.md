@@ -80,6 +80,7 @@ One file per area in `docs/subsystems/` (sizes as of 2026-11-03). Outline it, th
 | Photo mode: sensor target in electrons, instruments, exposures, tracking, `sensor`, its gate | `photo-mode.md` (306) |
 | Ambient sound, music, tonality | `sound.md` (23) |
 | GPU / CPU profiling, knockouts, hitches, every perf pass | `perf.md` (56) |
+| The browser (WebGPU) build: shader conversion, the Vulkan layer, its test tools | `web/README.md` |
 | How the harness is wired into the app | `harness-internals.md` (4) + `docs/HARNESS.md` |
 | The pre-split CLAUDE.md index | `README.md` |
 

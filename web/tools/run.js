@@ -4,10 +4,11 @@
 // Chrome's software adapter is the default: slow, but it leaves the graphics card alone. --gpu uses the real one.
 // --live keeps the app open for batches from `node web/tools/live.js` (its address goes to <out>/live.json).
 // --free runs the app as a visitor sees it (no harness), for `node web/tools/input.js`.
+// --mem <MB> ends the run when the browser's graphics process holds more (default 9000).
 // --shot takes page screenshots at those seconds, for when the app does not get far enough to capture itself.
 const fs = require('fs'), path = require('path'), http = require('http');
-const { launch } = require('./chrome.js'), { serve } = require('./serve.js');
-const opt = { out: '', size: '1280x720', timeout: 100, build: path.join(__dirname, '..', 'build'), shot: '' };
+const { launch, gpuMemory } = require('./chrome.js'), { serve } = require('./serve.js');
+const opt = { out: '', size: '1280x720', timeout: 100, mem: 9000, build: path.join(__dirname, '..', 'build'), shot: '' };
 let cmds = '';
 for (let i = 2; i < process.argv.length; i++) {
   const a = process.argv[i];
@@ -64,4 +65,10 @@ async function cdp(port, method, params) {
       catch (e) { console.log(`screenshot at ${s} s failed: ${e.message}`); }
     }, s * 1000);
   setTimeout(() => { console.log('timed out'); finish(124); }, opt.timeout * 1000);
+  setInterval(async () => {
+    try {
+      const mb = await gpuMemory(port);
+      if (mb > opt.mem) { logf.write(`${since()} E [run] the graphics process holds ${Math.round(mb)} MB: stopped\n`); console.log(`stopped: ${Math.round(mb)} MB`); finish(125); }
+    } catch (e) {}
+  }, 8000);
 })().catch(e => { console.error(e); finish(2); });

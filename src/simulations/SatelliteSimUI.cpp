@@ -726,6 +726,9 @@ void SatelliteSim::buildUI(float dt, UIRenderer &ui)
     // camera/observer/settings they change. A no-op outside a harness run.
     harnessUi_ = &ui;
     harnessTick();
+#ifdef __EMSCRIPTEN__
+    webAutosave();
+#endif
     if (ctx_) photoPoll(*ctx_); // photo mode: finish exposures, run sequences (SatelliteSimPhotoExport.cpp)
     photoWindowTick();          // ... and its window's share: the viewfinder, the export's result (SatelliteSimPhotoWindow.cpp)
     // ... and the scene renders an exposure waits for (SatelliteSimPhotoSceneHook.cpp). After the window's tick: an
@@ -11229,6 +11232,21 @@ void SatelliteSim::saveSettings()
         fprintf(stderr, "[SatelliteSim] Failed to save settings.json: %s\n", e.what());
     }
 }
+
+#ifdef __EMSCRIPTEN__
+void SatelliteSim::webAutosave()
+{
+    static double next = 0.0;
+    static size_t saved = 0;
+    const double now = glfwGetTime();
+    if (now < next || cineActive()) return;
+    next = now + 4.0;
+    const size_t h = std::hash<std::string>{}(buildSettingsJson().dump());
+    if (h == saved) return;
+    saved = h;
+    saveSettings();
+}
+#endif
 
 // Everything saveSettings persists, as one object. Also the harness's `get` (docs/HARNESS.md).
 nlohmann::json SatelliteSim::buildSettingsJson()
