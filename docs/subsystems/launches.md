@@ -1886,7 +1886,8 @@ launches follow per-program cadences (no real manifest).
   returns 12 % still come down over the US (28 % before): no other pass free in 5 days.
   `launch check` over 30,505 batches: arrivals 7.7 m off their slots at most (as before), 29,292 of 29,347 ships caught;
   `padstats` 0 / 0 / 0. Cost: prewarm 995 -> 962 ms, the background build after a jump 3.1 -> 3.3 s for 5817 batches,
-  0.32 -> 0.55 s for 733; nothing per frame (`cpu_split_ms` window / visuals within noise).
+  0.32 -> 0.55 s for 733; nothing per frame (`cpu_split_ms` window / visuals within noise;
+  `hitch_check.py --scenarios A,C` within its limits, worst frame 60 ms at 1 yr/s).
   **Not solved**: any southbound Gulf flight crosses Mexico or Central America (thinly peopled Tehuantepec is the best
   gap); the Cape's sun-synchronous corridor crosses Florida or Cuba whatever the dogleg (6e-5 on the proxy), so it is the
   overflow; ships that flew the same corridor come back over Starbase at the same time, so some pairs land minutes apart on
