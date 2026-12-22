@@ -1570,7 +1570,6 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
     applyStarmindBusPitch(ctx); // the live bus pitch: a few floats of the type table
     cv2SyncShapeVolume(ctx);   // before anything below binds a set that reads the shape volume
     cv2EnsureCdcBuffer(ctx);   // ... or the clipmap
-    cv2EnsureRayBuffer(ctx);   // ... or the staged march's rays
     skyTaaFrameDt = dt;
     videoFrameTick(dt); // the video recorder's clock (SatelliteSimVideo.cpp)
     {
@@ -1647,6 +1646,10 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             createSkyLowResResources(ctx);
         }
     }
+    // The staged march's rays: after what makes the clouds and their grid (above), so that their first frame, and the first
+    // after a resize, has it (without it the frame builds and runs the one-shader march: 20 s of compiling in a browser).
+    // Nothing that binds the march's sets is recorded yet.
+    cv2EnsureRayBuffer(ctx);
 
     // UC6: pick up a finished background screenshot encode, if any (see finalizeScreenshot()'s
     // comment for why the encode runs on a thread). Polled here (always runs, every frame)

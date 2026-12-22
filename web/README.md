@@ -118,7 +118,7 @@ What WebGPU lacks, and what stands in for it:
   a submit needs go first, and the page says how many are left.
   `?prewarm=N` sets how many at a time, 0 only when used (a software adapter's default: it has no idle cores). A traced
   run logs `first use: <name>` for each, with its specialization constants; `tools/warm_list.py` checks `warm.json`
-  against that. It names the set of constants where the app makes several (`cloud_v2_march.comp[2=0,4=1]`).
+  against that. It names the set of constants where the app makes several (`cloud_v2_walk.comp[2=0,4=1]`).
 - **What a second visit finds** (Chrome 159, measured from its cache files and read in its source). Every pipeline is stored
   twice: the compiled shader, and the driver's own form of it about three times larger. Low and the rest are 19 MB, and
   Chrome loads 6 MB of them at the start of a visit, for all sites together: newest first, each pushing out what came
@@ -133,6 +133,9 @@ What WebGPU lacks, and what stands in for it:
   rounds of `warm.json` are there (`webHoldFullGraphics`, after the UI and before anything draws). Not in a harness run, unless `--env SATLIGHTSIM_WEB_HOLD=1`.
   Measured on an RTX 3070 Ti with an empty cache (960x540, 2026-12-22): Low draws 46 s after it is picked, 45 s of that the
   mixed sky shader; the click itself stops the picture for 0.26 s, and Planetarium runs at 60 frames a second meanwhile.
+  The clouds must find every shader they use there: the one-shader march, which only a frame without the staged march's
+  buffer runs, was asked for after the wait and cost 20 s more (72.7 s after the page opened to the last compile, 50.8 s since
+  that buffer is made before the first cloud frame, `cv2EnsureRayBuffer`).
 - **Threads**: 36 workers start with the page, and the app sees at most 8 cores (`page/files.js`), so its bursts of
   threads fit. One that ends is kept for the next (`vkwgpu/threads.cpp`): only the page's own thread can start a worker,
   between frames. So `thread_local` data does not start afresh. A shared lock is a mutex in this C++ library: no lock per
@@ -144,7 +147,7 @@ What WebGPU lacks, and what stands in for it:
   is refused. While what it wants and has differ, the page keeps the mouse's movement from the app, says "Click to look
   around", and asks again at the next click (which the app does not see) or key. Esc puts the app in its menu mode
   (`webMouseLost`, `SatelliteSimFps.cpp`).
-- **Close-ups while Planetarium stands in**: the satellite shaders come right after the two longest of Low's in
+- **Close-ups while Planetarium stands in**: the satellite shaders come right after the longest of Low's in
   `page/warm.json`, the environment probes start as soon as theirs are there (`SatEnvProbes::compiled`), and once there
   is a picture the page's note is a small box over it, not a black page.
 

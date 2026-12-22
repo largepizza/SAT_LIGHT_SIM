@@ -663,7 +663,8 @@ also now owns the attitude types (`AttTarget`/`AttLaw`/`JointMode`/`AttitudeGrou
     radius every frame, took a fresh slot, and every instance but the one rendered that frame dropped
     to the differently lit fallback — the ambient light of every mesh flickered. Off under Potato, the
     mesh knockout, or Settings → Photometry "Full-renderer reflections" (`envReflections`,
-    `photometry.full_renderer_reflections`).
+    `photometry.full_renderer_reflections`). In the browser a probe waits until its two shaders are compiled
+    (`SatEnvProbes::compiled`), and runs in Planetarium too while that stands in for a full mode (`webHold.active`).
     **From near the ground (2026-10-20, the Info 3D view of a rocket on its pad / at 1 km at night was a flat
     yellow-beige):** SKY_ENV draws no procedural city, so its ground took the 5-km night map's light at full strength
     (the main view's pattern averages 0.12 of it close up); it now takes the pattern's close-up MEAN by its own pixel
