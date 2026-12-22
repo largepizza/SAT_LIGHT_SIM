@@ -3198,6 +3198,7 @@ private:
     // updatePositions(): the selection panel places itself with it, so a satellite stays "in view"
     // in Earth's shadow and while its sprite has handed over to a mesh (both have no sprite).
     glm::vec3 selSkyDirCpu{0.0f, 0.0f, 1.0f};
+    glm::dvec3 selDirEcefD{0.0}; // the same direction, Earth-fixed, in double (Track's aim)
     bool selAboveEarth = false; // not hidden behind the Earth
     void updateSelectedSkyDir();
     float meshSceneFade = 0.0f;   // its fade
@@ -3468,6 +3469,8 @@ private:
     // keepRoll: the up turns with the look the shortest way; otherwise the horizon is level.
     void camSetLook(const glm::dvec3 &facing, double elDeg, double elClampDeg = 90.0, bool keepRoll = true);
     void camSetLookDir(const glm::dvec3 &dir, double elClampDeg = 90.0, bool keepRoll = true); // a look direction (ECEF)
+    void camSetRig(const glm::dvec3 &fwd, const glm::dvec3 &up); // look and up together (ECEF): no heading, any roll
+    glm::dvec3 obsEyeEcefD() const; // the eye in double, as the satellites' meshes are placed from
     void camAimAzEl(double azDeg, double elDeg, double elClampDeg = 90.0, bool keepRoll = false);
     void camYaw(double rad);     // + = turn left
     void camPitch(double deg);   // + = look up (auto-level: stops at +-89)
@@ -3721,7 +3724,7 @@ private:
     // breakups (kesslerFillDust) and integrated in closed form by cloud_march.comp (binding 23).
     // 1024 since the launches (2026-10-18): the Kessler dust takes at most kDustMax, the fireball trails run up to
     // kFireTrailMax, the rocket plumes and flames take the rest (SatelliteSimLaunches.cpp).
-    static constexpr uint32_t kMaxDustClouds = 1024;
+    static constexpr uint32_t kMaxDustClouds = 2048;   // cloud_march.comp / cloud_refl.comp kDustMax
     static constexpr uint32_t kDustMax = 640; // tube 240 + bands 144 + rings 256 (2026-11-03: was 384)
     static constexpr uint32_t kFireTrailMax = 704;
     struct GpuDustCloud
@@ -4140,7 +4143,7 @@ private:
     // engines (ascent, boostback, entry and landing burns), a ship's entry glow and the pads' floodlights as point
     // lights. Physical intensity from each flame's magnitude, lifted at night by the moonlight's own lift (moonGain /
     // the full Moon's physical irradiance), x this gain. Listed by launchFillVisuals / launchFillPadLights into
-    // engineLights_, written after the dust list's 1024 entries (kDustBuf tail, header word 1) and drawn by the
+    // engineLights_, written after the dust list's entries (kDustBuf tail, header word 1) and drawn by the
     // lightning pass's mode 2 (lightning.frag: clouds and fog, the haze along the ray, the ground) and by
     // cloud_march.comp's plumes (dustCloudsCS). Default 0.905 since 2026-10-30 (the tuned settings.json value).
     float engineLightGain = 0.9049774f;
@@ -7252,7 +7255,7 @@ private:
     static constexpr uint32_t kSmokeLayerRes = 128;    // map texels a side
     static constexpr uint32_t kSmokeLayerHeader = 64;  // bytes before the texels (smoke_layer.comp SmokeLayerBuf)
     static constexpr uint32_t kSmokeShadowSlots = 32;  // the palls as Gaussians for smokeSunTransmit (dust buffer tail)
-    static_assert(kMaxDustClouds + kMaxEngineLights + kDustSideSlots == 1261u, "sat_sky.frag kSkySmokePallBase");
+    static_assert(kMaxDustClouds + kMaxEngineLights + kDustSideSlots == 2490u, "sat_sky.frag kSkySmokePallBase");
     void *smokeLayerMapped = nullptr;
     VkBuffer smokeLayerBuf = VK_NULL_HANDLE;
     VmaAllocation smokeLayerMem = VK_NULL_HANDLE;
@@ -9366,6 +9369,7 @@ private:
     double cineEstimateHqS() const;           // the HQ export's expected wall time at the last measured frame cost
     bool   cineKeyFollowMismatch(std::string &why) const;   // a follow shot's key can only be taken while following
     bool cineActive() const { return cineRun_ != CineRun::Idle; }
+    bool cineUpHeld_ = false; // the shot's keys carry the camera's up: nothing levels it while it plays
     void cineStart(CineRun mode, bool oneShot);
     void cineStop(const char *why);
     void cineTick(float dt);              // buildUI, right after harnessTick: plays / exports

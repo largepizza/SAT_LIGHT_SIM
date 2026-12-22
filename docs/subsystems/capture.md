@@ -169,7 +169,12 @@ target stays up for the whole export (`photoScaleActive`, saved/restored like `r
 "HQ photo settle frames" before its copy. The window's sliders hit-test their own laid-out track (the settings
 slider helper is tied to the settings window's position). A FOLLOW shot (`CineShot::followSat`) rides with a satellite: its keys
 interpolate `ox/oy/oz` (the camera's offset in the satellite's along/cross/radial frame) with follow mode's aim lock
-(`harnessApplyCam` would end follow mode, so cineApplyAt sets the sim time and `followOffset` itself). A cut resets
+(`harnessApplyCam` would end follow mode, so cineApplyAt sets the sim time and `followOffset` itself). **A follow key
+is the whole orientation** (2026-12-21): look `vx/vy/vz` (JSON `view_sat`) and up `ux/uy/uz` (`up_sat`) in the satellite's
+frame, both on the same Catmull-Rom spline as the offset, applied by `camSetRig` and held through `updateFollow`; auto-level
+is off while they play (`cineUpHeld_`). Until then the look was smoothstepped between each two keys, so the turn stopped at
+every key (a 61-key pull-out pulsed at 3.6 Hz against 3.75 keys a second), and it went through an azimuth and an elevation,
+which spin near straight down. A file without `up_sat` plays level, framed as before. A cut resets
 `skyTaaHistValid` and `cv2HistoryValid`, and a preview export pre-rolls 16 frames at each shot's first pose. "Store
 look" also stores the cloud map's DRIFT (`cloudDriftPhaseOffset`/`cloudDriftRate`, session state like a snapshot's
 view): without it a reloaded storm shot framed clear sky. The application tour: `tools/harness/scripts/tour.satcmd`. **Motion blur** ("Motion blur (subframes)", harness `blur=N`): each

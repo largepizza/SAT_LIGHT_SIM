@@ -89,9 +89,19 @@ CineKey cineEval(const std::vector<CineKey> &Kin, double t)
                 return 0.0;
             return -(c == 0 ? k.ox : c == 1 ? k.oy : k.oz) / l;
         };
-        const double x = (1.0 - (3 * s * s - 2 * s * s * s)) * vOf(a, 0) + (3 * s * s - 2 * s * s * s) * vOf(b, 0);
-        const double y = (1.0 - (3 * s * s - 2 * s * s * s)) * vOf(a, 1) + (3 * s * s - 2 * s * s * s) * vOf(b, 1);
-        const double z = (1.0 - (3 * s * s - 2 * s * s * s)) * vOf(a, 2) + (3 * s * s - 2 * s * s * s) * vOf(b, 2);
+        // The same spline as the offset (2026-12-21): a smoothstep between each two keys stopped the turn at every key,
+        // and a shot with close keys shook at the key rate.
+        auto spline3 = [&](auto &&f, int c) -> double
+        {
+            auto tan3 = [&](size_t j) -> double
+            {
+                const size_t j0 = j > 0 ? j - 1 : j, j1 = j + 1 < K.size() ? j + 1 : j;
+                const double dt = K[j1].t - K[j0].t;
+                return dt > 0.0 ? (f(K[j1], c) - f(K[j0], c)) / dt : 0.0;
+            };
+            return h00 * f(a, c) + h10 * h * tan3(i) + h01 * f(b, c) + h11 * h * tan3(i + 1);
+        };
+        const double x = spline3(vOf, 0), y = spline3(vOf, 1), z = spline3(vOf, 2);
         const double l = std::sqrt(x * x + y * y + z * z);
         if (l > 1e-6)
         {
@@ -99,6 +109,17 @@ CineKey cineEval(const std::vector<CineKey> &Kin, double t)
             r.vx = x / l;
             r.vy = y / l;
             r.vz = z / l;
+        }
+        bool allUp = a.hasUp && b.hasUp;
+        for (size_t j = i > 0 ? i - 1 : 0; allUp && j < K.size() && j <= i + 2; ++j)
+            allUp = K[j].hasUp;
+        if (r.hasView && allUp)
+        {
+            auto uOf = [](const CineKey &k, int c) -> double { return c == 0 ? k.ux : c == 1 ? k.uy : k.uz; };
+            r.hasUp = true; // (made normal to the view and unit where it is applied: camSetRig)
+            r.ux = spline3(uOf, 0);
+            r.uy = spline3(uOf, 1);
+            r.uz = spline3(uOf, 2);
         }
     }
     // Sim time: linear between the keys that set it (hold outside them).
@@ -156,6 +177,8 @@ nlohmann::json cineToJson(const Cinematic &c)
                 jk["offset_m"] = {k.ox, k.oy, k.oz};
                 if (k.hasView)
                     jk["view_sat"] = {k.vx, k.vy, k.vz};
+                if (k.hasView && k.hasUp)
+                    jk["up_sat"] = {k.ux, k.uy, k.uz};
             }
             js["keys"].push_back(jk);
         }
@@ -219,6 +242,13 @@ bool cineFromJson(const nlohmann::json &j, Cinematic &c, std::string &err)
                     k.vx = jk["view_sat"][0].get<double>();
                     k.vy = jk["view_sat"][1].get<double>();
                     k.vz = jk["view_sat"][2].get<double>();
+                }
+                if (jk.contains("up_sat") && jk["up_sat"].size() == 3)
+                {
+                    k.hasUp = true;
+                    k.ux = jk["up_sat"][0].get<double>();
+                    k.uy = jk["up_sat"][1].get<double>();
+                    k.uz = jk["up_sat"][2].get<double>();
                 }
                 s.keys.push_back(k);
             }

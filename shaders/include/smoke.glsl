@@ -13,8 +13,8 @@ vec3 smokeScatterColor(float tau, vec3 sp)
     vec3 F = (vec3(1.0) - exp(-tau * sp)) / max(1.0 - exp(-tau), 1e-5);
     return F / max(dot(F, vec3(0.2126, 0.7152, 0.0722)), 1e-4);
 }
-uint smokeFirst(uint hdrWord) { return (hdrWord >> 8u) & 1023u; }
-uint smokeCount(uint hdrWord) { return (hdrWord >> 18u) & 1023u; }
+uint smokeFirst(uint hdrWord) { return (hdrWord >> 8u) & 2047u; }
+uint smokeCount(uint hdrWord) { return (hdrWord >> 19u) & 1023u; }
 
 // The optical depth of one Gaussian (inverse covariance ia.xyz / ib.xyz, peak normaliser x cross-section = k) along the
 // half-infinite ray x + s u, s >= 0. x is relative to the Gaussian's centre.

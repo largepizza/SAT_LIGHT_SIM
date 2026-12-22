@@ -1099,7 +1099,8 @@ bool processSatellite(uint i, out SatVisible rec, out uint outOccJobIdx)
     // "never draws from the written record").
     {
         float d2n = dot(relPos, relPos);
-        if (d2n < nearRadiusM * nearRadiusM) {
+        // (entry 0 past the radius: the satellite Track holds, exact at any range)
+        if (d2n < nearRadiusM * nearRadiusM || (nearExactCount > 0u && nearSat[0] == i)) {
             uint ns = atomicAdd(nearCandCount, 1u);
             if (ns < NEAR_CAND_MAX) nearCand[ns] = i;
             uint ne = min(nearExactCount, NEAR_EXACT_MAX);

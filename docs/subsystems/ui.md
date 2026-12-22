@@ -573,8 +573,22 @@ auto-level on 90.0 from the horizontal at el -30 and +60; with it off, at el -30
 free flight; was 90). Every frame's step / (0.6 x distance x dt) = 1.0000 before and after. The harness's `inertial
 move` drives this movement too.
 
+**Track aims at the frame being drawn** (2026-12-21). `updateTrack` runs in buildUI (the lock's rules, the UI's own
+projections) AND in recordCompute after the clock, the follow and `updatePositions`: the buildUI aim alone is at the
+satellite where it was LAST frame, ~125 m behind at 1x and by an amount that follows each frame's length, so a zoomed-in
+satellite sat off centre and shook. The aim is `selDirEcefD` (double, Earth-fixed) through `camSetLookDir`, not a float
+azimuth / elevation; the tracked satellite is entry 0 of the exact near list at any range (orbits.md "Close-range
+positions"). Measured, the ISS from the ground at a 0.5-degree field, real-time frames, 720p: off centre by (17.3, 10.2) px
+-> (-0.3, -0.3); frame-to-frame move 3.6 px rms / 21.6 max -> 0.41 / 1.4.
+
+**The eye in double above 100 km** (2026-12-21, `obsEyeEcefD()`): meshes, close-range positions, plumes, the selection and
+Track take the rig's own `camEyeDir` and the height in double there. The float mirrors step ~0.5 m at those radii (1 degree
+against a satellite 30 m away): a free camera's climb up to a Starmind shook by 4-5.5 px rms in its last two seconds, 0.3-0.5
+now (what is left is `obsHeightOffset`, a float: 0.06 m at 1000 km; a Go to / follow shot has none of it). Below 100 km
+the float eye stays: the drawn ground stands on it, and pads and vehicles must not slide against the ground.
+
 **Still open.** Bookmarks and
-cinematic keys store az / el only, so they restore level. Settings load restores the elevation and position but faces
+free cinematic keys store az / el only, so they restore level (follow keys carry their up, capture.md "Cinematics"). Settings load restores the elevation and position but faces
 north: `camera.az_deg` is saved and never applied (as before the rig). The pad has no roll binding by default.
 
 ---

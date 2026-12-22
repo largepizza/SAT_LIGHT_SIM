@@ -451,11 +451,10 @@ void SatelliteSim::harnessApplyCam(const HarnessCamKey &k)
     if (followActive)
         stopFollow();
     stopTrack(); // a scripted camera key is an explicit aim, so it releases the selection's Track lock
-    const float lat = (float)glm::clamp(k.lat, -89.999, 89.999), lon = (float)k.lon;
-    const float la = glm::radians(lat), lo = glm::radians(lon);
-    camSetEyeDir(glm::dvec3(cosf(la) * cosf(lo), cosf(la) * sinf(lo), sinf(la)));
+    const double la = glm::radians(glm::clamp(k.lat, -89.999, 89.999)), lo = glm::radians(k.lon);
+    camSetEyeDir(glm::dvec3(std::cos(la) * std::cos(lo), std::cos(la) * std::sin(lo), std::sin(la)));
     obsHeightOffset = (float)std::max(0.0, k.alt);
-    aimCameraAzEl((float)k.az, (float)k.el);
+    camAimAzEl(k.az, k.el, 90.0, false);
     camera.fovYDeg = glm::clamp((float)k.fov, SkyCamera::kMinFovDeg, SkyCamera::kMaxFovDeg);
     if (k.hasSim)
     {
@@ -757,7 +756,7 @@ json SatelliteSim::harnessStateJson()
             const SatelliteType &type = satTypes[o.typeIdx];
             const double t = (double)simDayJ2000 * 86400.0 + simSecInDay;
             const double th = earthRotationAngle(t), ct = std::cos(th), st = std::sin(th);
-            const glm::dvec3 obsEcef = followActive ? followObsEcef : glm::normalize(glm::dvec3(obsDir)) * (double)obsEyeRadiusM();
+            const glm::dvec3 obsEcef = obsEyeEcefD();
             SatPhotInputs in;
             in.sunDirEci = glm::dvec3(sunDirECI);
             in.obsEci = glm::dvec3(ct * obsEcef.x - st * obsEcef.y, st * obsEcef.x + ct * obsEcef.y, obsEcef.z);

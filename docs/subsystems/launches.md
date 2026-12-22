@@ -462,7 +462,8 @@ launches follow per-program cadences (no real manifest).
   there still has its blue (B/R of its transmittance):
   why twilight plumes, like noctilucent cloud, are off-white to blue (harness `launch state` -> `plume_high[].sun_col`
   ~(0.73, 1.0, 1.4) above 100 km). They go into the dust list as `col.w = 2`
-  (`kMaxDustClouds` 1024: the Kessler dust takes at most `kDustMax`, the fireball trails up to `kFireTrailMax`, plumes
+  (`kMaxDustClouds` 2048, until 2026-12-21 1024: with sixteen launches in 38 minutes 3,003 pieces asked for 642 places and
+  whole plumes went out as new ones lit; now 1,723 places. The Kessler dust takes at most `kDustMax`, the fireball trails up to `kFireTrailMax`, plumes
   and flames the rest, brightest per pixel first); cloud_march.comp sums their optical depth, averages their light per
   unit of it (single scattering by an ice phase g 0.8, multiple scattering growing with the optical depth), composites
   `1 - exp(-tau)` in front of or behind the clouds by their mean distance, and dims what is behind by

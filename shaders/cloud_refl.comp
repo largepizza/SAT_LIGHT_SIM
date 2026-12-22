@@ -76,7 +76,7 @@ struct DustCloud {
 };
 layout(std430, set = 0, binding = 22) readonly buffer DustBuf {
     uint      dustCount;
-    uint      dustPad0;  // bits 0-7: engine light count; 8-17: smokeFirst; 18-27: smokeCount; 30: ice Mie optics
+    uint      dustPad0;  // bits 0-7: engine light count; 8-18: smokeFirst; 19-28: smokeCount; 30: ice Mie optics
     uint      dustPad1;
     uint      dustPad2;
     DustCloud dust[];
@@ -157,9 +157,10 @@ layout(set = 0, binding = 24) uniform sampler2D cv2MieTex;
 // Workgroup-shared state for bounced-ray plume/dust culling (16x16 workgroup = 256 threads).
 shared vec3  sDirRed[256];
 shared float sCosRed[256];
-shared uint  sDustMask[32];
-shared uint  sDustClip[32];
-shared uint  sDustLM[1024];
+const uint kDustMax = 2048u;   // == SatelliteSim::kMaxDustClouds
+shared uint  sDustMask[kDustMax / 32u];
+shared uint  sDustClip[kDustMax / 32u];
+shared uint  sDustLM[kDustMax];
 
 void main()
 {
@@ -219,11 +220,11 @@ void main()
     }
 
     // Cooperative workgroup culling of rocket plumes / fireballs / smoke in bounced-ray space.
-    uint nDust = min(dustCount, 1024u);
+    uint nDust = min(dustCount, kDustMax);
     if (nDust > 0u) {
         uint lid = gl_LocalInvocationIndex;
         sDirRed[lid] = dir;
-        if (lid < 32u) { sDustMask[lid] = 0u; sDustClip[lid] = 0u; }
+        if (lid < kDustMax / 32u) { sDustMask[lid] = 0u; sDustClip[lid] = 0u; }
         barrier();
         for (uint stride = 128u; stride > 0u; stride >>= 1u) {
             if (lid < stride) sDirRed[lid] += sDirRed[lid + stride];
@@ -265,7 +266,7 @@ void main()
                     atomicOr(sDustMask[i >> 5u], 1u << (i & 31u));
                     bool isSm = (i - smF) < smN;
                     if (!isSm && dust[i].col.w > 1.5) {
-                        DustCloud sS = dust[1056u + i / 5u];
+                        DustCloud sS = dust[kDustMax + 32u + i / 5u];
                         uint sK = i % 5u;
                         vec4 sd = sK == 0u ? sS.c : sK == 1u ? sS.ia : sK == 2u ? sS.ib : sK == 3u ? sS.col : sS.cone;
                         if (dot(sd.xyz, sd.xyz) > 0.5)
@@ -275,8 +276,8 @@ void main()
                     if (nEL > 0u && dust[i].col.w > 1.5) {
                         vec3 cg = dust[i].c.xyz;
                         for (uint k = 0u; k < nEL; ++k) {
-                            vec4  ec    = dust[1024u + k].c;
-                            float reach = dust[1024u + k].col.z;
+                            vec4  ec    = dust[kDustMax + k].c;
+                            float reach = dust[kDustMax + k].col.z;
                             if (length(ec.xyz - cg) <= reach + R) lm |= 1u << k;
                         }
                     }
@@ -777,7 +778,7 @@ void main()
                 float sq = sqrt(0.5 * q);
                 float t0c = 0.0, tEnd = tMaxRay;
                 if ((sDustClip[w] & (1u << (i & 31u))) != 0u) {
-                    DustCloud sS = dust[1056u + i / 5u];
+                    DustCloud sS = dust[kDustMax + 32u + i / 5u];
                     uint sK = i % 5u;
                     vec4 pl = sK == 0u ? sS.c : sK == 1u ? sS.ia : sK == 2u ? sS.ib : sK == 3u ? sS.col : sS.cone;
                     float dn = dot(dir, pl.xyz);
@@ -875,7 +876,7 @@ void main()
                     while (lm != 0u) {
                         uint k = uint(findLSB(lm));
                         lm &= lm - 1u;
-                        DustCloud el = dust[1024u + k];
+                        DustCloud el = dust[kDustMax + k];
                         vec3  rl = (satRel + tCl * dir) - el.c.xyz;
                         float r2 = dot(rl, rl);
                         if (r2 > el.col.z * el.col.z) continue;

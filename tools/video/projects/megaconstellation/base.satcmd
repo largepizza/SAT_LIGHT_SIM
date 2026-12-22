@@ -1,0 +1,12 @@
+time pause
+ui hide
+camera track off
+set display.dynamic_resolution false
+set display.render_scale 1
+set display.orbit_render_scale_on false
+set clouds_v2.auto_exposure 1
+set clouds_v2.exposure_ev 0.95
+set clouds_v2.tonemap_contrast 1.4638
+set clouds.airglow_gain 0.24887
+set photometry.milky_way_gain_ground 0.181
+set clouds_v2.coverage 0.75113

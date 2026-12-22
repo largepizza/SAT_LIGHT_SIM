@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Track holds a satellite still when you zoom in**: the aim was one frame behind the satellite, so at a narrow field of
+  view it sat off centre and shook.
+- **Flying up close to a satellite no longer shakes it**, in free flight high above the Earth.
+- **Plumes no longer vanish when many rockets fly at once**: the sky holds twice as many pieces of exhaust and smoke.
+- **Cinematics that ride with a satellite turn smoothly**: the view no longer pauses at every key, and it no longer spins
+  when the camera looks straight down. Keys now keep the camera's roll.
+
 ## v1.3.0 — 2026-12-20
 
 The photo mode release: a telescope and camera simulator that counts electrons on a sensor (instruments, exposures,

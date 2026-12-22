@@ -148,7 +148,7 @@ struct DustCloud
     vec4 col; // tint; w = 1: emissive (a re-entry fireball's trail, a rocket's flame); 2: a rocket's plume
     vec4 cone; // the directions it can reach (xyz unit, w = cos of the half-angle; all 0 = everywhere): one dot to skip
 };
-// dustPad0 = the engine lights after the 1024 entries; dustPad1 = floatBits(the frame's sky exposure: display per unit of
+// dustPad0 = the engine lights after the kDustMax entries; dustPad1 = floatBits(the frame's sky exposure: display per unit of
 // the sky's radiance, SatelliteSim::skyExposure()), for the faint plumes' skip in dustCloudsCS; dustPad2 = floatBits(the
 // plumes' billow contrast, "Plume billows", 1 = as tuned).
 layout(set = 0, binding = 23) readonly buffer DustBuf { uint dustCount; uint dustPad0, dustPad1, dustPad2; DustCloud dust[]; };
@@ -182,18 +182,19 @@ vec4 cv2ProfileLight(ivec2 coord, ivec2 rsz, ivec2 osz)
 // Gaussian's cone and the tile's do not overlap no texel of the tile passes the per-texel cone test either (it is kept,
 // so the result is exactly the full scan's). The busy-launch and droneship views had ~400 Gaussians, every texel paying
 // all of them. Knockout bit 16777216 forces the full list (the A/B).
-shared uint sDustMask[32];
-shared uint sDustLM[1024];   // per Gaussian: the engine lights (dust[1024 + k]) whose reach touches it
+const uint kDustMax = 2048u;   // == SatelliteSim::kMaxDustClouds
+shared uint sDustMask[kDustMax / 32u];
+shared uint sDustLM[kDustMax];   // per Gaussian: the engine lights (dust[kDustMax + k]) whose reach touches it
 // per smoke Gaussian: its curved-sheet data (SatelliteSim::kDustSideSlots, after the engine lights: marginal vertical sigma,
 // tilt, the eye's weight), read once per tile and packed: sigma as half float, sqrt(tilt / 0.5) and the weight 8 bits each;
 // 0 = flat (smokeCurvedInt). Read per pixel it was ~0.6 ms of the composite from 79 km over a big fire.
-shared uint sSmSide[1024];
+shared uint sSmSide[kDustMax];
 void cullDustForTile(vec3 cAxis, float tileHalfAngle)
 {
     uint lid = gl_LocalInvocationIndex;
-    if (lid < 32u) sDustMask[lid] = 0u;
+    if (lid < kDustMax / 32u) sDustMask[lid] = 0u;
     barrier();
-    uint n = min(dustCount, 1024u);
+    uint n = min(dustCount, kDustMax);
     bool all = (cloud.dbgDisableMask & 16777216u) != 0u;
     uint nEL = min(dustPad0 & 255u, 32u);
     float cosTile = cos(tileHalfAngle), sinTile = sin(tileHalfAngle);
@@ -211,10 +212,10 @@ void cullDustForTile(vec3 cAxis, float tileHalfAngle)
         if (hit) {
             atomicOr(sDustMask[i >> 5u], 1u << (i & 31u));
             {
-                uint sF = (dustPad0 >> 8u) & 1023u, sN = (dustPad0 >> 18u) & 1023u;   // (smoke.glsl smokeFirst / Count)
+                uint sF = (dustPad0 >> 8u) & 2047u, sN = (dustPad0 >> 19u) & 1023u;   // (smoke.glsl smokeFirst / Count)
                 uint pk = 0u;
                 if ((i - sF) < sN) {
-                    DustCloud sS = dust[1056u + i / 5u];
+                    DustCloud sS = dust[kDustMax + 32u + i / 5u];
                     uint sK = i % 5u;
                     vec4 sd = sK == 0u ? sS.c : sK == 1u ? sS.ia : sK == 2u ? sS.ib : sK == 3u ? sS.col : sS.cone;
                     if (sd.x > 0.0)
@@ -224,7 +225,7 @@ void cullDustForTile(vec3 cAxis, float tileHalfAngle)
                 } else if (dust[i].col.w > 1.5) {
                     // (2026-11-15, issue_20261115_164337) a plume Gaussian of a burning stage: its side slot holds the
                     // nozzle's plane (launchFillVisuals' Cand::clip); flagged here, read per texel only for these few
-                    DustCloud sS = dust[1056u + i / 5u];
+                    DustCloud sS = dust[kDustMax + 32u + i / 5u];
                     uint sK = i % 5u;
                     vec4 sd = sK == 0u ? sS.c : sK == 1u ? sS.ia : sK == 2u ? sS.ib : sK == 3u ? sS.col : sS.cone;
                     if (dot(sd.xyz, sd.xyz) > 0.5) pk = 1u;
@@ -245,8 +246,8 @@ void cullDustForTile(vec3 cAxis, float tileHalfAngle)
                 float R = 8.0 * sqrt(tr);
                 vec3 cg = dust[i].c.xyz;
                 for (uint k = 0u; k < nEL; ++k) {
-                    vec4 ec = dust[1024u + k].c;
-                    float reach = dust[1024u + k].col.z;
+                    vec4 ec = dust[kDustMax + k].c;
+                    float reach = dust[kDustMax + k].col.z;
                     if (length(ec.xyz - cg) <= reach + R) lm |= 1u << k;
                 }
             }
@@ -447,7 +448,7 @@ vec3 dustCloudsCS(vec3 obsPos, vec3 dir, vec3 sunDir, float tScene, vec3 pK, flo
     tauP = 0.0;
     tP = 0.0;
     aP = 0.0;
-    uint n = min(dustCount, 1024u);
+    uint n = min(dustCount, kDustMax);
     if (n == 0u && (dustPad0 & 0x80000000u) == 0u)   // (bit 31: the plume bricks drew something this frame)
         return vec3(0.0);
     float cosT = dot(dir, sunDir);
@@ -501,7 +502,7 @@ vec3 dustCloudsCS(vec3 obsPos, vec3 dir, vec3 sunDir, float tScene, vec3 pK, flo
     vec3 plEnuX, plEnuY, plEnuZ;   // the eye's ENU axes in ECEF (the plumes' Earth-fixed billow field, below)
     enuBasis(pc.obsECEFDir.xyz, plEnuX, plEnuY, plEnuZ);
     vec3 plSunE = sunDir.x * plEnuX + sunDir.y * plEnuY + sunDir.z * plEnuZ;
-    // The workgroup's list (cullDustForTile: a 1024-bit mask in list order, so the sums keep their order and the
+    // The workgroup's list (cullDustForTile: a kDustMax-bit mask in list order, so the sums keep their order and the
     // image is the full scan's exactly). Uniform across the workgroup: no divergence in the iteration itself.
     uint nW = (n + 31u) >> 5u;
     float expo = uintBitsToFloat(dustPad1);
@@ -566,7 +567,7 @@ vec3 dustCloudsCS(vec3 obsPos, vec3 dir, vec3 sunDir, float tScene, vec3 pK, flo
         // brighter than its core: an orange bell round the hull above the engines at night.
         float tEnd = T;
         if (sSmSide[i] != 0u && !((i - smF) < smN)) {
-            DustCloud sS = dust[1056u + i / 5u];
+            DustCloud sS = dust[kDustMax + 32u + i / 5u];
             uint sK = i % 5u;
             vec4 pl = sK == 0u ? sS.c : sK == 1u ? sS.ia : sK == 2u ? sS.ib : sK == 3u ? sS.col : sS.cone;
             float dn = dot(dir, pl.xyz);
@@ -599,7 +600,7 @@ vec3 dustCloudsCS(vec3 obsPos, vec3 dir, vec3 sunDir, float tScene, vec3 pK, flo
         // A plume that adds nothing to THIS texel is skipped before its lighting (2026-10-21): its optical depth here
         // under 1e-5 of dimming, and its light (the Sun / sky colour at the phase's peak with multiple scattering, x the
         // billows' and self-shadow's largest gains: 2.6 per unit optical depth, + the engine lights) under 2e-7 of
-        // white on screen. Summed over the whole list (<= 1024) that is <= 1% dimming and <= 2e-4 of white
+        // white on screen. Summed over the whole list (<= 2048) that is <= 2% dimming and <= 4e-4 of white
         // (~0.7 of a display level at black), worst case; in the benchmark views ~0.1%. Wide old exhaust (a bell
         // hundreds of km across, the trails in the Earth's shadow) covers the sky at ~1e-6 a texel: in the droneship
         // view 160 of 390 Gaussians were in every texel, their lighting ~1.2 ms. Knockout 16777216 keeps them.
@@ -612,7 +613,7 @@ vec3 dustCloudsCS(vec3 obsPos, vec3 dir, vec3 sunDir, float tScene, vec3 pK, flo
             while (lm != 0u) {
                 uint k = uint(findLSB(lm));
                 lm &= lm - 1u;
-                DustCloud el = dust[1024u + k];
+                DustCloud el = dust[kDustMax + k];
                 vec3  rl = clamp(tc, 0.0, T) * dir - el.c.xyz;
                 float r2 = dot(rl, rl);
                 if (r2 <= el.col.z * el.col.z)
@@ -856,7 +857,7 @@ vec3 dustCloudsCS(vec3 obsPos, vec3 dir, vec3 sunDir, float tScene, vec3 pK, flo
             while (lm != 0u) {
                 uint k = uint(findLSB(lm));
                 lm &= lm - 1u;
-                DustCloud el = dust[1024u + k];
+                DustCloud el = dust[kDustMax + k];
                 vec3  rl = clamp(tc, 0.0, T) * dir - el.c.xyz;
                 float r2 = dot(rl, rl);
                 if (r2 > el.col.z * el.col.z) continue;

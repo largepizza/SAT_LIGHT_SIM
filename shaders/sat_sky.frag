@@ -481,7 +481,7 @@ layout(std430, set = 0, binding = 32) readonly buffer SkyEngineLightBuf {
     uint selDustCount; uint selCount; uint selPad0, selPad1; SkyEngineLight selList[]; };
 #include "smoke.glsl"
 // == SatelliteSim kMaxDustClouds + kMaxEngineLights + kDustSideSlots: the smoke layer's shadow-only palls (static_assert there)
-const uint kSkySmokePallBase = 1024u + 32u + 205u;
+const uint kSkySmokePallBase = 2048u + 32u + 410u;
 // The Sun's light at a point under wildfire smoke (2026-10-23): the smoke Gaussians' columns toward the Sun, spectral.
 // p and the Gaussians' centres are relative to the eye (the list's frame). The first 96 of the range (the CPU lists the
 // nearest fires first).

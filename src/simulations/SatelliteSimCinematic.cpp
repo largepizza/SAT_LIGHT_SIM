@@ -49,12 +49,15 @@ CineKey SatelliteSim::cineCurrentPose() const
         // follow key that only kept the offset played back aimed at the satellite: a different framing).
         if (followBasisValid && !followAimLock)
         {
-            const double el = glm::radians((double)camera.elDeg);
-            const glm::dvec3 v = std::cos(el) * glm::dvec3(obsFacing) + std::sin(el) * glm::dvec3(obsDir);
+            const glm::dvec3 v = camFwd; // (the camera rig's look and up, exact at any elevation and roll)
             k.hasView = true;
             k.vx = glm::dot(v, followBasisT);
             k.vy = glm::dot(v, followBasisN);
             k.vz = glm::dot(v, followBasisR);
+            k.hasUp = true;
+            k.ux = glm::dot(camUp, followBasisT);
+            k.uy = glm::dot(camUp, followBasisN);
+            k.uz = glm::dot(camUp, followBasisR);
         }
     }
     return k;
@@ -199,6 +202,7 @@ void SatelliteSim::cineApplyAt(double t, bool force)
         camLocal = t0 + dur * (u + shot.ease * (u * u * (3.0 - 2.0 * u) - u));
     }
     CineKey k = cineEval(shot.keys, camLocal);
+    cineUpHeld_ = false;
     {
         const CineKey ks = cineEval(shot.keys, local);   // sim time on the un-eased clock
         k.hasSim = ks.hasSim;
@@ -237,17 +241,17 @@ void SatelliteSim::cineApplyAt(double t, bool force)
             camera.fovYDeg = glm::clamp((float)k.fov, SkyCamera::kMinFovDeg, SkyCamera::kMaxFovDeg);
             updatePositions((double)simDayJ2000 * 86400.0 + simSecInDay, 0.0f);
             updateFollow(0.0f);
+            cineUpHeld_ = k.hasView && k.hasUp && followBasisValid;
             if (k.hasView && followBasisValid)
             {
-                // The view from the satellite's frame to the observer's local az / el (updateFollow keeps it in the
-                // satellite's frame from here on, like a free aim).
-                const glm::dvec3 d = glm::normalize(k.vx * followBasisT + k.vy * followBasisN + k.vz * followBasisR);
-                const glm::dvec3 up = glm::dvec3(obsDir);
-                const double cLH = std::sqrt(up.x * up.x + up.y * up.y);
-                const glm::dvec3 east = cLH > 1e-9 ? glm::dvec3(-up.y / cLH, up.x / cLH, 0.0) : glm::dvec3(0.0, 1.0, 0.0);
-                const glm::dvec3 north = glm::cross(up, east);
-                aimCameraAzEl((float)glm::degrees(std::atan2(glm::dot(d, east), glm::dot(d, north))),
-                              (float)glm::degrees(std::asin(std::clamp(glm::dot(d, up), -1.0, 1.0))));
+                // The view from the satellite's frame to the Earth's (updateFollow keeps it in the satellite's frame
+                // from here on, like a free aim), in double and, with an up, without an azimuth (2026-12-21).
+                const auto toEcef = [&](double x, double y, double z)
+                { return x * followBasisT + y * followBasisN + z * followBasisR; };
+                if (cineUpHeld_)
+                    camSetRig(toEcef(k.vx, k.vy, k.vz), toEcef(k.ux, k.uy, k.uz));
+                else
+                    camSetLookDir(toEcef(k.vx, k.vy, k.vz), 90.0, false);
             }
             return;
         }

@@ -7122,7 +7122,7 @@ void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSk
     const double thEye = earthRotationAngle(t);
     const double ctEye = std::cos(thEye), stEye = std::sin(thEye);
     const double obsRadD = followActive ? followRadiusM : (double)obsEyeRadiusM();
-    const glm::dvec3 obsEcefD = followActive ? followObsEcef : glm::normalize(glm::dvec3(obsDir)) * obsRadD;
+    const glm::dvec3 obsEcefD = obsEyeEcefD();
     const glm::dvec3 eye(ctEye * obsEcefD.x - stEye * obsEcefD.y, stEye * obsEcefD.x + ctEye * obsEcefD.y, obsEcefD.z);
     const glm::dvec3 enuZE = glm::normalize(glm::dvec3(obsDir));
     const glm::dvec3 enuXE = glm::normalize(glm::cross(glm::dvec3(0.0, 0.0, 1.0), enuZE));
@@ -14952,7 +14952,7 @@ void SatelliteSim::engineLightAdd(const glm::dvec3 &posEci, double intensitySuns
     const double thL = earthRotationAngle(tL);
     const double ctL = std::cos(thL), stL = std::sin(thL);
     const double obsRadL = followActive ? followRadiusM : (double)obsEyeRadiusM();
-    const glm::dvec3 obsEcefL = followActive ? followObsEcef : glm::normalize(glm::dvec3(obsDir)) * obsRadL;
+    const glm::dvec3 obsEcefL = obsEyeEcefD();
     const glm::dvec3 eye(ctL * obsEcefL.x - stL * obsEcefL.y, stL * obsEcefL.x + ctL * obsEcefL.y, obsEcefL.z);
     const glm::dvec3 rel = posEci - eye;
     const double dist = glm::length(rel);

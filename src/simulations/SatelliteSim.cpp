@@ -1968,6 +1968,10 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         updatePositions((double)simDayJ2000 * 86400.0 + simSecInDay, simDt);
     }
     updateSelectedSkyDir();
+    // Track again, now that the clock has moved (2026-12-21): buildUI's aim is at the satellite where it was last
+    // frame, ~125 m behind at 1x and by an amount that changes with every frame's length, so a zoomed-in satellite
+    // shook in the frame. This one is the aim the frame is drawn with.
+    updateTrack();
     fprof::mark("rc.seg3_launch_positions");
 
     // ── Sky-background sun-glare gate (stars / Milky Way, space only) ──────────
@@ -3705,8 +3709,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         {
             // The eye in double, as recordMeshScene takes it (the close-range positions below are relative to it).
             const double thE = earthRotationAngle(simTimeAbs), cE = std::cos(thE), sE = std::sin(thE);
-            const glm::dvec3 eyeEcef = followActive ? followObsEcef
-                                                    : glm::normalize(glm::dvec3(obsDir)) * (double)obsEyeRadiusM();
+            const glm::dvec3 eyeEcef = obsEyeEcefD();
             parityPending.eyeEci = glm::dvec3(cE * eyeEcef.x - sE * eyeEcef.y, sE * eyeEcef.x + cE * eyeEcef.y, eyeEcef.z);
             parityPending.enuX = glm::vec3(eci2enuX);
             parityPending.enuY = glm::vec3(eci2enuY);
@@ -4264,8 +4267,13 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             // (not a rocket / ship / capsule: those are drawn by the CPU alone and have no record in the dispatch)
             if (followActive && followSatIndex >= 0 && !followIsTransient())
                 add((uint32_t)followSatIndex, true); // never waits for the list (nor depends on it)
+            // The tracked one too, at any range (sat_orbit.comp takes entry 0 past the radius): the 1-9 m of rounding is
+            // up to a few pixels at the narrowest field from 500 km.
+            const int pinned = followActive ? followSatIndex : trackActive ? selectedSatIndex : -1;
+            if (!followActive && pinned >= 0 && pinned < (int)activeSatCount)
+                add((uint32_t)pinned, true);
             for (uint32_t sat : nearCandLast)
-                if (!(followActive && (int)sat == followSatIndex))
+                if ((int)sat != pinned)
                     add(sat, false);
             std::sort(near.begin(), near.end(), [](const Near &a, const Near &b) {
                 return a.d2 != b.d2 ? a.d2 < b.d2 : a.sat < b.sat;
@@ -5684,7 +5692,7 @@ void SatelliteSim::recordModelViewer(VkCommandBuffer cmd, float dt)
     // The observer: the camera while following (Go to moves the observer; showYouMarker hides the marker when the
     // camera is close to the model), else the ground observer.
     const double obsRadius = (double)obsEyeRadiusM();
-    const glm::dvec3 obsEcef = followActive ? followObsEcef : glm::normalize(glm::dvec3(obsDir)) * obsRadius;
+    const glm::dvec3 obsEcef = obsEyeEcefD();
     const glm::dvec3 toObs = glm::normalize(obsEcef - P);
 
     // A burning stage's flame (2026-10-21 QA: a rocket at night rendered black with no flame here). The model's
@@ -5974,12 +5982,8 @@ void SatelliteSim::updateSelectedSkyDir()
     const glm::dvec3 sat = satOrbitStateAt(orbitElemsOf(satOrbits[selectedSatIndex]), t).posEci;
     const double theta = earthRotationAngle(t);
     const double ct = std::cos(theta), st = std::sin(theta);
-    glm::dvec3 obs;
-    if (followActive)
-        obs = glm::dvec3(ct * followObsEcef.x - st * followObsEcef.y, st * followObsEcef.x + ct * followObsEcef.y,
-                         followObsEcef.z);
-    else
-        obs = observerEciAt(glm::dvec3(obsDir), (double)obsEyeRadiusM(), t);
+    const glm::dvec3 eye = obsEyeEcefD();
+    const glm::dvec3 obs(ct * eye.x - st * eye.y, st * eye.x + ct * eye.y, eye.z);
     const glm::dvec3 rel = sat - obs;
     const double range = glm::length(rel);
     if (range < 1e-6)
@@ -5987,6 +5991,7 @@ void SatelliteSim::updateSelectedSkyDir()
     const glm::dvec3 d = rel / range;
     selSkyDirCpu = glm::normalize(glm::vec3((float)glm::dot(d, glm::dvec3(eci2enuX)), (float)glm::dot(d, glm::dvec3(eci2enuY)),
                                             (float)glm::dot(d, glm::dvec3(eci2enuZ))));
+    selDirEcefD = glm::dvec3(ct * d.x + st * d.y, -st * d.x + ct * d.y, d.z);
     // Behind the Earth: the sightline meets the sphere before reaching the satellite.
     const double b = glm::dot(obs, d);
     const double c = glm::dot(obs, obs) - (double)kEarthRadius * kEarthRadius;
@@ -6271,7 +6276,7 @@ void SatelliteSim::recordMeshScene(VkCommandBuffer cmd, VulkanContext &ctx, floa
     // Observer (double). In follow mode followObsEcef is authoritative; otherwise obsDir + radius.
     const double obsRadius = followActive ? followRadiusM
                                           : (double)obsEyeRadiusM();
-    const glm::dvec3 obsEcef = followActive ? followObsEcef : glm::normalize(glm::dvec3(obsDir)) * obsRadius;
+    const glm::dvec3 obsEcef = obsEyeEcefD();
     const glm::dvec3 obsEci(ct * obsEcef.x - st * obsEcef.y, st * obsEcef.x + ct * obsEcef.y, obsEcef.z);
 
     // Camera: ECEF → ENU (the sky shaders' enuBasis of obsDir) → SkyCamera.
@@ -7328,7 +7333,7 @@ void SatelliteSim::startFollow(int satIndex, bool fly)
     if (!tm || ti < 0)
         return;
     // From the current eye (the ground, wherever a flight home had got to, or beside the object followed until now).
-    const glm::dvec3 fromEye = fromFollow ? camNow : followActive ? followObsEcef : glm::dvec3(obsDir) * (double)obsEyeRadiusM();
+    const glm::dvec3 fromEye = fromFollow ? camNow : obsEyeEcefD();
     if (followActive && followFlight == 2)
         followFlight = 0;   // turned round on the way home: keep the saved ground spot
     else if (!followActive)
@@ -7761,12 +7766,13 @@ void SatelliteSim::updateFollow(float dt)
     // Review 23: the free aim's view, in LAST frame's satellite frame (this frame's mouse look already applied to
     // obsFacing / elevation), re-applied below in this frame's: the satellite stays where it was on screen. In the
     // observer's local frame alone the view drifted off it at the orbital rate (and fast in time warp).
-    glm::dvec3 viewSat(0.0);
+    glm::dvec3 viewSat(0.0), upSat(0.0);
     const bool freeView = !followAimLock && followFlight == 0 && followBasisValid;
     if (freeView)
     {
         const glm::dvec3 v = camFwd; // (the camera rig's look, exact at any elevation and roll)
         viewSat = glm::dvec3(glm::dot(v, followBasisT), glm::dot(v, followBasisN), glm::dot(v, followBasisR));
+        upSat = glm::dvec3(glm::dot(camUp, followBasisT), glm::dot(camUp, followBasisN), glm::dot(camUp, followBasisR));
     }
 
     // A flight in progress: any move key ends it at its destination.
@@ -8062,7 +8068,10 @@ void SatelliteSim::updateFollow(float dt)
         // Until then the view was turned at once onto the new object and turned back as the jump eased out: a snap
         // of the jump's angle at every staging, capsule separation, entry interface and descent (6 deg at Crew
         // Dragon's separation from 68 m; 22-37 deg at a ship's entry, whose jump also carried a frame of stale motion).
-        setView(glm::vec3(glm::normalize(v)));
+        if (cineActive() && cineUpHeld_) // the key's whole orientation, not a heading and an elevation stopped at 89 deg
+            camSetRig(v, upSat.x * Th + upSat.y * Nh + upSat.z * Rh);
+        else
+            setView(glm::vec3(glm::normalize(v)));
     }
     if (!freeView)
         followHandViewA = followHandViewB = glm::dvec3(0.0);
@@ -8152,13 +8161,13 @@ void SatelliteSim::updateTrack()
         stopTrack();
         return;
     }
-    // The selection's live ENU direction, from this frame's sim time and observer. selSkyDirCpu is
-    // (east, north, up) — the same frame camera.azDeg/elDeg are expressed in.
+    // The selection's live direction, from this frame's sim time and observer, Earth-fixed in double: through a float
+    // azimuth / elevation it was rounded, and near the zenith asin of a float lost ~0.02 deg.
+    selDirEcefD = glm::dvec3(0.0);
     updateSelectedSkyDir();
-    const glm::vec3 d = selSkyDirCpu;
-    if (glm::dot(d, d) < 1e-12f)
+    if (glm::dot(selDirEcefD, selDirEcefD) < 0.5)
         return; // no direction yet (nothing propagated) — leave the camera alone
-    aimCameraAzEl(glm::degrees(atan2f(d.x, d.y)), glm::degrees(asinf(glm::clamp(d.z, -1.0f, 1.0f))), true); // (Track keeps the roll)
+    camSetLookDir(selDirEcefD, 90.0, true); // (Track keeps the roll)
     // Deliberately still aimed when the satellite is behind the Earth (el clamps at -89.9): the lock
     // holds until the player releases it, and the selection panel's out-of-view chip — where the
     // button that does that lives — is already on screen telling them it is out of view.

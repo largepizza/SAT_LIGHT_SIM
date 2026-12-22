@@ -111,7 +111,7 @@ void SatelliteSim::weatherFillWildfires(GpuDustCloud *out, uint32_t &n, double p
     const float wildfireSmokeLayer = wildfireSmokeDrawn() ? this->wildfireSmokeLayer : 0.0f;
     if (wildfireRate <= 0.0f || !biomeMap.ready())
     {
-        if (n > aerosolFirst) smokeHdrBits = (aerosolFirst << 8u) | ((n - aerosolFirst) << 18u);
+        if (n > aerosolFirst) smokeHdrBits = (aerosolFirst << 8u) | ((n - aerosolFirst) << 19u);
         return;
     }
     const double t = (double)simDayJ2000 * 86400.0 + simSecInDay;
@@ -1633,7 +1633,7 @@ void SatelliteSim::weatherFillWildfires(GpuDustCloud *out, uint32_t &n, double p
     {
         const uint32_t f0 = std::min(first, aerosolFirst);
         const uint32_t cnt = n - f0;
-        if (cnt > 0) smokeHdrBits = (f0 << 8u) | (cnt << 18u);
+        if (cnt > 0) smokeHdrBits = (f0 << 8u) | (cnt << 19u);
     }
 
     // ── The front: points (kFireBuf), the flames close up (emissive Gaussians AFTER the smoke's range: they must not
@@ -2418,7 +2418,7 @@ nlohmann::json SatelliteSim::wildfiresJson(bool world)
     {
         const uint32_t cnt = std::min<uint32_t>(*static_cast<const uint32_t *>(kDustMapped), kMaxDustClouds);
         const GpuDustCloud *dl = reinterpret_cast<const GpuDustCloud *>(static_cast<const char *>(kDustMapped) + 16);
-        const uint32_t s0 = smokeHdrBits >> 8u & 1023u, sn = smokeHdrBits >> 18u & 1023u;
+        const uint32_t s0 = smokeHdrBits >> 8u & 2047u, sn = smokeHdrBits >> 19u & 1023u;
         nlohmann::json ga = nlohmann::json::array();
         const double eyeR = glm::length(glm::dvec3(obsECI));
         for (uint32_t i = s0; i < std::min(cnt, s0 + sn); ++i)
@@ -2458,7 +2458,7 @@ nlohmann::json SatelliteSim::wildfiresJson(bool world)
         o["smoke_gaussians"] = ga;
     }
     o["near_count"] = firesNow.size();
-    o["smoke_range"] = {smokeHdrBits >> 8u & 1023u, smokeHdrBits >> 18u & 1023u};
+    o["smoke_range"] = {smokeHdrBits >> 8u & 2047u, smokeHdrBits >> 19u & 1023u};
     o["points"] = firePointsLast;
     o["flames"] = fireFlamesLast;
     o["embers"] = fireEmbersLast;

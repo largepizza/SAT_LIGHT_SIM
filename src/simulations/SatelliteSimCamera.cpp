@@ -201,6 +201,40 @@ void SatelliteSim::camSetLookDir(const glm::dvec3 &dir, double elClampDeg, bool 
     camSetLook(d, std::asin(std::clamp(glm::dot(d, camEyeDir), -1.0, 1.0)) / kDeg, elClampDeg, keepRoll);
 }
 
+// The whole orientation at once (a cinematic follow key's look and up, ECEF): nothing goes through a heading, so it is
+// continuous straight down and straight up, and any roll holds.
+void SatelliteSim::camSetRig(const glm::dvec3 &fwd, const glm::dvec3 &up)
+{
+    const double l = glm::length(fwd);
+    if (!(l > 0.0) || !std::isfinite(l))
+        return;
+    const glm::dvec3 f = fwd / l, u = up - glm::dot(up, f) * f;
+    const double ul = glm::length(u);
+    if (!(ul > 1e-9) || !std::isfinite(ul))
+    {
+        camSetLookDir(fwd, 90.0, false);
+        return;
+    }
+    if (!camRigInit)
+        camSync();
+    camFwd = f;
+    camUp = u / ul;
+    camPublish();
+}
+
+// The eye (Earth-fixed, double) the satellites' meshes, their exact places and Track are taken from. Above 100 km it is
+// the rig's own double direction and the height in double: the float mirrors step 0.4-0.5 m at those radii, which is a
+// degree against a satellite 30 m away (2026-12-21, "jitter on the satellite on close approach"). Below, the mirrors:
+// the ground the shaders draw stands on that same float eye, and pads and vehicles must not slide against it.
+glm::dvec3 SatelliteSim::obsEyeEcefD() const
+{
+    if (followActive)
+        return followObsEcef;
+    if (camRigInit && obsHeightOffset > 100000.0f && obsDir == camPubObsDir)
+        return camEyeDir * (satphot::kEarthRadiusM + std::max((double)obsGroundM(), (double)obsHeightOffset) + 2.0);
+    return glm::normalize(glm::dvec3(obsDir)) * (double)obsEyeRadiusM();
+}
+
 void SatelliteSim::camAimAzEl(double azDeg, double elDeg, double elClampDeg, bool keepRoll)
 {
     if (!camRigInit)
@@ -281,7 +315,7 @@ void SatelliteSim::camLevelTick(float dt)
     if (!camRigInit)
         camSync();
     // (No toast when the eye crosses the height: the user turned it down, 2026-11-14.)
-    if (!camLevelActive())
+    if (!camLevelActive() || (cineActive() && cineUpHeld_)) // (a cinematic's keys carry their own up)
         return;
     const double k = levelWeight(camFwd, camEyeDir);
     if (k <= 0.0)

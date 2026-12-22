@@ -399,6 +399,8 @@ their own display units. The gap is float-vs-double arithmetic. Until Phase 4 it
 Mirrored as `SatListBuf` in both `sat_orbit.comp` and `sat_flare.comp`; `offsetof` static_asserts
 guard the C++ side.
 
+**(2026-12-21) Entry 0 of the exact list is taken at any range: the followed satellite, or the one Track holds.**
+
 **Close-range positions (2026-11-21, issue_20261121_160405 "satellites jitter around when you are up close").**
 `sat_orbit.comp` forms a satellite's place relative to the eye as `satECI - pc.obsECI`: two floats of ~7e6 m, so the
 difference carries the float floor above (1.1 m median, 9 m max), drawn anew every frame, whatever the range. That is
