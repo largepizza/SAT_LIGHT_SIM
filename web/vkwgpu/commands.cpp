@@ -1166,6 +1166,7 @@ VkResult vkAcquireNextImageKHR(VkDevice, VkSwapchainKHR s, uint64_t, VkSemaphore
         logf(0, "frame %d: %.1f ms, submits %llu done %llu", n++, now - t, (unsigned long long)submitSerial, (unsigned long long)doneSerial);
         t = now;
     }
+    takeReloads();
     vkw_next_frame();
     if ((uint32_t)vkw_canvas_w() != g_cw || (uint32_t)vkw_canvas_h() != g_ch) return VK_ERROR_OUT_OF_DATE_KHR;
     s->next = (s->next + 1) % (uint32_t)s->images.size();

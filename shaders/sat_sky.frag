@@ -4290,7 +4290,9 @@ void main() {
 #ifdef TD_EDGE_AA
     float edgeE = 1e30;   // terrain edge coverage: the closest crest pass, in pixel footprints (terrain_detail.glsl)
 #endif
-    float tSeaLvl   = (tBase.x > 0.0) ? tBase.x : -1.0;
+    // The near root from the far one (their product is h (2R + h)): -b - sqrt rounds to ~0.4 m, which drew bands in the
+    // lamps' pools on the ground seen from 2 m (2026-12-22).
+    float tSeaLvl   = (tBase.x > 0.0) ? (obsEffH + 2.0) * (2.0 * R_EARTH + obsEffH + 2.0) / tBase.y : -1.0;
     // Terrain v2 P2: a LAKE hit (the march met a water body's flat surface above sea level, see
     // terrain.glsl waterAdjustHeight) takes the ocean path at its own level: tSeaLvl becomes the
     // hit's distance and the wave code measures heights from waterLevelM instead of sea level.
@@ -5508,8 +5510,10 @@ void main() {
         // is behind Earth from here → no direct sunlight → no in-scatter contribution.
         // The step's share in the Earth's shadow (tShA/tShB above; it was the midpoint's all-or-nothing test).
         float tS0  = tSe0;
-        float ovSh = max(0.0, min(tS0 + segLen, tShB) - max(tS0, tShA));
-        float litF = clamp(1.0 - ovSh / segLen, 0.0, 1.0);
+        // From the lit pieces, so it is exactly 0 in full shadow: 1 - overlap / length left ~1e-7 there on metre-long
+        // steps ((t + l) - t rounds), and the step's "lit part" then began at the shadow's far end, where its light
+        // overflows (white rings on the ground at night, seen from 2 m; 2026-12-22).
+        float litF = clamp((max(0.0, tShA - tS0) + max(0.0, tS0 + segLen - tShB)) / segLen, 0.0, 1.0);
         // The air IN FRONT of the clouds (airFront: accumRF / MF, shRF / MF) takes the share fwC of the step the split
         // falls in, with that PIECE's own density, Earth shadow and (below) cloud shadow (2026-10-22, issues
         // 20261022_180506 / _175844: a band or line at the horizon's elevation across the clouds). It took the whole
@@ -5537,7 +5541,7 @@ void main() {
             hPF = hF;
             fRK = min(avF.x / max(stepAvg.x, 1e-30), 50.0);
             fMK = min(avF.y / max(stepAvg.y, 1e-30), 50.0);
-            litFF = clamp(1.0 - max(0.0, min(tS0 + lenF, tShB) - max(tS0, tShA)) / lenF, 0.0, 1.0);
+            litFF = clamp((max(0.0, tShA - tS0) + max(0.0, tS0 + lenF - tShB)) / lenF, 0.0, 1.0);
             // (the camera column: the steps before this one + half the piece's own, instead of + half the step's; not in
             //  SKY_LITE: no volumetric clouds there, and it is at its size budget)
 #ifndef SKY_LITE

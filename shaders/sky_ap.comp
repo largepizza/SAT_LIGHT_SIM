@@ -230,8 +230,7 @@ void main()
                 }
             }
 
-            float ovSh = max(0.0, min(tSe1, tShB) - max(tSe0, tShA));
-            float litF = clamp(1.0 - ovSh / segLen, 0.0, 1.0);
+            float litF = clamp((max(0.0, tShA - tSe0) + max(0.0, tSe1 - tShB)) / segLen, 0.0, 1.0);   // exactly 0 in full shadow (sat_sky.frag)
             float densR0 = densR, densM0 = densM;
             // An eclipse: the step's factor once (both uses below; eclipseLightK, eclipse.glsl).
             vec3 eclK = (cloud.moonMisc.y > 0.5) ? eclipseLightK(sp * 1e-3, sunDir, h, kEclipseMultiScatter) : vec3(1.0);

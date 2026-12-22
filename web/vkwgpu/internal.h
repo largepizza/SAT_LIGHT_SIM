@@ -50,6 +50,7 @@ WGPUBindGroupLayout pushLayout();
 WGPUBindGroup emptyGroup();
 VkBuffer liveBuffer(uint64_t id);
 void onSubmitted();
+void takeReloads();                              // shaders the page wants replaced (testing)
 void waitSerial(uint64_t serial);
 extern uint64_t submitSerial, doneSerial;
 extern int readbacksPending;

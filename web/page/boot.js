@@ -43,6 +43,7 @@
   const index = await (await fetch('files.json')).json();
   const sent = new Map();     // output files already sent: live runs send each batch's own
   // Live tests (web/tools/live.js): each batch goes into the harness's inbox, its captures and answer go back.
+  const again = [];
   const live = async M => {
     const FS = M.FS, sleep = ms => new Promise(r => setTimeout(r, ms));
     for (;;) {
@@ -51,8 +52,18 @@
       const { id, text } = await r.json(), out = `/run/live/outbox/${id}.json`;
       while (!FS.analyzePath('/run/live/inbox').exists) await sleep(200);
       if (/shaders\s+reload/.test(text)) M.webFiles.forget('/app/shaders');
-      FS.writeFile(`/run/live/inbox/${id}.satcmd`, text);
-      while (!FS.analyzePath(out).exists) await sleep(30);
+      // `web reload a.frag [b.frag ...]`: these shaders again from the server, in every pipeline that uses them
+      const cmds = text.replace(/\bweb reload ([^;\n]*)/g, (_, names) => { names.trim().split(/\s+/).forEach(n => again.push(n)); return ''; });
+      for (const n of again.splice(0)) {
+        const f = await fetch(`${M.webFiles.base}shaders/${n}.spv?${Date.now()}`);
+        if (f.ok) (M.vkwReload = M.vkwReload || []).push(await f.text());
+        else console.error(`web reload: no shader ${n}`);
+      }
+      FS.writeFile(`/run/live/inbox/${id}.satcmd`, cmds.replace(/(^|\n)[\s;]+/g, '$1'));
+      for (let i = 1; !FS.analyzePath(out).exists; i++) {
+        await sleep(30);
+        if (i % 60 === 0) await sendOut(FS), await flushLog();     // captures as they come
+      }
       // a capture's picture is written by a worker, after its sidecar
       const caps = () => { try { return FS.readdir('/run/out/captures'); } catch (e) { return []; } };
       for (let i = 0; i < 200; i++) {

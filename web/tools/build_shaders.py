@@ -197,6 +197,8 @@ def prep(text, name):
     text = re.sub(r"(\bbuffer\s+\w+\s*\{)([^{}]*)(\})", fix_runtime, text)
     text = re.sub(r"(\b(?:uniform|buffer)\s+\w+\s*\{)([^{}]*)(\})", fix_offset, text)
     text = re.sub(r"layout\(push_constant\)", "layout(std140, set = 3, binding = 0)", text)
+    text = re.sub(r"\bmat([234])\(\s*([0-9.]+)\s*\)", lambda m: "mat%s(%s)" % (m.group(1), ", ".join(   # a diagonal, which
+        m.group(2) if r == c else "0.0" for c in range(int(m.group(1))) for r in range(int(m.group(1))))), text)  # Slang fills
     text = re.sub(r"^\s*invariant\s+gl_Position\s*;", "", text, flags=re.M)
     text = re.sub(r"^\s*layout\(early_fragment_tests\) in;", "", text, flags=re.M)  # WGSL's rule already, without discard
     if "gl_SampleMask[0]" in text:  # post() turns this output into the built-in

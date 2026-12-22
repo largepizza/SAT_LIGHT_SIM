@@ -3,6 +3,7 @@
 #include <emscripten/em_js.h>
 #include <emscripten/emscripten.h>
 #include <algorithm>
+#include <set>
 #include <unordered_set>
 
 namespace vkw
@@ -1280,6 +1281,7 @@ VkResult vkCreateShaderModule(VkDevice, const VkShaderModuleCreateInfo *ci, cons
     return VK_SUCCESS;
 }
 void vkDestroyShaderModule(VkDevice, VkShaderModule m, const VkAllocationCallbacks *) { delete m; }
+static std::set<VkPipeline> g_pipelines;
 static void readSpec(const VkSpecializationInfo *s, std::map<uint32_t, uint32_t> &out)
 {
     if (!s) return;
@@ -1298,6 +1300,7 @@ VkResult vkCreateComputePipelines(VkDevice, VkPipelineCache, uint32_t n, const V
         p->compute = true;
         if (ci[i].stage.module) p->cs = ci[i].stage.module->m;
         readSpec(ci[i].stage.pSpecializationInfo, p->csSpec);
+        g_pipelines.insert(p);
         o[i] = p;
     }
     return VK_SUCCESS;
@@ -1342,16 +1345,22 @@ VkResult vkCreateGraphicsPipelines(VkDevice, VkPipelineCache, uint32_t n, const 
         for (auto &c : ci.renderPass->color)
             p->colorFormats.push_back(c.attachment == VK_ATTACHMENT_UNUSED ? WGPUTextureFormat_Undefined : formatInfo(ci.renderPass->att[c.attachment].format).f);
         if (ci.renderPass->hasDepth) p->depthFormat = formatInfo(ci.renderPass->att[ci.renderPass->depth.attachment].format).f;
+        g_pipelines.insert(p);
         o[i] = p;
     }
     return VK_SUCCESS;
 }
-void vkDestroyPipeline(VkDevice, VkPipeline p, const VkAllocationCallbacks *)
+static void unmake(VkPipeline p)
 {
-    if (!p) return;
     if (p->cp) wgpuComputePipelineRelease(p->cp);
     for (auto &v : p->rp) if (v.p) wgpuRenderPipelineRelease(v.p);
     *p->self = nullptr;
+}
+void vkDestroyPipeline(VkDevice, VkPipeline p, const VkAllocationCallbacks *)
+{
+    if (!p) return;
+    unmake(p);
+    g_pipelines.erase(p);
     delete p;
 }
 VkResult vkCreatePipelineCache(VkDevice, const VkPipelineCacheCreateInfo *, const VkAllocationCallbacks *, VkPipelineCache *o) { *o = (VkPipelineCache)1; return VK_SUCCESS; }
@@ -1361,3 +1370,30 @@ VkResult vkCreateQueryPool(VkDevice, const VkQueryPoolCreateInfo *, const VkAllo
 void vkDestroyQueryPool(VkDevice, VkQueryPool, const VkAllocationCallbacks *) {}
 VkResult vkGetQueryPoolResults(VkDevice, VkQueryPool, uint32_t, uint32_t, size_t n, void *d, VkDeviceSize, VkQueryResultFlags) { memset(d, 0, n); return VK_NOT_READY; }
 } // extern "C"
+
+// Testing (web/tools/live.js, `web reload <shader>`): the page fetched a new text for a shader; every pipeline made
+// from the old one is made again at its next use.
+EM_JS(char *, vkw_take_reload, (), { const q = Module.vkwReload; return q && q.length ? stringToNewUTF8(q.shift()) : 0; });
+void vkw::takeReloads()
+{
+    while (char *text = vkw_take_reload())
+    {
+        const auto m = parseModule(text, strlen(text));
+        free(text);
+        int n = 0;
+        for (VkPipeline p : g_pipelines)
+        {
+            bool hit = false;
+            for (auto *sh : {&p->vs, &p->fs, &p->cs}) if (*sh && (*sh)->name == m->name) *sh = m, hit = true;
+            if (!hit) continue;
+            unmake(p);
+            p->self = std::make_shared<VkPipeline_T *>(p);
+            p->cp = nullptr;
+            p->rp.clear();
+            p->layout = nullptr;
+            p->failed = false;
+            ++n;
+        }
+        logf(0, "reloaded %s: %d pipelines", m->name.c_str(), n);
+    }
+}
