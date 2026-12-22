@@ -446,8 +446,10 @@ Part of the subsystem notes (`docs/subsystems/`, map in `AGENTS.md` §4). Do not
   dust of a tracked run (which uses the sky model, not the scene render): the eye source has them.
 - An engineering camera rides a ring neighbour (`follow sat= offset=0,0,12`, then `camera look sel` on the target). Fragments strike
   other members within seconds; when they hit the ridden one it tumbles and its panel fills the frame with flat grey. Check
-  that `follow sat=` does not answer "(dead)" at the clip's end time.
-- Cost (1920x1080, landscape lens, 2040 roster, RTX 3070): ~0.25 s per one-second sub; `sensor cam seq` took ~2.3 s at 1500x1000.
+  that `follow sat=` does not answer "(dead)" at the clip's end time, in the same app state: which member is struck, and when,
+  changes with the other breakups staged (415778 lived 6 s with seven more staged, 4.1 s with its ring's hit alone).
+- Cost (1920x1080, landscape lens, 2040 roster, RTX 3070): 0.25-0.32 s per one-second sub, ~0.55 s at 4K, 1.7-2.7 s per 10-s time-lapse exposure (each renders its scene),
+  0.11-0.13 s per real-time sensor frame, ~0.2 s per eye frame of 12 samples; `sensor cam seq` took ~2.3 s at 1500x1000.
   What is left is mostly the PSF's smooth wing (30-110 ms by target size) and the frames an exposure takes to travel.
 
 ### Sky background (`sensor_bg.vert` / `.frag`)

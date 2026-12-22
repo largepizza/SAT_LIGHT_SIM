@@ -24,7 +24,7 @@ sensor video start mode=trails t=1 seconds=1 fps=30 iso=400 skye=10.13,6.61,5.62
 time set 2040-06-08T06:33:56Z
 sensor video start mode=trails t=1 seconds=1 fps=30 iso=400 skye=10.13,6.61,5.62 white=120 out=4_2040
 
-# 3. a collision, three ways. A ring's other members can be struck by the fragments within seconds: ride one that lives
+# 3. a collision, three ways, 2 s in
 kessler collide 415779 566211 maxs=200
 time set 2040-06-08T06:33:54Z
 wait 30
@@ -41,12 +41,13 @@ camera fov=0.5
 wait 40
 sensor video start mode=realtime source=eye seconds=6 fps=30 size=1280x720 out=3b_tracker_eye
 track off
-#   an engineering camera on the next satellite of the ring, 0.9 km away
+#   an engineering camera on the next satellite of the ring, 0.9 km away. 6 s: fragments strike the ridden satellite
+#   4.1 s after the impact, and its tumbling panel then fills the frame
 select sat 415779
 follow sat=415778 offset=0,0,12
 camera fov=9
 wait 3
 camera look sel
 wait 30
-sensor video start mode=realtime source=eye seconds=8 fps=60 out=3c_engineering
+sensor video start mode=realtime source=eye seconds=6 fps=60 out=3c_engineering
 follow off
