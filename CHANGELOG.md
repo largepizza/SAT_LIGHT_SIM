@@ -14,9 +14,15 @@
 
 - **The night sky's green is gone by default**: airglow is a third as strong, and Planetarium shows the natural night sky in
   the same neutral colour as the other modes. A saved setting at the old default moves with it.
+- **Clouds cost much less to draw, and look the same**: a frame with clouds in view takes 10 to 35% less GPU time (a hurricane from
+  orbit 31 ms -> 21 on an RTX 3070 Ti, inside rain 18 -> 13, a cloudy city night 17 -> 13).
+- **The frame rate holds when another program fills the graphics card's memory** (a video editor, a browser with many
+  tabs): what every frame needs now stays on the card, and big maps leave it first.
 
 ### Fixed
 
+- **The sea reflects the clouds over it again**: under a grey sky the water is grey, not deep blue. This and Low's cheaper
+  cloud rate had been off since v1.2.6.
 - **Track holds a satellite still when you zoom in**: the aim was one frame behind the satellite, so at a narrow field of
   view it sat off centre and shook.
 - **Flying up close to a satellite no longer shakes it**, in free flight high above the Earth.

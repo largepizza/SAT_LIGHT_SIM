@@ -937,7 +937,7 @@ CV2Field cv2FieldLow(CV2Pos q, float detailAmt, float fpM, float stormProx, CV2S
     // it at 253 registers (the invocation id is a special register). (Each use selects its product, not the matrix: a
     // selected mat3 + anchors held across the reads put the march at 250 registers; the UBO operands need none.)
     bool  useB = cv2.shapeB[0].w > 0.0
-              && fract(52.9829189 * fract(dot(vec2(gl_GlobalInvocationID.xy), vec2(0.06711056, 0.00583715))) + 0.6180340 * cv2.frame.x)
+              && fract(52.9829189 * fract(dot(vec2(CV2_RAY_ID), vec2(0.06711056, 0.00583715))) + 0.6180340 * cv2.frame.x)
                  < cv2.shapeB[0].w;
     vec3  vS  = rS + wd * max(lobeRef - hb, 0.0);
     vec3  rSA = useB ? mat3(cv2.shapeB[0].xyz, cv2.shapeB[1].xyz, cv2.shapeB[2].xyz) * vS

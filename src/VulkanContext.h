@@ -16,6 +16,7 @@
 #pragma warning(pop)
 #endif
 #include <optional>
+#include <source_location>
 #include <string>
 #include <vector>
 
@@ -67,6 +68,10 @@ struct VulkanContext {
     // A dedicated allocation's residency priority (0 = paged out first, 0.5 = the default every allocation has, 1 =
     // kept in video memory longest). No-op without the pageable extension, or for an allocation that shares a block.
     void setAllocationPriority(VmaAllocation a, float priority) const;
+    // Every image and buffer gets a priority when it is made (createImageEx, createBuffer): what a frame writes is hot, a big
+    // map that is only read is cold. SATLIGHT_NO_VRAM_PRIORITY=1 leaves them all at the driver's 0.5 (an A/B).
+    bool                     vramPriorities         = false;
+    static constexpr float   kVramHot = 0.9f, kVramMid = 0.6f, kVramCold = 0.35f;   // (photo mode's images: 0.25)
 
     // ── Swapchain ──────────────────────────────────────────────────────────
     VkSwapchainKHR           swapchain    = VK_NULL_HANDLE;
@@ -298,13 +303,14 @@ struct VulkanContext {
     uint32_t findMemoryType(uint32_t filter, VkMemoryPropertyFlags props);
     void createBuffer(VkDeviceSize size, VkBufferUsageFlags usage,
                       VkMemoryPropertyFlags props,
-                      VkBuffer& buf, VmaAllocation& mem);
+                      VkBuffer& buf, VmaAllocation& mem, const std::source_location &at = std::source_location::current());
     void createImage(uint32_t w, uint32_t h, VkFormat fmt,
                      VkImageUsageFlags usage,
                      VkImage& img, VmaAllocation& mem,
                      uint32_t mipLevels = 1,
-                     uint32_t depth = 1);
-    void createImageEx(const VkImageCreateInfo& ci, VkImage& img, VmaAllocation& mem);
+                     uint32_t depth = 1, const std::source_location &at = std::source_location::current());
+    void createImageEx(const VkImageCreateInfo& ci, VkImage& img, VmaAllocation& mem,
+                       const std::source_location& at = std::source_location::current());
     struct SlbcLoaded
     {
         VkImage              img    = VK_NULL_HANDLE;

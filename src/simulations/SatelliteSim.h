@@ -7646,7 +7646,6 @@ private:
     void initCloudsV2FullResources(VulkanContext &ctx);
     void ensureCloudsV2Full(VulkanContext &ctx);
     void ensureCv2BeamVol(VulkanContext &ctx);
-    void ensureCv2DustPipelines(VulkanContext &ctx);
     // Tier 2 bounced-ray Cloud v2 mirror reflection pass (shaders/cloud_refl.comp): dedicated lean descriptor set
     // (only 2 storage images — well under MoltenVK's 8-storage-image ceiling).
     VkDescriptorSetLayout cloudReflDescLayout = VK_NULL_HANDLE;
@@ -7666,6 +7665,50 @@ private:
     // tiles' classification (cloud_v2_tiles.comp kMode 1) and the sparse grid's fill (kMode 2).
     VkPipeline cv2MarchPassFPipeline = VK_NULL_HANDLE, cv2MarchPassFNoDustPipeline = VK_NULL_HANDLE;
     VkPipeline cv2TilesSmoothPipeline = VK_NULL_HANDLE, cv2TilesFillPipeline = VK_NULL_HANDLE;
+    // THE STAGED MARCH (2026-12-22, cloud_v2_march.comp CV2_STAGE 1-3, cv2_rays.glsl): the walk (passes A and B; F apart), the
+    // light march of the samples it kept (indirect, one thread a sample) and their shading, [0] without and [1] with the
+    // haboob code (built on first use). It runs in place of the one shader, which is built only when something asks for it: a
+    // debug view, a `shaders reload march=` variant, clouds_v2.march_stages 0.
+    float cv2MarchStages = 1.0f;
+    float cv2MarchMb = 0.0f;                                // clouds_v2.march_mb: a smaller budget for its rays (0 = kCv2RayMaxBytes)
+    VkPipeline cv2WalkPipelines[2][2] = {}, cv2LightPipelines[2] = {}, cv2ShadePipelines[2][2] = {};   // [dust][A / B, F]
+    struct GpuCv2RayHeader   // == CV2Rays' head (cv2_rays.glsl)
+    {
+        uint32_t argX, argY, argZ, chunks, lit, probe, capChunk, capLit, capProbe, oNext, oSmp, oLit, oGrp, row0, row1, kind;
+    };
+    static_assert(sizeof(GpuCv2RayHeader) == 64);
+    // Rays, samples and light list, march set binding 34. The grid goes through it in one round, or in several (bands of
+    // rows) when one round's need passes the budget; each round's header says how the buffer is split. What a ray keeps is
+    // taken from the last completed frame's headers (cv2EnsureRayBuffer), with room to spare.
+    VkBuffer cv2RayBuf = VK_NULL_HANDLE;
+    VmaAllocation cv2RayMem = VK_NULL_HANDLE;
+    VkDeviceSize cv2RayLimit_ = 0;                          // kCv2RayMaxBytes, or the device's storage range
+    VkDeviceSize cv2RayBytes = 0, cv2RayWantBytes = 0;      // what there is; what one round of the last grid would take
+    VkDeviceSize cv2RayPeakBytes = 0;                       // the most that was in the last kCv2RayPeakFrames: above twice that, it shrinks
+    uint32_t cv2RayPeakAge = 0;
+    static constexpr uint32_t kCv2RayPeakFrames = 900;
+#ifdef __EMSCRIPTEN__
+    static constexpr VkDeviceSize kCv2RayMaxBytes = 128ull << 20;   // WebGPU's default maxStorageBufferBindingSize
+#else
+    static constexpr VkDeviceSize kCv2RayMaxBytes = 256ull << 20;
+#endif
+    static constexpr uint32_t kCv2RayMaxRounds = 16;
+    int cv2RbRay = -1;                                      // the headers' readback (ctx.readbackCreate), a round each
+    void *cv2RayMapped = nullptr;
+    struct Cv2RayRun { uint32_t rounds = 0, rays = 0, raysB = 0; };   // the grid's rounds and rays, pass B's (0: did not run)
+    Cv2RayRun cv2RayRunS[VulkanContext::kMaxFramesInFlight];
+    // Per ray of the grid (A) and of pass B: chunks, light entries, probe entries; how much more the fullest round took than
+    // the mean one.
+    float cv2RayPer[2][3] = {{1.25f, 1.0f, 0.25f}, {0.5f, 0.4f, 0.1f}}, cv2RayUneven = 1.5f;
+    uint32_t cv2RayUsed[3] = {}, cv2RayRoundsNow = 0;       // (for `state`)
+    bool cv2StagedNow = false;
+    VkDeviceSize cv2RayLayout(uint32_t rays, const float per[3], float share, VkDeviceSize have, GpuCv2RayHeader &h) const;
+    void cv2EnsureRayBuffer(VulkanContext &ctx);
+    void cv2EnsureStagePipelines(VulkanContext &ctx, bool dust, bool smooth);
+    void cv2EnsureOneMarch(VulkanContext &ctx, bool dust);
+    bool recordCv2StagedMarch(VkCommandBuffer cmd, VulkanContext &ctx, uint32_t gw, uint32_t gh, bool dust);
+    void destroyCv2StagePipelines(VkDevice device);
+    std::string cv2StageSpv[3];                             // `shaders reload walk= light= shade=` overrides
     // Adaptive rate: the tiles pass A listed (header {pad, dispatch x, y, z}, 4096 tile ids, 4096 flags),
     // and pass B's full-rate targets.
     VkBuffer cv2TileBuf = VK_NULL_HANDLE;
@@ -7754,7 +7797,7 @@ private:
     // Per-pass GPU time inside the cloud bucket (2026-10-21, .plans/CLOUD_REBUILD_PLAN.md S0): kCv2PassStamps timestamps
     // at fixed points of recordCloudsV2 + one after cloud_march.comp; a pass skipped this frame is a zero interval.
     // Harness `state` -> clouds_v2.pass_ms (eased over ~30 frames) / pass_ms_raw.
-    static constexpr uint32_t kCv2PassStamps = 13;
+    static constexpr uint32_t kCv2PassStamps = 15;
     VkQueryPool cv2PassQuery = VK_NULL_HANDLE;
     uint32_t cv2PassStampNext = kCv2PassStamps;   // the next stamp this frame writes (cv2PassStampTo)
     bool  cv2PassStampsWrittenS[VulkanContext::kMaxFramesInFlight] = {}; // per slot: that frame wrote all of them
@@ -11246,7 +11289,7 @@ private:
     void createCloudsV2Targets(VulkanContext &ctx); // swapchain-sized images + their descriptor writes
     void destroyCloudsV2Targets(VkDevice device);
     void destroyCloudsV2(VkDevice device);
-    void makeSmoothTilePipelines(VulkanContext &ctx, const char *marchSpv);
+    void makeSmoothTilePipelines(VulkanContext &ctx);
     // harness `shaders reload [march=<spv>]`; "" = ok, stats = the driver's statistics for the march
     // Harness `shaders reload weather=<spv>` (2026-10-25): the weather cube's bake from another SPV (an empty path = the
     // shipped one); every face is re-baked. Returns an error or "".

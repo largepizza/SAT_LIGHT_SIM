@@ -735,7 +735,7 @@ void SatelliteSim::buildUI(float dt, UIRenderer &ui)
     // exposure's start turns the viewfinder on, the window may turn it off again, and the render's hold reads it.
     if (ctx_) photoScenePoll(*ctx_);
     // clouds_v2.storm_unified is a specialization constant of the cloud pipelines: rebuild them when it changes.
-    if (ctx_ && cv2MarchPipeline && (cv2StormUnified > 0.5f ? 1u : 0u) != cv2StormSpecBuilt)
+    if (ctx_ && cv2ResolvePipeline && (cv2StormUnified > 0.5f ? 1u : 0u) != cv2StormSpecBuilt)
     {
         std::string st;
         const std::string err = reloadCloudsV2Shaders(*ctx_, cv2LastSpv[0], st, 0, 0, cv2LastSpv[1], cv2LastSpv[2], cv2LastSpv[3], cv2LastSpv[4], cv2LastSpv[5]);
@@ -10773,6 +10773,8 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         cv2SkyApBandDeg = settingClamp(c.value("sky_ap_band_deg", cv2SkyApBandDeg), 0.0f, 10.0f);
         cv2SkyApBandSteps = settingClamp(c.value("sky_ap_band_steps", cv2SkyApBandSteps), 1.0f, 16.0f);
         cv2SkyApLimb = settingClamp(c.value("sky_ap_limb", cv2SkyApLimb), 0.0f, 1.0f);
+        cv2MarchStages = settingClamp(c.value("march_stages", cv2MarchStages), 0.0f, 1.0f);
+        cv2MarchMb = settingClamp(c.value("march_mb", cv2MarchMb), 0.0f, 1024.0f);
         cv2SmoothTiles = settingClamp(c.value("smooth_tiles", cv2SmoothTiles), 0.0f, 1.0f);
         cv2SmoothTileThresh = settingClamp(c.value("smooth_tile_threshold", cv2SmoothTileThresh), 0.5f, 32.0f);
         cv2TerrainGodrays = settingClamp(c.value("terrain_godrays", cv2TerrainGodrays), 0.0f, 1.0f);
@@ -11681,6 +11683,8 @@ nlohmann::json SatelliteSim::buildSettingsJson()
         {"sky_ap_band_deg", cv2SkyApBandDeg},
         {"sky_ap_band_steps", cv2SkyApBandSteps},
         {"sky_ap_limb", cv2SkyApLimb},
+        {"march_stages", cv2MarchStages},
+        {"march_mb", cv2MarchMb},
         {"smooth_tiles", cv2SmoothTiles},
         {"smooth_tile_threshold", cv2SmoothTileThresh},
         {"terrain_godrays", cv2TerrainGodrays},

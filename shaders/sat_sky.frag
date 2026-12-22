@@ -6393,41 +6393,37 @@ void main() {
     // all-empty glowBuf already produces.
 #if !defined(SKY_LITE) && !defined(SKY_ENV)   // Planetarium-tier / env: drop the 64-iteration satellite sky-glow loop
     if ((cloud.dbgDisableMask & 65536u) == 0u) {
-        const float TWO_PI = 6.28318530718;
         vec3  flareAttn = exp(-(BETA_R * odR_cam + BETA_M * 1.1 * odM_cam));
-        const float kSig = 0.90;
-        for (int gi = 0; gi < 64; ++gi) {
-            uint fluxBits = glowBuf.bins[gi];
-            // (A bin summing at most kGlowRef below has intens 0: no glow. Skipped before its acos and exps, 2026-10-24.)
-            if (fluxBits <= 300u) continue;
-            float flux   = float(fluxBits);
-            // Derive bin-centre ENU direction from bin index.
-            // azBin=0 is North, increasing toward East (matches atan(x,y) convention).
-            float az     = (float(gi / 8) + 0.5) * (TWO_PI / 8.0);
-            float elSin  = (float(gi % 8) + 0.5) / 8.0; // z = sin(elevation)
-            float elCos  = sqrt(max(0.0, 1.0 - elSin * elSin));
-            vec3  fd     = vec3(sin(az) * elCos, cos(az) * elCos, elSin);
-            if (fd.z < limbZ - 0.05) continue;
-            float angle  = acos(clamp(dot(dir, fd), -1.0, 1.0));
-            float glow   = exp(-angle * angle / (2.0 * kSig * kSig)) * 0.01;
-            float gElev  = smoothstep(-0.08, 0.02, fd.z);
-            // Starts at a summed flux of kGlowRef (~magnitude -4.4 together) and saturates 64x past it: a Reflect site's
-            // ~150 mirrors at ~-3 in one bin (summed ~6000: 1.08), not one tumbling piece of debris (-4 = 80: 0). It was
-            // log2(the brightest flare) / 4, full at a single magnitude -3.5 (issue 20261016_162337).
-            const float kGlowRef = 300.0;
-            float intens = clamp(log2(max(flux / kGlowRef, 1.0)) / 4.0, 0.0, 1.5);
-            float atmosW = 1.0 - exp(-odR_cam / 5000.0);
-            // ...and by the air between the eye and the SATELLITE (review 6): the glow is its light
-            // scattered forward by that air. Weighted by the pixel's ray alone, from 40+ km up every ray
-            // grazing the limb crossed a huge air column, so each glaring satellite lit the whole
-            // horizon, with almost no air between the eye and it. Sea-level-equivalent column along the
-            // bin's direction: from the eye's height, or the tangent height of a path dipping below
-            // the local horizontal (Chapman airmass ~35 at the horizon for 8 km).
-            float hT     = (fd.z < 0.0) ? max((R_EARTH + obsEffH) * sqrt(1.0 - fd.z * fd.z) - R_EARTH, 0.0) : obsEffH;
-            float amS    = (fd.z < 0.0) ? 71.0 : min(1.0 / max(fd.z, 1e-3), 35.5);
-            float satW   = 1.0 - exp(-H_R * exp(-hT / H_R) * amS / 5000.0);
-            color += hClip * gElev * glow * intens * 0.06 * vec3(1.0, 0.96, 0.88) * flareAttn * min(atmosW, satW);
+        // Bin gi is the direction azimuth (gi / 8 + 0.5) x 45 deg from north through east, sin(elevation) (gi % 8 + 0.5) / 8.
+        // Taken a row of equal elevation at a time (2026-12-22, perf: 64 acos + 2 exp + a log2 each were 0.44 ms of the sky
+        // pass at 1600x900): the row's eight azimuths are four and their opposites, the air in front of the satellites is the
+        // row's, and the Gaussian exp(-angle^2 / (2 x 0.90^2)) is a quartic in the cosine to 0.0015 of its peak.
+        // Air (review 6): the glow is a satellite's light scattered forward by the air between the eye and it. Weighted by the
+        // pixel's ray alone, from 40+ km up every ray grazing the limb crossed a huge air column, so each glaring satellite lit
+        // the whole horizon, with almost no air between the eye and it. So also by the column along the bin's direction from
+        // the eye's height (sea-level-equivalent metres; every bin is above the horizontal).
+        // A bin starts at a summed flux of 300 (~magnitude -4.4 together) and saturates 64x past it: a Reflect site's ~150
+        // mirrors at ~-3 in one bin (summed ~6000: 1.08), not one tumbling piece of debris (-4 = 80: 0). It was log2(the
+        // brightest flare) / 4, full at a single magnitude -3.5 (issue 20261016_162337).
+        const float kGlowRef = 300.0;
+        float atmosW = 1.0 - exp(-odR_cam / 5000.0);
+        float colE   = H_R * exp(-obsEffH / H_R) / 5000.0;
+        vec4  azC    = vec4(0.3826834, 0.9238795, 0.9238795, 0.3826834) * dir.x + vec4(0.9238795, 0.3826834, -0.3826834, -0.9238795) * dir.y;
+        float gSum   = 0.0;
+        [[dont_unroll]] for (int er = 0; er < 8; ++er) {
+            vec4 f0 = vec4(uvec4(glowBuf.bins[er],      glowBuf.bins[er + 8],  glowBuf.bins[er + 16], glowBuf.bins[er + 24]));
+            vec4 f1 = vec4(uvec4(glowBuf.bins[er + 32], glowBuf.bins[er + 40], glowBuf.bins[er + 48], glowBuf.bins[er + 56]));
+            if (all(lessThanEqual(max(f0, f1), vec4(kGlowRef)))) continue;
+            float elSin = (float(er) + 0.5) / 8.0;
+            float elCos = sqrt(1.0 - elSin * elSin);
+            vec4  m0 = vec4(dir.z * elSin) + azC * elCos, m1 = vec4(dir.z * elSin) - azC * elCos;
+            vec4  k0 = 0.21801 + m0 * (0.422548 + m0 * (0.275835 + m0 * (0.0755059 + m0 * 0.00794964)));
+            vec4  k1 = 0.21801 + m1 * (0.422548 + m1 * (0.275835 + m1 * (0.0755059 + m1 * 0.00794964)));
+            vec4  i0 = min(log2(max(f0 / kGlowRef, vec4(1.0))) * 0.25, vec4(1.5));
+            vec4  i1 = min(log2(max(f1 / kGlowRef, vec4(1.0))) * 0.25, vec4(1.5));
+            gSum += (dot(i0, k0) + dot(i1, k1)) * min(atmosW, 1.0 - exp(-colE / elSin));
         }
+        color += (hClip * 0.01 * 0.06 * gSum) * vec3(1.0, 0.96, 0.88) * flareAttn;
     }
 #endif
 

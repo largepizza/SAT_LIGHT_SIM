@@ -472,6 +472,18 @@ sat_add_shader(${SKY_SENSOR_CLIP_SPV} "${SHADER_SRC_DIR}/sat_sky.frag" "Compilin
                DEFINES -DSKY_SENSOR -DTD_CLIPMAP)
 list(APPEND SPV_FILES ${SKY_SENSOR_SPV} ${SKY_SENSOR_CLIP_SPV})
 
+# The cloud march in three passes (cloud_v2_march.comp CV2_STAGE, shaders/include/cv2_rays.glsl): walk, light march, shading.
+set(CV2_WALK_SPV "${SHADER_OUT_DIR}/cloud_v2_walk.comp.spv")
+sat_add_shader(${CV2_WALK_SPV} "${SHADER_SRC_DIR}/cloud_v2_march.comp" "Compiling shader: cloud_v2_march.comp (walk)"
+               DEFINES -DCV2_STAGE=1)
+set(CV2_LIGHT_SPV "${SHADER_OUT_DIR}/cloud_v2_light.comp.spv")
+sat_add_shader(${CV2_LIGHT_SPV} "${SHADER_SRC_DIR}/cloud_v2_march.comp" "Compiling shader: cloud_v2_march.comp (light)"
+               DEFINES -DCV2_STAGE=2)
+set(CV2_SHADE_SPV "${SHADER_OUT_DIR}/cloud_v2_shade.comp.spv")
+sat_add_shader(${CV2_SHADE_SPV} "${SHADER_SRC_DIR}/cloud_v2_march.comp" "Compiling shader: cloud_v2_march.comp (shade)"
+               DEFINES -DCV2_STAGE=3)
+list(APPEND SPV_FILES ${CV2_WALK_SPV} ${CV2_LIGHT_SPV} ${CV2_SHADE_SPV})
+
 # Second compile of sat_orbit.comp with -DSAT_CENSUS: the reflector-site census.
 set(SAT_CENSUS_SPV "${SHADER_OUT_DIR}/sat_orbit_census.comp.spv")
 sat_add_shader(${SAT_CENSUS_SPV} "${SHADER_SRC_DIR}/sat_orbit.comp" "Compiling shader: sat_orbit.comp (SAT_CENSUS variant)"

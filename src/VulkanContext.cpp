@@ -784,6 +784,10 @@ void VulkanContext::createDevice()
         vci.instance = instance;
         if (memoryBudgetSupported)
             vci.flags |= VMA_ALLOCATOR_CREATE_EXT_MEMORY_BUDGET_BIT;
+        // (VmaAllocationCreateInfo::priority reaches the driver: createImageEx / createBuffer)
+        vramPriorities = pageableMemoryEnabled && !std::getenv("SATLIGHT_NO_VRAM_PRIORITY");
+        if (vramPriorities)
+            vci.flags |= VMA_ALLOCATOR_CREATE_EXT_MEMORY_PRIORITY_BIT;
         if (vmaCreateAllocator(&vci, &allocator) != VK_SUCCESS)
             throw std::runtime_error("vmaCreateAllocator failed.");
     }
@@ -1437,13 +1441,39 @@ uint32_t VulkanContext::findMemoryType(uint32_t filter, VkMemoryPropertyFlags pr
     throw std::runtime_error("Failed to find suitable memory type.");
 }
 
-void VulkanContext::createImageEx(const VkImageCreateInfo &ci, VkImage &img, VmaAllocation &mem)
+// An allocation's name in VMA's own listing (harness `vram list=`): what it is and who made it.
+static void nameAllocation(VmaAllocator a, VmaAllocation m, const std::string &what, const std::source_location &at)
+{
+#ifndef __EMSCRIPTEN__
+    const std::string f = at.file_name();
+    const size_t s = f.find_last_of("/\\");
+    vmaSetAllocationName(a, m, (f.substr(s == std::string::npos ? 0 : s + 1) + ":" + std::to_string(at.line()) + " " + what).c_str());
+#else
+    (void)a, (void)m, (void)what, (void)at;
+#endif
+}
+
+void VulkanContext::createImageEx(const VkImageCreateInfo &ci, VkImage &img, VmaAllocation &mem, const std::source_location &at)
 {
     VmaAllocationCreateInfo aci{};
     aci.usage = VMA_MEMORY_USAGE_UNKNOWN;
     aci.requiredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+    // What leaves video memory first when the budget shrinks (another app takes the card): the big maps that are only
+    // read, a few texels a pixel, and not what the frame writes and every pass reads. A dedicated allocation each, as a
+    // priority belongs to the whole memory object.
+    if (vramPriorities && (uint64_t)ci.extent.width * ci.extent.height * ci.extent.depth * ci.arrayLayers >= 512u * 512u)
+    {
+        const bool written = ci.usage & (VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
+                                         | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT);
+        aci.flags |= VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
+        aci.priority = written ? kVramHot : kVramCold;
+    }
+    else
+        aci.priority = kVramHot;   // (the shared blocks: small, and some of them hot)
     if (vmaCreateImage(allocator, &ci, &aci, &img, &mem, nullptr) != VK_SUCCESS)
         throw std::runtime_error("vmaCreateImage failed.");
+    nameAllocation(allocator, mem, std::to_string(ci.extent.width) + "x" + std::to_string(ci.extent.height) + "x" + std::to_string(ci.extent.depth)
+                   + " layers " + std::to_string(ci.arrayLayers) + " mips " + std::to_string(ci.mipLevels) + " format " + std::to_string((int)ci.format), at);
 }
 
 void VulkanContext::setAllocationPriority(VmaAllocation a, float priority) const
@@ -1458,7 +1488,7 @@ void VulkanContext::setAllocationPriority(VmaAllocation a, float priority) const
 
 void VulkanContext::createImage(uint32_t w, uint32_t h, VkFormat fmt, VkImageUsageFlags usage,
                                 VkImage &img, VmaAllocation &mem, uint32_t mipLevels,
-                                uint32_t depth)
+                                uint32_t depth, const std::source_location &at)
 {
     VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     ci.imageType = (depth > 1) ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D;
@@ -1471,7 +1501,7 @@ void VulkanContext::createImage(uint32_t w, uint32_t h, VkFormat fmt, VkImageUsa
     ci.usage = usage;
     ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    createImageEx(ci, img, mem);
+    createImageEx(ci, img, mem, at);
 }
 
 bool VulkanContext::loadSlbcTexture(const char *path, SlbcLoaded &out)
@@ -1758,7 +1788,7 @@ void VulkanContext::generateMipmaps(VkCommandBuffer cmd, VkImage img, VkFormat f
 }
 
 void VulkanContext::createBuffer(VkDeviceSize size, VkBufferUsageFlags usage,
-                                 VkMemoryPropertyFlags props, VkBuffer &buf, VmaAllocation &mem)
+                                 VkMemoryPropertyFlags props, VkBuffer &buf, VmaAllocation &mem, const std::source_location &at)
 {
     VkBufferCreateInfo ci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     ci.size = size;
@@ -1769,8 +1799,13 @@ void VulkanContext::createBuffer(VkDeviceSize size, VkBufferUsageFlags usage,
     aci.requiredFlags = props;
     if (props & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)
         aci.flags |= VMA_ALLOCATION_CREATE_MAPPED_BIT;
+    if (vramPriorities && (props & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) && size >= 1024u * 1024u)
+        aci.flags |= VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;   // (its own priority: createImageEx)
+    // (A buffer a shader writes is the frame's own: under pressure the orbit buffers in system memory cost 14 ms.)
+    aci.priority = (usage & VK_BUFFER_USAGE_STORAGE_BUFFER_BIT) ? kVramHot : kVramMid;
     if (vmaCreateBuffer(allocator, &ci, &aci, &buf, &mem, nullptr) != VK_SUCCESS)
         throw std::runtime_error("vmaCreateBuffer failed.");
+    nameAllocation(allocator, mem, "buffer", at);
 }
 
 VkCommandBuffer VulkanContext::beginOneTimeCommands()

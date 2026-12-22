@@ -1174,7 +1174,8 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
   - **Tried and dropped, 2026-11-09** (each measured, shot 1 unless said).
     - A separate, compacted light pass (wavefront): a diagnostic variant capping every ray at one light march a batch
       removed 69% of the marches and ~13 of ~22 ms: the cost per march is about constant (20-29 ns), so the cost follows
-      the rays that march, not how they are packed. Compaction would gain little; not built.
+      the rays that march, not how they are packed. Compaction would gain little; not built. (WRONG, and built 2026-12-22,
+      "The staged march" below: the probe kept the one shader and its 255 registers. The gain is in the stages' 128.)
     - Shared light marches from altitude (lit samples within a pixel footprint in one cloud share one march, corrected by
       the view ray's optical depth along the light): -10 ms, but the field reads lighter between puffs (mean 6.4 levels,
       31% of pixels). Parked: needs a better depth model.
@@ -1190,6 +1191,55 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
       variants are compared in one speed regime (doubling every noise-volume read +3.7..+6 ms, every weather-map read
       +0.9 ms, of ~42); an earlier reading of "half" compared across regimes (perf.md, the two speed regimes). Not built.
     - 4x4 from orbit: 36.0 ms vs 3x3's 46.1 (first-cut numbers), visibly softer.
+- **The staged march (2026-12-22, `web-port`).** The view march is three compute shaders over one buffer, all compiled from
+  `cloud_v2_march.comp` (`CV2_STAGE` in CMakeLists.txt): **1 walk** (`cloud_v2_walk.comp.spv`: the ray through the field; keeps
+  its samples), **2 light** (`cloud_v2_light.comp.spv`: the light march of every sample that needs one, one thread each,
+  indirect), **3 shade** (`cloud_v2_shade.comp.spv`: the samples' light, fog and dust, the output texels). Stage 0 is the whole
+  march in one shader: what debug views, `-DCV2_EVAL_COUNT` and `shaders reload march=` run, and `clouds_v2.march_stages` 0
+  (the A/B). Its pipelines are built only when something asks (`cv2EnsureOneMarch`).
+    - **Why it is faster.** The one shader compiled to 255 registers on the 3070 Ti, so 2 groups shared a GPU partition; each
+      stage compiles to **128** (4 groups; the driver's own numbers, in the answer of `shaders reload`). And a light march
+      no longer waits for the rays of its workgroup that have none: the walk's threads are busy 83-92% of its steps in most
+      views (50% at a hurricane's eye, 75% over a city at night), the light list's are all lit.
+    - **Measured** (3070 Ti, 1600x900, the user's settings, coverage 0.75, 3 interleaved reps, GPU ms, march | whole frame):
+
+      | View (`user_data/reports`) | One shader | Staged |
+      |---|---|---|
+      | Hurricane from 164 km (20261111_164105) | 19.9 \| 31.0 | 10.4 \| 21.3 |
+      | Hurricane fills the frame (20261109_184510) | 15.2 \| 24.5 | 8.7 \| 17.9 |
+      | At the eye (20261109_184801) | 11.9 \| 21.3 | 6.6 \| 15.7 |
+      | Inside rain (20261110_181505) | 9.9 \| 18.3 | 4.7 \| 12.9 |
+      | City at night (20261123_192207) | 9.1 \| 17.1 | 5.1 \| 12.9 |
+      | Puffs (20261104_181014) | 8.0 \| 16.0 | 4.6 \| 12.7 |
+      | Anvil (20261108_172846) | 7.2 \| 15.0 | 4.3 \| 12.4 |
+      | Storm (20261104_111947) | 5.4 \| 18.3 | 4.1 \| 16.5 |
+      | Cumulus (20261108_171510) | 5.4 \| 15.0 | 3.4 \| 13.0 |
+      | No cloud | 1.2 \| 10.7 | 1.0 \| 10.5 |
+
+      Moving with the smooth tiles on 22.7 -> 17.3 ms, the adaptive rate 19.7 -> 15.9. The image is the one shader's: captures
+      differ by what two captures of one shader do, in 14 views, two Reflect sites by night with and without cloud, and
+      32-frame photos (mean 0.1-0.4 levels).
+    - **The buffer** (march set binding 34, `shaders/include/cv2_rays.glsl`): 12 words a ray, samples in chunks of 4 (8 words
+      each, linked), 6 words a light march, and the workgroup table of the indirect dispatch. A sample is kept as half floats and
+      16-bit fields (extinction x 1024; its distance along the ray stays a full float). The walk judges on the values as they are
+      kept (`cv2SigmaKept`), so all stages agree which sample is faint or thin.
+    - **Rounds.** Its size follows what the last completed frame's rays kept (`cv2EnsureRayBuffer`; the readback of each round's
+      header) x 1.25, up to 256 MB, 128 MB in the browser (WebGPU's default binding limit). A grid that needs more goes through
+      it in bands of rows, walk -> light -> shade each, at most 16; a round costs ~0.6 ms, no seam (the bands share nothing).
+      Beyond 16 the one shader runs. `clouds_v2.march_mb` sets a smaller limit (0 = none; a test of the rounds). A buffer more
+      than twice what 900 frames needed shrinks. Samples that find no room (the first frame after a cut) keep their opacity and
+      take the ray's mean light (`wMiss`).
+    - **Tried and dropped.** Registers: every stage forced to 64 with `barrier()` or a 32x32 workgroup was 2-3x slower (a
+      workgroup starts and retires as one, the wide ones starve). Compacting the rays between steps: the walk is already 83-92%
+      busy. A **column clipmap** (the field's column values, top, base and type, baked per level so a step reads one texel): the
+      reads it saves are not what a step costs, and its error showed at anvil edges; the patch is kept in `.plans/` only.
+    - **When you add to the march**: work that every sample needs goes in the walk only if the walk decides something by it;
+      light goes in stage 3 unless it walks the field, then in stage 2 (`main` of each stage is one `#if` block). Check
+      registers of all three: one at 255 gives most of the gain back.
+- **The empty-space loop comes first** (2026-12-22): the march's inner loop skips occupancy cells until the next occupied one
+  before it evaluates the field, instead of one skip or one sample an iteration; threads then reach their samples together.
+- **The resolve works in 12x12 blocks** (2026-12-22, `cloud_v2_resolve.comp`): a workgroup reads its 3x3 neighbourhoods and the
+  ring round it once into shared memory; every pixel read 9-25 texels of three images before. 1.76 -> 1.06 ms, in every view.
 - **Cloud rebuild experiments (2026-10-21/22, `.plans/CLOUD_REBUILD_PLAN.md`, runs and `summary.txt` in
   `harness_runs/s0/`).** All OFF by default (Weather tab "Rebuild experiments", slots 302-308) except the flash buffer's
   placement. Measuring tools kept: `-DCV2_EVAL_COUNT` variants count field evaluations per caller (`cv2EvalCount` at the
@@ -3060,7 +3110,8 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
   of it, cap 38 / body 43-48 / sky 60+; with 3-25 km the cap is 52-54 (body 57), and the moving-vs-settled distance in
   the horizon band falls from 0.85 to 0.59. The price, accepted by the user (2026-12-15): night clouds near a city are
   hazier and lower in contrast.
-- **Passes** (inside the `cloud_march` timestamp bucket, `recordCloudsV2`): `cloud_v2_march.comp`
+- **Passes** (inside the `cloud_march` timestamp bucket, `recordCloudsV2`): `cloud_v2_march.comp` (three shaders since
+  2026-12-22: "The staged march")
   marches one pixel per 2x2 half-res block per frame; `cloud_v2_resolve.comp` reprojects history
   (exact: rotation about a known eye + the eye's ECEF delta), clamps, and blends at `look2.w` (0.1)
   rising to 0.35 with reprojection motion; the clamp box WIDENS for a still view (a tight box against

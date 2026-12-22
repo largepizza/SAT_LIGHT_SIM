@@ -1570,6 +1570,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
     applyStarmindBusPitch(ctx); // the live bus pitch: a few floats of the type table
     cv2SyncShapeVolume(ctx);   // before anything below binds a set that reads the shape volume
     cv2EnsureCdcBuffer(ctx);   // ... or the clipmap
+    cv2EnsureRayBuffer(ctx);   // ... or the staged march's rays
     skyTaaFrameDt = dt;
     videoFrameTick(dt); // the video recorder's clock (SatelliteSimVideo.cpp)
     {
