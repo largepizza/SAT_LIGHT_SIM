@@ -9414,6 +9414,10 @@ void SatelliteSim::recordDraw(VkCommandBuffer cmd, VulkanContext &ctx, float dt)
             VkPipeline skyPipe = (debugDisableMask & 262144u)   ? skyBgMinimalPipeline
                                  : (debugDisableMask & 524288u) ? skyBgLitePipeline
                                                                 : skyBgPipeline;
+            // A photo's scene render owns the camera and the gains: the eye's picture is wrong for those frames
+            // whatever draws it, so the cheap sky does (and the browser need not compile the full one for them).
+            if (photoSceneBusy() && skyBgLitePipeline)
+                skyPipe = skyBgLitePipeline;
             {
                 // Always-on breadcrumb (into satlight_log.txt) for the intermittent Potato
                 // slow-start bug — see [[potato-mode-intermittent-slow-start]]. Logs only on a

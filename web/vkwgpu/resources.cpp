@@ -550,7 +550,7 @@ bool prepare(VkPipeline p)
         {
             WGPUCreateComputePipelineAsyncCallbackInfo ci{};
             ci.mode = WGPUCallbackMode_AllowSpontaneous, ci.callback = madeCompute;
-            ci.userdata1 = ticket(p, 0, p->cs->name);
+            ci.userdata1 = ticket(p, 0, pipelineName(p));
             p->pending = true;
             wgpuDeviceCreateComputePipelineAsync(dev(), &d, ci);
             return true;
@@ -774,13 +774,17 @@ static std::deque<Queued> g_queued;
 static std::vector<Queued> g_started;                   // sent to the browser, not all of them back
 static std::mutex g_queuedLock;                         // the app may create a pipeline on a worker thread
 EM_JS(int, vkw_prewarm, (), { return Module.vkwPrewarm | 0; });
-// Which round of web/page/warm.json names this pipeline: 0 first; -1 none (built when it is first used, if ever). A name
-// there without specialization constants stands for every set of them.
+// Where web/page/warm.json names this pipeline: 1000 x its round + its place in it, built in that order; -1 nowhere (built
+// when it is first used, if ever). A name there without specialization constants stands for every set of them.
 EM_JS(int, vkw_warm_rank, (const char *name), {
     const w = Module.vkwWarm;
     if (!w) return 0;
     const n = UTF8ToString(name), all = n.replace(/[[][^[]*?]/g, '');
-    return w.findIndex(r => r.includes(n) || r.includes(all));
+    for (let r = 0; r < w.length; ++r) {
+        const i = w[r].findIndex(x => x === n || x === all);
+        if (i >= 0) return 1000 * r + i;
+    }
+    return -1;
 });
 EM_JS(int, vkw_test_textures, (), { return Module.vkwTextures | 0; });
 static void queuePipeline(VkPipeline p)
@@ -828,15 +832,16 @@ void startQueued()
 extern "C" int vkwPipelinesLeft(int rounds)
 {
     if (vkw_prewarm() <= 0) return 0;
+    const int end = rounds * 1000;
     std::lock_guard<std::mutex> l(g_queuedLock);
     std::erase_if(g_started, [](const Queued &q) { return !*q.self || !stillMade(*q.self); });
     int n = 0;
-    for (auto &q : g_started) n += q.rank < rounds;
+    for (auto &q : g_started) n += q.rank < end;
     for (auto &q : g_queued)
     {
         if (!*q.self) continue;
         if (q.rank == -2) q.rank = vkw_warm_rank(pipelineName(*q.self).c_str());
-        n += q.rank >= 0 && q.rank < rounds && !(*q.self)->layout;
+        n += q.rank >= 0 && q.rank < end && !(*q.self)->layout;
     }
     return n;
 }

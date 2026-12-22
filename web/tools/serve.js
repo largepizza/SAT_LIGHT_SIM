@@ -1,6 +1,7 @@
 // The development server: node web/tools/serve.js [build dir] [port]
 // Serves web/page, the build's satlightsim.js/.wasm, and the runtime files straight from the repository, with the
-// headers threads need (COOP + COEP). A packed site (web/tools/pack.py) is served as it is.
+// headers threads need (COOP + COEP; BARE=1 in the environment leaves them out, for a plain static host). A packed site
+// (web/tools/pack.py) is served as it is.
 // As a module it also takes what a test page reports (web/tools/run.js).
 const fs = require('fs'), path = require('path'), http = require('http');
 const PAGE = path.join(__dirname, '..', 'page');
@@ -9,8 +10,10 @@ exports.serve = (build, port = 0, on = {}) => new Promise((ok, no) => {
   const packed = fs.existsSync(path.join(build, 'index.html'));
   const sources = packed ? {} : JSON.parse(fs.readFileSync(path.join(build, 'sources.json'), 'utf8'));
   const server = http.createServer((q, r) => {
-    r.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
-    r.setHeader('Cross-Origin-Embedder-Policy', 'require-corp');
+    if (!process.env.BARE) {
+      r.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+      r.setHeader('Cross-Origin-Embedder-Policy', 'require-corp');
+    }
     r.setHeader('Cache-Control', 'no-cache');
     const url = decodeURIComponent(q.url.split('?')[0]);
     if (q.method === 'POST') {
@@ -31,13 +34,16 @@ exports.serve = (build, port = 0, on = {}) => new Promise((ok, no) => {
     let f;
     if (packed) f = path.join(build, path.normalize('/' + (url === '/' ? 'index.html' : url)));
     else if (url === '/' || url === '/index.html') f = path.join(PAGE, 'index.html');
-    else if (['/boot.js', '/exports.js', '/warm.json', '/first.json'].includes(url)) f = path.join(PAGE, url.slice(1));
+    else if (['/boot.js', '/exports.js', '/isolate.js', '/warm.json', '/first.json'].includes(url)) f = path.join(PAGE, url.slice(1));
     else if (url.startsWith('/files/')) f = sources[url.slice(7)];
     else if (/^\/(satlightsim[\w.]*\.(js|wasm|map)|files\.json)$/.test(url)) f = path.join(build, url.slice(1));
     if (!f || !fs.existsSync(f) || !fs.statSync(f).isFile()) { r.statusCode = 404; return r.end('not found'); }
     r.setHeader('Content-Type', TYPES[path.extname(f)] || 'application/octet-stream');
-    r.setHeader('Content-Length', fs.statSync(f).size);
-    on.sent && on.sent(url, fs.statSync(f).size);
+    const st = fs.statSync(f), tag = `"${st.size}-${st.mtimeMs}"`;
+    r.setHeader('ETag', tag);
+    if (q.headers['if-none-match'] === tag) { r.statusCode = 304; return r.end(); }
+    r.setHeader('Content-Length', st.size);
+    on.sent && on.sent(url, st.size);
     fs.createReadStream(f).pipe(r);
   });
   server.on('error', no);

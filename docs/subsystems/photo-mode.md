@@ -2254,7 +2254,8 @@ command `sensorscene` (`hdoc.py sensorscene`).
   the window's aspect, below the camera's own 0.5 degree limit), pauses time, turns sky TAA and render scale off,
   marches the clouds at full rate and restarts their history; `recordPhotoScene` (top of `recordPrePass`) draws the
   variant into an R32G32B32A32_SFLOAT image at the swapchain extent each frame; `photoSceneFinish` reads it back and
-  restores everything. **The eye's picture is wrong for those frames** (physical gains, the sensor's camera).
+  restores everything. **The eye's picture is wrong for those frames** (physical gains, the sensor's camera), so the
+  Planetarium sky (`skyBgLitePipeline`) draws it: nothing reads it, and the full one doubled the frame's sky cost.
   Alpha = the surface's distance in metres where the ray ends on terrain or sea, else -(cloud transmittance).
 - **Neither render-scale controller may lower the scale while a render runs** (issue_20261213_014255 shots 2-3).
   `recordPhotoScene` draws only at `renderScaleNow` 1, and two controllers set the scale every frame:

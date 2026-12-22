@@ -10,9 +10,10 @@ exports.launch = (url, { software = true, headless = true, port = 0, size = '128
   const base = process.env.WEB_TMP || os.tmpdir();
   const profile = keep ? path.join(base, keep) : fs.mkdtempSync(path.join(base, 'satweb-'));
   const flags = [`--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--disable-extensions',
-    '--enable-unsafe-webgpu', '--enable-webgpu-developer-features', `--window-size=${size}`, '--autoplay-policy=no-user-gesture-required', ...args];
+    `--window-size=${size}`, '--autoplay-policy=no-user-gesture-required', ...args];
   if (headless) flags.unshift('--headless=new');
-  if (software) flags.push('--use-webgpu-adapter=swiftshader', '--enable-unsafe-swiftshader');
+  // (a real card gets the flags of a visitor's Chrome: none)
+  if (software) flags.push('--enable-unsafe-webgpu', '--enable-webgpu-developer-features', '--use-webgpu-adapter=swiftshader', '--enable-unsafe-swiftshader');
   if (process.env.CHROME_LOG_FILE) flags.push('--enable-logging');       // (why the graphics process went, when it goes)
   if (port) flags.push(`--remote-debugging-port=${port}`, '--remote-allow-origins=*');
   const child = spawn(exe, [...flags, url], { stdio: 'ignore' });

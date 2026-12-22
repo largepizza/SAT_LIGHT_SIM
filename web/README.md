@@ -29,8 +29,10 @@ python web/tools/pack.py web/build dist   # a static site: files gzipped, in par
 node web/tools/serve.js dist              # try it
 ```
 
-The host must send `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`. A
-visitor downloads only the files the app opens.
+The host must send `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`: `_headers` in
+the folder says so to Cloudflare Pages and Netlify. Where neither works (GitHub Pages) the page installs a service worker
+that adds them and loads itself once more (`page/isolate.js`; `BARE=1` with `serve.js` tries it). https is needed either way.
+A visitor downloads only the files the app opens.
 
 ## Test
 

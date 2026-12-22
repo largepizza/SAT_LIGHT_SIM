@@ -1445,7 +1445,8 @@ launches follow per-program cadences (no real manifest).
   buckets compared). With 16 or more batches the returning ships' day lists (`shipsOfDay`, from 6 days before a ship's
   lift-off day to 2 after) are built side by side first: `planTower` asked for them one after another, one thread working
   and the rest in its `call_once`. The browser build's job after a jump to 2036 (5972 batches, software adapter, busy
-  machine): 58-68 s -> 7-15 s. Not yet measured on the desktop (2.5-3.4 s before).
+  machine): 58-68 s -> 7-15 s. On the desktop, one run each: the boot's 4888 batches 1081 -> 579 ms, five later jobs of
+  the same size (2442-6060 batches) 12.2 -> 9.3 s in total.
   **The background build (2026-10-21b, `LaunchState::BuildJob`, `startBuildJob` / `applyBuildJob`).** The ~8-ms-a-frame
   walk budget (hitch pass 2) made a time jump slow to fill: after `time set 2032-08-27` the walk had 8.5k of 9.7k
   batches after 480 frames at ~11 ms CPU a frame, and each bookmark Go took 250-300 frames at 9-12 ms. Now, when a walk

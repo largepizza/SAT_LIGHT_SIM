@@ -66,8 +66,12 @@ def main():
         for name, entry, size in ex.map(pack, jobs):
             index[name] = entry
             sent += size
-    for f in ("index.html", "boot.js", "exports.js", "warm.json", "first.json"):
+    for f in ("index.html", "boot.js", "exports.js", "isolate.js", "warm.json", "first.json"):
         shutil.copyfile(os.path.join(HERE, "..", "page", f), os.path.join(out, f))
+    # what Cloudflare Pages and Netlify read; on a host without headers the page adds them itself (page/isolate.js)
+    with open(os.path.join(out, "_headers"), "w", newline="\n") as f:
+        f.write("/*\n  Cross-Origin-Opener-Policy: same-origin\n  Cross-Origin-Embedder-Policy: require-corp\n"
+                "/files/*\n  Cache-Control: public, max-age=31536000, immutable\n")
     # the program goes as it is: hosts compress .wasm themselves, and only a plain one keeps its compiled code in the
     # browser's cache between visits
     for f in ("satlightsim.js", "satlightsim.wasm"):

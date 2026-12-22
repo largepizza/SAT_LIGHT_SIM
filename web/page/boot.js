@@ -18,7 +18,16 @@
   addEventListener('unhandledrejection', e => log('E', 'unhandled: ' + (e.reason && e.reason.stack || e.reason)));
 
   if (!navigator.gpu) return fail('This browser has no WebGPU.\nTry a current Chrome or Edge on a desktop computer.');
-  if (!self.crossOriginIsolated) return fail('The server must send COOP and COEP headers (web/README.md).');
+  if (!self.crossOriginIsolated) {
+    // The host does not send the headers: a service worker does, from the next load on.
+    const sw = self.isSecureContext && navigator.serviceWorker, tried = sessionStorage.getItem('isolate');
+    const on = sw && !tried && await sw.register('isolate.js').then(() => sw.ready).catch(() => null);
+    if (!on) return fail('The server must send COOP and COEP headers (web/README.md).');
+    sessionStorage.setItem('isolate', 1);
+    if (!sw.controller) await new Promise(r => { sw.addEventListener('controllerchange', r); setTimeout(r, 3000); });
+    return location.reload();
+  }
+  sessionStorage.removeItem('isolate');
   if (!('Suspending' in WebAssembly)) return fail('This browser lacks WebAssembly promise integration.\nTry a current Chrome or Edge.');
   const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
   if (!adapter) return fail('No graphics adapter is available to WebGPU here.');
@@ -106,7 +115,9 @@
     canvas, arguments: args, preinitializedWebGPUDevice: device,
     webgpuAdapterInfo: adapter.info, vkwTrace: +q.get('trace') || 0, vkwTextures: +q.get('textures') || 0,
     vkwPrewarm: q.has('prewarm') ? +q.get('prewarm') : software ? 0 : 6,
-    vkwWarm: await fetch('warm.json').then(r => r.ok ? r.json() : null).catch(() => null),
+    // (below 19 textures a shader the app has no terrain clipmap, and runs the shaders without it)
+    vkwWarm: await fetch('warm.json').then(r => r.ok ? r.text() : 'null').then(t => JSON.parse(
+      device.limits.maxSampledTexturesPerShaderStage < 19 ? t.replace(/_clip(?=\.(comp|frag))/g, '') : t)).catch(() => null),
     vkwWaiting: (left, all) => {
       if (!left) { if (waitNote) note.hidden = true, waitNote = false; waitSince = 0; return; }
       waitSince ||= performance.now();
