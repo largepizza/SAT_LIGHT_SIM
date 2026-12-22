@@ -673,7 +673,7 @@ struct SatelliteSim::PhotoState::Live
         dynCount = 0;
         starInst = P.inst;
         starFilter = filt;
-        starAreaM2 = std::max(I.effectiveAreaM2(), 1e-12);
+        starAreaM2 = std::max(I.lightAreaM2(), 1e-12);
 
         VkDescriptorBufferInfo bi{starBuf, 0, bytes};
         VkWriteDescriptorSet ws[kSlots] = {};
@@ -689,7 +689,7 @@ struct SatelliteSim::PhotoState::Live
         const photo::Instrument &I = P.cur();
         const int nb = P.bands();
         // Cancel out the aperture areaRatio applied in sensor_live_star.vert so planets/comets stay exact across f-stops.
-        const double invAreaRatio = starAreaM2 / std::max(I.effectiveAreaM2(), 1e-12);
+        const double invAreaRatio = starAreaM2 / std::max(I.lightAreaM2(), 1e-12);
         auto pushPt = [&](const glm::dvec3 &dirEci, double vmag, double bv) {
             if (dynCount >= kLiveDynMax) return;
             LiveStarGpu &dst = starMap[starCount + dynCount++];
@@ -718,10 +718,12 @@ struct SatelliteSim::PhotoState::Live
             const double ce = std::cos(eps), se = std::sin(eps);
             for (const CometNow &cn : sim.cometNow_)
             {
-                const glm::dvec3 e = glm::normalize(glm::dvec3(cn.g.toComet.x,
-                                                               cn.g.toComet.y * ce - cn.g.toComet.z * se,
-                                                               cn.g.toComet.y * se + cn.g.toComet.z * ce));
-                pushPt(e, cn.magPoint, 0.72);
+                const glm::dvec3 e0 = glm::normalize(glm::dvec3(cn.g.toComet.x,
+                                                                cn.g.toComet.y * ce - cn.g.toComet.z * se,
+                                                                cn.g.toComet.y * se + cn.g.toComet.z * ce));
+                const ObsFrame fr = obsFrameAt(glm::normalize(glm::dvec3(sim.obsDir)), sim.followActive ? sim.followRadiusM : (double)sim.obsEyeRadiusM(), tNow);
+                const glm::dvec3 up(cn.headEnuDrawn - cn.headEnu);   // the air's lift, as the coma and the Sun have it
+                pushPt(glm::normalize(e0 + fr.ex * up.x + fr.ey * up.y + fr.ez * up.z), cn.magPoint, 0.72);
             }
         }
     }
@@ -1024,7 +1026,7 @@ void SatelliteSim::PhotoState::liveRecord(SatelliteSim &sim, VkCommandBuffer cmd
     const float minFlare = (float)(0.008 * std::pow(10.0, -0.4 * (satMagLimit - 6.0)));
     ubo.extra = glm::vec4((float)(kEarthOmega * streakDt), cosField, minFlare, (float)sim.activeSatCount);
 
-    const double areaRatio = I.effectiveAreaM2() / std::max(L.starAreaM2, 1e-12);
+    const double areaRatio = I.lightAreaM2() / std::max(L.starAreaM2, 1e-12);
     const float sK = (float)(expS * areaScaleInv * areaRatio);
     ubo.starScale = glm::vec4(sK, sK, sK, (float)nb);
     std::memcpy(L.uboMap[slot], &ubo, sizeof(ubo));
@@ -1064,7 +1066,7 @@ void SatelliteSim::PhotoState::liveRecord(SatelliteSim &sim, VkCommandBuffer cmd
         // model's. liveImg's axes are the sensor's own (rotRad 0); the spare floats carry ePerU for the three bands.
         if (L.flarePipe && wantSky)
         {
-            const glm::dvec3 sunE = glm::normalize(glm::dvec3(sim.sunDirENU.x, sim.sunDirENU.y, sim.sunDirENU.z));
+            const glm::dvec3 sunE = sunApparentEnu(sim);
             const glm::dvec3 sunCam(glm::dot(sunE, glm::dvec3(camRight)), glm::dot(sunE, glm::dvec3(camUp)), -glm::dot(sunE, glm::dvec3(camBack)));
             SunFlarePC fpc;
             if (sunFlareSetup(sim, sunCam, tanX, tanY, 2.0 * tanY / (double)L.h, 0.0, fpc))
@@ -1228,7 +1230,7 @@ void SatelliteSim::PhotoState::livePoll(SatelliteSim &sim, VulkanContext &ctx)
                 leftOut[k] = out;
             }
     const double specularShare = (double)nOver / (double)N;
-    const double guardNow = meterSpecularGuard(specularShare);
+    const double guardNow = cur().solarNd > 0.0 ? 0.0 : meterSpecularGuard(specularShare); // (a solar filter: the Sun is the subject)
     bool anyOut = false;
     for (double &o : leftOut)
     {

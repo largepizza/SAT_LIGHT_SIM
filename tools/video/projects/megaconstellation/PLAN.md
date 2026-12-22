@@ -1,4 +1,4 @@
-# Megaconstellation video: v4 plan (2026-12-21)
+# Megaconstellation video: v5 plan (2026-12-22)
 
 Track: `fuse_upwell_merge.mp3`, 90 BPM, 131 bars, 5:49. A swell every 8 bars from bar 4; the acts change on them.
 
@@ -11,19 +11,31 @@ Rules from the reviews:
   centre crop keeps it. Past tense, no present-tense announcements. Resolve centres a title whatever its Position parameter says and reads
   its transform, so `resolve.py` places them with `adjust-transform`. No camera among city lights; dark skies show the Milky Way.
 
+- No shot may pause or run backwards inside the cut. Recordings hold paused stretches, stutters and reversed clocks: check the exact range used.
+- Show, don't tell: each picture shows the thing its caption names, and a caption never lies on something bright (sunlit Earth, the solar disc, flames).
+
 ## The arc
 
-| Bars | Time | Act | Made in the sim |
+| Bars | Time | Act | What the pictures explain |
 |---|---|---|---|
-| 0-12 | 0:00 | 2040: three still wides of the finished swarm at dusk (the narration), then a narrow still frame of ring dots | ring_dots |
-| 12-40 | 0:32 | The clusters: valley to satellite, LEO, once round the Earth, along the rings, one ring to the whole shell, high orbit | street_to_satellite, ring_to_shell |
-| 40-64 | 1:47 | Reflect: orbit, air, ground | |
-| 64-75 | 2:51 | Launches | launches_west |
-| 75-83 | 3:20 | How the sky filled up, 2026 to 2040, one frame | y2026..y2040_lake |
-| 83-90.5 | 3:41 | The Sun's Fury, mostly from the ground | |
-| 90.5-103 | 4:01 | Collisions, from orbit and from the ground | sky_hits_close, sky_hits_wide, the_hit, second_hit, the_chain |
-| 103-114 | 4:35 | Debris field | river_forwards |
-| 114-131 | 5:04 | It stays up | after |
+| 0-12 | 0:00 | 2040: three still wides of the finished swarm at dusk, then a narrow still frame | the dots are rings of ten |
+| 12-36 | 0:32 | Starmind: valley to one satellite, its ring, one lap, the whole shell | what one is, and how many there are |
+| 36-64 | 1:36 | Reflect: a mirror, down its beam to a site by day at midnight, the site from outside, one exposure of the mirrors arriving, a mirror turning away, its flash from orbit and from the ground, then the brightest skies | how a beam lights a place, and why there are flashes |
+| 64-71 | 2:51 | Launches | what it takes to keep them flying |
+| 71-78 | 3:09 | How the sky filled up, 2026 to 2040, one frame (photo mode) | |
+| 78-84 | 3:28 | The Sun: totality, the comet beside it, the sunspot group (photo mode) | where the storm comes from |
+| 84-91 | 3:44 | The Sun's Fury | satellites adrift |
+| 91-103.5 | 4:03 | Collisions, from orbit, the ground, an engineering camera and a telescope | |
+| 103.5-116 | 4:36 | Debris field | |
+| 116-131 | 5:09 | It stays up: August 2041, then June 2042 | |
+
+`photo_mode` is a second timeline (147 beats, the track from bar 64): the photo-mode shots of the cut and others made for it (`photo_shots.py`).
+
+Where the captions' numbers come from: 996,780 Starminds and 5,000 mirrors are the app's roster at full deployment; 105 minutes is the shells' period; a
+mirror at best is magnitude -16.5 to -16.7, the full Moon -12.7; 264 Starships is the launch schedule's count for the week from 2 January 2041; the
+eclipse is the sim's own (30 April 2041, 11:52 UTC); the first collision is 21.5 minutes after the storm (03:00 and 03:21:32 on 29 May 2041);
+48,498 satellites are dead at day 7; 50 % of them are destroyed on 17 August 2041;
+on 14 June 2042 3,549,794 pieces over a meter are in orbit (`kessler state`, now.fragments_real), none bright enough for the last shot.
 
 ## Shots made in the sim
 
@@ -57,10 +69,16 @@ the lake's night look leaks into the next shot.
 - Out of the cut: intro_evening (a rocket in it), trails (same frame as the year before it), patch_of_sky, launches_north.
 - **river_forwards**: recording `07_21-00-09` without its first 320 frames (paused), reversed, because the clock ran backwards.
 
-## Next
+### New in v5 (1920x1080, 60 fps)
 
-1. The launch time-lapse again in 1080p (now 1280x720).
-2. Notes, then full renders at 1920x1080, 60 fps, with `display.render_scale 1` and `display.orbit_render_scale_on false`.
+- **mirror_to_site** (`mirror_to_site.py`): beside one mirror on its lit side, then down its own beam to the Gobi site (42.79 N, 93.45 E); lands on bar 44.
+- **mirror_turn** (`mirror_turn.py`, `mirror_pass.json`): a mirror slewing from one site to the next.
+- **eclipse_wide, eclipse_comet, sunspot_turn, sunspot_close** (`tools/video/photo_sun/`, branch feat/photo-sun): photo mode with the solar filter. The mount is
+  fixed for the eclipse, so the sky drifts; on a tracking mount totality looks like a paused clip. sunspot_turn is moved up 120 px on its black sky
+  (`raw_sunspot_turn.mp4` is the original), so its caption stands under the disc.
+- **sunrise_shell, last_sun** (`sun_shots.py`): 17 August 2041, when the dust shell is brightest. `kessler wait` first, or there is no dust.
+- **debris_lake, sky_hits_close, sky_hits_wide** (`lake_shots.py`; its `aurora_lake` is not used: the storm had faded over every lake scouted); **orion, rubin, moon_ring, climb, ship, deploy, orbit_trails, earth_hit** (`photo_shots.py`).
+- `finals.py` films the older drafts again at 1080p.
 
 ## Dates of the recordings
 
@@ -69,6 +87,6 @@ after, 244 not settled. `resolve.py` prints the cut's clips whose era is not pro
 
 ## Files
 
-- `resolve.py` writes `megaconstellation_v4.fcpxml`, `december_library.fcpxml` (422 clips by era), `captions.srt` and `years.srt` to `tools/video/out/megaconstellation/resolve/`.
-- `preview.py` renders the cut with music and captions, 16:9 and the 9:16 centre crop.
+- `resolve.py` writes `megaconstellation_v5.fcpxml`, `photo_mode.fcpxml`, `december_library.fcpxml` (422 clips by era), `captions.srt` and `years.srt` to `tools/video/out/megaconstellation/resolve/`.
+- `preview.py` renders the cut (`photo`: the second timeline) with music and captions, 16:9 and the 9:16 centre crop; a grey slate stands for a shot not filmed yet.
 - `old/`, `cut.py`: earlier rounds.

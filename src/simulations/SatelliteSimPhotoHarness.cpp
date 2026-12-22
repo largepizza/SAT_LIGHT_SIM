@@ -95,6 +95,12 @@ harness::Status SatelliteSim::harnessSensor(harness::Active &a)
             std::string ferr;
             if (!P.setFilter(c.str("filter"), &ferr)) return fail("sensor use: filter: " + ferr);
         }
+        if (c.has("solar"))
+        {
+            const double nd = PhotoState::solarNdFrom(c.str("solar"));
+            std::string ferr = "solar=nd5|nd3.8|none (or a density)";
+            if (nd < 0.0 || !P.setSolar(nd, &ferr)) return fail("sensor use: " + ferr);
+        }
         if (!P.applyTarget(*this, ctx)) return fail(kNoBlend);
         r["sensor"] = P.stateJson(*this);
         return Status::Done;
@@ -141,9 +147,16 @@ harness::Status SatelliteSim::harnessSensor(harness::Active &a)
             else if (t == "altaz" || t == "alt-az") P.setTracking(1);
             else if (t == "equatorial" || t == "eq" || t == "sidereal") P.setTracking(2);
             else if (t == "sat" || t == "satellite") P.setTracking(3);
-            else return fail("sensor set: track=fixed|altaz|equatorial|sat");
+            else if (t == "sun" || t == "solar") P.setTracking(4);
+            else return fail("sensor set: track=fixed|altaz|equatorial|sat|sun");
         }
         if (c.has("sat")) P.setTrackSat((int)c.num("sat", -1));
+        if (c.has("sunoff"))
+        {
+            double ox = 0.0, oy = 0.0;
+            if (std::sscanf(c.str("sunoff").c_str(), "%lf,%lf", &ox, &oy) != 2) return fail("sensor set: sunoff=<right>,<up> in arcsec from the Sun's centre (track=sun)");
+            P.sunOffX = std::clamp(ox, -36000.0, 36000.0), P.sunOffY = std::clamp(oy, -36000.0, 36000.0);
+        }
         if (!P.trackingValid(*this)) return fail("sensor set: track=sat needs sat=<index> in the roster");
         if (c.has("t")) P.setExposure(c.num("t", 30.0));
         if (c.has("fnum"))
@@ -200,6 +213,13 @@ harness::Status SatelliteSim::harnessSensor(harness::Active &a)
         {
             std::string ferr;
             if (!P.setFilter(c.str("filter"), &ferr)) return fail("sensor set: filter: " + ferr);
+        }
+        if (c.has("solar"))
+        {
+            // A solar filter over the front of any instrument: 10^-ND of all the light.
+            const double nd = PhotoState::solarNdFrom(c.str("solar"));
+            std::string ferr = "solar=nd5|nd3.8|none (or a density)";
+            if (nd < 0.0 || !P.setSolar(nd, &ferr)) return fail("sensor set: " + ferr);
         }
         P.refreshPsf();
         r["sensor"] = P.stateJson(*this);

@@ -614,6 +614,31 @@ bool SatelliteSim::PhotoState::setFilter(const std::string &name, std::string *e
     return true;
 }
 
+bool SatelliteSim::PhotoState::setSolar(double nd, std::string *err)
+{
+    if (exposing)
+    {
+        if (err) *err = "an exposure is running";
+        return false;
+    }
+    for (photo::Instrument &I : instruments) I.solarNd = std::clamp(nd, 0.0, 9.0);
+    starRateInst = -1; // the stars' rates follow the light
+    refreshPsf();
+    return true;
+}
+
+double SatelliteSim::PhotoState::solarNdFrom(const std::string &name)
+{
+    std::string s;
+    for (const char c : name) s += (char)std::tolower((unsigned char)c);
+    if (s.empty() || s == "none" || s == "off" || s == "0" || s == "false") return 0.0;
+    if (s == "on" || s == "1" || s == "true") return 5.0;
+    if (s.rfind("nd", 0) == 0) s = s.substr(2);
+    char *end = nullptr;
+    const double v = std::strtod(s.c_str(), &end);
+    return end && *end == 0 && end != s.c_str() && v >= 0.0 && v <= 9.0 ? v : -1.0;
+}
+
 nlohmann::json SatelliteSim::PhotoState::nebulaJson() const
 {
     nlohmann::json j;

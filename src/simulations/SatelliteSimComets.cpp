@@ -254,7 +254,9 @@ void SatelliteSim::cometsUpdate()
         if (cn.g.mag > 9.0 || !cometTailsEnabled) continue;
         // By day on the ground (the Sun > ~6 deg up) the sky is ~4-6 mag/arcsec^2: no tail survives the gate, so
         // its geometry is not built. (Not in a deep solar eclipse: under a quarter of the day's light.)
-        if (sunDirENU.w > 0.1f && atmFrac > 0.9f && cometEclipseSun > 0.25f) continue;
+        // A photo of an eclipse holds the light itself: there the tail is built at every phase, no pop at a quarter's.
+        if (sunDirENU.w > 0.1f && atmFrac > 0.9f && cometEclipseSun > 0.25f &&
+            !((photoSceneBusy() || photoVideoBusy()) && cometEclipseSun < 0.999f)) continue;
         cn.tailSlot = nT++;
     }
     cometsBuildTails(t, oh);
@@ -769,11 +771,15 @@ void SatelliteSim::cometsRecordSplat(VkCommandBuffer cmd, VulkanContext &ctx)
                          (float)cometSplatAtlas.height);
     F.pad[2] = glm::vec4((float)cometFieldExtent.width, (float)cometFieldExtent.height, (float)cometFieldAtlas.width,
                          (float)cometFieldAtlas.height);
+    F.pad[3] = glm::vec4(0.0f);
     for (const CometNow &cn : cometNow_)
     {
         if (cn.tailSlot < 0) continue;
         const int s = cn.tailSlot;
         const comet::Elements &el = comets_[cn.idx];
+        // The air's lift of the head, for photo mode's composite (one for the frame: the first tail's comet).
+        if (F.pad[3].x == 0.0f && !cn.below)
+            F.pad[3].x = std::asin(std::clamp(cn.headEnuDrawn.z, -1.0f, 1.0f)) - std::asin(std::clamp(cn.headEnu.z, -1.0f, 1.0f));
         if (cn.build)
         {
             F.comet[s][0] = glm::vec4(glm::vec3(cn.build->anchor - oh), (float)((t - cn.build->tBuild) / kDay));

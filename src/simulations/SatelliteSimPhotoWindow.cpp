@@ -52,7 +52,7 @@ namespace
 Clay_String pcs(const char *s) { return Clay_String{false, (int32_t)std::strlen(s), s}; }
 glm::vec4 palV(const Clay_Color &c, float a) { return glm::vec4(c.r / 255.0f, c.g / 255.0f, c.b / 255.0f, a); }
 
-const char *const kTrackKey[4] = {"fixed", "altaz", "equatorial", "sat"}; // PhotoState::stateJson's names
+const char *const kTrackKey[5] = {"fixed", "altaz", "equatorial", "sat", "sun"}; // PhotoState::stateJson's names
 const char *const kCombineKey[3] = {"mean", "sigclip", "live"};           // `sensor cam state`'s names
 const char *const kViewKey[5] = {"electrons", "raw", "stack", "rejected", "live"};
 constexpr int kIconCamera = 17; // the UI icon atlas' camera (SatelliteSimUI.cpp kIconPhoto), on the shutter button
@@ -315,7 +315,7 @@ void SatelliteSim::PhotoWin::setTracking(SatelliteSim &sim, int mode)
 void SatelliteSim::PhotoWin::lookHere(SatelliteSim &sim)
 {
     PhotoState &P = *sim.photo_;
-    if (P.tracking == 3) P.setTracking(P.cur().mount == photo::Mount::Fixed ? 0 : (P.cur().mount == photo::Mount::AltAz ? 1 : 2));
+    if (P.tracking >= 3) P.setTracking(P.cur().mount == photo::Mount::Fixed ? 0 : (P.cur().mount == photo::Mount::AltAz ? 1 : 2));
     pointAtView(sim);
     mark(P);
     note.clear();
@@ -346,7 +346,7 @@ bool SatelliteSim::PhotoWin::movedElsewhere(const PhotoState &P) const
 void SatelliteSim::PhotoWin::followTick(SatelliteSim &sim)
 {
     PhotoState &P = *sim.photo_;
-    if (P.tracking == 3) locked = true; // (satellite-rate tracking is its own pointing)
+    if (P.tracking >= 3) locked = true; // (satellite-rate and solar tracking are their own pointing)
     const bool idle = !busy(sim) && P.holdState == 0 && !(P.exposing && P.scenePending());
     if (locked || !idle)
     {
@@ -412,6 +412,7 @@ void SatelliteSim::PhotoWin::reset(SatelliteSim &sim)
     {
         if (!I.baseBands.empty()) I.setFilter("");
         I.setFNumber(0.0); // wide open
+        I.solarNd = 0.0;
     }
     P.starRateInst = -1;
     P.wantStars = P.wantPlanets = P.wantSats = P.wantSky = P.extinction = true;
@@ -647,11 +648,12 @@ void SatelliteSim::PhotoWin::applyPrefs(SatelliteSim &sim, const nlohmann::json 
         // The filter of a mono instrument ("" = as built; refused on a colour sensor, which keeps its own).
         if (p.contains("filter") && p["filter"].is_string() && P.cur().bands.size() == 1 && !P.cur().bayer)
             P.setFilter(p["filter"].get<std::string>());
+        if (p.contains("solar_nd") && p["solar_nd"].is_number()) P.setSolar(p["solar_nd"].get<double>());
         if (target) retarget(sim);
         // Satellite-rate tracking comes back on the same satellite when it is in orbit now; else on the stars, said
         // in the status line.
         if (p.contains("track_sat")) P.setTrackSat(satFromKey(sim, p["track_sat"])); // (-1: not in orbit now)
-        if (const int t = indexOf(kTrackKey, 4, str("tracking")); t >= 0)
+        if (const int t = indexOf(kTrackKey, 5, str("tracking")); t >= 0)
         {
             const bool satOk = P.trackSat >= 0 && (uint32_t)P.trackSat < sim.activeSatCount;
             P.setTracking(t == 3 && !satOk ? 2 : t);
@@ -780,7 +782,7 @@ nlohmann::json SatelliteSim::PhotoWin::prefs(const SatelliteSim &sim) const
     nlohmann::json j;
     j["instrument"] = P.cur().id;
     j["mode"] = P.mode == 1 ? "binned" : "window";
-    j["tracking"] = kTrackKey[std::clamp(P.tracking, 0, 3)];
+    j["tracking"] = kTrackKey[std::clamp(P.tracking, 0, 4)];
     j["pointing"] = {{"frame", P.pointRaDec ? "radec" : "azalt"}, {"az", P.az}, {"alt", P.alt}, {"ra", P.ra}, {"dec", P.dec}, {"roll", P.roll}};
     j["exposure_s"] = P.exposureS;
     j["sequence"] = sequence;
@@ -830,6 +832,7 @@ nlohmann::json SatelliteSim::PhotoWin::prefs(const SatelliteSim &sim) const
         const photo::Instrument &I = P.cur();
         const bool asBuilt = I.baseBands.empty() || I.bands.empty() || I.bands[0].name == I.baseBands[0].name;
         j["filter"] = asBuilt ? std::string() : I.bands[0].name;
+        j["solar_nd"] = I.solarNd;
     }
     if (P.tracking == 3)
         if (nlohmann::json k = satKey(sim, P.trackSat); !k.is_null()) j["track_sat"] = k;
@@ -1306,6 +1309,17 @@ void SatelliteSim::buildPhotoWindow(const UIInput &inp, UIRenderer &ui)
                     }
                 }
         }
+        // The solar filter: a film over the front of any instrument (Instrument::solarNd).
+        {
+            const char *const sOpts[3] = {tx(Txt::OptPhotoSolarOff), tx(Txt::OptPhotoSolarNd5), tx(Txt::OptPhotoSolarNd38)};
+            const char *const sTips[3] = {tx(Txt::TipPhotoSolarOff), tx(Txt::TipPhotoSolarNd5), tx(Txt::TipPhotoSolarNd38)};
+            const int cur = I.solarNd <= 0.0 ? 0 : (std::abs(I.solarNd - 5.0) < 0.05 ? 1 : (std::abs(I.solarNd - 3.8) < 0.05 ? 2 : -1));
+            if (const int m = choice("PhotoSolar", tx(Txt::LblPhotoSolar), sOpts, sTips, 3, cur, nullptr, !busy); m >= 0)
+                acts.push_back([&W, &P, m]() {
+                    P.setSolar(m == 0 ? 0.0 : (m == 1 ? 5.0 : 3.8));
+                    W.frameWall = -1e300;
+                });
+        }
         // The read-outs: reference, not controls (folded by default; `instrument_details` in the block).
         uiGroup(inp, "PhotoInstDetails", 0, tx(Txt::SecPhotoInstDetails), W.instDetails, [&]() {
             const char *image = big ? (P.mode == 1 ? uiKitStr(tx(Txt::FmtPhotoImageBinned), P.tw, P.th, P.bin)
@@ -1398,9 +1412,11 @@ void SatelliteSim::buildPhotoWindow(const UIInput &inp, UIRenderer &ui)
                      sel && !busy)
                 acts.push_back([this, &W]() { W.followSelected(*this); });
         }
-        const char *const opts[4] = {tx(Txt::OptPhotoTrackFixed), tx(Txt::OptPhotoTrackAltAz), tx(Txt::OptPhotoTrackEq), tx(Txt::OptPhotoTrackSat)};
-        const char *const tips[4] = {tx(Txt::TipPhotoTrackFixed), tx(Txt::TipPhotoTrackAltAz), tx(Txt::TipPhotoTrackEq), tx(Txt::TipPhotoTrackSat)};
-        if (const int m = choice("PhotoTrack", tx(Txt::LblPhotoTracking), opts, tips, 4, std::clamp(P.tracking, 0, 3), nullptr, !busy); m >= 0)
+        const char *const opts[5] = {tx(Txt::OptPhotoTrackFixed), tx(Txt::OptPhotoTrackAltAz), tx(Txt::OptPhotoTrackEq), tx(Txt::OptPhotoTrackSat),
+                                     tx(Txt::OptPhotoTrackSun)};
+        const char *const tips[5] = {tx(Txt::TipPhotoTrackFixed), tx(Txt::TipPhotoTrackAltAz), tx(Txt::TipPhotoTrackEq), tx(Txt::TipPhotoTrackSat),
+                                     tx(Txt::TipPhotoTrackSun)};
+        if (const int m = choice("PhotoTrack", tx(Txt::LblPhotoTracking), opts, tips, 5, std::clamp(P.tracking, 0, 4), nullptr, !busy); m >= 0)
             acts.push_back([this, &W, m]() { W.setTracking(*this, m); });
         if (toggle("PhotoFrameOn", tx(Txt::LblPhotoFieldFrame), W.fieldFrame, tx(Txt::TipPhotoFieldFrame)))
             W.fieldFrame = !W.fieldFrame;

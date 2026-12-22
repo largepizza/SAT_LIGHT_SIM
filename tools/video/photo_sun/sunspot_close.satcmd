@@ -1,0 +1,13 @@
+# The group near the middle of the disc, the day of the flare, from 400 km up (no cloud): 8-inch SCT through ND 5, 45 min in 9 s. The mount follows the
+# stars, so the Sun's own motion among them (~110 arcsec) drifts it across the frame; the granulation turns over.
+sensor off
+time pause
+set clouds_v2.coverage 0
+time set 2041-05-28T08:45:00Z
+observer lat=50 lon=37 alt=400000
+wait 20
+sensor point ra=65.615 dec=21.613
+sensor use sct8 mode=window
+sensor set track=equatorial solar=nd5 sats=0 seeing=0.8
+wait 10
+sensor video start mode=lapse t=0.0074 gap=4.9926 seconds=9 fps=60 size=1920x1080 settle=2 skye=3700 white=11 sky=0.10 out=sunspot_close

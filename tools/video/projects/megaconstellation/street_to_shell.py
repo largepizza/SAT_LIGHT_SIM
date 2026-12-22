@@ -5,7 +5,8 @@
 
 One follow shot, so the camera is in double precision the whole way and there is no join. Each key holds the camera's
 offset from the satellite, its look and its up, all in the satellite's along / cross / radial frame. The way out drifts
-back on the side the camera arrived on, so the look never comes near straight down, where a level camera spins. The sim clock stands still on the climb and eases to 1x at the satellite.
+back on the side the camera arrived on, so the look never comes near straight down, where a level camera spins. The sim clock stands still on the climb and eases to 1x at the satellite,
+then to 30x on the way out, so that the shell still turns when the camera has come to rest.
 """
 import bisect,json,math,sys
 from datetime import datetime
@@ -41,7 +42,7 @@ def pull(u):
     return [10**L*x for x in d],L
 def turn(a,b,w):                                                     # from direction a to b, evenly in angle
     g=math.acos(min(1,dot(a,b))); return a if g<1e-9 else [(math.sin((1-w)*g)*x+math.sin(w*g)*y)/math.sin(g) for x,y in zip(a,b)]
-K=[]; N=int(round((TC+HOLD+TP+REST)*FPS)); fwd=upv=None; simt=0.; ROLL=[]
+SPIN=30.; K=[]; N=int(round((TC+HOLD+TP+REST)*FPS)); fwd=upv=None; simt=0.; ROLL=[]
 for i in range(N+1):
     t=i/FPS
     if t<=TC+HOLD:
@@ -53,7 +54,7 @@ for i in range(N+1):
         lvl=un(add([0,0,1.],f,-f[2]))
     if fwd: ROLL.append(math.degrees(math.acos(min(1,dot(lvl,upv))))*FPS)
     upv=lvl
-    fwd=f; simt+=ss((t-(TC-1.5))/2.0)/FPS
+    fwd=f; simt+=ss((t-(TC-1.5))/2.0)*(1+SPIN*s3((t-TC-HOLD-8)/8))/FPS
     K.append(dict(t=round(t,6),fov=65-15*ss((t-3)/9),offset_m=p,view_sat=f,up_sat=upv,sim_j2000_s=T0+simt))
 FROM=int(sys.argv[3]) if len(sys.argv)>3 else 0                      # leave out the frames before this one
 K=[dict(k,t=round(k["t"]-FROM/FPS,6)) for k in K[FROM:]]
