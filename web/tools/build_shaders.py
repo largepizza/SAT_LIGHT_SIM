@@ -525,7 +525,7 @@ def convert(job, tree, out, slangc):
     stage = STAGES[os.path.splitext(src)[1]]
     tmp = os.path.join(tree, "_out_" + name + ".wgsl")
     cmd = [slangc, "-lang", "glsl", "-allow-glsl", "-ignore-capabilities", "-stage", stage, "-entry", "main",
-           "-target", "wgsl", "-I", "include", "-I", ".", *defs, src, "-o", tmp]
+           "-target", "wgsl", "-matrix-layout-row-major", "-I", "include", "-I", ".", *defs, src, "-o", tmp]
     try:
         p = subprocess.run(cmd, cwd=tree, capture_output=True, text=True, timeout=120)
     except subprocess.TimeoutExpired:

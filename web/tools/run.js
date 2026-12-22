@@ -3,6 +3,7 @@
 // The commands are the desktop harness's (docs/HARNESS.md); results.jsonl and captures/ land in the out folder.
 // Chrome's software adapter is the default: slow, but it leaves the graphics card alone. --gpu uses the real one.
 // --live keeps the app open for batches from `node web/tools/live.js` (its address goes to <out>/live.json).
+// --free runs the app as a visitor sees it (no harness), for `node web/tools/input.js`.
 // --shot takes page screenshots at those seconds, for when the app does not get far enough to capture itself.
 const fs = require('fs'), path = require('path'), http = require('http');
 const { launch } = require('./chrome.js'), { serve } = require('./serve.js');
@@ -13,6 +14,7 @@ for (let i = 2; i < process.argv.length; i++) {
   if (a === '-c') cmds = process.argv[++i].split(';').map(s => s.trim()).join('\n');
   else if (a === '--gpu') opt.gpu = true;
   else if (a === '--live') opt.live = true;
+  else if (a === '--free') opt.free = true;
   else if (a.startsWith('--')) opt[a.slice(2)] = process.argv[++i];
   else cmds = fs.readFileSync(a, 'utf8');
 }
@@ -49,11 +51,12 @@ async function cdp(port, method, params) {
     answer: (id, body) => { const r = waiting.get(id); waiting.delete(id); r && r.end(body); },
   });
   const q = new URLSearchParams({ test: 1, size: opt.size });
-  if (opt.live) { q.set('live', 1); fs.writeFileSync(path.join(opt.out, 'live.json'), JSON.stringify({ url: srv.url, pid: process.pid })); }
+  if (opt.live) q.set('live', 1);
   if (cmds) q.set('cmds', cmds);
   if (opt.args) q.set('args', opt.args);
   if (opt.trace) q.set('trace', opt.trace);
   const port = 20000 + Math.floor(Math.random() * 20000);
+  if (opt.live || opt.free) fs.writeFileSync(path.join(opt.out, 'live.json'), JSON.stringify({ url: srv.url, pid: process.pid, port }));
   chrome = launch(srv.url + '?' + q, { software: !opt.gpu, size: opt.size.replace('x', ','), port });
   for (const s of opt.shot.split(',').filter(Boolean).map(Number))
     setTimeout(async () => {
