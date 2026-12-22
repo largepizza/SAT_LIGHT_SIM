@@ -34,7 +34,8 @@ Rules from the reviews:
 Where the captions' numbers come from: 996,780 Starminds and 5,000 mirrors are the app's roster at full deployment; 105 minutes is the shells' period; a
 mirror at best is magnitude -16.5 to -16.7, the full Moon -12.7; 264 Starships is the launch schedule's count for the week from 2 January 2041; the
 eclipse is the sim's own (30 April 2041, 11:52 UTC); the first collision is 21.5 minutes after the storm (03:00 and 03:21:32 on 29 May 2041);
-48,498 satellites are dead at day 7; 50 % of them are destroyed on 17 August 2041.
+48,498 satellites are dead at day 7; 50 % of them are destroyed on 17 August 2041;
+on 14 June 2042 3,549,794 pieces over a meter are in orbit (`kessler state`, now.fragments_real), none bright enough for the last shot.
 
 ## Shots made in the sim
 

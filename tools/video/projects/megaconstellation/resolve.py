@@ -53,7 +53,7 @@ EDIT = [
     D("mirror_to_site", 32, 60, "ORBIT beside one mirror, then down its own beam to the ground: it lands on bar 44"),
     D("hami_out", 12, 60, "AIR the same place from outside, mirror after mirror: day in the middle of the night"),
     D("beams_exposure", 8, 60, "AIR one exposure of it (photo mode): each streak is a mirror swinging in, holding still on the site, and swinging away"),
-    D("mirror_turn", 12, 60, "ORBIT a mirror turning to its next site"),
+    D("mirror_turn", 12, 36, "ORBIT a mirror turning to its next site"),
     S("21_20-01-50", 5, 3.32, note="ORBIT the flash as the beam passes, on bar 52"),
     S("07_19-52-58", 7, 4.0, note="AIR the same flash from the ground side: a mirror flares over a city"),
     S("21_19-56-20", 8, 1.0, note="GROUND mirrors arriving over a city"),
@@ -81,8 +81,8 @@ EDIT = [
     S("16_22-55-09", 4, 14.5, note="GROUND satellites flashing through the aurora as they tumble"),
     S("21_15-09-08", 5, 2.0, note="rings of satellites over the red aurora"),
     # VIII. Collisions (91-103.5): the first impact lands on the swell of bar 92
-    S("16_18-23-17", 7, 0.22, note="SPACE impact on bar 92"),
-    D("sky_hits_close", 6, 20, "GROUND hits through a long lens"),
+    D("earth_hit_day", 6, 0, "SPACE through the next satellite's camera (photo mode), real time: impact on bar 92"),
+    D("sky_hits_close", 7, 20, "GROUND hits through a long lens"),
     D("engineering_hit", 6, 40, "SPACE a monochrome camera on the next satellite, real time"),
     S("16_22-56-56", 6, 4.633, note="SPACE, far off, above the aurora"),
     D("sky_hits_wide", 8, 40, "GROUND the lake: a hit on every beat"),
@@ -95,8 +95,8 @@ EDIT = [
     D("river_forwards", 16, 60, "the debris river, on the swell of bar 108: 07_21-00-09 without its paused start, played so that time runs forwards"),
     D("debris_lake", 16, 0, "the lake again, one exposure (photo mode) five days in: every line is a satellite or a piece of one"),
     # X. It stays up (116-131)
-    D("sunrise_shell", 12, 60, "17 August 2041: half are gone, and their dust lights up around the Earth"),
-    S("07_20-44-39", 8, 74.0, 2.0, note="the shell over the night side"),
+    D("sunrise_shell", 11, 0, "17 August 2041: half are gone, and their dust lights up around the Earth; the cut comes as the Sun breaks out"),
+    S("07_20-44-39", 9, 73.0, 2.0, note="the shell over the night side"),
     D("last_sun", 24, 60, "the same evening from 24,000 km; the Sun comes out on the last swell, bar 124"),
     D("after", 16, 60, "the camera of the buildup, June 2042"),
 ]
@@ -130,8 +130,9 @@ CAPTIONS = [
     (1, 449, 461, "The rest filled the sky."),
     (1, 465, 475, "By August, half of them\nhad been destroyed."),
     (1, 497.5, 506, "Their dust glowed\nat every sunrise."),
-    (1, 509, 513.5, "June 2042"),
-    (1, 514.5, 522, "The rest were\nstill up there."),
+    (1, 508.5, 511.5, "June 2042"),
+    (1, 512, 516, "The sky looked empty."),
+    (1, 517, 523, "3.5 million large pieces\nwere still up there."),
     *[(2, 284 + sum(YEAR_BEATS[:i]), 284 + sum(YEAR_BEATS[:i + 1]), str(y)) for i, y in enumerate(YEARS)],
 ]
 
