@@ -95,8 +95,9 @@ What WebGPU lacks, and what stands in for it:
   The soundtrack's analysis is shipped (`web/music_analysis`: copies of the app's `user_data/music_analysis/*.json` with
   the track's CRC-32 as `track_crc`), so that no track is fetched before it plays.
 - **Files for the visitor** (screenshots, photo and table exports): `page/exports.js` watches the app's folders for them,
-  hands each over as a download once it is complete (a folder as one .zip) and removes it. There is no video export yet:
-  the app's encoder is ffmpeg.
+  hands each over as a download once it is complete (a folder as one .zip) and removes it.
+- **Video export**: `vkwgpu/video.cpp` stands in for ffmpeg and `page/video.js` does the work: the browser's own encoders
+  (WebCodecs, H.264 with AAC or else Opus) and an MP4 writer.
 - **Keys**: all go to the app, except reload (F5, Ctrl+R) and the developer tools (Ctrl+Shift+I/J).
 - **Textures past the device's 2D limit**: stored at half size.
 - **Block members at fixed offsets** (`layout(offset = N)`): padding is added in the converted GLSL (`fix_offset`).
@@ -109,7 +110,10 @@ What WebGPU lacks, and what stands in for it:
   `vkwgpu/resources.cpp`), in the order of `page/warm.json`: Planetarium's, the satellite models', Low's, the rest; a
   pipeline it does not name is built at its first use. Those a submit needs go first, and the page says how many are left.
   `?prewarm=N` sets how many at a time, 0 only when used (a software adapter's default: it has no idle cores). A traced
-  run logs `first use: <name>` for each: that is what `warm.json` was made from.
+  run logs `first use: <name>` for each, with its specialization constants; `tools/warm_list.py` checks `warm.json`
+  against that. Chrome keeps 6 MB of compiled shaders for a page and drops the least recently used, so the list holds
+  what a mode does use, and names the set of constants where the app makes several
+  (`cloud_v2_march.comp[2=0,3=0,4=1]`).
 - **A full mode on a first visit**: Planetarium stands in, with a line saying how far the browser is, until the first three
   rounds of `warm.json` are built (`webHoldFullGraphics`). Not in a harness run, unless `--env SATLIGHTSIM_WEB_HOLD=1`.
 - **Threads**: 36 workers start with the page, and the app sees at most 8 cores (`page/files.js`), so its bursts of

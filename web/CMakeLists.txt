@@ -57,8 +57,10 @@ target_include_directories(satlightsim PRIVATE include "${REPO}/src" "${CMAKE_CU
 target_compile_definitions(satlightsim PRIVATE VK_USE_64_BIT_PTR_DEFINES=1 SAT_TERRAIN_STREAM=1)   # distinct handle types on a 32-bit target
 set(COMMON -pthread -fwasm-exceptions -msimd128 --use-port=emdawnwebgpu --use-port=contrib.glfw3)
 target_compile_options(satlightsim PRIVATE ${COMMON} -O2 -Wno-pthreads-mem-growth -Wno-nontrivial-memcall)
+set_target_properties(satlightsim PROPERTIES LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/page/files.js;${CMAKE_CURRENT_SOURCE_DIR}/page/video.js")
 target_link_options(satlightsim PRIVATE ${COMMON} -O1 -Wno-pthreads-mem-growth
-    --js-library "${CMAKE_CURRENT_SOURCE_DIR}/page/files.js"
+    "SHELL:--js-library \"${CMAKE_CURRENT_SOURCE_DIR}/page/files.js\""
+    "SHELL:--js-library \"${CMAKE_CURRENT_SOURCE_DIR}/page/video.js\""
     -Wl,--wrap=emscripten_futex_wait,--wrap=__syscall_openat
     -Wl,--wrap=glfwCreateWindow,--wrap=glfwGetWindowSize,--wrap=glfwGetCursorPos,--wrap=glfwSetCursorPos
     -Wl,--wrap=glfwSetCursorPosCallback,--wrap=glfwGetWindowMonitor,--wrap=glfwSetWindowMonitor

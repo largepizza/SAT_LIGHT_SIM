@@ -962,7 +962,7 @@ static void warmUp(uint32_t n, const VkCommandBuffer *cbs)
     pipelinesAsync = true;
     const double t0 = emscripten_get_now();
     std::set<VkPipeline> need;
-    static std::set<std::string> used;      // traced: what web/page/warm.json lists (web/tools/warm_list.py)
+    static std::set<std::string> used;      // traced, for web/tools/warm_list.py
     auto use = [&](VkPipeline p) {
         if (!vkw_trace() || !p) return;
         std::string s = pipelineName(p);

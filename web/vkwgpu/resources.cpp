@@ -480,10 +480,20 @@ struct Constants
         }
     }
 };
+// With the specialization constants that its shader has ("cloud_v2_march.comp[2=0,3=0,4=1]"): each set of values is a
+// shader the browser compiles on its own.
 std::string pipelineName(VkPipeline p)
 {
-    if (p->compute) return p->cs ? p->cs->name : "-";
-    return (p->vs ? p->vs->name : "-") + "+" + (p->fs ? p->fs->name : "-");
+    auto name = [](const Module *m, const std::map<uint32_t, uint32_t> &spec) {
+        if (!m) return std::string("-");
+        std::string s = m->name, c;
+        for (auto [id, isF] : m->overrides)
+            if (auto it = spec.find(id); it != spec.end())
+                c += (c.empty() ? "" : ",") + std::to_string(id) + "=" + std::to_string((int32_t)it->second);
+        return c.empty() ? s : s + "[" + c + "]";
+    };
+    if (p->compute) return name(p->cs.get(), p->csSpec);
+    return name(p->vs.get(), p->vsSpec) + "+" + name(p->fs.get(), p->fsSpec);
 }
 bool pipelinesAsync = false;
 int pipelinesPending = 0;
@@ -764,12 +774,13 @@ static std::deque<Queued> g_queued;
 static std::vector<Queued> g_started;                   // sent to the browser, not all of them back
 static std::mutex g_queuedLock;                         // the app may create a pipeline on a worker thread
 EM_JS(int, vkw_prewarm, (), { return Module.vkwPrewarm | 0; });
-// Which round of web/page/warm.json names this pipeline: 0 first; -1 none (built when it is first used, if ever).
+// Which round of web/page/warm.json names this pipeline: 0 first; -1 none (built when it is first used, if ever). A name
+// there without specialization constants stands for every set of them.
 EM_JS(int, vkw_warm_rank, (const char *name), {
     const w = Module.vkwWarm;
     if (!w) return 0;
-    const n = UTF8ToString(name);
-    return w.findIndex(r => r.includes(n));
+    const n = UTF8ToString(name), all = n.replace(/[[][^[]*?]/g, '');
+    return w.findIndex(r => r.includes(n) || r.includes(all));
 });
 EM_JS(int, vkw_test_textures, (), { return Module.vkwTextures | 0; });
 static void queuePipeline(VkPipeline p)
