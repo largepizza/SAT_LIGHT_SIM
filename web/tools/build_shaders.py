@@ -94,7 +94,7 @@ VERT_TAIL = "\n#undef main\nvoid main() { webVertMain(); gl_Position.y = -gl_Pos
 # WGSL proves statically that a barrier is reached by every thread together, and an early `return` inside a mode's block
 # spoils that for the code after it: those blocks become functions. Text that no longer matches stops the build.
 HOIST = {
-    "cloud_v2_lightning.comp": [(f"if (gl_WorkGroupID.x {c}) {{", "uint li, uvec3 webWg", "li, webWg")
+    "cloud_v2_lightning.comp": [(f"if (wgI {c}) {{", "uint li, uint wgI", "li, wgI")
                                 for c in (">= kCv2RzWg0", ">= 5u + 13u * kCv2StvG", "> 4u", "> 0u")],
     "cloud_v2_beamvol.comp": [(f"if (kMode == {m}u) {{", "mat3 enuToEcef, float eyeH, uvec3 webWg", "enuToEcef, eyeH, webWg") for m in (4, 3, 0, 1)],
 }
@@ -614,6 +614,9 @@ def main():
     jobs += [(s.replace(".comp", "_clip.comp"), s, ["-DTD_CLIPMAP"])
              for s in ("city_sprites.comp", "bolt_ground.comp", "wildfire_ground.comp")]
     jobs = [(n, s, d + ["-DTD_STREAM"] if "-DTD_CLIPMAP" in d or n in clip else d) for n, s, d in jobs]
+    # The lightning pass's five jobs, a pipeline each (cloud_v2_lightning.comp CV2_LT_PART).
+    jobs = [j for j in jobs if j[0] != "cloud_v2_lightning.comp"] + [
+        (f"cloud_v2_lightning_{i}.comp", "cloud_v2_lightning.comp", [f"-DCV2_LT_PART={i}"]) for i in range(5)]
     if a.variant:
         name, rest = a.variant.split("=", 1)
         jobs, a.names = [(name, rest.split(",")[0], rest.split(",")[1:])], [name]

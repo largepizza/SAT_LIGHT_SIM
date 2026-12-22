@@ -7689,7 +7689,13 @@ private:
     // Lightning (include/cloud_lightning.glsl): cloud_v2_lightning.comp writes this frame's flashes
     // into cv2FlashBuf (host-visible: the host reads them back next frame for thunder), bound as
     // binding 12 of the march set and 21 of cloud_march's.
-    VkPipeline cv2LightningPipeline = VK_NULL_HANDLE;
+    // (The browser builds the pass's five jobs as a pipeline each, side by side: cloud_v2_lightning.comp CV2_LT_PART.)
+#ifdef __EMSCRIPTEN__
+    static constexpr int kCv2LtParts = 5;
+#else
+    static constexpr int kCv2LtParts = 1;
+#endif
+    std::array<VkPipeline, kCv2LtParts> cv2LightningPipelines{};
     VkPipeline cv2FroxPipeline = VK_NULL_HANDLE;   // the god rays' froxel volume (2026-10-22, cloud_v2_froxel.comp)
     // Phase 4: Hardware-filtered 3D RGBA16F aerial-perspective + orbital-limb LUT (18.05 MiB, down from 97 MiB SSBO).
     // Stacked into one 160x154x96 3D image (Y: 0..89 main, 90..153 limb; Z: 3 x 32 slices for A0, A1, B).

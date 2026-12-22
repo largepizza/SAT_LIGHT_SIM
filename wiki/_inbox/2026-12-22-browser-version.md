@@ -1,6 +1,6 @@
 ---
-pages: ["new: development/web.md", rendering/atmosphere-and-sky.md]
-code: [web/README.md, web/vkwgpu/, web/tools/build_shaders.py, shaders/sat_sky.frag, shaders/sky_ap.comp]
+pages: ["new: development/web.md", rendering/atmosphere-and-sky.md, rendering/terrain.md]
+code: [web/README.md, web/vkwgpu/, web/tools/build_shaders.py, shaders/sat_sky.frag, shaders/sky_ap.comp, shaders/include/terrain_stream.glsl, src/simulations/SatelliteSimTerrainStream.cpp]
 ---
 ## Now
 The app also builds for the browser: the same C++ through Emscripten, on a small implementation of Vulkan over WebGPU
@@ -11,6 +11,12 @@ browser and saved every few seconds, because a tab closes without telling the ap
 
 Planetarium against the desktop at matched exposure (960x540): mean difference 2.2 (sea), 3.5 (orbit) and 4.0 (day)
 levels of 255.
+
+In the browser the ground within about 600 km is real elevation, streamed as the observer moves: Terrain Tiles
+("terrarium" PNGs on AWS Open Data; SRTM, 3DEP, EU-DEM, ArcticDEM and others, credited under Settings, Attributions) in
+seven zooms, 6x6 tiles each, about 30 MB for a place in the Alps. They are read by the bake of the terrain height
+clipmap, which then holds the ground itself; where a tile is missing the global map with its procedural relief stands in
+and blends over 24 pixels. The coast is the tiles' own. Settings, Terrain, "Real elevation, streamed" turns it off.
 
 The sunlit part of a step of the atmosphere is computed from the lengths before and after the Earth's shadow, not as one
 minus the shaded part: that rounded to about 1e-7 inside the shadow and lit the night air faintly.

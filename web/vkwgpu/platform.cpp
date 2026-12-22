@@ -3,6 +3,7 @@
 #include <emscripten/em_js.h>
 #include <emscripten/emscripten.h>
 #include <emscripten/threading.h>
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <cstdint>
@@ -35,6 +36,11 @@ EM_JS(int, web_tile_id, (), { const t = Module.webTiles; return t && t.length ? 
 EM_JS(int, web_tile_size, (), { const b = Module.webTiles[0][1]; return b ? b.length : 0; });
 EM_JS(void, web_tile_take, (unsigned char *to), { const b = Module.webTiles.shift()[1]; if (b) HEAPU8.set(b, to); });
 EM_JS(int, vkw_can_suspend, (), { return webFiles.suspended ? 0 : 1; });
+
+// std::thread::hardware_concurrency(): at most 10, so that two or three of the app's bursts of threads (a Kessler build,
+// the launches, the orbits) fit in the pool of started workers (web/CMakeLists.txt PTHREAD_POOL_SIZE) at once.
+extern "C" int __real_emscripten_num_logical_cores();
+extern "C" int __wrap_emscripten_num_logical_cores() { return std::min(__real_emscripten_num_logical_cores(), 10); }
 
 // Every blocking primitive (join, mutex, condition variable) ends here. A worker main() waits for may itself need the
 // page (a file still to be fetched, a thread to start), so main() yields between looks. Returning early is allowed:

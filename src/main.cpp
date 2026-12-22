@@ -87,11 +87,19 @@ int main(int argc, char **argv)
         try
         {
             app.run();
+            Log::line("the app's loop has ended");
+            emscripten_force_exit(EXIT_SUCCESS);
         }
         catch (const std::exception &e)
         {
             std::cerr << "Fatal: " << e.what() << "\n";
             Log::line(std::string("FATAL: ") + e.what());
+            emscripten_force_exit(EXIT_FAILURE);
+        }
+        catch (...)
+        {
+            std::cerr << "Fatal: an error of the browser's (run with trace=1 to see it)\n";
+            Log::line("FATAL: an error of the browser's");
             emscripten_force_exit(EXIT_FAILURE);
         }
 #else

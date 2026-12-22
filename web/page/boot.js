@@ -92,6 +92,15 @@
   // Pipelines compiled ahead of use, this many at a time (web/vkwgpu, startQueued). A software adapter has no idle cores.
   const info = adapter.info || {};
   const software = info.isFallbackAdapter || info.architecture === 'swiftshader' || info.vendor === 'swiftshader';
+  // A JavaScript error inside the program unwinds it like one of its own exceptions, message lost: traced runs name it.
+  if (q.has('trace')) for (const n of ['instantiateStreaming', 'instantiate']) {
+    const make = WebAssembly[n].bind(WebAssembly);
+    WebAssembly[n] = (code, info) => {
+      for (const m of Object.values(info || {})) for (const [k, f] of Object.entries(m)) if (typeof f === 'function')
+        m[k] = function (...a) { try { return f.apply(this, a); } catch (e) { if (e !== 'unwind' && !(e instanceof WebAssembly.Exception) && e?.name !== 'ExitStatus') console.error(`in ${k}: ${e && e.stack || e}`); throw e; } };
+      return make(code, info);
+    };
+  }
   window.Module = {
     canvas, arguments: args, preinitializedWebGPUDevice: device,
     webgpuAdapterInfo: adapter.info, vkwTrace: +q.get('trace') || 0, vkwTextures: +q.get('textures') || 0,

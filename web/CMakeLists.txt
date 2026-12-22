@@ -59,7 +59,7 @@ set(COMMON -pthread -fwasm-exceptions -msimd128 --use-port=emdawnwebgpu --use-po
 target_compile_options(satlightsim PRIVATE ${COMMON} -O2 -Wno-pthreads-mem-growth -Wno-nontrivial-memcall)
 target_link_options(satlightsim PRIVATE ${COMMON} -O1 -Wno-pthreads-mem-growth
     --js-library "${CMAKE_CURRENT_SOURCE_DIR}/page/files.js"
-    -Wl,--wrap=emscripten_futex_wait
+    -Wl,--wrap=emscripten_futex_wait,--wrap=emscripten_num_logical_cores
     -Wl,--wrap=glfwCreateWindow,--wrap=glfwGetWindowSize,--wrap=glfwGetCursorPos,--wrap=glfwSetCursorPos
     -Wl,--wrap=glfwSetCursorPosCallback,--wrap=glfwGetWindowMonitor,--wrap=glfwSetWindowMonitor
     -sJSPI                          # a wait suspends main() instead of blocking the page

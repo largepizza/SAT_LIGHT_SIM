@@ -871,9 +871,12 @@ float tsGround(sampler2D elevTex, sampler2D specTex, vec3 q, vec3 enuX, vec3 enu
     if (j + 1 < kTcLevels) {
         if (fade < 1.0) h = mix(tcHeightAt(j + 1, d), h, fade);
     } else if (j >= kTcLevels || fade < 1.0) {
-        float hD, hM;
-        tdDemAt(elevTex, specTex, q, enuX, enuY, enuZ, hD, hM);
-        if (hM <= kTdWaterMark && hD <= 0.0) hD = -1.0;
+        // (~600 km out, or a pixel of kilometres: the DEM itself and the water map's sea. tdDemAt's shores, coves, surge
+        // and pads are far under a pixel there, and its code was written out here at each of this function's ~14 calls.)
+        vec2  uv = tdUV(q, enuX, enuY, enuZ);
+        vec2  wm = textureLod(specTex, uv, 0.0).rg;
+        float hD = (wm.r > 0.5 && wm.g < 15.5 / 255.0) ? -1.0
+                 : max(0.0, textureLod(elevTex, uv, 0.0).r * kElevRange - kElevOffset);
         h = j < kTcLevels ? mix(hD, h, fade) : hD;
     }
     return h;

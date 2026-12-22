@@ -89,6 +89,14 @@ void memoryBarrier(VkCommandBuffer cmd, VkAccessFlags srcA, VkAccessFlags dstA,
 // (clouds_v2.storm_unified; the march's kCv2StormSpec), so the march carries only the storm path in use: both behind a
 // uniform cost the march ~0.6 ms in views without storms (code size). Set before the pipelines are (re)built.
 static uint32_t gCv2StormSpec = 1u;
+// The lightning pass: one pipeline, or in the browser one for each of its jobs (cloud_v2_lightning.comp CV2_LT_PART).
+#ifdef __EMSCRIPTEN__
+static constexpr const char *kCv2LtSpv[5] = {
+    "shaders/cloud_v2_lightning_0.comp.spv", "shaders/cloud_v2_lightning_1.comp.spv", "shaders/cloud_v2_lightning_2.comp.spv",
+    "shaders/cloud_v2_lightning_3.comp.spv", "shaders/cloud_v2_lightning_4.comp.spv"};
+#else
+static constexpr const char *kCv2LtSpv[1] = {"shaders/cloud_v2_lightning.comp.spv"};
+#endif
 VkPipeline makeComputePipeline(VulkanContext &ctx, const char *spv, VkPipelineLayout layout,
                                const uint32_t *wg = nullptr, uint32_t nSpec = 2)
 {
@@ -894,7 +902,8 @@ void SatelliteSim::initCloudsV2FullResources(VulkanContext &ctx)
     addJ(&cv2TilesSmoothPipeline, "shaders/cloud_v2_tiles.comp.spv", cv2MarchPipeLayout, 1u, 0u, 0u, 0u, 1);
     addJ(&cv2TilesFillPipeline, "shaders/cloud_v2_tiles.comp.spv", cv2MarchPipeLayout, 2u, 0u, 0u, 0u, 1);
     addJ(&cv2ResolvePipeline, "shaders/cloud_v2_resolve.comp.spv", cv2ResolvePipeLayout);
-    addJ(&cv2LightningPipeline, "shaders/cloud_v2_lightning.comp.spv", cv2MarchPipeLayout);
+    for (int i = 0; i < kCv2LtParts; ++i)
+        addJ(&cv2LightningPipelines[i], kCv2LtSpv[i], cv2MarchPipeLayout);
     addJ(&cv2FroxPipeline, "shaders/cloud_v2_froxel.comp.spv", cv2MarchPipeLayout);
     addJ(&skyApPipeline, "shaders/sky_ap.comp.spv", skyApPipeLayout);
     addJ(&cv2TshPipeline, "shaders/cloud_v2_terrsun.comp.spv", cv2MarchPipeLayout);
@@ -1304,7 +1313,8 @@ std::string SatelliteSim::reloadCloudsV2Shaders(VulkanContext &ctx, const std::s
     {
         err += std::string(e.what()) + "; ";
     }
-    swap(cv2LightningPipeline, pick(lightningSpv, "shaders/cloud_v2_lightning.comp.spv"), cv2MarchPipeLayout, nullptr);
+    for (int i = 0; i < kCv2LtParts; ++i)
+        swap(cv2LightningPipelines[i], kCv2LtParts == 1 ? pick(lightningSpv, kCv2LtSpv[i]) : kCv2LtSpv[i], cv2MarchPipeLayout, nullptr);
     swap(cv2SunLutPipeline, "shaders/cloud_v2_sunlut.comp.spv", cv2MarchPipeLayout, nullptr);
     swap(cv2FroxPipeline, "shaders/cloud_v2_froxel.comp.spv", cv2MarchPipeLayout, nullptr);
     if (skyApPipeLayout)
@@ -1411,7 +1421,8 @@ void SatelliteSim::destroyCloudsV2(VkDevice device)
     destroyCloudsV2Targets(device);
     if (cv2MarchPipeline) vkDestroyPipeline(device, cv2MarchPipeline, nullptr);
     if (cv2ResolvePipeline) vkDestroyPipeline(device, cv2ResolvePipeline, nullptr);
-    if (cv2LightningPipeline) vkDestroyPipeline(device, cv2LightningPipeline, nullptr);
+    for (VkPipeline p : cv2LightningPipelines)
+        if (p) vkDestroyPipeline(device, p, nullptr);
     if (cv2MarchPassBPipeline) vkDestroyPipeline(device, cv2MarchPassBPipeline, nullptr);
     cv2MarchPassBPipeline = VK_NULL_HANDLE;
     if (cv2MarchNoDustPipeline) vkDestroyPipeline(device, cv2MarchNoDustPipeline, nullptr);
@@ -1507,7 +1518,7 @@ void SatelliteSim::destroyCloudsV2(VkDevice device)
     if (cv2WxSetLayout) vkDestroyDescriptorSetLayout(device, cv2WxSetLayout, nullptr);
     cv2WxPipeline = VK_NULL_HANDLE; cv2WxPipeLayout = VK_NULL_HANDLE; cv2WxPool = VK_NULL_HANDLE;
     cv2WxSetLayout = VK_NULL_HANDLE;
-    cv2LightningPipeline = VK_NULL_HANDLE;
+    cv2LightningPipelines = {};
     if (cv2PassQuery) vkDestroyQueryPool(device, cv2PassQuery, nullptr);
     cv2PassQuery = VK_NULL_HANDLE;
     if (cv2WxQuery) vkDestroyQueryPool(device, cv2WxQuery, nullptr);
@@ -4025,9 +4036,8 @@ void SatelliteSim::recordCloudsV2(VkCommandBuffer cmd, VulkanContext &ctx, const
     marchSetCur = (cv2HistParity == 0u) ? cv2MarchDescSet : cv2MarchDescSetAlt;
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cv2MarchPipeLayout, 0, 1, &marchSetCur, 0, nullptr);
     // This frame's lightning flashes (one workgroup): cloud_march.comp draws them after the resolve.
-    if (cv2LightningPipeline)
+    if (cv2LightningPipelines[0])
     {
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cv2LightningPipeline);
         // 0 the flash list, 1-4 the rain map, then the Sun transmittance volume (S3: logical workgroups 5-6 level 0, 7-9
         // levels 1-3, 10-17 catch-up), each split over kCv2StvG = 8 physical workgroups of 32 rays x 8 threads
         // (cloud_v2_lightning.comp, 2026-10-23: keep the two in step).
@@ -4035,7 +4045,13 @@ void SatelliteSim::recordCloudsV2(VkCommandBuffer cmd, VulkanContext &ctx, const
         // + 4: the cloud over the ground (cv2Vt, one of its 5 levels a frame: 1024 columns); + kCv2RzG (24): the heavy
         // rain's lightning zones, a 64th of the globe's storm bins a frame (cv2RainZone, Phase 5A).
         constexpr uint32_t kCv2RzG = 24;
-        vkCmdDispatch(cmd, 5 + 13 * kCv2StvG + 4 + kCv2RzG, 1, 1);
+        // One dispatch, or in the browser its parts (kCv2LtSpv): the same workgroups, the flashes last.
+        constexpr uint32_t kWgs[5] = {4, 13 * kCv2StvG, 4, kCv2RzG, 1};
+        for (int i = 0; i < kCv2LtParts; ++i)
+        {
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cv2LightningPipelines[(i + 1) % kCv2LtParts]);
+            vkCmdDispatch(cmd, kCv2LtParts == 1 ? kWgs[0] + kWgs[1] + kWgs[2] + kWgs[3] + kWgs[4] : kWgs[i], 1, 1);
+        }
         // The rain particles (main pass, vertex stage) read the rain map and the light at the eye it just wrote.
         memoryBarrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                       VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT);
