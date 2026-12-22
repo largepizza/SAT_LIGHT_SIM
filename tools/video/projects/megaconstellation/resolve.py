@@ -113,9 +113,9 @@ CAPTIONS = [
     (1, 145.5, 152.5, "5,000 more satellites\nwere mirrors."),
     (1, 154, 162, "Each one turned sunlight\nonto a place in the dark."),
     (1, 177.5, 186.5, "This was night\nin the Gobi Desert."),
-    (1, 197.5, 206.5, "Then they turned\nto the next site,"),
-    (1, 209, 219, "and their beams swept\neverything in between."),
-    (1, 240.5, 248.5, "Together they turned\nnight into day."),
+    (1, 197.5, 206.5, "Then they turned\nto the next site,", "low"),
+    (1, 209, 219, "and their beams swept\neverything in between.", "bold"),
+    (1, 240.5, 248.5, "Together they turned\nnight into day.", "low"),
     (1, 250.5, 255.5, "Every one of them\noutshone the full Moon."),
     (1, 264.5, 274.5, "In one week of January 2041,\n264 Starships launched\nto keep them all flying."),
     (1, 285, 299, "The same lake,\none exposure a year."),
@@ -133,7 +133,7 @@ CAPTIONS = [
     (1, 508.5, 511.5, "June 2042"),
     (1, 512, 516, "The sky looked empty."),
     (1, 517, 523, "3.5 million large pieces\nwere still up there."),
-    *[(2, 284 + sum(YEAR_BEATS[:i]), 284 + sum(YEAR_BEATS[:i + 1]), str(y)) for i, y in enumerate(YEARS)],
+    *[(2, 284 + sum(YEAR_BEATS[:i]), 284 + sum(YEAR_BEATS[:i + 1]), str(y), "bold") for i, y in enumerate(YEARS)],
 ]
 
 
