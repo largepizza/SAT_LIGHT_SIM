@@ -68,6 +68,7 @@ async function cdp(port, method, params) {
   if (opt.env) q.set('env', opt.env);
   if (opt.trace) q.set('trace', opt.trace);
   if (opt.textures) q.set('textures', opt.textures);
+  if (opt.first) q.set('first', opt.first);
   const port = 20000 + Math.floor(Math.random() * 20000);
   if (opt.live || opt.free) fs.writeFileSync(path.join(opt.out, 'live.json'), JSON.stringify({ url: srv.url, pid: process.pid, port }));
   chrome = launch(srv.url + '?' + q, { software: !opt.gpu, size: opt.size.replace('x', ','), port, keep: keep ? 'satweb_gpu' : '' });

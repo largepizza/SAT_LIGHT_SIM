@@ -19801,6 +19801,8 @@ void SatelliteSim::loadDefinitions()
                 const std::streamsize n = f.gcount();
                 for (std::streamsize i = 0; i < n; ++i)
                 {
+                    if (buf[i] == '\r') // (a checkout's line endings are not a change of the model)
+                        continue;
                     h ^= (uint8_t)buf[i];
                     h *= 1099511628211ull;
                 }

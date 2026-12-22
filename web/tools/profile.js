@@ -21,6 +21,7 @@ const [port, seconds = 5, top = 40] = process.argv.slice(2).map(Number);
   await new Promise(r => setTimeout(r, seconds * 1000));
   const profiles = await all(s => send('Profiler.stop', {}, s), 20000);
   const self = [new Map(), new Map()], total = [0, 0];
+  const inside = new Map();                               // the page's thread: time in a function and what it calls
   const waits = /futex|__wait|mutex|cond_|condition_variable|pthread|timedwait|unique_lock|lock_guard|await|sleep/;
   let busyThreads = 0;
   profiles.forEach((p, i) => {
@@ -34,6 +35,10 @@ const [port, seconds = 5, top = 40] = process.argv.slice(2).map(Number);
       if (name === '(idle)' || name === '(program)') return;
       self[kind].set(name, (self[kind].get(name) || 0) + ms); total[kind] += ms;
       if (!name.startsWith('waiting: ')) busy += ms;
+      if (!i) for (let n = s, seen = new Set(); n !== undefined; n = parent.get(n)) {
+        const f = names.get(n);
+        if (!seen.has(f)) seen.add(f), inside.set(f, (inside.get(f) || 0) + ms);
+      }
     });
     busyThreads += i && busy > seconds * 100;
   });
@@ -41,5 +46,7 @@ const [port, seconds = 5, top = 40] = process.argv.slice(2).map(Number);
     console.log(`${what}: ${(total[k] / 1000).toFixed(1)} s in ${seconds} s`);
     [...self[k]].sort((a, b) => b[1] - a[1]).slice(0, top).forEach(([n, ms]) => console.log(`  ${(ms / total[k] * 100).toFixed(1).padStart(5)} %  ${n.slice(0, 150)}`));
   }
+  console.log('page, with what each calls (ms):');
+  [...inside].sort((a, b) => b[1] - a[1]).slice(0, top * 2).forEach(([n, ms]) => console.log(`  ${ms.toFixed(0).padStart(6)}  ${n.slice(0, 150)}`));
   ws.close();
 })().catch(e => { console.error(String(e)); process.exit(1); });

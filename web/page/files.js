@@ -14,7 +14,24 @@ addToLibrary({
         n.usedBytes = e[0];
         n.webPack = e;
         n.webUrl = n.webSrc = webFiles.base + p.split('/').map(encodeURIComponent).join('/');
+        n.webOpen = 0;
+        n.stream_ops = { ...n.stream_ops, open: webFiles.opened, close: webFiles.closed };
       }
+    },
+    // Read and closed, a file's bytes go: the app has what it wants of them (textures, mostly: 500 MB), and the browser's
+    // own cache has the file for the next time. Not one the app writes to.
+    opened(s) { s.node.webOpen++; if (s.flags & 3) s.node.webSrc = null; },
+    closed(s) {
+      const n = s.node;
+      if (--n.webOpen || !n.webSrc || n.usedBytes < 1e6) return;
+      clearTimeout(n.webTimer);
+      n.webTimer = setTimeout(() => { if (!n.webOpen && n.webSrc && !n.webUrl) n.contents = null, n.webFetch = null, n.webUrl = n.webSrc; }, 60000);
+    },
+    // The files the app will open while it starts, fetched side by side in that order (web/tools/first_files.py). One
+    // connection of a plain server's six is left for what the app waits for.
+    ahead(root, list) {
+      const nodes = list.map(p => webFiles.pending(root + '/' + p)).filter(Boolean)[Symbol.iterator]();
+      for (let i = 0; i < 5; i++) (async () => { for (const n of nodes) if (n.webUrl) await webFiles.fetch(n); })();
     },
     // Forget what was fetched under a folder: the next open gets the server's current file (`shaders reload`).
     forget(dir) {

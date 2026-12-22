@@ -66,7 +66,7 @@ def main():
         for name, entry, size in ex.map(pack, jobs):
             index[name] = entry
             sent += size
-    for f in ("index.html", "boot.js", "exports.js", "warm.json"):
+    for f in ("index.html", "boot.js", "exports.js", "warm.json", "first.json"):
         shutil.copyfile(os.path.join(HERE, "..", "page", f), os.path.join(out, f))
     # the program goes as it is: hosts compress .wasm themselves, and only a plain one keeps its compiled code in the
     # browser's cache between visits

@@ -42,6 +42,7 @@
   if (q.has('live')) args.push('--live', '/run/live', '--out', '/run/out', '--window', size ? size[0] : '1280x720');
   else if (q.has('cmds')) args.push('--script', '/run/script.satcmd', '--out', '/run/out', '--window', size ? size[0] : '1280x720');
   const index = await (await fetch('files.json')).json();
+  const first = q.get('first') === '0' ? [] : await fetch('first.json').then(r => r.ok ? r.json() : []).catch(() => []);
   const sent = new Map();     // output files already sent: live runs send each batch's own
   // Live tests (web/tools/live.js): each batch goes into the harness's inbox, its captures and answer go back.
   const again = [];
@@ -124,6 +125,7 @@
       const FS = M.FS;
       for (const e of (q.get('env') || '').split(',').filter(Boolean)) { const [k, v] = e.split('='); M.ENV[k] = v ?? '1'; }
       M.webFiles.mount('/app', index);
+      M.webFiles.ahead('/app', first);
       FS.mkdirTree('/user');
       FS.mkdirTree('/run/out');
       if (q.has('cmds')) FS.writeFile('/run/script.satcmd', q.get('cmds'));

@@ -90,6 +90,9 @@ What WebGPU lacks, and what stands in for it:
   every 5 s and on `pagehide`. The app's crash mark (`session.lock`) goes after ten seconds of frames, and at the next
   start if the last visit left the page itself (`left` in localStorage, the only store that is written in time).
 - **The app's end** (a harness `quit`, an exception): the page gets the exit code and nothing is torn down.
+- **Files** are fetched when the app opens them, and those it opens while it starts (`page/first.json`, written by
+  `tools/first_files.py`) side by side from the beginning: one at a time, each would wait for its own round trip. A file
+  over 1 MB leaves memory a minute after it was closed; the browser's cache has it for the next time.
 - **What a first visit fetches** is what the app opens (`fetched.txt` of a test run lists it, 196 MB in Planetarium). The
   Kessler log (44 MB) waits until the Fury is 60 days away; its first bytes are a file of their own (`.head`, `files.py`).
   The soundtrack's analysis is shipped (`web/music_analysis`: copies of the app's `user_data/music_analysis/*.json` with
