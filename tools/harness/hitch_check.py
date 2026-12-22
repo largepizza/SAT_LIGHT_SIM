@@ -112,15 +112,11 @@ def check_run(run, scen, th, scale):
 
 
 def sat_processes():
-    """Running SAT_LIGHT_SIM processes (the app under any version name). Windows: tasklist; else ps."""
-    try:
-        if os.name == "nt":
-            out = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True, text=True).stdout
-        else:
-            out = subprocess.run(["ps", "-A", "-o", "comm="], capture_output=True, text=True).stdout
-    except Exception:
-        return 0
-    return sum(1 for line in out.splitlines() if "sat_light_sim" in line.lower())
+    """Running SAT_LIGHT_SIM processes (the app under any version name): the launch gate's own count, which costs about a
+    millisecond (tasklist, polled while a scenario runs, took seconds of CPU on a busy machine)."""
+    import launchgate
+    n = launchgate.running_apps()
+    return 0 if n == launchgate.UNKNOWN else n
 
 
 def wait_alone(timeout_s):
