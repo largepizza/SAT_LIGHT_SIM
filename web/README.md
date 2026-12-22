@@ -115,9 +115,11 @@ What WebGPU lacks, and what stands in for it:
   what a mode does use, and names the set of constants where the app makes several
   (`cloud_v2_march.comp[2=0,3=0,4=1]`).
 - **A full mode on a first visit**: Planetarium stands in, with a line saying how far the browser is, until the first three
-  rounds of `warm.json` are built (`webHoldFullGraphics`). Not in a harness run, unless `--env SATLIGHTSIM_WEB_HOLD=1`.
+  rounds of `warm.json` are built (`webHoldFullGraphics`, after the UI and before anything draws). Not in a harness run, unless `--env SATLIGHTSIM_WEB_HOLD=1`.
 - **Threads**: 36 workers start with the page, and the app sees at most 8 cores (`page/files.js`), so its bursts of
-  threads fit.
+  threads fit. One that ends is kept for the next (`vkwgpu/threads.cpp`): only the page's own thread can start a worker,
+  between frames. So `thread_local` data does not start afresh. A shared lock is a mutex in this C++ library: no lock per
+  item in a loop that runs on several threads.
 - **Environment variables**: `?env=NAME=value,...` (`run.js --env`).
 - **Esc** closes windows and leaves the mouse look, but never ends the page (`src/App.cpp`).
 

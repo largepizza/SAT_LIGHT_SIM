@@ -62,6 +62,7 @@ target_link_options(satlightsim PRIVATE ${COMMON} -O1 -Wno-pthreads-mem-growth
     "SHELL:--js-library \"${CMAKE_CURRENT_SOURCE_DIR}/page/files.js\""
     "SHELL:--js-library \"${CMAKE_CURRENT_SOURCE_DIR}/page/video.js\""
     -Wl,--wrap=emscripten_futex_wait,--wrap=__syscall_openat
+    -Wl,--wrap=pthread_create,--wrap=pthread_join,--wrap=pthread_detach
     -Wl,--wrap=glfwCreateWindow,--wrap=glfwGetWindowSize,--wrap=glfwGetCursorPos,--wrap=glfwSetCursorPos
     -Wl,--wrap=glfwSetCursorPosCallback,--wrap=glfwGetWindowMonitor,--wrap=glfwSetWindowMonitor
     -sJSPI                          # a wait suspends main() instead of blocking the page

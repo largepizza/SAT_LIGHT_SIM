@@ -722,9 +722,6 @@ void SatelliteSim::buildUI(float dt, UIRenderer &ui)
     beginCpuFrameTiming();
     CpuTimer _tUI(cpuAccumMs[CPU_BUILD_UI]);
     updateBootSafetyNet(); // the first seconds after loading: > 250 ms frames step one tier down
-#ifdef __EMSCRIPTEN__
-    if (ctx_) webHoldFullGraphics(*ctx_);
-#endif
     // Automation harness (docs/HARNESS.md): run this frame's commands before anything reads the
     // camera/observer/settings they change. A no-op outside a harness run.
     harnessUi_ = &ui;

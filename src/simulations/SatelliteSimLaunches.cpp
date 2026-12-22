@@ -34,6 +34,7 @@
 #include <future>
 #include <thread>
 #include <mutex>
+#include <optional>
 #include <shared_mutex>
 #include <unordered_map>
 #include <unordered_set>
@@ -1868,17 +1869,10 @@ static bool crewFastD(const CrewPhaseGeom &g, double lag0, double Dlo, double Dh
 }
 
 // A batch's launch before deconfliction: a hashed vehicle and site, the first the plane passes over after the nominal
-// time (arrival - raise - the flight to deployment). Cached.
-static SatelliteSim::LaunchState::Cand candidate(const SatelliteSim &sim, SatelliteSim::LaunchState &L, int plane,
-                                                 int64_t k, int b)
+// time (arrival - raise - the flight to deployment). candidate() / candidatesOf() keep it.
+static SatelliteSim::LaunchState::Cand workOutCandidate(const SatelliteSim &sim, SatelliteSim::LaunchState &L, int plane, int64_t k,
+                                                        int b)
 {
-    const uint64_t key = batchKey(plane, k, b);
-    {
-        std::shared_lock<std::shared_mutex> lk(L.candsMx);
-        auto it = L.cands.find(key);
-        if (it != L.cands.end())
-            return it->second;
-    }
     SatelliteSim::LaunchState::Cand c;
     const LPlane &pl = L.planes[plane];
     const launch::Program &pg = L.cat.programs[pl.prog];
@@ -1990,11 +1984,52 @@ static SatelliteSim::LaunchState::Cand candidate(const SatelliteSim &sim, Satell
             c.dockAfter = bestDock[pick];
         }
     }
+    return c;
+}
+static SatelliteSim::LaunchState::Cand candidate(const SatelliteSim &sim, SatelliteSim::LaunchState &L, int plane,
+                                                 int64_t k, int b)
+{
+    const uint64_t key = batchKey(plane, k, b);
+    {
+        std::shared_lock<std::shared_mutex> lk(L.candsMx);
+        auto it = L.cands.find(key);
+        if (it != L.cands.end())
+            return it->second;
+    }
+    const SatelliteSim::LaunchState::Cand c = workOutCandidate(sim, L, plane, k, b);
     std::unique_lock<std::shared_mutex> lk(L.candsMx);
     if (L.cands.size() > 200000)
         L.cands.clear();
     L.cands.emplace(key, c);
     return c;
+}
+// ... and of many batches of one plane, the cache locked twice for all of them (2026-12-22: a lock a batch was half of
+// the browser build's launch job, where a shared lock is a mutex).
+static void candidatesOf(const SatelliteSim &sim, SatelliteSim::LaunchState &L, int plane,
+                         const std::vector<std::pair<int64_t, int>> &kb, std::vector<SatelliteSim::LaunchState::Cand> &out)
+{
+    out.resize(kb.size());
+    std::vector<size_t> miss;
+    {
+        std::shared_lock<std::shared_mutex> lk(L.candsMx);
+        for (size_t i = 0; i < kb.size(); ++i)
+        {
+            auto it = L.cands.find(batchKey(plane, kb[i].first, kb[i].second));
+            if (it != L.cands.end())
+                out[i] = it->second;
+            else
+                miss.push_back(i);
+        }
+    }
+    if (miss.empty())
+        return;
+    for (size_t i : miss)
+        out[i] = workOutCandidate(sim, L, plane, kb[i].first, kb[i].second);
+    std::unique_lock<std::shared_mutex> lk(L.candsMx);
+    if (L.cands.size() > 200000)
+        L.cands.clear();
+    for (size_t i : miss)
+        L.cands.emplace(batchKey(plane, kb[i].first, kb[i].second), out[i]);
 }
 
 // The rivals at a site in one day of candidate launch times (LaunchState::rivalIdx): every batch of the planes flying
@@ -2004,69 +2039,150 @@ static constexpr double kRivalBucketS = 86400.0;
 // (2026-10-21b) Set on the background build's threads (LaunchState::BuildJob): their helpers run below normal
 // priority and leave two cores to the frame.
 static inline thread_local bool gBuildBg = false;
-static std::shared_ptr<const std::vector<SatelliteSim::LaunchState::RivalEntry>>
-rivalBucket(const SatelliteSim &sim, SatelliteSim::LaunchState &L, int site, int64_t beta, bool parallel = false)
+struct BuildBgScope // (put back at the end: the browser build's threads are used again, web/vkwgpu/threads.cpp)
 {
-    const uint64_t ik = ((uint64_t)(uint32_t)site << 40) ^ ((uint64_t)beta & 0xFFFFFFFFFFull);
-    {
-        std::lock_guard<std::mutex> lk(L.rivalMx);
-        auto it = L.rivalIdx.find(ik);
-        if (it != L.rivalIdx.end())
-            return it->second;
-    }
-    auto v = std::make_shared<std::vector<SatelliteSim::LaunchState::RivalEntry>>();
-    const double b0 = (double)beta * kRivalBucketS, b1 = b0 + kRivalBucketS;
-    const std::vector<int> &sitePlanes = L.planesBySite[(size_t)site];
-    auto planeEntries = [&](int q, std::vector<SatelliteSim::LaunchState::RivalEntry> &out) {
-        const LPlane &pq = L.planes[(size_t)q];
-        const launch::Program &gq = L.cat.programs[pq.prog];
-        const double lifeQ = progLifeS(gq, (double)sim.launchLifeScale);
-        const double lo = b0 - 5400.0 + (gq.raiseDays[0] - 1.0 - gq.earlyDays()) * kDay,
-                     hi = b1 + 5400.0 + (gq.raiseDays[1] + 3.0) * kDay;
-        forBatches(L, pq, lifeQ, lo, hi, [&](int64_t k, int b) {
-            const SatelliteSim::LaunchState::Cand co = candidate(sim, L, q, k, b);
-            if (co.site != site || co.tL < b0 || co.tL >= b1)
-                return;
-            const uint64_t key = batchKey(q, k, b);
-            out.push_back({co.tL, arrivalOf(pq, k, b, lifeQ), h01(key, 9, 9), key, q, k, b});
-        });
-    };
-    // (2026-10-21) A bucket wanted on its own (at 1 mo/s - 1 yr/s, one new day a frame) is split over the planes in
-    // parallel: ~40 ms on one thread at a Starship pad (~2000 planes). Same entries in the same (plane) order.
-    const size_t hw = buildThreads();
-    const size_t workers = parallel ? std::min(hw, sitePlanes.size() / 64) : 1;
+    bool was = gBuildBg;
+    BuildBgScope() { gBuildBg = true; }
+    ~BuildBgScope() { gBuildBg = was; }
+};
+using Rivals = std::vector<SatelliteSim::LaunchState::RivalEntry>;
+static uint64_t rivalKey(int site, int64_t beta) { return ((uint64_t)(uint32_t)site << 40) ^ ((uint64_t)beta & 0xFFFFFFFFFFull); }
+static size_t buildThreads()
+{
+    // The background build (gBuildBg) leaves two cores to the frame and its other workers.
+    const size_t hw = std::max(1u, std::thread::hardware_concurrency());
+    return gBuildBg ? std::max<size_t>(1, hw > 4 ? hw - 2 : hw - 1) : hw;
+}
+// fn(0 .. n-1) over the build's threads, at least `each` items a thread.
+template <class F> static void buildParallel(size_t n, size_t each, const F &fn)
+{
+    const size_t workers = std::min(buildThreads(), n / each);
     if (workers <= 1)
     {
-        for (int q : sitePlanes)
-            planeEntries(q, *v);
+        for (size_t i = 0; i < n; ++i)
+            fn(i);
+        return;
     }
-    else
+    std::atomic<size_t> next{0};
+    const bool bg = gBuildBg;
+    auto run = [&, bg] {
+        std::optional<BuildBgScope> scope;
+        if (bg)
+        {
+            scope.emplace();
+            kessler::lowerThreadPriority();
+        }
+        for (size_t i = next.fetch_add(1); i < n; i = next.fetch_add(1))
+            fn(i);
+    };
+    std::vector<std::thread> th;
+    for (size_t w = 1; w < workers; ++w)
+        th.emplace_back(run);
+    run();
+    for (std::thread &x : th)
+        x.join();
+}
+// One plane's entries in the buckets of a site's `days` (ascending), one walk over its batches for all of them.
+static void rivalsOfPlane(const SatelliteSim &sim, SatelliteSim::LaunchState &L, int site, const std::vector<int64_t> &days,
+                          int q, std::vector<Rivals> &out)
+{
+    const LPlane &pq = L.planes[(size_t)q];
+    const launch::Program &gq = L.cat.programs[pq.prog];
+    const double lifeQ = progLifeS(gq, (double)sim.launchLifeScale);
+    // (the arrivals a day's launches can have, from its start)
+    const double lo = -5400.0 + (gq.raiseDays[0] - 1.0 - gq.earlyDays()) * kDay,
+                 hi = kRivalBucketS + 5400.0 + (gq.raiseDays[1] + 3.0) * kDay;
+    std::vector<std::pair<int64_t, int>> kb;
+    forBatches(L, pq, lifeQ, (double)days.front() * kRivalBucketS + lo, (double)days.back() * kRivalBucketS + hi,
+               [&](int64_t k, int b) { kb.push_back({k, b}); });
+    std::vector<SatelliteSim::LaunchState::Cand> co;
+    candidatesOf(sim, L, q, kb, co);
+    for (size_t i = 0; i < kb.size(); ++i)
     {
-        std::vector<std::vector<SatelliteSim::LaunchState::RivalEntry>> per(sitePlanes.size());
-        std::atomic<size_t> next{0};
-        const bool bg = gBuildBg;
-        auto run = [&, bg] {
-            if (bg)
-            {
-                gBuildBg = true;
-                kessler::lowerThreadPriority();
-            }
-            for (size_t i = next.fetch_add(1); i < sitePlanes.size(); i = next.fetch_add(1))
-                planeEntries(sitePlanes[i], per[i]);
-        };
-        std::vector<std::thread> th;
-        for (size_t w = 1; w < workers; ++w)
-            th.emplace_back(run);
-        run();
-        for (std::thread &x : th)
-            x.join();
-        for (const auto &pv : per)
-            v->insert(v->end(), pv.begin(), pv.end());
+        if (co[i].site != site)
+            continue;
+        const int64_t day = (int64_t)std::floor(co[i].tL / kRivalBucketS);
+        const auto at = std::lower_bound(days.begin(), days.end(), day);
+        if (at == days.end() || *at != day)
+            continue;
+        const auto [k, b] = kb[i];
+        const double tA = arrivalOf(pq, k, b, lifeQ), d0 = (double)day * kRivalBucketS;
+        if (tA < d0 + lo || tA > d0 + hi)
+            continue;
+        const uint64_t key = batchKey(q, k, b);
+        out[(size_t)(at - days.begin())].push_back({co[i].tL, tA, h01(key, 9, 9), key, q, k, b});
     }
+}
+static std::shared_ptr<const Rivals> keepRivals(SatelliteSim::LaunchState &L, int site, int64_t beta, Rivals &&v)
+{
+    auto p = std::make_shared<const Rivals>(std::move(v));
     std::lock_guard<std::mutex> lk(L.rivalMx);
     if (L.rivalIdx.size() > 20000)
         L.rivalIdx.clear();
-    return L.rivalIdx.emplace(ik, v).first->second;
+    return L.rivalIdx.emplace(rivalKey(site, beta), std::move(p)).first->second;
+}
+static std::shared_ptr<const Rivals> rivalBucket(const SatelliteSim &sim, SatelliteSim::LaunchState &L, int site, int64_t beta)
+{
+    {
+        std::lock_guard<std::mutex> lk(L.rivalMx);
+        auto it = L.rivalIdx.find(rivalKey(site, beta));
+        if (it != L.rivalIdx.end())
+            return it->second;
+    }
+    std::vector<Rivals> v(1);
+    const std::vector<int64_t> day{beta};
+    for (int q : L.planesBySite[(size_t)site])
+        rivalsOfPlane(sim, L, site, day, q, v);
+    return keepRivals(L, site, beta, std::move(v[0]));
+}
+// The buckets of `need` ((site, day), sorted) that are not there yet, in parallel. (2026-10-21: ~40 ms on one thread at a
+// Starship pad (~2000 planes); 2026-12-22: a site's days in one walk over its planes, not one walk a day: a day's
+// arrivals span weeks, so neighbouring days walk the same batches.)
+static void rivalBuckets(const SatelliteSim &sim, SatelliteSim::LaunchState &L, const std::vector<std::pair<int, int64_t>> &need)
+{
+    struct Run
+    {
+        int site;
+        std::vector<int64_t> days;
+        std::vector<std::vector<Rivals>> part; // by block of planes, then by day
+    };
+    constexpr size_t kBlock = 64;
+    constexpr int64_t kGap = 20; // days between two wanted ones from which two walks are less work than one
+    std::vector<Run> runs;
+    {
+        std::lock_guard<std::mutex> lk(L.rivalMx);
+        for (const auto &[site, beta] : need)
+        {
+            if (L.rivalIdx.count(rivalKey(site, beta)))
+                continue;
+            if (runs.empty() || runs.back().site != site || beta - runs.back().days.back() > kGap)
+                runs.push_back({site, {}, {}});
+            runs.back().days.push_back(beta);
+        }
+    }
+    std::vector<std::pair<size_t, size_t>> work;
+    for (size_t r = 0; r < runs.size(); ++r)
+    {
+        runs[r].part.resize((L.planesBySite[(size_t)runs[r].site].size() + kBlock - 1) / kBlock);
+        for (size_t i = 0; i < runs[r].part.size(); ++i)
+            work.push_back({r, i});
+    }
+    buildParallel(work.size(), 1, [&](size_t w) {
+        Run &r = runs[work[w].first];
+        const std::vector<int> &planes = L.planesBySite[(size_t)r.site];
+        std::vector<Rivals> &out = r.part[work[w].second];
+        out.resize(r.days.size());
+        for (size_t i = work[w].second * kBlock; i < std::min(planes.size(), (work[w].second + 1) * kBlock); ++i)
+            rivalsOfPlane(sim, L, r.site, r.days, planes[i], out);
+    });
+    for (Run &r : runs)
+        for (size_t d = 0; d < r.days.size(); ++d)
+        {
+            Rivals v;
+            for (const std::vector<Rivals> &p : r.part)
+                v.insert(v.end(), p[d].begin(), p[d].end());
+            keepRivals(L, r.site, r.days[d], std::move(v));
+        }
 }
 
 // A batch's lift-off after pad deconfliction (site, time, azimuth; tL < 0: its pad is taken on every pass): its candidate,
@@ -2272,6 +2388,17 @@ static void shipRecOf(const SatelliteSim::LaunchState &L, const LBatch &B, ShipR
     }
 }
 
+// The sites the returning ships fly from.
+static std::vector<int> shipSites(const SatelliteSim::LaunchState &L)
+{
+    std::vector<int> sites;
+    for (const launch::Vehicle &v : L.cat.vehicles)
+        if (!v.upperDeorbit)
+            sites.insert(sites.end(), v.sites.begin(), v.sites.end());
+    std::sort(sites.begin(), sites.end());
+    sites.erase(std::unique(sites.begin(), sites.end()), sites.end());
+    return sites;
+}
 // The returning ships whose candidate launch is in a day (worked out once, whoever asks first).
 static std::shared_ptr<SatelliteSim::LaunchState::ShipDay> shipsOfDay(SatelliteSim &sim, SatelliteSim::LaunchState &L, int64_t beta)
 {
@@ -2288,13 +2415,7 @@ static std::shared_ptr<SatelliteSim::LaunchState::ShipDay> shipsOfDay(SatelliteS
     }
     std::call_once(D->once, [&] {
         FPROF_SCOPE("launch.shipsOfDay");
-        std::vector<int> sites;
-        for (const launch::Vehicle &v : L.cat.vehicles)
-            if (!v.upperDeorbit)
-                sites.insert(sites.end(), v.sites.begin(), v.sites.end());
-        std::sort(sites.begin(), sites.end());
-        sites.erase(std::unique(sites.begin(), sites.end()), sites.end());
-        for (int st : sites)
+        for (int st : shipSites(L))
             for (const SatelliteSim::LaunchState::RivalEntry &e : *rivalBucket(sim, L, st, beta))
             {
                 if (standsDownAt(sim, e.tL))
@@ -5971,65 +6092,41 @@ static void crewSync(const SatelliteSim &sim, SatelliteSim::LaunchState &L)
 // they will ask for, then the builds (buildBatch is a pure function of the batch; candidate()'s cache is under
 // L.candsMx). The walk (launchUpdate, a frame's cap of them) and the load (launchPrewarm, all of them) share it.
 using ToBuild = SatelliteSim::LaunchState::BuildItem;
-static size_t buildThreads()
-{
-    // The background build (gBuildBg) leaves two cores to the frame and its other workers.
-    const size_t hw = std::max(1u, std::thread::hardware_concurrency());
-    return gBuildBg ? std::max<size_t>(1, hw > 4 ? hw - 2 : hw - 1) : hw;
-}
 static void buildMissing(SatelliteSim &sim, SatelliteSim::LaunchState &L, const std::vector<ToBuild> &toBuild,
                          std::vector<LBatch> &built)
 {
-    auto par = [](size_t n, const auto &fn) {
-        const size_t hw = buildThreads();
-        const size_t workers = std::min(hw, n / 2);
-        if (workers <= 1)
-        {
-            for (size_t i = 0; i < n; ++i)
-                fn(i);
-            return;
-        }
-        std::atomic<size_t> next{0};
-        const bool bg = gBuildBg;
-        auto run = [&, bg] {
-            if (bg)
-            {
-                gBuildBg = true;
-                kessler::lowerThreadPriority();
-            }
-            for (size_t i = next.fetch_add(1); i < n; i = next.fetch_add(1))
-                fn(i);
-        };
-        std::vector<std::thread> th;
-        for (size_t w = 1; w < workers; ++w)
-            th.emplace_back(run);
-        run();
-        for (std::thread &x : th)
-            x.join();
-    };
     const size_t n = toBuild.size();
     // Their candidates, then the rivals' day buckets they will ask for, each built once (in parallel).
     {
         std::vector<SatelliteSim::LaunchState::Cand> c0(n);
-        par(n, [&](size_t i) { c0[i] = candidate(sim, L, toBuild[i].pi, toBuild[i].k, toBuild[i].b); });
+        buildParallel(n, 2, [&](size_t i) { c0[i] = candidate(sim, L, toBuild[i].pi, toBuild[i].k, toBuild[i].b); });
         std::vector<std::pair<int, int64_t>> need;
+        std::vector<int64_t> shipDays;
         for (const SatelliteSim::LaunchState::Cand &c : c0)
             if (c.tL >= 0.0 && c.site >= 0 && !standsDownAt(sim, c.tL)) // (stood down: buildBatch asks no rivals)
+            {
                 for (int64_t be = (int64_t)std::floor((c.tL - 5400.0) / kRivalBucketS);
                      be <= (int64_t)std::floor((c.tL + 5400.0) / kRivalBucketS); ++be)
                     need.push_back({c.site, be});
+                // A returning ship's tower asks for the ships of the days from a block before its catch (planTower's
+                // padBusy), a day on one thread with the others waiting for it: those of many batches together first.
+                if (n >= 16 && !L.cat.vehicles[(size_t)c.veh].upperDeorbit)
+                    for (int64_t d = -6; d <= 2; ++d)
+                        shipDays.push_back((int64_t)std::floor(c.tL / kRivalBucketS) + d);
+            }
+        std::sort(shipDays.begin(), shipDays.end());
+        shipDays.erase(std::unique(shipDays.begin(), shipDays.end()), shipDays.end());
+        if (!shipDays.empty())
+            for (int st : shipSites(L))
+                for (int64_t d : shipDays)
+                    need.push_back({st, d});
         std::sort(need.begin(), need.end());
         need.erase(std::unique(need.begin(), need.end()), need.end());
-        // Few buckets: each one split over the threads; many: one bucket a thread.
-        const size_t hwB = buildThreads();
-        if (need.size() * 2 < hwB)
-            for (const auto &nd : need)
-                rivalBucket(sim, L, nd.first, nd.second, true);
-        else
-            par(need.size(), [&](size_t i) { rivalBucket(sim, L, need[i].first, need[i].second); });
+        rivalBuckets(sim, L, need);
+        buildParallel(shipDays.size(), 1, [&](size_t i) { shipsOfDay(sim, L, shipDays[i]); });
     }
     built.assign(n, LBatch{});
-    par(n, [&](size_t i) {
+    buildParallel(n, 2, [&](size_t i) {
         LBatch &nb = built[i];
         nb.plane = toBuild[i].pi;
         nb.k = toBuild[i].k;
@@ -6051,7 +6148,7 @@ static void startBuildJob(SatelliteSim &sim, SatelliteSim::LaunchState &L, std::
         L.jobKeys.insert(it.key);
     SatelliteSim::LaunchState::BuildJob *jp = J.get();
     J->th = std::thread([&sim, &L, jp] {
-        gBuildBg = true;
+        BuildBgScope scope;
         kessler::lowerThreadPriority();
         const size_t n = jp->items.size();
         size_t done = 0;
@@ -10718,7 +10815,7 @@ bool SatelliteSim::launchWaterDeposits(double t0, double t1, std::unordered_map<
     LaunchState::DepJob *jp = J.get();
     LaunchState *Lp = &L;
     J->th = std::thread([this, Lp, jp] {
-        LaunchImpl::gBuildBg = true;   // (below normal priority, two cores left to the frame: as the walk's job)
+        LaunchImpl::BuildBgScope scope;   // (below normal priority, two cores left to the frame: as the walk's job)
         kessler::lowerThreadPriority();
         LaunchImpl::buildMissing(*this, *Lp, jp->items, jp->out);
         jp->finished.store(true, std::memory_order_release);
@@ -14000,7 +14097,7 @@ void SatelliteSim::launchUpcoming(double t0, double t1, int filter, size_t maxN,
                 LaunchState::UpJob *jp = J.get();
                 LaunchState *Lp = &L;
                 J->th = std::thread([this, Lp, jp] {
-                    LaunchImpl::gBuildBg = true;   // (leaves two cores to the frame, as the walk's job)
+                    LaunchImpl::BuildBgScope scope;   // (leaves two cores to the frame, as the walk's job)
                     LaunchImpl::buildMissing(*this, *Lp, jp->items, jp->out);
                     jp->finished.store(true, std::memory_order_release);
                 });

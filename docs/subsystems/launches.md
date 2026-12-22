@@ -1438,6 +1438,14 @@ launches follow per-program cadences (no real manifest).
   steps that cannot reach a Starship pad (its end moves over the ground at most |nPark| + the Earth's rate: from a step
   whose nearest pad is farther than acos(0.98), it skips that many steps; same grid, same answer). Load: the first
   frames were 6 x ~130 ms of builds; now one ~20-30 ms.
+  **One walk for all of a site's days (2026-12-22, `rivalBuckets`, `rivalsOfPlane`, `candidatesOf`).** The arrivals a
+  day's launches can have span weeks, so a bucket a day walked nearly the same batches for each neighbouring day, with a
+  shared lock per batch. `buildMissing` hands over every (site, day) it needs, and each plane is walked once for a run of
+  days (runs end at a gap of 20 days), its candidates looked up under one lock: the same entries in the same order (8900
+  buckets compared). With 16 or more batches the returning ships' day lists (`shipsOfDay`, from 6 days before a ship's
+  lift-off day to 2 after) are built side by side first: `planTower` asked for them one after another, one thread working
+  and the rest in its `call_once`. The browser build's job after a jump to 2036 (5972 batches, software adapter, busy
+  machine): 58-68 s -> 7-15 s. Not yet measured on the desktop (2.5-3.4 s before).
   **The background build (2026-10-21b, `LaunchState::BuildJob`, `startBuildJob` / `applyBuildJob`).** The ~8-ms-a-frame
   walk budget (hitch pass 2) made a time jump slow to fill: after `time set 2032-08-27` the walk had 8.5k of 9.7k
   batches after 480 frames at ~11 ms CPU a frame, and each bookmark Go took 250-300 frames at 9-12 ms. Now, when a walk

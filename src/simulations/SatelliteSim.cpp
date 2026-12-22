@@ -1562,6 +1562,9 @@ struct TopK
 void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float dt)
 {
     fprof::markReset();
+#ifdef __EMSCRIPTEN__
+    webHoldFullGraphics(ctx); // (after buildUI: a mode picked in it must not draw this frame)
+#endif
     applyPendingRosterSet(ctx); // (a roster rebuild: before anything records a roster buffer)
     applyConstMitigation(ctx); // a roster rebuild when the setting changed: before anything records a roster buffer
     applyStarmindBusPitch(ctx); // the live bus pitch: a few floats of the type table
