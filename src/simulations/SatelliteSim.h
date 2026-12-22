@@ -11077,6 +11077,19 @@ private:
     void applyBootChoice(VulkanContext &ctx, bool crashDetected);
     bool fullSkyNeeded() const;
     void ensureFullSkyPipelines(VulkanContext &ctx);
+#ifdef __EMSCRIPTEN__
+    // The browser compiles the full modes' shaders for minutes on a first visit: Planetarium stands in until they are ready.
+    void webHoldFullGraphics(VulkanContext &ctx);
+    struct WebHold
+    {
+        bool active = false, done = false, applying = false;
+        int total = 0;
+        GraphicsPreset preset = GraphicsPreset::Custom;
+        std::vector<float> f;          // the settings a preset changes, as they were
+        uint32_t mask = 0;
+        bool follows = false;
+    } webHold;
+#endif
     void updateBootSafetyNet();
     bool hovRootFollowMusic = false;
     bool hovSatOcclusionChk = false, hovEnvReflChk = false, hovSharpReflChk = false;

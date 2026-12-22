@@ -11,6 +11,7 @@
 #include <stdexcept>
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
+EM_JS(void, web_report_exit, (int code), { if (Module.onExit) Module.onExit(code); });
 #endif
 
 #if defined(_WIN32)
@@ -80,29 +81,31 @@ int main(int argc, char **argv)
         // App app(std::make_unique<GameOfLife>());
         // App app(std::make_unique<Particles>());
         // App app(std::make_unique<Scene3DDemo>());
-        App app(std::make_unique<SatelliteSim>());
-
 #ifdef __EMSCRIPTEN__
-        // (Reported here: the app's own teardown after an exception ends the page at a running thread, message and all.)
+        // Never destroyed: the page ends with its tab, and tearing down with threads still running ends it in an abort,
+        // message and all. The page is told the exit code and the runtime stays.
+        App &app = *new App(std::make_unique<SatelliteSim>());
+        int code = EXIT_FAILURE;
         try
         {
             app.run();
             Log::line("the app's loop has ended");
-            emscripten_force_exit(EXIT_SUCCESS);
+            code = EXIT_SUCCESS;
         }
         catch (const std::exception &e)
         {
             std::cerr << "Fatal: " << e.what() << "\n";
             Log::line(std::string("FATAL: ") + e.what());
-            emscripten_force_exit(EXIT_FAILURE);
         }
         catch (...)
         {
             std::cerr << "Fatal: an error of the browser's (run with trace=1 to see it)\n";
             Log::line("FATAL: an error of the browser's");
-            emscripten_force_exit(EXIT_FAILURE);
         }
+        web_report_exit(code);
+        emscripten_exit_with_live_runtime();
 #else
+        App app(std::make_unique<SatelliteSim>());
         app.run();
 #endif
     }

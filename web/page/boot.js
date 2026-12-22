@@ -122,6 +122,7 @@
     },
     preRun: [M => {
       const FS = M.FS;
+      for (const e of (q.get('env') || '').split(',').filter(Boolean)) { const [k, v] = e.split('='); M.ENV[k] = v ?? '1'; }
       M.webFiles.mount('/app', index);
       FS.mkdirTree('/user');
       FS.mkdirTree('/run/out');
@@ -131,13 +132,20 @@
       if (!test || q.has('keep')) {
         FS.mount(M.IDBFS, {}, '/user');     // settings, bookmarks, logs: kept by the browser
         M.addRunDependency('user');
-        FS.syncfs(true, () => M.removeRunDependency('user'));
+        FS.syncfs(true, () => {
+          // The last visit left the page itself: a clean exit, so the app must not find its crash mark (session.lock).
+          try {
+            if (localStorage.getItem('left')) FS.unlink('/user/session.lock');
+            localStorage.removeItem('left');
+          } catch { /* no mark, or no storage */ }
+          M.removeRunDependency('user');
+        });
         let saving = false;
         const save = () => { if (!saving) { saving = true; FS.syncfs(false, () => { saving = false; }); } };
         setInterval(save, 5000);
         addEventListener('visibilitychange', save);
-        // Leaving the page is a clean exit: without the lock the next visit does not take this one for a crash.
-        addEventListener('pagehide', () => { try { FS.unlink('/user/session.lock'); } catch { /* gone already */ } save(); });
+        // (localStorage: written before the page goes, which the browser's database is not.)
+        addEventListener('pagehide', () => { try { localStorage.setItem('left', '1'); } catch { /* no storage */ } save(); });
       }
       FS.chdir('/app');
       note.hidden = true;

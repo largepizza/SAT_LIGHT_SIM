@@ -722,6 +722,9 @@ void SatelliteSim::buildUI(float dt, UIRenderer &ui)
     beginCpuFrameTiming();
     CpuTimer _tUI(cpuAccumMs[CPU_BUILD_UI]);
     updateBootSafetyNet(); // the first seconds after loading: > 250 ms frames step one tier down
+#ifdef __EMSCRIPTEN__
+    if (ctx_) webHoldFullGraphics(*ctx_);
+#endif
     // Automation harness (docs/HARNESS.md): run this frame's commands before anything reads the
     // camera/observer/settings they change. A no-op outside a harness run.
     harnessUi_ = &ui;
@@ -9824,6 +9827,9 @@ GraphicsPreset SatelliteSim::seedGraphicsPresetFromDevice(VulkanContext &ctx) co
 // Ultra deliberately keeps a much higher start (900000) — that is the "no fade until far" end.
 void SatelliteSim::applyGraphicsPreset(GraphicsPreset p)
 {
+#ifdef __EMSCRIPTEN__
+    if (!webHold.applying) webHold.active = false; // the person's own choice while Planetarium stands in: it wins
+#endif
     if (p == GraphicsPreset::Custom)
     {
         graphicsPreset = p;
@@ -11250,7 +11256,7 @@ void SatelliteSim::webAutosave()
     static double next = 0.0;
     static size_t saved = 0;
     const double now = glfwGetTime();
-    if (now < next || cineActive()) return;
+    if (now < next || cineActive() || webHold.active) return;
     next = now + 4.0;
     // The crash sentinel (init): a tab is closed or reloaded without a word to the app, so every return would look like a
     // crash and step the graphics down. Ten seconds of frames count as a session that works (page/boot.js removes it on

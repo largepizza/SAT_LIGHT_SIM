@@ -718,6 +718,7 @@ bool stillMade(VkPipeline p)
 }
 struct Queued { std::shared_ptr<VkPipeline_T *> self; int rank = -2; };
 static std::deque<Queued> g_queued;
+static std::vector<Queued> g_started;                   // sent to the browser, not all of them back
 static std::mutex g_queuedLock;                         // the app may create a pipeline on a worker thread
 EM_JS(int, vkw_prewarm, (), { return Module.vkwPrewarm | 0; });
 // Which round of web/page/warm.json names this pipeline: 0 first; -1 none (built when it is first used, if ever).
@@ -750,7 +751,8 @@ void startQueued()
                 if (it->rank >= 0 && (best == g_queued.end() || it->rank < best->rank)) best = it;
             }
             if (best == g_queued.end()) return;
-            s = std::move(best->self);
+            s = best->self;
+            g_started.push_back(*best);
             g_queued.erase(best);
         }
         VkPipeline p = *s;
@@ -765,6 +767,24 @@ void startQueued()
         }
         pipelinesAsync = was;
     }
+}
+
+// How many pipelines of the first `rounds` rounds of warm.json the app has made and the browser still owes (0 also where
+// nothing is built ahead: there is nothing to wait for).
+extern "C" int vkwPipelinesLeft(int rounds)
+{
+    if (vkw_prewarm() <= 0) return 0;
+    std::lock_guard<std::mutex> l(g_queuedLock);
+    std::erase_if(g_started, [](const Queued &q) { return !*q.self || !stillMade(*q.self); });
+    int n = 0;
+    for (auto &q : g_started) n += q.rank < rounds;
+    for (auto &q : g_queued)
+    {
+        if (!*q.self) continue;
+        if (q.rank == -2) q.rank = vkw_warm_rank(pipelineName(*q.self).c_str());
+        n += q.rank >= 0 && q.rank < rounds && !(*q.self)->layout;
+    }
+    return n;
 }
 
 // ------------------------------------------------------------------------------------------------ bind groups

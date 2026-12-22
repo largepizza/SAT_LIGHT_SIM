@@ -3,7 +3,6 @@
 addToLibrary({
   $webFiles: {
     base: 'files/',
-    suspended: 0,      // main() is waiting: anything running now is an event handler (vkwgpu/platform.cpp)
     // index: {path: size}, or {path: [size, gzipped, parts, checksum]} in a packed site (web/tools/pack.py).
     // Called from the page's preRun.
     mount(root, index) {
@@ -71,9 +70,7 @@ addToLibrary({
       };
       const n = webFiles.pending(path);
       if (!n) return open();
-      const mine = !ENVIRONMENT_IS_PTHREAD && !PThread.currentProxiedOperationCallerThread;
-      if (mine) webFiles.suspended++;
-      return webFiles.fetch(n).then(() => { if (mine) webFiles.suspended--; return open(); });
+      return webFiles.fetch(n).then(open);
     } catch (e) {
       if (e.name !== 'ErrnoError') throw e;
       return -e.errno;

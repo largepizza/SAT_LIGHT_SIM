@@ -61,7 +61,9 @@ One thing the desktop app does not have yet: **real elevation, streamed** from p
 (`docs/subsystems/terrain.md`, "Streamed elevation"). `web_tile_request` in `vkwgpu/platform.cpp` fetches them.
 
 The app's thread is the browser's main thread. Its blocking loop is kept: a wait (next frame, fence, thread, file)
-suspends the WebAssembly stack and lets the page run (`vkwgpu/platform.cpp`).
+suspends the WebAssembly stack and lets the page run (`vkwgpu/platform.cpp`). Only `main()`'s own stack can do that: an
+event handler that runs meanwhile spins at a lock and never calls the real futex wait, which throws on this thread and
+would unwind the app. Whether `main()` is suspended is counted on its own stack, not in JavaScript.
 
 What WebGPU lacks, and what stands in for it:
 
@@ -85,7 +87,9 @@ What WebGPU lacks, and what stands in for it:
   unused colour one.
 - **GPU timers**: only with Chrome's developer features (test browsers): `perf` reads 0 elsewhere.
 - **Settings**: a tab closes without telling the app, so changed settings are saved every 4 s and the browser's storage
-  every 5 s and on `pagehide`.
+  every 5 s and on `pagehide`. The app's crash mark (`session.lock`) goes after ten seconds of frames, and at the next
+  start if the last visit left the page itself (`left` in localStorage, the only store that is written in time).
+- **The app's end** (a harness `quit`, an exception): the page gets the exit code and nothing is torn down.
 - **Textures past the device's 2D limit**: stored at half size.
 - **Block members at fixed offsets** (`layout(offset = N)`): padding is added in the converted GLSL (`fix_offset`).
 - **The window**: the canvas fills the page at native pixels, and one GLFW screen coordinate is one pixel
@@ -96,8 +100,11 @@ What WebGPU lacks, and what stands in for it:
   pipeline it does not name is built at its first use. Those a submit needs go first, and the page says how many are left.
   `?prewarm=N` sets how many at a time, 0 only when used (a software adapter's default: it has no idle cores). A traced
   run logs `first use: <name>` for each: that is what `warm.json` was made from.
-- **Threads**: 28 workers start with the page, and the app sees at most 10 cores, so its bursts of threads fit
-  (`vkwgpu/platform.cpp`).
+- **A full mode on a first visit**: Planetarium stands in, with a line saying how far the browser is, until the first three
+  rounds of `warm.json` are built (`webHoldFullGraphics`). Not in a harness run, unless `--env SATLIGHTSIM_WEB_HOLD=1`.
+- **Threads**: 36 workers start with the page, and the app sees at most 8 cores (`page/files.js`), so its bursts of
+  threads fit.
+- **Environment variables**: `?env=NAME=value,...` (`run.js --env`).
 - **Esc** closes windows and leaves the mouse look, but never ends the page (`src/App.cpp`).
 
 ### Build time
