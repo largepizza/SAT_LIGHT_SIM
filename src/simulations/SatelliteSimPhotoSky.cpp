@@ -370,6 +370,7 @@ void SatelliteSim::PhotoState::layerRelease(int id)
 
 void SatelliteSim::PhotoState::layersReset()
 {
+    ++layersGen;
     if (!layers || !vk) return;
     bool any = false;
     for (const Layers::Layer &L : layers->list) any = any || L.img;
@@ -589,6 +590,17 @@ struct SatelliteSim::PhotoState::Sky
     std::vector<float> scratch, planes;
     Basis anchor{};                    // a moving field: the axes its objects' layers were rastered through
     bool objLayers = false;
+    // A video's next exposures (PhotoState::videoRun): what the list was made for, and whether this exposure has it again.
+    struct Keep
+    {
+        bool valid = false, exact = false; // exact: a field at rest on the sky, asked for as its own rectangle
+        uint32_t gen = 0;                  // PhotoState::layersGen then
+        double T = 0.0, f = 0.0, cosRad = 1.0;
+        glm::dvec3 c{0.0, 0.0, 1.0};       // the cone's centre
+        Basis B0{};
+        bool deepOwns = false;
+    } keep;
+    bool kept = false;
     uint32_t rasters = 0, layersFailed = 0, stamps = 0;
 
     void load(SatelliteSim &sim);
@@ -673,6 +685,50 @@ void SatelliteSim::PhotoState::skyBegin(SatelliteSim &sim, bool finish)
 {
     if (!sky) sky = std::make_shared<Sky>();
     Sky &S = *sky;
+    if (videoKeep(S.keep.gen) && S.keep.valid && S.keep.T == exposureS && S.keep.f == focalPx())
+    {
+        // The last exposure's list and rasters while the field stays inside what they were made for.
+        bool ok = true;
+        for (const double t : {t0, t0 + 0.5 * exposureS, tEnd})
+        {
+            const Basis B = basisAt(t);
+            for (int c = 0; c < 4 && ok; ++c)
+            {
+                const double px = (c & 1) ? (double)tw : 0.0, py = (c & 2) ? (double)th : 0.0;
+                const glm::dvec3 d = glm::normalize(B.z + B.x * ((px - centreX()) / S.keep.f) + B.y * (-(py - centreY()) / S.keep.f));
+                double x = 0.0, y = 0.0;
+                ok = S.keep.exact ? pixelOf(S.keep.B0, d, x, y) && std::abs(x - px) + std::abs(y - py) < 0.25
+                                  : glm::dot(d, S.keep.c) >= S.keep.cosRad;
+            }
+        }
+        if (ok)
+        {
+            S.kept = true;
+            S.serial = serial;
+            S.batches = 0;
+            S.moving.clear();
+            S.wholePath = false;
+            S.movingCursor = 0;
+            S.pathSegments = S.pathSources = 0;
+            S.nStatic = 0;
+            S.queryMs = S.dsoMs = S.rasterMs = S.emitMs = 0.0;
+            S.instances = 0;
+            for (Sky::Src &s : S.srcs) s.isStatic = 0;
+            deepOwnsStars = S.keep.deepOwns;
+            sourceLimitRate = S.lim.limitRate[0];
+            S.deferred = false;
+            S.built = true;
+            return;
+        }
+    }
+    if (videoRun) // (begin() left the layers: the ones made for the old list go now)
+    {
+        if (S.layer >= 0) layerRelease(S.layer);
+        for (const Sky::Obj &rec : S.objs)
+            if (rec.layer >= 0) layerRelease(rec.layer);
+    }
+    S.kept = false;
+    S.keep.valid = false;
     if (!finish) skyBgValid = false;
     S.deferred = false;
     const photo::Instrument &I = cur();
@@ -795,6 +851,14 @@ void SatelliteSim::PhotoState::skyBegin(SatelliteSim &sim, bool finish)
             for (int k = 0; k < 4; ++k)
                 rad = std::max(rad, std::acos(std::clamp(glm::dot(c, dirOfPx(*b, cornersX[k], cornersY[k])), -1.0, 1.0)));
         rad = std::min(rad + reach / f, 80.0 * kRadP);
+        if (videoRun)
+        {
+            // The next exposures' field too: four minutes of the sky's drift past the target, at most a third of its size.
+            const double rate = std::acos(std::clamp(glm::dot(dirOfPx(B0, 0.5 * tw, 0.5 * th), dirOfPx(B1, 0.5 * tw, 0.5 * th)), -1.0, 1.0)) / std::max(T, 1e-6);
+            rad = std::min(rad + std::clamp(rate * 240.0, 1e-5, rad / 3.0), 80.0 * kRadP);
+        }
+        S.keep.c = c;
+        S.keep.cosRad = std::cos(std::max(rad - reach / f, 0.0));
         F.raDeg = std::fmod(std::atan2(c.y, c.x) / kRadP + 360.0, 360.0);
         F.decDeg = std::asin(std::clamp(c.z, -1.0, 1.0)) / kRadP;
         F.rollDeg = 0.0;
@@ -1061,6 +1125,13 @@ void SatelliteSim::PhotoState::skyBegin(SatelliteSim &sim, bool finish)
     }
     S.dsoMs = nowMsSky() - d0;
     S.built = true;
+    S.keep.valid = videoRun;
+    S.keep.gen = layersGen;
+    S.keep.exact = S.fieldStatic && centred;
+    S.keep.T = T;
+    S.keep.f = f;
+    S.keep.B0 = B0;
+    S.keep.deepOwns = deepOwnsStars;
 }
 
 // The smooth light of the field's objects through one set of axes: planar bands x h x w electrons per second (in
@@ -1519,7 +1590,11 @@ struct SatelliteSim::PhotoState::SkySource final : SourceProvider
         int x0, y0, w, h;
         if (S.fieldStatic)
         {
-            if (first)
+            if (first && S.kept && S.rasters > 0)
+            {
+                if (!P.live && S.layer >= 0) P.layerAdd(S.layer, P.tEnd - P.t0);
+            }
+            else if (first)
             {
                 const double tMid = 0.5 * (P.t0 + P.tEnd);
                 S.rasterSmooth(sim, P, P.basisAt(P.t0), obsFrameAt(P.obsU, P.obsR, tMid), b.extinctionCoeff, x0, y0, w, h);

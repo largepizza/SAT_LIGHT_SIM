@@ -3,6 +3,7 @@
 // The frame-side pieces: VideoRecorder.h / FrameCapture.h (src/). See CLAUDE.md "Video export".
 #include "../AudioSystem.h"
 #include "../FrameProfile.h"
+#include "SatelliteSimPhotoVideo.h"
 #include "../Harness.h"
 #include "SatelliteSim.h"
 #include "../Log.h"
@@ -209,7 +210,8 @@ double SatelliteSim::presentClockS() const
 // A second close by the player while held lets go at once: cleanup cancels the writer and deletes the partial file.
 bool SatelliteSim::holdQuit(bool closeAgain)
 {
-    if (!video_.busy())
+    const bool photoVideo = photoVideoBusy();
+    if (!video_.busy() && !photoVideo)
         return false;
     if (quitHeldForVideo_)
     {
@@ -222,6 +224,8 @@ bool SatelliteSim::holdQuit(bool closeAgain)
     quitHeldForVideo_ = true;
     if (video_.recording())
         video_.stop();
+    if (photoVideo)
+        satphoto::photoVideo().stop(); // (the frames made so far are a file that plays)
     Log::line("video: close asked while a video is busy: closing once it is written");
     return true;
 }
@@ -259,7 +263,7 @@ bool SatelliteSim::wantsPreUiCopy() const
     const bool photo = ctx_ && ctx_->photoActive;
     // (And every frame the exposure meter runs: it meters the frame without the UI, issue_20261105_181849.)
     const bool meter = ctx_ && ctx_->screenshotSupported && cv2AutoExposure > 0.0f;
-    return turbWarpActive_ || photoEyeHoldGrabWanted() ||
+    return turbWarpActive_ || photoEyeHoldGrabWanted() || photoVideoEyeWanted() ||
            (!photo && ((video_.wantsCapture() && !video_.options().ui) || settleProbeWanted_ || meter));
 }
 
@@ -283,6 +287,7 @@ void SatelliteSim::recordPreUiCopy(VkCommandBuffer cmd, VulkanContext &ctx, VkIm
     const bool photo = ctx.photoActive;
     if (!photo && video_.wantsCapture() && !video_.options().ui)
         video_.recordCopy(cmd, ctx, image, ctx.swapExtent, ctx.swapFormat);
+    recordPhotoVideoEye(cmd, ctx, image);
     if (!photo && settleProbeWanted_ && settleProbe_.created())
         settleProbe_.record(cmd, ctx, image, ctx.swapExtent, ctx.swapFormat, 0);
     if (!photo)

@@ -987,6 +987,7 @@ struct SatelliteSim::LaunchState
 };
 
 void SatelliteSim::LaunchStateDelete::operator()(LaunchState *s) const { delete s; }
+bool SatelliteSim::launchesSettled() const { return !launchesEnabled || !launchState || (launchState->walkOk && !launchState->job); }
 
 // ── Setup ───────────────────────────────────────────────────────────────────────────────────────
 void SatelliteSim::launchInitBlock(bool keepPlanes)

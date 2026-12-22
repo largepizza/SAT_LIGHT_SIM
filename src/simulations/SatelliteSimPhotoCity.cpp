@@ -69,6 +69,8 @@ struct SatelliteSim::PhotoState::City
         double rate[3];
     };
     std::vector<Light> lights;
+    uint32_t gen = 0;  // PhotoState::layersGen when they were listed (another run: another place, perhaps)
+    bool kept = false; // a video's exposure: the last one's lights again, while its scene render is that one's too
 
     // Its account (`sensor state` -> city)
     std::string status = "off";
@@ -169,6 +171,14 @@ void SatelliteSim::PhotoState::cityBegin(SatelliteSim &sim)
     if (!city) city = std::make_shared<City>();
     City &C = *city;
     C.backlog.clear();
+    C.kept = videoKeep(C.gen) && C.st == City::St::Ready && cityWanted(sim);
+    C.gen = layersGen;
+    if (C.kept)
+    {
+        C.serial = serial;
+        C.instances = 0;
+        return;
+    }
     C.lights.clear();
     C.records = C.overflow = C.hidden = C.dimmed = C.clouded = 0;
     C.instances = 0;
@@ -255,6 +265,14 @@ struct SatelliteSim::PhotoState::CitySource final : SourceProvider
             C.backlog.clear();
             return;
         }
+        if (C.kept && !P.sceneReused())
+        {
+            C.lights.clear();
+            C.records = C.overflow = C.hidden = C.dimmed = C.clouded = 0;
+            C.levels = 0;
+            C.st = City::St::Want; // a new render: its terrain and clouds decide again which lights are seen
+        }
+        C.kept = false;
         if (C.st == City::St::Ready) emit(P, C, b.tb);
         else C.backlog.push_back(b.tb);
     }

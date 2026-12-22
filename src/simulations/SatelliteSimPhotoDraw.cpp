@@ -3,6 +3,7 @@
 
 #include "SatelliteSimPhoto.h"
 #include "SatelliteSimPhotoExport.h"
+#include "SatelliteSimPhotoVideo.h"
 
 using namespace satphoto;
 
@@ -887,6 +888,7 @@ void SatelliteSim::recordPhotoEyeHoldGrab(VkCommandBuffer cmd, VulkanContext &ct
 // the eye's picture held over a scene render: that copy, texel for texel (the panel then drawn over it).
 void SatelliteSim::recordPhotoView(VkCommandBuffer cmd, VulkanContext &ctx)
 {
+    if (photoVideoEyeRun()) return; // (a video of the eye's view films this frame)
     if (!photo_ || !photo_->viewPipe || ctx.photoActive || photo_->viewPipeRp != ctx.renderPass) return;
     const bool boxed = photo_->viewBoxed();
     if ((!photo_->viewOn || boxed) && photo_->holdState == 2 && photo_->holdSet && photo_->holdW == ctx.swapExtent.width &&
@@ -977,6 +979,7 @@ void SatelliteSim::recordPhotoView(VkCommandBuffer cmd, VulkanContext &ctx)
             di.idealRgba = P.cpuPx, di.idealW = P.imgW, di.idealH = P.imgH;
         satphoto::displayResolve(pc, di);
     }
+    satphoto::photoVideoViewOverride(pc, viewSet, bx, by, W, H); // while a video is made: its last frame
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, P.viewLayout, 0, 1, &viewSet, 0, nullptr);
     vkCmdPushConstants(cmd, P.viewLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
     vkCmdDraw(cmd, 3, 1, 0, 0);

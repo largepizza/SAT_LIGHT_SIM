@@ -2747,7 +2747,7 @@ public:
     void onCursorPos(GLFWwindow *w, double x, double y) override;
     // Automation harness (docs/HARNESS.md, SatelliteSimHarness.cpp).
     float frameDt(float realDt) override;
-    bool wantsQuit() const override { return harnessQuit_ || (quitHeldForVideo_ && !video_.busy()); }
+    bool wantsQuit() const override { return harnessQuit_ || (quitHeldForVideo_ && !video_.busy() && !photoVideoBusy()); }
     bool holdQuit(bool closeAgain) override;   // SatelliteSimVideo.cpp: a video still being written holds the quit
     void onChar(GLFWwindow *w, unsigned int codepoint) override;
     // The console, a focused text field (Esc cancels the edit) and a playing / exporting cinematic (Esc stops it)
@@ -4106,6 +4106,7 @@ private:
     // launch block of kesslerBuf (satellites [activeSatCount, poolIdx0())); rockets are point sprites (kFireBuf),
     // their flames emissive and their plumes scattering Gaussians in the dust list.
     struct LaunchState;
+    bool launchesSettled() const; // every launch batch around the clock is built (after a jump: seconds, in the background)
     friend struct LaunchImpl; // SatelliteSimLaunches.cpp's helpers
     struct LaunchStateDelete
     {
@@ -10319,6 +10320,19 @@ private:
     // ── Photo mode camera (SatelliteSimPhotoExport.cpp): frames, sequences, stacks, FITS ──
     void photoPoll(VulkanContext &ctx);                    // every frame after harnessTick: finish exposures, run sequences
     harness::Status harnessSensorCam(harness::Active &a);  // `sensor cam ...`
+    // ── Photo mode's video export (SatelliteSimPhotoVideo.cpp; photo-mode.md "Video") ──
+    bool photoVideoPoll(VulkanContext &ctx);               // first in photoPoll; true while a run has photo mode
+    void photoVideoFrameBegin();                           // (from it) the eye's source: this frame's moment
+    void photoVideoClock(double tJ2000);
+    float photoVideoDt() const;                            // frameDt: > 0 while the eye's frames are filmed
+    bool photoVideoBusy() const;
+    bool photoVideoEyeWanted() const;                      // wantsPreUiCopy: this frame is one of the shutter's samples
+    bool photoVideoEyeRun() const;                         // recordPhotoView draws nothing over the eye's view
+    void recordPhotoVideo(VkCommandBuffer cmd, VulkanContext &ctx);                       // recordCompute, after recordPhoto
+    void recordPhotoVideoEye(VkCommandBuffer cmd, VulkanContext &ctx, VkImage image);     // recordPreUiCopy (TRANSFER_SRC)
+    void photoVideoDestroy(VkDevice device);
+    void photoVideoFinishedToast();
+    harness::Status harnessSensorVideo(harness::Active &a); // `sensor video ...`
     // ── end photo mode camera ──
     // ── Photo mode's window (SatelliteSimPhotoWindow.cpp; photo-mode.md "The photo mode window") ──
     // The HUD's photo mode button, KB_PHOTO_MODE (F) and harness `ui open photo` open it. Its state (PhotoWin) is made

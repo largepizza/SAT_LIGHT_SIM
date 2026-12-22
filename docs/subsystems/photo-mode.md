@@ -413,6 +413,45 @@ Part of the subsystem notes (`docs/subsystems/`, map in `AGENTS.md` §4). Do not
   same frame (Reflect Orbital, 148k e- in R, 14 px long) sums to 9,700 e- per column within 0.6 % along its length:
   the swept stamps are smooth.
 
+### Video (`SatelliteSimPhotoVideo.*`; 2026-12-21)
+
+- What it is. `satphoto::photoVideo()` is the control surface of the window's Video group and of `sensor video`:
+  exposures one after another in sim time, straight into an MP4 (the Video export's encoder). `photoVideoPoll` takes
+  photoPoll's place while a run goes (Idle, Meter, Run, Drain); a worker thread resamples, stacks, displays and encodes.
+- Time. Sub k starts at T0 + k x step: the run holds `timePaused` and sets the clock before each exposure, and puts it back at
+  the end. From orbit (follow mode) the observer is placed later in the frame than photoPoll runs, so the exposure starts one
+  frame after the clock; the same after a step over 600 s. **Before the first exposure the run waits for `launchesSettled()`**:
+  after a jump of the clock the launches' satellites are built in the background for seconds, and a video begun then
+  missed some of them in its first frames (another run of the same script did not).
+- The stack is made of the exposure's noise-free electrons, one exposure's grain is added after it. A lighten stack of noisy
+  subs climbs with their number; this one has no such bias. Tail: the light above the new sub decays by
+  exp(-ln 50 x step / tail) per sub. Add: what each sub has over the darkest one seen at that pixel, summed on top of it.
+- Read-back: the target is copied into a ring of host buffers by the frame's own command buffer (`recordPhotoVideo`);
+  nothing waits for the GPU, no CPU copy, truth list or auto levels are made.
+- What a run keeps between exposures (`PhotoState::videoRun`; every owner checks it, a normal exposure is unchanged): the star
+  query, starlight and deep-sky layers (`Sky::Keep`), the nebula raster (within 0.25 px or its margin), the city lights and the
+  scene layers while the scene render is reused (`scene=`: 60 s of sim time for trails, every frame for a time-lapse).
+  `layersGen` counts `layersReset()`: a kept layer of an older generation is gone.
+- Size. `cropAspect` cuts the target to the video's shape about its centre; it is binned as far as it still has the video's
+  pixels (`windowBin` in window mode: the same field).
+- Levels are frozen from the first frame. Night: black at a tenth of the sky, the sky at `sky` (0.15), white where the frame's
+  brightest thousandth lands at 0.9, an asinh between, each band's sky offset subtracted (the trails keep their colour). Its
+  unit is the sky, or 4 sigma of the grain where the sky is under the noise (video-rate exposures). `skye` + `white` replace
+  both measurements: levels that repeat from one video to the next.
+- `source=eye`: the app's frames before the UI (`recordPreUiCopy`), decoded to linear light and averaged over the shutter's
+  `samples`, the eye's auto exposure held. It is display light, not photometry. 4 samples show separate ghosts of fast fragments.
+- Settings on disk: while a run borrows the exposure, binning and pointing, `photoPrefsJson` returns the block kept at its start.
+- Collisions (`CollisionSource`): from `kCollVis`, the projectile's approach as a point (its own photometry) and the flash with the
+  eye's light model, integrated over each batch. An exposure does not draw satellites' shapes, the micro-debris glitter or the
+  dust of a tracked run (which uses the sky model, not the scene render): the eye source has them.
+- An engineering camera rides a ring neighbour (`follow sat= offset=0,0,12`, then `camera look sel` on the target). Fragments strike
+  other members within seconds; when they hit the ridden one it tumbles and its panel fills the frame with flat grey. Check
+  that `follow sat=` does not answer "(dead)" at the clip's end time, in the same app state: which member is struck, and when,
+  changes with the other breakups staged (415778 lived 6 s with seven more staged, 4.1 s with its ring's hit alone).
+- Cost (1920x1080, landscape lens, 2040 roster, RTX 3070): 0.25-0.32 s per one-second sub, ~0.55 s at 4K, 1.7-2.7 s per 10-s time-lapse exposure (each renders its scene),
+  0.11-0.13 s per real-time sensor frame, ~0.2 s per eye frame of 12 samples; `sensor cam seq` took ~2.3 s at 1500x1000.
+  What is left is mostly the PSF's smooth wing (30-110 ms by target size) and the frames an exposure takes to travel.
+
 ### Sky background (`sensor_bg.vert` / `.frag`)
 
 - `starSkyLum(bearing, mu)` (linear `10^(-0.4 B)`) in each band's colour ("The sky's colour" below) on a 33 x 21

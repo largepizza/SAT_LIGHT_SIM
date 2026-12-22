@@ -61,6 +61,7 @@ struct SatelliteSim::PhotoState::Nebula
         int id = -1, ox = 0, oy = 0, w = 0, h = 0; // its place in the box
     };
     std::vector<Tile> tiles;
+    bool kept = false; // a video's exposure: the last one's raster again (PhotoState::videoRun)
     int bx = 0, by = 0, bw = 0, bh = 0;
     bool haveRaster = false;
     Basis anchor{};                  // a moving field: the axes the raster was made through
@@ -82,6 +83,8 @@ struct SatelliteSim::PhotoState::Nebula
     };
     std::vector<Used> used;
     std::string error;
+    uint32_t gen = 0;                  // PhotoState::layersGen when it was made
+    glm::dvec3 keepDir{0.0, 0.0, 1.0}; // the sky at the target's centre when `hit` was listed
 
     void load(SatelliteSim &sim);
     void releaseTiles(PhotoState &P);
@@ -395,6 +398,34 @@ void SatelliteSim::PhotoState::nebulaBegin(SatelliteSim &sim)
     if (!nebula) nebula = std::make_shared<Nebula>();
     Nebula &N = *nebula;
     N.serial = serial;
+    if (videoKeep(N.gen) && N.built && wantNebulae)
+    {
+        // The last exposure's raster while it still holds: a field at rest on the sky within a quarter pixel, a moving
+        // one by addBatch's own rule (inside the margin, turned under 3 px at the corner).
+        const Basis Bn = basisAt(t0 + 0.5 * exposureS), Be = basisAt(tEnd);
+        const double fN = focalPx(), cxN = 0.5 * tw, cyN = 0.5 * th;
+        bool ok = N.haveRaster || N.hit.empty();
+        const glm::dvec3 ref = N.haveRaster ? N.refDir : N.keepDir;
+        double x = 0.0, y = 0.0;
+        if (ok && pixelOf(Be, ref, x, y))
+        {
+            const double limit = N.haveRaster ? (N.fieldStatic ? 0.25 : (double)N.margin) : 0.02 * fN;
+            const double rot = std::acos(std::clamp(glm::dot(N.anchor.x, Bn.x), -1.0, 1.0));
+            ok = std::abs(x - cxN) <= limit && std::abs(y - cyN) <= limit &&
+                 rot * 0.5 * std::hypot((double)tw, (double)th) <= (N.haveRaster && N.fieldStatic ? 0.25 : 3.0);
+        }
+        else
+            ok = false;
+        if (ok)
+        {
+            N.kept = true;
+            N.batches = 0;
+            return;
+        }
+        N.releaseTiles(*this);
+    }
+    N.kept = false;
+    N.gen = layersGen;
     N.built = false;
     N.batches = 0;
     N.hit.clear();
@@ -465,6 +496,12 @@ void SatelliteSim::PhotoState::nebulaBegin(SatelliteSim &sim)
             N.underlayFaces += N.lib.layers()[i].underlay ? 1 : 0;
         }
     N.built = true;
+    N.keepDir = dirOfPx(Bm, 0.5 * tw, 0.5 * th);
+    if (N.fieldStatic || N.hit.empty())
+    {
+        N.refDir = N.keepDir;
+        N.anchor = Bm;
+    }
 }
 
 bool SatelliteSim::PhotoState::nebulaOwns(const std::string &catalogId) const
@@ -495,7 +532,7 @@ struct SatelliteSim::PhotoState::NebulaSource final : SourceProvider
             if (first)
             {
                 const double tMid = 0.5 * (P.t0 + P.tEnd);
-                N.raster(sim, P, P.basisAt(P.t0), obsFrameAt(P.obsU, P.obsR, tMid), b.extinctionCoeff, 0);
+                if (!N.kept) N.raster(sim, P, P.basisAt(P.t0), obsFrameAt(P.obsU, P.obsR, tMid), b.extinctionCoeff, 0);
                 N.firstRasterMs = N.rasterMs;
                 if (!P.live)
                     for (const Nebula::Tile &t : N.tiles) P.layerAddRect(t.id, P.tEnd - P.t0, 0, 0, t.w, t.h, N.bx + t.ox, N.by + t.oy);

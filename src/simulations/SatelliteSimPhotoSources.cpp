@@ -2,6 +2,7 @@
 // double; satellites from the sat_orbit sensor pass). docs/subsystems/photo-mode.md.
 
 #include "SatelliteSimPhoto.h"
+#include "../FrameProfile.h"
 
 using namespace satphoto;
 
@@ -170,6 +171,7 @@ void SatelliteSim::PhotoState::collectSats(SatelliteSim &sim, VulkanContext &ctx
     Batch &d = dispatched[ctx.frameSlot];
     if (!d.valid) return;
     d.valid = false;
+    FPROF_SCOPE("photo.collectSats");
     if (d.serial != serial || !rbSatMap) return; // a batch of an exposure since restarted
     --batchesInFlight;
     const photo::Instrument &I = cur();
@@ -214,7 +216,7 @@ void SatelliteSim::PhotoState::collectSats(SatelliteSim &sim, VulkanContext &ctx
             if (sceneTr > 0.0) pushInst(x0, y0, x1, y1, e, dt); // one segment = this sub-step's time
             satSegments += queue.size() - before;
             double u0, u1;
-            if (clipSeg(x0, y0, x1, y1, (double)tw, (double)th, u0, u1) && u1 > u0)
+            if (!videoRun && clipSeg(x0, y0, x1, y1, (double)tw, (double)th, u0, u1) && u1 > u0)
             {
                 SatTruth &t = truth[r1.satIdx];
                 const double tin = (d.tb[j] - t0) + u0 * dt, tout = (d.tb[j] - t0) + u1 * dt;
@@ -395,6 +397,93 @@ struct SatelliteSim::PhotoState::SatSource final : SourceProvider
     bool pending(SatelliteSim &sim) const override { return sim.photo_->batchesInFlight != 0; }
 };
 
+// Two satellites colliding (kCollVis, refreshed by each of the eye's frames with a 45-s look ahead: kesslerFillCollisions).
+// The projectile as the point of light it is on its approach, and the impact's flash: the smaller body's kinetic energy x
+// 1e-3 as light over ~0.2 s, carried with the pair's centre of mass, the same light model and decay as the eye's. The
+// fragments are roster / pool satellites (SatSource); the micro-debris glitter and the bodies' shapes are not drawn.
+struct SatelliteSim::PhotoState::CollisionSource final : SourceProvider
+{
+    const char *name() const override { return "collisions"; }
+    void addBatch(SatelliteSim &sim, SourceBatch &b) override
+    {
+        const PhotoState &P = *sim.photo_;
+        if (!P.wantSats || sim.kCollVis.empty() || !sim.kesslerEnabled) return;
+        const size_t n = b.tb.size() - 1;
+        const glm::dvec3 sunD = glm::normalize(glm::dvec3(sim.sunDirECI));
+        // The boundary times' axes, between them by the fraction.
+        auto basisOf = [&](double t) {
+            size_t j = 0;
+            while (j + 1 < n && b.tb[j + 1] <= t) ++j;
+            const double len = b.tb[j + 1] - b.tb[j], f = len > 0.0 ? std::clamp((t - b.tb[j]) / len, 0.0, 1.0) : 0.0;
+            Basis r;
+            r.z = glm::normalize(glm::mix(b.B[j].z, b.B[j + 1].z, f));
+            r.x = glm::mix(b.B[j].x, b.B[j + 1].x, f);
+            r.x = glm::normalize(r.x - r.z * glm::dot(r.x, r.z));
+            r.y = glm::cross(r.z, r.x);
+            if (glm::dot(r.y, b.B[j].y) < 0.0) r.y = -r.y;
+            return r;
+        };
+        // Light of magnitude v(t) for t in [ta, tb], integrated as `seconds` of it, on the way from pa to pb (ECI).
+        auto streak = [&](double ta, const glm::dvec3 &pa, double te, const glm::dvec3 &pb, double v, double bv, double seconds) {
+            const ObsFrame fa = obsFrameAt(P.obsU, P.obsR, ta), fb = obsFrameAt(P.obsU, P.obsR, te);
+            const glm::dvec3 ea = glm::normalize(pa - fa.obsEci), eb = glm::normalize(pb - fb.obsEci);
+            const glm::dvec3 em = glm::normalize(ea + eb);
+            const double k = satphot::kEarthRadiusM / std::max(P.obsR, 1.0);
+            if (glm::dot(em, b.obsMid.ez) < (k < 1.0 ? -std::sqrt(1.0 - k * k) : 0.0)) return; // behind the Earth
+            double x0, y0, x1, y1;
+            if (!b.pixelOf(basisOf(ta), ea, x0, y0) || !b.pixelOf(basisOf(te), eb, x1, y1)) return;
+            const double m = 200.0;
+            if (std::max(x0, x1) < -m || std::max(y0, y1) < -m || std::min(x0, x1) > b.width + m || std::min(y0, y1) > b.height + m) return;
+            const double tr = std::pow(10.0, -0.4 * atmExtinctionMag(b.obsMid.obsEci, em, 0.0, b.extinctionCoeff)) * P.sceneTransmit(em, b.tMid);
+            double e[3] = {0, 0, 0};
+            for (int c = 0; c < b.bands; ++c) e[c] = b.rate(v, bv, c) * seconds * tr;
+            if (e[0] + e[1] + e[2] > 0.0) b.addSegment(x0, y0, x1, y1, e);
+        };
+        for (const KCollVis &c : sim.kCollVis)
+        {
+            if (c.tgt >= sim.satOrbits.size()) continue;
+            // (1) the approach
+            if (!c.grid && c.prjType >= 0 && (size_t)c.prjType < sim.satTypes.size() && sim.satTypes[c.prjType].isModel())
+                for (size_t j = 0; j < n; ++j)
+                {
+                    const double ta = b.tb[j], te = std::min(b.tb[j + 1], c.te);
+                    if (te <= ta) break;
+                    glm::dvec3 pa, pb, pm, va, vb, vm;
+                    if (!sim.kesslerCollStandIn(c, ta, pa, va) || !sim.kesslerCollStandIn(c, te, pb, vb)) continue;
+                    const double tm = 0.5 * (ta + te);
+                    if (!sim.kesslerCollStandIn(c, tm, pm, vm)) continue;
+                    const double s = glm::dot(pm, sunD);
+                    if (s <= 0.0 && glm::length(pm - s * sunD) <= satphot::kEarthRadiusM) continue; // in the Earth's shadow
+                    const SatelliteType &ty = sim.satTypes[c.prjType];
+                    SatPhotInputs in;
+                    in.sunDirEci = sunD;
+                    in.obsEci = b.obsMid.obsEci;
+                    in.flareTiltRad = glm::radians((double)sim.flareMitigationTiltDeg);
+                    const SatPhotResult r = evalSatPhotometry(ty.groups, ty.lobes, sim.kesslerCollStandInElems(c, tm, pm, vm), tm, in);
+                    if (std::isfinite(r.magnitude)) streak(ta, pa, te, pb, r.magnitude, 0.65, te - ta);
+                }
+            // (2) the flash, 1 s of it (0.85 e^(-age / 0.06 s) + 0.15 e^(-age / 0.18 s) of its peak)
+            const double t0 = std::max(b.tb.front(), c.te), t1 = std::min(b.tb.back(), c.te + 1.0);
+            if (t1 <= t0) continue;
+            auto light = [](double age) { return 0.85 * 0.06 * (1.0 - std::exp(-age / 0.06)) + 0.15 * 0.18 * (1.0 - std::exp(-age / 0.18)); };
+            const SatOrbitElems el = sim.orbitElemsOf(sim.satOrbits[c.tgt]);
+            const SatOrbitState at = satOrbitStateAt(el, c.te);
+            const glm::dvec3 R = glm::normalize(at.posEci), N = glm::normalize(glm::cross(at.posEci, at.velEci)), A = glm::cross(N, R);
+            const glm::dvec3 drift = (c.mP / std::max(c.mT + c.mP, 1e-3)) * (R * c.vrelL.x + A * c.vrelL.y + N * c.vrelL.z);
+            auto posAt = [&](double t) { return satOrbitStateAt(el, t).posEci + drift * (t - c.te); };
+            const double J = 1e-3 * 0.5 * c.massKg * c.vrel * c.vrel / 0.2 / (4.0 * kPiP) / 1361.0;
+            constexpr int kPieces = 12;
+            for (int i = 0; i < kPieces; ++i)
+            {
+                const double ta = t0 + (t1 - t0) * i / kPieces, te = t0 + (t1 - t0) * (i + 1) / kPieces;
+                const glm::dvec3 pa = posAt(ta), pb = posAt(te);
+                const double rng = std::max(glm::length(pa - b.obsMid.obsEci), 1.0);
+                streak(ta, pa, te, pb, -26.74 - 2.5 * std::log10(std::max(J / (rng * rng), 1e-300)), 0.9, light(te - c.te) - light(ta - c.te));
+            }
+        }
+    }
+};
+
 std::vector<std::shared_ptr<SourceProvider>> &satphoto::sourceProviders()
 {
     static std::vector<std::shared_ptr<SourceProvider>> providers;
@@ -406,16 +495,16 @@ void satphoto::registerSourceProvider(std::shared_ptr<SourceProvider> p)
     if (p) sourceProviders().push_back(std::move(p));
 }
 
-// The built-in four, first in the list and in the order their instances have always been queued.
+// The built-in ones, first in the list and in the order their instances have always been queued.
 void SatelliteSim::PhotoState::registerBuiltinSources()
 {
     static bool registered = false;
     if (registered) return;
     registered = true;
     auto &v = satphoto::sourceProviders();
-    const std::shared_ptr<SourceProvider> builtin[5] = {std::make_shared<StarSource>(), std::make_shared<PlanetSource>(),
+    const std::shared_ptr<SourceProvider> builtin[6] = {std::make_shared<StarSource>(), std::make_shared<PlanetSource>(),
                                                         std::make_shared<CometSource>(), std::make_shared<TestSource>(),
-                                                        std::make_shared<SatSource>()};
+                                                        std::make_shared<SatSource>(), std::make_shared<CollisionSource>()};
     v.insert(v.begin(), std::begin(builtin), std::end(builtin));
 }
 
@@ -465,7 +554,12 @@ void SatelliteSim::PhotoState::addBatch(SatelliteSim &sim, const std::vector<dou
     batch.sinLimb = sinLimb;
     skyFinish(sim); // the star list, when it waited for a scene render that did not come (failed, or went away)
     batch.limitRate = sourceLimitRate;
-    for (const auto &p : satphoto::sourceProviders()) p->addBatch(sim, batch);
+    for (const auto &p : satphoto::sourceProviders())
+    {
+        FPROF_SCOPE(p->name());
+        p->addBatch(sim, batch);
+    }
+    FPROF_SCOPE("photo.sceneSky");
     sceneAddBatch(sim, tb); // the rendered scene's layers (when this exposure has them)
     const bool sceneSky = sceneOwnsSky();
 

@@ -4,6 +4,7 @@
 // The drawing itself is shaders/include/sensor_psf.glsl, shared by the blend path and sensor_accum.comp.
 
 #include "SatelliteSimPhoto.h"
+#include "../FrameProfile.h"
 #include "photo/PsfFft.h"
 #include "photo/PupilPsf.h"
 
@@ -889,6 +890,7 @@ bool SatelliteSim::PhotoState::psfWingFlush()
     if (!psfGpu || psfGpu->wingFlushed) return false;
     PsfGpu &G = *psfGpu;
     G.wingFlushed = true;
+    FPROF_SCOPE("photo.psfWing");
     if (!G.active || !G.built || G.wingSrc[0][0].empty() || (!G.wingAny[0] && !G.wingAny[1] && G.farRes.empty())) return false;
     const auto t0w = std::chrono::steady_clock::now();
     const Built &B = *G.built;

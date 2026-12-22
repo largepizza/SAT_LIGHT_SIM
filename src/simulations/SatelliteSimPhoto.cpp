@@ -18,6 +18,7 @@
 // in SatelliteSimPhoto.h; sources, GPU passes and the harness command are in SatelliteSimPhoto{Sources,Draw,Harness}.cpp.
 
 #include "SatelliteSimPhoto.h"
+#include "../FrameProfile.h"
 #include "SatelliteSimPhotoExport.h"
 #include <cstdio>
 #include <thread>
@@ -52,20 +53,27 @@ void SatelliteSim::PhotoState::load(SatelliteSim &sim)
 void SatelliteSim::PhotoState::sizeTarget()
 {
     const photo::Instrument &I = cur();
+    const auto crop = [&]() {
+        if (!(cropAspect > 0.0)) return;
+        if ((double)tw > (double)th * cropAspect) tw = (uint32_t)std::max(2.0, std::round((double)th * cropAspect));
+        else th = (uint32_t)std::max(2.0, std::round((double)tw / cropAspect));
+    };
     if (mode == 1)
     {
         const int need = (int)std::ceil((double)std::max(I.widthPx, I.heightPx) / (double)kMaxSide);
         bin = std::max(bin, std::max(need, 1));
         tw = (uint32_t)std::max(1, I.widthPx / bin);
         th = (uint32_t)std::max(1, I.heightPx / bin);
+        crop();
         winDx = winDy = 0.0;
     }
     else
     {
-        bin = 1;
-        tw = (uint32_t)std::min(I.widthPx, (int)kMaxSide);
-        th = (uint32_t)std::min(I.heightPx, (int)kMaxSide);
-        const double mx = 0.5 * (I.widthPx - (double)tw), my = 0.5 * (I.heightPx - (double)th);
+        bin = std::max(windowBin, 1);
+        tw = (uint32_t)(std::min(I.widthPx, (int)kMaxSide) / bin);
+        th = (uint32_t)(std::min(I.heightPx, (int)kMaxSide) / bin);
+        crop();
+        const double mx = 0.5 * (I.widthPx - (double)tw * bin), my = 0.5 * (I.heightPx - (double)th * bin);
         winDx = std::clamp(winDx, -mx, mx);
         winDy = std::clamp(winDy, -my, my);
     }
@@ -148,13 +156,14 @@ void SatelliteSim::PhotoState::begin(SatelliteSim &sim, bool liveRun)
     bgDirty = false;
     bgCenter[0] = bgCenter[1] = bgCenter[2] = 0.0;
     truth.clear();
-    layersReset();
+    if (!videoRun) layersReset(); // (a video's exposures keep theirs: videoRun)
     framePending = false;
     for (Batch &b : dispatched) b.valid = false;
     batchesInFlight = 0;
     starInstances = satSegments = satRecords = satOverflow = framesUsed = 0;
     ++serial;
     wallStart = std::chrono::steady_clock::now();
+    FPROF_SCOPE("photo.beginContent");
     nebulaBegin(sim); // the emission layers in the field (before the sky: it leaves their objects' models out)
     skyBegin(sim); // the limiting magnitude, the deep stars and the deep-sky objects of this exposure
     sceneBegin(sim); // the rendered scene: the exposure's first batch waits for it (SatelliteSimPhotoSceneHook.cpp)
@@ -216,6 +225,7 @@ void SatelliteSim::recordPhoto(VkCommandBuffer cmd, VulkanContext &ctx, const Sa
 
 void SatelliteSim::destroyPhoto(VkDevice device)
 {
+    photoVideoDestroy(device);       // SatelliteSimPhotoVideo.cpp: a video being written is closed with what it has
     satphoto::cameraDestroy(device); // SatelliteSimPhotoExport.cpp: its worker and display image
     if (!photo_) return;
     photo_->destroyAll(device, ctx_);
