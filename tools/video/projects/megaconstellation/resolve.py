@@ -70,7 +70,7 @@ EDIT = [
     # V. How the sky filled up (71-78): one frame, year by year; 2040 lands on the swell of bar 76
     *[D(f"trail_{y}_balanced", n, 0, f"{y}: same camera, same exposure (photo mode video)") for y, n in zip(YEARS, YEAR_BEATS)],
     # VI. The omen (78-84): the Sun
-    D("eclipse_wide", 6, 40, "totality over Angola, 30 April 2041: the light goes out; the cut comes in totality"),
+    D("eclipse_wide", 6, 40, "totality over the sea off Somalia, 30 April 2041: the light goes out; the cut comes in totality"),
     D("eclipse_comet", 8, 205, "from totality to the Sun coming back: the corona and the Great Comet in one exposure"),
     D("sunspot_turn", 10, 60, "the largest group on record comes round to face the Earth"),
     # VII. The Sun's Fury (84-91)
@@ -120,7 +120,7 @@ CAPTIONS = [
     (1, 264.5, 274.5, "In one week of January 2041,\n264 Starships launched\nto keep them all flying."),
     (1, 285, 299, "The same lake,\none exposure a year."),
     (1, 314.4, 317.9, "On April 30, 2041,\nthe Moon covered the Sun."),
-    (1, 319, 325, "It uncovered a comet."),
+    (1, 319, 325, "It uncovered a comet.", "low"),
     (1, 327, 335, "The largest sunspots on record\nturned toward the Earth."),
     (1, 337.5, 343.5, "May 29, 2041"),
     (1, 348.5, 357.5, "The storm left thousands\nof satellites adrift."),
@@ -166,8 +166,8 @@ PHOTO_CAPTIONS = [
     (1, 41, 47, "A tracking camera,\n14 km from the pad", "black"),
     (1, 49, 57, "And on the way home", "black"),
     (1, 65, 71, "An engineering camera\nin orbit", "black"),
-    (1, 73, 79, "A sunspot group\nthrough a solar filter"),
-    (1, 82, 88, "The Great Comet of 2041"),
+    (1, 73, 79, "A sunspot group\nthrough a solar filter", "black"),
+    (1, 82, 88, "The Great Comet of 2041", "low"),
     (1, 91, 99, "The night of the storm"),
     (1, 100.2, 103.5, "Six minutes from the\nInternational Space Station", "bold"),
     (1, 131.5, 142, "One exposure.\nThe same lake, June 2041"),
@@ -253,15 +253,17 @@ def clip_xml(doc, label, clip, total, off, dur, ss, speed, marks):
 def titles(first, start, dur, caps=None):
     """The captions that begin inside the shot covering frames first .. first + dur, as titles connected to it."""
     out = []
-    for k, (lane, b0, b1, text, *look) in enumerate(CAPTIONS if caps is None else caps):      # look: "black" on a bright picture, "bold" on a busy one
+    for k, (lane, b0, b1, text, *look) in enumerate(CAPTIONS if caps is None else caps):      # look: "black" on a bright picture, "bold" on a busy one, "low" under something in the lower third
         f0, f1 = (LEAD + round(b * BEAT) for b in (b0, b1))
         if first <= f0 < first + dur:
             size, y = ("42", -30) if lane == 1 else ("64", 38)      # y: percent of the frame's height above the middle
+            if "low" in look:
+                y = -42
             if text == "2040" and lane == 1:
                 size = "96"
             out.append(f'<title name={quoteattr(text.replace(chr(10), " "))} lane="{lane}" ref="r9" offset="{t(start + f0 - first)}" start="0s" duration="{t(f1 - f0)}">'
                        f'<text><text-style ref="ts{k}">{escape(text)}</text-style></text>'
-                       f'<text-style-def id="ts{k}"><text-style font="Segoe UI" fontFace="{"Semibold" if look else "Light"}" fontSize="{size}" fontColor="{"0 0 0 1" if "black" in look else "1 1 1 1"}" alignment="center"/></text-style-def><adjust-transform position="0 {y}"/></title>')
+                       f'<text-style-def id="ts{k}"><text-style font="Segoe UI" fontFace="{"Semibold" if {"bold", "black"} & set(look) else "Light"}" fontSize="{size}" fontColor="{"0 0 0 1" if "black" in look else "1 1 1 1"}" alignment="center"/></text-style-def><adjust-transform position="0 {y}"/></title>')
     return "".join(out)
 
 

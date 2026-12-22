@@ -27,7 +27,7 @@ open(work+"/list.txt","w").write("".join(f"file '{os.path.abspath(j[4])}'\n" for
 inp,flt,last=[],[],"0:v"; k=2; zero=(R.LEAD if b0 else 0)/60+b0*R.BEAT/60
 for lane,a,b,text,*look in CAPS:
     if not b0<=a<b1: continue
-    f=ImageFont.truetype("C:/Windows/Fonts/"+("seguisb.ttf" if look else "segoeuil.ttf"),(96 if text=="2040" else 42) if lane==1 else 64); im=Image.new("RGBA",(1920,1080)); y=540-1080*(-30 if lane==1 else 38)/100
+    f=ImageFont.truetype("C:/Windows/Fonts/"+("seguisb.ttf" if {"bold","black"}&set(look) else "segoeuil.ttf"),(96 if text=="2040" else 42) if lane==1 else 64); im=Image.new("RGBA",(1920,1080)); y=540-1080*(-42 if "low" in look else -30 if lane==1 else 38)/100
     ImageDraw.Draw(im).multiline_text((960,y),text,font=f,fill="black" if "black" in look else "white",anchor="mm",align="center",spacing=12); im.resize((W,H),Image.LANCZOS).save(f"{work}/t{k}.png")
     t0,t1=((R.LEAD+x*R.BEAT)/60-zero for x in (a,b)); inp+=["-i",f"{work}/t{k}.png"]; flt.append(f"[{last}][{k}:v]overlay=enable='between(t,{t0:.3f},{t1-.001:.3f})'[v{k}]"); last=f"v{k}"; k+=1
 cw=round(H*9/16/2)*2; flt.append(f"[{last}]split[a][b];[b]crop={cw}:{H}[c]")
