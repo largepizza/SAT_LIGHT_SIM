@@ -38,13 +38,41 @@
 
   const size = (q.get('size') || '').match(/^(\d+)x(\d+)$/);
   const args = (q.get('args') || '').split(',').filter(Boolean);
-  if (q.has('cmds')) args.push('--script', '/run/script.satcmd', '--out', '/run/out', '--window', size ? size[0] : '1280x720');
+  if (q.has('live')) args.push('--live', '/run/live', '--out', '/run/out', '--window', size ? size[0] : '1280x720');
+  else if (q.has('cmds')) args.push('--script', '/run/script.satcmd', '--out', '/run/out', '--window', size ? size[0] : '1280x720');
   const index = await (await fetch('files.json')).json();
+  const sent = new Map();     // output files already sent: live runs send each batch's own
+  // Live tests (web/tools/live.js): each batch goes into the harness's inbox, its captures and answer go back.
+  const live = async M => {
+    const FS = M.FS, sleep = ms => new Promise(r => setTimeout(r, ms));
+    for (;;) {
+      const r = await fetch('__next').catch(() => null);
+      if (!r || r.status !== 200) { await sleep(200); continue; }
+      const { id, text } = await r.json(), out = `/run/live/outbox/${id}.json`;
+      while (!FS.analyzePath('/run/live/inbox').exists) await sleep(200);
+      if (/shaders\s+reload/.test(text)) M.webFiles.forget('/app/shaders');
+      FS.writeFile(`/run/live/inbox/${id}.satcmd`, text);
+      while (!FS.analyzePath(out).exists) await sleep(30);
+      // a capture's picture is written by a worker, after its sidecar
+      const caps = () => { try { return FS.readdir('/run/out/captures'); } catch (e) { return []; } };
+      for (let i = 0; i < 200; i++) {
+        const c = caps(), has = new Set(c);
+        if (c.every(f => !f.endsWith('.json') || f.endsWith('.state.json') || has.has(f.replace(/json$/, 'png')))) break;
+        await sleep(50);
+      }
+      await sleep(50);
+      await sendOut(FS);
+      await flushLog();
+      await post('__answer/' + id, FS.readFile(out));
+    }
+  };
   const sendOut = async FS => {
     const walk = async d => {
       for (const n of FS.readdir(d)) if (n !== '.' && n !== '..') {
         const p = d + '/' + n, s = FS.stat(p);
-        if (FS.isDir(s.mode)) await walk(p); else await post('__out' + p.slice('/run/out'.length), FS.readFile(p));
+        if (FS.isDir(s.mode)) { await walk(p); continue; }
+        const k = s.size + '@' + +s.mtime;
+        if (sent.get(p) !== k) sent.set(p, k), await post('__out' + p.slice('/run/out'.length), FS.readFile(p));
       }
     };
     try { await walk('/run/out'); } catch (e) { console.warn('no output folder: ' + e.message); }
@@ -65,7 +93,8 @@
       FS.mkdirTree('/user');
       FS.mkdirTree('/run/out');
       if (q.has('cmds')) FS.writeFile('/run/script.satcmd', q.get('cmds'));
-      else {
+      if (q.has('live')) live(M);
+      if (!test) {
         FS.mount(M.IDBFS, {}, '/user');     // settings, bookmarks, logs: kept by the browser
         M.addRunDependency('user');
         FS.syncfs(true, () => M.removeRunDependency('user'));

@@ -11,8 +11,13 @@ addToLibrary({
         FS.mkdirTree(dir);
         const n = FS.create(full, 0o666);
         n.usedBytes = size;
-        n.webUrl = webFiles.base + p.split('/').map(encodeURIComponent).join('/');
+        n.webUrl = n.webSrc = webFiles.base + p.split('/').map(encodeURIComponent).join('/');
       }
+    },
+    // Forget what was fetched under a folder: the next open gets the server's current file (`shaders reload`).
+    forget(dir) {
+      for (const n of Object.values(FS.lookupPath(dir).node.contents))
+        if (n.webSrc) n.webUrl = n.webSrc + '?t=' + Date.now(), n.webFetch = null, n.contents = null;
     },
     // a node whose contents are still on the server, or null
     pending(path) {

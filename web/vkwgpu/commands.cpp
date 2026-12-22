@@ -367,6 +367,16 @@ struct Encoder
             }
         return false;
     }
+    bool writes(int bp, VkBuffer b) const      // does the bound compute pipeline have it as a writable storage buffer?
+    {
+        for (const Binding &k : pipe[bp]->cs->bindings)
+        {
+            if (k.kind != Binding::StorageRw || k.group > 2 || !sets[bp][k.group]) continue;
+            auto it = sets[bp][k.group]->slots.find(k.binding * 64);
+            if (it != sets[bp][k.group]->slots.end() && it->second.buf == b) return true;
+        }
+        return false;
+    }
     bool beginDispatch(uint32_t x, uint32_t y, uint32_t z, VkBuffer ind, uint64_t indOff)
     {
         VkPipeline p = pipe[1];
@@ -802,12 +812,25 @@ struct Encoder
                 break;
             case Op::DispatchIndirect:
                 syncHost((VkBuffer)d.a);
-                if (beginDispatch(1, 1, 1, (VkBuffer)d.a, d.u[0]))
+            {
+                VkBuffer args = (VkBuffer)d.a;
+                // WebGPU: a dispatch may not write the buffer its own size comes from (the occlusion queue's header):
+                // the size is copied aside first.
+                WGPUBuffer from = gpuOf(args);
+                uint64_t at = d.u[0];
+                if (pipe[1] && writes(1, args))
                 {
-                    wgpuComputePassEncoderDispatchWorkgroupsIndirect(cp, gpuOf((VkBuffer)d.a), d.u[0]);
+                    endCompute();
+                    wgpuCommandEncoderCopyBufferToBuffer(e(), from, args->base + at, g_indirect, g_indirectAt, 12);
+                    from = g_indirect, at = g_indirectAt, g_indirectAt += 16;
+                }
+                if (beginDispatch(1, 1, 1, args, d.u[0]))
+                {
+                    wgpuComputePassEncoderDispatchWorkgroupsIndirect(cp, from, at);
                     traced("indirect", pipe[1]->cs->name.c_str());
                 }
                 break;
+            }
             case Op::CopyBuffer:
                 for (uint32_t q = 0; q < d.n; ++q) copyBuffer((VkBuffer)d.a, (VkBuffer)d.b, ((const VkBufferCopy *)data)[q]);
                 break;
@@ -1002,7 +1025,7 @@ void vkCmdDraw(VkCommandBuffer c, uint32_t v, uint32_t i, uint32_t fv, uint32_t 
 void vkCmdDrawIndexed(VkCommandBuffer c, uint32_t n, uint32_t i, uint32_t f, int32_t vo, uint32_t fi) { Cmd &d = c->add(Op::DrawIndexed); d.i[0] = (int)n, d.i[1] = (int)i, d.i[2] = (int)f, d.i[3] = vo, d.i[4] = (int)fi; ++c->draws; }
 void vkCmdDrawIndirect(VkCommandBuffer c, VkBuffer b, VkDeviceSize o, uint32_t n, uint32_t stride) { Cmd &d = c->add(Op::DrawIndirect); d.a = b, d.u[0] = o, d.n = n, d.i[0] = (int)stride; ++c->draws, c->points += n; }
 void vkCmdDispatch(VkCommandBuffer c, uint32_t x, uint32_t y, uint32_t z) { Cmd &d = c->add(Op::Dispatch); d.i[0] = (int)x, d.i[1] = (int)y, d.i[2] = (int)z; ++c->draws; }
-void vkCmdDispatchIndirect(VkCommandBuffer c, VkBuffer b, VkDeviceSize o) { Cmd &d = c->add(Op::DispatchIndirect); d.a = b, d.u[0] = o; ++c->draws; }
+void vkCmdDispatchIndirect(VkCommandBuffer c, VkBuffer b, VkDeviceSize o) { ++c->points; Cmd &d = c->add(Op::DispatchIndirect); d.a = b, d.u[0] = o; ++c->draws; }
 void vkCmdCopyBuffer(VkCommandBuffer c, VkBuffer s, VkBuffer t, uint32_t n, const VkBufferCopy *r)
 {
     const size_t at = c->put(r, n);

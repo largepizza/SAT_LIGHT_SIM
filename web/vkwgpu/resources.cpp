@@ -433,24 +433,32 @@ struct Constants
 };
 bool pipelinesAsync = false;
 int pipelinesPending = 0;
+struct Ticket { std::shared_ptr<VkPipeline_T *> p; size_t variant; std::string name; double t0; };
+static void *ticket(VkPipeline p, size_t variant, const std::string &name)
+{
+    ++pipelinesPending;
+    return new Ticket{p->self, variant, name, emscripten_get_now()};
+}
+static void settled(Ticket *t, bool ok, WGPUStringView msg)
+{
+    --pipelinesPending;
+    if (!ok) logf(3, "[webgpu] %s: %.*s", t->name.c_str(), (int)msg.length, msg.data);
+    else if (vkw_trace()) logf(0, "pipeline %s: %.0f ms, %d to go", t->name.c_str(), emscripten_get_now() - t->t0, pipelinesPending);
+    delete t;
+}
 static void madeCompute(WGPUCreatePipelineAsyncStatus s, WGPUComputePipeline cp, WGPUStringView msg, void *ud, void *)
 {
-    auto *p = (std::shared_ptr<VkPipeline_T *> *)ud;
-    --pipelinesPending;
-    if (**p) { if (cp) (**p)->cp = cp; else (**p)->failed = true; }
+    auto *t = (Ticket *)ud;
+    if (VkPipeline p = *t->p) { if (cp) p->cp = cp; else p->failed = true; }
     else if (cp) wgpuComputePipelineRelease(cp);
-    if (s != WGPUCreatePipelineAsyncStatus_Success) logf(3, "[webgpu] %.*s", (int)msg.length, msg.data);
-    delete p;
+    settled(t, s == WGPUCreatePipelineAsyncStatus_Success, msg);
 }
-struct RenderTicket { std::shared_ptr<VkPipeline_T *> p; size_t variant; };
 static void madeRender(WGPUCreatePipelineAsyncStatus s, WGPURenderPipeline rp, WGPUStringView msg, void *ud, void *)
 {
-    auto *t = (RenderTicket *)ud;
-    --pipelinesPending;
+    auto *t = (Ticket *)ud;
     if (*t->p) (*t->p)->rp[t->variant].p = rp;
     else if (rp) wgpuRenderPipelineRelease(rp);
-    if (s != WGPUCreatePipelineAsyncStatus_Success) logf(3, "[webgpu] %.*s", (int)msg.length, msg.data);
-    delete t;
+    settled(t, s == WGPUCreatePipelineAsyncStatus_Success, msg);
 }
 bool prepare(VkPipeline p)
 {
@@ -473,8 +481,7 @@ bool prepare(VkPipeline p)
         {
             WGPUCreateComputePipelineAsyncCallbackInfo ci{};
             ci.mode = WGPUCallbackMode_AllowSpontaneous, ci.callback = madeCompute;
-            ci.userdata1 = new std::shared_ptr<VkPipeline_T *>(p->self);
-            ++pipelinesPending;
+            ci.userdata1 = ticket(p, 0, p->cs->name);
             wgpuDeviceCreateComputePipelineAsync(dev(), &d, ci);
             return true;
         }
@@ -653,8 +660,7 @@ WGPURenderPipeline renderPipeline(VkPipeline p, float bias, float clamp, float s
         p->rp.push_back({bias, clamp, slope, nullptr});
         WGPUCreateRenderPipelineAsyncCallbackInfo ci{};
         ci.mode = WGPUCallbackMode_AllowSpontaneous, ci.callback = madeRender;
-        ci.userdata1 = new RenderTicket{p->self, p->rp.size() - 1};
-        ++pipelinesPending;
+        ci.userdata1 = ticket(p, p->rp.size() - 1, label);
         wgpuDeviceCreateRenderPipelineAsync(dev(), &d, ci);
         return nullptr;
     }
@@ -786,6 +792,8 @@ VkDescriptorSet_T::Group &bindGroup(VkDescriptorSet set, GroupLayout *gl)
                 e.buffer = gpuOf(s->buf);
                 e.offset = s->buf->base + s->off;
                 e.size = s->range == VK_WHOLE_SIZE ? s->buf->size - s->off : std::min<uint64_t>((s->range + 15) & ~15ull, s->buf->size - s->off);
+                for (const Binding &t : gl->bindings)       // a buffer joined behind this one is reached through it
+                    if (t.kind == Binding::Join && t.joinTo == b.binding) e.size = t.joinAt + set->slots[t.binding * 64].buf->size;
                 if (b.kind == Binding::Uniform) e.size = std::min<uint64_t>(e.size, caps.lim.maxUniformBufferBindingSize);
                 if (s->buf->shadow)
                 {

@@ -100,9 +100,33 @@ uvec3 webWgLoad() {
 # WebGPU guarantees 8 storage buffers per stage (10 in practice) and sat_orbit has 12: the reflector table (6 KB, read
 # only) is bound as a uniform buffer, and the 64-byte beam dome lives behind the beam list in one GPU buffer (`//!b ...
 # join`: web/vkwgpu puts the two VkBuffers there; both are cleared at the start of every frame).
+# `precise` (orbitPhase's exact two-product) has no WGSL counterpart: each step goes through webExact(), an XOR with a
+# uniform that is always 0, which no compiler can see through to contract or reorder it.
+EXACT_WAS = """    precise float p = n * dtHi;
+    precise float cn = 4097.0 * n;
+    precise float nh = cn - (cn - n);
+    precise float nl = n - nh;
+    precise float ct = 4097.0 * dtHi;
+    precise float th = ct - (ct - dtHi);
+    precise float tl = dtHi - th;
+"""
+EXACT_NOW = """    float p = webExact(n * dtHi);
+    float cn = webExact(4097.0 * n);
+    float nh = webExact(cn - webExact(cn - n));
+    float nl = webExact(n - nh);
+    float ct = webExact(4097.0 * dtHi);
+    float th = webExact(ct - webExact(ct - dtHi));
+    float tl = webExact(dtHi - th);
+"""
 DOME_AT = 164096    # GpuReflectBeams (16 + 2048 * 80 bytes) rounded up to a binding offset of 256
 PATCH = {
     "sat_orbit.comp": [
+        (EXACT_WAS, EXACT_NOW),
+        ("precise float e = ((nh * th - p) + nh * tl + nl * th) + nl * tl;",
+         "float e = webExact(webExact(webExact(webExact(webExact(nh * th) - p) + webExact(nh * tl)) + webExact(nl * th)) + webExact(nl * tl));"),
+        ("precise float r = (p - k * TWO_PI_A) - k * TWO_PI_B;",
+         "float r = webExact(webExact(p - webExact(k * TWO_PI_A)) - webExact(k * TWO_PI_B));"),
+        ("precise float u = r + (e + n * dtLo + u0);", "float u = webExact(r + webExact(webExact(e + webExact(n * dtLo)) + u0));"),
         ("layout(set = 0, binding = 2) readonly buffer TargetECEFBuf {\n    vec4 targetsECEF[];",
          "layout(std140, set = 0, binding = 2) uniform TargetECEFBuf {\n    vec4 targetsECEF[402];"),
         ("    ReflectBeam  beams[BEAM_MAX_ACTIVE];\n};",
@@ -116,9 +140,16 @@ PATCH = {
         ("uint nAct = sActiveCount;", "uint nAct = webUniformLoad(sActiveCount);")],
     "mesh_deferred_light.comp": [
         ("layout(set = 1, binding = 5) uniform samplerCube probeCubes[8];",
-         " ".join(f"layout(set = 1, binding = {140 + i}) uniform samplerCube probeCubes_{i};" for i in range(8))),
+         # slots 0 and 1 are all that exist (SatEnvProbes::kLiveProbes), and a stage has 16 textures
+         " ".join(f"layout(set = 1, binding = {140 + i}) uniform samplerCube probeCubes_{i};" for i in range(2))),
+        ("PROBE_CASE(0) PROBE_CASE(1) PROBE_CASE(2) PROBE_CASE(3) PROBE_CASE(4) PROBE_CASE(5) PROBE_CASE(6) PROBE_CASE(7)",
+         "PROBE_CASE(0) PROBE_CASE(1)"),
         ("probeCubes[i]", "probeCubes_##i")],
 }
+
+
+# Storage images a shader only reads, bound as plain textures: a stage has 4 storage images, 8 on most desktops.
+AS_TEXTURE = {"mesh_deferred_light.comp": ["reflG"]}
 
 
 def patch(text, name):
@@ -194,6 +225,10 @@ def prep(text, name):
             tail = (f"\n#undef main\nvoid main() {{\n    for (uint k = 0u; k < {n}u; ++k) {{\n"
                     f"        webGid = webRealGroup() * uvec3({x}, {y}, {z}) + webRealLocal() + uvec3(0u, 0u, k * {z // n}u);\n"
                     "        webCompMain();\n    }\n}\n")
+    if "webExact(" in text:
+        if "#define gl_NumWorkGroups" not in head:
+            head += DRAW_BLOCK
+        head += "float webExact(float v) { return uintBitsToFloat(floatBitsToUint(v) ^ webDraw.w); }\n"
     if "webSampleMask" in text:
         head += "layout(location = 14) out uint webSampleMask;\n"
     lines = text.split("\n")
@@ -396,17 +431,24 @@ def post(t, stage, points, name="", source=""):
         t = t.replace("@builtin(position)", "@invariant @builtin(position)")
     # the runtime's binding records
     recs = []
+    def read_from(t, var, other):      # its loads, now of a texture (which has mip levels)
+        out, i = [], 0
+        for m in re.finditer(r"\btextureLoad\(\(*" + var + r"\b", t):
+            end = match_close(t, t.index("(", m.start()))
+            out += [t[i:m.start()], t[m.start():end].replace(var, other, 1), ", 0"]
+            i = end
+        return "".join(out) + t[i:]
+    for want in AS_TEXTURE.get(name, []):
+        m = re.search(r"var (" + want + r"_\d+) : texture_storage_(\w+)<(\w+), read>;", t)
+        if m:
+            t = read_from(t, m.group(1), m.group(1))
+            t = t.replace(m.group(0), f"var {m.group(1)} : texture_{m.group(2)}<{'u32' if 'uint' in m.group(3) else 'f32'}>;")
     # A storage texture both read and written: core WebGPU has that for the r32 formats only. The shader reads a copy
     # instead (binding + 400), which the runtime refreshes before a dispatch if the image has changed since: the same
     # picture for a shader that reads what EARLIER dispatches wrote, as all of these do.
     for b, g, var, dim, fmt in re.findall(
             r"@binding\((\d+)\) @group\((\d+)\) var (\w+) : texture_storage_(\w+)<((?!r32)\w+), read_write>;", t):
-        out, i = [], 0
-        for m in re.finditer(r"\btextureLoad\(\(*" + var + r"\b", t):
-            end = match_close(t, t.index("(", m.start()))
-            out += [t[i:m.start()], t[m.start():end].replace(var, var + "_was", 1), ", 0"]
-            i = end
-        t = "".join(out) + t[i:]
+        t = read_from(t, var, var + "_was")
         t = re.sub(r"(@binding\(" + b + r"\) @group\(" + g + r"\) var " + var + r" : [^;]*), read_write>;",
                    rf"\1, write>;\n@binding({int(b) + 400}) @group({g}) var {var}_was : texture_{dim}<f32>;", t)
         recs.append(f"//!b {g} {int(b) + 400} copy {dim} {b}")

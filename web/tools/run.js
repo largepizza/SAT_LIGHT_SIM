@@ -2,6 +2,7 @@
 //   node web/tools/run.js <script.satcmd | -c "cmd; cmd"> [--out dir] [--size WxH] [--timeout s] [--gpu] [--shot s,s] [--build dir]
 // The commands are the desktop harness's (docs/HARNESS.md); results.jsonl and captures/ land in the out folder.
 // Chrome's software adapter is the default: slow, but it leaves the graphics card alone. --gpu uses the real one.
+// --live keeps the app open for batches from `node web/tools/live.js` (its address goes to <out>/live.json).
 // --shot takes page screenshots at those seconds, for when the app does not get far enough to capture itself.
 const fs = require('fs'), path = require('path'), http = require('http');
 const { launch } = require('./chrome.js'), { serve } = require('./serve.js');
@@ -11,6 +12,7 @@ for (let i = 2; i < process.argv.length; i++) {
   const a = process.argv[i];
   if (a === '-c') cmds = process.argv[++i].split(';').map(s => s.trim()).join('\n');
   else if (a === '--gpu') opt.gpu = true;
+  else if (a === '--live') opt.live = true;
   else if (a.startsWith('--')) opt[a.slice(2)] = process.argv[++i];
   else cmds = fs.readFileSync(a, 'utf8');
 }
@@ -18,9 +20,12 @@ opt.out = path.resolve(opt.out || path.join(process.env.WEB_TMP || '.', 'web_run
 fs.mkdirSync(opt.out, { recursive: true });
 const logf = fs.createWriteStream(path.join(opt.out, 'browser.log'));
 const t0 = Date.now(), since = () => ((Date.now() - t0) / 1000).toFixed(1);
-let chrome, srv, files = 0, over = false;
+let chrome, srv, files = 0, over = false, nBatch = 0;
+const queue = [], waiting = new Map(), idle = [];      // live: batches to run, clients to answer, the page's open request
+const give = () => { while (queue.length && idle.length) idle.shift().end(JSON.stringify(queue.shift())); };
 const finish = code => {
   if (over) return; over = true;
+  for (const r of waiting.values()) r.end(JSON.stringify({ error: `the app ended (${code})` }));
   chrome && chrome.kill(); srv && srv.server.close(); logf.end();
   console.log(`exit ${code} after ${since()} s, ${files} files -> ${opt.out}`);
   setTimeout(() => process.exit(code), 200);
@@ -39,8 +44,12 @@ async function cdp(port, method, params) {
     log: s => logf.write(s.split('\n').map(l => `${since()} ${l}`).join('\n') + '\n'),
     file: (p, b) => { const f = path.join(opt.out, path.normalize(p).replace(/^(\.\.[\\/])+/, '')); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, b); files++; },
     exit: finish,
+    send: (text, r) => { const id = String(++nBatch).padStart(4, '0'); waiting.set(id, r); queue.push({ id, text }); give(); },
+    next: r => { idle.push(r); give(); setTimeout(() => { const i = idle.indexOf(r); if (i >= 0) { idle.splice(i, 1); r.statusCode = 204; r.end(); } }, 20000); },
+    answer: (id, body) => { const r = waiting.get(id); waiting.delete(id); r && r.end(body); },
   });
   const q = new URLSearchParams({ test: 1, size: opt.size });
+  if (opt.live) { q.set('live', 1); fs.writeFileSync(path.join(opt.out, 'live.json'), JSON.stringify({ url: srv.url, pid: process.pid })); }
   if (cmds) q.set('cmds', cmds);
   if (opt.args) q.set('args', opt.args);
   if (opt.trace) q.set('trace', opt.trace);

@@ -15,14 +15,17 @@ exports.serve = (build, port = 0, on = {}) => new Promise((ok, no) => {
       const parts = [];
       q.on('data', c => parts.push(c));
       q.on('end', () => {
-        r.end();
         const body = Buffer.concat(parts);
+        if (url === '/__send' && on.send) return on.send(body.toString(), r);     // a client's batch: answered when it has run
+        r.end();
         if (url === '/__log') on.log && on.log(body.toString());
+        else if (url.startsWith('/__answer/')) on.answer && on.answer(url.slice(10), body.toString());
         else if (url === '/__exit') on.exit && on.exit(Number(body.toString()));
         else if (url.startsWith('/__out/')) on.file && on.file(url.slice(7), body);
       });
       return;
     }
+    if (url === '/__next' && on.next) return on.next(r);      // the page asks for the next batch
     let f;
     if (url === '/' || url === '/index.html') f = path.join(PAGE, 'index.html');
     else if (url === '/boot.js') f = path.join(PAGE, 'boot.js');
