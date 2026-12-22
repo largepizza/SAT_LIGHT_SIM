@@ -54,6 +54,7 @@ bool prepare(VkPipeline p);                      // layout and (for compute) the
 WGPURenderPipeline renderPipeline(VkPipeline p, float bias, float clamp, float slope);
 WGPUBindGroupLayout pushLayout();
 WGPUBindGroup emptyGroup();
+void runLater();                        // frees what worker threads gave up (main thread)
 VkBuffer liveBuffer(uint64_t id);
 void onSubmitted();
 void takeReloads();

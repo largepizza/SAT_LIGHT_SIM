@@ -90,10 +90,16 @@ What WebGPU lacks, and what stands in for it:
   every 5 s and on `pagehide`. The app's crash mark (`session.lock`) goes after ten seconds of frames, and at the next
   start if the last visit left the page itself (`left` in localStorage, the only store that is written in time).
 - **The app's end** (a harness `quit`, an exception): the page gets the exit code and nothing is torn down.
+- **What a first visit fetches** is what the app opens (`fetched.txt` of a test run lists it, 196 MB in Planetarium). The
+  Kessler log (44 MB) waits until the Fury is 60 days away; its first bytes are a file of their own (`.head`, `files.py`).
+  The soundtrack's analysis is shipped (`web/music_analysis`: copies of the app's `user_data/music_analysis/*.json` with
+  the track's CRC-32 as `track_crc`), so that no track is fetched before it plays.
 - **Textures past the device's 2D limit**: stored at half size.
 - **Block members at fixed offsets** (`layout(offset = N)`): padding is added in the converted GLSL (`fix_offset`).
 - **The window**: the canvas fills the page at native pixels, and one GLFW screen coordinate is one pixel
   (`vkwgpu/window.cpp`, linked with `--wrap`).
+- **Objects freed on worker threads**: the browser's are the main thread's, so the next submit frees them (`runLater`).
+  A buffer is made at its first use, which is on the main thread; nothing else may be made on a worker.
 - **Mapped memory**: a CPU copy, compared and sent before each submit; what shaders write into it is read back after.
 - **Pipelines** queue when the app creates them and compile six at a time in the background (`startQueued`,
   `vkwgpu/resources.cpp`), in the order of `page/warm.json`: Planetarium's, the satellite models', Low's, the rest; a

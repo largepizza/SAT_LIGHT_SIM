@@ -1004,6 +1004,7 @@ static void warmUp(uint32_t n, const VkCommandBuffer *cbs)
 }
 static void submit(uint32_t n, const VkCommandBuffer *cbs)
 {
+    runLater();
     warmUp(n, cbs);
     uint64_t draws = 0, staging = 0, points = 0;
     for (uint32_t i = 0; i < n; ++i) draws += cbs[i]->draws, staging += cbs[i]->staging, points += cbs[i]->points;

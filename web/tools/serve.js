@@ -37,6 +37,7 @@ exports.serve = (build, port = 0, on = {}) => new Promise((ok, no) => {
     if (!f || !fs.existsSync(f) || !fs.statSync(f).isFile()) { r.statusCode = 404; return r.end('not found'); }
     r.setHeader('Content-Type', TYPES[path.extname(f)] || 'application/octet-stream');
     r.setHeader('Content-Length', fs.statSync(f).size);
+    on.sent && on.sent(url, fs.statSync(f).size);
     fs.createReadStream(f).pipe(r);
   });
   server.on('error', no);

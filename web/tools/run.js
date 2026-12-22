@@ -26,6 +26,7 @@ fs.mkdirSync(opt.out, { recursive: true });
 const logf = fs.createWriteStream(path.join(opt.out, 'browser.log'));
 const t0 = Date.now(), since = () => ((Date.now() - t0) / 1000).toFixed(1);
 let chrome, srv, files = 0, over = false, nBatch = 0;
+const sent = [];                                       // what the page fetched: fetched.txt, biggest first
 const queue = [], waiting = new Map(), idle = [];      // live: batches to run, clients to answer, the page's open request
 const give = () => { while (queue.length && idle.length) idle.shift().end(JSON.stringify(queue.shift())); };
 const finish = async code => {
@@ -33,6 +34,9 @@ const finish = async code => {
   for (const r of waiting.values()) r.end(JSON.stringify({ error: `the app ended (${code})` }));
   if (chrome) await chrome.close();
   srv && srv.server.close(); logf.end();
+  const mb = n => (n / 1e6).toFixed(2);
+  fs.writeFileSync(path.join(opt.out, 'fetched.txt'), [`${mb(sent.reduce((s, x) => s + x[0], 0))} MB in ${sent.length} files`,
+    ...sent.sort((a, b) => b[0] - a[0]).map(([n, t, u]) => `${mb(n)} MB  ${t} s  ${u}`)].join('\n') + '\n');
   console.log(`exit ${code} after ${since()} s, ${files} files -> ${opt.out}`);
   setTimeout(() => process.exit(code), 200);
 };
@@ -51,6 +55,7 @@ async function cdp(port, method, params) {
     log: s => logf.write(s.split('\n').map(l => `${since()} ${l}`).join('\n') + '\n'),
     file: (p, b) => { const f = path.join(opt.out, path.normalize(p).replace(/^(\.\.[\\/])+/, '')); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, b); files++; },
     exit: finish,
+    sent: (url, n) => sent.push([n, since(), url]),
     send: (text, r) => { const id = String(++nBatch).padStart(4, '0'); waiting.set(id, r); queue.push({ id, text }); give(); },
     next: r => { idle.push(r); give(); setTimeout(() => { const i = idle.indexOf(r); if (i >= 0) { idle.splice(i, 1); r.statusCode = 204; r.end(); } }, 20000); },
     answer: (id, body) => { const r = waiting.get(id); waiting.delete(id); r && r.end(body); },

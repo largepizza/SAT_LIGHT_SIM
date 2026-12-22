@@ -8,13 +8,14 @@ files beside the exe.
 import json
 import os
 import sys
+import zlib
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 SINGLE = ["data/constellations.json", "data/constellations.schema.json", "data/reflector_targets.json", "data/launches.json",
           "data/launch_coasts.json", "data/geo_satellites.json", "data/lunar_bases.json", "data/cities.tsv", "data/instruments.json",
           "data/dso_catalog.json", "data/observatories.json", "THIRD_PARTY_NOTICES.txt"]
 TREES = {"assets": "assets", "data/satellite_models": "satellite_models", "data/constellation_sets": "constellation_sets",
-         "data/bookmarks": "default_bookmarks", "data/kessler": "kessler_prebake"}
+         "data/bookmarks": "default_bookmarks", "data/kessler": "kessler_prebake", "web/music_analysis": "music_analysis"}
 
 
 def main():
@@ -46,9 +47,24 @@ def main():
     bake = os.path.join(build, "model_bake_cache.bin")
     if os.path.exists(bake):
         src["model_bake_cache.bin"] = bake
+    # The Kessler logs' first bytes: the app asks which log is this world's long before it needs one (readCacheHead).
+    for k, p in [(k, p) for k, p in src.items() if k.startswith("kessler_prebake/") and k.endswith(".pak")]:
+        head = os.path.join(build, "heads", os.path.basename(k) + ".head")
+        os.makedirs(os.path.dirname(head), exist_ok=True)
+        with open(p, "rb") as f, open(head, "wb") as g:
+            g.write(f.read(64))
+        src[k + ".head"] = head
     noise = os.path.join(build, "test_noise")      # web/tools/bake_noise.py: for tests on the software adapter
     for f in sorted(os.listdir(noise)) if os.path.isdir(noise) else []:
         src["test_noise/" + f] = os.path.join(noise, f)
+    for k in [k for k in src if k.startswith("music_analysis/")]:      # made for another version of the track: leave it out
+        track = src.get("assets/sound/music/" + os.path.basename(k).replace(".analysis.json", ".mp3"))
+        with open(src[k]) as f:
+            a = json.load(f)
+        raw = open(track, "rb").read() if track else b""
+        if a["file_size"] != len(raw) or a["track_crc"] != f"{zlib.crc32(raw):08x}":
+            print("files:", k, "is not this track's: remake it (web/README.md)")
+            del src[k]
     sh = os.path.join(build, "shaders")
     for f in sorted(os.listdir(sh)) if os.path.isdir(sh) else []:
         if f.endswith(".spv"):

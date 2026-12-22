@@ -521,6 +521,16 @@ struct SatelliteSim::KesslerWorker
     void run()
     {
         kessler::lowerThreadPriority();
+#ifdef __EMSCRIPTEN__
+        // The log is a download and memory: not before the Fury is two months away.
+        while (!prebakePath.empty() && !stop && simNow.load() < kFuryArriveT - 60.0 * 86400.0)
+        {
+            std::unique_lock<std::mutex> lk(mx);
+            cv.wait_for(lk, std::chrono::milliseconds(250), [&] { return stop; });
+        }
+        if (stop)
+            return;
+#endif
         const auto t0 = std::chrono::steady_clock::now();
         if (!prebakePath.empty() && !reader)
         {
@@ -944,7 +954,14 @@ struct KesslerCacheHead
 
 static bool readCacheHead(const std::filesystem::path &p, uint64_t hash, KesslerCacheHead &out)
 {
+#ifdef __EMSCRIPTEN__
+    // Opening the shipped log fetches all of it (44 MB): its first bytes are a file of their own (web/tools/files.py).
+    std::ifstream f(p.string() + ".head", std::ios::binary);
+    if (!f)
+        f.open(p, std::ios::binary);
+#else
     std::ifstream f(p, std::ios::binary);
+#endif
     if (!f)
         return false;
     uint32_t magic = 0, ver = 0;

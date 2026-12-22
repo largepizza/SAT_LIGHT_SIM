@@ -2,7 +2,10 @@
 #include "internal.h"
 #include <emscripten/em_js.h>
 #include <emscripten/emscripten.h>
+#include <emscripten/threading.h>
 #include <algorithm>
+#include <atomic>
+#include <functional>
 #include <mutex>
 #include <set>
 #include <utility>
@@ -13,10 +16,30 @@ namespace vkw
 Caps caps;
 static WGPUDevice g_dev;
 static WGPUQueue g_queue;
-static uint64_t g_id = 1;
+// The app also makes and frees objects on worker threads; the browser's own objects live on the main one. A buffer's is
+// made at its first use, there; what a worker frees goes on a list that the next submit works off (runLater).
+static std::atomic<uint64_t> g_id{1};
+static std::mutex g_buffersLock, g_laterLock;
 static std::unordered_map<uint64_t, VkBuffer> g_buffers;
-static VkDeviceSize g_gpuBytes;
-static uint32_t g_allocs;
+static std::atomic<VkDeviceSize> g_gpuBytes;
+static std::atomic<uint32_t> g_allocs;
+static std::vector<std::function<void()>> g_later;
+template <class F> static bool later(F f)
+{
+    if (emscripten_is_main_browser_thread()) return false;
+    std::lock_guard<std::mutex> l(g_laterLock);
+    g_later.push_back(f);
+    return true;
+}
+void runLater()
+{
+    std::vector<std::function<void()>> todo;
+    {
+        std::lock_guard<std::mutex> l(g_laterLock);
+        todo.swap(g_later);
+    }
+    for (auto &f : todo) f();
+}
 
 EM_JS(void, vkw_log_js, (int level, const char *s), {
     const t = UTF8ToString(s);
@@ -121,6 +144,7 @@ void retire(WGPUBuffer b)
 }
 VkBuffer liveBuffer(uint64_t id)
 {
+    std::lock_guard<std::mutex> l(g_buffersLock);
     auto it = g_buffers.find(id);
     return it == g_buffers.end() ? nullptr : it->second;
 }
@@ -1173,7 +1197,10 @@ VkResult vmaCreateBuffer(VmaAllocator, const VkBufferCreateInfo *ci, const VmaAl
         if (!b->shadow) { delete b; return VK_ERROR_OUT_OF_HOST_MEMORY; }
     }
     else if (b->size > caps.lim.maxBufferSize) { logf(2, "a %llu MB buffer is past this browser's limit", (unsigned long long)(b->size >> 20)); delete b; return VK_ERROR_OUT_OF_DEVICE_MEMORY; }
-    g_buffers[b->id] = b;
+    {
+        std::lock_guard<std::mutex> l(g_buffersLock);
+        g_buffers[b->id] = b;
+    }
     auto *a = new VmaAllocation_T;
     a->buf = b, a->size = b->size, a->memoryType = host ? 1 : 0;
     b->alloc = a;
@@ -1184,8 +1211,11 @@ VkResult vmaCreateBuffer(VmaAllocator, const VkBufferCreateInfo *ci, const VmaAl
 }
 void vkDestroyBuffer(VkDevice, VkBuffer b, const VkAllocationCallbacks *)
 {
-    if (!b) return;
-    g_buffers.erase(b->id);
+    if (!b || later([=] { vkDestroyBuffer(nullptr, b, nullptr); })) return;
+    {
+        std::lock_guard<std::mutex> l(g_buffersLock);
+        g_buffers.erase(b->id);
+    }
     if (b->gpu) g_gpuBytes -= b->size, b->joined ? wgpuBufferRelease(b->gpu) : retire(b->gpu);
     free(b->shadow);
     if (b->alloc) b->alloc->buf = nullptr;
@@ -1251,14 +1281,21 @@ VkResult vmaCreateImage(VmaAllocator, const VkImageCreateInfo *ci, const VmaAllo
 }
 void vkDestroyImage(VkDevice, VkImage m, const VkAllocationCallbacks *)
 {
-    if (!m) return;
+    if (!m || later([=] { vkDestroyImage(nullptr, m, nullptr); })) return;
     if (m->alloc) g_gpuBytes -= m->alloc->size, m->alloc->img = nullptr;
     if (m->was) wgpuTextureDestroy(m->was), wgpuTextureRelease(m->was);
     wgpuTextureDestroy(m->tex);
     wgpuTextureRelease(m->tex);
     delete m;
 }
-void vmaFreeMemory(VmaAllocator, VmaAllocation a) { if (a) --g_allocs; if (a && a->buf) a->buf->alloc = nullptr; if (a && a->img) a->img->alloc = nullptr; delete a; }
+void vmaFreeMemory(VmaAllocator, VmaAllocation a)
+{
+    if (!a || later([=] { vmaFreeMemory(nullptr, a); })) return;
+    --g_allocs;
+    if (a->buf) a->buf->alloc = nullptr;
+    if (a->img) a->img->alloc = nullptr;
+    delete a;
+}
 VkResult vmaMapMemory(VmaAllocator, VmaAllocation a, void **p) { *p = a && a->buf ? a->buf->shadow : nullptr; return *p ? VK_SUCCESS : VK_ERROR_MEMORY_MAP_FAILED; }
 void vmaUnmapMemory(VmaAllocator, VmaAllocation) {}
 VkResult vmaInvalidateAllocation(VmaAllocator, VmaAllocation, VkDeviceSize, VkDeviceSize) { return VK_SUCCESS; }
@@ -1308,7 +1345,7 @@ VkResult vkCreateImageView(VkDevice, const VkImageViewCreateInfo *ci, const VkAl
 }
 void vkDestroyImageView(VkDevice, VkImageView v, const VkAllocationCallbacks *)
 {
-    if (!v) return;
+    if (!v || later([=] { vkDestroyImageView(nullptr, v, nullptr); })) return;
     if (v->view) wgpuTextureViewRelease(v->view);
     if (v->single) wgpuTextureViewRelease(v->single);
     delete v;
@@ -1375,11 +1412,11 @@ VkResult vkFreeDescriptorSets(VkDevice, VkDescriptorPool p, uint32_t n, const Vk
 }
 void vkDestroyDescriptorPool(VkDevice, VkDescriptorPool p, const VkAllocationCallbacks *)
 {
-    if (!p) return;
+    if (!p || later([=] { vkDestroyDescriptorPool(nullptr, p, nullptr); })) return;
     for (auto *s : p->sets) s->invalidate(), delete s;
     delete p;
 }
-void vkUpdateDescriptorSets(VkDevice, uint32_t n, const VkWriteDescriptorSet *w, uint32_t, const VkCopyDescriptorSet *)
+void vkUpdateDescriptorSets(VkDevice, uint32_t n, const VkWriteDescriptorSet *w, uint32_t nc, const VkCopyDescriptorSet *c)
 {
     for (uint32_t i = 0; i < n; ++i)
     {
@@ -1392,6 +1429,17 @@ void vkUpdateDescriptorSets(VkDevice, uint32_t n, const VkWriteDescriptorSet *w,
                 slot.buf = w[i].pBufferInfo[k].buffer, slot.off = w[i].pBufferInfo[k].offset, slot.range = w[i].pBufferInfo[k].range;
             else if (w[i].pImageInfo)
                 slot.view = w[i].pImageInfo[k].imageView, slot.smp = w[i].pImageInfo[k].sampler;
+        }
+    }
+    for (uint32_t i = 0; i < nc; ++i)
+    {
+        c[i].dstSet->invalidate();
+        for (uint32_t k = 0; k < c[i].descriptorCount; ++k)
+        {
+            auto it = c[i].srcSet->slots.find(c[i].srcBinding * 64 + c[i].srcArrayElement + k);
+            if (it == c[i].srcSet->slots.end()) continue;
+            const auto from = it->second;       // (a copy: the insertion below may move the map)
+            c[i].dstSet->slots[c[i].dstBinding * 64 + c[i].dstArrayElement + k] = from;
         }
     }
 }
