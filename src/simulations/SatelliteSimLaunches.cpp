@@ -10749,6 +10749,153 @@ nlohmann::json SatelliteSim::launchWhyJson(double hours) const
     return j;
 }
 
+// Range safety (2026-12-21, harness `launch range`, tools/range_safety.py): every launch lifting off in [now, now + hours]
+// with what its flight passes over: the powered ascent's ground track with the instantaneous impact point (vacuum: where
+// it would come down if the engines stopped then, the Earth turning under it; none once it no longer comes down), the
+// thrust it takes (dv_mps: the proper acceleration integrated to SECO; amax: its peak) and the returning ship's track from
+// 100 km to its catch. tracks 0: the schedule only.
+nlohmann::json SatelliteSim::launchRangeJson(double hours, bool tracks, const std::string &vehicle) const
+{
+    nlohmann::json arr = nlohmann::json::array();
+    if (!launchState)
+        return arr;
+    LaunchState &L = const_cast<LaunchState &>(*launchState);
+    SatelliteSim &sim = const_cast<SatelliteSim &>(*this);
+    LaunchImpl::ensureCatalog(L);
+    if (!L.loaded)
+        return arr;
+    if (!L.planesBuilt)
+        LaunchImpl::buildPlanes(L, satOrbits, activeSatCount, constellations, launchLifeScale, launchDeployEra);
+    const double t = (double)simDayJ2000 * 86400.0 + simSecInDay, t1 = t + hours * 3600.0;
+    std::vector<uint64_t> keys;
+    std::vector<LaunchImpl::ToBuild> need;
+    for (size_t pi = 0; pi < L.planes.size(); ++pi)
+    {
+        const LPlane &pl = L.planes[pi];
+        const launch::Program &pg = L.cat.programs[pl.prog];
+        const double life = progLifeS(pg, (double)launchLifeScale);
+        LaunchImpl::forBatches(L, pl, life, t + (pg.raiseDays[0] - 0.5 - pg.earlyDays()) * kDay, t1 + (pg.raiseDays[1] + 2.5) * kDay,
+                               [&](int64_t k, int b) {
+                                   const uint64_t key = batchKey((int)pi, k, b);
+                                   keys.push_back(key);
+                                   if (L.batches.find(key) == L.batches.end())
+                                   {
+                                       LaunchImpl::ToBuild tb;
+                                       tb.pi = (int)pi;
+                                       tb.k = k;
+                                       tb.b = b;
+                                       tb.life = life;
+                                       tb.key = key;
+                                       need.push_back(tb);
+                                   }
+                               });
+    }
+    std::vector<LBatch> built;
+    LaunchImpl::buildMissing(sim, L, need, built);
+    for (size_t i = 0; i < need.size(); ++i)
+    {
+        built[i].touched = L.frame;
+        L.batches.emplace(need[i].key, std::move(built[i]));
+    }
+    auto latLon = [](const glm::dvec3 &e, nlohmann::json &row) {
+        const glm::dvec3 u = glm::normalize(e);
+        row.push_back(std::round(glm::degrees(std::asin(glm::clamp(u.z, -1.0, 1.0))) * 1e4) / 1e4);
+        row.push_back(std::round(glm::degrees(std::atan2(u.y, u.x)) * 1e4) / 1e4);
+    };
+    std::sort(keys.begin(), keys.end());
+    for (uint64_t key : keys)
+    {
+        const LBatch &B = L.batches.at(key);
+        if (!B.valid || B.tL < t || B.tL >= t1 || (!vehicle.empty() && L.cat.vehicles[(size_t)B.veh].id != vehicle))
+            continue;
+        const LPlane &pl = L.planes[(size_t)B.plane];
+        nlohmann::json o;
+        o["t"] = B.tL;
+        o["utc"] = fmtUtc(B.tL);
+        o["key"] = key;
+        o["program"] = L.cat.programs[(size_t)B.prog].name;
+        o["constellation"] = constellations[pl.constIdx].name;
+        o["vehicle"] = L.cat.vehicles[(size_t)B.veh].id;
+        o["site"] = L.cat.sites[(size_t)B.site].id;
+        o["azimuth_deg"] = B.azDeg;
+        o["incl_deg"] = glm::degrees(pl.inclRad);
+        o["raise_days"] = (B.tA - B.tL) / kDay;
+        // The pad's distance from the orbit's plane at lift-off (km, + on its left: the dogleg's side step).
+        o["plane_off_km"] = std::asin(glm::clamp(glm::dot(ecefToEci(B.G0, B.tL), B.N), -1.0, 1.0)) * kR / 1000.0;
+        o["booster_catch_t"] = B.landKind == kLandTower ? B.tL + LaunchImpl::boosterTr(L, B).tEnd : -1.0;
+        if (B.shipLands)
+        {
+            o["ship_catch_t"] = B.tShipCatch;
+            o["ship_pad"] = B.landPad >= 0 ? L.cat.sites[(size_t)L.pads[(size_t)B.landPad].site].id : std::string("sea");
+        }
+        const double tMeco = L.cat.vehicles[(size_t)B.veh].t1;
+        auto pos = [&](double tau, glm::dvec3 &P) { return LaunchImpl::rocketPos(L, B, tau < tMeco ? 0 : 1, tau, P); };
+        double dv = 0.0, amax = 0.0;
+        for (double tau = tMeco + 8.0; tau < B.t2 - 2.0; tau += 2.0)
+        {
+            glm::dvec3 a, b, c;
+            if (!pos(tau - 1.0, a) || !pos(tau, b) || !pos(tau + 1.0, c))
+                continue;
+            const double rr = glm::length(b);
+            const double f = glm::length(a - 2.0 * b + c + launch::kGM / (rr * rr * rr) * b);
+            dv += 2.0 * f;
+            amax = std::max(amax, f);
+        }
+        o["upper_dv_mps"] = dv;
+        o["upper_amax"] = amax;
+        if (tracks)
+        {
+            nlohmann::json up = nlohmann::json::array();
+            for (double tau = 0.0; tau <= B.t2; tau += 10.0)
+            {
+                glm::dvec3 P, P1;
+                const double tb = std::min(tau, B.t2 - 0.5);
+                if (!pos(tb, P) || !pos(tb < tMeco && tb + 0.5 >= tMeco ? tb - 0.5 : tb + 0.5, P1))
+                    continue;
+                const glm::dvec3 v = (P1 - P) * (tb < tMeco && tb + 0.5 >= tMeco ? -2.0 : 2.0);
+                nlohmann::json row = {tau};
+                latLon(eciToEcef(P, B.tL + tb), row);
+                const double r = glm::length(P);
+                row.push_back(std::round(r - kR));
+                // The impact point: the conic from (P, v) to the sea's level.
+                const double E = 0.5 * glm::dot(v, v) - launch::kGM / r, a = -0.5 * launch::kGM / E;
+                const glm::dvec3 H = glm::cross(P, v);
+                const double e = std::sqrt(std::max(0.0, 1.0 - glm::dot(H, H) / (launch::kGM * a)));
+                if (E < 0.0 && a * (1.0 - e) < kR && r > kR + 1.0)
+                {
+                    const double n = std::sqrt(launch::kGM / (a * a * a));
+                    double E0 = std::acos(glm::clamp((1.0 - r / a) / std::max(e, 1e-9), -1.0, 1.0));
+                    if (glm::dot(P, v) < 0.0)
+                        E0 = -E0;
+                    const double E1 = glm::two_pi<double>() - std::acos(glm::clamp((1.0 - kR / a) / std::max(e, 1e-9), -1.0, 1.0));
+                    const double dt = ((E1 - e * std::sin(E1)) - (E0 - e * std::sin(E0))) / n;
+                    const double dE = E1 - E0;
+                    const double f = 1.0 - a / r * (1.0 - std::cos(dE)), g = dt - (dE - std::sin(dE)) / n;
+                    latLon(eciToEcef(f * P + g * v, B.tL + tb + dt), row);
+                }
+                up.push_back(row);
+            }
+            o["ascent"] = up; // [s after lift-off, lat, lon, m, impact lat, impact lon]
+            if (B.shipLands)
+            {
+                nlohmann::json dn = nlohmann::json::array();
+                for (double tb = B.tStageGone; tb < B.tShipCatch; tb += 15.0)
+                {
+                    const glm::dvec3 P = tb < B.tShipDesc ? eciToEcef(LaunchImpl::shipEntry(B, tb - B.tStageGone, nullptr, nullptr), tb)
+                                                          : LaunchImpl::shipDescentEcef(B, tb, nullptr);
+                    nlohmann::json row = {tb - B.tStageGone};
+                    latLon(P, row);
+                    row.push_back(std::round(glm::length(P) - kR));
+                    dn.push_back(row);
+                }
+                o["ship_return"] = dn; // [s after 100 km, lat, lon, m]
+            }
+        }
+        arr.push_back(std::move(o));
+    }
+    return arr;
+}
+
 // Puts the observer near the next launch: twilight (the Sun 5-10 deg below the pad's horizon) within a week if asked,
 // else the next. Time 30 s before lift-off at 1x, the camera on the climb.
 bool SatelliteSim::launchGoToNext(std::string &msg, bool twilight) { return launchGoToNextWhen(msg, twilight ? 1 : 0); }

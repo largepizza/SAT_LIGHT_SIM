@@ -4326,6 +4326,20 @@ Status SatelliteSim::harnessExec(harness::Active &a)
             r["message"] = std::to_string(l.size()) + " launches";
             return Status::Done;
         }
+        if (sub == "range")
+        {
+            // (2026-12-21) the schedule with the ground tracks, for tools/range_safety.py
+            const std::string name = safeName(c.str("file", "range"));
+            const nlohmann::json l = launchRangeJson(c.num("hours", 168.0), c.num("tracks", 1.0) > 0.5, c.str("vehicle", ""));
+            const std::string path = harnessRunner_->runDir() + "/captures/" + name + ".json";
+            std::error_code ec;
+            std::filesystem::create_directories(harnessRunner_->runDir() + "/captures", ec);
+            std::ofstream(path) << l.dump();
+            r["path"] = path;
+            r["launches"] = l.size();
+            r["message"] = std::to_string(l.size()) + " launches -> " + path;
+            return Status::Done;
+        }
         if (sub == "why")
         {
             r["why"] = launchWhyJson(c.num("hours", 720.0));
