@@ -605,6 +605,9 @@ function(sat_copy_runtime_files tgt)
                 "${CMAKE_CURRENT_SOURCE_DIR}/data/launch_coasts.json"
                 "$<TARGET_FILE_DIR:${tgt}>/launch_coasts.json"
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${CMAKE_CURRENT_SOURCE_DIR}/data/launch_corridors.json"
+                "$<TARGET_FILE_DIR:${tgt}>/launch_corridors.json"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
                 "${CMAKE_CURRENT_SOURCE_DIR}/data/geo_satellites.json"
                 "$<TARGET_FILE_DIR:${tgt}>/geo_satellites.json"
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
@@ -738,7 +741,7 @@ function(sat_sync_runtime_sources tgt)
                 "$<TARGET_FILE_DIR:${tgt}>/kessler_prebake")
     endif()
     foreach(f data/constellations.json data/constellations.schema.json data/reflector_targets.json data/launches.json
-              data/launch_coasts.json data/geo_satellites.json data/lunar_bases.json data/cities.tsv
+              data/launch_coasts.json data/launch_corridors.json data/geo_satellites.json data/lunar_bases.json data/cities.tsv
               data/instruments.json data/dso_catalog.json data/observatories.json
               THIRD_PARTY_NOTICES.txt)
         if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${f}")

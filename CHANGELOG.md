@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Changed
+
+- **Starship flies safe corridors on a steady schedule**: each day's launches are planned together, so rockets leave one
+  after another instead of in bursts, steer around cities on the way up, and share the pads. Returning ships wait for a
+  pass that keeps them clear of cities, and come in one at a time.
+
 ### Fixed
 
 - **Track holds a satellite still when you zoom in**: the aim was one frame behind the satellite, so at a narrow field of

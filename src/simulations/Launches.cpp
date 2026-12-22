@@ -90,6 +90,7 @@ bool Catalog::load(const std::string &path, std::string &err)
     vehicles.clear();
     programs.clear();
     history.clear();
+    ranges.clear();
     std::ifstream f(path);
     if (!f)
     {
@@ -121,6 +122,14 @@ bool Catalog::load(const std::string &path, std::string &err)
                 st.azMaxDeg = s["azimuth"][1].get<double>();
             }
             st.padKind = s.value("pad_kind", -1);
+            if (s.contains("range"))
+            {
+                const std::string r = s["range"].get<std::string>();
+                auto it = std::find(ranges.begin(), ranges.end(), r);
+                st.range = (int)(it - ranges.begin());
+                if (it == ranges.end())
+                    ranges.push_back(r);
+            }
             if (s.contains("online"))
             {
                 st.onlineT = dateToJ2000(s["online"].get<std::string>());
@@ -201,6 +210,7 @@ bool Catalog::load(const std::string &path, std::string &err)
             vh.flameMag1 = v.value("flame1_mag_100km", vh.flameMag1);
             vh.flameMag2 = v.value("flame2_mag_100km", vh.flameMag2);
             vh.upperDeorbit = v.value("upper_stage_deorbit", vh.upperDeorbit);
+            vh.corridors = v.value("corridors", false);
             vh.upperMassKg = v.value("upper_stage_mass_kg", vh.upperMassKg);
             vh.soot = v.value("soot", vh.soot);
             vh.upperEngines = std::max(v.value("upper_engines", vh.upperEngines), 1);
@@ -478,6 +488,92 @@ bool Catalog::load(const std::string &path, std::string &err)
         return false;
     }
     return true;
+}
+
+bool Catalog::loadCorridors(const std::string &path, std::string &err)
+{
+    corridors.clear();
+    rangeEcef.assign(ranges.size(), glm::dvec3(0.0));
+    for (const Site &st : sites)
+        if (st.range >= 0)
+            rangeEcef[(size_t)st.range] += st.ecef;
+    airspace.resize(ranges.size());
+    for (size_t r = 0; r < ranges.size(); ++r)
+    {
+        rangeEcef[r] = glm::normalize(rangeEcef[r]);
+        airspace[r] = (int)r;
+        for (size_t q = 0; q < r; ++q)
+            if (glm::dot(rangeEcef[r], rangeEcef[q]) > std::cos(250.0e3 / kR))
+            {
+                airspace[r] = airspace[q];
+                break;
+            }
+    }
+    std::ifstream f(path);
+    if (!f)
+    {
+        err = "cannot open " + path;
+        return false;
+    }
+    try
+    {
+        nlohmann::json j;
+        f >> j;
+        corrOff0Km = j.at("off_km_0").get<double>();
+        corrStepKm = j.at("step_km").get<double>();
+        for (const auto &c : j.at("corridors"))
+        {
+            const auto it = std::find(ranges.begin(), ranges.end(), c.at("range").get<std::string>());
+            if (it == ranges.end())
+                continue;
+            Corridor k;
+            k.range = (int)(it - ranges.begin());
+            k.land = c.at("kind").get<std::string>() == "land";
+            k.north = c.at("pass").get<std::string>() == "N";
+            k.inclDeg = c.at("incl").get<double>();
+            k.azDeg = c.value("az", 0.0);
+            for (const auto &e : c.at("ec"))
+                k.ec.push_back(e.get<float>() < 0.0f ? -1.0f : e.get<float>() * 1e-7f);
+            if (c.contains("dv"))
+                for (const auto &e : c["dv"])
+                    k.dv.push_back(e.get<float>());
+            k.dv.resize(k.ec.size(), 0.0f);
+            corridors.push_back(std::move(k));
+        }
+    }
+    catch (const std::exception &e)
+    {
+        err = path + ": " + e.what();
+        corridors.clear();
+        return false;
+    }
+    return !corridors.empty();
+}
+
+bool Catalog::corridorAt(const Corridor &c, double offKm, double &ec, double &dv) const
+{
+    const double x = (offKm - corrOff0Km) / corrStepKm;
+    if (x < 0.0 || x > (double)c.ec.size() - 1.0)
+        return false;
+    const size_t i = std::min((size_t)x, c.ec.size() - 2);
+    const double f = x - (double)i;
+    if (c.ec[i] < 0.0f || c.ec[i + 1] < 0.0f)
+        return false;
+    ec = c.ec[i] + f * (c.ec[i + 1] - c.ec[i]);
+    dv = c.dv[i] + f * (c.dv[i + 1] - c.dv[i]);
+    return true;
+}
+
+void Catalog::corridorsOf(int range, bool land, bool north, double inclDeg, std::vector<const Corridor *> &out) const
+{
+    out.clear();
+    double best = 1.5;
+    for (const Corridor &c : corridors)
+        if (c.range == range && c.land == land && c.north == north)
+            best = std::min(best, std::abs(c.inclDeg - inclDeg));
+    for (const Corridor &c : corridors)
+        if (c.range == range && c.land == land && c.north == north && std::abs(c.inclDeg - inclDeg) <= best + 1e-9)
+            out.push_back(&c);
 }
 
 // ── Tracks ───────────────────────────────────────────────────────────────────────────────────────
