@@ -27,11 +27,14 @@ QUEUE_DIR = os.path.join(STATE_DIR, "queue")   # one ticket per waiting launcher
 TICKET_STALE_S = 20.0                           # a waiter refreshes its ticket every 2 s; older = its launcher died
 COOLDOWN_S = 30.0
 MAX_APPS = int(os.environ.get("SATLIGHT_HARNESS_MAX_APPS", "1"))   # 1 since 2026-11-10 (user: two apps sharing the GPU made every run slower)
+UNKNOWN = 999                                   # running_apps() when the process list cannot be read: wait, never launch
 _APP_RE = re.compile(r"^sat_?light_?sim", re.IGNORECASE)
 
 
 def running_apps():
-    """Number of app processes running on this machine (any build, any checkout)."""
+    """Number of app processes running on this machine (any build, any checkout). An unreadable process list counts as
+    full: with several builds running tasklist can fail or time out, and answering 0 let four apps run at once
+    (2026-12-21). wait() asks again every 2 s."""
     try:
         if os.name == "nt":
             out = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True, text=True,
@@ -41,7 +44,9 @@ def running_apps():
             out = subprocess.run(["ps", "-eo", "comm="], capture_output=True, text=True, timeout=15).stdout
             names = [os.path.basename(line.strip()) for line in out.splitlines()]
     except (OSError, subprocess.SubprocessError):
-        return 0
+        return UNKNOWN
+    if not names:                         # an empty list is a failed query, never a machine without processes
+        return UNKNOWN
     return sum(1 for n in names if _APP_RE.match(n))
 
 
@@ -127,7 +132,8 @@ def wait(cooldown=COOLDOWN_S):
                     if left <= 0 and n < MAX_APPS:
                         _touch(LAUNCH_STAMP)
                         return
-                    why = (f"{n} app(s) running (max {MAX_APPS})" if n >= MAX_APPS
+                    why = ("the process list cannot be read" if n == UNKNOWN
+                           else f"{n} app(s) running (max {MAX_APPS})" if n >= MAX_APPS
                            else f"spacing: {left:.0f} s since the last app launch/exit")
                 finally:
                     try:
