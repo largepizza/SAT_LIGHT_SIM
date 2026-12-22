@@ -8082,6 +8082,8 @@ void SatelliteSim::buildSettingsOceanTab(const UIInput &inp, UIRenderer &ui)
         {tx(Txt::SldSeaWarpDetail), &oceanWarpDetail, 0.0f, 3.0f, 0.05f, "%.2f", 250},
         // 2026-10-27 (issue 20261027_001448): x the Sun's glint on the waves, its path and its sparkles.
         {tx(Txt::SldSeaGlitterSun), &oceanSunGlitter, 0.0f, 20.0f, 0.1f, "%.1f", 354},
+        // 2026-12-22: the mountains and shores mirrored in lakes and the sea (water_land.comp). 0 = off, no cost.
+        {tx(Txt::SldLandRefl), &waterLandRefl, 0.0f, 1.0f, 0.05f, "%.2f", 631},
         {tx(Txt::SldOceanFlareRefl), &oceanGlintGain, 0.0f, 4.0f, 0.05f, "%.2f", 110},
         {tx(Txt::SldFlareReflFloor), &oceanGlintMinFlux, 0.0f, 64.0f, 0.5f, "%.1f", 111},
         // 2026-10-22: the wave octaves filtered at the pixel footprint while the eye moves (1 = on; 0 = shimmer kept).
@@ -9991,6 +9993,7 @@ void SatelliteSim::applyGraphicsPreset(GraphicsPreset p)
         cv2GodrayFroxels = isLow ? 0.0f : 1.0f;
         cv2CdcSkip = isLow ? 0.0f : 2.0f;
         terrainRaster = isLow ? 4.0f : isMedOrHigh ? 5.0f : 1.0f;
+        waterLandRefl = isLow ? 0.0f : 1.0f; // the land mirrored in water (~0.5 ms on an RTX 3070 Ti at full size)
     }
     // Procedural terrain detail (terrain_detail.glsl). Measured with the harness on an RTX 3070 Ti:
     // +3 ms at Medium in the Anchorage worst case (10.0 vs 6.9 ms), +5-8 ms at High on the ground in
@@ -11119,6 +11122,7 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         auroraStormRedGain = c.value("aurora_storm_red", auroraStormRedGain);
         oceanWhitecapGain = c.value("ocean_whitecaps", oceanWhitecapGain);
         waterPointsOn = c.value("ocean_point_reflections", waterPointsOn);
+        waterLandRefl = settingClamp(c.value("ocean_land_reflection", waterLandRefl), 0.0f, 1.0f);
         oceanWaveRangeKm = settingClamp(c.value("ocean_wave_range_km", oceanWaveRangeKm), 5.0f, 200.0f);
         oceanWaveSharpness = settingClamp(c.value("ocean_wave_sharpness", oceanWaveSharpness), 0.1f, 1.0f);
         oceanMotionFilter = settingClamp(c.value("ocean_motion_filter", oceanMotionFilter), 0.0f, 1.0f);
@@ -11475,6 +11479,7 @@ nlohmann::json SatelliteSim::buildSettingsJson()
         {"ocean_whitecaps", oceanWhitecapGain},
         {"ocean_wave_range_km", oceanWaveRangeKm},
         {"ocean_point_reflections", waterPointsOn},
+        {"ocean_land_reflection", waterLandRefl},
         {"ocean_wave_sharpness", oceanWaveSharpness},
         {"ocean_motion_filter", oceanMotionFilter},
         {"ocean_far_ripple", oceanFarRipple},

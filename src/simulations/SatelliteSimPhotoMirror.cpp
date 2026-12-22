@@ -92,7 +92,11 @@ void SatelliteSim::PhotoState::mirrorEmit(const Basis &b0, const Basis &b1, cons
     double cosI, cosV;
     if (!trace(p0, 0.0, 0.0, d, l, hit, cosI, cosV)) return;
     // What the scene hides of the source as the water sees it (terrain, clouds; outside the render nothing is known).
-    const double tr = sceneTransmitM(mask, l) * fade;
+    // With the land marched (sceneWaterLand) each facet's own water point knows its skyline: more exact than the mask, which
+    // is the view from the eye, and there off the frame as well. The mask gives the clouds alone then.
+    int cls = 0;
+    double tr = sceneTransmitM(mask, l, &cls) * fade;
+    if (sceneWaterLand && cls == 1) tr = fade;
     if (tr <= 0.0) return;
     const double sinD = std::max(cosV, 0.05);
     const double fpx = focalPx() / std::max(std::pow(glm::dot(d, glm::normalize(b0.z)), 2.0), 0.2);
@@ -110,8 +114,9 @@ void SatelliteSim::PhotoState::mirrorEmit(const Basis &b0, const Basis &b1, cons
         glm::dvec3 d1, l1, hit1;
         double c1, v1;
         if (!trace(p0, a, b, d, l, hit, cosI, cosV) || !trace(p1, a, b, d1, l1, hit1, c1, v1)) continue;
-        const double w = sceneWater(mask, glm::normalize(d + d1));
-        if (w <= 0.0) continue;
+        double landE = 0.0;
+        const double w = sceneWater(mask, glm::normalize(d + d1), &landE);
+        if (w <= 0.0 || (sceneWaterLand && std::asin(std::clamp(glm::dot(l, glm::normalize(hit)), -1.0, 1.0)) < landE)) continue;
         double x0, y0, x1, y1;
         if (!pixelOf(b0, d, x0, y0) || !pixelOf(b1, d1, x1, y1)) continue;
         const double R = 4.0 * kern + 2.0;

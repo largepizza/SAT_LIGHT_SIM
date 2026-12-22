@@ -45,12 +45,13 @@ layout(std430, set = 1, binding = 4) buffer WaterPoints {
     WaterPoint pts[];
 } wp;
 layout(std430, set = 1, binding = 5) readonly buffer TerrainFrame { vec4 terrainFrame; };
+layout(set = 1, binding = 6, rgba16f) uniform readonly image2D landImg;   // the far cloud layer's image (water_land.comp)
 
 layout(push_constant) uniform PC {
     mat4  skyView;
     float fovYRad, aspect;
     float waveTime;       // s: the waves' clock
-    float eyeCoarseH;     // (the CPU's: the DEM alone; the frame's eye is terrainFrame's)
+    float landK;          // > 0: water_land.comp ran this frame (landImg holds the skyline each water texel sees)
     vec4  obsECEFDir;
     float s2;             // the sea's slope variance (both axes)
     float gain;           // the night's and the height's fade, x the switch
@@ -109,15 +110,27 @@ bool facet(vec3 l0, float range, float a, float b, float h, float Rw, int its,
     return cosV > 1e-4 && dot(l, up) > 0.0;
 }
 
+// 0 = land hides the source from the water at uv: it lies at elevation el there, under the skyline that water sees.
+// -1 = the frame draws no water there.
+float overSkyline(vec2 uv, float el) {
+    ivec2 hs = textureSize(sceneDepthTex, 0), full = imageSize(landImg);
+    int   qy = (full.y * 3 + 7) / 8, y0 = qy + (qy + 1) / 2, nR = full.y - y0;   // (== water_land.comp wlTexel)
+    ivec2 p  = clamp(ivec2(uv * vec2(hs)), ivec2(0), hs - 1);
+    float E  = imageLoad(landImg, ivec2(p.x + (p.y / nR) * hs.x, y0 + p.y % nR)).a;
+    float w  = 2.0 * tanHalf / float(hs.y);
+    return E > 0.0 ? smoothstep(-w, w, el - E) : E < 0.0 ? 1.0 : -1.0;
+}
+
 // What stands before the source as the water sees it (direction l from the water point rel, about the eye).
 float sourceVisible(vec3 l, float range, vec3 rel, float level, vec3 eX, vec3 eY, vec3 eZ) {
     vec2 ndc;
     if (project(l, ndc) && all(lessThan(abs(ndc), vec2(0.995)))) {
         vec2  uv = ndc * 0.5 + 0.5;
         float R  = range > 0.0 ? range : 5.0e29;
-        if (textureLod(sceneDepthTex, uv, 0.0).r < R) return 0.0;
+        if (textureLod(sceneDepthTex, uv, 0.0).r < R) return pc.landK > 0.0 ? 1.0 : 0.0;   // (overSkyline's, then)
         return cloudPointVisibilityAt(cloudTargetA, cloudTargetB, uv, R, 1.0);
     }
+    if (pc.landK > 0.0) return 1.0;
     float vis = 1.0;
     float t = 400.0;
     for (int i = 0; i < 12; ++i, t *= 1.55) {     // 0.4 .. 50 km
@@ -196,13 +209,16 @@ void mirror(SatVisible s, bool isSat, uint seed, vec3 eX, vec3 eY, vec3 eZ) {
         vec2  wm = textureLod(earthSpecTex, posToUV(p.x * eX + p.y * eY + p.z * eZ), 0.0).rg;
         // (p's height over its body's level: a cliff or an island in front of the water is not water. 4e-7 t^2: float's.)
         float lev = max(wm.g * kElevRange - kElevOffset, 0.0);
-        if (wm.r <= 0.5 || abs(length(p) - R_EARTH - lev) > 40.0 + 0.02 * tS) continue;
+        if ((wm.r <= 0.5 && pc.landK <= 0.0) || abs(length(p) - R_EARTH - lev) > 40.0 + 0.02 * tS) continue;
         if (src < 0.0) src = sourceVisible(l, s.rangeM, d * tHit, eyeH - h, eX, eY, eZ);
         if (src <= 0.0) return;
+        vec3  hq  = d * tHit;
+        float sky = pc.landK > 0.0 ? overSkyline(uv, asin(clamp(dot(l, normalize(vec3(hq.xy, Rw + h + hq.z))), -1.0, 1.0))) : 1.0;
+        if (sky <= 0.0) continue;
         float nz  = inversesqrt(1.0 + a * a + b * b);
         float air = pow(10.0, -0.4 * atmExtinctionMag(vec3(0.0, 0.0, R_EARTH + eyeH), d, tS, pc.extK));
         float shimmer = N == 1 ? 1.0 : 1.0 + 0.6 * sin((wa + wb) * pc.waveTime + pa);   // a glint's flash (mean 1)
-        float w = src * air * blend * pc.gain * fresnelWater(cosI) * min(cosI / (cosV * nz), 4.0) * smithG1(cosV, s2)
+        float w = src * sky * air * blend * pc.gain * fresnelWater(cosI) * min(cosI / (cosV * nz), 4.0) * smithG1(cosV, s2)
                 * shimmer / float(N) * cloudPointVisibilityAt(cloudTargetA, cloudTargetB, uv, tS, 1.0);
         if (w <= 1e-6) continue;
         vec2 psf = pointPsf(mag - 2.5 * log2(w) * 0.30103);

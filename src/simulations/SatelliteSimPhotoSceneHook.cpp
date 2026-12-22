@@ -392,7 +392,11 @@ void SatelliteSim::PhotoState::scenePoll(SatelliteSim &sim, VulkanContext &ctx)
         std::vector<glm::dvec3> pts;
         samples(S.split, S.fRender, pts);
         S.coverage = coverageOf(pts);
-        if (!S.reused) S.scanWater();
+        if (!S.reused)
+        {
+            S.scanWater();
+            sceneWaterLand = sim.waterLandNow_ >= 0.5f;
+        }
         S.phase = Phase::Ready;
         S.status = S.reused ? "ready (the last render again)" : "ready";
         S.renderMs = hookNowMs() - S.tWant;
@@ -1013,7 +1017,8 @@ double SatelliteSim::PhotoState::sceneGroundVisible(const glm::dvec3 &enuDir, do
     return t * t * (3.0 - 2.0 * t);
 }
 
-// The render's water (sat_sky.frag's tap: bit 6 of a surface's distance, its slope variance in bits 7-11).
+// The render's water (sat_sky.frag's tap: bit 6 of a surface's distance, its slope variance in bits 7-11, the mirrored
+// land's skyline in 12-17: sceneWater).
 static bool sceneWaterBits(float a, double &s2)
 {
     if (!(a > 0.0f)) return false;
@@ -1061,15 +1066,23 @@ bool SatelliteSim::PhotoState::sceneHasWater(double &s2, double &h) const
     return true;
 }
 
-double SatelliteSim::PhotoState::sceneWater(const glm::dmat3 &M, const glm::dvec3 &dirEci) const
+double SatelliteSim::PhotoState::sceneWater(const glm::dmat3 &M, const glm::dvec3 &dirEci, double *landE) const
 {
+    if (landE) *landE = 0.0;
     if (!sceneOwnsSky()) return 0.0;
     const SceneHook &S = *scene;
     double x, y, s2;
     if (!S.pixel(M * dirEci, x, y) || !S.inside(x, y)) return 0.0;
     const int xi = std::clamp((int)std::floor(x), 0, (int)S.W - 1), yi = std::clamp((int)std::floor(y), 0, (int)S.H - 1);
     const float a = S.ground[((size_t)yi * S.W + xi) * 4 + 3];
-    return sceneWaterBits(a, s2) ? sceneSurfaceCloudT(a) : 0.0;
+    if (!sceneWaterBits(a, s2)) return 0.0;
+    if (landE)
+    {
+        uint32_t b;
+        std::memcpy(&b, &a, 4);
+        *landE = ((b >> 12) & 63u) * (0.8 / 63.0);
+    }
+    return sceneSurfaceCloudT(a);
 }
 
 void SatelliteSim::PhotoState::sceneCount(uint64_t occluded, uint64_t dimmed, uint64_t hazed) const

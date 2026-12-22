@@ -10335,6 +10335,7 @@ void SatelliteSim::cleanup(VkDevice device)
     destroyLightningResources(device);
     destroyOrbitLines(device); // (its layout holds starDescLayout)
     destroyWaterPoints(device);
+    destroyWaterLand(device);
     vkDestroyPipeline(device, starPipeline, nullptr);
     vkDestroyPipelineLayout(device, starPipeLayout, nullptr);
     vkDestroyDescriptorPool(device, starDescPool, nullptr);
@@ -15405,6 +15406,22 @@ void SatelliteSim::createGlowResources(VulkanContext &ctx)
             for (size_t i = 0, n = (size_t)w * h; i < n; ++i)
                 if (pixels[i] <= 15)
                     oceanMaskCpu[i >> 6] |= 1ull << (i & 63);
+
+            earthElevMaxW = (w + 15) / 16;
+            earthElevMaxH = (h + 15) / 16;
+            earthElevMaxCpu.assign((size_t)earthElevMaxW * earthElevMaxH, 0);
+            for (int y = 0; y < h; ++y)
+            {
+                const unsigned char *src = pixels + (size_t)y * w;
+                uint8_t *dst = &earthElevMaxCpu[(size_t)(y / 16) * earthElevMaxW];
+                for (int bx = 0; bx < earthElevMaxW; ++bx, src += 16)
+                {
+                    uint8_t m = dst[bx];
+                    for (int k = 0, n = std::min(16, w - bx * 16); k < n; ++k)
+                        m = std::max(m, src[k]);
+                    dst[bx] = m;
+                }
+            }
 
             if (pixelsFromStb)
                 stbi_image_free(pixels);
