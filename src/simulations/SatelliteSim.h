@@ -1965,6 +1965,7 @@ struct CitySpritePC {
     int32_t halfCells;
     float innerM, weight, twinkleRate, pixAng, startFootM;
     glm::vec4 lampMix;   // x = the place's LED share - 0.55 (the ground's offset at the regional mean), y = its cool-white share
+                         // z = the lights mirrored in water (0 none, 1 with the direct ones, 2 this level for them alone), w = their innerM
 };
 static_assert(sizeof(CitySpritePC) == 80, "CitySpritePC must match city_sprites.comp");
 
@@ -11118,7 +11119,11 @@ private:
     uint32_t orbitRingsDrawn = 0;
     void createOrbitLineResources(VulkanContext &ctx);
     // ── Satellites, stars and planets mirrored in water (2026-12-21, SatelliteSimWaterPoints.cpp; terrain.md) ──
-    static constexpr uint32_t kMaxWaterPoints = 16384; // == water_points.comp
+    static constexpr uint32_t kMaxWaterPoints = 65536; // (water_points.comp takes the buffer's own length)
+    static constexpr uint32_t kMaxCityMirror = 65536;  // the lights water mirrors (city_sprites.comp, likewise)
+    VkBuffer cityMirrorBuf = VK_NULL_HANDLE;
+    VmaAllocation cityMirrorMem = VK_NULL_HANDLE;
+    bool cityMirrorWanted() const;
     bool waterPointsOn = true;                          // clouds.ocean_point_reflections
     float waterPointsS2 = 0.0f;                         // this frame's sea slope variance (0 = the pass did not run)
     double waterPointsClock_ = 0.0, waterPointsLast_ = 0.0;

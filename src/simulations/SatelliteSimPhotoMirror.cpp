@@ -1,4 +1,4 @@
-// Photo mode, points mirrored in water (2026-12-21): the satellites, stars and planets as the lake or sea in the frame
+// Photo mode, points mirrored in water (2026-12-21): the satellites, stars, planets and city lights as the lake or sea in the frame
 // shows them. docs/subsystems/photo-mode.md "Points mirrored in water".
 //
 // A source's light reaches the eye from every wave facet tilted so as to mirror it: an ellipse on the water, 2 sigma high
@@ -14,6 +14,7 @@ using namespace satphoto;
 namespace
 {
 constexpr double kStarLimitV = 5.5;      // fainter ones, spread over the facets, are under the water's own light
+constexpr double kLampFadeLoM = 300.0, kLampFadeHiM = 1000.0; // a city light's (water_points.comp kLampFade)
 constexpr double kFadeLoM = 2.0e4, kFadeHiM = 4.0e4; // the eye's height: above, the sea is rough and curved, nothing shows
 
 double fresnelWater(double c) // unpolarised, n = 1.333
@@ -58,14 +59,44 @@ void SatelliteSim::PhotoState::mirrorPrepare()
 // take them from the sky, b0 / b1 the sensor's axes at the two ends.
 void SatelliteSim::PhotoState::mirrorEmit(const Basis &b0, const Basis &b1, const ObsFrame &fr, const glm::dmat3 &mask,
                                           const glm::dvec3 &p0, const glm::dvec3 &p1, bool far, const double e[3], double dt,
-                                          double extK, uint32_t seed)
+                                          double extK, uint32_t seed, double shore)
 {
+    const bool lamp = shore >= 0.0;
     const double h = mirrorH, Rw = glm::length(fr.obsEci) - h; // the water's own sphere (a lake has its own level)
     const double fade = 1.0 - std::clamp((h - kFadeLoM) / (kFadeHiM - kFadeLoM), 0.0, 1.0);
-    const double sig = std::sqrt(0.5 * mirrorS2);
+    double sig = std::sqrt(0.5 * mirrorS2);
     // The view ray whose facet (slopes a along the view, b across) mirrors the source: light from l off a facet of normal n
     // reaches the eye along l - 2 (l.n) n. The local vertical is the water's own there, found by iterating the hit point.
+    double share = 1.0, turn = 1.0; // a lamp's: its image's flux over its own at the eye; how far a tilt turns it (1 = as the sky's)
     auto trace = [&](const glm::dvec3 &p, double a, double b, glm::dvec3 &d, glm::dvec3 &l, glm::dvec3 &hit, double &cosI, double &cosV) {
+        if (lamp) // in closed form (water_points.comp facetLamp: the iteration below runs away for a light lower than the eye)
+        {
+            constexpr double R2 = 2.0 * satphot::kEarthRadiusM;
+            const glm::dvec3 q = p - fr.obsEci, P(glm::dot(q, fr.ex), glm::dot(q, fr.ey), glm::dot(q, fr.ez));
+            const double D = std::hypot(P.x, P.y), hl = P.z + h + D * D / R2;
+            if (D < 1.0 || hl < 0.5) return false;
+            double x = 0.0, he = h, hs = hl;
+            for (int i = 0; i < 3; ++i)
+            {
+                const double B = he + hs + 2.0 * a * D;
+                x = 2.0 * he * D / (B + std::sqrt(std::max(B * B - 8.0 * a * he * D, 0.0)));
+                he = h - x * x / R2;
+                hs = hl - (D - x) * (D - x) / R2;
+                if (he < 0.2 || hs < 0.2) return false;
+            }
+            const double y = b * (he / x + hs / std::max(D - x, 1.0)) * x * (D - x) / D, ux = P.x / D, uy = P.y / D;
+            const glm::dvec3 rel = fr.ex * (ux * x - uy * y) + fr.ey * (uy * x + ux * y) - fr.ez * (h + (x * x + y * y) / R2);
+            hit = fr.obsEci + rel;
+            const glm::dvec3 up = glm::normalize(hit), s = p - hit;
+            const double r1 = glm::length(rel), r2 = glm::length(s);
+            d = rel / r1;
+            l = s / r2;
+            cosI = glm::dot(l, glm::normalize(l - d));
+            cosV = -glm::dot(d, up);
+            share = glm::dot(q, q) / ((r1 + r2) * (r1 + r2));
+            turn = r2 / (r1 + r2);
+            return cosV > 1e-4 && glm::dot(l, up) > 0.0;
+        }
         glm::dvec3 up = fr.ez;
         l = far ? p : glm::normalize(p - fr.obsEci);
         const int its = h < 2000.0 ? 2 : 5;
@@ -97,11 +128,38 @@ void SatelliteSim::PhotoState::mirrorEmit(const Basis &b0, const Basis &b1, cons
     int cls = 0;
     double tr = sceneTransmitM(mask, l, &cls) * fade;
     if (sceneWaterLand && cls == 1) tr = fade;
+    if (lamp) tr = fade; // (a city light: its record holds what the water sees of it, city_sprites.comp lampSeenFromWater)
     if (tr <= 0.0) return;
+    if (lamp) sig = std::max(sig, std::min(0.5 * cosV, 0.1)); // (water_points.comp: ripples, seen from above)
+    // Inland: only the slopes that put it on the water before the shore, at their share of the waves (water_points.comp).
+    auto tailN = [](double x) { return 0.5 * std::erfc(x / std::sqrt(2.0)); };
+    double part = 1.0;
+    if (lamp && shore < 1.0)
+    {
+        constexpr double R2 = 2.0 * satphot::kEarthRadiusM;
+        const glm::dvec3 q = p0 - fr.obsEci;
+        const double up = glm::dot(q, fr.ez), D = std::sqrt(std::max(glm::dot(q, q) - up * up, 1.0)), hl = up + h + D * D / R2;
+        const double x = std::max(shore, 1e-3) * D;
+        part = tailN(0.5 * ((h - x * x / R2) / x - (hl - (D - x) * (D - x) / R2) / (D - x)) / sig);
+        if (part < 1e-5) return;
+    }
+    const double tail = part;
+    if (lamp)
+    {
+        const double u = std::clamp((h - kLampFadeLoM) / (kLampFadeHiM - kLampFadeLoM), 0.0, 1.0);
+        part *= 1.0 - u * u * (3.0 - 2.0 * u);
+        if (part <= 0.0) return;
+    }
+    // a normal deviate past which the share q of them lies (Winitzki's erf inverse, 2e-3)
+    auto invTailN = [](double q) {
+        q = std::clamp(q, 1e-9, 1.0 - 1e-9);
+        const double L = std::log(4.0 * q * (1.0 - q)), t = 4.3307 + 0.5 * L;
+        return std::copysign(std::sqrt(2.0 * std::max(std::sqrt(t * t - L / 0.147) - t, 0.0)), 0.5 - q);
+    };
     const double sinD = std::max(cosV, 0.05);
     const double fpx = focalPx() / std::max(std::pow(glm::dot(d, glm::normalize(b0.z)), 2.0), 0.2);
     const double wide = 2.0 * sig * sinD * fpx; // the ellipse's sd across, px
-    const double kern = std::hypot(std::max(sigmaPx, 0.45), 0.6 * wide);
+    double kern = std::hypot(std::max(sigmaPx, 0.45), 0.6 * wide);
     // As many images as facets show: one per ~4 m of the column on the water (2 sigma each way), at most 2.5 / sin(depression).
     const double colM = 4.0 * sig * glm::length(hit - fr.obsEci) / sinD;
     const int N = std::clamp((int)std::ceil(std::min(2.5 / sinD, colM / 4.0)), 2, 28);
@@ -110,13 +168,16 @@ void SatelliteSim::PhotoState::mirrorEmit(const Basis &b0, const Basis &b1, cons
     for (int k = 0; k < N; ++k)
     {
         const double r = sig * std::sqrt(-2.0 * std::log(g.u())), ph = 2.0 * kPiP * g.u();
-        const double a = r * std::cos(ph), b = 0.8 * r * std::sin(ph); // (the kernel is the rest of the width)
+        double a = r * std::cos(ph);
+        if (tail < 1.0) a = sig * invTailN(tail * tailN(a / sig));
+        const double b = 0.8 * r * std::sin(ph); // (the kernel is the rest of the width)
         glm::dvec3 d1, l1, hit1;
         double c1, v1;
         if (!trace(p0, a, b, d, l, hit, cosI, cosV) || !trace(p1, a, b, d1, l1, hit1, c1, v1)) continue;
+        if (lamp) kern = std::hypot(std::max(sigmaPx, 0.45), 0.6 * wide * std::max(turn, 0.15));
         double landE = 0.0;
         const double w = sceneWater(mask, glm::normalize(d + d1), &landE);
-        if (w <= 0.0 || (sceneWaterLand && std::asin(std::clamp(glm::dot(l, glm::normalize(hit)), -1.0, 1.0)) < landE)) continue;
+        if (w <= 0.0 || (sceneWaterLand && !lamp && std::asin(std::clamp(glm::dot(l, glm::normalize(hit)), -1.0, 1.0)) < landE)) continue;
         double x0, y0, x1, y1;
         if (!pixelOf(b0, d, x0, y0) || !pixelOf(b1, d1, x1, y1)) continue;
         const double R = 4.0 * kern + 2.0;
@@ -124,7 +185,7 @@ void SatelliteSim::PhotoState::mirrorEmit(const Basis &b0, const Basis &b1, cons
         // The facets' share: Fresnel x their area toward the eye over the surface's, x the waves' masking.
         const double nz = 1.0 / std::sqrt(1.0 + a * a + b * b);
         const double air = std::pow(10.0, -0.4 * atmExtinctionMag(fr.obsEci, d, glm::length(hit - fr.obsEci), extK));
-        const double q = tr * w * air * fresnelWater(cosI) * std::min(cosI / (cosV * nz), 4.0) * smithG1(cosV, mirrorS2) / N;
+        const double q = tr * share * part * w * air * fresnelWater(cosI) * std::min(cosI / (cosV * nz), 4.0) * smithG1(cosV, 2.0 * sig * sig) / N;
         GpuSensorInst gi;
         gi.seg = glm::vec4((float)x0, (float)y0, (float)x1, (float)y1);
         gi.flux = glm::vec4((float)(e[0] * q), (float)(e[1] * q), (float)(e[2] * q), (float)kern);

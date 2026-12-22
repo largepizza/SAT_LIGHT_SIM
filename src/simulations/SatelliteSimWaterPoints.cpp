@@ -1,4 +1,4 @@
-// Satellites, stars and planets mirrored in water, the eye's view (2026-12-21): docs/subsystems/terrain.md "Points
+// Satellites, stars, planets and city lights mirrored in water, the eye's view (2026-12-21): docs/subsystems/terrain.md "Points
 // mirrored in water".
 //
 // water_points.comp turns each source bright enough to show into a few images of itself on the water (the glints of the
@@ -31,8 +31,11 @@ void SatelliteSim::createWaterPoints(VulkanContext &ctx)
                      VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
                          VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                      VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, waterPointsBuf, waterPointsMem);
+    // The city lights as the water sees them: city_sprites.comp writes it (createCitySprites binds it).
+    ctx.createBuffer(16 + (VkDeviceSize)kMaxCityMirror * 32, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                     VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, cityMirrorBuf, cityMirrorMem);
 
-    VkDescriptorSetLayoutBinding b[7] = {};
+    VkDescriptorSetLayoutBinding b[8] = {};
     b[0] = {0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
     b[1] = {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
     b[2] = {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
@@ -41,10 +44,11 @@ void SatelliteSim::createWaterPoints(VulkanContext &ctx)
     b[5] = {5, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
     VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     b[6] = {6, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
-    li.bindingCount = 7;
+    b[7] = {7, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
+    li.bindingCount = 8;
     li.pBindings = b;
     vkCreateDescriptorSetLayout(ctx.device, &li, nullptr, &waterPointsLayout);
-    VkDescriptorPoolSize ps[3] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 4}, {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1}};
+    VkDescriptorPoolSize ps[3] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 5}, {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1}};
     VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     pi.poolSizeCount = 3;
     pi.pPoolSizes = ps;
@@ -59,7 +63,8 @@ void SatelliteSim::createWaterPoints(VulkanContext &ctx)
     const VkDescriptorBufferInfo bi[4] = {{starBuf, 0, VK_WHOLE_SIZE}, {planetBuf, 0, VK_WHOLE_SIZE}, {waterPointsBuf, 0, VK_WHOLE_SIZE}, {terrainFrameBuf, 0, VK_WHOLE_SIZE}};
     const VkDescriptorImageInfo ii[2] = {{earthSpecSampler, earthSpecView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
                                          {earthElevSampler, earthElevView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}};
-    VkWriteDescriptorSet w[6] = {};
+    const VkDescriptorBufferInfo cm{cityMirrorBuf, 0, VK_WHOLE_SIZE};
+    VkWriteDescriptorSet w[7] = {};
     for (uint32_t k = 0; k < 6; ++k)
     {
         const bool img = k == 2 || k == 3;
@@ -67,9 +72,10 @@ void SatelliteSim::createWaterPoints(VulkanContext &ctx)
                 img ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
                 img ? &ii[k - 2] : nullptr, img ? nullptr : &bi[k >= 4 ? k - 2 : k], nullptr};
     }
+    w[6] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, waterPointsSet, 7, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &cm, nullptr};
     if (!earthSpecView || !earthElevView || !earthSpecSampler || !earthElevSampler)
         return; // no water map: no pass
-    frameSafeUpdateDescriptorSets(ctx.device, 6, w, 0, nullptr);
+    frameSafeUpdateDescriptorSets(ctx.device, 7, w, 0, nullptr);
     writeWaterPointsLandImage(ctx.device);
 
     // Set 0 = descSet (the satellite list, the clouds, the scene depth, the point style), which follows resizes by itself.
@@ -181,12 +187,26 @@ void SatelliteSim::destroyWaterPoints(VkDevice device)
         vkDestroyBuffer(device, waterPointsBuf, nullptr);
         vmaFreeMem(device, waterPointsMem, nullptr);
     }
+    if (cityMirrorBuf)
+    {
+        vkDestroyBuffer(device, cityMirrorBuf, nullptr);
+        vmaFreeMem(device, cityMirrorMem, nullptr);
+    }
+    cityMirrorBuf = VK_NULL_HANDLE;
     waterPointsComp = waterPointsDraw = VK_NULL_HANDLE;
     waterPointsPipeLayout = VK_NULL_HANDLE;
     waterPointsPool = VK_NULL_HANDLE;
     waterPointsLayout = VK_NULL_HANDLE;
     waterPointsBuf = VK_NULL_HANDLE;
     waterPointsSet = VK_NULL_HANDLE;
+}
+
+// The city's lights go into the water with the land they stand on (its slider), at night, where the mirrored points run.
+bool SatelliteSim::cityMirrorWanted() const
+{
+    return waterPointsOn && waterPointsComp != VK_NULL_HANDLE && waterLandNow_ > 0.0f && cityMirrorBuf != VK_NULL_HANDLE &&
+           sunDirENU.w < 0.0f && std::max(obsTerrainH, obsHeightOffset) < 6500.0f; // (1 km over the highest lakes; the fade by
+    // the height over the water itself is water_points.comp's, kLampFade: neither of these two heights is that)
 }
 
 // Before the glare pass (recordCompute): the list. true = recordWaterPointsDraw has something to draw.
@@ -222,7 +242,7 @@ bool SatelliteSim::recordWaterPoints(VkCommandBuffer cmd, VulkanContext &ctx)
     }
     pc.waveTime = (float)waterPointsClock_;
     pc.landK = waterLandNow_;
-    pc.obsECEFDir = glm::vec4(obsDir, 0.0f);
+    pc.obsECEFDir = glm::vec4(obsDir, sunDirENU.w);
     pc.s2 = waterPointsS2;
     pc.gain = night * high;
     pc.extK = extinctionCoeff;

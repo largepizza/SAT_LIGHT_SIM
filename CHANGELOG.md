@@ -16,13 +16,15 @@
   mirror images on a lake on a still night. Photo mode's exposures collect them like any other light.
 - **Mountains and shores are reflected in water**, by day and by night: a mirror image on a calm lake, smeared into
   columns by waves. "Land reflections" in the ocean settings; off on the Low preset.
+- **City lights are reflected in water**: shore towns stand on streaks of light in a calm lake or harbour, broken up by
+  waves, in photo mode's exposures and videos too. They fade out between 300 m and 1 km over the water.
 
 ### Changed
 
 - **Starship flies safe corridors on a steady schedule**: each day's launches are planned together, so rockets leave one
   after another instead of in bursts, steer around cities on the way up, and share the pads. Returning ships wait for a
   pass that keeps them clear of cities, and come in one at a time.
-- **Lakes lie calm at night**, unless a storm is over them, and by day carry small waves instead of the open sea's.
+- **Lakes lie calm at night**, unless a storm is over them, and by day carry small waves instead of the open sea's. Harbours, sounds and fjords calm down at night too.
 
 ### Fixed
 

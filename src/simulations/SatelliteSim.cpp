@@ -4732,6 +4732,18 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
     kesslerRecordFireballs(cmd, ctx);
     fprof::mark("rc.seg7_flare");
 
+    if (cityMirrorBuf)
+    {
+        vkCmdFillBuffer(cmd, cityMirrorBuf, 0, 16, 0u); // (its count: water_points.comp reads it whether or not the lights run)
+        VkBufferMemoryBarrier mbm{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
+        mbm.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        mbm.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+        mbm.srcQueueFamilyIndex = mbm.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        mbm.buffer = cityMirrorBuf;
+        mbm.size = VK_WHOLE_SIZE;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr, 1, &mbm, 0, nullptr);
+    }
+
     // City lights as satellite point sprites (city_sprites.comp): appended to the finished list.
     // Not under Potato (bit 262144): it skips the depth pass that writes the observer's ground and the terrain
     // frame the sprites are placed in, so they stayed where the first frame put them, locked to the observer.
@@ -4781,7 +4793,8 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             cpc.lampMix = glm::vec4(lm.x - 0.55f, lm.y, 0.0f, 0.0f);
         }
         const float startM = citySpriteMinRangeM(ctx);
-        float prevR = 0.0f;
+        const bool mir = cityMirrorWanted(); // every level then: water mirrors the near lights too
+        float prevR = 0.0f, prevAny = 0.0f;
         bool prevOn = false;
         for (int lv = 0; lv < kCitySpriteLevels; ++lv)
         {
@@ -4792,8 +4805,11 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             cpc.innerM = prevOn ? prevR : 0.0f;
             prevR = cpc.radiusM;
             prevOn = on;
-            if (!on)
+            if (!on && !mir)
                 continue;
+            cpc.lampMix.z = !mir ? 0.0f : on ? 1.0f : 2.0f;
+            cpc.lampMix.w = prevAny;
+            prevAny = cpc.radiusM;
             cpc.weight = 8.0f;
             vkCmdPushConstants(cmd, citySpritePipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(cpc), &cpc);
             const uint32_t groups = (uint32_t)(2 * cpc.halfCells + 15) / 16;
@@ -13869,7 +13885,7 @@ void SatelliteSim::createBeamSelfMarchPipeline(VulkanContext &ctx)
 // lazily on the first frame (every buffer and texture it binds exists by then; none are recreated).
 void SatelliteSim::createCitySprites(VulkanContext &ctx)
 {
-    VkDescriptorSetLayoutBinding b[9] = {
+    VkDescriptorSetLayoutBinding b[10] = {
         {0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
         {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
         {2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
@@ -13878,12 +13894,13 @@ void SatelliteSim::createCitySprites(VulkanContext &ctx)
         {5, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
         {6, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
         {7, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
-        {8, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}};
+        {8, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+        {9, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}}; // the lights water mirrors
     VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    li.bindingCount = 9;
+    li.bindingCount = 10;
     li.pBindings = b;
     vkCreateDescriptorSetLayout(ctx.device, &li, nullptr, &citySpriteDescLayout);
-    VkDescriptorPoolSize ps[3] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 4},
+    VkDescriptorPoolSize ps[3] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 5},
                                   {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 3},
                                   {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 2}};
     VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
@@ -13899,13 +13916,14 @@ void SatelliteSim::createCitySprites(VulkanContext &ctx)
 
     VkDescriptorBufferInfo vis{satVisibleBuf, 0, VK_WHOLE_SIZE}, idx{satVisibleIdxBuf, 0, VK_WHOLE_SIZE},
         lst{satListBuf, 0, VK_WHOLE_SIZE}, cp{cloudParamsBuf, 0, sizeof(GpuCloudParams)},
-        tf{terrainFrameBuf, 0, VK_WHOLE_SIZE}, pst{pointStyleBuf, 0, VK_WHOLE_SIZE};
+        tf{terrainFrameBuf, 0, VK_WHOLE_SIZE}, pst{pointStyleBuf, 0, VK_WHOLE_SIZE},
+        cmi{cityMirrorBuf, 0, VK_WHOLE_SIZE};
     VkDescriptorImageInfo elev{earthElevSampler ? earthElevSampler : noiseSampler, earthElevView ? earthElevView : noiseTexView,
                                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     VkDescriptorImageInfo spec{earthSpecSampler ? earthSpecSampler : noiseSampler, earthSpecView ? earthSpecView : noiseTexView,
                                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     VkDescriptorImageInfo night{earthNightSampler, earthNightView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-    VkWriteDescriptorSet w[9] = {};
+    VkWriteDescriptorSet w[10] = {};
     auto buf = [&](int i, uint32_t bnd, VkDescriptorType t, const VkDescriptorBufferInfo *bi) {
         w[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, citySpriteDescSet, bnd, 0, 1, t, nullptr, bi, nullptr};
     };
@@ -13922,7 +13940,8 @@ void SatelliteSim::createCitySprites(VulkanContext &ctx)
     buf(6, 6, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, &cp);
     buf(7, 7, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, &tf);
     buf(8, 8, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, &pst);
-    frameSafeUpdateDescriptorSets(ctx.device, 9, w, 0, nullptr);
+    buf(9, 9, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, &cmi);
+    frameSafeUpdateDescriptorSets(ctx.device, 10, w, 0, nullptr);
 
     VkPushConstantRange pcr{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(CitySpritePC)};
     VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};

@@ -57,10 +57,15 @@ layout(set = 0, binding = 7, std430) readonly buffer TerrainFrame { vec4 terrain
 // scene's occlusion, the lamp's colour and the instrument). Set 0 is the eye's own city sprite set (bindings 3-8 read).
 struct CitySensorRec {
     vec4 dirRange; // xyz = the direction from the eye (local ENU), w = the range (m)
+    vec4 shore;    // x = lampSeenFromWater's shore, y = its share of the waves
     vec4 light;    // x = night-map luminance x the ground area it stands for (m^2), y = the air on its path as sea-level
-                   // metres, z = its lamp draw [0, 1), w = the lamp's height (m)
+                   // metres, z = its lamp draw [0, 1), w = x as the water between sees the light (lampMix.z)
 };
 layout(set = 1, binding = 0, std430) buffer CitySensorOut { uint cityCount; uint cityPad0, cityPad1, cityPad2; CitySensorRec cityRecs[]; };
+#else
+// The lights as water mirrors them (water_points.comp reads it; lampMix.z): all of them, the near ones too that the ground
+// draws itself. angularSize holds the shore (lampSeenFromWater .y), meshPx holds the light's own seed (30 bits).
+layout(set = 0, binding = 9, std430) buffer CityMirrorBuf { uint mirCount; uint mirPad0, mirPad1, mirPad2; SatVisible mirLights[]; };
 #endif
 
 layout(push_constant) uniform PC {
@@ -77,7 +82,9 @@ layout(push_constant) uniform PC {
     float twinkleRate;  // "City light twinkle rate" (1 = 0.6-1.2 rad/s)
     float pixAng;       // the view's radians per pixel
     float startFootM;   // "City sprites from (m/px)": lights only where a pixel spans more ground than this
-    vec4  lampMix;      // x = the place's LED share - 0.55, y = its cool-white share (SatelliteSim::cityLampMix: the dome's)
+    vec4  lampMix;      // x = the place's LED share - 0.55, y = its cool-white share (SatelliteSim::cityLampMix: the dome's);
+                        // z = the lights mirrored in water: 0 none, 1 with the direct ones, 2 this level for them alone;
+                        // w = their innerM
 } pc;
 
 #include "city_lamps.glsl"
@@ -101,6 +108,54 @@ vec3 lampColor(float h, float ledP, float cool) {
     if (c < 0.50) return vec3(0.55, 0.85, 2.00);
     if (c < 0.75) return vec3(2.10, 0.50, 0.45);
     return vec3(1.55, 0.60, 1.70);
+}
+
+// How much of a lamp the water between it and the eye sees (0..1). The mirror point: on the line to the lamp, at the share
+// of the way the two heights over the water give; for a lamp inland that is land, and the last water before it stands for it
+// (the facets that show it are there and nearer). From there to the lamp the land stands in the way or not (the lamp's own
+// slope lies behind it, so a skyline cannot tell: only land NEARER than the lamp hides it). 0 as well where that line
+// meets no water at all.
+// The normal distribution's upper tail (to 1.4e-4).
+float tailN(float x) { return 1.0 / (1.0 + exp(clamp(1.5976 * x + 0.07056 * x * x * x, -60.0, 60.0))); }
+const float kMirrorFlare = 1.2;   // effectFlare (mag ~0.5): the least light one point in the water stands for
+// y = the shore: where on the line, as a share of it from the eye, the last water before the lamp lies (1 = its flat mirror
+// point is water). Only facets that mirror it nearer than that show it. z = about how many of the waves' facets do.
+vec3 lampSeenFromWater(vec3 lamp, float hLamp, float hEye, vec3 eX, vec3 eY, vec3 eZ) {
+    vec2  wO = textureLod(earthSpecTex, tdUV(vec3(0.0), eX, eY, eZ), 0.0).rg;   // (G: the nearest water's level)
+    float L  = max(wO.g * kElevRange - kElevOffset, 0.0);
+    float h  = max(hEye - L, 1.0), hl = max(hLamp - L, 1.0);
+    float len = length(lamp.xy);
+    float f   = h / (h + hl), vis = 1.0;
+    bool  wet = false;
+    [[dont_unroll]] for (int i = 0; i < 24; ++i) {   // back from there by the distance to the shore
+        vec2  xy = lamp.xy * f;
+        float d  = (textureLod(earthSpecTex, tdUV(vec3(xy, -dot(xy, xy) / (2.0 * R_EARTH)), eX, eY, eZ), 0.0).r - 0.5) * 2.0 * kShoreSdfMaxM;
+        wet = d > 0.0;
+        if (wet) break;
+        f -= max(-0.9 * d, 30.0) / len;
+        if (f <= 0.0) break;
+    }
+    if (!wet) return vec3(0.0);
+    float shore = 1.0, part = 1.0;
+    if (f < h / (h + hl)) {   // (the slope that mirrors it there, water_points.comp facetLamp, over the ripples' rms seen from this high)
+        shore = f;
+        float x = f * len, aMin = 0.5 * ((h - x * x / (2.0 * R_EARTH)) / x - (hl - (len - x) * (len - x) / (2.0 * R_EARTH)) / (len - x));
+        part = tailN(aMin / clamp(0.5 * h / len, 0.01, 0.1));
+    }
+    if (f < h / (h + hl)) f *= 0.6;   // (that water stands under the shore's bank; the facets that show the lamp lie out to the eye)
+    float drop = len * len * (1.0 - f) * (1.0 - f) / (2.0 * R_EARTH);   // (the Earth's bulge between the two, at most a quarter of it)
+    [[dont_unroll]] for (int i = 0; i < 14; ++i) {
+        float s  = (float(i) + 0.5) / 14.5;
+        vec2  xy = lamp.xy * mix(f, 1.0, s);
+        float hp = L + hl * s - drop * s * (1.0 - s);
+        float g, m3;
+        tdDemAt(earthElevTex, earthSpecTex, vec3(xy, -dot(xy, xy) / (2.0 * R_EARTH)), eX, eY, eZ, g, m3);
+        float dE = min(s, 1.0 - s) * (1.0 - f) * len;
+        // (The DEM's heights go in steps of 35 m, so a low shore stands as a bank: half a step is no hill.)
+        vis = min(vis, smoothstep(-25.0 - 0.012 * dE, -5.0, hp - g));
+        if (vis <= 0.0) return vec3(0.0);
+    }
+    return vec3(vis, shore, part);
 }
 
 void main() {
@@ -170,15 +225,26 @@ void main() {
     if (range > pc.radiusM || range < 30.0) return;
     // Soft edges: out over the last quarter of the reach; in (a coarser level) where the finer one fades.
     float fade = 1.0 - smoothstep(0.75 * pc.radiusM, pc.radiusM, range);
+    // In water every light shows, whatever draws it on land: this level's share of it, less what land hides.
+    float mir = 0.0;
+    vec3  seen = vec3(1.0);
+    if (pc.lampMix.z > 0.0) {
+        mir = fade * (pc.lampMix.w > 0.0 ? smoothstep(0.75 * pc.lampMix.w, pc.lampMix.w, range) : 1.0);
+        if (mir > 0.0) {
+            seen = lampSeenFromWater(lamp, h0 + 6.0 + 20.0 * r2.z * r2.z, hEye, enuX, enuY, enuZ);
+            mir *= seen.x;
+        }
+        if (pc.lampMix.z > 1.5) fade = 0.0;
+    }
     if (pc.innerM > 0.0) fade *= smoothstep(0.75 * pc.innerM, pc.innerM, range);
-    if (fade <= 0.0) return;
+    if (fade <= 0.0 && mir <= 0.0) return;
     vec3  dir  = v / range;
     // Far lights only: where a pixel spans more than startFootM of ground (sat_sky.frag's footprint,
     // stretched at grazing angles, capped at 5x), fading in over the last quarter. Nearer, the ground's
     // glitter draws them; a sprite there read as a floating lantern (user review 2).
     float footG = pc.pixAng * range / max(abs(dot(dir, up)), 0.2);
     fade *= smoothstep(0.75 * pc.startFootM, pc.startFootM, footG);
-    if (fade <= 0.0) return;
+    if (fade <= 0.0 && mir <= 0.0) return;
     // Below the sea-level horizon: hidden (the depth test would hide it too, but it would take a slot).
     float hL   = h0 + 6.0;
     float dHz  = sqrt(2.0 * R_EARTH * max(hEye, 0.0)) + sqrt(2.0 * R_EARTH * max(hL, 0.0));
@@ -204,15 +270,15 @@ void main() {
     {
         float occ   = 0.6 * dens01;
         float wMean = exp(1.3 * (r2.x * 2.0 - 1.0)) * (1.3 / 1.6983824);
-        float carry = lum * pc.cellM * pc.cellM * wMean * fade / occ;
+        float carry = lum * pc.cellM * pc.cellM * wMean / occ;
         uint  slot  = atomicAdd(cityCount, 1u);
         if (slot >= pc.capacity) return;
-        cityRecs[slot] = CitySensorRec(vec4(dir, range), vec4(carry, airM, fract(r2.y * 7.31 + r2.z * 3.17), hL));
+        cityRecs[slot] = CitySensorRec(vec4(dir, range), vec4(seen.yz, 0.0, 0.0), vec4(carry * fade, airM, fract(r2.y * 7.31 + r2.z * 3.17), carry * mir));
         return;
     }
 #endif
     float cellA  = (pc.cellM / 64.0) * (pc.cellM / 64.0);
-    float flare  = pc.weight * cellA * w * tw * fade * (1.0e6 / (range * range)) * exp(-airM / 40000.0)
+    float flare  = pc.weight * cellA * w * tw * (1.0e6 / (range * range)) * exp(-airM / 40000.0)
                  * pc.gain * pc.nightF;
     // The lamp: the ground's mix at the light's density (sat_sky.frag cityLightFar: LED share 0.25 suburbs .. 0.85 cores)
     // plus the place's offset, the observer's cell's (the dome's mix, so the points' mean is the dome's colour, the
@@ -224,7 +290,26 @@ void main() {
     float cMax = max(c.r, max(c.g, c.b));
     c     /= max(cMax, 1.0);
     flare *= max(cMax, 1.0);
-    flare = min(flare, 8.0);
+#ifndef CITY_SENSOR
+    if (mir > 0.0) {   // (its image is the light's own, spread over the waves: capped higher than the point itself)
+        // Fainter lights are drawn by a chance that goes with their light and carry the drawn share for the others, so a
+        // great city's hundred thousand fit the list with its light kept (seen.z: a lamp far inland gives the water little). By the light's own number and not its twinkle:
+        // the same ones every frame (a full list would drop others each time).
+        float f0 = min(flare / tw * mir, 64.0), keep = min(f0 * seen.z / kMirrorFlare, 1.0), u = fract(r2.x * 11.17 + r2.y * 5.31 + r2.z * 3.71);
+        float k  = clamp((keep - u) / (0.2 * keep + 1e-9), 0.0, 1.0);
+        if (keep >= 1.0) k = 1.0;
+        float fm = f0 / max(keep, 1e-6) * tw * k;
+        if (keep > 1e-5 && pointPsf(satFlareToMag(fm * seen.z)).x > 0.0) {
+            uint sl = atomicAdd(mirCount, 1u);
+            if (sl < uint(mirLights.length())) {
+                uint id = uint(cellG.x) * 73856093u ^ uint(cellG.y) * 19349663u ^ uint(pc.cellM) * 83492791u;
+                mirLights[sl] = SatVisible(dir, fm, packUnorm4x8(vec4(c, 1.0)), seen.y, range, uintBitsToFloat(id & 0x3FFFFFFFu));
+            }
+        }
+    }
+#endif
+    flare = min(flare * fade, 8.0);
+    if (flare <= 0.0) return;
     vec2  psf = pointPsf(satFlareToMag(flare));
     if (psf.x <= 0.0) return;
 

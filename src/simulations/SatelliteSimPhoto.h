@@ -732,7 +732,9 @@ struct SatelliteSim::PhotoState
     struct MirrorSource;
     void mirrorPrepare();          // addBatch / dispatchSats: mirrorS2
     void mirrorEmit(const satphoto::Basis &b0, const satphoto::Basis &b1, const satphoto::ObsFrame &fr, const glm::dmat3 &mask, const glm::dvec3 &p0,
-                    const glm::dvec3 &p1, bool far, const double e[3], double dt, double extK, uint32_t seed);
+                    const glm::dvec3 &p1, bool far, const double e[3], double dt, double extK, uint32_t seed,
+                    double shore = -1.0); // >= 0: a city light, what land hides of it from the water already in e; the last water
+                                          // before it, as a share of the way to it (1 = its flat mirror point is water)
     void mirrorSat(const satphoto::GpuSensorRec &r0, const satphoto::GpuSensorRec &r1, double ta, double tb, uint32_t j);
     void sceneCount(uint64_t occluded, uint64_t dimmed, uint64_t hazed) const; // add to sceneTransmit's counts
     // For the city lights (SatelliteSimPhotoCity.cpp): the render this exposure uses is being drawn now (its cityParams

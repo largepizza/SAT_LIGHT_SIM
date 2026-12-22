@@ -2613,6 +2613,11 @@ command `sensorscene` (`hdoc.py sensorscene`).
 - What the scene hides: the source by `sceneTransmitM` at its own direction (terrain, clouds; outside the render unknown = clear),
   the image by the water bit under it and the clouds in front. `sensor set mirror=0|1` (default 1) switches it;
   `scene.mirror` in `sensor state` reports the slope variance, the height, the images drawn and the water's share of the frame.
+- **City lights** (2026-12-22): a render with water in it runs all the sprite lattice's levels, and each record carries its light as
+  the water sees it (`CityRec.light.w`; terrain.md "City lights mirrored in water" has the hiding rule). About 3,000 of them
+  (`kMirrorKeep`) go through `mirrorEmit`, each kept with a chance that goes with its light and weighted by the inverse, so
+  the sum is every light's. The mirrored ground then keeps none of the night map's light (`water_land.comp`, `cityParams.y`).
+  `sensor state` -> `city`: `mirror_seen`, `mirrored`.
 - Open: Live View does not show them; faint stars' reflections are only in the Milky Way's panorama; the slopes are the
   frame's median, one value for all its water.
 

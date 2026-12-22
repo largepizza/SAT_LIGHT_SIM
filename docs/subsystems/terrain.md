@@ -1323,7 +1323,46 @@ the fix — see `docs/HARNESS.md`, *Gotchas* → `time sun`.
   (`OceanGlintBuf`), which is their broad sheen; the images are its core.
 - **Cost** (1920x1009, the lake at night, interleaved, 60 frames x 3-4): the points +0.12 ms (flare bucket +0.05, compute +0.07;
   the whole frame's spread is 1.5 ms); the mirrored sky's shading 15.25 against 15.21 ms on the untiled sky pass, no difference.
-- Not done: city lights, launches and fires as points on the water (the sea's shading has the engine lights and the glow).
+- Not done: launches and fires as points on the water (the sea's shading has the engine lights and the glow).
+
+### City lights mirrored in water (2026-12-22) — `city_sprites.comp`, `water_points.comp`, `SatelliteSimPhotoCity.cpp`
+
+No setting of its own: it runs with "Land reflections" and `clouds.ocean_point_reflections`, from sunset, less than 1 km over the water (`cityMirrorWanted` is only a coarse bound, 6.5 km: neither `obsHeightOffset` nor `obsTerrainH` is the height over a lake).
+
+- **Its own list** (`cityMirrorBuf`, 65,536 lights, its count cleared every frame): the sprites' lattice writes each light
+  there as the water sees it, whatever draws it on land. The direct list only takes lights past `citySpriteStartFootM`; the ground's
+  glitter draws nearer ones, and those have to be in the water too, so all seven levels run (`lampMix.z` 2 = a level for
+  the water alone, `lampMix.w` = its own cross-fade). The near mirrored lights are the lattice's, not the glitter's own dots.
+- **Land hides a lamp only if it is nearer than the lamp.** The marched skyline cannot tell: a lamp stands on the land and is
+  always under it. `lampSeenFromWater` takes the mirror point on the line to the lamp (or, where that is land, the last water before it: a lamp a kilometre inland is
+  seen by the water at the shore and nearer, not by its flat mirror point) and walks 14 DEM samples from
+  0.6 of that way, soft from 5 to 25 m + 1.2 % of the way (the DEM's heights go in 35-m steps: New York's shore is a 35-m bank there, and at 10 m it
+  hid every lamp behind it); a lamp the frame shows hidden is hidden in the
+  water as well (`lampVisible`: the direct sprite's depth test). A line that meets no water gives nothing.
+- **A lamp's facet is solved in closed form** (`facetLamp`; photo mode: `mirrorEmit`'s lamp branch). `facet()`'s iteration starts
+  from the eye's line to the light, which a light lower than the eye fails at once, and multiplies its error by (eye height / lamp
+  height) a step: from 60 m or 1 km over New York nothing was drawn, while Lausanne's hillside lamps worked. The slope a turns the
+  flat mirror into a quadratic for the hit's distance; cross slope and curvature follow. Its flux goes by the bent path's length.
+- **Few enough to draw**: a light under effectFlare 1.2 (mag ~0.5) enters the list with a chance that goes with its light and
+  carries the drawn share for the rest, by its own number, so the same ones show every frame. Then up to 24 images a light,
+  no more than leave each a magnitude over the faintest drawn (at least 2), seeded by the light's world cell. No height blend.
+- **Seen from above, ripples.** In calm water's own slopes (rms ~0.01) a low lamp's light turns to the eye close to the lamp, on
+  the land by it. A lamp's facets have an rms slope of at least 0.5 x the sine of the view's depression, at most 0.1 (a 3 m/s
+  breeze's): little changes near the horizon, and from above the streaks reach out from the shore. A choice for the look: the water's shading keeps its calm.
+- **A lamp inland is mirrored by the steeper slopes only.** `lampSeenFromWater` also returns the shore (the last water before the lamp,
+  a share of the way) and about how much of the waves mirrors the lamp nearer than that; the list's draw goes by the light times that
+  share, and the images are drawn from those slopes alone (the normal's tail, `tailN` / `invTailN`) and weighted by it. Drawn from
+  all slopes, New York from 1 km was a few faint dots: nearly every image fell on the land.
+- **They fade from 300 m over the water to nothing at 1 km** (`kLampFade`; photo mode the same, `kLampFadeLoM / HiM`). At New York and Lausanne the
+  streaks read as such up to 300 m and thin out by 450; from 1 km the images lie scattered over the whole water, few to a lamp, like stars
+  on black, and as smudges in an exposure. The town's lights need more images there than a point each allows: a shaded sheen would have to carry them.
+- **Cost** (1920x1009, night, 3 interleaved pairs of 90 frames, points off -> on): the glare pass +0.21 ms at Lausanne and +0.30 at New York
+  from 60 m, +0.17 at Queenstown; the whole frame within its noise (0.3 ms). Low has no land reflections and none of this.
+- **Sheltered sea is calm at night** (`terrain.glsl seaShelter`, `shelterBreeze`): sea-level water whose mean shore distance over
+  ~30 km is on the land side (New York 0.38-0.42, San Francisco 0.45, Milford 0.44, against 0.56 at Nice and 0.71 at Big Sur;
+  a straight coast 0.5) and that is under 4-14 km offshore keeps 0.08 of the wave amplitude at night, all of it by day or in a storm.
+  With the open sea's waves a harbour's lights were lone faint dots.
+- Water the 5-km map does not have cannot mirror: Victoria Harbour and the Bosphorus are land there.
 
 ### Land mirrored in water (2026-12-22) — `water_land.comp`, `sat_sky.frag` waterLandAt, `SatelliteSimWaterLand.cpp`
 
@@ -1351,8 +1390,8 @@ depth's half-resolution grid, water texels only, before the clouds' march (`lut_
 - **The land's light has the sky pass's own terms** (`shadeLand`: material, Sun x relief and cloud shadow, sky, Moon, night sky, city light, the
   air in between). A change to the terrain's shading there has to be made here too. Not in it: reflector beams' light, snow
   and wildfire overlays, clouds between the water and the land.
-- **The eye's mirror has none of the night map's light on a town's ground** (an exposure keeps it): on land that light stands in
-  points with dark between them, and spread evenly it lay on the water as a tan slab, brighter than the town (Lausanne from 60 m).
+- **The eye's mirror has none of the night map's light on a town's ground** (its lights stand in the water as points, below; an exposure keeps
+  what its points leave): on land that light stands in points with dark between them, and spread evenly it lay on the water as a tan slab.
 - **Cost** (Lake Wakatipu, 1920x1009, 4 interleaved pairs of 60 frames, by day): +1.5 ms at 60 m (16.02 -> 17.56), +1.7 at 2 m, +1.6 at 1 km
   (spread 0.1-0.3); at night +1.1 with a spread of 1.4.
 - **Water is the drawn water** (`landH`'s mark), not the map's: the coves' noise moves the shore by up to 700 m, and a test

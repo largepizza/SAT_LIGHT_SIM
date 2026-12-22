@@ -14,6 +14,10 @@
 // isotropic (a lamp seen from the side keeps its intensity), as the eye's sprites; the render's ground glitter is a
 // Lambertian surface. Where the points carry the light the render's ground keeps none of its glitter
 // (photoSceneApplyGains sets cityParams for the render), so nothing is counted twice.
+// In water (2026-12-22): a render with water in it takes every level, the near lights too, and each record carries the
+// light as the water sees it (light.w). Those go through PhotoState::mirrorEmit as the satellites and stars do: facets of
+// the waves, x Fresnel. In a city there are tens of thousands: kMirrorKeep of them, drawn with a chance that goes with
+// their light and weighted by its inverse, so the sum is every light's.
 #include "SatelliteSimPhoto.h"
 
 using namespace satphoto;
@@ -21,6 +25,7 @@ using namespace satphoto;
 namespace
 {
 constexpr uint32_t kCityCap = 262144u;       // records per exposure (the lattice in a city basin: tens of thousands)
+constexpr double kMirrorKeep = 3000.0;       // the lights drawn in water, about
 constexpr VkDeviceSize kCityHeader = 16;      // count + 3 pads (city_sprites.comp CitySensorOut)
 constexpr double kCityU = 1.25e-5;           // sat_sky.frag kSensorCityU: night map 1.0 = 0.5 cd/m^2 seen from above, in u
 constexpr double kAirScaleM = 40000.0;       // city_sprites.comp: 1/e over 40 km of sea-level air (~40 km visibility)
@@ -29,9 +34,10 @@ constexpr uint32_t kPotatoBit = 262144u;     // SatelliteSim debugDisableMask: n
 struct CityRec
 {
     glm::vec4 dirRange; // ENU direction from the eye, range (m)
-    glm::vec4 light;    // luminance x area (m^2), air path (sea-level m), lamp draw, lamp height (m)
+    glm::vec4 shore;    // the last water before it (share of the way), about its share of the waves
+    glm::vec4 light;    // luminance x area (m^2), air path (sea-level m), lamp draw, luminance x area as the water sees it
 };
-static_assert(sizeof(CityRec) == 32, "CityRec must match city_sprites.comp CitySensorRec");
+static_assert(sizeof(CityRec) == 48, "CityRec must match city_sprites.comp CitySensorRec");
 
 double smooth01(double a, double b, double x)
 {
@@ -69,6 +75,14 @@ struct SatelliteSim::PhotoState::City
         double rate[3];
     };
     std::vector<Light> lights;
+    struct Mirrored
+    {
+        glm::dvec3 enu;
+        double range, shore, rate[3];
+        uint32_t seed;
+    };
+    std::vector<Mirrored> mirrored;
+    uint32_t mirrorSeen = 0; // the records water sees, before the draw
     uint32_t gen = 0;  // PhotoState::layersGen when they were listed (another run: another place, perhaps)
     bool kept = false; // a video's exposure: the last one's lights again, while its scene render is that one's too
 
@@ -180,6 +194,8 @@ void SatelliteSim::PhotoState::cityBegin(SatelliteSim &sim)
         return;
     }
     C.lights.clear();
+    C.mirrored.clear();
+    C.mirrorSeen = 0;
     C.records = C.overflow = C.hidden = C.dimmed = C.clouded = 0;
     C.instances = 0;
     C.levels = 0;
@@ -206,11 +222,42 @@ void SatelliteSim::PhotoState::cityDestroy(VkDevice device, VulkanContext *ctx)
 struct SatelliteSim::PhotoState::CitySource final : SourceProvider
 {
     const char *name() const override { return "city"; }
+    // The same lights in the water, as the stars' (MirrorSource): up to two parts a batch, each with its own facets.
+    static void emitMirrored(PhotoState &P, City &C, const std::vector<double> &tb)
+    {
+        P.mirrorPrepare();
+        if (P.mirrorS2 <= 0.0) return;
+        const size_t n = tb.size() - 1, parts = std::min<size_t>(n, 2);
+        const uint32_t tick = (uint32_t)(int64_t)std::llround(tb[0] * 16.0);
+        const double halfDiag = std::hypot(0.5 * P.tw + std::abs(P.winDx) / P.bin, 0.5 * P.th + std::abs(P.winDy) / P.bin);
+        const double cosM = std::cos(std::min(std::acos(P.mirrorCosCull(halfDiag / P.focalPx())) + 0.2, 3.1)); // (+ a lamp's own spread)
+        for (size_t k = 0; k < parts; ++k)
+        {
+            const double t0 = tb[n * k / parts], t1 = tb[n * (k + 1) / parts], tm = 0.5 * (t0 + t1);
+            const Basis b0 = P.basisAt(t0), b1 = P.basisAt(t1);
+            const ObsFrame f0 = obsFrameAt(P.obsU, P.obsR, t0), f1 = obsFrameAt(P.obsU, P.obsR, t1), fm = obsFrameAt(P.obsU, P.obsR, tm);
+            const glm::dmat3 mask = P.sceneMaskAt(tm);
+            for (const City::Mirrored &L : C.mirrored)
+            {
+                // Its mirror image: as far under the water as the light stands over it, H = the eye's height over the water.
+                const double H = P.mirrorH, zl = L.enu.z * L.range;
+                const glm::dvec3 m = glm::normalize(glm::dvec3(L.enu.x * L.range, L.enu.y * L.range,
+                                                               -2.0 * H - zl - (L.range * L.range) / satphot::kEarthRadiusM));
+                if (glm::dot(fromEnuC(fm, m), 0.5 * (b0.z + b1.z)) < cosM) continue;
+                const double el[3] = {L.rate[0] * (t1 - t0), L.rate[1] * (t1 - t0), L.rate[2] * (t1 - t0)};
+                // (in the middle's frame, as the satellites': the ground carries the light with the eye)
+                const glm::dvec3 p0 = fm.obsEci + fromEnuC(f0, L.enu) * L.range, p1 = fm.obsEci + fromEnuC(f1, L.enu) * L.range;
+                P.mirrorEmit(b0, b1, fm, mask, p0, p1, false, el, t1 - t0, P.extinction ? P.mirrorExtK : 0.0, L.seed + tick * 131u + (uint32_t)k,
+                             L.shore);
+            }
+        }
+    }
     // The lights over one batch of sub-step boundaries: ground-fixed, so each light's sensor position follows the
     // observer's frame through the sensor's axes; one splat when it stays put, else one swept segment per sub-step.
     static void emit(PhotoState &P, City &C, const std::vector<double> &tb)
     {
         const size_t n = tb.size() - 1;
+        if (n >= 1 && !C.mirrored.empty()) emitMirrored(P, C, tb);
         if (n < 1 || C.lights.empty()) return;
         std::vector<Basis> B(n + 1);
         std::vector<ObsFrame> F(n + 1);
@@ -268,11 +315,13 @@ struct SatelliteSim::PhotoState::CitySource final : SourceProvider
         if (C.kept && !P.sceneReused())
         {
             C.lights.clear();
+            C.mirrored.clear();
             C.records = C.overflow = C.hidden = C.dimmed = C.clouded = 0;
             C.levels = 0;
             C.st = City::St::Want; // a new render: its terrain and clouds decide again which lights are seen
         }
         C.kept = false;
+        P.mirrorExtK = (double)sim.extinctionCoeff;
         if (C.st == City::St::Ready) emit(P, C, b.tb);
         else C.backlog.push_back(b.tb);
     }
@@ -319,7 +368,9 @@ struct SatelliteSim::PhotoState::CitySource final : SourceProvider
         // The eye's levels (SatelliteSim.cpp, the city_sprites dispatch), at the render's pixel: a level that ends
         // inside 1.5 x the nearest range a light can qualify at is skipped.
         C.startM = std::clamp((double)sim.citySpriteStartFootM / std::max(5.0 * C.pixAng, 1e-6), 500.0, 400000.0);
-        float prevR = 0.0f;
+        double s2 = 0.0, hW = 0.0;
+        const bool mir = P.wantMirror && sim.waterPointsOn && P.sceneWaterLand && P.sceneHasWater(s2, hW);
+        float prevR = 0.0f, prevAny = 0.0f;
         bool prevOn = false;
         for (int lv = 0; lv < kCitySpriteLevels; ++lv)
         {
@@ -330,7 +381,10 @@ struct SatelliteSim::PhotoState::CitySource final : SourceProvider
             cpc.innerM = prevOn ? prevR : 0.0f;
             prevR = cpc.radiusM;
             prevOn = on;
-            if (!on) continue;
+            if (!on && !mir) continue;
+            cpc.lampMix.z = !mir ? 0.0f : on ? 1.0f : 2.0f;
+            cpc.lampMix.w = prevAny;
+            prevAny = cpc.radiusM;
             ++C.levels;
             vkCmdPushConstants(cmd, C.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(cpc), &cpc);
             const uint32_t groups = (uint32_t)(2 * cpc.halfCells + 15) / 16;
@@ -376,15 +430,53 @@ struct SatelliteSim::PhotoState::CitySource final : SourceProvider
         const double gain = C.night * C.altShare;
         C.lights.clear();
         C.lights.reserve(nRec);
+        C.mirrored.clear();
+        C.mirrorSeen = 0;
         double nearest = 1e30;
+        int lamp = 0;
+        // A light's rate per band from its luminance x area, x what the path lets through.
+        auto rates = [&](const CityRec &r, double carry, double range, double vis, double rate[3]) {
+            const double flux = carry * kCityU / (range * range) * std::exp(-(double)r.light.y / kAirScaleM) * gain * vis;
+            if (!(flux > 0.0)) return 99.0;
+            const double m = SatelliteSim::kPhotoSceneUnitMag - 2.5 * std::log10(flux * kArcsecPerRadP * kArcsecPerRadP);
+            lamp = 0; // the first lamp whose cumulative share passes the light's draw
+            for (double acc = share[0]; lamp < 3 && (double)r.light.z >= acc; acc += share[++lamp]) {}
+            for (int b = 0; b < 3; ++b)
+                rate[b] = b < nb ? I.pointElectronsPerSec(m, b) * P.sunFac[b] * (nb >= 3 ? lampRgb[lamp][b] : 1.0) : 0.0;
+            return m;
+        };
+        double mirrorSum = 0.0;
+        auto mirrorWeight = [](const CityRec &r) {
+            return (double)r.light.w * (double)r.shore.y / ((double)r.dirRange.w * (double)r.dirRange.w) * std::exp(-(double)r.light.y / kAirScaleM);
+        };
+        for (uint32_t i = 0; i < nRec; ++i)
+            if (recs[i].light.w > 0.0f && recs[i].dirRange.w > 0.0f) mirrorSum += mirrorWeight(recs[i]);
         for (uint32_t i = 0; i < nRec; ++i)
         {
             const CityRec &r = recs[i];
             const double range = (double)r.dirRange.w;
-            if (!(range > 0.0) || !(r.light.x > 0.0f)) continue;
+            if (!(range > 0.0) || !(r.light.x > 0.0f || r.light.w > 0.0f)) continue;
             const glm::dvec3 enu = glm::normalize(glm::dvec3(r.dirRange.x, r.dirRange.y, r.dirRange.z));
             double cloudT = 1.0;
             double vis = P.sceneGroundVisible(enu, range, &cloudT);
+            if (r.light.w > 0.0f && vis * cloudT > 0.0)
+            {
+                ++C.mirrorSeen;
+                uint32_t id; // the light's own: its place in the world is not in the record, its lamp draw is as good
+                std::memcpy(&id, &r.light.z, 4);
+                id = id * 2654435761u ^ (id >> 15);
+                const double keep = std::min(kMirrorKeep * mirrorWeight(r) / mirrorSum, 1.0);
+                if (((double)(id >> 8) + 0.5) / 16777216.0 < keep)
+                {
+                    City::Mirrored M;
+                    M.enu = enu;
+                    M.range = range;
+                    M.shore = std::clamp((double)r.shore.x, 0.0, 1.0);
+                    M.seed = id;
+                    if (rates(r, (double)r.light.w, range, vis * cloudT / keep, M.rate) < 98.0) C.mirrored.push_back(M);
+                }
+            }
+            if (!(r.light.x > 0.0f)) continue;
             if (vis <= 0.0)
             {
                 ++C.hidden;
@@ -398,15 +490,10 @@ struct SatelliteSim::PhotoState::CitySource final : SourceProvider
                 continue;
             }
             vis *= cloudT;
-            const double flux = (double)r.light.x * kCityU / (range * range) * std::exp(-(double)r.light.y / kAirScaleM) * gain * vis;
-            if (!(flux > 0.0)) continue;
-            const double m = SatelliteSim::kPhotoSceneUnitMag - 2.5 * std::log10(flux * kArcsecPerRadP * kArcsecPerRadP);
-            int lamp = 0; // the first lamp whose cumulative share passes the light's draw
-            for (double acc = share[0]; lamp < 3 && (double)r.light.z >= acc; acc += share[++lamp]) {}
             City::Light L;
             L.enu = enu;
-            for (int b = 0; b < 3; ++b)
-                L.rate[b] = b < nb ? I.pointElectronsPerSec(m, b) * P.sunFac[b] * (nb >= 3 ? lampRgb[lamp][b] : 1.0) : 0.0;
+            const double m = rates(r, (double)r.light.x, range, vis, L.rate);
+            if (m > 98.0) continue;
             for (int b = 0; b < 3; ++b) C.ePerS[b] += L.rate[b];
             C.brightestV = std::min(C.brightestV, m);
             nearest = std::min(nearest, range);
@@ -447,6 +534,8 @@ nlohmann::json SatelliteSim::PhotoState::cityJson() const
     j["records"] = C.records;
     j["overflow"] = C.overflow;
     j["lights"] = C.lights.size();
+    j["mirrored"] = C.mirrored.size(); // drawn in water, of mirror_seen it sees
+    j["mirror_seen"] = C.mirrorSeen;
     j["behind_terrain"] = C.hidden;
     j["partly_hidden"] = C.dimmed;
     j["behind_cloud"] = C.clouded; // (the clouds let under 2 % of it through)

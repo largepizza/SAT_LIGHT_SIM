@@ -7930,6 +7930,10 @@ void main() {
                     gSeaBreeze = max(max(kLakeDayBreeze * smoothstep(-0.1, 0.2, sunDirENU.w), smoothstep(1.3, 2.2, seaState)),
                                      smoothstep(5000.0, 18000.0, dSh));
             }
+            else if (sunDirENU.w < 0.2 && dist < 100000.0) {   // a harbour or a fjord on a still night
+                float dSh = (textureLod(earthSpecTex, uvSurf, 0.0).r - 0.5) * 2.0 * kShoreSdfMaxM;
+                if (dSh < 14000.0) gSeaBreeze = shelterBreeze(seaShelter(earthSpecTex, uvSurf, dSh), sunDirENU.w, seaState);
+            }
 #endif
             gSeaAmp    = seaState * seaAmpK;
             gSeaChoppy = clamp((seaState - 1.0) * 1.2, -1.2, 2.0);
