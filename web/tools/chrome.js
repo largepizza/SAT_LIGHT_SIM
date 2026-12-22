@@ -1,12 +1,14 @@
-// One headless Chrome of our own: its own profile folder, killed by its own process id.
+// One headless Chrome of our own: its own profile folder, killed by its own process id. `keep` names a profile folder that
+// stays: Chrome's cache of compiled shaders is in it, one per page origin (so the server's port must stay the same too).
 const fs = require('fs'), path = require('path'), os = require('os');
 const { spawn, execFileSync } = require('child_process');
 const CANDIDATES = [process.env.CHROME, 'C:/Program Files/Google/Chrome/Application/chrome.exe',
   'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', '/usr/bin/google-chrome', '/usr/bin/chromium'];
-exports.launch = (url, { software = true, headless = true, port = 0, size = '1280,720', args = [] } = {}) => {
+exports.launch = (url, { software = true, headless = true, port = 0, size = '1280,720', args = [], keep = '' } = {}) => {
   const exe = CANDIDATES.find(p => p && fs.existsSync(p));
   if (!exe) throw new Error('no Chrome found: set CHROME');
-  const profile = fs.mkdtempSync(path.join(process.env.WEB_TMP || os.tmpdir(), 'satweb-'));
+  const base = process.env.WEB_TMP || os.tmpdir();
+  const profile = keep ? path.join(base, keep) : fs.mkdtempSync(path.join(base, 'satweb-'));
   const flags = [`--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--disable-extensions',
     '--enable-unsafe-webgpu', '--enable-webgpu-developer-features', `--window-size=${size}`, '--autoplay-policy=no-user-gesture-required', ...args];
   if (headless) flags.unshift('--headless=new');
@@ -23,10 +25,21 @@ exports.launch = (url, { software = true, headless = true, port = 0, size = '128
       if (process.platform === 'win32') execFileSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
       else child.kill('SIGKILL');
     } catch (e) {}
-    for (let i = 0; i < 10; i++) try { fs.rmSync(profile, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); break; } catch (e) {}
+    if (!keep) for (let i = 0; i < 10; i++) try { fs.rmSync(profile, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); break; } catch (e) {}
   };
   process.on('exit', kill);
-  return { child, kill, profile };
+  // Asked to close first: what it still holds for its caches is written.
+  const close = async () => {
+    if (keep && port && !dead) try {
+      const { webSocketDebuggerUrl } = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json();
+      const ws = new WebSocket(webSocketDebuggerUrl);
+      await new Promise((r, x) => { ws.onopen = r; ws.onerror = x; });
+      ws.send('{"id":1,"method":"Browser.close"}');
+      for (let i = 0; i < 50 && child.exitCode === null; i++) await new Promise(r => setTimeout(r, 100));
+    } catch (e) {}
+    kill();
+  };
+  return { child, kill, close, profile };
 };
 // Megabytes held by the graphics process of the browser with this DevTools port. The software adapter can take 30 GB to
 // compile one large shader: whoever leaves a browser running watches this.

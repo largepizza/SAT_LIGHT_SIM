@@ -2,6 +2,7 @@
 //   node web/tools/run.js <script.satcmd | -c "cmd; cmd"> [--out dir] [--size WxH] [--timeout s] [--gpu] [--shot s,s] [--build dir]
 // The commands are the desktop harness's (docs/HARNESS.md); results.jsonl and captures/ land in the out folder.
 // Chrome's software adapter is the default: slow, but it leaves the graphics card alone. --gpu uses the real one.
+// (--gpu keeps its browser profile, and so the compiled shaders, from run to run; --cold starts with none.)
 // --live keeps the app open for batches from `node web/tools/live.js` (its address goes to <out>/live.json).
 // --free runs the app as a visitor sees it (no harness), for `node web/tools/input.js`.
 // --mem <MB> ends the run when the browser's graphics process holds more (default 9000).
@@ -14,6 +15,7 @@ for (let i = 2; i < process.argv.length; i++) {
   const a = process.argv[i];
   if (a === '-c') cmds = process.argv[++i].split(';').map(s => s.trim()).join('\n');
   else if (a === '--gpu') opt.gpu = true;
+  else if (a === '--cold') opt.cold = true;
   else if (a === '--live') opt.live = true;
   else if (a === '--free') opt.free = true;
   else if (a.startsWith('--')) opt[a.slice(2)] = process.argv[++i];
@@ -26,10 +28,11 @@ const t0 = Date.now(), since = () => ((Date.now() - t0) / 1000).toFixed(1);
 let chrome, srv, files = 0, over = false, nBatch = 0;
 const queue = [], waiting = new Map(), idle = [];      // live: batches to run, clients to answer, the page's open request
 const give = () => { while (queue.length && idle.length) idle.shift().end(JSON.stringify(queue.shift())); };
-const finish = code => {
+const finish = async code => {
   if (over) return; over = true;
   for (const r of waiting.values()) r.end(JSON.stringify({ error: `the app ended (${code})` }));
-  chrome && chrome.kill(); srv && srv.server.close(); logf.end();
+  if (chrome) await chrome.close();
+  srv && srv.server.close(); logf.end();
   console.log(`exit ${code} after ${since()} s, ${files} files -> ${opt.out}`);
   setTimeout(() => process.exit(code), 200);
 };
@@ -43,7 +46,8 @@ async function cdp(port, method, params) {
   return res.result;
 }
 (async () => {
-  srv = await serve(path.resolve(opt.build), 0, {
+  const keep = opt.gpu && !opt.cold;
+  srv = await serve(path.resolve(opt.build), keep ? 8791 : 0, {
     log: s => logf.write(s.split('\n').map(l => `${since()} ${l}`).join('\n') + '\n'),
     file: (p, b) => { const f = path.join(opt.out, path.normalize(p).replace(/^(\.\.[\\/])+/, '')); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, b); files++; },
     exit: finish,
@@ -61,7 +65,7 @@ async function cdp(port, method, params) {
   if (opt.textures) q.set('textures', opt.textures);
   const port = 20000 + Math.floor(Math.random() * 20000);
   if (opt.live || opt.free) fs.writeFileSync(path.join(opt.out, 'live.json'), JSON.stringify({ url: srv.url, pid: process.pid, port }));
-  chrome = launch(srv.url + '?' + q, { software: !opt.gpu, size: opt.size.replace('x', ','), port });
+  chrome = launch(srv.url + '?' + q, { software: !opt.gpu, size: opt.size.replace('x', ','), port, keep: keep ? 'satweb_gpu' : '' });
   for (const s of opt.shot.split(',').filter(Boolean).map(Number))
     setTimeout(async () => {
       try { const r = await cdp(port, 'Page.captureScreenshot', { format: 'png' }); fs.writeFileSync(path.join(opt.out, `page_${s}s.png`), Buffer.from(r.data, 'base64')); console.log(`screenshot at ${s} s`); }
