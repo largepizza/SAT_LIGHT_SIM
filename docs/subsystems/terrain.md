@@ -358,16 +358,18 @@ Read it at the start of any terrain-related session before making changes.
   29 (background-only, satellites/stars/UI always native res) — see "Subsystem: Resolution
   Scaling" below.
 
-### Streamed elevation (2026-12-22, browser build) — `shaders/include/terrain_stream.glsl`, `SatelliteSimTerrainStream.cpp`
+### Streamed elevation (2026-12-22) — `shaders/include/terrain_stream.glsl`, `SatelliteSimTerrainStream.cpp`
 
 Real ground round the observer from public web-mercator elevation tiles (Terrain Tiles on AWS's open data: 256 px,
 terrarium PNG, zoom 7-13, ~13-19 m a pixel at the finest), baked into the terrain clipmap in place of the DEM and its
-procedural detail. Compiled in with `SAT_TERRAIN_STREAM` / `-DTD_STREAM`, which only the browser build sets (it has the
-fetch). `clouds.terrain_stream` 1 = on. Without the define the shaders and the clipmap do what they did.
+procedural detail. Compiled in with `SAT_TERRAIN_STREAM` / `-DTD_STREAM` where there is a fetch: the browser build
+(`web/vkwgpu/platform.cpp`) and Windows (`src/TileFetch.cpp`: WinHTTP, 8 threads, what was fetched kept in
+`%LOCALAPPDATA%/SatLightSim/tile_cache`, 1 GB at most, shared with harness runs; CMake option `SAT_TERRAIN_STREAM`).
+`clouds.terrain_stream` 1 = on. Without the define the shaders and the clipmap do what they did.
 
 - **Not south of 60 S** (`kTsSouth`): the tiles hold a coarse sea-floor model there (no Hut Point at McMurdo, the ice
   shelves under the sea), so none is asked for and the global map stands in, as for any missing tile.
-- **One place reads the tiles: the clipmap's bake.** The marches, the raster mesh and the sky pass read the clipmap as
+- **One place reads the elevation tiles: the clipmap's bake.** The marches, the raster mesh and the sky pass read the clipmap as
   before, so the tiles cost them nothing and need no texture binding of theirs (the sky pass has none to spare).
 - **A holds the GROUND, not the detail** (the difference from the desktop's clipmap): DEM, tiles, octaves and erosion in
   one number, negative in the sea. `tsGround` is one gather where the desktop's march reads the DEM, the water map, A and
@@ -398,6 +400,37 @@ fetch). `clouds.terrain_stream` 1 = on. Without the define the shaders and the c
 - The passes that stand things on the ground (`city_sprites`, `bolt_ground`, `wildfire_ground`) have `_clip` variants
   that read the streamed ground (set 1 = `tcSet`), built and used in the browser only.
 - Known limits: the clouds' terrain sun (`cloud_v2_terrsun.comp`) and the weather cube's ground stay on the DEM.
+
+### Streamed ground colour (2026-12-22) — `shaders/include/ground_imagery.glsl`, `SatelliteSimGroundImagery.cpp`
+
+Satellite pictures round the observer over the 5-km day map: EOxCloudless 2016 (EOX, Sentinel-2, 10 m), web-mercator JPEG
+tiles of 256 px, zoom 14-6, fetched like the elevation (same `SAT_TERRAIN_STREAM`). `clouds.ground_imagery` 1 = on.
+
+- **The licence decides the year**: 2016 (world) and 2017 (Europe only) are CC BY 4.0; 2018 on are CC BY-NC-SA. The credit is
+  in Settings > Attributions. The service is free and slows down heavy users: 12 requests in flight, a pause that doubles
+  after a failure (2 s to 60 s). A busy public site needs its own copy of the tiles.
+- **Read by the sky shader itself** (`giGround`, set 1 binding 5), not baked into the clipmap: the sampler's own trilinear
+  and 8x anisotropic filtering on the original pixels is crisper at grazing angles than a resampled level, for one or two
+  fetches. The pixel's footprint on the map is worked out from the ray and the DEM's normal, not from `dFdx`: no seams at
+  silhouettes.
+- **One layer of 2048 x 2048 a zoom, toroidal by tile** (8 x 8 tiles), BC7, five mips made per tile: 50 MB. The encoder is mode
+  6 only (`bc7Block`), 3.5 ms a tile in the browser with the tone and the mips, on the elevation's decoder thread.
+- **Tone** (`assets/textures/imagery_tone.png`, `tools/imagery_tone.py`): the pictures are made for screens (steep, saturated),
+  the day map is what the lighting is tuned to. A pixel is c^(0.73, 0.78, 1.0) x the two maps' ratio over ~40 km of land;
+  brightness whole, tint whole at zoom 6 and half from zoom 11: the day map's deserts are pink. From orbit the change-over
+  to the day map (over the last 256 pixels of zoom 6's window) does not show.
+- **What stands back for it**: invented fields everywhere (`imgA`; they were drawn in the Grand Canyon); city plans, beaches
+  and the city texture where the picture resolves the ground (`imgK`, a pixel over ~0.5-1.2 m), so close up, where 10 m
+  are a smear, the procedural city returns on the day map's colour, and only where the night map says city (`cityLum` over
+  ~0.12-0.35; Grand Canyon Village's faint light drew parcels and roads over the cliffs). Rock and snow by slope never; the
+  fine mottle always.
+- **Cost** (3070 Ti, 1600x900, built-in settings, 3 interleaved reps of 60 frames, on / off): the canyon at 300 m 16.44 / 16.51 ms,
+  420 km up 17.13 / 17.08: none measurable.
+- **City lights are untouched**: the night map, the sprites and the street plan stay the authority at night.
+- Land only: the sea and the lakes are the app's. Not in Planetarium (its ground has no clipmap set), the environment probes
+  or the mirrors.
+- Known limits: the pictures have their own sunlight and shadows (mid-morning) baked in; south-west China and parts of the
+  tropics are hazy or cloudy in the 2016 mosaic.
 
 ### Procedural terrain detail (2026-09-25) — `shaders/include/terrain_detail.glsl`
 

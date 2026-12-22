@@ -423,7 +423,10 @@ saturation instead of flattening to grey. Not in SKY_LITE (SPIR-V budget) nor in
 
 The eye view's dark-site night sky has the natural sky's own light in it: a neutral veil behind the clouds, brighter
 toward the horizon, and airglow bands in the same colour. Shader only (`sat_sky.frag`, macro `SKY_NIGHT_VEIL` =
-`SKY_EYE_PHOTO_COLOURS && !SKY_SENSOR`): the eye's own sky variants. Not in SKY_LITE (budget), probes / mirrors
+`SKY_EYE_PHOTO_COLOURS && !SKY_SENSOR`, or SKY_LITE): the eye's own sky variants. **SKY_LITE has it since 2026-12-22**,
+without the terms of `eye_photo_colours` (221,740 of its 230,400 bytes): Planetarium's night was the airglow lines' olive
+where Low's was grey, which the browser version, whose first picture is Planetarium's, showed to everyone. The same day the
+airglow gain's default went from 0.77 to 0.25, the user's own setting (a saved 0.77 migrates). Not in probes / mirrors
 (SKY_ENV, SKY_REFL) or the sensor's variants, whose SPIR-V is byte-identical to before (photo mode and `sensorscene`
 with `gains=eye` are unchanged). No setting, no C++, no new texture or UBO field.
 

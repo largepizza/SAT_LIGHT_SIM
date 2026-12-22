@@ -42,6 +42,7 @@ A visitor downloads only the files the app opens.
 | `run.js --free`, then `tools/input.js <out> "move x y; click x y; key Tab; shot a"` | The app as a visitor sees it, with real mouse and keyboard events. |
 | `tools/compare.py <web captures> <desktop captures> a=b ... -o sheet.png` | Web and desktop side by side, with the mean difference. Match `moon.sky_exposure` of the two states first: `set clouds_v2.auto_exposure 0`, `set clouds_v2.exposure_ev X`. |
 | `tools/check_layouts.py <web shaders> <desktop shaders>` | Every buffer member's offset, type and stride against the desktop's SPIR-V. `sat_orbit`'s `beamGlowDome` is the one intended difference. |
+| `tools/film.js <out> <seconds> [step] "<actions>"` | Films a visit (pictures by time) and clicks, types, takes shots and evaluates at given seconds; started beside `gpu_run.py --free`. |
 | `tools/gpu_run.py <script> --out <dir>` | A run on the real graphics card. It waits its turn in the desktop harness's launch queue and holds it while the browser is open. `perf` has GPU times per pass there. |
 | `tools/fold_shaders.py web/build <folder>`, then `run.js --build <folder> --textures 19` | The terrain clipmap on the software adapter: its sky shader takes 18-19 textures, three more than fit. |
 | `tools/inline_size.py web/build/shaders/<name>.spv [--top N] [--of f]` | How large a shader is once every function is written out where it is called, and what makes it so. See "Build time" below. |
@@ -138,6 +139,14 @@ What WebGPU lacks, and what stands in for it:
   item in a loop that runs on several threads.
 - **Environment variables**: `?env=NAME=value,...` (`run.js --env`).
 - **Esc** closes windows and leaves the mouse look, but never ends the page (`src/App.cpp`).
+- **The captured mouse** (`vkwgpu/window.cpp`, `Module.vkwLock`): a browser gives the mouse only to a page that was just
+  clicked or typed in, and takes it back on Esc. The app asks for it once, when its mouse look starts, which after a long load
+  is refused. While what it wants and has differ, the page keeps the mouse's movement from the app, says "Click to look
+  around", and asks again at the next click (which the app does not see) or key. Esc puts the app in its menu mode
+  (`webMouseLost`, `SatelliteSimFps.cpp`).
+- **Close-ups while Planetarium stands in**: the satellite shaders come right after the two longest of Low's in
+  `page/warm.json`, the environment probes start as soon as theirs are there (`SatEnvProbes::compiled`), and once there
+  is a picture the page's note is a small box over it, not a black page.
 
 ### Build time
 

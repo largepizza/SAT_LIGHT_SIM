@@ -370,9 +370,10 @@ const float kSensorHazeTau   = 0.10;   // the fog / dust layer at its default am
 #endif
 // The eye's natural night sky (2026-12-16, issue_20261215_203134; sky-bodies.md "The eye's natural night sky"): the
 // natural sky's own light as a veil behind the clouds, the airglow bands and the tonemap in its colour. The eye's
-// own variants only: not SKY_LITE (its SPIR-V budget), not a probe / mirror, and not the sensor's (photo mode's
-// render and its `gains=eye` probe are as they were, byte for byte).
-#if defined(SKY_EYE_PHOTO_COLOURS) && !defined(SKY_SENSOR)
+// own variants only: not a probe / mirror, and not the sensor's (photo mode's render and its `gains=eye` probe are as
+// they were, byte for byte). SKY_LITE too since 2026-12-22 (Planetarium's night was olive where Low's is grey), without
+// the shares that belong to eye_photo_colours, which it has not got.
+#if (defined(SKY_EYE_PHOTO_COLOURS) && !defined(SKY_SENSOR)) || defined(SKY_LITE)
 #define SKY_NIGHT_VEIL 1
 #endif
 // The debug views (harness `debugview`, cloud.terrainDebugView) are compiled out of the sky TAA variant, the one players
@@ -409,6 +410,10 @@ layout(location = 1) out float outDepthCopy;
 #if defined(TD_CLIPMAP) && !defined(SKY_ENV) && !defined(SKY_LITE) && !defined(SKY_ONLY) && !defined(SKY_OCEAN_ONLY)
 #define SKY_TERRAIN_RASTER
 layout(set = TD_CLIP_SET, binding = 3, r32f) uniform readonly image2D tdRasterT;
+#ifdef TD_STREAM
+#define SKY_IMAGERY   // satellite pictures of the ground round the observer, over the day map
+#include "ground_imagery.glsl"
+#endif
 #endif
 #include "atmosphere.glsl" // line-of-sight extinction (atmExtinctionMag)
 #include "darksky.glsl"   // dark-sky exposure gate (Milky Way / zodiacal)
@@ -6027,7 +6032,13 @@ void main() {
                       * ((1.0 - clamp((sA + 0.15) / 0.3, 0.0, 1.0)) * 0.6 * (1.0 - 0.727 * clamp(cloud.airglowCoverageGain, 0.0, 1.0))
                          * mix(cloud.skyGlareVisibility, 1.0, 1.0 - clamp((obsEffH - 40000.0) / 60000.0, 0.0, 1.0)));
     }
-    color += accumAirglow * kAirglowScale * cloud.airglowGain;
+    eyeAgV = accumAirglow * (kAirglowScale * cloud.airglowGain);
+    // In the air and against the sky, the colour the eye sees the natural sky in (the full sky's, below), so that no
+    // exposure turns the night olive; the limb from above the air keeps its lines. (No gate on sunlit air: the bands are
+    // grey light there too, and small beside it.)
+    vec3  eyeNatHue = mix(cloud.nightSkyTint.rgb, vec3(0.90, 1.00, 1.24), cloud.mwLook2.y);
+    float eyeNatK   = tSurface > 0.0 ? 0.0 : 1.0 - clamp((obsEffH - 40000.0) / 60000.0, 0.0, 1.0);
+    color += mix(eyeAgV, eyeNatHue * dot(eyeAgV, vec3(0.2126, 0.7152, 0.0722)), eyeNatK);
 #else
     // The Sun's glare gate above the air (2026-11-12), the Milky Way's and the zodiacal light's: with the Sun on screen
     // from orbit (or the eye sunlit, sunlitBgVisibility) the limb's airglow line stayed at full brightness beside the
@@ -6590,6 +6601,23 @@ void main() {
             }
         }
 #endif
+        // The ground as a satellite sees it (ground_imagery.glsl), over the day map wherever its tiles have arrived.
+        // imgA = its share: no invented fields there. imgK = that where the picture resolves the ground: what else is drawn
+        // below in place of detail the day map lacks (city plans, beaches, rock on slopes) stands back by it, and returns
+        // close up, where the picture's 10 m are a smear.
+        float imgA = 0.0, imgK = 0.0;
+        vec3  mapC = dayColor;   // the day map's own
+#ifdef SKY_IMAGERY
+        if (tHit > 0.0 || (tSeaLvl > 0.0 && waterPx != 1)) {
+            vec3  gQ = tHit > 0.0 ? terrainQ : vec3(0.0, 0.0, obsEffH + 2.0) + tSeaLvl * dir;
+            vec3  gN = dot(terrainNormDem, terrainNormDem) > 0.5 && tHit > 0.0 ? terrainNormDem : normalize(hitPt);
+            float gFoot;
+            vec4  g  = giGround(gQ, dir, tHit > 0.0 ? tHit : tSeaLvl, gN, pixAngle, enuX, enuY, enuZ, gFoot);
+            dayColor = mix(dayColor, g.rgb, g.a);
+            imgA     = g.a;
+            imgK     = g.a * smoothstep(0.5, 1.2, gFoot);
+        }
+#endif
         // Launch pads (2026-10-19, padGroundAt): the flat parts of the sites near the observer. Inside a pad's exclusion
         // radius the night map is cut to its base, so no city grid, glitter, detail texture or farm is drawn there; the
         // pad's own lamps and floodlit concrete stand in for its light.
@@ -6615,7 +6643,7 @@ void main() {
                 float wet  = smoothstep(0.05, 0.22, (dayColor.b - 0.5 * (dayColor.r + dayColor.g)) / max(lumD, 0.02));
                 float nz   = 0.65 * padValueNoise(cP / 420.0) + 0.35 * padValueNoise(cP / 90.0 + 17.3);
                 vec3  land = cloud.coastCol[cI].rgb * (0.7 + 0.6 * nz);
-                dayColor   = mix(dayColor, land, max(wet, 0.75) * cK);   // (the 5-km map is a guess here anyway)
+                dayColor   = mix(dayColor, land, max(wet, 0.75) * cK * (1.0 - imgK));   // (the 5-km map is a guess here anyway)
             }
         }
         // Wildfire burn scars (2026-10-24, fireScarAt): the burnt ground behind the fronts, black with grey-white ash,
@@ -6772,7 +6800,7 @@ void main() {
                     // procedural street lamps/pools sit cleanly on the terrain without tiled seams.
                     dayColor   = mix(dayColor,   dayDetail,   cityMask * clamp(dayTex, 0.0, 1.0) * twilightFrac);
 #else
-                    dayColor   = mix(dayColor,   dayDetail,   cityMask * clamp(dayTex, 0.0, 1.0));
+                    dayColor   = mix(dayColor,   dayDetail,   cityMask * clamp(dayTex, 0.0, 1.0) * (1.0 - imgK));
                     nightColor = mix(nightColor, nightDetail, cityMask * (1.0 - cityPatStrength));
 #endif
                 }
@@ -6933,11 +6961,13 @@ void main() {
                     cityL   = cityLayout(cQ, enuX, enuY, enuZ, cityLum, cFoot < cloud.cityLod.y);
                     cityLOk = true;
 #if !defined(SKY_ENV) && !defined(SKY_LITE)
-                    float presence = smoothstep(0.002, 0.03, cityLum) * cloud.cityLightsStrength;
+                    float presence = smoothstep(0.002, 0.03, cityLum) * cloud.cityLightsStrength * (1.0 - imgK)
+                                   * mix(1.0, smoothstep(0.12, 0.35, cityLum), imgA);   // (over a picture: a city's streets close up, not a village's)
                     // The city's base is the map's BRIGHTNESS, not its hue: its 5-km texels take the sea's blue
                     // along a coast and the fields' green inland, and every roof and street inherited it (user
                     // snapshot 6, a blue Tokyo). Faded with the pattern, so the unresolved hue is unchanged.
                     float cFade = 1.0 - smoothstep(0.5 * cloud.cityLod.w, 0.95 * cloud.cityLod.w, cFoot);
+                    dayColor = mix(dayColor, mapC, imgA * presence);   // (not the picture's real roofs under ours)
                     float dLum  = dot(dayColor, vec3(0.2126, 0.7152, 0.0722));
                     dayColor = mix(dayColor, dLum * vec3(1.03, 1.0, 0.95), 0.85 * presence * cFade);
                     dayColor *= mix(vec3(1.0), clamp(cityDayAlbedo(cityL, cFoot, 0.85 * cFade), vec3(0.0), vec3(4.0)), presence);
@@ -6946,7 +6976,7 @@ void main() {
 #if !defined(SKY_ENV) && !defined(SKY_LITE)
                 // Review 7: past the layout, the far day pattern (to a ~4-km footprint: from LEO too).
                 if (cFoot > 80.0 && cFoot < 4000.0) {
-                    float presence = smoothstep(0.002, 0.03, cityLum) * cloud.cityLightsStrength;
+                    float presence = smoothstep(0.002, 0.03, cityLum) * cloud.cityLightsStrength * (1.0 - imgK);
                     float wFar = smoothstep(80.0, 200.0, cFoot) * (1.0 - smoothstep(2000.0, 4000.0, cFoot));
                     float dLum = dot(dayColor, vec3(0.2126, 0.7152, 0.0722));
                     dayColor = mix(dayColor, dLum * vec3(1.03, 1.0, 0.95), 0.6 * presence * wFar);
@@ -6960,7 +6990,7 @@ void main() {
         float farmWet = 0.0;   // flooded paddies' open water (review 8): a sky reflection + sun glint below
         // ── Farmland (rural, where the day map is cultivated: not forest, desert, snow, steep, city) ──
 #if !defined(SKY_ENV) && !defined(SKY_LITE)   // tdEnabled() is false there: no farms, roof PV or beaches
-        if (cityLand && cloud.cityLightsStrength > 0.0 && tdEnabled()) {
+        if (cityLand && cloud.cityLightsStrength > 0.0 && tdEnabled() && imgA < 0.99) {
             float fT    = tHit > 0.0 ? tHit : tSeaLvl;
             float fFoot = pixAngle * fT / max(abs(dot(dir, shadingN)), 0.2);
             // Review 8: the range is a setting ("Ground pattern range (m/px)", groundPatternFootM, 400 as before).
@@ -6997,7 +7027,7 @@ void main() {
                     vec3  fr = farmDayAlbedo(fQ, enuX, enuY, enuZ, uvSurf.x * 360.0 - 180.0, 90.0 - uvSurf.y * 180.0,
                                              green, dry, fFoot, fWet);
                     float tFade = 1.0 - smoothstep(0.55 * gpR, 0.9 * gpR, fFoot);
-                    float fW    = farm * tFade * cloud.cityLightsStrength * (1.0 - solarParkK) * (1.0 - padG.excl);
+                    float fW    = farm * tFade * cloud.cityLightsStrength * (1.0 - solarParkK) * (1.0 - padG.excl) * (1.0 - imgA);
                     dayColor *= mix(vec3(1.0), clamp(fr, vec3(0.0), vec3(4.0)), fW);
                     farmWet = fWet * fW;
                 }
@@ -7062,7 +7092,7 @@ void main() {
                     // Waterline coverage (2026-09-30): the other half of the ocean side's blend — the pixel the
                     // line crosses is partly water (a dark albedo stands in for it).
                     sand = mix(sand, vec3(0.02, 0.045, 0.07), 0.5 * (1.0 - smoothstep(0.0, bFoot, dLand)));
-                    dayColor = mix(dayColor, sand, bw * cloud.terrainMaterialStrength * (1.0 - smoothstep(200.0, 350.0, bFoot)));
+                    dayColor = mix(dayColor, sand, bw * cloud.terrainMaterialStrength * (1.0 - smoothstep(200.0, 350.0, bFoot)) * (1.0 - imgK));
                 }
             }
         }
@@ -7096,10 +7126,11 @@ void main() {
                 vec3  rockBare = mix(vec3(lum), day, 0.35) * (0.72 + 0.18 * m);
                 vec3  rock     = mix(rockBare, vec3(0.20, 0.19, 0.17) * (0.85 + 0.25 * m), snowMap);
                 vec3  alb      = day * (1.0 + 0.32 * m) * (1.0 + 0.12 * dn);
+                vec3  albImg   = alb;   // a satellite's picture has its own rock and snow: the mottle alone
                 alb = mix(alb, rock, terrainMatSteep * 0.85);
                 terrainMatSnow = snowMap * (1.0 - smoothstep(0.22, 0.48, 1.0 - nUp + 0.12 * m - 0.06 * dn));
                 alb = mix(alb, vec3(0.80, 0.82, 0.86) * (0.96 + 0.06 * m), terrainMatSnow);
-                dayColor  = mix(dayColor, alb, ms);
+                dayColor  = mix(dayColor, mix(alb, albImg, imgA), ms);
                 terrainAO = mix(1.0, 0.68 + 0.32 * smoothstep(-0.9, 0.6, dn), ms * terrainDet.rough);
             }
         }
@@ -9126,6 +9157,8 @@ void main() {
         vec3 xe = exposure * color;
         if (cv2.tone.x > 0.5) {
             color = skyAgX(xe);   // (SKY_LITE too since 2026-11-21: Planetarium's light is the full sky's)
+#if defined(SKY_EYE_PHOTO_COLOURS) || defined(SKY_NIGHT_VEIL)
+            float hk = 0.0;
 #ifdef SKY_EYE_PHOTO_COLOURS
             // At night and in twilight the sky keeps its hue through the tonemap (photo mode's stretch is one curve
             // for all three bands): AgX's luminance, the scene's chromaticity. AgX's look (saturation 1.4 and a power
@@ -9133,8 +9166,9 @@ void main() {
             // sky's 1.35 : 1 : 0.80 left it 2.7 : 1 : 0.41 at a night exposure, twilight's 0.46 : 1 : 2.3 came out
             // 0.01 : 1 : 11. Clear sky only (not terrain, and weighted by cloudBlock so clouds keep AgX's look);
             // highlights past half of white go back to AgX's roll-off; off above Sun 0, full from Sun -2 deg.
-            float hk = eyePhotoK * (1.0 - smoothstep(-0.035, 0.0, sunDirENU.w)) * ((tSurface > 0.0) ? 0.0 : 1.0)
+            hk = eyePhotoK * (1.0 - smoothstep(-0.035, 0.0, sunDirENU.w)) * ((tSurface > 0.0) ? 0.0 : 1.0)
                      * clamp(cloudBlock, 0.0, 1.0);
+#endif
 #ifdef SKY_NIGHT_VEIL
             // The eye's natural night sky: the same for the airglow bands' part of the pixel's light (eyeNatK: 0 on
             // terrain, by day and in civil twilight). The rest (a city's dome, an aurora, lit cloud) keeps AgX's look.

@@ -1283,6 +1283,7 @@ VkResult vkAcquireNextImageKHR(VkDevice, VkSwapchainKHR s, uint64_t, VkSemaphore
     if (f) f->signaled = true;
     return VK_SUCCESS;
 }
+EM_JS(void, vkw_presented, (), { Module.frames = (Module.frames | 0) + 1; });   // (boot.js: from then on its notes lie over the picture)
 VkResult vkQueuePresentKHR(VkQueue, const VkPresentInfoKHR *p)
 {
     VkImage im = p->pSwapchains[0]->images[p->pImageIndices[0]];
@@ -1298,6 +1299,7 @@ VkResult vkQueuePresentKHR(VkQueue, const VkPresentInfoKHR *p)
     WGPUCommandBuffer c = wgpuCommandEncoderFinish(e, nullptr);
     wgpuQueueSubmit(queue(), 1, &c);
     wgpuCommandBufferRelease(c);
+    vkw_presented();
     wgpuCommandEncoderRelease(e);
     wgpuTextureRelease(st.texture);
     return VK_SUCCESS;

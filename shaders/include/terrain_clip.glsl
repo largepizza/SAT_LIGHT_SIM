@@ -51,12 +51,14 @@ layout(std140, set = TD_CLIP_SET, binding = TD_CLIP_UBO_BINDING) uniform TdClip 
     vec4 tcAxE;                   // the anchor's east (ECEF)
     vec4 tcAxN;                   // the anchor's north (ECEF)
     vec4 tcAxU;                   // the anchor's up (ECEF); w = the finest level baked (levels below it are not read)
-    vec4 tcObs;                   // the observer's sea-level point in the anchor's frame (m): x east, y north, z up
+    vec4 tcObs;                   // the observer's sea-level point in the anchor's frame (m): x east, y north, z up; w = ground imagery on
     vec4 tcLevel[kTcLevels];      // xy = the observer's cell mod kTcN, zw = the fraction inside it
     ivec4 tcCell[kTcLevels];      // xy = the observer's absolute cell (the bake)
 #ifdef TD_STREAM
     vec4  tsPx[7];                // per zoom: xy = the observer's pixel in the window, z = pixels a radian, w = m a pixel
     ivec4 tsWin[7];               // per zoom: xy = the window's first tile mod 6, zw = its tiles that have arrived (18 + 18 bits)
+    vec4  giPx[9];                // the same for the ground's colour (ground_imagery.glsl), windows of 8 x 8 tiles
+    ivec4 giWin[9];
 #endif
 };
 

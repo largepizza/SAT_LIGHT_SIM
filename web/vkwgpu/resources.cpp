@@ -789,6 +789,14 @@ EM_JS(int, vkw_warm_rank, (const char *name), {
     return -1;
 });
 EM_JS(int, vkw_test_textures, (), { return Module.vkwTextures | 0; });
+// Whether using this pipeline now would not make anyone wait. (One that is not built ahead is made on its first use, so: yes.)
+extern "C" int webPipelineMade(VkPipeline p)
+{
+    static const bool ahead = vkw_prewarm() > 0;
+    if (!p || !ahead || p->failed) return 1;
+    if (p->compute ? !!p->cp : std::any_of(p->rp.begin(), p->rp.end(), [](auto &v) { return !!v.p; })) return 1;
+    return vkw_warm_rank(pipelineName(p).c_str()) < 0;
+}
 static void queuePipeline(VkPipeline p)
 {
     std::lock_guard<std::mutex> l(g_queuedLock);

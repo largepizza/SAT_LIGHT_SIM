@@ -19,6 +19,10 @@
 #include <algorithm>
 #include <cmath>
 
+#ifdef __EMSCRIPTEN__
+extern "C" int webMouseLost(); // web/vkwgpu/window.cpp
+#endif
+
 namespace
 {
 const char *fpsWhyName(int w)
@@ -149,6 +153,10 @@ void SatelliteSim::fpsTick(const UIInput &inp, float dt)
         if (fpsFocusedPrev_ && !focused && fpsMode)
             fpsSet(false, FpsWhy::Focus);
         fpsFocusedPrev_ = focused;
+#ifdef __EMSCRIPTEN__
+        if (webMouseLost() && fpsMode) // Esc gives a page's visitor the cursor back: menu mode
+            fpsSet(false, FpsWhy::Focus);
+#endif
     }
     // A text field, the console or a key rebind taking the keyboard is a text entry: menu mode.
     bool kb = textEditing() || consoleOpen_;

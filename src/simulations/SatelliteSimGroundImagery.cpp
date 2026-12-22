@@ -1,0 +1,449 @@
+// Streamed ground colour (docs/subsystems/terrain.md "Streamed ground colour"; shaders/include/ground_imagery.glsl):
+// Sentinel-2 cloudless (EOX, 2016, CC BY 4.0, 10 m) round the observer over the 5-km day map. This file owns the tiles'
+// windows, the tone each tile is given, its compression and the texture; the fetching and the decoder thread are
+// SatelliteSimTerrainStream.cpp's.
+//
+// kGiZooms zoom levels, 14 down to 6, each a window of kGiTiles x kGiTiles tiles centred on the observer in one layer of
+// giImg, a tile at its number mod kGiTiles. BC7 with five mips made per tile (a tile's texels never mix with its
+// neighbours' in a mip: 256 px halve evenly down to 16): 50 MB for all of it, a tile is ~20 KB of JPEG.
+//
+// The pictures are made for a screen: steep and saturated against the day map everything else is lit with. A tile's colour c
+// (linear) becomes c^kGiGamma x tone(place): kGiGamma from the two maps' own contrast at 20 - 80 km (their standard
+// deviations of log colour, land, 2026-12-22), tone = assets/textures/imagery_tone.png, the ratio of the two maps smoothed over
+// ~40 km of land (tools/imagery_tone.py). Its brightness is taken whole; its tint whole at zoom 6 (where the day map takes
+// over) and half from zoom 11 on: the day map's deserts are pinker than any desert.
+#include "SatelliteSim.h"
+#include "Log.h"
+
+#include "stb_image.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstring>
+
+#if SAT_TERRAIN_STREAM
+
+extern "C" void web_tile_request(int kind, int id, int z, int x, int y);
+
+namespace
+{
+constexpr double kTwoPi = 6.283185307179586;
+constexpr int kTile = 256, kMips = 5;
+constexpr int kInFlight = 12;
+constexpr int kUploadsPerFrame = 6;
+constexpr float kGiGamma[3] = {0.73f, 0.78f, 1.0f};
+constexpr int kGiIdBase = 1 << 30;
+int wrap(int a, int n) { return ((a % n) + n) % n; }
+
+// BC7 mode 6 (one line through the block's colours, 16 steps, 7 + 1 bit ends), opaque.
+void bc7Block(const uint8_t *px, uint8_t *out)   // 16 x RGB
+{
+    float mean[3] = {}, cov[6] = {};
+    for (int i = 0; i < 16; ++i)
+        for (int c = 0; c < 3; ++c)
+            mean[c] += px[3 * i + c] * (1.0f / 16.0f);
+    for (int i = 0; i < 16; ++i)
+    {
+        const float r = px[3 * i] - mean[0], g = px[3 * i + 1] - mean[1], b = px[3 * i + 2] - mean[2];
+        cov[0] += r * r, cov[1] += r * g, cov[2] += r * b, cov[3] += g * g, cov[4] += g * b, cov[5] += b * b;
+    }
+    float ax[3] = {0.5f, 0.7f, 0.5f};
+    for (int it = 0; it < 4; ++it)
+    {
+        const float x = cov[0] * ax[0] + cov[1] * ax[1] + cov[2] * ax[2], y = cov[1] * ax[0] + cov[3] * ax[1] + cov[4] * ax[2],
+                    z = cov[2] * ax[0] + cov[4] * ax[1] + cov[5] * ax[2];
+        const float m = std::max(std::max(std::abs(x), std::abs(y)), std::abs(z));
+        if (m < 1e-6f)
+            break;
+        ax[0] = x / m, ax[1] = y / m, ax[2] = z / m;
+    }
+    const float il = 1.0f / std::sqrt(ax[0] * ax[0] + ax[1] * ax[1] + ax[2] * ax[2]);
+    float lo = 1e9f, hi = -1e9f, pr[16];
+    for (int i = 0; i < 16; ++i)
+    {
+        pr[i] = ((px[3 * i] - mean[0]) * ax[0] + (px[3 * i + 1] - mean[1]) * ax[1] + (px[3 * i + 2] - mean[2]) * ax[2]) * il;
+        lo = std::min(lo, pr[i]), hi = std::max(hi, pr[i]);
+    }
+    int e0[3], e1[3];   // 7 bits; the shared low bit of both ends is 1 (alpha 255 needs it)
+    for (int c = 0; c < 3; ++c)
+    {
+        e0[c] = std::clamp((int)std::lround((mean[c] + ax[c] * il * lo - 1.0f) * 0.5f), 0, 127);
+        e1[c] = std::clamp((int)std::lround((mean[c] + ax[c] * il * hi - 1.0f) * 0.5f), 0, 127);
+    }
+    int idx[16];
+    float d[3], dd = 0.0f;
+    for (int c = 0; c < 3; ++c)
+        d[c] = 2.0f * (e1[c] - e0[c]), dd += d[c] * d[c];
+    for (int i = 0; i < 16; ++i)
+    {
+        float t = 0.0f;
+        for (int c = 0; c < 3; ++c)
+            t += (px[3 * i + c] - (2.0f * e0[c] + 1.0f)) * d[c];
+        idx[i] = dd > 0.0f ? std::clamp((int)(t / dd * 15.0f + 0.5f), 0, 15) : 0;
+    }
+    if (idx[0] >= 8)
+    {
+        std::swap(e0, e1);
+        for (int &v : idx)
+            v = 15 - v;
+    }
+    uint64_t w[2] = {1ull << 6, 0};
+    int at = 7;
+    auto put = [&](uint32_t v, int n)
+    {
+        w[at >> 6] |= (uint64_t)v << (at & 63);
+        if ((at & 63) + n > 64)
+            w[1] |= (uint64_t)v >> (64 - (at & 63));
+        at += n;
+    };
+    for (int c = 0; c < 3; ++c)
+        put((uint32_t)e0[c], 7), put((uint32_t)e1[c], 7);
+    put(127, 7), put(127, 7), put(1, 1), put(1, 1);
+    put((uint32_t)idx[0], 3);
+    for (int i = 1; i < 16; ++i)
+        put((uint32_t)idx[i], 4);
+    std::memcpy(out, w, 16);
+}
+}
+
+double SatelliteSim::giPixelsPerRad(int k) const { return (double)kTile * std::exp2((double)(kGiZoomMax - k)) / kTwoPi; }
+
+void SatelliteSim::createGroundImagery(VulkanContext &ctx)
+{
+    VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    ci.imageType = VK_IMAGE_TYPE_2D;
+    ci.format = ctx.bcCompressionSupported ? VK_FORMAT_BC7_SRGB_BLOCK : VK_FORMAT_R8G8B8A8_SRGB;
+    ci.extent = {(uint32_t)(kGiTiles * kTile), (uint32_t)(kGiTiles * kTile), 1};
+    ci.mipLevels = kMips;
+    ci.arrayLayers = kGiZooms;
+    ci.samples = VK_SAMPLE_COUNT_1_BIT;
+    ci.tiling = VK_IMAGE_TILING_OPTIMAL;
+    ci.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    ctx.createImageEx(ci, giImg, giMem);
+    giBc7 = ctx.bcCompressionSupported;
+    VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    vi.image = giImg;
+    vi.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
+    vi.format = ci.format;
+    vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, kMips, 0, (uint32_t)kGiZooms};
+    vkCreateImageView(ctx.device, &vi, nullptr, &giView);
+    VkPhysicalDeviceProperties pp{};
+    vkGetPhysicalDeviceProperties(ctx.physicalDevice, &pp);
+    VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+    si.magFilter = si.minFilter = VK_FILTER_LINEAR;
+    si.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+    si.addressModeU = si.addressModeV = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+    si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    si.maxLod = (float)(kMips - 1);
+    VkPhysicalDeviceFeatures pf{};
+    vkGetPhysicalDeviceFeatures(ctx.physicalDevice, &pf);
+    si.anisotropyEnable = pf.samplerAnisotropy;
+    si.maxAnisotropy = std::min(8.0f, pp.limits.maxSamplerAnisotropy);   // (ground_imagery.glsl kGiAniso)
+    vkCreateSampler(ctx.device, &si, nullptr, &giSampler);
+    VkCommandBuffer cmd = ctx.beginOneTimeCommands();
+    giBarrier(cmd, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+    ctx.endOneTimeCommands(cmd);
+    for (auto &z : giSlots)
+        for (GiSlot &s : z)
+            s = GiSlot{};
+}
+
+void SatelliteSim::destroyGroundImagery(VulkanContext &ctx)
+{
+    if (giSampler) vkDestroySampler(ctx.device, giSampler, nullptr);
+    if (giView) vkDestroyImageView(ctx.device, giView, nullptr);
+    if (giImg) vkDestroyImage(ctx.device, giImg, nullptr);
+    if (giMem) vmaFreeMem(ctx.device, giMem, nullptr);
+    giSampler = VK_NULL_HANDLE;
+    giView = VK_NULL_HANDLE;
+    giImg = VK_NULL_HANDLE;
+    giMem = VK_NULL_HANDLE;
+}
+
+void SatelliteSim::giBarrier(VkCommandBuffer cmd, VkImageLayout from, VkImageLayout to)
+{
+    VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+    b.srcAccessMask = to == VK_IMAGE_LAYOUT_GENERAL ? VK_ACCESS_TRANSFER_WRITE_BIT : VK_ACCESS_SHADER_READ_BIT;
+    b.dstAccessMask = to == VK_IMAGE_LAYOUT_GENERAL ? VK_ACCESS_SHADER_READ_BIT : VK_ACCESS_TRANSFER_WRITE_BIT;
+    b.oldLayout = from;
+    b.newLayout = to;
+    b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    b.image = giImg;
+    b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, kMips, 0, (uint32_t)kGiZooms};
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0,
+                         nullptr, 1, &b);
+}
+
+bool SatelliteSim::giIsImagery(int id) { return id >= kGiIdBase; }
+
+// On the decoder's thread: the JPEG's bytes to the tile's mips, toned and compressed (empty: it failed).
+void SatelliteSim::giDecode(const TsBytes &in, GiTile &out)
+{
+    out.id = in.id;
+    out.px.clear();
+    int w = 0, h = 0, ch = 0;
+    unsigned char *px = in.data ? stbi_load_from_memory(in.data, in.len, &w, &h, &ch, 3) : nullptr;
+    if (!px || w != kTile || h != kTile)
+    {
+        if (px)
+            stbi_image_free(px);
+        return;
+    }
+    static std::vector<uint8_t> tone;   // (this thread's only)
+    static int toneW = 0, toneH = 0;
+    static std::array<std::array<float, 256>, 3> from;
+    static std::vector<uint8_t> to;
+    if (to.empty())
+    {
+        int c = 0;
+        if (unsigned char *t = stbi_load("assets/textures/imagery_tone.png", &toneW, &toneH, &c, 3))
+        {
+            tone.assign(t, t + (size_t)toneW * toneH * 3);
+            stbi_image_free(t);
+        }
+        for (int i = 0; i < 256; ++i)
+        {
+            const float s = (float)i / 255.0f, l = s <= 0.04045f ? s / 12.92f : std::pow((s + 0.055f) / 1.055f, 2.4f);
+            for (int q = 0; q < 3; ++q)
+                from[q][i] = std::pow(std::max(l, 1e-4f), kGiGamma[q]);
+        }
+        to.resize(4097);
+        for (int i = 0; i <= 4096; ++i)   // (by the square root: the dark end's steps are fine there)
+        {
+            const float l = (float)i / 4096.0f * (float)i / 4096.0f;
+            to[i] = (uint8_t)std::lround(255.0f * (l <= 0.0031308f ? 12.92f * l : 1.055f * std::pow(l, 1.0f / 2.4f) - 0.055f));
+        }
+    }
+    // The tone on a grid of 17 x 17 points (the finest it varies is zoom 6's 16 px): the whole of it, and its part for the tint.
+    const float hue = std::clamp(1.0f - 0.1f * (float)(out.z - 6), 0.5f, 1.0f);
+    constexpr int kG = 17;
+    float gA[kG][kG][3], gB[kG][kG][3];
+    const double n = std::exp2((double)out.z);
+    for (int j = 0; j < kG; ++j)
+    {
+        const double lat = std::atan(std::sinh(glm::pi<double>() * (1.0 - 2.0 * ((double)out.y + j / 16.0) / n)));
+        for (int i = 0; i < kG; ++i)
+            for (int c = 0; c < 3; ++c)
+            {
+                float l2 = 0.0f;
+                if (!tone.empty())
+                {
+                    const double X = ((double)out.x + i / 16.0) / n * toneW - 0.5, Y = (0.5 - lat / glm::pi<double>()) * toneH - 0.5;
+                    const int x0 = (int)std::floor(X), y0 = (int)std::floor(Y);
+                    const float fx = (float)(X - x0), fy = (float)(Y - y0);
+                    auto at = [&](int x, int y) { return (float)tone[((size_t)std::clamp(y, 0, toneH - 1) * toneW + wrap(x, toneW)) * 3 + c]; };
+                    const float v = (at(x0, y0) * (1 - fx) + at(x0 + 1, y0) * fx) * (1 - fy) + (at(x0, y0 + 1) * (1 - fx) + at(x0 + 1, y0 + 1) * fx) * fy;
+                    l2 = v / 255.0f * 8.0f - 4.0f;
+                }
+                gA[j][i][c] = std::exp2(l2);
+                gB[j][i][c] = std::exp2(l2 * hue);
+            }
+    }
+    std::vector<float> lin((size_t)kTile * kTile * 3);
+    for (int y = 0; y < kTile; ++y)
+    {
+        const float gy = (y + 0.5f) / 16.0f;
+        const int j = (int)gy;
+        const float fy = gy - j;
+        for (int x = 0; x < kTile; ++x)
+        {
+            const float gx = (x + 0.5f) / 16.0f;
+            const int i = (int)gx;
+            const float fx = gx - i;
+            const float w00 = (1 - fx) * (1 - fy), w01 = fx * (1 - fy), w10 = (1 - fx) * fy, w11 = fx * fy;
+            const unsigned char *s = px + ((size_t)y * kTile + x) * 3;
+            float a[3], b[3];
+            for (int c = 0; c < 3; ++c)
+            {
+                const float v = from[c][s[c]];
+                a[c] = v * (gA[j][i][c] * w00 + gA[j][i + 1][c] * w01 + gA[j + 1][i][c] * w10 + gA[j + 1][i + 1][c] * w11);
+                b[c] = v * (gB[j][i][c] * w00 + gB[j][i + 1][c] * w01 + gB[j + 1][i][c] * w10 + gB[j + 1][i + 1][c] * w11);
+            }
+            const float k = (0.2126f * a[0] + 0.7152f * a[1] + 0.0722f * a[2]) / std::max(0.2126f * b[0] + 0.7152f * b[1] + 0.0722f * b[2], 1e-6f);
+            float *o = &lin[((size_t)y * kTile + x) * 3];
+            for (int c = 0; c < 3; ++c)
+                o[c] = std::min(b[c] * k, 0.95f);
+        }
+    }
+    stbi_image_free(px);
+    std::vector<uint8_t> enc((size_t)kTile * kTile * 3);
+    for (int m = 0, N = kTile; m < kMips; ++m, N /= 2)
+    {
+        for (size_t i = 0; i < (size_t)N * N * 3; ++i)
+            enc[i] = to[(int)(std::sqrt(lin[i]) * 4096.0f + 0.5f)];
+        const size_t o = out.px.size();
+        if (giBc7)
+        {
+            out.px.resize(o + (size_t)(N / 4) * (N / 4) * 16);
+            uint8_t blk[48];
+            for (int y = 0; y < N; y += 4)
+                for (int x = 0; x < N; x += 4)
+                {
+                    for (int r = 0; r < 4; ++r)
+                        std::memcpy(blk + 12 * r, &enc[((size_t)(y + r) * N + x) * 3], 12);
+                    bc7Block(blk, &out.px[o + ((size_t)(y / 4) * (N / 4) + x / 4) * 16]);
+                }
+        }
+        else
+        {
+            out.px.resize(o + (size_t)N * N * 4);
+            for (size_t i = 0; i < (size_t)N * N; ++i)
+            {
+                std::memcpy(&out.px[o + 4 * i], &enc[3 * i], 3);
+                out.px[o + 4 * i + 3] = 255;
+            }
+        }
+        for (int y = 0; y < N / 2; ++y)     // (in place: a texel's four sources are never before it)
+            for (int x = 0; x < N / 2; ++x)
+                for (int c = 0; c < 3; ++c)
+                    lin[((size_t)y * (N / 2) + x) * 3 + c] = 0.25f * (lin[((size_t)(2 * y) * N + 2 * x) * 3 + c] + lin[((size_t)(2 * y) * N + 2 * x + 1) * 3 + c] +
+                                                                    lin[((size_t)(2 * y + 1) * N + 2 * x) * 3 + c] + lin[((size_t)(2 * y + 1) * N + 2 * x + 1) * 3 + c]);
+    }
+}
+
+// Once a frame after updateTerrainStream: the windows, the tiles the decoder has finished, the requests.
+void SatelliteSim::updateGroundImagery(VkCommandBuffer cmd, VulkanContext &ctx, const glm::dvec3 &up, double speed, GpuTerrainClip &u)
+{
+    const double R = 6371000.0;
+    const double lat = std::asin(std::clamp(up.z, -1.0, 1.0)), lon = std::atan2(up.y, up.x) + glm::pi<double>();
+    const double cosLat = std::max(std::cos(lat), 0.02), psi = std::asinh(std::tan(std::clamp(lat, -1.4835, 1.4835)));
+    const bool on = groundImageryActive() && std::abs(lat) < 1.4835;
+    u.obs.w = on ? 1.0f : 0.0f;
+    double px[kGiZooms], py[kGiZooms];
+    for (int k = 0; k < kGiZooms; ++k)
+    {
+        const double K = giPixelsPerRad(k);
+        px[k] = lon * K;
+        py[k] = (glm::pi<double>() - psi) * K;
+        giWinX[k] = (int)std::lround(px[k] / kTile) - kGiTiles / 2;
+        giWinY[k] = (int)std::lround(py[k] / kTile) - kGiTiles / 2;
+        u.giPx[k] = glm::vec4((float)(px[k] - (double)giWinX[k] * kTile), (float)(py[k] - (double)giWinY[k] * kTile), (float)K,
+                              (float)(R * cosLat / K));
+    }
+    const double nowT = glfwGetTime();
+    const int more = giLastT > 0.0 && nowT - giLastT > 0.2 ? 4 : 1;
+    giLastT = nowT;
+    std::vector<GiTile> got;
+    {
+        std::lock_guard<std::mutex> lk(tsMutex);
+        while (!giOut.empty() && got.size() < (size_t)kUploadsPerFrame * more)
+        {
+            got.push_back(std::move(giOut.front()));
+            giOut.pop_front();
+        }
+    }
+    bool open = false;
+    for (GiTile &t : got)
+    {
+        --giLoading;
+        const int si = (t.id & 1023) % 64, k = (t.id & 1023) / 64;
+        GiSlot &s = giSlots[k][si];
+        if (t.px.empty())
+        {
+            // (The server asks for patience by failing: ask for nothing for a while, longer each time.)
+            ++giFailed;
+            giPause = std::min(giPause > 0.0 ? giPause * 2.0 : 2.0, 60.0);
+            giPauseUntil = nowT + giPause;
+        }
+        else
+            giPause = 0.0;
+        if (s.want != t.id)
+            continue;   // the window moved on, and this slot asked for another tile since
+        s.want = -1;
+        if (t.px.empty())
+        {
+            s.retryAt = nowT + 20.0;
+            continue;
+        }
+        s.x = s.wantX;
+        s.y = s.wantY;
+        s.ready = true;
+        ++giLoaded;
+        if (!open)
+            giBarrier(cmd, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        open = true;
+        const VulkanContext::StagingAlloc a = ctx.stagingAlloc(t.px.size());
+        std::memcpy(a.ptr, t.px.data(), t.px.size());
+        VkBufferImageCopy c[kMips] = {};
+        VkDeviceSize off = 0;
+        for (int m = 0, N = kTile; m < kMips; ++m, N /= 2)
+        {
+            c[m].bufferOffset = a.off + off;
+            c[m].imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, (uint32_t)m, (uint32_t)k, 1};
+            c[m].imageOffset = {(si % kGiTiles) * N, (si / kGiTiles) * N, 0};
+            c[m].imageExtent = {(uint32_t)N, (uint32_t)N, 1};
+            off += (VkDeviceSize)N * N * (giBc7 ? 1 : 4);
+        }
+        vkCmdCopyBufferToImage(cmd, a.buf, giImg, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, kMips, c);
+    }
+    if (open)
+        giBarrier(cmd, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);
+
+    // What to ask for: the zooms a pixel can resolve from here (the nearest ground is under the eye or beside it), near before
+    // far, what is ahead before what is behind, coarse a little before fine, nothing whose window is crossed faster than
+    // it could load.
+    const double agl = std::max((double)obsHeightOffset - (double)obsTerrainH, 2.0);
+    const double pixA = glm::radians((double)camera.fovYDeg) / std::max(1u, ctx.swapExtent.height);
+    const int kMin = std::clamp((int)std::floor(std::log2(std::max(0.7 * agl * pixA / (double)u.giPx[0].w, 1.0))), 0, kGiZooms - 1);
+    const double az = glm::radians((double)camera.azDeg), el = glm::radians((double)camera.elDeg);
+    const double fx = std::sin(az) * std::cos(el), fy = -std::cos(az) * std::cos(el);   // (map axes: x east, y south)
+    giMissing = 0;
+    struct Cand { double key; int k, x, y; };
+    std::vector<Cand> want;
+    for (int k = 0; k < kGiZooms; ++k)
+    {
+        uint64_t mask = 0;
+        const int n = 1 << (kGiZoomMax - k);
+        const bool ask = on && k >= kMin && speed < 1.5 * kTile * (double)u.giPx[k].w;
+        for (int j = 0; j < kGiTiles; ++j)
+            for (int i = 0; i < kGiTiles; ++i)
+            {
+                const int x = giWinX[k] + i, y = giWinY[k] + j;
+                if (y < 0 || y >= n)
+                    continue;
+                GiSlot &s = giSlots[k][wrap(y, kGiTiles) * kGiTiles + wrap(x, kGiTiles)];
+                if (on && s.ready && s.x == x && s.y == y)
+                {
+                    mask |= 1ull << (j * kGiTiles + i);
+                    continue;
+                }
+                if (!ask)
+                    continue;
+                ++giMissing;
+                if ((s.want >= 0 && s.wantX == x && s.wantY == y) || nowT < s.retryAt)
+                    continue;
+                const double dx = (double)x + 0.5 - px[k] / kTile, dy = (double)y + 0.5 - py[k] / kTile, d = std::sqrt(dx * dx + dy * dy);
+                want.push_back({d - 1.2 * (dx * fx + dy * fy) / std::max(d, 1.0) + 0.8 * (kGiZooms - 1 - k), k, x, y});
+            }
+        u.giWin[k] = glm::ivec4(wrap(giWinX[k], kGiTiles), wrap(giWinY[k], kGiTiles), (int)(uint32_t)mask, (int)(uint32_t)(mask >> 32));
+    }
+    const int room = kInFlight * more - giLoading;
+    if (room > 0 && !want.empty() && nowT >= giPauseUntil)
+    {
+        const size_t take = std::min(want.size(), (size_t)room);
+        std::partial_sort(want.begin(), want.begin() + (long)take, want.end(), [](const Cand &a, const Cand &b) { return a.key < b.key; });
+        for (size_t i = 0; i < take; ++i)
+        {
+            const Cand &c = want[i];
+            const int si = wrap(c.y, kGiTiles) * kGiTiles + wrap(c.x, kGiTiles), z = kGiZoomMax - c.k;
+            GiSlot &s = giSlots[c.k][si];
+            giSerial = (giSerial + 1) & 0x7ffff;
+            s.want = kGiIdBase | giSerial << 10 | (c.k * 64 + si);
+            s.wantX = c.x;
+            s.wantY = c.y;
+            web_tile_request(1, s.want, z, wrap(c.x, 1 << z), c.y);
+            ++giLoading;
+        }
+    }
+}
+
+nlohmann::json SatelliteSim::groundImageryState() const
+{
+    return {{"active", groundImageryActive()}, {"loaded", giLoaded}, {"loading", giLoading}, {"missing", giMissing}, {"failed", giFailed},
+            {"mb", (double)giBytesGot / 1048576.0}, {"decode_ms", giDecodeMs}};
+}
+
+#endif

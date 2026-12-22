@@ -19,7 +19,7 @@
 
 #if SAT_TERRAIN_STREAM
 
-extern "C" void web_tile_request(int id, int z, int x, int y);
+extern "C" void web_tile_request(int kind, int id, int z, int x, int y);   // kind 0 elevation, 1 ground colour (SatelliteSimGroundImagery.cpp)
 extern "C" int web_tile_id();                       // the oldest arrival's id, -1 = none
 extern "C" int web_tile_size();                     // its size, 0 = it failed
 extern "C" void web_tile_take(unsigned char *to);   // its bytes, and on to the next
@@ -66,6 +66,7 @@ void SatelliteSim::createTerrainStream(VulkanContext &ctx)
     for (auto &z : tsSlots)
         for (TsSlot &s : z)
             s = TsSlot{};
+    createGroundImagery(ctx);
 }
 
 void SatelliteSim::destroyTerrainStream(VulkanContext &ctx)
@@ -85,6 +86,7 @@ void SatelliteSim::destroyTerrainStream(VulkanContext &ctx)
     tsView = VK_NULL_HANDLE;
     tsImg = VK_NULL_HANDLE;
     tsMem = VK_NULL_HANDLE;
+    destroyGroundImagery(ctx);
 }
 
 void SatelliteSim::tsBarrier(VkCommandBuffer cmd, VkImageLayout from, VkImageLayout to)
@@ -114,6 +116,18 @@ void SatelliteSim::tsDecodeLoop()
                 return;
             in = tsIn.front();
             tsIn.pop_front();
+        }
+        if (giIsImagery(in.id))
+        {
+            GiTile g;
+            g.z = in.z, g.x = in.x, g.y = in.y;
+            const double t0 = glfwGetTime();
+            giDecode(in, g);
+            std::free(in.data);
+            std::lock_guard<std::mutex> lk(tsMutex);
+            giDecodeMs = 1000.0 * (glfwGetTime() - t0);
+            giOut.push_back(std::move(g));
+            continue;
         }
         TsTile out;
         out.id = in.id;
@@ -208,7 +222,17 @@ void SatelliteSim::updateTerrainStream(VkCommandBuffer cmd, VulkanContext &ctx, 
         b.len = web_tile_size();
         b.data = b.len > 0 ? static_cast<unsigned char *>(std::malloc((size_t)b.len)) : nullptr;
         web_tile_take(b.data);
-        tsBytesGot += (size_t)b.len;
+        if (giIsImagery(b.id))
+        {
+            const int k = (b.id & 1023) / 64;
+            const GiSlot &s = giSlots[k][(b.id & 1023) % 64];
+            b.z = kGiZoomMax - k;
+            b.x = wrap(s.wantX, 1 << b.z);
+            b.y = s.wantY;   // (a slot that has asked for another tile since drops this one: any tone does)
+            giBytesGot += (size_t)b.len;
+        }
+        else
+            tsBytesGot += (size_t)b.len;
         if (!tsThread.joinable())
             tsThread = std::thread([this] { tsDecodeLoop(); });
         {
@@ -363,10 +387,11 @@ void SatelliteSim::updateTerrainStream(VkCommandBuffer cmd, VulkanContext &ctx, 
             s.want = tsSerial * 10000 + c.k * 1000 + si;
             s.wantX = c.x;
             s.wantY = c.y;
-            web_tile_request(s.want, z, wrap(c.x, 1 << z), c.y);
+            web_tile_request(0, s.want, z, wrap(c.x, 1 << z), c.y);
             ++tsLoading;
         }
     }
+    updateGroundImagery(cmd, ctx, up, speed, u);
 }
 
 nlohmann::json SatelliteSim::terrainStreamState() const
@@ -375,7 +400,7 @@ nlohmann::json SatelliteSim::terrainStreamState() const
     for (const TcDirty &d : tcDirty)
         dirty += d.any ? 1 : 0;
     return {{"active", terrainStreamActive()}, {"loaded", tsLoaded}, {"loading", tsLoading}, {"missing", tsMissing}, {"failed", tsFailed},
-            {"mb", (double)tsBytesGot / 1048576.0}, {"levels_to_bake", dirty}};
+            {"mb", (double)tsBytesGot / 1048576.0}, {"levels_to_bake", dirty}, {"imagery", groundImageryState()}};
 }
 
 #else

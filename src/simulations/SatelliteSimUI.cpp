@@ -8118,6 +8118,8 @@ void SatelliteSim::buildSettingsTerrainTab(const UIInput &inp, UIRenderer &ui)
 #if SAT_TERRAIN_STREAM
         // Real elevation round the observer, fetched as it is needed (SatelliteSimTerrainStream.cpp).
         {tx(Txt::SldTerrainStream01), &terrainStream, 0.0f, 1.0f, 1.0f, "%.0f", 631},
+        // Satellite pictures of the ground, the same way (SatelliteSimGroundImagery.cpp).
+        {tx(Txt::SldGroundImagery01), &groundImagery, 0.0f, 1.0f, 1.0f, "%.0f", 632},
 #endif
     };
 
@@ -8455,6 +8457,8 @@ void SatelliteSim::buildSettingsAttributionsTab(const UIInput &inp, UIRenderer &
           "SRTM, GMTED2010 and 3DEP (USGS), ETOPO1 (NOAA), EU-DEM (Copernicus), ArcticDEM (NSF), CDEM (Canada),",
           "LINZ (New Zealand), data.gov.uk, data.gv.at, Kartverket (Norway), INEGI (Mexico), Geoscience Australia",
           "github.com/tilezen/joerd/blob/master/docs/attribution.md");
+    entry(i++, "Streamed ground colour: EOxCloudless by EOX IT Services GmbH", "Contains modified Copernicus Sentinel data 2016",
+          "Changed: brightness and tint fitted to the day map", "cloudless.eox.at (CC BY 4.0)");
 #endif
     entry(i++, "Music", "papereater", nullptr, nullptr);
     entry(i++, "Ambient sound recordings",
@@ -11087,6 +11091,7 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         terrainShadowHalfRes = settingClamp(c.value("terrain_shadow_half_res", terrainShadowHalfRes), 0.0f, 1.0f);
         terrainClipmap = settingClamp(c.value("terrain_clipmap", terrainClipmap), 0.0f, 1.0f);
         terrainStream = settingClamp(c.value("terrain_stream", terrainStream), 0.0f, 1.0f);
+        groundImagery = settingClamp(c.value("ground_imagery", groundImagery), 0.0f, 1.0f);
         terrainRaster = settingClamp(c.value("terrain_raster", terrainRaster), 0.0f, 5.0f);
         terrainRasterLift = settingClamp(c.value("terrain_raster_lift", terrainRasterLift), 0.0f, 1.0f);
         terrainRasterSamples = settingClamp(c.value("terrain_raster_samples", terrainRasterSamples), 1.0f, 5.0f);
@@ -11147,7 +11152,12 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         oceanGlintMinFlux = c.value("ocean_glint_min_flux", oceanGlintMinFlux);
         cloudCirrusWindDeg = c.value("cirrus_wind_deg", cloudCirrusWindDeg);
         cloudCirrusStretch = c.value("cirrus_stretch", cloudCirrusStretch);
-        airglowGain = c.value("airglow_gain", airglowGain);
+        {
+            const float was = airglowGain;
+            airglowGain = c.value("airglow_gain", airglowGain);
+            if (std::abs(airglowGain - 0.77f) < 1e-4f) // the default until 2026-12-22, saved without ever being chosen
+                airglowGain = was;
+        }
         airglowGreenGain = c.value("airglow_green_gain", airglowGreenGain);
         airglowRedGain = c.value("airglow_red_gain", airglowRedGain);
         airglowSodiumGain = c.value("airglow_sodium_gain", airglowSodiumGain);
@@ -11461,6 +11471,7 @@ nlohmann::json SatelliteSim::buildSettingsJson()
         {"terrain_shadow_half_res", terrainShadowHalfRes},
         {"terrain_clipmap", terrainClipmap},
         {"terrain_stream", terrainStream},
+        {"ground_imagery", groundImagery},
         {"terrain_raster", terrainRaster},
         {"terrain_raster_lift", terrainRasterLift},
         {"terrain_raster_samples", terrainRasterSamples},

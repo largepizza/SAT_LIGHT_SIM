@@ -88,7 +88,7 @@ bool settingsTabIsAdvanced(int i);   // behind Display > "Show advanced settings
 #include <mutex>
 #include <condition_variable>
 #ifndef SAT_TERRAIN_STREAM
-#define SAT_TERRAIN_STREAM 0   // 1 where elevation tiles can be fetched: the browser build (web/CMakeLists.txt)
+#define SAT_TERRAIN_STREAM 0   // 1 where ground tiles can be fetched: the browser build (web/CMakeLists.txt), Windows (CMakeLists.txt, src/TileFetch.cpp)
 #endif
 #include <chrono>
 
@@ -3267,6 +3267,7 @@ private:
     EnvProbeSlot envSlots[SatEnvProbes::kProbes];
     uint64_t envFrame = 0;
     bool envActive() const;
+    bool sharpReflActive() const; // the per-pixel mirror reflections, on top of envActive()
     // The sky's push constants for the env renderer at posEcef, camera rotation camToEcef (sky camera
     // space → ECEF axes).
     // viewExposure / glareVis: the exposure and sun-glare gate of the view that will SHOW the result (the
@@ -7922,6 +7923,8 @@ private:
 #if SAT_TERRAIN_STREAM
         glm::vec4 px[7];     // terrain_stream.glsl's windows: tsPx, tsWin
         glm::ivec4 win[7];
+        glm::vec4 giPx[9];   // ground_imagery.glsl's
+        glm::ivec4 giWin[9];
 #endif
     };
     struct TerrainClipBakePC
@@ -7958,10 +7961,14 @@ private:
     uint32_t tcBakedTexels = 0;          // texels baked this frame (harness state)
     // ── Streamed elevation (SatelliteSimTerrainStream.cpp, shaders/include/terrain_stream.glsl) ──
     // Public elevation tiles round the observer, baked into the clipmap in place of the DEM and its procedural detail.
-    // Compiled in where there is a tile source (SAT_TERRAIN_STREAM, the browser build). "clouds.terrain_stream" 1.
+    // Compiled in where there is a tile source (SAT_TERRAIN_STREAM: the browser build, Windows). "clouds.terrain_stream" 1.
     float terrainStream = 1.0f;
     bool terrainStreamActive() const { return SAT_TERRAIN_STREAM && terrainClipActive() && terrainStream > 0.5f; }
     nlohmann::json terrainStreamState() const;
+    // ── Streamed ground colour (SatelliteSimGroundImagery.cpp, shaders/include/ground_imagery.glsl) ──
+    // Satellite pictures round the observer over the day map, where there is a tile source. "clouds.ground_imagery" 1.
+    float groundImagery = 1.0f;
+    bool groundImageryActive() const { return SAT_TERRAIN_STREAM && terrainClipActive() && groundImagery > 0.5f; }
 #if SAT_TERRAIN_STREAM
     static constexpr int kTsZooms = 7, kTsTiles = 6, kTsZoomMax = 13;
     static constexpr float kTsCpuM = 1.0f / 6.5f;   // the CPU copy's step (m): 16 bits from -500 m
@@ -7973,8 +7980,9 @@ private:
         double retryAt = 0.0;
         std::vector<uint16_t> h;               // for cpuTerrainHeightM
     };
-    struct TsBytes { int id = -1, len = 0; unsigned char *data = nullptr; };
+    struct TsBytes { int id = -1, len = 0, z = 0, x = 0, y = 0; unsigned char *data = nullptr; };
     struct TsTile { int id = -1; std::vector<float> h; };
+    struct GiTile { int id = -1, z = 0, x = 0, y = 0; std::vector<uint8_t> px; };
     struct TcDirty { bool any = false; int64_t x0 = 0, y0 = 0, x1 = 0, y1 = 0; };   // absolute plane cells
     TsSlot tsSlots[kTsZooms][kTsTiles * kTsTiles];
     TcDirty tcDirty[kTcLevels];
@@ -8002,6 +8010,35 @@ private:
     void destroyTerrainStream(VulkanContext &ctx);
     void updateTerrainStream(VkCommandBuffer cmd, VulkanContext &ctx, const glm::dvec3 &up, int finest, GpuTerrainClip &u);
     bool terrainStreamHeightM(double latDeg, double lonDeg, float &out) const;
+    // The ground's colour tiles.
+    nlohmann::json groundImageryState() const;
+    static constexpr int kGiZooms = 9, kGiTiles = 8, kGiZoomMax = 14;
+    struct GiSlot
+    {
+        int x = INT32_MIN, y = INT32_MIN;      // the tile held
+        int want = -1, wantX = 0, wantY = 0;   // the request in flight
+        bool ready = false;
+        double retryAt = 0.0;
+    };
+    GiSlot giSlots[kGiZooms][kGiTiles * kGiTiles];
+    int giWinX[kGiZooms] = {}, giWinY[kGiZooms] = {};
+    int giSerial = 0, giLoading = 0, giLoaded = 0, giFailed = 0, giMissing = 0;
+    size_t giBytesGot = 0;
+    double giLastT = 0.0, giPause = 0.0, giPauseUntil = 0.0;
+    double giDecodeMs = 0.0;             // the last tile's (under tsMutex)
+    std::deque<GiTile> giOut;            // (under tsMutex)
+    bool giBc7 = false;
+    VkImage giImg = VK_NULL_HANDLE;
+    VmaAllocation giMem = VK_NULL_HANDLE;
+    VkImageView giView = VK_NULL_HANDLE;
+    VkSampler giSampler = VK_NULL_HANDLE;
+    double giPixelsPerRad(int k) const;
+    static bool giIsImagery(int id);
+    void giDecode(const TsBytes &in, GiTile &out);
+    void giBarrier(VkCommandBuffer cmd, VkImageLayout from, VkImageLayout to);
+    void createGroundImagery(VulkanContext &ctx);
+    void destroyGroundImagery(VulkanContext &ctx);
+    void updateGroundImagery(VkCommandBuffer cmd, VulkanContext &ctx, const glm::dvec3 &up, double speed, GpuTerrainClip &u);
 #endif
     uint32_t tcBakes = 0;                // counts the frames that baked: what holds a frame's depth over checks it
     void createTerrainClip(VulkanContext &ctx);
@@ -9045,7 +9082,7 @@ private:
     float cloudHgG = 0.99f;
     float cloudCirrusWindDeg = 40.0f;  // C13: cirrus streak wind azimuth (degrees, converted to radians for the UBO)
     float cloudCirrusStretch = 2.4f;   // C13: cirrus noise anisotropic elongation factor (1 = no stretch)
-    float airglowGain = 0.77f;         // C15: master airglow brightness multiplier (2026-11-12 bake; was 0.066)
+    float airglowGain = 0.25f;         // C15: master airglow brightness multiplier (2026-12-22, the user's own level; 0.77 read as a green sky)
     float airglowGreenGain = 0.053f;   // C15: green (557.7nm) band gain
     float airglowRedGain = 0.005f;     // C15: red (630.0nm) band gain — diffuse/broad, keep subtle
     float airglowSodiumGain = 0.095f;  // C15: sodium (589.3nm) band gain — kept dim relative to green
@@ -10945,7 +10982,7 @@ private:
     bool draggingPhoto[56] = {};
     // One slot count for all four per-slider arrays (and cloudBufs in buildCloudSliderRows), so they
     // cannot drift apart again. 112-151: the clouds v2 sliders (2026-09-27).
-    static constexpr int kCloudSliderSlots = 632;   // 631 (2026-12-22): streamed terrain (Terrain, browser build); 630 (2026-11-23): lightning rate: heavy rain (Weather > Lightning); was 630; 629 (2026-11-22): cloud-to-ground share (Weather > Lightning); was 629; 628 (2026-11-22): lightning glow colour; was 628; 531 FREE (2026-11-18: "Fractus" removed, issue_20261118_210125; not renumbered); 627 (2026-11-18): Sun size (x real) (Sky tab); was 627; 626 (2026-11-16): mouse sensitivity (Controls); was 626; 625 (2026-11-14): auto-level up to (km) (Controls); was 625; 624 (2026-11-14): Starship orbital vent (Launches); was 624; 616-623 (2026-11-12 wave, reserved per cluster): 616-619 ocean reflections, 620-621 model glare, 622-623 storm shape; was 616; 608-615 (2026-11-11 wave, reserved per cluster): 608-611 hurricane look, 612-613 smalls, 614-615 hurricane perf; was 608; 560-607 (2026-11-10 wave, reserved per cluster): 560-567 flowmaps, 568-575 storms, 576-579 horizon, 580-583 grain, 584-591 optics, 592-595 smalls, 596-599 rainperf, 600-607 hurricane shape; was 560; 549-550 (2026-11-08, pucks): shallow cumulus heaps / depth; 544-548 (2026-11-08): single-storm anvils, storm complex spacing, cirrus flow window, (547 free: the retired CDO plate), storm mass; 522-524 free (the CDO plate's top sliders, retired 2026-11-08); 553-555 (2026-11-05): cumulus core, bubble warp, head width; 552 (2026-11-05, envelope): cumulus tower spread (552-559 reserved); 544-551 (2026-11-05, storm-above): reserved, none used; 536-538 (2026-11-05, light3): AgX range, white balance from cloud sunlight, auto exposure target; 528-535 (2026-11-05, vertical): cloud base LCL / cell / regional spread, fractus, mid wisps, orographic amount / wind / direction; 496-498 (2026-11-05, shape2): bubble hierarchy / size / base; 504-511 (2026-11-05, storm3): anvil fibres, storm bubbles, anvil erosion; 512-513 (2026-11-05, light2): white balance reference / hold; 520-524 (2026-11-05, cirrus-hurr): cirrus fibres / hooks, hurricane top smoothing / streaks / density; 496-527: the 2026-11-05 night wave; 494-495 (2026-11-04): cumulus bubbles;   // 440-441 (2026-11-03): turbulence cell size / speed; 450-452: anvil formation / decay time, tower growth time; 455-461: hurricane shape; was 435;   // 428-434 (2026-10-30): the second stage's jellyfish (streaks, nucleus, staging cloud); was 428;   // 400-427 (2026-10-28): the settings round-up (Sky tab, Weather fires / haboobs, ocean motion filter, plume dispersal, TAA weights); was 357;   // 355-356 (2026-10-27): Moon relief / shadows; 354 (2026-10-27): the Sun's sea glitter; 353 (2026-10-26): the ground's light under cloud; 352 (2026-10-26): the sky's multiple scattering; 349-351 (2026-10-26): the tonemap; 346-348 (2026-10-26): the sky's light on the clouds; 342-345 (2026-10-26): delta-Eddington multiple scattering; 341: terrain shadows at half res; 339-340 (2026-10-25): smooth tiles; 330-334 (2026-10-23): rain / snow motion (fall, surface wind, storm outflow,
+    static constexpr int kCloudSliderSlots = 633;   // 632 (2026-12-22): streamed ground colour (Terrain, browser build); 631 (2026-12-22): streamed terrain (Terrain, browser build); 630 (2026-11-23): lightning rate: heavy rain (Weather > Lightning); was 630; 629 (2026-11-22): cloud-to-ground share (Weather > Lightning); was 629; 628 (2026-11-22): lightning glow colour; was 628; 531 FREE (2026-11-18: "Fractus" removed, issue_20261118_210125; not renumbered); 627 (2026-11-18): Sun size (x real) (Sky tab); was 627; 626 (2026-11-16): mouse sensitivity (Controls); was 626; 625 (2026-11-14): auto-level up to (km) (Controls); was 625; 624 (2026-11-14): Starship orbital vent (Launches); was 624; 616-623 (2026-11-12 wave, reserved per cluster): 616-619 ocean reflections, 620-621 model glare, 622-623 storm shape; was 616; 608-615 (2026-11-11 wave, reserved per cluster): 608-611 hurricane look, 612-613 smalls, 614-615 hurricane perf; was 608; 560-607 (2026-11-10 wave, reserved per cluster): 560-567 flowmaps, 568-575 storms, 576-579 horizon, 580-583 grain, 584-591 optics, 592-595 smalls, 596-599 rainperf, 600-607 hurricane shape; was 560; 549-550 (2026-11-08, pucks): shallow cumulus heaps / depth; 544-548 (2026-11-08): single-storm anvils, storm complex spacing, cirrus flow window, (547 free: the retired CDO plate), storm mass; 522-524 free (the CDO plate's top sliders, retired 2026-11-08); 553-555 (2026-11-05): cumulus core, bubble warp, head width; 552 (2026-11-05, envelope): cumulus tower spread (552-559 reserved); 544-551 (2026-11-05, storm-above): reserved, none used; 536-538 (2026-11-05, light3): AgX range, white balance from cloud sunlight, auto exposure target; 528-535 (2026-11-05, vertical): cloud base LCL / cell / regional spread, fractus, mid wisps, orographic amount / wind / direction; 496-498 (2026-11-05, shape2): bubble hierarchy / size / base; 504-511 (2026-11-05, storm3): anvil fibres, storm bubbles, anvil erosion; 512-513 (2026-11-05, light2): white balance reference / hold; 520-524 (2026-11-05, cirrus-hurr): cirrus fibres / hooks, hurricane top smoothing / streaks / density; 496-527: the 2026-11-05 night wave; 494-495 (2026-11-04): cumulus bubbles;   // 440-441 (2026-11-03): turbulence cell size / speed; 450-452: anvil formation / decay time, tower growth time; 455-461: hurricane shape; was 435;   // 428-434 (2026-10-30): the second stage's jellyfish (streaks, nucleus, staging cloud); was 428;   // 400-427 (2026-10-28): the settings round-up (Sky tab, Weather fires / haboobs, ocean motion filter, plume dispersal, TAA weights); was 357;   // 355-356 (2026-10-27): Moon relief / shadows; 354 (2026-10-27): the Sun's sea glitter; 353 (2026-10-26): the ground's light under cloud; 352 (2026-10-26): the sky's multiple scattering; 349-351 (2026-10-26): the tonemap; 346-348 (2026-10-26): the sky's light on the clouds; 342-345 (2026-10-26): delta-Eddington multiple scattering; 341: terrain shadows at half res; 339-340 (2026-10-25): smooth tiles; 330-334 (2026-10-23): rain / snow motion (fall, surface wind, storm outflow,
     // gust fronts, drop persistence); 326: "Tropical cyclones (x)"; 325: "Storm complexes"; 321-324 (2026-10-23): storm
     // objects (frequency, life, cloud field, moat);
     // was 321: 313-320 (2026-10-21, merged 10-22): the exhaust sliders (Launches);

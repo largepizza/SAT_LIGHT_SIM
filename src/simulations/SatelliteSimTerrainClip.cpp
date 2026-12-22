@@ -127,13 +127,14 @@ void SatelliteSim::createTerrainClip(VulkanContext &ctx)
     // 3 the rasterized terrain's distance (sat_sky.frag's imageLoad), and 4 the Phase 4 3D sky_ap RGBA16F LUT.
     {
         const VkShaderStageFlags st = VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_VERTEX_BIT;
-        VkDescriptorSetLayoutBinding b[5] = {{0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, st, nullptr},
+        VkDescriptorSetLayoutBinding b[6] = {{0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, st, nullptr},
                                              {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, st, nullptr},
                                              {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, st, nullptr},
                                              {3, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
-                                             {4, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}};
+                                             {4, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+                                             {5, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}};   // the ground's colour tiles
         VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-        li.bindingCount = 5;
+        li.bindingCount = SAT_TERRAIN_STREAM ? 6 : 5;
         li.pBindings = b;
         vkCreateDescriptorSetLayout(dev, &li, nullptr, &tcSetLayout);
     }
@@ -154,7 +155,7 @@ void SatelliteSim::createTerrainClip(VulkanContext &ctx)
     }
     {
         VkDescriptorPoolSize ps[3] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 3},
-                                      {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 6},
+                                      {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 7},
                                       {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 3}};
         VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
         pi.maxSets = 2;
@@ -209,8 +210,9 @@ void SatelliteSim::createTerrainClip(VulkanContext &ctx)
         frameSafeUpdateDescriptorSets(dev, (uint32_t)(sizeof(w) / sizeof(w[0])), w, 0, nullptr);
 #if SAT_TERRAIN_STREAM
         VkDescriptorImageInfo tiles{tcSamplerA, tsView, VK_IMAGE_LAYOUT_GENERAL};
-        const VkWriteDescriptorSet wt = W(tcBakeSet, 6, T, &tiles, nullptr);
-        frameSafeUpdateDescriptorSets(dev, 1, &wt, 0, nullptr);
+        VkDescriptorImageInfo colour{giSampler, giView, VK_IMAGE_LAYOUT_GENERAL};
+        const VkWriteDescriptorSet wt[2] = {W(tcBakeSet, 6, T, &tiles, nullptr), W(tcSet, 5, T, &colour, nullptr)};
+        frameSafeUpdateDescriptorSets(dev, 2, wt, 0, nullptr);
 #endif
     }
     {

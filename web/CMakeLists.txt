@@ -65,6 +65,7 @@ target_link_options(satlightsim PRIVATE ${COMMON} -O1 -Wno-pthreads-mem-growth
     -Wl,--wrap=pthread_create,--wrap=pthread_join,--wrap=pthread_detach
     -Wl,--wrap=glfwCreateWindow,--wrap=glfwGetWindowSize,--wrap=glfwGetCursorPos,--wrap=glfwSetCursorPos
     -Wl,--wrap=glfwSetCursorPosCallback,--wrap=glfwGetWindowMonitor,--wrap=glfwSetWindowMonitor
+    -Wl,--wrap=glfwSetInputMode,--wrap=glfwPollEvents
     -sJSPI                          # a wait suspends main() instead of blocking the page
     -sMALLOC=mimalloc              # dlmalloc has one lock for all threads
     -sPTHREAD_POOL_SIZE=36 -sDEFAULT_PTHREAD_STACK_SIZE=2MB -sSTACK_SIZE=4MB

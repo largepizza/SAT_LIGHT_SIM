@@ -1,6 +1,6 @@
 ---
 pages: ["new: development/web.md", rendering/atmosphere-and-sky.md, rendering/terrain.md]
-code: [web/README.md, web/vkwgpu/, web/tools/build_shaders.py, shaders/sat_sky.frag, shaders/sky_ap.comp, shaders/include/terrain_stream.glsl, src/simulations/SatelliteSimTerrainStream.cpp]
+code: [web/README.md, web/vkwgpu/, web/tools/build_shaders.py, shaders/sat_sky.frag, shaders/sky_ap.comp, shaders/include/terrain_stream.glsl, src/simulations/SatelliteSimTerrainStream.cpp, src/simulations/SatelliteSimGroundImagery.cpp, shaders/include/ground_imagery.glsl, src/TileFetch.cpp]
 ---
 ## Now
 The app also builds for the browser: the same C++ through Emscripten, on a small implementation of Vulkan over WebGPU
@@ -26,6 +26,14 @@ In the browser the ground within about 600 km is real elevation, streamed as the
 seven zooms, 6x6 tiles each, about 30 MB for a place in the Alps. They are read by the bake of the terrain height
 clipmap, which then holds the ground itself; where a tile is missing the global map with its procedural relief stands in
 and blends over 24 pixels (so also everywhere south of 60 S, where the tiles are poor). The coast is the tiles' own. Settings, Terrain, "Real elevation, streamed" turns it off.
+
+The ground's colour is streamed too: EOxCloudless 2016 (Sentinel-2, 10 m, CC BY 4.0, EOX) in nine zooms round the observer,
+over the 5 km day map, toned to it. Where it is, invented fields and beaches are not drawn, and the invented street plan
+only close up in cities. City lights do not change. Settings, Terrain, "Satellite imagery, streamed" turns it off. Both
+kinds of tiles also work in the Windows app (CMake option SAT_TERRAIN_STREAM), which keeps up to 1 GB of them on disk.
+
+The airglow gain's default is 0.25 (it was 0.77), and Planetarium draws the natural night sky in the neutral colour of the
+other modes.
 
 The sunlit part of a step of the atmosphere is computed from the lengths before and after the Earth's shadow, not as one
 minus the shaded part: that rounded to about 1e-7 inside the shadow and lit the night air faintly.

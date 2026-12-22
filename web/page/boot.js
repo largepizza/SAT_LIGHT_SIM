@@ -13,7 +13,7 @@
     const f = console[k].bind(console);
     console[k] = (...a) => { f(...a); log(k[0].toUpperCase(), a.map(x => x && x.stack ? x.stack : String(x)).join(' ')); };
   }
-  const fail = m => { note.hidden = false; note.textContent = m; console.error(m); if (test) flushLog()?.then(() => post('__exit', '1')); };
+  const fail = m => { note.hidden = false; note.className = ''; note.textContent = m; console.error(m); if (test) flushLog()?.then(() => post('__exit', '1')); };
   addEventListener('error', e => log('E', `${e.message} (${e.filename}:${e.lineno})`));
   addEventListener('unhandledrejection', e => log('E', 'unhandled: ' + (e.reason && e.reason.stack || e.reason)));
 
@@ -137,7 +137,7 @@
       if (!left) { if (waitNote) note.hidden = true, waitNote = false; waitSince = 0; return; }
       waitSince ||= performance.now();
       if (performance.now() - waitSince < 1000) return;
-      waitNote = true; note.hidden = false;
+      waitNote = true; note.hidden = false; note.className = Module.frames ? 'over' : '';
       note.textContent = `Preparing the graphics for this computer: ${all - left} of ${all} parts done.\nOnly the first time; it can take a few minutes.`;
     },
     print: s => console.log(s), printErr: s => console.warn(s),

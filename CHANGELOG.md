@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### Added
+
+- **Real terrain and real ground, streamed** (Windows and the browser): around you the elevation comes from public survey tiles
+  (down to ~10 m) and the ground's colour from Sentinel-2 satellite pictures (10 m), from street level to orbit. City
+  lights stay as they were. Both can be turned off in Settings > Terrain ("Real elevation, streamed", "Satellite imagery, streamed");
+  without a connection the built-in maps stand. Tiles come from Amazon's open data and EOX, and up to 1 GB of them is
+  kept on disk.
+
+### Changed
+
+- **The night sky's green is gone by default**: airglow is a third as strong, and Planetarium shows the natural night sky in
+  the same neutral colour as the other modes. A saved setting at the old default moves with it.
+
 ### Fixed
 
 - **Track holds a satellite still when you zoom in**: the aim was one frame behind the satellite, so at a narrow field of

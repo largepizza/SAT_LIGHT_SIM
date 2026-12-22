@@ -6127,8 +6127,23 @@ bool SatelliteSim::envActive() const
 {
     // Not under Potato or Planetarium (the weak-hardware tiers: a probe is the full sky shader's render) or with the
     // mesh pass knocked out. Planetarium draws the meshes themselves, lit by the analytic fallback (kNoEnvBits).
-    return envReflections && meshRendererInit && envProbes.ready() &&
-           (debugDisableMask & kNoEnvBits) == 0u;
+    uint32_t off = kNoEnvBits;
+#ifdef __EMSCRIPTEN__
+    // Planetarium standing in for a full mode while the browser compiles that one (webHoldFullGraphics): the models have
+    // their environment as soon as its two shaders are there.
+    if (webHold.active) off = kNoMeshBits;
+    if (!envProbes.compiled()) return false;
+#endif
+    return envReflections && meshRendererInit && envProbes.ready() && (debugDisableMask & off) == 0u;
+}
+
+bool SatelliteSim::sharpReflActive() const
+{
+#ifdef __EMSCRIPTEN__
+    // Not in the stand-in (its clouds are not the ones cloud_refl.comp marches), nor before the browser has compiled them.
+    if (webHold.active || !webPipelineMade(cloudReflPipeline) || !webPipelineMade(meshRenderer.reflPipeline())) return false;
+#endif
+    return sharpReflections && envActive();
 }
 
 SatDrawPC SatelliteSim::envSkyPC(const glm::dvec3 &posEcef, const glm::dmat3 &camToEcef, float fovYRad,
@@ -6824,7 +6839,7 @@ void SatelliteSim::recordMeshScene(VkCommandBuffer cmd, VulkanContext &ctx, floa
         // On Low/Medium (renderScaleNow < 0.75) they run at half-res (1/4 VRAM, ~3.5x faster SKY_REFL + cloud_refl).
         uint32_t wantReflDiv = meshRenderer.reflDivisor();
         bool hasSharpVisible = false;
-        if (sharpReflections && envActive())
+        if (sharpReflActive())
             for (int t : types)
             {
                 const SatMeshRenderer::TypeMesh *tm = meshRenderer.typeMesh(t);
@@ -6929,7 +6944,7 @@ void SatelliteSim::recordMeshScene(VkCommandBuffer cmd, VulkanContext &ctx, floa
     // kMaxSharpReflInstances, the biggest on screen first, since the cost is a sky render of that area.
     // Queued here and executed by recordDeferredReflections() right after recordCloudsV2() so
     // cloud_refl.comp and SKY_REFL see the current frame's freshly baked Cloud v2 state & Sun LUT.
-    if (sharpReflections && envActive() && !insts.empty() && meshRenderer.reflDivisor() != 0u)
+    if (sharpReflActive() && !insts.empty() && meshRenderer.reflDivisor() != 0u)
     {
         const float W = (float)ctx.swapExtent.width, H = (float)ctx.swapExtent.height;
         struct Cand

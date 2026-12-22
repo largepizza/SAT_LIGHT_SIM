@@ -40,11 +40,13 @@ extern "C" int __wrap___syscall_openat(int dirfd, intptr_t path, int flags, ...)
 }
 EM_JS(int, vkw_trace, (), { return Module.vkwTrace | 0; });
 EM_JS(int, vkw_timers, (), { return Module.preinitializedWebGPUDevice.features.has('chromium-experimental-timestamp-query-inside-passes') ? 1 : 0; });
-// Elevation tiles (src/simulations/SatelliteSimTerrainStream.cpp): Terrain Tiles on AWS's open data, 256-px terrarium PNGs.
-EM_JS(void, web_tile_request, (int id, int z, int x, int y), {
+// Tiles of the ground (src/simulations/SatelliteSimTerrainStream.cpp), 256 px: 0 its elevation, Terrain Tiles on AWS's open data
+// (terrarium PNGs); 1 its colour (SatelliteSimGroundImagery.cpp), EOX's Sentinel-2 cloudless 2016 (JPEG).
+EM_JS(void, web_tile_request, (int kind, int id, int z, int x, int y), {
     const done = Module.webTiles || (Module.webTiles = []);
-    const base = Module.terrainTiles || 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/';
-    fetch(base + z + '/' + x + '/' + y + '.png', { cache: 'force-cache', credentials: 'omit', referrerPolicy: 'no-referrer' })
+    const url = kind == 0 ? (Module.terrainTiles || 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/') + z + '/' + x + '/' + y + '.png'
+              : (Module.colourTiles || 'https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless_3857/default/g/') + z + '/' + y + '/' + x + '.jpg';
+    fetch(url, { cache: 'force-cache', credentials: 'omit', referrerPolicy: 'no-referrer' })
         .then(r => r.ok ? r.arrayBuffer() : null).catch(() => null)
         .then(b => done.push([id, b && new Uint8Array(b)]));
 });

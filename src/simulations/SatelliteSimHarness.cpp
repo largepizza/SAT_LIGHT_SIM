@@ -1485,14 +1485,16 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         }
         if (mode == "terrain")
         {
-            // wait terrain [maxs=30]: until every elevation tile the view wants is here and baked (the browser build's
-            // streamed elevation; ends at once where there is none).
+            // wait terrain [maxs=30]: until every elevation and ground-colour tile the view wants is here and baked (the
+            // browser build's streamed terrain; ends at once where there is none).
             if (a.frame == 0)
                 a.scratch["t0"] = harness::nowS();
             const nlohmann::json st = terrainStreamState();
             const double maxS = c.num("maxs", 30.0), took = harness::nowS() - a.scratch["t0"].get<double>();
-            const bool done = !st["active"].get<bool>() ||
-                              (a.frame >= 3 && st["missing"].get<int>() == 0 && st["loading"].get<int>() == 0 && st["levels_to_bake"].get<int>() == 0);
+            const auto here = [](const nlohmann::json &s) { return !s.value("active", false) || (s["missing"].get<int>() == 0 && s["loading"].get<int>() == 0); };
+            const nlohmann::json im = st.value("imagery", nlohmann::json::object());
+            const bool any = st["active"].get<bool>() || im.value("active", false);
+            const bool done = !any || (a.frame >= 3 && here(st) && here(im) && st.value("levels_to_bake", 0) == 0);
             if (!done && (maxS <= 0.0 || took < maxS))
                 return Status::Pending;
             r["stream"] = st;

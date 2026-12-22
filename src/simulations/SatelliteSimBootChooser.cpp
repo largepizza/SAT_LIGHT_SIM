@@ -229,6 +229,7 @@ void SatelliteSim::webHoldFullGraphics(VulkanContext &ctx)
         if (skyTaaTilePipes[0] == VK_NULL_HANDLE)
             createSkyTaaTilePipelines(ctx); // (first: the longest compile is one of these)
         ensureCloudsV2Full(ctx);
+        ensureCv2BeamVol(ctx); // (else its shaders are first asked for, and waited for, when the mode starts)
         webHold.total = vkwPipelinesLeft(rounds);
         if (webHold.total == 0)
         {
