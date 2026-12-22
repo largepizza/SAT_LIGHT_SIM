@@ -20,6 +20,7 @@ WGPUQueue queue();
 uint64_t nextId();
 extern "C" void vkw_yield(void);         // let the page run, then come back (platform.cpp)
 extern "C" int vkw_can_suspend(void);    // 0 inside an event handler that runs while main() waits
+extern "C" int vkw_timers(void);        // 1: the device has timestamps inside passes
 extern "C" int vkw_trace(void);          // ?trace=1: frames; 2: and every dispatch and pass, each waited for
 extern "C" void vkw_next_frame(void);    // the same, until the browser wants a frame
 WGPUStringView sv(const char *s);
@@ -54,7 +55,8 @@ WGPUBindGroupLayout pushLayout();
 WGPUBindGroup emptyGroup();
 VkBuffer liveBuffer(uint64_t id);
 void onSubmitted();
-void takeReloads();                              // shaders the page wants replaced (testing)
+void takeReloads();
+void retireQueries(VkQueryPool p);                              // shaders the page wants replaced (testing)
 void waitSerial(uint64_t serial);
 extern uint64_t submitSerial, doneSerial;
 extern int readbacksPending;

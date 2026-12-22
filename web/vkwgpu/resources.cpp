@@ -253,7 +253,11 @@ static std::shared_ptr<Module> parseModule(const char *text, size_t n)
             b.binding = (uint32_t)atoi(w[2].c_str());
             if (w[3] == "uniform") b.kind = Binding::Uniform;
             else if (w[3] == "storage") b.kind = w[4] == "rw" ? Binding::StorageRw : Binding::StorageRo;
-            else if (w[3] == "sampler") b.kind = w[4] == "cmp" ? Binding::SamplerCmp : Binding::Sampler;
+            else if (w[3] == "sampler")
+            {
+                b.kind = w[4] == "cmp" ? Binding::SamplerCmp : Binding::Sampler;
+                for (size_t k = 6; k < w.size(); ++k) b.alsoFor.push_back((uint32_t)atoi(w[k].c_str()));
+            }
             else if (w[3] == "texture")
             {
                 b.kind = Binding::Texture;
@@ -888,7 +892,14 @@ VkDescriptorSet_T::Group &bindGroup(VkDescriptorSet set, GroupLayout *gl)
             break;
         case Binding::Sampler: case Binding::SamplerCmp:
             if (s && s->smp) e.sampler = s->smp->smp;
-            else missing = true, e.sampler = dummySampler(b.kind == Binding::SamplerCmp);
+            for (uint32_t o : b.alsoFor)
+            {
+                auto ot = set->slots.find((o - kSamplerShift) * 64);
+                static std::set<uint32_t> said;
+                if (s && s->smp && ot != set->slots.end() && ot->second.smp && ot->second.smp->state != s->smp->state && said.insert(o).second)
+                    logf(2, "bindings %u and %u share a sampler, but the app binds two different ones", o - kSamplerShift, bn);
+            }
+            if (!s || !s->smp) missing = true, e.sampler = dummySampler(b.kind == Binding::SamplerCmp);
             break;
         case Binding::Texture: case Binding::Image:
             if (s && s->view)
@@ -995,8 +1006,9 @@ void vkGetPhysicalDeviceProperties(VkPhysicalDevice, VkPhysicalDeviceProperties 
     l.maxSamplerAllocationCount = 4000;
     l.bufferImageGranularity = 1;
     l.maxBoundDescriptorSets = 4;
-    // The browser's own limit for these two: the app drops its terrain clipmap under 19 (SatelliteSimTerrainClip.cpp).
-    l.maxPerStageDescriptorSamplers = w.maxSamplersPerShaderStage;
+    // The app drops its terrain clipmap under 19 of each (SatelliteSimTerrainClip.cpp). Textures: the browser's limit.
+    // Samplers: the shaders that have more than 16 share some (build_shaders.py, SHARED_SAMPLER).
+    l.maxPerStageDescriptorSamplers = w.maxSampledTexturesPerShaderStage;
     l.maxPerStageDescriptorSampledImages = w.maxSampledTexturesPerShaderStage;
     // Vulkan counts what a layout declares, WebGPU what the shader uses: pipelines are checked for real when they are made
     l.maxPerStageDescriptorUniformBuffers = l.maxPerStageDescriptorStorageBuffers = l.maxPerStageDescriptorStorageImages = 64;
@@ -1030,7 +1042,7 @@ void vkGetPhysicalDeviceProperties(VkPhysicalDevice, VkPhysicalDeviceProperties 
     l.framebufferColorSampleCounts = l.framebufferDepthSampleCounts = l.framebufferStencilSampleCounts = l.framebufferNoAttachmentsSampleCounts =
         l.sampledImageColorSampleCounts = l.sampledImageDepthSampleCounts = VK_SAMPLE_COUNT_1_BIT | VK_SAMPLE_COUNT_4_BIT;
     l.sampledImageIntegerSampleCounts = l.storageImageSampleCounts = VK_SAMPLE_COUNT_1_BIT;
-    l.timestampPeriod = 0.f;             // no GPU timers yet
+    l.timestampPeriod = vkw_timers() ? 1.f : 0.f;       // nanoseconds
     l.pointSizeRange[0] = 0.f, l.pointSizeRange[1] = 8192.f;      // points are quads here
     l.lineWidthRange[0] = l.lineWidthRange[1] = 1.f;
     l.optimalBufferCopyOffsetAlignment = 4;
@@ -1141,11 +1153,13 @@ uint32_t vkw_texture_shrink(uint32_t w, uint32_t h)
 }
 VkResult vmaCreateImage(VmaAllocator, const VkImageCreateInfo *ci, const VmaAllocationCreateInfo *, VkImage *out, VmaAllocation *mem, VmaAllocationInfo *info)
 {
-    const FormatInfo fi = formatInfo(ci->format);
+    // (core WebGPU cannot store to rg16float: build_shaders.py, STORED)
+    const VkFormat fmt = ci->format == VK_FORMAT_R16G16_SFLOAT && (ci->usage & VK_IMAGE_USAGE_STORAGE_BIT) ? VK_FORMAT_R16G16B16A16_SFLOAT : ci->format;
+    const FormatInfo fi = formatInfo(fmt);
     if (fi.f == WGPUTextureFormat_Undefined) { logf(2, "image format %d is not available", (int)ci->format); return VK_ERROR_FORMAT_NOT_SUPPORTED; }
     auto *m = new VkImage_T;
     m->id = nextId();
-    m->format = ci->format, m->wf = fi.f;
+    m->format = fmt, m->wf = fi.f;
     m->w = ci->extent.width, m->h = ci->extent.height, m->d = ci->extent.depth;
     m->mips = ci->mipLevels, m->layers = ci->arrayLayers, m->samples = (uint32_t)ci->samples;
     m->is3D = ci->imageType == VK_IMAGE_TYPE_3D;
@@ -1227,7 +1241,7 @@ VkResult vkCreateImageView(VkDevice, const VkImageViewCreateInfo *ci, const VkAl
     v->id = nextId();
     v->img = ci->image;
     WGPUTextureViewDescriptor &d = v->desc;
-    const FormatInfo fi = formatInfo(ci->format);
+    const FormatInfo fi = formatInfo(ci->format == VK_FORMAT_R16G16_SFLOAT ? ci->image->format : ci->format);   // (as stored: vmaCreateImage)
     d.format = fi.f;
     d.dimension = ci->viewType == VK_IMAGE_VIEW_TYPE_3D ? WGPUTextureViewDimension_3D
                 : ci->viewType == VK_IMAGE_VIEW_TYPE_CUBE ? WGPUTextureViewDimension_Cube
@@ -1273,6 +1287,8 @@ VkResult vkCreateSampler(VkDevice, const VkSamplerCreateInfo *ci, const VkAlloca
     if (ci->compareEnable) d.compare = cmp(ci->compareOp);
     auto *s = new VkSampler_T;
     s->smp = wgpuDeviceCreateSampler(dev(), &d);
+    for (int v : {(int)d.addressModeU, (int)d.addressModeV, (int)d.addressModeW, (int)d.magFilter, (int)d.minFilter, (int)d.mipmapFilter, (int)d.maxAnisotropy, (int)d.compare})
+        s->state = s->state * 31 + (uint64_t)v;
     *o = s;
     return VK_SUCCESS;
 }
@@ -1450,9 +1466,30 @@ void vkDestroyPipeline(VkDevice, VkPipeline p, const VkAllocationCallbacks *)
 VkResult vkCreatePipelineCache(VkDevice, const VkPipelineCacheCreateInfo *, const VkAllocationCallbacks *, VkPipelineCache *o) { *o = (VkPipelineCache)1; return VK_SUCCESS; }
 void vkDestroyPipelineCache(VkDevice, VkPipelineCache, const VkAllocationCallbacks *) {}
 VkResult vkGetPipelineCacheData(VkDevice, VkPipelineCache, size_t *n, void *) { *n = 0; return VK_SUCCESS; }
-VkResult vkCreateQueryPool(VkDevice, const VkQueryPoolCreateInfo *, const VkAllocationCallbacks *, VkQueryPool *o) { *o = (VkQueryPool)1; return VK_SUCCESS; }
-void vkDestroyQueryPool(VkDevice, VkQueryPool, const VkAllocationCallbacks *) {}
-VkResult vkGetQueryPoolResults(VkDevice, VkQueryPool, uint32_t, uint32_t, size_t n, void *d, VkDeviceSize, VkQueryResultFlags) { memset(d, 0, n); return VK_NOT_READY; }
+VkResult vkCreateQueryPool(VkDevice, const VkQueryPoolCreateInfo *ci, const VkAllocationCallbacks *, VkQueryPool *o)
+{
+    auto *p = new VkQueryPool_T;
+    WGPUQuerySetDescriptor d{};
+    d.type = WGPUQueryType_Timestamp;
+    d.count = ci->queryCount;
+    p->set = wgpuDeviceCreateQuerySet(dev(), &d);
+    WGPUBufferDescriptor b{};
+    b.size = (uint64_t)ci->queryCount * 8;
+    b.usage = WGPUBufferUsage_QueryResolve | WGPUBufferUsage_CopySrc;
+    p->resolve = wgpuDeviceCreateBuffer(dev(), &b);
+    p->v.resize(ci->queryCount);
+    p->ready.resize(ci->queryCount);
+    *o = p;
+    return VK_SUCCESS;
+}
+void vkDestroyQueryPool(VkDevice, VkQueryPool p, const VkAllocationCallbacks *) { if (p) vkw::retireQueries(p); }
+VkResult vkGetQueryPoolResults(VkDevice, VkQueryPool p, uint32_t first, uint32_t n, size_t size, void *d, VkDeviceSize, VkQueryResultFlags)
+{
+    for (uint32_t i = 0; i < n; ++i)
+        if (!p->ready[first + i]) { memset(d, 0, size); return VK_NOT_READY; }
+    memcpy(d, p->v.data() + first, std::min<size_t>(size, n * sizeof(uint64_t)));    // (the app asks for 64-bit results)
+    return VK_SUCCESS;
+}
 } // extern "C"
 
 // Testing (web/tools/live.js, `web reload <shader>`): the page fetched a new text for a shader; every pipeline made

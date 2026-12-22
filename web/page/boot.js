@@ -23,7 +23,7 @@
   const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
   if (!adapter) return fail('No graphics adapter is available to WebGPU here.');
   const want = ['float32-filterable', 'float32-blendable', 'texture-formats-tier1', 'texture-formats-tier2', 'texture-compression-bc',
-    'indirect-first-instance', 'depth32float-stencil8', 'timestamp-query'];
+    'indirect-first-instance', 'depth32float-stencil8', 'timestamp-query', 'chromium-experimental-timestamp-query-inside-passes'];
   const requiredLimits = {};
   for (const k in adapter.limits) if (typeof adapter.limits[k] === 'number' && !/^min|Compat/.test(k)) requiredLimits[k] = adapter.limits[k];
   const device = await adapter.requestDevice({ requiredFeatures: want.filter(f => adapter.features.has(f)), requiredLimits });
@@ -110,7 +110,7 @@
       FS.mkdirTree('/run/out');
       if (q.has('cmds')) FS.writeFile('/run/script.satcmd', q.get('cmds'));
       if (q.has('live')) live(M);
-      if (!test) {
+      if (!test || q.has('keep')) {
         FS.mount(M.IDBFS, {}, '/user');     // settings, bookmarks, logs: kept by the browser
         M.addRunDependency('user');
         FS.syncfs(true, () => M.removeRunDependency('user'));

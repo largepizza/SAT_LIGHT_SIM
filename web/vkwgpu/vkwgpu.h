@@ -25,6 +25,7 @@ struct Binding   // one `//!b` record of a converted shader
 {
     enum Kind : uint8_t { Uniform, StorageRo, StorageRw, Sampler, SamplerCmp, Texture, Image, Join } kind{};
     uint32_t group = 0, binding = 0;
+    std::vector<uint32_t> alsoFor;      // Sampler: the other sampler bindings whose textures use this one
     int32_t copyOf = -1;                // Texture: a copy of the storage image at this binding, as it was before the dispatch
     uint32_t joinTo = 0, joinAt = 0;    // Join: this buffer lives behind binding joinTo's, at byte joinAt
     WGPUTextureViewDimension dim = WGPUTextureViewDimension_2D;
@@ -101,6 +102,7 @@ struct VkImageView_T
 struct VkSampler_T
 {
     WGPUSampler smp = nullptr;
+    uint64_t state = 0;     // filters and address modes (not the mip range: views end at their last mip anyway)
 };
 struct VkDescriptorSetLayout_T
 {
@@ -148,6 +150,16 @@ struct VkRenderPass_T
     std::vector<VkAttachmentReference> color, resolve;
     bool hasDepth = false;
     VkAttachmentReference depth{};
+};
+// GPU timers: only where the browser times inside a pass (test browsers: web/tools/chrome.js); elsewhere the app sees a
+// device without timestamps. Results come back a moment after the submit; until then the last ones stand.
+struct VkQueryPool_T
+{
+    WGPUQuerySet set = nullptr;
+    WGPUBuffer resolve = nullptr;
+    std::vector<uint64_t> v;
+    std::vector<uint8_t> ready;
+    uint32_t lo = ~0u, hi = 0;          // written by the commands being submitted
 };
 struct VkFramebuffer_T
 {

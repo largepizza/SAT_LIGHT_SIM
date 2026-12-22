@@ -53,6 +53,7 @@ async function cdp(port, method, params) {
   });
   const q = new URLSearchParams({ test: 1, size: opt.size });
   if (opt.live) q.set('live', 1);
+  if (opt.free) q.set('keep', 1);       // settings stay in the browser, as for a visitor
   if (cmds) q.set('cmds', cmds);
   if (opt.args) q.set('args', opt.args);
   if (opt.trace) q.set('trace', opt.trace);

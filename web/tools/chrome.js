@@ -8,7 +8,7 @@ exports.launch = (url, { software = true, headless = true, port = 0, size = '128
   if (!exe) throw new Error('no Chrome found: set CHROME');
   const profile = fs.mkdtempSync(path.join(process.env.WEB_TMP || os.tmpdir(), 'satweb-'));
   const flags = [`--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--disable-extensions',
-    '--enable-unsafe-webgpu', `--window-size=${size}`, '--autoplay-policy=no-user-gesture-required', ...args];
+    '--enable-unsafe-webgpu', '--enable-webgpu-developer-features', `--window-size=${size}`, '--autoplay-policy=no-user-gesture-required', ...args];
   if (headless) flags.unshift('--headless=new');
   if (software) flags.push('--use-webgpu-adapter=swiftshader', '--enable-unsafe-swiftshader');
   if (port) flags.push(`--remote-debugging-port=${port}`, '--remote-allow-origins=*');

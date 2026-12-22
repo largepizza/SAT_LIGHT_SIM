@@ -21,6 +21,7 @@ EM_ASYNC_JS(void, vkw_next_frame, (), {
     webFiles.suspended--;
 });
 EM_JS(int, vkw_trace, (), { return Module.vkwTrace | 0; });
+EM_JS(int, vkw_timers, (), { return Module.preinitializedWebGPUDevice.features.has('chromium-experimental-timestamp-query-inside-passes') ? 1 : 0; });
 EM_JS(int, vkw_can_suspend, (), { return webFiles.suspended ? 0 : 1; });
 
 // Every blocking primitive (join, mutex, condition variable) ends here. A worker main() waits for may itself need the

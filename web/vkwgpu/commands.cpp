@@ -16,7 +16,7 @@ enum class Op : uint8_t
 {
     BeginPass, EndPass, BindPipeline, BindSet, Push, Viewport, Scissor, StencilRef, DepthBias, BindVertex, BindIndex,
     Draw, DrawIndexed, DrawIndirect, Dispatch, DispatchIndirect, CopyBuffer, CopyBufferToImage, CopyImageToBuffer,
-    CopyImage, Blit, ClearColor, Fill, Update
+    CopyImage, Blit, ClearColor, Fill, Update, Stamp
 };
 struct Cmd
 {
@@ -145,6 +145,30 @@ static void onMapped(WGPUMapAsyncStatus st, WGPUStringView, void *ud, void *)
         wgpuBufferRelease(r->map);
     }
     delete r;
+}
+// GPU timers: what the commands of this submit wrote is resolved at its end and mapped like any readback.
+struct Stamps { WGPUBuffer map; uint64_t cls; VkQueryPool pool; uint32_t lo, n; };
+static std::vector<VkQueryPool> g_stamped;
+static std::vector<Stamps *> g_newStamps;
+void retireQueries(VkQueryPool p)
+{
+    wgpuQuerySetRelease(p->set);
+    wgpuBufferRelease(p->resolve);
+    p->set = nullptr;       // kept, a few hundred bytes: a result may still be on its way
+}
+static void onStamps(WGPUMapAsyncStatus st, WGPUStringView, void *ud, void *)
+{
+    auto *s = (Stamps *)ud;
+    if (st == WGPUMapAsyncStatus_Success)
+    {
+        const auto *t = (const uint64_t *)wgpuBufferGetConstMappedRange(s->map, 0, s->n * 8);
+        for (uint32_t i = 0; t && i < s->n; ++i)
+            if (t[i]) s->pool->v[s->lo + i] = t[i], s->pool->ready[s->lo + i] = 1;
+        wgpuBufferUnmap(s->map);
+        g_mapPool.emplace(s->cls, s->map);
+    }
+    else wgpuBufferRelease(s->map);
+    delete s;
 }
 static Readback *readback(VkBuffer dst, uint64_t off, uint64_t size)
 {
@@ -900,6 +924,20 @@ struct Encoder
                 for (uint64_t q = 0; q < n; q += 65536) wgpuCommandEncoderCopyBufferToBuffer(e(), g_stage, at, gpuOf(b), b->base + off + q, std::min<uint64_t>(65536, n - q));
                 break;
             }
+            case Op::Stamp:
+            {
+                auto *p = (VkQueryPool)d.a;
+                if (!p->set) break;
+                if (rp) wgpuRenderPassEncoderWriteTimestamp(rp, p->set, d.n);
+                else
+                {
+                    if (!cp) { cp = wgpuCommandEncoderBeginComputePass(e(), nullptr); resetPass(); }
+                    wgpuComputePassEncoderWriteTimestamp(cp, p->set, d.n);
+                }
+                if (p->lo == ~0u) g_stamped.push_back(p);
+                p->lo = std::min(p->lo, d.n), p->hi = std::max(p->hi, d.n + 1);
+                break;
+            }
             case Op::Update:
             {
                 endCompute();
@@ -977,8 +1015,29 @@ static void submit(uint32_t n, const VkCommandBuffer *cbs)
         q->merge = true;
         wgpuCommandEncoderCopyBufferToBuffer(en.e(), gpuOf(b), 0, q->map, 0, b->size);
     }
+    for (VkQueryPool p : g_stamped)
+    {
+        auto *s = new Stamps{nullptr, 0, p, p->lo, p->hi - p->lo};
+        if (p->set)
+        {
+            s->map = mapBuffer(s->n * 8, s->cls);
+            wgpuCommandEncoderResolveQuerySet(en.e(), p->set, s->lo, s->n, p->resolve, 0);
+            wgpuCommandEncoderCopyBufferToBuffer(en.e(), p->resolve, 0, s->map, 0, s->n * 8);
+            g_newStamps.push_back(s);
+        }
+        else delete s;
+        p->lo = ~0u, p->hi = 0;
+    }
+    g_stamped.clear();
     en.flush();
     ++submitSerial;
+    for (Stamps *s : g_newStamps)
+    {
+        WGPUBufferMapCallbackInfo ci{};
+        ci.mode = WGPUCallbackMode_AllowSpontaneous, ci.callback = onStamps, ci.userdata1 = s;
+        wgpuBufferMapAsync(s->map, WGPUMapMode_Read, 0, s->n * 8, ci);
+    }
+    g_newStamps.clear();
     for (Readback *r : g_newReadbacks)
     {
         WGPUBufferMapCallbackInfo ci{};
@@ -1075,7 +1134,7 @@ void vkCmdFillBuffer(VkCommandBuffer c, VkBuffer b, VkDeviceSize o, VkDeviceSize
 void vkCmdUpdateBuffer(VkCommandBuffer c, VkBuffer b, VkDeviceSize o, VkDeviceSize n, const void *v) { const size_t at = c->put((const uint8_t *)v, n); Cmd &d = c->add(Op::Update); d.a = b, d.u[0] = o, d.n = (uint32_t)n, d.data = at; c->staging += n + 32; }
 void vkCmdPipelineBarrier(VkCommandBuffer, VkPipelineStageFlags, VkPipelineStageFlags, VkDependencyFlags, uint32_t, const VkMemoryBarrier *, uint32_t, const VkBufferMemoryBarrier *, uint32_t, const VkImageMemoryBarrier *) {}
 void vkCmdResetQueryPool(VkCommandBuffer, VkQueryPool, uint32_t, uint32_t) {}
-void vkCmdWriteTimestamp(VkCommandBuffer, VkPipelineStageFlagBits, VkQueryPool, uint32_t) {}
+void vkCmdWriteTimestamp(VkCommandBuffer c, VkPipelineStageFlagBits, VkQueryPool p, uint32_t q) { if (p && vkw_timers()) { Cmd &d = c->add(Op::Stamp); d.a = p, d.n = q; } }
 
 // ------------------------------------------------------------------------------------------------ submission, sync
 VkResult vkQueueSubmit(VkQueue, uint32_t n, const VkSubmitInfo *si, VkFence f)

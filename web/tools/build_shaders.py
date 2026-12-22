@@ -126,6 +126,11 @@ EXACT_NOW = """    float p = webExact(n * dtHi);
     float th = webExact(ct - webExact(ct - dtHi));
     float tl = webExact(dtHi - th);
 """
+# WebGPU allows 16 samplers a stage; the sky with the terrain clipmap and the haze volume has 19. The equirectangular Earth
+# and Milky Way maps are sampled alike (linear, longitude wraps, latitude clamps), so they share the elevation map's
+# sampler. The runtime compares the samplers the app binds there and says so if they ever differ (`//!b ... sampler`).
+SHARED_SAMPLER = "earthElevTex_sampler_0"
+SHARES_SAMPLER = ["earthDayTex_sampler_0", "earthNightTex_sampler_0", "earthSpecTex_sampler_0", "milkyWayTex_sampler_0"]
 DOME_AT = 164096    # GpuReflectBeams (16 + 2048 * 80 bytes) rounded up to a binding offset of 256
 PATCH = {
     "sat_orbit.comp": [
@@ -396,8 +401,25 @@ def negations(t):
     return "".join(out) + t[at:]
 
 
+# Storage formats, GLSL to WGSL. Core WebGPU cannot store to rg16float: those images are kept as rgba16float
+# (web/vkwgpu/resources.cpp, vmaCreateImage).
+STORED = {"rgba8": "rgba8unorm", "rgba16f": "rgba16float", "rgba32f": "rgba32float", "r32f": "r32float", "rg32f": "rg32float",
+          "r32ui": "r32uint", "rg32ui": "rg32uint", "rgba32ui": "rgba32uint", "rg16f": "rgba16float"}
+
+
+def fix_formats(t, name, source):
+    """slangc guesses a format it cannot express (rg16f became rgba32float): take the declared one."""
+    for q, var in re.findall(r"layout\s*\(([^)]*)\)\s*uniform\s+(?:\w+\s+)*?[ui]?image\w+\s+(\w+)", source):
+        fmt = [x.strip() for x in q.split(",") if "=" not in x]
+        if fmt:
+            if fmt[0] not in STORED:
+                raise ValueError(f"{name}: no storage format for {fmt[0]} ({var})")
+            t = re.sub(r"(var " + var + r"_\d+ : texture_storage_\w+<)\w+", r"\g<1>" + STORED[fmt[0]], t)
+    return t
+
+
 def post(t, stage, points, name="", source=""):
-    t = negations(t)
+    t = fix_formats(negations(t), name, source)
     # wrapper struct { data : array<T, i32(S)>, } -> a runtime-sized array member
     for m in list(re.finditer(r"struct (\w+)\s*\{\s*(?:@align\(\d+\)\s*)?(\w+) : array<([\w<>, ]+?), i32\(" + S + r"\)>,\s*\};?", t)):
         wrap, field, elem = m.groups()
@@ -477,6 +499,13 @@ def post(t, stage, points, name="", source=""):
         t = re.sub(r"(@binding\(" + b + r"\) @group\(" + g + r"\) var " + var + r" : [^;]*), read_write>;",
                    rf"\1, write>;\n@binding({int(b) + 400}) @group({g}) var {var}_was : texture_{dim}<f32>;", t)
         recs.append(f"//!b {g} {int(b) + 400} copy {dim} {b}")
+    shared = []
+    if len(re.findall(r" var \w+ : sampler;", t)) > 16:
+        for v in SHARES_SAMPLER:
+            m = re.search(r"@binding\((\d+)\) @group\(0\) var " + v + r" : sampler;", t)
+            shared.append(m.group(1))
+            t = re.sub(r"\b" + v + r"\b", SHARED_SAMPLER, t.replace(m.group(0), ""))
+        assert len(re.findall(r" var \w+ : sampler;", t)) <= 16, name
     for b, g, var, typ in re.findall(r"@binding\((\d+)\) @group\((\d+)\) var(?:<[^>]*>)? (\w+) : ([^;]+);", t):
         if var.endswith("_was"):
             continue
@@ -497,7 +526,7 @@ def post(t, stage, points, name="", source=""):
             uses = len(re.findall(r"\b" + var + r"\b", t)) - 1
             plain = len(re.findall(r"\btexture(?:Load|Dimensions|NumLayers|NumLevels)\(\(*" + var + r"\b", t))
             kind = f"texture {m.group(1)} {m.group(2) or 'depth'} {'load' if uses == plain else 'filter'}"
-        recs.append(f"//!b {g} {b} {kind} {var}")
+        recs.append(f"//!b {g} {b} {kind} {var}" + (" " + " ".join(shared) if shared and var == SHARED_SAMPLER else ""))
     if "webDomePad" in t:
         recs.append(f"//!b 0 4 join 3 {DOME_AT}")
     head = f"//!name {name}\n" + "".join(r + "\n" for r in sorted(recs))
