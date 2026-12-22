@@ -720,6 +720,25 @@ WGPURenderPipeline renderPipeline(VkPipeline p, float bias, float clamp, float s
         fs.targets = targets.data();
         d.fragment = &fs;
     }
+    else if (!targets.empty())      // no fragment shader in a pass with colours (the sky tiles' stencil): WebGPU wants them named
+    {
+        static WGPUShaderModule nothing;
+        if (!nothing)
+        {
+            WGPUShaderSourceWGSL w{};
+            w.chain.sType = WGPUSType_ShaderSourceWGSL;
+            w.code = sv("@fragment fn main() {}");
+            WGPUShaderModuleDescriptor md{};
+            md.nextInChain = &w.chain;
+            nothing = wgpuDeviceCreateShaderModule(dev(), &md);
+        }
+        for (size_t i = 0; i < targets.size(); ++i) targets[i].format = p->colorFormats[i], targets[i].writeMask = WGPUColorWriteMask_None;
+        fs.module = nothing;
+        fs.entryPoint = sv("main");
+        fs.targetCount = targets.size();
+        fs.targets = targets.data();
+        d.fragment = &fs;
+    }
     if (pipelinesAsync)
     {
         p->rp.push_back({bias, clamp, slope, nullptr, true});
