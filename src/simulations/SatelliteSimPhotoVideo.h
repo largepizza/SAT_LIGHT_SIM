@@ -53,7 +53,7 @@ struct PhotoVideoSettings
     // ── The picture ──
     int width = 1920, height = 1080; // both even
     VideoLevels levels = VideoLevels::Night;
-    double skyLevel = 0.11;  // night levels: the display value (0..1, sRGB) the first frame's sky gets
+    double skyLevel = 0.15;  // night levels: the display value (0..1, sRGB) the first frame's sky gets
     double gain = 0.0;       // stops brighter (+) or darker (-) than the levels give, the sky's own level kept (night)
     double whiteX = 0.0;     // night levels: white, times the sky (0 = from the first frame's brightest light): the same number gives
                              // several videos (the same sky at several dates) the same levels
@@ -68,7 +68,7 @@ struct PhotoVideoSettings
     int settleFrames = 0;    // frames per render of the scene (0 = the exposure's own, 48)
     // ── The eye's picture (source = Eye) ──
     bool mono = true;        // a monochrome sensor
-    int samples = 4;         // app frames averaged into one exposure (the shutter's blur)
+    int samples = 12;        // app frames averaged into one exposure (the shutter's blur)
     double eyeGain = 0.0;    // stops
     // ── The file ──
     int bitrateKbps = 0;     // 0 = from the size and the rate (0.5 bit per pixel)

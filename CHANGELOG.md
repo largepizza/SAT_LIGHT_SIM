@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Added
+
+- **Photo mode makes videos**: a Video group in the photo mode window writes an MP4 straight from the sensor. Star and
+  satellite trails that grow as they play (or fade behind like a comet's tail), time-lapses of long exposures, and real-time
+  or slow-motion video, also of the app's own view as a monochrome tracking camera would film it. Exposure and brightness
+  hold still through the video.
+- **Photo mode sees satellite collisions**: the approaching satellite and the flash of the impact are on the sensor.
+
 ### Fixed
 
 - **Track holds a satellite still when you zoom in**: the aim was one frame behind the satellite, so at a narrow field of

@@ -387,9 +387,14 @@ struct Maker
         }
         else
         {
-            // Night: x = a pixel's balanced electrons over the sky's. Black at a tenth of the sky, the sky at skyLevel, white at
+            // Night: x = a pixel's balanced electrons in units of the sky's, from the sky at 1. Black at a tenth of the sky, the sky at skyLevel, white at
             // xw, between them an asinh whose softening is solved for the sky's level. xw: where the first frame's brightest
-            // thousandth (the satellites' trails, the bright stars) lands at 0.72, so trails keep their shades; or `white`.
+            // thousandth (the satellites' trails, the bright stars) lands at 0.9, so trails keep their shades; or `white`.
+            // The unit is the sky itself, or 4 sigma of the grain where the sky is under the noise (a video-rate exposure).
+            double noise2 = 0.0;
+            for (int b = 0; b < nb; ++b)
+                noise2 += lum[b] * u.wbN[b] * u.wbN[b] * (sky[b] + u.darkE + u.readE * u.readE);
+            const double U = std::max(S, 4.0 * std::max(u.s.grain, 0.0) * std::sqrt(noise2 / std::max(rs.sx * rs.sy, 1.0)));
             const double xb = 0.1, level = std::clamp(u.s.skyLevel, 0.0, 0.7);
             auto softening = [&](double xw) { // beta: the curve is asinh(beta v) / asinh(beta), v = (x - xb) / (xw - xb)
                 double lo = 1e-9, hi = 1e9;
@@ -411,7 +416,7 @@ struct Maker
                 {
                     double v = 0.0;
                     for (int b = 0; b < nb; ++b) v += lum[b] * cur[i * nb + b] * u.wbN[b];
-                    lv.push_back((float)(v / S));
+                    lv.push_back((float)((v - S) / U + 1.0));
                 }
                 const size_t k = std::min(lv.size() - 1, (size_t)(0.999 * (double)lv.size()));
                 std::nth_element(lv.begin(), lv.begin() + (ptrdiff_t)k, lv.end());
@@ -420,7 +425,7 @@ struct Maker
                 for (int i = 0; i < 60; ++i)
                 {
                     const double m = std::sqrt(lo * hi), q = softening(m);
-                    (std::asinh(q * (xp - xb) / (m - xb)) / std::asinh(q) > 0.72 ? lo : hi) = m;
+                    (std::asinh(q * (xp - xb) / (m - xb)) / std::asinh(q) > 0.9 ? lo : hi) = m;
                 }
                 xw = std::sqrt(lo * hi);
             }
@@ -433,8 +438,8 @@ struct Maker
             {
                 // Neutral: the band's sky brought to the mean by a subtraction (the trails above it keep their colour).
                 const double off = u.s.neutralSky && nb == 3 ? sky[b] * u.wbN[b] - S : 0.0;
-                b0[b] = (xb * S + off) / u.wbN[b];
-                w0[b] = (xw * S + off) / u.wbN[b];
+                b0[b] = (S + (xb - 1.0) * U + off) / u.wbN[b];
+                w0[b] = (S + (xw - 1.0) * U + off) / u.wbN[b];
             }
         }
         for (int b = 0; b < nb; ++b)

@@ -2218,8 +2218,10 @@ void SatelliteSim::buildPhotoWindow(const UIInput &inp, UIRenderer &ui)
                 }
             }
             if (filming)
-                text(vs.phase == "metering" ? tx(Txt::LblPhotoMeterBusy)
-                                            : uiKitStr(tx(Txt::FmtPhotoVidProgress), vs.framesWritten, vs.frames, dur(vs.etaS)),
+                text(vs.stopping              ? tx(Txt::NotePhotoVidStopping)
+                     : vs.phase == "metering" ? tx(Txt::LblPhotoMeterBusy)
+                     : vs.framesWritten == 0   ? tx(Txt::NotePhotoVidFirst)
+                                               : uiKitStr(tx(Txt::FmtPhotoVidProgress), vs.framesWritten, vs.frames, dur(vs.etaS)),
                      Pal::textBright, 11, true);
         }
         if (!filming && vs.finished)
