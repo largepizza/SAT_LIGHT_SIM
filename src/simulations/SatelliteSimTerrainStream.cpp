@@ -28,6 +28,9 @@ namespace
 {
 constexpr double kTwoPi = 6.283185307179586;
 constexpr int kTile = 256;
+// From 60 S on (this share of the web-mercator square's height) the tiles hold a coarse sea-floor model: no Hut Point, the
+// ice shelves under the sea. The global map stands in there.
+constexpr double kTsSouth = 0.7096;
 constexpr int kInFlight = 16;
 constexpr int kUploadsPerFrame = 12;
 int wrap(int a, int n) { return ((a % n) + n) % n; }
@@ -327,7 +330,7 @@ void SatelliteSim::updateTerrainStream(VkCommandBuffer cmd, VulkanContext &ctx, 
             for (int i = 0; i < kTsTiles; ++i)
             {
                 const int x = tsWinX[k] + i, y = tsWinY[k] + j;
-                if (y < 0 || y >= n)
+                if (y < 0 || y >= n * kTsSouth)
                     continue;
                 if (on && tsHeld(k, x, y))
                 {

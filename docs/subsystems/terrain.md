@@ -365,6 +365,8 @@ terrarium PNG, zoom 7-13, ~13-19 m a pixel at the finest), baked into the terrai
 procedural detail. Compiled in with `SAT_TERRAIN_STREAM` / `-DTD_STREAM`, which only the browser build sets (it has the
 fetch). `clouds.terrain_stream` 1 = on. Without the define the shaders and the clipmap do what they did.
 
+- **Not south of 60 S** (`kTsSouth`): the tiles hold a coarse sea-floor model there (no Hut Point at McMurdo, the ice
+  shelves under the sea), so none is asked for and the global map stands in, as for any missing tile.
 - **One place reads the tiles: the clipmap's bake.** The marches, the raster mesh and the sky pass read the clipmap as
   before, so the tiles cost them nothing and need no texture binding of theirs (the sky pass has none to spare).
 - **A holds the GROUND, not the detail** (the difference from the desktop's clipmap): DEM, tiles, octaves and erosion in

@@ -9,6 +9,10 @@ renderer: the graphics presets, settings, console commands and data files are th
 WebGPU, wasm threads and JSPI, and a host that sends the two cross-origin isolation headers. Settings are kept by the
 browser and saved every few seconds, because a tab closes without telling the app.
 
+Screenshots, photos and tables are handed over as downloads; video export uses the browser's own encoders (H.264 with
+AAC or Opus, .mp4). Photo mode, Kessler, launches, weather and the volumetric clouds are the desktop's. A visitor who picks
+Low or above sees Planetarium, with a count, until the browser has compiled that mode's shaders.
+
 Planetarium against the desktop at matched exposure (960x540): mean difference 2.2 (sea), 3.5 (orbit) and 4.0 (day)
 levels of 255.
 
@@ -16,7 +20,7 @@ In the browser the ground within about 600 km is real elevation, streamed as the
 ("terrarium" PNGs on AWS Open Data; SRTM, 3DEP, EU-DEM, ArcticDEM and others, credited under Settings, Attributions) in
 seven zooms, 6x6 tiles each, about 30 MB for a place in the Alps. They are read by the bake of the terrain height
 clipmap, which then holds the ground itself; where a tile is missing the global map with its procedural relief stands in
-and blends over 24 pixels. The coast is the tiles' own. Settings, Terrain, "Real elevation, streamed" turns it off.
+and blends over 24 pixels (so also everywhere south of 60 S, where the tiles are poor). The coast is the tiles' own. Settings, Terrain, "Real elevation, streamed" turns it off.
 
 The sunlit part of a step of the atmosphere is computed from the lengths before and after the Earth's shadow, not as one
 minus the shaded part: that rounded to about 1e-7 inside the shadow and lit the night air faintly.
