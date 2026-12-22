@@ -4,7 +4,7 @@ code: [shaders/water_land.comp, shaders/sat_sky.frag, src/simulations/SatelliteS
 ---
 ## Now
 Water mirrors the land around it. A half-resolution compute pass marches the drawn terrain from each water point along the
-mirrored view ray (34 steps, 60 km) and stores the elevation angle of the skyline that point sees and the light of the land
+mirrored view ray (60 km) and stores the elevation angle of the skyline that point sees and the light of the land
 there. The sky shader compares every pixel's own wave facet with that angle, so a silhouette is sharp on calm water, and the
 share of unresolved wave facets that mirror land is a closed-form integral. Land hides the mirrored sky, clouds, aurora,
 Milky Way, satellites, stars and planets behind it, in photo mode too. Fades out between 25 and 60 km of height.

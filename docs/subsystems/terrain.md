@@ -1337,14 +1337,18 @@ depth's half-resolution grid, water texels only, before the clouds' march (`lut_
   pixel, so a silhouette on glass is sharp at full resolution, and the waves' vertical smear is a closed form, not a blur:
   facets seen at view elevation th mirror elevation e with weight (e + th) x a Gaussian about the drawn facet's, sd
   sqrt(2 x the slope variance below the drawn waves), integrated below the skyline. The colour is 3 reads across that spread.
-- **The march is over the drawn height** (DEM + water map + the clipmap's detail octaves), 34 geometric steps to 60 km with
-  leaps over water by the shore distance, then 6 samples refining the skyline and 5 bisecting the hit; the erosion octaves
-  only at those two points. Nothing comes from the screen but the water's distance: land off screen or behind a nearer
+- **The march is over the drawn height** (DEM + water map + the clipmap's detail octaves) to 60 km: steps of 0.16 of the way
+  so far, at most 1.2 km (from ~7 km on, where the DEM alone is read), leaps over water by the shore distance, then 6
+  samples refining the skyline and 5 bisecting the hit; the erosion octaves only at those two points. Longer steps (0.28)
+  passed over whole ridges, by other samples in every column: the mirrored far skyline fell into blocks. Nothing comes from the screen but the water's distance: land off screen or behind a nearer
   ridge is mirrored. It ends early once no land about (`ciHu.w`, `waterLandTopM`: twice the CPU map's highest + 900 m within 250 km,
   since that map is 18 km a texel) could rise over the skyline so far, and does not start where such land is over 30 deg off the mirrored ray.
 - **The land's light has the sky pass's own terms** (`shadeLand`: material, Sun x relief and cloud shadow, sky, Moon, night sky, city light, the
   air in between). A change to the terrain's shading there has to be made here too. Not in it: reflector beams' light, snow
   and wildfire overlays, clouds between the water and the land.
+- **Water is the drawn water** (`landH`'s mark), not the map's: the coves' noise moves the shore by up to 700 m, and a test
+  on the raw shore distance left a band without reflection along every such shore. A texel of land just over the water's edge
+  carries the water in front of it, since the sky pass reads four texels round a shoreline pixel.
 - **It replaces everything behind it**: the sky, its clouds, the aurora, the Milky Way, and (their own tests) the mirrored
   points of the eye view and of photo mode. An exposure carries the skyline to the CPU in bits 12-17 of a water pixel's
   distance (0-0.8 rad, 63 dithered steps; the distance is then good to 3%), `sceneWater`'s `landE`.
