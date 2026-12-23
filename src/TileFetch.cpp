@@ -1,4 +1,4 @@
-// The desktop's source of ground tiles for SatelliteSimTerrainStream.cpp and SatelliteSimGroundImagery.cpp (the browser's is
+// The desktop's source of ground tiles for SatelliteSimTerrainStream.cpp, SatelliteSimGroundImagery.cpp and SatelliteSimStreets.cpp (the browser's is
 // web/vkwgpu/platform.cpp): the same four functions. Windows' own HTTP client, a few threads, and what was fetched kept on
 // disk (%LOCALAPPDATA%/SatLightSim/tile_cache, shared by every copy of the app and by the harness; at most kCacheBytes, the
 // longest unused go first), so a place seen before needs no network.
@@ -62,6 +62,8 @@ struct TileFetch
             WinHttpSetTimeouts(session, 5000, 5000, 5000, 15000);
             DWORD h2 = WINHTTP_PROTOCOL_FLAG_HTTP2;
             WinHttpSetOption(session, WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL, &h2, sizeof h2);
+            DWORD gz = WINHTTP_DECOMPRESSION_FLAG_ALL;
+            WinHttpSetOption(session, WINHTTP_OPTION_DECOMPRESSION, &gz, sizeof gz);
         }
         for (int i = 0; i < kThreads; ++i) threads.emplace_back([this, i] { run(i); });
     }
@@ -78,7 +80,7 @@ struct TileFetch
             std::error_code e2;
             if (!it->is_regular_file(e2)) continue;
             const std::string ext = it->path().extension().string();
-            if (ext != ".png" && ext != ".jpg") continue;
+            if (ext != ".png" && ext != ".jpg" && ext != ".pbf") continue;
             all.push_back({it->last_write_time(e2), it->file_size(e2), it->path()});
             sum += all.back().n;
         }
@@ -93,8 +95,33 @@ struct TileFetch
     }
     static bool whole(const std::vector<unsigned char> &d, int kind)
     {
+        if (kind == 2) return !d.empty() && (d[0] == 0x1A || d.size() == 1);    // (one byte: there is no such tile)
         if (d.size() < 64) return false;
         return kind == 0 ? std::memcmp(d.data(), "\x89PNG", 4) == 0 : d[0] == 0xFF && d[1] == 0xD8;
+    }
+    static inline thread_local DWORD lastStatus = 0;
+    // The streets' tiles stand under a date that changes every week: the server's description of them has it.
+    std::mutex streetM;
+    std::wstring streetPath;
+    bool street(HINTERNET &con, const std::wstring &zxy, std::vector<unsigned char> &out)
+    {
+        std::wstring base;
+        {
+            std::lock_guard<std::mutex> l(streetM);
+            if (streetPath.empty() && get(con, L"tiles.openfreemap.org", L"/planet", out))
+            {
+                const std::string t(out.begin(), out.end()), host = "https://tiles.openfreemap.org";
+                const size_t a = t.find(host + "/planet/"), b = a == std::string::npos ? a : t.find("/{z}/", a);
+                if (b != std::string::npos && b - a < 200) streetPath.assign(t.begin() + (long)(a + host.size()), t.begin() + (long)b);
+            }
+            base = streetPath;
+        }
+        out.clear();
+        if (base.empty()) return false;
+        if (get(con, L"tiles.openfreemap.org", base + zxy + L".pbf", out)) return true;
+        if (lastStatus != 204 && lastStatus != 404) return false;
+        out.assign(1, 0);
+        return true;
     }
     bool get(HINTERNET &con, const wchar_t *host, const std::wstring &path, std::vector<unsigned char> &out)
     {
@@ -106,7 +133,9 @@ struct TileFetch
         if (!r) return false;
         bool ok = WinHttpSendRequest(r, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) && WinHttpReceiveResponse(r, nullptr);
         DWORD status = 0, len = sizeof status;
-        ok = ok && WinHttpQueryHeaders(r, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &status, &len, WINHTTP_NO_HEADER_INDEX) && status == 200;
+        ok = ok && WinHttpQueryHeaders(r, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &status, &len, WINHTTP_NO_HEADER_INDEX);
+        lastStatus = ok ? status : 0;
+        ok = ok && status == 200;
         while (ok)
         {
             unsigned char buf[16384];
@@ -123,7 +152,7 @@ struct TileFetch
     void run(int me)
     {
         if (me == 0) trim();
-        HINTERNET con[2] = {};
+        HINTERNET con[3] = {};
         for (;;)
         {
             Job j;
@@ -134,8 +163,8 @@ struct TileFetch
                 j = jobs.front();
                 jobs.pop_front();
             }
-            const fs::path file = dir.empty() ? fs::path() : dir / (j.kind == 0 ? "elevation" : "colour") / std::to_string(j.z) / std::to_string(j.x) /
-                                  (std::to_string(j.y) + (j.kind == 0 ? ".png" : ".jpg"));
+            const fs::path file = dir.empty() ? fs::path() : dir / (j.kind == 0 ? "elevation" : j.kind == 1 ? "colour" : "streets") / std::to_string(j.z) / std::to_string(j.x) /
+                                  (std::to_string(j.y) + (j.kind == 0 ? ".png" : j.kind == 1 ? ".jpg" : ".pbf"));
             Done d{j.id, {}};
             std::error_code ec;
             if (std::ifstream f(file, std::ios::binary | std::ios::ate); f)
@@ -151,6 +180,7 @@ struct TileFetch
                 const std::wstring z = std::to_wstring(j.z), x = std::to_wstring(j.x), y = std::to_wstring(j.y);
                 const bool ok = j.kind == 0
                     ? get(con[0], L"s3.amazonaws.com", L"/elevation-tiles-prod/terrarium/" + z + L"/" + x + L"/" + y + L".png", d.data)
+                    : j.kind == 2 ? street(con[2], L"/" + z + L"/" + x + L"/" + y, d.data)
                     : get(con[1], L"tiles.maps.eox.at", L"/wmts/1.0.0/s2cloudless_3857/default/g/" + z + L"/" + y + L"/" + x + L".jpg", d.data);
                 if (!ok || !whole(d.data, j.kind)) d.data.clear();
                 if (!d.data.empty() && !file.empty())
@@ -183,7 +213,8 @@ TileFetch &fetcher()
 }
 }
 
-// kind 0: elevation, Terrain Tiles on AWS's open data; 1: colour, EOX's Sentinel-2 cloudless 2016.
+// kind 0: elevation, Terrain Tiles on AWS's open data; 1: colour, EOX's Sentinel-2 cloudless 2016;
+// 2: streets, OpenStreetMap's as OpenFreeMap's vector tiles.
 extern "C" void web_tile_request(int kind, int id, int z, int x, int y)
 {
     TileFetch &f = fetcher();

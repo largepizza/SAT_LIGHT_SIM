@@ -177,7 +177,7 @@ void SatelliteSim::giBarrier(VkCommandBuffer cmd, VkImageLayout from, VkImageLay
                          nullptr, 1, &b);
 }
 
-bool SatelliteSim::giIsImagery(int id) { return id >= kGiIdBase; }
+bool SatelliteSim::giIsImagery(int id) { return id >= kGiIdBase && !stIsStreets(id); }
 
 // On the decoder's thread: the JPEG's bytes to the tile's mips, toned and compressed (empty: it failed).
 void SatelliteSim::giDecode(const TsBytes &in, GiTile &out)

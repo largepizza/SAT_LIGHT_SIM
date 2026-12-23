@@ -99,7 +99,6 @@
  "shaders/sat_mesh_bg.vert.spv",
  "shaders/sat_sky_taa.frag.spv",
  "shaders/sat_sky_taa_clip.frag.spv",
- "shaders/sat_sky_taa_mixed_clip.frag.spv",
  "shaders/sat_sky_sensor.frag.spv",
  "shaders/sat_sky_sensor_clip.frag.spv",
  "shaders/sat_sky_taa_terrain_clip.frag.spv",

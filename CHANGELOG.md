@@ -19,13 +19,17 @@
 - **City lights are reflected in water**: shore towns stand on streaks of light in a calm lake or harbour, broken up by
   waves, in photo mode's exposures and videos too. They fade out between 300 m and 1 km over the water.
 - **Real terrain and real ground, streamed** (Windows and the browser): around you the elevation comes from public survey tiles
-  (down to ~10 m) and the ground's colour from Sentinel-2 satellite pictures (10 m), from street level to orbit. City
-  lights stay as they were. Both can be turned off in Settings > Terrain ("Real elevation, streamed", "Satellite imagery, streamed");
+  (down to ~10 m) and the ground's colour from Sentinel-2 satellite pictures (10 m), from street level to orbit. Both can be turned off in Settings > Terrain ("Real elevation, streamed", "Satellite imagery, streamed");
   without a connection the built-in maps stand. Tiles come from Amazon's open data and EOX, and up to 1 GB of them is
   kept on disk.
+- **Cities stand on their real streets** (Windows and the browser): by night the lamps line OpenStreetMap's roads, from street level to
+  orbit, and no longer spill onto the mountains beside a city; by day the roads run where they really do. "Real streets, streamed"
+  in Settings > Terrain. Map data (c) OpenStreetMap contributors, from OpenFreeMap.
 
 ### Changed
 
+- **New default look**: a fainter, finer Milky Way, slower and finer star shimmer, softer rocket plumes, clouds and exposure
+  as tuned over the last weeks. Settings you changed yourself stay.
 - **Starship flies safe corridors on a steady schedule**: each day's launches are planned together, so rockets leave one
   after another instead of in bursts, steer around cities on the way up, and share the pads. Returning ships wait for a
   pass that keeps them clear of cities, and come in one at a time.
@@ -34,6 +38,8 @@
   the same neutral colour as the other modes. A saved setting at the old default moves with it.
 - **Clouds cost much less to draw, and look the same**: a frame with clouds in view takes 10 to 35% less GPU time (a hurricane from
   orbit 31 ms -> 21 on an RTX 3070 Ti, inside rain 18 -> 13, a cloudy city night 17 -> 13).
+- **Faster in orbit and at dusk**: satellites out of sight no longer have the shadows between their own parts worked out. A day
+  view from orbit takes a fifth less GPU time (14.8 ms -> 11.8), dusk on the ground a tenth.
 - **The frame rate holds when another program fills the graphics card's memory** (a video editor, a browser with many
   tabs): what every frame needs now stays on the card, and big maps leave it first.
 

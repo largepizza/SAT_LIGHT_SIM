@@ -49,6 +49,7 @@ extern int pipelinesPending;
 // loading screen draws. What a submit needs jumps the queue (warmUp). Off on a software adapter: it has no idle cores.
 void startQueued();
 std::string pipelineName(VkPipeline p);
+std::string stateText(VkPipeline p);             // what else a render pipeline is made of, for web/page/warm.json
 bool stillMade(VkPipeline p);                    // the browser owes this pipeline (any variant)
 bool prepare(VkPipeline p);                      // layout and (for compute) the pipeline itself
 WGPURenderPipeline renderPipeline(VkPipeline p, float bias, float clamp, float slope);

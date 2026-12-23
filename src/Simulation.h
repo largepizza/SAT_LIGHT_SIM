@@ -115,6 +115,10 @@ public:
     virtual bool prepareBootChooser(VulkanContext& /*ctx*/, BootChooserSpec& /*spec*/) { return false; }
     virtual void setBootChoice(int /*option*/, bool /*askAgain*/) {}
 
+    // After init(), with the loading screen still up: called every frame until it returns false. The browser build waits here
+    // for its shaders. `line` is what the screen says, `done` its bar (0-1).
+    virtual bool bootWait(std::string& /*line*/, float& /*done*/) { return false; }
+
     void setBootStatus(std::function<void(const char*)> fn) { bootStatus_ = std::move(fn); }
 protected:
     void bootStatus(const char* line) { if (bootStatus_) bootStatus_(line); }

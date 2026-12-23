@@ -136,6 +136,9 @@ layout(set = 0, binding = 5) readonly buffer SatTypeBuf {
     float   occSkyFactor;     // conservative day/twilight/moon multiplier (matches sat_flare.comp)
     float   occExtinctCoeff;  // atmospheric extinction coeff (for post-extinction occlusion pre-cull)
     uint    occSelectedSatIdx;// selected satellite index (always queued for exact GPU parity)
+    vec4    occViewR;         // the view (ENU): right / tan of its half width; w = the flux from which a satellite counts wherever it is
+    vec4    occViewU;         // up / tan of its half height; w > 0: the view's image in level water counts too (its slack)
+    vec4    occViewF;         // forward; w = 0: no view test
     vec2    earthLut[EARTH_LUT_L * EARTH_LUT_C];
     vec4    earthShA[EARTH_LUT_L * EARTH_LUT_C];
     vec4    earthShB[EARTH_LUT_L * EARTH_LUT_C];
@@ -668,20 +671,25 @@ int findWinner(uint satIdx, vec3 satEciEval, float gmstEval)
 {
     int   best      = -1;
     float bestScore = -1.0;
+    // In the Earth's frame, where the targets stand: the satellite and the Sun are turned once, not every target, and
+    // a target whose horizon the satellite is below (nearly all of them) goes on one dot product.
+    float cg = cos(gmstEval), sg = sin(gmstEval);
+    vec3  sat = vec3(cg * satEciEval.x + sg * satEciEval.y, cg * satEciEval.y - sg * satEciEval.x, satEciEval.z);
+    vec3  sun = vec3(cg * pc.sunDirECI.x + sg * pc.sunDirECI.y, cg * pc.sunDirECI.y - sg * pc.sunDirECI.x, pc.sunDirECI.z);
     for (uint k = 0u; k < pc.targetCount; ++k) {
-        vec4  ecefR  = targetsECEF[k];
-        vec3  tDir   = rotateEcefToEci(ecefR.xyz, gmstEval); // unit
-        float sunDot = dot(tDir, pc.sunDirECI);
+        vec4  tR     = targetsECEF[k];                        // unit direction, radius
+        float up     = dot(tR.xyz, sat) - tR.w;               // the satellite's height over the site's horizon plane
+        if (up <= 0.0) continue;
+        float sunDot = dot(tR.xyz, sun);
         if (sunDot >= -0.01745) continue;                     // require Sun >= 1 deg below horizon
-        vec3  tPos   = ecefR.w * tDir;
-        vec3  toSat  = satEciEval - tPos;
+        vec3  toSat  = sat - tR.w * tR.xyz;
         float slant2 = dot(toSat, toSat);
         float invSl  = inversesqrt(max(slant2, 1.0));
-        float sinElev = dot(tDir, toSat) * invSl;
+        float sinElev = up * invSl;
         if (sinElev < pc.minBeamElevSin) continue;
         // Ground horizontal irradiance yield: cos(incidence) * sin(elev) * T_atm / slant^2
         // (for unit vectors sunDir and toTarget, |sunDir + toTarget| = 2 cos(incidence)).
-        float cosInc = clamp(0.5 * length(pc.sunDirECI - toSat * invSl), 0.0, 1.0);
+        float cosInc = clamp(0.5 * length(sun - toSat * invSl), 0.0, 1.0);
         float sCl    = max(sinElev, 0.05);
         float am     = 1.0 / (sCl + 0.025 * exp(-11.0 * sCl));
         float yield  = cosInc * sinElev * exp(-0.134 * am) / max(slant2 * 1e-12, 0.01);
@@ -783,28 +791,32 @@ float legacyFlux(vec3 surfN0, vec3 surfN1, vec3 satNadir, vec3 satToObs, float l
 // ── Phase 3 geometry-model reflectance (BRDF/EarthLight live in sat_photometry_common.glsl) ──
 float gUnfoldP = 1.0;
 
-float modelIntensity(uint ti, mat3 F0, mat3 F1, mat3 F2, mat3 F3, vec3 s, vec3 o)
+// x: lit by the Sun, y: by the Earth. First which lobes face the observer (neither light shows on the others), then those: a
+// thread goes on to its own next one while its neighbours are at theirs. One walk for both lights: 4% of this pass (2026-12-23).
+vec2 modelIntensities(uint ti, mat3 F0, mat3 F1, mat3 F2, mat3 F3, vec3 s, bool sunLit, EarthLight e, vec3 o)
 {
-    float I = 0.0;
+    vec2 I = vec2(0.0);
+    bool earthLit = e.E > 0.0;
     uint first = types[ti].firstLobe;
     uint count = types[ti].lobeCount;
-    for (uint li = first; li < first + count; ++li) {
-        SatLobe L = lobes[li];
-        vec3 n = pickFrame(L.group, F0, F1, F2, F3) * L.normalT;
-        I += lobeIntensityAt(n, L, s, o, buildDays, gUnfoldP);
-    }
-    return I;
-}
-
-float modelEarthIntensity(uint ti, mat3 F0, mat3 F1, mat3 F2, mat3 F3, EarthLight e, vec3 o)
-{
-    float I = 0.0;
-    uint first = types[ti].firstLobe;
-    uint count = types[ti].lobeCount;
-    for (uint li = first; li < first + count; ++li) {
-        SatLobe L = lobes[li];
-        vec3 n = pickFrame(L.group, F0, F1, F2, F3) * L.normalT;
-        I += lobeEarthIntensityAt(n, L, e, o, buildDays, gUnfoldP);
+    if (!sunLit && !earthLit) return I;
+    vec3    oG[4] = vec3[4](o * F0, o * F1, o * F2, o * F3);   // the observer in each group's frame
+    SpecSrc sunS  = specSrc(s, o), earthS = specSrc(e.dir, o);
+    vec3    ey    = cross(e.ez, e.ex);
+    for (uint base = 0u; base < count; base += 32u) {
+        uint n32 = min(count - base, 32u), face = 0u;
+        for (uint k = 0u; k < n32; ++k) {
+            uint li = first + base + k;
+            if (dot(oG[min(lobes[li].group, 3u)], lobes[li].normalT) > 0.0) face |= 1u << k;
+        }
+        while (face != 0u) {
+            uint k = uint(findLSB(face));
+            face &= face - 1u;
+            SatLobe L = lobes[first + base + k];
+            vec3 n = pickFrame(L.group, F0, F1, F2, F3) * L.normalT;
+            if (sunLit)   I.x += lobeIntensityAt(n, L, sunS, o, buildDays, gUnfoldP);
+            if (earthLit) I.y += lobeEarthIntensityAt(n, L, e, ey, earthS, o, buildDays, gUnfoldP);
+        }
     }
     return I;
 }
@@ -848,11 +860,9 @@ EarthLight earthshineAt(float rOverD, vec3 satNadir)
 float modelFluxUnoccluded(uint ti, mat3 F0, mat3 F1, mat3 F2, mat3 F3, vec3 satNadir, vec3 satToObs,
                           float litFactor, float range, float rOverD, out float outTotal, out float outScale)
 {
-    float Isun = (litFactor > 0.0)
-        ? modelIntensity(ti, F0, F1, F2, F3, pc.sunDirECI, satToObs) : 0.0;
     EarthLight earth = earthshineAt(rOverD, satNadir);
-    float Iearth = (earth.E > 0.0) ? modelEarthIntensity(ti, F0, F1, F2, F3, earth, satToObs) : 0.0;
-    outTotal = Isun * litFactor + Iearth;
+    vec2 I = modelIntensities(ti, F0, F1, F2, F3, pc.sunDirECI, litFactor > 0.0, earth, satToObs);
+    outTotal = I.x * litFactor + I.y;
     outScale = K_FLUX / (range * range) * brightnessScale;
     return outTotal * outScale;
 }
@@ -881,6 +891,18 @@ float orbitPhase(float u0, float n, float dtHi, float dtLo)
     precise float r = (p - k * TWO_PI_A) - k * TWO_PI_B;
     precise float u = r + (e + n * dtLo + u0);
     return mod(u, TWO_PI);
+}
+
+// Is d (ENU) on the screen, or close to it? (15% and ~2 deg round it: the edge of a glare; or its mirror image in water)
+bool occInView(vec3 d)
+{
+    if (occViewF.w <= 0.0) return true;
+    float f = dot(d, occViewF.xyz);
+    if (f > 0.0 && max(abs(dot(d, occViewR.xyz)), abs(dot(d, occViewU.xyz))) < 1.15 * f + 0.04) return true;
+    if (occViewU.w <= 0.0) return false;
+    d.z = -d.z;
+    f   = dot(d, occViewF.xyz) + occViewU.w;
+    return f > 0.0 && max(abs(dot(d, occViewR.xyz)), abs(dot(d, occViewU.xyz))) < 1.15 * f + 0.04;
 }
 
 // Everything per-satellite. Returns false when the satellite is culled (nothing is appended);
@@ -1545,7 +1567,10 @@ bool processSatellite(uint i, out SatVisible rec, out uint outOccJobIdx)
         float clusterF = max(mergeF, gateF);
         float estFlux = flare * clusterF * occSkyFactor;
         bool queueOcc = isSel || (meshPx > 0.5);
-        if (!queueOcc && estFlux >= occlusionFluxFloor) {
+        // Out of sight a satellite shows only by what it adds to the sky glow and the sea's glints, and only a bright one
+        // does (occViewR.w). By day from orbit nearly every satellite passes the flux floor, wherever it is.
+        bool seen = queueOcc || estFlux >= occViewR.w || occInView(skyDir);
+        if (!queueOcc && seen && estFlux >= occlusionFluxFloor) {
             if (occExtinctCoeff > 0.0) {
                 float extMag = atmExtinctionMag(pc.obsECI, -satToObs, range, occExtinctCoeff);
                 estFlux *= pow(10.0, -0.4 * extMag);

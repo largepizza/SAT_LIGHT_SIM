@@ -427,18 +427,55 @@ tiles of 256 px, zoom 14-6, fetched like the elevation (same `SAT_TERRAIN_STREAM
   the day map is what the lighting is tuned to. A pixel is c^(0.73, 0.78, 1.0) x the two maps' ratio over ~40 km of land;
   brightness whole, tint whole at zoom 6 and half from zoom 11: the day map's deserts are pink. From orbit the change-over
   to the day map (over the last 256 pixels of zoom 6's window) does not show.
-- **What stands back for it**: invented fields everywhere (`imgA`; they were drawn in the Grand Canyon); city plans, beaches
-  and the city texture where the picture resolves the ground (`imgK`, a pixel over ~0.5-1.2 m), so close up, where 10 m
-  are a smear, the procedural city returns on the day map's colour, and only where the night map says city (`cityLum` over
-  ~0.12-0.35; Grand Canyon Village's faint light drew parcels and roads over the cliffs). Rock and snow by slope never; the
-  fine mottle always.
+- **What stands back for it**: invented fields, our own city plans and the tiled city textures everywhere (`imgA`: plans over
+  the Grand Canyon, and a roof pattern over real suburbs); beaches where the picture resolves the ground (`imgK`, a pixel
+  over ~0.5-1.2 m). Rock and snow by slope never; the fine mottle always. Close up the real streets' asphalt lies over it.
 - **Cost** (3070 Ti, 1600x900, built-in settings, 3 interleaved reps of 60 frames, on / off): the canyon at 300 m 16.44 / 16.51 ms,
   420 km up 17.13 / 17.08: none measurable.
-- **City lights are untouched**: the night map, the sprites and the street plan stay the authority at night.
+- **City lights** have a map of their own, "Real streets" below.
 - Land only: the sea and the lakes are the app's. Not in Planetarium (its ground has no clipmap set), the environment probes
   or the mirrors.
 - Known limits: the pictures have their own sunlight and shadows (mid-morning) baked in; south-west China and parts of the
   tropics are hazy or cloudy in the 2016 mosaic.
+
+### Real streets (2026-12-22) — `shaders/include/ground_streets.glsl`, `SatelliteSimStreets.cpp`
+
+OpenStreetMap's roads round the observer, streamed: where a city's lamps stand at night and where its asphalt lies by day.
+They replace the night map's 5-km texels, which put suburbs' lights on the hills beside them (Albuquerque's on the Sandias,
+Tucson's on the Catalinas), and our own street plan, which matched no real road. `clouds.ground_streets` 1 = on (Terrain).
+
+- **Source**: OpenFreeMap's vector tiles (MVT, OpenMapTiles schema), zoom 14, 12, 10, 8; no key and no limit stated. The
+  tiles' address carries the date of the data and comes from its TileJSON (`/planet`) at the first request
+  (`TileFetch.cpp` kind 2, `web/vkwgpu/platform.cpp`). 40-300 KB a tile, cached with the others. The credit (OpenFreeMap,
+  OpenMapTiles, OpenStreetMap contributors, ODbL) is in Settings > Attributions and must stay there.
+- **Read by our own decoder** (`Pb`, `Draw`), on the elevation's decoder thread, 0.4-2 ms a tile: layers `transportation` (by class:
+  metres of street x a weight, motorway 1.2, side street 0.6, service road 0.25; tunnels none) and `landuse` (zoom 10 and 8 have no side
+  streets: built-up polygons stand in, weight ~1.0).
+- **Three textures**, the picture windows' (`giWin`, toroidal by tile): `stLightTex` R16F, 4 layers of 2048 with 5 mips, 100 x lit
+  metres of street a m^2; `stGainTex`, 128 x 128 a layer, the light one unit of it is here and the mean light round here;
+  `stNearTex` RGBA8, 4 x 4 tiles of zoom 14 at ~4 m, fetched when a pixel is under 4 m: offset to the nearest lamp, distance to the
+  asphalt's edge, the sum of the lamps' pools.
+- **The night map still says HOW MUCH light** (`stSolveGain`): blurred map over blurred streets, so a city keeps its brightness and
+  sky glow, and the streets say where in it. Zoom 8 solves against the map (`assets/textures/night_light.png`, `tools/night_light.py`),
+  each finer layer against the coarser one's light. One layer a frame. Two limits: a soft cap at twice the neighbourhood's
+  usual ratio, and no more than the brightest map texel within one texel allows.
+- **A road between towns is unlit** (`solveLit`): a road has lamps only where side streets or built-up land lie within ~300 m
+  (500 m at zoom 10 and 8). OpenStreetMap's `lit` tag is not in the tiles; without the rule every highway across the Mojave
+  was a string of beads from orbit.
+- **Lamps** stand every 35 m on a world grid along the road's steeper axis, on alternating sides, so the same lamp comes out of
+  every tile that sees its street. Their pools are drawn into the texture as a sum: the nearest lamp alone cut the pools at
+  the line between two lamps. Which lamps (sodium or LED) goes by neighbourhoods of 256 m.
+- **Shares**: of the light in sight `kStShareFar` 0.25 lies along the streets from afar and `cityStreetShareNear` close up; the rest stands
+  in the glitter's points and in the sprites, which take their light and their chance from the same map (`stLight`).
+- **What still uses the old way**: where the streets have not arrived (`stOld`), Planetarium, the probes and mirrors, offline.
+- The sky shader's set has 23 textures with these: below 23 samplers a stage the app has no terrain clipmap at all
+  (`tcSupported`; `boot.js` picks the shaders by the same number). WebGPU has 16 samplers: the streets share the pictures' and
+  the clipmap's (`SHARES_SAMPLER`, `build_shaders.py`).
+- **Cost** (RTX 3070 Ti, 1600x900, on / off interleaved, 3 x 60 frames, GPU ms of the frame): Albuquerque at night from 2.5 km
+  13.32 / 13.12, by day from 250 m 9.28 / 9.35, from orbit at night 14.25 / 14.42, straight down from 9 km 18.99 / 19.19: up to
+  0.25 ms of the sky pass at night, nothing by day.
+- Known limits: OpenStreetMap's missing streets are missing here; traffic lights and neon signs are only in the glitter;
+  the asphalt has one colour and no markings.
 
 ### Procedural terrain detail (2026-09-25) — `shaders/include/terrain_detail.glsl`
 

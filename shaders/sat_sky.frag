@@ -413,7 +413,10 @@ layout(location = 1) out float outDepthCopy;
 layout(set = TD_CLIP_SET, binding = 3, r32f) uniform readonly image2D tdRasterT;
 #ifdef TD_STREAM
 #define SKY_IMAGERY   // satellite pictures of the ground round the observer, over the day map
+// -DSKY_NO_PLANS (the browser's): without our own street plans, fields and city textures, which stand in where the pictures and
+// the real streets have not arrived. A sixth of the shader, and so of what a first visit waits for.
 #include "ground_imagery.glsl"
+#include "ground_streets.glsl"
 #endif
 #endif
 #include "atmosphere.glsl" // line-of-sight extinction (atmExtinctionMag)
@@ -678,6 +681,7 @@ layout(std430, set = 0, binding = 28) readonly buffer CityRoadsBuf { uint roadWo
 layout(set = 0, binding = 29, rgba16f) uniform readonly image2D cloudFarImg;
 #endif
 
+const float kStShareFar    = 0.25;     // of a far city's light, what lies along its real streets (the rest stands in points)
 const float kCityDistrictM = 2048.0;   // the anchor cell (world-fixed, exact); districts are two of them
 // Street lighting is lamp posts, not glowing streets (the user, 2026-09-29): each post lights a pool on
 // the road (kCityPoolM) with a small bright head (kCityHeadM, kCityHeadShare of its light); posts every
@@ -797,6 +801,13 @@ vec3 cityLampMean(float ledP) {
     float wS = 0.85 * (1.0 - gCityCool);
     vec4  w  = cityLampShares(ledP, wS) * cityLedHold(ledP, wS, kLampLum);
     return w.x * kLampSodium + w.y * kLampLedW + w.z * kLampLedC + w.w * kLampHalide;
+}
+
+// The lamps of a neighbourhood: h in [0, 1] as in cityLampColor, sodium and LED parted by a street's width, not a line.
+vec3 cityLampZone(float h, float ledP) {
+    float wS = 0.85 * (1.0 - gCityCool);
+    float l  = ledP * kCityLedShare;
+    return mix(kLampSodium, mix(kLampLedC, kLampLedW, wS / 0.85), smoothstep(-0.03, 0.03, h - (1.0 - l))) * cityLedHold(ledP, wS, kLampLum);
 }
 
 // One street direction at coordinate x (base spacing 1; an even line exists with probability keepE, an
@@ -1470,6 +1481,82 @@ vec3 cityLightFar(vec3 q, vec3 enuX, vec3 enuY, vec3 enuZ, float foot, float lum
     steepK = mix(steepK, 1.0, smoothstep(400.0, 1200.0, foot));
     return mix(cityGlitter(p2, dAnc, f, foot, ledP, lum / 0.25), cityLampMean(ledP), gCityFlat) * steepK;
 }
+
+#ifdef SKY_IMAGERY
+// ── A city on its real streets (ground_streets.glsl) ──
+// Its light at q, the glitter and the lamps standing along the streets there; no layout of ours, no night-map texels and no
+// terrain rule: where there is no street there is no light. L = stLight(m, 1); m and the footprints are the unjittered
+// pixel's. poolC = the lamps' light ON the ground. Close up (~4 m a pixel and less) every lamp stands beside its street;
+// from there to orbit a share of the light lies along the streets and the rest stands in points on them.
+vec3 cityLightStreets(vec3 q, vec3 enuX, vec3 enuY, vec3 enuZ, GiMap m, vec4 L, float foot, out vec3 poolC) {
+    vec2  p2;
+    ivec2 dAnc;
+    int   f;
+    vec3  rel, aup;
+    cityFrame(q, enuX, enuY, enuZ, p2, dAnc, f, rel, aup);
+    float wP[9];
+    cityStyleWeights(normalize(tdUpECEF(q, enuX, enuY, enuZ)), wP);
+    vec4  lampS = vec4(0.0);
+    for (int i = 0; i < kCityStyleN; ++i) lampS += wP[i] * kCsLamp[i];
+    gCityCool = clamp(lampS.y, 0.0, 1.0);
+    gCitySign = lampS.z;
+    float dens = smoothstep(0.004, 0.12, L.y);
+    float ledP = clamp(mix(0.25, 0.85, dens) + lampS.x + 0.35 * cityValue2(p2, dAnc, 4096.0, 4129 + f), 0.05, 0.95);
+    vec3  meanC = cityLampMean(ledP);
+    // The points: the light of the streets round each (a cell is ~4 footprints).
+    float Lp  = stLight(m, 4.0).x;
+    vec3  eG  = Lp * cityGlitter(p2, dAnc, f, foot, ledP, Lp / 0.25);
+    float art = mix(cloud.cityLod2.x, kStShareFar, smoothstep(8.0, 120.0, foot));
+    vec3  eS  = L.x * meanC;
+    poolC = vec3(0.0);
+    float wN;
+    vec2  pN = stNearAt(m, wN);
+    float la = length(m.ga), lb = length(m.gb), lA = max(max(la, lb), 1e-3), lX = min(la, lb);
+    wN *= (1.0 - smoothstep(6.0, 14.0, foot)) * (1.0 - smoothstep(40.0, 120.0, lA));
+    if (wN > 0.0) {
+        float mT = m.cosR / (2.0 * giPx[0].z);                      // m a texel
+        vec2  nA = (la > lb ? m.ga : m.gb) / lA;                    // along the footprint
+        float E  = 100.0 * L.z * kStLampM * 0.15915494;
+        // Which lamps stand here goes by the neighbourhood (a town changes them street by street, not post by post).
+        float zone = 0.5 + clamp(0.8 * cityValue2(p2, dAnc, 256.0, 4143 + f), -0.5, 0.5);
+        float lp   = min(1.0, ledP + 0.1);
+        // Their pools: a texture (every lamp near is in it), a few along a long pixel; coarser than its texels they are the
+        // street's own light.
+        float wP = (1.0 - smoothstep(3.0, 8.0, lX)) * (1.0 - smoothstep(30.0, 80.0, lA));
+        float po = 0.0;
+        if (wP > 0.0) {
+            int nP = lA > 24.0 ? 2 : (lA > 6.0 ? 1 : 0);
+            for (int i = -nP; i <= nP; ++i) po += stPool(pN + nA * (float(i) * lA / (float(2 * nP + 1) * mT)));
+            po /= float(2 * nP + 1);
+        }
+        vec3 poC = cityLampZone(zone, lp);
+        poolC    = poC * (po * E * (1.0 - kStHeadShare) / (kStPoolM * kStPoolM) * wN * wP * art);
+        // Their heads.
+        vec2  s2 = 0.25 * vec2(lA * lA, lX * lX);
+        vec2  hd2 = s2 + kCityHeadM * kCityHeadM;
+        vec3  hd  = vec3(0.0);
+        vec2  last = vec2(-1e6);
+        int   n   = lA > 12.0 ? 1 : 0;                              // (a long pixel sees the lamps before and behind too)
+        for (int i = -n; i <= n; ++i) {
+            ivec2 T = ivec2(floor(pN + nA * (float(i) * 0.4 * lA / mT)));
+            vec2  s = floor(texelFetch(stNearTex, T & 2047, 0).xy * 255.0 + 0.5);
+            if (s.x < 0.5) continue;
+            vec2  at = vec2(T) + 0.5 + (s - 128.0) / 16.0;
+            if (dot(at - last, at - last) < 0.01) continue;
+            last = at;
+            vec2  d = (at - pN) * mT;
+            float a = dot(d, nA), b = dot(d, vec2(-nA.y, nA.x));
+            ivec2 id = ivec2(floor(at * 16.0 + 0.5)) & 32767;
+            hd += cityLampZone(clamp(zone + 0.12 * tdRand3(ivec3(id, 91)).x, 0.0, 1.0), lp) * (stPool(at) * exp(-0.5 * (a * a / hd2.x + b * b / hd2.y)));
+        }
+        eS = mix(eS, hd * (E * kStHeadShare / sqrt(hd2.x * hd2.y)) + eS * ((1.0 - kStHeadShare) * (1.0 - wP)), wN);
+    }
+    // Close up a city is mostly dark between its lights (cityLightPattern's ramp).
+    float e = mix(0.12, 1.0, smoothstep(0.1 * cloud.cityLod.w, 0.875 * cloud.cityLod.w, foot));
+    poolC *= e * (1.0 - gCityFlat);
+    return e * mix(art * eS + (1.0 - art) * eG, L.x * meanC, gCityFlat);
+}
+#endif
 
 // Review 7: the DAY side past the street layout (the user: "night lights reach the horizon, the day
 // texture cuts off early"). Everything in the near layout averages to the map by a ~400-m footprint, so
@@ -4803,25 +4890,29 @@ void main() {
             // 0 m (the Lena delta: DEM 0 where the water map says land), and whether the march landed on the
             // sphere or passed it was step-size luck — terrain shading on some pixels, the flat sea-level
             // land path on others: rings about the nadir and a z-fighting boundary (user snapshot).
-            if (tHit < 0.0 && tSeaLvl > 0.0 && tSeaLvl <= tExit + 1.0) {
-                float hs0, hs3;
-                vec3 qs0 = vec3(0.0, 0.0, hEye) + tSeaLvl * dir;
-                tdSurfAt(earthElevTex, earthSpecTex, qs0, enuX, enuY, enuZ, tdGeomLodM(tSeaLvl, pixAngle), hs0, hs3);
-                if (hs3 > kTdWaterMark) {
+            // The surface is evaluated ONCE, at the hit or at the sea-level crossing, and every test below reads it:
+            // written out per test (three times) it was the largest single part of the shader's compile time
+            // (web/tools/pipe_time.js, 2026-12-22), and a sea pixel paid for it twice.
+            float tSurf = tHit > 0.0 ? tHit : tSeaLvl;
+            float hS0 = 0.0, hS3 = kTdWaterMark;
+            bool  dunkS = false;     // the photo paints this sea-level ground as sea (seaLevelDayDunk)
+            if (tSurf > 0.0) {
+                vec3 qS = vec3(0.0, 0.0, hEye) + tSurf * dir;
+                tdSurfAt(earthElevTex, earthSpecTex, qS, enuX, enuY, enuZ, tdGeomLodM(tSurf, pixAngle), hS0, hS3);
 #ifndef SKY_ENV
-                    // Unless the photo paints it sea (seaLevelDayDunk): then it is the sea, at the sea's level.
-                    if (seaLevelDayDunk(hs0, hs3, qs0, enuX, enuY, enuZ)) waterPx = 1;
-                    else
+                dunkS = hS3 > kTdWaterMark && seaLevelDayDunk(hS0, hS3, qS, enuX, enuY, enuZ);
 #endif
-                    tHit = tSeaLvl;
+                if (tHit < 0.0 && tSeaLvl <= tExit + 1.0 && hS3 > kTdWaterMark) {
+                    if (dunkS) waterPx = 1;     // the sea, at the sea's level
+                    else       tHit = tSeaLvl;
                 }
             }
             if (tHit > 0.0) {
                 terrainQ = vec3(0.0, 0.0, hEye) + tHit * dir;
                 vec3 phE = terrainQ.x * enuX + terrainQ.y * enuY + (R_EARTH + terrainQ.z) * enuZ;
                 hitUV = posToUV(phE);
-                float hMip3;
-                tdSurfAt(earthElevTex, earthSpecTex, terrainQ, enuX, enuY, enuZ, tdGeomLodM(tHit, pixAngle), terrainH0, hMip3);
+                float hMip3 = hS3;
+                terrainH0   = hS0;
 
                 // ── The sea is not terrain ───────────────────────────────────────────────
                 // Over water tdDemAt reports h0 = 0 (its sea branch) and nothing the march adds on
@@ -4842,10 +4933,8 @@ void main() {
                 // above the sea baseline, and the water mask only forces a sea height below
                 // kWaterMaskMaxM (tdDemAt, terrain.glsl).
                 bool hitWater = hMip3 <= kTdWaterMark;   // tdDemAt's water mark
-#ifndef SKY_ENV
                 // Sea-level ground the photo paints as sea (seaLevelDayDunk) is the sea, at the sea's level.
-                if (!hitWater && seaLevelDayDunk(terrainH0, hMip3, terrainQ, enuX, enuY, enuZ)) { hitWater = true; terrainH0 = 0.0; }
-#endif
+                if (dunkS) { hitWater = true; terrainH0 = 0.0; }
                 waterPx = hitWater ? 1 : 0;
                 if (hitWater && terrainH0 > 0.0) {
                     // A lake: its surface is the flat level the march hit. Water, not terrain.
@@ -4991,21 +5080,15 @@ void main() {
             }
             // A ray that passed the march and met the sea sphere: water or land by the MARCH's own
             // shoreline (tdShoreOffset's coves), not the raw map's — landing on the sea level is
-            // step-size luck (see above), so most sea pixels come this way. One height evaluation.
+            // step-size luck (see above), so most sea pixels come this way.
             if (tHit < 0.0 && waterPx < 0 && tSeaLvl > 0.0) {
-                vec3  qs = vec3(0.0, 0.0, hEye) + tSeaLvl * dir;
-                float hs0, hs3;
-                tdSurfAt(earthElevTex, earthSpecTex, qs, enuX, enuY, enuZ, tdGeomLodM(tSeaLvl, pixAngle), hs0, hs3);
-                waterPx = (hs3 <= kTdWaterMark) ? 1 : 0;
+                waterPx = (hS3 <= kTdWaterMark || dunkS) ? 1 : 0;
 #ifndef SKY_ENV
-                if (waterPx == 0 && seaLevelDayDunk(hs0, hs3, qs, enuX, enuY, enuZ)) waterPx = 1;
-#endif
-#ifndef SKY_ENV
-                // Storm surge (tdSurgeAt): the sea here stands hs0 above the sea sphere, which the march stepped over
+                // Storm surge (tdSurgeAt): the sea here stands hS0 above the sea sphere, which the march stepped over
                 // (a few metres; the level varies over tens of km): the sphere at that level, one fixed-point step.
-                if (waterPx == 1 && hs0 > 0.0 && cloud.surgeInfo.x > 0.5) {
-                    vec2 tS = raySphere(obsPos, dir, R_EARTH + hs0);
-                    if (tS.x > 0.0) { tSeaLvl = tS.x; waterLevelM = hs0; }
+                if (waterPx == 1 && hS0 > 0.0 && cloud.surgeInfo.x > 0.5) {
+                    vec2 tS = raySphere(obsPos, dir, R_EARTH + hS0);
+                    if (tS.x > 0.0) { tSeaLvl = tS.x; waterLevelM = hS0; }
                 }
 #endif
             }
@@ -6876,16 +6959,23 @@ void main() {
         // below in place of detail the day map lacks (city plans, beaches, rock on slopes) stands back by it, and returns
         // close up, where the picture's 10 m are a smear.
         float imgA = 0.0, imgK = 0.0;
-        vec3  mapC = dayColor;   // the day map's own
 #ifdef SKY_IMAGERY
         if (tHit > 0.0 || (tSeaLvl > 0.0 && waterPx != 1)) {
             vec3  gQ = tHit > 0.0 ? terrainQ : vec3(0.0, 0.0, obsEffH + 2.0) + tSeaLvl * dir;
             vec3  gN = dot(terrainNormDem, terrainNormDem) > 0.5 && tHit > 0.0 ? terrainNormDem : normalize(hitPt);
-            float gFoot;
-            vec4  g  = giGround(gQ, dir, tHit > 0.0 ? tHit : tSeaLvl, gN, pixAngle, enuX, enuY, enuZ, gFoot);
+            float gT    = tHit > 0.0 ? tHit : tSeaLvl, gFoot = pixAngle * gT;
+            GiMap gM    = giMapAt(gQ, dir, gT, gN, pixAngle, enuX, enuY, enuZ);
+            vec4  g     = giGround(gM);
             dayColor = mix(dayColor, g.rgb, g.a);
             imgA     = g.a;
             imgK     = g.a * smoothstep(0.5, 1.2, gFoot);
+            // The streets' asphalt over the pictures, whose 10 m blur them: where a pixel is finer than that.
+            if (gM.foot < 7.0) {
+                float rW, rE = stRoadEdge(gM, rW), rF = 0.5 * gM.foot + 0.15;
+                float road = rW * imgA * 0.85 * (1.0 - smoothstep(-rF, rF, rE)) * (1.0 - smoothstep(2.5, 7.0, gM.foot));
+                float gL   = dot(dayColor, vec3(0.2126, 0.7152, 0.0722));
+                dayColor   = mix(dayColor, vec3(1.0, 0.99, 0.97) * min(0.11, 0.35 * gL + 0.03), road);
+            }
         }
 #endif
         // Launch pads (2026-10-19, padGroundAt): the flat parts of the sites near the observer. Inside a pad's exclusion
@@ -6958,6 +7048,7 @@ void main() {
         // (cities) within a fixed distance of the observer: dayDetail replaces dayColor,
         // nightDetail replaces the night emissive term. Beyond kCityFadeFarM, or over
         // non-city terrain, this is a no-op and dayColor/nightColor pass through unchanged.
+#ifndef SKY_NO_PLANS
         {
             const float kCityDetailTileM = 20000.0;  // metres per texture tile repeat
             const float kCityMaskLo      = 0.01;   // nightColor luminance where detail starts
@@ -7070,12 +7161,13 @@ void main() {
                     // procedural street lamps/pools sit cleanly on the terrain without tiled seams.
                     dayColor   = mix(dayColor,   dayDetail,   cityMask * clamp(dayTex, 0.0, 1.0) * twilightFrac);
 #else
-                    dayColor   = mix(dayColor,   dayDetail,   cityMask * clamp(dayTex, 0.0, 1.0) * (1.0 - imgK));
+                    dayColor   = mix(dayColor,   dayDetail,   cityMask * clamp(dayTex, 0.0, 1.0) * (1.0 - imgA));
                     nightColor = mix(nightColor, nightDetail, cityMask * (1.0 - cityPatStrength));
 #endif
                 }
             }
         }
+#endif
 
         // ── Procedural city layout (.plans/CITIES_PLAN.md): computed once, the day albedo here and
         // the night lights below. On land, and on land AT sea level (the march's hit voided to the sea
@@ -7083,9 +7175,28 @@ void main() {
         // lights; the day albedo is weighted by how much (city presence).
         vec3  cityLights = max(nightColor - vec3(0.006, 0.006, 0.0132), vec3(0.0));
         float cityLum    = dot(cityLights, vec3(0.2126, 0.7152, 0.0722));
+#ifdef SKY_IMAGERY
+        // The real streets' light, where they have arrived, in place of the map's 5-km texels (which lie over the hills
+        // round a city as well).
+        GiMap stM;
+        vec4  stL = vec4(0.0);
+        if (stPar.x > 0.0 && twilightFrac < 1.0 && (tHit > 0.0 || tSeaLvl > 0.0)) {
+            float sT = tHit > 0.0 ? tHit : tSeaLvl;
+            vec3  sQ = (tHit > 0.0 ? terrainQ : vec3(0.0, 0.0, obsEffH + 2.0) + tSeaLvl * dir) - taaDn;
+            vec3  sN = dot(terrainNormDem, terrainNormDem) > 0.5 && tHit > 0.0 ? terrainNormDem : normalize(hitPt);
+            stM = giMapAt(sQ, dir, sT, sN, pixAngle, enuX, enuY, enuZ);
+            stL = stLight(stM, 1.0);
+#ifndef SKY_LITE
+            stL.x *= 1.0 - padG.excl;
+#endif
+        }
+        float stOld = 1.0 - stL.w;
+#else
+        const float stOld = 1.0;
+#endif
         // Terrain: lights and built-up land end at a contour above the valley floor and below ~4.5 km
         // (terrain.glsl cityTerrainLimit, shared with the city light sprites).
-        if (cityLum > 1e-5) {
+        if (cityLum > 1e-5 && stOld > 0.001) {
             // At the unjittered point (uvTaa0): the cut is 120 m of height wide, and from orbit the jitter
             // moved the sample a third of a DEM texel — 100-300 m of height on a slope.
 #ifdef TD_STREAM
@@ -7097,6 +7208,12 @@ void main() {
             cityLights *= cTerrK;
             cityLum    *= cTerrK;
         }
+#ifdef SKY_IMAGERY
+        float cityMapLum = cityLum;     // (the map's: what the layout of ours is drawn with, stOld of it)
+        cityLum = mix(cityLum, max(stL.x, 0.1 * stL.y), stL.w);
+#else
+        float cityMapLum = cityLum;
+#endif
         // Past the terrain-detail range there is no march (waterPx -1): the water map decides. Without it
         // the city pattern stopped on an arc around the observer and the far side showed the raw map's
         // 5-km texels (user snapshot 5, Tokyo from 527 km).
@@ -7227,17 +7344,19 @@ void main() {
                 if (tHit > 0.0) cFootA = min(cFootA, max(cFootQuad, cPixAng * cT));
 #endif
                 cityFar = cFoot >= cloud.cityLod.w;
-                if (cFoot < cloud.cityLod.w) {   // past it both patterns are uniform: orbit sees glitter (cityLightFar)
-                    cityL   = cityLayout(cQ, enuX, enuY, enuZ, cityLum, cFoot < cloud.cityLod.y);
+#ifdef SKY_NO_PLANS
+                cityFar = true;
+#else
+                // (Our own layout only where the real streets, or by day the pictures, have not arrived.)
+                if (cFoot < cloud.cityLod.w && ((twilightFrac < 1.0 && stOld > 0.001) || (twilightFrac > 0.0 && imgA < 0.99))) {   // past it both patterns are uniform: orbit sees glitter (cityLightFar)
+                    cityL   = cityLayout(cQ, enuX, enuY, enuZ, cityMapLum, cFoot < cloud.cityLod.y);
                     cityLOk = true;
 #if !defined(SKY_ENV) && !defined(SKY_LITE)
-                    float presence = smoothstep(0.002, 0.03, cityLum) * cloud.cityLightsStrength * (1.0 - imgK)
-                                   * mix(1.0, smoothstep(0.12, 0.35, cityLum), imgA);   // (over a picture: a city's streets close up, not a village's)
+                    float presence = smoothstep(0.002, 0.03, cityMapLum) * cloud.cityLightsStrength * (1.0 - imgA);
                     // The city's base is the map's BRIGHTNESS, not its hue: its 5-km texels take the sea's blue
                     // along a coast and the fields' green inland, and every roof and street inherited it (user
                     // snapshot 6, a blue Tokyo). Faded with the pattern, so the unresolved hue is unchanged.
                     float cFade = 1.0 - smoothstep(0.5 * cloud.cityLod.w, 0.95 * cloud.cityLod.w, cFoot);
-                    dayColor = mix(dayColor, mapC, imgA * presence);   // (not the picture's real roofs under ours)
                     float dLum  = dot(dayColor, vec3(0.2126, 0.7152, 0.0722));
                     dayColor = mix(dayColor, dLum * vec3(1.03, 1.0, 0.95), 0.85 * presence * cFade);
                     dayColor *= mix(vec3(1.0), clamp(cityDayAlbedo(cityL, cFoot, 0.85 * cFade), vec3(0.0), vec3(4.0)), presence);
@@ -7245,13 +7364,14 @@ void main() {
                 }
 #if !defined(SKY_ENV) && !defined(SKY_LITE)
                 // Review 7: past the layout, the far day pattern (to a ~4-km footprint: from LEO too).
-                if (cFoot > 80.0 && cFoot < 4000.0) {
-                    float presence = smoothstep(0.002, 0.03, cityLum) * cloud.cityLightsStrength * (1.0 - imgK);
+                if (cFoot > 80.0 && cFoot < 4000.0 && imgA < 0.99) {
+                    float presence = smoothstep(0.002, 0.03, cityMapLum) * cloud.cityLightsStrength * (1.0 - imgA);
                     float wFar = smoothstep(80.0, 200.0, cFoot) * (1.0 - smoothstep(2000.0, 4000.0, cFoot));
                     float dLum = dot(dayColor, vec3(0.2126, 0.7152, 0.0722));
                     dayColor = mix(dayColor, dLum * vec3(1.03, 1.0, 0.95), 0.6 * presence * wFar);
-                    dayColor *= mix(vec3(1.0), cityDayFar(cQ, enuX, enuY, enuZ, cFoot, cityLum, 0.6), presence * wFar);
+                    dayColor *= mix(vec3(1.0), cityDayFar(cQ, enuX, enuY, enuZ, cFoot, cityMapLum, 0.6), presence * wFar);
                 }
+#endif
 #endif
             }
         }
@@ -7259,7 +7379,7 @@ void main() {
 
         float farmWet = 0.0;   // flooded paddies' open water (review 8): a sky reflection + sun glint below
         // ── Farmland (rural, where the day map is cultivated: not forest, desert, snow, steep, city) ──
-#if !defined(SKY_ENV) && !defined(SKY_LITE)   // tdEnabled() is false there: no farms, roof PV or beaches
+#if !defined(SKY_ENV) && !defined(SKY_LITE) && !defined(SKY_NO_PLANS)   // tdEnabled() is false there: no farms, roof PV or beaches
         if (cityLand && cloud.cityLightsStrength > 0.0 && tdEnabled() && imgA < 0.99) {
             float fT    = tHit > 0.0 ? tHit : tSeaLvl;
             float fFoot = pixAngle * fT / max(abs(dot(dir, shadingN)), 0.2);
@@ -7722,7 +7842,7 @@ void main() {
             // faint fringe, and the fringe's sparse glitter multiplies each point ~25x: vivid blue and red
             // dots around every town from orbit (user review 2, snapshot 2).
 #if !defined(SKY_ENV) || defined(SKY_REFL)
-            if (cityLOk || cityFar) {
+            if (cityLOk || cityFar || stOld < 1.0) {
 #ifdef SKY_REFL
                 float cPixAng = starHdr1.x;
 #else
@@ -7755,11 +7875,15 @@ void main() {
             // front thickens — all mean at T <= 0.02, all points from T 0.35. Not a blur of the MAP (the 2026-10-06
             // grey wash from orbit), and the same total light.
             gCityFlat = 1.0 - smoothstep(0.02, 0.35, dot(cloudB.rgb, vec3(1.0 / 3.0)));
-            if (cityLOk) {
+            if (stOld <= 0.001) {
+                cityLights = vec3(0.0);
+#ifndef SKY_NO_PLANS
+            } else if (cityLOk) {
                 vec3 poolM;
                 vec3 pat = cityLightPattern(cityL, uvSurf, cFoot, cNUp, poolM);
                 cityPool = cityLights * poolM * cloud.cityLightsStrength;
                 cityLights *= mix(vec3(1.0), pat, cloud.cityLightsStrength);
+#endif
             } else if (cityFar) {
                 // The glitter's size from the SPHERE's slope, not the shading normal: read at the jittered
                 // sample, the terrain normal changed the stretched footprint by tens of percent per frame, and
@@ -7770,9 +7894,18 @@ void main() {
                 float cPixAng = pixAngle;
 #endif
                 float cFootG = cPixAng * (tHit > 0.0 ? tHit : tSeaLvl) / max(abs(dot(dir, hitUp)), 0.2);
-                vec3 pat = cityLightFar(cQ, enuX, enuY, enuZ, cFootG, cityLum, cNUp);
+                vec3 pat = cityLightFar(cQ, enuX, enuY, enuZ, cFootG, cityMapLum, cNUp);
                 cityLights *= mix(vec3(1.0), pat, cloud.cityLightsStrength);
             }
+#ifdef SKY_IMAGERY
+            if (stL.w > 0.0 && cFoot < 1e8) {
+                vec3 poolS, stC = vec3(0.0);
+                if (cityLand || cityCoastK) stC = cityLightStreets(cQ, enuX, enuY, enuZ, stM, stL, cFoot, poolS);
+                else poolS = vec3(0.0);
+                cityLights = mix(stC, cityLights, stOld);
+                cityPool   = mix(poolS, cityPool, stOld);
+            }
+#endif
 #elif defined(SKY_ENV)
             // No procedural city here, so its MEAN (cityLightPattern's close-up ramp: a city is mostly dark between
             // its lights; 0.12 of the map until the footprint reaches the layout's range). Without it, the Info

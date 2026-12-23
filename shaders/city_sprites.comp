@@ -48,6 +48,10 @@ layout(set = 0, binding = 7, std430) readonly buffer TerrainFrame { vec4 terrain
 #include "common.glsl"
 #include "terrain.glsl"
 #include "terrain_detail.glsl"
+#ifdef TD_STREAM
+#include "ground_imagery.glsl"
+#include "ground_streets.glsl"
+#endif
 
 #ifdef CITY_SENSOR
 // -DCITY_SENSOR -> city_sprites_sensor.comp.spv: photo mode's city lights (SatelliteSimPhotoCity.cpp; photo-mode.md
@@ -208,7 +212,16 @@ void main() {
     // The night map's light here (base removed): cities only; its density sets the occupancy.
     vec2  uv  = tdUV(q, enuX, enuY, enuZ);
     vec3  nm  = max(textureLod(earthNightTex, uv, 0.0).rgb - vec3(0.006, 0.006, 0.0132), vec3(0.0));
-    float lum = dot(nm, vec3(0.2126, 0.7152, 0.0722));
+    float lum = dot(nm, vec3(0.2126, 0.7152, 0.0722)), lumD = lum, real = 0.0;
+#ifdef TD_STREAM
+    {   // On the real streets where they have arrived: their light a quarter of a cell round the light decides.
+        vec3 upE;
+        vec4 L = stLight(giMapFlat(q, 0.25 * pc.cellM, enuX, enuY, enuZ, upE), 1.0);
+        real = L.w;
+        lum  = mix(lum, L.x, real);
+        lumD = mix(lumD, L.y, real);
+    }
+#endif
     if (lum < 0.003) return;
     float dens01 = clamp(lum / 0.25, 0.04, 1.0);
     if (r.z * 0.5 + 0.5 > 0.6 * dens01) return;
@@ -225,7 +238,8 @@ void main() {
     else h0 = max(tsGround(earthElevTex, earthSpecTex, q, enuX, enuY, enuZ, 32.0), 0.0);
 #endif
     // Not above the city's contour or ~4.5 km (terrain.glsl, the surface's own rule).
-    if (fract(r2.x * 7.13 + r2.y * 3.7) > cityTerrainLimit(earthElevTex, uv, h0, smoothstep(0.004, 0.12, lum))) return;
+    // (A real street stands where it stands.)
+    if (real < 1.0 && fract(r2.x * 7.13 + r2.y * 3.7) > mix(cityTerrainLimit(earthElevTex, uv, h0, smoothstep(0.004, 0.12, lum)), 1.0, real)) return;
     vec3  up   = normalize(vec3(q.xy, R_EARTH + q.z));                // q is on the sea-level sphere
     vec3  lamp = q + up * (h0 + 6.0 + 20.0 * r2.z * r2.z);              // posts .. tall buildings
     vec3  v    = lamp - vec3(0.0, 0.0, hEye);
@@ -261,7 +275,7 @@ void main() {
     // Brightness: pc.weight x its own weight = effectFlare at 1 km (6 = mag ~-1.2), 1/r^2, the air (~40 km visibility),
     // scintillation (stronger low in the sky), the night fade. Capped below the glare threshold
     // (effectFlare ~11.5): these twinkle and bloom, they do not grow spikes.
-    float w      = exp(1.3 * (r2.x * 2.0 - 1.0)) / 1.45;
+    float w      = exp(1.3 * (r2.x * 2.0 - 1.0)) / 1.45 * mix(1.0, min(1.0, lum / 0.03), real);    // (a road between towns: faint)
     float lowSky = 1.0 - smoothstep(-0.05, 0.25, dir.z);
     float tw     = 1.0 + (0.25 + 0.35 * lowSky) * sin(pc.simTime * pc.twinkleRate * (0.6 + 0.6 * r2.y) + 6.2832 * r2.z)
                        * smoothstep(300.0, 2000.0, range);
@@ -292,7 +306,7 @@ void main() {
     // plus the place's offset, the observer's cell's (the dome's mix, so the points' mean is the dome's colour, the
     // user: "these all must be consistent"). They were warmer than the ground (0.15 .. 0.55, no regional mix). Lamp
     // colours only: a sprite stands for many lights, and a coloured one read as a beacon.
-    float ledP = clamp(mix(0.25, 0.85, smoothstep(0.004, 0.12, lum)) + pc.lampMix.x, 0.05, 0.95);
+    float ledP = clamp(mix(0.25, 0.85, smoothstep(0.004, 0.12, lumD)) + pc.lampMix.x, 0.05, 0.95);
     vec3  c    = lampColor(0.86 * fract(r2.y * 7.31 + r2.z * 3.17), ledP, pc.lampMix.y);
     // A band past 1 (the bluer LEDs) goes into the light, so the colour packs into unorm and keeps its luminance.
     float cMax = max(c.r, max(c.g, c.b));

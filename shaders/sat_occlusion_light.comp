@@ -34,6 +34,7 @@ layout(set = 0, binding = 0) readonly buffer SatTypeBuf {
     float   occSkyFactor;
     float   occExtinctCoeff;
     uint    occSelectedSatIdx;
+    vec4    occViewR, occViewU, occViewF;
     vec2    earthLut[EARTH_LUT_L * EARTH_LUT_C];
     vec4    earthShA[EARTH_LUT_L * EARTH_LUT_C];
     vec4    earthShB[EARTH_LUT_L * EARTH_LUT_C];
@@ -309,6 +310,8 @@ void main()
     vec3 obsG3 = gc > 3u ? transpose(F3) * obsDir : obsG0, sunG3 = gc > 3u ? transpose(F3) * sunDir : sunG0;
 
     EarthLight earth = earthshineAt(J.rOverD, J.satNadir, sunDir);
+    SpecSrc sunS = specSrc(sunDir, obsDir), earthS = specSrc(earth.dir, obsDir);
+    vec3    earthY = cross(earth.ez, earth.ex);
     bool isSel = (J.flags & SAT_OCC_JOB_SELECTED_BIT) != 0u;
     bool restJoints = (J.flags & SAT_OCC_JOB_REST_JOINTS_BIT) != 0u;
     uint lodMode = isSel ? 0u : (J.estAppMag >= 8.0 ? 2u : (J.estAppMag >= 4.5 ? 1u : 0u));
@@ -327,8 +330,8 @@ void main()
         SatLobe L = lobes[li];
         if (L.sampleCount == 0u || (L.occluderMask | L.occluderMaskHi) == 0u) continue;
         vec3 n = pickFrame(L.group, F0, F1, F2, F3) * L.normalT;
-        float cs = (J.litFactor > 0.0) ? lobeIntensityAt(n, L, sunDir, obsDir, buildDays, J.unfoldP) * J.litFactor : 0.0;
-        float ce = lobeEarthIntensityAt(n, L, earth, obsDir, buildDays, J.unfoldP);
+        float cs = (J.litFactor > 0.0) ? lobeIntensityAt(n, L, sunS, obsDir, buildDays, J.unfoldP) * J.litFactor : 0.0;
+        float ce = lobeEarthIntensityAt(n, L, earth, earthY, earthS, obsDir, buildDays, J.unfoldP);
         if (cs + ce <= minLobeThresh) continue;
 
         bool testSun = cs > 0.0;

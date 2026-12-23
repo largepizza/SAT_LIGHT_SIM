@@ -967,7 +967,7 @@ static void warmUp(uint32_t n, const VkCommandBuffer *cbs)
     static std::set<std::string> used;      // traced, for web/tools/warm_list.py
     auto use = [&](VkPipeline p) {
         if (!vkw_trace() || !p) return;
-        std::string s = pipelineName(p);
+        std::string s = pipelineName(p) + " " + stateText(p);
         if (used.insert(s).second) logf(0, "first use: %s", s.c_str());
     };
     for (uint32_t i = 0; i < n; ++i)

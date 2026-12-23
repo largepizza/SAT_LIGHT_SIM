@@ -126,11 +126,12 @@ EXACT_NOW = """    float p = webExact(n * dtHi);
     float th = webExact(ct - webExact(ct - dtHi));
     float tl = webExact(dtHi - th);
 """
-# WebGPU allows 16 samplers a stage; the sky with the terrain clipmap and the haze volume has 19. The equirectangular Earth
-# and Milky Way maps are sampled alike (linear, longitude wraps, latitude clamps), so they share the elevation map's
-# sampler. The runtime compares the samplers the app binds there and says so if they ever differ (`//!b ... sampler`).
-SHARED_SAMPLER = "earthElevTex_sampler_0"
-SHARES_SAMPLER = ["earthDayTex_sampler_0", "earthNightTex_sampler_0", "earthSpecTex_sampler_0", "milkyWayTex_sampler_0"]
+# WebGPU allows 16 samplers a stage; the sky with the terrain clipmap, the haze volume and the streets has 22. Textures the
+# app samples alike share one (the equirectangular Earth and Milky Way maps: linear, longitude wraps, latitude clamps; the
+# imagery and the streets' light; the clipmap's and the streets' small maps). The runtime compares the samplers the app binds
+# there and says so if they ever differ (`//!b ... sampler`).
+SHARES_SAMPLER = {"earthElevTex_sampler_0": ["earthDayTex_sampler_0", "earthNightTex_sampler_0", "earthSpecTex_sampler_0", "milkyWayTex_sampler_0"],
+                  "giTex_sampler_0": ["stLightTex_sampler_0"], "tdClipB_sampler_0": ["stNearTex_sampler_0", "stGainTex_sampler_0"]}
 DOME_AT = 164096    # GpuReflectBeams (16 + 2048 * 80 bytes) rounded up to a binding offset of 256
 PATCH = {
     "sat_orbit.comp": [
@@ -418,6 +419,73 @@ def fix_formats(t, name, source):
     return t
 
 
+LOOP_CAP = 1048576      # more turns than any loop here takes
+
+
+def finite_loops(t):
+    """Give every loop a counter with a constant limit, in the form Tint can prove finite.
+
+    Slang writes `for(;;)` with the counter outside. Chrome cannot tell that such a loop ends, so it adds a 64-bit
+    countdown to every turn of it: the GPU pays for it in each march, and its shader compiler (DXC) spent 15 of the big
+    sky's 19 s analysing those countdowns (2026-12-23, web/README.md). What passes as finite is a 32-bit counter declared
+    in the loop's own header, stepped by one, with a constant limit. The loop's own counter becomes that where every path
+    to the next turn steps it, it starts from a constant and nothing reads it after the loop; otherwise one is added."""
+    out, i, n = [], 0, 0
+    for m in re.finditer(r"for\(;;\)\s*(?=\{)", t):
+        out.append([i, m.start(), m.end()])
+        i = m.end()
+    fns = [m.start() for m in re.finditer(r"\nfn ", t)] + [len(t)]
+    text, last, dead = [], 0, []
+    for _, a, b in out:
+        end = match_close(t, b, "{", "}") + 1
+        own = own_counter(t, a, t[b:end], max(f for f in fns if f < a) if fns[0] < a else 0, min(f for f in fns if f > a), end)
+        if own:
+            head, decl, steps = own
+            dead += [decl] + [(b + x, b + y) for x, y in steps]
+        else:
+            head = f"for(var webTurn{n} : i32 = i32(0); webTurn{n} < i32({LOOP_CAP}); webTurn{n} = webTurn{n} + i32(1))\n"
+            n += 1
+        text.append((a, b, head))
+    for a, b, new in sorted(text + [(x, y, "") for x, y in dead], reverse=True):
+        t = t[:a] + new + t[b:]
+    return t
+
+
+def own_counter(t, a, body, fn0, fn1, end):
+    """(the loop's new header, the counter's declaration, its steps in the body) when the counter can move there."""
+    m = re.match(r"\{\s*if\((\w+) (<=?|>=?) ([^;{}]*)\)\s*\{\s*\}\s*else\s*\{\s*break;\s*\}", body)
+    if not m:
+        return None
+    v, op, limit = m.groups()
+    d = re.search(r"\n *var " + v + r" : ([iu]32) = \1\((-?\d+)\);(?=(?:\s*var \w+ : [^;{}]*;)*\s*$)", t[fn0:a])
+    if not d or abs(int(d.group(2))) > 1000:
+        return None
+    kind, one = d.group(1), f"{v} = {v} {'+' if op[0] == '<' else '-'} {d.group(1)}(1);"
+    decl = (fn0 + d.start(), fn0 + d.end())
+    word = r"\b" + v + r"\b"
+    if re.search(word, t[decl[1]:a]) or re.search(word, t[end:fn1]) or re.search(r"&\(?" + v + r"\b", body):
+        return None
+    steps = [(k.start(), k.end()) for k in re.finditer(r"\s*" + re.escape(one), body)]
+    if not steps or len(steps) != len(re.findall(word + r" = ", body)):
+        return None
+    copies = r"(?:\s*(?!" + v + r"\b)\w+ = [^;{}]*;)*\s*"      # what else is set for the next turn
+    inner = [(k.end(), match_close(body, k.end(), "{", "}")) for k in re.finditer(r"for\(;;\)\s*(?=\{)", body)]
+    own = [k.start() for k in re.finditer(r"\bcontinue;", body) if not any(x < k.start() < y for x, y in inner)]
+    ends = []
+    for x, y in steps:
+        k = re.match(copies + r"(continue;|\}$)", body[y:])
+        if not k or re.search(word, body[y:y + k.end()]) or any(p < x < q for p, q in inner):
+            return None
+        ends.append(y + k.start(1))
+    tail = len(body) - 1
+    if any(c not in ends for c in own) or (tail not in ends and not re.search(r"\b(?:break|continue|return[^;{}]*);\s*\}$", body)):
+        return None
+    cap = "" if re.fullmatch(kind + r"\(-?\d+\)", limit) or op[0] == ">" else f"{v} < {kind}({LOOP_CAP})"
+    if op[0] == ">" and not re.fullmatch(kind + r"\(-?\d+\)", limit):
+        return None
+    return f"for(var {v} : {kind} = {kind}({d.group(2)}); {cap}; {one[:-1]})\n", decl, steps
+
+
 def post(t, stage, points, name="", source=""):
     t = fix_formats(negations(t), name, source)
     # wrapper struct { data : array<T, i32(S)>, } -> a runtime-sized array member
@@ -499,12 +567,17 @@ def post(t, stage, points, name="", source=""):
         t = re.sub(r"(@binding\(" + b + r"\) @group\(" + g + r"\) var " + var + r" : [^;]*), read_write>;",
                    rf"\1, write>;\n@binding({int(b) + 400}) @group({g}) var {var}_was : texture_{dim}<f32>;", t)
         recs.append(f"//!b {g} {int(b) + 400} copy {dim} {b}")
-    shared = []
+    shared = {}
     if len(re.findall(r" var \w+ : sampler;", t)) > 16:
-        for v in SHARES_SAMPLER:
-            m = re.search(r"@binding\((\d+)\) @group\(0\) var " + v + r" : sampler;", t)
-            shared.append(m.group(1))
-            t = re.sub(r"\b" + v + r"\b", SHARED_SAMPLER, t.replace(m.group(0), ""))
+        decl = lambda v: re.search(r"@binding\((\d+)\) @group\((\d+)\) var " + v + r" : sampler;", t)
+        for one, others in SHARES_SAMPLER.items():
+            for v in others:
+                m, o = decl(v), decl(one)
+                if not m or not o:
+                    continue
+                assert m.group(2) == o.group(2), name
+                shared.setdefault(one, []).append(m.group(1))
+                t = re.sub(r"\b" + v + r"\b", one, t.replace(m.group(0), ""))
         assert len(re.findall(r" var \w+ : sampler;", t)) <= 16, name
     for b, g, var, typ in re.findall(r"@binding\((\d+)\) @group\((\d+)\) var(?:<[^>]*>)? (\w+) : ([^;]+);", t):
         if var.endswith("_was"):
@@ -526,7 +599,7 @@ def post(t, stage, points, name="", source=""):
             uses = len(re.findall(r"\b" + var + r"\b", t)) - 1
             plain = len(re.findall(r"\btexture(?:Load|Dimensions|NumLayers|NumLevels)\(\(*" + var + r"\b", t))
             kind = f"texture {m.group(1)} {m.group(2) or 'depth'} {'load' if uses == plain else 'filter'}"
-        recs.append(f"//!b {g} {b} {kind} {var}" + (" " + " ".join(shared) if shared and var == SHARED_SAMPLER else ""))
+        recs.append(f"//!b {g} {b} {kind} {var}" + " ".join([""] + shared.get(var, [])))
     if "webDomePad" in t:
         recs.append(f"//!b 0 4 join 3 {DOME_AT}")
     head = f"//!name {name}\n" + "".join(r + "\n" for r in sorted(recs))
@@ -540,7 +613,7 @@ def post(t, stage, points, name="", source=""):
         head += "//!out " + " ".join(locs) + "\n"
     if points:
         head += "//!points\n"
-    return head + "diagnostic(off, derivative_uniformity);\n" + t
+    return head + "diagnostic(off, derivative_uniformity);\n" + finite_loops(t)
 
 
 # ---------------------------------------------------------------------------------------------- jobs
@@ -614,7 +687,7 @@ def main():
     jobs += [(s.replace(".comp", "_clip.comp"), s, ["-DTD_CLIPMAP"])
              for s in ("city_sprites.comp", "bolt_ground.comp", "wildfire_ground.comp", "terrain_probe.comp")]
     jobs.append(("city_sprites_sensor_clip.comp", "city_sprites.comp", ["-DCITY_SENSOR", "-DTD_CLIPMAP", "-DTD_CLIP_SET=2"]))
-    jobs = [(n, s, d + ["-DTD_STREAM"] if "-DTD_CLIPMAP" in d or n in clip else d) for n, s, d in jobs]
+    jobs = [(n, s, d + ["-DTD_STREAM", "-DSKY_NO_PLANS"] if "-DTD_CLIPMAP" in d or n in clip else d) for n, s, d in jobs]
     # The lightning pass's five jobs, a pipeline each (cloud_v2_lightning.comp CV2_LT_PART).
     jobs = [j for j in jobs if j[0] != "cloud_v2_lightning.comp"] + [
         (f"cloud_v2_lightning_{i}.comp", "cloud_v2_lightning.comp", [f"-DCV2_LT_PART={i}"]) for i in range(5)]

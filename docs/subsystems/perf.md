@@ -893,6 +893,15 @@ Tried and dropped: the fill / mass loops out of the light march's cv2Field copy 
     from removing the inline occlusion loop's register pressure in `sat_orbit.comp`).
   - 10M stress twilight (Sun -3°): `orbit` **75.95 -> 127.59 ms (+51.64 ms)** before →
     **46.38 -> 47.64 ms (+1.26 ms)** after (**41× smaller occlusion cost**).
+  - **Only the satellites in sight get it (2026-12-23, `occInView()` in `sat_orbit.comp`).** By day from orbit no sky or air dims
+    a satellite, so nearly all ~180,000 above the horizon passed the flux floor, those behind the camera too: 4.45 ms of a
+    13.4 ms frame. A job now also needs its direction inside the view + 15% (`occViewR/U/F` in the type header, filled from
+    `camera.viewMatrix()`), or, below 100 km, inside the view's mirror image in water with slack for the waves, or a flux
+    that shows from out of sight (`occViewR.w`: ocean glints and the sky glow start there). The selected satellite and mesh
+    candidates always get it, and Live View (its own field of view) switches the test off. GPU frame, test on against off
+    (3 interleaved reps, 1600x900, 3070 Ti): orbit day down 14.82 -> 11.75, orbit day up 11.48 -> 9.38, dusk on the ground
+    17.39 -> 15.86, Tahoe's shore at dusk 22.05 -> 21.68 ms; the images differ by less than two captures of the same variant.
+    `sat_orbit.comp` therefore depends on the camera's direction, which is in the paused-reuse hash (`fullH`).
 
 ### VRAM pressure: frame-size targets re-placed (2026-12-12, issue_20261212_204114)
 

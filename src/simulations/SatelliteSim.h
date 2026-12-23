@@ -526,8 +526,12 @@ struct GpuSatTypeHeader
     float occSkyFactor = 1.0f;
     float occExtinctCoeff = 0.0f;
     uint32_t occSelectedSatIdx = 0xFFFFFFFFu;
+    // Which satellites are in sight (sat_orbit.comp occInView; ENU): the view's right and up over the tangent of its half
+    // angles, its forward. occViewR.w: the flux from which one counts out of sight too (sky glow, ocean glints); occViewU.w > 0:
+    // water can mirror the view; occViewF.w 0: no test.
+    glm::vec4 occViewR{0.0f}, occViewU{0.0f}, occViewF{0.0f};
 };
-static_assert(sizeof(GpuSatTypeHeader) == 128, "GpuSatTypeHeader layout mismatch");
+static_assert(sizeof(GpuSatTypeHeader) == 176, "GpuSatTypeHeader layout mismatch");
 
 // Tier 1 part-occlusion work queues (sat_orbit.comp -> sat_occlusion_heavy/light.comp).
 static constexpr uint32_t kMaxHeavyOccJobs = 4096u;
@@ -3513,7 +3517,7 @@ private:
     // bands of 2026-10-31 alone (0.5-4 h)
     bool kesslerDustRingsOn = true;
     float kesslerDustRingGain = 1.0f; // kessler.dust_ring_gain (no UI): the rings' brightness x this
-    float kesslerDustGain = 1000.0f;    // kessler.dust_gain: the drawn dust clouds' brightness (x the physical estimate) (was 100.0, 2026-11-25 bake)
+    float kesslerDustGain = 30.0f;    // kessler.dust_gain: the drawn dust clouds' brightness (x the physical estimate) (was 1000, 2026-12-22 bake)
     float kesslerFireColor = 0.8f;     // kessler.fireball_colors: fragments tinted by material (0 = temperature only)
     float kesslerSmallReGain = 30.0f;  // kessler.small_reentry_gain: small fragments' fireballs (x physical: meteor-faint)
     struct KesslerWorker;             // the World + its thread (SatelliteSimKessler.cpp)
@@ -4127,8 +4131,8 @@ private:
     // Launches). Defaults since 2026-10-30 are the tuned values in the user's settings.json (1 = the 2026-10-21 look).
     // Drawn per frame (launchFillVisuals' addPlume, cloud_march dustPad2) except the growth, which the parcels are built
     // with (a change rebuilds every plume: B.plumeGrowJob).
-    float launchPlumeBright = 1.06334841f;  // launches.plume_brightness: the light the exhaust scatters x
-    float launchPlumeWidth = 0.877828062f;  // launches.plume_width: every plume Gaussian's radius x (same mass: thinner wide)
+    float launchPlumeBright = 0.25f;  // launches.plume_brightness: the light the exhaust scatters x (was 1.06335, 2026-12-22 bake)
+    float launchPlumeWidth = 0.86f;  // launches.plume_width: every plume Gaussian's radius x (same mass: thinner wide) (was 0.877828, 2026-12-22 bake)
     float launchPlumeBillows = 0.9909502f;  // launches.plume_billows: the billows' contrast x (cloud_march.comp)
     float launchPlumeGrowth = 0.43f;         // launches.plume_growth: the low trail's / ground clouds' turbulent growth x (was 1.0, 2026-11-25 bake)
     // The second stage's jellyfish (2026-10-30, issue 20261030_134020; Settings > Launches > ROCKETS AND EXHAUST,
@@ -4144,7 +4148,7 @@ private:
     // launchFillVisuals); 0 = the old count budget alone
     float launchPlumeCoverMax = 16.0f;
     bool launchVentRimLod = true;  // launches.vent_rim_lod (2026-11-22): the orbital vent's rims fade out within ~4-9 sigma of the eye
-    float launchOrbitVent = 0.29f; // launches.orbit_vent (2026-11-13): the steady orbital vent's density x (0 = off; slider 624; 0.29 = the user's look, 2026-11-14)
+    float launchOrbitVent = 0.036f; // launches.orbit_vent (2026-11-13): the steady orbital vent's density x (0 = off; slider 624; 0.29 = the user's look, 2026-11-14) (was 0.29, 2026-12-22 bake)
     float launchGroundCloudGain = 1.0f; // launches.ground_cloud_gain: lift-off steam / landing dust & spray density x
     // Rocket light on clouds, haze, plumes and the ground (2026-10-20, launches.engine_light_gain): the burning
     // engines (ascent, boostback, entry and landing burns), a ship's entry glow and the pads' floodlights as point
@@ -6352,18 +6356,18 @@ private:
     float cv2CoverClear = 0.0f;       // map brightness that is clear sky ... (was 0.0026, 2026-11-10 bake)
     float cv2CoverFull = 0.54f;         // ... and that is overcast (thin cloud is grey in the imagery) (was 0.45, 2026-11-15 bake)
     float cv2Density = 0.5f;           // x every type's extinction (was 1.6, 2026-11-15 bake)
-    float cv2Detail = 0.18f;            // erosion detail strength (was 0.77, 2026-11-10 bake)
+    float cv2Detail = 0.17f;            // erosion detail strength (was 0.18, 2026-12-22 bake)
     float cv2Wobble = 0.2f;           // 3D noise on a column's edge (fraction of the span): bulges, turrets (was 0.21, 2026-11-10 bake)
     float cv2Lean = 0.15f;             // horizontal shift of a tower per metre of height
-    float cv2InteriorErosion = 0.66f;  // share of the erosion that applies deep inside a cloud (was 0.74, 2026-11-10 bake)
+    float cv2InteriorErosion = 0.41f;  // share of the erosion that applies deep inside a cloud (was 0.66, 2026-12-22 bake)
     float cv2ColumnEdge = 0.5f;        // 1 / the column edge's softness (fraction of the span) (was 1.7, 2026-11-10 bake)
     float cv2AmbientGain = 1.5f;       // sky light (zenith radiance x this) (was 1.7, 2026-11-15 bake)
     float cv2SunGain = 1.0f;
-    float cv2MoonGain = 0.9f;          // x the terrain's moonlight (cloud.moonGain) as the night key light (was 1.0, 2026-11-10 bake) (was 0.87, 2026-11-25 bake)
+    float cv2MoonGain = 0.47f;          // x the terrain's moonlight (cloud.moonGain) as the night key light (was 0.9, 2026-12-22 bake)
     float cv2BounceGain = 1.8f;        // light reflected up from the ground (was 0.98, 2026-11-15 bake)
     float cv2Powder = 0.23f; // (was 0.21, 2026-11-10 bake)
     float cv2MsExtinction = 0.13f;     // multiple scattering: extinction ratio per octave ... (was 0.19, 2026-11-15 bake)
-    float cv2MsStrength = 0.34f;        // ... and contribution ratio per octave (was 0.29, 2026-11-15 bake)
+    float cv2MsStrength = 0.38f;        // ... and contribution ratio per octave (was 0.34, 2026-12-22 bake)
     float cv2PhaseG = 0.37f;            // forward-scattering lobe (silver lining) (was 0.39, 2026-11-15 bake)
     float cv2HistoryWeightMoving = 0.05f; // the same weight once the view moves (parallax past ~2 half-res px)
     float cv2HistoryWeight = 0.039f;     // weight of a new sample over its reprojected history (still view; (was 0.046, 2026-11-10 bake)
@@ -6385,7 +6389,7 @@ private:
     float cv2LightningRate = 3.7f; // (was 3.0, 2026-11-25 bake)
     float cv2LightningGlow = 0.088f;      // the flash's light in the cloud
     float cv2LightningBolt = 1.4f;        // the cloud-to-ground channels (was 1.25, 2026-11-25 bake)
-    float cv2LightningSprites = 0.013f;    // chance a ground stroke sets off a red sprite 50-90 km up (0 = never)
+    float cv2LightningSprites = 0.01f;    // chance a ground stroke sets off a red sprite 50-90 km up (0 = never) (was 0.013, 2026-12-22 bake)
     float cv2EvoWindMps = 8.0f;           // the weather map's evolution: its advecting wind (m/s); 0 = static
     float cv2EvoGrowth = 0.043f;           // ... and how much its coverage grows and decays (0 = none) (was 0.12, 2026-11-10 bake)
     float cv2EvoWindowH = 0.1f;            // ... each advected copy's window (h): the displacement's bound (was 0.01, 2026-11-10 bake)
@@ -6531,7 +6535,7 @@ private:
     float cv2CuHeightVar = 0.0f;          // "Cumulus height variation": each cloud's top varies by this (x) across a field (was 0.6, 2026-11-10 bake)
     float cv2CuBreakup = 0.33f;            // "Cumulus break-up": the lobes' strength at the base (shallow sheets break into puffs) (was 0.6, 2026-11-10 bake)
     float cv2CuHeadroom = 0.6f;           // "Cumulus top headroom": how far the tops stay under the type's ceiling (0 = cut flat at it) (was 0.5, 2026-11-10 bake)
-    float cv2CuFineLobes = 0.28f;          // "Storm cumulus fine lobes": the cumulus-scale lobes kept on deep convection's storm-scale ones (was 0.0, 2026-11-10 bake)
+    float cv2CuFineLobes = 0.33f;          // "Storm cumulus fine lobes": the cumulus-scale lobes kept on deep convection's storm-scale ones (was 0.28, 2026-12-22 bake)
     float cv2CbFineLobes = 0.5f;          // "Cb tower fine lobes": the same on the towers
     float cv2CuWisps = 0.21f;              // "Cumulus wisps": erosion concentrated at the cloud's edge (frayed edges, solid cores) (was 0.5, 2026-11-10 bake)
     // Cumulus turrets (2026-11-04, issue 20261104_181014 "General Cloud Shapes"): a 3D field of towers at 0.36-2.9 km (the storm
@@ -6578,7 +6582,7 @@ private:
     float cv2CuEnvTowers = 0.045f;          // "Cumulus tower spread": each cloud's top varies by a km-scale field, x(1 - k) .. x(1 + 0.8 k) (0 = off) (was 0.75, 2026-11-10 bake)
     float cv2SilverLining = 0.2f;         // "Silver lining": forward-scattered sunlight leaking through thin cloud toward the Sun (was 0.5, 2026-11-10 bake) (was 0.76, 2026-11-25 bake)
     float cv2SmallCumulus = 0.0f;        // the near field makes low puffs this far under the coverage threshold (field units) (was 0.06, 2026-11-10 bake) (was 0.15, 2026-11-25 bake)
-    float cv2ErosionVar = 0.37f;           // erosion strength and grain vary by region (0 = uniform) (was 0.6, 2026-11-10 bake)
+    float cv2ErosionVar = 0.24f;           // erosion strength and grain vary by region (0 = uniform) (was 0.37, 2026-12-22 bake)
     float cv2LobeVar = 0.29f;              // the lobes' strength varies by region (0 = uniform) (was 0.5, 2026-11-10 bake)
     float cv2CirrusDirWarp = 0.5f;        // the cirrus streaks' heading swings (their slope; 0 = along the flowed parallels)
     float cv2AsDensity = 2.5f;            // x the altostratus sheets' extinction (the altocumulus keeps "Mid layer density")
@@ -6594,13 +6598,13 @@ private:
     float cv2MsModel = 1.0f;              // 0 octaves, 1 delta-Eddington
     float cv2MsDiffG = 0.52f;             // the droplets' asymmetry g (delta-scaled: f = g^2) (was 0.85, 2026-11-10 bake)
     float cv2MsDiffGain = 1.4f;           // x the diffuse field (1 ~ the octaves' energy in a thick cloud; ~1.6 = path traced) (was 2.1, 2026-11-15 bake)
-    float cv2MsBackM = 370.0f;           // how far the march away from the light reaches (m) (was 1200.0, 2026-11-10 bake)
+    float cv2MsBackM = 280.0f;           // how far the march away from the light reaches (m) (was 370, 2026-12-22 bake)
     // The droplet phase (2026-11-04, cloud_v2_march.comp cv2Micro*): each sample's droplet size from its height above its
     // cloud's base (adiabatic growth), ice above the glaciation height; the single scattering from the Mie table at that
     // size, the low orders at the composed droplet phase, the diffuse field at the droplets' own g and its fitted gain.
     float cv2DropletPhase = 1.0f;         // 0 = the tuned phase (the Mie share, the silver lining, "droplet g") as before
     float cv2DropletSize = 0.97f;          // x the adiabatic effective radius (fewer, larger droplets: maritime ~1.3) (was 1.0, 2026-11-10 bake)
-    float cv2DropletMsGain = 2.5f;        // the diffuse field's gain in this model (x "Multi-scatter diffuse strength"; fitted, tools/cloud_micro_reference.py) (was 1.8, 2026-11-10 bake)
+    float cv2DropletMsGain = 2.4f;        // the diffuse field's gain in this model (x "Multi-scatter diffuse strength"; fitted, tools/cloud_micro_reference.py) (was 2.5, 2026-12-22 bake)
     // The sky's light on the clouds (2026-10-26): the hemispheres' mean radiance with multiple scattering
     // (cloud_v2_sunlut.comp layers 2-3); 0 = the zenith x "Sky ambient" with the twilight terms.
     float cv2SkyLightModel = 1.0f;        // 0 zenith, 1 hemispheres + multiple scattering
@@ -6642,7 +6646,7 @@ private:
     int   cv2EyeStillFrames = 0;       // consecutive frames whose EYE motion showed under 1/4 half-res px of parallax (no time warp, history kept)
     float cv2MidAmount = 0.6f;         // the mid-level layer (altocumulus / altostratus), 0 = off (was 0.75, 2026-11-10 bake)
     float cv2StormScale = 30.0f;        // deep convection's lobes and erosion are this much larger (was 12.0, 2026-11-10 bake)
-    float cv2StormDetail = 0.04f;       // share of the erosion kept on deep convection
+    float cv2StormDetail = 0.054f;       // share of the erosion kept on deep convection (was 0.04, 2026-12-22 bake)
     float cv2Anvil = 0.42f;             // the anvil shield's density ("Anvils"), 0 = off. With storm objects each storm's (was 8.0, 2026-11-10 bake) (was 0.35, 2026-11-25 bake)
                                        // shield (cv2ShieldAt, 2026-10-23): a puffy layer round the towers' flared heads
                                        // that outlives them. 8 with the user's anvil tune (thickness 3.7 km, hang,
@@ -6728,11 +6732,11 @@ private:
     float cv2RainFallSpeed = 1.0f;      // x the drops' terminal velocities (1 = physical; heavier rain falls faster too)
     float cv2RainWindGain = 1.0f;       // x the surface wind at the eye (a few m/s, from place and time: surfaceWindAt)
     float cv2RainStormWind = 8.0f;      // a storm tower's outflow (m/s at full strength, a few km out), away from it
-    float cv2RainGusts = 1.0f;          // the wind's turbulence (x; small continuous swings)
+    float cv2RainGusts = 0.83f;          // the wind's turbulence (x; small continuous swings) (was 1, 2026-12-22 bake)
     float cv2GustFronts = 1.0f;         // gust fronts: sudden gusts (1-2 s onset, 5-20 s decay), more near storms
     float cv2DropPersistMs = 60.0f;     // how long one rain particle is drawn before it is redrawn elsewhere (0 = never)
     float cv2SnowWind = 0.7f;          // the flakes' drift x the surface wind ("snow_drift", 2026-10-23; was "snow_wind")
-    float cv2ExposureEV = 0.0f;        // exposure compensation (stops) on the sky's auto exposure
+    float cv2ExposureEV = 0.95f;        // exposure compensation (stops) on the sky's auto exposure (was 0, 2026-12-22 bake)
     float cv2HighlightRolloff = 0.88f;  // 0 = the old tonemap; 1 = a long highlight shoulder (was 1.0, 2026-11-10 bake)
     float cv2WhiteBalance = 0.6f;      // 0..1: adapt to the low Sun's colour (2 km over sea level under the eye)
     float cv2WbAtEye = 1.0f;           // 1 = the white balance's reference sunlight is the eye's (before 2026-11-05); 0 = the Sun 2 km over sea level (was 0.0, 2026-11-10 bake)
@@ -6740,7 +6744,7 @@ private:
     float cv2WbHoldDeg = 2.5f;        // the white balance is full down to this Sun elevation, off at ~1 deg (was 11.5) (was 6.0, 2026-11-10 bake)
     float cv2BeamShafts = 1.0f;        // beams as light in the volumetric march (0 = the old drawn line)
     float cv2AutoExposure = 1.0f;      // 0..1: how far the metered auto exposure may darken a bright day
-    float cv2AutoExposureTarget = 0.40f; // (0.32 before light3) the meter's goal: the displayed frame's linear mean (light3: was a constant)
+    float cv2AutoExposureTarget = 0.6f; // (0.32 before light3) the meter's goal: the displayed frame's linear mean (light3: was a constant) (was 0.4, 2026-12-22 bake)
     // ── Global exposure (2026-09-28) ──
     // The scene is an HDR composite: the sky is tonemapped from radiance, and the post-tonemap terms
     // (satellites, stars, planets, the Milky Way, zodiacal light) carry their own photometry. ONE
@@ -6794,7 +6798,7 @@ private:
     float cv2TowerTop = 0.43f;         // the tallest cell's top, as a fraction of its type's span (headroom) (was 0.85, 2026-11-10 bake)
     float cv2BaseFlatness = 1.0f;      // cumulus bases: how flat (the 3D lobes damped near the base) (was 0.91, 2026-11-10 bake)
     // Review 22: convective lobes taper up the cloud ("Lobes (3D)" units; replace it on cumulus types).
-    float cv2CuLobesBottom = 0.99f, cv2CuLobesTop = 0.14f;   // slots 244 / 245, UBO farLight.zw (cv2CuLobesBottom was 0.044, cv2CuLobesTop was 0.23, 2026-11-10 bake)
+    float cv2CuLobesBottom = 0.39f, cv2CuLobesTop = 0.14f;   // slots 244 / 245, UBO farLight.zw (cv2CuLobesBottom was 0.044, cv2CuLobesTop was 0.23, 2026-11-10 bake) (was 0.99, 2026-12-22 bake)
     float sunCloudTEased = 1.0f;       // review 22: the Sun disc's cloud transmittance (CloudParams::sunCloudT)
     // Review 22: "Fast-flight cloud LOD" (slot 246, clouds_v2.fast_flight_lod): while boost is held and the eye
     // moves, or the eye moves > 150 m a frame, the march takes <= 2 light steps, 60% of its iteration budget and
@@ -6837,8 +6841,8 @@ private:
     float cv2AnvilThickKm = 0.05f;      // the anvil shield's thickness over the storm's core (was 3.7, 2026-11-10 bake) (was 1.1, 2026-11-25 bake)
     float cv2AnvilHangKm = 2.8f;       // how much lower it hangs around a tower's head (the mushroom) (was 0.87, 2026-11-10 bake) (was 0.49, 2026-11-25 bake)
     float cv2DetailLodStartM = 8900.0f; // detail erosion fades from here to 4x
-    float cv2ShapePeriodM = 3099.5476f;   // tiling periods of the noise volumes (was 1900.0, 2026-11-10 bake; exact, not 2 s.f.: a noise / map coordinate scale, rounding re-rolls every cloud)
-    float cv2DetailPeriodM = 341.17648f; // (was 1800.0, 2026-11-10 bake; exact, not 2 s.f.: a noise / map coordinate scale, rounding re-rolls every cloud)
+    float cv2ShapePeriodM = 2700.0f;   // tiling periods of the noise volumes (was 1900.0, 2026-11-10 bake; exact, not 2 s.f.: a noise / map coordinate scale, rounding re-rolls every cloud) (was 3099.55, 2026-12-22 bake)
+    float cv2DetailPeriodM = 552.941162f; // (was 1800.0, 2026-11-10 bake; exact, not 2 s.f.: a noise / map coordinate scale, rounding re-rolls every cloud) (was 341.176, 2026-12-22 bake)
     float cv2CellPeriodM = 32000.0f;
     float cv2ClusterPeriodM = 256000.0f;
     float cv2WindMps = 8.0f;           // noise advection (the weather map itself is static until phase 5)
@@ -7220,7 +7224,7 @@ private:
     // window's slider still turns them on. At 0 every wildfire path returns early (weatherFillWildfires,
     // smokeLayerBuild, weatherFillFireParams, recordWildfireGround, recordSmokeLayer).
     float wildfireRate = 0.0f;     // clouds_v2.wildfire_rate: x the calibrated fire rate (0 = none)
-    float wildfireSmoke = 0.93f;    // clouds_v2.wildfire_smoke (the user's look, baked 2026-11-18): x the smoke's optical depth (was 1.1, 2026-11-25 bake)
+    float wildfireSmoke = 0.0f;    // clouds_v2.wildfire_smoke (the user's look, baked 2026-11-18): x the smoke's optical depth (was 0.93, 2026-12-22 bake)
     float wildfireLight = 1.0f;    // clouds_v2.wildfire_light: x the fire front's light (points and the glow)
     // The smoke's look (2026-10-26, issues 20261026_204045 / _204239: "too beige", "do we have any controls for smoke?"):
     float wildfireSmokeBright = 0.70f;  // clouds_v2.wildfire_smoke_brightness (baked 2026-11-18): x the light the smoke scatters
@@ -7534,12 +7538,12 @@ private:
     // 2026-11-30: fitted to the march (the same frames with the layer off) over 4 views, 300-1500 km, by the lighting of
     // include/cv2_far_lit.glsl (tile statistics + cloud colour; clouds.md "The far layer lit by the march's terms").
     // (Were 0.91 / -0.1 / 1.2 / 1.0, review 24b, on the old slab model.)
-    float cv2FarSlant = 0.0f, cv2FarCoverBias = -0.19f, cv2FarDensity = 0.26f, cv2FarSoftness = 1.7f;
+    float cv2FarSlant = 0.0f, cv2FarCoverBias = -0.19f, cv2FarDensity = 0.26f, cv2FarSoftness = 1.5f; // (was 1.7, 2026-12-22 bake)
     float cv2FarLowSun = 0.21f;   // (fitted 2026-11-30; was 0.38)   // slot 255: the far layer's key light goes as mu0^(1 / (1 + this)) (0 = a flat slab)
     // 2026-11-30: x the march's own key / sky terms (include/cv2_far_lit.glsl); 1 = the march. (Were 4.1 / 0.6 on the old
     // two-stream slab model, review 24b; 10 / 0.3 before.)
     float cv2FarKeyGain = 0.46f, cv2FarSkyGain = 0.75f;   // (fitted 2026-11-30: the slab misses the 3D tops' self-shadow)   // "Far cloud layer sunlight / sky light" (review 21: matched to the march's cloud radiance at 1460 km and its image at 3000-8000 km)
-    float cv2FarLayerFullKm = 600.0f;    // 2026-11-30 (was 8900, review 24b; 1500 before)
+    float cv2FarLayerFullKm = 400.0f;    // 2026-11-30 (was 8900, review 24b; 1500 before) (was 600, 2026-12-22 bake)
     // clouds_v2.far_keep_storms (2026-11-30): the far layer does not draw the storms' towers and shields, so the march keeps
     // them: it thins every other cloud by the far share inside the field (clouds_v2_layers.glsl CV2_FAR_KEEP) instead of
     // fading its output, and keeps running past full share while storm towers exist. 0 = the march's output fades as before.
@@ -7972,6 +7976,8 @@ private:
         glm::ivec4 win[7];
         glm::vec4 giPx[9];   // ground_imagery.glsl's
         glm::ivec4 giWin[9];
+        glm::ivec4 stWin[5]; // ground_streets.glsl's
+        glm::vec4 stPar;
 #endif
     };
     struct TerrainClipBakePC
@@ -8016,6 +8022,10 @@ private:
     // Satellite pictures round the observer over the day map, where there is a tile source. "clouds.ground_imagery" 1.
     float groundImagery = 1.0f;
     bool groundImageryActive() const { return SAT_TERRAIN_STREAM && terrainClipActive() && groundImagery > 0.5f; }
+    // ── The real streets (SatelliteSimStreets.cpp, shaders/include/ground_streets.glsl) ──
+    // OpenStreetMap's: the cities' lights at night and the asphalt by day. "clouds.ground_streets" 1.
+    float groundStreets = 1.0f;
+    bool streetsActive() const { return SAT_TERRAIN_STREAM && terrainClipActive() && groundStreets > 0.5f; }
 #if SAT_TERRAIN_STREAM
     static constexpr int kTsZooms = 7, kTsTiles = 6, kTsZoomMax = 13;
     static constexpr float kTsCpuM = 1.0f / 6.5f;   // the CPU copy's step (m): 16 bits from -500 m
@@ -8087,6 +8097,36 @@ private:
     void createGroundImagery(VulkanContext &ctx);
     void destroyGroundImagery(VulkanContext &ctx);
     void updateGroundImagery(VkCommandBuffer cmd, VulkanContext &ctx, const glm::dvec3 &up, double speed, GpuTerrainClip &u);
+    // The streets' tiles: kStLayers of light (zoom 14, 12, 10, 8, the imagery's windows of those zooms) and the near one's.
+    static constexpr int kStLayers = 4, kStNearTiles = 4;
+    struct StSlot : GiSlot { std::vector<float> mean; };    // (16 x 16 means of its light, for stSolveGain)
+    struct StTile { int id = -1; bool ok = false; std::vector<uint16_t> light; std::vector<float> mean; std::vector<uint8_t> near; };
+    StSlot stSlots[kStLayers + 1][kGiTiles * kGiTiles];
+    int stNearX = 0, stNearY = 0;
+    int stSerial = 0, stLoading = 0, stLoaded = 0, stFailed = 0, stMissing = 0, stSolves = 0;
+    size_t stBytesGot = 0;
+    double stLastT = 0.0, stPause = 0.0, stPauseUntil = 0.0;
+    double stDecodeMs = 0.0;             // the last tile's (under tsMutex)
+    std::deque<StTile> stOut;            // (under tsMutex)
+    uint64_t stChange[kStLayers + 1] = {}, stGainKey[kStLayers] = {};
+    std::vector<float> stGain[kStLayers];
+    std::vector<uint32_t> stGainPx;
+    std::vector<uint8_t> stNight;        // night_light.png
+    int stNightW = 0, stNightH = 0;
+    std::once_flag stNightOnce;
+    VkImage stLightImg = VK_NULL_HANDLE, stGainImg = VK_NULL_HANDLE, stNearImg = VK_NULL_HANDLE;
+    VmaAllocation stLightMem = VK_NULL_HANDLE, stGainMem = VK_NULL_HANDLE, stNearMem = VK_NULL_HANDLE;
+    VkImageView stLightView = VK_NULL_HANDLE, stGainView = VK_NULL_HANDLE, stNearView = VK_NULL_HANDLE;
+    VkSampler stSampler = VK_NULL_HANDLE, stFlatSampler = VK_NULL_HANDLE;
+    static bool stIsStreets(int id);
+    void stDecode(const TsBytes &in, StTile &out);
+    void stBarrier(VkCommandBuffer cmd, VkImage img, VkImageLayout from, VkImageLayout to);
+    float stNightLight(double X, double Y);
+    void stSolveGain(int j, float cosLat);
+    void createStreets(VulkanContext &ctx);
+    void destroyStreets(VulkanContext &ctx);
+    void updateStreets(VkCommandBuffer cmd, VulkanContext &ctx, const glm::dvec3 &up, double speed, GpuTerrainClip &u);
+    nlohmann::json streetsState() const;
 #endif
     uint32_t tcBakes = 0;                // counts the frames that baked: what holds a frame's depth over checks it
     void createTerrainClip(VulkanContext &ctx);
@@ -8247,7 +8287,7 @@ private:
     void *glareReadMapped = nullptr;
     // User tunables (Settings > Display), persisted in settings.json. First-pass defaults —
     // expected to need retuning once seen in-app, same as every other constant this session.
-    float flareGlowGain = 0.0074f;      // (was 0.005, 2026-11-25 bake) post-composite overall multiplier — was 1.0f, 100x the
+    float flareGlowGain = 0.0071f;      // (was 0.0074, 2026-12-22 bake) post-composite overall multiplier — was 1.0f, 100x the
                                         // UI slider's actual [0, 0.01] range (SatelliteSimUI.cpp),
                                         // so a fresh settings.json (or any older save predating
                                         // this key) booted the flare glow fully maxed out
@@ -8259,18 +8299,18 @@ private:
     // Defaults are the values tuned on screen for satellites seen from the ground at a distance (the
     // user's own settings.json, 2026-09-26: gain 0.684, size 29.79, threshold 1.765, falloff 4.678,
     // near gain 8.0, near range 21.86 km).
-    float glareGain = 0.11f; // (was 0.684, 2026-11-25 bake)
+    float glareGain = 0.18f; // (was 0.11, 2026-12-22 bake)
     float glareSizePx = 57.0f; // sprite radius per unit of response past the threshold (was 29.79, 2026-11-25 bake)
     float glareThreshold = 1.9f; // (was 1.765, 2026-11-25 bake)
     float glareFalloff = 3.9f; // (was 4.678, 2026-11-25 bake)
-    float glareSpikes = 8.0f; // (was 10.0, 2026-11-25 bake)
+    float glareSpikes = 8.4f; // (was 8, 2026-12-22 bake)
     // Glare clusters (2026-10-20, issue 20261019_222938): how strongly a glare in a crowd gives up its spikes to
     // the brighter / summed light around it (include/glare.glsl). 0 = every source draws its own star (as before).
     float glareClusterMerge = 0.72f; // (was 1.0, 2026-11-25 bake)
     // The Milky Way's look (2026-10-28, GpuCloudParams::mwLook; Photometry tab, photometry.milky_way_*). Defaults since
     // 2026-10-30 are the tuned look in the user's settings.json: a dimmer, bluer band under the air than the photograph,
     // star clouds 1.0 and zoom detail 0.99 (they started as 1.0 / 2.5 / 0.5 / 0.7 / 0.6).
-    float mwGainGround = 0.470588237f;
+    float mwGainGround = 0.18f; // (was 0.470588, 2026-12-22 bake)
     float mwGainSpace = 0.7963801f;
     float mwContrastSpace = 1.25f;
     float mwNightVision = 0.33f; // (2026-11-12 bake from settings.json; was 0.57)
@@ -8288,18 +8328,18 @@ private:
     float mwZoomFrom = 8.0f;        // the zoomed view starts at this input pixel / panorama texel ...
     float mwZoomFull = 1.02760184f; // ... and is complete at this one
     float mwStarFill = 0.892533958f; // share of lattice cells holding a point
-    float mwStarSize = 0.9f;        // a point's sigma (input px)
-    float mwStarCellPx = 4.0f;      // lattice cell (input px): smaller = denser, fainter points
+    float mwStarSize = 0.3f;        // a point's sigma (input px) (was 0.9, 2026-12-22 bake)
+    float mwStarCellPx = 1.6f;      // lattice cell (input px): smaller = denser, fainter points (was 4, 2026-12-22 bake)
     float mwStarLumExp = 0.561991f; // the points' brightness distribution: w = (1 - a) u^-a (0 = all equal)
     float mwStarFaintLo = 0.0f;     // the band's glow below which the sky stays smooth (no points) ...
-    float mwStarFaintHi = 0.002f;   // ... and above which it has its full share of points
+    float mwStarFaintHi = 0.02f;   // ... and above which it has its full share of points (was 0.002, 2026-12-22 bake)
     float mwStarNebula = 0.9276018f; // how fully the magenta emission nebulae stay a smooth glow (0 = points there too)
     // Seeing (2026-11-03, issue 20261103_191106): the strength is refraction.turbulence (x Cn^2: the warp's rms goes as
     // its square root, the twinkle's sigma_R^2 linearly); these two set the warp's eddy size (x the physical aperture-to-
     // outer-scale band) and how fast the field and the stars' twinkle evolve on SIM time (refraction.cell_size / .speed).
     // They replace photometry.star_twinkle_rate and photometry.turbulence_warp (an rms exaggeration), no longer read.
-    float turbCellSize = 1.0f;
-    float turbSpeed = 1.0f;
+    float turbCellSize = 0.5f; // (was 1, 2026-12-22 bake)
+    float turbSpeed = 0.31f; // (was 1, 2026-12-22 bake)
     // The twinkle's 3.7 / 7.1 / 11.3 Hz (star_point.vert) x this at speed 1: the old "Star twinkle rate"'s default.
     static constexpr double kTwinkleRate = 0.3;
     // ...and they stay exactly that for a source at `glareNearRangeKm` or beyond: proximity scales the
@@ -8311,8 +8351,8 @@ private:
     // white point seed the bloom by their own displayed brightness (the sprite's log response per unit of area), so
     // a sunlit white model or a mirror holding the Sun glows in proportion to its size. 0 = only the energy-matched
     // sprite seed (the old look: a close Reflect mirror was a white quad with no glow). Slider slot 620.
-    float meshGlareGain = 1.0f;
-    float glareNearRangeKm = 1.0f; // where the multiplier is 1 again: a satellite seen from the ground (was 21.86, 2026-11-25 bake)
+    float meshGlareGain = 4.0f; // (was 1, 2026-12-22 bake)
+    float glareNearRangeKm = 0.1f; // where the multiplier is 1 again: a satellite seen from the ground (was 1, 2026-12-22 bake)
                                      // is never this close, so the tuned look above is intact
     float flareStreakGain = 0.37f;      // per-tap streak/godray strength (flare_blur.comp mode=2) (was 0.35, 2026-11-25 bake)
     float sunFlareRefIntensity = 40.0f; // fixed reference brightness for the sun's virtual point
@@ -8786,8 +8826,8 @@ private:
     // Constellations, a row under each group that has one): every entry with a "type_mitigated" flies that type
     // instead (ConstellationConfig::typeIdxMitigated; Starmind's coated satellites with their per-orbit attitude).
     // Applied at the top of recordCompute (applyConstMitigation: a roster rebuild when it changes). Off = the filed
-    // design as published, which states no mitigation.
-    bool constMitigation = false;
+    // design as published, which states no mitigation. On by default since the 2026-12-22 bake of the user's settings.
+    bool constMitigation = true;
     bool constMitigationApplied = false;
     // photometry.starmind_bus_pitch_deg (2026-12-13, Settings > Photometry & Mitigation Lab):
     // independent live attitude profiles for mitigated Starmind SSO X-ring vs 30 deg shells.
@@ -8841,14 +8881,14 @@ private:
     // reversible) with a fixed-width sim-time window a satellite commits to one target for. See
     // sat_orbit.comp's TargetedReflector block and CLAUDE.md for the full design. Same settings
     // slider slot (Settings → Beams), retitled "Target lock window (s)".
-    float reflectorLockWindowS = 45.0f; // (2026-12-06 audit: tighter acquisition/release at 0.75 deg/s; was 90.0)
+    float reflectorLockWindowS = 60.0f; // (2026-12-06 audit: tighter acquisition/release at 0.75 deg/s; was 90.0) (was 45, 2026-12-22 bake)
     // 2026-08-06 same-day follow-up: real angular-rate cap for the rate-limited ease that smooths
     // a TargetedReflector mirror's orientation across a target change — see sat_orbit.comp's
     // TargetedReflector block (nearFallbackIdeal/startAim/destAtStart) for how the ease duration
     // is derived from this and the actual angle to cover. The window-crossfade-only version
     // shipped earlier the same day only covered one of several transition cases and wasn't tied to
     // real angular distance, which read as satellites snapping to target.
-    float mirrorMaxRateDegPerSec = 0.75f; // (2026-12-06 audit: physical reaction-wheel rate; was 0.001)
+    float mirrorMaxRateDegPerSec = 0.25f; // (2026-12-06 audit: physical reaction-wheel rate; was 0.001) (was 0.75, 2026-12-22 bake)
     // S1 follow-up (RELEASE_v1_1_PLAN.md): minimum acceptable local elevation angle of the
     // satellite as seen FROM a candidate ground target, in degrees. Below this, a target is
     // rejected outright by sat_orbit.comp's TargetedReflector selection (grazing beams suffer
@@ -8987,7 +9027,7 @@ private:
     // matched flat (coverage 0.69, sun gain 1.84). Defaults encode those ratios so the shared
     // sliders now move both paths together instead of only ever suiting one of them.
     float flatCoverageScale = 0.18f;
-    float flatSunGainScale = 1.3f;
+    float flatSunGainScale = 1.5f; // (was 1.3, 2026-12-22 bake)
     // Clouds at 11 km have a ground-level horizon of ~374 km, so this band puts the transition
     // near the horizon when standing on the surface, and makes everything 2D from orbit.
     float cloudDistFadeStartM = 150000.0f;
@@ -9019,16 +9059,16 @@ private:
     float cityLightsStrength = 1.0f;     // procedural city street lights (.plans/CITIES_PLAN.md)
     float cityRoadsStrength = 2.0f;      // the major roads' share of them
     float citySpriteGain = 4.0f;         // city lights as satellite point sprites (0 = off)
-    float citySpriteGround = 0.98f;      // the ground glitter's share kept where the sprites carry the light (was 1.0, 2026-11-25 bake)
+    float citySpriteGround = 1.0f;      // the ground glitter's share kept where the sprites carry the light (was 0.98, 2026-12-22 bake)
     float cityTwinkleRate = 4.0f;        // glitter + sprite scintillation rate (1 = 0.5-1.2 rad/s)
-    float citySpriteStartFootM = 10.0f;  // sprites begin where a pixel spans this much ground (m): far only (was 18.0, 2026-11-25 bake)
+    float citySpriteStartFootM = 8.3f;  // sprites begin where a pixel spans this much ground (m): far only (was 10, 2026-12-22 bake)
     // City light LOD (review 13, Night lights tab): the ground footprint (m per pixel) where each layer ends.
     float cityPostsFootM = 27.0f;        // lamp posts and their pools
-    float cityGridFootM = 400.0f;        // the street grid (past it: the glitter alone) (was 380.0, 2026-11-25 bake)
-    float cityRoadsFootM = 1300.0f;       // the real major roads
+    float cityGridFootM = 310.0f;        // the street grid (past it: the glitter alone) (was 400, 2026-12-22 bake)
+    float cityRoadsFootM = 1600.0f;       // the real major roads (was 1300, 2026-12-22 bake)
     float cityLayoutFootM = 2000.0f;      // the street layout (past it: the far glitter only)
-    float cityStreetShareNear = 0.081f;    // the streets' share of the light close up (was 0.0, 2026-11-25 bake)
-    float cityStreetShareFar = 0.036f;    // ... and as they start to fade out (was 0.13, 2026-11-25 bake)
+    float cityStreetShareNear = 0.32f;    // the streets' share of the light close up (was 0.081, 2026-12-22 bake)
+    float cityStreetShareFar = 0.018f;    // ... and as they start to fade out (was 0.036, 2026-12-22 bake)
     // The city light sprites take over where a pixel spans citySpriteStartFootM of ground (the ground's
     // own footprint, stretched at grazing angles — where its glitter points smear into blobs); nearer
     // lights are the ground's glitter alone: up close a point sprite read as a floating lantern (user
@@ -9048,7 +9088,7 @@ private:
         return citySpriteGain * cityLightsStrength
              * (1.0f - glm::smoothstep(100000.0f, 150000.0f, (float)obsHeightOffset));
     }
-    float terrainNightSkyLight = 0.2f;   // moonless night sky on the day albedo, fraction of the full Moon overhead
+    float terrainNightSkyLight = 0.19f;   // moonless night sky on the day albedo, fraction of the full Moon overhead (was 0.2, 2026-12-22 bake)
     int terrainDebugView = 0; // harness `debugview` only; not persisted
     // Cloud opacity scale (see GpuCloudParams::cloudOpacityScale) — multiplies the volumetric
     // cloud march's extinction-per-metre constant directly (and, since this same value also
@@ -9138,7 +9178,7 @@ private:
     float airglowSodiumGain = 0.095f;  // C15: sodium (589.3nm) band gain — kept dim relative to green
     float airglowCoverageGain = 0.47f; // patchy-coverage strength for all 3 airglow bands, [0,1]
     float airglowPolarGain = 2.4f;     // red band only: extra boost toward the geomagnetic pole
-    float zodiacalGain = 0.01f;        // master brightness multiplier for the zodiacal light cone
+    float zodiacalGain = 0.0023f;        // master brightness multiplier for the zodiacal light cone (was 0.01, 2026-12-22 bake)
     // Milky Way reflected in the ocean surface (sat_sky.frag's sky-reflection block). Small by
     // nature: it is multiplied by reflStr (Fresnel, capped at 0.5, times exp(-dist/40000)) AND by
     // featureReflFade (altitude + distance to the ocean point) on the way into surfColor, and the
@@ -10163,7 +10203,7 @@ private:
     // ── Refraction, mirages and optical turbulence (2026-10-26, SatelliteSimRefraction.cpp, Refraction.h) ──
     bool  refrEnabled = true;       // refraction.enabled: the Sun's disc and the stars bent by the air's profile
     float refrMirage = 1.0f;        // refraction.mirage: x the surface layer's and the inversion's temperature steps
-    float refrTurbulence = 1.0f;    // refraction.turbulence: x Cn^2 (shimmer, the stars' twinkle and jitter)
+    float refrTurbulence = 3.0f;    // refraction.turbulence: x Cn^2 (shimmer, the stars' twinkle and jitter) (was 1, 2026-12-22 bake)
     float refrDispersion = 1.0f;    // refraction.dispersion: x the physical dispersion (the green rim)
     float sunDiscGain = 1.0f;       // refraction.sun_disc_gain: x the Sun disc's physical radiance
     float furySpotMsh = 12000.0f;   // refraction.fury_spot_msh: the Sun's Fury's sunspot group, millionths of the hemisphere (fillSunspots)
@@ -11057,7 +11097,7 @@ private:
     bool draggingPhoto[56] = {};
     // One slot count for all four per-slider arrays (and cloudBufs in buildCloudSliderRows), so they
     // cannot drift apart again. 112-151: the clouds v2 sliders (2026-09-27).
-    static constexpr int kCloudSliderSlots = 634;   // 633 (2026-12-22): streamed ground colour, 632: streamed elevation (Terrain); 631 (2026-12-22): land reflections (sea); 630 (2026-11-23): lightning rate: heavy rain (Weather > Lightning); was 630; 629 (2026-11-22): cloud-to-ground share (Weather > Lightning); was 629; 628 (2026-11-22): lightning glow colour; was 628; 531 FREE (2026-11-18: "Fractus" removed, issue_20261118_210125; not renumbered); 627 (2026-11-18): Sun size (x real) (Sky tab); was 627; 626 (2026-11-16): mouse sensitivity (Controls); was 626; 625 (2026-11-14): auto-level up to (km) (Controls); was 625; 624 (2026-11-14): Starship orbital vent (Launches); was 624; 616-623 (2026-11-12 wave, reserved per cluster): 616-619 ocean reflections, 620-621 model glare, 622-623 storm shape; was 616; 608-615 (2026-11-11 wave, reserved per cluster): 608-611 hurricane look, 612-613 smalls, 614-615 hurricane perf; was 608; 560-607 (2026-11-10 wave, reserved per cluster): 560-567 flowmaps, 568-575 storms, 576-579 horizon, 580-583 grain, 584-591 optics, 592-595 smalls, 596-599 rainperf, 600-607 hurricane shape; was 560; 549-550 (2026-11-08, pucks): shallow cumulus heaps / depth; 544-548 (2026-11-08): single-storm anvils, storm complex spacing, cirrus flow window, (547 free: the retired CDO plate), storm mass; 522-524 free (the CDO plate's top sliders, retired 2026-11-08); 553-555 (2026-11-05): cumulus core, bubble warp, head width; 552 (2026-11-05, envelope): cumulus tower spread (552-559 reserved); 544-551 (2026-11-05, storm-above): reserved, none used; 536-538 (2026-11-05, light3): AgX range, white balance from cloud sunlight, auto exposure target; 528-535 (2026-11-05, vertical): cloud base LCL / cell / regional spread, fractus, mid wisps, orographic amount / wind / direction; 496-498 (2026-11-05, shape2): bubble hierarchy / size / base; 504-511 (2026-11-05, storm3): anvil fibres, storm bubbles, anvil erosion; 512-513 (2026-11-05, light2): white balance reference / hold; 520-524 (2026-11-05, cirrus-hurr): cirrus fibres / hooks, hurricane top smoothing / streaks / density; 496-527: the 2026-11-05 night wave; 494-495 (2026-11-04): cumulus bubbles;   // 440-441 (2026-11-03): turbulence cell size / speed; 450-452: anvil formation / decay time, tower growth time; 455-461: hurricane shape; was 435;   // 428-434 (2026-10-30): the second stage's jellyfish (streaks, nucleus, staging cloud); was 428;   // 400-427 (2026-10-28): the settings round-up (Sky tab, Weather fires / haboobs, ocean motion filter, plume dispersal, TAA weights); was 357;   // 355-356 (2026-10-27): Moon relief / shadows; 354 (2026-10-27): the Sun's sea glitter; 353 (2026-10-26): the ground's light under cloud; 352 (2026-10-26): the sky's multiple scattering; 349-351 (2026-10-26): the tonemap; 346-348 (2026-10-26): the sky's light on the clouds; 342-345 (2026-10-26): delta-Eddington multiple scattering; 341: terrain shadows at half res; 339-340 (2026-10-25): smooth tiles; 330-334 (2026-10-23): rain / snow motion (fall, surface wind, storm outflow,
+    static constexpr int kCloudSliderSlots = 635;   // 634 (2026-12-22): real streets (Terrain); 633 (2026-12-22): streamed ground colour, 632: streamed elevation (Terrain); 631 (2026-12-22): land reflections (sea); 630 (2026-11-23): lightning rate: heavy rain (Weather > Lightning); was 630; 629 (2026-11-22): cloud-to-ground share (Weather > Lightning); was 629; 628 (2026-11-22): lightning glow colour; was 628; 531 FREE (2026-11-18: "Fractus" removed, issue_20261118_210125; not renumbered); 627 (2026-11-18): Sun size (x real) (Sky tab); was 627; 626 (2026-11-16): mouse sensitivity (Controls); was 626; 625 (2026-11-14): auto-level up to (km) (Controls); was 625; 624 (2026-11-14): Starship orbital vent (Launches); was 624; 616-623 (2026-11-12 wave, reserved per cluster): 616-619 ocean reflections, 620-621 model glare, 622-623 storm shape; was 616; 608-615 (2026-11-11 wave, reserved per cluster): 608-611 hurricane look, 612-613 smalls, 614-615 hurricane perf; was 608; 560-607 (2026-11-10 wave, reserved per cluster): 560-567 flowmaps, 568-575 storms, 576-579 horizon, 580-583 grain, 584-591 optics, 592-595 smalls, 596-599 rainperf, 600-607 hurricane shape; was 560; 549-550 (2026-11-08, pucks): shallow cumulus heaps / depth; 544-548 (2026-11-08): single-storm anvils, storm complex spacing, cirrus flow window, (547 free: the retired CDO plate), storm mass; 522-524 free (the CDO plate's top sliders, retired 2026-11-08); 553-555 (2026-11-05): cumulus core, bubble warp, head width; 552 (2026-11-05, envelope): cumulus tower spread (552-559 reserved); 544-551 (2026-11-05, storm-above): reserved, none used; 536-538 (2026-11-05, light3): AgX range, white balance from cloud sunlight, auto exposure target; 528-535 (2026-11-05, vertical): cloud base LCL / cell / regional spread, fractus, mid wisps, orographic amount / wind / direction; 496-498 (2026-11-05, shape2): bubble hierarchy / size / base; 504-511 (2026-11-05, storm3): anvil fibres, storm bubbles, anvil erosion; 512-513 (2026-11-05, light2): white balance reference / hold; 520-524 (2026-11-05, cirrus-hurr): cirrus fibres / hooks, hurricane top smoothing / streaks / density; 496-527: the 2026-11-05 night wave; 494-495 (2026-11-04): cumulus bubbles;   // 440-441 (2026-11-03): turbulence cell size / speed; 450-452: anvil formation / decay time, tower growth time; 455-461: hurricane shape; was 435;   // 428-434 (2026-10-30): the second stage's jellyfish (streaks, nucleus, staging cloud); was 428;   // 400-427 (2026-10-28): the settings round-up (Sky tab, Weather fires / haboobs, ocean motion filter, plume dispersal, TAA weights); was 357;   // 355-356 (2026-10-27): Moon relief / shadows; 354 (2026-10-27): the Sun's sea glitter; 353 (2026-10-26): the ground's light under cloud; 352 (2026-10-26): the sky's multiple scattering; 349-351 (2026-10-26): the tonemap; 346-348 (2026-10-26): the sky's light on the clouds; 342-345 (2026-10-26): delta-Eddington multiple scattering; 341: terrain shadows at half res; 339-340 (2026-10-25): smooth tiles; 330-334 (2026-10-23): rain / snow motion (fall, surface wind, storm outflow,
     // gust fronts, drop persistence); 326: "Tropical cyclones (x)"; 325: "Storm complexes"; 321-324 (2026-10-23): storm
     // objects (frequency, life, cloud field, moat);
     // was 321: 313-320 (2026-10-21, merged 10-22): the exhaust sliders (Launches);
@@ -11190,12 +11230,14 @@ private:
     bool fullSkyNeeded() const;
     void ensureFullSkyPipelines(VulkanContext &ctx);
 #ifdef __EMSCRIPTEN__
-    // The browser compiles the full modes' shaders for minutes on a first visit: Planetarium stands in until they are ready.
+    // The browser compiles every shader itself, up to 40 s for one: behind the loading screen, or behind Planetarium.
+    void webWarmStart(VulkanContext &ctx);
+    bool bootWait(std::string &line, float &done) override;
+    struct WebBoot { bool full = false, behind = false; double t0 = 0.0; float done = 0.0f; } webBoot;
     void webHoldFullGraphics(VulkanContext &ctx);
     struct WebHold
     {
         bool active = false, done = false, applying = false;
-        int total = 0;
         GraphicsPreset preset = GraphicsPreset::Custom;
         std::vector<float> f;          // the settings a preset changes, as they were
         uint32_t mask = 0;

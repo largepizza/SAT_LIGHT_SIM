@@ -1147,7 +1147,9 @@ void SatelliteSim::cv2EnsureRayBuffer(VulkanContext &ctx)
             for (int i = 0; i < 3; ++i) cv2RayPer[1][i] = (float)u[i] / (float)run.raysB;
         }
     }
-    const uint32_t gridRays = run.rays > 0 ? run.rays : cv2QuarterW * cv2QuarterH;
+    // (At least this frame's quarter grid: the last run's may have been a smaller one, before a preset or a resize. Whatever
+    // rate the frame then takes, that is 4 rounds at most of kCv2RayMaxRounds.)
+    const uint32_t gridRays = std::max(run.rays, cv2QuarterW * cv2QuarterH);
     run = {};
     GpuCv2RayHeader h;
     const float perMin[3] = {1.25f, 1.0f, 0.25f};   // (under any view: a cut from a clear sky to a storm finds room for most of it)

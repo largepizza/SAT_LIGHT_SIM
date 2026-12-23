@@ -32,6 +32,7 @@ private:
     // init() was still running, so the sim's size-dependent resources are stale and need one
     // onResize() once init returns (it cannot be called mid-init).
     std::vector<std::string> bootLines;
+    float                    bootBar = -1.0f;   // Simulation::bootWait's progress, 0-1; below 0: no bar
     bool                     bootResizeDuringInit = false;
     // SATLIGHTSIM_BOOT_CAPTURE=1 in a harness run: every loading-screen frame is also written to
     // <run>/captures/boot_NN.png, so the screen can be checked without a person watching it.

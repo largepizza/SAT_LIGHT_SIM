@@ -821,6 +821,7 @@ UI_TEXT(SldSmoothTileThresholdLevels, "Smooth tile threshold (levels)")
 UI_TEXT(SldTerrainShadowsAtHalfResolution0, "Terrain shadows at half resolution (0/1)")
 UI_TEXT(SldTerrainStream01, "Real elevation, streamed (0/1)")
 UI_TEXT(SldGroundImagery01, "Satellite imagery, streamed (0/1)")
+UI_TEXT(SldGroundStreets01, "Real streets, streamed (0/1)")
 UI_TEXT(LblStormObjects, "Storm objects")
 UI_TEXT(TipOffNoStormTowersAnvilsTornadoes, "Off: no storm towers, anvils, tornadoes or cyclones; only the cloud map")
 UI_TEXT(LblHaboobsAsCloud, "Haboobs as cloud")
@@ -1586,7 +1587,7 @@ UI_TEXT(FmtCentralMeridianE, "Central meridian %.0f E")
 UI_TEXT(NoteRecommendedForThisComputer, "Recommended for this computer")
 UI_TEXT(NoteAskOnEveryStartup, "Ask on every startup")
 UI_TEXT(NoteStart, "Start")
-UI_TEXT(FmtWebHoldFullGraphics, "The full graphics are getting ready (%d of %d). Planetarium until then.")
+UI_TEXT(FmtWebHoldFullGraphics, "Compiling the full graphics, about %d s left. Planetarium until then.")
 
 // ── SatelliteSimUI.cpp ──
 UI_TEXT(ValTab, "Tab")
@@ -1927,6 +1928,7 @@ UI_TEXT(BootCloudMap, "Cloud map")
 // ── App.cpp ──
 // (the log line "boot: Starting" is parsed by tools/harness/hitch_check.py: keep this one English)
 UI_TEXT(BootStarting, "Starting")
+UI_TEXT(FmtBootCompiling, "Compiling shaders for this graphics card, about %d s left")
 
 // ── SatelliteSimUI.cpp ──
 UI_TEXT(BtnMix, "MIX")

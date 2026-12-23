@@ -1422,8 +1422,9 @@ Status SatelliteSim::harnessExec(harness::Active &a)
             if (!a.scratch.contains("t0"))
             {
                 const nlohmann::json st = terrainStreamState(), im = st.value("imagery", nlohmann::json::object());
-                const bool any = st.value("active", false) || im.value("active", false);
-                const bool idle = st.value("loading", 0) == 0 && im.value("loading", 0) == 0 && st.value("levels_to_bake", 0) == 0;
+                const nlohmann::json str = st.value("streets", nlohmann::json::object());
+                const bool any = st.value("active", false) || im.value("active", false) || str.value("active", false);
+                const bool idle = st.value("loading", 0) == 0 && im.value("loading", 0) == 0 && str.value("loading", 0) == 0 && st.value("levels_to_bake", 0) == 0;
                 a.scratch["idle"] = idle ? a.scratch["idle"].get<int>() + 1 : 0;
                 if (!idle)
                     a.scratch["ground_waited"] = true;
@@ -1554,8 +1555,9 @@ Status SatelliteSim::harnessExec(harness::Active &a)
             const double maxS = c.num("maxs", 30.0), took = harness::nowS() - a.scratch["t0"].get<double>();
             const auto here = [](const nlohmann::json &s) { return !s.value("active", false) || (s["missing"].get<int>() == 0 && s["loading"].get<int>() == 0); };
             const nlohmann::json im = st.value("imagery", nlohmann::json::object());
-            const bool any = st["active"].get<bool>() || im.value("active", false);
-            const bool done = !any || (a.frame >= 3 && here(st) && here(im) && st.value("levels_to_bake", 0) == 0);
+            const nlohmann::json str = st.value("streets", nlohmann::json::object());
+            const bool any = st["active"].get<bool>() || im.value("active", false) || str.value("active", false);
+            const bool done = !any || (a.frame >= 3 && here(st) && here(im) && here(str) && st.value("levels_to_bake", 0) == 0);
             if (!done && (maxS <= 0.0 || took < maxS))
                 return Status::Pending;
             r["stream"] = st;

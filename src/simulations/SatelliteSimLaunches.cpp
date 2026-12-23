@@ -12748,10 +12748,10 @@ void SatelliteSim::buildLaunchGraphicsSection(const UIInput &inp, UIRenderer &ui
     buildCloudSliderRows(inp, ui, rows, (int)(sizeof(rows) / sizeof(rows[0])), false);
     if (uiButton(inp, ui, "LdGfxReset", 0, tx(Txt::BtnResetExhaustToDefaults), tx(Txt::TipEverySliderAboveBackToDefault)))
     {
-        // The compiled-in defaults (SatelliteSim.h, the 2026-10-30 tuned look, re-baked 2026-11-25). Keep the two in step.
+        // The compiled-in defaults (SatelliteSim.h, the 2026-10-30 tuned look, re-baked 2026-12-22). Keep the two in step.
         launchPlumeGain = 0.23f;
-        launchPlumeBright = 1.06334841f;
-        launchPlumeWidth = 0.877828062f;
+        launchPlumeBright = 0.25f;
+        launchPlumeWidth = 0.86f;
         launchPlumeBillows = 0.9909502f;
         launchPlumeGrowth = 0.43f;
         launchGroundCloudGain = launchRocketGain = 1.0f;
@@ -12764,7 +12764,7 @@ void SatelliteSim::buildLaunchGraphicsSection(const UIInput &inp, UIRenderer &ui
         launchStreakDiffusion = 0.5882353f;
         launchNucleusBright = 1.040724f;
         launchStagingCloud = 1.90045261f;
-        launchOrbitVent = 0.29f;
+        launchOrbitVent = 0.036f;
     }
 }
 

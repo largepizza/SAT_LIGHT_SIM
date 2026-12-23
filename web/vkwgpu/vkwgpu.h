@@ -169,6 +169,8 @@ struct VkFramebuffer_T
 struct VkPipeline_T
 {
     bool compute = false;
+    int users = 0;                      // how many of the app's pipelines this is (the same ones are one)
+    std::string key;                    // its shaders, constants and state
     std::shared_ptr<vkw::Module> vs, fs, cs;
     std::map<uint32_t, uint32_t> vsSpec, fsSpec, csSpec;     // constant id -> bits
     std::vector<VkVertexInputBindingDescription> vb;

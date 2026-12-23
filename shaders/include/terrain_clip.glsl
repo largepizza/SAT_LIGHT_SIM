@@ -59,6 +59,9 @@ layout(std140, set = TD_CLIP_SET, binding = TD_CLIP_UBO_BINDING) uniform TdClip 
     ivec4 tsWin[7];               // per zoom: xy = the window's first tile mod 6, zw = its tiles that have arrived (18 + 18 bits)
     vec4  giPx[9];                // the same for the ground's colour (ground_imagery.glsl), windows of 8 x 8 tiles
     ivec4 giWin[9];
+    ivec4 stWin[5];               // the streets (ground_streets.glsl): zw = the light's tiles that have arrived, windows giWin[2 j]'s;
+                                  // [4]: xy = the near window's first tile in giWin[0]'s, z = its tiles (4 x 4)
+    vec4  stPar;                  // x = streets on
 #endif
 };
 

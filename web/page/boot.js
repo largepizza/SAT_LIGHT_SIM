@@ -126,15 +126,23 @@
       return make(code, info);
     };
   }
+  // warm.json: what to compile and in which order, one line a pipeline: "name ms state" (web/README.md, "Pipelines").
+  // Below 23 textures a shader the app has no terrain clipmap, and runs the shaders without it.
+  const warmList = (text, textures) => {
+    if (!text) return null;
+    const rounds = JSON.parse(textures < 23 ? text.replace(/_clip(?=\.(comp|frag))/g, '') : text), rank = new Map();
+    rounds.forEach((r, i) => r.forEach((l, k) => { const [n, , s] = l.split(' '); rank.set(`${n}|${s || ''}`, 1000 * i + k); }));
+    return { rounds, rank };
+  };
   window.Module = {
     canvas, arguments: args, preinitializedWebGPUDevice: device,
     webgpuAdapterInfo: adapter.info, vkwTrace: +q.get('trace') || 0, vkwTextures: +q.get('textures') || 0,
-    vkwPrewarm: q.has('prewarm') ? +q.get('prewarm') : software ? 0 : 6,
-    // (below 19 textures a shader the app has no terrain clipmap, and runs the shaders without it)
-    vkwWarm: await fetch('warm.json').then(r => r.ok ? r.text() : 'null').then(t => JSON.parse(
-      device.limits.maxSampledTexturesPerShaderStage < 19 ? t.replace(/_clip(?=\.(comp|frag))/g, '') : t)).catch(() => null),
+    vkwPrewarm: q.has('prewarm') ? +q.get('prewarm') : software ? 0 : Math.min(8, Math.max(4, Math.round((navigator.hardwareConcurrency || 8) / 2))),   // (more only slow each other down: README)
+    // (below 23 textures a shader the app has no terrain clipmap, and runs the shaders without it)
+    vkwWarm: warmList(await fetch('warm.json').then(r => r.ok ? r.text() : null).catch(() => null), device.limits.maxSampledTexturesPerShaderStage),
     vkwWaiting: (left, all) => {
       if (!left) { if (waitNote) note.hidden = true, waitNote = false; waitSince = 0; return; }
+      if (Module.frames && !Module.vkwStarted) return;     // (the app's own loading screen is up)
       waitSince ||= performance.now();
       if (performance.now() - waitSince < 1000) return;
       waitNote = true; note.hidden = false; note.className = Module.frames ? 'over' : '';
@@ -150,7 +158,7 @@
     },
     preRun: [M => {
       const FS = M.FS;
-      for (const e of (q.get('env') || '').split(',').filter(Boolean)) { const [k, v] = e.split('='); M.ENV[k] = v ?? '1'; }
+      for (const e of (q.get('env') || '').split(',').filter(Boolean)) { const [k, ...v] = e.split('='); M.ENV[k] = v.length ? v.join('=') : '1'; }
       M.webFiles.mount('/app', index);
       M.webFiles.ahead('/app', first);
       FS.mkdirTree('/user');

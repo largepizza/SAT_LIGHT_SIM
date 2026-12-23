@@ -126,6 +126,20 @@ void App::run()
 
     if (bootScreen)
     {
+        std::string line;
+        float done = 0.0f;
+        for (bool first = true; !glfwWindowShouldClose(window) && sim->bootWait(line, done); first = false)
+        {
+            bootBar = done;
+            if (first)
+                bootStatus(line.c_str());
+            else
+            {
+                bootLines.back() = line;
+                bootFrame();
+            }
+        }
+        bootBar = -1.0f;
         // What init() does not cover is the first drawFrame's own work (the lazy icon atlas, the
         // first-frame pipeline compiles); this last line holds the screen until then, and its log
         // line times the whole init.
@@ -799,7 +813,22 @@ void App::buildBootUI()
         CLAY(CLAY_ID("BootGapVersion"), {.layout = {.sizing = {CLAY_SIZING_FIXED(1), CLAY_SIZING_FIXED(8 * s)}}}) {}
         CLAY_TEXT(versionStr, CLAY_TEXT_CONFIG({.textColor = {120, 126, 138, 255},
                                                 .fontSize = (uint16_t)(14 * s)}));
-        CLAY(CLAY_ID("BootGapList"), {.layout = {.sizing = {CLAY_SIZING_FIXED(1), CLAY_SIZING_FIXED(36 * s)}}}) {}
+        if (bootBar < 0.0f)
+        {
+            CLAY(CLAY_ID("BootGapList"), {.layout = {.sizing = {CLAY_SIZING_FIXED(1), CLAY_SIZING_FIXED(36 * s)}}}) {}
+        }
+        else // (in the same 36 px: the list does not move)
+        {
+            const float bw = 280.0f * s;
+            CLAY(CLAY_ID("BootGapBar"), {.layout = {.sizing = {CLAY_SIZING_FIXED(1), CLAY_SIZING_FIXED(17 * s)}}}) {}
+            CLAY(CLAY_ID("BootBar"), {.layout = {.sizing = {CLAY_SIZING_FIXED(bw), CLAY_SIZING_FIXED(3 * s)}},
+                                      .backgroundColor = {38, 41, 48, 255}})
+            {
+                CLAY(CLAY_ID("BootBarDone"), {.layout = {.sizing = {CLAY_SIZING_FIXED(bw * std::clamp(bootBar, 0.0f, 1.0f)), CLAY_SIZING_GROW(0)}},
+                                              .backgroundColor = {225, 229, 238, 255}}) {}
+            }
+            CLAY(CLAY_ID("BootGapList"), {.layout = {.sizing = {CLAY_SIZING_FIXED(1), CLAY_SIZING_FIXED(16 * s)}}}) {}
+        }
         const int n = (int)bootLines.size();
         for (int k = 0; k < kShown && k < n; ++k)
         {

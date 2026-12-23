@@ -69,12 +69,12 @@ uint64_t tcMix(uint64_t h, float v)
 void SatelliteSim::createTerrainClip(VulkanContext &ctx)
 {
     VkDevice dev = ctx.device;
-    // The readers' set adds 3 samplers (clipmap A/B + Phase 4 3D sky_ap LUT) to sat_sky.frag's 16, keeping set 0 at the
-    // guaranteed Vulkan floor (build.md): on a 16-sampler device, tcSupported is false and the procedural/N_VIEW fallback runs.
+    // The readers' set adds 7 samplers (clipmap A/B, the 3D sky_ap LUT, the pictures of the ground, the streets' three) to
+    // sat_sky.frag's 16, keeping set 0 at the guaranteed Vulkan floor (build.md): on a 16-sampler device, tcSupported is false and the procedural/N_VIEW fallback runs.
     VkPhysicalDeviceProperties pp{};
     vkGetPhysicalDeviceProperties(ctx.physicalDevice, &pp);
-    tcSupported = pp.limits.maxPerStageDescriptorSamplers >= 19 && pp.limits.maxPerStageDescriptorSampledImages >= 19;
-    Log::line(std::string("terrain clipmap + 3D sky_ap: ") + (tcSupported ? "supported" : "not supported (<19 samplers a stage)"));
+    tcSupported = pp.limits.maxPerStageDescriptorSamplers >= 23 && pp.limits.maxPerStageDescriptorSampledImages >= 23;
+    Log::line(std::string("terrain clipmap + 3D sky_ap: ") + (tcSupported ? "supported" : "not supported (<23 samplers a stage)"));
     if (!tcSupported)
         return;
     // The rasterized terrain depth (SatelliteSimTerrainRaster.cpp) adds binding 3, a storage image: sat_sky.frag's fifth
@@ -127,14 +127,18 @@ void SatelliteSim::createTerrainClip(VulkanContext &ctx)
     // 3 the rasterized terrain's distance (sat_sky.frag's imageLoad), and 4 the Phase 4 3D sky_ap RGBA16F LUT.
     {
         const VkShaderStageFlags st = VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_VERTEX_BIT;
-        VkDescriptorSetLayoutBinding b[6] = {{0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, st, nullptr},
+        const VkShaderStageFlags fc = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
+        VkDescriptorSetLayoutBinding b[9] = {{0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, st, nullptr},
                                              {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, st, nullptr},
                                              {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, st, nullptr},
                                              {3, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
                                              {4, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
-                                             {5, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT, nullptr}};   // the ground's colour tiles (the sky pass, water_land.comp)
+                                             {5, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, fc, nullptr},    // the ground's colour tiles (the sky pass, water_land.comp)
+                                             {6, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, fc, nullptr},    // the streets: light, near, gain
+                                             {7, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, fc, nullptr},
+                                             {8, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, fc, nullptr}};
         VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-        li.bindingCount = SAT_TERRAIN_STREAM ? 6 : 5;
+        li.bindingCount = SAT_TERRAIN_STREAM ? 9 : 5;
         li.pBindings = b;
         vkCreateDescriptorSetLayout(dev, &li, nullptr, &tcSetLayout);
     }
@@ -155,7 +159,7 @@ void SatelliteSim::createTerrainClip(VulkanContext &ctx)
     }
     {
         VkDescriptorPoolSize ps[3] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 3},
-                                      {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 7},
+                                      {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 10},
                                       {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 3}};
         VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
         pi.maxSets = 2;
@@ -211,8 +215,11 @@ void SatelliteSim::createTerrainClip(VulkanContext &ctx)
 #if SAT_TERRAIN_STREAM
         VkDescriptorImageInfo tiles{tcSamplerA, tsView, VK_IMAGE_LAYOUT_GENERAL};
         VkDescriptorImageInfo colour{giSampler, giView, VK_IMAGE_LAYOUT_GENERAL};
-        const VkWriteDescriptorSet wt[2] = {W(tcBakeSet, 6, T, &tiles, nullptr), W(tcSet, 5, T, &colour, nullptr)};
-        frameSafeUpdateDescriptorSets(dev, 2, wt, 0, nullptr);
+        VkDescriptorImageInfo stLight{stSampler, stLightView, VK_IMAGE_LAYOUT_GENERAL}, stNear{stFlatSampler, stNearView, VK_IMAGE_LAYOUT_GENERAL},
+            stGainI{stFlatSampler, stGainView, VK_IMAGE_LAYOUT_GENERAL};
+        const VkWriteDescriptorSet wt[5] = {W(tcBakeSet, 6, T, &tiles, nullptr), W(tcSet, 5, T, &colour, nullptr), W(tcSet, 6, T, &stLight, nullptr),
+                                            W(tcSet, 7, T, &stNear, nullptr), W(tcSet, 8, T, &stGainI, nullptr)};
+        frameSafeUpdateDescriptorSets(dev, 5, wt, 0, nullptr);
 #endif
     }
     {

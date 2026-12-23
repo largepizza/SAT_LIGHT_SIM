@@ -8122,6 +8122,8 @@ void SatelliteSim::buildSettingsTerrainTab(const UIInput &inp, UIRenderer &ui)
         {tx(Txt::SldTerrainStream01), &terrainStream, 0.0f, 1.0f, 1.0f, "%.0f", 632},
         // Satellite pictures of the ground, the same way (SatelliteSimGroundImagery.cpp).
         {tx(Txt::SldGroundImagery01), &groundImagery, 0.0f, 1.0f, 1.0f, "%.0f", 633},
+        // The real streets: the cities' lights and the roads by day (SatelliteSimStreets.cpp).
+        {tx(Txt::SldGroundStreets01), &groundStreets, 0.0f, 1.0f, 1.0f, "%.0f", 634},
 #endif
     };
 
@@ -8461,6 +8463,8 @@ void SatelliteSim::buildSettingsAttributionsTab(const UIInput &inp, UIRenderer &
           "github.com/tilezen/joerd/blob/master/docs/attribution.md");
     entry(i++, "Streamed ground colour: EOxCloudless by EOX IT Services GmbH", "Contains modified Copernicus Sentinel data 2016",
           "Changed: brightness and tint fitted to the day map", "cloudless.eox.at (CC BY 4.0)");
+    entry(i++, "Streets, streamed: OpenFreeMap (c) OpenMapTiles", "Data from OpenStreetMap, (c) OpenStreetMap contributors",
+          "openstreetmap.org/copyright (ODbL 1.0)", "openfreemap.org, openmaptiles.org");
 #endif
     entry(i++, "Music", "papereater", nullptr, nullptr);
     entry(i++, "Ambient sound recordings",
@@ -11098,6 +11102,7 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         terrainClipmap = settingClamp(c.value("terrain_clipmap", terrainClipmap), 0.0f, 1.0f);
         terrainStream = settingClamp(c.value("terrain_stream", terrainStream), 0.0f, 1.0f);
         groundImagery = settingClamp(c.value("ground_imagery", groundImagery), 0.0f, 1.0f);
+        groundStreets = settingClamp(c.value("ground_streets", groundStreets), 0.0f, 1.0f);
         terrainRaster = settingClamp(c.value("terrain_raster", terrainRaster), 0.0f, 5.0f);
         terrainRasterLift = settingClamp(c.value("terrain_raster_lift", terrainRasterLift), 0.0f, 1.0f);
         terrainRasterSamples = settingClamp(c.value("terrain_raster_samples", terrainRasterSamples), 1.0f, 5.0f);
@@ -11480,6 +11485,7 @@ nlohmann::json SatelliteSim::buildSettingsJson()
         {"terrain_clipmap", terrainClipmap},
         {"terrain_stream", terrainStream},
         {"ground_imagery", groundImagery},
+        {"ground_streets", groundStreets},
         {"terrain_raster", terrainRaster},
         {"terrain_raster_lift", terrainRasterLift},
         {"terrain_raster_samples", terrainRasterSamples},

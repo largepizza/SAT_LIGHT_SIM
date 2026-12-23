@@ -56,6 +56,16 @@ namespace
     }
 } // namespace
 
+#ifdef __EMSCRIPTEN__
+// web/vkwgpu/resources.cpp; web/page/warm.json has the rounds.
+extern "C" void vkwWarm(int rounds, int most);
+extern "C" int vkwPipelinesLeft(int rounds, double *seconds);
+#include <emscripten.h>
+EM_JS(void, web_started, (), { Module.vkwStarted = true; });
+constexpr int kWarmLight = 1, kWarmFull = 2, kWarmAll = 3; // Planetarium's; every shader a full mode would wait for; and the
+                                                           // ones something else stands in for until they are there
+#endif
+
 // settings.json and the crash sentinel, read before init(): nothing here touches the GPU, and it must run
 // before init() recreates the sentinel (session.lock) for this run.
 void SatelliteSim::peekBootSettings()
@@ -138,6 +148,11 @@ bool SatelliteSim::prepareBootChooser(VulkanContext &ctx, BootChooserSpec &spec)
         spec.note = tx(Txt::ValTheLastSessionDidNotClose);
     }
     spec.defaultIdx = def;
+#ifdef __EMSCRIPTEN__
+    // The question's time counts: the full modes' shaders compile while it is on screen, if that is the likely answer.
+    if (def == kBootFull && !harness::active())
+        vkwWarm(kWarmFull, 0);
+#endif
     spec.askAgain = bootPeekAsk;
     return bootPeekAsk || bootPeekCrash;
 }
@@ -200,11 +215,56 @@ void SatelliteSim::ensureFullSkyPipelines(VulkanContext &ctx)
 }
 
 #ifdef __EMSCRIPTEN__
-extern "C" int vkwPipelinesLeft(int rounds); // web/vkwgpu/resources.cpp
 
-// A full mode is wanted (the chooser's pick, a saved setting, Settings > Display) and its shaders are not built yet: make
-// its pipelines, so that the browser compiles them in the background, and draw Planetarium until the last is back. Once
-// a session. Not in a harness run (its first use of a pipeline waits) unless SATLIGHTSIM_WEB_HOLD is set.
+static int secondsShown(double s) { return s > 10.0 ? (int)std::ceil(s / 5.0) * 5 : std::max((int)std::ceil(s), 1); }
+
+// The mode this session starts in, known before init() has read the settings: the compiling starts with init(), beside
+// everything it loads.
+void SatelliteSim::webWarmStart(VulkanContext &ctx)
+{
+    peekBootSettings();
+    webBoot.full = (bootChoiceMode >= 0 ? bootChoiceMode : bootPeekPreset >= 0 ? bootModeOf(bootPeekPreset, bootPeekMask)
+                                                                                 : deviceRecommendedBootMode(ctx)) == kBootFull;
+    webBoot.t0 = steadyNowS();
+    vkwWarm(harness::active() && !std::getenv("SATLIGHTSIM_WEB_HOLD") ? kWarmAll : webBoot.full ? kWarmFull : kWarmLight, 0);
+}
+
+// The loading screen stays until every shader the session can ask for is compiled, so that nothing waits for one later: not
+// another preset, not the storms, not the camera. (A light mode waits for its own and leaves the rest to webHoldFullGraphics.)
+bool SatelliteSim::bootWait(std::string &line, float &done)
+{
+    if (harness::active() && !std::getenv("SATLIGHTSIM_WEB_HOLD"))
+    {
+        web_started();
+        return false;
+    }
+    const bool full = bootModeOf((int)graphicsPreset, debugDisableMask) == kBootFull;
+    double left = 0.0;
+    if (full && !webBoot.full) // (the settings said otherwise)
+        vkwWarm(kWarmFull, 0), webBoot.full = true;
+    const int n = vkwPipelinesLeft(full ? kWarmFull : kWarmLight, &left);
+    const double t = steadyNowS() - webBoot.t0;
+    if (n > 0)
+    {
+        char buf[160];
+        snprintf(buf, sizeof(buf), tx(Txt::FmtBootCompiling), secondsShown(left));
+        line = buf;
+        done = webBoot.done = std::max(webBoot.done, (float)(t / (t + left)));
+        return true;
+    }
+    Log::line("web: shaders ready " + std::to_string((int)(t * 1000.0)) + " ms after the start of init");
+    if (full)
+    {
+        webHold.done = true;
+        vkwWarm(kWarmAll, 4); // (behind the running app)
+    }
+    web_started();
+    return false;
+}
+
+// A full mode picked while a light one runs (Settings > Display): the light one goes on until the last shader is there. Where
+// the device is good for a full mode they have been compiling, a few at a time, since the light mode started.
+// Not in a harness run (its first use of a pipeline waits) unless SATLIGHTSIM_WEB_HOLD is set.
 void SatelliteSim::webHoldFullGraphics(VulkanContext &ctx)
 {
     if (webHold.done)
@@ -220,20 +280,24 @@ void SatelliteSim::webHoldFullGraphics(VulkanContext &ctx)
                              &cv2AdaptiveRate, &cv2SparseWhenStill, &cv2FullRes, &cv2CdcMaxRate, &cv2SunVolumeMaxStepS,
                              &cv2DeepLightT, &cv2OpacityStopT, &cv2GodrayReads, &cv2GodrayFroxels, &cv2CdcSkip, &terrainRaster,
                              &terrainDetailStrength, &terrainShadowStrength, &terrainMaterialStrength, &terrainTextureStrength};
-    const int rounds = 2; // web/page/warm.json: Planetarium's, Low's first frame
     if (!webHold.active)
     {
         if (bootModeOf((int)graphicsPreset, debugDisableMask) != kBootFull)
+        {
+            if (!webBoot.behind && steadyNowS() - webBoot.t0 > 20.0 && deviceRecommendedBootMode(ctx) == kBootFull)
+                webBoot.behind = true, vkwWarm(kWarmFull, 3);
             return;
+        }
+        vkwWarm(kWarmFull, 0);
         ensureFullSkyPipelines(ctx);
         if (skyTaaTilePipes[0] == VK_NULL_HANDLE)
             createSkyTaaTilePipelines(ctx); // (first: the longest compile is one of these)
         ensureCloudsV2Full(ctx);
         ensureCv2BeamVol(ctx); // (else its shaders are first asked for, and waited for, when the mode starts)
-        webHold.total = vkwPipelinesLeft(rounds);
-        if (webHold.total == 0)
+        if (vkwPipelinesLeft(kWarmFull, nullptr) == 0)
         {
             webHold.done = true;
+            vkwWarm(kWarmAll, 4);
             return;
         }
         webHold.preset = graphicsPreset;
@@ -246,15 +310,12 @@ void SatelliteSim::webHoldFullGraphics(VulkanContext &ctx)
         applyGraphicsPreset(GraphicsPreset::Planetarium);
         webHold.applying = false;
         webHold.active = true;
-        Log::line("web: " + std::to_string(webHold.total) + " pipelines to go for " +
-                  kGraphicsPresetNames[(int)webHold.preset] + ", Planetarium until then");
+        Log::line(std::string("web: shaders to compile for ") + kGraphicsPresetNames[(int)webHold.preset] + ", Planetarium until then");
     }
-    const int left = vkwPipelinesLeft(rounds);
-    if (left > 0)
+    double left = 0.0;
+    if (vkwPipelinesLeft(kWarmFull, &left) > 0)
     {
-        webHold.total = std::max(webHold.total, left);
-        snprintf(graphicsAutoNoticeText, sizeof(graphicsAutoNoticeText), tx(Txt::FmtWebHoldFullGraphics),
-                 webHold.total - left, webHold.total);
+        snprintf(graphicsAutoNoticeText, sizeof(graphicsAutoNoticeText), tx(Txt::FmtWebHoldFullGraphics), secondsShown(left));
         graphicsAutoNoticeTimer = std::max(graphicsAutoNoticeTimer, 2.0f);
         return;
     }
@@ -270,6 +331,7 @@ void SatelliteSim::webHoldFullGraphics(VulkanContext &ctx)
     createSkyLowResResources(ctx);
     webHold.active = false;
     webHold.done = true;
+    vkwWarm(kWarmAll, 4);
     graphicsAutoNoticeTimer = 0.0f;
     // The slow-frame check starts over: it has only seen Planetarium.
     bootSafetyDone = false;

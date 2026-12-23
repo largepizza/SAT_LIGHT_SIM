@@ -68,6 +68,7 @@ async function cdp(port, method, params) {
   if (cmds) q.set('cmds', cmds);
   if (opt.args) q.set('args', opt.args);
   if (opt.env) q.set('env', opt.env);
+  if (opt.prewarm) q.set('prewarm', opt.prewarm);
   if (opt.trace) q.set('trace', opt.trace);
   if (opt.textures) q.set('textures', opt.textures);
   if (opt.first) q.set('first', opt.first);

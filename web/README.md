@@ -44,7 +44,7 @@ A visitor downloads only the files the app opens.
 | `tools/check_layouts.py <web shaders> <desktop shaders>` | Every buffer member's offset, type and stride against the desktop's SPIR-V. `sat_orbit`'s `beamGlowDome` is the one intended difference. |
 | `tools/film.js <out> <seconds> [step] "<actions>"` | Films a visit (pictures by time) and clicks, types, takes shots and evaluates at given seconds; started beside `gpu_run.py --free`. |
 | `tools/gpu_run.py <script> --out <dir>` | A run on the real graphics card. It waits its turn in the desktop harness's launch queue and holds it while the browser is open. `--timers` gives `perf` GPU times per pass. |
-| `tools/fold_shaders.py web/build <folder>`, then `run.js --build <folder> --textures 19` | The terrain clipmap on the software adapter: its sky shader takes 18-19 textures, three more than fit. |
+| `tools/fold_shaders.py web/build <folder>`, then `run.js --build <folder> --textures 23` | The terrain clipmap on the software adapter: its sky shader takes 21 textures, five more than fit (the streets do not). |
 | `tools/inline_size.py web/build/shaders/<name>.spv [--top N] [--of f]` | How large a shader is once every function is written out where it is called, and what makes it so. See "Build time" below. |
 | `tools/pipe_time.js <shaders> <names> --out <dir>` | The time the browser takes to build each pipeline alone, and Dawn's HLSL for it. On the real card: `gpu_run.py --tool pipe_time.js`. |
 | `tools/draw_check.js <shaders> <name>` | One pixel drawn with one shader on the software adapter: finds the shader that takes the graphics process down. |
@@ -83,7 +83,7 @@ What WebGPU lacks, and what stands in for it:
 - **16 textures a stage**: the app's own fallback for such devices (no terrain clipmap); `mesh_deferred_light.comp` binds
   the two reflection probes that exist, not eight.
 - **16 samplers a stage**, also where there are 48 textures: the day, night, water and Milky Way maps use the elevation
-  map's sampler (`SHARED_SAMPLER` in `build_shaders.py`); the runtime checks that the app gave them the same settings.
+  map's sampler (`SHARES_SAMPLER` in `build_shaders.py`); the runtime checks that the app gave them the same settings.
 - **No storage in some formats**: the GLSL's format is kept where WebGPU has it (`fix_formats`); an RG16F storage image is
   held as RGBA16F.
 - **Depth written by a pass without a depth image** (`sat_sky_taa.frag` in its stencil passes): the output is renamed to an
@@ -112,13 +112,16 @@ What WebGPU lacks, and what stands in for it:
 - **Objects freed on worker threads**: the browser's are the main thread's, so the next submit frees them (`runLater`).
   A buffer is made at its first use, which is on the main thread; nothing else may be made on a worker.
 - **Mapped memory**: a CPU copy, compared and sent before each submit; what shaders write into it is read back after.
-- **Pipelines** queue when the app creates them and compile six at a time in the background (`startQueued`,
-  `vkwgpu/resources.cpp`), in the order of `page/warm.json`: Planetarium's, Low's first frame, then the satellite models and
-  what later views use, longest first in each; a pipeline it does not name is built at its first use. Those
-  a submit needs go first, and the page says how many are left.
-  `?prewarm=N` sets how many at a time, 0 only when used (a software adapter's default: it has no idle cores). A traced
-  run logs `first use: <name>` for each, with its specialization constants; `tools/warm_list.py` checks `warm.json`
-  against that. It names the set of constants where the app makes several (`cloud_v2_walk.comp[2=0,4=1]`).
+- **Pipelines** are compiled ahead of the app from `page/warm.json`: three rounds of lines `name milliseconds state`, longest
+  first (Planetarium's; everything a full mode can ask for; what something else stands in for until it is there).
+  `vkwWarm(rounds, most)` says how many rounds are wanted now. A pipeline the app then creates takes the finished one
+  (`takeSpare`, `vkwgpu/resources.cpp`); one the list does not name is built at its first use, and the page says so.
+  `tools/warm_list.py <traced run> [--write]` checks the list against a run (`first use: <name>`) and renews it: run it after a
+  tour whenever a shader or a pipeline's state changes. It names the constants where the app makes several
+  (`cloud_v2_walk.comp[2=0,4=1]`).
+- **Half as many compiles at once as the machine has threads** (`vkwPrewarm`, `boot.js`; `?prewarm=N`, 0: at first use, a
+  software adapter's default). More take turns on the same memory: on 8 cores / 16 threads the first visit's wait was 26.2 s
+  with 5, 22.6 with 6, 22.5 with 7, 22.6 with 8, 23.1 with 9 and 41.7 s with 14 (2026-12-23).
 - **What a second visit finds** (Chrome 159, measured from its cache files and read in its source). Every pipeline is stored
   twice: the compiled shader, and the driver's own form of it about three times larger. Low and the rest are 19 MB, and
   Chrome loads 6 MB of them at the start of a visit, for all sites together: newest first, each pushing out what came
@@ -129,13 +132,13 @@ What WebGPU lacks, and what stands in for it:
   (`startEarly`), and building Low's three largest alone (to have them stored first) was tried and cost 7 s a visit.
 - **The sky's tile shaders** (only sky, sea, land) are the mixed one with parts cut away; it draws their tiles until they are
   built (`standIn`, `vkwgpu/resources.cpp`).
-- **A full mode on a first visit**: Planetarium stands in, with a line saying how far the browser is, until the first two
-  rounds of `warm.json` are there (`webHoldFullGraphics`, after the UI and before anything draws). Not in a harness run, unless `--env SATLIGHTSIM_WEB_HOLD=1`.
-  Measured on an RTX 3070 Ti with an empty cache (960x540, 2026-12-22): Low draws 46 s after it is picked, 45 s of that the
-  mixed sky shader; the click itself stops the picture for 0.26 s, and Planetarium runs at 60 frames a second meanwhile.
-  The clouds must find every shader they use there: the one-shader march, which only a frame without the staged march's
-  buffer runs, was asked for after the wait and cost 20 s more (72.7 s after the page opened to the last compile, 50.8 s since
-  that buffer is made before the first cloud frame, `cv2EnsureRayBuffer`).
+- **One wait, at the start** (user, 2026-12-22): a full mode picked in the start menu never shows Planetarium first. The
+  loading screen stays, with one bar, until rounds 1 and 2 are compiled (`SatelliteSim::bootWait`), and nothing the session can
+  ask for (other presets, storms, photo mode, close-ups) waits after it. The compiles start while the menu is on
+  screen if full graphics is the likely answer (`prepareBootChooser`). Measured with an empty cache (RTX 3070 Ti, i9-11900K):
+  22 s from the pick (32 s when the graphics driver has not compiled any of it before: it keeps a cache of its own), of which the time spent in the menu is taken off. Only someone who runs a light mode and picks a full one later
+  sees it stand in for a while (`webHoldFullGraphics`); its shaders have been compiling behind it, a few at a time. Not in a
+  harness run, unless `--env SATLIGHTSIM_WEB_HOLD=1`.
 - **Threads**: 36 workers start with the page, and the app sees at most 8 cores (`page/files.js`), so its bursts of
   threads fit. One that ends is kept for the next (`vkwgpu/threads.cpp`): only the page's own thread can start a worker,
   between frames. So `thread_local` data does not start afresh. A shared lock is a mutex in this C++ library: no lock per
@@ -153,12 +156,20 @@ What WebGPU lacks, and what stands in for it:
 
 ### Build time
 
-A Direct3D 12 driver took minutes to build Low's shaders the first time (the browser keeps them afterwards). The time
-follows the shader's size once every function is written out at each call, about 2 ms per operation with six
-at a time (RTX 3070 Ti), so one more call of a large function (`cv2Field`: 11,000) costs seconds. Most of it is Microsoft's
-DXC, which Chrome runs at full optimisation (value numbering is half of `cloud_refl.comp`'s 14 s of processor time),
-and the measured machine was three times slower than an idle one.
-Call it in one place, in a loop; split a pass of several jobs into a pipeline each.
+The big sky (`sat_sky_taa_clip.frag`, 75,000 operations once every function is written out at each call) decides the first visit's
+wait: 17.8 s alone, of it Chrome's translator 0.8, Microsoft's DXC 9.5, the driver 7.3 (2026-12-23). How to see that:
+`tools/pipe_time.js <dir> <names> [--jobs N] [--trace f.json --tracefor s]` through `gpu_run.py` (Chrome's `gpu.dawn` trace
+events; `--out` writes the HLSL, which `dxc.exe` beside Chrome's own `dxcompiler.dll` compiles offline with `-ftime-report`; the
+SDK's older DXC spends its time elsewhere).
+
+- **Every loop needs a counter Tint can prove finite** (`finite_loops`, `build_shaders.py`). WebGPU promises that no shader hangs, so Chrome
+  adds a 64-bit countdown to each turn of a loop it cannot see the end of: all 1,931 loops here, as Slang writes them. DXC spent
+  15 of the sky's 19 s analysing those countdowns, and the card ran them in every march. Finite is: a 32-bit counter declared in
+  the loop's header, stepped by one, against a constant. A limit known only at run time gets the constant 1048576 beside it.
+- **Fewer copies of a function help little**: a fifth of the operations less took 2% off, `tdSurfAt` once instead of
+  three times nothing measurable. A single slow function was not found either: DXC's loop passes grow with loops x size.
+- Split a pass of several jobs into a pipeline each: they compile side by side.
+- The driver keeps what it has compiled: time a changed shader, or change a constant in it.
 
 What `slangc` (2026.1) gets wrong, put right by `post()` in `build_shaders.py`:
 

@@ -222,7 +222,13 @@ void SatelliteSim::createSkyTaaTilePipelines(VulkanContext &ctx)
         "shaders/sat_sky_taa_only.frag.spv",
         "shaders/sat_sky_taa_ocean.frag.spv",
         "shaders/sat_sky_taa_terrain_clip.frag.spv",
+#ifdef __EMSCRIPTEN__
+        // The browser compiles each of the two for 40 s: the one that can also do without the aerial-perspective volume
+        // draws the mixed tiles, and whole frames where there is none (recordSkyTaa).
+        "shaders/sat_sky_taa_clip.frag.spv",
+#else
         "shaders/sat_sky_taa_mixed_clip.frag.spv",
+#endif
     };
 
     VkShaderModule stampVert = ctx.loadShader("shaders/sky_tile.vert.spv");

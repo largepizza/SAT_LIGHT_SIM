@@ -204,16 +204,39 @@ void sunA2(float a2Mat, bool beck, float c, out float a2p, out float a2q)
     a2q = a2Mat + Sq * (v + (1.0 - v) / (1.0 + k * a2Mat / Sq));
 }
 
-float lobeSpecular(vec3 n, SatLobe L, vec3 s, vec3 o, float srcA2, bool sunDisc)
+// What a specular reflection needs of a source at s seen from o, the same for every lobe of a satellite.
+struct SpecSrc {
+    vec3  s;
+    vec3  h;                       // the half vector
+    float sh;                      // dot(s, h)
+    float pw5;                     // Schlick's (1 - sh)^5
+    vec3  q;                       // the normal of the plane of incidence, and its length squared
+    float ql2;
+};
+
+SpecSrc specSrc(vec3 s, vec3 o)
 {
+    SpecSrc k;
+    k.s   = s;
+    k.h   = normalize(s + o);
+    k.sh  = clamp(dot(s, k.h), 0.0, 1.0);
+    k.pw5 = pow(1.0 - k.sh, 5.0);
+    k.q   = cross(s, o);
+    k.ql2 = dot(k.q, k.q);
+    return k;
+}
+
+float lobeSpecular(vec3 n, SatLobe L, SpecSrc src, vec3 o, float srcA2, bool sunDisc)
+{
+    if (L.f0 <= 0.0) return 0.0;   // no specular
+    vec3  s  = src.s, h = src.h;
+    float sh = src.sh;
     float ns = dot(n, s), no = dot(n, o);
-    vec3  h    = normalize(s + o);
     float nh   = dot(n, h);
     vec3  nxh  = cross(n, h);
     float sin2 = dot(nxh, nxh);
-    float sh   = clamp(dot(s, h), 0.0, 1.0);
     float a2   = L.alpha2Mat + srcA2;
-    float F    = L.f0 > 0.0 ? L.f0 + (1.0 - L.f0) * pow(1.0 - sh, 5.0) : 0.0;
+    float F    = L.f0 + (1.0 - L.f0) * src.pw5;
     bool  beck = (L.distribution & 1u) != 0u;
     // Ultra-sharp Beckmann mirrors lit by the Sun (2026-12-07; mirrors SatModel.cpp lobeIntensity / sat_mesh.frag):
     // limb-darkened solar disc convolved with narrow Gaussian mirror slope blur (w = 2 alpha).
@@ -239,9 +262,7 @@ float lobeSpecular(vec3 n, SatLobe L, vec3 s, vec3 o, float srcA2, bool sunDisc)
     float a2q = a2, nq2 = 0.0;
     if (sunDisc) {
         sunA2(L.alpha2Mat, beck, sh, a2, a2q);
-        vec3  q   = cross(s, o);
-        float ql2 = dot(q, q);
-        if (ql2 > 1e-12) { float nq = dot(n, q); nq2 = min(sin2, nq * nq / ql2); }
+        if (src.ql2 > 1e-12) { float nq = dot(n, src.q); nq2 = min(sin2, nq * nq / src.ql2); }
     }
     float eps = sin2 / a2 - nq2 * (a2q - a2) / (a2 * a2q);
     float aa  = sunDisc ? sqrt(a2 * a2q) : a2;
@@ -290,12 +311,12 @@ float lobeDiffuse(float ns, float no, float k)
     return k >= 0.9999 ? ns * no * (1.0 / PI) : (k + 1.0) * (0.5 / PI) * pow(ns * no, k);
 }
 
-float lobeIntensityAt(vec3 n, SatLobe L, vec3 s, vec3 o, float bDays, float unfoldP)
+float lobeIntensityAt(vec3 n, SatLobe L, SpecSrc src, vec3 o, float bDays, float unfoldP)
 {
-    float ns = dot(n, s), no = dot(n, o);
+    float ns = dot(n, src.s), no = dot(n, o);
     if (no <= 0.0) return 0.0;
     if (ns <= 0.0) return L.transmission * (1.0 / PI) * L.diffArea * (-ns) * no * lobeStowAt(L.stowPack, unfoldP) * lobeBuiltAt(L.distribution, bDays);
-    return (L.albedoD * L.diffArea * lobeDiffuse(ns, no, lobeMinnaert(L.distribution)) + lobeSpecular(n, L, s, o, 0.0, true)) *
+    return (L.albedoD * L.diffArea * lobeDiffuse(ns, no, lobeMinnaert(L.distribution)) + lobeSpecular(n, L, src, o, 0.0, true)) *
            lobeStowAt(L.stowPack, unfoldP) * lobeBuiltAt(L.distribution, bDays);
 }
 
@@ -310,9 +331,8 @@ struct EarthLight {
     float a2;
 };
 
-float earthDiffuse(EarthLight e, vec3 n)
+float earthDiffuse(EarthLight e, vec3 ey, vec3 n)   // ey = cross(e.ez, e.ex)
 {
-    vec3  ey = cross(e.ez, e.ex);
     float x = dot(n, e.ex), y = dot(n, ey), z = dot(n, e.ez);
     float x2 = x * x, y2 = y * y, z2 = z * z;
     float s = e.shA.x + e.shA.y * z + e.shA.z * x + e.shA.w * (3.0 * z2 - 1.0) + e.shB.x * x * z
@@ -322,15 +342,16 @@ float earthDiffuse(EarthLight e, vec3 n)
     return max(max(s, 0.0), e.E * max(dot(n, e.dir), 0.0));
 }
 
-float lobeEarthIntensityAt(vec3 n, SatLobe L, EarthLight e, vec3 o, float bDays, float unfoldP)
+float lobeEarthIntensityAt(vec3 n, SatLobe L, EarthLight e, vec3 ey, SpecSrc src, vec3 o, float bDays, float unfoldP)   // src = specSrc(e.dir, o)
 {
     float no = dot(n, o);
     if (no <= 0.0 || e.E <= 0.0) return 0.0;
-    float En = earthDiffuse(e, n), k = lobeMinnaert(L.distribution);
+    float En = earthDiffuse(e, ey, n), k = lobeMinnaert(L.distribution);
     float dif = En * (1.0 / PI);
     if (k < 0.9999 && En > 0.0) dif = En * (k + 1.0) * (0.5 / PI) * pow(clamp(En / e.E, 1e-4, 1.0) * no, k - 1.0);
-    float I = (L.albedoD * dif + L.transmission * earthDiffuse(e, -n) * (1.0 / PI)) * L.diffArea * no;
-    if (dot(n, e.dir) > 0.0) I += e.E * lobeSpecular(n, L, e.dir, o, e.a2, false);
+    float thru = L.transmission > 0.0 ? L.transmission * earthDiffuse(e, ey, -n) * (1.0 / PI) : 0.0;   // (opaque: most lobes)
+    float I = (L.albedoD * dif + thru) * L.diffArea * no;
+    if (dot(n, e.dir) > 0.0) I += e.E * lobeSpecular(n, L, src, o, e.a2, false);
     return I * lobeStowAt(L.stowPack, unfoldP) * lobeBuiltAt(L.distribution, bDays);
 }
 

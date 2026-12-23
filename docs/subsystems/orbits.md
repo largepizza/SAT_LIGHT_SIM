@@ -332,9 +332,9 @@ bits 8-15 are the member's cluster size and 16-23 its slot in it (the formation 
 
 ### GpuSatType layout (416 bytes, std430) — `satTypeBuf`
 One per `satTypes[]` entry, indexed by `GpuSatOrbit::typeIdx`, at `kSatTypeArrayOffset`: after a
-112-byte `GpuSatTypeHeader` (`brightnessScale`, `mirrorBoost`, `occlusionFluxFloor`, `occlusionOn`,
+176-byte `GpuSatTypeHeader` (`brightnessScale`, `mirrorBoost`, `occlusionFluxFloor`, `occlusionOn`,
 `deltaTLo`, the mesh / formation / Kessler pool fields, and since 2026-10-20 the per-constellation
-`constEnabled[8]` / `constHighlight[8]` bits —
+`constEnabled[8]` / `constHighlight[8]` bits, and since 2026-12-23 the view (`occViewR/U/F`: perf.md, part occlusion) —
 rewritten every frame; `SatOrbitPC` is full) and the 448 KB `GpuEarthshineLut` (`earthLut` +
 `earthShA/B/C` in the shader, written once by `createSatBuffers()`). Must match
 `SatType`/`AttGroup`/`SatTypeBuf` in `sat_orbit.comp` (`offsetof` static_asserts guard the C++ side).

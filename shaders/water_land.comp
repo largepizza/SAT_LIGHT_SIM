@@ -56,6 +56,7 @@ bool dbgSkipSunOD() { return false; }
 #include "terrain_detail.glsl"
 #ifdef TD_STREAM
 #include "ground_imagery.glsl"
+#include "ground_streets.glsl"
 #endif
 
 // The steps along the ground track: kGrow of the way so far, at most kStepM (from ~7 km, where the DEM alone is read: longer
@@ -192,9 +193,10 @@ vec3 shadeLand(vec3 q, vec3 P, vec3 rd, float len, float foot, float h0, float h
         }
     }
 #ifdef TD_STREAM
-    {   // the streamed ground colour, as over the water (its own filter takes the slope: the mirrored ray's footprint)
-        float gF;
-        vec4  g = giGround(q, rd, len, n, 2.0 * foot / max(len, 1.0), eX, eY, eZ, gF);
+    // the streamed ground colour, as over the water (its own filter takes the slope: the mirrored ray's footprint)
+    GiMap gM = giMapAt(q, rd, len, n, 2.0 * foot / max(len, 1.0), eX, eY, eZ);
+    {
+        vec4  g = giGround(gM);
         day = mix(day, g.rgb, g.a);
     }
 #endif
@@ -262,10 +264,14 @@ vec3 shadeLand(vec3 q, vec3 P, vec3 rd, float len, float foot, float h0, float h
                                 // evenly over the ground as well they lay on it as a tan slab, brighter than the town)
         vec3  c  = max(textureLod(earthNightTex, uv, 0.0).rgb - vec3(0.006, 0.006, 0.0132), vec3(0.0));
         float cl = dot(c, kLum);
+        if (cl > 0.0) cl *= cityTerrainLimit(earthElevTex, uv, h0, clamp(cl, 0.0, 1.0));
+#ifdef TD_STREAM
+        vec4  sl = stLight(gM, 1.0);
+        cl = mix(cl, sl.x, sl.w);
+#endif
         if (cloud.cityParams.z > 0.0) cl *= cloud.cityParams.y;   // (a photo's lights are points in the water too: what those leave)
         if (cl > 0.0)
-            L += cloud.cityLampTint.rgb * (cl * cloud.sensorSkyTint[1].w * (1.0 - twiF)
-                                           * cityTerrainLimit(earthElevTex, uv, h0, clamp(cl, 0.0, 1.0)));
+            L += cloud.cityLampTint.rgb * (cl * cloud.sensorSkyTint[1].w * (1.0 - twiF));
     }
 
     // The air from the land to the water: its loss, and the Sun's and the sky's light it scatters in (the terms of the sky

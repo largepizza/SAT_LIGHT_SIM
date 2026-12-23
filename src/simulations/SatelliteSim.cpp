@@ -406,6 +406,9 @@ float planetApparentMagnitude(PlanetId id, double rAU, double deltaAU, double al
 // ─── init ─────────────────────────────────────────────────────────────────────
 void SatelliteSim::init(VulkanContext &ctx)
 {
+#ifdef __EMSCRIPTEN__
+    webWarmStart(ctx);
+#endif
     // exeDir_: read-only game data (constellations.json, assets/, shaders/) — always next to
     // the exe. userDataDir_: settings/perf writes — exeDir_ itself when writable (the common
     // case), falling back to %APPDATA%/SatLightSim etc. only on a read-only install
@@ -4058,6 +4061,14 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             }
         }
         satHdr.occlusionFluxFloor = (float)occFloor;
+        {
+            const glm::mat3 V(camera.viewMatrix());   // ENU -> view (x right, y up, -z forward)
+            const float tH = tanf(glm::radians(camera.fovYDeg) * 0.5f);
+            const float tW = tH * (float)ctx.swapExtent.width / (float)std::max(1u, ctx.swapExtent.height);
+            satHdr.occViewR = glm::vec4(glm::vec3(V[0][0], V[1][0], V[2][0]) / tW, (float)(0.8 * glintFlux));
+            satHdr.occViewU = glm::vec4(glm::vec3(V[0][1], V[1][1], V[2][1]) / tH, obsHeightOcc < 100000.0f ? 0.35f : 0.0f);
+            satHdr.occViewF = glm::vec4(-V[0][2], -V[1][2], -V[2][2], photoLiveNeedsSatSnap() ? 0.0f : 1.0f);
+        }
         satHdr.occlusionOn = (uint32_t)satOcclusionMode();
         satHdr.deltaTLo = orbitDeltaTLo;
         satHdr.meshPixelAngle = (debugDisableMask & kNoMeshBits) != 0u || !meshRendererInit
@@ -4087,7 +4098,8 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         uploadPointStyle(); // sat_flare.comp and the point draws read it this frame
     }
 
-    // Phase 6: sat_orbit + beam_self_march + sat_flare + city_sprites do not depend on camera rotation.
+    // Phase 6: sat_orbit + beam_self_march + sat_flare + city_sprites do not depend on camera rotation (but for which
+    // satellites get their part occlusion: occViewR / U / F).
     // Reuse last frame's finished GPU buffers when:
     //   (a) time is paused and every input bit is identical (exact bit-for-bit reuse on all tiers), OR
     //   (b) Low preset at 1x real-time (|simDt| <= 0.05 s) on alternating frames while observer is still
@@ -4145,6 +4157,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         fullH = hashBytes(fullH, &satHdr.deltaTLo, sizeof(satHdr.deltaTLo));
         fullH = hashBytes(fullH, &satHdr.buildDays, sizeof(satHdr.buildDays));
         fullH = hashBytes(fullH, &satHdr.scenNowSec, sizeof(satHdr.scenNowSec));
+        fullH = hashBytes(fullH, &satHdr.occViewR, 3 * sizeof(glm::vec4)); // (which ones get their part occlusion)
         fullH = hashBytes(fullH, &moonDirECI, sizeof(moonDirECI));
         fullH = hashBytes(fullH, &obsDir, sizeof(obsDir));
         fullH = hashBytes(fullH, &obsHeightOffset, sizeof(obsHeightOffset));
@@ -16807,7 +16820,15 @@ bool SatelliteSim::recordSkyTaa(VkCommandBuffer cmd, VulkanContext &ctx, uint32_
     }
     else
     {
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, skyTaaPipeline);
+        VkPipeline whole = skyTaaPipeline;
+#ifdef __EMSCRIPTEN__
+        // The same shader as the mixed tiles' there (createSkyTaaTilePipelines), and the clear above left every pixel theirs.
+        if (skyTaaTilePipes[3] == VK_NULL_HANDLE && tcSupported && terrainClipActive() && skyTaaFragSpvOverride.empty())
+            createSkyTaaTilePipelines(ctx);
+        if (skyTaaTilePipes[3] != VK_NULL_HANDLE && tcSupported && terrainClipActive() && skyTaaFragSpvOverride.empty())
+            whole = skyTaaTilePipes[3];
+#endif
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, whole);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, skyBgPipeLayout, 0, 1, &skyDescSet, 0, nullptr);
         if (tcSupported)
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, skyBgPipeLayout, 1, 1, &tcSet, 0, nullptr);

@@ -5,6 +5,7 @@
 #include <emscripten/threading.h>
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <fstream>
 #include <functional>
 #include <iterator>
@@ -503,11 +504,14 @@ struct Ticket { std::shared_ptr<VkPipeline_T *> p; size_t variant; std::string n
 static void *ticket(VkPipeline p, size_t variant, const std::string &name)
 {
     ++pipelinesPending;
+    if (vkw_trace()) logf(0, "compile: %s", p->key.c_str());
     return new Ticket{p->self, variant, name, emscripten_get_now()};
 }
+static void warmBack(VkPipeline p, double ms);
 static void settled(Ticket *t, bool ok, WGPUStringView msg)
 {
     --pipelinesPending;
+    if (*t->p) warmBack(*t->p, emscripten_get_now() - t->t0);
     startQueued();
     if (!ok) logf(3, "[webgpu] %s: %.*s", t->name.c_str(), (int)msg.length, msg.data);
     else if (vkw_trace()) logf(0, "pipeline %s: %.0f ms, %d to go", t->name.c_str(), emscripten_get_now() - t->t0, pipelinesPending);
@@ -756,7 +760,7 @@ WGPURenderPipeline renderPipeline(VkPipeline p, float bias, float clamp, float s
         p->rp.push_back({bias, clamp, slope, nullptr, true});
         WGPUCreateRenderPipelineAsyncCallbackInfo ci{};
         ci.mode = WGPUCallbackMode_AllowSpontaneous, ci.callback = madeRender;
-        ci.userdata1 = ticket(p, p->rp.size() - 1, label);
+        ci.userdata1 = ticket(p, p->rp.size() - 1, pipelineName(p));
         wgpuDeviceCreateRenderPipelineAsync(dev(), &d, ci);
         return nullptr;
     }
@@ -771,23 +775,36 @@ bool stillMade(VkPipeline p)
     for (auto &v : p->rp) if (v.pending && !v.p) return true;
     return false;
 }
-struct Queued { std::shared_ptr<VkPipeline_T *> self; int rank = -2; };
+struct Queued { std::shared_ptr<VkPipeline_T *> self; int rank = -2, turn = 0; double t0 = 0; };
 static std::deque<Queued> g_queued;
 static std::vector<Queued> g_started;                   // sent to the browser, not all of them back
 static std::mutex g_queuedLock;                         // the app may create a pipeline on a worker thread
-EM_JS(int, vkw_prewarm, (), { return Module.vkwPrewarm | 0; });
-// Where web/page/warm.json names this pipeline: 1000 x its round + its place in it, built in that order; -1 nowhere (built
-// when it is first used, if ever). A name there without specialization constants stands for every set of them.
-EM_JS(int, vkw_warm_rank, (const char *name), {
+EM_JS(int, vkw_prewarm_js, (), { return Module.vkwPrewarm | 0; });
+static std::atomic<int> g_prewarm{0};                   // (a worker's Module has not got it: read once, by startEarly)
+static int vkw_prewarm() { return g_prewarm; }
+// Where web/page/warm.json has this pipeline ("name|state", or "name|" for a compute shader): 1000 x its round + its place in
+// it; -1 nowhere (built when it is first used, if ever). A name there without specialization constants stands for every set of
+// them, a render pipeline without a state for every state.
+EM_JS(int, vkw_warm_rank, (const char *key), {
     const w = Module.vkwWarm;
     if (!w) return 0;
-    const n = UTF8ToString(name), all = n.replace(/[[][^[]*?]/g, '');
-    for (let r = 0; r < w.length; ++r) {
-        const i = w[r].findIndex(x => x === n || x === all);
-        if (i >= 0) return 1000 * r + i;
-    }
-    return -1;
+    const k = UTF8ToString(key), n = k.slice(0, k.indexOf('|') + 1), all = x => x.replace(/[[][^[]*?]/g, '');
+    return w.rank.get(k) ?? w.rank.get(all(k)) ?? w.rank.get(n) ?? w.rank.get(all(n)) ?? -1;
 });
+// The i-th line of a round of warm.json, "name ms state" (malloc'd), or null past its end.
+EM_JS(char *, vkw_warm_line, (int round, int i), { const l = Module.vkwWarm?.rounds[round]?.[i]; return l ? stringToNewUTF8(l) : 0; });
+EM_JS(void, vkw_warm_fetch, (int round), {
+    const l = Module.vkwWarm?.rounds[round] || [];
+    Module.webFiles?.ahead('/app', [...new Set(l.flatMap(x => x.split(' ')[0].replace(/[[][^[]*?]/g, '').split('+')))].filter(x => x !== '-').map(x => `shaders/${x}.spv`));
+});
+static std::string fullName(VkPipeline p) { return pipelineName(p) + "|" + stateText(p); }
+static int rankOf(VkPipeline p) { return vkw_warm_rank(fullName(p).c_str()); }
+// Whose turn is first: the order of the list, but for the longest of the first two rounds (a full mode waits for both, and
+// ends with whichever of those is started last).
+static double warmMs(int rank);
+static int turnOf(int rank) { return rank >= 0 && rank < 2000 && warmMs(rank) >= 10000 ? rank - 2000 : rank; }
+static int g_rounds = 1;                                // the rounds wanted so far (vkwWarm)
+static int g_most = 0;                                  // compiles at a time
 EM_JS(int, vkw_test_textures, (), { return Module.vkwTextures | 0; });
 // Whether using this pipeline now would not make anyone wait. (One that is not built ahead is made on its first use, so: yes.)
 extern "C" int webPipelineMade(VkPipeline p)
@@ -795,7 +812,7 @@ extern "C" int webPipelineMade(VkPipeline p)
     static const bool ahead = vkw_prewarm() > 0;
     if (!p || !ahead || p->failed) return 1;
     if (p->compute ? !!p->cp : std::any_of(p->rp.begin(), p->rp.end(), [](auto &v) { return !!v.p; })) return 1;
-    return vkw_warm_rank(pipelineName(p).c_str()) < 0;
+    return rankOf(p) < 0;
 }
 static void queuePipeline(VkPipeline p)
 {
@@ -804,9 +821,9 @@ static void queuePipeline(VkPipeline p)
 }
 void startQueued()
 {
-    static const int most = vkw_prewarm();
-    if (most <= 0) return;
-    while (pipelinesPending < most)
+    if (vkw_prewarm() <= 0) return;
+    if (!g_most) g_most = vkw_prewarm();
+    while (pipelinesPending < g_most)
     {
         std::shared_ptr<VkPipeline_T *> s;
         {
@@ -815,11 +832,12 @@ void startQueued()
             auto best = g_queued.end();
             for (auto it = g_queued.begin(); it != g_queued.end(); ++it)
             {
-                if (it->rank == -2) it->rank = vkw_warm_rank(pipelineName(*it->self).c_str());
-                if (it->rank >= 0 && (best == g_queued.end() || it->rank < best->rank)) best = it;
+                if (it->rank == -2) it->rank = rankOf(*it->self), it->turn = turnOf(it->rank);
+                if (it->rank >= 0 && it->rank < 1000 * g_rounds && (best == g_queued.end() || it->turn < best->turn)) best = it;
             }
             if (best == g_queued.end()) return;
             s = best->self;
+            best->t0 = emscripten_get_now();
             g_started.push_back(*best);
             g_queued.erase(best);
         }
@@ -837,22 +855,39 @@ void startQueued()
     }
 }
 
-// How many pipelines of the first `rounds` rounds of warm.json the app has made and the browser still owes (0 also where
-// nothing is built ahead: there is nothing to wait for).
-extern "C" int vkwPipelinesLeft(int rounds)
+// What the lines of warm.json are expected to take (by rank), and what those that are back did take.
+static std::map<int, double> g_warm;
+static double g_warmTook = 0, g_warmMeant = 0;
+static double warmMs(int rank) { const auto it = g_warm.find(rank); return it == g_warm.end() ? 0 : it->second; }
+static void warmBack(VkPipeline p, double ms)
 {
+    const double meant = warmMs(rankOf(p));
+    if (meant >= 1000) g_warmTook += ms, g_warmMeant += meant;
+}
+// How long until every pipeline of the first `rounds` rounds of warm.json is compiled: how many are left, and the seconds
+// that should take on this computer (as much slower or faster than warm.json's times as the ones already back were).
+extern "C" int vkwPipelinesLeft(int rounds, double *seconds)
+{
+    if (seconds) *seconds = 0;
     if (vkw_prewarm() <= 0) return 0;
     const int end = rounds * 1000;
     std::lock_guard<std::mutex> l(g_queuedLock);
     std::erase_if(g_started, [](const Queued &q) { return !*q.self || !stillMade(*q.self); });
+    const double speed = (g_warmTook + 10000) / (g_warmMeant + 10000), now = emscripten_get_now();
     int n = 0;
-    for (auto &q : g_started) n += q.rank < end;
+    double longest = 0, sum = 0;
+    auto add = [&](int rank, double since) {
+        const double all = std::max(warmMs(rank), 20.0) * speed, left = std::max(all - since, all * 0.05);
+        longest = std::max(longest, left), sum += left, ++n;
+    };
+    for (auto &q : g_started) if (q.rank < end) add(q.rank, now - q.t0);
     for (auto &q : g_queued)
     {
         if (!*q.self) continue;
-        if (q.rank == -2) q.rank = vkw_warm_rank(pipelineName(*q.self).c_str());
-        n += q.rank >= 0 && q.rank < end && !(*q.self)->layout;
+        if (q.rank == -2) q.rank = rankOf(*q.self), q.turn = turnOf(q.rank);
+        if (q.rank >= 0 && q.rank < end && !(*q.self)->layout) add(q.rank, 0);
     }
+    if (seconds) *seconds = std::max(longest, sum / std::max(g_most, 1)) / 1000;
     return n;
 }
 
@@ -1081,7 +1116,8 @@ WGPUTextureView VkImageView_T::get(bool oneMip)
 }
 
 // ------------------------------------------------------------------------------------------------ instance, device
-static VkPipeline takeEarly(VkPipeline p);              // the pipeline startEarly made for the same shader, or null
+static VkPipeline takeSpare(VkPipeline p);              // a pipeline that is or was the same as p and that nobody has, or null
+static bool makeSpare(VkPipeline p);                    // p is given up: kept for the next one that is the same
 extern "C" {
 VkResult vkCreateInstance(const VkInstanceCreateInfo *, const VkAllocationCallbacks *, VkInstance *o) { initDevice(); *o = (VkInstance)1; return VK_SUCCESS; }
 void vkDestroyInstance(VkInstance, const VkAllocationCallbacks *) {}
@@ -1521,7 +1557,25 @@ VkResult vkCreateShaderModule(VkDevice, const VkShaderModuleCreateInfo *ci, cons
 void vkDestroyShaderModule(VkDevice, VkShaderModule m, const VkAllocationCallbacks *) { delete m; }
 static std::set<VkPipeline> g_pipelines;
 static std::mutex g_pipelinesLock;                      // the app makes pipelines on several threads at once
-static void keep(VkPipeline p) { std::lock_guard<std::mutex> l(g_pipelinesLock); g_pipelines.insert(p); }
+// The app's new pipeline: one it already has that is the same, one compiled before it was asked for, or p itself.
+static VkPipeline keep(VkPipeline p)
+{
+    p->key = fullName(p);
+    std::lock_guard<std::mutex> l(g_pipelinesLock);
+    for (VkPipeline q : g_pipelines)
+        if (q->key == p->key && q->dynViewport == p->dynViewport && q->dynScissor == p->dynScissor && q->dynStencilRef == p->dynStencilRef &&
+            !memcmp(&q->viewport, &p->viewport, sizeof p->viewport) && !memcmp(&q->scissor, &p->scissor, sizeof p->scissor))
+        {
+            ++q->users;
+            delete p;
+            return q;
+        }
+    if (VkPipeline e = takeSpare(p)) delete p, p = e;
+    else queuePipeline(p);
+    p->users = 1;
+    g_pipelines.insert(p);
+    return p;
+}
 static void readSpec(const VkSpecializationInfo *s, std::map<uint32_t, uint32_t> &out)
 {
     if (!s) return;
@@ -1540,10 +1594,7 @@ VkResult vkCreateComputePipelines(VkDevice, VkPipelineCache, uint32_t n, const V
         p->compute = true;
         if (ci[i].stage.module) p->cs = ci[i].stage.module->m;
         readSpec(ci[i].stage.pSpecializationInfo, p->csSpec);
-        if (VkPipeline e = takeEarly(p)) delete p, p = e;
-        else queuePipeline(p);
-        keep(p);
-        o[i] = p;
+        o[i] = keep(p);
     }
     return VK_SUCCESS;
 }
@@ -1587,9 +1638,7 @@ VkResult vkCreateGraphicsPipelines(VkDevice, VkPipelineCache, uint32_t n, const 
         for (auto &c : ci.renderPass->color)
             p->colorFormats.push_back(c.attachment == VK_ATTACHMENT_UNUSED ? WGPUTextureFormat_Undefined : formatInfo(ci.renderPass->att[c.attachment].format).f);
         if (ci.renderPass->hasDepth) p->depthFormat = formatInfo(ci.renderPass->att[ci.renderPass->depth.attachment].format).f;
-        keep(p);
-        queuePipeline(p);
-        o[i] = p;
+        o[i] = keep(p);
     }
     return VK_SUCCESS;
 }
@@ -1602,8 +1651,13 @@ static void unmake(VkPipeline p)
 void vkDestroyPipeline(VkDevice, VkPipeline p, const VkAllocationCallbacks *)
 {
     if (!p) return;
+    {
+        std::lock_guard<std::mutex> l(g_pipelinesLock);
+        if (--p->users > 0) return;
+        g_pipelines.erase(p);
+    }
+    if (makeSpare(p)) return;
     unmake(p);
-    { std::lock_guard<std::mutex> l(g_pipelinesLock); g_pipelines.erase(p); }
     delete p;
 }
 VkResult vkCreatePipelineCache(VkDevice, const VkPipelineCacheCreateInfo *, const VkAllocationCallbacks *, VkPipelineCache *o) { *o = (VkPipelineCache)1; return VK_SUCCESS; }
@@ -1635,42 +1689,174 @@ VkResult vkGetQueryPoolResults(VkDevice, VkQueryPool p, uint32_t first, uint32_t
 }
 } // extern "C"
 
-// Testing (web/tools/live.js, `web reload <shader>`): the page fetched a new text for a shader; every pipeline made
-// from the old one is made again at its next use.
-// The compute shaders that Planetarium's first frame waits for longest: the app makes their pipelines late in its start, so
-// they are compiled from the moment there is a device, and handed over when it asks (takeEarly). The cloud noise's, which a
-// full mode bakes with the moment it is picked, takes its turn in the queue.
-static std::map<std::string, VkPipeline> g_early;
-void vkw::startEarly()
+// Spare pipelines, by name and state: what is compiled before the app asks for it (vkwWarm, from warm.json: the app makes some
+// of its pipelines late in its start, and some only when a window opens), and what the app gave up (a resized window makes the
+// sky's again: 40 s of compiling, were they not kept). A WebGPU pipeline knows nothing of the pass or the sizes it draws with.
+static std::multimap<std::string, VkPipeline> g_spare;
+static std::mutex g_spareLock;
+// Everything of a render pipeline that its compile depends on besides the shaders, as numbers. warm.json carries it for the
+// ones to be compiled before the app has made them (a traced run logs it with a pipeline's first use; web/tools/warm_list.py).
+std::string vkw::stateText(VkPipeline p)
 {
-    if (vkw_prewarm() <= 0) return;
-    for (const char *n : {"cloud_march.comp", "sat_occlusion_light.comp", "sat_orbit.comp", "sat_occlusion_heavy.comp", "cloud_v2_noise.comp"})
+    if (p->compute) return "";
+    std::string s;
+    auto n = [&](int64_t v) { s += (s.empty() ? "" : ",") + std::to_string(v); };
+    n(p->topology), n(p->raster.cullMode), n(p->raster.frontFace), n(p->samples), n(p->dynBias);
+    n(p->raster.depthBiasEnable);
+    if (p->raster.depthBiasEnable) for (float f : {p->raster.depthBiasConstantFactor, p->raster.depthBiasClamp, p->raster.depthBiasSlopeFactor}) n((int64_t)std::floor(f * 1000 + 0.5f));
+    n(p->depthFormat), n(p->hasDs);
+    if (p->hasDs)
     {
-        std::ifstream f(std::string("shaders/") + n + ".spv", std::ios::binary);
-        const std::string text((std::istreambuf_iterator<char>(f)), {});
-        if (text.empty()) continue;
-        auto *p = new VkPipeline_T;
-        p->compute = true;
-        p->cs = parseModule(text.data(), text.size());
-        g_early[pipelineName(p)] = p;
-        if (p->cs->name == "cloud_v2_noise.comp") { queuePipeline(p); continue; }
-        pipelinesAsync = true;
-        prepare(p);
-        pipelinesAsync = false;
-        std::lock_guard<std::mutex> l(g_queuedLock);
-        g_started.push_back({p->self, 0});
+        const auto &d = p->ds;
+        n(d.depthTestEnable), n(d.depthWriteEnable), n(d.depthCompareOp), n(d.stencilTestEnable);
+        if (d.stencilTestEnable)
+            for (const auto *f : {&d.front, &d.back})
+                n(f->failOp), n(f->passOp), n(f->depthFailOp), n(f->compareOp), n(f->compareMask), n(f->writeMask), n(f->reference);
     }
+    n((int64_t)p->vb.size());
+    for (auto &b : p->vb) n(b.binding), n(b.stride), n(b.inputRate);
+    n((int64_t)p->va.size());
+    for (auto &a : p->va) n(a.location), n(a.binding), n(a.format), n(a.offset);
+    n((int64_t)p->colorFormats.size());
+    for (auto f : p->colorFormats) n(f);
+    n((int64_t)p->blend.size());
+    for (auto &b : p->blend)
+    {
+        n(b.blendEnable), n(b.colorWriteMask);
+        if (b.blendEnable) n(b.srcColorBlendFactor), n(b.dstColorBlendFactor), n(b.colorBlendOp), n(b.srcAlphaBlendFactor), n(b.dstAlphaBlendFactor), n(b.alphaBlendOp);
+    }
+    return s;
 }
-static VkPipeline takeEarly(VkPipeline p)
+static bool readState(VkPipeline p, const char *t)
 {
-    std::lock_guard<std::mutex> l(g_queuedLock);
-    const auto it = g_early.find(pipelineName(p));
-    if (it == g_early.end() || it->second->failed) return nullptr;
+    bool ok = true;
+    auto n = [&]() -> int64_t {
+        char *e = nullptr;
+        const long long v = strtoll(t, &e, 10);
+        if (e == t) return ok = false, 0;
+        t = *e == ',' ? e + 1 : e;
+        return v;
+    };
+    p->topology = (VkPrimitiveTopology)n(), p->raster.cullMode = (VkCullModeFlags)n(), p->raster.frontFace = (VkFrontFace)n();
+    p->samples = (VkSampleCountFlagBits)n(), p->dynBias = n();
+    if ((p->raster.depthBiasEnable = (VkBool32)n()))
+        for (float *f : {&p->raster.depthBiasConstantFactor, &p->raster.depthBiasClamp, &p->raster.depthBiasSlopeFactor}) *f = (float)n() / 1000.f;
+    p->depthFormat = (WGPUTextureFormat)n(), p->hasDs = n();
+    if (p->hasDs)
+    {
+        auto &d = p->ds;
+        d.depthTestEnable = (VkBool32)n(), d.depthWriteEnable = (VkBool32)n(), d.depthCompareOp = (VkCompareOp)n(), d.stencilTestEnable = (VkBool32)n();
+        if (d.stencilTestEnable)
+            for (auto *f : {&d.front, &d.back})
+                f->failOp = (VkStencilOp)n(), f->passOp = (VkStencilOp)n(), f->depthFailOp = (VkStencilOp)n(), f->compareOp = (VkCompareOp)n(),
+                f->compareMask = (uint32_t)n(), f->writeMask = (uint32_t)n(), f->reference = (uint32_t)n();
+    }
+    p->vb.resize((size_t)n() & 15);
+    for (auto &b : p->vb) b.binding = (uint32_t)n(), b.stride = (uint32_t)n(), b.inputRate = (VkVertexInputRate)n();
+    p->va.resize((size_t)n() & 15);
+    for (auto &a : p->va) a.location = (uint32_t)n(), a.binding = (uint32_t)n(), a.format = (VkFormat)n(), a.offset = (uint32_t)n();
+    p->colorFormats.resize((size_t)n() & 15);
+    for (auto &f : p->colorFormats) f = (WGPUTextureFormat)n();
+    p->blend.resize((size_t)n() & 15);
+    for (auto &b : p->blend)
+    {
+        b.blendEnable = (VkBool32)n(), b.colorWriteMask = (VkColorComponentFlags)n();
+        if (b.blendEnable)
+            b.srcColorBlendFactor = (VkBlendFactor)n(), b.dstColorBlendFactor = (VkBlendFactor)n(), b.colorBlendOp = (VkBlendOp)n(),
+            b.srcAlphaBlendFactor = (VkBlendFactor)n(), b.dstAlphaBlendFactor = (VkBlendFactor)n(), b.alphaBlendOp = (VkBlendOp)n();
+    }
+    return ok && !*t;
+}
+static VkPipeline takeSpare(VkPipeline p)
+{
+    if (vkw_prewarm() <= 0) return nullptr;
+    std::lock_guard<std::mutex> l(g_spareLock);
+    const auto it = g_spare.find(p->key);
+    if (it == g_spare.end()) return nullptr;
     VkPipeline e = it->second;
-    e->csSpec = p->csSpec;
-    g_early.erase(it);
+    g_spare.erase(it);
+    e->csSpec = p->csSpec, e->vsSpec = p->vsSpec, e->fsSpec = p->fsSpec;
+    e->dynViewport = p->dynViewport, e->dynScissor = p->dynScissor, e->dynStencilRef = p->dynStencilRef;
+    e->viewport = p->viewport, e->scissor = p->scissor;
     return e;
 }
+static bool makeSpare(VkPipeline p)
+{
+    if (vkw_prewarm() <= 0 || p->failed || !p->layout) return false;    // (nothing was compiled for it)
+    std::lock_guard<std::mutex> l(g_spareLock);
+    g_spare.emplace(p->key, p);
+    return true;
+}
+static std::map<std::string, std::weak_ptr<Module>> g_moduleFiles;
+static std::shared_ptr<Module> moduleFile(const std::string &n)
+{
+    if (auto m = g_moduleFiles[n].lock()) return m;
+    std::ifstream f("shaders/" + n + ".spv", std::ios::binary);
+    const std::string text((std::istreambuf_iterator<char>(f)), {});
+    if (text.empty()) return nullptr;
+    auto m = parseModule(text.data(), text.size());
+    g_moduleFiles[n] = m;
+    return m;
+}
+// "cloud_v2_walk.comp[2=0,4=1]": the shader and its constants.
+static std::shared_ptr<Module> moduleOf(std::string n, std::map<uint32_t, uint32_t> &spec, bool &all)
+{
+    const size_t b = n.find('[');
+    all = b == std::string::npos;
+    if (!all)
+        for (const char *t = n.c_str() + b; *t == '[' || *t == ',';)
+        {
+            char *e = nullptr;
+            const uint32_t id = (uint32_t)strtoul(t + 1, &e, 10);
+            if (*e != '=') break;
+            spec[id] = (uint32_t)strtol(e + 1, &e, 10);
+            t = e;
+        }
+    auto m = moduleFile(n.substr(0, b));
+    if (m && all && !m->overrides.empty()) return nullptr;      // (which constants? the app's own pipeline has them)
+    return m;
+}
+// The first `rounds` rounds of warm.json are wanted, `most` compiles at a time (0: as many as the page says): everything in
+// them that can be made without the app goes into the queue now.
+extern "C" void vkwWarm(int rounds, int most)
+{
+    if (vkw_prewarm() <= 0) return;
+    g_most = most > 0 ? std::min(most, vkw_prewarm()) : vkw_prewarm();
+    static int have = 0;
+    g_rounds = std::max(g_rounds, rounds);
+    for (int r = have; r < rounds; ++r) vkw_warm_fetch(r);
+    for (; have < rounds; ++have)
+        for (int i = 0;; ++i)
+        {
+            char *line = vkw_warm_line(have, i);
+            if (!line) break;
+            char name[256], state[1024];
+            double ms = 0;
+            const int got = sscanf(line, "%255s %lf %1023s", name, &ms, state);
+            free(line);
+            if (got < 2) continue;
+            g_warm[1000 * have + i] = ms;
+            const std::string n = name;
+            const size_t plus = n.find('+');
+            auto *p = new VkPipeline_T;
+            bool all = false;
+            if (plus == std::string::npos) p->compute = true, p->cs = moduleOf(n, p->csSpec, all);
+            else if (got == 3)
+            {
+                p->vs = moduleOf(n.substr(0, plus), p->vsSpec, all);
+                if (n.substr(plus + 1) != "-" && !(p->fs = moduleOf(n.substr(plus + 1), p->fsSpec, all))) p->vs = nullptr;
+                if (p->vs && !readState(p, state)) logf(2, "warm.json: the state of %s does not read", name), p->vs = nullptr;
+            }
+            if (!p->cs && !p->vs) { delete p; continue; }
+            p->key = fullName(p);
+            std::lock_guard<std::mutex> l(g_pipelinesLock);
+            if (std::any_of(g_pipelines.begin(), g_pipelines.end(), [&](VkPipeline q) { return q->key == p->key; })) { delete p; continue; }    // (the app was first)
+            { std::lock_guard<std::mutex> l2(g_spareLock); g_spare.emplace(p->key, p); }
+            queuePipeline(p);
+        }
+    startQueued();
+}
+void vkw::startEarly() { g_prewarm = vkw_prewarm_js(); vkwWarm(1, 0); }
 static bool drawable(VkPipeline p) { return std::any_of(p->rp.begin(), p->rp.end(), [](auto &v) { return v.p != nullptr; }); }
 // The sky's shaders for tiles of one kind (only sky, sea, land) are the mixed one with parts cut away, minutes to compile
 // together: until such a one is there the mixed one draws its tiles. Null: draw with p itself.
@@ -1680,12 +1866,14 @@ VkPipeline vkw::standIn(VkPipeline p)
     if (!ahead || p->compute || !p->fs || p->fs->name.rfind("sat_sky_taa_", 0) || drawable(p)) return nullptr;
     auto is = [](VkPipeline q, const char *s) { return q->fs && q->fs->name.find(s) != std::string::npos; };
     if (!is(p, "_only") && !is(p, "_ocean") && !is(p, "_terrain")) return nullptr;
-    if (vkw_warm_rank(pipelineName(p).c_str()) < 0) return nullptr;
+    if (rankOf(p) < 0) return nullptr;
     std::lock_guard<std::mutex> l(g_pipelinesLock);
     for (VkPipeline q : g_pipelines)
-        if (is(q, "sat_sky_taa_mixed") && !q->failed && q->colorFormats == p->colorFormats && q->depthFormat == p->depthFormat) return q;
+        if (is(q, "sat_sky_taa_clip") && q->ds.stencilTestEnable == p->ds.stencilTestEnable && !q->failed && q->colorFormats == p->colorFormats && q->depthFormat == p->depthFormat) return q;
     return nullptr;
 }
+// Testing (web/tools/live.js, `web reload <shader>`): the page fetched a new text for a shader; every pipeline made
+// from the old one is made again at its next use.
 EM_JS(char *, vkw_take_reload, (), { const q = Module.vkwReload; return q && q.length ? stringToNewUTF8(q.shift()) : 0; });
 void vkw::takeReloads()
 {
@@ -1707,6 +1895,12 @@ void vkw::takeReloads()
             p->failed = p->pending = false;
             ++n;
         }
+        std::erase_if(g_spare, [&](auto &kv) {
+            VkPipeline p = kv.second;
+            for (auto &sh : {p->vs, p->fs, p->cs}) if (sh && sh->name == m->name) { unmake(p); delete p; return true; }
+            return false;
+        });
+        g_moduleFiles.erase(m->name);
         logf(0, "reloaded %s: %d pipelines", m->name.c_str(), n);
     }
 }
