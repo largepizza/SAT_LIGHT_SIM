@@ -424,9 +424,10 @@ void SatelliteSim::init(VulkanContext &ctx)
     auto crashSentinelPath = std::filesystem::path(userDataDir_) / "session.lock";
     bool crashDetected = std::filesystem::exists(crashSentinelPath);
     // Startup graphics chooser (SatelliteSimBootChooser.cpp): the tier this launch starts on is known
-    // now — the chooser's pick, else the saved preset (or the crash path's forced Planetarium). On a light
-    // tier the FULL sat_sky.frag pipelines are never built at init (ensureFullSkyPipelines builds them
-    // the first frame they are needed), so a weak machine never compiles them just to start.
+    // now — the chooser's pick, else the saved preset (or the crash path's forced Planetarium). On Potato
+    // the FULL sat_sky.frag pipelines are never built at init (ensureFullSkyPipelines builds them
+    // the first frame they are needed), so a weak machine never compiles them just to start. Without clouds (Planetarium
+    // too) their pipelines and noise volumes wait the same way (ensureCloudsV2Full).
     peekBootSettings();
     {
         int mode = bootChoiceMode;
@@ -438,7 +439,10 @@ void SatelliteSim::init(VulkanContext &ctx)
                                                                                                    : 0;
         else if (mode < 0)
             mode = deviceRecommendedBootMode(ctx); // a first run seeds from the device
-        fullSkyDeferred = mode >= 1;
+        const bool liteMask = bootChoiceMode < 0 && !crashDetected && bootPeekPreset == (int)GraphicsPreset::Custom &&
+                              (bootPeekMask & 524288u) != 0u;
+        fullSkyDeferred = mode == 2 || liteMask;
+        cloudsDeferred = mode >= 1;
         if (fullSkyDeferred)
             Log::line("init: light tier — full sky pipelines deferred");
     }
@@ -2865,7 +2869,8 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                     if (cand[i].second == ti) return (int)i;
                 return -1;
             };
-            const bool bvOn = cv2BeamVolOn > 0.5f && !(debugDisableMask & 128u);
+            // (the volume is the light in the CLOUDS round a site: without them the beams light the ground themselves)
+            const bool bvOn = cv2BeamVolOn > 0.5f && !(debugDisableMask & 128u) && !cloudsV2Off();
             // A cut (a bookmark, a report's view, `observer`: the eye more than 20 km from where it was a frame ago; the
             // first frame): every fade ends at once, as before the fades, on that frame and the 8 after it (the beams
             // here are a readback 2 frames old: the new place's sites are not ranked on the frame of the jump).
@@ -3608,11 +3613,13 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         // Layer 1: high cirrus shell
         // Off while the volumetric high layer draws the cirrus (clouds v2): this switches off both the
         // flat paste and cirrusMarchCS. Kept as the stand-in when the volumetric march is knocked out
-        // (Planetarium / Potato) or the high layer is off.
+        // (Potato, the Performance tab) or the high layer is off.
         {
             const bool v2High = cv2HighAmount > 0.0f && (debugDisableMask & 32768u) == 0u;
             cp.layers[1] = {cloudTopAltM, 2.0f, 0.15f, 2.0f, 0.5f, 0.4f, v2High ? 0.0f : 1.0f, 0.0f};
         }
+        if (cloudsNotDrawn()) // Planetarium: no flat deck stands in
+            cp.layers[0].enabled = cp.layers[1].enabled = 0.0f;
         // Layers 2-3: unused
         cp.layers[2] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
         cp.layers[3] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
@@ -3763,6 +3770,13 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
     // shader early-return; the dispatch + barriers still ran every frame.)
     // The terrain height clipmap: this frame's windows + the bake of what came into them (also with the depth pass
     // knocked out: the sky pass reads it).
+    {
+        // The terrain raster's target at this frame's size, before anything binds a set that names it (made in
+        // recordTerrainRaster it invalidated the first frame's command buffer, and the first after a scale change).
+        const GpuCloudParams &cpNow = *static_cast<const GpuCloudParams *>((const void *)cloudParamsMapped);
+        if (terrainRasterWanted(cpNow))
+            ensureTerrainRasterTarget(ctx, (uint32_t)(cpNow.skyScreenW + 0.5f), (uint32_t)(cpNow.skyScreenH + 0.5f));
+    }
     recordTerrainClip(cmd, ctx, obsDir, *static_cast<const GpuCloudParams *>((const void *)cloudParamsMapped));
     if ((debugDisableMask & 1024u) == 0u)
     {
@@ -9462,7 +9476,7 @@ void SatelliteSim::recordDraw(VkCommandBuffer cmd, VulkanContext &ctx, float dt)
             // Potato preset (bit 262144): swap in the minimal fragment shader. sat_sky.frag is
             // ~490 ms/frame on a 2015 AMD GPU via MoltenVK — the whole frame — and no quality
             // slider or knockout reduces it. Same layout / descriptor set / push constant.
-            // Planetarium-tier (bit 524288): the -DSKY_LITE variant (heaviest subsystems cut).
+            // Bit 524288: the -DSKY_LITE variant (heaviest subsystems cut; Planetarium until 2026-12-23).
             // 262144 wins if both are somehow set.
             VkPipeline skyPipe = (debugDisableMask & 262144u)   ? skyBgMinimalPipeline
                                  : (debugDisableMask & 524288u) ? skyBgLitePipeline
@@ -10586,7 +10600,7 @@ void SatelliteSim::finishIntro(bool cutShort)
                  kGraphicsPresetNames[(int)graphicsPreset]);
         graphicsAutoNoticeTimer = 8.0f;
     }
-    // The light presets (Planetarium, Potato) draw no clouds and a simpler terrain, sky and sea. A first run's opening
+    // The light presets (Planetarium, Potato) draw no clouds, and Potato a simpler terrain, sky and sea. A first run's opening
     // that ends on one says so and where to change it, once a session (2026-11-18: what the card tutorial's last
     // card said), whatever put it there: the benchmark above, the startup chooser, crash recovery or the hardware
     // default. A replay is not a first run; `intro play first=1` / `bench=1` are (the harness).
@@ -16180,7 +16194,7 @@ void SatelliteSim::createSkyBgPipeline(VulkanContext &ctx)
             throw std::runtime_error("SatelliteSim: failed to create minimal sky background pipeline");
         vkDestroyShaderModule(ctx.device, minFrag, nullptr);
 
-        // Planetarium-tier variant — sat_sky.frag built with -DSKY_LITE (bit 524288).
+        // The small variant — sat_sky.frag built with -DSKY_LITE (bit 524288).
         VkShaderModule liteFrag = ctx.loadShader(skyLiteFragSpvOverride.empty() ? "shaders/sat_sky_lite.frag.spv" : skyLiteFragSpvOverride.c_str());
         VkPipelineShaderStageCreateInfo liteStages[2] = {stages[0], stages[1]};
         liteStages[1].module = liteFrag;

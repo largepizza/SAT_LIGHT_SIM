@@ -9850,8 +9850,7 @@ void SatelliteSim::applyGraphicsPreset(GraphicsPreset p)
     // documented math-safe fallback, same as the ones above.
     static constexpr uint32_t kBitSceneDepth = 1024u, kBitBeamRayLoop = 8192u,
                               kBitCirrusMarch = 16384u, kBitCloudMarch = 32768u,
-                              kBitSkyGlowLoop = 65536u, kBitMinimalSky = 262144u,
-                              kBitLiteSky = 524288u; // sat_sky.frag -DSKY_LITE variant (Planetarium)
+                              kBitSkyGlowLoop = 65536u, kBitMinimalSky = 262144u;
 
     struct PresetValues
     {
@@ -9891,35 +9890,14 @@ void SatelliteSim::applyGraphicsPreset(GraphicsPreset p)
              1.0f, 0.0f, 160.0f, 3.0f, 0.025f, 6.0f, 20.0f, 2.0f, 3.0f, 5.0f, 3.0f, 50000.0f, 100000.0f, 5000.0f, 10000.0f};
         break;
     case GraphicsPreset::Planetarium:
-        // v1.0 experience: flat textured Earth (cloudCoverage 0 — no cloud layer at all), terrain
-        // relief and ocean reflection off (the sea-level sphere / flat ocean fallbacks already
-        // exist and are exactly what "terrain off" looks like), every nightglow phenomenon off.
-        // Ocean sea/detail octaves still run full quality (3/5) even though reflection itself is
-        // knocked out — those two octave counts drive the height-trace/wave-normal geometry the
-        // flat-ocean fallback still uses, and are cheap enough to never scale down (user directive
-        // 2026-08-04: "never compromise on ocean quality"); reflSamples is the one ocean slider
-        // still turned down here since kBitOceanRefl makes it a true no-op at this tier.
-        // kBitLiteSky (SKY_OPTIMIZATION_PLAN.md Phase 1): sat_sky.frag compiled with -DSKY_LITE —
-        // Milky Way / 64-bin sky-glow loop / cirrus+high cloud layers / the 3x3 cloud rgb blur /
-        // aurora surface glow / per-atmosphere-step city-upwelling + airglow #ifdef'd out, for weak
-        // GPUs (2015 AMD via MoltenVK) where the full shader collapses fragment occupancy (measured
-        // 2 -> 22 FPS on the 2015 target). The full shader stays the default for Medium+ and any GPU
-        // that can run it. Phase 2: atmosphere march viewSamplesMin/Max 6/48 -> 4/10, and the two
-        // volumetric-cloud compute kernels knocked out (kBitCloudMarch/kBitCirrusMarch — coverage
-        // is 0 at this tier so they march nothing but still cost a dispatch + the sample below).
-        // 2026-11-22 (issue_20261121_160405, the user: "due to the sky step min budget, there are some appreciable
-        // banding near the zenith at twilight. We can raise that up a tad"): viewSamplesMin 4 -> 5, the max stays 10.
-        // The step count is a whole number that follows the ray's length (4 looking up, +1 every ~25 km of path), and
-        // each change of it was a ring round the zenith: with SKY_LITE's step integral (sat_sky.frag atmStepAttn, the
-        // same day) the largest ring at twilight is under half of what it was at 5, not yet at 4
-        // (render-pipeline.md "Planetarium's twilight"). Rays below ~30 deg of elevation are at the max either way.
-        // 2026-11-27 (v1.2.1, the 2015 MacBook's R9 M370X over MoltenVK): viewSamplesMax 10 -> 6. The march is over half
-        // of this tier's frame there (knockout: 60.4 -> 28.2 ms), and the low sky's 10 steps the most of it: 60.6 ->
-        // 51.8 ms at night (16.5 -> 19.3 FPS), 3 reps interleaved in one app. The look moves under 4 levels near the
-        // zenith at sunset and ~1 level mean looking west (render-pipeline.md "Planetarium on the 2015 MacBook").
-        v = {kBitTerrain | kBitOceanRefl | kBitAirglowRed | kBitAurora | kBitBeams | kBitCloudShadow |
-                 kBitBeamBlock | kBitFog | kBitLiteSky | kBitCloudMarch | kBitCirrusMarch,
-             1.0f, 0.0f, 160.0f, 3.0f, 0.025f, 5.0f, 6.0f, 2.0f, 3.0f, 5.0f, 3.0f, 50000.0f, 100000.0f, 5000.0f, 10000.0f};
+        // Low without the clouds (2026-12-23, the user: "it may just be worth it to have the streamed terrain in
+        // Planetarium, where the jump to low just adds the clouds. Potato can stay potato"). Low's row, with both cloud
+        // marches, their shadow and what they block of the beams knocked out and no coverage. That pair of bits
+        // (cloudlessOn) also leaves out the launch plumes and the wildfire smoke: the user, 2026-11-22: "I don't think
+        // plumes in planetarium mode are necessary" (they are also ~4 ms of a frame's CPU). Measured against the flat
+        // Earth of before (SKY_LITE): render-pipeline.md "Planetarium is Low without the clouds".
+        v = {kBitCloudMarch | kBitCirrusMarch | kBitCloudShadow | kBitBeamBlock,
+             0.5f, 0.0f, 180.0f, 4.0f, 0.024f, 6.0f, 96.0f, 2.0f, 3.0f, 5.0f, 6.0f, 50000.0f, 400000.0f, 80000.0f, 160000.0f};
         break;
     case GraphicsPreset::Low:
         // Terrain stays on (a bare sea-level sphere with no relief reads as more "wrong" than
@@ -10009,7 +9987,7 @@ void SatelliteSim::applyGraphicsPreset(GraphicsPreset p)
     // ensureCv2CdcBuf) and 0.9-1.8 ms/frame cell-check/bake overhead on half-res sparse clouds.
     // terrainRaster: 4 = un-lifted true surface (Low), 5 = 2-tap refined true surface (Medium/High), 1 = conservative seed (Ultra).
     {
-        const bool isLow = (p == GraphicsPreset::Low);
+        const bool isLow = (p == GraphicsPreset::Low || p == GraphicsPreset::Planetarium);
         const bool isMedOrHigh = (p == GraphicsPreset::Medium || p == GraphicsPreset::High);
         cv2DeepLightT = isLow ? 0.30f : 0.10f;
         cv2OpacityStopT = isLow ? 0.06f : 0.0f;
@@ -10021,11 +9999,10 @@ void SatelliteSim::applyGraphicsPreset(GraphicsPreset p)
     }
     // Procedural terrain detail (terrain_detail.glsl). Measured with the harness on an RTX 3070 Ti:
     // +3 ms at Medium in the Anchorage worst case (10.0 vs 6.9 ms), +5-8 ms at High on the ground in
-    // mountains, ~+1 ms from aircraft altitude. Off on the integrated-GPU tiers — and on Planetarium /
-    // Potato the sky shader could not draw it anyway, while scene_depth.comp would still march it.
+    // mountains, ~+1 ms from aircraft altitude. Off on Potato: its sky shader could not draw it anyway, while
+    // scene_depth.comp would still march it.
     {
-        const bool detail = p == GraphicsPreset::Low || p == GraphicsPreset::Medium || p == GraphicsPreset::High ||
-                            p == GraphicsPreset::Ultra;
+        const bool detail = p != GraphicsPreset::Potato;
         terrainDetailStrength = detail ? 1.0f : 0.0f;
         terrainShadowStrength = detail ? 1.0f : 0.0f;
         terrainMaterialStrength = detail ? 1.0f : 0.0f;

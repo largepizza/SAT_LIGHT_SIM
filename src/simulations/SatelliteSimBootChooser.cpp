@@ -7,8 +7,9 @@
 // exists then. This file is the sim's half:
 //   prepareBootChooser  — what to offer and pre-select (a cheap look at settings.json + the crash sentinel)
 //   setBootChoice       — the pick, applied in init() after loadSettings (applyBootChoice)
-//   fullSkyDeferred     — on a light tier init() never builds the three FULL sat_sky.frag pipelines;
+//   fullSkyDeferred     — on Potato init() never builds the three FULL sat_sky.frag pipelines;
 //                         ensureFullSkyPipelines() builds them the first frame anything needs them
+//   cloudsDeferred      — the same for the clouds' pipelines and noise volumes, on Planetarium too
 //   updateBootSafetyNet — the first seconds after loading at > 250 ms a frame step one tier down
 #include "../FrameProfile.h"
 #include "SatelliteSim.h"
@@ -27,7 +28,7 @@
 
 namespace
 {
-    constexpr uint32_t kBitMinimalSkyB = 262144u, kBitLiteSkyB = 524288u;
+    constexpr uint32_t kBitMinimalSkyB = 262144u, kBitLiteSkyB = 524288u, kBitNoCloudsB = 32768u | 16384u;
     // The chooser's options (App shows them in this order).
     enum BootMode : int
     {
@@ -45,7 +46,7 @@ namespace
         { // a hand-tuned Custom: whichever sky its knockout mask draws
             if (mask & kBitMinimalSkyB)
                 return kBootPotato;
-            if (mask & kBitLiteSkyB)
+            if ((mask & kBitLiteSkyB) || (mask & kBitNoCloudsB) == kBitNoCloudsB)
                 return kBootPlanetarium;
         }
         return kBootFull;

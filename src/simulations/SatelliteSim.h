@@ -186,7 +186,7 @@ enum class FpsCapMode
 // whatever is currently loaded/set — don't overwrite it with a preset table."
 enum class GraphicsPreset
 {
-    Planetarium, // v1.0 experience: flat textured Earth, stars, satellites, atmosphere. No clouds. The
+    Planetarium, // Low without the clouds (2026-12-23; until then a flat Earth, SKY_LITE), nor plumes, nor smoke. The
                  // first-run seed for integrated GPUs (seedGraphicsPresetFromDevice).
     Low,         // Medium's effects (volumetric clouds, aurora, beams, fog, terrain detail) at 50% render scale
     Medium,      // mainstream discrete GPU — volumetric clouds/terrain at reduced budgets, 67% render scale
@@ -5966,7 +5966,7 @@ private:
     uint32_t debugDisableMask = 0;
     static constexpr uint32_t kDebugBitSatOcclusion = 1048576u;
     static constexpr uint32_t kDebugBitMeshes = 2097152u; // Phase 4c: no satellite meshes in the scene
-    // No meshes: the knockout and Potato (262144: sat_sky_minimal.frag has no mesh composite). Planetarium / SKY_LITE
+    // No meshes: the knockout and Potato (262144: sat_sky_minimal.frag has no mesh composite). SKY_LITE
     // (524288) draws them since 2026-11-21 (issue_20261121_160405: its sky shader composites the mesh targets), but
     // without env probes or sharp reflections (kNoEnvBits: each is a render of the FULL sky shader from the
     // satellite, which that tier exists to avoid; the models take the analytic Earth light of earth_env.glsl).
@@ -7562,28 +7562,30 @@ private:
     bool weatherUnavailable() const { return cloudsV2Off(); }
     // The Potato sky (knockout 262144): no meshes, no cloud composite, no dust / plume list.
     bool potatoSkyOn() const { return (debugDisableMask & 262144u) != 0u; }
-    // Planetarium's SKY_LITE or Potato: no env probes (kNoEnvBits), no procedural ground.
+    // SKY_LITE (Planetarium until 2026-12-23) or Potato: no env probes (kNoEnvBits), no procedural ground.
     bool lightSkyOn() const { return (debugDisableMask & (262144u | 524288u)) != 0u; }
     // Wildfire smoke (the streaks, the smoke at the flames, the palls and the smoke layer) is built and drawn: not on
     // Planetarium or Potato (2026-11-21, issue_20261121_160405 shot 8). The fires themselves (points, flames, embers,
     // their light) are: none of them reads the smoke.
-    bool wildfireSmokeDrawn() const { return !lightSkyOn(); }
+    bool wildfireSmokeDrawn() const { return !lightSkyOn() && !cloudlessOn(); }
     // Launch plumes (the exhaust parcels and their Gaussians, the plume bricks, the launches' noctilucent clouds) are
     // built and drawn: not on Planetarium or Potato (2026-11-22, issue_20261121_160405: near a twilight launch the
     // plume pass was 9.9 ms of Planetarium's 13.5-ms frame). The rocket's point, its 3D model, its flame's Gaussians and
     // its engine light are drawn there: none of them reads the plume.
-    bool launchPlumesDrawn() const { return !lightSkyOn(); }
-    // No cloud of any kind is drawn (2026-11-22): Planetarium's SKY_LITE with the volumetric clouds knocked out. It
-    // compiles no flat cloud layer (sat_sky.frag evalCloudLayer), so no cloud setting draws anything there. Not Potato
-    // (sat_sky_minimal.frag keeps its flat deck) and not the full shader with the march knocked out (its flat stand-in).
-    bool cloudsNotDrawn() const { return cloudsV2Off() && (debugDisableMask & 524288u) != 0u && !potatoSkyOn(); }
+    bool launchPlumesDrawn() const { return !lightSkyOn() && !cloudlessOn(); }
+    // Both cloud marches knocked out: a graphics mode without clouds (Planetarium, Potato), not the Performance tab's
+    // single knockout (32768 alone, which leaves the flat stand-in and the plumes).
+    bool cloudlessOn() const { return (debugDisableMask & (32768u | 16384u)) == (32768u | 16384u); }
+    // No cloud of any kind is drawn (2026-11-22): Planetarium. Its flat layers are off too (GpuCloudParams::layers), so no
+    // cloud setting draws anything there. Not Potato (sat_sky_minimal.frag keeps its flat deck).
+    bool cloudsNotDrawn() const { return cloudlessOn() && !potatoSkyOn(); }
     // What a Watch / Go needs to land on something visible. tierNeedReason = nullptr when this graphics mode draws
     // it, else a short line for the disabled button's tooltip (SatelliteSimBookmarks.cpp, SatelliteSimSkyEvents.cpp,
     // SatelliteSimMissions.cpp).
     enum TierNeed : uint32_t
     {
         kNeedClouds = 1u,  // the volumetric clouds (storms, rain, snow, rainbows): off on Planetarium and Potato
-        kNeedAurora = 2u,  // the aurora (knockout 32): off on Planetarium and Potato
+        kNeedAurora = 2u,  // the aurora (knockout 32): off on Potato
         kNeedEclipse = 4u, // the Moon over the Sun / in the Earth's shadow: sat_sky_minimal.frag draws neither
     };
     static_assert(kNeedEclipse == 4u, "SatelliteSimSkyEvents.cpp skyKindNeeds() writes it as 4u");
@@ -11214,10 +11216,11 @@ private:
     bool bootPeekDone = false, bootPeekHasFile = false, bootPeekCrash = false, bootPeekAsk = true;
     int bootPeekPreset = -1;      // display.graphics_preset as saved (-1 = none)
     uint32_t bootPeekMask = 0;    // display.debug_disable_mask as saved
-    // Tier pipeline deferral: on a light tier (Planetarium / Potato) the three FULL sat_sky.frag
+    // Tier pipeline deferral: on Potato (and a hand-tuned SKY_LITE mask) the three FULL sat_sky.frag
     // pipelines (the inline sky, the low-res prepass, the SKY_TAA pass) are not created at init or on a
     // resize; ensureFullSkyPipelines() creates them the first frame anything needs them.
     bool fullSkyDeferred = false;
+    bool cloudsDeferred = false; // this launch starts without clouds (Planetarium, Potato): cv2FullDeferred's first value
     // The safety net: the first seconds of frames after loading, wall clock (updateBootSafetyNet).
     bool bootSafetyDone = false;
     double bootSafetyT0 = 0.0, bootSafetyPrevT = 0.0;
@@ -11425,6 +11428,7 @@ private:
     std::string cv2LastSpv[6];          // the last `shaders reload` overrides (march, resolve, lightning, composite, cdc, far)
     void writeCloudsV2ConsumerDescriptors(VulkanContext &ctx); // cloud_march / beam_self_march bindings
     void recordCloudsV2(VkCommandBuffer cmd, VulkanContext &ctx, const CloudMarchPC &cpc);
+    void recordSkyAp(VkCommandBuffer cmd, const CloudMarchPC &cpc, bool beside); // the sky's aerial-perspective volume, with or without clouds
     void fillCloudsV2Params(VulkanContext &ctx, const CloudMarchPC &cpc);
     void createSceneDepthDescriptors(VulkanContext &ctx);
     void createSceneDepthPipeline(VulkanContext &ctx);

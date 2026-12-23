@@ -792,11 +792,14 @@ void SatelliteSim::createCloudsV2(VulkanContext &ctx)
     // Always build Sun LUT pipeline (small, needed by Planetarium's SKY_LITE twilight).
     cv2SunLutPipeline = makeComputePipeline(ctx, "shaders/cloud_v2_sunlut.comp.spv", cv2MarchPipeLayout);
 
-    cv2FullDeferred = fullSkyDeferred;
+    cv2FullDeferred = fullSkyDeferred || cloudsDeferred;
     if (!cv2FullDeferred)
         initCloudsV2FullResources(ctx);
     else
         Log::line("clouds v2: light tier — volumetric cloud pipelines and 3D noise bakes deferred");
+    // (the sky's aerial perspective, not the clouds': recordSkyAp)
+    if (cv2FullDeferred && !fullSkyDeferred)
+        skyApPipeline = makeComputePipeline(ctx, "shaders/sky_ap.comp.spv", skyApPipeLayout);
 
     // Static descriptors of both march sets and both resolve sets (screen-sized ones written by createCloudsV2Targets).
     {
@@ -926,7 +929,8 @@ void SatelliteSim::initCloudsV2FullResources(VulkanContext &ctx)
     for (int i = 0; i < kCv2LtParts; ++i)
         addJ(&cv2LightningPipelines[i], kCv2LtSpv[i], cv2MarchPipeLayout);
     addJ(&cv2FroxPipeline, "shaders/cloud_v2_froxel.comp.spv", cv2MarchPipeLayout);
-    addJ(&skyApPipeline, "shaders/sky_ap.comp.spv", skyApPipeLayout);
+    if (!skyApPipeline)
+        addJ(&skyApPipeline, "shaders/sky_ap.comp.spv", skyApPipeLayout);
     addJ(&cv2TshPipeline, "shaders/cloud_v2_terrsun.comp.spv", cv2MarchPipeLayout);
     addJ(&cv2FarPipeline, "shaders/cloud_v2_far.comp.spv", cv2MarchPipeLayout);
     addJ(&cv2SeaReflPipeline, "shaders/cloud_v2_searefl.comp.spv", cv2MarchPipeLayout);
@@ -4114,6 +4118,74 @@ void SatelliteSim::recordWeatherEvolution(VkCommandBuffer cmd)
     }
 }
 
+// The aerial-perspective volume (sky_ap.comp). Its own function since 2026-12-23: Planetarium draws the full sky without the
+// clouds, and without the volume that sky marched every pixel itself and lost its tile variants (skyTilesActive).
+void SatelliteSim::recordSkyAp(VkCommandBuffer cmd, const CloudMarchPC &cpc, bool beside)
+{
+    // The sky pass's atmosphere loop once per froxel tile, for the full sky
+    // shader (not SKY_LITE / Potato; the HQ photo keeps it, issue_20261104_020521). It reads the froxels when they ran. Not from
+    // above 1000 km: the loop starts at the top of the atmosphere there and is cheap, and the volume's pass (~0.4 ms) cost
+    // more than it saved (5000 km: +0.3 ms a frame; 420-500 km about even; 2026-10-25, harness_runs/ap/pt1).
+    if (skyApPipeline && skyApSet && tcSupported && cv2SkyAp > 0.5f && !(debugDisableMask & (262144u | 524288u)) && cpc.obsEffH < 1.0e6f)
+    {
+        if (!beside)
+            memoryBarrier(cmd, 0, VK_ACCESS_SHADER_WRITE_BIT,
+                          VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, skyApPipeline);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, skyApPipeLayout, 1, 1, &skyApSet, 0, nullptr);
+        // (The second layer of workgroups marches the limb volume's rays: 160 x 64 of them fit the tiles' 20 x 12 groups.)
+        static_assert(kSkyApLimbA <= kSkyApX && kSkyApLimbE <= kSkyApY, "the limb grid rides in the tiles' dispatch");
+        const bool apLimb = cv2SkyApLimb > 0.5f;
+        bool dispatchLimb = apLimb;
+        if (apLimb)
+        {
+            // Phase 5A: skip the z=1 limb grid dispatch when the horizon/limb sin(el) band is completely outside
+            // the camera frustum (e.g. looking up at the sky or nadir from orbit). skyApLimbRanThisFrame stays true
+            // so the -DSKY_AP_ONLY stencil buckets remain active; no on-screen pixel can sample the limb region.
+            constexpr double kR_E = 6371000.0, kR_A = 6471000.0;
+            const double effH = std::max((double)cpc.obsEffH, terrainFrameMapped ? (double)terrainFrameMapped[0] : 0.0);
+            const double obsR = kR_E + std::max(0.0, effH) + 2.0;
+            const double hE = obsR - kR_E;
+            const double limbZ = (hE > 0.0) ? -std::sqrt(hE * (obsR + kR_E)) / obsR : 0.0;
+            const double hA = obsR - kR_A;
+            const double limbAtm = (hA > 0.0) ? -std::sqrt(hA * (obsR + kR_A)) / obsR : limbZ;
+            const double fovY = (double)cpc.fovYRad;
+            // == include/sky_ap.glsl skyApBand (a tile's height at the view's centre; issue_20261216_224002).
+            const double tile = 2.0 * std::tan(0.5 * std::min(fovY, 3.0)) / (double)kSkyApY;
+            const double inner = 2.5 * tile;
+            const double bandZ = std::sin(glm::radians((double)std::clamp(cv2SkyApBandDeg, 0.0f, 20.0f)));
+            const double band = std::max(std::min(bandZ, 6.0 * tile), inner + tile);
+            const double z0 = limbZ - band - 0.035;
+            const double z1 = std::max(limbZ, limbAtm) + band + 0.035;
+            const glm::mat3 camToEnu = glm::transpose(glm::mat3(cpc.skyView));
+            const float th = std::tan(0.5f * cpc.fovYRad);
+            double minZ = 1.0, maxZ = -1.0;
+            for (int iy = -1; iy <= 1; ++iy)
+                for (int ix = -1; ix <= 1; ++ix)
+                {
+                    const glm::vec3 d = glm::normalize(camToEnu * glm::vec3((float)ix * th * cpc.aspect, -(float)iy * th, -1.0f));
+                    minZ = std::min(minZ, (double)d.z);
+                    maxZ = std::max(maxZ, (double)d.z);
+                }
+            const glm::vec3 upCam = glm::mat3(cpc.skyView) * glm::vec3(0.0f, 0.0f, 1.0f);
+            if (upCam.z < 0.0f && std::abs(upCam.x) <= -upCam.z * th * cpc.aspect && std::abs(upCam.y) <= -upCam.z * th)
+                maxZ = 1.0;
+            if (upCam.z > 0.0f && std::abs(upCam.x) <= upCam.z * th * cpc.aspect && std::abs(upCam.y) <= upCam.z * th)
+                minZ = -1.0;
+            if (maxZ < z0 || minZ > z1)
+                dispatchLimb = false;
+        }
+        vkCmdDispatch(cmd, (kSkyApX + 7) / 8, (kSkyApY + 7) / 8, dispatchLimb ? 2 : 1);
+        // (the sky pass and the meshes' lighting, mesh_deferred_light.comp, read it)
+        memoryBarrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                      VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+        ((GpuCloudV2Params *)cv2ParamsMapped)->skyAp.x = apLimb ? 2.0f : 1.0f;   // the mirror is copied up after the frame is recorded
+        skyApRanThisFrame = true;
+        skyApLimbRanThisFrame = apLimb;
+    }
+}
+
 void SatelliteSim::recordCloudsV2(VkCommandBuffer cmd, VulkanContext &ctx, const CloudMarchPC &cpc)
 {
     FPROF_SCOPE("recordCloudsV2");
@@ -4202,7 +4274,8 @@ void SatelliteSim::recordCloudsV2(VkCommandBuffer cmd, VulkanContext &ctx, const
         cv2SunLutKey[2] = atmosMieGain;
         cv2SunLutKey[4] = photoSceneLutGain();   // photo mode's pre-gain on the Sun's light (cloud.cityGlowTint.w)
     };
-    // Knockout 32768 (Planetarium, Potato): nothing else of clouds v2 is recorded — no march, resolve, far layer,
+    // Knockout 32768 (Planetarium, Potato): nothing else of clouds v2 is recorded but the sky's aerial-perspective volume
+    // (not on Potato) — no march, resolve, far layer,
     // lightning (so no bolts, rain particles, thunder or rain sound: they key on cv2LightningRanThisFrame /
     // cloudsV2LightningActive()), no tiles, and no barriers (each one restarts the compute encoder on MoltenVK).
     // cloud_march.comp ignores the stale resolved images under the same bit, and the history restarts after.
@@ -4218,6 +4291,22 @@ void SatelliteSim::recordCloudsV2(VkCommandBuffer cmd, VulkanContext &ctx, const
             bakeSunLut();
             memoryBarrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
                           VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+        }
+        if (cloudsV2Off() && !lightSkyOn())
+        {
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cv2MarchPipeLayout, 0, 1, &cv2MarchDescSet, 0, nullptr);
+            vkCmdPushConstants(cmd, cv2MarchPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(cpc), &cpc);
+            if (cv2BvSites == 0 && cv2BvHdrLive && cv2BvPipelines[4])
+            {   // the beam sites' light on the ground, left from before the clouds went off (as below)
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cv2BvPipelines[4]);
+                vkCmdDispatch(cmd, kBvSites * kBvNX * kBvNY / 64, 1, 1);
+                memoryBarrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                              VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+                cv2BvHdrLive = false;
+            }
+            memoryBarrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,   // (the Sun table, the eye's height)
+                          VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+            recordSkyAp(cmd, cpc, false);
         }
         cv2HistoryValid = false;
         cv2ScreenResetOnly = false;   // the Sun shadow grids are not baked meanwhile
@@ -4358,71 +4447,7 @@ void SatelliteSim::recordCloudsV2(VkCommandBuffer cmd, VulkanContext &ctx, const
                           VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
         }
     };
-    auto recordAp = [&]()
-    {
-        // The aerial-perspective volume (sky_ap.comp): the sky pass's atmosphere loop once per froxel tile, for the full sky
-        // shader (not SKY_LITE / Potato; the HQ photo keeps it, issue_20261104_020521). It reads the froxels when they ran. Not from
-        // above 1000 km: the loop starts at the top of the atmosphere there and is cheap, and the volume's pass (~0.4 ms) cost
-        // more than it saved (5000 km: +0.3 ms a frame; 420-500 km about even; 2026-10-25, harness_runs/ap/pt1).
-        if (skyApPipeline && skyApSet && tcSupported && cv2SkyAp > 0.5f && !(debugDisableMask & (262144u | 524288u)) && cpc.obsEffH < 1.0e6f)
-        {
-            if (!beside)
-                memoryBarrier(cmd, 0, VK_ACCESS_SHADER_WRITE_BIT,
-                              VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
-            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, skyApPipeline);
-            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, skyApPipeLayout, 1, 1, &skyApSet, 0, nullptr);
-            // (The second layer of workgroups marches the limb volume's rays: 160 x 64 of them fit the tiles' 20 x 12 groups.)
-            static_assert(kSkyApLimbA <= kSkyApX && kSkyApLimbE <= kSkyApY, "the limb grid rides in the tiles' dispatch");
-            const bool apLimb = cv2SkyApLimb > 0.5f;
-            bool dispatchLimb = apLimb;
-            if (apLimb)
-            {
-                // Phase 5A: skip the z=1 limb grid dispatch when the horizon/limb sin(el) band is completely outside
-                // the camera frustum (e.g. looking up at the sky or nadir from orbit). skyApLimbRanThisFrame stays true
-                // so the -DSKY_AP_ONLY stencil buckets remain active; no on-screen pixel can sample the limb region.
-                constexpr double kR_E = 6371000.0, kR_A = 6471000.0;
-                const double effH = std::max((double)cpc.obsEffH, terrainFrameMapped ? (double)terrainFrameMapped[0] : 0.0);
-                const double obsR = kR_E + std::max(0.0, effH) + 2.0;
-                const double hE = obsR - kR_E;
-                const double limbZ = (hE > 0.0) ? -std::sqrt(hE * (obsR + kR_E)) / obsR : 0.0;
-                const double hA = obsR - kR_A;
-                const double limbAtm = (hA > 0.0) ? -std::sqrt(hA * (obsR + kR_A)) / obsR : limbZ;
-                const double fovY = (double)cpc.fovYRad;
-                // == include/sky_ap.glsl skyApBand (a tile's height at the view's centre; issue_20261216_224002).
-                const double tile = 2.0 * std::tan(0.5 * std::min(fovY, 3.0)) / (double)kSkyApY;
-                const double inner = 2.5 * tile;
-                const double bandZ = std::sin(glm::radians((double)std::clamp(cv2SkyApBandDeg, 0.0f, 20.0f)));
-                const double band = std::max(std::min(bandZ, 6.0 * tile), inner + tile);
-                const double z0 = limbZ - band - 0.035;
-                const double z1 = std::max(limbZ, limbAtm) + band + 0.035;
-                const glm::mat3 camToEnu = glm::transpose(glm::mat3(cpc.skyView));
-                const float th = std::tan(0.5f * cpc.fovYRad);
-                double minZ = 1.0, maxZ = -1.0;
-                for (int iy = -1; iy <= 1; ++iy)
-                    for (int ix = -1; ix <= 1; ++ix)
-                    {
-                        const glm::vec3 d = glm::normalize(camToEnu * glm::vec3((float)ix * th * cpc.aspect, -(float)iy * th, -1.0f));
-                        minZ = std::min(minZ, (double)d.z);
-                        maxZ = std::max(maxZ, (double)d.z);
-                    }
-                const glm::vec3 upCam = glm::mat3(cpc.skyView) * glm::vec3(0.0f, 0.0f, 1.0f);
-                if (upCam.z < 0.0f && std::abs(upCam.x) <= -upCam.z * th * cpc.aspect && std::abs(upCam.y) <= -upCam.z * th)
-                    maxZ = 1.0;
-                if (upCam.z > 0.0f && std::abs(upCam.x) <= upCam.z * th * cpc.aspect && std::abs(upCam.y) <= upCam.z * th)
-                    minZ = -1.0;
-                if (maxZ < z0 || minZ > z1)
-                    dispatchLimb = false;
-            }
-            vkCmdDispatch(cmd, (kSkyApX + 7) / 8, (kSkyApY + 7) / 8, dispatchLimb ? 2 : 1);
-            // (the sky pass and the meshes' lighting, mesh_deferred_light.comp, read it)
-            memoryBarrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
-                          VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                          VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
-            ((GpuCloudV2Params *)cv2ParamsMapped)->skyAp.x = apLimb ? 2.0f : 1.0f;   // the mirror is copied up after the frame is recorded
-            skyApRanThisFrame = true;
-            skyApLimbRanThisFrame = apLimb;
-        }
-    };
+    auto recordAp = [&]() { recordSkyAp(cmd, cpc, beside); };
     if (!beside)
     {
         recordFar();
