@@ -9454,6 +9454,13 @@ private:
     // converges without the scene moving.
     int harnessSettleFrames_ = 0;
     bool harnessSettleSavedPaused_ = false;
+    // The height above the ground the last `observer agl=` asked for (0: none), while the eye is where that left it: tiles
+    // of streamed ground move the ground under it (updateTerrainStream), and `wait settle` puts it back exactly.
+    float harnessEyeAgl_ = 0.0f, harnessEyeOff_ = 0.0f, harnessEyeLat_ = 0.0f, harnessEyeLon_ = 0.0f;
+    bool harnessHoldsAgl() const
+    {
+        return harnessEyeAgl_ > 0.0f && obsHeightOffset == harnessEyeOff_ && obsLatDeg == harnessEyeLat_ && obsLonDeg == harnessEyeLon_;
+    }
     static constexpr float kHarnessSettleDt = 0.5f;
     // `camera track`: re-aim every frame. 0 off, 1 selection, 2 sun, 3 moon, 4 planet.
     int harnessTrack_ = 0;

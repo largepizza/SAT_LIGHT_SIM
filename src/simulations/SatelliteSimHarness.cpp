@@ -204,7 +204,7 @@ json patchFor(const std::string &dotted, const json &value)
 }
 
 const char *kHelp =
-    "wait <frames> [maxs=2] | wait seconds <s> | wait settle [frames] [maxs=2] | wait settle auto [max=160] [min=40] [thr=0.1] [hold=4] [noise=1.5] [maxs=2] | wait terrain [maxs=30]; "
+    "wait <frames> [maxs=2] | wait seconds <s> | wait settle [frames] [maxs=2] [ground=15] | wait settle auto [max=160] [min=40] [thr=0.1] [hold=4] [noise=1.5] [maxs=2] | wait terrain [maxs=30]; "
     "time [set <iso>|add <s>|sun <el deg|noon|midnight> [rising|setting]|pause|play|scale <label>|reverse on/off]; "
     "observer lat= lon= [agl=|alt=]; beams [list|vol] | beams go [rank=] [dist_km=] [bearing=] [agl=|alt=] [look=site|up|none]; snapshot <profile_log.jsonl> [index=-1] [settings=on|off] [clamp=on] [drift=intro|default]; report list [dir] | report info <issue dir> | report load <issue dir> [shot=1] [settings=on|off] [clamp=on] [trail=on|off] | report shot [note] [new=1] [title=] [bar=1] | report mark [issue] shot= [pin=x,y|off] [rect=x,y,w,h|off] | report export [issue]; drift [default] [phase=] [rate=]; intro [state|play [at=<s>] [bench=1] [first=1]|skip|notice off]; camera [az= el= fov= roll=] | camera look|track <sun|moon|sel|planet name|off>; "
     "select sat <i> | select const <name> [n=<k>] | select planet <name> | select star <name> | select moon | select none; trace [refine=0|1] [at=<t>] [sweep=<s>] [step=0.02] [above=-5] [export=1]; follow [off] [offset=x,y,z]; track [on|off]; viewer [aim=free|observer|toward|sun] [light=live|studio] [glare=on|off] [shadows=on|off] [dist=<radii>]; "
@@ -297,7 +297,8 @@ double SatelliteSim::harnessCmdBudgetS(const harness::Command &c, double scriptD
         if (!seconds && c.has("maxs"))
         {
             const double m = c.num("maxs", 2.0);
-            return m > 0.0 ? m + 5.0 : 0.0;
+            const bool settles = n == "settle" || sub == "settle"; // (which waits for the streamed ground first)
+            return m > 0.0 ? m + 5.0 + (settles ? std::max(0.0, c.num("ground", 15.0)) : 0.0) : 0.0;
         }
         return c.has("maxs") ? std::max(0.0, c.num("maxs", 0.0)) : scriptDefault;
     }
@@ -1409,12 +1410,55 @@ Status SatelliteSim::harnessExec(harness::Active &a)
                                             : (arg.empty() ? 40 : (int)parseNum(arg, "wait settle"));
                 harnessSettleSavedPaused_ = timePaused;
                 timePaused = true;
+                harnessSettleFrames_ = std::max(1, frames);
+                a.scratch["frames"] = harnessSettleFrames_;
+                a.scratch["ground_t0"] = harness::nowS();
+                a.scratch["idle"] = 0;
+            }
+            // The streamed ground first (2026-12-22): tiles arrive when the network or the disk has them, so a settle that
+            // starts without them ends in another image every run. Until nothing is on its way and all of it is baked, at
+            // most `ground=` seconds (default 15; 0 = do not wait). Tiles that cannot be had (offline) do not hold it.
+            if (!a.scratch.contains("t0"))
+            {
+                const nlohmann::json st = terrainStreamState(), im = st.value("imagery", nlohmann::json::object());
+                const bool any = st.value("active", false) || im.value("active", false);
+                const bool idle = st.value("loading", 0) == 0 && im.value("loading", 0) == 0 && st.value("levels_to_bake", 0) == 0;
+                a.scratch["idle"] = idle ? a.scratch["idle"].get<int>() + 1 : 0;
+                if (!idle)
+                    a.scratch["ground_waited"] = true;
+                // Four frames after the last of it (the GPU's ground is read back two frames later) the eye goes back to exactly
+                // its height; after a wait the temporal histories start over there and get 40 frames, so that nothing of the
+                // order in which the tiles came is left.
+                const int still = a.scratch.contains("ground_waited") ? 44 : 4;
+                if (any && a.scratch["idle"].get<int>() == 4)
+                {
+                    if (harnessHoldsAgl() && harnessGpuGroundValid())
+                        obsHeightOffset = harnessEyeOff_ = terrainFrameMapped[1] + harnessEyeAgl_;
+                    if (still > 4)
+                    {
+                        cv2HistoryValid = false;
+                        skyTaaHistValid = false;
+                        skyTaaFrame = cv2Frame = 0;
+                    }
+                }
+                const double tookG = harness::nowS() - a.scratch["ground_t0"].get<double>(), maxG = c.num("ground", 15.0);
+                if (any && maxG > 0.0 && a.scratch["idle"].get<int>() < still && tookG < maxG)
+                    return Status::Pending;
+                if (any)
+                {
+                    r["ground_s"] = std::round(tookG * 100.0) / 100.0;
+                    const int miss = st.value("missing", 0) + im.value("missing", 0);
+                    if (miss > 0)
+                        r["ground_missing"] = miss;
+                }
+                const int frames = a.scratch["frames"].get<int>();
+                a.scratch["f0"] = a.frame;
                 // The sky TAA restarts with the settle (history and jitter phase): a settled capture then
                 // depends on the settle alone, not on how many frames ran before it (boot length varies).
                 skyTaaHistValid = false;
                 skyTaaFrame = 0;
-                harnessSettleFrames_ = std::max(1, frames);
-                a.scratch["frames"] = harnessSettleFrames_;
+                cv2Frame = 0;   // (the clouds' jitter and sparse lattice, likewise)
+                harnessSettleFrames_ = frames;
                 // A wall-clock cap (2026-11-10, user: "it should not take > 5 seconds to settle"): on a slow or shared
                 // GPU, 160 frames ran 30+ s. `maxs=<s>` (default 2 since the user's 2-s rule; 0 = no cap) ends the settle early; the result says
                 // `capped` so a check that needs a converged history can see it did not get one.
@@ -1457,7 +1501,7 @@ Status SatelliteSim::harnessExec(harness::Active &a)
                 int run = 0;
                 for (int i = (int)settleTrace_.size() - 1; i >= 0 && settled(i); --i)
                     ++run;
-                if (run >= hold && a.frame >= a.scratch["min"].get<int>())
+                if (run >= hold && a.frame - a.scratch["f0"].get<int>() >= a.scratch["min"].get<int>())
                     stop = true;
                 else
                     settleProbeWanted_ = true; // probe this frame too
@@ -1467,7 +1511,7 @@ Status SatelliteSim::harnessExec(harness::Active &a)
             harnessSettleFrames_ = 0;
             settleProbeWanted_ = false;
             timePaused = harnessSettleSavedPaused_;
-            const int ran = (isAuto || capped) ? a.frame : a.scratch["frames"].get<int>();
+            const int ran = (isAuto || capped) ? a.frame - a.scratch["f0"].get<int>() : a.scratch["frames"].get<int>();
             r["frames"] = ran;
             r["seconds"] = std::round(tookS * 100.0) / 100.0;
             if (capped)
@@ -1660,6 +1704,7 @@ Status SatelliteSim::harnessExec(harness::Active &a)
             const float agl = a.scratch["agl"].get<float>();
             const float ground = terrainFrameMapped[1];
             obsHeightOffset = ground + agl;
+            harnessEyeAgl_ = agl, harnessEyeOff_ = obsHeightOffset, harnessEyeLat_ = obsLatDeg, harnessEyeLon_ = obsLonDeg;
             r["lat_deg"] = obsLatDeg;
             r["lon_deg"] = obsLonDeg;
             r["alt_m"] = obsHeightOffset;

@@ -7,6 +7,7 @@
 // kTsZooms zoom levels, 13 down to 7, each a window of kTsTiles x kTsTiles tiles centred on the observer in one layer of
 // tsImg, a tile at its number mod kTsTiles: a moving observer replaces the rows that left. A full set is 252 tiles, ~30 MB
 // in mountains and a few over the sea.
+#include "Harness.h"
 #include "SatelliteSim.h"
 #include "Log.h"
 
@@ -328,8 +329,12 @@ void SatelliteSim::updateTerrainStream(VkCommandBuffer cmd, VulkanContext &ctx, 
         if (!terrainStreamHeightM(obsLatDeg, obsLonDeg, groundNow))
             groundNow = groundWas;
         const float agl = obsHeightOffset - groundWas;
-        if (obsHeightOffset > 0.0f && groundNow != groundWas && agl < 5000.0f && !followActive)
+        // (A script's eye moves only when the script gave its height above the ground: an altitude is the altitude asked for.)
+        const bool held = harnessHoldsAgl();
+        if (obsHeightOffset > 0.0f && groundNow != groundWas && agl < 5000.0f && !followActive && (held || !harness::active()))
             obsHeightOffset = std::max(0.0f, obsHeightOffset + (groundNow - groundWas) * (1.0f - glm::smoothstep(1000.0f, 5000.0f, agl)));
+        if (held)
+            harnessEyeOff_ = obsHeightOffset;
         obsTerrainH = cpuTerrainHeightM(obsLatDeg, obsLonDeg);
     }
 

@@ -21,7 +21,7 @@ a Kessler run already holds 2.8 GB of it.
 Planetarium against the desktop at matched exposure (960x540): mean difference 2.2 (sea), 3.5 (orbit) and 4.0 (day)
 levels of 255.
 
-In the browser the ground within about 600 km is real elevation, streamed as the observer moves: Terrain Tiles
+In the desktop app and the browser the ground within about 600 km is real elevation, streamed as the observer moves: Terrain Tiles
 ("terrarium" PNGs on AWS Open Data; SRTM, 3DEP, EU-DEM, ArcticDEM and others, credited under Settings, Attributions) in
 seven zooms, 6x6 tiles each, about 30 MB for a place in the Alps. They are read by the bake of the terrain height
 clipmap, which then holds the ground itself; where a tile is missing the global map with its procedural relief stands in
