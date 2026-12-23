@@ -10,7 +10,7 @@ lists its sections and topics with line numbers. New notes go next to the sectio
 
 Sky binding 13, drawn in `sat_sky.frag`'s Milky Way block (post-tonemap, under the dark-sky gate, moonlight, the
 pollution and beam domes, extinction, the Sun's glare, terrain / Moon / cloud occlusion — all unchanged). Full sky
-pass and SKY_ENV only: SKY_LITE (Planetarium) and Potato have no Milky Way.
+pass and SKY_ENV only: SKY_LITE (Planetarium until 2026-12-23) and Potato have no Milky Way.
 - **The texture**: the ESO / S. Brunier starless panorama, `8k_stars_milky_way.jpg`, 4096 x 2048 (0.088 deg a texel),
   8-bit sRGB JPEG, galactic coordinates with **lon = -l** (u = 0.5 + lon / 2pi; the LMC is at u 0.727), b up the rows.
   Linear luminance: empty sky ~0.0006-0.001 (8-bit values 1-3: every step is 30-50% of the light), faint band ~0.003,

@@ -63,8 +63,13 @@ extern "C" void vkwWarm(int rounds, int most);
 extern "C" int vkwPipelinesLeft(int rounds, double *seconds);
 #include <emscripten.h>
 EM_JS(void, web_started, (), { Module.vkwStarted = true; });
-constexpr int kWarmLight = 1, kWarmFull = 2, kWarmAll = 3; // Planetarium's; every shader a full mode would wait for; and the
-                                                           // ones something else stands in for until they are there
+// The rounds each mode waits for: Potato's (every mode's), Planetarium's, the clouds' and the weather's. Nothing waits for
+// the last round: something else stands in for its shaders until they are there.
+constexpr int kWarmPotato = 1, kWarmPlanetarium = 3, kWarmFull = 7, kWarmBehind = 8, kWarmAll = 15;
+static int warmOf(int bootMode) { return bootMode == 0 ? kWarmFull : bootMode == 1 ? kWarmPlanetarium : kWarmPotato; }
+// (A harness run compiles everything at the start and never waits; SATLIGHTSIM_WEB_HOLD: as a visitor has it.)
+static bool webAsPlayed() { return !harness::active() || std::getenv("SATLIGHTSIM_WEB_HOLD"); }
+EM_JS(void, web_was_potato, (int is), { try { is ? localStorage.setItem('potato', '1') : localStorage.removeItem('potato'); } catch { /* no storage */ } });
 #endif
 
 // settings.json and the crash sentinel, read before init(): nothing here touches the GPU, and it must run
@@ -150,9 +155,9 @@ bool SatelliteSim::prepareBootChooser(VulkanContext &ctx, BootChooserSpec &spec)
     }
     spec.defaultIdx = def;
 #ifdef __EMSCRIPTEN__
-    // The question's time counts: the full modes' shaders compile while it is on screen, if that is the likely answer.
-    if (def == kBootFull && !harness::active())
-        vkwWarm(kWarmFull, 0);
+    // The question's time counts: the shaders of the likely answer compile while it is on screen.
+    if (webAsPlayed())
+        vkwWarm(warmOf(def), 0);
 #endif
     spec.askAgain = bootPeekAsk;
     return bootPeekAsk || bootPeekCrash;
@@ -224,26 +229,26 @@ static int secondsShown(double s) { return s > 10.0 ? (int)std::ceil(s / 5.0) * 
 void SatelliteSim::webWarmStart(VulkanContext &ctx)
 {
     peekBootSettings();
-    webBoot.full = (bootChoiceMode >= 0 ? bootChoiceMode : bootPeekPreset >= 0 ? bootModeOf(bootPeekPreset, bootPeekMask)
-                                                                                 : deviceRecommendedBootMode(ctx)) == kBootFull;
     webBoot.t0 = steadyNowS();
-    vkwWarm(harness::active() && !std::getenv("SATLIGHTSIM_WEB_HOLD") ? kWarmAll : webBoot.full ? kWarmFull : kWarmLight, 0);
+    vkwWarm(!webAsPlayed() ? kWarmAll
+                           : warmOf(bootChoiceMode >= 0   ? bootChoiceMode
+                                    : bootPeekPreset >= 0 ? bootModeOf(bootPeekPreset, bootPeekMask)
+                                                          : deviceRecommendedBootMode(ctx)), 0);
 }
 
-// The loading screen stays until every shader the session can ask for is compiled, so that nothing waits for one later: not
-// another preset, not the storms, not the camera. (A light mode waits for its own and leaves the rest to webHoldFullGraphics.)
+// The loading screen stays until every shader the mode can ask for is compiled, so that nothing waits for one later: not
+// another preset below it, not the storms, not the camera. A heavier mode picked later: webHoldMode.
 bool SatelliteSim::bootWait(std::string &line, float &done)
 {
-    if (harness::active() && !std::getenv("SATLIGHTSIM_WEB_HOLD"))
+    if (!webAsPlayed())
     {
         web_started();
         return false;
     }
-    const bool full = bootModeOf((int)graphicsPreset, debugDisableMask) == kBootFull;
+    const int want = warmOf(bootModeOf((int)graphicsPreset, debugDisableMask));
+    vkwWarm(want, 0); // (the settings may say otherwise than webWarmStart thought)
     double left = 0.0;
-    if (full && !webBoot.full) // (the settings said otherwise)
-        vkwWarm(kWarmFull, 0), webBoot.full = true;
-    const int n = vkwPipelinesLeft(full ? kWarmFull : kWarmLight, &left);
+    const int n = vkwPipelinesLeft(want, &left);
     const double t = steadyNowS() - webBoot.t0;
     if (n > 0)
     {
@@ -254,53 +259,57 @@ bool SatelliteSim::bootWait(std::string &line, float &done)
         return true;
     }
     Log::line("web: shaders ready " + std::to_string((int)(t * 1000.0)) + " ms after the start of init");
-    if (full)
-    {
-        webHold.done = true;
-        vkwWarm(kWarmAll, 4); // (behind the running app)
-    }
+    webModeReady(want);
     web_started();
     return false;
 }
 
-// A full mode picked while a light one runs (Settings > Display): the light one goes on until the last shader is there. Where
-// the device is good for a full mode they have been compiling, a few at a time, since the light mode started.
-// Not in a harness run (its first use of a pipeline waits) unless SATLIGHTSIM_WEB_HOLD is set.
-void SatelliteSim::webHoldFullGraphics(VulkanContext &ctx)
+// Every shader of these rounds is there: what nothing waits for is compiled behind the running app.
+void SatelliteSim::webModeReady(int rounds)
 {
-    if (webHold.done)
+    webHold.have |= rounds;
+    if (rounds != kWarmPotato)
+        vkwWarm(rounds | kWarmBehind, rounds == kWarmFull ? 4 : 2);
+    web_was_potato(rounds == kWarmPotato);
+}
+
+// A mode picked while a lighter one runs (Settings > Display): the lighter one goes on until the last shader is there.
+// Where the device is good for the heavier one they have been compiling, a few at a time, since the lighter one started.
+void SatelliteSim::webHoldMode(VulkanContext &ctx)
+{
+    if ((webHold.have & kWarmFull) == kWarmFull || !webAsPlayed())
         return;
-    if (harness::active() && !std::getenv("SATLIGHTSIM_WEB_HOLD"))
-    {
-        webHold.done = true;
-        return;
-    }
     float *const fields[] = {&renderScale, &cloudCoverage, &cv2MaxIters, &cv2LightSteps, &cv2StepGrowth, &viewSamplesMin,
                              &viewSamplesMax, &lightSamples, &oceanSeaOctaves, &oceanDetailOctaves, &oceanReflSamples,
                              &terrainDistFadeStartM, &terrainDistFadeEndM, &cloudDistFadeStartM, &cloudDistFadeEndM,
                              &cv2AdaptiveRate, &cv2SparseWhenStill, &cv2FullRes, &cv2CdcMaxRate, &cv2SunVolumeMaxStepS,
                              &cv2DeepLightT, &cv2OpacityStopT, &cv2GodrayReads, &cv2GodrayFroxels, &cv2CdcSkip, &terrainRaster,
                              &terrainDetailStrength, &terrainShadowStrength, &terrainMaterialStrength, &terrainTextureStrength};
+    const int want = webHold.active ? webHold.want : warmOf(bootModeOf((int)graphicsPreset, debugDisableMask));
     if (!webHold.active)
     {
-        if (bootModeOf((int)graphicsPreset, debugDisableMask) != kBootFull)
+        if ((want & ~webHold.have) == 0)
         {
-            if (!webBoot.behind && steadyNowS() - webBoot.t0 > 20.0 && deviceRecommendedBootMode(ctx) == kBootFull)
-                webBoot.behind = true, vkwWarm(kWarmFull, 3);
+            const int good = warmOf(deviceRecommendedBootMode(ctx));
+            if (!webBoot.behind && steadyNowS() - webBoot.t0 > 20.0 && (good & ~webHold.have))
+                webBoot.behind = true, vkwWarm(good, 3);
             return;
         }
-        vkwWarm(kWarmFull, 0);
+        vkwWarm(want, 0);
         ensureFullSkyPipelines(ctx);
         if (skyTaaTilePipes[0] == VK_NULL_HANDLE)
             createSkyTaaTilePipelines(ctx); // (first: the longest compile is one of these)
-        ensureCloudsV2Full(ctx);
-        ensureCv2BeamVol(ctx); // (else its shaders are first asked for, and waited for, when the mode starts)
-        if (vkwPipelinesLeft(kWarmFull, nullptr) == 0)
+        if (want == kWarmFull)
         {
-            webHold.done = true;
-            vkwWarm(kWarmAll, 4);
+            ensureCloudsV2Full(ctx);
+            ensureCv2BeamVol(ctx); // (else its shaders are first asked for, and waited for, when the mode starts)
+        }
+        if (vkwPipelinesLeft(want, nullptr) == 0)
+        {
+            webModeReady(want);
             return;
         }
+        webHold.want = want;
         webHold.preset = graphicsPreset;
         webHold.mask = debugDisableMask;
         webHold.follows = computeFollowsRenderScale;
@@ -308,15 +317,18 @@ void SatelliteSim::webHoldFullGraphics(VulkanContext &ctx)
         for (float *p : fields)
             webHold.f.push_back(*p);
         webHold.applying = true;
-        applyGraphicsPreset(GraphicsPreset::Planetarium);
+        applyGraphicsPreset(want == kWarmFull && vkwPipelinesLeft(kWarmPlanetarium, nullptr) == 0 ? GraphicsPreset::Planetarium
+                                                                                                 : GraphicsPreset::Potato);
         webHold.applying = false;
         webHold.active = true;
-        Log::line(std::string("web: shaders to compile for ") + kGraphicsPresetNames[(int)webHold.preset] + ", Planetarium until then");
+        Log::line(std::string("web: shaders to compile for ") + kGraphicsPresetNames[(int)webHold.preset] + ", " +
+                  kGraphicsPresetNames[(int)graphicsPreset] + " until then");
     }
     double left = 0.0;
-    if (vkwPipelinesLeft(kWarmFull, &left) > 0)
+    if (vkwPipelinesLeft(want, &left) > 0)
     {
-        snprintf(graphicsAutoNoticeText, sizeof(graphicsAutoNoticeText), tx(Txt::FmtWebHoldFullGraphics), secondsShown(left));
+        snprintf(graphicsAutoNoticeText, sizeof(graphicsAutoNoticeText), tx(Txt::FmtWebHoldMode),
+                 kGraphicsPresetNames[(int)webHold.preset], secondsShown(left), kGraphicsPresetNames[(int)graphicsPreset]);
         graphicsAutoNoticeTimer = std::max(graphicsAutoNoticeTimer, 2.0f);
         return;
     }
@@ -331,10 +343,9 @@ void SatelliteSim::webHoldFullGraphics(VulkanContext &ctx)
     destroySkyLowResResources(ctx.device);
     createSkyLowResResources(ctx);
     webHold.active = false;
-    webHold.done = true;
-    vkwWarm(kWarmAll, 4);
+    webModeReady(want);
     graphicsAutoNoticeTimer = 0.0f;
-    // The slow-frame check starts over: it has only seen Planetarium.
+    // The slow-frame check starts over: it has only seen the lighter mode.
     bootSafetyDone = false;
     bootSafetyPrevT = 0.0;
     bootSafetyWarm = 0;

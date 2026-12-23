@@ -234,8 +234,8 @@ layout(set = 0, binding = 8) uniform sampler3D cloudNoiseTex;
 // (mask 0) is bit-identical to normal rendering. The mask moved from the push constant into the
 // CloudParams UBO (cloud.dbgDisableMask) so this shader's push-constant range fits 128 bytes —
 // hence these helpers sit after the #include above, where `cloud` is in scope.
-// SKY_LITE (Planetarium) is the flat textured Earth: the terrain march and the sea's sky reflection are compiled
-// out (Planetarium sets their knockouts anyway), so their code is not in the variant at all.
+// SKY_LITE (Planetarium until 2026-12-23) is the flat textured Earth: the terrain march and the sea's sky reflection
+// are compiled out. "Planetarium" in the comments of its #ifdefs below means this variant, which that tier no longer draws.
 #ifdef SKY_LITE
 bool dbgSkipTerrain()    { return true; }
 #else

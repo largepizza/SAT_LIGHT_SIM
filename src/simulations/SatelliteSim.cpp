@@ -1571,7 +1571,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
 {
     fprof::markReset();
 #ifdef __EMSCRIPTEN__
-    webHoldFullGraphics(ctx); // (after buildUI: a mode picked in it must not draw this frame)
+    webHoldMode(ctx); // (after buildUI: a mode picked in it must not draw this frame)
 #endif
     applyPendingRosterSet(ctx); // (a roster rebuild: before anything records a roster buffer)
     applyConstMitigation(ctx); // a roster rebuild when the setting changed: before anything records a roster buffer
@@ -6181,7 +6181,7 @@ bool SatelliteSim::envActive() const
     // mesh pass knocked out. Planetarium draws the meshes themselves, lit by the analytic fallback (kNoEnvBits).
     uint32_t off = kNoEnvBits;
 #ifdef __EMSCRIPTEN__
-    // Planetarium standing in for a full mode while the browser compiles that one (webHoldFullGraphics): the models have
+    // Planetarium standing in for a full mode while the browser compiles that one (webHoldMode): the models have
     // their environment as soon as its two shaders are there.
     if (webHold.active) off = kNoMeshBits;
     if (!envProbes.compiled()) return false;

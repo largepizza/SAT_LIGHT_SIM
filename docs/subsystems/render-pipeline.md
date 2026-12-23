@@ -307,7 +307,7 @@ see the last bullets), `recordPrePass` → `recordSkyTaa`:
   A pass that writes the cloud targets AFTER the resolve is not covered by it: the noctilucent layer's NaN
   (nlc_shell.comp, launches.md "The size sum is in units of 100 nm") reached the sky pass and drew black specks.
 - **Presets (2026-10-04, the user):** Medium renders at 67%, Low is Medium's settings at 50% with every effect on
-  (aurora, beams, fog, terrain detail); Planetarium is the "everything off" tier. Measured (RTX 3070 Ti, 1600x900, the
+  (aurora, beams, fog, terrain detail); Planetarium was the "everything off" tier (since 2026-12-23 it is Low without the clouds). Measured (RTX 3070 Ti, 1600x900, the
   user's snapshots): Low 12.3 / 13.8 / 9.9 / 7.9 ms, Medium 17.8 / 18.2 / 13.8 / 11.2 (orbit storm, anvils, Dushanbe,
   Dallas night). First runs seed `SatelliteSim::recommendedPresetForDevice` (2026-10-06; static, so the
   startup chooser can call it before init): **Potato** for MoltenVK on a non-Apple GPU (the 2015 MacBook Pro's
@@ -315,8 +315,8 @@ see the last bullets), `recordPrePass` → `recordSkyTaa`:
   <= ~2 GB of VRAM, **High** for discrete GPUs with >= 5.5 GiB of device-local memory (2026-10-20: a 6-8 GB card;
   High is the compiled defaults, the author's tuned look), else Medium — logged as `graphics: recommended preset ...`. Crash recovery steps the preset
   down one tier (`crashRecoveryPreset`: full -> Planetarium -> Potato; it always forced Planetarium). A first run's opening that
-  ends on Planetarium or Potato shows the light-preset notice (ui.md "The light-preset notice"): no clouds, a simpler
-  terrain, sky and sea, and Settings > Display > Preset.
+  ends on Planetarium or Potato shows the light-preset notice (ui.md "The light-preset notice"): no clouds or rocket
+  plumes, and Settings > Display > Preset.
 - **Automatic render scale (2026-10-04, `updateDynamicResolution`, Display "Automatic render scale", keys
   `display.dynamic_resolution` (off) / `dynamic_target_fps` (60) / `dynamic_min_scale` (0.5)):** keeps the GPU frame
   under 0.9 x 1000 / fps by 5% steps (down as far as a 30% fixed + 70% x scale^2 model says, after 0.75 s; up one step
@@ -625,13 +625,45 @@ to `kNoSurfaceT` once when it is switched on (they kept the last frame) and, out
 is also the instrument for `potato-mode-intermittent-slow-start` (see memory).
 
 **Preset wiring** (`applyGraphicsPreset`, `SatelliteSimUI.cpp`): **Potato** sets `kBitMinimalSky`
-plus every compute-side knockout; **Planetarium** sets `kBitLiteSky` + `kBitCloudMarch |
-kBitCirrusMarch` (coverage 0 at that tier) + `viewSamplesMin/Max 5/10` (4/10 until 2026-11-22). Medium and up keep the full
+plus every compute-side knockout; **Planetarium** is Low without the clouds since 2026-12-23 (its own section below; until then
+`kBitLiteSky` + `kBitCloudMarch | kBitCirrusMarch` + `viewSamplesMin/Max 5/10`). Low and up keep the full
 shader unchanged. `GraphicsPreset::Potato` is enum value 6 (appended after `Custom` to preserve
 persisted int indices); `kGraphicsPresetNames` and the preset-row UI list it first.
 
-`skyLowResPipeline` (renderScale < 1.0 prepass) is **not** given a lite/minimal variant — both
-those presets force `renderScale = 1.0`, so the prepass never runs for them.
+`skyLowResPipeline` (renderScale < 1.0 prepass) is **not** given a lite/minimal variant: Potato forces
+`renderScale = 1.0`, and Planetarium draws the full shader.
+
+### Planetarium is Low without the clouds (2026-12-23)
+
+The user: "it may just be worth it to have the streamed terrain in Planetarium, where the jump to low just adds the
+clouds. Potato can stay potato". Until then Planetarium was SKY_LITE (above): a flat Earth with the day map on it.
+
+- **The preset is Low's row** (`applyGraphicsPreset`) at Low's 50% render scale with the sky TAA, the terrain raster, the streamed
+  ground and streets, the aurora, the beams, the sea and the env probes of Low, plus four knockouts: `kBitCloudMarch | kBitCirrusMarch`
+  (`cloudlessOn()`), `kBitCloudShadow` and `kBitBeamBlock`, and `clouds.coverage` 0. What Low switches off (the land
+  mirrored in water, terrain ambient occlusion...) is off here too. `isLow` in that function covers both.
+- **Not drawn, by that pair of bits**: the volumetric clouds and the flat layers that stand in for them (`cloudsNotDrawn()`), weather and
+  lightning, launch plumes (`launchPlumesDrawn()`: the user's call of 2026-11-22, and with plumes a frame's CPU is 4.5 ms in
+  place of 0.6) and wildfire smoke. A Custom preset with the same two bits is the same mode, also to the startup chooser.
+- **The haze volume runs without the clouds**: `recordSkyAp` is called from `recordCloudsV2`'s early return, and the stencil sky
+  tiles, which need it, work as on Low. The beam sites' light volume is a cloud pass and stays off (`bvOn`).
+- **The clouds' pipelines and noise volumes are not made on a start without clouds** (`cloudsDeferred`; `ensureCloudsV2Full`
+  makes them when a mode with clouds is picked: 144 ms from a warm driver cache).
+- **SKY_LITE remains** for the photo scene's cheap background, for a Custom preset that has its bit (524288), and nowhere else.
+- **Cost** (RTX 3070 Ti, 1600x900, streamed ground on, one live app, 3 interleaved reps; GPU ms a frame):
+
+| view | SKY_LITE (before) | Planetarium | Low |
+|---|---|---|---|
+| Alps, day | 2.31 | 3.24 | 4.78 |
+| Los Angeles, night | 3.20 | 3.71 | 6.21 |
+| orbit 420 km, day | 2.32 | 3.13 | 7.36 |
+| a lake at dusk | 3.69 | 3.81 | 6.21 |
+| New York, day | 2.81 | 3.27 | 4.86 |
+
+  The CPU's part of a frame is unchanged (0.4-0.9 ms; Low 2.2-5.8). The oldest machines pay more than that: on the 2015 MacBook
+  Pro above the full sky shader does not fit the GPU's registers, whatever is knocked out. It is seeded to Potato
+  (`seedGraphicsPresetFromDevice`), and an integrated GPU that is too slow is stepped down by the opening's benchmark
+  (over 33 ms) or the startup safety net (over 250 ms). A saved Planetarium preset becomes the new one at the next start.
 
 **What the light tiers offer (2026-10-29, workstream C).** Every Watch / Go on Planetarium and Potato was walked
 (`harness_runs/tiers/vis1`); what lands on nothing is disabled with its reason as the tooltip, through
@@ -640,7 +672,7 @@ those presets force `renderScale = 1.0`, so the prepass never runs for them.
 - **Weather** (`weatherUnavailable()` = `cloudsV2Off()`): the HUD button is dimmed, the window shows only a notice and
   runs nothing (no radar, no storm search), the Settings Weather tab's label is dimmed with a notice on top.
 - **Bookmarks** (`defaultBookmarkNeeds(id)`, by the shipped ids so seeded copies are gated too): Beam-lit Snow,
-  Rainbow, Typhoon need clouds; Solar Storm needs the aurora; on Potato the Great Australian
+  Rainbow, Typhoon need clouds; Solar Storm needs the aurora (since 2026-12-23 only Potato lacks it); on Potato the Great Australian
   Eclipse and the Blood Moon (sat_sky_minimal.frag draws neither the Moon over the Sun nor the Earth's shadow on it).
   Harness `bookmark go` fails with the same reason.
 - **Sky events**: solar and lunar eclipse Watches on Potato (`skyKindNeeds`; `skyEventWatch` refuses too); a
@@ -672,18 +704,17 @@ those presets force `renderScale = 1.0`, so the prepass never runs for them.
   dust Gaussians in the list) it is 1.17 ms of GPU (the composite's bucket 1.29 against 0.12 ms with `kessler.dust_gain`
   0, interleaved, 3 reps) and ~1.0 ms of main-thread CPU, and on the storm night (3.5 h after the arrival, no dust
   cloud in view yet) nothing; the plumes it is compared with were 9.6 ms near a launch.
-- **No clouds on Planetarium at all (2026-11-22).** SKY_LITE no longer compiles the flat cloud layer (below), so a
-  Planetarium user who raises "Cirrus coverage" (`clouds.coverage`; the preset sets 0) or any other cloud setting by
+- **No clouds on Planetarium at all (2026-11-22).** SKY_LITE no longer compiles the flat cloud layer (below), and the full
+  shader's two flat layers are off while `cloudsNotDrawn()` (2026-12-23), so a Planetarium user who raises "Cirrus coverage" (`clouds.coverage`; the preset sets 0) or any other cloud setting by
   hand gets no cloud: the capture with `clouds.coverage` 1 and `clouds_v2.coverage` 1.6 is byte-identical to the one
   at 0. The Settings Clouds tab says so on Planetarium, like the Weather tab: its label is dimmed and a note sits on
   top (`NoteCloudsTabOff`, `SatelliteSim::cloudsNotDrawn()`; the rows still edit the settings). Not on Potato, whose
-  own shader keeps its flat deck (`sat_sky_minimal.frag`, `flatClouds`: unchanged), nor on the full shader with the
-  march knocked out (its flat stand-in).
+  own shader keeps its flat deck (`sat_sky_minimal.frag`, `flatClouds`: unchanged).
 - Everything else draws: comets (tails included), conjunctions, occultations, Moon glints, meteors (heads),
   launches (points; + models and flames on Planetarium), re-entries, the twilight launch, Starmind; Planetarium draws
   both eclipses. The validation layer is clean on both tiers through all of them.
 
-**Preset benchmark** (2026-10-29, RTX 3070 Ti, uncapped, one app alone on the GPU; `harness_runs/tiers/bench2`, script
+**Preset benchmark** (2026-10-29, Planetarium still SKY_LITE; RTX 3070 Ti, uncapped, one app alone on the GPU; `harness_runs/tiers/bench2`, script
 generator in the workstream-C report). GPU ms at 1600x900 / 1920x1009:
 
 | view | Potato | Planetarium | Low | Medium | High | Ultra |

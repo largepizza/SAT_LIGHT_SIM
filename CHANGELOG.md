@@ -28,6 +28,9 @@
 
 ### Changed
 
+- **Planetarium has the real ground**: it is now the Low preset without the clouds, with streamed terrain and satellite imagery,
+  cities on their streets, waves, the aurora, the Milky Way and reflector beams, where it used to be a flat map. Low adds the clouds,
+  the weather and the rocket plumes. It costs about 1 ms more a frame on an RTX 3070 Ti (2.3-3.7 ms -> 3.1-3.8). Potato is unchanged.
 - **New default look**: a fainter, finer Milky Way, slower and finer star shimmer, softer rocket plumes, clouds and exposure
   as tuned over the last weeks. Settings you changed yourself stay.
 - **Starship flies safe corridors on a steady schedule**: each day's launches are planned together, so rockets leave one

@@ -122,9 +122,11 @@ What WebGPU lacks, and what stands in for it:
 - **Objects freed on worker threads**: the browser's are the main thread's, so the next submit frees them (`runLater`).
   A buffer is made at its first use, which is on the main thread; nothing else may be made on a worker.
 - **Mapped memory**: a CPU copy, compared and sent before each submit; what shaders write into it is read back after.
-- **Pipelines** are compiled ahead of the app from `page/warm.json`: three rounds of lines `name milliseconds state`, longest
-  first (Planetarium's; everything a full mode can ask for; what something else stands in for until it is there).
-  `vkwWarm(rounds, most)` says how many rounds are wanted now. A pipeline the app then creates takes the finished one
+- **Pipelines** are compiled ahead of the app from `page/warm.json`: four rounds of lines `name milliseconds state`, longest
+  first (1 Potato's, which every mode uses; 2 what Planetarium adds: the big sky, the terrain, the models, photo mode; 3 the
+  clouds and the weather; 4 what something else stands in for until it is there). `vkwWarm(rounds, most)` adds rounds, a bit
+  each. The first two start with the device, before the app has read its settings (`startEarly`), or the first alone where the
+  last visit ended in Potato. A pipeline the app then creates takes the finished one
   (`takeSpare`, `vkwgpu/resources.cpp`); one the list does not name is built at its first use, and the page says so.
   `tools/warm_list.py <traced run> [--write]` checks the list against a run (`first use: <name>`) and renews it: run it after a
   tour whenever a shader or a pipeline's state changes. It names the constants where the app makes several
@@ -135,20 +137,25 @@ What WebGPU lacks, and what stands in for it:
 - **What a second visit finds** (Chrome 159, measured from its cache files and read in its source). Every pipeline is stored
   twice: the compiled shader, and the driver's own form of it about three times larger. Low and the rest are 19 MB, and
   Chrome loads 6 MB of them at the start of a visit, for all sites together: newest first, each pushing out what came
-  before it, so **the oldest 6 MB stay**: Planetarium and the satellite models as a rule (5.9 MB), while Low is compiled
-  again on every visit, with Planetarium standing in. An entry above 768 KB is not stored at all. A changed shader leaves
+  before it, so **the oldest 6 MB stay**: the first round and the satellite models as a rule (5.9 MB), while the rest is compiled
+  again on every visit. An entry above 768 KB is not stored at all. A changed shader leaves
   its old form in the way until the browser clears it: measure with an empty `Default/DawnWebGPUCache` in the test profile.
   So the time to the first compile matters more than the cache: four compute shaders start with the device
   (`startEarly`), and building Low's three largest alone (to have them stored first) was tried and cost 7 s a visit.
 - **The sky's tile shaders** (only sky, sea, land) are the mixed one with parts cut away; it draws their tiles until they are
   built (`standIn`, `vkwgpu/resources.cpp`).
-- **One wait, at the start** (user, 2026-12-22): a full mode picked in the start menu never shows Planetarium first. The
-  loading screen stays, with one bar, until rounds 1 and 2 are compiled (`SatelliteSim::bootWait`), and nothing the session can
-  ask for (other presets, storms, photo mode, close-ups) waits after it. The compiles start while the menu is on
-  screen if full graphics is the likely answer (`prepareBootChooser`). Measured with an empty cache (RTX 3070 Ti, i9-11900K):
-  22 s from the pick (32 s when the graphics driver has not compiled any of it before: it keeps a cache of its own), of which the time spent in the menu is taken off. Only someone who runs a light mode and picks a full one later
-  sees it stand in for a while (`webHoldFullGraphics`); its shaders have been compiling behind it, a few at a time. Not in a
-  harness run, unless `--env SATLIGHTSIM_WEB_HOLD=1`.
+- **One wait, at the start** (user, 2026-12-22): the loading screen stays, with one bar, until the rounds of the chosen mode are
+  compiled (`SatelliteSim::bootWait`), and nothing the session can ask for (lighter presets, storms, photo mode, close-ups)
+  waits after it. The compiles run while the menu is on screen (`prepareBootChooser`: the likely answer's rounds; a new visitor's
+  is Planetarium, as the browser does not say how strong the graphics card is). With an empty browser cache, on an RTX 3070 Ti and
+  an i9-11900K (2026-12-23), from the start of init: Potato 8.3 s, Planetarium 17.8, Low 24.1 (about 10 s more when the
+  graphics driver has not compiled any of it before: it keeps a cache of its own), of which the time spent in the menu is taken
+  off. **Planetarium waits for the big sky too since it is Low without the clouds** (docs/subsystems/render-pipeline.md): the sky
+  and photo mode's sensor sky, 18 s and 17 s side by side, are its whole wait.
+- **A heavier mode picked later** (`webHoldMode`): the one before it stays until the last shader is there (Planetarium for a mode
+  with clouds if its shaders are there, else Potato), with a note that counts down. On a device good for the heavier one they
+  have been compiling behind the app, a few at a time. Not in a harness run, unless `--env SATLIGHTSIM_WEB_HOLD=1`
+  (with `SATLIGHTSIM_BOOT_CHOOSER=pick=N` for the start menu's answer: 0 full, 1 Planetarium, 2 Potato).
 - **Threads**: 36 workers start with the page, and the app sees at most 8 cores (`page/files.js`), so its bursts of
   threads fit. One that ends is kept for the next (`vkwgpu/threads.cpp`): only the page's own thread can start a worker,
   between frames. So `thread_local` data does not start afresh. A shared lock is a mutex in this C++ library: no lock per
@@ -160,7 +167,7 @@ What WebGPU lacks, and what stands in for it:
   is refused. While what it wants and has differ, the page keeps the mouse's movement from the app, says "Click to look
   around", and asks again at the next click (which the app does not see) or key. Esc puts the app in its menu mode
   (`webMouseLost`, `SatelliteSimFps.cpp`).
-- **Close-ups while Planetarium stands in**: the satellite shaders come right after the longest of Low's in
+- **Close-ups before everything is there**: the satellite shaders are in Planetarium's round of
   `page/warm.json`, the environment probes start as soon as theirs are there (`SatEnvProbes::compiled`), and once there
   is a picture the page's note is a small box over it, not a black page.
 

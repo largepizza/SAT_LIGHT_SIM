@@ -799,11 +799,12 @@ EM_JS(void, vkw_warm_fetch, (int round), {
 });
 static std::string fullName(VkPipeline p) { return pipelineName(p) + "|" + stateText(p); }
 static int rankOf(VkPipeline p) { return vkw_warm_rank(fullName(p).c_str()); }
-// Whose turn is first: the order of the list, but for the longest of the first two rounds (a full mode waits for both, and
-// ends with whichever of those is started last).
+// Whose turn is first: the order of the list, but for the longest (a mode waits for all of its rounds, and ends with
+// whichever of those is started last). Not in the last round: nothing waits for that one.
 static double warmMs(int rank);
-static int turnOf(int rank) { return rank >= 0 && rank < 2000 && warmMs(rank) >= 10000 ? rank - 2000 : rank; }
-static int g_rounds = 1;                                // the rounds wanted so far (vkwWarm)
+static int turnOf(int rank) { return rank >= 0 && rank < 3000 && warmMs(rank) >= 10000 ? rank - 3000 : rank; }
+static int g_rounds = 0;                                // the rounds wanted so far, a bit each (vkwWarm)
+static bool inRounds(int rank, int rounds) { return rank >= 0 && (rounds >> rank / 1000 & 1); }
 static int g_most = 0;                                  // compiles at a time
 EM_JS(int, vkw_test_textures, (), { return Module.vkwTextures | 0; });
 // Whether using this pipeline now would not make anyone wait. (One that is not built ahead is made on its first use, so: yes.)
@@ -833,7 +834,7 @@ void startQueued()
             for (auto it = g_queued.begin(); it != g_queued.end(); ++it)
             {
                 if (it->rank == -2) it->rank = rankOf(*it->self), it->turn = turnOf(it->rank);
-                if (it->rank >= 0 && it->rank < 1000 * g_rounds && (best == g_queued.end() || it->turn < best->turn)) best = it;
+                if (inRounds(it->rank, g_rounds) && (best == g_queued.end() || it->turn < best->turn)) best = it;
             }
             if (best == g_queued.end()) return;
             s = best->self;
@@ -864,13 +865,12 @@ static void warmBack(VkPipeline p, double ms)
     const double meant = warmMs(rankOf(p));
     if (meant >= 1000) g_warmTook += ms, g_warmMeant += meant;
 }
-// How long until every pipeline of the first `rounds` rounds of warm.json is compiled: how many are left, and the seconds
+// How long until every pipeline of these rounds of warm.json (a bit each) is compiled: how many are left, and the seconds
 // that should take on this computer (as much slower or faster than warm.json's times as the ones already back were).
 extern "C" int vkwPipelinesLeft(int rounds, double *seconds)
 {
     if (seconds) *seconds = 0;
     if (vkw_prewarm() <= 0) return 0;
-    const int end = rounds * 1000;
     std::lock_guard<std::mutex> l(g_queuedLock);
     std::erase_if(g_started, [](const Queued &q) { return !*q.self || !stillMade(*q.self); });
     const double speed = (g_warmTook + 10000) / (g_warmMeant + 10000), now = emscripten_get_now();
@@ -880,12 +880,12 @@ extern "C" int vkwPipelinesLeft(int rounds, double *seconds)
         const double all = std::max(warmMs(rank), 20.0) * speed, left = std::max(all - since, all * 0.05);
         longest = std::max(longest, left), sum += left, ++n;
     };
-    for (auto &q : g_started) if (q.rank < end) add(q.rank, now - q.t0);
+    for (auto &q : g_started) if (inRounds(q.rank, rounds)) add(q.rank, now - q.t0);
     for (auto &q : g_queued)
     {
         if (!*q.self) continue;
         if (q.rank == -2) q.rank = rankOf(*q.self), q.turn = turnOf(q.rank);
-        if (q.rank >= 0 && q.rank < end && !(*q.self)->layout) add(q.rank, 0);
+        if (inRounds(q.rank, rounds) && !(*q.self)->layout) add(q.rank, 0);
     }
     if (seconds) *seconds = std::max(longest, sum / std::max(g_most, 1)) / 1000;
     return n;
@@ -1816,26 +1816,26 @@ static std::shared_ptr<Module> moduleOf(std::string n, std::map<uint32_t, uint32
     if (m && all && !m->overrides.empty()) return nullptr;      // (which constants? the app's own pipeline has them)
     return m;
 }
-// The first `rounds` rounds of warm.json are wanted, `most` compiles at a time (0: as many as the page says): everything in
-// them that can be made without the app goes into the queue now.
+// These rounds of warm.json are wanted too (a bit each), `most` compiles at a time (0: as many as the page says): everything
+// in them that can be made without the app goes into the queue now.
 extern "C" void vkwWarm(int rounds, int most)
 {
     if (vkw_prewarm() <= 0) return;
     g_most = most > 0 ? std::min(most, vkw_prewarm()) : vkw_prewarm();
-    static int have = 0;
-    g_rounds = std::max(g_rounds, rounds);
-    for (int r = have; r < rounds; ++r) vkw_warm_fetch(r);
-    for (; have < rounds; ++have)
-        for (int i = 0;; ++i)
+    const int more = rounds & ~g_rounds;
+    g_rounds |= rounds;
+    for (int r = 0; r < 4; ++r) if (more >> r & 1) vkw_warm_fetch(r);
+    for (int r = 0; r < 4; ++r)
+        for (int i = 0; more >> r & 1; ++i)
         {
-            char *line = vkw_warm_line(have, i);
+            char *line = vkw_warm_line(r, i);
             if (!line) break;
             char name[256], state[1024];
             double ms = 0;
             const int got = sscanf(line, "%255s %lf %1023s", name, &ms, state);
             free(line);
             if (got < 2) continue;
-            g_warm[1000 * have + i] = ms;
+            g_warm[1000 * r + i] = ms;
             const std::string n = name;
             const size_t plus = n.find('+');
             auto *p = new VkPipeline_T;
@@ -1856,7 +1856,10 @@ extern "C" void vkwWarm(int rounds, int most)
         }
     startQueued();
 }
-void vkw::startEarly() { g_prewarm = vkw_prewarm_js(); vkwWarm(1, 0); }
+// With the device, before the app has read its settings: Planetarium's rounds, which every mode but Potato needs (and the
+// longest compile of all is one of them), unless the last visit ended in Potato.
+EM_JS(int, vkw_was_potato, (), { try { return localStorage.getItem('potato') ? 1 : 0; } catch { return 0; } });
+void vkw::startEarly() { g_prewarm = vkw_prewarm_js(); vkwWarm(vkw_was_potato() ? 1 : 3, 0); }
 static bool drawable(VkPipeline p) { return std::any_of(p->rp.begin(), p->rp.end(), [](auto &v) { return v.p != nullptr; }); }
 // The sky's shaders for tiles of one kind (only sky, sea, land) are the mixed one with parts cut away, minutes to compile
 // together: until such a one is there the mixed one draws its tiles. Null: draw with p itself.

@@ -1587,7 +1587,7 @@ UI_TEXT(FmtCentralMeridianE, "Central meridian %.0f E")
 UI_TEXT(NoteRecommendedForThisComputer, "Recommended for this computer")
 UI_TEXT(NoteAskOnEveryStartup, "Ask on every startup")
 UI_TEXT(NoteStart, "Start")
-UI_TEXT(FmtWebHoldFullGraphics, "Compiling the full graphics, about %d s left. Planetarium until then.")
+UI_TEXT(FmtWebHoldMode, "Compiling the shaders for %s, about %d s left. %s until then.")
 
 // ── SatelliteSimUI.cpp ──
 UI_TEXT(ValTab, "Tab")

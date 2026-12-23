@@ -1142,6 +1142,9 @@ also now owns the attitude types (`AttTarget`/`AttLaw`/`JointMode`/`AttitudeGrou
     camera-relative. The camera rotation is ENU(obsDir) × `SkyCamera`, the same basis the sky uses.
     Not drawn under Potato (`sat_sky_minimal.frag` has no composite) or knockout bit 2097152.
   - **Meshes on Planetarium (2026-11-21, issue_20261121_160405: "3D models are a necessary include to this mode").**
+    Since 2026-12-23 Planetarium draws them exactly as Low does, probes, sharp reflections, pads and all
+    (render-pipeline.md "Planetarium is Low without the clouds"). What follows describes SKY_LITE, which a Custom
+    preset with bit 524288 still draws.
     `kNoMeshBits` is the `sat_meshes` knockout and Potato (262144); Planetarium's SKY_LITE (524288) draws the scene
     pass like a full tier: the same candidates and fades, the sprite hand-off, shadow rays, local lights, bloom and
     glare seeds, the fold into the scene depth, picking, follow mode, and the resolved-point factor of sat_flare.comp

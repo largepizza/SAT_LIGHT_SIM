@@ -404,7 +404,9 @@ launches follow per-program cadences (no real manifest).
   future does not block) and rebuilt on demand: parcels 500, the jellyfish drawn. CPU only; the shaders were not involved
   (the report's view on the pre- and post-tornado composites differs by 0.04 levels).
 - **No plumes on Planetarium or Potato (2026-11-22, issue_20261121_160405, the user: "Unless we can really work down the
-  shader, I don't think plumes in planetarium mode are necessary"; `SatelliteSim::launchPlumesDrawn()` = `!lightSkyOn()`).**
+  shader, I don't think plumes in planetarium mode are necessary"; `SatelliteSim::launchPlumesDrawn()` = `!lightSkyOn()
+  && !cloudlessOn()` since 2026-12-23, when Planetarium became Low without the clouds: still none there; built, they were ~4 ms
+  of a frame's CPU).**
   On those tiers `launchFillVisuals` takes the `continue` ahead of the plume block for every launch (Potato did since
   2026-10-29): no parcels are built (no worker job), none are walked (`launch.plumeAt` / `launch.plumeEmit`), and no
   exhaust, ground-cloud, staging-lobe, jellyfish or orbit-vent Gaussian is listed, so no plume brick is made (`bricks_`

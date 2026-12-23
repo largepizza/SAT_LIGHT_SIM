@@ -11233,14 +11233,16 @@ private:
     bool fullSkyNeeded() const;
     void ensureFullSkyPipelines(VulkanContext &ctx);
 #ifdef __EMSCRIPTEN__
-    // The browser compiles every shader itself, up to 40 s for one: behind the loading screen, or behind Planetarium.
+    // The browser compiles every shader itself, up to 40 s for one: behind the loading screen, or behind a lighter mode.
     void webWarmStart(VulkanContext &ctx);
     bool bootWait(std::string &line, float &done) override;
-    struct WebBoot { bool full = false, behind = false; double t0 = 0.0; float done = 0.0f; } webBoot;
-    void webHoldFullGraphics(VulkanContext &ctx);
+    struct WebBoot { bool behind = false; double t0 = 0.0; float done = 0.0f; } webBoot;
+    void webModeReady(int rounds);
+    void webHoldMode(VulkanContext &ctx);
     struct WebHold
     {
-        bool active = false, done = false, applying = false;
+        bool active = false, applying = false;
+        int have = 0, want = 0;        // rounds of web/page/warm.json: compiled; those of the mode that waits
         GraphicsPreset preset = GraphicsPreset::Custom;
         std::vector<float> f;          // the settings a preset changes, as they were
         uint32_t mask = 0;
@@ -11419,7 +11421,7 @@ private:
     // one's) driver statistics.
     std::string skyFragSpvOverride, skyTaaFragSpvOverride;
     std::string boltFragSpvOverride;      // harness `shaders reload bolt=<spv>`: lightning.frag variant (2026-11-23)
-    std::string skyLiteFragSpvOverride;   // harness `shaders reload sky_lite=<spv>`: Planetarium's SKY_LITE variant (2026-11-22)
+    std::string skyLiteFragSpvOverride;   // harness `shaders reload sky_lite=<spv>`: the SKY_LITE variant (2026-11-22)
     std::string reloadSkyShaders(VulkanContext &ctx, const std::string &skySpv, const std::string &skyTaaSpv, std::string &stats);
     // The march's workgroup size (specialization constants): it bounds the driver's registers per
     // thread (65536 / the group's threads), i.e. the march's occupancy. Harness `shaders reload wg=`.

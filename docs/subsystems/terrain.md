@@ -433,8 +433,8 @@ tiles of 256 px, zoom 14-6, fetched like the elevation (same `SAT_TERRAIN_STREAM
 - **Cost** (3070 Ti, 1600x900, built-in settings, 3 interleaved reps of 60 frames, on / off): the canyon at 300 m 16.44 / 16.51 ms,
   420 km up 17.13 / 17.08: none measurable.
 - **City lights** have a map of their own, "Real streets" below.
-- Land only: the sea and the lakes are the app's. Not in Planetarium (its ground has no clipmap set), the environment probes
-  or the mirrors.
+- Land only: the sea and the lakes are the app's. In Planetarium since 2026-12-23 (render-pipeline.md "Planetarium is Low without the clouds");
+  not in the environment probes or the mirrors.
 - Known limits: the pictures have their own sunlight and shadows (mid-morning) baked in; south-west China and parts of the
   tropics are hazy or cloudy in the 2016 mosaic.
 
@@ -467,7 +467,7 @@ Tucson's on the Catalinas), and our own street plan, which matched no real road.
   the line between two lamps. Which lamps (sodium or LED) goes by neighbourhoods of 256 m.
 - **Shares**: of the light in sight `kStShareFar` 0.25 lies along the streets from afar and `cityStreetShareNear` close up; the rest stands
   in the glitter's points and in the sprites, which take their light and their chance from the same map (`stLight`).
-- **What still uses the old way**: where the streets have not arrived (`stOld`), Planetarium, the probes and mirrors, offline.
+- **What still uses the old way**: where the streets have not arrived (`stOld`), the probes and mirrors, offline.
 - The sky shader's set has 23 textures with these: below 23 samplers a stage the app has no terrain clipmap at all
   (`tcSupported`; `boot.js` picks the shaders by the same number). WebGPU has 16 samplers: the streets share the pictures' and
   the clipmap's (`SHARES_SAMPLER`, `build_shaders.py`).
@@ -731,6 +731,7 @@ terrain_detail.glsl first; invariants and the reasons behind them:
   from 1.5 km (RTX 3070 Ti). Farmland and beaches still follow the terrain detail. **Planetarium no longer does
   (2026-10-06):** the pattern is compiled out of SKY_LITE with the rest of the v1.2 ground features (the tier is
   for GPUs where the compiled size is the cost); its cities are the night map + the tiled detail textures again.
+  (Since 2026-12-23 Planetarium draws the full shader and so the cities of Low; this and the next note are SKY_LITE's.)
   **Planetarium's night cities are the night map alone under the city light sprites (2026-11-22, issue_20261121_160405,
   the user: "Planetarium already has city light sprites, we do not need the detail texture as having both on looks
   bad"):** the tiled NIGHT detail texture (`cityNightDetailTex`, binding 15) is not compiled into SKY_LITE (-388 B of
@@ -858,7 +859,7 @@ terrain_detail.glsl first; invariants and the reasons behind them:
   (`CitySpritePC::pixAng/startFootM`), and the ground's hand-off uses it too (`cFoot`); levels whose
   reach is inside 1.5x the nearest range that can qualify are not dispatched. **Not under Potato** (it skips the
   depth pass whose terrain frame they are placed in: they froze, locked to the observer), and with terrain knocked out
-  (Planetarium, bit 1) they sit on the sea-level sphere the ground is drawn as (2026-10-04). **Fog hides
+  (bit 1; Planetarium until 2026-12-23) they sit on the sea-level sphere the ground is drawn as (2026-10-04). **Fog hides
   them** (point cloud occlusion: an LA radiation fog of optical depth ~3 counts as opaque while the
   brighter ground glitter still shows through) — test them with `clouds_v2.fog_amount 0`. Harness
   `state` reports `satellites.visible_count` (the list with them: +36k over LA from 2 km). Cost ~0.

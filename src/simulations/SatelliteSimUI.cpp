@@ -9835,7 +9835,7 @@ GraphicsPreset SatelliteSim::seedGraphicsPresetFromDevice(VulkanContext &ctx) co
 void SatelliteSim::applyGraphicsPreset(GraphicsPreset p)
 {
 #ifdef __EMSCRIPTEN__
-    if (!webHold.applying) webHold.active = false; // the person's own choice while Planetarium stands in: it wins
+    if (!webHold.applying) webHold.active = false; // the person's own choice while a lighter mode stands in: it wins
 #endif
     if (p == GraphicsPreset::Custom)
     {

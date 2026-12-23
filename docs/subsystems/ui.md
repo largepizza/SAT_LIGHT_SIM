@@ -828,9 +828,8 @@ When a **first run's opening ends** (`finishIntro`, cut short or not) on **Plane
 `SelSatChip`, `FollowHud`, `FollowAgainBtn`, `CineHud`; z 25, `Pal::toastInfo`) says what the preset leaves out and
 where to change it, for `kLightPresetNoticeS` (20 s), once a session (`lightPresetNoticed_`):
 - after the benchmark decided (`introBenchDecision`, which also writes the band): `FmtGraphicsSetToALightPreset`
-  ("Graphics set to %s for this computer, a light preset: there are no clouds, and the terrain, sky and sea are
-  simpler. If it runs smoothly, try Low in Settings > Display > Preset: it brings back the clouds and every effect,
-  at half resolution."), replacing the benchmark's one-line "Graphics set to %s" text;
+  ("Graphics set to %s for this computer, a light preset without clouds or rocket plumes. If it runs smoothly, try Low
+  in Settings > Display > Preset: it adds them."), replacing the benchmark's one-line "Graphics set to %s" text;
 - otherwise (the startup chooser's pick, crash recovery's forced Planetarium, the hardware default with the opening
   cut short): `FmtGraphicsAreOnTheFastestPreset` ("Graphics are on %s, a light preset: ...", the card's own text).
 A first run = not a Replay Intro and `display.tutorial_done` false (`firstRunDone`: the key keeps the card

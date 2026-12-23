@@ -789,7 +789,7 @@ void SatelliteSim::createCloudsV2(VulkanContext &ctx)
     initCloudReflLayout(ctx);
     gCv2StormSpec = cv2StormUnified > 0.5f ? 1u : 0u;
     cv2StormSpecBuilt = gCv2StormSpec;
-    // Always build Sun LUT pipeline (small, needed by Planetarium's SKY_LITE twilight).
+    // Always build Sun LUT pipeline (small; Planetarium's sky needs it without the clouds).
     cv2SunLutPipeline = makeComputePipeline(ctx, "shaders/cloud_v2_sunlut.comp.spv", cv2MarchPipeLayout);
 
     cv2FullDeferred = fullSkyDeferred || cloudsDeferred;
@@ -1656,7 +1656,7 @@ std::string SatelliteSim::reloadSkyShaders(VulkanContext &ctx, const std::string
         return std::string(e.what());
     }
     stats = pipelineStatsLine(ctx, skyTaaPipeline ? skyTaaPipeline : skyBgPipeline);
-    // Planetarium's SKY_LITE pipeline too (2026-11-22: `sky_lite=` variants are timed against each other).
+    // The SKY_LITE pipeline too (2026-11-22: `sky_lite=` variants are timed against each other).
     if (const std::string ls = pipelineStatsLine(ctx, skyBgLitePipeline); !ls.empty())
         stats += "; lite: " + ls;
     return "";

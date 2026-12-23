@@ -49,7 +49,7 @@ cities, aurora and eclipses, all rendered through Vulkan.
 | Preset | For | What it does |
 |---|---|---|
 | Potato | very old or integrated GPUs | a separate small sky shader, no volumetric clouds |
-| Planetarium | integrated GPUs (the default on them) | the full sky with cuts, no volumetric clouds |
+| Planetarium | integrated GPUs (the default on them) | Low without the clouds, weather and rocket plumes |
 | Low | entry discrete GPUs | every effect on, rendered at 50% and temporally upscaled |
 | Medium | mid-range GPUs (the default on discrete GPUs under 6 GB) | every effect on, rendered at 67% |
 | High / Ultra | fast GPUs (High is the default with 6 GB or more) | full resolution, more samples |
@@ -191,7 +191,7 @@ shaders/
     sat_point.vert/frag          ← satellite point sprites (additive blend)
     sat_sky.vert/frag            ← sky background: atmosphere + terrain + ocean + sun + moon
                                    (+ mesh composite, Phase 4c) — build variants:
-                                   -DSKY_LITE (Planetarium) and -DSKY_ENV (env probes)
+                                   -DSKY_LITE (a photo's cheap sky) and -DSKY_ENV (env probes)
     sat_sky_minimal.frag         ← Potato-tier closed-form sky (own file, ~60 FPS on GCN1)
     sat_mesh.vert/frag           ← satellite mesh surface, depth and scene variants
     sat_mesh_bg.vert/frag        ← model viewer's sky background (SKY_ENV render)

@@ -7276,7 +7276,7 @@ Status SatelliteSim::harnessExec(harness::Active &a)
                 fail("shaders reload: plume_shell: " + perr);
         }
         // The sky pass (sky= / sky_taa= / sky_lite=), and back to the shipped SPVs on a bare reload after an override.
-        // (sky_lite=, 2026-11-22: Planetarium's SKY_LITE variant, rebuilt with the other sky pipelines.)
+        // (sky_lite=, 2026-11-22: the SKY_LITE variant, rebuilt with the other sky pipelines.)
         if (!c.str("sky").empty() || !c.str("sky_taa").empty() || !c.str("sky_lite").empty() || !skyFragSpvOverride.empty() ||
             !skyTaaFragSpvOverride.empty() || !skyLiteFragSpvOverride.empty())
         {
