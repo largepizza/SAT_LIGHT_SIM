@@ -3,7 +3,7 @@
 addToLibrary({
   $webFiles: {
     base: 'files/',
-    // index: {path: size}, or {path: [size, gzipped, parts, checksum]} in a packed site (web/tools/pack.py).
+    // index: {path: size}, or {path: [size, deflated, parts, checksum]} in a packed site (web/tools/pack.py).
     // Called from the page's preRun.
     mount(root, index) {
       for (const [p, size] of Object.entries(index)) {
@@ -42,8 +42,8 @@ addToLibrary({
     pending(path) {
       try { const n = FS.lookupPath(path, { follow: true }).node; return n && n.webUrl ? n : null; } catch (e) { return null; }
     },
-    // a file's bytes: [size, gzipped, parts, checksum] says how web/tools/pack.py stored it
-    async get(url, [, gz, parts, sum]) {
+    // a file's bytes: [size, deflated, parts, checksum] says how web/tools/pack.py stored it
+    async get(url, [, small, parts, sum]) {
       const one = async u => {
         for (let i = 0; ; i++) {
           const r = await fetch(u).catch(e => i < 3 ? null : Promise.reject(e));
@@ -54,9 +54,9 @@ addToLibrary({
       };
       const v = sum ? '?v=' + sum : '';
       const rs = await Promise.all(Array.from({ length: parts }, (_, i) => one((parts > 1 ? `${url}.${i}` : url) + v)));
-      if (parts === 1 && !gz) return new Uint8Array(await rs[0].arrayBuffer());
+      if (parts === 1 && !small) return new Uint8Array(await rs[0].arrayBuffer());
       const whole = new Blob(await Promise.all(rs.map(r => r.blob())));
-      return new Uint8Array(await (gz ? new Response(whole.stream().pipeThrough(new DecompressionStream('gzip'))) : whole).arrayBuffer());
+      return new Uint8Array(await (small ? new Response(whole.stream().pipeThrough(new DecompressionStream('deflate-raw'))) : whole).arrayBuffer());
     },
     fetch(n) {
       return n.webFetch || (n.webFetch = (async () => {

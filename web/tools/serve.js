@@ -1,21 +1,33 @@
 // The development server: node web/tools/serve.js [build dir] [port]
 // Serves web/page, the build's satlightsim.js/.wasm, and the runtime files straight from the repository, with the
 // headers threads need (COOP + COEP; BARE=1 in the environment leaves them out, for a plain static host). A packed site
-// (web/tools/pack.py) is served as it is.
+// (web/tools/pack.py) is served as it is. ITCH=1 serves it as itch.io does: in a frame of a page on another site, below a
+// folder, with that host's headers, and with files that begin like gzip announced as gzip.
 // As a module it also takes what a test page reports (web/tools/run.js).
 const fs = require('fs'), path = require('path'), http = require('http');
 const PAGE = path.join(__dirname, '..', 'page');
+const ITCH = '/html/1/';
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.wasm': 'application/wasm', '.json': 'application/json', '.png': 'image/png' };
 exports.serve = (build, port = 0, on = {}) => new Promise((ok, no) => {
   const packed = fs.existsSync(path.join(build, 'index.html'));
   const sources = packed ? {} : JSON.parse(fs.readFileSync(path.join(build, 'sources.json'), 'utf8'));
   const server = http.createServer((q, r) => {
+    const itch = process.env.ITCH && packed, framed = itch && q.url.startsWith(ITCH);
+    if (itch && !framed) {
+      r.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+      r.setHeader('Cross-Origin-Embedder-Policy', 'credentialless');
+      r.setHeader('Content-Type', 'text/html');
+      const src = `http://localhost:${server.address().port}${ITCH}index.html${q.url.replace(/^[^?]*/, '')}`.replace(/"/g, '');
+      return r.end(`<!doctype html><title>itch</title><style>body{margin:0}iframe{border:0;width:100vw;height:100vh;display:block}</style>` +
+        `<iframe src="${src}" allow="autoplay; fullscreen *; gamepad; cross-origin-isolated"></iframe>`);
+    }
+    if (framed) r.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
     if (!process.env.BARE) {
       r.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
       r.setHeader('Cross-Origin-Embedder-Policy', 'require-corp');
     }
     r.setHeader('Cache-Control', 'no-cache');
-    const url = decodeURIComponent(q.url.split('?')[0]);
+    const url = decodeURIComponent((framed ? q.url.slice(ITCH.length - 1) : q.url).split('?')[0]);
     if (q.method === 'POST') {
       const parts = [];
       q.on('data', c => parts.push(c));
@@ -43,6 +55,11 @@ exports.serve = (build, port = 0, on = {}) => new Promise((ok, no) => {
     r.setHeader('ETag', tag);
     if (q.headers['if-none-match'] === tag) { r.statusCode = 304; return r.end(); }
     r.setHeader('Content-Length', st.size);
+    if (framed) {
+      const two = Buffer.alloc(2), h = fs.openSync(f, 'r');
+      fs.readSync(h, two, 0, 2, 0); fs.closeSync(h);
+      if (two[0] === 0x1f && two[1] === 0x8b) r.setHeader('Content-Encoding', 'gzip');
+    }
     on.sent && on.sent(url, st.size);
     fs.createReadStream(f).pipe(r);
   });

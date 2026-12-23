@@ -25,9 +25,19 @@ stops when Chrome's graphics process passes `--mem` MB (9000): the software adap
 ## Publish
 
 ```bash
-python web/tools/pack.py web/build dist   # a static site: files gzipped, in parts of at most 20 MB, checksums in their addresses
+python web/tools/pack.py web/build dist   # a static site: files deflated, in parts of at most 20 MB, checksums in their addresses
 node web/tools/serve.js dist              # try it
 ```
+
+470 MB in 728 files (2026-12-23). `files.py` leaves out what the browser never opens (`UNUSED`: the original of a map that is
+there ready for the graphics card), 75 MB.
+
+**itch.io** (limits: 500 MB unpacked, 1,000 files, 200 MB a file; `pack.py` says how the pack stands against them): `pack.py
+web/build dist --zip` writes `dist.zip`, uploaded as an HTML project with **SharedArrayBuffer support** ticked (Embed options >
+Frame options): it sends the two headers below. `ITCH=1 node web/tools/serve.js dist` serves the pack the way itch.io does (a
+frame of another site, below a folder, its headers); the same variable works for `run.js` and `gpu_run.py`. The files are
+deflated without gzip's header because itch.io announces whatever begins like gzip as gzip: the browser would unpack it, and
+the page once more.
 
 The host must send `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`: `_headers` in
 the folder says so to Cloudflare Pages and Netlify. Where neither works (GitHub Pages) the page installs a service worker

@@ -1,39 +1,49 @@
 #!/usr/bin/env python3
-"""Make the folder to publish: python web/tools/pack.py <build dir> <out dir>
+"""Make the folder to publish: python web/tools/pack.py <build dir> <out dir> [--zip]
 
-A static site: the page, the program and the app's files. Files that shrink are stored gzipped (the page unpacks them, so
-any host will do) and split into parts of at most 20 MB (some hosts stop at 25). files.json then holds, per file,
-[size, gzipped 0|1, parts, checksum]; the checksum is in each address, so a browser may keep what it fetched for ever.
-Files already in the out folder with the right checksum are kept: a second pack takes seconds. The host must send
+A static site: the page, the program and the app's files. Files that shrink are stored deflated (the page unpacks them, so
+any host will do) and split into parts of at most 20 MB (some hosts stop at 25). Deflated without gzip's header: a host that
+recognises gzip (itch.io) would have the browser unpack them, and the page would then unpack them again. files.json holds,
+per file, [size, deflated 0|1, parts, checksum]; the checksum is of the stored bytes and in each address, so a browser may
+keep what it fetched for ever. Files already in the out folder are kept if their source has not changed: a second pack takes
+seconds. Files in <out dir>/files that are no longer the app's go. --zip also writes <out dir>.zip, what itch.io takes; the
+last line says whether the folder is within its limits. The host must send
 Cross-Origin-Opener-Policy: same-origin and Cross-Origin-Embedder-Policy: require-corp (threads need them).
 """
 import json
 import os
 import shutil
 import sys
+import zipfile
 import zlib
 from concurrent.futures import ProcessPoolExecutor
 
 PART = 20 << 20
 HERE = os.path.dirname(os.path.abspath(__file__))
 LOCAL_ONLY = ("test_noise/",)
+FORMAT = "deflate-raw"                                                      # another one here packs everything anew
+ITCH_MB, ITCH_FILES, ITCH_FILE_MB, ITCH_PATH = 500, 1000, 200, 240          # https://itch.io/docs/creators/html5
 
 
 def pack(job):
     name, src, dst = job
     with open(src, "rb") as f:
         raw = f.read()
-    crc = f"{zlib.crc32(raw):08x}"
-    c = zlib.compressobj(9, zlib.DEFLATED, 31, 9)
+    c = zlib.compressobj(9, zlib.DEFLATED, -15, 9)
     z = c.compress(raw) + c.flush()
-    gz = len(z) < 0.94 * len(raw)
-    data = z if gz else raw
+    small = len(z) < 0.94 * len(raw)
+    data = z if small else raw
+    crc = f"{zlib.crc32(data):08x}"
     parts = max(1, -(-len(data) // PART))
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     for i in range(parts):
         with open(dst + (f".{i}" if parts > 1 else ""), "wb") as f:
             f.write(data[i * PART:(i + 1) * PART])
-    return name, [len(raw), int(gz), parts, crc], len(data)
+    return name, [len(raw), int(small), parts, crc]
+
+
+def stored(name, entry):
+    return [f"files/{name}" + (f".{i}" if entry[2] > 1 else "") for i in range(entry[2])]
 
 
 def main():
@@ -49,23 +59,29 @@ def main():
     if os.path.exists(stamp_file) and os.path.exists(os.path.join(out, "files.json")):
         with open(stamp_file) as f:
             stamps = json.load(f)
+        if stamps.pop("format", "") != FORMAT:
+            stamps = {}
         with open(os.path.join(out, "files.json")) as f:
             old = json.load(f)
-    index, jobs, now, sent = {}, [], {}, 0
+    index, jobs, now = {}, [], {}
     for name, src in sorted(sources.items()):
         st = os.stat(src)
         now[name] = [st.st_size, st.st_mtime_ns]
         dst = os.path.join(out, "files", *name.split("/"))
-        if stamps.get(name) == now[name] and name in old and os.path.exists(dst + (".0" if old[name][2] > 1 else "")):
+        if stamps.get(name) == now[name] and name in old and all(os.path.exists(os.path.join(out, p)) for p in stored(name, old[name])):
             index[name] = old[name]
         else:
             jobs.append((name, src, dst))
     # biggest first, so that the workers finish together
     jobs.sort(key=lambda j: -os.path.getsize(j[1]))
     with ProcessPoolExecutor(min(6, os.cpu_count() or 4)) as ex:
-        for name, entry, size in ex.map(pack, jobs):
+        for name, entry in ex.map(pack, jobs):
             index[name] = entry
-            sent += size
+    keep = {os.path.normpath(os.path.join(out, p)) for name, entry in index.items() for p in stored(name, entry)}
+    for d, _, fs in os.walk(os.path.join(out, "files")):
+        for f in fs:
+            if os.path.normpath(os.path.join(d, f)) not in keep:
+                os.remove(os.path.join(d, f))
     for f in ("index.html", "boot.js", "exports.js", "isolate.js", "warm.json", "first.json"):
         shutil.copyfile(os.path.join(HERE, "..", "page", f), os.path.join(out, f))
     # what Cloudflare Pages and Netlify read; on a host without headers the page adds them itself (page/isolate.js)
@@ -79,10 +95,20 @@ def main():
     with open(os.path.join(out, "files.json"), "w", newline="\n") as f:
         json.dump(dict(sorted(index.items())), f, separators=(",", ":"))
     with open(stamp_file, "w") as f:
-        json.dump(now, f)
-    total = sum(os.path.getsize(os.path.join(d, f)) for d, _, fs in os.walk(out) for f in fs)
+        json.dump({"format": FORMAT, **now}, f)
+    site = sorted(os.path.relpath(os.path.join(d, f), out).replace("\\", "/") for d, _, fs in os.walk(out) for f in fs)
+    size = {p: os.path.getsize(os.path.join(out, p)) for p in site}
+    total = sum(size.values())
     print(f"pack: {len(index)} files, {len(jobs)} packed now, {total / 1e6:.0f} MB in {out} "
           f"({sum(e[0] for e in index.values()) / 1e6:.0f} MB unpacked)")
+    if "--zip" in sys.argv:
+        with zipfile.ZipFile(out + ".zip", "w", zipfile.ZIP_STORED) as z:      # nothing left to gain: the files are packed
+            for p in site:
+                z.write(os.path.join(out, p), p)
+        print(f"pack: {out}.zip, {os.path.getsize(out + '.zip') / 1e6:.0f} MB")
+    over = [s for bad, s in ((total > ITCH_MB * 1e6, "size"), (len(site) > ITCH_FILES, "number of files"),
+                             (max(size.values()) > ITCH_FILE_MB * 1e6, "largest file"), (max(map(len, site)) > ITCH_PATH, "longest path")) if bad]
+    print(f"pack: itch.io: {total / 1e6:.0f} of {ITCH_MB} MB, {len(site)} of {ITCH_FILES} files: " + ("TOO MUCH: " + ", ".join(over) if over else "fits"))
     return 0
 
 

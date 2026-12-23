@@ -16,6 +16,13 @@ SINGLE = ["data/constellations.json", "data/constellations.schema.json", "data/r
           "data/dso_catalog.json", "data/observatories.json", "THIRD_PARTY_NOTICES.txt"]
 TREES = {"assets": "assets", "data/satellite_models": "satellite_models", "data/constellation_sets": "constellation_sets",
          "data/bookmarks": "default_bookmarks", "data/kessler": "kessler_prebake", "web/music_analysis": "music_analysis"}
+# Files the browser never needs (75 MB packed), and the one the app opens in their place: left out where that one exists.
+# terrain_materials.rgba8 is for a device without BC textures (no desktop): there the close-up ground is plain. The .jpg
+# maps stay, because without BC the app does not start without them.
+T = "assets/textures/"
+UNUSED = {T + "terrain_materials.rgba8": T + "terrain_materials.bc7", T + "earth_elevation.png": T + "earth_elevation_1.r8",
+          T + "8k_earth_specular_map.png": T + "earth_water_sdf.r8", T + "8k_earth_specular_map.r8": T + "earth_water_sdf.r8",
+          T + "city_day_detail.png": T + "city_day_detail.bc7", T + "city_night_detail.png": T + "city_night_detail.bc7"}
 
 
 def main():
@@ -31,6 +38,8 @@ def main():
             for f in fs:
                 p = os.path.join(d, f)
                 src[dest + "/" + os.path.relpath(p, base).replace("\\", "/")] = p
+    for f in [f for f, used in UNUSED.items() if used in src]:
+        src.pop(f, None)
     # The UI's font (src/UIRenderer.cpp looks for fonts/ui.ttf in the browser). A page cannot read the visitor's fonts, so
     # a published build needs a redistributable one in web/fonts/ui.ttf; without it a local server lends this machine's.
     fonts = [os.path.join(ROOT, "web", "fonts", "ui.ttf"), "C:/Windows/Fonts/segoeui.ttf", "/System/Library/Fonts/SFNS.ttf",
