@@ -650,15 +650,17 @@ clouds. Potato can stay potato". Until then Planetarium was SKY_LITE (above): a 
 - **The clouds' pipelines and noise volumes are not made on a start without clouds** (`cloudsDeferred`; `ensureCloudsV2Full`
   makes them when a mode with clouds is picked: 144 ms from a warm driver cache).
 - **SKY_LITE remains** for the photo scene's cheap background, for a Custom preset that has its bit (524288), and nowhere else.
-- **Cost** (RTX 3070 Ti, 1600x900, streamed ground on, one live app, 3 interleaved reps; GPU ms a frame):
+- **Cost** (RTX 3070 Ti, 1600x900, one live app, 3 interleaved reps, spread under 0.05 ms but for Low's orbit; GPU ms a frame), each
+  view timed once its streamed elevation, imagery and streets were all there (`state` -> `terrain_clip.stream`, `missing` 0: the
+  imagery server answers a burst with refusals, the app then pauses up to a minute, and `wait settle` does not wait that long):
 
 | view | SKY_LITE (before) | Planetarium | Low |
 |---|---|---|---|
-| Alps, day | 2.31 | 3.24 | 4.78 |
-| Los Angeles, night | 3.20 | 3.71 | 6.21 |
-| orbit 420 km, day | 2.32 | 3.13 | 7.36 |
-| a lake at dusk | 3.69 | 3.81 | 6.21 |
-| New York, day | 2.81 | 3.27 | 4.86 |
+| Alps, day | 2.37 | 3.23 | 4.78 |
+| Los Angeles, night | 3.18 | 3.58 | 6.22 |
+| orbit 420 km, day | 2.34 | 2.95 | 7.02 |
+| a lake at dusk | 3.74 | 3.87 | 6.28 |
+| New York, day | 2.85 | 3.07 | 4.67 |
 
   The CPU's part of a frame is unchanged (0.4-0.9 ms; Low 2.2-5.8). The oldest machines pay more than that: on the 2015 MacBook
   Pro above the full sky shader does not fit the GPU's registers, whatever is knocked out. It is seeded to Potato
